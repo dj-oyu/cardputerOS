@@ -1,8 +1,12 @@
-/* Status bar (12 px): title | kbd layers, notifications, play, BT, WiFi,
- * battery, clock.  Polled once a second by the manager; drawn (and thereby
- * flushed) only when something visible changed.  With seconds shown
- * ("time.seconds") the manager polls right after each wall-clock second
- * (ui_status_align_ms), so they change on time. */
+/* Status bar (12 px): title | kbd layers, notifications, play, BT, WiFi
+ * (+ dBm), battery (+ volts), clock.  Polled once a second by the manager;
+ * drawn (and thereby flushed) only when something visible changed.  With
+ * seconds shown ("time.seconds") the manager polls right after each
+ * wall-clock second (ui_status_align_ms), so they change on time.
+ * "ui.status_rssi" / "ui.status_volts" add the link's signal in dBm and the
+ * battery voltage: both come from the same polls as the bars and the
+ * percentage (the CYW43 driver refreshes its RSSI at most every 5 s), so
+ * they cost no extra wakeups. */
 #include "ui_priv.h"
 #include <cz/gfx.h>
 #include <cz/hal.h>
@@ -21,7 +25,9 @@ typedef struct {
     bool h24, secs;
     int  bat;               /* -1 unknown */
     bool charging;
+    int  cv;                /* battery voltage in 10 mV steps, -1 hidden */
     int  wifi;              /* -1 off, 0 not connected, 1..4 bars, 5 connecting */
+    int  rssi;              /* dBm of the link, 0 hidden */
     int  bt;                /* 0 off, 1 on, 2 audio connected */
     int  play;              /* CZ_PLAYER_* */
     int  unread;
@@ -107,22 +113,30 @@ static void poll(void)
         cur.ss = 0;                   /* no redraw every second when they are hidden */
 
     cz_battery_t b;
+    cur.cv = -1;
     if (cz_battery_get(&b) == 0 && b.percent >= 0) {
         cur.bat = CZ_CLAMP(b.percent, 0, 100);
         cur.charging = b.charging;
+        if (b.millivolts > 0 && cz_setting_get_int("ui.status_volts", 0))
+            cur.cv = (b.millivolts + 5) / 10;      /* 10 mV: no redraw for every mV of noise */
     } else {
         cur.bat = -1;
         cur.charging = false;
     }
 
     cur.wifi = -1;
+    cur.rssi = 0;
     if (UI_HAVE(cz_wifi_status)) {
         cz_wifi_status_t ws;
         memset(&ws, 0, sizeof(ws));
         if (cz_wifi_status(&ws) == 0) {
             switch (ws.state) {
             case CZ_WIFI_OFF: cur.wifi = -1; break;
-            case CZ_WIFI_CONNECTED: cur.wifi = wifi_bars(ws.rssi); break;
+            case CZ_WIFI_CONNECTED:
+                cur.wifi = wifi_bars(ws.rssi);
+                if (ws.rssi < 0 && cz_setting_get_int("ui.status_rssi", 0))
+                    cur.rssi = ws.rssi;
+                break;
             case CZ_WIFI_CONNECTING: cur.wifi = 5; break;
             default: cur.wifi = 0; break;
             }
@@ -213,6 +227,11 @@ static void draw(void)
             x -= 6;
             cz_gfx_bitmap1(x, 2, 5, 8, ic_bolt, t->ok, bg, true);
         }
+        if (s->cv >= 0) {
+            char v[12];
+            snprintf(v, sizeof(v), "%d.%02dV", s->cv / 100, s->cv % 100);
+            x = cz_gfx_text_right(x - 4, 3, v, &cz_font_5x7, t->dim, t->dim);
+        }
         x -= 7;
     }
 
@@ -225,6 +244,11 @@ static void draw(void)
             cz_gfx_fill_rect(wx + i * 3, 10 - h, 2, h, i < on ? (s->wifi == 5 ? t->dim : fg) : off);
         }
         x = wx - 6;
+        if (s->rssi < 0) {
+            char d[12];
+            snprintf(d, sizeof(d), "%ddBm", s->rssi);
+            x = cz_gfx_text_right(wx - 3, 3, d, &cz_font_5x7, t->dim, t->dim) - 6;
+        }
     }
     /* bluetooth */
     if (s->bt) {

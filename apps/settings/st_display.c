@@ -1,10 +1,12 @@
 /* Settings > Display: brightness, dim/sleep timeouts, theme and accent
- * colour (gui theme: ui.theme / ui.accent, applied immediately). */
+ * colour (gui theme: ui.theme / ui.accent, applied immediately), and what
+ * the status bar shows besides the icons (ui.status_rssi: WiFi signal in
+ * dBm, ui.status_volts: battery voltage; it re-reads them every second). */
 #include "settings.h"
 #include <stdio.h>
 #include <limits.h>
 
-enum { R_BRIGHT = 1, R_DIM, R_SLEEP, R_INFO, R_THEME, R_ACCENT };
+enum { R_BRIGHT = 1, R_DIM, R_SLEEP, R_INFO, R_THEME, R_ACCENT, R_H_BAR, R_RSSI, R_VOLTS };
 
 static const char *const theme_names[] = { "Dark", "High contrast" };
 
@@ -80,6 +82,11 @@ static void build(ak_page_t *p)
         ak_row_value(r, "not available");
         r->disabled = true;
     }
+    ak_row_add(p, AK_ROW_HEADER, R_H_BAR, "STATUS BAR");
+    r = ak_row_add(p, AK_ROW_TOGGLE, R_RSSI, "WiFi signal in dBm");
+    r->on = cz_setting_get_int("ui.status_rssi", 0) != 0;
+    r = ak_row_add(p, AK_ROW_TOGGLE, R_VOLTS, "Battery voltage");
+    r->on = cz_setting_get_int("ui.status_volts", 0) != 0;
 }
 
 static void set_dim(int v)
@@ -129,6 +136,14 @@ static void adjust(ak_page_t *p, ak_row_t *r, int dir)
         ak_page_invalidate(p);
         break;
     }
+    case R_RSSI:
+        st_set_int("ui.status_rssi", dir == 0 ? !r->on : dir > 0);
+        cz_ui_statusbar_draw();
+        break;
+    case R_VOLTS:
+        st_set_int("ui.status_volts", dir == 0 ? !r->on : dir > 0);
+        cz_ui_statusbar_draw();
+        break;
     }
 }
 

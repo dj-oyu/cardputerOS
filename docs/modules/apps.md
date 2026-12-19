@@ -46,6 +46,8 @@ Each key goes through the API of the module that owns it, and the change applies
 * Display: `display.brightness`, plus `cz_display_set_backlight`. `power.dim_s` and
   `power.sleep_s`, plus `cz_pm_set_timeouts`; dim is kept at or below sleep. Theme and accent
   go through `cz_theme_select` and `cz_theme_set_accent`, which save `ui.theme` / `ui.accent`.
+  STATUS BAR: `ui.status_rssi` (WiFi signal in dBm) and `ui.status_volts` (battery voltage),
+  then `cz_ui_statusbar_draw()` so the change shows at once.
 * WiFi: uses the wifi manager only. That is `cz_wifi_set_enabled` (saves `wifi.enabled` and
   autoconnects), `cz_wifi_status` (never blocks), `cz_wifi_scan`, and `cz_wifi_connect`, which
   is followed by waiting for DHCP. `cz_wifi_save_network` stores the network as
