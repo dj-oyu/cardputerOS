@@ -283,6 +283,20 @@ static void draw_secs(void)
     cz_gfx_text(st.secs_x, st.secs_y, st.secs, f, t->dim, t->bg);
 }
 
+/* First row of the capitals in a font's cell (Spleen 2, ProggyClean 3). */
+static int cap_top(const cz_font_t *f)
+{
+    cz_glyph_t g;
+    if (cz_font_lookup(f, 'H', &g) && g.bits) {
+        int stride = (g.w + 7) / 8;
+        for (int r = 0; r < g.h; r++)
+            for (int b = 0; b < stride; b++)
+                if (g.bits[r * stride + b])
+                    return r + g.dy;
+    }
+    return 2;
+}
+
 static void draw_clock(void)
 {
     const cz_theme_t *t = T();
@@ -293,8 +307,8 @@ static void draw_clock(void)
     draw_big_text(x, CLOCK_Y, st.clock, t->fg, t->bg);
     /* Right of the digits: AM/PM on their baseline, or with seconds the
      * seconds on the baseline and AM/PM level with the top of the digits
-     * (the 8x16 font has its capitals and digits on rows 2..11, the clock
-     * glyphs on rows 2..41).  The small font if the UI font does not fit. */
+     * (the clock glyphs are 40 px tall, on rows 2..41; the font's capitals
+     * start at cap_top()).  The small font if the UI font does not fit. */
     int ax = x + big_text_width(st.clock) + 3;
     const cz_font_t *f = &cz_font_8x16;
     int w = CZ_MAX(cz_gfx_text_width(st.ampm, f), st.secs[0] ? cz_gfx_text_width("00", f) : 0);
@@ -306,7 +320,7 @@ static void draw_clock(void)
         st.secs_y = base - f->baseline;
         draw_secs();
         if (st.ampm[0])
-            cz_gfx_text(ax, CLOCK_Y, st.ampm, f, t->dim, t->bg);
+            cz_gfx_text(ax, base - 40 - cap_top(f), st.ampm, f, t->dim, t->bg);
     } else if (st.ampm[0]) {
         cz_gfx_text(ax, base - f->baseline, st.ampm, f, t->dim, t->bg);
     }

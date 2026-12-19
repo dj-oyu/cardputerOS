@@ -58,7 +58,7 @@ It runs in two places, and `cz_platform()` tells them apart:
    saved WiFi passwords. Keep SSIDs, LAN addresses, passwords and personal names out of code, docs,
    committed logs and test fixtures. The emulator's `CardputerNet` / `cardputer` are fine to use.
 3. **Licences.** Only permissive licences are allowed: MIT, BSD, ISC, zlib, public domain, CC0, and
-   font licences of the same kind (Spleen BSD-2, Bitstream Vera for DejaVu).
+   font licences of the same kind (ProggyClean MIT, Spleen BSD-2, Bitstream Vera for DejaVu).
    * Put the licence file next to the code or asset, and add one line to
      [third_party/README.md](third_party/README.md).
    * Firmware blobs are downloaded by `tools/fetch_firmware.py` (pinned, SHA-256 checked) into

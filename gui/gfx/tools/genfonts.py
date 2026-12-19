@@ -7,7 +7,13 @@ permissively licensed BDF sources.
                              + procedurally drawn box drawing (U+2500-257F),
                              block elements (U+2580-259F), braille (U+2800-28FF)
                              and DEC scan lines (U+23BA-23BD) that tile the 6x8 cell
-  cz_font_8x16  UI           Spleen 8x16                   (BSD-2-Clause, F. Cambus)
+  cz_font_8x16  UI           ProggyClean 7x13 in a 7x16 cell (MIT, T. Grimmer): Latin-1
+                             and the cp1252 punctuation (curly quotes, dashes, ellipsis,
+                             bullet, euro), baseline 11 so capitals sit where Spleen's did;
+                             macron vowels (Ā ā ... Ū ū) built from its acute letters.
+                             The name is historical: the advance is 7 px.
+  cz_font_spleen16  UI fallback  Spleen 8x16 beyond Latin-1 (BSD-2-Clause, F. Cambus):
+                             Latin Extended, Greek, Cyrillic, arrows, box drawing, ...
   cz_font_ja12  CJK fallback X11 misc-fixed 12x13ja        (public domain)
                              kana, CJK symbols, fullwidth forms, JIS X 0208 level-1 kanji
 
@@ -18,19 +24,25 @@ Sources are downloaded into --src (default build/fontsrc, git-ignored) on
 first use and verified by SHA-256.  Output is deterministic.
 """
 import argparse
+import gzip
 import hashlib
 import os
+import struct
 import sys
+import unicodedata
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 XORG = "https://gitlab.freedesktop.org/xorg/font/misc-misc/-/raw/master/"
 SPLEEN = "https://raw.githubusercontent.com/fcambus/spleen/master/"
+PROGGY = "https://raw.githubusercontent.com/bluescan/proggyfonts/139ec08a38096161291792313ef5803fc4f0e37b/"
 SOURCES = {
     "5x7.bdf": (XORG + "5x7.bdf", "57197fb80351bd95d00110eb710158706cca883f517bdf3c4db373332ef894ca"),
     "6x9.bdf": (XORG + "6x9.bdf", "ea08f02d4d5fd33616fadd55716f0303db98b8eb5be3ed025321b784f164ed1b"),
     "spleen-8x16.bdf": (SPLEEN + "spleen-8x16.bdf", "f74bbf03d508791629f3b0ba37926851a7c5cd78f4fc069e7a270447d82c48dd"),
     "12x13ja.bdf": (XORG + "12x13ja.bdf", "29f1edcfe319996a7c228bcb28f7445153fe16bcbcecd83fef8e8b946e2ee5ee"),
+    "ProggyClean.pcf.gz": (PROGGY + "ProggyOriginal/ProggyClean.pcf.gz",
+                           "5893e0b853d6dd1d9ee59636fbffbc5e6de77cb4ed1ad6cdedc45682cc70a4ea"),
 }
 
 
@@ -84,6 +96,82 @@ def parse_bdf(path):
             cur = None
         i += 1
     return glyphs, asc, desc
+
+
+# ---------------------------------------------------------------- PCF ----
+def parse_pcf(path):
+    """X11 PCF font (gzip or not) -> ({code: (w, h, xoff, yoff, rows)}, ascent,
+    descent, FONT name), glyphs in parse_bdf's shape.  Codes are the font's own
+    encoding (see the FONT name's charset)."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:2] == b"\x1f\x8b":
+        raw = gzip.decompress(raw)
+    if raw[:4] != b"\x01fcp":
+        sys.exit(f"{path}: not a PCF font")
+    tables = {}
+    for i in range(struct.unpack_from("<i", raw, 4)[0]):
+        typ, _, _, off = struct.unpack_from("<iiii", raw, 8 + 16 * i)
+        tables[typ] = off
+
+    def table(typ):                       # -> (format, byte order, data start)
+        fmt, = struct.unpack_from("<i", raw, tables[typ])
+        return fmt, ">" if fmt & 4 else "<", tables[typ] + 4
+
+    # properties: only FONT (the XLFD name, for the charset)
+    fmt, e, p = table(1)
+    nprops, = struct.unpack_from(e + "i", raw, p)
+    p += 4
+    props = [struct.unpack_from(e + "ibi", raw, p + 9 * i) for i in range(nprops)]
+    p += 9 * nprops + ((4 - (nprops & 3)) & 3)
+    ssize, = struct.unpack_from(e + "i", raw, p)
+    strings = raw[p + 4:p + 4 + ssize]
+
+    def cstr(o):
+        return strings[o:strings.index(b"\0", o)].decode("latin-1")
+    xlfd = next((cstr(v) for n, s, v in props if s and cstr(n) == "FONT"), "")
+    # accelerators: font ascent / descent
+    fmt, e, p = table(256 if 256 in tables else 2)
+    asc, desc = struct.unpack_from(e + "ii", raw, p + 8)
+    # metrics: (left bearing, right bearing, advance, ascent, descent)
+    fmt, e, p = table(4)
+    if fmt & 0x100:                       # compressed: 5 bytes, each + 0x80
+        n, = struct.unpack_from(e + "h", raw, p)
+        metrics = [tuple(b - 0x80 for b in raw[p + 2 + 5 * i:p + 7 + 5 * i]) for i in range(n)]
+    else:
+        n, = struct.unpack_from(e + "i", raw, p)
+        metrics = [struct.unpack_from(e + "5h", raw, p + 4 + 12 * i) for i in range(n)]
+    # bitmaps
+    fmt, e, p = table(8)
+    n, = struct.unpack_from(e + "i", raw, p)
+    offs = struct.unpack_from(e + "%di" % n, raw, p + 4)
+    p += 4 + 4 * n
+    data = raw[p + 16:p + 16 + struct.unpack_from(e + "4i", raw, p)[fmt & 3]]
+    pad, unit = 1 << (fmt & 3), 1 << ((fmt >> 4) & 3)
+    msbit, msbyte = bool(fmt & 8), bool(fmt & 4)
+
+    def glyph(i):
+        lb, rb, _, a, d = metrics[i]
+        w, h = rb - lb, a + d
+        stride = ((w + 7) // 8 + pad - 1) // pad * pad
+        rows = []
+        for r in range(h):
+            b = bytearray(data[offs[i] + r * stride:offs[i] + (r + 1) * stride])
+            if msbit != msbyte and unit > 1:   # bytes of a scan unit are swapped
+                for k in range(0, len(b), unit):
+                    b[k:k + unit] = b[k:k + unit][::-1]
+            rows.append([(b[x // 8] >> (7 - x % 8 if msbit else x % 8)) & 1 for x in range(w)])
+        return (w, h, lb, -d, rows)
+    # encodings
+    fmt, e, p = table(32)
+    min2, max2, min1, max1, _ = struct.unpack_from(e + "5h", raw, p)
+    span = max2 - min2 + 1
+    idx = struct.unpack_from(e + "%dH" % (span * (max1 - min1 + 1)), raw, p + 10)
+    glyphs = {}
+    for k, gi in enumerate(idx):
+        if gi != 0xFFFF:
+            glyphs[((k // span + min1) << 8) | (k % span + min2)] = glyph(gi)
+    return glyphs, asc, desc, xlfd
 
 
 def place(g, cw, ch, ascent):
@@ -472,14 +560,56 @@ def gen_6x8(src, out):
 
 
 def gen_8x16(src, out):
+    """The UI font: ProggyClean, a 7x13 font (ascent 10), in a 7x16 cell with
+    the baseline on row 11, so its 8-row capitals are centred where Spleen's
+    10-row ones were (rows 3-10 vs 2-11) and the layouts keep their look.
+    The ProggyClean file is labelled ISO 8859-1 but carries the Windows-1252
+    punctuation in 0x80-0x9F: those go to their Unicode code points."""
+    gl, pasc, _, xlfd = parse_pcf(fetch(src, "ProggyClean.pcf.gz"))
+    if not xlfd.lower().endswith("iso8859-1"):
+        sys.exit(f"ProggyClean: unexpected charset in {xlfd!r}")
+    w, h, base = 7, 16, 11
+    blank = lambda g: not any(any(r) for r in g[4])
+    dense = {cp: place(gl[cp], w, h, base) for cp in range(0x20, 0x100)
+             if cp in gl and not 0x7F <= cp < 0xA0}
+    ext = {}
+    for code in range(0x80, 0xA0):
+        try:
+            cp = ord(bytes([code]).decode("cp1252"))
+        except UnicodeDecodeError:
+            continue
+        if code in gl and not blank(gl[code]):
+            ext[cp] = place(gl[code], w, h, base)
+    # Long vowels (romanised Japanese: Tōkyō): ProggyClean has none, so build
+    # them its way: the acute letter (Á á ...; capitals already lowered a row
+    # for the accent) with the accent replaced by a macron.
+    for v in "AEIOUaeiou":
+        cell = [r[:] for r in dense[ord(unicodedata.normalize("NFC", v + "\u0301"))]]
+        top = 3 if v.isupper() else 4               # accent rows: 0..top
+        for r in range(top + 1):
+            cell[r] = [0] * w
+        ink = [x for r in range(top + 1, h) for x in range(w) if cell[r][x]]
+        x0, x1 = min(ink), max(ink)
+        if x1 - x0 >= 4:
+            x0, x1 = x0 + 1, x1 - 1
+        elif x1 - x0 < 2:                           # i: 3 px, centred on the stem
+            c = max(set(ink), key=ink.count)
+            x0, x1 = c - 1, c + 1
+        for x in range(x0, x1 + 1):
+            cell[top - 1][x] = 1
+        ext[ord(unicodedata.normalize("NFC", v + "\u0304"))] = cell
+    emit(os.path.join(out, "font_8x16.c"), "cz_font_8x16", "proggyclean-7x16", w, h, base, 0x20, 0xFF,
+         dense, ext, "ProggyClean, Copyright (c) 2004, 2005 Tristan Grimmer, MIT "
+         "(see gui/gfx/fonts/LICENSE-proggy.txt)", fallback="cz_font_spleen16")
+    # everything else from Spleen 8x16, drawn on the same baseline
     gl, asc, desc = parse_bdf(fetch(src, "spleen-8x16.bdf"))
-    w, h = 8, 16
-    dense = {cp: place(gl.get(cp), w, h, asc) for cp in range(0x20, 0x100) if cp in gl}
-    ext = {cp: place(g, w, h, asc) for cp, g in gl.items()
-           if cp < 0x10000 and not (0xE000 <= cp < 0xF900)}
-    emit(os.path.join(out, "font_8x16.c"), "cz_font_8x16", "spleen-8x16", w, h, asc, 0x20, 0xFF,
-         dense, ext, "Spleen 8x16, Copyright (c) 2018-2026, Frederic Cambus, BSD-2-Clause "
-         "(see gui/gfx/fonts/LICENSE-spleen.txt)", fallback="cz_font_ja12")
+    sw = 8
+    more = {cp: place(g, sw, h, asc) for cp, g in gl.items()
+            if 0x100 <= cp < 0x10000 and cp not in ext and not (0xE000 <= cp < 0xF900)}
+    emit(os.path.join(out, "font_spleen16.c"), "cz_font_spleen16", "spleen-8x16", sw, h, asc, 1, 0,
+         {}, more, "Spleen 8x16, Copyright (c) 2018-2026, Frederic Cambus, BSD-2-Clause "
+         "(see gui/gfx/fonts/LICENSE-spleen.txt); glyphs beyond Latin-1, the fallback of "
+         "cz_font_8x16", fallback="cz_font_ja12")
 
 
 def is_jis_level1(cp):

@@ -12,7 +12,8 @@ $CC -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
     "$ROOT/tests/host/gui/test_gfx.c" \
     "$ROOT/gui/gfx/gfx.c" "$ROOT/gui/gfx/text.c" \
     "$ROOT/gui/gfx/fonts/font_5x7.c" "$ROOT/gui/gfx/fonts/font_6x8.c" \
-    "$ROOT/gui/gfx/fonts/font_8x16.c" "$ROOT/gui/gfx/fonts/font_ja12.c" \
+    "$ROOT/gui/gfx/fonts/font_8x16.c" "$ROOT/gui/gfx/fonts/font_spleen16.c" \
+    "$ROOT/gui/gfx/fonts/font_ja12.c" \
     "$ROOT/lib/libc/utf8.c" \
     -o "$OUT/test_gfx"
 "$OUT/test_gfx"

@@ -371,12 +371,15 @@ static void test_targets(void)
 
 static void test_text(void)
 {
+    /* the UI font is monospaced: ProggyClean, W = 7 (the name says 8x16) */
+    const int W = cz_font_8x16.width;
     reset();
-    CHECK(cz_gfx_text_width("abc", &cz_font_8x16) == 24);
+    CHECK(W == 7 && cz_font_8x16.height == 16);
+    CHECK(cz_gfx_text_width("abc", &cz_font_8x16) == 3 * W);
     CHECK(cz_gfx_text_width("abc", &cz_font_6x8) == 18);
     CHECK(cz_gfx_text_width("abc", &cz_font_5x7) == 15);
     CHECK(cz_gfx_text_width("", &cz_font_8x16) == 0);
-    CHECK(cz_gfx_text_width("a\xCC\x81", &cz_font_8x16) == 8);            /* NFD a + acute */
+    CHECK(cz_gfx_text_width("a\xCC\x81", &cz_font_8x16) == W);            /* NFD a + acute */
     CHECK(cz_gfx_text_width("\xE3\x81\xAF\xE3\x82\x9A", &cz_font_8x16) == 12);   /* ha + handakuten -> pa */
     CHECK(cz_font_has(&cz_font_8x16, 0x3071));
     CHECK(cz_font_has(&cz_font_8x16, 0x6F22));        /* kanji via fallback */
@@ -386,14 +389,21 @@ static void test_text(void)
     CHECK(cz_font_advance(&cz_font_8x16, 0x200B) == 0);  /* zero width space */
     CHECK(cz_font_advance(&cz_font_6x8, 0x0E01) == 6);   /* missing: box, one cell */
     cz_glyph_t g;
-    CHECK(!cz_font_lookup(&cz_font_8x16, 0x0E01, &g) && g.adv == 8 && g.bits == NULL);
-    CHECK(cz_font_lookup(&cz_font_8x16, 0x65E5, &g) && g.adv == 12 && g.h == 13 && g.dy == 1);
+    CHECK(!cz_font_lookup(&cz_font_8x16, 0x0E01, &g) && g.adv == W && g.bits == NULL);
+    /* kanji: two fallbacks down (Spleen, then ja12), on the same baseline */
+    CHECK(cz_font_lookup(&cz_font_8x16, 0x65E5, &g) && g.adv == 12 && g.h == 13 &&
+          g.dy == cz_font_8x16.baseline - cz_font_ja12.baseline);
+    /* beyond Latin-1: cp1252 punctuation in ProggyClean, the rest from Spleen (8 wide) */
+    CHECK(cz_font_lookup(&cz_font_8x16, 0x2026, &g) && g.adv == W && g.dy == 0);
+    CHECK(cz_font_lookup(&cz_font_8x16, 0x014D, &g) && g.adv == W && g.dy == 0);   /* o macron */
+    CHECK(cz_font_lookup(&cz_font_8x16, 0x2192, &g) && g.adv == 8 && g.h == 16);
     /* rendering returns the end x and damages exactly the text cells */
     int x = cz_gfx_text(10, 20, "Hi!", &cz_font_8x16, 0xFFFF, 0x0001);
-    CHECK(x == 34);
-    CHECK(RECT_EQ(cz_gfx()->dirty, 10, 20, 34, 36));
-    CHECK(count_color(10, 20, 34, 36, 0xFFFF) > 20);
-    CHECK(count_color(10, 20, 34, 36, 0xFFFF) + count_color(10, 20, 34, 36, 0x0001) == 24 * 16);
+    CHECK(x == 10 + 3 * W);
+    CHECK(RECT_EQ(cz_gfx()->dirty, 10, 20, 10 + 3 * W, 36));
+    CHECK(count_color(10, 20, 10 + 3 * W, 36, 0xFFFF) > 20);
+    CHECK(count_color(10, 20, 10 + 3 * W, 36, 0xFFFF) + count_color(10, 20, 10 + 3 * W, 36, 0x0001) ==
+          3 * W * 16);
     /* transparent background */
     reset();
     cz_gfx_text(0, 0, "Hi", &cz_font_6x8, 0xFFFF, 0xFFFF);
@@ -404,16 +414,17 @@ static void test_text(void)
     CHECK(count_color(0, 0, 8, 16, 0xFFFF) > 20);
     /* right aligned / centred within the clip */
     reset();
-    CHECK(cz_gfx_text_right(100, 0, "abcd", &cz_font_8x16, 0xFFFF, 0xFFFF) == 68);
+    CHECK(cz_gfx_text_right(100, 0, "abcd", &cz_font_8x16, 0xFFFF, 0xFFFF) == 100 - 4 * W);
     cz_rect_t c = { 100, 0, 200, 20 };
     cz_gfx_set_clip(&c);
     cz_gfx()->dirty = cz_rect_xywh(0, 0, 0, 0);
     cz_gfx_text_center(0, "ab", &cz_font_8x16, 0xFFFF, 0x0002);
-    CHECK(RECT_EQ(cz_gfx()->dirty, 142, 0, 158, 16));
+    CHECK(RECT_EQ(cz_gfx()->dirty, 150 - W, 0, 150 + W, 16));
 }
 
 static void test_fit_wrap(void)
 {
+    const int W = cz_font_8x16.width;
     reset();
     const char *s = "Hello wonderful world";
     CHECK(cz_gfx_text_fit_len(s, 40, &cz_font_8x16) == 5);
@@ -421,9 +432,9 @@ static void test_fit_wrap(void)
     CHECK(cz_gfx_text_fit_len("\xE6\x97\xA5\xE6\x9C\xAC", 13, &cz_font_8x16) == 3);  /* never splits a code point */
     int end = cz_gfx_text_fit(0, 0, s, 64, &cz_font_8x16, 0xFFFF, 0xFFFF);
     CHECK(end <= 64 && end >= 56);                   /* "Hello" + ellipsis */
-    CHECK(cz_gfx_text_fit(0, 0, "short", 64, &cz_font_8x16, 0xFFFF, 0xFFFF) == 40);
-    CHECK(cz_gfx_text_width_n("abcdef", 3, &cz_font_8x16) == 24);
-    cz_rect_t box = { 0, 0, 80, 100 };              /* 10 chars per line */
+    CHECK(cz_gfx_text_fit(0, 0, "short", 64, &cz_font_8x16, 0xFFFF, 0xFFFF) == 5 * W);
+    CHECK(cz_gfx_text_width_n("abcdef", 3, &cz_font_8x16) == 3 * W);
+    cz_rect_t box = { 0, 0, 80, 100 };              /* 11 chars per line */
     CHECK(cz_gfx_text_box(&box, "Hello wonderful world", &cz_font_8x16, 1, 1, 0, 0, false) == 3);
     CHECK(cz_gfx_text_box(&box, "one\ntwo\n\nfour", &cz_font_8x16, 1, 1, 0, 0, false) == 4);
     CHECK(cz_gfx_text_box(&box, "abcdefghijklmnopqrstuvwxy", &cz_font_8x16, 1, 1, 0, 0, false) == 3);  /* hard break */

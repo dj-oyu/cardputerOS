@@ -48,7 +48,8 @@ typedef struct cz_font {
     const struct cz_font *fallback;
 } cz_font_t;
 extern const cz_font_t cz_font_6x8;     /* terminal font (53x21 chars) */
-extern const cz_font_t cz_font_8x16;    /* UI font */
+extern const cz_font_t cz_font_8x16;    /* UI font: ProggyClean, 7 px advance x 16 rows
+                                           (the name is historical; measure, don't assume 8) */
 extern const cz_font_t cz_font_5x7;     /* tiny status-bar font */
 /* 12x13 Japanese glyphs (kana, CJK punctuation, fullwidth forms, JIS level-1
  * kanji). Automatically used as the fallback of cz_font_8x16.  Optional:
