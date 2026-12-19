@@ -1,0 +1,681 @@
+/* A2DP source: AVDTP signalling (we initiate as INT, and answer as ACP when the
+ * headphones set the stream up themselves), SBC frames in RTP media packets on
+ * the AVDTP transport channel, and an audio sink (cz_audio_ops_t) that the
+ * audio core routes its output to while the stream is up (cz_audio_set_sink,
+ * drivers/audio), so the player, beeps and every other audio user play to the
+ * headphones without knowing about Bluetooth.  Routing changes requested from
+ * the RX thread (link loss, remote START/CLOSE) run in a short-lived thread:
+ * the audio core may hold its lock while a writer waits for HCI credits.
+ *
+ * Power: after 2 s without audio the stream is SUSPENDed (no media packets,
+ * the radio idles) and resumed with START on the next write. */
+#include <string.h>
+#include <cz/kernel.h>
+#include <cz/hal.h>
+#include <cz/audio_drv.h>
+#include <cz/audio_util.h>
+#include "bt_internal.h"
+#include "sbc.h"
+
+enum { AV_DISCOVER = 0x01, AV_GET_CAPS = 0x02, AV_SET_CONFIG = 0x03, AV_GET_CONFIG = 0x04,
+       AV_RECONFIG = 0x05, AV_OPEN = 0x06, AV_START = 0x07, AV_CLOSE = 0x08, AV_SUSPEND = 0x09,
+       AV_ABORT = 0x0A, AV_SECURITY = 0x0B, AV_GET_ALL_CAPS = 0x0C, AV_DELAY_REPORT = 0x0D };
+enum { MSG_CMD = 0, MSG_GEN_REJECT = 1, MSG_ACCEPT = 2, MSG_REJECT = 3 };
+enum { ST_IDLE = 0, ST_CONFIGURED = 1, ST_OPEN = 2, ST_STREAMING = 3 };
+
+#define LOCAL_SEID      1
+#define SIG_TIMEOUT_MS  3000
+#define PACE_AHEAD_MS   120       /* audio queued in the headphones before we sleep */
+#define SUSPEND_IDLE_MS 2000
+#define FRAME_SAMPLES   128       /* 16 blocks x 8 subbands */
+
+/* our SEP capabilities: SBC, 44.1/48 kHz, all channel modes, all block lengths,
+ * 8 subbands, both allocations, bitpool 2..53 */
+static const u8 our_caps[] = { 0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x3F, 0xF7, 2, 53 };
+
+static struct {
+    u16  handle;
+    u8   addr[6];
+    bt_l2cap_chan_t *sig, *media;
+    volatile int state;
+    u8   rseid;
+    u8   label;
+    volatile bool rsp_ready;
+    u8   rsp_type, rsp_sig;
+    u8   rsp[96];
+    int  rsp_len;
+    u8   cfg[4];                  /* chosen SBC codec information */
+    bt_sbc_t sbc;
+    /* audio sink */
+    volatile bool sink_want;      /* routing requested */
+    bool sink_on;                 /* routing applied */
+    volatile bool sink_worker;    /* a "bt-sink" thread is applying it */
+    bool opened;
+    u32  in_rate;
+    int  in_ch;
+    u32  frac, step;              /* 16.16 linear resampler */
+    i16  prev_s[2];
+    int  gain_q16;
+    i16  pcm[FRAME_SAMPLES * 2];
+    int  pcm_n;
+    u8   pkt[1024];
+    int  pkt_len, pkt_frames, max_frames;
+    u16  seq;
+    u32  ts;
+    u64  t0, sent;                /* pacing: stream start, samples sent */
+    u64  idle_since;
+    u32  packets;
+} a2;
+
+/* ============================ signalling ===================================== */
+static int sig_send(u8 label, u8 type, u8 sig, const u8 *d, size_t n)
+{
+    u8 b[64];
+    if (!a2.sig || n + 2 > sizeof(b))
+        return -CZ_ENOTCONN;
+    b[0] = (u8)(label << 4 | type);
+    b[1] = sig;
+    if (n)
+        memcpy(b + 2, d, n);
+    return bt_l2cap_send(a2.sig, b, n + 2);
+}
+
+static int av_cmd(u8 sig, const u8 *d, size_t n)
+{
+    a2.label = (u8)((a2.label + 1) & 0x0F);
+    a2.rsp_ready = false;
+    int r = sig_send(a2.label, MSG_CMD, sig, d, n);
+    if (r < 0)
+        return r;
+    r = BT_WAIT(a2.rsp_ready || !a2.sig, SIG_TIMEOUT_MS);
+    if (!a2.sig)
+        return -CZ_ENOTCONN;
+    if (r < 0) {
+        CZ_LOGW(BT_TAG, "avdtp signal %u: no response", sig);
+        return r;
+    }
+    if (a2.rsp_type != MSG_ACCEPT) {
+        CZ_LOGW(BT_TAG, "avdtp signal %u rejected (error 0x%02x)", sig,
+                a2.rsp_len > 0 ? a2.rsp[a2.rsp_len - 1] : 0);
+        return -CZ_EPROTO;
+    }
+    return a2.rsp_len;
+}
+
+static void set_backend(bool on);
+
+static void parse_config(const u8 *caps, size_t n)
+{
+    size_t o = 0;
+    while (o + 2 <= n) {
+        u8 cat = caps[o], l = caps[o + 1];
+        if (o + 2u + l > n)
+            break;
+        if (cat == 0x07 && l >= 6 && caps[o + 2] >> 4 == 0 && caps[o + 3] == 0x00)
+            memcpy(a2.cfg, caps + o + 4, 4);
+        o += 2u + l;
+    }
+}
+
+/* Remote (headphones) commands: we are ACP for our SBC source SEP. */
+static void acp_command(u8 label, u8 sig, const u8 *p, size_t n)
+{
+    u8 r[16];
+    switch (sig) {
+    case AV_DISCOVER:
+        r[0] = (u8)(LOCAL_SEID << 2 | (a2.state != ST_IDLE ? 2 : 0));
+        r[1] = 0x00;                         /* audio, TSEP = source */
+        sig_send(label, MSG_ACCEPT, sig, r, 2);
+        break;
+    case AV_GET_CAPS:
+    case AV_GET_ALL_CAPS:
+        sig_send(label, MSG_ACCEPT, sig, our_caps, sizeof(our_caps));
+        break;
+    case AV_SET_CONFIG:
+        if (n < 2 || a2.state != ST_IDLE) {
+            r[0] = 0x00;
+            r[1] = 0x13;                     /* SEP in use */
+            sig_send(label, MSG_REJECT, sig, r, 2);
+            break;
+        }
+        a2.rseid = p[1] >> 2;
+        parse_config(p + 2, n - 2);
+        a2.state = ST_CONFIGURED;
+        sig_send(label, MSG_ACCEPT, sig, NULL, 0);
+        break;
+    case AV_GET_CONFIG: {
+        u8 c[10] = { 0x01, 0x00, 0x07, 0x06, 0x00, 0x00 };
+        memcpy(c + 6, a2.cfg, 4);
+        sig_send(label, MSG_ACCEPT, sig, c, sizeof(c));
+        break;
+    }
+    case AV_OPEN:
+        a2.state = ST_OPEN;                  /* the remote opens the media channel next */
+        sig_send(label, MSG_ACCEPT, sig, NULL, 0);
+        break;
+    case AV_START:
+        sig_send(label, MSG_ACCEPT, sig, NULL, 0);
+        if (a2.media) {
+            a2.state = ST_STREAMING;
+            set_backend(true);
+        }
+        break;
+    case AV_SUSPEND:
+        if (a2.state == ST_STREAMING)
+            a2.state = ST_OPEN;
+        sig_send(label, MSG_ACCEPT, sig, NULL, 0);
+        break;
+    case AV_CLOSE:
+    case AV_ABORT:
+        a2.state = ST_IDLE;
+        sig_send(label, MSG_ACCEPT, sig, NULL, 0);
+        break;
+    case AV_DELAY_REPORT:
+        sig_send(label, MSG_ACCEPT, sig, NULL, 0);
+        break;
+    default:
+        sig_send(label, MSG_GEN_REJECT, sig, NULL, 0);
+        break;
+    }
+}
+
+static void sig_recv(bt_l2cap_chan_t *c, const u8 *p, size_t n)
+{
+    (void)c;
+    if (n < 2 || ((p[0] >> 2) & 3) != 0)    /* fragmented signalling not supported */
+        return;
+    u8 label = p[0] >> 4, type = p[0] & 3, sig = p[1] & 0x3F;
+    if (type == MSG_CMD) {
+        acp_command(label, sig, p + 2, n - 2);
+        return;
+    }
+    if (label != a2.label || a2.rsp_ready)
+        return;
+    a2.rsp_type = type;
+    a2.rsp_sig = sig;
+    a2.rsp_len = (int)CZ_MIN(n - 2, sizeof(a2.rsp));
+    memcpy(a2.rsp, p + 2, (size_t)a2.rsp_len);
+    a2.rsp_ready = true;
+    bt_os_wake();
+}
+
+static void media_closed(bt_l2cap_chan_t *c)
+{
+    (void)c;
+    a2.media = NULL;
+    if (a2.state >= ST_OPEN)
+        a2.state = ST_IDLE;
+    set_backend(false);
+}
+
+static void sig_closed(bt_l2cap_chan_t *c)
+{
+    (void)c;
+    a2.sig = NULL;
+    a2.state = ST_IDLE;
+    a2.rsp_ready = true;
+    bt_os_wake();
+    set_backend(false);
+}
+
+static bool avdtp_accept(bt_l2cap_chan_t *c)
+{
+    if (!a2.sig) {
+        a2.sig = c;
+        a2.handle = c->handle;
+        bt_addr_of_handle(c->handle, a2.addr);
+        c->recv = sig_recv;
+        c->closed = sig_closed;
+        a2.state = ST_IDLE;
+        return true;
+    }
+    if (!a2.media && c->handle == a2.handle && a2.state == ST_OPEN) {
+        a2.media = c;
+        c->recv = NULL;
+        c->closed = media_closed;
+        return true;
+    }
+    return false;
+}
+
+/* ============================ audio backend ================================== */
+static void stream_reset(void)
+{
+    a2.pcm_n = 0;
+    a2.pkt_len = 0;
+    a2.pkt_frames = 0;
+    a2.t0 = 0;
+    a2.sent = 0;
+    a2.frac = 0;
+    a2.prev_s[0] = a2.prev_s[1] = 0;
+}
+
+static void pkt_begin(void)
+{
+    u8 *h = a2.pkt;
+    h[0] = 0x80;                             /* RTP v2 */
+    h[1] = 0x60;                             /* payload type 96 */
+    h[2] = (u8)(a2.seq >> 8); h[3] = (u8)a2.seq;
+    h[4] = (u8)(a2.ts >> 24); h[5] = (u8)(a2.ts >> 16); h[6] = (u8)(a2.ts >> 8); h[7] = (u8)a2.ts;
+    h[8] = 0; h[9] = 0; h[10] = 0; h[11] = 1;   /* SSRC */
+    h[12] = 0;                               /* SBC payload header: frame count */
+    a2.pkt_len = 13;
+    a2.pkt_frames = 0;
+}
+
+static void pace(void)
+{
+    u32 rate = bt_sbc_rate(&a2.sbc);
+    u64 now = bt_os_ms();
+    if (!a2.t0)
+        a2.t0 = now;
+    u64 sent_ms = a2.sent * 1000u / rate;
+    i64 ahead = (i64)sent_ms - (i64)(now - a2.t0);
+    if (ahead < -300) {                      /* writer stalled (pause): restart the clock */
+        a2.t0 = now - sent_ms;
+        ahead = 0;
+    }
+    if (ahead > PACE_AHEAD_MS)
+        bt_os_sleep((u32)(ahead - PACE_AHEAD_MS + 20));
+}
+
+static int resume(void);
+
+static int pkt_send(void)
+{
+    if (!a2.pkt_frames)
+        return 0;
+    if (a2.state == ST_OPEN && resume() < 0)
+        return -CZ_EIO;
+    bt_l2cap_chan_t *m = a2.media;
+    if (a2.state != ST_STREAMING || !m)
+        return -CZ_ENOTCONN;
+    a2.pkt[12] = (u8)a2.pkt_frames;
+    int r = bt_l2cap_send(m, a2.pkt, (size_t)a2.pkt_len);
+    a2.seq++;
+    a2.ts += (u32)a2.pkt_frames * FRAME_SAMPLES;
+    a2.sent += (u64)a2.pkt_frames * FRAME_SAMPLES;
+    a2.packets++;
+    a2.pkt_len = 0;
+    a2.pkt_frames = 0;
+    pace();
+    return r;
+}
+
+static void frame_done(void)
+{
+    if (!a2.pkt_len)
+        pkt_begin();
+    a2.pkt_len += bt_sbc_encode(&a2.sbc, a2.pcm, a2.pkt + a2.pkt_len);
+    a2.pkt_frames++;
+    a2.pcm_n = 0;
+    if (a2.pkt_frames >= a2.max_frames)
+        pkt_send();
+}
+
+static void push_frame(i16 l, i16 r)
+{
+    int och = bt_sbc_channels(&a2.sbc);
+    if (a2.gain_q16 != 65536) {
+        l = (i16)(((i32)l * a2.gain_q16) >> 16);
+        r = (i16)(((i32)r * a2.gain_q16) >> 16);
+    }
+    if (och == 1) {
+        a2.pcm[a2.pcm_n] = (i16)(((i32)l + r) / 2);
+    } else {
+        a2.pcm[2 * a2.pcm_n] = l;
+        a2.pcm[2 * a2.pcm_n + 1] = r;
+    }
+    if (++a2.pcm_n == FRAME_SAMPLES)
+        frame_done();
+}
+
+static int bt_aud_open(u32 rate, int ch)
+{
+    a2.in_rate = rate ? rate : 44100;
+    a2.in_ch = ch == 1 ? 1 : 2;
+    if (a2.state < ST_OPEN)
+        return -CZ_ENOTCONN;
+    a2.step = (u32)(((u64)a2.in_rate << 16) / bt_sbc_rate(&a2.sbc));
+    a2.opened = true;
+    a2.idle_since = 0;
+    stream_reset();
+    return a2.state == ST_OPEN ? resume() : 0;
+}
+
+static int bt_aud_write(const i16 *f, size_t n)
+{
+    if (a2.state < ST_OPEN) {
+        /* stream lost, the audio core is about to be switched back to the
+         * local output: swallow the audio in real time instead of failing */
+        bt_os_sleep((u32)((u64)n * 1000u / (a2.in_rate ? a2.in_rate : 44100)));
+        return (int)n;
+    }
+    if (!a2.opened) {
+        int r = bt_aud_open(a2.in_rate ? a2.in_rate : 44100, a2.in_ch ? a2.in_ch : 2);
+        if (r < 0)
+            return r;
+    }
+    a2.idle_since = 0;
+    bool same = a2.step == 0x10000;
+    for (size_t i = 0; i < n; i++) {
+        i16 l = f[i * a2.in_ch], r = a2.in_ch == 2 ? f[i * 2 + 1] : l;
+        if (same) {
+            push_frame(l, r);
+            continue;
+        }
+        while (a2.frac < 0x10000) {          /* linear interpolation prev -> cur */
+            i32 t = (i32)(a2.frac >> 1);     /* 0..32767 */
+            push_frame((i16)(a2.prev_s[0] + (((i32)(l - a2.prev_s[0]) * t) >> 15)),
+                       (i16)(a2.prev_s[1] + (((i32)(r - a2.prev_s[1]) * t) >> 15)));
+            a2.frac += a2.step;
+        }
+        a2.frac -= 0x10000;
+        a2.prev_s[0] = l;
+        a2.prev_s[1] = r;
+    }
+    return (int)n;
+}
+
+static size_t bt_aud_queued(void)
+{
+    if (!a2.t0 || !a2.in_rate || a2.state != ST_STREAMING)
+        return 0;
+    u32 rate = bt_sbc_rate(&a2.sbc);
+    i64 ahead = (i64)(a2.sent * 1000u / rate) - (i64)(bt_os_ms() - a2.t0);
+    return ahead > 0 ? (size_t)((u64)ahead * a2.in_rate / 1000u) : 0;
+}
+
+static void bt_aud_close(void)
+{
+    if (a2.pcm_n) {                          /* pad the last SBC frame with silence */
+        while (a2.pcm_n)
+            push_frame(0, 0);
+    }
+    pkt_send();
+    a2.opened = false;
+    a2.idle_since = bt_os_ms();              /* suspended after SUSPEND_IDLE_MS */
+}
+
+static void bt_aud_set_volume(int pct)
+{
+    /* no AVRCP absolute volume: software gain on the same curve as the codec */
+    a2.gain_q16 = (int)cz_audio_volume_gain_q16(CZ_CLAMP(pct, 0, 100));
+}
+
+static bool bt_aud_headphones(void) { return true; }
+
+static const cz_audio_ops_t bt_audio_ops = {
+    .name = "bt-a2dp",
+    .open = bt_aud_open,
+    .write = bt_aud_write,
+    .queued = bt_aud_queued,
+    .close = bt_aud_close,
+    .set_volume = bt_aud_set_volume,
+    .headphones = bt_aud_headphones,
+};
+
+static void sink_apply(void)
+{
+    while (a2.sink_on != a2.sink_want) {
+        bool on = a2.sink_want;
+        if (on)
+            a2.gain_q16 = 65536;
+        int r = cz_audio_set_sink(on ? &bt_audio_ops : NULL);
+        if (r < 0)
+            CZ_LOGW(BT_TAG, "audio routing failed: %d", r);
+        a2.sink_on = on;
+        if (r < 0)
+            continue;
+        if (on)
+            CZ_LOGI(BT_TAG, "audio output -> bluetooth (SBC %u Hz %s bitpool %d, %d frames/packet)",
+                    (unsigned)bt_sbc_rate(&a2.sbc), a2.sbc.mode == SBC_MODE_JOINT ? "joint" :
+                    a2.sbc.mode == SBC_MODE_STEREO ? "stereo" :
+                    a2.sbc.mode == SBC_MODE_MONO ? "mono" : "dual", a2.sbc.bitpool, a2.max_frames);
+        else
+            CZ_LOGI(BT_TAG, "audio output -> local");
+    }
+}
+
+static void sink_thread(void *arg)
+{
+    (void)arg;
+    do {
+        a2.sink_worker = true;
+        sink_apply();
+        a2.sink_worker = false;
+    } while (a2.sink_on != a2.sink_want);
+}
+
+static void set_backend(bool on)
+{
+    if (on == a2.sink_want)
+        return;
+    a2.sink_want = on;
+    if (!on)
+        a2.opened = false;
+    bt_notify(CZ_BT_EV_AUDIO, a2.addr);
+    if (!bt_hci_in_rx())
+        sink_apply();
+    else if (!a2.sink_worker) {
+        a2.sink_worker = true;
+        if (bt_os_thread("bt-sink", sink_thread, NULL) < 0) {
+            a2.sink_worker = false;
+            sink_apply();                    /* host tests: single threaded */
+        }
+    }
+}
+
+/* ============================ stream setup (INT) ============================== */
+static void setup_encoder(void)
+{
+    u8 c0 = a2.cfg[0], c1 = a2.cfg[1];
+    int freq = c0 & 0x80 ? SBC_FREQ_16K : c0 & 0x40 ? SBC_FREQ_32K : c0 & 0x20 ? SBC_FREQ_44K1 : SBC_FREQ_48K;
+    int mode = c0 & 0x08 ? SBC_MODE_MONO : c0 & 0x04 ? SBC_MODE_DUAL : c0 & 0x02 ? SBC_MODE_STEREO : SBC_MODE_JOINT;
+    int blocks = c1 & 0x80 ? 4 : c1 & 0x40 ? 8 : c1 & 0x20 ? 12 : 16;
+    int alloc = c1 & 0x01 ? SBC_ALLOC_LOUDNESS : SBC_ALLOC_SNR;
+    int bitpool = a2.cfg[3];
+    bt_sbc_init(&a2.sbc, freq, mode, blocks, alloc, bitpool);
+    size_t fl = bt_sbc_frame_len(&a2.sbc);
+    size_t mtu = a2.media ? a2.media->rmtu : 672;
+    if (mtu > sizeof(a2.pkt))
+        mtu = sizeof(a2.pkt);
+    a2.max_frames = (int)CZ_CLAMP((mtu - 13) / fl, 1, 15);
+}
+
+static int choose_config(const u8 *caps, size_t n)
+{
+    const u8 *sbc = NULL;
+    size_t o = 0;
+    while (o + 2 <= n) {
+        u8 cat = caps[o], l = caps[o + 1];
+        if (o + 2u + l > n)
+            break;
+        if (cat == 0x07 && l >= 6 && caps[o + 2] >> 4 == 0 && caps[o + 3] == 0x00)
+            sbc = caps + o + 4;
+        o += 2u + l;
+    }
+    if (!sbc || !(sbc[1] & 0x04))
+        return -CZ_ENOSYS;                   /* no SBC with 8 subbands */
+    u8 f = sbc[0] & 0x20 ? 0x20 : sbc[0] & 0x10 ? 0x10 : sbc[0] & 0x40 ? 0x40 : 0x80;
+    u8 m = sbc[0] & 0x01 ? 0x01 : sbc[0] & 0x02 ? 0x02 : sbc[0] & 0x04 ? 0x04 : 0x08;
+    u8 b = sbc[1] & 0x10 ? 0x10 : sbc[1] & 0x20 ? 0x20 : sbc[1] & 0x40 ? 0x40 : 0x80;
+    u8 al = sbc[1] & 0x01 ? 0x01 : 0x02;
+    int maxbp = (f == 0x10 ? 51 : 53);       /* "high quality" A2DP recommendation */
+    if (m == 0x08 || m == 0x04)
+        maxbp = 31;                          /* per channel */
+    maxbp = CZ_MIN(maxbp, sbc[3]);
+    int minbp = CZ_MAX(2, sbc[2]);
+    if (maxbp < minbp)
+        return -CZ_ENOSYS;
+    a2.cfg[0] = (u8)(f | m);
+    a2.cfg[1] = (u8)(b | 0x04 | al);
+    a2.cfg[2] = (u8)minbp;
+    a2.cfg[3] = (u8)maxbp;
+    return 0;
+}
+
+static int resume(void)
+{
+    int r = av_cmd(AV_START, (u8[]){ (u8)(a2.rseid << 2) }, 1);
+    if (r < 0)
+        return r;
+    a2.state = ST_STREAMING;
+    a2.t0 = 0;
+    a2.sent = 0;
+    return 0;
+}
+
+static void teardown(void)
+{
+    set_backend(false);
+    if (a2.state >= ST_CONFIGURED && a2.sig)
+        av_cmd(AV_CLOSE, (u8[]){ (u8)(a2.rseid << 2) }, 1);
+    if (a2.media)
+        bt_l2cap_disconnect(a2.media, 1000);
+    if (a2.sig)
+        bt_l2cap_disconnect(a2.sig, 1000);
+    a2.media = NULL;
+    a2.sig = NULL;
+    a2.state = ST_IDLE;
+}
+
+int cz_bt_audio_connect(const u8 addr[6])
+{
+    int r;
+    bt_os_lock();
+    if (a2.state >= ST_OPEN && a2.sig && !memcmp(a2.addr, addr, 6)) {
+        bt_os_unlock();
+        return 0;
+    }
+    if (a2.sig)
+        teardown();
+    cz_bt_devinfo_t di;
+    bool paired = cz_bt_device_info(addr, &di) == 0 && di.d.paired;
+    r = paired ? cz_bt_connect(addr, 15000) : cz_bt_pair(addr, 30000);
+    if (r == -CZ_EAUTH && paired)
+        r = cz_bt_pair(addr, 30000);         /* the headphones forgot us */
+    if (r < 0)
+        goto out;
+    u16 h = bt_handle_of_addr(addr);
+    if (h == 0xFFFF) {
+        r = -CZ_ENOTCONN;
+        goto out;
+    }
+    memcpy(a2.addr, addr, 6);
+    a2.handle = h;
+    bt_l2cap_chan_t *c = NULL;
+    if (!a2.sig) {
+        r = bt_l2cap_connect(h, L2CAP_PSM_AVDTP, &c, 5000);
+        if (r < 0)
+            goto out;
+        a2.sig = c;
+        c->recv = sig_recv;
+        c->closed = sig_closed;
+    }
+    a2.state = ST_IDLE;
+    /* discover the sink SEP */
+    r = av_cmd(AV_DISCOVER, NULL, 0);
+    if (r < 0)
+        goto fail;
+    a2.rseid = 0;
+    for (int i = 0; i + 1 < a2.rsp_len; i += 2) {
+        u8 seid = a2.rsp[i] >> 2, inuse = (a2.rsp[i] >> 1) & 1;
+        u8 media = a2.rsp[i + 1] >> 4, tsep = (a2.rsp[i + 1] >> 3) & 1;
+        if (!inuse && media == 0 && tsep == 1) {
+            a2.rseid = seid;
+            break;
+        }
+    }
+    if (!a2.rseid) {
+        CZ_LOGW(BT_TAG, "no free audio sink endpoint");
+        r = -CZ_ENOENT;
+        goto fail;
+    }
+    u8 q[1] = { (u8)(a2.rseid << 2) };
+    r = av_cmd(AV_GET_CAPS, q, 1);
+    if (r < 0)
+        goto fail;
+    r = choose_config(a2.rsp, (size_t)a2.rsp_len);
+    if (r < 0) {
+        CZ_LOGW(BT_TAG, "sink has no usable SBC configuration");
+        goto fail;
+    }
+    u8 sc[12] = { (u8)(a2.rseid << 2), LOCAL_SEID << 2, 0x01, 0x00, 0x07, 0x06, 0x00, 0x00 };
+    memcpy(sc + 8, a2.cfg, 4);
+    r = av_cmd(AV_SET_CONFIG, sc, sizeof(sc));
+    if (r < 0)
+        goto fail;
+    a2.state = ST_CONFIGURED;
+    r = av_cmd(AV_OPEN, q, 1);
+    if (r < 0)
+        goto fail;
+    a2.state = ST_OPEN;
+    r = bt_l2cap_connect(h, L2CAP_PSM_AVDTP, &c, 5000);
+    if (r < 0)
+        goto fail;
+    a2.media = c;
+    c->recv = NULL;
+    c->closed = media_closed;
+    setup_encoder();
+    stream_reset();
+    r = resume();
+    if (r < 0)
+        goto fail;
+    set_backend(true);
+    a2.idle_since = bt_os_ms();              /* suspend if nobody plays */
+    r = 0;
+    goto out;
+fail:
+    CZ_LOGW(BT_TAG, "A2DP setup failed: %d", r);
+    teardown();
+out:
+    bt_os_unlock();
+    return r;
+}
+
+int cz_bt_audio_disconnect(void)
+{
+    bt_os_lock();
+    if (a2.sig)
+        teardown();
+    bt_os_unlock();
+    return 0;
+}
+
+bool cz_bt_audio_active(void) { return a2.state >= ST_OPEN && a2.media != NULL; }
+
+/* RX thread, after every packet / 500 ms: suspend an idle stream (battery). */
+void bt_a2dp_housekeeping(void)
+{
+    if (a2.state == ST_STREAMING && !a2.opened && a2.idle_since &&
+        bt_os_ms() - a2.idle_since > SUSPEND_IDLE_MS && a2.sig) {
+        a2.label = (u8)((a2.label + 1) & 0x0F);
+        a2.rsp_ready = true;                 /* nobody waits for this response */
+        if (sig_send(a2.label, MSG_CMD, AV_SUSPEND, (u8[]){ (u8)(a2.rseid << 2) }, 1) >= 0) {
+            a2.state = ST_OPEN;
+            CZ_LOGD(BT_TAG, "a2dp idle: stream suspended");
+        }
+        a2.idle_since = 0;
+    }
+}
+
+void bt_a2dp_conn_closed(u16 handle)
+{
+    if (a2.handle == handle && (a2.sig || a2.sink_want)) {
+        a2.sig = NULL;
+        a2.media = NULL;
+        a2.state = ST_IDLE;
+        a2.rsp_ready = true;
+        set_backend(false);
+    }
+}
+
+void bt_a2dp_init(void)
+{
+    memset(&a2, 0, sizeof(a2));
+    a2.gain_q16 = 65536;
+    bt_l2cap_register_psm(L2CAP_PSM_AVDTP, avdtp_accept);
+}
+
+u32 bt_a2dp_packets(void) { return a2.packets; }

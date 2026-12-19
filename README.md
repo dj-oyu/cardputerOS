@@ -1,0 +1,233 @@
+# CardputerOS
+
+**English** · [日本語](README.ja.md)
+
+**A small bare-metal OS for the M5Stack Cardputer Zero (Raspberry Pi CM0), built for battery life.**
+There is no Linux: the Raspberry Pi GPU firmware loads `kernel8.img`, and from then on CardputerOS
+controls the whole machine. It has WiFi, Bluetooth, SSH, music playback and Python. It runs on the
+real Cardputer Zero and in the [CardputerZero emulator](https://github.com/CardputerZero/emulator) (QEMU).
+
+> [!IMPORTANT]
+> **We only accept pull requests written by an LLM.** We merge pull requests written by AI coding
+> agents such as Claude Code or Codex, and do not accept pull requests written by hand. Agents should
+> start with [AGENTS.md](AGENTS.md). Please report bugs and suggest ideas in an issue.
+
+> [!NOTE]
+> **We are looking for human designers.** AI agents write the code, but the look of the OS needs
+> people. That covers app icons, the launcher, fonts, colours and screen layouts: the whole UI of a
+> 320×170 screen. A mockup, a sketch or a Figma link in an issue is all we need, and you don't have
+> to write any code. An agent turns the design into code.
+
+<p align="center">
+  <img src="docs/images/launcher.png" width="320" alt="Launcher">
+  <img src="docs/images/music-playing.png" width="320" alt="Music player">
+  <img src="docs/images/terminal.png" width="320" alt="Terminal">
+  <img src="docs/images/python.png" width="320" alt="Python">
+  <img src="docs/images/settings.png" width="320" alt="Settings">
+  <img src="docs/images/files.png" width="320" alt="Files">
+  <img src="docs/images/system.png" width="320" alt="System information">
+  <img src="docs/images/usb.png" width="320" alt="USB and updates">
+</p>
+
+*(Every screenshot comes from the real kernel running in the emulator.)*
+
+## Features
+
+The emulator's integration tests cover every feature. The "Device" column shows what has been checked
+on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).
+
+| Feature | What it does | Device |
+|---|---|---|
+| Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
+| Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, System | ✅ |
+| Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
+| WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on | ✅ |
+| Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
+| SSH | SSH server (ed25519 public key and password login) and SSH client (app and `ssh` command) | ✅ server |
+| Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
+| Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB | ✅ |
+| SD card | FAT32 with long and Japanese file names. Settings are saved to `/system/settings.ini` | ✅ |
+| Power saving | Over 99 % of idle time is spent in WFI. 600 MHz when idle; the display dims after 20 s and turns off after 60 s, and any key wakes it | ✅ 0.2 idle wakeups/s (current not measured yet) |
+| USB updates | Connected to a PC, the SD card becomes the USB drive `CARDPUTER`; copy an update file (`.czu`) to it to update. Two slots (A/B) and a trial boot (tryboot): if the new version does not start, the old one comes back by itself | ✅ over the USB serial console (USB-drive path not checked yet) |
+| USB serial console | From a PC, `tools/czterm.py` runs commands, transfers files and installs updates with a trial boot | ✅ |
+
+## Quick start
+
+### 1. Requirements (macOS)
+
+```sh
+brew install aarch64-elf-gcc qemu mtools ffmpeg
+```
+For Linux and other systems, see [docs/BUILD.md](docs/BUILD.md).
+
+### 2. Build
+
+```sh
+make                 # kernel -> build/default/kernel8.img
+make image           # + SD image for the emulator, build/default/sd.img (downloads the firmware the first time)
+```
+
+### 3. Run headless (QEMU)
+
+```sh
+make run             # boot log on the serial console
+make console         # interactive shell on the serial console (Ctrl-A X quits)
+python3 tools/emu/czrun.py -k build/default/kernel8.img --sd build/default/sd.img \
+    --run "wait boot complete; sleep 2; shot /tmp/screen.png"      # screenshot of the display
+```
+
+### 4. Run in the emulator (device skin, keyboard, sound, networking)
+
+```sh
+brew install cmake pkg-config sdl2 freetype libpng libslirp
+make emu             # emu/build.sh (builds the emulator and the bridge), then emu/run.sh
+```
+The emulator has a simulated WiFi access point `CardputerNet` (password `cardputer`). Join it in
+Settings > WiFi, then log in from the host with `ssh -p 2222 cardputer@127.0.0.1` (password `cardputer`).
+
+### 5. Make an SD card for the device
+
+```sh
+make release         # -> build/release/ (sdcard/ folder, zip, flashable .img)
+```
+- **Option A**: write `cardputeros-*-sd.img` with Raspberry Pi Imager, balenaEtcher or `dd`.
+- **Option B**: copy the contents of `sdcard/` to a FAT32-formatted card. This way the whole card is
+  usable.
+
+Details are in [docs/FLASHING.md](docs/FLASHING.md). The SSH password starts as `cardputer`: change it with
+`set ssh.password` or in Settings > SSH server.
+
+### 6. Update over USB (no card reader needed after the first install)
+
+`make release` also makes an update file, `build/release/cardputeros-<version>-update.czu`.
+
+1. Set the USB switch on the left side of the Cardputer Zero to **Slave**. The green light goes off;
+   when it is on, the port belongs to the USB hub. Connect the **right USB-C port** to the PC.
+2. In the launcher, open the **USB** app and choose "Connect to PC" (or type `usb drive` in the
+   Terminal). Music stops, and the SD card appears on the PC as the drive `CARDPUTER`.
+3. On the PC, run `python3 tools/usbupdate.py build/release/cardputeros-<version>-update.czu`. It finds
+   the drive, copies and checks the file, and ejects the drive. Copying the file by hand and ejecting
+   also works.
+4. The device mounts the card again and asks "Update CardputerOS 0.1 -> 0.2?". Choose **Yes**. It
+   writes and checks the new version and restarts. If the new version runs normally for about 10 s,
+   the update is final ("Updated to …").
+
+The new version goes into the other slot (A = `kernel8.img`, B = `kernel8b.img`) and is started once
+on trial (tryboot). If it hangs, crashes or loses power during the trial, the next boot starts the old
+version and shows "Update failed". `update status` shows the version, build ID and slot;
+`update rollback` goes back to the previous version.
+
+**Recovering from a PC:** open `os.txt` on the SD card in a text editor and set it to
+`kernel=kernel8.img` (slot A) or `kernel=kernel8b.img` (slot B). Without `os.txt`, the device boots
+`kernel8.img`. How it works: [docs/modules/update.md](docs/modules/update.md).
+
+**Trying it in the emulator:** with `emu/run.sh --fw` the emulator also plays the boot firmware. In
+the USB app, choose "Connect to PC", then run `python3 tools/usbupdate.py --emu <file>.czu` in another
+terminal, and the device asks "Update CardputerOS …?". The full steps are under "Trying an OS update
+over USB" in [docs/modules/emu.md](docs/modules/emu.md).
+
+### 7. Develop on the device (USB serial console)
+
+You can work on the device from a PC without swapping cards. Run `usb console on` on the device (or set
+`usb.console=1` in `settings.ini`), set the USB switch to Slave and connect the right USB-C port to the PC.
+
+```sh
+python3 tools/czterm.py ports                          # find the Cardputer Zero's port (USB ID 1209:0001)
+python3 tools/czterm.py run 'version'                  # a command's output and exit status
+python3 tools/czterm.py shell                          # interactive shell (Ctrl+] quits)
+python3 tools/czterm.py update build/default/kernel8.img   # update with a trial boot and wait until it is final
+python3 tools/czterm.py logs build/hwlogs/run1         # copy /sd/system/logs to the PC
+```
+
+While the USB console is on, the USB controller stays powered, so the battery drains a little faster.
+
+## Keys
+
+| Action | Keys |
+|---|---|
+| Arrow keys | **Fn + F** (↑) · **Fn + Z / X / C** (← ↓ →) |
+| Arrows on screens without text input (launcher, menus, lists, settings) | **F / Z / X / C** alone are ↑ ← ↓ →. To type one of these letters there, press **Aa + the key**. Text fields, Terminal, Python and SSH keep the letters. Settings > Keyboard > "Arrows without Fn" turns this off |
+| OK / back | **Enter** / **Esc** |
+| Home (back to the launcher) | **Fn + Esc** (or Fn + K) |
+| Home / End / Page Up / Page Down | Fn + K / Fn + N / Fn + L / Fn + M |
+| Play-pause / previous / next track | Fn + Q / Fn + W / Fn + E |
+| Mute / volume − / volume + | Fn + A / Fn + S / Fn + D |
+| Brightness − / + | Fn + U / Fn + I |
+| Symbols | Sym + key (`!@#$%^&*()` are Sym + digits) |
+| Capital letter / Caps Lock | tap Aa once / twice |
+| Display off / on | short press on the power button / any key |
+| Choose an app in the launcher | ← → or its first letter (Aa + the letter for apps starting with F, Z, X or C), Enter to open |
+
+Aa, Sym and Fn work three ways: tap once for the next key only, tap twice to lock, or hold while
+typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs/modules/input.md).
+
+## Designed for battery life
+
+- **Tickless + WFI:** there is no periodic timer interrupt. When no thread is ready, the CPU sleeps
+  in WFI until the next timer (over 99 % idle). On the device, idle timer wakeups are about 0.2 per
+  second.
+- **One core:** only one of the four cores runs; the others stay in the firmware's wait loop.
+- **CPU clock:** 600 MHz when idle, 1 GHz only under load (ondemand governor, via the mailbox).
+- **Display:** dims after 20 s; after 60 s the backlight goes off and the ST7789 sleeps. Music keeps
+  playing with the display off.
+- **Audio:** when nothing plays, the codec and the amplifier are powered down and I2S and DMA stop.
+- **Radios:**
+  - WiFi runs in power-save mode (PM2).
+  - Without a saved network, the radio turns off after 120 s.
+  - Bluetooth is off by default.
+- **config.txt:** 16 MB of GPU memory and the cut-down firmware. No HDMI or composite output, and
+  unneeded probes (camera, DSI, HAT EEPROM) are off. Every line of [config/config.txt](config/config.txt)
+  is commented.
+- **DMA:** display, audio and SD transfers use DMA, and the CPU sleeps in the meantime. SD completion
+  arrives as an interrupt too.
+- **Small:**
+  - `kernel8.img` is about 1.7 MiB, Python included. For comparison, Linux for the same SoC needs
+    about 79 MiB for the kernel and modules alone.
+  - The heap uses about 0.5 MiB right after boot.
+  - Details: [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
+## Documentation
+
+| | |
+|---|---|
+| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, SSH, music) |
+| [docs/BUILD.md](docs/BUILD.md) | Building, running, testing |
+| [docs/FLASHING.md](docs/FLASHING.md) | Installing on the device |
+| [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | What to check on the device and in what order, plus the device notes (Japanese) |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Size and battery measurements (Japanese) |
+| [docs/STATUS.md](docs/STATUS.md) | Status and test results per module (generated by `tools/qa.py`) |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design (threads, memory, HAL, emulator) |
+| [docs/HARDWARE.md](docs/HARDWARE.md) | Hardware (pins, devices) |
+| [docs/modules/](docs/modules/) | One document per module (API, tests, hardware notes) |
+| [AGENTS.md](AGENTS.md) | Guide for AI agents (rules, build, tests, working on the device) |
+
+## Tests
+
+```sh
+make test            # integration tests (QEMU): boot, shell, SD, saved settings, every app's screen, audio,
+                     # power, WiFi, BT, SSH, USB, updates, Python
+make test-quick      # without the slow tests
+make hosttest        # host unit tests (graphics, keyboard, crypto, codecs, SSH, terminal, FAT, USB, updates, ...)
+python3 tools/qa.py  # everything, and regenerates docs/STATUS.md
+```
+Screenshots, recordings and logs go to `build/test-artifacts/`.
+
+## Contributing
+
+- **Pull requests:** we only accept pull requests written by an LLM (see the note at the top).
+  - Point your agent at [AGENTS.md](AGENTS.md) first. It covers building, choosing tests, driving the
+    emulator, working on the device, coding conventions and the licence rules.
+  - Claude Code reads the same guide through `CLAUDE.md`.
+- **Designers:** post your designs (images, sketches, Figma links) in an issue.
+- **Bugs and ideas:** open an issue.
+- **Third-party code and fonts:**
+  - They are listed in [third_party/README.md](third_party/README.md). Only permissive licences such
+    as MIT and BSD are allowed.
+  - Firmware (the Raspberry Pi boot firmware and the WiFi/Bluetooth firmware) is downloaded by
+    `tools/fetch_firmware.py`; it is not in this repository. Its licences are copied onto the SD card.
+
+## License
+
+CardputerOS is released under the [MIT License](LICENSE). Third-party code and fonts (under
+`third_party/` and the adapted files named in [third_party/README.md](third_party/README.md)) keep
+their own licences. Downloaded firmware is not part of this repository.

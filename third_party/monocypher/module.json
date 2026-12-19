@@ -1,0 +1,4 @@
+{
+    "sources": ["monocypher.c", "optional/monocypher-ed25519.c"],
+    "include": ["third_party/monocypher"]
+}

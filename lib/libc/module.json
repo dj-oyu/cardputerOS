@@ -1,0 +1,1 @@
+{ "cflags": ["-fno-tree-loop-distribute-patterns", "-ffp-contract=off", "-frounding-math"] }

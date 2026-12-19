@@ -1,0 +1,225 @@
+# wifi: WiFi manager, emulator backend, CYW43436 driver
+
+Owner: wifi agent. Paths: `drivers/wifi/**`, `include/cz/wifi_manager.h`, `tests/host/wifi/**`.
+
+| file | what |
+|---|---|
+| `drivers/wifi/manager.c` | `cz_wifi_*` API from `wireless.h` + `wifi_manager.h`: backend dispatch, saved networks, autoconnect, reconnect with backoff, radio parking, status cache for the UI |
+| `drivers/wifi/wifi_cmd.c` | `wifi` shell command; `-D CZ_SELFTEST_WIFI` boot self test |
+| `drivers/wifi/pv_wifi.c` | emulator backend (`CZ_PLATFORM_EMU`): drives the PV mailbox `struct czpv_wifi` |
+| `drivers/wifi/cyw43/cyw43.c` | hardware backend (`CZ_PLATFORM_HW`): CYW43436 FullMAC bring-up, ioctls, events, scan, join, data path |
+| `drivers/wifi/cyw43/sdio_emmc.c` | SDIO host on the Arasan "EMMC" controller (GPIO34-39 ALT3, IRQ 62) |
+| `drivers/wifi/cyw43/cyw43_proto.c` | portable protocol layer (SDPCM, BCDC, BDC, events, escan, join state machine, NVRAM, EROM); host tested |
+
+## Using it
+
+```
+wifi                       status (same as `wifi status`)
+wifi on | off              user switch, persisted as wifi.enabled
+wifi scan                  strongest first: ssid, channel, rssi, security
+wifi connect <ssid> [pass] join; saved on success (omit pass to use the saved one)
+wifi disconnect            stays disconnected until `wifi on`, `connect` or autoconnect
+wifi save [<ssid> [pass]]  save (no args: the current network)
+wifi forget <ssid> | list
+wifi ps on | off           802.11 power save while associated (wifi.powersave)
+wifi info | debug <0-3>    driver / manager diagnostics, verbosity (wifi.debug)
+```
+
+Settings (`/sd/system/settings.ini`):
+
+| key | default | meaning |
+|---|---|---|
+| `wifi.enabled` | 1 (shipped settings.ini: 0) | user switch; 0 = radio fully off |
+| `wifi.autoconnect` | 1 | join saved networks unprompted (boot, `wifi on`); 0 = only re-join a network the user chose after it drops |
+| `wifi.net.N.ssid` / `.pass` | - | saved networks, N = 0..7, most recently used first |
+| `wifi.powersave` | 1 | PM2 while associated |
+| `wifi.idle_off_s` | 120 | power the radio down after this long unconnected (0 = never) |
+| `wifi.debug` | 0 | 1 = driver steps, 2 = + SDIO errors / fw verify, 3 = + every SDIO command |
+| `wifi.country` | (fw default) | 2-letter regulatory country (HW) |
+| `wifi.wl_on_gpio` | 41 | WL_REG_ON pin (HW). >= 128 means firmware expander GPIO (value - 128) |
+| `wifi.sdio_mhz` | 25 | SDIO clock; > 25 enables SDIO high speed (50 MHz max) (HW) |
+| `wifi.fw_dir` / `wifi.fw_name` | `/sd/firmware/brcm` / auto | firmware location / base name override: `<name>.bin` + `.txt` (+ `.clm_blob`) tried first (HW) |
+| `wifi.nvram` | auto | NVRAM file name in `wifi.fw_dir` that replaces the table's choice, e.g. `brcmfmac43436s-sdio.txt` on a board WITH an external 32 kHz LPO (HW) |
+| `wifi.poll_ms` | 0 | poll the chip every N ms instead of using the SDIO card interrupt (HW debugging) |
+| `wifi.mpc` | 1 | firmware `mpc`: radio off while not associated (HW) |
+| `wifi.nudge` | 1 | write a harmless request when an ioctl answer is late (see "Requests left queued"), 0 = off (HW) |
+
+API for other modules: `include/cz/wireless.h` (scan/connect/status/saved networks/autoconnect)
+and `include/cz/wifi_manager.h` (status bar: `cz_wifi_status_cached()` never blocks,
+`cz_wifi_status_seq()` changes on every state change, `cz_wifi_rssi_bars()`, `cz_wifi_strerror()`;
+settings UI: `cz_wifi_set_enabled()`, `cz_wifi_saved_*`, `cz_wifi_last_scan()`).
+Backends call `cz_wifi_register_backend()` at `CZ_INIT_DRIVER` and `cz_wifi_notify_link(false)` on
+link loss. Data frames go through `cz_netdev_*` (net module): the HW driver registers `wlan0`;
+in the emulator frames go over the PV net ring (`pv0`, net module) and the WiFi mailbox only
+controls association.
+
+## Manager behaviour
+
+* Radio powered lazily (first scan/connect) and parked after `wifi.idle_off_s` unconnected.
+* Boot (`CZ_INIT_NET` thread, starts after `CZ_INIT_APP`): if enabled and networks are saved,
+  scan and join the strongest visible saved network (all saved ones are tried if the scan fails).
+* Link loss: retry after 1 s, then backoff 5 s doubling up to 300 s; from 60 s the radio is parked
+  between attempts. Errors that mean "no hardware" (`-ENODEV`) or "disabled" stop the retries.
+* A user `wifi disconnect` is respected until an explicit `connect`, `wifi on` or autoconnect.
+
+## Hardware driver (CYW43436 on the CM0) - what it does
+
+Power: WL_REG_ON = **SoC GPIO41** (BT_REG_ON = GPIO42), as in the Raspberry Pi device trees for the
+CM0 and Zero 2 W (`bcm2710-rpi-cm0.dts`, `bcm2710-rpi-zero-2-w.dts`); configurable via
+`wifi.wl_on_gpio`. The GPU firmware leaves WL_REG_ON high at boot (Linux has no mmc-pwrseq for
+these boards); the driver pulses it low for 20 ms on every power-on, which is a full chip reset.
+Sleep clock: **the CM0 has no external 32.768 kHz LPO**. `bcm2710-rpi-cm0.dts` names GPIO43
+`EMMC_REENABLE_N`; only the Zero 2 W routes GPCLK2 to the radio there (`WIFI_CLK`). The chip runs on its
+internal LPO, selected by the `.nolpo.txt` NVRAM (`boardflags3=0x04000000`), exactly as Raspberry Pi
+OS does for `raspberrypi,0-compute-module`. Nobody may drive GPIO43 as GPCLK2 on this board.
+
+Bring-up: SDIO at 400 kHz (CMD0, CMD5 OCR 3.2-3.4 V, CMD3, CMD7), 4-bit bus, 25 MHz (or 50 MHz HS),
+F1/F2 block sizes 64/512, ALP clock, EROM core scan (falls back to the known 43430 layout),
+ARM CM3 halted, D11 + SOCRAM reset, 43430 bank 3 PDA cleared, firmware download over the
+32 KB backplane window (CMD53 block mode, 511-block chunks), NVRAM condensed and written to the
+end of RAM with its length token, ARM released, HT clock wait, mailbox handshake, F2 enabled,
+card interrupt (SDIO IRQ via the Arasan controller) drives the `wifi-io` thread.
+Firmware (`cyw_fw_candidates()`, first set whose `.bin` and NVRAM exist in `wifi.fw_dir`; the file
+names are the Raspberry Pi OS ones (RPi-Distro/firmware-nonfree), and `tools/fetch_firmware.py` puts them on the card):
+
+| chip id / rev (log line "chip N rev R") | part | firmware + NVRAM (+ CLM) |
+|---|---|---|
+| 43430 rev 1 | CYW43436s (CM0) | `brcmfmac43436s-sdio.bin` + `brcmfmac43436s-sdio.nolpo.txt`, then `.txt`, then the CYW43438 set `brcmfmac43430-sdio.*` |
+| 43430 rev >= 2 | CYW43436 | `brcmfmac43436-sdio.bin` + `.nolpo.txt` (then `.txt`) + `brcmfmac43436-sdio.clm_blob` |
+| 43439 | CYW43439 (CM0 variant, the Cardputer Zero) | `brcmfmac43439-sdio.*`, then `cyfmac43439-sdio.*`. NVRAM from RPi-Distro; **firmware + CLM from Infineon's WiFi Host Driver** (7.95.88, has the in-chip supplicant, see below) |
+| other / 43430 rev 0 | - | nothing (set `wifi.fw_name`) |
+
+When a CLM blob exists, it is uploaded with `clmload` in 1400-byte chunks. Without one, the firmware's built-in table is used.
+Protocol: SDPCM with credit flow control (initial window 1), BCDC ioctls/iovars (one at a time,
+0.3-1 s timeouts; clmload chunks longer), BDC data frames, async events (ethertype 0x886C) with an event mask, escan
+(results merged by SSID, strongest BSS kept, hidden SSIDs skipped, security from RSN/WPA IEs).
+Join: firmware supplicant (`wsec`, `wpa_auth`, `sup_wpa=1`, `wsec_pmk` passphrase or 64-hex PMK,
+`SET_SSID`) with a state machine on SET_SSID / AUTH / LINK / PSK_SUP / DEAUTH events; open, WPA-PSK,
+WPA2-PSK (incl. WPA2/WPA3 transition APs) and WPA3-SAE (in-chip SAE, `sae_password`). PM2 when associated with power save on; full
+power-off (WLC_DOWN, controller off, WL_REG_ON low, pins parked) when disabled or parked.
+
+### Real-hardware findings (CM0, CYW43439 rev 5, 2026-12-19)
+* **SDIO card interrupt (Arasan SDHCI)**: the card interrupt *status* must be enabled only while the
+  interrupt is armed. With `IRPT_MASK` bit 8 left on, the controller latches DAT1 activity of our own
+  CMD53 transfers as a card interrupt, and that status bit is not write-1-to-clear: every service pass
+  produced the next interrupt (CCCR pending 00, core intstatus 0, DAT1 high, INT 0x100), ~28 000 IRQs/s,
+  CPU 100 %, WLC_UP timed out. `emmc_isr` now clears both `IRPT_EN` and `IRPT_MASK` bit 8 and
+  `sdio_cardirq_arm` sets both again (Linux `sdhci_enable_sdio_irq_nolock`). Result: 15 card interrupts
+  for the whole bring-up. A guard still rate-limits wake-ups that find nothing to do (logged once, with
+  CCCR pending / intstatus / host registers at the 1st, 100th, 10 000th occurrence; `empty` in `wifi info`).
+* **sdpcm_shared on save/restore chips**: 43430/43439 keep a 64 KiB SR area at the top of RAM; the
+  firmware writes the shared pointer at `ramsize - 64 KiB - 4` (Linux `brcmf_sdio_readshared`), the
+  NVRAM token at the very top stays. `fw_diag` reads both, so the firmware console is dumped on errors.
+* WLC_UP gets 3 s (Linux: 2 s for every ioctl); on the CM0 it answers in ~20 ms.
+* **Firmware without the in-chip supplicant**: RPi-Distro's `cyfmac43439-sdio.bin` 7.95.75 is built for
+  Linux + wpa_supplicant (`sdio-g-pool-p2p-...-extsae-...`, no `idsup`): `sup_wpa` fails with
+  BCME_UNSUPPORTED (-23) and every WPA2 join failed with "I/O error". Infineon's WHD build
+  `43439A0.bin` 7.95.88 (`sdio-g-pool-p2p-idsup-idauth-...-sae-...`) has it and also does SAE in the
+  chip; `tools/fetch_firmware.py` now takes the 43439 firmware + CLM blob from there (NVRAM stays the
+  CM0 one). The driver probes `sup_wpa` after boot: without it `wifi info` says "no in-chip WPA
+  supplicant", a secured join returns -CZ_ENOSYS with a log line naming the cause.
+  Verified on HW: WPA2-PSK join, DHCP, SNTP, ping from the Mac, SSH login.
+* **WPA3-Personal** (verified on HW against a WPA3-only 2.4 GHz AP: RSN AES/AES, AKM 8, MFPR+MFPC):
+  networks that only offer SAE (RSN AKM 8/24) join with the in-chip SAE of the WHD firmware: `wsec`
+  AES, `wpa_auth` WPA3_AUTH_SAE_PSK (0x40000), `auth` 3 (SAE), `mfp` 2 (required), `sup_wpa` 1,
+  `sae_password` {u16 len, password[128]} (as WHD `whd_wifi_prepare_join`). WPA2/WPA3 transition
+  networks join as WPA2-PSK. Without in-chip SAE, a WPA3 join returns -CZ_ENOSYS with a log line.
+  Passwords up to 64 characters (the manager's limit).
+  - **Order matters**: `mfp` must come *after* `wsec` (WHD: "setting wsec will overwrite mfp in older
+    branches") and before `wpa_auth`. Sent first, the join was pruned before any frame went out:
+    `PRUNE` event reason 8 (RSN mismatch), then `SET_SSID` status 1. The sequence is now PM, INFRA,
+    AUTH, WSEC, `sup_wpa*`, (PMK | `sae_password`), AUTH again for SAE, `mfp`, WPA_AUTH, SET_SSID.
+    `mfp` is always sent for WPA3; for WPA/WPA2 only to put it back to 0 after a WPA3 join.
+  - Right after a link loss the firmware once refused `mfp` with BCME_NOTDOWN (-5): `set_mfp` then
+    leaves the network and retries, and as a last resort sets it with the interface down (WLC_DOWN/UP).
+  - Result: SAE + 4-way handshake 1.4 s after the join starts (WPA2: 2.7 s), IP 6.8 s after boot;
+    ping and SSH over the link. Re-joining the same network takes 0.5-0.6 s.
+  - `wifi debug 2` + `wifi scan` logs each BSS's capability word and its raw RSN (48), RSNXE (244) and
+    rate (1, 50) elements: this is how the AP's AKM / MFP bits were read.
+* **Requests left queued after a disassociation** (firmware 7.95.88): after leaving a network, some
+  requests (`sup_wpa`, `escan`, `WLC_SET_INFRA`, `WLC_SET_WSEC` ...) got no answer until the host wrote
+  the next frame, then both were answered in order (`stale ioctl response id N`). The chip was awake
+  (CHIPCLKCSR d2: HT available + forced, SLEEPCSR 03) and it happened with `mpc` 0 and power save off
+  too. Every re-join (`wifi connect` while connected, scan after `wifi disconnect`) failed with
+  "timed out". `wl_ioctl` now writes a harmless WLC_GET_VERSION (answer dropped as stale) when an
+  answer is 30 ms late, again at 180 ms, then every 500 ms: re-joins work, 3 nudges on the first one
+  after boot, none later. `wifi info` counts "late answers" and nudges; `wifi.nudge=0` turns it off.
+* **Reboot without leaving the network**: the first join after a silent reboot failed after the 2.5 s
+  supplicant timeout (the AP still held the old association), the retry 5 s later worked (13 s to
+  link). A shutdown hook now sends WLC_DISASSOC before reboot / power off: link 4.2 s after boot,
+  IP 7.9 s.
+
+## Tests
+
+```sh
+tests/host/wifi/run.sh            # host unit tests (cc + ASan/UBSan): 411 checks
+python3 tools/build.py -B build/wifi -j4 -D CZ_SELFTEST_WIFI
+python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
+    --expect 'wifitest: PASS' --run 'wait wifitest: (PASS|FAIL)'
+```
+
+* `test_proto`: SDPCM/BCDC/BDC encode+decode, credit window, event parsing, escan/bss_info parsing
+  (merge, security detection incl. WPA/WPA3/WEP/transition), join state machine (success, wrong
+  password, supplicant failure, no network, auth reject, timeout), SSID/PMK/country params,
+  NVRAM condensing, firmware sets per chip/rev (nolpo first, 43439, no fallback for unknown chips),
+  EROM parsing (64-bit descriptors, non-4 KiB slave regions skipped).
+* `test_manager`: the real `manager.c` with a mock backend and a fake clock: lazy power, sorting,
+  errors, saved list (order, dedupe, cap, forget), autoconnect choice, `wifi.autoconnect=0`,
+  reconnect backoff + parking, idle park, enable/disable, broken radio.
+* `test_pv`: the real `pv_wifi.c` against a simulated mailbox host (async completion, timeouts,
+  link loss detection, secret wiping, pre-connect scan).
+* QEMU (`--net`): self test passes 8/8 (scan, wrong password -201, unknown SSID -2, connect, saved,
+  DHCP 10.0.2.15, disconnect, autoconnect). Also checked by hand on an SD image: settings persist,
+  boot autoconnect, forget, `wifi off/on`.
+* `-D CZ_WIFI_HW_ON_EMU` (run **without** `--sd`): runs the cyw43 driver in QEMU against the
+  emulated Arasan controller with no SDIO card: controller init, clocking, CMD5 retries, clean
+  `-ENODEV` failure and power-down are exercised. (`build.py` does not rebuild when only `-D`
+  changes: `touch drivers/wifi/*.c drivers/wifi/cyw43/*.c` after such builds.)
+
+## Not verified / limitations
+
+* Real hardware (CM0 + CYW43439, Infineon WHD firmware): WPA2-PSK and WPA3-SAE joins, DHCP, SNTP,
+  ping, SSH, re-joins verified (see above). Not tried on HW: open and WPA(1) networks, WPA2/WPA3
+  transition APs, 50 MHz SDIO. Start debugging with `wifi debug 2` and `wifi info`.
+* PIO only (no DMA) on the SDIO data port; no rx/tx glomming; one ioctl in flight.
+* WEP is refused (`-ENOSYS`); no enterprise (802.1X); no 5 GHz (43436/43439 are 2.4 GHz); no SAE-PK,
+  no H2E-only APs checked (the RSNXE is logged at `wifi debug 2`).
+* Link-loss reconnect is only unit-tested: the emulator cannot yet drop an AP (request in
+  `docs/requests/emu.md`).
+
+## Hardware bring-up checklist
+
+Reviewed in Dec 2026 against `bcm2710-rpi-cm0.dts`, RPi-Distro/firmware-nonfree (CM0 symlinks), Linux brcmfmac
+(`chip.c`, `sdio.c`, `bcmsdh.c`, `firmware.c`) and Plan 9 `ether4330.c`/`emmc.c`. Found correct: GPIO34-39 ALT3 with
+pulls (CLK none, CMD/DAT up), 400 kHz identification, CMD5/3/7, 4-bit, 25/50 MHz, F1 64 / F2 512 block sizes,
+CMD53 byte vs block mode, R5 error bits, ALP request, the CM3/D11/SOCRAM reset, NVRAM condensing and length token,
+the HT wait, the SDPCM protocol version, hostintmask, watermark 8, F2 enable, clmload framing, SDPCM/BCDC/BDC headers,
+the credit window, event mask, escan params, and the `wsec`/`wpa_auth`/`wsec_pmk` join.
+
+Fixed in this review:
+* Firmware choice: 43430 rev 1 (the CM0's CYW43436s) used to get the CYW43438 firmware and LPO NVRAM. It now gets
+  `43436s.bin` + `43436s.nolpo.txt`. CYW43439 is recognised. Unknown chips no longer get a wrong-chip blob.
+* The docs said the LPO comes from GPCLK2/GPIO43. That is wrong for the CM0 (see "Hardware driver" above).
+* EROM: 64-bit address descriptors (`0x5|0x8`) were misparsed. Slave regions other than 4 KiB are now skipped, as in Linux.
+* SOCRAM bank count: the extra mask bit for core rev >= 23 is now applied. Bank-3 PDA is now also cleared on the 43439.
+* KSO bit set (SLEEPCSR) for SDIO core rev >= 12. Added the 65 us settle time after FORCE_ALP. SDIO intstatus is
+  cleared before the ARM is released.
+* CMD7 (R1b) without a busy-end interrupt no longer aborts enumeration. The card-interrupt status is cleared before
+  re-arming, which avoids a possible IRQ storm.
+* The NVRAM placeholder MAC (`00:90:4c:c5:12:38` or `00:90:4c:2d:a0:05`) is replaced with the board MAC from the
+  mailbox (or a locally administered one from the serial number).
+* Firmware diagnostics: on a failed bring-up, the first ioctl timeout, and `wifi info` with `wifi debug 2`, the
+  driver logs whether the firmware started. It also logs trap/assert state and the tail of the firmware console.
+* When associated with no card interrupt seen, the I/O thread polls every 50 ms and logs it once.
+
+Verify on the device, in this order (`wifi debug 2`, then `wifi on`):
+1. `chip 43430 rev 1` (or `43439`), `SOCRAM 512 KiB`, and `... brcmfmac43436s-sdio.bin + brcmfmac43436s-sdio.nolpo.txt`.
+   With "card not ready (CMD5 ...)", check WL_REG_ON = GPIO41 and the SDIO pins.
+2. "HT clock did not come up": read the `fw:` lines after it. If the log says "firmware never started (NVRAM token)",
+   the problem is the firmware/NVRAM pair or the sleep clock. Try `wifi.nvram=brcmfmac43436s-sdio.txt` only if
+   the board does have a 32 kHz LPO.
+3. A `firmware: wl0: ... version ...` line, and a MAC that is not `00:90:4c:...`.
+4. `wifi scan`, then `wifi info`. `card irqs` must grow. If it stays 0 and the log says "polling every 50 ms",
+   the SDIO card interrupt (DAT1 / IRQ 62) does not work.
+5. Join WPA2-PSK, then DHCP. After that, try `wifi.sdio_mhz=50`.
+6. A CYW43439 board needs the files from `docs/requests/review-radio.md` on the card.

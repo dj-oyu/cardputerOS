@@ -1,0 +1,4 @@
+{
+  "sources": ["source/ff.c", "source/ffunicode.c"],
+  "cflags": ["-Wno-unused-function", "-Wno-implicit-fallthrough"]
+}

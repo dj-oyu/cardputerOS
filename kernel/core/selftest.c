@@ -1,0 +1,820 @@
+/* Kernel self test, built only with -D CZ_SELFTEST (tools/build.py -D CZ_SELFTEST).
+ *
+ * Extra variants (combine with -D CZ_SELFTEST):
+ *   -D CZ_SELFTEST_CANARY   after the tests, overflow a thread stack: expect
+ *                           "KERNEL PANIC: stack overflow in thread 'canary'"
+ *   -D CZ_SELFTEST_PANIC    after the tests, panic on purpose (panic screen)
+ *   -D CZ_SELFTEST_CONSOLE  console RX echo ("console rx: '<line>'") and a
+ *                           TX burst; build with --skip services/shell so the
+ *                           shell does not compete for console input
+ * See tests/host/kernel/run.sh.
+ */
+#ifdef CZ_SELFTEST
+#include <cz/kernel.h>
+#include <cz/mem.h>
+#include <cz/mmio.h>
+#include <cz/board.h>
+#include <string.h>
+#include <stdio.h>
+#include <cz/hal.h>
+
+static int fails;
+/* QEMU wakes a vCPU halted in WFI with host timer slack (macOS: up to ~10 ms),
+ * so upper bounds on idle wakeups are generous; "never early" is strict. */
+#define SLACK_US 15000
+#define CHECK(c) do { if (!(c)) { fails++; CZ_LOGE("selftest", "FAIL %s:%d %s", __FILE__, __LINE__, #c); } } while (0)
+#define LOG(...) CZ_LOGI("selftest", __VA_ARGS__)
+
+static u32 rng_state = 0x12345678;
+static u32 rnd(void)
+{
+    rng_state ^= rng_state << 13;
+    rng_state ^= rng_state >> 17;
+    rng_state ^= rng_state << 5;
+    return rng_state;
+}
+
+/* ---- basic: sleep, waitq timeout, sem, periodic timer ----------------------- */
+static cz_waitq_t wq;
+static volatile int counter;
+static cz_sem_t sem;
+
+static void worker(void *arg)
+{
+    int id = (int)(uintptr_t)arg;
+    for (int i = 0; i < 3; i++) {
+        cz_sleep_ms(10 * (id + 1));
+        counter++;
+    }
+    cz_sem_post(&sem);
+}
+
+static void tcb(cz_timer_t *t, void *arg) { (*(int *)arg)++; }
+
+static void test_basic(void)
+{
+    u64 t0 = cz_time_us();
+    cz_sleep_ms(50);
+    u64 dt = cz_time_us() - t0;
+    CHECK(dt >= 50000 && dt < 50000 + SLACK_US);
+    LOG("sleep 50ms -> %llu us", (unsigned long long)dt);
+
+    cz_waitq_init(&wq);
+    t0 = cz_time_us();
+    int r = cz_waitq_wait(&wq, 30);
+    CHECK(r == -CZ_ETIMEDOUT);
+    CHECK(cz_time_us() - t0 >= 30000);
+    CHECK(cz_waitq_wait(&wq, 0) == -CZ_ETIMEDOUT);
+    CHECK(cz_waitq_wait_until(&wq, cz_time_us()) == -CZ_ETIMEDOUT);
+
+    cz_sem_init(&sem, 0);
+    counter = 0;
+    for (int i = 0; i < 4; i++)
+        CHECK(cz_thread_create("worker", worker, (void *)(uintptr_t)i, 0, CZ_PRIO_NORMAL) != NULL);
+    for (int i = 0; i < 4; i++)
+        CHECK(cz_sem_wait(&sem, 1000) == 0);
+    CHECK(counter == 12);
+
+    int ticks = 0;
+    cz_timer_t tm = {0};
+    cz_timer_start(&tm, 10, 10, tcb, &ticks);
+    cz_sleep_ms(105);
+    cz_timer_stop(&tm);
+    CHECK(ticks >= 9 && ticks <= 11);
+    LOG("periodic timer ticks in 105ms: %d", ticks);
+
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%d %u %x %s %5.2f %-4s| %08llx %c", -42, 42u, 0xbeef, "str", 3.14159, "ab", 0x1234ULL, 'z');
+    CHECK(strcmp(buf, "-42 42 beef str  3.14 ab  | 00001234 z") == 0);
+    LOG("printf: '%s'", buf);
+}
+
+/* Wakeup precision: lateness of 20 x 5 ms sleeps, idle (WFI) and while
+ * another thread keeps the CPU busy (no WFI).  Under QEMU the idle numbers
+ * include the host's timer slack. */
+static volatile bool spin_run;
+static void spinner(void *arg)
+{
+    while (spin_run)
+        cz_yield();
+}
+
+static void sleep_jitter(const char *what)
+{
+    u64 mn = ~0ULL, mx = 0, sum = 0;
+    for (int i = 0; i < 20; i++) {
+        u64 t0 = cz_time_us();
+        cz_sleep_us(5000);
+        u64 late = cz_time_us() - t0 - 5000;
+        sum += late;
+        if (late < mn) mn = late;
+        if (late > mx) mx = late;
+    }
+    LOG("wakeup lateness (%s): min %llu avg %llu max %llu us", what, (unsigned long long)mn,
+        (unsigned long long)(sum / 20), (unsigned long long)mx);
+}
+
+static void test_precision(void)
+{
+    sleep_jitter("idle/WFI");
+    spin_run = true;
+    cz_thread_t *t = cz_thread_create("spin", spinner, NULL, 4096, CZ_PRIO_LOW);
+    sleep_jitter("CPU busy");
+    spin_run = false;
+    cz_thread_join(t);
+}
+
+/* ---- threads: create / exit / join ------------------------------------------- */
+static volatile int tcount;
+static void short_thread(void *arg)
+{
+    int mode = (int)(uintptr_t)arg;
+    if (mode == 1)
+        cz_yield();
+    else if (mode == 2)
+        cz_sleep_ms(1);
+    tcount++;
+    if (mode == 3)
+        cz_thread_exit();
+}
+
+static void sleeper_thread(void *arg) { cz_sleep_ms((u32)(uintptr_t)arg); }
+
+static void test_threads(void)
+{
+    cz_sched_stats_t st0, st1;
+    cz_heap_stats_t h0, h1;
+    cz_sleep_ms(2);
+    cz_sched_stats(&st0);
+    cz_heap_stats(&h0);
+    u64 t0 = cz_time_us();
+    tcount = 0;
+    for (int i = 0; i < 100; i++) {
+        cz_thread_t *t = cz_thread_create("short", short_thread, (void *)(uintptr_t)(i % 4), 4096, i % 3);
+        CHECK(t != NULL);
+        cz_thread_join(t);
+        CHECK(tcount == i + 1);
+    }
+    /* batch: 20 at once, joined in reverse order */
+    cz_thread_t *ts[20];
+    for (int i = 0; i < 20; i++)
+        ts[i] = cz_thread_create("batch", short_thread, (void *)(uintptr_t)(i % 4), 4096, CZ_PRIO_NORMAL);
+    for (int i = 19; i >= 0; i--)
+        cz_thread_join(ts[i]);
+    CHECK(tcount == 120);
+    u64 dt = cz_time_us() - t0;
+
+    /* late join: the exited thread's handle must not be reused by a new one */
+    cz_thread_t *a = cz_thread_create("late", short_thread, (void *)0, 4096, CZ_PRIO_NORMAL);
+    cz_sleep_ms(3);   /* a exits and gets reaped */
+    cz_thread_t *b = cz_thread_create("other", sleeper_thread, (void *)(uintptr_t)50, 4096, CZ_PRIO_NORMAL);
+    CHECK(a != b);
+    u64 tj = cz_time_us();
+    cz_thread_join(a);
+    CHECK(cz_time_us() - tj < 2000);   /* no sleep involved */
+    cz_thread_join(b);
+    CHECK(cz_time_us() - tj >= 45000);
+    cz_thread_join(cz_thread_self());   /* must not deadlock */
+
+    cz_sleep_ms(2);   /* let the last zombies be reaped */
+    cz_sched_stats(&st1);
+    cz_heap_stats(&h1);
+    CHECK(st1.threads == st0.threads);
+    /* graveyard keeps up to 32 TCBs (~0.5 KiB each) */
+    CHECK(h1.used <= h0.used + 32 * 1024);
+    LOG("threads: 123 create/exit/join in %llu us, %llu ctx switches, heap delta %ld",
+        (unsigned long long)dt, (unsigned long long)(st1.ctx_switches - st0.ctx_switches),
+        (long)(h1.used - h0.used));
+}
+
+/* ---- mutex contention ----------------------------------------------------------- */
+static cz_mutex_t mtx;          /* zero-initialised on purpose */
+static volatile int shared, inside, violations;
+static cz_sem_t mdone;
+
+static void mutex_thread(void *arg)
+{
+    for (int i = 0; i < 200; i++) {
+        cz_mutex_lock(&mtx);
+        if (inside)
+            violations++;
+        inside = 1;
+        int v = shared;
+        if (i % 3 == 0)
+            cz_yield();
+        else if (i % 17 == 0)
+            cz_sleep_ms(1);
+        shared = v + 1;
+        inside = 0;
+        cz_mutex_unlock(&mtx);
+        if (i % 5 == 0)
+            cz_yield();
+    }
+    cz_sem_post(&mdone);
+}
+
+static void trylock_thread(void *arg) { *(volatile bool *)arg = cz_mutex_trylock(&mtx); }
+
+static void test_mutex(void)
+{
+    shared = inside = violations = 0;
+    cz_sem_init(&mdone, 0);
+    u64 t0 = cz_time_us();
+    for (int i = 0; i < 4; i++)
+        cz_thread_create("mtx", mutex_thread, NULL, 4096, i & 1 ? CZ_PRIO_NORMAL : CZ_PRIO_LOW);
+    for (int i = 0; i < 4; i++)
+        CHECK(cz_sem_wait(&mdone, 5000) == 0);
+    CHECK(shared == 800);
+    CHECK(violations == 0);
+    /* recursion + trylock from another thread */
+    cz_mutex_lock(&mtx);
+    cz_mutex_lock(&mtx);
+    CHECK(cz_mutex_trylock(&mtx));
+    volatile bool got = true;
+    cz_thread_t *t = cz_thread_create("try", trylock_thread, (void *)&got, 4096, CZ_PRIO_NORMAL);
+    cz_thread_join(t);
+    CHECK(!got);
+    cz_mutex_unlock(&mtx);
+    cz_mutex_unlock(&mtx);
+    cz_mutex_unlock(&mtx);
+    CHECK(mtx.owner == NULL);
+    LOG("mutex: 4x200 contended sections ok in %llu us", (unsigned long long)(cz_time_us() - t0));
+}
+
+/* ---- semaphore timeouts / wait_event ---------------------------------------------- */
+static cz_sem_t tsem;
+static void post_later(cz_timer_t *t, void *arg) { cz_sem_post((cz_sem_t *)arg); }
+static volatile int ev_flag;
+static cz_waitq_t ev_wq;
+static void set_flag(cz_timer_t *t, void *arg) { ev_flag = 1; cz_waitq_wake_all(&ev_wq); }
+
+static void test_sem(void)
+{
+    cz_sem_init(&tsem, 0);
+    u64 t0 = cz_time_us();
+    CHECK(cz_sem_wait(&tsem, 0) == -CZ_ETIMEDOUT);
+    CHECK(cz_time_us() - t0 < 1000);
+    t0 = cz_time_us();
+    CHECK(cz_sem_wait(&tsem, 20) == -CZ_ETIMEDOUT);
+    u64 dt = cz_time_us() - t0;
+    CHECK(dt >= 20000 && dt < 20000 + SLACK_US);
+    LOG("sem 20 ms timeout -> %llu us", (unsigned long long)dt);
+    cz_timer_t tm = {0};
+    cz_timer_start(&tm, 10, 0, post_later, &tsem);
+    t0 = cz_time_us();
+    CHECK(cz_sem_wait(&tsem, 200) == 0);
+    dt = cz_time_us() - t0;
+    CHECK(dt >= 10000 && dt < 10000 + SLACK_US);
+    for (int i = 0; i < 3; i++)
+        cz_sem_post(&tsem);
+    for (int i = 0; i < 3; i++)
+        CHECK(cz_sem_wait(&tsem, 0) == 0);
+    CHECK(cz_sem_wait(&tsem, 0) == -CZ_ETIMEDOUT);
+
+    cz_waitq_t zwq;
+    memset(&zwq, 0, sizeof(zwq));            /* zero-initialised waitq */
+    CHECK(cz_waitq_wait(&zwq, 1) == -CZ_ETIMEDOUT);
+
+    ev_flag = 0;
+    cz_waitq_init(&ev_wq);
+    cz_timer_start(&tm, 15, 0, set_flag, NULL);
+    t0 = cz_time_us();
+    CHECK(cz_wait_event(&ev_wq, ev_flag != 0, 500) == 0);
+    dt = cz_time_us() - t0;
+    CHECK(dt >= 15000 && dt < 15000 + SLACK_US);
+    t0 = cz_time_us();
+    CHECK(cz_wait_event(&ev_wq, ev_flag == 2, 10) == -CZ_ETIMEDOUT);
+    CHECK(cz_time_us() - t0 >= 10000);
+    CHECK(cz_wait_event(&ev_wq, ev_flag == 1, 0) == 0);
+    CHECK(cz_wait_event(&ev_wq, ev_flag == 2, 0) == -CZ_ETIMEDOUT);
+}
+
+/* ---- many software timers --------------------------------------------------------- */
+#define NTIMERS 64
+static struct { cz_timer_t t; u64 due, fired_at; int fired; } tms[NTIMERS];
+static void many_cb(cz_timer_t *t, void *arg)
+{
+    int i = (int)(uintptr_t)arg;
+    tms[i].fired++;
+    tms[i].fired_at = cz_time_us();
+}
+
+static void test_timers(void)
+{
+    memset(tms, 0, sizeof(tms));
+    u64 t0 = cz_time_us();
+    for (int i = 0; i < NTIMERS; i++) {
+        u32 d = 1 + (u32)((i * 37) % 60);
+        tms[i].due = t0 + d * 1000;
+        cz_timer_start(&tms[i].t, d, 0, many_cb, (void *)(uintptr_t)i);
+    }
+    for (int i = 0; i < NTIMERS; i += 4)             /* cancel a quarter */
+        cz_timer_stop(&tms[i].t);
+    cz_timer_start(&tms[1].t, 70, 0, many_cb, (void *)(uintptr_t)1);   /* re-arm while active */
+    tms[1].due = cz_time_us() + 70000;
+    cz_sleep_ms(90);
+    int ok = 0;
+    u64 worst = 0;
+    for (int i = 0; i < NTIMERS; i++) {
+        if (i % 4 == 0) {
+            CHECK(tms[i].fired == 0);
+            continue;
+        }
+        CHECK(tms[i].fired == 1);
+        CHECK(tms[i].fired_at >= tms[i].due);
+        u64 late = tms[i].fired_at - tms[i].due;
+        if (late > worst)
+            worst = late;
+        ok += tms[i].fired == 1;
+    }
+    CHECK(worst < SLACK_US);
+    LOG("timers: %d/%d fired once, worst lateness %llu us", ok, NTIMERS * 3 / 4, (unsigned long long)worst);
+}
+
+/* ---- IRQ -> thread wakeup (BCM2835 system timer channel 3) -------------------------- */
+#define ST_BASE (CZ_PERIPH_BASE + 0x3000)
+#define ST_CS   (ST_BASE + 0x00)
+#define ST_CLO  (ST_BASE + 0x04)
+#define ST_C3   (ST_BASE + 0x18)
+static cz_sem_t irq_sem;
+static volatile u64 irq_at;
+static void st3_irq(int irq, void *arg)
+{
+    mmio_write32(ST_CS, 1u << 3);
+    irq_at = cz_time_us();
+    cz_sem_post(&irq_sem);
+}
+
+static void test_irq_wake(void)
+{
+    cz_sem_init(&irq_sem, 0);
+    mmio_write32(ST_CS, 1u << 3);
+    cz_irq_register(CZ_IRQ_SYSTIMER3, st3_irq, NULL);
+    u32 c0 = cz_irq_count(CZ_IRQ_SYSTIMER3);
+    int got = 0;
+    u64 worst = 0, sum = 0;
+    for (int i = 0; i < 200; i++) {
+        u32 delay = 200 + (rnd() % 800);
+        mmio_write32(ST_C3, mmio_read32(ST_CLO) + delay);
+        if (cz_sem_wait(&irq_sem, 100) == 0) {
+            got++;
+            u64 lat = cz_time_us() - irq_at;
+            sum += lat;
+            if (lat > worst)
+                worst = lat;
+        }
+        if (i % 2)
+            cz_yield();
+    }
+    cz_irq_unregister(CZ_IRQ_SYSTIMER3);
+    CHECK(got == 200);
+    CHECK(cz_irq_count(CZ_IRQ_SYSTIMER3) - c0 == 200);
+    LOG("irq wake: %d/200 system timer IRQs woke the waiter, latency avg %llu us, worst %llu us",
+        got, (unsigned long long)(got ? sum / got : 0), (unsigned long long)worst);
+}
+
+/* ---- heap stress + benchmark ------------------------------------------------------- */
+#define SLOTS 512
+static struct { u8 *p; size_t n; u8 tag; } slot[SLOTS];
+
+static size_t rnd_size(void)
+{
+    u32 r = rnd() % 100;
+    if (r < 70) return 1 + rnd() % 256;
+    if (r < 95) return 256 + rnd() % 8192;
+    return 8192 + rnd() % (256 * 1024);
+}
+
+static bool verify(int i)
+{
+    for (size_t k = 0; k < slot[i].n; k += 1 + k / 8)
+        if (slot[i].p[k] != slot[i].tag)
+            return false;
+    return slot[i].p[slot[i].n - 1] == slot[i].tag;
+}
+
+static void test_heap(void)
+{
+    cz_heap_stats_t h0, h1;
+    CHECK(cz_heap_check() == 0);
+    cz_heap_stats(&h0);
+    memset(slot, 0, sizeof(slot));
+    int bad = 0, nmalloc = 0, nfree = 0, nrealloc = 0, nalign = 0;
+    u64 t0 = cz_time_us();
+    for (int op = 0; op < 30000; op++) {
+        int i = (int)(rnd() % SLOTS);
+        if (!slot[i].p) {
+            size_t n = rnd_size();
+            u32 kind = rnd() % 10;
+            if (kind == 0) {
+                size_t al = (size_t)64 << (rnd() % 7);   /* 64..4096 */
+                slot[i].p = cz_memalign(al, n);
+                if (slot[i].p && ((uintptr_t)slot[i].p & (al - 1)))
+                    bad++;
+                nalign++;
+            } else {
+                slot[i].p = cz_malloc(n);
+                if (slot[i].p && ((uintptr_t)slot[i].p & 31))
+                    bad++;
+                nmalloc++;
+            }
+            if (!slot[i].p) { bad++; continue; }
+            slot[i].n = n;
+            slot[i].tag = (u8)(rnd() | 1);
+            memset(slot[i].p, slot[i].tag, n);
+        } else if (rnd() % 4 == 0) {
+            if (!verify(i)) bad++;
+            size_t n = rnd_size();
+            u8 *q = cz_realloc(slot[i].p, n);
+            if (!q) { bad++; continue; }
+            size_t keep = CZ_MIN(n, slot[i].n);
+            for (size_t k = 0; k < keep; k += 97)
+                if (q[k] != slot[i].tag) { bad++; break; }
+            slot[i].p = q;
+            slot[i].n = n;
+            memset(q, slot[i].tag, n);
+            nrealloc++;
+        } else {
+            if (!verify(i)) bad++;
+            cz_free(slot[i].p);
+            slot[i].p = NULL;
+            nfree++;
+        }
+        if (op % 10000 == 9999) {
+            CHECK(cz_heap_check() == 0);
+            cz_yield();
+        }
+    }
+    for (int i = 0; i < SLOTS; i++) {
+        if (slot[i].p) {
+            if (!verify(i)) bad++;
+            cz_free(slot[i].p);
+            slot[i].p = NULL;
+        }
+    }
+    u64 dt = cz_time_us() - t0;
+    CHECK(bad == 0);
+    CHECK(cz_heap_check() == 0);
+    cz_heap_stats(&h1);
+    CHECK(h1.used == h0.used);
+    LOG("heap stress: %d malloc %d memalign %d realloc %d free, %d errors, %llu ms, peak %zu KiB",
+        nmalloc, nalign, nrealloc, nfree, bad, (unsigned long long)(dt / 1000), h1.peak_used / 1024);
+
+    /* edge cases */
+    void *z = cz_malloc(0);
+    CHECK(z != NULL);
+    cz_free(z);
+    cz_free(NULL);
+    CHECK(cz_malloc((size_t)1 << 40) == NULL);
+    CHECK(cz_calloc((size_t)1 << 40, (size_t)1 << 40) == NULL);
+    u8 *c = cz_calloc(100, 10);
+    bool zero = c != NULL;
+    for (int i = 0; c && i < 1000; i++)
+        zero &= c[i] == 0;
+    CHECK(zero);
+    CHECK(cz_malloc_usable_size(c) >= 1000);
+    cz_free(c);
+    void *dmas[16];
+    for (int i = 0; i < 16; i++) {
+        dmas[i] = cz_dma_alloc(100 + i * 300, (size_t)32 << (i % 4));
+        CHECK(dmas[i] && ((uintptr_t)dmas[i] & ((32u << (i % 4)) - 1)) == 0);
+        CHECK((uintptr_t)dmas[i] >= CZ_DMA_BASE && (uintptr_t)dmas[i] < CZ_DMA_BASE + CZ_DMA_SIZE);
+    }
+    for (int i = 0; i < 16; i++)
+        cz_dma_free(dmas[i]);
+    CHECK(cz_heap_check() == 0);
+}
+
+/* The previous allocator (first fit on an unsorted free list with boundary
+ * tags), kept here only as a benchmark baseline. */
+typedef struct lblk { size_t size, prev_size; u32 used; u32 pad; struct lblk *next, *prev; } lblk_t;
+static struct { u8 *start, *end; lblk_t head; } lh;
+static void l_unlink(lblk_t *b) { b->prev->next = b->next; b->next->prev = b->prev; }
+static void l_push(lblk_t *b) { b->next = lh.head.next; b->prev = &lh.head; lh.head.next->prev = b; lh.head.next = b; }
+static void l_init(void *mem, size_t len)
+{
+    lh.start = mem;
+    lh.end = (u8 *)mem + len;
+    lh.head.next = lh.head.prev = &lh.head;
+    lblk_t *b = mem;
+    b->size = len;
+    b->prev_size = 0;
+    b->used = 0;
+    l_push(b);
+}
+static void *l_alloc(size_t n)
+{
+    size_t need = CZ_ALIGN_UP(n + 32, (size_t)32);
+    if (need < 64) need = 64;
+    for (lblk_t *b = lh.head.next; b != &lh.head; b = b->next) {
+        if (b->size < need)
+            continue;
+        l_unlink(b);
+        if (b->size - need >= 64) {
+            lblk_t *r = (lblk_t *)((u8 *)b + need);
+            r->size = b->size - need;
+            r->prev_size = need;
+            r->used = 0;
+            lblk_t *nn = (lblk_t *)((u8 *)r + r->size);
+            if ((u8 *)nn < lh.end) nn->prev_size = r->size;
+            b->size = need;
+            l_push(r);
+        }
+        b->used = 1;
+        return (u8 *)b + 32;
+    }
+    return NULL;
+}
+static void l_free(void *p)
+{
+    lblk_t *b = (lblk_t *)((u8 *)p - 32);
+    b->used = 0;
+    lblk_t *n = (lblk_t *)((u8 *)b + b->size);
+    if ((u8 *)n < lh.end && !n->used) {
+        l_unlink(n);
+        b->size += n->size;
+        lblk_t *nn = (lblk_t *)((u8 *)b + b->size);
+        if ((u8 *)nn < lh.end) nn->prev_size = b->size;
+    }
+    if (b->prev_size) {
+        lblk_t *pv = (lblk_t *)((u8 *)b - b->prev_size);
+        if (!pv->used) {
+            pv->size += b->size;
+            lblk_t *nn = (lblk_t *)((u8 *)pv + pv->size);
+            if ((u8 *)nn < lh.end) nn->prev_size = pv->size;
+            return;
+        }
+    }
+    l_push(b);
+}
+
+static void *bench_ptr[1024];
+#define NFRAG 3000
+static void *frag_ptr[NFRAG];
+static u64 bench_worst_us;
+static u64 bench(bool tlsf, u32 seed, bool fragment, int *fails_out)
+{
+    bench_worst_us = 0;
+    memset(bench_ptr, 0, sizeof(bench_ptr));
+    rng_state = seed;
+    int nf = 0;
+    if (fragment) {
+        /* long-lived small objects with holes: thousands of small free
+         * fragments that a first-fit search has to walk past */
+        for (int i = 0; i < NFRAG; i++)
+            frag_ptr[i] = tlsf ? cz_malloc(48 + (i % 3) * 32) : l_alloc(48 + (i % 3) * 32);
+        for (int i = 0; i < NFRAG; i += 2) {
+            if (tlsf) cz_free(frag_ptr[i]); else l_free(frag_ptr[i]);
+            frag_ptr[i] = NULL;
+        }
+    }
+    u64 t0 = cz_time_us();
+    for (int op = 0; op < 40000; op++) {
+        int i = (int)(rnd() % 1024);
+        u64 o0 = cz_time_us();
+        if (bench_ptr[i]) {
+            if (tlsf) cz_free(bench_ptr[i]); else l_free(bench_ptr[i]);
+            bench_ptr[i] = NULL;
+        } else {
+            size_t n = rnd() % 8 ? 16 + rnd() % 1024 : 1024 + rnd() % 32768;
+            bench_ptr[i] = tlsf ? cz_malloc(n) : l_alloc(n);
+            nf += !bench_ptr[i];
+        }
+        u64 od = cz_time_us() - o0;
+        if (od > bench_worst_us)
+            bench_worst_us = od;
+    }
+    u64 dt = cz_time_us() - t0;
+    for (int i = 0; i < 1024; i++)
+        if (bench_ptr[i]) {
+            if (tlsf) cz_free(bench_ptr[i]); else l_free(bench_ptr[i]);
+        }
+    for (int i = 0; fragment && i < NFRAG; i++)
+        if (frag_ptr[i]) {
+            if (tlsf) cz_free(frag_ptr[i]); else l_free(frag_ptr[i]);
+        }
+    *fails_out = nf;
+    return dt;
+}
+
+static u64 irqmask_cost_ns(void)
+{
+    u64 t0 = cz_time_us();
+    for (int i = 0; i < 100000; i++) {
+        cz_irqflags_t f = cz_irq_save();
+        cz_irq_restore(f);
+    }
+    return (cz_time_us() - t0) * 1000 / 100000;
+}
+
+static void test_heap_bench(void)
+{
+    size_t arena = 32u << 20;
+    void *mem = cz_memalign(64, arena);
+    CHECK(mem != NULL);
+    if (!mem)
+        return;
+    int f1 = 0, f2 = 0, f3 = 0, f4 = 0;
+    l_init(mem, arena);
+    u64 t_tlsf = bench(true, 0xC0FFEE, false, &f1);
+    u64 w_tlsf = bench_worst_us;
+    cz_yield();
+    u64 t_ff = bench(false, 0xC0FFEE, false, &f2);
+    u64 w_ff = bench_worst_us;
+    cz_yield();
+    l_init(mem, 6u << 20);     /* tight arena: little free remainder to bump from */
+    u64 t_tlsf_fr = bench(true, 0xBEEF, true, &f3);
+    u64 w_tlsf_fr = bench_worst_us;
+    cz_yield();
+    u64 t_ff_fr = bench(false, 0xBEEF, true, &f4);
+    u64 w_ff_fr = bench_worst_us;
+    cz_free(mem);
+    CHECK(f1 == 0 && f2 == 0 && f3 == 0);
+    if (f4)
+        LOG("heap bench: old first-fit failed %d allocations in the tight arena", f4);
+    CHECK(cz_heap_check() == 0);
+    LOG("heap bench, 40000 random ops (avg ns/op incl. timing, worst us): TLSF %llu/%llu, old first-fit %llu/%llu",
+        (unsigned long long)(t_tlsf * 1000 / 40000), (unsigned long long)w_tlsf,
+        (unsigned long long)(t_ff * 1000 / 40000), (unsigned long long)w_ff);
+    LOG("heap bench, tight 6 MiB arena + 1500 holes: TLSF %llu/%llu, old first-fit %llu/%llu (irq mask+restore %llu ns)",
+        (unsigned long long)(t_tlsf_fr * 1000 / 40000), (unsigned long long)w_tlsf_fr,
+        (unsigned long long)(t_ff_fr * 1000 / 40000), (unsigned long long)w_ff_fr,
+        (unsigned long long)irqmask_cost_ns());
+}
+
+/* ---- statistics + idle ------------------------------------------------------------- */
+static void pingpong(void *arg)
+{
+    for (int i = 0; i < 50; i++)
+        cz_yield();
+}
+
+static void test_stats(void)
+{
+    cz_sched_stats_t a, b;
+    cz_sched_stats(&a);
+    cz_thread_t *t = cz_thread_create("pingpong", pingpong, NULL, 4096, CZ_PRIO_NORMAL);
+    for (int i = 0; i < 50; i++)
+        cz_yield();
+    cz_thread_join(t);
+    cz_sched_stats(&b);
+    CHECK(b.ctx_switches - a.ctx_switches >= 50);
+    CHECK(cz_irq_count(CZ_IRQ_LOCAL_CNTV) > 0);
+    CHECK(b.irqs >= cz_irq_count(CZ_IRQ_LOCAL_CNTV));
+    CHECK(b.load_permille <= 1000);
+    CHECK(b.idle_us <= b.uptime_us);
+    cz_stack_check();
+    cz_mem_layout_t ml;
+    cz_mem_layout(&ml);
+    CHECK(ml.ram_size >= CZ_DMA_BASE + CZ_DMA_SIZE);
+    CHECK(ml.heap_start < ml.heap_end && ml.heap_end <= ml.dma_start);
+    LOG("layout: RAM %lx heap %lx-%lx heap2 %lx-%lx dma %lx-%lx pv %lx-%lx",
+        (unsigned long)ml.ram_size, (unsigned long)ml.heap_start, (unsigned long)ml.heap_end,
+        (unsigned long)ml.heap2_start, (unsigned long)ml.heap2_end, (unsigned long)ml.dma_start,
+        (unsigned long)ml.dma_end, (unsigned long)ml.pv_start, (unsigned long)ml.pv_end);
+}
+
+/* Battery: measure what happens while this thread sleeps 1 s.  With nothing
+ * else scheduled the CPU must stay in WFI with a single timer wakeup (plus
+ * the 10 ms PV poll in the emulator and whatever other modules schedule). */
+static void test_idle(void)
+{
+    cz_sched_stats_t a, b;
+    cz_sleep_ms(20);
+    cz_sched_stats(&a);
+    cz_sleep_ms(1000);
+    cz_sched_stats(&b);
+    u64 span = b.uptime_us - a.uptime_us;
+    u64 idle = b.idle_us - a.idle_us;
+    u32 permille = (u32)(idle * 1000 / span);
+    LOG("idle test: %u.%u%% idle over %llu ms, %llu timer wakeups, %llu irqs, %llu ctx switches, load %u.%u%%",
+        permille / 10, permille % 10, (unsigned long long)(span / 1000),
+        (unsigned long long)(b.timer_irqs - a.timer_irqs), (unsigned long long)(b.irqs - a.irqs),
+        (unsigned long long)(b.ctx_switches - a.ctx_switches), b.load_permille / 10, b.load_permille % 10);
+    CHECK(permille >= 950);
+    if (cz_platform() == CZ_PLATFORM_QEMU) {
+        /* no PV poll: only our own wakeup (other modules may add a few) */
+        LOG("idle test (no PV): %s", b.timer_irqs - a.timer_irqs <= 3 ? "tickless OK" : "periodic wakeups present");
+    }
+}
+
+#ifdef CZ_SELFTEST_CONSOLE
+static void console_echo(void *arg)
+{
+    char line[128];
+    size_t n = 0;
+    for (;;) {
+        char buf[32];
+        int r = cz_console_read(buf, sizeof(buf), -1);
+        for (int i = 0; i < r; i++) {
+            if (buf[i] == '\r' || buf[i] == '\n') {
+                line[n] = 0;
+                if (n)
+                    LOG("console rx: '%s'", line);
+                n = 0;
+            } else if (n < sizeof(line) - 1) {
+                line[n++] = buf[i];
+            }
+        }
+    }
+}
+
+static void console_burst(void)
+{
+    /* 400 lines (22 KB > 16 KiB TX ring) from a thread: must arrive complete
+     * and in order; the writer blocks while the TX interrupt drains. */
+    extern u32 cz__console_tx_blocked_waits(void);
+    char l[64];
+    u32 irq0 = cz_irq_count(CZ_IRQ_UART0);
+    u32 w0 = cz__console_tx_blocked_waits();
+    u64 t0 = cz_time_us();
+    for (int i = 0; i < 200; i++) {
+        int n = snprintf(l, sizeof(l), "burst %03d 0123456789abcdefghijklmnopqrstuvwxyz\n", i);
+        cz_console_write(l, (size_t)n);
+    }
+    /* then 200 lines (~20 KB with CRLF) in ONE call: fills the 16 KiB ring,
+     * the writer must block until the TX interrupt makes room */
+    static char big[200 * 100];
+    size_t len = 0;
+    for (int i = 200; i < 400; i++)
+        len += (size_t)snprintf(big + len, sizeof(big) - len,
+                                "burst %03d 0123456789abcdefghijklmnopqrstuvwxyz%048d\n", i, i);
+    cz_console_write(big, len);
+    cz_console_flush(2000);
+    cz_sched_stats_t st;
+    cz_sched_stats(&st);
+    LOG("console burst done in %llu us (uart0 irqs %u, writer blocked %u times, tx dropped %u)",
+        (unsigned long long)(cz_time_us() - t0), cz_irq_count(CZ_IRQ_UART0) - irq0,
+        cz__console_tx_blocked_waits() - w0, st.console_tx_dropped);
+}
+#endif
+
+#ifdef CZ_SELFTEST_CANARY
+static int __attribute__((noinline)) eat_stack(int depth)
+{
+    volatile u8 buf[256];
+    memset((void *)buf, depth, sizeof(buf));
+    cz_yield();          /* the canary is checked whenever we are switched out */
+    return buf[depth % 256] + (depth < 1000 ? eat_stack(depth + 1) : 0);
+}
+static void canary_thread(void *arg)
+{
+    LOG("canary: overflowing a 4 KiB stack...");
+    eat_stack(0);
+    LOG("canary: NOT DETECTED");
+}
+#endif
+
+static void selftest_thread(void *arg)
+{
+    test_basic();
+    test_precision();
+    test_threads();
+    test_mutex();
+    test_sem();
+    test_timers();
+    test_irq_wake();
+    test_heap();
+    test_heap_bench();
+    test_stats();
+    test_idle();
+
+    cz_thread_info_t ti[24];
+    int n = cz_thread_list(ti, 24);
+    for (int i = 0; i < n; i++)
+        LOG("thread %-10s state=%d cpu=%lluus stack %zu/%zu", ti[i].name, ti[i].state,
+            (unsigned long long)ti[i].cpu_us, ti[i].stack_used_max, ti[i].stack_size);
+    LOG("%s (%d failures)", fails ? "SELFTEST FAILED" : "SELFTEST PASSED", fails);
+
+#ifdef CZ_SELFTEST_CONSOLE
+    cz_thread_create("conecho", console_echo, NULL, 8192, CZ_PRIO_NORMAL);
+    console_burst();
+#endif
+#ifdef CZ_SELFTEST_CANARY
+    cz_thread_create("canary", canary_thread, NULL, 4096, CZ_PRIO_NORMAL);
+#endif
+#ifdef CZ_SELFTEST_PANIC
+    cz_sleep_ms(100);
+    cz_panic("selftest: deliberate panic to test the panic screen (%d failures)", fails);
+#endif
+
+    /* display + input smoke test (PV or real hardware) */
+    static u16 fb[320 * 170];
+    for (int y = 0; y < 170; y++)
+        for (int x = 0; x < 320; x++)
+            fb[y * 320 + x] = (u16)(((x * 31 / 319) << 11) | ((y * 63 / 169) << 5) | (((x + y) / 16) & 1 ? 31 : 0));
+    LOG("display flush: %d", cz_display_flush(fb, NULL));
+    for (;;) {
+        cz_key_event_t ev;
+        if (cz_input_get(&ev, -1) == 1)
+            LOG("key code=%u action=%u mods=%x ch=%u", ev.code, ev.action, ev.mods, (unsigned)ev.ch);
+    }
+}
+
+static int selftest_init(void)
+{
+    cz_thread_create("selftest", selftest_thread, NULL, 0, CZ_PRIO_NORMAL);
+    return 0;
+}
+CZ_INIT(selftest_init, CZ_INIT_APP);
+#endif

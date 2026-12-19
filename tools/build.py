@@ -1,0 +1,459 @@
+#!/usr/bin/env python3
+"""CardputerOS build driver (stdlib only).
+
+Why not plain make: many people (and agents) work on different modules at the
+same time.  A module that does not compile must not stop everybody else from
+linking and booting.  So this driver:
+
+  * discovers modules: every directory holding a `module.json` file
+    (nested modules are allowed; a parent module never compiles the files of a
+    nested module),
+  * compiles each module's .c/.S files into build/<variant>/obj/...,
+  * archives every module that compiled cleanly into lib<module>.a,
+  * links all archives with --whole-archive (so initcall/app/shell-command
+    sections are kept and strong symbols override the weak stubs in
+    kernel/stubs).  A module that fails keeps its previous archive (if any)
+    and the failure is reported; --strict turns failures into an error.
+
+module.json (all keys optional):
+  {
+    "cflags":  ["-DFOO=1"],          extra flags for this module only
+    "include": ["third_party/lwip/src/include"],  extra -I (repo relative)
+    "exclude": ["host/*", "*_test.c"],            fnmatch on module-relative path
+    "sources": ["a.c", "b.S"],        explicit list instead of auto discovery
+    "public_include": ["src/include"] added to -I of EVERY module
+    "disabled": false,
+    "generate": "tools/gen.py"        build-time generator, run before the
+                                      module compiles (see run_generator())
+  }
+
+"generate": the script is run as
+    python3 SCRIPT --module DIR --out build/<v>/gen/<module> --cc CC
+                   --port-sources FILE -j N -- <the module's cflags>
+(--port-sources lists the module's own sources, one per line).  It writes
+headers / sources under --out (only when their content changes, so nothing is
+rebuilt needlessly) and prints, as the LAST line of stdout, a JSON object
+{"sources": [extra source files, absolute or repo relative],
+ "include": [extra -I directories]}.  A non-zero exit fails the module.
+lib/python uses it for MicroPython's generated headers (tools/mpy_genhdr.py).
+
+Usage:
+  python3 tools/build.py                 # build default variant (build/default)
+  python3 tools/build.py -B build/me     # private build dir (use one per agent!)
+  python3 tools/build.py --only kernel/core,drivers/soc
+  python3 tools/build.py --strict        # fail if any module fails
+  python3 tools/build.py --list          # list modules
+  python3 tools/build.py clean
+"""
+import argparse
+import fnmatch
+import json
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SEARCH_ROOTS = ["kernel", "lib", "drivers", "fs", "net", "gui", "services", "apps", "third_party"]
+SKIP_DIR_NAMES = {"host", "tests", ".git", "build"}
+
+CROSS = os.environ.get("CROSS", "aarch64-elf-")
+CC = CROSS + "gcc"
+AR = CROSS + "ar"
+OBJCOPY = CROSS + "objcopy"
+SIZE = CROSS + "size"
+NM = CROSS + "nm"
+
+# Cortex-A53 errata 835769 / 843419: compiler and linker workarounds (as Linux).
+ARCH_FLAGS = ["-mcpu=cortex-a53+nocrypto", "-mabi=lp64",
+              "-mfix-cortex-a53-835769", "-mfix-cortex-a53-843419"]
+BASE_CFLAGS = ARCH_FLAGS + [
+    "-O2", "-g", "-std=gnu11",
+    "-ffreestanding", "-nostdinc", "-fno-stack-protector", "-fno-common",
+    "-fno-pic", "-fno-pie", "-ffunction-sections", "-fdata-sections",
+    "-fno-omit-frame-pointer",
+    "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare",
+    "-Wno-missing-field-initializers", "-Werror=implicit-function-declaration",
+    "-Werror=return-type", "-Werror=incompatible-pointer-types",
+    "-D__CARDPUTER_OS__=1",
+]
+BASE_ASFLAGS = ARCH_FLAGS + ["-g", "-D__ASSEMBLY__", "-D__CARDPUTER_OS__=1"]
+
+
+def sh(cmd, **kw):
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+
+
+def gcc_include():
+    r = sh([CC, "-print-file-name=include"])
+    return r.stdout.strip()
+
+
+def libgcc():
+    return sh([CC, "-print-libgcc-file-name"]).stdout.strip()
+
+
+class Module:
+    def __init__(self, rel):
+        self.rel = rel  # repo-relative dir
+        self.name = rel.replace("/", "_")
+        path = os.path.join(ROOT, rel, "module.json")
+        try:
+            with open(path) as f:
+                txt = f.read().strip()
+            self.cfg = json.loads(txt) if txt else {}
+        except Exception as e:  # broken module.json -> module fails
+            self.cfg = {}
+            self.cfg_error = f"{path}: {e}"
+        else:
+            self.cfg_error = None
+        self.sources = []
+        self.failed = False
+        self.errors = []
+
+
+def discover_modules():
+    mods = []
+    for top in SEARCH_ROOTS:
+        base = os.path.join(ROOT, top)
+        if not os.path.isdir(base):
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES and not d.startswith("."))
+            if "module.json" in filenames:
+                mods.append(Module(os.path.relpath(dirpath, ROOT)))
+    mod_dirs = {m.rel for m in mods}
+    for m in mods:
+        if m.cfg.get("sources"):
+            m.sources = [os.path.normpath(os.path.join(m.rel, s)) for s in m.cfg["sources"]]
+            continue
+        excl = m.cfg.get("exclude", [])
+        srcs = []
+        base = os.path.join(ROOT, m.rel)
+        for dirpath, dirnames, filenames in os.walk(base):
+            relp = os.path.relpath(dirpath, ROOT)
+            keep = []
+            for d in sorted(dirnames):
+                sub = os.path.normpath(os.path.join(relp, d))
+                if d in SKIP_DIR_NAMES or d.startswith(".") or sub in mod_dirs:
+                    continue
+                keep.append(d)
+            dirnames[:] = keep
+            for fn in sorted(filenames):
+                if not (fn.endswith(".c") or fn.endswith(".S")):
+                    continue
+                full = os.path.normpath(os.path.join(relp, fn))
+                modrel = os.path.relpath(full, m.rel)
+                if any(fnmatch.fnmatch(modrel, p) for p in excl):
+                    continue
+                srcs.append(full)
+        m.sources = srcs
+    return mods
+
+
+def run_generator(m, bdir, args, cflags, minc):
+    """module.json "generate": "tools/x.py" runs before the module is compiled.
+    The script gets the module's own sources and the compile flags, writes
+    whatever it generates under build/<variant>/gen/<module>/ and prints, as
+    the last line of its output, {"sources": [...], "include": [...]}: extra
+    sources to compile into the module (repo relative, e.g. vendored upstream
+    files or generated .c) and extra include dirs.  Used by lib/python
+    (MicroPython: tools/mpy_genhdr.py).  Returns False if it failed."""
+    gout = os.path.join(bdir, "gen", m.name)
+    os.makedirs(gout, exist_ok=True)
+    lst = os.path.join(gout, "port-sources.txt")
+    with open(lst, "w") as f:
+        f.write("\n".join(m.sources) + "\n")
+    gflags = cflags + ["-I" + gout]
+    cmd = [sys.executable, m.cfg["generate"], "--module", m.rel, "--out", gout, "--cc", CC,
+           "--port-sources", lst, "-j", str(args.jobs), "--"] + gflags
+    r = sh(cmd)
+    lines = r.stdout.strip().splitlines()
+    info = None
+    if r.returncode == 0 and lines:
+        try:
+            info = json.loads(lines[-1])
+        except ValueError:
+            info = None
+    if info is None:
+        m.failed = True
+        m.errors.append(f"generator {m.cfg['generate']} failed (exit {r.returncode}):\n{r.stdout}")
+        return False
+    if len(lines) > 1:
+        print("\n".join(lines[:-1]))
+    own = set(m.sources)
+    m.sources = m.sources + [os.path.normpath(s) for s in info.get("sources", []) if s not in own]
+    minc.extend("-I" + os.path.normpath(p) for p in info.get("include", []))
+    # one archive per module: object basenames must be unique or `ar r` drops members
+    seen = {}
+    for s in m.sources:
+        b = os.path.basename(s)
+        if b in seen:
+            m.failed = True
+            m.errors.append(f"{m.rel}: two sources named {b}: {seen[b]} and {s}")
+            return False
+        seen[b] = s
+    return True
+
+
+def _cmd_sig(cmd):
+    return " ".join(cmd) + "\n"
+
+
+def needs_rebuild(obj, dep, src, cmd=None):
+    if not os.path.exists(obj) or not os.path.exists(dep):
+        return True
+    if cmd is not None:
+        # rebuild when the command line changed (e.g. a different -D set)
+        try:
+            with open(obj + ".cmd") as f:
+                if f.read() != _cmd_sig(cmd):
+                    return True
+        except OSError:
+            return True
+    ot = os.path.getmtime(obj)
+    if os.path.getmtime(src) > ot:
+        return True
+    try:
+        with open(dep) as f:
+            txt = f.read().replace("\\\n", " ")
+    except OSError:
+        return True
+    parts = txt.split(":", 1)
+    if len(parts) < 2:
+        return True
+    for line in txt.splitlines():
+        if ":" not in line:
+            continue
+        rhs = line.split(":", 1)[1]
+        for d in rhs.split():
+            if d and os.path.exists(d) and os.path.getmtime(d) > ot:
+                return True
+            if d and not os.path.exists(d) and not d.endswith(":"):
+                return True
+        break  # only the first rule lists real prerequisites
+    return False
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("action", nargs="?", default="build", choices=["build", "clean", "list"])
+    ap.add_argument("-B", "--build-dir", default=os.environ.get("CZ_BUILD", "build/default"))
+    ap.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
+    ap.add_argument("--only", default="", help="comma separated module dirs to (re)compile; others reuse archives")
+    ap.add_argument("--skip", default="", help="comma separated module dirs to leave out of the link")
+    ap.add_argument("--strict", action="store_true")
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
+    args = ap.parse_args()
+
+    os.chdir(ROOT)
+    bdir = args.build_dir
+    if args.action == "clean":
+        shutil.rmtree(bdir, ignore_errors=True)
+        print(f"removed {bdir}")
+        return 0
+
+    mods = [m for m in discover_modules() if not m.cfg.get("disabled")]
+    if args.action == "list" or args.list:
+        for m in mods:
+            print(f"{m.rel:40s} {len(m.sources):4d} files")
+        return 0
+
+    skip = {s.strip().rstrip("/") for s in args.skip.split(",") if s.strip()}
+    only = {s.strip().rstrip("/") for s in args.only.split(",") if s.strip()}
+    mods = [m for m in mods if m.rel not in skip]
+
+    incs = ["-Iinclude", "-Iinclude/libc", "-isystem", gcc_include()]
+    for m in mods:
+        for p in m.cfg.get("public_include", []):
+            incs.append("-I" + os.path.normpath(os.path.join(m.rel, p)))
+    extra_d = ["-D" + d for d in args.D]
+
+    objdir = os.path.join(bdir, "obj")
+    libdir = os.path.join(bdir, "lib")
+    os.makedirs(libdir, exist_ok=True)
+
+    jobs = []
+    for m in mods:
+        if m.cfg_error:
+            m.failed = True
+            m.errors.append(m.cfg_error)
+            continue
+        if only and m.rel not in only:
+            continue
+        mflags = list(m.cfg.get("cflags", []))
+        minc = ["-I" + os.path.normpath(p) for p in m.cfg.get("include", [])]
+        if m.cfg.get("generate") and not run_generator(m, bdir, args, BASE_CFLAGS + incs + minc + mflags + extra_d, minc):
+            continue
+        for src in m.sources:
+            obj = os.path.join(objdir, src + ".o")
+            dep = os.path.join(objdir, src + ".d")
+            os.makedirs(os.path.dirname(obj), exist_ok=True)
+            if src.endswith(".S"):
+                flags = BASE_ASFLAGS + incs + minc + mflags + extra_d
+            else:
+                flags = BASE_CFLAGS + incs + minc + mflags + extra_d
+            cmd = [CC] + flags + ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
+            jobs.append((m, src, obj, dep, cmd))
+
+    def run(job):
+        m, src, obj, dep, cmd = job
+        if not needs_rebuild(obj, dep, src, cmd):
+            return (job, None, False)
+        if args.verbose:
+            print(" ".join(cmd))
+        r = sh(cmd)
+        if r.returncode != 0:
+            try:
+                os.remove(obj)
+            except OSError:
+                pass
+            return (job, r.stdout, True)
+        try:
+            with open(obj + ".cmd", "w") as f:
+                f.write(_cmd_sig(cmd))
+        except OSError:
+            pass
+        if r.stdout.strip():
+            return (job, r.stdout, False)  # warnings
+        return (job, "", False) if False else (job, None, False)
+
+    compiled = 0
+    with ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        for job, out, failed in ex.map(run, jobs):
+            m = job[0]
+            if failed:
+                m.failed = True
+                m.errors.append(out)
+            elif out:
+                sys.stdout.write(out)
+
+    # archive modules
+    linked = []
+    failed_mods = []
+    for m in mods:
+        lib = os.path.join(libdir, f"lib{m.name}.a")
+        if m.failed:
+            failed_mods.append(m)
+            if os.path.exists(lib):
+                linked.append(lib)
+            continue
+        if only and m.rel not in only:
+            if os.path.exists(lib):
+                linked.append(lib)
+            continue
+        objs = [os.path.join(objdir, s + ".o") for s in m.sources]
+        if not objs:
+            continue
+        newest = max(os.path.getmtime(o) for o in objs)
+        if not os.path.exists(lib) or os.path.getmtime(lib) < newest or _lib_members_changed(lib, objs):
+            tmp = lib + ".tmp"
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            r = sh([AR, "rcsD", tmp] + objs)
+            if r.returncode != 0:
+                m.failed = True
+                m.errors.append(r.stdout)
+                failed_mods.append(m)
+                if os.path.exists(lib):
+                    linked.append(lib)
+                continue
+            os.replace(tmp, lib)
+            _write_members(lib, objs)
+            compiled += 1
+        linked.append(lib)
+
+    for m in failed_mods:
+        print(f"\n==== MODULE FAILED: {m.rel} ====")
+        for e in m.errors:
+            sys.stdout.write(e if e.endswith("\n") else e + "\n")
+    if failed_mods:
+        print("\nFAILED MODULES: " + ", ".join(m.rel for m in failed_mods)
+              + "  (previous archives, if any, were linked instead)")
+
+    # link
+    elf = os.path.join(bdir, "kernel8.elf")
+    img = os.path.join(bdir, "kernel8.img")
+    mapf = os.path.join(bdir, "kernel8.map")
+    ld = ["-T", "kernel/arch/linker.ld", "-nostdlib", "-static", "-Wl,--gc-sections",
+          "-Wl,-Map=" + mapf, "-Wl,--no-warn-rwx-segments", "-Wl,-z,max-page-size=4096"]
+    if not args.strict:
+        # Tolerate symbols of modules that are not written yet: they resolve to
+        # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
+        ld += ["-Wl,--unresolved-symbols=ignore-all"]
+    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf, "-Wl,--whole-archive"] + linked + \
+          ["-Wl,--no-whole-archive", libgcc()]
+    r = sh(cmd)
+    if r.returncode != 0:
+        sys.stdout.write(r.stdout)
+        print("LINK FAILED")
+        return 2
+    if r.stdout.strip():
+        sys.stdout.write(r.stdout)
+    und = sh([NM, "-u", elf]).stdout.split()
+    und = [u for u in und if u not in ("U", "w")]
+    if und:
+        print("UNRESOLVED SYMBOLS (call -> fault at address 0): " + " ".join(sorted(set(und))))
+        if args.strict:
+            return 1
+    r = sh([OBJCOPY, "-O", "binary", elf, img])
+    if r.returncode != 0:
+        sys.stdout.write(r.stdout)
+        return 2
+    bid = stamp_build_id(elf, img)
+    sz = sh([SIZE, elf]).stdout.strip().splitlines()
+    print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
+          + (f"  build-id {bid}" if bid else ""))
+    if failed_mods and args.strict:
+        return 1
+    return 0
+
+
+BUILD_ID_PLACEHOLDER = b"CZBUILDID=" + b"0" * 16 + b"\0"
+
+
+def stamp_build_id(elf, img):
+    """Give every link its own build id: replace the zeros of the placeholder
+    marker (services/update/buildid.c) in kernel8.elf and kernel8.img with 16
+    random hex digits.  The kernel reports it (cz_build_id()), the updater
+    uses it to recognise its trial boot (docs/modules/update.md)."""
+    bid = os.urandom(8).hex()
+    where = []
+    for path in (elf, img):
+        with open(path, "rb") as f:
+            data = f.read()
+        i = data.find(BUILD_ID_PLACEHOLDER)
+        if i < 0 or data.find(BUILD_ID_PLACEHOLDER, i + 1) >= 0:
+            return None                  # no (or an ambiguous) marker: module not linked
+        where.append((path, i))
+    for path, i in where:
+        with open(path, "r+b") as f:
+            f.seek(i + 10)
+            f.write(bid.encode())
+    with open(os.path.join(os.path.dirname(img), "kernel8.buildid"), "w") as f:
+        f.write(bid + "\n")
+    return bid
+
+
+def _members_file(lib):
+    return lib + ".members"
+
+
+def _write_members(lib, objs):
+    with open(_members_file(lib), "w") as f:
+        f.write("\n".join(sorted(objs)))
+
+
+def _lib_members_changed(lib, objs):
+    try:
+        with open(_members_file(lib)) as f:
+            return f.read() != "\n".join(sorted(objs))
+    except OSError:
+        return True
+
+
+if __name__ == "__main__":
+    sys.exit(main())

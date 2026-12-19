@@ -1,0 +1,137 @@
+/* VT100/xterm terminal emulator core + on-screen terminal extensions
+ * (owner: gui/term).
+ *
+ * Two layers:
+ *   cz_vt_*   portable emulator core: UTF-8 decoder, ESC/CSI/OSC parser, cell
+ *             grid, scroll regions, alt screen, scrollback.  No kernel/gfx
+ *             dependencies (host unit tests in tests/host/term/).
+ *   cz_term_* the on-screen widget declared in <cz/tty.h> (renders a cz_vt_t
+ *             with cz_font_6x8); the extra functions below complement it.
+ */
+#pragma once
+#include <cz/types.h>
+#include <cz/keys.h>
+#include <cz/tty.h>
+
+/* ======================= emulator core ===================================== */
+typedef struct cz_vt cz_vt_t;
+
+/* Cell attributes */
+enum {
+    CZ_VT_A_BOLD      = 1 << 0,
+    CZ_VT_A_DIM       = 1 << 1,
+    CZ_VT_A_UNDERLINE = 1 << 2,
+    CZ_VT_A_REVERSE   = 1 << 3,
+    CZ_VT_A_INVISIBLE = 1 << 4,
+    CZ_VT_A_STRIKE    = 1 << 5,
+    CZ_VT_A_ITALIC    = 1 << 6,   /* stored, not rendered */
+    CZ_VT_A_BLINK     = 1 << 7,   /* stored, not rendered */
+    CZ_VT_A_WIDE      = 1 << 8,   /* left half of a double width character */
+    CZ_VT_A_WIDE_CONT = 1 << 9,   /* right half (cp = 0) */
+};
+
+typedef struct {
+    u32 cp   : 21;    /* Unicode code point, 0 = blank */
+    u32 attr : 11;    /* CZ_VT_A_* */
+    u16 fg, bg;       /* RGB565, already resolved (bold -> bright for colours 0-7) */
+} cz_vt_cell_t;
+
+/* Terminal modes (cz_vt_modes) */
+enum {
+    CZ_VT_M_APP_CURSOR   = 1 << 0,   /* DECCKM: arrows send ESC O x */
+    CZ_VT_M_APP_KEYPAD   = 1 << 1,   /* DECKPAM */
+    CZ_VT_M_AUTOWRAP     = 1 << 2,   /* DECAWM */
+    CZ_VT_M_CURSOR_VIS   = 1 << 3,   /* DECTCEM */
+    CZ_VT_M_ORIGIN       = 1 << 4,   /* DECOM */
+    CZ_VT_M_ALTSCREEN    = 1 << 5,   /* 47/1047/1049 active */
+    CZ_VT_M_BRACKET_PASTE= 1 << 6,   /* 2004 */
+    CZ_VT_M_REVERSE      = 1 << 7,   /* DECSCNM */
+    CZ_VT_M_INSERT       = 1 << 8,   /* IRM */
+    CZ_VT_M_NEWLINE      = 1 << 9,   /* LNM: LF also does CR */
+    CZ_VT_M_SYNC         = 1 << 10,  /* 2026 synchronized output in progress */
+    CZ_VT_M_CURSOR_BLINK = 1 << 11,  /* att610 (?12) */
+};
+
+/* Cursor shapes (DECSCUSR) */
+enum { CZ_VT_CURSOR_BLOCK = 0, CZ_VT_CURSOR_UNDERLINE = 1, CZ_VT_CURSOR_BAR = 2 };
+
+/* Bytes the terminal sends back to the host (DA, DSR/CPR, DECRQM...). */
+typedef void (*cz_vt_reply_fn)(void *ctx, const char *data, size_t n);
+
+/* scrollback_lines: lines kept above the main screen (0 = none). */
+cz_vt_t *cz_vt_create(int cols, int rows, int scrollback_lines);
+void cz_vt_destroy(cz_vt_t *vt);
+/* Change the grid size (keeps the top-left content, clears scrollback). */
+int  cz_vt_resize(cz_vt_t *vt, int cols, int rows);
+void cz_vt_feed(cz_vt_t *vt, const void *data, size_t n);
+void cz_vt_set_reply(cz_vt_t *vt, cz_vt_reply_fn fn, void *ctx);
+void cz_vt_reset(cz_vt_t *vt);                         /* RIS */
+void cz_vt_set_colors(cz_vt_t *vt, u16 fg, u16 bg);    /* default fg/bg (before content) */
+void cz_vt_get_colors(cz_vt_t *vt, u16 *fg, u16 *bg);
+void cz_vt_size(cz_vt_t *vt, int *cols, int *rows);
+/* Row of the active screen (0..rows-1). */
+const cz_vt_cell_t *cz_vt_row(cz_vt_t *vt, int row);
+/* Row as seen when scrolled back by `offset` lines (0 = live screen). */
+const cz_vt_cell_t *cz_vt_view_row(cz_vt_t *vt, int offset, int row);
+int  cz_vt_scrollback_count(cz_vt_t *vt);              /* lines available above */
+void cz_vt_clear_scrollback(cz_vt_t *vt);
+void cz_vt_cursor(cz_vt_t *vt, int *col, int *row);
+int  cz_vt_cursor_style(cz_vt_t *vt);                  /* CZ_VT_CURSOR_* */
+u32  cz_vt_modes(cz_vt_t *vt);                         /* CZ_VT_M_* */
+const char *cz_vt_title(cz_vt_t *vt);                  /* OSC 0/2 window title */
+/* Counters: bumped when the screen content / bell changes. */
+u32  cz_vt_generation(cz_vt_t *vt);
+u32  cz_vt_bell_count(cz_vt_t *vt);
+/* Lines pushed into scrollback since creation (to keep a scrolled view stable). */
+u32  cz_vt_scrolled_lines(cz_vt_t *vt);
+/* xterm 256 colour palette entry as RGB565. */
+u16  cz_vt_palette(int index);
+/* Copy row text (UTF-8, trailing blanks trimmed) - for tests and copy/paste. */
+size_t cz_vt_row_text(cz_vt_t *vt, int row, char *out, size_t outlen);
+/* Column width of a code point: 0 (combining), 1, or 2 (East Asian wide / emoji). */
+int  cz_vt_wcwidth(u32 cp);
+
+/* ======================= key -> bytes ====================================== */
+enum {
+    CZ_TERM_KEY_APP_CURSOR = 1 << 0,   /* DECCKM set: ESC O A instead of ESC [ A */
+};
+/* Like cz_term_key_to_bytes() with explicit terminal modes. Returns byte count
+ * (0 = key produces nothing).                                               */
+int  cz_term_key_to_bytes_ex(const cz_key_event_t *ev, char out[8], u32 flags);
+
+/* ======================= on-screen terminal extensions ===================== */
+/* Where DA/CPR/... replies go.  Default: into the cz_term_tty() input queue. */
+void cz_term_set_reply_cb(cz_term_t *t, cz_vt_reply_fn fn, void *ctx);
+cz_vt_t *cz_term_vt(cz_term_t *t);
+/* Handle a UI key event.  On the main screen scrollback navigation is
+ * consumed locally (returns 0): Shift+Up/Down = 1 line, PgUp/PgDn = 1 page,
+ * while scrolled back plain Up/Down scroll and Esc/q return to live; on the
+ * alternate screen (vim, less, htop...) every key goes to the host.
+ * Otherwise the key is converted using the terminal's current modes (a key
+ * that produces bytes also returns to the live screen).
+ * Returns the number of bytes in out to send to the host.                   */
+int  cz_term_handle_key(cz_term_t *t, const cz_key_event_t *ev, char out[8]);
+/* Scroll the view: +n = n lines back into history, -n = towards live,
+ * CZ_TERM_SCROLL_LIVE = back to the live screen. */
+#define CZ_TERM_SCROLL_LIVE (-0x7fffffff)
+void cz_term_scroll_view(cz_term_t *t, int lines);
+int  cz_term_view_offset(cz_term_t *t);
+/* Inactive terminals never touch the screen (app in background / dialog shown).
+ * Activating forces a full redraw. Default: active. */
+void cz_term_set_active(cz_term_t *t, bool active);
+void cz_term_invalidate(cz_term_t *t);            /* full redraw on next render */
+/* Rate limited render (immediately if idle, else from a timer within ~30 ms). */
+void cz_term_request_render(cz_term_t *t);
+/* Cursor blinking: enable + toggle phase (call from a ~500 ms UI tick). */
+void cz_term_set_cursor_blink(cz_term_t *t, bool on);
+void cz_term_blink_tick(cz_term_t *t);
+/* Paste text into the input queue (bracketed if the host enabled 2004). */
+void cz_term_paste(cz_term_t *t, const char *text, size_t n);
+
+/* tty input side (what cz_term_tty()->read returns) */
+void cz_term_input(cz_term_t *t, const void *data, size_t n);
+/* Close the tty: pending/next reads return -CZ_ECLOSED, writes are dropped. */
+void cz_term_tty_close(cz_term_t *t);
+/* Output post-processing for cz_term_tty()->write: convert "\n" to "\r\n"
+ * (like a pty with ONLCR). Default on. */
+void cz_term_set_onlcr(cz_term_t *t, bool on);

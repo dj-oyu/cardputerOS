@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Download the third-party firmware blobs CardputerOS needs (stdlib only).
+
+Everything goes to tools/cache/firmware/ (gitignored).  The blobs are NEVER
+committed to the repository: their licences allow redistribution in binary
+form but not under our licence.  Every file is pinned to an upstream commit
+and checked against a known size + SHA-256.
+
+  boot/      Raspberry Pi GPU boot firmware (raspberrypi/firmware)
+             bootcode.bin, start_cd.elf + fixup_cd.dat (cut-down, gpu_mem=16),
+             start.elf + fixup.dat (full, fallback), LICENCE.broadcom
+  brcm/      CYW43436 / CYW43436s / CYW43430 / CYW43439 WiFi NVRAM + firmware + CLM blobs
+             (RPi-Distro/firmware-nonfree; the CYW43439 firmware + CLM from Infineon's
+             WiFi Host Driver, see the manifest) and Bluetooth patch RAM files
+             BCM43430A1/BCM43430B0/BCM4343A2 .hcd (RPi-Distro/bluez-firmware)
+  licenses/  licence texts of all of the above
+
+Usage:
+  python3 tools/fetch_firmware.py              # download what is missing / wrong
+  python3 tools/fetch_firmware.py --verify     # only check, exit 1 if anything is missing
+  python3 tools/fetch_firmware.py --list       # show the manifest
+  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,licenses
+  python3 tools/fetch_firmware.py --force      # re-download everything
+
+Which WiFi file does the Cardputer Zero (CM0) need?  Raspberry Pi OS maps the
+CM0 ("raspberrypi,0-compute-module") to brcmfmac43436s-sdio.bin with the
+brcmfmac43436s-sdio.nolpo.txt NVRAM (the module has no external 32 kHz LPO).
+Chips that report themselves as 43430 rev >= 2 (43436 non-s, as on some Zero 2 W)
+use brcmfmac43436-sdio.bin + .txt + .clm_blob.  The older 43430A1 (Pi 3B / Zero W)
+files are included for completeness.  See docs/modules/image.md.
+"""
+import argparse
+import hashlib
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULT_DEST = os.path.join(ROOT, "tools", "cache", "firmware")
+
+# Pinned upstream revisions (update together with the hashes below).
+RPI_FW = "65b6a5a78b5b8e9e9f1832ade0bb8749bca72c98"        # raspberrypi/firmware master 2026-12-14
+NONFREE = "323b1ec66b69c7b8f0f5cfa47e282d085b2e129e"       # RPi-Distro/firmware-nonfree trixie 2026-12-09
+BLUEZ = "924fde7d1f0613d796e4512ac44ac33e4b91c4e3"         # RPi-Distro/bluez-firmware pios/trixie 2026-11-23
+LINUX_FW = "8ac1360fee2a2144c9ece5a629fc868562ac5985"      # kernel-firmware/linux-firmware (licence texts)
+WHD = "f0d7589d565f95e6c0576797463a492fb260e265"           # Infineon/wifi-host-driver release-v4.3.1
+WIFI_RES = "224e5704ff6e9f69b6672d17577d390dd5b642cd"      # Infineon/wifi-resources latest-v1.X
+
+U_RPI = f"https://raw.githubusercontent.com/raspberrypi/firmware/{RPI_FW}/boot/"
+U_NF = f"https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/{NONFREE}/debian/added-firmware/"
+U_BZ = f"https://raw.githubusercontent.com/RPi-Distro/bluez-firmware/{BLUEZ}/debian/firmware/"
+U_LF = f"https://gitlab.com/kernel-firmware/linux-firmware/-/raw/{LINUX_FW}/LICENSES/"
+U_WHD = f"https://raw.githubusercontent.com/Infineon/wifi-host-driver/{WHD}/WHD/COMPONENT_WIFI5/resources/"
+U_WRES = f"https://raw.githubusercontent.com/Infineon/wifi-resources/{WIFI_RES}/"
+
+# group, destination (relative to the cache dir), url, size, sha256, licence id
+MANIFEST = [
+    # ---- Raspberry Pi GPU boot firmware --------------------------------------------
+    ("boot", "boot/bootcode.bin", U_RPI + "bootcode.bin", 52624,
+     "3d04e3f6b3c62981c38a31429cae62aab14cfd99dedd56403c36216ac08bb16d", "broadcom"),
+    ("boot", "boot/start_cd.elf", U_RPI + "start_cd.elf", 691068,
+     "915d67e29f5237fba4c7fe13b1b0f73882b5cc9efaa9aa8f9d1590bed1d49328", "broadcom"),
+    ("boot", "boot/fixup_cd.dat", U_RPI + "fixup_cd.dat", 2846,
+     "ccb21c66132dd17b7bd4ad8a9f25ae1bc5707bf57f445b63a603e0e0af0fe948", "broadcom"),
+    ("boot", "boot/start.elf", U_RPI + "start.elf", 2959552,
+     "2576d0f816a9e38372ff13544797caf27b73df8f5572310c6e1c3213dafcd3dd", "broadcom"),
+    ("boot", "boot/fixup.dat", U_RPI + "fixup.dat", 7234,
+     "f81b89fe4cc360a653ecffd832d403fb9156848c77c608f547102803495ee173", "broadcom"),
+    ("boot", "boot/LICENCE.broadcom", U_RPI + "LICENCE.broadcom", 1594,
+     "c7283ff51f863d93a275c66e3b4cb08021a5dd4d8c1e7acc47d872fbe52d3d6b", "broadcom"),
+    # ---- WiFi (SDIO) firmware, NVRAM, CLM ------------------------------------------
+    ("wifi", "brcm/brcmfmac43436s-sdio.bin", U_NF + "brcm/brcmfmac43436s-sdio.bin", 442211,
+     "68b9bcc9855d91733cd44c21de4cb507c91b0d32d838c0696def5eb96c99e2de", "synaptics"),
+    ("wifi", "brcm/brcmfmac43436s-sdio.txt", U_NF + "brcm/brcmfmac43436s-sdio.txt", 1185,
+     "37a8b85a5a9742761101b764a07bc4d0c8b09f2e180eaea3b503a834277ad595", "synaptics"),
+    ("wifi", "brcm/brcmfmac43436s-sdio.nolpo.txt", U_NF + "brcm/brcmfmac43436s-sdio.nolpo.txt", 1185,
+     "f1c6b0c53fabaaa455be978bf80eff09c1438c84f8521b75fd8d414ba74b591c", "synaptics"),
+    ("wifi", "brcm/brcmfmac43436-sdio.bin", U_NF + "brcm/brcmfmac43436-sdio.bin", 407933,
+     "1e939eda94c125d164091b4dbd559f26101bc5640cc3af382feb9a8aaec5945e", "synaptics"),
+    ("wifi", "brcm/brcmfmac43436-sdio.txt", U_NF + "brcm/brcmfmac43436-sdio.txt", 1706,
+     "4cda90facd8844cff60d80b34b24ecbae76adb9a62508a109461b8bf42b478d1", "synaptics"),
+    ("wifi", "brcm/brcmfmac43436-sdio.nolpo.txt", U_NF + "brcm/brcmfmac43436-sdio.nolpo.txt", 1706,
+     "0baeeda1ffeed2589dc213d0ec118a5d75a853c8c722caf93081590de808612a", "synaptics"),
+    ("wifi", "brcm/brcmfmac43436-sdio.clm_blob", U_NF + "brcm/brcmfmac43436-sdio.clm_blob", 11209,
+     "fce7cbb62ffa6a5a65ca97b13f6fbf28d06c02d986c2072d65bf72164755fc34", "synaptics"),
+    ("wifi", "brcm/brcmfmac43430-sdio.bin", U_NF + "cypress/cyfmac43430-sdio.bin", 399344,
+     "0717f8e798f3962230e76e9d840385ba127a38d31d6a55acd5c97cf53e4acc9d", "cypress"),
+    ("wifi", "brcm/brcmfmac43430-sdio.clm_blob", U_NF + "cypress/cyfmac43430-sdio.clm_blob", 4733,
+     "3376b9c9b32d16bf762e21c7fafb665365070ae240d092498d0d1987c22022aa", "cypress"),
+    ("wifi", "brcm/brcmfmac43430-sdio.txt", U_NF + "brcm/brcmfmac43430-sdio.txt", 1121,
+     "fc3949a4c32f07c18308e7e145c7615be314158e7d714a80e04e4791f16495f9", "gpl2-nvram"),
+    # CM0 boards fitted with a CYW43439 (the Cardputer Zero's module: chip 43439 rev 5).
+    # NVRAM from RPi-Distro ("Add support for CM0s with CYW43439", fetched from cypress/: the
+    # brcm/ names are git symlinks).  Firmware + CLM from Infineon's WiFi Host Driver instead
+    # of RPi-Distro's cyfmac43439-sdio.bin 7.95.75: that build is for Linux + wpa_supplicant
+    # and lacks the in-firmware supplicant ("idsup"), so "sup_wpa" fails with BCME_UNSUPPORTED
+    # and WPA2 cannot join.  The WHD build (7.95.88, SDIO, "idsup-idauth-...-sae") does WPA2
+    # and WPA3 in the chip, which is what our driver uses.
+    ("wifi", "brcm/brcmfmac43439-sdio.bin", U_WHD + "firmware/COMPONENT_43439/43439A0.bin", 249066,
+     "bf545b5e5796e7f9348ec4a77f87d25e557ab97378dc2046a99e70997d2e1ca8", "infineon-pbl"),
+    ("wifi", "brcm/brcmfmac43439-sdio.txt", U_NF + "cypress/cyfmac43439-sdio.txt", 1438,
+     "d677deb9a3a39a6cc8f932d6a7c7c32971fa9878ad845c5d92d60c9768afe0e8", "cypress"),
+    ("wifi", "brcm/brcmfmac43439-sdio.clm_blob", U_WRES + "clm/COMPONENT_43439/43439A0.clm_blob", 4752,
+     "07bc4851449db809ce154ff79194a36cc6a2f7015c8b80b4073b5aa6f862ccb6", "infineon-pbl"),
+    # ---- Bluetooth patch RAM (HCI vendor download) ---------------------------------
+    ("bt", "brcm/BCM43430A1.hcd", U_BZ + "broadcom/BCM43430A1.hcd", 30049,
+     "c096ad4a5c3f06ed7d69eba246bf89ada9acba64a5b6f51b1e9c12f99bb1e1a7", "cypress"),
+    ("bt", "brcm/BCM43430B0.hcd", U_BZ + "broadcom/BCM43430B0.hcd", 44376,
+     "338c2c6631131f516bfc7e64ef0872bd0402e1f98ef9d0c900eef0c814d90a25", "synaptics"),
+    ("bt", "brcm/BCM4343A2.hcd", U_BZ + "broadcom/BCM4343A2.hcd", 6746,
+     "5f7fb0a863f9ee8874e4ad37ccc69abbc751fdc0257cb3fdd0ba0e89378ff76a", "synaptics"),
+    # ---- licence texts --------------------------------------------------------------
+    ("licenses", "licenses/LICENCE.broadcom", U_RPI + "LICENCE.broadcom", 1594,
+     "c7283ff51f863d93a275c66e3b4cb08021a5dd4d8c1e7acc47d872fbe52d3d6b", "broadcom"),
+    ("licenses", "licenses/LICENSE.synaptics", U_BZ + "synaptics/LICENSE.synaptics", 9809,
+     "b7b095f324ca8aa8d4edc758165959d8385dddb58aa8a5798d9cf12cc1ef9132", "synaptics"),
+    ("licenses", "licenses/LICENCE.cypress", U_LF + "LICENCE.cypress", 8914,
+     "ae0db6cc4db33941148df0f67de53e76a77b1b5a46b3165edb7040aa2750015f", "cypress"),
+    ("licenses", "licenses/LICENCE.broadcom-bcm43xx", U_LF + "LICENCE.broadcom-bcm43xx", 4178,
+     "b16056fc91b82a0e3e8de8f86c2dac98201aa9dc3cbd33e8d38f1b087fcec30d", "broadcom-bcm43xx"),
+    ("licenses", "licenses/LICENSE.infineon-permissive-binary",
+     U_WHD + "LICENSE-permissive-binary-license-1.0.txt", 2419,
+     "5f65b8a496ac27afda41917c18cb6e690b4a022df1f5a12ea823eb38a287f50e", "infineon-pbl"),
+]
+
+LICENSE_NOTES = {
+    "broadcom": "Raspberry Pi boot firmware (bootcode.bin, start*.elf, fixup*.dat): Broadcom/Raspberry Pi "
+                "binary licence (licenses/LICENCE.broadcom). Redistribution in unmodified binary form is "
+                "allowed, only for use with Raspberry Pi devices (the CM0 is one).",
+    "synaptics": "CYW43436/43436s WiFi firmware + BCM43430B0/BCM4343A2 Bluetooth patches: Synaptics "
+                 "end-user licence (licenses/LICENSE.synaptics), as shipped by Raspberry Pi OS.",
+    "cypress": "CYW43430 WiFi firmware/CLM + BCM43430A1 Bluetooth patch: Cypress (Infineon) binary "
+               "licence (licenses/LICENCE.cypress).",
+    "gpl2-nvram": "brcmfmac43430-sdio.txt NVRAM: GPL-2.0 (Linaro / Raspberry Pi), see debian/copyright of "
+                  "RPi-Distro/firmware-nonfree.",
+    "infineon-pbl": "CYW43439 WiFi firmware + CLM blob (Infineon WiFi Host Driver / wifi-resources): "
+                    "Permissive Binary License 1.0 (licenses/LICENSE.infineon-permissive-binary): "
+                    "redistribution in unmodified binary form with the notice.",
+    "broadcom-bcm43xx": "Reference text of the Broadcom bcm43xx firmware licence (linux-firmware).",
+}
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def file_ok(path, size, sha):
+    try:
+        if os.path.getsize(path) != size:
+            return False
+    except OSError:
+        return False
+    return sha256_file(path) == sha
+
+
+def download(url, dest, size, sha, retries=3):
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".part"
+    last = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "cardputeros-fetch-firmware/1"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(tmp, "wb") as f:
+                while True:
+                    chunk = r.read(1 << 16)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            got_size = os.path.getsize(tmp)
+            got_sha = sha256_file(tmp)
+            if got_size != size or got_sha != sha:
+                raise ValueError(f"checksum mismatch: size {got_size} (want {size}) sha256 {got_sha}")
+            os.replace(tmp, dest)
+            return
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            last = e
+            time.sleep(1 + attempt)
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    raise RuntimeError(f"download failed: {url}: {last}")
+
+
+def selected(only):
+    groups = {g.strip() for g in only.split(",") if g.strip()} if only else None
+    return [e for e in MANIFEST if groups is None or e[0] in groups]
+
+
+def ensure(dest=DEFAULT_DEST, only="", force=False, quiet=False):
+    """Make sure all files are present and valid. Returns the cache directory.
+    Raises RuntimeError when something cannot be downloaded."""
+    entries = selected(only)
+    fetched = 0
+    for group, rel, url, size, sha, _lic in entries:
+        path = os.path.join(dest, rel)
+        if not force and file_ok(path, size, sha):
+            continue
+        if not quiet:
+            print(f"  fetch {rel:45s} {size:>9d} B  <- {url.split('/')[2]}")
+        download(url, path, size, sha)
+        fetched += 1
+    if not quiet:
+        print(f"firmware: {len(entries)} files OK in {os.path.relpath(dest, os.getcwd())}"
+              + (f" ({fetched} downloaded)" if fetched else " (all cached)"))
+    return dest
+
+
+def print_license_notes(entries):
+    print("\nLicence notes (the blobs are NOT part of this repository and must not be committed):")
+    for lic in sorted({e[5] for e in entries}):
+        print(f"  * {LICENSE_NOTES[lic]}")
+    print("  The SD-card image builder (tools/mkimage.py) copies the licence texts next to the blobs.")
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dest", default=DEFAULT_DEST, help="cache directory (default tools/cache/firmware)")
+    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,licenses")
+    ap.add_argument("--force", action="store_true", help="download again even if the cached file is valid")
+    ap.add_argument("--verify", action="store_true", help="only verify the cache (exit 1 if incomplete)")
+    ap.add_argument("--list", action="store_true", help="print the manifest")
+    ap.add_argument("--quiet", action="store_true")
+    args = ap.parse_args()
+    entries = selected(args.only)
+
+    if args.list:
+        for group, rel, url, size, sha, lic in entries:
+            print(f"{group:9s} {rel:45s} {size:>9d}  {sha[:16]}…  {lic}")
+        return 0
+    if args.verify:
+        bad = [e[1] for e in entries if not file_ok(os.path.join(args.dest, e[1]), e[3], e[4])]
+        for b in bad:
+            print(f"missing or corrupt: {b}")
+        print(f"firmware cache: {len(entries) - len(bad)}/{len(entries)} files valid")
+        return 1 if bad else 0
+    try:
+        ensure(args.dest, args.only, args.force, args.quiet)
+    except RuntimeError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        print("Hint: check your internet connection / proxy; files are pinned by commit and SHA-256.",
+              file=sys.stderr)
+        return 1
+    if not args.quiet:
+        print_license_notes(entries)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

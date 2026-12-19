@@ -1,0 +1,9 @@
+--target=aarch64-none-elf
+-ffreestanding
+-Iinclude
+-Iinclude/libc
+-std=gnu11
+-D__CARDPUTER_OS__=1
+-Ithird_party/micropython
+-Ilib/python
+-Ibuild/default/gen/lib_python

@@ -1,0 +1,166 @@
+# Using CardputerOS
+
+## Keyboard
+
+The Cardputer Zero keyboard has three layer keys: **Aa** (Shift), **Sym** (symbols) and **Fn**
+(navigation, F-keys, media). Tap a layer key once for the next key only, twice to lock it, hold it
+while typing for "shift-like" behaviour. The Sym / Caps / Fn LEDs show the active layer.
+Full tables: [docs/modules/input.md](modules/input.md).
+
+| Action | Keys |
+|---|---|
+| Arrow keys (inverted T) | **Fn + F** ↑ · **Fn + Z** ← · **Fn + X** ↓ · **Fn + C** → |
+| Arrow keys where nothing is typed (launcher, menus, lists, settings) | **F** ↑ · **Z** ← · **X** ↓ · **C** → without Fn; **Aa + F/Z/X/C** types the letter. Text fields, Terminal, Python and SSH keep the letters. Settings > Keyboard > *Arrows without Fn* turns it off |
+| Home / End / Page Up / Page Down | Fn + K / Fn + N / Fn + L / Fn + M |
+| Delete | Fn + Backspace |
+| F1 … F10, F11, F12 | Fn + 1 … 0, Fn + O, Fn + P |
+| Escape / back | **Esc** (side button) |
+| Back to the launcher (HOME) | **Fn + Esc** |
+| Play-pause / previous / next track | Fn + Q / Fn + W / Fn + E |
+| Mute / volume − / volume + | Fn + A / Fn + S / Fn + D |
+| Brightness − / + | Fn + U / Fn + I |
+| Symbols `! @ # …` | Sym + 1 … 0, Sym + letters (see input.md) |
+| Ctrl / Alt shortcuts | hold Ctrl / Alt like on a PC (Ctrl + C interrupts a command) |
+
+Holding a key repeats it after 0.4 s (settings `input.repeat_delay_ms`, `input.repeat_rate_ms`).
+
+## The launcher and apps
+
+After power-on the launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
+return with **Fn + Esc** (HOME). The status bar (top line) shows the time, WiFi/Bluetooth state and
+the battery level.
+
+Type the first letter of an app's name in the launcher to jump to it (F, Z, X and C are arrows
+there: use Aa + the letter). The launcher remembers the last app you opened. Every app follows
+the same rules: **Esc** goes back one level, **Fn + Esc**
+returns to the launcher, the bottom line lists the keys of the current screen, and in lists you can
+type a letter to jump to the next entry starting with it.
+
+| App | What it does |
+|---|---|
+| **Settings** | Display (brightness), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h), About |
+| **System** | CPU load and clock, temperature, memory, battery voltage, uptime and a live thread list (`S` changes the sort order) |
+| **Files** | Browse the SD card; Enter opens a folder, plays audio files or shows text files (H = hex view). Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
+| **Music** | Plays MP3, FLAC and WAV from `/sd/music` (sub-folders included): track list, *Play all*, now-playing screen with progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
+| **Terminal** | The command shell (below) in a VT100 terminal; Fn + K is a normal key here, use Fn + Esc for HOME |
+| **Python** | Python 3 REPL (MicroPython) on the screen; files on `/sd`, `os.system()` for shell commands. Ctrl+D or `exit()` returns to the launcher; Fn + Esc also stops a running program — see [Python](#python) |
+| **SSH** | SSH client: *New connection* (`user@host:port`) and up to 16 saved hosts (Connect / Edit / Delete; passwords are never saved), password or key login (create a key with `ssh-keygen` in the shell) |
+| **USB** | *Connect to PC*: the SD card becomes the USB drive `CARDPUTER` on a PC (USB switch on Slave, right USB-C port); software updates (*Install update*, *Previous version*), running version / build / slot — see [Updates over USB](#updates-over-usb) |
+
+The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
+for the power-off / reboot dialog.
+
+## Shell (serial console, Terminal app, SSH)
+
+The same command shell is available on the serial console (115200 8N1 on GPIO14/15, or the QEMU
+console), in the Terminal app and over SSH. `help` lists all commands, `help <cmd>` explains one.
+Line editing: Tab completes, Up/Down history, Ctrl+A/E/K/U/W/L, Ctrl+C interrupts.
+
+Most useful commands (all of them: `help`):
+
+| Area | Commands |
+|---|---|
+| Files | `ls [-l]`, `cd`, `pwd`, `cat`, `head`, `tail`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
+| Music | `play [file\|dir]`, `pause`, `stop`, `next`, `prev`, `np`, `queue`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
+| WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `http url` |
+| Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt name`, `bt discoverable` |
+| SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
+| Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
+| USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
+
+Syntax: `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
+`\` escapes and `#` comments.
+
+## Python
+
+The **Python** app opens a Python 3 REPL (MicroPython). `python` starts the same REPL in any
+shell: the Terminal app, the serial console or SSH. `python file.py args…` runs a script and `python -c '…'` runs code. `python -m mod` runs
+a module from `/sd/lib`. Ctrl+C interrupts, and Ctrl+D (or `exit()`) leaves. Files on `/sd` and
+`/tmp` work with `open()` and `os`; `os.system('ls')` runs a shell command. `help()` explains the
+keys, and `help('modules')` lists the modules. Details: [docs/modules/python.md](modules/python.md).
+
+```
+user@cardputer:/sd$ python
+>>> import os, json
+>>> json.dumps(os.listdir('/sd/music'))
+>>> with open('/sd/notes.txt', 'w') as f: f.write('hello\n')
+```
+
+## Updates over USB
+
+New versions come as one file, `cardputeros-<ver>-update.czu` (`make release`). Installing is
+fail-safe: the new kernel is written next to the running one (slot A `kernel8.img`, slot B
+`kernel8b.img`) and started once on trial; only when it runs properly (about 10 s with the
+launcher up) it becomes the default. If it crashes, hangs or the power fails during the trial,
+the previous version starts again by itself and reports *Update failed*.
+
+1. Set the Cardputer Zero's USB switch to **Slave** and connect its **right USB-C port** to the PC.
+2. **USB** app → *Connect to PC* (Terminal: `usb drive`). Music stops; the card shows up on the
+   PC as `CARDPUTER`.
+3. On the PC run `python3 tools/usbupdate.py cardputeros-<ver>-update.czu` — or copy the file to
+   the drive and eject it.
+4. The device mounts its card again and asks *Update CardputerOS 0.1 → 0.2?*: **Yes** installs
+   (check, write, verify) and restarts. *Install update* in the USB app or `update apply` do the
+   same later; a `.czu` file copied with a card reader is offered at the next boot.
+
+`update status` shows the running version, build id and slot, the other slot and the last update.
+*Previous version* (`update rollback`) switches back to the other slot. From a PC, `os.txt` on the
+card selects the slot (`kernel=kernel8.img` or `kernel=kernel8b.img`).
+
+## Settings
+
+Settings are stored in `/sd/system/settings.ini` on the SD card (also editable on a PC) and changed
+in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
+
+| key | default | meaning |
+|---|---|---|
+| `display.brightness` | 60 | backlight 0–100 |
+| `power.dim_s` | 20 | seconds without input before the display dims |
+| `power.sleep_s` | 60 | seconds before the display turns off (any key wakes it) |
+| `audio.volume` | 50 | speaker / headphone volume 0–100 |
+| `wifi.enabled` | 1 | WiFi radio on at boot (powers down after 120 s idle without a saved network) |
+| `wifi.autoconnect` | 1 | join known networks automatically |
+| `bt.enabled` | 0 | Bluetooth radio on at boot |
+| `bt.name` | Cardputer | Bluetooth device name |
+| `ssh.enabled` | 1 | SSH server on port 22 |
+| `ssh.password` | cardputer | SSH password — **change it** |
+| `time.tz_offset_min` + `time.tz_min` | 540 | time zone, minutes east of UTC (540 = JST); set both (the Settings app does) |
+| `time.24h` | 1 | 24-hour clock |
+
+## WiFi
+
+WiFi is on by default; without a saved network nearby the radio powers itself down after 120 s
+idle (battery). Pick a network in Settings → WiFi and enter the password, or use the shell:
+
+```
+wifi on
+wifi scan
+wifi connect "MyNetwork" "secret"
+ifconfig
+```
+
+## SSH
+
+With WiFi connected, log in from a computer:
+
+```sh
+ssh cardputer@<ip-address>          # password = ssh.password (default "cardputer")
+```
+
+For key login copy your public key to `system/ssh/authorized_keys` on the SD card (one key per line).
+The host key is generated on first start (`system/ssh/ssh_host_ed25519_key`). In the emulator the
+guest's port 22 is forwarded to `127.0.0.1:2222`.
+
+## Music
+
+Copy `.mp3`, `.flac` or `.wav` files into `music/` on the SD card. Open the Music app, or in the shell
+`play /sd/music/01-arpeggio.wav`. Headphones mute the speaker automatically. Fn + Q/W/E control
+playback from any app; the display may sleep while music keeps playing.
+
+## Battery tips
+
+* Keep WiFi and Bluetooth off when not needed (they are the biggest consumers after the display).
+* Lower `display.brightness` and `power.sleep_s`.
+* The CPU runs at 600 MHz when idle and sleeps between events; there is no background polling.

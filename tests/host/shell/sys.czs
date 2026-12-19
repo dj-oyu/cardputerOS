@@ -1,0 +1,49 @@
+# System commands (no filesystem needed): free ps top uptime date dmesg
+# sleep uname version get clear help.
+wait CardputerOS shell - type 'help'
+serial free\n
+wait (?m)^heap:\s+\d+\s+\d+
+serial ps\n
+wait (?m)^\s+\d+ shell\s+run\s+1
+serial top -b -n 2 -d 0.2\n
+wait (?s)top - up.*idle.*top - up.*\nshell\s+run
+serial top -d 0.3\n
+wait \(q to quit\)
+serial q
+serial echo T40:$?\n
+wait (?m)^T40:0$
+serial top -d 0.3\n
+sleep 0.5
+serial {C-c}
+serial echo T40b:$?\n
+wait (?m)^T40b:0$
+serial uptime\n
+wait (?m)^\d\d:\d\d:\d\d up \d\d:\d\d:\d\d, idle \d+\.\d%$
+serial date set "2031-02-03 04:05:06"\n
+wait (?m)^2031-02-03 04:05:0\d UTC$
+serial date +%s\n
+wait (?m)^19278579\d\d$
+serial date set bogus\n
+wait date: expected "YYYY-MM-DD HH:MM:SS"
+serial dmesg\n
+wait D init: zz_shell_boot_done ok
+serial sleep 0.2 && echo T41:slept\n
+wait (?m)^T41:slept$
+serial sleep x\n
+wait usage: sleep
+serial uname\n
+wait (?m)^CardputerOS$
+serial uname -a\n
+wait (?m)^CardputerOS cardputer CardputerOS .* aarch64 emulator$
+serial version\n
+wait (?m)^platform: emulator$
+serial get no.such.key\n
+wait get: no.such.key: not set
+serial get no.such.key dflt\n
+wait (?m)^dflt$
+serial clear\n
+wait \x1b\[H\x1b\[2J\x1b\[3J
+serial help\n
+wait (?m)^  version - print the OS version$
+serial pwd\n
+wait (?m)^/\S*$

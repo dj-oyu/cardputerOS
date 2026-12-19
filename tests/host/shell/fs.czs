@@ -1,0 +1,110 @@
+# needs: sd
+# File commands on the SD card (/sd, FAT32 image built by czs.py sdimg) and
+# the /tmp ramfs: ls cd pwd cat head tail hexdump cp mv rm mkdir rmdir touch
+# stat df, > and >> redirection, sh/source scripts, path completion, set/get,
+# Ctrl+C on a long-running command.
+wait CardputerOS shell - type 'help'
+serial cd /sd\n
+serial pwd\n
+wait (?m)^/sd$
+serial ls\n
+wait hello\.txt
+serial ls -l /sd/hello.txt\n
+wait (?m)^- +12  .*/sd/hello\.txt$
+serial ls -l\n
+wait (?m)^d +-  .*docs.*/$
+serial cat hello.txt\n
+wait (?m)^hello world$
+serial head -n 3 lines.txt\n
+wait (?m)^line 1\nline 2\nline 3\n\x1b
+serial tail -n 2 lines.txt\n
+wait (?m)^line 29\nline 30\n\x1b
+serial tail lines.txt\n
+wait (?m)^line 21\n(line \d+\n){8}line 30\n
+serial hexdump bin.dat\n
+wait (?m)^00000000  00 01 02 03 04 05 06 07  08 09 0a 0b 0c 0d 0e 0f  \|\.{16}\|$
+wait (?m)^00000040$
+serial hexdump -s 16 -n 4 bin.dat\n
+wait (?m)^00000010  10 11 12 13
+wait (?m)^00000014$
+serial cat "my dir/inner.txt"\n
+wait (?m)^inner$
+serial cat /sd/hel\t\n
+wait (?ms)^hello world$.*^hello world$
+serial ls /sd/my\t\n
+wait (?m)^inner\.txt$
+serial source /sd/scripts/semi.sh\n
+wait (?m)^semi-a\nsemi-b$
+serial mkdir /tmp/t1\n
+serial cd /tmp/t1\n
+serial echo hello-redirect > r.txt\n
+serial cat r.txt\n
+wait (?m)^hello-redirect$
+serial echo second >> r.txt\n
+serial cat r.txt\n
+wait (?m)^hello-redirect\nsecond$
+serial echo $'echo T50:a\x3b echo T50:b' > semi.sh\n
+serial sh semi.sh\n
+wait (?m)^T50:a\nT50:b$
+serial echo cp-content > c1.txt\n
+serial cp c1.txt c2.txt\n
+serial cat c2.txt\n
+wait (?m)^cp-content$
+serial cp /sd/hello.txt .\n
+serial ls\n
+wait (?m)^c1\.txt +c2\.txt +hello\.txt +r\.txt +semi\.sh$
+serial mv c2.txt c3.txt\n
+serial cat c2.txt\n
+wait cat: c2\.txt: No such file or directory
+serial cat c3.txt\n
+wait (?ms)^cp-content$.*^cp-content$
+serial mv c3.txt /sd/c3.txt\n
+serial cat /sd/c3.txt\n
+wait (?ms)^cp-content$.*^cp-content$.*^cp-content$
+serial cp -r /sd/docs /tmp/t1/docs2\n
+serial cat docs2/readme.md\n
+wait (?m)^# readme$
+serial cp /sd/docs x\n
+wait cp: /sd/docs: is a directory \(use -r\)
+serial touch empty.txt\n
+serial stat empty.txt\n
+wait (?m)^  Size: 0$
+serial stat /tmp/t1\n
+wait (?m)^  Type: directory$
+serial mkdir -p a/b/c\n
+serial ls a/b\n
+wait (?m)^\x1b\[1\x3b34mc\x1b\[0m/$
+serial rmdir a\n
+wait rmdir: a: Directory not empty
+serial rm a\n
+wait rm: a: is a directory \(use -r\)
+serial rm -r a docs2\n
+serial stat a\n
+wait stat: a: No such file or directory
+serial rm r.txt\n
+serial cat r.txt\n
+wait cat: r\.txt: No such file or directory
+serial echo x > /nonexistent/dir/f\n
+wait sh: /nonexistent/dir/f:
+serial touch .hidden\n
+serial ls -a\n
+wait (?m)^\.hidden +c1\.txt
+serial df\n
+wait (?m)^/sd +\S+ +\S+ +\S+ +\d+%$
+serial cd ..\n
+serial pwd\n
+wait (?m)^/tmp$
+serial cd -\n
+wait (?m)^/tmp/t1$
+serial cd /nonexistent\n
+wait cd: /nonexistent: No such file or directory
+serial cd /sd/hello.txt\n
+wait cd: /sd/hello.txt: Not a directory
+serial set shell.testkey set-get works\n
+serial get shell.testkey\n
+wait (?m)^set-get works$
+serial hexdump /sd/big.bin\n
+sleep 1
+serial {C-c}
+serial echo T60:$?\n
+wait (?m)^T60:130$

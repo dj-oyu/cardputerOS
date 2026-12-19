@@ -1,0 +1,46 @@
+# Cardputer Zero hardware (as used by CardputerOS)
+
+Source of truth: `tools/cache/ref/m5stack-linux-dtoverlays/modules/CardputerZero/cardputerzero-v5-overlay.dts`
+(M5Stack's Linux overlay, clone of github.com/m5stack/m5stack-linux-dtoverlays). Vendor Linux drivers for every
+part are in `tools/cache/ref/m5stack-linux-dtoverlays/modules/<part>/` — read them for register sequences.
+A bare-metal (Circle based) boot splash that drives the LCD is in `tools/cache/ref/circle-boot-splash/`.
+
+| Block | Part | Bus / pins | Notes |
+|---|---|---|---|
+| SoC | Raspberry Pi CM0 (RP3A0 = BCM2710A1, 4x Cortex-A53 @1 GHz, 512 MiB) | | Peripherals at 0x3F000000, local at 0x40000000. Firmware (bootcode.bin/start.elf) boots `kernel8.img` at 0x80000 in AArch64 |
+| LCD | ST7789V, 320x170 RGB565 (landscape), 1.9" | SPI0 CE0 (GPIO8), MOSI GPIO10, SCLK GPIO11, DC GPIO25, up to 60 MHz | panel RAM offset: 35 rows (`vback-porch = 35`) in the 240x320 controller; vendor driver `modules/st7789v-1.0/` |
+| Backlight | PWM from M5 IO expander | m5ioe1 PWM ch 3, 50 µs period | brightness table 0..50000 ns |
+| Keyboard | TCA8418 5x10 matrix | I2C1 @0x34, INT GPIO27 (active low, pull-up), reset m5ioe1 IO2 | keymaps (3 layers) in the overlay; vendor driver `modules/tca8418-1.0/` |
+| IO expander | M5Stack "m5ioe1" | I2C1 @0x4F | 16 GPIO + PWM; LEDs Sym=IO10, Caps=IO7, Fn=IO8 (active low); IO11 power disable; driver `modules/m5ioe1-1.0/m5ioe1.c` |
+| Audio codec | Everest ES8389 ("es8390" compatible) | I2C1 @0x10; I2S = PCM block GPIO18 BCLK, 19 LRCLK, 20 DIN, 21 DOUT (ALT0); SoC is bit/frame clock master | MCLK 12.288 MHz (fixed-clock in DT); driver `modules/es8389-1.0/`, machine driver `modules/CardputerZero/cardputerzero-audio.c` |
+| Speaker amp | simple amplifier | enable GPIO24 (active high) | mute when headphones present |
+| Headphone detect | | GPIO17 (pull-up) | |
+| RTC | Epson RX8130 | I2C1 @0x32 | |
+| Fuel gauge | TI BQ27220 | I2C1 @0x55 | 1750 mAh design capacity, 10 mΩ sense; `modules/bq27220-1.0/` |
+| Power fail | | GPIO6 falling edge | debounce 500 ms; m5ioe1 IO11 |
+| Grove | | GPIO4 (fun), 5V out via m5ioe1 IO3 | |
+| WiFi | CYW43436 (CM0 wireless) | SDIO on Arasan EMMC controller, GPIO34-39 ALT3 | firmware `brcmfmac43436-sdio.bin` + `.txt` + `.clm_blob` (from RPi-Distro/firmware-nonfree) |
+| Bluetooth | same chip | PL011 UART0 on GPIO30-33 ALT3 (CTS/RTS) | patch `BCM43430B0.hcd`/`BCM4343A2.hcd` (bluez-firmware), reset via firmware expander GPIO |
+| SD card | | SDHOST on GPIO48-53 ALT0 | FAT32 boot partition |
+| Debug UART | mini UART | GPIO14 TX / GPIO15 RX, 115200 | `enable_uart=1` |
+
+I2C1 = BSC1 controller on GPIO2 (SDA) / GPIO3 (SCL), 100 kHz.
+
+## Keyboard matrix (TCA8418 row,col -> key), base layer
+
+```
+visual row 0:  1(4,4) 2(0,0) 3(0,1) 4(0,2) 5(0,3) 6(0,4) 7(0,5) 8(0,6) 9(0,7) 0(0,8) BS(0,9)
+visual row 1:  Sym(4,3) Q(1,0) W(1,1) E(1,2) R(1,3) T(1,4) Y(1,5) U(1,6) I(1,7) O(1,8) P(1,9)
+visual row 2:  Aa/Shift(4,1) A(2,0) S(2,1) D(2,2) F(2,3) G(2,4) H(2,5) J(2,6) K(2,7) L(2,8) Enter(2,9)
+visual row 3:  Fn(4,2) Ctrl(3,0) Alt(3,1) Z(3,2) X(3,3) C(3,4) V(3,5) B(3,6) N(3,7) M(3,8) Space(3,9)
+side buttons:  Esc(4,0)  Tab(4,9)
+```
+Sym layer (`linux,keymap1`) gives punctuation/keypad, Fn layer (`linux,keymap2`) gives F-keys, arrows
+(Fn+; . , / style positions: Up=(2,3) Left=(3,2) Down=(3,3) Right=(3,4)), media keys, brightness/volume.
+See the overlay for the complete tables (they use Linux key codes = `CZ_KEY_*` in `include/cz/keys.h`).
+
+## Emulator mapping
+QEMU `raspi3ap` (512 MiB, Pi 3A+) is used as the CPU/SoC model: UARTs, timers, IRQ controllers, mailbox,
+GPIO, DMA, SDHCI/SDHOST (SD card image), RNG are emulated by QEMU. Board devices QEMU lacks (ST7789, TCA8418,
+ES8389, CYW43, BQ27220, RX8130) are replaced by paravirtual devices in shared memory (`include/cz/pv.h`)
+served by the emulator bridge (`emu/`), which renders into the CardputerZero emulator skin.

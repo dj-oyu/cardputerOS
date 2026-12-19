@@ -1,0 +1,39 @@
+{
+  "generate": "tools/mpy_genhdr.py",
+  "include": ["lib/python", "third_party/micropython"],
+  "exclude": ["inc/*", "frozen/*"],
+  "cflags": ["-DFFCONF_H=\"lib/oofatfs/ffconf.h\"", "-Wno-unused-function", "-Wno-clobbered", "-Wno-implicit-fallthrough", "-Wno-unused-but-set-variable",
+             "-Wno-type-limits", "-Wno-unused-variable"],
+  "micropython": {
+    "sources": [
+      "extmod/modasyncio.c",
+      "extmod/modbinascii.c",
+      "extmod/moddeflate.c",
+      "extmod/modframebuf.c",
+      "extmod/modhashlib.c",
+      "extmod/modheapq.c",
+      "extmod/modjson.c",
+      "extmod/modos.c",
+      "extmod/modplatform.c",
+      "extmod/modrandom.c",
+      "extmod/modre.c",
+      "extmod/modselect.c",
+      "extmod/modtime.c",
+      "extmod/moductypes.c",
+      "extmod/modvfs.c",
+      "extmod/vfs.c",
+      "extmod/vfs_reader.c",
+      "shared/readline/readline.c",
+      "shared/runtime/gchelper_generic.c",
+      "shared/runtime/interrupt_char.c",
+      "shared/runtime/pyexec.c",
+      
+      "shared/timeutils/timeutils.c"
+    ],
+    "frozen": [
+      {"dir": "third_party/micropython/extmod/asyncio", "prefix": "asyncio/",
+       "files": ["__init__.py", "core.py", "event.py", "funcs.py", "lock.py", "stream.py", "task.py"]},
+      {"dir": "lib/python/frozen", "files": "*.py"}
+    ]
+  }
+}

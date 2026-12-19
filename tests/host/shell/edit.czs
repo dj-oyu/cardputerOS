@@ -1,0 +1,36 @@
+# The full-screen editor on /tmp: typing, Enter, arrows, Home/End,
+# Delete/Backspace (joining lines), Ctrl+S save, Ctrl+Q quit (+ unsaved
+# changes guard), status line placement from the terminal size.
+wait CardputerOS shell - type 'help'
+serial cd /tmp\n
+serial edit e.txt\n
+wait New file
+serial hello editor\nsecond line{C-s}
+wait Saved 25 bytes
+serial {C-q}
+serial cat e.txt\n
+wait (?m)^hello editor\nsecond line$
+serial edit e.txt\n
+serial \e[AX\e[B\e[F!\e[H\e[3~{C-s}
+wait Saved 26 bytes
+serial {C-q}
+serial cat e.txt\n
+wait (?m)^Xhello editor\necond line!$
+serial edit e.txt\n
+serial zzz{C-q}
+wait Unsaved changes
+serial {C-q}
+serial cat e.txt\n
+wait (?ms)^Xhello editor\necond line!$.*^Xhello editor\necond line!$
+serial edit e.txt\n
+serial \e[B\e[H{C-h}-{C-s}{C-q}
+serial cat e.txt\n
+wait (?m)^Xhello editor-econd line!$
+serial stty cols 40 rows 10\n
+serial edit e.txt\n
+wait \x1b\[10\x3b1H\x1b\[7m e\.txt
+serial {C-q}
+serial edit /tmp\n
+wait edit: /tmp: Is a directory
+serial echo T70:$?\n
+wait (?m)^T70:1$

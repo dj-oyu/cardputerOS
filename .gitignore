@@ -1,0 +1,10 @@
+build/
+*.o
+*.d
+.DS_Store
+emu/out/
+emu/build/
+tools/cache/
+*.shm
+__pycache__/
+*.pyc

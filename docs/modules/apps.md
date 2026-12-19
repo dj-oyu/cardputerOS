@@ -1,0 +1,119 @@
+# apps: Launcher, Settings, Files, System (apps/launcher, settings, files, about)
+
+Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**`, `apps/about/**`,
+`tests/host/apps/**`.
+
+| App id | Title | What it does |
+|---|---|---|
+| `launcher` | Home | Hidden app, started by the UI manager. Big clock, weekday and date, WiFi and IP line, battery line, and a carousel of every non-hidden app. |
+| `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. |
+| `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
+| `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
+
+## Shared kit (`apps/about/appkit.h`)
+The other three apps add `apps/about` through `module.json` `include`. The kit has these parts:
+* `AK_HAVE(fn)` checks at run time that a symbol resolved (the build ignores unresolved
+  symbols). Every call into another module is guarded with it, so the apps also run on a
+  partial system.
+* Portable helpers in `ak_util.c` (host-tested): sizes, durations, civil date maths, date
+  parsing, paths, file types, natural sort, line wrapping, text detection.
+* Drawing (`appkit.c`): alpha icons (12x12 `AK_IC_*` masks, generated), battery, signal bars,
+  lock, toggle, meter, check, `ak_text_screen()` (full-screen wrapped text, used for keys and
+  fingerprints).
+* List pages (`ak_page_t`): rows of type action, nav, info, toggle, range, choice, header and
+  meter. Only the rows that changed are redrawn (row hash). Keys: Up/Down, PgUp/PgDn,
+  Left/Right adjust (or back/enter), Enter/Space, Esc/Backspace, and letters jump to a row.
+  The page ticks for live values.
+* `ak_job_run()` runs blocking calls (connect, scan, pair) in a worker thread. A progress box
+  is shown meanwhile, and its message buffer is re-read every 80 ms, so it can be updated live.
+* Wrappers for `cz_ui_menu/confirm/message/input/toast`. Each has a fallback when gui is
+  missing.
+* `ak_about_build()`: the About rows, shared by Settings > About.
+
+Assets: `python3 apps/launcher/tools/gen_assets.py [--preview build/apps/assets.png]` (PIL)
+writes `apps/launcher/assets.c` (32x32 app icons, clock digits) and
+`apps/about/ak_icons.c` (12x12 row icons). Both outputs are generated: do not edit them.
+The clock digits are DejaVu Sans Condensed glyphs, 40 px tall in 44 px cells (baseline
+`LX_DIGIT_BASE`), proportional with the side bearings inside the cells, colon centred on the
+digits. The font archive is downloaded once into `build/fontsrc/` (SHA-256 checked); licence:
+`apps/launcher/LICENSE-dejavu.txt` (Bitstream Vera licence, DejaVu changes public domain).
+The launcher uses `app->icon` (RGB565 blit, key colour 0xF81F) when an app defines one.
+Otherwise it uses a built-in icon matched by id (for example terminal, ssh, music, files,
+settings, about), and as a last resort a big glyph on `app->color`.
+
+## Settings keys written by Settings
+Each key goes through the API of the module that owns it, and the change applies at once.
+* Display: `display.brightness`, plus `cz_display_set_backlight`. `power.dim_s` and
+  `power.sleep_s`, plus `cz_pm_set_timeouts`; dim is kept at or below sleep. Theme and accent
+  go through `cz_theme_select` and `cz_theme_set_accent`, which save `ui.theme` / `ui.accent`.
+* WiFi: uses the wifi manager only. That is `cz_wifi_set_enabled` (saves `wifi.enabled` and
+  autoconnects), `cz_wifi_status` (never blocks), `cz_wifi_scan`, and `cz_wifi_connect`, which
+  is followed by waiting for DHCP. `cz_wifi_save_network` stores the network as
+  `wifi.net.N.*`. Saved networks come from `cz_wifi_saved_count/get`, and
+  `cz_wifi_forget_network` removes one. The page also writes `wifi.autoconnect` ("Join saved
+  networks"; turning it on runs `cz_wifi_autoconnect` as a job) and `wifi.powersave` (plus
+  `cz_wifi_set_powersave`).
+* Bluetooth: uses the stack's device cache (`cz_bt_devices`, `cz_bt_device_info`). Unpairing is
+  `cz_bt_unpair`, and `bt.paired` is owned by bt. Power is `cz_bt_power` (saves `bt.enabled`)
+  and the name is `cz_bt_set_name` (saves `bt.name`). Visibility is
+  `cz_bt_set_discoverable`, which times out after `bt.discoverable_s`. Device actions are
+  pair, connect, use as audio output (A2DP), disconnect and forget. While Settings is pairing,
+  the passkey or comparison code appears in the progress box (pairing handler). Device icons
+  come from the class of device, or from the LE appearance.
+* Sound: `audio.volume`, plus `cz_audio_set_volume`. `audio.keyclick` (see requests). The output
+  row reads headphones, speaker or Bluetooth. The test chime is synthesised (48 kHz).
+* Keyboard: `input.repeat_delay_ms` (0 = off) and `input.repeat_rate_ms`. The keyboard driver
+  reads them within 2 s. "Arrows without Fn" is `input.nav_keys` (default 1, see
+  `cz_ui_set_text_input` in docs/modules/gui.md), read by the UI at every key press.
+* Terminal: `term.cursor_blink`, `term.bold`, `term.scrollback`, `term.fullscreen`,
+  `ssh.client.fullscreen`. They apply to new sessions.
+* SSH server: `ssh.enabled` (`cz_sshd_start/stop`), `ssh.password` (unset = "cardputer", empty =
+  keys only), `ssh.user` (empty = any). The page also shows the host-key fingerprint
+  (`cz_sshd_fingerprint`), the authorized_keys count and the "My key" client key
+  (`cz_ssh_pubkey`, or `cz_ssh_keygen` to create one).
+* Power: `power.cpu_policy`, saved here because `cz_pm_set_cpu_policy` does not save. The page
+  also shows battery, voltage, source, clock and temperature, and offers Restart and Power off
+  (`cz_settings_save` runs first).
+* Date & time: `time.tz_offset_min` (read by libc localtime) and `time.tz_min` (read by the
+  status bar), always written together. Also `time.24h`, `net.ntp_auto` and `net.ntp_server`.
+  "Sync now" calls `cz_sntp_sync`. Manual set calls `cz_wallclock_set` and `cz_rtc_set`.
+* Storage: `cz_statfs("/sd")`. Shows a no-card state, and offers "Browse files", which launches
+  `files`.
+
+## Files
+* Folders are listed first, sorted naturally. Each row shows a type icon and a size; hidden
+  files are toggled with Ctrl+H. The app remembers the cwd and the selection.
+* Enter opens a folder or file. Text files open in the viewer (6x8 font with wrapping; S
+  switches to 8x16; H switches to hex; ≤512 KB). Audio files play with `cz_player_play_file`.
+* Tab opens the action menu. "Play folder" uses `cz_player_play_dir(dir, recursive, start)`.
+* Shortcuts: Ctrl+C/X/V copy, cut and paste (into the same folder makes "name copy.ext").
+  Ctrl+R renames and Ctrl+N makes a new folder. Ctrl+D or Delete deletes (with a confirm).
+  Ctrl+I shows info.
+* Copy and delete work on whole trees (`fops.c`). They report progress, Esc cancels, and a
+  failed copy cleans up after itself. Copying a folder into itself is refused, and so is
+  deleting `/` or `/sd`.
+
+## Tests
+* `sh tests/host/apps/run.sh`: host cc with ASan/UBSan. `test_appkit` passes 110 checks and
+  `test_fops` passes 27 (POSIX shim).
+* Emulator walkthroughs (scripts in `build/apps/*.run`, screenshots `build/apps/*.png`):
+  * `czrun.py -k build/apps/kernel8.img [--sd img] [--net [--net-link-up]] --script F`
+  * Test card: `python3 tools/mkimage.py --emu -B build/apps --no-firmware --extra SRC=/DEST`
+  * The walkthroughs covered:
+    * the launcher, letter jump, and HOME from nested pages
+    * every Settings page, with and without an SD card
+    * the WiFi scan → password → connect → IP flow, then saved networks and reconnect
+    * the Bluetooth scan → pair (just-works, passkey, numeric) → A2DP output flow
+    * theme and accent switching
+    * creating the SSH client key and showing the host fingerprint
+    * Files: view, hex, copy and paste (checked with `mtype`/`cmp`), rename, mkdir, delete,
+      play a file and a folder, and the no-card screen
+* `python3 tools/build.py -B build/apps -j4 --strict` is clean. None of the four apps leaves an
+  unresolved symbol.
+
+## Limitations
+* Key click is stored (`audio.keyclick`), but nothing plays it yet (see `docs/requests/apps.md`).
+* Pairing auto-accepts numeric comparison, because the remote IO capability is not exposed. The
+  code is shown so the user can compare it on the other device.
+* The Files viewer loads at most 512 KB. Copy has no overwrite prompt: pasting onto an
+  existing name gives it a unique name.

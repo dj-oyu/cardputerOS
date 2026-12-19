@@ -1,0 +1,34 @@
+/* Display driver extras (owner: drivers/display).
+ *
+ * The normal way to use the screen is the display HAL in <cz/hal.h>
+ * (cz_display_flush / wait_idle / set_backlight / set_power).  This header
+ * adds a few driver-level helpers: the boot splash renderer, the backlight
+ * curve and transfer statistics (for `lcd` / power tuning).               */
+#pragma once
+#include <cz/types.h>
+
+/* Render the CardputerOS boot splash into a CZ_LCD_WIDTH x CZ_LCD_HEIGHT
+ * RGB565 buffer (native little-endian u16, stride = width).  `status` is an
+ * optional one-line text shown near the bottom (NULL = "booting...").
+ * Self-contained (own 5x8 font), does not depend on gui/.               */
+void cz_display_splash_render(u16 *fb, const char *status);
+
+/* Backlight curve: percent (0..100, perceptual / CIE 1931 lightness) ->
+ * PWM duty in permille (0..1000).  0 % -> 0 (off), 100 % -> 1000.        */
+int  cz_display_bl_permille(int percent);
+
+/* Transfer statistics of the active display backend. */
+typedef struct {
+    const char *backend;     /* "st7789" / "pv-display" / NULL           */
+    u32  flushes;            /* cz_display_flush calls                   */
+    u32  flushes_skipped;    /* nothing changed -> nothing sent          */
+    u32  rects_sent;         /* windows (CASET/RASET/RAMWR) sent         */
+    u64  pixels_sent;        /* pixels pushed to the panel               */
+    u32  dma_chunks;         /* DMA transfers started                    */
+    u32  errors;             /* DMA timeouts / SPI errors                */
+    u64  busy_us;            /* total time the panel link was busy       */
+    u32  sleeps, wakes;      /* panel sleep-in / sleep-out cycles        */
+    int  state;              /* 0 init, 1 on, 2 off (sleeping)           */
+    int  backlight_permille; /* last duty written to the PWM (-1 n/a)    */
+} cz_display_stats_t;
+void cz_display_get_stats(cz_display_stats_t *st);

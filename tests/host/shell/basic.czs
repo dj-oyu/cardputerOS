@@ -1,0 +1,68 @@
+# Shell syntax: quoting, variables, $?, && ||, comments, $'..', sh -c,
+# history expansion, builtins (help, env, export, unset, stty, exit).
+# Note: czrun splits scripts on semicolons, so use \x3b in regexes and $'..' strings.
+wait CardputerOS shell - type 'help'
+serial echo "T1:"'quoted' a\ b\n
+wait (?m)^T1:quoted a b$
+serial X=abc\n
+serial echo T2:${X}def "$X" '$X'\n
+wait (?m)^T2:abcdef abc \$X$
+serial false\n
+serial echo T3:$?\n
+wait (?m)^T3:1$
+serial true && echo T4:and-ok || echo T4:bad\n
+wait (?m)^T4:and-ok$
+serial false && echo T5:bad || echo T5:or-ok\n
+wait (?m)^T5:or-ok$
+serial nosuchcmd arg\n
+wait (?m)^nosuchcmd: command not found$
+serial echo T6:$?\n
+wait (?m)^T6:127$
+serial echo T7 # a comment\n
+wait (?m)^T7$
+serial echo -e "T8:\x41\x3b\x42\x09x"\n
+wait (?m)^T8:A\x3bB\tx$
+serial echo -n T9: && echo nl\n
+wait (?m)^T9:nl$
+serial sh -c $'echo T10:a\x3b echo T10:b'\n
+wait (?m)^T10:a\nT10:b$
+serial unset X\n
+serial echo T11:[$X]\n
+wait (?m)^T11:\[\]$
+serial export Y=5 Z=six\n
+serial env\n
+wait (?m)^Z=six$
+serial echo T12:$HOME:$PWD:$USER:$HOSTNAME\n
+wait (?m)^T12:/\S*:/\S*:user:cardputer$
+serial echo T13:x\n
+serial !e\n
+wait (?m)^echo T13:x\nT13:x$
+serial history\n
+wait (?m)^\s+\d+  echo T13:x$
+serial history -c\n
+serial history\n
+wait \x1b\[\d+Chistory\n\s+\d+  history\n
+serial help ls\n
+wait (?m)^  ls \[-l\]
+serial help nosuch\n
+wait help: no such command: nosuch
+serial stty\n
+wait (?m)^rows 24 cols 80$
+serial stty cols 100 rows 30\n
+serial stty size\n
+wait (?m)^rows 30 cols 100$
+serial echo "unterminated\n
+wait sh: unterminated "
+serial echo a | wc\n
+wait sh: pipes \(\|\) are not supported
+serial echo T14:$?\n
+wait (?m)^T14:2$
+serial A=1 B=2\n
+serial echo T15:$A$B\n
+wait (?m)^T15:12$
+serial echo T16:"$UNSET_VAR"[] ~ ~/x\n
+wait (?m)^T16:\[\] /\S* /\S*x$
+serial exit 3\n
+wait (?s)type 'help'.*type 'help'
+serial echo T17:[$A]\n
+wait (?m)^T17:\[\]$

@@ -1,0 +1,9 @@
+# Upstream MicroPython tests (tools/micropython.py test) that are expected not to
+# pass on CardputerOS, with the reason.  Format: <dir>/<test>.py  skip|xfail  reason
+#   skip   not run at all
+#   xfail  run; a failure is reported as known, a pass as "now passing"
+# Keep this list short: every entry is a difference from upstream behaviour.
+
+# FAT (FatFs with FF_FS_LOCK) refuses to open a file for writing while the same
+# file is open for reading; the unix port's POSIX files have no such lock.
+io/file_readline.py  xfail  FAT file lock: "data/file1" opened for append while still open for reading

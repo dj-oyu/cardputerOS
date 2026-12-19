@@ -1,0 +1,497 @@
+/* Launcher: home screen with a big clock, date, WiFi/IP + battery line and a
+ * carousel of app tiles (owner: apps).
+ *
+ * Keys: Left/Right (also Up/Down, Tab) move, Enter/Space launches, a letter
+ * jumps to the next app whose title starts with it (F Z X C arrive as arrows
+ * without Fn, see cz_ui_set_text_input: Aa + letter jumps).  The selection survives
+ * app switches (static state).  Redraws only what changed: the clock once a
+ * minute, the status line when its text changes (polled every 5 s).        */
+#include <cz/kernel.h>
+#include <cz/ui.h>
+#include <cz/gfx.h>
+#include <cz/hal.h>
+#include <cz/net.h>
+#include <cz/wireless.h>
+#include <cz/wifi_manager.h>
+#include <cz/services.h>
+#include <string.h>
+#include <stdio.h>
+#include "appkit.h"
+#include "assets.h"
+
+#define MAX_APPS   32
+#define SLOT_W     64
+#define TILE       44
+#define TILE_SEL   52
+#define CAR_Y      84          /* top of the carousel band */
+#define CAR_H      60
+#define CAR_CY     (CAR_Y + CAR_H / 2)
+#define LABEL_Y    146
+#define CLOCK_X    14
+#define CLOCK_Y    18
+#define INFO_X     156
+#define STATUS_POLL_MS 5000
+
+static const cz_app_t *apps[MAX_APPS];
+static int napps;
+static const cz_app_t *last_sel;       /* remembered across launches */
+
+static struct {
+    int  sel;
+    char clock[12];                    /* drawn clock text */
+    char ampm[4];
+    char date1[32], date2[32];
+    char net[64], bat[32];
+    int  bars, bat_pct;
+    bool bat_chg, net_on;
+    u64  next_status_ms;
+} st;
+
+static const cz_theme_t *T(void) { return cz_theme(); }
+
+/* ----------------------------------------------------------- app list ---- */
+static int app_cmp(const cz_app_t *a, const cz_app_t *b)
+{
+    if (a->order != b->order)
+        return a->order < b->order ? -1 : 1;
+    return ak_natcmp(a->title ? a->title : a->id, b->title ? b->title : b->id);
+}
+
+static void collect_apps(void)
+{
+    napps = 0;
+    int n = cz_app_count();
+    for (int i = 0; i < n && napps < MAX_APPS; i++) {
+        const cz_app_t *a = cz_app_get(i);
+        if (!a || (a->flags & CZ_APP_F_HIDDEN) || !a->main)
+            continue;
+        /* insertion sort by order, then title */
+        int j = napps++;
+        while (j > 0 && app_cmp(a, apps[j - 1]) < 0) {
+            apps[j] = apps[j - 1];
+            j--;
+        }
+        apps[j] = a;
+    }
+    st.sel = 0;
+    for (int i = 0; i < napps; i++)
+        if (apps[i] == last_sel)
+            st.sel = i;
+}
+
+static const char *app_title(const cz_app_t *a)
+{
+    return a->title && a->title[0] ? a->title : a->id;
+}
+
+/* ------------------------------------------------------------- tiles ----- */
+static cz_color_t tile_color(const cz_app_t *a)
+{
+    static const cz_color_t palette[] = {
+        CZ_RGB(52, 120, 246), CZ_RGB(255, 149, 0), CZ_RGB(52, 199, 89), CZ_RGB(175, 82, 222),
+        CZ_RGB(255, 59, 48), CZ_RGB(90, 200, 250), CZ_RGB(255, 204, 0), CZ_RGB(142, 142, 147),
+    };
+    if (a->color)
+        return a->color;
+    u32 h = 5381;
+    for (const char *s = a->id; *s; s++)
+        h = h * 33 + (u8)*s;
+    return palette[h % CZ_ARRAY_SIZE(palette)];
+}
+
+static const u8 *builtin_icon(const char *id)
+{
+    static const struct { const char *alias, *icon; } aliases[] = {
+        { "sshclient", "ssh" }, { "sshd", "ssh" }, { "term", "terminal" }, { "shell", "terminal" },
+        { "player", "music" }, { "filemanager", "files" }, { "sysinfo", "system" }, { "monitor", "system" },
+        { "bt", "bluetooth" }, { "net", "globe" }, { "browser", "globe" }, { "clock", "clock" },
+        { "about", "system" }, { "games", "game" }, { "snake", "game" }, { "tetris", "game" },
+    };
+    const char *name = id;
+    for (size_t i = 0; i < CZ_ARRAY_SIZE(aliases); i++)
+        if (!strcmp(id, aliases[i].alias)) {
+            name = aliases[i].icon;
+            break;
+        }
+    for (int i = 0; i < lx_icon_count; i++)
+        if (!strcmp(lx_icons[i].name, name))
+            return lx_icons[i].alpha;
+    return NULL;
+}
+
+/* Glyph from a monospace font scaled by s (used when an app has no icon). */
+static void big_glyph(int x, int y, char ch, int s, cz_color_t c)
+{
+    const cz_font_t *f = &cz_font_8x16;
+    u32 cp = (u8)ch;
+    const u8 *bits = NULL;
+    u8 gw = f->width;
+    if (f->glyph)
+        bits = f->glyph(f, cp, &gw);
+    else if (f->bitmap && cp >= f->first && cp <= f->last)
+        bits = f->bitmap + (cp - f->first) * f->height * ((f->width + 7) / 8);
+    if (!bits) {
+        cz_gfx_glyph(x, y, cp, f, c, c);
+        return;
+    }
+    int stride = (gw + 7) / 8;
+    for (int r = 0; r < f->height; r++)
+        for (int col = 0; col < gw; col++)
+            if (bits[r * stride + col / 8] & (0x80 >> (col % 8)))
+                cz_gfx_fill_rect(x + col * s, y + r * s, s, s, c);
+}
+
+static void draw_tile(const cz_app_t *a, int cx, int cy, bool sel, bool faded)
+{
+    const cz_theme_t *t = T();
+    int sz = sel ? TILE_SEL : TILE;
+    int x = cx - sz / 2, y = cy - sz / 2;
+    cz_color_t col = tile_color(a);
+    if (faded)
+        col = ak_blend(col, t->bg, 120);
+    if (sel)
+        cz_gfx_round_rect(x - 3, y - 3, sz + 6, sz + 6, 14, t->accent, true);
+    if (sel)
+        cz_gfx_round_rect(x - 1, y - 1, sz + 2, sz + 2, 12, t->bg, true);
+    cz_gfx_round_rect(x, y, sz, sz, 11, col, true);
+    int ix = cx - LX_ICON_SIZE / 2, iy = cy - LX_ICON_SIZE / 2;
+    const u8 *mask;
+    cz_color_t fg = faded ? ak_blend(CZ_WHITE, col, 170) : CZ_WHITE;
+    if (a->icon) {
+        cz_gfx_blit_key(ix, iy, LX_ICON_SIZE, LX_ICON_SIZE, a->icon, 0xF81F);
+    } else if ((mask = builtin_icon(a->id))) {
+        ak_draw_alpha(ix, iy, LX_ICON_SIZE, LX_ICON_SIZE, mask, fg, col);
+    } else {
+        char g = a->glyph ? a->glyph : app_title(a)[0];
+        if (g >= 'a' && g <= 'z')
+            g -= 32;
+        big_glyph(cx - 8, cy - 16, g, 2, fg);
+    }
+}
+
+static void draw_carousel(void)
+{
+    const cz_theme_t *t = T();
+    cz_gfx_fill_rect(0, CAR_Y - 4, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - (CAR_Y - 4), t->bg);
+    if (napps == 0) {
+        cz_gfx_text_center(CAR_CY - 8, "No apps installed", &cz_font_8x16, t->dim, t->bg);
+        return;
+    }
+    bool wrap = napps >= 5;
+    for (int off = -2; off <= 2; off++) {
+        int i = st.sel + off;
+        if (wrap)
+            i = ((i % napps) + napps) % napps;
+        else if (i < 0 || i >= napps)
+            continue;
+        draw_tile(apps[i], CZ_LCD_WIDTH / 2 + off * SLOT_W, CAR_CY, off == 0, off < -1 || off > 1);
+    }
+    const char *title = app_title(apps[st.sel]);
+    cz_gfx_text_center(LABEL_Y, title, &cz_font_8x16, t->fg, t->bg);
+    /* position dots */
+    if (napps > 1 && napps <= 24) {
+        int dw = 6, x0 = (CZ_LCD_WIDTH - napps * dw) / 2;
+        for (int i = 0; i < napps; i++)
+            cz_gfx_fill_rect(x0 + i * dw + 2, 165, 2, 2, i == st.sel ? t->accent : ak_blend(t->dim, t->bg, 100));
+    }
+}
+
+/* ---------------------------------------------------------- clock/info --- */
+/* Clock glyph cells already contain their side bearings: place them edge to
+ * edge.  Characters without a glyph are skipped. */
+static const lx_glyph_t *big_glyph_of(char ch)
+{
+    for (int i = 0; i < lx_digit_count; i++)
+        if (lx_digits[i].ch == ch)
+            return &lx_digits[i];
+    return NULL;
+}
+
+static void draw_big_text(int x, int y, const char *s, cz_color_t fg, cz_color_t bg)
+{
+    for (; *s; s++) {
+        const lx_glyph_t *g = big_glyph_of(*s);
+        if (g) {
+            ak_draw_alpha(x, y, g->width, LX_DIGIT_H, g->alpha, fg, bg);
+            x += g->width;
+        }
+    }
+}
+
+static int big_text_width(const char *s)
+{
+    int w = 0;
+    for (; *s; s++) {
+        const lx_glyph_t *g = big_glyph_of(*s);
+        if (g)
+            w += g->width;
+    }
+    return w;
+}
+
+/* Recompute the clock strings; returns true when they changed. */
+static bool update_clock(void)
+{
+    char clock[12], ampm[4] = "", d1[32], d2[32];
+    if (!ak_time_valid()) {
+        snprintf(clock, sizeof clock, "--:--");
+        snprintf(d1, sizeof d1, "Clock not set");
+        snprintf(d2, sizeof d2, "Settings > Date & Time");
+    } else {
+        ak_tm_t tm;
+        ak_time_split(ak_local_time(), &tm);
+        if (ak_clock_24h()) {
+            snprintf(clock, sizeof clock, "%02d:%02d", tm.hour, tm.min);
+        } else {
+            int h = tm.hour % 12;
+            snprintf(clock, sizeof clock, "%d:%02d", h ? h : 12, tm.min);
+            snprintf(ampm, sizeof ampm, "%s", tm.hour < 12 ? "AM" : "PM");
+        }
+        snprintf(d1, sizeof d1, "%s", ak_wday_name(tm.wday, true));
+        snprintf(d2, sizeof d2, "%d %s %d", tm.mday, ak_month_name(tm.mon, true), tm.year);
+    }
+    bool ch = strcmp(clock, st.clock) || strcmp(ampm, st.ampm) || strcmp(d1, st.date1) || strcmp(d2, st.date2);
+    strcpy(st.clock, clock);
+    strcpy(st.ampm, ampm);
+    strcpy(st.date1, d1);
+    strcpy(st.date2, d2);
+    return ch;
+}
+
+static void draw_clock(void)
+{
+    const cz_theme_t *t = T();
+    cz_gfx_fill_rect(0, CZ_UI_APP_Y, INFO_X - 4, CAR_Y - 4 - CZ_UI_APP_Y, t->bg);
+    draw_big_text(CLOCK_X, CLOCK_Y, st.clock, t->fg, t->bg);
+    if (st.ampm[0]) {
+        /* on the clock's baseline; the small font if the UI font does not fit */
+        int ax = CLOCK_X + big_text_width(st.clock) + 3;
+        const cz_font_t *af = &cz_font_8x16;
+        if (ax + cz_gfx_text_width(st.ampm, af) > INFO_X - 4)
+            af = &cz_font_6x8;
+        cz_gfx_text(ax, CLOCK_Y + LX_DIGIT_BASE - af->baseline, st.ampm, af, t->dim, t->bg);
+    }
+    cz_gfx_fill_rect(INFO_X, CZ_UI_APP_Y, CZ_LCD_WIDTH - INFO_X, 40, t->bg);
+    ak_text_fit(INFO_X, 18, st.date1, CZ_LCD_WIDTH - INFO_X - 6, &cz_font_8x16, t->fg, t->bg);
+    ak_text_fit(INFO_X, 36, st.date2, CZ_LCD_WIDTH - INFO_X - 6, &cz_font_8x16, t->dim, t->bg);
+}
+
+static bool update_status(void)
+{
+    char net[64], bat[32];
+    int bars = -1, pct = -1;
+    bool chg = false, on = false;
+    /* WiFi / IP */
+    char ip[20];
+    bool have_ip = ak_ip_string(ip, sizeof ip);
+    cz_wifi_status_t ws = { 0 };
+    bool have_wifi = false;
+    if (AK_HAVE(cz_wifi_has_backend) && !cz_wifi_has_backend()) {
+        have_wifi = false;
+    } else if (AK_HAVE(cz_wifi_status)) {
+        have_wifi = cz_wifi_status(&ws) >= 0;   /* never blocks (wifi_manager) */
+    }
+    if (have_wifi && ws.state == CZ_WIFI_CONNECTED) {
+        on = true;
+        bars = ak_rssi_bars(ws.rssi);
+        if (have_ip)
+            snprintf(net, sizeof net, "%s  %s", ws.ssid, ip);
+        else
+            snprintf(net, sizeof net, "%s  (no IP yet)", ws.ssid);
+    } else if (have_ip) {
+        on = true;
+        bars = 4;
+        snprintf(net, sizeof net, "Network  %s", ip);
+    } else if (have_wifi && ws.state == CZ_WIFI_CONNECTING) {
+        bars = 0;
+        snprintf(net, sizeof net, "Connecting...");
+    } else if (have_wifi && ws.state != CZ_WIFI_OFF) {
+        bars = 0;
+        snprintf(net, sizeof net, "WiFi not connected");
+    } else {
+        bars = 0;
+        snprintf(net, sizeof net, have_wifi ? "WiFi off" : "No network");
+    }
+    /* battery */
+    cz_battery_t b = { .percent = -1, .millivolts = -1 };
+    if (AK_HAVE(cz_battery_get) && cz_battery_get(&b) >= 0 && b.percent >= 0) {
+        pct = b.percent;
+        chg = b.charging;
+        if (b.charging)
+            snprintf(bat, sizeof bat, "%d%%  charging", b.percent);
+        else if (b.external_power)
+            snprintf(bat, sizeof bat, "%d%%  plugged in", b.percent);
+        else
+            snprintf(bat, sizeof bat, "%d%%", b.percent);
+    } else {
+        snprintf(bat, sizeof bat, "Battery n/a");
+    }
+    bool ch = strcmp(net, st.net) || strcmp(bat, st.bat) || bars != st.bars || pct != st.bat_pct ||
+              chg != st.bat_chg || on != st.net_on;
+    strcpy(st.net, net);
+    strcpy(st.bat, bat);
+    st.bars = bars;
+    st.bat_pct = pct;
+    st.bat_chg = chg;
+    st.net_on = on;
+    return ch;
+}
+
+static void draw_status(void)
+{
+    const cz_theme_t *t = T();
+    int y = 57;
+    int tx = INFO_X + 27;
+    cz_gfx_fill_rect(INFO_X, y - 2, CZ_LCD_WIDTH - INFO_X, 28, t->bg);
+    cz_color_t off = ak_blend(t->dim, t->bg, 90);
+    ak_draw_bars(INFO_X + 3, y - 1, st.bars < 0 ? 0 : st.bars, st.net_on ? t->accent : t->dim, off);
+    ak_text_fit(tx, y + 1, st.net, CZ_LCD_WIDTH - tx - 4, &cz_font_6x8, st.net_on ? t->fg : t->dim, t->bg);
+    ak_draw_battery(INFO_X, y + 13, st.bat_pct, st.bat_chg, st.bat_pct >= 0 ? t->fg : t->dim, t->bg);
+    ak_text_fit(tx, y + 15, st.bat, CZ_LCD_WIDTH - tx - 4, &cz_font_6x8, st.bat_pct >= 0 ? t->fg : t->dim,
+                t->bg);
+}
+
+static void draw_all(void)
+{
+    cz_ui_set_title("Home");
+    cz_gfx_fill_rect(0, CZ_UI_APP_Y, CZ_LCD_WIDTH, CZ_UI_APP_H, T()->bg);
+    update_clock();
+    update_status();
+    draw_clock();
+    draw_status();
+    draw_carousel();
+    cz_gfx_present();
+}
+
+/* ------------------------------------------------------------- input ----- */
+static void move(int dir)
+{
+    if (napps == 0)
+        return;
+    st.sel = ((st.sel + dir) % napps + napps) % napps;
+    last_sel = apps[st.sel];
+    draw_carousel();
+    cz_gfx_present();
+}
+
+static void jump_letter(u32 ch)
+{
+    if (ch >= 'A' && ch <= 'Z')
+        ch += 32;
+    for (int n = 1; n <= napps; n++) {
+        int i = (st.sel + n) % napps;
+        u32 c = (u8)app_title(apps[i])[0];
+        if (c >= 'A' && c <= 'Z')
+            c += 32;
+        if (c == ch) {
+            move(i - st.sel);
+            return;
+        }
+    }
+}
+
+static void launch_selected(void)
+{
+    if (napps == 0)
+        return;
+    const cz_app_t *a = apps[st.sel];
+    last_sel = a;
+    if (cz_app_launch(a->id, NULL) < 0) {
+        char msg[64];
+        snprintf(msg, sizeof msg, "Cannot start %s", app_title(a));
+        cz_ui_toast(msg, 1500);
+    }
+}
+
+static int next_timeout(void)
+{
+    /* Display off: nothing to refresh.  The UI posts CZ_UI_EV_REDRAW on
+     * wake, so sleep until an event arrives (no periodic wakeups: battery). */
+    if (!cz_display_is_on())
+        return -1;
+    u64 now = cz_time_ms();
+    int to = STATUS_POLL_MS;
+    if (st.next_status_ms > now)
+        to = (int)(st.next_status_ms - now);
+    else
+        to = 0;
+    if (ak_time_valid()) {
+        i64 t = ak_local_time();
+        int to_min = (int)(60 - (t % 60)) * 1000;
+        if (to_min < to)
+            to = to_min;
+    } else if (to > 1000) {
+        to = 1000;                     /* clock may get set any moment (NTP/RTC) */
+    }
+    return to < 20 ? 20 : to;
+}
+
+static void launcher_main(void *arg)
+{
+    (void)arg;
+    collect_apps();
+    memset(st.clock, 0, sizeof st.clock);
+    st.bat_pct = -2;
+    draw_all();
+    st.next_status_ms = cz_time_ms() + STATUS_POLL_MS;
+    for (;;) {
+        cz_ui_event_t ev;
+        int type = cz_ui_get_event(&ev, next_timeout());
+        if (type == CZ_UI_EV_QUIT || cz_ui_should_quit())
+            return;
+        if (type == CZ_UI_EV_REDRAW) {
+            draw_all();
+            continue;
+        }
+        bool dirty = false;
+        if (update_clock()) {
+            draw_clock();
+            dirty = true;
+        }
+        if (cz_time_ms() >= st.next_status_ms) {
+            st.next_status_ms = cz_time_ms() + STATUS_POLL_MS;
+            if (update_status()) {
+                draw_status();
+                dirty = true;
+            }
+        }
+        if (dirty)
+            cz_gfx_present();
+        if (!ak_key_down(&ev))
+            continue;
+        const cz_key_event_t *k = &ev.key;
+        switch (k->code) {
+        case CZ_KEY_LEFT:
+        case CZ_KEY_UP:
+            move(-1);
+            break;
+        case CZ_KEY_RIGHT:
+        case CZ_KEY_DOWN:
+        case CZ_KEY_TAB:
+            move(1);
+            break;
+        case CZ_KEY_HOME:
+            move(-st.sel);
+            break;
+        case CZ_KEY_END:
+            move(napps - 1 - st.sel);
+            break;
+        case CZ_KEY_ENTER:
+            if (k->action == CZ_KEY_PRESSED)
+                launch_selected();
+            break;
+        default:
+            if (k->code == CZ_KEY_SPACE && k->action == CZ_KEY_PRESSED) {
+                launch_selected();
+            } else if (k->ch && !(k->mods & (CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_FN)) &&
+                       ((k->ch >= 'a' && k->ch <= 'z') || (k->ch >= 'A' && k->ch <= 'Z') ||
+                        (k->ch >= '0' && k->ch <= '9'))) {
+                jump_letter(k->ch);
+            }
+            break;
+        }
+    }
+}
+
+CZ_APP(launcher, .title = "Home", .main = launcher_main, .flags = CZ_APP_F_HIDDEN, .glyph = 'H',
+       .order = -100);

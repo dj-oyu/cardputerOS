@@ -1,0 +1,60 @@
+@ 1247 49 18
+ 0[||||||||||||||                           37%]
+ 1[||||||||||||||||||||||||||||||||         82%]
+ 2[||                                        5%]
+ 3[||||||||||||||||||||||||                 61%]
+Mem[|||||||||||||||||                       412M/1.9G
+Swp[                                           0K/0K]
+Tasks: 42, 118 thr; 1 running
+Load average: 0.42 0.31 0.20
+  PID USER      PRI  NI  VIRT   RES S CPU% MEM%
+    1 root       20   0  164M   11M S  0.0  0.6
+  412 pi         20   0   12M    3M R 12.5  0.2
+   77 daemon     20   0    8M    1M S  0.0  0.1
+ 1203 pi         39  19  1.2G  220M S  3.1 11.0
+tqq sshd x
+mqq bash
+
+
+
+F1Help  F2Setup F3SearchF5Tree  F9Kill  F10Quit
+@ 1487 0 18
+ 0[||||||||||||||                           37%]
+ 1[|||||||||                                 22%
+ 2[||                                        5%]
+ 3[||||||||||||||||||||||||                 61%]
+Mem[|||||||||||||||||                       412M/1.9G
+Swp[                                           0K/0K]
+Tasks: 42, 118 thr; 1 running
+Load average: 0.42 0.31 0.20
+  PID USER      PRI  NI  VIRT   RES S CPU% MEM%
+    9 root       20   0     0     0 S  0.0  0.0
+  412 pi         20   0   12M    3M R 12.5  0.2
+tqq sshd x
+mqq bash
+
+
+
+ 2001 pi         20   0  5.1M  2.0M R  0.7  0.1
+F1Help  F2Setup F3SearchF5Tree  F9Kill  F10Quit
+
+@ 1495 0 0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

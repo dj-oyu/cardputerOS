@@ -1,0 +1,100 @@
+@ 1786 0 2
+  UW PICO 5.09           File: text.txt
+
+  1 the quick brown fox jumps over the lazy dog
+  2 the quick brown fox jumps over the lazy dog
+  3 the quick brown fox jumps over the lazy dog
+  4 the quick brown fox jumps over the lazy dog
+  5 the quick brown fox jumps over the lazy dog
+  6 the quick brown fox jumps over the lazy dog
+  7 the quick brown fox jumps over the lazy dog
+  8 the quick brown fox jumps over the lazy dog
+  9 the quick brown fox jumps over the lazy dog
+ 10 the quick brown fox jumps over the lazy dog
+ 11 the quick brown fox jumps over the lazy dog
+ 12 the quick brown fox jumps over the lazy dog
+ 13 the quick brown fox jumps over the lazy dog
+ 14 the quick brown fox jumps over the lazy dog
+
+^G Get H^O Write^R Read ^Y Prev ^K Cut T^C Cur P
+^X Exit ^J Justi^W Where^V Next ^U UnCut^T To Sp
+@ 1879 8 4
+  UW PICO 5.09       File: text.txt        Modified
+
+  1 the quick brown fox jumps over the lazy dog
+  2 the quick brown fox jumps over the lazy dog
+$ EDITED
+  4 the quick brown fox jumps over the lazy dog
+  5 the quick brown fox jumps over the lazy dog
+  6 the quick brown fox jumps over the lazy dog
+  7 the quick brown fox jumps over the lazy dog
+  8 the quick brown fox jumps over the lazy dog
+  9 the quick brown fox jumps over the lazy dog
+ 10 the quick brown fox jumps over the lazy dog
+ 11 the quick brown fox jumps over the lazy dog
+ 12 the quick brown fox jumps over the lazy dog
+ 13 the quick brown fox jumps over the lazy dog
+ 14 the quick brown fox jumps over the lazy dog
+
+^G Get H^O Write^R Read ^Y Prev ^K Cut T^C Cur P
+^X Exit ^J Justi^W Where^V Next ^U UnCut^T To Sp
+@ 2049 0 2
+  UW PICO 5.09       File: text.txt        Modified
+
+ 13 the quick brown fox jumps over the lazy dog
+ 14 the quick brown fox jumps over the lazy dog
+ 15 the quick brown fox jumps over the lazy dog
+ 16 the quick brown fox jumps over the lazy dog
+ 17 the quick brown fox jumps over the lazy dog
+ 18 the quick brown fox jumps over the lazy dog
+ 19 the quick brown fox jumps over the lazy dog
+ 20 the quick brown fox jumps over the lazy dog
+ 21 the quick brown fox jumps over the lazy dog
+ 22 the quick brown fox jumps over the lazy dog
+ 23 the quick brown fox jumps over the lazy dog
+ 24 the quick brown fox jumps over the lazy dog
+ 25 the quick brown fox jumps over the lazy dog
+ 26 the quick brown fox jumps over the lazy dog
+
+^G Get H^O Write^R Read ^Y Prev ^K Cut T^C Cur P
+^X Exit ^J Justi^W Where^V Next ^U UnCut^T To Sp
+@ 2324 53 16
+  UW PICO 5.09       File: text.txt        Modified
+
+ 13 the quick brown fox jumps over the lazy dog
+ 14 the quick brown fox jumps over the lazy dog
+ 15 the quick brown fox jumps over the lazy dog
+ 16 the quick brown fox jumps over the lazy dog
+ 17 the quick brown fox jumps over the lazy dog
+ 18 the quick brown fox jumps over the lazy dog
+ 19 the quick brown fox jumps over the lazy dog
+ 20 the quick brown fox jumps over the lazy dog
+ 21 the quick brown fox jumps over the lazy dog
+ 22 the quick brown fox jumps over the lazy dog
+ 23 the quick brown fox jumps over the lazy dog
+ 24 the quick brown fox jumps over the lazy dog
+ 25 the quick brown fox jumps over the lazy dog
+ 26 the quick brown fox jumps over the lazy dog
+Save modified buffer (ANSWERING "No" WILL DESTROY CHA
+        Y Yes
+^C CanceN No
+@ 2357 0 0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

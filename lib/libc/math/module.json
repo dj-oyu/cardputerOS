@@ -1,0 +1,2 @@
+{ "cflags": ["-DCZ_LIBM_IMPL", "-ffp-contract=off", "-frounding-math",
+             "-Wno-unknown-pragmas", "-Wno-parentheses", "-Wno-maybe-uninitialized"] }

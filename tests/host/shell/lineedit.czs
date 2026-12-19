@@ -1,0 +1,58 @@
+# Line editor over the serial console: cursor keys (ANSI sequences),
+# Ctrl+A/E/B/F/K/U/W/Y/D/H/L/C/P/N, history, tab completion, Ctrl+C.
+# {C-x} is replaced by the Ctrl+x byte by run.sh, \e = ESC, \t = Tab.
+wait CardputerOS shell - type 'help'
+serial echo T20:abc\e[D\e[DX\n
+wait (?m)^T20:aXbc$
+serial T22 {C-a}echo \n
+wait (?m)^T22$
+serial echo bad{C-u}echo T23:ok\n
+wait (?m)^T23:ok$
+serial echo T24:keep junk{C-w}{C-h}\n
+wait (?m)^T24:keep$
+serial echo T25:x{C-a}{C-k}echo T25:killed\n
+wait (?m)^T25:killed$
+serial echo T26:yank{C-u}{C-y}\n
+wait (?m)^T26:yank$
+serial eecho T27:del\e[H\e[3~\n
+wait (?m)^T27:del$
+serial cho T28:end\e[1~e\e[4~!\n
+wait (?m)^T28:end!$
+serial echo T29:abc\eb\ebX\n
+wait (?m)^XT29:abc$
+serial echo T19:a{C-b}{C-b}{C-b}{C-b}{C-f}Q{C-e}Z\n
+wait (?m)^T1Q9:aZ$
+serial echo T30:first\n
+serial \e[A\n
+wait (?ms)^T30:first$.*^T30:first$
+serial echo T31:p\n
+serial echo T31:q\n
+serial {C-p}{C-p}{C-n}\n
+wait (?ms)^T31:q$.*^T31:q$
+serial \eOA\eOA\n
+wait (?ms)^T31:q$.*^T31:q$.*^T31:p$
+serial ech\t T33:tab\n
+wait (?m)^T33:tab$
+serial e\t\t{C-u}\n
+wait echo +edit +env +exit +export
+serial abc{C-c}
+wait abc\^C
+serial echo T34:$?\n
+wait (?m)^T34:130$
+serial sleep 5\n
+sleep 0.7
+serial {C-c}
+serial echo T35:$?\n
+wait (?m)^T35:130$
+serial {C-l}echo T36\n
+wait \x1b\[H\x1b\[2J
+wait (?m)^T36$
+serial echo T37:ab\e[D{C-d}\n
+wait (?m)^T37:a$
+serial stty cols 30\n
+serial echo T38:0123456789abcdefghijklmnopqrstuvwxyz\n
+wait (?m)^T38:0123456789abcdefghijklmnopqrstuvwxyz$
+serial {C-d}
+wait (?s)type 'help'.*type 'help'
+serial echo T39:new-session\n
+wait (?m)^T39:new-session$

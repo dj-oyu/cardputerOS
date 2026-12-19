@@ -1,0 +1,18 @@
+# needs: sd ssh
+# The shell over SSH (net/ssh sshd, czrun --net forwards $SSH_PORT to guest
+# port 22): exec requests run through cz_shell_exec, "ssh -tt" sessions
+# through cz_shell_run with the line editor, Ctrl+C and exit status.
+# run.sh exports SSHOPTS (key + options) and SHELL_TEST_OUT.
+wait CardputerOS shell - type 'help'
+wait sshd: listening on
+host ssh $SSHOPTS -p $SSH_PORT user@127.0.0.1 'echo T90:exec $HOME && cd docs && pwd && cat /sd/hello.txt' | tr -d '\r' > $SHELL_TEST_OUT/ssh-exec.txt && grep -qx 'T90:exec /sd' $SHELL_TEST_OUT/ssh-exec.txt && grep -qx /sd/docs $SHELL_TEST_OUT/ssh-exec.txt && grep -qx 'hello world' $SHELL_TEST_OUT/ssh-exec.txt
+host ssh $SSHOPTS -p $SSH_PORT user@127.0.0.1 'nosuchcmd' || test $? -eq 127
+# exec without a pty: raw bytes (cz_tty_set_onlcr off), no colours or columns
+host seq -f 'line %g' 1 30 > $SHELL_TEST_OUT/lines.ref && ssh $SSHOPTS -p $SSH_PORT user@127.0.0.1 'cat /sd/lines.txt' | cmp - $SHELL_TEST_OUT/lines.ref
+host test "$(ssh $SSHOPTS -p $SSH_PORT user@127.0.0.1 'cat /sd/bin.dat' | wc -c | tr -d ' ')" = 64
+host test "$(ssh $SSHOPTS -p $SSH_PORT user@127.0.0.1 'cat /sd/big.bin' | wc -c | tr -d ' ')" = 524288
+host test "$(ssh $SSHOPTS -p $SSH_PORT user@127.0.0.1 'ls /sd/docs /sd/scripts')" = "$(printf '/sd/docs:\nreadme.md\n\n/sd/scripts:\nsemi.sh')"
+host ssh $SSHOPTS -p $SSH_PORT user@127.0.0.1 'exit 7' || test $? -eq 7
+host printf 'echo T91:$PWD\nsleep 5\n\003echo T92:$?\nexit 0\n' | ssh -tt $SSHOPTS -p $SSH_PORT user@127.0.0.1 | tr -d '\r' > $SHELL_TEST_OUT/ssh-tty.txt && grep -q '^T91:/sd$' $SHELL_TEST_OUT/ssh-tty.txt && grep -q '^T92:130$' $SHELL_TEST_OUT/ssh-tty.txt && grep -q 'user@cardputer' $SHELL_TEST_OUT/ssh-tty.txt
+serial echo T93:serial-still-ok\n
+wait (?m)^T93:serial-still-ok$

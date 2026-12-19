@@ -1,0 +1,124 @@
+/* Networking (owner: net/core). lwIP (NO_SYS=1) runs in the "net" thread.
+ * Because threads are cooperative, the blocking socket API below may be
+ * called from any thread (never from IRQ context).                         */
+#pragma once
+#include <cz/types.h>
+#include <cz/kernel.h>   /* cz_sem_t */
+
+/* ---- link layer: drivers (CYW43 WiFi, PV net) register a netif ---------- */
+typedef struct cz_netdev {
+    const char *name;                 /* "wlan0" */
+    u8   mac[6];
+    u16  mtu;                         /* 1500 */
+    /* Transmit one Ethernet frame (driver copies it). */
+    int  (*tx)(struct cz_netdev *dev, const void *frame, size_t len);
+    void *priv;
+    void *stack_priv;                 /* owned by the network stack */
+} cz_netdev_t;
+int  cz_netdev_register(cz_netdev_t *dev);
+/* Drivers call these (thread context, or from IRQ via a deferred queue). */
+void cz_netdev_rx(cz_netdev_t *dev, const void *frame, size_t len);
+void cz_netdev_link(cz_netdev_t *dev, bool up);   /* starts DHCP on up */
+
+typedef struct {
+    bool up;              /* link up */
+    bool has_ip;
+    u32  ip, netmask, gw, dns;   /* network byte order */
+    u8   mac[6];
+    u64  rx_packets, tx_packets;
+} cz_netinfo_t;
+int  cz_net_info(cz_netinfo_t *info);
+void cz_ip_to_str(u32 ip_be, char out[16]);
+
+/* ---- name resolution ----------------------------------------------------- */
+int  cz_dns_resolve(const char *host, u32 *ip_be, int timeout_ms);
+
+/* ---- blocking TCP sockets -------------------------------------------------- */
+typedef struct cz_sock cz_sock_t;
+int  cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out);
+int  cz_tcp_listen(u16 port, int backlog, cz_sock_t **out);
+int  cz_tcp_accept(cz_sock_t *listener, cz_sock_t **out, int timeout_ms);
+/* Returns bytes read (>0), 0 on timeout, -CZ_ECLOSED when peer closed, <0 error. */
+ssize_t cz_sock_read(cz_sock_t *s, void *buf, size_t n, int timeout_ms);
+/* Writes everything (blocks while the send buffer is full). Returns n or <0. */
+ssize_t cz_sock_write(cz_sock_t *s, const void *buf, size_t n);
+int  cz_sock_close(cz_sock_t *s);
+int  cz_sock_peer(cz_sock_t *s, u32 *ip_be, u16 *port);
+
+/* ---- UDP (for NTP etc.) ---------------------------------------------------- */
+typedef struct cz_udp cz_udp_t;
+int  cz_udp_open(u16 local_port, cz_udp_t **out);
+int  cz_udp_sendto(cz_udp_t *u, u32 ip_be, u16 port, const void *buf, size_t n);
+ssize_t cz_udp_recvfrom(cz_udp_t *u, void *buf, size_t n, u32 *ip_be, u16 *port, int timeout_ms);
+int  cz_udp_close(cz_udp_t *u);
+
+/* ---- misc ------------------------------------------------------------------ */
+int  cz_ping(u32 ip_be, int timeout_ms, u32 *rtt_us);
+int  cz_sntp_sync(const char *server, int timeout_ms);   /* sets wall clock */
+
+/* ===================== additions (net/core) ================================= *
+ * Semantics of the API above, as implemented by net/core:
+ *  - timeout_ms: -1 = wait forever, 0 = poll (do not block), >0 = milliseconds.
+ *  - All functions may be called from any thread (never from IRQ context).
+ *  - cz_tcp_connect: host is a dotted quad or a DNS name. Errors:
+ *    -CZ_ECONNREFUSED (RST), -CZ_ETIMEDOUT, -CZ_EHOSTUNREACH (no route / no DNS
+ *    server), -CZ_ENOENT (name not found), -CZ_ENOMEM.
+ *  - cz_tcp_accept returns 0 and *out, -CZ_ETIMEDOUT, or -CZ_ECLOSED when the
+ *    listener was closed by another thread.
+ *  - cz_sock_read returns queued data first, then -CZ_ECLOSED after the peer's
+ *    FIN, or the connection error (-CZ_ECONNRESET, -CZ_ETIMEDOUT...).
+ *  - cz_sock_close is graceful (pending data is still sent, then FIN). It may
+ *    be called while another thread is blocked on the socket: that thread
+ *    returns -CZ_ECLOSED and the memory is released afterwards.
+ *  - New sockets have Nagle disabled (TCP_NODELAY), good for SSH.
+ *  - cz_udp_recvfrom returns the datagram length (truncated to n) or
+ *    -CZ_ETIMEDOUT. Broadcast (255.255.255.255) is allowed in cz_udp_sendto.
+ *  - cz_ping returns 0 and the round trip time, -CZ_ETIMEDOUT or
+ *    -CZ_EHOSTUNREACH (no route).
+ *  - cz_netdev_link(up) starts DHCP (unless cz_net_set_static); after a link
+ *    loss the lease is kept for 30 s (short WiFi drops keep TCP sessions),
+ *    then released. cz_net_info returns -CZ_ENODEV without a netdev.
+ *  - cz_sntp_sync(NULL, ...) uses settings "net.ntp_server" (pool.ntp.org);
+ *    it sets the wall clock and the RTC (cz_rtc_set).
+ *  - IPs are u32 in network byte order (first octet in the lowest byte). */
+
+/* Driver helper callable from IRQ handlers: the frame is copied into a small
+ * ring and handed to the stack by the net thread. [IRQ-safe] */
+void cz_netdev_rx_irq(cz_netdev_t *dev, const void *frame, size_t len);
+
+/* Block until the default interface has an IPv4 address (DHCP lease).
+ * Returns 0 or -CZ_ETIMEDOUT. */
+int  cz_net_wait_ip(int timeout_ms);
+/* Static IPv4 configuration of interface `ifname` (NULL = default netdev).
+ * ip = 0 switches back to DHCP. dns != 0 also sets DNS server 0. */
+int  cz_net_set_static(const char *ifname, u32 ip_be, u32 netmask_be, u32 gw_be, u32 dns_be);
+/* Parse a dotted quad. Returns 0 and *ip_be, or -CZ_EINVAL. */
+int  cz_ip_from_str(const char *s, u32 *ip_be);
+
+/* Abortive close: sends RST, discards pending data, frees the socket. */
+int  cz_sock_abort(cz_sock_t *s);
+/* Half close: send FIN after pending data; reading stays possible. */
+int  cz_sock_shutdown(cz_sock_t *s);
+/* Bytes that cz_sock_read can return without blocking. */
+size_t cz_sock_avail(cz_sock_t *s);
+/* Nagle on/off (default: nodelay = true). */
+int  cz_sock_set_nodelay(cz_sock_t *s, bool nodelay);
+/* TCP keepalive: probe after idle_s seconds of silence (0 = off). */
+int  cz_sock_set_keepalive(cz_sock_t *s, int idle_s);
+/* Optional: semaphore posted whenever the socket becomes readable, gets an
+ * incoming connection (listener), gets send buffer space back, is closed by
+ * the peer or fails. Lets one thread wait for several event sources (e.g.
+ * keyboard + socket). NULL to remove. */
+void cz_sock_set_notify(cz_sock_t *s, cz_sem_t *sem);
+int  cz_sock_local(cz_sock_t *s, u32 *ip_be, u16 *port);
+
+/* Counters for status displays / leak checks. */
+typedef struct {
+    int  tcp_socks, udp_socks;       /* open cz_sock_t / cz_udp_t handles */
+    int  tcp_pcbs_active, tcp_pcbs_listen, tcp_pcbs_timewait;
+    u32  pbuf_pool_used, pbuf_pool_avail;
+    u32  mem_used;                    /* lwIP heap bytes in use */
+    u64  rx_frames, tx_frames, rx_dropped, tx_dropped;
+    u64  net_wakeups;                 /* net thread wakeups (power debugging) */
+} cz_net_stats_t;
+int  cz_net_stats(cz_net_stats_t *st);

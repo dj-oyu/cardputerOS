@@ -1,0 +1,9 @@
+# reboot (the serial shell comes back after the restart), then poweroff.
+wait CardputerOS shell - type 'help'
+serial reboot\n
+wait (?s)Rebooting.*CardputerOS shell - type 'help'
+serial echo T80:back\n
+wait (?m)^T80:back$
+serial poweroff\n
+wait Powering off
+sleep 1

@@ -1,0 +1,121 @@
+# CardputerOS - Raspberry Pi firmware configuration for the M5Stack Cardputer Zero
+# (Raspberry Pi Compute Module 0 = RP3A0 / BCM2710A1, 4x Cortex-A53, 512 MiB).
+#
+# Read by the GPU firmware (bootcode.bin -> start_cd.elf) before our kernel runs.
+# CardputerOS is bare metal: there is no Linux, no device tree and no cmdline.txt,
+# so only the firmware-level options below matter.  Options that only influence
+# a Linux device tree (dtparam=...) are kept for documentation and have no effect.
+# No .dtb is shipped: the firmware then boots without one (x0 = 0, ATAGs at 0x100,
+# which is below anything the kernel uses; the kernel only reads an optional DTB
+# for /chosen rng-seed).  Do NOT add dtparam=i2c_arm/spi/i2s, dtoverlay=... (the
+# vendor Linux config.txt has fbtft/vc4-kms/cardputerzero overlays) or
+# display/camera auto-detect: the kernel programs every pin itself.
+# QEMU ignores this file (it loads kernel8.img directly).
+#
+# Reference: https://www.raspberrypi.com/documentation/computers/config_txt.html
+# Defaults quoted below are the Pi Zero 2 W / CM0 (RP3A0) column of that page.
+
+[all]
+
+# ---- kernel ---------------------------------------------------------------------
+# Boot the ARM cores in AArch64 state and load our kernel at 0x80000.
+# kernel_address is REQUIRED: the kernel is linked at 0x80000 (kernel/arch/linker.ld,
+# position dependent), but current firmware loads 64-bit kernels at 0x200000 by
+# default (config_txt "kernel_address" documentation).
+arm_64bit=1
+# kernel= is deliberately NOT set here: os.txt, included at the very end of this file,
+# selects the A/B kernel slot (fail-safe updates, docs/modules/update.md):
+#   kernel=kernel8.img (slot A) or kernel=kernel8b.img (slot B).
+# Without os.txt the firmware loads its 64-bit default kernel8.img (= slot A).
+kernel_address=0x80000
+
+# ---- GPU firmware / memory ----------------------------------------------------------
+# We never use the VideoCore 3D/video engines: give the GPU the minimum (16 MiB)
+# so the ARM gets 496 MiB (mailbox: ARM 0x00000000-0x1F000000).  gpu_mem=16 is ALSO
+# what selects the "cut-down" firmware start_cd.elf + fixup_cd.dat (both must be on the
+# card).  Do NOT add start_file=start_cd.elf / fixup_file=fixup_cd.dat: the Raspberry Pi
+# documentation states that selecting the cut-down firmware that way makes the board
+# fail to boot; gpu_mem=16 is the only supported way.  The kernel needs ARM RAM to reach
+# at least 0x1B000000 (DMA pool) and panics with a clear message otherwise.
+gpu_mem=16
+
+# ---- boot speed ---------------------------------------------------------------------
+# No rainbow splash, no extra delay before loading the kernel.
+disable_splash=1
+boot_delay=0
+boot_delay_ms=0
+# Do not probe for a HAT ID EEPROM on GPIO0/1 (there is none) - saves boot time.
+force_eeprom_read=0
+# Do not probe I2C for the official DSI touch display, CSI cameras or DSI panels.
+ignore_lcd=1
+camera_auto_detect=0
+display_auto_detect=0
+# Pi 5 only (DT compatibility check); harmless here, documents that we are bare metal.
+os_check=0
+
+# ---- serial console -------------------------------------------------------------------
+# Debug console on the mini UART, GPIO14 (TX) / GPIO15 (RX), 115200 8N1.
+# When the mini UART is the firmware's primary UART (wireless boards: Zero 2 W/CM0),
+# enable_uart=1 also pins core_freq to 250 MHz, because the mini UART baud rate is
+# derived from the VPU core clock.  core_freq/core_freq_min below pin it independently
+# of which UART the firmware considers primary.  The kernel re-programs AUX, the baud
+# divisor (from the mailbox core clock) and the pins (ALT5, RX pull-up) itself.
+# The PL011 (UART0) stays free for the Bluetooth controller (GPIO30-33).
+enable_uart=1
+# Set to 1 to see the firmware's own boot log on the console (slower boot).
+uart_2ndstage=0
+
+# ---- clocks & power (battery life) ------------------------------------------------------
+# CPU: 1000 MHz is the CM0/Zero 2 W default maximum; arm_freq_min (600) is the idle
+# clock.  The CardputerOS power manager (services/power) switches between them via
+# the firmware mailbox (600 MHz idle, up to 1 GHz under load).  Going below 600 MHz is
+# not supported by the firmware and saves nothing measurable (cores sleep in WFI).
+arm_freq=1000
+arm_freq_min=600
+# Dynamic clocking (default): do NOT force turbo frequencies/voltage all the time.
+force_turbo=0
+# Run at turbo clock for at most 10 s after power-on (fast boot), or until our power
+# manager sets a frequency through the mailbox - whichever comes first.  (Newer
+# firmware defaults to 60 s, which would waste battery if no governor took over.)
+initial_turbo=10
+# REQUIRED: fixed 250 MHz VPU/core clock (core_freq_min = core_freq; what enable_uart=1
+# implies anyway).  The kernel computes the mini-UART baud divisor from it, and SPI0 (LCD)
+# and BSC1 (I2C keyboard/codec/gauge) derive their bit clocks from it too, so it must not
+# change at run time.  Also avoids the 400 MHz core turbo.  gpu_mem=16 and enable_uart=1
+# above are required by the kernel as well.
+core_freq=250
+core_freq_min=250
+# arm_boost exists only on Pi 4B R1.4 / Pi 400 (second SoC regulator); not applicable to
+# BCM2710A1, therefore not set.  No over_voltage: stock voltages only.
+# Keep the under-voltage warning icon off (there is no HDMI screen to show it on).
+avoid_warnings=1
+
+# ---- displays we do not have ----------------------------------------------------------
+# The Cardputer Zero LCD is an ST7789V on SPI0, driven by our kernel.  The CM0's HDMI and
+# composite outputs are not wired: tell the firmware there is no HDMI sink and do not fall
+# back to composite TV-out (keeps the HDMI/VEC/PixelValve blocks idle).
+hdmi_ignore_hotplug=1
+hdmi_ignore_cec_init=1
+hdmi_ignore_cec=1
+hdmi_blanking=1
+enable_tvout=0
+# No firmware frame buffers: the kernel draws into its own buffer and DMAs it to the LCD.
+max_framebuffers=0
+
+# ---- audio ---------------------------------------------------------------------------
+# No analog PWM audio: sound goes through I2S (GPIO18-21) to the ES8389 codec, which our
+# kernel configures itself.  (DT-only option, kept for documentation.)
+dtparam=audio=off
+
+# ---- debugging (uncomment when needed) -------------------------------------------------
+#enable_jtag_gpio=1
+
+# ---- A/B kernel slot (fail-safe OS updates) -------------------------------------------
+# Keep this the LAST line, inside [all].  os.txt (64 bytes) holds kernel=kernel8.img
+# (slot A) or kernel=kernel8b.img (slot B) plus a padding comment; the updater rewrites it in
+# place.  To switch slots from a PC, edit os.txt.  A trial boot after an update uses
+# tryboot.txt (written by the updater, read once) instead of this file.
+# Only start*.elf processes include; the bootcode.bin settings (gpu_mem, uart_2ndstage,
+# start_file ...) must stay in this file.
+[all]
+include os.txt

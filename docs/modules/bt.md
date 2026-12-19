@@ -1,0 +1,112 @@
+# bt: Bluetooth host stack (HCI, pairing, L2CAP, A2DP source), transports, controller simulator
+
+Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/host/bt/**`.
+
+## Files
+| File | What |
+|---|---|
+| `drivers/bt/hci_core.c` | Portable HCI host: command queue with credits and a 5 s timeout, init sequence, device cache (32), inquiry + LE scan, remote names, ACL connect/accept/disconnect, SSP, link keys, discoverable/connectable, `cz_bt_*` API |
+| `drivers/bt/h4.c` | H4 packet reassembly with garbage resync |
+| `drivers/bt/l2cap.c` | L2CAP basic mode (BR/EDR): reassembly, signalling (conn/config/disc/echo/info), PSM registry |
+| `drivers/bt/a2dp.c` | A2DP source: AVDTP INT + ACP, SBC/RTP media, audio sink for the audio core, idle SUSPEND |
+| `drivers/bt/sbc_enc.c`, `sbc.h` | Float SBC encoder: 8 subbands, 4-16 blocks, mono/dual/stereo/joint, loudness/SNR, CRC |
+| `drivers/bt/pv_hci.c` | Emulator transport `pv-h4` (PV byte rings, `CZPV_F_BT`) |
+| `drivers/bt/uart_hci.c` | Hardware transport `uart-h4`: BT_ON GPIO42, UART0 115200 then 3 Mbaud, BCM patchram chosen by LMP subversion, BD_ADDR. **Hardware only** |
+| `drivers/bt/bt_os_kernel.c` | Kernel glue: wait queue, mutexes, `bt-rx` thread, `CZ_INIT` (transport by platform), autostart if `bt.enabled` |
+| `drivers/bt/bt_cmd.c` | `bt` shell command |
+| `drivers/bt/bt_selftest.c` | QEMU end-to-end self test (`-D CZ_SELFTEST_BT [-D CZ_SELFTEST_BT_AUDIO]`) |
+| `emu/sim/bt/` | Host-side controller simulator (plain C99, no dependencies). See its README.md |
+| `tests/host/bt/` | Host unit tests (`run.sh`) and the QEMU wrapper `qemu_bt.py`, which serves the PV rings from Python |
+
+## API (see `include/cz/wireless.h` and `include/cz/bt_hci.h`)
+* **`wireless.h` contract**: `cz_bt_power/state/local_addr/scan/pair/connect/disconnect/set_name/set_discoverable/audio_connect/audio_active`.
+* **`bt_hci.h` extras**:
+  * Addresses: `cz_bt_addr_str/parse`. Addresses are in display order (MSB first).
+  * Devices: `cz_bt_devices`, `cz_bt_device_info` (BR/EDR / LE, appearance, flags, key type, handle, encrypted), `cz_bt_find` (address or name prefix), `cz_bt_unpair`.
+  * Pairing: `cz_bt_set_pairing_handler` (confirm/display/incoming; reply now or later with `cz_bt_pairing_reply`), `cz_bt_set_io_capability`.
+  * Events: `cz_bt_add_listener` (power, scan, found, connect, disconnect, pairing, audio).
+  * Diagnostics: `cz_bt_info`, `cz_bt_hci_command` (raw HCI), `cz_bt_last_hci_status` + `cz_bt_hci_status_str`.
+  * Other: `cz_bt_set_connectable`, `cz_bt_audio_disconnect`.
+* **Pairing defaults**:
+  * SSP with IO capability DisplayYesNo. Numeric comparison auto-accepts unless a handler is set.
+  * A passkey to type on a keyboard goes to the log and to `cz_ui_notify`.
+  * Legacy PIN: `bt.pin` (default 0000).
+* **Settings**:
+  * `bt.enabled`: set by `bt on/off`; BT is powered at boot if 1.
+  * `bt.name` (default "Cardputer"). `bt.discoverable_s` (default 180; 0 = until turned off).
+  * `bt.key.<ADDR>` = 32 hex link key + type. `bt.dev.<ADDR>` = "cod,le,name". `bt.paired` = list.
+  * Hardware: `bt.firmware` (patch name in `/sd/firmware/brcm`, without `.hcd`; tried first), `bt.lpm` (UART sleep VSC, opt-in; **leave off on the CM0**, which has no BT_WAKE/HOST_WAKE lines).
+* **A2DP**:
+  * `cz_bt_audio_connect(addr)` pairs/connects, then DISCOVER, GET_CAPS, SET_CONFIG (SBC 44.1 kHz joint, 16 blocks, loudness, bitpool ≤53), OPEN, media channel, START.
+  * The audio core is then routed to the BT sink with `cz_audio_set_sink`, so players and beeps play to the headphones.
+  * Writes are paced in real time with 120 ms ahead. Volume is a software gain on the codec curve.
+  * After 2 s idle the stream is SUSPENDed; the next write sends START.
+  * Disconnect, link loss or `bt off` route audio back to the local output.
+  * Incoming AVDTP set-up from headphones (we act as ACP) is implemented but not tested: the simulator never starts it.
+* **Shell**:
+  * `bt [status] | on | off | scan [s] | devices | pair|unpair|connect|disconnect <addr|name> | audio <dev>|off | name [n] | discoverable on|off | info | hci <ogf> <ocf> [bytes]`
+
+## Tests
+* `tests/host/bt/run.sh`: **PASSED, 392 checks**. It links the real core, L2CAP, A2DP and SBC with the simulator under ASan/UBSan, on virtual time. It covers:
+  * H4 and addresses; init and power cycles; a scan that finds all 3 devices (EIR, remote name, LE AD).
+  * Just Works, keyboard passkey, numeric comparison reject/accept; unpair; incoming accept/reject; discoverable timeout.
+  * Lost remote key; page timeout and command errors; L2CAP.
+  * SBC round trip, more than 50 dB SNR in all 4 modes.
+  * A2DP:
+    * 1.5 s of audio decoded by the simulated headphones: gain 1.0, more than 40 dB SNR, real-time pacing.
+    * Resampling 22.05 kHz mono and the volume curve; suspend/resume.
+    * Moving a playing stream to BT and back; link loss; power off.
+* `python3 tools/build.py -B build/bt -j4 -D CZ_SELFTEST_BT -D CZ_SELFTEST_BT_AUDIO` + `python3 tests/host/bt/qemu_bt.py -k build/bt/kernel8.img --expect "BT SELFTEST (PASSED|FAILED)" --timeout 60 --wav-bt build/bt/a2dp.wav`: **BT SELFTEST PASSED**.
+  * Scan finds 3 devices in 4.2 s; pairing takes about 200 ms.
+  * A2DP: 345 SBC frames, 0 bad. The WAV holds the 1 kHz tone.
+  * Link loss while playing falls back to `pv-audio` and the writer is not blocked.
+* Shell in QEMU (`qemu_bt.py --run 'serial bt on\n; ...'`): on, scan, pair (keyboard passkey shown), devices, info, name, discoverable, disconnect/connect, `bt audio <addr>` + `audio tone` to the headphones, `bt audio off`, off. Also works through the emu agent's `czrun.py --net --helper` (czhelper built with the simulator).
+
+## Hardware only / untested
+* `uart_hci.c` has never run on a real CYW43436. Untested:
+  * The BT_ON timing; the patchram flow (see the checklist below); the 3 Mbaud switch; the BD_ADDR derivation; UART sleep mode (`bt.lpm`).
+  * The CM0 has no external 32 kHz LPO: GPIO43 is `EMMC_REENABLE_N` there, and nothing here touches it.
+* BT/WiFi coexistence on the shared radio is untested.
+* Not implemented:
+  * LE connections are only accepted at link level: no GATT/SMP, so `pair` with an LE-only device returns -ENOSYS.
+  * No AVRCP (volume or keys), no HID host (the keyboard pairs and connects but sends no input), no SDP server (SDP is refused, and the headphones don't need it).
+  * Only SBC; no EDR 2/3-Mbit packet-type tuning.
+
+## Hardware bring-up checklist
+
+Reviewed in Dec 2026 against `bcm2710-rpi-cm0.dts` / `bcm2708-rpi-bt.dtsi`, Linux `hci_bcm.c` + `btbcm.c`
+(+ hci_serdev's speed handling), and RPi-Distro/bluez-firmware `debian/bluez-firmware.links`. Found correct: UART0 on
+GPIO30-33 ALT3 with pulls (CTS up, RTS none, TXD none, RXD up), RTS/CTS flow control, 115200 then 3 Mbaud (PL011 at
+48 MHz: IBRD 1 FBRD 0), BT_ON = GPIO42 with 100 ms to UART ready, HCI_Reset, the Update Baud VSC 0xFC18
+`{u16 0, u32 baud}`, Download Minidriver 0xFC2E + 50 ms, Write RAM / Launch RAM records + 250 ms, back to 115200
+after the patch, BD_ADDR VSC 0xFC01 (LSB first, `B8:27:EB` + serial-derived, like the Pi `btuart` script), and
+the 12-byte sleep VSC 0xFC27 parameters.
+
+Patch per ROM LMP subversion (log line "controller ROM lmp subversion XXXX"), as Linux btbcm + the Raspberry Pi links:
+
+| subver | chip | patch tried (in `/sd/firmware/brcm`) |
+|---|---|---|
+| 2209 | CYW43436s (CM0) / CYW43438 | `BCM43430A1.hcd` (what RPi OS loads on a CM0), then `SYN43430A1.hcd` (Zero 2 W) |
+| 410c | CYW43436 | `BCM43430B0.hcd`, then `SYN43430B0.hcd` (identical file) |
+| 2310 | CYW43439 (CM0 variant) | `BCM4343A2.hcd` |
+| other | - | none: ROM firmware (`bt.firmware` forces a file) |
+
+Fixed in this review:
+* Subversion 0x2310 (the CYW43439 on CM0s) was missing. Every unknown controller got `BCM43430B0.hcd` or
+  `BCM4343A2.hcd` blindly, and a patch for another chip can wedge the controller. Unknown controllers now stay on
+  the ROM firmware.
+* A failed or truncated patch download used to leave the controller half-patched at 3 Mbaud. It is now power-cycled
+  through BT_ON and brought up again on its ROM firmware at 115200.
+* A lost Command Complete for the second baud switch no longer leaves host and controller at different rates.
+  The driver probes both rates.
+
+Verify on the device, in this order (`bt on`, then read the log):
+1. `controller ROM lmp subversion 2209` (or `2310` / `410c`). If HCI_Reset gets no answer, check BT_ON = GPIO42,
+   ALT3 on GPIO30-33, and CTS (GPIO30) asserted by the chip.
+2. `patch BCM43430A1: N records @3M`, then `controller up: B8:27:EB:..` with `lmp` showing the patched subversion.
+   If the 3M download fails, the driver retries without a patch. Next, check that the PL011 clock is 48 MHz
+   (`docs/requests/review-radio.md`).
+3. `bt scan 5` finds devices. Then pair and play A2DP while WiFi is associated: this is the coexistence check.
+   The combo chip's firmware arbitrates the shared 2.4 GHz radio, and the host sets nothing up (as on Linux).
+   Watch for audio dropouts during a WiFi scan.
+4. Keep `bt.lpm` at 0. If `BCM43430A1.hcd` misbehaves on a CYW43436s, try `bt.firmware=SYN43430A1` after adding the file.
