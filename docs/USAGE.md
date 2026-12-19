@@ -38,7 +38,7 @@ type a letter to jump to the next entry starting with it.
 
 | App | What it does |
 |---|---|
-| **Settings** | Display (brightness), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h), About |
+| **Settings** | Display (brightness), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), About |
 | **System** | CPU load and clock, temperature, memory, battery voltage, uptime and a live thread list (`S` changes the sort order) |
 | **Files** | Browse the SD card; Enter opens a folder, plays audio files or shows text files (H = hex view). Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
 | **Music** | Plays MP3, FLAC and WAV from `/sd/music` (sub-folders included): track list, *Play all*, now-playing screen with progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
@@ -128,6 +128,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ssh.password` | cardputer | SSH password — **change it** |
 | `time.tz_offset_min` + `time.tz_min` | 540 | time zone, minutes east of UTC (540 = JST); set both (the Settings app does) |
 | `time.24h` | 1 | 24-hour clock |
+| `time.seconds` | 0 | show seconds in the home-screen clock and the status bar (Settings > Date & time > *Show seconds*) |
 
 ## WiFi
 

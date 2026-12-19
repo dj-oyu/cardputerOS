@@ -21,7 +21,7 @@ trial boot, without touching the SD card. One function at a time: the USB drive 
 | `services/usb/msc.c` | Mass storage function: Bulk-Only Transport + SCSI over a `cz_blockdev`, `cz_usb_msc_*` API |
 | `services/usb/acm.c` | Serial console function: CDC ACM, a shell session per port open, `cz_usb_console_*` API |
 | `services/shell/cmd_xfer.c` | `recv PATH SIZE [SHA256]`: binary upload over any shell tty |
-| `tools/czterm.py` | PC side of the console: `run`, `get`, `logs`, `put`, `update`, `shell`, `ports` |
+| `tools/czterm.py` | PC side of the console: `run`, `get`, `logs`, `put`, `update`, `shot` (screenshot as PNG, via `screenshot` + `hexdump -C`), `shell`, `ports` |
 | `services/usb/cmd_usbmsc.c` | `usbmsc` shell command (debug) |
 | `services/usb/usb_priv.h` | IDs, chapter 9 constants, `usbg_func_t` (gadget <-> function) |
 | `drivers/pv/pv_udc.c` | `cz_udc_driver_t` "pv": the device port of the emulator (message rings in the PV window) |

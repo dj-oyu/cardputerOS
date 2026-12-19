@@ -75,6 +75,7 @@ static volatile u32 mgr_flags;
 static const cz_app_t *pending_app;
 static void *pending_arg;
 static cz_timer_t status_timer;
+static bool status_polling;            /* the 1 s status timer runs (not while the display sleeps) */
 static bool display_was_on = true;
 static int launcher_fast_exits;
 
@@ -549,9 +550,11 @@ static void status_timer_cb(cz_timer_t *t, void *arg) { ui_post(UI_MF_STATUS); }
 static void pm_cb(int old_state, int new_state)
 {
     if (new_state == CZ_PM_SLEEP) {
+        status_polling = false;
         cz_timer_stop(&status_timer);
         ui_post(UI_MF_STATUS);           /* notes display_was_on = false */
     } else if (old_state == CZ_PM_SLEEP) {
+        status_polling = true;
         cz_timer_start(&status_timer, 1000, 1000, status_timer_cb, NULL);
         ui_post(UI_MF_STATUS);           /* wake: repaint + REDRAW now */
     }
@@ -588,8 +591,14 @@ static void manager_thread(void *arg)
         }
         if (f & UI_MF_STATUS) {
             check_display_wake();
-            if (cz_display_is_on())
+            if (cz_display_is_on()) {
                 ui_status_refresh(false);
+                /* seconds in the clock: poll just after each wall-clock
+                 * second instead of at whatever phase the timer started */
+                int d = ui_status_align_ms();
+                if (d > 0 && status_polling)
+                    cz_timer_start(&status_timer, (u32)d, 1000, status_timer_cb, NULL);
+            }
         }
         if (f & UI_MF_OVERLAY)
             ui_overlay_tick();
@@ -618,6 +627,7 @@ static int cz_ui_init(void)
         ui_started = false;
         return -CZ_ENOMEM;
     }
+    status_polling = true;
     cz_timer_start(&status_timer, 1000, 1000, status_timer_cb, NULL);
     if (UI_HAVE(cz_pm_add_listener) && cz_pm_add_listener(pm_cb) == 0)
         CZ_LOGD(UI_TAG, "power manager listener installed");

@@ -27,6 +27,19 @@ bool ak_clock_24h(void)
     return cz_setting_get_int("time.24h", 1) != 0;
 }
 
+bool ak_clock_seconds(void)
+{
+    return cz_setting_get_int("time.seconds", 0) != 0;
+}
+
+int ak_ms_to_next(int period_s)
+{
+    i64 p = (i64)period_s * 1000000;
+    i64 us = cz_wallclock_us();
+    i64 rem = p - ((us % p) + p) % p;       /* time zones are whole minutes */
+    return (int)(rem / 1000) + 2;
+}
+
 i64 ak_local_time(void)
 {
     return cz_wallclock() + (i64)ak_tz_minutes() * 60;

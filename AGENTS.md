@@ -167,6 +167,12 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
 * **Install a kernel.** `python3 tools/czterm.py update build/<task>/kernel8.img` installs the kernel
   to the other slot and trial-boots it (tryboot). It then waits for the new build to answer and commit.
   A build that hangs or crashes falls back to the old slot by itself.
+* **See the screen.** `python3 tools/czterm.py shot out.png` takes a 2× PNG of the device's display
+  (the `screenshot` shell command, read back over the console). Open it like a czrun screenshot. The
+  home screen shows the user's WiFi name and IP address, so device screenshots stay in `build/` or
+  your scratchpad, never in the repository.
+* **The user may be using the device** (music, apps). Look before you change what is on its screen:
+  `app list` shows the foreground app, `np` the player.
 * **Logs.** `python3 tools/czterm.py logs build/hwlogs/<run>` copies `/sd/system/logs`.
   * Keep the matching `kernel8.elf` next to the logs.
   * Resolve addresses with `tools/symbolize.py <elf> <file|0xaddr…>`.

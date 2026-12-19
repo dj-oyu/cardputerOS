@@ -91,6 +91,10 @@ void cz_delay_ms(u32 ms);             /* busy wait — prefer cz_sleep_ms */
 /* wall clock (seconds since 1970, UTC). Backed by RTC / host time. */
 i64  cz_wallclock(void);
 void cz_wallclock_set(i64 unix_seconds);
+/* The same clock in microseconds.  Its sub-second part lets a clock that shows
+ * seconds change exactly on the second; cz_wallclock_set_us keeps it (SNTP). */
+i64  cz_wallclock_us(void);
+void cz_wallclock_set_us(i64 unix_us);
 
 /* ======================= threads ========================================= */
 typedef struct cz_thread cz_thread_t;

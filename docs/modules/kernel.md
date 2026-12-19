@@ -10,7 +10,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/arch/mmu.c` | identity map (2 MiB blocks, page 0 unmapped), `cz_mmu_apply_layout()`, cache maintenance |
 | `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..." |
 | `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex, semaphore, join, stack canaries, stats |
-| `kernel/core/time.c` | generic timer (CNTV), exact tick<->us conversion, IRQ-safe software timers |
+| `kernel/core/time.c` | generic timer (CNTV), exact tick<->us conversion, IRQ-safe software timers, wall clock (`cz_wallclock` seconds; `cz_wallclock_us` / `cz_wallclock_set_us` keep the sub-second part, for clocks that show seconds) |
 | `kernel/core/irq.c` | BCM2835/2836 interrupt controller, per-IRQ counters |
 | `kernel/core/console.c` | console UART (IRQ RX ring, buffered TX), PV console mirror, log ring, `cz_panic` |
 | `kernel/core/panic.c` | panic screen with an original built-in 5x7 font |

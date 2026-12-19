@@ -5,7 +5,9 @@
  * jumps to the next app whose title starts with it (F Z X C arrive as arrows
  * without Fn, see cz_ui_set_text_input: Aa + letter jumps).  The selection survives
  * app switches (static state).  Redraws only what changed: the clock once a
- * minute, the status line when its text changes (polled every 5 s).        */
+ * minute (just the seconds once a second when Settings > Date & time > Show
+ * seconds is on), the status line when its text changes (polled every 5 s).
+ * Clock updates are timed to the wall-clock second, not to the poll.      */
 #include <cz/kernel.h>
 #include <cz/ui.h>
 #include <cz/gfx.h>
@@ -28,6 +30,7 @@
 #define CAR_CY     (CAR_Y + CAR_H / 2)
 #define LABEL_Y    146
 #define CLOCK_X    14
+#define CLOCK_X_SEC 8          /* with seconds: room for them before INFO_X */
 #define CLOCK_Y    18
 #define INFO_X     156
 #define STATUS_POLL_MS 5000
@@ -40,6 +43,9 @@ static struct {
     int  sel;
     char clock[12];                    /* drawn clock text */
     char ampm[4];
+    char secs[4];                      /* "07" when seconds are shown, else "" */
+    int  secs_x, secs_y;               /* where draw_clock put them */
+    const cz_font_t *secs_font;
     char date1[32], date2[32];
     char net[64], bat[32];
     int  bars, bat_pct;
@@ -229,10 +235,12 @@ static int big_text_width(const char *s)
     return w;
 }
 
-/* Recompute the clock strings; returns true when they changed. */
-static bool update_clock(void)
+/* Recompute the clock strings; returns what changed (CLK_*). */
+enum { CLK_ALL = 1, CLK_SECS = 2 };
+
+static int update_clock(void)
 {
-    char clock[12], ampm[4] = "", d1[32], d2[32];
+    char clock[12], ampm[4] = "", secs[4] = "", d1[32], d2[32];
     if (!ak_time_valid()) {
         snprintf(clock, sizeof clock, "--:--");
         snprintf(d1, sizeof d1, "Clock not set");
@@ -247,29 +255,60 @@ static bool update_clock(void)
             snprintf(clock, sizeof clock, "%d:%02d", h ? h : 12, tm.min);
             snprintf(ampm, sizeof ampm, "%s", tm.hour < 12 ? "AM" : "PM");
         }
+        if (ak_clock_seconds())
+            snprintf(secs, sizeof secs, "%02d", tm.sec);
         snprintf(d1, sizeof d1, "%s", ak_wday_name(tm.wday, true));
         snprintf(d2, sizeof d2, "%d %s %d", tm.mday, ak_month_name(tm.mon, true), tm.year);
     }
-    bool ch = strcmp(clock, st.clock) || strcmp(ampm, st.ampm) || strcmp(d1, st.date1) || strcmp(d2, st.date2);
+    int ch = 0;
+    if (strcmp(clock, st.clock) || strcmp(ampm, st.ampm) || strcmp(d1, st.date1) || strcmp(d2, st.date2) ||
+        !secs[0] != !st.secs[0])       /* seconds switched on/off: the layout changes */
+        ch = CLK_ALL;
+    else if (strcmp(secs, st.secs))
+        ch = CLK_SECS;
     strcpy(st.clock, clock);
     strcpy(st.ampm, ampm);
+    strcpy(st.secs, secs);
     strcpy(st.date1, d1);
     strcpy(st.date2, d2);
     return ch;
 }
 
+/* Only the seconds (once a second): a few hundred pixels, not the clock. */
+static void draw_secs(void)
+{
+    const cz_theme_t *t = T();
+    const cz_font_t *f = st.secs_font;
+    cz_gfx_fill_rect(st.secs_x, st.secs_y, cz_gfx_text_width("00", f), f->height, t->bg);
+    cz_gfx_text(st.secs_x, st.secs_y, st.secs, f, t->dim, t->bg);
+}
+
 static void draw_clock(void)
 {
     const cz_theme_t *t = T();
-    cz_gfx_fill_rect(0, CZ_UI_APP_Y, INFO_X - 4, CAR_Y - 4 - CZ_UI_APP_Y, t->bg);
-    draw_big_text(CLOCK_X, CLOCK_Y, st.clock, t->fg, t->bg);
-    if (st.ampm[0]) {
-        /* on the clock's baseline; the small font if the UI font does not fit */
-        int ax = CLOCK_X + big_text_width(st.clock) + 3;
-        const cz_font_t *af = &cz_font_8x16;
-        if (ax + cz_gfx_text_width(st.ampm, af) > INFO_X - 4)
-            af = &cz_font_6x8;
-        cz_gfx_text(ax, CLOCK_Y + LX_DIGIT_BASE - af->baseline, st.ampm, af, t->dim, t->bg);
+    int right = INFO_X - 4;
+    int x = st.secs[0] ? CLOCK_X_SEC : CLOCK_X;
+    int base = CLOCK_Y + LX_DIGIT_BASE;          /* baseline of the digits */
+    cz_gfx_fill_rect(0, CZ_UI_APP_Y, right, CAR_Y - 4 - CZ_UI_APP_Y, t->bg);
+    draw_big_text(x, CLOCK_Y, st.clock, t->fg, t->bg);
+    /* Right of the digits: AM/PM on their baseline, or with seconds the
+     * seconds on the baseline and AM/PM level with the top of the digits
+     * (the 8x16 font has its capitals and digits on rows 2..11, the clock
+     * glyphs on rows 2..41).  The small font if the UI font does not fit. */
+    int ax = x + big_text_width(st.clock) + 3;
+    const cz_font_t *f = &cz_font_8x16;
+    int w = CZ_MAX(cz_gfx_text_width(st.ampm, f), st.secs[0] ? cz_gfx_text_width("00", f) : 0);
+    if (ax + w > right)
+        f = &cz_font_6x8;
+    if (st.secs[0]) {
+        st.secs_font = f;
+        st.secs_x = ax;
+        st.secs_y = base - f->baseline;
+        draw_secs();
+        if (st.ampm[0])
+            cz_gfx_text(ax, CLOCK_Y, st.ampm, f, t->dim, t->bg);
+    } else if (st.ampm[0]) {
+        cz_gfx_text(ax, base - f->baseline, st.ampm, f, t->dim, t->bg);
     }
     cz_gfx_fill_rect(INFO_X, CZ_UI_APP_Y, CZ_LCD_WIDTH - INFO_X, 40, t->bg);
     ak_text_fit(INFO_X, 18, st.date1, CZ_LCD_WIDTH - INFO_X - 6, &cz_font_8x16, t->fg, t->bg);
@@ -416,10 +455,9 @@ static int next_timeout(void)
     else
         to = 0;
     if (ak_time_valid()) {
-        i64 t = ak_local_time();
-        int to_min = (int)(60 - (t % 60)) * 1000;
-        if (to_min < to)
-            to = to_min;
+        int to_clk = ak_ms_to_next(ak_clock_seconds() ? 1 : 60);
+        if (to_clk < to)
+            to = to_clk;
     } else if (to > 1000) {
         to = 1000;                     /* clock may get set any moment (NTP/RTC) */
     }
@@ -444,10 +482,12 @@ static void launcher_main(void *arg)
             continue;
         }
         bool dirty = false;
-        if (update_clock()) {
+        int clk = update_clock();
+        if (clk == CLK_ALL)
             draw_clock();
-            dirty = true;
-        }
+        else if (clk == CLK_SECS)
+            draw_secs();
+        dirty = clk != 0;
         if (cz_time_ms() >= st.next_status_ms) {
             st.next_status_ms = cz_time_ms() + STATUS_POLL_MS;
             if (update_status()) {

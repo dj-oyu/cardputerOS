@@ -526,7 +526,10 @@ int ak_page_run(ak_page_t *p)
         cz_gfx_present();
 
         cz_ui_event_t ev;
-        int type = cz_ui_get_event(&ev, p->tick_ms > 0 ? p->tick_ms : -1);
+        int to = p->tick_ms > 0 ? p->tick_ms : -1;
+        if (p->tick_on_second)
+            to = ak_ms_to_next(1);
+        int type = cz_ui_get_event(&ev, to);
         if (type == CZ_UI_EV_QUIT)
             return AK_QUIT;
         if (type == CZ_UI_EV_REDRAW) {

@@ -266,14 +266,17 @@ def clock_font():
 
 def digit(ch, font):
     from PIL import Image
-    big_w = int(font.getlength(ch)) + 8 * SS
+    # '-' (clock not set: "--:--") is drawn with the en dash: about as wide as
+    # the ink of a digit (the minus sign is wider than a digit cell)
+    glyph = "\u2013" if ch == "-" else ch
+    big_w = int(font.getlength(glyph)) + 8 * SS
     img, d = canvas(big_w // SS + 1, DH)
     stroke = int(round(EMBOLDEN * SS))
-    d.text((4 * SS, DIGIT_BASE * SS), ch, font=font, fill=255, anchor="ls",
+    d.text((4 * SS, DIGIT_BASE * SS), glyph, font=font, fill=255, anchor="ls",
            stroke_width=stroke, stroke_fill=255)
     x0, y0, x1, y1 = img.getbbox()
-    if ch == ":":
-        # centre the dots on the digits (they sit on the baseline in the font)
+    if ch in ":-":
+        # centre the dots / the dash on the digits (the font puts them lower)
         top, bot = font.getbbox("0", anchor="ls")[1], 0
         mid = DIGIT_BASE * SS + (top + bot) // 2
         shift = mid - (y0 + y1) // 2
@@ -509,7 +512,8 @@ def write_small(path):
     return imgs
 
 
-DIGITS = "0123456789:"
+DIGITS = "0123456789:-"
+GLYPH_NAMES = {":": "colon", "-": "minus"}
 
 
 # ---------------------------------------------------------------- output ----
@@ -552,11 +556,11 @@ def main():
     src.append(f"const int lx_icon_count = {len(icons)};")
     src.append("")
     for c, img in digits:
-        nm = "colon" if c == ":" else c
+        nm = GLYPH_NAMES.get(c, c)
         src.append(c_array(f"lx_digit_{nm}", img))
     src.append("const lx_glyph_t lx_digits[] = {")
     for c, img in digits:
-        nm = "colon" if c == ":" else c
+        nm = GLYPH_NAMES.get(c, c)
         src.append(f"    {{ '{c}', {img.size[0]}, lx_digit_{nm} }},")
     src.append("};")
     src.append(f"const int lx_digit_count = {len(digits)};")

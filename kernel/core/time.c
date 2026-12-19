@@ -44,6 +44,8 @@ void cz_delay_ms(u32 ms)
 
 i64 cz_wallclock(void) { return (wall_base_us + (i64)cz_time_us()) / 1000000; }
 void cz_wallclock_set(i64 unix_seconds) { wall_base_us = unix_seconds * 1000000 - (i64)cz_time_us(); }
+i64 cz_wallclock_us(void) { return wall_base_us + (i64)cz_time_us(); }
+void cz_wallclock_set_us(i64 unix_us) { wall_base_us = unix_us - (i64)cz_time_us(); }
 
 void cz_time_init(void)
 {

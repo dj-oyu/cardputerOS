@@ -1,12 +1,12 @@
-/* Settings > Date & time: clock display, time zone, 24h, NTP sync, manual
- * setting. */
+/* Settings > Date & time: clock display, time zone, 24h, seconds in the
+ * clocks (home screen + status bar), NTP sync, manual setting. */
 #include "settings.h"
 #include <cz/net.h>
 #include <string.h>
 #include <stdio.h>
 #include <limits.h>
 
-enum { R_DATE = 1, R_TIME, R_TZ, R_24H, R_SYNC, R_SERVER, R_AUTO, R_SET, R_LAST };
+enum { R_DATE = 1, R_TIME, R_TZ, R_24H, R_SECS, R_SYNC, R_SERVER, R_AUTO, R_SET, R_LAST };
 
 static const st_opt_t zones[] = {
     { -720, "UTC-12:00  Baker Island" }, { -660, "UTC-11:00  Pago Pago" }, { -600, "UTC-10:00  Honolulu" },
@@ -53,6 +53,8 @@ static void build(ak_page_t *p)
     ak_fmt_tz(r->value, sizeof r->value, ak_tz_minutes());
     r = ak_row_add(p, AK_ROW_TOGGLE, R_24H, "24-hour clock");
     r->on = ak_clock_24h();
+    r = ak_row_add(p, AK_ROW_TOGGLE, R_SECS, "Show seconds");
+    r->on = ak_clock_seconds();
     r = ak_row_add(p, AK_ROW_ACTION, R_SYNC, "Sync time now");
     if (!AK_HAVE(cz_sntp_sync)) {
         r->disabled = true;
@@ -80,6 +82,8 @@ static void adjust(ak_page_t *p, ak_row_t *r, int dir)
         set_tz(zones[i].value);
     } else if (r->id == R_24H) {
         st_set_int("time.24h", dir == 0 ? !r->on : dir > 0);
+    } else if (r->id == R_SECS) {
+        st_set_int("time.seconds", dir == 0 ? !r->on : dir > 0);
     } else if (r->id == R_AUTO) {
         st_set_int("net.ntp_auto", dir == 0 ? !r->on : dir > 0);
     }
@@ -165,6 +169,7 @@ static ak_page_t page = {
     .title = "Date & time",
     .hint = ST_HINT_LIST,
     .tick_ms = 1000,
+    .tick_on_second = true,            /* the Time row changes with the status bar */
     .build = build,
     .on_adjust = adjust,
     .on_enter = enter,

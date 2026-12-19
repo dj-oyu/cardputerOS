@@ -1,6 +1,8 @@
 /* Status bar (12 px): title | kbd layers, notifications, play, BT, WiFi,
  * battery, clock.  Polled once a second by the manager; drawn (and thereby
- * flushed) only when something visible changed. */
+ * flushed) only when something visible changed.  With seconds shown
+ * ("time.seconds") the manager polls right after each wall-clock second
+ * (ui_status_align_ms), so they change on time. */
 #include "ui_priv.h"
 #include <cz/gfx.h>
 #include <cz/hal.h>
@@ -15,8 +17,8 @@ enum { KB_SHIFT = 1, KB_CAPS = 2, KB_SYM = 4, KB_FN = 8, KB_SYM_LOCK = 16, KB_FN
 
 typedef struct {
     char title[40];
-    int  hh, mm;            /* -1: clock not set */
-    bool h24;
+    int  hh, mm, ss;        /* -1: clock not set; ss 0 unless seconds are shown */
+    bool h24, secs;
     int  bat;               /* -1 unknown */
     bool charging;
     int  wifi;              /* -1 off, 0 not connected, 1..4 bars, 5 connecting */
@@ -94,10 +96,15 @@ static void poll(void)
         i64 day = ((local % 86400) + 86400) % 86400;
         cur.hh = (int)(day / 3600);
         cur.mm = (int)(day / 60 % 60);
+        cur.ss = (int)(day % 60);
     } else {
         cur.hh = cur.mm = -1;
+        cur.ss = 0;
     }
     cur.h24 = cz_setting_get_int("time.24h", 1) != 0;
+    cur.secs = cz_setting_get_int("time.seconds", 0) != 0;
+    if (!cur.secs)
+        cur.ss = 0;                   /* no redraw every second when they are hidden */
 
     cz_battery_t b;
     if (cz_battery_get(&b) == 0 && b.percent >= 0) {
@@ -173,12 +180,17 @@ static void draw(void)
     int x = CZ_LCD_WIDTH - 4;
     /* clock */
     char clk[12];
+    int h12 = (s->hh + 11) % 12 + 1;
     if (s->hh < 0)
-        strcpy(clk, "--:--");
+        strcpy(clk, s->secs ? "--:--:--" : "--:--");
+    else if (s->secs && s->h24)
+        snprintf(clk, sizeof(clk), "%02d:%02d:%02d", s->hh, s->mm, s->ss);
+    else if (s->secs)
+        snprintf(clk, sizeof(clk), "%d:%02d:%02d", h12, s->mm, s->ss);
     else if (s->h24)
         snprintf(clk, sizeof(clk), "%02d:%02d", s->hh, s->mm);
     else
-        snprintf(clk, sizeof(clk), "%d:%02d", (s->hh + 11) % 12 + 1, s->mm);
+        snprintf(clk, sizeof(clk), "%d:%02d", h12, s->mm);
     if (s->hh >= 0 && !s->h24)
         x = cz_gfx_text_right(x, 3, s->hh < 12 ? "AM" : "PM", &cz_font_5x7, t->dim, t->dim) - 2;
     x = cz_gfx_text_right(x, 2, clk, &cz_font_6x8, fg, fg) - 7;
@@ -268,6 +280,14 @@ bool ui_status_refresh(bool force)
 {
     poll();
     return draw_if_changed(force);
+}
+
+int ui_status_align_ms(void)
+{
+    if (!cur.secs || cur.hh < 0)
+        return 0;
+    i64 us = cz_wallclock_us();
+    return (int)((1000000 - us % 1000000) / 1000) + 2;
 }
 
 void ui_status_set_title(const char *title)

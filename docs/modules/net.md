@@ -53,8 +53,8 @@ Existing contract + additive functions; semantics are documented in the header.
   `cz_sock_close` may be called while another thread is blocked on the socket.
 * UDP `cz_udp_open/sendto/recvfrom/close` (32-datagram queue per socket, broadcast ok,
   recvfrom returns -CZ_ETIMEDOUT on timeout).
-* `cz_ping` (raw ICMP echo), `cz_sntp_sync` (lwIP SNTP app; sets `cz_wallclock_set` +
-  `cz_rtc_set`).
+* `cz_ping` (raw ICMP echo), `cz_sntp_sync` (lwIP SNTP app; sets `cz_wallclock_set_us` with the
+  microseconds of the answer plus the time since it arrived, and `cz_rtc_set` rounded to the second).
 
 ## Shell commands (net_cmds.c)
 `ifconfig`, `ping [-c n] host`, `nslookup name`, `ntp [server]`, `netstat [-s]`

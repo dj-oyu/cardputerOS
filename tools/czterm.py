@@ -11,6 +11,7 @@ ID 1209:0001 "Cardputer Zero", never another board's port.  Emulator: run
   python3 tools/czterm.py get /sd/system/logs/boot.log boot.log
   python3 tools/czterm.py logs build/hwlogs/live     # every file of /sd/system/logs
   python3 tools/czterm.py put local.bin /sd/x.bin    # binary upload (recv), SHA-256 checked
+  python3 tools/czterm.py shot screen.png            # the device's screen (`screenshot`), 2x PNG
   python3 tools/czterm.py update build/default/kernel8.img
         # .czu -> card -> `update apply` -> trial boot -> waits for the new
         # build to answer and to commit (falls back to the old one by itself)
@@ -22,12 +23,14 @@ import hashlib
 import os
 import re
 import select
+import struct
 import subprocess
 import sys
 import tempfile
 import termios
 import time
 import tty
+import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ANSI = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[()][0-9A-Za-z]|\x1b[=>]")
@@ -240,6 +243,56 @@ class Port:
         return sha
 
 
+SHOT_TMP = "/sd/czterm-shot.bmp"
+HEX_RE = re.compile(r"^([0-9a-f]{8})  ((?:[0-9a-f]{2}  ?)+)")
+
+
+def fetch_screenshot(p, timeout):
+    """The device's screen: `screenshot` writes a 16-bit BMP to the card, read
+    back with `hexdump -C` (the console is text) and removed.  Returns (w, h,
+    RGB565 little-endian pixels, rows top-down)."""
+    st, out = p.run(f"screenshot {SHOT_TMP}", timeout)
+    if st:
+        raise CzError("screenshot failed: " + out.strip())
+    st, out = p.run(f"hexdump -C {SHOT_TMP}", max(timeout, 120))
+    p.run(f"rm {SHOT_TMP}", timeout)
+    data = bytearray()
+    for line in out.splitlines():
+        m = HEX_RE.match(line)
+        if m and int(m.group(1), 16) == len(data):
+            data += bytes.fromhex(m.group(2).replace(" ", ""))[:16]
+    if len(data) < 66 or data[:2] != b"BM" or len(data) != struct.unpack_from("<I", data, 2)[0]:
+        raise CzError(f"screenshot: got {len(data)} bytes, not a whole BMP")
+    off, = struct.unpack_from("<I", data, 10)
+    w, h = struct.unpack_from("<ii", data, 18)
+    bpp, = struct.unpack_from("<H", data, 28)
+    if bpp != 16:
+        raise CzError(f"screenshot: {bpp} bpp BMP")
+    stride = w * 2
+    rows = [bytes(data[off + y * stride: off + (y + 1) * stride]) for y in range(abs(h))]
+    if h > 0:
+        rows.reverse()                    # bottom-up BMP
+    return w, abs(h), b"".join(rows), bytes(data)
+
+
+def write_png(path, rgb565, w, h, scale=1):
+    px = struct.unpack("<%dH" % (w * h), rgb565)
+    raw = bytearray()
+    for y in range(h):
+        row = bytearray()
+        for c in px[y * w:(y + 1) * w]:
+            r, g, b = (c >> 11) & 31, (c >> 5) & 63, c & 31
+            row += bytes(((r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2))) * scale
+        raw += (b"\x00" + bytes(row)) * scale
+
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w * scale, h * scale, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b""))
+
+
 def connect(a, wait=None):
     return Port(a.port, a.wait if wait is None else wait, log=lambda s: print(s, file=sys.stderr))
 
@@ -323,6 +376,9 @@ def main(argv=None):
     pu.add_argument("remote")
     u = sub.add_parser("update", help="install a kernel8.img / .czu with a trial boot and wait for it")
     u.add_argument("file")
+    sh = sub.add_parser("shot", help="screenshot of the device's display (.png, or .bmp as stored)")
+    sh.add_argument("out")
+    sh.add_argument("--scale", type=int, default=2, help="PNG scale factor (default 2, like czrun)")
     sub.add_parser("shell", help="interactive terminal (Ctrl+] quits)")
     a = ap.parse_args(argv)
     try:
@@ -358,6 +414,15 @@ def main(argv=None):
                 with open(os.path.join(a.dir, n), "w") as f:
                     f.write(body)
                 print(f"{n}: {len(body)} chars")
+            return 0
+        if a.cmd == "shot":
+            w, h, pix, bmp = fetch_screenshot(p, a.timeout)
+            if a.out.lower().endswith(".bmp"):
+                with open(a.out, "wb") as f:
+                    f.write(bmp)
+            else:
+                write_png(a.out, pix, w, h, max(1, a.scale))
+            print(f"{a.out} ({w}x{h})")
             return 0
         if a.cmd == "put":
             sha = p.put(a.local, a.remote, a.timeout)

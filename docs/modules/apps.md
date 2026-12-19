@@ -5,7 +5,7 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 
 | App id | Title | What it does |
 |---|---|---|
-| `launcher` | Home | Hidden app, started by the UI manager. Big clock, weekday and date, WiFi and IP line, battery line, and a carousel of every non-hidden app. |
+| `launcher` | Home | Hidden app, started by the UI manager. Big clock (with *Show seconds* the seconds are small, right of the minutes on the baseline; in 12-hour mode AM/PM sits above them), weekday and date, WiFi and IP line, battery line, and a carousel of every non-hidden app. The clock is redrawn on the wall-clock minute, or just the seconds on every wall-clock second (`ak_ms_to_next`). |
 | `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. |
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
@@ -35,7 +35,7 @@ writes `apps/launcher/assets.c` (32x32 app icons, clock digits) and
 `apps/about/ak_icons.c` (12x12 row icons). Both outputs are generated: do not edit them.
 The clock digits are DejaVu Sans Condensed glyphs, 40 px tall in 44 px cells (baseline
 `LX_DIGIT_BASE`), proportional with the side bearings inside the cells, colon centred on the
-digits. The font archive is downloaded once into `build/fontsrc/` (SHA-256 checked); licence:
+digits. `-` (the clock-not-set `--:--`) is the en dash, centred like the colon. The font archive is downloaded once into `build/fontsrc/` (SHA-256 checked); licence:
 `apps/launcher/LICENSE-dejavu.txt` (Bitstream Vera licence, DejaVu changes public domain).
 The launcher uses `app->icon` (RGB565 blit, key colour 0xF81F) when an app defines one.
 Otherwise it uses a built-in icon matched by id (for example terminal, ssh, music, files,
@@ -75,7 +75,10 @@ Each key goes through the API of the module that owns it, and the change applies
   also shows battery, voltage, source, clock and temperature, and offers Restart and Power off
   (`cz_settings_save` runs first).
 * Date & time: `time.tz_offset_min` (read by libc localtime) and `time.tz_min` (read by the
-  status bar), always written together. Also `time.24h`, `net.ntp_auto` and `net.ntp_server`.
+  status bar), always written together. Also `time.24h`, `time.seconds` (*Show seconds*: home
+  screen and status bar), `net.ntp_auto` and `net.ntp_server`. The page rebuilds right after
+  every wall-clock second (`ak_page_t.tick_on_second`), so its Time row changes together with the
+  status bar.
   "Sync now" calls `cz_sntp_sync`. Manual set calls `cz_wallclock_set` and `cz_rtc_set`.
 * Storage: `cz_statfs("/sd")`. Shows a no-card state, and offers "Browse files", which launches
   `files`.

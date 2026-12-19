@@ -118,6 +118,7 @@ enum { SNTP_IDLE = 0, SNTP_USER, SNTP_AUTO };
 static int          sntp_owner;
 static volatile bool sntp_got;
 static u32          sntp_sec, sntp_us;
+static u64          sntp_at_us;        /* cz_time_us() when the answer arrived */
 static u64          sntp_auto_deadline;
 static bool         sntp_auto_done;
 static char         sntp_name[64];
@@ -127,6 +128,7 @@ void cz_net_sntp_set_time(unsigned int sec, unsigned int us)
 {
     sntp_sec = sec;
     sntp_us = us;
+    sntp_at_us = cz_time_us();
     sntp_got = true;
     cz_waitq_wake_all(&sntp_wq);
     net_kick();
@@ -154,8 +156,11 @@ static void sntp_end(void)
 
 static i64 apply_time(void)
 {
-    i64 t = (i64)sntp_sec + (sntp_us >= 500000 ? 1 : 0);
-    cz_wallclock_set(t);
+    /* keep the sub-second part (clocks showing seconds), plus the time since
+     * the answer arrived; the RTC only holds whole seconds */
+    i64 us = (i64)sntp_sec * 1000000 + sntp_us + (i64)(cz_time_us() - sntp_at_us);
+    cz_wallclock_set_us(us);
+    i64 t = (us + 500000) / 1000000;
     cz_rtc_set(t);                /* -CZ_ENODEV without an RTC: fine */
     return t;
 }

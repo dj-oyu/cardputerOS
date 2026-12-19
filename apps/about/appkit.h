@@ -103,6 +103,10 @@ int  ak_text_right(int x_right, int y, const char *s, const cz_font_t *f, cz_col
 int  ak_tz_minutes(void);                        /* settings "time.tz_offset_min" */
 void ak_set_tz_minutes(int tz);
 bool ak_clock_24h(void);                         /* settings "time.24h" (default 1) */
+bool ak_clock_seconds(void);                     /* settings "time.seconds" (default 0) */
+/* Milliseconds until the wall clock reaches the next multiple of period_s
+ * seconds (1: next second, 60: next minute), plus 2 ms so the new value shows. */
+int  ak_ms_to_next(int period_s);
 i64  ak_local_time(void);                        /* wall clock + tz */
 bool ak_time_valid(void);                        /* wall clock looks set (>= 2020) */
 void ak_fmt_clock(char *out, size_t n, const ak_tm_t *tm, bool with_seconds);  /* "13:05" / "1:05 PM" */
@@ -140,6 +144,8 @@ struct ak_page {
     const char *title;              /* status bar title while the page is shown */
     const char *hint;               /* footer text ("Enter: select  Esc: back") */
     int   tick_ms;                  /* periodic rebuild (0 = only after actions) */
+    bool  tick_on_second;           /* rebuild right after each wall-clock second instead
+                                       (pages that show the time, like the status bar) */
     void *ctx;
     /* Fill rows (ak_page_clear + ak_row_add). Called on entry, on tick, after actions. */
     void (*build)(ak_page_t *p);

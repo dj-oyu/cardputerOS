@@ -41,6 +41,9 @@ bool ui_modal_ok(void);                  /* a UI and an app context exist for th
 void ui_status_init(void);
 void ui_status_set_title(const char *t);
 bool ui_status_refresh(bool force);      /* poll + redraw if changed; true if drawn */
+/* Seconds shown in the clock: ms until just after the next wall-clock second
+ * (when the next poll should run), else 0. */
+int  ui_status_align_ms(void);
 void ui_status_hidden(bool hidden);
 
 /* ---- overlays (overlay.c) ---- */
