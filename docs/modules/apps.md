@@ -86,6 +86,13 @@ Each key goes through the API of the module that owns it, and the change applies
 ## Files
 * Folders are listed first, sorted naturally. Each row shows a type icon and a size; hidden
   files are toggled with Ctrl+H. The app remembers the cwd and the selection.
+* A name too long for its row ends in "..". When it is selected it scrolls instead: still for
+  1 s, then 40 px/s to the left (as the Music app's title), round with a gap, 2 s still at the
+  start. One step every 50 ms while it scrolls; no wakeups for short names or with the display
+  off (the REDRAW on wake starts it again).
+* The path bar shows the end of the path ("..", then the last part) and the item count (or
+  "copied: NAME"). Both are fitted by their drawn width, so full-width (CJK) names, which are
+  twice as wide as ASCII, no longer run over the count.
 * Enter opens a folder or file. Text files open in the viewer (6x8 font with wrapping; S
   switches to 8x16; H switches to hex; ≤512 KB). Audio files play with `cz_player_play_file`.
 * Tab opens the action menu. "Play folder" uses `cz_player_play_dir(dir, recursive, start)`.

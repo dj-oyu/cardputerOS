@@ -5,7 +5,9 @@
  * rename, delete, copy/cut/paste, new folder, info, hidden files).
  * Shortcuts: Ctrl+C/X/V copy/cut/paste, Ctrl+R rename, Ctrl+N new folder,
  * Del or Ctrl+D delete, Ctrl+P play folder, Ctrl+H hidden files; letters jump
- * to the next name starting with them; Backspace/Left = parent folder.     */
+ * to the next name starting with them; Backspace/Left = parent folder.
+ * A selected name too long for its row scrolls (marquee, like the Music
+ * app's title); only while the display is on.                              */
 #include <cz/kernel.h>
 #include <cz/ui.h>
 #include <cz/gfx.h>
@@ -48,6 +50,22 @@ static struct {
     bool valid;
 } clip;
 
+/* Marquee of the selected name: 1 s still, then 40 px/s to the left (the
+ * Music app's speed), round with a gap, 2 s still at the start again. */
+#define MQ_STEP_MS 50
+#define MQ_STEP_PX 2
+#define MQ_GAP     40
+#define MQ_HOLD_MS 1000
+#define MQ_LOOP_MS 2000
+
+static struct {
+    const char *name;                     /* ents[].name it shows (NULL = none) */
+    int  x, y, w, tw;                     /* name area, text width */
+    cz_color_t fg, bg;
+    int  off;                             /* scrolled pixels */
+    u64  next_ms;                         /* next step */
+} mq;
+
 static const cz_theme_t *T(void) { return cz_theme(); }
 
 /* ---------------------------------------------------------- loading ----- */
@@ -56,6 +74,7 @@ static void free_entries(void)
     for (int i = 0; i < nents; i++)
         free(ents[i].name);
     nents = 0;
+    mq.name = NULL;
 }
 
 static int ent_cmp(const void *a, const void *b)
@@ -182,8 +201,12 @@ static void draw_pathbar(void)
         snprintf(right, sizeof right, "%d item%s%s", nents, nents == 1 ? "" : "s", truncated ? "+" : "");
     else
         right[0] = 0;
-    char rfit[24];
-    ak_fit(rfit, sizeof rfit, right, 20);
+    /* fit by measured width: full-width (CJK) glyphs are twice as wide */
+    char rfit[sizeof right];
+    int rchars = 20;
+    ak_fit(rfit, sizeof rfit, right, rchars);
+    while (rchars > 2 && cz_gfx_text_width(rfit, &cz_font_6x8) > 20 * 6)
+        ak_fit(rfit, sizeof rfit, right, --rchars);
     int rw = cz_gfx_text_width(rfit, &cz_font_6x8);
     if (rfit[0])
         cz_gfx_text(CZ_LCD_WIDTH - 6 - rw, y + 5, rfit, &cz_font_6x8, clip.valid ? t->accent : t->dim, panel);
@@ -191,7 +214,48 @@ static void draw_pathbar(void)
     char p[512];
     int chars = maxw / 8;
     ak_fit_left(p, sizeof p, cwd, chars);
+    while (chars > 2 && cz_gfx_text_width(p, &cz_font_8x16) > maxw)
+        ak_fit_left(p, sizeof p, cwd, --chars);
     cz_gfx_text(24, y + 1, p, &cz_font_8x16, t->fg, panel);
+}
+
+static void mq_draw(void)
+{
+    cz_gfx_state_t gs;
+    cz_gfx_save(&gs);
+    cz_rect_t r = cz_rect_xywh(mq.x, mq.y, mq.w, 16);
+    cz_gfx_set_clip(&r);
+    cz_gfx_fill_rect(mq.x, mq.y, mq.w, 16, mq.bg);
+    cz_gfx_text(mq.x - mq.off, mq.y, mq.name, &cz_font_8x16, mq.fg, mq.bg);
+    if (mq.off > 0)                       /* the start comes round again after the gap */
+        cz_gfx_text(mq.x - mq.off + mq.tw + MQ_GAP, mq.y, mq.name, &cz_font_8x16, mq.fg, mq.bg);
+    cz_gfx_restore(&gs);
+}
+
+/* ms until the next marquee step, 0 = due, -1 = none (nothing scrolls or the
+ * display is off: no wakeups). */
+static int mq_timeout(void)
+{
+    if (!mq.name || !nents || ents[sel].name != mq.name || !cz_display_is_on())
+        return -1;
+    i64 d = (i64)mq.next_ms - (i64)cz_time_ms();
+    return d < 0 ? 0 : (int)d;
+}
+
+static void mq_step(void)
+{
+    if (mq_timeout() != 0)
+        return;
+    u64 now = cz_time_ms();
+    mq.off += MQ_STEP_PX;
+    if (mq.off >= mq.tw + MQ_GAP) {
+        mq.off = 0;
+        mq.next_ms = now + MQ_LOOP_MS;
+    } else {
+        mq.next_ms = now + MQ_STEP_MS;
+    }
+    mq_draw();
+    cz_gfx_present();
 }
 
 static void draw_row(int slot)
@@ -232,7 +296,25 @@ static void draw_row(int slot)
         cz_gfx_text(vx - 8, y + 1, clip.cut ? "x" : "+", &cz_font_8x16, s ? t->sel_fg : t->accent, bg);
         vx -= 12;
     }
-    ak_text_fit(24, y + 1, f->name, vx - 24, &cz_font_8x16, fg, bg);
+    int nw = vx - 24, tw = cz_gfx_text_width(f->name, &cz_font_8x16);
+    if (s && tw > nw) {
+        if (mq.name != f->name) {         /* newly selected: from the start */
+            mq.name = f->name;
+            mq.off = 0;
+            mq.next_ms = cz_time_ms() + MQ_HOLD_MS;
+        }
+        mq.x = 24;
+        mq.y = y + 1;
+        mq.w = nw;
+        mq.tw = tw;
+        mq.fg = fg;
+        mq.bg = bg;
+        mq_draw();
+        return;
+    }
+    if (s)
+        mq.name = NULL;
+    ak_text_fit(24, y + 1, f->name, nw, &cz_font_8x16, fg, bg);
 }
 
 static void draw_scrollbar(void)
@@ -735,7 +817,7 @@ static void files_main(void *arg)
     cz_gfx_present();
     for (;;) {
         cz_ui_event_t ev;
-        int type = cz_ui_get_event(&ev, mounted ? -1 : 2000);
+        int type = cz_ui_get_event(&ev, mounted ? mq_timeout() : 2000);
         if (type == CZ_UI_EV_QUIT || cz_ui_should_quit())
             break;
         bool now_mounted = cz_is_mounted(ROOT);
@@ -753,6 +835,10 @@ static void files_main(void *arg)
         if (type == CZ_UI_EV_REDRAW) {
             draw_all();
             cz_gfx_present();
+            continue;
+        }
+        if (type == CZ_UI_EV_NONE || type == CZ_UI_EV_TICK) {
+            mq_step();
             continue;
         }
         if (!ak_key_down(&ev))
