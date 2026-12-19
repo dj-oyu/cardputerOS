@@ -394,7 +394,13 @@ static void draw_row(ak_page_t *p, int slot, bool has_scroll)
     case AK_ROW_RANGE:
     case AK_ROW_METER: {
         int mw = r->kind == AK_ROW_RANGE ? 56 : 64;
-        cz_color_t fill = r->kind == AK_ROW_METER && r->pct >= 90 ? t->warn : (sel ? t->sel_fg : t->accent);
+        cz_color_t fill = sel ? t->sel_fg : t->accent;
+        if (r->kind == AK_ROW_METER) {
+            if (r->meter == AK_METER_CHARGING)
+                fill = t->ok;
+            else if (r->meter == AK_METER_LEVEL ? r->pct <= 15 : r->pct >= 90)
+                fill = t->warn;
+        }
         ak_draw_meter(xr - mw, y + 6, mw, 6, r->pct, fill, ak_blend(t->dim, bg, 90));
         vx = xr - mw - 6;
         break;

@@ -118,6 +118,10 @@ int  ak_cpu_temp_mc(void);                       /* millicelsius, INT32_MIN unkn
 /* ---- list pages ---------------------------------------------------------------- */
 enum { AK_ROW_ACTION = 0, AK_ROW_NAV, AK_ROW_INFO, AK_ROW_TOGGLE, AK_ROW_RANGE, AK_ROW_CHOICE,
        AK_ROW_HEADER, AK_ROW_METER };
+/* How a METER row is coloured: USAGE (the default: load, memory, disk) turns
+ * the warning colour at >= 90 %, LEVEL (battery) at <= 15 %, CHARGING is the
+ * "ok" colour (as the status bar's battery). */
+enum { AK_METER_USAGE = 0, AK_METER_LEVEL, AK_METER_CHARGING };
 #define AK_MAX_ROWS 48
 #define AK_ROW_H    18
 #define AK_ROWS_VISIBLE 8
@@ -129,7 +133,8 @@ typedef struct {
     u8   icon;          /* AK_IC_* */
     bool on;            /* toggle state / "checked" mark for ACTION rows */
     bool disabled;      /* greyed out, not activatable */
-    bool lock;          /* lock symbol (secured WiFi) */
+    bool lock : 1;      /* lock symbol (secured WiFi) */
+    u8   meter : 2;     /* METER: AK_METER_* (shares lock's byte: rows stay 100 bytes) */
     i8   bars;          /* -1 none, else 0..4 signal bars */
     i16  pct;           /* RANGE/METER: 0..100 */
     int  id;            /* caller defined */

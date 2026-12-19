@@ -112,6 +112,7 @@ static void build(ak_page_t *p)
     if (AK_HAVE(cz_battery_get) && cz_battery_get(&b) >= 0 && b.percent >= 0) {
         r = ak_row_add(p, AK_ROW_METER, R_BAT, "Battery");
         r->pct = (i16)b.percent;
+        r->meter = b.charging ? AK_METER_CHARGING : AK_METER_LEVEL;   /* full is good */
         if (b.millivolts > 0)
             ak_row_value(r, "%d%%%s %d.%02dV", b.percent, b.charging ? "+" : "", b.millivolts / 1000,
                          b.millivolts % 1000 / 10);

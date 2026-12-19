@@ -43,6 +43,7 @@ static void build(ak_page_t *p)
     ak_row_t *r = ak_row_add(p, AK_ROW_METER, R_BAT, "Charge");
     if (hb && b.percent >= 0) {
         r->pct = (i16)b.percent;
+        r->meter = b.charging ? AK_METER_CHARGING : AK_METER_LEVEL;   /* full is good */
         ak_row_value(r, "%d%%", b.percent);
     } else {
         r->kind = AK_ROW_INFO;

@@ -21,7 +21,10 @@ The other three apps add `apps/about` through `module.json` `include`. The kit h
   lock, toggle, meter, check, `ak_text_screen()` (full-screen wrapped text, used for keys and
   fingerprints).
 * List pages (`ak_page_t`): rows of type action, nav, info, toggle, range, choice, header and
-  meter. Only the rows that changed are redrawn (row hash). Keys: Up/Down, PgUp/PgDn,
+  meter. A meter row's `meter` says how it is coloured: `AK_METER_USAGE` (the default: CPU,
+  memory, disk) turns the warning colour at 90 % and above, `AK_METER_LEVEL` (battery) at 15 %
+  and below, and `AK_METER_CHARGING` is the "ok" colour, as the status bar's battery.
+  Only the rows that changed are redrawn (row hash). Keys: Up/Down, PgUp/PgDn,
   Left/Right adjust (or back/enter), Enter/Space, Esc/Backspace, and letters jump to a row.
   The page ticks for live values.
 * `ak_job_run()` runs blocking calls (connect, scan, pair) in a worker thread. A progress box
