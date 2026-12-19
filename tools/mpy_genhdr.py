@@ -411,6 +411,8 @@ def frozen_entries(spec):
         base = os.path.join(ROOT, e["dir"])
         files = e.get("files")
         if files in (None, "*.py"):
+            if not os.path.isdir(base):     # an optional folder: git keeps no empty ones,
+                continue                    # so a fresh clone may not have it
             files = sorted(f for f in os.listdir(base) if f.endswith(".py"))
         for fn in files:
             with open(os.path.join(base, fn), "rb") as f:

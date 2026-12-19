@@ -73,7 +73,7 @@ and copy files. Start `python --raw` (or press Ctrl+A in the REPL) first.
 | File | Content |
 |---|---|
 | `third_party/micropython/` | Upstream release subset (py/, extmod/, shared/{readline,runtime,timeutils}, lib/{re1.5,uzlib,crypto-algorithms}, oofatfs headers), **unmodified**; pin in `CARDPUTER.json` (version, commit, archive sha256, tree hash) |
-| `lib/python/module.json` | Upstream sources compiled besides `py/*` (`micropython.sources`), frozen Python (`micropython.frozen`: upstream asyncio + `lib/python/frozen/*.py`), `generate` hook |
+| `lib/python/module.json` | Upstream sources compiled besides `py/*` (`micropython.sources`), frozen Python (`micropython.frozen`: upstream asyncio + `lib/python/frozen/*.py`; that folder is optional, as git keeps no empty folders), `generate` hook |
 | `lib/python/mpconfigport.h` | Feature set: `MICROPY_CONFIG_ROM_LEVEL_EVERYTHING` minus hardware/network modules; double floats, MPZ long ints, setjmp NLR, VM hook (Ctrl+C + cooperative yield every 5 ms) |
 | `lib/python/mphal.c` | HAL: terminal I/O (`cz_tty_*`), input ring with Ctrl+C → KeyboardInterrupt, ticks/delays (wake on Ctrl+C), `time_ns`, random, `gc_collect`, `MICROPY_INTERNAL_WFE` |
 | `lib/python/vfs_cz.c` | `VfsCardputer`: MicroPython VFS on the CardputerOS VFS (`cz_open`…), `FileIO`/`TextIOWrapper`; registry of open handles closed at session end |
