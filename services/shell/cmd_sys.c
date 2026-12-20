@@ -139,8 +139,9 @@ static int cmd_ps(cz_tty_t *t, int argc, char **argv)
 CZ_SHELL_CMD(ps, "ps - list threads", cmd_ps);
 
 /* `wakeups`: who wakes the CPU.  Counts since the previous call (or boot):
- * timer wakeups per thread, software timer callbacks, interrupts per IRQ.
- * Timer callback addresses resolve with the kernel ELF of the same build. */
+ * timer wakeups per thread (with the caller of the sleep or wait the timer
+ * ended last), software timer callbacks, interrupts per IRQ.  Addresses
+ * resolve with the kernel ELF of the same build (tools/symbolize.py). */
 static struct {
     u64 at_us, timer_irqs;
     int nthr;
@@ -199,7 +200,8 @@ static int cmd_wakeups(cz_tty_t *t, int argc, char **argv)
                 best = i;
         if (best < 0)
             break;
-        cz_tty_printf(t, "  %-20s %7u  %llu.%u/s\n", ti[best].name, d[best], WK_RATE(d[best]));
+        cz_tty_printf(t, "  %-20s %7u  %llu.%u/s  last %p\n", ti[best].name, d[best], WK_RATE(d[best]),
+                      (void *)ti[best].timer_wake_pc);
         d[best] = 0;
     }
     void *fns[16];

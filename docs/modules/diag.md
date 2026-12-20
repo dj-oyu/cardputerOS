@@ -28,7 +28,8 @@ output of a list of check commands, ends up on the SD card. Put the card back in
 * Not covered: a crash before /sd is mounted (≈ the first 0.2 s). Then only the screen (panic
   screen) or the serial console (GPIO14/15, 115200) tell more.
 
-Related bring-up commands: `wakeups` (timer wakeups per thread, software timer callbacks and
-interrupts per IRQ since the previous call — callback addresses resolve with
-`llvm-nm -n build/<dir>/kernel8.elf` of the same build id), `wifi test` (radio on without saving
+Related bring-up commands: `wakeups` (timer wakeups per thread, with `last 0x…`: the caller of the
+sleep or timed wait the timer ended last; software timer callbacks and interrupts per IRQ since
+the previous call — addresses resolve with `tools/symbolize.py build/<dir>/kernel8.elf` of the
+same build id), `wifi test` (radio on without saving
 `wifi.enabled`, info, scan, back to the previous state), `hwinfo` (now with a hwrng line).

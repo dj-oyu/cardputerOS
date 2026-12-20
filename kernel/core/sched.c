@@ -52,6 +52,8 @@ struct cz_thread {
     cz_waitq_t joiners;
     u64        cpu_us;
     u32        timer_wakes;  /* woken by the timer (sleep / wait timeout end) */
+    uintptr_t  wait_pc;      /* caller of the sleep / timed wait it is in */
+    uintptr_t  timer_pc;     /* wait_pc of the last timer wakeup (`wakeups`) */
     u64        run_start;
     char       name[24];
 };
@@ -193,6 +195,7 @@ static bool expire_sleepers(void)
         t->in_sleep_list = false;
         changed = true;
         t->timer_wakes++;
+        t->timer_pc = t->wait_pc;
 #ifdef CZ_WAKE_TRACE
         if (now > CZ_WAKE_TRACE_FROM && now < CZ_WAKE_TRACE_FROM + 10000000)
             cz_printk("[wake] thread %s\n", t->name);
@@ -342,16 +345,22 @@ void cz_yield(void)
     cz_irq_restore(f);
 }
 
-void cz_sleep_us(u64 us)
+/* The caller of every sleep / timed wait is kept, so that `wakeups` can say
+ * where a thread the timer keeps waking waits (resolve with symbolize.py). */
+#define WAIT_PC ((uintptr_t)__builtin_return_address(0))
+
+static void sleep_us_from(u64 us, uintptr_t pc)
 {
     cz_irqflags_t f = cz_irq_save();
     current->state = T_SLEEPING;
+    current->wait_pc = pc;
     sleep_list_add(current, cz_deadline_add(cz_time_us(), us));
     schedule();
     cz_irq_restore(f);
 }
 
-void cz_sleep_ms(u32 ms) { cz_sleep_us((u64)ms * 1000); }
+void cz_sleep_us(u64 us) { sleep_us_from(us, WAIT_PC); }
+void cz_sleep_ms(u32 ms) { sleep_us_from((u64)ms * 1000, WAIT_PC); }
 
 /* ---- wait queues ----------------------------------------------------------- */
 void cz_waitq_init(cz_waitq_t *wq) { cz_list_init(&wq->waiters); }
@@ -380,10 +389,12 @@ int cz_waitq_wait_until(cz_waitq_t *wq, u64 deadline_us)
 {
     cz_irqflags_t f = cz_irq_save();
     int r;
-    if (deadline_us != NO_DEADLINE && cz_time_us() >= deadline_us)
+    if (deadline_us != NO_DEADLINE && cz_time_us() >= deadline_us) {
         r = -CZ_ETIMEDOUT;
-    else
+    } else {
+        current->wait_pc = WAIT_PC;
         r = waitq_block(wq, deadline_us);
+    }
     cz_irq_restore(f);
     return r;
 }
@@ -394,6 +405,7 @@ int cz_waitq_wait(cz_waitq_t *wq, int timeout_ms)
         return -CZ_ETIMEDOUT;
     cz_irqflags_t f = cz_irq_save();
     u64 dl = timeout_ms < 0 ? NO_DEADLINE : cz_time_us() + (u64)timeout_ms * 1000;
+    current->wait_pc = WAIT_PC;
     int r = waitq_block(wq, dl);
     cz_irq_restore(f);
     return r;
@@ -491,6 +503,7 @@ int cz_sem_wait(cz_sem_t *s, int timeout_ms)
             r = -CZ_ETIMEDOUT;
             break;
         }
+        current->wait_pc = WAIT_PC;
         waitq_block(&s->wq, dl);   /* re-check count even after a timeout */
     }
     if (r == 0)
@@ -619,6 +632,7 @@ int cz_thread_list(cz_thread_info_t *out, int max)
         i->cpu_us = t->cpu_us + (t == current ? cz_time_us() - t->run_start : 0);
         i->stack_size = t->stack_size;
         i->timer_wakes = t->timer_wakes;
+        i->timer_wake_pc = t->timer_pc;
         if (n < (int)CZ_ARRAY_SIZE(st)) {
             st[n].stack = t->stack;
             st[n].size = t->stack_size;

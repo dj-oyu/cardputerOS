@@ -126,6 +126,7 @@ typedef struct {
     u64  cpu_us;           /* accumulated run time */
     size_t stack_size, stack_used_max;
     u32  timer_wakes;      /* times the timer woke it (sleeps, wait timeouts) */
+    uintptr_t timer_wake_pc; /* caller of the sleep / wait the timer ended last (0: none) */
 } cz_thread_info_t;
 int  cz_thread_list(cz_thread_info_t *out, int max);
 u64  cz_idle_time_us(void);   /* total time spent in WFI */

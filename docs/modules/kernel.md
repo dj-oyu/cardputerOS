@@ -61,6 +61,10 @@ remapped cacheable and added to the heap (2 MiB granularity).
 * Stats: `cz_sched_stats()` (uptime, idle, ctx switches, IRQs, timer wakeups, load, threads,
   console drops), `cz_cpu_load()` (busy permille over the last >=1 s window), `cz_irq_count()`,
   `cz_irq_total()`, `cz_ctx_switches()`. `cz_thread_list()` scans stacks with IRQs enabled.
+* Every sleep and timed wait (`cz_sleep_*`, `cz_waitq_wait*`, `cz_sem_wait`, `cz_wait_event`) keeps its
+  caller's address. When the timer ends one, the thread records it, and `cz_thread_info_t.timer_wake_pc`
+  reports it. `wakeups` prints it as `last 0x…`, so a thread the timer keeps waking can be traced to
+  the line that sleeps: `tools/symbolize.py <elf> <file>`. The cost is one store per wait.
 
 ## Time
 * tick->us uses a 64.64 multiplier rounded up and us->ticks rounds up, so a CNTV interrupt always

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Annotate kernel addresses (e.g. the `fn 0x...` lines of `wakeups`) with
-function names from the kernel ELF of the same build.
+"""Annotate kernel addresses (e.g. the `fn 0x...` and `last 0x...` columns of
+`wakeups`) with function names from the kernel ELF of the same build.
 
   python3 tools/symbolize.py build/hwlogs/run2/kernel8.elf build/hwlogs/run2/hwcheck.txt
   python3 tools/symbolize.py build/default/kernel8.elf 0x118a70 0x121d60
@@ -44,7 +44,7 @@ def main():
         for a in args:
             print(f"{a} {lookup(syms, int(a, 16))}")
         return 0
-    pat = re.compile(r"\bfn (0x[0-9a-fA-F]+)")
+    pat = re.compile(r"\b(?:fn|last) (0x[0-9a-fA-F]+)")
     for path in args:
         with open(path, errors="replace") as f:
             for line in f:
