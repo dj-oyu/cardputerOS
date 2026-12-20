@@ -14,7 +14,11 @@
  * Sessions: DTR on (or the first byte received) starts "usbsh", a shell on a
  * per-session tty; DTR off / reset / unplug closes it (its reads return
  * -CZ_ECLOSED, output is dropped).  A session whose command never returns
- * is left behind; the next open gets a new one.
+ * is left behind; the next open gets a new one.  DTR on also throws away
+ * output the last session left unread and cancels its IN request, so every
+ * session starts with a fresh one: once (2026-12-20, run 22) the console's
+ * output stopped for good while commands still ran - an IN request that
+ * never completed would do exactly that, and a re-open now recovers.
  *
  * Threading: gadget callbacks and request completions run on the UDC worker
  * thread; the tty functions on shell threads.  Single core, cooperative
@@ -52,6 +56,7 @@ extern int cz_mbox_get_board_serial(u64 *serial) CZ_WEAK;
 typedef struct sess {
     cz_tty_t tty;                 /* first: tests cast the thread argument to it */
     volatile bool closed;
+    bool warned;                  /* "host not reading" logged */
 } sess_t;
 
 static struct {
@@ -69,6 +74,9 @@ static struct {
     cz_usb_req_t rx_req, tx_req, ep0_req, ntf_req;
     u8  *rx_buf, *tx_buf, *ep0_buf, *ntf_buf;
     volatile bool rx_busy, tx_busy, ntf_busy;
+    u32  tx_gen;                  /* bumped when queued output is thrown away */
+    u32  tx_req_gen;              /* tx_gen of the IN request in flight */
+    u64  tx_since_ms;             /* when it was queued */
     cz_waitq_t rx_wq, tx_wq;
     /* sessions */
     sess_t *cur;
@@ -141,6 +149,8 @@ static void tx_kick(void)
     bool go = a.enabled && !a.tx_busy && n;
     if (go) {
         a.tx_busy = true;
+        a.tx_req_gen = a.tx_gen;
+        a.tx_since_ms = cz_time_ms();
         if (n > TX_REQ)
             n = TX_REQ;
         for (u32 i = 0; i < n; i++)
@@ -175,6 +185,24 @@ static void notify_serial_state(void)
     a.ntf_busy = true;
     if (cz_udc_ep_queue(USBG_EP_NOTIFY, &a.ntf_req))
         a.ntf_busy = false;
+}
+
+/* DTR on: drop what the last session left unread and cancel its IN request
+ * (its completion then leaves the ring alone: tx_gen moved on). */
+static void tx_flush_stale(void)
+{
+    cz_irqflags_t f = cz_irq_save();
+    u32 stale = a.tx_head - a.tx_tail;
+    a.tx_tail = a.tx_head;
+    a.tx_gen++;
+    bool busy = a.tx_busy;
+    cz_irq_restore(f);
+    a.info.tx_dropped += stale;
+    if (!busy)
+        return;
+    CZ_LOGD(TAG, "port open: dropped %u bytes of unread output (IN request pending %llu ms)", (unsigned)stale,
+            (unsigned long long)(cz_time_ms() - a.tx_since_ms));
+    cz_udc_ep_dequeue(USBG_EP_IN, &a.tx_req);
 }
 
 /* ------------------------------------------------------------------ sessions */
@@ -285,6 +313,11 @@ static int stty_write(cz_tty_t *t, const void *buf, size_t n)
         if (left && cz_wait_event(&a.tx_wq, TX_RING - tx_used() > 0 || s->closed || !a.enabled,
                                   TX_BLOCK_MS) == -CZ_ETIMEDOUT) {
             a.info.tx_dropped += (u32)left;       /* host not reading */
+            if (!s->warned && !s->closed) {
+                s->warned = true;
+                CZ_LOGW(TAG, "output dropped: the host has not read for %llu ms (IN request %s)",
+                        (unsigned long long)(cz_time_ms() - a.tx_since_ms), a.tx_busy ? "pending" : "idle");
+            }
             break;
         }
     }
@@ -319,15 +352,16 @@ static void tx_complete(cz_usb_req_t *r)
 {
     cz_irqflags_t f = cz_irq_save();
     a.tx_busy = false;
-    if (r->status == 0)
+    bool current = a.tx_req_gen == a.tx_gen;      /* not thrown away by tx_flush_stale */
+    if (current && r->status == 0)
         a.tx_tail += r->actual;
-    else
+    else if (current)
         a.tx_tail = a.tx_head;    /* endpoint went away: drop what was queued */
     cz_irq_restore(f);
     if (r->status == 0)
         a.info.tx_bytes += r->actual;
     cz_waitq_wake_all(&a.tx_wq);
-    if (r->status == 0)
+    if (r->status == 0 || r->status == -CZ_ECANCELED)
         tx_kick();
 }
 
@@ -387,6 +421,7 @@ static int f_setup(const cz_usb_setup_t *s)
         bool was = a.ctl & CTL_DTR, now = s->wValue & CTL_DTR;
         a.ctl = s->wValue;
         if (now && !was) {
+            tx_flush_stale();
             session_open();
             notify_serial_state();
         } else if (!now && was) {
