@@ -236,7 +236,7 @@ int cz_video_open(cz_video_session_t **out, int present)
     memset(&g_sess, 0, sizeof g_sess);
     g_sess.present = present;
 
-    int r = cz_mmal_init();
+    int r = cz_mmal_session_acquire();
     if (r < 0) {
         CZ_LOGE(VID_TAG, "mmal open failed (%d)", r);
         return r;
@@ -244,7 +244,7 @@ int cz_video_open(cz_video_session_t **out, int present)
     r = cz_mmal_component_create("video_decode", &g_sess.comp);
     if (r < 0) {
         CZ_LOGE(VID_TAG, "video_decode create failed (%d)", r);
-        cz_mmal_deinit();
+        cz_mmal_session_release();
         return r;
     }
     g_sess.in = cz_mmal_port(g_sess.comp, CZ_MMAL_PORT_INPUT, 0);
@@ -252,7 +252,7 @@ int cz_video_open(cz_video_session_t **out, int present)
     if (!g_sess.in || !g_sess.out) {
         CZ_LOGE(VID_TAG, "video_decode has no input/output port");
         cz_mmal_component_destroy(g_sess.comp);
-        cz_mmal_deinit();
+        cz_mmal_session_release();
         vid_free();
         return -CZ_ENODEV;
     }
@@ -260,14 +260,14 @@ int cz_video_open(cz_video_session_t **out, int present)
     if (r < 0) {
         CZ_LOGE(VID_TAG, "component enable failed (%d)", r);
         cz_mmal_component_destroy(g_sess.comp);
-        cz_mmal_deinit();
+        cz_mmal_session_release();
         vid_free();
         return r;
     }
     g_sess.in_dma = cz_dma_alloc(VID_IN_DMA, 32);
     if (!g_sess.in_dma) {
         cz_mmal_component_destroy(g_sess.comp);
-        cz_mmal_deinit();
+        cz_mmal_session_release();
         vid_free();
         return -CZ_ENOMEM;
     }
@@ -318,7 +318,7 @@ fail:
     cz_free(g_sess.in_dma);
     g_sess.in_dma = NULL;
     cz_mmal_component_destroy(g_sess.comp);
-    cz_mmal_deinit();
+    cz_mmal_session_release();
     vid_free();
     return r;
 }
@@ -336,7 +336,7 @@ void cz_video_close(cz_video_session_t *s)
         s->in_dma = NULL;
     }
     cz_mmal_component_destroy(s->comp);
-    cz_mmal_deinit();
+    cz_mmal_session_release();
     CZ_LOGI(VID_TAG, "session closed after %u frames", s->st.frames);
 }
 

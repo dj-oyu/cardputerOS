@@ -118,3 +118,4 @@ int  ts_ctrl_sync(ts_ctx_t *t, volatile bool *stop);
 int  ts_wg_start(ts_ctx_t *t);
 void ts_wg_stop(ts_ctx_t *t);
 void ts_wg_tick(ts_ctx_t *t, int wait_ms);
+void ts_wg_wake_peer(const ts_ctx_t *t, u32 vpn_ip);

@@ -29,7 +29,9 @@ _Static_assert(VC_SVC_MSG_MAX >= CZ_MMAL_MSG_MAX_SIZE,
 
 static struct {
     cz_mutex_t lock;
+    cz_mutex_t session_lock;  /* serializes streaming callers on VCHIQ FIFO  */
     bool opened;
+    unsigned init_refs;       /* active cz_mmal_init() callers               */
     unsigned handle;
     short peer_version;
     volatile int last_error;
@@ -128,19 +130,23 @@ int cz_mmal_init(void)
 {
     cz_mutex_lock(&mm.lock);
     int r = ensure_service(15000);
+    if (r == 0)
+        mm.init_refs++;
     mm.last_error = r;
     cz_mutex_unlock(&mm.lock);
     return r;
 }
 
-/* Close the service only while no component holds it, so a live pipeline is
- * never torn down behind its owner.                                       */
+/* Close the service only while no init ref or component holds it, so a live
+ * pipeline is never torn down behind another thread's back.               */
 int cz_mmal_deinit(void)
 {
     int r = 0;
     cz_mutex_lock(&mm.lock);
+    if (mm.init_refs > 0)
+        mm.init_refs--;
     if (mm.opened) {
-        if (components_busy())
+        if (mm.init_refs > 0 || components_busy())
             r = -CZ_EBUSY;              /* somebody still uses the service   */
         else {
             int rc = cz_vchiq_close(mm.handle, 6000);
@@ -155,6 +161,21 @@ int cz_mmal_deinit(void)
     mm.last_error = r;
     cz_mutex_unlock(&mm.lock);
     return r;
+}
+
+int cz_mmal_session_acquire(void)
+{
+    cz_mutex_lock(&mm.session_lock);
+    int r = cz_mmal_init();
+    if (r < 0)
+        cz_mutex_unlock(&mm.session_lock);
+    return r;
+}
+
+void cz_mmal_session_release(void)
+{
+    (void)cz_mmal_deinit();
+    cz_mutex_unlock(&mm.session_lock);
 }
 
 bool cz_mmal_is_open(void) { return mm_ready(); }
@@ -231,12 +252,16 @@ static void mm_pend_push(const cz_mm_msg_t *m, unsigned len)
 
 static bool mm_pend_pop(cz_mm_msg_t *m)
 {
-    if (mm.pend_tail == mm.pend_head)
+    cz_mutex_lock(&mm.lock);
+    if (mm.pend_tail == mm.pend_head) {
+        cz_mutex_unlock(&mm.lock);
         return false;
+    }
     VC_RMB();
     memcpy(m, &mm.pend[mm.pend_tail].m, sizeof(*m));
     mm.pend[mm.pend_tail].filled = 0;
     mm.pend_tail = (mm.pend_tail + 1) % (int)CZ_ARRAY_SIZE(mm.pend);
+    cz_mutex_unlock(&mm.lock);
     return true;
 }
 
@@ -1194,14 +1219,19 @@ int cz_mmal_port_wait(cz_mmal_port_t *port, cz_mmal_buffer_t *hdr,
 /* Throw away anything buffered so a later session starts clean. */
 void cz_mmal_drain(void)
 {
+    cz_mutex_lock(&mm.lock);
     cz_mm_msg_t m;
-    while (mm_pend_pop(&m))
-        ;
-    if (!mm_ready())
-        return;
-    while (cz_vchiq_recv(mm.handle, &m, sizeof m, NULL, 0) > 0)
-        ;
+    while (mm.pend_tail != mm.pend_head) {
+        mm.pend[mm.pend_tail].filled = 0;
+        mm.pend_tail = (mm.pend_tail + 1) % (int)CZ_ARRAY_SIZE(mm.pend);
+    }
+    if (mm_ready()) {
+        unsigned h = mm.handle;
+        while (cz_vchiq_recv(h, &m, sizeof m, NULL, 0) > 0)
+            ;
+    }
     mm.last_event = 0;
+    cz_mutex_unlock(&mm.lock);
 }
 
 u32 cz_mmal_last_event(void) { return mm.last_event; }

@@ -1,26 +1,31 @@
-// Formal model of generic MMAL component/port lifecycle, GPU-internal tunneling,
-// and DMA buffer ownership across ARM <-> VideoCore IV.
-//
-// Applies to:
-//   - Local playback: video_decode ==(tunnel)==> isp -> RGB565 LCD
-//   - Camera/HTTP:    camera ==(tunnel)==> video_encode -> lwIP HTTP
+// Formal model of generic MMAL component/port lifecycle, multi-caller session
+// mutual exclusion (e.g. UI camera thread + shell H.264/probe thread), and DMA
+// buffer ownership across ARM <-> VideoCore IV.
 //
 // Invariants:
-//   - inv_buffer_conservation: ARM-owned + VPU-in-flight buffers always == TOTAL_BUFS (no leak / double-free)
-//   - inv_no_uaf_on_destroy:   component cannot be destroyed while VPU holds any buffer
-//   - inv_tunnel_safety:       tunnel connect/disconnect only when ports are disabled
+//   - inv_single_session_owner:      at most one caller owns the VCHIQ MMAL FIFO;
+//                                    components/buffers exist only while owned
+//   - inv_no_close_while_referenced: service stays open while initRefs > 0 or compAlive
+//   - inv_buffer_conservation:       ARM-owned + VPU-in-flight == TOTAL_BUFS
+//   - inv_no_uaf_on_destroy:         component cannot be destroyed while VPU holds any buffer
 module mmal_pipeline {
-  pure val TOTAL_BUFS = 2   // fixed double-buffer in DMA pool (2 x 108.8 KB for 320x170 RGB565)
+  pure val TOTAL_BUFS = 2
 
+  var serviceOpen: bool
+  var initRefs: int
+  var sessionOwner: str     // "" | "UI" | "SHELL"
   var compAlive: bool
   var compEnabled: bool
   var portEnabled: bool
   var tunneled: bool
-  var armOwned: int         // buffers owned by ARM (free or rendering)
-  var vpuInFlight: int      // buffers submitted to VPU (BUFFER_FROM_HOST, awaiting BUFFER_TO_HOST)
+  var armOwned: int
+  var vpuInFlight: int
   var flushRequested: bool
 
   action init = all {
+    serviceOpen' = false,
+    initRefs' = 0,
+    sessionOwner' = "",
     compAlive' = false,
     compEnabled' = false,
     portEnabled' = false,
@@ -30,8 +35,80 @@ module mmal_pipeline {
     flushRequested' = false,
   }
 
+  // Acquire exclusive MMAL streaming session (cz_mmal_session_acquire)
+  action acquireSession(who: str): bool = all {
+    sessionOwner == "",
+    serviceOpen' = true,
+    initRefs' = initRefs + 1,
+    sessionOwner' = who,
+    compAlive' = compAlive,
+    compEnabled' = compEnabled,
+    portEnabled' = portEnabled,
+    tunneled' = tunneled,
+    armOwned' = armOwned,
+    vpuInFlight' = vpuInFlight,
+    flushRequested' = flushRequested,
+  }
+
+  // Release streaming session (cz_mmal_session_release): only after component destroyed
+  action releaseSession(who: str): bool = {
+    val nextRefs = initRefs - 1
+    all {
+      sessionOwner == who,
+      not(compAlive),
+      initRefs > 0,
+      initRefs' = nextRefs,
+      serviceOpen' = nextRefs > 0,
+      sessionOwner' = "",
+      compAlive' = false,
+      compEnabled' = false,
+      portEnabled' = false,
+      tunneled' = false,
+      armOwned' = armOwned,
+      vpuInFlight' = 0,
+      flushRequested' = false,
+    }
+  }
+
+  // Concurrent non-streaming init/deinit (e.g. mmal version query)
+  action extraInit = all {
+    initRefs < 4,
+    serviceOpen' = true,
+    initRefs' = initRefs + 1,
+    sessionOwner' = sessionOwner,
+    compAlive' = compAlive,
+    compEnabled' = compEnabled,
+    portEnabled' = portEnabled,
+    tunneled' = tunneled,
+    armOwned' = armOwned,
+    vpuInFlight' = vpuInFlight,
+    flushRequested' = flushRequested,
+  }
+
+  action extraDeinit = {
+    val nextRefs = initRefs - 1
+    all {
+      initRefs > (if (sessionOwner != "") 1 else 0),
+      initRefs' = nextRefs,
+      serviceOpen' = if (nextRefs > 0 or compAlive) true else false,
+      sessionOwner' = sessionOwner,
+      compAlive' = compAlive,
+      compEnabled' = compEnabled,
+      portEnabled' = portEnabled,
+      tunneled' = tunneled,
+      armOwned' = armOwned,
+      vpuInFlight' = vpuInFlight,
+      flushRequested' = flushRequested,
+    }
+  }
+
   action createComp = all {
+    sessionOwner != "",
+    serviceOpen,
     not(compAlive),
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = true,
     compEnabled' = false,
     portEnabled' = false,
@@ -41,11 +118,13 @@ module mmal_pipeline {
     flushRequested' = false,
   }
 
-  // MMAL rule: connect/disconnect tunnel ONLY when port is disabled
   action connectTunnel = all {
     compAlive,
     not(portEnabled),
     not(tunneled),
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = compEnabled,
     portEnabled' = portEnabled,
@@ -59,6 +138,9 @@ module mmal_pipeline {
     compAlive,
     not(portEnabled),
     tunneled,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = compEnabled,
     portEnabled' = portEnabled,
@@ -71,6 +153,9 @@ module mmal_pipeline {
   action enableComp = all {
     compAlive,
     not(compEnabled),
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = true,
     portEnabled' = portEnabled,
@@ -83,6 +168,9 @@ module mmal_pipeline {
   action enablePort = all {
     compAlive,
     not(portEnabled),
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = compEnabled,
     portEnabled' = true,
@@ -92,13 +180,15 @@ module mmal_pipeline {
     flushRequested' = false,
   }
 
-  // ARM submits one DMA buffer to VPU (BUFFER_FROM_HOST)
   action submitBuffer = all {
     compAlive,
     compEnabled,
     portEnabled,
     not(flushRequested),
     armOwned > 0,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = compEnabled,
     portEnabled' = portEnabled,
@@ -108,9 +198,11 @@ module mmal_pipeline {
     flushRequested' = flushRequested,
   }
 
-  // VPU returns one completed (or flushed) buffer to ARM (BUFFER_TO_HOST)
   action completeBuffer = all {
     vpuInFlight > 0,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = compEnabled,
     portEnabled' = portEnabled,
@@ -120,11 +212,13 @@ module mmal_pipeline {
     flushRequested' = flushRequested,
   }
 
-  // Begin disabling port: blocks new submits until VPU returns all in-flight buffers
   action requestPortDisable = all {
     compAlive,
     portEnabled,
     not(flushRequested),
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = compEnabled,
     portEnabled' = portEnabled,
@@ -134,12 +228,14 @@ module mmal_pipeline {
     flushRequested' = true,
   }
 
-  // Port disable completes ONLY after VPU has returned all in-flight buffers
   action finishPortDisable = all {
     compAlive,
     portEnabled,
     flushRequested,
     vpuInFlight == 0,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = compEnabled,
     portEnabled' = false,
@@ -154,6 +250,9 @@ module mmal_pipeline {
     compEnabled,
     not(portEnabled),
     vpuInFlight == 0,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = compAlive,
     compEnabled' = false,
     portEnabled' = false,
@@ -163,13 +262,15 @@ module mmal_pipeline {
     flushRequested' = false,
   }
 
-  // Destroy component: requires port disabled, tunnel disconnected, and zero in-flight buffers
   action destroyComp = all {
     compAlive,
     not(compEnabled),
     not(portEnabled),
     not(tunneled),
     vpuInFlight == 0,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
     compAlive' = false,
     compEnabled' = false,
     portEnabled' = false,
@@ -180,6 +281,12 @@ module mmal_pipeline {
   }
 
   action step = any {
+    acquireSession("UI"),
+    acquireSession("SHELL"),
+    releaseSession("UI"),
+    releaseSession("SHELL"),
+    extraInit,
+    extraDeinit,
     createComp,
     connectTunnel,
     disconnectTunnel,
@@ -193,6 +300,13 @@ module mmal_pipeline {
     destroyComp,
   }
 
+  val inv_single_session_owner =
+    (compAlive implies sessionOwner != "") and
+    ((sessionOwner != "") implies (serviceOpen and initRefs >= 1))
+
+  val inv_no_close_while_referenced =
+    (initRefs >= 0) and ((initRefs > 0 or compAlive) implies serviceOpen)
+
   val inv_buffer_conservation =
     (armOwned >= 0) and (vpuInFlight >= 0) and (armOwned + vpuInFlight == TOTAL_BUFS)
 
@@ -202,5 +316,10 @@ module mmal_pipeline {
   val inv_no_inflight_when_disabled =
     (not(portEnabled)) implies (vpuInFlight == 0)
 
-  val inv_all = inv_buffer_conservation and inv_no_uaf_on_destroy and inv_no_inflight_when_disabled
+  val inv_all =
+    inv_single_session_owner and
+    inv_no_close_while_referenced and
+    inv_buffer_conservation and
+    inv_no_uaf_on_destroy and
+    inv_no_inflight_when_disabled
 }

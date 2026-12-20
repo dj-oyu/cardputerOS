@@ -10,6 +10,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
+#include <pthread.h>
 
 int shim_verbose;
 volatile int shim_wakeups;          /* counted wake_all / wake_one calls     */
@@ -63,10 +64,42 @@ int cz_waitq_wait(cz_waitq_t *wq, int ms) { (void)ms; return cz_waitq_wait_until
 void cz_waitq_wake_all(cz_waitq_t *wq) { (void)wq; shim_wakeups++; }
 void cz_waitq_wake_one(cz_waitq_t *wq) { (void)wq; shim_wakeups++; }
 
-void cz_mutex_init(cz_mutex_t *m) { (void)m; }
-void cz_mutex_lock(cz_mutex_t *m) { (void)m; }
-bool cz_mutex_trylock(cz_mutex_t *m) { (void)m; return true; }
-void cz_mutex_unlock(cz_mutex_t *m) { (void)m; }
+/* Real recursive pthread mutexes mapped by cz_mutex_t pointer so TSan
+ * verifies multi-threaded contention in drivers/vc/vchiq.c & mmal.c. */
+#define SHIM_MAX_MUTEXES 64
+static pthread_mutex_t g_mx_tbl_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { cz_mutex_t *key; pthread_mutex_t pm; bool used; } g_mx[SHIM_MAX_MUTEXES];
+
+static pthread_mutex_t *mx_for(cz_mutex_t *m)
+{
+    pthread_mutex_lock(&g_mx_tbl_lock);
+    for (int i = 0; i < SHIM_MAX_MUTEXES; i++) {
+        if (g_mx[i].used && g_mx[i].key == m) {
+            pthread_mutex_unlock(&g_mx_tbl_lock);
+            return &g_mx[i].pm;
+        }
+    }
+    for (int i = 0; i < SHIM_MAX_MUTEXES; i++) {
+        if (!g_mx[i].used) {
+            pthread_mutexattr_t a;
+            pthread_mutexattr_init(&a);
+            pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+            pthread_mutex_init(&g_mx[i].pm, &a);
+            pthread_mutexattr_destroy(&a);
+            g_mx[i].key = m;
+            g_mx[i].used = true;
+            pthread_mutex_unlock(&g_mx_tbl_lock);
+            return &g_mx[i].pm;
+        }
+    }
+    pthread_mutex_unlock(&g_mx_tbl_lock);
+    abort();
+}
+
+void cz_mutex_init(cz_mutex_t *m) { (void)mx_for(m); }
+void cz_mutex_lock(cz_mutex_t *m) { pthread_mutex_lock(mx_for(m)); }
+bool cz_mutex_trylock(cz_mutex_t *m) { return pthread_mutex_trylock(mx_for(m)) == 0; }
+void cz_mutex_unlock(cz_mutex_t *m) { pthread_mutex_unlock(mx_for(m)); }
 
 static int plat = CZ_PLATFORM_HW;
 cz_platform_t cz_platform(void) { return (cz_platform_t)plat; }

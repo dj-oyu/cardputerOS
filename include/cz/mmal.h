@@ -146,6 +146,7 @@ typedef enum {
  * mmal-encodings.h with the MMAL_FOURCC packing (first character in the LOW
  * byte), and were re-measured against tools/cache/ref/mmal before pinning. */
 #define CZ_MMAL_ENC_H264                   0x34363248u /* 'H','2','6','4'  MMAL_ENCODING_H264 */
+#define CZ_MMAL_ENC_JPEG                   0x4745504Au /* 'J','P','E','G'  MMAL_ENCODING_JPEG */
 #define CZ_MMAL_ENC_I420                   0x30323449u /* 'I','4','2','0'  MMAL_ENCODING_I420 */
 #define CZ_MMAL_ENC_RGB565_ISP             0x32424752u /* 'R','G','B','2'  MMAL_ENCODING_RGB16 */
 #define CZ_MMAL_ENC_OPAQUE                 0x5651504fu /* 'O','P','Q','V'  MMAL_ENCODING_OPAQUE */
@@ -498,8 +499,13 @@ int cz_mmal_status_to_err(u32 status);
 
 /* ---- lifecycle ------------------------------------------------------------
  * Lazy and power-safe: open only on demand, close cleanly afterwards.       */
-int cz_mmal_init(void);            /* connect VCHIQ + open 'mmal'; idempotent */
-int cz_mmal_deinit(void);          /* close the service when nothing uses it  */
+int cz_mmal_init(void);            /* connect VCHIQ + open 'mmal'; refcounted */
+int cz_mmal_deinit(void);          /* close when refs == 0 && no components   */
+/* Serialize streaming callers (H.264, HW JPEG, probe) that share the single
+ * VCHIQ MMAL bulk FIFO so concurrent threads cannot interleave or drain each
+ * other's frames.  Calls cz_mmal_init() / cz_mmal_deinit() under the lock. */
+int  cz_mmal_session_acquire(void);
+void cz_mmal_session_release(void);
 bool cz_mmal_is_open(void);
 /* Component-pool inspector for diagnostics (`mmal status`); NULL past the end. */
 cz_mmal_component_t *cz_mmal_slot(unsigned idx);

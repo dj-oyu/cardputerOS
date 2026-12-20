@@ -15,12 +15,14 @@
 #include <cz/shapo.h>
 #include <cz/tty.h>
 #include <cz/ui.h>
+#include <cz/video.h>
 #include <string.h>
 #include <stdio.h>
 
 #define BB_TAG        "bambuddy"
 #define BB_REQ_MAX    1024
 #define BB_BODY_MAX   16384
+#define BB_CAM_MAX    (384u * 1024u)
 #define BB_POLL_MIN   2
 #define BB_POLL_MAX   300
 
@@ -31,9 +33,12 @@ static char s_status_path[96];
 static bb_status_t s_last;       /* last polled / shown state (also for shell) */
 static bool s_demo;              /* rich built-in state */
 static bool s_offline;           /* last fetch failed */
+static bool s_cam_mode;          /* C key: live VideoCore IV HW JPEG view */
+static bool s_cam_ok;
 
-/* Cached static HUD background (drawn once per mode, blitted per frame). */
+/* Cached static HUD background + camera RGB565 surface. */
 static u16 s_bg[CZ_LCD_WIDTH * CZ_UI_APP_H];
+static u16 s_cam_fb[CZ_LCD_WIDTH * CZ_UI_APP_H];
 static bool s_bg_valid;
 static bb_status_t s_prev;
 static bool s_prev_valid, s_prev_offline, s_prev_demo;
@@ -60,11 +65,13 @@ static const char *state_color_name(const char *state, cz_color_t *fg, cz_color_
 }
 
 /* ------------------------------------------------------------ fetch ------ */
-/* One HTTP GET.  Returns a cz_malloc'ed JSON body (caller frees) or NULL. */
-static char *http_get_json(const char *host, int port, const char *path)
+/* One HTTP GET. Returns a cz_malloc'ed body (caller frees) or NULL. */
+static u8 *http_get_raw(const char *host, int port, const char *path,
+                        size_t max_bytes, size_t *out_len)
 {
+    if (out_len) *out_len = 0;
     char *req = (char *)cz_malloc(BB_REQ_MAX);
-    char *buf = (char *)cz_malloc(BB_BODY_MAX + 1);
+    u8 *buf = (u8 *)cz_malloc(max_bytes + 1);
     if (!req || !buf) {
         cz_free(req);
         cz_free(buf);
@@ -72,33 +79,32 @@ static char *http_get_json(const char *host, int port, const char *path)
     }
     int rl = bb_build_request(host, port, path, api_key(), bearer(), req, BB_REQ_MAX);
     cz_sock_t *sk = NULL;
-    char *body = NULL;
-    if (rl > 0 && cz_tcp_connect(host, (u16)port, 3000, &sk) == 0) {
+    u8 *body = NULL;
+    if (rl > 0 && cz_tcp_connect(host, (u16)port, 4000, &sk) == 0) {
         if (cz_sock_write(sk, req, (size_t)rl) == rl) {
-            int n = 0;
-            while (n < BB_BODY_MAX) {
-                ssize_t r = cz_sock_read(sk, buf + n, (size_t)(BB_BODY_MAX - n), 2500);
+            size_t n = 0;
+            while (n < max_bytes) {
+                ssize_t r = cz_sock_read(sk, buf + n, max_bytes - n, 3500);
                 if (r <= 0)
                     break;
-                n += (int)r;
+                n += (size_t)r;
             }
-            /* Header/body split: take everything after \r\n\r\n. */
-            char *hdr_end = NULL;
-            for (int i = 3; i < n; i++) {
+            u8 *hdr_end = NULL;
+            for (size_t i = 3; i < n; i++) {
                 if (memcmp(buf + i - 3, "\r\n\r\n", 4) == 0) {
                     hdr_end = buf + i + 1;
                     break;
                 }
             }
-            /* Reject non-200 statuses ("HTTP/1.x 2xx" tolerated: status at buf[9]). */
-            bool ok_status = n >= 12 && strncmp(buf, "HTTP/1.", 7) == 0 && buf[9] == '2';
+            bool ok_status = n >= 12 && strncmp((char *)buf, "HTTP/1.", 7) == 0 && buf[9] == '2';
             if (hdr_end && ok_status) {
-                int bl = n - (int)(hdr_end - buf);
+                size_t bl = n - (size_t)(hdr_end - buf);
                 if (bl > 0) {
-                    body = (char *)cz_malloc((size_t)bl + 1);
+                    body = (u8 *)cz_malloc(bl + 1);
                     if (body) {
-                        memcpy(body, hdr_end, (size_t)bl);
+                        memcpy(body, hdr_end, bl);
                         body[bl] = 0;
+                        if (out_len) *out_len = bl;
                     }
                 }
             }
@@ -108,6 +114,33 @@ static char *http_get_json(const char *host, int port, const char *path)
     cz_free(req);
     cz_free(buf);
     return body;
+}
+
+static char *http_get_json(const char *host, int port, const char *path)
+{
+    return (char *)http_get_raw(host, port, path, BB_BODY_MAX, NULL);
+}
+
+static int poll_camera(void)
+{
+    char url[96], host[96], path[96];
+    int port, poll_s;
+    settings_load(url, sizeof url, &poll_s);
+    if (s_demo || bb_split_url(url, host, sizeof host, &port) != 0)
+        return -CZ_EINVAL;
+    const char *pid = (s_np > 0 && s_printers[s_sel].id[0]) ? s_printers[s_sel].id : "1";
+    snprintf(path, sizeof path, "/api/v1/printers/%s/camera/snapshot", pid);
+    size_t jlen = 0;
+    u8 *jpg = http_get_raw(host, port, path, BB_CAM_MAX, &jlen);
+    if (!jpg || jlen < 16u) {
+        cz_free(jpg);
+        s_cam_ok = false;
+        return -CZ_EIO;
+    }
+    int r = cz_video_decode_jpeg(jpg, jlen, s_cam_fb, CZ_LCD_WIDTH, CZ_UI_APP_H, CZ_LCD_WIDTH);
+    cz_free(jpg);
+    s_cam_ok = (r == 0);
+    return r;
 }
 
 static void poll_now(void)
@@ -257,8 +290,35 @@ static unsigned dirty_mask(bool full)
     return m;
 }
 
+static void draw_cam_frame(void)
+{
+    cz_shapo_t *s = cz_shapo_screen();
+    if (!s) return;
+    int y0 = CZ_UI_APP_Y;
+    if (s_cam_ok) {
+        cz_shapo_blit(s, 0, y0, s_cam_fb, CZ_LCD_WIDTH, CZ_UI_APP_H, NULL);
+    } else {
+        cz_shapo_fill_rect(s, 0, y0, CZ_LCD_WIDTH, CZ_UI_APP_H, CZ_RGB(12, 16, 24), 255);
+        cz_shapo_text(s, 68, y0 + 68, "Camera unavailable", CZ_SHAPO_FONT_UI, CZ_GRAY, NULL);
+    }
+    cz_shapo_fill_rect(s, 0, y0 + CZ_UI_APP_H - 16, CZ_LCD_WIDTH, 16, CZ_BLACK, 180);
+    char bar[64];
+    snprintf(bar, sizeof bar, "%s  %s  N:%dC B:%dC  C:HUD",
+             s_last.name[0] ? s_last.name : "Cam",
+             s_last.state[0] ? s_last.state : "-",
+             s_last.nozzle_x10 >= 0 ? s_last.nozzle_x10 / 10 : 0,
+             s_last.bed_x10 >= 0 ? s_last.bed_x10 / 10 : 0);
+    cz_shapo_text(s, 6, y0 + CZ_UI_APP_H - 13, bar, CZ_SHAPO_FONT_SMALL, CZ_WHITE, NULL);
+    cz_ui_set_title("Bambuddy Cam (HW)");
+    cz_gfx_present();
+}
+
 static void draw_frame(bool full)
 {
+    if (s_cam_mode) {
+        draw_cam_frame();
+        return;
+    }
     if (!s_bg_valid) {
         hud_bg_draw();
         full = true;
@@ -274,7 +334,7 @@ static void draw_frame(bool full)
         return;
     if (full) {
         cz_shapo_blit(s, 0, y0, s_bg, CZ_LCD_WIDTH, CZ_UI_APP_H, NULL);
-        cz_shapo_text(s, 12, y0 + 150, "L/R:printer  R:refresh  D:demo  Esc:back",
+        cz_shapo_text(s, 12, y0 + 150, "L/R:prt  C:cam  R:ref  D:demo  Esc:back",
                       CZ_SHAPO_FONT_SMALL, CZ_DARKGRAY, NULL);
         cz_ui_set_title(s_demo ? "Bambuddy demo" : "Bambuddy");
     }
@@ -360,72 +420,81 @@ static void exit_demo(void)
     poll_now();
 }
 
+static int handle_key(u32 code, bool *redraw, bool *full)
+{
+    switch (code) {
+    case CZ_KEY_ESC:
+        return -1;
+    case CZ_KEY_C:
+        s_cam_mode = !s_cam_mode;
+        if (s_cam_mode) (void)poll_camera();
+        s_prev_valid = false;
+        *full = *redraw = true;
+        return 0;
+    case CZ_KEY_LEFT:
+        select_printer(-1);
+        *redraw = true;
+        return 0;
+    case CZ_KEY_RIGHT:
+        select_printer(+1);
+        *redraw = true;
+        return 0;
+    case CZ_KEY_R:
+        if (s_cam_mode) (void)poll_camera();
+        else if (s_demo) bb_demo_status(&s_last);
+        else poll_now();
+        *full = *redraw = true;
+        return 0;
+    case CZ_KEY_D:
+        s_cam_mode = false;
+        if (s_demo) exit_demo();
+        else enter_demo();
+        s_bg_valid = false;
+        *full = *redraw = true;
+        return 0;
+    default:
+        return 0;
+    }
+}
+
 static void bambuddy_main(void *arg)
 {
     bool demo_mode = arg && strcmp((const char *)arg, "demo") == 0;
+    s_cam_mode = arg && strcmp((const char *)arg, "cam") == 0;
+    s_cam_ok = false;
     char url[96];
     int poll_s;
     settings_load(url, sizeof url, &poll_s);
-    if (demo_mode || !url[0])
+    if (demo_mode || !url[0]) {
+        s_cam_mode = false;
         enter_demo();
-    else {
+    } else {
         reload_printers();
         poll_now();
+        if (s_cam_mode) (void)poll_camera();
     }
     cz_ui_set_tick(0);
     s_prev_valid = false;
     draw_frame(true);
     while (!cz_ui_should_quit()) {
         cz_ui_event_t ev;
-        int t = cz_ui_get_event(&ev, s_demo ? -1 : poll_s * 1000);
+        int wait_ms = s_demo ? -1 : (s_cam_mode ? 2000 : poll_s * 1000);
+        int t = cz_ui_get_event(&ev, wait_ms);
         if (t == CZ_UI_EV_QUIT)
             break;
-        bool redraw = false, full = false;
-        if (t == CZ_UI_EV_REDRAW) {
-            redraw = true;
-            full = true;
-        }
-        if (t == CZ_UI_EV_TICK) {        /* timeout: poll the selected printer */
-            poll_now();
-            redraw = true;
+        bool redraw = (t == CZ_UI_EV_REDRAW || t == CZ_UI_EV_TICK);
+        bool full = (t == CZ_UI_EV_REDRAW);
+        if (t == CZ_UI_EV_TICK) {
+            if (s_cam_mode) (void)poll_camera();
+            else poll_now();
         }
         if (t == CZ_UI_EV_KEY && ev.key.action != CZ_KEY_RELEASED) {
-            switch (ev.key.code) {
-            case CZ_KEY_ESC:
-                goto out;
-            case CZ_KEY_LEFT:
-                select_printer(-1);
-                redraw = true;
+            if (handle_key(ev.key.code, &redraw, &full) < 0)
                 break;
-            case CZ_KEY_RIGHT:
-                select_printer(+1);
-                redraw = true;
-                break;
-            case CZ_KEY_R:
-                if (s_demo)
-                    bb_demo_status(&s_last);
-                else
-                    poll_now();
-                full = true;
-                redraw = true;
-                break;
-            case CZ_KEY_D:
-                if (s_demo)
-                    exit_demo();
-                else
-                    enter_demo();
-                s_bg_valid = false;
-                full = true;
-                redraw = true;
-                break;
-            default:
-                break;
-            }
         }
         if (redraw)
             draw_frame(full);
     }
-out:
     cz_ui_set_tick(0);
 }
 
@@ -459,12 +528,23 @@ static int cmd_bambuddy(cz_tty_t *tty, int argc, char **argv)
                       s_np, s_status_path, line, s_offline ? " (fetch failed)" : "");
         return s_offline ? 1 : 0;
     }
+    if (strcmp(sub, "camtest") == 0) {
+        s_demo = false;
+        u64 t0 = cz_time_us();
+        int r = poll_camera();
+        u64 ms = (cz_time_us() - t0) / 1000u;
+        cz_tty_printf(tty, "bambuddy camtest: r=%d (%llu ms) ok=%d\n",
+                      r, (unsigned long long)ms, s_cam_ok ? 1 : 0);
+        return r == 0 ? 0 : 1;
+    }
+    if (strcmp(sub, "cam") == 0)
+        return cz_app_launch("bambuddy", (void *)"cam") == 0 ? 0 : 1;
     if (strcmp(sub, "demo") == 0)
         return cz_app_launch("bambuddy", (void *)"demo") == 0 ? 0 : 1;
     if (strcmp(sub, "open") == 0)
         return cz_app_launch("bambuddy", NULL) == 0 ? 0 : 1;
-    cz_tty_printf(tty, "usage: bambuddy [status|fetch|demo|open]\n");
+    cz_tty_printf(tty, "usage: bambuddy [status|fetch|cam|demo|open]\n");
     return 2;
 }
 
-CZ_SHELL_CMD(bambuddy, "bambuddy [status|fetch|demo|open] - 3D printer dashboard", cmd_bambuddy);
+CZ_SHELL_CMD(bambuddy, "bambuddy [status|fetch|cam|demo|open] - 3D printer dashboard & HW camera", cmd_bambuddy);

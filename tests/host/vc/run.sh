@@ -19,9 +19,17 @@ build() {
         -Iinclude -Idrivers/vc -Itests/host/vc \
         tests/host/vc/test_vc.c tests/host/vc/test_mmal.c \
         tests/host/vc/mock_vpu.c tests/host/vc/mock_mmal.c tests/host/vc/shim.c \
-        drivers/vc/vchiq.c drivers/vc/mmal.c \
-        -o $OUT/test_vc
+        drivers/vc/vchiq.c drivers/vc/mmal.c -lpthread \
+        -o $OUT/$2
 }
-build "$SANITIZE" 2> $OUT/cc.log || { cat $OUT/cc.log >&2; echo "(building without sanitizers)"; build ""; }
+build "$SANITIZE" test_vc 2> $OUT/cc.log || { cat $OUT/cc.log >&2; echo "(building without sanitizers)"; build "" test_vc; }
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 $OUT/test_vc "$@"
+if build "-fsanitize=thread -Wno-tsan" test_vc_tsan 2> $OUT/tsan.log; then
+    echo "== sanitizer pass: thread (TSan)"
+    if command -v setarch >/dev/null 2>&1; then
+        setarch "$(uname -m)" -R $OUT/test_vc_tsan "$@"
+    else
+        $OUT/test_vc_tsan "$@"
+    fi
+fi

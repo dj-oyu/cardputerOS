@@ -8,6 +8,7 @@
  * control plane leaks nothing and can be torn down and rebuilt.           */
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <cz/mmal.h>
@@ -829,6 +830,60 @@ static void mm_teardown_repeat(void)
     CHECK(mock_reply_send_errors() == 0, "worker never lost a reply");
 }
 
+/* ---- multi-threaded concurrency (TSan-verified) -------------------------- */
+static int g_conc_active;
+static int g_conc_overlap;
+static int g_conc_ok;
+
+static void *mm_conc_worker(void *arg)
+{
+    int rounds = *(int *)arg;
+    for (int i = 0; i < rounds; i++) {
+        if (cz_mmal_session_acquire() != 0)
+            continue;
+        int cur = __atomic_add_fetch(&g_conc_active, 1, __ATOMIC_SEQ_CST);
+        if (cur > 1)
+            __atomic_fetch_add(&g_conc_overlap, 1, __ATOMIC_SEQ_CST);
+        cz_mmal_drain();
+        u32 maj = 0, min = 0;
+        cz_mmal_component_t *c = NULL;
+        if (cz_mmal_version(&maj, &min, NULL) == 0 &&
+            cz_mmal_component_create("video_decode", &c) == 0) {
+            cz_mmal_component_destroy(c);
+            __atomic_fetch_add(&g_conc_ok, 1, __ATOMIC_SEQ_CST);
+        }
+        __atomic_sub_fetch(&g_conc_active, 1, __ATOMIC_SEQ_CST);
+        cz_mmal_session_release();
+    }
+    return NULL;
+}
+
+static void mm_concurrent_sessions(void)
+{
+    /* Verify init/deinit refcounting: a second init prevents early close. */
+    CHECK(cz_mmal_init() == 0, "refcount: first init succeeds");
+    CHECK(cz_mmal_init() == 0, "refcount: second init succeeds");
+    CHECK(cz_mmal_deinit() == -CZ_EBUSY, "refcount: deinit stays open while ref > 0");
+    CHECK(cz_mmal_is_open(), "refcount: service still open");
+    CHECK(cz_mmal_deinit() == 0, "refcount: final deinit closes cleanly");
+    CHECK(!cz_mmal_is_open(), "refcount: service closed after final deinit");
+
+    /* Two async threads (e.g. UI cam + shell) racing MMAL sessions. */
+    g_conc_active = 0;
+    g_conc_overlap = 0;
+    g_conc_ok = 0;
+    int rounds = 12;
+    pthread_t t1, t2;
+    int r1 = pthread_create(&t1, NULL, mm_conc_worker, &rounds);
+    int r2 = pthread_create(&t2, NULL, mm_conc_worker, &rounds);
+    if (r1 == 0) pthread_join(t1, NULL);
+    if (r2 == 0) pthread_join(t2, NULL);
+    CHECK(r1 == 0 && r2 == 0, "spawn both concurrent MMAL workers");
+    CHECK(g_conc_overlap == 0, "no concurrent MMAL session overlap (%d)", g_conc_overlap);
+    CHECK(g_conc_ok == 2 * rounds, "all %d concurrent sessions succeeded (%d)", 2 * rounds, g_conc_ok);
+    CHECK(!cz_mmal_is_open(), "service closed after all concurrent sessions exit");
+}
+
 void test_mmal(void)
 {
 #define MMSEC(name) if (shim_verbose) fprintf(stderr, "-- mmal:%s\n", #name)
@@ -845,6 +900,7 @@ void test_mmal(void)
     MMSEC(unsolicited);    mm_unsolicited();
     MMSEC(timeout);        mm_timeout();
     MMSEC(teardown_repeat); mm_teardown_repeat();
+    MMSEC(concurrent);     mm_concurrent_sessions();
     shim_idle_hook = NULL;                    /* leave nothing armed         */
     mmock_detach();
 }

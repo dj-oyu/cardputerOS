@@ -182,6 +182,7 @@ int cz_tailscale_resolve(const char *name, u32 *ip_out)
     u32 ip = ts_peer_resolve(t, name);
     if (!ip)
         return -CZ_ENOENT;
+    ts_wg_wake_peer(t, ip);
     *ip_out = ip;
     return 0;
 }

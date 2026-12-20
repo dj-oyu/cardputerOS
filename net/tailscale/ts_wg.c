@@ -517,3 +517,33 @@ void ts_wg_tick(ts_ctx_t *t, int wait_ms)
     }
     cz_yield();
 }
+
+void ts_wg_wake_peer(const ts_ctx_t *t, u32 vpn_ip)
+{
+    if (!g_wg_up || !vpn_ip)
+        return;
+    for (int i = 0; i < g_peer_cnt; i++) {
+        const ts_peer_t *p = &t->peers[g_peer_map[i]];
+        if (p->vpn_ip != vpn_ip)
+            continue;
+        if (wireguardif_peer_is_up(&g_wg_netif, g_peer_idx[i], NULL, NULL) == ERR_OK)
+            return;
+        if (p->disco_valid && g_udp) {
+            cz_netinfo_t ni;
+            u32 lip = (cz_net_info(&ni) == 0 && ni.has_ip) ? ni.ip : 0;
+            const ts_endpoint_t *ep = pick_best_endpoint(p, lip);
+            if (ep) {
+                u8 txid[12], nonce[24], dp[160];
+                cz_random_bytes(txid, 12);
+                cz_random_bytes(nonce, 24);
+                size_t dn = ts_disco_build_ping(dp, sizeof(dp), t->disco_pub,
+                                                p->disco_key, t->disco_priv,
+                                                t->wg_pub, txid, nonce);
+                if (dn > 0)
+                    (void)cz_udp_sendto(g_udp, ep->ip, ep->port, dp, dn);
+            }
+        }
+        (void)wireguardif_connect(&g_wg_netif, g_peer_idx[i]);
+        return;
+    }
+}
