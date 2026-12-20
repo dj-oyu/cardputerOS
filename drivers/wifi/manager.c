@@ -598,6 +598,20 @@ int cz_wifi_info(char *buf, size_t len)
     return n;
 }
 
+int cz_wifi_counters(char *buf, size_t len)
+{
+    if (!be_ext || !be_ext->counters)
+        return -CZ_ENOSYS;
+    return be_ext->counters(buf, len);
+}
+
+int cz_wifi_iovar(const char *name, bool set, u32 *val)
+{
+    if (!be_ext || !be_ext->iovar)
+        return -CZ_ENOSYS;
+    return be_ext->iovar(name, set, val);
+}
+
 void cz_wifi_set_debug(int level)
 {
     if (be_ext && be_ext->set_debug)

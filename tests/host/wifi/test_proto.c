@@ -146,6 +146,48 @@ static void test_ioctl(void)
     CHECK_EQ(cyw_get32(f + 20), (9u << 16) | CYW_CDCF_SET);
     /* overflow */
     CHECK_EQ(cyw_ioctl_frame(f, 40, 0, 1, 262, false, req, n, 128), 0);
+    /* GET with an answer larger than a control frame may be: the frame is cut
+     * to CYW_IOCTL_MAX_TX, the CDC length still asks for the whole answer */
+    {
+        static u8 big[CYW_MAX_FRAME + 64];
+        memset(big, 0xAA, sizeof(big));
+        len = cyw_ioctl_frame(big, sizeof(big), 0, 2, 262, false, req, n, 1900);
+        CHECK_EQ(len, CYW_IOCTL_MAX_TX);
+        CHECK_EQ(cyw_get16(big), CYW_IOCTL_MAX_TX);
+        CHECK_EQ(cyw_get32(big + 16), 1900);
+        CHECK_STR((char *)big + 28, "cur_etheraddr");
+        CHECK_EQ(big[CYW_IOCTL_MAX_TX - 1], 0);
+        CHECK_EQ(big[CYW_IOCTL_MAX_TX], 0xAA);      /* nothing written past the frame */
+        /* exactly the limit: unchanged */
+        len = cyw_ioctl_frame(big, sizeof(big), 0, 3, 262, false, req, n, CYW_IOCTL_MAX_TX - 28);
+        CHECK_EQ(len, CYW_IOCTL_MAX_TX);
+        CHECK_EQ(cyw_get32(big + 16), CYW_IOCTL_MAX_TX - 28);
+        /* SET frames are never cut */
+        static u8 val[1600];
+        len = cyw_ioctl_frame(big, sizeof(big), 0, 4, 263, true, val, sizeof(val), 0);
+        CHECK_EQ(len, 28 + 1600);
+    }
+    /* pure TCP ACK classification (TX statistics) */
+    {
+        u8 e[14 + 20 + 32 + 100];
+        memset(e, 0, sizeof(e));
+        e[12] = 0x08; e[13] = 0x00;                 /* IPv4 */
+        e[14] = 0x45; e[16] = 0; e[17] = 20 + 32;   /* total 52: TCP header with options, no data */
+        e[23] = 6;                                  /* TCP */
+        e[14 + 20 + 12] = 8 << 4;                   /* data offset 32 bytes */
+        CHECK(cyw_is_pure_tcp_ack(e, 14 + 52));
+        e[17] = 20 + 32 + 100;                      /* with 100 bytes of data */
+        CHECK(!cyw_is_pure_tcp_ack(e, sizeof(e)));
+        e[17] = 20 + 32;
+        e[23] = 17;                                 /* UDP */
+        CHECK(!cyw_is_pure_tcp_ack(e, 14 + 52));
+        e[23] = 6; e[13] = 0xDD; e[12] = 0x86;      /* IPv6: not counted */
+        CHECK(!cyw_is_pure_tcp_ack(e, 14 + 52));
+        e[12] = 0x08; e[13] = 0x00;
+        CHECK(!cyw_is_pure_tcp_ack(e, 14 + 40));    /* IP length past the frame */
+        e[14 + 20 + 12] = 2 << 4;                   /* bogus data offset */
+        CHECK(!cyw_is_pure_tcp_ack(e, 14 + 52));
+    }
     /* iovar with value */
     n = cyw_iovar_put(req, sizeof(req), "mpc", one, 4);
     CHECK_EQ(n, 8);

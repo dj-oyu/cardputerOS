@@ -1,5 +1,6 @@
 /* `wifi` shell command (and the CZ_SELFTEST_WIFI boot test). */
 #include <cz/kernel.h>
+#include <cz/mem.h>
 #include <cz/services.h>
 #include <cz/tty.h>
 #include <cz/net.h>
@@ -85,17 +86,39 @@ static int do_scan(cz_tty_t *t)
     return 0;
 }
 
-static int do_info(cz_tty_t *t)
+static void out_lines(cz_tty_t *t, char *buf)
 {
-    static char buf[1024];
-    cz_wifi_info(buf, sizeof(buf));
     for (char *line = buf; *line;) {          /* out() formats into 256 bytes */
         char *nl = strchr(line, '\n');
         int len = nl ? (int)(nl - line) : (int)strlen(line);
         out(t, "%.*s\n", len > 240 ? 240 : len, line);
         line += len + (nl ? 1 : 0);
     }
+}
+
+static int do_info(cz_tty_t *t)
+{
+    static char buf[1024];
+    cz_wifi_info(buf, sizeof(buf));
+    out_lines(t, buf);
     return 0;
+}
+
+static int do_counters(cz_tty_t *t)
+{
+    char *buf = cz_malloc(4096);
+    if (!buf)
+        return 1;
+    buf[0] = 0;
+    int r = cz_wifi_counters(buf, 4096);
+    if (r == -CZ_ENOSYS)
+        out(t, "wifi: the %s backend has no firmware counters\n", cz_wifi_backend_name());
+    else if (r < 0)
+        out(t, "wifi: no firmware counters (%s)\n", cz_wifi_strerror(r));
+    else
+        out_lines(t, buf);
+    cz_free(buf);
+    return r < 0;
 }
 
 /* Bring-up check: radio on WITHOUT saving wifi.enabled (a radio that hangs
@@ -169,7 +192,8 @@ static int do_list(cz_tty_t *t)
 static int usage(cz_tty_t *t)
 {
     out(t, "usage: wifi [status|on|off|scan|connect <ssid> [pass]|disconnect|\n"
-           "             save [<ssid> [pass]]|forget <ssid>|list|ps on|off|info|debug <0-3>|\n"
+           "             save [<ssid> [pass]]|forget <ssid>|list|ps on|off|info|counters|\n"
+           "             iovar <name> [value]|debug <0-3>|\n"
            "             test (on without saving, info, scan, off)]\n");
     return 2;
 }
@@ -247,6 +271,22 @@ static int cmd_wifi(cz_tty_t *t, int argc, char **argv)
     }
     if (!strcmp(sub, "info"))
         return do_info(t);
+    if (!strcmp(sub, "counters"))
+        return do_counters(t);
+    if (!strcmp(sub, "iovar") && (argc == 3 || argc == 4)) {
+        u32 v = argc == 4 ? (u32)strtoul(argv[3], NULL, 0) : 0;
+        int r = cz_wifi_iovar(argv[2], argc == 4, &v);
+        if (r == -CZ_ENOSYS) {
+            out(t, "wifi: the %s backend has no firmware variables\n", cz_wifi_backend_name());
+            return 1;
+        }
+        if (r < 0) {
+            out(t, "wifi iovar %s: %s\n", argv[2], cz_wifi_strerror(r));
+            return 1;
+        }
+        out(t, "%s = %u (0x%x)\n", argv[2], (unsigned)v, (unsigned)v);
+        return 0;
+    }
     if (!strcmp(sub, "debug")) {
         if (argc != 3)
             return usage(t);

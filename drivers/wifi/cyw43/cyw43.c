@@ -125,6 +125,7 @@ extern int  cz_mbox_set_gpio_state(u32 gpio, u32 state) CZ_WEAK;
 #define WLC_SET_PASSIVE_SCAN 49
 #define WLC_DISASSOC        52
 #define WLC_SET_PM          86
+#define WLC_GET_PKTCNTS     137
 #define WLC_GET_RSSI        127
 #define WLC_SET_WSEC        134
 #define WLC_SET_WPA_AUTH    165
@@ -206,6 +207,9 @@ static struct {
     u32  rx_frames, rx_data, rx_events, rx_errors, tx_frames, tx_drops, tx_waits, ioctls, ioctl_errs, irqs,
          polls;
     u32  empty_wakes;         /* card interrupts with nothing to do (status 0, no frame) */
+    /* frames handed to the firmware, for `wifi counters` (compare with its
+     * txframe/txbyte; pure TCP ACKs = TCP over IPv4 without payload) */
+    u32  tx_eth_frames, tx_eth_bytes, tx_acks, tx_ack_bytes;
 } W;
 
 #define DBG(lvl, ...) do { if (W.debug >= (lvl)) CZ_LOGI(TAG, __VA_ARGS__); } while (0)
@@ -1281,6 +1285,12 @@ static int nd_tx(cz_netdev_t *dev, const void *frame, size_t len)
     if (!s->len)
         return -CZ_EINVAL;
     W.txq_head++;
+    W.tx_eth_frames++;
+    W.tx_eth_bytes += (u32)len;
+    if (cyw_is_pure_tcp_ack(frame, len)) {
+        W.tx_acks++;
+        W.tx_ack_bytes += (u32)len;
+    }
     sdio_cardirq_kick();
     return 0;
 }
@@ -1764,9 +1774,133 @@ static const cz_wifi_ops_t cyw_ops = {
     .set_powersave = cyw_set_powersave,
 };
 
+/* `wifi counters` (diagnosis).  WLC_GET_PKTCNTS answers {rx good, rx bad,
+ * tx good, tx bad, rx other-cast}; tx bad = frames the MAC gave up on.  The
+ * "counters" iovar answers {u16 version, u16 length} and then either a flat
+ * block of u32 counters (versions below 30; 7.95.88 on the 43439 answers
+ * version 10, wl_cnt_ver_ten_t, 211 words) or xtlv blocks {u16 id, u16 len,
+ * data padded to 4}, where block 0x100 holds the WLC counters
+ * (wl_cnt_ver_30_t).  The word offsets follow those structs in Infineon
+ * WHD's whd_wlioctl.h.  Other blocks (MAC ucode counters) and other
+ * versions are printed raw: "word=value" for nonzero words. */
+#define CNT_REPLY_MAX 1900          /* the reply fits one F2 frame (CYW_MAX_FRAME) */
+typedef struct { u16 idx; const char *name; } cnt_name_t;
+static const cnt_name_t wlc_cnt10[] = {
+    { 0, "txframe" },    { 1, "txbyte" },     { 2, "txretrans" }, { 3, "txerror" },    { 6, "txserr" },
+    { 7, "txnobuf" },    { 8, "txnoassoc" },  { 12, "txuflo" },   { 13, "txphyerr" },  { 107, "txfail" },
+    { 108, "txretry" },  { 109, "txretrie" }, { 113, "txnoack" }, { 131, "txchanrej" },{ 167, "txexptime" },
+    { 15, "rxframe" },   { 16, "rxbyte" },    { 17, "rxerror" },  { 19, "rxnobuf" },   { 31, "rxoflo" },
+    { 110, "rxdup" },    { 116, "rxcrc" },    { 186, "reinit" },
+};
+static const cnt_name_t wlc_cnt[] = {
+    { 0, "txframe" },    { 2, "txretrans" },  { 3, "txerror" },   { 6, "txserr" },     { 7, "txnobuf" },
+    { 8, "txnoassoc" },  { 12, "txuflo" },    { 13, "txphyerr" }, { 50, "txfail" },    { 51, "txretry" },
+    { 52, "txretrie" },  { 56, "txnoack" },   { 74, "txchanrej" },{ 106, "txexptime" },{ 179, "txlost" },
+    { 190, "txdropped" },{ 15, "rxframe" },   { 17, "rxerror" },  { 19, "rxnobuf" },   { 31, "rxoflo" },
+    { 53, "rxdup" },     { 59, "rxcrc" },     { 192, "rxdropped" },{ 125, "reinit" },
+};
+
+static int cyw_counters(char *buf, size_t len)
+{
+    size_t n = 0;
+#define CP(...)                                                                                   \
+    do {                                                                                          \
+        if (n < len) {                                                                            \
+            int k_ = snprintf(buf + n, len - n, __VA_ARGS__);                                     \
+            n = k_ > 0 ? CZ_MIN(n + (size_t)k_, len - 1) : n;                                     \
+        }                                                                                         \
+    } while (0)
+    if (!W.up) {
+        CP("WiFi is off\n");
+        return (int)n;
+    }
+    CP("host: tx %u frames, %u bytes (pure TCP ACKs %u, %u bytes); the firmware counts 8 more bytes a frame\n",
+       W.tx_eth_frames, W.tx_eth_bytes, W.tx_acks, W.tx_ack_bytes);
+    u8 pc[20];
+    memset(pc, 0, sizeof(pc));
+    if (wl_ioctl(WLC_GET_PKTCNTS, false, NULL, 0, pc, sizeof(pc), 1000) == 0)
+        CP("pktcnt: tx good %u bad %u, rx good %u bad %u, rx other %u\n", cyw_get32(pc + 8),
+           cyw_get32(pc + 12), cyw_get32(pc), cyw_get32(pc + 4), cyw_get32(pc + 16));
+    else
+        CP("pktcnt: no answer\n");
+    u8 *c = cz_calloc(1, CNT_REPLY_MAX);
+    if (!c)
+        return (int)n;
+    if (iovar_get("counters", c, CNT_REPLY_MAX)) {
+        CP("counters: no answer\n");
+        cz_free(c);
+        return (int)n;
+    }
+    u16 ver = cyw_get16(c), dlen = cyw_get16(c + 2);
+    CP("counters: version %u, %u bytes\n", ver, dlen);
+    size_t end = CZ_MIN((size_t)dlen, (size_t)CNT_REPLY_MAX);   /* flat: length counts the header */
+    if (ver < 30) {
+        size_t words = end > 4 ? (end - 4) / 4 : 0;
+        const u8 *d = c + 4;
+        if (ver == 10) {
+            CP("wlc:");
+            for (size_t i = 0; i < sizeof(wlc_cnt10) / sizeof(wlc_cnt10[0]); i++)
+                if (wlc_cnt10[i].idx < words)
+                    CP("%s%s=%u", (i % 6) ? " " : "\n  ", wlc_cnt10[i].name, cyw_get32(d + 4u * wlc_cnt10[i].idx));
+            CP("\nall nonzero words:");
+        }
+        int k = 0;
+        for (size_t i = 0; i < words; i++)
+            if (cyw_get32(d + 4 * i))
+                CP("%s%u=%u", (k++ % 8) ? " " : "\n  ", (unsigned)i, cyw_get32(d + 4 * i));
+        CP("\n");
+        cz_free(c);
+        return (int)n;
+    }
+    end = CZ_MIN((size_t)dlen + 4u, (size_t)CNT_REPLY_MAX);     /* xtlv: datalen excludes it */
+    for (size_t o = 4; o + 4 <= end;) {
+        u16 id = cyw_get16(c + o), bl = cyw_get16(c + o + 2);
+        const u8 *d = c + o + 4;
+        size_t avail = end - (o + 4), words = CZ_MIN((size_t)bl, avail) / 4;
+        if (id == 0x100) {
+            CP("wlc (%u words):", (unsigned)words);
+            for (size_t i = 0; i < sizeof(wlc_cnt) / sizeof(wlc_cnt[0]); i++)
+                if (wlc_cnt[i].idx < words)
+                    CP("%s%s=%u", (i % 6) ? " " : "\n  ", wlc_cnt[i].name, cyw_get32(d + 4u * wlc_cnt[i].idx));
+            CP("\n");
+        } else {
+            CP("block 0x%03x (%u words):", id, (unsigned)words);
+            int k = 0;
+            for (size_t i = 0; i < words; i++)
+                if (cyw_get32(d + 4 * i))
+                    CP("%s%u=%u", (k++ % 8) ? " " : "\n  ", (unsigned)i, cyw_get32(d + 4 * i));
+            CP("\n");
+        }
+        o += 4u + (((size_t)bl + 3u) & ~3u);
+        if (!bl)
+            break;
+    }
+#undef CP
+    cz_free(c);
+    return (int)n;
+}
+
+/* `wifi iovar <name> [value]` (diagnosis): read or write a u32 iovar. */
+static int cyw_iovar(const char *name, bool set, u32 *val)
+{
+    if (!W.up)
+        return -CZ_ENODEV;
+    if (!name || strlen(name) > 40)
+        return -CZ_EINVAL;
+    if (set)
+        return iovar_set_u32(name, *val);
+    u8 b[4] = {0};
+    int r = iovar_get(name, b, sizeof(b));
+    if (!r)
+        *val = cyw_get32(b);
+    return r;
+}
+
 static const cz_wifi_ext_ops_t cyw_ext = {
     .info = cyw_info,
     .set_debug = cyw_set_debug,
+    .counters = cyw_counters,
+    .iovar = cyw_iovar,
 };
 
 /* Leave the network before reboot / power off.  An AP that still holds the old

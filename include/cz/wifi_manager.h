@@ -30,6 +30,8 @@ void cz_wifi_notify_link(bool up);
 typedef struct cz_wifi_ext_ops {
     int  (*info)(char *buf, size_t len);   /* multi-line driver state */
     void (*set_debug)(int level);          /* 0 quiet .. 3 frame dumps */
+    int  (*counters)(char *buf, size_t len);   /* addition: firmware counters (`wifi counters`) */
+    int  (*iovar)(const char *name, bool set, u32 *val);   /* addition: `wifi iovar` */
 } cz_wifi_ext_ops_t;
 void cz_wifi_register_ext(const cz_wifi_ext_ops_t *ext);
 
@@ -56,6 +58,12 @@ int  cz_wifi_last_error(void);                /* result of the last connect */
 int  cz_wifi_save_current(void);
 /* Diagnostics: manager + backend state as text; driver log verbosity. */
 int  cz_wifi_info(char *buf, size_t len);
+/* The radio firmware's packet and error counters, as text (`wifi counters`).
+ * -CZ_ENOSYS when the backend has none. */
+int  cz_wifi_counters(char *buf, size_t len);
+/* Read (set = false) or write a u32 firmware variable (`wifi iovar`, for
+ * diagnosis).  -CZ_ENOSYS when the backend has none. */
+int  cz_wifi_iovar(const char *name, bool set, u32 *val);
 void cz_wifi_set_debug(int level);
 /* Helpers */
 const char *cz_wifi_state_name(int state);    /* "off", "idle", "connected" ... */

@@ -23,6 +23,10 @@ wifi save [<ssid> [pass]]  save (no args: the current network)
 wifi forget <ssid> | list
 wifi ps on | off           802.11 power save while associated (wifi.powersave)
 wifi info | debug <0-3>    driver / manager diagnostics, verbosity (wifi.debug)
+wifi counters              the firmware's packet counters (HW): WLC_GET_PKTCNTS, the "counters"
+                           iovar with names for the TX/RX error words, and the frames the host
+                           handed over ("host: tx N frames, B bytes (pure TCP ACKs ...)")
+wifi iovar <name> [value]  read or write a u32 firmware variable (HW, diagnosis; not saved)
 ```
 
 Settings (`/sd/system/settings.ini`):
@@ -91,7 +95,9 @@ names are the Raspberry Pi OS ones (RPi-Distro/firmware-nonfree), and `tools/fet
 
 When a CLM blob exists, it is uploaded with `clmload` in 1400-byte chunks. Without one, the firmware's built-in table is used.
 Protocol: SDPCM with credit flow control (initial window 1), BCDC ioctls/iovars (one at a time,
-0.3-1 s timeouts; clmload chunks longer), BDC data frames, async events (ethertype 0x886C) with an event mask, escan
+0.3-1 s timeouts; clmload chunks longer; a GET frame is cut to 1500 bytes while its CDC length
+still asks for the whole answer: the firmware does not answer a larger control frame, as Infineon
+WHD also notes), BDC data frames, async events (ethertype 0x886C) with an event mask, escan
 (results merged by SSID, strongest BSS kept, hidden SSIDs skipped, security from RSN/WPA IEs).
 Join: firmware supplicant (`wsec`, `wpa_auth`, `sup_wpa=1`, `wsec_pmk` passphrase or 64-hex PMK,
 `SET_SSID`) with a state machine on SET_SSID / AUTH / LINK / PSK_SUP / DEAUTH events; open, WPA-PSK,
@@ -165,7 +171,8 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   (merge, security detection incl. WPA/WPA3/WEP/transition), join state machine (success, wrong
   password, supplicant failure, no network, auth reject, timeout), SSID/PMK/country params,
   NVRAM condensing, firmware sets per chip/rev (nolpo first, 43439, no fallback for unknown chips),
-  EROM parsing (64-bit descriptors, non-4 KiB slave regions skipped).
+  EROM parsing (64-bit descriptors, non-4 KiB slave regions skipped), GET control frames cut to
+  1500 bytes (CDC length kept, SET frames never cut), pure TCP ACK classification.
 * `test_manager`: the real `manager.c` with a mock backend and a fake clock: lazy power, sorting,
   errors, saved list (order, dedupe, cap, forget), autoconnect choice, `wifi.autoconnect=0`,
   reconnect backoff + parking, idle park, enable/disable, broken radio.
@@ -185,6 +192,9 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   ping, SSH, re-joins verified (see above). Not tried on HW: open and WPA(1) networks, WPA2/WPA3
   transition APs, 50 MHz SDIO. Start debugging with `wifi debug 2` and `wifi info`.
 * PIO only (no DMA) on the SDIO data port; no rx/tx glomming; one ioctl in flight.
+* `wifi counters` names the main words of counter versions 10 (this firmware) and 30 (xtlv) from
+  Infineon WHD's `whd_wlioctl.h`; other words are printed by index. The MAC ucode counters and
+  the AMPDU statistics are not decoded.
 * WEP is refused (`-ENOSYS`); no enterprise (802.1X); no 5 GHz (43436/43439 are 2.4 GHz); no SAE-PK,
   no H2E-only APs checked (the RSNXE is logged at `wifi debug 2`).
 * Link-loss reconnect is only unit-tested: the emulator cannot yet drop an AP (request in
