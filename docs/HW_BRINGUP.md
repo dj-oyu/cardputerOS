@@ -222,3 +222,32 @@ SD には `start_x.elf`（3706248 B）と `fixup_x.dat`（10205 B）を SHA-256 
 | 割り込み嵐 | 保険で付けていた bank 1 line 2 が idle 中に stuck pending で毎秒 150〜200 回再ディスパッチされていた（AGENTS rule 9 違反）ので外し、BCM2835 basic block bit 2（irq.c の番号で 66）だけにした。削除後は vchiq 由来の起床 0 回/秒（idle 10 秒で doorbell カウンタ 0 のまま） |
 | MMAL | `vchiq open MMAL` は OPEN（payload 12 B）を正しく送信できたが、firmware の応答は CLOSE（msgid 0x04000000）— この firmware 状態では MMAL を待ち受けるサービスが無い（fail_open）。M2 で調査。失敗後も idle は静かなまま |
 | その他の観察 | USB コンソール接続中の idle sleep で dwc2（irq 9）が約 140 回/秒起きていた。VCHIQ とは無関係（同じ窓で vchiq 由来の起床は 0）。変更前の比較計測は取っていない（今回の diff は usb を触っていないため既存の挙動とみている） |
+
+### run 23（2026-12-20）M2: 汎用 MMAL クライアントを実機で確かめた
+
+build c0d83800a1158030 から順に update を繰り返し、最終的に ae193da248b5543e（slot A/B どちらでも起動、tryboot のフォールバックは発動せず）。ELF は `build/default/kernel8.elf`。MMAL サービスは小文字 fourcc `'mmal'`(0x6d6d616c)、version 15 / minimum 10 で開いた。
+
+| 項目 | 結果 |
+|---|---|
+| サービス OPEN | dmesg `service 6d6d616c open (port -> 85/87, peer version 16)` → `mmal: service open: handle 1 peer version 16`。大文字 `'MMAL'`(0x4d4d414c) は `mmal svc` で測って -CZ_ENOENT（登録なし） |
+| GET_VERSION | `mmal version` = `major=16 minor=1 minimum=10`。繰り返しも同じ |
+| コンポーネント登録名 | BSD-3 の参照ヘッダどおりの `vc.ril.*` は全て status 4（-CZ_ENOSYS）。**素の名前**なら登録あり: video_decode(0x40, in1/out1/clock1, input es='H264', output I420 320x240), opaque_copy(in1/out1, OPQV 128B), null_sink(in1), clock(in0/out0/clock5), video_render(in1, I420 160x64 2x115200), scheduler(in1/out1/clock1), splitter(in1/out4), video_encode(in1/out1)。isp / resize / image_fx / camera 系は未登録（camera だけ -CZ_ENOMEM）。probe は isp が無いことを正直に出し、使える宛先（opaque_copy）に切り替える |
+| Verb の応答 | PORT_INFO_GET / _SET、COMPONENT_ENABLE / DISABLE、PORT_ACTION(with-port) の ENABLE(1)・FLUSH(3)・SET_REQUIREMENTS(6) は status success。with-port の INVALID(0)/CONNECT(4) は EINVAL。DISCONNECT(5) は「接続なし」で success |
+| GPU トンネル | **handle 版 PORT_ACTION を実 peer に向けても応答が一切ない**（decode→splitter, decode→render, opaque→null_sink, clock→clock, 自己接続, action番号 0〜6 全て; 3秒で -CZ_ETIMEDOUT。サービスとコンポーネントは無傷で、 destroy/close は成功）。peer handles がゼロの DISCONNECT だけが success を返す。よってこの firmware ビルドでは MMAL の GPU 内部トンネルは使えない。probe は `tunnel connect FAILED` と正直に出す（見せかけの "connected" は出さない） |
+| 原因切り分けに使った診断 | `mmal try NAME`（名前の登録状況）、`mmal pair A B [ena/both/raw/post/dst/src/noset/reqs/rep]`（接続前の条件を振る）、`mmal act NAME DIR IDX enable|disable|set|get`、`mmal dbgact NAME DIR IDX ACT` / `mmal dbgtun A DIR IDX B DIR IDX ACT`（wire の枠と action 番号を直接振る）、`mmal svc HEX|default`（サービス名の切替）。すべて作成物は destruction、close まで実施 |
+| 電源・idle | コマンド実行前後で idle の起床回数は同じ水準（timer IRQ 約 107/s、doorbell はメッセージ送信時だけ増加）。ブート時に開かず、使い方だけで開いて close する lazy のまま。AGENTS rule 9 に触れる変更なし |
+| 反復性 | `mmal probe` を 2 回連続実行 → 同じ結果（video_decode ok, isp 未登録, tunnel FAILED, destroy/close ok）。実行後の `mmal status` は组件ゼロ、service closed |
+
+### run 24（2026-12-20）M2 追い込み: バッファ送信とプロトコル版の仮説を実機で潰した
+
+build af5fd16995c67cbb を update で slot B に試し、確定（フォールバックなし）。host test は 1008 チェック 0 失敗（UBSan きれい）、refactor gate は duplication 0%。QEMU では `mmal version` が protocol 行を出して exit 0。
+
+| 項目 | 結果 |
+|---|---|
+| 仮説「あて先ポートにデータが来るまで接続ハンドラが待っている」 | `mmal post NAME DIR IDX LEN` と `mmal pair A B buf` で短いバッファ（payload をメッセージに載せる short-data）を両側に送った。`post out0 64: 0; post in0 64: 0` と受理されるのに、トンネル挙動は変わらなかった（形式が噛み合わない decode→opaque_copy はただちに -22、噛み合う組合せは無応答のまま）。つまりバッファ待ちではない |
+| 仮説「別のプロトコル版なら応答する」 | `mmal req VER MIN` で 14/10 と 12/10 を要求しても、GET_VERSION はどの版でも `major=16 minor=1 minimum=10`、作成できる组件も同じで、tunnel 試行は -22 または無応答のままだった。古い版に隠れた機能は無い |
+| 診断として残した API/コマンド | `cz_mmal_port_post_short()`（short-data の BUFFER_FROM_HOST）、`mmal post NAME DIR IDX [LEN]`、`mmal req VER MIN|default`（要求 version を変けて開き直し、何を答えるか出す）。いずれも作成物は destruction、サービスは close まで行う |
+| probe の正直さ | video_decode ok / isp 未登録 / tunnel FAILED をそのまま出し、FAIL と exit 1 を保った（"connected" を見せかける出力は作っていない）。2 回連続で同じ結果、後片付けは destroy → close まで完了、`mmal status` は空 |
+| idle | コマンド実行の前後で timer IRQ 約 107/s と水準変わらず。ブート時に開かず、使ったときだけ開いて閉める lazy のまま |
+| 仮説「scheduler を噛ませる」 | この build は scheduler を登録している（`mmal try scheduler` で handle と port 1/1/1）。video_decode out → scheduler in は無応答（-110）、scheduler out → opaque_copy in は reqs/buf を先に送ってもただち -22。調停役を挟んでもトンネルは結ばれなかった |
+| firmware 版の差し替え余地 | tools/cache/firmware/boot にあるのは bootcode.bin / fixup*.dat / start_x.elf（+start.elf, start_cd.elf）の 1 組だけで、MMAL を変えた別ビルドは手元に無い。gpu_mem は設計制約（ARM RAM が 0x1B000000 に届く必要）で 64 より上げられない |

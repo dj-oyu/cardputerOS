@@ -167,7 +167,10 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 - **オーディオ**: 再生していない時はコーデックとアンプの電源を落とし、I2S と DMA も止めます。
 - **無線**: WiFi は省電力モード（PM2）で動きます。保存済みのネットワークがなければ、120 秒で無線を止めます。
   Bluetooth は既定で OFF です。
-- **config.txt**: GPU メモリ 64 MB、フル VPU ファームウェア（`start_x.elf` / `start_x=1`、VideoCore IV と H.264 対応の基盤）、HDMI・コンポジット出力なし、
+- **config.txt**: GPU メモリ 64 MB、フル VPU ファームウェア（`start_x.elf` / `start_x=1`、VideoCore IV と H.264 対応の基盤）。
+  `drivers/vc` に VCHIQ トランスポートに加え、汎用 MMAL クライアントと `mmal` コマンドを載せていますが、
+  現行ファームウェアビルドは isp を登録せず GPU ポートトンネルにも応答しないので、`mmal probe` はそれをそのまま
+  正直に報告します（実測マトリクスは [docs/modules/vc.md](docs/modules/vc.md)）。HDMI・コンポジット出力なし、
   不要なプローブ（カメラ/DSI/HAT EEPROM）は無効にしています（[config/config.txt](config/config.txt) は全行にコメント付き）。
 - **DMA**: 液晶・音声・SD の転送は DMA で行い、そのあいだ CPU は眠ります。SD の完了待ちも割り込みで受けます。
 - **小ささ**: `kernel8.img` は Python まで含めて約 1.7 MiB です（同じ SoC 向けの Linux は、カーネルとモジュールだけで約 79 MiB）。

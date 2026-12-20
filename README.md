@@ -176,9 +176,11 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
   - Without a saved network, the radio turns off after 120 s.
   - Bluetooth is off by default.
 - **config.txt:** 64 MB of GPU memory and the full VPU firmware (`start_x.elf`, `start_x=1`) -
-  the base for VideoCore IV work (VCHIQ transport in `drivers/vc`; H.264 later). No HDMI or
-  composite output, and
-  unneeded probes (camera, DSI, HAT EEPROM) are off. Every line of [config/config.txt](config/config.txt)
+  the base for VideoCore IV work (VCHIQ transport in `drivers/vc`, a generic MMAL client
+  and the `mmal` shell command; H.264 later).  The shipped firmware build registers no isp
+  and does not answer GPU port tunnels yet, which the `mmal probe` output says plainly
+  (matrix in [docs/modules/vc.md](docs/modules/vc.md)).  No HDMI or composite output, and
+  unneeded probes (camera, DSI, HAT EEPROM) are off.  Every line of [config/config.txt](config/config.txt)
   is commented.
 - **DMA:** display, audio and SD transfers use DMA, and the CPU sleeps in the meantime. SD completion
   arrives as an interrupt too.

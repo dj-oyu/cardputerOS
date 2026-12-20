@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <cz/mmal.h>            /* just the service fourcc for OPEN counting */
 #include "mock_vpu.h"
 
 
@@ -84,6 +85,12 @@ static short last_open_ver, last_open_min;
 static unsigned open_test_n, open_t2_n, arm_close_n;
 static u8 last_data[MOCK_DATA_CAP];
 static unsigned last_data_len, data_count;
+static unsigned open_mmal_n;                 /* OPENs for lowercase 'mmal'   */
+static mock_data_fn data_handler;             /* worker side of an MMAL peer  */
+static unsigned reply_errs;                  /* stalled mock_send_data calls  */
+
+void mock_set_data_handler(mock_data_fn fn) { data_handler = fn; }
+unsigned mock_reply_send_errors(void) { return reply_errs; }
 
 void mock_reset_records(void)
 {
@@ -91,6 +98,7 @@ void mock_reset_records(void)
     msgs_total = 0; last_size = last_src = last_dst = 0; last_msgid = 0;
     last_fourcc = 0; last_open_ver = last_open_min = 0;
     open_test_n = open_t2_n = arm_close_n = data_count = last_data_len = 0;
+    open_mmal_n = reply_errs = 0;
 }
 
 unsigned mock_type_count(unsigned t) { return t < 32 ? counts[t] : 0; }
@@ -119,6 +127,7 @@ unsigned mock_open_seen(u32 fourcc)
 {
     if (fourcc == (u32)CZ_VCHIQ_FOURCC('T', 'E', 'S', 'T')) return open_test_n;
     if (fourcc == (u32)CZ_VCHIQ_FOURCC('T', '2', '-', '-')) return open_t2_n;
+    if (fourcc == (u32)CZ_MMAL_SERVICE_FOURCC) return open_mmal_n;
     return 0;
 }
 const u8 *mock_last_data(void) { return last_data; }
@@ -177,7 +186,12 @@ int mock_send(unsigned msgid, const void *payload, unsigned size)
 int mock_send_connect(void) { return mock_send(VC_MAKE_MSG(VC_MSG_CONNECT, 0, 0), NULL, 0); }
 int mock_send_data(unsigned dstport, const void *p, unsigned size)
 {
-    return mock_send(VC_MAKE_MSG(VC_MSG_DATA, MOCK_PORT, dstport), p, size);
+    int r = mock_send(VC_MAKE_MSG(VC_MSG_DATA, MOCK_PORT, dstport), p, size);
+    /* A worker reply that could not be posted is lost traffic: count it so a
+     * later timeout can be told apart from a genuinely slow peer.        */
+    if (r != 0)
+        reply_errs++;
+    return r;
 }
 int mock_send_close(unsigned svc_port, unsigned dstport)
 {
@@ -247,6 +261,8 @@ int mock_step(void)
                         open_test_n++;
                     if ((u32)p.fourcc == CZ_VCHIQ_FOURCC('T', '2', '-', '-'))
                         open_t2_n++;
+                    if ((u32)p.fourcc == CZ_MMAL_SERVICE_FOURCC)
+                        open_mmal_n++;   /* the MMAL client opened its service */
                     cz_vc_openack_payload_t ack;
                     ack.version = VC_VERSION;
                     mock_send(VC_MAKE_MSG(VC_MSG_OPENACK, MOCK_PORT, src), &ack,
@@ -270,6 +286,12 @@ int mock_step(void)
                     last_data_len = 0;
                 }
                 data_count++;
+                /* Reply to the port that asked (src), like OPEN_ACK does.  We
+                 * are mid-walk but a reply only moves master TX fields.    */
+                if (data_handler && size)
+                    data_handler(src,
+                                 (const u8 *)m_rx_slot + (m_rx_pos & VC_SLOT_MASK) +
+                                 sizeof(cz_vc_header_t), size);
                 break;
             default:
                 break;

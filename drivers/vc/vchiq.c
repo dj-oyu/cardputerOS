@@ -416,6 +416,94 @@ static void vc_svc_put_msg(struct vc_svc *s, u32 msgid, const char *data, unsign
     cz_waitq_wake_all(&s->wq);
 }
 
+/* ---- dispatch handlers ----------------------------------------------------
+ * One small handler per message type; vc_dispatch just unpacks the msgid
+ * and drives a plain switch.  Every wire side effect is unchanged.   */
+
+static struct vc_svc *svc_at_port(unsigned dst)
+{
+    return dst < VC_NUM_SVC ? &vst.svc[dst] : NULL;
+}
+
+static void hdl_connect(void)
+{
+    /* version_common: the slot-zero version word as it stands when the
+     * peer's CONNECT lands (the firmware republishes its own version). */
+    vst.peer_version = (short)sz()->version;
+    vst.peer_connected = true;
+    if (vst.state == CZ_VCHIQ_CONNECTING || vst.state == CZ_VCHIQ_TRANSPORT)
+        vst.state = CZ_VCHIQ_CONNECTED;
+    cz_waitq_wake_all(&vst.connect_wq);
+    CZ_LOGI(VC_TAG, "peer CONNECT (version %d)", (int)vst.peer_version);
+}
+
+static void hdl_openack(unsigned dst, unsigned src, const char *data,
+                        unsigned size)
+{
+    struct vc_svc *s = svc_at_port(dst);
+    if (!s || !s->inuse || s->st != SVC_OPENING ||
+        size < sizeof(cz_vc_openack_payload_t)) {
+        CZ_LOGW(VC_TAG, "OPEN_ACK for unknown port %u", dst);
+        return;
+    }
+    short pv;
+    memcpy(&pv, data, sizeof(pv));
+    s->peer_ver = pv;
+    s->remoteport = src;
+    s->st = SVC_OPEN;
+    cz_waitq_wake_all(&s->wq);
+}
+
+/* Our own CLOSE came back: the peer acknowledged it. */
+static void hdl_close_acked(struct vc_svc *s)
+{
+    s->st = SVC_CLOSED;
+    cz_waitq_wake_all(&s->wq);
+}
+
+/* Unsolicited close of an open service: drop the entry right away, then
+ * echo CLOSE back.  The wire protocol has no dedicated close acknowledge -
+ * the reply is a second CLOSE travelling the other way.  The echo goes out
+ * AFTER the entry is freed (that order matters).                        */
+static void hdl_close_unsolicited(struct vc_svc *s, unsigned dst, unsigned src)
+{
+    unsigned myport = dst, peerport = src;
+    s->st = SVC_FREE;
+    s->inuse = 0;
+    cz_waitq_wake_all(&s->wq);
+    int r = vc_queue_message(VC_MAKE_MSG(VC_MSG_CLOSE, myport, peerport), NULL, 0, 100);
+    if (r < 0)
+        CZ_LOGW(VC_TAG, "close echo failed (%d)", r);
+}
+
+static void hdl_close(unsigned dst, unsigned src)
+{
+    struct vc_svc *s = svc_at_port(dst);
+    if (!s || !s->inuse)
+        return;                              /* nothing of ours there      */
+    if (s->st == SVC_CLOSESENT)              /* our close acknowledged      */
+        hdl_close_acked(s);
+    else
+        hdl_close_unsolicited(s, dst, src);
+}
+
+static void hdl_data(unsigned dst, u32 msgid, const char *data, unsigned size)
+{
+    struct vc_svc *s = svc_at_port(dst);
+    if (!s || !s->inuse || s->st != SVC_OPEN) {
+        CZ_LOGW(VC_TAG, "DATA for port %u not open", dst);
+        return;
+    }
+    vc_svc_put_msg(s, msgid, data, size);
+}
+
+static void hdl_pause(void)
+{
+    /* Never let the VPU wait on us: answer RESUME right away. */
+    if (vc_queue_message(VC_MAKE_MSG(VC_MSG_RESUME, 0, 0), NULL, 0, 100) < 0)
+        CZ_LOGW(VC_TAG, "PAUSE answered late");
+}
+
 static void vc_dispatch(cz_vc_header_t *h, unsigned size)
 {
     unsigned msgid = (unsigned)h->msgid;
@@ -426,65 +514,19 @@ static void vc_dispatch(cz_vc_header_t *h, unsigned size)
 
     switch (type) {
     case VC_MSG_CONNECT:
-        /* version_common: the slot-zero version word as it stands when the
-         * peer's CONNECT lands (the firmware republishes its own version). */
-        vst.peer_version = (short)sz()->version;
-        vst.peer_connected = true;
-        if (vst.state == CZ_VCHIQ_CONNECTING || vst.state == CZ_VCHIQ_TRANSPORT)
-            vst.state = CZ_VCHIQ_CONNECTED;
-        cz_waitq_wake_all(&vst.connect_wq);
-        CZ_LOGI(VC_TAG, "peer CONNECT (version %d)", (int)vst.peer_version);
+        hdl_connect();
         break;
-    case VC_MSG_OPENACK: {
-        struct vc_svc *s = dst < VC_NUM_SVC ? &vst.svc[dst] : NULL;
-        if (!s || !s->inuse || s->st != SVC_OPENING ||
-            size < sizeof(cz_vc_openack_payload_t)) {
-            CZ_LOGW(VC_TAG, "OPEN_ACK for unknown port %u", dst);
-            break;
-        }
-        short pv;
-        memcpy(&pv, data, sizeof(pv));
-        s->peer_ver = pv;
-        s->remoteport = src;
-        s->st = SVC_OPEN;
-        cz_waitq_wake_all(&s->wq);
+    case VC_MSG_OPENACK:
+        hdl_openack(dst, src, data, size);
         break;
-    }
-    case VC_MSG_CLOSE: {
-        struct vc_svc *s = dst < VC_NUM_SVC ? &vst.svc[dst] : NULL;
-        if (!s || !s->inuse)
-            break;                             /* nothing of ours there      */
-        if (s->st == SVC_CLOSESENT) {          /* our close acknowledged      */
-            s->st = SVC_CLOSED;
-            cz_waitq_wake_all(&s->wq);
-            break;
-        }
-        /* Unsolicited close of an open service: echo CLOSE back and drop the
-         * entry right away.  The wire protocol has no dedicated close
-         * acknowledge - the reply is a second CLOSE travelling the other
-         * way.                                                            */
-        unsigned myport = dst, peerport = src;
-        s->st = SVC_FREE;
-        s->inuse = 0;
-        cz_waitq_wake_all(&s->wq);
-        int r = vc_queue_message(VC_MAKE_MSG(VC_MSG_CLOSE, myport, peerport), NULL, 0, 100);
-        if (r < 0)
-            CZ_LOGW(VC_TAG, "close echo failed (%d)", r);
+    case VC_MSG_CLOSE:
+        hdl_close(dst, src);
         break;
-    }
-    case VC_MSG_DATA: {
-        struct vc_svc *s = dst < VC_NUM_SVC ? &vst.svc[dst] : NULL;
-        if (!s || !s->inuse || s->st != SVC_OPEN) {
-            CZ_LOGW(VC_TAG, "DATA for port %u not open", dst);
-            break;
-        }
-        vc_svc_put_msg(s, msgid, data, size);
+    case VC_MSG_DATA:
+        hdl_data(dst, msgid, data, size);
         break;
-    }
     case VC_MSG_PAUSE:
-        /* Never let the VPU wait on us: answer RESUME right away. */
-        if (vc_queue_message(VC_MAKE_MSG(VC_MSG_RESUME, 0, 0), NULL, 0, 100) < 0)
-            CZ_LOGW(VC_TAG, "PAUSE answered late");
+        hdl_pause();
         break;
     case VC_MSG_PADDING:
         break;

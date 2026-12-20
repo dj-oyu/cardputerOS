@@ -34,9 +34,21 @@ const u8 *mock_last_data(void);                /* last DATA payload          */
 unsigned mock_data_count(void);
 unsigned mock_close_from_arm(void);            /* CLOSEs aimed at MOCK_PORT  */
 
+/* Data responder hook.  When installed, every DATA message the ARM sends is
+ * handed to the handler with dstport = the ARM service port a reply must be
+ * addressed to (the request's srcport).  The handler may answer from inside
+ * the walk with mock_send_data(dstport, ...): replying only writes master TX
+ * fields and never touches the stream being consumed, exactly like the
+ * OPEN_ACK auto-reply does.  Default NULL keeps every existing test's
+ * behaviour identical - DATA was only recorded before.                */
+typedef int (*mock_data_fn)(unsigned dstport, const u8 *payload, unsigned size);
+void mock_set_data_handler(mock_data_fn fn);
+unsigned mock_reply_send_errors(void);   /* stalled replies we could not post */
+
 /* Drive */
 int  mock_step(void);                          /* recycle + consume + auto-
-                                              * answer OPEN / CLOSE         */
+                                              * answer OPEN / CLOSE, and run
+                                              * the installed data handler    */
 int  mock_send(unsigned msgid, const void *payload, unsigned size);
 int  mock_send_connect(void);
 int  mock_send_data(unsigned dstport, const void *payload, unsigned size);

@@ -7,6 +7,11 @@
 #include <string.h>
 #include "vc_priv.h"
 
+/* drivers/vc/vchiq.c (kernel builds only): the mailbox bring-up probe that
+ * asks the firmware about ALLOCATE_MEMORY / LOCK_MEMORY.  Declared here at
+ * file scope, never nested inside a function body.                    */
+extern int vc_hw_fw_probe(u32 bytes, u32 align, u32 out[4]);
+
 static const char *plat_name(int p)
 {
     switch (p) {
@@ -114,93 +119,102 @@ static void print_st(cz_tty_t *t)
                   cz_irq_count(VC_IRQ_GPU_LINE2), cz_irq_count(VC_IRQ_BASIC_BIT2));
 }
 
-static int cmd_vchiq(cz_tty_t *tty, int argc, char **argv)
+static int sub_st(cz_tty_t *tty)
 {
-    bool do_connect = false;
-    if (argc >= 2 && !strcmp(argv[1], "st")) {
-        if (cz_platform() != CZ_PLATFORM_HW) {
-            cz_tty_printf(tty, "st needs hardware\n");
-            return 1;
-        }
-        print_st(tty);
-        return 0;
-    }
-    if (argc >= 2 && !strcmp(argv[1], "dump")) {
-        if (cz_platform() != CZ_PLATFORM_HW || !vc_slot_base()) {
-            cz_tty_printf(tty, "dump needs hardware with a live transport\n");
-            return 1;
-        }
-        int slot = argc >= 3 ? atoi(argv[2]) : -1;
-        int words = argc >= 4 ? atoi(argv[3]) : 16;
-        if (words > 64) words = 64;
-        print_dump(tty, slot, words);
-        return 0;
-    }
-    if (argc >= 2 && !strcmp(argv[1], "peek")) {
-        print_peek(tty);
-        return 0;
-    }
-    if (argc >= 2 && !strcmp(argv[1], "fw")) {
-        /* Mailbox bring-up probe: ALLOCATE_MEMORY / LOCK_MEMORY echoes. */
-        extern int vc_hw_fw_probe(u32 bytes, u32 align, u32 out[4]);
-        if (cz_platform() != CZ_PLATFORM_HW) {
-            cz_tty_printf(tty, "fw probe needs hardware\n");
-            return 1;
-        }
-        u32 out[4];
-        cz_vchiq_status_t st0;
-        cz_vchiq_get_status(&st0);
-        u32 bytes = st0.slot_mem_bytes ? st0.slot_mem_bytes : (128u * 4096u + 4u * VC_FRAG_BYTES);
-        int r = vc_hw_fw_probe(bytes, 4096, out);
-        cz_tty_printf(tty, "alloc/lock r=%d: %08x %08x | lock %08x %08x\n",
-                      r, out[0], out[1], out[2], out[3]);
-        return r < 0 ? 1 : 0;
-    }
-    if (argc >= 2 && !strcmp(argv[1], "open")) {
-        /* Bring the channel up and try one service OPEN - a live probe that
-         * also wakes the firmware's VCHIQ master if it was idle.       */
-        if (argc < 3 || strlen(argv[2]) != 4) {
-            cz_tty_printf(tty, "usage: vchiq open FOURCC (4 characters)\n");
-            return 1;
-        }
-        u32 fourcc = CZ_VCHIQ_FOURCC(argv[2][0], argv[2][1], argv[2][2], argv[2][3]);
-        int r = cz_vchiq_connect();
-        if (r == -CZ_ENODEV) {
-            cz_tty_printf(tty, "vchiq unavailable (emulated): no VideoCore here\n");
-            return 1;
-        }
-        unsigned h = 0; short pv = 0;
-        cz_tty_printf(tty, "opening %s (%08x)...\n", argv[2], fourcc);
-        int ro = cz_vchiq_open(fourcc, 8, 3, &h, &pv, 15000);
-        if (ro == 0)
-            cz_tty_printf(tty, "open ok: handle %u peer version %d\n", h, (int)pv);
-        else
-            cz_tty_printf(tty, "open failed (%d)\n", ro);
-        cz_vchiq_status_t st;
-        cz_vchiq_get_status(&st);
-        print_status(tty, &st);
-        return ro == 0 ? 0 : 1;
-    }
-    if (argc >= 2 && (!strcmp(argv[1], "init") || !strcmp(argv[1], "connect")))
-        do_connect = true;
-    else if (argc >= 2 && strcmp(argv[1], "status")) {
-        cz_tty_printf(tty, "usage: vchiq [status|peek|init|open FOURCC] - VideoCore IV VCHIQ transport\n");
+    if (cz_platform() != CZ_PLATFORM_HW) {
+        cz_tty_printf(tty, "st needs hardware\n");
         return 1;
     }
+    print_st(tty);
+    return 0;
+}
 
-    if (do_connect) {
-        cz_tty_printf(tty, "connecting VCHIQ...\n");
-        int r = cz_vchiq_connect();
-        if (r == 0)
-            cz_tty_printf(tty, "vchiq connected\n");
-        else if (r == -CZ_ENODEV)
-            cz_tty_printf(tty, "vchiq unavailable (emulated): no VideoCore here\n");
-        else
-            cz_tty_printf(tty, "vchiq connect failed (%d)\n", r);
-    } else if (cz_platform() == CZ_PLATFORM_HW && !cz_vchiq_connected()) {
-        /* On hardware a plain `vchiq status` brings the channel up once, so
-         * the first look already reports the live state.  A failure stays
-         * repairable with `vchiq init`.                                 */
+static int sub_dump(cz_tty_t *tty, int argc, char **argv)
+{
+    if (cz_platform() != CZ_PLATFORM_HW || !vc_slot_base()) {
+        cz_tty_printf(tty, "dump needs hardware with a live transport\n");
+        return 1;
+    }
+    int slot = argc >= 3 ? atoi(argv[2]) : -1;
+    int words = argc >= 4 ? atoi(argv[3]) : 16;
+    if (words > 64) words = 64;
+    print_dump(tty, slot, words);
+    return 0;
+}
+
+static int sub_peek(cz_tty_t *tty)
+{
+    print_peek(tty);
+    return 0;
+}
+
+/* Mailbox bring-up probe: ALLOCATE_MEMORY / LOCK_MEMORY echoes. */
+static int sub_fw(cz_tty_t *tty)
+{
+    if (cz_platform() != CZ_PLATFORM_HW) {
+        cz_tty_printf(tty, "fw probe needs hardware\n");
+        return 1;
+    }
+    u32 out[4];
+    cz_vchiq_status_t st0;
+    cz_vchiq_get_status(&st0);
+    u32 bytes = st0.slot_mem_bytes ? st0.slot_mem_bytes
+                                   : (128u * 4096u + 4u * VC_FRAG_BYTES);
+    int r = vc_hw_fw_probe(bytes, 4096, out);
+    cz_tty_printf(tty, "alloc/lock r=%d: %08x %08x | lock %08x %08x\n",
+                  r, out[0], out[1], out[2], out[3]);
+    return r < 0 ? 1 : 0;
+}
+
+/* Bring the channel up and try one service OPEN - a live probe that
+ * also wakes the firmware's VCHIQ master if it was idle.       */
+static int sub_open(cz_tty_t *tty, int argc, char **argv)
+{
+    if (argc < 3 || strlen(argv[2]) != 4) {
+        cz_tty_printf(tty, "usage: vchiq open FOURCC (4 characters)\n");
+        return 1;
+    }
+    u32 fourcc = CZ_VCHIQ_FOURCC(argv[2][0], argv[2][1], argv[2][2], argv[2][3]);
+    int r = cz_vchiq_connect();
+    if (r == -CZ_ENODEV) {
+        cz_tty_printf(tty, "vchiq unavailable (emulated): no VideoCore here\n");
+        return 1;
+    }
+    unsigned h = 0; short pv = 0;
+    cz_tty_printf(tty, "opening %s (%08x)...\n", argv[2], fourcc);
+    int ro = cz_vchiq_open(fourcc, 8, 3, &h, &pv, 15000);
+    if (ro == 0)
+        cz_tty_printf(tty, "open ok: handle %u peer version %d\n", h, (int)pv);
+    else
+        cz_tty_printf(tty, "open failed (%d)\n", ro);
+    cz_vchiq_status_t st;
+    cz_vchiq_get_status(&st);
+    print_status(tty, &st);
+    return ro == 0 ? 0 : 1;
+}
+
+static int sub_connect(cz_tty_t *tty)
+{
+    cz_tty_printf(tty, "connecting VCHIQ...\n");
+    int r = cz_vchiq_connect();
+    if (r == 0)
+        cz_tty_printf(tty, "vchiq connected\n");
+    else if (r == -CZ_ENODEV)
+        cz_tty_printf(tty, "vchiq unavailable (emulated): no VideoCore here\n");
+    else
+        cz_tty_printf(tty, "vchiq connect failed (%d)\n", r);
+    cz_vchiq_status_t st;
+    cz_vchiq_get_status(&st);
+    print_status(tty, &st);
+    return cz_vchiq_connected() ? 0 : 1;
+}
+
+/* On hardware a plain `vchiq status` brings the channel up once, so
+ * the first look already reports the live state.  A failure stays
+ * repairable with `vchiq init`.                                 */
+static int sub_status(cz_tty_t *tty)
+{
+    if (cz_platform() == CZ_PLATFORM_HW && !cz_vchiq_connected()) {
         int r = cz_vchiq_connect();
         if (r < 0)
             cz_tty_printf(tty, "(handshake incomplete, retry: vchiq init)\n");
@@ -208,7 +222,33 @@ static int cmd_vchiq(cz_tty_t *tty, int argc, char **argv)
     cz_vchiq_status_t st;
     cz_vchiq_get_status(&st);
     print_status(tty, &st);
-    return cz_vchiq_connected() ? 0 : (do_connect ? 1 : 0);
+    /* Plain status stays informational: it reported success before even
+     * when the handshake was incomplete (`vchiq init` is the failing
+     * path), so this returns 0 exactly like the old do_connect == false
+     * tail of cmd_vchiq.                                                 */
+    return 0;
+}
+
+/* Short argument router: every subcommand lives in its own helper above. */
+static int cmd_vchiq(cz_tty_t *tty, int argc, char **argv)
+{
+    const char *sub = argc >= 2 ? argv[1] : "status";
+    if (!strcmp(sub, "st"))
+        return sub_st(tty);
+    if (!strcmp(sub, "dump"))
+        return sub_dump(tty, argc, argv);
+    if (!strcmp(sub, "peek"))
+        return sub_peek(tty);
+    if (!strcmp(sub, "fw"))
+        return sub_fw(tty);
+    if (!strcmp(sub, "open"))
+        return sub_open(tty, argc, argv);
+    if (!strcmp(sub, "init") || !strcmp(sub, "connect"))
+        return sub_connect(tty);
+    if (!strcmp(sub, "status"))
+        return sub_status(tty);
+    cz_tty_printf(tty, "usage: vchiq [status|peek|init|open FOURCC] - VideoCore IV VCHIQ transport\n");
+    return 1;
 }
 
 CZ_SHELL_CMD(vchiq, "vchiq [status|peek|init|open FOURCC] - VideoCore IV VCHIQ transport",

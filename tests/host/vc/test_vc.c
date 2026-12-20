@@ -12,6 +12,7 @@
 #include <cz/vchiq.h>
 #include "vc_priv.h"
 #include "mock_vpu.h"
+#include "tcheck.h"
 
 extern volatile int shim_wakeups;
 extern void (*shim_idle_hook)(void);
@@ -19,16 +20,12 @@ extern int shim_verbose;
 void shim_platform(int p);
 size_t shim_dma_bytes(void);
 
-static int checks, fails;
-#define CHECK(cond, ...) do {                                              \
-    checks++;                                                            \
-    if (!(cond)) {                                                       \
-        fails++;                                                         \
-        printf("FAIL %s:%d: ", __func__, __LINE__);                      \
-        printf(__VA_ARGS__);                                             \
-        printf("\n");                                                    \
-    }                                                                    \
-} while (0)
+/* The MMAL client suite (tests/host/vc/test_mmal.c). */
+void test_mmal(void);
+
+/* CHECK / drive() come from tcheck.h so the MMAL worker mock can report
+ * through the same counters; this file still owns them.                  */
+int checks, fails;
 
 static cz_vc_slot_zero_t *Z(void) { return (cz_vc_slot_zero_t *)vc_slot_base(); }
 static u32 cur_tx(void) { return (u32)Z()->slave.tx_pos; }
@@ -40,7 +37,7 @@ static u32 cur_tx(void) { return (u32)Z()->slave.tx_pos; }
  * SEGV loop).  Nested entries are folded into the outermost round loop,
  * which keeps driving until both sides are quiet; depth stays constant. */
 static int drive_nest;
-static void drive(void)
+void drive(void)
 {
     if (drive_nest++)
         return;
@@ -513,6 +510,7 @@ int main(int argc, char **argv)
     SEC(wrap_padding); test_wrap_padding();
     SEC(services); test_services();
     SEC(negative_emulated); test_negative_and_emulated();
+    SEC(mmal); test_mmal();          /* tests/host/vc/test_mmal.c        */
 
     printf("vc host tests: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
