@@ -61,13 +61,20 @@ static void mark_closed(cz_mp_session_t *s)
     mp_sched_keyboard_interrupt();
 }
 
-/* Read what the tty has (waiting up to timeout_ms for the first byte). */
+/* Read what the tty has, waiting up to timeout_ms for the first byte (-1:
+ * until there is input or the tty closes).  Terminal input (Ctrl+C, HOME
+ * closing the tty) is the only thing that wakes Python code waiting here:
+ * there are no sockets, threads or IRQ callbacks that could schedule work.
+ * So waiting for input never polls (a 200 ms poll at the REPL prompt and
+ * in input() cost 5-8 CPU wakeups a second on the device, run 23). */
 void cz_mp_poll_input(int timeout_ms)
 {
     cz_mp_session_t *s = cz_mp_cur;
     if (!s || s->closed) {
         if (timeout_ms > 0)
             cz_sleep_ms((u32)timeout_ms);
+        else if (timeout_ms < 0)
+            cz_yield();                    /* nothing to wait for: the caller sees closed */
         return;
     }
     u32 room = (s->rx_tail + CZ_MP_RX_SIZE - s->rx_head - 1) % CZ_MP_RX_SIZE;
@@ -104,7 +111,7 @@ int mp_hal_stdin_rx_chr(void)
          * the REPL prompt has no exception handler around readline */
         if (MP_STATE_THREAD(nlr_top))
             mp_handle_pending(MP_HANDLE_PENDING_CALLBACKS_AND_EXCEPTIONS);
-        cz_mp_poll_input(200);
+        cz_mp_poll_input(-1);
         s->last_yield_us = cz_time_us();
     }
 }
@@ -174,13 +181,12 @@ void cz_mp_event_poll(void)
         cz_mp_poll_input(0);
 }
 
-/* Block until there is terminal input or timeout_ms passed (-1: a while;
- * callers loop).  The CPU sleeps in the kernel meanwhile. */
+/* Block until there is terminal input or timeout_ms passed (-1: until there
+ * is input; select.poll / asyncio wait here).  The CPU sleeps in the kernel
+ * meanwhile. */
 void cz_mp_wfe(int timeout_ms)
 {
     cz_mp_session_t *s = cz_mp_cur;
-    if (timeout_ms < 0)
-        timeout_ms = 100;
     if (!s || !rx_empty(s)) {
         cz_yield();
     } else if (timeout_ms == 0) {
@@ -204,10 +210,10 @@ void mp_hal_delay_ms(mp_uint_t ms)
             break;
         u64 left_ms = (deadline - now + 999) / 1000;
         cz_mp_session_t *s = cz_mp_cur;
-        if (s && !s->closed && rx_empty(s))
-            cz_mp_poll_input((int)CZ_MIN(left_ms, 1000u));   /* wakes on Ctrl+C */
+        if (s && !s->closed)               /* wakes on input: Ctrl+C, HOME */
+            cz_mp_poll_input((int)CZ_MIN(left_ms, (u64)INT32_MAX));
         else
-            cz_sleep_us(CZ_MIN(deadline - now, 20000u));
+            cz_sleep_us(deadline - now);
     }
     if (cz_mp_cur)
         cz_mp_cur->last_yield_us = cz_time_us();
