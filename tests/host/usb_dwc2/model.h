@@ -41,6 +41,7 @@ typedef struct {
 
 typedef struct {
     bool powered, host_only, reset_hang, bad_id, vbus, vbus_effective_for_host;
+    bool id_low;                      /* USB switch on Host: ID pin grounded */
     bool dev_mode, force_pending, in_reset, phy_dirty;
     u32  gusbcfg_por;                 /* power-on GUSBCFG (0: 0x1400) */
     u64  mode_at, reset_done_at;
@@ -86,3 +87,4 @@ void host_enum_done(int hs);
 void host_suspend(void);
 void host_resume(void);
 void host_vbus(bool on);
+void host_id(bool low);           /* flip the board's Host/Slave switch */

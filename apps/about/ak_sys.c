@@ -81,6 +81,14 @@ bool ak_ip_string(char *out, size_t n)
     return true;
 }
 
+bool ak_net_wired(void)
+{
+    if (!AK_HAVE(cz_net_info))
+        return false;
+    cz_netinfo_t ni = { 0 };
+    return cz_net_info(&ni) >= 0 && ni.wired && ni.up && ni.has_ip;
+}
+
 int ak_cpu_mhz(void)
 {
     if (AK_HAVE(cz_pm_cpu_mhz)) {

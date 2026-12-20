@@ -172,3 +172,76 @@
 #define DWC2_FIFO(n)            (0x1000u + (u32)(n) * 0x1000u)  /* EP n push / RX pop */
 
 #define DWC2_REG_SPAN           0x11000u
+
+/* ---- host mode (dwc2_host.c) ------------------------------------------------------ */
+#define  GOTGCTL_HSTSETHNPEN    (1u << 10)
+#define  GINT_CONIDSTSCHNG      (1u << 28)  /* ID pin changed (the Host/Slave switch) */
+#define  GINT_DISCONNINT        (1u << 29)  /* host: device disconnected          */
+#define  GINT_HCHINT            (1u << 25)  /* host: a channel interrupt (HAINT)  */
+#define  GINT_PRTINT            (1u << 24)  /* host: root port changed (HPRT0)    */
+#define  GAHBCFG_HBSTLEN(x)     ((u32)(x) << 1)       /* 3 = INCR4                    */
+#define  GHWCFG2_NUM_HOST_CH(v) ((((v) >> 14) & 0xFu) + 1u)
+#define DWC2_HPTXFSIZ           0x100u      /* host periodic TX FIFO (start | depth << 16) */
+#define DWC2_HCFG               0x400u
+#define  HCFG_FSLSPCLKSEL_MASK  3u          /* 0 = 30/60 MHz (UTMI+ PHY)          */
+#define  HCFG_FSLSSUPP          (1u << 2)
+#define DWC2_HFIR               0x404u
+#define  HFIR_FRINT_MASK        0xFFFFu
+#define DWC2_HFNUM              0x408u
+#define DWC2_HPTXSTS            0x410u
+#define DWC2_HAINT              0x414u
+#define DWC2_HAINTMSK           0x418u
+#define DWC2_HPRT0              0x440u
+#define  HPRT_CONNSTS           (1u << 0)
+#define  HPRT_CONNDET           (1u << 1)   /* W1C                                */
+#define  HPRT_ENA               (1u << 2)   /* W1C: writing 1 disables the port   */
+#define  HPRT_ENCHNG            (1u << 3)   /* W1C                                */
+#define  HPRT_OVRCURRACT        (1u << 4)
+#define  HPRT_OVRCURRCHNG       (1u << 5)   /* W1C                                */
+#define  HPRT_RES               (1u << 6)
+#define  HPRT_SUSP              (1u << 7)
+#define  HPRT_RST               (1u << 8)
+#define  HPRT_LNSTS(v)          (((v) >> 10) & 3u)
+#define  HPRT_PWR               (1u << 12)
+#define  HPRT_SPD(v)            (((v) >> 17) & 3u)    /* 0 high, 1 full, 2 low speed   */
+#define  HPRT_W1C               (HPRT_CONNDET | HPRT_ENA | HPRT_ENCHNG | HPRT_OVRCURRCHNG)
+#define DWC2_HCCHAR(n)          (0x500u + (u32)(n) * 0x20u)
+#define  HCCHAR_MPS(x)          ((u32)(x) & 0x7FFu)
+#define  HCCHAR_EPNUM(x)        (((u32)(x) & 0xFu) << 11)
+#define  HCCHAR_EPDIR_IN        (1u << 15)
+#define  HCCHAR_LSPDDEV         (1u << 17)
+#define  HCCHAR_EPTYPE(t)       (((u32)(t) & 3u) << 18)  /* CZ_USB_EP_* values      */
+#define  HCCHAR_MC(x)           (((u32)(x) & 3u) << 20)
+#define  HCCHAR_DEVADDR(a)      (((u32)(a) & 0x7Fu) << 22)
+#define  HCCHAR_ODDFRM          (1u << 29)
+#define  HCCHAR_CHDIS           (1u << 30)
+#define  HCCHAR_CHENA           (1u << 31)
+#define DWC2_HCSPLT(n)          (0x504u + (u32)(n) * 0x20u)
+#define DWC2_HCINT(n)           (0x508u + (u32)(n) * 0x20u)
+#define DWC2_HCINTMSK(n)        (0x50Cu + (u32)(n) * 0x20u)
+#define  HCINT_XFERCOMPL        (1u << 0)
+#define  HCINT_CHHLTD           (1u << 1)
+#define  HCINT_AHBERR           (1u << 2)
+#define  HCINT_STALL            (1u << 3)
+#define  HCINT_NAK              (1u << 4)
+#define  HCINT_ACK              (1u << 5)
+#define  HCINT_NYET             (1u << 6)
+#define  HCINT_XACTERR          (1u << 7)
+#define  HCINT_BBLERR           (1u << 8)
+#define  HCINT_FRMOVRUN         (1u << 9)
+#define  HCINT_DATATGLERR       (1u << 10)
+#define  HCINT_ALL              0x7FFu
+#define DWC2_HCTSIZ(n)          (0x510u + (u32)(n) * 0x20u)
+#define  HCTSIZ_XFERSIZE(x)     ((u32)(x) & 0x7FFFFu)
+#define  HCTSIZ_PKTCNT(x)       (((u32)(x) & 0x3FFu) << 19)
+#define  HCTSIZ_PID(p)          (((u32)(p) & 3u) << 29)
+#define  HCTSIZ_DOPNG           (1u << 31)
+#define  HCTSIZ_GET_XFERSIZE(v) ((v) & 0x7FFFFu)
+#define  HCTSIZ_GET_PKTCNT(v)   (((v) >> 19) & 0x3FFu)
+#define  HCTSIZ_GET_PID(v)      (((v) >> 29) & 3u)
+#define  HC_PID_DATA0           0u
+#define  HC_PID_DATA2           1u
+#define  HC_PID_DATA1           2u
+#define  HC_PID_SETUP           3u          /* MDATA for periodic OUT              */
+#define DWC2_HCDMA(n)           (0x514u + (u32)(n) * 0x20u)
+#define DWC2_MAX_HOST_CH        16

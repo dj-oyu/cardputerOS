@@ -20,7 +20,8 @@ It runs in two places, and `cz_platform()` tells them apart:
   * boot, LCD, keyboard, SD (IRQ + DMA), RTC and the battery gauge;
   * WAV/MP3 playback;
   * WiFi WPA2/WPA3 with DHCP/SNTP, the SSH server, and BT on/scan;
-  * the USB serial console, USB updates (tryboot) and Python.
+  * the USB serial console, USB updates (tryboot) and Python;
+  * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host).
 
   The following have not:
   * the USB drive (mass storage) mode and A2DP headphones;

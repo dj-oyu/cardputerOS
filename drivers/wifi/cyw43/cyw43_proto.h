@@ -23,6 +23,7 @@
 #define CYW_CHAN_DATA       2
 #define CYW_CHAN_GLOM       3
 #define CYW_MAX_FRAME       2048   /* largest F2 frame we accept */
+#define CYW_IOCTL_MAX_TX    1500   /* largest control frame we send (see cyw_ioctl_frame) */
 
 typedef struct {
     u16 len;        /* whole frame incl. header (0 = no frame) */
@@ -57,9 +58,17 @@ static inline bool cyw_credit_ok(u8 seq, u8 max)
  *   data/dlen  bytes sent (e.g. "iovar\0" + value)
  *   rlen       bytes of response expected (GET); the payload area is
  *              max(dlen, rlen) for GET, dlen for SET.
- * Returns the frame length, or 0 if it does not fit in max. */
+ * The CDC length always gives the whole payload, but a GET frame is cut to
+ * CYW_IOCTL_MAX_TX bytes (never below the request itself): the firmware does
+ * not answer a larger control frame (seen on the 43439 with a 1928-byte
+ * "counters" get; Infineon WHD cuts every ioctl frame to 1500 bytes too).
+ * Returns the frame length to send, or 0 if it does not fit in max. */
 size_t cyw_ioctl_frame(u8 *buf, size_t max, u8 seq, u16 reqid, u32 cmd, bool set,
                        const void *data, size_t dlen, size_t rlen);
+
+/* An Ethernet frame carrying TCP over IPv4 without payload (a pure ACK, or a
+ * SYN/FIN/RST without data).  For the TX statistics. */
+bool cyw_is_pure_tcp_ack(const u8 *eth, size_t len);
 
 typedef struct {
     u32 cmd;

@@ -52,6 +52,11 @@ size_t cyw_ioctl_frame(u8 *buf, size_t max, u8 seq, u16 reqid, u32 cmd, bool set
     size_t total = CYW_SDPCM_HDR_LEN + CYW_CDC_HDR_LEN + pay;
     if (total > max || total > CYW_MAX_FRAME)
         return 0;
+    size_t sent = pay;                          /* payload bytes in this frame */
+    if (!set && total > CYW_IOCTL_MAX_TX) {     /* send the request, ask for the whole answer */
+        total = CZ_MAX(CYW_SDPCM_HDR_LEN + CYW_CDC_HDR_LEN + dlen, (size_t)CYW_IOCTL_MAX_TX);
+        sent = total - CYW_SDPCM_HDR_LEN - CYW_CDC_HDR_LEN;
+    }
     cyw_sdpcm_put(buf, (u16)total, seq, CYW_CHAN_CTRL, CYW_SDPCM_HDR_LEN);
     u8 *c = buf + CYW_SDPCM_HDR_LEN;
     cyw_put32(c + 0, cmd);
@@ -59,10 +64,22 @@ size_t cyw_ioctl_frame(u8 *buf, size_t max, u8 seq, u16 reqid, u32 cmd, bool set
     cyw_put32(c + 8, ((u32)reqid << 16) | (set ? CYW_CDCF_SET : 0));   /* ifidx 0 */
     cyw_put32(c + 12, 0);
     u8 *p = c + CYW_CDC_HDR_LEN;
-    memset(p, 0, pay);
+    memset(p, 0, sent);
     if (dlen && data)
         memcpy(p, data, dlen);
     return total;
+}
+
+bool cyw_is_pure_tcp_ack(const u8 *eth, size_t len)
+{
+    if (len < 14 + 20 + 20 || cyw_get16be(eth + 12) != 0x0800)
+        return false;
+    const u8 *ip = eth + 14;
+    size_t ihl = (size_t)(ip[0] & 0x0F) * 4, tot = cyw_get16be(ip + 2);
+    if ((ip[0] >> 4) != 4 || ip[9] != 6 || ihl < 20 || tot < ihl + 20 || 14 + tot > len)
+        return false;
+    size_t thl = (size_t)(ip[ihl + 12] >> 4) * 4;
+    return thl >= 20 && tot == ihl + thl;
 }
 
 int cyw_cdc_parse(const u8 *p, size_t len, cyw_cdc_t *c)

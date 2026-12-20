@@ -23,6 +23,10 @@ wifi save [<ssid> [pass]]  save (no args: the current network)
 wifi forget <ssid> | list
 wifi ps on | off           802.11 power save while associated (wifi.powersave)
 wifi info | debug <0-3>    driver / manager diagnostics, verbosity (wifi.debug)
+wifi counters              the firmware's packet counters (HW): WLC_GET_PKTCNTS, the "counters"
+                           iovar with names for the TX/RX error words, and the frames the host
+                           handed over ("host: tx N frames, B bytes (pure TCP ACKs ...)")
+wifi iovar <name> [value]  read or write a u32 firmware variable (HW, diagnosis; not saved)
 ```
 
 Settings (`/sd/system/settings.ini`):
@@ -91,7 +95,9 @@ names are the Raspberry Pi OS ones (RPi-Distro/firmware-nonfree), and `tools/fet
 
 When a CLM blob exists, it is uploaded with `clmload` in 1400-byte chunks. Without one, the firmware's built-in table is used.
 Protocol: SDPCM with credit flow control (initial window 1), BCDC ioctls/iovars (one at a time,
-0.3-1 s timeouts; clmload chunks longer), BDC data frames, async events (ethertype 0x886C) with an event mask, escan
+0.3-1 s timeouts; clmload chunks longer; a GET frame is cut to 1500 bytes while its CDC length
+still asks for the whole answer: the firmware does not answer a larger control frame, as Infineon
+WHD also notes), BDC data frames, async events (ethertype 0x886C) with an event mask, escan
 (results merged by SSID, strongest BSS kept, hidden SSIDs skipped, security from RSN/WPA IEs).
 Join: firmware supplicant (`wsec`, `wpa_auth`, `sup_wpa=1`, `wsec_pmk` passphrase or 64-hex PMK,
 `SET_SSID`) with a state machine on SET_SSID / AUTH / LINK / PSK_SUP / DEAUTH events; open, WPA-PSK,
@@ -148,6 +154,36 @@ power-off (WLC_DOWN, controller off, WL_REG_ON low, pins parked) when disabled o
   supplicant timeout (the AP still held the old association), the retry 5 s later worked (13 s to
   link). A shutdown hook now sends WLC_DISASSOC before reboot / power off: link 4.2 s after boot,
   IP 7.9 s.
+* **Throughput** (2026-12-20, a PC on the same LAN over wired Ethernet, -57 dBm, power save on,
+  `tcpecho` modes, 8 MiB each):
+
+  | Test | Before | Now (`ack_ratio` 0) |
+  |---|---|---|
+  | Device sends (`tcpecho 7777 source`) | 2.55-2.62 MiB/s | 2.43 MiB/s (20 Mbit/s) |
+  | Device receives (`tcpecho 7778 discard`) | 2.68-2.69 MiB/s | 2.57-2.65 MiB/s (22 Mbit/s) |
+  | Both ways at once (`tcpecho` echo) | 0.13-0.17 MiB/s each way | 1.65-1.71 MiB/s each way |
+  | `http` download of 8 MB / 32 MB from the PC | 2.5-2.7 MB/s / 1.0-1.5 MB/s | - |
+
+  **Firmware TCP ACK ratio.** The firmware starts with `ack_ratio` 2: it drops TCP frames it takes
+  for redundant ACKs. `wifi counters` showed the firmware sending fewer frames than the host handed
+  over, with no failure counted: 36 % of the pure ACKs when the device only receives (harmless),
+  but with traffic both ways also 5-8 frames that carried data per 2 MiB (the missing bytes were
+  90 per frame, a pure ACK is 62). The PC then got the device's data with holes, and lwIP
+  recovered each one only by its retransmission timeout, 1.0-1.5 s, because the PC's duplicate
+  ACKs carried data (lwIP counts only pure ACKs for fast retransmit, as RFC 5681 says, and has no
+  SACK): 10 such stalls took 13.8 of 14.9 s. The driver sets `ack_ratio` 0 after WLC_UP; then the
+  host's and the firmware's counts match exactly and the echo has no stalls. Power save on or off
+  made no difference either way.
+  **Power**, `ack_ratio` 0 against 2 (battery gauge read every 2 s with USB unplugged, display off,
+  power save on, about 70 s per phase): connected and idle 141 mA; receiving at 2.6 MiB/s
+  184.4 / 185.2 mA against 183.9 / 183.9 mA (+0.9 mA, within the gauge's noise); the echo 229 mA at
+  1.49 + 1.44 MiB/s against 156 mA at 0.16 + 0.16 MiB/s, a sixth of the charge per MiB. Over these
+  76 s the echo still dipped for about a second a few times (not in the 8 MiB runs).
+  The firmware also counts `rxnobuf` (received frames dropped for lack of buffers): about 500 per
+  8 MiB echo, 20 per 8 MiB sent, none when only receiving. The PC retransmitted nothing, so the AP's
+  802.11 retries cover them; a faster SDIO bus would make them rarer.
+  `nd_tx` used to drop frames when its 8-slot TX queue was full (238 in these tests, each a TCP
+  retransmission). It now waits up to 50 ms for room (`wifi info`: "tx N (drops D, waits W)").
 
 ## Tests
 
@@ -162,7 +198,8 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   (merge, security detection incl. WPA/WPA3/WEP/transition), join state machine (success, wrong
   password, supplicant failure, no network, auth reject, timeout), SSID/PMK/country params,
   NVRAM condensing, firmware sets per chip/rev (nolpo first, 43439, no fallback for unknown chips),
-  EROM parsing (64-bit descriptors, non-4 KiB slave regions skipped).
+  EROM parsing (64-bit descriptors, non-4 KiB slave regions skipped), GET control frames cut to
+  1500 bytes (CDC length kept, SET frames never cut), pure TCP ACK classification.
 * `test_manager`: the real `manager.c` with a mock backend and a fake clock: lazy power, sorting,
   errors, saved list (order, dedupe, cap, forget), autoconnect choice, `wifi.autoconnect=0`,
   reconnect backoff + parking, idle park, enable/disable, broken radio.
@@ -182,6 +219,9 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   ping, SSH, re-joins verified (see above). Not tried on HW: open and WPA(1) networks, WPA2/WPA3
   transition APs, 50 MHz SDIO. Start debugging with `wifi debug 2` and `wifi info`.
 * PIO only (no DMA) on the SDIO data port; no rx/tx glomming; one ioctl in flight.
+* `wifi counters` names the main words of counter versions 10 (this firmware) and 30 (xtlv) from
+  Infineon WHD's `whd_wlioctl.h`; other words are printed by index. The MAC ucode counters and
+  the AMPDU statistics are not decoded.
 * WEP is refused (`-ENOSYS`); no enterprise (802.1X); no 5 GHz (43436/43439 are 2.4 GHz); no SAE-PK,
   no H2E-only APs checked (the RSNXE is logged at `wifi debug 2`).
 * Link-loss reconnect is only unit-tested: the emulator cannot yet drop an AP (request in

@@ -7,7 +7,9 @@ Synopsys DWC_otg 2.80a core when the Host/Slave switch is in **Slave** position.
 bus 0x7E980000 (`CZ_PERIPH_BASE + 0x980000`), uses IRQ `CZ_IRQ_USB` (9) and has an internal
 UTMI+ high-speed PHY. This module drives the core in **device mode** and registers it as the
 `"dwc2"` UDC of `include/cz/usb_udc.h`. services/usb (gadget core and mass storage) is its only
-user. In the emulator, drivers/pv's paravirtual UDC registers instead.
+user. In the emulator, drivers/pv's paravirtual UDC registers instead. With the switch on **Host**
+the same core runs in host mode for the board's USB hub: see [usb-host.md](usb-host.md)
+(`drivers/usb/dwc2_host.c`, which also decides who owns the core).
 
 ## Files
 | File | What |
@@ -202,6 +204,25 @@ uptime`):
 - `dwc2 probe` reports QEMU's 4f54294a host-only core.
 - `dwc2 start` fails cleanly at step `id` with -19, with no IRQ and the power domain off again.
 - Result: `[hwmode] PASS`.
+
+## Host/Slave switch and host mode
+The core is shared with the host controller driver in `dwc2_host.c`; its role manager hands it over
+([usb-host.md](usb-host.md)). The device driver uses weak references, so a build without host
+mode behaves as before:
+- `start()` first asks `dwc2_role_take(DEVICE)`. While host mode runs it returns `-CZ_EBUSY` and
+  the core is not touched (log: "the controller is in host mode").
+- Bring-up step `switch` (before device mode is forced): `dwc2_switch_probe()` (dwc2_host.c) puts
+  the core in host mode for up to 300 ms and looks for the board's hub on the port. The ID pin
+  (`GOTGCTL.ConIDSts`) is not usable on the Cardputer Zero (it reads low on Slave 50 ms after
+  power-up, high on Host), so it is only logged. Hub found = the switch is on Host and the port is
+  wired to the hub, not to a PC: the core is powered off, `start()` returns `-CZ_EBUSY` and
+  `dwc2_role_id_event(true)` lets the role manager start host mode. The probe adds about 0.55 s
+  to every start.
+- While running: a suspend or a disconnect after a connection (the PC went away: a flip to Host
+  looks like this) calls `dwc2_role_host_lost()`. The role manager waits 1 s and, if the device
+  side is still idle, looks for the hub. ConIDStsChng is only logged.
+- `stop()` gives the role back.
+`tests/host/usb_dwc2` covers these paths (`t_role`, with a stub switch probe).
 
 ## Limitations
 - No isochronous endpoints (the contract has none), no remote wakeup, no LPM, no test modes. EP0

@@ -281,3 +281,30 @@ build af5fd16995c67cbb を update で slot B に試し、確定（フォール�
 | 実機で見つかった上流バグ 2 つ | (1) refc `blake2s_update(ctx, NULL, 0)` が NULL を参照（Noise の鍵導出で必ず通る経路。ASan で検出、早期 return を追加）(2) Noise IK の `se` を `DH(initiator_static, responder_ephemeral)` と計算していて、どれにも再現不能（正しくは initiator 側は `DH(initiator_ephemeral_private, responder_static_public)`）。修正後は spec-order の応答側と鍵が一致（`client tx == responder out1`、`client rx == out2`、suite が hex を出力）。詳細は third_party/microlink/PATCHES.md |
 | formal / gates | `node .pi/bridge.mjs formal` 6/6 PASS（Quint 3・CBMC 3）、refactor gate OK（duplication 0.00%、length/complexity 超過なし）、verify_metrics 100/100 |
 | まだ未確認 | テールネットへの実際の登録（制御プレーンの HTTP/2 フレーミングと DERP は vendored だが未配線）。`wg0` netif のアタッチ、DERP リレー経由の中継、A2DP・USB ドライブ・待ち受け電流は引き続き未実施 |
+
+### run 22（2026-12-19）有線 LAN（USB ホストモード、GL852G + SR9900A）
+
+USB ホストモード（`drivers/usb/dwc2_host.c`、`drivers/usb/usbh/`）を入れ、USB スイッチを Host にして RJ45 の有線 LAN を使った。
+`czterm.py update` で 13 回入れ替えた。最後は build 1757ebaaa47c2289（slot A、確定。もう一方の slot B は 3d12682d93093d81）。
+ログと各版の ELF は `build/hwlogs/run22/`。詳しくは [modules/usb-host.md](modules/usb-host.md)。
+
+| 項目 | 結果 |
+|---|---|
+| ID ピンは使えない | 最初の版（4ac3f672）は `GOTGCTL.ConIDSts` でスイッチを読んだ。Host で起動しても電源投入 30 ms 後は high（Slave）と読め、デバイスモードのまま 233 秒動いた（デバイスモードを強制している間は、Host でも ID は high のまま変化の割り込みも来ない）。次の版（95e70c79）は 150 ms まで low を待ったが、今度は **Slave** で 50 ms 後に low と読めてホストモードに入り、USB コンソールが出なかった（USB アプリの「Previous version」で戻した）。Slave では毎回「0 ms で high、50 ms 以降 low」だった |
+| スイッチの読み方 | ハブを探すことにした。ホストモードを強制してポート電源を入れ、300 ms 以内に接続が来れば Host。GL852G は常に給電されていて数 ms で接続が見える。Slave の先の PC もホストなので何もつながらない。Slave では毎回正しく「no hub」と判断した |
+| Slave → Host | コンソール使用中にスイッチを Host にすると、デバイス側に suspend が来る（ID は high のまま）。1 秒待ってもアイドルならハブを探す。ハブ `05e3:0610`（4 ポート、multi TT、high speed）、SR9900A `0fe6:9900`（構成 2 = CDC ECM、high speed）を認識し、`eth0` ができた |
+| リンク通知 | SR9900A は割り込みエンドポイントを **毎回すぐ** 返す（NETWORK_CONNECTION と SPEED_CHANGE を交互に）。最初の 3.5 秒は PHY のネゴシエーション中で link down を繰り返す。初版の「同じ通知の繰り返し＝異常、3 回で監視をやめる」はこれを壊れと見て、リンクが上がったのに down のままだった（受信 418 フレーム、送信 0）。全通知を反映し、すぐ返る相手は 50 ms から倍々で 1 秒間隔まで落とすように直した。直した版では link up（100 Mbit/s）がスイッチを動かしてから 5.5 秒、DHCP が 7.8 秒、既定経路が `eth0` に切り替わった |
+| 通信 | Mac から ping 10 回 0 % 損失、平均 1.2 ms。1472 バイト（1500 バイトのフレーム）20 回、4000 バイト（IP フラグメント）5 回もすべて返った。SSH サーバ（22 番）に TCP で接続できた |
+| Host → Slave | ハブの割り込みエンドポイントに transaction error が 10 回出たあと、ルートポートの切断でホストモードを止め、既定経路は `wlan0` に戻り、1.1 秒でコンソールが戻った |
+| ホーム画面 | 「Wired LAN  」+ アドレスが 6x8 フォントで幅を超え、肝心のアドレスが「..」で切れていた。ラベルを短くする（Wired LAN → Wired、長い SSID は「..」）ようにし、アドレスは切らないようにした。実機の WiFi 表示で長い SSID が縮み、アドレスが全部見えることを確かめた |
+| 電源スイッチ | 最初の版で Host に切り替えた瞬間に GPIO6（電源スイッチの検出）が 0.5 秒以上 low になり、POWER FAIL で電源が落ちた。2 回目以降の切り替えでは起きていない。スライドスイッチに触れたときの操作か電源の瞬断かは分からない |
+| 速度（受信） | 同じ LAN の Mac の HTTP サーバ（`python3 -m http.server`）から、本体の Terminal で `http` で 32 MiB を 2 回取った。**11.56 MB/s**（2.83 秒、94.7 Mbit/s）で、100BASE-TX の上限に届いた。比較の WiFi（-57 dBm）は 8 MB が 2.5〜2.7 MB/s、32 MB が 1.0〜1.5 MB/s |
+| 速度（送受信） | 本体で `tcpecho 7777` を動かし、Mac から 32 MiB を送りながら読み返した。最初は **0.55 MiB/s**（片方向あたり）しか出ず、転送中の ping は 1.0 ms のままだった。原因は送信側の取りこぼし。net スレッドの `tx_drain` はドライバが断った frame を捨てるが、ECM ドライバは 8 個の送信バッファが埋まると待たずに `-EBUSY` を返していた（eth0 で 94,495 frame 中 505 個を捨てた）。TCP は 1 個失うたびに再送を待つ。空きを最大 50 ms 待つようにして **8.0 MiB/s**（両方向同時に 67 Mbit/s、約 14 倍）、捨てた frame は 140,574 個中 0 個、転送中の ping は平均 1.4 ms・損失 0 % になった |
+| WiFi の送信 | 同じ echo が WiFi では 0.08 MiB/s だった。CYW43 の `nd_tx` も 8 枠の TX キューが埋まると捨てていた（238 個）ので、同じく最大 50 ms 待つようにした（捨てる数は 0 になったが echo は 0.11〜0.13 MiB/s）。`tcpecho` に片方向のモード（`source` = 本体が送るだけ、`discard` = 受けるだけ）を足して測ると、**送信 2.55〜2.62 MiB/s、受信 2.69 MiB/s** で、送信は遅くなかった。省電力（PM2）の on/off でも変わらない。遅いのは両方向に同時に流すときだけで、Mac は本体のデータを順序の乱れとして受け（172 KB）、lwIP は再送タイムアウト 1.0〜1.5 秒（RTT を 500 ms 刻みで測り、RTO が 3 刻みに留まる）まで待っていた。Mac の重複 ACK はデータを載せているので、lwIP は高速再送に数えない（RFC 5681 どおり、SACK もない）。14.9 秒のうち 13.8 秒がこの 10 回の待ちだった |
+| WiFi ファームウェアのカウンタ | `wifi counters`（WLC_GET_PKTCNTS と `counters` iovar）を足した。最初は `counters` が 19 秒目にタイムアウトした。1928 バイトの GET 制御フレームにファームウェアが答えない（Infineon WHD も「大きいバッファを送るとファームウェアがエラーになる」として 1500 バイトで切っている）ので、GET のフレームは 1500 バイトで切り、CDC の長さは答え全体のままにした。答えは version 10（`wl_cnt_ver_ten_t`、848 バイト）。ホスト側で渡したフレームを数えて比べると、受信の数は完全に一致したが、送信は本体が送るだけなら 8212 = 8212、受けるだけ（純粋な ACK だけ）だと 3780 に対して 2434 しか送られず、両方向では 2831 に対して 2538 だった。どれも失敗の数（tx bad、`txfail`、`txnoack`、`txnobuf`）は 0。消えたバイト数は受けるだけで 1 個 62 B（ACK と同じ大きさ）、両方向で 1 個 90 B で、ACK のほかにデータを載せたフレームが 5〜8 個消えていた。`wifi iovar` を足して探すと `ack_ratio = 2`（TCP ACK を間引く機能）があり、0 にすると両方向の echo が **1.65〜1.71 MiB/s**（停止 0、消えるフレーム 0、Mac の順序の乱れ 0）になった。ドライバは WLC_UP のあと `ack_ratio` を 0 にする。再起動後、省電力 on で送信 2.43 MiB/s、受信 2.57 MiB/s、echo 1.70〜1.72 MiB/s（8 MiB × 3）。`rxnobuf`（受信バッファ不足で捨てた受信フレーム）は echo 8 MiB で約 500 回あるが、Mac の再送は 0 で、AP の 802.11 再送で埋まっている |
+| 消費電力（`ack_ratio`） | USB を抜き、本体の Python で電池の電流（BQ27220）を 2 秒ごとに記録した（画面オフ、省電力 on、各段階 90 秒のうち中の約 70 秒）。Mac から決まった時刻表で流し、`ack_ratio` 0 と 2 を交互に 2 回ずつ測った。WiFi 接続中の待機は 141 mA（約 0.58 W）。受信のみ（2.6 MiB/s）は 0 が 184.4 / 185.2 mA、2 が 183.9 / 183.9 mA で、差の +0.9 mA はゲージのばらつきの範囲。両方向の echo は 0 が 229 mA（1.49 + 1.44 MiB/s）、2 が 156 mA（0.16 + 0.16 MiB/s）で、1 MiB あたりの電荷は 0 が 2 の約 1/6。ACK を間引かなくても電力は増えない。76 秒の echo では 1 秒ほどの落ち込みが数回あった（8 MiB の計測では 0 回）。計測用の `/sd/pwr.py` などは終わってから消した |
+| USB コンソールの出力停止 | 上の計測の途中で 1 回、USB コンソールの出力だけが止まった。セッション 47 以降、コマンドは届いて実行される（`tcpecho stop` が効いた）が出力が 1 バイトも返らず、エラーのログもない。ケーブルの挿し直し（リセット）で直った。bulk IN の要求が完了しないまま残ったと考えている。ログは `build/hwlogs/run22/console-hang/`。再現していない |
+
+速度の計測には、Mac 側で一時的な HTTP サーバと echo のスクリプト（どちらも scratchpad）を使い、本体側の `/sd/t.sh` と結果のファイルは終わってから消した。
+
+まだ確かめていないこと: 有線の片方向の速度（`tcpecho` の source/discard）、USB コンソールの出力が止まった原因、ホストモード中の消費電流、USB-A につないだ他の ECM アダプタ、USB コンソールが off のときの Slave → Host（電源を切っているので気づかない。`usbhost check` が要る）、Slave で PC がスリープしたとき（再列挙が 1 回起きるはず）。

@@ -68,6 +68,14 @@ void dwc2_set_force_fs(bool on);          /* next start: full speed only        
 int  dwc2_probe_ids(dwc2_status_t *st);
 /* Register dump (controller must be started). */
 void dwc2_dump_regs(cz_tty_t *t);
+/* Where does the board's Host/Slave switch point?  (dwc2_host.c)  The ID pin
+ * (GOTGCTL.ConIDSts) is not reliable on the Cardputer Zero (it reads high,
+ * low and high again in the first 150 ms on Slave), so the answer is the
+ * hub: in host mode with port power, the always-powered GL852G shows up as
+ * a connection within milliseconds on Host; on Slave a PC (also a host)
+ * never does.  Call with the core powered and reset; leaves it reset with
+ * the force-mode bits clear.  1 = Host, 0 = Slave, <0 error.               */
+int  dwc2_switch_probe(void);
 
 #ifdef CZ_DWC2_HOST_TEST
 void      dwc2_test_worker_step(void);   /* one wake-up of the worker thread */

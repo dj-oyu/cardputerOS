@@ -49,7 +49,7 @@ static struct {
     char date1[32], date2[32];
     char net[64], bat[32];
     int  bars, bat_pct;
-    bool bat_chg, net_on;
+    bool bat_chg, net_on, wired;
     u64  next_status_ms;
 } st;
 
@@ -329,6 +329,32 @@ static void draw_clock(void)
     ak_text_fit(INFO_X, 36, st.date2, CZ_LCD_WIDTH - INFO_X - 6, &cz_font_8x16, t->dim, t->bg);
 }
 
+/* The network line (draw_status): icon, then text in the 6x8 font. */
+#define NET_TX (INFO_X + 27)
+#define NET_W  (CZ_LCD_WIDTH - NET_TX - 4)
+
+static bool net_fits(const char *label, const char *ip)
+{
+    const cz_font_t *f = &cz_font_6x8;
+    return cz_gfx_text_width(label, f) + cz_gfx_text_width("  ", f) + cz_gfx_text_width(ip, f) <= NET_W;
+}
+
+/* "label  address": shorten the label (a long SSID), never the address. */
+static void net_text(char *out, size_t n, const char *label, const char *ip)
+{
+    char lb[40];
+    const char *l = label;
+    for (int chars = (int)strlen(label) - 1; !net_fits(l, ip); chars--) {
+        if (chars < 4) {
+            snprintf(out, n, "%s", ip);
+            return;
+        }
+        ak_fit(lb, sizeof lb, label, chars);
+        l = lb;
+    }
+    snprintf(out, n, "%s  %s", l, ip);
+}
+
 static bool update_status(void)
 {
     char net[64], bat[32];
@@ -344,17 +370,22 @@ static bool update_status(void)
     } else if (AK_HAVE(cz_wifi_status)) {
         have_wifi = cz_wifi_status(&ws) >= 0;   /* never blocks (wifi_manager) */
     }
-    if (have_wifi && ws.state == CZ_WIFI_CONNECTED) {
+    bool wired = have_ip && ak_net_wired();
+    if (wired) {                      /* the default route: see cz_net_info */
+        on = true;
+        bars = 4;
+        net_text(net, sizeof net, net_fits("Wired LAN", ip) ? "Wired LAN" : "Wired", ip);
+    } else if (have_wifi && ws.state == CZ_WIFI_CONNECTED) {
         on = true;
         bars = ak_rssi_bars(ws.rssi);
         if (have_ip)
-            snprintf(net, sizeof net, "%s  %s", ws.ssid, ip);
+            net_text(net, sizeof net, ws.ssid, ip);
         else
             snprintf(net, sizeof net, "%s  (no IP yet)", ws.ssid);
     } else if (have_ip) {
         on = true;
         bars = 4;
-        snprintf(net, sizeof net, "Network  %s", ip);
+        net_text(net, sizeof net, "Network", ip);
     } else if (have_wifi && ws.state == CZ_WIFI_CONNECTING) {
         bars = 0;
         snprintf(net, sizeof net, "Connecting...");
@@ -380,13 +411,14 @@ static bool update_status(void)
         snprintf(bat, sizeof bat, "Battery n/a");
     }
     bool ch = strcmp(net, st.net) || strcmp(bat, st.bat) || bars != st.bars || pct != st.bat_pct ||
-              chg != st.bat_chg || on != st.net_on;
+              chg != st.bat_chg || on != st.net_on || wired != st.wired;
     strcpy(st.net, net);
     strcpy(st.bat, bat);
     st.bars = bars;
     st.bat_pct = pct;
     st.bat_chg = chg;
     st.net_on = on;
+    st.wired = wired;
     return ch;
 }
 
@@ -394,11 +426,14 @@ static void draw_status(void)
 {
     const cz_theme_t *t = T();
     int y = 57;
-    int tx = INFO_X + 27;
+    int tx = NET_TX;
     cz_gfx_fill_rect(INFO_X, y - 2, CZ_LCD_WIDTH - INFO_X, 28, t->bg);
     cz_color_t off = ak_blend(t->dim, t->bg, 90);
-    ak_draw_bars(INFO_X + 3, y - 1, st.bars < 0 ? 0 : st.bars, st.net_on ? t->accent : t->dim, off);
-    ak_text_fit(tx, y + 1, st.net, CZ_LCD_WIDTH - tx - 4, &cz_font_6x8, st.net_on ? t->fg : t->dim, t->bg);
+    if (st.wired)
+        ak_draw_wired(INFO_X + 2, y - 1, t->accent);
+    else
+        ak_draw_bars(INFO_X + 3, y - 1, st.bars < 0 ? 0 : st.bars, st.net_on ? t->accent : t->dim, off);
+    ak_text_fit(tx, y + 1, st.net, NET_W, &cz_font_6x8, st.net_on ? t->fg : t->dim, t->bg);
     ak_draw_battery(INFO_X, y + 13, st.bat_pct, st.bat_chg, st.bat_pct >= 0 ? t->fg : t->dim, t->bg);
     ak_text_fit(tx, y + 15, st.bat, CZ_LCD_WIDTH - tx - 4, &cz_font_6x8, st.bat_pct >= 0 ? t->fg : t->dim,
                 t->bg);

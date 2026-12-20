@@ -83,6 +83,18 @@ void ak_draw_bars(int x, int y, int bars, cz_color_t on, cz_color_t off)
     }
 }
 
+/* three boxes on a line: a wired network */
+void ak_draw_wired(int x, int y, cz_color_t c)
+{
+    cz_gfx_fill_rect(x + 5, y, 5, 4, c);
+    cz_gfx_fill_rect(x + 7, y + 4, 1, 1, c);
+    cz_gfx_fill_rect(x + 2, y + 5, 11, 1, c);
+    cz_gfx_fill_rect(x + 2, y + 6, 1, 1, c);
+    cz_gfx_fill_rect(x + 12, y + 6, 1, 1, c);
+    cz_gfx_fill_rect(x, y + 7, 5, 4, c);
+    cz_gfx_fill_rect(x + 10, y + 7, 5, 4, c);
+}
+
 void ak_draw_lock(int x, int y, cz_color_t c)
 {
     cz_gfx_round_rect(x + 1, y, 6, 6, 2, c, false);

@@ -120,6 +120,26 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
     return T_WORKER;
 }
 
+/* ---------------------------------------------- host-mode role (dwc2_host.c) */
+/* The board's Host/Slave switch stays on Slave here (the model's ID pin is
+ * high): the device side may always take the controller. */
+static int role_owner;
+int dwc2_role_take(int role)
+{
+    if (role_owner && role_owner != role)
+        return -CZ_EBUSY;
+    role_owner = role;
+    return 0;
+}
+void dwc2_role_give(int role)
+{
+    CHECK(role_owner == role, "role %d given back by %d", role_owner, role);
+    role_owner = 0;
+}
+void dwc2_role_id_event(bool host_side) { CHECK(0, "ID pin event (host side %d) on Slave", host_side); }
+int dwc2_switch_probe(void) { return 0; }        /* no hub: the switch is on Slave */
+void dwc2_role_host_lost(void) { }                /* suspend / disconnect: the role manager probes */
+
 /* ------------------------------------------------------------- IRQ + worker */
 static cz_irq_handler_t irq_fn;
 static void *irq_arg;
