@@ -46,7 +46,7 @@ _Static_assert(CZ_MMAL_MSG_MAX_PAYLOAD == CZ_MMAL_MSG_MAX_SIZE - 24, "payload ca
 #define CZ_MMAL_PARAM_SPACE_U32  96    /* MMAL_WORKER_PORT_PARAMETER_SPACE  */
 #define CZ_MMAL_SHORT_DATA       128   /* MMAL_VC_SHORT_DATA                */
 #define CZ_MMAL_EVENT_SPACE      256   /* MMAL_WORKER_EVENT_SPACE           */
-#define CZ_MMAL_TIME_UNKNOWN     ((i64)1 << 63) /* MMAL_TIME_UNKNOWN       */
+#define CZ_MMAL_TIME_UNKNOWN     ((i64)(1ULL << 63)) /* MMAL_TIME_UNKNOWN  */
 
 /* ---- wire enums -----------------------------------------------------------
  * Values are the published protocol numbers; they must never be renumbered. */
@@ -584,6 +584,7 @@ typedef enum {
     CZ_MM_IN_FORMAT_CHANGED,   /* output geometry changed - reconfigure there */
     CZ_MM_IN_EOS,              /* stream end                                  */
     CZ_MM_IN_EVENT,            /* any other event fourcc (see cz_mmal_last_event) */
+    CZ_MM_IN_OTHER_PORT,       /* buffer returned for a sibling port (e.g. input) */
 } cz_mm_incoming_t;
 
 /* Move one buffer toward the VPU with BUFFER_FROM_HOST:

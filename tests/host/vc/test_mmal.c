@@ -12,6 +12,7 @@
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <cz/mmal.h>
+#include <cz/video.h>
 #include "vc_priv.h"          /* VC_SVC_MSG_MAX: received frames must not truncate */
 #include "mock_vpu.h"
 #include "mock_mmal.h"
@@ -884,6 +885,36 @@ static void mm_concurrent_sessions(void)
     CHECK(!cz_mmal_is_open(), "service closed after all concurrent sessions exit");
 }
 
+static void mm_jpeg_decode_e2e(void)
+{
+    /* 3-chunk JPEG payload (~200 KiB > 2 * 80 KiB) exercises multi-chunk
+     * CZ_MM_IN_OTHER_PORT flow control, FORMAT_CHANGED output reconfig,
+     * I420->RGB565 letterbox, and strict DMA vs heap free separation. */
+    static u8 fake_jpg[200u * 1024u];
+    fake_jpg[0] = 0xFF; fake_jpg[1] = 0xD8;
+    fake_jpg[sizeof(fake_jpg) - 2] = 0xFF; fake_jpg[sizeof(fake_jpg) - 1] = 0xD9;
+    static u16 rgb[64 * 48];
+    memset(rgb, 0xA5, sizeof rgb);
+
+    mmock_jpeg_sim(true, false);
+    int r = cz_video_decode_jpeg(fake_jpg, sizeof fake_jpg, rgb, 64, 48, 64);
+    CHECK(r == 0, "jpeg 3-chunk decode succeeds (%d)", r);
+    CHECK(mmock_jpeg_chunks_seen() == 3u, "jpeg sent all 3 chunks (%u)", mmock_jpeg_chunks_seen());
+    CHECK(!cz_mmal_is_open(), "jpeg decode closes MMAL session cleanly");
+
+    /* Error path: VPU returns EIO on output frame; must clean up without hang
+     * or DMA/heap free mismatch, and a subsequent decode must still succeed. */
+    mmock_jpeg_sim(true, true);
+    r = cz_video_decode_jpeg(fake_jpg, sizeof fake_jpg, rgb, 64, 48, 64);
+    CHECK(r < 0, "jpeg VPU EIO fails cleanly (%d)", r);
+    CHECK(!cz_mmal_is_open(), "jpeg error teardown closes MMAL session cleanly");
+
+    mmock_jpeg_sim(true, false);
+    r = cz_video_decode_jpeg(fake_jpg, sizeof fake_jpg, rgb, 64, 48, 64);
+    CHECK(r == 0, "jpeg recovery decode after error succeeds (%d)", r);
+    mmock_jpeg_sim(false, false);
+}
+
 void test_mmal(void)
 {
 #define MMSEC(name) if (shim_verbose) fprintf(stderr, "-- mmal:%s\n", #name)
@@ -901,6 +932,7 @@ void test_mmal(void)
     MMSEC(timeout);        mm_timeout();
     MMSEC(teardown_repeat); mm_teardown_repeat();
     MMSEC(concurrent);     mm_concurrent_sessions();
+    MMSEC(jpeg_e2e);       mm_jpeg_decode_e2e();
     shim_idle_hook = NULL;                    /* leave nothing armed         */
     mmock_detach();
 }

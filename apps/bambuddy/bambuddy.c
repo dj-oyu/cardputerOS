@@ -65,6 +65,23 @@ static const char *state_color_name(const char *state, cz_color_t *fg, cz_color_
 }
 
 /* ------------------------------------------------------------ fetch ------ */
+static size_t parse_content_length(const u8 *hdr, size_t hlen)
+{
+    for (size_t i = 0; i + 16 < hlen; i++) {
+        if ((hdr[i] == 'C' || hdr[i] == 'c') &&
+            (hdr[i + 7] == '-') &&
+            (hdr[i + 8] == 'L' || hdr[i + 8] == 'l') &&
+            strncasecmp((const char *)hdr + i, "Content-Length:", 15) == 0) {
+            const char *p = (const char *)hdr + i + 15;
+            while (*p == ' ' || *p == '\t') p++;
+            size_t v = 0;
+            while (*p >= '0' && *p <= '9') { v = v * 10u + (size_t)(*p - '0'); p++; }
+            return v;
+        }
+    }
+    return 0;
+}
+
 /* One HTTP GET. Returns a cz_malloc'ed body (caller frees) or NULL. */
 static u8 *http_get_raw(const char *host, int port, const char *path,
                         size_t max_bytes, size_t *out_len)
@@ -82,23 +99,30 @@ static u8 *http_get_raw(const char *host, int port, const char *path,
     u8 *body = NULL;
     if (rl > 0 && cz_tcp_connect(host, (u16)port, 4000, &sk) == 0) {
         if (cz_sock_write(sk, req, (size_t)rl) == rl) {
-            size_t n = 0;
+            size_t n = 0, clen = 0;
+            u8 *hdr_end = NULL;
             while (n < max_bytes) {
                 ssize_t r = cz_sock_read(sk, buf + n, max_bytes - n, 3500);
                 if (r <= 0)
                     break;
                 n += (size_t)r;
-            }
-            u8 *hdr_end = NULL;
-            for (size_t i = 3; i < n; i++) {
-                if (memcmp(buf + i - 3, "\r\n\r\n", 4) == 0) {
-                    hdr_end = buf + i + 1;
-                    break;
+                if (!hdr_end && n >= 4) {
+                    for (size_t i = 3; i < n; i++) {
+                        if (memcmp(buf + i - 3, "\r\n\r\n", 4) == 0) {
+                            hdr_end = buf + i + 1;
+                            clen = parse_content_length(buf, (size_t)(hdr_end - buf));
+                            break;
+                        }
+                    }
                 }
+                if (hdr_end && clen > 0 && n - (size_t)(hdr_end - buf) >= clen)
+                    break;
             }
             bool ok_status = n >= 12 && strncmp((char *)buf, "HTTP/1.", 7) == 0 && buf[9] == '2';
             if (hdr_end && ok_status) {
                 size_t bl = n - (size_t)(hdr_end - buf);
+                if (clen > 0 && bl > clen)
+                    bl = clen;
                 if (bl > 0) {
                     body = (u8 *)cz_malloc(bl + 1);
                     if (body) {
@@ -132,6 +156,7 @@ static int poll_camera(void)
     snprintf(path, sizeof path, "/api/v1/printers/%s/camera/snapshot", pid);
     size_t jlen = 0;
     u8 *jpg = http_get_raw(host, port, path, BB_CAM_MAX, &jlen);
+    CZ_LOGI(BB_TAG, "cam snapshot: %u bytes", (unsigned)jlen);
     if (!jpg || jlen < 16u) {
         cz_free(jpg);
         s_cam_ok = false;
@@ -502,6 +527,29 @@ CZ_APP(bambuddy, .title = "Bambuddy", .main = bambuddy_main, .glyph = 'B',
        .color = CZ_RGB(255, 120, 40), .order = 30);
 
 /* ------------------------------------------------------------- shell ----- */
+static int cmd_camfetch(cz_tty_t *tty)
+{
+    s_demo = false;
+    char url[96], host[96], path[96];
+    int port, poll_s;
+    settings_load(url, sizeof url, &poll_s);
+    if (bb_split_url(url, host, sizeof host, &port) != 0) {
+        cz_tty_printf(tty, "bambuddy camfetch: bad url\n");
+        return 1;
+    }
+    const char *pid = (s_np > 0 && s_printers[s_sel].id[0]) ? s_printers[s_sel].id : "1";
+    snprintf(path, sizeof path, "/api/v1/printers/%s/camera/snapshot", pid);
+    u64 t0 = cz_time_us();
+    size_t jlen = 0;
+    u8 *jpg = http_get_raw(host, port, path, BB_CAM_MAX, &jlen);
+    u64 ms = (cz_time_us() - t0) / 1000u;
+    cz_tty_printf(tty, "bambuddy camfetch: bytes=%u (%llu ms) hdr=%02x%02x\n",
+                  (unsigned)jlen, (unsigned long long)ms,
+                  (jpg && jlen >= 2) ? jpg[0] : 0, (jpg && jlen >= 2) ? jpg[1] : 0);
+    cz_free(jpg);
+    return (jpg && jlen >= 16u) ? 0 : 1;
+}
+
 static int cmd_bambuddy(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc > 1 ? argv[1] : "open";
@@ -528,6 +576,8 @@ static int cmd_bambuddy(cz_tty_t *tty, int argc, char **argv)
                       s_np, s_status_path, line, s_offline ? " (fetch failed)" : "");
         return s_offline ? 1 : 0;
     }
+    if (strcmp(sub, "camfetch") == 0)
+        return cmd_camfetch(tty);
     if (strcmp(sub, "camtest") == 0) {
         s_demo = false;
         u64 t0 = cz_time_us();

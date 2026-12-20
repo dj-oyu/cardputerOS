@@ -72,3 +72,9 @@ u32  mmock_fail_last_type(void);
 /* Unsolicited-message knob (event + stale reply before the real one).   */
 void mmock_inject_unsolicited(void);
 unsigned mmock_injected_frames(void);
+
+/* ril.image_decode streaming simulation: returns input buffers as
+ * BUFFER_TO_HOST, emits FORMAT_CHANGED (32x32 I420) on first chunk, and emits
+ * a decoded I420 frame (or MMAL_EIO if fail_midway) on EOS. */
+void mmock_jpeg_sim(bool enable, bool fail_midway);
+unsigned mmock_jpeg_chunks_seen(void);

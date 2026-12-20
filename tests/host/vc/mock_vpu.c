@@ -293,6 +293,17 @@ int mock_step(void)
                                  (const u8 *)m_rx_slot + (m_rx_pos & VC_SLOT_MASK) +
                                  sizeof(cz_vc_header_t), size);
                 break;
+            case VC_MSG_BULK_TX:
+            case VC_MSG_BULK_RX:
+                if (size >= 8) {
+                    u32 pl[2];
+                    memcpy(pl, m_rx_slot + (m_rx_pos & VC_SLOT_MASK) + sizeof(cz_vc_header_t), 8);
+                    int actual = (int)pl[1];
+                    unsigned rtype = (type == VC_MSG_BULK_TX) ? VC_MSG_BULK_TX_DONE
+                                                              : VC_MSG_BULK_RX_DONE;
+                    mock_send(VC_MAKE_MSG(rtype, MOCK_PORT, src), &actual, sizeof(actual));
+                }
+                break;
             default:
                 break;
             }

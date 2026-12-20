@@ -113,6 +113,20 @@ u32  mmock_buffer_payload_in_msg(void) { return W.post_payload; }
 u32  mmock_buffer_length(void) { return W.post_length; }
 const u8 *mmock_buffer_short_data(void) { return W.have_post ? W.post_short : NULL; }
 unsigned mmock_injected_frames(void) { return W.injected; }
+
+static bool g_jpg_sim;
+static bool g_jpg_fail;
+static unsigned g_jpg_chunks;
+static bool g_jpg_fmt_sent;
+
+void mmock_jpeg_sim(bool enable, bool fail_midway)
+{
+    g_jpg_sim = enable;
+    g_jpg_fail = fail_midway;
+    g_jpg_chunks = 0;
+    g_jpg_fmt_sent = false;
+}
+unsigned mmock_jpeg_chunks_seen(void) { return g_jpg_chunks; }
 const u8 *mmock_extradata_pattern(unsigned *len)
 {
     if (len)
@@ -620,20 +634,23 @@ static void h_param_get(unsigned dst, u32 ctx, const cz_mm_msg_t *m, unsigned si
  * make the client's posting path meaningful on the host suite.             */
 static void h_post(unsigned dstport, const cz_mm_msg_t *m, unsigned size)
 {
-    (void)dstport;
     CHECK(size >= sizeof(cz_mm_header_t) + offsetof(cz_mm_buffer_msg_t, short_data),
           "BUFFER_FROM_HOST frame %u bytes", size);
     const cz_mm_buffer_msg_t *b = &m->u.buffer_from_host;
     CHECK(b->drvbuf.magic == CZ_MMAL_MAGIC, "buffer drvbuf magic 0x%08x",
           (unsigned)b->drvbuf.magic);
-    CHECK(comp_find(b->drvbuf.component_handle) != NULL,
+    struct comp_rec *c = comp_find(b->drvbuf.component_handle);
+    struct port_rec *p = port_by_handle(b->drvbuf.port_handle);
+    CHECK(c != NULL,
           "buffer for unknown component 0x%x", (unsigned)b->drvbuf.component_handle);
-    CHECK(port_by_handle(b->drvbuf.port_handle) != NULL,
+    CHECK(p != NULL,
           "buffer for unknown port 0x%x", (unsigned)b->drvbuf.port_handle);
     CHECK(b->payload_in_message <= CZ_MMAL_SHORT_DATA,
           "payload_in_message %u over short-data cap", b->payload_in_message);
-    CHECK(b->buffer_header.length <= CZ_MMAL_SHORT_DATA,
-          "short buffer length %u over cap", b->buffer_header.length);
+    if (b->payload_in_message > 0) {
+        CHECK(b->buffer_header.length <= CZ_MMAL_SHORT_DATA,
+              "short buffer length %u over cap", b->buffer_header.length);
+    }
     W.post_count++;
     W.post_comp = b->drvbuf.component_handle;
     W.post_port = b->drvbuf.port_handle;
@@ -641,6 +658,63 @@ static void h_post(unsigned dstport, const cz_mm_msg_t *m, unsigned size)
     W.post_length = b->buffer_header.length;
     memcpy(W.post_short, b->short_data, sizeof W.post_short);
     W.have_post = true;
+
+    if (g_jpg_sim && c && p && strcmp(c->name, "ril.image_decode") == 0 &&
+        p->type == CZ_MMAL_PORT_INPUT) {
+        g_jpg_chunks++;
+        /* 1. Return the input buffer (triggers CZ_MM_IN_OTHER_PORT). */
+        cz_mm_msg_t ret;
+        memset(&ret, 0, sizeof ret);
+        ret.h.magic = CZ_MMAL_MAGIC;
+        ret.h.type = CZ_MM_MSG_BUFFER_TO_HOST;
+        ret.h.context = b->drvbuf.client_context;
+        ret.h.status = CZ_MM_STATUS_SUCCESS;
+        ret.u.buffer_from_host.drvbuf = b->drvbuf;
+        ret.u.buffer_from_host.buffer_header = b->buffer_header;
+        ret.u.buffer_from_host.buffer_header.length = 0;
+        mock_send_data(dstport, &ret, sizeof(ret.h) + sizeof(ret.u.buffer_from_host));
+
+        /* 2. On first chunk, emit FORMAT_CHANGED (32x32 I420). */
+        if (!g_jpg_fmt_sent) {
+            g_jpg_fmt_sent = true;
+            cz_mm_msg_t ev;
+            memset(&ev, 0, sizeof ev);
+            ev.h.magic = CZ_MMAL_MAGIC;
+            ev.h.type = CZ_MM_MSG_EVENT_TO_HOST;
+            ev.h.status = CZ_MM_STATUS_SUCCESS;
+            ev.u.event_to_host.cmd = CZ_MMAL_EVENT_FORMAT_CHANGED;
+            cz_mm_fmt_changed_t fc;
+            memset(&fc, 0, sizeof fc);
+            fc.buffer_size_min = 32u * 32u * 3u / 2u;
+            fc.buffer_num_min = 1;
+            fc.buffer_size_recommended = 32u * 32u * 3u / 2u;
+            fc.buffer_num_recommended = 1;
+            fc.format.type = CZ_MMAL_ES_VIDEO;
+            fc.format.encoding = CZ_MMAL_ENC_I420;
+            fc.es.video.width = 32;
+            fc.es.video.height = 32;
+            fc.es.video.crop.width = 32;
+            fc.es.video.crop.height = 32;
+            ev.u.event_to_host.length = offsetof(cz_mm_fmt_changed_t, extradata);
+            memcpy(ev.u.event_to_host.data, &fc, ev.u.event_to_host.length);
+            mock_send_data(dstport, &ev, sizeof(ev.h) + sizeof(ev.u.event_to_host));
+        }
+
+        /* 3. On EOS chunk, emit decoded output frame (or EIO if fail_midway). */
+        if (b->buffer_header.flags & CZ_MMAL_BH_FLAG_EOS) {
+            u32 out_h = mmock_port_handle(c->handle, CZ_MMAL_PORT_OUTPUT, 0);
+            cz_mm_msg_t frm;
+            memset(&frm, 0, sizeof frm);
+            frm.h.magic = CZ_MMAL_MAGIC;
+            frm.h.type = CZ_MM_MSG_BUFFER_TO_HOST;
+            frm.h.status = g_jpg_fail ? CZ_MM_STATUS_EIO : CZ_MM_STATUS_SUCCESS;
+            frm.u.buffer_from_host.drvbuf.magic = CZ_MMAL_MAGIC;
+            frm.u.buffer_from_host.drvbuf.component_handle = c->handle;
+            frm.u.buffer_from_host.drvbuf.port_handle = out_h;
+            frm.u.buffer_from_host.buffer_header.length = g_jpg_fail ? 0u : (32u * 32u * 3u / 2u);
+            mock_send_data(dstport, &frm, sizeof(frm.h) + sizeof(frm.u.buffer_from_host));
+        }
+    }
 }
 
 static int mm_on_data(unsigned dstport, const u8 *payload, unsigned size)

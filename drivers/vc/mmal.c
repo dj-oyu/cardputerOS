@@ -324,9 +324,12 @@ static int mmal_rpc(u32 type, const void *payload, unsigned plen,
     /* Match on (type, context); anything else is drained. */
     u64 deadline = cz_time_ms() + (timeout_ms > 0 ? (u64)timeout_ms : MM_SYNC_MS);
     for (;;) {
-        long left = (long)(deadline - cz_time_ms());
-        if (left <= 0)
-            left = 1;
+        u64 now = cz_time_ms();
+        if (now >= deadline) {
+            cz_mutex_unlock(&mm.lock);
+            return -CZ_ETIMEDOUT;
+        }
+        long left = (long)(deadline - now);
         int n = cz_vchiq_recv(mm.handle, reply, sizeof(cz_mm_msg_t), NULL,
                               (int)left);
         if (n >= (int)(sizeof(cz_mm_header_t) + reply_payload)) {
@@ -1079,6 +1082,11 @@ static int mm_take_buffer(cz_mmal_port_t *port, const cz_mm_msg_t *m,
         return -CZ_EPROTO;
     }
     if (b->drvbuf.port_handle != port->handle) {
+        if (b->drvbuf.component_handle == port->component->handle) {
+            if (hdr)
+                cz_mmal_buffer_parse_wire(&b->buffer_header, hdr);
+            return CZ_MM_IN_OTHER_PORT;
+        }
         CZ_LOGW(MM_TAG, "buffer for port 0x%x arrived on port 0x%x - dropped",
                 b->drvbuf.port_handle, port->handle);
         return 0;                       /* keep waiting for ours             */

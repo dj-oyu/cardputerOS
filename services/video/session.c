@@ -315,7 +315,7 @@ int cz_video_open(cz_video_session_t **out, int present)
 
 fail:
     vid_free_out(&g_sess);
-    cz_free(g_sess.in_dma);
+    cz_dma_free(g_sess.in_dma);
     g_sess.in_dma = NULL;
     cz_mmal_component_destroy(g_sess.comp);
     cz_mmal_session_release();
@@ -332,7 +332,7 @@ void cz_video_close(cz_video_session_t *s)
     (void)cz_mmal_port_disable(s->in);
     vid_free_out(s);
     if (s->in_dma) {
-        cz_free(s->in_dma);
+        cz_dma_free(s->in_dma);
         s->in_dma = NULL;
     }
     cz_mmal_component_destroy(s->comp);
@@ -417,7 +417,7 @@ static int vid_take_frame(cz_video_session_t *s, cz_i420_t *img, bool *eos, int 
     if (dst)
         cz_dcache_invalidate(dst, s->out_size);
     int w = cz_mmal_port_wait(s->out, &hdr, dst, s->out_size, &fc, left_ms);
-    if (w == 0)
+    if (w == 0 || w == CZ_MM_IN_OTHER_PORT)
         return 1;                       /* traffic for another port           */
     if (w == CZ_MM_IN_FORMAT_CHANGED) {
         (void)fc;

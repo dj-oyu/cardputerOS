@@ -105,9 +105,46 @@ static int plat = CZ_PLATFORM_HW;
 cz_platform_t cz_platform(void) { return (cz_platform_t)plat; }
 void shim_platform(int p) { plat = p; }
 
-/* The DMA pool: the driver keeps its slot ring for the whole session on
- * purpose (detect_leaks=0 in run.sh).                                     */
+/* Separate DMA pool vs general heap tracking: mirrors CardputerOS's TLSF
+ * heap where calling cz_free() on a cz_dma_alloc() pointer panics immediately. */
+#define SHIM_MAX_PTRS 256
+static pthread_mutex_t g_alloc_lock = PTHREAD_MUTEX_INITIALIZER;
+static void *g_dma_ptrs[SHIM_MAX_PTRS];
+static void *g_heap_ptrs[SHIM_MAX_PTRS];
 static size_t dma_bytes;
+
+static void ptr_add(void **tbl, void *p)
+{
+    if (!p) return;
+    pthread_mutex_lock(&g_alloc_lock);
+    for (int i = 0; i < SHIM_MAX_PTRS; i++) {
+        if (!tbl[i]) { tbl[i] = p; pthread_mutex_unlock(&g_alloc_lock); return; }
+    }
+    pthread_mutex_unlock(&g_alloc_lock);
+}
+
+static bool ptr_remove(void **tbl, void *p)
+{
+    if (!p) return false;
+    pthread_mutex_lock(&g_alloc_lock);
+    for (int i = 0; i < SHIM_MAX_PTRS; i++) {
+        if (tbl[i] == p) { tbl[i] = NULL; pthread_mutex_unlock(&g_alloc_lock); return true; }
+    }
+    pthread_mutex_unlock(&g_alloc_lock);
+    return false;
+}
+
+static bool ptr_has(void **tbl, void *p)
+{
+    if (!p) return false;
+    pthread_mutex_lock(&g_alloc_lock);
+    for (int i = 0; i < SHIM_MAX_PTRS; i++) {
+        if (tbl[i] == p) { pthread_mutex_unlock(&g_alloc_lock); return true; }
+    }
+    pthread_mutex_unlock(&g_alloc_lock);
+    return false;
+}
+
 void *cz_dma_alloc(size_t size, size_t align)
 {
     void *p = NULL;
@@ -117,7 +154,59 @@ void *cz_dma_alloc(size_t size, size_t align)
         return NULL;
     memset(p, 0, size);
     dma_bytes += size;
+    ptr_add(g_dma_ptrs, p);
     return p;
 }
-void cz_dma_free(void *p) { free(p); }
+
+void cz_dma_free(void *p)
+{
+    if (!p) return;
+    if (ptr_has(g_heap_ptrs, p)) {
+        fprintf(stderr, "FATAL: cz_dma_free() called on heap pointer %p!\n", p);
+        abort();
+    }
+    ptr_remove(g_dma_ptrs, p);
+    free(p);
+}
+
+void *cz_malloc(size_t size)
+{
+    void *p = malloc(size ? size : 1);
+    ptr_add(g_heap_ptrs, p);
+    return p;
+}
+
+void *cz_calloc(size_t n, size_t size)
+{
+    void *p = calloc(n ? n : 1, size ? size : 1);
+    ptr_add(g_heap_ptrs, p);
+    return p;
+}
+
+void *cz_memalign(size_t align, size_t size)
+{
+    void *p = NULL;
+    if (align < sizeof(void *))
+        align = sizeof(void *);
+    if (posix_memalign(&p, align, size ? size : 1) != 0)
+        return NULL;
+    ptr_add(g_heap_ptrs, p);
+    return p;
+}
+
+void cz_free(void *p)
+{
+    if (!p) return;
+    if (ptr_has(g_dma_ptrs, p)) {
+        fprintf(stderr, "FATAL: cz_free() called on cz_dma_alloc() pointer %p!\n", p);
+        abort();
+    }
+    ptr_remove(g_heap_ptrs, p);
+    free(p);
+}
+
+void cz_dcache_invalidate(void *addr, size_t len) { (void)addr; (void)len; }
+void cz_dcache_clean(const void *addr, size_t len) { (void)addr; (void)len; }
+void cz_dcache_clean_invalidate(const void *addr, size_t len) { (void)addr; (void)len; }
+
 size_t shim_dma_bytes(void) { return dma_bytes; }

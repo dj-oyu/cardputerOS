@@ -1,15 +1,18 @@
 // Formal model of generic MMAL component/port lifecycle, multi-caller session
-// mutual exclusion (e.g. UI camera thread + shell H.264/probe thread), and DMA
-// buffer ownership across ARM <-> VideoCore IV.
+// mutual exclusion (e.g. UI camera thread + shell H.264/probe thread),
+// multi-chunk input flow control (ril.image_decode), FORMAT_CHANGED reconfig,
+// and DMA buffer ownership across ARM <-> VideoCore IV.
 //
 // Invariants:
 //   - inv_single_session_owner:      at most one caller owns the VCHIQ MMAL FIFO;
 //                                    components/buffers exist only while owned
 //   - inv_no_close_while_referenced: service stays open while initRefs > 0 or compAlive
 //   - inv_buffer_conservation:       ARM-owned + VPU-in-flight == TOTAL_BUFS
+//   - inv_input_bound:               0 <= inFlightIn <= MAX_IN_BUFS (strict 1-in-flight)
 //   - inv_no_uaf_on_destroy:         component cannot be destroyed while VPU holds any buffer
 module mmal_pipeline {
   pure val TOTAL_BUFS = 2
+  pure val MAX_IN_BUFS = 1
 
   var serviceOpen: bool
   var initRefs: int
@@ -20,6 +23,8 @@ module mmal_pipeline {
   var tunneled: bool
   var armOwned: int
   var vpuInFlight: int
+  var inFlightIn: int       // input DMA chunks currently owned by VPU
+  var outReconfigPending: bool
   var flushRequested: bool
 
   action init = all {
@@ -32,6 +37,8 @@ module mmal_pipeline {
     tunneled' = false,
     armOwned' = TOTAL_BUFS,
     vpuInFlight' = 0,
+    inFlightIn' = 0,
+    outReconfigPending' = false,
     flushRequested' = false,
   }
 
@@ -47,6 +54,8 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = flushRequested,
   }
 
@@ -66,6 +75,8 @@ module mmal_pipeline {
       tunneled' = false,
       armOwned' = armOwned,
       vpuInFlight' = 0,
+      inFlightIn' = 0,
+      outReconfigPending' = false,
       flushRequested' = false,
     }
   }
@@ -82,6 +93,8 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = flushRequested,
   }
 
@@ -98,6 +111,8 @@ module mmal_pipeline {
       tunneled' = tunneled,
       armOwned' = armOwned,
       vpuInFlight' = vpuInFlight,
+      inFlightIn' = inFlightIn,
+      outReconfigPending' = outReconfigPending,
       flushRequested' = flushRequested,
     }
   }
@@ -115,6 +130,8 @@ module mmal_pipeline {
     tunneled' = false,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = 0,
+    outReconfigPending' = false,
     flushRequested' = false,
   }
 
@@ -131,6 +148,8 @@ module mmal_pipeline {
     tunneled' = true,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = flushRequested,
   }
 
@@ -147,6 +166,8 @@ module mmal_pipeline {
     tunneled' = false,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = flushRequested,
   }
 
@@ -162,6 +183,8 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = flushRequested,
   }
 
@@ -177,14 +200,18 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = false,
     flushRequested' = false,
   }
 
+  // Output buffer queue & return
   action submitBuffer = all {
     compAlive,
     compEnabled,
     portEnabled,
     not(flushRequested),
+    not(outReconfigPending),
     armOwned > 0,
     serviceOpen' = serviceOpen,
     initRefs' = initRefs,
@@ -195,6 +222,8 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned - 1,
     vpuInFlight' = vpuInFlight + 1,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = flushRequested,
   }
 
@@ -209,7 +238,67 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned + 1,
     vpuInFlight' = vpuInFlight - 1,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = flushRequested,
+  }
+
+  // Multi-chunk input feed & CZ_MM_IN_OTHER_PORT return (strict MAX_IN_BUFS bound)
+  action feedInputChunk = all {
+    compAlive,
+    compEnabled,
+    portEnabled,
+    not(flushRequested),
+    inFlightIn < MAX_IN_BUFS,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
+    compAlive' = compAlive,
+    compEnabled' = compEnabled,
+    portEnabled' = portEnabled,
+    tunneled' = tunneled,
+    armOwned' = armOwned,
+    vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn + 1,
+    outReconfigPending' = outReconfigPending,
+    flushRequested' = flushRequested,
+  }
+
+  action returnInputChunk = all {
+    inFlightIn > 0,
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
+    compAlive' = compAlive,
+    compEnabled' = compEnabled,
+    portEnabled' = portEnabled,
+    tunneled' = tunneled,
+    armOwned' = armOwned,
+    vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn - 1,
+    outReconfigPending' = outReconfigPending,
+    flushRequested' = flushRequested,
+  }
+
+  // Output FORMAT_CHANGED event -> must disable & re-enable output port
+  action emitFormatChanged = all {
+    compAlive,
+    compEnabled,
+    portEnabled,
+    not(flushRequested),
+    not(outReconfigPending),
+    serviceOpen' = serviceOpen,
+    initRefs' = initRefs,
+    sessionOwner' = sessionOwner,
+    compAlive' = compAlive,
+    compEnabled' = compEnabled,
+    portEnabled' = portEnabled,
+    tunneled' = tunneled,
+    armOwned' = armOwned,
+    vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = true,
+    flushRequested' = true,
   }
 
   action requestPortDisable = all {
@@ -225,6 +314,8 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned,
     vpuInFlight' = vpuInFlight,
+    inFlightIn' = inFlightIn,
+    outReconfigPending' = outReconfigPending,
     flushRequested' = true,
   }
 
@@ -233,6 +324,7 @@ module mmal_pipeline {
     portEnabled,
     flushRequested,
     vpuInFlight == 0,
+    inFlightIn == 0,
     serviceOpen' = serviceOpen,
     initRefs' = initRefs,
     sessionOwner' = sessionOwner,
@@ -242,6 +334,8 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned,
     vpuInFlight' = 0,
+    inFlightIn' = 0,
+    outReconfigPending' = false,
     flushRequested' = false,
   }
 
@@ -250,6 +344,7 @@ module mmal_pipeline {
     compEnabled,
     not(portEnabled),
     vpuInFlight == 0,
+    inFlightIn == 0,
     serviceOpen' = serviceOpen,
     initRefs' = initRefs,
     sessionOwner' = sessionOwner,
@@ -259,6 +354,8 @@ module mmal_pipeline {
     tunneled' = tunneled,
     armOwned' = armOwned,
     vpuInFlight' = 0,
+    inFlightIn' = 0,
+    outReconfigPending' = false,
     flushRequested' = false,
   }
 
@@ -268,6 +365,7 @@ module mmal_pipeline {
     not(portEnabled),
     not(tunneled),
     vpuInFlight == 0,
+    inFlightIn == 0,
     serviceOpen' = serviceOpen,
     initRefs' = initRefs,
     sessionOwner' = sessionOwner,
@@ -277,6 +375,8 @@ module mmal_pipeline {
     tunneled' = false,
     armOwned' = armOwned,
     vpuInFlight' = 0,
+    inFlightIn' = 0,
+    outReconfigPending' = false,
     flushRequested' = false,
   }
 
@@ -294,6 +394,9 @@ module mmal_pipeline {
     enablePort,
     submitBuffer,
     completeBuffer,
+    feedInputChunk,
+    returnInputChunk,
+    emitFormatChanged,
     requestPortDisable,
     finishPortDisable,
     disableComp,
@@ -310,16 +413,20 @@ module mmal_pipeline {
   val inv_buffer_conservation =
     (armOwned >= 0) and (vpuInFlight >= 0) and (armOwned + vpuInFlight == TOTAL_BUFS)
 
+  val inv_input_bound =
+    (inFlightIn >= 0) and (inFlightIn <= MAX_IN_BUFS)
+
   val inv_no_uaf_on_destroy =
-    (not(compAlive)) implies (vpuInFlight == 0 and armOwned == TOTAL_BUFS and not(portEnabled) and not(tunneled))
+    (not(compAlive)) implies (vpuInFlight == 0 and inFlightIn == 0 and armOwned == TOTAL_BUFS and not(portEnabled) and not(tunneled))
 
   val inv_no_inflight_when_disabled =
-    (not(portEnabled)) implies (vpuInFlight == 0)
+    (not(portEnabled)) implies (vpuInFlight == 0 and inFlightIn == 0)
 
   val inv_all =
     inv_single_session_owner and
     inv_no_close_while_referenced and
     inv_buffer_conservation and
+    inv_input_bound and
     inv_no_uaf_on_destroy and
     inv_no_inflight_when_disabled
 }
