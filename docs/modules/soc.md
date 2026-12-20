@@ -6,9 +6,9 @@ Owner paths: `drivers/soc/**`, `include/cz/soc.h`, `tests/host/soc/**`.
 | File | What |
 |---|---|
 | `drivers/soc/mbox.c` | Mailbox property interface: 1 KiB buffer in the DMA pool, mutex, `cz_mbox_*` helpers, cached `cz_soc_core_clock()` |
-| `drivers/soc/clock.c` | General-purpose clock manager: GP0/1/2, PCM, PWM (`cz_clk_set/stop/get`) |
+| `drivers/soc/clock.c` | General-purpose clock manager: GP0/1/2, PCM, PWM, CAM1 (`cz_clk_set/stop/get`) |
 | `drivers/soc/gpio.c` | FSEL, pulls (GPPUD sequence), read/write, edge and level IRQs on banks 49/50 with per-pin callbacks |
-| `drivers/soc/i2c.c` | BSC1 (GPIO2/3) at 100 kHz. Linux-style IRQ state machine with a polled fallback |
+| `drivers/soc/i2c.c` | BSC1 (GPIO2/3) at 100 kHz, and BSC0 (GPIO44/45, camera) on demand. Linux-style IRQ state machine with a polled fallback |
 | `drivers/soc/spi.c` | SPI0 (GPIO7-11 ALT0). Polled transfers and DMA TX for LCD frames |
 | `drivers/soc/dma.c` | DMA channel allocator (firmware mask), per-channel completion IRQ and callbacks, `cz_dma_memcpy` |
 | `drivers/soc/uart0.c` | PL011 for BT: GPIO30-33 ALT3, RTS/CTS, IRQ-driven 4 KiB RX ring, IRQ TX. **Hardware only** |
@@ -41,6 +41,15 @@ Owner paths: `drivers/soc/**`, `include/cz/soc.h`, `tests/host/soc/**`.
   * FIFO refill on TXW/RXR, done on DONE, NACK gives -EIO.
   * Clock stretching longer than 35 ms (CLKT) gives -ETIMEDOUT. A software deadline (9 bit-times per byte ×2 + 100 ms) clears the controller and, on hardware, recovers SDA with 9 clocks plus a STOP.
   * `cz_i2c_write(addr, NULL, 0)` and `cz_i2c_probe` do a quick write. `cz_i2c_set_speed(0)` sets 100 kHz.
+* **Other I2C buses**: `cz_i2c_bus_write/read/write_read(bus, ...)`, `cz_i2c_bus_stats`,
+  `cz_i2c_bus_release`. `CZ_I2C_BUS_BOARD` (1) is BSC1, the bus of the `cz_i2c_*` calls.
+  `CZ_I2C_BUS_CAM` (0) is BSC0 on GPIO44 SDA / GPIO45 SCL (ALT1), the camera's control bus.
+  * The same state machine serves both controllers, each with its own mutex and statistics.
+  * BSC0 is set up on its first transfer: pins to ALT1 with pull-ups, 100 kHz.
+  * `cz_i2c_bus_release(CZ_I2C_BUS_CAM)` turns the controller off and the pins back into inputs
+    without pulls, so nothing leaks into a powered-down camera.
+* **CAM1 clock** (`CZ_CM_CAM1`, CM offset 0x48): the Unicam CSI1 "lp" clock. Its divider has only
+  4 integer bits, so `cz_clk_set` refuses fractional dividers, MASH and dividers above 15.
 * **SPI0**:
   * CS 0/1 are the native CE0/CE1. CS 2 is GPIO22, driven by software, with the native CS field set to an unused value.
   * CDIV is computed from the live core clock: rounded up and even, so the bus never runs faster than asked.

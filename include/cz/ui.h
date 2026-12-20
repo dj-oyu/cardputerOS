@@ -26,12 +26,18 @@ typedef struct cz_app {
     void      (*main)(void *arg);
     u32         flags;         /* CZ_APP_F_* */
     int         order;         /* launcher sort order */
+    /* Optional: false hides the app from the launcher (and the fallback
+     * menu), e.g. its hardware is missing (the Cardputer Zero Lite has no
+     * camera).  NULL = always available.  Called often: keep it cheap. */
+    bool      (*available)(void);
 } cz_app_t;
 #define CZ_APP_F_HIDDEN     1   /* not shown in launcher (e.g. the launcher itself) */
 #define CZ_APP_F_FULLSCREEN 2   /* hide status bar */
 #define CZ_APP(ident, ...)                                                      \
     static const cz_app_t __cz_app_##ident                                      \
         __attribute__((used, section(".cz_app." #ident))) = { .id = #ident, __VA_ARGS__ }
+/* Shown in the launcher: has main, not CZ_APP_F_HIDDEN, available(). */
+bool cz_app_listed(const cz_app_t *a);
 const cz_app_t *cz_app_find(const char *id);
 int  cz_app_count(void);
 const cz_app_t *cz_app_get(int index);

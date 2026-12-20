@@ -18,6 +18,7 @@ Card layout (identical for both):
   /kernel8.img         slot A (from the build dir); slot B /kernel8b.img is written by updates
   /README.txt          (config/sd-README.txt)
   /firmware/brcm/      WiFi + Bluetooth blobs         /firmware/licenses/
+  /firmware/bosch/     BMI270 IMU configuration (bmi270-config.bin)
   /system/settings.ini (config/settings.ini + --set overrides)
   /system/version.txt  /system/ssh/authorized_keys (only with --authorized-keys)
   /music/              CC0 test tracks (tools/gen_music.py)
@@ -175,7 +176,7 @@ def stage(root, kernel, args, firmware_required):
     if fwdir:
         for name in ("bootcode.bin", "start_cd.elf", "fixup_cd.dat", "start.elf", "fixup.dat", "LICENCE.broadcom"):
             copy(os.path.join(fwdir, "boot", name), os.path.join(root, name))
-        for sub in ("brcm", "licenses"):
+        for sub in ("brcm", "bosch", "licenses"):
             for name in sorted(os.listdir(os.path.join(fwdir, sub))):
                 copy(os.path.join(fwdir, sub, name), os.path.join(root, "firmware", sub, name))
 

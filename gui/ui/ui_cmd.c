@@ -37,8 +37,10 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
     if (argc < 2 || strcmp(argv[1], "list") == 0 || strcmp(argv[1], "ls") == 0) {
         for (int i = 0; i < cz_app_count(); i++) {
             const cz_app_t *a = cz_app_get(i);
-            cz_tty_printf(tty, "%c %-12s %s%s\n", a == fg ? '*' : ' ', a->id,
-                          a->title ? a->title : "", (a->flags & CZ_APP_F_HIDDEN) ? " (hidden)" : "");
+            cz_tty_printf(tty, "%c %-12s %s%s\n", a == fg ? '*' : ' ', a->id, a->title ? a->title : "",
+                          (a->flags & CZ_APP_F_HIDDEN)            ? " (hidden)"
+                          : (a->available && !a->available()) ? " (no hardware)"
+                                                              : "");
         }
         return 0;
     }

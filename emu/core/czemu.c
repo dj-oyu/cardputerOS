@@ -147,6 +147,8 @@ static uint32_t host_features(czemu_t *e)
         f |= CZPV_F_USB;
     if (e->fw)
         f |= CZPV_F_FIRMWARE;
+    if (e->sensors)
+        f |= CZPV_F_IMU | CZPV_F_CAMERA;
     return f;
 }
 
@@ -552,6 +554,8 @@ static void services_reset(czemu_t *e)
         WR32(&NET(e)->link_up, 1);
     if (e->bt)
         czemu_bt_reset(e->bt);
+    if (e->sensors)
+        czemu_sensors_reset(e->sensors);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -885,6 +889,8 @@ static void *service_thread(void *arg)
             czemu_wifi_poll(e->wifi, now);
         if (e->bt)
             czemu_bt_poll(e->bt, now);
+        if (e->sensors)
+            czemu_sensors_poll(e->sensors, now);
         if (e->cfg.services & CZEMU_SVC_CONSOLE)
             console_poll(e);
         if (e->net)
@@ -963,6 +969,12 @@ int czemu_start(czemu_t *e)
         return -1;
     }
     fw_setup(e);
+    /* before pv_host_init: the feature bits depend on it */
+    if (!e->attach && (e->cfg.services & CZEMU_SVC_SENSORS) && !e->cfg.lite) {
+        e->sensors = czemu_sensors_new(e->pv);
+        if (!e->sensors)
+            czemu_logf(e, "IMU / camera simulation disabled (out of memory)");
+    }
     if (e->cfg.serial_log) {
         e->serial_log_fd = open(e->cfg.serial_log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
         if (e->serial_log_fd < 0)
@@ -1045,6 +1057,7 @@ void czemu_free(czemu_t *e)
         czemu_wifi_free(e->wifi);
     if (e->bt)
         czemu_bt_free(e->bt);
+    czemu_sensors_free(e->sensors);
     if (e->map)
         munmap(e->map, e->map_len);
     if (e->shm_fd >= 0)
@@ -1293,4 +1306,30 @@ int czemu_wifi_ap(czemu_t *e, const char *ssid, int up)
         return -1;
     czemu_logf(e, "wifi: AP %s %s", ssid, up ? "back on the air" : "off the air");
     return 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* simulated sensors                                                         */
+
+int czemu_has_sensors(czemu_t *e)
+{
+    return e && e->sensors != NULL;
+}
+
+void czemu_imu_tilt(czemu_t *e, double pitch, double roll, double heading)
+{
+    if (e && e->sensors)
+        czemu_sensors_set_tilt(e->sensors, pitch, roll, heading);
+}
+
+void czemu_imu_gyro(czemu_t *e, double x, double y, double z)
+{
+    if (e && e->sensors)
+        czemu_sensors_set_gyro(e->sensors, x, y, z);
+}
+
+void czemu_camera_light(czemu_t *e, double level)
+{
+    if (e && e->sensors)
+        czemu_sensors_set_light(e->sensors, level);
 }

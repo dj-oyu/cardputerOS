@@ -39,7 +39,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | 機能 | 内容 | 実機 |
 |---|---|---|
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
-| ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
+| ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、カメラ、水準器、システム情報 | ✅ |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続 | ✅ |
 | 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
@@ -48,6 +48,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | Python | Python 3（MicroPython 1.29）の REPL とスクリプト。`/sd` のファイル、`json` `re` `hashlib` `asyncio` など | ✅ |
 | シェル | 80 以上のコマンド（`ls cat cp play wifi bt ping top dmesg set/get ...`）。シリアル・ターミナルアプリ・SSH・USB で共通 | ✅ |
 | SD カード | FAT32（長いファイル名・日本語ファイル名に対応）。設定は `/system/settings.ini` に保存 | ✅ |
+| カメラとモーションセンサー | カメラアプリ（IMX219。自動露出・ホワイトバランスつきのファインダー、写真は `/sd/DCIM` に BMP で保存、写真ビューア）と水準器アプリ（BMI270 / BMM150。水準器、傾き補正つきコンパス、センサー値）。`camera`・`imu` コマンド。どちらも載っていない Cardputer Zero Lite では両アプリを表示しません | ✅（コンパスは平らに置いた状態、カメラは室内の明かりで確認） |
 | 省電力 | 何もしていない時は 99% 以上 WFI で休止。待機時は 600 MHz で動き、20 秒で減光・60 秒で画面オフ、キーで復帰 | ✅ 待機時の起床は毎秒 0.2 回（消費電流は未測定） |
 | USB アップデート | PC とつなぐと SD カードが USB ドライブ `CARDPUTER` になり、更新ファイル（`.czu`）をコピーするだけで更新できます。A/B の 2 スロットと試し起動（tryboot）を使い、新しい版が起動しなければ自動で元の版に戻ります | ✅ USB シリアル経由（USB ドライブ方式は未確認） |
 | USB シリアルコンソール | PC から `tools/czterm.py` でコマンド実行、ファイル転送、試し起動つきの更新ができます | ✅ |
@@ -178,7 +179,7 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、シェル、Python、設定、WiFi、有線 LAN、SSH、音楽） |
+| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、シェル、Python、設定、WiFi、有線 LAN、SSH、音楽、カメラ） |
 | [docs/BUILD.md](docs/BUILD.md) | ビルド・実行・テスト |
 | [docs/FLASHING.md](docs/FLASHING.md) | 実機への書き込み |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | 実機で確認する項目と順番、実機の記録 |

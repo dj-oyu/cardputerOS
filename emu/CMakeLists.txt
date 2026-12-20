@@ -27,9 +27,12 @@ find_package(ZLIB)
 
 # ---- core ------------------------------------------------------------------
 add_library(czemu STATIC
-    core/czemu.c core/net_slirp.c core/wifi_sim.c core/bt_service.c)
+    core/czemu.c core/net_slirp.c core/wifi_sim.c core/bt_service.c core/sensors.c)
 target_include_directories(czemu PUBLIC include ${CZ_ROOT}/include)
 target_link_libraries(czemu PUBLIC Threads::Threads)
+if(NOT APPLE)
+    target_link_libraries(czemu PUBLIC m)
+endif()
 if(SLIRP_FOUND)
     target_compile_definitions(czemu PRIVATE CZEMU_HAVE_SLIRP=1)
     target_link_libraries(czemu PUBLIC PkgConfig::SLIRP)

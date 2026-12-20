@@ -1,4 +1,6 @@
-/* Clock manager: general purpose clocks GP0-2, PCM and PWM clocks.
+/* Clock manager: general purpose clocks GP0-2, PCM and PWM clocks, and the
+ * CAM1 clock of the CSI receiver (integer dividers only: its divider has 4
+ * integer bits and no MASH, Linux clk-bcm2835 "cam1").
  *
  * Datasheet rules (BCM2835 ARM peripherals 6.3): every write carries the
  * password 0x5A in bits 31:24; never change SRC/MASH/DIV while BUSY; disable
@@ -20,7 +22,7 @@
 
 static const u16 cm_ctl_off[] = {
     [CZ_CM_GP0] = 0x70, [CZ_CM_GP1] = 0x78, [CZ_CM_GP2] = 0x80,
-    [CZ_CM_PCM] = 0x98, [CZ_CM_PWM] = 0xA0,
+    [CZ_CM_PCM] = 0x98, [CZ_CM_PWM] = 0xA0, [CZ_CM_CAM1] = 0x48,
 };
 static u32 cm_rate[CZ_ARRAY_SIZE(cm_ctl_off)];
 
@@ -70,6 +72,8 @@ int cz_clk_set(int id, u32 hz, u32 *actual_hz)
     soc_cm_div_t d;
     if (soc_cm_calc(hz, &d) < 0)
         return -CZ_EINVAL;
+    if (id == CZ_CM_CAM1 && (d.divi > 15 || d.divf || d.mash))
+        return -CZ_EINVAL;          /* needs an exact integer divider <= 15 */
     uintptr_t ctl = ctl_reg(id);
     cz_clk_stop(id);
     soc_wr(div_reg(id), CM_PASSWD | (d.divi << 12) | d.divf);

@@ -21,10 +21,12 @@ It runs in two places, and `cz_platform()` tells them apart:
   * WAV/MP3 playback;
   * WiFi WPA2/WPA3 with DHCP/SNTP, the SSH server, and BT on/scan;
   * the USB serial console, USB updates (tryboot) and Python;
-  * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host).
+  * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
+  * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate).
 
   The following have not:
   * the USB drive (mass storage) mode and A2DP headphones;
+  * the compass while tilted, and the camera outdoors or under other lamps;
   * standby current.
 
   Each device run is recorded under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).
@@ -34,15 +36,15 @@ It runs in two places, and `cz_platform()` tells them apart:
 | Path | Contents |
 |---|---|
 | `kernel/` | boot, MMU, vectors, scheduler, IRQ, time, heap, HAL dispatch, weak stubs |
-| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP), `board` (IO expander, RTC, gauge), `usb` (DWC2), `pv` (emulator devices) |
+| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `camera` (IMX219, Unicam CSI-2, software ISP), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
 | `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
 | `gui/` | `gfx` (frame buffer, fonts, shapes) · `ui` (app framework, status bar, widgets, input routing) · `term` (VT100) |
 | `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag` |
-| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, about (= "System"; also holds `appkit`, the shared app helpers) |
+| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
-| `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators |
+| `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU and camera |
 | `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, … |
 | `tests/host/<module>/run.sh` | host unit tests (macOS clang, ASan/UBSan) |
 | `tests/integration/` | QEMU integration tests (`run_all.py`) |
@@ -140,8 +142,8 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
 * **Screenshots.** `shot` writes the 320x170 LCD at 2× (640x340 PNG). Open it with your
   image-reading tool.
 * **Shell commands.** `serial <command>\n` runs a shell command on the console. `app <id>` brings an
-  app to the front; the ids are `settings files music terminal python ssh usb about`. Prefer it to
-  walking the launcher.
+  app to the front; the ids are `settings files music terminal python ssh usb camera level about`.
+  Prefer it to walking the launcher.
 * **Keys.**
   * `key NAME[+mods]` sends a translated key.
   * `matrix <row> <col>` presses a raw keyboard-matrix position, which goes through the real keymap
@@ -150,6 +152,8 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
   * F/Z/X/C act as arrows wherever no text is typed; Aa + the letter types it.
 * **Networking.** `--net` starts `emu/build/czhelper`: libslirp NAT, simulated APs (`CardputerNet` /
   `cardputer`) and a BT controller. The guest's SSH port is forwarded to `$SSH_PORT`.
+* **Camera and IMU.** Simulated by default (`imu tilt P R [H]`, `camera light L` in a script).
+  `--lite` emulates the Cardputer Zero Lite, which has neither; test both models when you touch them.
 * **Boot firmware.** `--fw` emulates the boot firmware (A/B slots, tryboot) for update tests.
 * **Clock.** The emulator re-syncs the wall clock from the host, so `date set` does not stick there.
 * **Processes.** Stop only the QEMU / emulator processes you started.

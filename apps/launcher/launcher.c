@@ -69,7 +69,7 @@ static void collect_apps(void)
     int n = cz_app_count();
     for (int i = 0; i < n && napps < MAX_APPS; i++) {
         const cz_app_t *a = cz_app_get(i);
-        if (!a || (a->flags & CZ_APP_F_HIDDEN) || !a->main)
+        if (!a || (a->flags & CZ_APP_F_HIDDEN) || !a->main || (a->available && !a->available()))
             continue;
         /* insertion sort by order, then title */
         int j = napps++;

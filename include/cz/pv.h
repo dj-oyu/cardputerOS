@@ -39,6 +39,11 @@
 #define CZPV_F_FIRMWARE  (1u << 9)   /* host emulates the boot firmware: picks the
                                         kernel from the SD card per config.txt /
                                         tryboot.txt on every (re)boot          */
+#define CZPV_F_IMU       (1u << 10)  /* the emulated device has the IMU and
+                                        CZPV_F_CAMERA the camera.  The
+                                        Cardputer Zero Lite has neither: the
+                                        host leaves both bits clear.            */
+#define CZPV_F_CAMERA    (1u << 11)
 
 /* offsets inside the window */
 #define CZPV_OFF_HEADER   0x000000u
@@ -51,6 +56,8 @@
 #define CZPV_OFF_POWER    0x007000u
 #define CZPV_OFF_CONSOLE  0x008000u
 #define CZPV_OFF_USB      0x009000u   /* struct czpv_usb (owner: services/usb)  */
+#define CZPV_OFF_IMU      0x00A000u   /* struct czpv_imu (owner: drivers/imu)   */
+#define CZPV_OFF_CAMERA   0x00B000u   /* struct czpv_camera (owner: drivers/camera) */
 #define CZPV_OFF_FB       0x010000u   /* 320*170*2 = 108800 bytes        */
 #define CZPV_OFF_AUDIO_RING 0x100000u /* 1 MiB PCM ring                  */
 #define CZPV_AUDIO_RING_BYTES 0x100000u
@@ -65,6 +72,9 @@
 #define CZPV_OFF_USB_H2G  0x280000u   /* host -> guest USB message ring       */
 #define CZPV_OFF_USB_G2H  0x2A0000u   /* guest -> host USB message ring       */
 #define CZPV_USB_RING_BYTES 0x20000u
+#define CZPV_OFF_CAM_BUF  0x300000u   /* camera frames: CZPV_CAM_BUFS x CZPV_CAM_BUF_BYTES */
+#define CZPV_CAM_BUFS     3u
+#define CZPV_CAM_BUF_BYTES 0x50000u   /* 320 KiB >= 640 x 480 RAW8            */
 
 struct czpv_header {
     uint32_t magic;            /* host: CZPV_MAGIC */
@@ -203,6 +213,50 @@ struct czpv_power {
     uint32_t cpu_mhz;         /* guest: current ARM clock */
     uint32_t led;             /* guest */
     uint32_t idle_permille;   /* guest: idle ratio over the last second */
+};
+
+/* ---- IMU (owner: drivers/imu): host-simulated motion sensor ---------------
+ * Present only with CZPV_F_IMU.  Values are in DEVICE axes (docs/modules/
+ * imu.md: x to the right, y towards the top edge of the screen, z out of the
+ * keyboard); a device lying flat reads accel (0, 0, +1000 mg).  The host
+ * writes the values, then increments seq.                                 */
+struct czpv_imu {
+    uint32_t active;          /* guest: 1 while sampling (open)                 */
+    uint32_t seq;             /* host: ++ after each update                     */
+    int32_t  accel_mg[3];     /* host: milli-g                                  */
+    int32_t  gyro_mdps[3];    /* host: milli-degrees per second                 */
+    int32_t  mag_nt[3];       /* host: nanotesla (only with has_mag)            */
+    int32_t  temp_mc;         /* host: milli-degrees Celsius                    */
+    uint32_t has_mag;         /* host: 1 = magnetometer present                 */
+    uint32_t reads;           /* guest: samples read (info)                     */
+    uint32_t pad[2];
+};
+
+/* ---- camera (owner: drivers/camera): host-simulated image sensor ----------
+ * Present only with CZPV_F_CAMERA.  Like the real sensor the host delivers
+ * RAW8 Bayer frames; the guest's ISP (demosaic, white balance, exposure) runs
+ * on them exactly as on hardware.  Buffers: nbufs frames at buf_offset, frame
+ * n (n = frame_seq) in buffer n % nbufs.  The guest names the buffer it is
+ * reading in guest_buf (0xFFFFFFFF = none) and the host never writes that
+ * one: it skips to the next buffer.  The host simulates exposure: brightness
+ * scales with exposure_us * gain_x256 (nominal at 10000 us x 256).          */
+enum { CZPV_CAM_RAW8_RGGB = 1 };
+#define CZPV_CAM_NONE 0xFFFFFFFFu
+struct czpv_camera {
+    uint32_t width, height;   /* host: frame size (640 x 480)                    */
+    uint32_t format;          /* host: CZPV_CAM_*                                */
+    uint32_t stride;          /* host: bytes per line                            */
+    uint32_t buf_offset;      /* host: CZPV_OFF_CAM_BUF                          */
+    uint32_t buf_bytes;       /* host: CZPV_CAM_BUF_BYTES                        */
+    uint32_t nbufs;           /* host: CZPV_CAM_BUFS                             */
+    uint32_t streaming;       /* guest: 1 = produce frames                       */
+    uint32_t fps;             /* guest: requested frame rate (1..30)             */
+    uint32_t exposure_us;     /* guest: simulated exposure time                  */
+    uint32_t gain_x256;       /* guest: simulated gain (256 = 1x)                */
+    uint32_t frame_seq;       /* host: number of the newest complete frame       */
+    uint32_t guest_buf;       /* guest: buffer being read, CZPV_CAM_NONE = none  */
+    uint32_t hflip, vflip;    /* guest: sensor readout mirror / flip (info)      */
+    uint32_t pad[3];
 };
 
 /* ---- console: extra byte channel (e.g. bridge terminal / test harness) -- */

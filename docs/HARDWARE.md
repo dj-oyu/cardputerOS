@@ -26,8 +26,14 @@ A bare-metal (Circle based) boot splash that drives the LCD is in `tools/cache/r
 | USB switch | SW2 `USB_SW` + FSW7227 mux | CM0 USB (DWC_otg, IRQ 9) | **Slave**: right USB-C (device mode). **Host** (green LED on): the hub, and Q4 grounds the CM0's ID pin (`USB_OTG`). No GPIO reads the switch, and `GOTGCTL.ConIDSts` does not follow it on the device; the OS looks for the hub instead. See [modules/usb-host.md](modules/usb-host.md) |
 | USB hub | Genesys GL852G, 4 ports | upstream = CM0 USB on Host; `RST#` = `PYG3_KB&HUB_RST` (m5ioe1, shared with the keyboard reset) | self-powered (VSYS_3V3). Port 1 = SR9900A, 2 = USB-A, 3 = left USB-C, 4 = HAT P0/P1 |
 | Wired LAN | CoreChips SR9900A (0fe6:9900), 100BASE-TX, RJ45 | hub port 1 | configuration 2 = CDC ECM (configuration 1 = vendor RTL8152-style protocol); always powered |
+| IMU | Bosch BMI270 (accel + gyro), on V0.5+ boards with a Bosch BMM150 magnetometer behind the BMI270's aux I2C | I2C1 @0x68 (BMM150 @0x10 on the aux bus); INT1/INT2 not wired | `IMU_3V3` via a ferrite from 3V3; vendor overlays `modules/imu-1.0/bmi270*_overlay.dts` (V0.3: BMI270 only). Needs the 8 KiB Bosch configuration image (`/sd/firmware/bosch/bmi270-config.bin`). Not on the Lite. [modules/imu.md](modules/imu.md) |
+| Camera | Sony IMX219 (8 MP) on the 22-pin FPC (JP5) | CSI-2 on CSI1 (Unicam, 2 lanes, IRQ 39, power domain 14, `CM_CAM1` clock); control on I2C0 = BSC0, GPIO44 SDA / GPIO45 SCL (ALT1) @0x10; `CAM_GPIO` = GPIO40 (enable, active high) | `CAM_3V3` from an always-on LDO (U36, VSYS_5V); vendor config `dtoverlay=imx219`. V0.3 boards powered it from GPIO16 (`camera-gpio16-high`); on V0.6.1 GPIO16 is the IO expander reset (`G16_PY32_RST`). Not on the Lite. [modules/camera.md](modules/camera.md) |
 
-I2C1 = BSC1 controller on GPIO2 (SDA) / GPIO3 (SCL), 100 kHz.
+I2C1 = BSC1 controller on GPIO2 (SDA) / GPIO3 (SCL), 100 kHz. I2C0 = BSC0 on GPIO44/45 (camera only, pins
+released while the camera is off).
+
+**Cardputer Zero Lite**: the same board without the camera and the IMU. CardputerOS probes both at boot and
+hides the Camera and Level apps when they do not answer; nothing needs configuring.
 
 ## Keyboard matrix (TCA8418 row,col -> key), base layer
 

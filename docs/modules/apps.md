@@ -1,4 +1,4 @@
-# apps: Launcher, Settings, Files, System (apps/launcher, settings, files, about)
+# apps: Launcher, Settings, Files, System, Camera, Level (apps/launcher, settings, files, about, camera, level)
 
 Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**`, `apps/about/**`,
 `tests/host/apps/**`.
@@ -9,6 +9,8 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. |
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
+| `camera` | Camera | `apps/camera`. Viewfinder (320x240 preview scaled to 196x147, 15 fps) with fps, shutter speed, ISO and photo size. Enter or Space takes a photo (`cz_camera_capture` at the chosen size, `/sd/DCIM/IMG_NNNN.bmp`); Tab cycles full / half / quarter size (`camera.photo_size`); G toggles a rule-of-thirds grid; V opens the photo viewer (24-bit and RGB565 BMP, scaled; Left/Right, D or Delete with confirmation). The camera is closed while the viewer is open, while the display sleeps and on exit. `.available = cz_camera_present`: hidden on the Cardputer Zero Lite, and `app camera` shows "No camera" there. |
+| `level` | Level | `apps/level`. Reads the IMU at 20 Hz (`cz_imu_*`, no other timer). Three views, Tab / Left / Right: **Level** (a bubble in a ring; 30° tilt reaches the rim; "Level" within 1°; Enter stores the current position as zero, R resets), **Compass** (rotating dial, heading and cardinal, field strength, calibration state; Enter calibrates (not C, which is the right arrow there): up to 20 s of turning, the centre of a sphere fitted to the readings becomes `imu.mag_offset`), **Data** (accel / gyro / field / temperature and a 150-sample accelerometer graph). Movement counts as activity, so the display does not dim while the device is handled. `.available = cz_imu_present`: hidden on the Lite, "No motion sensor" there, and a clear message when the BMI270 configuration file is missing. |
 
 ## Shared kit (`apps/about/appkit.h`)
 The other three apps add `apps/about` through `module.json` `include`. The kit has these parts:

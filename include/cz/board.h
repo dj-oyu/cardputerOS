@@ -58,6 +58,20 @@
 #define CZ_I2C_ADDR_TCA8418 0x34   /* keyboard matrix controller (5x10)       */
 #define CZ_I2C_ADDR_M5IOE1  0x4F   /* M5Stack IO expander (16 GPIO + PWM)     */
 
+/* ---- motion sensor (not on the Cardputer Zero Lite) ------------------------ */
+#define CZ_I2C_ADDR_BMI270  0x68   /* IMU (SDO low); INT1/INT2 not connected  */
+#define CZ_I2C_ADDR_BMM150  0x10   /* magnetometer on the BMI270's aux bus    */
+
+/* ---- camera (not on the Cardputer Zero Lite) ------------------------------ */
+/* CSI connector: 2 data lanes into Unicam CSI1, control on I2C0 = BSC0 on
+ * GPIO44/45 ALT1 (CZ_I2C_BUS_CAM), CAM_GPIO = GPIO40 enables the camera
+ * module's regulators and releases the sensor reset (active high), as the
+ * Linux bcm2710-rpi-cm0.dts says (cam1_reg).  CAM_3V3 itself is always on. */
+#define CZ_GPIO_CAM_EN      40
+#define CZ_I2C_CAM_HZ       100000
+#define CZ_I2C_ADDR_IMX219  0x10
+#define CZ_CAM_CSI_LANES    2
+
 /* ---- keyboard ------------------------------------------------------------ */
 #define CZ_KBD_GPIO_INT     27     /* TCA8418 INT, active low, pull-up        */
 #define CZ_KBD_ROWS         5

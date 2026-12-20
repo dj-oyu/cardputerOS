@@ -46,9 +46,15 @@ type a letter to jump to the next entry starting with it.
 | **Python** | Python 3 REPL (MicroPython) on the screen; files on `/sd`, `os.system()` for shell commands. Ctrl+D or `exit()` returns to the launcher; Fn + Esc also stops a running program — see [Python](#python) |
 | **SSH** | SSH client: *New connection* (`user@host:port`) and up to 16 saved hosts (Connect / Edit / Delete; passwords are never saved), password or key login (create a key with `ssh-keygen` in the shell) |
 | **USB** | *Connect to PC*: the SD card becomes the USB drive `CARDPUTER` on a PC (USB switch on Slave, right USB-C port); software updates (*Install update*, *Previous version*), running version / build / slot — see [Updates over USB](#updates-over-usb) |
+| **Camera** | Viewfinder with auto exposure and white balance. **Enter** (or Space) takes a photo into `/sd/DCIM/IMG_0001.bmp`, … ; **Tab** changes the photo size; **G** shows a grid; **V** opens the photos (Left/Right browse, **D** deletes). See [Camera and motion sensor](#camera-and-motion-sensor) |
+| **Level** | Spirit level (bubble, pitch and roll; **Enter** sets the current position as zero, **R** resets), compass (**Enter** calibrates), raw sensor data with a graph. **Tab** switches between the three views |
 
 The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
 for the power-off / reboot dialog.
+
+Camera and Level appear only on a device that has the camera or the motion sensor: the
+**Cardputer Zero Lite** has neither, and its launcher leaves both out (`app list` shows them as
+"no hardware").
 
 ## Shell (serial console, Terminal app, SSH)
 
@@ -69,6 +75,7 @@ Most useful commands (all of them: `help`):
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
 | USB host, wired LAN | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`) |
 | System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
@@ -134,6 +141,17 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
 | `usb.host` | 1 | USB host mode (wired LAN, USB-A) when the USB switch is on Host at boot |
+| `camera.photo_size` | 0 | Camera app photo size: 0 = full (1280x960), 1 = half, 2 = quarter (the app's **Tab** key) |
+| `camera.hflip` / `camera.vflip` | 0 | mirror / turn the camera image upside down |
+| `camera.ae` / `camera.awb` | 1 | automatic exposure / white balance (0 = keep the current values) |
+| `camera.ae_target` | 46 | auto exposure brightness target (8–160, linear; higher = brighter pictures) |
+| `camera.wb` | (empty) | fixed white balance gains `R,B` (e.g. `1.8,1.4`), turns automatic white balance off |
+| `camera.test_pattern` | 0 | sensor test pattern (2 = colour bars), for checking the camera |
+| `camera.probe` | 1 | look for a camera at boot (0 = never power it) |
+| `camera.clock_khz` | 20000 | the camera module's clock in kHz; change it only for a module with another oscillator (24000 for most IMX219 boards), or frame rates and shutter speeds are off |
+| `imu.mag_offset` | (empty) | compass calibration `x,y,z` in µT (written by Level > Compass > **Enter**) |
+| `imu.axes` / `imu.mag_axes` | `x,y,z` | how the sensor chip's axes map to the device's (e.g. `-y,x,z`) |
+| `imu.config` | `/sd/firmware/bosch/bmi270-config.bin` | the BMI270's configuration file (on the card from the release image) |
 
 ## WiFi
 
@@ -186,6 +204,25 @@ guest's port 22 is forwarded to `127.0.0.1:2222`.
 Copy `.mp3`, `.flac` or `.wav` files into `music/` on the SD card. Open the Music app, or in the shell
 `play /sd/music/01-arpeggio.wav`. Headphones mute the speaker automatically. Fn + Q/W/E control
 playback from any app; the display may sleep while music keeps playing.
+
+## Camera and motion sensor
+
+The Cardputer Zero has a camera (Sony IMX219) and a motion sensor: accelerometer and gyroscope (Bosch
+BMI270), and on newer boards a compass (Bosch BMM150). The **Cardputer Zero Lite has neither**: the
+Camera and Level apps are hidden there, and `camera` / `imu` say "no camera / no IMU on this device".
+
+* **Photos** are uncompressed 24-bit BMP files in `/sd/DCIM` (`IMG_0001.bmp`, …), readable on any
+  PC. A full-size photo is 3.6 MB. `camera snap /sd/x.bmp 640x480` takes one from the shell.
+* **Colours look wrong** (a big coloured wall can fool the automatic white balance): set fixed gains,
+  e.g. `set camera.wb 1.8,1.4`; `cfg unset camera.wb` goes back to automatic.
+* **Compass**: calibrate it once per device (Level > Compass > **Enter**, then turn the Cardputer slowly
+  through every direction, also upside down, until the bar is full). Keep it away from magnets,
+  speakers and steel, during the calibration too: a laptop or a phone a few centimetres away can turn
+  the heading by tens of degrees. To compare with a phone's compass, measure one at a time, the other
+  at least 30 cm away. It shows magnetic north; a phone set to true north differs by the local
+  declination (about 7° to 9° in Japan).
+* **Power**: the camera and the sensors are switched off whenever no app uses them, and also while
+  the display sleeps.
 
 ## Battery tips
 

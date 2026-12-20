@@ -105,7 +105,7 @@ def do_build(build_dir, extra_d=()):
     return dict(ok=ok, failed_modules=failed, unresolved=unresolved, output=out, seconds=time.time() - t0)
 
 
-AREA_ORDER = ["build", "boot", "shell", "python", "sd", "usb", "update", "settings", "ui", "audio", "power", "net", "ssh", "wifi", "bt"]
+AREA_ORDER = ["build", "boot", "shell", "python", "sd", "usb", "update", "settings", "ui", "imu", "camera", "audio", "power", "net", "ssh", "wifi", "bt"]
 
 
 def load_tests():

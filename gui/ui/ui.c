@@ -29,6 +29,11 @@ const cz_app_t *cz_app_get(int index)
     return &__app_start[index];
 }
 
+bool cz_app_listed(const cz_app_t *a)
+{
+    return a && a->main && !(a->flags & CZ_APP_F_HIDDEN) && (!a->available || a->available());
+}
+
 const cz_app_t *cz_app_find(const char *id)
 {
     if (!id)
@@ -645,7 +650,7 @@ static void fallback_main(void *arg)
     int n = 0;
     for (int i = 0; i < cz_app_count() && n < 32; i++) {
         const cz_app_t *a = cz_app_get(i);
-        if (!(a->flags & CZ_APP_F_HIDDEN))
+        if (cz_app_listed(a))
             apps[n++] = a;
     }
     /* sort by order, then title */

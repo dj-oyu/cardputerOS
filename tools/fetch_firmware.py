@@ -13,13 +13,17 @@ and checked against a known size + SHA-256.
              (RPi-Distro/firmware-nonfree; the CYW43439 firmware + CLM from Infineon's
              WiFi Host Driver, see the manifest) and Bluetooth patch RAM files
              BCM43430A1/BCM43430B0/BCM4343A2 .hcd (RPi-Distro/bluez-firmware)
+  bosch/     BMI270 IMU configuration ("feature engine" image, 8 KiB): extracted from
+             the bmi270_config_file[] array of Bosch's BMI270_SensorAPI bmi270.c
+             (BSD-3-Clause).  The C source is read as data by our own parser, never
+             compiled or run; it stays in src/ and is not copied to the card.
   licenses/  licence texts of all of the above
 
 Usage:
   python3 tools/fetch_firmware.py              # download what is missing / wrong
   python3 tools/fetch_firmware.py --verify     # only check, exit 1 if anything is missing
   python3 tools/fetch_firmware.py --list       # show the manifest
-  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,licenses
+  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,imu,licenses
   python3 tools/fetch_firmware.py --force      # re-download everything
 
 Which WiFi file does the Cardputer Zero (CM0) need?  Raspberry Pi OS maps the
@@ -47,6 +51,7 @@ BLUEZ = "924fde7d1f0613d796e4512ac44ac33e4b91c4e3"         # RPi-Distro/bluez-fi
 LINUX_FW = "8ac1360fee2a2144c9ece5a629fc868562ac5985"      # kernel-firmware/linux-firmware (licence texts)
 WHD = "f0d7589d565f95e6c0576797463a492fb260e265"           # Infineon/wifi-host-driver release-v4.3.1
 WIFI_RES = "224e5704ff6e9f69b6672d17577d390dd5b642cd"      # Infineon/wifi-resources latest-v1.X
+BMI270 = "41129fcfe39c583ee5462d79195741945d51c1fe"        # boschsensortec/BMI270_SensorAPI v2.86.1
 
 U_RPI = f"https://raw.githubusercontent.com/raspberrypi/firmware/{RPI_FW}/boot/"
 U_NF = f"https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/{NONFREE}/debian/added-firmware/"
@@ -54,6 +59,7 @@ U_BZ = f"https://raw.githubusercontent.com/RPi-Distro/bluez-firmware/{BLUEZ}/deb
 U_LF = f"https://gitlab.com/kernel-firmware/linux-firmware/-/raw/{LINUX_FW}/LICENSES/"
 U_WHD = f"https://raw.githubusercontent.com/Infineon/wifi-host-driver/{WHD}/WHD/COMPONENT_WIFI5/resources/"
 U_WRES = f"https://raw.githubusercontent.com/Infineon/wifi-resources/{WIFI_RES}/"
+U_BMI = f"https://raw.githubusercontent.com/boschsensortec/BMI270_SensorAPI/{BMI270}/"
 
 # group, destination (relative to the cache dir), url, size, sha256, licence id
 MANIFEST = [
@@ -120,6 +126,11 @@ MANIFEST = [
      "ae0db6cc4db33941148df0f67de53e76a77b1b5a46b3165edb7040aa2750015f", "cypress"),
     ("licenses", "licenses/LICENCE.broadcom-bcm43xx", U_LF + "LICENCE.broadcom-bcm43xx", 4178,
      "b16056fc91b82a0e3e8de8f86c2dac98201aa9dc3cbd33e8d38f1b087fcec30d", "broadcom-bcm43xx"),
+    # ---- Bosch BMI270 IMU configuration (source of bosch/bmi270-config.bin, see DERIVED) ----
+    ("imu", "src/bosch/bmi270.c", U_BMI + "bmi270.c", 192739,
+     "f6446867378bbcc90ea97ef6593555de8767ca20b799355c1b37c2cabb7b7b41", "bosch-bsd3"),
+    ("imu", "licenses/LICENSE.bosch-bmi270", U_BMI + "LICENSE", 1524,
+     "56df116398e0b72a12ae353d93002d29175583590283ced2c2510e3d8075546f", "bosch-bsd3"),
     ("licenses", "licenses/LICENSE.infineon-permissive-binary",
      U_WHD + "LICENSE-permissive-binary-license-1.0.txt", 2419,
      "5f65b8a496ac27afda41917c18cb6e690b4a022df1f5a12ea823eb38a287f50e", "infineon-pbl"),
@@ -139,7 +150,42 @@ LICENSE_NOTES = {
                     "Permissive Binary License 1.0 (licenses/LICENSE.infineon-permissive-binary): "
                     "redistribution in unmodified binary form with the notice.",
     "broadcom-bcm43xx": "Reference text of the Broadcom bcm43xx firmware licence (linux-firmware).",
+    "bosch-bsd3": "BMI270 configuration image (bosch/bmi270-config.bin, from Bosch's BMI270_SensorAPI): "
+                  "BSD-3-Clause (licenses/LICENSE.bosch-bmi270), redistributed with the notice.",
 }
+
+
+def extract_c_array(src_path, name):
+    """Bytes of `const uint8_t name[] = { 0x.., ... };` in a C source file.  Text
+    parsing only: the file is never compiled or executed."""
+    import re
+    with open(src_path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    m = re.search(r"\b" + re.escape(name) + r"\s*\[\s*\]\s*=\s*\{(.*?)\}\s*;", text, re.S)
+    if not m:
+        raise RuntimeError(f"{os.path.basename(src_path)}: array {name}[] not found")
+    body = re.sub(r"/\*.*?\*/|//[^\n]*", "", m.group(1), flags=re.S)
+    out = bytearray()
+    for tok in body.replace("\n", " ").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if not re.fullmatch(r"0[xX][0-9a-fA-F]+|\d+", tok):
+            raise RuntimeError(f"{name}[]: unexpected token {tok[:20]!r}")
+        v = int(tok, 0)
+        if v > 255:
+            raise RuntimeError(f"{name}[]: value {v} is not a byte")
+        out.append(v)
+    return bytes(out)
+
+
+# Files made from downloaded ones: group, destination, source (relative to the
+# cache dir), extractor(source path) -> bytes, size, sha256, licence id
+DERIVED = [
+    ("imu", "bosch/bmi270-config.bin", "src/bosch/bmi270.c",
+     lambda src: extract_c_array(src, "bmi270_config_file"), 8192,
+     "2d75e68e343a13ff99be98261dfbd99d9e8c6f267da9e3c5aeb883276ad178db", "bosch-bsd3"),
+]
 
 
 def sha256_file(path):
@@ -193,6 +239,24 @@ def selected(only):
     return [e for e in MANIFEST if groups is None or e[0] in groups]
 
 
+def selected_derived(only):
+    groups = {g.strip() for g in only.split(",") if g.strip()} if only else None
+    return [e for e in DERIVED if groups is None or e[0] in groups]
+
+
+def derive(dest, entry):
+    _group, rel, src_rel, fn, size, sha, _lic = entry
+    data = fn(os.path.join(dest, src_rel))
+    got = hashlib.sha256(data).hexdigest()
+    if len(data) != size or got != sha:
+        raise RuntimeError(f"{rel}: extracted {len(data)} bytes, sha256 {got} (want {size}, {sha})")
+    path = os.path.join(dest, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "wb") as f:
+        f.write(data)
+    os.replace(path + ".part", path)
+
+
 def ensure(dest=DEFAULT_DEST, only="", force=False, quiet=False):
     """Make sure all files are present and valid. Returns the cache directory.
     Raises RuntimeError when something cannot be downloaded."""
@@ -206,8 +270,14 @@ def ensure(dest=DEFAULT_DEST, only="", force=False, quiet=False):
             print(f"  fetch {rel:45s} {size:>9d} B  <- {url.split('/')[2]}")
         download(url, path, size, sha)
         fetched += 1
+    derived = selected_derived(only)
+    for e in derived:
+        if force or not file_ok(os.path.join(dest, e[1]), e[4], e[5]):
+            if not quiet:
+                print(f"  make  {e[1]:45s} {e[4]:>9d} B  <- {e[2]}")
+            derive(dest, e)
     if not quiet:
-        print(f"firmware: {len(entries)} files OK in {os.path.relpath(dest, os.getcwd())}"
+        print(f"firmware: {len(entries) + len(derived)} files OK in {os.path.relpath(dest, os.getcwd())}"
               + (f" ({fetched} downloaded)" if fetched else " (all cached)"))
     return dest
 
@@ -222,7 +292,7 @@ def print_license_notes(entries):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dest", default=DEFAULT_DEST, help="cache directory (default tools/cache/firmware)")
-    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,licenses")
+    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,imu,licenses")
     ap.add_argument("--force", action="store_true", help="download again even if the cached file is valid")
     ap.add_argument("--verify", action="store_true", help="only verify the cache (exit 1 if incomplete)")
     ap.add_argument("--list", action="store_true", help="print the manifest")
@@ -233,12 +303,17 @@ def main():
     if args.list:
         for group, rel, url, size, sha, lic in entries:
             print(f"{group:9s} {rel:45s} {size:>9d}  {sha[:16]}…  {lic}")
+        for group, rel, src, _fn, size, sha, lic in selected_derived(args.only):
+            print(f"{group:9s} {rel:45s} {size:>9d}  {sha[:16]}…  {lic} (from {src})")
         return 0
     if args.verify:
+        derived = selected_derived(args.only)
         bad = [e[1] for e in entries if not file_ok(os.path.join(args.dest, e[1]), e[3], e[4])]
+        bad += [e[1] for e in derived if not file_ok(os.path.join(args.dest, e[1]), e[4], e[5])]
         for b in bad:
             print(f"missing or corrupt: {b}")
-        print(f"firmware cache: {len(entries) - len(bad)}/{len(entries)} files valid")
+        n = len(entries) + len(derived)
+        print(f"firmware cache: {n - len(bad)}/{n} files valid")
         return 1 if bad else 0
     try:
         ensure(args.dest, args.only, args.force, args.quiet)

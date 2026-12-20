@@ -61,7 +61,13 @@ Script commands (separated by ';' or newlines, via --run or --script FILE):
   usb eject | usb disconnect | usb info | usb ls [PATH] | usb sync | usb bench [MiB]
                        eject the medium (START STOP UNIT) / unplug / show descriptors / list a
                        directory / SYNCHRONIZE CACHE / read throughput
+  imu tilt <pitch> <roll> [heading] | imu accel <x> <y> <z> | imu gyro <x> <y> <z> | imu nomag
+                       simulated IMU orientation (degrees), raw acceleration (g), rotation (deg/s);
+                       no magnetometer (tools/emu/czsensors.py)
+  camera light <f>     simulated camera scene brightness (1 = daylight scene)
   quit
+Model (--lite): the Cardputer Zero Lite has no IMU and no camera; the emulator then does not
+announce them (CZPV_F_IMU / CZPV_F_CAMERA) and `imu` / `camera` script verbs do nothing.
 Boot firmware emulation (--fw, tools/emu/czfw.py): the kernel is picked from the --sd card like the
 Raspberry Pi firmware does (config.txt + os.txt, tryboot.txt after a tryboot reboot) and QEMU is
 restarted on every guest reboot (A/B slots and trial boots of services/update; see docs/modules/update.md).
@@ -261,6 +267,8 @@ class Emu:
         self.audio_clock = None
         self.helper = None
         self.ssh_port = 0
+        import czsensors                                       # simulated IMU + camera
+        self.sensors = czsensors.Sensors(self, lite=args.lite)
 
     # ---- PV helpers -------------------------------------------------------
     def u32(self, off, val=None):
@@ -280,7 +288,7 @@ class Emu:
         if not a.no_pv:
             self.u32(OFF_HEADER + 0, MAGIC)
             self.u32(OFF_HEADER + 4, VERSION)
-            self.u32(OFF_HEADER + 8, F_ALL_HOST)
+            self.u32(OFF_HEADER + 8, F_ALL_HOST | self.sensors.features())
             struct.pack_into("<Q", self.mm, OFF_HEADER + 24, int(time.time()))
             self.u32(OFF_POWER + 0, a.battery)
             self.u32(OFF_POWER + 4, 3700 + a.battery * 5)
@@ -294,6 +302,8 @@ class Emu:
                 self.u32(ring + 8, CON_RING_BYTES)
             import usbhost                                    # USB device port: rings + CZPV_F_USB
             usbhost.pv_init(self.mm)
+            self.sensors.pv_init()
+            self.sensors.render_scene()
             if a.net:
                 self.start_helper()
         cmd = [a.qemu, "-M", "raspi3ap,memory-backend=ram0",
@@ -434,6 +444,7 @@ class Emu:
             if not self.args.no_pv:
                 struct.pack_into("<Q", self.mm, OFF_HEADER + 24, int(time.time()))
                 self._drain_audio()
+                self.sensors.tick(time.monotonic())
             time.sleep(0.01)
             n += 1
 
@@ -664,6 +675,11 @@ def run_script(emu, script, timeout):
                 mark = len(emu.log)
             if not usbhost.script_verb(emu, rest, timeout):
                 return 1
+        elif cmd in ("imu", "camera"):
+            err = emu.sensors.script(cmd, rest)
+            if err:
+                print(f"\n[czrun] FAIL: {cmd} {err}")
+                return 1
         elif cmd == "quit":
             return 0
         else:
@@ -686,6 +702,8 @@ def main():
     ap.add_argument("--scale", type=int, default=2, help="screenshot scale factor")
     ap.add_argument("--battery", type=int, default=80)
     ap.add_argument("--no-pv", action="store_true", help="do not announce the PV bridge")
+    ap.add_argument("--lite", action="store_true",
+                    help="emulate the Cardputer Zero Lite: no IMU, no camera (also CZ_MODEL=lite)")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--gdb", action="store_true", help="wait for gdb on :1234")
     ap.add_argument("--qemu", default="qemu-system-aarch64")
@@ -708,6 +726,8 @@ def main():
     ap.add_argument("--fw-wdog", type=float, default=15.0,
                     help="--fw: a trial (tryboot) boot whose PV heartbeat stalls this long is reset (watchdog)")
     args = ap.parse_args()
+    if os.environ.get("CZ_MODEL", "").lower() == "lite":
+        args.lite = True
     if (args.hostfwd or args.net_link_up or args.trace_net) and not args.no_pv:
         args.net = True
 

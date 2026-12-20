@@ -196,11 +196,38 @@ def icon_python():
     return down(img, ICON, ICON)
 
 
+def icon_camera():
+    """Camera body with a viewfinder bump and a lens ring."""
+    img, d = canvas(ICON, ICON)
+    rrect(d, 2, 9, 30, 27, 4)
+    d.polygon([(S(10), S(10)), (S(12.5), S(5.5)), (S(19.5), S(5.5)), (S(22), S(10))], fill=255)
+    d.ellipse((S(9), S(11), S(23), S(25)), fill=0)
+    d.ellipse((S(11.5), S(13.5), S(20.5), S(22.5)), fill=255)
+    d.ellipse((S(13.5), S(15.5), S(18.5), S(20.5)), fill=0)
+    d.ellipse((S(24.5), S(11.5), S(27.5), S(14.5)), fill=0)
+    return down(img, ICON, ICON)
+
+
+def icon_level():
+    """Bubble level seen from above: ring, centre mark, the bubble off centre."""
+    img, d = canvas(ICON, ICON)
+    d.ellipse((S(2), S(2), S(30), S(30)), fill=255)
+    d.ellipse((S(4.8), S(4.8), S(27.2), S(27.2)), fill=0)
+    d.ellipse((S(10.5), S(10.5), S(21.5), S(21.5)), fill=255)
+    d.ellipse((S(12.3), S(12.3), S(19.7), S(19.7)), fill=0)
+    line(d, [(16, 6), (16, 9)], 1.6)
+    line(d, [(16, 23), (16, 26)], 1.6)
+    line(d, [(6, 16), (9, 16)], 1.6)
+    line(d, [(23, 16), (26, 16)], 1.6)
+    d.ellipse((S(16.5), S(8), S(23.5), S(15)), fill=255)
+    return down(img, ICON, ICON)
+
+
 ICONS = [
     ("settings", icon_settings), ("files", icon_files), ("about", icon_about), ("system", icon_system),
     ("music", icon_music), ("terminal", icon_terminal), ("ssh", icon_ssh), ("wifi", icon_wifi),
     ("bluetooth", icon_bluetooth), ("clock", icon_clock), ("game", icon_game), ("globe", icon_globe),
-    ("python", icon_python),
+    ("python", icon_python), ("camera", icon_camera), ("level", icon_level),
 ]
 
 # ---------------------------------------------------------------- digits ----

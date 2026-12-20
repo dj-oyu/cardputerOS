@@ -6,7 +6,7 @@ shared file, and the board devices are paravirtual (PV) devices in a 16 MiB wind
 
 | Part | Path | What it does |
 |---|---|---|
-| core library | `emu/core`, `emu/include/czemu.h` | creates the sparse shared RAM file, writes the PV header, launches/supervises QEMU (reboot → relaunch, poweroff → stop), host time, input ring, frame buffer, audio PCM ring, libslirp NAT, WiFi simulator, Bluetooth (bt agent's simulator in `emu/sim/bt`), battery/power button, PV console, USB device port (rings; the PC is `tools/emu/usbhost.py`), optional boot firmware emulation (A/B slots, tryboot), instance registry |
+| core library | `emu/core`, `emu/include/czemu.h` | creates the sparse shared RAM file, writes the PV header, launches/supervises QEMU (reboot → relaunch, poweroff → stop), host time, input ring, frame buffer, audio PCM ring, libslirp NAT, WiFi simulator, Bluetooth (bt agent's simulator in `emu/sim/bt`), battery/power button, PV console, USB device port (rings; the PC is `tools/emu/usbhost.py`), simulated IMU and camera (`core/sensors.c`, left out for the Lite), optional boot firmware emulation (A/B slots, tryboot), instance registry |
 | plugin | `emu/plugin` → `emu/build/libczbridge.dylib` | app for the [CardputerZero emulator](https://github.com/CardputerZero/emulator): full-screen 320x170 LVGL canvas fed from the PV frame buffer, keyboard + skin → PV input, audio via SDL, all services above |
 | headless helper | `emu/helper` → `emu/build/czhelper` | net/WiFi/BT services for `tools/emu/czrun.py --net`, or a standalone headless runner |
 | czrun | `tools/emu/czrun.py` | headless test runner (see `-h`), used by every agent |
@@ -21,6 +21,7 @@ emu/run.sh                   # build kernel + SD image if missing, open the emul
 emu/run.sh -B build/emu      # use build/emu/kernel8.img and build/emu/sd.img
 emu/run.sh -k path/kernel8.img --sd none --link-up --hostfwd tcp:8080-:80
 emu/run.sh --fw              # boot like the real firmware: kernel chosen by the SD card (A/B updates)
+emu/run.sh --lite            # a Cardputer Zero Lite: no camera, no IMU
 ```
 
 `emu/build.sh` clones `CardputerZero/emulator` into `tools/cache/emulator` (commit `bd7848a`,
@@ -28,7 +29,7 @@ emu/run.sh --fw              # boot like the real firmware: kernel chosen by the
 options: `-B BUILD` (default `build/default`), `-k KERNEL`, `--sd IMG|none`, `--fresh-sd`
 (re-run `tools/mkimage.py --emu`), `--no-build`, `--emulator PATH` (binary or `.app`),
 `--hostfwd SPEC`, `--ssh-port N`, `--link-up`, `--battery PCT[c]`, `--fw` (boot firmware
-emulation, below), `--fw-no-tryboot`, `--no-usb`. The guest serial console is
+emulation, below), `--fw-no-tryboot`, `--no-usb`, `--lite`. The guest serial console is
 logged to `build/emu/run/serial.log` and echoed to the terminal (typing in the terminal goes to
 the guest shell).
 
@@ -159,6 +160,39 @@ session: `usbhost.py copy --no-eject flag.txt /system/update/test-panic`, then t
 its trial boot, the emulated watchdog restarts slot A 1.5 s later, and A reports *Update failed*.
 `tests/host/emu/run.sh --update` runs this whole flow in the GUI emulator automatically.
 
+## Camera, IMU and the Lite model
+
+The Cardputer Zero has a camera and an IMU; the **Cardputer Zero Lite** has neither. The emulator
+simulates both by default and leaves them out for the Lite. The guest then sees what a Lite shows: no
+feature bit, so the camera and IMU drivers register nothing, Camera and Level vanish from the
+launcher, and `camera` / `imu` print "no camera / no IMU on this device".
+
+| | Full model (default) | Lite |
+|---|---|---|
+| czrun | — | `--lite` or `CZ_MODEL=lite` |
+| GUI (`emu/run.sh`) | — | `--lite` or `CZ_MODEL=lite` |
+| `czhelper --launch` | — | `--lite` |
+| feature bits | `CZPV_F_IMU`, `CZPV_F_CAMERA` | none |
+
+Two implementations of one model: `tools/emu/czsensors.py` (czrun) and `emu/core/sensors.c` (GUI and
+`czhelper --launch`, service `CZEMU_SVC_SENSORS`). Keep them in step.
+
+* **IMU** (`struct czpv_imu`): the device's orientation (pitch, roll, heading) gives the accelerometer
+  ("up", 1 g) and the magnetometer (30 µT north, 35 µT down); gyro as set; 25 °C. Flat and facing
+  north at start.
+* **Camera** (`struct czpv_camera`, 4 frame buffers in the PV window): one 640x480 RAW8 RGGB scene
+  (sky, sun, house, hills, a colour chart) rendered at start with the response red 0.55, green 1,
+  blue 0.7. Each frame is the scene × exposure × gain / (10 ms × 1x) × light + black level 16, written
+  at the guest's frame rate into the next buffer the guest is not reading.
+
+Driving them:
+
+* czrun script: `imu tilt PITCH ROLL [HEADING]`, `imu accel X Y Z`, `imu gyro X Y Z`, `imu nomag`,
+  `camera light L` (1 = daylight). In Python tests: `emu.sensors.set_tilt(p, r, h)`,
+  `emu.sensors.light = L`.
+* GUI: `CZ_IMU_TILT=pitch,roll[,heading]` at start. The core API is `czemu_imu_tilt()`,
+  `czemu_imu_gyro()` and `czemu_camera_light()` (`emu/include/czemu.h`).
+
 ## Headless tests: czrun
 
 ```sh
@@ -183,6 +217,7 @@ Additions by emu (old CLI and `Emu.push_event` unchanged):
   `key 2+shift` → '@', `key ENTER` → '\r'. Punctuation names: MINUS SLASH COMMA DOT ...
 * `key_down`/`key_up NAME[+mods]`, `matrix_down`/`matrix_up R C` (hold keys/modifiers, key repeat).
 * `ap_down SSID`, `ap_up SSID`, `link up|down` (with `--net`), `host <cmd>` (fails on exit != 0).
+* `--lite`, `imu ...`, `camera light L`: see [Camera, IMU and the Lite model](#camera-imu-and-the-lite-model).
 * Serial output is decoded as UTF-8 incrementally (multi-byte characters split across reads are kept).
 * czrun returns as soon as the guest powers off.
 
@@ -190,7 +225,7 @@ czhelper standalone: `emu/build/czhelper --shm FILE [--offset 0x1B000000] [--hos
 [--ssh-port N] [--link-up] [--no-net|--no-wifi|--no-bt] [--trace-net] [--ppid PID]`. In attach mode
 stdin takes control lines (`ap_down SSID`, `ap_up SSID`, `link up|down`, `quit`).
 `czhelper --launch -k kernel8.img [--sd sd.img]` runs QEMU too (serial on stdio), with the USB port
-(`--no-usb`) and registered for `usbhost.py`; `--fw` (+ `--fw-no-tryboot`, `--fw-wdog S`,
+(`--no-usb`), the simulated camera and IMU (`--lite`: none) and registered for `usbhost.py`; `--fw` (+ `--fw-no-tryboot`, `--fw-wdog S`,
 `--fw-panic-reset S`, `--fw-tool PATH`, `--python PATH`) = headless firmware mode (`-k` not needed).
 
 ## Plugin environment variables
@@ -201,7 +236,8 @@ the plugin path), `CZ_HOSTFWD`, `CZ_SSH_PORT` (0 none), `CZ_NET=0`, `CZ_NET_LINK
 `CZ_SERIAL_LOG=file`, `CZ_SERIAL_ECHO=0`, `CZ_SERIAL_STDIN=1`, `CZ_CONSOLE_LOG=1`,
 `CZ_SKIN_KEYS=key`, `CZ_HOST_REPEAT=1`, `CZ_POWEROFF=stay`, `CZ_VERBOSE=1`, `CZ_KEY_TRACE=1`,
 `CZ_USB=0` (no USB device port), `CZ_FIRMWARE=1` (boot firmware emulation, needs `CZ_SD`),
-`CZ_FW_NO_TRYBOOT=1`, `CZ_FW_WDOG=15` (trial boot heartbeat watchdog, s), `CZ_PYTHON` (for czfw.py).
+`CZ_FW_NO_TRYBOOT=1`, `CZ_FW_WDOG=15` (trial boot heartbeat watchdog, s), `CZ_PYTHON` (for czfw.py),
+`CZ_MODEL=lite` (no camera, no IMU), `CZ_IMU_TILT=pitch,roll[,heading]`.
 `CZ_SCRIPT='cmd; cmd'` drives the GUI for tests (`sleep`, `wait REGEX`, `type`, `key NAME[+mods]`,
 `click X Y`, `skinkey NAME`, `lcdshot FILE`, `serial TEXT`, `power`, `reset`, `battery`,
 `ap_down/ap_up SSID`, `stats`, `quit`). `CZ_SCRIPT_TIMEOUT` sets the timeout. `type`/`key x` send

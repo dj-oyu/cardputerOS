@@ -15,7 +15,8 @@
  *                                           card (A/B slots, tryboot), like czrun --fw
  *
  * Launch mode also provides the USB device port (tools/emu/usbhost.py --shm auto
- * attaches to it) and registers in $TMPDIR/czemu-instances.
+ * attaches to it), the simulated IMU and camera (not with --lite) and
+ * registers in $TMPDIR/czemu-instances.
  *
  * Attach mode reads control commands on stdin, one per line:
  *   ap_down SSID | ap_up SSID   take a simulated AP off the air / back
@@ -111,6 +112,8 @@ static void usage(void)
             "  --battery PCT    (launch mode)\n"
             "  --qemu PATH      (launch mode)\n"
             "  --no-usb         (launch mode) no USB device port\n"
+            "  --lite           (launch mode) Cardputer Zero Lite: no IMU, no camera (otherwise both\n"
+            "                   are simulated)\n"
             "  --fw             (launch mode) boot firmware emulation: the kernel comes from the\n"
             "                   --sd card (config.txt + os.txt, tryboot.txt), -k is ignored\n"
             "  --fw-no-tryboot  --fw: firmware without tryboot (flag ignored)\n"
@@ -167,6 +170,8 @@ int main(int argc, char **argv)
             svc &= ~(unsigned)CZEMU_SVC_BT;
         else if (!strcmp(a, "--no-usb"))
             usb = 0;
+        else if (!strcmp(a, "--lite"))
+            cfg.lite = 1;
         else if (!strcmp(a, "--fw"))
             cfg.firmware = 1;
         else if (!strcmp(a, "--fw-no-tryboot"))
@@ -198,7 +203,7 @@ int main(int argc, char **argv)
         cfg.hostfwd = fwd;
     if (launch) {
         cfg.attach_path = NULL;
-        cfg.services = svc | CZEMU_SVC_TIME | CZEMU_SVC_CONSOLE | (usb ? CZEMU_SVC_USB : 0);
+        cfg.services = svc | CZEMU_SVC_TIME | CZEMU_SVC_CONSOLE | CZEMU_SVC_SENSORS | (usb ? CZEMU_SVC_USB : 0);
         if (cfg.firmware && !fw_tool[0]) {
             /* <root>/emu/build/czhelper -> <root>/tools/emu/czfw.py */
             char exe[PATH_MAX];
