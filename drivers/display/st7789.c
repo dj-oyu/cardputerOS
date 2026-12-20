@@ -161,8 +161,8 @@ static bool atomic_ctx(void)
 static void sleep_until(u64 t_ms)
 {
     u64 now = cz_time_ms();
-    if (now < t_ms)
-        cz_sleep_ms((u32)(t_ms - now));
+    if (now <= t_ms)
+        cz_sleep_ms((u32)(t_ms - now + 1));
 }
 
 static bool clip(const cz_rect_t *r, cz_rect_t *c)

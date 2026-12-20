@@ -140,11 +140,11 @@ static int version_exchange(ssh_conn_t *c)
             ssh_conn_fail(c, "unsupported protocol version: %.40s", line);
             return -CZ_EPROTO;
         }
-        size_t line_len = strlen(line);
-        if (line_len >= sizeof(c->v_peer))
-            line_len = sizeof(c->v_peer) - 1;
-        memcpy(c->v_peer, line, line_len);
-        c->v_peer[line_len] = 0;
+        if (len >= sizeof(c->v_peer)) {
+            ssh_conn_fail(c, "identification line too long");
+            return -CZ_EPROTO;
+        }
+        snprintf(c->v_peer, sizeof(c->v_peer), "%.*s", (int)len, line);
         return 0;
     }
     ssh_conn_fail(c, "no identification string");

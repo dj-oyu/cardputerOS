@@ -190,9 +190,15 @@ static void *thread_tramp(void *p)
     pthread_mutex_unlock(&gkl);
     return NULL;
 }
+static struct cz_thread mock_threads[32];
+static size_t mock_nthreads;
+
 cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio)
 {
-    struct cz_thread *t = calloc(1, sizeof(*t));
+    (void)stack_size;
+    (void)prio;
+    struct cz_thread *t = (mock_nthreads < 32) ? &mock_threads[mock_nthreads++] : calloc(1, sizeof(*t));
+    memset(t, 0, sizeof(*t));
     t->name = name;
     t->fn = fn;
     t->arg = arg;

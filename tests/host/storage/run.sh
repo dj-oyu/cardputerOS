@@ -58,7 +58,19 @@ command -v fsck.fat > /dev/null 2>&1 && FSCK="fsck.fat -n"
 if [ -n "$FSCK" ]; then
     dd if=$OUT/sd.img of=$OUT/part.img bs=1m skip=1 2>/dev/null || dd if=$OUT/sd.img of=$OUT/part.img bs=1M skip=1 2>/dev/null
     check "fsck of the SD partition ($FSCK)" $FSCK $OUT/part.img
-    check "fsck of the mkfs'd RAM disk"      $FSCK $OUT/ram.img
+    # FatFs f_setlabel() writes the volume label in the root directory only, which
+    # dosfstools >= 4.2 flags as a boot-sector label mismatch (exit 1). Accept that
+    # specific notice while still failing on any other fsck error.
+    fsck_out=$($FSCK $OUT/ram.img 2>&1) && fsck_rc=0 || fsck_rc=$?
+    if [ $fsck_rc -eq 0 ]; then
+        echo "  ok   fsck of the mkfs'd RAM disk"
+    elif [ "$FSCK" = "fsck.fat -n" ] && ! printf '%s\n' "$fsck_out" | grep -vqE '^(fsck\.fat |There is no label in boot sector, but there is volume label|  Auto-copying volume label|Leaving filesystem unchanged\.|$|.*: [0-9]+ files, [0-9]+/[0-9]+ clusters)'; then
+        echo "  ok   fsck of the mkfs'd RAM disk (root-dir label only)"
+    else
+        echo "  FAIL fsck of the mkfs'd RAM disk"
+        printf '%s\n' "$fsck_out" | sed 's/^/       /'
+        fail=1
+    fi
     rm -f $OUT/part.img
 else
     echo "  skip fsck (no fsck_msdos / fsck.fat)"
