@@ -4,11 +4,13 @@
 #include <cz/kernel.h>
 #include <cz/services.h>
 #include <cz/wireless.h>
+#include <cz/net.h>
 
 #define UI_TAG "ui"
 
 /* optional services: weak references, NULL when the module is not linked */
 int  cz_wifi_status(cz_wifi_status_t *st) __attribute__((weak));
+int  cz_net_info(cz_netinfo_t *info) __attribute__((weak));
 int  cz_bt_state(void) __attribute__((weak));
 bool cz_bt_audio_active(void) __attribute__((weak));
 void cz_player_status(cz_player_status_t *st) __attribute__((weak));

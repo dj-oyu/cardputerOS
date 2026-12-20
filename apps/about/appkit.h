@@ -84,6 +84,7 @@ void ak_draw_alpha(int x, int y, int w, int h, const u8 *alpha, cz_color_t fg, c
 void ak_draw_battery(int x, int y, int pct, bool charging, cz_color_t fg, cz_color_t bg);  /* 22x11 */
 void ak_draw_bars(int x, int y, int bars, cz_color_t on, cz_color_t off);   /* 4 bars, 14x11 */
 void ak_draw_lock(int x, int y, cz_color_t c);                              /* 8x10 */
+void ak_draw_wired(int x, int y, cz_color_t c);                             /* network, 15x11 */
 void ak_draw_toggle(int x, int y, bool on, cz_color_t bg);                  /* 26x14 */
 void ak_draw_meter(int x, int y, int w, int h, int pct, cz_color_t fill, cz_color_t track);
 void ak_draw_tri(int x, int y, int dir, cz_color_t c);    /* dir -1 left, +1 right, 2 down; 5x9 */
@@ -112,6 +113,7 @@ bool ak_time_valid(void);                        /* wall clock looks set (>= 202
 void ak_fmt_clock(char *out, size_t n, const ak_tm_t *tm, bool with_seconds);  /* "13:05" / "1:05 PM" */
 /* "192.168.1.20" or "" when no address. Returns true if connected. */
 bool ak_ip_string(char *out, size_t n);
+bool ak_net_wired(void);          /* the default route is wired Ethernet with link and an address */
 int  ak_cpu_mhz(void);                           /* -1 unknown */
 int  ak_cpu_temp_mc(void);                       /* millicelsius, INT32_MIN unknown */
 

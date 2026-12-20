@@ -157,7 +157,8 @@ are the USB-A port, the left USB-C port and the HAT connector.
    by itself; otherwise run `usbhost check` in the Terminal app (or restart).
 2. The adapter appears as `eth0` and gets an address by DHCP: `ifconfig`. It takes about 8 seconds
    after the switch moves (most of it is the cable negotiating). A wired connection is preferred
-   over WiFi for outgoing traffic. SSH works over it like over WiFi.
+   over WiFi for outgoing traffic. The home screen shows *Wired LAN* (or *Wired*) and its address,
+   and the status bar a small network icon. SSH works over it like over WiFi.
 3. `lsusb` lists what is on the hub, and `usbhost` shows the state (link, speed, frames, errors).
 
 With the switch on Host the right USB-C port is not connected: no USB drive, no USB serial console.

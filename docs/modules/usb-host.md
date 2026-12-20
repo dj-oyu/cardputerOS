@@ -121,7 +121,8 @@ time:
   The SR9900A reports link down for the first 3.5 s while its PHY negotiates: repeated "down" is
   normal, not a fault.
 * Default route: net/core prefers a wired interface with link and address over WiFi
-  ([net.md](net.md)).
+  ([net.md](net.md)). The home screen shows "Wired LAN" with a network icon. The status bar shows a
+  small network icon while the default route is wired.
 
 ## Shell
 | Command | What |

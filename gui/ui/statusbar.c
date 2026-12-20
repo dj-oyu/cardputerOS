@@ -1,5 +1,5 @@
-/* Status bar (12 px): title | kbd layers, notifications, play, BT, WiFi
- * (+ dBm), battery (+ volts), clock.  Polled once a second by the manager;
+/* Status bar (12 px): title | kbd layers, notifications, play, BT, wired
+ * LAN, WiFi (+ dBm), battery (+ volts), clock.  Polled once a second by the manager;
  * drawn (and thereby flushed) only when something visible changed.  With
  * seconds shown ("time.seconds") the manager polls right after each
  * wall-clock second (ui_status_align_ms), so they change on time.
@@ -28,6 +28,7 @@ typedef struct {
     int  cv;                /* battery voltage in 10 mV steps, -1 hidden */
     int  wifi;              /* -1 off, 0 not connected, 1..4 bars, 5 connecting */
     int  rssi;              /* dBm of the link, 0 hidden */
+    bool wired;             /* the default route is wired Ethernet */
     int  bt;                /* 0 off, 1 on, 2 audio connected */
     int  play;              /* CZ_PLAYER_* */
     int  unread;
@@ -46,6 +47,8 @@ static const u8 ic_bt[8]    = { 0x20, 0x30, 0xA8, 0x70, 0x70, 0xA8, 0x30, 0x20 }
 static const u8 ic_play[7]  = { 0x80, 0xC0, 0xE0, 0xF0, 0xE0, 0xC0, 0x80 };                /* 4x7 */
 static const u8 ic_pause[7] = { 0xD8, 0xD8, 0xD8, 0xD8, 0xD8, 0xD8, 0xD8 };                /* 5x7 */
 static const u8 ic_bolt[8]  = { 0x10, 0x20, 0x60, 0xF8, 0x30, 0x20, 0x40, 0x00 };          /* 5x8 */
+static const u8 ic_lan[16]  = { 0x0E, 0x00, 0x0E, 0x00, 0x0E, 0x00, 0x04, 0x00,           /* 11x8 */
+                                0x7F, 0xC0, 0xE0, 0xE0, 0xE0, 0xE0, 0xE0, 0xE0 };
 
 static void kbd_cb(const cz_kbd_state_t *st, void *arg)
 {
@@ -141,6 +144,11 @@ static void poll(void)
             default: cur.wifi = 0; break;
             }
         }
+    }
+    cur.wired = false;
+    if (UI_HAVE(cz_net_info)) {
+        cz_netinfo_t ni;
+        cur.wired = cz_net_info(&ni) == 0 && ni.wired && ni.up && ni.has_ip;
     }
     cur.bt = 0;
     if (UI_HAVE(cz_bt_state) && cz_bt_state() != CZ_BT_OFF) {
@@ -249,6 +257,11 @@ static void draw(void)
             snprintf(d, sizeof(d), "%ddBm", s->rssi);
             x = cz_gfx_text_right(wx - 3, 3, d, &cz_font_5x7, t->dim, t->dim) - 6;
         }
+    }
+    /* wired LAN */
+    if (s->wired) {
+        cz_gfx_bitmap1(x - 11, 2, 11, 8, ic_lan, fg, bg, true);
+        x -= 11 + 6;
     }
     /* bluetooth */
     if (s->bt) {
