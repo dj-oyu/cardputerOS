@@ -17,7 +17,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
-            qemu-system-arm qemu-user libsdl2-dev mtools cbmc clang
+            qemu-system-arm qemu-user libsdl2-dev libslirp-dev ffmpeg \
+            mtools cbmc clang
 
       - name: Install Quint
         run: npm install -g @informalsystems/quint
