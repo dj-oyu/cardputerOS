@@ -7,7 +7,7 @@
  *   - round_rect (4x AA rounded cards)
  *   - ring_sector (AA progress ring gauge)
  *   - text (10 HUD strings across SMALL/UI/LARGE)
- *   - hud_full (complete Bambuddy-style dashboard frame)
+ *   - hud_full (complete dashboard-style HUD frame)
  *   - present_full vs present_dirty (SPI DMA transfer time) */
 #include <cz/types.h>
 #include <cz/kernel.h>
