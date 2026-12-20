@@ -242,6 +242,17 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   no H2E-only APs checked (the RSNXE is logged at `wifi debug 2`).
 * Link-loss reconnect is only unit-tested: the emulator cannot yet drop an AP (request in
   `docs/requests/emu.md`).
+* **`wifi off` then `wifi on` within a few seconds** (seen on the device, HW_BRINGUP run 23):
+  * The firmware confirms our disassociation (`DISASSOC` status 0, 100 ms after the request).
+  * The first join after that still fails with "authentication failed" (-201). The AP did not
+    answer the 802.11 authentication: `AUTH` status 2, a timeout.
+  * The manager's retry 5 s later joins.
+  * After a pause of 90 s, the first join worked.
+* **Current after `wifi off` / `wifi on`:** connected and idle, it stays about 6 mA above the
+  140 mA after a fresh boot (power.md).
+  * The CPU wakes no more often.
+  * The power-save variables and the beacon count are the same.
+  * Not yet known: whether the re-powered chip causes it, or the failed first join.
 
 ## Hardware bring-up checklist
 

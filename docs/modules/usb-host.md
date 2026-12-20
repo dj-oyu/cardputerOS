@@ -51,7 +51,7 @@ time:
 | Slave → Host while the console runs | The PC is gone and the hub is no PC: the device core sees suspend (or a disconnect) and reports it. The role thread waits 1 s; if the device side is still idle (not a USB drive session), it stops the console and starts host mode. Without a hub on the root port within 500 ms the port goes back to the device side. On the device: about 8 s from the flip to an address (1 s wait, enumeration 0.4 s, the SR9900A's link negotiation 3.5 s, DHCP 2 s) |
 | PC asleep, cable pulled (console on, Slave) | The same path: it finds no hub and restarts the console. A sleeping PC sees the device leave and come back once |
 | Host → Slave | The hub disappears from the root port. The host stops and the console comes back if it was on, or if `usb.console=1` (under 1.1 s on the device) |
-| Slave → Host with the console off | **Not noticed**: the core is powered off and no pin reads the switch. Run `usbhost check` (or `usbhost start`), or reboot |
+| Slave → Host with the console off | **Not noticed**: the core is powered off and no pin reads the switch. Run `usbhost check` (or `usbhost start`), or reboot. On the device (run 23): 15 s after the flip host mode was still off; `usbhost check` then found the hub, and `eth0` had a link and an address 8 s later |
 | `usb console on` / `usb drive` while host mode runs | `-EBUSY`: "the controller is in host mode" |
 | Emulator | QEMU's DWC2 is host-only and the device side is the PV UDC. The host stack starts at boot and stays on only if QEMU has a USB device (`-device usb-...`) |
 
@@ -178,6 +178,22 @@ Throughput (100BASE-TX, a PC on the same LAN):
 | Download, `http` of 32 MiB from the PC | **11.56 MB/s** (2.83 s; 94.7 Mbit/s, the line rate) |
 | TCP echo (`tcpecho`; the PC sends 32 MiB and reads it back at the same time) | **8.0 MiB/s each way** (67 Mbit/s in both directions at once). Before the TX wait: 0.55 MiB/s, 505 frames dropped |
 | Ping during the echo | 1.4 ms average, 0 % loss |
+| One way, the device receives (`tcpecho 7778 discard`, 55 s, 2026-12-20) | **11.32 MiB/s** (94.9 Mbit/s); no stalls over 20 ms, the PC retransmitted nothing |
+| One way, the device sends (`tcpecho 7777 source`, 55 s) | **10.61 MiB/s** (89.0 Mbit/s); no stalls, nothing retransmitted. The ECM driver waited for a free TX buffer 597,328 times and dropped nothing |
 
-Not checked yet: send-only throughput, the current drawn in host mode, other ECM adapters on the USB-A port,
-Slave → Host with the console off, and a sleeping PC on Slave (one re-enumeration expected).
+Both one-way directions reach the 100 Mbit/s line rate. The USB interrupt then fires 11,100 (receive)
+and 14,600 (send) times a second.
+
+**Current** (battery, USB unplugged, display off; [power.md](power.md)):
+* host mode, link up and idle: 283 mA (246 mA with WiFi off), about 137 mA more than on Slave;
+* at 11 MiB/s: 306-314 mA.
+
+Most of it is the hub and the Ethernet chip. Idle, the CPU wakes about 11 times a second:
+* 5.5 USB interrupts, for the SR9900A's notification endpoint (polled once a second) and the
+  wired LAN's broadcast frames;
+* 5.3 timer wakeups.
+
+`usbh-role` did not wake at all.
+
+Not checked yet: other ECM adapters on the USB-A port, and a sleeping PC on Slave (one
+re-enumeration expected).

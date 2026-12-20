@@ -192,6 +192,33 @@ The gauge's 1300 mAh at 3.7 V is about 4.8 Wh, which gives:
 
 Traffic adds more; see [wifi.md](wifi.md).
 
+**More states (HW_BRINGUP run 23).** Same method, display off, 4.03–4.16 V:
+
+| State | Current | Power |
+|---|---|---|
+| WiFi connected, after a fresh boot | 140 mA | 0.58 W |
+| The same, after `wifi off` / `wifi on` (0–90 s and 120–210 s after) | 145–146 mA | 0.60 W |
+| CPU policy `performance` (1 GHz, idle) | 155 mA | 0.64 W |
+| Playing MP3 (128 kbit/s), speaker, volume 75 % | 188 mA | 0.78 W |
+| Playing WAV (44.1 kHz), speaker, volume 75 % | 190 mA | 0.78 W |
+| USB host mode, wired LAN up and idle, WiFi connected | 283 mA | 1.14 W |
+| The same, WiFi off | 246 mA | 0.99 W |
+| Host mode, wired LAN at 11 MiB/s (either way) | 306–314 mA | 1.25 W |
+
+* **After `wifi on`:** about 6 mA more than after boot, and it stays.
+  * The CPU wakes as often as before (2.1 against 2.2 timer interrupts a second).
+  * The firmware's power-save variables and its beacon count are the same as after boot
+    (`wifi iovar`, `wifi counters`).
+  * The extra current is inside the WiFi chip; the cause is not known yet. A reboot brings it back
+    to 140 mA.
+* **The CPU at 1 GHz:** about 9 mA more than the `ondemand` policy at 600 MHz.
+* **Music:** about 43 mA over idle, display off, so 6.2 h of playback.
+* **USB host mode:** about 137 mA, whether WiFi is on or not. Most of it is the board's USB hub
+  (GL852G) and Ethernet chip (SR9900A) with a 100 Mbit/s link; the CPU wakes only about 11 times
+  a second (5.3 timer and 5.5 USB interrupts).
+  Host mode cuts the battery life to about 4.2 h: leave the switch on Slave when the wired LAN is
+  not needed.
+
 ## Hardware only / not verified on hardware
 
 * m5ioe1, RX8130 and BQ27220 I2C (written from the vendor driver and datasheets; not testable in QEMU).
