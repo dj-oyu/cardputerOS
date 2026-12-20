@@ -108,12 +108,42 @@ int bb_parse_printers(const char *json, bb_printer_t *out, int max)
 }
 
 /* ---- status ------------------------------------------------------------- */
+static void parse_ams_trays(const cJSON *trays, bb_status_t *out)
+{
+    int slot = 0;
+    const cJSON *t = NULL;
+    cJSON_ArrayForEach(t, trays) {
+        if (slot >= 4)
+            break;
+        const cJSON *ex = cJSON_GetObjectItemCaseSensitive(t, "exists");
+        const cJSON *mat = cJSON_GetObjectItemCaseSensitive(t, "tray_type");
+        if (cJSON_IsFalse(ex) || !cJSON_IsString(mat) || !mat->valuestring[0]) {
+            slot++;
+            continue;
+        }
+        bb_ams_t *a = &out->ams[slot++];
+        a->present = true;
+        a->rgb = 0xFFFF;
+        const cJSON *col = cJSON_GetObjectItemCaseSensitive(t, "tray_color");
+        if (cJSON_IsString(col) && strlen(col->valuestring) >= 6)
+            a->rgb = hex6_to_565(col->valuestring);
+        copy_str(mat, a->material, BB_MATERIAL_MAX);
+        out->ams_count++;
+    }
+}
+
 static void parse_ams(const cJSON *root, bb_status_t *out)
 {
     const cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "ams");
     out->ams_count = 0;
     if (!cJSON_IsArray(arr))
         return;
+    const cJSON *unit0 = cJSON_GetArrayItem(arr, 0);
+    const cJSON *trays = cJSON_IsObject(unit0) ? cJSON_GetObjectItemCaseSensitive(unit0, "tray") : NULL;
+    if (cJSON_IsArray(trays)) {
+        parse_ams_trays(trays, out);
+        return;
+    }
     int slot = 0;
     const cJSON *e = NULL;
     cJSON_ArrayForEach(e, arr) {
@@ -137,6 +167,18 @@ static void parse_ams(const cJSON *root, bb_status_t *out)
     }
 }
 
+static int get_num2(const cJSON *obj, const char *k1, const char *k2, int lo, int hi)
+{
+    int v = get_num(obj, k1, lo, hi);
+    return v >= 0 ? v : get_num(obj, k2, lo, hi);
+}
+
+static int get_temp2(const cJSON *root, const cJSON *temps, const char *k1, const char *k2, int hi)
+{
+    int v = temps ? get_num_x10(temps, k2, hi) : -1;
+    return v >= 0 ? v : get_num_x10(root, k1, hi);
+}
+
 int bb_parse_status(const char *json, bb_status_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -148,14 +190,17 @@ int bb_parse_status(const char *json, bb_status_t *out)
     out->valid = true;
     copy_str(cJSON_GetObjectItemCaseSensitive(root, "name"), out->name, BB_NAME_MAX);
     copy_str(cJSON_GetObjectItemCaseSensitive(root, "state"), out->state, BB_STATE_MAX);
-    out->progress = get_num(root, "progress_percent", 0, 100);
-    out->remain_min = get_num(root, "remaining_minutes", 0, 60 * 24 * 7);
-    out->nozzle_x10 = get_num_x10(root, "nozzle_temp", 40000);
-    out->nozzle_target_x10 = get_num_x10(root, "nozzle_target", 40000);
-    out->bed_x10 = get_num_x10(root, "bed_temp", 20000);
-    out->bed_target_x10 = get_num_x10(root, "bed_target", 20000);
-    out->layer_cur = get_num(root, "layer_current", 0, 9999);
-    out->layer_total = get_num(root, "layer_total", 0, 9999);
+    out->progress = get_num2(root, "progress_percent", "progress", 0, 100);
+    out->remain_min = get_num2(root, "remaining_minutes", "remaining_time", 0, 60 * 24 * 7);
+    const cJSON *temps = cJSON_GetObjectItemCaseSensitive(root, "temperatures");
+    if (!cJSON_IsObject(temps))
+        temps = NULL;
+    out->nozzle_x10 = get_temp2(root, temps, "nozzle_temp", "nozzle", 40000);
+    out->nozzle_target_x10 = get_temp2(root, temps, "nozzle_target", "nozzle_target", 40000);
+    out->bed_x10 = get_temp2(root, temps, "bed_temp", "bed", 20000);
+    out->bed_target_x10 = get_temp2(root, temps, "bed_target", "bed_target", 20000);
+    out->layer_cur = get_num2(root, "layer_current", "layer_num", 0, 9999);
+    out->layer_total = get_num2(root, "layer_total", "total_layers", 0, 9999);
     parse_ams(root, out);
     cJSON_Delete(root);
     return 0;

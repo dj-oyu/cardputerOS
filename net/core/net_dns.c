@@ -51,12 +51,18 @@ static int free_slot(void)
     return -1;
 }
 
+__attribute__((weak)) int cz_tailscale_resolve(const char *name, u32 *ip_be);
+
 int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
 {
     if (!host || !*host || !out)
         return -CZ_EINVAL;
     u32 ip;
     if (cz_ip_from_str(host, &ip) == 0) {
+        ip_addr_set_ip4_u32_val(*out, ip);
+        return 0;
+    }
+    if (cz_tailscale_resolve && cz_tailscale_resolve(host, &ip) == 0) {
         ip_addr_set_ip4_u32_val(*out, ip);
         return 0;
     }
@@ -96,14 +102,10 @@ int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
     return r;
 }
 
-__attribute__((weak)) int cz_tailscale_resolve(const char *name, u32 *ip_be);
-
 int cz_dns_resolve(const char *host, u32 *ip_be, int timeout_ms)
 {
     if (!ip_be)
         return -CZ_EINVAL;
-    if (cz_tailscale_resolve && cz_tailscale_resolve(host, ip_be) == 0)
-        return 0;
     ip_addr_t a;
     int r = net_dns_lookup(host, &a, timeout_ms);
     if (r == 0)

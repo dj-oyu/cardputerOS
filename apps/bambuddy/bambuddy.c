@@ -20,7 +20,7 @@
 
 #define BB_TAG        "bambuddy"
 #define BB_REQ_MAX    1024
-#define BB_BODY_MAX   6144
+#define BB_BODY_MAX   16384
 #define BB_POLL_MIN   2
 #define BB_POLL_MAX   300
 
@@ -90,8 +90,8 @@ static char *http_get_json(const char *host, int port, const char *path)
                     break;
                 }
             }
-            /* Reject non-200 statuses ("HTTP/1.x 2xx" tolerated). */
-            bool ok_status = strncmp(buf, "HTTP/1.", 7) == 0 && buf[8] >= '2' && buf[8] <= '2';
+            /* Reject non-200 statuses ("HTTP/1.x 2xx" tolerated: status at buf[9]). */
+            bool ok_status = n >= 12 && strncmp(buf, "HTTP/1.", 7) == 0 && buf[9] == '2';
             if (hdr_end && ok_status) {
                 int bl = n - (int)(hdr_end - buf);
                 if (bl > 0) {
@@ -112,12 +112,12 @@ static char *http_get_json(const char *host, int port, const char *path)
 
 static void poll_now(void)
 {
-    char url[96];
+    char url[96], host[96];
     int port, poll_s;
     settings_load(url, sizeof url, &poll_s);
-    if (s_demo || bb_split_url(url, url, sizeof url - 40, &port) != 0)
+    if (s_demo || bb_split_url(url, host, sizeof host, &port) != 0)
         return;
-    char *json = http_get_json(url + 7, port, s_status_path);
+    char *json = http_get_json(host, port, s_status_path);
     if (!json) {
         s_offline = true;
         return;
@@ -305,16 +305,16 @@ static void draw_frame(bool full)
 /* --------------------------------------------------------------- app ----- */
 static void reload_printers(void)
 {
-    char url[96];
+    char url[96], host[96];
     int port, poll_s;
     settings_load(url, sizeof url, &poll_s);
     s_np = 0;
-    if (s_demo || bb_split_url(url, url + 7, sizeof url - 7, &port) != 0) {
+    if (s_demo || bb_split_url(url, host, sizeof host, &port) != 0) {
         snprintf(s_printers[0].id, BB_ID_MAX, "demo");
         snprintf(s_printers[0].name, BB_NAME_MAX, "Demo Printer");
         s_np = 1;
     } else {
-        char *json = http_get_json(url + 7, port, "/api/v1/printers");
+        char *json = http_get_json(host, port, "/api/v1/printers/");
         if (json) {
             s_np = bb_parse_printers(json, s_printers, BB_MAX_PRINTERS);
             cz_free(json);
@@ -449,12 +449,22 @@ static int cmd_bambuddy(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "state: %s%s\n", line, s_offline ? " (last fetch failed)" : "");
         return 0;
     }
+    if (strcmp(sub, "fetch") == 0) {
+        s_demo = false;
+        reload_printers();
+        poll_now();
+        char line[96];
+        bb_status_line(&s_last, line, sizeof line);
+        cz_tty_printf(tty, "bambuddy fetch: printers=%d path=%s\nstate: %s%s\n",
+                      s_np, s_status_path, line, s_offline ? " (fetch failed)" : "");
+        return s_offline ? 1 : 0;
+    }
     if (strcmp(sub, "demo") == 0)
         return cz_app_launch("bambuddy", (void *)"demo") == 0 ? 0 : 1;
     if (strcmp(sub, "open") == 0)
         return cz_app_launch("bambuddy", NULL) == 0 ? 0 : 1;
-    cz_tty_printf(tty, "usage: bambuddy [status|demo|open]\n");
+    cz_tty_printf(tty, "usage: bambuddy [status|fetch|demo|open]\n");
     return 2;
 }
 
-CZ_SHELL_CMD(bambuddy, "bambuddy [status|demo|open] - 3D printer dashboard", cmd_bambuddy);
+CZ_SHELL_CMD(bambuddy, "bambuddy [status|fetch|demo|open] - 3D printer dashboard", cmd_bambuddy);
