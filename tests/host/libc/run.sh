@@ -22,10 +22,10 @@ ARCH=$(uname -m)
 RUNNER=""
 if [ "$ARCH" != "arm64" ] && [ "$ARCH" != "aarch64" ]; then
     if command -v aarch64-linux-gnu-gcc >/dev/null 2>&1 && command -v qemu-aarch64 >/dev/null 2>&1; then
-        CC=aarch64-linux-gnu-gcc
+        CC="aarch64-linux-gnu-gcc -mbranch-protection=none"
         NM=aarch64-linux-gnu-nm
         ARCH=aarch64
-        RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu"
+        RUNNER="qemu-aarch64 -cpu cortex-a53 -L /usr/aarch64-linux-gnu"
     else
         echo "SKIP: lib/libc/math uses AArch64 inline asm (install qemu-user + gcc-aarch64-linux-gnu or run on arm64)"
         exit 0
