@@ -217,6 +217,21 @@ h264 info  /sd/clip.h264           # NAL census and access-unit split, no decode
 There is no audio path for H.264 yet; use Music for MP3/FLAC/WAV.  The panel
 letterboxes or crops to fill 320x170.
 
+## Hardware 3D (V3D)
+
+The VideoCore IV's V3D engine renders triangles directly (12 QPUs, tile binning, a hardware
+24-bit Z-buffer).  Commands:
+
+```sh
+v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM size
+v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
+v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
+v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
+```
+
+`v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use
+needs none of them.  The output is blitted to the panel.
+
 ## Battery tips
 
 * Keep WiFi and Bluetooth off when not needed (they are the biggest consumers after the display).

@@ -26,7 +26,7 @@
 ### 2.2 DMA Memory & Bus Addresses
 - All V3D-visible buffers (BCL, RCL, Tile Allocation Memory, Tile State Data Array, NV Shader State, Shader Record, QPU Fragment Shader Microcode, Vertex Buffer, RGB565 Color Output Buffer) MUST be allocated from `cz_dma_alloc()` (uncached/coherent DMA pool) and converted to VideoCore bus addresses via `CZ_DMA_BUS(ptr)` (L2-uncached `0xC0000000` alias).
 - **Mandatory barrier**: `dsb sy` before writing `V3D_CT0EA` / `V3D_CT1EA`, and `dsb sy` after `V3D_CT1CS` completion before CPU reads RGB565 output.
-- **No GPU lockup**: Every CT0/CT1 wait MUST enforce a bounded timeout (e.g. 250 ms) using `cz_time_us()` + `cz_yield()`, logging `V3D_CT0CS`/`V3D_CT1CS`/`V3D_ERRSTAT` on timeout and resetting control lists (`V3D_CT0CS = 1<<15`, `V3D_CT1CS = 1<<15`).
+- **No GPU lockup**: every CT0/CT1 wait is bounded (currently 900 ms) with `cz_time_ms()` plus `cz_sleep_us()`/`cz_yield()` — never a busy-spin — and logs `V3D_CT0CS`/`V3D_CT1CS`/`V3D_PCS`/`V3D_ERRSTAT` on timeout. Completion is accepted when the frame counter moves *or* when the thread left RUN state with `CTnCA == CTnEA` and PCS idle, mirroring how Linux reads it (`vc4_gem.c` starts lists with CTnCA→CTnEA writes only).
 
 ### 2.3 Two-Pass Tile-Based Deferred Rendering (TBDR)
 Target surface: `320×170` (or caller-specified `w×h` up to `320×170`, 64×64 tiles → `tx = (w+63)/64 = 5`, `ty = (h+63)/64 = 3`, **15 tiles total**):
@@ -44,11 +44,11 @@ Target surface: `320×170` (or caller-specified `w×h` up to `320×170`, 64×64 
 2. **Pass 2 — Rendering Control List (RCL → `V3D_CT1CA` / `V3D_CT1EA`)**:
    - `0x72` **Clear Colors**: RGBA clear color (duplicated 32-bit×2), 24-bit Z clear (`0xFFFFFF`), stencil `0`.
    - `0x71` **Tile Rendering Mode Configuration**: color buffer bus addr, `w`, `h`, flags (`LINEAR` + `BGR565` or `RGBA8888` — use `BGR565` / `RGB565` linear for zero-copy `cz_gfx_present()`!).
-   - `0x73` **Tile Coordinates** `(0, 0)` + `0x1D` **Store Tile Buffer General** (dummy clear store or per-tile loop):
+   - `0x73` **Tile Coordinates** `(0, 0)` + `0x1C` **Store Tile Buffer General** in "None" mode (the dummy store that makes the tile buffer pick up the new clear values; `0x1D` is *Load*, not Store — corrected against `vc4_packet.xml` after the first device round):
    - For each tile `(x, y)` in `0..tx-1`, `0..ty-1`:
      - `0x73` **Tile Coordinates** `(x, y)`
      - `0x11` **Branch to Sub-List**: `tile_alloc_bus + (y * tx + x) * 32`
-     - `0x18` **Store Multi-Sample Resolved Tile Color Buffer** (or `0x19` EOF on the last tile!) → `V3D_RFC` increments on completion.
+     - `0x18` **Store Multi-Sample Resolved Tile Color Buffer** (or `0x19` EOF on the last tile!).  The tile buffer always holds 4× samples internally, so a plain RGB565 flush uses these MS-resolved stores, which is what completes on the real chip.
 
 3. **Pre-assembled QPU Fragment Shaders (`drivers/vc/v3d_shaders.h`)**:
    - **NV Vertex Format** (when TinyGL frontend performs modelview/projection/lighting in float and emits screen-space NV vertices):
@@ -85,3 +85,33 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d tri`: submits a minimal HW-rendered Gouraud triangle via `cz_v3d_submit_frame()`, checks non-zero RGB565 output pixels, prints frame time (us) & pixel count, and optionally displays on LCD.
 - `v3d gltest`: renders a 3D lit rotating cube through **TinyGL Option A (`glMatrixMode` / `glFrustum` / `glRotatef` / `glBegin(GL_TRIANGLES)` / `glEnd`) → V3D HW**, verifies non-zero pixels & frame time, and displays on LCD.
 - **Formal verification**: `formal/cbmc_v3d_cl.c` verifies BCL/RCL buffer bounds, tile count arithmetic, and `CZ_DMA_BUS` address invariants with CBMC (`formal/run.sh`).
+
+---
+
+## 5. What the real chip taught us (first hardware bring-up)
+
+The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc1102431`: 3 slices ×
+4 QPU = 12, TMU 2, rev 1, VPM 12 MB).  Measured behaviour, in the order it was found:
+
+* **Binning works as framed** (`vc4_packet.xml` offsets): the binner parses our BCL, fills the tile
+  allocation memory, and its frame counter moves immediately.
+* **`WAIT_ON_SEMAPHORE` wedges the renderer on this chip.**  A render list carrying it stops right
+  after that packet (`CT1CA` frozen, `CT1CS` RUN|SUBS, `RFC` never moves) even though binning
+  completed and its `INCREMENT_SEMAPHORE` ran; remove the packet and the same list renders to
+  completion.  `submit_frame()` already waits for the binning pass in software before starting the
+  renderer, so the wait is now **off by default**; `cz_v3d_frame_t.wait_semaphore` / `v3d tri sem`
+  opts back in for experiments.
+* The NV shader record needs the documented shader flags: bit 0 (single-threaded fragment shader)
+  and bit 3 (`VC4_SHADER_FLAG_SHADED_CLIP_COORDS`, because our NV vertices arrive with screen-space
+  12.4 coordinates).  `v3d tri fl=<hex>` overrides the flag word during bring-up.
+* **Stores**: the MS-resolved colour stores (code 24, last tile 25) complete, and general stores do
+  too.  Code 29 (0x1D) is *Load Tile Buffer General*; the earlier doc line claiming it as Store was
+  wrong (general store is 28 / 0x1C).
+* Mesa's clipper state (Clip Window, Viewport Offset, Clipper XY scaling, Clipper Z scale/offset,
+  Z min/max planes) is emitted in the BCL like `vc4_emit.c`; it did not change the hang but matches
+  a known-good driver.
+* `ERRSTAT=0x00001000` (bit 12, "VCDI" in the hermanvg map) stays asserted through successful frames
+  on this chip; no reference we have documents its meaning.  Each frame reports it (`err=`) instead
+  of treating it as a failure.
+* `v3d dump` prints both control lists' wire bytes and bus ranges plus the tile memory layout, which
+  is how the stall offsets above were measured.

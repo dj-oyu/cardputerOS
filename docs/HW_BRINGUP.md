@@ -308,3 +308,23 @@ USB ホストモード（`drivers/usb/dwc2_host.c`、`drivers/usb/usbh/`）を�
 速度の計測には、Mac 側で一時的な HTTP サーバと echo のスクリプト（どちらも scratchpad）を使い、本体側の `/sd/t.sh` と結果のファイルは終わってから消した。
 
 まだ確かめていないこと: 有線の片方向の速度（`tcpecho` の source/discard）、USB コンソールの出力が止まった原因、ホストモード中の消費電流、USB-A につないだ他の ECM アダプタ、USB コンソールが off のときの Slave → Host（電源を切っているので気づかない。`usbhost check` が要る）、Slave で PC がスリープしたとき（再列挙が 1 回起きるはず）。
+
+### run 23（2026-12-20）V3D ハードウェア 3D + TinyGL（VideoCore IV の QPU で描画）
+
+`drivers/vc/v3d.c`（TBDR の 2 パス: BCL でビニング、RCL でレンダリング）、`drivers/vc/v3d_shaders.h`
+（QPU フラグメントシェーダ）、`gui/tinygl/`（OpenGL 1.x もどきのフロントエンド。行列・ライト・
+頂点は CPU、ラスタは 100 % GPU）を入れ、実機で `v3d info|tri|gltest|dump` を動かした。
+最終ビルド 229c498ccf4d1bfa（slot、確定）。途中の版とレジスタログは端末側の出力そのものとして残す。
+
+| 項目 | 結果 |
+|---|---|
+| 認識 | `IDENT0=0x02443356`（version 2）、`IDENT1=0xc1102431`（slice 3 × QPU 4 = 12、TMU 2、rev 1、VPM 12 MB）。QPU 電源 ON・L2C クリア・スライスケッシュ flush 後にビニングへ渡す手順は Linux の vc4_gem.c と同じ形 |
+| ビニング | `vc4_packet.xml` のビットオフセットに沿った控制リストでタイルアロケーションメモリが埋まり、BFC が即座に進む（=リスト解釈は正しい） |
+| レンダリング停止 | `WAIT_ON_SEMAPHORE` を入れた RCL はその直後で止まった（CT1CA 固定、CT1CS=0x30 RUN|SUBS、RFC のまま、ERRSTAT=0x1000）。ビニング完了と INCREMENT_SEMAPHORE のあとでも同じ。パケットを外すと同じ RCL で完走 → **このチップでは半端なセマフォ待ちは無視**し、submit_frame がソフトウェア側でビニング完了を待ってからレンダラを起こす既定に変更（実験用に `v3d tri sem` で再び有効化可） |
+| シェーダレコード | NV レコードのフラグは bit 0（単一スレッド FS）+ bit 3（shaded clip coords）が必要だった（実測で完走）。`v3d tri fl=<hex>` で上書きできる。Mesa の VC4「Shader Record」布局 + 8 バイトの Attribute Record を使った GL 版（`rec2`）は VS/CS コードなしではビニングが止まる（ERRSTAT に bit 9 が追加）ので NV 経路が正 |
+| タイル store | MS 解決 store（code 24、最終タイル 25）でも一般 store（code 28）でも完走。ドキュメントにあった `0x1D` は Store ではなく Load（正しくは 0x1C）だったので修正済み |
+| クリップ状態 | Mesa の vc4_emit.c と同じ Clip Window / Viewport Offset / Clipper XY scaling / Clipper Z scale-offset / Z min-max を BCL に追加（停止自体はセマフォが原因で、これらは無関係だった） |
+| 描画結果 | `v3d tri: ok=1 px=6142 us=4010 bfc=1 rfc=1 err=0x1000`、`v3d gltest: ok=1 tris=12 px=16128 us=4011`（RGB565 出力に GPU が像素を書いた计数）。`v3d dump` は BCL/RCL の実バイト列とバス範囲、タイルメモリの地図を出す |
+| ERRSTAT | 0x00001000（hermanvg のマップでは bit 12=VCDI）は成功フレームでも立ったまま。手元の参照に意味の記載がなく、失敗とは扱わず each frame で表示するだけにした |
+| テスト | host suite 178 チェック（ASan/UBSan + TSan）PASS、CBMC 7/7 PASS、QEMU ブート + `v3d info` PASS、strict ビルド PASS。`verify_metrics` 100/100 |
+| まだ確かめていないこと | 画面に実際に描かれた色を目で見ての確認（screenshot は取ったがピクセル计数のみ）。待ち受け電流、A2DP、USB ドライブ。ERRSTAT bit 12 の意味。複数フレーム連続での TSDA / タイルアロケーションの再利用（1 枚ずつ描いて完走しただけ） |

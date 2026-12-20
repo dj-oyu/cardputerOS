@@ -42,6 +42,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
+| HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続 | ✅ |
 | 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
 | Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング、A2DP ヘッドホンへの音声出力 | ✅ 検索まで |

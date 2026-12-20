@@ -1,0 +1,711 @@
+/* drivers/vc/v3d.c — VideoCore IV V3D hardware 3D on BCM2710A1 / BCM283x.
+
+   Two-pass tile-based rendering (docs/modules/v3d-tinygl.md):
+     pass 1  Binning Control List  -> V3D_CT0CA / V3D_CT0EA
+     pass 2  Rendering Control List -> V3D_CT1CA / V3D_CT1EA
+   The binner fills the tile allocation memory with one sub-list per tile, the
+   renderer walks those sub-lists, runs the QPU fragment shader (v3d_shaders.h)
+   and stores RGB565 tiles straight into a DMA buffer we blit to the LCD.
+
+   Nothing is invented here: register offsets and packet layouts were read from
+   the public documentation and from reference implementations consulted as
+   reference only, none of their code is vendored:
+     * Raspberry Pi GPU registers: the V3D block sits at CZ_PERIPH_BASE +
+       0x00C00000 (doe300/VC4CL src/hal/V3D.cpp uses V3D_BASE_OFFSET 0x00c00000,
+       IDENT0 at +0x0000), IDENT/L2CACTL/SLCACTL/CT*CS/CT*CA/CT*EA/BFC/RFC/PCS/
+       PTB/ERRSTAT offsets follow Linux drivers/gpu/drm/vc4/vc4_regs.h and
+       drivers/gpu/drm/v3d/v3d_regs.h (GPL-2.0: consulted, never copied).
+     * Control-list framing: a control list is a BYTE stream whose first byte of
+       each packet is the packet code; every payload field sits at the bit offset
+       given by Mesa's vc4_packet.xml *relative to that code byte* (Mesa
+       gen_pack_header.py inserts the opcode into bits 0..7 of the payload view
+       it prints, which is exactly how Linux writes them with rcl_u8()/rcl_u32()
+       in drivers/gpu/drm/vc4/vc4_render_cl.c).
+     * Starting and stopping lists: Linux vc4_gem.c writes CTnCA then CTnEA
+       ("writing the end register is what starts the job"), flushes caches with
+       L2CACTL_L2CCLR plus SLCACTL all-nibble clears before each job, and resets
+       a wedged engine with CTnCS bit 15 (V3D_CTRSTA).
+
+   QEMU has no V3D block (IDENT0 reads 0), so everything degrades to
+   -CZ_ENODEV / "not present" and `v3d info` says so plainly. */
+#include <cz/v3d.h>
+#include <cz/board.h>
+#include <cz/mem.h>
+#ifndef CZ_V3D_HOST_TEST
+#include <cz/mmio.h>
+#endif
+#include <cz/soc.h>
+#include <cz/kernel.h>
+#include <string.h>
+#include "v3d_shaders.h"
+
+#define V3D_BASE            (CZ_PERIPH_BASE + 0x00C00000UL)
+#define MBOX_TAG_ENABLE_QPU 0x00030012u
+
+/* ---- register offsets (vc4_regs.h / v3d_regs.h) -------------------------- */
+#define R_IDENT0        0x00000u
+#define R_IDENT1        0x00004u
+#define R_IDENT2        0x00008u
+#define R_L2CACTL       0x00020u
+#define  L2CENA             (1u << 0)
+#define  L2CDIS             (1u << 1)
+#define  L2CCLR             (1u << 2)
+#define R_SLCACTL       0x00024u
+#define R_CT0CS         0x00100u
+#define R_CT1CS         0x00104u
+#define R_CT0EA         0x00108u
+#define R_CT1EA         0x0010cu
+#define R_CT0CA         0x00110u
+#define R_CT1CA         0x00114u
+#define R_PCS           0x00130u
+#define  BMACTIVE          (1u << 0)
+#define  BMBUSY            (1u << 1)
+#define  RMACTIVE          (1u << 2)
+#define  RMBUSY            (1u << 3)
+#define R_BFC           0x00134u
+#define R_RFC           0x00138u
+#define R_INTCTL        0x00030u
+#define R_ERRSTAT       0x00f20u
+#define CT_RESET        (1u << 15)
+#define CT_RUN          (1u << 5)   /* V3D_CTRUN: the thread is executing     */
+#define CT_SUBS         (1u << 4)   /* V3D_CTSUBS: inside a sub-list          */
+#define CT_SEMA         (1u << 12)  /* V3D_CTSEMA: waiting on the semaphore   */
+#define PCS_BMOOM       (1u << 8)
+
+/* Packet codes (Mesa vc4_packet.h names, in bytes). */
+#define PK_HALT           0u
+#define PK_NOP            1u
+#define PK_FLUSH_ALL      5u
+#define PK_START_BINNING  6u
+#define PK_INC_SEMAPHORE  7u
+#define PK_WAIT_SEMAPHORE 8u
+#define PK_BRANCH_SUB     17u
+#define PK_STORE_MS_EOF   25u
+#define PK_ARRAY_PRIM     33u
+#define PK_SHADER_STATE_GL 64u
+#define PK_SHADER_STATE_NV 65u
+#define PK_CONFIG_BITS    96u
+#define PK_CLIP_WINDOW    102u
+#define PK_VIEWPORT_OFFSET 103u
+#define PK_TILE_BIN_CFG   112u
+#define PK_TILE_RENDER_CFG 113u
+#define PK_CLEAR_COLORS   114u
+#define PK_TILE_COORDS    115u
+#define PK_STORE_GENERAL  28u
+#define PK_STORE_MS_TILE  24u
+#define PK_STORE_MS_EOF   25u
+/* Store Tile Buffer General flag values (vc4_packet.xml / vc4_packet.h). */
+#define VC4_LSBUFFER_NONE             0u
+#define VC4_LSBUFFER_COLOR            1u
+#define VC4_PIXEL_BGR565_DITHERED     1u     /* payload bits 8..9           */
+
+/* Tile geometry: 64x64 tiles over at most 320x170 -> 5x3 = 15 tiles. */
+#define V3D_TILE_PX       64
+#define V3D_MAX_TILES     15
+#define V3D_TSDA_BYTES    48u    /* Linux vc4_validate.c: 48 B per tile      */
+#define V3D_TILE_ENTRY_BYTES 32u /* 32 B per entry; branch target = base + i*32 */
+#define V3D_EXTRA_BINS    (64u * 1024u) /* overflow allocation area          */
+
+/* Wait budget for one pass: the engine may wedge, we must never spin forever. */
+#define V3D_WAIT_MS       900u
+#define roundup(x,a)    ((((x) + (a) - 1u) / (a)) * (a))
+
+typedef struct {
+    u8  *p;
+    u32 pos;
+    u32 cap;
+} v3d_cl_t;
+
+static cz_v3d_info_t g_info;
+static bool g_inited;
+static cz_v3d_stats_t g_stats;
+static bool g_have_stats;
+static const char *g_last_stage;
+
+static u8  *g_bcl;        /* binning control list buffer                    */
+static u8  *g_rcl;        /* rendering control list buffer                  */
+static u8  *g_tiles;      /* TSDA + tile allocation memory (one block)      */
+static u32  g_tile_alloc_off;   /* tile alloc offset inside g_tiles         */
+static u32  g_tiles_bytes;
+static u64 *g_fs_code;    /* QPU microcode                                  */
+static u8  *g_shader_rec; /* shader record + attribute records              */
+static cz_v3d_nv_vertex_t *g_verts;
+static u32  g_verts_cap = 1024;
+static u32  g_frames;
+static u32  g_bcl_len, g_rcl_len;
+
+/* ---- MMIO: real hardware, or the host suite's register model ------------- */
+#ifdef CZ_V3D_HOST_TEST
+u32  cz_v3d_mock_rd(u32 off);
+void cz_v3d_mock_wr(u32 off, u32 val);
+static u32 v3d_rd(u32 off) { return cz_v3d_mock_rd(off); }
+static void v3d_wr(u32 off, u32 v) { cz_v3d_mock_wr(off, v); }
+#else
+static u32 v3d_rd(u32 off) { return mmio_read32(V3D_BASE + off); }
+static void v3d_wr(u32 off, u32 v) { mmio_write32(V3D_BASE + off, v); }
+#endif
+
+#ifdef CZ_V3D_HOST_TEST
+static void v3d_dsb(void) {}
+#else
+static void v3d_dsb(void) { CZ_DSB(); }
+#endif
+
+/* Bus addresses for everything the GPU reads come from cz_dma_alloc(). */
+#define V3D_BUS(p)        CZ_DMA_BUS(p)
+
+/* ---- control list writer (byte stream, code byte first) ------------------ */
+static void cl_reset(v3d_cl_t *cl, u8 *buf, u32 cap)
+{
+    cl->p = buf;
+    cl->cap = cap;
+    cl->pos = 0;
+    memset(buf, 0, cap);
+}
+
+static bool cl_space(v3d_cl_t *cl, u32 n)
+{
+    if (cl->pos + n <= cl->cap)
+        return true;
+    CZ_LOGE("v3d", "control list overflow (%u + %u > %u)", cl->pos, n, cl->cap);
+    return false;
+}
+
+static u8 *cl_pkt(v3d_cl_t *cl, u8 code, u32 payload_bytes)
+{
+    /* Packets are framed exactly the way Linux frames them: a code byte, then
+     * the payload whose fields sit at the bit offsets from vc4_packet.xml.
+     * cl_pkt() reserves the payload and hands back its base, so a field can
+     * never drift away from where the hardware looks for it. */
+    if (!cl_space(cl, 1u + payload_bytes))
+        return NULL;
+    cl->p[cl->pos] = code;
+    u8 *base = cl->p + cl->pos + 1u;
+    memset(base, 0, payload_bytes);
+    cl->pos += 1u + payload_bytes;
+    return base;
+}
+
+static void cl_p8(u8 *b, u32 off, u8 v) { if (b) b[off] = v; }
+
+static void cl_p16(u8 *b, u32 off, u32 v)
+{
+    if (!b)
+        return;
+    b[off] = (u8)v;
+    b[off + 1u] = (u8)(v >> 8);
+}
+
+static void cl_p32(u8 *b, u32 off, u32 v) { if (b) memcpy(b + off, &v, 4); }
+
+/* Little-endian bit field inside a packet payload, for fields that are not
+ * byte aligned (the tile-store flags ride in the same bytes as the address). */
+static void cl_pbits(u8 *b, u32 bit, u32 size, u64 val)
+{
+    if (!b)
+        return;
+    for (u32 i = 0; i < size; i++) {
+        const u32 dst = bit + i;
+        const u32 m = 1u << (dst % 8u);
+        if ((val >> i) & 1ULL)
+            b[dst / 8u] = (u8)(b[dst / 8u] | m);
+        else
+            b[dst / 8u] = (u8)(b[dst / 8u] & ~m);
+    }
+}
+
+/* ---- memory ------------------------------------------------------------ */
+static int v3d_ensure_memory(void)
+{
+    if (g_bcl)
+        return 0;
+    g_bcl = cz_dma_alloc(4096, 64);
+    g_rcl = cz_dma_alloc(4096, 64);
+    /* TSDA first, then the tile allocation array on a 4 KiB boundary, then the
+     * overflow area (Linux vc4_validate.c lays it out exactly like this). */
+    const u32 tsda = V3D_TSDA_BYTES * V3D_MAX_TILES;
+    g_tile_alloc_off = (tsda + 4095u) & ~4095u;
+    g_tiles_bytes = g_tile_alloc_off +
+                    roundup(V3D_TILE_ENTRY_BYTES * V3D_MAX_TILES, 256u) +
+                    V3D_EXTRA_BINS;
+    g_tiles = cz_dma_alloc(g_tiles_bytes, 4096);
+    g_fs_code = cz_dma_alloc(V3D_FS_GOURAUD_WORDS * sizeof(u64), 64);
+    g_shader_rec = cz_dma_alloc(256, 16);
+    g_verts = cz_dma_alloc((size_t)g_verts_cap * sizeof(cz_v3d_nv_vertex_t), 32);
+    if (!g_bcl || !g_rcl || !g_tiles || !g_fs_code || !g_shader_rec || !g_verts) {
+        CZ_LOGE("v3d", "DMA allocation failed");
+        return -CZ_ENOMEM;
+    }
+
+    v3d_fs_gouraud_build(g_fs_code);
+    memset(g_shader_rec, 0, 256);
+    return 0;
+}
+
+/* The shader state packet hands the renderer a bus address plus how many
+ * attribute arrays follow the record (vc4_packet.xml Shader State packets:
+ * address bits 31:4, attribute-array count in bits 2..0). */
+enum { SHADER_REC_NV = 0,     /* docs/modules/v3d-tinygl.md §2.3 shape      */
+       SHADER_REC_V3D2 = 1 }; /* Mesa vc4_packet.xml "Shader Record" layout  */
+static int g_rec_variant = SHADER_REC_NV;
+static u32 g_shader_flags_override = 0xFFFFFFFFu;   /* "auto" unless cmd sets it */
+void cz_v3d_set_shader_flags(u32 flags) { g_shader_flags_override = flags; }
+void cz_v3d_set_shader_record_variant(int v)
+{
+    g_rec_variant = (v == SHADER_REC_V3D2) ? SHADER_REC_V3D2 : SHADER_REC_NV;
+}
+
+static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
+{
+    memset(g_shader_rec, 0, 256);
+    const u32 fs_bus  = V3D_BUS(g_fs_code);
+    const u32 uni_bus = V3D_BUS(g_shader_rec) + 128u;   /* zeroed uniform area */
+
+    if (g_rec_variant == SHADER_REC_NV) {
+        /* Broadcom V3D 2.x NV Shader State Record (Table 36, 16 bytes):
+         *   [0]     flag_bits (bit 0 = FS single-threaded; bit 3 = 0 for NV screen coords)
+         *   [1]     shaded_vertex_data_stride (24 B)
+         *   [2]     fs_num_uniforms (0)
+         *   [3]     fs_num_varyings (3: R, G, B)
+         *   [4..7]  fs_code_addr (bus)
+         *   [8..11] fs_uniforms_addr (bus)
+         *   [12..15] shaded_vertex_data_addr (bus) */
+        u8 *r = g_shader_rec;
+        r[0] = (u8)((g_shader_flags_override == 0xFFFFFFFFu) ? 0x01u
+                                                             : g_shader_flags_override);
+        r[1] = (u8)sizeof(cz_v3d_nv_vertex_t);
+        r[2] = 0u;
+        r[3] = f->dummy_fs ? 0u : 3u;
+        const u32 vbus = V3D_BUS(f->verts);
+        memcpy(r + 4, &fs_bus, 4);
+        memcpy(r + 8, &uni_bus, 4);
+        memcpy(r + 12, &vbus, 4);
+        return;
+    }
+
+    /* The V3D 2.x record exactly as vc4_packet.xml lays it out (byte offsets):
+     *   byte 0      flags (bit 0 single-threaded FS, bit 2 enable clipping)
+     *   byte 3      fragment-shader varyings
+     *   bytes 4..7  FS microcode bus address
+     *   bytes 8..11 FS uniforms bus address
+     *   byte 14     attribute-array select bits, byte 15 total attribute size
+     * followed by one 8-byte Attribute Record per array: bus address,
+     * number-of-bytes-minus-1, stride, VS/CS VPM offsets. */
+    u8 *r = g_shader_rec;
+    r[0] = 0x01;                       /* QPU_SHADER_FLAG_FS_SINGLE_THREAD  */
+    r[3] = f->dummy_fs ? 0u : 3u;      /* varyings: colour R, G, B       */
+    memcpy(r + 4, &fs_bus, 4);
+    memcpy(r + 8, &uni_bus, 4);
+    r[14] = f->dummy_fs ? 0u : 1u;     /* array 0 selected                 */
+    r[15] = (u8)sizeof(cz_v3d_nv_vertex_t);   /* 24 B of attributes        */
+    u32 vbus = V3D_BUS(f->verts);
+    memcpy(r + 36, &vbus, 4);          /* attribute record after the record */
+    r[40] = 23u;                       /* number of bytes minus one        */
+    r[41] = (u8)sizeof(cz_v3d_nv_vertex_t); /* stride                      */
+    r[42] = 0u;                        /* VS VPM offset                    */
+    r[43] = 0u;                        /* CS VPM offset                    */
+}
+
+/* ---- cache flush before a pass (vc4_gem.c vc4_flush_caches()) ------------ */
+static void v3d_flush_caches(void)
+{
+    v3d_wr(R_L2CACTL, L2CCLR);
+    v3d_wr(R_SLCACTL, 0x0f0f0f0fu);   /* ICC|UCC|T0CC|T1CC on all slices */
+    v3d_dsb();
+}
+
+/* ---- running one control list ------------------------------------------- */
+static u32 pass_counter(bool binning) { return v3d_rd(binning ? R_BFC : R_RFC); }
+
+/* Completion looks the way Linux's interrupt handler reads it (vc4_gem.c): the
+ * thread leaves RUN state once its control list reached the end.  We accept
+ * either the frame counter moving, or the list being finished (CTnCA == CTnEA
+ * with RUN cleared and the thread idle in PCS), so a cold first pass that
+ * needs more than a few milliseconds still counts.  We never busy-spin: the
+ * scheduler runs between the probes. */
+static bool pass_finished(bool binning, u32 before)
+{
+    const u32 cs = v3d_rd(binning ? R_CT0CS : R_CT1CS);
+    const u32 pcs = v3d_rd(R_PCS);
+    const u32 ca = v3d_rd(binning ? R_CT0CA : R_CT1CA);
+    const u32 ea = v3d_rd(binning ? R_CT0EA : R_CT1EA);
+    if (pass_counter(binning) != before)
+        return true;
+    const bool busy = binning ? ((pcs & (BMACTIVE | BMBUSY)) != 0u)
+                              : ((pcs & (RMACTIVE | RMBUSY)) != 0u);
+    return !busy && !(cs & CT_RUN) && !(cs & CT_SEMA) && ca == ea;
+}
+
+static int v3d_wait_pass(bool binning, u32 before)
+{
+    const u64 dl = cz_time_ms() + V3D_WAIT_MS;
+    u32 spins = 0;
+    while (cz_time_ms() < dl) {
+        /* Let the engine actually start before judging an idle picture. */
+        if (spins > 8u && pass_finished(binning, before))
+            return 0;
+        if ((spins++ & 7u) == 0u)
+            cz_sleep_us(1000u);
+        else
+            cz_yield();
+    }
+    CZ_LOGE("v3d", "%s timeout: CT%uCS=0x%x PCS=0x%x ERRSTAT=0x%x CA=%x EA=%x",
+            binning ? "bin" : "render", binning ? 0u : 1u,
+            v3d_rd(binning ? R_CT0CS : R_CT1CS), v3d_rd(R_PCS),
+            v3d_rd(R_ERRSTAT),
+            v3d_rd(binning ? R_CT0CA : R_CT1CA),
+            v3d_rd(binning ? R_CT0EA : R_CT1EA));
+    v3d_wr(binning ? R_CT0CS : R_CT1CS, CT_RESET);
+    v3d_dsb();
+    return -CZ_ETIMEDOUT;
+}
+
+static void v3d_start_pass(bool binning, u32 bus_start, u32 bus_end)
+{
+    /* Writing the end address starts the job (Linux vc4_gem.c submit_cl()). */
+    if (binning) {
+        v3d_wr(R_CT0CA, bus_start);
+        v3d_dsb();
+        v3d_wr(R_CT0EA, bus_end);
+    } else {
+        v3d_wr(R_CT1CA, bus_start);
+        v3d_dsb();
+        v3d_wr(R_CT1EA, bus_end);
+    }
+    v3d_dsb();
+}
+/* ---- pass 1: the binning control list ------------------------------------ */
+static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
+                          u32 tiles_x, u32 tiles_y)
+{
+    cl_reset(cl, g_bcl, 4096);
+
+    /* Tile Binning Mode Configuration.  Field offsets are vc4_packet.xml's,
+     * counted from the payload that follows the code byte: tile allocation
+     * memory at bits 0..31 and its size at 32..63, the TSDA address at 64..95,
+     * tiles_x at 96, tiles_y at 104 and the flags byte at 112 (auto-initialise
+     * the TSDA; initial block 32 B, allocation block 128 B). */
+    u8 *bc = cl_pkt(cl, PK_TILE_BIN_CFG, 15);
+    cl_p32(bc, 0, V3D_BUS(g_tiles) + g_tile_alloc_off);
+    cl_p32(bc, 4, g_tiles_bytes - g_tile_alloc_off);
+    cl_p32(bc, 8, V3D_BUS(g_tiles));
+    cl_p8(bc, 12, (u8)tiles_x);
+    cl_p8(bc, 13, (u8)tiles_y);
+    cl_pbits(bc, 112, 8, (1ull << 2) | (2ull << 5));
+
+    /* Start Tile Binning MUST immediately follow Tile Binning Mode Config. */
+    cl_pkt(cl, PK_START_BINNING, 0);
+
+    /* Clip Window (0, 0, w, h): x 15:0, y 31:16, width 47:32, height 63:48. */
+    u8 *cw = cl_pkt(cl, PK_CLIP_WINDOW, 8);
+    cl_p16(cw, 0, 0u);
+    cl_p16(cw, 2, 0u);
+    cl_p16(cw, 4, (u32)f->w);
+    cl_p16(cw, 6, (u32)f->h);
+
+    /* Viewport Offset = (0, 0) because NV vertices are already in 12.4 screen coords. */
+    u8 *vp = cl_pkt(cl, PK_VIEWPORT_OFFSET, 4);
+    cl_p16(vp, 0, 0u);
+    cl_p16(vp, 2, 0u);
+
+    /* Configuration bits byte 0: forward/reverse faces; byte 1: Z update and
+     * the comparison function (LEQUAL == 3); byte 2: early-Z knobs off. */
+    u32 cb0 = 1u << 0;
+    if (!f->cull_back)
+        cb0 |= 1u << 1;
+    u32 cb1 = f->depth_test ? ((1u << 7) | (3u << 4)) : 0u;
+    u8 *cb = cl_pkt(cl, PK_CONFIG_BITS, 3);
+    cl_p8(cb, 0, (u8)cb0);
+    cl_p8(cb, 1, (u8)cb1);
+    cl_p8(cb, 2, 0);
+
+    /* Shader state: the record address in bits 31:4 and the number of
+     * attribute arrays in bits 2..0 (vc4_packet.xml Shader State packets). */
+    const u32 rec_bus = V3D_BUS(g_shader_rec);
+    u8 *sh = cl_pkt(cl, (g_rec_variant == SHADER_REC_V3D2) ? PK_SHADER_STATE_GL
+                                                           : PK_SHADER_STATE_NV, 4);
+    cl_p32(sh, 0, (g_rec_variant == SHADER_REC_V3D2)
+               ? (rec_bus | 1u)        /* one attribute array follows       */
+               : rec_bus);
+
+    /* Vertex Array Primitives: mode in bits 0..3, length in bits 8..39, first
+     * vertex in bits 40..71. */
+    if (!f->no_prims) {
+        u8 *ap = cl_pkt(cl, PK_ARRAY_PRIM, 9);
+        cl_p8(ap, 0, (u8)f->mode);
+        cl_p32(ap, 1, f->count);
+        cl_p32(ap, 5, 0u);
+    }
+
+    cl_pkt(cl, PK_FLUSH_ALL, 0);
+    if (f->wait_semaphore)
+        cl_pkt(cl, PK_INC_SEMAPHORE, 0);
+    cl_pkt(cl, PK_HALT, 0);
+}
+
+/* ---- pass 2: the rendering control list ---------------------------------- */
+static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
+                          u32 tiles_x, u32 tiles_y)
+{
+    cl_reset(cl, g_rcl, 4096);
+
+    /* Tile Rendering Mode Configuration MUST come first in the RCL. */
+    u8 *tr = cl_pkt(cl, PK_TILE_RENDER_CFG, 10);
+    cl_p32(tr, 0, V3D_BUS(f->out_rgb565));
+    cl_p16(tr, 4, (u32)f->w);
+    cl_p16(tr, 6, (u32)f->h);
+    /* Linear BGR565 (bits 3:2 = 2 = BGR565 non-dithered, bits 7:6 = 0 = Linear). */
+    cl_pbits(tr, 64, 16, (2ull << 2) | (1ull << 11));
+
+    if (!f->minimal_rcl) {
+        /* Clear Colors: RGB565 -> ABGR8888 (R in bits 7:0, G in 15:8, B in 23:16, A in 31:24). */
+        const u32 r8 = ((u32)(f->clear_rgb565 >> 11) & 0x1fu) << 3;
+        const u32 g8 = ((u32)(f->clear_rgb565 >> 5)  & 0x3fu) << 2;
+        const u32 b8 = ((u32)(f->clear_rgb565)       & 0x1fu) << 3;
+        const u32 clear_rgba = r8 | (g8 << 8) | (b8 << 16) | (0xffu << 24);
+        u8 *cc = cl_pkt(cl, PK_CLEAR_COLORS, 13);
+        cl_p32(cc, 0, clear_rgba);
+        cl_p32(cc, 4, clear_rgba);
+        cl_p32(cc, 8, 0x00ffffffu);
+        cl_p8(cc, 12, 0u);
+
+        u8 *tc0 = cl_pkt(cl, PK_TILE_COORDS, 2);
+        cl_p8(tc0, 0, 0u);
+        cl_p8(tc0, 1, 0u);
+        u8 *sn = cl_pkt(cl, PK_STORE_GENERAL, 6);
+        cl_pbits(sn, 0, 3, 0ull);              /* buffer to store: None      */
+        cl_pbits(sn, 13, 3, 0ull);             /* allow clear to take effect */
+        cl_p32(sn, 2, 0u);
+    }
+
+    /* The renderer normally waits for the binner with WAIT_ON_SEMAPHORE.  On
+     * this chip that packet wedges the render thread (measured on hardware:
+     * CT1CA stops right after it), while our submit already waits for the
+     * binning pass to finish before starting the renderer - so the wait is
+     * off unless f->wait_semaphore asks for it explicitly. */
+    if (f->wait_semaphore)
+        cl_pkt(cl, PK_WAIT_SEMAPHORE, 0);      /* opt-in only */
+
+    const u32 total = tiles_x * tiles_y;
+    u32 n = 0;
+    for (u32 ty = 0; ty < tiles_y; ty++) {
+        for (u32 tx = 0; tx < tiles_x; tx++, n++) {
+            u8 *tc = cl_pkt(cl, PK_TILE_COORDS, 2);
+            cl_p8(tc, 0, (u8)tx);              /* column in bits 0..7        */
+            cl_p8(tc, 1, (u8)ty);              /* row in bits 8..15          */
+
+            if (!f->no_branch) {
+                u8 *br = cl_pkt(cl, PK_BRANCH_SUB, 4);
+                cl_p32(br, 0, V3D_BUS(g_tiles) + g_tile_alloc_off +
+                              (ty * tiles_x + tx) * V3D_TILE_ENTRY_BYTES);
+            }
+
+            /* Store Tile Buffer General.  The packet reads its address from
+             * payload bit 20, so Linux writes the flag word and the address as
+             * one overlapping pair: bits 0..2 buffer, 4..5 tiling, 6..7 mode,
+             * 8..9 pixel format, and bit 19 means "last tile of frame" - which
+             * is bit 3 of the address we hand it, because addresses are page
+             * aligned.  V3D_STORE_MS=1 uses the doc's MS-resolved stores
+             * instead (codes 24 and 25) so hardware can tell us which framing
+             * this V3D accepts. */
+            /* Store the tile.  Framing follows Linux's vc4_render_cl.c: a
+             * code byte, the flag bits, then the bus address — the packet
+             * reads its address from payload bit 20, so "last tile of frame"
+             * (payload bit 19) rides as bit 3 of the page-aligned address,
+             * exactly like Linux ORs VC4_LOADSTORE_TILE_BUFFER_EOF in.
+             * f->store_ms (or a -DV3D_STORE_MS build) picks the doc's
+             * MS-resolved stores instead (codes 24, and 25 with EOF), which is
+             * what a real device can tell us whether this V3D prefers. */
+            const bool last_tile = (n + 1u == total);
+            if (f->store_ms) {
+                cl_pkt(cl, last_tile ? PK_STORE_MS_EOF : PK_STORE_MS_TILE, 0);
+            } else {
+                u8 *st = cl_pkt(cl, PK_STORE_GENERAL, 6);
+                cl_pbits(st, 0, 3, VC4_LSBUFFER_COLOR);
+                cl_pbits(st, 4, 2, 0ull);        /* tiling: raster (linear)   */
+                cl_pbits(st, 6, 2, 0ull);        /* mode: no multisample      */
+                cl_pbits(st, 8, 2, VC4_PIXEL_BGR565_DITHERED);
+                cl_p32(st, 2, V3D_BUS(f->out_rgb565) |
+                             (last_tile ? (1u << 3) : 0u));
+            }
+        }
+    }
+    cl_pkt(cl, PK_NOP, 0);
+    cl_pkt(cl, PK_HALT, 0);
+}
+
+/* ---- public API ---------------------------------------------------------- */
+int cz_v3d_init(void)
+{
+    if (g_inited)
+        return g_info.present ? 0 : -CZ_ENODEV;
+
+    u32 en = 1;
+    g_info.qpu_enable_err = cz_mbox_call_tag(MBOX_TAG_ENABLE_QPU, &en, 4, 4);
+
+    g_info.ident0 = v3d_rd(R_IDENT0);
+    g_info.ident1 = v3d_rd(R_IDENT1);
+    g_info.ident2 = v3d_rd(R_IDENT2);
+    g_info.ver = (g_info.ident0 >> 24) & 0xffu;
+    g_info.rev = g_info.ident1 & 0xfu;
+    g_info.slices = (g_info.ident1 >> 4) & 0xfu;
+    g_info.qpus_per_slice = (g_info.ident1 >> 8) & 0xfu;
+    g_info.tmus_per_slice = (g_info.ident1 >> 12) & 0xfu;
+    g_info.vpm_kb = (((g_info.ident1 >> 28) & 0xfu) != 0u) ? ((g_info.ident1 >> 28) & 0xfu) * 1024u : 16u;
+    g_info.qpus_total = g_info.slices * g_info.qpus_per_slice;
+    g_info.present = (g_info.ident0 & 0xffffffu) == 0x443356u; /* 'V','3','D' */
+
+    if (!g_info.present) {
+        CZ_LOGW("v3d", "no V3D here: IDENT0=0x%08x (QEMU/emulator?)", g_info.ident0);
+        g_inited = true;
+        return -CZ_ENODEV;
+    }
+    v3d_wr(R_L2CACTL, L2CENA);
+    v3d_wr(R_INTCTL, ~0u);            /* mask all V3D interrupts (no handler) */
+    CZ_LOGI("v3d", "V3D %u rev %u: %u slices x %u QPU (%u total), %u TMU/slice",
+            g_info.ver, g_info.rev, g_info.slices, g_info.qpus_per_slice,
+            g_info.qpus_total, g_info.tmus_per_slice);
+    g_inited = true;
+    int rc = v3d_ensure_memory();
+    return rc ? rc : 0;
+}
+
+const char *cz_v3d_last_stage(void) { return g_last_stage ? g_last_stage : ""; }
+
+bool cz_v3d_available(void) { return g_inited && g_info.present; }
+const cz_v3d_info_t *cz_v3d_get_info(void) { return &g_info; }
+bool cz_v3d_last_stats(cz_v3d_stats_t *out)
+{
+    if (!g_have_stats)
+        return false;
+    *out = g_stats;
+    return true;
+}
+
+u32 cz_v3d_count_pixels(const u16 *fb, int w, int h, u16 bg)
+{
+    u32 n = 0;
+    for (int i = 0; i < w * h; i++)
+        if (fb[i] != bg)
+            n++;
+    return n;
+}
+
+int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
+{
+    if (!f || f->count == 0u || (f->count % 3u) != 0u)
+        return -CZ_EINVAL;
+    if (f->w <= 0 || f->h <= 0 || f->w > CZ_LCD_WIDTH || f->h > CZ_LCD_HEIGHT)
+        return -CZ_EINVAL;
+    if ((u32)f->count > g_verts_cap || f->verts != g_verts)
+        return -CZ_EINVAL;         /* vertices must live in our DMA buffer   */
+    int rc = cz_v3d_init();
+    if (rc < 0)
+        return rc;
+    rc = v3d_ensure_memory();
+    if (rc < 0)
+        return rc;
+
+    const u32 tiles_x = ((u32)f->w + V3D_TILE_PX - 1u) / V3D_TILE_PX;
+    const u32 tiles_y = ((u32)f->h + V3D_TILE_PX - 1u) / V3D_TILE_PX;
+
+    v3d_fill_shader_record(f);
+
+    cz_dcache_clean_invalidate(g_tiles, g_tiles_bytes);
+
+    v3d_cl_t bcl, rcl;
+    v3d_build_bcl(&bcl, f, tiles_x, tiles_y);
+    v3d_build_rcl(&rcl, f, tiles_x, tiles_y);
+
+    const u64 t0 = cz_time_us();
+    const u32 bfc0 = pass_counter(true);
+    v3d_flush_caches();
+    v3d_dsb();
+    v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
+    rc = v3d_wait_pass(true, bfc0);
+    if (rc < 0) { g_last_stage = "bin"; return rc; }
+
+    const u32 rfc0 = pass_counter(false);
+    v3d_flush_caches();
+    v3d_dsb();
+    v3d_start_pass(false, V3D_BUS(g_rcl), V3D_BUS(g_rcl) + rcl.pos);
+    rc = v3d_wait_pass(false, rfc0);
+    if (rc < 0) { g_last_stage = "render"; return rc; }
+
+    /* The renderer's tile stores are visible to the CPU after this barrier. */
+    v3d_dsb();
+    cz_dcache_invalidate(f->out_rgb565, (size_t)f->w * f->h * 2u);
+
+    g_stats.bcl_words = bcl.pos / 4u;
+    g_stats.rcl_words = rcl.pos / 4u;
+    g_stats.tiles_x = tiles_x;
+    g_stats.tiles_y = tiles_y;
+    g_stats.tile_count = tiles_x * tiles_y;
+    g_stats.vertex_count = f->count;
+    g_stats.bfc = pass_counter(true);
+    g_stats.rfc = pass_counter(false);
+    g_stats.errstat = v3d_rd(R_ERRSTAT);
+    g_stats.ct0cs = v3d_rd(R_CT0CS);
+    g_stats.ct1cs = v3d_rd(R_CT1CS);
+    g_stats.us = cz_time_us() - t0;
+    g_have_stats = true;
+    if (stats_out)
+        *stats_out = g_stats;
+    g_bcl_len = bcl.pos;
+    g_rcl_len = rcl.pos;
+    g_frames++;
+    if (g_stats.errstat != 0)
+        CZ_LOGW("v3d", "ERRSTAT=0x%08x after frame %u", g_stats.errstat, g_frames);
+    return 0;
+}
+
+/* Diagnostics used by `v3d dump` so a real device can tell us what the binner
+ * actually wrote into the tile allocation memory. */
+cz_v3d_nv_vertex_t *cz_v3d_vertex_buffer(u32 *max_count)
+{
+    if (max_count)
+        *max_count = g_verts_cap;
+    return g_verts;
+}
+
+u32 cz_v3d_hw_read(u32 off)
+{
+    return v3d_rd(off);
+}
+
+const u64 *cz_v3d_fs_code_ptr(u32 *words_out)
+{
+    if (words_out)
+        *words_out = V3D_FS_GOURAUD_WORDS;
+    return g_fs_code;
+}
+
+const u8 *cz_v3d_shader_record(u32 *len_out)
+{
+    if (len_out)
+        *len_out = 256u;
+    return g_shader_rec;
+}
+
+const u8 *cz_v3d_bcl_bytes(u32 *len_out)
+{
+    if (len_out)
+        *len_out = g_bcl_len;
+    return g_bcl;
+}
+
+const u8 *cz_v3d_rcl_bytes(u32 *len_out)
+{
+    if (len_out)
+        *len_out = g_rcl_len;
+    return g_rcl;
+}
+
+const u8 *cz_v3d_tile_memory(u32 *len_out, u32 *alloc_off_out)
+{
+    if (len_out)
+        *len_out = g_tiles_bytes;
+    if (alloc_off_out)
+        *alloc_off_out = g_tile_alloc_off;
+    return g_tiles;
+}
