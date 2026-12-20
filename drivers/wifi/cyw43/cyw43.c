@@ -133,6 +133,7 @@ extern int  cz_mbox_set_gpio_state(u32 gpio, u32 state) CZ_WEAK;
 #define WLC_SET_WSEC_PMK    268
 
 #define TXQ_SLOTS   8
+#define TXQ_WAIT_MS 50              /* nd_tx with the queue full: wait this long */
 #define FRAME_BUF   (CYW_MAX_FRAME + 64)
 #define SCAN_MAX    32
 
@@ -162,6 +163,7 @@ static struct {
     /* SDPCM */
     u8   tx_seq, tx_max, fcmask, rx_seq;
     cz_waitq_t credit_wq;
+    cz_waitq_t txq_wq;              /* the IO thread took frames off the TX queue */
     /* ioctl */
     cz_mutex_t ioctl_lock;
     cz_waitq_t ioctl_wq;
@@ -201,7 +203,8 @@ static struct {
     cz_netdev_t nd;
     bool nd_registered, link;
     /* statistics */
-    u32  rx_frames, rx_data, rx_events, rx_errors, tx_frames, tx_drops, ioctls, ioctl_errs, irqs, polls;
+    u32  rx_frames, rx_data, rx_events, rx_errors, tx_frames, tx_drops, tx_waits, ioctls, ioctl_errs, irqs,
+         polls;
     u32  empty_wakes;         /* card interrupts with nothing to do (status 0, no frame) */
 } W;
 
@@ -970,6 +973,8 @@ static void io_thread(void *arg)
             W.txq_tail++;
             sent++;
         }
+        if (sent)
+            cz_waitq_wake_all(&W.txq_wq);
         if (fired && !st && !frames && !sent) {
             empty_wake_diag();
             empty_run++;
@@ -1258,6 +1263,16 @@ static int nd_tx(cz_netdev_t *dev, const void *frame, size_t len)
     if (len > 1536 || len < 14)
         return -CZ_EINVAL;
     if (W.txq_head - W.txq_tail >= TXQ_SLOTS) {
+        /* Full (no SDPCM credit, or the IO thread is behind): wait for room.
+         * This runs in the net thread, which may block (net_core); a dropped
+         * frame costs TCP a retransmission. */
+        W.tx_waits++;
+        sdio_cardirq_kick();
+        cz_wait_event(&W.txq_wq, !W.up || !W.link || W.txq_head - W.txq_tail < TXQ_SLOTS, TXQ_WAIT_MS);
+        if (!W.up || !W.link)
+            return -CZ_ENOTCONN;
+    }
+    if (W.txq_head - W.txq_tail >= TXQ_SLOTS) {
         W.tx_drops++;
         return -CZ_EAGAIN;
     }
@@ -1290,6 +1305,7 @@ static void teardown(void)
     W.joining = W.scanning = false;
     W.state = CZ_WIFI_OFF;
     W.txq_head = W.txq_tail = 0;
+    cz_waitq_wake_all(&W.txq_wq);
 }
 
 static int fw_init(void)
@@ -1720,14 +1736,14 @@ static int cyw_info(char *buf, size_t len)
         "  %s%s\n"
         "chip %u rev %u, RAM %u KiB, MAC %02x:%02x:%02x:%02x:%02x:%02x\n"
         "state %d up %d link %d, tx seq %u max %u fc %02x\n"
-        "rx %u (data %u events %u err %u)  tx %u (drops %u)\n"
+        "rx %u (data %u events %u err %u)  tx %u (drops %u, waits %u)\n"
         "ioctls %u (errors %u)  card irqs %u (irq wakeups %u, poll wakeups %u, empty %u)\n"
         "clock csr %02x sleepcsr %02x; late answers %u (firmware nudged %u times)\n",
         sdio_host_clock() / 1000000, W.fwname[0] ? W.fwname : "-", W.nvname[0] ? W.nvname : "-",
         W.fwver[0] ? W.fwver : "-", W.no_idsup ? "\n  no in-chip WPA supplicant: open networks only" : "",
         W.chipid, W.chiprev, W.ramsize / 1024, W.mac[0], W.mac[1], W.mac[2], W.mac[3], W.mac[4], W.mac[5],
         W.state, W.up, W.link, W.tx_seq, W.tx_max, W.fcmask,
-        W.rx_frames, W.rx_data, W.rx_events, W.rx_errors, W.tx_frames, W.tx_drops,
+        W.rx_frames, W.rx_data, W.rx_events, W.rx_errors, W.tx_frames, W.tx_drops, W.tx_waits,
         W.ioctls, W.ioctl_errs, sdio_cardirq_count(), W.irqs, W.polls, W.empty_wakes,
         csr, slp, W.late, W.nudges);
 }
@@ -1775,6 +1791,7 @@ static int cyw43_init(void)
     cz_mutex_init(&W.bus);
     cz_mutex_init(&W.ioctl_lock);
     cz_waitq_init(&W.credit_wq);
+    cz_waitq_init(&W.txq_wq);
     cz_waitq_init(&W.ioctl_wq);
     cz_waitq_init(&W.join_wq);
     cz_waitq_init(&W.scan_wq);

@@ -100,4 +100,8 @@ a pattern until the peer closes; throughput from a PC).
 * UDP socket queue (32) and IRQ RX ring (16 frames) drop on overflow (counted).
 * Real WiFi (CYW43, drivers/wifi) path is untested here: it must register a
   `cz_netdev_t` and call `cz_netdev_rx`/`cz_netdev_link`; `dev->tx` may block.
+* A driver whose TX queue is full should wait in `dev->tx` (briefly, with a timeout) rather than
+  fail: `tx_drain` drops a frame `dev->tx` refuses, and every dropped TCP segment costs a
+  retransmission. On the device, dropping made the USB Ethernet send 14 times slower
+  (0.55 vs 8 MiB/s each way); CYW43 and CDC ECM wait up to 50 ms.
 * No multicast/IGMP/mDNS yet (lwIP mdns app vendored, not built).

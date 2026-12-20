@@ -148,6 +148,9 @@ power-off (WLC_DOWN, controller off, WL_REG_ON low, pins parked) when disabled o
   supplicant timeout (the AP still held the old association), the retry 5 s later worked (13 s to
   link). A shutdown hook now sends WLC_DISASSOC before reboot / power off: link 4.2 s after boot,
   IP 7.9 s.
+* **TX queue.** `nd_tx` used to drop frames when its 8-slot TX queue was full (238 in an echo test
+  on the device, each a TCP retransmission). It now waits up to 50 ms for room (`wifi info`:
+  "tx N (drops D, waits W)").
 
 ## Tests
 
