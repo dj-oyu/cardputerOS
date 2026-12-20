@@ -197,7 +197,7 @@ Traffic adds more; see [wifi.md](wifi.md).
 | State | Current | Power |
 |---|---|---|
 | WiFi connected, after a fresh boot | 140 mA | 0.58 W |
-| The same, after `wifi off` / `wifi on` (0–90 s and 120–210 s after) | 145–146 mA | 0.60 W |
+| The same, after `wifi off` / `wifi on` (run 24, three times) | 140–141 mA | 0.58 W |
 | CPU policy `performance` (1 GHz, idle) | 155 mA | 0.64 W |
 | Playing MP3 (128 kbit/s), speaker, volume 75 % | 188 mA | 0.78 W |
 | Playing WAV (44.1 kHz), speaker, volume 75 % | 190 mA | 0.78 W |
@@ -205,12 +205,15 @@ Traffic adds more; see [wifi.md](wifi.md).
 | The same, WiFi off | 246 mA | 0.99 W |
 | Host mode, wired LAN at 11 MiB/s (either way) | 306–314 mA | 1.25 W |
 
-* **After `wifi on`:** about 6 mA more than after boot, and it stays.
-  * The CPU wakes as often as before (2.1 against 2.2 timer interrupts a second).
-  * The firmware's power-save variables and its beacon count are the same as after boot
-    (`wifi iovar`, `wifi counters`).
-  * The extra current is inside the WiFi chip; the cause is not known yet. A reboot brings it back
-    to 140 mA.
+* **After `wifi on`:** the same 140 mA as after boot, once the join is over. The first 15 s
+  (join, DHCP) average about 147 mA.
+  * Run 24 turned WiFi off and on three times, with gaps of 0.4 s, 10 s and 40 s. Each time the
+    current was back to 140.0–140.9 mA within 15–30 s.
+  * Run 23 once saw 145–146 mA that stayed for 5 minutes. The CPU woke as often as after boot, and
+    the firmware's power-save variables and beacon count were the same (`wifi iovar`,
+    `wifi counters`). It has not happened since, and the cause is not known.
+  * That run measured the `performance` row below (155 mA) in that state, so the 9 mA of the
+    next point is the difference.
 * **The CPU at 1 GHz:** about 9 mA more than the `ondemand` policy at 600 MHz.
 * **Music:** about 43 mA over idle, display off, so 6.2 h of playback.
 * **USB host mode:** about 137 mA, whether WiFi is on or not. Most of it is the board's USB hub

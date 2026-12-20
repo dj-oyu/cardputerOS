@@ -260,11 +260,10 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
       `-CZ_EAUTH`.
   * The manager retries it once after 1 s instead of the 5 s backoff. `wifi on` to joined took
     7.6 s instead of 11.7 s.
-* **Current after `wifi off` / `wifi on`:** connected and idle, it stays about 6 mA above the
-  140 mA after a fresh boot (power.md).
-  * The CPU wakes no more often.
-  * The power-save variables and the beacon count are the same.
-  * Not yet known: whether the re-powered chip causes it, or the failed first join.
+* **Current after `wifi off` / `wifi on`:** connected and idle, it is the same 140 mA as after a
+  fresh boot (power.md). Run 24 checked three re-enables, with gaps of 0.4 s, 10 s and 40 s.
+  * Run 23 once saw 6 mA more that stayed for 5 minutes, with the same CPU wakeups, power-save
+    variables and beacon count. It has not happened again, and the cause is not known.
 
 ## Hardware bring-up checklist
 
