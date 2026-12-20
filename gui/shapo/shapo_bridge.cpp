@@ -9,6 +9,7 @@ extern "C" {
 #include <cz/gfx.h>
 }
 #include <string.h>
+#include <new>
 
 #include "shapoco/gfx2d/graphics2d.hpp"
 #include "shapoco/gfx2d/pixel.hpp"
@@ -52,6 +53,9 @@ static int clamp_i(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : 
 
 static bool shapo_init_slot(cz_shapo *s)
 {
+    /* Bare-metal .bss is zero-filled without C++ global ctors: construct
+     * Graphics2D in place so strokeStyle.width (1.0f) and defaults are valid. */
+    new (&s->g) Graphics2D();
     if (s->g.init(s->arena, sizeof(s->arena)))
         return true;
     return s->g.init(s->arena, Graphics2D::arenaBytes(1024));
@@ -217,6 +221,34 @@ void cz_shapo_line(cz_shapo_t *s, int x0, int y0, int x1, int y1, cz_color_t c)
     int bx = x0 < x1 ? x0 : x1, by = y0 < y1 ? y0 : y1;
     mark_dirty(s, bx, by, (x0 > x1 ? x0 - x1 : x1 - x0) + 1,
                (y0 > y1 ? y0 - y1 : y1 - y0) + 1);
+}
+
+void cz_shapo_line_f(cz_shapo_t *s, float x0, float y0, float x1, float y1,
+                     cz_color_t c, int alpha)
+{
+    screen_sync(s);
+    s->g.setBlend(BlendMode::ALPHA, clamp_i(alpha, 0, 255));
+    s->g.drawLine(vec2f{x0, y0}, vec2f{x1, y1}, shapo_color(c));
+    s->g.setOpacity(255);
+    int minx = (int)(x0 < x1 ? x0 : x1) - 1;
+    int miny = (int)(y0 < y1 ? y0 : y1) - 1;
+    int maxx = (int)(x0 > x1 ? x0 : x1) + 2;
+    int maxy = (int)(y0 > y1 ? y0 : y1) + 2;
+    mark_dirty(s, minx, miny, maxx - minx, maxy - miny);
+}
+
+void cz_shapo_fill_triangle_f(cz_shapo_t *s, float x0, float y0, float x1, float y1,
+                              float x2, float y2, cz_color_t c, int alpha)
+{
+    screen_sync(s);
+    s->g.setBlend(BlendMode::ALPHA, clamp_i(alpha, 0, 255));
+    s->g.fillTriangle(vec2f{x0, y0}, vec2f{x1, y1}, vec2f{x2, y2}, shapo_color(c));
+    s->g.setOpacity(255);
+    float fx0 = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    float fy0 = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    float fx1 = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    float fy1 = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    mark_dirty(s, (int)fx0 - 1, (int)fy0 - 1, (int)(fx1 - fx0) + 3, (int)(fy1 - fy0) + 3);
 }
 
 void cz_shapo_blit(cz_shapo_t *s, int dx, int dy, const void *src_pixels,

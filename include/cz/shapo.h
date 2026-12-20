@@ -58,6 +58,11 @@ void cz_shapo_ring_sector(cz_shapo_t *s, int cx, int cy, int r, int thickness,
                           int alpha);
 /* 1 px line. */
 void cz_shapo_line(cz_shapo_t *s, int x0, int y0, int x1, int y1, cz_color_t c);
+/* Subpixel float line and filled anti-aliased triangle (for 3D STL/toolpath rendering). */
+void cz_shapo_line_f(cz_shapo_t *s, float x0, float y0, float x1, float y1,
+                     cz_color_t c, int alpha);
+void cz_shapo_fill_triangle_f(cz_shapo_t *s, float x0, float y0, float x1, float y1,
+                              float x2, float y2, cz_color_t c, int alpha);
 
 /* Opaque copy of an RGB565 region from caller memory (sw x sh) onto s at
  * dx/dy; src NULL = the whole source.  Clipped; the fast background path. */
