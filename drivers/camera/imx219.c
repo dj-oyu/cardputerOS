@@ -19,7 +19,11 @@
  *
  * The camera is probed once at boot (powered for ~20 ms) and is otherwise
  * powered only while open: GPIO40 low, I2C0 pins released, CSI1 power domain
- * off. */
+ * off.  GPIO40 switches the module's supplies and XCLR together.  Powered
+ * up again 0.7-1.0 ms after a power-off, the sensor does not answer on I2C
+ * until the next power cycle; shorter (< 0.6 ms) and longer (1.1-50 ms) off
+ * times were fine (HW_BRINGUP run 27).  power() keeps it off for at least
+ * OFF_MIN_US. */
 #include <cz/kernel.h>
 #include <cz/soc.h>
 #include <cz/board.h>
@@ -38,6 +42,7 @@
 #define EXP_MARGIN      4u
 #define AGAIN_MAX       232u          /* 256 / (256 - 232) = 10.67x */
 #define DGAIN_MAX       0x0FFFu       /* 16x */
+#define OFF_MIN_US      10000u        /* shortest power-off (see the top) */
 
 typedef struct { u16 reg; u16 val; u8 wide; } reg_t;
 #define R8(r, v)  { (r), (v), 0 }
@@ -69,6 +74,8 @@ static const reg_t common_regs[] = {
 static u32 vts = 1763;
 static u32 line_ns = 22684;           /* 3448 / (20 MHz x 7.6) */
 static bool powered;
+static bool was_on;                   /* powered at least once: off_at is valid */
+static u64 off_at;                    /* cz_time_us() of the last power-off */
 
 static int wreg(u16 reg, u16 val, bool wide)
 {
@@ -96,6 +103,9 @@ static int rreg16(u16 reg, u16 *val)
 static void power(bool on)
 {
     if (on) {
+        u64 off = cz_time_us() - off_at;
+        if (was_on && off < OFF_MIN_US)
+            cz_sleep_us(OFF_MIN_US - off);   /* closed and opened again at once */
         cz_gpio_fsel(CZ_GPIO_CAM_EN, CZ_GPIO_OUT);
         cz_gpio_write(CZ_GPIO_CAM_EN, true);
         cz_sleep_ms(10);              /* XCLR -> I2C: >= 6.2 ms (t4 + t5) */
@@ -103,6 +113,8 @@ static void power(bool on)
         cz_gpio_write(CZ_GPIO_CAM_EN, false);
         cz_gpio_fsel(CZ_GPIO_CAM_EN, CZ_GPIO_OUT);
         cz_i2c_bus_release(BUS);
+        off_at = cz_time_us();
+        was_on = true;
     }
     powered = on;
 }

@@ -515,15 +515,11 @@ static void viewer_draw(int idx)
     cz_gfx_present();
 }
 
-/* Returns true when the app must quit. */
+/* The photos found by scan_photos() (at least one).  Returns true when the
+ * app must quit. */
 static bool viewer(void)
 {
     cam_stop();
-    scan_photos();
-    if (!st.nphotos) {
-        note("No photos yet", C_FG, 2000);
-        return false;
-    }
     int idx = st.nphotos - 1;
     cz_gfx_clear(C_BG);
     viewer_draw(idx);
@@ -539,6 +535,11 @@ static bool viewer(void)
         if (!ak_key_down(&ev) || cz_key_is_modifier(ev.key.code))
             continue;
         const cz_key_event_t *k = &ev.key;
+        bool browse = k->code == CZ_KEY_LEFT || k->code == CZ_KEY_UP || k->code == CZ_KEY_PAGEUP ||
+                      k->code == CZ_KEY_RIGHT || k->code == CZ_KEY_DOWN || k->code == CZ_KEY_PAGEDOWN ||
+                      ak_key_is_enter(k);
+        if (k->action == CZ_KEY_REPEAT && !browse)
+            continue;                       /* a held V or Esc leaves once */
         if (ak_key_is_back(k) || k->ch == 'v' || k->ch == 'V')
             return false;
         int n = idx;
@@ -639,6 +640,8 @@ static void camera_main(void *arg)
             if (!ak_key_down(&ev) || cz_key_is_modifier(ev.key.code))
                 continue;
             const cz_key_event_t *k = &ev.key;
+            if (k->action == CZ_KEY_REPEAT)
+                continue;                   /* one action per press: a held V must not toggle the viewer */
             if (ak_key_is_back(k)) {
                 cam_stop();
                 cz_ui_home();
@@ -656,13 +659,17 @@ static void camera_main(void *arg)
             } else if (k->ch == 'g' || k->ch == 'G') {
                 st.grid = !st.grid;
             } else if (k->ch == 'v' || k->ch == 'V') {
-                if (viewer()) {
+                scan_photos();
+                if (!st.nphotos) {
+                    note("No photos yet", C_FG, 2000);   /* the viewfinder keeps running */
+                } else if (viewer()) {
                     cam_stop();
                     return;
+                } else {
+                    st.f.data = NULL;
+                    full_redraw();
+                    cam_start();
                 }
-                st.f.data = NULL;
-                full_redraw();
-                cam_start();
             }
         }
     }

@@ -99,6 +99,11 @@ maps the basin.
 
 * **Off when closed.** The sensor (GPIO40), the I2C0 pins, the CSI1 power domain and the CAM1 clock are on
   only between open and close. The boot probe powers the sensor for about 20 ms; `camera.probe=0` skips it.
+* **Off for at least 10 ms.** GPIO40 switches the module's supplies and XCLR together. Powered up again
+  0.7–1.0 ms after a power-off, the sensor does not answer on I2C ("imx219 not answering") until the next
+  power cycle. Shorter (up to 0.6 ms) and longer (1.1–50 ms) off times were fine (HW_BRINGUP run 27). The
+  backend waits out the rest of 10 ms before it powers up again, so a close followed at once by an open
+  takes about 9 ms longer.
 * **Display sleep.** A PM listener suspends an open camera when the display goes to sleep, and the next frame
   resumes it. The Camera app closes the camera when the display sleeps and while the photo viewer is open.
 * **Frame waits.** The core waits for frames on a wait queue, woken by the Unicam IRQ or the PV poller. It
@@ -125,8 +130,9 @@ test scene: sky, sun, house, hills and a colour chart.
   * AE at four light levels and with clipped highlights.
 * `run_all.py -k camera`:
   * `camera_stream`: frame rate, AE, AWB, a 640x480 BMP;
-  * `camera_app`: viewfinder, dark scene, G + Tab (grid and half size), a photo at the full size again,
-    viewer (`camera-*.png`).
+  * `camera_app`: viewfinder, dark scene, G + Tab (grid and half size), V held with no photos (the camera
+    keeps running), a photo at the full size again, V held again (the viewer opens once: the key repeat
+    must not toggle it back) (`camera-*.png`).
 * `tests/hwmode/run.py ... camera "camera snap"`: the hardware path fails cleanly without a sensor.
 
 Shell options: `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]` (1–30 fps,
@@ -142,6 +148,8 @@ right order and colours. That covers:
 * the RGGB order, the ISP and the BMP writer;
 * the frame rate after the clock fix: 30.0, 15.0, 9.8 and 5.0 fps for 30, 15, 10 and 5 asked;
 * stopping the sensor when the display sleeps, and starting it again for a shell stream;
+* closing and opening again at once: 0 failures in 90 tries with off times of 0–20 ms after the 10 ms
+  minimum was added (before it, every try at 0.7–1.0 ms failed);
 * a live indoor scene, held by hand: upright and not mirrored. Auto exposure settled at 66.6 ms (the
   maximum) and 5.58× gain, brightness 99; white balance r 1.40, b 1.86.
 
@@ -150,7 +158,8 @@ right order and colours. That covers:
 * **Other light.** Auto exposure and white balance outdoors and under other lamps.
 * **A hang.** Once, a debug build stopped answering (USB, and the boot log's 30 s save) during the first
   `camera stream` right after its commit. It did not happen again in 16 later streams, with or without the
-  debug code. The cause is not known; see run 25.
+  debug code; see run 25. It is probably the I2C interrupt storm fixed in run 26 (soc.md), which froze the
+  Camera app the same way. That is not confirmed.
 
 `camera stream 60 160x120 30fps` measures the frame rate. The V0.3 boards powered the camera from GPIO16
 (vendor overlay `camera-gpio16-high`). On V0.6.1, GPIO16 is the IO expander's reset, so this driver never

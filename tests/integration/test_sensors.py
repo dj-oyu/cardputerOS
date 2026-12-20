@@ -88,11 +88,26 @@ def camera_stream(ctx):
     return f"{fps} fps, brightness {bright}, white balance r {r} b {b}, 640x480 BMP {size.group(1)} bytes"
 
 
+V_KEY = (3, 5)                                # keyboard matrix position of V
+
+
+def _hold(g, pos, secs):
+    """Press a matrix key and keep it down for secs (key repeat starts after 400 ms)."""
+    g.emu.push_event(1, 1, row=pos[0], col=pos[1])
+    time.sleep(secs)
+
+
+def _release(g, pos):
+    g.emu.push_event(1, 0, row=pos[0], col=pos[1])
+    time.sleep(0.3)
+
+
 @test("camera_app", "camera")
 def camera_app(ctx):
     """Camera app: viewfinder (camera-viewfinder.png), G + Tab show the grid and the next photo size
-    (camera-grid.png), Enter saves /sd/DCIM/IMG_0001.bmp at the full size again, V opens it
-    (camera-viewer.png); Esc releases the camera."""
+    (camera-grid.png). V held with no photos keeps the camera running (camera-nophotos.png). Enter
+    saves /sd/DCIM/IMG_0001.bmp at the full size again; V held opens it once, without the key
+    repeat toggling back (camera-viewer.png). Esc releases the camera."""
     ctx.require_symbols("cz_camera_open", "cz_app_launch", what="camera app")
     with ctx.guest("camera-app", sd=ctx.sd_image("camera-app")) as g:
         sensors = _sensors(g)
@@ -118,16 +133,24 @@ def camera_app(ctx):
         g.key("TAB")                          # back to the full size
         g.key("g")
         time.sleep(0.5)
+        mn = g.mark()
+        _hold(g, V_KEY, 1.0)                  # no photos yet: a note, the camera keeps running
+        nophotos = ctx.artifact("camera-nophotos.png")
+        g.shot(nophotos)
+        _release(g, V_KEY)
+        nophotos_log = g.since(mn)
         m0 = g.mark()
         g.key("ENTER")
         saved = g.wait(r"camera: photo (\S+) \((\d+)x(\d+)\)", 6, start=m0)
         time.sleep(1.0)
         shot = ctx.artifact("camera-saved.png")
         g.shot(shot)
-        g.key("v")
-        time.sleep(1.5)
+        mv = g.mark()
+        _hold(g, V_KEY, 1.5)                  # key repeat must not toggle the viewer
         viewer = ctx.artifact("camera-viewer.png")
         g.shot(viewer)
+        _release(g, V_KEY)
+        viewer_log = g.since(mv)
         g.key("ESC")
         time.sleep(0.5)
         m1 = g.mark()
@@ -140,6 +163,9 @@ def camera_app(ctx):
     check(saved, "no photo saved after Enter")
     check(saved.group(1) == "/sd/DCIM/IMG_0001.bmp", f"photo path {saved.group(1)}")
     check((saved.group(2), saved.group(3)) == ("640", "480"), f"photo size {saved.group(2)}x{saved.group(3)}")
+    check("camera: closed" not in nophotos_log, "V with no photos stopped the camera")
+    check(viewer_log.count("camera: closed") == 1,
+          f"V held: the camera closed {viewer_log.count('camera: closed')} times (key repeat toggles the viewer)")
     check(image_diff(vf, viewer) > 0.05, "viewer screen looks like the viewfinder")
     check(closed, "the camera stayed open after Esc")
     return f"viewfinder {colours} colours; saved {saved.group(1)} {saved.group(2)}x{saved.group(3)}"
