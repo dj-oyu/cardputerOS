@@ -122,6 +122,8 @@ int cz_tailscale_up(void)
         return -CZ_EINVAL;
     }
     t->user_up = true;
+    if (t->state == CZ_TS_DISABLED)
+        (void)ts_apply_transition(t, CZ_TS_DISCONNECTED, "");
     return worker_start(t);
 }
 
@@ -291,10 +293,17 @@ static int cmd_ping(cz_tty_t *tty, int argc, char **argv)
     cz_ip_to_str(ip, s);
     u32 rtt_us = 0;
     int r = cz_ping(ip, 3000, &rtt_us);
-    if (r == 0)
+    if (r == 0) {
+        if (g_ts) {
+            if (g_ts->perf.path == CZ_TS_PATH_DERP_RELAY)
+                g_ts->perf.derp_rtt_us = rtt_us;
+            else
+                g_ts->perf.direct_rtt_us = rtt_us;
+        }
         cz_tty_printf(tty, "%s (%s): %u us round trip\n", name, s, rtt_us);
-    else
+    } else {
         cz_tty_printf(tty, "%s (%s): no reply (%d)\n", name, s, -r);
+    }
     return r;
 }
 

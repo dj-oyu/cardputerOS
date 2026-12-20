@@ -386,7 +386,7 @@ static void test_noise_handshake(void)
         uint8_t k_ee[32];
         hkdf_b2(ck, ee, ck, k_ee);
         uint8_t se[32];
-        x25519(se, r_priv, e_i, 1);           /* se = responder static x init eph */
+        x25519(se, re_priv, s_pub, 1);        /* se = responder eph x init static (Noise IK spec) */
         uint8_t k_se[32];
         hkdf_b2(ck, se, ck, k_se);
         noise_aead_encrypt(k_se, 0, h, 32, NULL, 0, msg2 + 32);
@@ -612,15 +612,15 @@ static void test_map_and_resolve(void)
 
     int applied = ts_map_apply_json(&t, MAP_JSON, strlen(MAP_JSON));
     CHECK(applied == 2, "two peer records applied (got %d)", applied);
-    CHECK(t.vpn_ip == ((100u << 24) | (64u << 16) | (9u << 8) | 9u), "own node address stored");
+    CHECK(t.vpn_ip == (100u | (64u << 8) | (9u << 16) | (9u << 24)), "own node address stored");
     CHECK(ts_peer_count_online(&t) == 1, "one online peer");
 
     CHECK(ts_peer_resolve(&t, "npc-one.example.ts.net") ==
-          ((100u << 24) | (101u << 16) | (2u << 8) | 3u), "full hostname resolves (dot stripped)");
+          (100u | (101u << 8) | (2u << 16) | (3u << 24)), "full hostname resolves (dot stripped)");
     CHECK(ts_peer_resolve(&t, "NPC-ONE.EXAMPLE.TS.NET") ==
-          ((100u << 24) | (101u << 16) | (2u << 8) | 3u), "full match is case-insensitive");
+          (100u | (101u << 8) | (2u << 16) | (3u << 24)), "full match is case-insensitive");
     CHECK(ts_peer_resolve(&t, "npc-one") ==
-          ((100u << 24) | (101u << 16) | (2u << 8) | 3u), "short name resolves by prefix rule");
+          (100u | (101u << 8) | (2u << 16) | (3u << 24)), "short name resolves by prefix rule");
     CHECK(ts_peer_resolve(&t, "npc-onex") == 0, "longer prefix must not resolve");
     CHECK(ts_peer_resolve(&t, "example.ts.net") == 0, "domain suffix alone must not resolve");
     CHECK(ts_peer_resolve(&t, "printer") != 0, "offline peer still resolvable by name");

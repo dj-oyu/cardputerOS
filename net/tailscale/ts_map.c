@@ -18,9 +18,9 @@
 
 static u32 ip4_be(unsigned a, unsigned b, unsigned c, unsigned d)
 {
-    /* Network byte order on little-endian equals the octet order the caller
-     * sees, so build it explicitly rather than trusting host byte order. */
-    return (u32)((a << 24) | (b << 16) | (c << 8) | d);
+    /* Network byte order (matches cz_net.h and lwIP ip4_addr_t: first octet
+     * in the lowest byte on little-endian AArch64/x86_64). */
+    return (u32)(a | (b << 8) | (c << 16) | (d << 24));
 }
 
 static int hex_nibble(char c)
@@ -278,13 +278,10 @@ static int apply_peer_json(ts_ctx_t *t, const cJSON *j)
 
 int ts_map_apply_json(ts_ctx_t *t, const char *json, size_t len)
 {
-    char nul[4096];
-    if (len >= sizeof(nul))
-        return -CZ_EINVAL;              /* map chunks are parsed by the caller */
-    memcpy(nul, json, len);
-    nul[len] = '\0';
+    if (!json || len == 0 || len > (256u * 1024u))
+        return -CZ_EINVAL;
 
-    cJSON *root = cJSON_Parse(nul);
+    cJSON *root = cJSON_ParseWithLength(json, len);
     if (!root)
         return -CZ_EINVAL;
 

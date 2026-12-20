@@ -218,13 +218,20 @@ static int ts_noise_upgrade(ctrl_conn_t *c, const ts_ctx_t *t)
     if (!resp)
         return -CZ_ENOMEM;
     ssize_t got = cz_sock_read(c->sk, resp, 2047, 10000);
-    if (got <= 0 || strncmp((char *)resp, "HTTP/1.1 101", 12) != 0) {
+    if (got <= 0) {
+        CZ_LOGW(TS_CTRL_TAG, "upgrade read failed: %d", (int)got);
+        cz_free(resp);
+        return -CZ_EIO;
+    }
+    resp[got] = '\0';
+    if (strncmp((char *)resp, "HTTP/1.1 101", 12) != 0) {
+        CZ_LOGW(TS_CTRL_TAG, "upgrade rejected (len=%d): %.48s", (int)got, (char *)resp);
         cz_free(resp);
         return -CZ_EPROTO;
     }
-    resp[got] = '\0';
     char *sep = strstr((char *)resp, "\r\n\r\n");
     if (!sep) {
+        CZ_LOGW(TS_CTRL_TAG, "upgrade missing CRLFCRLF (len=%d)", (int)got);
         cz_free(resp);
         return -CZ_EPROTO;
     }
@@ -241,11 +248,21 @@ static int ts_noise_upgrade(ctrl_conn_t *c, const ts_ctx_t *t)
     cz_free(resp);
 
     u8 m2[51];
-    if (sock_read_exact(c, m2, 51, 10000) < 0 || m2[0] != 0x02 ||
-        ((u16)m2[1] << 8 | m2[2]) != 48u)
+    int mr = sock_read_exact(c, m2, 51, 10000);
+    if (mr < 0) {
+        CZ_LOGW(TS_CTRL_TAG, "msg2 read failed: %d", mr);
+        return mr;
+    }
+    u16 m2_len = (u16)(((u16)m2[1] << 8) | m2[2]);
+    if (m2[0] != 0x02 || m2_len != 48u) {
+        CZ_LOGW(TS_CTRL_TAG, "msg2 bad hdr: type=0x%02x len=%u", m2[0], m2_len);
         return -CZ_EPROTO;
-    if (ml_noise_read_msg2(&c->noise, m2 + 3, 48) != ESP_OK)
+    }
+    if (ml_noise_read_msg2(&c->noise, m2 + 3, 48) != ESP_OK) {
+        CZ_LOGW(TS_CTRL_TAG, "ml_noise_read_msg2 failed");
         return -CZ_EPROTO;
+    }
+    CZ_LOGI(TS_CTRL_TAG, "noise handshake OK");
     drain_early_noise(c);
     return 0;
 }
@@ -269,7 +286,7 @@ static int h2_post_json(ctrl_conn_t *c, u32 stream_id, const char *path,
         return r;
 
     u8 *body = cz_malloc(TS_MAX_H2_BODY);
-    u8 *rxbuf = cz_malloc(32768);
+    u8 *rxbuf = cz_malloc(65536);
     if (!body || !rxbuf) {
         cz_free(body);
         cz_free(rxbuf);
@@ -284,7 +301,7 @@ static int h2_post_json(ctrl_conn_t *c, u32 stream_id, const char *path,
         r = noise_recv(c, &pt, &plen, 5000);
         if (r < 0)
             break;
-        if (rlen + plen <= 32768u) {
+        if (rlen + plen <= 65536u) {
             memcpy(rxbuf + rlen, pt, plen);
             rlen += plen;
         }
@@ -393,6 +410,20 @@ static char *build_map_json(const ts_ctx_t *t)
     cJSON_AddNumberToObject(ni, "PreferredDERP", t->derp_region > 0 ? t->derp_region : 20);
     cJSON_AddItemToObject(hi, "NetInfo", ni);
     cJSON_AddItemToObject(root, "Hostinfo", hi);
+
+    /* Advertise our local LAN UDP:51820 endpoint so same-LAN peers can reach
+     * us directly without waiting for STUN/DERP. */
+    cz_netinfo_t neti;
+    if (cz_net_info(&neti) == 0 && neti.has_ip && neti.ip) {
+        char ipstr[16], ep[32];
+        cz_ip_to_str(neti.ip, ipstr);
+        snprintf(ep, sizeof(ep), "%s:51820", ipstr);
+        cJSON *eps = cJSON_CreateArray();
+        if (eps) {
+            cJSON_AddItemToArray(eps, cJSON_CreateString(ep));
+            cJSON_AddItemToObject(root, "Endpoints", eps);
+        }
+    }
     char *s = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     return s;
@@ -426,6 +457,8 @@ int ts_ctrl_sync(ts_ctx_t *t, volatile bool *stop)
     size_t reg_len = 0;
     r = reg_json ? h2_post_json(&c, 1, "/machine/register", reg_json, &reg_resp, &reg_len) : -CZ_ENOMEM;
     cz_free(reg_json);
+    if (reg_resp)
+        CZ_LOGI(TS_CTRL_TAG, "register resp: %u bytes, head=%.48s", (unsigned)reg_len, (char *)reg_resp);
     cz_free(reg_resp);
     if (r < 0) {
         snprintf(t->last_error, sizeof(t->last_error), "register failed (%d)", r);
@@ -441,12 +474,17 @@ int ts_ctrl_sync(ts_ctx_t *t, volatile bool *stop)
         snprintf(t->last_error, sizeof(t->last_error), "map fetch failed (%d)", r);
         goto out;
     }
-    const u8 *js = map_resp;
+    u8 *js = map_resp;
     size_t jlen = map_len;
     if (map_len >= 5 && map_resp[4] == '{') {
+        u32 le = (u32)map_resp[0] | ((u32)map_resp[1] << 8) |
+                 ((u32)map_resp[2] << 16) | ((u32)map_resp[3] << 24);
         js = map_resp + 4;
-        jlen = map_len - 4;
+        jlen = (le > 0 && le <= map_len - 4u) ? (size_t)le : (map_len - 4u);
+        js[jlen] = '\0';
     }
+    CZ_LOGI(TS_CTRL_TAG, "map resp: total=%u json=%u head=%.48s",
+            (unsigned)map_len, (unsigned)jlen, (char *)js);
     int applied = ts_map_apply_json(t, (const char *)js, jlen);
     cz_free(map_resp);
     if (applied < 0 || t->vpn_ip == 0) {

@@ -283,14 +283,9 @@ esp_err_t ml_noise_read_msg2(ml_noise_state_t *state, const uint8_t *msg, size_t
     x25519(dh_output, state->local_ephemeral_private, remote_ephemeral, 1);
     noise_mix_key(state->ck, k, dh_output);
 
-        /* CardputerOS patch - see third_party/microlink/PATCHES.md.
-     * Noise IK's msg2 mixes "se": DH(responder_static_private, initiator_ephemeral).
-     * An initiator cannot compute that; the matching secret is
-     * DH(initiator_ephemeral_private, responder_static_public). Upstream used
-     * DH(initiator_static_private, responder_ephemeral), which no responder
-     * reproduces, so both sides derived different transport keys and msg2 always
-     * failed authentication (measured in tests/host/tailscale). */
-    x25519(dh_output, state->local_ephemeral_private, state->remote_static_public, 1);
+    /* se: DH(our_static, their_ephemeral) — Noise IK spec (Section 7.5):
+     * initiator uses (s, re), responder uses (e, rs). */
+    x25519(dh_output, state->local_static_private, remote_ephemeral, 1);
     noise_mix_key(state->ck, k, dh_output);
     memset(dh_output, 0, 32);
 

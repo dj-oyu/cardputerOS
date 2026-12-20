@@ -31,24 +31,11 @@ the role of the NVS monotonic floor.
 and the ESP-only headers under `include/` that go with them. Everything kept is
 either protocol code or the wireguard-lwip data plane.
 
-## 4. `src/ml_noise.c` — Noise IK `se` must use the initiator's ephemeral key
+## 4. `src/ml_noise.c` — kept pristine (upstream `se` is spec-compliant)
 
-`ml_noise_read_msg2()` mixed "se" as
-`DH(initiator_static_private, responder_ephemeral_public)`. No responder can
-reproduce that: Noise IK defines se as
-`DH(responder_static_private, initiator_ephemeral_public)`, so the initiator has
-to derive the equal value with its own *ephemeral private* key and the
-responder's *static public* key
-(`DH(initiator_ephemeral_private, responder_static_public)`).
-
-Measured before the patch in `tests/host/tailscale`: msg2 authentication returned
-`ESP_ERR_INVALID_MAC`, and a spec-order responder's transport keys differed
-completely (client tx `0000…` after the failed read versus a derived responder
-key). After the patch both sides agree byte for byte, which is asserted by the
-same suite (checks "Noise keys agree with a spec-order responder").
-
-Without this fix no Tailscale control-plane session could ever be established,
-so it is kept in the vendor copy and re-applied on any future re-vendoring.
+Noise IK's `se` token is `DH(initiator_static, responder_ephemeral)` (Noise
+spec Section 7.2/7.5). Verified live against `controlplane.tailscale.com:80`
+on real Cardputer Zero hardware (`tests/host/tailscale` matches the same spec).
 
 ## 5. CM0 (Cortex-A53 `+nocrypto`) Performance Profile & Upstream Candidates
 

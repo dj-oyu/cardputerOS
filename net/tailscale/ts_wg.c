@@ -44,9 +44,13 @@ typedef struct {
 static struct netif g_wg_netif;
 static bool g_wg_up;
 static derp_conn_t g_derp;
+static cz_udp_t *g_udp;
 static u8 g_peer_idx[TS_MAX_PEERS];
+static int g_peer_map[TS_MAX_PEERS]; /* g_peer_idx slot -> t->peers[] index */
 static int g_peer_cnt;
 static u64 g_last_periodic_ms;
+
+static const u8 k_disco_magic[6] = { 0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac };
 
 static int cz_tls_rng(void *ctx, unsigned char *buf, size_t len)
 {
@@ -236,6 +240,20 @@ static err_t ts_derp_wg_tx(const uint8_t *peer_pubkey, const uint8_t *data, size
     return ERR_OK;
 }
 
+static err_t ts_udp_wg_tx(uint32_t dest_ip, uint16_t port, const uint8_t *data,
+                          size_t len, void *ctx)
+{
+    ts_ctx_t *t = ctx;
+    if (!g_udp || !dest_ip || !data || len == 0)
+        return ERR_CONN;
+    int r = cz_udp_sendto(g_udp, dest_ip, port, data, len);
+    if (r < 0)
+        return ERR_IF;
+    if (t)
+        t->perf.direct_tx_pkts++;
+    return ERR_OK;
+}
+
 static void key_to_b64(const u8 key[32], char out[48])
 {
     size_t n = 0;
@@ -243,10 +261,74 @@ static void key_to_b64(const u8 key[32], char out[48])
     out[n] = '\0';
 }
 
+static const ts_endpoint_t *pick_best_endpoint(const ts_peer_t *p, u32 local_ip)
+{
+    const ts_endpoint_t *best = NULL;
+    const ts_endpoint_t *lan = NULL;
+    for (int e = 0; e < p->n_endpoints; e++) {
+        if (!p->endpoints[e].valid || !p->endpoints[e].ip)
+            continue;
+        if (!best)
+            best = &p->endpoints[e];
+        /* Highest priority: exact same /24 LAN subnet as wlan0. */
+        if (local_ip && ((p->endpoints[e].ip & 0x00FFFFFFu) == (local_ip & 0x00FFFFFFu)))
+            return &p->endpoints[e];
+        u8 o0 = (u8)(p->endpoints[e].ip & 0xFFu);
+        u8 o1 = (u8)((p->endpoints[e].ip >> 8) & 0xFFu);
+        if (!lan && ((o0 == 192u && o1 == 168u) || o0 == 10u))
+            lan = &p->endpoints[e];
+    }
+    return lan ? lan : best;
+}
+
+static void wg_add_peers(const ts_ctx_t *t)
+{
+    cz_netinfo_t ni;
+    u32 local_ip = (cz_net_info(&ni) == 0 && ni.has_ip) ? ni.ip : 0;
+    g_peer_cnt = 0;
+    for (int i = 0; i < TS_MAX_PEERS; i++) {
+        const ts_peer_t *p = &t->peers[i];
+        if (!p->active || !p->key_valid || !p->vpn_ip)
+            continue;
+        char pub_b64[48];
+        key_to_b64(p->public_key, pub_b64);
+        struct wireguardif_peer wp;
+        wireguardif_peer_init(&wp);
+        wp.public_key = pub_b64;
+        ip_addr_set_ip4_u32(&wp.allowed_ip, p->vpn_ip);
+        IP_ADDR4(&wp.allowed_mask, 255, 255, 255, 255);
+        wp.keep_alive = 25;
+        const ts_endpoint_t *best = pick_best_endpoint(p, local_ip);
+        if (best) {
+            ip_addr_set_ip4_u32(&wp.endpoint_ip, best->ip);
+            wp.endport_port = best->port;
+        }
+        u8 idx = WIREGUARDIF_INVALID_INDEX;
+        if (wireguardif_add_peer(&g_wg_netif, &wp, &idx) == ERR_OK &&
+            idx != WIREGUARDIF_INVALID_INDEX) {
+            g_peer_idx[g_peer_cnt] = idx;
+            g_peer_map[g_peer_cnt] = i;
+            g_peer_cnt++;
+            if (best && p->online) {
+                (void)wireguardif_connect(&g_wg_netif, idx);
+                cz_sleep_ms(15); /* pace handshakes so CYW43 TX queue never drops */
+            } else if (!best && p->online && g_derp.connected) {
+                (void)wireguardif_connect_derp(&g_wg_netif, idx);
+            }
+        }
+    }
+}
+
 int ts_wg_start(ts_ctx_t *t)
 {
     ts_wg_stop(t);
     (void)derp_connect(t);
+    if (cz_udp_open(WIREGUARDIF_DEFAULT_PORT, &g_udp) < 0) {
+        snprintf(t->last_error, sizeof(t->last_error), "udp:51820 open failed");
+        derp_close();
+        return -CZ_EIO;
+    }
+    wireguardif_disable_socket_bind();
 
     static char priv_b64[48];
     key_to_b64(t->wg_priv, priv_b64);
@@ -263,41 +345,20 @@ int ts_wg_start(ts_ctx_t *t)
 
     if (!netif_add(&g_wg_netif, &ip, &mask, &gw, &wg_data, wireguardif_init, ip_input)) {
         snprintf(t->last_error, sizeof(t->last_error), "wg0 netif_add failed");
+        cz_udp_close(g_udp);
+        g_udp = NULL;
         derp_close();
         return -CZ_ENOMEM;
     }
+    g_wg_netif.name[0] = 'w';
+    g_wg_netif.name[1] = 'g';
     netif_set_up(&g_wg_netif);
     netif_set_link_up(&g_wg_netif);
+    wireguardif_set_udp_output(&g_wg_netif, ts_udp_wg_tx, t);
     wireguardif_set_derp_output(&g_wg_netif, ts_derp_wg_tx, t);
 
-    g_peer_cnt = 0;
-    for (int i = 0; i < TS_MAX_PEERS; i++) {
-        const ts_peer_t *p = &t->peers[i];
-        if (!p->active || !p->key_valid || !p->vpn_ip)
-            continue;
-        char pub_b64[48];
-        key_to_b64(p->public_key, pub_b64);
-        struct wireguardif_peer wp;
-        wireguardif_peer_init(&wp);
-        wp.public_key = pub_b64;
-        ip_addr_set_ip4_u32(&wp.allowed_ip, p->vpn_ip);
-        IP_ADDR4(&wp.allowed_mask, 255, 255, 255, 255);
-        wp.keep_alive = 25;
-        bool has_ep = p->n_endpoints > 0 && p->endpoints[0].valid && p->endpoints[0].ip;
-        if (has_ep) {
-            ip_addr_set_ip4_u32(&wp.endpoint_ip, p->endpoints[0].ip);
-            wp.endport_port = p->endpoints[0].port;
-        }
-        u8 idx = WIREGUARDIF_INVALID_INDEX;
-        if (wireguardif_add_peer(&g_wg_netif, &wp, &idx) == ERR_OK &&
-            idx != WIREGUARDIF_INVALID_INDEX) {
-            g_peer_idx[g_peer_cnt++] = idx;
-            if (has_ep)
-                (void)wireguardif_connect(&g_wg_netif, idx);
-            else if (g_derp.connected)
-                (void)wireguardif_connect_derp(&g_wg_netif, idx);
-        }
-    }
+    wg_add_peers(t);
+    netif_set_link_up(&g_wg_netif);
     g_wg_up = true;
     g_last_periodic_ms = cz_time_ms();
     CZ_LOGI(TS_WG_TAG, "wg0 up (%d peers, derp=%s)", g_peer_cnt, g_derp.connected ? "up" : "down");
@@ -316,7 +377,75 @@ void ts_wg_stop(ts_ctx_t *t)
         g_wg_up = false;
         g_peer_cnt = 0;
     }
+    if (g_udp) {
+        cz_udp_close(g_udp);
+        g_udp = NULL;
+    }
     derp_close();
+}
+
+static void handle_disco_rx(ts_ctx_t *t, const u8 *pkt, size_t len, u32 src_ip, u16 src_port)
+{
+    if (len < 62u)
+        return;
+    for (int i = 0; i < g_peer_cnt; i++) {
+        const ts_peer_t *p = &t->peers[g_peer_map[i]];
+        if (!p->disco_valid || memcmp(p->disco_key, pkt + 6, 32) != 0)
+            continue;
+        u8 plain[128];
+        size_t plen = 0;
+        ts_disco_type_t dt = ts_disco_parse(pkt, len, p->disco_key, t->disco_priv,
+                                            NULL, NULL, plain, sizeof(plain), &plen);
+        if (dt == TS_DISCO_PING && plen >= 14u) {
+            u8 nonce[24], pong[128];
+            cz_random_bytes(nonce, 24);
+            size_t n = ts_disco_build_pong(pong, sizeof(pong), t->disco_pub,
+                                           p->disco_key, t->disco_priv, nonce,
+                                           plain + 2, src_ip, src_port);
+            if (n > 0 && g_udp) {
+                (void)cz_udp_sendto(g_udp, src_ip, src_port, pong, n);
+                CZ_LOGI(TS_WG_TAG, "DISCO pong -> %s (port %u)", p->hostname, src_port);
+            }
+            ip_addr_t ep;
+            ip_addr_set_ip4_u32(&ep, src_ip);
+            (void)wireguardif_set_endpoint(&g_wg_netif, g_peer_idx[i], &ep, src_port);
+            if (wireguardif_peer_is_up(&g_wg_netif, g_peer_idx[i], NULL, NULL) != ERR_OK)
+                (void)wireguardif_connect(&g_wg_netif, g_peer_idx[i]);
+        } else if (dt == TS_DISCO_PONG) {
+            ip_addr_t ep;
+            ip_addr_set_ip4_u32(&ep, src_ip);
+            (void)wireguardif_set_endpoint(&g_wg_netif, g_peer_idx[i], &ep, src_port);
+        }
+        return;
+    }
+}
+
+static void udp_poll_once(ts_ctx_t *t, int wait_ms)
+{
+    if (!g_udp || !g_wg_up)
+        return;
+    static u8 buf[2048];
+    int w = wait_ms;
+    for (int n = 0; n < 16; n++) {
+        u32 sip = 0;
+        u16 sport = 0;
+        ssize_t r = cz_udp_recvfrom(g_udp, buf, sizeof(buf), &sip, &sport, w);
+        if (r <= 0)
+            break;
+        w = 0;
+        if ((size_t)r >= 62u && memcmp(buf, k_disco_magic, 6) == 0) {
+            handle_disco_rx(t, buf, (size_t)r, sip, sport);
+        } else if (g_wg_netif.state) {
+            struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)r, PBUF_RAM);
+            if (p) {
+                memcpy(p->payload, buf, (size_t)r);
+                ip_addr_t sa;
+                ip_addr_set_ip4_u32(&sa, sip);
+                wireguardif_network_rx(g_wg_netif.state, NULL, p, &sa, sport);
+                t->perf.direct_rx_pkts++;
+            }
+        }
+    }
 }
 
 static void derp_poll_once(ts_ctx_t *t, int wait_ms)
@@ -365,11 +494,16 @@ static void derp_poll_once(ts_ctx_t *t, int wait_ms)
 
 void ts_wg_tick(ts_ctx_t *t, int wait_ms)
 {
-    derp_poll_once(t, wait_ms);
+    udp_poll_once(t, wait_ms > 0 ? wait_ms : 20);
+    if (g_derp.connected)
+        derp_poll_once(t, 0);
     u64 now = cz_time_ms();
     if (g_wg_up && now - g_last_periodic_ms >= 400u) {
         g_last_periodic_ms = now;
         wireguardif_periodic(&g_wg_netif);
+        /* Keep wg0 link up so lwIP routes 100.64.0.0/10 into WireGuard to
+         * trigger on-demand handshakes. */
+        netif_set_link_up(&g_wg_netif);
         for (int i = 0; i < g_peer_cnt; i++) {
             ip_addr_t ep;
             u16_t port = 0;
@@ -381,4 +515,5 @@ void ts_wg_tick(ts_ctx_t *t, int wait_ms)
             }
         }
     }
+    cz_yield();
 }
