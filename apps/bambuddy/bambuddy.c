@@ -45,6 +45,7 @@ static bool s_offline;           /* last fetch failed */
 static char s_err_msg[48];       /* honest error status shown in UI */
 static bb_view_t s_view;         /* active view: HUD / HW Cam / History / 3D */
 static bool s_cam_ok;
+static bool s_cam_hud = true;
 
 /* Print history + ShapoGFX 3D STL/G-code preview state. */
 static bb_archive_t s_archives[BB_MAX_ARCHIVES];
@@ -480,14 +481,15 @@ static void draw_cam_frame(void)
         cz_shapo_fill_rect(s, 0, y0, CZ_LCD_WIDTH, CZ_UI_APP_H, CZ_RGB(12, 16, 24), 255);
         cz_shapo_text(s, 68, y0 + 68, "Camera unavailable", CZ_SHAPO_FONT_UI, CZ_GRAY, NULL);
     }
-    cz_shapo_fill_rect(s, 0, y0 + CZ_UI_APP_H - 16, CZ_LCD_WIDTH, 16, CZ_BLACK, 180);
-    char bar[64];
-    snprintf(bar, sizeof bar, "%s  %s  N:%dC B:%dC  R:ref V:HUD",
-             s_last.name[0] ? s_last.name : (s_np > 0 ? s_printers[s_sel].name : "Cam"),
-             s_last.state[0] ? s_last.state : "-",
-             s_last.nozzle_x10 >= 0 ? s_last.nozzle_x10 / 10 : 0,
-             s_last.bed_x10 >= 0 ? s_last.bed_x10 / 10 : 0);
-    cz_shapo_text(s, 6, y0 + CZ_UI_APP_H - 13, bar, CZ_SHAPO_FONT_SMALL, CZ_WHITE, NULL);
+    if (s_cam_hud) {
+        cz_shapo_fill_rect(s, 0, y0 + CZ_UI_APP_H - 16, CZ_LCD_WIDTH, 16, CZ_BLACK, 180);
+        char bar[64];
+        snprintf(bar, sizeof bar, "%.10s N:%d B:%d R:ref Spc:HUD V:back",
+                 s_last.name[0] ? s_last.name : (s_np > 0 ? s_printers[s_sel].name : "Cam"),
+                 s_last.nozzle_x10 >= 0 ? s_last.nozzle_x10 / 10 : 0,
+                 s_last.bed_x10 >= 0 ? s_last.bed_x10 / 10 : 0);
+        cz_shapo_text(s, 6, y0 + CZ_UI_APP_H - 13, bar, CZ_SHAPO_FONT_SMALL, CZ_WHITE, NULL);
+    }
     cz_ui_set_title("Bambuddy Cam (HW)");
     cz_gfx_present();
 }
@@ -542,9 +544,8 @@ static void draw_3d_frame(void)
     }
     cz_shapo_fill_rect(s, 0, y0 + CZ_UI_APP_H - 16, CZ_LCD_WIDTH, 16, CZ_BLACK, 190);
     char bar[64];
-    snprintf(bar, sizeof bar, "%.20s (%d %s) L/R:rot Esc",
-             s_mesh.label[0] ? s_mesh.label : "-", s_mesh.count,
-             s_mesh.kind == BB_MESH_STL ? "tri" : "seg");
+    snprintf(bar, sizeof bar, "%.14s (%d) L/R U/D I/O Spc",
+             s_mesh.label[0] ? s_mesh.label : "-", s_mesh.count);
     cz_shapo_text(s, 6, y0 + CZ_UI_APP_H - 13, bar, CZ_SHAPO_FONT_SMALL, CZ_WHITE, NULL);
     cz_ui_set_title(s_mesh.kind == BB_MESH_STL ? "Bambuddy 3D STL" : "Bambuddy 3D Print");
     cz_gfx_present();
@@ -644,7 +645,16 @@ static int handle_key_3d(u32 code, bool *redraw, bool *full)
     else if (code == CZ_KEY_RIGHT) { s_spin3d = false; s_cam3d.yaw += 0.25f; *redraw = true; }
     else if (code == CZ_KEY_UP)    { s_cam3d.pitch += 0.15f; if (s_cam3d.pitch > 1.4f) s_cam3d.pitch = 1.4f; *redraw = true; }
     else if (code == CZ_KEY_DOWN)  { s_cam3d.pitch -= 0.15f; if (s_cam3d.pitch < -0.2f) s_cam3d.pitch = -0.2f; *redraw = true; }
+    else if (code == CZ_KEY_I || code == CZ_KEY_EQUAL) { s_cam3d.zoom *= 1.18f; if (s_cam3d.zoom > 2.6f) s_cam3d.zoom = 2.6f; *redraw = true; }
+    else if (code == CZ_KEY_O || code == CZ_KEY_MINUS) { s_cam3d.zoom /= 1.18f; if (s_cam3d.zoom < 0.5f) s_cam3d.zoom = 0.5f; *redraw = true; }
+    else if (code == CZ_KEY_0 || code == CZ_KEY_R) { s_cam3d.yaw = 0.65f; s_cam3d.pitch = 0.52f; s_cam3d.zoom = 1.0f; *redraw = true; }
     else if (code == CZ_KEY_SPACE) { s_spin3d = !s_spin3d; *redraw = true; }
+    else if (code == CZ_KEY_H) {
+        draw_loading_banner("Loading history...");
+        (void)load_archives();
+        s_view = BB_VIEW_HIST;
+        *full = *redraw = true;
+    }
     else if (code == CZ_KEY_V) {
         draw_loading_banner("Loading camera...");
         s_view = BB_VIEW_CAM;
@@ -721,6 +731,9 @@ static int handle_key(u32 code, bool *redraw, bool *full)
         draw_loading_banner("Loading history...");
         (void)load_archives();
         s_view = BB_VIEW_HIST;
+        *full = *redraw = true;
+    } else if (code == CZ_KEY_SPACE && s_view == BB_VIEW_CAM) {
+        s_cam_hud = !s_cam_hud;
         *full = *redraw = true;
     } else if (code == CZ_KEY_LEFT) {
         select_printer(-1); *redraw = true;
