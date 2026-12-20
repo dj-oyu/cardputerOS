@@ -60,7 +60,8 @@ Existing contract + additive functions; semantics are documented in the header.
 `ifconfig`, `ping [-c n] host`, `nslookup name`, `ntp [server]`, `netstat [-s]`
 (sockets, PCBs, pools, protocol counters, net thread wakeups),
 `http [-p] url` (HTTP/1.0 GET: status line, body size, throughput; `-p` prints the
-body), `tcpecho [port|stop]` (echo server for tests).
+body), `tcpecho [port [echo|discard|source]]` / `tcpecho stop` (test server: echo, receive only, or send
+a pattern until the peer closes; throughput from a PC).
 
 ## Tests
 * Host unit tests: `sh tests/host/net/run.sh` — IP/URL/HTTP helpers and the PV ring

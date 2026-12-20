@@ -273,19 +273,31 @@ static int cmd_http(cz_tty_t *tty, int argc, char **argv)
 }
 CZ_SHELL_CMD(http, "http [-p] url - HTTP/1.0 GET, prints status and size (-p body)", cmd_http);
 
-/* ---- tcpecho: tiny echo server for testing (e.g. port 22 via the emulator's
- * 2222 forward). Runs until "tcpecho stop". -------------------------------- */
+/* ---- tcpecho: tiny test server (e.g. port 22 via the emulator's 2222
+ * forward, or throughput from a PC).  Modes: echo (default), discard (reads
+ * and drops: the device receives only), source (sends a pattern until the
+ * peer closes: the device sends only).  Runs until "tcpecho stop". ------- */
+enum { ECHO_ECHO, ECHO_DISCARD, ECHO_SOURCE };
 static cz_sock_t *echo_listener;
+static int echo_mode;
 
 static void echo_conn(void *arg)
 {
     cz_sock_t *c = arg;
     char buf[2048];
+    if (echo_mode == ECHO_SOURCE) {
+        for (size_t i = 0; i < sizeof(buf); i++)
+            buf[i] = (char)('A' + i % 26);
+        while (cz_sock_write(c, buf, sizeof(buf)) == (ssize_t)sizeof(buf))
+            ;
+        cz_sock_close(c);
+        return;
+    }
     for (;;) {
         ssize_t n = cz_sock_read(c, buf, sizeof(buf), -1);
         if (n <= 0)
             break;
-        if (cz_sock_write(c, buf, (size_t)n) != n)
+        if (echo_mode == ECHO_ECHO && cz_sock_write(c, buf, (size_t)n) != n)
             break;
     }
     cz_sock_close(c);
@@ -319,6 +331,17 @@ static int cmd_tcpecho(cz_tty_t *tty, int argc, char **argv)
         return 1;
     }
     int port = argc > 1 ? atoi(argv[1]) : 7;
+    const char *mode = argc > 2 ? argv[2] : "echo";
+    if (!strcmp(mode, "echo"))
+        echo_mode = ECHO_ECHO;
+    else if (!strcmp(mode, "discard"))
+        echo_mode = ECHO_DISCARD;
+    else if (!strcmp(mode, "source"))
+        echo_mode = ECHO_SOURCE;
+    else {
+        cz_tty_puts(tty, "usage: tcpecho [port [echo|discard|source]] | tcpecho stop\n");
+        return 1;
+    }
     int r = cz_tcp_listen((u16)port, 4, &echo_listener);
     if (r < 0) {
         cz_tty_printf(tty, "tcpecho: listen on %d failed (%d)\n", port, r);
@@ -326,7 +349,8 @@ static int cmd_tcpecho(cz_tty_t *tty, int argc, char **argv)
         return 1;
     }
     cz_thread_create("tcpecho", echo_server, echo_listener, 16 * 1024, CZ_PRIO_NORMAL);
-    cz_tty_printf(tty, "tcpecho: listening on port %d\n", port);
+    cz_tty_printf(tty, "tcpecho: listening on port %d (%s)\n", port, mode);
     return 0;
 }
-CZ_SHELL_CMD(tcpecho, "tcpecho [port|stop] - TCP echo server for tests", cmd_tcpecho);
+CZ_SHELL_CMD(tcpecho, "tcpecho [port [echo|discard|source]] | stop - TCP test server (echo, receive, send)",
+             cmd_tcpecho);
