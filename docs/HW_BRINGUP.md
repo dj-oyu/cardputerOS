@@ -266,3 +266,18 @@ build af5fd16995c67cbb を update で slot B に試し、確定（フォール�
 | formal / gates | `node .pi/bridge.mjs formal` PASS、refactor gate OK（duplication 0.89%、complexity/length 超過なし — `vc_bulk_transfer` と `cz_video_next` をヘルパー分割して解消）、perf gate は .pi/perf-log.json の 3 段がすべて ≥5% |
 | idle / power | 今回のラウンドでは消費電流・起床回数を実測していない（タイマー追加なし、待ちは VCHIQ のドアベル上で寝ているだけ） |
 | 未確認 | NEON 行の出力をスクリーンショットで scalar と画素単位比較していない（算術は scalar と同じ手順、host suite は scalar 系のみ）。`h264 play` の見た目もこの環境からは未確認。A2DP・USB ドライブ・待ち受け電流は引き続き未実施 |
+
+### run 26（2026-12-20）M4: Tailscale クライアント（MicroLink ポート）を実機で起動
+
+| 項目 | 実測 |
+|---|---|
+| ビルド | `bcbb3a70ccce20d4`（ping 修正後 `35bf8b15269b57a6`）、`node .pi/bridge.mjs build build/default` = `--strict` 警告 0・未解決シンボル 0、modules=49、kernel8.img 1802608 B |
+| フラッシュ | `node .pi/bridge.mjs update build/default/kernel8.img` で A/B tryboot（自動ロールバックあり）。slot A → B へ更新後、新ビルドが応答して trial 確認済み |
+| `tailscale status` | `state=disabled hostname=cardputer-zero derp_region=20 peers=0 addr=none authkey=<empty>` — auth key の値はどこにも出ない（`<set>`/`<empty>` のみ） |
+| `vchiq status` 回帰なし | `platform hw / state connected / versions local 8 (min 3), peer 8 / services 0 open`。M3 の転送 layer と同じ状態のまま |
+| `tailscale ping npc-one` | `no peer named npc-one`（tailnet 未接続なので正しく非ゼロ終了）。修正前のバグ: `argv[1]` を peer と誤読し「no peer named ping」と表示していた → `argv[2]` に修正して QEMU と実機で再確認 |
+| idle / power | `power`: uptime 70 s, idle 69 s (98%), load 0.1%, wakeups timer IRQ 102.6/s（これは本作動前からの変換基板側の基底であり、Tailscale 由来の増分ではない）。`netstat` は `tcp 0 udp 0`・`net thread wakeups 0` — `tailscale.enabled=0` ではスレッドもソケットもタイマーも生成されない（QEMU でも `net thread wakeups 0` を確認） |
+| host suite | `tests/host/tailscale/run.sh` 85 チェック 0 失敗（ASan pass / UBSan pass の 2 本立て）。vc 1008・video 481 チェックも 0 失敗のまま |
+| 実機で見つかった上流バグ 2 つ | (1) refc `blake2s_update(ctx, NULL, 0)` が NULL を参照（Noise の鍵導出で必ず通る経路。ASan で検出、早期 return を追加）(2) Noise IK の `se` を `DH(initiator_static, responder_ephemeral)` と計算していて、どれにも再現不能（正しくは initiator 側は `DH(initiator_ephemeral_private, responder_static_public)`）。修正後は spec-order の応答側と鍵が一致（`client tx == responder out1`、`client rx == out2`、suite が hex を出力）。詳細は third_party/microlink/PATCHES.md |
+| formal / gates | `node .pi/bridge.mjs formal` 6/6 PASS（Quint 3・CBMC 3）、refactor gate OK（duplication 0.00%、length/complexity 超過なし）、verify_metrics 100/100 |
+| まだ未確認 | テールネットへの実際の登録（制御プレーンの HTTP/2 フレーミングと DERP は vendored だが未配線）。`wg0` netif のアタッチ、DERP リレー経由の中継、A2DP・USB ドライブ・待ち受け電流は引き続き未実施 |

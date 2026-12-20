@@ -1,0 +1,4 @@
+{
+    "sources": ["cJSON.c"],
+    "include": ["third_party/cjson"]
+}

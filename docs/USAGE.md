@@ -133,6 +133,10 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `mmal.fourcc` | unset | hex VCHIQ service name for the MMAL client; leave it unset for the standard lowercase `'mmal'`. Set it only if a firmware build registers a differently-named MMAL service |
 | `mmal.version` / `mmal.min_version` | unset | ask for another MMAL protocol revision on OPEN (diagnostics; measured here: versions 15, 14 and 12 all answer the same way). Leave them unset unless investigating a firmware variant |
+| `tailscale.enabled` | 0 | start the Tailscale client at boot; with 0 nothing runs at all - no thread, no socket, **zero idle wakeups/s** |
+| `tailscale.authkey` | (empty) | authentication key for the tailnet. Its value is never printed or logged; `tailscale status` shows only `<set>` or `<empty>` |
+| `tailscale.hostname` | cardputer-zero | name this device advertises inside the tailnet |
+| `tailscale.derp_region` | 20 | preferred DERP relay region: 20 = Tokyo, 14 = US East, 6 = Europe |
 
 ## WiFi
 
@@ -157,6 +161,16 @@ ssh cardputer@<ip-address>          # password = ssh.password (default "cardpute
 For key login copy your public key to `system/ssh/authorized_keys` on the SD card (one key per line).
 The host key is generated on first start (`system/ssh/ssh_host_ed25519_key`). In the emulator the
 guest's port 22 is forwarded to `127.0.0.1:2222`.
+
+## Tailscale
+
+`tailscale status` prints the state (`disabled`, `disconnected`, `connecting`, `connected`), the
+address in the tailnet if there is one, the peer count and the hostname. It never prints the auth
+key - it shows `authkey=<set>` or `authkey=<empty>`. `tailscale up` starts an attempt for this boot,
+`tailscale down` stops it, `tailscale peers` lists known peers and `tailscale ping <name>` measures a
+round trip to one of them. The transport is the vendored WireGuard + Noise code in
+`third_party/microlink`; docs/modules/tailscale.md states which stages are proven and which are not yet
+verified against a real tailnet.
 
 ## Music
 
