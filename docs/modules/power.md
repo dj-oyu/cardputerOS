@@ -162,6 +162,36 @@ The QEMU self test covers:
 Also checked with czrun: reboot (`power reboot -f`), battery 1 % → automatic power off, and settings persisting to
 the SD card with a clean `/sd` unmount. The `power` and `battery` commands also work in plain QEMU (`--no-pv`).
 
+## Measured current
+
+Battery current read from the BQ27220 (`battery`) every 2 s with USB unplugged. Each state was held for
+90 s and the last ~74 s averaged; the CPU idled at 600 MHz and the cell was at 4.12–4.15 V. Recorded as
+HW_BRINGUP run 22.
+
+| Display | WiFi | Current | Power |
+|---|---|---|---|
+| off | off | 108 mA | 0.45 W |
+| off | connected, power save on | 140 mA | 0.58 W |
+| on, backlight 0 | connected | 146 mA | 0.60 W |
+| on, 20 % (the DIM level) | connected | 149 mA | 0.62 W |
+| on, 60 % (the default, PWM 281/1000) | connected | 161 mA | 0.67 W |
+| on, 100 % | connected | 195 mA | 0.80 W |
+| on, 60 % | off | 129 mA | 0.53 W |
+
+* **Rest of the board:** about 108 mA.
+* **Connected WiFi:** about 32 mA more, whether the display is on or off.
+* **Panel:** about 6 mA.
+* **Backlight:** up to 48 mA.
+
+The gauge's 1300 mAh at 3.7 V is about 4.8 Wh, which gives:
+
+* display and WiFi off: 10.8 h;
+* WiFi connected, display off: 8.3 h;
+* WiFi connected, display on at 60 %: 7.2 h;
+* WiFi connected, display on at 100 %: 6.0 h.
+
+Traffic adds more; see [wifi.md](wifi.md).
+
 ## Hardware only / not verified on hardware
 
 * m5ioe1, RX8130 and BQ27220 I2C (written from the vendor driver and datasheets; not testable in QEMU).
