@@ -84,7 +84,7 @@ L(set_long):
 	ccmp	valw, 0, 0, hs
 	b.ne	L(no_zva)
 
-#ifndef __APPLE__
+#if !defined(__APPLE__) && !defined(CZ_LIBC_HOST_TEST)
 	/* CardputerOS: DC ZVA faults on Device memory, i.e. while the MMU is
 	   still off (all accesses are Device-nGnRnE): use plain stores then. */
 	mrs	zva_val, sctlr_el1
