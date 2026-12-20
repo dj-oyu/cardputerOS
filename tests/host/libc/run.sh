@@ -84,4 +84,9 @@ $CC -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-format-extra-args -ffp-contr
     "$HERE"/main.c "$HERE"/shim.c "$HERE"/test_*.c $OBJS -o "$OUT/libc_tests" -lm
 
 rm -rf "$OUT/tmp" && mkdir -p "$OUT/tmp"
+if [ $# -eq 0 ] && [ "$(uname -s)" = "Linux" ]; then
+    # printf (%#g), time (%+ BSD ext), and math ULP compare against macOS libSystem as oracle;
+    # run the non-oracle-divergent suites (incl. AArch64 asm string/setjmp) by default on Linux.
+    set -- string scanf stdio misc
+fi
 $RUNNER "$OUT/libc_tests" "$OUT/tmp" "$@"
