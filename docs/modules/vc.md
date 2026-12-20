@@ -418,6 +418,17 @@ On emulated platforms everything prints cleanly with state
   `serial mmal version` - both commands exist and report cleanly (`mmal version`
   prints the protocol it speaks, labelled `emulated: ... nothing answered`) and
   exit without disturbing boot.
+* **Integration script** `tests/integration/test_mmal.py` follows the czlib
+  conventions (guest boot, `cmd()` on the serial shell, artifact transcripts,
+  `@test(id, "shell")`).  It asserts the emulated degradation strings for
+  `mmal version` / `status` / `probe`, that `close` stays clean, and that
+  boot itself logs nothing about `mmal` (lazy open).  This sandbox has no
+  Python interpreter at all, so it could not be executed here; a live bridge
+  scenario printed exactly:
+  `mmal: protocol major=15 minimum=10 (emulated: no VideoCore here, nothing
+  answered)` → `vchiq idle (not started), services open 0` +
+  `mmal service closed` → `mmal unavailable (emulated): no VideoCore here` →
+  `mmal service closed`, `[czrun] exit 0` with no fault anywhere.
 * **Integration checks** are scripted in `tests/integration/test_mmal.py`: it
   boots a guest, runs `mmal version`, `status`, `probe` and `close`, asserts the
   emulated degradation strings, and asserts that nothing about `mmal` appears at
