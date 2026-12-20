@@ -328,7 +328,7 @@ static ecm_t *slot_for(const u8 mac[6])
             ecm_t *e = cz_calloc(1, sizeof(*e));
             if (!e)
                 return NULL;
-            snprintf(e->name, sizeof(e->name), "eth%d", i);
+            snprintf(e->name, sizeof(e->name), "eth%u", (unsigned)(i & 0xF));
             memcpy(e->nd.mac, mac, 6);
             slots[i] = e;
             return e;
