@@ -258,6 +258,8 @@ static int mm_recv(cz_mm_msg_t *m, int timeout_ms)
     if (mm_pend_pop(m))
         return (int)sizeof(*m);
     int n = cz_vchiq_recv(mm.handle, m, sizeof(*m), NULL, timeout_ms);
+    if (n < 0)
+        return n;
     if (n >= (int)sizeof(cz_mm_header_t) && mm_frame_is_stream(m))
         return n;
     if (n > 0)
@@ -1158,9 +1160,9 @@ int cz_mmal_port_wait(cz_mmal_port_t *port, cz_mmal_buffer_t *hdr,
 {
     if (!port || !port->component || !port->component->in_use)
         return -CZ_EINVAL;
-    int to = timeout_ms > 0 ? timeout_ms : MM_SYNC_MS;
+    int to = timeout_ms < 0 ? MM_SYNC_MS : timeout_ms;
     cz_mutex_lock(&mm.lock);
-    int r = ensure_service(to);
+    int r = ensure_service(to > 0 ? to : MM_SYNC_MS);
     if (r < 0) {
         cz_mutex_unlock(&mm.lock);
         return r;
@@ -1169,15 +1171,18 @@ int cz_mmal_port_wait(cz_mmal_port_t *port, cz_mmal_buffer_t *hdr,
 
     u64 deadline = cz_time_ms() + (u64)to;
     for (;;) {
-        long left = (long)(deadline - cz_time_ms());
-        if (left <= 0)
+        long left = to == 0 ? 0 : (long)(deadline - cz_time_ms());
+        if (to > 0 && left <= 0)
             return -CZ_ETIMEDOUT;
         cz_mm_msg_t m;
         int n = mm_recv(&m, (int)left);
         if (n < 0)
-            return n;                    /* timeout / the service vanished   */
-        if (n == 0)
+            return n == -CZ_EAGAIN ? -CZ_ETIMEDOUT : n;
+        if (n == 0) {
+            if (to == 0)
+                return -CZ_ETIMEDOUT;
             continue;                    /* stale traffic drained            */
+        }
         if (m.h.type == CZ_MM_MSG_BUFFER_TO_HOST)
             return mm_take_buffer(port, &m, hdr, dst_dma, dst_alloc);
         if (m.h.type == CZ_MM_MSG_EVENT_TO_HOST)

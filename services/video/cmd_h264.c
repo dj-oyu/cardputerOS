@@ -14,6 +14,7 @@
 #include <cz/mem.h>
 #include <cz/video.h>
 #include <cz/hal.h>
+#include "csc_priv.h"
 #include <string.h>
 
 #define H264_TAG     "video"
@@ -137,10 +138,37 @@ static int run_stream(cz_tty_t *tty, const u8 *data, size_t size, bool to_panel)
     return 0;
 }
 
+static int run_verify(cz_tty_t *tty)
+{
+    u8 y[PANEL_W], u[PANEL_W / 2], v[PANEL_W / 2];
+    u16 ref[PANEL_W], fast[PANEL_W];
+    unsigned checked = 0, diffs = 0;
+    for (unsigned r = 0; r < 16; r++) {
+        for (int i = 0; i < PANEL_W; i++)
+            y[i] = (u8)((r * 17u + (unsigned)i * 13u) & 0xFFu);
+        for (int i = 0; i < PANEL_W / 2; i++) {
+            u[i] = (u8)((r * 31u + (unsigned)i * 7u) & 0xFFu);
+            v[i] = (u8)((255u - r * 19u - (unsigned)i * 11u) & 0xFFu);
+        }
+        cz_csc_row_scalar(y, u, v, 1, ref, PANEL_W);
+        cz_csc_row_fast(y, u, v, 1, fast, PANEL_W);
+        for (int i = 0; i < PANEL_W; i++) {
+            checked++;
+            if (ref[i] != fast[i])
+                diffs++;
+        }
+    }
+    cz_tty_printf(tty, "verify: csc=%s pixels=%u diffs=%u %s\n",
+                  cz_video_csc_name(), checked, diffs, diffs ? "FAIL" : "OK");
+    return diffs ? 1 : 0;
+}
+
 static int cmd_h264(cz_tty_t *tty, int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "verify") == 0)
+        return run_verify(tty);
     if (argc < 3) {
-        cz_tty_printf(tty, "usage: h264 bench|play|info <file>\n");
+        cz_tty_printf(tty, "usage: h264 bench|play|info <file> | verify\n");
         return 1;
     }
     bool bench = strcmp(argv[1], "bench") == 0;

@@ -82,20 +82,26 @@ static void vid_free_out(cz_video_session_t *s)
 static int vid_alloc_out(cz_video_session_t *s, u32 size)
 {
     u32 want = size ? size : VID_MIN_OUT;
+    /* Round up to 64-byte Cortex-A53 cache lines so cacheable output buffers
+     * can be invalidated cleanly without sharing lines with adjacent heap. */
+    want = (want + 63u) & ~63u;
     if (want == s->out_size && s->out_dma[0])
         return 0;
     vid_free_out(s);
     for (unsigned i = 0; i < VID_OUT_BUFS; i++) {
-        u32 align = s->out->buffer_alignment_min ? s->out->buffer_alignment_min : 32u;
-        s->out_dma[i] = cz_dma_alloc(want, align);
+        u32 align = s->out->buffer_alignment_min ? s->out->buffer_alignment_min : 64u;
+        if (align < 64u)
+            align = 64u;
+        s->out_dma[i] = cz_memalign(align, want);
         if (!s->out_dma[i]) {
-            CZ_LOGE(VID_TAG, "no DMA for output buffer %u (%u bytes)", i, want);
+            CZ_LOGE(VID_TAG, "no memory for output buffer %u (%u bytes)", i, want);
             vid_free_out(s);
             return -CZ_ENOMEM;
         }
+        cz_dcache_invalidate(s->out_dma[i], want);
     }
     s->out_size = want;
-    CZ_LOGI(VID_TAG, "%u output DMA buffers of %u bytes", VID_OUT_BUFS, want);
+    CZ_LOGI(VID_TAG, "%u cacheable output buffers of %u bytes", VID_OUT_BUFS, want);
     return 0;
 }
 
@@ -407,9 +413,10 @@ static int vid_take_frame(cz_video_session_t *s, cz_i420_t *img, bool *eos, int 
     unsigned free_i = VID_OUT_BUFS;
     for (unsigned i = 0; i < VID_OUT_BUFS; i++)
         if (!(s->out_at_vpu & (1u << i))) { free_i = i; break; }
-    int w = cz_mmal_port_wait(s->out, &hdr,
-                              free_i < VID_OUT_BUFS ? s->out_dma[free_i] : NULL,
-                              s->out_size, &fc, left_ms);
+    void *dst = free_i < VID_OUT_BUFS ? s->out_dma[free_i] : NULL;
+    if (dst)
+        cz_dcache_invalidate(dst, s->out_size);
+    int w = cz_mmal_port_wait(s->out, &hdr, dst, s->out_size, &fc, left_ms);
     if (w == 0)
         return 1;                       /* traffic for another port           */
     if (w == CZ_MM_IN_FORMAT_CHANGED) {
@@ -436,8 +443,9 @@ static int vid_take_frame(cz_video_session_t *s, cz_i420_t *img, bool *eos, int 
         vid_queue_out(s);
         return 0;
     }
-    const u8 *recv = free_i < VID_OUT_BUFS ? (const u8 *)s->out_dma[free_i]
-                                           : s->out_dma[j];
+    void *recv_mut = free_i < VID_OUT_BUFS ? s->out_dma[free_i] : s->out_dma[j];
+    cz_dcache_invalidate(recv_mut, s->out_size);
+    const u8 *recv = (const u8 *)recv_mut;
     vid_view(s, &hdr, recv);
     *img = s->img;
     s->st.frames++;
@@ -459,13 +467,21 @@ int cz_video_next(cz_video_session_t *s, cz_i420_t *img, bool *eos, int timeout_
         return -CZ_EINVAL;
     *img = s->img;
     *eos = false;
-    u64 deadline = cz_time_us() + (u64)(timeout_ms > 0 ? timeout_ms : VID_WAIT_MS) * 1000u;
+    if (timeout_ms == 0) {
+        for (;;) {
+            int r = vid_take_frame(s, img, eos, 0);
+            if (r != 1)
+                return r;
+        }
+    }
+    int to = timeout_ms < 0 ? VID_WAIT_MS : timeout_ms;
+    u64 deadline = cz_time_us() + (u64)to * 1000u;
     for (;;) {
         int left_ms = (cz_time_us() >= deadline) ? 0
                        : (int)((deadline - cz_time_us()) / 1000u);
         if (left_ms <= 0) {
             CZ_LOGW(VID_TAG, "nothing on the output port (%d ms): frames=%u format events=%u other=%u",
-                    timeout_ms > 0 ? timeout_ms : VID_WAIT_MS, s->st.frames, s->st.events_format, s->st.events_other);
+                    to, s->st.frames, s->st.events_format, s->st.events_other);
             return -CZ_ETIMEDOUT;
         }
         int r = vid_take_frame(s, img, eos, left_ms);
@@ -598,8 +614,10 @@ int cz_video_run_mem(cz_video_session_t *s, const u8 *annexb, size_t size,
                           au_flags(annexb + aus[i].off, aus[i].len), VID_WAIT_MS);
         if (r < 0)
             break;
-        /* Take whatever is ready so the decoder never starves while we feed. */
-        r = vid_drain(s, cb, arg, cancel, cancel_arg, 120, 30, &eos);
+        /* Keep up to 2 AUs in flight so the VPU decodes frame N+1 while the
+         * ARM converts frame N; poll non-blocking for extra buffered frames. */
+        int first_ms = (i < 2) ? 0 : 120;
+        r = vid_drain(s, cb, arg, cancel, cancel_arg, first_ms, 0, &eos);
         if (r < 0 || eos)
             break;
     }

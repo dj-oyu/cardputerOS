@@ -19,12 +19,15 @@ static inline int32x4_t pack_rgb565(int32x4_t acc_r, int32x4_t acc_g, int32x4_t 
 {
     const int32x4_t bias = vdupq_n_s32(128);
     const int32x4_t zero = vdupq_n_s32(0), top = vdupq_n_s32(255);
+    const uint32x4_t m_r = vdupq_n_u32(0xF8u), m_g = vdupq_n_u32(0xFCu);
     uint32x4_t r = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(vshrq_n_s32(vaddq_s32(acc_r, bias), 8), zero), top));
     uint32x4_t g = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(vshrq_n_s32(vaddq_s32(acc_g, bias), 8), zero), top));
     uint32x4_t b = vreinterpretq_u32_s32(vminq_s32(vmaxq_s32(vshrq_n_s32(vaddq_s32(acc_b, bias), 8), zero), top));
-    /* (r >> 3) << 11 == r << 8, (g >> 2) << 5 == g << 3, blue keeps b >> 3. */
-    return vreinterpretq_s32_u32(vaddq_u32(vaddq_u32(vshlq_n_u32(r, 8), vshlq_n_u32(g, 3)),
-                                           vshrq_n_u32(b, 3)));
+    /* ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3), bit-exact with scalar. */
+    uint32x4_t packed = vorrq_u32(vorrq_u32(vshlq_n_u32(vandq_u32(r, m_r), 8),
+                                            vshlq_n_u32(vandq_u32(g, m_g), 3)),
+                                  vshrq_n_u32(b, 3));
+    return vreinterpretq_s32_u32(packed);
 }
 
 void cz_csc_row_fast(const u8 *y, const u8 *u, const u8 *v, int step,
@@ -56,19 +59,15 @@ void cz_csc_row_fast(const u8 *y, const u8 *u, const u8 *v, int step,
         int32x4_t pg = vaddq_s32(vmulq_s32(cb, kG1), vmulq_s32(cr, kG2));
         int32x4_t pb = vmulq_s32(cb, kB);
 
-        /* Lanes 0,1 feed pixels i..i+3, lanes 2,3 feed pixels i+4..i+7; each
-         * lane is duplicated for the two columns sharing that sample.      */
-        int32x2_t rlo = vget_low_s32(pr), rhi = vget_high_s32(pr);
-        int32x2_t glo = vget_low_s32(pg), ghi = vget_high_s32(pg);
-        int32x2_t blo = vget_low_s32(pb), bhi = vget_high_s32(pb);
-
+        /* Lanes 0,1 feed pixels i..i+3 as [c0,c0,c1,c1], lanes 2,3 feed
+         * pixels i+4..i+7 as [c2,c2,c3,c3] (pairwise 4:2:0 duplication).   */
         int32x4_t ly0 = vmulq_s32(y0, kY), ly1 = vmulq_s32(y1, kY);
-        int32x4_t p0 = pack_rgb565(vaddq_s32(ly0, vcombine_s32(rlo, rlo)),
-                                   vaddq_s32(ly0, vcombine_s32(glo, glo)),
-                                   vaddq_s32(ly0, vcombine_s32(blo, blo)));
-        int32x4_t p1 = pack_rgb565(vaddq_s32(ly1, vcombine_s32(rhi, rhi)),
-                                   vaddq_s32(ly1, vcombine_s32(ghi, ghi)),
-                                   vaddq_s32(ly1, vcombine_s32(bhi, bhi)));
+        int32x4_t p0 = pack_rgb565(vaddq_s32(ly0, vzip1q_s32(pr, pr)),
+                                   vaddq_s32(ly0, vzip1q_s32(pg, pg)),
+                                   vaddq_s32(ly0, vzip1q_s32(pb, pb)));
+        int32x4_t p1 = pack_rgb565(vaddq_s32(ly1, vzip2q_s32(pr, pr)),
+                                   vaddq_s32(ly1, vzip2q_s32(pg, pg)),
+                                   vaddq_s32(ly1, vzip2q_s32(pb, pb)));
         uint16x8_t out = vcombine_u16(vmovn_u32(vreinterpretq_u32_s32(p0)),
                                       vmovn_u32(vreinterpretq_u32_s32(p1)));
         vst1q_u16(dst + i, out);
