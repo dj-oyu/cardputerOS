@@ -36,7 +36,7 @@ int ssh_key_blob_parse(const u8 *blob, size_t len, u8 pub[32])
 void ssh_fingerprint(const u8 pub[32], char out[64])
 {
     u8 blob[SSH_ED25519_BLOB_LEN], h[32];
-    char b64[64];
+    char b64[45];
     ssh_key_blob(pub, blob);
     cz_sha256(blob, sizeof(blob), h);
     size_t n = cz_base64_encode(b64, sizeof(b64), h, 32);

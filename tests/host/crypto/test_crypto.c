@@ -6,6 +6,7 @@
  *   test_crypto --bench    host benchmarks
  * Env: CZ_CRYPTO_SLOW=1 adds the RFC 7748 1,000,000-iteration X25519 test;
  *      CZ_TEST_SEED=<n> fixes the random seed (printed otherwise).        */
+#define _POSIX_C_SOURCE 200112L
 #include <cz/crypto.h>
 #include <stdio.h>
 #include <stdlib.h>
