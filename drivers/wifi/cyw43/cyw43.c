@@ -1384,6 +1384,15 @@ static int fw_init(void)
         return r;
     ioctl_set_u32(WLC_SET_PM, 0);
     iovar_set_u32("mpc", (u32)cz_setting_get_int("wifi.mpc", 1));   /* radio off when idle (not associated) */
+    /* TCP ACK ratio off.  The firmware (7.95.88) starts with ack_ratio 2 and
+     * then drops TCP frames it takes for redundant ACKs: a third of the pure
+     * ACKs, but with traffic both ways also some frames that carry data
+     * (seen on HW with `wifi counters`: the host handed over frames the
+     * firmware never sent nor counted as failed).  lwIP recovers each loss
+     * only by its retransmission timeout, so an echo moved 0.13 MiB/s each
+     * way; with 0 it moves 1.65 MiB/s and nothing is lost.  A firmware
+     * without the iovar answers an error, which is fine. */
+    iovar_set_u32("ack_ratio", 0);
     return 0;
 }
 

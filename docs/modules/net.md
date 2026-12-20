@@ -104,4 +104,9 @@ a pattern until the peer closes; throughput from a PC).
   fail: `tx_drain` drops a frame `dev->tx` refuses, and every dropped TCP segment costs a
   retransmission. On the device, dropping made the USB Ethernet send 14 times slower
   (0.55 vs 8 MiB/s each way); CYW43 and CDC ECM wait up to 50 ms.
+* Loss recovery is slow when data flows both ways: duplicate ACKs that carry data do not count
+  for fast retransmit (RFC 5681), there is no SACK, and the RTO is measured in 500 ms ticks
+  (1.0-1.5 s at LAN RTTs). One lost segment then stalls a connection for over a second. On WiFi
+  the CYW43439 firmware's TCP ACK ratio dropped such segments (0.13 MiB/s each way in an echo);
+  the driver turns it off (1.7 MiB/s, see [wifi.md](wifi.md)).
 * No multicast/IGMP/mDNS yet (lwIP mdns app vendored, not built).
