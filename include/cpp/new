@@ -1,0 +1,25 @@
+/* Minimal freestanding <new> for CardputerOS C++ modules.  Placement new is
+ * inline (no runtime needed); the plain operators are declared here and
+ * defined in kernel/core/cpprt.cpp over the CardputerOS heap. */
+#pragma once
+
+#include <cstddef>
+
+namespace std {
+
+struct nothrow_t {};
+inline constexpr nothrow_t nothrow{};
+
+}  // namespace std
+
+void *operator new(std::size_t count);
+void *operator new[](std::size_t count);
+void operator delete(void *ptr) noexcept;
+void operator delete[](void *ptr) noexcept;
+void operator delete(void *ptr, std::size_t count) noexcept;
+void operator delete[](void *ptr, std::size_t count) noexcept;
+
+inline void *operator new(std::size_t, void *place) noexcept { return place; }
+inline void *operator new[](std::size_t, void *place) noexcept { return place; }
+inline void operator delete(void *, void *) noexcept {}
+inline void operator delete[](void *, void *) noexcept {}

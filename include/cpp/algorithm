@@ -1,0 +1,95 @@
+/* Minimal freestanding <algorithm> for CardputerOS C++ modules.  Provides the
+ * forms ShapoGFX uses: min/max (same type and mixed arithmetic types), clamp,
+ * swap and sort (in-place heap sort - O(n log n), no allocation). */
+#pragma once
+
+#include <cstddef>
+#include <type_traits>
+
+namespace std {
+
+template <class T>
+constexpr const T &min(const T &a, const T &b) { return b < a ? b : a; }
+template <class T>
+constexpr const T &max(const T &a, const T &b) { return a < b ? b : a; }
+
+/* Mixed-type forms like the library's: the ternary applies the usual
+ * arithmetic conversions, so the result is the common type. */
+template <class A, class B, class = enable_if_t<!is_same<A, B>::value>>
+constexpr auto min(const A &a, const B &b) -> decltype(b < a ? b : a)
+{
+    return b < a ? b : a;
+}
+template <class A, class B, class = enable_if_t<!is_same<A, B>::value>>
+constexpr auto max(const A &a, const B &b) -> decltype(a < b ? b : a)
+{
+    return a < b ? b : a;
+}
+
+template <class T>
+constexpr const T &clamp(const T &v, const T &lo, const T &hi)
+{
+    return !(hi < v) ? (hi < lo ? hi : v) : v;
+}
+template <class A, class B, class C,
+          class = enable_if_t<!is_same<A, B>::value || !is_same<B, C>::value ||
+                               !is_same<A, C>::value>>
+constexpr auto clamp(const A &v, const B &lo, const C &hi)
+    -> decltype(!(hi < v) ? (hi < lo ? hi : v) : v)
+{
+    return !(hi < v) ? (hi < lo ? hi : v) : v;
+}
+
+template <class T>
+inline void swap(T &a, T &b)
+{
+    T t = a;
+    a = b;
+    b = t;
+}
+
+namespace __detail {
+struct less_cmp {
+    template <class A, class B>
+    constexpr bool operator()(const A &a, const B &b) const { return a < b; }
+};
+
+/* Heap sort over random-access iterators; Compare(a, b) means "a sorts
+ * before b".  Builds a max-heap, then repeatedly moves the largest element
+ * to the back: ascending result, in place, no allocation. */
+template <class RandomIt, class Compare>
+void sift_down(RandomIt first, ptrdiff_t size, ptrdiff_t root, Compare comp)
+{
+    for (;;) {
+        ptrdiff_t child = 2 * root + 1;
+        if (child >= size)
+            break;
+        if (child + 1 < size && comp(*(first + child), *(first + child + 1)))
+            ++child;
+        if (!comp(*(first + root), *(first + child)))
+            break;
+        swap(*(first + root), *(first + child));
+        root = child;
+    }
+}
+}  // namespace __detail
+
+template <class RandomIt, class Compare>
+void sort(RandomIt first, RandomIt last, Compare comp)
+{
+    const ptrdiff_t n = last - first;
+    for (ptrdiff_t root = n / 2 - 1; root >= 0; --root)
+        __detail::sift_down(first, n, root, comp);
+    for (ptrdiff_t size = n; size > 1; --size) {
+        swap(*first, *(first + size - 1));
+        __detail::sift_down(first, size - 1, 0, comp);
+    }
+}
+
+template <class RandomIt>
+void sort(RandomIt first, RandomIt last)
+{
+    sort(first, last, __detail::less_cmp{});
+}
+
+}  // namespace std

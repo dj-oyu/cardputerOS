@@ -1,0 +1,6 @@
+{
+  "include": [
+    "third_party/shapo-gfx/include"
+  ],
+  "cxxflags": ["-include", "third_party/shapo-gfx/cz-shapo-config.h"]
+}

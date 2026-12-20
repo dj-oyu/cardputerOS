@@ -1,0 +1,19 @@
+/* Minimal freestanding <cstring> for CardputerOS C++ modules.  Our libc's
+ * string.h declares the C names with extern "C" guards, so re-exporting them
+ * into namespace std is enough (same behaviour as the real wrapper). */
+#pragma once
+#include <string.h>
+
+namespace std {
+
+using ::memcpy;
+using ::memmove;
+using ::memset;
+using ::memcmp;
+using ::strlen;
+using ::strcmp;
+using ::strncmp;
+using ::strchr;
+using ::strstr;
+
+}  // namespace std
