@@ -10,8 +10,10 @@ Owner: net agent. Paths: `net/core/**`, `include/cz/net.h`, `third_party/lwip/**
   SNTP app, loopback netif (127.0.0.1), software checksums (generate + verify), stats.
   TCP: MSS 1460, WND 16 KB, SND_BUF 16 KB, 32 PCBs, 8 listeners, keepalive.
   Memory: 96 pool pbufs (RX, ~150 KB), lwIP heap = kernel heap (`MEM_LIBC_MALLOC`).
-  One small local TCP patch (FIN held back until the window has room), see
-  `third_party/lwip/PATCHES.md`.
+  Small local TCP patches, see `third_party/lwip/PATCHES.md`:
+  * a FIN waits until the window has room;
+  * loss recovery uses SACK and NewReno (below);
+  * fast retransmits and timeouts are counted for `netstat -s`.
 * **net thread** (`net_core.c`) owns RX, timers, link changes and driver TX:
   * `cz_netdev_rx()` (thread) copies the frame into a pbuf and queues it;
     `cz_netdev_rx_irq()` copies into a 16-slot ring (IRQ-safe).
@@ -66,7 +68,7 @@ Existing contract + additive functions; semantics are documented in the header.
 
 ## Shell commands (net_cmds.c)
 `ifconfig`, `ping [-c n] host`, `nslookup name`, `ntp [server]`, `netstat [-s]`
-(sockets, PCBs, pools, protocol counters, net thread wakeups),
+(sockets, PCBs, pools, protocol counters, TCP fast retransmits and timeouts, net thread wakeups),
 `http [-p] url` (HTTP/1.0 GET: status line, body size, throughput; `-p` prints the
 body), `tcpecho [port [echo|discard|source]]` / `tcpecho stop` (test server: echo, receive only, or send
 a pattern until the peer closes; throughput from a PC).
@@ -83,6 +85,16 @@ a pattern until the peer closes; throughput from a PC).
      (truncation, timeout, EBUSY, bursts), ping, DNS local, leak check (sockets, PCBs,
      pbufs, lwIP heap); fake Ethernet netdev `veth0` with a scripted peer (ARP, ICMP,
      UDP echo through thread and IRQ RX paths, static IP, link down).
+
+     The peer also plays a TCP peer on port 9 for loss recovery (`test_veth_sack`):
+     * it loses two segments of a 35 KB send;
+     * it answers with data that carries the duplicate ACKs and SACK blocks, and repeats
+       the first block twice;
+     * the test checks the first hole is resent after three *new* blocks;
+     * it checks the second hole is resent at the partial ACK;
+     * it checks there is no retransmission timeout.
+
+     Each of the three parts of the lwIP patch, removed on its own, fails this test.
   2. `czrun --net --net-link-up` (libslirp): DHCP lease 10.0.2.15, ping 10.0.2.2,
      DNS (`example.com`, NXDOMAIN), HTTP GET from a host `python3 -m http.server`
      (10.0.2.2:18080), echo server on guest :22 driven by
@@ -104,9 +116,24 @@ a pattern until the peer closes; throughput from a PC).
   fail: `tx_drain` drops a frame `dev->tx` refuses, and every dropped TCP segment costs a
   retransmission. On the device, dropping made the USB Ethernet send 14 times slower
   (0.55 vs 8 MiB/s each way); CYW43 and CDC ECM wait up to 50 ms.
-* Loss recovery is slow when data flows both ways: duplicate ACKs that carry data do not count
-  for fast retransmit (RFC 5681), there is no SACK, and the RTO is measured in 500 ms ticks
-  (1.0-1.5 s at LAN RTTs). One lost segment then stalls a connection for over a second. On WiFi
-  the CYW43439 firmware's TCP ACK ratio dropped such segments (0.13 MiB/s each way in an echo);
-  the driver turns it off (1.7 MiB/s, see [wifi.md](wifi.md)).
+* **Loss recovery.**
+  * **The problem.** Upstream lwIP counts only empty ACKs with an unchanged window as duplicate
+    ACKs (RFC 5681). A peer that sends data of its own, such as an echo or an SSH session,
+    piggybacks every duplicate ACK on its data. Each lost segment then waited for the
+    retransmission timeout, 1.0-1.5 s because the RTO is measured in 500 ms ticks.
+  * **The fix (our patch).**
+    * SACK is negotiated (`LWIP_TCP_SACK_OUT`).
+    * An ACK that SACKs data above its acknowledgment number, data not SACKed before, counts as
+      a duplicate ACK even when it carries data or a new window (RFC 6675).
+    * A partial ACK in fast recovery resends the next hole at once (NewReno, RFC 6582).
+  * **On the device**, 90 s WiFi echoes on a noisy day (wifi.md):
+    * before: 0.63-1.23 MiB/s each way, 10 or more one-second stalls per run;
+    * now: 1.65-1.72 MiB/s, one stall in 270 s.
+  * **Still missing.**
+    * A SACK scoreboard: one hole is resent per round trip.
+    * Limited transmit (RFC 3042): a loss with fewer than four segments in flight still waits
+      for the timeout.
+    * The 500 ms RTO granularity.
+  * **CYW43439 firmware.** Its TCP ACK ratio used to drop such segments (0.13 MiB/s each way in an
+    echo). The driver turns it off (1.7 MiB/s, see [wifi.md](wifi.md)).
 * No multicast/IGMP/mDNS yet (lwIP mdns app vendored, not built).

@@ -100,7 +100,7 @@ void  cz_free(void *p);
 #define TCP_DEFAULT_LISTEN_BACKLOG      8
 #define LWIP_TCP_KEEPALIVE              1
 #define LWIP_TCP_TIMESTAMPS             0
-#define LWIP_TCP_SACK_OUT               0
+#define LWIP_TCP_SACK_OUT               1
 #define LWIP_WND_SCALE                  0
 #define TCP_OVERSIZE                    TCP_MSS
 #define LWIP_ALTCP                      0

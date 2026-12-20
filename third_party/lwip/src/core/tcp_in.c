@@ -78,6 +78,9 @@ static u16_t tcphdr_opt1len;
 static u8_t *tcphdr_opt2;
 static u16_t tcp_optidx;
 static u32_t seqno, ackno;
+#if LWIP_TCP_SACK_OUT
+static u8_t sack_above_ack;   /* CardputerOS patch: set by tcp_parseopt */
+#endif
 static tcpwnd_size_t recv_acked;
 static u16_t tcplen;
 static u8_t flags;
@@ -1208,10 +1211,17 @@ tcp_receive(struct tcp_pcb *pcb)
 
     /* Clause 1 */
     if (TCP_SEQ_LEQ(ackno, pcb->lastack)) {
+#if LWIP_TCP_SACK_OUT
+      /* CardputerOS patch: newly SACKed data above ackno makes it a duplicate
+         ACK whatever clauses 2 and 3 say (see LWIP_TCP_OPT_SACK in tcp_priv.h) */
+      u8_t sack_dup = sack_above_ack;
+#else
+      u8_t sack_dup = 0;
+#endif
       /* Clause 2 */
-      if (tcplen == 0) {
+      if (tcplen == 0 || sack_dup) {
         /* Clause 3 */
-        if (pcb->snd_wl2 + pcb->snd_wnd == right_wnd_edge) {
+        if (pcb->snd_wl2 + pcb->snd_wnd == right_wnd_edge || sack_dup) {
           /* Clause 4 */
           if (pcb->rtime >= 0) {
             /* Clause 5 */
@@ -1234,11 +1244,17 @@ tcp_receive(struct tcp_pcb *pcb)
     } else if (TCP_SEQ_BETWEEN(ackno, pcb->lastack + 1, pcb->snd_nxt)) {
       /* We come here when the ACK acknowledges new data. */
       tcpwnd_size_t acked;
+      /* CardputerOS patch: NewReno (RFC 6582). An ACK in fast recovery that
+         does not cover everything sent before the fast retransmit (a partial
+         ACK) means the next segment was lost too: resend it at once and stay
+         in recovery. Upstream leaves recovery and waits for three more
+         duplicate ACKs or, with a small window, the retransmission timeout. */
+      u8_t partial_ack = (pcb->flags & TF_INFR) && TCP_SEQ_LT(ackno, pcb->cz_recover);
 
       /* Reset the "IN Fast Retransmit" flag, since we are no longer
          in fast retransmit. Also reset the congestion window to the
          slow start threshold. */
-      if (pcb->flags & TF_INFR) {
+      if ((pcb->flags & TF_INFR) && !partial_ack) {
         tcp_clear_flags(pcb, TF_INFR);
         pcb->cwnd = pcb->ssthresh;
         pcb->bytes_acked = 0;
@@ -1259,7 +1275,11 @@ tcp_receive(struct tcp_pcb *pcb)
 
       /* Update the congestion control variables (cwnd and
          ssthresh). */
-      if (pcb->state >= ESTABLISHED) {
+      if (partial_ack) {
+        /* CardputerOS patch: deflate by what was acked, add back one segment */
+        pcb->cwnd = (tcpwnd_size_t)(pcb->cwnd > acked ? pcb->cwnd - acked : 0);
+        TCP_WND_INC(pcb->cwnd, pcb->mss);
+      } else if (pcb->state >= ESTABLISHED) {
         if (pcb->cwnd < pcb->ssthresh) {
           tcpwnd_size_t increase;
           /* limit to 1 SMSS segment during period following RTO */
@@ -1302,6 +1322,11 @@ tcp_receive(struct tcp_pcb *pcb)
         pcb->rtime = -1;
       } else {
         pcb->rtime = 0;
+      }
+
+      /* CardputerOS patch: NewReno, resend the next hole (sent by tcp_output) */
+      if (partial_ack && pcb->unacked != NULL && tcp_rexmit(pcb) == ERR_OK) {
+        cz_tcp_fast_rexmits++;
       }
 
       pcb->polltmr = 0;
@@ -1931,6 +1956,9 @@ tcp_parseopt(struct tcp_pcb *pcb)
 #endif
 
   LWIP_ASSERT("tcp_parseopt: invalid pcb", pcb != NULL);
+#if LWIP_TCP_SACK_OUT
+  sack_above_ack = 0;   /* CardputerOS patch */
+#endif
 
   /* Parse the TCP MSS option, if present. */
   if (tcphdr_optlen != 0) {
@@ -2022,6 +2050,35 @@ tcp_parseopt(struct tcp_pcb *pcb)
             /* We only set it if we receive it in a SYN (or SYN+ACK) packet */
             tcp_set_flags(pcb, TF_SACK);
           }
+          break;
+        case LWIP_TCP_OPT_SACK:   /* CardputerOS patch: SACK blocks above ackno? */
+          LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_parseopt: SACK\n"));
+          data = tcp_get_next_optbyte();
+          if (data < 2 || (tcp_optidx - 2 + data) > tcphdr_optlen) {
+            /* Bad length */
+            LWIP_DEBUGF(TCP_INPUT_DEBUG, ("tcp_parseopt: bad length\n"));
+            return;
+          }
+          for (data = (u8_t)(data - 2); data >= 8; data = (u8_t)(data - 8)) {
+            u32_t left = 0, right = 0;
+            u8_t i;
+            for (i = 0; i < 4; i++) {
+              left = (left << 8) | tcp_get_next_optbyte();
+            }
+            for (i = 0; i < 4; i++) {
+              right = (right << 8) | tcp_get_next_optbyte();
+            }
+            /* only a block that SACKs data not SACKed before counts: a peer
+               sending data repeats its blocks in every segment */
+            if ((pcb->flags & TF_SACK) && (flags & TCP_ACK) && TCP_SEQ_GT(left, ackno) &&
+                TCP_SEQ_LT(left, right) && TCP_SEQ_LEQ(right, pcb->snd_nxt) &&
+                (!TCP_SEQ_BETWEEN(pcb->cz_sack_high, ackno, pcb->snd_nxt) ||
+                 TCP_SEQ_GT(right, pcb->cz_sack_high))) {
+              pcb->cz_sack_high = right;
+              sack_above_ack = 1;
+            }
+          }
+          tcp_optidx = (u16_t)(tcp_optidx + data);
           break;
 #endif /* LWIP_TCP_SACK_OUT */
         default:

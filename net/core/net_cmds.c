@@ -10,6 +10,7 @@
 #include "lwip/stats.h"
 #include "lwip/memp.h"
 #include "lwip/netif.h"
+#include "lwip/priv/tcp_priv.h"   /* cz_tcp_*_rexmits (our lwIP patch) */
 
 static void print_if(cz_tty_t *tty, struct netif *n, net_if_t *ni)
 {
@@ -173,6 +174,8 @@ static int cmd_netstat(cz_tty_t *tty, int argc, char **argv)
                           (unsigned)pr[i]->drop, (unsigned)pr[i]->chkerr, (unsigned)pr[i]->lenerr,
                           (unsigned)pr[i]->memerr, (unsigned)pr[i]->rterr, (unsigned)pr[i]->proterr,
                           (unsigned)pr[i]->err);
+        cz_tty_printf(tty, "tcp retransmissions: fast %u, timeout %u\n", (unsigned)cz_tcp_fast_rexmits,
+                      (unsigned)cz_tcp_rto_rexmits);
         for (int i = 0; i < MEMP_MAX; i++) {
             const struct stats_mem *m = lwip_stats.memp[i];
             if (m)

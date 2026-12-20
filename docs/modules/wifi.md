@@ -179,6 +179,22 @@ power-off (WLC_DOWN, controller off, WL_REG_ON low, pins parked) when disabled o
   184.4 / 185.2 mA against 183.9 / 183.9 mA (+0.9 mA, within the gauge's noise); the echo 229 mA at
   1.49 + 1.44 MiB/s against 156 mA at 0.16 + 0.16 MiB/s, a sixth of the charge per MiB. Over these
   76 s the echo still dipped for about a second a few times (not in the 8 MiB runs).
+
+  **The dips.** Each dip was one frame that still failed after all its 802.11 retries. In a 90 s
+  run with one dip, `wifi counters` showed one `tx bad` frame among 220,000. lwIP then waited for
+  its retransmission timeout, because the PC's duplicate ACKs carried data. lwIP now recovers by
+  fast retransmit, using SACK and NewReno (see [net.md](net.md)).
+
+  The test was three 90 s echoes on a noisier day: the PC also retransmitted up to 34 packets per
+  run, and the device lost frames often.
+
+  | Build | Echo, each way | Dips over 1 s |
+  |---|---|---|
+  | Committed build | 0.63 / 1.01 / 1.23 MiB/s | 10 or more per run |
+  | Now | 1.72 / 1.67 / 1.65 MiB/s | 1 in 270 s |
+
+  In the new build's runs `netstat -s` counted 41 fast retransmits and 3 timeouts.
+
   The firmware also counts `rxnobuf` (received frames dropped for lack of buffers): about 500 per
   8 MiB echo, 20 per 8 MiB sent, none when only receiving. The PC retransmitted nothing, so the AP's
   802.11 retries cover them; a faster SDIO bus would make them rarer.
