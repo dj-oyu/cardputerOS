@@ -68,6 +68,12 @@ MANIFEST = [
      "2576d0f816a9e38372ff13544797caf27b73df8f5572310c6e1c3213dafcd3dd", "broadcom"),
     ("boot", "boot/fixup.dat", U_RPI + "fixup.dat", 7234,
      "f81b89fe4cc360a653ecffd832d403fb9156848c77c608f547102803495ee173", "broadcom"),
+    # The full VPU firmware (H.264 encode/decode + full display pipeline) used with
+    # gpu_mem=64 and start_x=1 (docs/HARDWARE.md, drivers/vc VCHIQ transport M0).
+    ("boot", "boot/start_x.elf", U_RPI + "start_x.elf", 3706248,
+     "6c47d1348f6af7ab63f7efb4022b7090ecde674fa2141ff980f15668aee66f84", "broadcom"),
+    ("boot", "boot/fixup_x.dat", U_RPI + "fixup_x.dat", 10205,
+     "af0b4fef78d0a3dcb7c91994c20541cf7b14ebe733972c7656b7158ad4f4f2d4", "broadcom"),
     ("boot", "boot/LICENCE.broadcom", U_RPI + "LICENCE.broadcom", 1594,
      "c7283ff51f863d93a275c66e3b4cb08021a5dd4d8c1e7acc47d872fbe52d3d6b", "broadcom"),
     # ---- WiFi (SDIO) firmware, NVRAM, CLM ------------------------------------------

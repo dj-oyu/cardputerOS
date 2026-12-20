@@ -67,7 +67,7 @@ Most useful commands (all of them: `help`):
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,

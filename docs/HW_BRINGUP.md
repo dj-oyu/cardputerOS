@@ -20,9 +20,9 @@ CardputerOS は実機（Cardputer Zero）ではまだ一度も動かしていま
 
 ## 1. 起動（[kernel.md](modules/kernel.md), [soc.md](modules/soc.md)）
 
-- [ ] シリアルにバナーが出て `platform: Cardputer Zero (hardware)`、RAM 約 496 MiB と表示される。
-      何も出ない場合は SD の `start_cd.elf` / `fixup_cd.dat` / `kernel8.img` と `config.txt` の
-      `kernel_address=0x80000` を確認。
+- [ ] シリアルにバナーが出て `platform: Cardputer Zero (hardware)`、RAM 約 448 MiB と表示される。
+      何も出ない場合は SD の `start_x.elf` / `fixup_x.dat` / `kernel8.img` と `config.txt` の
+      `kernel_address=0x80000`・`start_x=1` を確認。
 - [ ] `hwinfo` で `Pi CM0 (type 0x1b)`、core 250 MHz、uart 48 MHz。
 - [ ] `power` で idle が 95% 以上（コンソール RX の割り込み嵐がない）。`reboot` でバナーに戻る。
 
@@ -208,3 +208,17 @@ ELF は `build/hwlogs/run21/`。run 19 で見つけた「満充電でメータ�
 | 項目 | 結果 |
 |---|---|
 | メーター | 電池の行は、15 % 以下で警告色、充電中は ok 色（ステータスバーの電池と同じ）になるようにした。CPU、メモリ、ストレージは今までどおり 90 % 以上で警告色。実機は 100 %（USB、満充電、充電中ではない）で、システムの Battery のメーターがアクセント色、設定の Power & battery の Charge（選択行）が白になった。充電中の色は、満充電のため実機では確かめていない。10 % と 95 % は QEMU（`battery 10` / `battery 95`）で確かめた |
+
+### run 22（2026-12-20）M0/M1: `start_x.elf` と VCHIQ 転送 layer を実機で接続
+
+build 3f327d7a494f1209 を bridge の `update` で slot B に試し起動し、確定した（前の版は slot A の 36cf11ed377a176e）。ELF は `build/default/kernel8.elf`。
+SD には `start_x.elf`（3706248 B）と `fixup_x.dat`（10205 B）を SHA-256 付きで再配置し、`config.txt` を `gpu_mem=64` + `start_x=1` に更新した（`/sd/config.txt.bak` は旧 gpu_mem=16 のまま保持）。
+
+| 項目 | 結果 |
+|---|---|
+| 起動 | バナー後の `hwinfo` が `memory ARM 0x00000000-0x1c000000 (448 MiB), GPU 0x1c000000 (64 MiB)`。パニック・警告なし。DMA pool 0x1A000000 は GPU 領域より下に残り、スロットメモリは非キャッシュ DMA プールから確保（bus 0xda024000） |
+| VCHIQ | dmesg: `VCHIQ_INIT answered (value 0x00000000)` → `transport up` → `peer CONNECT (version 8)`。`vchiq status` は `connected`（tx/rx 0x8、basic bit 2 の doorbell 1 回）。`vchiq peek` で master.initialised=1、firmware 自身の seed（queue_recycle 31、q[0..3]=2 3 4 5、debug[0]=11）を確認 |
+| 前ラウンドの原因修正 | スロットゼロのレイアウトが firmware の ABI とずれていた（shared state 376→**372**、slot zero 1296→**1288**、DEBUG_MAX 12→**11**、max_slots/per_side 65/32→**128/64**、tools/cache/ref/vchiq の BSD-3 ヘッダ基準）。これで 0xffffffff 拒答が消えた |
+| 割り込み嵐 | 保険で付けていた bank 1 line 2 が idle 中に stuck pending で毎秒 150〜200 回再ディスパッチされていた（AGENTS rule 9 違反）ので外し、BCM2835 basic block bit 2（irq.c の番号で 66）だけにした。削除後は vchiq 由来の起床 0 回/秒（idle 10 秒で doorbell カウンタ 0 のまま） |
+| MMAL | `vchiq open MMAL` は OPEN（payload 12 B）を正しく送信できたが、firmware の応答は CLOSE（msgid 0x04000000）— この firmware 状態では MMAL を待ち受けるサービスが無い（fail_open）。M2 で調査。失敗後も idle は静かなまま |
+| その他の観察 | USB コンソール接続中の idle sleep で dwc2（irq 9）が約 140 回/秒起きていた。VCHIQ とは無関係（同じ窓で vchiq 由来の起床は 0）。変更前の比較計測は取っていない（今回の diff は usb を触っていないため既存の挙動とみている） |

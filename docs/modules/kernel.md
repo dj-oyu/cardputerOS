@@ -24,14 +24,14 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `tests/host/kernel/` | `run.sh` (all QEMU variants), `panic_screen.py`, `mkdtb.py` |
 
 ## Memory map (physical == virtual)
-| Range | Hardware (`gpu_mem=16`: ARM RAM 496 MiB) | QEMU / emulator (ARM RAM 448 MiB) |
+| Range | Hardware (`gpu_mem=64`: ARM RAM 448 MiB) | QEMU / emulator (ARM RAM 448 MiB) |
 |---|---|---|
 | `0x0000_0000-0x0000_1000` | unmapped (NULL / unresolved-symbol trap); holds the firmware armstub8, the spin tables of the parked cores 1-3 (0xd8-0xf0) and, without a DTB, ATAGs at 0x100 | same |
 | `0x0000_1000-0x0008_0000` | unused (cacheable, nothing allocated here) | same |
 | `0x0008_0000-__image_end` | kernel image, 4x64 KiB boot stacks (`+0x20000` init thread, `+0x30000` exception stack), page tables | same |
 | `__heap_start-0x1A00_0000` | main heap pool 1 (cacheable) | same |
 | `0x1A00_0000-0x1B00_0000` | DMA pool 16 MiB (`cz_dma_alloc`, non-cacheable) | same |
-| `0x1B00_0000-RAM end` | main heap pool 2 (cacheable; 64 MiB with gpu_mem=16) | `0x1B00_0000-0x1C00_0000` PV window (NC) |
+| `0x1B00_0000-RAM end` | main heap pool 2 (cacheable; 16 MiB with gpu_mem=64) | `0x1B00_0000-0x1C00_0000` PV window (NC) |
 | `RAM end-0x2000_0000` | VideoCore RAM: **unmapped** (never Normal memory) | VideoCore RAM (NC; soc self test only) |
 | `0x2000_0000-0x3F00_0000` | unmapped (no RAM: stray pointers fault) | same |
 | `0x3F00_0000-0x4000_0000` | SoC peripherals (Device-nGnRnE) | same |
@@ -155,9 +155,10 @@ configuration), raspberrypi/tools armstub8.S, bcm2837.dtsi / bcm283x.dtsi, the B
 Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
 
 **Fixed in this review**
-* `config/config.txt`: removed `start_file=start_cd.elf` / `fixup_file=fixup_cd.dat`. The firmware
-  docs state that selecting the cut-down firmware that way makes the board fail to boot; `gpu_mem=16`
-  alone selects it (both files must be on the card). `kernel_address=0x80000` is now documented as
+* `config/config.txt`: now selects the full VPU firmware explicitly (`start_x=1`, `gpu_mem=64` -
+  H.264 and the VCHIQ transport need it, see docs/modules/vc.md). It never uses
+  `start_file=start_cd.elf` / `fixup_file=fixup_cd.dat`: the firmware docs state that selecting the
+  cut-down firmware that way makes the board fail to boot. `kernel_address=0x80000` is documented as
   required (the firmware default for 64-bit kernels is 0x200000; our image is position dependent).
 * DMA cache coherency (drivers/soc `soc_is_cacheable`): on hardware heap pool 2 (0x1B000000-0x1F000000)
   is cacheable and TLSF serves large blocks from it first, but SPI DMA and `cz_dma_memcpy` treated
@@ -181,7 +182,7 @@ Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
   Page 0 is never needed again (no SMP). A SEV only makes cores 1-3 re-read a zero spin entry.
 * Timer IRQ: CNTV -> core 0 via 0x40000040 bit 3, source 0x40000060 bit 3; GPU IRQs routed to core 0
   (0x4000000C = 0), GPU pending via source bit 8. FIQ unused and masked.
-* RAM: with `gpu_mem=16` a 512 MB part reports ARM 0x0-0x1F000000; the DMA pool (0x1A000000) and
+* RAM: with `gpu_mem=64` a 512 MB part reports ARM 0x0-0x1C000000; the DMA pool (0x1A000000) and
   heap pool 2 fit; a smaller split panics early with a clear message.
 * QEMU detection is an exact-match allow-list (0x9020e0 / 0xa02082 / 0xa22082). A CM0 reports type
   0x1b (e.g. 0x9021b0); a failed mailbox (rev 0) also means hardware.
@@ -192,8 +193,9 @@ Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
 
 **Check first on the real board**
 1. Serial console on GPIO14/15 at 115200: the banner must say `platform: Cardputer Zero (hardware)`
-   and `RAM 496 MiB, heap ~477 MiB, DMA pool 16 MiB` (pool 1 ~413 + pool 2 64). No output at all: check the SD card has
-   `start_cd.elf` + `fixup_cd.dat`, and that `config.txt` has `kernel_address=0x80000`.
+   and `RAM 448 MiB, heap ~429 MiB, DMA pool 16 MiB` (pool 1 ~413 + pool 2 16). No output at all: check
+   the SD card has `start_x.elf` + `fixup_x.dat`, and that `config.txt` has `kernel_address=0x80000`
+   and `start_x=1`.
 2. `hwinfo`: board `Pi CM0 (type 0x1b)`, `memory ARM 0x00000000-0x1f000000`, `core 250.0 MHz`.
    A different core clock means the console baud is still right (computed at boot) but SPI/I2C
    rates shift; fix config.txt.

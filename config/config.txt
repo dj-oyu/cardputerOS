@@ -1,7 +1,7 @@
 # CardputerOS - Raspberry Pi firmware configuration for the M5Stack Cardputer Zero
 # (Raspberry Pi Compute Module 0 = RP3A0 / BCM2710A1, 4x Cortex-A53, 512 MiB).
 #
-# Read by the GPU firmware (bootcode.bin -> start_cd.elf) before our kernel runs.
+# Read by the GPU firmware (bootcode.bin -> start_x.elf) before our kernel runs.
 # CardputerOS is bare metal: there is no Linux, no device tree and no cmdline.txt,
 # so only the firmware-level options below matter.  Options that only influence
 # a Linux device tree (dtparam=...) are kept for documentation and have no effect.
@@ -30,14 +30,16 @@ arm_64bit=1
 kernel_address=0x80000
 
 # ---- GPU firmware / memory ----------------------------------------------------------
-# We never use the VideoCore 3D/video engines: give the GPU the minimum (16 MiB)
-# so the ARM gets 496 MiB (mailbox: ARM 0x00000000-0x1F000000).  gpu_mem=16 is ALSO
-# what selects the "cut-down" firmware start_cd.elf + fixup_cd.dat (both must be on the
-# card).  Do NOT add start_file=start_cd.elf / fixup_file=fixup_cd.dat: the Raspberry Pi
-# documentation states that selecting the cut-down firmware that way makes the board
-# fail to boot; gpu_mem=16 is the only supported way.  The kernel needs ARM RAM to reach
-# at least 0x1B000000 (DMA pool) and panics with a clear message otherwise.
-gpu_mem=16
+# H.264 / VideoCore IV work (drivers/vc VCHIQ transport, M0) needs the FULL VPU
+# firmware: start_x.elf + fixup_x.dat, selected by start_x=1, and gpu_mem=64.
+# With gpu_mem=64 the VideoCore owns 0x1C000000-0x20000000 (64 MiB) and the ARM
+# gets 0x00000000-0x1C000000 = 448 MiB (mailbox tags 0x00010005 / 0x00010006).
+# The kernel needs ARM RAM to reach at least 0x1B000000 (DMA pool end) and panics
+# with a clear message otherwise, so gpu_mem must stay <= 64; do NOT raise it.
+# Do NOT add start_file=start_x.elf / fixup_file=fixup_x.dat: the bootcode picks the
+# firmware from gpu_mem and start_x=1 itself.  QEMU ignores this file (PV devices).
+gpu_mem=64
+start_x=1
 
 # ---- boot speed ---------------------------------------------------------------------
 # No rainbow splash, no extra delay before loading the kernel.
@@ -81,8 +83,8 @@ initial_turbo=10
 # REQUIRED: fixed 250 MHz VPU/core clock (core_freq_min = core_freq; what enable_uart=1
 # implies anyway).  The kernel computes the mini-UART baud divisor from it, and SPI0 (LCD)
 # and BSC1 (I2C keyboard/codec/gauge) derive their bit clocks from it too, so it must not
-# change at run time.  Also avoids the 400 MHz core turbo.  gpu_mem=16 and enable_uart=1
-# above are required by the kernel as well.
+# change at run time.  Also avoids the 400 MHz core turbo.  gpu_mem=64 (start_x=1) and
+# enable_uart=1 above are required by the kernel as well.
 core_freq=250
 core_freq_min=250
 # arm_boost exists only on Pi 4B R1.4 / Pi 400 (second SoC regulator); not applicable to

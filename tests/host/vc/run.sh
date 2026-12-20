@@ -1,0 +1,24 @@
+#!/bin/sh
+# Host unit tests for drivers/vc (VCHIQ wire layout, message packing, slot
+# ring wrap-around/padding/stall and the CONNECT + service open/close
+# handshake) against an in-memory mock VPU peer that mirrors the firmware's
+# master-side algorithm.  No MMIO: hardware hooks are replaced by
+# -DCZ_VC_HOST_TEST (mock_vpu.c), like the soc suite.
+#   tests/host/vc/run.sh [-v]
+set -e
+cd "$(dirname "$0")/../../.."
+OUT=build/vc-core/host
+mkdir -p $OUT
+CC=${CC:-cc}
+SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined}
+build() {
+    $CC -std=gnu11 -O1 -g $1 -Wall -Wextra -Werror -Wno-unused-parameter \
+        -DCZ_VC_HOST_TEST \
+        -Iinclude -Idrivers/vc -Itests/host/vc \
+        tests/host/vc/test_vc.c tests/host/vc/mock_vpu.c tests/host/vc/shim.c \
+        drivers/vc/vchiq.c \
+        -o $OUT/test_vc
+}
+build "$SANITIZE" 2> $OUT/cc.log || { cat $OUT/cc.log >&2; echo "(building without sanitizers)"; build ""; }
+export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
+$OUT/test_vc "$@"

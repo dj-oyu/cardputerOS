@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 /* libczbridge — CardputerOS plugin for the CardputerZero emulator
  * (https://github.com/CardputerZero/emulator).
  *

@@ -229,6 +229,9 @@ void czemu_net_reset(czemu_net_t *n)
 /* ------------------------------------------------------------------------ */
 /* libslirp callbacks                                                        */
 
+#if SLIRP_CONFIG_VERSION_MAX < 6
+typedef ssize_t slirp_ssize_t;
+#endif
 static slirp_ssize_t cb_send_packet(const void *buf, size_t len, void *opaque)
 {
     czemu_net_t *n = opaque;
@@ -292,10 +295,15 @@ static void cb_timer_mod(void *timer, int64_t expire_ms, void *opaque)
 }
 
 static void cb_notify(void *opaque) { (void)opaque; }
+#if SLIRP_CONFIG_VERSION_MAX >= 6
 static void cb_register_poll_socket(slirp_os_socket s, void *opaque) { (void)s; (void)opaque; }
+typedef slirp_os_socket cz_slirp_fd_t;
+#else
+typedef int cz_slirp_fd_t;
+#endif
 static void cb_register_poll_fd(int fd, void *opaque) { (void)fd; (void)opaque; }
 
-static int cb_add_poll(slirp_os_socket fd, int events, void *opaque)
+static int cb_add_poll(cz_slirp_fd_t fd, int events, void *opaque)
 {
     czemu_net_t *n = opaque;
     if (n->npfd == n->cap) {
@@ -349,8 +357,10 @@ static const SlirpCb callbacks = {
     .timer_new_opaque = cb_timer_new_opaque,
     .register_poll_fd = cb_register_poll_fd,      /* used when cfg.version < 6 */
     .unregister_poll_fd = cb_register_poll_fd,
+#if SLIRP_CONFIG_VERSION_MAX >= 6
     .register_poll_socket = cb_register_poll_socket,
     .unregister_poll_socket = cb_register_poll_socket,
+#endif
 };
 #pragma clang diagnostic pop
 
@@ -512,7 +522,11 @@ void czemu_net_poll(czemu_net_t *n, int timeout_ms)
 #ifdef CZEMU_HAVE_SLIRP
     uint32_t to = (uint32_t)timeout_ms;
     n->npfd = 0;
+#if SLIRP_CONFIG_VERSION_MAX >= 6
     slirp_pollfds_fill_socket(n->slirp, &to, cb_add_poll, n);
+#else
+    slirp_pollfds_fill(n->slirp, &to, cb_add_poll, n);
+#endif
     if ((int)to > timeout_ms)
         to = (uint32_t)timeout_ms;
     int rc = poll(n->pfd, (nfds_t)n->npfd, (int)to);

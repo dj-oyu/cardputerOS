@@ -15,22 +15,24 @@
 #define CZ_PHYS_TO_BUS(a)   ((u32)((uintptr_t)(a) | 0xC0000000UL))  /* uncached alias for DMA */
 #define CZ_PERIPH_BUS(off)  (0x7E000000UL + (off))                  /* peripheral bus address */
 
-/* RAM layout (both real hardware with gpu_mem=16 and QEMU raspi3ap 512MiB):
+/* RAM layout (real hardware with gpu_mem=64 + start_x=1, and QEMU raspi3ap 512MiB):
  *   0x00000000-0x00001000  firmware armstub8 + spin tables of the parked cores
  *                          1-3 (0xd8-0xf0) + ATAGs at 0x100 when no DTB: never
  *                          touched (page unmapped)
  *   0x00080000-__image_end kernel image, boot stacks, page tables
  *                          (config.txt kernel_address=0x80000 is required)
  *   __heap_start-CZ_HEAP_END  kmalloc heap (cacheable)
- *   CZ_DMA_BASE  (16 MiB)  non-cacheable pool for DMA descriptors/buffers
+ *   CZ_DMA_BASE  (16 MiB)  non-cacheable pool for DMA descriptors/buffers and
+ *                          the VCHIQ slot ring (drivers/vc)
  *   CZ_PV_BASE   (16 MiB)  paravirtual device window (emulator only; see cz/pv.h).
- *                          On HW (gpu_mem=16: ARM RAM ends at 0x1F000000) the
+ *                          On HW (gpu_mem=64: ARM RAM ends at 0x1C000000) the
  *                          RAM from here to the end of ARM RAM is a second,
- *                          CACHEABLE heap pool: a DMA buffer that is not from
- *                          cz_dma_alloc() always needs cz_dcache_* maintenance,
+ *                          CACHEABLE heap pool (16 MiB): a DMA buffer that is not
+ *                          from cz_dma_alloc() always needs cz_dcache_* maintenance,
  *                          whatever its address.
- *   0x1C000000-  VideoCore memory on QEMU (64 MiB); on HW the VideoCore owns
- *                0x1F000000-0x20000000 (unmapped by the kernel).
+ *   0x1C000000-  VideoCore memory (64 MiB) on QEMU and on HW alike; the kernel
+ *                leaves it unmapped (the VPU owns it; VCHIQ talks through the
+ *                mailbox + doorbells, never by touching VPU RAM, docs/vc.md).
  * DMA engines / the VideoCore get bus addresses: CZ_PHYS_TO_BUS (0xC0000000
  * L2-uncached alias, bcm2837.dtsi dma-ranges) for RAM, CZ_PERIPH_BUS for
  * peripheral FIFOs (0x7E000000).
