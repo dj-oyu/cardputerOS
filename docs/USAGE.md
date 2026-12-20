@@ -164,6 +164,20 @@ Copy `.mp3`, `.flac` or `.wav` files into `music/` on the SD card. Open the Musi
 `play /sd/music/01-arpeggio.wav`. Headphones mute the speaker automatically. Fn + Q/W/E control
 playback from any app; the display may sleep while music keeps playing.
 
+## Video
+
+H.264 (Annex-B, `.h264`) decodes on the VideoCore and the picture is converted
+on the CPU.  In the shell:
+
+```sh
+h264 bench /sd/test_320x176.h264   # decode-only timing: frames, us/frame, fps
+h264 play  /sd/clip.h264           # decode and show each frame on the panel
+h264 info  /sd/clip.h264           # NAL census and access-unit split, no decode
+```
+
+There is no audio path for H.264 yet; use Music for MP3/FLAC/WAV.  The panel
+letterboxes or crops to fill 320x170.
+
 ## Battery tips
 
 * Keep WiFi and Bluetooth off when not needed (they are the biggest consumers after the display).

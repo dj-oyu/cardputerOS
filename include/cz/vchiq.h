@@ -1,9 +1,10 @@
 /* VCHIQ transport to the VideoCore IV firmware (BCM2710A1 / BCM2837).
  *
  * M1 scope: slot-zero handshake (magic 'VCHI', version 8), the ARM doorbell,
- * VCHIQ_INIT through the property mailbox, and control messages strong enough
- * for MMAL (M2): service open/close plus small message send/recv.  Bulk
- * transfers and pause/resume are NOT implemented yet (docs/modules/vc.md).
+ * VCHIQ_INIT through the property mailbox, control messages strong enough
+ * for MMAL (M2): service open/close plus small message send/recv, and
+ * contiguous bulk transfers for MMAL buffer payloads (M3).  Pause/resume is
+ * answered with RESUME but nothing else about it is used.
  *
  * Everything here is lazy: nothing runs at boot, no timers, and while idle the
  * receive path sleeps on a wait queue woken only by the doorbell interrupt.
@@ -85,3 +86,30 @@ int cz_vchiq_send(unsigned handle, const void *data, size_t size, int timeout_ms
  * *msgid (either may be NULL).  Returns the byte count (>0), or
  * -CZ_EAGAIN / -CZ_ETIMEDOUT / -CZ_EINVAL.                                */
 int cz_vchiq_recv(unsigned handle, void *buf, size_t cap, u32 *msgid, int timeout_ms);
+
+/* ---- bulk transfers (M3) ---------------------------------------------------
+ * A bulk message names a page list in coherent memory; the peer performs the
+ * copy and answers with the actual byte count.  Only single contiguous ranges
+ * are described, so every buffer must come from cz_dma_alloc(): on hardware the
+ * address we publish is CZ_PHYS_TO_BUS(ptr), never anything inside the VideoCore
+ * carve-out (formal/cbmc_addr_harness.c).  A transmit only needs 4-byte
+ * alignment; a RECEIVE must start on a whole firmware cache line (32 bytes) or
+ * the peer stages its head line into the fragment pool, which we do not read -
+ * cz_vchiq_bulk_read refuses such a buffer instead of losing those bytes.
+ * Four transfers per service and direction may be outstanding (the upstream
+ * limit), and one issue is serialised at a time, so a caller that wants to
+ * pipeline issues several before waiting.
+ *
+ * Both calls return the number of bytes moved (>0) or -CZ_E*; passing dma ==
+ * NULL with bytes > 0 uses an internal scratch range, which is how upstream
+ * keeps ordering for zero-length buffers (EOS) and flushes.  After a timeout
+ * the FIFO of that direction is no longer trustworthy and the calls report
+ * -CZ_ESHUTDOWN until the service is closed - honest rather than guessing. */
+int cz_vchiq_bulk_write(unsigned handle, const void *dma, u32 bytes, int timeout_ms);
+int cz_vchiq_bulk_read(unsigned handle, void *dma, u32 bytes, int timeout_ms);
+
+/* A receive whose length is not a multiple of the firmware's cache line makes
+ * it stage the head/tail lines in the fragment pool instead of writing them
+ * straight into our memory, and we do not consume fragments: use this to size
+ * a receive so it never takes that path (bytes 0 means "just order things"). */
+u32 cz_vchiq_bulk_rx_aligned(u32 bytes, u32 alloc_limit);

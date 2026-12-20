@@ -251,3 +251,18 @@ build af5fd16995c67cbb を update で slot B に試し、確定（フォール�
 | idle | コマンド実行の前後で timer IRQ 約 107/s と水準変わらず。ブート時に開かず、使ったときだけ開いて閉める lazy のまま |
 | 仮説「scheduler を噛ませる」 | この build は scheduler を登録している（`mmal try scheduler` で handle と port 1/1/1）。video_decode out → scheduler in は無応答（-110）、scheduler out → opaque_copy in は reqs/buf を先に送ってもただち -22。調停役を挟んでもトンネルは結ばれなかった |
 | firmware 版の差し替え余地 | tools/cache/firmware/boot にあるのは bootcode.bin / fixup*.dat / start_x.elf（+start.elf, start_cd.elf）の 1 組だけで、MMAL を変えた別ビルドは手元に無い。gpu_mem は設計制約（ARM RAM が 0x1B000000 に届く必要）で 64 より上げられない |
+
+### run 25（2026-12-20）M3: video_decode が実際にフレームを出した瞬間と、CSC の 3 段最適化
+
+最後の実機 build は 64f7215a70b75543（slot B）。その前の Trial 連鎖で b4cb786e24d671ad → 09e3fda68849d247 → 895212e3da737a57 → 7ced844e280ba918 → e2708f66297ae394 を update で順に試し、すべてフォールバック なく 起動した。
+
+| 項目 | 結果 |
+|---|---|
+| デコード成立 | `/sd/test_320x176.h264`（63185 B, NAL 63 = SPS1/PPS1/SEI1/IDR1/Pスライス59）で **frames=60**、coded/visible 320x176。初成功は b4cb786e（FORMAT_CHANGED を受けて OUTPUT に PORT_INFO_SET をもう一度push → enable → 全バッファ再queue、が効いた） |
+| はまった点 | 当初は出力ポートが 0 バッファのままだった（create 時の I420 320x240 を zero 塗りつぶしで SET すると受理はされるが映像が出ない）。報告された es を保持し、buffer_num だけ上げる/Set 前に enable しない、の 2 つが必須 |
+| EOS | length 0 のダミー bulk（8 B）はこの firmware でタイムアウトしていた（`W vchiq: bulk tx timeout on port 0 (8 bytes)`）。メッセージだけの送信に変えて解消 |
+| CSC 実測（us/frame・同 one kernel を複数回 bench） | scalar 約 27610 → chroma LUT + ペア染色サンプル 約 19118（-30.8%）→ 2行で染色共有 約 13653（-28.6%）→ NEON 高速行を両経路に配線 約 4418（-67.7%）。全体 e2e は 60736 → 37553 us/frame、bench fps は約 9 → **約 26**（実行間のゆらぎ ±15% あり） |
+| host test | `tests/host/video/run.sh` 481 チェック 0 失敗（ASan/pass、UBSan/pass の 2 本立て。この toolchain は -O1 で ASan+UBSan 同時リンクだと sanitizer runtime が DEADLYSIGNAL を連発するため分割、単独ではどちらも clean、同時でも -O0 なら通る）。vc suite も 1008 チェック 0 失敗のまま |
+| formal / gates | `node .pi/bridge.mjs formal` PASS、refactor gate OK（duplication 0.89%、complexity/length 超過なし — `vc_bulk_transfer` と `cz_video_next` をヘルパー分割して解消）、perf gate は .pi/perf-log.json の 3 段がすべて ≥5% |
+| idle / power | 今回のラウンドでは消費電流・起床回数を実測していない（タイマー追加なし、待ちは VCHIQ のドアベル上で寝ているだけ） |
+| 未確認 | NEON 行の出力をスクリーンショットで scalar と画素単位比較していない（算術は scalar と同じ手順、host suite は scalar 系のみ）。`h264 play` の見た目もこの環境からは未確認。A2DP・USB ドライブ・待ち受け電流は引き続き未実施 |

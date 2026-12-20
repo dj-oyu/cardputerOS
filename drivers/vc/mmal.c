@@ -37,6 +37,13 @@ static struct {
     u32 fourcc_override;      /* 0 = use CZ_MMAL_SERVICE_FOURCC              */
     short want_ver;           /* requested MMAL version (0 = pinned pair)    */
     short want_min;           /* requested minimum                         */
+    /* Frames that arrive while an RPC is running must not be thrown away: a
+     * live H.264 session queues buffers and then waits, and losing a
+     * BUFFER_TO_HOST would strand it.  Small static ring, newest dropped
+     * (loudly) when full - the policy the VCHIQ receive ring already uses. */
+    struct { cz_mm_msg_t m; unsigned len; volatile int filled; } pend[8];
+    volatile int pend_head, pend_tail;
+    volatile u32 last_event;  /* EVENT_TO_HOST fourcc that was not a fmt change */
 } mm;
 
 /* Some firmware builds register the service under a different fourcc.  The
@@ -139,6 +146,8 @@ int cz_mmal_deinit(void)
             int rc = cz_vchiq_close(mm.handle, 6000);
             mm.opened = false;
             mm.handle = 0;
+            mm.last_event = 0;
+            mm.pend_head = mm.pend_tail = 0;   /* nothing survives a close     */
             r = rc;
             CZ_LOGI(MM_TAG, "service closed (%d)", r);
         }
@@ -203,6 +212,60 @@ static bool msg_is_ours(const cz_mm_msg_t *m, u32 type, u32 context)
            m->h.context == context;
 }
 
+/* A frame that is not the reply we wanted is either something a streaming
+ * session is waiting for (buffer or event) or stale traffic.  Keep the
+ * first, drop the second - a buffer must never vanish into a log line.  */
+static void mm_pend_push(const cz_mm_msg_t *m, unsigned len)
+{
+    int next = (mm.pend_head + 1) % (int)CZ_ARRAY_SIZE(mm.pend);
+    if (next == mm.pend_tail) {
+        CZ_LOGW(MM_TAG, "pending-frame ring full (type %u dropped)", m->h.type);
+        return;
+    }
+    memcpy(&mm.pend[mm.pend_head].m, m, sizeof(*m));
+    mm.pend[mm.pend_head].len = len;
+    VC_WMB();
+    mm.pend[mm.pend_head].filled = 1;      /* publish after the content     */
+    mm.pend_head = next;
+}
+
+static bool mm_pend_pop(cz_mm_msg_t *m)
+{
+    if (mm.pend_tail == mm.pend_head)
+        return false;
+    VC_RMB();
+    memcpy(m, &mm.pend[mm.pend_tail].m, sizeof(*m));
+    mm.pend[mm.pend_tail].filled = 0;
+    mm.pend_tail = (mm.pend_tail + 1) % (int)CZ_ARRAY_SIZE(mm.pend);
+    return true;
+}
+
+/* Routing follows the reference callback: it dispatches on the message type
+ * alone and only then inspects drvbuf.magic to tell a buffer from an event.
+ * The header magic of a forwarded frame is not guaranteed, so never gate on
+ * it here (mmal-vchiq.c service_callback does exactly this).             */
+static bool mm_frame_is_stream(const cz_mm_msg_t *m)
+{
+    return m->h.type == CZ_MM_MSG_BUFFER_TO_HOST ||
+           m->h.type == CZ_MM_MSG_EVENT_TO_HOST;
+}
+
+/* One message for a streaming session: pending first (never sleeps), then the
+ * service.  >0 with *m filled, 0 when stale traffic was swallowed, <0 when
+ * nothing came (-CZ_ETIMEDOUT) or the service vanished.                  */
+static int mm_recv(cz_mm_msg_t *m, int timeout_ms)
+{
+    if (mm_pend_pop(m))
+        return (int)sizeof(*m);
+    int n = cz_vchiq_recv(mm.handle, m, sizeof(*m), NULL, timeout_ms);
+    if (n >= (int)sizeof(cz_mm_header_t) && mm_frame_is_stream(m))
+        return n;
+    if (n > 0)
+        CZ_LOGD(MM_TAG, "drained a stale frame type %u ctx %u (%d bytes)",
+                m->h.type, m->h.context, n);
+    return 0;
+}
+
 static int mmal_rpc(u32 type, const void *payload, unsigned plen,
                     cz_mm_msg_t *reply, unsigned reply_payload, int timeout_ms)
 {
@@ -244,8 +307,15 @@ static int mmal_rpc(u32 type, const void *payload, unsigned plen,
                 cz_mutex_unlock(&mm.lock);
                 return 0;
             }
-            CZ_LOGW(MM_TAG, "reply %d: type %u ctx %u is not ours (want type %u ctx %u)",
-                    n, reply->h.type, reply->h.context, type, ctx);
+            if (mm_frame_is_stream(reply)) {
+                /* A waiting streaming session owns this one. */
+                mm_pend_push(reply, (unsigned)n);
+                CZ_LOGD(MM_TAG, "reply %d: kept type %u for a waiting session",
+                        n, reply->h.type);
+            } else {
+                CZ_LOGW(MM_TAG, "reply %d: type %u ctx %u is not ours (want type %u ctx %u)",
+                        n, reply->h.type, reply->h.context, type, ctx);
+            }
         } else if (n > 0) {
             CZ_LOGW(MM_TAG, "short reply %d bytes for type %u", n, type);
         } else if (n == -CZ_EINVAL) {
@@ -870,3 +940,263 @@ int cz_mmal_port_post_short(cz_mmal_port_t *port, const void *data, unsigned len
             port->index, len);
     return 0;
 }
+
+/* ---- buffer streaming (M3: real H.264 through 'video_decode') -------------
+ * One session drives its ports at a time: the exchange is ordered by our own
+ * VCHIQ stream, so a frame that belongs to another port is logged rather than
+ * guessed at.  Buffers carry no wire id, which is why the echoed drvbuf is
+ * what ties a BUFFER_TO_HOST back to the queue we posted (the reference
+ * driver looks up its message context the same way).                     */
+#define MM_BULK_MS       8000   /* a bulk copy of a frame is bounded, not forever */
+
+static u32 mm_new_context(void)
+{
+    u32 c = mm.next_context++;
+    if (mm.next_context == 0)
+        mm.next_context = 1;      /* 0 marks an unsolicited message           */
+    return c;
+}
+
+/* Push the geometry an event published into the port cache, exactly where
+ * cz_mmal_port_info_set() would read it next.                            */
+static void mm_fmt_apply(cz_mmal_port_t *port, const cz_mm_fmt_changed_t *fc)
+{
+    port->buffer_size_min = fc->buffer_size_min;
+    port->buffer_num_min = fc->buffer_num_min;
+    port->buffer_size_recommended = fc->buffer_size_recommended;
+    port->buffer_num_recommended = fc->buffer_num_recommended;
+    cache_wire_format(port, &fc->format, &fc->es, fc->extradata,
+                      fc->format.extradata_size);
+}
+
+/* One buffer toward the VPU: the control frame carries the header, the payload
+ * travels by bulk TX (or inline in short_data for OPAQUE / clock ports, like
+ * upstream).  An OUTPUT port queues itself for receipt with length 0.     */
+int cz_mmal_buf_send(cz_mmal_port_t *port, const cz_mmal_buffer_t *b,
+                     const void *dma, int timeout_ms)
+{
+    if (!port || !b || !port->component || !port->component->in_use)
+        return -CZ_EINVAL;
+    bool out_port = port->type == CZ_MMAL_PORT_OUTPUT;
+    u32 len = out_port ? 0u : b->length;
+    if (len && !dma)
+        return -CZ_EINVAL;                /* the data has to travel too       */
+    if (len > b->alloc_size)
+        return -CZ_EINVAL;
+    int to = timeout_ms > 0 ? timeout_ms : MM_SYNC_MS;
+
+    cz_mutex_lock(&mm.lock);
+    int r = ensure_service(to);
+    if (r < 0) {
+        cz_mutex_unlock(&mm.lock);
+        return r;
+    }
+    static cz_mm_msg_t req;
+    memset(&req, 0, sizeof req);
+    cz_mm_buffer_msg_t *m = &req.u.buffer_from_host;
+    u32 ctx = mm_new_context();
+    m->drvbuf.magic = CZ_MMAL_MAGIC;
+    m->drvbuf.component_handle = port->component->handle;
+    m->drvbuf.port_handle = port->handle;
+    m->drvbuf.client_context = ctx;
+    cz_mmal_buffer_fill_wire(b, &m->buffer_header);
+    if (out_port) {                 /* queued for receipt: nothing in it yet */
+        m->buffer_header.length = 0;
+        m->buffer_header.offset = 0;
+        m->buffer_header.flags = 0;
+        m->buffer_header.pts = CZ_MMAL_TIME_UNKNOWN;
+        m->buffer_header.dts = CZ_MMAL_TIME_UNKNOWN;
+    }
+    bool short_path = !out_port && len <= CZ_MMAL_SHORT_DATA &&
+                      (port->type == CZ_MMAL_PORT_CLOCK ||
+                       port->encoding == CZ_MMAL_ENC_OPAQUE);
+    m->is_zero_copy = 0;            /* our buffers are copied, never mapped  */
+    m->has_reference = 0;
+    m->payload_in_message = short_path ? len : 0u;
+    if (short_path && len)
+        memcpy(m->short_data, dma, len);
+    hdr_fill(&req.h, CZ_MM_MSG_BUFFER_FROM_HOST, ctx);
+
+    r = cz_vchiq_send(mm.handle, &req, sizeof(req.h) + sizeof(*m), to);
+    cz_mutex_unlock(&mm.lock);
+    if (r < 0)
+        return r;
+
+    /* A zero-length buffer is a flag-only message: upstream orders it behind
+     * real data through VCHIQ FIFO anyway, so no dummy transfer travels.  */
+    u32 xfer = len ? ((len + 3u) & ~3u) : 0u;
+    if (!short_path && xfer) {
+        int n = cz_vchiq_bulk_write(mm.handle, dma, xfer,
+                                   timeout_ms > 0 ? timeout_ms : MM_BULK_MS);
+        if (n < (int)len) {
+            CZ_LOGW(MM_TAG, "input bulk moved %d of %u bytes (c%u p%u)",
+                    n, len, port->component->handle, port->handle);
+            return n < 0 ? n : -CZ_EIO;
+        }
+    }
+    CZ_LOGD(MM_TAG, "buffer out c%u p%u len %u%s", port->component->handle,
+            port->handle, len, short_path ? " (in message)" : "");
+    return 0;
+}
+
+/* A buffer the VPU filled: copy the header back, then take the payload.  A
+ * short payload is already inside the frame; anything else needs a bulk RX
+ * whose length is rounded so the firmware never stages partial cache lines in
+ * its fragment pool, which we do not read.                               */
+static int mm_take_buffer(cz_mmal_port_t *port, const cz_mm_msg_t *m,
+                          cz_mmal_buffer_t *hdr, void *dst, unsigned dst_alloc)
+{
+    const cz_mm_buffer_msg_t *b = &m->u.buffer_from_host;
+    if (b->drvbuf.magic != CZ_MMAL_MAGIC) {
+        CZ_LOGW(MM_TAG, "BUFFER_TO_HOST without the driver magic");
+        return -CZ_EPROTO;
+    }
+    if (b->drvbuf.port_handle != port->handle) {
+        CZ_LOGW(MM_TAG, "buffer for port 0x%x arrived on port 0x%x - dropped",
+                b->drvbuf.port_handle, port->handle);
+        return 0;                       /* keep waiting for ours             */
+    }
+    int r = cz_mmal_status_to_err(m->h.status);
+    if (r < 0) {
+        CZ_LOGW(MM_TAG, "buffer to host on port 0x%x failed: mmal status %u",
+                b->drvbuf.port_handle, m->h.status);
+        return r;
+    }
+    cz_mmal_buffer_parse_wire(&b->buffer_header, hdr);
+    /* The VPU describes a decoded picture with plane offsets and pitches, so
+     * hand them to the caller instead of letting it guess a packed layout. */
+    hdr->ts_valid = b->buffer_header_type_specific.video.planes ? 1u : 0u;
+    hdr->ts_planes = b->buffer_header_type_specific.video.planes;
+    for (int i = 0; i < 4; i++) {
+        hdr->ts_offset[i] = b->buffer_header_type_specific.video.offset[i];
+        hdr->ts_pitch[i]  = b->buffer_header_type_specific.video.pitch[i];
+    }
+    u32 len = hdr->length;
+    if (b->payload_in_message) {
+        u32 n = b->payload_in_message > CZ_MMAL_SHORT_DATA ? CZ_MMAL_SHORT_DATA
+                                                           : b->payload_in_message;
+        if (n > dst_alloc)
+            n = dst_alloc;
+        if (dst && n)
+            memcpy(dst, b->short_data, n);
+        hdr->length = n;
+        return CZ_MM_IN_FRAME;
+    }
+    if (len == 0) {
+        /* An empty EOS buffer still needs a dummy receive so the FIFO keeps
+         * its order - upstream does exactly this.                         */
+        if (hdr->flags & CZ_MMAL_BH_FLAG_EOS)
+            (void)cz_vchiq_bulk_read(mm.handle, NULL, 8, MM_BULK_MS);
+        return CZ_MM_IN_FRAME;
+    }
+    if (!dst || !dst_alloc) {
+        CZ_LOGW(MM_TAG, "frame of %u bytes with nowhere to put it", len);
+        return -CZ_EINVAL;
+    }
+    int got = cz_vchiq_bulk_read(mm.handle, dst,
+                                 cz_vchiq_bulk_rx_aligned(len, dst_alloc),
+                                 MM_BULK_MS);
+    if (got < (int)len) {
+        CZ_LOGW(MM_TAG, "output bulk moved %d of %u bytes", got, len);
+        return got < 0 ? got : -CZ_EIO;
+    }
+    return CZ_MM_IN_FRAME;
+}
+
+/* An event: a format change updates the port cache (the geometry the decoder
+ * really produced); anything else is reported through cz_mmal_last_event().
+ * Events larger than the inline space are refused - the reference driver does
+ * not support a bulk event payload either.                              */
+static int mm_take_event(const cz_mm_msg_t *m, cz_mmal_port_t *port,
+                         cz_mm_fmt_changed_t *fmt)
+{
+    const cz_mm_event_msg_t *e = &m->u.event_to_host;
+    int r = cz_mmal_status_to_err(m->h.status);
+    if (r < 0)
+        return r;
+    if (e->length > CZ_MMAL_EVENT_SPACE) {
+        CZ_LOGW(MM_TAG, "event 0x%x payload %u exceeds the inline space", e->cmd, e->length);
+        return -CZ_EPROTO;
+    }
+    if (e->cmd == CZ_MMAL_EVENT_FORMAT_CHANGED) {
+        /* A worker may send less than the whole structure (upstream copies
+         * exactly what arrived), so fill a zeroed picture from what is there.
+         * Extradata only counts when its bytes really came.               */
+        if (e->length < 20u) {
+            CZ_LOGW(MM_TAG, "format-changed payload too short (%u)", e->length);
+            return -CZ_EPROTO;
+        }
+        cz_mm_fmt_changed_t fc;
+        memset(&fc, 0, sizeof fc);
+        u32 n = e->length > sizeof fc ? sizeof fc : e->length;
+        memcpy(&fc, e->data, n);
+        u32 room = n > offsetof(cz_mm_fmt_changed_t, extradata)
+                       ? n - offsetof(cz_mm_fmt_changed_t, extradata) : 0u;
+        if (fc.format.extradata_size > room)
+            fc.format.extradata_size = (u8)room;
+        mm_fmt_apply(port, &fc);
+        if (fmt)
+            *fmt = fc;
+        mm.last_event = 0;
+        CZ_LOGI(MM_TAG, "format changed on port %u: %dx%d bufs %u x %u",
+                port->index, (int)fc.es.video.width, (int)fc.es.video.height,
+                fc.buffer_num_recommended, fc.buffer_size_recommended);
+        return CZ_MM_IN_FORMAT_CHANGED;
+    }
+    if (e->cmd == CZ_MMAL_EVENT_EOS)
+        return CZ_MM_IN_EOS;
+    mm.last_event = e->cmd;
+    CZ_LOGD(MM_TAG, "event 0x%x on port %u", e->cmd, port->index);
+    return CZ_MM_IN_EVENT;
+}
+
+/* Wait for one frame or event on a port.  Frames land in *hdr with their
+ * payload in dst_dma; a format change fills *fmt and the port cache.     */
+int cz_mmal_port_wait(cz_mmal_port_t *port, cz_mmal_buffer_t *hdr,
+                      void *dst_dma, unsigned dst_alloc,
+                      cz_mm_fmt_changed_t *fmt, int timeout_ms)
+{
+    if (!port || !port->component || !port->component->in_use)
+        return -CZ_EINVAL;
+    int to = timeout_ms > 0 ? timeout_ms : MM_SYNC_MS;
+    cz_mutex_lock(&mm.lock);
+    int r = ensure_service(to);
+    if (r < 0) {
+        cz_mutex_unlock(&mm.lock);
+        return r;
+    }
+    cz_mutex_unlock(&mm.lock);
+
+    u64 deadline = cz_time_ms() + (u64)to;
+    for (;;) {
+        long left = (long)(deadline - cz_time_ms());
+        if (left <= 0)
+            return -CZ_ETIMEDOUT;
+        cz_mm_msg_t m;
+        int n = mm_recv(&m, (int)left);
+        if (n < 0)
+            return n;                    /* timeout / the service vanished   */
+        if (n == 0)
+            continue;                    /* stale traffic drained            */
+        if (m.h.type == CZ_MM_MSG_BUFFER_TO_HOST)
+            return mm_take_buffer(port, &m, hdr, dst_dma, dst_alloc);
+        if (m.h.type == CZ_MM_MSG_EVENT_TO_HOST)
+            return mm_take_event(&m, port, fmt);
+        CZ_LOGD(MM_TAG, "wait: ignoring message type %u", m.h.type);
+    }
+}
+
+/* Throw away anything buffered so a later session starts clean. */
+void cz_mmal_drain(void)
+{
+    cz_mm_msg_t m;
+    while (mm_pend_pop(&m))
+        ;
+    if (!mm_ready())
+        return;
+    while (cz_vchiq_recv(mm.handle, &m, sizeof m, NULL, 0) > 0)
+        ;
+    mm.last_event = 0;
+}
+
+u32 cz_mmal_last_event(void) { return mm.last_event; }

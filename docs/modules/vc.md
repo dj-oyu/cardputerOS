@@ -445,9 +445,10 @@ On emulated platforms everything prints cleanly with state
 
 ## Not done yet (later milestones)
 
-* Bulk transfers: the fragment pool is published but unused until buffers move
-  (`cz_vchiq_bulk_*`); M2 moves control messages only.
-* The H.264 pipeline itself (M3): feeding BUFFER_FROM_HOST, receiving
-  BUFFER_TO_HOST / format-change events, and driving the isp output into the
-  frame buffer.
 * A full service registry (we hand out fixed local ports 0..7 only).
+* A2DP headphones and the USB drive (mass storage) mode; standby current.
+
+M3 is done: BUFFER_FROM_HOST / BUFFER_TO_HOST with bulk transfers, format-change
+events and the ARM-side colour conversion live in `services/video`
+(docs/modules/video.md), measured on hardware.  The isp component stays
+unregistered, so scaling and RGB565 conversion run on the Cortex-A53.

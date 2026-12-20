@@ -60,11 +60,61 @@ enum {
 #define VC_TOTAL_SLOTS       (1 + 2 * 32)          /* slot-zero page + 64 data */
 #define VC_NUM_DATA_SLOTS    (VC_TOTAL_SLOTS - 1)  /* 64                       */
 
-/* Bulk fragment pool the firmware uses to stage bulk writes into ARM memory
- * (BCM283x cache line 64: two lines per fragment).  Control traffic never
- * touches it, but the layout must be published like upstream does.          */
-#define VC_FRAG_BYTES        (2 * 64u)
+/* Bulk fragment pool the firmware uses to stage bulk writes into ARM memory.
+ * The reference driver sizes a fragment as TWO firmware cache lines, and modern
+ * VPU firmware falls back to a compatibility cache line of 32 bytes (the DT
+ * property was rejected upstream - see vchiq_arm.c g_cache_line_size / 2 *
+ * g_fragments_size).  We publish the same numbers so the peer's index maths
+ * cannot scribble outside what we reserved; our own receives are aligned so a
+ * fragment is never requested (docs/modules/vc.md).                       */
+#define VC_FRAG_BYTES        (2 * VC_BULK_CACHE_LINE)
 #define VC_MAX_FRAGMENTS     64
+
+/* ---- bulk transfers (M3) ----------------------------------------------------
+ * Upstream BCM283x semantics, restated in our naming: a BULK_TX / BULK_RX
+ * message carries two u32 - the BUS address of a pagelist that lives in
+ * coherent (non-cacheable) memory and the byte count the peer should move.
+ * The peer answers BULK_TX_DONE / BULK_RX_DONE with one int: the actual
+ * number of bytes (-1 means aborted).  There is no bulk id on this wire: the
+ * peer completes each direction strictly FIFO, so we keep four slots per
+ * service and direction, exactly the upstream VCHIQ_NUM_SERVICE_BULKS.    */
+#define VC_BULK_MSG_BYTES    8                       /* {bus, size}        */
+#define VC_BULK_DONE_BYTES   4                       /* actual             */
+#define VC_BULK_MAX_INFLIGHT 4
+#define VC_BULK_ACTUAL_ABORTED (-1)
+
+/* The page list the firmware reads.  Field order and the block encoding come
+ * from the Linux reference driver (tools/cache/ref/vchiq/vchiq_arm.c):
+ * length, type, offset inside the first page, then one entry per contiguous
+ * run whose low byte holds page_count-1 (the 32-bit form; the CM0 uses a
+ * 32-bit DMA mask like the reference driver).  PAGELIST_WRITE / _READ are the
+ * legacy BCM2835 numbers - the header itself is not vendored here, so the
+ * values were confirmed by hardware behaviour instead (docs/modules/vc.md). */
+#define VC_PAGE_SHIFT        12u
+#define VC_PAGE_SIZE         (1u << VC_PAGE_SHIFT)
+#define VC_PAGE_MASK         (VC_PAGE_SIZE - 1u)
+#define VC_PL_PAGES_PER_BLOCK 256u                   /* low byte of an entry */
+enum {
+    VC_PAGELIST_WRITE = 0,
+    VC_PAGELIST_READ  = 1,
+    VC_PAGELIST_READ_WITH_FRAGMENTS = 2,  /* index encoded in the value     */
+};
+/* The cache-line size modern VPU firmware falls back to for pagelist
+ * alignment (the DT property was rejected upstream, see vchiq_arm.c).      */
+#define VC_BULK_CACHE_LINE   32u
+
+typedef struct {
+    u32 length;                 /* payload bytes                        */
+    u16 type;                   /* one of the enum above                */
+    u16 offset;                 /* byte offset inside the first page    */
+    u32 addrs[4];               /* contiguous runs, page_count - 1 packed */
+} vc_pagelist_t;
+_Static_assert(sizeof(vc_pagelist_t) == 24, "pagelist header + 4 blocks");
+_Static_assert(offsetof(vc_pagelist_t, addrs) == 8, "pagelist addrs");
+
+/* One pagelist block lives in the DMA pool: enough room for four blocks and
+ * still cache-line aligned.                                                 */
+#define VC_PL_BLOCK_BYTES    64u
 
 /* ---- wire structures (byte-exact, all shared fields volatile) --------------- */
 typedef struct {

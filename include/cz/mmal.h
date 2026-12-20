@@ -142,12 +142,24 @@ typedef enum {
 #define CZ_MMAL_EVENT_FORMAT_CHANGED       0x48434645u /* 'E','F','C','H' */
 #define CZ_MMAL_EVENT_PARAMETER_CHANGED    0x48435045u /* 'E','P','C','H' */
 
-/* Useful encodings for the M3 pipeline and later streaming (MMAL_FOURCC
- * packing: the first character sits in the LOW byte). */
-#define CZ_MMAL_ENC_H264                   0x31637661u /* 'a','v','c','1' */
-#define CZ_MMAL_ENC_I420                   0x30323449u /* 'I','4','2','0' */
-#define CZ_MMAL_ENC_RGB565_ISP             0x46315652u /* 'R','V','1','F' ISP output */
-#define CZ_MMAL_ENC_OPAQUE                 0x7571704fu /* 'O','p','q','u' */
+/* Useful encodings for the M3 pipeline and later streaming.  Values come from
+ * mmal-encodings.h with the MMAL_FOURCC packing (first character in the LOW
+ * byte), and were re-measured against tools/cache/ref/mmal before pinning. */
+#define CZ_MMAL_ENC_H264                   0x34363248u /* 'H','2','6','4'  MMAL_ENCODING_H264 */
+#define CZ_MMAL_ENC_I420                   0x30323449u /* 'I','4','2','0'  MMAL_ENCODING_I420 */
+#define CZ_MMAL_ENC_RGB565_ISP             0x32424752u /* 'R','G','B','2'  MMAL_ENCODING_RGB16 */
+#define CZ_MMAL_ENC_OPAQUE                 0x5651504fu /* 'O','P','Q','V'  MMAL_ENCODING_OPAQUE */
+
+/* H.264 encoding variants (MMAL_ENCODING_VARIANT_*).  The Annex-B stream we
+ * feed uses DEFAULT; 'AVC1' is for length-prefixed streams, 'RAW ' for raw
+ * NALs without start codes.                                              */
+#define CZ_MMAL_ENC_VARIANT_H264_DEFAULT   0u
+#define CZ_MMAL_ENC_VARIANT_H264_AVC1      0x31435641u /* 'A','V','C','1'  */
+#define CZ_MMAL_ENC_VARIANT_H264_RAW       0x20574152u /* 'R','A','W',' '  */
+_Static_assert(CZ_MMAL_ENC_H264 == ('H' | ('2' << 8) | ('6' << 16) | ('4' << 24)), "H264 fourcc");
+_Static_assert(CZ_MMAL_ENC_I420 == ('I' | ('4' << 8) | ('2' << 16) | ('0' << 24)), "I420 fourcc");
+_Static_assert(CZ_MMAL_ENC_RGB565_ISP == ('R' | ('G' << 8) | ('B' << 16) | ('2' << 24)), "RGB16 fourcc");
+_Static_assert(CZ_MMAL_ENC_OPAQUE == ('O' | ('P' << 8) | ('Q' << 16) | ('V' << 24)), "OPAQUE fourcc");
 
 /* ---- wire structures ------------------------------------------------------
  * The published ABI assumes 32-bit pointers and natural alignment; measured
@@ -313,6 +325,27 @@ typedef struct {
     u32 delayed_buffer;
 }                                             cz_mm_event_msg_t;
 
+/* Payload of MMAL_EVENT_FORMAT_CHANGED ('ECHF' in wire order).  Sizes follow
+ * mmal-msg.h: four buffer numbers, an es pointer, the wire es format, the
+ * inline geometry union and extradata - 224 bytes, inside the 256-byte event
+ * space, so a format change never needs a bulk receive (the reference driver
+ * calls that case "NOT SUPPORTED").  A worker may send fewer bytes than the
+ * whole structure; drivers/vc/mmal.c then fills what arrived into a zeroed
+ * copy.                                                                  */
+typedef struct {
+    u32 buffer_size_min, buffer_num_min;
+    u32 buffer_size_recommended, buffer_num_recommended;
+    u32 es_ptr;
+    cz_mm_es_format_t format;
+    cz_mm_es_union_t es;
+    u8 extradata[CZ_MMAL_EXTRADATA_MAX];
+}                                             cz_mm_fmt_changed_t;
+_Static_assert(sizeof(cz_mm_fmt_changed_t) == 224, "format-changed payload");
+_Static_assert(offsetof(cz_mm_fmt_changed_t, format) == 20, "fc format");
+_Static_assert(offsetof(cz_mm_fmt_changed_t, es) == 52, "fc es");
+_Static_assert(offsetof(cz_mm_fmt_changed_t, extradata) == 96, "fc extradata");
+_Static_assert(sizeof(cz_mm_fmt_changed_t) <= CZ_MMAL_EVENT_SPACE, "fc fits events");
+
 /* One whole MMAL message; every member fits inside the 488-byte payload cap. */
 typedef struct {
     cz_mm_header_t h;
@@ -443,12 +476,21 @@ struct cz_mmal_component {
 
 /* Client-side buffer descriptor for M3: data is the bus address of a DMA
  * buffer (VPU pointers are 32-bit), timestamps use CZ_MMAL_TIME_UNKNOWN. */
+/* Client-side buffer descriptor for M3: data is the bus address of a DMA
+ * buffer (VPU pointers are 32-bit), timestamps use CZ_MMAL_TIME_UNKNOWN.
+ * `ts_*` mirrors MMAL_BUFFER_HEADER_T type_specific.video, which the VPU sends
+ * with a decoded picture: real plane offsets and pitches (they can be padded,
+ * so a caller must never assume contiguous packing).  ts_valid is only set by
+ * drivers/vc/mmal.c when the message carried that block.                   */
 typedef struct {
     u32 data_bus;
     u32 alloc_size;
     u32 length, offset, flags;
     i64 pts, dts;
     u32 user_data;
+    u32 ts_valid;          /* planes/offsets/pitches came from the VPU      */
+    u32 ts_planes;
+    u32 ts_offset[4], ts_pitch[4];
 } cz_mmal_buffer_t;
 
 /* Map a wire status onto our error space (0 for success). */
@@ -526,6 +568,44 @@ int cz_mmal_ports_action_with_handles(cz_mmal_port_t *out_port, cz_mm_action_t a
  * RPC, so host tests can cover them without a VPU.                         */
 void cz_mmal_buffer_fill_wire(const cz_mmal_buffer_t *b, cz_mm_buffer_header_t *out);
 void cz_mmal_buffer_parse_wire(const cz_mm_buffer_header_t *in, cz_mmal_buffer_t *out);
+
+/* ---- buffer streaming (M3: real H.264 through 'video_decode') ----------
+ * What came back while a session waited on one of its ports.  The wire has no
+ * id on buffers: an echoed drvbuf.magic tells a buffer (MMAL_MAGIC) from an
+ * event (anything else), exactly as the reference driver discriminates them. */
+typedef enum {
+    CZ_MM_IN_FRAME = 1,        /* buffer header + pixel / bitstream bytes     */
+    CZ_MM_IN_FORMAT_CHANGED,   /* output geometry changed - reconfigure there */
+    CZ_MM_IN_EOS,              /* stream end                                  */
+    CZ_MM_IN_EVENT,            /* any other event fourcc (see cz_mmal_last_event) */
+} cz_mm_incoming_t;
+
+/* Move one buffer toward the VPU with BUFFER_FROM_HOST:
+ *  - an INPUT port sends its payload: b->length bytes travel by bulk TX from
+ *    dma (a cz_dma_alloc() range; formal/cbmc_addr_harness.c), or inline in
+ *    short_data when the port is OPAQUE / a clock and the payload is small.
+ *  - an OUTPUT port queues itself for receipt with length 0 (no bulk).
+ * Nothing is answered for this message; what comes back later is the matching
+ * BUFFER_TO_HOST.  0 once it is on the wire, <0 on a failed send/transfer. */
+int cz_mmal_buf_send(cz_mmal_port_t *port, const cz_mmal_buffer_t *b,
+                     const void *dma, int timeout_ms);
+
+/* Wait for one frame or event on `port`.  For CZ_MM_IN_FRAME the header lands
+ * in *hdr and the payload in dst_dma (a DMA range of at least dst_alloc
+ * bytes; a short payload inside the message is copied there instead of via
+ * bulk).  For CZ_MM_IN_FORMAT_CHANGED *fmt holds the published geometry and
+ * requirements, which this call also copies into the port cache so the caller
+ * can push them with cz_mmal_port_info_set().  A zero-length buffer carrying
+ * EOS keeps the bulk FIFO ordered with a dummy receive, like upstream.
+ * Returns a cz_mm_incoming_t (>0) or -CZ_E* (-CZ_ETIMEDOUT means "nothing"). */
+int cz_mmal_port_wait(cz_mmal_port_t *port, cz_mmal_buffer_t *hdr, void *dst_dma,
+                      unsigned dst_alloc, cz_mm_fmt_changed_t *fmt, int timeout_ms);
+
+/* Fourcc of the last EVENT_TO_HOST that was not a format change (0 none). */
+u32 cz_mmal_last_event(void);
+
+/* Drain messages nobody asked for (late replies, events) without sleeping. */
+void cz_mmal_drain(void);
 
 /* Post one small buffer whose payload travels inside the message
  * (MMAL_VC_SHORT_DATA).  Upstream does this for opaque and clock ports, which

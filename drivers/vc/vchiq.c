@@ -32,6 +32,15 @@
 
 enum { SVC_FREE = 0, SVC_OPENING, SVC_OPEN, SVC_CLOSESENT, SVC_CLOSED };
 
+enum { VC_BULK_TX = 0, VC_BULK_RX = 1 };   /* direction from OUR viewpoint */
+
+/* One outstanding transfer, completed strictly FIFO by the peer. */
+struct vc_bulk_slot {
+    volatile int phase;      /* 0 free, 1 waiting for DONE, 2 DONE arrived  */
+    volatile int actual;     /* bytes moved, -1 when the peer aborted       */
+    cz_waitq_t wq;
+};
+
 struct vc_svc {
     volatile int inuse;
     volatile int st;
@@ -39,6 +48,15 @@ struct vc_svc {
     volatile short peer_ver;
     volatile unsigned remoteport;
     cz_waitq_t wq;
+    /* Bulk FIFOs (four per direction, like VCHIQ_NUM_SERVICE_BULKS).  A
+     * timeout or an abort leaves that direction unsynchronised, so we refuse
+     * further transfers on it instead of guessing which DONE is whose.     */
+    struct vc_bulk_slot bulk[2][VC_BULK_MAX_INFLIGHT];
+    volatile int bulk_ins[2];            /* queued / completed cursors      */
+    volatile int bulk_fin[2];
+    volatile int bulk_stuck[2];
+    cz_mutex_t bulk_mx;                  /* one issuer per direction: the   */
+    cz_waitq_t bulk_space_wq;            /* room in a full FIFO             */
     /* rx ring: filled by the receive path, taken by cz_vchiq_recv */
     volatile int head, tail;
     struct {
@@ -214,6 +232,73 @@ static void vc_init_slots(void *mem, size_t bytes, u32 mem_bus)
     *(volatile u32 *)(frags + (size_t)(VC_MAX_FRAGMENTS - 1) * VC_FRAG_BYTES) = 0;
 }
 
+/* ---- bulk support (M3): page lists and the zero-length scratch -------------
+ * Both live inside the one transport allocation, after the fragment pool the
+ * firmware owns.  Nothing here is ever dereferenced by us from a VideoCore
+ * address: our own memory only, published as CZ_PHYS_TO_BUS().            */
+#define VC_PL_POOL_BYTES ((size_t)VC_NUM_SVC * 2 * VC_BULK_MAX_INFLIGHT * VC_PL_BLOCK_BYTES)
+#define VC_NULL_BULK_BYTES VC_PL_BLOCK_BYTES
+
+static size_t pl_pool_off(void)
+{
+    return (size_t)VC_TOTAL_SLOTS * VC_SLOT_SIZE + (size_t)VC_MAX_FRAGMENTS * VC_FRAG_BYTES;
+}
+static char *pl_pool(void) { return (char *)vst.mem + pl_pool_off(); }
+static char *null_bulk(void) { return pl_pool() + VC_PL_POOL_BYTES; }
+
+static vc_pagelist_t *vc_pl_at(struct vc_svc *s, int dir, unsigned slot)
+{
+    size_t idx = (size_t)(s - vst.svc) * 2u + (size_t)dir;
+    return (vc_pagelist_t *)(pl_pool() + (idx * VC_BULK_MAX_INFLIGHT + slot) * VC_PL_BLOCK_BYTES);
+}
+
+static u32 vc_pl_bus_at(struct vc_svc *s, int dir, unsigned slot)
+{
+    size_t idx = (size_t)(s - vst.svc) * 2u + (size_t)dir;
+    return vst.bus + (u32)(pl_pool_off() +
+                           (idx * VC_BULK_MAX_INFLIGHT + slot) * VC_PL_BLOCK_BYTES);
+}
+
+static u32 vc_null_bulk_bus(void) { return vst.bus + (u32)(pl_pool_off() + VC_PL_POOL_BYTES); }
+
+/* A fresh service starts with clean bulk FIFOs (the rings are static). */
+static void svc_bulk_reset(struct vc_svc *s)
+{
+    for (int dir = 0; dir < 2; dir++) {
+        for (int i = 0; i < VC_BULK_MAX_INFLIGHT; i++) {
+            s->bulk[dir][i].phase = 0;
+            s->bulk[dir][i].actual = 0;
+        }
+        s->bulk_ins[dir] = s->bulk_fin[dir] = 0;
+        s->bulk_stuck[dir] = 0;
+    }
+}
+
+/* Fill one page list for a contiguous range: the reference driver's 32-bit
+ * block form, where each entry is the page address with page_count-1 packed
+ * into its low byte.  Runs are capped at VC_PL_PAGES_PER_BLOCK pages and at
+ * the four entries the struct holds, so an impossible size is refused rather
+ * than silently truncated.                                                */
+static unsigned vc_pl_fill(vc_pagelist_t *pl, u32 bus, u32 len, int dir)
+{
+    u32 off = bus & VC_PAGE_MASK;
+    u32 pages = (off + len + VC_PAGE_SIZE - 1u) >> VC_PAGE_SHIFT;
+    if (!pages || pages > VC_PL_PAGES_PER_BLOCK * 4u)
+        return 0;
+    pl->length = len;
+    pl->type = (u16)(dir == VC_BULK_TX ? VC_PAGELIST_WRITE : VC_PAGELIST_READ);
+    pl->offset = (u16)off;
+    u32 base = bus & ~VC_PAGE_MASK;
+    unsigned n = 0;
+    while (pages) {
+        u32 take = pages > VC_PL_PAGES_PER_BLOCK ? VC_PL_PAGES_PER_BLOCK : pages;
+        pl->addrs[n++] = (base & ~VC_PAGE_MASK) | (take - 1u);
+        base += take << VC_PAGE_SHIFT;
+        pages -= take;
+    }
+    return n;
+}
+
 /* Seed our published slot queue with the whole slave data-slot range so the
  * first messages need no recycle round trip (upstream does the same when it
  * initialises its state), and line up the peer's recycle cursor with ours. */
@@ -270,11 +355,12 @@ int vc_transport_init(void)
     if (!vst.mem) {
         size_t slotb = (size_t)VC_TOTAL_SLOTS * VC_SLOT_SIZE;
         size_t fragb = (size_t)VC_MAX_FRAGMENTS * VC_FRAG_BYTES;
-        void *mem = cz_dma_alloc(slotb + fragb, VC_SLOT_SIZE);   /* page aligned */
+        size_t bulkb = VC_PL_POOL_BYTES + VC_NULL_BULK_BYTES;    /* M3 bulk  */
+        void *mem = cz_dma_alloc(slotb + fragb + bulkb, VC_SLOT_SIZE);  /* page aligned */
         if (!mem)
             return -CZ_ENOMEM;
         vst.mem = mem;
-        vst.bytes = slotb + fragb;
+        vst.bytes = slotb + fragb + bulkb;
         vst.bus = VC_BUS(mem);
         vst.sz = (cz_vc_slot_zero_t *)mem;
         vc_init_slots(mem, vst.bytes, vst.bus);
@@ -504,6 +590,46 @@ static void hdl_pause(void)
         CZ_LOGW(VC_TAG, "PAUSE answered late");
 }
 
+/* A bulk DONE has no id: the peer completes each direction strictly FIFO, so
+ * the oldest waiting slot is the one that just finished (upstream advances
+ * remote_insert and takes queue->bulks[remote_insert & 3] the same way).  */
+static void hdl_bulk_done(unsigned dst, unsigned type, const char *data, unsigned size)
+{
+    struct vc_svc *s = svc_at_port(dst);
+    int dir = type == VC_MSG_BULK_RX_DONE ? VC_BULK_RX : VC_BULK_TX;
+    if (!s || !s->inuse) {
+        CZ_LOGW(VC_TAG, "bulk %s-done for unknown port %u",
+                dir == VC_BULK_RX ? "rx" : "tx", dst);
+        return;
+    }
+    if (s->bulk_fin[dir] == s->bulk_ins[dir]) {
+        CZ_LOGW(VC_TAG, "unexpected bulk %s-done on port %u (nothing waiting)",
+                dir == VC_BULK_RX ? "rx" : "tx", dst);
+        return;
+    }
+    if (size < VC_BULK_DONE_BYTES) {
+        CZ_LOGW(VC_TAG, "short bulk-done payload %u on port %u", size, dst);
+        return;
+    }
+    int actual;
+    memcpy(&actual, data, sizeof(actual));
+    struct vc_bulk_slot *e = &s->bulk[dir][s->bulk_fin[dir] & (VC_BULK_MAX_INFLIGHT - 1)];
+    if (e->phase != 1) {
+        /* A DONE that arrives after we gave up on this slot is not ours; the
+         * direction is already marked stuck, so drop it instead of writing a
+         * slot somebody else just borrowed.                               */
+        CZ_LOGW(VC_TAG, "late bulk-done on port %u dir %d (slot phase %d)",
+                dst, dir, e->phase);
+        return;
+    }
+    e->actual = actual;
+    VC_WMB();
+    e->phase = 2;                       /* publish before the cursor moves   */
+    s->bulk_fin[dir]++;
+    cz_waitq_wake_all(&e->wq);
+    cz_waitq_wake_all(&s->bulk_space_wq);   /* room for a pipelined sender   */
+}
+
 static void vc_dispatch(cz_vc_header_t *h, unsigned size)
 {
     unsigned msgid = (unsigned)h->msgid;
@@ -527,6 +653,10 @@ static void vc_dispatch(cz_vc_header_t *h, unsigned size)
         break;
     case VC_MSG_PAUSE:
         hdl_pause();
+        break;
+    case VC_MSG_BULK_TX_DONE:
+    case VC_MSG_BULK_RX_DONE:
+        hdl_bulk_done(dst, type, data, size);
         break;
     case VC_MSG_PADDING:
         break;
@@ -794,6 +924,7 @@ int cz_vchiq_open(u32 fourcc, short version, short version_min,
         s->head = s->tail = 0;
         s->peer_ver = 0;
         s->remoteport = 0;
+        svc_bulk_reset(s);
         s->st = SVC_OPENING;                  /* mark before sending          */
         cz_vc_open_payload_t p;
         p.fourcc = (int)fourcc;
@@ -860,8 +991,141 @@ int cz_vchiq_close(unsigned handle, int timeout_ms)
         s->remoteport = 0;
         s->peer_ver = 0;
         s->head = s->tail = 0;
+        svc_bulk_reset(s);              /* the rings are static, so clean them */
     }
     return 0;
+}
+
+/* ---- bulk transfers -------------------------------------------------------
+ * The message names a page list we filled in coherent memory just before the
+ * peer is told anything, and carries the byte count; the DONE back says how
+ * many bytes really moved.  Nothing on this path is ever read from a VideoCore
+ * address, only from our own DMA pool (formal/cbmc_addr_harness.c).       */
+/* The checks a bulk request must pass before anything is claimed.         */
+static int vc_bulk_precheck(struct vc_svc *s, void *dma, u32 bytes, int dir)
+{
+    if (!s || s->st != SVC_OPEN)
+        return -CZ_EINVAL;
+    if (!bytes)
+        return -CZ_EINVAL;
+    if (s->bulk_stuck[dir])
+        return -CZ_ESHUTDOWN;      /* FIFO unsynchronised until the close    */
+    if ((uintptr_t)dma & 3u)
+        return -CZ_EINVAL;         /* publishable alignment                  */
+    if (!dma && bytes > VC_NULL_BULK_BYTES)
+        return -CZ_EINVAL;         /* ordering stubs stay inside the scratch  */
+    /* A receive whose start is not a whole firmware cache line makes the peer
+     * stage the head line in its fragment pool, which we never read: refuse
+     * it instead of silently losing those bytes.                          */
+    if (dir == VC_BULK_RX && dma && (VC_BUS(dma) & (VC_BULK_CACHE_LINE - 1u)) != 0)
+        return -CZ_EINVAL;
+    return 0;
+}
+
+/* Claim a slot and issue the message under one lock: upstream fills the page
+ * list and sends it without releasing, because a direction completes strictly
+ * FIFO and two issuers must not interleave.  The lock always comes back off. */
+static int vc_bulk_claim_send(struct vc_svc *s, unsigned handle, void *dma, u32 bytes,
+                              int dir, int timeout_ms, struct vc_bulk_slot **out_e)
+{
+    cz_mutex_lock(&s->bulk_mx);
+    while (s->bulk_ins[dir] - s->bulk_fin[dir] >= VC_BULK_MAX_INFLIGHT) {
+        if (cz_wait_event(&s->bulk_space_wq,
+                          s->bulk_ins[dir] - s->bulk_fin[dir] < VC_BULK_MAX_INFLIGHT,
+                          timeout_ms) < 0) {
+            cz_mutex_unlock(&s->bulk_mx);
+            return -CZ_ETIMEDOUT;
+        }
+    }
+
+    unsigned slot = (unsigned)(s->bulk_ins[dir] & (VC_BULK_MAX_INFLIGHT - 1));
+    vc_pagelist_t *pl = vc_pl_at(s, dir, slot);
+    u32 pl_bus = vc_pl_bus_at(s, dir, slot);
+    u32 data_bus = dma ? VC_BUS(dma) : vc_null_bulk_bus();
+    if (!dma && dir == VC_BULK_TX)
+        memset(null_bulk(), 0, bytes);   /* a dummy carries defined bytes     */
+    if (!vc_pl_fill(pl, data_bus, bytes, dir)) {
+        cz_mutex_unlock(&s->bulk_mx);
+        return -CZ_EINVAL;              /* does not fit our page-list shape   */
+    }
+    VC_WMB();                          /* page list visible before the peer  */
+
+    struct vc_bulk_slot *e = &s->bulk[dir][slot];
+    e->actual = 0;
+    e->phase = 1;
+    s->bulk_ins[dir]++;               /* claim first: DONE may land mid-send */
+
+    u32 payload[2] = { pl_bus, bytes };
+    unsigned type = dir == VC_BULK_TX ? VC_MSG_BULK_TX : VC_MSG_BULK_RX;
+    int r = vc_queue_message(VC_MAKE_MSG(type, handle - 1, s->remoteport),
+                             payload, sizeof(payload), timeout_ms);
+    cz_mutex_unlock(&s->bulk_mx);
+    if (r < 0) {
+        s->bulk_ins[dir]--;
+        e->phase = 0;
+        return r;
+    }
+    *out_e = e;
+    return 0;
+}
+
+/* Wait for the DONE back from the peer.  A stuck FIFO or an abort poisons the
+ * direction until the service closes, exactly like upstream's bookkeeping.  */
+static int vc_bulk_await(struct vc_svc *s, unsigned handle, struct vc_bulk_slot *e,
+                         int dir, u32 bytes, int timeout_ms)
+{
+    const char *which = dir == VC_BULK_RX ? "rx" : "tx";
+    if (cz_wait_event(&e->wq, e->phase == 2, timeout_ms) < 0) {
+        s->bulk_stuck[dir] = 1;
+        CZ_LOGW(VC_TAG, "bulk %s timeout on port %u (%u bytes)", which,
+                handle - 1, bytes);
+        return -CZ_ETIMEDOUT;
+    }
+    int actual = e->actual;
+    e->phase = 0;
+    if (actual == VC_BULK_ACTUAL_ABORTED) {
+        s->bulk_stuck[dir] = 1;
+        CZ_LOGW(VC_TAG, "bulk %s aborted by the peer on port %u", which,
+                handle - 1);
+        return -CZ_EIO;
+    }
+    return actual;
+}
+
+static int vc_bulk_transfer(unsigned handle, void *dma, u32 bytes, int dir, int timeout_ms)
+{
+    struct vc_svc *s = svc_by_handle(handle);
+    int r = vc_bulk_precheck(s, dma, bytes, dir);
+    if (r < 0)
+        return r;
+    struct vc_bulk_slot *e = NULL;
+    r = vc_bulk_claim_send(s, handle, dma, bytes, dir, timeout_ms, &e);
+    if (r < 0)
+        return r;
+    return vc_bulk_await(s, handle, e, dir, bytes, timeout_ms);
+}
+
+int cz_vchiq_bulk_write(unsigned handle, const void *dma, u32 bytes, int timeout_ms)
+{
+    return vc_bulk_transfer(handle, (void *)(uintptr_t)dma, bytes, VC_BULK_TX, timeout_ms);
+}
+
+int cz_vchiq_bulk_read(unsigned handle, void *dma, u32 bytes, int timeout_ms)
+{
+    return vc_bulk_transfer(handle, dma, bytes, VC_BULK_RX, timeout_ms);
+}
+
+/* A receive that is not a whole firmware cache line makes the VPU stage the
+ * head/tail lines in its fragment pool instead of writing them straight into
+ * our memory.  We never consume fragments, so round up within the caller's
+ * allocation: the extra bytes are harmless padding in our own buffer.     */
+u32 cz_vchiq_bulk_rx_aligned(u32 bytes, u32 alloc_limit)
+{
+    u32 want = (bytes + VC_BULK_CACHE_LINE - 1u) & ~(VC_BULK_CACHE_LINE - 1u);
+    if (alloc_limit < VC_BULK_CACHE_LINE)
+        return 0;
+    u32 limit = alloc_limit & ~(VC_BULK_CACHE_LINE - 1u);
+    return want <= limit ? want : limit;
 }
 
 int cz_vchiq_send(unsigned handle, const void *data, size_t size, int timeout_ms)
