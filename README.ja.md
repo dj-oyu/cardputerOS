@@ -40,6 +40,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 |---|---|---|
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
+| [zcode](docs/USAGE.md#zcode-optional-emulator-build) | ライブプレビュー付き Markdown エディタ（`-D CZ_ZCODE` で追加） | QEMU |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続 | ✅ |

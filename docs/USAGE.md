@@ -50,6 +50,48 @@ type a letter to jump to the next entry starting with it.
 The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
 for the power-off / reboot dialog.
 
+## zcode (optional emulator build)
+
+Start **zcode** in the launcher or type `app zcode` in the emulator console.
+It opens `/sd/zcode.md` on the virtual card, or a Japanese sample if the file is absent.
+The editor accepts UTF-8 files up to 16 KiB, preserving an optional BOM and either
+LF or CRLF line endings. It refuses mixed line endings. The active line shows the
+Markdown punctuation. Other lines show a live preview of headings, checklists,
+quotes, emphasis, links and fenced code. Long lines wrap.
+
+| Keys | Action |
+|---|---|
+| Ctrl+N | Start an empty document |
+| Ctrl+O | Browse the virtual SD for folders and Markdown files. Choose `../` to go up |
+| Ctrl+F / Ctrl+G | Find literal text / find the next match, using the current selection if present |
+| Ctrl+Shift+V | Switch preview and source |
+| Ctrl+Enter | Toggle the task on the current line |
+| Shift+arrows, Ctrl+A | Select text, select all |
+| Ctrl+X/C/V | Cut, copy, paste within the editor |
+| Alt+B/I | Surround the selection with bold or italic markers |
+| Ctrl+Z/Y | Undo or redo, up to 32 edits |
+| Ctrl+S / Ctrl+Shift+S | Save / save under a new name |
+| Esc | Close, press again to discard unsaved changes |
+| HOME | Keep an unsaved draft in RAM until the next launch in this boot |
+
+Save before switching documents or shutting down. Names are relative to `/sd`.
+For example, enter `notes/todo` to create `/sd/notes/todo.md` in an existing
+folder. Save As refuses existing names. The picker lists up to 512 matching
+items per folder. Saving stops if the document changed on disk. After an
+interrupted save, inspect the original and its `.tmp` and `.bak` siblings on a
+copy of the card. The editor leaves them alone until the conflict is resolved.
+
+### Japanese input in the document
+
+Press Ctrl+J for hiragana. Type lowercase romaji, use Q (unshifted) to toggle
+katakana, and L (unshifted) to return to ASCII. For kanji, start the reading
+with a capital letter, e.g. `Nihongo`, then press Space. Space advances through
+candidates, X (unshifted) goes back, and Enter commits the candidate. Esc
+returns to the reading, then cancels it. The bottom strip shows pending text.
+Conversion requires [a local dictionary](modules/apps.md#zcode-optional-qemu)
+on the virtual card. Without it, Enter commits the reading as kana. This
+version supports readings without okurigana and does not learn new words.
+
 ## Shell (serial console, Terminal app, SSH)
 
 The same command shell is available on the serial console (115200 8N1 on GPIO14/15, or the QEMU

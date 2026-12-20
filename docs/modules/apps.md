@@ -10,6 +10,65 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
 
+## zcode (optional, QEMU)
+
+The `apps/zcode` module uses the existing build generator to compile a freestanding
+Rust editor with `alloc` and the OS heap. The C entry point owns UI events and VFS
+operations. Without `-D CZ_ZCODE` the generator skips Rust and the app is absent.
+Use a separate build directory for this variant.
+
+```sh
+rustup target add aarch64-unknown-none
+python3 tools/build.py -B build/zcode -j3 --strict -D CZ_ZCODE
+sh tests/host/zcode/run.sh
+python3 tests/integration/zcode_smoke.py -B build/zcode
+python3 tests/integration/zcode_files.py -B build/zcode
+python3 tests/integration/zcode_ime.py -B build/zcode
+```
+
+The smoke test uses a temporary FAT image, saves screenshots in
+`build/zcode/editor-shots` and checks the document bytes with mtools.
+The file test checks nested folders, search and BOM/CRLF preservation. The IME
+test creates a one-entry test dictionary unless given a local pack. To take a
+preview screenshot in the headless emulator, use a fresh virtual card.
+
+```sh
+python3 tools/mkimage.py --emu --no-music --no-firmware -B build/zcode
+python3 tools/emu/czrun.py -k build/zcode/kernel8.img --sd build/zcode/sd.img \
+    --run 'wait boot complete; sleep 1; serial app zcode\n; sleep 1; shot build/zcode/preview.png'
+```
+
+The editor uses OS bitmap fonts by default. For local comparison with the Linux
+editor, use its checkout, cached Cargo dependencies, DejaVu Sans Mono and Noto
+Sans CJK Regular. The host helper reads the same character list as the OS Japanese
+font and packs six styles as 4-bit coverage masks. Keep generated font data and
+the resulting test kernel local. Rebuild the pack when changing fonts.
+
+```sh
+python3 apps/zcode/fontpack.py /path/to/cardputer-zero-apps/zcode build/zcode/font.bin
+ZCODE_FONT=build/zcode/font.bin python3 tools/build.py -B build/zcode -j3 --strict -D CZ_ZCODE
+```
+
+For Japanese conversion, prepare an optional local dictionary from an EUC-JP
+SKK file. Keep the generated dictionary and card outside version control. The
+packer sorts literal okuri-nasi readings into 4 KiB pages. Dictionary expressions
+are skipped. Conversion reads selected pages by binary search on Space.
+
+```sh
+python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L build/zcode/zcode.skk
+python3 tests/integration/zcode_ime.py -B build/zcode --dictionary build/zcode/zcode.skk
+python3 tools/mkimage.py --emu --no-firmware --no-music -B build/zcode \
+    --extra build/zcode/zcode.skk=zcode.skk -o build/zcode/zcode-jp.img
+```
+
+This milestone uses a bounded UTF-8 buffer with snapshot history and a line-based
+Markdown subset. It redraws on events and blocks on the UI queue while idle.
+Layout yields during long scans. Saving still runs synchronously in the app thread.
+It checks for external changes before saving. New files use exclusive creation.
+Updates sync a temporary file and move the previous file aside before installing
+the new one. This is not power-loss atomic.
+See [controls and limits](../USAGE.md#zcode-optional-emulator-build).
+
 ## Shared kit (`apps/about/appkit.h`)
 The other three apps add `apps/about` through `module.json` `include`. The kit has these parts:
 * `AK_HAVE(fn)` checks at run time that a symbol resolved (the build ignores unresolved
