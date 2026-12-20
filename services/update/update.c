@@ -693,6 +693,79 @@ int cz_update_reboot(char *err, size_t errlen)
     cz_reboot();
 }
 
+/* ------------------------------------------------------------------ multiboot */
+static bool file_nonempty(const char *path)
+{
+    cz_stat_t st;
+    return cz_stat(path, &st) == 0 && !st.is_dir && st.size > 0;
+}
+
+int cz_multiboot_info(cz_multiboot_info_t *out)
+{
+    if (!out)
+        return -CZ_EINVAL;
+    memset(out, 0, sizeof(*out));
+    out->linux_cfg_ok = file_nonempty(UPD_LINUX_CFG);
+    out->linux_kernel_ok = file_nonempty(UPD_LINUX_KRN);
+    out->tryboot_ok = tryboot_supported(out->why, sizeof(out->why));
+    upd_state_t st;
+    out->trial_pending = g_trial || (upd_state_load(&st) == 0 && st.state == UPD_ST_TRIAL);
+    return 0;
+}
+
+int cz_boot_linux(char *err, size_t errlen)
+{
+    cz_multiboot_info_t info;
+    cz_multiboot_info(&info);
+    if (info.trial_pending) {
+        if (err)
+            snprintf(err, errlen, "commit or roll back the CardputerOS trial boot first");
+        return -CZ_EBUSY;
+    }
+    if (!info.tryboot_ok) {
+        if (err)
+            snprintf(err, errlen, "tryboot not available: %s", info.why);
+        return -CZ_ENOSYS;
+    }
+    if (!info.linux_cfg_ok || !info.linux_kernel_ok) {
+        if (err)
+            snprintf(err, errlen, "Linux multiboot not installed (/sd/linux.txt or /sd/linux/kernel8.img missing)");
+        return -CZ_ENOENT;
+    }
+    cz_mutex_lock(&upd_lock);
+    char *cfg = NULL;
+    size_t len = 0;
+    int r = cz_read_file(UPD_LINUX_CFG, &cfg, &len);
+    if (r < 0 || !cfg || len == 0) {
+        free(cfg);
+        cz_mutex_unlock(&upd_lock);
+        if (err)
+            snprintf(err, errlen, "cannot read %s (%d)", UPD_LINUX_CFG, r);
+        return r < 0 ? r : -CZ_EIO;
+    }
+    /* Never touch os.txt or config.txt: write only the one-shot tryboot.txt. */
+    r = cz_write_file(UPD_TRYBOOT, cfg, len);
+    free(cfg);
+    if (r < 0) {
+        cz_mutex_unlock(&upd_lock);
+        if (err)
+            snprintf(err, errlen, "cannot write %s (%d)", UPD_TRYBOOT, r);
+        return r;
+    }
+    sync_all();
+    r = set_tryboot_flag();
+    if (r < 0) {
+        cz_mutex_unlock(&upd_lock);
+        if (err)
+            snprintf(err, errlen, "cannot set firmware tryboot flag (%d)", r);
+        return r;
+    }
+    g_tryboot_pending = true;
+    cz_mutex_unlock(&upd_lock);
+    CZ_LOGI(TAG, "multiboot: one-shot tryboot into Linux (/sd/linux.txt)");
+    cz_reboot();
+}
+
 /* ------------------------------------------------------------------ commit / fail */
 static void notify(const char *title, const char *msg)
 {
