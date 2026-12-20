@@ -96,10 +96,14 @@ int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
     return r;
 }
 
+__attribute__((weak)) int cz_tailscale_resolve(const char *name, u32 *ip_be);
+
 int cz_dns_resolve(const char *host, u32 *ip_be, int timeout_ms)
 {
     if (!ip_be)
         return -CZ_EINVAL;
+    if (cz_tailscale_resolve && cz_tailscale_resolve(host, ip_be) == 0)
+        return 0;
     ip_addr_t a;
     int r = net_dns_lookup(host, &a, timeout_ms);
     if (r == 0)

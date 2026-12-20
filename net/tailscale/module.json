@@ -1,5 +1,5 @@
 {
-    "cflags": ["-Wno-stringop-overread"],
+    "cflags": ["-Wno-stringop-overread", "-DMBEDTLS_CONFIG_FILE=\"mbedtls_config_cz.h\"", "-Ithird_party/mbedtls/cz"],
     "include": [
         "net/tailscale/shim",
         "third_party/microlink/wireguard_lwip/src",
@@ -7,6 +7,7 @@
         "third_party/microlink/src",
         "third_party/microlink/include",
         "third_party/cjson",
+        "third_party/mbedtls/include",
         "third_party/lwip/src/include",
         "net/core/port"
     ],
@@ -17,6 +18,8 @@
         "ts_map.c",
         "ts_disco.c",
         "ts_stun.c",
+        "ts_ctrl.c",
+        "ts_wg.c",
         "tailscale.c",
         "../../third_party/microlink/wireguard_lwip/src/crypto/refc/blake2s.c",
         "../../third_party/microlink/wireguard_lwip/src/crypto/refc/chacha20.c",
@@ -28,6 +31,7 @@
         "../../third_party/microlink/wireguard_lwip/src/wireguard-filter.c",
         "../../third_party/microlink/wireguard_lwip/src/wireguardif.c",
         "../../third_party/microlink/src/ml_noise.c",
+        "../../third_party/microlink/src/ml_h2.c",
         "../../third_party/microlink/src/nacl_box.c"
     ]
 }

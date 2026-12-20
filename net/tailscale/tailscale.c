@@ -49,13 +49,27 @@ static bool g_wake_init;
 
 static void ts_worker_fn(void *arg)
 {
-    (void)arg;
+    ts_ctx_t *t = arg;
     if (!g_wake_init) {
         cz_waitq_init(&g_wake);
         g_wake_init = true;
     }
-    while (!g_stop)
-        cz_waitq_wait(&g_wake, -1);       /* woken only by cz_tailscale_down */
+    while (!g_stop) {
+        if (ts_ctrl_sync(t, &g_stop) == 0 && !g_stop) {
+            if (ts_wg_start(t) == 0) {
+                ts_apply_transition(t, CZ_TS_CONNECTED, "");
+                while (!g_stop)
+                    ts_wg_tick(t, 100);
+                ts_wg_stop(t);
+                break;
+            }
+        }
+        if (g_stop)
+            break;
+        ts_apply_transition(t, CZ_TS_CONNECTING, t->last_error);
+        cz_waitq_wait(&g_wake, 5000);       /* retry after 5s or wake on down */
+    }
+    ts_wg_stop(t);
 }
 
 static ts_ctx_t *ctx_ensure(void)
@@ -85,10 +99,10 @@ static int worker_start(ts_ctx_t *t)
         cz_waitq_init(&g_wake);
         g_wake_init = true;
     }
-    g_worker = cz_thread_create("tailscale", ts_worker_fn, t, 4096, CZ_PRIO_LOW);
+    g_worker = cz_thread_create("tailscale", ts_worker_fn, t, 16384, CZ_PRIO_LOW);
     if (!g_worker)
         return -CZ_ENOMEM;
-    return ts_apply_transition(t, CZ_TS_CONNECTING, "control plane bring-up pending");
+    return ts_apply_transition(t, CZ_TS_CONNECTING, "connecting to control plane");
 }
 
 int cz_tailscale_up(void)
@@ -146,6 +160,7 @@ int cz_tailscale_status(cz_tailscale_status_t *out)
     out->vpn_ip = t->vpn_ip;
     out->peer_count = ts_peer_count_online(t);
     snprintf(out->last_error, sizeof(out->last_error), "%.47s", t->last_error);
+    out->perf = t->perf;
     /* The context state is authoritative; disabled by settings means the
      * client never started even if `up` was pressed before a reboot. */
     out->state = (want_running(t) || t->state != CZ_TS_DISABLED) ? t->state

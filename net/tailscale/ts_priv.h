@@ -46,6 +46,14 @@ typedef struct {
     int      derp_region;        /* tailscale.derp_region */
     u32      vpn_ip;             /* our own address once registered (BE) */
     char     last_error[48];
+    cz_tailscale_perf_t perf;    /* Direct UDP vs DERP relay metrics */
+    u8       machine_priv[32];
+    u8       machine_pub[32];
+    u8       wg_priv[32];
+    u8       wg_pub[32];
+    u8       disco_priv[32];
+    u8       disco_pub[32];
+    bool     keys_ready;
     ts_peer_t peers[TS_MAX_PEERS];
     int      n_peers;
 } ts_ctx_t;
@@ -103,3 +111,10 @@ int  ts_apply_transition(ts_ctx_t *t, cz_ts_state_t to, const char *why);
 size_t ts_stun_build_request(u8 *out, size_t cap, u8 txid[12]);
 int    ts_stun_parse_response(const u8 *pkt, size_t len, const u8 txid[12],
                               u32 *ip_be, u16 *port);
+
+/* ---- live control plane (ts_ctrl.c) & WireGuard/DERP data plane (ts_wg.c) */
+void ts_keys_ensure(ts_ctx_t *t);
+int  ts_ctrl_sync(ts_ctx_t *t, volatile bool *stop);
+int  ts_wg_start(ts_ctx_t *t);
+void ts_wg_stop(ts_ctx_t *t);
+void ts_wg_tick(ts_ctx_t *t, int wait_ms);

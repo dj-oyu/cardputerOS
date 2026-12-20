@@ -71,7 +71,7 @@
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
-#define MBEDTLS_SSL_SRV_C             /* left undefined => client only */
+/* #define MBEDTLS_SSL_SRV_C          -- left undefined => client only */
 #define MBEDTLS_SSL_SERVER_NAME_INDICATION
 #define MBEDTLS_SSL_ENCRYPT_THEN_MAC
 #define MBEDTLS_SSL_RENEGOTIATION     /* re-handshake on long-lived sessions */

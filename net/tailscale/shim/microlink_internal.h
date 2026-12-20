@@ -62,3 +62,17 @@ esp_err_t ml_noise_encrypt(const uint8_t *key, uint64_t nonce,
 esp_err_t ml_noise_decrypt(const uint8_t *key, uint64_t nonce,
                           const uint8_t *ad, size_t ad_len,
                           const uint8_t *ciphertext, size_t ct_len, uint8_t *plaintext);
+
+/* ---- HTTP/2 frame builders (third_party/microlink/src/ml_h2.c) ----------- */
+#define ML_H2_BUFFER_SIZE   (128 * 1024)
+int ml_h2_build_preface(uint8_t *out, size_t out_size);
+int ml_h2_build_settings_ack(uint8_t *out, size_t out_size);
+int ml_h2_build_window_update(uint8_t *out, size_t out_size,
+                              uint32_t stream_id, uint32_t increment);
+int ml_h2_build_headers_frame(uint8_t *out, size_t out_size,
+                              const char *method, const char *path,
+                              const char *authority, const char *content_type,
+                              uint32_t stream_id, bool end_stream);
+int ml_h2_build_data_frame(uint8_t *out, size_t out_size,
+                           const uint8_t *data, size_t data_len,
+                           uint32_t stream_id, bool end_stream);
