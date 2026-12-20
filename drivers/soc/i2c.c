@@ -13,7 +13,17 @@
  *     is started (A, DLEN, C=ST|READ).  The controller then issues Sr instead
  *     of STOP (BCM2835 datasheet: "poll TA, then start the next transfer");
  *   - DONE ends the transfer; ERR = NACK; CLKT = clock stretch timeout
- *     (CLKT.TOUT = 35 ms worth of SCL cycles).
+ *     (CLKT.TOUT = 35 ms worth of SCL cycles);
+ *   - one FIFO serves both directions and its level flags (TXD, RXD, TXE,
+ *     RXF) do not say which: once the read is queued, the write's last bytes
+ *     are still in the FIFO and set RXD.  Received data is therefore only
+ *     taken on RXR (3/4 full while a read is underway) or DONE, and the
+ *     write's last bytes go in at most RS_TAIL at a time, so that they alone
+ *     can never reach the RXR level (12).  The handler also runs when another
+ *     controller raised the shared IRQ, so it acts on the status alone.
+ *     (Taking data on RXD once removed the register address of a write+read
+ *     on the board bus while the camera bus was busy: the controller then
+ *     read on, nobody emptied the FIFO, and RXR interrupts froze the device.)
  * Without the IRQ (registration failure / forced) the same state machine is
  * polled from the calling thread with short sleeps.  Never write C with
  * I2CEN unless starting a transfer (QEMU starts a transfer on I2CEN).      */
@@ -100,9 +110,13 @@ static void apply_timing(bsc_t *b)
 }
 
 /* ---- state machine (IRQs masked) -------------------------------------------- */
+#define RS_TAIL 8   /* last bytes of a write before a repeated START: TXW (< 4) + 8 < 12 */
+
 static void fill_tx(bsc_t *b)
 {
-    while (b->remaining && (soc_rd(BSC_S) & S_TXD)) {
+    /* before a read, keep the last RS_TAIL bytes for the next TXW */
+    size_t keep = b->cur + 1 < b->nmsgs && b->remaining > RS_TAIL ? RS_TAIL : 0;
+    while (b->remaining > keep && (soc_rd(BSC_S) & S_TXD)) {
         soc_wr(BSC_FIFO, *b->ptr++);
         b->remaining--;
     }
@@ -177,8 +191,13 @@ static void service(bsc_t *b)
             start_msg(b, b->cur + 1);       /* repeated START */
         return;
     }
-    if (m->rd && (s & (S_RXR | S_RXD)))
+    if (m->rd && (s & S_RXR)) {
+        if (!b->remaining) {
+            complete(b, S_LEN);             /* more data than asked for: stop it */
+            return;
+        }
         drain_rx(b);
+    }
 }
 
 /* IRQ 53 is shared by BSC0, BSC1 and BSC2. */
@@ -337,6 +356,25 @@ static int xfer(bsc_t *b, u8 addr, i2c_msg_t *msgs, int n)
     cz_mutex_unlock(&b->lock);
     return r;
 }
+
+#ifdef CZ_STALLCHECK
+#include <stdio.h>
+
+/* For the stall check's record (kernel/core/stallcheck.c), from its FIQ. */
+int cz__stall_dump_i2c(char *buf, size_t n)
+{
+    int k = 0;
+    for (size_t i = 0; i < CZ_ARRAY_SIZE(buses) && k < (int)n; i++) {
+        bsc_t *b = &buses[i];
+        if (!b->inited)
+            continue;
+        k += snprintf(buf + k, n - (size_t)k, "i2c%u C %04x S %08x DLEN %u A %02x n%d cur%d rem%u done%d irqs%u; ",
+                      b->id, (unsigned)soc_rd(BSC_C), (unsigned)soc_rd(BSC_S), (unsigned)soc_rd(BSC_DLEN),
+                      (unsigned)soc_rd(BSC_A), b->nmsgs, b->cur, (unsigned)b->remaining, b->done ? 1 : 0, b->irqs);
+    }
+    return k;
+}
+#endif
 
 #define BOARD (&buses[CZ_I2C_BUS_BOARD])
 

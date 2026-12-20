@@ -601,6 +601,7 @@ void cz_log(int level, const char *tag, const char *fmt, ...)
 void cz_panic(const char *fmt, ...)
 {
     cz_irq_save();
+    __asm__ volatile("msr daifset, #1" ::: "memory");   /* and FIQs (stall check) */
     static int depth;
     if (depth++ > 0) {
         /* panic while panicking (e.g. fault in the display driver while

@@ -81,7 +81,12 @@ static u64 *exc_stack_canary;
 cz_irqflags_t cz_irq_save(void)
 {
     u64 f;
+#ifdef CZ_STALLCHECK
+    /* leave FIQs on: the stall check's FIQ must reach masked sections too */
+    __asm__ volatile("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
+#else
     __asm__ volatile("mrs %0, daif\n msr daifset, #3" : "=r"(f) :: "memory");
+#endif
     return f;
 }
 
@@ -300,8 +305,15 @@ static void idle_wait(void)
 
 /* IRQs must be masked. The current thread's state must already be set
  * (and it must already be queued if it is T_READY). */
+#ifdef CZ_STALLCHECK
+volatile u64 cz__sched_entries;   /* read by the stall check's FIQ */
+#endif
+
 static void schedule(void)
 {
+#ifdef CZ_STALLCHECK
+    cz__sched_entries++;
+#endif
     if (CZ_UNLIKELY(irq_depth))
         cz_panic("scheduler called from IRQ context (blocking call in an IRQ handler?)");
     for (;;) {

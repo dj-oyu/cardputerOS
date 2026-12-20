@@ -90,7 +90,8 @@ def camera_stream(ctx):
 
 @test("camera_app", "camera")
 def camera_app(ctx):
-    """Camera app: viewfinder (camera-viewfinder.png), Enter saves /sd/DCIM/IMG_0001.bmp, V opens it
+    """Camera app: viewfinder (camera-viewfinder.png), G + Tab show the grid and the next photo size
+    (camera-grid.png), Enter saves /sd/DCIM/IMG_0001.bmp at the full size again, V opens it
     (camera-viewer.png); Esc releases the camera."""
     ctx.require_symbols("cz_camera_open", "cz_app_launch", what="camera app")
     with ctx.guest("camera-app", sd=ctx.sd_image("camera-app")) as g:
@@ -108,6 +109,15 @@ def camera_app(ctx):
         g.shot(vf2)
         sensors.light = 1.0
         time.sleep(2.5)                       # auto exposure back to daylight
+        g.key("g")                            # grid on
+        g.key("TAB")                          # photo size: half
+        time.sleep(1.0)
+        grid = ctx.artifact("camera-grid.png")
+        g.shot(grid)
+        g.key("TAB")
+        g.key("TAB")                          # back to the full size
+        g.key("g")
+        time.sleep(0.5)
         m0 = g.mark()
         g.key("ENTER")
         saved = g.wait(r"camera: photo (\S+) \((\d+)x(\d+)\)", 6, start=m0)
@@ -129,6 +139,7 @@ def camera_app(ctx):
     check(colours > 50, f"viewfinder looks empty ({colours} colours)")
     check(saved, "no photo saved after Enter")
     check(saved.group(1) == "/sd/DCIM/IMG_0001.bmp", f"photo path {saved.group(1)}")
+    check((saved.group(2), saved.group(3)) == ("640", "480"), f"photo size {saved.group(2)}x{saved.group(3)}")
     check(image_diff(vf, viewer) > 0.05, "viewer screen looks like the viewfinder")
     check(closed, "the camera stayed open after Esc")
     return f"viewfinder {colours} colours; saved {saved.group(1)} {saved.group(2)}x{saved.group(3)}"

@@ -69,6 +69,12 @@ SECTIONS
         *(.pagetables)
     }
 
+    /* not loaded and not cleared: survives a watchdog reset (stall check) */
+    . = ALIGN(4096);
+    .noinit (NOLOAD) : {
+        *(.noinit .noinit.*)
+    }
+
     . = ALIGN(4096);
     __image_end = .;
     __heap_start = .;

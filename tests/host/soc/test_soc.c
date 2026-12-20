@@ -184,7 +184,11 @@ static struct {
     u8 ptr;
     bool ptr_set;
     int restarts, stops;
+    int unsafe_rs;      /* read queued with >= 12 bytes in the FIFO (could look like RXR) */
 } bsc;
+/* IRQ 53 is shared by the BSC controllers: while another one is busy, the
+ * handler also runs when this one did not ask (deliver_irqs). */
+static bool bsc_shared_irq;
 #define BS_TA 1u
 #define BS_DONE 2u
 #define BS_ERR (1u << 8)
@@ -199,11 +203,12 @@ static u32 bsc_status(void)
         s |= 1u << 2;                         /* TXW */
     if (bsc.ta && bsc.rd && bsc.fcount >= 12)
         s |= 1u << 3;                         /* RXR */
-    if (bsc.rd ? 0 : bsc.fcount < 16)
-        s |= 1u << 4;                         /* TXD (write mode) */
-    if (!bsc.ta && !bsc.rd && bsc.fcount < 16)
-        s |= 1u << 4;
-    if (bsc.rd && bsc.fcount > 0)
+    /* TXD, RXD, TXE are FIFO levels, whatever the direction: the FIFO is
+     * shared, so the unsent bytes of a write show as RXD (BCM2835 ARM
+     * Peripherals: "RXD: FIFO contains at least 1 byte"). */
+    if (bsc.fcount < 16)
+        s |= 1u << 4;                         /* TXD */
+    if (bsc.fcount > 0)
         s |= 1u << 5;                         /* RXD */
     if (bsc.fcount == 0)
         s |= 1u << 6;                         /* TXE */
@@ -298,6 +303,8 @@ static void bsc_write_c(u32 v)
         bool rd = v & 1;
         if (bsc.ta) {
             /* ST while active: repeated START after the current message */
+            if (rd && bsc.fcount >= 12)
+                bsc.unsafe_rs++;
             bsc.restart_pending = true;
             bsc.restart_rd = rd;
             bsc.restart_len = bsc.dlen;
@@ -510,11 +517,18 @@ static void deliver_irqs(void)
 {
     if (irq_masked || in_irq)
         return;
+    if (bsc_shared_irq && irq_h[CZ_IRQ_I2C]) {
+        in_irq++;
+        irq_h[CZ_IRQ_I2C](CZ_IRQ_I2C, irq_arg[CZ_IRQ_I2C]);
+        in_irq--;
+    }
     for (int guard = 0; guard < 1000; guard++) {
         bool any = false;
         if (irq_h[CZ_IRQ_I2C] && bsc_irq_line()) {
             in_irq++;
             irq_h[CZ_IRQ_I2C](CZ_IRQ_I2C, irq_arg[CZ_IRQ_I2C]);
+            if (bsc_shared_irq)               /* line still held by the other one */
+                irq_h[CZ_IRQ_I2C](CZ_IRQ_I2C, irq_arg[CZ_IRQ_I2C]);
             in_irq--;
             any = true;
         }
@@ -686,9 +700,12 @@ static void test_i2c(void)
     memset(&bsc, 0, sizeof(bsc));
     for (int i = 0; i < 256; i++)
         bsc.mem[i] = (u8)(i * 3);
-    for (int pass = 0; pass < 2; pass++) {
-        soc_i2c_force_poll = pass;
-        const char *mode = pass ? "polled" : "irq";
+    /* pass 2: the shared IRQ line also fires for another controller, as on
+     * the device while the camera bus is busy */
+    for (int pass = 0; pass < 3; pass++) {
+        soc_i2c_force_poll = pass == 1;
+        bsc_shared_irq = pass == 2;
+        const char *mode = pass == 0 ? "irq" : pass == 1 ? "polled" : "irq, shared line busy";
         /* register write, 1 byte */
         CHECK(cz_i2c_reg_write8(0x50, 0x10, 0xAB) == 0);
         CHECK(bsc.mem[0x10] == 0xAB);
@@ -736,6 +753,8 @@ static void test_i2c(void)
         printf("  i2c %s: ok (restarts %d, stops %d)\n", mode, bsc.restarts, bsc.stops);
     }
     soc_i2c_force_poll = false;
+    bsc_shared_irq = false;
+    CHECK(bsc.unsafe_rs == 0);
     CHECK(cz_i2c_probe(0x80) == -CZ_EINVAL);
     CHECK(cz_i2c_read(0x50, NULL, 0) == -CZ_EINVAL);
     cz_i2c_set_speed(400000);

@@ -38,7 +38,18 @@ Owner paths: `drivers/soc/**`, `include/cz/soc.h`, `tests/host/soc/**`.
 * **I2C (BSC1)**:
   * `write/read/write_read/reg_*` take an internal mutex and run in thread context.
   * `write_read` uses a repeated START: the read message is started when the write's last byte enters the FIFO.
-  * FIFO refill on TXW/RXR, done on DONE, NACK gives -EIO.
+    The write's last bytes go in at most 8 at a time, so that with the read already queued they can never
+    fill the FIFO to the RXR level (12).
+  * FIFO refill on TXW, received data taken on RXR (3/4 full while a read is underway) or DONE, done on DONE,
+    NACK gives -EIO. More data than asked for ends the transfer with -EIO.
+  * **The FIFO is shared by both directions**, and its level flags (TXD, RXD, TXE, RXF) do not say which
+    direction the bytes are going. Once the read is queued, the write's unsent bytes still set RXD, so the driver
+    never treats RXD alone as received data.
+  * **IRQ 53 is shared by the BSC controllers**, so the handler also runs for a controller that did not ask. It acts
+    on each controller's status alone. Before December 2026 it took data on RXD. With the camera bus busy, it
+    could then take the register address of a board-bus `write_read` out of the FIFO. The controller then read
+    on, nobody emptied the FIFO, and RXR interrupts (about 930,000 a second) froze the device. That was the Camera
+    app freeze when Tab or G was pressed in a bright scene (see HW_BRINGUP, run 26).
   * Clock stretching longer than 35 ms (CLKT) gives -ETIMEDOUT. A software deadline (9 bit-times per byte ×2 + 100 ms) clears the controller and, on hardware, recovers SDA with 9 clocks plus a STOP.
   * `cz_i2c_write(addr, NULL, 0)` and `cz_i2c_probe` do a quick write. `cz_i2c_set_speed(0)` sets 100 kHz.
 * **Other I2C buses**: `cz_i2c_bus_write/read/write_read(bus, ...)`, `cz_i2c_bus_stats`,
@@ -79,10 +90,14 @@ Owner paths: `drivers/soc/**`, `include/cz/soc.h`, `tests/host/soc/**`.
 * **Shell**: `hwinfo` prints the board (decoded revision), serial, MAC, firmware, memory split, clocks, temperature and limit, throttling, DMA mask/usage, i2c/spi/uart statistics, and the active CM clocks.
 
 ## Tests
-* `tests/host/soc/run.sh`: **PASSED, 159 checks**. It covers:
+* `tests/host/soc/run.sh`: **PASSED, 182 checks**. It covers:
   * CM dividers (PCM 48k/44.1k, integer/oscillator choice, range), SPI CDIV, I2C timing, UART divisors, RSTS partition, revision decoding, throttled string.
   * GPIO FSEL/SET/CLR/pull sequence and ISR dispatch (edge, one-shot level, bank 1, removal).
-  * I2C against a BSC model with hardware semantics (16-byte FIFO, repeated START on ST while TA, NACK, CLKT, stuck bus), in IRQ and polled modes.
+  * I2C against a BSC model with hardware semantics (one 16-byte FIFO whose RXD/TXD flags ignore the direction,
+    repeated START on ST while TA, NACK, CLKT, stuck bus), in IRQ and polled modes. The model also runs with
+    the shared IRQ line held by another controller, so the handler runs with nothing to do and right after each
+    real interrupt. The old driver fails that pass. The model counts any read queued with 12 or more bytes in the
+    FIFO.
   * SPI polled transfers with every CS, the DMA path with a mock engine (CB fields, DLEN, 65532-byte chunks, CS continuous across chunks, tail bytes), async/abort/IRQ-masked use, and the timeout.
 * `tests/host/soc/qemu_test.sh`, run with `-device ds1338,bus=i2c-bus.1,address=0x68 -device w25q32,bus=spi`: **SOC SELFTEST PASSED (191 checks)**, then the watchdog reboot, then "SOC SELFTEST REBOOT OK", then the watchdog power off (QEMU exits by itself).
   * It covers the mailbox, GPIO, RNG, CM registers, DMA (64 KiB mem→mem plus IRQ, chained CBs, allocate all, `cz_dma_memcpy` with unaligned cacheable buffers), and I2C empty-bus NACKs plus ds1338 write/read-back (repeated START) in both modes.
@@ -95,7 +110,8 @@ Owner paths: `drivers/soc/**`, `include/cz/soc.h`, `tests/host/soc/**`.
   * UART0/BT.
   * GPIO edge/level IRQs and pulls (QEMU has no EDS/REN/FEN/PUD; covered by host tests only).
   * The SPI DMA data path (QEMU SPI ignores DMAEN; covered by host tests).
-  * The real I2C repeated-START timing (QEMU ends every message with STOP).
+  * The real I2C repeated-START timing (QEMU ends every message with STOP). On the device, `stallcheck i2c S`
+    (a `-D CZ_STALLCHECK` build, Camera app open) loads both buses at once and checks every answer.
   * CM clock output (QEMU has no BUSY). The BUSY warnings are silenced off hardware.
   * The watchdog countdown (QEMU 11.1.3 resets as soon as RSTC is written, so the start/kick/stop test runs only on hardware).
   * SDA bus recovery.

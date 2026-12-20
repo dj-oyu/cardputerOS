@@ -157,6 +157,7 @@ el1t_irq:
 el1t_fiq:
     SAVE_GP
     SAVE_FP
+    add     x0, sp, #FRAME_FP   /* struct cz_regs */
     bl      cz_fiq_dispatch
     RESTORE_FP
     RESTORE_GP

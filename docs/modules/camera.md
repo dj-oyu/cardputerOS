@@ -125,7 +125,8 @@ test scene: sky, sun, house, hills and a colour chart.
   * AE at four light levels and with clipped highlights.
 * `run_all.py -k camera`:
   * `camera_stream`: frame rate, AE, AWB, a 640x480 BMP;
-  * `camera_app`: viewfinder, photo, viewer (`camera-*.png`).
+  * `camera_app`: viewfinder, dark scene, G + Tab (grid and half size), a photo at the full size again,
+    viewer (`camera-*.png`).
 * `tests/hwmode/run.py ... camera "camera snap"`: the hardware path fails cleanly without a sensor.
 
 Shell options: `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]` (1–30 fps,

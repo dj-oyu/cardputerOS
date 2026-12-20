@@ -112,9 +112,14 @@ void cz_irq_dispatch(void)
     cz__irq_exit();
 }
 
-void cz_fiq_dispatch(void)
+void cz_fiq_dispatch(struct cz_regs *r)
 {
-    /* FIQ is not used. */
+#ifdef CZ_STALLCHECK
+    void cz__stallcheck_fiq(struct cz_regs *r);
+    cz__stallcheck_fiq(r);
+#else
+    (void)r;                            /* FIQ is not used */
+#endif
 }
 
 void cz_irq_init(void)

@@ -23,7 +23,8 @@ output of a list of check commands, ends up on the SD card. Put the card back in
   wait-forever read reports the tty closed (interactive commands end instead of hanging).
 * Settings: `diag.bootlog=0` / `diag.hwcheck=0` switch the two parts off.
 * Nothing is written while `/sd` is not mounted (USB drive mode).
-* Shell: `diag save` (append the boot log now), `diag hwcheck` (run the script now).
+* Shell: `diag save` (append the boot log now), `diag hwcheck` (run the script now). In
+  `-D CZ_STALLCHECK` builds also `stallcheck [spin S|i2c S]` (see docs/modules/kernel.md, "Stall check").
 * Cost: two sleeping threads; small appends during the check, nothing afterwards.
 * Not covered: a crash before /sd is mounted (≈ the first 0.2 s). Then only the screen (panic
   screen) or the serial console (GPIO14/15, 115200) tell more.

@@ -18,6 +18,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/core/dtb.c` | firmware DTB (x0) `/chosen` rng-seed + kaslr-seed -> `cz_random_add_entropy` (weak) |
 | `kernel/core/main.c` | boot sequence, init calls |
 | `kernel/core/selftest.c` | `-D CZ_SELFTEST` (+ `_CANARY`, `_PANIC`, `_CONSOLE` variants) |
+| `kernel/core/stallcheck.c` | `-D CZ_STALLCHECK`: FIQ watchdog for hangs that leave nothing behind (see "Stall check") |
 | `kernel/mm/heap.c` | TLSF allocator (main heap with up to 3 pools + DMA pool), `cz_heap_check` |
 | `kernel/hal/hal.c` | display/input/audio/blockdev/battery/RTC dispatch, panic flush |
 | `drivers/pv/pv.c` | PV attach, 10 ms poll timer, pollers, idle_permille, SPSC byte rings |
@@ -98,6 +99,34 @@ header, uptime, wrapped message, thread, dmesg tail) via `cz_display_ops_t.flush
 optional op) or, in the emulator, the PV flush. Nested panics print the raw format and halt.
 CPU exceptions panic with type, PC and FAR ("NULL pointer access", "call through NULL /
 unresolved symbol"). The system then halts in WFI.
+
+## Stall check (`-D CZ_STALLCHECK`, debugging only)
+For hangs that leave nothing behind: an IRQ storm, a spin with IRQs masked, or a lost wakeup in a
+loop. Build with `-D CZ_STALLCHECK` in its own build directory and install the build with
+`czterm.py update`. Release builds do not contain it: its FIQ wakes the CPU every second.
+
+* The non-secure physical timer (CNTP; the kernel runs on CNTV) raises a **FIQ every second**, from
+  10 s after boot. It is routed by `LOCAL_TIMER_CTL0` bit 5. In these builds `cz_irq_save()` masks
+  IRQs only, so the FIQ arrives inside critical sections and between the handlers of an IRQ storm.
+  It does not arrive inside an IRQ handler.
+* Progress means the scheduler was entered (`cz__sched_entries`) or the CPU idled. With **neither for
+  4 s**, the FIQ handler writes a record to `.noinit` and resets through the PM watchdog. The record
+  holds:
+  * the build id, the thread, PC, LR, FP, SP, SPSR and a frame-pointer backtrace;
+  * the IRQs of the last second, by line;
+  * the state of both I2C controllers (`cz__stall_dump_i2c`).
+
+  In QEMU it panics with the same message instead of resetting.
+* **The next boot logs the record** as `E stall:` lines (`dmesg`). Resolve the addresses with
+  `tools/symbolize.py <kernel8.elf of that build>`. If the hang happened during a trial boot, slot A
+  boots next and the record is lost unless slot A also has the stall check: let the trial commit first.
+* On hardware the FIQ also re-arms the PM watchdog (15 s), so a hang inside an IRQ handler resets the
+  device too, but without a record.
+* Shell (`services/diag`): `stallcheck` (armed or not), `stallcheck spin S` (spin S seconds with IRQs
+  masked, which must end in a reset and a record), and `stallcheck i2c S` (both I2C buses at once,
+  every answer checked; open the Camera app first).
+* Its first catch was the Camera app freeze (HW_BRINGUP run 26): 930,000 IRQ 53 a second, BSC1
+  with a full FIFO and nothing left to read. See docs/modules/soc.md, I2C.
 
 ## Heap (TLSF)
 O(1) malloc/free/memalign, 22x32 size classes, immediate coalescing, 32-byte alignment and header,

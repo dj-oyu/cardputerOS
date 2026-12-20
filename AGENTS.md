@@ -107,7 +107,9 @@ python3 tools/mkimage.py --emu -B build/<task> --keep # replace only kernel8.img
   `build/release` to `make release`, and the user may be running the emulator from them.
 * **`-D` flags.** A build directory remembers its `-D` flags and rebuilds everything when they change.
   Keep one directory per flag set: `-D CZ_SELFTEST` for the kernel self test, `-D CZ_FORCE_PLATFORM_HW`
-  for hardware paths in QEMU.
+  for hardware paths in QEMU, and `-D CZ_STALLCHECK` for a device that freezes without a trace. That build
+  resets after 4 s without scheduling and logs where it hung at the next boot (docs/modules/kernel.md,
+  "Stall check").
 * **Without `--strict`.** A module that fails to compile is reported (`MODULE FAILED`) and the kernel
   still links. Symbols nobody defines resolve to address 0, and calling one faults with `FAR=0`.
 * **Modules** are directories with a `module.json`; the keys are in the `tools/build.py` docstring.

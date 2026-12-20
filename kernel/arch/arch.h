@@ -26,7 +26,7 @@ void cz_mmu_init(void);
  * (no RAM there) so wild pointers fault. */
 void cz_mmu_apply_layout(void);
 void cz_irq_dispatch(void);
-void cz_fiq_dispatch(void);
+void cz_fiq_dispatch(struct cz_regs *r);
 void cz_exception_fatal(struct cz_regs *r, int kind);
 
 /* kernel/core internal */
