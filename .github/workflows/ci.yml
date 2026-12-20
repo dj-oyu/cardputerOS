@@ -1,0 +1,38 @@
+name: CardputerOS CI (Build, Host Tests, QEMU, Formal)
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain, QEMU, mtools, and CBMC
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
+            qemu-system-arm mtools cbmc clang
+
+      - name: Install Quint
+        run: npm install -g @informalsystems/quint
+
+      - name: Strict kernel build (AArch64)
+        run: CROSS=aarch64-linux-gnu- python3 tools/build.py -B build/ci -j4 --strict
+
+      - name: Host unit tests (ASan/UBSan)
+        run: make hosttest
+
+      - name: QEMU boot & smoke test
+        run: |
+          python3 tools/mkimage.py --emu -B build/ci
+          python3 tools/emu/czrun.py -k build/ci/kernel8.img --sd build/ci/sd.img \
+            --timeout 30 --run "wait boot complete; serial version\n; serial vchiq status\n; sleep 1"
+
+      - name: Formal verification (Quint + CBMC)
+        run: bash formal/run.sh
