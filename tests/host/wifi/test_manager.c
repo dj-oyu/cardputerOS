@@ -22,6 +22,7 @@ static bool m_powered;
 static char m_conn[33];
 
 static int m_power_fail;
+static int m_noreply;              /* connects that fail: "the AP did not answer" */
 static int mock_power(bool on)
 {
     m_power_calls++;
@@ -60,6 +61,10 @@ static int mock_connect(const char *ssid, const char *pass, int timeout_ms)
             continue;
         if (aps[i].pass && strcmp(aps[i].pass, pass))
             return -CZ_EAUTH;
+        if (m_noreply > 0) {
+            m_noreply--;
+            return -CZ_EHOSTUNREACH;
+        }
         strcpy(m_conn, ssid);
         return 0;
     }
@@ -97,6 +102,7 @@ static void reset_all(void)
     m_power_calls = m_scan_calls = m_connect_calls = 0;
     m_ps = -1;
     m_power_fail = 0;
+    m_noreply = 0;
     m_powered = false;
     m_conn[0] = 0;
     for (int i = 0; i < NAPS; i++)
@@ -349,6 +355,38 @@ static void test_reconnect_backoff(void)
     CHECK_STR(m_conn, "Home");
 }
 
+/* An AP that does not answer our authentication (we left it a moment ago)
+ * is retried once after 1 s, then with the usual backoff. */
+static void test_noreply_retry(void)
+{
+    reset_all();
+    cz_wifi_register_backend(&mock_ops);
+    cz_wifi_save_network("Home", "homepass1");
+    aps[1].present = aps[2].present = false;
+    m_noreply = 3;
+    CHECK_EQ(cz_wifi_set_enabled(true), 0);
+    mgr_step(t_now_ms);
+    CHECK_EQ(m_conn[0], 0);
+    CHECK_EQ(M.next_retry - t_now_ms, QUICK_RETRY_MS);
+    t_now_ms = M.next_retry;
+    mgr_step(t_now_ms);
+    CHECK_EQ(M.next_retry - t_now_ms, 5000);          /* only once: then the backoff */
+    t_now_ms = M.next_retry;
+    mgr_step(t_now_ms);
+    CHECK_EQ(M.next_retry - t_now_ms, 10000);
+    t_now_ms = M.next_retry;
+    mgr_step(t_now_ms);
+    CHECK_STR(m_conn, "Home");
+    CHECK(!M.quick_retried);                          /* armed again after the success */
+    /* a wrong password is not retried quickly */
+    cz_wifi_disconnect();
+    aps[0].pass = "changed12";
+    CHECK_EQ(cz_wifi_set_enabled(true), 0);
+    mgr_step(t_now_ms);
+    CHECK_EQ(M.next_retry - t_now_ms, 5000);
+    aps[0].pass = "homepass1";
+}
+
 static void test_enable_idle(void)
 {
     reset_all();
@@ -428,6 +466,7 @@ static void test_helpers(void)
     CHECK_STR(cz_wifi_state_name(CZ_WIFI_CONNECTED), "connected");
     CHECK_STR(cz_wifi_sec_name(CZ_WIFI_SEC_WPA2), "WPA2");
     CHECK(strstr(cz_wifi_strerror(-CZ_EAUTH), "password") != NULL);
+    CHECK(strstr(cz_wifi_strerror(-CZ_EHOSTUNREACH), "did not answer") != NULL);
     CHECK_EQ(backoff_ms(0), 5000);
     CHECK_EQ(backoff_ms(3), 40000);
     CHECK_EQ(backoff_ms(100), 300000);
@@ -441,6 +480,7 @@ int main(void)
     test_autoconnect();
     test_autoconnect_setting();
     test_reconnect_backoff();
+    test_noreply_retry();
     test_enable_idle();
     test_power_fail();
     test_helpers();

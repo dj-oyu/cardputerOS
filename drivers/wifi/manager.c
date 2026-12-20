@@ -23,6 +23,7 @@
 #define BACKOFF_MIN_MS   5000u
 #define BACKOFF_MAX_MS   300000u
 #define PARK_BACKOFF_MS  60000u   /* park the radio between retries this far apart */
+#define QUICK_RETRY_MS   1000u    /* the AP did not answer: once, before the backoff */
 
 static const cz_wifi_ops_t *be;
 static const cz_wifi_ext_ops_t *be_ext;
@@ -45,6 +46,7 @@ static struct {
     int  scan_n;
     u64  next_retry;           /* ms timestamp, 0 = none */
     int  retry_n;
+    bool quick_retried;        /* QUICK_RETRY_MS used since the last success */
     u64  last_activity;
     volatile bool ev_link_down, ev_link_up, ev_kick, boot_done;
 } M = { .enabled = true };
@@ -89,6 +91,7 @@ const char *cz_wifi_strerror(int err)
     switch (err) {
     case 0: return "ok";
     case -CZ_EAUTH: return "authentication failed (wrong password?)";
+    case -CZ_EHOSTUNREACH: return "the access point did not answer";
     case -CZ_ENOENT: return "network not found";
     case -CZ_ETIMEDOUT: return "timed out";
     case -CZ_ENODEV: return "no WiFi hardware";
@@ -773,10 +776,20 @@ static void mgr_step(u64 now)
             int r = autoconnect(auto_enabled());
             if (r == 0) {
                 M.retry_n = 0;
+                M.quick_retried = false;
             } else if (r != -CZ_EPERM && r != -CZ_ENODEV && !M.user_disc && have_auto_work()) {
-                u32 d = backoff_ms(M.retry_n++);
+                /* An AP that did not answer our authentication (e.g. right
+                 * after we left it, `wifi off` / `wifi on`) answers the next
+                 * one: retry it once soon rather than after 5 s. */
+                u32 d;
+                if (r == -CZ_EHOSTUNREACH && !M.quick_retried) {
+                    d = QUICK_RETRY_MS;
+                    M.quick_retried = true;
+                } else {
+                    d = backoff_ms(M.retry_n++);
+                }
                 M.next_retry = cz_time_ms() + d;
-                CZ_LOGI(TAG, "autoconnect failed (%s), retry in %u s", cz_wifi_strerror(r), d / 1000);
+                CZ_LOGI(TAG, "autoconnect failed (%s), retry in %u s", cz_wifi_strerror(r), (d + 999) / 1000);
                 if (d >= PARK_BACKOFF_MS && idle_off_ms())
                     park_radio("no known network");
             }

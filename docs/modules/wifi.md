@@ -64,6 +64,8 @@ controls association.
   scan and join the strongest visible saved network (all saved ones are tried if the scan fails).
 * Link loss: retry after 1 s, then backoff 5 s doubling up to 300 s; from 60 s the radio is parked
   between attempts. Errors that mean "no hardware" (`-ENODEV`) or "disabled" stop the retries.
+  An AP that did not answer the authentication (`-EHOSTUNREACH`) is retried once after 1 s
+  before the backoff starts (see the limitations).
 * A user `wifi disconnect` is respected until an explicit `connect`, `wifi on` or autoconnect.
 
 ## Hardware driver (CYW43436 on the CM0) - what it does
@@ -218,7 +220,8 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   1500 bytes (CDC length kept, SET frames never cut), pure TCP ACK classification.
 * `test_manager`: the real `manager.c` with a mock backend and a fake clock: lazy power, sorting,
   errors, saved list (order, dedupe, cap, forget), autoconnect choice, `wifi.autoconnect=0`,
-  reconnect backoff + parking, idle park, enable/disable, broken radio.
+  reconnect backoff + parking, the one quick retry when the AP did not answer, idle park,
+  enable/disable, broken radio.
 * `test_pv`: the real `pv_wifi.c` against a simulated mailbox host (async completion, timeouts,
   link loss detection, secret wiping, pre-connect scan).
 * QEMU (`--net`): self test passes 8/8 (scan, wrong password -201, unknown SSID -2, connect, saved,
@@ -242,12 +245,21 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   no H2E-only APs checked (the RSNXE is logged at `wifi debug 2`).
 * Link-loss reconnect is only unit-tested: the emulator cannot yet drop an AP (request in
   `docs/requests/emu.md`).
-* **`wifi off` then `wifi on` within a few seconds** (seen on the device, HW_BRINGUP run 23):
+* **The first join after `wifi off` / `wifi on`** (seen on the device, HW_BRINGUP runs 23 and 24):
   * The firmware confirms our disassociation (`DISASSOC` status 0, 100 ms after the request).
-  * The first join after that still fails with "authentication failed" (-201). The AP did not
-    answer the 802.11 authentication: `AUTH` status 2, a timeout.
-  * The manager's retry 5 s later joins.
-  * After a pause of 90 s, the first join worked.
+  * The first join after that still fails: the AP does not answer the 802.11 authentication
+    (`AUTH` status 2, a timeout).
+    * It happened with gaps of 0.4, 5, 6, 10, 15 and 40 s, and not with 30 or 90 s.
+    * It has never happened at boot.
+  * The next attempt always joined.
+  * The driver reports this as `-CZ_EHOSTUNREACH`, "the access point did not answer"; it used to
+    say "authentication failed (wrong password?)".
+    * It is not a password problem: WPA2's authentication step is open, and the password is
+      checked later, in the handshake.
+    * With SAE (WPA3) the authentication checks the password, so a timeout there stays
+      `-CZ_EAUTH`.
+  * The manager retries it once after 1 s instead of the 5 s backoff. `wifi on` to joined took
+    7.6 s instead of 11.7 s.
 * **Current after `wifi off` / `wifi on`:** connected and idle, it stays about 6 mA above the
   140 mA after a fresh boot (power.md).
   * The CPU wakes no more often.

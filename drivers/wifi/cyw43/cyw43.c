@@ -1686,6 +1686,7 @@ static int cyw_connect(const char *ssid, const char *pass, int timeout_ms)
     u8 sp_ssid[CYW_SSID_PARAM_LEN];
     cyw_ssid_param(sp_ssid, ssid);
     cyw_join_start(&W.join, sp.sup);
+    W.join.sae = sp.sae;
     W.joining = true;
     r = wl_ioctl(WLC_SET_SSID, true, sp_ssid, sizeof(sp_ssid), NULL, 0, 1000);
     if (!r) {

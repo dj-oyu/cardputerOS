@@ -66,6 +66,7 @@ static const char *wifi_err(int r)
     if (AK_HAVE(cz_wifi_strerror))
         return cz_wifi_strerror(r);
     return r == -CZ_EAUTH ? "wrong password?" : r == -CZ_ETIMEDOUT ? "no answer (timeout)"
+         : r == -CZ_EHOSTUNREACH ? "the access point did not answer"
          : r == -CZ_ENOENT ? "network not found" : "connection failed";
 }
 
