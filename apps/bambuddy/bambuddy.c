@@ -35,6 +35,8 @@ static bool s_offline;           /* last fetch failed */
 /* Cached static HUD background (drawn once per mode, blitted per frame). */
 static u16 s_bg[CZ_LCD_WIDTH * CZ_UI_APP_H];
 static bool s_bg_valid;
+static bb_status_t s_prev;
+static bool s_prev_valid, s_prev_offline, s_prev_demo;
 
 /* ------------------------------------------------------------ helpers ---- */
 static void settings_load(char *url, size_t url_n, int *poll_s)
@@ -226,23 +228,77 @@ static void draw_ams(cz_shapo_t *s)
     }
 }
 
-static void draw_frame(void)
+static void blit_card(cz_shapo_t *s, int x, int y, int w, int h)
 {
-    if (!s_bg_valid)
+    cz_rect_t r = cz_rect_xywh(x, y, w, h);
+    cz_shapo_blit(s, x, CZ_UI_APP_Y + y, s_bg, CZ_LCD_WIDTH, CZ_UI_APP_H, &r);
+}
+
+static bool top_card_changed(void)
+{
+    return s_prev_offline != s_offline ||
+           strcmp(s_prev.name, s_last.name) != 0 ||
+           strcmp(s_prev.state, s_last.state) != 0 ||
+           s_prev.progress != s_last.progress ||
+           s_prev.remain_min != s_last.remain_min ||
+           s_prev.layer_cur != s_last.layer_cur ||
+           s_prev.layer_total != s_last.layer_total;
+}
+
+static unsigned dirty_mask(bool full)
+{
+    if (full)
+        return 0xFu;
+    unsigned m = 0;
+    if (top_card_changed()) m |= 1u;
+    if (s_prev.nozzle_x10 != s_last.nozzle_x10 || s_prev.nozzle_target_x10 != s_last.nozzle_target_x10) m |= 2u;
+    if (s_prev.bed_x10 != s_last.bed_x10 || s_prev.bed_target_x10 != s_last.bed_target_x10) m |= 4u;
+    if (memcmp(s_prev.ams, s_last.ams, sizeof s_last.ams) != 0) m |= 8u;
+    return m;
+}
+
+static void draw_frame(bool full)
+{
+    if (!s_bg_valid) {
         hud_bg_draw();
+        full = true;
+    }
+    if (!s_prev_valid || s_prev_demo != s_demo)
+        full = true;
     cz_shapo_t *s = cz_shapo_screen();
     if (!s)
         return;
     int y0 = CZ_UI_APP_Y;
-    cz_shapo_blit(s, 0, y0, s_bg, CZ_LCD_WIDTH, CZ_UI_APP_H, NULL);
-    draw_header(s);
-    draw_progress(s);
-    draw_temp_panel(s, 14, y0 + 70, "Nozzle", s_last.nozzle_x10, s_last.nozzle_target_x10, CZ_ORANGE);
-    draw_temp_panel(s, 172, y0 + 70, "Bed", s_last.bed_x10, s_last.bed_target_x10, CZ_CYAN);
-    draw_ams(s);
-    cz_shapo_text(s, 12, y0 + 150, "L/R:printer  R:refresh  D:demo  Esc:back",
-                  CZ_SHAPO_FONT_SMALL, CZ_DARKGRAY, NULL);
-    cz_ui_set_title(s_demo ? "Bambuddy demo" : "Bambuddy");
+    unsigned m = dirty_mask(full);
+    if (!m)
+        return;
+    if (full) {
+        cz_shapo_blit(s, 0, y0, s_bg, CZ_LCD_WIDTH, CZ_UI_APP_H, NULL);
+        cz_shapo_text(s, 12, y0 + 150, "L/R:printer  R:refresh  D:demo  Esc:back",
+                      CZ_SHAPO_FONT_SMALL, CZ_DARKGRAY, NULL);
+        cz_ui_set_title(s_demo ? "Bambuddy demo" : "Bambuddy");
+    }
+    if (m & 1u) {
+        if (!full) blit_card(s, 6, 4, 308, 56);
+        draw_header(s);
+        draw_progress(s);
+    }
+    if (m & 2u) {
+        if (!full) blit_card(s, 6, 65, 150, 42);
+        draw_temp_panel(s, 14, y0 + 70, "Nozzle", s_last.nozzle_x10, s_last.nozzle_target_x10, CZ_ORANGE);
+    }
+    if (m & 4u) {
+        if (!full) blit_card(s, 164, 65, 150, 42);
+        draw_temp_panel(s, 172, y0 + 70, "Bed", s_last.bed_x10, s_last.bed_target_x10, CZ_CYAN);
+    }
+    if (m & 8u) {
+        if (!full) blit_card(s, 6, 112, 308, 36);
+        draw_ams(s);
+    }
+    s_prev = s_last;
+    s_prev_offline = s_offline;
+    s_prev_demo = s_demo;
+    s_prev_valid = true;
     cz_gfx_present();
 }
 
@@ -317,15 +373,18 @@ static void bambuddy_main(void *arg)
         poll_now();
     }
     cz_ui_set_tick(0);
-    draw_frame();
+    s_prev_valid = false;
+    draw_frame(true);
     while (!cz_ui_should_quit()) {
         cz_ui_event_t ev;
         int t = cz_ui_get_event(&ev, s_demo ? -1 : poll_s * 1000);
         if (t == CZ_UI_EV_QUIT)
             break;
-        bool redraw = false;
-        if (t == CZ_UI_EV_REDRAW)
+        bool redraw = false, full = false;
+        if (t == CZ_UI_EV_REDRAW) {
             redraw = true;
+            full = true;
+        }
         if (t == CZ_UI_EV_TICK) {        /* timeout: poll the selected printer */
             poll_now();
             redraw = true;
@@ -347,6 +406,7 @@ static void bambuddy_main(void *arg)
                     bb_demo_status(&s_last);
                 else
                     poll_now();
+                full = true;
                 redraw = true;
                 break;
             case CZ_KEY_D:
@@ -355,6 +415,7 @@ static void bambuddy_main(void *arg)
                 else
                     enter_demo();
                 s_bg_valid = false;
+                full = true;
                 redraw = true;
                 break;
             default:
@@ -362,7 +423,7 @@ static void bambuddy_main(void *arg)
             }
         }
         if (redraw)
-            draw_frame();
+            draw_frame(full);
     }
 out:
     cz_ui_set_tick(0);

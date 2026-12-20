@@ -49,3 +49,33 @@ same suite (checks "Noise keys agree with a spec-order responder").
 
 Without this fix no Tailscale control-plane session could ever be established,
 so it is kept in the vendor copy and re-applied on any future re-vendoring.
+
+## 5. CM0 (Cortex-A53 `+nocrypto`) Performance Profile & Upstream Candidates
+
+Measured on real Cardputer Zero hardware (RP3A0 / BCM2710A1, Cortex-A53 @ 1 GHz,
+no ARMv8 AES/SHA instructions) via `tailscale bench` (`build e6354f578a17c828`):
+
+| Primitive | Measured on CM0 | Notes |
+|---|---:|---|
+| `x25519` (32-bit `refc/x25519.c`) | 2,987 us/op | 3–4 ops/handshake (~10–12 ms total) |
+| `blake2s` (128 B) | 4 us/op | Negligible |
+| `chacha20poly1305` encrypt (1420 B WG MTU) | 34 us/pkt (**41.76 MB/s**) | ~25 us ChaCha20 + ~9 us Poly1305-donna-32 |
+| `chacha20poly1305` decrypt (1420 B WG MTU) | 34 us/pkt (**41.76 MB/s**) | Verified bit-exact round-trip (`verify=OK`) |
+
+### Direct UDP vs DERP Relay Interpretation
+- **Direct WireGuard UDP**: Data-plane AEAD (`41.8 MB/s`) is ~10× faster than
+  CM0's 2.4 GHz Wi-Fi link, so crypto is not the throughput ceiling on direct
+  peer-to-peer paths.
+- **DERP TLS Relay**: Adds mbedTLS TLS 1.2 record framing/encryption, TCP
+  framing, and relay round-trip latency; always measure Direct UDP and DERP
+  separately (`tailscale status` reports `direct(...)` and `derp(...)` counters
+  independently).
+
+### Candidate Upstream / Future Patches (not applied yet; kept upstream-clean)
+1. **64-bit X25519 (`__uint128_t` 5×51-bit limbs on AArch64)**: Cuts handshake
+   CPU time from ~12 ms to <1 ms.
+2. **`poly1305-donna-64.h` + NEON 4-block ChaCha20**: Cuts per-packet CPU time
+   from 34 us to ~10 us, freeing Cortex-A53 cycles when streaming H.264 + UI
+   concurrently over Tailscale.
+3. **Zero-copy DERP/WireGuard buffer reuse**: Avoid per-packet heap allocations
+   in `ml_derp.c` / `ml_wg_mgr.c` once the live control-plane loop is wired.

@@ -34,6 +34,22 @@ typedef enum {
 
 const char *cz_ts_state_name(cz_ts_state_t s);
 
+typedef enum {
+    CZ_TS_PATH_NONE = 0,
+    CZ_TS_PATH_DIRECT_UDP,       /* peer-to-peer WireGuard UDP (no relay) */
+    CZ_TS_PATH_DERP_RELAY,       /* DERP TLS relay (measure separately!)  */
+} cz_ts_path_t;
+
+typedef struct {
+    cz_ts_path_t path;           /* active transport path                 */
+    u64      direct_tx_pkts;     /* WireGuard UDP packets sent direct     */
+    u64      direct_rx_pkts;     /* WireGuard UDP packets recv direct     */
+    u32      direct_rtt_us;      /* last direct DISCO/ping RTT (0 = n/a)  */
+    u64      derp_tx_pkts;       /* DERP-relayed frames sent              */
+    u64      derp_rx_pkts;       /* DERP-relayed frames received          */
+    u32      derp_rtt_us;        /* last DERP-relayed RTT (0 = n/a)       */
+} cz_tailscale_perf_t;
+
 typedef struct {
     cz_ts_state_t state;
     bool     authkey_set;        /* only: a key exists; never its value */
@@ -43,6 +59,7 @@ typedef struct {
     u32      vpn_ip;             /* own 100.x.y.z, network byte order; 0 = none */
     int      peer_count;         /* online peers known from the last map */
     char     last_error[48];     /* human summary, no secrets; empty if none */
+    cz_tailscale_perf_t perf;    /* Direct UDP vs DERP relay metrics */
 } cz_tailscale_status_t;
 
 /* Start or restart the client. Returns 0 when the attempt was launched,

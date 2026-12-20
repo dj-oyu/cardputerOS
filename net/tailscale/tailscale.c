@@ -14,6 +14,7 @@
 #include "cz/kernel.h"
 #include "cz/mem.h"          /* cz_calloc for the lazy context */
 #include "ts_priv.h"
+#include "crypto.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -183,6 +184,13 @@ static void print_status(cz_tty_t *tty, const cz_tailscale_status_t *s)
     cz_tty_printf(tty, "state=%s hostname=%s derp_region=%d peers=%d addr=%s authkey=%s\n",
                   cz_ts_state_name(s->state), s->hostname, s->derp_region,
                   s->peer_count, ip, s->authkey_set ? "<set>" : "<empty>");
+    const char *pm = s->perf.path == CZ_TS_PATH_DIRECT_UDP ? "direct-udp"
+                   : s->perf.path == CZ_TS_PATH_DERP_RELAY ? "derp-relay" : "none";
+    cz_tty_printf(tty, "path=%s direct(tx=%llu rx=%llu rtt=%u us) derp(tx=%llu rx=%llu rtt=%u us)\n",
+                  pm, (unsigned long long)s->perf.direct_tx_pkts,
+                  (unsigned long long)s->perf.direct_rx_pkts, s->perf.direct_rtt_us,
+                  (unsigned long long)s->perf.derp_tx_pkts,
+                  (unsigned long long)s->perf.derp_rx_pkts, s->perf.derp_rtt_us);
     if (s->last_error[0])
         cz_tty_printf(tty, "note: %s\n", s->last_error);
 }
@@ -275,6 +283,49 @@ static int cmd_ping(cz_tty_t *tty, int argc, char **argv)
     return r;
 }
 
+static int cmd_bench(cz_tty_t *tty, int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    static u8 pt[1420], ct[1420 + 16], dec[1420];
+    u8 key[32], pub[32], out[32];
+    for (int i = 0; i < 32; i++) { key[i] = (u8)(i * 7 + 1); pub[i] = (u8)(i * 13 + 3); }
+    for (int i = 0; i < (int)sizeof(pt); i++) pt[i] = (u8)(i & 0xFF);
+
+    const int nx = 20;
+    u64 t0 = cz_time_us();
+    for (int i = 0; i < nx; i++) wireguard_x25519(out, key, pub);
+    u64 us_x25519 = (cz_time_us() - t0) / nx;
+
+    const int nb = 500;
+    t0 = cz_time_us();
+    for (int i = 0; i < nb; i++) wireguard_blake2s(out, 32, key, 32, pt, 128);
+    u64 us_blake = (cz_time_us() - t0) / nb;
+
+    const int na = 200;
+    t0 = cz_time_us();
+    for (int i = 0; i < na; i++)
+        wireguard_aead_encrypt(ct, pt, sizeof(pt), key, 16, 0, key);
+    u64 us_enc = (cz_time_us() - t0) / na;
+
+    int ok = 1;
+    t0 = cz_time_us();
+    for (int i = 0; i < na; i++)
+        ok &= wireguard_aead_decrypt(dec, ct, sizeof(ct), key, 16, 0, key) ? 1 : 0;
+    u64 us_dec = (cz_time_us() - t0) / na;
+    ok = ok && memcmp(pt, dec, sizeof(pt)) == 0;
+
+    double mb_enc = us_enc ? (1420.0 / (double)us_enc) : 0.0;
+    double mb_dec = us_dec ? (1420.0 / (double)us_dec) : 0.0;
+    cz_tty_printf(tty, "tailscale crypto bench (Cortex-A53 +nocrypto, 1420B WG MTU):\n");
+    cz_tty_printf(tty, "  x25519:           %5llu us/op\n", (unsigned long long)us_x25519);
+    cz_tty_printf(tty, "  blake2s (128B):   %5llu us/op\n", (unsigned long long)us_blake);
+    cz_tty_printf(tty, "  aead_enc (1420B): %5llu us/pkt (%.2f MB/s)\n", (unsigned long long)us_enc, mb_enc);
+    cz_tty_printf(tty, "  aead_dec (1420B): %5llu us/pkt (%.2f MB/s) verify=%s\n",
+                  (unsigned long long)us_dec, mb_dec, ok ? "OK" : "FAIL");
+    cz_tty_printf(tty, "  note: Direct UDP = WG AEAD + WiFi; DERP adds TLS 1.2 record + relay RTT.\n");
+    return ok ? 0 : 1;
+}
+
 static int cmd_tailscale(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "status";
@@ -288,10 +339,12 @@ static int cmd_tailscale(cz_tty_t *tty, int argc, char **argv)
         return cmd_peers(tty, argc, argv);
     if (strcmp(sub, "ping") == 0)
         return cmd_ping(tty, argc, argv);
-    cz_tty_printf(tty, "usage: tailscale status | up | down | peers | ping <peer>\n");
+    if (strcmp(sub, "bench") == 0)
+        return cmd_bench(tty, argc, argv);
+    cz_tty_printf(tty, "usage: tailscale status | up | down | peers | ping <peer> | bench\n");
     return -CZ_EINVAL;
 }
 
 CZ_SHELL_CMD(tailscale,
-             "status | up | down | peers | ping <peer> - Tailscale tailnet client",
+             "status | up | down | peers | ping <peer> | bench - Tailscale tailnet client",
              cmd_tailscale);

@@ -26,7 +26,8 @@ using namespace shapoco::gfx2d;
 struct cz_shapo {
     Graphics2D g;
     uint8_t arena[SHAPO_ARENA];
-    const void *pixels;        /* wrapped buffer, NULL = not in use */
+    void *pixels;              /* wrapped buffer, NULL = not in use */
+    int w, h;                  /* target dimensions in pixels */
     bool screen;               /* mark dirty for cz_gfx_present() */
 };
 
@@ -101,6 +102,8 @@ cz_shapo_t *cz_shapo_screen(void)
         return nullptr;
     cz_shapo *s = &s_slots[0];
     s->pixels = gf->fb;
+    s->w = gf->width;
+    s->h = gf->height;
     s->screen = true;
     s->g.setTarget(makeSurface(PixelFormat::RGB565, gf->width, gf->height, gf->fb));
     cz_rect_t clip, limit, out;
@@ -128,6 +131,8 @@ cz_shapo_t *cz_shapo_wrap(void *pixels, int w, int h)
         cz_shapo *s = &s_slots[i];
         if (!s->pixels) {
             s->pixels = pixels;
+            s->w = w;
+            s->h = h;
             s->screen = false;
             s->g.setTarget(makeSurface(PixelFormat::RGB565, w, h, pixels));
             return s;
@@ -217,17 +222,42 @@ void cz_shapo_line(cz_shapo_t *s, int x0, int y0, int x1, int y1, cz_color_t c)
 void cz_shapo_blit(cz_shapo_t *s, int dx, int dy, const void *src_pixels,
                    int sw, int sh, const cz_rect_t *src)
 {
+    if (!s || !s->pixels || !src_pixels || sw <= 0 || sh <= 0)
+        return;
     screen_sync(s);
     cz_rect_t full = cz_rect_xywh(0, 0, sw, sh), in;
     if (!cz_rect_intersect(&in, src ? src : &full, &full) || cz_rect_empty(&in))
         return;
-    Surface tex = makeSurface(PixelFormat::RGB565, sw, sh,
-                              const_cast<void *>(src_pixels));
-    s->g.setOpacity(255);
-    s->g.drawImage(tex.asTexture(),
-                   Rect{dx, dy, in.x1 - in.x0, in.y1 - in.y0},
-                   Rect{in.x0, in.y0, in.x1 - in.x0, in.y1 - in.y0});
-    mark_dirty(s, dx, dy, in.x1 - in.x0, in.y1 - in.y0);
+    /* Clip destination rect against target bounds (and UI clip ∩ limit for screen). */
+    Rect cb = s->g.clipRect();
+    int cx0 = cb.x < 0 ? 0 : cb.x;
+    int cy0 = cb.y < 0 ? 0 : cb.y;
+    int cx1 = cb.x + cb.width > s->w ? s->w : cb.x + cb.width;
+    int cy1 = cb.y + cb.height > s->h ? s->h : cb.y + cb.height;
+    int rw = in.x1 - in.x0, rh = in.y1 - in.y0;
+    int sx = in.x0, sy = in.y0;
+    if (dx < cx0) { int d = cx0 - dx; dx += d; sx += d; rw -= d; }
+    if (dy < cy0) { int d = cy0 - dy; dy += d; sy += d; rh -= d; }
+    if (dx + rw > cx1) rw = cx1 - dx;
+    if (dy + rh > cy1) rh = cy1 - dy;
+    if (rw <= 0 || rh <= 0)
+        return;
+    /* Fast 1:1 opaque RGB565 row copy (bypasses generic texture sampler). */
+    u16 *dst = static_cast<u16 *>(s->pixels);
+    const u16 *sp = static_cast<const u16 *>(src_pixels);
+    if (rw == s->w && rw == sw && dx == 0 && sx == 0) {
+        memcpy(dst + (size_t)dy * (size_t)s->w,
+               sp + (size_t)sy * (size_t)sw,
+               (size_t)rh * (size_t)rw * sizeof(u16));
+    } else {
+        size_t row_bytes = (size_t)rw * sizeof(u16);
+        for (int row = 0; row < rh; row++) {
+            memcpy(dst + (size_t)(dy + row) * (size_t)s->w + dx,
+                   sp + (size_t)(sy + row) * (size_t)sw + sx,
+                   row_bytes);
+        }
+    }
+    mark_dirty(s, dx, dy, rw, rh);
 }
 
 static int font_id(int id) { return clamp_i(id, 0, SHAPO_NFONTS - 1); }
@@ -236,34 +266,36 @@ int cz_shapo_text(cz_shapo_t *s, int x, int y, const char *utf8, int font,
                   cz_color_t fg, const cz_color_t *bg)
 {
     screen_sync(s);
-    s->g.setFont(s_fonts[font_id(font)]);
+    const GFXfont *f = s_fonts[font_id(font)];
+    s->g.setFont(f);
     s->g.setOpacity(255);
     s->g.setTextColor(shapo_color(fg), bg ? shapo_color(*bg) : Colors::TRANSPARENT);
     s->g.drawString(x, y, utf8);
-    TextMetrics m = s->g.textMetrics(utf8);
-    mark_dirty(s, x, y, m.width + 1, m.height + 1);
-    return s->g.cursor().x;
+    int end_x = s->g.cursor().x;
+    if (s->screen) {
+        int tw = end_x > x ? end_x - x + 1 : 0;
+        mark_dirty(s, x, y, tw, (int)f->yAdvance + 1);
+    }
+    return end_x;
 }
+
+static Graphics2D s_metrics_g;
 
 int cz_shapo_text_width(const char *utf8, int font)
 {
-    Graphics2D m;
-    m.setFont(s_fonts[font_id(font)]);
-    return m.textMetrics(utf8).width;
+    s_metrics_g.setFont(s_fonts[font_id(font)]);
+    return s_metrics_g.textMetrics(utf8).width;
 }
 
 int cz_shapo_font_height(int font)
 {
-    Graphics2D m;
-    m.setFont(s_fonts[font_id(font)]);
-    return m.textMetrics("H").height;
+    return (int)s_fonts[font_id(font)]->yAdvance;
 }
 
 int cz_shapo_font_ascent(int font)
 {
-    Graphics2D m;
-    m.setFont(s_fonts[font_id(font)]);
-    return m.textMetrics("Hg").ascent;
+    s_metrics_g.setFont(s_fonts[font_id(font)]);
+    return s_metrics_g.textMetrics("Hg").ascent;
 }
 
 }  /* extern "C" */
