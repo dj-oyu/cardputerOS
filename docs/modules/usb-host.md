@@ -1,0 +1,182 @@
+# usb-host: USB host mode (hub, wired LAN, USB-A)
+
+Owner paths: `drivers/usb/dwc2_host.c`, `drivers/usb/usbh/**`, `include/cz/usb_host.h`,
+`tests/host/usb_host/**`, `tests/integration/test_usbhost.py`, this file.
+
+With the Host/Slave switch on **Host** (green LED on), the CM0's USB port is wired to the board's
+USB 2.0 hub. CardputerOS then runs the same DWC_otg core as a **USB host**. The hub's ports carry
+the wired LAN chip, the USB-A port, the left USB-C port and the HAT connector. This module holds
+the host controller driver, the role manager that hands the core between host and device mode,
+the enumeration / hub stack, and the first class driver: **CDC ECM** (USB Ethernet). The board's
+wired LAN uses it, and so does any ECM adapter.
+
+## Hardware (schematic V0.6.1)
+| Item | Value |
+|---|---|
+| Switch | `USB_SW` drives the FSW7227 mux (CM0 USB to the hub on Host, to the right USB-C on Slave) and Q4, which grounds the CM0's `USB_OTG` ID pin on Host. No GPIO or expander pin reads the switch, and **the ID pin is not usable**: on the device `GOTGCTL.ConIDSts` read high on Host and, on Slave, high at power-up, then low after 50 ms; with device mode forced it stays high whatever the switch says. The switch is told by the hub instead (below) |
+| Hub | Genesys GL852G (USB 2.0, 4 ports, single TT), self-powered from VSYS_3V3. `RST#` = `PYG3_KB&HUB_RST` (shared with the keyboard controller's reset, m5ioe1) |
+| Hub port 1 | CoreChips **SR9900A** (0fe6:9900) USB 2.0 to 100BASE-TX, RJ45. Always powered |
+| Hub port 2 | USB-A (5 V always on) |
+| Hub port 3 | left USB-C |
+| Hub port 4 | HAT connector (P0/P1) |
+
+SR9900A configurations: **1** = vendor protocol (RTL8152 style), **2** = standard CDC ECM. The ECM
+one has interface 0 (class 02/06) with a Union descriptor (master 0, slave 1), an Ethernet descriptor
+(iMACAddress = string 3, wMaxSegmentSize 1514) and an interrupt IN endpoint 0x83 (16 bytes,
+bInterval 8). Interface 1 has alternate 0 with no endpoints and alternate 1 with bulk IN 0x81 and
+bulk OUT 0x02, 512 bytes each. Linux binds `cdc_ether` to it as well.
+
+## Files
+| File | What |
+|---|---|
+| `drivers/usb/dwc2_host.c` | Host controller driver (HCD) and the role manager (switch, console hand-over), `cz_usbh_start/stop/check_switch`, `usbhost regs` dump |
+| `drivers/usb/dwc2.c` | Device mode (see [usb-dwc2.md](usb-dwc2.md)). It asks the role manager before it takes the core, has it look for the hub before device mode is forced, and reports a PC that went away (weak references) |
+| `drivers/usb/usbh/usbh_core.c` | "usbh" thread: enumeration, addresses, configuration choice, strings, sync helpers, driver registry, device list, removal |
+| `drivers/usb/usbh/usbh_hub.c` | Hub class driver (status endpoint, port power / reset / change handling) |
+| `drivers/usb/usbh/usbh_ecm.c` | CDC ECM class driver, registered as netdev `eth0`..`eth3` |
+| `drivers/usb/usbh/usbh_util.c` | Portable descriptor walking, string and MAC parsing (also built by the host tests) |
+| `drivers/usb/usbh/usbh_cmd.c` | Shell commands `lsusb`, `usbhost` |
+| `include/cz/usb_host.h` | Public API: descriptors, `cz_usbh_dev_t`, `cz_usbh_xfer_t`, submit / sync helpers, class driver registration, status |
+
+## Roles: who owns the controller
+One core, two drivers. The role manager ("usbh-role" thread, `CZ_INIT_APP`) gives it to one at a
+time:
+
+| Situation | What happens |
+|---|---|
+| **Switch probe** (`dwc2_switch_probe`) | Force host mode, turn on port power and wait up to 300 ms for a connection. The GL852G is always powered and connects within milliseconds on Host; on Slave the PC is a host too, so nothing connects. About 0.55 s (200 ms of it logs the ID pin for diagnosis) |
+| Boot, switch on Host | The role thread powers the core, runs the switch probe and starts host mode |
+| Boot, switch on Slave, `usb.console=0` | The switch probe, then the core is powered off again (0 cost while idle) |
+| Boot with `usb.console=1` | The console's own start (dwc2.c) runs the switch probe before it forces device mode. On Host it returns `-EBUSY` and tells the role manager, which starts host mode |
+| Slave → Host while the console runs | The PC is gone and the hub is no PC: the device core sees suspend (or a disconnect) and reports it. The role thread waits 1 s; if the device side is still idle (not a USB drive session), it stops the console and starts host mode. Without a hub on the root port within 500 ms the port goes back to the device side. On the device: about 8 s from the flip to an address (1 s wait, enumeration 0.4 s, the SR9900A's link negotiation 3.5 s, DHCP 2 s) |
+| PC asleep, cable pulled (console on, Slave) | The same path: it finds no hub and restarts the console. A sleeping PC sees the device leave and come back once |
+| Host → Slave | The hub disappears from the root port. The host stops and the console comes back if it was on, or if `usb.console=1` (under 1.1 s on the device) |
+| Slave → Host with the console off | **Not noticed**: the core is powered off and no pin reads the switch. Run `usbhost check` (or `usbhost start`), or reboot |
+| `usb console on` / `usb drive` while host mode runs | `-EBUSY`: "the controller is in host mode" |
+| Emulator | QEMU's DWC2 is host-only and the device side is the PV UDC. The host stack starts at boot and stays on only if QEMU has a USB device (`-device usb-...`) |
+
+`usb.host=0` keeps host mode off at boot. `usbhost start` still works.
+
+## Controller (dwc2_host.c)
+* **Buffer DMA mode** (GAHBCFG.DMAEn, INCR4 bursts). Every channel has a 16 KiB bounce buffer from
+  `cz_dma_alloc()` (non-cacheable, bus addresses `CZ_PHYS_TO_BUS`), so callers may pass any buffer.
+  FIFOs as Linux on BCM2835: RX 774, non-periodic TX 256, periodic TX 512 words.
+* **NAK retry in hardware.** Bulk and control channels stay enabled while the device NAKs. There are
+  no CPU interrupts until data or an error arrives. An idle Ethernet link costs **no wakeups**.
+* **Interrupt endpoints run as bulk-type channels.** A periodic schedule would need SOF interrupts
+  (8000/s) or a timer per bInterval. Without one, a hub's status endpoint or ECM notifications cost
+  nothing until something changes. Drivers must not resubmit an interrupt IN that completes every
+  time: the ECM driver rate-limits it (below).
+* **One transfer per endpoint at a time**, to keep the data toggle in order. Others wait in a queue
+  for a channel. IN transfers that may wait forever (bulk / interrupt IN) never take the last 2 free
+  channels: control transfers (enumeration) always get one.
+* Errors: XactErr / data toggle / frame overrun retry 3 times, keeping the packets already done.
+  STALL ends with `-CZ_EPIPE`, babble with `-CZ_EOVERFLOW`, AHB error with `-CZ_EIO`.
+* IRQ: the handler masks the interrupt line and wakes the "usbh-hc" worker. The worker services the
+  core, runs completions (thread context) and unmasks the line. QEMU's DWC2 does not lower its line
+  for GAHBCFG.GlblIntrMsk, so the line is masked at the interrupt controller.
+* Mode: host mode is always forced (GUSBCFG.ForceHstMode, then up to 100 ms for GINTSTS.CurMod):
+  the ID pin cannot be trusted (see Hardware).
+* Root port: 50 ms reset, speed from HPRT0, HFIR for 60 MHz UTMI. `stop` aborts every transfer
+  (`-CZ_ESHUTDOWN`), runs the drivers' `disconnect`, releases the IRQ and powers the USB domain off.
+* **Split transactions are not implemented.** Full- and low-speed devices behind the high-speed hub
+  (keyboards, mice, most USB-serial adapters) are listed by `lsusb` as "not supported yet". High-speed
+  devices (the SR9900A, flash drives, most hubs) work. Isochronous transfers are not supported.
+
+## Stack (usbh_core.c, usbh_hub.c)
+* Enumeration runs in the "usbh" thread: a 100 ms debounce, then a port reset. Next come
+  GET_DESCRIPTOR(8) at address 0 (3 tries), SET_ADDRESS, the full device descriptor, and every
+  configuration (≤ 4 KiB). The stack picks **the first configuration a registered driver matches**
+  (that is why the SR9900A ends up in configuration 2), else configuration 1. Then come the strings
+  (manufacturer, product, serial) and SET_CONFIGURATION. Drivers are offered each interface
+  (alternate 0) in order; a driver may claim more (`cz_usbh_claim_intf`).
+* Class drivers: `cz_usbh_register_driver({ name, match, probe, disconnect })`. `match` must not do
+  I/O. `probe` runs in the "usbh" thread and may use the synchronous helpers (`cz_usbh_control`,
+  `cz_usbh_bulk`, `cz_usbh_set_interface`, `cz_usbh_clear_halt`, `cz_usbh_get_string`).
+  Completions of `cz_usbh_submit` run in the "usbh-hc" worker: no blocking there. On unplug,
+  every transfer completes with `-CZ_ESHUTDOWN` before `disconnect` runs.
+* Hub driver: powers all ports and keeps its status endpoint queued. On a change it clears the
+  change bits, removes the child on disconnect, and resets the port and enumerates on connect.
+  Children are removed before their hub.
+
+## CDC ECM (usbh_ecm.c)
+* Netdev `ethN` (N = slot 0..3). The slot is kept by MAC address: the same adapter comes back as the
+  same `ethN` after unplug, switch flips or `usbhost stop/start`. `cz_netdev_t.wired = true`.
+* MAC from the iMACAddress string. If it is missing or invalid, a stable locally administered one
+  (02:CE:…) is made from the serial number.
+* Probe: SET_INTERFACE(data, 0) then (data, alt with the bulk endpoints), then
+  SET_ETHERNET_PACKET_FILTER (directed + broadcast + all multicast).
+* Data: one Ethernet frame per bulk transfer. 2 RX transfers of 2048 bytes stay queued. TX copies
+  into one of 8 buffers, pads runts to 60 bytes and adds a ZLP after a multiple of wMaxPacketSize
+  (all 8 in flight: it waits up to 50 ms for one in the net thread, then drops with `-CZ_EBUSY`;
+  `usbhost` shows "tx full N (dropped D)"). A stalled bulk IN gets CLEAR_FEATURE(ENDPOINT_HALT); other
+  RX errors retry after 100 ms (no tight loop).
+* Link: NETWORK_CONNECTION notifications; SPEED_CHANGE is shown by `usbhost`. Without a notification
+  within 1 s, the link is assumed up. Every valid notification is applied. The interrupt endpoint
+  has no bInterval pacing (see the controller), and the SR9900A (like QEMU's usb-net) answers
+  **every** poll with the current state: NETWORK_CONNECTION and SPEED_CHANGE in turn. After 4
+  immediate answers (< 20 ms) in a row the next poll waits 50 ms, doubling up to 1 s, so such an
+  adapter is asked once a second and a cable change shows within 1 s. An answer that took its
+  time resets the pacing. The first 16 distinct notifications are logged (debug).
+  The SR9900A reports link down for the first 3.5 s while its PHY negotiates: repeated "down" is
+  normal, not a fault.
+* Default route: net/core prefers a wired interface with link and address over WiFi
+  ([net.md](net.md)).
+
+## Shell
+| Command | What |
+|---|---|
+| `lsusb [-v]` | Devices: address, VID:PID, speed, where (root or hub.port), names. `-v`: class, configuration, interfaces with the bound driver, endpoints |
+| `usbhost` | Switch position, role, host state, root port, counters, ECM adapters (link, speed, frames, errors) |
+| `usbhost start` / `stop` | Host mode on / off by hand (stops the console first) |
+| `usbhost check` | Re-read the switch; starts host mode when it is on Host |
+| `usbhost regs` | Core and channel registers, queue length |
+
+## Power
+* Host mode off: USB domain off, no interrupts (as before this module).
+* Host mode on, idle (link up, no traffic): NAK retry and interrupt-as-bulk run in the controller
+  and SOF is never unmasked. The one periodic cost is the ECM status poll of an adapter that
+  always answers (the SR9900A): one transfer per second. Measured in QEMU on the home screen:
+  101.8 wakeups/s without the USB network device, 103.6/s with it.
+* The USB PHY, the hub and the SR9900A stay powered while host mode runs. Suspend is not
+  implemented yet; switch to Slave to save power.
+
+## Tests
+* `tests/host/usb_host/run.sh`: descriptor walking on the SR9900A's configuration 2 (interface
+  boundaries, alternates, class descriptors, cut / lying lengths). Also strings, MAC parsing, hub
+  port speed. Then the ECM driver bound to that configuration against a scripted controller:
+  SET_INTERFACE / packet filter, MAC, `eth0` reuse, RX / TX (padding, ZLP flag, 8 buffers), stall
+  recovery, error retry, the TX wait for a free buffer (sent when one frees up, dropped after
+  50 ms), link notifications, the pacing of a status endpoint that always answers
+  (link down for seconds, then up; alternating notifications; junk), unplug.
+* `tests/host/usb_dwc2/run.sh` (`t_role`): device mode refuses a core owned by the host stack;
+  the switch on Host at start (switch probe, `-EBUSY`, ID event, device mode never forced); a
+  flip while running (an ID pin change is only logged; the suspend is reported as a lost PC).
+* `tests/integration/test_usbhost.py` (`-k usbhost`). `usbhost.lan`: QEMU `usb-hub` + `usb-net`
+  (CDC ECM, slirp) → enumeration, `eth0` DHCP, default route, ping, `usbhost stop` / `start`.
+  `usbhost.idle`: without a device the controller is off after boot.
+* By hand: `czrun.py --qemu-arg=-netdev --qemu-arg=user,id=u0 --qemu-arg=-device
+  --qemu-arg=usb-net,netdev=u0` (QEMU adds a hub of its own), then `lsusb -v`, `usbhost`,
+  `ifconfig`, `http http://10.0.2.2:PORT/...` (5 MB at about 39 MB/s in QEMU).
+* `tests/hwmode/run.py` with a `-D CZ_FORCE_PLATFORM_HW` build: the switch probe finds no hub
+  (Slave), host mode stays off, and `usbhost start/stop/regs` work without a device. With
+  `usb-hub` + `usb-net` added to its QEMU command line, the probe finds the hub (Host) and `eth0`
+  gets an address: the hardware path end to end.
+
+## On the device (2026-12-19)
+Checked with the board's GL852G and SR9900A (see "実機の記録" in [HW_BRINGUP.md](../HW_BRINGUP.md)):
+the switch probe in both positions, Slave → Host with the console on and back, enumeration at high
+speed (hub `05e3:0610`, 4 ports, multi TT; SR9900A configuration 2), ECM notifications, link up at
+100 Mbit/s, DHCP, the default route switching to `eth0` and back to `wlan0`, ping from a PC (0 %
+loss, 1.2 ms; 1500-byte frames and fragmented 4000-byte pings), TCP to the SSH server.
+
+Throughput (100BASE-TX, a PC on the same LAN):
+
+| Test | Result |
+|---|---|
+| Download, `http` of 32 MiB from the PC | **11.56 MB/s** (2.83 s; 94.7 Mbit/s, the line rate) |
+| TCP echo (`tcpecho`; the PC sends 32 MiB and reads it back at the same time) | **8.0 MiB/s each way** (67 Mbit/s in both directions at once). Before the TX wait: 0.55 MiB/s, 505 frames dropped |
+| Ping during the echo | 1.4 ms average, 0 % loss |
+
+Not checked yet: send-only throughput, the current drawn in host mode, other ECM adapters on the USB-A port,
+Slave → Host with the console off, and a sleeping PC on Slave (one re-enumeration expected).

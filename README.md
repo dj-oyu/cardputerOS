@@ -42,6 +42,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, System | ✅ |
 | Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on | ✅ |
+| Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
 | SSH | SSH server (ed25519 public key and password login) and SSH client (app and `ssh` command) | ✅ server |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
@@ -190,7 +191,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, SSH, music) |
+| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, wired LAN, SSH, music) |
 | [docs/BUILD.md](docs/BUILD.md) | Building, running, testing |
 | [docs/FLASHING.md](docs/FLASHING.md) | Installing on the device |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | What to check on the device and in what order, plus the device notes (Japanese) |

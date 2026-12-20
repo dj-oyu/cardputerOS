@@ -12,6 +12,9 @@ mounts the FAT partition, the user copies an update package to it and ejects, an
 package (`services/update`). Or it is a **USB serial port** with a shell on it (CDC ACM, see below):
 `tools/czterm.py` on the PC runs commands, fetches logs, uploads files and installs kernels with a
 trial boot, without touching the SD card. One function at a time: the USB drive pauses the console.
+With the switch on **Host** the port belongs to the board's USB hub instead (wired LAN, USB-A): the
+USB host stack takes the controller and the device functions here return `-EBUSY`. See
+[usb-host.md](usb-host.md).
 
 ## Files
 | File | What |

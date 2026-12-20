@@ -30,6 +30,13 @@
 #define TAG "dwc2"
 
 extern int cz_udc_register_driver(const cz_udc_driver_t *drv) DWC2_WEAK_REF;
+/* Host/Slave role manager (dwc2_host.c): the controller has one owner. */
+extern int  dwc2_role_take(int role) DWC2_WEAK_REF;
+extern void dwc2_role_give(int role) DWC2_WEAK_REF;
+extern void dwc2_role_id_event(bool host_side) DWC2_WEAK_REF;
+extern void dwc2_role_host_lost(void) DWC2_WEAK_REF;
+extern int  dwc2_switch_probe(void) DWC2_WEAK_REF;
+#define DWC2_ROLE_DEVICE 1          /* CZ_USBH_ROLE_DEVICE (cz/usb_host.h) */
 
 /* ---- tunables ----------------------------------------------------------------- */
 #define RX_FIFO_WORDS    2048u      /* 8 KiB: 15 HS packets of OUT buffering       */
@@ -79,6 +86,7 @@ static struct {
     /* life cycle */
     bool  started, powered, connected, configured, suspended, reset_pending;
     bool  bvalid_override, force_fs, caps_valid;
+    bool  host_side;        /* start refused: the switch is on Host           */
     int   speed;
     u8    address;
     u32   gen;              /* ++ on every bus reset / disconnect / stop       */
@@ -948,6 +956,18 @@ static void on_enum_done(void)
         d.ops->reset(d.ctx, d.speed);
 }
 
+/* The PC went away (suspend, disconnect).  Maybe the Host/Slave switch moved
+ * to Host and the port now belongs to the board's hub: the ID pin does not
+ * tell (dwc2_priv.h), so the role manager looks for the hub. */
+static void host_lost(const char *why)
+{
+    u32 otg = dwc2_rd(DWC2_GOTGCTL);
+    CZ_LOGI(TAG, "%s: ID pin %s (GOTGCTL %08x)", why, (otg & GOTGCTL_CONID_B) ? "high" : "low", otg);
+    if (dwc2_role_host_lost)
+        dwc2_role_host_lost();
+}
+
+
 static void on_disconnect(const char *why)
 {
     if (!d.connected && !d.reset_pending)
@@ -962,6 +982,7 @@ static void on_disconnect(const char *why)
     flush_done();
     if (d.ops && d.ops->disconnect)
         d.ops->disconnect(d.ctx);
+    host_lost(why);
 }
 
 static void on_suspend(void)
@@ -977,6 +998,7 @@ static void on_suspend(void)
     d.suspends++;
     if (d.ops && d.ops->suspend)
         d.ops->suspend(d.ctx);
+    host_lost("suspend");
 }
 
 static void on_resume(void)
@@ -1047,6 +1069,11 @@ static void handle(u32 sts)
     if (sts & GINT_SESSREQINT) {
         d.sessions++;
         CZ_LOGI(TAG, "VBUS detected (new session)");
+    }
+    if (sts & GINT_CONIDSTSCHNG) {
+        dwc2_wr(DWC2_GINTSTS, GINT_CONIDSTSCHNG);
+        u32 otg = dwc2_rd(DWC2_GOTGCTL);        /* for the log only: see dwc2_priv.h */
+        CZ_LOGI(TAG, "ID pin changed: %s (GOTGCTL %08x)", (otg & GOTGCTL_CONID_B) ? "high" : "low", otg);
     }
     if (sts & GINT_OTGINT) {
         u32 o = dwc2_rd(DWC2_GOTGINT);
@@ -1216,6 +1243,18 @@ static int core_bringup(void)
         if ((r = core_reset()))
             return r;
     }
+    /* Host/Slave switch: on Host the port is wired to the board's USB hub,
+     * not to a PC.  dwc2_host.c looks for the hub before device mode is
+     * forced (the power-on state has no force bits). */
+    if (dwc2_switch_probe && dwc2_role_id_event) {
+        d.step = "switch";
+        int sw = dwc2_switch_probe();
+        if (sw == 1) {
+            CZ_LOGI(TAG, "USB switch is on Host: the port belongs to the hub");
+            d.host_side = true;
+            return -CZ_EBUSY;
+        }
+    }
     u = dwc2_rd(DWC2_GUSBCFG);
     u &= ~(GUSBCFG_FORCEHOSTMODE | GUSBCFG_HNPCAP | GUSBCFG_SRPCAP | GUSBCFG_TOUTCAL_MASK |
            GUSBCFG_USBTRDTIM_MASK);
@@ -1295,7 +1334,7 @@ static int core_bringup(void)
     dwc2_wr(DWC2_GOTGINT, 0xFFFFFFFFu);
     dwc2_wr(DWC2_GINTSTS, 0xFFFFFFFFu);
     set_gintmsk(GINT_USBRST | GINT_ENUMDONE | GINT_USBSUSP | GINT_WKUPINT | GINT_OTGINT |
-                GINT_SESSREQINT | GINT_RXFLVL | GINT_IEPINT | GINT_OEPINT);
+                GINT_SESSREQINT | GINT_RXFLVL | GINT_IEPINT | GINT_OEPINT | GINT_CONIDSTSCHNG);
     ep0_arm_out(false);
     d.step = "ok";
     return 0;
@@ -1325,13 +1364,21 @@ static int dwc2_start(const cz_usb_gadget_ops_t *ops, void *ctx)
         return -CZ_EBUSY;
     if (!ops)
         return -CZ_EINVAL;
+    if (dwc2_role_take && dwc2_role_take(DWC2_ROLE_DEVICE)) {
+        CZ_LOGI(TAG, "the controller is in host mode (USB switch on Host)");
+        return -CZ_EBUSY;
+    }
     if (!d.worker) {
         /* gadget callbacks (mass storage: SD I/O) run on this stack */
         d.worker = cz_thread_create("usb-dwc2", worker_main, NULL, 32 * 1024, CZ_PRIO_HIGH);
-        if (!d.worker)
+        if (!d.worker) {
+            if (dwc2_role_give)
+                dwc2_role_give(DWC2_ROLE_DEVICE);
             return -CZ_ENOMEM;
+        }
     }
     reset_soft_state();
+    d.host_side = false;
     int r = core_bringup();
     if (r) {
         d.last_err = r;
@@ -1341,6 +1388,10 @@ static int dwc2_start(const cz_usb_gadget_ops_t *ops, void *ctx)
             wr_mask(DWC2_GUSBCFG, GUSBCFG_FORCEDEVMODE, 0);
         }
         power_off();
+        if (dwc2_role_give)
+            dwc2_role_give(DWC2_ROLE_DEVICE);
+        if (d.host_side && dwc2_role_id_event)
+            dwc2_role_id_event(true);           /* start the host side instead */
         return r;
     }
     d.last_err = 0;
@@ -1405,6 +1456,8 @@ static void dwc2_stop(void)
     cz_irq_unregister(CZ_IRQ_USB);
     power_off();
     d.ops = NULL;
+    if (dwc2_role_give)
+        dwc2_role_give(DWC2_ROLE_DEVICE);
     CZ_LOGI(TAG, "stopped (irqs %u, resets %u, setups %u, errors %u, in %llu B, out %llu B)",
             d.irqs, d.resets, d.setups, d.errors, (unsigned long long)d.in_bytes,
             (unsigned long long)d.out_bytes);

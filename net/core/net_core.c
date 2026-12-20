@@ -180,6 +180,23 @@ static err_t ni_linkoutput(struct netif *nif, struct pbuf *p)
     return ERR_OK;
 }
 
+/* Default route: an interface with link and an address, a wired one before
+ * WiFi (registration order otherwise).  Without any, keep the current one. */
+static void pick_default(void)
+{
+    net_if_t *best = NULL;
+    for (net_if_t *ni = ifs; ni; ni = ni->next) {
+        if (!ni->link || ip4_addr_isany_val(*netif_ip4_addr(&ni->nif)))
+            continue;
+        if (!best || (ni->dev->wired && !best->dev->wired))
+            best = ni;
+    }
+    if (best && netif_default != &best->nif) {
+        netif_set_default(&best->nif);
+        CZ_LOGI(NET_TAG, "default route via %s", best->dev->name);
+    }
+}
+
 static void ni_status_cb(struct netif *nif)
 {
     net_if_t *ni = nif->state;
@@ -198,6 +215,7 @@ static void ni_status_cb(struct netif *nif)
     } else {
         CZ_LOGI(NET_TAG, "%s: address released", ni->dev->name);
     }
+    pick_default();
     cz_waitq_wake_all(&net_ip_wq);
 }
 
@@ -354,6 +372,7 @@ static void apply_link(net_if_t *ni)
     } else {
         CZ_LOGI(NET_TAG, "%s: link down", ni->dev->name);
         netif_set_link_down(&ni->nif);
+        pick_default();
         ni->link_down_ms = cz_time_ms();
         if (!ni->link_down_ms)
             ni->link_down_ms = 1;
@@ -564,6 +583,7 @@ int cz_net_info(cz_netinfo_t *info)
     memcpy(info->mac, ni->dev->mac, 6);
     info->rx_packets = ni->rx_frames;
     info->tx_packets = ni->tx_frames;
+    info->wired = ni->dev->wired;
     return 0;
 }
 

@@ -23,6 +23,9 @@ A bare-metal (Circle based) boot splash that drives the LCD is in `tools/cache/r
 | Bluetooth | same chip | PL011 UART0 on GPIO30-33 ALT3 (CTS/RTS) | patch `BCM43430B0.hcd`/`BCM4343A2.hcd` (bluez-firmware), reset via firmware expander GPIO |
 | SD card | | SDHOST on GPIO48-53 ALT0 | FAT32 boot partition |
 | Debug UART | mini UART | GPIO14 TX / GPIO15 RX, 115200 | `enable_uart=1` |
+| USB switch | SW2 `USB_SW` + FSW7227 mux | CM0 USB (DWC_otg, IRQ 9) | **Slave**: right USB-C (device mode). **Host** (green LED on): the hub, and Q4 grounds the CM0's ID pin (`USB_OTG`). No GPIO reads the switch, and `GOTGCTL.ConIDSts` does not follow it on the device; the OS looks for the hub instead. See [modules/usb-host.md](modules/usb-host.md) |
+| USB hub | Genesys GL852G, 4 ports | upstream = CM0 USB on Host; `RST#` = `PYG3_KB&HUB_RST` (m5ioe1, shared with the keyboard reset) | self-powered (VSYS_3V3). Port 1 = SR9900A, 2 = USB-A, 3 = left USB-C, 4 = HAT P0/P1 |
+| Wired LAN | CoreChips SR9900A (0fe6:9900), 100BASE-TX, RJ45 | hub port 1 | configuration 2 = CDC ECM (configuration 1 = vendor RTL8152-style protocol); always powered |
 
 I2C1 = BSC1 controller on GPIO2 (SDA) / GPIO3 (SCL), 100 kHz.
 

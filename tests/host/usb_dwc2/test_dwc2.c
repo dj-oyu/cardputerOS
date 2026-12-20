@@ -109,6 +109,36 @@ int cz_irq_register(int irq, cz_irq_handler_t h, void *arg)
 }
 void cz_irq_unregister(int irq) { CHECK(irq == CZ_IRQ_USB, "irq %d", irq); irq_fn = NULL; }
 
+/* the host stack's role manager (drivers/usb/dwc2_host.c) */
+static int role_owner, role_refuse, id_events;
+int dwc2_role_take(int role)
+{
+    if (role_refuse || (role_owner && role_owner != role))
+        return -CZ_EBUSY;
+    role_owner = role;
+    return 0;
+}
+void dwc2_role_give(int role)
+{
+    CHECK(role_owner == role, "role %d given back by %d", role_owner, role);
+    role_owner = 0;
+}
+void dwc2_role_id_event(bool host_side)
+{
+    CHECK(host_side, "ID event without host side");
+    id_events++;
+}
+/* dwc2_host.c's switch probe: host mode + port power, is the board's hub
+ * there?  The model has no host side: "switch on Host" = M.id_low. */
+static int probes, lost_events;
+void dwc2_role_host_lost(void) { lost_events++; }
+int dwc2_switch_probe(void)
+{
+    probes++;
+    CHECK(M.powered && !(M.gusbcfg & GUSBCFG_FORCEDEVMODE), "probe: core not powered / forced device");
+    return M.id_low ? 1 : 0;
+}
+
 static const cz_udc_driver_t *registered;
 int cz_udc_register_driver(const cz_udc_driver_t *drv)
 {
@@ -469,6 +499,7 @@ static void fresh(void)
     dwc2_test_reset_state();
     irq_fn = NULL;
     mbox_err = 0;
+    role_owner = role_refuse = id_events = probes = lost_events = 0;
     now_us += 1000000;
 }
 
@@ -596,7 +627,8 @@ static void t_start_failures(void)
     t0 = now_us;
     u32 irqs = irq_calls, steps = worker_steps;
     CHECK(start() == -CZ_ENODEV, "host-only core");
-    CHECK(now_us - t0 <= 200000, "host-only start took %llu us", (unsigned long long)(now_us - t0));
+    /* 150 ms ID pin poll (Host/Slave switch, Slave here) + the device-mode wait */
+    CHECK(now_us - t0 <= 300000, "host-only start took %llu us", (unsigned long long)(now_us - t0));
     CHECK(!M.powered && !irq_fn, "host-only: powered %d irq %p", M.powered, (void *)irq_fn);
     CHECK(M.gahbcfg == 0 && M.gintmsk == 0 && !(M.gusbcfg & GUSBCFG_FORCEDEVMODE),
           "host-only: core not quiet (GAHBCFG %08x GINTMSK %08x)", M.gahbcfg, M.gintmsk);
@@ -1212,6 +1244,47 @@ static void t_initcall(void)
     CHECK(!M.powered || st().started == false, "init does not power the controller");
 }
 
+/* The board's Host/Slave switch: on Host the controller belongs to the USB
+ * host stack (ID pin low); the device driver must not take it. */
+static void t_role(void)
+{
+    fresh();
+    role_refuse = 1;
+    CHECK(start() == -CZ_EBUSY, "start while the host stack owns the core");
+    CHECK(!M.powered && !irq_fn && role_owner == 0, "role refused: powered %d", M.powered);
+    no_violations("role refused");
+
+    fresh();
+    M.id_low = true;
+    CHECK(start() == -CZ_EBUSY, "start with the switch on Host");
+    CHECK(probes == 1, "switch probed once (%d)", probes);
+    CHECK(!M.powered && !irq_fn && role_owner == 0, "switch on Host: powered %d owner %d", M.powered,
+          role_owner);
+    CHECK(id_events == 1, "host side told once (%d)", id_events);
+    CHECK(st().last_start_error == -CZ_EBUSY && !strcmp(st().last_start_step, "switch"),
+          "status step %s", st().last_start_step);
+    CHECK(!(M.gusbcfg & GUSBCFG_FORCEDEVMODE), "device mode forced with the switch on Host");
+    no_violations("switch on Host");
+
+    /* flipped while the console runs: the PC is gone (suspend); the ID pin
+     * is only logged (it is not reliable on the board) */
+    fresh();
+    enumerate(true);
+    CHECK(role_owner == 1 && id_events == 0 && lost_events == 0, "device role while running");
+    host_id(true);
+    pump();
+    CHECK(id_events == 0 && lost_events == 0, "ID change acted on (%d/%d)", id_events, lost_events);
+    host_suspend();
+    pump();
+    CHECK(lost_events == 1 && id_events == 0, "PC gone reported once (%d)", lost_events);
+    UDCV(D->stop());
+    pump();
+    CHECK(role_owner == 0 && !M.powered, "role given back at stop");
+    host_id(false);
+    CHECK(start() == 0 && role_owner == 1, "start again on Slave");
+    no_violations("switch flip");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -1228,6 +1301,7 @@ int main(int argc, char **argv)
     t_reset_during_transfer();
     t_bus_events();
     t_stop_restart();
+    t_role();
     t_full_speed();
     t_shell();
     fresh();

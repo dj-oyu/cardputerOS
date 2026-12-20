@@ -42,6 +42,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続 | ✅ |
+| 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
 | Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング、A2DP ヘッドホンへの音声出力 | ✅ 検索まで |
 | SSH | SSH サーバー（ed25519 公開鍵・パスワード認証）と SSH クライアント（アプリ・`ssh` コマンド） | ✅ サーバー |
 | Python | Python 3（MicroPython 1.29）の REPL とスクリプト。`/sd` のファイル、`json` `re` `hashlib` `asyncio` など | ✅ |
@@ -177,7 +178,7 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、シェル、Python、設定、WiFi、SSH、音楽） |
+| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、シェル、Python、設定、WiFi、有線 LAN、SSH、音楽） |
 | [docs/BUILD.md](docs/BUILD.md) | ビルド・実行・テスト |
 | [docs/FLASHING.md](docs/FLASHING.md) | 実機への書き込み |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | 実機で確認する項目と順番、実機の記録 |

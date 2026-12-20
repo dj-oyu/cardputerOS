@@ -400,7 +400,7 @@ u32 dwc2_rd(u32 off)
     case DWC2_GOTGCTL: {
         bool ovr = (M.gotgctl & GOTGCTL_BVALOEN) != 0;
         bool b = ovr ? (M.gotgctl & GOTGCTL_BVALOVAL) != 0 : M.vbus;
-        return (M.gotgctl & (GOTGCTL_BVALOEN | GOTGCTL_BVALOVAL)) | GOTGCTL_CONID_B |
+        return (M.gotgctl & (GOTGCTL_BVALOEN | GOTGCTL_BVALOVAL)) | (M.id_low ? 0 : GOTGCTL_CONID_B) |
                (b ? GOTGCTL_BSESVLD | GOTGCTL_ASESVLD : 0);
     }
     case DWC2_GOTGINT: return M.gotgint;
@@ -527,7 +527,8 @@ void dwc2_wr(u32 off, u32 v)
         return;
     case DWC2_GINTSTS:
         M.gintsts &= ~(v & (GINT_USBRST | GINT_ENUMDONE | GINT_USBSUSP | GINT_ERLYSUSP |
-                            GINT_WKUPINT | GINT_SESSREQINT | GINT_MODEMIS | GINT_SOF));
+                            GINT_WKUPINT | GINT_SESSREQINT | GINT_MODEMIS | GINT_SOF |
+                            GINT_CONIDSTSCHNG));
         return;
     case DWC2_GINTMSK:
         if (v & GINT_SOF)
@@ -741,6 +742,13 @@ void host_enum_done(int hs)
 
 void host_suspend(void) { M.dsts |= DSTS_SUSPSTS; M.gintsts |= GINT_USBSUSP; }
 void host_resume(void) { M.dsts &= ~DSTS_SUSPSTS; M.gintsts |= GINT_WKUPINT; }
+
+void host_id(bool low)
+{
+    if (M.id_low != low)
+        M.gintsts |= GINT_CONIDSTSCHNG;
+    M.id_low = low;
+}
 
 void host_vbus(bool on)
 {

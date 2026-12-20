@@ -31,6 +31,14 @@ Owner: net agent. Paths: `net/core/**`, `include/cz/net.h`, `third_party/lwip/**
 * **Auto SNTP**: on the first lease a background SNTP sync (`net.ntp_server`, default
   `pool.ntp.org`, disable with `net.ntp_auto=0`) sets wall clock + RTC, then stops
   (gives up after 30 s, retried on the next lease).
+* **Default route**: lwIP's default netif is the first registered netdev until one gets an
+  address. After that, on every address or link change, `pick_default()` chooses an interface with
+  link and address. A **wired** one (`cz_netdev_t.wired`, set by the USB Ethernet driver
+  `eth0`..) wins over WiFi; the change is logged ("default route via eth0"). `cz_net_info()`
+  reports the default interface, and `cz_netinfo_t.wired` says whether it is wired (home screen and
+  status bar).
+* **USB Ethernet**: CDC ECM adapters on the USB host side, including the board's SR9900A wired LAN,
+  register as `eth0`..`eth3` ([usb-host.md](usb-host.md)).
 * **PV NIC** (`pv_net.c`, `pv_netring.h`): registered as `pv0` on `CZ_PLATFORM_EMU` when
   the host announces `CZPV_F_NET`. Frames over the `czpv_net` rx/tx rings exactly per
   `include/cz/pv.h` (slot = u32 LE length + frame; geometry defaults to the ABI

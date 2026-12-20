@@ -14,6 +14,9 @@ typedef struct cz_netdev {
     int  (*tx)(struct cz_netdev *dev, const void *frame, size_t len);
     void *priv;
     void *stack_priv;                 /* owned by the network stack */
+    /* Addition: wired Ethernet (USB).  The default route prefers a wired
+     * interface with an address over WiFi (see cz_net_info). */
+    bool wired;
 } cz_netdev_t;
 int  cz_netdev_register(cz_netdev_t *dev);
 /* Drivers call these (thread context, or from IRQ via a deferred queue). */
@@ -26,6 +29,7 @@ typedef struct {
     u32  ip, netmask, gw, dns;   /* network byte order */
     u8   mac[6];
     u64  rx_packets, tx_packets;
+    bool wired;           /* addition: the default interface is wired (USB Ethernet) */
 } cz_netinfo_t;
 int  cz_net_info(cz_netinfo_t *info);
 void cz_ip_to_str(u32 ip_be, char out[16]);

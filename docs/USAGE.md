@@ -67,6 +67,7 @@ Most useful commands (all of them: `help`):
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
+| USB host, wired LAN | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`) |
 | System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
@@ -131,6 +132,8 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `time.seconds` | 0 | show seconds in the home-screen clock and the status bar (Settings > Date & time > *Show seconds*) |
 | `ui.status_rssi` | 0 | show the WiFi signal in dBm next to the bars in the status bar (Settings > Display > *WiFi signal in dBm*) |
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
+| `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
+| `usb.host` | 1 | USB host mode (wired LAN, USB-A) when the USB switch is on Host at boot |
 
 ## WiFi
 
@@ -144,9 +147,30 @@ wifi connect "MyNetwork" "secret"
 ifconfig
 ```
 
+## Wired LAN (USB host mode)
+
+The Cardputer Zero's RJ45 port is a USB Ethernet chip on the internal USB hub. The hub's other ports
+are the USB-A port, the left USB-C port and the HAT connector.
+
+1. Set the **USB switch to Host** (the green light comes on) and plug in the LAN cable. The switch
+   is read at power-on. With the USB serial console on (`usb.console=1`), a later move is noticed
+   by itself; otherwise run `usbhost check` in the Terminal app (or restart).
+2. The adapter appears as `eth0` and gets an address by DHCP: `ifconfig`. It takes about 8 seconds
+   after the switch moves (most of it is the cable negotiating). A wired connection is preferred
+   over WiFi for outgoing traffic. SSH works over it like over WiFi.
+3. `lsusb` lists what is on the hub, and `usbhost` shows the state (link, speed, frames, errors).
+
+With the switch on Host the right USB-C port is not connected: no USB drive, no USB serial console.
+Moving the switch back to Slave stops host mode and brings the console back if it was on. With the
+console on, a computer that goes to sleep sees the Cardputer disconnect and reconnect once: the
+Cardputer checks whether the switch moved to Host. Other
+USB Ethernet adapters of the CDC ECM kind work on the USB-A port as well. Keyboards, mice and other
+full/low-speed devices are listed but not supported yet. While host mode runs, the hub and the LAN
+chip are powered: set the switch to Slave when you do not need them, to save battery.
+
 ## SSH
 
-With WiFi connected, log in from a computer:
+With WiFi or wired LAN connected, log in from a computer:
 
 ```sh
 ssh cardputer@<ip-address>          # password = ssh.password (default "cardputer")
