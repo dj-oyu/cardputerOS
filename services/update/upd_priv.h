@@ -13,6 +13,8 @@
 #define UPD_OSTXT     "/sd/os.txt"
 #define UPD_TRYBOOT   "/sd/tryboot.txt"
 #define UPD_CONFIG    "/sd/config.txt"
+#define UPD_LINUX_CFG "/sd/linux.txt"
+#define UPD_LINUX_KRN "/sd/linux/kernel8.img"
 #define UPD_PKGDIR    "/sd/update"
 #define UPD_APPLIED   "/sd/update/applied"
 #define UPD_ECANCEL   4                 /* -UPD_ECANCEL: cancelled by the progress callback */

@@ -314,3 +314,37 @@ static int cmd_usb(cz_tty_t *t, int argc, char **argv)
     return 2;
 }
 CZ_SHELL_CMD(usb, "usb [status|drive|stop|app|console on|off] - USB drive / serial console for a PC", cmd_usb);
+
+/* ---- boot (M6 multiboot) ------------------------------------------------------------ */
+static int boot_status(cz_tty_t *t)
+{
+    cz_multiboot_info_t i;
+    cz_multiboot_info(&i);
+    cz_tty_printf(t, "linux.txt:    %s\n", i.linux_cfg_ok ? "present (/sd/linux.txt)" : "missing");
+    cz_tty_printf(t, "linux kernel: %s\n", i.linux_kernel_ok ? "present (/sd/linux/kernel8.img)" : "missing");
+    cz_tty_printf(t, "tryboot:      %s%s%s\n", i.tryboot_ok ? "available" : "NOT available",
+                  i.tryboot_ok ? "" : " - ", i.tryboot_ok ? "" : i.why);
+    cz_tty_printf(t, "trial state:  %s\n", i.trial_pending ? "PENDING (commit before switching)" : "clean");
+    cz_tty_printf(t, "ready:        %s\n",
+                  (i.linux_cfg_ok && i.linux_kernel_ok && i.tryboot_ok && !i.trial_pending)
+                      ? "yes (`boot linux`)" : "no");
+    return 0;
+}
+
+static int cmd_boot(cz_tty_t *t, int argc, char **argv)
+{
+    const char *sub = argc > 1 ? argv[1] : "status";
+    if (!strcmp(sub, "status"))
+        return boot_status(t);
+    if (!strcmp(sub, "linux")) {
+        char err[128] = "";
+        cz_tty_printf(t, "boot: arming one-shot tryboot into Linux (power cycle returns to CardputerOS)...\n");
+        cz_shell_sleep(t, 200);
+        int r = cz_boot_linux(err, sizeof(err));
+        cz_tty_printf(t, "boot: %s (%d)\n", err[0] ? err : "failed", r);
+        return 1;
+    }
+    cz_tty_printf(t, "usage: boot [status | linux]\n");
+    return 2;
+}
+CZ_SHELL_CMD(boot, "boot [status|linux] - multiboot status or one-shot boot into Linux", cmd_boot);

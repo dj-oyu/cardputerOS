@@ -23,7 +23,9 @@ MBR, partition 1 = FAT32 LBA (type 0x0C) starting at **LBA 2048 (1 MiB)**, to th
 volume label `CARDPUTER`, 2 KiB clusters at 256 MiB. Mounted by the storage module at `/sd`.
 
 ```
-/bootcode.bin /start_cd.elf /fixup_cd.dat /start.elf /fixup.dat /LICENCE.broadcom   GPU firmware
+/bootcode.bin /start_cd.elf /fixup_cd.dat /start.elf /fixup.dat /start_x.elf /fixup_x.dat
+               /LICENCE.broadcom   GPU firmware (with `start_x=1` in config.txt the full
+               VPU firmware start_x.elf boots: hardware H.264 decode, see docs/modules/vc.md)
 /config.txt /kernel8.img /README.txt
 /firmware/brcm/brcmfmac43436s-sdio.bin  brcmfmac43436s-sdio.txt  brcmfmac43436s-sdio.nolpo.txt
                brcmfmac43436-sdio.bin   brcmfmac43436-sdio.txt   brcmfmac43436-sdio.nolpo.txt  brcmfmac43436-sdio.clm_blob
@@ -48,7 +50,9 @@ trying 43436, then 43436s, then 43430; BT loads `/sd/firmware/brcm/<name>.hcd`. 
 (`BCM43430A1`, `BCM43430B0`, `BCM4343A2`).
 
 ## config.txt highlights
-`arm_64bit=1`, `kernel=kernel8.img`, `gpu_mem=16` + `start_cd.elf`/`fixup_cd.dat`, `enable_uart=1`
+`arm_64bit=1`, `kernel=kernel8.img`, `gpu_mem=64` + `start_x=1` (the full VPU firmware
+`start_x.elf`/`fixup_x.dat`: VideoCore RAM 0x1C000000-0x20000000, ARM RAM ends at 0x1C000000 -
+H.264 and the VCHIQ transport need it; see docs/modules/vc.md), `enable_uart=1`
 (mini UART console GPIO14/15; pins core clock), `core_freq=250`/`core_freq_min=250` (fixed APB clock
 for SPI0/BSC1/mini UART dividers), `arm_freq=1000`, `arm_freq_min=600`, `force_turbo=0`,
 `initial_turbo=10`, `disable_splash=1`, `boot_delay=0`, `force_eeprom_read=0`, `ignore_lcd=1`,

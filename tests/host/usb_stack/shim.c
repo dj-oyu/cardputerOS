@@ -58,7 +58,7 @@ void *cz_memalign(size_t a, size_t n)
 
 /* ------------------------------------------------------------- logging */
 int sh_warns;
-char sh_last_warn[256];
+char sh_last_warn[512];
 void cz_log(int level, const char *tag, const char *fmt, ...)
 {
     char buf[256];

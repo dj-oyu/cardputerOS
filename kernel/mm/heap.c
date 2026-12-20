@@ -337,7 +337,8 @@ void cz_heap_init(void)
         ram = hw ? CZ_DMA_BASE + CZ_DMA_SIZE : CZ_PV_BASE + CZ_PV_SIZE;   /* mailbox failed: be conservative */
     if (ram < CZ_DMA_BASE + CZ_DMA_SIZE || (!hw && ram < CZ_PV_BASE + CZ_PV_SIZE))
         cz_panic("ARM RAM is only %u MiB: the DMA pool (0x%lx) would be in GPU memory; "
-                 "set gpu_mem=16 in config.txt", (unsigned)(ram >> 20), (unsigned long)CZ_DMA_BASE);
+                 "set gpu_mem=64 (max) and start_x=1 in config.txt", (unsigned)(ram >> 20),
+                 (unsigned long)CZ_DMA_BASE);
     memset(&layout, 0, sizeof(layout));
     layout.ram_size = ram;
     layout.image_start = (uintptr_t)__image_start;

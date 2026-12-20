@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Formal verification runner (Quint state-machine checks + CBMC C bounded model checks).
+# Runs identically in local WSL Ubuntu and GitHub Actions CI.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+
+echo "==> [1/6] Quint: A/B slot + tryboot + M4 Linux multiboot power-loss model"
+quint run "$DIR/ab_boot.qnt" --main=ab_boot --invariant=inv_never_bricked --max-steps=30 --max-samples=2000 --verbosity=1
+
+echo "==> [2/6] Quint: VCHIQ slot-queue ring & doorbell wakeup model"
+quint run "$DIR/vchiq_ring.qnt" --main=vchiq_ring --invariant=inv_all --max-steps=40 --max-samples=2000 --verbosity=1
+
+echo "==> [3/6] Quint: MMAL generic pipeline, tunnel & DMA buffer ownership model"
+quint run "$DIR/mmal_pipeline.qnt" --main=mmal_pipeline --invariant=inv_all --max-steps=40 --max-samples=2000 --verbosity=1
+
+echo "==> [4/6] CBMC: ARM/GPU memory map & bus-address safety harness"
+cbmc "$DIR/cbmc_addr_harness.c" --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check
+
+echo "==> [5/6] CBMC: VCHIQ slot framing, PADDING & wrap-around arithmetic harness"
+cbmc "$DIR/cbmc_vc_framing.c" --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check
+
+echo "==> [6/6] CBMC: 320x170 RGB565 video letterbox & fill-crop geometry harness"
+cbmc "$DIR/cbmc_video_frame.c" --bounds-check --pointer-check --signed-overflow-check --unsigned-overflow-check
+
+echo "FORMAL_VERIFICATION_OK"

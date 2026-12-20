@@ -8,7 +8,9 @@ linking and booting.  So this driver:
   * discovers modules: every directory holding a `module.json` file
     (nested modules are allowed; a parent module never compiles the files of a
     nested module),
-  * compiles each module's .c/.S files into build/<variant>/obj/...,
+  * compiles each module's .c/.cpp/.S files into build/<variant>/obj/...
+    (.cpp with $(CROSS)g++: -std=c++17 freestanding against include/cpp,
+    see BASE_CXXFLAGS),
   * archives every module that compiled cleanly into lib<module>.a,
   * links all archives with --whole-archive (so initcall/app/shell-command
     sections are kept and strong symbols override the weak stubs in
@@ -17,7 +19,8 @@ linking and booting.  So this driver:
 
 module.json (all keys optional):
   {
-    "cflags":  ["-DFOO=1"],          extra flags for this module only
+    "cflags":  ["-DFOO=1"],          extra flags for this module only (C, C++, .S)
+    "cxxflags": ["-Wno-x"],          extra flags for this module's .cpp files only
     "include": ["third_party/lwip/src/include"],  extra -I (repo relative)
     "exclude": ["host/*", "*_test.c"],            fnmatch on module-relative path
     "sources": ["a.c", "b.S"],        explicit list instead of auto discovery
@@ -60,6 +63,7 @@ SKIP_DIR_NAMES = {"host", "tests", ".git", "build"}
 
 CROSS = os.environ.get("CROSS", "aarch64-elf-")
 CC = CROSS + "gcc"
+CXX = os.environ.get("CXX", CROSS + "g++")
 AR = CROSS + "ar"
 OBJCOPY = CROSS + "objcopy"
 SIZE = CROSS + "size"
@@ -79,6 +83,27 @@ BASE_CFLAGS = ARCH_FLAGS + [
     "-D__CARDPUTER_OS__=1",
 ]
 BASE_ASFLAGS = ARCH_FLAGS + ["-g", "-D__ASSEMBLY__", "-D__CARDPUTER_OS__=1"]
+
+# C++17 modules: the same freestanding core as BASE_CFLAGS but g++ with
+# -std=c++17 and no exceptions/RTTI/static-initialization overhead; no
+# libstdc++ runtime is linked (kernel/hal/cpprt.cpp provides what little the
+# code can reference).  Standard headers come from include/cpp, which is only
+# searched for .cpp compiles, so C modules stay byte-for-byte unchanged.
+BASE_CXXFLAGS = [
+    "-mcpu=cortex-a53+nocrypto", "-mabi=lp64",
+    "-mfix-cortex-a53-835769", "-mfix-cortex-a53-843419",
+    "-O2", "-g", "-std=c++17",
+    "-ffreestanding", "-nostdinc", "-fno-stack-protector", "-fno-common",
+    "-fno-pic", "-fno-pie", "-ffunction-sections", "-fdata-sections",
+    "-fno-omit-frame-pointer",
+    "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
+    "-fno-use-cxa-atexit",
+    "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-sign-compare",
+    "-Wno-missing-field-initializers",
+    "-Werror=return-type",
+    "-D__CARDPUTER_OS__=1",
+    "-Iinclude/cpp",
+]
 
 
 def sh(cmd, **kw):
@@ -141,7 +166,7 @@ def discover_modules():
                 keep.append(d)
             dirnames[:] = keep
             for fn in sorted(filenames):
-                if not (fn.endswith(".c") or fn.endswith(".S")):
+                if not (fn.endswith(".c") or fn.endswith(".cpp") or fn.endswith(".S")):
                     continue
                 full = os.path.normpath(os.path.join(relp, fn))
                 modrel = os.path.relpath(full, m.rel)
@@ -293,10 +318,13 @@ def main():
             dep = os.path.join(objdir, src + ".d")
             os.makedirs(os.path.dirname(obj), exist_ok=True)
             if src.endswith(".S"):
-                flags = BASE_ASFLAGS + incs + minc + mflags + extra_d
+                compiler, flags = CC, BASE_ASFLAGS + incs + minc + mflags + extra_d
+            elif src.endswith(".cpp"):
+                compiler, flags = CXX, (BASE_CXXFLAGS + incs + minc + mflags +
+                                        list(m.cfg.get("cxxflags", [])) + extra_d)
             else:
-                flags = BASE_CFLAGS + incs + minc + mflags + extra_d
-            cmd = [CC] + flags + ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
+                compiler, flags = CC, BASE_CFLAGS + incs + minc + mflags + extra_d
+            cmd = [compiler] + flags + ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
             jobs.append((m, src, obj, dep, cmd))
 
     def run(job):

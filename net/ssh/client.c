@@ -29,7 +29,7 @@ static int verify_hostkey(ssh_conn_t *c, const u8 pub[32])
 {
     cz_ssh_client_t *cl = c->user;
     const cz_ssh_client_opts_t *o = cl->opts;
-    char fp[64], path[160], msg[200];
+    char fp[64], path[160], msg[512];
     ssh_fingerprint(pub, fp);
     ssh_path(path, sizeof(path), "known_hosts");
     int r = ssh_known_hosts_check(path, cl->host, cl->port, pub);

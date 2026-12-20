@@ -20,9 +20,9 @@ CardputerOS は実機（Cardputer Zero）ではまだ一度も動かしていま
 
 ## 1. 起動（[kernel.md](modules/kernel.md), [soc.md](modules/soc.md)）
 
-- [ ] シリアルにバナーが出て `platform: Cardputer Zero (hardware)`、RAM 約 496 MiB と表示される。
-      何も出ない場合は SD の `start_cd.elf` / `fixup_cd.dat` / `kernel8.img` と `config.txt` の
-      `kernel_address=0x80000` を確認。
+- [ ] シリアルにバナーが出て `platform: Cardputer Zero (hardware)`、RAM 約 448 MiB と表示される。
+      何も出ない場合は SD の `start_x.elf` / `fixup_x.dat` / `kernel8.img` と `config.txt` の
+      `kernel_address=0x80000`・`start_x=1` を確認。
 - [ ] `hwinfo` で `Pi CM0 (type 0x1b)`、core 250 MHz、uart 48 MHz。
 - [ ] `power` で idle が 95% 以上（コンソール RX の割り込み嵐がない）。`reboot` でバナーに戻る。
 
@@ -208,6 +208,79 @@ ELF は `build/hwlogs/run21/`。run 19 で見つけた「満充電でメータ�
 | 項目 | 結果 |
 |---|---|
 | メーター | 電池の行は、15 % 以下で警告色、充電中は ok 色（ステータスバーの電池と同じ）になるようにした。CPU、メモリ、ストレージは今までどおり 90 % 以上で警告色。実機は 100 %（USB、満充電、充電中ではない）で、システムの Battery のメーターがアクセント色、設定の Power & battery の Charge（選択行）が白になった。充電中の色は、満充電のため実機では確かめていない。10 % と 95 % は QEMU（`battery 10` / `battery 95`）で確かめた |
+
+### run 22（2026-12-20）M0/M1: `start_x.elf` と VCHIQ 転送 layer を実機で接続
+
+build 3f327d7a494f1209 を bridge の `update` で slot B に試し起動し、確定した（前の版は slot A の 36cf11ed377a176e）。ELF は `build/default/kernel8.elf`。
+SD には `start_x.elf`（3706248 B）と `fixup_x.dat`（10205 B）を SHA-256 付きで再配置し、`config.txt` を `gpu_mem=64` + `start_x=1` に更新した（`/sd/config.txt.bak` は旧 gpu_mem=16 のまま保持）。
+
+| 項目 | 結果 |
+|---|---|
+| 起動 | バナー後の `hwinfo` が `memory ARM 0x00000000-0x1c000000 (448 MiB), GPU 0x1c000000 (64 MiB)`。パニック・警告なし。DMA pool 0x1A000000 は GPU 領域より下に残り、スロットメモリは非キャッシュ DMA プールから確保（bus 0xda024000） |
+| VCHIQ | dmesg: `VCHIQ_INIT answered (value 0x00000000)` → `transport up` → `peer CONNECT (version 8)`。`vchiq status` は `connected`（tx/rx 0x8、basic bit 2 の doorbell 1 回）。`vchiq peek` で master.initialised=1、firmware 自身の seed（queue_recycle 31、q[0..3]=2 3 4 5、debug[0]=11）を確認 |
+| 前ラウンドの原因修正 | スロットゼロのレイアウトが firmware の ABI とずれていた（shared state 376→**372**、slot zero 1296→**1288**、DEBUG_MAX 12→**11**、max_slots/per_side 65/32→**128/64**、tools/cache/ref/vchiq の BSD-3 ヘッダ基準）。これで 0xffffffff 拒答が消えた |
+| 割り込み嵐 | 保険で付けていた bank 1 line 2 が idle 中に stuck pending で毎秒 150〜200 回再ディスパッチされていた（AGENTS rule 9 違反）ので外し、BCM2835 basic block bit 2（irq.c の番号で 66）だけにした。削除後は vchiq 由来の起床 0 回/秒（idle 10 秒で doorbell カウンタ 0 のまま） |
+| MMAL | `vchiq open MMAL` は OPEN（payload 12 B）を正しく送信できたが、firmware の応答は CLOSE（msgid 0x04000000）— この firmware 状態では MMAL を待ち受けるサービスが無い（fail_open）。M2 で調査。失敗後も idle は静かなまま |
+| その他の観察 | USB コンソール接続中の idle sleep で dwc2（irq 9）が約 140 回/秒起きていた。VCHIQ とは無関係（同じ窓で vchiq 由来の起床は 0）。変更前の比較計測は取っていない（今回の diff は usb を触っていないため既存の挙動とみている） |
+
+### run 23（2026-12-20）M2: 汎用 MMAL クライアントを実機で確かめた
+
+build c0d83800a1158030 から順に update を繰り返し、最終的に ae193da248b5543e（slot A/B どちらでも起動、tryboot のフォールバックは発動せず）。ELF は `build/default/kernel8.elf`。MMAL サービスは小文字 fourcc `'mmal'`(0x6d6d616c)、version 15 / minimum 10 で開いた。
+
+| 項目 | 結果 |
+|---|---|
+| サービス OPEN | dmesg `service 6d6d616c open (port -> 85/87, peer version 16)` → `mmal: service open: handle 1 peer version 16`。大文字 `'MMAL'`(0x4d4d414c) は `mmal svc` で測って -CZ_ENOENT（登録なし） |
+| GET_VERSION | `mmal version` = `major=16 minor=1 minimum=10`。繰り返しも同じ |
+| コンポーネント登録名 | BSD-3 の参照ヘッダどおりの `vc.ril.*` は全て status 4（-CZ_ENOSYS）。**素の名前**なら登録あり: video_decode(0x40, in1/out1/clock1, input es='H264', output I420 320x240), opaque_copy(in1/out1, OPQV 128B), null_sink(in1), clock(in0/out0/clock5), video_render(in1, I420 160x64 2x115200), scheduler(in1/out1/clock1), splitter(in1/out4), video_encode(in1/out1)。isp / resize / image_fx / camera 系は未登録（camera だけ -CZ_ENOMEM）。probe は isp が無いことを正直に出し、使える宛先（opaque_copy）に切り替える |
+| Verb の応答 | PORT_INFO_GET / _SET、COMPONENT_ENABLE / DISABLE、PORT_ACTION(with-port) の ENABLE(1)・FLUSH(3)・SET_REQUIREMENTS(6) は status success。with-port の INVALID(0)/CONNECT(4) は EINVAL。DISCONNECT(5) は「接続なし」で success |
+| GPU トンネル | **handle 版 PORT_ACTION を実 peer に向けても応答が一切ない**（decode→splitter, decode→render, opaque→null_sink, clock→clock, 自己接続, action番号 0〜6 全て; 3秒で -CZ_ETIMEDOUT。サービスとコンポーネントは無傷で、 destroy/close は成功）。peer handles がゼロの DISCONNECT だけが success を返す。よってこの firmware ビルドでは MMAL の GPU 内部トンネルは使えない。probe は `tunnel connect FAILED` と正直に出す（見せかけの "connected" は出さない） |
+| 原因切り分けに使った診断 | `mmal try NAME`（名前の登録状況）、`mmal pair A B [ena/both/raw/post/dst/src/noset/reqs/rep]`（接続前の条件を振る）、`mmal act NAME DIR IDX enable|disable|set|get`、`mmal dbgact NAME DIR IDX ACT` / `mmal dbgtun A DIR IDX B DIR IDX ACT`（wire の枠と action 番号を直接振る）、`mmal svc HEX|default`（サービス名の切替）。すべて作成物は destruction、close まで実施 |
+| 電源・idle | コマンド実行前後で idle の起床回数は同じ水準（timer IRQ 約 107/s、doorbell はメッセージ送信時だけ増加）。ブート時に開かず、使い方だけで開いて close する lazy のまま。AGENTS rule 9 に触れる変更なし |
+| 反復性 | `mmal probe` を 2 回連続実行 → 同じ結果（video_decode ok, isp 未登録, tunnel FAILED, destroy/close ok）。実行後の `mmal status` は组件ゼロ、service closed |
+
+### run 24（2026-12-20）M2 追い込み: バッファ送信とプロトコル版の仮説を実機で潰した
+
+build af5fd16995c67cbb を update で slot B に試し、確定（フォールバックなし）。host test は 1008 チェック 0 失敗（UBSan きれい）、refactor gate は duplication 0%。QEMU では `mmal version` が protocol 行を出して exit 0。
+
+| 項目 | 結果 |
+|---|---|
+| 仮説「あて先ポートにデータが来るまで接続ハンドラが待っている」 | `mmal post NAME DIR IDX LEN` と `mmal pair A B buf` で短いバッファ（payload をメッセージに載せる short-data）を両側に送った。`post out0 64: 0; post in0 64: 0` と受理されるのに、トンネル挙動は変わらなかった（形式が噛み合わない decode→opaque_copy はただちに -22、噛み合う組合せは無応答のまま）。つまりバッファ待ちではない |
+| 仮説「別のプロトコル版なら応答する」 | `mmal req VER MIN` で 14/10 と 12/10 を要求しても、GET_VERSION はどの版でも `major=16 minor=1 minimum=10`、作成できる组件も同じで、tunnel 試行は -22 または無応答のままだった。古い版に隠れた機能は無い |
+| 診断として残した API/コマンド | `cz_mmal_port_post_short()`（short-data の BUFFER_FROM_HOST）、`mmal post NAME DIR IDX [LEN]`、`mmal req VER MIN|default`（要求 version を変けて開き直し、何を答えるか出す）。いずれも作成物は destruction、サービスは close まで行う |
+| probe の正直さ | video_decode ok / isp 未登録 / tunnel FAILED をそのまま出し、FAIL と exit 1 を保った（"connected" を見せかける出力は作っていない）。2 回連続で同じ結果、後片付けは destroy → close まで完了、`mmal status` は空 |
+| idle | コマンド実行の前後で timer IRQ 約 107/s と水準変わらず。ブート時に開かず、使ったときだけ開いて閉める lazy のまま |
+| 仮説「scheduler を噛ませる」 | この build は scheduler を登録している（`mmal try scheduler` で handle と port 1/1/1）。video_decode out → scheduler in は無応答（-110）、scheduler out → opaque_copy in は reqs/buf を先に送ってもただち -22。調停役を挟んでもトンネルは結ばれなかった |
+| firmware 版の差し替え余地 | tools/cache/firmware/boot にあるのは bootcode.bin / fixup*.dat / start_x.elf（+start.elf, start_cd.elf）の 1 組だけで、MMAL を変えた別ビルドは手元に無い。gpu_mem は設計制約（ARM RAM が 0x1B000000 に届く必要）で 64 より上げられない |
+
+### run 25（2026-12-20）M3: video_decode が実際にフレームを出した瞬間と、CSC の 3 段最適化
+
+最後の実機 build は 64f7215a70b75543（slot B）。その前の Trial 連鎖で b4cb786e24d671ad → 09e3fda68849d247 → 895212e3da737a57 → 7ced844e280ba918 → e2708f66297ae394 を update で順に試し、すべてフォールバック なく 起動した。
+
+| 項目 | 結果 |
+|---|---|
+| デコード成立 | `/sd/test_320x176.h264`（63185 B, NAL 63 = SPS1/PPS1/SEI1/IDR1/Pスライス59）で **frames=60**、coded/visible 320x176。初成功は b4cb786e（FORMAT_CHANGED を受けて OUTPUT に PORT_INFO_SET をもう一度push → enable → 全バッファ再queue、が効いた） |
+| はまった点 | 当初は出力ポートが 0 バッファのままだった（create 時の I420 320x240 を zero 塗りつぶしで SET すると受理はされるが映像が出ない）。報告された es を保持し、buffer_num だけ上げる/Set 前に enable しない、の 2 つが必須 |
+| EOS | length 0 のダミー bulk（8 B）はこの firmware でタイムアウトしていた（`W vchiq: bulk tx timeout on port 0 (8 bytes)`）。メッセージだけの送信に変えて解消 |
+| CSC 実測（us/frame・同 one kernel を複数回 bench） | scalar 約 27610 → chroma LUT + ペア染色サンプル 約 19118（-30.8%）→ 2行で染色共有 約 13653（-28.6%）→ NEON 高速行を両経路に配線 約 4418（-67.7%）。全体 e2e は 60736 → 37553 us/frame、bench fps は約 9 → **約 26**（実行間のゆらぎ ±15% あり） |
+| host test | `tests/host/video/run.sh` 481 チェック 0 失敗（ASan/pass、UBSan/pass の 2 本立て。この toolchain は -O1 で ASan+UBSan 同時リンクだと sanitizer runtime が DEADLYSIGNAL を連発するため分割、単独ではどちらも clean、同時でも -O0 なら通る）。vc suite も 1008 チェック 0 失敗のまま |
+| formal / gates | `node .pi/bridge.mjs formal` PASS、refactor gate OK（duplication 0.89%、complexity/length 超過なし — `vc_bulk_transfer` と `cz_video_next` をヘルパー分割して解消）、perf gate は .pi/perf-log.json の 3 段がすべて ≥5% |
+| idle / power | 今回のラウンドでは消費電流・起床回数を実測していない（タイマー追加なし、待ちは VCHIQ のドアベル上で寝ているだけ） |
+| 未確認 | NEON 行の出力をスクリーンショットで scalar と画素単位比較していない（算術は scalar と同じ手順、host suite は scalar 系のみ）。`h264 play` の見た目もこの環境からは未確認。A2DP・USB ドライブ・待ち受け電流は引き続き未実施 |
+
+### run 26（2026-12-20）M4: Tailscale クライアント（MicroLink ポート）を実機で起動
+
+| 項目 | 実測 |
+|---|---|
+| ビルド | `bcbb3a70ccce20d4`（ping 修正後 `35bf8b15269b57a6`）、`node .pi/bridge.mjs build build/default` = `--strict` 警告 0・未解決シンボル 0、modules=49、kernel8.img 1802608 B |
+| フラッシュ | `node .pi/bridge.mjs update build/default/kernel8.img` で A/B tryboot（自動ロールバックあり）。slot A → B へ更新後、新ビルドが応答して trial 確認済み |
+| `tailscale status` | `state=disabled hostname=cardputer-zero derp_region=20 peers=0 addr=none authkey=<empty>` — auth key の値はどこにも出ない（`<set>`/`<empty>` のみ） |
+| `vchiq status` 回帰なし | `platform hw / state connected / versions local 8 (min 3), peer 8 / services 0 open`。M3 の転送 layer と同じ状態のまま |
+| `tailscale ping npc-one` | `no peer named npc-one`（tailnet 未接続なので正しく非ゼロ終了）。修正前のバグ: `argv[1]` を peer と誤読し「no peer named ping」と表示していた → `argv[2]` に修正して QEMU と実機で再確認 |
+| idle / power | `power`: uptime 70 s, idle 69 s (98%), load 0.1%, wakeups timer IRQ 102.6/s（これは本作動前からの変換基板側の基底であり、Tailscale 由来の増分ではない）。`netstat` は `tcp 0 udp 0`・`net thread wakeups 0` — `tailscale.enabled=0` ではスレッドもソケットもタイマーも生成されない（QEMU でも `net thread wakeups 0` を確認） |
+| host suite | `tests/host/tailscale/run.sh` 85 チェック 0 失敗（ASan pass / UBSan pass の 2 本立て）。vc 1008・video 481 チェックも 0 失敗のまま |
+| 実機で見つかった上流バグ 2 つ | (1) refc `blake2s_update(ctx, NULL, 0)` が NULL を参照（Noise の鍵導出で必ず通る経路。ASan で検出、早期 return を追加）(2) Noise IK の `se` を `DH(initiator_static, responder_ephemeral)` と計算していて、どれにも再現不能（正しくは initiator 側は `DH(initiator_ephemeral_private, responder_static_public)`）。修正後は spec-order の応答側と鍵が一致（`client tx == responder out1`、`client rx == out2`、suite が hex を出力）。詳細は third_party/microlink/PATCHES.md |
+| formal / gates | `node .pi/bridge.mjs formal` 6/6 PASS（Quint 3・CBMC 3）、refactor gate OK（duplication 0.00%、length/complexity 超過なし）、verify_metrics 100/100 |
+| まだ未確認 | テールネットへの実際の登録（制御プレーンの HTTP/2 フレーミングと DERP は vendored だが未配線）。`wg0` netif のアタッチ、DERP リレー経由の中継、A2DP・USB ドライブ・待ち受け電流は引き続き未実施 |
 
 ### run 22（2026-12-19）有線 LAN（USB ホストモード、GL852G + SR9900A）
 

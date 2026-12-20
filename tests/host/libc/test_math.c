@@ -124,7 +124,11 @@ static void t2f(const char *name, fn2f mine, fn2 refd, float lo, float hi, doubl
 }
 
 /* pow reference for float: double pow is exact enough */
+#ifdef __APPLE__
 static double exp10_ref(double x) { return __exp10(x); }
+#else
+static double exp10_ref(double x) { return pow(10.0, x); }
+#endif
 static double pos_only_tgamma(double x) { return tgamma(x); }
 
 int test_math(int argc, char **argv)

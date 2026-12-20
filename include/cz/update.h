@@ -109,3 +109,17 @@ void cz_usbdrive_status(cz_usbdrive_status_t *out);
 /* Wait until status.seq != seen (or timeout).  Returns the new seq or -CZ_ETIMEDOUT. */
 int  cz_usbdrive_wait(u32 seen, int timeout_ms);
 bool cz_usbdrive_available(void);   /* a USB device controller exists */
+
+/* ---- multiboot (CardputerOS <-> slim Linux via one-shot tryboot) -------- */
+typedef struct {
+    bool linux_cfg_ok;         /* /sd/linux.txt exists and is non-empty       */
+    bool linux_kernel_ok;      /* /sd/linux/kernel8.img exists                */
+    bool tryboot_ok;           /* firmware tryboot available                  */
+    bool trial_pending;        /* CardputerOS A/B trial boot not yet committed*/
+    char why[64];
+} cz_multiboot_info_t;
+int  cz_multiboot_info(cz_multiboot_info_t *out);
+/* Copy /sd/linux.txt -> /sd/tryboot.txt (never touching os.txt or config.txt),
+ * arm the firmware's one-shot tryboot flag, and reboot into Linux.
+ * Returns <0 on error; does not return on success. */
+int  cz_boot_linux(char *errbuf, size_t errlen);

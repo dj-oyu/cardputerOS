@@ -62,7 +62,8 @@ test-quick: all
 
 hosttest:
 	@rc=0; for t in tests/host/*/run.sh; do \
-		[ -f "$$t" ] || continue; echo "== $$t"; sh "$$t" || rc=1; \
+		[ -f "$$t" ] || continue; echo "== $$t"; \
+		if [ -x "$$t" ]; then "$$t" || rc=1; else sh "$$t" || rc=1; fi; \
 	done; exit $$rc
 
 selftest:

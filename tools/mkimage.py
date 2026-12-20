@@ -12,7 +12,9 @@
         SHA256SUMS
 
 Card layout (identical for both):
-  /bootcode.bin /start_cd.elf /fixup_cd.dat /start.elf /fixup.dat /LICENCE.broadcom
+  /bootcode.bin /start_cd.elf /fixup_cd.dat /start.elf /fixup.dat
+  /start_x.elf /fixup_x.dat   (full VPU firmware: H.264, start_x=1 + gpu_mem=64)
+  /LICENCE.broadcom
   /config.txt          (config/config.txt, ends with "include os.txt")
   /os.txt              A/B slot selector, 64 bytes: kernel=kernel8.img (slot A)
   /kernel8.img         slot A (from the build dir); slot B /kernel8b.img is written by updates
@@ -173,7 +175,8 @@ def stage(root, kernel, args, firmware_required):
                 die(f"{e}\n(run python3 tools/fetch_firmware.py to see details)")
             warnings.append(f"firmware not available ({e}); image has no boot/WiFi/BT blobs")
     if fwdir:
-        for name in ("bootcode.bin", "start_cd.elf", "fixup_cd.dat", "start.elf", "fixup.dat", "LICENCE.broadcom"):
+        for name in ("bootcode.bin", "start_cd.elf", "fixup_cd.dat", "start.elf", "fixup.dat",
+                     "start_x.elf", "fixup_x.dat", "LICENCE.broadcom"):
             copy(os.path.join(fwdir, "boot", name), os.path.join(root, name))
         for sub in ("brcm", "licenses"):
             for name in sorted(os.listdir(os.path.join(fwdir, sub))):

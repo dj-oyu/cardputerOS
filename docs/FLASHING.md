@@ -45,7 +45,7 @@ CardputerOS shows the launcher. If the screen stays dark:
 
 * Connect a 3.3 V USB-serial adapter to GPIO14 (TX) / GPIO15 (RX), 115200 8N1: CardputerOS prints its
   boot log there (`enable_uart=1`). Set `uart_2ndstage=1` in `config.txt` to also see the firmware's log.
-* Check that the card is FAT32 (not exFAT) and that `bootcode.bin`, `start_cd.elf`, `fixup_cd.dat`,
+* Check that the card is FAT32 (not exFAT) and that `bootcode.bin`, `start_x.elf`, `fixup_x.dat`,
   `config.txt` and `kernel8.img` are in the root directory.
 
 Before the first boot you may want to edit `system/settings.ini` on the card from your PC: the

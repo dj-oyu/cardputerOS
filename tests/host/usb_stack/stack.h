@@ -36,7 +36,7 @@ extern int sh_usbsh_created;
 
 /* logging */
 extern int sh_warns;
-extern char sh_last_warn[256];
+extern char sh_last_warn[512];
 
 /* mailbox */
 extern int sh_power_on_calls, sh_power_off_calls;

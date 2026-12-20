@@ -174,7 +174,7 @@ drive as the PC: see docs/modules/emu.md.
 1. `update status` → `tryboot: available` (mailbox `GET_REBOOT_FLAGS` 0x00030064 answers).
    If not: install still works with `--no-tryboot` (less safe).
 2. Firmware honours `include os.txt`: edit `os.txt` on a PC to `kernel=kernel8b.img` with a
-   different build in slot B → `update status` shows slot B. Check `start_cd.elf` really reads
+   different build in slot B → `update status` shows slot B. Check `start_x.elf` really reads
    `os.txt` (UART with `uart_2ndstage=1` shows the config files it loads).
 3. Tryboot: `update apply x.czu` → after the reboot `update status` says `TRIAL`, then
    `committed`. Power-cycle **during** the trial (before commit) → old version, `failed`.
@@ -189,8 +189,8 @@ drive as the PC: see docs/modules/emu.md.
 
 ## Open points / hardware-only risks
 
-* Not verified on hardware: tryboot via `start_cd.elf` (the strings `tryboot`, `tryboot.txt`,
-  `include` exist in it), `include` handling in the cut-down firmware, mailbox reboot-flag tags,
+* Not verified on hardware: tryboot via `start_x.elf` (the strings `tryboot`, `tryboot.txt`,
+  `include` exist in it), `include` handling in the firmware, mailbox reboot-flag tags,
   the flag surviving our PM reset, FAT corruption on power loss, real USB MSC throughput.
 * A trial kernel that hangs before `CZ_INIT_FS` is only recovered by a manual power cycle.
 * PC-side recovery is always possible: edit `os.txt` (`kernel=kernel8.img`), or rename files.

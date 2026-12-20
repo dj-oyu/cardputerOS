@@ -41,6 +41,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, System | ✅ |
 | Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
+| H.264 video | `h264 bench|play|info`: Annex-B decodes on the VideoCore to I420, the CPU converts it to RGB565 (BT.601) with letterbox or crop-to-fill. About 26 fps at 320x176 | ✅ 60 frames decoded, ~26 fps bench |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on | ✅ |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
@@ -176,8 +177,12 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
   - WiFi runs in power-save mode (PM2).
   - Without a saved network, the radio turns off after 120 s.
   - Bluetooth is off by default.
-- **config.txt:** 16 MB of GPU memory and the cut-down firmware. No HDMI or composite output, and
-  unneeded probes (camera, DSI, HAT EEPROM) are off. Every line of [config/config.txt](config/config.txt)
+- **config.txt:** 64 MB of GPU memory and the full VPU firmware (`start_x.elf`, `start_x=1`) -
+  the base for VideoCore IV work (VCHIQ transport in `drivers/vc`, a generic MMAL client
+  and the `mmal` shell command; H.264 later).  The shipped firmware build registers no isp
+  and does not answer GPU port tunnels yet, which the `mmal probe` output says plainly
+  (matrix in [docs/modules/vc.md](docs/modules/vc.md)).  No HDMI or composite output, and
+  unneeded probes (camera, DSI, HAT EEPROM) are off.  Every line of [config/config.txt](config/config.txt)
   is commented.
 - **DMA:** display, audio and SD transfers use DMA, and the CPU sleeps in the meantime. SD completion
   arrives as an interrupt too.

@@ -41,6 +41,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
+| H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続 | ✅ |
 | 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
 | Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング、A2DP ヘッドホンへの音声出力 | ✅ 検索まで |
@@ -168,7 +169,10 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 - **オーディオ**: 再生していない時はコーデックとアンプの電源を落とし、I2S と DMA も止めます。
 - **無線**: WiFi は省電力モード（PM2）で動きます。保存済みのネットワークがなければ、120 秒で無線を止めます。
   Bluetooth は既定で OFF です。
-- **config.txt**: GPU メモリ 16 MB、カット版ファームウェア、HDMI・コンポジット出力なし、
+- **config.txt**: GPU メモリ 64 MB、フル VPU ファームウェア（`start_x.elf` / `start_x=1`、VideoCore IV と H.264 対応の基盤）。
+  `drivers/vc` に VCHIQ トランスポートに加え、汎用 MMAL クライアントと `mmal` コマンドを載せていますが、
+  現行ファームウェアビルドは isp を登録せず GPU ポートトンネルにも応答しないので、`mmal probe` はそれをそのまま
+  正直に報告します（実測マトリクスは [docs/modules/vc.md](docs/modules/vc.md)）。HDMI・コンポジット出力なし、
   不要なプローブ（カメラ/DSI/HAT EEPROM）は無効にしています（[config/config.txt](config/config.txt) は全行にコメント付き）。
 - **DMA**: 液晶・音声・SD の転送は DMA で行い、そのあいだ CPU は眠ります。SD の完了待ちも割り込みで受けます。
 - **小ささ**: `kernel8.img` は Python まで含めて約 1.7 MiB です（同じ SoC 向けの Linux は、カーネルとモジュールだけで約 79 MiB）。

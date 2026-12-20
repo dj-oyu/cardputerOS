@@ -1,0 +1,4 @@
+/* Minimal freestanding <climits> for CardputerOS C++ modules: plain macros
+ * need no namespace std, so wrapping our libc's limits.h is sufficient. */
+#pragma once
+#include <limits.h>

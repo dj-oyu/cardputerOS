@@ -1,0 +1,75 @@
+/* Minimal freestanding <cmath> for CardputerOS C++ modules (no libstdc++).
+ *
+ * Wraps our libc's math.h (musl-derived libm, float + double).  math.h defines
+ * fpclassify/isnan/isinf/isfinite/isnormal/signbit as function-like macros;
+ * they would rewrite the declarations made below in namespace std, so the
+ * classification macros are dropped here (the real <cmath> does the same) and
+ * re-provided as functions. */
+#pragma once
+#include <math.h>
+
+#undef isnan
+#undef isinf
+#undef isfinite
+#undef isnormal
+#undef signbit
+#undef isgreater
+#undef isgreaterequal
+#undef isless
+#undef islessequal
+#undef islessgreater
+#undef isunordered
+
+namespace std {
+
+/* The classic math functions with float and double overloads. */
+inline float  fabs(float x) { return ::fabsf(x); }
+inline double fabs(double x) { return ::fabs(x); }
+inline float  sqrt(float x) { return ::sqrtf(x); }
+inline double sqrt(double x) { return ::sqrt(x); }
+inline float  sin(float x) { return ::sinf(x); }
+inline double sin(double x) { return ::sin(x); }
+inline float  cos(float x) { return ::cosf(x); }
+inline double cos(double x) { return ::cos(x); }
+inline float  tan(float x) { return ::tanf(x); }
+inline double tan(double x) { return ::tan(x); }
+inline float  asin(float x) { return ::asinf(x); }
+inline double asin(double x) { return ::asin(x); }
+inline float  acos(float x) { return ::acosf(x); }
+inline double acos(double x) { return ::acos(x); }
+inline float  atan(float x) { return ::atanf(x); }
+inline double atan(double x) { return ::atan(x); }
+inline float  atan2(float y, float x) { return ::atan2f(y, x); }
+inline double atan2(double y, double x) { return ::atan2(y, x); }
+inline float  hypot(float x, float y) { return ::hypotf(x, y); }
+inline double hypot(double x, double y) { return ::hypot(x, y); }
+inline float  fmod(float x, float y) { return ::fmodf(x, y); }
+inline double fmod(double x, double y) { return ::fmod(x, y); }
+inline float  floor(float x) { return ::floorf(x); }
+inline double floor(double x) { return ::floor(x); }
+inline float  ceil(float x) { return ::ceilf(x); }
+inline double ceil(double x) { return ::ceil(x); }
+inline float  exp(float x) { return ::expf(x); }
+inline double exp(double x) { return ::exp(x); }
+inline float  log(float x) { return ::logf(x); }
+inline double log(double x) { return ::log(x); }
+
+/* Absolute value (the <cstdlib> integer forms live here too, as in libstdc++). */
+inline int   abs(int x) { return x < 0 ? -x : x; }
+inline long  abs(long x) { return x < 0 ? -x : x; }
+inline float abs(float x) { return ::fabsf(x); }
+inline double abs(double x) { return ::fabs(x); }
+
+/* Classification predicates. */
+template <typename T>
+inline bool isfinite(T x) { return __builtin_isfinite(x); }
+template <typename T>
+inline bool isnan(T x) { return __builtin_isnan(x); }
+template <typename T>
+inline bool isinf(T x) { return __builtin_isinf(x); }
+template <typename T>
+inline bool isnormal(T x) { return __builtin_isnormal(x); }
+template <typename T>
+inline bool signbit(T x) { return __builtin_signbit(x); }
+
+}  // namespace std
