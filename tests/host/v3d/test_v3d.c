@@ -865,8 +865,8 @@ static void test_raytrace_shader(void)
     const u32 *uptr = cz_v3d_uniforms_ptr(&ucnt);
     CHECK(rt_code != NULL && rt_words > 100u && rt_words <= 1024u,
           "raytrace QPU word count %u", rt_words);
-    CHECK(rec[2] == CZ_V3D_RT_UNIF_COUNT && rec[3] == 2u,
-          "raytrace shader record unifs=%u varyings=%u", rec[2], rec[3]);
+    CHECK(rec[2] == 0u && rec[3] == 2u,
+          "raytrace shader record byte2=%u varyings=%u", rec[2], rec[3]);
     CHECK(rd_u32(rec, 4) == (u32)CZ_DMA_BUS(rt_code), "shader record points to raytrace code");
     CHECK(rd_u32(rec, 8) == (u32)CZ_DMA_BUS(uptr) && ucnt == CZ_V3D_RT_UNIF_COUNT,
           "shader record points to DMA uniforms (%u)", ucnt);

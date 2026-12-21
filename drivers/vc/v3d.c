@@ -403,7 +403,6 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
     }
 
     u32 uni_bus = V3D_BUS(g_shader_rec) + 128u;         /* zeroed uniform area */
-    u8  n_unif = 0u;
     if (f->uniforms && f->num_uniforms > 0u) {
         memcpy(g_uniforms, f->uniforms, (size_t)f->num_uniforms * sizeof(u32));
         if (fs_id == CZ_V3D_FS_RAYTRACE_HEAVY) {    /* the shader seeks back into it */
@@ -424,7 +423,6 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
         }
         cz_dcache_clean_invalidate(g_uniforms, (size_t)f->num_uniforms * sizeof(u32));
         uni_bus = V3D_BUS(g_uniforms);
-        n_unif = (u8)(f->num_uniforms > 255u ? 255u : f->num_uniforms);
         g_uniforms_count = f->num_uniforms;
     } else {
         g_uniforms_count = 0u;
@@ -443,7 +441,7 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
         r[0] = (u8)((g_shader_flags_override == 0xFFFFFFFFu) ? 0x01u
                                                              : g_shader_flags_override);
         r[1] = (u8)sizeof(cz_v3d_nv_vertex_t);
-        r[2] = n_unif;
+        r[2] = 0u;                         /* unused by V3D 2.x HW (Mesa writes 0) */
         r[3] = n_vary;
         const u32 vbus = V3D_BUS(f->verts);
         memcpy(r + 4, &fs_bus, 4);
@@ -462,7 +460,7 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
      * number-of-bytes-minus-1, stride, VS/CS VPM offsets. */
     u8 *r = g_shader_rec;
     r[0] = 0x01;                       /* QPU_SHADER_FLAG_FS_SINGLE_THREAD  */
-    r[2] = n_unif;
+    r[2] = 0u;
     r[3] = n_vary;
     memcpy(r + 4, &fs_bus, 4);
     memcpy(r + 8, &uni_bus, 4);
