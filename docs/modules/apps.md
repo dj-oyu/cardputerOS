@@ -12,14 +12,32 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 
 ## JavaScript on SD
 
-Use the pinned `q.crate` described below. Put the contents of `lib/node/sd`
+Use the pinned `q.crate`, `memchr.crate` and `zlib.tar.gz` described below. Put the contents of `lib/node/sd`
 in `/sd/tools/node/`. The QEMU test creates a disposable card for this.
 
+For byte conversion diagnostics, copy `tests/integration/node_text_bench.mjs`
+to the emulated SD card and run `node /sd/node_text_bench.mjs`. It checks
+the results against the previous JS loops, then measures five conversions
+of the same unaligned 32,769-byte window per encoding. The values are
+median guest microseconds. Use them only for comparisons in the same VM.
+The native paths borrow the input view and write directly into QuickJS
+string storage. UTF-16LE uses narrow storage when all high bytes are zero.
+The decoder and validators yield between 32 KiB blocks.
+Install the Rust `aarch64-unknown-none` target for the allocation-free
+WebSocket frame functions. The upgrade handshake uses the bundled SHA-1
+code only for the RFC 6455 challenge. It leaves TLS policy unchanged.
+
 ```sh
+rustup target add aarch64-unknown-none
 python3 tools/build.py -B build/node -j3 --strict -D CZ_NODE -D CZ_NODE_TRACE
 python3 tests/integration/node.py -B build/node --trace
 python3 tests/integration/node_net.py -B build/node --trace
+python3 tests/integration/node_base64.py -B build/node
 ```
+
+To test package resolution with an unpacked copy of `ms@2.1.3`, append
+`--ms /path/to/ms` to the node.py command. The test checks the hashes of
+package.json and index.js and runs the package only on the QEMU guest.
 
 For a combined build add `-D CZ_NODE` to the TypeScript build, pass
 `--node` to `lib/typescript/pack.py` for basic runtime declarations, and run
@@ -29,6 +47,29 @@ With sockets active, the worker waits on a semaphore shared by the tty,
 DNS completions and socket readiness, bounded by the next monotonic timer.
 Each turn dispatches at most one ready endpoint or timer before a Promise
 checkpoint. Up to 32 network handles share a VM. There is no thread per socket.
+Timer handles live in a binary heap ordered by monotonic deadline and
+insertion order. The dispatcher reads the first deadline and referenced
+handle count without scanning the heap. Numeric cancellation IDs are
+indexed only after conversion. Socket progress refreshes the existing
+unreferenced handle in place. Readiness checks that transfer no bytes
+do not extend it. HTTP detaches each exchange's timeout listeners on release.
+The VM counts open and unreferenced endpoints separately. Idle HTTP
+clients use the same unref operation as other sockets and regain a
+reference on checkout. VM teardown closes every endpoint regardless
+of its reference state.
+UDP binds share the TCP and DNS handle table. The lwIP receive callback
+queues a pbuf and signals the VM semaphore. The VM reads one datagram per
+turn into an allocation sized to the packet and transfers it to QuickJS.
+The native queue drops arrivals beyond 32 pending datagrams per socket.
+An empty datagram produces a zero-length Buffer. An empty queue lets the
+VM sleep until the next notification.
+Run `python3 tests/integration/node_net.py -B build/node --trace` to test
+multicast delivery, group cleanup and shared binds on loopback. Add
+`--pv` to exercise the default IPv4 route and local delivery on the
+emulated Ethernet interface with the network helper installed. This test
+uses a static guest address and a guest-local UDP responder on 127.0.0.1:53
+to check concurrent DNS completion, caching and negative answers.
+
 The first file request creates one sleeping worker per VM. It handles up to
 64 outstanding jobs in FIFO order. The VM snapshots input bytes and paths,
 charges native jobs and buffers to its backing budget, and settles Promises
@@ -36,18 +77,106 @@ on its own thread. File completions share the wake semaphore and alternate
 with ready network endpoints and timers. Shutdown cancels queued work and
 joins the worker before freeing the VM. File operations use the shared VFS.
 The TLS integration test also exercises fetch, interrupted response bodies,
-file replacement on RAM and FAT, and a typed HTTPS download with `--typescript`.
+file replacement on RAM and FAT, and typed HTTPS transfers with `--typescript`.
+For streaming request bodies, HTTP frames each view as a chunk of up to
+16 KiB. Fetch waits for drain or a queued socket callback before asking
+for another view. EOF writes the final chunk. A failed source tears down
+the request without an end marker. The upload test checks all bytes of a
+3 MiB SD file in the loopback server under a 2 MiB VM limit.
 Fetch pauses socket reads at 32 KiB or 64 queued chunks, allowing the current
 socket read to finish. Draining the queue resumes reads. A streaming write
 coalesces bytes into 16 KiB blocks with one outstanding write per download.
-Each VM has eight stream slots. Shutdown discards unpublished files. The
+Each VM has eight writer slots, eight file reader slots and eight directory
+slots. The worker packs directory entries as type bytes and NUL-terminated
+names. The VM creates Dirent objects without per-entry stat requests.
+Directory reads and close operations are serialized per handle, and the
+worker closes abandoned cursors on shutdown. A file reader
+requests one chunk at a time. The worker transfers the native allocation to
+QuickJS and trims short reads before handing over ownership. Close requests
+share the worker FIFO so they cannot overtake a pending read. Shutdown
+closes remaining readers and discards unpublished files. The node.py suite
+copies a 3 MiB file plus a short tail under a 2 MiB VM limit and checks the
+digest, byte ranges, UTF-8 splits, early close and rollback on failure. The
 loopback test downloads 3 MiB under a 2 MiB VM limit and verifies the result
-in a fresh VM. The limit excludes OS network buffers and filesystem caches.
+in a fresh VM. It also expands a gzip fixture to 3 MiB through a manual
+pipeline, automatic Fetch decoding and a Web DecompressionStream.
+All use the same pull transforms. HTTP framing and checksum validation must both finish
+before a streaming file is published. The limit excludes OS network buffers
+and filesystem caches.
 The JS write queue signals backpressure at 16 KiB and retains partial
 writes until send space returns. Module loading is synchronous. Network
 stack buffers live outside VM accounting. Run
 `python3 tests/integration/node_net.py -B build/ts --typescript`
 to compile and run the DNS and TCP sample on a disposable card.
+
+`EventTarget` supports function and object listeners, one-shot delivery and
+cancelable events. There is no DOM tree or capture phase. `AbortSignal` uses
+the same dispatcher. A timeout signal arms a timer while it has abort
+listeners and checks its deadline on access. Removing the last listener
+lets the event loop exit without waiting for the deadline.
+
+`fs.openAsBlob` stores a resolved path, range and reader stat signature.
+An idle Blob holds no file slot. Each stream opens a worker reader for
+the active range, checks its size, modification time and `change_tag`,
+and closes it on completion, error or cancellation. FAT uses the first
+cluster as a replacement hint and locks out writers during the read.
+RAM files use a revision counter checked again after each block.
+The tag is internal and can repeat. It provides no snapshot guarantee.
+
+Run `python3 tests/integration/node_io_bench.py -B build/node --low-memory`
+with tracing enabled to compare JSON reads in fresh VMs. Each run measures
+the median of five reads after warmup on a 256 KiB quoted ASCII string,
+excluding Response construction. The byte path allocates one trailing zero
+when joining chunks for JS_ParseJSON. This private byte is never returned
+to readers. Invalid UTF-8 takes the replacement-decoding path.
+The same benchmark measures JSON.stringify on ASCII, mixed UTF-16 text
+and 256 short records. Each mode uses a separate VM and checks its output.
+Compare the same mode across builds. Times are guest microseconds and
+peak allocations include the test data.
+
+When CZ_NODE is enabled, the shared QuickJS engine uses an ARMv8 NEON
+scanner for unescaped runs. UTF-8 input stops at the first high byte for
+the engine's Unicode decoder. Narrow JS strings already contain Latin-1
+code units, so those bytes can be copied directly during serialization.
+Quoted keys and values go into the final StringBuffer. QuickJS retains
+its own escape handling, surrogate logic, traversal, reviver and replacer.
+Parsing still materializes the result eagerly.
+
+TCP, HTTP and file streams use the same StringDecoder. It borrows each
+input view during write and copies only unfinished groups into four bytes
+of scratch space. Buffer, TextDecoder and text file reads use the engine's
+existing UTF-8 scan. For malformed input, core::str::Utf8Chunks supplies
+the replacement boundaries and writes directly into a wide QuickJS string.
+This path reserves at most one UTF-16 unit per input byte. The ordinary
+JS_NewStringLen entry point retains its internal surrogate behavior.
+
+The Base64 test uses a fresh traced VM per path and a 64 KiB compact ASCII
+input. It reports the median of five batches of eight decodes, in guest
+microseconds per decode. Compare paths within one run. The peak includes
+the VM and benchmark input. QEMU timings do not predict hardware throughput.
+QuickJS encodes directly into a JS string. For compact inputs of at most
+64 KiB, Buffer decodes with setFromBase64 into its own destination. Longer
+inputs and permissive Node syntax use the native decoder in lib/node/bytes.c.
+The latter yields every 64 KiB and also implements Base64 byteLength without
+allocating the result. The strict system Base64 codec is unchanged.
+
+The filesystem and DNS modules import `callbacks.js` directly to avoid
+loading the inspection and formatting code. `node:util/types` checks
+QuickJS class IDs from the pinned engine's generated enum. Both the
+standalone and combined builds use the same enum. The synchronous loader
+resolves the comparison module once per VM for `util.isDeepStrictEqual`
+and `assert`.
+
+The first numeric Buffer method lookup loads `buffer-numbers.js` from
+the SD tool directory synchronously. The VM caches the methods and their
+conversion arrays. Keep the file alongside `bytes.js` when updating the SD.
+
+Buffer search uses the no_std memchr crate (Unlicense option). The VM
+borrows both byte views during each native call. String needles are encoded
+once. Each window covers 64 KiB of candidate starts or the needle length,
+whichever is larger. Windows overlap by one less than the needle length
+to retain matches across boundaries. The kernel gets a yield between
+windows. A synchronous search still occupies the calling JS thread.
 
 The provisional launch budget splits free main heap equally between the new
 VM and other workloads. An explicit smaller limit can be set per run.
@@ -83,7 +212,12 @@ One cooperative loader per running VM services pending credential reads.
 It signals the same semaphore as TCP. The VM performs one handshake step
 per turn and waits for readiness on WANT_READ or WANT_WRITE. Unchanged
 default roots share a parsed store keyed by SHA-256. Old references survive
-until their connections close. TLS and file allocations use the native heap
+until their connections close. HTTPS checkout queues a digest comparison
+on the same loader with a 4 KiB scratch buffer. The socket waits before
+flushing any queued writes. Pending TLS records or unread TCP data exclude
+reuse. The TLS integration test changes CA and CRL files with idle sockets
+in the pool and checks the server's request count.
+TLS and file allocations use the native heap
 outside the JS limit. The SD scripts and the card are trusted.
 
 ## TypeScript on SD
@@ -96,12 +230,19 @@ relinking the OS. Scripts use a JS context with no native module loader,
 file APIs or network bindings. Use trusted card images.
 
 Prepare the build inputs on the host. The scripts verify pinned SHA-256
-digests. `CZ_TS_DEPS` can point at another directory containing `q.crate`.
+digests. `CZ_TS_DEPS` can point at another directory containing `q.crate`
+and, for `CZ_NODE`, `zlib.tar.gz` and `memchr.crate`. Only the streaming core of zlib is built.
+The allocator charges workspaces to the owning VM. Each native step borrows
+at most 16 KiB of input and 16 KiB of output and releases both pointers
+before returning. Pipeline consumers control when the codec resumes.
 The editor also needs the Rust dependencies described below.
 
 ```sh
 mkdir -p build/ts
 curl -fL https://static.crates.io/crates/rquickjs-sys/rquickjs-sys-0.14.0.crate -o build/ts/q.crate
+# Required only for CZ_NODE
+curl -fL https://zlib.net/zlib-1.4.tar.gz -o build/ts/zlib.tar.gz
+curl -fL https://static.crates.io/crates/memchr/memchr-2.8.3.crate -o build/ts/memchr.crate
 python3 tools/build.py -B build/ts -j3 --strict -D CZ_ZCODE -D CZ_IME_SKK -D CZ_TYPESCRIPT
 curl -fL https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o build/ts/ts.tgz
 python3 lib/typescript/pack.py build/ts/ts.tgz build/ts/tools/typescript

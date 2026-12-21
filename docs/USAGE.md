@@ -136,11 +136,189 @@ With [CZ_NODE and its SD files](modules/apps.md#javascript-on-sd), run
 interrupts the running program. To test a smaller budget, use
 `node --memory-limit-mib=32 /sd/main.js`. Use trusted scripts only.
 
+`process.memoryUsage.rss()` reads the current VM allocation counter in
+bytes. On bare metal this counts charged allocator blocks, including arena
+slack and charged I/O buffers. It excludes system RAM outside that budget.
+`process.memoryUsage()` walks the heap. It reports the same counter as
+`rss`, its high-water mark as `peakRss` and the budget as `memoryLimit`.
+`arrayBuffers` and `external` count live buffer payloads once per backing
+store, including those received from I/O. `heapTotal` is the remaining
+portion of `rss` after subtracting these payloads. `heapUsed` counts
+QuickJS allocations excluding buffer payloads owned by QuickJS.
+
+To save RAM, scripts loaded directly from the reserved `/sd/tools/node/`
+directory omit function and class source copies. Their functions stringify
+with `[native code]`. Stack traces retain filenames and line numbers.
+Application scripts outside this directory keep their function source.
+
 This early Node.js subset supports ES modules, relative SD imports, top-level
 await, console output, process arguments, microtasks, timers and
 `import {setTimeout as sleep} from "node:timers/promises"`.
 
-Use `node:net` for IPv4 TCP and `node:dns/promises` for a single IPv4 lookup.
+Both `node:buffer` and `buffer` select the same built-in module. Replace the
+entire SD runtime when updating the kernel. Supported subsets include
+
+* `node:readline` and `node:readline/promises` support line events, async
+  iteration and questions on byte streams. Use `crlfDelay: Infinity` for
+  files. Decoding carries split UTF-8 characters between chunks. The async
+  iterator pauses the input while the application catches up. A single
+  line still needs to fit in memory.
+* `process.stdin` delivers shell input as Buffer events when resumed.
+  Ctrl+D ends input and Ctrl+C interrupts the script. Close the interface
+  when done to stop receiving shell input. `process.stdout.write()` and
+  `process.stderr.write()` both write to the current console. These provide
+  basic stream operations. Raw terminal editing, history and completion
+  are unavailable. Pass `terminal: false` or omit it.
+* `node:string_decoder` and `string_decoder` provide `StringDecoder`.
+  Call `write(view)` on each chunk and `end()` once at EOF to flush
+  incomplete input. The decoder retains up to four bytes across chunks
+  and can be reused after `end()`. It accepts Buffer encodings including
+  UTF-16LE, Base64 and Base64URL.
+* `Buffer`, UTF-8 `TextEncoder` and streaming `TextDecoder`. Buffer supports
+  UTF-8, UTF-16LE, Latin-1, ASCII, hex, Base64 and Base64URL. `Buffer.slice()`
+  shares memory. Use `Buffer.from(view)` to copy a Uint8Array.
+  The globals `atob` and `btoa` are also available from `node:buffer`.
+  They convert between Base64 and binary strings (one Latin-1 character
+  per byte). Invalid input throws a DOMException named `InvalidCharacterError`.
+  For Unicode text use `Buffer.from(text, "utf8").toString("base64")`.
+  `isAscii(input)` and `isUtf8(input)` from `node:buffer` validate the
+  visible bytes of a typed array or an ArrayBuffer without creating a
+  string. A DataView is not accepted. ASCII decoding drops the high bit,
+  Latin-1 preserves it and UTF-16LE ignores a final unpaired byte.
+  `buf.write(text, offset, length, encoding)` returns the byte count.
+  It shares a bounded native writer with `TextEncoder.encodeInto()`.
+  UTF-8 writes stop before a character that would exceed the destination.
+  `Buffer.byteLength()` counts bytes without allocating an encoded copy.
+  For hex and Base64 it assumes valid input, so malformed text can give
+  a larger count than the decoded buffer.
+  `swap16()`, `swap32()` and `swap64()` reverse bytes in each word in place.
+  `fill()` repeats a byte or encoded pattern, including partial final bytes.
+  `copy()` handles overlapping views. For a range comparison use
+  `buf.compare(target, targetStart, targetEnd, sourceStart, sourceEnd)`.
+  Both ends are exclusive.
+  Numeric reads and writes support both byte orders for integers up to
+  six bytes, 64-bit BigInt, float and double. For example,
+  `const next = buf.writeUInt32BE(value, offset)` returns the next
+  offset. Use `buf.readUInt32BE(offset)` to read the value back.
+  Search for a byte, string or Uint8Array with `indexOf`, `lastIndexOf`
+  or `includes`. For example, `buf.indexOf("0d0a", start, "hex")` finds
+  the next CRLF byte pair. Negative offsets count from the end of the view.
+* `node:assert` and `node:assert/strict` provide equality, deep and partial
+  comparisons, pattern matching, and exception and rejection checks.
+  Use `import assert from "node:assert/strict"` for strict comparisons.
+  `AssertionError` includes the original values and operator. Messages
+  use compact previews without source excerpts or full colored diffs.
+  Binary comparisons operate directly on each view's byte range.
+* `node:events` includes EventEmitter, captureRejections, once, on and
+  addAbortListener. For async iteration with `on`, set `close` to the
+  events that end the loop. Set `highWaterMark` and `lowWaterMark` on
+  sources with pause/resume to bound the backlog by event count.
+  Without a watermark, queued events can exhaust the VM heap.
+* Global timers and `node:timers` return handles. Call `unref()` to let
+  a script exit while a timer is pending, `ref()` to keep it running,
+  or `hasRef()` to check. Both timeout and interval handles support
+  `refresh()` to restart the original delay, even after a one-shot
+  callback fired. Clearing a handle prevents further refreshes. Use
+  `clearTimeout(handle)` or `clearTimeout(+handle)` to cancel it within
+  the same VM. Immediate handles use `clearImmediate(handle)`.
+* `node:async_hooks` provides `AsyncLocalStorage` with `run`, `getStore`,
+  `enterWith`, `exit`, `disable`, `withScope`, `bind` and `snapshot`.
+  Promise continuations capture the context where they are registered,
+  including native `await`. Timers, next ticks and sockets restore their
+  context on dispatch. An HTTP socket checked out from the agent pool
+  inherits the new request's context. For an event emitted by another
+  context, use `AsyncLocalStorage.bind(listener)` at registration time.
+  The low-level async ID and hook APIs are not available.
+* `node:diagnostics_channel` provides named channels, `boundedChannel` and
+  `tracingChannel` for synchronous functions, promises and callbacks.
+  HTTP publishes `http.client.request.created`, `http.client.request.start`,
+  `http.client.request.error`, `http.client.response.finish`,
+  `http.server.response.created`, `http.server.request.start` and
+  `http.server.response.finish`. The client response notification runs
+  when headers arrive. To measure body transfer, observe the response's
+  `end` event. Callbacks run synchronously, so keep them short. Unsubscribe
+  to release listeners. Scoped stores must supply `withScope()` returning
+  a disposable, as provided by `AsyncLocalStorage`.
+* `node:perf_hooks` shares the global `performance` clock. Use `mark`,
+  `measure` and the `getEntries*` methods for user timing. Clear retained
+  entries with `clearMarks` and `clearMeasures` in long-running programs.
+  `PerformanceObserver` batches mark, measure and function events on the
+  immediate queue. `timerify` also times returned promises through settlement.
+  Function entries are observer-only. Histogram creation, event-loop
+  utilization and resource timing are unavailable.
+* `structuredClone(value)` copies ordinary data, cycles, maps, sets, dates,
+  regular expressions and ArrayBuffer views. It preserves shared backing
+  stores within the copy. Transfer lists and host objects are unsupported.
+* `node:timers/promises` (also `timers.promises`) supports cancellation, async intervals,
+  `scheduler.wait()` and `scheduler.yield()`. A timer with `{ref:false}`
+  runs while another timer or I/O handle keeps the event loop alive.
+  Iterating slowly over an interval accumulates ticks as a counter.
+* `node:console` shares the global console and exports `Console` for
+  custom writable streams. The default stdout and stderr share the TTY.
+  Formatting uses `util.formatWithOptions`. Tables measure text in
+  terminal cells, including wide Japanese characters. Use arrays, plain
+  objects, Maps or Sets for tables. Iterator previews, inspector profiling
+  and colored inspection are unavailable. The five log levels publish
+  their arguments on `console.log`, `console.info`, `console.debug`,
+  `console.warn` and `console.error` through `diagnostics_channel`.
+* `node:util` includes `promisify.custom`, callbackify, format,
+  formatWithOptions, `parseArgs`, `isDeepStrictEqual(a, b, skipPrototype)` and a subset
+  of inspect for plain objects and arrays. Deep comparison loads its SD
+  module on first use and shares the implementation with `node:assert`.
+  The command-line parser also loads on first use. By default it reads
+  the arguments following the script name or the expression passed to
+  `node -e`. Supply `args` to parse a different list. It supports grouped
+  short flags, repeated values, defaults, `allowNegative`, `allowPositionals`,
+  `strict` and `tokens`.
+  `util.types` and `node:util/types` use QuickJS object classes to identify
+  typed arrays, boxed primitives, collections, generators and proxies.
+  The VM exposes no External, KeyObject or CryptoKey values, so their
+  predicates always return false.
+  The runtime also provides POSIX `node:path` and `node:os`. Memory figures refer to
+  the main heap. `process.env` is VM-local and initially empty.
+* `process.nextTick` runs before Promise jobs after a CommonJS entry,
+  timer or I/O callback. ES module evaluation and Promise callbacks are
+  already in a microtask checkpoint, so their microtasks finish before
+  queued ticks. Use `scheduler.yield()` to let I/O run between batches
+  of work. Recursively scheduling ticks can starve timers and I/O.
+  Immediate callbacks use the timer queue.
+* Set `process.exitCode` to let pending work finish normally. A
+  `beforeExit` listener can schedule more work and may run again after
+  that work finishes. The `exit` event is synchronous. Calling
+  `process.exit(code)` skips `beforeExit`, emits `exit` and stops this VM.
+  Await file writes before exiting if the new contents must be saved.
+* `URL`, `URLSearchParams`, `node:url` and local file URL helpers. This subset
+  targets ASCII hostnames, IPv4, and local files. IPv6 and IDNA are unavailable.
+  URL query pairs are parsed on first access to `searchParams`. Mutations
+  are reflected in the URL when reading `search` or `href`.
+* `node:querystring` provides parse/decode, stringify/encode, escape and
+  unescape. Duplicate keys become arrays. Parsing stops at 1000 pairs by
+  default. Set `maxKeys: 0` for unlimited pairs. Spaces encode as `%20`
+  here and as `+` in `URLSearchParams`.
+* `node:crypto` provides incremental SHA-256/384/512 and HMAC, randomBytes,
+  randomUUID and timingSafeEqual. The Web Crypto subset covers getRandomValues,
+  randomUUID and subtle.digest. Emulator tests cover API behavior and digest
+  vectors only. Do not rely on emulator randomness for real credentials.
+
+Use `node:net` for IPv4 TCP. Use `node:dns/promises` for asynchronous
+name lookup or `node:dns` for callbacks. Both share the system resolver
+and its cache. `getServers()` returns the configured IPv4 DNS servers.
+
+```js
+import dns from "node:dns";
+const addresses = await dns.promises.lookup("localhost", {all:true});
+dns.lookup("localhost", (err, address, family) => {
+    if (err) console.error(err.code, err.hostname);
+    else console.log(address, family);
+});
+```
+
+The resolver returns one IPv4 address. With `all:true` the result is a
+one-element array. Result order settings are shared within the VM and have
+no effect on a single answer. Only zero lookup hints are supported.
+`net.isIP`, `net.isIPv4`, `net.isIPv6` and literal lookups recognize IPv6
+syntax. IPv6 name resolution and connections are unavailable.
+
 This example listens only on loopback. Choose an explicit local IPv4 address
 to accept LAN connections. The default is 127.0.0.1.
 
@@ -156,10 +334,153 @@ const server = createServer(socket => {
 server.listen(8080, "127.0.0.1", () => console.log("Ready"));
 ```
 
-Data events deliver Uint8Array chunks. Use `setEncoding("utf8")` to receive
+Use `socket.address()` for the local IPv4 address, family and port of
+a connected socket. The individual fields are `localAddress`, `localFamily`
+and `localPort`. Their peer equivalents are `remoteAddress`, `remoteFamily`
+and `remotePort`. `bytesRead` counts input before text decoding and
+`bytesWritten` includes writes still queued. TLS counts application bytes.
+
+`server.getConnections((err, count) => ...)` reports the active peer count
+on the next tick. Set `server.maxConnections` to drop excess connections.
+The `drop` event gives both endpoints. `server.close()` stops accepting
+connections immediately and emits `close` after the accepted sockets close.
+
+Pass an `AbortSignal` as `signal` to `new net.Socket({signal})`, the options
+form of `connect()` (TCP or TLS), or `server.listen({port, signal})`.
+Aborting a client destroys the socket and emits an `AbortError` with
+`code === "ABORT_ERR"` and the signal reason as `cause`, followed by
+`close`. Aborting a listener calls `server.close()` and lets existing
+connections finish.
+
+Data events deliver Buffer chunks. TCP sockets and HTTP messages use
+`StringDecoder` for `setEncoding()`. Use `setEncoding("utf8")` to receive
 text across segment boundaries. Keep each write buffer intact until the
-write callback. CommonJS, packages and UDP bindings
-are still pending.
+write callback.
+
+Use `socket.setTimeout(ms, callback)` or `net.connect({host, port, timeout:ms})`
+to detect inactivity. Successful reads and writes refresh the deadline.
+The `timeout` event leaves the socket open. Call `socket.destroy(error)`
+to abort, or `socket.setTimeout(0)` to disable the timer. The optional
+callback runs once. Pending timers are cleared when the socket closes.
+
+Call `unref()` on a TCP server, TCP or TLS socket, or UDP socket to let
+the script exit when no other work keeps it alive. The socket continues
+receiving events while the VM runs. Call `ref()` to keep it alive again.
+Both calls return the receiver and can be repeated. Accepted sockets
+have their own references, independent of the listener.
+
+Use `node:dgram` for IPv4 UDP. Bind explicitly to select a local address,
+or let the first send allocate a port. The message event delivers one
+Buffer and the sender's address, port, family and packet size. Keep the
+outgoing buffer intact until the send callback. Closing waits for queued
+sends to reach the local stack. UDP provides no delivery guarantee.
+
+```js
+import {createSocket} from "node:dgram";
+const socket = createSocket("udp4");
+socket.on("message", (data, peer) => {
+    console.log(peer.address, peer.port, data.toString());
+    socket.close();
+});
+socket.bind(0, "127.0.0.1", () => {
+    socket.send("hello", socket.address().port, "127.0.0.1");
+});
+```
+
+Connected UDP sockets support `connect`, `remoteAddress` and `disconnect`.
+For multicast, bind on the wildcard address before joining a group. To
+share the port, set `reuseAddr` on each socket. An explicit interface
+address selects that local IPv4 interface. Without it the stack selects
+the default interface, falling back to loopback if no link is configured.
+
+```js
+import {createSocket} from "node:dgram";
+const receiver = createSocket({type:"udp4",reuseAddr:true});
+receiver.bind(41234, () => {
+    receiver.addMembership("239.42.3.1", "127.0.0.1");
+    receiver.setMulticastInterface("127.0.0.1");
+    receiver.once("message", data => {
+        console.log(data.toString());
+        receiver.dropMembership("239.42.3.1", "127.0.0.1");
+        receiver.close();
+    });
+    receiver.send("hello", 41234, "239.42.3.1");
+});
+```
+
+Closing leaves all joined groups. Local multicast delivery defaults to
+enabled. Use `setMulticastLoopback(false)` to turn it off. Use `setTTL`
+for unicast and `setMulticastTTL` for multicast (default 1, range 1–255).
+IPv6, source-specific membership and `reusePort` are unavailable.
+
+### CommonJS on SD
+
+Both ES modules and CommonJS can use `process.getBuiltinModule("node:fs")`
+or `process.getBuiltinModule("fs")` for synchronous access to the same
+cached object as `require("fs")`. An unknown string returns `undefined`
+without searching packages or relative paths. A non-string throws a
+`TypeError`. Use `builtinModules` from `node:module` to list supported names.
+
+Run `node /sd/scripts/entry.cjs` for CommonJS. Place unpacked packages in
+`/sd/scripts/node_modules` or an ancestor's `node_modules`. The loader checks
+`package.json` for `exports`. Without that map it checks `main` and falls
+back to `index`. It loads JavaScript and
+JSON files synchronously, with a 1 MiB limit per source file. Repeated
+calls use `require.cache`. File and network operations started through the
+asynchronous APIs still use the event loop.
+
+An entry ending in `.js` or `.mjs` runs as an ES module. Use a default
+import for a relative `.cjs` file or create a local require function.
+
+```js
+import {createRequire} from "node:module";
+const require = createRequire(import.meta.url);
+const ms = require("ms");
+console.log(ms("2 days"));
+```
+
+Both `require` and ES module imports support bare package names, scoped
+packages, package self-references and private `#` aliases in `imports`.
+Maps support exact keys, wildcard patterns, arrays and conditions in
+declaration order (`node`, `require` or `import`, and `default`). A local
+map target must name the file including its extension. A blocked or
+missing export does not fall back to a private file. Package metadata
+is cached for the lifetime of the VM.
+
+For bare package imports, `.js` runs as CommonJS unless the nearest
+package declares `"type": "module"`. CommonJS packages expose a default
+export shared with `require.cache`. Use `.mjs` or `"type": "module"` for
+ES module packages. Native addons, requiring ES modules, URL targets in
+package maps and npm installation are unsupported.
+
+### Line input
+
+```js
+import {createInterface} from "node:readline/promises";
+import {stdin, stdout} from "node:process";
+import {createReadStream} from "node:fs";
+
+const ui = createInterface({input: stdin, output: stdout});
+let path;
+try {
+    path = await ui.question("File? ");
+} finally {
+    ui.close();
+}
+const input = createReadStream(path);
+const lines = createInterface({input, crlfDelay: Infinity});
+try {
+    for await (const line of lines) console.log(line);
+} finally {
+    lines.close();
+    input.destroy();
+}
+```
+
+Use `node:readline` for callback-style `question(query, callback)`.
+The callback receives the answer directly. The Promise variant accepts
+`{signal}` and rejects on cancellation. Cursor helpers and the Promise
+module's `Readline` batch writer emit ANSI sequences to the supplied output.
 
 ### Fetch and files
 
@@ -168,13 +489,19 @@ body directly to `writeFile`. Check the status first. A 404 also has a body.
 
 ```js
 import {writeFile} from "node:fs/promises";
-const response = await fetch(process.argv[2], {signal: AbortSignal.timeout(60000)});
-if (!response.ok) {
-    await response.body.cancel();
+const cancel = new AbortController();
+const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(60000)]);
+const response = await fetch(process.argv[2], {signal});
+if (!response.ok || !response.body) {
+    await response.body?.cancel();
     throw Error("HTTP " + response.status);
 }
-await writeFile("/sd/download.bin", response.body);
+await writeFile("/sd/download.bin", response.body, {signal});
 ```
+
+Call `cancel.abort(reason)` from a UI handler to stop the download early.
+The first source to abort determines `signal.reason`. Passing the same signal
+to both operations covers the final SD writes until the commit starts.
 
 Fetch resolves at headers. An abort, a short Content-Length body or an
 unfinished chunked message rejects the body read. A close-delimited response
@@ -183,14 +510,274 @@ validation when completeness matters. Consume or cancel every body.
 Leaving a large response unread pauses the socket and can keep the VM alive.
 For manual processing use `for await (const bytes of response.body)` or
 `response.body.getReader()`. These are single-use byte streams. The convenience
-readers `text()`, `json()` and `arrayBuffer()` still buffer the entire body.
-Request streaming and automatic decompression are unavailable. Redirects
-default to follow (20 hops, no HTTPS downgrade). Manual and error modes
-are available. Aborting cannot undo work already performed by a server.
+readers `bytes()`, `text()`, `json()`, `blob()` and `arrayBuffer()` buffer the entire body.
+`bytes()` returns a Uint8Array. For valid UTF-8, `json()` parses the bytes
+directly with QuickJS. The returned object is fully materialized.
 
-`node:fs/promises` and `node:fs`'s `promises` support readFile (Uint8Array or
-UTF-8), writeFile, appendFile, stat, readdir, mkdir (including recursive),
-access (existence), rename, unlink, rm (files) and rmdir (empty directories).
+`Response.json(value, init)` serializes a value and defaults to
+`application/json`. `Response.redirect(url, status)` creates a redirect
+with a Location header, and `Response.error()` creates a status-zero
+error response. A HEAD response and statuses 204, 205 and 304 have a
+null body. Reading them as text returns an empty string without setting
+`bodyUsed`. Check `response.body` before passing it to a stream consumer.
+
+Call `response.clone()` before reading or locking the body. The copies
+have independent headers and byte streams. Headers on network responses,
+redirects and error responses are immutable. Consume both branches at
+similar rates or cancel the unused branch. Otherwise its queue may grow
+to the size of the entire response.
+
+`node:stream/consumers` provides `arrayBuffer`, `blob`, `buffer`, `bytes`, `text`
+and `json` for async iterables. These helpers also keep the full result in
+memory. For large downloads, pass `response.body` directly to `writeFile`
+as above to stream into an atomic replacement.
+
+`node:stream/web` and `stream/web` share the global `ReadableStream`,
+`WritableStream` and `TransformStream` constructors. The runtime loads the
+implementation from SD on first use. Fetch response bodies and Blob streams
+support byte readers (`getReader({mode:"byob"})`), `tee()`, `pipeThrough()`
+and `pipeTo()`. Release a reader's lock after reading or cancelling. Consume
+both branches of a tee promptly, since a slower branch can buffer the rest
+of the download.
+
+Use `Readable.toWeb()` and `Writable.toWeb()` from `node:stream` to connect
+Node streams to `pipeTo()`. For example, `await response.body.pipeTo(
+Writable.toWeb(createWriteStream(path)))` waits for the atomic replacement.
+If the source fails, the default pipe aborts the destination and discards
+the staged file. Use `Readable.fromWeb()` or `Writable.fromWeb()` for the
+reverse direction. Set `objectMode:true` for arbitrary objects.
+`Duplex.toWeb()` returns a readable and writable pair. `Duplex.fromWeb()`
+accepts such a pair, including a `TransformStream`.
+
+`Blob` and `File` are globals and exports of `node:buffer`. A Blob snapshots
+in-memory input. Its `slice()` shares storage, while `bytes()` and
+`arrayBuffer()` return independent copies. Each `stream()` provides a fresh
+byte stream with async iteration, `getReader()` and `cancel()`.
+Fetch sends Blob and File bodies in chunks
+of up to 16 KiB and waits for drain when the socket queue fills.
+
+Use `openAsBlob` to upload a file larger than the JS heap. The file
+stays on disk even when sliced or added to a multipart form.
+
+```js
+import { openAsBlob } from "node:fs";
+const body = await openAsBlob("/sd/file.bin", { type: "application/octet-stream" });
+await fetch(url, { method: "POST", body });
+```
+
+Keep the source unchanged until the last read finishes. Each read opens
+the file again and detected changes raise `NotReadableError`. FAT can
+miss same-size edits when the timestamp and first cluster are unchanged.
+Use `stream()` for bounded memory. Calling `text()`, `bytes()` or
+`arrayBuffer()` collects the entire selected range.
+
+Pass a `FormData` directly to fetch. Leave Content-Type unset so the
+generated boundary matches the body. For example, to send a file and
+two values under the same field name, use
+
+```js
+const fields = new FormData();
+fields.append("tag", "notes");
+fields.append("tag", "draft");
+fields.append("file", new Blob(["hello"], {type:"text/plain"}), "note.txt");
+const request = new Request(process.argv[2], {method:"POST", body:fields});
+const response = await fetch(request);
+```
+
+The request snapshots the fields and shares immutable file bytes. Uploads
+use the same bounded writes as Blob bodies. Text fields and part headers
+are encoded in memory. `request.clone()` provides an independent reader
+before the body is locked or consumed. Both `request.formData()` and
+`response.formData()` read the whole body once, accepting multipart/form-data
+and application/x-www-form-urlencoded. File parts become in-memory `File`
+objects. Use `form.getAll("tag")` to retrieve repeated fields in order.
+
+Fetch automatically decodes `Content-Encoding: gzip`, `x-gzip` and `deflate`
+as the body is read. Response headers still describe the encoded bytes.
+Unsupported encodings leave the entire body encoded. More than five
+encodings reject the request. Range requests default to `Accept-Encoding:
+identity`. Use `node:http` or `node:https` to read the original wire payload.
+
+For a gzip **file** whose contents remain compressed after HTTP decoding,
+use a pull-based pipeline. Set the output limit to the largest file the
+application expects. Skip this extra step for plain data served with
+`Content-Encoding: gzip`.
+
+```js
+import {createGunzip} from "node:zlib";
+import {pipeline} from "node:stream/promises";
+import {createWriteStream} from "node:fs";
+const response = await fetch(process.argv[2]);
+if (!response.ok || !response.body) {
+    await response.body?.cancel();
+    throw Error("HTTP " + response.status);
+}
+await pipeline(response.body, createGunzip({maxOutputLength: 8 * 1024 * 1024}),
+               createWriteStream("/sd/download.bin"));
+```
+
+The file is published only after the gzip trailer checks pass. Truncation,
+checksum errors and output limit failures discard the staged file.
+`node:zlib` provides gzip, gunzip, deflate, inflate, deflateRaw, inflateRaw
+and unzip in callback, Sync and pipeline forms. Options include compression
+`level` and `maxOutputLength`. Sync calls occupy the JS thread. Callback and
+Sync helpers collect the entire result. Use `pipeline` for large transfers.
+Manual flush, dictionaries, Brotli and Zstd are currently unsupported.
+
+`node:stream/web` also exports the global `CompressionStream` and
+`DecompressionStream` constructors. Both accept `gzip`, `deflate` and
+`deflate-raw`. For example, a gzip file on SD can be expanded into an
+atomic replacement without holding the full output in memory.
+
+```js
+import fs from "node:fs/promises";
+const file = await fs.open("/sd/input.gz");
+const data = file.readableWebStream({autoClose:true});
+await fs.writeFile("/sd/output.bin", data.pipeThrough(new DecompressionStream("gzip")));
+```
+
+Use `node:zlib` for an explicit output limit. For UTF-8 text,
+`TextEncoderStream` preserves surrogate pairs across chunk boundaries.
+`TextDecoderStream` accepts `fatal` and `ignoreBOM` and handles split
+UTF-8 sequences. Both are globals and exports of `node:stream/web`.
+
+Use `duplex:"half"` to send a byte stream or async iterable as a fetch
+request body. The socket uses HTTP chunk framing and pulls more input
+after queued bytes drain. For example, to upload a file from SD,
+
+```js
+import fs from "node:fs/promises";
+const file = await fs.open("/sd/input.bin");
+const response = await fetch(url, {
+    method:"POST", duplex:"half", body:file.readableWebStream({autoClose:true})
+});
+console.log(response.status, await response.text());
+```
+
+Redirects default to follow (20 hops, no HTTPS downgrade). Streaming
+requests can follow a 303 as GET. Other redirects with a location reject
+because the body cannot be replayed. Manual and error modes are available.
+Cloning a streaming Request tees its body and can buffer data on the slower
+branch. Aborting cannot undo bytes already received by the server.
+
+Use `await fs.open(path, "r")` with `node:fs/promises` for sequential or
+positioned reads. `handle.read()` returns a buffer and a byte count. Each
+read transfers up to 64 KiB. A position leaves the sequential cursor
+unchanged. `handle.readFile()` loads the remaining bytes into memory.
+
+`await fs.open(path, "w")` stages a replacement starting from an empty file.
+Positioned writes leave the sequential cursor unchanged. Gaps are filled
+with zeroes and consume space on SD. Use `readv()` or `writev()` for an
+array of views. They transfer data in order without joining the buffers.
+
+Open with `"r+"` to edit an existing file. Opening copies the current file
+to a private SD file in 4 KiB blocks under the VFS lock. Allow room for a
+full copy. Closing without writing discards the copy. Use `"w+"` to start
+with an empty replacement and read back your changes. Both modes share a
+cursor for sequential reads and writes. Other opens see the previous
+version until publication. When several editors write independently,
+the last replacement published wins.
+
+`fs.promises.truncate(path, length)` and callback `fs.truncate` stage
+only the retained prefix and zero-fill any extension. The original must
+exist. `handle.truncate(length)` resizes the private file and preserves
+the sequential position even beyond the new end. Omitting the length or
+passing a negative length selects zero. Truncating an append handle
+turns it into a full replacement for publication, so concurrent changes
+made after the resize can be overwritten at close.
+
+`handle.sync()` and `handle.datasync()` both use the filesystem sync
+operation. For a writer they flush the private file only. Neither publishes
+the new content or makes a pending transaction recoverable after power loss.
+
+`await fs.open(path, "a")` stages only the suffix and ignores write
+positions. At close it copies the latest destination and the staged suffix
+into a replacement under the VFS lock. Concurrent append handles therefore
+publish in close order. Allow space for both the suffix and the complete
+replacement. On a handle, `appendFile()` uses the mode chosen at open.
+
+With `"a+"`, reads start at byte zero and see a private snapshot plus
+the handle's own appends. A positioned write appends while preserving
+the read cursor. A sequential write moves the cursor to the new end.
+Only the suffix is merged at close. Allow SD space for the snapshot
+including the suffix and the complete replacement.
+
+Use `"wx"`, `"wx+"`, `"ax"` or `"ax+"` for exclusive creation. If a
+destination already exists, open rejects with `EEXIST`. The destination
+is checked again when closing. A concurrent file creation can therefore
+make close reject with `EEXIST`. The other file stays intact. Equivalent
+numeric combinations from `node:fs.constants` or `node:fs/promises.constants`
+are also accepted. For example, `O_CREAT | O_APPEND | O_RDWR` selects `"a+"`.
+
+Always await `close()` to publish. It waits for queued operations and
+rejects after a failed write, discarding the staged data. An unclosed
+stage is discarded at VM shutdown. Handles share the eight reader and
+eight writer slots with streams.
+
+Callback `node:fs` exposes `open`, `read`, `write`, `readv`, `writev`,
+`fsync`, `fdatasync`, `ftruncate` and `close`. Use an fd from `fs.open`,
+`FileHandle.fd` or an open read stream in the same VM. These numbers
+share the handle's cursor and queue. They expire when close starts.
+Callback `readFile`, `writeFile` and `appendFile` also accept an fd and
+leave it open. Open with an append flag to append at EOF. File permission
+modes are unsupported. Keep buffers unchanged until the callback runs.
+For writers, check the close callback for the final publication result.
+
+For synchronous path queries, `node:fs` provides `existsSync`, `accessSync`
+(existence only), `statSync`, `realpathSync`, `readdirSync` and `readFileSync`.
+They accept strings, UTF-8 Buffer paths and local file URLs.
+`readFileSync` reads the whole file with read-only flags, returning a Buffer
+or a string when an encoding is supplied. `statSync` supports
+`{throwIfNoEntry:false}`. `readdirSync` supports
+recursive traversal and Dirent results.
+
+`fs.statfs(path, cb)`, `fs.promises.statfs(path)` and `fs.statfsSync(path)`
+accept an existing file or directory on a mounted volume. Pass
+`{bigint:true}` to obtain integer fields as BigInts. Available bytes are
+`bavail * frsize`. FAT uses the cluster size and RAM accounts in bytes.
+Both report zero for inode counts. The result is a snapshot. Atomic
+replacement may need space for both old and staged data until commit.
+
+`FileHandle.stat()`, `fstat` and `fstatSync` report the size visible to
+the open descriptor, including completed private writes and truncations.
+They preserve the cursor. Path-based `stat` and `statSync` continue to
+see the published file. A write-only append handle counts the currently
+published prefix plus its pending suffix. A readable append handle uses
+its snapshot. All stat variants return numeric `size`, `mtimeMs`, a Date
+in `mtime` and file type predicates. With `{bigint:true}`, `size` and
+`mtimeMs` are bigints and `mtimeNs` is also available. Timestamp precision
+is limited by the filesystem. FAT reports the last directory timestamp
+and may lag writes until sync. POSIX mode, owner and inode are unavailable.
+
+`openSync` returns a descriptor shared with the callback APIs. Use
+`readSync`, `writeSync`, `readvSync`, `writevSync`, `ftruncateSync`,
+`fsyncSync`, `fdatasyncSync` and `closeSync` on it or on a FileHandle's fd.
+Wait for outstanding asynchronous operations on that descriptor first.
+A synchronous call throws `EBUSY` while they are pending. Positional
+transfers preserve the cursor. `readFileSync`, `writeFileSync` and
+`appendFileSync` also accept an fd and leave it open. Open in append mode
+for writes at EOF. Flushing a descriptor syncs its private file. Closing
+publishes it on success and discards it after a failed write.
+
+With a path, `writeFileSync` and `appendFileSync` accept strings and ArrayBuffer views.
+The worker reads the supplied view while the calling VM sleeps. It writes
+in 16 KiB blocks to a private file, syncs it and publishes the result on
+success. The same staging rules apply with `flush: false`. Writable flags
+include exclusive creation (`wx`, `ax`) and in-place edits of a private
+snapshot (`r+`). The synchronous path API also includes `copyFileSync`,
+`truncateSync`, `renameSync`, `unlinkSync`, `rmdirSync` (empty directories),
+`mkdirSync` and `rmSync`. The last two support recursive operation. Directory
+trees change one entry at a time. Permission modes and synchronous removal
+retries are unavailable.
+
+The VM sleeps until its file worker finishes a synchronous request.
+Timers, Promise callbacks and socket handlers in that VM wait until the
+call returns. Other OS tasks can run. Use the asynchronous APIs for
+long transfers or when the same script must handle network traffic.
+
+`node:fs/promises` and `node:fs`'s `promises` support readFile, writeFile,
+appendFile, copyFile, cp, stat, readdir, mkdir (including recursive),
+access (existence), rename, unlink, rm and rmdir (empty directories).
 Relative paths use the shell working directory. Writes and appends publish
 a complete replacement after sync and close. Leave space for the entire new
 file. Appending copies the old content. Streaming saves release the VFS lock
@@ -200,12 +787,478 @@ Cancellation before publication discards the staged version. Completed writes
 remain committed. There is no multi-file transaction, power-loss protection,
 user isolation, or private storage. See [storage](modules/storage.md).
 
+`realpath(path)` checks existence and returns a normalized absolute path.
+The VFS has no symbolic links. FAT spelling and short aliases are preserved.
+`mkdtemp(prefix)` appends six random characters and creates the directory
+exclusively, retrying name collisions. Both accept strings, UTF-8 Buffers
+and local file URLs. Pass `{encoding:"buffer"}` for a Buffer result.
+Callback forms include `fs.realpath.native` and `fs.mkdtemp`.
+
+With `node:fs/promises`, use `mkdtempDisposable` to remove the directory
+and its contents on scope exit. You can also call `await temp.remove()`.
+Declare handles after the directory so they close before removal.
+
+```js
+import {mkdtempDisposable, open} from "node:fs/promises";
+{
+  await using temp = await mkdtempDisposable("/tmp/build-");
+  await using file = await open(temp.path + "/input", "w");
+  await file.writeFile("example");
+}
+```
+
+Disposal of a file handle awaits `close()`. A successful write is published
+on close even if unrelated code throws. Failed writes discard their stage.
+Directory cleanup requires normal scope unwinding and does not run after
+power loss or forced VM termination.
+
+Use `await fs.cp(src, dest, {recursive:true})` for a directory tree.
+The optional `filter(source, destination)` can return a promise. Returning
+false skips the entry and its descendants. Existing files are replaced
+by default. Set `force:false` to skip them, or combine it with
+`errorOnExist:true` to report a conflict. Use long filenames on SD.
+FAT short aliases and timestamp preservation are unsupported for copies.
+Each file is published separately, so earlier copies remain on failure.
+
+`await fs.rm(path, {recursive:true, force:true})` removes a tree and
+ignores a missing path. Recursive removal supports `maxRetries` and
+`retryDelay` in milliseconds. A failure may leave part of the tree.
+The worker refuses to remove a mount point.
+
+`readFile` returns a Buffer by default. Pass a Buffer encoding such as
+`"utf8"`, `"utf16le"`, `"hex"` or `"base64"` to get a string. UTF-8 path
+reads without a signal use the direct native decoder. Other encoded reads
+decode in 64 KiB chunks and still materialize the entire result.
+`writeFile` and `appendFile` accept strings, binary views and synchronous
+or asynchronous iterables of chunks. Encoding applies to each string
+separately. Binary views preserve their byte offset and length. For
+`createWriteStream`, set `encoding` at creation or use
+`setDefaultEncoding()` for subsequent string writes.
+
+For path destinations, `writeFile` defaults to `{flag:"w"}` and
+`appendFile` to `{flag:"a"}`. Use `{flag:"wx"}` to save a download only
+if the destination is absent, or `{flag:"r+"}` to overwrite the beginning
+of an existing file while keeping its remaining bytes. The same writable
+open modes apply to `createWriteStream` using the plural option `flags`.
+Exclusive creation checks the destination again at publication. A failed
+exclusive save cancels the fetch reader. An existing FileHandle keeps
+the mode selected by `open()`.
+
+`createWriteStream(path, options)` returns an `fs.WriteStream` with
+`pending`, `fd` and `bytesWritten`. Pass `{fd}` with a numeric descriptor
+or FileHandle to use its current cursor and ignore the path. The equivalent
+handle method is `handle.createWriteStream(options)`. The `start` option
+sets a byte position and preserves the shared cursor. Append mode always
+writes at EOF.
+
+By default, successful `finish` includes closing and publishing the file.
+With `autoClose:false`, wait for `finish` before reusing or closing the
+handle. `flush:true` syncs the private file at finish in that mode.
+Publication still requires close. While a writer is active, another writer
+stream, synchronous descriptor operations and a direct handle close fail
+with `EBUSY`. Use `stream.close()` to finish and close. Abort or destroy
+before finalization discards the entire private file and closes the handle,
+including when `autoClose:false` was requested.
+
+For path-based `readFile`, `writeFile` and `appendFile`, pass
+`{signal: controller.signal}` to request cancellation. The runtime checks
+between transfers. A file abort also cancels a pending fetch body read.
+Custom iterators must settle their own pending `next()` calls. An iterator
+failure or cancellation before commit discards the staged changes. Once
+the final commit has been submitted, cancellation may be too late.
+
+```js
+import {writeFile} from "node:fs/promises";
+async function* rows() {
+    yield "name,value\n";
+    yield "温度,23\n";
+}
+await writeFile("/sd/report.csv", rows(), {encoding:"utf8"});
+```
+
+Use `opendir` to iterate large directories. Each call to `read()` returns
+a `Dirent` or null at EOF. Close the directory after manual reads.
+`for await` closes it automatically, including on `break`. The default
+batch holds 32 entries. The worker caps each transfer at 128. With
+`recursive: true`, it keeps one open directory and a list of pending
+subdirectory paths. Eight directory handles can be open per VM.
+
+`fs.opendirSync()` returns the same `Dir` type. Both opening methods support
+`readSync()`, `closeSync()` and automatic cleanup with `using`. Sync and async
+reads share a cursor. Wait for pending reads before calling a sync method
+to avoid `ERR_DIR_CONCURRENT_OPERATION`.
+
+```js
+import {opendir} from "node:fs/promises";
+const dir = await opendir("/sd", {bufferSize: 8});
+for await (const item of dir) {
+    if (item.isFile()) console.log(item.parentPath, item.name);
+}
+```
+
+`readdir` collects the entire listing. Plain names are sorted for a
+single directory. Use `withFileTypes: true` for Dirent objects,
+`recursive: true` to include descendants and `encoding: "buffer"` to
+receive names as UTF-8 bytes. Both APIs also have callback forms.
+
+`fs.promises.copyFile(src, dest, mode)` and callback `fs.copyFile` use
+the file worker. It copies in 4 KiB blocks directly between filesystem
+handles and releases the VFS lock between blocks. The destination is staged
+on its own mount and published after sync and close. An existing destination
+is replaced by default. `COPYFILE_EXCL` rejects an existing destination.
+`COPYFILE_FICLONE` falls back to a byte copy and `COPYFILE_FICLONE_FORCE`
+rejects with `ENOTSUP`. Metadata and a snapshot of concurrent in-place
+changes to the source are not provided.
+
+Use `createReadStream` for files larger than the VM heap. The worker opens
+the source once and reads on demand. Each chunk is at most 64 KiB. Use
+`highWaterMark` to request smaller chunks. The optional `start` and `end`
+are inclusive byte offsets, including when decoding UTF-8. The default
+output is Buffer. Use `encoding: "utf8"` or call `setEncoding()` before
+reading to receive strings in any supported Buffer encoding. Passing an AbortSignal
+or breaking out of a `for await` loop closes the source on cancellation.
+Pass `{fd}` to read from an open descriptor or FileHandle in the same VM.
+The path is ignored and the stream skips the `open` and `ready` events.
+`handle.createReadStream(options)` uses the same implementation. With an
+existing handle, setting `start` preserves the shared cursor. Omitting it
+advances the cursor and counts `end` from the first byte read.
+The stream closes the descriptor by default. Set `autoClose:false` to
+keep it open after normal EOF, then close the handle yourself. Explicit
+destruction and early iterator exit still close it.
+
+`handle.readableWebStream()` creates a byte stream at the current cursor.
+Each handle can create one such stream. It supports BYOB readers. By default
+the handle stays open after EOF or cancellation. Set `{autoClose:true}`
+to close it automatically. Closing the handle ends the stream.
+
+`handle.readLines(options)` returns a `readline.Interface` over the same
+stream with `crlfDelay: Infinity`. It accepts byte ranges, `highWaterMark`,
+an abort signal and `autoClose`. A line can span many chunks. The longest
+line must still fit in memory. The interface stops its private stream on
+early exit from `for await`. Use `autoClose:false` to keep the handle for
+further reads after EOF or a break. Read-ahead can advance the shared
+cursor past the last line delivered, so specify `start` to preserve it.
+
+```js
+import {open} from "node:fs/promises";
+await using file = await open("/sd/log.txt");
+for await (const line of file.readLines({highWaterMark: 8192})) {
+    if (line.startsWith("ERROR")) console.log(line);
+}
+```
+
+```js
+import {open} from "node:fs/promises";
+const handle = await open("/sd/input.bin");
+try {
+    const header = handle.createReadStream({start:0, end:15, autoClose:false});
+    for await (const bytes of header) console.log(bytes.toString("hex"));
+} finally {
+    await handle.close();
+}
+```
+
+```js
+import {createReadStream, createWriteStream} from "node:fs";
+import {pipeline} from "node:stream/promises";
+await pipeline(createReadStream("/sd/input.bin"), createWriteStream("/sd/copy.bin"));
+```
+
+For a transform pipeline use `node:stream/promises`. The default write stream
+publishes atomically on successful finish. A failed transform discards the
+unpublished file. Callback versions of the file operations use the same worker.
+
+```js
+import {createWriteStream} from "node:fs";
+import {Readable, Transform} from "node:stream";
+import {pipeline} from "node:stream/promises";
+
+const upper = new Transform({
+    transform(chunk, encoding, done) {
+        done(null, chunk.toString().toUpperCase());
+    }
+});
+await pipeline(Readable.from(["one", "two"]), upper,
+    createWriteStream("/sd/example.txt", {atomic: true}));
+```
+
+Pass `{signal: controller.signal}` as the final argument to the promise
+version of `pipeline` to cancel a transfer. The pipeline cancels a blocked
+fetch reader and waits for the staged file to be discarded before rejecting
+with `ABORT_ERR`. Once the final commit has been submitted to the worker,
+the save result wins. Use `{end:false}` to leave the destination open
+and call `end()` yourself when ready to publish.
+
+`createWriteStream` accepts a signal directly. Use
+`stream.addAbortSignal(signal, stream)` to attach one to an existing
+Readable or Writable. Cancelling `stream/promises.finished(stream,{signal})`
+only stops the wait. The callback form `stream.finished(stream, callback)`
+returns a function that removes the observer.
+
+`pipeline()` also accepts a Web `ReadableStream`, intermediate
+`TransformStream` stages and a `WritableStream` destination. For example,
+the following saves the transformed bytes only after every stage succeeds.
+
+```js
+import {pipeline} from "node:stream/promises";
+import {createWriteStream} from "node:fs";
+
+await pipeline(response.body, new TransformStream(), createWriteStream(path));
+```
+
+`finished()` observes a Web reader or writer's stream even when locked,
+without consuming data or acquiring a lock. Passing a signal to `finished`
+cancels that wait alone. Use `addAbortSignal(signal, stream)` to error the
+stream itself. For a Web stream created by `Writable.toWeb()`, this also
+destroys the underlying Node writer and discards an uncommitted SD stage.
+
+Readable supports iterables and fetch bodies. Chain `pipe()` through
+`Transform`, `PassThrough` or a zlib codec. One source can feed multiple
+writers and waits for every blocked writer to drain. Use `unpipe(dest)` to
+detach one writer, or `unpipe()` to detach all. With `{end:false}` the
+writer stays open until you call `end()`. Start consuming transform output
+before waiting for write callbacks, as the consumer drives the transform.
+
+Use `isReadable`, `isWritable`, `isDisturbed` and `isErrored` from
+`node:stream` to inspect stream state. A fetch body becomes disturbed on
+the first read or cancellation. Acquiring a reader alone leaves it fresh.
+`getDefaultHighWaterMark(objectMode)` and `setDefaultHighWaterMark(objectMode, value)`
+control defaults for new streams in this VM. Initial defaults are
+16 KiB for bytes and 16 items in object mode. Explicit limits and the
+64 KiB file reader default take precedence.
+
+Use `cork()` on a Writable or Duplex to queue small writes together.
+Pair each call with `uncork()`. Calling `end()` releases all levels.
+The `writev(entries, done)` hook receives ordered chunk and encoding
+pairs. SD write streams pack these into 16 KiB blocks before submitting
+them to the file worker. Uncork regularly and respect backpressure.
+Waiting for `drain` while still corked can stall the writer.
+Publication still waits for a successful final close.
+
+On this runtime a failed source destroys attached writers to discard staged
+files. If the last writer fails, the source is cancelled to release its file
+or fetch reader. Use `pipeline()` for a single promise covering the transfer.
+
+Use `map`, `filter`, `flatMap`, `drop` and `take` to produce another
+Readable. Consume it with `forEach`, `reduce`, `some`, `every`, `find` or
+`toArray`. Only use `toArray` when the entire result fits in memory.
+The operators load from SD on first use.
+
+```js
+import {createReadStream} from "node:fs";
+const sizes = createReadStream("/sd/input.bin", {highWaterMark:4096})
+    .take(16).map(chunk => chunk.length);
+console.log(await sizes.reduce((total, n) => total + n, 0));
+```
+
+For asynchronous callbacks, `map` preserves input order. Its
+`concurrency` limits running callbacks and `highWaterMark` controls
+additional queued results in items. Pass `{signal}` to cancel and use
+the signal supplied to the callback for its own asynchronous work.
+
+Use `new Readable({read(size) { ... }})` or override `_read(size)` to
+provide a source. Push data immediately or from a later callback. When
+`push(chunk)` returns false, stop producing until the next read request.
+Call `push(null)` for EOF. The high-water mark is a threshold, so producers
+must also bound the size of individual chunks.
+
+Use `readable.setEncoding("utf8")` or the `encoding` option to receive
+strings. Setting the encoding converts queued unread bytes as well.
+`readableEncoding` reports the normalized encoding or `null` for binary
+output. In text mode, `read(n)`, `readableLength` and the high-water mark
+count UTF-16 code units. A split character or Base64 group stays in the
+decoder until the next chunk or EOF. File offsets and `bytesRead` still
+count bytes. The `defaultEncoding` option specifies how to interpret
+strings passed to `push()` without an explicit encoding.
+
+```js
+import {Readable} from "node:stream";
+let next = 0;
+const source = new Readable({
+  objectMode: true, highWaterMark: 4,
+  read() {
+    while (next < 100) {
+      if (!this.push({id: next++})) return;
+    }
+    this.push(null);
+  }
+});
+for await (const record of source) console.log(record.id);
+```
+
+For manual consumption, `read(size)` takes buffered bytes, or one item
+in object mode. It returns `null` while waiting for more data. The last
+read can be short at EOF. File and web readers still fetch asynchronously.
+Use the `readable` event instead of polling. A slice within a Buffer
+shares its storage. Reading across buffers allocates a contiguous result.
+Requesting a larger size raises the high-water mark, so choose a size
+that fits the VM budget.
+
+Use `source.unshift(chunk)` to put unused data back before the next read.
+For example, after parsing a header, `source.unshift(block.subarray(end))`
+keeps the remaining bytes in the original Buffer. Leave that storage
+unchanged until consumed. Multiple calls return the last chunk first.
+Return any bytes before the `end` event. The return value reports whether
+the stream can accept more data under its high-water mark.
+
+```js
+import {createReadStream} from "node:fs";
+import {finished} from "node:stream/promises";
+const source = createReadStream("/sd/input.bin", {highWaterMark: 4096});
+let total = 0;
+source.on("readable", () => {
+  let chunk;
+  while ((chunk = source.read(1024)) !== null) total += chunk.length;
+});
+await finished(source);
+console.log(total);
+```
+
+Use `source.iterator({destroyOnReturn:false})` to stop a loop early
+and continue later with the same stream. This retains its cursor, including
+the current position of an open file. Consume to EOF or call `destroy()`
+when done. Use one consumer at a time. While an iterator or a flowing
+data listener owns the stream, manual reads return `null`.
+
+`Readable.from(iterable)` preserves object references by default. Set
+`objectMode: false` for byte input. On a Writable or Transform, set
+`objectMode: true` to count queued items instead of bytes. The default
+object limit is 16. A Transform can switch modes on either side:
+
+```js
+import {Readable, Transform} from "node:stream";
+import {pipeline} from "node:stream/promises";
+import {createWriteStream} from "node:fs";
+
+const lines = new Transform({
+    writableObjectMode: true,
+    writableHighWaterMark: 4,
+    transform(row, encoding, done) {
+        done(null, JSON.stringify(row) + "\n");
+    }
+});
+await pipeline(Readable.from([{id: 1}, {id: 2}]), lines,
+               createWriteStream("/sd/rows.jsonl"));
+```
+
+Use `readableObjectMode` to emit records from bytes. A common
+`highWaterMark` overrides the side-specific settings. A null chunk is
+reserved for end of input.
+
+For a transform that expands one input into many outputs, `push()` makes
+each chunk available before the transform or flush callback completes.
+When it returns false, the chunk was accepted. Stop producing and resume
+from `_read(size)` (or the `read(size)` option) as the consumer drains
+the queue. Call the completion callback once all output for that input
+has been pushed. `readableLength` counts queued bytes or objects.
+The high-water mark is advisory. A synchronous producer that ignores it
+can still exhaust the heap.
+
+`Duplex` provides independent readable and writable sides. Implement
+`read(size)` and `write(chunk, encoding, done)` in the constructor options
+or override `_read` and `_write`. Use `push(null)` for readable EOF.
+By default a flowing reader can reach EOF while writes remain open.
+With `allowHalfOpen: false`, EOF schedules `end()` on the next tick.
+Use `finished(channel, {writable:false})` to wait for input alone or
+`finished(channel, {readable:false})` to wait for output alone.
+When using async iteration, choose
+`channel.iterator({destroyOnReturn:false})` to retain the write side
+after reading. Ordinary async iteration destroys an auto-destroying
+channel on return. Synchronous filesystem APIs remain unavailable.
+
 ### HTTP, HTTPS and TLS
 
 `node:http` and `node:https` expose `get`, `request` and `createServer`.
-They handle one HTTP/1.x exchange per connection, with Content-Length or
-chunked bodies. Incoming headers are limited to 16 KiB. There is no connection
-pool, automatic redirect handling, HTTP/2 or WebSocket upgrade.
+Requests and responses support `setHeader`, `appendHeader`, `setHeaders`
+with a Map or Headers, `removeHeader`, `hasHeader`, `getHeader`,
+`getHeaders`, `getHeaderNames` and `getRawHeaderNames`. Header lookup is
+case insensitive. `getHeaders()` returns a shallow copy. Names retain their
+spelling on the wire. Values accept printable ASCII and tabs.
+`flushHeaders()` sends the header block early. The runtime manages
+connection reuse and message framing, so it can add connection or length
+fields after a call to `removeHeader`.
+
+Incoming messages expose `rawHeaders` as alternating names and values and
+`headersDistinct` as arrays keyed by lowercase name. In `headers`, cookies
+join with a semicolon and each Set-Cookie value stays separate. Use
+`response.headers.getSetCookie()` with Fetch. For chunked messages, declare
+the Trailer header and call `addTrailers` before `end()`. Read `trailers`,
+`rawTrailers` and `trailersDistinct` after the end event.
+
+Incoming headers are limited to 16 KiB. The `upgrade` event hands the socket
+and any bytes following the header to the listener, which takes over error
+handling.
+There is no HTTP/2 or automatic redirect handling
+in `request` and `get`.
+
+HTTP/1.1 servers over TCP or TLS reuse connections unless either side requests
+closure. Pipelined requests run in order after the previous request body
+and response writes finish. The parser holds at most one read of lookahead.
+`maxRequestsPerSocket` defaults to 0 (unlimited) and the last permitted
+response signals closure. Idle sockets expire after `keepAliveTimeout`
+(5000 ms) plus `keepAliveTimeoutBuffer` (1000 ms). A zero keep-alive
+timeout disables idle expiry. The header and request deadlines default
+to 60 and 300 seconds respectively. A timeout closes the socket and emits
+`clientError`. Use `closeIdleConnections()` for idle peers or
+`closeAllConnections()` for all HTTP connections except upgraded sockets.
+
+HTTP and HTTPS clients accept `{timeout:ms}` or `req.setTimeout(ms, callback)`
+for socket inactivity after TCP connection. A timeout only notifies the
+request. To cancel, destroy the request and handle its error. Each exchange
+clears its timer before returning the socket to the agent.
+
+Pass `{signal: controller.signal}` to `http.get`, `https.get` or
+`request` to cancel during connection or response transfer. Listen for
+`error` on the request. Cancellation reports `ABORT_ERR` with the original
+signal reason in `error.cause`. A partial response emits `aborted` and
+closes without `end`. A completed request releases its signal listener
+before the agent can reuse the connection.
+
+```js
+import https from "node:https";
+const req = https.get("https://localhost:8443/status", res => {
+    res.on("data", chunk => console.log(chunk.length));
+});
+req.on("error", err => console.error(err.message));
+req.setTimeout(5000, () => req.destroy(new Error("No progress for 5 seconds")));
+```
+
+Use `server.setTimeout(ms, callback)` to set the inactivity timeout on new
+connections. Incoming messages and responses also support `setTimeout`.
+The server closes an inactive socket if no request, response or server
+listener handles the event. The separate header and request deadlines
+still apply.
+
+HTTP and HTTPS clients, including `fetch`, use separate pools called
+`http.globalAgent` and `https.globalAgent`. Each keeps up to
+four idle connections across all hosts for up to five seconds. An idle
+socket does not keep a script running. Reuse requires a complete HTTP/1.1
+response with a known end and a clean TCP stream. Requests are never
+pipelined or automatically retried.
+
+HTTPS separates sockets by host, port, TLS server name and custom CA.
+Before reuse the credential worker checks the active CA bundle and CRL
+against the handshake snapshot. A custom CA replaces the bundle check.
+The CRL check still applies. If a file changes or cannot be checked, the
+client starts a fresh handshake before sending the request. Check
+`req.reusedSocket` in the response callback, after these checks finish.
+
+Pass `agent: false` to `request` or `get` to disable reuse for either protocol.
+A custom `new http.Agent({keepAlive:true, timeout:2000, maxFreeSockets:2})`
+has its own idle pool. Use `https.Agent` for HTTPS. The limit applies
+across the whole agent. Both `fifo` and `lifo` scheduling are supported
+for idle sockets. Call `agent.destroy()` to close active and idle sockets.
+
+Set `maxSockets` per origin and `maxTotalSockets` across the agent to
+limit concurrent connections. Both default to `Infinity`. For example,
+`new https.Agent({keepAlive:true,maxSockets:2,maxTotalSockets:4})`
+allows two connections per origin and four overall, including idle ones.
+Excess requests wait in `agent.requests` in arrival order per origin.
+While waiting, `request.socket` is null and `write()` returns false.
+Wait for `drain` before supplying more data or abort with a signal.
+The limits bound sockets, so callers must also bound the number of queued
+requests and the data retained by each. `agent.totalSocketCount` counts
+active and idle connections.
 
 ```js
 import https from "node:https";
@@ -215,6 +1268,27 @@ https.get("https://localhost:8443/status", res => {
     res.on("data", text => console.log(text));
 }).on("error", err => console.error(err.code));
 ```
+
+The global `WebSocket` client supports `ws://` and `wss://`. It shares the
+TCP and TLS event loop and the HTTPS trust store. `ws` and `node:ws`
+export the same client class as their default and named `WebSocket` export.
+
+```js
+const socket = new WebSocket(process.argv[2]);
+socket.onopen = () => socket.send("hello");
+socket.onmessage = event => {
+    console.log(event.data);
+    socket.close();
+};
+socket.onerror = event => console.error(event.message);
+```
+
+Incoming binary messages default to ArrayBuffer. Set `binaryType` to
+`"uint8array"` for a byte view. Messages are assembled in memory with a
+16 MiB payload limit and are subject to the VM budget. Monitor
+`bufferedAmount` before queuing large sends. The client handles Ping
+automatically. WebSocketServer, Blob and compression extensions are
+unavailable.
 
 `node:tls` provides `connect` and `createServer` using TLS 1.2. Set the clock
 before connecting. Clients require a trusted chain, matching hostname and valid

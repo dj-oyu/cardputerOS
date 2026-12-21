@@ -21,8 +21,8 @@ Owner: net agent. Paths: `net/core/**`, `include/cz/net.h`, `third_party/lwip/**
     directly (socket layer); `LWIP_ASSERT_CORE_LOCKED` panics if called from an IRQ.
   * Sleeps until the next lwIP timeout or a kick (no polling). No link and no TCP
     state: sleeps forever (0 wakeups). Link up but idle (DHCP bound, no TCP, no
-    DNS/SNTP in flight, 3 s without traffic): housekeeping timers run every 10 s
-    (measured 0.1 wakeups/s instead of 2/s). `netstat` shows the wakeup counter.
+    DNS/SNTP in flight, no pending IGMP reports, 3 s without traffic):
+    housekeeping timers run every 10 s. `netstat` shows the wakeup counter.
 * **Link handling**: `cz_netdev_link(up)` → `netif_set_link_up` + DHCP start (hostname
   from setting `net.hostname`, default `cardputer`). Link down → keep the lease for 30 s
   (WiFi blips do not kill SSH sessions; lwIP re-requests the address on link up), then
@@ -119,4 +119,7 @@ a pattern until the peer closes; throughput from a PC).
   (1.0-1.5 s at LAN RTTs). One lost segment then stalls a connection for over a second. On WiFi
   the CYW43439 firmware's TCP ACK ratio dropped such segments (0.13 MiB/s each way in an echo);
   the driver turns it off (1.7 MiB/s, see [wifi.md](wifi.md)).
-* No multicast/IGMP/mDNS yet (lwIP mdns app vendored, not built).
+* IPv4 UDP multicast uses lwIP IGMP and per-socket membership filtering.
+  The pool has 16 group entries including the all-systems group on each
+  IGMP interface. Closing a socket releases its memberships. Shared binds
+  require reuse on every socket. The lwIP mDNS app is not built.

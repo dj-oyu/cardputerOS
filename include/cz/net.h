@@ -36,6 +36,8 @@ void cz_ip_to_str(u32 ip_be, char out[16]);
 
 /* ---- name resolution ----------------------------------------------------- */
 int  cz_dns_resolve(const char *host, u32 *ip_be, int timeout_ms);
+/* Query configured resolvers without issuing a lookup. Zero means unset. */
+int  cz_dns_server(unsigned index, u32 *ip_be);
 
 /* ---- blocking TCP sockets -------------------------------------------------- */
 typedef struct cz_sock cz_sock_t;
@@ -52,6 +54,18 @@ int  cz_sock_peer(cz_sock_t *s, u32 *ip_be, u16 *port);
 /* ---- UDP (for NTP etc.) ---------------------------------------------------- */
 typedef struct cz_udp cz_udp_t;
 int  cz_udp_open(u16 local_port, cz_udp_t **out);
+/* Single consumer. The optional semaphore must outlive the socket.
+ * next_size returns -CZ_EAGAIN for an empty queue, 0 for an empty packet. */
+int  cz_udp_bind(u32 ip_be, u16 port, cz_sem_t *notify, cz_udp_t **out);
+int  cz_udp_bind_ex(u32 ip_be, u16 port, bool reuse, cz_sem_t *notify, cz_udp_t **out);
+/* IPv4 addresses in network byte order. Interface 0 selects the default. */
+int  cz_udp_membership(cz_udp_t *u, u32 group, u32 iface, bool join);
+int  cz_udp_multicast_if(cz_udp_t *u, u32 iface);
+int  cz_udp_multicast_loop(cz_udp_t *u, bool loop);
+int  cz_udp_ttl(cz_udp_t *u, int ttl, bool multicast);
+u16  cz_udp_port(cz_udp_t *u);
+int  cz_udp_next_size(cz_udp_t *u);
+int  cz_udp_peer(cz_udp_t *u, u32 ip_be, u16 port); /* port 0 disconnects */
 int  cz_udp_sendto(cz_udp_t *u, u32 ip_be, u16 port, const void *buf, size_t n);
 ssize_t cz_udp_recvfrom(cz_udp_t *u, void *buf, size_t n, u32 *ip_be, u16 *port, int timeout_ms);
 int  cz_udp_close(cz_udp_t *u);
@@ -105,6 +119,8 @@ int  cz_sock_abort(cz_sock_t *s);
 int  cz_sock_shutdown(cz_sock_t *s);
 /* Bytes that cz_sock_read can return without blocking. */
 size_t cz_sock_avail(cz_sock_t *s);
+/* A connected TCP stream with no queued data, FIN, local shutdown or error. */
+bool cz_sock_idle(cz_sock_t *s);
 /* Nagle on/off (default: nodelay = true). */
 int  cz_sock_set_nodelay(cz_sock_t *s, bool nodelay);
 /* TCP keepalive: probe after idle_s seconds of silence (0 = off). */

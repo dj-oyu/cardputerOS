@@ -117,6 +117,15 @@ int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
     return begin_lookup(host, out, timeout_ms, NULL, NULL);
 }
 
+int cz_dns_server(unsigned index, u32 *ip)
+{
+    if (!ip || index >= DNS_MAX_SERVERS) return -CZ_EINVAL;
+    net_ensure();
+    const ip_addr_t *addr = dns_getserver(index);
+    *ip = addr && IP_IS_V4(addr) ? ip4_addr_get_u32(ip_2_ip4(addr)) : 0;
+    return 0;
+}
+
 int cz_dns_start(const char *host, cz_sem_t *notify, u32 *ticket, u32 *ip)
 {
     if (!notify || !ticket || !ip) return -CZ_EINVAL;

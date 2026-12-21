@@ -24,6 +24,7 @@ typedef struct {
 typedef struct {
     FIL fil;
     fat_vol_t *v;
+    char path[];
 } fat_file_t;
 
 typedef struct {
@@ -215,10 +216,12 @@ static int fat_open(void *fs, const char *rel, int flags, void **fh)
     } else {
         mode |= FA_OPEN_EXISTING;
     }
-    fat_file_t *f = cz_calloc(1, sizeof(*f));
+    size_t len = strlen(p) + 1;
+    fat_file_t *f = cz_calloc(1, sizeof(*f) + len);
     if (!f)
         return -CZ_ENOMEM;
     f->v = v;
+    memcpy(f->path, p, len);
     FRESULT fr = f_open(&f->fil, p, mode);
     if (fr == FR_OK && (flags & CZ_O_TRUNC) && !(flags & CZ_O_CREAT) && (mode & FA_WRITE))
         fr = f_truncate(&f->fil);
@@ -272,6 +275,19 @@ static i64 fat_seek(void *fh, u64 pos)
 
 static i64 fat_tell(void *fh) { return (i64)f_tell(&((fat_file_t *)fh)->fil); }
 static i64 fat_size(void *fh) { return (i64)f_size(&((fat_file_t *)fh)->fil); }
+
+static int fat_fstat(void *fh, cz_stat_t *st)
+{
+    fat_file_t *f = fh;
+    /* FF_FS_LOCK prevents replacement of an open file. The directory
+     * supplies the last persisted timestamp, but its size can lag writes. */
+    FILINFO info;
+    FRESULT fr = f_stat(f->path, &info);
+    if (fr != FR_OK) return fr_err(fr);
+    *st = (cz_stat_t){.size = f_size(&f->fil), .mtime = fat_to_unix(info.fdate, info.ftime),
+                      .change_tag = f->fil.obj.sclust};
+    return 0;
+}
 
 static int fat_truncate(void *fh) { return fr_err(f_truncate(&((fat_file_t *)fh)->fil)); }
 static int fat_sync(void *fh) { return fr_err(f_sync(&((fat_file_t *)fh)->fil)); }
@@ -428,7 +444,7 @@ static int fat_publish(void *fs, const char *stage, const char *dest)
     return 0;
 }
 
-static int fat_statfs(void *fs, u64 *total, u64 *freeb)
+static int fat_statfs(void *fs, cz_fsinfo_t *info)
 {
     fat_vol_t *v = fs;
     DWORD nclst = 0;
@@ -437,8 +453,10 @@ static int fat_statfs(void *fs, u64 *total, u64 *freeb)
     if (fr != FR_OK)
         return fr_err(fr);
     u64 csize = (u64)pfs->csize * 512;
-    *total = (u64)(pfs->n_fatent - 2) * csize;
-    *freeb = (u64)nclst * csize;
+    info->type = 0x4d44; /* MSDOS_SUPER_MAGIC */
+    info->block_size = (u32)csize;
+    info->total_bytes = (u64)(pfs->n_fatent - 2) * csize;
+    info->free_bytes = (u64)nclst * csize;
     return 0;
 }
 
@@ -480,6 +498,7 @@ static const cz_fs_ops_t fat_ops = {
     .seek = fat_seek,
     .tell = fat_tell,
     .size = fat_size,
+    .fstat = fat_fstat,
     .truncate = fat_truncate,
     .sync = fat_sync,
     .close = fat_close,

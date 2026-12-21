@@ -25,11 +25,12 @@ struct cz_fs_ops {
     int     (*mkdir)(void *fs, const char *path);
     int     (*unlink)(void *fs, const char *path);
     int     (*rename)(void *fs, const char *from, const char *to);   /* same fs */
-    int     (*statfs)(void *fs, u64 *total, u64 *free);
+    int     (*statfs)(void *fs, cz_fsinfo_t *info);
     int     (*unmount)(void *fs);
     int     (*label)(void *fs, char *buf, size_t len);  /* optional */
     const char *(*type)(void *fs);                      /* optional, default name */
     int (*publish)(void *fs, const char *stage, const char *dest);
+    int (*fstat)(void *fh, cz_stat_t *st);
 };
 
 /* Attach a mounted backend instance at mountpoint ("/x" or "/x/y"). */

@@ -29,7 +29,8 @@ struct node_tls {
     char *name, *pem;
     int setup;
     unsigned refs;
-    bool server;
+    bool server, checking, has_crl;
+    u8 crl_digest[32];
 };
 
 mbedtls_ms_time_t mbedtls_ms_time(void) { return cz_time_us() / 1000; }
@@ -112,6 +113,8 @@ static int trust(node_io_t *io, node_tls_t *t)
     char *list = NULL;
     int rc = read_pem(DIR "ca.crl", &list);
     if (!rc) {
+        t->has_crl = true;
+        cz_sha256(list, strlen(list), t->crl_digest);
         rc = mbedtls_x509_crl_parse(&t->crl, (u8 *)list, strlen(list)+1);
         cz_free(list);
         if (rc) return TLS_TRUST;
@@ -177,6 +180,33 @@ void node_tls_free(node_tls_t *t)
     cz_free(t);
 }
 
+/* Compare against the snapshot that authenticated this particular socket.
+ * A new or unreadable input forces a new handshake before any HTTP bytes. */
+static bool unchanged(const char *path, const u8 *digest)
+{
+    cz_file_t *file;
+    int rc = cz_open(path, CZ_O_RDONLY, &file);
+    if (rc) return !digest && rc == -CZ_ENOENT;
+    cz_sha256_ctx hash;
+    cz_sha256_init(&hash);
+    u8 block[4096], sum[32];
+    size_t total = 0;
+    ssize_t n = 0;
+    while (digest && (n = cz_read(file, block, sizeof(block))) > 0) {
+        total += n;
+        if (total > PEM_MAX) break;
+        cz_sha256_update(&hash, block, n);
+    }
+    cz_sha256_final(&hash, sum);
+    return !cz_close(file) && digest && !n && !memcmp(sum, digest, sizeof(sum));
+}
+
+static bool same_trust(node_tls_t *t)
+{
+    return (!t->roots || unchanged(DIR "ca.pem", t->roots->digest)) &&
+           unchanged(DIR "ca.crl", t->has_crl ? t->crl_digest : NULL);
+}
+
 /* A single cooperative loader per VM handles SD I/O, never the socket or JS.
  * A cancelled endpoint releases its reference while the loader finishes. */
 static void load_queue(void *arg)
@@ -184,9 +214,12 @@ static void load_queue(void *arg)
     node_io_t *io = arg;
     while (io->first) {
         node_tls_t *t = io->first;
-        int rc = t->refs > 1 ? configure(io, t) : TLS_SETUP;
+        int rc = TLS_SETUP;
+        if (t->refs > 1)
+            rc = t->checking ? (same_trust(t) ? 0 : TLS_TRUST) : configure(io, t);
         clear_input(t);
         io->first = t->next;
+        t->next = NULL;
         if (!io->first) io->last = NULL;
         t->setup = rc;
         node_tls_free(t);
@@ -201,6 +234,56 @@ void node_tls_roots_free(node_io_t *io)
 {
     if (io->loading) cz_wait_event(&io->drained, !io->loading, -1);
     release_store(io->roots);
+}
+
+static int enqueue(node_io_t *io, node_tls_t *t)
+{
+    t->setup = 1;
+    t->refs++;
+    if (io->last) io->last->next = t;
+    else io->first = t;
+    io->last = t;
+    if (!io->loading) {
+        io->loading = true;
+        if (!cz_thread_create("node-pem", load_queue, io, 128u << 10, CZ_PRIO_NORMAL)) {
+            io->first = io->last = NULL;
+            io->loading = false;
+            node_tls_free(t);
+            return -CZ_ENOMEM;
+        }
+    }
+    return 0;
+}
+
+bool node_tls_idle(node_tls_t *t)
+{
+    return !t->server && !t->setup && mbedtls_ssl_is_handshake_over(&t->ssl) &&
+           !mbedtls_ssl_check_pending(&t->ssl) && !t->ssl.MBEDTLS_PRIVATE(in_left);
+}
+
+bool node_tls_checkout(node_io_t *io, node_tls_t *t)
+{
+    if (t->checking || !node_tls_idle(t)) return false;
+    t->checking = true;
+    return !enqueue(io, t);
+}
+
+int node_tls_checked(endpoint_t *e)
+{
+    node_tls_t *t = e->tls;
+    if (!t->checking) return TLS_SETUP;
+    if (t->setup > 0) return 0;
+    t->checking = false;
+    if (!node_tls_idle(t) || !cz_sock_idle(e->sock)) return TLS_TRUST;
+    const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&t->ssl);
+    if (!peer) return TLS_TRUST;
+    for (; peer; peer = peer->next)
+        if (mbedtls_x509_time_is_past(&peer->valid_to) ||
+            mbedtls_x509_time_is_future(&peer->valid_from)) return TLS_DATE;
+    for (const mbedtls_x509_crl *c = &t->crl; c && c->raw.p; c = c->next)
+        if (mbedtls_x509_time_is_past(&c->next_update) ||
+            mbedtls_x509_time_is_future(&c->this_update)) return TLS_DATE;
+    return 1;
 }
 
 int node_tls_start(node_io_t *io, endpoint_t *e, bool server, const char *name, const char *pem)
@@ -221,20 +304,7 @@ int node_tls_start(node_io_t *io, endpoint_t *e, bool server, const char *name, 
     mbedtls_x509_crl_init(&t->crl);
     if (!t->name || (pem && !t->pem)) { node_tls_free(t); return -CZ_ENOMEM; }
     e->tls = t;
-    t->refs++;
-    if (io->last) io->last->next = t;
-    else io->first = t;
-    io->last = t;
-    if (!io->loading) {
-        io->loading = true;
-        if (!cz_thread_create("node-pem", load_queue, io, 128u << 10, CZ_PRIO_NORMAL)) {
-            io->first = io->last = NULL;
-            io->loading = false;
-            node_tls_free(t);
-            return -CZ_ENOMEM;
-        }
-    }
-    return 0;
+    return enqueue(io, t);
 }
 
 static bool waiting(int rc)

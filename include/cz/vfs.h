@@ -12,13 +12,30 @@ typedef struct cz_dir  cz_dir_t;
 typedef struct cz_stage cz_stage_t;
 /* A private replacement, pinned to its mount until finish consumes it. */
 int cz_stage_begin(const char *path, cz_stage_t **out);
+/* CZ_O_RDWR without TRUNC snapshots the current file. APPEND stages
+ * publish just the suffix via cz_stage_append. */
+int cz_stage_open(const char *path, cz_stage_t **out, int flags, const volatile bool *cancel);
+/* Snapshot an existing file into a private stage, with the cursor at zero. */
+int cz_stage_update(const char *path, cz_stage_t **out, const volatile bool *cancel);
+/* Borrowed for read, seek and sync only. Lifetime ends at stage finish. */
+cz_file_t *cz_stage_view(cz_stage_t *s);
 int cz_stage_write(cz_stage_t *s, const void *data, size_t size);
+/* Resizing an append stage converts it to a complete replacement. */
+int cz_stage_truncate(cz_stage_t **stage, u64 size, const volatile bool *cancel);
+int cz_truncate_file(const char *path, u64 size, const volatile bool *cancel);
+/* Copy through a hidden stage on the destination mount, then publish. */
+int cz_copy_file(const char *src, const char *dest, bool exclusive, const volatile bool *cancel);
+int cz_stage_write_at(cz_stage_t *s, const void *data, size_t size, i64 offset,
+                      const volatile bool *cancel);
+/* Consume a staged suffix, appending to the version current at commit. */
+int cz_stage_append(cz_stage_t *s, const volatile bool *cancel);
 int cz_stage_finish(cz_stage_t *s, bool publish, const volatile bool *cancel);
 
 typedef struct {
     u64  size;
     bool is_dir;
     i64  mtime;        /* unix seconds, 0 unknown */
+    u32  change_tag;   /* fstat hint alongside size/mtime, may repeat or be zero */
 } cz_stat_t;
 
 typedef struct {
@@ -33,6 +50,9 @@ ssize_t cz_write(cz_file_t *f, const void *buf, size_t n);
 i64  cz_seek(cz_file_t *f, i64 off, int whence);   /* returns new position */
 i64  cz_tell(cz_file_t *f);
 i64  cz_fsize(cz_file_t *f);
+int  cz_fstat(cz_file_t *f, cz_stat_t *st);
+/* For suffix-only append, include the currently published prefix. */
+int  cz_stage_stat(cz_stage_t *s, cz_stat_t *st);
 int  cz_fsync(cz_file_t *f);
 int  cz_close(cz_file_t *f);
 
@@ -45,6 +65,12 @@ int  cz_mkdir(const char *path);
 int  cz_unlink(const char *path);                 /* file or empty dir */
 int  cz_rename(const char *from, const char *to);
 int  cz_statfs(const char *path, u64 *total_bytes, u64 *free_bytes);
+typedef struct {
+    u64 total_bytes, free_bytes;
+    u32 block_size, type; /* accounting unit in bytes, Linux filesystem magic */
+} cz_fsinfo_t;
+/* Like cz_statfs, but require an existing entry on a real mount. */
+int  cz_fsinfo(const char *path, cz_fsinfo_t *info);
 
 /* Helpers: read a whole (small) file into a malloc'd buffer (NUL terminated). */
 int  cz_read_file(const char *path, char **data, size_t *len);

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "lwip/udp.h"
+#include "lwip/igmp.h"
 #include "lwip/raw.h"
 #include "lwip/icmp.h"
 #include "lwip/inet_chksum.h"
@@ -16,11 +17,20 @@ typedef struct {
     u16          port;
 } dgram_t;
 
+typedef struct membership {
+    struct membership *next;
+    ip4_addr_t group;
+    u8 index;
+} membership_t;
+
 struct cz_udp {
     struct udp_pcb *pcb;
+    membership_t *groups;
+    bool loop;
     dgram_t         q[UDP_QMAX];
     u32             qh, qt;
     cz_waitq_t      wq;
+    cz_sem_t       *notify;
     bool            closed;
     int             users;
     u32             drops;
@@ -39,9 +49,26 @@ static void udp_free(cz_udp_t *u)
     cz_free(u);
 }
 
+static bool accepts_group(cz_udp_t *u, struct udp_pcb *pcb, const ip_addr_t *addr, u16 port)
+{
+    /* SO_REUSE_RXTOALL clones to each local match, even connected PCBs. */
+    if ((pcb->flags & UDP_FLAGS_CONNECTED) &&
+        (pcb->remote_port != port || !ip_addr_eq(&pcb->remote_ip, addr))) return false;
+    const ip4_addr_t *dst = ip4_current_dest_addr();
+    if (!ip4_addr_ismulticast(dst)) return true;
+    u8 index = netif_get_index(ip_current_input_netif());
+    for (membership_t *m = u->groups; m; m = m->next)
+        if (m->index == index && ip4_addr_eq(&m->group, dst)) return true;
+    return false;
+}
+
 static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
 {
     cz_udp_t *u = arg;
+    if (u && !accepts_group(u, pcb, addr, port)) {
+        pbuf_free(p);
+        return;
+    }
     if (!u || u->closed || u->qh - u->qt >= UDP_QMAX) {
         if (u)
             u->drops++;
@@ -53,10 +80,21 @@ static void udp_recv_cb(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip
     d->ip = addr ? ip4_addr_get_u32(ip_2_ip4(addr)) : 0;
     d->port = port;
     u->qh++;
+    if (u->notify) cz_sem_post(u->notify);
     cz_waitq_wake_all(&u->wq);
 }
 
 int cz_udp_open(u16 local_port, cz_udp_t **out)
+{
+    return cz_udp_bind(0, local_port, NULL, out);
+}
+
+int cz_udp_bind(u32 ip_be, u16 local_port, cz_sem_t *notify, cz_udp_t **out)
+{
+    return cz_udp_bind_ex(ip_be, local_port, false, notify, out);
+}
+
+int cz_udp_bind_ex(u32 ip_be, u16 local_port, bool reuse, cz_sem_t *notify, cz_udp_t **out)
 {
     if (!out)
         return -CZ_EINVAL;
@@ -72,15 +110,119 @@ int cz_udp_open(u16 local_port, cz_udp_t **out)
         return -CZ_ENOMEM;
     }
     ip_set_option(u->pcb, SOF_BROADCAST);
-    err_t e = udp_bind(u->pcb, IP4_ADDR_ANY, local_port);
+    if (reuse) ip_set_option(u->pcb, SOF_REUSEADDR);
+    u->loop = true;
+    udp_set_multicast_ttl(u->pcb, 1);
+    ip_addr_t local;
+    ip_addr_set_ip4_u32_val(local, ip_be);
+    err_t e = udp_bind(u->pcb, &local, local_port);
     if (e != ERR_OK) {
         udp_remove(u->pcb);
         cz_free(u);
         return net_err(e);
     }
+    u->notify = notify;
     udp_recv(u->pcb, udp_recv_cb, u);
     nudp++;
     *out = u;
+    return 0;
+}
+
+u16 cz_udp_port(cz_udp_t *u)
+{
+    return u && !u->closed ? u->pcb->local_port : 0;
+}
+
+int cz_udp_next_size(cz_udp_t *u)
+{
+    if (!u || u->closed) return -CZ_EINVAL;
+    if (u->qt == u->qh) return -CZ_EAGAIN;
+    return u->q[u->qt % UDP_QMAX].p->tot_len;
+}
+
+int cz_udp_peer(cz_udp_t *u, u32 ip_be, u16 port)
+{
+    if (!u || u->closed) return -CZ_EINVAL;
+    if (!port) { udp_disconnect(u->pcb); return 0; }
+    ip_addr_t peer;
+    ip_addr_set_ip4_u32_val(peer, ip_be);
+    err_t rc = udp_connect(u->pcb, &peer, port);
+    return rc == ERR_OK ? 0 : net_err(rc);
+}
+
+static struct netif *multicast_if(u32 iface)
+{
+    struct netif *n, *loop = NULL;
+    NETIF_FOREACH(n) {
+        if (!(n->flags & NETIF_FLAG_IGMP) || !netif_is_up(n)) continue;
+        if (iface && netif_ip4_addr(n)->addr == iface) return n;
+        if (!iface && n == netif_default && !ip4_addr_isany(netif_ip4_addr(n))) return n;
+        if (ip4_addr_isloopback(netif_ip4_addr(n))) loop = n;
+    }
+    return iface ? NULL : loop;
+}
+
+static void leave_group(membership_t *m)
+{
+    struct netif *n = netif_get_by_index(m->index);
+    /* lwIP itself owns the mandatory all-systems group. */
+    if (n && m->group.addr != PP_HTONL(0xe0000001UL))
+        igmp_leavegroup_netif(n, &m->group);
+    cz_free(m);
+    net_kick();
+}
+
+int cz_udp_membership(cz_udp_t *u, u32 group, u32 iface, bool join)
+{
+    ip4_addr_t addr = { .addr = group };
+    if (!u || u->closed || !ip4_addr_ismulticast(&addr)) return -CZ_EINVAL;
+    struct netif *n = multicast_if(iface);
+    if (!n) return -CZ_ENODEV;
+    membership_t **link = &u->groups;
+    while (*link) {
+        membership_t *m = *link;
+        if (m->index == netif_get_index(n) && ip4_addr_eq(&m->group, &addr)) {
+            if (join) return -CZ_EBUSY;
+            *link = m->next;
+            leave_group(m);
+            return 0;
+        }
+        link = &m->next;
+    }
+    if (!join) return -CZ_ENOENT;
+    membership_t *m = cz_malloc(sizeof(*m));
+    if (!m) return -CZ_ENOMEM;
+    if (group != PP_HTONL(0xe0000001UL)) {
+        err_t err = igmp_joingroup_netif(n, &addr);
+        if (err != ERR_OK) { cz_free(m); return net_err(err); }
+    }
+    *m = (membership_t){ .group = addr, .index = netif_get_index(n) };
+    *link = m;
+    net_kick();
+    return 0;
+}
+
+int cz_udp_multicast_if(cz_udp_t *u, u32 iface)
+{
+    if (!u || u->closed) return -CZ_EINVAL;
+    if (iface && !multicast_if(iface)) return -CZ_ENODEV;
+    ip4_addr_t addr = { .addr = iface };
+    udp_set_multicast_netif_addr(u->pcb, &addr);
+    return 0;
+}
+
+int cz_udp_multicast_loop(cz_udp_t *u, bool loop)
+{
+    if (!u || u->closed) return -CZ_EINVAL;
+    u->loop = loop;
+    return 0;
+}
+
+int cz_udp_ttl(cz_udp_t *u, int ttl, bool multicast)
+{
+    if (!u || u->closed || ttl < 1 || ttl > 255) return -CZ_EINVAL;
+    if (multicast) udp_set_multicast_ttl(u->pcb, ttl);
+    else u->pcb->ttl = ttl;
     return 0;
 }
 
@@ -95,7 +237,17 @@ int cz_udp_sendto(cz_udp_t *u, u32 ip_be, u16 port, const void *buf, size_t n)
         pbuf_take(p, buf, (u16_t)n);
     ip_addr_t dst;
     ip_addr_set_ip4_u32_val(dst, ip_be);
-    err_t e = udp_sendto(u->pcb, p, &dst, port);
+    err_t e;
+    if (ip_addr_ismulticast(&dst)) {
+        struct netif *iface = multicast_if(udp_get_multicast_netif_addr(u->pcb)->addr);
+        /* The loop interface already feeds its output into IP input. */
+        bool local = iface && ip4_addr_isloopback(netif_ip4_addr(iface));
+        if (u->loop && !local) udp_set_flags(u->pcb, UDP_FLAGS_MULTICAST_LOOP);
+        else udp_clear_flags(u->pcb, UDP_FLAGS_MULTICAST_LOOP);
+        if (!iface) e = ERR_RTE;
+        else if (local && !u->loop) e = ERR_OK;
+        else e = udp_sendto_if(u->pcb, p, &dst, port, iface);
+    } else e = udp_sendto(u->pcb, p, &dst, port);
     pbuf_free(p);
     net_kick();
     return e == ERR_OK ? (int)n : net_err(e);
@@ -137,6 +289,11 @@ int cz_udp_close(cz_udp_t *u)
     if (!u || u->closed)
         return -CZ_EINVAL;
     u->closed = true;
+    while (u->groups) {
+        membership_t *m = u->groups;
+        u->groups = m->next;
+        leave_group(m);
+    }
     udp_recv(u->pcb, NULL, NULL);
     udp_remove(u->pcb);
     u->pcb = NULL;

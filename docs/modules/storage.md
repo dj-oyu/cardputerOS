@@ -58,12 +58,20 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
 * Helpers: `cz_read_file(path, &buf, &len)` (malloc'd, NUL terminated, up to 64 MiB; release it with
   `cz_free`), `cz_write_file`, `cz_mkdir_p`, `cz_statfs`, `cz_mount_get(i, &info)` (mount point, source,
   fstype, label, open files), `cz_umount`, `cz_format(blockdev, label)`, `cz_vfs_sync_all()`.
+* `cz_statfs` looks up capacity by mount, even for a future destination.
+  `cz_fsinfo(path, &info)` checks the entry and reads the volume under the
+  same lock. It returns total and free bytes, the allocation unit (one
+  FAT cluster or one byte of RAM quota) and the filesystem type code.
 * Every call takes one global VFS mutex (FatFs is not reentrant). Large reads and writes are
   efficient: FatFs moves whole clusters directly between your buffer and the card (multi-block
   DMA). Use chunks of 32 KiB or more for media files. Do not keep files open forever: power off
   unmounts `/sd` only when no file is open. Close files, or flush them from a `cz_pm_add_shutdown_hook()`.
 * Timestamps are written in UTC from `cz_wallclock()` (2025-01-01 until the clock is set).
-  `cz_stat()` gives `mtime` in Unix seconds.
+  `cz_stat()` gives `mtime` in Unix seconds. `cz_fstat()` reads the open
+  handle's size without moving the cursor. FAT keeps the volume path
+  alongside the open file to query the last directory timestamp on demand.
+  RAM files retain their node after unlink. `cz_stage_stat()` includes
+  the current destination size for suffix-only append stages.
 
 ## Settings (`cz/services.h` + `cz/fs_settings.h`)
 * `cz_setting_get(key, def)` returns a pointer that stays valid until the next `set` of the same key. Use
@@ -138,10 +146,10 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
 
 ## Tests
 * `tests/host/storage/run.sh`: native build (ASan + UBSan) of vfs, ramfs, the FatFs glue, settings and
-  FatFs against a file-backed image, 214 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
+  FatFs against a file-backed image, 232 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
   check the result (UTF-8 names, rename, delete, nested 200 KB file, settings.ini, a mkfs'd RAM disk).
 * `tests/host/storage/qemu_test.sh` (env `SKIP=` passes `--skip` to build.py): builds with
-  `-D CZ_SELFTEST_FS` and boots a 64 MiB SDSC image twice. Each boot must PASS 571 checks, the
+  `-D CZ_SELFTEST_FS` and boots a 64 MiB SDSC image twice. Each boot must PASS 823 checks, the
   settings counter must go from `boots=1` to `boots=2`, and mtools must see the files
   (`selftest/result.txt`, `settings.ini`) and fsck must report the volume clean. Then it boots a
   4 GiB SDHC image and a run without a card. The self test covers path_join, the full set of file

@@ -347,6 +347,11 @@ static bool sk_readable(cz_sock_t *s)
     return s->rx || s->fin || s->err || !s->pcb || s->closed;
 }
 
+bool cz_sock_idle(cz_sock_t *s)
+{
+    return s && s->kind == SK_CONN && s->connected && !s->shut_wr && !sk_readable(s);
+}
+
 ssize_t cz_sock_read(cz_sock_t *s, void *buf, size_t n, int timeout_ms)
 {
     if (!s || s->kind != SK_CONN || (!buf && n))
