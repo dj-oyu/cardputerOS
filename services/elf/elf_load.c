@@ -1,0 +1,392 @@
+/* ELF app loader core: see elf_load.h.  Every offset, size and index that
+ * comes from the file is checked against the file or the image before use:
+ * a damaged or hostile file gets an error, never a stray write. */
+#include "elf_load.h"
+#include <string.h>
+#include <stdio.h>
+
+#define PAGE      4096u
+#define MAX_IMAGE (32u << 20)          /* no app needs more; keeps sizes sane */
+
+static int fail(char *err, size_t n, int rc, const char *fmt, const char *a, unsigned long long b)
+{
+    if (err && n)
+        snprintf(err, n, fmt, a, b);
+    return rc;
+}
+#define FAIL(rc, fmt) return fail(err, errlen, rc, "%s" fmt, "", 0)
+#define FAIL1(rc, fmt, v) return fail(err, errlen, rc, "%s" fmt, "", (unsigned long long)(v))
+
+static bool in_file(size_t len, u64 off, u64 n)
+{
+    return off <= len && n <= len - off;
+}
+
+/* the ELF header and program headers, checked */
+static int check_headers(const u8 *file, size_t len, const elf64_ehdr_t **eh_out, const elf64_phdr_t **ph_out,
+                         char *err, size_t errlen)
+{
+    if (len < sizeof(elf64_ehdr_t) || memcmp(file, "\x7f" "ELF", 4) != 0)
+        FAIL(-CZ_EINVAL, "not an ELF file");
+    const elf64_ehdr_t *eh = (const elf64_ehdr_t *)file;
+    if (eh->e_ident[4] != 2 || eh->e_ident[5] != 1)
+        FAIL(-CZ_EINVAL, "not a 64-bit little-endian ELF");
+    if (eh->e_machine != EM_AARCH64)
+        FAIL1(-CZ_EINVAL, "built for machine %llu, not AArch64", eh->e_machine);
+    if (eh->e_type != ET_DYN)
+        FAIL1(-CZ_EINVAL, "ELF type %llu: an app must be position independent (ET_DYN, -shared -fPIC)", eh->e_type);
+    if (eh->e_phentsize != sizeof(elf64_phdr_t) || !eh->e_phnum ||
+        !in_file(len, eh->e_phoff, (u64)eh->e_phnum * sizeof(elf64_phdr_t)) || (eh->e_phoff & 7))
+        FAIL(-CZ_EINVAL, "bad program headers");
+    *eh_out = eh;
+    *ph_out = (const elf64_phdr_t *)(file + eh->e_phoff);
+    return 0;
+}
+
+/* vaddr -> file offset through the PT_LOAD segments (file-backed bytes only) */
+static bool vaddr_to_off(const elf64_ehdr_t *eh, const elf64_phdr_t *ph, size_t len, u64 va, u64 n, u64 *off)
+{
+    for (int i = 0; i < eh->e_phnum; i++) {
+        const elf64_phdr_t *p = &ph[i];
+        if (p->p_type != PT_LOAD || va < p->p_vaddr || va - p->p_vaddr > p->p_filesz ||
+            n > p->p_filesz - (va - p->p_vaddr))
+            continue;
+        u64 o = p->p_offset + (va - p->p_vaddr);
+        if (!in_file(len, o, n))
+            return false;
+        *off = o;
+        return true;
+    }
+    return false;
+}
+
+static bool in_image(const elf_image_t *im, u64 va, u64 n)
+{
+    return va >= im->lo && va <= im->hi && n <= im->hi - va;
+}
+
+static const char *sym_name(const elf_image_t *im, const elf64_sym_t *s)
+{
+    if (s->st_name >= im->strsz)
+        return NULL;
+    const char *p = im->strtab + s->st_name;
+    if (!memchr(p, 0, (size_t)(im->strsz - s->st_name)))
+        return NULL;
+    return p;
+}
+
+/* symbol count: DT_HASH's nchain, else the SHT_DYNSYM section's size */
+static u32 count_syms(const u8 *file, size_t len, const elf64_ehdr_t *eh, const elf64_phdr_t *ph, u64 hash)
+{
+    u64 off;
+    u32 hdr[2];
+    if (hash && vaddr_to_off(eh, ph, len, hash, 8, &off)) {
+        memcpy(hdr, file + off, 8);
+        return hdr[1];
+    }
+    if (eh->e_shentsize == sizeof(elf64_shdr_t) && eh->e_shnum &&
+        in_file(len, eh->e_shoff, (u64)eh->e_shnum * sizeof(elf64_shdr_t)) && !(eh->e_shoff & 7)) {
+        const elf64_shdr_t *sh = (const elf64_shdr_t *)(file + eh->e_shoff);
+        for (int i = 0; i < eh->e_shnum; i++)
+            if (sh[i].sh_type == SHT_DYNSYM && sh[i].sh_entsize == sizeof(elf64_sym_t))
+                return (u32)(sh[i].sh_size / sizeof(elf64_sym_t));
+    }
+    return 0;
+}
+
+/* the dynamic section's entries we use */
+typedef struct {
+    u64 symtab, strtab, strsz, syment, hash;
+    u64 rela, relasz, relaent, jmprel, pltrelsz, pltrel;
+    u64 init, fini, init_array, init_arraysz, fini_array, fini_arraysz;
+    u64 needed;                       /* strtab offset of the first DT_NEEDED + 1 */
+} dyninfo_t;
+
+static int read_dynamic(const elf64_dyn_t *d, size_t n, dyninfo_t *di)
+{
+    memset(di, 0, sizeof(*di));
+    for (size_t i = 0; i < n && d[i].d_tag != DT_NULL; i++) {
+        u64 v = d[i].d_val;
+        switch (d[i].d_tag) {
+        case DT_SYMTAB: di->symtab = v; break;
+        case DT_STRTAB: di->strtab = v; break;
+        case DT_STRSZ: di->strsz = v; break;
+        case DT_SYMENT: di->syment = v; break;
+        case DT_HASH: di->hash = v; break;
+        case DT_RELA: di->rela = v; break;
+        case DT_RELASZ: di->relasz = v; break;
+        case DT_RELAENT: di->relaent = v; break;
+        case DT_JMPREL: di->jmprel = v; break;
+        case DT_PLTRELSZ: di->pltrelsz = v; break;
+        case DT_PLTREL: di->pltrel = v; break;
+        case DT_INIT: di->init = v; break;
+        case DT_FINI: di->fini = v; break;
+        case DT_INIT_ARRAY: di->init_array = v; break;
+        case DT_INIT_ARRAYSZ: di->init_arraysz = v; break;
+        case DT_FINI_ARRAY: di->fini_array = v; break;
+        case DT_FINI_ARRAYSZ: di->fini_arraysz = v; break;
+        case DT_NEEDED: if (!di->needed) di->needed = v + 1; break;
+        default: break;
+        }
+    }
+    return 0;
+}
+
+static int apply_relocs(elf_image_t *im, u64 va, u64 size, const elf_env_t *env, char *err, size_t errlen,
+                        char *missing, size_t mlen)
+{
+    if (!size)
+        return 0;
+    if (size % sizeof(elf64_rela_t) || !in_image(im, va, size) || (va & 7))
+        FAIL(-CZ_EINVAL, "bad relocation table");
+    const elf64_rela_t *r = (const elf64_rela_t *)(im->base + va);
+    for (u64 i = 0; i < size / sizeof(elf64_rela_t); i++) {
+        u32 type = (u32)(r[i].r_info & 0xffffffffu), si = (u32)(r[i].r_info >> 32);
+        u64 off = r[i].r_offset, val;
+        if (type == R_AARCH64_NONE)
+            continue;
+        if (!in_image(im, off, 8))
+            FAIL1(-CZ_EINVAL, "relocation outside the image at 0x%llx", off);
+        im->nrela++;
+        switch (type) {
+        case R_AARCH64_RELATIVE:
+            val = (u64)im->base + (u64)r[i].r_addend;
+            break;
+        case R_AARCH64_ABS64:
+        case R_AARCH64_GLOB_DAT:
+        case R_AARCH64_JUMP_SLOT: {
+            if (si >= im->nsyms)
+                FAIL1(-CZ_EINVAL, "relocation with bad symbol index %llu", si);
+            const elf64_sym_t *s = &im->syms[si];
+            u64 sv;
+            if (s->st_shndx == SHN_ABS) {
+                sv = s->st_value;
+            } else if (s->st_shndx != SHN_UNDEF) {
+                sv = (u64)im->base + s->st_value;           /* the app's own symbol */
+            } else {
+                const char *name = sym_name(im, s);
+                if (!name)
+                    FAIL(-CZ_EINVAL, "bad symbol name");
+                const void *a = env->resolve ? env->resolve(name, env->ctx) : NULL;
+                im->nimports++;
+                if (!a && (s->st_info >> 4) != STB_WEAK) {
+                    if (!im->nmissing++ || strlen(missing) + strlen(name) + 3 < mlen) {
+                        if (missing[0])
+                            strcat(missing, ", ");
+                        strncat(missing, name, mlen - strlen(missing) - 1);
+                    }
+                    continue;                               /* report them all at the end */
+                }
+                sv = (u64)(uintptr_t)a;
+            }
+            val = sv + (u64)r[i].r_addend;
+            break;
+        }
+        default:
+            FAIL1(-CZ_EINVAL, "unsupported relocation type %llu (build with -fPIC -shared)", type);
+        }
+        memcpy((void *)(im->base + off), &val, 8);
+    }
+    return 0;
+}
+
+int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, char *err, size_t errlen)
+{
+    memset(im, 0, sizeof(*im));
+    if (err && errlen)
+        err[0] = 0;
+    const elf64_ehdr_t *eh;
+    const elf64_phdr_t *ph;
+    int rc = check_headers(file, len, &eh, &ph, err, errlen);
+    if (rc < 0)
+        return rc;
+
+    /* span of the loadable segments */
+    u64 lo = ~0ull, hi = 0;
+    const elf64_phdr_t *dynp = NULL;
+    for (int i = 0; i < eh->e_phnum; i++) {
+        const elf64_phdr_t *p = &ph[i];
+        if (p->p_type == PT_TLS)
+            FAIL(-CZ_EINVAL, "thread-local storage is not supported");
+        if (p->p_type == PT_DYNAMIC)
+            dynp = p;
+        if (p->p_type != PT_LOAD || !p->p_memsz)
+            continue;
+        if (p->p_filesz > p->p_memsz || !in_file(len, p->p_offset, p->p_filesz) ||
+            p->p_vaddr > MAX_IMAGE || p->p_memsz > MAX_IMAGE)
+            FAIL(-CZ_EINVAL, "bad PT_LOAD segment");
+        if (p->p_align > PAGE)
+            FAIL1(-CZ_EINVAL, "segments aligned to %llu bytes (link with -z max-page-size=4096)", p->p_align);
+        if (p->p_vaddr < lo)
+            lo = p->p_vaddr;
+        if (p->p_vaddr + p->p_memsz > hi)
+            hi = p->p_vaddr + p->p_memsz;
+    }
+    if (hi <= lo)
+        FAIL(-CZ_EINVAL, "no loadable segment");
+    if (!dynp)
+        FAIL(-CZ_EINVAL, "no dynamic section (link with -shared)");
+    lo &= ~(u64)(PAGE - 1);              /* ADRP works on 4 KiB pages: keep the page offsets */
+    if (hi - lo > MAX_IMAGE)
+        FAIL(-CZ_EINVAL, "image too large");
+
+    im->size = (size_t)(hi - lo);
+    im->mem = env->alloc(PAGE, im->size);
+    if (!im->mem)
+        FAIL1(-CZ_ENOMEM, "out of memory (%llu bytes)", im->size);
+    memset(im->mem, 0, im->size);
+    im->lo = lo;
+    im->hi = hi;
+    im->base = (uintptr_t)im->mem - (uintptr_t)lo;
+    for (int i = 0; i < eh->e_phnum; i++) {
+        const elf64_phdr_t *p = &ph[i];
+        if (p->p_type == PT_LOAD && p->p_filesz)
+            memcpy((void *)(im->base + p->p_vaddr), file + p->p_offset, (size_t)p->p_filesz);
+    }
+
+    /* the dynamic section, from the image */
+    if (!in_image(im, dynp->p_vaddr, dynp->p_memsz) || (dynp->p_vaddr & 7)) {
+        rc = fail(err, errlen, -CZ_EINVAL, "%sbad dynamic section", "", 0);
+        goto out;
+    }
+    dyninfo_t di;
+    read_dynamic((const elf64_dyn_t *)(im->base + dynp->p_vaddr), (size_t)(dynp->p_memsz / sizeof(elf64_dyn_t)), &di);
+    if (!di.symtab || !di.strtab || !in_image(im, di.strtab, di.strsz) ||
+        (di.syment && di.syment != sizeof(elf64_sym_t)) || (di.symtab & 7)) {
+        rc = fail(err, errlen, -CZ_EINVAL, "%sbad dynamic symbol table", "", 0);
+        goto out;
+    }
+    im->strtab = (const char *)(im->base + di.strtab);
+    im->strsz = di.strsz;
+    if (di.needed) {
+        const char *lib = di.needed - 1 < di.strsz ? im->strtab + di.needed - 1 : "?";
+        rc = fail(err, errlen, -CZ_EINVAL, "needs the shared library %s (not supported: link it in)", lib, 0);
+        goto out;
+    }
+    im->nsyms = count_syms(file, len, eh, ph, di.hash);
+    if (!in_image(im, di.symtab, (u64)im->nsyms * sizeof(elf64_sym_t))) {
+        rc = fail(err, errlen, -CZ_EINVAL, "%sbad dynamic symbol table", "", 0);
+        goto out;
+    }
+    im->syms = (const elf64_sym_t *)(im->base + di.symtab);
+    if ((di.rela && di.relaent && di.relaent != sizeof(elf64_rela_t)) || (di.jmprel && di.pltrel != DT_RELA)) {
+        rc = fail(err, errlen, -CZ_EINVAL, "%sunsupported relocation table format", "", 0);
+        goto out;
+    }
+
+    char missing[160] = "";
+    rc = apply_relocs(im, di.rela, di.relasz, env, err, errlen, missing, sizeof missing);
+    if (rc >= 0)
+        rc = apply_relocs(im, di.jmprel, di.pltrelsz, env, err, errlen, missing, sizeof missing);
+    if (rc >= 0 && im->nmissing) {
+        rc = -CZ_ENOENT;
+        if (err && errlen)
+            snprintf(err, errlen, "%u undefined symbol%s: %s", im->nmissing, im->nmissing > 1 ? "s" : "", missing);
+    }
+    if (rc < 0)
+        goto out;
+
+    im->init = di.init;
+    im->fini = di.fini;
+    if ((di.init && !in_image(im, di.init, 4)) || (di.fini && !in_image(im, di.fini, 4)) ||
+        (di.init_arraysz && !in_image(im, di.init_array, di.init_arraysz)) ||
+        (di.fini_arraysz && !in_image(im, di.fini_array, di.fini_arraysz)) ||
+        ((di.init_arraysz | di.fini_arraysz | di.init_array | di.fini_array) & 7)) {
+        rc = fail(err, errlen, -CZ_EINVAL, "%sbad constructor table", "", 0);
+        goto out;
+    }
+    im->init_array = di.init_array;
+    im->init_arraysz = di.init_arraysz;
+    im->fini_array = di.fini_array;
+    im->fini_arraysz = di.fini_arraysz;
+    return 0;
+out:
+    elf_unload(im, env);
+    return rc;
+}
+
+void elf_unload(elf_image_t *im, const elf_env_t *env)
+{
+    if (im->mem)
+        env->free(im->mem);
+    memset(im, 0, sizeof(*im));
+}
+
+void *elf_sym(const elf_image_t *im, const char *name)
+{
+    for (u32 i = 1; i < im->nsyms; i++) {
+        const elf64_sym_t *s = &im->syms[i];
+        if (s->st_shndx == SHN_UNDEF)
+            continue;
+        const char *n = sym_name(im, s);
+        if (n && !strcmp(n, name) && in_image(im, s->st_value, s->st_size ? s->st_size : 1))
+            return (void *)(im->base + s->st_value);
+    }
+    return NULL;
+}
+
+typedef void (*elf_fn_t)(void);
+
+static bool code_ptr_ok(const elf_image_t *im, u64 a)
+{
+    return a >= im->base + im->lo && a < im->base + im->hi;
+}
+
+void elf_run_init(const elf_image_t *im)
+{
+    if (im->init)
+        ((elf_fn_t)(im->base + im->init))();
+    const u64 *a = (const u64 *)(im->base + im->init_array);
+    for (u64 i = 0; i < im->init_arraysz / 8; i++)
+        if (code_ptr_ok(im, a[i]))
+            ((elf_fn_t)(uintptr_t)a[i])();
+}
+
+void elf_run_fini(const elf_image_t *im)
+{
+    const u64 *a = (const u64 *)(im->base + im->fini_array);
+    for (u64 i = im->fini_arraysz / 8; i > 0; i--)
+        if (code_ptr_ok(im, a[i - 1]))
+            ((elf_fn_t)(uintptr_t)a[i - 1])();
+    if (im->fini)
+        ((elf_fn_t)(im->base + im->fini))();
+}
+
+long elf_peek(const u8 *file, size_t len, const char *name, void *out, size_t n)
+{
+    const elf64_ehdr_t *eh;
+    const elf64_phdr_t *ph;
+    if (check_headers(file, len, &eh, &ph, NULL, 0) < 0)
+        return -CZ_EINVAL;
+    const elf64_phdr_t *dynp = NULL;
+    for (int i = 0; i < eh->e_phnum; i++)
+        if (ph[i].p_type == PT_DYNAMIC)
+            dynp = &ph[i];
+    u64 off;
+    if (!dynp || !in_file(len, dynp->p_offset, dynp->p_filesz) || (dynp->p_offset & 7))
+        return -CZ_EINVAL;
+    dyninfo_t di;
+    read_dynamic((const elf64_dyn_t *)(file + dynp->p_offset), (size_t)(dynp->p_filesz / sizeof(elf64_dyn_t)), &di);
+    u64 stroff;
+    if (!di.symtab || !di.strtab || !vaddr_to_off(eh, ph, len, di.strtab, di.strsz, &stroff))
+        return -CZ_EINVAL;
+    u32 ns = count_syms(file, len, eh, ph, di.hash);
+    if (!ns || !vaddr_to_off(eh, ph, len, di.symtab, (u64)ns * sizeof(elf64_sym_t), &off) || (off & 7))
+        return -CZ_EINVAL;
+    const elf64_sym_t *syms = (const elf64_sym_t *)(file + off);
+    const char *str = (const char *)(file + stroff);
+    size_t nl = strlen(name);
+    for (u32 i = 1; i < ns; i++) {
+        const elf64_sym_t *s = &syms[i];
+        if (s->st_shndx == SHN_UNDEF || s->st_name >= di.strsz || di.strsz - s->st_name <= nl ||
+            memcmp(str + s->st_name, name, nl + 1) != 0)
+            continue;
+        u64 sz = s->st_size, take = sz < n ? sz : n, so;
+        if (take && !vaddr_to_off(eh, ph, len, s->st_value, take, &so))
+            return -CZ_EINVAL;                          /* e.g. in .bss: no initial bytes */
+        if (take)
+            memcpy(out, file + so, (size_t)take);
+        return (long)sz;
+    }
+    return -CZ_ENOENT;
+}

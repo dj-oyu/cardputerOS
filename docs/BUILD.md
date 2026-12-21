@@ -35,6 +35,23 @@ The build directory remembers its `-D` flags: building the same directory with d
 rebuilds everything automatically (no `make clean` needed), but it is faster to keep one directory per
 flag set (`make selftest` uses `<BUILD>-selftest`).
 
+A module with `"elfapp": true` in its `module.json` is not part of the kernel: it becomes an app for
+the SD card, `build/<v>/elfapps/<dir>.elf` (`sdk/examples/hello`), and `tools/mkimage.py` copies it to
+`/apps`. The kernel gets a table of the symbols such apps may use (`build/<v>/exports.txt`).
+
+## SDK for apps
+
+```sh
+make sdk              # kernel + build/default/sdk/: cardputeros-<ver>-<date>-sdk/ and its .zip
+python3 tools/mksdk.py -B build/me -o somewhere/
+```
+
+The SDK builds apps for the SD card without this tree: the kernel's headers and export list, make
+rules (`make`, `make run` onto the device), a template (`tools/czapp.py new NAME`) and the example.
+Its README is [sdk/README.md](../sdk/README.md); how the apps are loaded is in
+[docs/modules/elf.md](modules/elf.md). Inside the tree, `python3 tools/mkelfapp.py -o app.elf app.c`
+builds an app without an SDK.
+
 ## SD card images
 
 ```sh
@@ -86,11 +103,13 @@ Test artifacts (screenshots of the launcher and every app, captured audio, guest
    `ARM_GNU_SHA256` at the top of the workflow; the download is cached), mtools, flac and lame;
 2. `tools/fetch_firmware.py` (cached by the hash of the script);
 3. `tools/build.py --strict`; the job also fails on any `warning:` in the build output;
-4. `tools/mkimage.py --release`, then the image is compressed with xz.
+4. `tools/mkimage.py --release`, then the image is compressed with xz;
+5. `tools/mksdk.py`, then `examples/hello` (compared with the kernel build's) and a new `czapp.py new`
+   project are built with the unpacked SDK, as an app's author would.
 
 The artifact `cardputeros-<date>-<commit>` holds `cardputeros-<ver>-<date>-sdcard.zip`,
-`cardputeros-<ver>-<date>-sd.img.xz`, `cardputeros-<ver>-update.czu`, `kernel8.img`,
-`kernel8.elf` and `SHA256SUMS`. A pushed tag `v*` (e.g. `git tag v0.2 && git push origin v0.2`)
+`cardputeros-<ver>-<date>-sd.img.xz`, `cardputeros-<ver>-update.czu`,
+`cardputeros-<ver>-<date>-sdk.zip`, `kernel8.img`, `kernel8.elf` and `SHA256SUMS`. A pushed tag `v*` (e.g. `git tag v0.2 && git push origin v0.2`)
 also makes a GitHub release with these files and generated notes.
 
 To move to a newer toolchain, change `ARM_GNU` and `ARM_GNU_SHA256` (the `.sha256asc` file next to

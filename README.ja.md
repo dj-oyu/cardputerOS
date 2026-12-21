@@ -40,6 +40,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 |---|---|---|
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、カメラ、水準器、システム情報 | ✅ |
+| SD カードのアプリ | `/sd/apps` の ELF アプリがランチャーに並び、起動した時に読み込まれます。内蔵アプリと同じ API を使って C で書きます。SDK（リリースごとに付属、または `make sdk`）があれば `make` でビルドでき、`make run` で本体にコピーして起動します（例：`sdk/examples/hello`） | 一部：例のアプリは動作（SDK と `make run` はエミュレータのみ） |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続 | ✅ |
 | 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
@@ -190,8 +191,9 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、シェル、Python、設定、WiFi、有線 LAN、マウス、USB キーボード、SSH、音楽、カメラ、HDMI デスクトップ） |
+| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、SD カードのアプリ、シェル、Python、設定、WiFi、有線 LAN、マウス、USB キーボード、SSH、音楽、カメラ、HDMI デスクトップ） |
 | [docs/BUILD.md](docs/BUILD.md) | ビルド・実行・テスト |
+| [sdk/README.md](sdk/README.md) | SD カードのアプリを SDK で作る（英語） |
 | [docs/FLASHING.md](docs/FLASHING.md) | 実機への書き込み |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | 実機で確認する項目と順番、実機の記録 |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | 軽さ・電池持ちの実測 |

@@ -48,6 +48,14 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
         cz_ui_home();
         return 0;
     }
+    if (strcmp(argv[1], "quit") == 0 && argc > 2) {
+        int r = cz_app_quit(argv[2]);
+        if (r < 0) {
+            cz_tty_printf(tty, "app: %s: %s\n", argv[2], r == -CZ_ENOENT ? "not running" : "did not quit");
+            return 1;
+        }
+        return 0;
+    }
     if (strcmp(argv[1], "toast") == 0 || strcmp(argv[1], "notify") == 0) {
         char msg[96];
         bool toast = argv[1][0] == 't';
@@ -70,7 +78,7 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
     }
     return 0;
 }
-CZ_SHELL_CMD(app, "app [list|home|<id>|toast TEXT|notify TITLE TEXT] - list apps or bring one to the foreground", cmd_app);
+CZ_SHELL_CMD(app, "app [list|home|<id>|quit ID|toast TEXT|notify TITLE TEXT] - list apps, bring one to the foreground or quit it", cmd_app);
 
 /* ---- screenshot ------------------------------------------------------------ */
 static void put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }

@@ -42,12 +42,13 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
 | `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
-| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag` |
+| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `elf` (apps loaded from `/sd/apps`) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
+| `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU and camera |
-| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `freetype.py`, … |
-| `.github/workflows/build.yml` | CI: the kernel (`--strict`, no warnings) and the release SD card for every push and pull request; tags `v*` become releases |
+| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `freetype.py`, `mkelfapp.py`, `mksdk.py`, … |
+| `.github/workflows/build.yml` | CI: the kernel (`--strict`, no warnings), the release SD card and the SDK for every push and pull request; tags `v*` become releases |
 | `tests/host/<module>/run.sh` | host unit tests (macOS clang, ASan/UBSan) |
 | `tests/integration/` | QEMU integration tests (`run_all.py`) |
 | `tests/hwmode/` | real-hardware driver paths under plain QEMU |

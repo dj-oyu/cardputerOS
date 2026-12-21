@@ -4,6 +4,7 @@
 #   make strict       build, fail on any module failure / unresolved symbol
 #   make image        kernel + SD-card image for QEMU          (build/default/sd.img)
 #   make release      kernel + release folder/zip/img          (build/release/)
+#   make sdk          kernel + the SDK for ELF apps            (build/default/sdk/, see sdk/README.md)
 #   make run          boot headless in QEMU, keeps an existing sd.img (serial log on stdout)
 #   make console      plain QEMU with an interactive serial console (Ctrl-A X quits)
 #   make emu          build the emulator bridge and start the CardputerZero emulator
@@ -21,7 +22,7 @@ TIMEOUT ?= 3600
 PYTHON  ?= python3
 QEMU    ?= qemu-system-aarch64
 
-.PHONY: all strict image sd-keep release run console emu test test-quick hosttest selftest firmware music clean help
+.PHONY: all strict image sd-keep release sdk run console emu test test-quick hosttest selftest firmware music clean help
 
 all:
 	$(PYTHON) tools/build.py -B $(BUILD) -j$(JOBS)
@@ -34,6 +35,9 @@ image: all
 
 release: all
 	$(PYTHON) tools/mkimage.py --release -B $(BUILD)
+
+sdk: all
+	$(PYTHON) tools/mksdk.py -B $(BUILD)
 
 # run/console/emu keep an existing $(BUILD)/sd.img (your files and settings) and only
 # replace its kernel8.img; `make image` always writes a fresh card.

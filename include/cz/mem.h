@@ -48,3 +48,7 @@ void  cz_dma_free(void *p);
 void cz_dcache_clean(const void *addr, size_t len);       /* write back      */
 void cz_dcache_invalidate(void *addr, size_t len);        /* discard         */
 void cz_dcache_clean_invalidate(const void *addr, size_t len);
+/* Make code just written to [addr, addr+len) executable: cleans the data
+ * cache to the point of unification and invalidates the instruction cache
+ * for the range (loaders: services/elf). */
+void cz_icache_sync(const void *addr, size_t len);

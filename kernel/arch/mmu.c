@@ -189,6 +189,20 @@ void cz_dcache_invalidate(void *addr, size_t len)
     __asm__ volatile("dsb sy" ::: "memory");
 }
 
+void cz_icache_sync(const void *addr, size_t len)
+{
+    u64 ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    size_t dline = 4UL << ((ctr >> 16) & 0xF), iline = 4UL << (ctr & 0xF);
+    uintptr_t end = (uintptr_t)addr + len, p;
+    for (p = (uintptr_t)addr & ~(dline - 1); p < end; p += dline)
+        __asm__ volatile("dc cvau, %0" :: "r"(p) : "memory");
+    __asm__ volatile("dsb ish" ::: "memory");
+    for (p = (uintptr_t)addr & ~(iline - 1); p < end; p += iline)
+        __asm__ volatile("ic ivau, %0" :: "r"(p) : "memory");
+    __asm__ volatile("dsb ish\n\tisb" ::: "memory");
+}
+
 void cz_dcache_clean_invalidate(const void *addr, size_t len)
 {
     size_t line = dcache_line();

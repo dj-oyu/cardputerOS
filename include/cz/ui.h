@@ -31,13 +31,17 @@ typedef struct cz_app {
      * menu), e.g. its hardware is missing (the Cardputer Zero Lite has no
      * camera).  NULL = always available.  Called often: keep it cheap. */
     bool      (*available)(void);
+    /* Optional, in place of main: the app's thread calls run(self, arg), so one
+     * function can serve many apps registered at run time (ELF apps,
+     * services/elf).  A built-in app leaves it NULL. */
+    void      (*run)(const struct cz_app *self, void *arg);
 } cz_app_t;
 #define CZ_APP_F_HIDDEN     1   /* not shown in launcher (e.g. the launcher itself) */
 #define CZ_APP_F_FULLSCREEN 2   /* hide status bar */
 #define CZ_APP(ident, ...)                                                      \
     static const cz_app_t __cz_app_##ident                                      \
         __attribute__((used, section(".cz_app." #ident))) = { .id = #ident, __VA_ARGS__ }
-/* Shown in the launcher: has main, not CZ_APP_F_HIDDEN, available(). */
+/* Shown in the launcher: has main or run, not CZ_APP_F_HIDDEN, available(). */
 bool cz_app_listed(const cz_app_t *a);
 const cz_app_t *cz_app_find(const char *id);
 /* How the launcher draws an app (apps/launcher; weak, may be missing): the
@@ -48,6 +52,20 @@ const u8  *cz_app_icon_mask(const cz_app_t *a);
 int  cz_app_count(void);
 const cz_app_t *cz_app_get(int index);
 int  cz_app_launch(const char *id, void *arg);   /* switch foreground app */
+/* Ask a running app to quit (CZ_UI_EV_QUIT, as closing its window does) and
+ * wait up to 3 s for its main() to return.  0, -CZ_ENOENT when it is not
+ * running, -CZ_ETIMEDOUT when it did not return in time, -CZ_EINVAL from the
+ * app's own thread. */
+int  cz_app_quit(const char *id);
+/* Apps registered at run time (ELF apps): they join the built-in ones in the
+ * launcher, the desktop's menu, `app ID` and cz_app_find.  The cz_app_t must
+ * stay valid while it is registered and while it runs.  Returns -CZ_EEXIST
+ * when the id is taken, -CZ_ENOSPC when the table (32) is full. */
+int  cz_app_register(const cz_app_t *a);
+void cz_app_unregister(const cz_app_t *a);
+/* Changes whenever an app comes or goes; the launcher then gets
+ * CZ_UI_EV_REDRAW and rebuilds its list when this changed. */
+u32  cz_app_generation(void);
 
 /* ---- events for apps -------------------------------------------------------- */
 enum {

@@ -10,6 +10,7 @@
  * Clock updates are timed to the wall-clock second, not to the poll.      */
 #include <cz/kernel.h>
 #include <cz/ui.h>
+#include <cz/elfapp.h>
 #include <cz/gfx.h>
 #include <cz/hal.h>
 #include <cz/net.h>
@@ -21,7 +22,7 @@
 #include "appkit.h"
 #include "assets.h"
 
-#define MAX_APPS   32
+#define MAX_APPS   48             /* built-in + ELF apps (cz_app_register allows 32) */
 #define SLOT_W     64
 #define TILE       44
 #define TILE_SEL   52
@@ -63,13 +64,16 @@ static int app_cmp(const cz_app_t *a, const cz_app_t *b)
     return ak_natcmp(a->title ? a->title : a->id, b->title ? b->title : b->id);
 }
 
+static u32 apps_gen;                    /* cz_app_generation() of the list */
+
 static void collect_apps(void)
 {
+    apps_gen = cz_app_generation();
     napps = 0;
     int n = cz_app_count();
     for (int i = 0; i < n && napps < MAX_APPS; i++) {
         const cz_app_t *a = cz_app_get(i);
-        if (!a || (a->flags & CZ_APP_F_HIDDEN) || !a->main || (a->available && !a->available()))
+        if (!cz_app_listed(a))
             continue;
         /* insertion sort by order, then title */
         int j = napps++;
@@ -560,6 +564,9 @@ static void launcher_main(void *arg)
     st.bat_pct = -2;
     cz_ui_set_pointer(true);
     draw_all();
+    /* apps copied to /sd/apps since the last time show up now: a changed list
+     * comes back as CZ_UI_EV_REDRAW */
+    cz_elfapp_scan();
     st.next_status_ms = cz_time_ms() + STATUS_POLL_MS;
     for (;;) {
         cz_ui_event_t ev;
@@ -567,6 +574,11 @@ static void launcher_main(void *arg)
         if (type == CZ_UI_EV_QUIT || cz_ui_should_quit())
             return;
         if (type == CZ_UI_EV_REDRAW) {
+            if (apps_gen != cz_app_generation()) {
+                if (napps)
+                    last_sel = apps[st.sel];         /* keep the selection */
+                collect_apps();
+            }
             draw_all();
             continue;
         }

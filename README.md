@@ -40,6 +40,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 |---|---|---|
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, Camera, Level, System | ✅ |
+| Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the same API as the built-in apps. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`) | Partly: the example app runs (the SDK and `make run` emulator only) |
 | Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on | ✅ |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
@@ -203,8 +204,9 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, wired LAN, mouse, USB keyboard, SSH, music, camera, HDMI desktop) |
+| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, apps from the SD card, shell, Python, settings, WiFi, wired LAN, mouse, USB keyboard, SSH, music, camera, HDMI desktop) |
 | [docs/BUILD.md](docs/BUILD.md) | Building, running, testing |
+| [sdk/README.md](sdk/README.md) | Writing apps for the SD card with the SDK |
 | [docs/FLASHING.md](docs/FLASHING.md) | Installing on the device |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | What to check on the device and in what order, plus the device notes (Japanese) |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | Size and battery measurements (Japanese) |

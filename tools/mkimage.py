@@ -23,6 +23,7 @@ Card layout (identical for both):
   /system/version.txt  /system/ssh/authorized_keys (only with --authorized-keys)
   /system/fonts/       DejaVu Sans / Sans Bold / Sans Mono TTF + licence (vector text, gui/font)
   /music/              CC0 test tracks (tools/gen_music.py)
+  /apps/               ELF apps built with the kernel (<build>/elfapps/*.elf, e.g. sdk/examples)
 
 Blobs come from tools/fetch_firmware.py (downloaded into tools/cache/, never committed).
 For --emu a missing firmware download is only a warning (QEMU does not need it).
@@ -31,11 +32,13 @@ Other options:
   --size 256M          image size (K/M/G suffix)
   --set key=value      override a settings.ini default (repeatable)
   --authorized-keys F  install F as /system/ssh/authorized_keys
-  --no-music / --no-firmware / --extra SRC=DEST (copy a host file or dir to the card)
+  --no-music / --no-apps / --no-firmware / --extra SRC=DEST (copy a host file or dir to the card)
   -o FILE              output image path (--emu)
   --keep               --emu: if the image exists only replace /kernel8.img (slot A) and reset
-                       /os.txt to slot A (keeps files and settings stored on the emulated card);
-                       create it otherwise
+                       /os.txt to slot A and copy the ELF apps and --extra files again (keeps
+                       files and settings stored on the emulated card); create it otherwise.
+                       An app built with the SDK, into the emulator's card:
+                       --keep --extra snake/snake.elf=apps/snake.elf
 --release also writes cardputeros-<ver>-update.czu (tools/mkupdate.py) for USB updates.
 
 Host-side helpers for tests (import mkimage): sd_read(img, path), sd_list(img, path),
@@ -216,16 +219,44 @@ def stage(root, kernel, args, firmware_required):
         if len(tracks) < 4:
             warnings.append("some music tracks were skipped (no FLAC/MP3 encoder)")
 
+    if not args.no_apps:
+        for a in elf_apps(kernel):
+            copy(a, os.path.join(root, "apps", os.path.basename(a)))
+
+    for src, dst in extra_files(args):
+        copy(src, os.path.join(root, dst))
+    return warnings
+
+
+def extra_files(args):
+    """--extra SRC=DEST: (host file, path on the card without the leading /) pairs; a directory
+    gives every file under it."""
+    out = []
     for ex in args.extra:
         if "=" not in ex:
             die(f"--extra expects SRC=DEST, got {ex!r}")
         src, dst = ex.split("=", 1)
-        dst = os.path.join(root, dst.lstrip("/"))
+        dst = dst.strip("/")
         if os.path.isdir(src):
-            shutil.copytree(src, dst, dirs_exist_ok=True)
+            for dp, dns, fns in os.walk(src):
+                dns.sort()
+                for fn in sorted(fns):
+                    full = os.path.join(dp, fn)
+                    out.append((full, "/".join(filter(None, [dst, os.path.relpath(full, src).replace(os.sep, "/")]))))
+        elif os.path.isfile(src):
+            out.append((src, dst))
         else:
-            copy(src, dst)
-    return warnings
+            die(f"--extra: {src} not found")
+    return out
+
+
+def elf_apps(kernel):
+    """The ELF apps tools/build.py linked next to this kernel (stripped ones)."""
+    d = os.path.join(os.path.dirname(kernel), "elfapps")
+    if not os.path.isdir(d):
+        return []
+    return [os.path.join(d, f) for f in sorted(os.listdir(d))
+            if f.endswith(".elf") and not f.endswith(".debug.elf")]
 
 
 # ------------------------------------------------------------------------ image
@@ -311,6 +342,7 @@ def main():
     ap.add_argument("--authorized-keys", metavar="FILE")
     ap.add_argument("--extra", action="append", default=[], metavar="SRC=DEST")
     ap.add_argument("--no-music", action="store_true")
+    ap.add_argument("--no-apps", action="store_true", help="leave the ELF apps (<build>/elfapps) off the card")
     ap.add_argument("--no-firmware", action="store_true")
     ap.add_argument("--no-img", action="store_true", help="--release: skip the raw .img")
     ap.add_argument("--keep", action="store_true", help="--emu: update kernel8.img in an existing image")
@@ -331,6 +363,17 @@ def main():
         if args.keep and os.path.exists(out):
             run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", kernel, "::/kernel8.img"])
             sd_write(out, "/os.txt", os_txt("A"))      # boot the new kernel (slot A)
+            apps = [] if args.no_apps else elf_apps(kernel)
+            if apps:
+                subprocess.run(["mmd", "-i", _spec(out), "::/apps"], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, env=MT_ENV)          # may exist already
+                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m"] + apps + ["::/apps/"])
+            for src, dst in extra_files(args):
+                parts = dst.split("/")[:-1]
+                for i in range(1, len(parts) + 1):                             # may exist already
+                    subprocess.run(["mmd", "-i", _spec(out), "::/" + "/".join(parts[:i])],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=MT_ENV)
+                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", src, "::/" + dst])
             print(f"OK {out} (kept; kernel8.img = slot A updated, os.txt -> slot A)")
             return 0
         root = os.path.join(os.path.dirname(out) or ".", "sdroot")

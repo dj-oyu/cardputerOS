@@ -25,7 +25,16 @@ module.json (all keys optional):
     "disabled": false,
     "generate": "tools/gen.py"        build-time generator, run before the
                                       module compiles (see run_generator())
+    "elfapp": true                    an ELF app for /sd/apps (services/elf), not part
+                                      of the kernel: compiled -fPIC, linked -shared into
+                                      build/<v>/elfapps/<dir name>.elf (a string: that name)
   }
+
+Exports: every kernel symbol named cz_* or ak_* and everything the C library
+(lib/libc) defines is listed by name in a table linked into the kernel
+(build/<v>/gen/exports/cz_exports.S, the names also in build/<v>/exports.txt);
+the ELF app loader binds apps to it.  An ELF app that needs a symbol missing
+from it fails its module.
 
 "generate": the script is run as
     python3 SCRIPT --module DIR --out build/<v>/gen/<module> --cc CC
@@ -55,7 +64,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SEARCH_ROOTS = ["kernel", "lib", "drivers", "fs", "net", "gui", "services", "apps", "third_party"]
+SEARCH_ROOTS = ["kernel", "lib", "drivers", "fs", "net", "gui", "services", "apps", "third_party", "sdk"]
 SKIP_DIR_NAMES = {"host", "tests", ".git", "build"}
 
 CROSS = os.environ.get("CROSS", "aarch64-elf-")
@@ -79,10 +88,15 @@ BASE_CFLAGS = ARCH_FLAGS + [
     "-D__CARDPUTER_OS__=1",
 ]
 BASE_ASFLAGS = ARCH_FLAGS + ["-g", "-D__ASSEMBLY__", "-D__CARDPUTER_OS__=1"]
+# ELF apps (module.json "elfapp"): position independent, only the descriptor visible
+APP_CFLAGS = [f for f in BASE_CFLAGS if f not in ("-fno-pic", "-fno-pie")] + ["-fPIC", "-fvisibility=hidden"]
+APP_LDFLAGS = ["-shared", "-nostdlib", "-Wl,-z,text", "-Wl,-z,max-page-size=4096", "-Wl,--hash-style=sysv",
+               "-Wl,-z,noexecstack", "-Wl,--build-id=none"]
 
 
 def sh(cmd, **kw):
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    # errors="replace": a compiler message may quote bytes that are not UTF-8
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
 
 
 def gcc_include():
@@ -295,7 +309,8 @@ def main():
             if src.endswith(".S"):
                 flags = BASE_ASFLAGS + incs + minc + mflags + extra_d
             else:
-                flags = BASE_CFLAGS + incs + minc + mflags + extra_d
+                cbase = APP_CFLAGS if m.cfg.get("elfapp") else BASE_CFLAGS
+                flags = cbase + incs + minc + mflags + extra_d
             cmd = [CC] + flags + ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
             jobs.append((m, src, obj, dep, cmd))
 
@@ -334,8 +349,14 @@ def main():
     # archive modules
     linked = []
     failed_mods = []
+    lib_mod = {}                      # archive -> module (for the export table)
     for m in mods:
+        if m.cfg.get("elfapp"):
+            if m.failed:
+                failed_mods.append(m)
+            continue                  # linked on its own after the kernel
         lib = os.path.join(libdir, f"lib{m.name}.a")
+        lib_mod[lib] = m
         if m.failed:
             failed_mods.append(m)
             if os.path.exists(lib):
@@ -384,7 +405,11 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
-    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf, "-Wl,--whole-archive"] + linked + \
+    exp_obj, exported = gen_exports(bdir, linked, lib_mod)
+    if exp_obj is None:
+        print("EXPORT TABLE FAILED")
+        return 2
+    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf, exp_obj, "-Wl,--whole-archive"] + linked + \
           ["-Wl,--no-whole-archive", libgcc()]
     r = sh(cmd)
     if r.returncode != 0:
@@ -407,9 +432,101 @@ def main():
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
-    if failed_mods and args.strict:
+    app_failed = False
+    for m in mods:
+        if not m.cfg.get("elfapp") or m.failed or (only and m.rel not in only):
+            continue
+        name = m.cfg["elfapp"] if isinstance(m.cfg["elfapp"], str) else os.path.basename(m.rel)
+        out = os.path.join(bdir, "elfapps", name + ".elf")
+        msg = link_elfapp([os.path.join(objdir, s + ".o") for s in m.sources], out, exported)
+        if msg and skip and msg.startswith(UNEXPORTED):
+            print(f"note: ELF app {m.rel} not linked: it needs modules left out with --skip")
+        elif msg:
+            print(f"\n==== ELF APP FAILED: {m.rel} ====\n{msg}")
+            app_failed = True
+        else:
+            print(f"OK {out} ({os.path.getsize(out)} bytes)")
+    if (failed_mods or app_failed) and args.strict:
         return 1
     return 0
+
+
+def gen_exports(bdir, libs, lib_mod):
+    """The kernel's export table for ELF apps: the global symbols the kernel
+    archives define, named cz_* / ak_*, plus everything of the C library.  It
+    is assembly (no prototypes to clash with) and refers to the symbols by
+    name, so the linker fills in their addresses.  Returns (object, names)."""
+    names = set()
+    for lib in libs:
+        m = lib_mod.get(lib)
+        libc = m is not None and (m.rel == "lib/libc" or m.rel.startswith("lib/libc/"))
+        out = sh([NM, "-g", "--defined-only", "-P", lib]).stdout
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) < 2 or line.rstrip().endswith(":"):
+                continue
+            n = parts[0]
+            if libc or n.startswith(("cz_", "ak_")):
+                names.add(n)
+    names -= {"cz_exports", "cz_exports_count"}
+    names = sorted(names)                  # byte order = strcmp order (the loader bisects)
+    gdir = os.path.join(bdir, "gen", "exports")
+    os.makedirs(gdir, exist_ok=True)
+    src = os.path.join(gdir, "cz_exports.S")
+    lines = ["/* generated by tools/build.py: the kernel symbols ELF apps can use */",
+             '\t.section .rodata.cz_exports, "a"', "\t.balign 8", "\t.global cz_exports",
+             "\t.type cz_exports, %object", "cz_exports:"]
+    lines += [f"\t.quad .Lczx{i}, {n}" for i, n in enumerate(names)]
+    lines += ["\t.size cz_exports, . - cz_exports", "\t.balign 4", "\t.global cz_exports_count",
+              "\t.type cz_exports_count, %object", "cz_exports_count:", f"\t.word {len(names)}",
+              "\t.size cz_exports_count, 4", '\t.section .rodata.cz_export_names, "a"']
+    lines += [f'.Lczx{i}:\t.asciz "{n}"' for i, n in enumerate(names)]
+    text = "\n".join(lines) + "\n"
+    old = None
+    if os.path.exists(src):
+        with open(src) as f:
+            old = f.read()
+    obj = os.path.join(gdir, "cz_exports.o")
+    if old != text or not os.path.exists(obj):
+        with open(src, "w") as f:
+            f.write(text)
+        r = sh([CC] + BASE_ASFLAGS + ["-c", src, "-o", obj])
+        if r.returncode != 0:
+            sys.stdout.write(r.stdout)
+            return None, names
+    with open(os.path.join(bdir, "exports.txt"), "w") as f:
+        f.write("\n".join(names) + "\n")
+    return obj, set(names)
+
+
+UNEXPORTED = "uses symbols the kernel does not export"
+
+
+def link_elfapp(objs, out, exported=None):
+    """Link an ELF app (position-independent shared object) from its objects
+    into out, stripped of debug info (out minus .elf plus .debug.elf keeps
+    it).  exported: the kernel's export names, to refuse an app that uses
+    anything else.  Returns None, or the error text."""
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    full = out[:-4] + ".debug.elf" if out.endswith(".elf") else out + ".debug"
+    for f in (out, full):              # no stale app on the card when this fails
+        if os.path.exists(f):
+            os.remove(f)
+    r = sh([CC] + ARCH_FLAGS + APP_LDFLAGS + ["-o", full] + objs + [libgcc()])
+    if r.returncode != 0:
+        return r.stdout
+    if exported is not None:
+        und = []
+        for line in sh([NM, "-D", "--undefined-only", "-P", full]).stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "U" and parts[0] not in exported:
+                und.append(parts[0])
+        if und:
+            return UNEXPORTED + " (only cz_*, ak_* and the C library are): " + " ".join(sorted(und))
+    r = sh([OBJCOPY, "--strip-debug", full, out])
+    if r.returncode != 0:
+        return r.stdout
+    return None
 
 
 BUILD_ID_PLACEHOLDER = b"CZBUILDID=" + b"0" * 16 + b"\0"

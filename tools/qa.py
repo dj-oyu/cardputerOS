@@ -32,17 +32,18 @@ OWNERS = [
     ("apps/sshclient", "term"), ("services/shell", "shell"), ("gui/gfx", "gui"), ("gui/ui", "gui"),
     ("apps/launcher", "apps"), ("apps/settings", "apps"), ("apps/files", "apps"), ("apps/about", "apps"),
     ("drivers/board", "power"), ("services/power", "power"), ("emu", "emu"),
-    ("lib/python", "python"), ("apps/python", "python"),
+    ("lib/python", "python"), ("apps/python", "python"), ("services/elf", "elf"), ("sdk", "elf"),
+    ("tools/mksdk.py", "elf"), ("tools/mkelfapp.py", "elf"),
 ]
 AGENTS = ["kernel", "libc", "soc", "display", "input", "storage", "audio", "music", "net", "wifi", "bt",
-          "crypto", "ssh", "term", "shell", "gui", "apps", "power", "emu", "image", "usb", "update", "python"]
+          "crypto", "ssh", "term", "shell", "gui", "apps", "power", "emu", "image", "usb", "update", "python", "elf"]
 # integration test areas each agent is (mostly) responsible for
 AGENT_TESTS = {
     "kernel": ["boot."], "libc": ["boot.selftest"], "storage": ["sd.", "settings."], "shell": ["shell."],
     "gui": ["ui.launcher"], "apps": ["ui.apps"], "music": ["audio."], "audio": ["audio.wav"],
     "net": ["net."], "ssh": ["ssh."], "wifi": ["wifi."], "bt": ["bt."], "power": ["power."],
     "emu": ["net.dhcp"], "display": ["ui.launcher"], "input": ["ui.launcher"],
-    "usb": ["usb."], "update": ["update."], "python": ["python."],
+    "usb": ["usb."], "update": ["update."], "python": ["python."], "elf": ["elf."],
 }
 
 

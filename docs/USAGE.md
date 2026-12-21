@@ -57,6 +57,26 @@ Camera and Level appear only on a device that has the camera or the motion senso
 **Cardputer Zero Lite** has neither, and its launcher leaves both out (`app list` shows them as
 "no hardware").
 
+### Apps from the SD card
+
+Apps can also come from the card: every `*.elf` file in `/sd/apps` that is a CardputerOS app gets a
+tile in the launcher, after the built-in apps. Copy one there (USB drive mode, `scp`, a card reader, or
+`python3 tools/czterm.py put app.elf /sd/apps/app.elf`) and go back to the launcher: it looks at the
+folder each time it shows. Delete the file to remove the app. The card made by `tools/mkimage.py`
+carries the example app **Hello** (arrows move a dot, Space changes its colour, Enter opens a
+dialog).
+
+An app from the card runs with the same rights as the system, so install only apps you trust. It must
+be built for the kernel that runs it; when it is not (it calls a function this kernel does not have),
+starting it shows a message naming the function, and `elf` lists the error. Shell: `elf` lists the
+apps and refused files, `elf info FILE` checks a file without running it, `elf scan` reads the folder
+again, `elf run ID|FILE` starts an app (a copy that is running is quit first, so a file just replaced
+starts anew), `app quit ID` ends a running app.
+
+Writing apps: the SDK (`cardputeros-<ver>-<date>-sdk.zip` next to each release, or `make sdk`) has
+the headers, make rules, a template and the example; `make run` in an app's project copies it to the
+device over the USB console or SSH and starts it. Its guide: [sdk/README.md](../sdk/README.md).
+
 ## Shell (serial console, Terminal app, SSH)
 
 The same command shell is available on the serial console (115200 8N1 on GPIO14/15, or the QEMU
@@ -75,7 +95,7 @@ Most useful commands (all of them: `help`):
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
 | USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`), `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 

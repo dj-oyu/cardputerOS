@@ -28,28 +28,69 @@
  * ====================================================================== */
 extern const cz_app_t __app_start[], __app_end[];
 
-int cz_app_count(void) { return (int)(__app_end - __app_start); }
+/* apps registered at run time (cz_app_register: ELF apps) follow the built-in ones */
+#define MAX_DYN_APPS 32
+static const cz_app_t *dyn_apps[MAX_DYN_APPS];
+static int ndyn;
+static u32 app_gen;
+
+static int nstatic(void) { return (int)(__app_end - __app_start); }
+
+int cz_app_count(void) { return nstatic() + ndyn; }
 
 const cz_app_t *cz_app_get(int index)
 {
-    if (index < 0 || index >= cz_app_count())
+    if (index < 0)
         return NULL;
-    return &__app_start[index];
+    if (index < nstatic())
+        return &__app_start[index];
+    index -= nstatic();
+    return index < ndyn ? dyn_apps[index] : NULL;
 }
 
 bool cz_app_listed(const cz_app_t *a)
 {
-    return a && a->main && !(a->flags & CZ_APP_F_HIDDEN) && (!a->available || a->available());
+    return a && (a->main || a->run) && !(a->flags & CZ_APP_F_HIDDEN) && (!a->available || a->available());
 }
 
 const cz_app_t *cz_app_find(const char *id)
 {
     if (!id)
         return NULL;
-    for (const cz_app_t *a = __app_start; a < __app_end; a++)
+    for (int i = 0; i < cz_app_count(); i++) {
+        const cz_app_t *a = cz_app_get(i);
         if (a->id && strcmp(a->id, id) == 0)
             return a;
+    }
     return NULL;
+}
+
+u32 cz_app_generation(void) { return app_gen; }
+
+static void apps_changed(void);
+
+int cz_app_register(const cz_app_t *a)
+{
+    if (!a || !a->id || !a->id[0] || (!a->main && !a->run))
+        return -CZ_EINVAL;
+    if (cz_app_find(a->id))
+        return -CZ_EEXIST;
+    if (ndyn == MAX_DYN_APPS)
+        return -CZ_ENOSPC;
+    dyn_apps[ndyn++] = a;
+    apps_changed();
+    return 0;
+}
+
+void cz_app_unregister(const cz_app_t *a)
+{
+    for (int i = 0; i < ndyn; i++)
+        if (dyn_apps[i] == a) {
+            memmove(&dyn_apps[i], &dyn_apps[i + 1], (size_t)(ndyn - i - 1) * sizeof(dyn_apps[0]));
+            ndyn--;
+            apps_changed();
+            return;
+        }
 }
 
 /* ======================================================================
@@ -382,7 +423,10 @@ static void app_entry(void *arg)
     app_ctx_t *c = arg;
     c->thread = cz_thread_self();
     CZ_LOGI(UI_TAG, "app %s started", c->app->id);
-    c->app->main(c->arg);
+    if (c->app->run)
+        c->app->run(c->app, c->arg);
+    else
+        c->app->main(c->arg);
     cz_timer_stop(&c->tick_timer);
     c->running = false;
     CZ_LOGI(UI_TAG, "app %s exited", c->app->id);
@@ -642,6 +686,17 @@ static const cz_app_t *launcher_app(void)
     return &fallback_app;
 }
 
+/* the app list changed: the launcher (wherever it runs) rebuilds its tiles */
+static void apps_changed(void)
+{
+    app_gen++;
+    app_ctx_t *l = find_running(launcher_app());
+    if (l) {
+        l->redraw = true;
+        cz_waitq_wake_all(&l->wq);
+    }
+}
+
 int cz_app_launch(const char *id, void *arg)
 {
     const cz_app_t *a = cz_app_find(id);
@@ -660,6 +715,24 @@ int cz_app_launch(const char *id, void *arg)
     pending_arg = arg;
     ui_post(UI_MF_LAUNCH);
     return 0;
+}
+
+int cz_app_quit(const char *id)
+{
+    for (int i = 0; i < MAX_CTX; i++) {
+        app_ctx_t *c = &ctxs[i];
+        if (!c->used || !c->running || !id || strcmp(c->app->id, id))
+            continue;
+        if (c->thread == cz_thread_self())
+            return -CZ_EINVAL;
+        c->quit = true;                     /* as ui_wm_close: the app returns, the UI follows */
+        cz_waitq_wake_all(&c->wq);
+        if (cz_sem_wait(&c->done, QUIT_TIMEOUT_MS) != 0)
+            return -CZ_ETIMEDOUT;
+        cz_sem_post(&c->done);              /* for stop_foreground, should it wait too */
+        return 0;
+    }
+    return -CZ_ENOENT;
 }
 
 void cz_ui_home(void) { ui_post(UI_MF_HOME); }

@@ -1,6 +1,6 @@
-# Builds the kernel (--strict) and the release SD card on every push to main, every pull
-# request and on demand; the files are an artifact of the run. A tag v* also publishes them
-# as a GitHub release.
+# Builds the kernel (--strict), the release SD card and the SDK for ELF apps on every push to
+# main, every pull request and on demand; the files are an artifact of the run. A tag v* also
+# publishes them as a GitHub release.
 #
 # Toolchain: the Arm GNU Toolchain for bare-metal AArch64 (aarch64-none-elf), pinned by version
 # and SHA-256. Firmware blobs: tools/fetch_firmware.py (pinned, SHA-256 checked).
@@ -82,6 +82,19 @@ jobs:
       - name: SD card
         run: python3 tools/mkimage.py --release -B build/ci -o build/release
 
+      - name: SDK, and apps built with it the way an app's author would
+        shell: bash
+        run: |
+          set -eu
+          python3 tools/mksdk.py -B build/ci -o build/release
+          rm -rf build/release/cardputeros-*-sdk                  # the zip is the product
+          unzip -q build/release/cardputeros-*-sdk.zip -d "$RUNNER_TEMP/sdk"
+          sdk=$(ls -d "$RUNNER_TEMP"/sdk/cardputeros-*-sdk)
+          env -u CROSS make -C "$sdk/examples/hello"                # finds aarch64-none-elf-gcc by itself
+          cmp "$sdk/examples/hello/hello.elf" build/ci/elfapps/hello.elf   # the same flags as tools/build.py
+          python3 "$sdk/tools/czapp.py" new ci-app "$RUNNER_TEMP/ci-app"
+          env -u CROSS make -C "$RUNNER_TEMP/ci-app"
+
       - name: Pack
         id: pack
         run: |
@@ -90,7 +103,7 @@ jobs:
           img=$(ls cardputeros-*-sd.img)
           xz -T0 -6 "$img"
           cp ../ci/kernel8.img ../ci/kernel8.elf .
-          sha256sum "$img.xz" kernel8.img kernel8.elf >> SHA256SUMS
+          sha256sum "$img.xz" cardputeros-*-sdk.zip kernel8.img kernel8.elf >> SHA256SUMS
           cat SHA256SUMS
           echo "name=cardputeros-$(date -u +%Y%m%d)-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
 

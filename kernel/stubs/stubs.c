@@ -8,6 +8,7 @@
 #include <cz/services.h>
 #include <cz/ui.h>
 #include <cz/vfs.h>
+#include <cz/elfapp.h>
 
 CZ_WEAK void cz_keyboard_matrix_event(int row, int col, bool pressed) { (void)row; (void)col; (void)pressed; }
 CZ_WEAK void cz_keyboard_set_leds(bool sym, bool caps, bool fn) {}
@@ -29,5 +30,7 @@ CZ_WEAK int cz_ioe_gpio_write(int pin, bool v) { return -CZ_ENODEV; }
 CZ_WEAK int cz_ioe_gpio_read(int pin, bool *v) { return -CZ_ENODEV; }
 CZ_WEAK int cz_ioe_gpio_dir(int pin, bool output) { return -CZ_ENODEV; }
 CZ_WEAK bool cz_is_mounted(const char *mp) { return false; }
+CZ_WEAK int cz_elfapp_scan(void) { return 0; }
+CZ_WEAK bool cz_elfapp_where(uintptr_t addr, char *buf, size_t n) { return false; }
 CZ_WEAK void cz_reboot(void) { cz_panic("reboot not implemented"); }
 CZ_WEAK void cz_poweroff(void) { cz_panic("poweroff not implemented"); }
