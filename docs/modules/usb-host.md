@@ -7,8 +7,9 @@ With the Host/Slave switch on **Host** (green LED on), the CM0's USB port is wir
 USB 2.0 hub. CardputerOS then runs the same DWC_otg core as a **USB host**. The hub's ports carry
 the wired LAN chip, the USB-A port, the left USB-C port and the HAT connector. This module holds
 the host controller driver, the role manager that hands the core between host and device mode,
-the enumeration / hub stack, and the first class driver: **CDC ECM** (USB Ethernet). The board's
-wired LAN uses it, and so does any ECM adapter.
+the enumeration / hub stack, and the class drivers: **CDC ECM** (USB Ethernet; the board's wired
+LAN uses it, and so does any ECM adapter) and **HID pointing devices** (mice, trackballs, tablets on
+the USB-A or USB-C port, through the hub's transaction translator).
 
 ## Hardware (schematic V0.6.1)
 | Item | Value |
@@ -34,6 +35,8 @@ bulk OUT 0x02, 512 bytes each. Linux binds `cdc_ether` to it as well.
 | `drivers/usb/usbh/usbh_core.c` | "usbh" thread: enumeration, addresses, configuration choice, strings, sync helpers, driver registry, device list, removal |
 | `drivers/usb/usbh/usbh_hub.c` | Hub class driver (status endpoint, port power / reset / change handling) |
 | `drivers/usb/usbh/usbh_ecm.c` | CDC ECM class driver, registered as netdev `eth0`..`eth3` |
+| `drivers/usb/usbh/usbh_hid.c` | HID class driver for pointing devices → `cz_pointer_report()` (gui/ui/pointer.c), shell `hid` |
+| `drivers/usb/usbh/usbh_hidparse.c` | Portable HID report descriptor parser and report decoder (also built by the host tests) |
 | `drivers/usb/usbh/usbh_util.c` | Portable descriptor walking, string and MAC parsing (also built by the host tests) |
 | `drivers/usb/usbh/usbh_cmd.c` | Shell commands `lsusb`, `usbhost` |
 | `include/cz/usb_host.h` | Public API: descriptors, `cz_usbh_dev_t`, `cz_usbh_xfer_t`, submit / sync helpers, class driver registration, status |
@@ -145,6 +148,25 @@ time:
   ([net.md](net.md)). The home screen shows "Wired LAN" with a network icon. The status bar shows a
   small network icon while the default route is wired.
 
+## HID pointing devices (usbh_hid.c, usbh_hidparse.c)
+* Binds every HID interface that is not a boot keyboard. `probe` reads the report descriptor
+  (GET_DESCRIPTOR 0x22, ≤ 1 KiB). The parser keeps the global items (with push / pop) and the
+  local usages, and finds the first Mouse or Pointer application collection with X and Y: buttons
+  1–8, X, Y, the wheel and AC Pan, as bit offsets in one report (one report ID). Relative X / Y make
+  a mouse, absolute ones a tablet (scaled to 0..32767). An interface without a pointer is left to
+  others (`-ENODEV`): a keyboard's media keys, a UPS.
+* A boot mouse whose descriptor cannot be used is switched to the boot protocol
+  (SET_PROTOCOL 0: buttons, X, Y, wheel). SET_IDLE(0) asks for reports on change only (a STALL is
+  fine).
+* One interrupt IN transfer stays queued (one report, ≤ 64 bytes). Each report goes to
+  `cz_pointer_report()` (a weak reference: a build without the UI links), and the transfer is
+  queued again. Errors retry after 100 ms, at most 8 in a row.
+* Polling: without a TT (QEMU, a high-speed device) the hardware NAK retry waits for the report at
+  no CPU cost. Through the TT, `interval_ms` = bInterval (4..64 ms) while the mouse moves; after
+  seconds without reports the controller slows down to 64 ms: about 16 polls/s while an idle mouse
+  is plugged in, and the first report after a pause arrives within 64 ms.
+* Attach / detach go to `cz_pointer_attach()`; the cursor hides when the last device goes.
+
 ## Shell
 | Command | What |
 |---|---|
@@ -153,6 +175,7 @@ time:
 | `usbhost start` / `stop` | Host mode on / off by hand (stops the console first) |
 | `usbhost check` | Re-read the switch; starts host mode when it is on Host |
 | `usbhost regs` | Core and channel registers, queue length |
+| `hid` | USB pointing devices: address, interface, endpoint, mouse / tablet, speed, protocol, poll interval, reports |
 
 ## Power
 * Host mode off: USB domain off, no interrupts (as before this module).
@@ -171,6 +194,10 @@ time:
   recovery, error retry, the TX wait for a free buffer (sent when one frees up, dropped after
   50 ms), link notifications, the pacing of a status endpoint that always answers
   (link down for seconds, then up; alternating notifications; junk), unplug.
+* `tests/host/usb_host/run.sh` also parses HID report descriptors: QEMU's usb-mouse (5 buttons,
+  wheel) and usb-tablet (16-bit absolute), a keyboard + mouse combo receiver (report IDs, 16
+  buttons, 12-bit X / Y, AC Pan; the keyboard's report is ignored), a keyboard alone (no pointer),
+  a cut descriptor, and the boot layout.
 * `tests/host/usb_dwc2/run.sh` `test_hc.c`: dwc2_host.c's channel logic against a scripted TT
   (64 checks): HCSPLT hub / port (also through a full-speed hub), the interrupt IN poll (SSPLIT,
   ACK, CSPLIT, NYET at once then 1 ms apart, NAK → next poll after `interval_ms`, doubling to

@@ -60,3 +60,25 @@ int  usbh_parse_mac(const char *s, u8 mac[6]);
 /* Hub port status speed bits -> CZ_USB_SPEED_*. */
 int  usbh_hub_port_speed(u16 wPortStatus);
 const char *usbh_speed_name(int speed);
+
+/* HID report descriptors (usbh_hidparse.c): the fields of a mouse / tablet */
+#include <cz/pointer.h>
+typedef struct {
+    u16  bit;                /* offset in the report, after the report ID byte */
+    u8   size;               /* bits */
+    bool valid, rel, sign;
+    i32  lmin, lmax;         /* logical range (absolute axes) */
+} usbh_hid_field_t;
+typedef struct {
+    usbh_hid_field_t btn[8], x, y, wheel, pan;
+    bool absolute;           /* X / Y absolute: a tablet or touch screen */
+    bool uses_ids;           /* reports start with an ID byte */
+    u8   report_id;          /* the pointer's report */
+    u16  report_bits;        /* its size without the ID byte */
+    u16  max_report_bits;    /* the largest input report of the interface (any ID) */
+} usbh_hid_ptr_t;
+/* 0, or -CZ_ENOENT (no Mouse / Pointer collection with X and Y), -CZ_EINVAL */
+int  usbh_hid_parse_pointer(const u8 *desc, int len, usbh_hid_ptr_t *out);
+void usbh_hid_boot_mouse(usbh_hid_ptr_t *out);   /* boot protocol layout */
+/* false: not the pointer's report (another report ID) */
+bool usbh_hid_decode_pointer(const usbh_hid_ptr_t *m, const u8 *rep, int len, cz_pointer_report_t *out);

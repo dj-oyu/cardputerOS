@@ -671,6 +671,103 @@ static void t_ecm_notifications(void)
     CHECK(probe() == -CZ_ENODEV && queued(0x81) == 0, "no union: -ENODEV");
 }
 
+/* ---- HID report descriptors (usbh_hidparse.c) ------------------------------- */
+static void put_bits(u8 *r, int bit, int size, u32 v)
+{
+    for (int b = 0; b < size; b++)
+        if (v & (1u << b))
+            r[(bit + b) >> 3] |= (u8)(1u << ((bit + b) & 7));
+}
+
+static void t_hid(void)
+{
+    /* QEMU's usb-mouse: 5 buttons, 3 pad bits, X Y wheel as 8-bit relative */
+    static const u8 mouse[] = {
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x05,
+        0x15, 0x00, 0x25, 0x01, 0x95, 0x05, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x03, 0x81, 0x01,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x03,
+        0x81, 0x06, 0xc0, 0xc0,
+    };
+    usbh_hid_ptr_t m;
+    cz_pointer_report_t r;
+    CHECK(usbh_hid_parse_pointer(mouse, sizeof(mouse), &m) == 0, "mouse parses");
+    CHECK(!m.absolute && !m.uses_ids && m.x.bit == 8 && m.y.bit == 16 && m.wheel.bit == 24 && m.x.sign,
+          "mouse layout x %u y %u wheel %u", m.x.bit, m.y.bit, m.wheel.bit);
+    CHECK(m.btn[0].valid && m.btn[4].valid && !m.btn[5].valid && m.btn[1].bit == 1, "mouse buttons");
+    CHECK(m.report_bits == 32 && m.max_report_bits == 32, "mouse report bits %u", m.report_bits);
+    const u8 rep1[] = { 0x05, 0xFE, 0x03, 0xFF };     /* left + middle, dx -2, dy 3, wheel -1 */
+    CHECK(usbh_hid_decode_pointer(&m, rep1, sizeof(rep1), &r), "mouse report");
+    CHECK(r.buttons == (CZ_PTR_LEFT | CZ_PTR_MIDDLE) && r.dx == -2 && r.dy == 3 && r.wheel == -1 && !r.absolute,
+          "mouse decode b %x dx %d dy %d w %d", r.buttons, r.dx, r.dy, r.wheel);
+    const u8 rep_short[] = { 0x02, 0x01, 0x01 };      /* no wheel byte: wheel 0 */
+    CHECK(usbh_hid_decode_pointer(&m, rep_short, sizeof(rep_short), &r) && r.buttons == CZ_PTR_RIGHT &&
+          r.dx == 1 && r.wheel == 0, "short report");
+
+    /* QEMU's usb-tablet: 3 buttons, X Y 16-bit absolute 0..32767, wheel */
+    static const u8 tablet[] = {
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,
+        0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x00, 0x26, 0xff, 0x7f, 0x35, 0x00, 0x46, 0xff, 0x7f,
+        0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x35, 0x00,
+        0x45, 0x00, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+    };
+    CHECK(usbh_hid_parse_pointer(tablet, sizeof(tablet), &m) == 0 && m.absolute && m.x.size == 16 &&
+          m.x.lmax == 32767 && !m.x.sign && m.wheel.bit == 40, "tablet layout");
+    const u8 rep2[] = { 0x01, 0xFF, 0x3F, 0x00, 0x40, 0x01 };   /* x 16383, y 16384, wheel 1 */
+    CHECK(usbh_hid_decode_pointer(&m, rep2, sizeof(rep2), &r) && r.absolute && r.x == 16383 && r.y == 16384 &&
+          r.buttons == CZ_PTR_LEFT && r.wheel == 1, "tablet decode x %u y %u", r.x, r.y);
+
+    /* a combo receiver: keyboard (report 1), then a mouse (report 2) with 16
+     * buttons, 12-bit X / Y, wheel and AC Pan */
+    static const u8 combo[] = {
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+        0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF,
+        0x00, 0x05, 0x07, 0x19, 0x00, 0x2A, 0xFF, 0x00, 0x81, 0x00, 0xC0,
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01,
+        0x29, 0x10, 0x15, 0x00, 0x25, 0x01, 0x95, 0x10, 0x75, 0x01, 0x81, 0x02, 0x05, 0x01, 0x16, 0x01,
+        0xF8, 0x26, 0xFF, 0x07, 0x75, 0x0C, 0x95, 0x02, 0x09, 0x30, 0x09, 0x31, 0x81, 0x06, 0x15, 0x81,
+        0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x09, 0x38, 0x81, 0x06, 0x05, 0x0C, 0x0A, 0x38, 0x02, 0x95,
+        0x01, 0x81, 0x06, 0xC0, 0xC0,
+    };
+    CHECK(usbh_hid_parse_pointer(combo, sizeof(combo), &m) == 0, "combo parses");
+    CHECK(m.uses_ids && m.report_id == 2 && m.x.bit == 16 && m.x.size == 12 && m.y.bit == 28 && m.x.sign &&
+              m.wheel.bit == 40 && m.pan.valid && m.pan.bit == 48 && m.report_bits == 56 &&
+              m.max_report_bits == 56,                 /* the keyboard's: modifiers + 6 keys */
+          "combo layout id %u x %u/%u y %u wheel %u pan %u bits %u", m.report_id, m.x.bit, m.x.size, m.y.bit,
+          m.wheel.bit, m.pan.bit, m.report_bits);
+    u8 rep3[8] = { 2 };
+    put_bits(rep3 + 1, 1, 1, 1);                       /* button 2 (right) */
+    put_bits(rep3 + 1, 16, 12, (u32)-5 & 0xFFF);
+    put_bits(rep3 + 1, 28, 12, 300);
+    put_bits(rep3 + 1, 40, 8, 2);
+    put_bits(rep3 + 1, 48, 8, (u32)-1 & 0xFF);
+    CHECK(usbh_hid_decode_pointer(&m, rep3, sizeof(rep3), &r) && r.buttons == CZ_PTR_RIGHT && r.dx == -5 &&
+          r.dy == 300 && r.wheel == 2 && r.pan == -1, "combo decode b %x dx %d dy %d w %d p %d", r.buttons, r.dx,
+          r.dy, r.wheel, r.pan);
+    static const u8 vendor[] = { 0x06, 0x00, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03, 0x75, 0x08, 0x95, 0x13,
+                                 0x15, 0x00, 0x26, 0xFF, 0x00, 0x09, 0x01, 0x81, 0x02, 0xC0 };
+    u8 combo2[sizeof(combo) + sizeof(vendor)];
+    memcpy(combo2, combo, sizeof(combo));
+    memcpy(combo2 + sizeof(combo), vendor, sizeof(vendor));
+    usbh_hid_ptr_t m2;
+    CHECK(usbh_hid_parse_pointer(combo2, sizeof(combo2), &m2) == 0 && m2.report_id == 2 && m2.report_bits == 56 &&
+              m2.max_report_bits == 19 * 8, "a 19-byte vendor report: max %u bits", m2.max_report_bits);
+    const u8 keys[9] = { 1, 0, 0, 4 };                 /* the keyboard's report: not ours */
+    CHECK(!usbh_hid_decode_pointer(&m, keys, sizeof(keys), &r), "other report ignored");
+
+    /* no pointer: a plain keyboard; broken descriptors */
+    CHECK(usbh_hid_parse_pointer(combo, 43, &m) == -CZ_ENOENT, "keyboard only");
+    CHECK(usbh_hid_parse_pointer(mouse, 7, &m) != 0, "cut in the middle of an item");
+    CHECK(usbh_hid_parse_pointer(combo2, sizeof(combo2) - 2, &m) == 0 && m.report_id == 2,
+          "a cut item after a complete pointer is ignored");
+
+    /* boot protocol */
+    usbh_hid_boot_mouse(&m);
+    const u8 boot[] = { 0x02, 0x80, 0x7F };
+    CHECK(usbh_hid_decode_pointer(&m, boot, sizeof(boot), &r) && r.buttons == CZ_PTR_RIGHT && r.dx == -128 &&
+          r.dy == 127 && r.wheel == 0, "boot decode dx %d dy %d", r.dx, r.dy);
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -678,6 +775,7 @@ int main(int argc, char **argv)
     t_strings();
     t_ecm_bind();
     t_ecm_notifications();
+    t_hid();
     printf("usb_host: %d checks, %d failed\n", n_checks, n_fail);
     return n_fail ? 1 : 0;
 }
