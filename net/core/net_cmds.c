@@ -269,7 +269,7 @@ static int cmd_http(cz_tty_t *tty, int argc, char **argv)
     }
     u64 body = hdr_end >= 0 && total >= (u64)hdr_end ? total - (u64)hdr_end : 0;
     cz_tty_printf(tty, "%.*s\n", (int)line, head);
-    cz_tty_printf(tty, "status %d, body %llu bytes, %llu ms (%llu KB/s)%s\n", status,
+    cz_tty_printf(tty, "status %d, body %llu bytes, %llu ms (%llu KiB/s)%s\n", status,
                   (unsigned long long)body, (unsigned long long)ms,
                   (unsigned long long)(ms ? total * 1000 / 1024 / ms : 0), err ? ", truncated" : "");
     return status >= 200 && status < 400 && !err ? 0 : 1;

@@ -19,7 +19,7 @@ static inline bool ak__nonnull(const void *p)
 #define AK_HAVE(fn) ak__nonnull((const void *)&(fn))
 
 /* ======================= portable helpers ================================ */
-/* "512 B", "1.5 KB", "23 MB", "1.9 GB" */
+/* "512 B", "1.5 KiB", "23 MiB", "1.9 GiB" (units of 1024) */
 void ak_fmt_size(char *out, size_t n, u64 bytes);
 /* "45s", "3m 05s", "2h 03m", "4d 02h" */
 void ak_fmt_duration(char *out, size_t n, u64 seconds);

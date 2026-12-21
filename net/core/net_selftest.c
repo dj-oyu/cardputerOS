@@ -308,7 +308,7 @@ static void test_loopback(void)
     for (int i = 0; i < nclients; i++)
         CHECK(cz_sem_wait(&client_done, 30000) == 0);
     CHECK(client_errors == 0);
-    CZ_LOGI(T, "%d concurrent clients x 256 KB echoed in %llu ms", nclients,
+    CZ_LOGI(T, "%d concurrent clients x 256 KiB echoed in %llu ms", nclients,
             (unsigned long long)(cz_time_ms() - tc));
 
     /* large one-way transfer to a sink */
@@ -338,7 +338,7 @@ static void test_loopback(void)
         u64 ms = cz_time_ms() - t1, close_ms = cz_time_ms() - t2;
         CHECK(res[0] == total && res[1] == sum);
         CHECK(close_ms < 500);    /* FIN not lost in a full window (lwIP patch) */
-        CZ_LOGI(T, "4 MB transfer: %u bytes, checksum %s, %llu ms (%llu KB/s), close %llu ms",
+        CZ_LOGI(T, "4 MiB transfer: %u bytes, checksum %s, %llu ms (%llu KiB/s), close %llu ms",
                 res[0], res[1] == sum ? "ok" : "BAD", (unsigned long long)ms,
                 (unsigned long long)(ms ? 4096ULL * 1000 / ms : 0), (unsigned long long)close_ms);
         cz_free(blk);

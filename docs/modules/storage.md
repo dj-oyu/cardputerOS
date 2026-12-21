@@ -132,8 +132,8 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
   reads and seeks, raw `sd0` multi-block and unaligned I/O, a multi-block read across the last 80 sectors
   (hazardous-sector path) followed at once by another read, throughput with DMA and with PIO,
   two writer threads plus a lister, settings persistence, and the same card through SDHCI and back.
-* Throughput in QEMU (only an indication, QEMU's emulation dominates): SDHOST DMA ~5 MB/s (64 MiB,
-  512 B clusters) to ~7.7 MB/s (4 GiB, 32 KiB clusters), PIO ~5 MB/s, SDHCI ~9-10 MB/s.
+* Throughput in QEMU (only an indication, QEMU's emulation dominates): SDHOST DMA ~5 MiB/s (64 MiB,
+  512 B clusters) to ~7.7 MiB/s (4 GiB, 32 KiB clusters), PIO ~5 MiB/s, SDHCI ~9-10 MiB/s.
 
 ## Hardware only / not verified
 * SDHOST on real silicon: firmware clock tag `SET_SDHOST_CLOCK` (0x00038042) and the VDD power cycle

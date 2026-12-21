@@ -359,7 +359,7 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
         if (mhz > 0)
             cz_tty_printf(t, "  %d MHz", mhz);
         cz_tty_puts(t, eol);
-        cz_tty_printf(t, "%d threads  heap %zuK used  %zuK free%s", n, hs.used / 1024, hs.free / 1024, eol);
+        cz_tty_printf(t, "%d threads  heap %zu KiB used  %zu KiB free%s", n, hs.used / 1024, hs.free / 1024, eol);
         cz_tty_puts(t, eol);
         if (!batch)
             cz_tty_puts(t, "\x1b[7m");

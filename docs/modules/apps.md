@@ -116,7 +116,7 @@ Each key goes through the API of the module that owns it, and the change applies
   "copied: NAME"). Both are fitted by their drawn width, so full-width (CJK) names, which are
   twice as wide as ASCII, no longer run over the count.
 * Enter opens a folder or file. Text files open in the viewer (6x8 font with wrapping; S
-  switches to 8x16; H switches to hex; ≤512 KB). Audio files play with `cz_player_play_file`.
+  switches to 8x16; H switches to hex; ≤512 KiB, a longer file ends with a notice on a row of its own). Audio files play with `cz_player_play_file`.
 * Tab opens the action menu. "Play folder" uses `cz_player_play_dir(dir, recursive, start)`.
 * Shortcuts: Ctrl+C/X/V copy, cut and paste (into the same folder makes "name copy.ext").
   Ctrl+R renames and Ctrl+N makes a new folder. Ctrl+D or Delete deletes (with a confirm).
@@ -147,5 +147,5 @@ Each key goes through the API of the module that owns it, and the change applies
 * Key click is stored (`audio.keyclick`), but nothing plays it yet (see `docs/requests/apps.md`).
 * Pairing auto-accepts numeric comparison, because the remote IO capability is not exposed. The
   code is shown so the user can compare it on the other device.
-* The Files viewer loads at most 512 KB. Copy has no overwrite prompt: pasting onto an
+* The Files viewer loads at most 512 KiB. Copy has no overwrite prompt: pasting onto an
   existing name gives it a unique name.

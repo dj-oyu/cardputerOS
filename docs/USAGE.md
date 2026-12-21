@@ -67,7 +67,7 @@ Most useful commands (all of them: `help`):
 
 | Area | Commands |
 |---|---|
-| Files | `ls [-l]`, `cd`, `pwd`, `cat`, `head`, `tail`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
+| Files | `ls [-l] [-h]`, `cd`, `pwd`, `cat`, `head`, `tail`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
 | Music | `play [file\|dir]`, `pause`, `stop`, `next`, `prev`, `np`, `queue`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
 | WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `http url` |
 | Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt name`, `bt discoverable` |
@@ -81,6 +81,9 @@ Most useful commands (all of them: `help`):
 
 Syntax: `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
 `\` escapes and `#` comments.
+
+Sizes count in units of 1024 and say so: KiB, MiB, GiB (`ls -lh`, `df`, `top`, `free`, and the Files,
+Settings and System apps).
 
 ## Python
 
@@ -280,7 +283,7 @@ BMI270), and on newer boards a compass (Bosch BMM150). The **Cardputer Zero Lite
 Camera and Level apps are hidden there, and `camera` / `imu` say "no camera / no IMU on this device".
 
 * **Photos** are uncompressed 24-bit BMP files in `/sd/DCIM` (`IMG_0001.bmp`, …), readable on any
-  PC. A full-size photo is 3.6 MB. `camera snap /sd/x.bmp 640x480` takes one from the shell.
+  PC. A full-size photo (1280x960) is 3.5 MiB. `camera snap /sd/x.bmp 640x480` takes one from the shell.
 * **Colours look wrong** (a big coloured wall can fool the automatic white balance): set fixed gains,
   e.g. `set camera.wb 1.8,1.4`; `cfg unset camera.wb` goes back to automatic.
 * **Compass**: calibrate it once per device (Level > Compass > **Enter**, then turn the Cardputer slowly

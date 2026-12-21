@@ -736,12 +736,12 @@ void sh_human(u64 b, char out[16])
         u++;
     }
     if (u == 0)
-        snprintf(out, 16, "%llu", (unsigned long long)b);
+        snprintf(out, 16, "%llu B", (unsigned long long)b);
     else if (scaled10 < 100)
-        snprintf(out, 16, "%llu.%llu%c", (unsigned long long)(scaled10 / 10),
+        snprintf(out, 16, "%llu.%llu %ciB", (unsigned long long)(scaled10 / 10),
                  (unsigned long long)(scaled10 % 10), units[u]);
     else
-        snprintf(out, 16, "%llu%c", (unsigned long long)((scaled10 + 5) / 10), units[u]);
+        snprintf(out, 16, "%llu %ciB", (unsigned long long)((scaled10 + 5) / 10), units[u]);
 }
 
 int sh_getopt(cz_tty_t *t, int argc, char **argv, const char *spec, sh_opt_t *o)

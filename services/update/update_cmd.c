@@ -10,9 +10,9 @@
 static const char *mib(u64 b, char *buf, size_t n)
 {
     if (b >= 10u << 20)
-        snprintf(buf, n, "%llu MB", (unsigned long long)(b >> 20));
+        snprintf(buf, n, "%llu MiB", (unsigned long long)(b >> 20));
     else if (b >= 1024)
-        snprintf(buf, n, "%llu KB", (unsigned long long)(b >> 10));
+        snprintf(buf, n, "%llu KiB", (unsigned long long)(b >> 10));
     else
         snprintf(buf, n, "%llu B", (unsigned long long)b);
     return buf;

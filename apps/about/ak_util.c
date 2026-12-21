@@ -9,7 +9,7 @@
 /* ---------------------------------------------------------------- format -- */
 void ak_fmt_size(char *out, size_t n, u64 bytes)
 {
-    static const char *const units[] = { "B", "KB", "MB", "GB", "TB" };
+    static const char *const units[] = { "B", "KiB", "MiB", "GiB", "TiB" };
     if (bytes < 1024) {
         snprintf(out, n, "%u B", (unsigned)bytes);
         return;

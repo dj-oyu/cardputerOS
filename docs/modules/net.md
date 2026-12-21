@@ -80,7 +80,7 @@ a pattern until the peer closes; throughput from a PC).
   `sh tests/host/net/emu_net_test.sh` (builds + runs both parts):
   1. plain QEMU (`czrun --no-pv`): loopback echo, read/accept timeouts, refused, no
      route, FIN/RST/half-close semantics, close from another thread, listener close
-     wakes accept, 8 concurrent clients x 256 KB, 4 MB transfer (~100 MB/s in QEMU,
+     wakes accept, 8 concurrent clients x 256 KiB, 4 MiB transfer (~100 MiB/s in QEMU,
      checksum + close latency), late reader + FIN, 100 sequential connections, UDP
      (truncation, timeout, EBUSY, bursts), ping, DNS local, leak check (sockets, PCBs,
      pbufs, lwIP heap); fake Ethernet netdev `veth0` with a scripted peer (ARP, ICMP,

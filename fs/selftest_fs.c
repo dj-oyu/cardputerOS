@@ -331,7 +331,7 @@ static void test_raw(const char *tag)
 static void rate(char *out, size_t len, u64 bytes, u64 us)
 {
     u64 kbps = us ? bytes * 1000000 / 1024 / us : 0;
-    snprintf(out, len, "%llu.%02llu MB/s", (unsigned long long)(kbps / 1024),
+    snprintf(out, len, "%llu.%02llu MiB/s", (unsigned long long)(kbps / 1024),
              (unsigned long long)((kbps % 1024) * 100 / 1024));
 }
 

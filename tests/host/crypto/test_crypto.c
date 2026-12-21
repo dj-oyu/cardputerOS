@@ -702,7 +702,7 @@ static void bench(void)
 #define OPS(name, body) do { t0 = now_s(); n = 0; do { body; n++; } while (now_s() - t0 < 0.3); \
         printf("  %-24s %9.1f us/op\n", name, (now_s() - t0) / n * 1e6); } while (0)
 #define RATE(name, body) do { t0 = now_s(); n = 0; do { body; n++; } while (now_s() - t0 < 0.3); \
-        printf("  %-24s %9.1f MB/s\n", name, (double)n * sizeof(buf) / (now_s() - t0) / 1048576); } while (0)
+        printf("  %-24s %9.1f MiB/s\n", name, (double)n * sizeof(buf) / (now_s() - t0) / 1048576); } while (0)
     OPS("x25519", cz_x25519(out, key, key + 32));
     cz_ed25519_public(pub, key);
     OPS("ed25519 sign", cz_ed25519_sign(sig, key, pub, buf, 64));

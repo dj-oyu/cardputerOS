@@ -63,7 +63,8 @@ static void layout(void)
 
 static int max_top(void)
 {
-    return CZ_MAX(0, v.nlines - v.rows);
+    /* a file cut at VIEW_MAX scrolls one row further: the notice gets a row of its own */
+    return CZ_MAX(0, v.nlines - v.rows + (v.len < v.file_size ? 1 : 0));
 }
 
 static void draw_header(void)
@@ -136,7 +137,7 @@ static void draw_text(void)
     }
     if (v.len < v.file_size && v.top >= max_top()) {
         char m[64];
-        snprintf(m, sizeof m, "-- only the first %u KB are shown --", (unsigned)(VIEW_MAX / 1024));
+        snprintf(m, sizeof m, "-- only the first %u KiB are shown --", (unsigned)(VIEW_MAX / 1024));
         int y = TEXT_Y + CZ_MIN(v.nlines - v.top, v.rows - 1) * v.line_h;
         if (y < CZ_LCD_HEIGHT - v.line_h)
             cz_gfx_text(4, y, m, &cz_font_6x8, t->warn, t->bg);

@@ -36,7 +36,7 @@ bool sh_vfs_check(cz_tty_t *t, const char *cmd);
 /* Output of the current command goes to a terminal (not redirected). */
 bool sh_is_terminal(cz_tty_t *t);
 sh_hist_t *sh_history(cz_tty_t *t);
-/* "12.3K" style sizes */
+/* "512 B", "12.3 KiB", "1.9 GiB" (units of 1024; at most 8 characters) */
 void sh_human(u64 bytes, char out[16]);
 const char *sh_strerror(int err);
 
