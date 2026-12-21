@@ -10,6 +10,8 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/arch/mmu.c` | identity map (2 MiB blocks, page 0 unmapped), `cz_mmu_apply_layout()`, cache maintenance |
 | `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..." |
 | `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex (priority inheritance), semaphore, join, stack canaries, stats, `cz_thread_set_prio` |
+| `kernel/core/pool.c` | worker pool (`include/cz/pool.h`): jobs, ready queue, dependencies. No hardware access; `smp_priv.h` lists what it needs |
+| `kernel/core/smp.c` | cores 1-3: start, sleep and wake-up, the pool lock, faults |
 | `kernel/core/proc.c` | processes (`include/cz/proc.h`): PID table, life cycle, signals, handles, atexit, tracked memory; `sched_priv.h` is its private interface to the scheduler |
 | `kernel/core/time.c` | generic timer (CNTV), exact tick<->us conversion, IRQ-safe software timers, wall clock (`cz_wallclock` seconds; `cz_wallclock_us` / `cz_wallclock_set_us` keep the sub-second part, for clocks that show seconds) |
 | `kernel/core/irq.c` | BCM2835/2836 interrupt controller, per-IRQ counters |
@@ -18,7 +20,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/core/platform.c` | platform detection + ARM RAM size (mailbox tags 0x00010002 / 0x00010005) |
 | `kernel/core/dtb.c` | firmware DTB (x0) `/chosen` rng-seed + kaslr-seed -> `cz_random_add_entropy` (weak) |
 | `kernel/core/main.c` | boot sequence, init calls |
-| `kernel/core/selftest.c` | `-D CZ_SELFTEST` (+ `_CANARY`, `_PANIC`, `_CONSOLE` variants) |
+| `kernel/core/selftest.c` | `-D CZ_SELFTEST` (+ `_CANARY`, `_PANIC`, `_CONSOLE`, `_POOL_FAULT=N` variants) |
 | `kernel/mm/heap.c` | TLSF allocator (main heap with up to 3 pools + DMA pool), `cz_heap_check` |
 | `kernel/hal/hal.c` | display/input/audio/blockdev/battery/RTC dispatch, panic flush |
 | `drivers/pv/pv.c` | PV attach, 10 ms poll timer, pollers, idle_permille, SPSC byte rings |
@@ -29,7 +31,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 |---|---|---|
 | `0x0000_0000-0x0000_1000` | unmapped (NULL / unresolved-symbol trap); holds the firmware armstub8, the spin tables of the parked cores 1-3 (0xd8-0xf0) and, without a DTB, ATAGs at 0x100 | same |
 | `0x0000_1000-0x0008_0000` | unused (cacheable, nothing allocated here) | same |
-| `0x0008_0000-__image_end` | kernel image, 4x64 KiB boot stacks (`+0x20000` init thread, `+0x30000` exception stack), page tables | same |
+| `0x0008_0000-__image_end` | kernel image, 4x64 KiB boot stacks (`+0` worker cores 1-3, 40 KiB each; `+0x20000` init thread, `+0x30000` exception stack), page tables | same |
 | `__heap_start-0x1A00_0000` | main heap pool 1 (cacheable) | same |
 | `0x1A00_0000-0x1B00_0000` | DMA pool 16 MiB (`cz_dma_alloc`, non-cacheable) | same |
 | `0x1B00_0000-RAM end` | main heap pool 2 (cacheable; 16 MiB with gpu_mem=64) | `0x1B00_0000-0x1C00_0000` PV window (NC) |
@@ -88,6 +90,41 @@ remapped cacheable and added to the heap (2 MiB granularity).
   console drops), `cz_cpu_load()` (busy permille over the last >=1 s window), `cz_irq_count()`,
   `cz_irq_total()`, `cz_ctx_switches()`. `cz_thread_list()` scans stacks with IRQs enabled.
 
+## Worker pool (cores 1-3)
+The kernel is written for one core: "no preemption" and "IRQs masked" are its locks. So the other
+cores do not run threads. They run **units**, pure functions, for a thread that waits in
+`cz_pool_run()`; the contract is in `include/cz/pool.h`.
+
+* **Scheduling.** One queue of ready units per job. Each free core takes the next unit; the calling
+  thread takes units on core 0 as well and yields after each. Between jobs, the workers take the
+  highest caller priority first and alternate between equals. `cores` limits a job. Nothing is
+  preempted, so a more urgent job waits for the end of the current units.
+* **Why one shared queue.** For uneven or dependent units a fixed split per core is much worse
+  (`heavy`: x1.13 instead of x3.88 at best for `wave` on 4 cores), and at 0.2-5 ms per unit one
+  lock is not a bottleneck.
+* **Start.** At the first job that wants more than one core. `cz_mmu_release_cores()` maps page 0
+  for the write to the firmware's spin table and unmaps it again; `cz_secondary_start` (boot.S) goes
+  to EL1 and uses core 0's page tables. If a core does not answer within 100 ms, the pool logs a
+  warning and works without it.
+* **Sleep.** WFI, no timer. Wake-up is mailbox 0 of the core (BCM2836 local peripherals), which
+  ends WFI although the workers keep IRQs masked. Core 0 gets it as interrupt 100
+  (`CZ_IRQ_LOCAL_MBOX0`), only when a waiting caller has something to do.
+* **Misuse and faults panic**, reported by core 0 with the worker's registers and backtrace:
+  exceptions; a kernel call from a unit (`cz_irq_save()` executes BRK on any core but 0; LR is the
+  caller); a unit that overflows its stack (canary, checked after each unit). A unit that never
+  returns blocks its caller for ever, and nothing else.
+* **Units over 5 ms** (`CZ_POOL_UNIT_US`) are counted; `cores` shows the count and the longest unit. When
+  such a job ends, core 0 logs a warning with the unit function's address (`tools/symbolize.py`), at
+  most one line per 10 s. Nothing interrupts the unit, and one that never returns is not reported.
+* **CPU clock.** The governor looks at core 0's idle time only. The caller works too, so the clock
+  goes up as for any load; during long stretches where only one unit is ready, core 0 may look idle.
+* **Memory-bound work does not get faster.** On the device one core already uses all the DRAM bandwidth
+  that `heavy mem` can get (about 1.8 GB/s): x1.07 on 2 cores, x1.01 on 4, with four times the CPU
+  time. Pass a small `cores` for copies and fills; work that stays in the caches gets x3.9-4.0.
+* A unit that needs scratch memory takes it per core: `cz_pool_core()` is 0-3 and stays the same until
+  the unit returns.
+* `top`, `ps` and `cz_cpu_load()` show core 0 only; `cz_pool_stats()` / `cores` show the workers.
+
 ## Time
 * tick->us uses a 64.64 multiplier rounded up and us->ticks rounds up, so a CNTV interrupt always
   finds its deadline expired. The old 32-bit fraction drifted ~36 us/hour relative to the exact
@@ -136,14 +173,14 @@ A53). QEMU timing jitter dominates worst-case numbers, so the O(1) bound is not 
 * No periodic tick: with nothing scheduled the CNTV timer is switched off and core 0 sits in WFI.
   Measured (plain QEMU, kernel-only build): 1 timer wakeup and 1 IRQ during a 1 s sleep, 99.9 %
   idle, 0 context switches. In the emulator the PV poll adds 100 wakeups/s (99.4 % idle).
-* Cores 1-3 are never released: QMP `info registers -a` shows them at PC 0x310 in EL2 (spin-table
+* Cores 1-3 are not released before the first pool job, and sleep in WFI between jobs. Before: QMP `info registers -a` shows them at PC 0x310 in EL2 (spin-table
   WFE stub) while core 0 is at the instruction after `wfi` in `idle_wait`.
 * Wakeup precision: 0-22 us late when the CPU is busy; 0.1-2.6 ms (rarely ~10 ms) when idle under
   QEMU on macOS - QEMU waking a halted vCPU with host timer slack, not the kernel.
 
 ## Testing
 ```
-tests/host/kernel/run.sh                 # variants full, min, console, canary, panic (~25 s)
+tests/host/kernel/run.sh                 # variants full, min, console, canary, panic, fault1-4
 python3 tools/build.py -B build/kernel -j4 -D CZ_SELFTEST
 python3 tools/emu/czrun.py -k build/kernel/kernel8.img --expect "SELFTEST PASSED"
 python3 tests/host/kernel/mkdtb.py build/kernel/test.dtb      # DTB entropy path
@@ -167,7 +204,15 @@ progress cannot break them. Also verified manually: shell over serial (`free`, `
 30 back-to-back serial lines, a 66-char line right after boot with the SD card attached.
 Note: `tools/build.py` only rebuilds on mtime, so use one build directory per `-D` set.
 
+Worker pool: `sh tests/host/pool/run.sh` runs `pool.c` with pthreads as cores under
+ThreadSanitizer and ASan/UBSan (random job shapes from six threads, cancel, dependency cycle, a
+missing core). The self test runs two jobs at once on the real `smp.c`; the variants `fault1`-`fault4`
+check that each kind of fault on a worker panics. `-k heavy` tests it with real work.
+
 ## Hardware-only / untested
+Worker cores: run on the device (`tests/device/cores.czb`, HW_BRINGUP run 30): start, digests, job
+limits, competing jobs, kill, sleep. Open: the current draw of four busy cores, long full load, and
+panics from a worker on the device.
 Mini UART IRQ path (AUX IER bits, TX interrupt), core-clock baud computation, heap pool 2 above
 the DMA pool and its cacheable remap, the RAM-size sanity panic, `flush_polled` on the ST7789
 (display agent), DTB entropy with the real firmware.
@@ -209,7 +254,7 @@ Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
   EL2->EL1: HCR_EL2.RW, CNTHCTL_EL2 EL1PCTEN/EL1PCEN, CNTVOFF_EL2 = 0, CPTR_EL2.TFP = 0, SCTLR_EL1
   RES1 only, CPACR_EL1.FPEN before any C code, VBAR_EL1 2 KiB aligned.
 * Nothing is placed below 0x80000: heap from `__heap_start`, stacks/page tables inside the image.
-  Page 0 is never needed again (no SMP). A SEV only makes cores 1-3 re-read a zero spin entry.
+  Page 0 is needed again only for the spin table (`cz_mmu_release_cores()`). A SEV only makes cores 1-3 re-read a zero spin entry.
 * Timer IRQ: CNTV -> core 0 via 0x40000040 bit 3, source 0x40000060 bit 3; GPU IRQs routed to core 0
   (0x4000000C = 0), GPU pending via source bit 8. FIQ unused and masked.
 * RAM: with `gpu_mem=64` a 512 MB part reports ARM 0x0-0x1C000000; the DMA pool (0x1A000000) and

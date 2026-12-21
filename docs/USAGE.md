@@ -222,6 +222,20 @@ h264 info  /sd/clip.h264           # NAL census and access-unit split, no decode
 There is no audio path for H.264 yet; use Music for MP3/FLAC/WAV.  The panel
 letterboxes or crops to fill 320x170.
 
+## Heavy CPU workloads
+
+`heavy` runs four CPU workloads, checks their results, and prints the time on one core and the best
+that 2-4 cores could reach. `-j` then runs them on several cores and prints the real speed-up:
+
+```sh
+heavy                    # all four, a few seconds
+heavy mandel             # one of mandel, hash, mem, wave, compile
+heavy -j 4               # the same, then again on 4 cores
+heavy -s 4 hash          # 4 times the work (1-8)
+heavy -t 60 mandel &     # keep the CPU busy for 60 s in the background; `kill %1` stops it
+cores                    # what each CPU core has done; cores 1-3 are off until first used
+```
+
 ## Hardware 3D (V3D)
 
 The VideoCore IV's V3D engine renders triangles directly (12 QPUs, tile binning, a hardware

@@ -4,6 +4,9 @@
  *   -D CZ_SELFTEST_CANARY   after the tests, overflow a thread stack: expect
  *                           "KERNEL PANIC: stack overflow in thread 'canary'"
  *   -D CZ_SELFTEST_PANIC    after the tests, panic on purpose (panic screen)
+ *   -D CZ_SELFTEST_POOL_FAULT=N  after the tests, a unit on a worker core
+ *                           1 reads NULL, 2 logs, 3 overflows its stack,
+ *                           4 reads NULL in succs() (pool lock held)
  *   -D CZ_SELFTEST_CONSOLE  console RX echo ("console rx: '<line>'") and a
  *                           TX burst; build with --skip services/shell so the
  *                           shell does not compete for console input
@@ -929,6 +932,123 @@ static void test_idle(void)
     }
 }
 
+/* ---- worker pool ----------------------------------------------------------- */
+#include <cz/pool.h>
+#include "../arch/arch.h"
+
+#define POOL_N 3000
+static u32 pool_val[2][POOL_N];
+static u8 pool_core[2][POOL_N];
+
+static void pool_unit(void *ctx, int i)         /* i needs i - 7 */
+{
+    int k = (int)(uintptr_t)ctx;
+    double x = 1.0;                             /* keep FP registers in use */
+    for (int n = 0; n < 200 + i % 300; n++)
+        x = x * 1.0000001 + 0.5;
+    pool_val[k][i] += (u32)x + (i >= 7 ? pool_val[k][i - 7] : 1u);
+    pool_core[k][i] = (u8)cz_core_id();
+}
+static int pool_ndeps(void *ctx, int i) { return i >= 7; }
+static int pool_succs(void *ctx, int i, int *out) { out[0] = i + 7; return i + 7 < POOL_N; }
+
+static u32 pool_sum(int k)
+{
+    u32 s = 0;
+    for (int i = 0; i < POOL_N; i++)
+        s = s * 31 + pool_val[k][i];
+    memset(pool_val[k], 0, sizeof pool_val[k]);
+    return s;
+}
+
+static volatile int pool_other_ok;
+static u32 pool_want;
+static void pool_other(void *arg)
+{
+    for (int r = 0; r < 20; r++) {
+        cz_pool_spec_t s = { .unit = pool_unit, .ctx = (void *)1, .n = POOL_N, .ndeps = pool_ndeps, .succs = pool_succs };
+        pool_other_ok += cz_pool_run(&s) == 0 && pool_sum(1) == pool_want;
+    }
+}
+
+static void pool_slow(void *ctx, int i)         /* unit 2 is too long */
+{
+    (void)ctx;
+    u64 end = cz_time_us() + (i == 2 ? CZ_POOL_UNIT_US + 1000 : 0);
+    while (cz_time_us() < end) {}
+}
+
+static void test_pool(void)
+{
+    cz_pool_spec_t s = { .unit = pool_unit, .n = POOL_N, .cores = 1, .ndeps = pool_ndeps, .succs = pool_succs };
+    u64 t0 = cz_time_us();
+    CHECK(cz_pool_run(&s) == 0);
+    u64 one = cz_time_us() - t0;
+    pool_want = pool_sum(0);
+    s.cores = 0;
+    cz_thread_t *t = cz_thread_create("pool2", pool_other, NULL, 0, CZ_PRIO_HIGH);
+    int ok = 0;
+    for (int r = 0; r < 20; r++)
+        ok += cz_pool_run(&s) == 0 && pool_sum(0) == pool_want;
+    cz_thread_join(t);
+    CHECK(ok == 20);
+    CHECK(pool_other_ok == 20);
+    t0 = cz_time_us();
+    CHECK(cz_pool_run(&s) == 0);
+    u64 all = cz_time_us() - t0;
+    cz_pool_stats_t st;
+    cz_pool_stats(&st);
+    u64 slow = st.slow;
+    cz_pool_spec_t sl = { .unit = pool_slow, .n = 4 };
+    CHECK(cz_pool_run(&sl) == 0);                 /* logs a warning */
+    cz_pool_stats(&st);
+    CHECK(st.slow > slow && st.max_us > CZ_POOL_UNIT_US);
+    CHECK(st.online == 0xF);
+    CHECK(st.jobs == 0);
+    u32 seen = 0;
+    for (int i = 0; i < POOL_N; i++)
+        seen |= 1u << pool_core[0][i];
+    CHECK(seen & ~1u);                          /* the workers did take part */
+    LOG("pool: 1 core %llu us, all cores %llu us, units %llu/%llu/%llu/%llu", (unsigned long long)one,
+        (unsigned long long)all, (unsigned long long)st.units[0], (unsigned long long)st.units[1],
+        (unsigned long long)st.units[2], (unsigned long long)st.units[3]);
+}
+
+#ifdef CZ_SELFTEST_POOL_FAULT
+static volatile int zero;
+static int __attribute__((noinline)) pool_eat(int depth)
+{
+    volatile u8 buf[512];
+    memset((void *)buf, depth, sizeof buf);
+    return buf[depth % 512] + (depth < 62 ? pool_eat(depth + 1) : 0);
+}
+static void fault_unit(void *ctx, int i)
+{
+    if (!cz_core_id()) {
+        cz_delay_us(500);
+        return;
+    }
+    if (CZ_SELFTEST_POOL_FAULT == 1)
+        zero = *(volatile int *)(uintptr_t)zero;
+    if (CZ_SELFTEST_POOL_FAULT == 2)
+        LOG("hello from a worker");
+    if (CZ_SELFTEST_POOL_FAULT == 3)
+        zero = pool_eat(0) & 0;
+}
+static int fault_ndeps(void *ctx, int i) { return 0; }
+static int fault_succs(void *ctx, int i, int *out)
+{
+    if (CZ_SELFTEST_POOL_FAULT == 4 && cz_core_id())
+        zero = *(volatile int *)(uintptr_t)zero;
+    return 0;
+}
+static void pool_fault(void)
+{
+    cz_pool_spec_t s = { .unit = fault_unit, .n = 1000, .ndeps = fault_ndeps, .succs = fault_succs };
+    LOG("pool fault %d: returned %d, NOT DETECTED", CZ_SELFTEST_POOL_FAULT, cz_pool_run(&s));
+}
+#endif
+
 #ifdef CZ_SELFTEST_CONSOLE
 static void console_echo(void *arg)
 {
@@ -1007,6 +1127,7 @@ static void selftest_thread(void *arg)
     test_sem();
     test_timers();
     test_irq_wake();
+    test_pool();
     test_heap();
     test_heap_bench();
     test_stats();
@@ -1025,6 +1146,9 @@ static void selftest_thread(void *arg)
 #endif
 #ifdef CZ_SELFTEST_CANARY
     cz_thread_create("canary", canary_thread, NULL, 4096, CZ_PRIO_NORMAL);
+#endif
+#ifdef CZ_SELFTEST_POOL_FAULT
+    pool_fault();
 #endif
 #ifdef CZ_SELFTEST_PANIC
     cz_sleep_ms(100);

@@ -1,6 +1,6 @@
 /* Cooperative scheduler, wait queues, mutexes, semaphores, sleep.
  *
- * Single core (core 0), no preemption.  The scheduler state is protected by
+ * Core 0 only (cores 1-3 run pool units, see pool.c), no preemption.  The scheduler state is protected by
  * masking IRQs, because IRQ handlers may wake threads.  When nothing is
  * runnable the scheduler idles in place with WFI (tickless: the generic timer
  * is programmed for the earliest sleeper, or switched off if there is none).
@@ -84,6 +84,10 @@ static u64 *exc_stack_canary;
 /* ------------------------------------------------------------------------ */
 cz_irqflags_t cz_irq_save(void)
 {
+    /* Nearly every kernel service masks IRQs, and that protects it only on core
+     * 0: a unit that calls one on a worker core stops here (smp.c panics). */
+    if (CZ_UNLIKELY(cz_core_id()))
+        __asm__ volatile("brk #0");
     u64 f;
     __asm__ volatile("mrs %0, daif\n msr daifset, #3" : "=r"(f) :: "memory");
     return f;
