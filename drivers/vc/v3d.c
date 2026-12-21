@@ -38,6 +38,7 @@
 #include <cz/kernel.h>
 #include <string.h>
 #include "v3d_shaders.h"
+#include "v3d_raytrace_shader.h"
 
 #define V3D_BASE            (CZ_PERIPH_BASE + 0x00C00000UL)
 #define MBOX_TAG_ENABLE_QPU 0x00030012u
@@ -127,7 +128,12 @@ static u8  *g_rcl;        /* rendering control list buffer                  */
 static u8  *g_tiles;      /* TSDA + tile allocation memory (one block)      */
 static u32  g_tile_alloc_off;   /* tile alloc offset inside g_tiles         */
 static u32  g_tiles_bytes;
-static u64 *g_fs_code;    /* QPU microcode                                  */
+static u64 *g_fs_code;    /* QPU Gouraud microcode                          */
+static u64 *g_fs_dummy;   /* QPU solid-white diagnostic microcode           */
+static u64 *g_fs_raytrace;/* QPU hardware raytracing microcode              */
+static u32  g_fs_raytrace_words;
+static u32 *g_uniforms;   /* DMA QPU uniform stream (up to 32 words)        */
+static u32  g_uniforms_count;
 static u8  *g_shader_rec; /* shader record + attribute records              */
 static cz_v3d_nv_vertex_t *g_verts;
 static u32  g_verts_cap = 3072;
@@ -230,14 +236,24 @@ static int v3d_ensure_memory(void)
                     V3D_EXTRA_BINS;
     g_tiles = cz_dma_alloc(g_tiles_bytes, 4096);
     g_fs_code = cz_dma_alloc(V3D_FS_GOURAUD_WORDS * sizeof(u64), 64);
+    g_fs_dummy = cz_dma_alloc(V3D_FS_DUMMY_WORDS * sizeof(u64), 64);
+    g_fs_raytrace = cz_dma_alloc(V3D_FS_RAYTRACE_MAX_WORDS * sizeof(u64), 64);
+    g_uniforms = cz_dma_alloc(CZ_V3D_MAX_UNIFORMS * sizeof(u32), 64);
     g_shader_rec = cz_dma_alloc(256, 16);
     g_verts = cz_dma_alloc((size_t)g_verts_cap * sizeof(cz_v3d_nv_vertex_t), 32);
-    if (!g_bcl || !g_rcl || !g_tiles || !g_fs_code || !g_shader_rec || !g_verts) {
+    if (!g_bcl || !g_rcl || !g_tiles || !g_fs_code || !g_fs_dummy ||
+        !g_fs_raytrace || !g_uniforms || !g_shader_rec || !g_verts) {
         CZ_LOGE("v3d", "DMA allocation failed");
         return -CZ_ENOMEM;
     }
 
     v3d_fs_gouraud_build(g_fs_code);
+    v3d_fs_dummy_build(g_fs_dummy);
+    g_fs_raytrace_words = v3d_fs_raytrace_build(g_fs_raytrace);
+    cz_dcache_clean_invalidate(g_fs_code, V3D_FS_GOURAUD_WORDS * sizeof(u64));
+    cz_dcache_clean_invalidate(g_fs_dummy, V3D_FS_DUMMY_WORDS * sizeof(u64));
+    cz_dcache_clean_invalidate(g_fs_raytrace, V3D_FS_RAYTRACE_MAX_WORDS * sizeof(u64));
+    memset(g_uniforms, 0, CZ_V3D_MAX_UNIFORMS * sizeof(u32));
     memset(g_shader_rec, 0, 256);
     return 0;
 }
@@ -258,15 +274,35 @@ void cz_v3d_set_shader_record_variant(int v)
 static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
 {
     memset(g_shader_rec, 0, 256);
-    const u32 fs_bus  = V3D_BUS(g_fs_code);
-    const u32 uni_bus = V3D_BUS(g_shader_rec) + 128u;   /* zeroed uniform area */
+    const u32 fs_id = f->dummy_fs ? CZ_V3D_FS_DUMMY : f->fs_id;
+    u32 fs_bus = V3D_BUS(g_fs_code);
+    u8  n_vary = 3u;
+    if (fs_id == CZ_V3D_FS_DUMMY) {
+        fs_bus = V3D_BUS(g_fs_dummy);
+        n_vary = 0u;
+    } else if (fs_id == CZ_V3D_FS_RAYTRACE) {
+        fs_bus = V3D_BUS(g_fs_raytrace);
+        n_vary = 2u;
+    }
+
+    u32 uni_bus = V3D_BUS(g_shader_rec) + 128u;         /* zeroed uniform area */
+    u8  n_unif = 0u;
+    if (f->uniforms && f->num_uniforms > 0u) {
+        memcpy(g_uniforms, f->uniforms, (size_t)f->num_uniforms * sizeof(u32));
+        cz_dcache_clean_invalidate(g_uniforms, (size_t)f->num_uniforms * sizeof(u32));
+        uni_bus = V3D_BUS(g_uniforms);
+        n_unif = (u8)f->num_uniforms;
+        g_uniforms_count = f->num_uniforms;
+    } else {
+        g_uniforms_count = 0u;
+    }
 
     if (g_rec_variant == SHADER_REC_NV) {
         /* Broadcom V3D 2.x NV Shader State Record (Table 36, 16 bytes):
          *   [0]     flag_bits (bit 0 = FS single-threaded; bit 3 = 0 for NV screen coords)
          *   [1]     shaded_vertex_data_stride (24 B)
-         *   [2]     fs_num_uniforms (0)
-         *   [3]     fs_num_varyings (3: R, G, B)
+         *   [2]     fs_num_uniforms (ignored by V3D 2.x HW; recorded for diagnostics)
+         *   [3]     fs_num_varyings (3 Gouraud / 2 Raytrace / 0 Dummy)
          *   [4..7]  fs_code_addr (bus)
          *   [8..11] fs_uniforms_addr (bus)
          *   [12..15] shaded_vertex_data_addr (bus) */
@@ -274,8 +310,8 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
         r[0] = (u8)((g_shader_flags_override == 0xFFFFFFFFu) ? 0x01u
                                                              : g_shader_flags_override);
         r[1] = (u8)sizeof(cz_v3d_nv_vertex_t);
-        r[2] = 0u;
-        r[3] = f->dummy_fs ? 0u : 3u;
+        r[2] = n_unif;
+        r[3] = n_vary;
         const u32 vbus = V3D_BUS(f->verts);
         memcpy(r + 4, &fs_bus, 4);
         memcpy(r + 8, &uni_bus, 4);
@@ -293,10 +329,11 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
      * number-of-bytes-minus-1, stride, VS/CS VPM offsets. */
     u8 *r = g_shader_rec;
     r[0] = 0x01;                       /* QPU_SHADER_FLAG_FS_SINGLE_THREAD  */
-    r[3] = f->dummy_fs ? 0u : 3u;      /* varyings: colour R, G, B       */
+    r[2] = n_unif;
+    r[3] = n_vary;
     memcpy(r + 4, &fs_bus, 4);
     memcpy(r + 8, &uni_bus, 4);
-    r[14] = f->dummy_fs ? 0u : 1u;     /* array 0 selected                 */
+    r[14] = (n_vary == 0u) ? 0u : 1u;  /* array 0 selected                 */
     r[15] = (u8)sizeof(cz_v3d_nv_vertex_t);   /* 24 B of attributes        */
     u32 vbus = V3D_BUS(f->verts);
     memcpy(r + 36, &vbus, 4);          /* attribute record after the record */
@@ -599,6 +636,10 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
         return -CZ_EINVAL;
     if ((u32)f->count > g_verts_cap || f->verts != g_verts)
         return -CZ_EINVAL;         /* vertices must live in our DMA buffer   */
+    if (f->fs_id > CZ_V3D_FS_RAYTRACE)
+        return -CZ_EINVAL;
+    if (f->num_uniforms > CZ_V3D_MAX_UNIFORMS || (f->num_uniforms > 0u && !f->uniforms))
+        return -CZ_EINVAL;
     int rc = cz_v3d_init();
     if (rc < 0)
         return rc;
@@ -678,6 +719,27 @@ const u64 *cz_v3d_fs_code_ptr(u32 *words_out)
     if (words_out)
         *words_out = V3D_FS_GOURAUD_WORDS;
     return g_fs_code;
+}
+
+const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out)
+{
+    if (fs_id == CZ_V3D_FS_DUMMY) {
+        if (words_out) *words_out = V3D_FS_DUMMY_WORDS;
+        return g_fs_dummy;
+    }
+    if (fs_id == CZ_V3D_FS_RAYTRACE) {
+        if (words_out) *words_out = g_fs_raytrace_words;
+        return g_fs_raytrace;
+    }
+    if (words_out) *words_out = V3D_FS_GOURAUD_WORDS;
+    return g_fs_code;
+}
+
+const u32 *cz_v3d_uniforms_ptr(u32 *count_out)
+{
+    if (count_out)
+        *count_out = g_uniforms_count;
+    return g_uniforms;
 }
 
 const u8 *cz_v3d_shader_record(u32 *len_out)

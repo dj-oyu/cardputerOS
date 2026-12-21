@@ -1,24 +1,29 @@
 /* apps/v3d_bench/v3d_bench.c — VideoCore IV V3D + TinyGL Option A 3D Test & Benchmark App.
  *
- * All 3D geometry is rasterized on the BCM2710A1 VideoCore IV V3D hardware (12 QPUs)
- * through the TinyGL Option A OpenGL 1.x frontend; ShapoGFX is used only for the
- * 2D telemetry HUD overlay. */
+ * Scenes 1..4 rasterize 3D geometry on the BCM2710A1 VideoCore IV V3D hardware
+ * (12 QPUs) through the TinyGL Option A OpenGL 1.x frontend; Scene 5 runs a
+ * custom 64-bit QPU hardware raytracing fragment shader (2 animated spheres,
+ * hard cast shadows, 1-bounce reflection, checkerboard plane, Phong specular,
+ * sky + sun) directly via cz_v3d_submit_frame().  ShapoGFX is used only for
+ * the 2D telemetry HUD overlay. */
 #include <cz/gl.h>
 #include <cz/v3d.h>
 #include <cz/shapo.h>
 #include <cz/ui.h>
 #include <cz/gfx.h>
 #include <cz/tty.h>
+#include <cz/mem.h>
 #include <cz/kernel.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-#define BENCH_W      CZ_LCD_WIDTH
-#define BENCH_H      CZ_UI_APP_H
-#define BENCH_SCENES 4
-#define BENCH_FRAMES 30
-#define PI_F         3.14159265f
+#define BENCH_W        CZ_LCD_WIDTH
+#define BENCH_H        CZ_UI_APP_H
+#define BENCH_SCENES   5
+#define SCENE_RAYTRACE 4
+#define BENCH_FRAMES   30
+#define PI_F           3.14159265f
 
 typedef struct {
     const char *name;
@@ -26,6 +31,8 @@ typedef struct {
     u32  fps_x10;
     u32  gpu_us;
     u32  ktris_s;
+    u32  mpix_x10;   /* megapixels/sec * 10 (for QPU raytrace scene) */
+    bool is_rt;
     bool valid;
 } bench_res_t;
 
@@ -46,8 +53,15 @@ static const float k_cube_c[6][3] = {
     { 0.98f, 0.85f, 0.20f }, { 0.92f, 0.25f, 0.90f }, { 0.20f, 0.90f, 0.92f },
 };
 static const char *const k_scene_name[BENCH_SCENES] = {
-    "1:Lit Cube", "2:3x3 Grid", "3:Torus", "4:Stress Torus"
+    "1:Lit Cube", "2:3x3 Grid", "3:Torus", "4:Stress Torus", "5:QPU Raytrace"
 };
+
+static inline u32 f32_to_u32(float f)
+{
+    u32 u;
+    memcpy(&u, &f, 4);
+    return u;
+}
 
 /* ---- 3D scene geometry emitters (TinyGL Option A -> V3D HW) --------------- */
 static void emit_cube(float scale)
@@ -110,6 +124,71 @@ static void emit_torus(int seg_u, int seg_v, float R, float r)
     }
 }
 
+/* ---- Scene 5: Full-screen QPU Hardware Raytracing (12 QPUs) -------------- */
+static int submit_raytrace_frame(u16 *out_rgb565, float angle, float dist)
+{
+    u32 cap = 0;
+    cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);
+    if (!vb || cap < 6u)
+        return -CZ_ENOMEM;
+
+    const float asp = (float)BENCH_W / (float)BENCH_H;
+    const i16 x1 = (i16)(BENCH_W * 16);
+    const i16 y1 = (i16)(BENCH_H * 16);
+
+    /* Full-screen quad (2 triangles) carrying (sx, sy) ray coords in r, g varyings. */
+    const cz_v3d_nv_vertex_t tl = { 0,  0,  0.5f, 1.0f, -asp,  1.0f, 0.0f };
+    const cz_v3d_nv_vertex_t tr = { x1, 0,  0.5f, 1.0f,  asp,  1.0f, 0.0f };
+    const cz_v3d_nv_vertex_t br = { x1, y1, 0.5f, 1.0f,  asp, -1.0f, 0.0f };
+    const cz_v3d_nv_vertex_t bl = { 0,  y1, 0.5f, 1.0f, -asp, -1.0f, 0.0f };
+    vb[0] = tl; vb[1] = tr; vb[2] = br;
+    vb[3] = tl; vb[4] = br; vb[5] = bl;
+
+    const float rad = angle * (PI_F / 180.0f);
+    const float r1 = 0.78f;
+    const float r2 = 0.56f;
+    float lx = 0.55f * cosf(rad * 0.35f) + 0.35f;
+    float ly = 0.85f;
+    float lz = 0.55f * sinf(rad * 0.35f) + 0.35f;
+    const float ll = sqrtf(lx * lx + ly * ly + lz * lz);
+    lx /= ll; ly /= ll; lz /= ll;
+
+    u32 unif[CZ_V3D_RT_UNIF_COUNT];
+    unif[CZ_V3D_RT_U_CAM_Y]   = f32_to_u32(0.65f);
+    unif[CZ_V3D_RT_U_CAM_Z]   = f32_to_u32(dist);
+    unif[CZ_V3D_RT_U_S1_X]    = f32_to_u32(0.85f * cosf(rad));
+    unif[CZ_V3D_RT_U_S1_Y]    = f32_to_u32(0.12f + 0.22f * sinf(rad * 2.0f));
+    unif[CZ_V3D_RT_U_S1_Z]    = f32_to_u32(0.65f * sinf(rad) - 0.30f);
+    unif[CZ_V3D_RT_U_S1_R2]   = f32_to_u32(r1 * r1);
+    unif[CZ_V3D_RT_U_S1_IR]   = f32_to_u32(1.0f / r1);
+    unif[CZ_V3D_RT_U_S2_X]    = f32_to_u32(-1.05f * cosf(rad * 0.85f));
+    unif[CZ_V3D_RT_U_S2_Y]    = f32_to_u32(-0.15f + 0.18f * cosf(rad * 1.7f));
+    unif[CZ_V3D_RT_U_S2_Z]    = f32_to_u32(-0.80f * sinf(rad * 0.85f) - 0.55f);
+    unif[CZ_V3D_RT_U_S2_R2]   = f32_to_u32(r2 * r2);
+    unif[CZ_V3D_RT_U_S2_IR]   = f32_to_u32(1.0f / r2);
+    unif[CZ_V3D_RT_U_L_X]     = f32_to_u32(lx);
+    unif[CZ_V3D_RT_U_L_Y]     = f32_to_u32(ly);
+    unif[CZ_V3D_RT_U_L_Z]     = f32_to_u32(lz);
+    unif[CZ_V3D_RT_U_PLANE_Y] = f32_to_u32(-0.85f);
+
+    cz_v3d_frame_t f;
+    memset(&f, 0, sizeof(f));
+    f.verts = vb;
+    f.count = 6u;
+    f.mode = CZ_V3D_PRIM_TRIANGLES;
+    f.w = BENCH_W;
+    f.h = BENCH_H;
+    f.out_rgb565 = out_rgb565;
+    f.clear_rgb565 = CZ_RGB(10, 14, 24);
+    f.depth_test = false;
+    f.cull_back = false;
+    f.store_ms = true;
+    f.fs_id = CZ_V3D_FS_RAYTRACE;
+    f.uniforms = unif;
+    f.num_uniforms = CZ_V3D_RT_UNIF_COUNT;
+    return cz_v3d_submit_frame(&f, NULL);
+}
+
 static void setup_scene_frame(cz_gl_ctx_t *ctx, int scene, float angle, float dist)
 {
     cz_gl_begin_frame(ctx);
@@ -166,20 +245,28 @@ static cz_gl_ctx_t *bench_create_ctx(void)
 }
 
 /* ---- Timed benchmark runner (used by both GUI 'B' and shell `v3dbench run`) */
-static bool run_timed_scene(cz_gl_ctx_t *ctx, int scene, bench_res_t *out)
+static bool run_timed_scene(cz_gl_ctx_t *ctx, u16 *rt_out, int scene, bench_res_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->name = k_scene_name[scene];
+    out->is_rt = (scene == SCENE_RAYTRACE);
     const float dist = (scene == 1) ? 5.2f : 3.9f;
     u64 sum_gpu = 0;
     u32 tris = 0;
     const u64 t0 = cz_time_us();
     for (int i = 0; i < BENCH_FRAMES; i++) {
-        setup_scene_frame(ctx, scene, (float)i * 6.0f, dist);
-        const int r = cz_gl_end_frame(ctx, NULL);
+        const float ang = (float)i * 6.0f;
+        int r;
+        if (scene == SCENE_RAYTRACE) {
+            r = submit_raytrace_frame(rt_out, ang, dist);
+            tris = 2u;
+        } else {
+            setup_scene_frame(ctx, scene, ang, dist);
+            r = cz_gl_end_frame(ctx, NULL);
+            tris = cz_gl_triangles_last(ctx);
+        }
         if (r < 0)
             return false;
-        tris = cz_gl_triangles_last(ctx);
         cz_v3d_stats_t st;
         if (cz_v3d_last_stats(&st))
             sum_gpu += st.us;
@@ -190,6 +277,7 @@ static bool run_timed_scene(cz_gl_ctx_t *ctx, int scene, bench_res_t *out)
     out->gpu_us = (u32)(sum_gpu / BENCH_FRAMES);
     out->fps_x10 = (u32)(((u64)BENCH_FRAMES * 10000000ULL) / safe_dt);
     out->ktris_s = (u32)(((u64)tris * (u64)BENCH_FRAMES * 1000ULL) / safe_dt);
+    out->mpix_x10 = (u32)(((u64)BENCH_W * (u64)BENCH_H * (u64)BENCH_FRAMES * 10ULL) / safe_dt);
     out->valid = true;
     return true;
 }
@@ -207,10 +295,17 @@ static void draw_live_hud(const u16 *fb, int scene, u32 tris, u32 gpu_us,
         const cz_v3d_info_t *inf = cz_v3d_get_info();
         cz_shapo_fill_rect(s, 0, y0, BENCH_W, 15, CZ_BLACK, 175);
         char top[80];
-        snprintf(top, sizeof(top), "%s  %u.%u fps  GPU:%u.%ums  %utri (%uQPU)",
-                 k_scene_name[scene], fps_x10 / 10u, fps_x10 % 10u,
-                 gpu_us / 1000u, (gpu_us % 1000u) / 100u, tris,
-                 inf ? inf->qpus_total : 0u);
+        if (scene == SCENE_RAYTRACE) {
+            snprintf(top, sizeof(top), "%s %u.%u fps GPU:%u.%ums RT (%uQPU)",
+                     k_scene_name[scene], fps_x10 / 10u, fps_x10 % 10u,
+                     gpu_us / 1000u, (gpu_us % 1000u) / 100u,
+                     inf ? inf->qpus_total : 0u);
+        } else {
+            snprintf(top, sizeof(top), "%s  %u.%u fps  GPU:%u.%ums  %utri (%uQPU)",
+                     k_scene_name[scene], fps_x10 / 10u, fps_x10 % 10u,
+                     gpu_us / 1000u, (gpu_us % 1000u) / 100u, tris,
+                     inf ? inf->qpus_total : 0u);
+        }
         cz_shapo_text(s, 5, y0 + 2, top, CZ_SHAPO_FONT_SMALL, CZ_RGB(140, 240, 180), NULL);
 
         cz_shapo_fill_rect(s, 0, y0 + BENCH_H - 14, BENCH_W, 14, CZ_RGB(18, 24, 38), 210);
@@ -229,20 +324,26 @@ static void draw_scorecard(const bench_res_t res[BENCH_SCENES])
         return;
     const int y0 = CZ_UI_APP_Y;
     cz_shapo_fill_rect(s, 0, y0, BENCH_W, BENCH_H, CZ_RGB(12, 16, 28), 255);
-    cz_shapo_text(s, 10, y0 + 6, "VideoCore IV V3D + TinyGL Benchmark (30f)",
+    cz_shapo_text(s, 10, y0 + 5, "VideoCore IV V3D + TinyGL Benchmark (30f)",
                   CZ_SHAPO_FONT_SMALL, CZ_RGB(120, 220, 255), NULL);
     for (int i = 0; i < BENCH_SCENES; i++) {
-        const int ry = y0 + 26 + i * 26;
-        cz_shapo_fill_round_rect(s, 8, ry, 304, 22, 5, CZ_RGB(24, 32, 50), 255);
+        const int ry = y0 + 21 + i * 24;
+        cz_shapo_fill_round_rect(s, 8, ry, 304, 21, 5, CZ_RGB(24, 32, 50), 255);
         char line[72];
-        if (res[i].valid) {
+        if (!res[i].valid) {
+            snprintf(line, sizeof(line), "%-14s FAILED", res[i].name);
+        } else if (res[i].is_rt) {
+            snprintf(line, sizeof(line), "%-14s  RT    %3u.%ufps %u.%ums %u.%uMP/s",
+                     res[i].name,
+                     res[i].fps_x10 / 10u, res[i].fps_x10 % 10u,
+                     res[i].gpu_us / 1000u, (res[i].gpu_us % 1000u) / 100u,
+                     res[i].mpix_x10 / 10u, res[i].mpix_x10 % 10u);
+        } else {
             snprintf(line, sizeof(line), "%-14s %3utri %3u.%ufps %u.%ums %uKt/s",
                      res[i].name, res[i].tris,
                      res[i].fps_x10 / 10u, res[i].fps_x10 % 10u,
                      res[i].gpu_us / 1000u, (res[i].gpu_us % 1000u) / 100u,
                      res[i].ktris_s);
-        } else {
-            snprintf(line, sizeof(line), "%-14s FAILED", res[i].name);
         }
         cz_shapo_text(s, 14, ry + 5, line, CZ_SHAPO_FONT_SMALL, CZ_WHITE, NULL);
     }
@@ -277,6 +378,7 @@ typedef struct {
     bool  show_hud;
     bool  show_score;
     u32   fps_x10;
+    u16  *rt_out;
     bench_res_t res[BENCH_SCENES];
 } bench_ui_t;
 
@@ -298,7 +400,7 @@ static bool bench_handle_key(cz_gl_ctx_t *ctx, bench_ui_t *ui, u32 k)
         ui->show_hud = !ui->show_hud;
     } else if (k == CZ_KEY_B) {
         for (int i = 0; i < BENCH_SCENES; i++)
-            run_timed_scene(ctx, i, &ui->res[i]);
+            run_timed_scene(ctx, ui->rt_out, i, &ui->res[i]);
         ui->show_score = true;
         draw_scorecard(ui->res);
     }
@@ -322,22 +424,37 @@ static void v3dbench_main(void *arg)
     }
     cz_gl_ctx_t *ctx = bench_create_ctx();
     if (!ctx) return;
+    u16 *rt_out = cz_dma_alloc((size_t)BENCH_W * BENCH_H * 2u, 64);
+    if (!rt_out) {
+        cz_gl_destroy(ctx);
+        return;
+    }
 
     bench_ui_t ui;
     memset(&ui, 0, sizeof(ui));
     ui.angle = 25.0f;
     ui.dist = 3.9f;
     ui.show_hud = true;
+    ui.rt_out = rt_out;
 
     while (!cz_ui_should_quit()) {
         if (!ui.show_score) {
             const u64 t0 = cz_time_us();
-            setup_scene_frame(ctx, ui.scene, ui.angle, ui.dist);
-            (void)cz_gl_end_frame(ctx, NULL);
+            const u16 *fb;
+            u32 tris;
+            if (ui.scene == SCENE_RAYTRACE) {
+                (void)submit_raytrace_frame(ui.rt_out, ui.angle, ui.dist);
+                fb = ui.rt_out;
+                tris = 2u;
+            } else {
+                setup_scene_frame(ctx, ui.scene, ui.angle, ui.dist);
+                (void)cz_gl_end_frame(ctx, NULL);
+                fb = cz_gl_output(ctx);
+                tris = cz_gl_triangles_last(ctx);
+            }
             cz_v3d_stats_t st = {0};
             (void)cz_v3d_last_stats(&st);
-            draw_live_hud(cz_gl_output(ctx), ui.scene, cz_gl_triangles_last(ctx),
-                          (u32)st.us, ui.fps_x10, ui.show_hud);
+            draw_live_hud(fb, ui.scene, tris, (u32)st.us, ui.fps_x10, ui.show_hud);
             const u64 dt = cz_time_us() - t0;
             if (dt > 0u) ui.fps_x10 = (u32)(10000000ULL / dt);
             ui.angle += 2.8f;
@@ -350,6 +467,7 @@ static void v3dbench_main(void *arg)
             if (!bench_handle_key(ctx, &ui, ev.key.code)) break;
         }
     }
+    cz_dma_free(rt_out);
     cz_gl_destroy(ctx);
 }
 
@@ -369,16 +487,30 @@ static int cmd_v3dbench(cz_tty_t *tty, int argc, char **argv)
         }
         cz_gl_ctx_t *ctx = bench_create_ctx();
         if (!ctx) return 1;
+        u16 *rt_out = cz_dma_alloc((size_t)BENCH_W * BENCH_H * 2u, 64);
+        if (!rt_out) {
+            cz_gl_destroy(ctx);
+            return 1;
+        }
         bench_res_t res[BENCH_SCENES];
         for (int i = 0; i < BENCH_SCENES; i++) {
-            run_timed_scene(ctx, i, &res[i]);
-            cz_tty_printf(tty, "  %-15s tris=%3u  fps=%3u.%u  gpu=%u.%ums  %u Ktris/s\n",
-                          res[i].name, res[i].tris,
-                          res[i].fps_x10 / 10u, res[i].fps_x10 % 10u,
-                          res[i].gpu_us / 1000u, (res[i].gpu_us % 1000u) / 100u,
-                          res[i].ktris_s);
+            run_timed_scene(ctx, rt_out, i, &res[i]);
+            if (res[i].is_rt) {
+                cz_tty_printf(tty, "  %-15s RT      fps=%3u.%u  gpu=%u.%ums  %u.%u MPix/s\n",
+                              res[i].name,
+                              res[i].fps_x10 / 10u, res[i].fps_x10 % 10u,
+                              res[i].gpu_us / 1000u, (res[i].gpu_us % 1000u) / 100u,
+                              res[i].mpix_x10 / 10u, res[i].mpix_x10 % 10u);
+            } else {
+                cz_tty_printf(tty, "  %-15s tris=%3u  fps=%3u.%u  gpu=%u.%ums  %u Ktris/s\n",
+                              res[i].name, res[i].tris,
+                              res[i].fps_x10 / 10u, res[i].fps_x10 % 10u,
+                              res[i].gpu_us / 1000u, (res[i].gpu_us % 1000u) / 100u,
+                              res[i].ktris_s);
+            }
         }
         draw_scorecard(res);
+        cz_dma_free(rt_out);
         cz_gl_destroy(ctx);
         return 0;
     }
