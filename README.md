@@ -54,6 +54,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | USB serial console | From a PC, `tools/czterm.py` runs commands, transfers files and installs updates with a trial boot | ✅ |
 | HDMI desktop | Plug in a monitor and every app gets its own window: several apps at once, a task bar, an Apps menu, keyboard window management (Alt+Tab, Alt+Enter, ...). HiDPI: windows are drawn at 2x at 1080p (1x to 4x in Settings > Display, fractional scales such as 1.5x too) with smooth TrueType text (FreeType, DejaVu), on a wallpaper lit in the accent colour. The built-in screen mirrors the active window in its own pixel font; the HDMI output is off when unused and sleeps with the display | ✅ 1080p (through a capture device; hot-plug not checked yet) |
 | Mouse | A USB mouse, trackball or tablet (USB switch on Host): drag and double-click title bars, window buttons, task bar and Apps menu on the HDMI desktop; a small cursor on the built-in screen with clickable lists, menus and home screen, and the wheel. Full/low-speed devices work through the hub (split transactions). `hid`, `mouse` | Not tried yet (emulator only: QEMU usb-mouse / usb-tablet) |
+| USB keyboard | A full-size USB keyboard next to the built-in one (USB switch on Host): US or Japanese (JIS) layout (automatic, or Settings > Keyboard), arrows, Home/End, F-keys, number pad, Caps/Num Lock with their lights, media and volume keys, key repeat. The Windows key alone goes HOME (the Apps menu on the HDMI desktop). `hid`, `kbd` | Not tried yet (emulator only: QEMU usb-kbd) |
 
 ## Quick start
 
@@ -197,7 +198,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, wired LAN, mouse, SSH, music, camera, HDMI desktop) |
+| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, wired LAN, mouse, USB keyboard, SSH, music, camera, HDMI desktop) |
 | [docs/BUILD.md](docs/BUILD.md) | Building, running, testing |
 | [docs/FLASHING.md](docs/FLASHING.md) | Installing on the device |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | What to check on the device and in what order, plus the device notes (Japanese) |

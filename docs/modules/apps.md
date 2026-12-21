@@ -82,6 +82,8 @@ Each key goes through the API of the module that owns it, and the change applies
 * Keyboard: `input.repeat_delay_ms` (0 = off) and `input.repeat_rate_ms`. The keyboard driver
   reads them within 2 s. "Arrows without Fn" is `input.nav_keys` (default 1, see
   `cz_ui_set_text_input` in docs/modules/gui.md), read by the UI at every key press.
+  "USB keyboard layout" is `input.ext_layout` (0 Auto, 1 US, 2 Japanese; drivers/input reads it
+  with the repeat settings, docs/modules/input.md "External keyboards").
 * Terminal: `term.cursor_blink`, `term.bold`, `term.scrollback`, `term.fullscreen`,
   `ssh.client.fullscreen`. They apply to new sessions.
 * SSH server: `ssh.enabled` (`cz_sshd_start/stop`), `ssh.password` (unset = "cardputer", empty =

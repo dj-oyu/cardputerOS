@@ -1142,7 +1142,8 @@ static bool menu_key(const cz_key_event_t *ev)
         return true;
     int n = wm.menu_n + 2;
     u16 code = ev->code;
-    bool plain = !(ev->mods & (CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_FN | CZ_MOD_SYM | CZ_MOD_SHIFT));
+    bool plain = !(ev->mods & (CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_FN | CZ_MOD_SYM | CZ_MOD_SHIFT)) &&
+                 ev->src != CZ_KEY_SRC_EXT;   /* an external keyboard has arrows */
     if (plain) {                              /* F Z X C are arrows here too */
         if (code == CZ_KEY_F) code = CZ_KEY_UP;
         else if (code == CZ_KEY_X) code = CZ_KEY_DOWN;

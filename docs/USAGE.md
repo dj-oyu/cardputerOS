@@ -23,6 +23,7 @@ Full tables: [docs/modules/input.md](modules/input.md).
 | Ctrl / Alt shortcuts | hold Ctrl / Alt like on a PC (Ctrl + C interrupts a command) |
 
 Holding a key repeats it after 0.4 s (settings `input.repeat_delay_ms`, `input.repeat_rate_ms`).
+A USB keyboard works too: see [USB keyboard](#usb-keyboard).
 
 ## The launcher and apps
 
@@ -38,7 +39,7 @@ type a letter to jump to the next entry starting with it.
 
 | App | What it does |
 |---|---|
-| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), About |
+| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), About |
 | **System** | CPU load and clock, temperature, memory, battery voltage, uptime and a live thread list (`S` changes the sort order) |
 | **Files** | Browse the SD card; Enter opens a folder, plays audio files or shows text files (H = hex view). A selected name too long for the row scrolls. Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
 | **Music** | Plays MP3, FLAC and WAV from `/sd/music` (sub-folders included): track list, *Play all*, now-playing screen with progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
@@ -73,7 +74,7 @@ Most useful commands (all of them: `help`):
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
-| USB host, wired LAN, mouse | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid` (mice), `mouse` (cursor; `mouse click`, `mouse move DX DY`... drive it without one) |
+| USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid` (USB keyboards and mice), `mouse` (cursor; `mouse click`, `mouse move DX DY`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
 | System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
@@ -158,6 +159,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `wm.lcd` | 1 | mirror the focused window on the built-in screen while the desktop is on HDMI (0 = a static card) |
 | `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
 | `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
+| `input.ext_layout` | 0 | layout of USB keyboards: 0 = automatic (Japanese when the keyboard says so or one of its Japanese keys is pressed, else US), 1 = US, 2 = Japanese (JIS); Settings > Keyboard > *USB keyboard layout* |
 | `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there) |
 | `font.cache_kb` | 2048 | memory for rendered glyphs |
 
@@ -191,8 +193,8 @@ With the switch on Host the right USB-C port is not connected: no USB drive, no 
 Moving the switch back to Slave stops host mode and brings the console back if it was on. With the
 console on, a computer that goes to sleep sees the Cardputer disconnect and reconnect once: the
 Cardputer checks whether the switch moved to Host. Other
-USB Ethernet adapters of the CDC ECM kind work on the USB-A port as well, and so does a **USB mouse**
-(below). USB keyboards are listed by `lsusb` but not used yet. While host mode runs, the hub and the
+USB Ethernet adapters of the CDC ECM kind work on the USB-A port as well, and so do a **USB mouse**
+and a **USB keyboard** (below). While host mode runs, the hub and the
 LAN chip are powered: set the switch to Slave when you do not need them, to save battery.
 
 ## Mouse
@@ -220,6 +222,31 @@ left USB-C port with an adapter). `hid` in the shell shows it.
   only wakes it.
 * Battery: an idle mouse costs a little CPU (it is asked for news about 16 times a second); unplug
   it, or set the switch to Slave, when you do not use it.
+
+## USB keyboard
+
+Set the USB switch to **Host** and plug a USB keyboard into the USB-A port (or the left USB-C port
+with an adapter). It works next to the built-in keyboard and a mouse. `hid` in the shell shows it,
+`kbd` its layout and lock keys.
+
+* The keys work as on a PC: letters, symbols with Shift, arrows, Home / End / Page Up / Page Down,
+  Delete, Insert, F1–F12, the number pad (Num Lock is on at the start), Caps Lock, Ctrl and Alt
+  shortcuts, the media, volume and brightness keys. A held key repeats like on the built-in keyboard
+  (Settings > Keyboard).
+* **Esc** goes back. **HOME** (the launcher; the Apps menu on an HDMI monitor): tap the
+  **Windows / Command key** alone, or press Windows + Esc. Windows + another key is Fn + that key.
+  While the screen is off, the first key (the Windows key too) only turns it on.
+* F, Z, X and C stay letters everywhere (the keyboard has arrow keys): in the launcher and in lists
+  they jump to the entry with that letter. Home is a normal key in every app (in the Terminal: the
+  start of the line).
+* **Layout.** Settings > Keyboard > *USB keyboard layout* (`input.ext_layout`): *Auto* uses the
+  Japanese (JIS) layout when the keyboard reports itself as Japanese, or once one of its Japanese
+  keys (変換, 無変換, カタカナ/ひらがな, ¥, ろ) is pressed, and the US layout otherwise; *US* and
+  *Japanese (JIS)* force one. There is no Japanese input method: 半角/全角, 変換 and 無変換 type
+  nothing.
+* The Caps Lock, Num Lock and Scroll Lock lights follow the lock keys (shared by all USB keyboards;
+  the built-in keyboard keeps its own Caps Lock).
+* Battery: like a mouse, an idle keyboard is asked for keys about 16 times a second.
 
 ## SSH
 
@@ -263,7 +290,8 @@ Camera and Level apps are hidden there, and `camera` / `imu` say "no camera / no
 Connect a monitor or TV to the HDMI port. CardputerOS opens a desktop on it: every app runs in its
 own window, several at once, and the built-in screen mirrors the window you are typing into. Text
 is drawn with smooth fonts at the monitor's resolution (2x at 1080p); the built-in screen keeps its
-own pixel font. A USB mouse works on the desktop too (see Mouse above).
+own pixel font. A USB mouse and a USB keyboard work on the desktop too (see above; the
+Windows key opens the Apps menu).
 
 | Action | Keys |
 |---|---|

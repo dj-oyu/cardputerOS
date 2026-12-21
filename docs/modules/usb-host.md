@@ -8,8 +8,8 @@ USB 2.0 hub. CardputerOS then runs the same DWC_otg core as a **USB host**. The 
 the wired LAN chip, the USB-A port, the left USB-C port and the HAT connector. This module holds
 the host controller driver, the role manager that hands the core between host and device mode,
 the enumeration / hub stack, and the class drivers: **CDC ECM** (USB Ethernet; the board's wired
-LAN uses it, and so does any ECM adapter) and **HID pointing devices** (mice, trackballs, tablets on
-the USB-A or USB-C port, through the hub's transaction translator).
+LAN uses it, and so does any ECM adapter) and **HID**: keyboards and pointing devices (mice,
+trackballs, tablets) on the USB-A or USB-C port, through the hub's transaction translator.
 
 ## Hardware (schematic V0.6.1)
 | Item | Value |
@@ -35,8 +35,8 @@ bulk OUT 0x02, 512 bytes each. Linux binds `cdc_ether` to it as well.
 | `drivers/usb/usbh/usbh_core.c` | "usbh" thread: enumeration, addresses, configuration choice, strings, sync helpers, driver registry, device list, removal |
 | `drivers/usb/usbh/usbh_hub.c` | Hub class driver (status endpoint, port power / reset / change handling) |
 | `drivers/usb/usbh/usbh_ecm.c` | CDC ECM class driver, registered as netdev `eth0`..`eth3` |
-| `drivers/usb/usbh/usbh_hid.c` | HID class driver for pointing devices → `cz_pointer_report()` (gui/ui/pointer.c), shell `hid` |
-| `drivers/usb/usbh/usbh_hidparse.c` | Portable HID report descriptor parser and report decoder (also built by the host tests) |
+| `drivers/usb/usbh/usbh_hid.c` | HID class driver: keyboards → `cz_keyboard_hid_usage()` (drivers/input) and their lock LEDs, pointing devices → `cz_pointer_report()` (gui/ui/pointer.c), shell `hid` |
+| `drivers/usb/usbh/usbh_hidparse.c` | Portable HID report descriptor parser and report decoders: pointer fields, key fields (arrays and bitmaps), LED output reports, reports → key transitions (also built by the host tests) |
 | `drivers/usb/usbh/usbh_util.c` | Portable descriptor walking, string and MAC parsing (also built by the host tests) |
 | `drivers/usb/usbh/usbh_cmd.c` | Shell commands `lsusb`, `usbhost` |
 | `include/cz/usb_host.h` | Public API: descriptors, `cz_usbh_dev_t`, `cz_usbh_xfer_t`, submit / sync helpers, class driver registration, status |
@@ -148,24 +148,47 @@ time:
   ([net.md](net.md)). The home screen shows "Wired LAN" with a network icon. The status bar shows a
   small network icon while the default route is wired.
 
-## HID pointing devices (usbh_hid.c, usbh_hidparse.c)
-* Binds every HID interface that is not a boot keyboard. `probe` reads the report descriptor
-  (GET_DESCRIPTOR 0x22, ≤ 1 KiB). The parser keeps the global items (with push / pop) and the
-  local usages, and finds the first Mouse or Pointer application collection with X and Y: buttons
-  1–8, X, Y, the wheel and AC Pan, as bit offsets in one report (one report ID). Relative X / Y make
-  a mouse, absolute ones a tablet (scaled to 0..32767). An interface without a pointer is left to
-  others (`-ENODEV`): a keyboard's media keys, a UPS.
-* A boot mouse whose descriptor cannot be used is switched to the boot protocol
-  (SET_PROTOCOL 0: buttons, X, Y, wheel). SET_IDLE(0) asks for reports on change only (a STALL is
-  fine).
-* One interrupt IN transfer stays queued (one report, ≤ 64 bytes). Each report goes to
-  `cz_pointer_report()` (a weak reference: a build without the UI links), and the transfer is
-  queued again. Errors retry after 100 ms, at most 8 in a row.
+## HID keyboards and pointing devices (usbh_hid.c, usbh_hidparse.c)
+* Binds HID interfaces (up to 8). `probe` reads the report descriptor (GET_DESCRIPTOR 0x22,
+  ≤ 1 KiB) and parses it twice. Both parsers keep the global items (with push / pop) and the local
+  usages:
+  * **Pointer**: the first Mouse or Pointer application collection with X and Y: buttons 1–8, X, Y,
+    the wheel and AC Pan, as bit offsets in one report (one report ID). Relative X / Y make a mouse,
+    absolute ones a tablet (scaled to 0..32767).
+  * **Keys**: the input fields of the Keyboard, Keypad and Consumer Control application collections
+    whose usages are on the keyboard (7) or consumer (0x0C) page, up to 24 fields in any reports:
+    arrays (a boot keyboard's 6 keys, a consumer array of 16-bit usages) and runs of variables
+    (modifier bits, n-key-rollover bitmaps, media key bits; consecutive usages are merged). Also the
+    LED page (8) output field: the bits of Num, Caps and Scroll Lock and their report ID.
+  * An interface with neither is left to others (`-ENODEV`): a UPS, a vendor interface. One with
+    both (a combo receiver) is a keyboard and a mouse.
+* A boot keyboard or boot mouse whose descriptor gives nothing is switched to the boot protocol
+  (SET_PROTOCOL 0: modifiers + 6 keys + LEDs; buttons, X, Y, wheel). SET_IDLE(0) asks for reports
+  on change only (a STALL is fine): a keyboard does not resend held keys, drivers/input repeats
+  them.
+* One interrupt IN transfer stays queued (the largest input report, ≤ 64 bytes), and is queued
+  again after each report. Errors retry after 100 ms, at most 8 in a row.
+  * Pointer reports go to `cz_pointer_report()`.
+  * Key reports become transitions (`usbh_hid_keys_report`): the keys held now, per report ID,
+    against the previous report of that ID. Releases come first, then modifier presses, then the
+    other presses, so Shift + A in one report types `A`. A boot keyboard's "too many keys" report
+    (ErrorRollOver) changes nothing. Each transition goes to `cz_keyboard_hid_usage()` (drivers/input,
+    [input.md](input.md) "External keyboards": layout, repeat, locks).
+  * On unplug (or `usbhost stop`) every key the keyboard still holds is released before
+    `cz_keyboard_hid_attach(false)`.
+  * The class calls are weak references: a build without the UI or drivers/input links.
+* **Lock LEDs.** A state listener of drivers/input hears when Caps / Num / Scroll Lock change and
+  sends SET_REPORT(Output) to every keyboard with LEDs (asynchronous, one at a time per keyboard;
+  the newest state wins). `probe` sends the current state at once (Num Lock is on). A keyboard that
+  STALLs it is not asked again (`hid` shows "LEDs failed").
+* The HID descriptor's country code goes to drivers/input (15 = Japanese picks the JIS layout in
+  auto mode).
 * Polling: without a TT (QEMU, a high-speed device) the hardware NAK retry waits for the report at
   no CPU cost. Through the TT, `interval_ms` = bInterval (4..64 ms) while the mouse moves; after
   seconds without reports the controller slows down to 64 ms: about 16 polls/s while an idle mouse
   is plugged in, and the first report after a pause arrives within 64 ms.
-* Attach / detach go to `cz_pointer_attach()`; the cursor hides when the last device goes.
+* Attach / detach go to `cz_pointer_attach()` / `cz_keyboard_hid_attach()`; the cursor hides when
+  the last pointing device goes.
 
 ## Shell
 | Command | What |
@@ -175,7 +198,7 @@ time:
 | `usbhost start` / `stop` | Host mode on / off by hand (stops the console first) |
 | `usbhost check` | Re-read the switch; starts host mode when it is on Host |
 | `usbhost regs` | Core and channel registers, queue length |
-| `hid` | USB pointing devices: address, interface, endpoint, mouse / tablet, speed, protocol, poll interval, reports |
+| `hid` | USB keyboards and pointing devices: address, interface, endpoint, keyboard / media keys / mouse / tablet, speed, protocol, poll interval, reports, LEDs |
 
 ## Power
 * Host mode off: USB domain off, no interrupts (as before this module).
@@ -185,9 +208,11 @@ time:
   101.8 wakeups/s without the USB network device, 103.6/s with it.
 * The USB PHY, the hub and the SR9900A stay powered while host mode runs. Suspend is not
   implemented yet; switch to Slave to save power.
-* A mouse behind the hub (split transactions) is polled by the CPU: every 4..64 ms while it moves,
-  every 64 ms (2–3 interrupts) after a few idle seconds. In QEMU (no TT) a USB tablet adds nothing:
-  102.8 wakeups/s on the home screen with or without it.
+* A mouse or keyboard behind the hub (split transactions) is polled by the CPU: every 4..64 ms
+  while reports come, every 64 ms (2–3 interrupts) after a few idle seconds, so the first key after
+  a pause arrives within 64 ms. In QEMU (no TT) a USB tablet adds nothing: 102.8 wakeups/s on the
+  home screen with or without it; a usb-kbd behind a usb-hub: 101.5 IRQs/s without it, 102.4 with
+  it (10 s on the home screen, the same within the noise).
 
 ## Tests
 * `tests/host/usb_host/run.sh`: descriptor walking on the SR9900A's configuration 2 (interface
@@ -199,8 +224,12 @@ time:
   (link down for seconds, then up; alternating notifications; junk), unplug.
 * `tests/host/usb_host/run.sh` also parses HID report descriptors: QEMU's usb-mouse (5 buttons,
   wheel) and usb-tablet (16-bit absolute), a keyboard + mouse combo receiver (report IDs, 16
-  buttons, 12-bit X / Y, AC Pan; the keyboard's report is ignored), a keyboard alone (no pointer),
-  a cut descriptor, and the boot layout.
+  buttons, 12-bit X / Y, AC Pan; the keyboard's report is not the mouse's), a keyboard alone (no
+  pointer), a cut descriptor, and the boot layout. Keys: the boot keyboard descriptor (QEMU's
+  usb-kbd) and the boot protocol layout, reports → transitions (Shift before the key, releases,
+  ErrorRollOver, duplicates, short reports, unplug), the combo receiver's keyboard (report 1, the
+  mouse's report ignored), an n-key-rollover keyboard (120-key bitmap, LEDs with a report ID) with
+  consumer keys as an array and as bits, LED output reports, a mouse (no keys), cut descriptors.
 * `tests/host/usb_dwc2/run.sh` `test_hc.c`: dwc2_host.c's channel logic against a scripted TT
   (64 checks): HCSPLT hub / port (also through a full-speed hub), the interrupt IN poll (SSPLIT,
   ACK, CSPLIT, NYET at once then 1 ms apart, NAK → next poll after `interval_ms`, doubling to
@@ -216,7 +245,11 @@ time:
   `usbhost.idle`: without a device the controller is off after boot.
   `ui.mouse` / `ui.mouse-lcd` (test_ui.py): QEMU's usb-tablet on the root port and usb-mouse behind
   a usb-hub (czrun `--mouse`) bind the HID driver and drive the desktop and the LCD
-  ([gui.md](gui.md), "Mouse").
+  ([gui.md](gui.md), "Mouse"). `ui.keyboard`: QEMU's usb-kbd behind a usb-hub (czrun `--usbkbd`,
+  `usbkey` / `usbtype`): binding with LEDs, the events (`kbd log`), Caps Lock, repeat, the launcher,
+  the Windows key, Home in the Terminal, JIS, `usbhost stop` with a key held, `usbhost start`.
+  (QEMU's DWC2 asserts when a device disappears with a transfer queued, so `device_del` cannot test
+  a real unplug.)
 * By hand: `czrun.py --qemu-arg=-netdev --qemu-arg=user,id=u0 --qemu-arg=-device
   --qemu-arg=usb-net,netdev=u0` (QEMU adds a hub of its own), then `lsusb -v`, `usbhost`,
   `ifconfig`, `http http://10.0.2.2:PORT/...` (5 MB at about 39 MB/s in QEMU).

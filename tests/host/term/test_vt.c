@@ -505,7 +505,7 @@ static void test_resize(void)
 static const char *kb(u16 code, u8 mods, u32 ch, u32 flags)
 {
     static char out[9];
-    cz_key_event_t ev = { code, CZ_KEY_PRESSED, mods, ch };
+    cz_key_event_t ev = { code, CZ_KEY_PRESSED, mods, ch, 0 };
     int n = cz_term_key_to_bytes_ex(&ev, out, flags);
     out[n < 0 ? 0 : n] = 0;
     return out;
@@ -561,11 +561,11 @@ static void test_keys(void)
     KEY(CZ_KEY_KP7, CZ_MOD_SYM, '7', 0, "7");
     /* Ctrl+Space / Ctrl+2 really produce one NUL byte */
     char out[8];
-    cz_key_event_t ev = { CZ_KEY_SPACE, CZ_KEY_PRESSED, CZ_MOD_CTRL, ' ' };
+    cz_key_event_t ev = { CZ_KEY_SPACE, CZ_KEY_PRESSED, CZ_MOD_CTRL, ' ', 0 };
     CHECK(cz_term_key_to_bytes(&ev, out) == 1 && out[0] == 0);
     ev.action = CZ_KEY_RELEASED;
     CHECK(cz_term_key_to_bytes(&ev, out) == 0);
-    ev = (cz_key_event_t){ CZ_KEY_A, CZ_KEY_REPEAT, 0, 'a' };
+    ev = (cz_key_event_t){ CZ_KEY_A, CZ_KEY_REPEAT, 0, 'a', 0 };
     CHECK(cz_term_key_to_bytes(&ev, out) == 1 && out[0] == 'a');
 }
 

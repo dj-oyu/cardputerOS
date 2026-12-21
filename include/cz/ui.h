@@ -109,7 +109,8 @@ void cz_ui_progress(const char *title, const char *msg, int percent);  /* non bl
 #define CZ_APP_F_BACKGROUND_TICK 4   /* keep CZ_UI_EV_TICK running while the display is off */
 #define CZ_APP_F_RAW_HOME        8   /* Fn+K (CZ_KEY_HOME with CZ_MOD_FN) is delivered to the app as a
                                        normal key (terminals: Home = line start). Fn+Esc and a HOME key
-                                       without Fn (side/emulator button) still return to the launcher. */
+                                       without Fn (side/emulator button) still return to the launcher.
+                                       A USB keyboard's Home (src CZ_KEY_SRC_EXT) goes to every app. */
 #define CZ_APP_F_TEXT_INPUT     16   /* the app reads text all the time (terminals, REPLs): the arrow
                                        shortcut below is never applied to it */
 /* Arrows without Fn ("navigation keys"): while the foreground app does not

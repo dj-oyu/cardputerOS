@@ -532,6 +532,151 @@ def ui_mouse(ctx):
     return f"drag, row click + right click, dclick max/restore, min/task/Apps/Show desktop/close; {clicks.group(1)} clicks"
 
 
+@test("keyboard", "ui")
+def ui_keyboard(ctx):
+    """USB keyboard (QEMU usb-kbd, czrun --usbkbd): the HID driver binds it with its LEDs; key
+    events carry src=1 (`kbd log`); Shift, Ctrl, Caps Lock, key repeat; a letter jumps in the
+    launcher (F stays F); the Windows key alone is HOME (not when it wakes the screen); Home
+    reaches the Terminal; the JIS
+    layout (auto on the Ro key, input.ext_layout); unplugging releases held keys
+    (keyboard-*.png)."""
+    ctx.require_symbols("cz_keyboard_hid_usage", "usbh_hid_parse_keys", what="USB keyboards")
+    if not ctx.czrun_has("--usbkbd"):
+        raise Skip("czrun has no --usbkbd")
+    # behind a hub, like the Cardputer's USB-A port (and QEMU's DWC2 cannot lose its root device)
+    g = _boot_ui(ctx, "ui-keyboard", sd=ctx.sd_image("ui-keyboard"), net=False,
+                 extra={"usbkbd": "1.1", "qemu_arg": ["-device", "usb-hub,id=hub0,port=1"]})
+    key_rx = r"kbd: key code={} action={} mods=0x{:02x} ch={} src=1"
+
+    def ev(code, action, mods, ch, start):
+        return re.search(key_rx.format(code, action, mods, ch), g.since(start))
+
+    try:
+        check(re.search(r"usb-hid: usb \d+: .*Keyboard: keyboard, report protocol, LEDs", g.log),
+              "the HID driver did not bind QEMU's keyboard")
+        g.cmd("kbd log on")
+        # letters, Shift, symbols, Ctrl
+        m = g.mark()
+        g.usbkey("aZ!", verb="usbtype")
+        g.usbkey("c+ctrl")
+        time.sleep(0.6)
+        check(ev(30, 1, 0, 97, m), "a: " + repr(g.since(m)[-300:]))
+        check(ev(44, 1, 1, 90, m) and ev(2, 1, 1, 33, m), "Z / ! with Shift")
+        check(ev(46, 1, 2, 99, m), "Ctrl+C: ch is the letter")
+        # Caps Lock: letters only; the lock shows in `kbd` and goes to the keyboard's LEDs
+        m = g.mark()
+        g.usbkey("caps_lock")
+        g.usbkey("b1", verb="usbtype")
+        time.sleep(0.5)
+        check(ev(48, 1, 0x20, 66, m) and ev(2, 1, 0x20, 49, m), "Caps Lock: " + repr(g.since(m)[-300:]))
+        out = g.cmd("kbd")
+        check(re.search(r"external: 1 keyboard, US layout \(auto\).*locks: num caps", out), f"kbd: {out!r}")
+        out = g.cmd("hid")
+        check(re.search(r"keyboard .*report.*LEDs$", out, re.M) and "failed" not in out, f"hid: {out!r}")
+        g.usbkey("caps_lock")
+        # key repeat (400 ms, then every 60 ms)
+        m = g.mark()
+        g.usbkey("x", verb="usbkey_down")
+        time.sleep(0.9)
+        g.usbkey("x", verb="usbkey_up")
+        time.sleep(0.3)
+        reps = len(re.findall(r"kbd: key code=45 action=2 ", g.since(m)))
+        check(3 <= reps <= 12 and ev(45, 0, 0, 0, m), f"repeat: {reps} repeats")
+        # launcher: F is a letter (jumps to Files), not Up
+        g.cmd("app launcher")
+        time.sleep(0.8)
+        m = g.mark()
+        g.usbkey("f")
+        time.sleep(0.4)
+        shot = ctx.artifact("keyboard-launcher-f.png")
+        g.shot(shot)
+        g.usbkey("ret")
+        check(g.wait(r"ui: app files started", 4, start=m), "F + Enter did not open Files")
+        # the Windows key alone: HOME; a tap that wakes the screen does only that
+        time.sleep(0.8)
+        out = g.cmd("power sleep")
+        check("state sleep" in out, f"power sleep: {out!r}")
+        m = g.mark()
+        g.usbkey("meta_l")
+        time.sleep(1.0)
+        out = g.cmd("power")
+        check(re.search(r"state +(active|dim)", out), f"the Windows key did not wake the screen: {out!r}")
+        check(not re.search(r"app launcher started", g.since(m)), "the waking tap went HOME")
+        m = g.mark()
+        g.usbkey("meta_l")
+        check(g.wait(r"ui: app launcher started", 4, start=m), "the Windows key did not go HOME")
+        check(ev(125, 1, 0x08, 0, m) and ev(125, 0, 0, 0, m), "Windows key events (Fn while held)")
+        # Terminal: Home edits the line (the app stays in front)
+        g.cmd("app terminal")
+        time.sleep(1.2)
+        m = g.mark()
+        g.usbkey("cho keyboard ok", verb="usbtype")
+        g.usbkey("home")
+        g.usbkey("e")
+        time.sleep(0.3)
+        g.usbkey("ret")
+        time.sleep(0.8)
+        check(not re.search(r"app launcher started", g.since(m)), "Home left the Terminal")
+        term = ctx.artifact("keyboard-terminal.png")
+        g.shot(term)
+        # JIS: auto switches on a JIS-only key; the setting forces a layout
+        m = g.mark()
+        g.usbkey("2+shift")
+        g.usbkey("ro")
+        g.usbkey("2+shift")
+        g.usbkey("bracket_left")
+        time.sleep(0.5)
+        check(ev(3, 1, 1, 64, m), "US: Shift+2 is @")
+        check(re.search(r"external keyboard layout: Japanese", g.since(m)), "auto did not pick JIS on Ro")
+        check(ev(89, 1, 0, 92, m) and ev(3, 1, 1, 34, m) and ev(26, 1, 0, 64, m),
+              "JIS: Ro is \\, Shift+2 is \", [ is @: " + repr(g.since(m)[-400:]))
+        g.cmd("cfg set input.ext_layout 1")
+        time.sleep(2.2)                          # the keyboard re-reads its settings every 2 s
+        m = g.mark()
+        g.usbkey("2+shift")
+        time.sleep(0.4)
+        check(ev(3, 1, 1, 64, m), "input.ext_layout=1: Shift+2 is @ again")
+        g.cmd("cfg set input.ext_layout 0")
+        # Settings > Keyboard shows the layout row
+        g.cmd("app settings")
+        time.sleep(1.0)
+        g.usbkey("k")                            # a letter jumps to Keyboard
+        time.sleep(0.3)
+        g.usbkey("ret")
+        time.sleep(0.8)
+        for name in ("down",) * 4:
+            g.usbkey(name)
+        time.sleep(0.5)
+        g.shot(ctx.artifact("keyboard-settings.png"))
+        # gone with a key held (host mode off: the driver's unplug path; QEMU's DWC2 cannot
+        # lose a device with a transfer queued): the key is released; back with `usbhost start`
+        g.cmd("app launcher")
+        time.sleep(0.6)
+        m = g.mark()
+        g.usbkey("y", verb="usbkey_down")
+        time.sleep(0.2)
+        g.cmd("usbhost stop", timeout=8, expect=r"host mode off")
+        check(g.wait(r"usb-hid: usb \d+: keyboard removed", 5, start=m), "no removal")
+        time.sleep(0.3)
+        check(ev(21, 0, 0, 0, m), "the held key was not released")
+        out = g.cmd("kbd")
+        check("external: 0 keyboards" in out, f"kbd after unplug: {out!r}")
+        g.usbkey("y", verb="usbkey_up")
+        m = g.mark()
+        g.cmd("usbhost start", timeout=8)
+        check(g.wait(r"usb-hid: usb \d+: .*Keyboard: keyboard", 8, start=m), "not back after usbhost start")
+        time.sleep(0.5)
+        m = g.mark()
+        g.usbkey("q")
+        time.sleep(0.4)
+        check(ev(16, 1, 0, 113, m), "typing after re-attach")
+        check(not g.faulted(), "guest fault")
+        return (f"LEDs, Shift/Ctrl/Caps, {reps} repeats, F jumps in the launcher, Windows = HOME (not on wake), Home in "
+                "Terminal, JIS auto + forced, keys released on stop, back after start")
+    finally:
+        g.stop()
+
+
 @test("mouse-lcd", "ui")
 def ui_mouse_lcd(ctx):
     """USB mouse behind a hub (like the Cardputer's USB-A port), no HDMI: the cursor on the LCD,

@@ -334,6 +334,17 @@ class Guest:
         if err:
             raise Fail(f"mouse {rest}: {err}")
 
+    def usbkey(self, rest, verb="usbkey"):
+        """czrun's USB keyboard verbs (needs extra={"usbkbd": "1"}): usbkey, usbkey_down, usbkey_up,
+        usbtype."""
+        err = self.emu.usbkey(verb, rest)
+        if err:
+            raise Fail(f"{verb} {rest}: {err}")
+
+    def qmp(self, cmd, args=None):
+        """A QMP command to QEMU (with --mouse / --usbkbd), e.g. device_del."""
+        return self.emu.qmp_cmd(cmd, args)
+
     def hdmi_plug(self, plugged):
         self.emu.u32(self.czrun.OFF_HEADER + self.czrun.HDR_HDMI_HPD, 1 if plugged else 0)
 

@@ -230,6 +230,13 @@ Additions by emu (old CLI and `Emu.push_event` unchanged):
   the HDMI mode with `--hdmi`, else 320x170; tablet only), `mouse abs X Y` (0..32767),
   `mouse down|up|click|dclick [left|right|middle]`, `mouse wheel N` (+ = up). QEMU's hub is full speed,
   so no split transactions happen in the emulator (they have a host test, usb-host.md).
+* `--usbkbd [PORT]` (default `1`) adds QEMU's `usb-kbd` (a boot keyboard with LEDs) the same way;
+  with `--mouse` too, both on their default ports, czrun puts a `usb-hub` on port 1 with the mouse
+  on 1.1 and the keyboard on 1.2. `usbkey KEY[+mods]` presses and releases a key (a QEMU qcode such
+  as `a`, `ret`, `esc`, `home`, `f5`, `kp_1`, `caps_lock`, `ro`, `yen`, `meta_l`, or one character;
+  mods `shift ctrl alt meta altgr`), `usbkey_down` / `usbkey_up` hold it (key repeat), `usbtype TEXT`
+  types like a US keyboard (`\n \t \b \e`). QEMU's DWC2 asserts when a device is removed with a
+  transfer queued, so `device_del` does not work for an unplug test (use `usbhost stop`).
 * Serial output is decoded as UTF-8 incrementally (multi-byte characters split across reads are kept).
 * czrun returns as soon as the guest powers off.
 

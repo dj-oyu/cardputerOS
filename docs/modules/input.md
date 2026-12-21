@@ -1,4 +1,4 @@
-# Input: built-in keyboard (drivers/input)
+# Input: built-in keyboard and USB keyboards (drivers/input)
 
 ## Key layout (user manual)
 
@@ -88,9 +88,10 @@ What media, volume and brightness keys do is up to the system and the apps.
 | `drivers/input/kbd_core.c/.h` | portable: the three overlay keymaps (verbatim), Sym-layer symbol table (vendor `.map`), Unicode/US-layout translation, Sym/Shift/Fn state machine (vendor `tca8418_fsm.c` behaviour, reimplemented), Ctrl/Alt, key repeat, LED modes + state change reporting |
 | `drivers/input/keyboard.c` | "kbd" thread owning the core; queue fed by `cz_keyboard_matrix_event()` (any context), cz_timer expiries and the TCA8418 IRQ; LEDs via `cz_ioe_led_mode()` (cz/board_ioe.h); `cz_keyboard_set_leds()`; settings; PM sleep hook; shell command `kbd` |
 | `drivers/input/tca8418.c` | TCA8418 driver (CZ_PLATFORM_HW only): reset pulse via m5ioe1 offset 2 (pinctrl "IO3", active low) with fallbacks for other wirings, keypad 5x10 setup, debounce, FIFO + interrupt, GPIO27 pull-up + falling-edge IRQ, FIFO drain, overflow recovery |
+| `drivers/input/hidkbd.c/.h` | portable: external (USB HID) keyboards. HID usage → key code table (keyboard and consumer pages), US and Japanese (JIS) characters, shared Shift/Ctrl/Alt/Windows state, Caps/Num/Scroll Lock, keypad, key repeat. See "External keyboards" below |
 | `drivers/input/pv_input.c` | PV keyboard: `CZPV_EV_MATRIX` → `cz_keyboard_matrix_event` (same path as HW), `CZPV_EV_KEY` passed through, `CZPV_EV_BUTTON` Esc/Tab → matrix (4,0)/(4,9), other buttons (POWER…) passed through |
-| `include/cz/input_kbd.h` | layer state + LED modes (`cz_keyboard_get_state`), state listeners (status bar), `cz_keyboard_reset`, stats |
-| `include/cz/keys.h` | (additive) notes on what the keyboard reports + `cz_key_is_modifier()` |
+| `include/cz/input_kbd.h` | layer state + LED modes (`cz_keyboard_get_state`), state listeners (status bar, the USB HID driver's lock LEDs), `cz_keyboard_reset`, stats; `cz_keyboard_hid_usage` / `cz_keyboard_hid_attach` for keyboard drivers |
+| `include/cz/keys.h` | (additive) notes on what the keyboard reports + `cz_key_is_modifier()`; the full-size keyboard codes (right Ctrl/Alt, Meta, keypad Enter, Yen, ...); `cz_key_event_t.src` (`CZ_KEY_SRC_EXT` for USB keyboards) |
 
 ### Event conventions (cz_key_event_t)
 * Letters/digits: US codes, `ch` after Shift/Caps. `mods`: CZ_MOD_SHIFT (Aa held/one-shot),
@@ -102,6 +103,36 @@ What media, volume and brightness keys do is up to the system and the apps.
 * Modifier keys (LEFTSHIFT, CZ_KEY_SYM, CZ_KEY_FN, LEFTCTRL, LEFTALT) produce
   press/release events with ch = 0 (mods = state after the change).
 * CZ_KEY_REPEAT events repeat the press event (same code/ch/mods).
+
+### External keyboards (USB)
+A keyboard driver (`drivers/usb/usbh/usbh_hid.c`, [usb-host.md](usb-host.md)) reports key transitions
+as HID usages (`page << 16 | id`; keyboard page 0x07 with the modifiers 0xE0–0xE7, consumer page 0x0C)
+through `cz_keyboard_hid_usage()`, and keyboards coming and going through `cz_keyboard_hid_attach(on,
+country)`. Both are IRQ-safe and only queue: the "kbd" thread runs `hidkbd.c`, so all keyboard state
+stays in one thread.
+
+| Topic | Behaviour |
+|---|---|
+| Events | `cz_key_event_t` like the built-in keyboard's, with `src = CZ_KEY_SRC_EXT`. `code` is the key pressed (Linux numbering), `ch` the layout's character after Shift and Caps Lock (letters only); Ctrl+letter: `ch` = the letter. Modifier and lock keys send press/release with `ch` 0 and the new mods; a release repeats the press's code and mods with `ch` 0 |
+| Modifiers | Shift, Ctrl, Alt (left or right; AltGr is Alt). The Windows / Command keys (`CZ_KEY_LEFTMETA` / `RIGHTMETA`) are Fn (`CZ_MOD_FN`), and while one is held keys type nothing (`ch` 0): Windows + Esc is Fn+Esc. The UI takes one pressed and released with nothing in between as HOME (below) |
+| Locks | Caps Lock (`CZ_MOD_CAPS`), Num Lock (on at start), Scroll Lock: one state for all external keyboards, kept over unplugging and sleep. `cz_kbd_state_t.ext_leds`; the state listeners hear a change and `usbh_hid.c` sends the LEDs |
+| Keypad | Reported as the main keys: with Num Lock digits and `.` (`CZ_KEY_1`… with `ch`), without it End/Down/Page Down/Left/Right/Home/Up/Page Up/Insert/Delete; `/ * - + =` and Enter always (`CZ_KEY_ENTER`, `\r`). Shift does not change them |
+| Media | Consumer page: Play/Pause (also Play, Pause), next/previous track, stop, mute, volume ±, brightness ±; keyboard page mute/volume too |
+| Layout | `input.ext_layout`: 0 auto, 1 US, 2 Japanese (JIS: `" & ' ( )` on Shift+2/6/7/8/9, `^ ~`, `@ \``, `[ {`, `] }`, `; +`, `: *`, `¥` and `ろ` give `\`, 半角/全角 is `CZ_KEY_ZENKAKUHANKAKU` without `ch`). Auto picks JIS when an attached keyboard's HID descriptor has country code 15 or once a JIS-only key (Ro, Yen, Henkan, Muhenkan, Katakana/Hiragana) is pressed, until the last keyboard goes. Read with the repeat settings (every 2 s at most, and when a keyboard comes) |
+| Repeat | The same settings as the built-in keyboard. The last key pressed repeats (modifiers and locks do not); it stops when that key is released |
+| Several keyboards | A key held on two keyboards is one press and one release; up to 16 keys at once (more are ignored) |
+| Reset | `cz_keyboard_reset()` (display sleep) and the last keyboard going release every held key and modifier |
+
+What the UI does with `CZ_KEY_SRC_EXT` (`gui/ui/ui.c`, `gui/ui/wm.c`): F/Z/X/C are never turned into
+arrows (the keyboard has arrow keys; a letter jumps in lists and the launcher), `CZ_KEY_HOME`
+goes to the foreground app instead of HOME (Home = line start in the Terminal), and a Windows key
+pressed and released with no other key or Shift/Ctrl/Alt in between is HOME. The UI's input thread
+decides that after the power manager's input hook, which swallows the key that wakes the screen:
+a tap that only wakes it does nothing more.
+
+`kbd` prints a line for the external keyboards (count, layout, events, mods, locks). `kbd log on`
+logs every key event as the UI takes it from the input queue (`kbd: key code=.. action=.. mods=..
+ch=.. src=..`), for tests and for checking a keyboard on the device.
 
 ### LEDs
 Driven through the m5ioe1 LED-mode registers (`cz_ioe_led_mode(CZ_IOE_KLED_SYM/CAPS/FN, mode)`,
@@ -121,7 +152,11 @@ low after draining, backs off to 500 ms and stops after 40 tries.
 
 ### Tests
 ```sh
-tests/host/input/run.sh          # host: test_kbd (325 checks), test_tca8418 (73 checks, fake chip)
+tests/host/input/run.sh          # host: test_kbd (325 checks), test_tca8418 (73 checks, fake chip),
+                                 # test_hidkbd (138 checks: usage table, US / JIS characters, Shift,
+                                 # Ctrl, Caps / Num / Scroll Lock, keypad, Windows = Fn, repeat,
+                                 # two keyboards, too many keys, reset)
+python3 tests/integration/run_all.py -B build/<task> -k ui.keyboard   # QEMU usb-kbd end to end
 touch drivers/input/*.c && python3 tools/build.py -B build/input -j4 -D CZ_SELFTEST_INPUT
 python3 tests/host/input/qemu_kbd_test.py    # QEMU: 26 checks with real timers (hold, one-shot
                                              # after 300 ms, caps, sym, fn, ctrl/alt, repeat, side buttons,
@@ -141,6 +176,9 @@ Note: build.py does not rebuild on `-D` changes, touch the sources.
 * Shell command `kbd` (`kbd`, `kbd matrix R C [down|up]`, `kbd reset`, `kbd leds S C F`) needs
   the shell module.
 * PV `CZPV_EV_KEY` events (host keyboard) bypass layers and repeat by design.
+* External keyboards: no Japanese input method (変換 / 無変換 / 半角/全角 are reported, nothing
+  types); no layouts other than US and JIS; F13–F24, the Power / Sleep keys and the system-control
+  collection are not reported. Not tried on the device yet (QEMU's usb-kbd only).
 
 ## Hardware bring-up checklist
 Review of 2026-12-19 against `cardputerzero-v5-overlay.dts` (fragment@1/2), `tca8418_keypad_m5stack.c`,

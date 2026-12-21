@@ -70,6 +70,13 @@ Script commands (separated by ';' or newlines, via --run or --script FILE):
         | mouse wheel <n>    (--mouse) USB mouse / tablet input through QMP: relative motion,
                        a position in screen pixels (the HDMI mode with --hdmi, else the LCD's
                        320x170; tablet only), raw 0..32767 axes, buttons, wheel detents (+ = up)
+  usbkey <KEY>[+mods]  (--usbkbd) press+release a key of the USB keyboard: a QEMU qcode (a, 1, ret,
+                       esc, tab, spc, backspace, up, home, f5, kp_1, caps_lock, num_lock, ro, yen,
+                       henkan, meta_l, ...) or one character; mods shift, ctrl, alt, meta, altgr:
+                       usbkey c+ctrl, usbkey 2+shift
+  usbkey_down <KEY>[+mods] / usbkey_up <KEY>[+mods]   hold / release it (key repeat)
+  usbtype <text>       (--usbkbd) type text on the USB keyboard as a US keyboard would
+                       (\\n = Enter, \\t = Tab, \\b = Backspace, \\e = Esc)
   hshot <file.png> [scale]   screenshot of the HDMI output (QEMU's frame buffer); scale may be
                        a fraction (0.5 halves it); black when the output is off
   quit
@@ -78,6 +85,9 @@ announce them (CZPV_F_IMU / CZPV_F_CAMERA) and `imu` / `camera` script verbs do 
 Mouse (--mouse [rel|tablet][@PORT], default tablet@1): QEMU's usb-mouse (relative) or usb-tablet
 (absolute) on the guest's USB host port (PORT 1, or 1.2 behind a hub from --qemu-arg); the
 guest's HID driver binds it.  Input goes through QEMU's QMP socket (input-send-event).
+USB keyboard (--usbkbd [PORT], default 1): QEMU's usb-kbd (a boot keyboard) on the guest's USB host
+port; with --mouse as well (both on their default ports) a usb-hub goes on port 1 with the mouse
+on 1.1 and the keyboard on 1.2.  `usbkey` / `usbtype` drive it through QMP.
 HDMI (--hdmi [WxH], default 1920x1080): the guest sees a monitor on the HDMI port
 (CZPV_F_HDMI) and scans its desktop out of QEMU's bcm2835 frame buffer; `hshot` saves it.
 --hdmi-unplugged starts with the cable out (`hdmi plug` later).
@@ -205,7 +215,7 @@ def parse_key(spec):
     return code, m, ord(ch)
 
 
-QUOTABLE = ("serial", "type", "pvcon")
+QUOTABLE = ("serial", "type", "pvcon", "usbtype")
 
 
 def split_script(script):
@@ -322,6 +332,7 @@ class Emu:
         self.qmp = None
         self.qmp_path = None
         self.mouse_buttons = set()
+        self.usbkbd_held = []
         import czsensors                                       # simulated IMU + camera
         self.sensors = czsensors.Sensors(self, lite=args.lite)
 
@@ -371,18 +382,26 @@ class Emu:
                "-serial", "stdio", "-serial", "null"]
         if a.sd:
             cmd += ["-drive", f"if=sd,format=raw,file={a.sd}"]
+        usb_devs = []
         if a.mouse:
             kind, _, port = a.mouse.partition("@")
             dev = {"rel": "usb-mouse", "mouse": "usb-mouse", "tablet": "usb-tablet"}.get(kind)
             if not dev:
                 raise SystemExit(f"czrun: --mouse {a.mouse}: rel or tablet")
+            usb_devs.append([dev, "czmouse", port or "1"])
+        if a.usbkbd:
+            usb_devs.append(["usb-kbd", "czkbd", a.usbkbd])
+        if len(usb_devs) == 2 and all(d[2] == "1" for d in usb_devs):
+            # one root port: put both behind a hub
+            usb_devs = [["usb-hub", "czhub", "1"]] + [[d[0], d[1], f"1.{i + 1}"] for i, d in enumerate(usb_devs)]
+        if usb_devs:
             self.qmp_path = os.path.join(self.tmpdir, "qmp.sock")
             cmd += ["-qmp", f"unix:{self.qmp_path},server=on,wait=off"]
         if a.gdb:
             cmd += ["-s", "-S"]
         cmd += a.qemu_arg
-        if a.mouse:                                           # after a hub from --qemu-arg
-            cmd += ["-device", f"{dev},id=czmouse,port={port or '1'}"]
+        for dev, ident, port in usb_devs:                     # after a hub from --qemu-arg
+            cmd += ["-device", f"{dev},id={ident},port={port}"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE)
         # watchdog in its own session: kills QEMU if czrun dies without cleaning up (SIGKILL)
         me, q = os.getpid(), self.proc.pid
@@ -737,6 +756,68 @@ class Emu:
         self.qmp_cmd("input-send-event", {"events": ev})
         return None
 
+    # ---- USB keyboard through QMP (--usbkbd) --------------------------------
+    US_SHIFTED = {'!': '1', '@': '2', '#': '3', '$': '4', '%': '5', '^': '6', '&': '7', '*': '8', '(': '9',
+                  ')': '0', '_': 'minus', '+': 'equal', '{': 'bracket_left', '}': 'bracket_right', '|': 'backslash',
+                  ':': 'semicolon', '"': 'apostrophe', '~': 'grave_accent', '<': 'comma', '>': 'dot', '?': 'slash'}
+    US_PLAIN = {'-': 'minus', '=': 'equal', '[': 'bracket_left', ']': 'bracket_right', '\\': 'backslash',
+                ';': 'semicolon', "'": 'apostrophe', '`': 'grave_accent', ',': 'comma', '.': 'dot', '/': 'slash',
+                ' ': 'spc', '\n': 'ret', '\r': 'ret', '\t': 'tab', '\b': 'backspace', '\x1b': 'esc'}
+    QMOD = {"shift": "shift", "ctrl": "ctrl", "alt": "alt", "meta": "meta_l", "altgr": "alt_r",
+            "shift_r": "shift_r", "ctrl_r": "ctrl_r", "meta_r": "meta_r"}
+
+    def _qkeys(self, events):
+        self.qmp_cmd("input-send-event", {"events": [
+            {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": q}}} for q, down in events]})
+
+    def _char_qcode(self, c):
+        if c.isalpha() and c.isascii():
+            return c.lower(), c.isupper()
+        if c.isdigit():
+            return c, False
+        if c in self.US_SHIFTED:
+            return self.US_SHIFTED[c], True
+        if c in self.US_PLAIN:
+            return self.US_PLAIN[c], False
+        return None, False
+
+    def usbkey(self, verb, rest):
+        if not self.args.usbkbd:
+            return "needs --usbkbd"
+        if verb == "usbtype":
+            for c in decode_escapes(rest):
+                q, sh = self._char_qcode(c)
+                if not q:
+                    return f"cannot type {c!r} on a US keyboard"
+                self._qkeys(([("shift", True)] if sh else []) + [(q, True)])
+                time.sleep(0.03)
+                self._qkeys([(q, False)] + ([("shift", False)] if sh else []))
+                time.sleep(0.03)
+            return None
+        name, *mods = rest.strip().split("+")
+        if not name and mods:                                 # "usbkey +" / "usbkey ++shift"
+            name, mods = "+", mods[1:]
+        if len(name) == 1 and not name.isalnum():
+            q, sh = self._char_qcode(name)
+            if not q:
+                return f"unknown key {name!r}"
+            name = q
+            if sh:
+                mods.append("shift")
+        else:
+            name = name.lower()
+        try:
+            qm = [self.QMOD[m.lower()] for m in mods]
+        except KeyError as e:
+            return f"unknown modifier {e}"
+        if verb in ("usbkey", "usbkey_down"):
+            self._qkeys([(m, True) for m in qm] + [(name, True)])
+        if verb == "usbkey":
+            time.sleep(0.05)
+        if verb in ("usbkey", "usbkey_up"):
+            self._qkeys([(name, False)] + [(m, False) for m in reversed(qm)])
+        return None
+
     def finish(self):
         self.stop = True
         if self.proc and self.proc.poll() is None:
@@ -785,7 +866,8 @@ def run_script(emu, script, timeout):
     mark = 0          # log position at the last input/control command (for waitnew)
     for cmd, rest in steps:
         if cmd in ("type", "key", "key_down", "key_up", "matrix", "matrix_down", "matrix_up", "serial",
-                   "serialhex", "pvcon", "battery", "power", "host", "ap_down", "ap_up", "link"):
+                   "serialhex", "pvcon", "battery", "power", "host", "ap_down", "ap_up", "link",
+                   "usbkey", "usbkey_down", "usbkey_up", "usbtype"):
             with emu.log_lock:
                 mark = len(emu.log)
         if cmd in ("wait", "waitnew"):
@@ -877,6 +959,14 @@ def run_script(emu, script, timeout):
             if err:
                 print(f"\n[czrun] FAIL: mouse {err}")
                 return 1
+        elif cmd in ("usbkey", "usbkey_down", "usbkey_up", "usbtype"):
+            try:
+                err = emu.usbkey(cmd, rest)
+            except (OSError, ValueError) as e:
+                err = str(e)
+            if err:
+                print(f"\n[czrun] FAIL: {cmd} {err}")
+                return 1
         elif cmd in ("imu", "camera"):
             err = emu.sensors.script(cmd, rest)
             if err:
@@ -911,6 +1001,9 @@ def main():
     ap.add_argument("--hdmi-unplugged", action="store_true", help="--hdmi, but the cable is out at boot")
     ap.add_argument("--mouse", nargs="?", const="tablet", default=None, metavar="rel|tablet[@PORT]",
                     help="a USB mouse (rel) or tablet on the USB host port (default tablet@1); `mouse` drives it")
+    ap.add_argument("--usbkbd", nargs="?", const="1", default=None, metavar="PORT",
+                    help="a USB keyboard (QEMU usb-kbd) on the USB host port (default 1); `usbkey` / `usbtype` "
+                         "drive it")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--gdb", action="store_true", help="wait for gdb on :1234")
     ap.add_argument("--qemu", default="qemu-system-aarch64")

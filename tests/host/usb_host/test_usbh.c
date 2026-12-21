@@ -768,6 +768,155 @@ static void t_hid(void)
           r.dy == 127 && r.wheel == 0, "boot decode dx %d dy %d", r.dx, r.dy);
 }
 
+/* ---- HID keyboards (usbh_hidparse.c) ------------------------------------------ */
+#define KU(id) (0x070000u | (id))
+#define CU(id) (0x0C0000u | (id))
+static struct { u32 usage; bool pressed; } kev[64];
+static int nkev;
+static void key_cb(u32 usage, bool pressed, void *arg)
+{
+    (void)arg;
+    if (nkev < 64) {
+        kev[nkev].usage = usage;
+        kev[nkev].pressed = pressed;
+        nkev++;
+    }
+}
+
+static void t_hid_keys(void)
+{
+    /* the boot keyboard descriptor (HID 1.11 appendix B.1), as QEMU's usb-kbd
+     * sends it: modifiers, a reserved byte, LEDs (5 + 3 padding), 6 keys */
+    static const u8 bootkbd[] = {
+        0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x75, 0x01, 0x95, 0x08, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7,
+        0x15, 0x00, 0x25, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01, 0x95, 0x05, 0x75, 0x01,
+        0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06,
+        0x75, 0x08, 0x15, 0x00, 0x25, 0xff, 0x05, 0x07, 0x19, 0x00, 0x29, 0xff, 0x81, 0x00, 0xc0,
+    };
+    usbh_hid_keys_t k;
+    usbh_hid_keystate_t st;
+    usbh_hid_ptr_t m;
+    CHECK(usbh_hid_parse_keys(bootkbd, sizeof(bootkbd), &k) == 0, "boot keyboard parses");
+    CHECK(usbh_hid_parse_pointer(bootkbd, sizeof(bootkbd), &m) == -CZ_ENOENT, "no pointer in a keyboard");
+    CHECK(k.n == 2 && k.keyboard && !k.uses_ids && !k.f[0].array && k.f[0].bit == 0 && k.f[0].count == 8 &&
+              k.f[0].usage == KU(0xE0) && k.f[1].array && k.f[1].bit == 16 && k.f[1].count == 6 &&
+              k.f[1].size == 8 && k.f[1].lmax == 255 && k.f[1].usage == KU(0),
+          "boot layout: %u fields, f1 bit %u count %u lmax %d", k.n, k.f[1].bit, k.f[1].count, k.f[1].lmax);
+    CHECK(k.max_report_bits == 64 && k.leds && k.led_bit[0] == 0 && k.led_bit[1] == 1 && k.led_bit[2] == 2 &&
+              k.led_report_bits == 8, "boot LEDs: bits %u %u %u, report %u", k.led_bit[0], k.led_bit[1],
+          k.led_bit[2], k.led_report_bits);
+    usbh_hid_keys_t kb;
+    usbh_hid_boot_keyboard(&kb);
+    CHECK(kb.n == 2 && kb.f[0].bit == k.f[0].bit && kb.f[1].bit == k.f[1].bit && kb.f[1].count == 6 &&
+              kb.max_report_bits == 64 && kb.leds && kb.led_report_bits == 8, "boot protocol layout = descriptor");
+
+    memset(&st, 0, sizeof(st));
+    nkev = 0;
+    const u8 r1[8] = { 0x02, 0, 0x04 };                 /* left shift + a */
+    CHECK(usbh_hid_keys_report(&k, &st, r1, 8, key_cb, NULL) && nkev == 2 && kev[0].usage == KU(0xE1) &&
+              kev[0].pressed && kev[1].usage == KU(0x04) && kev[1].pressed, "shift first, then a (%d)", nkev);
+    nkev = 0;
+    const u8 r2[8] = { 0x00, 0, 0x04, 0x05 };           /* shift up, a held, b down */
+    CHECK(usbh_hid_keys_report(&k, &st, r2, 8, key_cb, NULL) && nkev == 2 && kev[0].usage == KU(0xE1) &&
+              !kev[0].pressed && kev[1].usage == KU(0x05) && kev[1].pressed, "shift released, b pressed");
+    nkev = 0;
+    const u8 roll[8] = { 0x00, 0, 1, 1, 1, 1, 1, 1 };   /* ErrorRollOver */
+    CHECK(usbh_hid_keys_report(&k, &st, roll, 8, key_cb, NULL) && nkev == 0 && st.n == 2, "rollover: no change");
+    const u8 r3[8] = { 0x10, 0, 0x05 };                 /* right ctrl down, a up */
+    CHECK(usbh_hid_keys_report(&k, &st, r3, 8, key_cb, NULL) && nkev == 2 && kev[0].usage == KU(0x04) &&
+              !kev[0].pressed && kev[1].usage == KU(0xE4) && kev[1].pressed, "a up, right ctrl down");
+    nkev = 0;
+    const u8 r4[8] = { 0x10, 0, 0x05, 0x05 };           /* the same key twice: once */
+    CHECK(usbh_hid_keys_report(&k, &st, r4, 8, key_cb, NULL) && nkev == 0, "duplicate entry");
+    const u8 r5[3] = { 0x10, 0, 0x05 };                 /* a short report: the rest is empty */
+    CHECK(usbh_hid_keys_report(&k, &st, r5, 3, key_cb, NULL) && nkev == 0, "short report");
+    usbh_hid_keys_release_all(&st, key_cb, NULL);
+    CHECK(nkev == 2 && kev[0].usage == KU(0x05) && !kev[0].pressed && kev[1].usage == KU(0xE4) &&
+              !kev[1].pressed && st.n == 0, "unplug: keys, then modifiers");
+    u8 led[8];
+    CHECK(usbh_hid_led_report(&k, 3, led, sizeof(led)) == 1 && led[0] == 3, "LED report: num + caps");
+    CHECK(usbh_hid_led_report(&k, 4, led, sizeof(led)) == 1 && led[0] == 4, "LED report: scroll");
+
+    /* the combo receiver above: its keyboard (report 1, no reserved byte) */
+    static const u8 combo_kbd[] = {
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+        0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF,
+        0x00, 0x05, 0x07, 0x19, 0x00, 0x2A, 0xFF, 0x00, 0x81, 0x00, 0xC0,
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01,
+        0x29, 0x03, 0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x05, 0x81, 0x01,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06,
+        0xC0, 0xC0,
+    };
+    CHECK(usbh_hid_parse_keys(combo_kbd, sizeof(combo_kbd), &k) == 0 && k.uses_ids && k.n == 2 &&
+              k.f[0].report_id == 1 && k.f[1].bit == 8 && k.f[1].report_id == 1 && !k.leds &&
+              k.max_report_bits == 56, "combo keyboard: bits %u", k.max_report_bits);
+    CHECK(usbh_hid_parse_pointer(combo_kbd, sizeof(combo_kbd), &m) == 0 && m.report_id == 2, "and its mouse");
+    memset(&st, 0, sizeof(st));
+    nkev = 0;
+    const u8 c1[8] = { 1, 0x01, 0x06 };                 /* ctrl + c */
+    CHECK(usbh_hid_keys_report(&k, &st, c1, 8, key_cb, NULL) && nkev == 2 && kev[1].usage == KU(0x06),
+          "combo: ctrl+c");
+    nkev = 0;
+    const u8 c2[4] = { 2, 0x01, 0x05, 0xFB };           /* the mouse's report */
+    CHECK(!usbh_hid_keys_report(&k, &st, c2, 4, key_cb, NULL) && nkev == 0 && st.n == 2, "mouse report: not keys");
+    CHECK(usbh_hid_led_report(&k, 3, led, sizeof(led)) == 0, "no LEDs: no report");
+
+    /* an n-key rollover keyboard (report 1: modifiers + a 120-key bitmap,
+     * LEDs), consumer keys as an array (report 3) and as bits (report 4) */
+    static const u8 nkro[] = {
+        0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00,
+        0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x19, 0x00, 0x29, 0x77, 0x95, 0x78, 0x81, 0x02,
+        0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x95, 0x05, 0x91, 0x02, 0x95, 0x03, 0x91, 0x01, 0xC0,
+        0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x03, 0x15, 0x00, 0x26, 0x9C, 0x02, 0x19, 0x00, 0x2A,
+        0x9C, 0x02, 0x75, 0x10, 0x95, 0x02, 0x81, 0x00, 0xC0,
+        0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x04, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x04,
+        0x09, 0xE9, 0x09, 0xEA, 0x09, 0xE2, 0x09, 0xCD, 0x81, 0x02, 0x95, 0x04, 0x81, 0x01, 0xC0,
+    };
+    CHECK(usbh_hid_parse_keys(nkro, sizeof(nkro), &k) == 0, "nkro parses");
+    /* the consumer bits: Vol+ Vol- (consecutive usages: one field), Mute, Play/Pause */
+    CHECK(k.uses_ids && k.keyboard && k.n == 6 && k.f[1].bit == 8 && k.f[1].count == 120 && !k.f[1].array &&
+              k.f[2].report_id == 3 && k.f[2].array && k.f[2].size == 16 && k.f[2].lmax == 0x29C &&
+              k.f[3].report_id == 4 && k.f[3].usage == CU(0xE9) && k.f[3].count == 2 &&
+              k.f[4].usage == CU(0xE2) && k.f[4].bit == 2 && k.f[5].usage == CU(0xCD) && k.f[5].bit == 3,
+          "nkro fields: n %u f1 %u/%u f2 id %u", k.n, k.f[1].bit, k.f[1].count, k.f[2].report_id);
+    CHECK(k.max_report_bits == 128 && k.leds && k.led_id == 1 && k.led_bit[1] == 1 && k.led_report_bits == 8,
+          "nkro: report bits %u, LEDs id %u", k.max_report_bits, k.led_id);
+    memset(&st, 0, sizeof(st));
+    nkev = 0;
+    u8 n1[17] = { 1 };
+    put_bits(n1 + 1, 8 + 0x04, 1, 1);                   /* a */
+    put_bits(n1 + 1, 8 + 0x2C, 1, 1);                   /* space */
+    put_bits(n1 + 1, 8 + 0x50, 1, 1);                   /* left */
+    put_bits(n1 + 1, 1, 1, 1);                          /* left shift */
+    CHECK(usbh_hid_keys_report(&k, &st, n1, 17, key_cb, NULL) && nkev == 4 && kev[0].usage == KU(0xE1) &&
+              kev[1].usage == KU(0x04) && kev[2].usage == KU(0x2C) && kev[3].usage == KU(0x50),
+          "nkro bitmap: %d keys", nkev);
+    nkev = 0;
+    const u8 v1[5] = { 3, 0xE9, 0x00, 0xCD, 0x00 };     /* volume up + play/pause */
+    CHECK(usbh_hid_keys_report(&k, &st, v1, 5, key_cb, NULL) && nkev == 2 && kev[0].usage == CU(0xE9) &&
+              kev[1].usage == CU(0xCD) && st.n == 6, "consumer array");
+    nkev = 0;
+    const u8 v2[5] = { 3, 0, 0, 0, 0 };
+    CHECK(usbh_hid_keys_report(&k, &st, v2, 5, key_cb, NULL) && nkev == 2 && !kev[0].pressed && st.n == 4,
+          "consumer array released; the keyboard's keys stay");
+    nkev = 0;
+    const u8 b1[2] = { 4, 0x04 };                       /* mute bit */
+    CHECK(usbh_hid_keys_report(&k, &st, b1, 2, key_cb, NULL) && nkev == 1 && kev[0].usage == CU(0xE2) &&
+              kev[0].pressed, "consumer bits: mute");
+    CHECK(usbh_hid_led_report(&k, 2, led, sizeof(led)) == 2 && led[0] == 1 && led[1] == 2, "LED report with an ID");
+
+    /* nothing to type: a mouse, a vendor page; a cut descriptor */
+    static const u8 mouse_only[] = {
+        0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03,
+        0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06,
+        0x05, 0x0C, 0x0A, 0x38, 0x02, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
+    };
+    CHECK(usbh_hid_parse_keys(mouse_only, sizeof(mouse_only), &k) == -CZ_ENOENT, "a mouse has no keys (AC Pan)");
+    CHECK(usbh_hid_parse_keys(bootkbd, 15, &k) == -CZ_EINVAL, "cut before any key");
+    CHECK(usbh_hid_parse_keys(nkro, sizeof(nkro) - 3, &k) == 0 && k.n >= 3, "a cut tail after keys");
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -776,6 +925,7 @@ int main(int argc, char **argv)
     t_ecm_bind();
     t_ecm_notifications();
     t_hid();
+    t_hid_keys();
     printf("usb_host: %d checks, %d failed\n", n_checks, n_fail);
     return n_fail ? 1 : 0;
 }

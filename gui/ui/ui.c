@@ -677,7 +677,8 @@ bool cz_ui_nav_keys_active(void)
 
 /* Arrows without Fn (see cz_ui_set_text_input): F Z X C, the inverted T of the
  * Fn layer, become Up Left Down Right.  Decided at the press; the repeats and
- * the release of that key follow the decision even if the mode changed. */
+ * the release of that key follow the decision even if the mode changed.  An
+ * external keyboard (CZ_KEY_SRC_EXT) has arrow keys: its letters stay letters. */
 static const u16 nav_from[4] = { CZ_KEY_F, CZ_KEY_Z, CZ_KEY_X, CZ_KEY_C };
 static const u16 nav_to[4] = { CZ_KEY_UP, CZ_KEY_LEFT, CZ_KEY_DOWN, CZ_KEY_RIGHT };
 static u8 nav_latched;                 /* bit i: nav_from[i] is down as an arrow */
@@ -690,7 +691,8 @@ static void nav_remap(cz_key_event_t *ev)
     if (i == 4)
         return;
     if (ev->action == CZ_KEY_PRESSED) {
-        bool plain = !(ev->mods & (CZ_MOD_SHIFT | CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_SYM | CZ_MOD_FN));
+        bool plain = !(ev->mods & (CZ_MOD_SHIFT | CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_SYM | CZ_MOD_FN)) &&
+                     ev->src != CZ_KEY_SRC_EXT;
         if (plain && cz_ui_nav_keys_active())
             nav_latched |= (u8)(1u << i);
         else
@@ -704,12 +706,38 @@ static void nav_remap(cz_key_event_t *ev)
         nav_latched &= (u8)~(1u << i);
 }
 
+/* The Home key of an external keyboard is an editing key (line start, first
+ * item) for the app: HOME is Fn+Esc there too, or the Windows key alone
+ * (ext_meta_tap). */
 static bool is_global_code(const cz_key_event_t *ev)
 {
-    return ev->code == CZ_KEY_HOME || ev->code == CZ_KEY_BRIGHTNESSUP ||
+    return (ev->code == CZ_KEY_HOME && ev->src != CZ_KEY_SRC_EXT) || ev->code == CZ_KEY_BRIGHTNESSUP ||
            ev->code == CZ_KEY_BRIGHTNESSDOWN || ev->code == CZ_KEY_VOLUMEUP ||
            ev->code == CZ_KEY_VOLUMEDOWN || ev->code == CZ_KEY_MUTE ||
            (ev->code == CZ_KEY_ESC && (ev->mods & CZ_MOD_FN));
+}
+
+/* An external keyboard's Windows / Command key pressed and released with no
+ * other key or modifier in between is HOME.  Decided here, after the power
+ * manager's input hook: a tap that only woke the screen never arrives. */
+static bool meta_tap;
+
+static bool ext_meta_tap(const cz_key_event_t *ev)
+{
+    bool meta = ev->src == CZ_KEY_SRC_EXT && (ev->code == CZ_KEY_LEFTMETA || ev->code == CZ_KEY_RIGHTMETA);
+    if (!meta) {
+        if (ev->action != CZ_KEY_RELEASED)
+            meta_tap = false;                    /* another key (or its repeat) */
+        return false;
+    }
+    if (ev->action == CZ_KEY_PRESSED) {
+        meta_tap = !(ev->mods & (CZ_MOD_SHIFT | CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_SYM));
+        return false;
+    }
+    if (ev->action != CZ_KEY_RELEASED || !meta_tap || (ev->mods & CZ_MOD_FN))
+        return false;                            /* the other Windows key is still down */
+    meta_tap = false;
+    return true;
 }
 
 /* CZ_APP_F_RAW_HOME: the keyboard's Fn+K goes to the app; the release follows
@@ -800,6 +828,8 @@ static void input_thread(void *arg)
         if (ev.action == CZ_KEY_PRESSED)
             ui_pointer_key();
         nav_remap(&ev);
+        if (ext_meta_tap(&ev))
+            ui_post(UI_MF_HOME);                 /* the release itself still goes on */
         if (handle_global(&ev))
             continue;
         if (wm_active() && wm_handle_key(&ev))
