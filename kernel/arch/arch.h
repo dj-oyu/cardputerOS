@@ -28,6 +28,14 @@ void cz_mmu_apply_layout(void);
 void cz_irq_dispatch(void);
 void cz_fiq_dispatch(void);
 void cz_exception_fatal(struct cz_regs *r, int kind);
+/* Core 0 reports an exception taken on worker core `core` and panics. */
+void cz_exception_fatal_core(struct cz_regs *r, int core);
+
+/* Worker cores (kernel/core/smp.c, boot.S).  boot.S reads this with the MMU off. */
+struct cz_smp_boot { u64 mair, tcr, ttbr0, sctlr; };
+/* Point the firmware's spin table entries of cores 1..ncores-1 at entry and
+ * wake them. */
+void cz_mmu_release_cores(u64 entry, int ncores);
 
 /* kernel/core internal */
 void cz_console_init(void);
@@ -60,12 +68,22 @@ uintptr_t cz_arm_ram_size(void);
 void cz__panic_screen(const char *msg, const char *thread);
 int  cz__display_panic_flush(const u16 *fb);   /* kernel/hal */
 /* Boot stacks (linker): 4 x 64 KiB.  Layout from __stack_bottom:
- *   +0x00000..+0x20000  unused
+ *   +0x00000..+0x1E000  worker cores 1-3, 0xA000 each: exception stack
+ *                       (0x2000), canary, thread stack (kernel/core/smp.c)
+ *   +0x1E000..+0x20000  unused
  *   +0x20000..+0x30000  boot ("init") thread stack (SP_EL0)
  *   +0x30000..+0x40000  exception stack (SP_EL1)                         */
 #define CZ_BOOT_STACK_OFF   0x20000u
 #define CZ_EXC_STACK_OFF    0x30000u
 #define CZ_BOOT_STACK_SIZE  0x10000u
+#define CZ_WORKER_STACK_SIZE 0xA000u    /* also in boot.S */
+#define CZ_WORKER_EXC_SIZE   0x2000u
+
+static inline u64 cz_core_id(void) {
+    u64 v;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(v));
+    return v & 0xFF;
+}
 
 static inline u64 cz_read_cntvct(void) {
     u64 v;

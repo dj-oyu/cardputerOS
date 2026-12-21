@@ -12,3 +12,5 @@ void cz__proc_thread_added(struct cz_proc *p);
 void cz__proc_thread_exited(struct cz_proc *p, u64 cpu_us, u32 timer_wakes);
 void cz__proc_thread_moved_out(struct cz_proc *p, u64 cpu_us, u32 timer_wakes);
 int  cz__proc_pid(struct cz_proc *p);
+/* port.c: p got a signal, its threads that wait on a port must look at it */
+void cz__port_signal(struct cz_proc *p);

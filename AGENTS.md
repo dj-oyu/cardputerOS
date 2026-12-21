@@ -10,7 +10,8 @@ user guide is [docs/USAGE.md](docs/USAGE.md).
 CardputerOS is a bare-metal OS for the M5Stack Cardputer Zero: Raspberry Pi CM0, BCM2710A1,
 Cortex-A53, 512 MB. The Raspberry Pi GPU firmware loads `kernel8.img` and there is no Linux. It is
 freestanding C11 built with `aarch64-elf-gcc` against our own libc (`include/libc`, `lib/libc`). It
-uses one core, cooperative threads and tickless WFI idle. Battery life is a primary goal.
+runs on one core, with cooperative threads and tickless WFI idle. The other three cores only run
+compute units for `cz_pool_run()`. Battery life is a primary goal.
 
 It runs in two places, and `cz_platform()` tells them apart:
 
@@ -33,13 +34,13 @@ It runs in two places, and `cz_platform()` tells them apart:
 
 | Path | Contents |
 |---|---|
-| `kernel/` | boot, MMU, vectors, scheduler, IRQ, time, heap, HAL dispatch, weak stubs |
+| `kernel/` | boot, MMU, vectors, scheduler, worker pool (cores 1-3), IRQ, time, heap, HAL dispatch, weak stubs |
 | `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP), `board` (IO expander, RTC, gauge), `usb` (DWC2), `vc` (VCHIQ transport to the VideoCore), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
 | `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
 | `gui/` | `gfx` (frame buffer, fonts, shapes) · `ui` (app framework, status bar, widgets, input routing) · `term` (VT100) |
-| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `video` (H.264 session: NAL/AU split, MMAL decode, I420->RGB565 including the NEON row, `h264` command) |
+| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `video` (H.264 session: NAL/AU split, MMAL decode, I420->RGB565 including the NEON row, `h264` command), `heavy` (CPU workloads for scheduler work) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators |
@@ -199,6 +200,9 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
   * Wait with `cz_sleep_ms`, wait queues, semaphores or `cz_timer_*`.
   * Long computations call `cz_yield()` about every 5 ms.
   * IRQ handlers stay short and only wake threads.
+* **Other cores.** Everything runs on core 0 except the units of `cz_pool_run()`
+  (`include/cz/pool.h`). A unit is pure computation and calls no kernel API; on a worker core that
+  panics ("kernel call from a pool unit").
 * **DMA.**
   * Take buffers from `cz_dma_alloc()` (the non-cacheable pool). Any other buffer always needs
     `cz_dcache_clean` / `cz_dcache_invalidate` (`include/cz/mem.h`), whatever its address: on the

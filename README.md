@@ -169,7 +169,8 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 - **Tickless + WFI:** there is no periodic timer interrupt. When no thread is ready, the CPU sleeps
   in WFI until the next timer (over 99 % idle). On the device, idle timer wakeups are about 0.2 per
   second.
-- **One core:** only one of the four cores runs; the others stay in the firmware's wait loop.
+- **One core for the OS:** threads and drivers run on one of the four cores. The others only run
+  compute jobs written for the worker pool (so far the `heavy` test command) and sleep otherwise.
 - **CPU clock:** 600 MHz when idle, 1 GHz only under load (ondemand governor, via the mailbox).
 - **Display:** dims after 20 s; after 60 s the backlight goes off and the ST7789 sleeps. Music keeps
   playing with the display off.

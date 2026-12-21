@@ -26,10 +26,10 @@ static const char *ec_name(u32 ec)
     }
 }
 
-void cz_exception_fatal(struct cz_regs *r, int kind)
+/* Registers and backtrace on the console.  Returns what happened. */
+static const char *dump(const struct cz_regs *r)
 {
     u32 ec = (u32)(r->esr >> 26) & 0x3f;
-    cz_printk("\n\n*** CPU EXCEPTION: %s ***\n", kind < 9 ? kind_names[kind] : "?");
     cz_printk("ESR=%016llx (%s)  FAR=%016llx\n", (unsigned long long)r->esr, ec_name(ec),
               (unsigned long long)r->far);
     cz_printk("ELR=%016llx  SPSR=%016llx  SP_EL0=%016llx\n", (unsigned long long)r->elr,
@@ -49,10 +49,27 @@ void cz_exception_fatal(struct cz_regs *r, int kind)
         fp = (u64 *)fp[0];
     }
     cz_printk("\n");
-    cz_thread_t *t = cz_thread_self();
     const char *what = ec_name(ec);
     if ((ec == 0x24 || ec == 0x25 || ec == 0x20 || ec == 0x21) && r->far < 0x1000)
         what = ec >= 0x24 ? "NULL pointer access" : "call through NULL / unresolved symbol";
+    return what;
+}
+
+void cz_exception_fatal_core(struct cz_regs *r, int core)
+{
+    cz_printk("\n\n*** CPU EXCEPTION on worker core %d ***\n", core);
+    const char *what = dump(r);
+    if ((u32)(r->esr >> 26) == 0x3c && (r->esr & 0xffff) <= 1)      /* our own checks */
+        what = (r->esr & 0xffff) ? "stack overflow in a pool unit" : "kernel call from a pool unit";
+    cz_panic("worker core %d: %s at PC=%llx LR=%llx FAR=%llx", core, what, (unsigned long long)r->elr,
+             (unsigned long long)r->x[30], (unsigned long long)r->far);
+}
+
+void cz_exception_fatal(struct cz_regs *r, int kind)
+{
+    cz_printk("\n\n*** CPU EXCEPTION: %s ***\n", kind < 9 ? kind_names[kind] : "?");
+    const char *what = dump(r);
+    cz_thread_t *t = cz_thread_self();
     cz_panic("CPU exception %s: %s at PC=%llx FAR=%llx in thread '%s'",
              kind < 9 ? kind_names[kind] : "?", what, (unsigned long long)r->elr,
              (unsigned long long)r->far, t ? cz_thread_name(t) : "?");

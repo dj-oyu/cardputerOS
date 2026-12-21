@@ -1,0 +1,37 @@
+# Quiet pool jobs next to normal ones on the real device (under a minute):
+#   python3 tools/czterm.py batch -f tests/device/quiet.czb --out build/hw/quiet [--update build/<task>/kernel8.img]
+# 1. clock and core 0: quiet, then full speed
+version
+wait
+sleep 3
+power
+heavy -q -j 1 -t 6 compile
+@expect quiet, 1 workers: .* passes ok
+power
+heavy -q -t 4 compile
+@expect quiet, 3 workers: .* passes ok
+power
+heavy -j 4 -t 4 compile
+@reject WRONG
+power
+# 2. one core of foreground work: alone, then next to one long background pass (a thread of `&` has a
+#    lower priority, so it cannot start another pass while the foreground keeps core 0 busy)
+power policy performance
+heavy mem; heavy compile
+heavy -q -j 1 -s 8 mem & sleep 0.2; heavy mem; heavy mem
+wait
+heavy -q -j 1 -s 8 mem & sleep 0.2; heavy compile; heavy compile
+wait
+heavy -q -j 1 -s 8 compile & sleep 0.2; heavy mem; heavy compile
+wait
+# 3. a normal job on all cores next to a quiet one on all workers
+heavy -q -s 8 mandel & sleep 0.2; heavy -j 4 hash
+@expect 4 cores measured
+wait
+power policy ondemand
+@expect ondemand
+sleep 1
+cores
+@expect jobs running: 0
+dmesg 30
+@reject not all cores started

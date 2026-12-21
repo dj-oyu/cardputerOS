@@ -146,6 +146,7 @@ static void deliver(cz_proc_t *p, int sig)
     if (p->state == CZ_PROC_RUNNING && (sig == CZ_SIGTERM || sig == CZ_SIGKILL))
         p->state = CZ_PROC_STOPPING;
     cz_waitq_wake_all(&p->sig_wq);
+    cz__port_signal(p);
     if (p->notify)
         cz_sem_post(p->notify);
 }

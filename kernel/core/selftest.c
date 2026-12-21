@@ -4,6 +4,9 @@
  *   -D CZ_SELFTEST_CANARY   after the tests, overflow a thread stack: expect
  *                           "KERNEL PANIC: stack overflow in thread 'canary'"
  *   -D CZ_SELFTEST_PANIC    after the tests, panic on purpose (panic screen)
+ *   -D CZ_SELFTEST_POOL_FAULT=N  after the tests, a unit on a worker core
+ *                           1 reads NULL, 2 logs, 3 overflows its stack,
+ *                           4 reads NULL in succs() (pool lock held)
  *   -D CZ_SELFTEST_CONSOLE  console RX echo ("console rx: '<line>'") and a
  *                           TX burst; build with --skip services/shell so the
  *                           shell does not compete for console input
@@ -472,6 +475,119 @@ static void test_proc(void)
     CHECK(cz_proc_list(list, CZ_PROC_MAX) == 0);
 }
 
+/* ---- ports --------------------------------------------------------------------------- */
+#include <cz/port.h>
+
+/* "add": answers a + b; "late" keeps the call and never answers */
+static int po_service(void *arg)
+{
+    cz_port_t *p = cz_port_create("st", 2, 8, NULL);
+    if (!p)
+        return 1;
+    for (;;) {
+        cz_msg_t m;
+        u32 v[2];
+        int r = cz_port_recv(p, &m, v, sizeof v, -1);
+        if (r == -CZ_ECANCELED)
+            return 0;                        /* the port is closed by the cleanup */
+        if (r != 8)
+            return 2;
+        u32 sum = v[0] + v[1];
+        cz_port_publish(p, &sum, sizeof sum);
+        if (!sum || !m.id)
+            continue;                        /* leaves the caller waiting */
+        if (cz_port_reply(p, &m, &sum, sizeof sum) != 0)
+            return 3;
+        if (cz_port_reply(p, &m, &sum, sizeof sum) != -CZ_ENOENT)
+            return 4;                        /* answered twice */
+    }
+}
+
+static volatile int po_result, po_seen;
+static void po_caller(void *arg)
+{
+    u32 v[2] = { 0, 0 }, res;                /* sum 0: never answered */
+    po_result = cz_port_call("st", v, 8, &res, 4, -1);
+}
+static int po_caller_main(void *arg) { po_caller(arg); return 0; }
+static void po_watcher(void *arg)
+{
+    u32 seq = 0, v;
+    int r;
+    while ((r = cz_port_watch("st", &seq, &v, 4, -1)) == 4)
+        po_seen = (int)v;
+    po_result = r;
+}
+
+static void test_port(void)
+{
+    cz_heap_stats_t h0 = { 0 }, h1;
+    cz_proc_spec_t spec = { .name = "st-service", .main = po_service, .prio = CZ_PRIO_LOW, .stack_size = 8192 };
+    cz_proc_spec_t cl = { .name = "st-caller", .main = po_caller_main, .prio = CZ_PRIO_LOW, .stack_size = 8192 };
+    u32 v[2] = { 40, 2 }, res = 0, seq = 0;
+    CHECK(cz_port_call("st", v, 8, &res, 4, 0) == -CZ_ENOENT);
+    CHECK(cz_port_wait("st", 5) == -CZ_ETIMEDOUT);
+    int bad = 0;
+    for (int i = 0; i < 60; i++) {
+        if (i == 20)
+            cz_heap_stats(&h0);
+        int st = -1, e = 0;
+        cz_pid_t pid = cz_proc_spawn(&spec);
+        bad += cz_port_wait("st", 1000) != 0;
+        bad += cz_port_create("st", 1, 1, &e) != NULL || e != -CZ_EEXIST;
+        bad += cz_port_watch("st", &seq, &res, 4, 0) != -CZ_ETIMEDOUT;       /* nothing published yet */
+        bad += cz_port_call("st", v, 8, &res, 4, 1000) != 4 || res != 42;
+        bad += cz_port_watch("st", &seq, &res, 4, 0) != 4 || res != 42;
+        bad += cz_port_call("st", v, 9, &res, 4, 0) != -CZ_EINVAL;
+        bad += cz_port_call("st", v, 8, &res, 3, 1000) != -CZ_ENOSPC;
+        /* the queue: LOW service, so it does not run in between */
+        bad += cz_port_send("st", v, 8) != 0 || cz_port_send("st", v, 8) != 0;
+        bad += cz_port_send("st", v, 8) != -CZ_EAGAIN;
+        cz_sleep_ms(1);
+        /* give up while queued, and while the service has the call */
+        u32 zero[2] = { 0, 0 };
+        bad += cz_port_call("st", zero, 8, &res, 4, 0) != -CZ_ETIMEDOUT;
+        bad += cz_port_call("st", zero, 8, &res, 4, 2) != -CZ_ETIMEDOUT;
+        cz_port_info_t pi;
+        bad += cz_port_list(&pi, 1) != 1 || pi.queued || pi.pending || pi.pid != pid;
+        /* a caller that is killed */
+        cz_pid_t c = cz_proc_spawn(&cl);
+        cz_sleep_ms(1);
+        bad += cz_port_list(&pi, 1) != 1 || pi.pending != 1;
+        cz_proc_kill(c, CZ_SIGTERM);
+        bad += cz_proc_wait(c, &st, 1000) != 0 || po_result != -CZ_ECANCELED;
+        bad += cz_port_list(&pi, 1) != 1 || pi.pending;
+        /* a service that is killed under a caller and a watcher */
+        cz_thread_t *a = cz_thread_create("po-call", po_caller, NULL, 8192, CZ_PRIO_NORMAL);
+        cz_sleep_ms(1);
+        po_seen = 0;
+        cz_thread_t *w = cz_thread_create("po-watch", po_watcher, NULL, 8192, CZ_PRIO_NORMAL);
+        bad += cz_port_call("st", v, 8, &res, 4, 1000) != 4;
+        cz_sleep_ms(1);
+        bad += po_seen != 42;
+        po_result = 0;
+        cz_proc_kill(pid, CZ_SIGKILL);
+        bad += cz_proc_wait(pid, &st, 1000) != 0 || st != 0;
+        cz_thread_join(a);
+        bad += po_result != -CZ_ECLOSED;
+        cz_thread_join(w);
+        bad += po_result != -CZ_ECLOSED;
+        bad += cz_port_list(&pi, 1) != 0;
+    }
+    cz_heap_stats(&h1);
+    CHECK(bad == 0);
+    long delta = (long)h1.used - (long)h0.used;
+    CHECK(delta < 4096);
+    /* a port of the kernel, and one that is not the caller's */
+    cz_port_t *p = cz_port_create("st2", 1, 0, NULL);
+    CHECK(p && cz_port_send("st2", NULL, 0) == 0);
+    cz_msg_t m;
+    CHECK(cz_port_recv(p, &m, NULL, 0, 0) == 0 && m.id == 0 && m.from == 0);
+    CHECK(cz_port_recv(p, &m, NULL, 0, 2) == -CZ_ETIMEDOUT);
+    CHECK(cz_port_close(p) == 0 && cz_port_send("st2", NULL, 0) == -CZ_ENOENT);
+    LOG("port: 60 services started, used and killed, %d errors, heap delta %ld bytes", bad, delta);
+}
+
 /* ---- semaphore timeouts / wait_event ---------------------------------------------- */
 static cz_sem_t tsem;
 static void post_later(cz_timer_t *t, void *arg) { cz_sem_post((cz_sem_t *)arg); }
@@ -929,6 +1045,123 @@ static void test_idle(void)
     }
 }
 
+/* ---- worker pool ----------------------------------------------------------- */
+#include <cz/pool.h>
+#include "../arch/arch.h"
+
+#define POOL_N 3000
+static u32 pool_val[2][POOL_N];
+static u8 pool_core[2][POOL_N];
+
+static void pool_unit(void *ctx, int i)         /* i needs i - 7 */
+{
+    int k = (int)(uintptr_t)ctx;
+    double x = 1.0;                             /* keep FP registers in use */
+    for (int n = 0; n < 200 + i % 300; n++)
+        x = x * 1.0000001 + 0.5;
+    pool_val[k][i] += (u32)x + (i >= 7 ? pool_val[k][i - 7] : 1u);
+    pool_core[k][i] = (u8)cz_core_id();
+}
+static int pool_ndeps(void *ctx, int i) { return i >= 7; }
+static int pool_succs(void *ctx, int i, int *out) { out[0] = i + 7; return i + 7 < POOL_N; }
+
+static u32 pool_sum(int k)
+{
+    u32 s = 0;
+    for (int i = 0; i < POOL_N; i++)
+        s = s * 31 + pool_val[k][i];
+    memset(pool_val[k], 0, sizeof pool_val[k]);
+    return s;
+}
+
+static volatile int pool_other_ok;
+static u32 pool_want;
+static void pool_other(void *arg)
+{
+    for (int r = 0; r < 20; r++) {
+        cz_pool_spec_t s = { .unit = pool_unit, .ctx = (void *)1, .n = POOL_N, .ndeps = pool_ndeps, .succs = pool_succs };
+        pool_other_ok += cz_pool_run(&s) == 0 && pool_sum(1) == pool_want;
+    }
+}
+
+static void pool_slow(void *ctx, int i)         /* unit 2 is too long */
+{
+    (void)ctx;
+    u64 end = cz_time_us() + (i == 2 ? CZ_POOL_UNIT_US + 1000 : 0);
+    while (cz_time_us() < end) {}
+}
+
+static void test_pool(void)
+{
+    cz_pool_spec_t s = { .unit = pool_unit, .n = POOL_N, .cores = 1, .ndeps = pool_ndeps, .succs = pool_succs };
+    u64 t0 = cz_time_us();
+    CHECK(cz_pool_run(&s) == 0);
+    u64 one = cz_time_us() - t0;
+    pool_want = pool_sum(0);
+    s.cores = 0;
+    cz_thread_t *t = cz_thread_create("pool2", pool_other, NULL, 0, CZ_PRIO_HIGH);
+    int ok = 0;
+    for (int r = 0; r < 20; r++)
+        ok += cz_pool_run(&s) == 0 && pool_sum(0) == pool_want;
+    cz_thread_join(t);
+    CHECK(ok == 20);
+    CHECK(pool_other_ok == 20);
+    t0 = cz_time_us();
+    CHECK(cz_pool_run(&s) == 0);
+    u64 all = cz_time_us() - t0;
+    cz_pool_stats_t st;
+    cz_pool_stats(&st);
+    u64 slow = st.slow;
+    cz_pool_spec_t sl = { .unit = pool_slow, .n = 4 };
+    CHECK(cz_pool_run(&sl) == 0);                 /* logs a warning */
+    cz_pool_stats(&st);
+    CHECK(st.slow > slow && st.max_us > CZ_POOL_UNIT_US);
+    CHECK(st.online == 0xF);
+    CHECK(st.jobs == 0);
+    u32 seen = 0;
+    for (int i = 0; i < POOL_N; i++)
+        seen |= 1u << pool_core[0][i];
+    CHECK(seen & ~1u);                          /* the workers did take part */
+    LOG("pool: 1 core %llu us, all cores %llu us, units %llu/%llu/%llu/%llu", (unsigned long long)one,
+        (unsigned long long)all, (unsigned long long)st.units[0], (unsigned long long)st.units[1],
+        (unsigned long long)st.units[2], (unsigned long long)st.units[3]);
+}
+
+#ifdef CZ_SELFTEST_POOL_FAULT
+static volatile int zero;
+static int __attribute__((noinline)) pool_eat(int depth)
+{
+    volatile u8 buf[512];
+    memset((void *)buf, depth, sizeof buf);
+    return buf[depth % 512] + (depth < 62 ? pool_eat(depth + 1) : 0);
+}
+static void fault_unit(void *ctx, int i)
+{
+    if (!cz_core_id()) {
+        cz_delay_us(500);
+        return;
+    }
+    if (CZ_SELFTEST_POOL_FAULT == 1)
+        zero = *(volatile int *)(uintptr_t)zero;
+    if (CZ_SELFTEST_POOL_FAULT == 2)
+        LOG("hello from a worker");
+    if (CZ_SELFTEST_POOL_FAULT == 3)
+        zero = pool_eat(0) & 0;
+}
+static int fault_ndeps(void *ctx, int i) { return 0; }
+static int fault_succs(void *ctx, int i, int *out)
+{
+    if (CZ_SELFTEST_POOL_FAULT == 4 && cz_core_id())
+        zero = *(volatile int *)(uintptr_t)zero;
+    return 0;
+}
+static void pool_fault(void)
+{
+    cz_pool_spec_t s = { .unit = fault_unit, .n = 1000, .ndeps = fault_ndeps, .succs = fault_succs };
+    LOG("pool fault %d: returned %d, NOT DETECTED", CZ_SELFTEST_POOL_FAULT, cz_pool_run(&s));
+}
+#endif
+
 #ifdef CZ_SELFTEST_CONSOLE
 static void console_echo(void *arg)
 {
@@ -1004,9 +1237,11 @@ static void selftest_thread(void *arg)
     test_mutex();
     test_prio_inherit();
     test_proc();
+    test_port();
     test_sem();
     test_timers();
     test_irq_wake();
+    test_pool();
     test_heap();
     test_heap_bench();
     test_stats();
@@ -1025,6 +1260,9 @@ static void selftest_thread(void *arg)
 #endif
 #ifdef CZ_SELFTEST_CANARY
     cz_thread_create("canary", canary_thread, NULL, 4096, CZ_PRIO_NORMAL);
+#endif
+#ifdef CZ_SELFTEST_POOL_FAULT
+    pool_fault();
 #endif
 #ifdef CZ_SELFTEST_PANIC
     cz_sleep_ms(100);
