@@ -123,6 +123,35 @@ static void cancel_and_read(void *arg)
     cz_sem_post(&probe->done);
 }
 
+static void test_stream(const char *root, const char *path)
+{
+    cz_stage_t *first, *second;
+    CHECKEQ(cz_write_file(path, "old", 3), 0);
+    int rc = cz_stage_begin(path, &first);
+    CHECKEQ(rc, 0);
+    if (rc) return;
+    CHECKEQ(cz_stage_write(first, "new", 3), 0);
+    CHECK(file_is(path, "old"));
+    CHECK(!dir_has(root, "CZS00000.TMP", false));
+    char stage[64];
+    snprintf(stage, sizeof(stage), "%s/CZS00000.TMP", root);
+    cz_file_t *f;
+    CHECKEQ(cz_open(stage, CZ_O_RDONLY, &f), -CZ_EBUSY);
+    CHECKEQ(cz_unlink(stage), -CZ_EBUSY);
+    CHECKEQ(cz_rename(path, stage), -CZ_EBUSY);
+    rc = cz_stage_begin(path, &second);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        CHECKEQ(cz_stage_write(second, "bad", 3), 0);
+        CHECKEQ(cz_stage_finish(second, false, NULL), 0);
+    }
+    CHECKEQ(cz_stage_write(first, "!", 1), 0);
+    CHECKEQ(cz_stage_finish(first, true, NULL), 0);
+    CHECK(file_is(path, "new!"));
+    CHECKEQ(cz_unlink(path), 0);
+    CHECK(!dir_has(root, "CZS00000.TMP", false));
+}
+
 static void test_publish(const char *path)
 {
     CHECKEQ(cz_publish_file(path, "old", 3, false, NULL), 0);
@@ -153,6 +182,7 @@ static void test_basic(const char *root)
 
     snprintf(p, sizeof(p), "%s/a.txt", base);
     test_publish(p);
+    test_stream(root, p);
     CHECKEQ(cz_write_file(p, "hello", 5), 0);
     CHECK(file_is(p, "hello"));
     CHECKEQ(cz_open(p, CZ_O_WRONLY | CZ_O_APPEND, &f), 0);

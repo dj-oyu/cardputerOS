@@ -35,6 +35,7 @@ struct cz_file {
 };
 
 struct cz_dir {
+    bool root;
     u32 magic;
     mount_t *m;          /* NULL: virtual directory listing mount points */
     void *dh;
@@ -43,6 +44,21 @@ struct cz_dir {
 };
 
 static mount_t mounts[MAX_MOUNTS];
+struct cz_stage {
+    cz_stage_t *next;
+    mount_t *m;
+    cz_file_t *file;
+    char name[16], dest[CZ_PATH_MAX];
+    int error;
+};
+static cz_stage_t *stages;
+
+static bool staged(mount_t *m, const char *name)
+{
+    for (cz_stage_t *s = stages; s; s = s->next)
+        if (s->m == m && !strcasecmp(s->name + 1, name)) return true;
+    return false;
+}
 static cz_file_t *open_list;
 static cz_mutex_t vfs_lock = CZ_MUTEX_INIT(vfs_lock);
 
@@ -150,6 +166,7 @@ static int resolve(const char *path, char *norm, mount_t **mp, const char **rel)
     if (r)
         return r;
     *mp = find_mount(norm, rel);
+    if (*mp && rel && staged(*mp, *rel + 1)) return -CZ_EBUSY;
     return *mp ? 0 : -CZ_ENOENT;
 }
 
@@ -279,18 +296,15 @@ int cz_open(const char *path, int flags, cz_file_t **out)
         r = -CZ_EISDIR;
     if (r == 0 && (flags & CZ_O_CREAT) && (flags & 3) == CZ_O_RDONLY)
         flags = (flags & ~3) | CZ_O_RDWR;     /* creating needs write access */
-    void *fh = NULL;
-    if (r == 0)
-        r = m->ops->open ? m->ops->open(m->fs, rel, flags, &fh) : -CZ_ENOSYS;
+    /* Allocate before the backend can create or truncate a file. */
     if (r == 0) {
         cz_file_t *f = cz_malloc(sizeof(*f));
-        if (!f) {
-            m->ops->close(fh);
-            r = -CZ_ENOMEM;
-        } else {
+        if (!f) r = -CZ_ENOMEM;
+        else r = m->ops->open ? m->ops->open(m->fs, rel, flags, &f->fh) : -CZ_ENOSYS;
+        if (r) cz_free(f);
+        else {
             f->magic = FILE_MAGIC;
             f->m = m;
-            f->fh = fh;
             f->flags = flags;
             f->next = open_list;
             open_list = f;
@@ -485,6 +499,7 @@ int cz_opendir(const char *path, cz_dir_t **out)
                 d->magic = DIR_MAGIC;
                 d->m = m;
                 d->dh = dh;
+                d->root = !strcmp(rel, "/");
                 m->open_files++;
             }
         }
@@ -513,7 +528,9 @@ int cz_readdir(cz_dir_t *d, cz_dirent_t *ent)
     cz_mutex_lock(&vfs_lock);
     int r = 0;
     if (d->m) {
-        r = d->m->ops->readdir(d->dh, ent);
+        do {
+            r = d->m->ops->readdir(d->dh, ent);
+        } while (r > 0 && d->root && staged(d->m, ent->name));
     } else {
         while (d->idx < MAX_MOUNTS) {
             size_t len;
@@ -665,6 +682,81 @@ int cz_rename(const char *from, const char *to)
     }
     cz_mutex_unlock(&vfs_lock);
     return r;
+}
+
+/* Keep the mount pinned and the staging name private across network waits.
+ * The stream has one owner. Only publication holds the lock across close
+ * and rename. Never retry a short write as a successful transaction. */
+int cz_stage_begin(const char *path, cz_stage_t **out)
+{
+    if (!out || !path) return -CZ_EINVAL;
+    *out = NULL;
+    cz_stage_t *s = cz_calloc(1, sizeof(*s));
+    if (!s) return -CZ_ENOMEM;
+    char norm[CZ_PATH_MAX], full[64];
+    const char *rel;
+    cz_mutex_lock(&vfs_lock);
+    int rc = resolve(path, norm, &s->m, &rel);
+    if (rc) goto done;
+    mount_t *m = s->m;
+    if (!m->ops->publish) { rc = -CZ_ENOSYS; goto done; }
+    cz_stat_t st;
+    rc = m->ops->stat(m->fs, rel, &st);
+    if (!rc && st.is_dir) { rc = -CZ_EISDIR; goto done; }
+    if (rc && rc != -CZ_ENOENT) goto done;
+    strcpy(s->dest, rel);
+    rc = -CZ_EEXIST;
+    for (unsigned i = 0; i < 128; i++) {
+        snprintf(s->name, sizeof(s->name), "/CZS%05u.TMP", i);
+        if (!strcasecmp(rel, s->name)) continue;
+        snprintf(full, sizeof(full), "%s%s", m->path, s->name);
+        if (find_mount(full, NULL) != m) continue;
+        rc = cz_open(full, CZ_O_WRONLY | CZ_O_CREAT | CZ_O_EXCL, &s->file);
+        if (rc != -CZ_EEXIST && rc != -CZ_EBUSY && rc != -CZ_EISDIR) break;
+    }
+    if (!rc) {
+        s->next = stages;
+        stages = *out = s;
+    }
+done:
+    cz_mutex_unlock(&vfs_lock);
+    if (rc) cz_free(s);
+    return rc;
+}
+
+int cz_stage_write(cz_stage_t *s, const void *data, size_t size)
+{
+    if (!s) return -CZ_EINVAL;
+    if (!s->error && size) {
+        ssize_t n = cz_write(s->file, data, size);
+        if (n != (ssize_t)size) s->error = n < 0 ? (int)n : -CZ_ENOSPC;
+    }
+    return s->error;
+}
+
+int cz_stage_finish(cz_stage_t *s, bool publish, const volatile bool *cancel)
+{
+    if (!s) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    mount_t *m = s->m;
+    int rc = s->error;
+    if (!rc && publish) rc = cz_fsync(s->file);
+    int err = cz_close(s->file);
+    if (!rc) rc = err;
+    if (!rc && publish && cancel && *cancel) rc = -CZ_ECANCELED;
+    if (!rc && publish && staged(m, s->dest + 1)) rc = -CZ_EBUSY;
+    if (!rc && publish) rc = m->ops->publish(m->fs, s->name, s->dest);
+    if (!publish || rc) {
+        err = m->ops->unlink(m->fs, s->name);
+        if (err) CZ_LOGW("vfs", "failed to discard %s", s->name);
+        if (!rc) rc = err;
+    }
+    cz_stage_t **link = &stages;
+    while (*link != s) link = &(*link)->next;
+    *link = s->next;
+    cz_mutex_unlock(&vfs_lock);
+    cz_free(s);
+    return rc;
 }
 
 /* No staging or backup names visible through the VFS, including through

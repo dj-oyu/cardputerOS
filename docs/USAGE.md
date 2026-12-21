@@ -163,24 +163,28 @@ are still pending.
 
 ### Fetch and files
 
-Use the global `fetch` with HTTP or HTTPS. Check the status and finish reading
-the body before publishing a file. For a JSON file, parse it before saving.
+For a bounded-memory HTTP or HTTPS download, pass the unread response
+body directly to `writeFile`. Check the status first. A 404 also has a body.
 
 ```js
 import {writeFile} from "node:fs/promises";
-const response = await fetch(process.argv[2], {signal: AbortSignal.timeout(15000)});
-if (!response.ok) throw Error("HTTP " + response.status);
-const text = await response.text();
-JSON.parse(text);
-await writeFile("/sd/data.json", text);
+const response = await fetch(process.argv[2], {signal: AbortSignal.timeout(60000)});
+if (!response.ok) {
+    await response.body.cancel();
+    throw Error("HTTP " + response.status);
+}
+await writeFile("/sd/download.bin", response.body);
 ```
 
 Fetch resolves at headers. An abort, a short Content-Length body or an
 unfinished chunked message rejects the body read. A close-delimited response
 has no declared size to check. Use a trusted digest or application-level
-validation when completeness matters. Bodies are buffered in VM memory.
-Choose one reader per response (`text()`, `json()` or `arrayBuffer()`).
-Streaming bodies and automatic decompression are unavailable. Redirects
+validation when completeness matters. Consume or cancel every body.
+Leaving a large response unread pauses the socket and can keep the VM alive.
+For manual processing use `for await (const bytes of response.body)` or
+`response.body.getReader()`. These are single-use byte streams. The convenience
+readers `text()`, `json()` and `arrayBuffer()` still buffer the entire body.
+Request streaming and automatic decompression are unavailable. Redirects
 default to follow (20 hops, no HTTPS downgrade). Manual and error modes
 are available. Aborting cannot undo work already performed by a server.
 
@@ -189,7 +193,9 @@ UTF-8), writeFile, appendFile, stat, readdir, mkdir (including recursive),
 access (existence), rename, unlink, rm (files) and rmdir (empty directories).
 Relative paths use the shell working directory. Writes and appends publish
 a complete replacement after sync and close. Leave space for the entire new
-file. Appending copies the old content. Other VFS users wait during publication.
+file. Appending copies the old content. Streaming saves release the VFS lock
+between writes. Concurrent successful replacements use the last published
+version. Ordinary writes and appends keep the lock throughout.
 Cancellation before publication discards the staged version. Completed writes
 remain committed. There is no multi-file transaction, power-loss protection,
 user isolation, or private storage. See [storage](modules/storage.md).

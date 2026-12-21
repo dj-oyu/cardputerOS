@@ -37,6 +37,12 @@ with ready network endpoints and timers. Shutdown cancels queued work and
 joins the worker before freeing the VM. File operations use the shared VFS.
 The TLS integration test also exercises fetch, interrupted response bodies,
 file replacement on RAM and FAT, and a typed HTTPS download with `--typescript`.
+Fetch pauses socket reads at 32 KiB or 64 queued chunks, allowing the current
+socket read to finish. Draining the queue resumes reads. A streaming write
+coalesces bytes into 16 KiB blocks with one outstanding write per download.
+Each VM has eight stream slots. Shutdown discards unpublished files. The
+loopback test downloads 3 MiB under a 2 MiB VM limit and verifies the result
+in a fresh VM. The limit excludes OS network buffers and filesystem caches.
 The JS write queue signals backpressure at 16 KiB and retains partial
 writes until send space returns. Module loading is synchronous. Network
 stack buffers live outside VM accounting. Run

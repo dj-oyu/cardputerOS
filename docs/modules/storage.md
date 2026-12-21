@@ -47,6 +47,13 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
   Media failure or power loss may leave a CZnnnnnn.TMP or CZnnnnnn.BAK at
   the volume root. Check recovery files before cleanup. Ordinary in-place
   `cz_write` calls retain their existing semantics.
+* `cz_stage_begin`, `cz_stage_write` and `cz_stage_finish` support one writer
+  producing a replacement incrementally. The open handle pins the mount.
+  Active CZSnnnnn.TMP entries at its root are hidden from listings and
+  reserved by the VFS. The mutex is released between writes. Finish consumes
+  the handle, publishing only after successful sync and close, or unlinks
+  the temporary file on discard or error. A crash may leave a temporary
+  file on the medium. This is an atomic visibility mechanism for VFS clients.
   FAT does not allow deleting a file that is open; the RAM fs does (POSIX semantics).
 * Helpers: `cz_read_file(path, &buf, &len)` (malloc'd, NUL terminated, up to 64 MiB; release it with
   `cz_free`), `cz_write_file`, `cz_mkdir_p`, `cz_statfs`, `cz_mount_get(i, &info)` (mount point, source,

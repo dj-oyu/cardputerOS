@@ -49,6 +49,14 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     sd = root / "tools/node"
     shutil.copytree("lib/node/sd", sd)
     shutil.copy("tests/integration/node_async.js", sd / "async.js")
+    shutil.copy("tests/integration/node_stream.js", sd / "stream.js")
+    (sd / "verify.js").write_text("""
+import fs from "node:fs/promises";
+const data = await fs.readFile("/sd/download.bin");
+if (data.length !== 3145728 || data.some(x => x !== 165)) throw Error("corrupt");
+await fs.unlink("/sd/download.bin");
+console.log("stream-verified");
+""")
     ca = issue("Testing CA")
     other = issue("Another CA")
     rsa_leaf = issue("localhost", other, key=rsa.generate_private_key(public_exponent=65537, key_size=2048))
@@ -184,8 +192,12 @@ server.listen(0, async () => {
     const port = server.address()!.port;
     const response = await fetch("https://localhost:" + port + "/typed");
     if (!response.ok) throw Error("status");
-    await writeFile("/tmp/typed", await response.text());
-    const value: string = await readFile("/tmp/typed", "utf8");
+    await writeFile("/sd/typed", response.body);
+    const again = await fetch("https://localhost:" + port + "/typed");
+    let length = 0;
+    for await (const chunk of again.body) length += chunk.byteLength;
+    if (length !== 6) throw Error("bad iterator");
+    const value: string = await readFile("/sd/typed", "utf8");
     console.log("typed", value);
     server.close();
 });
@@ -195,6 +207,8 @@ server.listen(0, async () => {
                     "-B", build, "-o", card, "--extra", f"{sd}=tools/node", *extra], check=True)
     steps = [r"wait boot complete; sleep 1; serial app terminal\n; sleep 1",
              r"serial node /sd/tools/node/async.js\n; wait async-ok; sleep 0.5",
+             r"serial node --memory-limit-mib=2 /sd/tools/node/stream.js\n; wait stream-saved; sleep 0.4",
+             r"serial node /sd/tools/node/verify.js\n; wait stream-verified; sleep 0.4",
              r"serial node /sd/tools/node/web.js\n; wait web-ok; sleep 0.4",
              r"serial node /sd/tools/node/probe.js\n; wait verified 32768",
              "wait wrong-name ERR_TLS_CERT_ALTNAME_INVALID; wait expired CERT_DATE_INVALID; wait private-ca 32768"]
@@ -207,5 +221,5 @@ server.listen(0, async () => {
         steps += [r"serial tsc /sd/tools/node/web.ts /sd/web.js\n; wait JavaScript saved",
                   r"sleep 0.3; serial node /sd/web.js\n; wait typed /typed; sleep 0.4"]
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
-                    "--sd", card, "--timeout", "120" if args.typescript else "75",
+                    "--sd", card, "--timeout", "160" if args.typescript else "115",
                     "--run", "; ".join(steps)], check=True)

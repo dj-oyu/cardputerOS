@@ -18,7 +18,8 @@ with tarfile.open(args.tgz) as ar:
         (args.dest / Path(name).name).write_bytes(ar.extractfile("package/" + name).read())
     if args.node:
         with (args.dest / "lib.es5.d.ts").open("ab") as f:
-            f.write(b"\n" + ar.extractfile("package/lib/lib.es2015.promise.d.ts").read())
+            for lib in ("es2015.promise", "es2015.symbol", "es2015.iterable", "es2018.asynciterable"):
+                f.write(b"\n" + ar.extractfile(f"package/lib/lib.{lib}.d.ts").read())
             f.write(b"\n" + (Path(__file__).parent.parent / "node/runtime.d.ts").read_bytes())
 for name in ["driver.js", "service.js", "ui.d.ts"]:
     shutil.copyfile(Path(__file__).with_name(name), args.dest / name)

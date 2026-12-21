@@ -6,12 +6,14 @@
 /* Only the VM touches settle[]. One worker owns the file handles. Each
  * buffer is charged to the VM backing budget, including queued writes. */
 enum operation { READ, TEXT, WRITE, APPEND, MKDIR, MKDIR_P, LIST, STAT, UNLINK,
-                 REMOVE, RENAME, ACCESS, OP_COUNT };
+                 REMOVE, RENAME, ACCESS, BEGIN, CHUNK, COMMIT, DISCARD, OP_COUNT };
+#define STREAMS 8
 typedef struct job {
     struct job *next;
     JSValue settle[2];
     char path[CZ_PATH_MAX], dest[CZ_PATH_MAX];
     enum operation op;
+    int32_t slot;
     int rc;
     cz_stat_t stat;
     u8 *data;
@@ -19,6 +21,7 @@ typedef struct job {
 } job_t;
 
 typedef struct node_fs {
+    cz_stage_t *streams[STREAMS];
     job_t *pending, *tail, *done, *last;
     unsigned count;
     bool stop;
@@ -100,7 +103,17 @@ static int list(node_io_t *io, job_t *j)
 
 static int execute(node_io_t *io, job_t *j)
 {
+    cz_stage_t **stream = &io->fs->streams[j->slot];
     switch (j->op) {
+    case BEGIN:
+        if (*stream) return -CZ_EBUSY;
+        return cz_stage_begin(j->path, stream);
+    case CHUNK: return cz_stage_write(*stream, j->data, j->size);
+    case COMMIT: case DISCARD: {
+        int rc = cz_stage_finish(*stream, j->op == COMMIT, &io->fs->stop);
+        *stream = NULL;
+        return rc;
+    }
     case READ: case TEXT: case WRITE: case APPEND: return transfer(io, j);
     case MKDIR: return cz_mkdir(j->path);
     case MKDIR_P: return cz_mkdir_p(j->path);
@@ -133,6 +146,8 @@ static void worker(void *arg)
         cz_sem_post(&io->ready);
         cz_yield();
     }
+    for (unsigned i = 0; i < STREAMS; ++i)
+        if (fs->streams[i]) cz_stage_finish(fs->streams[i], false, NULL);
     cz_sem_post(&fs->exited);
 }
 
@@ -172,15 +187,24 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
         }
     }
     fs_t *fs = io->fs;
-    if (fs->count >= 64) return JS_NewInt32(ctx, -CZ_EAGAIN);
+    /* Reserve cleanup requests even when normal submissions are saturated. */
+    if (fs->count >= (op == DISCARD ? 64 + STREAMS : 64))
+        return JS_NewInt32(ctx, -CZ_EAGAIN);
     job_t *j = node_buffer(io, NULL, sizeof(*j));
     if (!j) return JS_NewInt32(ctx, -CZ_ENOMEM);
     memset(j, 0, sizeof(*j));
     j->op = op;
-    int rc = path(ctx, io, args[2], j->path);
-    if (!rc && (op == RENAME || op == APPEND || op == WRITE) && argc < 4) rc = -CZ_EINVAL;
+    int rc = op <= BEGIN ? path(ctx, io, args[2], j->path) : 0;
+    if (op >= BEGIN) {
+        int index = op == BEGIN ? 3 : 2;
+        if (argc <= index || !JS_IsNumber(args[index]) ||
+            JS_ToInt32(ctx, &j->slot, args[index]) || j->slot < 0 || j->slot >= STREAMS)
+            rc = -CZ_EINVAL;
+    }
+    if (!rc && (op == RENAME || op == APPEND || op == WRITE || op == CHUNK) && argc < 4)
+        rc = -CZ_EINVAL;
     if (!rc && op == RENAME) rc = path(ctx, io, args[3], j->dest);
-    if (!rc && (op == WRITE || op == APPEND)) {
+    if (!rc && (op == WRITE || op == APPEND || op == CHUNK)) {
         bool string = JS_IsString(args[3]);
         const u8 *p = string ? (const u8 *)JS_ToCStringLen(ctx, &j->size, args[3])
                              : JS_GetUint8Array(ctx, &j->size, args[3]);

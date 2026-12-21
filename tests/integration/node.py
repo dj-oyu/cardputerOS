@@ -49,12 +49,21 @@ const data = new Uint8Array(1024 * 1024).fill(77);
 for (let i = 0; i < 8; ++i) writeFile('/sd/snapshot', data);
 setTimeout(() => console.log('write-ready'), 1);
 """)
+    (files / "halt.js").write_text("""
+import {writeFile} from 'node:fs/promises';
+import http from 'node:http';
+const server = http.createServer((req, res) => res.write(new Uint8Array(32768)));
+await new Promise(ok => server.listen(0, ok));
+const response = await fetch('http://localhost:' + server.address().port);
+setTimeout(() => console.log('download-ready'), 150);
+await writeFile('/sd/snapshot', response.body);
+""")
     (files / "check.js").write_text(r"""
 import {readFile, readdir} from 'node:fs/promises';
 const data = await readFile('/sd/snapshot');
 if (data.length === 3 ? await readFile('/sd/snapshot','utf8') !== 'old' :
     data.length !== 1024 * 1024 || data.some(x => x !== 77)) throw Error('torn write');
-if ((await readdir('/sd')).some(n => /^CZ\d+\.(TMP|BAK)$/i.test(n))) throw Error('leftover');
+if ((await readdir('/sd')).some(n => /^CZS?\d+\.(TMP|BAK)$/i.test(n))) throw Error('leftover');
 console.log('snapshot-ok');
 """)
     (files / "loop.js").write_text("console.log('loop-ready'); while (true) {}")
@@ -82,6 +91,7 @@ console.log("large-ok", refs.length);
         r"sleep 0.2; serial node /sd/scripts/pending.js\n; wait unsettled top-level await",
         r"sleep 0.2; serial node /sd/scripts/wait.js\n; wait timer-ready; sleep 0.2; serialhex 03",
         r"sleep 0.3; serial node /sd/scripts/cancel.js\n; wait write-ready; serialhex 03",
+        r"sleep 0.5; serial node /sd/scripts/halt.js\n; wait download-ready; serialhex 03",
         r"sleep 0.5; serial node /sd/scripts/check.js\n; wait snapshot-ok",
         r"sleep 0.3; serial node /sd/scripts/loop.js\n; wait loop-ready; sleep 0.2; serialhex 03",
         r"sleep 0.3; serial node /sd/scripts/memory.js\n; wait buffers 128",
@@ -99,5 +109,5 @@ console.log("large-ok", refs.length);
     result.check_returncode()
     if args.trace:
         remaining = re.findall(rb"released_remaining=(\d+)", result.stdout)
-        assert remaining == [b"0"] * (11 + args.typescript), remaining
+        assert remaining == [b"0"] * (12 + args.typescript), remaining
     print("Verified ESM, timer order, cancellation, rejection handling and VM restart")

@@ -43,10 +43,11 @@ const url = server => "http://localhost:" + server.address().port;
 const raw = net.createServer(socket => socket.on("error", e => {
     if (e.code !== "ECONNRESET") throw e;
 }).once("data", () =>
-    socket.end("HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\npartial")));
+    socket.end("HTTP/1.1 200 OK\r\nContent-Length: 50000\r\n\r\n" + "a".repeat(32768))));
 await listen(raw);
 const truncated = await fetch(url(raw));
 await fails((async () => fs.writeFile(file, await truncated.text()))());
+await fails(fs.writeFile(file, (await fetch(url(raw))).body));
 check(await fs.readFile(file, "utf8") === "old", "partial commit");
 raw.close();
 console.log("truncation-ok");
@@ -82,6 +83,16 @@ for (const web of [http,https]) {
     const aborted = await fetch(base + "/abort", {signal:controller.signal});
     controller.abort();
     await fails(aborted.arrayBuffer(), "AbortError");
+    const download = await fetch(base, {method:"POST",body:"stream"});
+    await fs.writeFile(file + ".new", download.body);
+    check(await fs.readFile(file + ".new","utf8") === '{"value":"oldstream"}', "stream body");
+    await fs.unlink(file + ".new");
+    const slow = new AbortController();
+    const pending = await fetch(base + "/abort", {signal:slow.signal});
+    setTimeout(() => slow.abort(), 20);
+    await fails(fs.writeFile(file, pending.body), "AbortError");
+    check(await fs.readFile(file,"utf8") === "old", "abort commit");
+    check(!(await fs.readdir("/sd")).some(n => /^CZS.*TMP$/i.test(n)), "stage leak");
     await fails((async () => (await fetch(base + "/abort",
         {signal:AbortSignal.timeout(40)})).text())(), "TimeoutError");
     server.close();

@@ -134,7 +134,7 @@ declare module "node:fs/promises" {
     type TextOptions = Encoding | {encoding: Encoding};
     export function readFile(path: string): Promise<Uint8Array>;
     export function readFile(path: string, options: TextOptions): Promise<string>;
-    export function writeFile(path: string, data: Data, options?: TextOptions): Promise<void>;
+    export function writeFile(path: string, data: Data | FetchBody, options?: TextOptions): Promise<void>;
     export function appendFile(path: string, data: Data, options?: TextOptions): Promise<void>;
     export function mkdir(path: string, options?: {recursive?: boolean}): Promise<void>;
     export function readdir(path: string): Promise<string[]>;
@@ -200,7 +200,17 @@ declare class Request {
     readonly signal: AbortSignal;
     readonly redirect: string;
 }
+interface FetchBody extends AsyncIterable<Uint8Array> {
+    readonly locked: boolean;
+    cancel(reason?: any): Promise<void>;
+    getReader(): {
+        read(): Promise<{done: false, value: Uint8Array} | {done: true, value?: undefined}>;
+        releaseLock(): void;
+        cancel(reason?: any): Promise<void>;
+    };
+}
 declare class Response {
+    readonly body: FetchBody;
     constructor(body?: BodyInit, init?: {status?: number, statusText?: string, headers?: HeadersInit});
     readonly status: number;
     readonly statusText: string;

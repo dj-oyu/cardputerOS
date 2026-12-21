@@ -9,6 +9,11 @@ enum { CZ_SEEK_SET = 0, CZ_SEEK_CUR = 1, CZ_SEEK_END = 2 };
 
 typedef struct cz_file cz_file_t;
 typedef struct cz_dir  cz_dir_t;
+typedef struct cz_stage cz_stage_t;
+/* A private replacement, pinned to its mount until finish consumes it. */
+int cz_stage_begin(const char *path, cz_stage_t **out);
+int cz_stage_write(cz_stage_t *s, const void *data, size_t size);
+int cz_stage_finish(cz_stage_t *s, bool publish, const volatile bool *cancel);
 
 typedef struct {
     u64  size;
