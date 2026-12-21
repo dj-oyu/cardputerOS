@@ -112,7 +112,12 @@ serial): `czterm.py` never opens another board's `/dev/cu.usbmodem*`.
   NAKs (flow control: nothing is lost when the shell is busy). Output goes through a 16 KiB TX ring and
   one IN request of up to 4 KiB with a ZLP on exact multiples of maxpacket. A writer waits up to 2 s
   for a PC that does not read, then drops (counted as `tx_dropped`), so an unread port never wedges a
-  command. SET_LINE_CODING is stored and echoed (the baud rate means nothing on USB).
+  command. Before dropping, a writer whose IN request is still in flight cancels it once
+  (`cz_udc_ep_dequeue`) and sends the rest again (`tx_restarts`, logged): on the device an IN
+  transfer got lost when the firmware left its boot turbo (`initial_turbo`, about 10 s after power-on:
+  ARM 1000 -> 600 MHz, SDRAM 450 -> 400 MHz), and the console then stayed silent until a reboot. The
+  bytes of the cancelled request may arrive short or twice, so a binary transfer running at that
+  moment is damaged; the console itself goes on. SET_LINE_CODING is stored and echoed (the baud rate means nothing on USB).
 * **USB drive**: `cz_usb_msc_start` calls `usbg_port_hook(true)` (set by acm.c): the console stops
   (`paused`) and resumes when the drive stops. `dwc2 probe` refuses while a function runs.
 * **Upload**: `recv PATH SIZE [SHA256]` prints `recv: ready for N bytes`, reads exactly N raw bytes

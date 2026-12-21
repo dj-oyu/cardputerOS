@@ -26,6 +26,7 @@ typedef struct {
     u32  sessions;          /* shell sessions started                          */
     u64  rx_bytes, tx_bytes;
     u32  tx_dropped;        /* output dropped: port closed or host not reading */
+    u32  tx_restarts;       /* stalled IN transfers cancelled and sent again   */
 } cz_usb_console_info_t;
 
 int  cz_usb_console_start(void);     /* 0, -CZ_ENODEV (no USB device port), -CZ_EBUSY */

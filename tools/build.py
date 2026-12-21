@@ -15,7 +15,8 @@ linking and booting.  So this driver:
   * links all archives with --whole-archive (so initcall/app/shell-command
     sections are kept and strong symbols override the weak stubs in
     kernel/stubs).  A module that fails keeps its previous archive (if any)
-    and the failure is reported; --strict turns failures into an error.
+    and the failure is reported; --strict stops there instead (no link, and
+    the old kernel8.img is removed) and exits 1.
 
 module.json (all keys optional):
   {
@@ -398,6 +399,16 @@ def main():
         print(f"\n==== MODULE FAILED: {m.rel} ====")
         for e in m.errors:
             sys.stdout.write(e if e.endswith("\n") else e + "\n")
+    if failed_mods and args.strict:
+        # Stop here: no link, and no kernel8.img left over from an earlier
+        # build that a later `czterm update` or mkimage could pick up.
+        for f in ("kernel8.elf", "kernel8.img"):
+            p = os.path.join(bdir, f)
+            if os.path.exists(p):
+                os.remove(p)
+        print("\nFAILED MODULES: " + ", ".join(m.rel for m in failed_mods)
+              + "\nBUILD FAILED (--strict: not linked, kernel8.img removed)")
+        return 1
     if failed_mods:
         print("\nFAILED MODULES: " + ", ".join(m.rel for m in failed_mods)
               + "  (previous archives, if any, were linked instead)")
@@ -435,8 +446,6 @@ def main():
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
-    if failed_mods and args.strict:
-        return 1
     return 0
 
 

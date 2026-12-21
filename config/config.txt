@@ -76,10 +76,12 @@ arm_freq=1000
 arm_freq_min=600
 # Dynamic clocking (default): do NOT force turbo frequencies/voltage all the time.
 force_turbo=0
-# Run at turbo clock for at most 10 s after power-on (fast boot), or until our power
-# manager sets a frequency through the mailbox - whichever comes first.  (Newer
-# firmware defaults to 60 s, which would waste battery if no governor took over.)
-initial_turbo=10
+# No boot turbo (0 = off; left out, newer firmware defaults to 60 s).  With
+# initial_turbo=10 the firmware dropped out of turbo by itself ~10 s after power-on
+# (ARM 1000 -> 600 MHz, SDRAM 450 -> 400 MHz) and a USB transfer running at that
+# moment never completed: the USB console stalled (docs/HW_BRINGUP.md).  The kernel
+# boots in ~0.13 s, so the turbo bought nothing measurable.
+initial_turbo=0
 # REQUIRED: fixed 250 MHz VPU/core clock (core_freq_min = core_freq; what enable_uart=1
 # implies anyway).  The kernel computes the mini-UART baud divisor from it, and SPI0 (LCD)
 # and BSC1 (I2C keyboard/codec/gauge) derive their bit clocks from it too, so it must not
