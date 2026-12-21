@@ -3,7 +3,8 @@
 #include <cz/vfs.h>
 #include <string.h>
 
-/* Only the VM touches settle[]. One worker owns the file handles. Each
+/* Only the VM touches settle[]. The first asynchronous request transfers
+ * handle ownership from the VM to its FIFO worker until shutdown. Each
  * buffer is charged to the VM backing budget, including queued writes. */
 enum operation { READ, TEXT, WRITE, APPEND, MKDIR, MKDIR_P, LIST, STAT, UNLINK,
                  REMOVE, RENAME, ACCESS, BEGIN, CHUNK, COMMIT, DISCARD,
@@ -36,7 +37,7 @@ typedef struct node_fs {
     pack_t packs[STREAMS]; /* VM owns each block until submission. */
     job_t *pending, *tail, *done, *last;
     unsigned count;
-    bool stop;
+    bool stop, started;
     cz_sem_t work, exited, sync_done;
 } fs_t;
 
@@ -283,6 +284,15 @@ static int execute(node_io_t *io, job_t *j)
     }
 }
 
+static void close_handles(fs_t *fs)
+{
+    for (unsigned i = 0; i < STREAMS; ++i) {
+        if (fs->readers[i]) cz_close(fs->readers[i]);
+        if (fs->dirs[i]) cz_closedir(fs->dirs[i]);
+        if (fs->streams[i]) cz_stage_finish(fs->streams[i], false, NULL);
+    }
+}
+
 static void worker(void *arg)
 {
     node_io_t *io = arg;
@@ -302,11 +312,7 @@ static void worker(void *arg)
         }
         cz_yield();
     }
-    for (unsigned i = 0; i < STREAMS; ++i) {
-        if (fs->readers[i]) cz_close(fs->readers[i]);
-        if (fs->dirs[i]) cz_closedir(fs->dirs[i]);
-        if (fs->streams[i]) cz_stage_finish(fs->streams[i], false, NULL);
-    }
+    close_handles(fs);
     cz_sem_post(&fs->exited);
 }
 
@@ -362,16 +368,16 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
         if (!fs) return JS_NewInt32(ctx, -CZ_ENOMEM);
         memset(fs, 0, sizeof(*fs));
         io->fs = fs;
+    }
+    fs_t *fs = io->fs;
+    if (!sync && !fs->started) {
         cz_sem_init(&fs->work, 0);
         cz_sem_init(&fs->exited, 0);
         cz_sem_init(&fs->sync_done, 0);
-        if (!cz_thread_create("node-fs", worker, io, 64u << 10, CZ_PRIO_NORMAL)) {
-            io->fs = NULL;
-            node_buffer(io, fs, 0);
+        if (!cz_thread_create("node-fs", worker, io, 64u << 10, cz_thread_get_prio(cz_thread_self())))
             return JS_NewInt32(ctx, -CZ_ENOMEM);
-        }
+        fs->started = true;
     }
-    fs_t *fs = io->fs;
     /* Reserve cleanup requests even when normal submissions are saturated. */
     if (!sync && fs->count >= (op == DISCARD || op == CLOSE_READER || op == CLOSE_DIR ? 64 + 3 * STREAMS : 64))
         return JS_NewInt32(ctx, -CZ_EAGAIN);
@@ -416,7 +422,7 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
     if (!rc && (op == RENAME || op == COPY_FILE)) rc = path(ctx, io, args[3], j->dest);
     if (!rc && sync && (op == READ_CHUNK || op == READ_STAGE || op == CHUNK)) {
         /* The calling VM keeps its view rooted and cannot re-enter JS
-         * until sync_done. Never resize, transfer or free these bytes. */
+         * until return. Never resize, transfer or free these bytes. */
         if (argc < 4) rc = -CZ_EINVAL;
         else {
             j->borrowed = JS_GetUint8Array(ctx, &j->size, args[3]);
@@ -431,8 +437,7 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
         if (!fs->packs[j->slot].used) rc = -CZ_EINVAL;
         else j->packed = true;
     } else if (!rc && sync && (op == WRITE || op == APPEND)) {
-        /* args[3] remains rooted on the blocked VM stack until sync_done.
-         * The worker only reads these bytes and never calls into QuickJS. */
+        /* args[3] remains rooted on the VM stack until the write returns. */
         if (argc < 5 || !JS_IsNumber(args[4]) || JS_ToInt64(ctx, &j->offset, args[4]) ||
             j->offset < 1 || j->offset > 0x7ff) rc = -CZ_EINVAL;
         else {
@@ -457,9 +462,14 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
     }
     if (sync) {
         j->sync = true;
-        enqueue(&fs->pending, &fs->tail, j);
-        cz_sem_post(&fs->work);
-        cz_sem_wait(&fs->sync_done, -1);
+        if (!fs->started) {
+            j->rc = execute(io, j);
+        } else {
+            /* Preserve ordering with earlier asynchronous requests. */
+            enqueue(&fs->pending, &fs->tail, j);
+            cz_sem_post(&fs->work);
+            cz_sem_wait(&fs->sync_done, -1);
+        }
         JSValue value = result(ctx, io, j);
         free_job(io, j);
         return value;
@@ -561,8 +571,10 @@ void node_fs_shutdown(JSContext *ctx, node_io_t *io)
     fs_t *fs = io->fs;
     if (!fs) return;
     fs->stop = true;
-    cz_sem_post(&fs->work);
-    cz_sem_wait(&fs->exited, -1);
+    if (fs->started) {
+        cz_sem_post(&fs->work);
+        cz_sem_wait(&fs->exited, -1);
+    } else close_handles(fs);
     job_t *j;
     while ((j = take(&fs->pending, &fs->tail))) dispose(ctx, io, j);
     while ((j = take(&fs->done, &fs->last))) dispose(ctx, io, j);

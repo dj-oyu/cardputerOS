@@ -76,14 +76,26 @@ int  cz_tty_set_onlcr(cz_tty_t *t, bool on);
 
 /* ---- shell ------------------------------------------------------------------ */
 typedef int (*cz_shell_fn)(cz_tty_t *tty, int argc, char **argv);
+/* A background process can supply the command's full stack at spawn.
+ * Foreground callers still enter through the regular shell function. */
+typedef struct {
+    size_t stack_size;
+    cz_shell_fn run;
+} cz_shell_job_t;
 typedef struct {
     const char *name;
     const char *help;       /* one line: "usage - description" */
     cz_shell_fn fn;
+    const cz_shell_job_t *job;
 } cz_shell_cmd_t;
+/* Stringify before expanding macro names such as true and false. */
 #define CZ_SHELL_CMD(cmdname, helptext, func)                                 \
+    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func, NULL)
+#define CZ_SHELL_CMD_JOB(cmdname, helptext, func, spec)                       \
+    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func, spec)
+#define CZ_SHELL_CMD_ENTRY(name, helptext, func, spec)                        \
     static const cz_shell_cmd_t __cz_cmd_##func                               \
-        __attribute__((used, section(".cz_shell_cmd." #cmdname))) = { #cmdname, helptext, func }
+        __attribute__((used, section(".cz_shell_cmd." name))) = { name, helptext, func, spec }
 const cz_shell_cmd_t *cz_shell_find(const char *name);
 /* Interactive session on tty until "exit" or the tty closes. */
 void cz_shell_run(cz_tty_t *tty);

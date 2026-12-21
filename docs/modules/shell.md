@@ -70,9 +70,14 @@ sh, stty [rows N] [cols N], edit FILE.
 
 ## Background jobs
 `cmd args &` runs one command (the one right before `&`; `a && b &` runs `a` in the foreground and
-backgrounds `b`) in a new process (`cz_proc_spawn`, priority LOW, 64 KiB stack) and prints
+backgrounds `b`) in a new process (`cz_proc_spawn`, priority LOW, default 64 KiB stack) and prints
 `[N] PID`. `$?` is 0 once it has started (127 if the command does not exist). The job runs on a
-virtual tty:
+virtual tty. Commands registered with `CZ_SHELL_CMD_JOB` request a minimum
+stack and an entry point for that process. For example, `node script.js &`
+runs directly on a 1 MiB process stack. The foreground path retains the
+normal entry point even when invoked from a nested shell.
+
+The virtual tty has these properties:
 * stdin is at end of file: a blocking read returns `-CZ_ECLOSED`; a timed read (the shell's input
   polling, `cz_shell_sleep`) waits on `cz_proc_sleep_ms` and returns early on a kill;
 * output goes to a 16 KiB ring buffer (oldest bytes dropped) without LF -> CR LF or colours;

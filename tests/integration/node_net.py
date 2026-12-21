@@ -97,6 +97,11 @@ s.listen(0, () => {
 });
 """, encoding="utf-8")
     (files / "idle.js").write_text("""
+import {existsSync,writeFileSync,openSync,writeSync,readFileSync} from "node:fs";
+const path="/sd/idle-stage.txt";
+if (existsSync(path) && readFileSync(path,"utf8")!=="original") throw Error("published on kill");
+writeFileSync(path,"original");
+writeSync(openSync(path,"w"),"incomplete");
 import net from "node:net";
 import {createSocket} from "node:dgram";
 createSocket("udp4").bind(0,"127.0.0.1");
@@ -270,8 +275,11 @@ server.unref().ref().listen({port:0,host:address,signal:stop.signal}, () => {
         r"sleep 0.2; serial node /sd/scripts/timeouts.js\n; wait timeouts-ok",
         r"sleep 0.2; serial node /sd/scripts/refs.js\n; wait refs-ok",
         r"sleep 0.2; serial node /sd/scripts/addresses.js\n; wait addresses-ok",
-        r"sleep 0.2; serial node /sd/scripts/idle.js &\n; wait \[1\] \d+; sleep 0.5; serial logs %1\n; wait idle-ready",
+        r"sleep 0.2; serial node /sd/scripts/idle.js &\n; wait \[1\] \d+; sleep 2; serial logs %1\n; wait idle-ready",
+        # A network listener with sync-only files needs no launcher or FS thread.
+        r"sleep 0.2; serial ps -p\n; waitnew \d+\s+\d+\s+run\s+1\s+\d+\s+\d+\.\d+\s+\S+\s+node\r?\n",
         r"sleep 0.2; serial kill %1\n; sleep 0.3; serial jobs\n; wait killed\(130\)",
+        r"sleep 0.2; serial cat /sd/idle-stage.txt\n; waitnew original",
         r"sleep 0.2; serial node /sd/scripts/idle.js\n; waitnew idle-ready; sleep 0.4; serialhex 03",
         r"sleep 0.3; serial netstat\n; wait sockets: tcp 0 udp 0; sleep 0.3",
     ]

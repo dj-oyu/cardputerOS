@@ -890,7 +890,7 @@ int cz_shell_path(cz_tty_t *tty, const char *path, char *out, size_t outlen)
     return sh_path_join(out, outlen, cz_shell_cwd(tty), path) < 0 ? -CZ_EINVAL : 0;
 }
 
-static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c)
+static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c, bool job)
 {
     for (int i = 0; i < c->nassign; i++) {
         char *eq = strchr(c->argv[i], '=');
@@ -933,7 +933,8 @@ static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c)
     }
     s->interrupted = false;
     s->last_poll_us = 0;
-    int rc = cmd->fn(out, argc, argv);
+    cz_shell_fn invoke = job && cmd->job ? cmd->job->run : cmd->fn;
+    int rc = invoke(out, argc, argv);
     if (rt) {
         redir_flush(rt);
         int cr = cz_close(rt->f);
@@ -958,7 +959,7 @@ int sh_run_parsed(cz_tty_t *t, sh_cmd_t *c)
     if (!s)
         return cz_shell_error(t, "sh", NULL, -CZ_ENOMEM);
     s->users++;
-    int rc = run_cmd(s, t, c);
+    int rc = run_cmd(s, t, c, true);
     s->status = rc;
     s->users--;
     return rc;
@@ -1011,7 +1012,7 @@ int cz_shell_exec(cz_tty_t *tty, const char *line)
         bool run = prev_sep == SH_SEP_SEQ || prev_sep == SH_SEP_END || prev_sep == SH_SEP_BG ||
                    (prev_sep == SH_SEP_AND && status == 0) || (prev_sep == SH_SEP_OR && status != 0);
         if (run && cmd.argc > 0)
-            status = cmd.sep == SH_SEP_BG ? sh_job_start(tty, &cmd) : run_cmd(s, tty, &cmd);
+            status = cmd.sep == SH_SEP_BG ? sh_job_start(tty, &cmd) : run_cmd(s, tty, &cmd, false);
         s->status = status;
         prev_sep = cmd.sep;
         if (s->exit_req || cmd.sep == SH_SEP_END || status == 130 || s->closed)

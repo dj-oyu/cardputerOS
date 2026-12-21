@@ -760,7 +760,7 @@ for writes at EOF. Flushing a descriptor syncs its private file. Closing
 publishes it on success and discards it after a failed write.
 
 With a path, `writeFileSync` and `appendFileSync` accept strings and ArrayBuffer views.
-The worker reads the supplied view while the calling VM sleeps. It writes
+The synchronous call borrows the supplied view and writes
 in 16 KiB blocks to a private file, syncs it and publishes the result on
 success. The same staging rules apply with `flush: false`. Writable flags
 include exclusive creation (`wx`, `ax`) and in-place edits of a private
@@ -770,7 +770,8 @@ snapshot (`r+`). The synchronous path API also includes `copyFileSync`,
 trees change one entry at a time. Permission modes and synchronous removal
 retries are unavailable.
 
-The VM sleeps until its file worker finishes a synchronous request.
+Synchronous file calls run on the VM thread until the first asynchronous
+file request. From then on they wait in the same file queue to preserve order.
 Timers, Promise callbacks and socket handlers in that VM wait until the
 call returns. Other OS tasks can run. Use the asynchronous APIs for
 long transfers or when the same script must handle network traffic.

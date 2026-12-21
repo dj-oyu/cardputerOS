@@ -12,6 +12,7 @@
 
 #define NODE_DIR "/sd/tools/node/"
 #define MAX_REJECTIONS 16
+#define NODE_STACK (1u << 20)
 
 typedef struct {
     cz_tty_t *tty;
@@ -126,7 +127,7 @@ static int cooperate(JSRuntime *rt, void *opaque)
     return r->stopped;
 }
 
-/* Terminate only this invocation. The worker still owns and closes all
+/* Terminate only this invocation. The VM owner still closes all
  * pending SD transactions and network handles before releasing the VM. */
 static JSValue exit_vm(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
 {
@@ -777,9 +778,8 @@ out:
     return r->exiting ? r->status : r->stopped ? 130 : status;
 }
 
-static void worker(void *arg)
+static void run_vm(runner_t *r)
 {
-    runner_t *r = arg;
     JSRuntime *rt = JS_NewRuntime2(&allocator, r);
     if (rt) {
         JS_SetMemoryLimit(rt, r->limit);
@@ -819,10 +819,16 @@ static void worker(void *arg)
 #ifdef CZ_NODE_TRACE
     cz_tty_printf(r->tty, " released_remaining=%lu\n", (unsigned long)r->backing);
 #endif
+}
+
+static void worker(void *arg)
+{
+    runner_t *r = arg;
+    run_vm(r);
     cz_sem_post(&r->done);
 }
 
-static int cmd_node(cz_tty_t *tty, int argc, char **argv)
+static int launch(cz_tty_t *tty, int argc, char **argv, bool own_stack)
 {
     /* Provisional sharing policy: leave an equal share for other workloads.
      * This is a launch-time budget, not an OS reservation. */
@@ -848,10 +854,18 @@ static int cmd_node(cz_tty_t *tty, int argc, char **argv)
         return 1;
     }
     runner_t r = {.tty = tty, .argc = argc, .argv = argv, .status = 1, .limit = limit};
-    cz_sem_init(&r.done, 0);
-    if (!cz_thread_create("node", worker, &r, 1u << 20, CZ_PRIO_NORMAL)) return 1;
-    cz_sem_wait(&r.done, -1);
+    if (own_stack) {
+        run_vm(&r);
+    } else {
+        cz_sem_init(&r.done, 0);
+        if (!cz_thread_create("node", worker, &r, NODE_STACK, CZ_PRIO_NORMAL)) return 1;
+        cz_sem_wait(&r.done, -1);
+    }
     return r.status;
 }
-CZ_SHELL_CMD(node, "node file.js [args] | node -e 'code' - run an ES module", cmd_node);
+
+static int cmd_node(cz_tty_t *t, int argc, char **argv) { return launch(t, argc, argv, false); }
+static int job_node(cz_tty_t *t, int argc, char **argv) { return launch(t, argc, argv, true); }
+static const cz_shell_job_t node_job = {NODE_STACK, job_node};
+CZ_SHELL_CMD_JOB(node, "node file.js [args] | node -e 'code' - run an ES module", cmd_node, &node_job);
 #endif

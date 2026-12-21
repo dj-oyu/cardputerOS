@@ -9,7 +9,14 @@ function expect(fn,code) {
     try { fn(); } catch(err) { if (err.code===code) return; throw err; }
     throw Error("expected "+code);
 }
+// Open before the first async request. The same descriptor and offset must
+// survive the transition to queued file operations.
+const early=fs.openSync(import.meta.filename,"r");
+const first=Buffer.alloc(6);
+check(fs.readSync(early,first,0,3,null)===3,"inline read");
 const dir=await p.mkdtemp(join(tmpdir(),"syn-"));
+check(fs.readSync(early,first,3,3,null)===3 && first.toString()==="import","handoff");
+fs.closeSync(early);
 try {
     const file=join(dir,"text"), sub=join(dir,"sub"), absent=join(dir,"absent");
     await p.mkdir(sub);

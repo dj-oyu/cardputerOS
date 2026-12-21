@@ -186,7 +186,8 @@ static int copy_cmd(job_t *j, const sh_cmd_t *c)
 int sh_job_start(cz_tty_t *t, const sh_cmd_t *c)
 {
     const char *name = c->argv[c->nassign];
-    if (c->argc > c->nassign && !cz_shell_find(name)) {
+    const cz_shell_cmd_t *cmd = c->argc > c->nassign ? cz_shell_find(name) : NULL;
+    if (c->argc > c->nassign && !cmd) {
         cz_tty_printf(t, "%s: command not found\n", name);
         return 127;
     }
@@ -215,7 +216,7 @@ int sh_job_start(cz_tty_t *t, const sh_cmd_t *c)
         .main = job_main,
         .arg = j,
         .prio = CZ_PRIO_LOW,
-        .stack_size = JOB_STACK,
+        .stack_size = cmd && cmd->job ? CZ_MAX(JOB_STACK, cmd->job->stack_size) : JOB_STACK,
         .flags = CZ_PROC_F_AUTOREAP,
     };
     j->start_us = cz_time_us();

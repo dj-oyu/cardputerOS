@@ -42,11 +42,15 @@ package.json and index.js and runs the package only on the QEMU guest.
 For a combined build add `-D CZ_NODE` to the TypeScript build, pass
 `--node` to `lib/typescript/pack.py` for basic runtime declarations, and run
 `python3 tests/integration/node.py -B build/ts --typescript`. Both hosts link
-one engine. Each shell invocation owns its VM, worker and timer registry.
-With sockets active, the worker waits on a semaphore shared by the tty,
+one engine. Each invocation owns its JS globals, module cache, heap budget
+and timer registry. These give independent lifetimes within a shared address
+space. A background process runs the VM directly on its 1 MiB stack. A
+foreground shell with a small stack starts a VM thread and waits for it.
+Promise jobs and nextTick callbacks run on the VM thread. They have no
+OS threads of their own. With sockets active, that thread waits on a semaphore shared by the tty,
 DNS completions and socket readiness, bounded by the next monotonic timer.
 For a background shell job, process signals post the same semaphore. The
-worker checks the pending stop flag after coalescing notifications and
+VM checks the pending stop flag after coalescing notifications and
 again on wakeup. It unregisters the semaphore before tearing down the VM.
 This lets `kill %1` stop an idle listener without a polling timer.
 Each turn dispatches at most one ready endpoint or timer before a Promise
@@ -74,7 +78,11 @@ emulated Ethernet interface with the network helper installed. This test
 uses a static guest address and a guest-local UDP responder on 127.0.0.1:53
 to check concurrent DNS completion, caching and negative answers.
 
-The first file request creates one sleeping worker per VM. It handles up to
+Synchronous file calls run inline until the first asynchronous file request.
+That request starts a worker at the VM thread's priority and hands it the
+existing handle table, including cursors and staged writes. All later requests
+share the FIFO to preserve order. A VM that never starts the worker closes
+its own handles and discards unpublished stages at exit. The worker handles up to
 64 outstanding jobs in FIFO order. The VM snapshots input bytes and paths,
 charges native jobs and buffers to its backing budget, and settles Promises
 on its own thread. File completions share the wake semaphore and alternate
@@ -137,6 +145,14 @@ The same benchmark measures JSON.stringify on ASCII, mixed UTF-16 text
 and 256 short records. Each mode uses a separate VM and checks its output.
 Compare the same mode across builds. Times are guest microseconds and
 peak allocations include the test data.
+
+The allocation-free WebSocket header writer, masking loop and NEON JSON
+scanner are shared with the Linux build. Their canonical files are
+`crates/cz-net/src/ws_wire.rs` and `crates/cz-json/src/json_neon.rs`.
+Run `python3 tools/sync_node_core.py /path/to/cardputer-zero-llrt` to check
+the local snapshot, or add `--update` to refresh it. Builds work offline
+from the snapshot. Check both targets after changes. Keep I/O, allocation,
+VM ownership and wakeups in the respective hosts.
 
 When CZ_NODE is enabled, the shared QuickJS engine uses an ARMv8 NEON
 scanner for unescaped runs. UTF-8 input stops at the first high byte for
