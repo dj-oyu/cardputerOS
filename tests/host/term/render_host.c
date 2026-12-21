@@ -60,10 +60,10 @@ void cz_gfx_rect(int x, int y, int w, int h, cz_color_t c)
 }
 void cz_gfx_present(void) {}
 
-static const u8 *find(const cz_font_t *f, u32 cp)
+static const u8 *find1(const cz_font_t *f, u32 cp)
 {
     int gb = f->height * ((f->width + 7) / 8);
-    if (cp >= f->first && cp <= f->last)
+    if (cp >= f->first && cp <= f->last && f->bitmap)
         return f->bitmap + (cp - f->first) * gb;
     int lo = 0, hi = (int)f->ext_count - 1;
     while (lo <= hi) {
@@ -77,13 +77,38 @@ static const u8 *find(const cz_font_t *f, u32 cp)
     }
     return NULL;
 }
-bool cz_font_has(const cz_font_t *f, u32 cp) { return find(f, cp) != NULL; }
+/* the glyph of cp in f or its fallbacks; *in = the font that has it */
+static const u8 *find(const cz_font_t *f, u32 cp, const cz_font_t **in)
+{
+    for (int d = 0; f && d < 4; d++, f = f->fallback) {
+        const u8 *b = find1(f, cp);
+        if (b) {
+            *in = f;
+            return b;
+        }
+    }
+    return NULL;
+}
+bool cz_font_has(const cz_font_t *f, u32 cp) { const cz_font_t *in; return find(f, cp, &in) != NULL; }
+bool cz_font_lookup(const cz_font_t *f, u32 cp, cz_glyph_t *g)
+{
+    const cz_font_t *in = f;
+    const u8 *b = find(f, cp, &in);
+    g->bits = b;
+    g->w = b ? in->width : f->width;
+    g->h = b ? in->height : f->height;
+    g->adv = g->w;
+    g->dy = b ? (i8)(f->baseline - in->baseline) : 0;
+    return b != NULL;
+}
 void cz_gfx_glyph(int x, int y, u32 cp, const cz_font_t *f, cz_color_t fg, cz_color_t bg)
 {
-    const u8 *b = find(f, cp);
-    for (int j = 0; j < f->height; j++)
-        for (int i = 0; i < f->width; i++) {
-            bool on = b && (b[j] & (0x80 >> i));
+    const cz_font_t *in = f;
+    const u8 *b = find(f, cp, &in);
+    int bpr = (in->width + 7) / 8;
+    for (int j = 0; j < in->height; j++)
+        for (int i = 0; i < in->width; i++) {
+            bool on = b && (b[j * bpr + i / 8] & (0x80 >> (i % 8)));
             if (on)
                 cz_gfx_pixel(x + i, y + j, fg);
             else if (fg != bg)
@@ -107,6 +132,7 @@ static const char demo[] =
     "\x1b(0lqqwqqk x n x mqqvqqj\x1b(B \x1b[30;42m\xee\x82\xb0\x1b[0m\x1b[32m\xee\x82\xb0\x1b[0m ±°·\r\n"
     "The quick brown fox jumps over the lazy dog 0123456789\r\n"
     "THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG !@#$%^&*()\r\n"
+    "日本語のテスト：漢字・かな　ｶﾀｶﾅ \x1b[7m反転\x1b[0m \x1b[4m下線\x1b[0m 檸檬\r\n"
     "{}[]<>|\\/~`'\";:,.?-_=+  gjpqy  Il1| O0o  rn m  ,;:.\r\n"
     "\x1b[1;32mpi@cz\x1b[0m:\x1b[1;34m~\x1b[0m$ \x1b[7m \x1b[0m";
 

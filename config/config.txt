@@ -2,12 +2,14 @@
 # (Raspberry Pi Compute Module 0 = RP3A0 / BCM2710A1, 4x Cortex-A53, 512 MiB).
 #
 # Read by the GPU firmware (bootcode.bin -> start_cd.elf) before our kernel runs.
-# CardputerOS is bare metal: there is no Linux, no device tree and no cmdline.txt,
-# so only the firmware-level options below matter.  Options that only influence
-# a Linux device tree (dtparam=...) are kept for documentation and have no effect.
-# No .dtb is shipped: the firmware then boots without one (x0 = 0, ATAGs at 0x100,
-# which is below anything the kernel uses; the kernel only reads an optional DTB
-# for /chosen rng-seed).  Do NOT add dtparam=i2c_arm/spi/i2s, dtoverlay=... (the
+# CardputerOS is bare metal: there is no Linux and no cmdline.txt, so only the
+# firmware-level options below matter.  Options that only influence a Linux device
+# tree (dtparam=...) are kept for documentation and have no effect.
+# cardputer.dtb (device_tree= below) is a minimal device tree written by
+# tools/mkimage.py: the kernel only reads the random bytes the firmware puts into
+# its /chosen (rng-seed, kaslr-seed) to seed the CSPRNG at boot.  Without it the
+# firmware passes no DTB (x0 = 0, ATAGs at 0x100, below anything the kernel uses)
+# and the kernel boots just the same.  Do NOT add dtparam=i2c_arm/spi/i2s, dtoverlay=... (the
 # vendor Linux config.txt has fbtft/vc4-kms/cardputerzero overlays) or
 # display/camera auto-detect: the kernel programs every pin itself.
 # QEMU ignores this file (it loads kernel8.img directly).
@@ -28,6 +30,8 @@ arm_64bit=1
 #   kernel=kernel8.img (slot A) or kernel=kernel8b.img (slot B).
 # Without os.txt the firmware loads its 64-bit default kernel8.img (= slot A).
 kernel_address=0x80000
+# Boot entropy: the firmware loads this DTB and fills /chosen rng-seed (see the top).
+device_tree=cardputer.dtb
 
 # ---- GPU firmware / memory ----------------------------------------------------------
 # We never use the VideoCore 3D/video engines: give the GPU the minimum (16 MiB)

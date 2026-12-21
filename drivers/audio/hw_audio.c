@@ -35,6 +35,7 @@
 #define HP_DEBOUNCE_MS 150
 #define HP_POLL_MS     300          /* only if the GPIO IRQ is unavailable */
 #define AMP_SETTLE_MS  20
+#define CSM_READY_MS   1000         /* the codec needs ~0.4 s to play after power on */
 
 enum { HW_OFF = 0, HW_STANDBY = 1, HW_ON = 2 };
 
@@ -98,10 +99,22 @@ static int power_up(u32 rate)
         return r;
     }
     hw.state = HW_ON;
+    /* The codec's state machine reaches "normal" about 0.4 s after power on
+     * (0x04 "transition" until then, measured on the device in run 38), and
+     * what is sent before that is not heard: a key click from standby (4 ms)
+     * or the first 0.3 s of a track.  Wait for it here, so the first sample
+     * of every stream plays.  Bounded, 10 ms steps: the codec has no
+     * interrupt for its state, and this runs only while powering up. */
     u8 csm = 0;
-    if (es8389_read(ES8389_CSM_STATE1, &csm) == 0 && (csm & ES8389_STATE_MASK) != ES8389_STATE_ON)
-        CZ_LOGW(AUDIO_TAG, "es8389 CSM state 0x%02x after power on, not normal (13): "
-                "is BCLK reaching the codec?", csm);
+    u64 t0 = cz_time_ms();
+    while (es8389_read(ES8389_CSM_STATE1, &csm) == 0 && (csm & ES8389_STATE_MASK) != ES8389_STATE_ON &&
+           cz_time_ms() - t0 < CSM_READY_MS)
+        cz_sleep_ms(10);
+    if ((csm & ES8389_STATE_MASK) != ES8389_STATE_ON)
+        CZ_LOGW(AUDIO_TAG, "es8389 CSM state 0x%02x %u ms after power on, not normal (13): "
+                "is BCLK reaching the codec?", csm, (unsigned)(cz_time_ms() - t0));
+    else
+        CZ_LOGD(AUDIO_TAG, "es8389 normal %u ms after power on", (unsigned)(cz_time_ms() - t0));
     update_amp(true);
     CZ_LOGI(AUDIO_TAG, "on: %u Hz, %u fs, %s", (unsigned)rate, (unsigned)hw.bclk_fs,
             hw.hp ? "headphones" : "speaker");

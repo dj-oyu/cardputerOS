@@ -1,0 +1,61 @@
+# needs: sd
+# Pipes (|), input redirection (<), wildcards (* ? [..]) and the filters
+# that read stdin: cat head tail grep wc sort.
+wait CardputerOS shell - type 'help'
+serial cd /sd\n
+serial ls | grep -c txt\n
+wait (?m)^2\r?$
+serial cat lines.txt | head -n 3 | tail -n 1\n
+wait (?m)^line 3\r?$
+serial grep -n 'line 2.' < lines.txt | wc -l\n
+wait (?m)^ +10\r?$
+serial grep -v '^line [12]' lines.txt\n
+wait (?m)^line 9\r?\nline 30\r?$
+serial grep -c -i LINE lines.txt hello.txt\n
+wait (?m)^lines\.txt:30\r?\nhello\.txt:0\r?$
+serial cat lines.txt | head -4 | tail -1\n
+wait (?m)^line 4\r?$
+serial grep -c -e 'line 1.' -e '^line 2' -e30 lines.txt\n
+wait (?m)^22\r?$
+serial cat lines.txt | sort -r | head -n 2\n
+wait (?m)^line 9\r?\nline 8\r?$
+serial cat lines.txt | sort | tail -n 1 > /tmp/last.txt\n
+serial cat /tmp/last.txt\n
+wait (?m)^line 9$
+serial echo 10 9 100 | wc -w\n
+wait (?m)^ +3\r?$
+serial echo T1:*.txt\n
+wait (?m)^T1:\*\.txt$
+serial echo T2: *.txt\n
+wait (?m)^T2: hello\.txt lines\.txt$
+serial echo T3: '*.txt' "l*" l\*\n
+wait (?m)^T3: \*\.txt l\* l\*$
+serial echo T4: *.nomatch ?ello.txt [hx]ello.txt\n
+wait (?m)^T4: \*\.nomatch hello\.txt hello\.txt$
+serial echo T5: my*/*.txt /sd/my*\n
+wait (?m)^T5: my dir/inner\.txt /sd/my dir$
+serial hexdump bin.dat | head -n 1\n
+wait (?m)^00000000  00 01 02
+serial cat < hello.txt\n
+wait (?m)^hello world$
+serial cat < nosuch.txt\n
+wait sh: nosuch\.txt: 
+serial echo T6:$?\n
+wait (?m)^T6:1$
+serial grep\n
+wait usage: grep
+serial wc\n
+wait wc: no FILE given
+serial echo x | nosuchcmd | wc -l\n
+wait nosuchcmd: command not found
+wait (?m)^ +0\r?$
+serial echo T7:$?\n
+wait (?m)^T7:0$
+serial hexdump big.bin | head -n 2\n
+wait (?m)^00000010  
+serial echo T8:done\n
+wait (?m)^T8:done$
+serial cat big.bin | wc -c\n
+wait (?m)^ +524288\r?$
+serial cat big.bin big.bin | cat | cat | wc -c\n
+wait (?m)^ +1048576\r?$

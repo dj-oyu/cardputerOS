@@ -1,7 +1,7 @@
 /* Known-answer self test of every primitive (portable; run on the target by
  * `crypto test` / CZ_SELFTEST_CRYPTO and by the host test suite).
  * Vectors: FIPS 180-4, RFC 4231, RFC 8439 (DJB layout), RFC 7748, RFC 8032,
- * FIPS-197, SP 800-38A, RFC 4648 and an OpenSSH chacha20-poly1305 packet
+ * FIPS-197, SP 800-38A, the GCM paper, RFC 6979, RFC 4648 and an OpenSSH chacha20-poly1305 packet
  * (computed by tests/host/crypto/pyref.py from the OpenSSH spec). */
 #include <cz/crypto.h>
 #include "crypto_internal.h"
@@ -169,7 +169,36 @@ static void kat_aes(kat_t *k)
     check(k, eqhex(out, "874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff"
                         "5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee") &&
              eqhex(ctr, "f0f1f2f3f4f5f6f7f8f9fafbfcfdff03"), "aes128-ctr");
+    /* SP 800-38A F.2.2: CBC-AES128 decryption (first block) */
+    unhex(ctr, "000102030405060708090a0b0c0d0e0f");
+    unhex(out, "7649abac8119b246cee98e9b12e9197d");
+    cz_aes_cbc_decrypt(&c, ctr, out, out, 16);
+    check(k, eqhex(out, "6bc1bee22e409f96e93d7e117393172a"), "aes128-cbc-dec");
+    /* GCM test case 2 (McGrew & Viega): zero key and IV, one zero block */
+    uint8_t tag[16];
+    memset(key, 0, 16);
+    memset(in, 0, 16);
+    check(k, cz_aes_gcm_encrypt(key, 16, key, 12, NULL, 0, in, 16, tag) == 0 &&
+             eqhex(in, "0388dace60b6a392f328c2b971b2fe78") && eqhex(tag, "ab6e47d42cec13bdf53a67b21257bddf"),
+          "aes128-gcm");
     cz_secure_zero(&c, sizeof(c));
+}
+
+/* SHA-1, SHA-384 and an RFC 6979 P-256 signature (legacy.c, BearSSL) */
+static void kat_legacy(kat_t *k)
+{
+    uint8_t h[48], x[32], sig[CZ_EC_MAX_SIG];
+    cz_sha1("abc", 3, h);
+    check(k, eqhex(h, "a9993e364706816aba3e25717850c26c9cd0d89d"), "sha1");
+    cz_sha384("abc", 3, h);
+    check(k, eqhex(h, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
+                      "8086072ba1e7cc2358baeca134c825a7"), "sha384");
+    unhex(x, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
+    cz_sha256("sample", 6, h);
+    check(k, cz_ecdsa_sign(CZ_EC_P256, x, 32, CZ_HASH_SHA256, h, sig, false) == 64 &&
+             eqhex(sig, "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716"
+                        "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8"), "ecdsa-p256");
+    cz_secure_zero(x, sizeof(x));
 }
 
 static void kat_misc(kat_t *k)
@@ -192,6 +221,7 @@ int cz_crypto_selftest(char *err, size_t errlen)
     kat_chachapoly(&k);
     kat_curve(&k);
     kat_aes(&k);
+    kat_legacy(&k);
     kat_misc(&k);
     return k.fails;
 }

@@ -172,6 +172,36 @@ static void test_wrap(void)
     n = ak_wrap_lines(utf, strlen(utf), 3, st, ln, 32);
     CHECK(n == 2 && ln[0] == 6 && ln[1] == 2);
 
+    /* the same wrapping, one line at a time over text cut into parts */
+    {
+        const char *w = "hello world foo\r\nsecond\n\nfourth line is long \xc3\xa9\xc3\xa9";
+        size_t wl = strlen(w), e, nx;
+        u32 ws[32];
+        u16 wn[32];
+        int wn_all = ak_wrap_lines(w, wl, 10, ws, wn, 32);
+        for (size_t cut = 1; cut < wl; cut++) {
+            size_t i = 0;
+            int k = 0;
+            bool ok = true;
+            while (i < wl && ok) {
+                /* a part ends at `cut` bytes after the line start, or the file end */
+                size_t have = CZ_MIN(wl, i + cut);
+                if (!ak_wrap_one(w, have, i, have == wl, 10, &e, &nx)) {
+                    CHECK(have < wl);
+                    have = wl;          /* "read more": supply the rest */
+                    ok = ak_wrap_one(w, have, i, true, 10, &e, &nx);
+                }
+                CHECK(ok && k < wn_all && ws[k] == i && wn[k] == e - i);
+                k++;
+                i = nx;
+            }
+            CHECK(k == wn_all);
+        }
+        CHECK(!ak_wrap_one("ab\r", 3, 0, false, 10, &e, &nx));      /* CR may be half of a CRLF */
+        CHECK(!ak_wrap_one("a\xc3", 2, 0, false, 10, &e, &nx));      /* cut inside a character */
+        CHECK(ak_wrap_one("ab cd ef", 8, 0, false, 4, &e, &nx) && e == 3 && nx == 3);
+    }
+
     CHECK(ak_is_text((const u8 *)"hello\nworld\t!", 13));
     CHECK(!ak_is_text((const u8 *)"he\0llo", 6));
     u8 bin[100];

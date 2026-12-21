@@ -10,6 +10,9 @@ static int tty_read(cz_tty_t *t, void *buf, size_t n, int timeout_ms)
     return ssh_chan_read(t->priv, buf, n, timeout_ms);
 }
 
+/* Lets callers tell a channel's tty from other ttys. */
+int (*const g_chan_tty_read)(cz_tty_t *t, void *buf, size_t n, int timeout_ms) = tty_read;
+
 static int tty_write(cz_tty_t *t, const void *buf, size_t n)
 {
     return ssh_chan_write(t->priv, buf, n);

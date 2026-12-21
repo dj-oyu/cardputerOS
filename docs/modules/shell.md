@@ -12,7 +12,8 @@ Owner paths: `services/shell/**`, `include/cz/tty.h` (tty + shell sections), `in
 | `services/shell/sh_parse.c` | tokenizer, path normalisation, date format/parse, "1.5" seconds parser |
 | `services/shell/shell.c` | per-tty state, `cz_tty_*` helpers, readline glue, sessions, `cz_shell_exec/run`, redirection, builtins `help cd pwd history env export unset exit true false source sh stty` |
 | `services/shell/sh_serial.c` | `cz_serial_tty()` on the kernel console (`cz_console_read`, IRQ driven, no polling) + console shell thread started at `CZ_INIT_SERVICE` |
-| `services/shell/cmd_fs.c` | `ls cat head tail hexdump cp mv rm mkdir rmdir touch df stat` |
+| `services/shell/cmd_fs.c` | `ls cat head tail hexdump cp mv rm mkdir rmdir touch df stat` (`cat`, `head`, `tail` read stdin without files) |
+| `services/shell/cmd_text.c` | text filters `grep` (`-ivnclqFH`, `-e PAT` repeatable; `. [] * ^ $`), `wc` (`-lwc`), `sort` (`-nruf`, up to 8 MiB) |
 | `services/shell/cmd_sys.c` | `echo clear free ps top uptime date dmesg sleep reboot poweroff set get uname version` |
 | `services/shell/sh_edit.c` | `edit FILE` full-screen editor |
 
@@ -41,14 +42,27 @@ Owner paths: `services/shell/**`, `include/cz/tty.h` (tty + shell sections), `in
 `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value` (also before a command), `$NAME ${NAME}
 $? $$ $0-$9`, `~`, `'single'`, `"double"` (with `$` expansion), `\` escapes, `$'ANSI-C \n \x3b'`,
 `# comments`, history expansion `!! !N !-N !prefix` at the start of a line. Exit status 127 = not
-found, 130 = interrupted, 2 = syntax error. Not supported: pipes, `<`, `&`, globbing, command
-substitution, field splitting, control flow. Prompt `user@cardputer:/sd$ ` (green/blue; settings
+found, 130 = interrupted, 2 = syntax error.
+
+* **Pipes** `a | b | c` (up to 8 commands): every command but the last runs in its own thread (64 KiB
+  stack) and they are connected by 4 KiB in-memory pipes (`sh_pipe_t`: a ring and a wait queue; a full
+  pipe blocks the writer, an empty one the reader, nothing polls). A command's stdout is the pipe,
+  `cz_tty_read`-style input comes from the previous one; when the reader ends, writes fail and the
+  writer stops. The pipeline shares one interrupt flag, so Ctrl+C stops every stage. The status is the
+  last command's.
+* **Redirects** `> file`, `>> file`, `< file` (stdin from a file).
+* **Globs**: unquoted `*`, `?` and `[abc]` / `[a-z]` / `[!x]` match names, in every path component
+  (`/sd/my*/*.txt`); dot files only with a leading dot in the pattern; results sorted; a pattern that matches
+  nothing stays as it is (as in sh); quoting or `\` makes them literal. Redirect targets are taken
+  literally (not globbed).
+
+Not supported: `&`, command substitution, field splitting, control flow. Prompt `user@cardputer:/sd$ ` (green/blue; settings
 `system.user`, `system.hostname`, `shell.color=0` disables colour). Default cwd/`$HOME` is `/sd` when
 mounted, else `/`. `sh FILE`/`sh -c` run lines in the current session (an `exit` there only ends the
 script); `source` is the same but `exit` ends the session.
 
 ## Commands
-help, echo [-n] [-e], clear, ls [-l] [-a] [-h], cd [dir|-], pwd, cat, head/tail [-n N], hexdump [-s] [-n],
+help, echo [-n] [-e], clear, ls [-l] [-a] [-h], cd [dir|-], pwd, cat, head/tail [-n N], grep, wc, sort, hexdump [-s] [-n],
 cp [-r], mv (copy+delete fallback across file systems), rm [-r] [-f], mkdir [-p], rmdir, touch, df, stat,
 free, ps, top [-n frames] [-d secs] [-b] (q/Esc/Ctrl+C quit; CPU% from `cpu_us` deltas, idle from
 `cz_idle_time_us`; batch mode when redirected), uptime, date [+%s] / date set "YYYY-MM-DD HH:MM:SS"
@@ -72,7 +86,8 @@ Emulator scripts (`tests/host/shell/*.czs`, run with czrun, `{C-x}` = Ctrl byte 
 `basic` (syntax/vars/status/builtins), `lineedit` (cursor keys, Ctrl keys, history, completion,
 Ctrl+C at prompt and during `sleep`, Ctrl+D), `sys`, `fs` (64 MiB MBR/FAT32 image built with mtools by
 `czs.py sdimg` + /tmp ramfs; redirection, scripts, cross-fs mv, Ctrl+C on a 512 KiB hexdump),
-`edit`, `power` (reboot + poweroff), `ssh` (`--net`: exec requests incl. byte-exact `cat` of binary files, an `ssh -tt` session via
+`edit`, `pipes` (pipelines, stdin from `<`, the text filters, globs incl. no-match and quoting, exit
+status of a failing stage), `power` (reboot + poweroff), `ssh` (`--net`: exec requests incl. byte-exact `cat` of binary files, an `ssh -tt` session via
 sshd with a throwaway key in `/sd/system/ssh/authorized_keys`). All pass. The Terminal app was checked with screenshots (53x19 cells: ps/top/free fit,
 editor and top restore the screen).
 

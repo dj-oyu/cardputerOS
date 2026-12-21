@@ -307,3 +307,164 @@ int host_listen(u16 port)
 /* ---- randomness (lib/crypto/random.c is target-only) ------------------------------ */
 void cz_random_bytes(void *buf, size_t len) { arc4random_buf(buf, len); }
 uint32_t cz_random_u32(void) { return arc4random(); }
+
+/* ---- file system (SFTP / scp) -------------------------------------------------------- */
+#include <dirent.h>
+#include <sys/stat.h>
+#include <sys/statvfs.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+static int cz_err(int e)
+{
+    switch (e) {
+    case ENOENT: return -CZ_ENOENT;
+    case EEXIST: return -CZ_EEXIST;
+    case EISDIR: return -CZ_EISDIR;
+    case ENOTDIR: return -CZ_ENOTDIR;
+    case EACCES: case EPERM: return -CZ_EPERM;
+    case ENOSPC: return -CZ_ENOSPC;
+    case ENOTEMPTY: return -CZ_EBUSY;
+    case EINVAL: return -CZ_EINVAL;
+    default: return -CZ_EIO;
+    }
+}
+
+struct ssh_ofile { int fd; };
+struct ssh_odir  { DIR *d; char path[1024]; };
+
+int ssh_os_fopen(const char *path, int flags, ssh_ofile_t **out)
+{
+    int fl = (flags & SSH_FO_WRITE) ? ((flags & SSH_FO_READ) ? O_RDWR : O_WRONLY) : O_RDONLY;
+    if (flags & SSH_FO_CREAT) fl |= O_CREAT;
+    if (flags & SSH_FO_TRUNC) fl |= O_TRUNC;
+    if (flags & SSH_FO_EXCL) fl |= O_EXCL;
+    if (flags & SSH_FO_APPEND) fl |= O_APPEND;
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+        return -CZ_EISDIR;
+    int fd = open(path, fl, 0644);
+    if (fd < 0)
+        return cz_err(errno);
+    ssh_ofile_t *o = malloc(sizeof(*o));
+    o->fd = fd;
+    *out = o;
+    return 0;
+}
+
+int ssh_os_fread(ssh_ofile_t *o, u64 off, void *buf, size_t n)
+{
+    ssize_t r = pread(o->fd, buf, n, (off_t)off);
+    return r < 0 ? cz_err(errno) : (int)r;
+}
+
+int ssh_os_fwrite(ssh_ofile_t *o, u64 off, const void *buf, size_t n)
+{
+    ssize_t r = pwrite(o->fd, buf, n, (off_t)off);
+    return r < 0 ? cz_err(errno) : r == (ssize_t)n ? (int)n : -CZ_ENOSPC;
+}
+
+int ssh_os_ftruncate(ssh_ofile_t *o, u64 size) { return ftruncate(o->fd, (off_t)size) ? cz_err(errno) : 0; }
+int ssh_os_fsync(ssh_ofile_t *o) { return fsync(o->fd) ? cz_err(errno) : 0; }
+
+static void fill(ssh_fattr_t *a, const struct stat *st)
+{
+    memset(a, 0, sizeof(*a));
+    a->size = (u64)st->st_size;
+    a->mtime = st->st_mtime;
+    a->is_dir = S_ISDIR(st->st_mode);
+}
+
+int ssh_os_fstat(ssh_ofile_t *o, ssh_fattr_t *a)
+{
+    struct stat st;
+    if (fstat(o->fd, &st))
+        return cz_err(errno);
+    fill(a, &st);
+    return 0;
+}
+
+int ssh_os_fclose(ssh_ofile_t *o)
+{
+    int r = close(o->fd) ? cz_err(errno) : 0;
+    free(o);
+    return r;
+}
+
+int ssh_os_stat(const char *path, ssh_fattr_t *a)
+{
+    struct stat st;
+    if (stat(path, &st))
+        return cz_err(errno);
+    fill(a, &st);
+    return 0;
+}
+
+int ssh_os_opendir(const char *path, ssh_odir_t **out)
+{
+    DIR *d = opendir(path);
+    if (!d)
+        return cz_err(errno);
+    ssh_odir_t *o = malloc(sizeof(*o));
+    o->d = d;
+    snprintf(o->path, sizeof(o->path), "%s", path);
+    *out = o;
+    return 0;
+}
+
+int ssh_os_readdir(ssh_odir_t *o, char *name, size_t len, ssh_fattr_t *a)
+{
+    struct dirent *e;
+    while ((e = readdir(o->d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, ".."))
+            continue;                       /* like the device's VFS */
+        snprintf(name, len, "%s", e->d_name);
+        char p[2048];
+        snprintf(p, sizeof(p), "%s/%s", o->path, e->d_name);
+        struct stat st;
+        if (stat(p, &st))
+            memset(&st, 0, sizeof(st));
+        fill(a, &st);
+        return 1;
+    }
+    return 0;
+}
+
+void ssh_os_closedir(ssh_odir_t *o)
+{
+    closedir(o->d);
+    free(o);
+}
+
+int ssh_os_mkdir(const char *path) { return mkdir(path, 0755) ? cz_err(errno) : 0; }
+int ssh_os_remove(const char *path)
+{
+    struct stat st;
+    if (stat(path, &st))
+        return cz_err(errno);
+    if (S_ISDIR(st.st_mode))
+        return -CZ_EISDIR;
+    return unlink(path) ? cz_err(errno) : 0;
+}
+int ssh_os_rmdir(const char *path) { return rmdir(path) ? cz_err(errno) : 0; }
+int ssh_os_rename(const char *from, const char *to)
+{
+    struct stat st;
+    if (lstat(to, &st) == 0)
+        return -CZ_EEXIST;
+    return rename(from, to) ? cz_err(errno) : 0;
+}
+int ssh_os_set_mtime(const char *path, i64 mtime)
+{
+    struct timeval tv[2] = { { (time_t)mtime, 0 }, { (time_t)mtime, 0 } };
+    return utimes(path, tv) ? cz_err(errno) : 0;
+}
+int ssh_os_statfs(const char *path, u64 *total, u64 *avail)
+{
+    struct statvfs s;
+    if (statvfs(path, &s))
+        return cz_err(errno);
+    *total = (u64)s.f_blocks * s.f_frsize;
+    *avail = (u64)s.f_bavail * s.f_frsize;
+    return 0;
+}

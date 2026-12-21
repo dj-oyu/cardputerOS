@@ -22,3 +22,5 @@ uint32_t cz_random_u32(void)
 }
 
 void cz_random_add_entropy(const void *buf, size_t len) { (void)buf; (void)len; }
+
+void cz__crypto_yield(void) {}

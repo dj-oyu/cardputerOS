@@ -39,11 +39,11 @@ type a letter to jump to the next entry starting with it.
 
 | App | What it does |
 |---|---|
-| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), About |
+| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate, key click, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), Storage, Software update (new versions and apps from the internet, see [Online updates and apps](#online-updates-and-apps)), About |
 | **System** | CPU load and clock, temperature, memory, battery voltage, uptime and a live thread list (`S` changes the sort order) |
-| **Files** | Browse the SD card; Enter opens a folder, plays audio files or shows text files (H = hex view). A selected name too long for the row scrolls. Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
-| **Music** | Plays MP3, FLAC and WAV from `/sd/music` (sub-folders included): track list, *Play all*, now-playing screen with progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
-| **Terminal** | The command shell (below) in a VT100 terminal; Fn + K is a normal key here, use Fn + Esc for HOME |
+| **Files** | Browse the SD card; Enter opens a folder, plays audio files and playlists or shows text files of any size (H = hex view). A selected name too long for the row scrolls. Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
+| **Music** | Plays MP3, FLAC, Ogg Vorbis, Opus, AAC (`.m4a`, `.aac`) and WAV from `/sd/music` (sub-folders included) and `.m3u` playlists: track list, *Play all*, now-playing screen with the cover picture, progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
+| **Terminal** | The command shell (below) in a VT100 terminal; Fn + K is a normal key here, use Fn + Esc for HOME. Japanese text (kana, kanji, half-width katakana) shows in two columns with the 8x8 Misaki font |
 | **Python** | Python 3 REPL (MicroPython) on the screen; files on `/sd`, `os.system()` for shell commands. Ctrl+D or `exit()` returns to the launcher; Fn + Esc also stops a running program — see [Python](#python) |
 | **SSH** | SSH client: *New connection* (`user@host:port`) and up to 16 saved hosts (Connect / Edit / Delete; passwords are never saved), password or key login (create a key with `ssh-keygen` in the shell) |
 | **USB** | *Connect to PC*: the SD card becomes the USB drive `CARDPUTER` on a PC (USB switch on Slave, right USB-C port); software updates (*Install update*, *Previous version*), running version / build / slot — see [Updates over USB](#updates-over-usb) |
@@ -73,6 +73,10 @@ apps and refused files, `elf info FILE` checks a file without running it, `elf s
 again, `elf run ID|FILE` starts an app (a copy that is running is quit first, so a file just replaced
 starts anew), `app quit ID` ends a running app.
 
+Apps published with a release are installed from the internet: Settings > *Software update* >
+*Check for updates* lists them (*Get*, *Installed*, *Update*), or `pkg` in the shell (`pkg install
+ID`, `pkg remove ID`, `pkg upgrade`); see [Online updates and apps](#online-updates-and-apps).
+
 Writing apps: the SDK (`cardputeros-<ver>-<date>-sdk.zip` next to each release, or `make sdk`) has
 the headers, make rules, a template and the example; `make run` in an app's project copies it to the
 device over the USB console or SSH and starts it. Its guide: [sdk/README.md](../sdk/README.md).
@@ -87,20 +91,23 @@ Most useful commands (all of them: `help`):
 
 | Area | Commands |
 |---|---|
-| Files | `ls [-l] [-h]`, `cd`, `pwd`, `cat`, `head`, `tail`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
-| Music | `play [file\|dir]`, `pause`, `stop`, `next`, `prev`, `np`, `queue`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
-| WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `wifi restart`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `http url` |
+| Files | `ls [-l] [-h]`, `cd`, `pwd`, `cat`, `head [-n N]`, `tail [-n N]`, `grep [-ivnclqF] [-e PAT]`, `sort [-nruf]`, `wc [-lwc]`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
+| Music | `play [file\|dir\|list.m3u]`, `pause`, `stop`, `next`, `prev`, `np`, `queue` / `queue save FILE.m3u8`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
+| WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `wifi restart`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `mdns` (the `.local` name), `wget [-k] URL [-O FILE]`, `curl [-k] [-i\|-I] URL [-o FILE]` (HTTP and HTTPS), `tls HOST[:PORT]` (handshake test), `tls ca` (trusted certificates) |
 | Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt name`, `bt discoverable` |
-| SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
+| SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen`; from a computer: `ssh`, `sftp`, `scp` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
-| USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
+| USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback`; online: `update online`, `update fetch [--apply]`, `pkg [list\|install ID\|remove ID\|upgrade]` |
 | USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`), `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
-Syntax: `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
-`\` escapes and `#` comments.
+Syntax: `cmd; cmd && cmd || cmd`, pipes `cmd | cmd`, `> file`, `>> file`, `< file`, `NAME=value`,
+`$NAME`, `$?`, quotes, `\` escapes and `#` comments. Unquoted `*`, `?` and `[abc]` match file names
+(`ls /sd/music/*.flac`, `rm /sd/tmp/x?.txt`); a pattern that matches nothing stays as it is. The
+commands of a pipeline (up to 8) run at the same time, each one's output feeding the next one's
+input (`ls -l | grep mp3 | wc -l`, `dmesg | tail -n 20`).
 
 Sizes count in units of 1024 and say so: KiB, MiB, GiB (`ls -lh`, `df`, `top`, `free`, and the Files,
 Settings and System apps).
@@ -119,6 +126,32 @@ user@cardputer:/sd$ python
 >>> json.dumps(os.listdir('/sd/music'))
 >>> with open('/sd/notes.txt', 'w') as f: f.write('hello\n')
 ```
+
+## HTTPS and certificates
+
+`wget` and `curl` fetch `http://` and `https://` addresses; online updates use the same client. HTTPS
+checks the server's certificate against the root certificates in `/sd/system/certs` (the release
+card carries Mozilla's list as `ca-bundle.pem`; add your own `.pem` or `.crt` files there and run
+`tls ca reload`). The check needs the right time, which comes from the network (`ntp`) after WiFi
+connects. `-k` skips the check for a single command (`wget -k`, `curl -k`, `tls -k`).
+
+## Online updates and apps
+
+With WiFi (or wired LAN) connected, Settings > **Software update** > *Check for updates* looks for
+a newer CardputerOS and for apps on the internet. *Download and install* fetches the new version,
+checks it and installs it the fail-safe way described below (trial boot, the previous version
+comes back if the new one fails); the apps listed under APPS install with **Enter** (*Get*), and an
+installed one can be updated, opened or removed. Shell: `update online` shows what is there, `update
+fetch` downloads the new version into `/sd/update` (`update fetch --apply` also installs it), `pkg`
+lists the apps, `pkg install ID` / `pkg remove ID` / `pkg upgrade` manage them.
+
+Where it looks: the latest release of the GitHub repository the system was built from (a build
+remembers it), file `cardputeros-index.txt`. Set `update.url` to use another place (any HTTPS or
+HTTP address of such an index, made by `tools/mkupdate.py --index`). Nothing is fetched until you
+ask. Everything is checked before it is used: the index comes over HTTPS with the server's
+certificate checked, and every file must have the size and SHA-256 the index gives. With a plain
+`http://` address nothing proves where the files come from; the shell warns about it and the page
+shows *(http)*. Apps run with the same rights as the system: install only those you trust.
 
 ## Updates over USB
 
@@ -158,6 +191,12 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `bt.name` | Cardputer | Bluetooth device name |
 | `ssh.enabled` | 1 | SSH server on port 22 |
 | `ssh.password` | cardputer | SSH password — **change it** |
+| `ssh.sftp` | 1 | SFTP and scp from a computer (`sftp cardputer@cardputer.local`); they start in `/sd` |
+| `net.hostname` | cardputer | the device's name on the network: DHCP, and `cardputer.local` for mDNS |
+| `net.mdns` | 1 | answer for `HOSTNAME.local` and announce the SSH and SFTP servers on the local network |
+| `audio.keyclick` | 0 | a short click on every key press (Settings > Keyboard > *Key click*); not while music plays, and not for the key that wakes the display. After a few quiet seconds the first click comes a little late (the sound chip powers up) |
+| `kernel.panic_reboot_s` | 10 | after a crash, restart after this many seconds, 1–15 (0 = stay on the crash screen); not after 3 crashes in a row within 2 minutes of booting. `panic` in the shell shows the last crash |
+| `update.url` | (empty) | where online updates look for the release index (empty: the latest release of the repository the build came from) |
 | `time.tz_offset_min` + `time.tz_min` | 540 | time zone, minutes east of UTC (540 = JST); set both (the Settings app does) |
 | `time.24h` | 1 | 24-hour clock |
 | `time.seconds` | 0 | show seconds in the home-screen clock and the status bar (Settings > Date & time > *Show seconds*) |
@@ -290,15 +329,33 @@ With WiFi or wired LAN connected, log in from a computer:
 ssh cardputer@<ip-address>          # password = ssh.password (default "cardputer")
 ```
 
+Copy files with `sftp cardputer@<ip-address>` or `scp file cardputer@<ip-address>:/sd/music/`;
+both start in `/sd`. On the local network the device is also `cardputer.local` (mDNS, the name is
+`net.hostname`), and it announces its SSH and SFTP servers there, so clients that browse the
+network list it.
+
 For key login copy your public key to `system/ssh/authorized_keys` on the SD card (one key per line).
 The host key is generated on first start (`system/ssh/ssh_host_ed25519_key`). In the emulator the
 guest's port 22 is forwarded to `127.0.0.1:2222`.
 
 ## Music
 
-Copy `.mp3`, `.flac` or `.wav` files into `music/` on the SD card. Open the Music app, or in the shell
-`play /sd/music/01-arpeggio.wav`. Headphones mute the speaker automatically. Fn + Q/W/E control
-playback from any app; the display may sleep while music keeps playing.
+Copy `.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac` or `.wav` files into `music/` on the SD card.
+Open the Music app, or in the shell `play /sd/music/01-arpeggio.wav`. Headphones mute the speaker
+automatically. Fn + Q/W/E control playback from any app; the display may sleep while music keeps
+playing.
+
+* **Formats.** MP3, FLAC, Ogg Vorbis, Opus (`.opus`, up to 8 channels), AAC-LC in `.m4a` / `.m4b`
+  or ADTS `.aac`, and WAV. Surround files are mixed down to stereo. HE-AAC plays its basic layer
+  (half the sample rate, the treble above it missing); AAC Main/LTP and fragmented MP4 are not
+  supported.
+* **Playlists.** `.m3u` and `.m3u8` files play from the Music app, the Files app or `play
+  list.m3u`. Entries may be relative to the playlist, absolute (`/sd/...`, or `/music/...` and
+  `C:\Music\...` as written on a PC) or `file://` URLs. `queue save /sd/music/mix.m3u8` saves the
+  current queue as a playlist.
+* **Cover art.** The now-playing screen shows the picture embedded in the file (ID3, FLAC, Ogg,
+  MP4) or an image in the track's folder (`cover.jpg`, `folder.png`, `front.jpg`, …): JPEG, PNG,
+  BMP or GIF.
 
 ## Camera and motion sensor
 

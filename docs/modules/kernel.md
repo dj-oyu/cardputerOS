@@ -107,7 +107,21 @@ thread + uptime on serial and in dmesg, PV `guest_state = CZPV_STATE_PANIC`, pan
 header, uptime, wrapped message, thread, dmesg tail) via `cz_display_ops_t.flush_polled` (new
 optional op) or, in the emulator, the PV flush. Nested panics print the raw format and halt.
 CPU exceptions panic with type, PC and FAR ("NULL pointer access", "call through NULL /
-unresolved symbol"). The system then halts in WFI.
+unresolved symbol").
+
+Then (`kernel/core/panicrec.c`) the system restarts by itself after `kernel.panic_reboot_s`
+seconds (default 10, 1–15, 0 = stay on the panic screen, which then shows "restart in N s"):
+* Before the screen is drawn, a record (message, thread, uptime, build, wall clock, the tail of
+  the kernel log) goes to `.noinit`, which a reset neither loads nor clears, with a checksum.
+* On the device the PM watchdog is armed for the delay first, so the reset also comes if the
+  wait itself hangs; the wait polls the counter with IRQs masked (the boot is over: nothing to
+  save power for). In the emulator `cz_watchdog_reboot` resets.
+* Boot loops: a panic within 120 s of a boot counts as quick; after 3 quick panics in a row the
+  system stays on the panic screen.
+* The next boot logs the record as `crash:` lines (so `/sd/system/logs/boot.log` has it; not
+  `panic:`, which log watchers such as the test harness take for a panic of the running boot), the UI
+  posts a "System error" notification, and `panic` in the shell shows it again. `panic reboot S`
+  sets the delay, `panic test [MSG]` panics on purpose.
 
 ## Stall check (`-D CZ_STALLCHECK`, debugging only)
 For hangs that leave nothing behind: an IRQ storm, a spin with IRQs masked, or a lost wakeup in a
@@ -177,19 +191,22 @@ burst with an emulated 8-byte FIFO: TX-IRQ drain + blocked writer, all 400 lines
 czrun `serial`). The isolated variants `--skip` all non-kernel modules so other agents' work in
 progress cannot break them. Also verified manually: shell over serial (`free`, `ps`, `dmesg`),
 30 back-to-back serial lines, a 66-char line right after boot with the SD card attached.
+`tests/integration/test_boot.py` `boot.panic-restart`: `panic reboot 2`, `panic test` → countdown,
+restart, the record in the next boot's log and in `panic`; with `panic reboot 0` the next panic stays.
 Note: `tools/build.py` only rebuilds on mtime, so use one build directory per `-D` set.
 
 ## Hardware-only / untested
 Mini UART IRQ path (AUX IER bits, TX interrupt), core-clock baud computation, heap pool 2 above
 the DMA pool and its cacheable remap, the RAM-size sanity panic, `flush_polled` on the ST7789
-(display agent), DTB entropy with the real firmware.
+(display agent), DTB entropy with the real firmware (since checked: run 38 in docs/HW_BRINGUP.md).
 
 ## Known limitations / TODO
 * Cooperative only: a thread that never blocks/yields starves everything (by design).
 * FPCR/FPSR are not part of the thread context (only d8-d15); do not change rounding modes.
 * Graveyard depth 32: joining a thread that exited more than 32 thread exits ago is undefined.
 * The panic screen is drawn only if the display backend provides `flush_polled` (hardware) or
-  in the emulator. After a panic the system halts (no automatic reboot/watchdog).
+  in the emulator. A hang that never panics is not caught (no watchdog while running; see the
+  stall check for debugging).
 
 ## Hardware bring-up checklist (review 2026-12-19)
 Checked against raspberrypi/documentation (config_txt, legacy_config_txt, revision-codes, UART

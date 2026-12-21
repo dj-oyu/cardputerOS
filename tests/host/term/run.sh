@@ -19,7 +19,7 @@ ${CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compar
 ${CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
     -fsanitize=address,undefined -fno-omit-frame-pointer -I"$ROOT/include" \
     "$ROOT/gui/term/term.c" "$ROOT/gui/term/glyphs.c" "$ROOT/gui/term/vt.c" "$ROOT/gui/term/keys.c" \
-    "$ROOT/gui/gfx/fonts/font_6x8.c" "$HERE/render_host.c" -o "$OUT/render_host"
+    "$ROOT/gui/gfx/fonts/font_6x8.c" "$ROOT/gui/gfx/fonts/font_misaki8.c" "$HERE/render_host.c" -o "$OUT/render_host"
 for f in - "$HERE"/data/*.raw; do
     n=$(basename "$f" .raw); [ "$f" = - ] && n=demo
     "$OUT/render_host" "$OUT/$n.rgb565" 0 "$f" > /dev/null || { echo "render $n FAILED"; exit 1; }

@@ -270,6 +270,57 @@ static int parse1(const char *line, sh_cmd_t *c, const char **err)
     return sh_parse_next(&p, c, store, sizeof(store), lookup, NULL, err);
 }
 
+static void test_pipes_glob(void)
+{
+    sh_cmd_t c;
+    const char *err;
+    /* pipes and < */
+    const char *p = "ls -l | grep \"a|b\" | wc -l > n.txt; cat < in.txt | sort";
+    int seps[8], n = 0;
+    char in[16] = "";
+    while (sh_parse_next(&p, &c, store, sizeof(store), lookup, NULL, &err) == 1 && n < 8) {
+        if (n == 1)
+            CHECK_STR(c.argv[1], "a|b");
+        if (n == 2)
+            CHECK(c.redir == SH_REDIR_TRUNC && !strcmp(c.redir_path, "n.txt"));
+        if (n == 3 && c.in_path)
+            snprintf(in, sizeof(in), "%s", c.in_path);
+        seps[n++] = c.sep;
+    }
+    CHECK(n == 5);
+    CHECK(seps[0] == SH_SEP_PIPE && seps[1] == SH_SEP_PIPE && seps[2] == SH_SEP_SEQ && seps[3] == SH_SEP_PIPE &&
+          seps[4] == SH_SEP_END);
+    CHECK_STR(in, "in.txt");
+    CHECK(parse1("sort<a>b", &c, &err) == 1 && c.argc == 1 && !strcmp(c.in_path, "a") && !strcmp(c.redir_path, "b"));
+    /* wildcards: marks only with SH_PARSE_GLOB, and only on unquoted * ? [ */
+    p = "ls *.mp3 '*.txt' \"a?\" b\\* x[0-9]";
+    CHECK(sh_parse_next_ex(&p, &c, store, sizeof(store), lookup, NULL, &err, SH_PARSE_GLOB) == 1 && c.argc == 6);
+    CHECK(sh_has_glob(c.argv[1]) && !sh_has_glob(c.argv[2]) && !sh_has_glob(c.argv[3]) && !sh_has_glob(c.argv[4]) &&
+          sh_has_glob(c.argv[5]));
+    CHECK_STR(c.argv[2], "*.txt");
+    CHECK_STR(c.argv[4], "b*");
+    CHECK(sh_glob_match(c.argv[1], "song.mp3") && !sh_glob_match(c.argv[1], "song.mp4") &&
+          !sh_glob_match(c.argv[1], ".hidden.mp3"));
+    CHECK(sh_glob_match(c.argv[5], "x7") && !sh_glob_match(c.argv[5], "xa") && !sh_glob_match(c.argv[5], "x77"));
+    char w[32];
+    strcpy(w, c.argv[1]);
+    sh_glob_strip(w);
+    CHECK_STR(w, "*.mp3");
+    p = "x A=*";                              /* marks in assignments too; the shell strips them */
+    CHECK(sh_parse_next_ex(&p, &c, store, sizeof(store), lookup, NULL, &err, SH_PARSE_GLOB) == 1);
+    /* the matcher alone: a marked pattern is built by hand */
+    static const struct { const char *pat, *name; bool ok; } m[] = {
+        { "\x01*", "abc", true }, { "\x01*", ".abc", false }, { ".\x01*", ".abc", true },
+        { "a\x01?c", "abc", true }, { "a\x01?c", "ac", false }, { "a\x01?c", "a\xc3\xa9" "c", true },
+        { "\x01[!a]x", "bx", true }, { "\x01[!a]x", "ax", false }, { "\x01[]]", "]", true },
+        { "\x01*.\x01[mf]\x01*", "a.flac", true }, { "\x01*.\x01[mf]\x01*", "a.wav", false },
+        { "a\x01*b\x01*c", "axxbyyc", true }, { "a\x01*b\x01*c", "axxbyy", false },
+        { "*", "abc", false }, { "*", "*", true }, { "\x01[ab", "[ab", true },
+    };
+    for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); i++)
+        CHECK(sh_glob_match(m[i].pat, m[i].name) == m[i].ok);
+}
+
 static void test_parse(void)
 {
     sh_cmd_t c;
@@ -334,9 +385,12 @@ static void test_parse(void)
     /* errors */
     CHECK(parse1("echo \"abc", &c, &err) == -1 && err);
     CHECK(parse1("echo 'abc", &c, &err) == -1);
-    CHECK(parse1("ls | more", &c, &err) == -1 && strstr(err, "pipe"));
+    CHECK(parse1("ls |", &c, &err) == -1 && strstr(err, "|"));
+    CHECK(parse1("| ls", &c, &err) == -1 && strstr(err, "|"));
+    CHECK(parse1("ls | ; x", &c, &err) == -1);
     CHECK(parse1("sleep 1 &", &c, &err) == -1);
-    CHECK(parse1("cat < f", &c, &err) == -1);
+    CHECK(parse1("cat <", &c, &err) == -1);
+    CHECK(parse1("< f", &c, &err) == -1);
     CHECK(parse1("echo >", &c, &err) == -1);
     CHECK(parse1("> f", &c, &err) == -1);
     CHECK(parse1("&& echo", &c, &err) == -1);
@@ -415,6 +469,7 @@ int main(void)
     test_keydec();
     test_ledit();
     test_parse();
+    test_pipes_glob();
     test_path_time();
     printf("%d checks, %d failures\n", checks, fails);
     return fails ? 1 : 0;

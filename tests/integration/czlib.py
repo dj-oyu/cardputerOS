@@ -241,15 +241,16 @@ class Guest:
     def alive(self):
         return self.emu.proc is not None and self.emu.proc.poll() is None
 
-    def wait(self, regex, timeout=10, start=0, flags=0):
-        """Wait until regex matches the log after offset `start`. Returns the match or None."""
+    def wait(self, regex, timeout=10, start=0, flags=0, allow_fault=False):
+        """Wait until regex matches the log after offset `start`. Returns the match or None
+        (also at once when the guest faulted, unless allow_fault: tests that panic on purpose)."""
         rx = re.compile(regex, flags)
         t0 = time.time()
         while True:
             m = rx.search(self.log, start)
             if m:
                 return m
-            if time.time() - t0 > timeout or not self.alive() or self.faulted():
+            if time.time() - t0 > timeout or not self.alive() or (not allow_fault and self.faulted()):
                 return None
             time.sleep(0.05)
 

@@ -42,6 +42,13 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
   down and releases the PM hold. It restarts on the next write.
 * `cz_audio_beep(freq, ms)` (`audio_util.h`) does not block: 50..12000 Hz, 1..2000 ms. It is mixed into a running
   stream, or plays on its own short internal stream when idle. `cz_audio_tone(freq, ms, amp%)` blocks.
+* Key click (`audio.keyclick`, Settings > Keyboard > *Key click*): `gui/ui/ui.c` calls `cz_audio_beep(2400, 4)` on
+  every key press from any keyboard (built-in, USB, the emulator), except while a stream is open (a tick mixed
+  into music is only noise). The setting is re-read at most every 2 s. The key that wakes the display does not
+  click (the power manager takes it before the UI sees it). From standby the first click comes about 0.6 s late,
+  because the codec is powered up first (below); during the 2 s grace that follows, clicks are immediate.
+  Checked in QEMU (`audio.keyclick`: the PV audio ring) and on the device (run 38: the click's frames reach the
+  codec in its "normal" state with the amp on); nobody has listened to it yet.
 * `audio_util.h`: `cz_resampler_*` (`CZ_RESAMPLE_LINEAR/CUBIC/SINC`, streaming, exact rational position,
   `flush` emits `ceil(in*out/in_rate)` frames in total), `cz_audio_mono_to_stereo` (in place is OK),
   `stereo_to_mono`, `downmix_stereo`, `apply_volume` / `scale` / `volume_gain_q16`, `cz_audio_mix` (saturating),
@@ -80,7 +87,11 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
   thread, so it does not hold up boot). Power on/standby/mute/volume follow the vendor `set_bias_level`,
   `mute`, and `hw_params` sequences. The order is PCM clock first (the codec needs SCLK as its MCLK), then
   hw_params, power on, volume, unmute, and the amp. The CSM state is read from `0xF1[4:0]` (bits 7:6 are a time
-  unit that the 96 kHz row sets). The driver logs a warning if the state is not "normal" (13) after power on.
+  unit that the 96 kHz row sets). After power on the driver waits until the state is "normal" (13), polling
+  every 10 ms for at most 1 s: the codec stays in a transition state (0x04) for about 0.5 s (511 ms on the
+  device, run 38), and anything sent before that is not heard (a key click from standby was lost entirely, and a
+  track lost its first ~0.3 s). The amp follows, and only then does the open return. A warning is logged if the
+  state is not normal after 1 s.
   A rate change goes through standby and back up (with BCLK running), the same path as a first open.
 * **Outputs**: the speaker amp (GPIO24, active high) is driven from HPOL only, so on the speaker the stream is
   downmixed to (L+R)/2. Headphone detect is GPIO17 with a pull-up, high = plugged (`-DCZ_AUDIO_HP_ACTIVE_HIGH=0`
@@ -146,7 +157,8 @@ device in this order (serial console, `log` for the messages):
    means BCLK/LRCK do not reach the codec, or the clock row does not fit. Try `audio bclk 64` (after the 2 s
    power down) and play again: the vendor table has 64 fs rows for 8k/16k/44.1k/48k/96k too. Check GPIO18-21
    with a scope: BCLK 1.536 MHz, LRCK 48 kHz, low for the left channel.
-5. **Speaker**: the amp turns on 20 ms after the codec (`speaker amp on` at debug log level). Speaker output is
+5. **Speaker**: the amp turns on 20 ms after the codec reports "normal" (`es8389 normal N ms after power on`, then
+   `speaker amp on`, at debug log level). Speaker output is
    HPOL only, so the driver plays (L+R)/2. No sound but a good CSM: check GPIO24 and the amp's EN pin. The
    amp may also have a pulse-count mode pin; the vendor only drives it as a level.
 6. **Headphones**: plug in during a tone. The amp must go off and stereo must play. The vendor (v5) never

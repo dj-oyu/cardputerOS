@@ -90,7 +90,7 @@ serial touch .hidden\n
 serial ls -a\n
 wait (?m)^\.hidden +c1\.txt
 serial df\n
-wait (?m)^/sd +\S+ +\S+ +\S+ +\d+%$
+wait (?m)^/sd +\d[\d.]* \S+ +\d[\d.]* \S+ +\d[\d.]* \S+ +\d+%$
 serial cd ..\n
 serial pwd\n
 wait (?m)^/tmp$

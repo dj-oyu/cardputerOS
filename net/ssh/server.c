@@ -1,6 +1,6 @@
 /* SSH server: user authentication (RFC 4252: password, publickey ssh-ed25519)
- * and session channels (RFC 4254: pty-req, env, shell, exec, window-change,
- * exit-status).  One thread per connection (ssh_server_conn) plus one thread
+ * and session channels (RFC 4254: pty-req, env, shell, exec, subsystem "sftp",
+ * window-change, exit-status).  One thread per connection (ssh_server_conn) plus one thread
  * per running shell/exec session.                                           */
 #include "ssh_int.h"
 #include <string.h>
@@ -44,7 +44,9 @@ static void session_main(void *arg)
     ssh_conn_t *c = ch->c;
     const ssh_server_cfg_t *cfg = ((srv_t *)c->user)->cfg;
     int st;
-    if (ch->cmd)
+    if (ch->sftp)
+        st = ssh_sftp_serve(&ch->tty, cfg->sftp_root, cfg->sftp_home);
+    else if (ch->cmd)
         st = cfg->exec ? cfg->exec(&ch->tty, ch->cmd, cfg->ctx) : 127;
     else
         st = cfg->shell ? cfg->shell(&ch->tty, cfg->ctx) : 1;
@@ -71,7 +73,7 @@ static int start_session(ssh_conn_t *c, ssh_chan_t *ch, bool want)
         ssh_chan_reply(ch, true);
     ch->busy = true;
     ssh_conn_ref(c);
-    SSH_LOGI("%s: %s session for %s%s%s", s->peer, ch->cmd ? "exec" : "shell", s->user,
+    SSH_LOGI("%s: %s session for %s%s%s", s->peer, ch->sftp ? "sftp" : ch->cmd ? "exec" : "shell", s->user,
              ch->cmd ? ": " : "", ch->cmd ? ch->cmd : "");
     if (ssh_os_thread("sshd-session", session_main, ch, s->cfg->session_stack) < 0) {
         ch->busy = false;
@@ -173,7 +175,18 @@ static int chan_request(ssh_conn_t *c, ssh_chan_t *ch, const u8 *t, size_t tl, b
         ch->strip_cr = !ch->pty && ((srv_t *)c->user)->cfg->strip_cr;
         return start_session(c, ch, want);
     }
-    return 0;   /* subsystem, x11-req, signal, break, agent forwarding ...: FAILURE */
+    if (ssh_str_is(t, tl, "subsystem")) {
+        size_t n;
+        const u8 *name = ssh_get_str(r, &n);
+        const ssh_server_cfg_t *cfg = ((srv_t *)c->user)->cfg;
+        if (r->err || ch->busy || ch->cmd || ch->sftp || !ssh_str_is(name, n, "sftp") || !cfg->sftp_home)
+            return 0;
+        ch->sftp = true;
+        ch->strip_cr = false;
+        ch->eof_is_close = true;        /* the client's EOF ends the session */
+        return start_session(c, ch, want);
+    }
+    return 0;   /* other subsystems, x11-req, signal, break, agent forwarding ...: FAILURE */
 }
 
 /* ---- authentication --------------------------------------------------------------------- */

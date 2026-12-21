@@ -43,19 +43,82 @@ typedef struct tty_state {
 static tty_state_t *states;
 static int next_id = 1;
 
-/* ---- output redirection: a tty wrapper writing into a file ---------------- */
+/* ---- pipes ----------------------------------------------------------------- */
+#define PIPE_BUF_LEN 4096
+typedef struct {
+    u8   buf[PIPE_BUF_LEN];
+    u32  head, len;
+    bool wclosed;            /* the writer ended: the reader sees EOF once empty */
+    bool rclosed;            /* the reader ended: writes fail (EPIPE)            */
+    cz_waitq_t wq;           /* both directions */
+} sh_pipe_t;
+
+static int pipe_write(sh_pipe_t *p, const void *data, size_t n)
+{
+    const u8 *d = data;
+    size_t left = n;
+    while (left) {
+        if (p->rclosed)
+            return -CZ_ECLOSED;
+        if (p->len == PIPE_BUF_LEN) {
+            cz_waitq_wait(&p->wq, -1);
+            continue;
+        }
+        u32 tail = (p->head + p->len) % PIPE_BUF_LEN;
+        size_t k = CZ_MIN(left, (size_t)(PIPE_BUF_LEN - p->len));
+        k = CZ_MIN(k, (size_t)(PIPE_BUF_LEN - tail));
+        memcpy(p->buf + tail, d, k);
+        p->len += (u32)k;
+        d += k;
+        left -= k;
+        cz_waitq_wake_all(&p->wq);
+    }
+    return (int)n;
+}
+
+/* >0 bytes, 0 timeout, -CZ_ECLOSED at the end of the data */
+static int pipe_read(sh_pipe_t *p, void *buf, size_t n, int timeout_ms)
+{
+    u64 deadline = timeout_ms >= 0 ? cz_time_ms() + (u64)timeout_ms : 0;
+    while (p->len == 0) {
+        if (p->wclosed)
+            return -CZ_ECLOSED;
+        int left = -1;
+        if (timeout_ms >= 0) {
+            u64 now = cz_time_ms();
+            if (now >= deadline)
+                return 0;
+            left = (int)(deadline - now);
+        }
+        cz_waitq_wait(&p->wq, left);
+    }
+    size_t k = CZ_MIN(n, (size_t)p->len);
+    k = CZ_MIN(k, (size_t)(PIPE_BUF_LEN - p->head));
+    memcpy(buf, p->buf + p->head, k);
+    p->head = (p->head + (u32)k) % PIPE_BUF_LEN;
+    p->len -= (u32)k;
+    cz_waitq_wake_all(&p->wq);
+    return (int)k;
+}
+
+/* ---- redirections and pipes: a tty wrapper per command ------------------------
+ * Output goes to a file (>, >>), the next command's pipe, or the session's tty;
+ * input comes from a file (<), the previous command's pipe, or the tty.     */
 typedef struct {
     cz_tty_t   tty;
     cz_tty_t  *orig;
-    cz_file_t *f;
+    cz_file_t *f;            /* > file */
+    sh_pipe_t *out;          /* | next command */
     int        err;
     size_t     n;
     char       buf[1024];
+    cz_file_t *in_f;         /* < file */
+    sh_pipe_t *in;           /* previous command | */
 } redir_tty_t;
 
 static void redir_flush(redir_tty_t *r)
 {
-    if (r->n && !r->err) {
+    if (r->n && !r->err && r->f) {
         ssize_t w = cz_write(r->f, r->buf, r->n);
         if (w < 0)
             r->err = (int)w;
@@ -68,12 +131,22 @@ static void redir_flush(redir_tty_t *r)
 static int redir_read(cz_tty_t *t, void *buf, size_t n, int timeout_ms)
 {
     redir_tty_t *r = (redir_tty_t *)t;
+    if (r->in)
+        return pipe_read(r->in, buf, n, timeout_ms);
+    if (r->in_f) {
+        ssize_t g = cz_read(r->in_f, buf, n);
+        return g > 0 ? (int)g : g == 0 ? -CZ_ECLOSED : (int)g;
+    }
     return r->orig->read(r->orig, buf, n, timeout_ms);
 }
 
 static int redir_write(cz_tty_t *t, const void *buf, size_t n)
 {
     redir_tty_t *r = (redir_tty_t *)t;
+    if (r->out)
+        return pipe_write(r->out, buf, n);
+    if (!r->f)
+        return r->orig->write(r->orig, buf, n);
     const char *p = buf;
     size_t left = n;
     while (left) {
@@ -102,6 +175,37 @@ static cz_tty_t *resolve(cz_tty_t *t)
     return t;
 }
 
+static bool out_redirected(cz_tty_t *t)
+{
+    for (; t && t->write == redir_write; t = ((redir_tty_t *)t)->orig) {
+        redir_tty_t *r = (redir_tty_t *)t;
+        if (r->f || r->out)
+            return true;
+    }
+    return false;
+}
+
+bool cz_shell_stdin_redirected(cz_tty_t *t)
+{
+    for (; t && t->write == redir_write; t = ((redir_tty_t *)t)->orig) {
+        redir_tty_t *r = (redir_tty_t *)t;
+        if (r->in || r->in_f)
+            return true;
+    }
+    return false;
+}
+
+/* The next command of the pipeline has ended: stop producing output. */
+static bool pipe_broken(cz_tty_t *t)
+{
+    for (; t && t->write == redir_write; t = ((redir_tty_t *)t)->orig) {
+        redir_tty_t *r = (redir_tty_t *)t;
+        if (r->out)
+            return r->out->rclosed;
+    }
+    return false;
+}
+
 /* ---- per-tty state ---------------------------------------------------------- */
 static void default_home(char *out, size_t n)
 {
@@ -118,10 +222,13 @@ static tty_state_t *state_find(cz_tty_t *t)
 
 /* A terminal gets LF -> CR LF, colours and full-screen output; a redirected
  * file or a tty switched to raw output (SSH exec without a pty) does not.  */
+bool cz_shell_is_terminal(cz_tty_t *t) { return sh_is_terminal(t); }
+
 bool sh_is_terminal(cz_tty_t *t)
 {
-    if (!t || t->write == redir_write)
+    if (!t || out_redirected(t))
         return false;
+    t = resolve(t);
     tty_state_t *s = state_find(t);
     return !s || !s->raw_out;
 }
@@ -529,7 +636,7 @@ bool cz_shell_interrupted(cz_tty_t *t)
     tty_state_t *s = state_get(t);
     if (!s)
         return false;
-    if (s->interrupted)
+    if (s->interrupted || pipe_broken(t))
         return true;
     u64 now = cz_time_us();
     if (s->last_poll_us && now - s->last_poll_us < POLL_EVERY_US)
@@ -853,53 +960,240 @@ int cz_shell_path(cz_tty_t *tty, const char *path, char *out, size_t outlen)
     return sh_path_join(out, outlen, cz_shell_cwd(tty), path) < 0 ? -CZ_EINVAL : 0;
 }
 
-static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c)
+/* ---- wildcards ------------------------------------------------------------------ */
+#define GLOB_MAX 2048            /* words one command line may expand to */
+
+typedef struct {
+    char **v;
+    int    n, cap;
+    bool   overflow;
+} glist_t;
+
+static bool gl_add(glist_t *g, const char *a, const char *b)
 {
-    for (int i = 0; i < c->nassign; i++) {
-        char *eq = strchr(c->argv[i], '=');
-        *eq = 0;
-        var_set(s, c->argv[i], eq + 1);
+    if (g->n >= GLOB_MAX) {
+        g->overflow = true;
+        return false;
     }
-    if (c->argc == c->nassign)
-        return 0;
-    char **argv = c->argv + c->nassign;
-    int argc = c->argc - c->nassign;
-    const cz_shell_cmd_t *cmd = cz_shell_find(argv[0]);
-    if (!cmd) {
-        cz_tty_printf(t, "%s: command not found\n", argv[0]);
-        return 127;
-    }
-    cz_tty_t *out = t;
-    redir_tty_t *rt = NULL;
-    if (c->redir) {
-        char path[SH_PATH_MAX];
-        if (!sh_vfs_check(t, "sh"))
-            return 1;
-        if (cz_shell_path(t, c->redir_path, path, sizeof(path)) < 0)
-            return cz_shell_error(t, "sh", c->redir_path, -CZ_EINVAL);
-        rt = cz_calloc(1, sizeof(*rt));
-        if (!rt)
-            return cz_shell_error(t, "sh", NULL, -CZ_ENOMEM);
-        int fl = CZ_O_WRONLY | CZ_O_CREAT | (c->redir == SH_REDIR_APPEND ? CZ_O_APPEND : CZ_O_TRUNC);
-        int r = cz_open(path, fl, &rt->f);
-        if (r < 0) {
-            cz_free(rt);
-            return cz_shell_error(t, "sh", c->redir_path, r);
+    if (g->n == g->cap) {
+        int nc = g->cap ? g->cap * 2 : 32;
+        char **nv = cz_realloc(g->v, (size_t)nc * sizeof(char *));
+        if (!nv) {
+            g->overflow = true;
+            return false;
         }
-        if (c->redir == SH_REDIR_APPEND && cz_seek)
-            cz_seek(rt->f, 0, CZ_SEEK_END);
+        g->v = nv;
+        g->cap = nc;
+    }
+    size_t la = strlen(a), lb = b ? strlen(b) : 0;
+    char *w = cz_malloc(la + lb + 1);
+    if (!w) {
+        g->overflow = true;
+        return false;
+    }
+    memcpy(w, a, la);
+    memcpy(w + la, b, lb);
+    w[la + lb] = 0;
+    g->v[g->n++] = w;
+    return true;
+}
+
+static void gl_free(glist_t *g)
+{
+    for (int i = 0; i < g->n; i++)
+        cz_free(g->v[i]);
+    cz_free(g->v);
+    memset(g, 0, sizeof(*g));
+}
+
+static int cmp_word(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* disp: what the user typed so far (relative stays relative), real: the
+ * directory it names, rest: the remaining marked pattern. */
+static void glob_walk(const char *disp, const char *real, const char *rest, glist_t *out, int depth)
+{
+    if (depth > 16 || out->overflow)
+        return;
+    const char *slash = strchr(rest, '/');
+    size_t cl = slash ? (size_t)(slash - rest) : strlen(rest);
+    const char *after = slash ? slash + 1 : NULL;
+    char comp[256];
+    if (cl >= sizeof(comp))
+        return;
+    memcpy(comp, rest, cl);
+    comp[cl] = 0;
+    char *nd = cz_malloc(2 * SH_PATH_MAX), *nr = nd + SH_PATH_MAX;
+    if (!nd)
+        return;
+    if (!sh_has_glob(comp)) {
+        sh_glob_strip(comp);
+        snprintf(nd, SH_PATH_MAX, "%s%s%s", disp, comp, after ? "/" : "");
+        snprintf(nr, SH_PATH_MAX, "%s%s%s", real, real[strlen(real) - 1] == '/' ? "" : "/", comp);
+        if (after && *after) {
+            glob_walk(nd, nr, after, out, depth + 1);
+        } else {
+            cz_stat_t st;
+            if (cz_stat(nr, &st) == 0 && (!after || st.is_dir))
+                gl_add(out, nd, NULL);
+        }
+        cz_free(nd);
+        return;
+    }
+    cz_dir_t *d;
+    if (cz_opendir(real, &d) < 0) {
+        cz_free(nd);
+        return;
+    }
+    cz_dirent_t *e = cz_malloc(sizeof(*e));
+    while (e && cz_readdir(d, e) == 1 && !out->overflow) {
+        if (!sh_glob_match(comp, e->name))
+            continue;
+        if (after && !e->is_dir)
+            continue;
+        snprintf(nd, SH_PATH_MAX, "%s%s%s", disp, e->name, after ? "/" : "");
+        if (after && *after) {
+            snprintf(nr, SH_PATH_MAX, "%s%s%s", real, real[strlen(real) - 1] == '/' ? "" : "/", e->name);
+            glob_walk(nd, nr, after, out, depth + 1);
+        } else {
+            gl_add(out, nd, NULL);
+        }
+    }
+    cz_free(e);
+    cz_closedir(d);
+    cz_free(nd);
+}
+
+/* Adds the matches of the marked word w (sorted), or w itself without marks
+ * when nothing matches (like sh). */
+static void glob_word(tty_state_t *s, const char *w, glist_t *out)
+{
+    int n0 = out->n;
+    if (sh_have_vfs()) {
+        if (w[0] == '/')
+            glob_walk("/", "/", w + 1, out, 0);
+        else
+            glob_walk("", s->cwd, w, out, 0);
+    }
+    if (out->n > n0) {
+        qsort(out->v + n0, (size_t)(out->n - n0), sizeof(char *), cmp_word);
+        return;
+    }
+    if (gl_add(out, w, NULL))
+        sh_glob_strip(out->v[out->n - 1]);
+}
+
+/* ---- running commands ------------------------------------------------------------- */
+static redir_tty_t *new_io(cz_tty_t *t)
+{
+    redir_tty_t *rt = cz_calloc(1, sizeof(*rt));
+    if (rt) {
         rt->tty.read = redir_read;
         rt->tty.write = redir_write;
         rt->tty.get_size = redir_size;
         rt->orig = t;
-        out = &rt->tty;
     }
-    s->interrupted = false;
-    s->last_poll_us = 0;
-    int rc = cmd->fn(out, argc, argv);
-    if (rt) {
+    return rt;
+}
+
+/* Runs one command.  in / out: pipes of a pipeline (NULL = the tty);
+ * stage: part of a pipeline (the pipeline owns the interrupt flag). */
+static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c, sh_pipe_t *in, sh_pipe_t *out, bool stage)
+{
+    for (int i = 0; i < c->nassign; i++) {
+        sh_glob_strip(c->argv[i]);
+        char *eq = strchr(c->argv[i], '=');
+        *eq = 0;
+        var_set(s, c->argv[i], eq + 1);
+    }
+    if (c->redir_path)
+        sh_glob_strip(c->redir_path);
+    if (c->in_path)
+        sh_glob_strip(c->in_path);
+    if (c->argc == c->nassign)
+        return 0;
+    char **argv = c->argv + c->nassign;
+    int argc = c->argc - c->nassign;
+    glist_t g = { 0 };
+    bool globbed = false;
+    for (int i = 0; i < argc; i++)
+        if (sh_has_glob(argv[i]))
+            globbed = true;
+    if (globbed) {
+        for (int i = 0; i < argc && !g.overflow; i++) {
+            if (sh_has_glob(argv[i]))
+                glob_word(s, argv[i], &g);
+            else
+                gl_add(&g, argv[i], NULL);
+        }
+        if (g.overflow || !gl_add(&g, "", NULL)) {
+            gl_free(&g);
+            cz_tty_printf(t, "sh: too many file names (more than %d)\n", GLOB_MAX);
+            return 1;
+        }
+        g.n--;                                  /* argv[argc] = NULL below */
+        cz_free(g.v[g.n]);
+        g.v[g.n] = NULL;
+        argv = g.v;
+        argc = g.n;
+    }
+    int rc;
+    const cz_shell_cmd_t *cmd = cz_shell_find(argv[0]);
+    if (!cmd) {
+        cz_tty_printf(t, "%s: command not found\n", argv[0]);
+        gl_free(&g);
+        return 127;
+    }
+    cz_tty_t *io = t;
+    redir_tty_t *rt = NULL;
+    if (c->redir || c->in_path || in || out) {
+        rt = new_io(t);
+        if (!rt) {
+            gl_free(&g);
+            return cz_shell_error(t, "sh", NULL, -CZ_ENOMEM);
+        }
+        rt->in = in;
+        rt->out = out;
+        io = &rt->tty;
+    }
+    if (c->in_path) {
+        char path[SH_PATH_MAX];
+        int r = !sh_vfs_check(t, "sh") ? -CZ_ENODEV
+              : cz_shell_path(t, c->in_path, path, sizeof(path)) < 0 ? -CZ_EINVAL
+              : cz_open(path, CZ_O_RDONLY, &rt->in_f);
+        if (r < 0) {
+            rc = cz_shell_error(t, "sh", c->in_path, r);
+            goto done;
+        }
+        rt->in = NULL;                          /* < wins over the pipe, as in sh */
+    }
+    if (c->redir) {
+        char path[SH_PATH_MAX];
+        int r = !sh_vfs_check(t, "sh") ? -CZ_ENODEV
+              : cz_shell_path(t, c->redir_path, path, sizeof(path)) < 0 ? -CZ_EINVAL : 0;
+        if (r == 0) {
+            int fl = CZ_O_WRONLY | CZ_O_CREAT | (c->redir == SH_REDIR_APPEND ? CZ_O_APPEND : CZ_O_TRUNC);
+            r = cz_open(path, fl, &rt->f);
+        }
+        if (r < 0) {
+            rc = cz_shell_error(t, "sh", c->redir_path, r);
+            goto done;
+        }
+        if (c->redir == SH_REDIR_APPEND && cz_seek)
+            cz_seek(rt->f, 0, CZ_SEEK_END);
+        rt->out = NULL;                         /* > wins over the pipe */
+    }
+    if (!stage) {
+        s->interrupted = false;
+        s->last_poll_us = 0;
+    }
+    rc = cmd->fn(io, argc, argv);
+    if (rt && rt->f) {
         redir_flush(rt);
         int cr = cz_close(rt->f);
+        rt->f = NULL;
         if (!rt->err && cr < 0)
             rt->err = cr;
         if (rt->err) {
@@ -907,11 +1201,98 @@ static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c)
             if (!rc)
                 rc = 1;
         }
+    }
+    if (!stage) {
+        if (s->interrupted && rc == 0)
+            rc = 130;
+        s->interrupted = false;
+    }
+done:
+    if (rt) {
+        if (rt->f)
+            cz_close(rt->f);
+        if (rt->in_f)
+            cz_close(rt->in_f);
         cz_free(rt);
     }
+    gl_free(&g);
+    return rc;
+}
+
+/* ---- pipelines: every command but the last runs in its own thread ------------------ */
+#define PIPE_MAX_STAGES  8
+#define PIPE_STAGE_STACK (64 * 1024)
+
+typedef struct {
+    tty_state_t *s;
+    cz_tty_t    *t;
+    sh_cmd_t     cmd;
+    char        *store;
+    sh_pipe_t   *in, *out;
+    int          status;
+    int         *running;
+    cz_waitq_t  *done;
+} stage_t;
+
+static void stage_end(stage_t *st)
+{
+    if (st->out) {
+        st->out->wclosed = true;
+        cz_waitq_wake_all(&st->out->wq);
+    }
+    if (st->in) {
+        st->in->rclosed = true;
+        cz_waitq_wake_all(&st->in->wq);
+    }
+    (*st->running)--;
+    cz_waitq_wake_all(st->done);
+}
+
+static void stage_main(void *arg)
+{
+    stage_t *st = arg;
+    st->status = run_cmd(st->s, st->t, &st->cmd, st->in, st->out, true);
+    stage_end(st);
+}
+
+static int run_pipeline(tty_state_t *s, cz_tty_t *t, stage_t *st, int n)
+{
+    sh_pipe_t *pipes = cz_calloc((size_t)(n - 1), sizeof(sh_pipe_t));
+    if (!pipes)
+        return cz_shell_error(t, "sh", NULL, -CZ_ENOMEM);
+    cz_waitq_t done;
+    cz_waitq_init(&done);
+    int running = 0;
+    for (int i = 0; i < n - 1; i++)
+        cz_waitq_init(&pipes[i].wq);
+    s->interrupted = false;
+    s->last_poll_us = 0;
+    for (int i = 0; i < n; i++) {
+        st[i].s = s;
+        st[i].t = t;
+        st[i].in = i ? &pipes[i - 1] : NULL;
+        st[i].out = i < n - 1 ? &pipes[i] : NULL;
+        st[i].running = &running;
+        st[i].done = &done;
+        st[i].status = 0;
+    }
+    for (int i = 0; i < n - 1; i++) {
+        running++;
+        if (!cz_thread_create("sh-pipe", stage_main, &st[i], PIPE_STAGE_STACK, CZ_PRIO_NORMAL)) {
+            cz_tty_printf(t, "sh: %s: cannot start (out of memory)\n", st[i].cmd.argv[0]);
+            st[i].status = 1;
+            stage_end(&st[i]);
+        }
+    }
+    running++;
+    int rc = run_cmd(s, t, &st[n - 1].cmd, st[n - 1].in, NULL, true);
+    stage_end(&st[n - 1]);
+    while (running > 0)
+        cz_waitq_wait(&done, -1);
     if (s->interrupted && rc == 0)
         rc = 130;
     s->interrupted = false;
+    cz_free(pipes);
     return rc;
 }
 
@@ -921,9 +1302,9 @@ int cz_shell_exec(cz_tty_t *tty, const char *line)
         return -CZ_EINVAL;
     bool existed = state_find(resolve(tty)) != NULL;
     tty_state_t *s = state_get(tty);
-    char *store = cz_malloc(STORE_LEN);
-    if (!s || !store) {
-        cz_free(store);
+    stage_t *st = cz_calloc(PIPE_MAX_STAGES, sizeof(stage_t));
+    if (!s || !st) {
+        cz_free(st);
         return -CZ_ENOMEM;
     }
     s->users++;
@@ -931,31 +1312,85 @@ int cz_shell_exec(cz_tty_t *tty, const char *line)
     int status = s->status;
     int prev_sep = SH_SEP_SEQ;
     for (;;) {
-        sh_cmd_t cmd;
-        const char *err;
-        int r = sh_parse_next(&p, &cmd, store, STORE_LEN, parse_lookup, s, &err);
-        if (r == 0)
+        /* one pipeline: commands up to a separator other than '|' */
+        int n = 0, r = 1;
+        const char *err = NULL;
+        do {
+            if (n == PIPE_MAX_STAGES) {
+                err = "too many commands in a pipeline";
+                r = -1;
+                break;
+            }
+            if (!st[n].store && !(st[n].store = cz_malloc(STORE_LEN))) {
+                err = "out of memory";
+                r = -1;
+                break;
+            }
+            r = sh_parse_next_ex(&p, &st[n].cmd, st[n].store, STORE_LEN, parse_lookup, s, &err, SH_PARSE_GLOB);
+            if (r == 1)
+                n++;
+        } while (r == 1 && st[n - 1].cmd.sep == SH_SEP_PIPE);
+        if (r == 0 && n == 0)
             break;
         if (r < 0) {
-            cz_tty_printf(tty, "sh: %s\n", err);
+            cz_tty_printf(tty, "sh: %s\n", err ? err : "syntax error");
             status = 2;
             break;
         }
+        sh_cmd_t *last = &st[n - 1].cmd;
         bool run = prev_sep == SH_SEP_SEQ || prev_sep == SH_SEP_END ||
                    (prev_sep == SH_SEP_AND && status == 0) || (prev_sep == SH_SEP_OR && status != 0);
-        if (run && cmd.argc > 0)
-            status = run_cmd(s, tty, &cmd);
+        if (run && n > 1)
+            status = run_pipeline(s, tty, st, n);
+        else if (run && last->argc > 0)
+            status = run_cmd(s, tty, last, NULL, NULL, false);
         s->status = status;
-        prev_sep = cmd.sep;
-        if (s->exit_req || cmd.sep == SH_SEP_END || status == 130 || s->closed)
+        prev_sep = last->sep;
+        if (s->exit_req || last->sep == SH_SEP_END || status == 130 || s->closed)
             break;
     }
     s->status = status;
-    cz_free(store);
+    for (int i = 0; i < PIPE_MAX_STAGES; i++)
+        cz_free(st[i].store);
+    cz_free(st);
     s->users--;
     if (s->users == 0 && (s->release_pending || !existed))
         state_free(s);
     return status;
+}
+
+/* Reads stdin of a command: the pipe or < file when redirected, else the
+ * terminal (Ctrl+D ends it).  >0 bytes, 0 at the end, <0 error. */
+int cz_shell_read_stdin(cz_tty_t *t, void *buf, size_t n)
+{
+    if (!n)
+        return 0;
+    if (cz_shell_stdin_redirected(t)) {
+        for (;;) {
+            int r = t->read(t, buf, n, -1);
+            if (r > 0)
+                return r;
+            if (r < 0)
+                return r == -CZ_ECLOSED ? 0 : r;
+        }
+    }
+    for (;;) {
+        int r = cz_tty_read_raw(t, buf, n, -1);
+        if (r < 0)
+            return r == -CZ_ECLOSED ? 0 : r;
+        if (r == 0)
+            continue;
+        u8 *eot = memchr(buf, CZ_TTY_CTRL('d'), (size_t)r);
+        if (eot)
+            return (int)(eot - (u8 *)buf);
+        if (memchr(buf, CZ_TTY_CTRL('c'), (size_t)r)) {
+            tty_state_t *s = state_get(t);
+            if (s)
+                s->interrupted = true;
+            return 0;
+        }
+        return r;
+    }
 }
 
 static void build_prompt(tty_state_t *s, char *out, size_t n, int cols)

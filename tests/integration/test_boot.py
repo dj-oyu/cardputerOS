@@ -98,3 +98,36 @@ def selftest(ctx):
         raise Fail("; ".join(f.strip()[:160] for f in fails[:6]) or "SELFTEST FAILED")
     m2 = re.search(r"SELFTEST PASSED[^\n]*", log)
     return m2.group(0).strip() if m2 else "SELFTEST PASSED"
+
+
+@test("panic-restart", "boot")
+def panic_restart(ctx):
+    """`panic reboot 2` then `panic test`: the panic screen counts down, the system restarts by
+    itself, the next boot logs the record (message, thread, the log before it) and `panic` shows
+    it again; `panic reboot 0` keeps the next panic on its screen.  (Serial + wait throughout: the
+    harness's fault check would stop at the deliberate panics and at `panic`'s "after a panic:".)"""
+    ctx.require_symbols("cz__panic_restart", what="panic restart")
+    sd = ctx.sd_image("panic")
+    with ctx.guest("panic-restart", sd=sd) as g:
+        g.boot(15)
+        g.wait_quiet(0.8, 6)
+
+        def run(line, rx, timeout=5):
+            m = g.mark()
+            g.serial(line + "\n")
+            check(g.wait(rx, timeout, start=m, allow_fault=True), f"`{line}`: {rx!r} not seen: {g.since(m)[-300:]!r}")
+            return m
+
+        run("panic reboot 2", r"restart in 2 s")
+        m0 = run("panic test itest", r"KERNEL PANIC: panic test from the shell: itest")
+        check(g.wait(r"restarting in 2 s", 5, start=m0, allow_fault=True), "no restart countdown")
+        check(g.wait(r"crash: previous boot .* in thread 'shell', restarted by itself", 20, start=m0, allow_fault=True),
+              "the next boot did not report the panic")
+        check(g.wait(r"boot complete", 15, start=m0, allow_fault=True), "no second boot")
+        g.wait_quiet(0.8, 6)
+        run("panic", r"panic test from the shell: itest")
+        run("panic reboot 0", r"stay on the panic screen")
+        m1 = run("panic test again", r"KERNEL PANIC: panic test from the shell: again")
+        time.sleep(4)
+        check(not re.search(r"restarting in|boot complete", g.since(m1)), "restarted although kernel.panic_reboot_s=0")
+    return "panic -> countdown -> restart -> record shown; 0 = stays"

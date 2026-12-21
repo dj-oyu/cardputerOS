@@ -105,6 +105,100 @@ void cz_random_add_entropy(const void *buf, size_t len);
 size_t cz_base64_encode(char *out, size_t outlen, const void *in, size_t len);
 int    cz_base64_decode(uint8_t *out, size_t outlen, const char *in, size_t len); /* bytes or -1 */
 
+/* ======================= more primitives (lib/crypto, via BearSSL) =========
+ * For interoperability (TLS certificates, SSH keys, file formats).  The
+ * implementations are BearSSL's constant-time ones (third_party/bearssl).
+ * Contexts are opaque; their size is checked against BearSSL at build time. */
+
+/* ---- SHA-1 (legacy: git, WebSocket, old signatures; not collision safe) ---- */
+typedef struct { uint64_t opaque[14]; } cz_sha1_ctx;
+void cz_sha1_init(cz_sha1_ctx *c);
+void cz_sha1_update(cz_sha1_ctx *c, const void *data, size_t len);
+void cz_sha1_final(cz_sha1_ctx *c, uint8_t out[20]);
+void cz_sha1(const void *data, size_t len, uint8_t out[20]);
+/* ---- SHA-384 ---- */
+typedef struct { uint64_t opaque[27]; } cz_sha384_ctx;
+void cz_sha384_init(cz_sha384_ctx *c);
+void cz_sha384_update(cz_sha384_ctx *c, const void *data, size_t len);
+void cz_sha384_final(cz_sha384_ctx *c, uint8_t out[48]);
+void cz_sha384(const void *data, size_t len, uint8_t out[48]);
+
+/* ---- AES: decryption, CBC, GCM ---------------------------------------------
+ * The key schedule is cz_aes_init's (one cz_aes_ctx for both directions).
+ * CBC: len must be a multiple of 16; iv is updated (chaining across calls);
+ * in == out allowed.  GCM (NIST SP 800-38D): one call per message, 16-byte
+ * tag; decrypt returns 0 or -CZ_EAUTH (data is then garbage, do not use).  */
+void cz_aes_decrypt_block(const cz_aes_ctx *c, const uint8_t in[16], uint8_t out[16]);
+void cz_aes_cbc_encrypt(const cz_aes_ctx *c, uint8_t iv[16], uint8_t *out, const uint8_t *in, size_t len);
+void cz_aes_cbc_decrypt(const cz_aes_ctx *c, uint8_t iv[16], uint8_t *out, const uint8_t *in, size_t len);
+int  cz_aes_gcm_encrypt(const uint8_t *key, size_t keylen, const uint8_t *iv, size_t ivlen,
+                        const void *aad, size_t aadlen, uint8_t *data, size_t len, uint8_t tag[16]);
+int  cz_aes_gcm_decrypt(const uint8_t *key, size_t keylen, const uint8_t *iv, size_t ivlen,
+                        const void *aad, size_t aadlen, uint8_t *data, size_t len, const uint8_t tag[16]);
+
+/* Hash identifiers for signatures. */
+enum { CZ_HASH_SHA1 = 2, CZ_HASH_SHA256 = 4, CZ_HASH_SHA384 = 5, CZ_HASH_SHA512 = 6 };
+size_t cz_hash_len(int hash);                     /* 20 / 32 / 48 / 64, 0 if unknown */
+
+/* ---- RSA (512..4096 bits) ---------------------------------------------------
+ * Big-endian unsigned integers, no ASN.1 (decode keys with the caller's
+ * parser, e.g. SSH's mpints with leading zeros stripped or not).  The
+ * private key is in CRT form (p, q, dp, dq, iq), as PKCS#1 stores it.
+ * Signatures and ciphertexts are exactly (bits+7)/8 bytes.                 */
+typedef struct {
+    const uint8_t *n; size_t nlen;
+    const uint8_t *e; size_t elen;
+} cz_rsa_pub_t;
+typedef struct {
+    uint32_t bits;
+    const uint8_t *p;  size_t plen;
+    const uint8_t *q;  size_t qlen;
+    const uint8_t *dp; size_t dplen;
+    const uint8_t *dq; size_t dqlen;
+    const uint8_t *iq; size_t iqlen;
+} cz_rsa_priv_t;
+/* 0 = valid, -CZ_EAUTH = wrong signature, -CZ_EINVAL = bad key/hash. */
+int cz_rsa_pkcs1_verify(const cz_rsa_pub_t *k, int hash, const uint8_t *digest, const uint8_t *sig, size_t siglen);
+int cz_rsa_pss_verify(const cz_rsa_pub_t *k, int hash, const uint8_t *digest, size_t saltlen,
+                      const uint8_t *sig, size_t siglen);
+/* sig: (bits+7)/8 bytes.  0 or -CZ_EINVAL. */
+int cz_rsa_pkcs1_sign(const cz_rsa_priv_t *k, int hash, const uint8_t *digest, uint8_t *sig);
+int cz_rsa_pss_sign(const cz_rsa_priv_t *k, int hash, const uint8_t *digest, size_t saltlen, uint8_t *sig);
+/* OAEP with SHA-256 (label may be NULL).  encrypt: out gets (bits+7)/8 bytes,
+ * returns that length; decrypt: in place, returns the plaintext length.
+ * Errors -CZ_EINVAL / -CZ_EAUTH (decryption failed). */
+int cz_rsa_oaep_encrypt(const cz_rsa_pub_t *k, const void *label, size_t llen, const void *in, size_t len,
+                        uint8_t *out, size_t outmax);
+int cz_rsa_oaep_decrypt(const cz_rsa_priv_t *k, const void *label, size_t llen, uint8_t *data, size_t len);
+/* Key generation (e = 65537).  Pointers of *priv / *pub point into buf, which
+ * must stay alive: CZ_RSA_KEYBUF(bits) bytes.  Takes seconds at 2048 bits
+ * (yields while it searches primes).  0 or -CZ_E*. */
+#define CZ_RSA_KEYBUF(bits) (5 * (((bits) + 15) >> 4) + 4 + (((bits) + 7) >> 3) + 4 * (((bits) + 7) >> 3))
+int cz_rsa_keygen(uint32_t bits, void *buf, size_t buflen, cz_rsa_priv_t *priv, cz_rsa_pub_t *pub);
+
+/* ---- ECDSA and ECDH on the NIST curves --------------------------------------
+ * Curve ids are the TLS / BearSSL numbers.  Public keys are uncompressed
+ * points (0x04 || X || Y: 65 / 97 / 133 bytes), private keys big-endian
+ * scalars (32 / 48 / 66 bytes).  Signatures: "raw" r || s (2 x 32/48/66
+ * bytes) or ASN.1 DER (der = true; X.509, TLS).  Signing is deterministic
+ * (RFC 6979) with the given hash for the nonce.                            */
+enum { CZ_EC_P256 = 23, CZ_EC_P384 = 24, CZ_EC_P521 = 25 };
+#define CZ_EC_MAX_PUB  133
+#define CZ_EC_MAX_PRIV 66
+#define CZ_EC_MAX_SIG  139          /* DER, P-521 */
+int cz_ecdsa_verify(int curve, const uint8_t *pub, size_t publen, const uint8_t *digest, size_t dlen,
+                    const uint8_t *sig, size_t siglen, bool der);   /* 0 / -CZ_EAUTH / -CZ_EINVAL */
+/* Returns the signature length or -CZ_EINVAL; sig must hold CZ_EC_MAX_SIG bytes. */
+int cz_ecdsa_sign(int curve, const uint8_t *priv, size_t privlen, int hash, const uint8_t *digest,
+                  uint8_t *sig, bool der);
+/* New key pair (random scalar from cz_random_bytes): returns 0; lengths out. */
+int cz_ec_keygen(int curve, uint8_t *priv, size_t *privlen, uint8_t *pub, size_t *publen);
+/* Public key of a private key: returns the length (65/97/133) or -CZ_EINVAL. */
+int cz_ec_public(int curve, const uint8_t *priv, size_t privlen, uint8_t *pub);
+/* ECDH: the shared X coordinate (32/48/66 bytes) into out; returns its length
+ * or -CZ_EINVAL (bad point). */
+int cz_ecdh(int curve, const uint8_t *priv, size_t privlen, const uint8_t *peer_pub, size_t publen, uint8_t *out);
+
 /* Known-answer self test of every primitive (~3.8M instructions, ~5-8 ms at 600 MHz).
  * Returns the number of failures (0 = ok); the first failing test's name is
  * copied to err (if non-NULL). Portable: also run by the host test suite.  */

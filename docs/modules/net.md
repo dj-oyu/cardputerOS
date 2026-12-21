@@ -1,4 +1,4 @@
-# net/core — TCP/IP stack (lwIP), sockets, DHCP/DNS/SNTP/ping, PV NIC
+# net/core — TCP/IP stack (lwIP), sockets, DHCP/DNS/SNTP/ping, mDNS, PV NIC
 
 Owner: net agent. Paths: `net/core/**`, `include/cz/net.h`, `third_party/lwip/**`,
 `tests/host/net/**`.
@@ -66,8 +66,24 @@ Existing contract + additive functions; semantics are documented in the header.
 * `cz_ping` (raw ICMP echo), `cz_sntp_sync` (lwIP SNTP app; sets `cz_wallclock_set_us` with the
   microseconds of the answer plus the time since it arrived, and `cz_rtc_set` rounded to the second).
 
+## mDNS and DNS-SD (`net_mdns.c`)
+* lwIP's responder (`apps/mdns`, `LWIP_MDNS_RESPONDER`) on every interface: it answers for
+  `HOSTNAME.local` (`net.hostname`, default `cardputer`; after a conflict `NAME-2`, ...) and announces
+  `_ssh._tcp` and, with `ssh.sftp`, `_sftp-ssh._tcp` on `ssh.port` while `ssh.enabled`. So
+  `ssh cardputer@cardputer.local` works, and SSH/SFTP clients that browse DNS-SD list the device.
+  `net.mdns=0` turns it off.
+* Lookups of `NAME.local` (`ping printer.local`, `ssh`, `wget`) go to 224.0.0.251:5353 and the answer
+  comes back by unicast (`LWIP_DNS_SUPPORT_MDNS_QUERIES`, RFC 6762 6.7 legacy unicast).
+* Needs IGMP (`LWIP_IGMP 1`) to join 224.0.0.251; the WiFi chip passes only that multicast group
+  (`drivers/wifi/cyw43`, `mcast_list`), so other multicast traffic still does not wake the CPU.
+  Probing and announcements run for a few seconds after an address change; afterwards the responder
+  only works when a query arrives (no periodic timer while idle).
+* `mdns` shows the name, the services and conflicts; `mdns announce` announces again.
+* QEMU's slirp NAT does not carry multicast, so this is checked on the device only (run 38 in
+  docs/HW_BRINGUP.md: macOS resolves `cardputer.local` and lists `_ssh._tcp` and `_sftp-ssh._tcp`).
+
 ## Shell commands (net_cmds.c)
-`ifconfig`, `ping [-c n] host`, `nslookup name`, `ntp [server]`, `netstat [-s]`
+`ifconfig`, `ping [-c n] host`, `nslookup name`, `ntp [server]`, `mdns [announce]`, `netstat [-s]`
 (sockets, PCBs, pools, protocol counters, TCP fast retransmits and timeouts, net thread wakeups),
 `http [-p] url` (HTTP/1.0 GET: status line, body size, throughput; `-p` prints the
 body), `tcpecho [port [echo|discard|source]]` / `tcpecho stop` (test server: echo, receive only, or send

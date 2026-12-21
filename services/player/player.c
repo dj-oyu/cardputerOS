@@ -31,6 +31,7 @@
 #include <cz/ui.h>
 #include <cz/power_pm.h>
 #include "dsp.h"
+#include "m3u.h"
 
 #define TAG "player"
 #define CHUNK          1152          /* frames decoded per step              */
@@ -242,6 +243,109 @@ int cz_player_queue_dir(const char *dir, bool recursive)
     return n;
 }
 
+/* ---- playlists ---------------------------------------------------------------- */
+#define PLAYLIST_MAX (1u << 20)
+
+bool cz_player_is_playlist(const char *path)
+{
+    const char *d = path ? strrchr(path, '.') : NULL;
+    return d && (!strcasecmp(d, ".m3u") || !strcasecmp(d, ".m3u8"));
+}
+
+static bool pl_exists(void *ctx, const char *path)
+{
+    (void)ctx;
+    cz_stat_t st;
+    return cz_decoder_supported(path) && cz_stat(path, &st) == 0 && !st.is_dir;
+}
+
+static int pl_entry(void *ctx, const char *path, const char *title)
+{
+    (void)title;
+    strvec_t *v = ctx;
+    if (!vec_push(v, path))
+        return v->n >= MAX_QUEUE ? 1 : -CZ_ENOMEM;
+    if ((v->n & 31) == 0)
+        cz_yield();                         /* a stat per entry: share the CPU */
+    return 0;
+}
+
+static void pl_skipped(void *ctx, const char *line)
+{
+    (void)ctx;
+    CZ_LOGD(TAG, "playlist: skipped %.120s", line);
+}
+
+int cz_player_queue_playlist(const char *path)
+{
+    if (!path || !cz_player_is_playlist(path))
+        return -CZ_EINVAL;
+    char *text = NULL;
+    size_t len = 0;
+    cz_stat_t st;
+    int r = cz_stat(path, &st);
+    if (r == 0 && st.size > PLAYLIST_MAX)
+        r = -CZ_ENOSPC;                  /* more than 1 MiB: not a playlist */
+    if (r == 0)
+        r = cz_read_file(path, &text, &len);
+    if (r < 0)
+        return r;
+    char dir[CZP_M3U_PATH];
+    strlcpy(dir, path, sizeof(dir));
+    char *sl = strrchr(dir, '/');
+    if (sl)
+        *(sl == dir ? sl + 1 : sl) = 0;
+    else
+        strlcpy(dir, "/", sizeof(dir));
+    strvec_t v = { 0 };
+    m3u_cb_t cb = { .ctx = &v, .exists = pl_exists, .entry = pl_entry, .skipped = pl_skipped };
+    int n = czp_m3u_parse(text, len, dir, &cb);
+    free(text);
+    if (n < 0) {
+        for (int i = 0; i < v.n; i++) free(v.v[i]);
+        free(v.v);
+        return n;
+    }
+    cz_mutex_lock(&P.qlock);
+    n = v.n;
+    set_queue(v.v, v.n);
+    cz_mutex_unlock(&P.qlock);
+    CZ_LOGI(TAG, "queued %d tracks from %s", n, path);
+    return n;
+}
+
+int cz_player_play_playlist(const char *path, int start)
+{
+    int n = cz_player_queue_playlist(path);
+    if (n <= 0)
+        return n < 0 ? n : -CZ_ENOENT;
+    return cz_player_play_index(start >= 0 && start < n ? start : 0);
+}
+
+int cz_player_save_playlist(const char *path)
+{
+    if (!path || !cz_player_is_playlist(path))
+        return -CZ_EINVAL;
+    char dir[CZP_M3U_PATH];
+    strlcpy(dir, path, sizeof(dir));
+    char *sl = strrchr(dir, '/');
+    size_t dl = sl ? (size_t)(sl - dir) : 0;
+    size_t cap = 64 + (size_t)P.count * 260, o = 0;
+    char *buf = malloc(cap);
+    if (!buf)
+        return -CZ_ENOMEM;
+    o += (size_t)snprintf(buf + o, cap - o, "#EXTM3U\n");
+    for (int i = 0; i < P.count; i++) {
+        const char *it = P.items[P.order ? P.order[i] : i];
+        if (dl && !strncmp(it, dir, dl) && it[dl] == '/')
+            it += dl + 1;
+        o += (size_t)snprintf(buf + o, cap - o, "%s\n", it);
+    }
+    int r = cz_write_file(path, buf, o);
+    free(buf);
+    return r < 0 ? r : P.count;
+}
+
 int cz_player_queue_add(const char *path)
 {
     if (!path || !path[0] || strlen(path) >= 256)
@@ -303,6 +407,8 @@ int cz_player_play_file(const char *path)
 {
     if (!path || !path[0] || strlen(path) >= 256)
         return -CZ_EINVAL;
+    if (cz_player_is_playlist(path))
+        return cz_player_play_playlist(path, 0);
     char **items = malloc(sizeof(char *));
     if (!items || !(items[0] = strdup(path))) {
         free(items);

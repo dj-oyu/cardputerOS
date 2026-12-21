@@ -22,13 +22,16 @@ and checked against a known size + SHA-256.
              above they are free fonts (Bitstream Vera licence, DejaVu changes public
              domain); they are downloaded here only to keep 1.8 MB of TTF out of git.
              Taken from the release tarball (src/fonts/) by our own tar reader.
+  certs/     The CA certificates of the TLS client (net/tls): Mozilla's list of public
+             root CAs as packaged by curl (cacert-<date>.pem, MPL-2.0 data) and the MPL-2.0
+             text.  Copied to the card as /system/certs/ca-bundle.pem.
   licenses/  licence texts of all of the above
 
 Usage:
   python3 tools/fetch_firmware.py              # download what is missing / wrong
   python3 tools/fetch_firmware.py --verify     # only check, exit 1 if anything is missing
   python3 tools/fetch_firmware.py --list       # show the manifest
-  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,imu,fonts,licenses
+  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,imu,fonts,certs,licenses
   python3 tools/fetch_firmware.py --force      # re-download everything
 
 Which WiFi file does the Cardputer Zero (CM0) need?  Raspberry Pi OS maps the
@@ -58,6 +61,8 @@ WHD = "f0d7589d565f95e6c0576797463a492fb260e265"           # Infineon/wifi-host-
 WIFI_RES = "224e5704ff6e9f69b6672d17577d390dd5b642cd"      # Infineon/wifi-resources latest-v1.X
 BMI270 = "41129fcfe39c583ee5462d79195741945d51c1fe"        # boschsensortec/BMI270_SensorAPI v2.86.1
 DEJAVU = "version_2_37"                                    # dejavu-fonts/dejavu-fonts release 2.37
+CACERT = "2026-12-03"                                      # curl.se/ca: Mozilla CA list of that date
+SPDX = "31ba1a50e5397e00a304dbadc76531740e89ee48"          # spdx/license-list-data v3.29.0 (MPL-2.0 text)
 
 U_RPI = f"https://raw.githubusercontent.com/raspberrypi/firmware/{RPI_FW}/boot/"
 U_NF = f"https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/{NONFREE}/debian/added-firmware/"
@@ -67,6 +72,8 @@ U_WHD = f"https://raw.githubusercontent.com/Infineon/wifi-host-driver/{WHD}/WHD/
 U_WRES = f"https://raw.githubusercontent.com/Infineon/wifi-resources/{WIFI_RES}/"
 U_BMI = f"https://raw.githubusercontent.com/boschsensortec/BMI270_SensorAPI/{BMI270}/"
 U_DJV = f"https://github.com/dejavu-fonts/dejavu-fonts/releases/download/{DEJAVU}/"
+U_CA = "https://curl.se/ca/"
+U_SPDX = f"https://raw.githubusercontent.com/spdx/license-list-data/{SPDX}/text/"
 
 # group, destination (relative to the cache dir), url, size, sha256, licence id
 MANIFEST = [
@@ -141,6 +148,11 @@ MANIFEST = [
     # ---- DejaVu fonts (source of fonts/*.ttf, see DERIVED) ----------------------------
     ("fonts", "src/fonts/dejavu-fonts-ttf-2.37.tar.bz2", U_DJV + "dejavu-fonts-ttf-2.37.tar.bz2", 5429777,
      "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7", "dejavu"),
+    # ---- CA certificates for TLS (net/tls) ---------------------------------------------
+    ("certs", "certs/ca-bundle.pem", U_CA + f"cacert-{CACERT}.pem", 189475,
+     "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12", "mozilla-ca"),
+    ("certs", "certs/LICENSE-MPL-2.0.txt", U_SPDX + "MPL-2.0.txt", 16727,
+     "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172", "mozilla-ca"),
     ("licenses", "licenses/LICENSE.infineon-permissive-binary",
      U_WHD + "LICENSE-permissive-binary-license-1.0.txt", 2419,
      "5f65b8a496ac27afda41917c18cb6e690b4a022df1f5a12ea823eb38a287f50e", "infineon-pbl"),
@@ -162,6 +174,8 @@ LICENSE_NOTES = {
     "broadcom-bcm43xx": "Reference text of the Broadcom bcm43xx firmware licence (linux-firmware).",
     "dejavu": "DejaVu fonts (fonts/DejaVuSans*.ttf): Bitstream Vera licence (permissive, MIT style), "
               "DejaVu changes public domain (fonts/LICENSE-dejavu.txt).",
+    "mozilla-ca": "CA certificates (certs/ca-bundle.pem): Mozilla's root certificate list (certdata.txt) "
+                  "as extracted by curl (curl.se/ca), MPL-2.0 (certs/LICENSE-MPL-2.0.txt); data, not code.",
     "bosch-bsd3": "BMI270 configuration image (bosch/bmi270-config.bin, from Bosch's BMI270_SensorAPI): "
                   "BSD-3-Clause (licenses/LICENSE.bosch-bmi270), redistributed with the notice.",
 }
@@ -325,7 +339,7 @@ def print_license_notes(entries):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dest", default=DEFAULT_DEST, help="cache directory (default tools/cache/firmware)")
-    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,imu,fonts,licenses")
+    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,imu,fonts,certs,licenses")
     ap.add_argument("--force", action="store_true", help="download again even if the cached file is valid")
     ap.add_argument("--verify", action="store_true", help="only verify the cache (exit 1 if incomplete)")
     ap.add_argument("--list", action="store_true", help="print the manifest")

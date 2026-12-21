@@ -821,7 +821,8 @@ static void job_thread(void *a)
     j->done = true;
 }
 
-int ak_job_run(const char *title, const char *msg, int (*fn)(void *arg), void *arg, int expect_ms)
+static int job_loop(const char *title, const char *msg, int (*fn)(void *arg), void *arg, int expect_ms,
+                    const volatile int *live_pct)
 {
     ak_job_t j = { .fn = fn, .arg = arg };
     cz_thread_t *thr = cz_thread_create("app-job", job_thread, &j, 0, CZ_PRIO_NORMAL);
@@ -836,6 +837,8 @@ int ak_job_run(const char *title, const char *msg, int (*fn)(void *arg), void *a
         u64 el = cz_time_ms() - t0;
         /* asymptotic progress: 50% at expect_ms, never reaches 100 */
         int pct = expect_ms > 0 ? (int)(el * 100 / (el + (u64)expect_ms)) : -1;
+        if (live_pct && *live_pct >= 0)
+            pct = CZ_MIN(*live_pct, 100);
         if (use_ui && pct >= 0)
             cz_ui_progress(title, msg, pct);
         else
@@ -846,4 +849,14 @@ int ak_job_run(const char *title, const char *msg, int (*fn)(void *arg), void *a
     }
     cz_thread_join(thr);
     return j.result;
+}
+
+int ak_job_run(const char *title, const char *msg, int (*fn)(void *arg), void *arg, int expect_ms)
+{
+    return job_loop(title, msg, fn, arg, expect_ms, NULL);
+}
+
+int ak_job_run_pct(const char *title, const char *msg, int (*fn)(void *arg), void *arg, const volatile int *pct)
+{
+    return job_loop(title, msg, fn, arg, 0, pct);
 }

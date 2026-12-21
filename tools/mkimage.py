@@ -14,6 +14,7 @@
 Card layout (identical for both):
   /bootcode.bin /start_cd.elf /fixup_cd.dat /start.elf /fixup.dat /LICENCE.broadcom
   /config.txt          (config/config.txt, ends with "include os.txt")
+  /cardputer.dtb       minimal device tree: the firmware puts rng-seed into its /chosen
   /os.txt              A/B slot selector, 64 bytes: kernel=kernel8.img (slot A)
   /kernel8.img         slot A (from the build dir); slot B /kernel8b.img is written by updates
   /README.txt          (config/sd-README.txt)
@@ -22,6 +23,7 @@ Card layout (identical for both):
   /system/settings.ini (config/settings.ini + --set overrides)
   /system/version.txt  /system/ssh/authorized_keys (only with --authorized-keys)
   /system/fonts/       DejaVu Sans / Sans Bold / Sans Mono TTF + licence (vector text, gui/font)
+  /system/certs/       ca-bundle.pem (Mozilla CA list via curl, MPL-2.0) + licence: TLS trust anchors
   /music/              CC0 test tracks (tools/gen_music.py)
   /apps/               ELF apps built with the kernel (<build>/elfapps/*.elf, e.g. sdk/examples)
 
@@ -125,6 +127,55 @@ def os_txt(slot="A"):
     return (s + " " * (OS_TXT_SIZE - 1 - len(s)) + "\n").encode()
 
 
+BOOT_DTB = "cardputer.dtb"
+
+
+def boot_dtb():
+    """A minimal flattened device tree for the firmware (config.txt device_tree=).
+    The kernel does not configure itself from it; it is there because the
+    firmware fills /chosen of a loaded DTB with fresh random bytes (rng-seed,
+    kaslr-seed), which seed the CSPRNG before the hardware RNG has warmed up
+    (kernel/core/dtb.c).  Without a DTB the firmware passes x0 = 0.  The
+    firmware also fills /memory and may add other /chosen properties."""
+    strings = bytearray()
+
+    def stroff(name):
+        key = name.encode() + b"\0"
+        i = strings.find(key)
+        if i < 0 or (i and strings[i - 1] != 0):
+            i = len(strings)
+            strings.extend(key)
+        return i
+
+    def pad4(b):
+        return b + b"\0" * (-len(b) % 4)
+
+    def node(name, *body):
+        return struct.pack(">I", 1) + pad4(name.encode() + b"\0") + b"".join(body) + struct.pack(">I", 2)
+
+    def prop(name, data):
+        return struct.pack(">III", 3, len(data), stroff(name)) + pad4(data)
+
+    def cells(*v):
+        return struct.pack(">" + "I" * len(v), *v)
+
+    dt = node("",
+              prop("#address-cells", cells(1)), prop("#size-cells", cells(1)),
+              prop("compatible", b"m5stack,cardputer-zero\0raspberrypi,model-zero-2-w\0brcm,bcm2837\0"),
+              prop("model", b"M5Stack Cardputer Zero (CardputerOS)\0"),
+              node("chosen"),
+              node("memory@0", prop("device_type", b"memory\0"), prop("reg", cells(0, 0)))) \
+        + struct.pack(">I", 9)
+    rsv = b"\0" * 16                      # empty memory reservation map
+    off_rsv = 40
+    off_struct = off_rsv + len(rsv)
+    off_strings = off_struct + len(dt)
+    total = off_strings + len(strings)
+    hdr = struct.pack(">10I", 0xd00dfeed, total, off_struct, off_strings, off_rsv, 17, 16, 0,
+                      len(strings), len(dt))
+    return hdr + rsv + dt + bytes(strings)
+
+
 def kernel_build_id(kernel):
     try:
         with open(kernel, "rb") as f:
@@ -188,8 +239,15 @@ def stage(root, kernel, args, firmware_required):
         if os.path.isdir(fonts):
             for name in sorted(os.listdir(fonts)):
                 copy(os.path.join(fonts, name), os.path.join(root, "system", "fonts", name))
+        # trust anchors for TLS (net/tls): /system/certs/
+        certs = os.path.join(fwdir, "certs")
+        if os.path.isdir(certs):
+            for name in sorted(os.listdir(certs)):
+                copy(os.path.join(certs, name), os.path.join(root, "system", "certs", name))
 
     copy(os.path.join(ROOT, "config", "config.txt"), os.path.join(root, "config.txt"))
+    with open(os.path.join(root, BOOT_DTB), "wb") as f:       # firmware fills /chosen rng-seed
+        f.write(boot_dtb())
     copy(kernel, os.path.join(root, "kernel8.img"))           # slot A
     with open(os.path.join(root, "os.txt"), "wb") as f:       # boot slot A
         f.write(os_txt("A"))

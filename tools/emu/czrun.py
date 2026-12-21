@@ -579,7 +579,7 @@ class Emu:
                     return True
             if self.proc.poll() is not None:
                 return False
-            if "KERNEL PANIC" in self.log:
+            if "KERNEL PANIC" in self.log and not self.args.panic_ok:
                 return False
             if not self.args.no_pv and self.guest_state() == 4:      # CZPV_STATE_POWEROFF
                 with self.log_lock:
@@ -977,7 +977,7 @@ def run_script(emu, script, timeout):
         else:
             print(f"[czrun] unknown command: {cmd}")
             return 1
-        if "KERNEL PANIC" in emu.log:
+        if "KERNEL PANIC" in emu.log and not emu.args.panic_ok:
             return 2
     return 0
 
@@ -994,6 +994,8 @@ def main():
     ap.add_argument("--scale", type=int, default=2, help="screenshot scale factor")
     ap.add_argument("--battery", type=int, default=80)
     ap.add_argument("--no-pv", action="store_true", help="do not announce the PV bridge")
+    ap.add_argument("--panic-ok", action="store_true",
+                    help="a kernel panic does not end the script or fail the run (tests of the restart after a panic)")
     ap.add_argument("--lite", action="store_true",
                     help="emulate the Cardputer Zero Lite: no IMU, no camera (also CZ_MODEL=lite)")
     ap.add_argument("--hdmi", nargs="?", const="1920x1080", default=None, metavar="WxH",
@@ -1063,7 +1065,7 @@ def main():
                     print("\n[czrun] guest powered off")
                     break
                 time.sleep(0.1)
-        if "KERNEL PANIC" in emu.log or "CPU EXCEPTION" in emu.log:
+        if ("KERNEL PANIC" in emu.log or "CPU EXCEPTION" in emu.log) and not args.panic_ok:
             rc = 2
     except KeyboardInterrupt:
         pass

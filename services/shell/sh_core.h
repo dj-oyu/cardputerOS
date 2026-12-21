@@ -75,14 +75,15 @@ int  sh_visible_width(const char *s);
 
 /* ---- tokenizer ------------------------------------------------------------- */
 #define SH_MAX_ARGS 64
-enum { SH_SEP_END = 0, SH_SEP_SEQ, SH_SEP_AND, SH_SEP_OR };
+enum { SH_SEP_END = 0, SH_SEP_SEQ, SH_SEP_AND, SH_SEP_OR, SH_SEP_PIPE };
 enum { SH_REDIR_NONE = 0, SH_REDIR_TRUNC, SH_REDIR_APPEND };
 typedef struct {
     int   argc;
     char *argv[SH_MAX_ARGS + 1];
     int   nassign;              /* leading NAME=value words in argv */
-    int   redir;                /* SH_REDIR_* */
+    int   redir;                /* SH_REDIR_* (output) */
     char *redir_path;
+    char *in_path;              /* < FILE, or NULL */
     int   sep;                  /* separator that ended this command */
 } sh_cmd_t;
 /* Variable lookup for $NAME / ${NAME} / $? / ~ (name "HOME"). tmp may be used
@@ -94,6 +95,20 @@ typedef const char *(*sh_lookup_fn)(void *ctx, const char *name, char *tmp, size
 int  sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen,
                    sh_lookup_fn lookup, void *ctx, const char **err);
 bool sh_valid_name(const char *s, size_t n);
+/* sh_parse_next with flags: SH_PARSE_GLOB puts SH_GLOB_MARK before every
+ * unquoted '*', '?' and '[' so that sh_glob_match knows which ones are
+ * wildcards ("*.txt" vs '*.txt').  Words keep the marks: expand them with
+ * sh_glob_match or remove them with sh_glob_strip. */
+enum { SH_PARSE_GLOB = 1 };
+#define SH_GLOB_MARK '\x01'
+int  sh_parse_next_ex(const char **line, sh_cmd_t *cmd, char *store, size_t storelen,
+                      sh_lookup_fn lookup, void *ctx, const char **err, int flags);
+bool sh_has_glob(const char *word);                 /* contains a marked wildcard */
+/* Match name against a marked pattern: '*' any run, '?' one character (UTF-8
+ * aware), "[abc]" "[a-z]" "[!x]" "[^x]" classes.  A leading '.' in name is
+ * only matched by a literal '.' (hidden files). */
+bool sh_glob_match(const char *pat, const char *name);
+void sh_glob_strip(char *word);                     /* remove the marks in place */
 
 /* ---- paths / time ---------------------------------------------------------- */
 /* Join path to cwd (unless absolute) and normalise "//", "." and "..".

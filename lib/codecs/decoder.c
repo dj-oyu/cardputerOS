@@ -136,6 +136,12 @@ static const czc_codec_t *codec_by_ext(const char *ext)
         return &czc_codec_flac;
     if (czc_have_vorbis && (!strcasecmp(ext, "ogg") || !strcasecmp(ext, "oga")))
         return &czc_codec_ogg;
+    if (!strcasecmp(ext, "opus"))
+        return &czc_codec_opus;
+    if (!strcasecmp(ext, "m4a") || !strcasecmp(ext, "m4b"))
+        return &czc_codec_m4a;
+    if (!strcasecmp(ext, "aac") || !strcasecmp(ext, "adts"))
+        return &czc_codec_adts;
     return NULL;
 }
 
@@ -146,7 +152,7 @@ bool cz_decoder_supported(const char *path)
 
 const char *cz_decoder_extensions(void)
 {
-    return czc_have_vorbis ? "wav,mp3,mp2,flac,ogg,oga" : "wav,mp3,mp2,flac";
+    return czc_have_vorbis ? "wav,mp3,mp2,flac,ogg,oga,opus,m4a,m4b,aac" : "wav,mp3,mp2,flac,opus,m4a,m4b,aac";
 }
 
 static const czc_codec_t *sniff(const u8 *h, size_t n, const char *ext)
@@ -157,6 +163,8 @@ static const czc_codec_t *sniff(const u8 *h, size_t n, const char *ext)
         return &czc_codec_wav;
     if (n >= 4 && !memcmp(h, "fLaC", 4))
         return &czc_codec_flac;
+    if (n >= 8 && !memcmp(h + 4, "ftyp", 4))
+        return &czc_codec_m4a;
     if (n >= 4 && !memcmp(h, "OggS", 4)) {
         /* first page holds the identification header: Vorbis or FLAC-in-Ogg */
         for (size_t i = 0; i + 7 <= n; i++) {
@@ -164,13 +172,17 @@ static const czc_codec_t *sniff(const u8 *h, size_t n, const char *ext)
                 return czc_have_vorbis ? &czc_codec_ogg : NULL;
             if (!memcmp(h + i, "\x7f" "FLAC", 5))
                 return &czc_codec_flac;
+            if (i + 8 <= n && !memcmp(h + i, "OpusHead", 8))
+                return &czc_codec_opus;
         }
-        return NULL;   /* Opus, Speex, ... */
+        return NULL;   /* Speex, ... */
     }
     const czc_codec_t *c = codec_by_ext(ext);
     if (c)
         return c;
-    /* MPEG audio frame sync */
+    /* ADTS (layer bits 00), then MPEG audio frame sync */
+    if (n >= 2 && h[0] == 0xFF && (h[1] & 0xF6) == 0xF0)
+        return &czc_codec_adts;
     if (n >= 2 && h[0] == 0xFF && (h[1] & 0xE0) == 0xE0)
         return &czc_codec_mp3;
     return NULL;

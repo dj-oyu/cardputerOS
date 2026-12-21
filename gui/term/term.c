@@ -90,6 +90,14 @@ static bool font_has(const cz_font_t *f, u32 cp)
     return f && cz_font_has(f, cp);
 }
 
+/* A wide character whose glyph (from the font's CJK fallback, cz_font_misaki8
+ * for the 6x8 font) is wider than one cell: drawn centred over both cells. */
+static bool wide_glyph(const cz_term_t *t, u32 cp)
+{
+    cz_glyph_t g;
+    return cp > 0x7f && cz_font_lookup(t->font, cp, &g) && g.bits && g.adv > t->fw;
+}
+
 /* ---- cell drawing ----------------------------------------------------------- */
 static void draw_cell(cz_term_t *t, int col, int row, const shadow_t *s)
 {
@@ -97,8 +105,11 @@ static void draw_cell(cz_term_t *t, int col, int row, const shadow_t *s)
     int fw = t->fw, fh = t->fh;
     u32 cp = s->cp;
     u16 fg = s->fg, bg = s->bg;
+    int cw = (s->flags & SH_WIDE) ? 2 * fw : fw;   /* what a blank wide cell clears */
 
-    if (s->flags & SH_WIDE_CONT) {
+    if ((s->flags & SH_WIDE_CONT) && cp == 2) {
+        /* right half of a wide glyph: drawn with the left half */
+    } else if (s->flags & SH_WIDE_CONT) {
         cz_gfx_fill_rect(px, py, fw, fh, bg);
         if (cp == 1) {                    /* right half of a missing wide glyph: tofu */
             cz_gfx_hline(px, py + 1, fw - 1, fg);
@@ -106,12 +117,22 @@ static void draw_cell(cz_term_t *t, int col, int row, const shadow_t *s)
             cz_gfx_vline(px + fw - 2, py + 1, fh - 2, fg);
         }
     } else if (cp == 0 || cp == ' ' || cp == 0xA0) {
-        cz_gfx_fill_rect(px, py, fw, fh, bg);
+        cz_gfx_fill_rect(px, py, cw, fh, bg);
     } else if (cz_term_draw_special(px, py, fw, fh, cp, fg, bg)) {
         /* box drawing / blocks / braille / powerline */
+    } else if ((s->flags & SH_WIDE) && wide_glyph(t, cp)) {
+        cz_glyph_t g;
+        cz_font_lookup(t->font, cp, &g);
+        int gx = px + (2 * fw - g.adv) / 2, gy = py + (fh - g.h) / 2;
+        cz_gfx_fill_rect(px, py, 2 * fw, fh, bg);
+        if (fg != bg) {
+            cz_gfx_glyph(gx, gy, cp, t->font, fg, bg);
+            if (s->flags & SH_BOLD)
+                cz_gfx_glyph(gx + 1, gy, cp, t->font, fg, fg);
+        }
     } else if (font_has(t->font, cp)) {
         if (fg == bg) {
-            cz_gfx_fill_rect(px, py, fw, fh, bg);
+            cz_gfx_fill_rect(px, py, cw, fh, bg);
         } else {
             cz_gfx_glyph(px, py, cp, t->font, fg, bg);
             if (s->flags & SH_BOLD)       /* double strike, stays inside the cell */
@@ -234,6 +255,7 @@ void cz_term_render(cz_term_t *t)
     for (int r = 0; r < t->rows; r++) {
         const cz_vt_cell_t *row = cz_vt_view_row(vt, t->view, r);
         shadow_t *sh = &t->shadow[r * t->cols];
+        int wide_at = -1;                               /* column of the wide cell just drawn */
         for (int c = 0; c < t->cols; c++) {
             shadow_t s;
             if (r == 0 && c >= indx) {
@@ -244,15 +266,21 @@ void cz_term_render(cz_term_t *t)
             } else {
                 int cur = (cur_vis && r == crow && c == ccol) ? cstyle : -1;
                 build_cell(t, &row[c], srev, cur, &s);
-                /* wide glyph missing from the font: mark the right half for tofu */
-                if ((s.flags & SH_WIDE_CONT) && c > 0 && (row[c - 1].attr & CZ_VT_A_WIDE) &&
-                    !font_has(t->font, row[c - 1].cp))
-                    s.cp = 1;
+                /* the right half of a wide character: tofu when the font lacks
+                 * the glyph (1), drawn with the left half when it has it (2) */
+                if ((s.flags & SH_WIDE_CONT) && c > 0 && (row[c - 1].attr & CZ_VT_A_WIDE))
+                    s.cp = !font_has(t->font, row[c - 1].cp) ? 1 : 2;
             }
             if (s.cp == sh[c].cp && s.fg == sh[c].fg && s.bg == sh[c].bg && s.flags == sh[c].flags)
                 continue;
             sh[c] = s;
+            if ((s.flags & SH_WIDE_CONT) && s.cp == 2 && c > 0 && wide_at != c - 1)
+                draw_cell(t, c - 1, r, &sh[c - 1]);    /* the left half paints both */
             draw_cell(t, c, r, &s);
+            if ((s.flags & SH_WIDE) && c + 1 < t->cols) {
+                sh[c + 1].flags = 0;                    /* repaint what it covered next */
+                wide_at = c;
+            }
         }
     }
     t->full = false;

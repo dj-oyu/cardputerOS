@@ -807,3 +807,58 @@ run 35 で、SSH で大きな出力を送らせている途中に WiFi が止ま
 * SSH サーバーが出力を 1 行ずつ送ること。まとめて送れば、フレームが少なくなり、速く、電池にもよい。
 * 自動で入れ直すまでの 10 秒の間に、ほかの原因で止まった場合（今回は 1 つの原因しか見ていない）。
 
+
+### run 38（2026-12-22）TLS・SFTP・mDNS・Opus/AAC・カバーアート・CJK ターミナル・panic 後の再起動・オンライン更新
+
+この回の目標（TLS、SFTP/scp、シェルのパイプ、mDNS、Opus/AAC、プレイリスト、カバーアート、ターミナルの CJK フォント、
+panic 後の自動再起動、キークリック、Files ビューアの大きさの上限、rng-seed、オンライン更新とアプリ配布）を本体で確かめた。
+前半は版 592c86eb28fb4fd8、後半は a3f163f2df94eea2、最後に f2e49d193de26482、beb9b2df63dfaf06、e9bfcf3628674428
+（最後の 3 つの ELF は `build/hwlogs/run38/`）。どれも WiFi 経由の SSH で `.czu` を送って `update apply` で入れ、試し起動から確定した。
+USB スイッチは Host。
+
+カードの `config.txt` をリポジトリの版（`device_tree=cardputer.dtb` が `[all]` にある）に替えた。前半は `[tryboot]` にだけ
+置いて試した。
+
+| 項目 | 結果 |
+|---|---|
+| 起動時の乱数（rng-seed） | 普通の起動でも試し起動でも `kernel: firmware DTB: 1883 bytes, 72 bytes of boot entropy in /chosen`。起動完了は 192 ms で変わらない |
+| panic 後の自動再起動 | SSH から `panic test hw-goal-run`（既定の 10 秒）。ウォッチドッグで再起動し、次の起動の 17 ms 目に「previous boot (build 592c86eb28fb4fd8) panicked at 417.523 s … in thread 'sshd-session', restarted by itself」と、panic の前のログをログに出す。`panic` で同じ記録が見える |
+| TLS（`tls`、`curl`） | 113 個のルート証明書を読む。github.com、www.google.com、ecc384.badssl.com、rsa4096.badssl.com は証明書の検証まで通る（ChaCha20 で 58〜130 ms、P-256 と RSA 4096 は 0.7〜1.2 秒）。expired.badssl.com は「certificate expired」で断る。`curl -i https://example.com/` は HTTP 200。`crypto test` も通る |
+| IP アドレスでの TLS（修正後） | `tls 1.1.1.1`、`tls 8.8.8.8` は証明書の IP SAN で検証が通る。github.com のアドレスを直接指定すると「the certificate is for another server name」で断る（`-k` なら通る）。修正前は信頼できる証明書なら名前を見ずに通していた |
+| HTTPS のダウンロード（`wget`） | GitHub のリリースのファイル（リダイレクト 2 回）2.5 MB を 3.5 秒（697 KiB/s）。Mac に戻した SHA-256 が公開値と一致。114 バイトの `.sha256` も一致 |
+| `update online` | 既定の URL（このリポジトリの最新リリース）は「HTTP 404」（まだリリースがないため、正しい） |
+| `pkg`（Mac の LAN 上の試験用の一覧、http） | `update online` が新しい OS と 3 つのアプリ（入っている、入っていない、新しい OS が要る）を正しく分ける。`pkg install demo` は進み具合を出して入れ、`elf` に出る。`pkg remove demo` で消える。http の警告も出る。試験のあと `update.url` は消した |
+| SFTP / scp（OpenSSH、mDNS の名前で） | `sftp` で 2 MB の put と get が 3.8 秒、`scp` と `scp -O` の往復が 3.5〜3.7 秒。ハッシュは一致 |
+| mDNS | Mac から `cardputer.local` が引け、`_ssh._tcp` と `_sftp-ssh._tcp` が見える |
+| Opus 128 kbps 48 kHz（カバー画像入り） | デコード負荷 4.2%、player スレッド 4.1%、全体の 95% が待機。音切れなし。Music アプリにカバー（Ogg の `METADATA_BLOCK_PICTURE`、600x600 の JPEG） |
+| AAC-LC 256 kbps 44.1 kHz（M4A、カバー入り） | デコード負荷 3.9%（48 kHz への変換込み）、player 3.7%。カバー（MP4 の `covr`）とスペクトラムが出る |
+| MP3 128 kbps（比較） | デコード負荷 1.2%、player 1.8%。どれも 600 MHz のまま |
+| プレイリスト | `play list.m3u` で 3 曲が並び、順に再生。`queue save` は同じフォルダーへの相対パスで書く |
+| ターミナルの日本語 | `kbd matrix` でターミナルアプリに `cat` を打った。かな、第一・第二水準の漢字（鬱 薔薇 雖 嘗）、半角カナ、全角英数が 2 マス幅で出る |
+| キークリック | `audio.keyclick=1` で、0.3 秒おきの 5 回のキーで音声の出力が 5 × 256 フレーム増える。0 に戻すと増えない。続けて一度に押したキーは 1 回の音にまとまる。ただし下の「コーデックの立ち上がり」のとおり、待機状態からの 1 回目は鳴っていなかった（直した） |
+| コーデックの立ち上がり | `audio codec` で見ると、電源を入れてから約 0.5 秒は CSM が 0x04（遷移中）で、その後 0x0d（再生中）になる。ビープでも音楽でも同じ。キークリックは電源投入の約 0.1 秒後に 4 ms だけ送られるので、待機状態からのクリックは遷移中に終わって聞こえないはずだった（曲の頭の約 0.3 秒も同じ）。e9bfcf3628674428 で、電源投入のあと CSM が 0x0d になるまで（10 ms おき、最大 1 秒）待ってからアンプを入れるようにした。本体で「es8389 normal 511 ms after power on」→ アンプ ON → クリックの 512 フレーム、音楽は 0.3 秒目で 0x0d |
+| Files のビューア | 2.75 MB（5 万行）のテキストを開き、End で最後の行まで約 4 秒 |
+
+気づいたこと:
+* 画面が消えている間は、アプリが描き直さないので、`screenshot` は消える前の絵になる。スペクトラムが空に見えたのはこのため。
+  `power wake` のあとは正しく出る。
+* 短いビープ（キークリック）は 1 回ごとに `audio` の underruns を 1 増やす。音には関係ないが、数字は紛らわしい。
+* 本体の `grep` は `\|` を使えない。
+* 小さいファイルの `wget` が「0 KiB/s」と出ていたので、64 KiB 未満では速さを出さないようにした。
+* 画面が消えている時に押した最初のキーは、画面を点けるだけでアプリに届かない（電源管理が取る）ので、クリックも鳴らない。
+  待機状態からのクリックは、コーデックの立ち上がりを待つため約 0.6 秒遅れる。その後の 2 秒の間はすぐ鳴る。
+* CI と同じ GCC 15.2（Arm GNU Toolchain、docker の ubuntu:24.04）でワークフローの手順を通した。警告なし、SD カード、SDK
+  （`hello.elf` が一致）、索引（`cardputeros-index.txt`）まで作れる。
+
+後片付け: 試験のファイル（`/sd/run38`、`/sd/sftptest`）、音量（75% に戻した）、`audio.keyclick`（0）、`update.url`（消した）は
+元に戻した。本体は slot A が e9bfcf3628674428（確定済み）、slot B が beb9b2df63dfaf06。どちらも git に入っていない作業中の
+ツリーの版で、e9bfcf3628674428 はコミットするツリーと同じ。beb9b2df63dfaf06 はコーデックの待ちがない版、その前の
+f2e49d193de26482 とは panic の記録をログに出す時のタグ（`panic:` から `crash:` へ。QEMU の試験の見張りが、前の起動の
+記録を今の起動の panic と取り違えたため）だけが違う。beb9b2df63dfaf06 の試し起動でも 72 バイトの乱数を読んだ。`/sd/elfshot.bmp` は run 35〜36 の残り（残してある）。
+
+まだ確かめていないこと:
+* キークリックが耳で聞こえるか（データはコーデックが再生中の状態で届き、アンプも ON だが、人の耳では確かめていない）。
+* 本物の GitHub リリースからの OS の更新（リリースがまだない）。設定アプリの Software update の OS のダウンロードは
+  QEMU だけ。
+* FLAC と Vorbis のデコード負荷、HE-AAC（SBR なし、LC の部分だけ鳴る）。
+* A2DP ヘッドホンへの Opus/AAC。

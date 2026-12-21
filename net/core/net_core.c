@@ -226,7 +226,7 @@ static err_t ni_init(struct netif *nif)
     nif->hwaddr_len = ETH_HWADDR_LEN;
     memcpy(nif->hwaddr, dev->mac, ETH_HWADDR_LEN);
     nif->mtu = dev->mtu ? dev->mtu : 1500;
-    nif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    nif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     nif->output = etharp_output;
     nif->linkoutput = ni_linkoutput;
     const char *n = dev->name ? dev->name : "en";
@@ -264,6 +264,7 @@ int cz_netdev_register(cz_netdev_t *dev)
     }
     netif_set_status_callback(&ni->nif, ni_status_cb);
     netif_set_up(&ni->nif);
+    net_mdns_add_netif(&ni->nif, hostname);
     if (!ifs)
         netif_set_default(&ni->nif);
     net_if_t **pp = &ifs;

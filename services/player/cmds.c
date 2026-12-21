@@ -57,8 +57,19 @@ static int cmd_play(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "queued %d tracks\n", s.count);
         return 0;
     }
+    if (cz_player_is_playlist(path)) {
+        int n = cz_player_play_playlist(path, 0);
+        if (n < 0) {
+            cz_tty_printf(tty, "play: %s: %s\n", path, n == -CZ_ENOENT ? "no playable entries" : "cannot read it");
+            return 1;
+        }
+        cz_player_status_t s;
+        cz_player_status(&s);
+        cz_tty_printf(tty, "queued %d tracks\n", s.count);
+        return 0;
+    }
     if (!cz_decoder_supported(path)) {
-        cz_tty_printf(tty, "play: unsupported format (%s)\n", cz_decoder_extensions());
+        cz_tty_printf(tty, "play: unsupported format (%s, m3u)\n", cz_decoder_extensions());
         return 1;
     }
     return cz_player_play_file(path) < 0;
@@ -153,7 +164,25 @@ static int cmd_seek(cz_tty_t *tty, int argc, char **argv)
 
 static int cmd_queue(cz_tty_t *tty, int argc, char **argv)
 {
-    (void)argc; (void)argv;
+    if (argc >= 3 && !strcmp(argv[1], "save")) {
+        char path[256];
+        resolve(tty, argv[2], path, sizeof(path));
+        if (!cz_player_is_playlist(path)) {
+            cz_tty_printf(tty, "queue: the name must end in .m3u or .m3u8\n");
+            return 1;
+        }
+        int n = cz_player_save_playlist(path);
+        if (n < 0) {
+            cz_tty_printf(tty, "queue: cannot write %s (%d)\n", path, n);
+            return 1;
+        }
+        cz_tty_printf(tty, "%s: %d tracks\n", path, n);
+        return 0;
+    }
+    if (argc >= 2) {
+        cz_tty_printf(tty, "usage: queue [save FILE.m3u8]\n");
+        return 1;
+    }
     cz_player_status_t s;
     cz_player_status(&s);
     for (int i = 0; i < s.count; i++) {
@@ -188,13 +217,13 @@ static int cmd_repeat(cz_tty_t *tty, int argc, char **argv)
     return onoff(tty, argc, argv, s.repeat, cz_player_set_repeat, "repeat");
 }
 
-CZ_SHELL_CMD(play, "play [-n] [file|dir] - play a file or a folder (recursive; -n: not), no arg: resume", cmd_play);
+CZ_SHELL_CMD(play, "play [-n] [file|dir|list.m3u] - play a file, a folder (recursive; -n: not) or a playlist, no arg: resume", cmd_play);
 CZ_SHELL_CMD(pause, "pause - pause / resume playback", cmd_pause);
 CZ_SHELL_CMD(stop, "stop - stop playback", cmd_stop);
 CZ_SHELL_CMD(next, "next - next track", cmd_next);
 CZ_SHELL_CMD(prev, "prev - previous track (restart if > 3 s in)", cmd_prev);
 CZ_SHELL_CMD(np, "np - now playing", cmd_np);
 CZ_SHELL_CMD(seek, "seek <[+|-]secs|mm:ss> - seek in the current track", cmd_seek);
-CZ_SHELL_CMD(queue, "queue - list the play queue", cmd_queue);
+CZ_SHELL_CMD(queue, "queue [save FILE.m3u8] - list the play queue, or save it as a playlist", cmd_queue);
 CZ_SHELL_CMD(shuffle, "shuffle [on|off] - toggle shuffle", cmd_shuffle);
 CZ_SHELL_CMD(repeat, "repeat [on|off] - toggle repeat", cmd_repeat);

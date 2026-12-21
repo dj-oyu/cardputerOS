@@ -2,7 +2,7 @@
 """Generate decoder test vectors for tests/host/music.
 
 Writes into OUT (argv[1]):
-  *.wav / *.flac / *.mp3 / *.mp2 / *.ogg   test inputs
+  *.wav / *.flac / *.mp3 / *.mp2 / *.ogg / *.opus / *.m4a / *.aac   test inputs
   *.ref                                    expected S16LE interleaved output
   cases.txt                                one test case per line (see test_codecs.c)
 
@@ -225,6 +225,118 @@ else:
          '-metadata', 'title=Ogg Title', '-metadata', 'artist=Ogg Artist', '-metadata', 'album=Ogg Album', p])
 ffdecode(p, os.path.join(OUT, 'ogg_44k.ref'), 2 if shutil.which('oggenc') else 1)
 add('ogg_44k', 'ogg', 44100, 2 if shutil.which('oggenc') else 1, 'lossy', 40, 'Ogg Title', 'Ogg Artist', 'Ogg Album')
+
+# ---------------------------------------------------------------- Opus --------
+# References come from ffmpeg with the libopus decoder (pre-skip and end trim
+# applied by ffmpeg's Ogg demuxer); the cases are checked for the exact length
+# and sample-exact seeks (test_codecs.c, codec "opus").
+def ffdecode_opus(src, ref, ch):
+    run(['ffmpeg', '-y', '-v', 'error', '-c:a', 'libopus', '-i', src, '-f', 's16le', '-ac', str(ch),
+         '-acodec', 'pcm_s16le', ref])
+
+
+# CELT (music), stereo, tags
+p = os.path.join(OUT, 'opus_48k.opus')
+run(['ffmpeg', '-y', '-v', 'error', '-i', src16, '-c:a', 'libopus', '-b:a', '128k', '-map_metadata', '-1',
+     '-metadata', 'title=Opus Title', '-metadata', 'artist=Opus Artist', '-metadata', 'album=Opus Album', p])
+ffdecode_opus(p, os.path.join(OUT, 'opus_48k.ref'), 2)
+add('opus_48k', 'opus', 48000, 2, 'lossy', 60, 'Opus Title', 'Opus Artist', 'Opus Album')
+
+# SILK (speech mode, narrow bitrate), mono, 60 ms packets, named .ogg
+p = os.path.join(OUT, 'opus_silk.ogg')
+run(['ffmpeg', '-y', '-v', 'error', '-i', src16, '-ac', '1', '-c:a', 'libopus', '-b:a', '12k', '-application', 'voip',
+     '-frame_duration', '60', '-map_metadata', '-1', p])
+ffdecode_opus(p, os.path.join(OUT, 'opus_silk.ref'), 1)
+add('opus_silk', 'ogg', 48000, 1, 'lossy', 60, 'opus_silk')
+
+# 5.1 surround (mapping family 1): mixed down to stereo like lib/codecs/opus.c
+# does (centre and surrounds at -3 dB, no LFE, normalised).  ffmpeg decodes to
+# its own order FL FR FC LFE BL BR.
+w51 = os.path.join(OUT, 'opus_51_src.wav')
+sig6 = signal(48000, 6, secs=2.0, seed=6)
+write_wav(w51, 48000, 6, 1, 16, struct.pack('<%dh' % (len(sig6) * 6), *[s16(v * 0.6) for fr in sig6 for v in fr]))
+p = os.path.join(OUT, 'opus_51.opus')
+run(['ffmpeg', '-y', '-v', 'error', '-i', w51, '-c:a', 'libopus', '-b:a', '256k', '-mapping_family', '1',
+     '-map_metadata', '-1', p])
+raw6 = os.path.join(OUT, 'opus_51.raw6')
+run(['ffmpeg', '-y', '-v', 'error', '-c:a', 'libopus', '-i', p, '-f', 's16le', '-acodec', 'pcm_s16le', raw6])
+with open(raw6, 'rb') as f:
+    d6 = f.read()
+n6 = len(d6) // 12
+v6 = struct.unpack('<%dh' % (n6 * 6), d6[:n6 * 12])
+mix = []
+for i in range(n6):
+    fl, fr, fc, lfe, bl, br = v6[i * 6:i * 6 + 6]
+    mix.append([max(-32768, min(32767, int(round((256 * fl + 181 * fc + 181 * bl) / 618)))),
+                max(-32768, min(32767, int(round((256 * fr + 181 * fc + 181 * br) / 618))))])
+pack_ref(os.path.join(OUT, 'opus_51.ref'), mix)
+add('opus_51', 'opus', 48000, 2, 'lossy', 40, 'opus_51')
+
+# 40 s at 64 kbit/s: the seek to 40 % bisects the file
+p = os.path.join(OUT, 'opus_long.opus')
+run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i',
+     'aevalsrc=0.35*sin(2*PI*(220+20*t)*t)+0.1*sin(2*PI*1500*t)|0.3*sin(2*PI*(330+15*t)*t)+0.1*sin(2*PI*2500*t):s=48000:d=40',
+     '-c:a', 'libopus', '-b:a', '64k', '-map_metadata', '-1', p])
+ffdecode_opus(p, os.path.join(OUT, 'opus_long.ref'), 2)
+add('opus_long', 'opus', 48000, 2, 'lossy', 50, 'opus_long')
+
+# ---------------------------------------------------------------- AAC ---------
+# ffmpeg's encoder (M/S, intensity stereo and TNS on), Apple's (afconvert,
+# macOS only).  M4A references are trimmed by ffmpeg's MP4 demuxer (edit list),
+# so the lengths must match exactly; ADTS has no trim information.
+# Perceptual noise substitution fills bands with random noise, different in
+# every decoder: the SNR cases are encoded without it (-aac_pns 0), and
+# aac_pluck_pns has it, with a threshold that only catches gross errors (its
+# noise band levels were checked against ffmpeg's: within 1 dB).
+def ffdecode_mix51(src, ref):
+    raw = ref + '.raw6'
+    run(['ffmpeg', '-y', '-v', 'error', '-i', src, '-f', 's16le', '-acodec', 'pcm_s16le', raw])
+    with open(raw, 'rb') as f:
+        d = f.read()
+    n = len(d) // 12
+    v = struct.unpack('<%dh' % (n * 6), d[:n * 12])
+    out = []
+    for i in range(n):
+        fl, fr, fc, lfe, bl, br = v[i * 6:i * 6 + 6]
+        g = 1 / (1 + 2 * 0.7071)
+        out.append([max(-32768, min(32767, int(round((fl + 0.7071 * fc + 0.7071 * bl) * g)))),
+                    max(-32768, min(32767, int(round((fr + 0.7071 * fc + 0.7071 * br) * g))))])
+    pack_ref(ref, out)
+
+
+p = os.path.join(OUT, 'aac_44k.m4a')
+run(['ffmpeg', '-y', '-v', 'error', '-i', src16, '-c:a', 'aac', '-b:a', '128k', '-aac_pns', '0', '-aac_is', '1',
+     '-aac_ms', '1', '-aac_tns', '1', '-map_metadata', '-1', '-metadata', 'title=AAC Title',
+     '-metadata', 'artist=AAC Artist', '-metadata', 'album=AAC Album', p])
+ffdecode(p, os.path.join(OUT, 'aac_44k.ref'), 2)
+add('aac_44k', 'm4a', 44100, 2, 'lossy', 60, 'AAC Title', 'AAC Artist', 'AAC Album')
+
+p = os.path.join(OUT, 'aac_mono.aac')
+run(['ffmpeg', '-y', '-v', 'error', '-i', src22, '-ac', '1', '-c:a', 'aac', '-b:a', '48k', '-aac_pns', '0', '-map_metadata', '-1',
+     '-f', 'adts', p])
+ffdecode(p, os.path.join(OUT, 'aac_mono.ref'), 1)
+add('aac_mono', 'aac', 22050, 1, 'lossy', 60, 'aac_mono')
+
+# plucked notes (attacks: short windows), 40 kbit/s stereo (intensity stereo)
+pluck = ('aevalsrc=0.6*sin(2*PI*(330+110*floor(4*t))*t)*exp(-9*mod(t\\,0.25))+0.05*(random(0)-0.5)|'
+         '0.5*sin(2*PI*(440+55*floor(4*t))*t)*exp(-7*mod(t+0.125\\,0.25))+0.05*(random(1)-0.5):s=48000:d=6')
+for name, pns, thr in (('aac_pluck', '0', 50), ('aac_pluck_pns', '1', 20)):
+    p = os.path.join(OUT, name + '.m4a')
+    run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i', pluck, '-c:a', 'aac', '-b:a', '40k', '-aac_pns', pns,
+         '-aac_is', '1', '-aac_tns', '1', p])
+    ffdecode(p, os.path.join(OUT, name + '.ref'), 2)
+    add(name, 'm4a', 48000, 2, 'lossy', thr, name)
+
+p = os.path.join(OUT, 'aac_51.m4a')
+run(['ffmpeg', '-y', '-v', 'error', '-i', w51, '-c:a', 'aac', '-b:a', '320k', '-aac_pns', '0', '-map_metadata', '-1', p])
+ffdecode_mix51(p, os.path.join(OUT, 'aac_51.ref'))
+add('aac_51', 'm4a', 48000, 2, 'lossy', 40, 'aac_51')
+
+if shutil.which('afconvert'):
+    p = os.path.join(OUT, 'aac_apple.m4a')
+    run(['afconvert', '-f', 'm4af', '-d', 'aac', '-b', '96000', src16, p])
+    ffdecode(p, os.path.join(OUT, 'aac_apple.ref'), 2)
+    add('aac_apple', 'm4a', 44100, 2, 'lossy', 60, 'aac_apple')
 
 with open(os.path.join(OUT, 'cases.txt'), 'w') as f:
     f.write('\n'.join(cases) + '\n')

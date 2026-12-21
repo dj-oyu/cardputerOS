@@ -291,7 +291,7 @@ int ak_file_type(const char *name, bool is_dir)
     if (is_dir)
         return AK_FT_DIR;
     const char *e = ak_ext(name);
-    if (ext_in(e, "wav mp3 flac ogg oga opus m4a aac"))
+    if (ext_in(e, "wav mp3 flac ogg oga opus m4a aac m3u m3u8"))
         return AK_FT_AUDIO;
     if (ext_in(e, "txt md log ini cfg conf json csv c h cc cpp hpp py sh xml html htm yml yaml toml rst "
                   "js css s lua go rs nfo srt pub pem cmd lst diz tex"))
@@ -408,68 +408,83 @@ void ak_fit_left(char *out, size_t n, const char *s, int max_chars)
     snprintf(out, n, "..%s", s + o);
 }
 
-int ak_wrap_lines(const char *text, size_t len, int cols, u32 *starts, u16 *lens, int max)
+/* One wrapped line of text[i..len): its end (trailing CR/LF left out) and where
+ * the next line starts.  Returns false when the line runs into the end of the
+ * buffer while more text may follow (!eof): the caller then has to supply more
+ * text from the line start on (at most AK_WRAP_MAX_LINE + 4 bytes are needed). */
+bool ak_wrap_one(const char *text, size_t len, size_t i, bool eof, int cols, size_t *end_out, size_t *next_out)
 {
     if (cols < 1)
         cols = 1;
+    size_t start = i, brk = 0, brk_next = 0, end, next;
+    int col = 0;
+    bool have_brk = false;
+    for (;;) {
+        if (i >= len) {
+            if (!eof)
+                return false;
+            end = next = i;
+            break;
+        }
+        unsigned char c = (unsigned char)text[i];
+        if (c == '\n') {
+            end = i;
+            if (end > start && text[end - 1] == '\r')
+                end--;
+            next = i + 1;
+            break;
+        }
+        int w;
+        size_t clen = 1;
+        if (c == '\t')
+            w = 4 - (col % 4);
+        else if (c < 0x20 || c == 0x7f)
+            w = (c == '\r') ? 0 : 1;
+        else {
+            w = 1;
+            if (c >= 0xC0) {
+                while (i + clen < len && ((unsigned char)text[i + clen] & 0xC0) == 0x80 && clen < 4)
+                    clen++;
+                if (i + clen >= len && !eof && clen < 4)
+                    return false;     /* the character may go on in the next part */
+            }
+        }
+        if (col + w > cols && col > 0) {
+            if (have_brk) {
+                end = brk;
+                next = brk_next;
+            } else {
+                end = next = i;
+            }
+            break;
+        }
+        col += w;
+        i += clen;
+        if (c == ' ' || c == '\t') {
+            have_brk = true;
+            brk = i;          /* keep the space on this line */
+            brk_next = i;
+        }
+        if (i - start >= AK_WRAP_MAX_LINE) {   /* pathological long line without breaks */
+            end = next = i;
+            break;
+        }
+    }
+    *end_out = end;
+    *next_out = next;
+    return true;
+}
+
+int ak_wrap_lines(const char *text, size_t len, int cols, u32 *starts, u16 *lens, int max)
+{
     int nl = 0;
     size_t i = 0;
     while (i < len || (i == 0 && len == 0)) {
-        size_t start = i, brk = 0, brk_next = 0;
-        int col = 0;
-        bool have_brk = false;
-        size_t end = i;
-        size_t next = i;
-        for (;;) {
-            if (i >= len) {
-                end = next = i;
-                break;
-            }
-            unsigned char c = (unsigned char)text[i];
-            if (c == '\n') {
-                end = i;
-                if (end > start && text[end - 1] == '\r')
-                    end--;
-                next = i + 1;
-                break;
-            }
-            int w;
-            size_t clen = 1;
-            if (c == '\t')
-                w = 4 - (col % 4);
-            else if (c < 0x20 || c == 0x7f)
-                w = (c == '\r') ? 0 : 1;
-            else {
-                w = 1;
-                if (c >= 0xC0) {
-                    while (i + clen < len && ((unsigned char)text[i + clen] & 0xC0) == 0x80 && clen < 4)
-                        clen++;
-                }
-            }
-            if (col + w > cols && col > 0) {
-                if (have_brk) {
-                    end = brk;
-                    next = brk_next;
-                } else {
-                    end = next = i;
-                }
-                break;
-            }
-            col += w;
-            i += clen;
-            if (c == ' ' || c == '\t') {
-                have_brk = true;
-                brk = i;          /* keep the space on this line */
-                brk_next = i;
-            }
-            if (i - start >= 0xFFF0) {   /* pathological long line without breaks */
-                end = next = i;
-                break;
-            }
-        }
+        size_t end, next;
+        ak_wrap_one(text, len, i, true, cols, &end, &next);
         if (nl < max) {
-            starts[nl] = (u32)start;
-            lens[nl] = (u16)(end - start);
+            starts[nl] = (u32)i;
+            lens[nl] = (u16)(end - i);
         }
         nl++;
         i = next;

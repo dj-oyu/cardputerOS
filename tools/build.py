@@ -429,6 +429,7 @@ def main():
         sys.stdout.write(r.stdout)
         return 2
     bid = stamp_build_id(elf, img)
+    stamp_repo(elf, img)
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
@@ -553,6 +554,45 @@ def stamp_build_id(elf, img):
     with open(os.path.join(os.path.dirname(img), "kernel8.buildid"), "w") as f:
         f.write(bid + "\n")
     return bid
+
+
+REPO_MARKER = b"CZUPDREPO="
+REPO_MAX = 64
+
+
+def update_repo():
+    """owner/repo of the GitHub repository this build comes from: $CZ_UPDATE_REPO
+    (empty: none), $GITHUB_REPOSITORY (CI), else the git remote "origin" if it is
+    on github.com.  Online updates look for releases there
+    (services/update/buildid.c, docs/modules/update.md)."""
+    import re
+    rx = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    for var in ("CZ_UPDATE_REPO", "GITHUB_REPOSITORY"):
+        if var in os.environ:
+            v = os.environ[var].strip()
+            return v if rx.match(v) and len(v) < REPO_MAX else ""
+    try:
+        url = subprocess.run(["git", "-C", ROOT, "remote", "get-url", "origin"], capture_output=True,
+                             text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.match(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m and rx.match(m.group(1)) and len(m.group(1)) < REPO_MAX else ""
+
+
+def stamp_repo(elf, img):
+    """Write update_repo() after the CZUPDREPO= marker of kernel8.elf and kernel8.img."""
+    repo = update_repo().encode()
+    for path in (elf, img):
+        with open(path, "rb") as f:
+            data = f.read()
+        i = data.find(REPO_MARKER)
+        if i < 0 or data.find(REPO_MARKER, i + 1) >= 0:
+            return None
+        with open(path, "r+b") as f:
+            f.seek(i + len(REPO_MARKER))
+            f.write(repo + b"\0" * (REPO_MAX - len(repo)))
+    return repo.decode()
 
 
 def _members_file(lib):

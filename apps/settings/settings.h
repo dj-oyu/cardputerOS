@@ -28,6 +28,8 @@ int  st_time_run(void);
 void st_time_summary(char *out, size_t n);
 int  st_storage_run(void);
 void st_storage_summary(char *out, size_t n);
+int  st_update_run(void);
+void st_update_summary(char *out, size_t n);
 int  st_about_run(void);
 void st_about_summary(char *out, size_t n);
 

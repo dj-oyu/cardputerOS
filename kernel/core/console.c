@@ -632,8 +632,12 @@ void cz_panic(const char *fmt, ...)
     if (cz_pv_present())
         CZ_PV_HDR->guest_state = CZPV_STATE_PANIC;
     extern void cz__panic_hook(const char *msg);
+    extern void cz__panic_record(const char *msg, const char *thread);
+    extern void cz__panic_restart(void);
     cz__panic_hook(buf);
+    cz__panic_record(buf, tn);           /* kept across the restart (panicrec.c) */
     cz__panic_screen(buf, tn);
+    cz__panic_restart();                 /* returns if the system stays here */
     console_out("!!! system halted\n", 18, TXM_POLL);
     for (;;)
         __asm__ volatile("wfi");

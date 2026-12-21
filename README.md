@@ -39,22 +39,24 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Feature | What it does | Device |
 |---|---|---|
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
+| Crash recovery | After a kernel panic the watchdog restarts the device by itself (after 10 s; `kernel.panic_reboot_s`), and the next boot logs what happened (`panic`). After three panics in a row, each within two minutes of booting, it stays on the panic screen | ✅ |
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, Camera, Level, System | ✅ |
-| Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the same API as the built-in apps. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`) | ✅ the example app; an SDK project with `make run` over SSH (USB console path not checked yet) |
-| Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
-| WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on | ✅ |
+| Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the same API as the built-in apps. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`). The apps of a release install from Settings > Software update or with `pkg` | ✅ the example app; an SDK project with `make run` over SSH; `pkg` from a test index (USB console path not checked yet) |
+| Music | MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC (M4A). `.m3u` playlists, cover art (embedded or `cover.jpg` in the folder), shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV, MP3, Opus and AAC with cover art, no dropouts (1–4 % of the CPU at 600 MHz) |
+| WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on. Answers as `cardputer.local` (mDNS) | ✅ |
+| HTTPS | TLS 1.2 (BearSSL) with certificate checks against the Mozilla root list on the card: `wget`, `curl`, `tls` | ✅ about 700 KiB/s over WiFi |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
-| SSH | SSH server (ed25519 public key and password login) and SSH client (app and `ssh` command) | ✅ server |
+| SSH | SSH server (ed25519 public key and password login) with SFTP and scp, and SSH client (app and `ssh` command) | ✅ server, SFTP and scp |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
-| Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB | ✅ |
+| Shell | Over 80 commands (`ls cat cp grep sort play wifi bt ping top dmesg set/get ...`) with pipes, `<` / `>` and wildcards. The same shell over serial, in the Terminal app (Japanese text included), over SSH and over USB | ✅ |
 | SD card | FAT32 with long and Japanese file names. Settings are saved to `/system/settings.ini` | ✅ |
 | Camera and motion sensor | Camera app (IMX219: viewfinder with auto exposure and white balance, photos as BMP in `/sd/DCIM`, photo viewer) and Level app (BMI270 / BMM150: spirit level, tilt-compensated compass, sensor data). `camera` and `imu` commands. On the Cardputer Zero Lite, which has neither, both apps are hidden | ✅ (the compass lying flat; the camera under indoor light) |
 | Power saving | Over 99 % of idle time is spent in WFI. 600 MHz when idle; the display dims after 20 s and turns off after 60 s, and any key wakes it | ✅ 0.2 idle wakeups/s (current not measured yet) |
-| USB updates | Connected to a PC, the SD card becomes the USB drive `CARDPUTER`; copy an update file (`.czu`) to it to update. Two slots (A/B) and a trial boot (tryboot): if the new version does not start, the old one comes back by itself | ✅ over the USB serial console (USB-drive path not checked yet) |
+| Updates | Online (Settings > Software update, `update fetch`: from the GitHub release, size and SHA-256 checked), or from a PC: the SD card becomes the USB drive `CARDPUTER`; copy an update file (`.czu`) to it. Two slots (A/B) and a trial boot (tryboot): if the new version does not start, the old one comes back by itself | ✅ over the USB serial console and SSH; online from a test index (USB-drive path and a real release not checked yet) |
 | USB serial console | From a PC, `tools/czterm.py` runs commands, transfers files and installs updates with a trial boot | ✅ |
 | HDMI desktop | Plug in a monitor and every app gets its own window: several apps at once, a task bar (with the same status icons as the built-in screen), an Apps menu, keyboard window management (Alt+Tab, Alt+Enter, ...), four workspaces with a pager (Alt+1..4, JWM style). HiDPI: windows are drawn at 2x at 1080p (1x to 4x in Settings > Display, fractional scales such as 1.5x too) with smooth TrueType text (FreeType, DejaVu), on a wallpaper lit in the accent colour. The built-in screen mirrors the active window in its own pixel font; the HDMI output is off when unused and sleeps with the display | ✅ 1080p (through a capture device; hot-plug not checked yet) |
-| Mouse | A USB mouse, trackball or tablet (USB switch on Host): drag and double-click title bars, window buttons, task bar and Apps menu on the HDMI desktop; a small cursor on the built-in screen with clickable lists, menus and home screen, and the wheel. Full/low-speed devices work through the hub (split transactions). `hid`, `mouse` | Not tried yet (emulator only: QEMU usb-mouse / usb-tablet) |
+| Mouse | A USB mouse, trackball or tablet (USB switch on Host): drag and double-click title bars, window buttons, task bar and Apps menu on the HDMI desktop; a small cursor on the built-in screen with clickable lists, menus and home screen, and the wheel. Full/low-speed devices work through the hub (split transactions). `hid`, `mouse` | ✅ a wireless mouse receiver behind the hub (full speed, split transactions): its reports are read correctly and move the cursor on the HDMI desktop (dragging by hand, low-speed mice and tablets not checked yet) |
 | USB keyboard | A full-size USB keyboard next to the built-in one (USB switch on Host): US or Japanese (JIS) layout (automatic, or Settings > Keyboard), arrows, Home/End, F-keys, number pad, Caps/Num Lock with their lights, media and volume keys, key repeat. The Windows key alone goes HOME (the Apps menu on the HDMI desktop). `hid`, `kbd` | Not tried yet (emulator only: QEMU usb-kbd) |
 
 ## Quick start
@@ -204,7 +206,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, apps from the SD card, shell, Python, settings, WiFi, wired LAN, mouse, USB keyboard, SSH, music, camera, HDMI desktop) |
+| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, apps from the SD card, shell, Python, settings, WiFi, wired LAN, mouse, USB keyboard, SSH and SFTP, HTTPS, online updates, music, camera, HDMI desktop) |
 | [docs/BUILD.md](docs/BUILD.md) | Building, running, testing |
 | [sdk/README.md](sdk/README.md) | Writing apps for the SD card with the SDK |
 | [docs/FLASHING.md](docs/FLASHING.md) | Installing on the device |

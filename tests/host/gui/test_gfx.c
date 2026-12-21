@@ -433,7 +433,13 @@ static void test_text(void)
     CHECK(cz_gfx_text_width("\xE3\x81\xAF\xE3\x82\x9A", &cz_font_8x16) == 12);   /* ha + handakuten -> pa */
     CHECK(cz_font_has(&cz_font_8x16, 0x3071));
     CHECK(cz_font_has(&cz_font_8x16, 0x6F22));        /* kanji via fallback */
-    CHECK(!cz_font_has(&cz_font_6x8, 0x6F22));
+    CHECK(cz_font_has(&cz_font_6x8, 0x6F22));         /* kanji via Misaki 8x8 */
+    {
+        cz_glyph_t k;
+        CHECK(cz_font_lookup(&cz_font_6x8, 0x6F22, &k) && k.adv == 8 && k.h == 8 && k.dy == 0);
+        CHECK(cz_font_lookup(&cz_font_6x8, 0xFF71, &k) && k.adv == 6);       /* half-width katakana */
+        CHECK(cz_gfx_text_width("\xE6\xBC\xA2" "a", &cz_font_6x8) == 14);
+    }
     CHECK(cz_font_has(&cz_font_6x8, 0x2554) && cz_font_has(&cz_font_6x8, 0x2592) && cz_font_has(&cz_font_6x8, 0x28FF));
     CHECK(cz_font_has(&cz_font_6x8, 0x23BA) && cz_font_has(&cz_font_6x8, 0x25C6) && cz_font_has(&cz_font_6x8, 0x2264));
     CHECK(cz_font_advance(&cz_font_8x16, 0x200B) == 0);  /* zero width space */

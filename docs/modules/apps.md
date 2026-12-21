@@ -6,7 +6,7 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | App id | Title | What it does |
 |---|---|---|
 | `launcher` | Home | Hidden app, started by the UI manager. Big clock (with *Show seconds* the seconds are small, right of the minutes on the baseline; in 12-hour mode AM/PM sits above them), weekday and date, network line (WiFi bars + SSID + IP; *Wired LAN* + IP with a network icon while the default route is wired, `ak_net_wired`; when the line is too long the label is shortened — the SSID with "..", *Wired LAN* to *Wired* — never the address), battery line, and a carousel of every non-hidden app, the ELF apps of `/sd/apps` included (it calls `cz_elfapp_scan()` each time it starts and rebuilds the carousel when `cz_app_generation()` changes; see [elf.md](elf.md)). The clock is redrawn on the wall-clock minute, or just the seconds on every wall-clock second (`ak_ms_to_next`). |
-| `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. |
+| `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, Software update, About. |
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
 | `camera` | Camera | `apps/camera`. Full screen, black, laid out like a camera's display. On the left, the viewfinder: the 320x240 preview scaled to 212x159 at 15 fps, with an fps label, focus marks, an optional rule-of-thirds grid and an exposure band (shutter speed, ISO, AUTO). The fps label briefly shows "Saved IMG_0001.bmp", "No photos yet" or a save error instead. The right column has the clock and battery, the photo size (WxH, megapixels, three dots), a shutter button (red while saving), and the last photo's thumbnail with the photo count and file name. Enter or Space takes a photo (`cz_camera_capture` at the chosen size, `/sd/DCIM/IMG_NNNN.bmp`); Tab cycles full / half / quarter size (`camera.photo_size`); G toggles the grid; V opens the photo viewer: full screen, with the name and position on top and the size and file size below (24-bit and RGB565 BMP, scaled; Left/Right, D or Delete with confirmation). In the viewfinder every key acts once per press (a held V must not toggle the viewer, which closes and opens the camera each time); in the viewer only the browse keys repeat. V with no photos shows "No photos yet" and leaves the camera running. The camera is closed while the viewer is open, while the display sleeps and on exit. `.available = cz_camera_present`: hidden on the Cardputer Zero Lite, and `app camera` shows "No camera" there. |
@@ -36,6 +36,8 @@ The other three apps add `apps/about` through `module.json` `include`. The kit h
   The page ticks for live values.
 * `ak_job_run()` runs blocking calls (connect, scan, pair) in a worker thread. A progress box
   is shown meanwhile, and its message buffer is re-read every 80 ms, so it can be updated live.
+  `ak_job_run_pct()` is the same with a real meter: the worker writes 0..100 into an `int` it is
+  given (-1: the sliding block), for downloads and installs.
 * Wrappers for `cz_ui_menu/confirm/message/input/toast`. Each has a fallback when gui is
   missing.
 * `ak_about_build()`: the About rows, shared by Settings > About.
@@ -78,10 +80,11 @@ Each key goes through the API of the module that owns it, and the change applies
   pair, connect, use as audio output (A2DP), disconnect and forget. While Settings is pairing,
   the passkey or comparison code appears in the progress box (pairing handler). Device icons
   come from the class of device, or from the LE appearance.
-* Sound: `audio.volume`, plus `cz_audio_set_volume`. `audio.keyclick` (see requests). The output
+* Sound: `audio.volume`, plus `cz_audio_set_volume`. The output
   row reads headphones, speaker or Bluetooth. The test chime is synthesised (48 kHz).
 * Keyboard: `input.repeat_delay_ms` (0 = off) and `input.repeat_rate_ms`. The keyboard driver
-  reads them within 2 s. "Arrows without Fn" is `input.nav_keys` (default 1, see
+  reads them within 2 s. "Key click" is `audio.keyclick`, played by the UI on every key press
+  (`gui/ui/ui.c`, docs/modules/audio.md). "Arrows without Fn" is `input.nav_keys` (default 1, see
   `cz_ui_set_text_input` in docs/modules/gui.md), read by the UI at every key press.
   "USB keyboard layout" is `input.ext_layout` (0 Auto, 1 US, 2 Japanese; drivers/input reads it
   with the repeat settings, docs/modules/input.md "External keyboards").
@@ -104,6 +107,15 @@ Each key goes through the API of the module that owns it, and the change applies
   "Sync now" calls `cz_sntp_sync`. Manual set calls `cz_wallclock_set` and `cz_rtc_set`.
 * Storage: `cz_statfs("/sd")`. Shows a no-card state, and offers "Browse files", which launches
   `files`.
+* Software update (`st_update.c`): nothing is fetched until *Check for updates* (an `ak_job_run`
+  around `cz_ota_check`; "Not connected to a network" without an address). Then: *Online* (version and
+  build, or "up to date"), *Download and install* with the size when the build differs (the USB app's
+  flow: tryboot check, confirm, `ak_job_run_pct` with the real download and install percentage,
+  `cz_update_reboot`), *Source* (the index URL's host only, "(http)" when unauthenticated, so screenshots
+  never show a repository name), and APPS: one row per app of the index, *Get SIZE*, *Installed* (tick),
+  *Update SIZE* or *Needs newer OS* (disabled). Enter installs (confirm, download meter, toast), or offers
+  Update / Open / Remove. The main menu's summary says "0.2 available" after a check found one. No
+  setting is written; the source is `update.url` (docs/modules/update.md).
 
 ## Files
 * Folders are listed first, sorted naturally. Each row shows a type icon and a size; hidden
@@ -116,7 +128,10 @@ Each key goes through the API of the module that owns it, and the change applies
   "copied: NAME"). Both are fitted by their drawn width, so full-width (CJK) names, which are
   twice as wide as ASCII, no longer run over the count.
 * Enter opens a folder or file. Text files open in the viewer (6x8 font with wrapping; S
-  switches to 8x16; H switches to hex; ≤512 KiB, a longer file ends with a notice on a row of its own). Audio files play with `cz_player_play_file`.
+  switches to 8x16; H switches to hex). Files of any size: the viewer keeps the file open and reads a
+  128 KiB window around the screen; an index keeps the offset of every 32nd display line, so a page
+  is drawn by wrapping forward from the nearest one; End wraps the whole file first, with a progress
+  box (Esc stops it). The header shows the position in percent of the bytes. Audio files play with `cz_player_play_file`.
 * Tab opens the action menu. "Play folder" uses `cz_player_play_dir(dir, recursive, start)`.
 * Shortcuts: Ctrl+C/X/V copy, cut and paste (into the same folder makes "name copy.ext").
   Ctrl+R renames and Ctrl+N makes a new folder. Ctrl+D or Delete deletes (with a confirm).
@@ -144,7 +159,6 @@ Each key goes through the API of the module that owns it, and the change applies
   unresolved symbol.
 
 ## Limitations
-* Key click is stored (`audio.keyclick`), but nothing plays it yet (see `docs/requests/apps.md`).
 * Pairing auto-accepts numeric comparison, because the remote IO capability is not exposed. The
   code is shown so the user can compare it on the other device.
 * The Files viewer loads at most 512 KiB. Copy has no overwrite prompt: pasting onto an

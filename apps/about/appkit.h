@@ -68,6 +68,10 @@ void ak_fit_left(char *out, size_t n, const char *s, int max_chars);
  * starts[] with byte offsets of each display line (and lens[]); returns the
  * number of lines (may exceed max: then only max are stored).             */
 int  ak_wrap_lines(const char *text, size_t len, int cols, u32 *starts, u16 *lens, int max);
+/* One line of the same wrapping, for text read in parts (the Files viewer):
+ * false = the line reaches the end of text[] and !eof, supply more. */
+#define AK_WRAP_MAX_LINE 0xFFF0
+bool ak_wrap_one(const char *text, size_t len, size_t i, bool eof, int cols, size_t *end, size_t *next);
 /* True if the buffer looks like text (UTF-8/ASCII, few control chars). */
 bool ak_is_text(const u8 *buf, size_t len);
 
@@ -188,6 +192,9 @@ void      ak_page_draw(ak_page_t *p, bool full);
  * expect_ms drives the progress bar (0 = indeterminate).  Returns fn's
  * result.  Keys are swallowed; a quit request is remembered (cz_ui_should_quit). */
 int  ak_job_run(const char *title, const char *msg, int (*fn)(void *arg), void *arg, int expect_ms);
+/* The same with a real meter: the worker writes 0..100 into *pct (-1: sliding
+ * block); msg may change too (it is read again every frame). */
+int  ak_job_run_pct(const char *title, const char *msg, int (*fn)(void *arg), void *arg, const volatile int *pct);
 void ak_text_screen(const char *title, const char *text);   /* full-screen wrapped text */
 /* Draw a centred box with a message and a meter (pct < 0: sliding block
  * animated by frame); non blocking.  frame 0 draws the whole box, later

@@ -12,12 +12,13 @@ headers) and is built for both the target and the host test suite.
 | `poly1305.c` | Poly1305, 44-bit limbs with `unsigned __int128` (mul/umulh) |
 | `chachapoly.c` | `chacha20-poly1305@openssh.com` exactly as OpenSSH `cipher-chachapoly.c` |
 | `aes.c` | AES-128/192/256 encrypt + CTR, constant-time bitsliced (BearSSL `aes_ct64` core, MIT) |
+| `legacy.c` | SHA-1, SHA-384, AES decryption + CBC + GCM, RSA (PKCS#1 v1.5 and PSS signatures, OAEP, key generation; 512–4096 bits), ECDSA / ECDH / key generation on P-256, P-384, P-521 (raw or DER signatures, RFC 6979 nonces): thin wrappers around BearSSL's constant-time code (`third_party/bearssl`, MIT; the 64-bit "i62"/"m64" implementations where `__int128` exists). Context sizes are checked against BearSSL at build time |
 | `curve25519.c` | X25519 / Ed25519 wrappers over Monocypher 4.0.2 (`third_party/monocypher`, own module) |
 | `util.c` | `cz_ct_memeq`, `cz_secure_zero`, constant-time base64 |
 | `drbg.c/.h` | Fast-key-erasure ChaCha20 DRBG core (portable) |
 | `random.c` | Target CSPRNG: seeding, reseeding, `cz_random_*` (target only) |
 | `kat.c` | `cz_crypto_selftest()`: known-answer tests for every primitive (portable) |
-| `cmd.c` | `crypto [test\|bench\|rand n]` shell command; boot self test with `-D CZ_SELFTEST_CRYPTO` |
+| `cmd.c` | `crypto [test\|bench\|rand n]` shell command (the benchmark includes AES-CBC decryption, AES-GCM, SHA-1 and ECDSA P-256); boot self test with `-D CZ_SELFTEST_CRYPTO` |
 
 ## Notes for users (ssh agent)
 * chachapoly key layout: `key[0..31]` = K_2 (main: payload + Poly1305 key), `key[32..63]` = K_1
@@ -44,6 +45,19 @@ and no wake-ups (battery). It never waits for entropy; a reseed may yield briefl
 `cz_hwrng_read` waits for its FIFO. State updates are IRQ-safe. A missing or failing hardware
 RNG gives one warning, `random: hardware RNG unavailable ...`, then jitter-only seeding.
 Verified in QEMU both before the soc driver existed (warning, jitter) and after (`hwrng ok`).
+
+Boot entropy from the firmware: the release card carries `cardputer.dtb` (a minimal device tree
+written by `tools/mkimage.py`, loaded through `device_tree=` in config.txt). The firmware fills its
+`/chosen` `rng-seed` / `kaslr-seed` with fresh random bytes; `kernel/core/dtb.c` copies them out
+before the heap can reuse that memory and hands them to `cz_random_add_entropy` before the init
+calls run, so the first seed already has them. Without the file the firmware passes no DTB and
+seeding is as above. The boot log says whether the seed was found (`kernel: firmware DTB: N bytes,
+M bytes of boot entropy in /chosen`, see `dmesg`). On the device: 72 bytes in a 1883-byte DTB, on a normal
+boot and on a trial boot (run 38 in docs/HW_BRINGUP.md). A card from before this has no `cardputer.dtb`
+and no `device_tree=` line: copy both from a new release card.
+
+RSA key generation and other long operations call `cz__crypto_yield()` (`random.c`), which yields
+every 4 ms; the host build defines it as a no-op.
 
 ## Testing
 * Host: `tests/host/crypto/run.sh`. It builds with `-Werror` twice (SIMD and

@@ -19,6 +19,7 @@
 #include <cz/music_codec.h>
 #include <cz/music_player.h>
 #include <cz/tty.h>
+#include <cz/image.h>
 
 #define W        CZ_LCD_WIDTH
 #define Y0       CZ_UI_APP_Y
@@ -44,7 +45,7 @@
 
 enum { SCR_BROWSE, SCR_NOW };
 
-typedef struct { char *name; bool dir; } ent_t;
+typedef struct { char *name; bool dir, list; } ent_t;      /* list: an .m3u playlist */
 
 typedef struct {
     int    screen;
@@ -68,7 +69,18 @@ typedef struct {
     u64    peak_t[16];
     int    marquee, marquee_hold;
     int    tick;
+    /* cover art (cz_player_cover), decoded at the screen's scale */
+    char   art_for[256];         /* track the cover was looked up for */
+    u32    art_hash;             /* of the image file + scale; 0 = none */
+    u16   *art_px;               /* (ART_S*art_scale)^2 RGB565, NULL = gradient */
+    int    art_scale;
 } app_t;
+
+/* the cover art needs the player's cz_player_cover and lib/image (both optional) */
+extern int cz_player_cover(const char *track, void **data, size_t *len, char *src, size_t srclen) __attribute__((weak));
+extern int cz_image_decode_fit(const void *data, size_t len, int max_w, int max_h, bool upscale, u16 bg,
+                               cz_image_t *out) __attribute__((weak));
+#define AK_HAVE_COVER (cz_player_cover && cz_image_decode_fit)
 
 /* ======================= helpers ============================================ */
 static void fmt_time(char *out, size_t n, u32 ms)
@@ -132,6 +144,10 @@ static const char *const ic_folder[] = {
     "#####.......", "######......", "############", "############", "############",
     "############", "############", "############", "############",
 };
+static const char *const ic_list[] = {
+    "##.#######", "##.#######", "..........", "##.#######", "##.#######", "..........",
+    "##.#######", "##.#######", "..........",
+};
 static const char *const ic_speaker[] = {
     "....#..", "...##..", "####...", "####.#.", "####.#.", "####...", "...##..", "....#..",
 };
@@ -151,6 +167,8 @@ static int ent_cmp(const void *x, const void *y)
     const ent_t *p = x, *q = y;
     if (p->dir != q->dir)
         return p->dir ? -1 : 1;
+    if (p->list != q->list)                    /* folders, playlists, tracks */
+        return p->list ? -1 : 1;
     return cz_player_namecmp(p->name, q->name);
 }
 
@@ -170,7 +188,8 @@ static void load_dir(app_t *a, const char *playing)
     while (a->n < MAX_ENTS && cz_readdir(d, &de) > 0) {
         if (de.name[0] == '.')
             continue;
-        if (!de.is_dir && !cz_decoder_supported(de.name))
+        bool list = !de.is_dir && cz_player_is_playlist(de.name);
+        if (!de.is_dir && !list && !cz_decoder_supported(de.name))
             continue;
         if (a->n == cap) {
             cap = cap ? cap * 2 : 32;
@@ -181,12 +200,15 @@ static void load_dir(app_t *a, const char *playing)
         }
         a->ents[a->n].name = strdup(de.name);
         a->ents[a->n].dir = de.is_dir;
+        a->ents[a->n].list = list;
         if (a->ents[a->n].name)
             a->n++;
     }
     cz_closedir(d);
     qsort(a->ents, (size_t)a->n, sizeof(ent_t), ent_cmp);
-    a->playall = a->n > 0;
+    a->playall = false;                        /* "Play all": only with tracks or folders */
+    for (int i = 0; i < a->n; i++)
+        a->playall |= !a->ents[i].list;
     /* preselect the playing track */
     if (playing && playing[0])
         for (int i = 0; i < a->n; i++)
@@ -238,7 +260,7 @@ static void draw_header(app_t *a)
     char cnt[24];
     int nf = 0;
     for (int i = 0; i < a->n; i++)
-        nf += !a->ents[i].dir;
+        nf += !a->ents[i].dir && !a->ents[i].list;
     if (nf)
         snprintf(cnt, sizeof(cnt), "%d track%s", nf, nf == 1 ? "" : "s");
     else
@@ -285,6 +307,8 @@ static void draw_row(app_t *a, int row, int idx, const char *playing)
         }
         if (now)
             icon(8, y + 5, ic_speaker, 8, sel ? fg : a->accent);
+        else if (e->list)
+            icon(8, y + 6, ic_list, 9, sel ? fg : a->accent);
         else
             icon(7, y + 5, ic_note, 10, sel ? dim : a->dim);
         int ew = cz_gfx_text_width(ext, &cz_font_5x7) + 6;
@@ -305,7 +329,7 @@ static void draw_list(app_t *a, const char *playing)
     if (total == 0) {
         cz_gfx_text_center(LIST_Y + 34, "No music here", &cz_font_8x16, a->fg, a->fg);
         char hint[80];
-        snprintf(hint, sizeof(hint), "Copy %s files to", "MP3/FLAC/WAV/OGG");
+        snprintf(hint, sizeof(hint), "Copy %s files to", "MP3/FLAC/OGG/OPUS/WAV");
         cz_gfx_text_center(LIST_Y + 58, hint, &cz_font_6x8, a->dim, a->dim);
         cz_gfx_text_center(LIST_Y + 70, a->root, &cz_font_6x8, a->accent, a->accent);
         return;
@@ -362,8 +386,82 @@ static u32 hash(const char *s)
     return h;
 }
 
+static u32 fnv(const u8 *p, size_t n)
+{
+    u32 h = 2166136261u;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+static void art_drop(app_t *a)
+{
+    free(a->art_px);
+    a->art_px = NULL;
+    a->art_hash = 0;
+}
+
+/* Look up and decode the cover of path (the same picture as the previous
+ * track's is not decoded again). */
+static void load_cover(app_t *a, const char *path)
+{
+    strlcpy(a->art_for, path, sizeof(a->art_for));
+    int scale = cz_gfx_scale_of(cz_gfx());
+    void *data = NULL;
+    size_t len = 0;
+    if (!AK_HAVE_COVER || cz_player_cover(path, &data, &len, NULL, 0) < 0) {
+        art_drop(a);
+        return;
+    }
+    u32 h = (fnv(data, len) ^ (u32)scale) | 1;
+    if (h == a->art_hash && a->art_px) {
+        free(data);
+        return;
+    }
+    art_drop(a);
+    int S = ART_S * scale;
+    cz_image_t img;
+    if (cz_image_decode_fit(data, len, S, S, true, a->bg, &img) == 0) {
+        u16 *sq = malloc(sizeof(u16) * (size_t)S * (size_t)S);
+        if (sq) {
+            for (int i = 0; i < S * S; i++)
+                sq[i] = a->bg;
+            int ox = (S - img.w) / 2, oy = (S - img.h) / 2;
+            for (int y = 0; y < img.h; y++)
+                memcpy(sq + (size_t)(oy + y) * (size_t)S + ox, img.px + (size_t)y * (size_t)img.w,
+                       sizeof(u16) * (size_t)img.w);
+            a->art_px = sq;
+            a->art_scale = scale;
+            a->art_hash = h;
+        }
+        cz_image_free(&img);
+    } else {
+        CZ_LOGD("music", "cover of %s: %s", path, cz_image_error());
+    }
+    free(data);
+}
+
+static void art_corners(app_t *a)
+{
+    static const u8 corner[5] = { 5, 3, 2, 1, 1 };
+    for (int i = 0; i < 5; i++) {
+        cz_gfx_hline(ART_X, ART_Y + i, corner[i], a->bg);
+        cz_gfx_hline(ART_X + ART_S - corner[i], ART_Y + i, corner[i], a->bg);
+        cz_gfx_hline(ART_X, ART_Y + ART_S - 1 - i, corner[i], a->bg);
+        cz_gfx_hline(ART_X + ART_S - corner[i], ART_Y + ART_S - 1 - i, corner[i], a->bg);
+    }
+}
+
 static void draw_art(app_t *a, const cz_player_status_t *st)
 {
+    if (a->art_px && a->art_scale == cz_gfx_scale_of(cz_gfx()) && !strcmp(a->art_for, st->path)) {
+        cz_gfx_t src;
+        cz_gfx_surface_init_scaled(&src, a->art_px, ART_S, ART_S, a->art_scale);
+        cz_rect_t r = cz_rect_xywh(0, 0, ART_S, ART_S);
+        cz_gfx_copy(cz_gfx(), ART_X, ART_Y, &src, &r);
+        art_corners(a);
+        return;
+    }
     static const cz_color_t grad[][2] = {
         { CZ_RGB(255, 94, 98), CZ_RGB(120, 40, 160) },  { CZ_RGB(40, 200, 255), CZ_RGB(40, 60, 170) },
         { CZ_RGB(255, 190, 60), CZ_RGB(220, 60, 90) },  { CZ_RGB(70, 230, 160), CZ_RGB(20, 110, 140) },
@@ -374,14 +472,7 @@ static void draw_art(app_t *a, const cz_player_status_t *st)
     const cz_color_t *g = grad[h % CZ_ARRAY_SIZE(grad)];
     cz_gfx_fill_rect(ART_X, ART_Y, ART_S, ART_S, a->bg);
     cz_gfx_fill_gradient(ART_X, ART_Y, ART_S, ART_S, g[0], g[1]);
-    /* rounded corners (r = 5) */
-    static const u8 corner[5] = { 5, 3, 2, 1, 1 };
-    for (int i = 0; i < 5; i++) {
-        cz_gfx_hline(ART_X, ART_Y + i, corner[i], a->bg);
-        cz_gfx_hline(ART_X + ART_S - corner[i], ART_Y + i, corner[i], a->bg);
-        cz_gfx_hline(ART_X, ART_Y + ART_S - 1 - i, corner[i], a->bg);
-        cz_gfx_hline(ART_X + ART_S - corner[i], ART_Y + ART_S - 1 - i, corner[i], a->bg);
-    }
+    art_corners(a);                                    /* rounded corners (r = 5) */
     /* beamed eighth notes */
     cz_color_t c = cz_color_blend(CZ_WHITE, g[1], 215);
     int cx = ART_X + 17, cy = ART_Y + 39;
@@ -566,6 +657,16 @@ static void draw_now(app_t *a, bool full)
         draw_bottom(a, &st);
         strlcpy(a->d_path, st.path, sizeof(a->d_path));
         cz_gfx_present();
+        /* the cover: looked up after the rest is on the screen (it may take a
+         * moment), again when the screen's scale changed */
+        if (strcmp(a->art_for, st.path) || (a->art_px && a->art_scale != cz_gfx_scale_of(cz_gfx()))) {
+            a->art_for[0] = 0;
+            load_cover(a, st.path);
+            if (a->art_px) {
+                draw_art(a, &st);
+                cz_gfx_present();
+            }
+        }
         return;
     }
     if (!st.path[0])
@@ -692,6 +793,15 @@ static void activate(app_t *a)
     }
     char p[256];
     snprintf(p, sizeof(p), "%s/%s", a->cwd, e->name);
+    if (e->list) {
+        int r = cz_player_play_playlist(p, 0);
+        if (r < 0) {
+            cz_ui_toast(r == -CZ_ENOENT ? "No playable tracks in this list" : "Cannot read this playlist", 1500);
+            return;
+        }
+        a->screen = SCR_NOW;
+        return;
+    }
     cz_player_status_t st;
     cz_player_status(&st);
     if (!strcmp(st.path, p) && st.state != CZ_PLAYER_STOPPED) {
@@ -871,6 +981,7 @@ static void music_main(void *arg)
     }
     cz_ui_set_tick(0);
     free_ents(a);
+    art_drop(a);
     free(a);
 }
 

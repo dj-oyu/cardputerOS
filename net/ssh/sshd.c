@@ -4,7 +4,8 @@
  *
  * Settings: ssh.enabled (1)  ssh.port (22)  ssh.password ("cardputer", empty
  * = password login off)  ssh.user ("" = any user name)  ssh.idle_timeout
- * (seconds, 1800, 0 = never).  authorized_keys: /sd/system/ssh/authorized_keys.*/
+ * (seconds, 1800, 0 = never)  ssh.sftp (1: the SFTP subsystem, also used by
+ * scp; 0 = off).  authorized_keys: /sd/system/ssh/authorized_keys.          */
 #include "ssh_int.h"
 #include <cz/kernel.h>
 #include <cz/net.h>
@@ -18,6 +19,7 @@
 #define SSHD_SHELL_STACK (64 * 1024)
 
 ssh_io_t *ssh_cz_sock_io(cz_sock_t *s);
+extern int (*const g_chan_tty_read)(cz_tty_t *t, void *buf, size_t n, int timeout_ms);
 
 static struct {
     bool       thread_alive;     /* listener thread exists */
@@ -50,6 +52,10 @@ static int sh_exec(cz_tty_t *tty, const char *cmd, void *ctx)
     ssh_chan_t *ch = tty->priv;
     if (!ch->pty && cz_tty_set_onlcr && cz_tty_set_onlcr(tty, false) == 0)
         ch->strip_cr = false;
+    if (!strncmp(cmd, "scp ", 4)) {          /* classic scp: binary, the client's EOF ends it */
+        ch->strip_cr = false;
+        ch->eof_is_close = true;
+    }
     int st = cz_shell_exec(tty, cmd);
     cz_tty_release(tty);
     return st;
@@ -73,7 +79,21 @@ static void load_settings(void)
     g.cfg.login_grace_s = 60;
     g.cfg.max_auth_tries = 6;
     g.cfg.strip_cr = true;
+    g.cfg.sftp_root = "";
+    g.cfg.sftp_home = cz_setting_get_int("ssh.sftp", 1) ? "/sd" : NULL;
 }
+
+/* `scp -t|-f ...`: the remote end of a classic (`scp -O`) copy, run by sh_exec. */
+static int cmd_scp(cz_tty_t *tty, int argc, char **argv)
+{
+    if (tty->read != g_chan_tty_read) {
+        cz_tty_printf(tty, "scp: this is the remote end of scp; run scp on the other computer:\n"
+                           "  scp FILE user@cardputer:/sd/   or   scp user@cardputer:/sd/FILE .\n");
+        return 1;
+    }
+    return ssh_scp_main(tty, argc, argv, "", cz_shell_cwd(tty));
+}
+CZ_SHELL_CMD(scp, "scp -t|-f PATH - server side of scp (copy files over SSH from another computer)", cmd_scp);
 
 static void load_hostkey(void)
 {

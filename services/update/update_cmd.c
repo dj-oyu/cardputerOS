@@ -128,6 +128,32 @@ static int apply(cz_tty_t *t, int argc, char **argv)
     return 1;
 }
 
+/* ota.c */
+int upd_cmd_online(cz_tty_t *t);
+int upd_cmd_fetch(cz_tty_t *t, char *path, size_t pathlen);
+
+static int fetch(cz_tty_t *t, int argc, char **argv)
+{
+    bool do_apply = false;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "--apply")) {
+            cz_tty_printf(t, "usage: update fetch [--apply]\n");
+            return 2;
+        }
+        do_apply = true;
+    }
+    char path[CZ_PATH_MAX];
+    int r = upd_cmd_fetch(t, path, sizeof(path));
+    if (r)
+        return r == 3 ? 0 : r;
+    if (!do_apply) {
+        cz_tty_printf(t, "`update apply %s` installs it\n", path);
+        return 0;
+    }
+    char *av[] = { argv[0], "apply", path };
+    return apply(t, 3, av);
+}
+
 static int cmd_update(cz_tty_t *t, int argc, char **argv)
 {
     const char *sub = argc > 1 ? argv[1] : "status";
@@ -140,6 +166,10 @@ static int cmd_update(cz_tty_t *t, int argc, char **argv)
     }
     if (!strcmp(sub, "apply"))
         return apply(t, argc, argv);
+    if (!strcmp(sub, "online"))
+        return upd_cmd_online(t);
+    if (!strcmp(sub, "fetch"))
+        return fetch(t, argc, argv);
     if (!strcmp(sub, "commit")) {
         if (cz_update_commit(err, sizeof(err)) < 0) {
             cz_tty_printf(t, "update: %s\n", err);
@@ -157,10 +187,12 @@ static int cmd_update(cz_tty_t *t, int argc, char **argv)
         cz_shell_sleep(t, 300);
         cz_reboot();
     }
-    cz_tty_printf(t, "usage: update [status | check | apply [file.czu] [--no-tryboot] | commit | rollback]\n");
+    cz_tty_printf(t, "usage: update [status | check | apply [file.czu] [--no-tryboot] | online | fetch [--apply]\n"
+                     "               | commit | rollback]\n");
     return 2;
 }
-CZ_SHELL_CMD(update, "update [status|check|apply FILE|commit|rollback] - OS updates (A/B slots)", cmd_update);
+CZ_SHELL_CMD(update, "update [status|check|apply FILE|online|fetch|commit|rollback] - OS updates (A/B slots)",
+             cmd_update);
 
 /* ---- usb ---------------------------------------------------------------------------- */
 static const char *msc_state(int s)

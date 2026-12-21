@@ -1,4 +1,5 @@
 """Audio output: play files from the SD card, record the PV audio stream, check it is not silent."""
+import os
 import time
 
 from czlib import test, check, Skip, Fail, wav_analysis
@@ -51,3 +52,44 @@ def audio_flac(ctx):
     """Plays /sd/music/02-chords.flac (FLAC decoder)."""
     a, _ = _play(ctx, "flac", "02-chords.flac", 3.0)
     return f"{a['rate']} Hz x{a['channels']}, {a['active_s']:.1f}s audible, {a['rms_dbfs']:.0f} dBFS"
+
+
+@test("keyclick", "audio")
+def audio_keyclick(ctx):
+    """audio.keyclick=1: four key presses in Settings play four 4 ms clicks at 2.4 kHz (recorded from
+    the PV audio stream, which holds only what the guest wrote); with the setting off, nothing."""
+    ctx.require_symbols("cz_audio_beep", what="audio")
+    import wave
+    results = {}
+    for on in (1, 0):
+        wav = ctx.artifact(f"audio-keyclick-{on}.wav")
+        if os.path.exists(wav):
+            os.unlink(wav)
+        sd = ctx.sd_image(f"keyclick-{on}", settings=[f"audio.keyclick={on}"], no_music=True)
+        g = shell_session(ctx, f"audio-keyclick-{on}", sd=sd, audio=wav)
+        try:
+            g.serial("app settings\n")
+            time.sleep(1.0)
+            for k in ("DOWN", "DOWN", "UP", "UP"):
+                g.key(k)
+                time.sleep(0.3)
+            time.sleep(1.0)
+            check(not g.faulted(), f"fault: {g.faulted()}")
+        finally:
+            g.stop()
+        frames = 0
+        if os.path.exists(wav):
+            with wave.open(wav, "rb") as w:
+                frames = w.getnframes()
+                rate = w.getframerate()
+        results[on] = frames
+        if on:
+            check(frames, "no audio recorded with the key click on")
+            a = wav_analysis(wav)
+            check(a["peak"] > 1000, f"the clicks are silent (peak {a['peak']})")
+            ms = frames / rate * 1000
+            check(10 <= ms <= 60, f"{ms:.1f} ms of audio for 4 clicks of 4 ms")
+            check(1800 <= a["freq_hz"] <= 3200, f"click tone at {a['freq_hz']:.0f} Hz, not ~2400")
+        else:
+            check(frames == 0, f"{frames} frames of audio with the key click off")
+    return f"on: {results[1]} frames for 4 keys, off: {results[0]}"

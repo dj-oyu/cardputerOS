@@ -56,6 +56,10 @@ extern const cz_font_t cz_font_5x7;     /* tiny status-bar font */
  * kanji). Automatically used as the fallback of cz_font_8x16.  Optional:
  * weak, so `&cz_font_ja12 == NULL` if the module was left out. */
 extern const cz_font_t cz_font_ja12 __attribute__((weak));
+/* 8x8 Japanese glyphs (Misaki Gothic: kana, symbols, fullwidth forms, JIS
+ * X 0208 level-1 and level-2 kanji), the fallback of cz_font_6x8.  In the
+ * terminal a wide character takes two 6x8 cells.  Weak like cz_font_ja12. */
+extern const cz_font_t cz_font_misaki8 __attribute__((weak));
 
 typedef struct {
     u16 *fb;                /* pixels (physical: width*scale x height*scale) */

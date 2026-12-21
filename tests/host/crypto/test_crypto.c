@@ -721,6 +721,171 @@ static void bench(void)
     RATE("aes128-ctr", cz_aes_ctr(&ac, ctr, buf, buf, sizeof(buf)));
 }
 
+/* ---- SHA-1, SHA-384, AES decryption/CBC/GCM, RSA, ECDSA (legacy.c, BearSSL) ---- */
+#include "legacy_vectors.h"
+
+static void test_legacy_hash(void)
+{
+    uint8_t out[64], want[64];
+    cz_sha1("abc", 3, out);
+    unhex(want, "a9993e364706816aba3e25717850c26c9cd0d89d");
+    CHECK(!memcmp(out, want, 20), "sha1 abc");
+    cz_sha1("", 0, out);
+    unhex(want, "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+    CHECK(!memcmp(out, want, 20), "sha1 empty");
+    /* split updates give the same digest */
+    const char *q = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    cz_sha1_ctx c;
+    cz_sha1_init(&c);
+    for (size_t i = 0; i < strlen(q); i += 7)
+        cz_sha1_update(&c, q + i, strlen(q) - i < 7 ? strlen(q) - i : 7);
+    cz_sha1_final(&c, out);
+    unhex(want, "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+    CHECK(!memcmp(out, want, 20), "sha1 448 bits");
+    cz_sha384("abc", 3, out);
+    unhex(want, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7");
+    CHECK(!memcmp(out, want, 48), "sha384 abc");
+    CHECK(cz_hash_len(CZ_HASH_SHA1) == 20 && cz_hash_len(CZ_HASH_SHA512) == 64 && !cz_hash_len(99), "hash len");
+}
+
+static void test_legacy_aes(void)
+{
+    /* FIPS-197 appendix C */
+    static const struct { const char *key, *ct; } v[] = {
+        { "000102030405060708090a0b0c0d0e0f", "69c4e0d86a7b0430d8cdb78070b4c55a" },
+        { "000102030405060708090a0b0c0d0e0f1011121314151617", "dda97ca4864cdfe06eaf70a0ec0d7191" },
+        { "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "8ea2b7ca516745bfeafc49904b496089" },
+    };
+    uint8_t key[32], ct[16], pt[16], want[16], out[16];
+    unhex(want, "00112233445566778899aabbccddeeff");
+    for (size_t i = 0; i < N(v); i++) {
+        size_t kl = unhex(key, v[i].key);
+        unhex(ct, v[i].ct);
+        cz_aes_ctx a;
+        cz_aes_init(&a, key, kl);
+        cz_aes_decrypt_block(&a, ct, pt);
+        CHECK(!memcmp(pt, want, 16), "aes-%zu decrypt", kl * 8);
+        cz_aes_encrypt_block(&a, pt, out);
+        CHECK(!memcmp(out, ct, 16), "aes-%zu encrypt", kl * 8);
+    }
+    /* SP 800-38A F.2.1 / F.2.2: CBC-AES128 */
+    uint8_t iv[16], buf[64], p4[64], c4[64];
+    unhex(key, "2b7e151628aed2a6abf7158809cf4f3c");
+    unhex(p4, "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51"
+              "30c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710");
+    unhex(c4, "7649abac8119b246cee98e9b12e9197d5086cb9b507219ee95db113a917678b2"
+              "73bed6b8e3c1743b7116e69e222295163ff1caa1681fac09120eca307586e1a7");
+    cz_aes_ctx a;
+    cz_aes_init(&a, key, 16);
+    unhex(iv, "000102030405060708090a0b0c0d0e0f");
+    cz_aes_cbc_encrypt(&a, iv, buf, p4, 32);              /* in two calls: the iv chains */
+    cz_aes_cbc_encrypt(&a, iv, buf + 32, p4 + 32, 32);
+    CHECK(!memcmp(buf, c4, 64), "cbc encrypt");
+    unhex(iv, "000102030405060708090a0b0c0d0e0f");
+    memcpy(buf, c4, 64);
+    cz_aes_cbc_decrypt(&a, iv, buf, buf, 48);             /* in place */
+    cz_aes_cbc_decrypt(&a, iv, buf + 48, buf + 48, 16);
+    CHECK(!memcmp(buf, p4, 64), "cbc decrypt");
+    /* GCM test case 4 (McGrew & Viega): AES-128, 60 bytes, 20 bytes AAD */
+    uint8_t gk[16], giv[12], aad[20], gp[60], gc[60], tag[16], gt[16];
+    unhex(gk, "feffe9928665731c6d6a8f9467308308");
+    unhex(giv, "cafebabefacedbaddecaf888");
+    unhex(aad, "feedfacedeadbeeffeedfacedeadbeefabaddad2");
+    unhex(gp, "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525"
+              "b16aedf5aa0de657ba637b39");
+    unhex(gc, "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa05"
+              "1ba30b396a0aac973d58e091");
+    unhex(gt, "5bc94fbc3221a5db94fae95ae7121a47");
+    memcpy(buf, gp, 60);
+    CHECK(cz_aes_gcm_encrypt(gk, 16, giv, 12, aad, 20, buf, 60, tag) == 0, "gcm encrypt");
+    CHECK(!memcmp(buf, gc, 60) && !memcmp(tag, gt, 16), "gcm encrypt vector");
+    CHECK(cz_aes_gcm_decrypt(gk, 16, giv, 12, aad, 20, buf, 60, gt) == 0 && !memcmp(buf, gp, 60), "gcm decrypt");
+    memcpy(buf, gc, 60);
+    gt[3] ^= 1;
+    CHECK(cz_aes_gcm_decrypt(gk, 16, giv, 12, aad, 20, buf, 60, gt) == -201, "gcm bad tag");
+}
+
+static void test_legacy_rsa(void)
+{
+    uint8_t h[32], sig[128];
+    cz_sha256("abc", 3, h);
+    cz_rsa_pub_t pub = { rsa_n, sizeof rsa_n, rsa_e, sizeof rsa_e };
+    cz_rsa_priv_t priv = { 1024, rsa_p, sizeof rsa_p, rsa_q, sizeof rsa_q, rsa_dp, sizeof rsa_dp,
+                           rsa_dq, sizeof rsa_dq, rsa_iq, sizeof rsa_iq };
+    CHECK(cz_rsa_pkcs1_verify(&pub, CZ_HASH_SHA256, h, rsa_sig_pkcs1, sizeof rsa_sig_pkcs1) == 0, "pkcs1 verify");
+    /* PKCS#1 v1.5 is deterministic: our signature equals OpenSSL's */
+    CHECK(cz_rsa_pkcs1_sign(&priv, CZ_HASH_SHA256, h, sig) == 0 && !memcmp(sig, rsa_sig_pkcs1, 128), "pkcs1 sign");
+    CHECK(cz_rsa_pss_verify(&pub, CZ_HASH_SHA256, h, 32, rsa_sig_pss, sizeof rsa_sig_pss) == 0, "pss verify");
+    CHECK(cz_rsa_pss_sign(&priv, CZ_HASH_SHA256, h, 32, sig) == 0 &&
+          cz_rsa_pss_verify(&pub, CZ_HASH_SHA256, h, 32, sig, 128) == 0, "pss sign");
+    uint8_t bad[128];
+    memcpy(bad, rsa_sig_pkcs1, 128);
+    bad[77] ^= 0x10;
+    CHECK(cz_rsa_pkcs1_verify(&pub, CZ_HASH_SHA256, h, bad, 128) == -201, "pkcs1 bad signature");
+    h[0] ^= 1;
+    CHECK(cz_rsa_pkcs1_verify(&pub, CZ_HASH_SHA256, h, rsa_sig_pkcs1, 128) == -201, "pkcs1 other digest");
+    CHECK(cz_rsa_pss_verify(&pub, CZ_HASH_SHA256, h, 32, rsa_sig_pss, 128) == -201, "pss other digest");
+    /* OAEP-SHA256: OpenSSL's ciphertext, then our own round trip */
+    uint8_t ct[128];
+    memcpy(ct, rsa_ct_oaep, 128);
+    int n = cz_rsa_oaep_decrypt(&priv, NULL, 0, ct, 128);
+    CHECK(n == 14 && !memcmp(ct, "secret message", 14), "oaep decrypt (%d)", n);
+    n = cz_rsa_oaep_encrypt(&pub, "lbl", 3, "hi there", 8, ct, sizeof ct);
+    CHECK(n == 128, "oaep encrypt");
+    CHECK(cz_rsa_oaep_decrypt(&priv, "lbl", 3, ct, 128) == 8 && !memcmp(ct, "hi there", 8), "oaep round trip");
+    /* key generation, then sign / verify with the new key */
+    static uint8_t kb[CZ_RSA_KEYBUF(1024)];
+    cz_rsa_priv_t np;
+    cz_rsa_pub_t nq;
+    CHECK(cz_rsa_keygen(1024, kb, sizeof kb, &np, &nq) == 0 && np.bits == 1024 && nq.nlen == 128, "keygen");
+    cz_sha256("xyz", 3, h);
+    CHECK(cz_rsa_pkcs1_sign(&np, CZ_HASH_SHA256, h, sig) == 0 &&
+          cz_rsa_pkcs1_verify(&nq, CZ_HASH_SHA256, h, sig, 128) == 0, "keygen sign/verify");
+}
+
+static void test_legacy_ecdsa(void)
+{
+    /* RFC 6979 A.2.5: P-256, SHA-256, "sample" (deterministic k) */
+    uint8_t x[32], pub[65], want[64], h[48], sig[CZ_EC_MAX_SIG];
+    unhex(x, "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
+    pub[0] = 4;
+    unhex(pub + 1, "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"
+                   "7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299");
+    unhex(want, "efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716"
+                "f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8");
+    uint8_t pc[65];
+    CHECK(cz_ec_public(CZ_EC_P256, x, 32, pc) == 65 && !memcmp(pc, pub, 65), "p256 public key");
+    cz_sha256("sample", 6, h);
+    int n = cz_ecdsa_sign(CZ_EC_P256, x, 32, CZ_HASH_SHA256, h, sig, false);
+    CHECK(n == 64 && !memcmp(sig, want, 64), "p256 rfc6979 sign");
+    CHECK(cz_ecdsa_verify(CZ_EC_P256, pub, 65, h, 32, want, 64, false) == 0, "p256 verify raw");
+    n = cz_ecdsa_sign(CZ_EC_P256, x, 32, CZ_HASH_SHA256, h, sig, true);
+    CHECK(n > 64 && cz_ecdsa_verify(CZ_EC_P256, pub, 65, h, 32, sig, (size_t)n, true) == 0, "p256 der");
+    want[10] ^= 1;
+    CHECK(cz_ecdsa_verify(CZ_EC_P256, pub, 65, h, 32, want, 64, false) == -201, "p256 bad signature");
+    /* P-384: OpenSSL's DER signature over SHA-384("abc") */
+    cz_sha384("abc", 3, h);
+    CHECK(cz_ecdsa_verify(CZ_EC_P384, ec384_pub, sizeof ec384_pub, h, 48, ec384_sig_der, sizeof ec384_sig_der,
+                          true) == 0, "p384 openssl signature");
+    uint8_t p384[97];
+    CHECK(cz_ec_public(CZ_EC_P384, ec384_priv, 48, p384) == 97 && !memcmp(p384, ec384_pub, 97), "p384 public");
+    /* key generation + ECDH agreement on each curve */
+    static const int curves[] = { CZ_EC_P256, CZ_EC_P384, CZ_EC_P521 };
+    for (size_t i = 0; i < N(curves); i++) {
+        uint8_t a[CZ_EC_MAX_PRIV], b[CZ_EC_MAX_PRIV], A[CZ_EC_MAX_PUB], B[CZ_EC_MAX_PUB], s1[66], s2[66];
+        size_t al = 0, bl = 0, Al = 0, Bl = 0;
+        CHECK(cz_ec_keygen(curves[i], a, &al, A, &Al) == 0 && cz_ec_keygen(curves[i], b, &bl, B, &Bl) == 0,
+              "keygen curve %d", curves[i]);
+        int l1 = cz_ecdh(curves[i], a, al, B, Bl, s1), l2 = cz_ecdh(curves[i], b, bl, A, Al, s2);
+        CHECK(l1 > 0 && l1 == l2 && !memcmp(s1, s2, (size_t)l1), "ecdh curve %d", curves[i]);
+        n = cz_ecdsa_sign(curves[i], a, al, CZ_HASH_SHA256, h, sig, true);
+        CHECK(n > 0 && cz_ecdsa_verify(curves[i], A, Al, h, 32, sig, (size_t)n, true) == 0, "sign curve %d",
+              curves[i]);
+        CHECK(cz_ecdsa_verify(curves[i], B, Bl, h, 32, sig, (size_t)n, true) == -201, "wrong key curve %d",
+              curves[i]);
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *s = getenv("CZ_TEST_SEED");
@@ -739,6 +904,8 @@ int main(int argc, char **argv)
         { "sha", test_sha }, { "hmac", test_hmac }, { "chacha20", test_chacha }, { "poly1305", test_poly },
         { "chachapoly", test_chachapoly }, { "x25519", test_x25519 }, { "ed25519", test_ed25519 },
         { "aes", test_aes }, { "base64", test_base64 }, { "misc", test_misc }, { "drbg", test_drbg },
+        { "sha1/sha384", test_legacy_hash }, { "aes modes", test_legacy_aes }, { "rsa", test_legacy_rsa },
+        { "ecdsa/ecdh", test_legacy_ecdsa },
     };
     for (size_t i = 0; i < N(tests); i++) {
         int f0 = fails, c0 = checks;

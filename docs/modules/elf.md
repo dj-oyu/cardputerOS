@@ -111,6 +111,12 @@ elf run ID|FILE      start an app; a copy that is running is quit first (the fil
 elf exports [TEXT]   the number of exported symbols, or those whose name contains TEXT
 ```
 
+Apps from the internet: a release's index lists its ELF apps (`app.<id>.*` with the `abi` from the
+descriptor, read by `tools/mkupdate.py --index`); `pkg` and Settings > *Software update* download one
+into `/sd/apps` (size and SHA-256 checked) and call `cz_elfapp_scan()`, or delete it. An app whose
+`abi` differs from `CZ_ELF_ABI` is shown as needing a newer OS and not installed. An app is
+recognised as installed by its file name. See docs/modules/update.md, "Online updates and apps".
+
 ## Tests
 
 * `sh tests/host/elf/run.sh`: the loader on the host (ASan/UBSan) with a real AArch64 app built by

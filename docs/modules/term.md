@@ -40,6 +40,14 @@ a semaphore (no periodic wakeups), rate-limited to ~33 fps; skipped while the di
 underline, strike, invisible; bold = bright colour + 1 px double strike (setting `term.bold`).
 Palette tuned for the small LCD (VS Code-like, readable blue).
 
+Wide characters (East Asian Wide/Fullwidth, two cells): `cz_font_6x8`'s fallback is
+`cz_font_misaki8` (Misaki Gothic 8x8: kana, JIS level-1 and level-2 kanji, fullwidth forms, 6694
+glyphs), and half-width katakana (U+FF61–FF9F) are in `cz_font_6x8` itself (Misaki's 4x8 glyphs).
+A wide glyph fills both cells (12 px), drawn centred; reverse, underline, bold and a block cursor
+span both cells. The right cell (`SH_WIDE_CONT`) is never drawn on its own: when only it changed, the
+left cell is redrawn. A wide character the fonts lack is a 2-cell box. Checked on the device (run 38 in
+docs/HW_BRINGUP.md): kana, kanji of both JIS levels, half-width katakana and fullwidth letters.
+
 ### Keys (`cz_term_key_to_bytes`)
 Arrows `ESC[A` / application `ESCOA`, with modifiers `ESC[1;mA` (m = 1+shift+2·alt+4·ctrl; Fn/Sym
 are layers, not modifiers). Home/End `ESC[H`/`ESC[F` (app: `ESCOH`/`ESCOF`), Ins/Del/PgUp/PgDn
@@ -88,7 +96,8 @@ by `cz_term_input()` (keys, paste, DA/CPR replies). `cz_term_tty_close()` makes 
 ## Limitations / TODO
 * No mouse reporting, no left/right margins (DECSLRM), no double-width/height lines, no
   reflow on resize (scrollback is cleared when the width changes), no 132-column mode.
-* Combining characters are dropped; wide glyphs missing from the font are drawn as a 2-cell box.
+* Combining characters are dropped; wide glyphs missing from the fonts (Hangul, emoji) are drawn as a
+  2-cell box. The Misaki glyphs are 8 px tall in a 6x8 grid: kanji are legible but dense.
 * Application keypad mode is tracked but the Sym-layer keypad always sends plain digits.
 * Bell is counted (`cz_vt_bell_count`) but not signalled (no visual/audio bell yet).
 * No copy/paste UI yet (`cz_term_paste` exists, bracketed paste supported).

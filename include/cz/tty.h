@@ -84,6 +84,16 @@ const char *cz_shell_cwd(cz_tty_t *tty);
  * ~20 ms) and return 130 when it becomes true.  Other typed bytes are kept as
  * type-ahead for the next prompt.                                          */
 bool cz_shell_interrupted(cz_tty_t *t);
+/* Standard input of a command: true when it comes from a pipe ("a | cmd")
+ * or a file ("cmd < FILE") instead of the terminal.  cz_shell_read_stdin
+ * reads it: >0 bytes, 0 at the end (on a terminal: Ctrl+D), <0 error.
+ * Filters (cat, grep, wc, ...) read stdin when they get no FILE argument
+ * and stdin is redirected.                                                 */
+bool cz_shell_stdin_redirected(cz_tty_t *t);
+/* The output of t goes to a terminal (not a file, a pipe or a raw SSH exec):
+ * only then show progress lines, colours or full-screen output.            */
+bool cz_shell_is_terminal(cz_tty_t *t);
+int  cz_shell_read_stdin(cz_tty_t *t, void *buf, size_t n);
 /* Sleep ms milliseconds (blocking on tty input, no polling); returns true
  * early if Ctrl+C was pressed or the tty closed.                           */
 bool cz_shell_sleep(cz_tty_t *t, int ms);

@@ -18,15 +18,19 @@ It runs in two places, and `cz_platform()` tells them apart:
   here. `tools/emu/czrun.py` runs it headless, and `emu/` holds the bridge for the CardputerZero emulator GUI.
 * **The real device** (`CZ_PLATFORM_HW`). The following have been checked on hardware:
   * boot, LCD, keyboard, SD (IRQ + DMA), RTC and the battery gauge;
-  * WAV/MP3 playback;
-  * WiFi WPA2/WPA3 with DHCP/SNTP, the SSH server, and BT on/scan;
-  * the USB serial console, USB updates (tryboot) and Python;
+  * WAV/MP3/Opus/AAC playback, playlists and cover art;
+  * WiFi WPA2/WPA3 with DHCP/SNTP and mDNS, the SSH server with SFTP/scp, TLS (HTTPS downloads), and BT
+    on/scan;
+  * the panic restart (watchdog) and boot entropy from the firmware DTB;
+  * the USB serial console, USB and SSH updates (tryboot), `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
-  * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate).
+  * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate);
+  * a USB mouse (a full-speed receiver behind the hub) and the HDMI desktop (through a capture device).
 
   The following have not:
   * the USB drive (mass storage) mode and A2DP headphones;
+  * an online update from a real GitHub release (none published yet), and whether the key click is audible;
   * USB keyboards (emulator only so far);
   * the compass while tilted, and the camera outdoors or under other lamps;
   * standby current.
@@ -40,21 +44,21 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `kernel/` | boot, MMU, vectors, scheduler, IRQ, time, heap, HAL dispatch, weak stubs |
 | `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
-| `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
-| `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
+| `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
+| `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
-| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `elf` (apps loaded from `/sd/apps`) |
+| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps loaded from `/sd/apps`) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
 | `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU and camera |
-| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `freetype.py`, `mkelfapp.py`, `mksdk.py`, … |
+| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `mkupdate.py` (packages, release index), `freetype.py`, `bearssl.py`, `opus.py`, `stb_image.py`, `aac_tables.py`, `mkelfapp.py`, `mksdk.py`, … |
 | `.github/workflows/build.yml` | CI: the kernel (`--strict`, no warnings), the release SD card and the SDK for every push and pull request; tags `v*` become releases |
 | `tests/host/<module>/run.sh` | host unit tests (macOS clang, ASan/UBSan) |
 | `tests/integration/` | QEMU integration tests (`run_all.py`) |
 | `tests/hwmode/` | real-hardware driver paths under plain QEMU |
 | `config/` | `config.txt`, default `settings.ini`, `hwcheck.sh` |
-| `third_party/` | vendored libraries (lwIP, FatFs, Monocypher, MicroPython, FreeType, minimp3, dr_flac, stb_vorbis) |
+| `third_party/` | vendored libraries (lwIP, FatFs, Monocypher, BearSSL, MicroPython, FreeType, minimp3, dr_flac, stb_vorbis, libopus, stb_image) |
 
 ## Rules
 
@@ -90,6 +94,10 @@ It runs in two places, and `cz_platform()` tells them apart:
    | `docs/STATUS.md` | `tools/qa.py`. Only the `<!-- notes -->` block is hand-written. |
    | `third_party/micropython/**` | `tools/micropython.py update` only |
    | `third_party/freetype/**` | `tools/freetype.py update` only |
+   | `third_party/bearssl/**` | `tools/bearssl.py update` only |
+   | `third_party/opus/**` | `tools/opus.py update` only |
+   | `third_party/stb_image/**` | `tools/stb_image.py update` only (it also writes the patch notes) |
+   | `lib/codecs/aac_tables.c` and `lib/codecs/LICENSE-aac-tables.txt` | `tools/aac_tables.py` |
 7. **Strict-clean.** `tools/build.py --strict` must pass with zero warnings and zero unresolved
    symbols.
 8. **Test what you change, and look at what you drew.** UI work is not done until you have opened the

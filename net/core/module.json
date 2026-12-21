@@ -33,10 +33,15 @@
     "../../third_party/lwip/src/core/ipv4/dhcp.c",
     "../../third_party/lwip/src/core/ipv4/etharp.c",
     "../../third_party/lwip/src/core/ipv4/icmp.c",
+    "../../third_party/lwip/src/core/ipv4/igmp.c",
     "../../third_party/lwip/src/core/ipv4/ip4.c",
     "../../third_party/lwip/src/core/ipv4/ip4_addr.c",
     "../../third_party/lwip/src/core/ipv4/ip4_frag.c",
     "../../third_party/lwip/src/netif/ethernet.c",
-    "../../third_party/lwip/src/apps/sntp/sntp.c"
+    "../../third_party/lwip/src/apps/sntp/sntp.c",
+    "net_mdns.c",
+    "../../third_party/lwip/src/apps/mdns/mdns.c",
+    "../../third_party/lwip/src/apps/mdns/mdns_domain.c",
+    "../../third_party/lwip/src/apps/mdns/mdns_out.c"
   ]
 }

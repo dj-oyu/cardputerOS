@@ -1501,6 +1501,13 @@ static int fw_init(void)
     cyw_event_mask(mask);
     if ((r = iovar_set("event_msgs", mask, sizeof(mask), 1000)))
         return r;
+    /* mDNS (net/core/net_mdns.c): the firmware drops multicast frames of
+     * groups that are not on this list; pass 224.0.0.251 (01:00:5e:00:00:fb). */
+    if (cz_setting_get_int("net.mdns", 1)) {
+        static const u8 ml[4 + 6] = { 1, 0, 0, 0, 0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb };
+        if (iovar_set("mcast_list", ml, sizeof(ml), 1000))
+            CZ_LOGW(TAG, "mcast_list refused: mDNS queries will not arrive");
+    }
     const char *cc = cz_setting_get("wifi.country", "");
     if (cc && *cc) {
         u8 cp[CYW_COUNTRY_PARAM_LEN];

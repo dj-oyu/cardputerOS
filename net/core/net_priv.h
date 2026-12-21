@@ -41,6 +41,9 @@ bool net_dns_busy(void);                 /* lookups in flight */
 void net_sntp_poll(void);                /* net thread: deferred SNTP work */
 void net_sntp_auto_start(void);          /* first lease: background sync */
 
+/* net_mdns.c */
+void net_mdns_add_netif(struct netif *nif, const char *hostname);
+
 /* net_sock.c / net_udp.c: counters */
 int  net_sock_count(void);
 int  net_udp_count(void);
