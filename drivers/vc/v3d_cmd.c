@@ -37,6 +37,8 @@ static void print_info(cz_tty_t *tty)
                   i->ident1, i->slices, i->qpus_per_slice, i->qpus_total,
                   i->tmus_per_slice, i->rev, i->vpm_kb);
     cz_tty_printf(tty, "V3D ident2=0x%08x\n", i->ident2);
+    cz_tty_printf(tty, "V3D completion: %s (%u interrupts)\n",
+                  i->irq ? "interrupt" : "polling", i->irqs);
 }
 
 static int sub_info(cz_tty_t *tty)
@@ -131,9 +133,9 @@ static int sub_tri(cz_tty_t *tty, int argc, char **argv)
     const u32 px = cz_v3d_count_pixels(out, TRI_W, TRI_H, (u16)bg);
     cz_gfx_blit(0, 12, TRI_W, TRI_H, out);
     cz_gfx_present();
-    cz_tty_printf(tty, "v3d tri: ok=%d px=%u us=%llu bfc=%u rfc=%u err=0x%x\n",
-                  px > 0u ? 1 : 0, px, (unsigned long long)st.us, st.bfc,
-                  st.rfc, st.errstat);
+    cz_tty_printf(tty, "v3d tri: ok=%d px=%u us=%llu bin=%u render=%u %s bfc=%u rfc=%u err=0x%x\n",
+                  px > 0u ? 1 : 0, px, (unsigned long long)st.us, st.bin_us,
+                  st.render_us, st.irq ? "irq" : "poll", st.bfc, st.rfc, st.errstat);
     cz_dma_free(out);
     return px > 0u ? 0 : 1;
 }
@@ -295,6 +297,18 @@ static int sub_dump(cz_tty_t *tty)
 static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "info";
+    if (!strcmp(sub, "irq") && argc > 2) {
+        int rc = cz_v3d_set_irq(!strcmp(argv[2], "on"));
+        print_info(tty);
+        return rc < 0 ? 1 : 0;
+    }
+    if (!strcmp(sub, "rtstop") && argc > 2) {
+        if (cz_v3d_init() < 0)
+            return 1;
+        int n = cz_v3d_raytrace_debug_stop((u32)atoi(argv[2]));
+        cz_tty_printf(tty, "v3d rtstop %s: %d words\n", argv[2], n);
+        return n > 0 ? 0 : 1;
+    }
     if (!strcmp(sub, "info"))
         return sub_info(tty);
     if (!strcmp(sub, "tri"))

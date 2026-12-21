@@ -70,6 +70,8 @@ typedef struct {
     u32      tmus_per_slice; /* IDENT1 TUPS/NTMU                        */
     u32      vpm_kb;         /* IDENT1 VPM size field (KB, 0 => 16 KB)  */
     i32      qpu_enable_err; /* mailbox tag 0x00030012 result           */
+    bool     irq;            /* passes end by interrupt (GPU IRQ 10)    */
+    u32      irqs;           /* V3D interrupts taken                    */
 } cz_v3d_info_t;
 
 /* Result of one cz_v3d_submit_frame(): the two control lists, timing and the
@@ -83,6 +85,8 @@ typedef struct {
     u32 errstat;             /* V3D_ERRSTAT read back                   */
     u32 ct0cs, ct1cs;        /* last control-list status                */
     u64 us;                  /* wall time of the submit                 */
+    u32 bin_us, render_us;   /* each pass, start to completion          */
+    bool irq;                /* completion came from the interrupt      */
 } cz_v3d_stats_t;
 
 typedef struct {
@@ -119,6 +123,11 @@ typedef struct {
 int  cz_v3d_init(void);
 bool cz_v3d_available(void);
 const cz_v3d_info_t *cz_v3d_get_info(void);
+/* Bring-up: rebuild the raytrace shader ending before stage `stop` (2..11)
+ * with a constant magenta; >= 12 restores the full shader.  Returns words. */
+int cz_v3d_raytrace_debug_stop(u32 stop);
+/* Pass completion by interrupt (default) or by polling. */
+int cz_v3d_set_irq(bool on);
 
 /* One clean two-pass TBDR frame: binning control list -> V3D_CT0CA/CT0EA, then
  * the rendering control list -> V3D_CT1CA/CT1EA, both with bounded waits.

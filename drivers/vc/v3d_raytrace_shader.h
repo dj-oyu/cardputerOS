@@ -469,7 +469,28 @@ static inline void qa_shadow_sphere(qpu_asm_t *a, int sx, int sy, int sz, int sr
 }
 
 /* Build the complete QPU raytracing fragment shader into `dst` (returns word count). */
-static inline u32 v3d_fs_raytrace_build(u64 *dst)
+/* Bring-up: end the program before stage `stop` with a constant magenta
+ * (R=1, G=0, B=1), to find the stage after which TLB writes stop landing. */
+static inline u32 qa_debug_end(qpu_asm_t *a)
+{
+    qa_ldi_f32(a, QPU_COND_ALWAYS, QR_R1, 1.0f);
+    qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R1, 0), -1, -1, false);
+    qa_ldi_f32(a, QPU_COND_ALWAYS, QR_R1, 0.0f);
+    qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R1, 1), -1, -1, false);
+    qa_ldi_f32(a, QPU_COND_ALWAYS, QR_R1, 1.0f);
+    qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R1, 2), -1, -1, false);
+    qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_B, 3), -1, -1, false);
+    qa_nop(a, QPU_SIG_SB_WAIT);
+    qa_raw(a, v3d_qpu_write_tlb_z(QPU_SIG_NONE), -1, -1, false);
+    qa_raw(a, v3d_qpu_write_tlb_color(QPU_SIG_NONE), -1, -1, false);
+    qa_nop(a, QPU_SIG_PROG_END);
+    qa_nop(a, QPU_SIG_NONE);
+    qa_raw(a, v3d_qpu_sb_unlock(), -1, -1, false);
+    return a->n;
+}
+
+/* stop: 2..11 ends before that stage with qa_debug_end; larger builds it all. */
+static inline u32 v3d_fs_raytrace_build_upto(u64 *dst, u32 stop)
 {
     qpu_asm_t A = { dst, 0u, V3D_FS_RAYTRACE_MAX_WORDS, -1, -1, 0 };
     qpu_asm_t *a = &A;
@@ -492,6 +513,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_unif(a, RA_L_Z);
     qa_unif(a, RA_PLANE_Y);
 
+    if (stop <= 2u) return qa_debug_end(a);
     /* ==== 2. Interpolate varyings (sx, sy) & build normalized primary ray === */
     qa_raw(a, v3d_qpu_load_w(), -1, -1, false);      /* r3 = payload_W        */
     qa_raw(a, v3d_qpu_vary_mul_w(), -1, -1, false);  /* r0 = vary(sx) * W     */
@@ -518,6 +540,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_fmul(a, RB_RD_Y, RB_RD_Y, QR_R4);
     qa_fmul(a, RB_RD_Z, RB_RD_Z, QR_R4);
 
+    if (stop <= 3u) return qa_debug_end(a);
     /* ==== 3. Primary ray intersections (Sphere 1, Sphere 2, Ground Plane) === */
     qa_hit_sphere_primary(a, RA_S1_X, RA_S1_Y, RA_S1_Z, RA_S1_R2, 2u);
     qa_hit_sphere_primary(a, RA_S2_X, RA_S2_Y, RA_S2_Z, RA_S2_R2, 3u);
@@ -545,6 +568,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_mov(a, QPU_COND_NS, RB_BEST_T, QR_R2);
     qa_ldi_u32(a, QPU_COND_NS, RB_HIT_ID, 1u);
 
+    if (stop <= 4u) return qa_debug_end(a);
     /* ==== 4. Hit Point P = ro + best_t * rd ================================= */
     qa_mov(a, QPU_COND_ALWAYS, QR_R0, RB_BEST_T);
     qa_fmul(a, RA_HP_X, QR_R0, RB_RD_X);
@@ -553,6 +577,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_fmul(a, QR_R1, QR_R0, RB_RD_Z);
     qa_fadd(a, RA_HP_Z, RA_CAM_Z, QR_R1);
 
+    if (stop <= 5u) return qa_debug_end(a);
     /* ==== 5. Surface Normal N (branchless select by hit_id) ================= */
     /* Default: ground plane N = (0, 1, 0) */
     qa_ldi_f32(a, QPU_COND_ALWAYS, RA_HN_X, 0.0f);
@@ -584,6 +609,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_fsub(a, QR_R0, QR_R0, RA_S2_Z);
     qa_fmul_c(a, QPU_COND_ZS, RA_HN_Z, QR_R0, RA_S2_IR);
 
+    if (stop <= 6u) return qa_debug_end(a);
     /* ==== 6. Albedo (Checkerboard plane / Ruby-Gold S1 / Cyan-Emerald S2) === */
     /* Checkerboard parity: (ftoi(hp.x) ^ ftoi(hp.z)) & 1 */
     qa_add_c(a, QPU_OP_ADD_FTOI, QPU_COND_ALWAYS, false, QR_R0, RA_HP_X, RA_HP_X);
@@ -610,6 +636,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_ldi_f32(a, QPU_COND_ZS, RB_ALB_G, 0.84f);
     qa_ldi_f32(a, QPU_COND_ZS, RB_ALB_B, 0.92f);
 
+    if (stop <= 7u) return qa_debug_end(a);
     /* ==== 7. Shadow Ray from so = P + 0.02 * N along L ====================== */
     qa_ldi_f32(a, QPU_COND_ALWAYS, QR_R2, 0.02f);
     qa_fmul(a, QR_R0, RA_HN_X, QR_R2);
@@ -623,6 +650,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_shadow_sphere(a, RA_S1_X, RA_S1_Y, RA_S1_Z, RA_S1_R2);
     qa_shadow_sphere(a, RA_S2_X, RA_S2_Y, RA_S2_Z, RA_S2_R2);
 
+    if (stop <= 8u) return qa_debug_end(a);
     /* ==== 8. Diffuse + Reflection vector R + Phong Specular (^16) =========== */
     /* ndotl = max(dot(N, L), 0) — both in ra*, move N through r0/r1 */
     qa_mov(a, QPU_COND_ALWAYS, QR_R0, RA_HN_X);
@@ -697,6 +725,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_fmul(a, QR_R0, QR_R0, RB_FOG);
     qa_add_c(a, QPU_OP_ADD_FADD, QPU_COND_ZS, false, RA_COL_B, RA_COL_B, QR_R0);
 
+    if (stop <= 9u) return qa_debug_end(a);
     /* ==== 9. 1-Bounce Raytraced Reflection (for Sphere 1, hit_id == 2) ====== */
     /* Default reflected color = sky along R.y */
     qa_mov(a, QPU_COND_ALWAYS, QR_R0, RB_RR_Y);
@@ -797,6 +826,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_fmul(a, QR_R1, RA_REF_B, QR_R3);
     qa_add_c(a, QPU_OP_ADD_FADD, QPU_COND_ZS, false, RA_COL_B, QR_R0, QR_R1);
 
+    if (stop <= 10u) return qa_debug_end(a);
     /* ==== 10. Sky Background + Sun Glow (when hit_id == 0) ================== */
     /* sun = max(dot(rd, L), 0)^16 */
     qa_dot3(a, QR_R0, RA_L_X, RA_L_Y, RA_L_Z, RB_RD_X, RB_RD_Y, RB_RD_Z);
@@ -838,6 +868,7 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
     qa_fmul(a, QR_R1, RB_T1, QR_R1);
     qa_add_c(a, QPU_OP_ADD_FADD, QPU_COND_ZS, false, RA_COL_B, QR_R0, QR_R1);
 
+    if (stop <= 11u) return qa_debug_end(a);
     /* ==== 11. Clamp [0, 1], Pack RGBA8888 into r2, TLB Write & Thread End === */
     qa_add_imm(a, QPU_OP_ADD_FMAX, QPU_COND_ALWAYS, false, QR_R1, RA_COL_R, QPU_SIMM_0);
     qa_add_imm(a, QPU_OP_ADD_FMIN, QPU_COND_ALWAYS, false, QR_R1, QR_R1, QPU_SIMM_1_0);
@@ -862,3 +893,5 @@ static inline u32 v3d_fs_raytrace_build(u64 *dst)
 
     return a->n;
 }
+
+static inline u32 v3d_fs_raytrace_build(u64 *dst) { return v3d_fs_raytrace_build_upto(dst, 99u); }

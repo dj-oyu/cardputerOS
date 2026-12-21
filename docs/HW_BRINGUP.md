@@ -328,3 +328,36 @@ USB ホストモード（`drivers/usb/dwc2_host.c`、`drivers/usb/usbh/`）を�
 | ERRSTAT | 0x00001000（hermanvg のマップでは bit 12=VCDI）は成功フレームでも立ったまま。手元の参照に意味の記載がなく、失敗とは扱わず each frame で表示するだけにした |
 | テスト | host suite 178 チェック（ASan/UBSan + TSan）PASS、CBMC 7/7 PASS、QEMU ブート + `v3d info` PASS、strict ビルド PASS。`verify_metrics` 100/100 |
 | まだ確かめていないこと | 画面に実際に描かれた色を目で見ての確認（screenshot は取ったがピクセル计数のみ）。待ち受け電流、A2DP、USB ドライブ。ERRSTAT bit 12 の意味。複数フレーム連続での TSDA / タイルアロケーションの再利用（1 枚ずつ描いて完走しただけ） |
+
+### run 27（2026-12-21）マルチタスク第1段階（優先度継承 + `cz_proc` + バックグラウンドジョブ）と V3D ベンチ
+
+V3D ブランチ（726170b）を早送りで取り込んだ上に第1段階を載せ、USB コンソール（Windows、`tools/czterm.py`
+に pyserial の経路を追加）から入れ替えて測った。比較のため取り込み直後の HEAD（変更なし、build cb842a4765c9a404）
+も同じ手順で入れて測った。最後に元のビルド（a5ee33f9a0a0d843、slot B）へ戻してコミット済みにした。
+
+| 項目 | 内容 |
+|---|---|
+| ビルド | 変更前 cb842a4765c9a404、第1段階 38902932e2e18cfd → 65dcb5b3bbeaa88a（VM フックで譲る）→ **7bebf6bcc1deb1a1**（プロセス内スレッドの優先度を生成元で頭打ち） |
+| ジョブ | `sleep 30 &` / `top -b -n 3 -d 0.5 &` / `jobs` / `kill %1`（killed(130)）/ `logs %2` / `wait %3`（0）/ `false & wait`（1）/ `ps -p` すべて期待どおり。kill 後にプロセスのスレッドは残らない |
+| ベンチ（`v3dbench run`、fps） | 変更前 244.4 / 230.0 / 195.2 / 152.9 / 246.3（3 回とも ±0.1）。第1段階・ジョブなしも同値、`sleep 1000 &` 常駐でも同値 |
+| 発見した問題 | `python -c "while True: pass" &` を LOW ジョブで回すと全シーン約 11 fps に落ちた。`python` がインタプリタのスレッドを `CZ_PRIO_NORMAL` 固定で作るため、LOW のジョブの中に NORMAL のスレッドができ、ベンチの `cz_yield` ごとに 5 ms 渡していた |
+| 修正 | プロセスに属するスレッドが作るスレッドの優先度を生成元の base priority で頭打ちにした（self test 追加）。MicroPython の VM フックは `cz_should_yield()`（上位の優先度が ready か）を見て即座に譲る（これだけでは 13 fps、効いたのは頭打ち）|
+| 修正後 | 同じ忙しいジョブを回したままで 246.1 / 237.1 / 213.6 / 180.8 / 247.3 fps。ジョブなしより速いのは CPU が WFI に入らず V3D 待ちの 1 ms スリープが早く明けるため（V3D 完了を割り込みで待つようにすれば差は消えるはず） |
+| 待機 | `power` の timer wakeups はジョブなし・待ちジョブありとも毎秒約 2 回（ホスト側の手測り） |
+| テスト | strict ビルド、self test PASS（0 failures）、QEMU `-k proc` 4/4・`-k shell` 4/4・`-k ui` 6/6、`-k boot` は update_no_tryboot_fw のみ FAIL（変更前の HEAD でも同じ）、V3D host suite 183/0 |
+| まだ確かめていないこと | ソケットで待っているジョブの kill、SSH 切断後もジョブが残ること（QEMU でのみ確認）、待ち受け電流 |
+
+### run 28（2026-12-21）V3D の完了を割り込みに、レイトレースが絵を出さない不具合の修正、実機検証の一括化
+
+| 項目 | 内容 |
+|---|---|
+| ビルド | 2f8f4a263ea34bb4（割り込み）→ bc387cbba2b81f00（検証ツール）→ **081fca2b8ea74f9d**（深度比較の修正） |
+| 4.0 ms の正体 | `v3d_wait_pass` は 1 ms スリープ → 7 回 yield → 1 ms スリープのあとで初めて完了を見ていた。1 パス最低 2 ms、2 パスで全シーンの GPU 時間が 4.0 ms に張り付いていた |
+| 割り込み化 | GPU IRQ 10 で V3D の割り込みが ARM に届くことを確認（`INTENA` FLDONE/FRDONE、3 フレームで 6 回）。`v3d tri` 4010 us → 122 us（bin 4 us、render 93 us） |
+| 割り込みの副作用 | 割り込みを有効にすると `v3dbench run` 1 回でファームウェアのメールボックスが -110（タイムアウト）になり、再起動まで tryboot が使えなくなった。`v3d irq off`（ポーリング）ならベンチ 3 回の後も正常。同じ割り込み線が VideoCore 側にも届くためと考えている。既定をポーリングに戻し、割り込みは `v3d irq on` で試すときだけにした |
+| ポーリングの改良 | 前回の同種のパスの 7/8 を 1 回で眠り、その後は経過時間の 1/32（10〜500 us）ごとに確認。最初の確認で終わっていたら寝過ごしとみなして予測を捨てる |
+| ベンチ（fps、最終） | Lit Cube 244 → 5476、3x3 Grid 230 → 2274、Torus 195 → 811、Stress Torus 152.9 → 371、QPU Raytrace 246 → 497（GPU 1.9 ms、25.1 MPix/s。割り込みなら 506）。2 周目以降の Lit Cube はレイトレース直後の 1 フレームを寝過ごして 4249 |
+| レイトレースが空 | 画面全体がクリア色 1 色だった。起動後の 1 フレーム目だけは真っ黒で書け、2 フレーム目から何も書かれない。`v3d rtstop` で段ごと・命令ごとに打ち切って調べ、命令ではなく状態の問題と分かった。原因は `depth_test=false` で Configuration Bits の深度比較関数が 0（NEVER）だったこと。シェーダの TLB Z 書き込みで全フラグメントの色が捨てられていた。Mesa の vc4 と同じく ALWAYS（7）にして、球 2 個・影・鏡面反射・市松模様の床が描けた（スクリーンショットで確認） |
+| 検証の一括化 | `tools/czterm.py batch` と実機側の `send`（base64 + SHA-256）を追加。`tests/device/v3d.czb` でインストール込み約 50 秒、確認だけなら 8 コマンド約 10 秒。スクリーンショット 1 枚 約 1 秒（hexdump の約 1/3 の転送量） |
+| 検証 | `tests/device/v3d.czb`（ベンチ 3 回の後のメールボックス確認を含む）PASS 10/10、8.8 秒。`czterm.py update` は tryboot が使えない状態を見ると先に再起動する |
+| テスト | strict ビルド、V3D host suite 183/0 |

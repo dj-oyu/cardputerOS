@@ -1,0 +1,26 @@
+# V3D + 3D Bench on the real device, one connection (about a minute):
+#   python3 tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d [--update build/<task>/kernel8.img]
+# Each command must exit 0; @expect / @reject look at the command just before.
+version
+update status
+@expect tryboot: available
+v3d info
+@expect V3D completion: polling
+v3d tri
+@expect ok=1 .* poll
+v3dbench run
+v3dbench run
+v3dbench run
+@expect Stress Torus +tris=672 +fps= *\d
+@expect QPU Raytrace +RT +fps= *\d
+@reject FAILED
+v3dbench scene 5 40
+@expect : ok tris=
+@shot raytrace.png
+v3dbench scene 4 40
+@expect : ok tris=
+@shot torus.png
+# the firmware mailbox still answers after heavy V3D use (it did not with
+# the V3D interrupt enabled: `v3d irq on`)
+update status
+@expect tryboot: available

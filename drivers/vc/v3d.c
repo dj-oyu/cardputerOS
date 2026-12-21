@@ -65,7 +65,11 @@
 #define  RMBUSY            (1u << 3)
 #define R_BFC           0x00134u
 #define R_RFC           0x00138u
-#define R_INTCTL        0x00030u
+#define R_INTCTL        0x00030u    /* pending bits, write 1 to clear      */
+#define R_INTENA        0x00034u    /* write 1 to enable                   */
+#define R_INTDIS        0x00038u    /* write 1 to disable                  */
+#define  INT_FRDONE        (1u << 0) /* render frame done (last tile EOF)  */
+#define  INT_FLDONE        (1u << 1) /* binner flush done (end of the BCL) */
 #define R_ERRSTAT       0x00f20u
 #define CT_RESET        (1u << 15)
 #define CT_RUN          (1u << 5)   /* V3D_CTRUN: the thread is executing     */
@@ -109,6 +113,11 @@
 
 /* Wait budget for one pass: the engine may wedge, we must never spin forever. */
 #define V3D_WAIT_MS       900u
+/* With the interrupt on, the wait still looks at the hardware this often, so a
+ * lost or unrouted interrupt costs at most this much per pass. */
+#define V3D_IRQ_CHECK_MS  20
+/* Passes that ended while the interrupt never came before we give up on it. */
+#define V3D_IRQ_GIVE_UP   3u
 #define roundup(x,a)    ((((x) + (a) - 1u) / (a)) * (a))
 
 typedef struct {
@@ -139,6 +148,22 @@ static cz_v3d_nv_vertex_t *g_verts;
 static u32  g_verts_cap = 3072;
 static u32  g_frames;
 static u32  g_bcl_len, g_rcl_len;
+
+/* Completion by interrupt: [0] binning (FLDONE), [1] rendering (FRDONE).
+ * Off by default: the V3D interrupt also reaches the VideoCore, and with
+ * FLDONE/FRDONE enabled the firmware's mailbox stops answering (-110) after
+ * a few hundred frames (`v3dbench run`) until the next reboot.  `v3d irq on`
+ * turns it on for experiments. */
+static bool g_irq_on;
+/* Polling: how long the last pass of each kind took, to sleep through most
+ * of the next one in a single wakeup. */
+static u32  g_pass_pred_us[2];
+static u32  g_irq_misses;
+#ifndef CZ_V3D_HOST_TEST
+static cz_sem_t g_pass_sem[2];
+static volatile u64 g_pass_done_us[2];
+static volatile u32 g_irq_count;
+#endif
 
 /* ---- MMIO: real hardware, or the host suite's register model ------------- */
 #ifdef CZ_V3D_HOST_TEST
@@ -373,19 +398,98 @@ static bool pass_finished(bool binning, u32 before)
     return !busy && !(cs & CT_RUN) && !(cs & CT_SEMA) && ca == ea;
 }
 
-static int v3d_wait_pass(bool binning, u32 before)
+#ifndef CZ_V3D_HOST_TEST
+/* Only wakes the waiting thread: the bits are cleared, the time noted. */
+static void v3d_isr(int irq, void *arg)
+{
+    (void)irq; (void)arg;
+    const u32 st = v3d_rd(R_INTCTL) & (INT_FLDONE | INT_FRDONE);
+    v3d_wr(R_INTCTL, st);
+    const u64 now = cz_time_us();
+    g_irq_count++;
+    if (st & INT_FLDONE) {
+        g_pass_done_us[0] = now;
+        cz_sem_post(&g_pass_sem[0]);
+    }
+    if (st & INT_FRDONE) {
+        g_pass_done_us[1] = now;
+        cz_sem_post(&g_pass_sem[1]);
+    }
+}
+#endif
+
+/* Before a pass: no stale pending bit or semaphore count from an earlier one. */
+static void v3d_arm_pass(bool binning)
+{
+#ifndef CZ_V3D_HOST_TEST
+    if (!g_irq_on)
+        return;
+    cz_sem_t *s = &g_pass_sem[binning ? 0 : 1];
+    v3d_wr(R_INTCTL, binning ? INT_FLDONE : INT_FRDONE);
+    v3d_dsb();
+    while (cz_sem_wait(s, 0) == 0) {
+    }
+#else
+    (void)binning;
+#endif
+}
+
+/* Waits for one pass; *pass_us gets the time from t_start to its completion. */
+static int v3d_wait_pass(bool binning, u32 before, u64 t_start, u32 *pass_us)
 {
     const u64 dl = cz_time_ms() + V3D_WAIT_MS;
-    u32 spins = 0;
-    while (cz_time_ms() < dl) {
-        /* Let the engine actually start before judging an idle picture. */
-        if (spins > 8u && pass_finished(binning, before))
-            return 0;
-        if ((spins++ & 7u) == 0u)
-            cz_sleep_us(1000u);
-        else
-            cz_yield();
+#ifndef CZ_V3D_HOST_TEST
+    if (g_irq_on) {
+        const int k = binning ? 0 : 1;
+        while (cz_time_ms() < dl) {
+            if (cz_sem_wait(&g_pass_sem[k], V3D_IRQ_CHECK_MS) == 0) {
+                *pass_us = (u32)(g_pass_done_us[k] - t_start);
+                g_stats.irq = true;
+                return 0;
+            }
+            if (pass_finished(binning, before)) {
+                /* done, but no interrupt: not routed to the ARM after all? */
+                if (g_irq_count == 0u && ++g_irq_misses >= V3D_IRQ_GIVE_UP) {
+                    CZ_LOGW("v3d", "no V3D interrupt seen: completion by polling");
+                    v3d_wr(R_INTDIS, INT_FLDONE | INT_FRDONE);
+                    g_irq_on = false;
+                    g_info.irq = false;
+                }
+                *pass_us = (u32)(cz_time_us() - t_start);
+                return 0;
+            }
+        }
+        goto timeout;
     }
+#endif
+    /* Polling: sleep through 7/8 of what the last pass of this kind took in
+     * one go, then look again after 1/32 of the time spent so far (10..500
+     * us): a few wakeups per pass, never a busy spin.  A pass that was
+     * already done at the first look may have been overslept (a lighter
+     * scene follows a heavy one), so the guess is dropped and the next pass
+     * is measured from the start; otherwise it becomes the time measured.  The frame counter counts from the start; the
+     * idle-engine picture only after 200 us, once the engine has surely
+     * picked the list up. */
+    u32 *pred = &g_pass_pred_us[binning ? 0 : 1];
+    const u32 first = *pred - *pred / 8u;
+    bool slept = false;
+    if (first > 20u) {
+        cz_sleep_us(first);
+        slept = true;
+    }
+    for (bool first_look = true; cz_time_ms() < dl; first_look = false) {
+        const u64 el = cz_time_us() - t_start;
+        if (pass_counter(binning) != before || (el > 200u && pass_finished(binning, before))) {
+            *pass_us = (u32)(cz_time_us() - t_start);
+            *pred = (slept && first_look) ? 0u : *pass_us;
+            return 0;
+        }
+        u64 step = el / 32u;
+        cz_sleep_us(step < 10u ? 10u : step > 500u ? 500u : step);
+    }
+#ifndef CZ_V3D_HOST_TEST
+timeout:
+#endif
     CZ_LOGE("v3d", "%s timeout: CT%uCS=0x%x PCS=0x%x ERRSTAT=0x%x CA=%x EA=%x",
             binning ? "bin" : "render", binning ? 0u : 1u,
             v3d_rd(binning ? R_CT0CS : R_CT1CS), v3d_rd(R_PCS),
@@ -450,7 +554,11 @@ static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     u32 cb0 = 1u << 0;
     if (!f->cull_back)
         cb0 |= 1u << 1;
-    u32 cb1 = f->depth_test ? ((1u << 7) | (3u << 4)) : 0u;
+    /* Without a depth test the compare function must be ALWAYS (7), as Mesa's
+     * vc4 sets it: 0 is NEVER, and the shader's TLB Z write then drops every
+     * fragment's colour (seen on the device: the full-screen raytrace quad
+     * stored only the clear colour). */
+    u32 cb1 = f->depth_test ? ((1u << 7) | (3u << 4)) : (7u << 4);
     u8 *cb = cl_pkt(cl, PK_CONFIG_BITS, 3);
     cl_p8(cb, 0, (u8)cb0);
     cl_p8(cb, 1, (u8)cb1);
@@ -598,7 +706,16 @@ int cz_v3d_init(void)
         return -CZ_ENODEV;
     }
     v3d_wr(R_L2CACTL, L2CENA);
-    v3d_wr(R_INTCTL, ~0u);            /* mask all V3D interrupts (no handler) */
+    v3d_wr(R_INTDIS, ~0u);            /* all V3D interrupts off ...          */
+    v3d_wr(R_INTCTL, ~0u);            /* ... and none pending                */
+#ifndef CZ_V3D_HOST_TEST
+    /* The handler is registered, but FLDONE/FRDONE stay disabled (see
+     * g_irq_on): passes end by polling unless `v3d irq on`. */
+    cz_sem_init(&g_pass_sem[0], 0);
+    cz_sem_init(&g_pass_sem[1], 0);
+    (void)cz_irq_register(CZ_IRQ_V3D, v3d_isr, NULL);   /* enabled by cz_v3d_set_irq */
+#endif
+    g_info.irq = g_irq_on;
     CZ_LOGI("v3d", "V3D %u rev %u: %u slices x %u QPU (%u total), %u TMU/slice",
             g_info.ver, g_info.rev, g_info.slices, g_info.qpus_per_slice,
             g_info.qpus_total, g_info.tmus_per_slice);
@@ -607,10 +724,56 @@ int cz_v3d_init(void)
     return rc ? rc : 0;
 }
 
+int cz_v3d_set_irq(bool on)
+{
+    int rc = cz_v3d_init();
+    if (rc < 0)
+        return rc;
+#ifndef CZ_V3D_HOST_TEST
+    if (on) {
+        v3d_wr(R_INTCTL, INT_FLDONE | INT_FRDONE);
+        v3d_wr(R_INTENA, INT_FLDONE | INT_FRDONE);
+    } else {
+        v3d_wr(R_INTDIS, INT_FLDONE | INT_FRDONE);
+    }
+    v3d_dsb();
+    g_irq_on = on;
+#else
+    g_irq_on = false;
+#endif
+    g_info.irq = g_irq_on;
+    return 0;
+}
+
+int cz_v3d_raytrace_debug_stop(u32 stop)
+{
+    int rc = v3d_ensure_memory();
+    if (rc < 0)
+        return rc;
+    if (stop >= 100u && stop < 100u + V3D_FS_RAYTRACE_MAX_WORDS - 16u) {
+        /* the first (stop - 100) words of the full program, then magenta */
+        const u32 full = v3d_fs_raytrace_build(g_fs_raytrace);
+        qpu_asm_t A = { g_fs_raytrace, stop - 100u, V3D_FS_RAYTRACE_MAX_WORDS, -1, -1, 0 };
+        if (A.n > full)
+            A.n = full;
+        g_fs_raytrace_words = qa_debug_end(&A);
+    } else {
+        g_fs_raytrace_words = v3d_fs_raytrace_build_upto(g_fs_raytrace, stop);
+    }
+    cz_dcache_clean_invalidate(g_fs_raytrace, V3D_FS_RAYTRACE_MAX_WORDS * sizeof(u64));
+    return (int)g_fs_raytrace_words;
+}
+
 const char *cz_v3d_last_stage(void) { return g_last_stage ? g_last_stage : ""; }
 
 bool cz_v3d_available(void) { return g_inited && g_info.present; }
-const cz_v3d_info_t *cz_v3d_get_info(void) { return &g_info; }
+const cz_v3d_info_t *cz_v3d_get_info(void)
+{
+#ifndef CZ_V3D_HOST_TEST
+    g_info.irqs = g_irq_count;
+#endif
+    return &g_info;
+}
 bool cz_v3d_last_stats(cz_v3d_stats_t *out)
 {
     if (!g_have_stats)
@@ -658,19 +821,24 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     v3d_build_bcl(&bcl, f, tiles_x, tiles_y);
     v3d_build_rcl(&rcl, f, tiles_x, tiles_y);
 
+    g_stats.irq = false;
     const u64 t0 = cz_time_us();
     const u32 bfc0 = pass_counter(true);
     v3d_flush_caches();
+    v3d_arm_pass(true);
     v3d_dsb();
+    const u64 tb = cz_time_us();
     v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
-    rc = v3d_wait_pass(true, bfc0);
+    rc = v3d_wait_pass(true, bfc0, tb, &g_stats.bin_us);
     if (rc < 0) { g_last_stage = "bin"; return rc; }
 
     const u32 rfc0 = pass_counter(false);
     v3d_flush_caches();
+    v3d_arm_pass(false);
     v3d_dsb();
+    const u64 tr = cz_time_us();
     v3d_start_pass(false, V3D_BUS(g_rcl), V3D_BUS(g_rcl) + rcl.pos);
-    rc = v3d_wait_pass(false, rfc0);
+    rc = v3d_wait_pass(false, rfc0, tr, &g_stats.render_us);
     if (rc < 0) { g_last_stage = "render"; return rc; }
 
     /* The renderer's tile stores are visible to the CPU after this barrier. */

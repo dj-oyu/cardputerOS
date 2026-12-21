@@ -84,6 +84,15 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d info`: enables QPU, prints `V3D_IDENT0/1/2` (magic `'V3D'`, slices, QPUs, TMUs) and V3D status.
 - `v3d tri`: submits a minimal HW-rendered Gouraud triangle via `cz_v3d_submit_frame()`, checks non-zero RGB565 output pixels, prints frame time (us) & pixel count, and optionally displays on LCD.
 - `v3d gltest`: renders a 3D lit rotating cube through **TinyGL Option A (`glMatrixMode` / `glFrustum` / `glRotatef` / `glBegin(GL_TRIANGLES)` / `glEnd`) → V3D HW**, verifies non-zero pixels & frame time, and displays on LCD.
+- `v3d irq on|off`: pass completion by interrupt or by polling (default off: see section 5).
+- `v3d rtstop <k>`: bring-up. Rebuilds the raytrace shader so that it ends before stage `k` (2..11),
+  or after the first `k - 100` instructions when `k >= 100`, with a constant magenta, so you can find
+  where its TLB writes stop landing. `v3d rtstop 99` restores the full shader.
+- `v3dbench scene <1-5> [angle]`: draws one frame of a bench scene on the screen and prints `px=`
+  (pixels that differ from the clear colour), the submit time and each pass's time.
+- **On the device**: `tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d [--update IMG]`
+  runs info, tri, the bench, two scene screenshots and the firmware mailbox check over one
+  connection in about 10 s (about 50 s with the install).
 - **Formal verification**: `formal/cbmc_v3d_cl.c` verifies BCL/RCL buffer bounds, tile count arithmetic, and `CZ_DMA_BUS` address invariants with CBMC (`formal/run.sh`).
 
 ---
@@ -113,5 +122,21 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
 * `ERRSTAT=0x00001000` (bit 12, "VCDI" in the hermanvg map) stays asserted through successful frames
   on this chip; no reference we have documents its meaning.  Each frame reports it (`err=`) instead
   of treating it as a failure.
+* **Waiting for a pass.** Until 2026-12-21 the wait's first look at the hardware came after two
+  1 ms sleeps, so every frame took at least 4.0 ms whatever the GPU did. It now sleeps through 7/8
+  of what the last pass of the same kind took, then looks again after 1/32 of the time spent so far
+  (10..500 us); a pass found already done at the first look drops the guess, so the next one is
+  measured from the start. A few wakeups per pass, no busy spin.
+* **The V3D interrupt is off by default.** It does reach the ARM (GPU IRQ 10, `CZ_IRQ_V3D`;
+  `INTENA` FLDONE ends the binning list, FRDONE the render list, as in Linux `vc4_irq.c`), and it
+  was 2% faster on the raytrace (506 vs 497 fps). But the same line reaches the VideoCore: with
+  FLDONE/FRDONE enabled, one `v3dbench run` (a few hundred frames) left the firmware mailbox timing
+  out (`-110`) until the next reboot, so `update status` lost tryboot. With polling, three runs in a
+  row leave it answering. `v3d irq on|off` switches at run time for experiments; `v3d info`
+  prints `completion: polling|interrupt (N interrupts)`.
+* **Without a depth test the compare function must be ALWAYS.** The configuration bits had 0
+  (NEVER) when `depth_test` was false; the fragment shader's TLB Z write then threw every colour
+  away, so the raytrace scene stored only the clear colour (after the first frame of a boot,
+  which came out black). The bench measured an empty screen until this was fixed.
 * `v3d dump` prints both control lists' wire bytes and bus ranges plus the tile memory layout, which
   is how the stall offsets above were measured.

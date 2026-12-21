@@ -232,6 +232,8 @@ v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
+v3dbench run            # the 5-scene benchmark (also the "V3D 3D Bench" app)
+v3dbench scene 5 40     # one frame of scene 5 at angle 40 on the screen
 ```
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use

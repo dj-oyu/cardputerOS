@@ -229,6 +229,7 @@ void cz_timer_stop(cz_timer_t *t);
 #define CZ_IRQ_SYSTIMER1   1
 #define CZ_IRQ_SYSTIMER3   3
 #define CZ_IRQ_USB         9
+#define CZ_IRQ_V3D         10           /* VideoCore IV 3D (FLDONE/FRDONE)  */
 #define CZ_IRQ_DMA(n)      (16 + (n))   /* DMA ch 0-10 own IRQs 16-26; ch 11-14 share IRQ 27; 28 = all channels */
 #define CZ_IRQ_AUX         29           /* mini UART / aux SPI */
 #define CZ_IRQ_I2C         53

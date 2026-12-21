@@ -203,7 +203,7 @@ static bool tryboot_supported(char *why, size_t n)
         u32 v = 0;
         int r = cz_mbox_call_tag(MBOX_GET_REBOOT_FLAGS, &v, 0, sizeof(v));
         if (r < (int)sizeof(v)) {
-            snprintf(why, n, "firmware has no reboot flags (update it)");
+            snprintf(why, n, "firmware has no reboot flags (update it) [mbox %d]", r);
             return false;
         }
         return true;

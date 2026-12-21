@@ -17,6 +17,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define BENCH_W        CZ_LCD_WIDTH
 #define BENCH_H        CZ_UI_APP_H
@@ -514,8 +515,51 @@ static int cmd_v3dbench(cz_tty_t *tty, int argc, char **argv)
         cz_gl_destroy(ctx);
         return 0;
     }
-    cz_tty_printf(tty, "usage: v3dbench [open | run]\n");
+    if (strcmp(sub, "scene") == 0 && argc > 2) {
+        /* one frame of scene N (1..5) on the screen, as the live view draws it */
+        const int scene = atoi(argv[2]) - 1;
+        const float ang = argc > 3 ? (float)atoi(argv[3]) : 25.0f;
+        if (scene < 0 || scene >= BENCH_SCENES)
+            return 2;
+        if (cz_v3d_init() < 0) {
+            cz_tty_printf(tty, "v3dbench: no V3D hardware\n");
+            return 1;
+        }
+        cz_gl_ctx_t *ctx = bench_create_ctx();
+        if (!ctx) return 1;
+        u16 *rt_out = cz_dma_alloc((size_t)BENCH_W * BENCH_H * 2u, 64);
+        if (!rt_out) {
+            cz_gl_destroy(ctx);
+            return 1;
+        }
+        const float dist = (scene == 1) ? 5.2f : 3.9f;
+        const u16 *fb = rt_out;
+        u32 tris = 2u;
+        int r;
+        if (scene == SCENE_RAYTRACE) {
+            r = submit_raytrace_frame(rt_out, ang, dist);
+        } else {
+            setup_scene_frame(ctx, scene, ang, dist);
+            r = cz_gl_end_frame(ctx, NULL);
+            fb = cz_gl_output(ctx);
+            tris = cz_gl_triangles_last(ctx);
+        }
+        cz_v3d_stats_t st = {0};
+        (void)cz_v3d_last_stats(&st);
+        if (r >= 0)                   /* cz_gl_end_frame: triangles drawn */
+            draw_live_hud(fb, scene, tris, (u32)st.us, 0u, true);
+        const u32 px = r >= 0 ? cz_v3d_count_pixels(fb, BENCH_W, BENCH_H,
+                                                     scene == SCENE_RAYTRACE ? CZ_RGB(10, 14, 24) : 0u) : 0u;
+        cz_tty_printf(tty, "v3dbench scene %d: %s tris=%u px=%u us=%llu bin=%u render=%u\n", scene + 1,
+                      r >= 0 ? "ok" : "FAILED", tris, px, (unsigned long long)st.us,
+                      st.bin_us, st.render_us);
+        cz_dma_free(rt_out);
+        cz_gl_destroy(ctx);
+        return r >= 0 ? 0 : 1;
+    }
+    cz_tty_printf(tty, "usage: v3dbench [open | run | scene <1-5> [angle]]\n");
     return 2;
 }
 
-CZ_SHELL_CMD(v3dbench, "v3dbench [open | run] - VideoCore IV V3D + TinyGL 3D benchmark", cmd_v3dbench);
+CZ_SHELL_CMD(v3dbench, "v3dbench [open | run | scene <1-5> [angle]] - VideoCore IV V3D + TinyGL 3D benchmark",
+             cmd_v3dbench);
