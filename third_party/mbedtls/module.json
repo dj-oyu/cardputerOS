@@ -32,10 +32,14 @@
         "library/pem.c",
         "library/x509.c",
         "library/x509_crt.c",
+        "library/x509_crl.c",
         "library/ssl_tls.c",
         "library/ssl_msg.c",
         "library/ssl_ciphersuites.c",
         "library/ssl_tls12_client.c",
+        "library/ssl_tls12_server.c",
+        "library/rsa.c",
+        "library/rsa_alt_helpers.c",
         "library/ssl_client.c"
     ]
 }

@@ -63,11 +63,15 @@ Both were found by `tests/host/tailscale/run.sh`, not by reading:
 
 ## Configuration of the vendored Mbed TLS
 
-`third_party/mbedtls/cz/mbedtls_config_cz.h` is a PSA-free **TLS 1.2 client**:
+Without CZ_NODE, `third_party/mbedtls/cz/mbedtls_config_cz.h` is a PSA-free **TLS 1.2 client**:
 ECDHE (X25519 and P-256/P-384), ChaCha20-Poly1305, AES-GCM/CBC+HMAC, SHA-256/384/512,
 X.509 with PEM CA bundles, SNI, no server code, no entropy module — randomness
 arrives through `mbedtls_ssl_conf_rng()`/`mbedtls_ctr_drbg_seed()` bound to
 `cz_random_bytes()`.
+
+CZ_NODE builds extend the shared configuration with TLS 1.2 server
+support, RSA signatures, X.509 date checks using the wall clock and CRLs.
+The JS runtime owns its own credentials, callbacks and connections.
 
 TLS 1.3 was measured as unavailable without the PSA core: `ssl_tls13_keys.c` calls
 `psa_key_derivation_*`/`psa_import_key()` unconditionally, which would drag in

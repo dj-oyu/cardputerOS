@@ -71,7 +71,21 @@
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
-/* #define MBEDTLS_SSL_SRV_C          -- left undefined => client only */
+#ifdef CZ_NODE
+#define MBEDTLS_HAVE_TIME
+#define MBEDTLS_HAVE_TIME_DATE
+#define MBEDTLS_PLATFORM_C
+#define MBEDTLS_PLATFORM_MS_TIME_ALT
+#define MBEDTLS_SSL_SRV_C
+#define MBEDTLS_X509_CRL_PARSE_C
+#define MBEDTLS_SHA384_C
+#define MBEDTLS_ECP_DP_SECP521R1_ENABLED
+#define MBEDTLS_RSA_C
+#define MBEDTLS_PKCS1_V15
+#define MBEDTLS_PKCS1_V21
+#define MBEDTLS_X509_RSASSA_PSS_SUPPORT
+#define MBEDTLS_KEY_EXCHANGE_ECDHE_RSA_ENABLED
+#endif
 #define MBEDTLS_SSL_SERVER_NAME_INDICATION
 #define MBEDTLS_SSL_ENCRYPT_THEN_MAC
 #define MBEDTLS_SSL_RENEGOTIATION     /* re-handshake on long-lived sessions */
@@ -87,7 +101,7 @@
 /* Keep peer certificate for hostname verification after the handshake. */
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 
-/* No wall clock: MBEDTLS_HAVE_TIME / HAVE_TIME_DATE stay undefined, so no
+/* Without CZ_NODE, MBEDTLS_HAVE_TIME / HAVE_TIME_DATE stay undefined, so no
  * time()/gettimeofday() reference and certificate validity dates are not
  * checked in library code. net/tailscale checks them against the RTC if it
  * has one (cz_rtc_now). */

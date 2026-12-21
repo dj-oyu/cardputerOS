@@ -158,8 +158,54 @@ server.listen(8080, "127.0.0.1", () => console.log("Ready"));
 
 Data events deliver Uint8Array chunks. Use `setEncoding("utf8")` to receive
 text across segment boundaries. Keep each write buffer intact until the
-write callback. CommonJS, packages, filesystem APIs, HTTP, TLS and UDP
-bindings are still pending.
+write callback. CommonJS, packages, filesystem APIs and UDP bindings
+are still pending.
+
+### HTTP, HTTPS and TLS
+
+`node:http` and `node:https` expose `get`, `request` and `createServer`.
+They handle one HTTP/1.x exchange per connection, with Content-Length or
+chunked bodies. Incoming headers are limited to 16 KiB. There is no connection
+pool, automatic redirect handling, HTTP/2 or WebSocket upgrade.
+
+```js
+import https from "node:https";
+https.get("https://localhost:8443/status", res => {
+    console.log(res.statusCode);
+    res.setEncoding("utf8");
+    res.on("data", text => console.log(text));
+}).on("error", err => console.error(err.code));
+```
+
+`node:tls` provides `connect` and `createServer` using TLS 1.2. Set the clock
+before connecting. Clients require a trusted chain, matching hostname and valid
+dates. To connect by IP to a named service, set `servername` to the intended DNS
+name. A per-connection `ca` PEM string replaces the default roots.
+
+Keep these files under `/sd/tools/node/` on a trusted SD card.
+
+| File | Use |
+|---|---|
+| `ca.pem` | Client roots. See [preparation](modules/apps.md#preparing-tls-files). |
+| `ca.crl` | Optional PEM certificate revocation list for the relevant issuer. |
+| `server.pem` | Server certificate followed by intermediates. |
+| `server.key` | Matching unencrypted PEM private key. Keep it private. |
+
+Pass `{}` to `https.createServer({}, handler)` or `tls.createServer({}, handler)`
+to use SD credentials. Passing both `cert` and `key` as PEM strings fixes the
+credentials for that server instance. Each file is limited to 1 MiB.
+
+Stage replacement files under temporary names and verify their provenance
+before renaming them into place. New handshakes read the current files, even
+when file sizes and timestamps match. A missing or invalid CA bundle fails
+the default client handshake. A mismatched key pair fails server setup, so
+pause new accepts during a key change if interruptions matter. Existing
+connections retain the credentials already negotiated. Close them explicitly
+when distrust must take effect immediately.
+
+Update the issuer's CRL separately when a leaf certificate is revoked.
+There is no automatic CRL download or OCSP. Without a matching CRL, chain,
+name and date checks alone do not establish revocation status.
 
 ## TypeScript
 

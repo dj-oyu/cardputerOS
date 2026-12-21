@@ -131,6 +131,9 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
     else if (!strcmp(name, "node:process")) path = NODE_DIR "process.js";
     else if (!strcmp(name, "node:net")) path = NODE_DIR "net.js";
     else if (!strcmp(name, "node:dns/promises")) path = NODE_DIR "dns.js";
+    else if (!strcmp(name, "node:tls")) path = NODE_DIR "tls.js";
+    else if (!strcmp(name, "node:http")) path = NODE_DIR "http.js";
+    else if (!strcmp(name, "node:https")) path = NODE_DIR "https.js";
     JSValue v = eval_file(ctx, path, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(v)) return NULL;
     JSModuleDef *module = JS_VALUE_GET_PTR(v);

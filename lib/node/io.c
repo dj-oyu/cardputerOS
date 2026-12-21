@@ -5,6 +5,7 @@
 /* All handles belong to one VM. No JS values cross the network callbacks. */
 static void drop(node_io_t *io, endpoint_t *e, bool abort)
 {
+    if (e->tls) node_tls_free(e->tls);
     if (e->resolving) cz_dns_finish(e->ticket, NULL);
     if (e->sock) {
         cz_sock_set_notify(e->sock, NULL);
@@ -21,6 +22,7 @@ void node_io_close(node_io_t *io)
         endpoint_t *e = &io->slots[i];
         if (e->resolving || e->sock) drop(io, e, true);
     }
+    node_tls_roots_free(io);
 }
 
 static int open_endpoint(node_io_t *io, const char *host, int port, cz_sock_t *listener, bool listen)
@@ -154,15 +156,30 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         }
     } else if (!strcmp(op, "status")) rc = connected(io, e);
     else if (!e->sock) rc = -CZ_EAGAIN;
+    else if ((!strcmp(op, "tlsClient") || !strcmp(op, "tlsServer")) && argc == 4 &&
+             JS_IsString(args[2]) && (JS_IsString(args[3]) || JS_IsUndefined(args[3]))) {
+        size_t alen, blen;
+        const char *a = JS_ToCStringLen(ctx, &alen, args[2]);
+        if (!a) goto out;
+        const char *b = JS_IsUndefined(args[3]) ? NULL : JS_ToCStringLen(ctx, &blen, args[3]);
+        if (!b && !JS_IsUndefined(args[3])) {
+            JS_FreeCString(ctx, a);
+            goto out;
+        }
+        if (alen == strlen(a) && (!b || blen == strlen(b)))
+            rc = node_tls_start(io, e, !strcmp(op, "tlsServer"), a, b);
+        JS_FreeCString(ctx, a);
+        JS_FreeCString(ctx, b);
+    } else if (!strcmp(op, "handshake") && e->tls) rc = node_tls_step(e);
     else if (!strcmp(op, "port")) {
         u16 port;
         rc = cz_sock_local(e->sock, NULL, &port);
         if (!rc) rc = port;
     } else if (!strcmp(op, "accept")) rc = open_endpoint(io, NULL, 0, e->sock, false);
-    else if (!strcmp(op, "end")) rc = cz_sock_shutdown(e->sock);
+    else if (!strcmp(op, "end")) rc = e->tls ? node_tls_end(e->tls) : cz_sock_shutdown(e->sock);
     else if (!strcmp(op, "read")) {
         u8 buf[4096];
-        rc = cz_sock_read(e->sock, buf, sizeof(buf), 0);
+        rc = e->tls ? node_tls_read(e->tls, buf, sizeof(buf)) : cz_sock_read(e->sock, buf, sizeof(buf), 0);
         if (rc > 0) {
             result = JS_NewUint8ArrayCopy(ctx, buf, rc);
             goto out;
@@ -177,7 +194,8 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         if (JS_ToUint32(ctx, &offset, args[3])) goto out;
         u8 *p = JS_GetUint8Array(ctx, &n, args[2]);
         if (!p) goto out;
-        if (offset < n) rc = cz_sock_try_write(e->sock, p + offset, n - offset);
+        if (offset < n) rc = e->tls ? node_tls_write(e->tls, p + offset, n - offset)
+                                    : cz_sock_try_write(e->sock, p + offset, n - offset);
         if (rc == -CZ_EAGAIN) rc = 0;
     }
 number:

@@ -102,7 +102,9 @@ a pattern until the peer closes; throughput from a PC).
   poll), sshd banner through the forward.
 
 ## Limitations / TODO
-* IPv4 only (lwIP IPv6 is vendored but disabled). No TLS (`http` is plain HTTP).
+* IPv4 only (lwIP IPv6 is vendored but disabled). The shell `http` command is
+  plain HTTP. The optional [JS runtime](apps.md#preparing-tls-files) provides
+  TLS and HTTPS over the same event-driven socket API.
 * PV RX latency is bounded by the 10 ms PV poll (no doorbell in the ABI): ~1.3 MB/s
   downloads, ~7-10 ms ping to the gateway.
 * UDP socket queue (32) and IRQ RX ring (16 frames) drop on overflow (counted).

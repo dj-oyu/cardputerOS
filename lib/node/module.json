@@ -1,1 +1,5 @@
-{"generate":"tools/quickjs.py"}
+{
+    "generate": "tools/quickjs.py",
+    "include": ["third_party/mbedtls/include"],
+    "cflags": ["-DMBEDTLS_CONFIG_FILE=\"mbedtls_config_cz.h\"", "-Ithird_party/mbedtls/cz"]
+}

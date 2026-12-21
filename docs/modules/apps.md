@@ -44,6 +44,34 @@ and other tasks are outside the guarantee of either check. This snapshot
 does not reserve RAM or isolate programs. `CZ_NODE_TRACE` reports the VM
 counter before teardown, backing peak and remaining bytes after teardown.
 
+### Preparing TLS files
+
+Public roots are optional SD data. Download a dated bundle from
+[curl CA Extract](https://curl.se/docs/caextract.html) and verify its digest.
+The helper pins the example below, filters unsupported signature hashes and
+stages the result outside the source tree. For a newer release supply its
+published hash with `--sha256`. The bundle uses MPL 2.0 and does not include
+all browser trust constraints. Keep the bundle and private keys out of Git.
+Python `cryptography` is needed on the build host for preparation and tests.
+
+```sh
+curl -fL https://curl.se/ca/cacert-2026-12-03.pem -o build/node/cacert-2026-12-03.pem
+python3 lib/node/ca.py build/node/cacert-2026-12-03.pem build/node/tools/node/ca.pem
+python3 tests/integration/node_tls.py -B build/node --public-bundle build/node/tools/node/ca.pem
+python3 tests/integration/node_tls.py -B build/ts --typescript
+```
+
+Copy the resulting `ca.pem` next to the SD scripts. The test generates
+disposable credentials on a separate virtual card. It checks TLS failures,
+CA and CRL changes, server renewal and simultaneous HTTP and HTTPS I/O.
+
+One cooperative loader per running VM services pending credential reads.
+It signals the same semaphore as TCP. The VM performs one handshake step
+per turn and waits for readiness on WANT_READ or WANT_WRITE. Unchanged
+default roots share a parsed store keyed by SHA-256. Old references survive
+until their connections close. TLS and file allocations use the native heap
+outside the JS limit. The SD scripts and the card are trusted.
+
 ## TypeScript on SD
 
 The optional `CZ_TYPESCRIPT` build links the QuickJS-NG execution core and
