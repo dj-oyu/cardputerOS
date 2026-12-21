@@ -792,6 +792,38 @@ static void test_wallpaper(void)
     ui_wallpaper_free(&wp);
 }
 
+/* the 4:3 path (1.5 on 1080p: 2560x1440 -> 1920x1080) gives the generic
+ * loop's pixels bit for bit, for the whole screen and for odd rectangles */
+static void test_scaler43(void)
+{
+    enum { OW = 1920, OH = 120, IW = 2560, IH = 160 };
+    static u16 src[IW * IH], a[OW * OH], b[OW * OH];
+    static ui_taps_t tx[OW], ty[OH];
+    CHECK(ui_scaler_taps(tx, OW, IW) == 0 && ui_scaler_taps(ty, OH, IH) == 0);
+    u32 seed = 12345;
+    for (int i = 0; i < IW * IH; i++) {
+        seed = seed * 1103515245u + 12345u;
+        src[i] = (u16)(seed >> 16);
+    }
+    for (int y = 0; y < 40; y++)                     /* a smooth ramp too: the dither matters there */
+        for (int x = 0; x < IW; x++)
+            src[y * IW + x] = (u16)(((x * 31 / IW) << 11) | ((x * 63 / IW) << 5) | (y * 31 / 40));
+    memset(a, 0x55, sizeof a);
+    memset(b, 0x55, sizeof b);
+    ui_scaler_rect(src, IW, a, OW, tx, ty, 0, 0, OW, OH);
+    ui_scaler_rect_ref(src, IW, b, OW, tx, ty, 0, 0, OW, OH);
+    CHECK(!memcmp(a, b, sizeof a));
+    static const int r[][4] = { { 1, 1, 50, 7 }, { 2, 3, 1919, 119 }, { 100, 10, 101, 11 }, { 30, 0, 1890, 1 },
+                                { 1897, 5, 1920, 120 }, { 4, 9, 29, 33 }, { 0, 59, 1920, 61 } };
+    for (unsigned k = 0; k < sizeof r / sizeof r[0]; k++) {
+        memset(a, 0x55, sizeof a);
+        memset(b, 0x55, sizeof b);
+        ui_scaler_rect(src, IW, a, OW, tx, ty, r[k][0], r[k][1], r[k][2], r[k][3]);
+        ui_scaler_rect_ref(src, IW, b, OW, tx, ty, r[k][0], r[k][1], r[k][2], r[k][3]);
+        CHECK(!memcmp(a, b, sizeof a));            /* also: nothing outside the rectangle */
+    }
+}
+
 /* shrinking the desktop for fractional scales (gui/ui/scaler.c) */
 static void test_scaler(void)
 {
@@ -867,6 +899,7 @@ static void test_scaler(void)
     CHECK(!memcmp(a, b, sizeof a));
     ui_scaler_span(IW, OW, 0, IW, &x0, &x1);
     CHECK(x0 == 0 && x1 == OW);
+    test_scaler43();
 }
 
 int main(void)

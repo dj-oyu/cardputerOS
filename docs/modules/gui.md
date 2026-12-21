@@ -141,6 +141,9 @@ window, all at the same time.
   monitor's size, so the HDMI bandwidth is that of 1x or 2x. The cost is memory (the large buffer comes
   from the heap: 7 MiB at 1.5x, 10.1 MiB at 1.25x) and the shrink: on the device a focus change
   (about 150k window pixels) composes in 9.2 ms at 1.5x and 10.9 ms at 1.25x, against 1.2 ms at 2x.
+  1.5x on a 1080p or 4K monitor is an exact 4:3 shrink (weights in quarters), which a NEON path does
+  bit for bit like the generic loop (the host test compares them): 2.3 times faster on the device
+  (1920x1080 in 68 ms instead of 154 ms at 1 GHz; `wm bench`), 5.5 times on the Mac.
   On battery, 1.5x idle draws the same as 2x (within 1 mA); a window moved twice a second costs about
   2 mA more than at 2x.
   Low-res mode does not apply. The mouse moves by monitor pixels at every scale (relative motion is
@@ -176,12 +179,38 @@ window, all at the same time.
   ProggyClean font and shows the very pixels the app draws without HDMI (not a scaled-down copy
   of the FreeType window). `wm.lcd=0`: no shadows; the LCD shows a static "Desktop on HDMI" card
   and is not redrawn (less SPI traffic).
-* **Compositor.** Software, damage-driven, into one RGB565 scan-out buffer (`cz_hdmi_alloc`, cacheable;
-  the rows drawn are cleaned from the data cache). Windows draw into their own surfaces (`present`
-  hook); a present composes only the damaged rectangle: it starts at the topmost window whose client
-  covers it (nothing below is touched), copies rows with `memcpy`, then draws frames, the task bar and
-  the menu where they intersect. Nothing runs while nothing changes: no timer, no vsync interrupt. The
-  clock in the tray repaints once a minute through the status poll the UI already does.
+* **Compositor.** Software and damage-driven. Windows draw into their own surfaces (`present` hook); a
+  present, a cursor move or a window move only marks a rectangle as damaged (`compose()`: up to 8
+  rectangles, overlapping or touching ones merge) and wakes the compositor thread "wmdraw". That
+  thread draws a **frame**: every damaged rectangle, starting at the topmost window whose client
+  covers it (nothing below is touched), rows copied with `memcpy`, then frames, the task bar, the
+  menu and the cursor where they intersect; a fractional scale then shrinks it (above). Many changes
+  between two frames cost one frame: a drag no longer redraws once per mouse report.
+  * **Frames, not more than the monitor shows.** A frame starts at most once per refresh (16.7 ms at
+    60 Hz), as soon as there is damage. Nothing runs while nothing changes: no timer, no vsync
+    interrupt. The clock in the tray repaints once a minute through the status poll the UI already
+    does.
+  * **No tearing.** On the device there are three scan-out buffers (`wm.buffers`, 1 to 3; 12 MiB at
+    1080p). A frame goes into one the monitor does not read: first the rectangles the last two
+    frames changed are copied into it from the shown one, then the new damage is drawn, then the
+    plane is pointed at it (SET_PLANE, about 30 us; the firmware takes it at the next vertical
+    blank). A buffer is drawn into again only a refresh after it stopped being shown. With one
+    buffer (QEMU's frame buffer, or `wm.buffers=1`) frames are drawn into the shown picture, and a
+    moving window can tear: on the device a capture of a drag at 1.5x showed torn windows with one
+    buffer and none with two or three.
+  * **The mouse keeps moving.** The compositor runs at normal priority and yields after every band
+    of about 48k pixels (at most 1.9 ms on the device), so the USB host's worker keeps polling the
+    mouse while a large frame is drawn (the pointer thread, at high priority, only marks damage).
+    wm_mx is held for the whole frame: whoever changes the desktop waits for it.
+  * **CPU.** A frame that takes more than 3 ms asks the power manager for 300 ms at full clock
+    (`cz_pm_request_boost`), so a drag runs at 1 GHz from its first frame instead of after the
+    governor's next sample.
+  * Measured on the device (1.5x on 1080p, the Home window dragged by `mouse move 700 350 150 10`):
+    98 frames 17.3 ms apart (58 fps), 7.0 ms each: 4.4 ms shrink, 1.2 ms copying the last frames
+    into the buffer, 1.1 ms drawing, 0.2 ms cache cleaning. Before, every report was composed at
+    once, twice (the cursor, then the window: 6.9 ms each on average, 6.1 ms of it shrinking, at
+    600 MHz), in the pointer thread, which runs above the USB host's worker: the mouse was polled
+    less often while a window was dragged.
 * **Low-res mode** (`wm.lowres=1`, hardware only, with an even scale): the desktop is rendered at half
   the mode (960x540 at 1080p, scale D/2) and the HVS scales it up: a quarter of the pixels to compose
   and scan out, slightly softer text. An odd scale ignores it (scale 3 would become 1x, twice as large).
@@ -194,13 +223,17 @@ window, all at the same time.
   the others get QUIT. Plugging in starts it again and adopts the running app. A different mode on
   replug rebuilds the desktop (`wm restart`).
 * **Settings** `wm.enable` (1), `wm.scale` (0 = auto; 1 to 4, decimals allowed), `wm.lowres` (0),
-  `wm.lcd` (1). Settings > Display
+  `wm.lcd` (1), `wm.buffers` (3; 1 or 2 to save memory). Settings > Display
   or `wm restart` applies them without a reboot (through the UI manager: it also starts or stops the
   desktop as `wm.enable` says).
 * **Shell** `wm` (desktop size, scale, output, LCD mode, for a fractional scale the drawing buffer and
   what it is shrunk to, the wallpaper's size and paint time,
-  composition statistics, the window list with position, size and scale), `wm menu|next|max|min|close`,
-  `wm move DX DY`, `wm on|off`, `wm restart`.
+  the number of buffers, frame statistics, the window list with position, size and scale),
+  `wm menu|next|max|min|close`, `wm move DX DY`, `wm on|off`, `wm restart`. `wm stats`: the frames since
+  the last `wm stats`, where their time went (background, windows, bar and menu, cursor, shrink, cache
+  cleaning, copying the last frames, flip), how far apart they came, how long they waited for the
+  monitor and the longest stretch between two yields. `wm bench` (fractional scale): one whole-screen
+  shrink by the fast path and by the generic loop.
 
 Measured on the device (1920x1080, scale 2, three windows: Home, Settings, Music): 2.8–3.7 ms average
 per composition, 76–89 ms for the first one (fonts loading). Idle with the desktop shown: 4.1 timer
@@ -210,8 +243,8 @@ Before tick timers were stopped in sleep and appkit pages stopped polling, the b
 raised that to 2.85/s plus 12.9 I2C interrupts/s.
 
 Limitations: windows cannot be resized (only maximised), no window snapping or virtual desktops, one
-scan-out buffer (no page flip, a large redraw can tear for one frame), and the emulator GUI plugin
-(`emu/`) does not show the HDMI output (czrun `hshot` does).
+scan-out buffer in QEMU (frames can tear there), and the emulator GUI plugin (`emu/`) does not show
+the HDMI output (czrun `hshot` does).
 
 ## Mouse
 

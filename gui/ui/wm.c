@@ -59,6 +59,7 @@
 #define MOVE_STEP 24
 
 void cz_pm_sleep_now(void) __attribute__((weak));
+void cz_pm_request_boost(int ms) __attribute__((weak));
 cz_color_t cz_app_tile_color(const cz_app_t *a) __attribute__((weak));
 const u8 *cz_app_icon_mask(const cz_app_t *a) __attribute__((weak));
 
@@ -92,7 +93,11 @@ static struct {
                                   * a K x buffer that is shrunk into it (scaler.c) */
     int pitch;                   /* bytes */
     bool frac;
-    u16 *out;                    /* scan-out buffer (== fb unless frac) */
+    u16 *outb[3];                /* scan-out buffers: three on the device (one is shown, the
+                                  * next frame goes into one the monitor no longer reads),
+                                  * one in QEMU */
+    int nbuf, front;             /* how many, the one shown */
+    u64 rel_us[3];               /* when each stopped being shown */
     int out_w, out_h, out_pitch;
     ui_taps_t *tx, *ty;          /* frac: how out's pixels average fb's */
     int rem_x, rem_y;            /* frac / low-res: the fractions of mouse motion */
@@ -105,9 +110,7 @@ static struct {
     const cz_app_t *menu_apps[MENU_MAX];
     ui_status_t st;
     bool lcd_mirror;
-    u32 composites;
     u64 composed_px;
-    u64 compose_us, compose_us_max;
     int mode_w, mode_h;          /* the HDMI mode the desktop was built for */
     /* mouse */
     int cx, cy;                  /* cursor (physical) */
@@ -145,6 +148,32 @@ static struct {
 } wpp;
 
 static wm_win_t wins[MAX_WIN];
+
+/* Frames (see compose()): the damage waiting for the compositor thread and
+ * what the last frame changed.  wm_mx guards all of it. */
+#define DMG_MAX    8
+#define BAND_PX    (48 * 1024)   /* drawn and shrunk between two yields */
+enum { PH_BG, PH_WIN, PH_UI, PH_CURSOR, PH_OUT, PH_FLUSH, PH_SYNC, PH_FLIP, PH_N };
+static struct {
+    cz_rect_t r[DMG_MAX];        /* waiting (physical, whole logical pixels) */
+    int n;
+    cz_rect_t hist[2][DMG_MAX];  /* the last two frames, in scan-out pixels ([0] the newest):
+                                  * the buffer drawn next lacks them */
+    int nhist[2];
+    cz_sem_t sem;
+    bool thread;
+    u64 start_us;                /* when the last frame was begun */
+    u32 frame_us;                /* one refresh of the monitor */
+    u64 boost_ms;
+    /* stats */
+    u32 frames, flips;
+    u64 us, us_max;
+    u64 ph_us[PH_N], ph_px;      /* `wm stats`: since it last ran */
+    u32 ph_n;
+    u64 iv_us, wait_us;          /* intervals between frames less than 0.1 s apart, waits */
+    u32 iv_n;
+    u32 run_max_us;              /* the longest stretch between two yields */
+} fr;
 static cz_mutex_t wm_mx = CZ_MUTEX_INIT(wm_mx);
 
 /* where the threads of a closed window draw until they end */
@@ -152,6 +181,7 @@ static u16 sink_pix[APP_W * APP_H];
 static cz_gfx_ctx_t sink_ctx;
 
 static void compose(cz_rect_t r);
+static void render_locked(void);
 
 bool wm_active(void) { return wm.active; }
 bool wm_output_on(void) { return wm.active && wm.shown; }
@@ -615,18 +645,14 @@ static void draw_cursor(const cz_rect_t *r)
  * ====================================================================== */
 static bool visible(const wm_win_t *w) { return w->used && !w->minimized; }
 
-/* repaint r (physical) of the scan-out buffer and send it to RAM; wm_mx held */
-static void compose(cz_rect_t r)
+/* Draw r (physical, whole logical pixels) into wm.fb: the wallpaper, the
+ * windows from the topmost one that covers r, the taskbar, overlays, the
+ * menu and the cursor.  wm_mx held, the compositor's context bound. */
+static void draw_area(cz_rect_t r)
 {
-    if (!wm.active || !wm.fb)
-        return;
-    r = align_d(r);
-    if (cz_rect_empty(&r))
-        return;
     u64 t0 = cz_time_us();
     int d = wm.D;
     cz_rect_t lr = { r.x0 / d, r.y0 / d, r.x1 / d, r.y1 / d };
-    cz_gfx_ctx_t *prev = cz_gfx_ctx_bind(NULL, &wm.gctx);
     cz_gfx_set_target(NULL);
     cz_gfx_set_clip(&lr);
     cz_rect_t work = { 0, 0, wm.W, work_h() };
@@ -647,6 +673,7 @@ static void compose(cz_rect_t r)
     }
     if (bg)
         wallpaper(r);
+    u64 t1 = cz_time_us();
     cz_rect_t wclip;
     cz_rect_intersect(&wclip, &lr, &(cz_rect_t){ 0, 0, wm.lw, wm.lh - BAR_H });
     cz_gfx_set_clip(&wclip);
@@ -662,6 +689,7 @@ static void compose(cz_rect_t r)
             draw_frame(w, w == wm.focus);
         draw_client(w, &pr);
     }
+    u64 t2 = cz_time_us();
     cz_gfx_set_clip(&lr);
     if (lr.y1 > wm.lh - BAR_H)
         draw_taskbar();
@@ -673,23 +701,224 @@ static void compose(cz_rect_t r)
         if (cz_rect_intersect(&u, &m, &lr))
             draw_menu();
     }
+    u64 t3 = cz_time_us();
     draw_cursor(&r);
     wm.gctx.screen.dirty = cz_rect_xywh(0, 0, 0, 0);
-    cz_gfx_ctx_bind(NULL, prev);
-    if (wm.frac) {
-        int ox0, ox1, oy0, oy1;
-        ui_scaler_span(wm.W, wm.out_w, r.x0, r.x1, &ox0, &ox1);
-        ui_scaler_span(wm.H, wm.out_h, r.y0, r.y1, &oy0, &oy1);
-        ui_scaler_rect(wm.fb, wm.pitch / 2, wm.out, wm.out_pitch / 2, wm.tx, wm.ty, ox0, oy0, ox1, oy1);
-        cz_hdmi_flush(wm.out, wm.out_pitch, oy0, oy1);
-    } else {
-        cz_hdmi_flush(wm.fb, wm.pitch, r.y0, r.y1);
+    fr.ph_us[PH_BG] += t1 - t0;
+    fr.ph_us[PH_WIN] += t2 - t1;
+    fr.ph_us[PH_UI] += t3 - t2;
+    fr.ph_us[PH_CURSOR] += cz_time_us() - t3;
+}
+
+/* r (physical) -> the scan-out pixels it changes */
+static cz_rect_t out_rect(cz_rect_t r)
+{
+    if (!wm.frac)
+        return r;
+    cz_rect_t o;
+    ui_scaler_span(wm.W, wm.out_w, r.x0, r.x1, &o.x0, &o.x1);
+    ui_scaler_span(wm.H, wm.out_h, r.y0, r.y1, &o.y0, &o.y1);
+    return o;
+}
+
+static bool covered(const cz_rect_t *q, const cz_rect_t *rs, int n)
+{
+    for (int i = 0; i < n; i++)
+        if (q->x0 >= rs[i].x0 && q->y0 >= rs[i].y0 && q->x1 <= rs[i].x1 && q->y1 <= rs[i].y1)
+            return true;
+    return false;
+}
+
+/* r of wm.fb, then o (its scan-out pixels) of ob: in bands of rows, with a
+ * yield after each, so that a large area does not hold up the USB polls of
+ * the mouse.  A fractional scale shrinks each output row once, when every
+ * source row it reads is drawn. */
+static void render_rect(cz_rect_t r, cz_rect_t o, u16 *ob)
+{
+    int d = wm.D, w = CZ_MAX(r.x1 - r.x0, 1);
+    int band = CZ_CLAMP(BAND_PX / w, 8, 512) / d * d;
+    if (band < d)
+        band = d;
+    int oy = o.y0;
+    for (int y = r.y0; y < r.y1; y += band) {
+        int y1 = CZ_MIN(y + band, r.y1);
+        u64 tb = cz_time_us();
+        draw_area((cz_rect_t){ r.x0, y, r.x1, y1 });
+        u64 t0 = cz_time_us(), t1 = t0;
+        if (wm.frac) {
+            int oe = o.y1;
+            if (y1 < r.y1) {
+                oe = oy;
+                while (oe < o.y1 && (int)wm.ty[oe].s0 + (int)wm.ty[oe].n <= y1)
+                    oe++;
+            }
+            if (oe > oy) {
+                ui_scaler_rect(wm.fb, wm.pitch / 2, ob, wm.out_pitch / 2, wm.tx, wm.ty, o.x0, oy, o.x1, oe);
+                t1 = cz_time_us();
+                cz_hdmi_flush(ob, wm.out_pitch, oy, oe);
+                oy = oe;
+            }
+        } else {
+            cz_hdmi_flush(ob, wm.out_pitch, y, y1);
+        }
+        u64 te = cz_time_us();
+        fr.ph_us[PH_OUT] += t1 - t0;
+        fr.ph_us[PH_FLUSH] += te - t1;
+        if (te - tb > fr.run_max_us)
+            fr.run_max_us = (u32)(te - tb);
+        cz_yield();
     }
-    wm.composites++;
-    u64 us = cz_time_us() - t0;
-    wm.compose_us += us;
-    if (us > wm.compose_us_max)
-        wm.compose_us_max = us;
+}
+
+/* the shown scan-out buffer as layer 0 */
+static int show_front(void)
+{
+    cz_hdmi_layer_t l = { .pixels = wm.outb[wm.front], .width = wm.out_w, .height = wm.out_h,
+                          .pitch = wm.out_pitch, .format = CZ_HDMI_RGB565, .dst_w = wm.mode_w,
+                          .dst_h = wm.mode_h, .alpha = 255 };
+    return cz_hdmi_set_layer(0, &l);
+}
+
+/* The buffer the next frame goes into. */
+static int back_buf(void) { return wm.nbuf > 1 ? (wm.front + 1) % wm.nbuf : wm.front; }
+
+/* One frame: everything damaged since the last one.  With several buffers
+ * it is drawn into one that is not shown (first bringing it up to date with
+ * what the frames since it was last drawn changed), which then replaces the
+ * shown one: the monitor never sees a half-drawn frame.  wm_mx held (also
+ * across the yields: whoever changes the desktop waits for the frame). */
+static void render_locked(void)
+{
+    if (!fr.n)
+        return;
+    if (!wm.active || !wm.fb || !wm.shown || !wm.outb[0]) {
+        fr.n = 0;                        /* wm_power(true) repaints everything */
+        return;
+    }
+    u64 t0 = cz_time_us();
+    cz_rect_t rs[DMG_MAX], os[DMG_MAX];
+    int n = fr.n;
+    memcpy(rs, fr.r, sizeof(rs[0]) * (size_t)n);
+    fr.n = 0;
+    for (int i = 0; i < n; i++)
+        os[i] = out_rect(rs[i]);
+    int back = back_buf();
+    u16 *ob = wm.outb[back];
+    if (fr.start_us && t0 - fr.start_us < 100000) {
+        fr.iv_us += t0 - fr.start_us;
+        fr.iv_n++;
+    }
+    fr.start_us = t0;
+    for (int h = 0; h < wm.nbuf - 1 && h < 2; h++) {
+        const u16 *of = wm.outb[wm.front];
+        int st = wm.out_pitch / 2;
+        for (int p = 0; p < fr.nhist[h]; p++) {
+            cz_rect_t q = fr.hist[h][p];
+            if (covered(&q, os, n))
+                continue;
+            for (int y = q.y0; y < q.y1; y++)
+                memcpy(ob + (size_t)y * st + q.x0, of + (size_t)y * st + q.x0, (size_t)(q.x1 - q.x0) * 2);
+            cz_hdmi_flush(ob, wm.out_pitch, q.y0, q.y1);
+        }
+    }
+    if (!wm.frac) {
+        wm.fb = ob;                      /* drawn straight into the scan-out buffer */
+        wm.gctx.screen.fb = ob;
+    }
+    u64 t1 = cz_time_us();
+    fr.ph_us[PH_SYNC] += t1 - t0;
+    cz_gfx_ctx_t *prev = cz_gfx_ctx_bind(NULL, &wm.gctx);
+    for (int i = 0; i < n; i++) {
+        render_rect(rs[i], os[i], ob);
+        fr.ph_px += (u64)(os[i].x1 - os[i].x0) * (u64)(os[i].y1 - os[i].y0);
+    }
+    cz_gfx_ctx_bind(NULL, prev);
+    u64 t2 = cz_time_us();
+    if (wm.nbuf > 1) {
+        wm.rel_us[wm.front] = t2;
+        wm.front = back;
+        show_front();
+        fr.flips++;
+    }
+    u64 now = cz_time_us();
+    fr.ph_us[PH_FLIP] += now - t2;
+    memcpy(fr.hist[1], fr.hist[0], sizeof fr.hist[0]);
+    fr.nhist[1] = fr.nhist[0];
+    memcpy(fr.hist[0], os, sizeof(os[0]) * (size_t)n);
+    fr.nhist[0] = n;
+    fr.frames++;
+    fr.ph_n++;
+    u64 us = now - t0;
+    fr.us += us;
+    if (us > fr.us_max)
+        fr.us_max = us;
+    /* frames that take a while (dragging a window): the CPU at full speed
+     * for a moment, not only after the governor's next sample */
+    if (us > 3000 && UI_HAVE(cz_pm_request_boost) && now / 1000 >= fr.boost_ms) {
+        cz_pm_request_boost(300);
+        fr.boost_ms = now / 1000 + 100;
+    }
+}
+
+/* The compositor thread: a frame at most once per refresh, as soon as there
+ * is damage; nothing runs while nothing changes.  A buffer is drawn into
+ * again a refresh after it stopped being shown (the planes take a new
+ * buffer at the next vertical blank).  Normal priority, so that the USB
+ * host's worker (the mouse) runs between its bands. */
+static void compositor_thread(void *arg)
+{
+    for (;;) {
+        cz_sem_wait(&fr.sem, -1);
+        u64 ready = fr.start_us + fr.frame_us;
+        if (wm.nbuf > 1)
+            ready = CZ_MAX(ready, wm.rel_us[back_buf()] + fr.frame_us);
+        u64 now = cz_time_us();
+        if (now < ready) {
+            cz_sleep_us(ready - now);
+            fr.wait_us += ready - now;
+        }
+        while (cz_sem_wait(&fr.sem, 0) == 0) {}
+        cz_mutex_lock(&wm_mx);
+        render_locked();
+        cz_mutex_unlock(&wm_mx);
+    }
+}
+
+/* Mark r (physical) to be redrawn by the next frame; wm_mx held.  Overlapping
+ * areas merge; with too many the two that grow least when merged do. */
+static void compose(cz_rect_t r)
+{
+    if (!wm.active || !wm.fb)
+        return;
+    r = align_d(r);
+    if (cz_rect_empty(&r))
+        return;
+    for (int i = 0; i < fr.n; i++) {
+        const cz_rect_t *q = &fr.r[i];
+        if (q->x0 <= r.x1 && r.x0 <= q->x1 && q->y0 <= r.y1 && r.y0 <= q->y1) {   /* overlap or touch */
+            cz_rect_union(&r, &fr.r[i]);
+            fr.r[i] = fr.r[--fr.n];
+            i = -1;                      /* the larger area may touch others now */
+        }
+    }
+    if (fr.n == DMG_MAX) {
+        long best = -1;
+        int bi = 0;
+        for (int i = 0; i < fr.n; i++) {
+            cz_rect_t u = fr.r[i];
+            cz_rect_union(&u, &r);
+            long grow = (long)(u.x1 - u.x0) * (u.y1 - u.y0) - (long)(fr.r[i].x1 - fr.r[i].x0) * (fr.r[i].y1 - fr.r[i].y0);
+            if (best < 0 || grow < best) {
+                best = grow;
+                bi = i;
+            }
+        }
+        cz_rect_union(&r, &fr.r[bi]);
+        fr.r[bi] = fr.r[--fr.n];
+    }
+    fr.r[fr.n++] = r;
+    if (fr.thread)
+        cz_sem_post(&fr.sem);
 }
 
 static void damage_win(wm_win_t *w) { compose(frame_rect(w)); }
@@ -1571,6 +1800,7 @@ void wm_power(bool on)
     if (on) {
         ui_status_get(&wm.st);
         compose(cz_rect_xywh(0, 0, wm.W, wm.H));   /* apps drew meanwhile */
+        render_locked();                            /* before the output comes on */
     }
     cz_mutex_unlock(&wm_mx);
     cz_hdmi_set_power(on);
@@ -1635,17 +1865,42 @@ static int scale_pct(int w, int h)
 
 static void buffers_free(void)
 {
-    if (wm.frac) {
+    if (wm.frac)
         cz_free(wm.fb);
-        cz_hdmi_free(wm.out);
-    } else {
-        cz_hdmi_free(wm.fb);
+    for (int i = 0; i < 3; i++) {
+        cz_hdmi_free(wm.outb[i]);
+        wm.outb[i] = NULL;
     }
     cz_free(wm.tx);
     cz_free(wm.ty);
-    wm.fb = wm.out = NULL;
+    wm.fb = NULL;
     wm.tx = wm.ty = NULL;
     wm.frac = false;
+    wm.nbuf = wm.front = 0;
+    fr.n = fr.nhist[0] = fr.nhist[1] = 0;
+}
+
+/* The scan-out buffers: wm.buffers (default 3) where the planes can flip
+ * between them (the device), else one (QEMU's frame buffer).  false: not
+ * even one. */
+static bool out_alloc(const cz_hdmi_info_t *hi)
+{
+    int want = !strcmp(hi->method, "plane") ? CZ_CLAMP(cz_setting_get_int("wm.buffers", 3), 1, 3) : 1;
+    wm.nbuf = 0;
+    wm.front = 0;
+    memset(wm.rel_us, 0, sizeof wm.rel_us);
+    for (int i = 0; i < want; i++) {
+        int pitch = 0;
+        wm.outb[i] = cz_hdmi_alloc(wm.out_w, wm.out_h, CZ_HDMI_RGB565, &pitch);
+        if (!wm.outb[i])
+            break;
+        wm.out_pitch = pitch;
+        wm.nbuf++;
+    }
+    if (wm.nbuf && wm.nbuf < want)
+        CZ_LOGW(WM_TAG, "memory for %d of %d %dx%d scan-out buffers%s", wm.nbuf, want, wm.out_w, wm.out_h,
+                wm.nbuf == 1 ? " (tearing)" : "");
+    return wm.nbuf > 0;
 }
 
 /* The buffers and geometry for the connected mode; false: no memory.
@@ -1674,10 +1929,9 @@ static bool setup(const cz_hdmi_info_t *hi)
         wm.out_w = hi->width;
         wm.out_h = hi->height;
         wm.fb = cz_malloc((size_t)wm.W * wm.H * sizeof(u16));
-        wm.out = cz_hdmi_alloc(wm.out_w, wm.out_h, CZ_HDMI_RGB565, &wm.out_pitch);
         wm.tx = cz_malloc((size_t)wm.out_w * sizeof(ui_taps_t));
         wm.ty = cz_malloc((size_t)wm.out_h * sizeof(ui_taps_t));
-        if (!wm.fb || !wm.out || !wm.tx || !wm.ty || ui_scaler_taps(wm.tx, wm.out_w, wm.W) ||
+        if (!wm.fb || !out_alloc(hi) || !wm.tx || !wm.ty || ui_scaler_taps(wm.tx, wm.out_w, wm.W) ||
             ui_scaler_taps(wm.ty, wm.out_h, wm.H)) {
             CZ_LOGW(WM_TAG, "no memory for the %dx%d desktop (scale %d.%02d)", wm.W, wm.H, pct / 100, pct % 100);
             buffers_free();
@@ -1695,16 +1949,17 @@ static bool setup(const cz_hdmi_info_t *hi)
         wm.H = wm.H / wm.D * wm.D;
         wm.lw = wm.W / wm.D;
         wm.lh = wm.H / wm.D;
-        wm.fb = cz_hdmi_alloc(wm.W, wm.H, CZ_HDMI_RGB565, &wm.pitch);
-        if (!wm.fb) {
+        wm.out_w = wm.W;
+        wm.out_h = wm.H;
+        if (!out_alloc(hi)) {
             CZ_LOGW(WM_TAG, "no scan-out buffer for %dx%d", wm.W, wm.H);
             return false;
         }
-        wm.out = wm.fb;
-        wm.out_w = wm.W;
-        wm.out_h = wm.H;
-        wm.out_pitch = wm.pitch;
+        wm.fb = wm.outb[0];              /* drawn into the scan-out buffer (render_locked picks it) */
+        wm.pitch = wm.out_pitch;
     }
+    fr.n = fr.nhist[0] = fr.nhist[1] = 0;
+    fr.frame_us = 1000000u / (u32)(hi->refresh_hz > 0 ? CZ_CLAMP(hi->refresh_hz, 24, 240) : 60);
     cz_gfx_ctx_init(&wm.gctx, wm.fb, wm.lw, wm.lh, wm.D, NULL, NULL);
     wm.gctx.screen.stride = wm.pitch / 2;
     wm.lcd_mirror = cz_setting_get_int("wm.lcd", 1) != 0;
@@ -1720,21 +1975,23 @@ static int show(const cz_hdmi_info_t *hi)
 {
     cz_mutex_lock(&wm_mx);
     compose(cz_rect_xywh(0, 0, wm.W, wm.H));
+    u32 flips = fr.flips;
+    render_locked();                     /* two buffers: shows the frame */
+    int r = fr.flips == flips ? show_front() : 0;
     cz_mutex_unlock(&wm_mx);
-    cz_hdmi_layer_t l = { .pixels = wm.out, .width = wm.out_w, .height = wm.out_h, .pitch = wm.out_pitch,
-                          .format = CZ_HDMI_RGB565, .dst_w = hi->width, .dst_h = hi->height, .alpha = 255 };
-    int r = cz_hdmi_set_layer(0, &l);
     if (r)
         return r;
     cz_hdmi_set_power(wm.shown);
     char sc[12];
     fmt_pct(sc, sizeof sc, wm.pct);
     if (wm.frac)
-        CZ_LOGI(WM_TAG, "desktop %dx%d (scale %s, drawn at %dx into %dx%d) on %s %dx%d", wm.lw, wm.lh, sc, wm.D,
-                wm.W, wm.H, hi->monitor[0] ? hi->monitor : "HDMI", hi->width, hi->height);
+        CZ_LOGI(WM_TAG, "desktop %dx%d (scale %s, drawn at %dx into %dx%d) on %s %dx%d, %d buffer%s", wm.lw, wm.lh,
+                sc, wm.D, wm.W, wm.H, hi->monitor[0] ? hi->monitor : "HDMI", hi->width, hi->height, wm.nbuf,
+                wm.nbuf > 1 ? "s" : "");
     else
-        CZ_LOGI(WM_TAG, "desktop %dx%d (scale %s%s) on %s %dx%d", wm.lw, wm.lh, sc, wm.lowres ? ", low-res" : "",
-                hi->monitor[0] ? hi->monitor : "HDMI", hi->width, hi->height);
+        CZ_LOGI(WM_TAG, "desktop %dx%d (scale %s%s) on %s %dx%d, %d buffer%s", wm.lw, wm.lh, sc,
+                wm.lowres ? ", low-res" : "", hi->monitor[0] ? hi->monitor : "HDMI", hi->width, hi->height, wm.nbuf,
+                wm.nbuf > 1 ? "s" : "");
     return 0;
 }
 
@@ -1749,6 +2006,12 @@ int wm_start(void)
     memset(&wm, 0, sizeof(wm));
     if (!sink_ctx.screen.fb)
         cz_gfx_ctx_init(&sink_ctx, sink_pix, APP_W, APP_H, 1, sink_present, NULL);
+    if (!fr.thread) {
+        cz_sem_init(&fr.sem, 0);
+        fr.thread = cz_thread_create("wmdraw", compositor_thread, NULL, 32 * 1024, CZ_PRIO_NORMAL) != NULL;
+        if (!fr.thread)
+            CZ_LOGW(WM_TAG, "no compositor thread: frames are drawn by whoever changes the desktop");
+    }
     if (!setup(&hi))
         return -CZ_ENOMEM;
     wm.cx = wm.W / 2;                      /* the cursor starts in the middle, hidden */
@@ -1928,8 +2191,51 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
             ui_wm_close(f->owner);
         else if (!strcmp(c, "on") || !strcmp(c, "off"))
             wm_power(c[1] == 'n');
-        else if (strcmp(c, "next")) {
-            cz_tty_printf(tty, "usage: wm [menu | next | max | min | move DX DY | close | on | off | restart]\n");
+        else if (!strcmp(c, "bench")) {
+            /* the whole desktop shrunk once by each path, into a scratch buffer */
+            if (!wm.frac) {
+                cz_tty_printf(tty, "wm bench: the desktop is not at a fractional scale (nothing is shrunk)\n");
+                return 1;
+            }
+            u16 *tmp = cz_malloc((size_t)wm.out_w * wm.out_h * 2);
+            if (!tmp)
+                return 1;
+            cz_mutex_lock(&wm_mx);
+            u64 t0 = cz_time_us();
+            ui_scaler_rect(wm.fb, wm.pitch / 2, tmp, wm.out_w, wm.tx, wm.ty, 0, 0, wm.out_w, wm.out_h);
+            u64 t1 = cz_time_us();
+            ui_scaler_rect_ref(wm.fb, wm.pitch / 2, tmp, wm.out_w, wm.tx, wm.ty, 0, 0, wm.out_w, wm.out_h);
+            u64 t2 = cz_time_us();
+            cz_mutex_unlock(&wm_mx);
+            cz_free(tmp);
+            cz_tty_printf(tty, "shrinking %dx%d: %llu us, generic loop %llu us\n", wm.out_w, wm.out_h,
+                          (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t1));
+        } else if (!strcmp(c, "stats")) {
+            /* the frames since the last `wm stats`: where their time went */
+            static const char *const nm[PH_N] = { "background", "windows", "bar+menu", "cursor",
+                                                  "shrink",     "flush",   "sync",     "flip" };
+            cz_mutex_lock(&wm_mx);
+            u32 n = fr.ph_n ? fr.ph_n : 1;
+            u64 all = 0;
+            for (int i = 0; i < PH_N; i++)
+                all += fr.ph_us[i];
+            cz_tty_printf(tty, "%u frames, %llu pixels out, %llu us each:", fr.ph_n, (unsigned long long)fr.ph_px,
+                          (unsigned long long)(all / n));
+            for (int i = 0; i < PH_N; i++)
+                cz_tty_printf(tty, " %s %llu", nm[i], (unsigned long long)(fr.ph_us[i] / n));
+            cz_tty_printf(tty, "\nback to back: %u, %llu us apart; waited %llu us per frame for the monitor; "
+                               "at most %u us between yields\n",
+                          fr.iv_n, (unsigned long long)(fr.iv_n ? fr.iv_us / fr.iv_n : 0),
+                          (unsigned long long)(fr.wait_us / n), fr.run_max_us);
+            fr.iv_us = fr.wait_us = 0;
+            fr.iv_n = 0;
+            fr.run_max_us = 0;
+            memset(fr.ph_us, 0, sizeof fr.ph_us);
+            fr.ph_px = 0;
+            fr.ph_n = 0;
+            cz_mutex_unlock(&wm_mx);
+        } else if (strcmp(c, "next")) {
+            cz_tty_printf(tty, "usage: wm [menu | next | max | min | move DX DY | close | on | off | stats | bench | restart]\n");
             return 1;
         }
         return 0;
@@ -1946,10 +2252,10 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "wallpaper: %dx%d, painted in %u ms\n", wpp.w, wpp.h, (unsigned)(wpp.build_us / 1000));
     else
         cz_tty_printf(tty, "wallpaper: plain\n");
-    cz_tty_printf(tty, "compositions: %u, %llu window pixels copied, %llu us average, %llu us max\n", wm.composites,
-                  (unsigned long long)wm.composed_px,
-                  (unsigned long long)(wm.composites ? wm.compose_us / wm.composites : 0),
-                  (unsigned long long)wm.compose_us_max);
+    cz_tty_printf(tty, "frames: %u, %d buffer%s (%u flips), %llu us average, %llu us max, %llu window pixels copied\n",
+                  fr.frames, wm.nbuf, wm.nbuf > 1 ? "s" : "", fr.flips,
+                  (unsigned long long)(fr.frames ? fr.us / fr.frames : 0), (unsigned long long)fr.us_max,
+                  (unsigned long long)wm.composed_px);
     for (int i = wm.n - 1; i >= 0; i--) {
         wm_win_t *w = wm.order[i];
         cz_rect_t fr = frame_rect(w);
@@ -1961,4 +2267,5 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
     }
     return 0;
 }
-CZ_SHELL_CMD(wm, "wm [menu|next|max|min|move DX DY|close|on|off|restart] - the HDMI desktop: windows, scale", cmd_wm);
+CZ_SHELL_CMD(wm, "wm [menu|next|max|min|move DX DY|close|on|off|stats|bench|restart] - the HDMI desktop: windows, frames",
+             cmd_wm);

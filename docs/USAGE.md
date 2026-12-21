@@ -157,6 +157,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `wm.scale` | 0 | desktop scale on HDMI, 1–4, decimals allowed (`1.5`, `1.25`; 0 = automatic: 2 at 1080p, 1 at 720p); Settings > Display > *Scale (HiDPI)* |
 | `wm.lowres` | 0 | draw the desktop at half the monitor's resolution and let the display hardware scale it (less work, softer text; scale 2 or 4 only) |
 | `wm.lcd` | 1 | mirror the focused window on the built-in screen while the desktop is on HDMI (0 = a static card) |
+| `wm.buffers` | 3 | picture buffers for the HDMI desktop, 1–3: with 2 or 3 the monitor never shows a half-drawn picture (no tearing while you drag a window); 1 saves 8 MB at 1080p |
 | `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
 | `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
 | `input.ext_layout` | 0 | layout of USB keyboards: 0 = automatic (Japanese when the keyboard says so or one of its Japanese keys is pressed, else US), 1 = US, 2 = Japanese (JIS); Settings > Keyboard > *USB keyboard layout* |
@@ -325,7 +326,8 @@ screen (nothing while the screen is still). Other values work too: `cfg set wm.s
 The wallpaper follows the accent colour (Settings > Display > Accent colour); the high-contrast
 theme has a plain black one. Settings: `wm.*` and `font.*` above (`wm restart` in the shell
 applies them at once); `config.txt` on the card can force a mode, e.g. `hdmi_group=1` +
-`hdmi_mode=4` for 1280x720. Shell: `wm` lists the windows,
+`hdmi_mode=4` for 1280x720. Shell: `wm` lists the windows (`wm stats`: how long the last pictures
+took to draw),
 `hdmi` shows the monitor and mode, `font` the fonts.
 
 ## Battery tips
