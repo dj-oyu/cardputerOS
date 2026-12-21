@@ -1361,7 +1361,13 @@ export default function App() {
 ```
 
 The output calls `UI.createElement`. The compiler does not execute the code.
-The GUI runtime and live preview are planned.
+With CZ_NODE enabled, use `jsapp /sd/App.js` to launch the resulting ES
+module. Export a default function that returns the UI and call `redraw()`
+after updating state. Arrows and Tab select a button, Enter or Space presses
+it, and Esc closes the app. See `examples/node/Counter.tsx`. Row distributes
+space evenly. Text accepts a 24-bit RGB color and a small (size up to 10)
+or normal font. Use trusted scripts only. They have normal Node file and
+network access.
 
 In the shell, use
 `tsc demo.ts` to check a saved file or `tsc demo.ts demo.js` to create a new JS

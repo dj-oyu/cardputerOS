@@ -9,6 +9,7 @@
 #include <string.h>
 #include "quickjs.h"
 #include "io.h"
+#include "view.h"
 
 #define NODE_DIR "/sd/tools/node/"
 #define MAX_REJECTIONS 16
@@ -27,10 +28,17 @@ typedef struct {
     int count;
     size_t limit, backing, peak;
     node_io_t io;
+    node_view_t *view;
+    u64 deadline;
 #ifdef CZ_NODE_TRACE
     unsigned io_waits, io_deadlines;
 #endif
 } runner_t;
+
+node_view_t *node_view_owner(JSContext *ctx)
+{
+    return ((runner_t *)JS_GetContextOpaque(ctx))->view;
+}
 
 JSValue node_memory_usage(JSContext *ctx, bool rss_only)
 {
@@ -119,6 +127,7 @@ static int cooperate(JSRuntime *rt, void *opaque)
 {
     runner_t *r = opaque;
     if (r->exiting) return 1;
+    if (r->deadline && cz_time_us() >= r->deadline) return 1;
     if (!r->stopped && (cz_should_yield() || cz_time_us() >= r->yield_at)) {
         cz_yield();
         r->stopped = cz_shell_interrupted(r->tty);
@@ -650,6 +659,8 @@ static int run(JSContext *ctx, runner_t *r)
     JSValue drain = JS_UNDEFINED;
     JSValue process = JS_UNDEFINED;
     JSValue main = JS_UNDEFINED;
+    JSValue ui = JS_UNDEFINED, entry = JS_UNDEFINED;
+    bool mounted = false;
     int status = 1;
     if (JS_IsException(tick)) goto error;
     JSValue setup = eval_file(ctx, NODE_DIR "task-queues.js", NODE_DIR "task-queues.js", JS_EVAL_TYPE_GLOBAL);
@@ -664,9 +675,21 @@ static int run(JSContext *ctx, runner_t *r)
     if (JS_IsException(drain)) goto error;
     process = require_builtin(ctx, "node:process");
     if (JS_IsException(process)) goto error;
+    if (r->view) {
+        JSValue init = eval_file(ctx, NODE_DIR "ui.js", NODE_DIR "ui.js", JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(init)) goto error;
+        JSValue publish = JS_NewCFunction(ctx, node_view_publish, "publish", 9);
+        ui = JS_IsException(publish) ? JS_EXCEPTION : JS_Call(ctx, init, JS_UNDEFINED, 1, &publish);
+        JS_FreeValue(ctx, publish);
+        JS_FreeValue(ctx, init);
+        if (JS_IsException(ui)) goto error;
+    }
     main = expr ? JS_Eval(ctx, r->argv[2], strlen(r->argv[2]), path, JS_EVAL_TYPE_MODULE)
                 : compile_module(ctx, path, true);
-    if (!expr && !JS_IsException(main)) main = JS_EvalFunction(ctx, main);
+    if (!expr && !JS_IsException(main)) {
+        if (r->view) entry = JS_DupValue(ctx, main);
+        main = JS_EvalFunction(ctx, main);
+    }
     if (JS_IsException(main)) goto error;
     JSRuntime *rt = JS_GetRuntime(ctx);
     /* ESM entry already runs inside a microtask checkpoint. CommonJS and
@@ -715,6 +738,27 @@ static int run(JSContext *ctx, runner_t *r)
             r->stopped = true;
             break;
         }
+        if (r->view && JS_PromiseState(ctx, main) == JS_PROMISE_FULFILLED) {
+            int action = node_view_action(r->view);
+            if (!JS_IsUndefined(entry) || action >= 0) {
+                JSValue args[] = {JS_NewInt32(ctx, action), JS_UNDEFINED};
+                if (!JS_IsUndefined(entry)) {
+                    JSValue ns = JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(entry));
+                    if (JS_IsException(ns)) goto error;
+                    args[1] = JS_GetPropertyStr(ctx, ns, "default");
+                    JS_FreeValue(ctx, ns);
+                    JS_FreeValue(ctx, entry);
+                    entry = JS_UNDEFINED;
+                    if (JS_IsException(args[1])) goto error;
+                }
+                JSValue result = JS_Call(ctx, ui, JS_UNDEFINED, 2, args);
+                JS_FreeValue(ctx, args[1]);
+                if (JS_IsException(result)) goto error;
+                mounted = JS_ToBool(ctx, result);
+                JS_FreeValue(ctx, result);
+                continue;
+            }
+        }
         if (r->reading_stdin && prefer_input) {
             int input = pump_stdin(ctx, r, process);
             if (input < 0) goto error;
@@ -726,7 +770,7 @@ static int run(JSContext *ctx, runner_t *r)
         bool retry_input = !prefer_input;
         prefer_input = true;
         bool reading = r->reading_stdin;
-        JSValue active = JS_NewBool(ctx, reading || r->io.active > r->io.unreferenced);
+        JSValue active = JS_NewBool(ctx, mounted || reading || r->io.active > r->io.unreferenced);
         JSValue v = JS_Call(ctx, tick, JS_UNDEFINED, 1, &active);
         if (JS_IsException(v)) goto error;
         int32_t ms;
@@ -737,7 +781,7 @@ static int run(JSContext *ctx, runner_t *r)
         if (r->reading_stdin && (retry_input || !reading)) continue;
         /* Idle HTTP connections still receive readiness events while other
          * work is alive, but must not keep an otherwise finished VM alive. */
-        if ((r->reading_stdin && ms != 0) ||
+        if (((mounted || r->reading_stdin) && ms != 0) ||
             (r->io.active && (ms > 0 || (ms < 0 && r->io.active > r->io.unreferenced)))) {
             if (!r->reading_stdin && cz_shell_check_input(r->tty)) {
                 r->stopped = true;
@@ -748,6 +792,7 @@ static int run(JSContext *ctx, runner_t *r)
             if (ms > 0) r->io_deadlines++;
 #endif
             cz_sem_wait(&r->io.ready, ms);
+            if (r->view) r->deadline = cz_time_us() + 5000000;
             r->stopped = cz_proc_stopping() || cz_shell_check_input(r->tty);
             continue;
         }
@@ -765,12 +810,17 @@ static int run(JSContext *ctx, runner_t *r)
             JS_FreeValue(ctx, code);
             goto out;
         }
-        if (ms > 0) r->stopped = cz_shell_sleep(r->tty, ms);
+        if (ms > 0) {
+            r->stopped = cz_shell_sleep(r->tty, ms);
+            if (r->view) r->deadline = cz_time_us() + 5000000;
+        }
     }
     goto out;
 error:
     if (!r->stopped && !r->exiting) report(ctx, r, JS_GetException(ctx));
 out:
+    JS_FreeValue(ctx, entry);
+    JS_FreeValue(ctx, ui);
     JS_FreeValue(ctx, process);
     JS_FreeValue(ctx, main);
     JS_FreeValue(ctx, drain);
@@ -819,6 +869,21 @@ static void run_vm(runner_t *r)
 #ifdef CZ_NODE_TRACE
     cz_tty_printf(r->tty, " released_remaining=%lu\n", (unsigned long)r->backing);
 #endif
+}
+
+int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path)
+{
+    cz_heap_stats_t heap;
+    cz_heap_stats(&heap);
+    char *args[] = {"node", (char *)path, NULL};
+    runner_t r = {.view = view, .tty = tty, .argc = 2, .argv = args, .status = 1,
+                  .limit = heap.free / 2, .deadline = cz_time_us() + 5000000};
+    run_vm(&r);
+    if (cz_time_us() >= r.deadline && !r.stopped) {
+        cz_tty_puts(tty, "UI time limit exceeded\n");
+        return 1;
+    }
+    return r.status;
 }
 
 static void worker(void *arg)

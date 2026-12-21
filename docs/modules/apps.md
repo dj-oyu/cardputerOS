@@ -302,15 +302,22 @@ ShapoGFX screen context with the text renderer. The editor keeps its glyph
 metrics and Japanese font fallback. Only the foreground editor presents.
 See [controls](../USAGE.md#typescript).
 
-### JSX and native preview roadmap
+### Native JSX applications
 
 The SD compiler and editor share the `UI.createElement` and `UI.Fragment`
 factories and component signatures from `ui.d.ts`. JSX emits without a React
-dependency. Only editing, type checking and JS emission are implemented.
+dependency. Run the emitted ES module with `jsapp /sd/App.js` in a CZ_NODE build.
+Install the complete node SD directory, including ui.js. A separate OS
+process owns the VM and its callbacks. The default export renders a bounded
+tree (96 widgets, depth 16, 127 UTF-8 bytes per label). A frame swap publishes
+native data to the foreground thread. Keys wake the same semaphore as sockets.
+Only the foreground app draws, using an RGB565 target shared by the glyph
+renderer and a temporary ShapoGFX wrap. Release the wrap before freeing its
+pixels. The five second cooperative JS deadline resets after event waits.
+Run `python3 tests/integration/node_ui.py -B build/ts` with CZ_NODE and
+CZ_TYPESCRIPT to check TSX emission, focus, activation and teardown.
 
-The next stage uses a separate QuickJS runtime for user code, with bounded
-execution, a native widget tree, layout and key handling. Share the ShapoGFX
-renderer between app execution and a reusable offscreen preview surface.
+The next stage shares this renderer with the editor.
 Only the foreground editor should composite a matching preview version.
 Keep the previous successful frame when compilation fails, and release the
 preview on HOME. Test a counter, stale results, cancellation and repeated

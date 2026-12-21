@@ -35,6 +35,8 @@ cz_shapo_t *cz_shapo_screen(void);
  * wrap of the same buffer returns the same context.  Pixels must outlive
  * every use of the context. */
 cz_shapo_t *cz_shapo_wrap(void *pixels, int w, int h);
+/* Release an exclusively owned wrap before freeing its pixel storage. */
+void cz_shapo_unwrap(cz_shapo_t *s);
 
 /* ---- drawing (alpha 0..255: 255 = overwrite, 128 = half blend) ---------- */
 void cz_shapo_clear(cz_shapo_t *s, cz_color_t c);
