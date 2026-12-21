@@ -195,10 +195,12 @@ pub(super) fn new_path(input: &str) -> Result<String, &'static str> {
             || !(ext.eq_ignore_ascii_case("md")
                 || ext.eq_ignore_ascii_case("markdown")
                 || ext.eq_ignore_ascii_case("ts")
+                || ext.eq_ignore_ascii_case("js")
+                || ext.eq_ignore_ascii_case("mjs")
                 || ext.eq_ignore_ascii_case("tsx")
                 || ext.eq_ignore_ascii_case("jsx"))
         {
-            return Err("Use .md, .markdown, .ts, .tsx or .jsx");
+            return Err("Use .md, .js, .mjs, .ts, .tsx or .jsx");
         }
     } else {
         path.push_str(".md")
@@ -353,6 +355,8 @@ mod tests {
         assert_eq!(new_path("src/test.TS").unwrap(), "/sd/src/test.TS");
         assert_eq!(new_path("src/App.TSX").unwrap(), "/sd/src/App.TSX");
         assert_eq!(new_path("view.jsx").unwrap(), "/sd/view.jsx");
+        assert_eq!(new_path("app.js").unwrap(), "/sd/app.js");
+        assert_eq!(new_path("app.mjs").unwrap(), "/sd/app.mjs");
         assert_eq!(new_path("todo.MD").unwrap(), "/sd/todo.MD");
         for path in [
             "/sd/a", "../x", "a//b", "a/..", "foo.txt", "a\\b", "x. ", ".md", "x:y", "",

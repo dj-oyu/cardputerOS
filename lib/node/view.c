@@ -27,6 +27,9 @@ typedef struct {
 struct node_view {
     cz_tty_t tty;
     const char *path;
+    const char *source;
+    size_t length;
+    bool compile;
     tree_t trees[2];
     int front, focus, action, status;
     unsigned revision, pressed;
@@ -61,6 +64,7 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
         t->count = i;
         v->front ^= 1;
         v->revision++;
+        if (v->revision == 1) CZ_LOGI("jsapp", "UI mounted");
         if (v->focus < 0 || v->focus >= i || !t->nodes[v->focus].enabled) {
             v->focus = -1;
             focus(v, 1);
@@ -168,20 +172,41 @@ static int output(cz_tty_t *t, const void *buf, size_t len)
 static int no_input(cz_tty_t *t, void *p, size_t n, int ms) { return 0; }
 static void dimensions(cz_tty_t *t, int *cols, int *rows) { *cols = 42; *rows = 7; }
 
+static int evaluate(node_view_t *v)
+{
+    char *js = NULL;
+    if (v->compile) {
+#ifdef CZ_TYPESCRIPT
+        extern int cz_ts_emit(const char *, const char *, size_t, char *, size_t, char **);
+        if (cz_ts_emit(v->path,v->source,v->length,v->log,sizeof(v->log),&js)) return 1;
+        v->log[0] = 0;
+#else
+        strlcpy(v->log,"TypeScript is unavailable",sizeof(v->log));
+        return 1;
+#endif
+    }
+    int rc = cz_proc_stopping() ? 130 : node_view_vm(v,&v->tty,v->path,
+             js ? js : v->source,js ? strlen(js) : v->length);
+    cz_free(js);
+    return rc;
+}
+
 static int execute(void *arg)
 {
     node_view_t *v = arg;
-    int status = node_view_vm(v, &v->tty, v->path);
+    int status = evaluate(v);
     cz_tty_release(&v->tty);
     v->status = status;
     v->done = true;
+    CZ_LOGI("jsapp", "VM exit %d",status);
     cz_ui_request_redraw();
     return status;
 }
 
 static void draw(node_view_t *v, u16 *pixels)
 {
-    int w = CZ_LCD_WIDTH, h = CZ_LCD_HEIGHT;
+    int x = v->source ? 22 : 0, y = v->source ? 32 : 0;
+    int w = CZ_LCD_WIDTH-2*x, h = CZ_LCD_HEIGHT-y-(v->source ? 16 : 0);
     cz_gfx_state_t state;
     cz_gfx_t surface;
     cz_gfx_save(&state);
@@ -199,20 +224,31 @@ static void draw(node_view_t *v, u16 *pixels)
     }
     cz_shapo_unwrap(s);
     cz_gfx_restore(&state);
-    cz_gfx_blit(0,0,w,h,pixels);
+    if (v->source) {
+        cz_gfx_fill_rect(x-2,y-16,w+4,h+18,CZ_RGB(43,66,86));
+        cz_gfx_text(x+5,y-12,"PREVIEW",&cz_font_6x8,MINT,CZ_RGB(43,66,86));
+        cz_gfx_text(x+w-64,y-12,"Esc  Stop",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
+    }
+    cz_gfx_blit(x,y,w,h,pixels);
     cz_gfx_present();
 }
 
-int node_view_show(const char *path)
+/* The editor lends one immutable snapshot through the modal call. Joining
+ * before returning also prevents stale redraws and callbacks on a later run. */
+int cz_node_preview(const char *path, const char *source, size_t len, int compile)
 {
     node_view_t *v = cz_calloc(1,sizeof(*v));
     u16 *pixels = cz_malloc(CZ_LCD_WIDTH*CZ_LCD_HEIGHT*sizeof(u16));
     int rc = 0;
     if (!v || !pixels) goto fail;
     v->path = path;
+    v->source = source;
+    v->length = len;
+    v->compile = compile;
     v->action = v->focus = -1;
     v->tty = (cz_tty_t){.priv=v,.read=no_input,.write=output,.get_size=dimensions};
-    cz_proc_spec_t spec = {.name="jsapp",.main=execute,.arg=v,.stack_size=1u<<20,.prio=CZ_PRIO_NORMAL};
+    cz_proc_spec_t spec = {.name="jsapp",.main=execute,.arg=v,.stack_size=(compile ? 2u : 1u)<<20,
+                           .prio=CZ_PRIO_NORMAL};
     int pid = cz_proc_spawn(&spec);
     if (pid < 0) goto fail;
     for (;;) {
@@ -242,6 +278,8 @@ out:
     cz_free(v);
     return rc;
 }
+
+int node_view_show(const char *path) { return cz_node_preview(path,NULL,0,0); }
 
 static char selected[CZ_PATH_MAX];
 static void ui_main(void *unused)

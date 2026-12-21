@@ -14,12 +14,14 @@ fn wait() -> i32 {
     }
 }
 
-const ENTRIES: [(&str, &str, i32); 7] = [
+const ENTRIES: &[(&str, &str, i32)] = &[
     ("Open", "Ctrl+O", -25),
     ("New", "Ctrl+N", -24),
     ("Save", "Ctrl+S", -7),
     ("Save as", "Ctrl+Shift+S", -23),
     ("Find", "Ctrl+F", -26),
+    #[cfg(node)]
+    ("Run / Preview", "F5", -37),
     ("Settings", "Font", 0),
     ("Close editor", "", -8),
 ];
@@ -31,10 +33,10 @@ pub(super) fn menu(dirty: bool) -> Choice {
         ui.rect(0, 0, 320, 170, BG);
         ui.label(14, 8, "zcode  /  Menu", BLUE, BG);
         for (i, (name, hint, _)) in ENTRIES.iter().enumerate() {
-            let y = 24 + i as i32 * 18;
+            let y = 22 + i as i32 * 16;
             let bg = if current == i { BAR } else { BG };
             if current == i {
-                ui.rounded(8, y, 304, 18, 4, bg);
+                ui.rounded(8, y, 304, 16, 4, bg);
             }
             text(16, y + 1, name, 0xffff, bg, false);
             ui.label(

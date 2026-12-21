@@ -110,7 +110,8 @@ static JSValue siblings(JSContext *ctx, const char *path)
 }
 
 static int run(session_t *session, const char *source, size_t len, const char *dest,
-               char *msg, size_t cap, const char *kind, u32 pos, const char *query, const char *path)
+               char *msg, size_t cap, const char *kind, u32 pos, const char *query, const char *path,
+               char **emitted)
 {
     if (running || len > 1024 * 1024) {
         strlcpy(msg, running ? "Compiler busy" : "Source exceeds 1 MiB", cap);
@@ -209,6 +210,12 @@ static int run(session_t *session, const char *source, size_t len, const char *d
         const char *s = JS_IsString(output) ? JS_ToCStringLen(ctx, &n, output) : NULL;
         if (cz_proc_stopping()) {
             strlcpy(msg, "Compilation interrupted", cap);
+        } else if (s && emitted) {
+            *emitted = cz_malloc(n+1);
+            if (*emitted) {
+                memcpy(*emitted,s,n+1);
+                result = 0;
+            }
         } else if (s && !dest) {
             strlcpy(msg, "TypeScript OK", cap);
             result = 0;
@@ -253,7 +260,14 @@ done:
 int cz_ts_query(const char *source, size_t len, char *msg, size_t cap, const char *kind,
                 u32 pos, const char *query, const char *path)
 {
-    return run(&editor, source, len, NULL, msg, cap, kind, pos, query, path);
+    return run(&editor, source, len, NULL, msg, cap, kind, pos, query, path, NULL);
+}
+
+int cz_ts_emit(const char *path, const char *source, size_t len, char *msg, size_t cap, char **js)
+{
+    session_t cli = {0};
+    *js = NULL;
+    return run(&cli, source, len, NULL, msg, cap, NULL, 0, NULL, path, js);
 }
 
 typedef struct {
@@ -270,7 +284,7 @@ static void compile_thread(void *arg)
 {
     ts_job_t *job = arg;
     session_t cli = {0};
-    job->result = run(&cli, job->src, job->len, job->dest, job->msg, sizeof(job->msg), NULL, 0, NULL, job->path);
+    job->result = run(&cli, job->src, job->len, job->dest, job->msg, sizeof(job->msg), NULL, 0, NULL, job->path, NULL);
     cz_sem_post(&job->done);
 }
 

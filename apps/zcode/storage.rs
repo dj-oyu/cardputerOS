@@ -238,7 +238,7 @@ impl File {
         }
         let choose = save_as || self.path.is_empty();
         let path = if choose {
-            let Some(input) = prompt(c"Save As", c"/sd  .md .ts .tsx .jsx") else {
+            let Some(input) = prompt(c"Save As", c"/sd .md .js .mjs .ts .tsx .jsx") else {
                 return Ok("");
             };
             new_path(&input)?

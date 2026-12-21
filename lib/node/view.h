@@ -6,5 +6,5 @@ typedef struct node_view node_view_t;
 JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
 node_view_t *node_view_owner(JSContext *ctx);
 int node_view_action(node_view_t *view);
-int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path);
+int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char *source, size_t len);
 int node_view_show(const char *path);

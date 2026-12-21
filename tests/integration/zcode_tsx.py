@@ -24,7 +24,8 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
                     "--extra", f"{app}=App.tsx"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial tsc /sd/App.tsx /sd/App.js\n; wait JavaScript saved",
-        r"serial app zcode\n; sleep 0.8; key o+ctrl; sleep 0.4; key a; key ENTER; sleep 0.5",
+        # The picker also lists the emitted App.js, just before App.tsx.
+        r"serial app zcode\n; sleep 0.8; key o+ctrl; sleep 0.4; key a; key DOWN; key ENTER; sleep 0.5",
         "shot @source.png; key ENTER+ctrl; wait TypeScript check complete; sleep 0.5; shot @checked.png",
         "key f+ctrl; sleep 0.4; type redraw; key ENTER; sleep 0.4; type 42; key ENTER+ctrl; sleep 2",
         "shot @error.png; key e+ctrl; sleep 0.3; type X; key s+ctrl; sleep 1; key HOME; sleep 1",

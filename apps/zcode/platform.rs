@@ -122,6 +122,35 @@ fn is_ts(path: &str) -> bool {
     })
 }
 
+fn is_js(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ext.eq_ignore_ascii_case("js") || ext.eq_ignore_ascii_case("mjs")
+    })
+}
+
+#[cfg(node)]
+fn preview(e: &Editor, path: &str) -> Result<bool, &'static str> {
+    use alloc::ffi::CString;
+    extern "C" {
+        fn cz_node_preview(path: *const core::ffi::c_char, src: *const u8, len: usize, compile: i32) -> i32;
+    }
+    let compile = is_ts(path);
+    if !compile && !is_js(path) {
+        return Err("Open a JS, TS, JSX or TSX file");
+    }
+    let name = CString::new(path).map_err(|_| "Invalid path")?;
+    let snapshot = e.doc.text.clone();
+    let mut src = String::new();
+    src.try_reserve_exact(snapshot.len_bytes()+1).map_err(|_| "Not enough memory")?;
+    for (i, chunk) in snapshot.chunks().enumerate() {
+        src.push_str(chunk);
+        if i % 32 == 31 { unsafe { cz_yield() } }
+    }
+    src.push('\0');
+    // Modal lifetime. The native side joins the process before either borrow ends.
+    Ok(unsafe { cz_node_preview(name.as_ptr(),src.as_ptr(),src.len()-1,compile as i32) } < 0)
+}
+
 fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
     let d = &e.doc;
     let row = d.text.byte_to_line(d.at);
@@ -166,6 +195,8 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
                 Some(s) if s.eq_ignore_ascii_case("jsx") => "JSX",
                 _ => "TYPESCRIPT",
             }
+        } else if is_js(path) {
+            "JAVASCRIPT"
         } else if e.source {
             "SOURCE"
         } else {
@@ -176,7 +207,7 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
     );
     ui.label(212, 3, e.ime.label(), GREEN, ACTIVE);
     let diagnostic = is_ts(path) && msg.starts_with("TS") && !e.ime.pending();
-    layout::document(e, row, frame, is_ts(path), diagnostic);
+    layout::document(e, row, frame, is_ts(path) || is_js(path), diagnostic);
     if e.ime.pending() {
         fill(0, 141, 320, 16, ACTIVE);
         fill(0, 141, 2, 16, BLUE);
@@ -421,6 +452,15 @@ fn edit(draft: Draft, mut msg: &'static str) {
         } else {
             key
         };
+        #[cfg(node)]
+        let key = if key == -37 {
+            draw(&mut e, &file.path, "Preview", &mut frame);
+            match preview(&e, &file.path) {
+                Ok(true) => -1,
+                Ok(false) => continue,
+                Err(why) => { msg = why; continue; }
+            }
+        } else { key };
         let d = &mut e.doc;
         let at = d.at;
         if (-14..=-9).contains(&key) {
@@ -469,7 +509,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
                     msg = "Build with CZ_TYPESCRIPT";
                 }
             }
-            -3 | -21 | -22 if is_ts(&file.path) => msg = "Markdown only",
+            -3 | -21 | -22 if is_ts(&file.path) || is_js(&file.path) => msg = "Markdown only",
             -3 => e.source = !e.source,
             -4 => e.toggle(),
             -5 | -6 => e.history(key == -6),

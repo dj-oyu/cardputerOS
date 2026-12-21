@@ -29,6 +29,8 @@ typedef struct {
     size_t limit, backing, peak;
     node_io_t io;
     node_view_t *view;
+    const char *source;
+    size_t source_len;
     u64 deadline;
 #ifdef CZ_NODE_TRACE
     unsigned io_waits, io_deadlines;
@@ -522,7 +524,9 @@ static JSValue compile_module(JSContext *ctx, const char *name, bool main)
     static const char entry[] = "import {loadCommonJS} from 'node:module';"
         "export default loadCommonJS(import.meta.filename,import.meta.main);";
     const char *ext = strrchr(name, '.');
-    JSValue v = commonjs || (ext && !strcmp(ext, ".cjs") && !strncmp(name, "/sd/", 4))
+    JSValue v = main && runner->source
+        ? JS_Eval(ctx, runner->source, runner->source_len, name, flags)
+        : commonjs || (ext && !strcmp(ext, ".cjs") && !strncmp(name, "/sd/", 4))
         ? JS_Eval(ctx, entry, sizeof(entry)-1, name, flags)
         : eval_file(ctx, path, name, flags);
     if (JS_IsException(v)) return v;
@@ -871,12 +875,13 @@ static void run_vm(runner_t *r)
 #endif
 }
 
-int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path)
+int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char *source, size_t len)
 {
     cz_heap_stats_t heap;
     cz_heap_stats(&heap);
     char *args[] = {"node", (char *)path, NULL};
-    runner_t r = {.view = view, .tty = tty, .argc = 2, .argv = args, .status = 1,
+    runner_t r = {.view = view, .source = source, .source_len = len,
+                  .tty = tty, .argc = 2, .argv = args, .status = 1,
                   .limit = heap.free / 2, .deadline = cz_time_us() + 5000000};
     run_vm(&r);
     if (cz_time_us() >= r.deadline && !r.stopped) {

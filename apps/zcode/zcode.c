@@ -108,6 +108,9 @@ int cz_zcode_wait(u8 *shift)
 #ifdef CZ_TYPESCRIPT
         if (k.code == CZ_KEY_F8) return *shift ? -36 : -35;
 #endif
+#ifdef CZ_NODE
+        if (k.code == CZ_KEY_F5 && k.action == CZ_KEY_PRESSED) return -37;
+#endif
         if (k.mods & CZ_MOD_CTRL) {
             if (k.action == CZ_KEY_REPEAT) continue;
             switch (k.code) {

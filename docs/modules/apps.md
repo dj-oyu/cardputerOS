@@ -317,11 +317,15 @@ pixels. The five second cooperative JS deadline resets after event waits.
 Run `python3 tests/integration/node_ui.py -B build/ts` with CZ_NODE and
 CZ_TYPESCRIPT to check TSX emission, focus, activation and teardown.
 
-The next stage shares this renderer with the editor.
-Only the foreground editor should composite a matching preview version.
-Keep the previous successful frame when compilation fails, and release the
-preview on HOME. Test a counter, stale results, cancellation and repeated
-open/close cycles under QEMU before adding automatic refresh.
+With CZ_ZCODE, Run / Preview lends a snapshot of the active Rope to a
+modal session. A 2 MiB process stack hosts the single-file TypeScript
+compiler when needed. Its context is disposed before the Node host starts.
+The entry module uses the in-memory source and the document's real path for
+relative imports. No temporary JavaScript file is written. The editor owns
+the overlay and joins the process on Esc or HOME before resuming edits or
+retaining the draft. This keeps each frame tied to exactly one revision.
+Run `python3 tests/integration/zcode_preview.py -B build/ts` for unsaved
+TSX, JS output, HOME during compilation, reopening and dismissal.
 
 ## Shared SKK input (optional, QEMU)
 
