@@ -1,5 +1,6 @@
 #pragma once
 #include <cz/net.h>
+#include <cz/tty.h>
 #include "quickjs.h"
 
 #define NODE_HANDLES 32
@@ -14,6 +15,8 @@ typedef struct {
 
 typedef struct {
     cz_sem_t ready;
+    cz_tty_t *tty;
+    struct node_fs *fs;
     endpoint_t slots[NODE_HANDLES];
     unsigned active;
     struct trust_store *roots;
@@ -21,6 +24,11 @@ typedef struct {
     cz_waitq_t drained;
     bool loading;
 } node_io_t;
+
+void *node_buffer(node_io_t *io, void *ptr, size_t size);
+JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args);
+JSValue node_fs_complete(JSContext *ctx, node_io_t *io);
+void node_fs_shutdown(JSContext *ctx, node_io_t *io);
 
 int node_tls_start(node_io_t *io, endpoint_t *e, bool server, const char *name_or_cert,
                    const char *ca_or_key);

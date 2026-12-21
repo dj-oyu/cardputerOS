@@ -158,8 +158,41 @@ server.listen(8080, "127.0.0.1", () => console.log("Ready"));
 
 Data events deliver Uint8Array chunks. Use `setEncoding("utf8")` to receive
 text across segment boundaries. Keep each write buffer intact until the
-write callback. CommonJS, packages, filesystem APIs and UDP bindings
+write callback. CommonJS, packages and UDP bindings
 are still pending.
+
+### Fetch and files
+
+Use the global `fetch` with HTTP or HTTPS. Check the status and finish reading
+the body before publishing a file. For a JSON file, parse it before saving.
+
+```js
+import {writeFile} from "node:fs/promises";
+const response = await fetch(process.argv[2], {signal: AbortSignal.timeout(15000)});
+if (!response.ok) throw Error("HTTP " + response.status);
+const text = await response.text();
+JSON.parse(text);
+await writeFile("/sd/data.json", text);
+```
+
+Fetch resolves at headers. An abort, a short Content-Length body or an
+unfinished chunked message rejects the body read. A close-delimited response
+has no declared size to check. Use a trusted digest or application-level
+validation when completeness matters. Bodies are buffered in VM memory.
+Choose one reader per response (`text()`, `json()` or `arrayBuffer()`).
+Streaming bodies and automatic decompression are unavailable. Redirects
+default to follow (20 hops, no HTTPS downgrade). Manual and error modes
+are available. Aborting cannot undo work already performed by a server.
+
+`node:fs/promises` and `node:fs`'s `promises` support readFile (Uint8Array or
+UTF-8), writeFile, appendFile, stat, readdir, mkdir (including recursive),
+access (existence), rename, unlink, rm (files) and rmdir (empty directories).
+Relative paths use the shell working directory. Writes and appends publish
+a complete replacement after sync and close. Leave space for the entire new
+file. Appending copies the old content. Other VFS users wait during publication.
+Cancellation before publication discards the staged version. Completed writes
+remain committed. There is no multi-file transaction, power-loss protection,
+user isolation, or private storage. See [storage](modules/storage.md).
 
 ### HTTP, HTTPS and TLS
 

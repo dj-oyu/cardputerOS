@@ -375,6 +375,8 @@ static int fat_unlink(void *fs, const char *rel)
     return fr_err(fr);
 }
 
+static int fat_publish(void *fs, const char *stage, const char *dest);
+
 static int fat_rename(void *fs, const char *from, const char *to)
 {
     char p1[FPATH_MAX], p2[FPATH_MAX];
@@ -389,12 +391,41 @@ static int fat_rename(void *fs, const char *from, const char *to)
         FILINFO a, b;
         if (f_stat(p1, &a) == FR_OK && f_stat(p2, &b) == FR_OK &&
             !(a.fattrib & AM_DIR) && !(b.fattrib & AM_DIR)) {
-            fr = f_unlink(p2);
-            if (fr == FR_OK)
-                fr = f_rename(p1, p2);
+            return fat_publish(fs, from, to);
         }
     }
     return fr_err(fr);
+}
+
+/* Keep a recovery name until the staged file has taken its place. */
+static int fat_publish(void *fs, const char *stage, const char *dest)
+{
+    char src[FPATH_MAX], dst[FPATH_MAX], bak[FPATH_MAX];
+    int rc = fpath(fs, stage, src, sizeof(src));
+    if (!rc) rc = fpath(fs, dest, dst, sizeof(dst));
+    if (rc) return rc;
+    FILINFO info;
+    FRESULT fr = f_stat(dst, &info);
+    if (fr == FR_NO_FILE) return fr_err(f_rename(src, dst));
+    if (fr != FR_OK) return fr_err(fr);
+    if (info.fattrib & (AM_DIR | AM_RDO)) return -CZ_EPERM;
+    fr = FR_EXIST;
+    for (unsigned i = 0; i < 128; ++i) {
+        snprintf(bak, sizeof(bak), "%s/CZ%06u.BAK", ((fat_vol_t *)fs)->drv, i);
+        if (f_stat(bak, &info) != FR_NO_FILE) continue;
+        fr = f_rename(dst, bak);
+        if (fr != FR_EXIST) break;
+    }
+    if (fr != FR_OK) return fr_err(fr);
+    fr = f_rename(src, dst);
+    if (fr != FR_OK) {
+        if (f_rename(bak, dst) != FR_OK)
+            CZ_LOGE("vfs", "restore failed, previous file at %s", bak);
+        return fr_err(fr);
+    }
+    if (f_unlink(bak) != FR_OK)
+        CZ_LOGW("vfs", "previous file retained at %s", bak);
+    return 0;
 }
 
 static int fat_statfs(void *fs, u64 *total, u64 *freeb)
@@ -459,6 +490,7 @@ static const cz_fs_ops_t fat_ops = {
     .mkdir = fat_mkdir,
     .unlink = fat_unlink,
     .rename = fat_rename,
+    .publish = fat_publish,
     .statfs = fat_statfs,
     .unmount = fat_unmount,
     .label = fat_label,

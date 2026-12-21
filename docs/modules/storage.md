@@ -37,6 +37,16 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
   twice for writing, unmount with open files), `-CZ_ENOSPC`, `-CZ_ENODEV` (no filesystem / no card),
   `-CZ_EIO`.
 * `cz_rename` replaces an existing target file. Moving between mounts gives `-CZ_EINVAL` (copy, then unlink).
+* `cz_publish_file` stages a replacement in the same mount under the VFS mutex,
+  optionally copying the original for append. Other VFS clients cannot open
+  the staging file or see the switch in progress. The caller yields between
+  chunks but keeps the mutex through sync, close, publication and cleanup.
+  RAM readers with an existing handle retain the old object. FAT can return
+  `-CZ_EBUSY` for open destinations. FAT replacement uses an unused recovery
+  name and attempts to restore it on rename failure. No journal is present.
+  Media failure or power loss may leave a CZnnnnnn.TMP or CZnnnnnn.BAK at
+  the volume root. Check recovery files before cleanup. Ordinary in-place
+  `cz_write` calls retain their existing semantics.
   FAT does not allow deleting a file that is open; the RAM fs does (POSIX semantics).
 * Helpers: `cz_read_file(path, &buf, &len)` (malloc'd, NUL terminated, up to 64 MiB; release it with
   `cz_free`), `cz_write_file`, `cz_mkdir_p`, `cz_statfs`, `cz_mount_get(i, &info)` (mount point, source,

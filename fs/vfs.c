@@ -9,6 +9,7 @@
 #include <cz/vfs.h>
 #include <cz/fs_backend.h>
 #include <string.h>
+#include <stdio.h>
 #include "fs_priv.h"
 
 #define MAX_MOUNTS 8
@@ -664,6 +665,67 @@ int cz_rename(const char *from, const char *to)
     }
     cz_mutex_unlock(&vfs_lock);
     return r;
+}
+
+/* No staging or backup names visible through the VFS, including through
+ * FAT short-name aliases. Yield between chunks while retaining ownership. */
+int cz_publish_file(const char *path, const void *data, size_t len, bool append,
+                    const volatile bool *cancel)
+{
+    char norm[CZ_PATH_MAX], stage[16];
+    mount_t *m;
+    const char *rel;
+    if (!path || (!data && len)) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    int rc = resolve(path, norm, &m, &rel);
+    if (rc) goto out;
+    const cz_fs_ops_t *ops = m->ops;
+    if (!ops->publish) { rc = -CZ_ENOSYS; goto out; }
+    cz_stat_t st;
+    rc = ops->stat(m->fs, rel, &st);
+    bool exists = !rc;
+    if (rc && rc != -CZ_ENOENT) goto out;
+    if (exists && st.is_dir) { rc = -CZ_EISDIR; goto out; }
+    void *dst, *src = NULL;
+    for (unsigned i = 0; i < 128; ++i) {
+        snprintf(stage, sizeof(stage), "/CZ%06u.TMP", i);
+        rc = ops->open(m->fs, stage, CZ_O_WRONLY | CZ_O_CREAT | CZ_O_EXCL, &dst);
+        if (rc != -CZ_EEXIST && rc != -CZ_EISDIR) break;
+    }
+    if (rc) goto out;
+    /* Also covers an initially absent destination aliasing the stage. */
+    bool same = !exists && !ops->stat(m->fs, rel, &st);
+    if (append && exists) rc = ops->open(m->fs, rel, CZ_O_RDONLY, &src);
+    u8 buf[4096];
+    const u8 *p = data;
+    u64 left = src ? st.size : 0;
+    while (!rc && (left || len)) {
+        if (cancel && *cancel) { rc = -CZ_ECANCELED; break; }
+        size_t n = left ? CZ_MIN(left, sizeof(buf)) : CZ_MIN(len, 16384u);
+        if (left) {
+            ssize_t got = ops->read(src, buf, n);
+            if (got != (ssize_t)n) { rc = got < 0 ? (int)got : -CZ_EIO; break; }
+        }
+        ssize_t wrote = ops->write(dst, left ? buf : p, n);
+        if (wrote != (ssize_t)n) { rc = wrote < 0 ? (int)wrote : -CZ_ENOSPC; break; }
+        if (left) left -= n;
+        else { p += n; len -= n; }
+        cz_yield();
+    }
+    if (src) {
+        int err = ops->close(src);
+        if (!rc) rc = err;
+    }
+    if (!rc) rc = ops->sync(dst);
+    int err = ops->close(dst);
+    if (!rc) rc = err;
+    if (!rc && cancel && *cancel) rc = -CZ_ECANCELED;
+    if (!rc && !same) rc = ops->publish(m->fs, stage, rel);
+    if (rc && ops->unlink(m->fs, stage))
+        CZ_LOGW("vfs", "failed to remove stage %s", stage);
+out:
+    cz_mutex_unlock(&vfs_lock);
+    return rc;
 }
 
 int cz_statfs(const char *path, u64 *total_bytes, u64 *free_bytes)

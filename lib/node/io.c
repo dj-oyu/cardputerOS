@@ -89,6 +89,11 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     if (!op) return JS_EXCEPTION;
     JSValue result = JS_EXCEPTION;
     int rc = -CZ_EINVAL;
+    if (!strcmp(op, "fs") || !strcmp(op, "fsComplete")) {
+        bool submit = !strcmp(op, "fs");
+        JS_FreeCString(ctx, op);
+        return submit ? node_fs_start(ctx, io, argc, args) : node_fs_complete(ctx, io);
+    }
     if (!strcmp(op, "encode") && JS_IsString(args[1])) {
         size_t n;
         const char *s = JS_ToCStringLen(ctx, &n, args[1]);

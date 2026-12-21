@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     card = root / "tls.img"
     sd = root / "tools/node"
     shutil.copytree("lib/node/sd", sd)
+    shutil.copy("tests/integration/node_async.js", sd / "async.js")
     ca = issue("Testing CA")
     other = issue("Another CA")
     rsa_leaf = issue("localhost", other, key=rsa.generate_private_key(public_exponent=65537, key_size=2048))
@@ -177,20 +178,23 @@ console.log("web-ok");
 """, encoding="utf-8")
     (sd / "web.ts").write_text("""
 import https from "node:https";
+import {readFile, writeFile} from "node:fs/promises";
 const server = https.createServer({}, (req, res) => res.end(req.url));
-server.listen(0, () => {
+server.listen(0, async () => {
     const port = server.address()!.port;
-    https.get({hostname:"localhost", port, path:"/typed"}, res => {
-        res.setEncoding("utf8");
-        res.on("data", (value: string) => console.log("typed", value));
-        res.on("end", () => server.close());
-    });
+    const response = await fetch("https://localhost:" + port + "/typed");
+    if (!response.ok) throw Error("status");
+    await writeFile("/tmp/typed", await response.text());
+    const value: string = await readFile("/tmp/typed", "utf8");
+    console.log("typed", value);
+    server.close();
 });
 """)
     extra = ["--extra", f"{build / 'tools/typescript'}=tools/typescript"] if args.typescript else []
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", build, "-o", card, "--extra", f"{sd}=tools/node", *extra], check=True)
     steps = [r"wait boot complete; sleep 1; serial app terminal\n; sleep 1",
+             r"serial node /sd/tools/node/async.js\n; wait async-ok; sleep 0.5",
              r"serial node /sd/tools/node/web.js\n; wait web-ok; sleep 0.4",
              r"serial node /sd/tools/node/probe.js\n; wait verified 32768",
              "wait wrong-name ERR_TLS_CERT_ALTNAME_INVALID; wait expired CERT_DATE_INVALID; wait private-ca 32768"]
@@ -203,5 +207,5 @@ server.listen(0, () => {
         steps += [r"serial tsc /sd/tools/node/web.ts /sd/web.js\n; wait JavaScript saved",
                   r"sleep 0.3; serial node /sd/web.js\n; wait typed /typed; sleep 0.4"]
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
-                    "--sd", card, "--timeout", "95" if args.typescript else "50",
+                    "--sd", card, "--timeout", "120" if args.typescript else "75",
                     "--run", "; ".join(steps)], check=True)

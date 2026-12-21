@@ -64,6 +64,11 @@ static void *resize(void *opaque, void *p, size_t n)
     return next;
 }
 
+void *node_buffer(node_io_t *io, void *ptr, size_t size)
+{
+    return resize(CZ_CONTAINER_OF(io, runner_t, io), ptr, size);
+}
+
 static void *allocate(void *opaque, size_t n)
 {
     return resize(opaque, NULL, n);
@@ -134,6 +139,8 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
     else if (!strcmp(name, "node:tls")) path = NODE_DIR "tls.js";
     else if (!strcmp(name, "node:http")) path = NODE_DIR "http.js";
     else if (!strcmp(name, "node:https")) path = NODE_DIR "https.js";
+    else if (!strcmp(name, "node:fs/promises")) path = NODE_DIR "fs-promises.js";
+    else if (!strcmp(name, "node:fs")) path = NODE_DIR "fs.js";
     JSValue v = eval_file(ctx, path, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(v)) return NULL;
     JSModuleDef *module = JS_VALUE_GET_PTR(v);
@@ -173,6 +180,13 @@ static JSValue install(JSContext *ctx, runner_t *r, const char *entry, int start
         if (JS_IsException(v) || JS_SetPropertyUint32(ctx, args[2], index++, v) < 0) goto out;
     }
     tick = JS_Call(ctx, fn, JS_UNDEFINED, 5, args);
+    if (!JS_IsException(tick)) {
+        JSValue fetch = eval_file(ctx, NODE_DIR "fetch.js", NODE_DIR "fetch.js", JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(fetch)) {
+            JS_FreeValue(ctx, tick);
+            tick = JS_EXCEPTION;
+        } else JS_FreeValue(ctx, fetch);
+    }
 out:
     for (int i = 0; i < 5; i++) JS_FreeValue(ctx, args[i]);
     JS_FreeValue(ctx, fn);
@@ -279,9 +293,11 @@ static void worker(void *arg)
         if (ctx) {
             JS_SetContextOpaque(ctx, r);
             cz_sem_init(&r->io.ready, 0);
+            r->io.tty = r->tty;
             cz_shell_watch_input(r->tty, signal_input, &r->io.ready);
             r->status = run(ctx, r);
             cz_shell_watch_input(r->tty, NULL, NULL);
+            node_fs_shutdown(ctx, &r->io);
             node_io_close(&r->io);
             JS_SetHostPromiseRejectionTracker(rt, NULL, NULL);
             for (int i = 0; i < r->count; i++) JS_FreeValue(ctx, r->rejected[i]);

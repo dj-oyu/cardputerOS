@@ -29,6 +29,7 @@ struct cz_fs_ops {
     int     (*unmount)(void *fs);
     int     (*label)(void *fs, char *buf, size_t len);  /* optional */
     const char *(*type)(void *fs);                      /* optional, default name */
+    int (*publish)(void *fs, const char *stage, const char *dest);
 };
 
 /* Attach a mounted backend instance at mountpoint ("/x" or "/x/y"). */

@@ -108,6 +108,39 @@ static void test_paths(void)
 }
 
 /* ---------------------------------------------------------------- generic fs ops */
+typedef struct {
+    const char *path;
+    volatile bool cancel;
+    cz_sem_t done;
+    bool intact;
+} publish_probe_t;
+
+static void cancel_and_read(void *arg)
+{
+    publish_probe_t *probe = arg;
+    probe->cancel = true;
+    probe->intact = file_is(probe->path, "old");
+    cz_sem_post(&probe->done);
+}
+
+static void test_publish(const char *path)
+{
+    CHECKEQ(cz_publish_file(path, "old", 3, false, NULL), 0);
+    publish_probe_t probe = {.path = path};
+    cz_sem_init(&probe.done, 0);
+    static const char data[32768] = {1};
+    if (cz_thread_create("fs-cancel", cancel_and_read, &probe, 16384, CZ_PRIO_NORMAL)) {
+        CHECKEQ(cz_publish_file(path, data, sizeof(data), false, &probe.cancel), -CZ_ECANCELED);
+        cz_sem_wait(&probe.done, -1);
+        CHECK(probe.intact);
+    } else CHECK(false);
+    CHECKEQ(cz_publish_file(path, "+", 1, true, NULL), 0);
+    CHECK(file_is(path, "old+"));
+    CHECKEQ(cz_publish_file(path, NULL, 0, false, NULL), 0);
+    CHECK(file_is(path, ""));
+    CHECKEQ(cz_unlink(path), 0);
+}
+
 static void test_basic(const char *root)
 {
     char base[64], p[128], q[128];
@@ -119,6 +152,7 @@ static void test_basic(const char *root)
     CHECKEQ(cz_mkdir(base), -CZ_EEXIST);
 
     snprintf(p, sizeof(p), "%s/a.txt", base);
+    test_publish(p);
     CHECKEQ(cz_write_file(p, "hello", 5), 0);
     CHECK(file_is(p, "hello"));
     CHECKEQ(cz_open(p, CZ_O_WRONLY | CZ_O_APPEND, &f), 0);

@@ -44,6 +44,9 @@ int  cz_statfs(const char *path, u64 *total_bytes, u64 *free_bytes);
 /* Helpers: read a whole (small) file into a malloc'd buffer (NUL terminated). */
 int  cz_read_file(const char *path, char **data, size_t *len);
 int  cz_write_file(const char *path, const void *data, size_t len);
+/* Publish a complete replacement under the VFS lock. No power-loss guarantee. */
+int cz_publish_file(const char *path, const void *data, size_t len, bool append,
+                    const volatile bool *cancel);
 
 /* Path utilities (cwd is per-thread-less: the shell keeps its own cwd). */
 int  cz_path_join(char *out, size_t outlen, const char *cwd, const char *path);  /* normalises . and .. */

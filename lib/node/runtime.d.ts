@@ -128,3 +128,89 @@ declare module "node:https" {
     const https: {request: typeof request, get: typeof get, createServer: typeof createServer};
     export default https;
 }
+declare module "node:fs/promises" {
+    type Encoding = "utf8" | "utf-8";
+    type Data = string | Uint8Array | ArrayBuffer;
+    type TextOptions = Encoding | {encoding: Encoding};
+    export function readFile(path: string): Promise<Uint8Array>;
+    export function readFile(path: string, options: TextOptions): Promise<string>;
+    export function writeFile(path: string, data: Data, options?: TextOptions): Promise<void>;
+    export function appendFile(path: string, data: Data, options?: TextOptions): Promise<void>;
+    export function mkdir(path: string, options?: {recursive?: boolean}): Promise<void>;
+    export function readdir(path: string): Promise<string[]>;
+    export interface Stats {
+        size: number;
+        mtime: Date;
+        mtimeMs: number;
+        isDirectory(): boolean;
+        isFile(): boolean;
+    }
+    export function stat(path: string): Promise<Stats>;
+    export function unlink(path: string): Promise<void>;
+    export function rm(path: string, options?: {force?: boolean}): Promise<void>;
+    export function rmdir(path: string): Promise<void>;
+    export function rename(from: string, to: string): Promise<void>;
+    export function access(path: string, mode?: 0): Promise<void>;
+    const fs: {readFile: typeof readFile, writeFile: typeof writeFile, appendFile: typeof appendFile,
+        mkdir: typeof mkdir, readdir: typeof readdir, stat: typeof stat, unlink: typeof unlink,
+        rm: typeof rm, rmdir: typeof rmdir, rename: typeof rename, access: typeof access};
+    export default fs;
+}
+declare module "node:fs" {
+    import promises from "node:fs/promises";
+    export {promises};
+    const fs: {promises: typeof promises};
+    export default fs;
+}
+declare class AbortSignal {
+    readonly aborted: boolean;
+    readonly reason: any;
+    static timeout(ms: number): AbortSignal;
+    throwIfAborted(): void;
+    addEventListener(type: "abort", fn: () => void): void;
+    removeEventListener(type: "abort", fn: () => void): void;
+}
+declare class AbortController {
+    readonly signal: AbortSignal;
+    abort(reason?: any): void;
+}
+type HeadersInit = Headers | Record<string, string> | [string,string][];
+declare class Headers {
+    constructor(init?: HeadersInit);
+    set(key: string, value: string): void;
+    append(key: string, value: string): void;
+    get(key: string): string | null;
+    has(key: string): boolean;
+    delete(key: string): void;
+    forEach(fn: (value: string, key: string, headers: Headers) => void): void;
+}
+type BodyInit = string | Uint8Array | ArrayBuffer;
+interface RequestInit {
+    method?: string;
+    headers?: HeadersInit;
+    body?: BodyInit;
+    signal?: AbortSignal;
+    redirect?: "follow" | "manual" | "error";
+}
+declare class Request {
+    constructor(input: string | Request, init?: RequestInit);
+    readonly method: string;
+    readonly url: string;
+    readonly headers: Headers;
+    readonly signal: AbortSignal;
+    readonly redirect: string;
+}
+declare class Response {
+    constructor(body?: BodyInit, init?: {status?: number, statusText?: string, headers?: HeadersInit});
+    readonly status: number;
+    readonly statusText: string;
+    readonly ok: boolean;
+    readonly url: string;
+    readonly redirected: boolean;
+    readonly headers: Headers;
+    readonly bodyUsed: boolean;
+    arrayBuffer(): Promise<ArrayBuffer>;
+    text(): Promise<string>;
+    json(): Promise<any>;
+}
+declare function fetch(input: string | Request, init?: RequestInit): Promise<Response>;

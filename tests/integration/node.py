@@ -42,6 +42,21 @@ console.log('order', events.join(','), count, await sleep(1, value), process.arc
     (files / "error.js").write_text("Promise.reject(new Error('unhandled-demo'));")
     (files / "pending.js").write_text("await new Promise(() => {});")
     (files / "wait.js").write_text("console.log('timer-ready'); setTimeout(() => {}, 60000);")
+    (files / "cancel.js").write_text("""
+import {writeFile} from 'node:fs/promises';
+await writeFile('/sd/snapshot', 'old');
+const data = new Uint8Array(1024 * 1024).fill(77);
+for (let i = 0; i < 8; ++i) writeFile('/sd/snapshot', data);
+setTimeout(() => console.log('write-ready'), 1);
+""")
+    (files / "check.js").write_text(r"""
+import {readFile, readdir} from 'node:fs/promises';
+const data = await readFile('/sd/snapshot');
+if (data.length === 3 ? await readFile('/sd/snapshot','utf8') !== 'old' :
+    data.length !== 1024 * 1024 || data.some(x => x !== 77)) throw Error('torn write');
+if ((await readdir('/sd')).some(n => /^CZ\d+\.(TMP|BAK)$/i.test(n))) throw Error('leftover');
+console.log('snapshot-ok');
+""")
     (files / "loop.js").write_text("console.log('loop-ready'); while (true) {}")
     (files / "memory.js").write_text("""
 const refs = [];
@@ -66,6 +81,8 @@ console.log("large-ok", refs.length);
         r"sleep 0.2; serial node /sd/scripts/error.js\n; wait unhandled-demo",
         r"sleep 0.2; serial node /sd/scripts/pending.js\n; wait unsettled top-level await",
         r"sleep 0.2; serial node /sd/scripts/wait.js\n; wait timer-ready; sleep 0.2; serialhex 03",
+        r"sleep 0.3; serial node /sd/scripts/cancel.js\n; wait write-ready; serialhex 03",
+        r"sleep 0.5; serial node /sd/scripts/check.js\n; wait snapshot-ok",
         r"sleep 0.3; serial node /sd/scripts/loop.js\n; wait loop-ready; sleep 0.2; serialhex 03",
         r"sleep 0.3; serial node /sd/scripts/memory.js\n; wait buffers 128",
         r"sleep 0.2; serial node --memory-limit-mib=32 /sd/scripts/oom.js\n; wait out of memory",
@@ -82,5 +99,5 @@ console.log("large-ok", refs.length);
     result.check_returncode()
     if args.trace:
         remaining = re.findall(rb"released_remaining=(\d+)", result.stdout)
-        assert remaining == [b"0"] * (9 + args.typescript), remaining
+        assert remaining == [b"0"] * (11 + args.typescript), remaining
     print("Verified ESM, timer order, cancellation, rejection handling and VM restart")

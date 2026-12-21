@@ -389,15 +389,17 @@ static int r_rename(void *vfs, const char *from, const char *to)
             return old->is_dir ? -CZ_EISDIR : -CZ_ENOTDIR;
         if (old->is_dir && old->child)
             return -CZ_EBUSY;
+    }
+    char *nm = cz_malloc(len + 1);
+    if (!nm)
+        return -CZ_ENOMEM;
+    if (old) {
         detach(old);
         if (old->opens)
             old->unlinked = true;
         else
             free_node(fs, old);
     }
-    char *nm = cz_malloc(len + 1);
-    if (!nm)
-        return -CZ_ENOMEM;
     memcpy(nm, name, len);
     nm[len] = 0;
     rnode_t *p = n->parent;
@@ -454,6 +456,7 @@ static const cz_fs_ops_t ramfs_ops = {
     .mkdir = r_mkdir,
     .unlink = r_unlink,
     .rename = r_rename,
+    .publish = r_rename,
     .statfs = r_statfs,
     .unmount = r_unmount,
 };

@@ -28,7 +28,15 @@ one engine. Each shell invocation owns its VM, worker and timer registry.
 With sockets active, the worker waits on a semaphore shared by the tty,
 DNS completions and socket readiness, bounded by the next monotonic timer.
 Each turn dispatches at most one ready endpoint or timer before a Promise
-checkpoint. Up to 32 handles share a VM. There is no thread per socket.
+checkpoint. Up to 32 network handles share a VM. There is no thread per socket.
+The first file request creates one sleeping worker per VM. It handles up to
+64 outstanding jobs in FIFO order. The VM snapshots input bytes and paths,
+charges native jobs and buffers to its backing budget, and settles Promises
+on its own thread. File completions share the wake semaphore and alternate
+with ready network endpoints and timers. Shutdown cancels queued work and
+joins the worker before freeing the VM. File operations use the shared VFS.
+The TLS integration test also exercises fetch, interrupted response bodies,
+file replacement on RAM and FAT, and a typed HTTPS download with `--typescript`.
 The JS write queue signals backpressure at 16 KiB and retains partial
 writes until send space returns. Module loading is synchronous. Network
 stack buffers live outside VM accounting. Run
