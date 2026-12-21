@@ -683,3 +683,64 @@ HDMI デスクトップに JWM のようなワークスペース（既定 4 つ�
   スクリーンショットでしか見ていない。
 * 本物のマウスでのページャのクリック、ホイール、タイトルバーをページャに落とす操作（QEMU の usb-tablet とシェルの
   `mouse` では確認済み）。本体のキーボードでの Alt+1〜4、Ctrl+Alt+Z/C。
+
+### run 35（2026-12-21）SD カードの ELF アプリ
+
+`/sd/apps` の ELF アプリ（services/elf）を初めて本体で動かした。版 d92e0d26dbc556ef（git には入っていない開発中の版、
+ELF と `hello.debug.elf` は `build/hwlogs/run35/`）を WiFi 経由の SSH で slot B に入れ、試し起動から確定した。USB スイッチは
+Host（マウスをつないだまま）、画面は HDMI デスクトップ（1.5x）。ファイルはシェルの `recv` で SSH 越しに送った。
+
+| 項目 | 結果 |
+|---|---|
+| 一覧 | 最初は `elf` が「no ELF apps」。`elf exports` は 1354 個。`hello.elf` を送ると `elf scan` に出て、ランチャーにアイコン付きの Hello のタイルが並ぶ |
+| 試し読み | `elf info /sd/apps/hello.elf`: 10816 バイトのメモリ、再配置 21、カーネルの記号 20 個を結び付けて OK |
+| 起動 | `app hello` でデスクトップのウィンドウに出て、1 秒ごとの表示が進む。マウスのクリックで点がその場所へ動く。`kbd matrix` の矢印で点が動き、Space で色が変わる。Enter で appkit のダイアログ。Esc で「hello unloaded」 |
+| 読み込みと解放 6 回 | `app hello` と `wm close` を 6 回。ヒープの使用量は毎回 29804 KiB に戻り、読み込み先 0x1ccf7000 も毎回同じ（漏れなし） |
+| 命令キャッシュ | 同じ番地に置かれて中のコードだけが違う 2 つのアプリを交互に 6 回起動。毎回 0x1cd14000 に読み込まれ、どちらも自分の計算結果を返した（古い命令は走らない）。QEMU では命令キャッシュが常に一致しているので、`cz_icache_sync` は本体でしか確かめられない |
+| 壊れたファイル | `echo garbage > /sd/apps/bad.elf` の後の `elf scan` で、bad.elf は「(not an app)」として出る |
+
+ネットワークが止まったこと: カーネルにない関数（`cz_no_such_function`）を呼ぶアプリ `missing.elf` を `app missing` で起動し
+（「Missing needs cz_no_such_function」のトーストが出て、ランチャーに戻った）、その 1.5 秒後に SSH で `screenshot` を撮って
+`hexdump -C` で送らせている途中で、本体が SSH にも ping にも答えなくなった（起動から 434 秒）。本体そのものは動き続けていた。
+使っている人に `diag save` で残してもらったログ（`build/hwlogs/run35/logs/boot.prev.log`）によると、WiFi チップが送信の
+クレジット（SDPCM のフロー制御）を返さなくなっていた。436 秒からは RSSI の問い合わせ（ioctl 127、6 秒ごと）がすべて
+-16（クレジット待ちのまま時間切れ）で失敗し、483 秒には「card interrupt keeps firing with nothing to do」。SSH のセッションは
+798 秒に I/O error -110 で切れ、再起動まで戻らなかった。ELF アプリの失敗は 2 秒前に終わっていて、関係はない。同じスクリーン
+ショットの送信（約 470 KB の文字）は 10 秒前には通っている。大量に送っている時に WiFi チップかドライバ（`drivers/wifi/cyw43`）
+が止まり、ドライバにはそこから立ち直る手順がない。原因はまだ分からない。
+
+「Apps」の画面: 起動から 4969 秒（ネットワークが止まった後）に、Home のウィンドウが 1.3 秒の間に 4 回閉じられ（閉じる
+ボタンか Alt+Q。ランチャーは閉じるように頼まれた時しか終わらない）、4 回目で UI の非常用のメニュー（`ui.menu`、「Apps」の一覧）
+が Home の代わりになった。ランチャーが起動から 1 秒以内に終わることが 3 回あると壊れているとみなす仕組みで、閉じるように
+頼まれて終わった場合まで数え、一度も 0 に戻さなかった。QEMU で Home を 0.4 秒おきに 4 回閉じると同じ画面になる。直したこと
+（`gui/ui/ui.c`）: 頼まれて終わったランチャーは数えない。1 秒以上動いたら数え直す。統合テスト `ui.desktop-home-close` は、
+直す前のカーネルで落ち、直した後で通る。
+
+本体は slot B が d92e0d26dbc556ef（確定済み、git に入っていない版）、slot A が 2d9d9c96ddfe0cfd。再起動の後、試験用の
+`ictest.elf`、`missing.elf`、`bad.elf` は消した。`/sd/apps/hello.elf`（例のアプリ）は残してある。
+
+まだ確かめていないこと:
+* WiFi チップが送信のクレジットを返さなくなる原因と、そこから立ち直る手順（チップの再初期化など）。
+* 本体のキーボードからの起動、液晶だけ（HDMI なし）での起動。
+* その後に足した SDK（`make sdk`、`czapp.py`）、`app quit`、起動中のアプリを `elf run` で入れ替えること、クラッシュ時に
+  アプリ名とオフセットを出すこと。この時点では QEMU だけ（クラッシュ以外は run 36 で本体でも確かめた）。
+
+### run 36（2026-12-22）コミットした版を入れる、「Apps」の修正と SDK の `make run`
+
+コミット 894c4e7（ELF アプリと SDK）の版 e3c1fe1746dc0950（ELF は `build/hwlogs/run36/`）を、WiFi 経由の SSH で `.czu` を
+送って `update apply` で slot A に入れ、試し起動から確定した（約 3 分で SSH に戻る）。USB スイッチは Host、HDMI デスクトップ（1.5x）。
+
+| 項目 | 結果 |
+|---|---|
+| 「Apps」の修正（0eab142） | `wm close` を 0.4 秒おきに 4 回。ログでは 1.2 秒の間にランチャーが 4 回終わって 4 回起動し、`ui.menu` は出ない。最後は Home が前（`app list`） |
+| SDK の `make run`（SSH） | この版から作った SDK で `czapp.py new hw-demo` のプロジェクトを作り、Mac で `make run DEVICE=…`。ファイルを送り（`recv`）、`elf scan` に出て起動、前面が hw-demo（0x1b4e7000 に読み込み、再配置 11、カーネルの記号 10） |
+| 起動中の入れ替え | タイトルを変えてビルドし直し、動いたまま `make run`。古いほうが終わり（unloaded、exited）、新しい説明（「HW Demo, again」）で登録し直して起動。ウィンドウのタイトルも新しくなる |
+| `app quit` | `app quit hw-demo` で終わって Home が前に。2 回目は「not running」。ファイルを消すと `elf scan` で登録が外れる |
+
+試したファイル（hw-demo.elf）は消した。カードの `/sd/apps` には例の `hello.elf` だけ。本体は slot A が e3c1fe1746dc0950
+（コミット 894c4e7 の版、確定済み）、slot B が d92e0d26dbc556ef。
+
+まだ確かめていないこと:
+* `czapp.py` の USB コンソール経由（USB スイッチが Host のため）。
+* 本体でのクラッシュ時のアプリ名とオフセットの表示（本体が止まるので試していない。QEMU では確認済み）。
+* WiFi が送信中に止まる件（run 35）。スクリーンショットの `hexdump` のような大きな出力は SSH で送らせていない。

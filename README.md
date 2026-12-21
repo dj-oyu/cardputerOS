@@ -40,7 +40,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 |---|---|---|
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, Camera, Level, System | ✅ |
-| Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the same API as the built-in apps. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`) | Partly: the example app runs (the SDK and `make run` emulator only) |
+| Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the same API as the built-in apps. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`) | ✅ the example app; an SDK project with `make run` over SSH (USB console path not checked yet) |
 | Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on | ✅ |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |

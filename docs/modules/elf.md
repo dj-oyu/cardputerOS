@@ -140,9 +140,9 @@ elf exports [TEXT]   the number of exported symbols, or those whose name contain
   (drawing, keys, the mouse, a dialog), six loads and unloads left the heap where it was, and two apps
   whose code differs at the same address ran correctly in turn (`cz_icache_sync`; QEMU keeps the
   instruction cache coherent by itself). The device's WiFi stopped during the run (the chip stopped
-  granting send credit while a large SSH output went out, unrelated to the apps; see run 35). The SDK, `elf run` replacing a
-  running app, `app quit` and the app offsets in crash reports have run only in QEMU; `czapp.py`'s
-  USB console path has not run at all.
+  granting send credit while a large SSH output went out, unrelated to the apps; see run 35). In run 36 the SDK's `make run` over SSH
+  installed and started a new project, replaced it while it ran, and `app quit` ended it. The app
+  offsets in crash reports have run only in QEMU; `czapp.py`'s USB console path has not run at all.
 * At most 32 ELF apps, files up to 8 MiB.
 * No shared libraries between apps, no thread-local storage, no lazy binding.
 * The kernel's own symbols named neither `cz_*` nor `ak_*` (driver internals, lwIP, MicroPython,

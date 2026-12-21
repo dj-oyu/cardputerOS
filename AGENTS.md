@@ -21,6 +21,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * WAV/MP3 playback;
   * WiFi WPA2/WPA3 with DHCP/SNTP, the SSH server, and BT on/scan;
   * the USB serial console, USB updates (tryboot) and Python;
+  * ELF apps from the SD card, and the SDK's `make run` over SSH;
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
   * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate).
 
