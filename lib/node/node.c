@@ -1,6 +1,7 @@
 #ifdef CZ_NODE
 #include <cz/kernel.h>
 #include <cz/mem.h>
+#include <cz/proc.h>
 #include <cz/tty.h>
 #include <cz/term_vt.h>
 #include <cz/utf8.h>
@@ -117,7 +118,7 @@ static int cooperate(JSRuntime *rt, void *opaque)
 {
     runner_t *r = opaque;
     if (r->exiting) return 1;
-    if (!r->stopped && cz_time_us() >= r->yield_at) {
+    if (!r->stopped && (cz_should_yield() || cz_time_us() >= r->yield_at)) {
         cz_yield();
         r->stopped = cz_shell_interrupted(r->tty);
         r->yield_at = cz_time_us() + 4000;
@@ -707,6 +708,12 @@ static int run(JSContext *ctx, runner_t *r)
         cz_irqflags_t flags = cz_irq_save();
         r->io.ready.count = 0;
         cz_irq_restore(flags);
+        /* Signals are sticky. Check after coalescing notifications so a
+         * stop posted before this iteration cannot be slept through. */
+        if (cz_proc_stopping()) {
+            r->stopped = true;
+            break;
+        }
         if (r->reading_stdin && prefer_input) {
             int input = pump_stdin(ctx, r, process);
             if (input < 0) goto error;
@@ -740,7 +747,7 @@ static int run(JSContext *ctx, runner_t *r)
             if (ms > 0) r->io_deadlines++;
 #endif
             cz_sem_wait(&r->io.ready, ms);
-            r->stopped = cz_shell_check_input(r->tty);
+            r->stopped = cz_proc_stopping() || cz_shell_check_input(r->tty);
             continue;
         }
         if (ms < 0) {
@@ -786,8 +793,10 @@ static void worker(void *arg)
             cz_sem_init(&r->io.ready, 0);
             r->io.tty = r->tty;
             cz_shell_watch_input(r->tty, signal_input, &r->io.ready);
+            cz_proc_set_notify(&r->io.ready);
             r->resolve_import = JS_UNDEFINED;
             r->status = run(ctx, r);
+            cz_proc_set_notify(NULL);
             JS_FreeValue(ctx, r->resolve_import);
             cz_shell_watch_input(r->tty, NULL, NULL);
             node_fs_shutdown(ctx, &r->io);

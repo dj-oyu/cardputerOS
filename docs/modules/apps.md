@@ -45,6 +45,10 @@ For a combined build add `-D CZ_NODE` to the TypeScript build, pass
 one engine. Each shell invocation owns its VM, worker and timer registry.
 With sockets active, the worker waits on a semaphore shared by the tty,
 DNS completions and socket readiness, bounded by the next monotonic timer.
+For a background shell job, process signals post the same semaphore. The
+worker checks the pending stop flag after coalescing notifications and
+again on wakeup. It unregisters the semaphore before tearing down the VM.
+This lets `kill %1` stop an idle listener without a polling timer.
 Each turn dispatches at most one ready endpoint or timer before a Promise
 checkpoint. Up to 32 network handles share a VM. There is no thread per socket.
 Timer handles live in a binary heap ordered by monotonic deadline and
@@ -269,8 +273,10 @@ Nested projects, npm packages and tsconfig are outside this scope. The UI
 limits each result list to 64 items. Completion sorting uses a code-unit
 comparator on engines without Intl.Collator. Each worker gets
 a 2 MiB stack, a 128 MiB JS allocation limit and a 90 s cooperative deadline.
-SD reads yield every 32 KiB. Parser and interpreter checkpoints yield when
-their time slice expires. These are cooperative limits, not hard deadlines.
+SD reads yield every 32 KiB. TypeScript and Node workers yield at VM
+checkpoints when a higher-priority thread becomes runnable or their
+time slice expires. A background `tsc` checks for stop requests during
+loading, at those checkpoints and before creating the output file.
 The editor sends a shared Rope snapshot and takes the result on redraw only
 if the version still matches. The SD service returns each diagnostic's
 UTF-16 start and length. Ropey maps both boundaries to UTF-8 byte positions

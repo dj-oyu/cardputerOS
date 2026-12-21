@@ -21,7 +21,9 @@ Goals: instant boot, small, long battery life, WiFi + Bluetooth, SSH (server and
 Public APIs are in `include/cz/*.h` — that is the contract between modules.
 
 ## Execution model
-* Single core (core 0) runs everything; cores 1-3 remain parked in the firmware's WFE loop (power).
+* Core 0 runs the whole kernel, every thread and every IRQ. Cores 1-3 only run compute units for
+  `cz_pool_run()` (`include/cz/pool.h`, [modules/kernel.md](modules/kernel.md)): they stay parked in
+  the firmware's WFE loop until the first use, and sleep in WFI between jobs (power).
 * **Cooperative threads** (`cz_thread_create`). A thread runs until it blocks or calls `cz_yield()`.
   No locks are needed between threads except across blocking calls (`cz_mutex_t`).
 * IRQ handlers are short; they wake threads with `cz_waitq_wake_*` / `cz_sem_post`.
@@ -49,7 +51,7 @@ Drivers register HAL backends (`cz_display_register_backend`, `cz_audio_register
 platform; everything above the HAL is identical on hardware and in the emulator.
 
 ## Power strategy (battery life)
-* Only core 0 powered/running; WFI whenever idle; no periodic tick.
+* Only core 0 running unless a pool job needs more; WFI whenever idle; no periodic tick.
 * CPU clock scaled via the firmware mailbox (600 MHz idle / up to 1 GHz under load, policy in services/power).
 * Display: dim after inactivity, then backlight off + ST7789 sleep-in; any key wakes.
 * Codec + speaker amp powered down when no audio stream is open; I2S/DMA stopped.

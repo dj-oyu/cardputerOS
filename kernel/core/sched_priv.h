@@ -1,0 +1,16 @@
+/* Scheduler <-> process layer (kernel/core/proc.c).  Not a public API. */
+#pragma once
+#include <cz/kernel.h>
+
+struct cz_proc;
+/* sched.c */
+struct cz_proc *cz__thread_proc(cz_thread_t *t);
+void cz__thread_set_proc(cz_thread_t *t, struct cz_proc *p);
+void cz__sched_proc_usage(struct cz_proc *p, u64 *cpu_us, u32 *timer_wakes, int *threads);
+/* proc.c, called with IRQs masked: count only, never block */
+void cz__proc_thread_added(struct cz_proc *p);
+void cz__proc_thread_exited(struct cz_proc *p, u64 cpu_us, u32 timer_wakes);
+void cz__proc_thread_moved_out(struct cz_proc *p, u64 cpu_us, u32 timer_wakes);
+int  cz__proc_pid(struct cz_proc *p);
+/* port.c: p got a signal, its threads that wait on a port must look at it */
+void cz__port_signal(struct cz_proc *p);

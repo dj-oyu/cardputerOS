@@ -50,7 +50,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown preview and TypeScript source editing (`-D CZ_ZCODE`) | QEMU |
 | [TypeScript](docs/USAGE.md#typescript) | Local type checks and JS emission using SD tools (`-D CZ_TYPESCRIPT`) | QEMU |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
-| Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB | ✅ |
+| Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB. Background jobs (`cmd &`, `jobs`, `kill`, `logs`) that outlive the session | ✅ |
 | SD card | FAT32 with long and Japanese file names. Settings are saved to `/system/settings.ini` | ✅ |
 | Power saving | Over 99 % of idle time is spent in WFI. 600 MHz when idle; the display dims after 20 s and turns off after 60 s, and any key wakes it | ✅ 0.2 idle wakeups/s (current not measured yet) |
 | USB updates | Connected to a PC, the SD card becomes the USB drive `CARDPUTER`; copy an update file (`.czu`) to it to update. Two slots (A/B) and a trial boot (tryboot): if the new version does not start, the old one comes back by itself | ✅ over the USB serial console (USB-drive path not checked yet) |
@@ -171,7 +171,8 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 - **Tickless + WFI:** there is no periodic timer interrupt. When no thread is ready, the CPU sleeps
   in WFI until the next timer (over 99 % idle). On the device, idle timer wakeups are about 0.2 per
   second.
-- **One core:** only one of the four cores runs; the others stay in the firmware's wait loop.
+- **One core for the OS:** threads and drivers run on one of the four cores. The others only run
+  compute jobs written for the worker pool (so far the `heavy` test command) and sleep otherwise.
 - **CPU clock:** 600 MHz when idle, 1 GHz only under load (ondemand governor, via the mailbox).
 - **Display:** dims after 20 s; after 60 s the backlight goes off and the ST7789 sleeps. Music keeps
   playing with the display off.

@@ -28,6 +28,15 @@
 
 #define SH_PATH_MAX 256
 
+/* ---- background jobs (sh_jobs.c) ------------------------------------------ */
+/* Run one parsed command (assignments, redirection) on tty t. */
+int  sh_run_parsed(cz_tty_t *t, sh_cmd_t *c);
+/* Give tty `to` a session copied from `from`: cwd, variables, $?; output
+ * without LF -> CR LF.  0 or -CZ_ENOMEM. */
+int  sh_state_clone(cz_tty_t *from, cz_tty_t *to);
+/* `cmd &`: start c in a background process.  Returns the shell status. */
+int  sh_job_start(cz_tty_t *t, const sh_cmd_t *c);
+
 extern const cz_shell_cmd_t __shell_cmd_start[], __shell_cmd_end[];
 
 bool sh_have_vfs(void);

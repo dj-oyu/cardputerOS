@@ -211,6 +211,21 @@ bad_vector:
     bl      cz_exception_fatal
     b       .
 
+/* Worker cores (kernel/core/smp.c) keep interrupts masked, so whatever arrives
+ * here is a fault: hand the registers to core 0. */
+    .balign 0x800
+    .global vectors_worker
+vectors_worker:
+    .rept 16
+    VENTRY  worker_fault
+    .endr
+
+worker_fault:
+    SAVE_GP
+    mov     x0, sp
+    bl      cz_smp_fault
+    b       .
+
 /* ------------------------------------------------------------------------
  * void cz_arch_switch(struct cz_ctx *from, struct cz_ctx *to)
  * Saves callee-saved registers of the current thread into *from and resumes

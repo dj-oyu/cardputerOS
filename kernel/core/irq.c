@@ -18,6 +18,7 @@
 
 #define LOCAL_GPU_ROUTE   (CZ_LOCAL_BASE + 0x0C)
 #define LOCAL_TIMER_CTL0  (CZ_LOCAL_BASE + 0x40)
+#define LOCAL_MBOX_CTL0   (CZ_LOCAL_BASE + 0x50)
 #define LOCAL_IRQ_SRC0    (CZ_LOCAL_BASE + 0x60)
 
 struct irq_slot { cz_irq_handler_t fn; void *arg; };
@@ -43,6 +44,7 @@ void cz_irq_enable(int irq)
     else if (irq < 64) { en_mask[1] |= 1u << (irq - 32); mmio_write32(IRQ_EN2, 1u << (irq - 32)); }
     else if (irq < 72) { en_mask[2] |= 1u << (irq - 64); mmio_write32(IRQ_ENB, 1u << (irq - 64)); }
     else if (irq >= 96 && irq < 100) mmio_set32(LOCAL_TIMER_CTL0, 1u << (irq - 96));
+    else if (irq == CZ_IRQ_LOCAL_MBOX0) mmio_set32(LOCAL_MBOX_CTL0, 1u);
     cz_irq_restore(f);
 }
 
@@ -55,6 +57,7 @@ void cz_irq_disable(int irq)
     else if (irq < 64) { en_mask[1] &= ~(1u << (irq - 32)); mmio_write32(IRQ_DIS2, 1u << (irq - 32)); }
     else if (irq < 72) { en_mask[2] &= ~(1u << (irq - 64)); mmio_write32(IRQ_DISB, 1u << (irq - 64)); }
     else if (irq >= 96 && irq < 100) mmio_clr32(LOCAL_TIMER_CTL0, 1u << (irq - 96));
+    else if (irq == CZ_IRQ_LOCAL_MBOX0) mmio_clr32(LOCAL_MBOX_CTL0, 1u);
     cz_irq_restore(f);
 }
 
@@ -101,6 +104,8 @@ void cz_irq_dispatch(void)
     u32 src = mmio_read32(LOCAL_IRQ_SRC0);
     if (src & (1u << 3))
         call(CZ_IRQ_LOCAL_CNTV);
+    if (src & (1u << 4))
+        call(CZ_IRQ_LOCAL_MBOX0);
     if (src & (1u << 8)) {
         u32 p1 = mmio_read32(IRQ_PEND1) & en_mask[0];
         u32 p2 = mmio_read32(IRQ_PEND2) & en_mask[1];

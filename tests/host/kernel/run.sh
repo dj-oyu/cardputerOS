@@ -12,10 +12,13 @@
 #            RX via czrun "serial" -> "console rx: '...'"
 #   canary   -D CZ_SELFTEST_CANARY: "stack overflow in thread 'canary'" + panic screen PNG
 #   panic    -D CZ_SELFTEST_PANIC: deliberate panic, PV state PANIC, panic screen PNG
+#   fault1..fault4  -D CZ_SELFTEST_POOL_FAULT=N: a pool unit on a worker core reads NULL,
+#            calls the kernel, overflows its stack, faults with the pool locked: core 0
+#            must panic and say so
 set -e
 cd "$(dirname "$0")/../../.."
 B=build/kernel
-VARIANTS=${*:-"full min console canary panic"}
+VARIANTS=${*:-"full min console canary panic fault1 fault2 fault3 fault4"}
 # modules kept in the isolated builds (everything else is --skip'ed so other
 # agents' work in progress cannot break the kernel tests)
 KEEP='^(kernel/|lib/libc|drivers/pv$|drivers/display$|drivers/input$)'
@@ -64,6 +67,16 @@ for v in $VARIANTS; do
         build $B/panic "$SKIP" -D CZ_SELFTEST -D CZ_SELFTEST_PANIC || ok=0
         [ $ok = 1 ] && { python3 tests/host/kernel/panic_screen.py $B/panic/kernel8.img $B/panic/panic.png \
             "deliberate panic" || ok=0; } ;;
+    fault[1-4])
+        case $v in
+        fault1) want="NULL pointer access" ;;
+        fault2) want="kernel call from a pool unit" ;;
+        fault3) want="stack overflow in a pool unit" ;;
+        fault4) want="NULL pointer access" ;;
+        esac
+        build $B/$v "$SKIP" -D CZ_SELFTEST -D CZ_SELFTEST_POOL_FAULT=${v#fault} || ok=0
+        [ $ok = 1 ] && { python3 tests/host/kernel/panic_screen.py $B/$v/kernel8.img $B/$v/panic.png \
+            "$want" || ok=0; } ;;
     *)
         echo "unknown variant $v"; ok=0 ;;
     esac

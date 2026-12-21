@@ -1,6 +1,7 @@
 #ifdef CZ_TYPESCRIPT
 #include <cz/kernel.h>
 #include <cz/mem.h>
+#include <cz/proc.h>
 #include <cz/tty.h>
 #include <cz/vfs.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@ static int load(const char *path, size_t limit, char **data, size_t *len)
     i64 size = cz_fsize(f);
     char *buf = size > 0 && (u64)size <= limit ? cz_malloc((size_t)size + 1) : NULL;
     size_t used = 0;
-    while (buf && used < (size_t)size) {
+    while (buf && used < (size_t)size && !cz_proc_stopping()) {
         size_t n = (size_t)size - used;
         if (n > 32768) n = 32768;
         ssize_t got = cz_read(f, buf + used, n);
@@ -39,8 +40,9 @@ static int cooperate(JSRuntime *rt, void *opaque)
 {
     u64 *next = opaque;
     if (cz_time_us() >= next[1]) return 1;
-    if (cz_time_us() >= *next) {
+    if (cz_should_yield() || cz_time_us() >= *next) {
         cz_yield();
+        if (cz_proc_stopping()) return 1;
         *next = cz_time_us() + 4000;
     }
     return 0;
@@ -205,7 +207,9 @@ static int run(session_t *session, const char *source, size_t len, const char *d
         JSValue output = JS_GetPropertyStr(ctx, value, "output");
         size_t n = 0;
         const char *s = JS_IsString(output) ? JS_ToCStringLen(ctx, &n, output) : NULL;
-        if (s && !dest) {
+        if (cz_proc_stopping()) {
+            strlcpy(msg, "Compilation interrupted", cap);
+        } else if (s && !dest) {
             strlcpy(msg, "TypeScript OK", cap);
             result = 0;
         } else if (s) {
@@ -287,13 +291,13 @@ static int cmd_tsc(cz_tty_t *tty, int argc, char **argv)
     cz_sem_init(&job.done, 0);
     if (cz_thread_create("tsc", compile_thread, &job, 2u << 20, CZ_PRIO_NORMAL)) {
         cz_sem_wait(&job.done, -1);
-        cz_tty_printf(tty, "%s\n", job.msg);
+        if (!cz_proc_stopping()) cz_tty_printf(tty, "%s\n", job.msg);
     } else {
         job.result = -1;
         cz_tty_puts(tty, "Cannot start compiler\n");
     }
     cz_free(job.src);
-    return job.result != 0;
+    return cz_proc_stopping() ? 130 : job.result != 0;
 }
 CZ_SHELL_CMD(tsc, "tsc input.ts|tsx|jsx [new.js] - check and optionally emit JS", cmd_tsc);
 #endif

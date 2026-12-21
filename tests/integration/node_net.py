@@ -270,7 +270,9 @@ server.unref().ref().listen({port:0,host:address,signal:stop.signal}, () => {
         r"sleep 0.2; serial node /sd/scripts/timeouts.js\n; wait timeouts-ok",
         r"sleep 0.2; serial node /sd/scripts/refs.js\n; wait refs-ok",
         r"sleep 0.2; serial node /sd/scripts/addresses.js\n; wait addresses-ok",
-        r"sleep 0.2; serial node /sd/scripts/idle.js\n; wait idle-ready; sleep 0.4; serialhex 03",
+        r"sleep 0.2; serial node /sd/scripts/idle.js &\n; wait \[1\] \d+; sleep 0.5; serial logs %1\n; wait idle-ready",
+        r"sleep 0.2; serial kill %1\n; sleep 0.3; serial jobs\n; wait killed\(130\)",
+        r"sleep 0.2; serial node /sd/scripts/idle.js\n; waitnew idle-ready; sleep 0.4; serialhex 03",
         r"sleep 0.3; serial netstat\n; wait sockets: tcp 0 udp 0; sleep 0.3",
     ]
     if args.pv:
@@ -279,9 +281,14 @@ server.unref().ref().listen({port:0,host:address,signal:stop.signal}, () => {
         steps.insert(-2,r"sleep 0.2; serial node /sd/scripts/pv.mjs\n; wait multicast-pv-ok 10.0.2.")
         steps.insert(-2,r"sleep 0.2; serial node /sd/scripts/dns.mjs\n; wait dns-ok")
     if args.trace:
-        steps.insert(-1, "wait node io: waits=1 deadlines=0 active_after_close=0")
+        steps.insert(-2, r"sleep 0.2; serial logs %1\n; waitnew node io: waits=1 deadlines=0 active_after_close=0; waitnew released_remaining=0")
+        steps.insert(-1, "waitnew node io: waits=1 deadlines=0 active_after_close=0")
     if args.typescript:
-        steps += [r"serial tsc /sd/scripts/demo.ts /sd/out.js\n; wait JavaScript saved",
+        # The second tsc uses exclusive creation of the same output, so it
+        # also checks that a stopped compiler did not publish a result.
+        steps += [r"serial tsc /sd/scripts/demo.ts /sd/out.js &\n; waitnew \[2\] \d+; sleep 0.3",
+                  r"serial kill %2\n; sleep 0.5; serial jobs\n; waitnew \[2\]\s+\d+\s+killed\(130\)",
+                  r"sleep 0.2; serial tsc /sd/scripts/demo.ts /sd/out.js\n; waitnew JavaScript saved",
                   r"sleep 0.2; serial node /sd/out.js\n; wait compiled-ok 4 127.0.0.1 hello; sleep 0.3"]
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
                     *(["--net","--net-link-up","--ssh-port","0"] if args.pv else []),
