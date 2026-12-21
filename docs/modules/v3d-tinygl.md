@@ -88,11 +88,62 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d rtstop <k>`: bring-up. Rebuilds the raytrace shader so that it ends before stage `k` (2..11),
   or after the first `k - 100` instructions when `k >= 100`, with a constant magenta, so you can find
   where its TLB writes stop landing. `v3d rtstop 99` restores the full shader.
-- `v3dbench scene <1-5> [angle]`: draws one frame of a bench scene on the screen and prints `px=`
+- `v3dbench scene <1-6> [angle]`: draws one frame of a bench scene on the screen and prints `px=`
   (pixels that differ from the clear colour), the submit time and each pass's time.
+- `v3dbench heavy [spheres spp bounces fog]`: the load of scene 6 (default 8 spheres, 2 samples per
+  pixel, 6 bounces, 8 fog steps).
+- **Heavy raytracer** (`CZ_V3D_FS_RAYTRACE_HEAVY`, `drivers/vc/v3d_rt_heavy_shader.h`, scene 6
+  "Glass+Water+Fog"): a QPU program with loops and branches. Glass spheres refract (Snell, Schlick
+  Fresnel, total internal reflection, tint); a rippled water surface (index 1.33) bends the floor and
+  absorbs per channel with depth; every ray segment is ray-marched through fog, each step tested against
+  every sphere for light shafts. The fog is a density field the wind carries (`CZ_V3D_RTH_U_WIND_*`).
+  The water runs fast (`FLOW_VX/VZ`, `TIME`): a swell along the current, fine streaks across it, and
+  behind every sphere that breaks the surface a wake of vortices with foam. Its uniforms
+  (`CZ_V3D_RTH_U_*`) hold a sphere table that the shader re-reads by writing the uniforms address.
+- **What the driver derives** (`v3d_rth_derive`, before every frame), so any scene written against the
+  uniforms gets it without help: the stream's own bus address (word 0); the sun's frame and a
+  per-sphere shadow table in it (a sphere blocks the sun from a point when it lies ahead along L and
+  within its radius across, instead of a ray-sphere test: the disc test is expanded to
+  (A u + K) + (B v + q) with q = u^2 + v^2 once a point, so three of its eight operations run on the mul
+  pipe; the factors of the spheres in front multiply, light through two glass balls is dimmed twice;
+  each factor sits one sphere late in the table, so the in-order uniform stream does not wait for a
+  sphere's test to finish); the current's
+  direction and offset; and a wake table for every sphere through the water (up to 6). The program is
+  rebuilt when either count changes: the fog march's shadow test is unrolled for the sphere count
+  (it is the hot inner loop), while the loops that run once a bounce (sphere hits, wakes) stay rolled,
+  so the program stays small enough for the QPU instruction cache (see the counters below).
+- **Scheduler** (`drivers/vc/v3d_qpu_sched.h`, `v3d_qpu_schedule()`): a generic post-pass for programs
+  built with the `qpu_asm_t` helpers. It splits the one-operation instructions into operations and
+  packs them into both pipes at the earliest instruction their latencies allow (regfile 2,
+  accumulators 1, SFU 3, flags 1, branch flags 2, uniforms 3 after a stream move), drops the NOPs that
+  only waited, keeps branches with their delay slots, signals, varyings and the TLB in place, and
+  relocates branch offsets. A plain copy (add `OR x,x`) goes into the mul pipe as `V8MIN x,x` when
+  only that pipe is free (most copies are the ones the builders insert when both operands sit in the
+  same register file). The host test checks the packed program against the unpacked one bit for
+  bit. On the device, scene 6 went 62 ms -> 36.7 ms (shadow table, forward-differenced fog density,
+  unrolling) -> 33.0 ms (scheduler), then 40 ms with the rocks, wakes and foam, 37.3 ms
+  (26.8 fps) with the per-bounce loops rolled again, 34.9 ms with the opaque and the glass/water
+  shading skipped for batches where no live lane needs them (`qx_skip_unless`: neighbouring pixels
+  mostly hit the same material, and skipped code is neither run nor fetched), and 30.8 ms (32 fps)
+  with the shadow test on accumulators and the mul pipe, its factors read late, and copies in either
+  pipe (fog step 119 -> 99 instructions, the program 1030 -> 949 words).
+- **Performance counters**: `v3d perf on`, draw, `v3d perf` prints the V3D counters of the last
+  render pass (`cz_v3d_perf_enable` / `cz_v3d_perf_read`): QPU idle, fragment and valid-instruction
+  cycles, TMU / scoreboard / varying stalls, instruction and uniform cache hits and misses, L2 hits and
+  misses. A miss in the QPU instruction cache costs about 46 cycles (served from L2).
+- **QPU model** (`tests/host/v3d/qpu_sim.h`): the host suite runs the heavy raytracer on an interpreter
+  of the instructions our builders emit, and compares every pixel with a C version of the same steps
+  (`rt_heavy_test.h`, 3 settings). It stops on what the hardware would get silently wrong: a regfile
+  read right after its write, r4 read too early, a uniform read right after moving the stream,
+  branches in delay slots. Its instruction count predicts the device time while the program fits the
+  QPU instruction cache: the light raytracer runs 98% of its cycles on valid instructions. Scene 6
+  does not: at 1581 words it spent 25% of its cycles on instruction cache misses (627K misses a
+  frame); rolled to 1001 words, 17% (347K); at 949 words with the skips, 15% (272K). The per-bounce
+  code (about 800 words) is still larger than the cache. It writes
+  `build/v3d-host/host/rt_heavy.ppm`.
 - **On the device**: `tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d [--update IMG]`
-  runs info, tri, the bench, two scene screenshots and the firmware mailbox check over one
-  connection in about 10 s (about 50 s with the install).
+  runs info, tri, the bench, three scene screenshots and the firmware mailbox check over one
+  connection in about 16 s (about 50 s more with the install).
 - **Formal verification**: `formal/cbmc_v3d_cl.c` verifies BCL/RCL buffer bounds, tile count arithmetic, and `CZ_DMA_BUS` address invariants with CBMC (`formal/run.sh`).
 
 ---

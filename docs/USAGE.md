@@ -234,6 +234,8 @@ v3d gltest              # a lit rotating cube through the TinyGL front end (Open
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
 v3dbench run            # the 5-scene benchmark (also the "V3D 3D Bench" app)
 v3dbench scene 5 40     # one frame of scene 5 at angle 40 on the screen
+v3dbench heavy 8 2 6 8  # scene 6 load: spheres, samples/pixel, bounces, fog steps
+v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
 ```
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use

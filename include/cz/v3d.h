@@ -33,10 +33,57 @@ typedef enum {
     CZ_V3D_FS_GOURAUD  = 0,  /* default 17-word Gouraud RGB shader (3 varyings) */
     CZ_V3D_FS_DUMMY    = 1,  /* solid-white diagnostic shader (0 varyings)      */
     CZ_V3D_FS_RAYTRACE = 2,  /* QPU hardware raytracing shader (2 varyings)     */
+    CZ_V3D_FS_RAYTRACE_HEAVY = 3, /* heavy raytracer: loops, N spheres, S spp, B bounces */
 } cz_v3d_fs_id_t;
 
 /* Maximum 32-bit uniform words accepted per frame by cz_v3d_submit_frame(). */
-#define CZ_V3D_MAX_UNIFORMS 32u
+#define CZ_V3D_MAX_UNIFORMS 256u
+
+/* Uniform layout for CZ_V3D_FS_RAYTRACE_HEAVY (words; floats as IEEE bits).
+ * Word 0 is the stream's own bus address: the driver fills it in (the shader
+ * re-reads the tables by pointing the uniform stream back at them), and so
+ * are the words from CZ_V3D_RTH_U_BASIS on.  Scene: a checkerboard floor under a rippled water surface, spheres, a sun
+ * (direction L) and fog in the air and in the water. */
+enum {
+    CZ_V3D_RTH_U_SELF      = 0,
+    CZ_V3D_RTH_U_CAM_Y     = 1,   /* camera at (0, cam_y, cam_z), looking down -Z */
+    CZ_V3D_RTH_U_CAM_Z     = 2,
+    CZ_V3D_RTH_U_L_X       = 3,   /* normalized direction towards the sun        */
+    CZ_V3D_RTH_U_L_Y       = 4,
+    CZ_V3D_RTH_U_L_Z       = 5,
+    CZ_V3D_RTH_U_FLOOR_Y   = 6,   /* checkerboard floor height                   */
+    CZ_V3D_RTH_U_WATER_Y   = 7,   /* water surface height (above the floor)      */
+    CZ_V3D_RTH_U_NSPH      = 8,   /* float: spheres in the table (1..12)         */
+    CZ_V3D_RTH_U_NSAMP     = 9,   /* float: samples per pixel (1..8)             */
+    CZ_V3D_RTH_U_NBOUNCE   = 10,  /* float: surface interactions per sample      */
+    CZ_V3D_RTH_U_INVS      = 11,  /* float: 1 / samples                          */
+    CZ_V3D_RTH_U_WAVE      = 12,  /* ripple phase (animate it)                   */
+    CZ_V3D_RTH_U_FOG_STEPS = 13,  /* float: fog march steps per ray segment      */
+    CZ_V3D_RTH_U_FOG_AIR   = 14,  /* fog density in the air (log2 units / length) */
+    CZ_V3D_RTH_U_FOG_WATER = 15,  /* density under water (also scales absorption) */
+    CZ_V3D_RTH_U_JITTER    = 16,  /* (dx, dy) of each sample, up to 8 samples      */
+    CZ_V3D_RTH_U_WIND_X    = 32,  /* how far the wind has carried the fog (x, z)   */
+    CZ_V3D_RTH_U_WIND_Z    = 33,
+    CZ_V3D_RTH_U_FOG_VAR   = 34,  /* fog density variation (0: even fog)          */
+    CZ_V3D_RTH_U_FLOW_X    = 35,  /* (derived) how far the current has carried it  */
+    CZ_V3D_RTH_U_FLOW_Z    = 36,
+    CZ_V3D_RTH_U_FLOW_VX   = 37,  /* the current's velocity (x, z), units/s       */
+    CZ_V3D_RTH_U_FLOW_VZ   = 38,
+    CZ_V3D_RTH_U_TIME      = 39,  /* seconds: the current and its wakes move      */
+    CZ_V3D_RTH_U_SPHERES   = 40,  /* 8 words a sphere: x y z r^2 R G B m           */
+    /* m < 1: opaque, m is its mirror share; m >= 1: glass with index m, RGB its tint */
+    CZ_V3D_RTH_SPHERE_WORDS = 8,
+    CZ_V3D_RTH_MAX_SPHERES = 12,
+    CZ_V3D_RTH_MAX_SAMPLES = 8,
+    CZ_V3D_RTH_MAX_BOUNCES = 12,
+    /* derived by the driver before each frame (callers leave them 0): */
+    CZ_V3D_RTH_U_BASIS     = 136, /* the sun's frame U, V, twice (12 words)        */
+    CZ_V3D_RTH_U_SHADOW    = 148, /* 5 words a sphere (derived, read in shader order) */
+    CZ_V3D_RTH_U_FLOWHDR   = 208, /* flow dir x z, offset x z, offset along dir    */
+    CZ_V3D_RTH_U_WAKE      = 213, /* 6 words an obstacle: x z 1/R 1/w^2 1/len more */
+    CZ_V3D_RTH_MAX_WAKES   = 6,   /* spheres through the water surface with wakes  */
+    CZ_V3D_RTH_UNIF_COUNT = 213 + 6 * 6,
+};
 
 /* Uniform slot layout for CZ_V3D_FS_RAYTRACE (IEEE-754 float bits as u32). */
 enum {
@@ -128,6 +175,17 @@ const cz_v3d_info_t *cz_v3d_get_info(void);
 int cz_v3d_raytrace_debug_stop(u32 stop);
 /* Pass completion by interrupt (default) or by polling. */
 int cz_v3d_set_irq(bool on);
+
+/* Hardware performance counters over the render pass of each frame (off by
+ * default).  Events are the V3D PCTRS sources (VideoCore IV reference guide,
+ * the same numbers as Linux vc4's VC4_PERFCNT_*): 13 QPU idle cycles,
+ * 15 fragment shading cycles, 16 cycles executing valid instructions,
+ * 17/18/19 cycles stalled on TMU / scoreboard / varyings, 20/21 instruction
+ * cache hits / misses, 22/23 uniforms cache hits / misses, 28/29 L2 cache
+ * hits / misses.  cz_v3d_perf_read() returns how many counters it filled. */
+#define CZ_V3D_PERF_MAX 16
+void cz_v3d_perf_enable(bool on);
+int  cz_v3d_perf_read(u32 events[CZ_V3D_PERF_MAX], u32 counts[CZ_V3D_PERF_MAX]);
 
 /* One clean two-pass TBDR frame: binning control list -> V3D_CT0CA/CT0EA, then
  * the rendering control list -> V3D_CT1CA/CT1EA, both with bounded waits.

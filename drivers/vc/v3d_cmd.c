@@ -309,6 +309,28 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "v3d rtstop %s: %d words\n", argv[2], n);
         return n > 0 ? 0 : 1;
     }
+    if (!strcmp(sub, "perf")) {
+        if (argc > 2) {
+            cz_v3d_perf_enable(!strcmp(argv[2], "on"));
+            return 0;
+        }
+        static const char *const names[32] = {
+            [13] = "qpu idle cycles", [15] = "qpu fragment cycles", [16] = "qpu valid instr cycles",
+            [17] = "qpu stall tmu", [18] = "qpu stall scoreboard", [19] = "qpu stall varyings",
+            [20] = "icache hits", [21] = "icache misses", [22] = "ucache hits",
+            [23] = "ucache misses", [28] = "l2 hits", [29] = "l2 misses",
+        };
+        u32 ev[CZ_V3D_PERF_MAX], cnt[CZ_V3D_PERF_MAX];
+        const int n = cz_v3d_perf_read(ev, cnt);
+        if (n <= 0) {
+            cz_tty_printf(tty, "v3d perf: no frame counted (v3d perf on, then draw)\n");
+            return 1;
+        }
+        for (int i = 0; i < n; i++)
+            cz_tty_printf(tty, "  %2u %-24s %10u\n", ev[i], ev[i] < 32u && names[ev[i]] ? names[ev[i]] : "?",
+                          cnt[i]);
+        return 0;
+    }
     if (!strcmp(sub, "info"))
         return sub_info(tty);
     if (!strcmp(sub, "tri"))
@@ -317,9 +339,9 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return sub_gltest(tty);
     if (!strcmp(sub, "dump"))
         return sub_dump(tty);
-    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump] - VideoCore IV V3D hardware 3D\n");
+    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|perf [on|off]] - VideoCore IV V3D hardware 3D\n");
     return 1;
 }
 
-CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump] - VideoCore IV V3D HW 3D + TinyGL Option A",
+CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|perf [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
              cmd_v3d);

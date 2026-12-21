@@ -13,6 +13,7 @@ v3dbench run
 v3dbench run
 @expect Stress Torus +tris=672 +fps= *\d
 @expect QPU Raytrace +RT +fps= *\d
+@expect Glass\+Water\+Fog +RT +fps= *\d
 @reject FAILED
 v3dbench scene 5 40
 @expect : ok tris=
@@ -20,7 +21,16 @@ v3dbench scene 5 40
 v3dbench scene 4 40
 @expect : ok tris=
 @shot torus.png
+v3dbench scene 6 40
+@expect : ok tris=
+@shot heavy.png
 # the firmware mailbox still answers after heavy V3D use (it did not with
 # the V3D interrupt enabled: `v3d irq on`)
 update status
 @expect tryboot: available
+# hardware counters over one heavy frame
+v3d perf on
+v3dbench scene 6 40
+v3d perf
+@expect icache misses +\d
+v3d perf off

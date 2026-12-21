@@ -35,6 +35,8 @@ static int g_fail, g_checks;
     printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); \
     printf("\n"); } } while (0)
 
+#include "rt_heavy_test.h"
+
 static u8 rd_u8(const u8 *p, u32 off) { return p[off]; }
 static u32 rd_u32(const u8 *p, u32 off)
 {
@@ -862,6 +864,7 @@ int main(int argc, char **argv)
     test_semaphore_opt_in();
     test_tinygl();
     test_raytrace_shader();
+    test_rt_heavy_sim();
 
     printf("checks=%d failures=%d\n", g_checks, g_fail);
     if (g_fail)

@@ -39,6 +39,7 @@
 #include <string.h>
 #include "v3d_shaders.h"
 #include "v3d_raytrace_shader.h"
+#include "v3d_rt_heavy_shader.h"
 
 #define V3D_BASE            (CZ_PERIPH_BASE + 0x00C00000UL)
 #define MBOX_TAG_ENABLE_QPU 0x00030012u
@@ -71,6 +72,11 @@
 #define  INT_FRDONE        (1u << 0) /* render frame done (last tile EOF)  */
 #define  INT_FLDONE        (1u << 1) /* binner flush done (end of the BCL) */
 #define R_ERRSTAT       0x00f20u
+#define R_PCTRC         0x00670u    /* performance counters: clear (mask)  */
+#define R_PCTRE         0x00674u    /* enable (mask | bit 31)              */
+#define R_PCTR(i)       (0x00680u + 8u * (i))
+#define R_PCTRS(i)      (0x00684u + 8u * (i))
+#define PCTRE_EN        (1u << 31)
 #define CT_RESET        (1u << 15)
 #define CT_RUN          (1u << 5)   /* V3D_CTRUN: the thread is executing     */
 #define CT_SUBS         (1u << 4)   /* V3D_CTSUBS: inside a sub-list          */
@@ -141,6 +147,10 @@ static u64 *g_fs_code;    /* QPU Gouraud microcode                          */
 static u64 *g_fs_dummy;   /* QPU solid-white diagnostic microcode           */
 static u64 *g_fs_raytrace;/* QPU hardware raytracing microcode              */
 static u32  g_fs_raytrace_words;
+static u64 *g_fs_rth;      /* heavy raytracer (loops over a sphere table)    */
+static u32  g_fs_rth_words;
+static u32  g_fs_rth_nsph;  /* sphere / wake counts it was built (unrolled) for */
+static u32  g_fs_rth_nwake;
 static u32 *g_uniforms;   /* DMA QPU uniform stream (up to 32 words)        */
 static u32  g_uniforms_count;
 static u8  *g_shader_rec; /* shader record + attribute records              */
@@ -157,9 +167,28 @@ static u32  g_bcl_len, g_rcl_len;
 static bool g_irq_on;
 /* Polling: how long the last pass of each kind took, to sleep through most
  * of the next one in a single wakeup. */
-static u32  g_pass_pred_us[2];
-static u32  g_irq_misses;
+static u32  g_pass_pred_us[4][2];  /* per fragment shader: a heavy raytrace frame
+                                    * must not make the next cube frame oversleep */
+static u32  g_pass_fs;
+static bool g_perf_on;
+static u32  g_perf_n, g_perf_ev[CZ_V3D_PERF_MAX], g_perf_cnt[CZ_V3D_PERF_MAX];
+
+void cz_v3d_perf_enable(bool on)
+{
+    g_perf_on = on;
+    g_perf_n = 0;
+}
+
+int cz_v3d_perf_read(u32 events[CZ_V3D_PERF_MAX], u32 counts[CZ_V3D_PERF_MAX])
+{
+    for (u32 i = 0; i < g_perf_n; i++) {
+        events[i] = g_perf_ev[i];
+        counts[i] = g_perf_cnt[i];
+    }
+    return (int)g_perf_n;
+}
 #ifndef CZ_V3D_HOST_TEST
+static u32  g_irq_misses;
 static cz_sem_t g_pass_sem[2];
 static volatile u64 g_pass_done_us[2];
 static volatile u32 g_irq_count;
@@ -263,11 +292,12 @@ static int v3d_ensure_memory(void)
     g_fs_code = cz_dma_alloc(V3D_FS_GOURAUD_WORDS * sizeof(u64), 64);
     g_fs_dummy = cz_dma_alloc(V3D_FS_DUMMY_WORDS * sizeof(u64), 64);
     g_fs_raytrace = cz_dma_alloc(V3D_FS_RAYTRACE_MAX_WORDS * sizeof(u64), 64);
+    g_fs_rth = cz_dma_alloc(V3D_FS_RTH_MAX_WORDS * sizeof(u64), 64);
     g_uniforms = cz_dma_alloc(CZ_V3D_MAX_UNIFORMS * sizeof(u32), 64);
     g_shader_rec = cz_dma_alloc(256, 16);
     g_verts = cz_dma_alloc((size_t)g_verts_cap * sizeof(cz_v3d_nv_vertex_t), 32);
     if (!g_bcl || !g_rcl || !g_tiles || !g_fs_code || !g_fs_dummy ||
-        !g_fs_raytrace || !g_uniforms || !g_shader_rec || !g_verts) {
+        !g_fs_raytrace || !g_fs_rth || !g_uniforms || !g_shader_rec || !g_verts) {
         CZ_LOGE("v3d", "DMA allocation failed");
         return -CZ_ENOMEM;
     }
@@ -275,6 +305,14 @@ static int v3d_ensure_memory(void)
     v3d_fs_gouraud_build(g_fs_code);
     v3d_fs_dummy_build(g_fs_dummy);
     g_fs_raytrace_words = v3d_fs_raytrace_build(g_fs_raytrace);
+    g_fs_rth_nsph = 6u;
+    g_fs_rth_nwake = 0u;
+    g_fs_rth_words = v3d_fs_rt_heavy_build(g_fs_rth, g_fs_rth_nsph, g_fs_rth_nwake);
+    if (g_fs_rth_words > V3D_FS_RTH_MAX_WORDS) {
+        CZ_LOGE("v3d", "heavy raytracer is %u words (max %u)", g_fs_rth_words, V3D_FS_RTH_MAX_WORDS);
+        g_fs_rth_words = 0u;
+    }
+    cz_dcache_clean_invalidate(g_fs_rth, V3D_FS_RTH_MAX_WORDS * sizeof(u64));
     cz_dcache_clean_invalidate(g_fs_code, V3D_FS_GOURAUD_WORDS * sizeof(u64));
     cz_dcache_clean_invalidate(g_fs_dummy, V3D_FS_DUMMY_WORDS * sizeof(u64));
     cz_dcache_clean_invalidate(g_fs_raytrace, V3D_FS_RAYTRACE_MAX_WORDS * sizeof(u64));
@@ -308,15 +346,34 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
     } else if (fs_id == CZ_V3D_FS_RAYTRACE) {
         fs_bus = V3D_BUS(g_fs_raytrace);
         n_vary = 2u;
+    } else if (fs_id == CZ_V3D_FS_RAYTRACE_HEAVY) {
+        fs_bus = V3D_BUS(g_fs_rth);
+        n_vary = 2u;
     }
 
     u32 uni_bus = V3D_BUS(g_shader_rec) + 128u;         /* zeroed uniform area */
     u8  n_unif = 0u;
     if (f->uniforms && f->num_uniforms > 0u) {
         memcpy(g_uniforms, f->uniforms, (size_t)f->num_uniforms * sizeof(u32));
+        if (fs_id == CZ_V3D_FS_RAYTRACE_HEAVY) {    /* the shader seeks back into it */
+            g_uniforms[CZ_V3D_RTH_U_SELF] = V3D_BUS(g_uniforms);
+            const u32 nw = v3d_rth_derive(g_uniforms);
+            float nf;
+            memcpy(&nf, &g_uniforms[CZ_V3D_RTH_U_NSPH], 4);
+            u32 n = nf < 1.0f ? 1u : (nf > (float)CZ_V3D_RTH_MAX_SPHERES ? CZ_V3D_RTH_MAX_SPHERES : (u32)nf);
+            if (n != g_fs_rth_nsph || nw != g_fs_rth_nwake) {  /* unrolled per count */
+                const u32 w = v3d_fs_rt_heavy_build(g_fs_rth, n, nw);
+                if (w <= V3D_FS_RTH_MAX_WORDS) {
+                    g_fs_rth_nsph = n;
+                    g_fs_rth_nwake = nw;
+                    g_fs_rth_words = w;
+                    cz_dcache_clean_invalidate(g_fs_rth, V3D_FS_RTH_MAX_WORDS * sizeof(u64));
+                }
+            }
+        }
         cz_dcache_clean_invalidate(g_uniforms, (size_t)f->num_uniforms * sizeof(u32));
         uni_bus = V3D_BUS(g_uniforms);
-        n_unif = (u8)f->num_uniforms;
+        n_unif = (u8)(f->num_uniforms > 255u ? 255u : f->num_uniforms);
         g_uniforms_count = f->num_uniforms;
     } else {
         g_uniforms_count = 0u;
@@ -470,7 +527,7 @@ static int v3d_wait_pass(bool binning, u32 before, u64 t_start, u32 *pass_us)
      * is measured from the start; otherwise it becomes the time measured.  The frame counter counts from the start; the
      * idle-engine picture only after 200 us, once the engine has surely
      * picked the list up. */
-    u32 *pred = &g_pass_pred_us[binning ? 0 : 1];
+    u32 *pred = &g_pass_pred_us[g_pass_fs & 3u][binning ? 0 : 1];
     const u32 first = *pred - *pred / 8u;
     bool slept = false;
     if (first > 20u) {
@@ -799,7 +856,10 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
         return -CZ_EINVAL;
     if ((u32)f->count > g_verts_cap || f->verts != g_verts)
         return -CZ_EINVAL;         /* vertices must live in our DMA buffer   */
-    if (f->fs_id > CZ_V3D_FS_RAYTRACE)
+    if (f->fs_id > CZ_V3D_FS_RAYTRACE_HEAVY)
+        return -CZ_EINVAL;
+    if (f->fs_id == CZ_V3D_FS_RAYTRACE_HEAVY && !f->dummy_fs &&
+        f->num_uniforms < CZ_V3D_RTH_UNIF_COUNT)
         return -CZ_EINVAL;
     if (f->num_uniforms > CZ_V3D_MAX_UNIFORMS || (f->num_uniforms > 0u && !f->uniforms))
         return -CZ_EINVAL;
@@ -809,6 +869,8 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     rc = v3d_ensure_memory();
     if (rc < 0)
         return rc;
+    if (f->fs_id == CZ_V3D_FS_RAYTRACE_HEAVY && g_fs_rth_words == 0u)
+        return -CZ_ENOSYS;                  /* the program did not fit       */
 
     const u32 tiles_x = ((u32)f->w + V3D_TILE_PX - 1u) / V3D_TILE_PX;
     const u32 tiles_y = ((u32)f->h + V3D_TILE_PX - 1u) / V3D_TILE_PX;
@@ -829,9 +891,19 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     v3d_dsb();
     const u64 tb = cz_time_us();
     v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
+    g_pass_fs = f->dummy_fs ? CZ_V3D_FS_DUMMY : f->fs_id;
     rc = v3d_wait_pass(true, bfc0, tb, &g_stats.bin_us);
     if (rc < 0) { g_last_stage = "bin"; return rc; }
 
+    static const u8 perf_ev[] = { 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 28, 29 };
+    if (g_perf_on) {
+        const u32 mask = (1u << sizeof(perf_ev)) - 1u;
+        v3d_wr(R_PCTRE, 0u);
+        for (u32 i = 0; i < sizeof(perf_ev); i++)
+            v3d_wr(R_PCTRS(i), perf_ev[i]);
+        v3d_wr(R_PCTRC, mask);
+        v3d_wr(R_PCTRE, PCTRE_EN | mask);
+    }
     const u32 rfc0 = pass_counter(false);
     v3d_flush_caches();
     v3d_arm_pass(false);
@@ -840,6 +912,14 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     v3d_start_pass(false, V3D_BUS(g_rcl), V3D_BUS(g_rcl) + rcl.pos);
     rc = v3d_wait_pass(false, rfc0, tr, &g_stats.render_us);
     if (rc < 0) { g_last_stage = "render"; return rc; }
+    if (g_perf_on) {
+        for (u32 i = 0; i < sizeof(perf_ev); i++) {
+            g_perf_ev[i] = perf_ev[i];
+            g_perf_cnt[i] = v3d_rd(R_PCTR(i));
+        }
+        g_perf_n = sizeof(perf_ev);
+        v3d_wr(R_PCTRE, 0u);
+    }
 
     /* The renderer's tile stores are visible to the CPU after this barrier. */
     v3d_dsb();
@@ -898,6 +978,10 @@ const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out)
     if (fs_id == CZ_V3D_FS_RAYTRACE) {
         if (words_out) *words_out = g_fs_raytrace_words;
         return g_fs_raytrace;
+    }
+    if (fs_id == CZ_V3D_FS_RAYTRACE_HEAVY) {
+        if (words_out) *words_out = g_fs_rth_words;
+        return g_fs_rth;
     }
     if (words_out) *words_out = V3D_FS_GOURAUD_WORDS;
     return g_fs_code;
