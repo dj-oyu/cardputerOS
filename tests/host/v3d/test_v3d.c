@@ -805,8 +805,21 @@ static void test_raytrace_shader(void)
     const u32 *uptr = cz_v3d_uniforms_ptr(&ucnt);
     CHECK(rt_code != NULL && rt_words > 100u && rt_words <= 1024u,
           "raytrace QPU word count %u", rt_words);
-    CHECK(rec[2] == CZ_V3D_RT_UNIF_COUNT && rec[3] == 2u,
-          "raytrace shader record unifs=%u varyings=%u", rec[2], rec[3]);
+    CHECK(rec[2] == 0u && rec[3] == 2u,
+          "raytrace shader record byte2=%u varyings=%u", rec[2], rec[3]);
+    /* Verify depth_test == false emits Depth-Test Function 7 (ALWAYS), not 0 (NEVER). */
+    u32 rt_blen = 0;
+    const u8 *rt_bcl = cz_v3d_bcl_bytes(&rt_blen);
+    pkt_t rt_bp[MAX_PKT];
+    const int rt_bn = parse_cl(rt_bcl, rt_blen, rt_bp);
+    const int rt_icb = find_pkt(rt_bp, rt_bn, 96, 0);
+    CHECK(rt_icb >= 0, "raytrace BCL has config bits");
+    if (rt_icb >= 0) {
+        const u8 cb1 = rt_bcl[rt_bp[rt_icb].off + 2];
+        CHECK((cb1 & (1u << 7)) == 0u, "depth_test=false disables Z update (0x%02x)", cb1);
+        CHECK(((cb1 >> 4) & 7u) == 7u, "depth_test=false sets Depth-Test Function ALWAYS (7), got %u",
+              (cb1 >> 4) & 7u);
+    }
     CHECK(rd_u32(rec, 4) == (u32)CZ_DMA_BUS(rt_code), "shader record points to raytrace code");
     CHECK(rd_u32(rec, 8) == (u32)CZ_DMA_BUS(uptr) && ucnt == CZ_V3D_RT_UNIF_COUNT,
           "shader record points to DMA uniforms (%u)", ucnt);
