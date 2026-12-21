@@ -130,7 +130,7 @@ static u32  g_tiles_bytes;
 static u64 *g_fs_code;    /* QPU microcode                                  */
 static u8  *g_shader_rec; /* shader record + attribute records              */
 static cz_v3d_nv_vertex_t *g_verts;
-static u32  g_verts_cap = 1024;
+static u32  g_verts_cap = 3072;
 static u32  g_frames;
 static u32  g_bcl_len, g_rcl_len;
 
@@ -309,7 +309,7 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
 /* ---- cache flush before a pass (vc4_gem.c vc4_flush_caches()) ------------ */
 static void v3d_flush_caches(void)
 {
-    v3d_wr(R_L2CACTL, L2CCLR);
+    v3d_wr(R_L2CACTL, L2CCLR | L2CENA);
     v3d_wr(R_SLCACTL, 0x0f0f0f0fu);   /* ICC|UCC|T0CC|T1CC on all slices */
     v3d_dsb();
 }
