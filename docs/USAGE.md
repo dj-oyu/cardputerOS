@@ -181,8 +181,8 @@ The Cardputer Zero's RJ45 port is a USB Ethernet chip on the internal USB hub. T
 are the USB-A port, the left USB-C port and the HAT connector.
 
 1. Set the **USB switch to Host** (the green light comes on) and plug in the LAN cable. The switch
-   is read at power-on. With the USB serial console on (`usb.console=1`), a later move is noticed
-   by itself; otherwise run `usbhost check` in the Terminal app (or restart).
+   is read at power-on. With the USB serial console on (`usb.console=1`) and a PC on the cable, a
+   later move is noticed by itself; otherwise run `usbhost check` in the Terminal app (or restart).
 2. The adapter appears as `eth0` and gets an address by DHCP: `ifconfig`. It takes about 8 seconds
    after the switch moves (most of it is the cable negotiating). A wired connection is preferred
    over WiFi for outgoing traffic. The home screen shows *Wired LAN* (or *Wired*) and its address,

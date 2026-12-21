@@ -191,6 +191,10 @@ int  cz_usbh_hc_info(cz_usbh_info_t *out);  /* controller part of cz_usbh_info  
 int  cz_usbh_check_switch(void);            /* re-read the switch: 1 Host, 0 Slave */
 struct cz_tty;
 void cz_usbh_dump_regs(struct cz_tty *t);
+/* `usbhost trace`: record the next channel interrupts of device addr (0 =
+ * any device, < 0 = stop), and print them. */
+void cz_usbh_trace(int addr);
+void cz_usbh_trace_show(struct cz_tty *t);
 /* Implemented by the stack (usbh/usbh_core.c), called on the worker thread: */
 void cz_usbh_root_event(bool connected);
 void cz_usbh_host_stopped(void);            /* controller off: forget every device  */

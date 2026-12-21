@@ -80,7 +80,9 @@ extern int  cz_usb_msc_info(cz_msc_info_t *out) HC_WEAK;
 #define QUEUED_KEY        0x5A17C0DEu
 #define ID_TRACE_MS       200u      /* ID pin logged at the switch probe (diagnosis) */
 #define HUB_PROBE_MS      300u      /* the hub connects within ms of port power      */
-#define HUB_WAIT_MS       500u      /* host mode without a hub: back to the device side */
+#define HUB_WAIT_MS       3000u     /* host mode without a hub: back to the device side.
+                                       At boot the hub connects within ms; after a flip
+                                       from Slave it took longer than 500 ms on the device */
 #define LOST_WAIT_MS      1000u     /* the device side lost its PC: still idle after this? */
 
 enum { ST_SETUP, ST_DATA, ST_STATUS };
@@ -593,6 +595,57 @@ static void split_run_due(void)
     }
 }
 
+/* `usbhost trace [ADDR]`: the first TRACE_N channel interrupts of one
+ * device (or all), with what the channel was programmed with, for finding
+ * out how real devices and hubs answer.  Off unless asked for. */
+#define TRACE_N 96
+typedef struct {
+    u32 t_us, hcint, tsiz, hcchar, hcsplt;
+    u8  ch, dev, ep;
+} trace_ent_t;
+static trace_ent_t trace_buf[TRACE_N];
+static u32 trace_n;
+static bool trace_on;
+static u8 trace_dev;
+
+static void trace_rec(unsigned n, const cz_usbh_xfer_t *x, u32 hcint)
+{
+    if (!trace_on || trace_n >= TRACE_N || (trace_dev && (!x->dev || x->dev->addr != trace_dev)))
+        return;
+    trace_ent_t *e = &trace_buf[trace_n++];
+    e->t_us = (u32)cz_time_us();
+    e->hcint = hcint;
+    e->tsiz = dwc2_rd(DWC2_HCTSIZ(n));
+    e->hcchar = dwc2_rd(DWC2_HCCHAR(n));
+    e->hcsplt = dwc2_rd(DWC2_HCSPLT(n));
+    e->ch = (u8)n;
+    e->dev = x->dev ? x->dev->addr : 0;
+    e->ep = x->ep;
+}
+
+void cz_usbh_trace(int dev)
+{
+    trace_on = false;
+    trace_n = 0;
+    trace_dev = (u8)(dev > 0 ? dev : 0);
+    trace_on = dev >= 0;
+}
+
+void cz_usbh_trace_show(cz_tty_t *t)
+{
+    u32 n = trace_n;
+    cz_tty_printf(t, "trace %s, device %u, %u of %u entries\n", trace_on ? "on" : "off", trace_dev, n, TRACE_N);
+    u32 t0 = n ? trace_buf[0].t_us : 0;
+    for (u32 i = 0; i < n; i++) {
+        const trace_ent_t *e = &trace_buf[i];
+        cz_tty_printf(t, "%8u us ch%u dev %u ep %02x %s HCINT %03x HCTSIZ %08x (size %u, pkts %u, pid %u) "
+                      "HCCHAR %08x\n", e->t_us - t0, e->ch, e->dev, e->ep,
+                      !(e->hcsplt & HCSPLT_SPLTENA) ? "     " : (e->hcsplt & HCSPLT_COMPSPLT) ? "CSPLT" : "SSPLT",
+                      e->hcint, e->tsiz, HCTSIZ_GET_XFERSIZE(e->tsiz), (e->tsiz >> 19) & 0x3FFu,
+                      HCTSIZ_GET_PID(e->tsiz), e->hcchar);
+    }
+}
+
 static void chan_irq(unsigned n)
 {
     hc_chan_t *c = &h.ch[n];
@@ -601,6 +654,7 @@ static void chan_irq(unsigned n)
     cz_usbh_xfer_t *x = c->x;
     if (!x)
         return;
+    trace_rec(n, x, hcint);
     if (!(hcint & HCINT_CHHLTD)) {
         if (hcint & HCINT_AHBERR)               /* halt it; handled at ChHltd */
             dwc2_wr(DWC2_HCCHAR(n), dwc2_rd(DWC2_HCCHAR(n)) | HCCHAR_CHENA | HCCHAR_CHDIS);
@@ -1288,8 +1342,27 @@ static void go_host(void)
             host_stop();
             h.role = CZ_USBH_ROLE_NONE;
             device_side_start();
+        } else if (h.started) {
+            h.switch_pos = 1;
+            CZ_LOGI(TAG, "USB switch: Host (hub connected after %u ms)", ms);
         }
     }
+}
+
+/* The device side holds the port but no PC uses it (never connected, gone,
+ * or suspended), and it is not a USB drive session.  A flip to Host then
+ * sends no event, so `usbhost check` has to look. */
+static bool device_side_idle(void)
+{
+    dwc2_status_t st;
+    memset(&st, 0, sizeof(st));
+    dwc2_get_status(&st);
+    if (st.started && st.connected && !st.suspended)
+        return false;
+    cz_msc_info_t mi;
+    if (cz_usb_msc_info && cz_usb_msc_info(&mi) == 0 && mi.state != CZ_MSC_OFF)
+        return false;
+    return true;
 }
 
 /* The device side's PC went away: suspended, or disconnected.  The switch
@@ -1425,8 +1498,12 @@ int cz_usbh_check_switch(void)
 {
     if (h.started)
         return h.port_conn ? 1 : 0;
-    if (h.role == CZ_USBH_ROLE_DEVICE)
-        return h.switch_pos;
+    if (h.role == CZ_USBH_ROLE_DEVICE) {
+        if (!host_allowed() || !device_side_idle())
+            return h.switch_pos;            /* a PC uses the port: Slave */
+        go_host();                          /* back to the device side without a hub */
+        return h.started ? 1 : 0;
+    }
     int pos = read_switch();
     if (pos == 1)
         go_host();

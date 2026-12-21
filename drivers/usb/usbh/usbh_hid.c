@@ -79,6 +79,8 @@ typedef struct {
     u8   buf[REPORT_MAX];
     u8   errs;
     u32  reports;
+    u32  empty, unused;     /* completions with no data / with data nobody used */
+    u8   last[16], last_len;/* the last report with data (`hid -v`) */
     cz_timer_t retry;
     /* lock LEDs (SET_REPORT, one at a time) */
     cz_usbh_xfer_t ledx;
@@ -129,6 +131,12 @@ static void report_complete(cz_usbh_xfer_t *x)
     }
     d->errs = 0;
     bool used = false;
+    if (!x->actual)
+        d->empty++;
+    else {
+        d->last_len = (u8)CZ_MIN(x->actual, 255u);
+        memcpy(d->last, d->buf, CZ_MIN(x->actual, sizeof(d->last)));
+    }
     if (x->actual && d->kbd)
         used = usbh_hid_keys_report(&d->keys, &d->kst, d->buf, (int)x->actual, key_cb, d);
     cz_pointer_report_t r;
@@ -139,6 +147,8 @@ static void report_complete(cz_usbh_xfer_t *x)
     }
     if (used)
         d->reports++;
+    else if (x->actual)
+        d->unused++;
     submit(d);
 }
 
@@ -387,8 +397,7 @@ CZ_INIT(hid_init, CZ_INIT_DRIVER);
 /* ---- shell: hid ------------------------------------------------------------------- */
 static int cmd_hid(cz_tty_t *t, int argc, char **argv)
 {
-    (void)argc;
-    (void)argv;
+    bool verbose = argc > 1 && !strcmp(argv[1], "-v");
     int n = 0;
     for (int i = 0; i < HID_MAX; i++) {
         hid_t *d = &hids[i];
@@ -407,9 +416,28 @@ static int cmd_hid(cz_tty_t *t, int argc, char **argv)
                       (d->ptr ? d->map.uses_ids : d->keys.uses_ids) ? " (ids)" : "", d->x.interval_ms, d->reports,
                       d->kbd && d->keys.leds ? (d->led_dead ? ", LEDs failed" : ", LEDs") : "",
                       d->queued ? "" : ", not polling");
+        if (verbose) {
+            cz_tty_printf(t, "  mps %u, transfer %u bytes, %u empty, %u not used, last %u bytes:", d->x.mps,
+                          d->x.length, d->empty, d->unused, d->last_len);
+            for (unsigned k = 0; k < CZ_MIN(d->last_len, sizeof(d->last)); k++)
+                cz_tty_printf(t, " %02x", d->last[k]);
+            cz_tty_printf(t, "\n");
+            if (d->ptr) {
+                /* where the motion is in the report (after the ID byte): a 16-bit
+                 * field carries larger moves per report than an 8-bit one */
+                const usbh_hid_field_t *f[4] = { &d->map.x, &d->map.y, &d->map.wheel, &d->map.pan };
+                static const char *const nm[4] = { "x", "y", "wheel", "pan" };
+                cz_tty_printf(t, "  fields%s:", d->map.uses_ids ? " (after the report ID)" : "");
+                for (int k = 0, n = 0; k < 4; k++)
+                    if (f[k]->valid)
+                        cz_tty_printf(t, "%s %s %u bits at bit %u%s%s", n++ ? ";" : "", nm[k], f[k]->size,
+                                      f[k]->bit, f[k]->sign ? ", signed" : "", f[k]->rel ? "" : ", absolute");
+                cz_tty_printf(t, "\n");
+            }
+        }
     }
     if (!n)
         cz_tty_printf(t, "no USB keyboards or pointing devices\n");
     return 0;
 }
-CZ_SHELL_CMD(hid, "hid - USB keyboards, mice and tablets", cmd_hid);
+CZ_SHELL_CMD(hid, "hid [-v] - USB keyboards, mice and tablets", cmd_hid);

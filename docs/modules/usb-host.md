@@ -51,10 +51,10 @@ time:
 | Boot, switch on Host | The role thread powers the core, runs the switch probe and starts host mode |
 | Boot, switch on Slave, `usb.console=0` | The switch probe, then the core is powered off again (0 cost while idle) |
 | Boot with `usb.console=1` | The console's own start (dwc2.c) runs the switch probe before it forces device mode. On Host it returns `-EBUSY` and tells the role manager, which starts host mode |
-| Slave → Host while the console runs | The PC is gone and the hub is no PC: the device core sees suspend (or a disconnect) and reports it. The role thread waits 1 s; if the device side is still idle (not a USB drive session), it stops the console and starts host mode. Without a hub on the root port within 500 ms the port goes back to the device side. On the device: about 8 s from the flip to an address (1 s wait, enumeration 0.4 s, the SR9900A's link negotiation 3.5 s, DHCP 2 s) |
+| Slave → Host while the console runs | The PC is gone and the hub is no PC: the device core sees suspend (or a disconnect) and reports it. The role thread waits 1 s; if the device side is still idle (not a USB drive session), it stops the console and starts host mode. Without a hub on the root port within 3 s the port goes back to the device side (`USB switch: Host (hub connected after N ms)` otherwise). 500 ms was too short on the device: twice the hub was not there yet and the flip was missed for good. On the device: about 8 s from the flip to an address (1 s wait, enumeration 0.4 s, the SR9900A's link negotiation 3.5 s, DHCP 2 s) |
 | PC asleep, cable pulled (console on, Slave) | The same path: it finds no hub and restarts the console. A sleeping PC sees the device leave and come back once |
 | Host → Slave | The hub disappears from the root port. The host stops and the console comes back if it was on, or if `usb.console=1` (under 1.1 s on the device) |
-| Slave → Host with the console off | **Not noticed**: the core is powered off and no pin reads the switch. Run `usbhost check` (or `usbhost start`), or reboot. On the device (run 23): 15 s after the flip host mode was still off; `usbhost check` then found the hub, and `eth0` had a link and an address 8 s later |
+| Slave → Host with the console off, or on without a PC | **Not noticed**: the core is powered off, or the device side has no PC to lose, and no pin reads the switch. Run `usbhost check` (it stops a console that no PC uses, looks for the hub and goes back without one) or `usbhost start`, or reboot. On the device (run 23): 15 s after the flip host mode was still off; `usbhost check` then found the hub, and `eth0` had a link and an address 8 s later |
 | `usb console on` / `usb drive` while host mode runs | `-EBUSY`: "the controller is in host mode" |
 | Emulator | QEMU's DWC2 is host-only and the device side is the PV UDC. The host stack starts at boot and stays on only if QEMU has a USB device (`-device usb-...`) |
 
@@ -196,9 +196,10 @@ time:
 | `lsusb [-v]` | Devices: address, VID:PID, speed, where (root or hub.port), names. `-v`: class, configuration, interfaces with the bound driver, endpoints |
 | `usbhost` | Switch position, role, host state, root port, counters, ECM adapters (link, speed, frames, errors) |
 | `usbhost start` / `stop` | Host mode on / off by hand (stops the console first) |
-| `usbhost check` | Re-read the switch; starts host mode when it is on Host |
+| `usbhost check` | Re-read the switch; starts host mode when it is on Host. While the console runs, only when no PC uses it |
 | `usbhost regs` | Core and channel registers, queue length |
-| `hid` | USB keyboards and pointing devices: address, interface, endpoint, keyboard / media keys / mouse / tablet, speed, protocol, poll interval, reports, LEDs |
+| `usbhost trace [ADDR\|show\|off]` | Record the next 96 channel interrupts (of device ADDR, or all) with HCINT, HCTSIZ, HCCHAR and SSPLIT / CSPLIT; `show` prints them. Off unless started |
+| `hid [-v]` | USB keyboards and pointing devices: address, interface, endpoint, keyboard / media keys / mouse / tablet, speed, protocol, poll interval, reports, LEDs. `-v`: the transfer size, completions without data or with data nobody used, the last report's bytes; for a pointing device where X, Y, the wheel and pan are in the report (bit offset, width, signed) |
 
 ## Power
 * Host mode off: USB domain off, no interrupts (as before this module).
