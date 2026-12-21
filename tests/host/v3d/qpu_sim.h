@@ -31,6 +31,8 @@ typedef struct {
     uint32_t        unif_bus;       /* bus address word 0 is served at            */
     float           vary[4][16];    /* varying k for each lane (C = 0, W = 1)     */
     /* outputs */
+    uint32_t        vpm[64][16];    /* VPM rows: the inputs, then what was written */
+    int             vpm_writes;
     uint32_t        color[16];      /* TLB colour write (r2)                      */
     int             color_writes;
     uint64_t        instructions;   /* executed, delay slots and NOPs included    */
@@ -85,6 +87,8 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
     int last_wa = -1, last_wb = -1;            /* regfile writes of the previous instr */
     uint64_t sfu_ready = 0, unif_ready = 0;    /* first instruction allowed to read    */
     int64_t branch_at = -1;                    /* pc to jump to after the delay slots  */
+    int vr_addr = 0, vr_left = -1, vw_addr = -1;   /* VPM setups (-1: none yet)     */
+    s->vpm_writes = 0;
     int delay = 0, end_in = -1;
 
 #define QSIM_FAIL(...) do { snprintf(s->err, sizeof(s->err), __VA_ARGS__); return -1; } while (0)
@@ -193,6 +197,14 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                                   s->unif_words);
                     for (int l = 0; l < 16; l++) va[l].u = s->unif[unif_pos];
                     unif_pos++;
+                } else if (raddr_a == 48u) {
+                    if (vr_left <= 0)
+                        QSIM_FAIL("pc %u: VPM read without a read setup (or past it)", pc);
+                    if (vr_addr >= 64)
+                        QSIM_FAIL("pc %u: VPM read past row 63", pc);
+                    for (int l = 0; l < 16; l++) va[l].u = s->vpm[vr_addr][l];
+                    vr_addr++;
+                    vr_left--;
                 } else if (raddr_a == 35u) {
                     if (vary_pos >= 4u)
                         QSIM_FAIL("pc %u: more than 4 varyings", pc);
@@ -243,6 +255,7 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 case 8: r.f = (float)x.i; break;
                 case 12: r.u = x.u + y.u; add_float = 0; break;
                 case 13: r.u = x.u - y.u; add_float = 0; break;
+                case 17: r.u = x.u << (y.u & 31u); add_float = 0; break;
                 case 20: r.u = x.u & y.u; add_float = 0; break;
                 case 21: r.u = x.u | y.u; add_float = 0; break;
                 case 22: r.u = x.u ^ y.u; add_float = 0; break;
@@ -318,6 +331,26 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                             QSIM_FAIL("pc %u: uniform address 0x%08x outside the stream", pc, v.u);
                         unif_pos = off / 4u;
                         unif_ready = now + 3u;
+                    }
+                } else if (waddr == 48u) {
+                    if (vw_addr < 0)
+                        QSIM_FAIL("pc %u: VPM write without a write setup", pc);
+                    if (vw_addr >= 64)
+                        QSIM_FAIL("pc %u: VPM write past row 63", pc);
+                    s->vpm[vw_addr][l] = v.u;
+                    if (l == 15) { vw_addr++; s->vpm_writes++; }
+                } else if (waddr == 49u) {
+                    if (l == 0) {
+                        const uint32_t u = v.u;
+                        if (((u >> 8) & 3u) != 2u || !((u >> 11) & 1u) || ((u >> 12) & 63u) != 1u)
+                            QSIM_FAIL("pc %u: VPM setup 0x%08x: only horizontal 32-bit stride 1", pc, u);
+                        if (to_a) {
+                            vr_addr = (int)(u & 0xffu);
+                            vr_left = (int)((u >> 20) & 15u);
+                            if (vr_left == 0) vr_left = 16;
+                        } else {
+                            vw_addr = (int)(u & 0xffu);
+                        }
                     }
                 } else if (waddr == 44u) {
                     /* TLB Z: ignored */

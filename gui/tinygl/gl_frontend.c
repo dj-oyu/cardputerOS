@@ -52,7 +52,19 @@ struct cz_gl_ctx {
     int   sp[2];
     /* scratch for one vertex */
     float clip[4];
+    /* The GL path (hw_vs): object-space vertices, cut into draws of one
+     * state each; the QPUs transform and light them. */
+    bool  hw_vs;
+    cz_v3d_gl_vertex_t *gverts;
+    cz_v3d_gl_draw_t   *draws;     /* CZ_V3D_GL_MAX_DRAWS               */
+    u32   ndraws;                  /* draws[ndraws - 1] is the open one */
+    bool  dirty;                   /* state changed since it opened     */
+    bool  new_prim;                /* a strip or fan starts a draw      */
+    u32   hw_mode;                 /* CZ_V3D_PRIM_* of glBegin's mode   */
+    u32   prim_n;                  /* vertices since glBegin            */
 };
+
+#define DIRTY() do { if (g_ctx) g_ctx->dirty = true; } while (0)
 
 static cz_gl_ctx_t *g_ctx;
 
@@ -131,6 +143,14 @@ cz_gl_ctx_t *cz_gl_create(int w, int h)
     c->w = w;
     c->h = h;
     c->verts = cz_v3d_vertex_buffer(&c->vert_max);
+    c->gverts = cz_v3d_gl_vertex_buffer(NULL);
+    c->draws = cz_calloc(CZ_V3D_GL_MAX_DRAWS, sizeof(cz_v3d_gl_draw_t));
+    if (!c->draws) {
+        cz_dma_free(c->out);
+        cz_free(c);
+        return NULL;
+    }
+    c->hw_vs = true;
     c->matrix = IDX_MODELVIEW;
     m_ident(c->stack[IDX_MODELVIEW][0]);
     m_ident(c->stack[IDX_PROJECTION][0]);
@@ -159,6 +179,7 @@ void cz_gl_destroy(cz_gl_ctx_t *ctx)
         return;
     if (ctx->out)
         cz_dma_free(ctx->out);
+    cz_free(ctx->draws);
     cz_free(ctx);
     if (g_ctx == ctx)
         g_ctx = NULL;
@@ -174,8 +195,21 @@ void cz_gl_begin_frame(cz_gl_ctx_t *ctx)
     if (!c)
         return;
     c->nverts = 0;
+    c->ndraws = 0;
     c->in_begin = false;
+    c->dirty = true;
 }
+
+void cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on)
+{
+    if (ctx) {
+        ctx->hw_vs = on;
+        ctx->nverts = 0;
+        ctx->ndraws = 0;
+    }
+}
+
+bool cz_gl_hw_transform(cz_gl_ctx_t *ctx) { return ctx && ctx->hw_vs; }
 
 const u16 *cz_gl_output(cz_gl_ctx_t *ctx) { return ctx ? ctx->out : NULL; }
 int cz_gl_width(cz_gl_ctx_t *ctx)  { return ctx ? ctx->w : 0; }
@@ -188,7 +222,7 @@ void glMatrixMode(int mode)
     if (!g_ctx) return;
     g_ctx->matrix = (mode == GL_PROJECTION) ? 1 : 0;
 }
-void glLoadIdentity(void) { if (g_ctx) m_ident(cur()); }
+void glLoadIdentity(void) { if (g_ctx) { m_ident(cur()); DIRTY(); } }
 void glPushMatrix(void)
 {
     if (!g_ctx) return;
@@ -207,6 +241,7 @@ void glPopMatrix(void)
     const int m = g_ctx->matrix;
     if (g_ctx->sp[m] > 0)
         g_ctx->sp[m]--;
+    DIRTY();
 }
 void glTranslatef(float x, float y, float z)
 {
@@ -215,6 +250,7 @@ void glTranslatef(float x, float y, float z)
     m_ident(t);
     t[12] = x; t[13] = y; t[14] = z;   /* column 3 holds the translation */
     m_mul(cur(), cur(), t);
+    DIRTY();
 }
 void glScalef(float x, float y, float z)
 {
@@ -223,11 +259,14 @@ void glScalef(float x, float y, float z)
     m_ident(t);
     t[0] = x; t[5] = y; t[10] = z;
     m_mul(cur(), cur(), t);
+    DIRTY();
 }
 void glRotatef(float deg, float x, float y, float z)
 {
-    if (g_ctx)
+    if (g_ctx) {
         m_axis_angle(cur(), deg, x, y, z);
+        DIRTY();
+    }
 }
 
 void glFrustum(float l, float r, float b, float t, float znear, float zfar)
@@ -241,6 +280,7 @@ void glFrustum(float l, float r, float b, float t, float znear, float zfar)
         0.0f, 0.0f, -(2.0f * zfar * znear) / (zfar - znear), 0.0f,
     };
     m_mul(cur(), cur(), m);
+    DIRTY();
 }
 
 void glOrtho(float l, float r, float b, float t, float znear, float zfar)
@@ -254,6 +294,7 @@ void glOrtho(float l, float r, float b, float t, float znear, float zfar)
         -(l + r) / (r - l), -(t + b) / (t - b), -(zfar + znear) / (zfar - znear), 1.0f,
     };
     m_mul(cur(), cur(), m);
+    DIRTY();
 }
 
 void glViewport(int x, int y, int w, int h)
@@ -263,6 +304,7 @@ void glViewport(int x, int y, int w, int h)
     g_ctx->viewport[1] = (float)y;
     g_ctx->viewport[2] = (float)w;
     g_ctx->viewport[3] = (float)h;
+    DIRTY();
 }
 
 void glClearColor(float r, float g, float b, float a)
@@ -301,6 +343,7 @@ void glEnable(int cap)
     case GL_LIGHT0:     g_ctx->light0 = true; break;
     default: break;
     }
+    DIRTY();
 }
 
 void glDisable(int cap)
@@ -313,6 +356,7 @@ void glDisable(int cap)
     case GL_LIGHT0:     g_ctx->light0 = false; break;
     default: break;
     }
+    DIRTY();
 }
 
 void glLightfv(int light, int pname, const float *params)
@@ -335,6 +379,7 @@ void glLightfv(int light, int pname, const float *params)
         g_ctx->light_dir[1] = out[1];
         g_ctx->light_dir[2] = out[2];
     }
+    DIRTY();
 }
 
 void glColor3f(float r, float g, float b)
@@ -361,6 +406,86 @@ void glBegin(int mode)
     if (!g_ctx) return;
     g_ctx->in_begin = true;
     g_ctx->mode = mode;
+    g_ctx->prim_n = 0;
+    g_ctx->hw_mode = mode == GL_TRIANGLE_STRIP ? CZ_V3D_PRIM_TRIANGLE_STRIP
+                   : mode == GL_TRIANGLE_FAN ? CZ_V3D_PRIM_TRIANGLE_FAN
+                   : CZ_V3D_PRIM_TRIANGLES;
+    g_ctx->new_prim = g_ctx->hw_mode != CZ_V3D_PRIM_TRIANGLES;
+}
+
+/* ---- the GL path: draws ------------------------------------------------ */
+/* Ends the open draw: whole triangles only, an empty one is given back. */
+static void gl_close_draw(cz_gl_ctx_t *c)
+{
+    if (c->ndraws == 0u)
+        return;
+    cz_v3d_gl_draw_t *d = &c->draws[c->ndraws - 1u];
+    if (d->mode == CZ_V3D_PRIM_TRIANGLES)
+        d->count -= d->count % 3u;
+    else if (d->count < 3u)
+        d->count = 0;
+    if (d->count == 0u)
+        c->ndraws--;
+}
+
+/* Opens a draw with the state as it is now. */
+static bool gl_open_draw(cz_gl_ctx_t *c)
+{
+    gl_close_draw(c);
+    if (c->ndraws >= CZ_V3D_GL_MAX_DRAWS)
+        return false;
+    cz_v3d_gl_draw_t *d = &c->draws[c->ndraws++];
+    const float *mv = c->stack[IDX_MODELVIEW][c->sp[IDX_MODELVIEW]];
+    const float *pj = c->stack[IDX_PROJECTION][c->sp[IDX_PROJECTION]];
+    d->first = c->nverts;
+    d->count = 0;
+    d->mode = c->hw_mode;
+    d->lit = c->lighting && c->light0;
+    d->depth_test = c->depth_test;
+    d->cull_back = c->cull_back;
+    m_mul(d->mvp, pj, mv);
+    for (int col = 0; col < 3; col++)
+        for (int r = 0; r < 3; r++)
+            d->nmat[col * 3 + r] = mv[col * 4 + r];
+    memcpy(d->light, c->light_dir, sizeof(d->light));
+    memcpy(d->amb, c->light_amb, sizeof(d->amb));
+    memcpy(d->diff, c->light_diff, sizeof(d->diff));
+    memcpy(d->vp, c->viewport, sizeof(d->vp));
+    c->dirty = false;
+    c->new_prim = false;
+    return true;
+}
+
+static void gl_vertex_hw(cz_gl_ctx_t *c, float x, float y, float z)
+{
+    /* the 4th vertex of a quad brings the 1st and 3rd again: two triangles */
+    const u32 need = (c->mode == GL_QUADS && (c->prim_n & 3u) == 3u) ? 3u : 1u;
+    if (c->nverts + need > c->vert_max)
+        return;
+    cz_v3d_gl_draw_t *d = c->ndraws ? &c->draws[c->ndraws - 1u] : NULL;
+    if (!d || c->dirty || c->new_prim || d->mode != c->hw_mode) {
+        if (!gl_open_draw(c))
+            return;
+        d = &c->draws[c->ndraws - 1u];
+    }
+    cz_v3d_gl_vertex_t *v = &c->gverts[c->nverts];
+    if (need == 3u) {
+        v[0] = c->gverts[c->nverts - 3u];
+        v[1] = c->gverts[c->nverts - 1u];
+        v += 2;
+    }
+    v->x = x;
+    v->y = y;
+    v->z = z;
+    v->nx = c->cur_normal[0];
+    v->ny = c->cur_normal[1];
+    v->nz = c->cur_normal[2];
+    v->r = c->cur_color[0];
+    v->g = c->cur_color[1];
+    v->b = c->cur_color[2];
+    c->nverts += need;
+    d->count += need;
+    c->prim_n++;
 }
 
 /* Shade one vertex with GL_LIGHT0 (ambient + directional diffuse). */
@@ -397,6 +522,10 @@ void glVertex3f(float x, float y, float z)
     cz_gl_ctx_t *c = g_ctx;
     if (!c || !c->in_begin || c->nverts >= c->vert_max)
         return;
+    if (c->hw_vs) {
+        gl_vertex_hw(c, x, y, z);
+        return;
+    }
 
     float in[4] = { x, y, z, 1.0f };
     const float *mv = c->stack[IDX_MODELVIEW][g_ctx->sp[IDX_MODELVIEW]];
@@ -513,6 +642,29 @@ int cz_gl_end_frame(cz_gl_ctx_t *ctx, u16 *dst_rgb565)
     f.depth_test = c->depth_test;
     f.cull_back = c->cull_back;
     f.store_ms = true;
+
+    if (c->hw_vs) {
+        gl_close_draw(c);
+        const u32 nd = c->ndraws;
+        c->ndraws = 0;
+        c->nverts = 0;
+        c->dirty = true;
+        c->tris_last = 0;
+        if (nd == 0u)
+            return 0;
+        u32 tris = 0;
+        for (u32 i = 0; i < nd; i++)
+            tris += c->draws[i].mode == CZ_V3D_PRIM_TRIANGLES ? c->draws[i].count / 3u
+                                                               : c->draws[i].count - 2u;
+        f.draws = c->draws;
+        f.num_draws = nd;
+        cz_v3d_stats_t st;
+        const int rc = cz_v3d_submit_frame(&f, &st);
+        if (rc < 0)
+            return rc;
+        c->tris_last = tris;
+        return (int)tris;
+    }
 
     /* Fill the background on the CPU only where nothing was drawn? No: the
      * hardware Clear Colors packet does it, so we leave the buffer alone.

@@ -309,6 +309,10 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "v3d rtstop %s: %d words\n", argv[2], n);
         return n > 0 ? 0 : 1;
     }
+    if (!strcmp(sub, "rthpad") && argc > 2) {
+        cz_v3d_rth_pad((u32)atoi(argv[2]));
+        return 0;
+    }
     if (!strcmp(sub, "perf")) {
         if (argc > 2) {
             cz_v3d_perf_enable(!strcmp(argv[2], "on"));

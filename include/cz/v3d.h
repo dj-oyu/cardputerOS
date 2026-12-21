@@ -20,6 +20,31 @@ typedef struct {
     float r, g, b;            /* interpolated colour / raytrace varyings   */
 } cz_v3d_nv_vertex_t;
 
+/* One vertex of the GL path (vertex work on the QPUs): object space, as
+ * glVertex3f / glNormal3f / glColor3f gave it.  36 bytes. */
+typedef struct {
+    float x, y, z;
+    float nx, ny, nz;
+    float r, g, b;            /* 0..1                                      */
+} cz_v3d_gl_vertex_t;
+
+/* One draw of the GL path: a range of the GL vertex buffer and the state it
+ * is drawn with.  The coordinate shader (binning) and the vertex shader
+ * (rendering) transform and light the vertices on the QPUs, and the binner
+ * clips them against the near plane. */
+typedef struct {
+    u32   first, count;       /* vertices of cz_v3d_gl_vertex_buffer()    */
+    u32   mode;               /* CZ_V3D_PRIM_*                             */
+    bool  lit;                /* GL_LIGHT0: ambient + directional diffuse  */
+    bool  depth_test, cull_back;
+    float mvp[16];            /* projection * modelview, column-major      */
+    float nmat[9];            /* the modelview's upper 3x3, column-major   */
+    float light[3];           /* eye-space direction the light shines along */
+    float amb[3], diff[3];
+    float vp[4];              /* viewport x, y, w, h in pixels (y down)    */
+} cz_v3d_gl_draw_t;
+#define CZ_V3D_GL_MAX_DRAWS 512u
+
 /* Drawing modes understood by cz_v3d_submit_frame() (the V3D "Vertex Array
  * Primitives" mode field: GL_ARRAY_TRIANGLE* in vc4_packet.xml). */
 enum {
@@ -158,6 +183,11 @@ typedef struct {
     bool  no_branch;
     bool  dummy_fs;
     bool  minimal_rcl;
+    /* The GL path: when draws is set, verts / count / mode / depth_test /
+     * cull_back are ignored and the frame is these draws (vertices from
+     * cz_v3d_gl_vertex_buffer(), Gouraud fragment shader). */
+    const cz_v3d_gl_draw_t *draws;
+    u32   num_draws;               /* <= CZ_V3D_GL_MAX_DRAWS            */
     bool  wait_semaphore;            /* ask the renderer to wait on the binner's
                                       * semaphore; this V3D never releases it,
                                       * so we serialize passes in software by
@@ -185,6 +215,7 @@ int cz_v3d_set_irq(bool on);
  * hits / misses.  cz_v3d_perf_read() returns how many counters it filled. */
 #define CZ_V3D_PERF_MAX 16
 void cz_v3d_perf_enable(bool on);
+void cz_v3d_rth_pad(u32 words);   /* experiment: shift the heavy RT program */
 int  cz_v3d_perf_read(u32 events[CZ_V3D_PERF_MAX], u32 counts[CZ_V3D_PERF_MAX]);
 
 /* One clean two-pass TBDR frame: binning control list -> V3D_CT0CA/CT0EA, then
@@ -207,6 +238,15 @@ void cz_v3d_set_shader_flags(u32 flags);
 /* The NV vertex buffer the frontend writes into: DMA memory, `*max_count`
  * vertices of 24 bytes each.  cz_v3d_submit_frame() only accepts this buffer. */
 cz_v3d_nv_vertex_t *cz_v3d_vertex_buffer(u32 *max_count);
+/* The GL path's vertex buffer (the same memory as the NV one: a frame uses
+ * one or the other). */
+cz_v3d_gl_vertex_t *cz_v3d_gl_vertex_buffer(u32 *max_count);
+/* The shader record (36 bytes + 2 attribute records) and uniform stream the
+ * last GL frame used for draw i, for the host suite and `v3d dump`. */
+const u8  *cz_v3d_gl_record(u32 i, u32 *len_out);
+const u32 *cz_v3d_gl_draw_uniforms(u32 i, u32 *count_out);
+/* The coordinate shader and the vertex shaders (lit / unlit). */
+const u64 *cz_v3d_gl_code(u32 which, u32 *words_out);   /* 0 CS, 1 VS lit, 2 VS unlit */
 
 /* Diagnostics (used by `v3d dump` and by the host suite): read one V3D
  * register, reach the tile allocation memory, and reach the control lists and

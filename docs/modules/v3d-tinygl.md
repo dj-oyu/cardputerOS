@@ -71,7 +71,21 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   - Matrix stack: `glMatrixMode(GL_MODELVIEW | GL_PROJECTION)`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`, `glTranslatef`, `glRotatef`, `glScalef`, `glFrustum`, `glOrtho`, `glViewport`
   - State: `glClearColor`, `glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)`, `glEnable/glDisable(GL_DEPTH_TEST | GL_CULL_FACE | GL_LIGHTING | GL_LIGHT0)`, `glLightfv` (directional diffuse + ambient)
   - Geometry submission: `glBegin(GL_TRIANGLES | GL_QUADS | GL_TRIANGLE_STRIP)`, `glEnd`, `glVertex3f`, `glColor3f`, `glNormal3f`
-- **How Option A connects to V3D**:
+- **Vertex work on the QPUs (the default, `cz_gl_set_hw_transform(ctx, true)`)**: `glVertex3f`
+  only stores the object-space vertex (position, the current normal and colour: 36 bytes,
+  `cz_v3d_gl_vertex_t`) in the DMA vertex buffer. The frontend cuts the frame into draws
+  (`cz_v3d_gl_draw_t`, at most 512): a new draw starts when a matrix, the viewport, the light or an
+  enable changes, and at every strip or fan; consecutive `GL_TRIANGLES`/`GL_QUADS` blocks with the
+  same state share one (quads become two triangles as they arrive). Each draw carries its MVP, the
+  modelview's 3x3 for normals, the light and the viewport, and the driver turns it into a GL shader
+  record (`drivers/vc/v3d_vs_shader.h`): the coordinate shader (binning: clip and screen position)
+  and the vertex shader (rendering: screen position, depth, 1/w and the GL_LIGHT0 colour) run on the
+  QPUs, read the attributes from the VPM and write their results there. The binner clips at the near
+  plane, so a triangle that crosses it is cut instead of dropped. A half-finished triangle at the end
+  of a draw is dropped. The host suite runs both shaders on its QPU model and compares them with the
+  CPU path vertex by vertex (`tests/host/v3d/gl_vs_test.h`).
+- **How Option A connects to V3D on the CPU path** (`cz_gl_set_hw_transform(ctx, false)`; one
+  glBegin mode a frame):
   - `glVertex3f` transforms the vertex through `MVP = Projection * ModelView`, computes optional `GL_LIGHT0` diffuse+ambient lighting, clips near-plane (`w > 0`), maps NDC to 12.4 screen coords `(xs, ys)`, `zs`, `1/w`, and appends a 24-byte NV vertex directly into the DMA-backed V3D vertex buffer!
   - `cz_gl_end_frame()` submits the accumulated NV vertex buffer to `cz_v3d_submit_frame()` → V3D HW Binner + 12 QPU Renderer → RGB565 DMA buffer → `cz_gfx_blit()` + `cz_gfx_present()`.
 - **Host testability**:
@@ -127,6 +141,25 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   mostly hit the same material, and skipped code is neither run nor fetched), and 30.8 ms (32 fps)
   with the shadow test on accumulators and the mul pipe, its factors read late, and copies in either
   pipe (fog step 119 -> 99 instructions, the program 1030 -> 949 words).
+- **Many triangles** (`v3dbench stress <n> [size/1000] [frames]`: n lit particles through TinyGL, the
+  time of each stage). A frame holds up to 65535 NV vertices (21845 triangles; it was 3072, and
+  `glVertex3f` drops what does not fit). When the tile allocation memory is full the binner takes
+  overflow blocks from a pool (`BPOA`/`BPOS`): the driver hands it 1 MiB before every binning pass
+  and another (up to 4) when `PCS.BMOOM` says it ran out. Without a pool it stopped at about 16K
+  small triangles, and the engine stayed wedged until a reboot; a pass that never ends now also
+  switches the V3D off and on through the firmware. The polling wait scales its first sleep by the
+  frame's vertex count against the frame it measured (a 100-triangle frame after a 21K one slept
+  98 ms, now 0.45 ms). On the CPU path the frame is CPU-bound: TinyGL's transform and lighting take
+  834 ns a vertex on the ARM (21845 triangles: 66 ms CPU, 2.0 ms binning, 2.3 ms rendering). With the
+  vertex work on the QPUs (`v3dbench path qpu`, the default) `glVertex3f` takes 121 ns, the frame
+  19.6 ms of CPU (of which about 12 ms is the bench making its particles) and 6.4 ms on the GPU
+  (binning 2.0, rendering 4.4: the vertex shader runs again for every tile a triangle touches):
+  14 -> 38 fps. 21845 large triangles take 112 ms to render (overdraw).
+- **Instruction cache** of the heavy raytracer: misses come at about one per 290 instructions run,
+  whatever the layout. Rolling the surface's shadow test (-23 words) changed nothing (277K misses);
+  shifting the whole program by 0..448 words (`v3d rthpad <n>`, an experiment knob) moved the count
+  by +-5% with no pattern and the frame time not with it. Only code that fits the cache as a whole
+  (the light raytracer: 435 words, 165 misses a frame) avoids them.
 - **Performance counters**: `v3d perf on`, draw, `v3d perf` prints the V3D counters of the last
   render pass (`cz_v3d_perf_enable` / `cz_v3d_perf_read`): QPU idle, fragment and valid-instruction
   cycles, TMU / scoreboard / varying stalls, instruction and uniform cache hits and misses, L2 hits and

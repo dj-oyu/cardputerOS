@@ -75,8 +75,10 @@ static inline void qx_mov(qpu_asm_t *a, u32 cond, int dst, int src)
 static inline void qx_alu(qpu_asm_t *a, bool mul, u32 op, u32 cond, bool sf, int dst, int s1, int s2)
 {
     const bool simm = QX_IS_SIMM(s1) || QX_IS_SIMM(s2);
-    if (s1 == QX_USRC && qa_is_ra(s2)) { qx_mov(a, QPU_COND_ALWAYS, QR_R3, s2); s2 = QR_R3; }
-    if (s2 == QX_USRC && qa_is_ra(s1)) { qx_mov(a, QPU_COND_ALWAYS, QR_R3, s1); s1 = QR_R3; }
+    /* the uniform and VPM ports read through raddr_a like an A register */
+    const bool p1 = s1 == QX_USRC || s1 == QR_VPM_RD, p2 = s2 == QX_USRC || s2 == QR_VPM_RD;
+    if (p1 && s1 != s2 && (qa_is_ra(s2) || p2)) { qx_mov(a, QPU_COND_ALWAYS, QR_R3, s2); s2 = QR_R3; }
+    else if (p2 && s1 != s2 && qa_is_ra(s1)) { qx_mov(a, QPU_COND_ALWAYS, QR_R3, s1); s1 = QR_R3; }
     if (simm) {
         if (qa_is_rb(s1)) { qx_mov(a, QPU_COND_ALWAYS, QR_R3, s1); s1 = QR_R3; }
         if (qa_is_rb(s2)) { qx_mov(a, QPU_COND_ALWAYS, QR_R3, s2); s2 = QR_R3; }
@@ -531,6 +533,10 @@ static inline u32 qx_skip_unless(qpu_asm_t *a, bool opaque)
  * dst (at most V3D_FS_RTH_MAX_WORDS); returns its words. */
 static const float rth_foam[3] = { 0.85f, 0.90f, 0.95f };
 
+/* Words skipped at the start of the program (an experiment knob: shifts
+ * every address, to see how the instruction cache maps the code). */
+static u32 v3d_rth_pad_words;
+
 static inline u32 v3d_fs_rt_heavy_emit(u64 *dst, u32 nsph, u32 nwake)
 {
     if (nwake > CZ_V3D_RTH_MAX_WAKES) nwake = CZ_V3D_RTH_MAX_WAKES;
@@ -565,6 +571,13 @@ static inline u32 v3d_fs_rt_heavy_emit(u64 *dst, u32 nsph, u32 nwake)
     qx_unif(a, QPU_COND_ALWAYS, H_INVS);
     qx_unif(a, QPU_COND_ALWAYS, H_WAVE);
     qx_unif(a, QPU_COND_ALWAYS, H_NSTEP);
+
+    if (v3d_rth_pad_words) {
+        const u32 br = qx_branch_fwd(a, QPU_BR_ALWAYS);
+        for (u32 k = 0; k < v3d_rth_pad_words; k++)
+            QX_LDF(QR_R0, 0.0f);                /* never run: only takes space */
+        qx_patch(a, br, qx_here(a));
+    }
 
     /* ---- varyings: screen coordinates of the pixel ---- */
     qa_raw(a, v3d_qpu_load_w(), -1, -1, false);

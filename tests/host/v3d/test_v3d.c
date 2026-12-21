@@ -72,6 +72,8 @@ static u32 pkt_size(u8 code)
     }
 }
 
+#include "gl_vs_test.h"
+
 typedef struct { u8 code; u32 off; } pkt_t;
 #define MAX_PKT 96
 static int parse_cl(const u8 *b, u32 len, pkt_t *out)
@@ -416,6 +418,7 @@ static void test_tinygl(void)
     CHECK(ctx != NULL, "cz_gl_create");
     if (!ctx)
         return;
+    cz_gl_set_hw_transform(ctx, false);    /* the CPU path (the GL path: gl_vs_test.h) */
     CHECK(cz_gl_width(ctx) == 160 && cz_gl_height(ctx) == 120, "context size");
     CHECK(cz_gl_output(ctx) != NULL, "output surface");
 
@@ -865,6 +868,7 @@ int main(int argc, char **argv)
     test_tinygl();
     test_raytrace_shader();
     test_rt_heavy_sim();
+    test_gl_vs();
 
     printf("checks=%d failures=%d\n", g_checks, g_fail);
     if (g_fail)

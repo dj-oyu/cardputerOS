@@ -341,11 +341,64 @@ static void setup_scene_frame(cz_gl_ctx_t *ctx, int scene, float angle, float di
     }
 }
 
+/* ---- Stress: a cloud of n small lit triangles (particles) ---------------- */
+static u32 stress_rand(u32 *s)
+{
+    *s = *s * 1664525u + 1013904223u;
+    return *s >> 8;
+}
+
+static void setup_stress_frame(cz_gl_ctx_t *ctx, u32 n, float size, float angle)
+{
+    cz_gl_begin_frame(ctx);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glTranslatef(0.0f, 0.0f, -4.2f);
+    glRotatef(angle, 0.3f, 1.0f, 0.2f);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    const float amb[3] = { 0.35f, 0.35f, 0.40f };
+    const float dif[3] = { 0.80f, 0.80f, 0.80f };
+    const float dir[4] = { -0.4f, -0.7f, -0.6f, 0.0f };
+    glLightfv(GL_LIGHT0, GL_AMBIENT, amb);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, dif);
+    glLightfv(GL_LIGHT0, GL_POSITION, dir);
+    glClearColor(0.02f, 0.03f, 0.06f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    u32 seed = 12345u;
+    const float k = 1.0f / 16777216.0f;
+    for (u32 i = 0; i < n; i++) {
+        /* a point in a flattened ball, a random small triangle around it */
+        float x, y, z;
+        do {
+            x = (float)stress_rand(&seed) * k * 2.0f - 1.0f;
+            y = (float)stress_rand(&seed) * k * 2.0f - 1.0f;
+            z = (float)stress_rand(&seed) * k * 2.0f - 1.0f;
+        } while (x * x + y * y + z * z > 1.0f);
+        x *= 1.9f; y *= 1.0f; z *= 1.9f;
+        const float a = (float)stress_rand(&seed) * k * 6.2831853f;
+        const float ca = cosf(a) * size, sa = sinf(a) * size;
+        glNormal3f(sa, 0.6f, ca);
+        glColor3f(0.4f + 0.6f * (float)(i & 7u) / 7.0f, 0.5f + 0.5f * y, 0.9f - 0.4f * (float)((i >> 3) & 3u) / 3.0f);
+        glBegin(GL_TRIANGLES);
+        glVertex3f(x + ca, y, z + sa);
+        glVertex3f(x - sa, y + size, z + ca);
+        glVertex3f(x - ca, y - size * 0.5f, z - sa);
+        glEnd();
+    }
+}
+
+/* Where TinyGL does the vertex work (`v3dbench path cpu|qpu`). */
+static bool g_bench_hw_vs = true;
+
 static cz_gl_ctx_t *bench_create_ctx(void)
 {
     cz_gl_ctx_t *ctx = cz_gl_create(BENCH_W, BENCH_H);
     if (!ctx)
         return NULL;
+    cz_gl_set_hw_transform(ctx, g_bench_hw_vs);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     const float asp = (float)BENCH_H / (float)BENCH_W;
@@ -684,9 +737,66 @@ static int cmd_v3dbench(cz_tty_t *tty, int argc, char **argv)
         cz_gl_destroy(ctx);
         return r >= 0 ? 0 : 1;
     }
-    cz_tty_printf(tty, "usage: v3dbench [open | run | scene <1-6> [angle] | heavy [spheres spp bounces fog]]\n");
+    if (strcmp(sub, "path") == 0) {
+        if (argc > 2)
+            g_bench_hw_vs = strcmp(argv[2], "cpu") != 0;
+        cz_tty_printf(tty, "v3dbench path: vertex work on the %s\n", g_bench_hw_vs ? "QPUs" : "CPU");
+        return 0;
+    }
+    if (strcmp(sub, "stress") == 0 && argc > 2) {
+        /* n particles (lit triangles) of a given size; where the frame's time goes */
+        const u32 n = (u32)atoi(argv[2]);
+        const float size = argc > 3 ? (float)atoi(argv[3]) / 1000.0f : 0.03f;
+        const int frames = argc > 4 ? atoi(argv[4]) : 5;
+        if (n == 0u || frames < 1 || cz_v3d_init() < 0)
+            return 2;
+        cz_gl_ctx_t *ctx = bench_create_ctx();
+        if (!ctx) return 1;
+        u64 cpu = 0, sub_t = 0, bin = 0, ren = 0, wall0 = cz_time_us();
+        u32 tris = 0, err = 0;
+        int r = 0;
+        for (int i = 0; i < frames && r >= 0; i++) {
+            const u64 t0 = cz_time_us();
+            setup_stress_frame(ctx, n, size, (float)i * 6.0f);
+            const u64 t1 = cz_time_us();
+            r = cz_gl_end_frame(ctx, NULL);
+            const u64 t2 = cz_time_us();
+            cz_v3d_stats_t st = {0};
+            (void)cz_v3d_last_stats(&st);
+            cpu += t1 - t0;
+            sub_t += t2 - t1;
+            bin += st.bin_us;
+            ren += st.render_us;
+            tris = cz_gl_triangles_last(ctx);
+            err |= st.errstat;
+        }
+        const u64 wall = cz_time_us() - wall0;
+        const u32 fr = (u32)frames;
+        /* what the frontend costs alone: 3n vertices, nothing else */
+        cz_gl_begin_frame(ctx);
+        const u64 tv = cz_time_us();
+        glBegin(GL_TRIANGLES);
+        for (u32 i = 0; i < 3u * n; i++)
+            glVertex3f((float)(i & 63u) * 0.01f, (float)(i >> 6 & 63u) * 0.01f, -0.5f);
+        glEnd();
+        const u64 vtx_ns = (cz_time_us() - tv) * 1000u / (3u * n);
+        cz_gl_begin_frame(ctx);
+        const u32 px = r >= 0 ? cz_v3d_count_pixels(cz_gl_output(ctx), BENCH_W, BENCH_H,
+                                                     cz_gl_output(ctx)[0]) : 0u;
+        if (r >= 0)
+            draw_live_hud(cz_gl_output(ctx), 3, tris, (u32)(sub_t / fr), (u32)(fr * 10000000ull / (wall ? wall : 1)), true);
+        cz_tty_printf(tty, "v3dbench stress %u (%s): %s drawn=%u px=%u  cpu=%llu submit=%llu (bin=%llu render=%llu) us/frame  %llu Ktris/s glVertex=%llu ns errstat=0x%x\n",
+                      n, g_bench_hw_vs ? "qpu" : "cpu", r >= 0 ? "ok" : "FAILED", tris, px,
+                      (unsigned long long)(cpu / fr), (unsigned long long)(sub_t / fr),
+                      (unsigned long long)(bin / fr), (unsigned long long)(ren / fr),
+                      (unsigned long long)((u64)tris * fr * 1000ull / (wall ? wall : 1)),
+                      (unsigned long long)vtx_ns, (unsigned)err);
+        cz_gl_destroy(ctx);
+        return r >= 0 ? 0 : 1;
+    }
+    cz_tty_printf(tty, "usage: v3dbench [open | run | scene <1-6> [angle] | heavy [spheres spp bounces fog] | stress <tris> [size/1000] [frames] | path cpu|qpu]\n");
     return 2;
 }
 
-CZ_SHELL_CMD(v3dbench, "v3dbench [open | run | scene <1-6> [angle] | heavy [spheres spp bounces fog]] - VideoCore IV V3D + TinyGL 3D benchmark",
+CZ_SHELL_CMD(v3dbench, "v3dbench [open | run | scene <1-6> [angle] | heavy [spheres spp bounces fog] | stress <tris> [size/1000] [frames] | path cpu|qpu] - VideoCore IV V3D + TinyGL 3D benchmark",
              cmd_v3dbench);

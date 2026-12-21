@@ -37,7 +37,15 @@ enum {
     QR_NOP     = 128,  /* discard result (QPU_W_NOP)                          */
     QR_SFU_RCP = 129,  /* QPU_W_SFU_RECIP   -> result in r4 after 2 cycles    */
     QR_SFU_RSQ = 130,  /* QPU_W_SFU_RECIPSQRT -> result in r4 after 2 cycles  */
+    /* 131..133 are the heavy raytracer's (v3d_rt_heavy_shader.h) */
+    QR_VPM_RD  = 134,  /* source: the next VPM row (raddr 48, through A)      */
+    QR_VPM_WR  = 135,  /* destination: the next VPM row (waddr 48)            */
+    QR_VR_SETUP = 136, /* destination: VPM read setup (waddr 49, regfile A)   */
+    QR_VW_SETUP = 137, /* destination: VPM write setup (waddr 49, regfile B)  */
 };
+#define QPU_R_VPM        48u
+#define QPU_W_VPM        48u
+#define QPU_W_VPM_SETUP  49u
 
 #define QRA(n) (QR_RA_BASE + (n))
 #define QRB(n) (QR_RB_BASE + (n))
@@ -132,6 +140,13 @@ static inline void qa_dest_add(int dst, u32 *waddr, bool *ws, int *wr_a, int *wr
     } else if (dst == QR_SFU_RSQ) {
         *waddr = QPU_W_SFU_RECIPSQRT;
         *sfu = true;
+    } else if (dst == QR_VPM_WR) {
+        *waddr = QPU_W_VPM;
+    } else if (dst == QR_VR_SETUP) {
+        *waddr = QPU_W_VPM_SETUP;
+    } else if (dst == QR_VW_SETUP) {
+        *waddr = QPU_W_VPM_SETUP;
+        *ws = true;
     } else {
         *waddr = QPU_W_NOP;
     }
@@ -158,6 +173,13 @@ static inline void qa_dest_mul(int dst, u32 *waddr, bool *ws, int *wr_a, int *wr
     } else if (dst == QR_SFU_RSQ) {
         *waddr = QPU_W_SFU_RECIPSQRT;
         *sfu = true;
+    } else if (dst == QR_VPM_WR) {
+        *waddr = QPU_W_VPM;
+    } else if (dst == QR_VR_SETUP) {
+        *waddr = QPU_W_VPM_SETUP;
+        *ws = true;
+    } else if (dst == QR_VW_SETUP) {
+        *waddr = QPU_W_VPM_SETUP;
     } else {
         *waddr = QPU_W_NOP;
     }
@@ -176,6 +198,10 @@ static inline u32 qa_src_mux(int reg, int *ra_idx, int *rb_idx, bool *uses_r4)
     if (qa_is_rb(reg)) {
         *rb_idx = reg - QR_RB_BASE;
         return QPU_MUX_B;
+    }
+    if (reg == QR_VPM_RD) {
+        *ra_idx = (int)QPU_R_VPM;
+        return QPU_MUX_A;
     }
     return QPU_MUX_R0;
 }
