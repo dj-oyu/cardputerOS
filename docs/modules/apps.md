@@ -61,7 +61,8 @@ Each key goes through the API of the module that owns it, and the change applies
   `wm.scale` (Auto, 1x, 1.25x, 1.5x, 1.75x, 2x, 2.5x, 3x, 4x up to `cz_ui_desktop_info().max_pct`;
   the Enter menu lists the desktop size of each; saved with `cz_ui_desktop_set_scale`, which writes
   "1.5" and applies it), `wm.lowres` (disabled unless the scale is 2x or 4x and the firmware planes
-  can scale up) and `wm.lcd`, each followed by `cz_ui_desktop_apply()`. *Desktop size* is computed
+  can scale up), `wm.lcd` and `wm.workspaces` (*Workspaces*, 1 (none) to 9), each followed by
+  `cz_ui_desktop_apply()`. *Desktop size* is computed
   from the mode and the chosen scale, so it is right before the asynchronous rebuild has run.
 * WiFi: uses the wifi manager only. That is `cz_wifi_set_enabled` (saves `wifi.enabled` and
   autoconnects), `cz_wifi_status` (never blocks), `cz_wifi_scan`, and `cz_wifi_connect`, which

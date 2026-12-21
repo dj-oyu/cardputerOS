@@ -524,6 +524,14 @@ void ui_wm_focus(void *owner)
         ui_status_refresh(true);
 }
 
+void ui_wm_unfocus(const char *title)
+{
+    fg = NULL;                           /* keys go to no app; the app keeps running */
+    apply_layout();
+    ui_status_set_title(title);
+    ui_status_refresh(true);
+}
+
 void ui_wm_close(void *owner)
 {
     app_ctx_t *c = owner;
@@ -592,6 +600,8 @@ static void desktop_update(void)
         wm_restart();                    /* another monitor, or new settings */
     } else if (!want && wm_active()) {
         /* the focused app comes back to the LCD, the others are closed */
+        if (!fg)
+            ui_wm_focus(wm_any_owner());     /* an empty workspace was shown */
         for (int i = 0; i < MAX_CTX; i++) {
             app_ctx_t *c = &ctxs[i];
             if (!c->used || !c->win)
@@ -924,6 +934,8 @@ static void manager_thread(void *arg)
                 app_ctx_t *next = wm_active() ? wm_top_owner() : NULL;
                 if (next && next->win)
                     wm_win_focus(next->win);
+                else if (wm_active() && wm_window_count() > 0)
+                    wm_focus_none();             /* the others are on other workspaces: stay here */
                 else
                     start_app(launcher_app(), NULL);
             } else if (fg && !fg->running && pending_app) {

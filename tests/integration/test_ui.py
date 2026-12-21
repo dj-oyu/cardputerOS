@@ -283,6 +283,101 @@ def ui_desktop(ctx):
             f"{colours} colours on the desktop")
 
 
+@test("desktop-workspaces", "ui")
+def ui_desktop_workspaces(ctx):
+    """HDMI desktop workspaces: Alt+2 shows an empty one (no focus, the LCD says so), an app
+    started there stays there, Alt+Shift+N sends a window, Ctrl+Alt+Right goes along, the pager
+    takes a click and a dropped title bar, `app ID` goes to the app's workspace, closing the
+    last window of a workspace stays on it (desktop-ws-*.png)."""
+    ctx.require_symbols("wm_start", "wm_focus_none", what="HDMI desktop workspaces")
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+    g = _boot_ui(ctx, "ui-desktop-ws", sd=ctx.sd_image("ui-desktop-ws"), net=False, extra={"hdmi": "1920x1080"})
+
+    def ws():
+        m = re.search(r"workspace (\d+) of (\d+)", g.cmd("wm ws", expect=r"workspace \d+"))
+        return int(m.group(1)) if m else 0
+
+    def win_ws(app):
+        m = re.search(rf"(?m)^([* ]) {app}\s.* ws (\d+)", g.cmd("wm", expect=r"workspace \d+ of"))
+        return (int(m.group(2)), m.group(1) == "*") if m else (0, False)
+
+    try:
+        g.cmd("wm", expect=r"workspace 1 of 4")
+        m0 = g.mark()
+        g.cmd("app settings")
+        check(g.wait(r"ui: app settings started", 4, start=m0), "settings did not start")
+        time.sleep(0.8)
+        one = ctx.artifact("desktop-ws-1.png")
+        g.hshot(one)
+        # Alt+2: an empty workspace, nothing focused, the LCD shows a card
+        g.key("2", "alt")
+        time.sleep(0.8)
+        check(ws() == 2, "Alt+2 did not show workspace 2")
+        check("no window has the focus" in g.cmd("wm"), "a window kept the focus on an empty workspace")
+        check("*" not in g.cmd("app list"), "an app is still in the foreground")
+        empty = ctx.artifact("desktop-ws-2-empty.png")
+        g.hshot(empty)
+        card = ctx.artifact("desktop-ws-2-lcd.png")
+        g.shot(card)
+        # an app started here gets its window here
+        m0 = g.mark()
+        g.cmd("app files")
+        check(g.wait(r"ui: app files started", 4, start=m0), "files did not start")
+        time.sleep(0.8)
+        check(win_ws("files") == (2, True), f"files should be focused on workspace 2: {g.cmd('wm')!r}")
+        # Alt+Shift+3: sent away, workspace 2 is empty again
+        g.key("3", "alt+shift")
+        time.sleep(0.6)
+        check(win_ws("files")[0] == 3 and ws() == 2, f"Alt+Shift+3 did not send files: {g.cmd('wm')!r}")
+        # Ctrl+Alt+Right: workspace 3 with files focused
+        g.key("RIGHT", "ctrl+alt")
+        time.sleep(0.6)
+        check(ws() == 3 and win_ws("files") == (3, True), f"Ctrl+Alt+Right: {g.cmd('wm')!r}")
+        # `app settings`: back to its workspace
+        g.cmd("app settings")
+        time.sleep(0.6)
+        check(ws() == 1 and win_ws("settings") == (1, True), f"app settings did not go to workspace 1: "
+              f"{g.cmd('wm')!r}")
+        # the pager (shell mouse, logical pixels): 37 x 20 boxes 3 apart from x 82
+        g.cmd("mouse at 220 527")
+        g.cmd("mouse click")
+        time.sleep(0.6)
+        check(ws() == 4, "a click on the pager's fourth box did not show workspace 4")
+        g.key("1", "alt")
+        time.sleep(0.6)
+        # drag the Settings title bar onto box 2: the window goes there
+        info = g.cmd("wm", expect=r"\* settings")
+        m = re.search(r"(?m)^\* settings\s+\S+\s+(\d+),(\d+)", info)
+        check(m, f"no settings window: {info!r}")
+        tx, ty = int(m.group(1)) // 2 + 60, int(m.group(2)) // 2 + 8
+        g.cmd(f"mouse at {tx} {ty}")
+        g.cmd("mouse down left")
+        g.cmd("mouse at 300 400")
+        g.cmd("mouse at 140 527")
+        g.cmd("mouse up left")
+        time.sleep(0.6)
+        check(win_ws("settings")[0] == 2, f"dropping the title bar on box 2 did not send it: {g.cmd('wm')!r}")
+        pager = ctx.artifact("desktop-ws-pager.png")
+        g.hshot(pager)
+        # close the only window of workspace 3: we stay there
+        g.key("3", "alt")
+        time.sleep(0.6)
+        m0 = g.mark()
+        g.key("q", "alt")
+        check(g.wait(r"ui: app files exited", 4, start=m0), "Alt+Q did not close files")
+        time.sleep(0.6)
+        check(ws() == 3 and "no window has the focus" in g.cmd("wm"), f"closing the last window left "
+              f"workspace 3: {g.cmd('wm')!r}")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    check(image_diff(one, empty) > 0.02, "workspace 2 looks like workspace 1")
+    lc, ln = image_stats(card)
+    check(lc >= 3 and ln > 0.02, "the LCD card of an empty workspace is blank")
+    return "Alt+N, Alt+Shift+N, Ctrl+Alt+Right, app ID, pager click and drop, empty workspace kept"
+
+
 def _column_runs(path, x, y0, y1):
     """Mean length of the runs of equal pixels down column x (rows y0..y1)."""
     from czlib import read_png
@@ -397,7 +492,7 @@ def ui_desktop_scale(ctx):
 
 # ---------------------------------------------------------------------------- mouse
 _WIN_RE = (r"(?m)^([* ]) (\w+)\s+(.+?)\s+(\d+),(\d+)\s+(\d+)x(\d+) k=(\d+) client (\d+),(\d+) y0 (\d+)"
-           r"( max)?( min)?\s*$")
+           r"(?: ws \d+)?( max)?( min)?\s*$")
 
 
 def _windows(g):
@@ -492,7 +587,7 @@ def ui_mouse(ctx):
         time.sleep(0.8)
         _, _, wins = _windows(g)
         check(wins["settings"]["min"], f"the minimise button did not: {wins['settings']}")
-        g.mouse(f"at 300 {(lh - 14) * d}")             # taskbar: a task button
+        g.mouse(f"at {290 * d} {(lh - 14) * d}")       # taskbar: the first task button (after the pager)
         time.sleep(0.2)
         g.mouse("click")
         time.sleep(0.8)

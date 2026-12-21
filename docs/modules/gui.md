@@ -117,14 +117,44 @@ window, all at the same time.
 
 * **Desktop.** Logical size = mode / scale. The scale = `wm.scale` if set (an integer or a decimal:
   1.25, 1.5, ...), else `height / 480` (1080p: 2, 960x540 logical; 720p: 1), at most the largest scale
-  that still fits a window and the task bar (1080p: 4, 720p: 3.25). A task bar (28 px) at the bottom: the Apps button, one button per window
-  (focused one highlighted), and a tray with WiFi or wired, battery, clock (`ui_status_get`, so it costs
-  no extra polling). The root menu (Apps button, Fn+Esc) lists the launcher apps with their icons,
-  "Show desktop" and "Turn screen off".
+  that still fits a window and the task bar (1080p: 4, 720p: 3.25). A task bar (28 px) at the bottom: the
+  Apps button, the pager (below), one button per window of the workspace shown (focused one
+  highlighted), and the tray. The root menu (Apps button, Fn+Esc) lists the launcher apps with their
+  icons, "Show desktop" (minimises the workspace's windows) and "Turn screen off".
+* **Tray** (`gui/ui/wm_tray.c`). What the LCD's status bar shows, in the same order and colours, from
+  the same poll (`ui_status_get`, so it costs no extra polling): keyboard layer tags (SHIFT / CAPS, SYM,
+  FN; locked ones in the accent), the unread-notification dot, play / pause, Bluetooth (accent with
+  audio), wired LAN, the WiFi bars (the first one dim while connecting) with the signal in dBm
+  (`ui.status_rssi`), the battery percentage and gauge (green while charging with a bolt, red at 15 %
+  and below) with its voltage (`ui.status_volts`), and the clock (`time.seconds`, `time.24h`: AM / PM
+  smaller at its right). Bars, boxes and the battery are rectangles; the bolt, the play mark and the
+  Bluetooth rune are shapes rasterised once per desktop scale (4x4 samples a pixel), so the tray is
+  sharp at every scale. A status change that keeps the tray's width (the seconds) redraws the tray
+  only.
+* **Workspaces** (`wm.workspaces`, 1 to 9, default 4; Settings > Display > *Workspaces*), as JWM's
+  desktops. Every window is on one; the desktop shows one at a time, and the task bar lists only its
+  windows.
+  * **Pager.** One box per workspace after the Apps button (the work area's shape, 20 px tall): the
+    windows as small boxes in stacking order (the focused one in the accent), the workspace shown lit,
+    its number over them. A click shows that workspace; the wheel over the pager or over the bare
+    desktop turns to the previous / next one; a title bar dragged onto a box sends its window there
+    (it keeps the place it had before the drag).
+  * **Keys.** Alt+1..9 shows workspace N, Alt+Shift+N sends the focused window to N (the workspace
+    shown stays), Ctrl+Alt+Left / Right (Ctrl+Alt+Z / C) the previous / next one, around; with Shift
+    the focused window comes along. A window being dragged when the workspace changes comes along too.
+  * **Focus.** Showing a workspace focuses its top window. Focusing a window on another workspace (its
+    app started again: `app ID`, the Apps menu) shows that workspace. A workspace without windows has
+    no focus (`ui_wm_unfocus`): plain keys go to no app, the LCD shows "Workspace N of M" with the keys,
+    and the status bar's title says "Workspace N". Closing its last window keeps a workspace shown,
+    unless there is no window anywhere (then Home starts, as before). Unplugging the monitor on an
+    empty workspace brings the focused window's app (or the top one) to the LCD.
+  * New windows open on the workspace shown. With fewer workspaces (`wm restart`) the windows of the
+    others go to the last one.
 * **Scale in Settings.** Settings > Display > HDMI DESKTOP: *Desktop on HDMI* (`wm.enable`), *Scale
   (HiDPI)* (Auto, 1x, 1.25x, 1.5x, 1.75x, 2x, 2.5x, 3x, 4x, as far as they fit; the menu shows the
   desktop size of each), *Desktop size*, *Half resolution* (`wm.lowres`; only at 2x or 4x on the
-  firmware planes, greyed otherwise) and *Mirror window on LCD* (`wm.lcd`). Each change is applied at
+  firmware planes, greyed otherwise), *Mirror window on LCD* (`wm.lcd`) and *Workspaces*
+  (`wm.workspaces`, 1 (none) to 9). Each change is applied at
   once: `cz_ui_desktop_apply()` asks the UI manager for the same rebuild as `wm restart`, which keeps the
   windows and rescales them. `cz_ui_desktop_set_scale(pct)` saves `wm.scale` ("1.5" for 150) and
   applies it. `cz_ui_desktop_info()` (`include/cz/ui.h`) gives the mode, the scale now, the setting, the
@@ -223,13 +253,15 @@ window, all at the same time.
   the others get QUIT. Plugging in starts it again and adopts the running app. A different mode on
   replug rebuilds the desktop (`wm restart`).
 * **Settings** `wm.enable` (1), `wm.scale` (0 = auto; 1 to 4, decimals allowed), `wm.lowres` (0),
-  `wm.lcd` (1), `wm.buffers` (3; 1 or 2 to save memory). Settings > Display
+  `wm.lcd` (1), `wm.buffers` (3; 1 or 2 to save memory), `wm.workspaces` (4; 1 to 9). Settings > Display
   or `wm restart` applies them without a reboot (through the UI manager: it also starts or stops the
   desktop as `wm.enable` says).
 * **Shell** `wm` (desktop size, scale, output, LCD mode, for a fractional scale the drawing buffer and
   what it is shrunk to, the wallpaper's size and paint time,
-  the number of buffers, frame statistics, the window list with position, size and scale),
-  `wm menu|next|max|min|close`, `wm move DX DY`, `wm on|off`, `wm restart`. `wm stats`: the frames since
+  the number of buffers, frame statistics, the workspace shown, the window list with position, size,
+  scale and workspace), `wm menu|next|max|min|close`, `wm move DX DY`, `wm ws [N]` (show workspace N, or
+  say which one is shown), `wm send N [follow]` (the focused window to workspace N), `wm on|off`,
+  `wm restart`. `wm stats`: the frames since
   the last `wm stats`, where their time went (background, windows, bar and menu, cursor, shrink, cache
   cleaning, copying the last frames, flip), how far apart they came, how long they waited for the
   monitor and the longest stretch between two yields. `wm bench` (fractional scale): one whole-screen
@@ -332,6 +364,12 @@ HOME, Home edits the Terminal's line; `keyboard-launcher-f.png`, `keyboard-termi
 jump + Enter starts Terminal), Alt+Tab, Alt+Enter, Alt+Q, the LCD mirror, unplug (focused app back on the
 LCD) and replug; screenshots `desktop-home`, `-windows`, `-menu`, `-max`, `-lcd-mirror`,
 `-unplugged-lcd`, `-replugged`.
+`run_all.py -k desktop-workspaces` (`ui.desktop-workspaces`): `--hdmi`, Alt+2 shows an empty workspace
+(no window has the focus, no app is in the foreground, the LCD shows its card), an app started there
+opens there, Alt+Shift+3 sends it away, Ctrl+Alt+Right follows it with the focus, `app settings` goes back
+to workspace 1, a click on the pager's fourth box shows workspace 4, the Settings title bar dragged onto
+box 2 sends the window there, and Alt+Q on the only window of workspace 3 stays on workspace 3;
+`desktop-ws-1`, `-2-empty`, `-2-lcd`, `-pager`.
 Host 272/272 with `test_scaler`: the 4 -> 3 taps are 192/64, 128/128, 64/192; growing or halving is
 refused; at 1.25x, 1.5x, 1.75x, 2.5x and 3.5x for 1920 and 1080 every output pixel's weights sum to 256
 inside the source; a flat colour comes out exact; a ramp keeps rising; redoing only the span of a

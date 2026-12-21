@@ -48,16 +48,22 @@ bool ui_status_refresh(bool force);      /* poll + redraw if changed; true if dr
  * (when the next poll should run), else 0. */
 int  ui_status_align_ms(void);
 void ui_status_hidden(bool hidden);
-/* last polled values (for the desktop taskbar) */
+/* last polled values: everything the status bar shows (the desktop's
+ * taskbar shows the same) */
+enum { UI_KB_SHIFT = 1, UI_KB_CAPS = 2, UI_KB_SYM = 4, UI_KB_FN = 8, UI_KB_SYM_LOCK = 16, UI_KB_FN_LOCK = 32 };
 typedef struct {
-    int  hh, mm;            /* -1: clock not set */
-    bool h24;
+    int  hh, mm, ss;        /* -1: clock not set; ss 0 unless seconds are shown */
+    bool h24, secs;
     int  bat;               /* -1 unknown */
     bool charging;
+    int  cv;                /* battery voltage in 10 mV steps, -1 hidden (ui.status_volts) */
     int  wifi;              /* -1 off, 0 not connected, 1..4 bars, 5 connecting */
+    int  rssi;              /* dBm of the link, 0 hidden (ui.status_rssi) */
     bool wired;
     int  bt;                /* 0 off, 1 on, 2 audio */
     int  play;              /* CZ_PLAYER_* */
+    int  unread;            /* notifications */
+    u8   kbd;               /* UI_KB_*: keyboard layers */
 } ui_status_t;
 void ui_status_get(ui_status_t *out);
 
@@ -106,7 +112,10 @@ cz_gfx_ctx_t *wm_win_gctx(wm_win_t *w);
 void wm_win_focus(wm_win_t *w);          /* raise, focus, mirror on the LCD */
 void wm_win_set_title(wm_win_t *w, const char *title);
 void wm_win_set_fullscreen(wm_win_t *w, bool fs);
-void *wm_top_owner(void);                /* owner of the front window, NULL if none */
+void *wm_top_owner(void);                /* owner of the front window of the workspace shown, NULL if none */
+void *wm_any_owner(void);                /* the focused window's owner, else the top one of any workspace */
+int  wm_window_count(void);              /* windows on all workspaces */
+void wm_focus_none(void);                /* nothing focused: a workspace without windows */
 void wm_menu_toggle(void);               /* HOME on the desktop */
 bool wm_handle_key(const cz_key_event_t *ev);   /* input thread; true = consumed */
 void wm_status_changed(void);            /* manager: taskbar values may have changed */
@@ -114,6 +123,7 @@ void wm_power(bool on);                  /* display sleep / wake */
 void wm_overlay(const char *toast, const char *osd_label, int osd_pct);  /* NULL, NULL: none */
 /* callbacks into ui.c */
 void ui_wm_focus(void *owner);           /* the WM focused this app (Alt+Tab, ...) */
+void ui_wm_unfocus(const char *title);   /* no app has the focus (an empty workspace) */
 void ui_wm_close(void *owner);           /* ask the app to quit (Alt+Q) */
 void ui_wm_redraw(void *owner);          /* the window's surface changed: REDRAW */
 cz_gfx_ctx_t *wm_sink_ctx(void);         /* draws nowhere (threads of closed windows) */

@@ -157,6 +157,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `wm.scale` | 0 | desktop scale on HDMI, 1–4, decimals allowed (`1.5`, `1.25`; 0 = automatic: 2 at 1080p, 1 at 720p); Settings > Display > *Scale (HiDPI)* |
 | `wm.lowres` | 0 | draw the desktop at half the monitor's resolution and let the display hardware scale it (less work, softer text; scale 2 or 4 only) |
 | `wm.lcd` | 1 | mirror the focused window on the built-in screen while the desktop is on HDMI (0 = a static card) |
+| `wm.workspaces` | 4 | workspaces on the HDMI desktop, 1–9 (1: none, no pager); Settings > Display > *Workspaces* |
 | `wm.buffers` | 3 | picture buffers for the HDMI desktop, 1–3: with 2 or 3 the monitor never shows a half-drawn picture (no tearing while you drag a window); 1 saves 8 MB at 1080p |
 | `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
 | `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
@@ -307,10 +308,26 @@ Windows key opens the Apps menu).
 | Minimise | **Alt + M** |
 | Close the window (ends the app) | **Alt + Q** (or Alt + F4); Esc in most apps does the same |
 | Move the window | **Alt + arrows** or **Alt + F/Z/X/C**; with Aa four times as far |
+| Show workspace 1–4 | **Alt + 1** … **Alt + 4** |
+| Previous / next workspace | **Ctrl + Alt + ←/→** or **Ctrl + Alt + Z/C**; with Aa the window comes along |
+| Send the window to workspace N | **Alt + Aa + N** (you stay where you are) |
 
-Starting an app that is already open brings its window to the front. Unplugging the cable moves
-the app you were using back to the built-in screen and closes the others. The monitor turns off
-with the built-in screen (`power.sleep_s`) and comes back with any key.
+Starting an app that is already open brings its window to the front (on its workspace). Unplugging
+the cable moves the app you were using back to the built-in screen and closes the others. The
+monitor turns off with the built-in screen (`power.sleep_s`) and comes back with any key.
+
+**Workspaces.** The desktop has four workspaces, like JWM's desktops: each keeps its own windows,
+and the task bar lists the windows of the one shown. The boxes left of the window buttons (the
+pager) show each workspace in miniature; click one to go there, turn the mouse wheel over them or
+over the bare desktop to step through them, or drag a window's title bar onto one to move the
+window there. A new app opens on the workspace you are on. On an empty workspace no app has the
+keyboard, and the built-in screen says which workspace you are on. Settings > Display >
+*Workspaces* sets how many (1 to 9; 1 turns them off).
+
+**Task bar.** At the right it shows what the built-in screen's status bar shows, in the same order:
+Shift / Sym / Fn, unread notifications, music, Bluetooth, wired LAN, WiFi, battery and the clock,
+including the WiFi signal in dBm, the battery voltage and the seconds when they are turned on
+(Settings > Display > STATUS BAR, `time.seconds`).
 
 **Size (HiDPI).** Settings > Display > HDMI DESKTOP sets how large everything is on the monitor,
 and the change shows at once, with the open windows kept:
@@ -322,6 +339,7 @@ and the change shows at once, with the open windows kept:
 | Desktop size | the desktop's size in points at this scale |
 | Half resolution | draw at half the resolution and let the display hardware enlarge it: less work, softer text (2x and 4x only) |
 | Mirror window on LCD | show the window you are using on the built-in screen too |
+| Workspaces | how many workspaces the desktop has: 1 (none) to 9, 4 by default |
 
 A fractional scale (1.25x, 1.5x, ...) draws everything at the next whole scale and shrinks it to
 the monitor, so text stays sharp; it uses more memory and a little more work for each change on the

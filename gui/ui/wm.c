@@ -2,7 +2,8 @@
  *
  * While a monitor is connected (and wm.enable is 1) every running app gets a
  * window on an HDMI desktop, JWM style: a taskbar at the bottom (menu
- * button, one button per window, tray with WiFi, battery and clock), title
+ * button, pager, one button per window, and a tray with what the LCD's
+ * status bar shows: wm_tray.c), title
  * bars with minimise / maximise / close marks, and a root menu that lists
  * the apps.  The mouse (pointer.c) works as in JWM: drag a title bar to
  * move, double-click it to maximise, click the marks, the task buttons and
@@ -12,6 +13,16 @@
  *   Fn+Esc (HOME)     root menu          Alt+Tab / Alt+Shift+Tab  next window
  *   Alt+Enter         maximise / restore Alt+M                    minimise
  *   Alt+Q, Alt+F4     close              Alt+arrows (Alt+F/Z/X/C) move
+ *   Alt+1..9          workspace N        Alt+Shift+1..9           send the window there
+ *   Ctrl+Alt+Left/Right  previous / next workspace (with Shift: take the window along)
+ *
+ * Workspaces (wm.workspaces, 4 by default), as JWM's desktops: each window
+ * is on one; the taskbar shows the windows of the one shown and a pager
+ * (a miniature of each workspace: click one, scroll over it or the bare
+ * desktop, drop a dragged title bar on it to send the window there).
+ * Showing a window on another workspace (the task of an app started
+ * again, `app ID`) goes there.  A workspace without windows has no focus:
+ * keys go to no app, and the LCD says which workspace is shown.
  *
  * HiDPI: an app keeps its logical 320x170 screen; its window surface has
  * scale k (the desktop scale D, wm.scale, auto = height / 480, so 2 at
@@ -36,6 +47,7 @@
 #include "ui_priv.h"
 #include "wallpaper.h"
 #include "scaler.h"
+#include "wm_tray.h"
 #include <cz/gfx.h>
 #include <cz/hdmi.h>
 #include <cz/vfont.h>
@@ -57,6 +69,8 @@
 #define MENU_ROW 22
 #define MENU_MAX 24
 #define MOVE_STEP 24
+#define WS_MAX   9
+#define PG_GAP   3           /* between two pager boxes */
 
 void cz_pm_sleep_now(void) __attribute__((weak));
 void cz_pm_request_boost(int ms) __attribute__((weak));
@@ -73,14 +87,15 @@ struct wm_win {
     cz_gfx_ctx_t lcd;            /* its 1x shadow: what the LCD mirror shows */
     u16 *lcd_pix;                /* NULL: no shadow (wm.lcd=0, no memory) */
     int k;                       /* surface scale */
+    int ws;                      /* its workspace */
     bool fullscreen, minimized, maximized;
     int x, y;                    /* frame top-left, physical */
     int rx, ry, rk;              /* position and scale before maximising */
 };
 
 /* what the mouse is over (hit_test) */
-enum { HIT_DESKTOP, HIT_MENU, HIT_MENU_ROW, HIT_APPS, HIT_TASK, HIT_BAR, HIT_TITLE, HIT_CLOSE, HIT_MAX,
-       HIT_MIN, HIT_CLIENT, HIT_FRAME, HIT_NONE };
+enum { HIT_DESKTOP, HIT_MENU, HIT_MENU_ROW, HIT_APPS, HIT_PAGER, HIT_TASK, HIT_BAR, HIT_TITLE, HIT_CLOSE,
+       HIT_MAX, HIT_MIN, HIT_CLIENT, HIT_FRAME, HIT_NONE };
 
 static struct {
     bool active, shown;
@@ -104,7 +119,10 @@ static struct {
     cz_gfx_ctx_t gctx;           /* desktop context: screen = fb */
     wm_win_t *order[MAX_WIN];    /* stacking, bottom first */
     int n;
-    wm_win_t *focus;
+    wm_win_t *focus;             /* NULL on a workspace without windows */
+    int ws, nws;                 /* the workspace shown, how many (wm.workspaces) */
+    int pg_x0, pg_w, pg_h;       /* the pager's boxes (logical); pg_w 0: no pager */
+    int tray_x;                  /* the tray's left edge as last drawn (logical) */
     bool menu_open;
     int menu_sel, menu_n;
     const cz_app_t *menu_apps[MENU_MAX];
@@ -122,6 +140,7 @@ static struct {
         int kind;                /* HIT_* the left button went down on */
         wm_win_t *w;
         int idx, offx, offy;
+        int sx, sy;              /* a title bar: where its window was */
     } press;
     wm_win_t *capture;           /* client that got a press: gets the motion until release */
     wm_win_t *title_w;           /* double clicks on a title bar */
@@ -389,15 +408,71 @@ static void draw_client(wm_win_t *w, const cz_rect_t *r)
     wm.composed_px += (u64)n * (u64)(d.y1 - d.y0);
 }
 
-static void tray_text(char *buf, size_t n)
+/* the windows of the workspace shown, bottom first: the task buttons */
+static int tasks(wm_win_t **out)
 {
-    const ui_status_t *s = &wm.st;
-    if (s->hh < 0)
-        snprintf(buf, n, "--:--");
-    else if (s->h24)
-        snprintf(buf, n, "%02d:%02d", s->hh, s->mm);
-    else
-        snprintf(buf, n, "%d:%02d %s", (s->hh + 11) % 12 + 1, s->mm, s->hh < 12 ? "AM" : "PM");
+    int n = 0;
+    for (int i = 0; i < wm.n; i++)
+        if (wm.order[i]->ws == wm.ws)
+            out[n++] = wm.order[i];
+    return n;
+}
+
+/* the pager's boxes: the work area's shape, as tall as the taskbar allows */
+static void pager_layout(void)
+{
+    wm.pg_x0 = 82;
+    wm.pg_h = BAR_H - 8;
+    wm.pg_w = wm.nws > 1 ? CZ_CLAMP(wm.pg_h * wm.lw / CZ_MAX(1, wm.lh - BAR_H), 16, 48) : 0;
+}
+
+static int pager_end(void) { return wm.pg_w ? wm.pg_x0 + wm.nws * (wm.pg_w + PG_GAP) - PG_GAP : wm.pg_x0 - 8; }
+
+/* the pager (physical), for compose() */
+static cz_rect_t pager_rect(void)
+{
+    int d = wm.D;
+    return (cz_rect_t){ wm.pg_x0 * d, work_h(), pager_end() * d, wm.H };
+}
+
+/* each workspace: its windows as small filled boxes in their stacking
+ * order (the focused one in the accent), the one shown lit, its number
+ * over them */
+static void draw_pager(int y)
+{
+    const cz_theme_t *t = cz_theme();
+    int by = y + (BAR_H - wm.pg_h) / 2, pw = wm.pg_w, ph = wm.pg_h;
+    int wh = work_h();
+    int nh = cz_gfx_vtext_height(CZ_VFONT_SANS_BOLD, 11);
+    for (int i = 0; i < wm.nws; i++) {
+        int bx = wm.pg_x0 + i * (pw + PG_GAP);
+        bool cur = i == wm.ws;
+        cz_gfx_fill_rect(bx, by, pw, ph, cur ? mix(t->accent, t->bar_bg, 90) : mix(t->panel, t->bar_bg, 110));
+        cz_rect_t box = { bx + 1, by + 1, bx + pw - 1, by + ph - 1 }, keep;
+        cz_gfx_get_clip(&keep);
+        cz_rect_intersect(&box, &box, &keep);
+        cz_gfx_set_clip(&box);
+        for (int j = 0; j < wm.n; j++) {
+            wm_win_t *w = wm.order[j];
+            if (w->ws != i || w->minimized)
+                continue;
+            cz_rect_t f = frame_rect(w);
+            int x0 = bx + f.x0 * pw / wm.W, x1 = bx + (f.x1 * pw + wm.W - 1) / wm.W;
+            int y0 = by + f.y0 * ph / wh, y1 = by + (CZ_MIN(f.y1, wh) * ph + wh - 1) / wh;
+            x1 = CZ_MAX(x1, x0 + 4);
+            y1 = CZ_MAX(y1, y0 + 3);
+            cz_gfx_fill_rect(x0, y0, x1 - x0, y1 - y0,
+                             w == wm.focus ? t->accent : mix(t->bar_fg, t->panel, cur ? 120 : 80));
+            cz_gfx_rect(x0, y0, x1 - x0, y1 - y0, t->bar_bg);
+        }
+        char num[4];
+        snprintf(num, sizeof num, "%d", i + 1);
+        int nx = bx + (pw - cz_gfx_vtext_width(num, CZ_VFONT_SANS_BOLD, 11)) / 2, ny = by + (ph - nh) / 2;
+        cz_gfx_vtext(nx + 1, ny + 1, num, CZ_VFONT_SANS_BOLD, 11, t->bar_bg);    /* a shadow over the boxes */
+        cz_gfx_vtext(nx, ny, num, CZ_VFONT_SANS_BOLD, 11, cur ? CZ_WHITE : t->bar_fg);
+        cz_gfx_set_clip(&keep);
+        cz_gfx_rect(bx, by, pw, ph, cur ? t->accent : mix(t->border, t->bar_bg, 200));
+    }
 }
 
 static void draw_taskbar(void)
@@ -413,36 +488,14 @@ static void draw_taskbar(void)
         for (int j = 0; j < 3; j++)
             cz_gfx_fill_rect(12 + i * 5, y + 9 + j * 5, 3, 3, CZ_WHITE);
     cz_gfx_vtext(31, y + (BAR_H - th) / 2, "Apps", CZ_VFONT_SANS_BOLD, 13, CZ_WHITE);
-    /* tray (right) */
-    char clk[16], bat[8];
-    tray_text(clk, sizeof(clk));
-    int cw = cz_gfx_vtext_width(clk, CZ_VFONT_SANS_BOLD, 13);
-    int x = wm.lw - 10 - cw;
-    cz_gfx_vtext(x, y + (BAR_H - th) / 2, clk, CZ_VFONT_SANS_BOLD, 13, t->bar_fg);
-    if (wm.st.bat >= 0) {
-        snprintf(bat, sizeof(bat), "%d%%", wm.st.bat);
-        int bw = cz_gfx_vtext_width(bat, CZ_VFONT_SANS, 13);
-        x -= 14 + bw;
-        cz_gfx_vtext(x, y + (BAR_H - th) / 2, bat, CZ_VFONT_SANS, 13, t->bar_fg);
-        x -= 24;
-        int by = y + 9;
-        cz_gfx_rect(x, by, 20, 10, t->bar_fg);
-        cz_gfx_fill_rect(x + 20, by + 3, 2, 4, t->bar_fg);
-        int fill = 16 * wm.st.bat / 100;
-        cz_color_t bc = wm.st.bat <= 15 ? t->warn : wm.st.charging ? t->ok : t->bar_fg;
-        if (fill > 0)
-            cz_gfx_fill_rect(x + 2, by + 2, fill, 6, bc);
-    }
-    if (wm.st.wifi >= 0 || wm.st.wired) {
-        x -= 26;
-        int bars = wm.st.wired ? 4 : wm.st.wifi == 5 ? 0 : wm.st.wifi;
-        for (int i = 0; i < 4; i++) {
-            int bh = 3 + i * 3;
-            cz_gfx_fill_rect(x + i * 5, y + 20 - bh, 3, bh, i < bars ? t->bar_fg : mix(t->dim, t->bar_bg, 110));
-        }
-    }
-    /* task buttons */
-    int x0 = 82, x1 = x - 12, n = wm.n;
+    /* tray (right): what the LCD's status bar shows */
+    int x = wm_tray(wm.lw - 10, y, BAR_H, &wm.st, wm.D, true);
+    wm.tray_x = x;
+    if (wm.pg_w)
+        draw_pager(y);
+    /* task buttons: the windows of this workspace */
+    wm_win_t *tw[MAX_WIN];
+    int x0 = pager_end() + 8, x1 = x - 12, n = tasks(tw);
     wm.task_bw = 0;
     if (n <= 0 || x1 - x0 < 40)
         return;
@@ -450,7 +503,7 @@ static void draw_taskbar(void)
     wm.task_x0 = x0;
     wm.task_bw = bw;
     for (int i = 0; i < n; i++) {
-        wm_win_t *w = wm.order[i];
+        wm_win_t *w = tw[i];
         int bx = x0 + i * bw;
         bool f = w == wm.focus;
         if (f)
@@ -643,7 +696,7 @@ static void draw_cursor(const cz_rect_t *r)
 /* ======================================================================
  * composition
  * ====================================================================== */
-static bool visible(const wm_win_t *w) { return w->used && !w->minimized; }
+static bool visible(const wm_win_t *w) { return w->used && !w->minimized && w->ws == wm.ws; }
 
 /* Draw r (physical, whole logical pixels) into wm.fb: the wallpaper, the
  * windows from the topmost one that covers r, the taskbar, overlays, the
@@ -921,8 +974,18 @@ static void compose(cz_rect_t r)
         cz_sem_post(&fr.sem);
 }
 
-static void damage_win(wm_win_t *w) { compose(frame_rect(w)); }
+static void damage_win(wm_win_t *w)
+{
+    if (w->ws == wm.ws)
+        compose(frame_rect(w));
+}
 static void damage_bar(void) { compose(cz_rect_xywh(0, work_h(), wm.W, wm.H - work_h())); }
+/* a window moved or changed size: its miniature too */
+static void damage_pager(void)
+{
+    if (wm.pg_w)
+        compose(pager_rect());
+}
 
 /* ======================================================================
  * the app side: present hook, LCD mirror
@@ -953,7 +1016,7 @@ static void win_present(cz_gfx_ctx_t *c, const cz_rect_t *dirty)
         lr = w->lcd.screen.dirty;
         w->lcd.screen.dirty = cz_rect_xywh(0, 0, 0, 0);
     }
-    if (alive && wm.shown && !w->minimized && !cz_rect_empty(dirty)) {
+    if (alive && wm.shown && visible(w) && !cz_rect_empty(dirty)) {
         int k = w->k;
         cz_rect_t cl = client_rect(w);
         cz_rect_t r = { cl.x0 + dirty->x0 * k, cl.y0 + (dirty->y0 - app_y0(w)) * k, cl.x0 + dirty->x1 * k,
@@ -1077,13 +1140,16 @@ wm_win_t *wm_win_create(void *owner, const cz_app_t *app, bool fullscreen)
     }
     shadow_attach(w);
     w->used = true;
+    w->ws = wm.ws;
     /* cascade from the upper left third */
+    wm_win_t *tw[MAX_WIN];
     cz_rect_t f = frame_rect(w);
-    int fw = f.x1 - f.x0, fh = f.y1 - f.y0, step = 28 * wm.D, slot = wm.n % 6;
+    int fw = f.x1 - f.x0, fh = f.y1 - f.y0, step = 28 * wm.D, slot = tasks(tw) % 6;
     w->x = CZ_MAX(0, (wm.W - fw) / 4) + slot * step;
     w->y = CZ_MAX(0, (work_h() - fh) / 5) + slot * step;
     clamp_pos(w);
     wm.order[wm.n++] = w;
+    damage_pager();
     cz_mutex_unlock(&wm_mx);
     return w;
 }
@@ -1109,7 +1175,8 @@ void wm_win_destroy(wm_win_t *w)
     u16 *p = w->pix;
     w->pix = NULL;
     w->gctx.present = NULL;
-    compose(f);
+    if (w->ws == wm.ws)
+        compose(f);
     damage_bar();
     cz_mutex_unlock(&wm_mx);
     cz_free(p);
@@ -1120,11 +1187,13 @@ void wm_win_set_title(wm_win_t *w, const char *title)
     if (!w || !w->used)
         return;
     cz_mutex_lock(&wm_mx);
-    if (strcmp(w->title, title ? title : "")) {
+    if (strcmp(w->title, title ? title : "") && w->ws == wm.ws) {
         strlcpy(w->title, title ? title : "", sizeof(w->title));
         cz_rect_t f = frame_rect(w);
         compose(cz_rect_xywh(f.x0, f.y0, f.x1 - f.x0, TITLE_H * wm.D));
         damage_bar();
+    } else {
+        strlcpy(w->title, title ? title : "", sizeof(w->title));
     }
     cz_mutex_unlock(&wm_mx);
 }
@@ -1141,7 +1210,9 @@ void wm_win_set_fullscreen(wm_win_t *w, bool fs)
     clamp_pos(w);
     cz_rect_t after = frame_rect(w);
     cz_rect_union(&after, &before);
-    compose(after);
+    if (w->ws == wm.ws)
+        compose(after);
+    damage_pager();
     cz_mutex_unlock(&wm_mx);
 }
 
@@ -1178,11 +1249,56 @@ static void lcd_card(void)
     cz_gfx_ctx_bind(NULL, prev);
 }
 
+/* wm.lcd=1 on a workspace without windows: which one it is, and the keys */
+static void lcd_ws_card(void)
+{
+    if (!wm.lcd_mirror) {
+        lcd_card();
+        return;
+    }
+    const cz_theme_t *t = cz_theme();
+    cz_gfx_ctx_t *prev = cz_gfx_ctx_bind(NULL, cz_gfx_ctx_default());
+    cz_gfx_state_t st;
+    cz_gfx_save(&st);
+    cz_gfx_set_target(NULL);
+    cz_gfx_set_limit(NULL);
+    cz_rect_t a = cz_rect_xywh(0, CZ_UI_APP_Y, APP_W, APP_H - CZ_UI_APP_Y);
+    cz_gfx_set_clip(&a);
+    cz_gfx_fill_rect(a.x0, a.y0, APP_W, a.y1 - a.y0, t->bg);
+    char line[48];
+    snprintf(line, sizeof(line), "Workspace %d of %d", wm.ws + 1, wm.nws);
+    cz_gfx_text_center(48, line, &cz_font_8x16, t->fg, t->bg);
+    cz_gfx_text_center(72, "No windows here", &cz_font_6x8, t->dim, t->bg);
+    snprintf(line, sizeof(line), "Fn+Esc apps   Alt+1..%d workspace", wm.nws);
+    cz_gfx_text_center(120, line, &cz_font_6x8, t->dim, t->bg);
+    cz_gfx_text_center(134, "Ctrl+Alt+Z/C previous / next", &cz_font_6x8, t->dim, t->bg);
+    cz_gfx_restore(&st);
+    cz_gfx_present();
+    cz_gfx_ctx_bind(NULL, prev);
+}
+
+/* show workspace n; wm_mx held.  A window being dragged comes along. */
+static void ws_enter_locked(int n)
+{
+    if (n == wm.ws)
+        return;
+    wm.ws = n;
+    if (wm.press.kind == HIT_TITLE && wm.press.w && wm.press.w->used)
+        wm.press.w->ws = n;
+    else
+        wm.press.kind = HIT_NONE;
+    wm.capture = NULL;                       /* a press in a window left behind ends there */
+    wm.title_w = NULL;
+    compose(cz_rect_xywh(0, 0, wm.W, wm.H));
+}
+
 void wm_win_focus(wm_win_t *w)
 {
     if (!w || !w->used)
         return;
     cz_mutex_lock(&wm_mx);
+    if (w->ws != wm.ws)
+        ws_enter_locked(w->ws);              /* its workspace comes up with it */
     wm_win_t *old = wm.focus;
     bool changed = old != w || index_of(w) != wm.n - 1 || w->minimized;
     w->minimized = false;
@@ -1203,12 +1319,45 @@ void wm_win_focus(wm_win_t *w)
         lcd_card();
 }
 
+/* the top window of the workspace shown (a minimised one if all are) */
 void *wm_top_owner(void)
 {
     for (int i = wm.n - 1; i >= 0; i--)
         if (visible(wm.order[i]))
             return wm.order[i]->owner;
+    for (int i = wm.n - 1; i >= 0; i--)
+        if (wm.order[i]->ws == wm.ws)
+            return wm.order[i]->owner;
+    return NULL;
+}
+
+/* the top window of any workspace (the desktop is going: it stays on the LCD) */
+void *wm_any_owner(void)
+{
+    if (wm.focus && wm.focus->used)
+        return wm.focus->owner;
     return wm.n ? wm.order[wm.n - 1]->owner : NULL;
+}
+
+int wm_window_count(void) { return wm.active ? wm.n : 0; }
+
+/* nothing has the focus: a workspace without windows.  Keys go to no app,
+ * the LCD says where we are. */
+void wm_focus_none(void)
+{
+    if (!wm.active)
+        return;
+    cz_mutex_lock(&wm_mx);
+    wm_win_t *old = wm.focus;
+    wm.focus = NULL;
+    if (old && old->used && visible(old))
+        compose(cz_rect_xywh(old->x, old->y, frame_rect(old).x1 - old->x, TITLE_H * wm.D));
+    damage_bar();
+    cz_mutex_unlock(&wm_mx);
+    char title[24];
+    snprintf(title, sizeof title, "Workspace %d", wm.ws + 1);
+    ui_wm_unfocus(title);
+    lcd_ws_card();
 }
 
 static void focus_top(void)
@@ -1218,6 +1367,52 @@ static void focus_top(void)
             wm_win_focus(wm.order[i]);
             return;
         }
+}
+
+/* after a workspace change: its top window, or nothing */
+static void focus_here(void)
+{
+    for (int i = wm.n - 1; i >= 0; i--)
+        if (visible(wm.order[i])) {
+            wm_win_focus(wm.order[i]);
+            return;
+        }
+    wm_focus_none();
+}
+
+static void menu_show(bool on);
+
+/* show workspace n (from 0) with its top window focused */
+static void ws_switch(int n)
+{
+    if (!wm.active || n < 0 || n >= wm.nws || n == wm.ws)
+        return;
+    menu_show(false);
+    cz_mutex_lock(&wm_mx);
+    ws_enter_locked(n);
+    cz_mutex_unlock(&wm_mx);
+    CZ_LOGD(WM_TAG, "workspace %d", n + 1);
+    focus_here();
+}
+
+/* window w to workspace n; follow: show n with w on top, else the
+ * workspace shown keeps its windows (and its focus, if w did not have it) */
+static void ws_send(wm_win_t *w, int n, bool follow)
+{
+    if (!wm.active || !w || !w->used || n < 0 || n >= wm.nws)
+        return;
+    if (w->ws != n) {
+        cz_mutex_lock(&wm_mx);
+        if (visible(w))
+            compose(frame_rect(w));          /* it leaves the workspace shown */
+        w->ws = n;
+        damage_bar();
+        cz_mutex_unlock(&wm_mx);
+    }
+    if (follow)
+        wm_win_focus(w);
+    else if (w == wm.focus && w->ws != wm.ws)
+        focus_here();
 }
 
 static void minimise(wm_win_t *w)
@@ -1242,6 +1437,7 @@ static void move_by(wm_win_t *w, int dx, int dy)
     cz_rect_t after = frame_rect(w);
     cz_rect_union(&after, &before);
     compose(after);
+    damage_pager();
     cz_mutex_unlock(&wm_mx);
 }
 
@@ -1285,8 +1481,10 @@ static void toggle_max(wm_win_t *w)
     }
     cz_rect_t after = frame_rect(w);
     cz_rect_union(&after, &before);
-    if (ok)
+    if (ok) {
         compose(after);
+        damage_pager();
+    }
     cz_mutex_unlock(&wm_mx);
     if (ok)
         ui_wm_redraw(w->owner);
@@ -1351,10 +1549,11 @@ static void menu_activate(int i)
     menu_show(false);
     if (i < wm.menu_n) {
         cz_app_launch(wm.menu_apps[i]->id, NULL);
-    } else if (i == wm.menu_n) {             /* show desktop: minimise everything */
+    } else if (i == wm.menu_n) {             /* show desktop: minimise this workspace's windows */
         cz_mutex_lock(&wm_mx);
         for (int j = 0; j < wm.n; j++)
-            wm.order[j]->minimized = true;
+            if (wm.order[j]->ws == wm.ws)
+                wm.order[j]->minimized = true;
         compose(cz_rect_xywh(0, 0, wm.W, wm.H));
         cz_mutex_unlock(&wm_mx);
     } else {
@@ -1452,15 +1651,20 @@ static hit_t hit_test(int px, int py)
         }
     }
     if (ly >= wm.lh - BAR_H) {
+        wm_win_t *tw[MAX_WIN];
+        int n = tasks(tw);
         h.kind = HIT_BAR;
         if (lx >= 4 && lx < 74) {
             h.kind = HIT_APPS;
-        } else if (wm.task_bw > 0 && lx >= wm.task_x0 && lx < wm.task_x0 + wm.n * wm.task_bw) {
+        } else if (wm.pg_w && lx >= wm.pg_x0 && lx < pager_end()) {
+            h.kind = HIT_PAGER;              /* a gap counts for the box at its left */
+            h.idx = CZ_MIN((lx - wm.pg_x0) / (wm.pg_w + PG_GAP), wm.nws - 1);
+        } else if (wm.task_bw > 0 && lx >= wm.task_x0 && lx < wm.task_x0 + n * wm.task_bw) {
             int i = (lx - wm.task_x0) / wm.task_bw;
-            if (lx - wm.task_x0 - i * wm.task_bw < wm.task_bw - 4 && i < wm.n) {
+            if (lx - wm.task_x0 - i * wm.task_bw < wm.task_bw - 4 && i < n) {
                 h.kind = HIT_TASK;
                 h.idx = i;
-                h.w = wm.order[i];
+                h.w = tw[i];
             }
         }
         return h;
@@ -1549,6 +1753,7 @@ static void move_to(wm_win_t *w, int x, int y)
     if (after.x0 != before.x0 || after.y0 != before.y0) {
         cz_rect_union(&after, &before);
         compose(after);
+        damage_pager();
     }
     cz_mutex_unlock(&wm_mx);
 }
@@ -1589,6 +1794,10 @@ static void press(const ui_ptr_t *e, const hit_t *h)
         if (b == CZ_PTR_LEFT)
             menu_show(true);
         break;
+    case HIT_PAGER:
+        if (b == CZ_PTR_LEFT)
+            ws_switch(h->idx);
+        break;
     case HIT_TASK:
         if (b != CZ_PTR_LEFT || !h->w->used)
             break;
@@ -1616,6 +1825,8 @@ static void press(const ui_ptr_t *e, const hit_t *h)
         wm.title_ms = cz_time_ms();
         wm.press.offx = wm.cx - h->w->x;      /* drag: the grab point stays under the cursor */
         wm.press.offy = wm.cy - h->w->y;
+        wm.press.sx = h->w->x;
+        wm.press.sy = h->w->y;
         break;
     case HIT_CLIENT:
         raise_focus(h->w);
@@ -1644,6 +1855,12 @@ static void release(const ui_ptr_t *e, const hit_t *h)
     wm.press.kind = HIT_NONE;
     if (k == HIT_MENU_ROW && h->kind == HIT_MENU_ROW && h->idx == wm.press.idx) {
         menu_activate(h->idx);
+    } else if (k == HIT_TITLE && h->kind == HIT_PAGER && wm.press.w && wm.press.w->used &&
+               h->idx != wm.press.w->ws) {
+        /* a title bar dropped on the pager: the window goes to that workspace, where it was */
+        wm_win_t *w = wm.press.w;
+        move_to(w, wm.press.sx, wm.press.sy);
+        ws_send(w, h->idx, false);
     } else if ((k == HIT_CLOSE || k == HIT_MAX || k == HIT_MIN) && h->kind == k && h->w == wm.press.w &&
                h->w->used) {
         if (k == HIT_CLOSE)
@@ -1697,6 +1914,9 @@ void wm_pointer(const ui_ptr_t *e)
             int n = wm.menu_n + 2;
             wm.menu_sel = ((wm.menu_sel - e->wheel) % n + n) % n;
             menu_redraw();
+        } else if ((h.kind == HIT_PAGER || h.kind == HIT_DESKTOP) && wm.nws > 1 && !wm.menu_open) {
+            if (e->wheel)                      /* JWM: the wheel over the desktop turns the workspaces */
+                ws_switch(((wm.ws + (e->wheel > 0 ? -1 : 1)) % wm.nws + wm.nws) % wm.nws);
         } else if (h.w || wm.focus) {
             to_app(h.w ? h.w : wm.focus, 0, 0, e->wheel, e->pan);   /* the window under the cursor */
         }
@@ -1734,23 +1954,46 @@ bool wm_handle_key(const cz_key_event_t *ev)
     wm_win_t *f = wm.focus && wm.focus->used ? wm.focus : NULL;
     bool done = true;
     u16 arrow = alt_arrow(ev);
-    if (ev->code == CZ_KEY_TAB) {
-        if (ev->action != CZ_KEY_PRESSED || wm.n < 2) {
+    bool shift = ev->mods & (CZ_MOD_SHIFT | CZ_MOD_SYM);    /* Aa+1 can arrive as Sym '!' */
+    int num = ev->code >= CZ_KEY_1 && ev->code <= CZ_KEY_9 ? ev->code - CZ_KEY_1 : -1;
+    wm_win_t *tw[MAX_WIN];
+    int nt = tasks(tw);
+    if (num >= 0 && num < wm.nws && wm.nws > 1) {
+        /* Alt+N: workspace N; Alt+Shift+N: the window goes there */
+        if (ev->action != CZ_KEY_PRESSED) {
+        } else if (shift) {
+            if (f)
+                ws_send(f, num, false);
+        } else {
+            ws_switch(num);
+        }
+    } else if ((ev->mods & CZ_MOD_CTRL) && (arrow == CZ_KEY_LEFT || arrow == CZ_KEY_RIGHT) && wm.nws > 1) {
+        /* Ctrl+Alt+Left / Right: the workspace beside; with Shift the window comes along */
+        int n = ((wm.ws + (arrow == CZ_KEY_RIGHT ? 1 : -1)) % wm.nws + wm.nws) % wm.nws;
+        if (ev->action != CZ_KEY_PRESSED) {
+        } else if (shift && f) {
+            ws_send(f, n, true);
+        } else {
+            ws_switch(n);
+        }
+    } else if (ev->code == CZ_KEY_TAB) {
+        /* the windows of this workspace */
+        if (ev->action != CZ_KEY_PRESSED || nt < 2) {
         } else if (ev->mods & CZ_MOD_SHIFT) {
             /* previous: the top window goes to the bottom */
             cz_mutex_lock(&wm_mx);
-            wm_win_t *top = wm.order[wm.n - 1];
+            wm_win_t *top = tw[nt - 1];
             unlink_win(top);
             memmove(&wm.order[1], &wm.order[0], (size_t)wm.n * sizeof(wm.order[0]));
             wm.order[0] = top;
             wm.n++;
             cz_mutex_unlock(&wm_mx);
-            wm_win_focus(wm.order[wm.n - 1]);
+            wm_win_focus(tw[nt - 2]);
             cz_mutex_lock(&wm_mx);
             damage_win(top);
             cz_mutex_unlock(&wm_mx);
         } else {
-            wm_win_focus(wm.order[0]);         /* the bottom one comes up */
+            wm_win_focus(tw[0]);               /* the bottom one comes up */
         }
     } else if (ev->code == CZ_KEY_ENTER && f) {
         if (ev->action == CZ_KEY_PRESSED)
@@ -1786,8 +2029,16 @@ void wm_status_changed(void)
         return;
     cz_mutex_lock(&wm_mx);
     wm.st = s;
-    if (wm.shown)
-        damage_bar();
+    if (wm.shown) {
+        /* the tray alone when it keeps its width (the clock's seconds) */
+        cz_gfx_ctx_t *prev = cz_gfx_ctx_bind(NULL, &wm.gctx);    /* measured at the desktop's scale */
+        int x = wm_tray(wm.lw - 10, wm.lh - BAR_H, BAR_H, &wm.st, wm.D, false);
+        cz_gfx_ctx_bind(NULL, prev);
+        if (x == wm.tray_x)
+            compose((cz_rect_t){ (x - 2) * wm.D, work_h(), wm.W, wm.H });
+        else
+            damage_bar();
+    }
     cz_mutex_unlock(&wm_mx);
 }
 
@@ -1960,6 +2211,9 @@ static bool setup(const cz_hdmi_info_t *hi)
     }
     fr.n = fr.nhist[0] = fr.nhist[1] = 0;
     fr.frame_us = 1000000u / (u32)(hi->refresh_hz > 0 ? CZ_CLAMP(hi->refresh_hz, 24, 240) : 60);
+    wm.nws = CZ_CLAMP(cz_setting_get_int("wm.workspaces", 4), 1, WS_MAX);
+    wm.ws = CZ_MIN(wm.ws, wm.nws - 1);
+    pager_layout();
     cz_gfx_ctx_init(&wm.gctx, wm.fb, wm.lw, wm.lh, wm.D, NULL, NULL);
     wm.gctx.screen.stride = wm.pitch / 2;
     wm.lcd_mirror = cz_setting_get_int("wm.lcd", 1) != 0;
@@ -2062,6 +2316,7 @@ int wm_restart(void)
             if (w->maximized)
                 w->y = 0;
             clamp_pos(w);
+            w->ws = CZ_MIN(w->ws, wm.nws - 1);    /* fewer workspaces: the last one takes the rest */
         }
     cz_mutex_unlock(&wm_mx);
     if (!ok) {
@@ -2071,6 +2326,8 @@ int wm_restart(void)
     int r = show(&hi);
     for (int i = 0; i < wm.n; i++)
         ui_wm_redraw(wm.order[i]->owner);
+    if (!r && !(wm.focus && wm.focus->used && wm.focus->ws == wm.ws))
+        focus_here();                     /* fewer workspaces: the one shown may have changed */
     return r;
 }
 
@@ -2106,6 +2363,7 @@ void wm_stop(void)
     wm.cur_on = false;
     cursor_free();
     wallpaper_free();
+    wm_tray_free();
     cz_mutex_unlock(&wm_mx);
     cz_hdmi_set_layer(0, NULL);
     buffers_free();
@@ -2175,12 +2433,32 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
         return argc > 1 ? 1 : 0;
     }
     wm_win_t *f = wm.focus && wm.focus->used ? wm.focus : NULL;
+    wm_win_t *tw[MAX_WIN];
+    int nt = tasks(tw);
     if (argc > 1) {
         const char *c = argv[1];
         if (!strcmp(c, "menu"))
             wm_menu_toggle();
-        else if (!strcmp(c, "next") && wm.n > 1)
-            wm_win_focus(wm.order[0]);
+        else if (!strcmp(c, "next") && nt > 1)
+            wm_win_focus(tw[0]);
+        else if (!strcmp(c, "ws") && argc > 2) {
+            int n = atoi(argv[2]);
+            if (n < 1 || n > wm.nws) {
+                cz_tty_printf(tty, "wm ws: 1 to %d (wm.workspaces)\n", wm.nws);
+                return 1;
+            }
+            ws_switch(n - 1);
+        } else if (!strcmp(c, "ws"))
+            cz_tty_printf(tty, "workspace %d of %d\n", wm.ws + 1, wm.nws);
+        else if (!strcmp(c, "send") && argc > 2) {
+            int n = atoi(argv[2]);
+            if (n < 1 || n > wm.nws || !f) {
+                cz_tty_printf(tty, n < 1 || n > wm.nws ? "wm send: 1 to %d\n" : "wm send: no window has the focus\n",
+                              wm.nws);
+                return 1;
+            }
+            ws_send(f, n - 1, argc > 3 && !strcmp(argv[3], "follow"));
+        }
         else if (!strcmp(c, "max") && f)
             toggle_max(f);
         else if (!strcmp(c, "min") && f)
@@ -2235,7 +2513,8 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
             fr.ph_n = 0;
             cz_mutex_unlock(&wm_mx);
         } else if (strcmp(c, "next")) {
-            cz_tty_printf(tty, "usage: wm [menu | next | max | min | move DX DY | close | on | off | stats | bench | restart]\n");
+            cz_tty_printf(tty, "usage: wm [menu | next | max | min | move DX DY | close | ws [N] | send N [follow] | on | off |\n"
+                               "           stats | bench | restart]\n");
             return 1;
         }
         return 0;
@@ -2256,16 +2535,17 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
                   fr.frames, wm.nbuf, wm.nbuf > 1 ? "s" : "", fr.flips,
                   (unsigned long long)(fr.frames ? fr.us / fr.frames : 0), (unsigned long long)fr.us_max,
                   (unsigned long long)wm.composed_px);
+    cz_tty_printf(tty, "workspace %d of %d%s\n", wm.ws + 1, wm.nws, f ? "" : " (no window has the focus)");
     for (int i = wm.n - 1; i >= 0; i--) {
         wm_win_t *w = wm.order[i];
         cz_rect_t fr = frame_rect(w);
         cz_rect_t cr = client_rect(w);
-        cz_tty_printf(tty, "%c %-10s %-20s %4d,%-4d %dx%d k=%d client %d,%d y0 %d%s%s\n",
+        cz_tty_printf(tty, "%c %-10s %-20s %4d,%-4d %dx%d k=%d client %d,%d y0 %d ws %d%s%s\n",
                       w == wm.focus ? '*' : ' ', w->app ? w->app->id : "?", w->title, fr.x0, fr.y0,
-                      fr.x1 - fr.x0, fr.y1 - fr.y0, w->k, cr.x0, cr.y0, app_y0(w), w->maximized ? " max" : "",
-                      w->minimized ? " min" : "");
+                      fr.x1 - fr.x0, fr.y1 - fr.y0, w->k, cr.x0, cr.y0, app_y0(w), w->ws + 1,
+                      w->maximized ? " max" : "", w->minimized ? " min" : "");
     }
     return 0;
 }
-CZ_SHELL_CMD(wm, "wm [menu|next|max|min|move DX DY|close|on|off|stats|bench|restart] - the HDMI desktop: windows, frames",
+CZ_SHELL_CMD(wm, "wm [menu|next|max|min|move DX DY|close|ws [N]|send N [follow]|on|off|stats|bench|restart] - the HDMI desktop: windows, workspaces, frames",
              cmd_wm);

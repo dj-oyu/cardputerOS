@@ -17,7 +17,8 @@
 int  cz_keyboard_add_state_listener(cz_kbd_state_cb_t cb, void *arg) __attribute__((weak));
 void cz_keyboard_get_state(cz_kbd_state_t *st) __attribute__((weak));
 
-enum { KB_SHIFT = 1, KB_CAPS = 2, KB_SYM = 4, KB_FN = 8, KB_SYM_LOCK = 16, KB_FN_LOCK = 32 };
+enum { KB_SHIFT = UI_KB_SHIFT, KB_CAPS = UI_KB_CAPS, KB_SYM = UI_KB_SYM, KB_FN = UI_KB_FN,
+       KB_SYM_LOCK = UI_KB_SYM_LOCK, KB_FN_LOCK = UI_KB_FN_LOCK };
 
 typedef struct {
     char title[40];
@@ -331,15 +332,22 @@ bool ui_status_refresh(bool force)
 
 void ui_status_get(ui_status_t *o)
 {
+    memset(o, 0, sizeof(*o));          /* the desktop memcmp()s it: no stray padding */
     o->hh = cur.hh;
     o->mm = cur.mm;
+    o->ss = cur.ss;
     o->h24 = cur.h24;
+    o->secs = cur.secs;
     o->bat = cur.bat;
     o->charging = cur.charging;
+    o->cv = cur.cv;
     o->wifi = cur.wifi;
+    o->rssi = cur.rssi;
     o->wired = cur.wired;
     o->bt = cur.bt;
     o->play = cur.play;
+    o->unread = cur.unread;
+    o->kbd = cur.kbd;
 }
 
 int ui_status_align_ms(void)

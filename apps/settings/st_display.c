@@ -4,15 +4,16 @@
  * dBm, ui.status_volts: battery voltage; it re-reads them every second),
  * and the HDMI desktop: on/off (wm.enable), its scale (wm.scale: HiDPI,
  * integer or fractional),
- * half-resolution rendering (wm.lowres) and the LCD mirror (wm.lcd), all
- * applied at once (cz_ui_desktop_apply). */
+ * half-resolution rendering (wm.lowres), the LCD mirror (wm.lcd) and the
+ * number of workspaces (wm.workspaces), all applied at once
+ * (cz_ui_desktop_apply). */
 #include "settings.h"
 #include <stdio.h>
 #include <limits.h>
 
 enum {
     R_BRIGHT = 1, R_DIM, R_SLEEP, R_INFO, R_THEME, R_ACCENT, R_H_BAR, R_RSSI, R_VOLTS,
-    R_H_DESK, R_DESK_ON, R_DESK_SCALE, R_DESK_SIZE, R_DESK_LOWRES, R_DESK_LCD,
+    R_H_DESK, R_DESK_ON, R_DESK_SCALE, R_DESK_SIZE, R_DESK_LOWRES, R_DESK_LCD, R_DESK_WS,
 };
 
 static const char *const theme_names[] = { "Dark", "High contrast" };
@@ -37,6 +38,11 @@ static const st_opt_t dim_opts[] = {
     { 0, "Never" }, { 10, "10 seconds" }, { 15, "15 seconds" }, { 20, "20 seconds" }, { 30, "30 seconds" },
     { 60, "1 minute" }, { 120, "2 minutes" }, { 300, "5 minutes" },
 };
+static const st_opt_t ws_opts[] = {
+    { 1, "1 (none)" }, { 2, "2" }, { 3, "3" }, { 4, "4" }, { 5, "5" }, { 6, "6" }, { 7, "7" }, { 8, "8" }, { 9, "9" },
+};
+static int workspaces(void) { return CZ_CLAMP(cz_setting_get_int("wm.workspaces", 4), 1, 9); }
+
 static const st_opt_t sleep_opts[] = {
     { 0, "Never" }, { 30, "30 seconds" }, { 60, "1 minute" }, { 120, "2 minutes" }, { 300, "5 minutes" },
     { 600, "10 minutes" }, { 1800, "30 minutes" },
@@ -169,6 +175,8 @@ static void build(ak_page_t *p)
         r->disabled = d.monitor && (!d.lowres_ok || k % 200);
         r = ak_row_add(p, AK_ROW_TOGGLE, R_DESK_LCD, "Mirror window on LCD");
         r->on = cz_setting_get_int("wm.lcd", 1) != 0;
+        r = ak_row_add(p, AK_ROW_CHOICE, R_DESK_WS, "Workspaces");
+        ak_row_value(r, "%s", ws_opts[workspaces() - 1].label);
     }
 }
 
@@ -256,6 +264,10 @@ static void adjust(ak_page_t *p, ak_row_t *r, int dir)
         st_set_int("wm.lcd", dir == 0 ? !r->on : dir > 0);
         desk_apply();
         break;
+    case R_DESK_WS:
+        st_set_int("wm.workspaces", st_opt_step(ws_opts, CZ_ARRAY_SIZE(ws_opts), workspaces(), dir ? dir : 1));
+        desk_apply();
+        break;
     }
 }
 
@@ -294,6 +306,13 @@ static int enter(ak_page_t *p, ak_row_t *r)
             set_desk_scale(v);
         break;
     }
+    case R_DESK_WS:
+        v = st_opt_menu("Workspaces", ws_opts, CZ_ARRAY_SIZE(ws_opts), workspaces());
+        if (v != INT_MIN && v != workspaces()) {
+            st_set_int("wm.workspaces", v);
+            desk_apply();
+        }
+        break;
     case R_ACCENT: {
         const char *names[16];
         int n = CZ_MIN(cz_theme_accent_count(), 16);
