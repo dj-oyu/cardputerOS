@@ -157,6 +157,8 @@ Owner paths: `lib/codecs/**`, `lib/opus/**`, `lib/image/**`, `services/player/**
   | MP3 128 kbps 44.1 kHz | 1.2 % | 1.8 % | 96.8 % |
   | AAC-LC 256 kbps 44.1 kHz (M4A, resampled to 48 kHz) | 3.9 % | 3.7 % | 95.6 % |
   | Opus 128 kbps 48 kHz | 4.2 % | 4.1 % | 95.1 % |
+  | FLAC 16/44.1 (518 kbps) | 1.1 % | 0.9 % | 98.4 % |
+  | Vorbis q4 (86 kbps) | 3.1 % | 2.7 % | 96.5 % |
 
   No underruns, and the CPU stayed at 600 MHz. minimp3 builds with its NEON paths (`-mcpu=cortex-a53`,
   `__ARM_NEON`); libopus is the float build in plain C (none of its `OPUS_ARM_*` NEON code).
@@ -168,4 +170,3 @@ Owner paths: `lib/codecs/**`, `lib/opus/**`, `lib/image/**`, `services/player/**
 * No gapless playback across a format change (the device is reopened). No ALAC. HE-AAC plays its LC core only
   (no SBR/PS); AAC Main/LTP, CCE and fragmented MP4 are refused. ADTS seeks by a byte estimate.
 * Chained Ogg Opus files play their first link only. No streaming from URLs in playlists.
-* FLAC and Vorbis have not been measured on the device yet.
