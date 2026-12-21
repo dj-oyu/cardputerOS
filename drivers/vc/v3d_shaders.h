@@ -13,6 +13,7 @@
  *   by two delay slots ending with SB_UNLOCK. */
 #pragma once
 #include <cz/types.h>
+#include <string.h>
 
 /* ---- 64-bit QPU ALU instruction bit fields -------------------------------- */
 #define V3D_QPU_SIG_SHIFT        60u
@@ -36,19 +37,32 @@
 
 enum { QPU_SIG_NONE = 1, QPU_SIG_THRSW = 2, QPU_SIG_PROG_END = 3,
        QPU_SIG_SB_WAIT = 4, QPU_SIG_SB_UNLOCK = 5, QPU_SIG_LAST_THRSW = 6,
-       QPU_SIG_SMALL_IMM = 13 };
+       QPU_SIG_SMALL_IMM = 13, QPU_SIG_LOAD_IMM = 14 };
 enum { QPU_MUX_R0 = 0, QPU_MUX_R1 = 1, QPU_MUX_R2 = 2, QPU_MUX_R3 = 3,
        QPU_MUX_R4 = 4, QPU_MUX_R5 = 5, QPU_MUX_A = 6, QPU_MUX_B = 7 };
 enum { QPU_R_PAYLOAD_W = 15, QPU_R_UNIF = 32, QPU_R_VARY = 35,
-       QPU_R_NOP = 39, QPU_SIMM_1_0 = 32 }; /* Table 5: 32 (0x20) = 1.0f */
+       QPU_R_NOP = 39,
+       /* Table 5 small immediates (when sig == QPU_SIG_SMALL_IMM): */
+       QPU_SIMM_0 = 0, QPU_SIMM_1_INT = 1, QPU_SIMM_2_INT = 2, QPU_SIMM_3_INT = 3,
+       QPU_SIMM_1_0 = 32, QPU_SIMM_2_0 = 33, QPU_SIMM_4_0 = 34, QPU_SIMM_8_0 = 35,
+       QPU_SIMM_0_03125 = 43, QPU_SIMM_0_0625 = 44, QPU_SIMM_0_125 = 45,
+       QPU_SIMM_0_25 = 46, QPU_SIMM_0_5 = 47 };
 enum { QPU_W_ACC0 = 32, QPU_W_ACC1 = 33, QPU_W_ACC2 = 34, QPU_W_ACC3 = 35,
        QPU_W_NOP = 39, QPU_W_TLB_Z = 44,
-       QPU_W_TLB_COLOR_MS = 45, QPU_W_TLB_COLOR_ALL = 46 };
-enum { QPU_OP_ADD_NOP = 0, QPU_OP_ADD_FADD = 1, QPU_OP_ADD_OR = 21,
+       QPU_W_TLB_COLOR_MS = 45, QPU_W_TLB_COLOR_ALL = 46,
+       QPU_W_SFU_RECIP = 52, QPU_W_SFU_RECIPSQRT = 53,
+       QPU_W_SFU_EXP = 54, QPU_W_SFU_LOG = 55 };
+enum { QPU_OP_ADD_NOP = 0, QPU_OP_ADD_FADD = 1, QPU_OP_ADD_FSUB = 2,
+       QPU_OP_ADD_FMIN = 3, QPU_OP_ADD_FMAX = 4, QPU_OP_ADD_FTOI = 7,
+       QPU_OP_ADD_ITOF = 8, QPU_OP_ADD_ADD = 12, QPU_OP_ADD_SUB = 13,
+       QPU_OP_ADD_AND = 20, QPU_OP_ADD_OR = 21, QPU_OP_ADD_XOR = 22,
        QPU_OP_MUL_NOP = 0, QPU_OP_MUL_FMUL = 1, QPU_OP_MUL_V8MIN = 7 };
 enum { QPU_PACK_NOP = 0, QPU_PACK_MUL_8A = 4, QPU_PACK_MUL_8B = 5,
        QPU_PACK_MUL_8C = 6, QPU_PACK_MUL_8D = 7,
-       QPU_COND_NEVER = 0, QPU_COND_ALWAYS = 1 };
+       QPU_COND_NEVER = 0, QPU_COND_ALWAYS = 1,
+       QPU_COND_ZS = 2, QPU_COND_ZC = 3,
+       QPU_COND_NS = 4, QPU_COND_NC = 5,
+       QPU_COND_CS = 6, QPU_COND_CC = 7 };
 
 typedef struct {
     u32  sig, unpack, pack;
@@ -80,6 +94,26 @@ static inline u64 v3d_qpu_msf(const v3d_qpu_msf_t *i)
     w |= (u64)i->mux_mul_a << V3D_QPU_MUL_A_SHIFT;
     w |= (u64)i->mux_mul_b << V3D_QPU_MUL_B_SHIFT;
     return w;
+}
+
+/* 32-bit Load Immediate (Broadcom VideoCore IV Arch Ref §3.2, sig = 14). */
+static inline u64 v3d_qpu_ldi(u32 waddr_add, bool ws, u32 cond_add, u32 imm32)
+{
+    u64 w = (u64)QPU_SIG_LOAD_IMM << V3D_QPU_SIG_SHIFT;
+    w |= (u64)cond_add        << V3D_QPU_COND_ADD_SHIFT;
+    w |= (u64)QPU_COND_NEVER  << V3D_QPU_COND_MUL_SHIFT;
+    if (ws) w |= V3D_QPU_WS;
+    w |= (u64)waddr_add       << V3D_QPU_WADDR_ADD_SHIFT;
+    w |= (u64)QPU_W_NOP       << V3D_QPU_WADDR_MUL_SHIFT;
+    w |= (u64)imm32;
+    return w;
+}
+
+static inline u32 v3d_f32_bits(float f)
+{
+    u32 u;
+    memcpy(&u, &f, 4);
+    return u;
 }
 
 static inline v3d_qpu_msf_t v3d_qpu_idle_pair(u32 sig)
@@ -182,6 +216,7 @@ static inline u64 v3d_qpu_write_tlb_color(u32 sig)
 }
 
 #define V3D_FS_GOURAUD_WORDS 17u
+#define V3D_FS_DUMMY_WORDS   10u
 
 /* Build the 17-word Gouraud fragment shader (3 varyings: R, G, B in [0..1]). */
 static inline u32 v3d_fs_gouraud_build(u64 *dst)

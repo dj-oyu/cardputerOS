@@ -17,7 +17,7 @@ typedef struct {
     i16 ys;                 /* 12.4 fixed-point screen Y                */
     float zs;                 /* 0.0f .. 1.0f -> 24-bit hardware Z        */
     float rhw;                /* 1.0f / w                                  */
-    float r, g, b;            /* interpolated colour                      */
+    float r, g, b;            /* interpolated colour / raytrace varyings   */
 } cz_v3d_nv_vertex_t;
 
 /* Drawing modes understood by cz_v3d_submit_frame() (the V3D "Vertex Array
@@ -26,6 +26,37 @@ enum {
     CZ_V3D_PRIM_TRIANGLES = 4,
     CZ_V3D_PRIM_TRIANGLE_STRIP = 5,
     CZ_V3D_PRIM_TRIANGLE_FAN = 6,
+};
+
+/* Built-in QPU fragment shaders pre-assembled in DMA microcode memory. */
+typedef enum {
+    CZ_V3D_FS_GOURAUD  = 0,  /* default 17-word Gouraud RGB shader (3 varyings) */
+    CZ_V3D_FS_DUMMY    = 1,  /* solid-white diagnostic shader (0 varyings)      */
+    CZ_V3D_FS_RAYTRACE = 2,  /* QPU hardware raytracing shader (2 varyings)     */
+} cz_v3d_fs_id_t;
+
+/* Maximum 32-bit uniform words accepted per frame by cz_v3d_submit_frame(). */
+#define CZ_V3D_MAX_UNIFORMS 32u
+
+/* Uniform slot layout for CZ_V3D_FS_RAYTRACE (IEEE-754 float bits as u32). */
+enum {
+    CZ_V3D_RT_U_CAM_Y   = 0,  /* camera origin Y                             */
+    CZ_V3D_RT_U_CAM_Z   = 1,  /* camera origin Z (zoom distance)             */
+    CZ_V3D_RT_U_S1_X    = 2,  /* Sphere 1 (mirror ruby-gold) center X        */
+    CZ_V3D_RT_U_S1_Y    = 3,  /* Sphere 1 center Y                           */
+    CZ_V3D_RT_U_S1_Z    = 4,  /* Sphere 1 center Z                           */
+    CZ_V3D_RT_U_S1_R2   = 5,  /* Sphere 1 radius^2                           */
+    CZ_V3D_RT_U_S1_IR   = 6,  /* Sphere 1 1/radius                           */
+    CZ_V3D_RT_U_S2_X    = 7,  /* Sphere 2 (cyan-emerald) center X            */
+    CZ_V3D_RT_U_S2_Y    = 8,  /* Sphere 2 center Y                           */
+    CZ_V3D_RT_U_S2_Z    = 9,  /* Sphere 2 center Z                           */
+    CZ_V3D_RT_U_S2_R2   = 10, /* Sphere 2 radius^2                           */
+    CZ_V3D_RT_U_S2_IR   = 11, /* Sphere 2 1/radius                           */
+    CZ_V3D_RT_U_L_X     = 12, /* Normalized directional light X              */
+    CZ_V3D_RT_U_L_Y     = 13, /* Normalized directional light Y              */
+    CZ_V3D_RT_U_L_Z     = 14, /* Normalized directional light Z              */
+    CZ_V3D_RT_U_PLANE_Y = 15, /* Checkerboard ground plane Y                 */
+    CZ_V3D_RT_UNIF_COUNT = 16,
 };
 
 typedef struct {
@@ -64,6 +95,10 @@ typedef struct {
     bool  depth_test;                   /* enable Z compare + Z write      */
     bool  cull_back;
     bool  store_ms;
+    /* Fragment shader & uniform stream selection (0 / NULL = default Gouraud). */
+    u32          fs_id;                 /* cz_v3d_fs_id_t                  */
+    const u32   *uniforms;              /* optional QPU uniform words      */
+    u32          num_uniforms;          /* <= CZ_V3D_MAX_UNIFORMS          */
     /* Bring-up experiments:
      *   no_prims  - do not feed primitives to the binner
      *   no_branch - the render pass stores tiles without following sub-lists
@@ -75,7 +110,7 @@ typedef struct {
     bool  wait_semaphore;            /* ask the renderer to wait on the binner's
                                       * semaphore; this V3D never releases it,
                                       * so we serialize passes in software by
-                                      * default and leave this off           */              /* render pass: just config + tile + EOF store */                   /* store as MS-resolved tiles (code 24/25) */                    /* disable reverse-facing triangles*/
+                                      * default and leave this off           */
 } cz_v3d_frame_t;
 
 /* Enable the QPU power domain (mailbox tag 0x00030012), read V3D_IDENT0..2 and
@@ -115,6 +150,8 @@ const u8 *cz_v3d_shader_record(u32 *len_out);
 const u8 *cz_v3d_bcl_bytes(u32 *len_out);
 const u8 *cz_v3d_rcl_bytes(u32 *len_out);
 const u64 *cz_v3d_fs_code_ptr(u32 *words_out);
+const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out);
+const u32 *cz_v3d_uniforms_ptr(u32 *count_out);
 
 /* Number of pixels in `fb` (w*h RGB565) that differ from bg.  This is how the
  * shell commands prove the GPU really wrote something; no CPU rasterisation. */
