@@ -183,7 +183,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 - **DMA:** display, audio and SD transfers use DMA, and the CPU sleeps in the meantime. SD completion
   arrives as an interrupt too.
 - **Small:**
-  - `kernel8.img` is about 1.7 MiB, Python included. For comparison, Linux for the same SoC needs
+  - `kernel8.img` is about 2.1 MiB, Python and FreeType included. For comparison, Linux for the same SoC needs
     about 79 MiB for the kernel and modules alone.
   - The heap uses about 0.5 MiB right after boot.
   - Details: [docs/BENCHMARK.md](docs/BENCHMARK.md).
@@ -232,4 +232,5 @@ Screenshots, recordings and logs go to `build/test-artifacts/`.
 
 CardputerOS is released under the [MIT License](LICENSE). Third-party code and fonts (under
 `third_party/` and the adapted files named in [third_party/README.md](third_party/README.md)) keep
-their own licences. Downloaded firmware is not part of this repository.
+their own licences. Downloaded firmware is not part of this repository. Portions of this software
+are copyright © 2024 The FreeType Project (https://freetype.org). All rights reserved.

@@ -45,12 +45,12 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU and camera |
-| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, … |
+| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `freetype.py`, … |
 | `tests/host/<module>/run.sh` | host unit tests (macOS clang, ASan/UBSan) |
 | `tests/integration/` | QEMU integration tests (`run_all.py`) |
 | `tests/hwmode/` | real-hardware driver paths under plain QEMU |
 | `config/` | `config.txt`, default `settings.ini`, `hwcheck.sh` |
-| `third_party/` | vendored libraries (lwIP, FatFs, Monocypher, MicroPython, minimp3, dr_flac, stb_vorbis) |
+| `third_party/` | vendored libraries (lwIP, FatFs, Monocypher, MicroPython, FreeType, minimp3, dr_flac, stb_vorbis) |
 
 ## Rules
 
@@ -85,6 +85,7 @@ It runs in two places, and `cz_platform()` tells them apart:
    | `apps/usb/usb_icon.c` | `apps/usb/tools/gen_icon.py` |
    | `docs/STATUS.md` | `tools/qa.py`. Only the `<!-- notes -->` block is hand-written. |
    | `third_party/micropython/**` | `tools/micropython.py update` only |
+   | `third_party/freetype/**` | `tools/freetype.py update` only |
 7. **Strict-clean.** `tools/build.py --strict` must pass with zero warnings and zero unresolved
    symbols.
 8. **Test what you change, and look at what you drew.** UI work is not done until you have opened the

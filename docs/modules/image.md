@@ -35,6 +35,8 @@ volume label `CARDPUTER`, 2 KiB clusters at 256 MiB. Mounted by the storage modu
                           ssh.password=cardputer time.tz_offset_min=540 time.tz_min=540 (JST) time.24h=1
                           ('#' comment lines!)
 /system/version.txt       "CardputerOS <ver>", build time, kernel sha256
+/system/fonts/DejaVuSansMono.ttf DejaVuSans.ttf DejaVuSans-Bold.ttf LICENSE-dejavu.txt
+                          scalable fonts for the HDMI desktop (tools/fetch_firmware.py group `fonts`)
 /system/ssh/              (empty; authorized_keys when mkimage --authorized-keys is used)
 /music/01-arpeggio.wav 02-chords.flac 03-chiptune.mp3 04-tone440.wav LICENSE.txt
 ```

@@ -17,13 +17,18 @@ and checked against a known size + SHA-256.
              the bmi270_config_file[] array of Bosch's BMI270_SensorAPI bmi270.c
              (BSD-3-Clause).  The C source is read as data by our own parser, never
              compiled or run; it stays in src/ and is not copied to the card.
+  fonts/     DejaVu Sans, Sans Bold and Sans Mono TrueType fonts + their licence, for
+             the vector text of HiDPI windows (gui/font, FreeType).  Unlike the blobs
+             above they are free fonts (Bitstream Vera licence, DejaVu changes public
+             domain); they are downloaded here only to keep 1.8 MB of TTF out of git.
+             Taken from the release tarball (src/fonts/) by our own tar reader.
   licenses/  licence texts of all of the above
 
 Usage:
   python3 tools/fetch_firmware.py              # download what is missing / wrong
   python3 tools/fetch_firmware.py --verify     # only check, exit 1 if anything is missing
   python3 tools/fetch_firmware.py --list       # show the manifest
-  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,imu,licenses
+  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,imu,fonts,licenses
   python3 tools/fetch_firmware.py --force      # re-download everything
 
 Which WiFi file does the Cardputer Zero (CM0) need?  Raspberry Pi OS maps the
@@ -52,6 +57,7 @@ LINUX_FW = "8ac1360fee2a2144c9ece5a629fc868562ac5985"      # kernel-firmware/lin
 WHD = "f0d7589d565f95e6c0576797463a492fb260e265"           # Infineon/wifi-host-driver release-v4.3.1
 WIFI_RES = "224e5704ff6e9f69b6672d17577d390dd5b642cd"      # Infineon/wifi-resources latest-v1.X
 BMI270 = "41129fcfe39c583ee5462d79195741945d51c1fe"        # boschsensortec/BMI270_SensorAPI v2.86.1
+DEJAVU = "version_2_37"                                    # dejavu-fonts/dejavu-fonts release 2.37
 
 U_RPI = f"https://raw.githubusercontent.com/raspberrypi/firmware/{RPI_FW}/boot/"
 U_NF = f"https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/{NONFREE}/debian/added-firmware/"
@@ -60,6 +66,7 @@ U_LF = f"https://gitlab.com/kernel-firmware/linux-firmware/-/raw/{LINUX_FW}/LICE
 U_WHD = f"https://raw.githubusercontent.com/Infineon/wifi-host-driver/{WHD}/WHD/COMPONENT_WIFI5/resources/"
 U_WRES = f"https://raw.githubusercontent.com/Infineon/wifi-resources/{WIFI_RES}/"
 U_BMI = f"https://raw.githubusercontent.com/boschsensortec/BMI270_SensorAPI/{BMI270}/"
+U_DJV = f"https://github.com/dejavu-fonts/dejavu-fonts/releases/download/{DEJAVU}/"
 
 # group, destination (relative to the cache dir), url, size, sha256, licence id
 MANIFEST = [
@@ -131,6 +138,9 @@ MANIFEST = [
      "f6446867378bbcc90ea97ef6593555de8767ca20b799355c1b37c2cabb7b7b41", "bosch-bsd3"),
     ("imu", "licenses/LICENSE.bosch-bmi270", U_BMI + "LICENSE", 1524,
      "56df116398e0b72a12ae353d93002d29175583590283ced2c2510e3d8075546f", "bosch-bsd3"),
+    # ---- DejaVu fonts (source of fonts/*.ttf, see DERIVED) ----------------------------
+    ("fonts", "src/fonts/dejavu-fonts-ttf-2.37.tar.bz2", U_DJV + "dejavu-fonts-ttf-2.37.tar.bz2", 5429777,
+     "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7", "dejavu"),
     ("licenses", "licenses/LICENSE.infineon-permissive-binary",
      U_WHD + "LICENSE-permissive-binary-license-1.0.txt", 2419,
      "5f65b8a496ac27afda41917c18cb6e690b4a022df1f5a12ea823eb38a287f50e", "infineon-pbl"),
@@ -150,6 +160,8 @@ LICENSE_NOTES = {
                     "Permissive Binary License 1.0 (licenses/LICENSE.infineon-permissive-binary): "
                     "redistribution in unmodified binary form with the notice.",
     "broadcom-bcm43xx": "Reference text of the Broadcom bcm43xx firmware licence (linux-firmware).",
+    "dejavu": "DejaVu fonts (fonts/DejaVuSans*.ttf): Bitstream Vera licence (permissive, MIT style), "
+              "DejaVu changes public domain (fonts/LICENSE-dejavu.txt).",
     "bosch-bsd3": "BMI270 configuration image (bosch/bmi270-config.bin, from Bosch's BMI270_SensorAPI): "
                   "BSD-3-Clause (licenses/LICENSE.bosch-bmi270), redistributed with the notice.",
 }
@@ -179,9 +191,30 @@ def extract_c_array(src_path, name):
     return bytes(out)
 
 
+def extract_tar_member(src_path, member):
+    """One file of a .tar.bz2, read as data (never extracted to disk, nothing run)."""
+    import tarfile
+    with tarfile.open(src_path, "r:bz2") as t:
+        m = t.getmember(member)
+        if not m.isfile():
+            raise RuntimeError(f"{member}: not a regular file")
+        return t.extractfile(m).read()
+
+
+_DJV_TAR = "src/fonts/dejavu-fonts-ttf-2.37.tar.bz2"
+_DJV = "dejavu-fonts-ttf-2.37/"
+
 # Files made from downloaded ones: group, destination, source (relative to the
 # cache dir), extractor(source path) -> bytes, size, sha256, licence id
 DERIVED = [
+    ("fonts", "fonts/DejaVuSansMono.ttf", _DJV_TAR, lambda src: extract_tar_member(src, _DJV + "ttf/DejaVuSansMono.ttf"),
+     340712, "b4a6c3e4faab8773f4ff761d56451646409f29abedd68f05d38c2df667d3c582", "dejavu"),
+    ("fonts", "fonts/DejaVuSans.ttf", _DJV_TAR, lambda src: extract_tar_member(src, _DJV + "ttf/DejaVuSans.ttf"),
+     757076, "7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954", "dejavu"),
+    ("fonts", "fonts/DejaVuSans-Bold.ttf", _DJV_TAR, lambda src: extract_tar_member(src, _DJV + "ttf/DejaVuSans-Bold.ttf"),
+     705684, "e6476c1b80502924294eed40894c5b18e06c181444ca953e5334262df9c27724", "dejavu"),
+    ("fonts", "fonts/LICENSE-dejavu.txt", _DJV_TAR, lambda src: extract_tar_member(src, _DJV + "LICENSE"),
+     8816, "7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93", "dejavu"),
     ("imu", "bosch/bmi270-config.bin", "src/bosch/bmi270.c",
      lambda src: extract_c_array(src, "bmi270_config_file"), 8192,
      "2d75e68e343a13ff99be98261dfbd99d9e8c6f267da9e3c5aeb883276ad178db", "bosch-bsd3"),
@@ -292,7 +325,7 @@ def print_license_notes(entries):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dest", default=DEFAULT_DEST, help="cache directory (default tools/cache/firmware)")
-    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,imu,licenses")
+    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,imu,fonts,licenses")
     ap.add_argument("--force", action="store_true", help="download again even if the cached file is valid")
     ap.add_argument("--verify", action="store_true", help="only verify the cache (exit 1 if incomplete)")
     ap.add_argument("--list", action="store_true", help="print the manifest")

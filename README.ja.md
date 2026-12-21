@@ -172,7 +172,7 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 - **config.txt**: GPU メモリ 16 MB、カット版ファームウェア、HDMI・コンポジット出力なし、
   不要なプローブ（カメラ/DSI/HAT EEPROM）は無効にしています（[config/config.txt](config/config.txt) は全行にコメント付き）。
 - **DMA**: 液晶・音声・SD の転送は DMA で行い、そのあいだ CPU は眠ります。SD の完了待ちも割り込みで受けます。
-- **小ささ**: `kernel8.img` は Python まで含めて約 1.7 MiB です（同じ SoC 向けの Linux は、カーネルとモジュールだけで約 79 MiB）。
+- **小ささ**: `kernel8.img` は Python と FreeType まで含めて約 2.1 MiB です（同じ SoC 向けの Linux は、カーネルとモジュールだけで約 79 MiB）。
   起動直後のヒープ使用量は約 0.5 MiB です。詳細は [docs/BENCHMARK.md](docs/BENCHMARK.md)。
 
 ## ドキュメント
@@ -217,3 +217,4 @@ python3 tools/qa.py  # 全部まとめて実行し docs/STATUS.md を更新
 CardputerOS は [MIT ライセンス](LICENSE) で公開しています。サードパーティのコードとフォント
 （`third_party/` と、[third_party/README.md](third_party/README.md) に挙げた取り込み元のあるファイル）は、
 それぞれのライセンスに従います。ダウンロードするファームウェアはこのリポジトリに含みません。
+Portions of this software are copyright © 2024 The FreeType Project (https://freetype.org). All rights reserved.

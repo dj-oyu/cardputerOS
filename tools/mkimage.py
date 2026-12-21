@@ -21,6 +21,7 @@ Card layout (identical for both):
   /firmware/bosch/     BMI270 IMU configuration (bmi270-config.bin)
   /system/settings.ini (config/settings.ini + --set overrides)
   /system/version.txt  /system/ssh/authorized_keys (only with --authorized-keys)
+  /system/fonts/       DejaVu Sans / Sans Bold / Sans Mono TTF + licence (vector text, gui/font)
   /music/              CC0 test tracks (tools/gen_music.py)
 
 Blobs come from tools/fetch_firmware.py (downloaded into tools/cache/, never committed).
@@ -179,6 +180,11 @@ def stage(root, kernel, args, firmware_required):
         for sub in ("brcm", "bosch", "licenses"):
             for name in sorted(os.listdir(os.path.join(fwdir, sub))):
                 copy(os.path.join(fwdir, sub, name), os.path.join(root, "firmware", sub, name))
+        # scalable fonts for HiDPI windows (gui/font): /system/fonts/
+        fonts = os.path.join(fwdir, "fonts")
+        if os.path.isdir(fonts):
+            for name in sorted(os.listdir(fonts)):
+                copy(os.path.join(fonts, name), os.path.join(root, "system", "fonts", name))
 
     copy(os.path.join(ROOT, "config", "config.txt"), os.path.join(root, "config.txt"))
     copy(kernel, os.path.join(root, "kernel8.img"))           # slot A
