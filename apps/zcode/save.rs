@@ -8,7 +8,7 @@ use core::{
 
 // Each swap transfers sole ownership of a Box. No references into the
 // editor, its stack or its UI context are accessible to the writer.
-struct Slot<T: Send>(AtomicPtr<T>);
+pub(super) struct Slot<T: Send>(AtomicPtr<T>);
 
 impl<T: Send> Default for Slot<T> {
     fn default() -> Self {
@@ -16,7 +16,7 @@ impl<T: Send> Default for Slot<T> {
     }
 }
 impl<T: Send> Slot<T> {
-    fn swap(&self, value: Option<T>) -> Option<T> {
+    pub(super) fn swap(&self, value: Option<T>) -> Option<T> {
         let new = value.map_or(ptr::null_mut(), |v| Box::into_raw(Box::new(v)));
         let old = self.0.swap(new, Ordering::AcqRel);
         if old.is_null() {

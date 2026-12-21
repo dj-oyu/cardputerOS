@@ -87,7 +87,7 @@ Undoing back to the saved version clears the modified indicator.
 | Keys | Action |
 |---|---|
 | Ctrl+N | Start an empty document |
-| Ctrl+O | Browse the virtual SD for folders and Markdown files. Choose `../` to go up |
+| Ctrl+O | Browse the virtual SD for folders, Markdown and TypeScript files. Choose `../` to go up |
 | Ctrl+F / Ctrl+G | Find literal text / find the next match, using the current selection if present |
 | Ctrl+Shift+V | Switch preview and source |
 | Ctrl+Enter | Toggle the task on the current line |
@@ -96,7 +96,7 @@ Undoing back to the saved version clears the modified indicator.
 | Alt+B/I | Surround the selection with bold or italic markers |
 | Ctrl+Z/Y | Undo or redo, up to 32 groups |
 | Ctrl+S / Ctrl+Shift+S | Save / save under a new name |
-| Esc | Close, press again to discard unsaved changes |
+| Esc | Open the zcode menu. Choose Close editor to exit and confirm discarding unsaved changes |
 | HOME | Keep an unsaved draft in RAM until the next launch in this boot |
 
 Ctrl+S captures the current version and saves it in the background. You can
@@ -104,7 +104,12 @@ keep typing. Later edits stay marked as modified. Press Ctrl+S again to queue
 the latest version. Only the last queued request is kept. A write failure
 stops the queue. Check the error and save again. HOME allows the writer to
 finish and keeps the draft in RAM. Wait for completion before opening another
-document, using Save As again, closing with Esc, or shutting down.
+document, using Save As again, closing the editor, or shutting down.
+
+Open **Esc → Settings** to see the editor font. With the optional font pack,
+use Up/Down to compare **Smooth** (default) and **Bitmap** (AA off, one screen
+pixel per font dot). Enter applies and saves the choice for zcode. Esc cancels.
+Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
 
 Names are relative to `/sd`.
 For example, enter `notes/todo` to create `/sd/notes/todo.md` in an existing
@@ -123,6 +128,53 @@ returns to the reading, then cancels it. The bottom strip shows pending text.
 Conversion requires [a local dictionary](modules/apps.md#zcode-optional-qemu)
 on the virtual card. Without it, Enter commits the reading as kana. This
 version supports readings without okurigana and does not learn new words.
+
+## TypeScript
+
+Open a `.ts`, `.tsx` or `.jsx` file in zcode or save a new document with an explicit
+extension. The editor shows numbered source lines and basic line-local syntax
+colors. Editing works without the [compiler tools](modules/apps.md#typescript-on-sd).
+
+With `CZ_TYPESCRIPT` and the SD tools installed, press Ctrl+Enter to check the
+current buffer, including unsaved edits. A red wavy underline marks the selected
+error range, with a red marker in the margin. The panel shows the TS code, one-based line and UTF-16 column, and
+up to two lines of explanation. Changing the document invalidates the result.
+
+| Key | TypeScript editor |
+|---|---|
+| Ctrl+H | Show type and documentation at the cursor |
+| Ctrl+D | Go to definition |
+| Ctrl+R | List references |
+| Ctrl+T | Search symbols by name in the current folder |
+| Ctrl+Space | Request completions. Typing a dot also requests member completions |
+| Up / Down, Enter, Esc | Select a result, accept or dismiss |
+| Ctrl+E | Jump to the selected diagnostic |
+| F8 / Shift+F8 | Next / previous diagnostic, wrapping around |
+
+The first query loads TypeScript from the SD card. Continue editing while it
+loads. Only results for the matching document version and query position are
+shown. Save before jumping to another file. The editor can see a bounded set
+of neighboring TypeScript and JSX files. The shell compiler handles a single file.
+
+For JSX, try saving the following as `App.tsx`. Use Ctrl+Enter to check
+component properties or `tsc App.tsx App.js` in the shell to produce JavaScript.
+
+```tsx
+export default function App() {
+  return <Column gap={4}>
+    <Text>Hello!</Text>
+    <Button onPress={redraw}>Go</Button>
+  </Column>;
+}
+```
+
+The output calls `UI.createElement`. The compiler does not execute the code.
+The GUI runtime and live preview are planned.
+
+In the shell, use
+`tsc demo.ts` to check a saved file or `tsc demo.ts demo.js` to create a new JS
+file. Existing output files are protected. These are the supported arguments
+of the CardputerOS command.
 
 ## Shell (serial console, Terminal app, SSH)
 

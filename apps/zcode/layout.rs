@@ -1,8 +1,5 @@
 use super::*;
 #[cfg(atlas)]
-#[path = "atlas.rs"]
-mod atlas;
-#[cfg(atlas)]
 use atlas::{advance, paint};
 #[cfg(not(atlas))]
 fn advance(c: char, _: usize) -> i32 {
@@ -22,7 +19,24 @@ enum Deco {
     Bullet,
     Code,
 }
+fn row_height(_style: usize) -> i32 {
+    #[cfg(atlas)]
+    {
+        if atlas::smooth() {
+            [12, 12, 17, 15, 12, 12][_style]
+        } else {
+            13
+        }
+    }
+    #[cfg(not(atlas))]
+    {
+        16
+    }
+}
+
 struct Row {
+    error: bool,
+    insertion: bool,
     y: i32,
     h: i32,
     number: usize,
@@ -32,6 +46,7 @@ struct Row {
     deco: Deco,
 }
 struct Letter {
+    error: bool,
     selected: bool,
     ch: char,
     x: i32,
@@ -45,6 +60,11 @@ struct Letter {
 // The editor owns one scratch area while foregrounded. HOME drops it.
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(typescript)]
+    pub(super) popup: check::Popup,
+    #[cfg(typescript)]
+    pub(super) caret: (i32, i32),
+    pub(super) error: Option<core::ops::Range<usize>>,
     view: Layout,
     line: String,
     pub(super) label: String,
@@ -69,6 +89,8 @@ impl Layout {
     fn push(&mut self, number: usize, h: i32, start: i32, active: bool, deco: Deco) {
         let y = self.rows.last().map_or(0, |r| r.y + r.h);
         self.rows.push(Row {
+            error: false,
+            insertion: false,
             number,
             y,
             h,
@@ -97,6 +119,7 @@ impl Layout {
             self.caret = (r.end, row)
         }
         self.letters.push(Letter {
+            error: false,
             selected: false,
             ch,
             x: r.end,
@@ -107,6 +130,67 @@ impl Layout {
             advance: w,
         });
         r.end += w;
+    }
+
+    fn typescript(&mut self, s: &str, number: usize, at: Option<usize>) {
+        self.push(
+            number,
+            row_height(1),
+            9 + 6 * (number.ilog10() as i32 + 1).max(3),
+            at.is_some(),
+            Deco::None,
+        );
+        let mut iter = s.char_indices().peekable();
+        let mut quote = None;
+        let mut escape = false;
+        let mut comment = false;
+        while let Some((i, c)) = iter.next() {
+            let color = if comment || (quote.is_none() && s[i..].starts_with("//")) {
+                comment = true;
+                DIM
+            } else if let Some(q) = quote {
+                if !escape && c == q {
+                    quote = None;
+                }
+                escape = !escape && c == '\\';
+                GREEN
+            } else if matches!(c, '\'' | '"' | '`') {
+                quote = Some(c);
+                GREEN
+            } else if c.is_alphabetic() || matches!(c, '_' | '$') {
+                let end = s[i..]
+                    .find(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '$'))
+                    .map_or(s.len(), |n| i + n);
+                let color = match &s[i..end] {
+                    "const" | "let" | "var" | "if" | "for" | "while" | "else" | "return"
+                    | "class" | "function" | "import" | "export" | "from" | "interface"
+                    | "type" | "async" | "await" | "new" | "extends" | "as" | "throw"
+                    | "default" => BLUE,
+                    "string" | "number" | "boolean" | "void" | "any" | "unknown" | "never"
+                    | "true" | "false" | "null" | "undefined" => CODE,
+                    _ => FG,
+                };
+                self.add(c, 1, color, false, at == Some(i));
+                while let Some((j, ch)) = iter.next_if(|(j, _)| *j < end) {
+                    self.add(ch, 1, color, false, at == Some(j));
+                }
+                continue;
+            } else if c.is_ascii_digit() {
+                CODE
+            } else {
+                FG
+            };
+            self.add(
+                if c == '\t' { ' ' } else { c },
+                1,
+                color,
+                false,
+                at == Some(i),
+            );
+        }
+        if at == Some(s.len()) {
+            self.caret = (self.rows.last().unwrap().end, self.rows.len() - 1)
+        }
     }
 
     fn parse(&mut self, s: &str, number: usize, source: bool, at: Option<usize>, fenced: bool) {
@@ -174,10 +258,8 @@ impl Layout {
         }
         let h = if !raw && s.is_empty() {
             6
-        } else if cfg!(atlas) {
-            [12, 12, 17, 15, 12, 12][style]
         } else {
-            16
+            row_height(style)
         };
         self.push(number, h, start, active, deco);
         if raw || fenced {
@@ -235,15 +317,23 @@ impl Layout {
     }
 }
 
-pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame) {
+pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, diagnostic: bool) {
     // Keep the insertion point above the composition strip, including on
     // the last wrapped segment of a long line.
-    let bottom = if e.ime.pending() { 141 } else { 157 };
+    let bottom = if e.ime.pending() {
+        141
+    } else if diagnostic {
+        133
+    } else {
+        157
+    };
     let Frame {
+        error,
         view,
         line: buffer,
         label,
         small_frames,
+        ..
     } = frame;
     view.deadline = unsafe { cz_time_us() } + 4000;
     view.rows.clear();
@@ -256,7 +346,7 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame) {
         from += 1;
     }
     let rope = &e.doc.text;
-    let mut fenced = e.fences.before(rope, from);
+    let mut fenced = !ts && e.fences.before(rope, from);
     for i in from..rope.len_lines() {
         let mut off = rope.line_to_byte(i);
         let mut end = e.doc.line_end(i);
@@ -278,14 +368,28 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame) {
         };
         let selected = !range.is_empty() && range.start <= off + s.len() && range.end > off;
         let first = view.letters.len();
-        view.parse(
-            s,
-            i + 1,
-            e.source || selected || long,
-            (i == row).then(|| e.doc.at - off),
-            fenced,
-        );
-        fenced ^= marker;
+        let cursor = (i == row).then(|| e.doc.at - off);
+        if ts {
+            view.typescript(s, i + 1, cursor);
+            if let Some(span) = error.as_ref() {
+                if span.start <= end && span.end >= off {
+                    for ((j, _), a) in s.char_indices().zip(&mut view.letters[first..]) {
+                        if span.contains(&(off + j)) || (span.is_empty() && span.start == off + j) {
+                            a.error = true;
+                            view.rows[a.row as usize].error = true;
+                        }
+                    }
+                    if span.start == end && end == e.doc.line_end(i) {
+                        let r = view.rows.last_mut().unwrap();
+                        r.insertion = true;
+                        r.error = true;
+                    }
+                }
+            }
+        } else {
+            view.parse(s, i + 1, e.source || selected || long, cursor, fenced);
+            fenced ^= marker;
+        }
         if selected {
             for ((j, _), a) in s.char_indices().zip(&mut view.letters[first..]) {
                 a.selected = range.contains(&(off + j));
@@ -327,10 +431,23 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame) {
         if r.active {
             fill(0, y, 320, r.h, ACTIVE)
         }
-        if e.source && r.number > 0 {
+        if (e.source || ts) && r.number > 0 {
             label.clear();
             let _ = write!(label, "{:>3}", r.number);
-            text(1, y + 2, label, DIM, bg(r), true);
+            text(
+                1,
+                y + 2,
+                label,
+                if r.error { ERROR } else { DIM },
+                bg(r),
+                true,
+            );
+        }
+        if r.error {
+            fill(r.start - 6, y + 1, 2, r.h - 2, ERROR);
+        }
+        if r.insertion {
+            fill(r.end.min(313), y + r.h - 2, 6, 2, ERROR);
         }
         match r.deco {
             Deco::Heading => fill(10, y + r.h - 1, 301, 1, 0x39e7),
@@ -375,11 +492,20 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame) {
         if a.link {
             fill(a.x, y + r.h - 2, a.advance, 1, BLUE)
         }
+        if a.error {
+            for x in a.x..a.x + a.advance {
+                fill(x, y + r.h - 1 - ((x >> 1) & 1), 1, 1, ERROR);
+            }
+        }
         if matches!(r.deco, Deco::Task(true)) {
             fill(a.x, y + r.h / 2, a.advance, 1, DIM)
         }
     }
     fill(cx, cursor.y - top + 14, 1, cursor.h - 2, 0xffff);
+    #[cfg(typescript)]
+    {
+        frame.caret = (cx, cursor.y - top + 13);
+    }
     // Avoid grow/shrink oscillation when moving across a long line.
     // At most 8192 preceding bytes and two 4096-byte windows contribute
     // glyphs, so even one visual row per byte fits in u16.

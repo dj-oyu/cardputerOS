@@ -1,10 +1,20 @@
+#[cfg(atlas)]
+#[path = "atlas.rs"]
+mod atlas;
+#[cfg(typescript)]
+#[path = "check.rs"]
+mod check;
 #[cfg(heap_profile)]
 #[path = "heap_profile.rs"]
 mod heap_profile;
 #[path = "layout.rs"]
 mod layout;
+#[path = "settings.rs"]
+mod settings;
 #[path = "storage.rs"]
 mod storage;
+#[path = "widgets.rs"]
+mod widgets;
 use super::*;
 use alloc::{boxed::Box, vec};
 use core::alloc::{GlobalAlloc, Layout};
@@ -24,6 +34,7 @@ extern "C" {
     fn cz_free(p: *mut u8);
     fn cz_zcode_panic() -> !;
     fn cz_zcode_wait(shift: *mut u8) -> i32;
+    #[cfg(not(atlas))]
     fn cz_zcode_text(x: i32, y: i32, p: *const u8, n: usize, fg: u16, bg: u16, tiny: i32) -> i32;
     fn cz_gfx_fill_rect(x: i32, y: i32, w: i32, h: i32, c: u16);
     fn cz_gfx_present();
@@ -31,7 +42,9 @@ extern "C" {
     pub(super) fn cz_yield();
     #[cfg(atlas)]
     fn cz_gfx_pixel(x: i32, y: i32, c: u16);
+    #[cfg(not(atlas))]
     fn cz_gfx_text_width_n(p: *const u8, n: usize, font: *const u8) -> i32;
+    #[cfg(not(atlas))]
     static cz_font_8x16: u8;
 }
 struct Heap;
@@ -64,16 +77,49 @@ const DIM: u16 = 0x94b2;
 const CODE: u16 = 0xfd93;
 const BAR: u16 = 0x0376;
 const ACTIVE: u16 = 0x29a7;
+const ERROR: u16 = 0xfacb;
 const GREEN: u16 = 0x670f;
 
 fn fill(x: i32, y: i32, w: i32, h: i32, c: u16) {
     unsafe { cz_gfx_fill_rect(x, y, w, h, c) }
 }
 fn text(x: i32, y: i32, s: &str, fg: u16, bg: u16, tiny: bool) -> i32 {
-    unsafe { cz_zcode_text(x, y, s.as_ptr(), s.len(), fg, bg, tiny as i32) }
+    #[cfg(atlas)]
+    {
+        // Center the same 12px code face in 8px labels and 16px rows.
+        let y = y + if tiny { -2 } else { 2 };
+        let mut pen = x;
+        for ch in s.chars() {
+            if pen >= 320 {
+                break;
+            }
+            atlas::label(ch, pen, y, fg, bg);
+            pen += atlas::advance(ch, 1);
+        }
+        pen
+    }
+    #[cfg(not(atlas))]
+    unsafe {
+        cz_zcode_text(x, y, s.as_ptr(), s.len(), fg, bg, tiny as i32)
+    }
 }
 fn width(s: &str) -> i32 {
-    unsafe { cz_gfx_text_width_n(s.as_ptr(), s.len(), &cz_font_8x16) }
+    #[cfg(atlas)]
+    {
+        s.chars().map(|ch| atlas::advance(ch, 1)).sum()
+    }
+    #[cfg(not(atlas))]
+    unsafe {
+        cz_gfx_text_width_n(s.as_ptr(), s.len(), &cz_font_8x16)
+    }
+}
+
+fn is_ts(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["ts", "tsx", "jsx"]
+            .iter()
+            .any(|s| ext.eq_ignore_ascii_case(s))
+    })
 }
 
 fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
@@ -82,7 +128,8 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
     let col = d.text.byte_to_char(d.at) - d.text.line_to_char(row);
 
     fill(0, 0, 320, 170, BG);
-    fill(0, 0, 320, 13, ACTIVE);
+    let ui = widgets::Ui::screen();
+    ui.rect(0, 0, 320, 13, ACTIVE);
     let title = if path.is_empty() {
         "Untitled"
     } else {
@@ -93,11 +140,11 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
     } else {
         206
     };
-    fill(0, 0, tab, 13, BG);
-    fill(0, 0, tab, 1, BLUE);
+    ui.rounded(0, 0, tab, 16, 3, BG);
+    ui.rect(2, 0, tab - 4, 1, BLUE);
     if title.is_ascii() {
         let offset = title.len().saturating_sub(30);
-        text(6, 3, &title[offset..], FG, BG, true);
+        ui.label(6, 3, &title[offset..], FG, BG);
     } else {
         let mut x = 4;
         for c in title.chars() {
@@ -108,18 +155,28 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
         }
     }
     if !d.text.is_instance(&e.saved) {
-        fill(tab - 12, 5, 4, 4, CODE)
+        ui.dot(tab - 10, 6, CODE)
     }
-    text(
+    ui.label(
         244,
         3,
-        if e.source { "SOURCE" } else { "PREVIEW" },
+        if is_ts(path) {
+            match path.rsplit('.').next() {
+                Some(s) if s.eq_ignore_ascii_case("tsx") => "TSX",
+                Some(s) if s.eq_ignore_ascii_case("jsx") => "JSX",
+                _ => "TYPESCRIPT",
+            }
+        } else if e.source {
+            "SOURCE"
+        } else {
+            "PREVIEW"
+        },
         BLUE,
         ACTIVE,
-        true,
     );
-    text(212, 3, e.ime.label(), GREEN, ACTIVE, true);
-    layout::document(e, row, frame);
+    ui.label(212, 3, e.ime.label(), GREEN, ACTIVE);
+    let diagnostic = is_ts(path) && msg.starts_with("TS") && !e.ime.pending();
+    layout::document(e, row, frame, is_ts(path), diagnostic);
     if e.ime.pending() {
         fill(0, 141, 320, 16, ACTIVE);
         fill(0, 141, 2, 16, BLUE);
@@ -130,16 +187,55 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
         }
         text(5, 141, tail, 0xffff, ACTIVE, false);
     }
-    fill(0, 157, 320, 13, BAR);
+    ui.rect(0, 157, 320, 13, BAR);
     frame.label.clear();
     let _ = if row >= 9999 || col >= 9999 {
         write!(frame.label, "{}:{}", row + 1, col + 1)
     } else {
         write!(frame.label, "Ln {}  Col {}", row + 1, col + 1)
     };
-    text(5, 160, &frame.label, 0xffff, BAR, true);
-    text(
-        116,
+    if diagnostic {
+        const PANEL: u16 = 0x2905;
+        ui.rect(0, 133, 320, 37, PANEL);
+        ui.rect(0, 133, 3, 37, ERROR);
+        let mut parts = msg.splitn(3, ' ');
+        let code = parts.next().unwrap_or("");
+        let location = parts.next().unwrap_or("");
+        let message = parts.next().unwrap_or("");
+        let (line, col) = location.split_once(':').unwrap_or(("?", "?"));
+        frame.label.clear();
+        let _ = write!(frame.label, "{}   Ln {}  Col {}", code, line, col);
+        ui.label(8, 136, &frame.label, ERROR, PANEL);
+        if frame.error.is_some() {
+            ui.label(242, 136, "^E Jump", 0xffff, PANEL);
+        }
+        let end = message.floor_char_boundary(50);
+        let split = if end < message.len() {
+            message[..end].rfind(' ').unwrap_or(end)
+        } else {
+            end
+        };
+        text(8, 147, &message[..split], 0xffff, PANEL, true);
+        let rest = message[split..].trim_start();
+        if rest.len() > 50 {
+            text(
+                8,
+                158,
+                &rest[..rest.floor_char_boundary(47)],
+                0xffff,
+                PANEL,
+                true,
+            );
+            text(290, 158, "...", 0xffff, PANEL, true);
+        } else {
+            text(8, 158, rest, 0xffff, PANEL, true);
+        }
+        unsafe { cz_gfx_present() }
+        return;
+    }
+    ui.label(5, 160, &frame.label, 0xffff, BAR);
+    ui.label(
+        111,
         160,
         if !msg.is_empty() {
             msg
@@ -147,13 +243,16 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
             "Space Convert  Enter OK  Esc"
         } else if !e.ime.label().is_empty() {
             "Shift Read  q Kana  l ASCII"
+        } else if is_ts(path) && cfg!(typescript) {
+            "Esc Menu  ^Enter Check  ^S Save"
         } else {
-            "^O Open  ^N New  ^S Save  ^F Find"
+            "Esc Menu   ^O Open   ^S Save"
         },
         0xffff,
         BAR,
-        true,
     );
+    #[cfg(typescript)]
+    frame.popup.draw(&ui, frame.caret, &mut frame.label);
     unsafe { cz_gfx_present() }
 }
 
@@ -198,6 +297,8 @@ fn blank() -> Draft {
 
 #[no_mangle]
 pub extern "C" fn cz_zcode_run() {
+    #[cfg(atlas)]
+    atlas::load_setting();
     #[cfg(heap_profile)]
     heap_profile::redraws();
     #[cfg(rope_bench)]
@@ -249,7 +350,8 @@ fn edit(draft: Draft, mut msg: &'static str) {
     let mut frame = layout::Frame::default();
     let mut query = String::new();
     let mut shift = 0u8;
-    let mut leaving = false;
+    #[cfg(typescript)]
+    let mut check = check::Checker::default();
     loop {
         if let Some(result) = file.finish(&mut e) {
             msg = result;
@@ -257,7 +359,23 @@ fn edit(draft: Draft, mut msg: &'static str) {
         if msg.is_empty() && file.busy() {
             msg = "Saving...";
         }
-        draw(&mut e, &file.path, msg, &mut frame);
+        #[cfg(typescript)]
+        check.sync(&file.path);
+        frame.error = None;
+        #[cfg(not(typescript))]
+        let status = msg;
+        #[cfg(typescript)]
+        let status = if msg.is_empty() && is_ts(&file.path) && !e.ime.pending() {
+            check.poll(&mut e, &mut file, &mut frame.popup);
+            if frame.popup.open() {
+                frame.popup.hint()
+            } else {
+                check.status(&mut frame.error)
+            }
+        } else {
+            msg
+        };
+        draw(&mut e, &file.path, status, &mut frame);
         let key = unsafe { cz_zcode_wait(&mut shift) };
         // Redraw wakes a blocked editor. A modal prompt or HOME can consume
         // that event too, so also collect before rendering and on resume.
@@ -265,8 +383,15 @@ fn edit(draft: Draft, mut msg: &'static str) {
         if key == -2 {
             continue;
         }
-        if key != -8 {
-            leaving = false
+        #[cfg(typescript)]
+        let completing = frame.popup.completing();
+        #[cfg(typescript)]
+        {
+            check.key();
+            if let Some(hint) = frame.popup.key(key, &mut e, &mut file) {
+                msg = hint;
+                continue;
+            }
         }
         if key < 0 && !matches!(key, -15 | -16 | -2) {
             e.group = Kind::Other;
@@ -285,6 +410,17 @@ fn edit(draft: Draft, mut msg: &'static str) {
             }
             ime::Action::Pass => {}
         }
+        let key = if key == -8 {
+            match settings::menu(!e.doc.text.is_instance(&e.saved)) {
+                settings::Choice::Back(note) => {
+                    msg = note;
+                    continue;
+                }
+                settings::Choice::Command(code) => code,
+            }
+        } else {
+            key
+        };
         let d = &mut e.doc;
         let at = d.at;
         if (-14..=-9).contains(&key) {
@@ -305,6 +441,35 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 }
                 return;
             }
+            #[cfg(typescript)]
+            -36..=-30 if is_ts(&file.path) => {
+                use check::Action::*;
+                msg = match key {
+                    -30 => check.start(d, Hover),
+                    -31 => check.start(d, Definition),
+                    -32 => check.start(d, References),
+                    -33 => check.start(d, Symbols),
+                    -34 => check.start(d, Complete),
+                    _ => check.next(d, key == -36),
+                }
+            }
+            -29 if is_ts(&file.path) => {
+                if let Some(span) = &frame.error {
+                    d.at = span.start;
+                    d.anchor = None;
+                }
+            }
+            -4 if is_ts(&file.path) => {
+                #[cfg(typescript)]
+                {
+                    msg = check.start(d, check::Action::Check);
+                }
+                #[cfg(not(typescript))]
+                {
+                    msg = "Build with CZ_TYPESCRIPT";
+                }
+            }
+            -3 | -21 | -22 if is_ts(&file.path) => msg = "Markdown only",
             -3 => e.source = !e.source,
             -4 => e.toggle(),
             -5 | -6 => e.history(key == -6),
@@ -348,13 +513,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
                     "Not found"
                 };
             }
-            -8 => {
-                if leaving || d.text.is_instance(&e.saved) {
-                    return;
-                }
-                leaving = true;
-                msg = "Esc again: discard   Ctrl+S Save"
-            }
+            -8 => return,
             -9 | -10 => d.vertical(key == -10),
             -11 => d.at = d.prev(),
             -12 => d.at = d.next(),
@@ -380,6 +539,11 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 if let Some(c) = char::from_u32(key as u32) {
                     if !e.insert(c) {
                         msg = "1 MiB limit"
+                    } else {
+                        #[cfg(typescript)]
+                        if is_ts(&file.path) {
+                            check.typing(&e.doc, c, completing);
+                        }
                     }
                 }
             }

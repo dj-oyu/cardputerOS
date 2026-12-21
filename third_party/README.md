@@ -2,6 +2,8 @@
 
 | Name | Version | URL | License | Added by |
 |---|---|---|---|---|
+| QuickJS-NG core (optional, threadless, allocator and cooperative parser hooks in lib/typescript/build.py) | rquickjs-sys 0.14.0 | https://crates.io/crates/rquickjs-sys/0.14.0 | MIT (LICENSE extracted with sources) | TypeScript host |
+| TypeScript compiler and ES5 declarations (SD package only) | 5.9.3 | https://www.npmjs.com/package/typescript/v/5.9.3 | Apache-2.0 (LICENSE.txt and ThirdPartyNoticeText.txt included on card) | TypeScript |
 | Ropey (optional zcode build) | 1.6.1 | https://crates.io/crates/ropey/1.6.1 | MIT (LICENSE.md extracted with sources) | zcode |
 | smallvec | 1.16.5 | https://crates.io/crates/smallvec/1.16.5 | MIT (LICENSE-MIT extracted with sources) | zcode |
 | str_indices | 0.4.4 | https://crates.io/crates/str_indices/0.4.4 | MIT (LICENSE-MIT extracted with sources) | zcode |

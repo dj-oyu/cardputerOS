@@ -10,6 +10,73 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
 
+## TypeScript on SD
+
+The optional `CZ_TYPESCRIPT` build links the QuickJS-NG execution core and
+a worker that loads trusted tools from `/sd/tools/typescript/` on request.
+The compiler, declaration library, `ui.d.ts`, `service.js` and `driver.js` live entirely on
+the card. Replace them together and restart zcode to update the tool without
+relinking the OS. Scripts use a JS context with no native module loader,
+file APIs or network bindings. Use trusted card images.
+
+Prepare the build inputs on the host. The scripts verify pinned SHA-256
+digests. `CZ_TS_DEPS` can point at another directory containing `q.crate`.
+The editor also needs the Rust dependencies described below.
+
+```sh
+mkdir -p build/ts
+curl -fL https://static.crates.io/crates/rquickjs-sys/rquickjs-sys-0.14.0.crate -o build/ts/q.crate
+python3 tools/build.py -B build/ts -j3 --strict -D CZ_ZCODE -D CZ_IME_SKK -D CZ_TYPESCRIPT
+curl -fL https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o build/ts/ts.tgz
+python3 lib/typescript/pack.py build/ts/ts.tgz build/ts/tools/typescript
+python3 tools/mkimage.py --emu --no-music --no-firmware -B build/ts \
+    --extra build/ts/tools/typescript=tools/typescript -o build/ts/dev.img
+python3 tests/integration/typescript.py -B build/ts --editor
+python3 tests/integration/typescript_sd.py -B build/ts
+node tests/host/zcode/service.cjs build/ts/tools/typescript
+python3 tests/integration/zcode_service.py -B build/ts
+python3 tests/integration/zcode_service_stale.py -B build/ts
+python3 tests/integration/zcode_workspace.py -B build/ts
+python3 tests/integration/zcode_tsx.py -B build/ts
+```
+
+The driver checks one UTF-8 source file up to 1 MiB with strict type checking,
+ES2022 output, ES modules and `lib.es5.d.ts` declarations. The CLI creates a
+fresh context. The editor calls the TypeScript Language Service directly,
+without an LSP transport or Node runtime. It retains a worker and snapshots
+through successive queries, releasing them on exit or after 60 s of inactivity.
+After a cold load, completion reuses the current directory snapshot. Other
+queries refresh it. The scan examines at most 512 entries and loads up to
+32 neighboring `.ts`, `.tsx` or `.jsx` files totaling 2 MiB, with a 1 MiB per-file limit.
+Nested projects, npm packages and tsconfig are outside this scope. The UI
+limits each result list to 64 items. Completion sorting uses a code-unit
+comparator on engines without Intl.Collator. Each worker gets
+a 2 MiB stack, a 128 MiB JS allocation limit and a 90 s cooperative deadline.
+SD reads yield every 32 KiB. Parser and interpreter checkpoints yield when
+their time slice expires. These are cooperative limits, not hard deadlines.
+The editor sends a shared Rope snapshot and takes the result on redraw only
+if the version still matches. The SD service returns each diagnostic's
+UTF-16 start and length. Ropey maps both boundaries to UTF-8 byte positions
+before the renderer marks the selected diagnostic across wrapped rows.
+The tab, status and diagnostic bars and cursor-adjacent popups share the
+ShapoGFX screen context with the text renderer. The editor keeps its glyph
+metrics and Japanese font fallback. Only the foreground editor presents.
+See [controls](../USAGE.md#typescript).
+
+### JSX and native preview roadmap
+
+The SD compiler and editor share the `UI.createElement` and `UI.Fragment`
+factories and component signatures from `ui.d.ts`. JSX emits without a React
+dependency. Only editing, type checking and JS emission are implemented.
+
+The next stage uses a separate QuickJS runtime for user code, with bounded
+execution, a native widget tree, layout and key handling. Share the ShapoGFX
+renderer between app execution and a reusable offscreen preview surface.
+Only the foreground editor should composite a matching preview version.
+Keep the previous successful frame when compilation fails, and release the
+preview on HOME. Test a counter, stale results, cancellation and repeated
+open/close cycles under QEMU before adding automatic refresh.
+
 ## Shared SKK input (optional, QEMU)
 
 Install the Rust `aarch64-unknown-none` target. The standalone build uses
@@ -134,7 +201,13 @@ the resulting test kernel local. Rebuild the pack when changing fonts.
 ```sh
 python3 apps/zcode/fontpack.py /path/to/cardputer-zero-apps/zcode build/zcode/font.bin
 ZCODE_FONT=build/zcode/font.bin python3 tools/build.py -B build/zcode -j3 --strict -D CZ_ZCODE
+python3 tests/integration/zcode_fonts.py -B build/zcode
 ```
+
+With this pack, zcode's Settings page stores the editor-only choice in
+`zcode.font_aa`. Smooth uses the atlas. Bitmap draws the OS 6×8 and Japanese
+12×13 bitmaps at native resolution in 13-pixel rows, including the samples
+and editor labels. Both measurement and painting use the selected font.
 
 For Japanese conversion, prepare an optional local dictionary from an EUC-JP
 SKK file. Keep the generated dictionary and card outside version control. The

@@ -15,6 +15,8 @@ if "-DCZ_ZCODE" not in flags:
 # the assembler track the generated file without changing the kernel linker.
 asm = out / "editor.s"
 atlas = []
+if "-DCZ_TYPESCRIPT" in flags:
+    atlas.extend(["--cfg", "typescript"])
 if "-DCZ_IME_SKK" in flags:
     atlas.extend(["--cfg", "shared_ime"])
 if os.environ.get("ZCODE_HEAP_PROFILE") == "1":

@@ -1,6 +1,15 @@
 use super::*;
 use alloc::format;
 
+#[cfg(any(typescript, test))]
+pub(super) fn ts_range(text: &Rope, [start, length]: [u32; 2]) -> Option<core::ops::Range<usize>> {
+    let byte = |u: u32| {
+        let ch = text.try_utf16_cu_to_char(u as usize).ok()?;
+        Some(text.char_to_byte(ch))
+    };
+    Some(byte(start)?..byte(start.checked_add(length)?)?)
+}
+
 #[derive(Default, Clone, Copy)]
 pub(super) struct Encoding {
     bom: bool,
@@ -183,9 +192,13 @@ pub(super) fn new_path(input: &str) -> Result<String, &'static str> {
     let leaf = input.rsplit('/').next().unwrap();
     if let Some((stem, ext)) = leaf.rsplit_once('.') {
         if stem.is_empty()
-            || !(ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+            || !(ext.eq_ignore_ascii_case("md")
+                || ext.eq_ignore_ascii_case("markdown")
+                || ext.eq_ignore_ascii_case("ts")
+                || ext.eq_ignore_ascii_case("tsx")
+                || ext.eq_ignore_ascii_case("jsx"))
         {
-            return Err("Use .md or .markdown");
+            return Err("Use .md, .markdown, .ts, .tsx or .jsx");
         }
     } else {
         path.push_str(".md")
@@ -260,6 +273,15 @@ impl Doc {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ts_offsets_are_utf16_units() {
+        let text = Rope::from_str("日本😀\nlet 名前 = 0");
+        let span = ts_range(&text, [9, 2]).unwrap();
+        assert_eq!(text.byte_slice(span), "名前");
+        assert_eq!(ts_range(&text, [4, 0]), Some(10..10));
+        assert_eq!(ts_range(&text, [u32::MAX, 0]), None);
+        assert_eq!(ts_range(&text, [1, u32::MAX]), None);
+    }
     use super::*;
     #[test]
     fn backwards_selection_skips_the_selected_match() {
@@ -328,6 +350,9 @@ mod tests {
     #[test]
     fn relative_paths() {
         assert_eq!(new_path("notes/買い物").unwrap(), "/sd/notes/買い物.md");
+        assert_eq!(new_path("src/test.TS").unwrap(), "/sd/src/test.TS");
+        assert_eq!(new_path("src/App.TSX").unwrap(), "/sd/src/App.TSX");
+        assert_eq!(new_path("view.jsx").unwrap(), "/sd/view.jsx");
         assert_eq!(new_path("todo.MD").unwrap(), "/sd/todo.MD");
         for path in [
             "/sd/a", "../x", "a//b", "a/..", "foo.txt", "a\\b", "x. ", ".md", "x:y", "",

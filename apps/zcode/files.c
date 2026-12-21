@@ -25,10 +25,11 @@ static int compare_names(const void *a, const void *b)
     return xd == yd ? strcasecmp(x, y) : yd - xd;
 }
 
-static bool markdown(const char *name)
+static bool editable(const char *name)
 {
     const char *ext = strrchr(name, '.');
-    return ext && (!strcasecmp(ext, ".md") || !strcasecmp(ext, ".markdown"));
+    return ext && (!strcasecmp(ext, ".md") || !strcasecmp(ext, ".markdown") ||
+                   !strcasecmp(ext, ".ts") || !strcasecmp(ext, ".tsx") || !strcasecmp(ext, ".jsx"));
 }
 
 static int choose_entry(const char *dir, char *name)
@@ -47,7 +48,7 @@ static int choose_entry(const char *dir, char *name)
     int r;
     while ((r = cz_readdir(d, &ent)) > 0) {
         if (!strcmp(ent.name, ".") || !strcmp(ent.name, "..")) continue;
-        if (!ent.is_dir && !markdown(ent.name)) continue;
+        if (!ent.is_dir && !editable(ent.name)) continue;
         if (count - first >= MAX_ITEMS) {
             r = -2;
             break;
