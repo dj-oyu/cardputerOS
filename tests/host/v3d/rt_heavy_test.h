@@ -236,8 +236,18 @@ static u32 rth_model(const u32 *u, float sx, float sy)
                 const float fx = rth_f(F, 0), fz = rth_f(F, 1);
                 const float ux = P.x - rth_f(F, 2), uz = P.z - rth_f(F, 3), off = rth_f(F, 4);
                 const float along = ux * fx + uz * fz, across = uz * fx - ux * fz;
-                const float s1 = rth_ripple(along * 1.7f + wave) * -RTH_WAVE_AMP;
-                const float s2 = rth_ripple((across * 3.4f + along * 0.6f) - wave * 0.8f) * -RTH_WAVE_AMP2;
+                float s1 = rth_ripple(along * 1.7f + wave) * -RTH_WAVE_AMP;
+                float s2 = rth_ripple((across * 5.0f + along * 0.25f) - wave * 0.5f) * -RTH_WAVE_AMP2;
+                {
+                    static const float ka[2] = { 4.1f, 3.3f }, kc[2] = { 2.3f, -3.9f }, kw[2] = { 2.6f, 1.9f };
+                    static const float da[2] = { 0.87f, 0.65f }, dc[2] = { 0.49f, -0.76f };
+                    for (int k = 0; k < 2; k++) {
+                        const float s = rth_ripple((along * ka[k] + across * kc[k]) + wave * kw[k]) *
+                                        (k ? -RTH_CHOP_AMP2 : -RTH_CHOP_AMP);
+                        s1 = s1 + s * da[k];
+                        s2 = s2 + s * dc[k];
+                    }
+                }
                 float nx = s1 * fx - s2 * fz;
                 float nz = s1 * fz + s2 * fx;
                 foam = 0.0f;

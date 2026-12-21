@@ -183,6 +183,13 @@ typedef struct {
     bool  no_branch;
     bool  dummy_fs;
     bool  minimal_rcl;
+    /* panel_order: write RGB565 in the ST7789's byte order (high byte first,
+     * i.e. each halfword byte-swapped in memory), so out_rgb565 can go to the
+     * panel's SPI as it is.  The Gouraud shader only (NV and GL paths); the
+     * tile store then does not dither, and clear_rgb565 stays a plain
+     * RGB565 value. */
+    bool  panel_order;
+    bool  no_dither;               /* store 565 without dithering (debug) */
     /* The GL path: when draws is set, verts / count / mode / depth_test /
      * cull_back are ignored and the frame is these draws (vertices from
      * cz_v3d_gl_vertex_buffer(), Gouraud fragment shader). */
@@ -252,6 +259,19 @@ const u64 *cz_v3d_gl_code(u32 which, u32 *words_out);   /* 0 CS, 1 VS lit, 2 VS 
  * register, reach the tile allocation memory, and reach the control lists and
  * the shader record we emitted for the last frame. */
 u32  cz_v3d_hw_read(u32 off);
+void cz_v3d_hw_write(u32 off, u32 val);   /* bring-up experiments only */
+/* What a DMA chain needs to run the last submitted frame again on its own
+ * (drivers/vc/v3d_dma_chain.c): control lists and overflow pool as V3D bus
+ * addresses, and draw 0's uniform stream (GL frames only, else NULL). */
+typedef struct {
+    u32  bcl, bcl_end, rcl, rcl_end;
+    u32  binpool, binpool_bytes;
+    u32 *unif;
+    u32  unif_words;          /* room for the stream (V3D_GL_UNIF_WORDS) */
+} cz_v3d_replay_t;
+int cz_v3d_replay_info(cz_v3d_replay_t *r);
+int cz_v3d_reset(void);     /* V3D off and on through the firmware, registers set up again */
+u32 cz_v3d_gl_build_uniforms(const cz_v3d_gl_draw_t *d, u32 *u);   /* words */
 const u8 *cz_v3d_tile_memory(u32 *len_out, u32 *alloc_off_out);
 const u8 *cz_v3d_shader_record(u32 *len_out);
 const u8 *cz_v3d_bcl_bytes(u32 *len_out);

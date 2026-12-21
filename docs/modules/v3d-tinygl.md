@@ -111,8 +111,10 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   Fresnel, total internal reflection, tint); a rippled water surface (index 1.33) bends the floor and
   absorbs per channel with depth; every ray segment is ray-marched through fog, each step tested against
   every sphere for light shafts. The fog is a density field the wind carries (`CZ_V3D_RTH_U_WIND_*`).
-  The water runs fast (`FLOW_VX/VZ`, `TIME`): a swell along the current, fine streaks across it, and
-  behind every sphere that breaks the surface a wake of vortices with foam. Its uniforms
+  The water is a fast, murky green river (`FLOW_VX/VZ`, `TIME`): a swell along the current, long
+  streaks drawn out along it, two short waves at angles to it that run faster than the current and
+  break the pattern up, and behind every sphere that breaks the surface a wake of vortices with foam.
+  The bench sets the fog to 0.16 in the air and 3.2 under water, so the floor fades with depth. Its uniforms
   (`CZ_V3D_RTH_U_*`) hold a sphere table that the shader re-reads by writing the uniforms address.
 - **What the driver derives** (`v3d_rth_derive`, before every frame), so any scene written against the
   uniforms gets it without help: the stream's own bus address (word 0); the sun's frame and a
@@ -174,6 +176,56 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   frame); rolled to 1001 words, 17% (347K); at 949 words with the skips, 15% (272K). The per-bounce
   code (about 800 words) is still larger than the cache. It writes
   `build/v3d-host/host/rt_heavy.ppm`.
+- **Panel byte order** (`frame.panel_order`): the ST7789 takes RGB565 high byte first, so a frame
+  normally needs a byte swap before SPI. With `panel_order` the Gouraud fragment shader
+  (`v3d_fs_gouraud_panel_build`, 51 words instead of 17, NV and GL paths) writes colours whose 565
+  store, read as little-endian halfwords, is already swapped: from the packed word it forms
+  v = r5<<11 | g6<<5 | b5, swaps it to s, and writes s's fields as the R, G and B channels, each with
+  its top bits repeated below. The tile store then does not dither (format 2), and the clear colour
+  is swapped the same way. The undithered store does not truncate: measured with `v3d storetest`,
+  it rounds as (X - X/32 + 4) / 8 and (X - X/64 + 2) / 4, so a plain `x << 3` came out one step low
+  near the top (248 -> 30), which after the swap is a large error; repeating the top bits gives the
+  value back exactly under both that rule and truncation. The host suite runs both shaders on the QPU
+  model over all 65536 colours; `v3d panelcheck` draws the same frame both ways on the device:
+  no pixel differs by more than the plain store's dither (one step).
+- **Frames with no CPU** (`v3d dmaloop [s] [nocull|dry|dump|bars|one|swap]`, `drivers/vc/v3d_dma_chain.c`):
+  after one ordinary frame builds the control lists, a ring of DMA control blocks on one channel
+  runs the V3D and the panel by itself. Per frame it clears BFC/RFC, flushes
+  the V3D caches, hands over the overflow pool, starts binning, waits for BFC, starts rendering,
+  waits for RFC, copies the next pose's uniforms from a 256-row table (row = frame counter), counts
+  the frame, sends RAMWR (DC low) and the frame through SPI (DC high) in two parts, waiting for SPI
+  DONE after each. The V3D writes panel byte order (above), so nothing is copied; a second channel
+  drains the SPI RX FIFO for ever. `swap` renders plain RGB565 instead and starts a third channel
+  (by writing its CONBLK_AD and CS) that swaps the bytes into a staging buffer with 2D DMA in 8
+  parts, writing a progress byte after each, each part going to SPI as soon as it is swapped.
+  With a second free full channel the swap is split in two (low and high bytes); this device has
+  only one, so `one` and the default behave the same here. A wait is a branch in the style of the RP2040 "DMA machine": a block copies a
+  status byte into byte 1 of the next block's source address, which then reads that row of a
+  64 KiB table of control-block addresses ("go on" or "retry"); a retry is one word into the PWM
+  FIFO (DREQ 5, 20 kHz), so polling costs one bus read every 50 us. The panel driver steps aside
+  (`cz_st7789_raw_begin/end`) and the SPI driver lends the bus (`cz_spi_lease`). On the device a
+  spinning lit cube runs at 47.4 fps with the CPU 99.9% idle and the same IRQ and timer counts as
+  sleeping (`dry`); 43.8 fps with `swap` (27.8 with the swap before the transfer), every swapped
+  byte checked. Alone the swap takes 15 ms (one byte per DMA beat) and the SPI transfer about 14 ms.
+  Without the swap a frame is binning + rendering (about 7 ms) and then SPI, one after the other;
+  rendering the next frame into a second buffer during SPI would bring it to the SPI rate (about
+  69 fps), which needs two render lists. `bars` sends the `lcd test` colour bars
+  through the same chain to compare the panel's colours. Building blocks and their
+  measurements: `v3d dmaprobe 1..6`. Pitfalls found on the way: with `CZ_DMA_TI_TDMODE`, YLENGTH n
+  moves n + 1 rows (it overran a buffer and hung the device); the PWM block takes a register write
+  only after a short pause.
+- **ERRSTAT**: bit 12 (VCDI, "VCD idle") is always set and is a state, not an error. Bits 13 and 14
+  (VCMRE / VCMBE, the vertex cache manager in the render and the binning pass) are set by frames
+  whose tiles use more vertices than the vertex cache holds: on the device from about 18
+  screen-sized triangles or about 41 small ones (`v3dbench stress N`, `v3d reset` / `v3d err`
+  between runs), not by single small frames. The NV path sets 13, the GL path both (its coordinate
+  shader runs in the binner). The hardware fetches the vertices again and the image is right:
+  `v3d vcmtest N` draws N large flat triangles and checks every pixel against a CPU coverage test,
+  and finds none wrong up to 120. VPACNTL (the VPM allocator limits) and a PRIMITIVE_LIST_FORMAT
+  packet in the bin list do not change it. So the driver treats 12 to 14 as status and logs only
+  other bits, once each when first seen (it used to warn after every frame, 500 lines a second in
+  the bench, which filled the log and twice hung the console). `v3d rd/wr <off> [val]` read and
+  write a V3D register for bring-up.
 - **On the device**: `tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d [--update IMG]`
   runs info, tri, the bench, three scene screenshots and the firmware mailbox check over one
   connection in about 16 s (about 50 s more with the install).

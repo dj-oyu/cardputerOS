@@ -232,8 +232,8 @@ static int submit_rt_heavy_frame(u16 *out_rgb565, float angle, float dist)
     u[CZ_V3D_RTH_U_INVS] = f32_to_u32(1.0f / (float)ns);
     u[CZ_V3D_RTH_U_WAVE] = f32_to_u32(rad * 0.6f);
     u[CZ_V3D_RTH_U_FOG_STEPS] = f32_to_u32((float)g_rth_fog);
-    u[CZ_V3D_RTH_U_FOG_AIR] = f32_to_u32(0.07f);
-    u[CZ_V3D_RTH_U_FOG_WATER] = f32_to_u32(0.80f);
+    u[CZ_V3D_RTH_U_FOG_AIR] = f32_to_u32(0.16f);      /* thick enough for shafts */
+    u[CZ_V3D_RTH_U_FOG_WATER] = f32_to_u32(3.20f);    /* a murky river            */
     /* motion: the wind carries the fog banks, the current the ripples */
     u[CZ_V3D_RTH_U_WIND_X] = f32_to_u32(rad * 0.9f);
     u[CZ_V3D_RTH_U_WIND_Z] = f32_to_u32(rad * -0.35f);

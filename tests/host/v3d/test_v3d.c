@@ -411,6 +411,61 @@ static void test_shader(void)
     CHECK(wcolor == QPU_W_TLB_COLOR_ALL, "colour write goes to tlbc (%u)", wcolor);
 }
 
+/* The panel-order Gouraud shader against the plain one: for every RGB565
+ * colour, the plain shader's packed word stored as 565 and byte-swapped must
+ * equal what the panel shader's word stores to, with a store that truncates
+ * 8 -> 5/6 bits and with the device's undithered store, which rounds as
+ * (X - X/32 + 4) / 8 and (X - X/64 + 2) / 4 (measured: `v3d storetest`). */
+static u16 store565_trunc(u32 w)
+{
+    return (u16)(((w & 0xf8u) << 8) | (((w >> 10) & 63u) << 5) | ((w >> 19) & 31u));
+}
+
+static u16 store565_hw(u32 w)
+{
+    const u32 r = w & 255u, g = (w >> 8) & 255u, b = (w >> 16) & 255u;
+    return (u16)(((r - (r >> 5) + 4u) >> 3) << 11 | ((g - (g >> 6) + 2u) >> 2) << 5 |
+                 ((b - (b >> 5) + 4u) >> 3));
+}
+
+static void test_shader_panel_order(void)
+{
+    static u64 plain[V3D_FS_GOURAUD_WORDS], panel[V3D_FS_GOURAUD_PANEL_WORDS];
+    const u32 np = v3d_fs_gouraud_build(plain);
+    const u32 nq = v3d_fs_gouraud_panel_build(panel);
+    CHECK(nq == V3D_FS_GOURAUD_PANEL_WORDS, "panel shader is %u words", nq);
+    CHECK(((panel[nq - 3u] >> 60) & 0xfu) == QPU_SIG_PROG_END, "panel shader ends with thrend");
+    u32 bad_t = 0, bad_r = 0, bad_plain = 0, runs = 0;
+    for (u32 c0 = 0; c0 < 65536u; c0 += 16u) {
+        qsim_t a, b;
+        memset(&a, 0, sizeof(a));
+        for (int l = 0; l < 16; l++) {
+            const u32 c = c0 + (u32)l;
+            a.vary[0][l] = (float)(c >> 11) / 31.0f;
+            a.vary[1][l] = (float)((c >> 5) & 63u) / 63.0f;
+            a.vary[2][l] = (float)(c & 31u) / 31.0f;
+        }
+        b = a;
+        a.code = plain; a.words = np;
+        b.code = panel; b.words = nq;
+        if (qsim_run(&a, 1000) != 0 || qsim_run(&b, 1000) != 0 || a.color_writes != 1 || b.color_writes != 1) {
+            CHECK(0, "panel shader on the QPU model: %s%s", a.err, b.err);
+            return;
+        }
+        runs++;
+        for (int l = 0; l < 16; l++) {
+            const u16 v = store565_trunc(a.color[l]);
+            const u16 want = (u16)((v >> 8) | (v << 8));
+            bad_plain += v != (u16)(c0 + (u32)l);
+            bad_t += store565_trunc(b.color[l]) != want;
+            bad_r += store565_hw(b.color[l]) != want;
+        }
+    }
+    CHECK(runs == 4096u && bad_plain == 0u, "plain shader stores every colour as given (%u off)", bad_plain);
+    CHECK(bad_t == 0u, "panel shader, truncating store: %u of 65536 colours wrong", bad_t);
+    CHECK(bad_r == 0u, "panel shader, the device's store: %u of 65536 colours wrong", bad_r);
+}
+
 /* ---- TinyGL Option A ----------------------------------------------------- */
 static void test_tinygl(void)
 {
@@ -864,6 +919,7 @@ int main(int argc, char **argv)
     test_frame_lists();
     test_timeout();
     test_shader();
+    test_shader_panel_order();
     test_semaphore_opt_in();
     test_tinygl();
     test_raytrace_shader();

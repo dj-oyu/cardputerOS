@@ -233,8 +233,10 @@ static inline void qx_dot3(qpu_asm_t *a, int dst, int x1, int y1, int z1, int x2
 #define RTH_EPS        0.03125f   /* ray offset off a surface                  */
 #define RTH_FOG_MAX    20.0f      /* fog is marched over at most this distance */
 #define RTH_WATER_IOR  1.33f
-#define RTH_WAVE_AMP   0.30f     /* swell along the current                 */
-#define RTH_WAVE_AMP2  0.22f     /* fine streaks across it                  */
+#define RTH_WAVE_AMP   0.42f     /* swell along the current                 */
+#define RTH_WAVE_AMP2  0.30f     /* long streaks, drawn out along it        */
+#define RTH_CHOP_AMP   0.20f     /* two short waves at angles, faster than  */
+#define RTH_CHOP_AMP2  0.16f     /* the current: a river's broken surface   */
 #define RTH_WAKE_AMP   1.40f     /* the turbulence behind an obstacle       */
 #define RTH_HIT_FLOOR  1.0f
 #define RTH_HIT_SPHERE 2.0f
@@ -244,9 +246,9 @@ static const float rth_sky_base[3]  = { 0.50f, 0.66f, 0.88f };
 static const float rth_sky_slope[3] = { -0.44f, -0.50f, -0.52f };
 static const float rth_sun_col[3]   = { 1.0f, 0.9f, 0.5f };
 static const float rth_fog_air[3]   = { 1.00f, 0.92f, 0.78f };   /* in-scatter colour */
-static const float rth_fog_water[3] = { 0.20f, 0.55f, 0.62f };
+static const float rth_fog_water[3] = { 0.16f, 0.38f, 0.30f };   /* green river water */
 static const float rth_absorb[3]    = { 1.60f, 0.55f, 0.35f };   /* x water sigma     */
-static const float rth_water_tint[3] = { 0.94f, 0.98f, 1.00f };
+static const float rth_water_tint[3] = { 0.88f, 0.96f, 0.90f };
 static const float rth_chk0[3]      = { 0.90f, 0.88f, 0.80f };
 static const float rth_chk1[3]      = { 0.18f, 0.22f, 0.30f };
 
@@ -895,17 +897,40 @@ static inline u32 v3d_fs_rt_heavy_emit(u64 *dst, u32 nsph, u32 nwake)
     qx_ripple(a);
     QX_LDF(QR_R1, -RTH_WAVE_AMP);
     QX_MUL(H_T1, QR_R0, QR_R1);                 /* slope along            */
-    QX_LDF(QR_R1, 3.4f);
+    QX_LDF(QR_R1, 5.0f);
     QX_MUL(QR_R0, H_SC_Y, QR_R1);
-    QX_LDF(QR_R1, 0.6f);
+    QX_LDF(QR_R1, 0.25f);
     QX_MUL(QR_R1, H_SC_X, QR_R1);
     QX_A(FADD, QR_R0, QR_R0, QR_R1);
-    QX_LDF(QR_R1, 0.8f);
+    QX_LDF(QR_R1, 0.5f);
     QX_MUL(QR_R1, H_WAVE, QR_R1);
     QX_A(FSUB, QR_R0, QR_R0, QR_R1);
     qx_ripple(a);
     QX_LDF(QR_R1, -RTH_WAVE_AMP2);
     QX_MUL(H_T2, QR_R0, QR_R1);                 /* slope across           */
+    /* chop: two short waves at angles to the current, running faster than
+     * it, break the regular pattern up (slopes along their own direction) */
+    for (int k = 0; k < 2; k++) {
+        static const float ka[2] = { 4.1f, 3.3f }, kc[2] = { 2.3f, -3.9f }, kw[2] = { 2.6f, 1.9f };
+        static const float da[2] = { 0.87f, 0.65f }, dc[2] = { 0.49f, -0.76f };
+        QX_LDF(QR_R1, ka[k]);
+        QX_MUL(QR_R0, H_SC_X, QR_R1);
+        QX_LDF(QR_R1, kc[k]);
+        QX_MUL(QR_R1, H_SC_Y, QR_R1);
+        QX_A(FADD, QR_R0, QR_R0, QR_R1);
+        QX_LDF(QR_R1, kw[k]);
+        QX_MUL(QR_R1, H_WAVE, QR_R1);
+        QX_A(FADD, QR_R0, QR_R0, QR_R1);
+        qx_ripple(a);
+        QX_LDF(QR_R1, k ? -RTH_CHOP_AMP2 : -RTH_CHOP_AMP);
+        QX_MUL(QR_R2, QR_R0, QR_R1);
+        QX_LDF(QR_R1, da[k]);
+        QX_MUL(QR_R1, QR_R2, QR_R1);
+        QX_A(FADD, H_T1, H_T1, QR_R1);
+        QX_LDF(QR_R1, dc[k]);
+        QX_MUL(QR_R1, QR_R2, QR_R1);
+        QX_A(FADD, H_T2, H_T2, QR_R1);
+    }
     QX_MUL(QR_R0, H_T1, H_FX);
     QX_MUL(QR_R1, H_T2, H_FZ);
     QX_A(FSUB, H_OC_X, QR_R0, QR_R1);           /* n.x                    */

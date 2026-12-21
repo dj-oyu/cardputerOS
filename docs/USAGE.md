@@ -238,6 +238,8 @@ v3dbench heavy 8 2 6 8  # scene 6 load: spheres, samples/pixel, bounces, fog ste
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
 v3dbench stress 15000 30  # n lit particles (size/1000): CPU, bin and render time per frame
 v3dbench path cpu         # TinyGL's vertex work on the CPU (qpu, the default: on the QPUs)
+v3d dmaloop 10            # 10 s of a spinning cube drawn and sent to the LCD by DMA alone
+v3d panelcheck            # the V3D writing the LCD's byte order, checked against plain RGB565
 ```
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use

@@ -34,3 +34,9 @@ v3dbench scene 6 40
 v3d perf
 @expect icache misses +\d
 v3d perf off
+# the panel-byte-order shader against plain RGB565, and the vertex-cache frames
+v3d panelcheck
+@expect 0 worse
+v3d reset
+v3d vcmtest 80
+@expect 0 wrong

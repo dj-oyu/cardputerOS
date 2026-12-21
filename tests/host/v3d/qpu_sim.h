@@ -255,6 +255,7 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 case 8: r.f = (float)x.i; break;
                 case 12: r.u = x.u + y.u; add_float = 0; break;
                 case 13: r.u = x.u - y.u; add_float = 0; break;
+                case 14: r.u = x.u >> (y.u & 31u); add_float = 0; break;
                 case 17: r.u = x.u << (y.u & 31u); add_float = 0; break;
                 case 20: r.u = x.u & y.u; add_float = 0; break;
                 case 21: r.u = x.u | y.u; add_float = 0; break;

@@ -10,6 +10,12 @@
 #include <cz/board.h>
 #include <string.h>
 #include <stdlib.h>
+int cz_v3d_dma_probe(cz_tty_t *tty, int step, int arg);
+int cz_v3d_vcm_test(cz_tty_t *tty, int n);
+int cz_v3d_panel_check(cz_tty_t *tty);
+int cz_v3d_store_test(cz_tty_t *tty);
+int cz_v3d_dma_loop(cz_tty_t *tty, int seconds, bool no_cull, bool dry, bool dump, bool bars,
+                    bool single_swap, bool swap);
 
 #define TRI_W 320
 #define TRI_H 158
@@ -309,6 +315,42 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "v3d rtstop %s: %d words\n", argv[2], n);
         return n > 0 ? 0 : 1;
     }
+    if (!strcmp(sub, "reset")) {
+        const int r = cz_v3d_reset();
+        cz_tty_printf(tty, "v3d reset: %d, ERRSTAT 0x%x\n", r, cz_v3d_hw_read(0xf20u));
+        return r < 0;
+    }
+    if (!strcmp(sub, "rd") && argc > 2) {        /* bring-up: read a register */
+        const u32 off = (u32)strtoul(argv[2], NULL, 0);
+        cz_tty_printf(tty, "V3D[0x%03x] = 0x%08x\n", off, cz_v3d_hw_read(off));
+        return 0;
+    }
+    if (!strcmp(sub, "wr") && argc > 3) {        /* bring-up: write a register */
+        const u32 off = (u32)strtoul(argv[2], NULL, 0), v = (u32)strtoul(argv[3], NULL, 0);
+        cz_v3d_hw_write(off, v);
+        cz_tty_printf(tty, "V3D[0x%03x] = 0x%08x (wrote 0x%x)\n", off, cz_v3d_hw_read(off), v);
+        return 0;
+    }
+    if (!strcmp(sub, "storetest"))
+        return cz_v3d_store_test(tty);
+    if (!strcmp(sub, "panelcheck"))
+        return cz_v3d_panel_check(tty);
+    if (!strcmp(sub, "vcmtest"))
+        return cz_v3d_vcm_test(tty, argc > 2 ? atoi(argv[2]) : 40);
+    if (!strcmp(sub, "err")) {
+        cz_tty_printf(tty, "ERRSTAT 0x%x\n", cz_v3d_hw_read(0xf20u));
+        return 0;
+    }
+    if (!strcmp(sub, "dmaloop"))
+        return cz_v3d_dma_loop(tty, argc > 2 ? atoi(argv[2]) : 5,
+                               argc > 3 && !strcmp(argv[3], "nocull"),
+                               argc > 3 && !strcmp(argv[3], "dry"),
+                               argc > 3 && !strcmp(argv[3], "dump"),
+                               argc > 3 && !strcmp(argv[3], "bars"),
+                               argc > 3 && !strcmp(argv[3], "one"),
+                               argc > 3 && !strcmp(argv[3], "swap"));
+    if (!strcmp(sub, "dmaprobe") && argc > 2)
+        return cz_v3d_dma_probe(tty, atoi(argv[2]), argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(sub, "rthpad") && argc > 2) {
         cz_v3d_rth_pad((u32)atoi(argv[2]));
         return 0;
