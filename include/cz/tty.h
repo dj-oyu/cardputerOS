@@ -14,7 +14,16 @@ struct cz_tty {
     int  (*write)(cz_tty_t *t, const void *buf, size_t n);
     void (*get_size)(cz_tty_t *t, int *cols, int *rows);
     void *priv;
+    void (*input_ready)(void *arg);
+    void *input_arg;
 };
+/* Producers signal input/close. The hook must be IRQ safe. */
+static inline void cz_tty_signal_input(cz_tty_t *t)
+{
+    if (t->input_ready) t->input_ready(t->input_arg);
+}
+void cz_shell_watch_input(cz_tty_t *t, void (*ready)(void *), void *arg);
+bool cz_shell_check_input(cz_tty_t *t);
 int  cz_tty_printf(cz_tty_t *t, const char *fmt, ...) CZ_PRINTF(2, 3);
 int  cz_tty_puts(cz_tty_t *t, const char *s);
 /* Line editor with history (ANSI sequences). Returns length, -1 on EOF/closed. */

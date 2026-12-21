@@ -114,6 +114,16 @@ int  cz_sock_set_keepalive(cz_sock_t *s, int idle_s);
  * the peer or fails. Lets one thread wait for several event sources (e.g.
  * keyboard + socket). NULL to remove. */
 void cz_sock_set_notify(cz_sock_t *s, cz_sem_t *sem);
+/* Event-driven IPv4. DNS returns 0 for immediate success, -CZ_EAGAIN
+ * with a ticket otherwise. Finish or cancel before freeing the semaphore.
+ * A successful start owns a socket even while status returns -CZ_EAGAIN. */
+int cz_dns_start(const char *host, cz_sem_t *notify, u32 *ticket, u32 *ip_be);
+int cz_dns_finish(u32 ticket, u32 *ip_be); /* NULL cancels */
+int cz_tcp_start(u32 ip_be, u16 port, cz_sock_t **out);
+int cz_tcp_status(cz_sock_t *s);
+int cz_tcp_bind_listen(u32 ip_be, u16 port, int backlog, cz_sock_t **out);
+/* Positive progress, -CZ_EAGAIN until send space returns, or another error. */
+ssize_t cz_sock_try_write(cz_sock_t *s, const void *buf, size_t n);
 int  cz_sock_local(cz_sock_t *s, u32 *ip_be, u16 *port);
 
 /* Counters for status displays / leak checks. */

@@ -203,8 +203,10 @@ static void session_close(const char *why)
     a.cur = NULL;
     bool was_open = a.open;
     a.open = false;
-    if (s)
+    if (s) {
         s->closed = true;
+        cz_tty_signal_input(&s->tty);
+    }
     cz_irq_restore(f);
     if (s || was_open)
         CZ_LOGI(TAG, "port closed (%s)", why);
@@ -310,6 +312,7 @@ static void rx_complete(cz_usb_req_t *r)
         a.info.rx_bytes += k;
         if (!a.cur)
             session_open();       /* a host that never raises DTR */
+        if (a.cur) cz_tty_signal_input(&a.cur->tty);
         cz_waitq_wake_all(&a.rx_wq);
     }
     rx_kick();

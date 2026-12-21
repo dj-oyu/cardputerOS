@@ -405,12 +405,14 @@ void cz_term_input(cz_term_t *t, const void *data, size_t n)
         tp->head++;
     }
     cz_waitq_wake_all(&tp->wq);
+    cz_tty_signal_input(&tp->tty);
 }
 
 void cz_term_tty_close(cz_term_t *t)
 {
     t->tty.closed = true;
     cz_waitq_wake_all(&t->tty.wq);
+    cz_tty_signal_input(&t->tty.tty);
 }
 
 void cz_term_set_onlcr(cz_term_t *t, bool on) { t->onlcr = on; }

@@ -18,14 +18,22 @@ in `/sd/tools/node/`. The QEMU test creates a disposable card for this.
 ```sh
 python3 tools/build.py -B build/node -j3 --strict -D CZ_NODE -D CZ_NODE_TRACE
 python3 tests/integration/node.py -B build/node --trace
+python3 tests/integration/node_net.py -B build/node --trace
 ```
 
 For a combined build add `-D CZ_NODE` to the TypeScript build, pass
 `--node` to `lib/typescript/pack.py` for basic runtime declarations, and run
 `python3 tests/integration/node.py -B build/ts --typescript`. Both hosts link
 one engine. Each shell invocation owns its VM, worker and timer registry.
-The worker drains Promise jobs after each callback and blocks on terminal
-input until the next monotonic deadline. Module loading is synchronous.
+With sockets active, the worker waits on a semaphore shared by the tty,
+DNS completions and socket readiness, bounded by the next monotonic timer.
+Each turn dispatches at most one ready endpoint or timer before a Promise
+checkpoint. Up to 32 handles share a VM. There is no thread per socket.
+The JS write queue signals backpressure at 16 KiB and retains partial
+writes until send space returns. Module loading is synchronous. Network
+stack buffers live outside VM accounting. Run
+`python3 tests/integration/node_net.py -B build/ts --typescript`
+to compile and run the DNS and TCP sample on a disposable card.
 
 The provisional launch budget splits free main heap equally between the new
 VM and other workloads. An explicit smaller limit can be set per run.

@@ -218,6 +218,28 @@ int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
     int r = net_dns_lookup(host, &ip, timeout_ms);
     if (r < 0)
         return r;
+    cz_sock_t *s;
+    r = cz_tcp_start(ip4_addr_get_u32(ip_2_ip4(&ip)), port, &s);
+    if (r) return r;
+    s->users++;
+    cz_wait_event(&s->wq, s->connected || s->err || !s->pcb, net_left(deadline, timeout_ms));
+    s->users--;
+    r = cz_tcp_status(s);
+    if (!r) {
+        *out = s;
+        return 0;
+    }
+    cz_sock_abort(s);
+    return r == -CZ_EAGAIN ? -CZ_ETIMEDOUT : r;
+}
+
+int cz_tcp_start(u32 address, u16 port, cz_sock_t **out)
+{
+    if (!out || !port) return -CZ_EINVAL;
+    *out = NULL;
+    net_ensure();
+    ip_addr_t ip;
+    ip_addr_set_ip4_u32_val(ip, address);
     cz_sock_t *s = sk_alloc(SK_CONN);
     if (!s)
         return -CZ_ENOMEM;
@@ -237,28 +259,28 @@ int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
         return net_err(e);
     }
     net_kick();
-    s->users++;
-    cz_wait_event(&s->wq, s->connected || s->err || !s->pcb, net_left(deadline, timeout_ms));
-    s->users--;
-    if (s->connected && s->pcb && !s->err) {
-        *out = s;
-        return 0;
-    }
-    r = s->err ? s->err : (s->connected ? -CZ_ECLOSED : -CZ_ETIMEDOUT);
-    if (s->pcb) {
-        sk_detach(s->pcb);
-        tcp_abort(s->pcb);
-        s->pcb = NULL;
-        net_kick();
-    }
-    sk_free(s);
-    return r;
+    *out = s;
+    return 0;
+}
+
+int cz_tcp_status(cz_sock_t *s)
+{
+    if (!s || s->kind != SK_CONN) return -CZ_EINVAL;
+    if (s->err) return s->err;
+    if (!s->pcb || s->closed) return -CZ_ECLOSED;
+    return s->connected ? 0 : -CZ_EAGAIN;
 }
 
 int cz_tcp_listen(u16 port, int backlog, cz_sock_t **out)
 {
     if (!out || !port)
         return -CZ_EINVAL;
+    return cz_tcp_bind_listen(0, port, backlog, out);
+}
+
+int cz_tcp_bind_listen(u32 address, u16 port, int backlog, cz_sock_t **out)
+{
+    if (!out) return -CZ_EINVAL;
     *out = NULL;
     net_ensure();
     cz_sock_t *s = sk_alloc(SK_LISTEN);
@@ -270,7 +292,9 @@ int cz_tcp_listen(u16 port, int backlog, cz_sock_t **out)
         return -CZ_ENOMEM;
     }
     ip_set_option(pcb, SOF_REUSEADDR);
-    err_t e = tcp_bind(pcb, IP4_ADDR_ANY, port);
+    ip_addr_t ip;
+    ip_addr_set_ip4_u32_val(ip, address);
+    err_t e = tcp_bind(pcb, &ip, port);
     if (e != ERR_OK) {
         tcp_close(pcb);
         sk_free(s);
@@ -284,7 +308,8 @@ int cz_tcp_listen(u16 port, int backlog, cz_sock_t **out)
         return net_err(e);
     }
     s->pcb = lpcb;
-    s->lport = port;
+    s->lip = address;
+    s->lport = lpcb->local_port;
     tcp_arg(lpcb, s);
     tcp_accept(lpcb, sk_accept_cb);
     *out = s;
@@ -358,6 +383,24 @@ ssize_t cz_sock_read(cz_sock_t *s, void *buf, size_t n, int timeout_ms)
     }
     sk_put(s);
     return r;
+}
+
+ssize_t cz_sock_try_write(cz_sock_t *s, const void *buf, size_t n)
+{
+    int status = cz_tcp_status(s);
+    if (status) return status;
+    if (s->shut_wr) return -CZ_ECLOSED;
+    if (!n) return 0;
+    if (!buf) return -CZ_EINVAL;
+    size_t room = tcp_sndbuf(s->pcb);
+    if (!room || tcp_sndqueuelen(s->pcb) >= TCP_SND_QUEUELEN - 1) return -CZ_EAGAIN;
+    size_t take = CZ_MIN(n, CZ_MIN(room, 65535u));
+    err_t e = tcp_write(s->pcb, buf, (u16_t)take, TCP_WRITE_FLAG_COPY);
+    if (e != ERR_OK) return net_err(e);
+    s->tx_bytes += take;
+    tcp_output(s->pcb);
+    net_kick();
+    return (ssize_t)take;
 }
 
 ssize_t cz_sock_write(cz_sock_t *s, const void *buf, size_t n)

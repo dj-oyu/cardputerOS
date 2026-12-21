@@ -138,8 +138,28 @@ interrupts the running program. To test a smaller budget, use
 
 This early Node.js subset supports ES modules, relative SD imports, top-level
 await, console output, process arguments, microtasks, timers and
-`import {setTimeout as sleep} from "node:timers/promises"`. CommonJS,
-package resolution, filesystem APIs and networking are still pending.
+`import {setTimeout as sleep} from "node:timers/promises"`.
+
+Use `node:net` for IPv4 TCP and `node:dns/promises` for a single IPv4 lookup.
+This example listens only on loopback. Choose an explicit local IPv4 address
+to accept LAN connections. The default is 127.0.0.1.
+
+```js
+import {createServer} from "node:net";
+const server = createServer(socket => {
+    socket.on("data", bytes => {
+        if (!socket.write(bytes)) socket.pause();
+    });
+    socket.on("drain", () => socket.resume());
+    socket.on("error", e => console.error(e.code));
+});
+server.listen(8080, "127.0.0.1", () => console.log("Ready"));
+```
+
+Data events deliver Uint8Array chunks. Use `setEncoding("utf8")` to receive
+text across segment boundaries. Keep each write buffer intact until the
+write callback. CommonJS, packages, filesystem APIs, HTTP, TLS and UDP
+bindings are still pending.
 
 ## TypeScript
 

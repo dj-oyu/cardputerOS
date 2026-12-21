@@ -57,6 +57,14 @@ Existing contract + additive functions; semantics are documented in the header.
   `cz_sock_abort` (RST), `cz_sock_shutdown` (half close), `cz_sock_avail`,
   `cz_sock_set_nodelay` (default nodelay), `cz_sock_set_keepalive`,
   `cz_sock_set_notify` (semaphore for multi-source waits), `cz_sock_local`.
+  For event-driven clients, start IPv4 resolution with `cz_dns_start`.
+  On -CZ_EAGAIN keep the ticket until `cz_dns_finish` returns a result
+  or cancel with a NULL output. Then use `cz_tcp_start`, attach the
+  semaphore and check `cz_tcp_status`. Use `cz_tcp_bind_listen` for a
+  specific local IPv4 address or ephemeral port. Accept and read with a
+  zero timeout. Advance writes by the positive byte count returned by
+  `cz_sock_try_write`. Recheck readiness after wakeup. Detach notifications
+  and cancel outstanding tickets before destroying the semaphore.
   Flow control: received data is acknowledged to the window only when read.
   `cz_sock_close` may be called while another thread is blocked on the socket.
 * UDP `cz_udp_open/sendto/recvfrom/close` (32-datagram queue per socket, broadcast ok,

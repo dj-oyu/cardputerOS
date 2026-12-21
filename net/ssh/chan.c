@@ -407,12 +407,15 @@ int ssh_chan_dispatch(ssh_conn_t *c, int type)
             break;
         }
         ring_put(ch, d, n);
+        cz_tty_signal_input(&ch->tty);
         break;
     }
     case SSH_MSG_CHANNEL_EOF:
+        cz_tty_signal_input(&ch->tty);
         ch->eof_rx = true;
         break;
     case SSH_MSG_CHANNEL_CLOSE:
+        cz_tty_signal_input(&ch->tty);
         ch->close_rx = true;
         ch->eof_rx = true;
         if (!ch->close_tx && ch->confirmed)

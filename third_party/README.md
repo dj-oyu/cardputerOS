@@ -7,7 +7,7 @@
 | Ropey (optional zcode build) | 1.6.1 | https://crates.io/crates/ropey/1.6.1 | MIT (LICENSE.md extracted with sources) | zcode |
 | smallvec | 1.16.5 | https://crates.io/crates/smallvec/1.16.5 | MIT (LICENSE-MIT extracted with sources) | zcode |
 | str_indices | 0.4.4 | https://crates.io/crates/str_indices/0.4.4 | MIT (LICENSE-MIT extracted with sources) | zcode |
-| lwIP | 2.2.1 (STABLE-2_2_1_RELEASE) + 1 small TCP patch (third_party/lwip/PATCHES.md) | https://github.com/lwip-tcpip/lwip | BSD-3-Clause (third_party/lwip/COPYING) | net |
+| lwIP | 2.2.1 (STABLE-2_2_1_RELEASE) + 2 TCP patches (third_party/lwip/PATCHES.md) | https://github.com/lwip-tcpip/lwip | BSD-3-Clause (third_party/lwip/COPYING) | net |
 | Raspberry Pi boot firmware (bootcode.bin, start_cd.elf, ...) — downloaded by tools/fetch_firmware.py, not committed | raspberrypi/firmware@65b6a5a7 | https://github.com/raspberrypi/firmware | Broadcom binary redistribution licence (boot/LICENCE.broadcom) | image |
 | CYW43436/43436s/43430 WiFi firmware + BCM4343x BT patches — downloaded, not committed | firmware-nonfree@323b1ec6, bluez-firmware@924fde7d | https://github.com/RPi-Distro/firmware-nonfree, https://github.com/RPi-Distro/bluez-firmware | Synaptics / Cypress binary licences (copied to firmware/licenses/ on the SD card) | image |
 | Monocypher (X25519, Ed25519/SHA-512 from optional/monocypher-ed25519) | 4.0.2 | https://github.com/LoupVaillant/Monocypher | BSD-2-Clause OR CC0-1.0 (third_party/monocypher/LICENCE.md) | crypto |

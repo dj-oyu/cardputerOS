@@ -5,6 +5,7 @@
 #include <cz/vfs.h>
 #include <string.h>
 #include "quickjs.h"
+#include "io.h"
 
 #define NODE_DIR "/sd/tools/node/"
 #define MAX_REJECTIONS 16
@@ -19,6 +20,10 @@ typedef struct {
     JSValue rejected[MAX_REJECTIONS];
     int count;
     size_t limit, backing, peak;
+    node_io_t io;
+#ifdef CZ_NODE_TRACE
+    unsigned io_waits, io_deadlines;
+#endif
 } runner_t;
 
 /* Keep QuickJS's small-object arenas. Charge the actual TLSF blocks behind
@@ -124,6 +129,8 @@ static JSModuleDef *load_module(JSContext *ctx, const char *name, void *opaque)
     if (!strcmp(name, "node:timers/promises")) path = NODE_DIR "promises.js";
     else if (!strcmp(name, "node:timers")) path = NODE_DIR "timers.js";
     else if (!strcmp(name, "node:process")) path = NODE_DIR "process.js";
+    else if (!strcmp(name, "node:net")) path = NODE_DIR "net.js";
+    else if (!strcmp(name, "node:dns/promises")) path = NODE_DIR "dns.js";
     JSValue v = eval_file(ctx, path, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(v)) return NULL;
     JSModuleDef *module = JS_VALUE_GET_PTR(v);
@@ -153,18 +160,18 @@ static JSValue install(JSContext *ctx, runner_t *r, const char *entry, int start
     if (JS_IsException(fn)) return fn;
     JSValue args[] = {JS_NewCFunction(ctx, log_line, "log", 1),
                       JS_NewCFunction(ctx, clock_ms, "now", 0), JS_NewArray(ctx),
-                      JS_NewString(ctx, cz_shell_cwd(r->tty))};
+                      JS_NewString(ctx, cz_shell_cwd(r->tty)), node_binding(ctx, &r->io)};
     JSValue tick = JS_EXCEPTION;
-    for (int i = 0; i < 4; i++) if (JS_IsException(args[i])) goto out;
+    for (int i = 0; i < 5; i++) if (JS_IsException(args[i])) goto out;
     int index = 0;
     for (int i = 0; i < r->argc; i++) {
         if (i && i < start && !(i == 1 && start == 2)) continue;
         JSValue v = JS_NewString(ctx, i == 0 ? "node" : i == 1 ? entry : r->argv[i]);
         if (JS_IsException(v) || JS_SetPropertyUint32(ctx, args[2], index++, v) < 0) goto out;
     }
-    tick = JS_Call(ctx, fn, JS_UNDEFINED, 4, args);
+    tick = JS_Call(ctx, fn, JS_UNDEFINED, 5, args);
 out:
-    for (int i = 0; i < 4; i++) JS_FreeValue(ctx, args[i]);
+    for (int i = 0; i < 5; i++) JS_FreeValue(ctx, args[i]);
     JS_FreeValue(ctx, fn);
     return tick;
 }
@@ -175,6 +182,11 @@ static void report(JSContext *ctx, runner_t *r, JSValue error)
     cz_tty_printf(r->tty, "node: %s\n", why ? why : "execution failed");
     JS_FreeCString(ctx, why);
     JS_FreeValue(ctx, error);
+}
+
+static void signal_input(void *arg)
+{
+    cz_sem_post(arg);
 }
 
 static int run(JSContext *ctx, runner_t *r)
@@ -200,6 +212,11 @@ static int run(JSContext *ctx, runner_t *r)
             report(ctx, r, JS_PromiseResult(ctx, r->count ? r->rejected[0] : main));
             goto out;
         }
+        /* Readiness is level-triggered. Coalesce earlier ACK/input bursts
+         * before checking all sources. New signals survive until the wait. */
+        cz_irqflags_t flags = cz_irq_save();
+        r->io.ready.count = 0;
+        cz_irq_restore(flags);
         JSValue v = JS_Call(ctx, tick, JS_UNDEFINED, 0, NULL);
         if (JS_IsException(v)) goto error;
         int32_t ms;
@@ -207,6 +224,19 @@ static int run(JSContext *ctx, runner_t *r)
         JS_FreeValue(ctx, v);
         if (rc < 0) goto error;
         if (JS_IsJobPending(rt)) continue;
+        if (r->io.active && ms != 0) {
+            if (cz_shell_check_input(r->tty)) {
+                r->stopped = true;
+                break;
+            }
+#ifdef CZ_NODE_TRACE
+            r->io_waits++;
+            if (ms > 0) r->io_deadlines++;
+#endif
+            cz_sem_wait(&r->io.ready, ms);
+            r->stopped = cz_shell_check_input(r->tty);
+            continue;
+        }
         if (ms < 0) {
             if (JS_PromiseState(ctx, main) == JS_PROMISE_PENDING) {
                 cz_tty_puts(r->tty, "node: unsettled top-level await\n");
@@ -245,12 +275,18 @@ static void worker(void *arg)
         JSContext *ctx = JS_NewContext(rt);
         if (ctx) {
             JS_SetContextOpaque(ctx, r);
+            cz_sem_init(&r->io.ready, 0);
+            cz_shell_watch_input(r->tty, signal_input, &r->io.ready);
             r->status = run(ctx, r);
+            cz_shell_watch_input(r->tty, NULL, NULL);
+            node_io_close(&r->io);
             JS_SetHostPromiseRejectionTracker(rt, NULL, NULL);
             for (int i = 0; i < r->count; i++) JS_FreeValue(ctx, r->rejected[i]);
 #ifdef CZ_NODE_TRACE
             JSMemoryUsage usage;
             JS_ComputeMemoryUsage(rt, &usage);
+            cz_tty_printf(r->tty, "node io: waits=%u deadlines=%u active_after_close=%u\n",
+                          r->io_waits, r->io_deadlines, r->io.active);
             cz_tty_printf(r->tty, "node memory: limit=%lu qjs=%lu backing=%lu peak=%lu",
                           (unsigned long)r->limit, (unsigned long)usage.malloc_size, (unsigned long)r->backing,
                           (unsigned long)r->peak);

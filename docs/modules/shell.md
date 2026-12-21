@@ -1,5 +1,12 @@
 # shell — tty helpers, line editor, command shell, system/file commands
 
+Commands combining terminal cancellation with other event sources can
+register one IRQ-safe wake hook with `cz_shell_watch_input`, then use
+`cz_shell_check_input` before blocking and after a wake. Registering NULL
+detaches the hook. Detach before releasing the callback argument. The
+serial console, on-screen terminal, SSH and USB serial tty signal input
+and applicable close events.
+
 Owner paths: `services/shell/**`, `include/cz/tty.h` (tty + shell sections), `include/cz/shell_keys.h`,
 `tests/host/shell/**`.
 

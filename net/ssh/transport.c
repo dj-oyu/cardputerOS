@@ -72,6 +72,8 @@ void ssh_conn_fail(ssh_conn_t *c, const char *fmt, ...)
         if (!c->closing)
             SSH_LOGW("%s: %s", c->peer, c->err);
         c->dead = true;
+        for (int i = 0; i < SSH_MAX_CHANS; i++)
+            if (c->chans[i]) cz_tty_signal_input(&c->chans[i]->tty);
     }
     ssh_wq_wake(&c->wq);
 }

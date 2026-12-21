@@ -527,6 +527,23 @@ static void poll_input(tty_state_t *s, int timeout_ms)
     s->in_len += k;
 }
 
+void cz_shell_watch_input(cz_tty_t *t, void (*ready)(void *), void *arg)
+{
+    t = resolve(t);
+    cz_irqflags_t flags = cz_irq_save();
+    t->input_arg = arg;
+    t->input_ready = ready;
+    cz_irq_restore(flags);
+}
+
+bool cz_shell_check_input(cz_tty_t *t)
+{
+    tty_state_t *s = state_get(t);
+    if (!s) return false;
+    if (!s->interrupted) poll_input(s, 0);
+    return s->interrupted;
+}
+
 bool cz_shell_interrupted(cz_tty_t *t)
 {
     tty_state_t *s = state_get(t);
