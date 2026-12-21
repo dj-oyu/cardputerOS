@@ -387,6 +387,33 @@ def _column_runs(path, x, y0, y1):
     return len(px) / runs, px
 
 
+@test("desktop-home-close", "ui")
+def ui_desktop_home_close(ctx):
+    """Closing the Home window on the HDMI desktop brings a new one; doing it four times in two
+    seconds still does (the launcher is not taken for a broken one: the built-in "Apps" menu
+    must not replace it)."""
+    ctx.require_symbols("wm_start", what="HDMI desktop")
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+    g = _boot_ui(ctx, "ui-desktop-home", sd=ctx.sd_image("ui-desktop-home"), net=False,
+                 extra={"hdmi": "1920x1080"})
+    try:
+        g.cmd("wm", expect=r"workspace 1 of 4")
+        m0 = g.mark()
+        for _ in range(4):
+            g.serial("wm close\n")             # not g.cmd: its wait for quiet would space them out
+            time.sleep(0.4)
+        time.sleep(1.5)
+        check(len(re.findall(r"ui: app launcher started", g.log[m0:])) >= 4, "Home did not come back each time")
+        check("ui.menu" not in g.log[m0:], "the built-in Apps menu replaced the launcher")
+        check(re.search(r"(?m)^\* launcher\s", g.cmd("app list")), "Home is not in the foreground")
+        shot = ctx.artifact("desktop-home-close.png")
+        g.hshot(shot)
+    finally:
+        g.stop()
+    return "Home closed 4 times in 2 s: a new Home each time, no fallback menu"
+
+
 @test("desktop-scale", "ui")
 def ui_desktop_scale(ctx):
     """Settings > Display > Scale (HiDPI) on the HDMI desktop: the menu picks 3x and the desktop is

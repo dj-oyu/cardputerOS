@@ -926,8 +926,11 @@ static void manager_thread(void *arg)
                 }
             }
             if (fg && !fg->running && !pending_app) {
-                if (fg->app == launcher_app() && cz_time_ms() - fg->started_ms < 1000)
-                    launcher_fast_exits++;
+                /* A launcher that ends by itself within a second, three times in a row, is
+                 * broken: the built-in menu takes over.  Closing its window (quit) is no sign
+                 * of that, and one that ran for a while starts the count again. */
+                if (fg->app == launcher_app() && !fg->quit)
+                    launcher_fast_exits = cz_time_ms() - fg->started_ms < 1000 ? launcher_fast_exits + 1 : 0;
                 fg->used = false;
                 cz_thread_local_replace(CZ_TLS_UI, fg, NULL);
                 fg = NULL;
