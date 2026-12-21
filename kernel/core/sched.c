@@ -55,6 +55,7 @@ struct cz_thread {
     uintptr_t  wait_pc;      /* caller of the sleep / timed wait it is in */
     uintptr_t  timer_pc;     /* wait_pc of the last timer wakeup (`wakeups`) */
     u64        run_start;
+    void      *local[CZ_TLS_SLOTS];  /* cz_thread_local(); inherited at create */
     char       name[24];
 };
 
@@ -101,6 +102,39 @@ void cz__irq_exit(void) { irq_depth--; }
 
 cz_thread_t *cz_thread_self(void) { return current; }
 const char *cz_thread_name(cz_thread_t *t) { return t ? t->name : "?"; }
+
+void *cz_thread_local(int slot)
+{
+    if (slot < 0 || slot >= CZ_TLS_SLOTS || !current)
+        return NULL;
+    return current->local[slot];
+}
+
+void cz_thread_set_local(cz_thread_t *t, int slot, void *v)
+{
+    if (!t)
+        t = current;
+    if (t && slot >= 0 && slot < CZ_TLS_SLOTS)
+        t->local[slot] = v;
+}
+int cz_thread_local_replace(int slot, void *old, void *v)
+{
+    if (slot < 0 || slot >= CZ_TLS_SLOTS)
+        return 0;
+    int n = 0;
+    cz_irqflags_t f = cz_irq_save();
+    cz_list_t *pos;
+    cz_list_for_each(pos, &all_threads) {
+        cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
+        if (t->local[slot] == old) {
+            t->local[slot] = v;
+            n++;
+        }
+    }
+    cz_irq_restore(f);
+    return n;
+}
+
 void cz_set_idle_hook(cz_idle_hook_t hook) { idle_hook = hook; }
 u64 cz_idle_time_us(void) { return idle_us; }
 u64 cz_ctx_switches(void) { return ctx_switches; }
@@ -556,6 +590,8 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
     t->magic = THREAD_MAGIC;
     t->prio = CZ_CLAMP(prio, 0, NPRIO - 1);
     strncpy(t->name, name ? name : "thread", sizeof(t->name) - 1);
+    if (current)
+        memcpy(t->local, current->local, sizeof(t->local));
     cz_waitq_init(&t->joiners);
     cz_list_init(&t->sleep_node);
     t->ctx.x19_x30[0] = (u64)(uintptr_t)fn;          /* x19 */

@@ -118,6 +118,24 @@ CZ_NORETURN void cz_thread_exit(void);
  * switch: an overflow panics with "stack overflow in thread '<name>'".   */
 void cz_thread_join(cz_thread_t *t);
 
+/* Per-thread pointers owned by subsystems (CZ_TLS_UI: the app context of
+ * an app thread, CZ_TLS_GFX: its drawing context).  A new thread starts with its
+ * creator's values, so helper threads of an app draw into the app's window.
+ * set_local(NULL, ...) sets the caller's own slot. */
+enum { CZ_TLS_UI = 0, CZ_TLS_GFX = 1, CZ_TLS_SLOTS = 2 };
+void *cz_thread_local(int slot);
+void  cz_thread_set_local(cz_thread_t *t, int slot, void *v);
+/* Every thread whose slot holds old gets v instead (a drawing context that
+ * goes away, and the threads that inherited it); returns how many. */
+int   cz_thread_local_replace(int slot, void *old, void *v);
+
+/* Run fn(arg) in the calling thread but on another stack (stack_top = one
+ * past its highest byte; rounded down to 16 bytes).  For code that needs a
+ * deep stack now and then (FreeType's rasteriser) without giving every
+ * thread one.  fn must not block or yield: another thread could then take
+ * the same stack.  Interrupts run on their own stack (SP_EL1). */
+void  cz_call_on_stack(void (*fn)(void *), void *arg, void *stack_top);
+
 /* Thread statistics for `ps`/`top`. Returns number filled. */
 typedef struct {
     char name[24];

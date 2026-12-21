@@ -62,6 +62,15 @@ remapped cacheable and added to the heap (2 MiB granularity).
 * Stats: `cz_sched_stats()` (uptime, idle, ctx switches, IRQs, timer wakeups, load, threads,
   console drops), `cz_cpu_load()` (busy permille over the last >=1 s window), `cz_irq_count()`,
   `cz_irq_total()`, `cz_ctx_switches()`. `cz_thread_list()` scans stacks with IRQs enabled.
+* Thread-local slots: `cz_thread_local(slot)` / `cz_thread_set_local(t, slot, v)`, `CZ_TLS_SLOTS` (2)
+  pointers per thread, copied to the threads a thread creates. `CZ_TLS_UI` (0) is the app a thread works
+  for, `CZ_TLS_GFX` (1) the drawing context it draws into (gui.md). `cz_thread_local_replace(slot, old,
+  new)` swaps `old` for `new` in every thread (IRQs masked) and returns how many it changed: before a
+  window's context is freed, the threads still drawing into it are moved elsewhere.
+* `cz_call_on_stack(fn, arg, top)` (`kernel/arch/callstack.S`) runs `fn` in the calling thread on
+  another stack. Threads run on SP_EL0 and exceptions on SP_EL1, so interrupts do not use the borrowed
+  stack; the frame record stays on the caller's stack, so backtraces cross over. `fn` must not block.
+  The font module renders glyphs this way (font.md).
 * Every sleep and timed wait (`cz_sleep_*`, `cz_waitq_wait*`, `cz_sem_wait`, `cz_wait_event`) keeps its
   caller's address. When the timer ends one, the thread records it, and `cz_thread_info_t.timer_wake_pc`
   reports it. `wakeups` prints it as `last 0x…`, so a thread the timer keeps waking can be traced to
