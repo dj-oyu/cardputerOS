@@ -239,7 +239,7 @@ static bool run_session(const host_t *h, const char *password)
         cz_ui_set_fullscreen(true);
     cz_ui_set_title(cc.label);
     bridge_t b = { 0 };
-    b.term = cz_term_create(0, y, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - y);
+    b.term = cz_term_create_text(0, y, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - y);
     b.tty = cz_ssh_client_tty(c);
     if (!b.term || !b.tty) {
         cz_ssh_client_close(c);
@@ -275,8 +275,8 @@ static bool run_session(const host_t *h, const char *password)
         }
         switch (type) {
         case CZ_UI_EV_KEY: {
-            char out[8];
-            int n = cz_term_handle_key(b.term, &ev.key, out);
+            char out[CZ_TERM_TEXT_CAP];
+            int n = cz_term_text_key(b.term, &ev.key, out);
             if (n > 0 && b.tty->write(b.tty, out, n) < 0)
                 b.done = true;
             break;

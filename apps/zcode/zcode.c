@@ -14,6 +14,21 @@ CZ_APP(zcode, .title = "zcode", .glyph = 'Z', .color = CZ_RGB(25, 119, 182),
 
 void cz_zcode_panic(void) { cz_panic("zcode"); }
 
+extern void cz_zcode_write(void *request);
+
+static void save_worker(void *request)
+{
+    cz_zcode_write(request);
+    /* HOME may already have switched to another application. The result
+     * stays with the draft, so no event is needed until zcode resumes. */
+    if (cz_ui_foreground() == &__cz_app_zcode) cz_ui_request_redraw();
+}
+
+int cz_zcode_submit(void *request)
+{
+    return cz_thread_create("zcode-save", save_worker, request, 0, CZ_PRIO_NORMAL) ? 0 : -1;
+}
+
 int cz_zcode_text(int x, int y, const char *p, size_t n, u16 fg, u16 bg, int tiny)
 {
     return cz_gfx_text_n(x, y, p, n, tiny ? &cz_font_6x8 : &cz_font_8x16, fg, bg);

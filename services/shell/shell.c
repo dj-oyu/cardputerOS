@@ -25,6 +25,9 @@ typedef struct tty_state {
     size_t in_pos, in_len;
     sh_keydec_t dec;
     bool   closed;
+#ifdef CZ_IME_SKK
+    bool   noecho;
+#endif
     bool   interrupted;
     u64    last_poll_us;
     int    cols, rows;            /* stty override, 0 = ask the tty */
@@ -617,6 +620,14 @@ static void shell_complete(void *ctx, const char *word, bool cmdpos, sh_compl_t 
     cz_closedir(d);
 }
 
+#ifdef CZ_IME_SKK
+bool cz_tty_noecho(cz_tty_t *t)
+{
+    tty_state_t *s = state_find(t);
+    return s && s->noecho;
+}
+#endif
+
 int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, int flags)
 {
     if (!t || !buf || len < 2)
@@ -635,6 +646,9 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
         e->complete = shell_complete;
         e->cctx = t;
     }
+#ifdef CZ_IME_SKK
+    s->noecho = (flags & CZ_RL_NOECHO) != 0;
+#endif
     sh_ledit_start(e);
     int r;
     for (;;) {
@@ -658,6 +672,9 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
         }
     }
     sh_ledit_done(e);
+#ifdef CZ_IME_SKK
+    s->noecho = false;
+#endif
     cz_free(e);
     return r;
 }

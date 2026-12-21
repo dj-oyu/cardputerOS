@@ -46,6 +46,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
 | SSH | SSH server (ed25519 public key and password login) and SSH client (app and `ssh` command) | ✅ server |
+| [Japanese input](docs/USAGE.md#shared-skk-input) | Optional SKK for Terminal, SSH Client and text dialogs (`-D CZ_IME_SKK`) | QEMU |
 | [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Optional Markdown editor with live preview (`-D CZ_ZCODE`) | QEMU |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
 | Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB | ✅ |

@@ -1,16 +1,18 @@
 use super::*;
 use crate::document::{new_path, Encoding};
-use alloc::ffi::CString;
-use core::ffi::{c_char, CStr};
+use crate::save::{Mailbox, Request};
+use alloc::{ffi::CString, sync::Arc};
+use core::ffi::{c_char, c_void, CStr};
 
 extern "C" {
-    fn cz_open(path: *const c_char, flags: i32, file: *mut *mut core::ffi::c_void) -> i32;
+    fn cz_zcode_submit(request: *mut core::ffi::c_void) -> i32;
+    #[cfg(slow_save)]
+    fn cz_sleep_ms(ms: u32);
     fn cz_close(file: *mut core::ffi::c_void) -> i32;
-    fn cz_fsize(file: *mut core::ffi::c_void) -> i64;
-    fn cz_seek(file: *mut core::ffi::c_void, offset: i64, whence: i32) -> i64;
     fn cz_read(file: *mut core::ffi::c_void, p: *mut u8, len: usize) -> isize;
-    fn cz_zcode_load(path: *const c_char, p: *mut u8, limit: usize) -> i32;
-    fn cz_zcode_save(path: *const c_char, p: *const u8, len: usize, create: i32) -> i32;
+    fn cz_write(file: *mut c_void, p: *const u8, len: usize) -> isize;
+    fn cz_zcode_source(path: *const c_char, out: *mut *mut c_void, limit: usize) -> i32;
+    fn cz_zcode_save(path: *const c_char, context: *mut c_void, create: i32) -> i32;
     fn cz_zcode_pick(out: *mut u8, cap: usize) -> i32;
     fn cz_ui_input(
         title: *const c_char,
@@ -19,27 +21,6 @@ extern "C" {
         size: usize,
         password: bool,
     ) -> i32;
-}
-
-pub(super) fn lookup(key: &str) -> Result<Vec<String>, &'static str> {
-    let mut file = core::ptr::null_mut();
-    if unsafe { cz_open(c"/sd/zcode.skk".as_ptr(), 0, &mut file) } != 0 {
-        return Err("No zcode.skk   Enter keeps kana");
-    }
-    let n = unsafe { cz_fsize(file) };
-    let result = if n <= 0 || n % 4096 != 0 || n > 64 * 1024 * 1024 {
-        Err("Invalid zcode.skk")
-    } else {
-        ime::search(key, n as usize / 4096, |page, buf| unsafe {
-            let off = (page * 4096) as i64;
-            cz_seek(file, off, 0) == off
-                && cz_read(file, buf.as_mut_ptr(), buf.len()) == buf.len() as isize
-        })
-    };
-    unsafe {
-        cz_close(file);
-    }
-    result
 }
 
 pub(super) fn prompt(title: &CStr, label: &CStr) -> Option<String> {
@@ -77,50 +58,186 @@ pub(super) fn pick() -> Result<Option<Draft>, &'static str> {
     }
 }
 
-fn read(path: &CStr) -> Result<Option<Vec<u8>>, &'static str> {
-    let mut buf = vec![0; LIMIT];
-    match unsafe { cz_zcode_load(path.as_ptr(), buf.as_mut_ptr(), buf.len()) } {
+const CHUNK: usize = 32 * 1024;
+fn source<T>(
+    path: &CStr,
+    consume: impl FnOnce(*mut c_void, usize) -> Result<T, &'static str>,
+) -> Result<Option<T>, &'static str> {
+    let mut file = core::ptr::null_mut();
+    match unsafe { cz_zcode_source(path.as_ptr(), &mut file, LIMIT) } {
         -1 => Ok(None),
         n if n >= 0 => {
-            buf.truncate(n as usize);
-            Ok(Some(buf))
+            let result = consume(file, n as usize);
+            if unsafe { cz_close(file) } != 0 {
+                return Err("Read failed");
+            }
+            result.map(Some)
         }
-        _ => Err("Check SD, backups or 16 KiB limit"),
+        _ => Err("Check SD, backups or 1 MiB limit"),
     }
+}
+fn read(file: *mut c_void, part: &mut [u8]) -> bool {
+    unsafe { cz_read(file, part.as_mut_ptr(), part.len()) == part.len() as isize }
 }
 
 #[derive(Default)]
 pub(super) struct File {
     pub(super) path: String,
-    original: Option<Vec<u8>>,
-    format: Encoding,
+    exists: bool,
+    pending: Option<Arc<Mailbox>>,
 }
 
 pub(super) fn open(path: &str, sample: bool) -> Result<Draft, &'static str> {
-    let original = read(&CString::new(path).map_err(|_| "Invalid path")?)?;
-    let (format, text) = match &original {
-        Some(bytes) => Encoding::decode(bytes)?,
-        None if sample => (Encoding::default(), SAMPLE.into()),
+    #[cfg(heap_profile)]
+    let _scope = heap_profile::measure(c"open");
+    let name = CString::new(path).map_err(|_| "Invalid path")?;
+    let original = source(&name, |file, size| {
+        let mut buf = vec![0; size.clamp(4, CHUNK)];
+        Encoding::read(size, &mut buf, |part| read(file, part))
+    })?;
+    let exists = original.is_some();
+    let editor = match original {
+        Some((format, text)) => {
+            let mut editor = Editor::from_rope(text, 0);
+            editor.format = format;
+            editor
+        }
+        None if sample => Editor::new(SAMPLE, true),
         None => return Err("File not found"),
     };
     Ok(Draft {
-        editor: Editor::new(&text, original.is_none()),
+        editor,
         file: File {
             path: path.into(),
-            original,
-            format,
+            exists,
+            pending: None,
         },
     })
 }
 
+fn write(req: &Request) -> Result<(), &'static str> {
+    #[cfg(heap_profile)]
+    let _scope = heap_profile::measure(c"write");
+    #[cfg(slow_save)]
+    unsafe {
+        cz_sleep_ms(1500);
+    }
+    let path = CString::new(req.path.as_str()).map_err(|_| "Invalid path")?;
+    let old_size = req.expected.as_ref().map_or(0, |r| req.format.size(r));
+    let capacity = old_size.max(req.format.size(&req.snapshot)).clamp(1, CHUNK);
+    let mut buffer = vec![0; capacity];
+    let exists = source(&path, |file, size| {
+        if req.save_as {
+            return Err("Name already exists");
+        }
+        let expected = req.expected.as_ref().ok_or("File changed on disk")?;
+        if req.format.size(expected) != size {
+            return Err("File changed on disk");
+        }
+        let mut bytes = req.format.encoded(expected);
+        let mut remaining = size;
+        while remaining != 0 {
+            let n = remaining.min(buffer.len());
+            let part = &mut buffer[..n];
+            if !read(file, part) {
+                return Err("Read failed");
+            }
+            if !bytes.by_ref().take(n).eq(part.iter().copied()) {
+                return Err("File changed on disk");
+            }
+            remaining -= n;
+            if remaining != 0 {
+                unsafe { cz_yield() }
+            }
+        }
+        Ok(())
+    })?
+    .is_some();
+    if exists != req.expected.is_some() {
+        return Err("File changed on disk");
+    }
+    let mut output = Output {
+        req,
+        buffer: &mut buffer,
+    };
+    if unsafe {
+        cz_zcode_save(
+            path.as_ptr(),
+            core::ptr::from_mut(&mut output).cast(),
+            (!exists) as i32,
+        )
+    } != 0
+    {
+        return Err("Save failed - check SD");
+    }
+    Ok(())
+}
+
+struct Output<'a> {
+    req: &'a Request,
+    buffer: &'a mut [u8],
+}
+
+#[no_mangle]
+pub extern "C" fn cz_zcode_stream(context: *mut c_void, file: *mut c_void) -> i32 {
+    // write_new calls back synchronously and never retains the pointer.
+    let output = unsafe { &mut *context.cast::<Output<'_>>() };
+    let req = output.req;
+    let result = req
+        .format
+        .stream(&req.snapshot, output.buffer, |part| unsafe {
+            cz_write(file, part.as_ptr(), part.len()) == part.len() as isize
+        });
+    if result.is_ok() {
+        0
+    } else {
+        -1
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn cz_zcode_write(raw: *mut core::ffi::c_void) {
+    // The successful submit transfers exactly one owned request.
+    let task = unsafe { Box::from_raw(raw.cast::<Request>()) };
+    task.run(write);
+}
+
 impl File {
+    pub(super) fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(super) fn finish(&mut self, editor: &mut Editor) -> Option<&'static str> {
+        let report = self.pending.as_ref()?.completion()?;
+        self.pending = None;
+        if let Some(saved) = report.saved {
+            self.path = report.path;
+            self.exists = true;
+            editor.saved = saved;
+        }
+        Some(report.error.unwrap_or_else(|| {
+            if editor.saved.is_instance(&editor.doc.text) {
+                "Saved"
+            } else {
+                "Saved - newer edits unsaved"
+            }
+        }))
+    }
+
     pub(super) fn save(
         &mut self,
-        editor: &mut Editor,
+        editor: &Editor,
         save_as: bool,
     ) -> Result<&'static str, &'static str> {
+        if let Some(mail) = &self.pending {
+            if save_as {
+                return Err("Wait for save to finish");
+            }
+            mail.queue(editor.doc.text.clone());
+            return Ok("Save queued");
+        }
         let choose = save_as || self.path.is_empty();
-        let target = if choose {
+        let path = if choose {
             let Some(input) = prompt(c"Save As", c"New name under /sd (.md)") else {
                 return Ok("");
             };
@@ -128,29 +245,23 @@ impl File {
         } else {
             self.path.clone()
         };
-        let path = CString::new(target.as_str()).map_err(|_| "Invalid path")?;
-        let existing = read(&path)?;
-        if choose && existing.is_some() {
-            return Err("Name already exists");
+        let mail = Arc::new(Mailbox::default());
+        let request = Box::new(Request {
+            path,
+            format: editor.format,
+            save_as: choose,
+            expected: (!choose && self.exists).then(|| editor.saved.clone()),
+            snapshot: editor.doc.text.clone(),
+            mail: mail.clone(),
+        });
+        let ptr = Box::into_raw(request);
+        if unsafe { cz_zcode_submit(ptr.cast()) } != 0 {
+            unsafe {
+                drop(Box::from_raw(ptr));
+            }
+            return Err("Cannot start save");
         }
-        if !choose && existing != self.original {
-            return Err("File changed on disk");
-        }
-        let bytes = self.format.encode(&editor.doc.text)?;
-        if unsafe {
-            cz_zcode_save(
-                path.as_ptr(),
-                bytes.as_ptr(),
-                bytes.len(),
-                existing.is_none() as i32,
-            )
-        } != 0
-        {
-            return Err("Save failed - check SD");
-        }
-        self.path = target;
-        self.original = Some(bytes);
-        editor.saved = editor.doc.text.clone();
-        Ok("Saved")
+        self.pending = Some(mail);
+        Ok("Saving...")
     }
 }

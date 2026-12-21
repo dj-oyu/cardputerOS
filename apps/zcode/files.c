@@ -8,6 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+size_t cz_zcode_heap(void)
+{
+    cz_heap_stats_t stats;
+    cz_heap_stats(&stats);
+    return stats.used;
+}
+
 #define MAX_ITEMS 512
 
 static int compare_names(const void *a, const void *b)
@@ -96,7 +103,7 @@ static bool siblings(const char *path, char *tmp, char *bak)
     return cz_stat(tmp, &st) == -CZ_ENOENT && cz_stat(bak, &st) == -CZ_ENOENT;
 }
 
-int cz_zcode_load(const char *path, char *buf, size_t limit)
+int cz_zcode_source(const char *path, cz_file_t **out, size_t limit)
 {
     char tmp[CZ_PATH_MAX], bak[CZ_PATH_MAX];
     if (!siblings(path, tmp, bak)) return -2;
@@ -105,15 +112,22 @@ int cz_zcode_load(const char *path, char *buf, size_t limit)
     if (err == -CZ_ENOENT) return -1;
     if (err) return -2;
     i64 size = cz_fsize(f);
-    int n = size > 0 && size <= limit ? (int)cz_read(f, buf, size) : 0;
-    return cz_close(f) || n < 0 || n != size ? -2 : n;
+    if (size < 0 || size > (i64)limit) {
+        cz_close(f);
+        return -2;
+    }
+    *out = f;
+    return (int)size;
 }
 
-static int write_new(const char *path, const char *data, size_t size)
+/* The context is borrowed only for this call. Rust supplies bounded chunks. */
+extern int cz_zcode_stream(void *context, cz_file_t *file);
+
+static int write_new(const char *path, void *context)
 {
     cz_file_t *f;
     if (cz_open(path, CZ_O_CREAT | CZ_O_EXCL | CZ_O_WRONLY, &f)) return -1;
-    bool ok = (!size || cz_write(f, data, size) == (ssize_t)size) && !cz_fsync(f);
+    bool ok = !cz_zcode_stream(context, f) && !cz_fsync(f);
     if (cz_close(f) || !ok) {
         cz_unlink(path);
         return -1;
@@ -121,13 +135,13 @@ static int write_new(const char *path, const char *data, size_t size)
     return 0;
 }
 
-int cz_zcode_save(const char *path, const char *data, size_t size, int create)
+int cz_zcode_save(const char *path, void *context, int create)
 {
     char tmp[CZ_PATH_MAX], bak[CZ_PATH_MAX];
     if (!siblings(path, tmp, bak)) return -1;
-    if (create) return write_new(path, data, size);
+    if (create) return write_new(path, context);
     cz_stat_t st;
-    if (cz_stat(path, &st) || st.is_dir || write_new(tmp, data, size)) return -1;
+    if (cz_stat(path, &st) || st.is_dir || write_new(tmp, context)) return -1;
     if (cz_rename(path, bak)) return -1;
     if (cz_rename(tmp, path)) {
         cz_rename(bak, path);

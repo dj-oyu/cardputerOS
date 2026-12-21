@@ -50,14 +50,39 @@ type a letter to jump to the next entry starting with it.
 The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
 for the power-off / reboot dialog.
 
+## Shared SKK input
+
+With [CZ_IME_SKK](modules/apps.md#shared-skk-input-optional-qemu), Terminal,
+SSH Client and ordinary text dialogs start in ASCII. Press Ctrl+Space or Henkan
+to switch modes. To keep Ctrl+Space available to a terminal program, run
+`cfg set ime.alt_j 1` to use Alt+J instead. Set it to 0 to restore Ctrl+Space.
+Ctrl+J still passes through in the terminal. In a zcode document use Ctrl+J.
+
+Type `Nihongo` with an uppercase N and press Space to look up 日本語.
+Space advances, `x` goes back, and Enter commits the candidate. Press Enter
+again to submit the command. Esc returns to the reading and a second Esc
+cancels it. Lowercase romaji commits kana directly. With no pending text,
+`q` switches between hiragana and katakana and `l` returns to ASCII.
+The upper-right overlay shows the mode and pending text locally.
+
+Password dialogs and the local shell's no-echo prompt bypass conversion.
+**Switch to ASCII before entering secrets in a remote shell.** The SSH client
+cannot tell when a remote program disables echo, so pending text could appear
+in the overlay.
+
 ## zcode (optional emulator build)
 
 Start **zcode** in the launcher or type `app zcode` in the emulator console.
 It opens `/sd/zcode.md` on the virtual card, or a Japanese sample if the file is absent.
-The editor accepts UTF-8 files up to 16 KiB, preserving an optional BOM and either
+The editor accepts UTF-8 files up to 1 MiB, preserving an optional BOM and either
 LF or CRLF line endings. It refuses mixed line endings. The active line shows the
 Markdown punctuation. Other lines show a live preview of headings, checklists,
-quotes, emphasis, links and fenced code. Long lines wrap.
+quotes, emphasis, links and fenced code. Long lines wrap. Lines over 4096 bytes
+show a moving window of source text around the cursor. The full line remains
+editable. The size limit includes the BOM and on-disk line endings. Undo groups
+consecutive typing, Backspace and Delete separately. Moving the cursor or saving
+ends a group. Undo retains at most 32 groups with a 4 MiB estimated budget.
+Undoing back to the saved version clears the modified indicator.
 
 | Keys | Action |
 |---|---|
@@ -69,12 +94,19 @@ quotes, emphasis, links and fenced code. Long lines wrap.
 | Shift+arrows, Ctrl+A | Select text, select all |
 | Ctrl+X/C/V | Cut, copy, paste within the editor |
 | Alt+B/I | Surround the selection with bold or italic markers |
-| Ctrl+Z/Y | Undo or redo, up to 32 edits |
+| Ctrl+Z/Y | Undo or redo, up to 32 groups |
 | Ctrl+S / Ctrl+Shift+S | Save / save under a new name |
 | Esc | Close, press again to discard unsaved changes |
 | HOME | Keep an unsaved draft in RAM until the next launch in this boot |
 
-Save before switching documents or shutting down. Names are relative to `/sd`.
+Ctrl+S captures the current version and saves it in the background. You can
+keep typing. Later edits stay marked as modified. Press Ctrl+S again to queue
+the latest version. Only the last queued request is kept. A write failure
+stops the queue. Check the error and save again. HOME allows the writer to
+finish and keeps the draft in RAM. Wait for completion before opening another
+document, using Save As again, closing with Esc, or shutting down.
+
+Names are relative to `/sd`.
 For example, enter `notes/todo` to create `/sd/notes/todo.md` in an existing
 folder. Save As refuses existing names. The picker lists up to 512 matching
 items per folder. Saving stops if the document changed on disk. After an

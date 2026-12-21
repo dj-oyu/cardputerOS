@@ -51,6 +51,9 @@ enum {
  * line) or closed tty, CZ_RL_INTERRUPTED on Ctrl+C (cz_tty_readline returns
  * 0 with an empty buffer instead).  History: 50 entries per tty.           */
 int  cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, int flags);
+#ifdef CZ_IME_SKK
+bool cz_tty_noecho(cz_tty_t *t);
+#endif
 /* Free the per-tty state (history, type-ahead) kept by the helpers above.
  * Call it before destroying a tty that used readline/getkey, once no thread
  * reads from it any more (cz_shell_run frees it itself when the session

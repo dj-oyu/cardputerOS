@@ -35,13 +35,23 @@ struct Letter {
     selected: bool,
     ch: char,
     x: i32,
-    row: usize,
-    style: usize,
+    row: u16,
+    style: u8,
     fg: u16,
     link: bool,
     advance: i32,
 }
 
+// The editor owns one scratch area while foregrounded. HOME drops it.
+#[derive(Default)]
+pub(super) struct Frame {
+    view: Layout,
+    line: String,
+    pub(super) label: String,
+    small_frames: u8,
+}
+
+#[derive(Default)]
 struct Layout {
     deadline: u64,
     rows: Vec<Row>,
@@ -90,8 +100,8 @@ impl Layout {
             selected: false,
             ch,
             x: r.end,
-            row,
-            style,
+            row: row as u16,
+            style: style as u8,
             fg,
             link,
             advance: w,
@@ -126,7 +136,11 @@ impl Layout {
         } else {
             FG
         };
-        let mut start = if source { 27 } else { 10 };
+        let mut start = if source {
+            9 + 6 * (number.ilog10() as i32 + 1).max(3)
+        } else {
+            10
+        };
         let mut deco = Deco::None;
         let mut rest = s;
         if !raw {
@@ -221,41 +235,61 @@ impl Layout {
     }
 }
 
-pub(super) fn document(e: &mut Editor, row: usize) {
+pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame) {
     // Keep the insertion point above the composition strip, including on
     // the last wrapped segment of a long line.
     let bottom = if e.ime.pending() { 141 } else { 157 };
-    let mut view = Layout {
-        deadline: unsafe { cz_time_us() } + 4000,
-        rows: Vec::new(),
-        letters: Vec::new(),
-        caret: (0, 0),
-    };
-    let mut fenced = false;
-    let col = e.doc.at - e.doc.start();
+    let Frame {
+        view,
+        line: buffer,
+        label,
+        small_frames,
+    } = frame;
+    view.deadline = unsafe { cz_time_us() } + 4000;
+    view.rows.clear();
+    view.letters.clear();
+    view.caret = (0, 0);
     let range = e.doc.range();
-    let mut off = 0;
-    for (i, s) in e.doc.text.split('\n').enumerate() {
-        if i % 128 == 0 {
-            view.checkpoint()
+    // At most 72 two-pixel fence rows fit on screen.
+    let mut from = e.first.min(row).max(row.saturating_sub(72));
+    while from < row && e.doc.text.line_to_byte(row) - e.doc.text.line_to_byte(from) > 8192 {
+        from += 1;
+    }
+    let rope = &e.doc.text;
+    let mut fenced = e.fences.before(rope, from);
+    for i in from..rope.len_lines() {
+        let mut off = rope.line_to_byte(i);
+        let mut end = e.doc.line_end(i);
+        let marker = rope.byte_slice(off..end).bytes().take(3).eq([0x60; 3]);
+        const WINDOW: usize = 4096;
+        let long = end - off > WINDOW;
+        if long {
+            let left = e.doc.at.saturating_sub(off + WINDOW / 2) / 1024 * 1024;
+            off = rope.char_to_byte(rope.byte_to_char((off + left).min(end - WINDOW)));
+            end = rope.char_to_byte(rope.byte_to_char(off + WINDOW));
         }
+        let part = rope.byte_slice(off..end);
+        let s = if let Some(s) = part.as_str() {
+            s
+        } else {
+            buffer.clear();
+            buffer.extend(part.chunks());
+            buffer.as_str()
+        };
         let selected = !range.is_empty() && range.start <= off + s.len() && range.end > off;
         let first = view.letters.len();
         view.parse(
             s,
             i + 1,
-            e.source || selected,
-            (i == row).then_some(col),
+            e.source || selected || long,
+            (i == row).then(|| e.doc.at - off),
             fenced,
         );
+        fenced ^= marker;
         if selected {
             for ((j, _), a) in s.char_indices().zip(&mut view.letters[first..]) {
                 a.selected = range.contains(&(off + j));
             }
-        }
-        off += s.len() + 1;
-        if s.starts_with("```") {
-            fenced = !fenced
         }
         if i > row && view.rows.last().unwrap().y > view.rows[view.caret.1].y + 144 {
             break;
@@ -263,11 +297,21 @@ pub(super) fn document(e: &mut Editor, row: usize) {
     }
     let (cx, ci) = view.caret;
     let cursor = &view.rows[ci];
-    e.first = e.first.min(ci);
-    while cursor.y + cursor.h - view.rows[e.first].y > bottom - 13 {
-        e.first += 1
+    let mut first = if from == e.first {
+        e.wrapped.min(ci)
+    } else {
+        0
+    };
+    while cursor.y + cursor.h - view.rows[first].y > bottom - 13 {
+        first += 1
     }
-    let top = view.rows[e.first].y;
+    let mut line = first;
+    while view.rows[line].number == 0 {
+        line -= 1;
+    }
+    e.first = view.rows[line].number - 1;
+    e.wrapped = first - line;
+    let top = view.rows[first].y;
     let bg = |r: &Row| {
         if r.active || matches!(r.deco, Deco::Code) {
             ACTIVE
@@ -275,7 +319,7 @@ pub(super) fn document(e: &mut Editor, row: usize) {
             BG
         }
     };
-    for r in &view.rows[e.first..] {
+    for r in &view.rows[first..] {
         let y = r.y - top + 13;
         if y + r.h > bottom {
             break;
@@ -284,7 +328,9 @@ pub(super) fn document(e: &mut Editor, row: usize) {
             fill(0, y, 320, r.h, ACTIVE)
         }
         if e.source && r.number > 0 {
-            text(1, y + 2, &format!("{:>3}", r.number), DIM, bg(r), true);
+            label.clear();
+            let _ = write!(label, "{:>3}", r.number);
+            text(1, y + 2, label, DIM, bg(r), true);
         }
         match r.deco {
             Deco::Heading => fill(10, y + r.h - 1, 301, 1, 0x39e7),
@@ -304,7 +350,7 @@ pub(super) fn document(e: &mut Editor, row: usize) {
         }
     }
     for a in &view.letters {
-        let r = &view.rows[a.row];
+        let r = &view.rows[a.row as usize];
         let y = r.y - top + 13;
         if y < 13 {
             continue;
@@ -320,7 +366,7 @@ pub(super) fn document(e: &mut Editor, row: usize) {
         };
         paint(
             a.ch,
-            a.style,
+            a.style as usize,
             a.x,
             y,
             if a.selected { 0xffff } else { a.fg },
@@ -334,4 +380,17 @@ pub(super) fn document(e: &mut Editor, row: usize) {
         }
     }
     fill(cx, cursor.y - top + 14, 1, cursor.h - 2, 0xffff);
+    // Avoid grow/shrink oscillation when moving across a long line.
+    // At most 8192 preceding bytes and two 4096-byte windows contribute
+    // glyphs, so even one visual row per byte fits in u16.
+    if view.letters.capacity() > 2048 && view.letters.len() <= 1024 {
+        *small_frames += 1;
+        if *small_frames == 32 {
+            view.letters.shrink_to(1024);
+            view.rows.shrink_to(64);
+            *small_frames = 0;
+        }
+    } else {
+        *small_frames = 0;
+    }
 }

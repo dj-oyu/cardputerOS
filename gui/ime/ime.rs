@@ -1,7 +1,16 @@
-//! Editor-local kana and okuri-nasi conversion. Preedit never mutates Doc.
-use super::*;
-use crate::romaji::{to_katakana, Kana, Romaji};
-use alloc::format;
+//! Per-input-context kana and okuri-nasi conversion.
+#[path = "romaji.rs"]
+mod romaji;
+use self::romaji::{to_katakana, Kana, Romaji};
+use alloc::{format, string::String, vec::Vec};
+#[cfg(not(test))]
+#[path = "dictionary.rs"]
+mod dictionary;
+#[cfg(not(test))]
+pub(super) use dictionary::lookup;
+#[cfg(shared_ime)]
+#[path = "bridge.rs"]
+mod bridge;
 
 pub(super) const CTRL_J: i32 = -28;
 const SPACE: i32 = 32;

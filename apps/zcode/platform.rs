@@ -1,10 +1,14 @@
+#[cfg(heap_profile)]
+#[path = "heap_profile.rs"]
+mod heap_profile;
 #[path = "layout.rs"]
 mod layout;
 #[path = "storage.rs"]
 mod storage;
 use super::*;
-use alloc::{boxed::Box, format, vec};
+use alloc::{boxed::Box, vec};
 use core::alloc::{GlobalAlloc, Layout};
+use core::fmt::Write;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 // A HOME switch terminates the app thread. Move the draft out of that
@@ -24,7 +28,7 @@ extern "C" {
     fn cz_gfx_fill_rect(x: i32, y: i32, w: i32, h: i32, c: u16);
     fn cz_gfx_present();
     fn cz_time_us() -> u64;
-    fn cz_yield();
+    pub(super) fn cz_yield();
     #[cfg(atlas)]
     fn cz_gfx_pixel(x: i32, y: i32, c: u16);
     fn cz_gfx_text_width_n(p: *const u8, n: usize, font: *const u8) -> i32;
@@ -33,9 +37,16 @@ extern "C" {
 struct Heap;
 unsafe impl GlobalAlloc for Heap {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        cz_memalign(l.align().max(32), l.size())
+        let p = cz_memalign(l.align().max(32), l.size());
+        #[cfg(heap_profile)]
+        if !p.is_null() {
+            heap_profile::allocated(l.size());
+        }
+        p
     }
-    unsafe fn dealloc(&self, p: *mut u8, _: Layout) {
+    unsafe fn dealloc(&self, p: *mut u8, _l: Layout) {
+        #[cfg(heap_profile)]
+        heap_profile::freed(_l.size());
         cz_free(p)
     }
 }
@@ -65,10 +76,10 @@ fn width(s: &str) -> i32 {
     unsafe { cz_gfx_text_width_n(s.as_ptr(), s.len(), &cz_font_8x16) }
 }
 
-fn draw(e: &mut Editor, path: &str, msg: &str) {
+fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
     let d = &e.doc;
-    let row = d.text[..d.at].bytes().filter(|&b| b == 10).count();
-    let col = d.text[d.start()..d.at].chars().count();
+    let row = d.text.byte_to_line(d.at);
+    let col = d.text.byte_to_char(d.at) - d.text.line_to_char(row);
 
     fill(0, 0, 320, 170, BG);
     fill(0, 0, 320, 13, ACTIVE);
@@ -96,7 +107,7 @@ fn draw(e: &mut Editor, path: &str, msg: &str) {
             x = text(x, -1, c.encode_utf8(&mut [0; 4]), FG, BG, false);
         }
     }
-    if d.text != e.saved {
+    if !d.text.is_instance(&e.saved) {
         fill(tab - 12, 5, 4, 4, CODE)
     }
     text(
@@ -108,7 +119,7 @@ fn draw(e: &mut Editor, path: &str, msg: &str) {
         true,
     );
     text(212, 3, e.ime.label(), GREEN, ACTIVE, true);
-    layout::document(e, row);
+    layout::document(e, row, frame);
     if e.ime.pending() {
         fill(0, 141, 320, 16, ACTIVE);
         fill(0, 141, 2, 16, BLUE);
@@ -120,14 +131,13 @@ fn draw(e: &mut Editor, path: &str, msg: &str) {
         text(5, 141, tail, 0xffff, ACTIVE, false);
     }
     fill(0, 157, 320, 13, BAR);
-    text(
-        5,
-        160,
-        &format!("Ln {}  Col {}", row + 1, col + 1),
-        0xffff,
-        BAR,
-        true,
-    );
+    frame.label.clear();
+    let _ = if row >= 9999 || col >= 9999 {
+        write!(frame.label, "{}:{}", row + 1, col + 1)
+    } else {
+        write!(frame.label, "Ln {}  Col {}", row + 1, col + 1)
+    };
+    text(5, 160, &frame.label, 0xffff, BAR, true);
     text(
         116,
         160,
@@ -147,6 +157,38 @@ fn draw(e: &mut Editor, path: &str, msg: &str) {
     unsafe { cz_gfx_present() }
 }
 
+#[cfg(rope_bench)]
+fn benchmark() {
+    extern "C" {
+        fn cz_zcode_heap() -> usize;
+        fn cz_log(level: i32, tag: *const core::ffi::c_char, format: *const core::ffi::c_char, ...);
+    }
+    let mut editor = Editor::new(&"abcd123\n".repeat(LIMIT / 8 - 8), false);
+    let base = unsafe { cz_zcode_heap() };
+    let start = unsafe { cz_time_us() };
+    for _ in 0..32 {
+        assert!(editor.replace(0, 0, "x", 1));
+    }
+    let elapsed = unsafe { cz_time_us() } - start;
+    let used = unsafe { cz_zcode_heap() } as i64 - base as i64;
+    let start = unsafe { cz_time_us() };
+    for _ in 0..32 {
+        editor.history(false);
+    }
+    let undo = unsafe { cz_time_us() } - start;
+    assert!(editor.doc.text.is_instance(&editor.saved));
+    unsafe {
+        cz_log(
+            2,
+            c"zcode".as_ptr(),
+            c"rope: 32 inserts %u us, heap delta %d B, 32 undo %u us".as_ptr(),
+            elapsed as u32,
+            used as i32,
+            undo as u32,
+        );
+    }
+}
+
 fn blank() -> Draft {
     Draft {
         editor: Editor::new("", false),
@@ -156,6 +198,10 @@ fn blank() -> Draft {
 
 #[no_mangle]
 pub extern "C" fn cz_zcode_run() {
+    #[cfg(heap_profile)]
+    heap_profile::redraws();
+    #[cfg(rope_bench)]
+    benchmark();
     let ptr = DRAFT.swap(core::ptr::null_mut(), Ordering::AcqRel);
     if !ptr.is_null() {
         // swap takes exclusive ownership of the Box left by edit().
@@ -200,17 +246,32 @@ fn edit(draft: Draft, mut msg: &'static str) {
         editor: mut e,
         mut file,
     } = draft;
+    let mut frame = layout::Frame::default();
     let mut query = String::new();
     let mut shift = 0u8;
     let mut leaving = false;
     loop {
-        draw(&mut e, &file.path, msg);
+        if let Some(result) = file.finish(&mut e) {
+            msg = result;
+        }
+        if msg.is_empty() && file.busy() {
+            msg = "Saving...";
+        }
+        draw(&mut e, &file.path, msg, &mut frame);
         let key = unsafe { cz_zcode_wait(&mut shift) };
-        msg = "";
+        // Redraw wakes a blocked editor. A modal prompt or HOME can consume
+        // that event too, so also collect before rendering and on resume.
+        msg = file.finish(&mut e).unwrap_or("");
+        if key == -2 {
+            continue;
+        }
         if key != -8 {
             leaving = false
         }
-        match e.ime.feed(key, storage::lookup) {
+        if key < 0 && !matches!(key, -15 | -16 | -2) {
+            e.group = Kind::Other;
+        }
+        match e.ime.feed(key, ime::lookup) {
             ime::Action::Update => continue,
             ime::Action::Notice(s) => {
                 msg = s;
@@ -218,7 +279,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
             }
             ime::Action::Insert(s) => {
                 if !e.put(&s) {
-                    msg = "16 KiB limit"
+                    msg = "1 MiB limit"
                 }
                 continue;
             }
@@ -235,7 +296,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
         }
         match key {
             -1 => {
-                if e.doc.text != e.saved || e.ime.pending() {
+                if file.busy() || !e.doc.text.is_instance(&e.saved) || e.ime.pending() {
                     let ptr = Box::into_raw(Box::new(Draft { editor: e, file }));
                     let old = DRAFT.swap(ptr, Ordering::AcqRel);
                     if !old.is_null() {
@@ -247,9 +308,10 @@ fn edit(draft: Draft, mut msg: &'static str) {
             -3 => e.source = !e.source,
             -4 => e.toggle(),
             -5 | -6 => e.history(key == -6),
-            -7 | -23 => msg = file.save(&mut e, key == -23).unwrap_or_else(|err| err),
+            -8 | -24 | -25 if file.busy() => msg = "Wait for save to finish",
+            -7 | -23 => msg = file.save(&e, key == -23).unwrap_or_else(|err| err),
             -24 | -25 => {
-                if e.doc.text != e.saved {
+                if !e.doc.text.is_instance(&e.saved) {
                     msg = "Save changes first (Ctrl+S)";
                     continue;
                 }
@@ -270,7 +332,10 @@ fn edit(draft: Draft, mut msg: &'static str) {
             }
             -26 | -27 => {
                 if key == -27 && !d.range().is_empty() {
-                    query = d.text[d.range()].into();
+                    let selected = d.text.byte_slice(d.range());
+                    if selected != query.as_str() {
+                        query = selected.into();
+                    }
                 } else if key == -26 || query.is_empty() {
                     let Some(input) = storage::prompt(c"Find", c"Text to find") else {
                         continue;
@@ -284,7 +349,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 };
             }
             -8 => {
-                if leaving || d.text == e.saved {
+                if leaving || d.text.is_instance(&e.saved) {
                     return;
                 }
                 leaving = true;
@@ -295,36 +360,26 @@ fn edit(draft: Draft, mut msg: &'static str) {
             -12 => d.at = d.next(),
             -13 => d.at = d.start(),
             -14 => d.at = d.end(),
-            -15 | -16 if !d.range().is_empty() => {
-                e.put("");
-            }
-            -15 => {
-                let prev = d.prev();
-                e.replace(prev, at, "", prev);
-            }
-            -16 => {
-                let end = d.next();
-                e.replace(at, end, "", at);
-            }
+            -15 | -16 => e.delete(key == -15),
             -17 => {
                 d.anchor = Some(0);
-                d.at = d.text.len();
+                d.at = d.text.len_bytes();
             }
             -18 | -19 => e.copy(key == -18),
             -20 => {
-                if !e.clipboard.is_empty() && !e.put(&e.clipboard.clone()) {
-                    msg = "16 KiB limit"
+                if !e.paste() {
+                    msg = "1 MiB limit"
                 }
             }
             -21 | -22 => {
                 if !e.wrap(if key == -21 { "**" } else { "*" }) {
-                    msg = "16 KiB limit"
+                    msg = "1 MiB limit"
                 }
             }
             _ => {
                 if let Some(c) = char::from_u32(key as u32) {
                     if !e.insert(c) {
-                        msg = "16 KiB limit"
+                        msg = "1 MiB limit"
                     }
                 }
             }

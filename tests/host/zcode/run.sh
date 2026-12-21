@@ -2,5 +2,5 @@
 set -eu
 cd "$(dirname "$0")/../../.."
 mkdir -p build/zcode
-rustc --edition=2021 --test -Dwarnings apps/zcode/editor.rs -o build/zcode/editor-tests
+python3 apps/zcode/rope_build.py build/zcode
 build/zcode/editor-tests

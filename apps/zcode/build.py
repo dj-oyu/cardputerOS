@@ -15,12 +15,23 @@ if "-DCZ_ZCODE" not in flags:
 # the assembler track the generated file without changing the kernel linker.
 asm = out / "editor.s"
 atlas = []
+if "-DCZ_IME_SKK" in flags:
+    atlas.extend(["--cfg", "shared_ime"])
+if os.environ.get("ZCODE_HEAP_PROFILE") == "1":
+    atlas.extend(["--cfg", "heap_profile"])
+if os.environ.get("ZCODE_TEST_SLOW_SAVE") == "1":
+    atlas.extend(["--cfg", "slow_save"])
+if os.environ.get("ZCODE_BENCH") == "1":
+    atlas.extend(["--cfg","rope_bench"])
 if os.environ.get("ZCODE_FONT"):
     os.environ["ZCODE_FONT"] = str(Path(os.environ["ZCODE_FONT"]).resolve(strict=True))
-    atlas = ["--cfg", "atlas"]
-subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none",
+    atlas.extend(["--cfg", "atlas"])
+from rope_build import build
+target = ["--target=aarch64-unknown-none", "-Cpanic=abort"]
+deps = build(out / "rope", target)
+subprocess.run(["rustc", "--edition=2021", *target, *deps,
                 *atlas,
-                "--crate-type=staticlib", "-Cpanic=abort", "-Clto=fat",
+                "--crate-type=staticlib", "-Clto=fat",
                 "-Ccodegen-units=1", "-Copt-level=s",
                 # Request link too so fat LTO includes core and alloc in the assembly.
                 f"--emit=asm={asm},link={out / 'editor.a'}",

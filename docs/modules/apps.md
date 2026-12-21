@@ -10,6 +10,33 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
 
+## Shared SKK input (optional, QEMU)
+
+Install the Rust `aarch64-unknown-none` target. The standalone build uses
+`rustc` directly and requires no editor dependencies. To try it with a
+local EUC-JP dictionary, place the packed file at `/sd/zcode.skk` on the
+virtual card. The integration test creates its own card and can also run
+without `--dictionary` using a small fixture.
+
+```sh
+python3 tools/build.py -B build/skk -j2 --strict -D CZ_IME_SKK
+python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L build/skk/zcode.skk
+python3 tests/integration/skk.py -B build/skk --ssh --dictionary build/skk/zcode.skk
+```
+
+To include the editor, add `-D CZ_IME_SKK` to the zcode build below and run
+`python3 tests/integration/skk.py -B build/zcode --ssh --editor --dictionary build/zcode/zcode.skk`.
+The SSH test connects to the same guest over loopback. See the
+[keyboard controls and password precautions](../USAGE.md#shared-skk-input).
+
+The combined build links one copy of the Rust engine in `gui/ime`.
+Each input context owns its reading and candidate selection. Lookups share
+the dictionary on disk and read one 4 KiB page at a time. The editor document
+can still use SKK with just `CZ_ZCODE`. Other apps opt in through
+`cz_ui_input` or the terminal pair `cz_term_create_text` and `cz_term_text_key`.
+Terminal and SSH Client use the taller bitmap font with Japanese fallback
+and fewer visible rows. Raw keyboard consumers keep their own input handling.
+
 ## zcode (optional, QEMU)
 
 The `apps/zcode` module uses the existing build generator to compile a freestanding
@@ -17,20 +44,80 @@ Rust editor with `alloc` and the OS heap. The C entry point owns UI events and V
 operations. Without `-D CZ_ZCODE` the generator skips Rust and the app is absent.
 Use a separate build directory for this variant.
 
+Both builds use the same offline dependencies. Place the original crates.io
+archives `ropey-1.6.1.crate`, `smallvec-1.16.5.crate` and `str_indices-0.4.4.crate`
+in `tools/cache/` if they are absent from the Cargo registry cache.
+`apps/zcode/rope_build.py` verifies SHA-256 before copying sources and licenses to
+the build directory. It redirects Ropey's standard library imports to core and
+alloc and excludes its two std::io methods. No registry files are changed.
+
 ```sh
 rustup target add aarch64-unknown-none
 python3 tools/build.py -B build/zcode -j3 --strict -D CZ_ZCODE
 sh tests/host/zcode/run.sh
 python3 tests/integration/zcode_smoke.py -B build/zcode
 python3 tests/integration/zcode_files.py -B build/zcode
+python3 tests/integration/zcode_large.py -B build/zcode
 python3 tests/integration/zcode_ime.py -B build/zcode
 ```
 
 The smoke test uses a temporary FAT image, saves screenshots in
 `build/zcode/editor-shots` and checks the document bytes with mtools.
-The file test checks nested folders, search and BOM/CRLF preservation. The IME
-test creates a one-entry test dictionary unless given a local pack. To take a
-preview screenshot in the headless emulator, use a fresh virtual card.
+The file test checks nested folders, search and BOM/CRLF preservation.
+The large document test verifies a 1 MiB round trip and checks that an oversized
+file remains intact. Screenshots go to `build/zcode/large-shots`.
+The IME test creates a one-entry test dictionary unless given a local pack.
+
+The editor stores UTF-8 byte positions and uses Ropey for line and character
+lookups. Undo, redo and the saved version share tree nodes. The history budget
+charges the larger of removed and inserted bytes per edit plus 8 KiB per group
+for copied nodes. This estimates retention and does not cap the process heap.
+The renderer borrows contiguous slices and uses a reusable string for windows
+spanning multiple leaves. Row, glyph and label storage belongs to the foreground
+session. After 32 consecutive frames of at most 1024 glyphs, a glyph capacity
+above 2048 is reduced to 1024. HOME releases the entire rendering workspace.
+Markdown fence state is cached every 128 lines.
+
+Opening a document still waits for I/O. The decoder normalizes CRLF in place
+and carries incomplete UTF-8 sequences into the next read. It appends decoded
+chunks directly to a RopeBuilder. Saving runs on a cooperative worker that
+reuses a single buffer of at most 32 KiB for checking the existing file and
+streaming the replacement. The worker owns the path, format
+and Rope snapshots. It publishes a result to the draft's mailbox and requests
+a redraw if zcode is in the foreground. The editor blocks on UI events without
+a polling timer. Only a successful write advances the saved version.
+
+To exercise typing during writes, completion without a keypress, queued saves
+and HOME, run the delayed writer test on a separate kernel. The test option
+adds a 1.5 second sleep before each write.
+
+```sh
+ZCODE_TEST_SLOW_SAVE=1 python3 tools/build.py -B build/zcode-slow -j3 --strict -D CZ_ZCODE
+python3 tests/integration/zcode_async.py -B build/zcode-slow
+```
+
+For a QEMU microbenchmark, set `ZCODE_BENCH=1` during the kernel build.
+Each editor launch then logs guest microseconds for 32 separate one-byte
+insertions at the start of a 1,048,512-byte document and 32 undo operations.
+Heap delta is the system heap change after the inserts. Timing excludes
+rendering, startup and file I/O. Unset the variable and rebuild for normal use.
+
+To check heap usage, run the large document test with the Rust allocator
+counters enabled. Keep the same font pack for comparisons.
+
+```sh
+ZCODE_HEAP_PROFILE=1 python3 tools/build.py -B build/zcode-heap -j3 --strict -D CZ_ZCODE
+python3 tests/integration/zcode_large.py -B build/zcode-heap >build/zcode-heap/heap.log 2>&1
+python3 tests/integration/zcode_heap.py build/zcode-heap/heap.log
+```
+
+The checker accepts `--baseline OLD.log`. It checks 32 redraws of the same
+source view after warm-up, plus transient memory on open and save. The peak
+delta counts Rust payload bytes above the start of each interval, including
+any concurrent Rust activity. TLSF headers, alignment padding, C allocations
+and thread stacks are excluded. Guest timing includes scheduling and I/O.
+
+To take a preview screenshot in the headless emulator, use a fresh virtual card.
 
 ```sh
 python3 tools/mkimage.py --emu --no-music --no-firmware -B build/zcode

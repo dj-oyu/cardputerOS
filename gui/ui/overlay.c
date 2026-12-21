@@ -2,6 +2,7 @@
  * banner) + the notification list.  The app frame buffer is never touched,
  * so nothing needs to be redrawn when an overlay disappears. */
 #include "ui_priv.h"
+#include <cz/ime_skk.h>
 #include <cz/gfx.h>
 #include <string.h>
 #include <stdio.h>
@@ -34,6 +35,11 @@ static struct {
 static cz_ui_notification_t notes[MAX_NOTES];
 static int n_notes, n_unread;
 static cz_timer_t ov_timer;
+#ifdef CZ_IME_SKK
+static const cz_ime_t *ime_owner;
+static char ime_label[CZ_IME_CAP];
+static cz_rect_t ime_bounds;
+#endif
 
 static void timer_cb(cz_timer_t *t, void *arg) { ui_post(UI_MF_OVERLAY); }
 
@@ -88,6 +94,14 @@ static void draw_all(const cz_rect_t *region)
         draw_osd(t);
     if (banner.on)
         draw_banner(t);
+#ifdef CZ_IME_SKK
+    if (ime_owner) {
+        cz_rect_t r = ime_bounds;
+        cz_gfx_fill_rect(r.x0, r.y0, r.x1-r.x0, 18, t->panel);
+        cz_gfx_hline(r.x0, r.y1-1, r.x1-r.x0, t->accent);
+        cz_gfx_text_fit(r.x0+4, r.y0+1, ime_label, r.x1-r.x0-8, &cz_font_8x16, t->fg, t->fg);
+    }
+#endif
 }
 
 /* recompute the overlay bounds and re-arm the expiry timer */
@@ -95,6 +109,9 @@ static void update(void)
 {
     cz_rect_t b = { 0, 0, 0, 0 };
     u64 next = ~0ULL;
+#ifdef CZ_IME_SKK
+    if (ime_owner) cz_rect_union(&b, &ime_bounds);
+#endif
     if (toast.on) { cz_rect_union(&b, &toast.r); next = CZ_MIN(next, toast.until); }
     if (osd.on) { cz_rect_union(&b, &osd.r); next = CZ_MIN(next, osd.until); }
     if (banner.on) { cz_rect_union(&b, &banner.r); next = CZ_MIN(next, banner.until); }
@@ -106,6 +123,20 @@ static void update(void)
         cz_timer_start(&ov_timer, next > now ? (u32)(next - now) : 1, 0, timer_cb, NULL);
     }
 }
+
+#ifdef CZ_IME_SKK
+void cz_ime_overlay(const cz_ime_t *owner, const char *text)
+{
+    if (!text && owner && ime_owner != owner) return;
+    if (!text && !ime_owner) return;
+    ime_owner = text ? owner : NULL;
+    strlcpy(ime_label, text ? text : "", sizeof(ime_label));
+    int w = CZ_MIN(CZ_LCD_WIDTH, cz_gfx_text_width(ime_label, &cz_font_8x16) + 8);
+    ime_bounds = cz_rect_xywh(CZ_LCD_WIDTH-w, 0, w, 18);
+    update();
+    ui_post(UI_MF_PRESENT);
+}
+#endif
 
 void ui_overlay_tick(void)
 {
