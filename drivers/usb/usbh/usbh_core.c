@@ -390,14 +390,8 @@ cz_usbh_dev_t *usbh_enumerate(cz_usbh_dev_t *parent, u8 port, int speed)
     dev->ep_mps0 = speed == CZ_USB_SPEED_HIGH ? 64 : 8;
     const char *where = parent ? "hub port" : "root port";
 
-    if (cz_hcd_needs_split(dev)) {
-        CZ_LOGW(TAG, "%s %u: %s-speed device behind a high-speed hub: not supported yet "
-                     "(needs split transactions)", where, port, usbh_speed_name(speed));
-        snprintf(dev->product, sizeof(dev->product), "(%s speed: not supported yet)",
-                 usbh_speed_name(speed));
-        list_add(dev);                          /* shown by lsusb, address 0 */
-        return dev;
-    }
+    if (cz_hcd_needs_split(dev))                /* through the hub's transaction translator */
+        CZ_LOGI(TAG, "%s %u: %s-speed device (split transactions)", where, port, usbh_speed_name(speed));
 
     /* 1. first 8 bytes of the device descriptor at address 0: ep0 size */
     int r = -CZ_EIO;

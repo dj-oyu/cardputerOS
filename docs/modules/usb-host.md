@@ -79,9 +79,30 @@ time:
   the ID pin cannot be trusted (see Hardware).
 * Root port: 50 ms reset, speed from HPRT0, HFIR for 60 MHz UTMI. `stop` aborts every transfer
   (`-CZ_ESHUTDOWN`), runs the drivers' `disconnect`, releases the IRQ and powers the USB domain off.
-* **Split transactions are not implemented.** Full- and low-speed devices behind the high-speed hub
-  (keyboards, mice, most USB-serial adapters) are listed by `lsusb` as "not supported yet". High-speed
-  devices (the SR9900A, flash drives, most hubs) work. Isochronous transfers are not supported.
+* **Split transactions.** A full- or low-speed device behind the high-speed hub (every mouse and
+  keyboard on the Cardputer's ports) talks through the hub's transaction translator (TT). Every
+  transfer, interrupt ones included, runs as a **non-periodic** split, one packet at a time:
+  * HCSPLT names the TT: the nearest high-speed hub above the device, and the port on it that
+    leads to the device. XactPos is "all".
+  * The start split (SSPLIT) carries the token (and OUT data). The TT ACKs it, and the core halts
+    the channel. Complete splits (CSPLIT, no data for OUT) then fetch the answer.
+  * NYET (the TT has no answer yet) sends the CSPLIT again: at once 4 times, then 1 ms apart. After
+    200 NYETs the TT counts as stuck: one error, and the transfer starts over.
+  * NAK (the device has nothing) starts over with a new SSPLIT. Control IN starts again at once.
+    Interrupt / bulk IN wait the transfer's `interval_ms` (default 8), doubled for every second the
+    device keeps NAKing, up to `interval_max_ms`. Other transfers retry 3 times at once, then 1 ms
+    apart.
+  * XactErr / data toggle error / frame overrun: start over after 1 ms, at most 3 times. STALL
+    and babble end the transfer.
+  * Interrupt endpoints tell the TT "bulk" (full speed) or "control" (low speed: there is no bulk
+    at low speed). The device's bus sees the same tokens.
+  * Non-periodic splits have no microframe deadlines (the TT keeps the answer until the CSPLIT),
+    which the cooperative worker could not meet for periodic ones.
+  * The delays use a one-shot timer per channel; its callback wakes the worker, which programs the
+    channel.
+  * Cost: an idle split IN polls once per `interval_max_ms`, 2–3 interrupts per poll. High-speed
+    devices keep the hardware NAK retry (no CPU).
+  * Isochronous transfers are not supported.
 
 ## Stack (usbh_core.c, usbh_hub.c)
 * Enumeration runs in the "usbh" thread: a 100 ms debounce, then a port reset. Next come
@@ -150,6 +171,13 @@ time:
   recovery, error retry, the TX wait for a free buffer (sent when one frees up, dropped after
   50 ms), link notifications, the pacing of a status endpoint that always answers
   (link down for seconds, then up; alternating notifications; junk), unplug.
+* `tests/host/usb_dwc2/run.sh` `test_hc.c`: dwc2_host.c's channel logic against a scripted TT
+  (64 checks): HCSPLT hub / port (also through a full-speed hub), the interrupt IN poll (SSPLIT,
+  ACK, CSPLIT, NYET at once then 1 ms apart, NAK → next poll after `interval_ms`, doubling to
+  `interval_max_ms`, the report and the data toggle, cancel while waiting), low speed ("control"
+  to the TT, errors, STALL), a GET_DESCRIPTOR control transfer through the TT (SETUP, 3 IN packets,
+  status), a stuck TT, a split bulk OUT with NAKs, and the unchanged high-speed path. Breaking ACK →
+  CSPLIT or the back-off makes it fail.
 * `tests/host/usb_dwc2/run.sh` (`t_role`): device mode refuses a core owned by the host stack;
   the switch on Host at start (switch probe, `-EBUSY`, ID event, device mode never forced); a
   flip while running (an ID pin change is only logged; the suspend is reported as a lost PC).

@@ -10,8 +10,24 @@
  *     as bulk-type channels: same tokens on the wire, but polled by the
  *     hardware's NAK retry instead of a software reschedule every bInterval
  *     (which would mean 60+ wakeups/s for the hub and the Ethernet status
- *     endpoint).  Split transactions (full/low-speed devices behind the
- *     high-speed hub) are not implemented yet.
+ *     endpoint).
+ *   - Split transactions: a full/low-speed device behind the high-speed hub
+ *     (a mouse, a keyboard on the Cardputer's USB-A port) talks through the
+ *     hub's transaction translator.  Every transfer, interrupt ones too, runs
+ *     as a NON-periodic split, one packet at a time: start split (SSPLIT),
+ *     the TT ACKs, then complete splits (CSPLIT) until it has the device's
+ *     answer.  Non-periodic splits have no microframe deadlines (the TT
+ *     keeps the answer until the CSPLIT), which a cooperative worker could
+ *     not meet.  The core halts the channel after each split, so the worker
+ *     drives the sequence: ACK -> CSPLIT, NYET -> CSPLIT again (after
+ *     NYET_FAST of them, 1 ms later), NAK -> SSPLIT again (an interrupt or
+ *     bulk IN: after the transfer's interval_ms, growing to interval_max_ms
+ *     while the device keeps NAKing; see usb_host.h), errors -> SSPLIT after
+ *     1 ms, up to MAX_XACT_ERRS.  Delays use a one-shot timer per channel;
+ *     an idle split IN costs one poll every interval_max_ms.  Interrupt
+ *     endpoints say "bulk" to the TT (full speed) or "control" (low speed:
+ *     bulk does not exist there); the tokens on the device's bus are the
+ *     same.
  *   - IRQ: the handler only masks the line and posts the worker ("usbh-hc"),
  *     which services the core, runs completions and unmasks it.
  *     SOF and other periodic interrupts stay masked.
@@ -55,6 +71,10 @@ extern int  cz_usb_msc_info(cz_msc_info_t *out) HC_WEAK;
 #define BOUNCE_SIZE       16384u    /* per channel; a multiple of every bulk mps    */
 #define SHORT_CH_RESERVE  2u        /* channels never taken by long-pending INs     */
 #define MAX_XACT_ERRS     3u
+#define NYET_FAST         4u        /* CSPLITs re-sent at once before waiting 1 ms  */
+#define NYET_MAX          200u      /* then the TT is stuck: start over (an error)  */
+#define SPLIT_NAK_FAST    3u        /* NAKed non-poll splits retried at once        */
+#define SPLIT_POLL_MS     8u        /* default interval_ms of a split IN poll       */
 #define ROOT_RESET_MS     50u
 #define HALT_WAIT_US      3000u
 #define QUEUED_KEY        0x5A17C0DEu
@@ -78,6 +98,14 @@ typedef struct {
     u16  mps;
     u8   errs;
     u8   ctl_pid;           /* control data stage: PID of the next chunk       */
+    /* split transactions */
+    bool split;             /* through a transaction translator                */
+    bool csplit;            /* the next token is a complete split              */
+    volatile bool due;      /* the timer fired: program the channel            */
+    u16  nyets, naks;
+    u32  hcsplt;            /* hub address + port                              */
+    u64  since_ms;          /* the transfer started (poll back-off)            */
+    cz_timer_t timer;
 } hc_chan_t;
 
 /* hc_priv[] of a transfer */
@@ -193,6 +221,10 @@ static void flush_done(void)
 static void chan_release(unsigned n)
 {
     hc_chan_t *c = &h.ch[n];
+    if (c->split)
+        cz_timer_stop(&c->timer);
+    c->due = false;
+    c->split = c->csplit = false;
     c->x = NULL;
     dwc2_wr(DWC2_HCINTMSK(n), 0);
     dwc2_wr(DWC2_HCINT(n), HCINT_ALL);
@@ -248,8 +280,8 @@ static void chan_program(unsigned n)
         len = total - off;
         {
             /* whole packets per chunk (but the last), within the bounce
-             * buffer and the packet counter */
-            u32 cap = CZ_MIN(BOUNCE_SIZE / c->mps, h.max_pkts) * c->mps;
+             * buffer and the packet counter; a split moves one packet */
+            u32 cap = c->split ? c->mps : CZ_MIN(BOUNCE_SIZE / c->mps, h.max_pkts) * c->mps;
             if (len > cap)
                 len = cap;
         }
@@ -265,19 +297,37 @@ static void chan_program(unsigned n)
     c->pkts = len ? (len + c->mps - 1u) / c->mps : 1u;
     c->chunk = c->in ? c->pkts * c->mps : len;
 
-    /* interrupt endpoints run as bulk: hardware NAK retry, no wakeups */
-    int hwtype = type == CZ_USB_EP_INTR ? CZ_USB_EP_BULK : type;
+    /* interrupt endpoints run as bulk: hardware NAK retry, no wakeups (a
+     * low-speed one behind a TT says "control": no bulk at low speed) */
+    int hwtype = type == CZ_USB_EP_INTR
+                     ? (c->split && dev->speed == CZ_USB_SPEED_LOW ? CZ_USB_EP_CONTROL : CZ_USB_EP_BULK)
+                     : type;
     u32 hcchar = HCCHAR_MPS(c->mps) | HCCHAR_EPNUM(epnum) | (c->in ? HCCHAR_EPDIR_IN : 0) |
                  (dev->speed == CZ_USB_SPEED_LOW ? HCCHAR_LSPDDEV : 0) | HCCHAR_EPTYPE(hwtype) |
                  HCCHAR_MC(1) | HCCHAR_DEVADDR(dev->addr);
+    /* a complete split OUT carries no data (the start split did) */
+    u32 xfer = c->split && c->csplit && !c->in ? 0 : c->chunk;
     CZ_DSB();                                   /* bounce data before the enable */
-    dwc2_wr(DWC2_HCSPLT(n), 0);
+    dwc2_wr(DWC2_HCSPLT(n), c->split ? c->hcsplt | (c->csplit ? HCSPLT_COMPSPLT : 0) : 0);
     dwc2_wr(DWC2_HCINT(n), HCINT_ALL);
     dwc2_wr(DWC2_HCINTMSK(n), HCINT_CHHLTD | HCINT_AHBERR);
-    dwc2_wr(DWC2_HCTSIZ(n), HCTSIZ_XFERSIZE(c->chunk) | HCTSIZ_PKTCNT(c->pkts) | HCTSIZ_PID(pid));
+    dwc2_wr(DWC2_HCTSIZ(n), HCTSIZ_XFERSIZE(xfer) | HCTSIZ_PKTCNT(c->pkts) | HCTSIZ_PID(pid));
     dwc2_wr(DWC2_HCDMA(n), CZ_PHYS_TO_BUS(c->bounce));
     dwc2_wr(DWC2_HCCHAR(n), hcchar);
     dwc2_wr(DWC2_HCCHAR(n), hcchar | HCCHAR_CHENA);
+}
+
+/* The transaction translator for dev: HCSPLT hub address + port, or 0 when
+ * the device needs none (high speed, or no high-speed hub above it). */
+static u32 tt_of(const cz_usbh_dev_t *dev)
+{
+    if (dev->speed == CZ_USB_SPEED_HIGH)
+        return 0;
+    const cz_usbh_dev_t *child = dev;
+    for (const cz_usbh_dev_t *p = dev->parent; p; child = p, p = p->parent)
+        if (p->speed == CZ_USB_SPEED_HIGH)
+            return HCSPLT_SPLTENA | HCSPLT_XACTPOS_ALL | HCSPLT_HUBADDR(p->addr) | HCSPLT_PRTADDR(child->port);
+    return 0;
 }
 
 static void chan_start(unsigned n, cz_usbh_xfer_t *x)
@@ -285,6 +335,12 @@ static void chan_start(unsigned n, cz_usbh_xfer_t *x)
     hc_chan_t *c = &h.ch[n];
     c->x = x;
     c->errs = 0;
+    cz_timer_stop(&c->timer);                   /* nothing left from the channel's last split */
+    c->hcsplt = tt_of(x->dev);
+    c->split = c->hcsplt != 0;
+    c->csplit = c->due = false;
+    c->nyets = c->naks = 0;
+    c->since_ms = cz_time_ms();
     c->zlp_done = false;
     c->mps = x->mps ? x->mps : 64;
     c->long_in = x->type != CZ_USB_EP_CONTROL && (x->ep & 0x80u);
@@ -351,6 +407,8 @@ static void chan_done(unsigned n, u32 tsiz)
     bool ctl = x->type == CZ_USB_EP_CONTROL;
     u32 epnum = x->ep & 0xFu;
 
+    c->csplit = false;                          /* the next packet starts with a start split */
+    c->nyets = c->naks = 0;
     if (c->stage == ST_SETUP) {
         x->hc_priv[XP_OFF] = 0;
         c->stage = (x->setup.wLength && x->length) ? ST_DATA : ST_STATUS;
@@ -406,6 +464,135 @@ static void chan_done(unsigned n, u32 tsiz)
     finish(x, 0);
 }
 
+/* ---- split transactions ----------------------------------------------------- */
+static void split_timer_cb(cz_timer_t *t, void *arg)
+{
+    (void)t;
+    hc_chan_t *c = &h.ch[(uintptr_t)arg];
+    c->due = true;
+    kick();
+}
+
+/* Program the next split now or after delay_ms (the worker does it). */
+static void split_next(unsigned n, bool csplit, u32 delay_ms)
+{
+    hc_chan_t *c = &h.ch[n];
+    c->csplit = csplit;
+    if (!delay_ms) {
+        chan_program(n);
+        return;
+    }
+    c->due = false;
+    cz_timer_start(&c->timer, delay_ms, 0, split_timer_cb, (void *)(uintptr_t)n);
+}
+
+/* The wait before polling a NAKing split IN again: interval_ms, doubled for
+ * every second it has been NAKing, up to interval_max_ms. */
+static u32 poll_delay(const hc_chan_t *c)
+{
+    const cz_usbh_xfer_t *x = c->x;
+    u32 d = x->interval_ms ? x->interval_ms : SPLIT_POLL_MS;
+    u32 mx = CZ_MAX(d, (u32)x->interval_max_ms);
+    u64 idle = cz_time_ms() - c->since_ms;
+    for (u64 t = 1000; idle >= t && d < mx; t += 1000)
+        d *= 2;
+    return CZ_MIN(d, mx);
+}
+
+static void split_fail(unsigned n, int status, const char *why, u32 hcint)
+{
+    hc_chan_t *c = &h.ch[n];
+    cz_usbh_xfer_t *x = c->x;
+    if (why) {
+        h.last_error = why;
+        CZ_LOGW(TAG, "dev %u ep %02x: %s (split, HCINT %03x)", x->dev->addr, x->ep, why, hcint);
+    }
+    chan_release(n);
+    finish(x, status);
+}
+
+static void split_irq(unsigned n, u32 hcint, u32 tsiz)
+{
+    hc_chan_t *c = &h.ch[n];
+    cz_usbh_xfer_t *x = c->x;
+    if (hcint & HCINT_XFERCOMPL) {             /* CSPLIT: data or handshake back */
+        chan_done(n, tsiz);
+        return;
+    }
+    if (hcint & HCINT_STALL) {
+        h.stalls++;
+        if (x->type != CZ_USB_EP_CONTROL)
+            x->dev->toggle[c->in][x->ep & 0xFu] = 0;
+        split_fail(n, -CZ_EPIPE, NULL, hcint);
+        return;
+    }
+    if (hcint & HCINT_BBLERR) {
+        split_fail(n, -CZ_EOVERFLOW, "babble", hcint);
+        return;
+    }
+    if (hcint & (HCINT_XACTERR | HCINT_DATATGLERR | HCINT_FRMOVRUN | HCINT_AHBERR)) {
+        h.retries++;
+        if ((hcint & HCINT_AHBERR) || ++c->errs > MAX_XACT_ERRS) {
+            split_fail(n, -CZ_EIO, (hcint & HCINT_AHBERR) ? "AHB error" : "split transaction errors", hcint);
+            return;
+        }
+        c->nyets = 0;
+        split_next(n, false, 1);                /* start over */
+        return;
+    }
+    if (hcint & HCINT_NYET) {                   /* the TT has no answer yet */
+        if (++c->nyets > NYET_MAX) {
+            c->nyets = 0;
+            if (++c->errs > MAX_XACT_ERRS) {
+                split_fail(n, -CZ_EIO, "TT never answered", hcint);
+                return;
+            }
+            split_next(n, false, 1);
+            return;
+        }
+        split_next(n, true, c->nyets > NYET_FAST ? 1 : 0);
+        return;
+    }
+    if (hcint & HCINT_NAK) {                    /* the device said NAK: ask again later */
+        if (c->csplit)
+            c->errs = 0;
+        c->nyets = 0;
+        u32 delay;
+        if (c->long_in)
+            delay = poll_delay(c);
+        else if (c->x->type == CZ_USB_EP_CONTROL && c->in)
+            delay = 0;
+        else
+            delay = ++c->naks > SPLIT_NAK_FAST ? 1 : 0;
+        split_next(n, false, delay);
+        return;
+    }
+    if (hcint & HCINT_ACK) {                    /* the TT took the start split */
+        c->nyets = 0;
+        split_next(n, true, 0);
+        return;
+    }
+    split_fail(n, -CZ_EIO, "split halted", hcint);
+}
+
+/* Channels whose split timer fired (worker). */
+static void split_run_due(void)
+{
+    for (unsigned n = 0; n < h.n_ch; n++) {
+        hc_chan_t *c = &h.ch[n];
+        if (!c->due || !c->x)
+            continue;
+        c->due = false;
+        cz_usbh_xfer_t *x = c->x;
+        if (!dev_alive(x->dev)) {
+            chan_release(n);
+            finish(x, -CZ_ESHUTDOWN);
+            continue;
+        }
+        chan_program(n);
+    }
+}
+
 static void chan_irq(unsigned n)
 {
     hc_chan_t *c = &h.ch[n];
@@ -424,6 +611,10 @@ static void chan_irq(unsigned n)
     if (!dev_alive(x->dev)) {
         chan_release(n);
         finish(x, -CZ_ESHUTDOWN);
+        return;
+    }
+    if (c->split) {
+        split_irq(n, hcint, tsiz);
         return;
     }
     if (hcint & HCINT_XFERCOMPL) {
@@ -489,17 +680,7 @@ static void chan_irq(unsigned n)
  * ====================================================================== */
 /* A full/low-speed device behind a high-speed hub talks through the hub's
  * transaction translator (split transactions). */
-static bool needs_split(const cz_usbh_dev_t *dev)
-{
-    if (dev->speed == CZ_USB_SPEED_HIGH)
-        return false;
-    for (const cz_usbh_dev_t *p = dev->parent; p; p = p->parent)
-        if (p->speed == CZ_USB_SPEED_HIGH)
-            return true;
-    return false;
-}
-
-bool cz_hcd_needs_split(const cz_usbh_dev_t *dev) { return needs_split(dev); }
+bool cz_hcd_needs_split(const cz_usbh_dev_t *dev) { return tt_of(dev) != 0; }
 
 int cz_usbh_submit(cz_usbh_xfer_t *x)
 {
@@ -518,8 +699,6 @@ int cz_usbh_submit(cz_usbh_xfer_t *x)
     } else if (!x->mps) {
         return -CZ_EINVAL;
     }
-    if (needs_split(x->dev))
-        return -CZ_ENOSYS;                      /* split transactions: not yet */
     x->actual = 0;
     x->status = 0;
     x->hc_next = NULL;
@@ -578,6 +757,8 @@ static void abort_all(void)
         if (x) {
             if (h.powered)
                 chan_halt_sync(n);
+            cz_timer_stop(&h.ch[n].timer);
+            h.ch[n].due = false;
             h.ch[n].x = NULL;
             finish(x, -CZ_ESHUTDOWN);
         }
@@ -725,8 +906,10 @@ static void worker_main(void *arg)
     for (;;) {
         cz_sem_wait(&h.sem, -1);
         while (cz_sem_wait(&h.sem, 0) == 0) {}
-        if (h.started)
+        if (h.started) {
             service();
+            split_run_due();
+        }
         flush_done();
         schedule();
         flush_done();

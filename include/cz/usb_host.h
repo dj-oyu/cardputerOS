@@ -97,6 +97,12 @@ struct cz_usbh_xfer {
     bool  zero;             /* OUT: add a ZLP when length is a multiple of mps  */
     void (*complete)(cz_usbh_xfer_t *x);
     void *ctx;
+    /* Interrupt IN through a hub's transaction translator (a full/low-speed
+     * device behind the high-speed hub): the controller asks again this many
+     * ms after a NAK (0 = 8), slowing down to interval_max_ms (0 = no
+     * slowing) while the device keeps NAKing.  Without a translator the
+     * hardware retries by itself and these are not used. */
+    u16   interval_ms, interval_max_ms;
     /* set before complete() */
     u32   actual;           /* bytes transferred; IN completes on a short packet */
     int   status;           /* 0, -CZ_EPIPE (stall), -CZ_EIO, -CZ_EOVERFLOW,
