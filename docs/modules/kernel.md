@@ -13,6 +13,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/core/pool.c` | worker pool (`include/cz/pool.h`): jobs, ready queue, dependencies. No hardware access; `smp_priv.h` lists what it needs |
 | `kernel/core/smp.c` | cores 1-3: start, sleep and wake-up, the pool lock, faults |
 | `kernel/core/proc.c` | processes (`include/cz/proc.h`): PID table, life cycle, signals, handles, atexit, tracked memory; `sched_priv.h` is its private interface to the scheduler |
+| `kernel/core/port.c` | message ports (`include/cz/port.h`): calls, one-way messages and published state between threads and processes, by name |
 | `kernel/core/time.c` | generic timer (CNTV), exact tick<->us conversion, IRQ-safe software timers, wall clock (`cz_wallclock` seconds; `cz_wallclock_us` / `cz_wallclock_set_us` keep the sub-second part, for clocks that show seconds) |
 | `kernel/core/irq.c` | BCM2835/2836 interrupt controller, per-IRQ counters |
 | `kernel/core/console.c` | console UART (IRQ RX ring, buffered TX), PV console mirror, log ring, `cz_panic` |
@@ -89,6 +90,27 @@ remapped cacheable and added to the heap (2 MiB granularity).
 * Stats: `cz_sched_stats()` (uptime, idle, ctx switches, IRQs, timer wakeups, load, threads,
   console drops), `cz_cpu_load()` (busy permille over the last >=1 s window), `cz_irq_count()`,
   `cz_irq_total()`, `cz_ctx_switches()`. `cz_thread_list()` scans stacks with IRQs enabled.
+
+## Message ports
+A resident service creates a port; clients in any process need only its name (`include/cz/port.h`).
+
+* **Call**: `cz_port_call()` sends a request and sleeps until `cz_port_reply()`. The service may answer
+  later and in any order. **Send** is one-way. **Publish / watch** share a state: a watcher sleeps until the
+  state differs from the one it saw, and skips what it missed.
+* **Copied, not shared.** Memory of a process is freed when it ends, so pointers do not go through a port
+  (64 KiB per message at most). Hand over large data with an agreement of your own.
+* **Nobody waits for ever for a dead partner.** A port is a handle of its process; when that ends, calls and
+  watches return `-CZ_ECLOSED`. A killed or timed-out caller takes its request back. `cz_proc_kill()` wakes a
+  thread that waits on a port (`cz__port_signal()`), so such a service needs no polling to be stoppable.
+* **Limits.** No priority inheritance: a HIGH caller waits as long as a LOW service needs. A thread that
+  calls its own port waits until the timeout. One thread waits on one port at a time, so an app's event loop
+  needs a helper thread to watch a port (or `timeout_ms` 0 on a tick). No access control: any process may
+  call any port. Pool units may not use ports.
+* **Cost on the device**: 3.2 us for a call and its answer with 16 bytes, 7.2 us with 4 KiB each way; a waiting
+  service has no timer wake-ups.
+
+`port demo &` is a small service to try it with; `port` lists the ports. Tests: self test `test_port` (60
+services killed under callers and watchers), `-k port`, `tests/device/port.czb`.
 
 ## Worker pool (cores 1-3)
 The kernel is written for one core: "no preemption" and "IRQs masked" are its locks. So the other

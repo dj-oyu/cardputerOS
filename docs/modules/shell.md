@@ -16,6 +16,7 @@ Owner paths: `services/shell/**`, `include/cz/tty.h` (tty + shell sections), `in
 | `services/shell/cmd_sys.c` | `echo clear free ps top uptime date dmesg sleep reboot poweroff set get uname version` |
 | `services/shell/sh_edit.c` | `edit FILE` full-screen editor |
 | `services/shell/sh_jobs.c` | background jobs: `cmd &`, `jobs kill wait logs`, the virtual tty |
+| `services/shell/cmd_port.c` | `port`: list, call, send to and watch message ports; `port demo`, a service to try them with |
 
 ## APIs (include/cz/tty.h, additive)
 * Output: `cz_tty_printf/puts/vprintf/write` — `\n` becomes `\r\n` on terminals (ONLCR); raw bytes when
@@ -54,7 +55,7 @@ script); `source` is the same but `exit` ends the session.
 ## Commands
 help, echo [-n] [-e], clear, ls [-l] [-a] [-h], cd [dir|-], pwd, cat, head/tail [-n N], hexdump [-s] [-n],
 cp [-r], mv (copy+delete fallback across file systems), rm [-r] [-f], mkdir [-p], rmdir, touch, df, stat,
-free, ps [-p], jobs, kill, wait, logs, top [-n frames] [-d secs] [-b] (q/Esc/Ctrl+C quit; CPU% from `cpu_us` deltas, idle from
+free, ps [-p], jobs, kill, wait, logs, port, top [-n frames] [-d secs] [-b] (q/Esc/Ctrl+C quit; CPU% from `cpu_us` deltas, idle from
 `cz_idle_time_us`; batch mode when redirected), uptime, date [+%s] / date set "YYYY-MM-DD HH:MM:SS"
 (also `cz_rtc_set`), dmesg [lines], sleep SECS, reboot, poweroff, history [-c] [N], set KEY VALUE /
 get KEY [default] (settings store), uname [-a], version, env, export, unset, exit, true, false, source,

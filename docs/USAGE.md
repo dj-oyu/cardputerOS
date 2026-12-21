@@ -222,6 +222,18 @@ h264 info  /sd/clip.h264           # NAL census and access-unit split, no decode
 There is no audio path for H.264 yet; use Music for MP3/FLAC/WAV.  The panel
 letterboxes or crops to fill 320x170.
 
+## Messages to resident programs
+
+A program that keeps running in the background can answer other programs by name:
+
+```sh
+port demo &              # a small example service called "demo"
+port call demo hello     # ask it something and print the answer (HELLO)
+port watch demo &        # print its state whenever it changes; `logs %2` shows it
+port                     # all services that can be called
+kill %1                  # ends the service; the watcher ends too
+```
+
 ## Heavy CPU workloads
 
 `heavy` runs five CPU workloads, checks their results, and prints the time on one core and the best

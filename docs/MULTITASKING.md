@@ -284,6 +284,13 @@ The original criteria:
   a socket.
 * The `tools/build.py --strict` build and the integration tests pass.
 
+## Talking to a service: ports
+
+Built on 2026-12-21, before `svc`: a service without a screen and the app that shows it talk through a named
+message port (`include/cz/port.h`, [modules/kernel.md](modules/kernel.md)). The service publishes its state and
+answers calls; the app watches and calls. A port closes with its process, so a restart by `svc` needs
+nothing special: clients get `-CZ_ECLOSED` and use `cz_port_wait()` for the new one.
+
 ## Phase 2: the service manager (`svc`)
 
 `svc` is a service in `services/svc/`. One LOW thread does all the work in an event loop. It starts

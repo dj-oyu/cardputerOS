@@ -475,6 +475,119 @@ static void test_proc(void)
     CHECK(cz_proc_list(list, CZ_PROC_MAX) == 0);
 }
 
+/* ---- ports --------------------------------------------------------------------------- */
+#include <cz/port.h>
+
+/* "add": answers a + b; "late" keeps the call and never answers */
+static int po_service(void *arg)
+{
+    cz_port_t *p = cz_port_create("st", 2, 8, NULL);
+    if (!p)
+        return 1;
+    for (;;) {
+        cz_msg_t m;
+        u32 v[2];
+        int r = cz_port_recv(p, &m, v, sizeof v, -1);
+        if (r == -CZ_ECANCELED)
+            return 0;                        /* the port is closed by the cleanup */
+        if (r != 8)
+            return 2;
+        u32 sum = v[0] + v[1];
+        cz_port_publish(p, &sum, sizeof sum);
+        if (!sum || !m.id)
+            continue;                        /* leaves the caller waiting */
+        if (cz_port_reply(p, &m, &sum, sizeof sum) != 0)
+            return 3;
+        if (cz_port_reply(p, &m, &sum, sizeof sum) != -CZ_ENOENT)
+            return 4;                        /* answered twice */
+    }
+}
+
+static volatile int po_result, po_seen;
+static void po_caller(void *arg)
+{
+    u32 v[2] = { 0, 0 }, res;                /* sum 0: never answered */
+    po_result = cz_port_call("st", v, 8, &res, 4, -1);
+}
+static int po_caller_main(void *arg) { po_caller(arg); return 0; }
+static void po_watcher(void *arg)
+{
+    u32 seq = 0, v;
+    int r;
+    while ((r = cz_port_watch("st", &seq, &v, 4, -1)) == 4)
+        po_seen = (int)v;
+    po_result = r;
+}
+
+static void test_port(void)
+{
+    cz_heap_stats_t h0 = { 0 }, h1;
+    cz_proc_spec_t spec = { .name = "st-service", .main = po_service, .prio = CZ_PRIO_LOW, .stack_size = 8192 };
+    cz_proc_spec_t cl = { .name = "st-caller", .main = po_caller_main, .prio = CZ_PRIO_LOW, .stack_size = 8192 };
+    u32 v[2] = { 40, 2 }, res = 0, seq = 0;
+    CHECK(cz_port_call("st", v, 8, &res, 4, 0) == -CZ_ENOENT);
+    CHECK(cz_port_wait("st", 5) == -CZ_ETIMEDOUT);
+    int bad = 0;
+    for (int i = 0; i < 60; i++) {
+        if (i == 20)
+            cz_heap_stats(&h0);
+        int st = -1, e = 0;
+        cz_pid_t pid = cz_proc_spawn(&spec);
+        bad += cz_port_wait("st", 1000) != 0;
+        bad += cz_port_create("st", 1, 1, &e) != NULL || e != -CZ_EEXIST;
+        bad += cz_port_watch("st", &seq, &res, 4, 0) != -CZ_ETIMEDOUT;       /* nothing published yet */
+        bad += cz_port_call("st", v, 8, &res, 4, 1000) != 4 || res != 42;
+        bad += cz_port_watch("st", &seq, &res, 4, 0) != 4 || res != 42;
+        bad += cz_port_call("st", v, 9, &res, 4, 0) != -CZ_EINVAL;
+        bad += cz_port_call("st", v, 8, &res, 3, 1000) != -CZ_ENOSPC;
+        /* the queue: LOW service, so it does not run in between */
+        bad += cz_port_send("st", v, 8) != 0 || cz_port_send("st", v, 8) != 0;
+        bad += cz_port_send("st", v, 8) != -CZ_EAGAIN;
+        cz_sleep_ms(1);
+        /* give up while queued, and while the service has the call */
+        u32 zero[2] = { 0, 0 };
+        bad += cz_port_call("st", zero, 8, &res, 4, 0) != -CZ_ETIMEDOUT;
+        bad += cz_port_call("st", zero, 8, &res, 4, 2) != -CZ_ETIMEDOUT;
+        cz_port_info_t pi;
+        bad += cz_port_list(&pi, 1) != 1 || pi.queued || pi.pending || pi.pid != pid;
+        /* a caller that is killed */
+        cz_pid_t c = cz_proc_spawn(&cl);
+        cz_sleep_ms(1);
+        bad += cz_port_list(&pi, 1) != 1 || pi.pending != 1;
+        cz_proc_kill(c, CZ_SIGTERM);
+        bad += cz_proc_wait(c, &st, 1000) != 0 || po_result != -CZ_ECANCELED;
+        bad += cz_port_list(&pi, 1) != 1 || pi.pending;
+        /* a service that is killed under a caller and a watcher */
+        cz_thread_t *a = cz_thread_create("po-call", po_caller, NULL, 8192, CZ_PRIO_NORMAL);
+        cz_sleep_ms(1);
+        po_seen = 0;
+        cz_thread_t *w = cz_thread_create("po-watch", po_watcher, NULL, 8192, CZ_PRIO_NORMAL);
+        bad += cz_port_call("st", v, 8, &res, 4, 1000) != 4;
+        cz_sleep_ms(1);
+        bad += po_seen != 42;
+        po_result = 0;
+        cz_proc_kill(pid, CZ_SIGKILL);
+        bad += cz_proc_wait(pid, &st, 1000) != 0 || st != 0;
+        cz_thread_join(a);
+        bad += po_result != -CZ_ECLOSED;
+        cz_thread_join(w);
+        bad += po_result != -CZ_ECLOSED;
+        bad += cz_port_list(&pi, 1) != 0;
+    }
+    cz_heap_stats(&h1);
+    CHECK(bad == 0);
+    long delta = (long)h1.used - (long)h0.used;
+    CHECK(delta < 4096);
+    /* a port of the kernel, and one that is not the caller's */
+    cz_port_t *p = cz_port_create("st2", 1, 0, NULL);
+    CHECK(p && cz_port_send("st2", NULL, 0) == 0);
+    cz_msg_t m;
+    CHECK(cz_port_recv(p, &m, NULL, 0, 0) == 0 && m.id == 0 && m.from == 0);
+    CHECK(cz_port_recv(p, &m, NULL, 0, 2) == -CZ_ETIMEDOUT);
+    CHECK(cz_port_close(p) == 0 && cz_port_send("st2", NULL, 0) == -CZ_ENOENT);
+    LOG("port: 60 services started, used and killed, %d errors, heap delta %ld bytes", bad, delta);
+}
+
 /* ---- semaphore timeouts / wait_event ---------------------------------------------- */
 static cz_sem_t tsem;
 static void post_later(cz_timer_t *t, void *arg) { cz_sem_post((cz_sem_t *)arg); }
@@ -1124,6 +1237,7 @@ static void selftest_thread(void *arg)
     test_mutex();
     test_prio_inherit();
     test_proc();
+    test_port();
     test_sem();
     test_timers();
     test_irq_wake();
