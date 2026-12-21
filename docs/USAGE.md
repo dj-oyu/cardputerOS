@@ -74,7 +74,7 @@ Most useful commands (all of them: `help`):
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
-| USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid` (USB keyboards and mice), `mouse` (cursor; `mouse click`, `mouse move DX DY`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
+| USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
 | System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
@@ -219,8 +219,13 @@ left USB-C port with an adapter). `hid` in the shell shows it.
   * Task bar: a click on a window's button brings it up (or minimises it if it is in front). The
     Apps button, or a right click on the desktop, opens the Apps menu.
   * The wheel scrolls the window under the arrow.
-* `mouse.speed` (1–10, default 5) sets how fast the arrow moves. A click while the screen is off
-  only wakes it.
+* `mouse.speed` (1–10, default 5) sets how fast the arrow moves. At 5, one step of the mouse moves
+  one pixel of the monitor, and fast movements go further (by speed, the same however often the
+  mouse reports). A mouse set to a high resolution (dpi) is therefore fast: lower `mouse.speed`, or
+  the mouse's dpi. A click while the screen is off only wakes it.
+* To find a mouse's resolution: move it 10 cm in a straight line, then run `mouse` in the shell. It
+  shows the last movement: the counts across (or down) divided by 3.94 is its dpi. It also shows how
+  many reports the mouse sent and how far apart.
 * Battery: an idle mouse costs a little CPU (it is asked for news about 16 times a second); unplug
   it, or set the switch to Slave, when you do not use it.
 

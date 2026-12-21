@@ -14,7 +14,10 @@
  *     sees CZ_UI_EV_POINTER if it asked for it (else the wheel turns into
  *     arrow keys, see ui.c).
  * The thread sleeps on a semaphore: no device, no wakeups.  mouse.speed
- * (1..10, default 5) scales the motion; fast moves are accelerated.
+ * (1..10, default 5) scales the motion; fast moves are accelerated: by
+ * speed (counts per millisecond), not by report, so a hand movement moves
+ * the cursor as far whatever the device's report rate, and when the USB
+ * polls come late because the CPU is busy.
  */
 #include "ui_priv.h"
 #include <cz/pointer.h>
@@ -29,19 +32,33 @@
 #define HIDE_MS      4000
 #define DCLICK_MS    400
 #define DCLICK_PX    6          /* LCD / desktop logical pixels */
+#define ACCEL_CPMS   1          /* counts per ms beyond which motion counts double
+                                 * (4 per report at 250 reports/s) */
+#define MOVE_GAP_MS  300        /* reports further apart start a new movement (`mouse`) */
 
 void cz_pm_activity(void) __attribute__((weak));
 
 typedef struct {
-    i32 dx, dy;                 /* motion before this change */
+    i32 dx, dy;                 /* motion before this change, 1/16 counts */
     bool abs;
     u16 ax, ay;
     u8 buttons;                 /* held after it */
 } bchange_t;
 
+/* the last movement of a mouse, for `mouse` (checking a mouse's resolution) */
+typedef struct {
+    u32 reports;
+    u64 t0_us, t1_us;
+    i32 sx, sy;                 /* counts, summed */
+    u32 ax, ay;                 /* |counts|, summed */
+    u32 max;                    /* the most counts in one report (either axis) */
+} move_t;
+
 static struct {
     /* filled by the drivers */
-    i32 dx, dy, wheel, pan;
+    i32 dx, dy, wheel, pan;     /* motion in 1/16 counts (accelerated) */
+    u64 rel_us;                 /* the last relative report */
+    move_t mv, last_mv;
     bool abs;
     u16 ax, ay;
     u8 btn_now;
@@ -64,17 +81,40 @@ static struct {
     int down_x, down_y;
 } pt;
 
-/* X style acceleration, per report: counts beyond 4 move twice as far */
-static int accel(int d)
+/* X style acceleration by speed: of the d counts of a report that came
+ * dt_us after the one before, those beyond ACCEL_CPMS per ms move twice as
+ * far.  1/16 counts. */
+static i32 accel16(int d, u32 dt_us)
 {
-    int a = d < 0 ? -d : d;
-    if (a > 4)
-        a = 4 + (a - 4) * 2;
+    i32 a = (d < 0 ? -d : d) * 16, thr = (i32)(dt_us * ACCEL_CPMS * 16u / 1000u);
+    if (a > thr)
+        a = thr + (a - thr) * 2;
     return d < 0 ? -a : a;
 }
 
+static void count_move(const cz_pointer_report_t *r, u64 now)
+{
+    move_t *m = &pt.mv;
+    if (m->reports && now - m->t1_us > MOVE_GAP_MS * 1000u) {
+        pt.last_mv = *m;
+        memset(m, 0, sizeof(*m));
+    }
+    if (!r->dx && !r->dy)
+        return;
+    if (!m->reports)
+        m->t0_us = now;
+    m->t1_us = now;
+    m->reports++;
+    m->sx += r->dx;
+    m->sy += r->dy;
+    u32 ax = (u32)abs(r->dx), ay = (u32)abs(r->dy);
+    m->ax += ax;
+    m->ay += ay;
+    m->max = CZ_MAX(m->max, CZ_MAX(ax, ay));
+}
+
 /* ---- drivers ------------------------------------------------------------- */
-void cz_pointer_report(const cz_pointer_report_t *r)
+static void report(const cz_pointer_report_t *r, bool accelerate)
 {
     if (!r || !pt.started)
         return;
@@ -83,9 +123,18 @@ void cz_pointer_report(const cz_pointer_report_t *r)
         pt.abs = true;
         pt.ax = r->x;
         pt.ay = r->y;
+    } else if (accelerate) {
+        u64 now = cz_time_us();
+        /* mice report every 1..10 ms while they move; a pause before a
+         * report counts as 10 ms */
+        u32 dt = (u32)CZ_CLAMP(now - pt.rel_us, 1000u, 10000u);
+        pt.rel_us = now;
+        pt.dx += accel16(r->dx, dt);
+        pt.dy += accel16(r->dy, dt);
+        count_move(r, now);
     } else {
-        pt.dx += accel(r->dx);
-        pt.dy += accel(r->dy);
+        pt.dx += r->dx * 16;
+        pt.dy += r->dy * 16;
     }
     pt.wheel += r->wheel;
     pt.pan += r->pan;
@@ -108,6 +157,8 @@ void cz_pointer_report(const cz_pointer_report_t *r)
     }
     cz_sem_post(&pt.sem);
 }
+
+void cz_pointer_report(const cz_pointer_report_t *r) { report(r, true); }
 
 void cz_pointer_attach(bool on)
 {
@@ -140,13 +191,13 @@ int cz_pointer_info(cz_pointer_info_t *out)
 }
 
 /* ---- motion ----------------------------------------------------------------- */
-/* accelerated counts -> pixels in 1/16, for a screen `div` times smaller
+/* accelerated counts (1/16) -> pixels, for a screen `div` times smaller
  * than the desktop's physical pixels */
 static void scale(i32 dx, i32 dy, int div, int *ox, int *oy)
 {
     int sp = CZ_CLAMP(cz_setting_get_int("mouse.speed", 5), 1, 10);
-    pt.rx16 += dx * sp * 16 / 5 / div;
-    pt.ry16 += dy * sp * 16 / 5 / div;
+    pt.rx16 += dx * sp / 5 / div;
+    pt.ry16 += dy * sp / 5 / div;
     *ox = pt.rx16 / 16;
     *oy = pt.ry16 / 16;
     pt.rx16 -= *ox * 16;
@@ -336,7 +387,7 @@ static u8 btn_of(const char *s)
 
 static void inject(const cz_pointer_report_t *r)
 {
-    cz_pointer_report(r);
+    report(r, false);
     cz_sleep_ms(20);                    /* let the UI see each step */
 }
 
@@ -348,6 +399,18 @@ static int cmd_mouse(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "pointing devices: %d, reports %u, clicks %u\n", i.devices, i.reports, i.clicks);
         cz_tty_printf(tty, "cursor: %s %d,%d (%s)\n", i.desktop ? "desktop" : "LCD", i.x, i.y,
                       i.visible ? "shown" : "hidden");
+        /* the last movement of a mouse: move it a known distance (10 cm), then
+         * counts / distance in inches = its resolution (dpi) */
+        const move_t *m = pt.mv.reports && cz_time_us() - pt.mv.t1_us > MOVE_GAP_MS * 1000u ? &pt.mv
+                        : pt.last_mv.reports ? &pt.last_mv : pt.mv.reports ? &pt.mv : NULL;
+        if (m) {
+            u32 ms = (u32)((m->t1_us - m->t0_us) / 1000u);
+            cz_tty_printf(tty, "last movement: %u reports in %u ms (one per %u.%u ms), counts %d across, %d down "
+                               "(%u and %u in all), at most %u in one report\n",
+                          m->reports, ms, m->reports > 1 ? ms / (m->reports - 1) : 0,
+                          m->reports > 1 ? ms * 10 / (m->reports - 1) % 10 : 0, (int)m->sx, (int)m->sy,
+                          (unsigned)m->ax, (unsigned)m->ay, (unsigned)m->max);
+        }
         return 0;
     }
     cz_pointer_report_t r = { 0 };
@@ -355,15 +418,22 @@ static int cmd_mouse(cz_tty_t *tty, int argc, char **argv)
     const char *c = argv[1];
     if (!strcmp(c, "move") && argc > 3) {
         /* counts: desktop pixels (physical) at mouse.speed 5, a third of that on the
-         * LCD; sent 4 at a time, below the acceleration threshold */
+         * LCD; not accelerated */
         int dx = atoi(argv[2]), dy = atoi(argv[3]);
-        while (dx || dy) {
-            int sx = CZ_CLAMP(dx, -4, 4), sy = CZ_CLAMP(dy, -4, 4);
-            r.dx = (i16)sx;
-            r.dy = (i16)sy;
-            cz_pointer_report(&r);
-            dx -= sx;
-            dy -= sy;
+        int steps = argc > 4 ? CZ_CLAMP(atoi(argv[4]), 1, 10000) : 1, ms = argc > 5 ? CZ_CLAMP(atoi(argv[5]), 0, 1000) : 0;
+        /* STEPS reports MS apart, as a mouse sends them: a drag in real time */
+        for (int s = 0; s < steps; s++) {
+            int ex = dx * (s + 1) / steps - dx * s / steps, ey = dy * (s + 1) / steps - dy * s / steps;
+            while (ex || ey) {
+                int sx = CZ_CLAMP(ex, -4, 4), sy = CZ_CLAMP(ey, -4, 4);
+                r.dx = (i16)sx;
+                r.dy = (i16)sy;
+                report(&r, false);
+                ex -= sx;
+                ey -= sy;
+            }
+            if (ms && s + 1 < steps)
+                cz_sleep_ms((u32)ms);
         }
         cz_sleep_ms(20);
     } else if (!strcmp(c, "at") && argc > 3) {
@@ -406,7 +476,7 @@ static int cmd_mouse(cz_tty_t *tty, int argc, char **argv)
         inject(&r);
     } else {
 usage:
-        cz_tty_printf(tty, "usage: mouse [move DX DY | at X Y | to X Y | click|dclick [left|right|middle] | down B | up B "
+        cz_tty_printf(tty, "usage: mouse [move DX DY [STEPS MS] | at X Y | to X Y | click|dclick [left|right|middle] | down B | up B "
                            "| wheel N | pan N]\n");
         return 1;
     }

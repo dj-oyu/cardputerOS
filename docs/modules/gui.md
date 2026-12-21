@@ -253,9 +253,18 @@ A USB mouse, trackball or tablet (`usbh_hid.c`, [usb-host.md](usb-host.md)) repo
 nothing runs: its "uiptr" thread sleeps on a semaphore.
 
 * **Motion.** Relative counts are summed until the thread takes them. Every button change is queued
-  with the motion before it, so move-click-move keeps its order. A report with more than 4 counts is
-  accelerated (the rest counts double). `mouse.speed` (1..10, default 5) scales everything. Tablets
-  give absolute positions (0..32767 across the screen).
+  with the motion before it, so move-click-move keeps its order. Acceleration goes by speed, not by
+  report: of the counts of a report that came dt after the one before (1 to 10 ms), those beyond
+  1 count per ms count double. The same hand movement then moves the cursor as far whatever the
+  mouse's report rate, and when the USB polls come late because the CPU is busy (before, "more than 4
+  counts in one report" made the speed depend on the poll rate). At 250 reports/s that is the old
+  rule. At `mouse.speed` 5 (1..10 scales everything) a count is one pixel of the monitor (a third of
+  an LCD pixel), so a 1600 dpi mouse crosses a 1080p screen in about 2 cm. Tablets give absolute
+  positions (0..32767 across the screen).
+* **Resolution check.** `mouse` shows the last movement of a mouse: its reports, how far apart they
+  came, the counts across and down and the most in one report. Move the mouse a known distance in a
+  straight line (10 cm = 3.94 in): counts / inches = its dpi. `hid -v` shows where X and Y are in its
+  report and how wide they are (a 16-bit field carries large moves in one report).
 * **Display asleep.** The first event wakes the display (`cz_pm_activity`) and is swallowed: a click
   that wakes the screen presses nothing.
 * **HDMI desktop.** A vector arrow, rasterised for the desktop scale (4x4 supersampled, black edge),
@@ -292,8 +301,9 @@ nothing runs: its "uiptr" thread sleeps on a semaphore.
   * Every modal: the right button cancels, the wheel is UP / DOWN.
   * Launcher: the wheel turns the carousel, a click on a side tile brings it to the middle, a click
     on the middle tile starts the app.
-* **Shell** `mouse` (devices, reports, clicks, cursor), and without a device:
-  `mouse move DX DY`, `mouse at X Y` (screen logical pixels), `mouse to X Y` (0..32767),
+* **Shell** `mouse` (devices, reports, clicks, cursor, the last movement), and without a device:
+  `mouse move DX DY [STEPS MS]` (counts, not accelerated; in STEPS reports MS ms apart, as a hand
+  drags), `mouse at X Y` (screen logical pixels), `mouse to X Y` (0..32767),
   `mouse click|dclick [left|right|middle]`, `mouse down|up B`, `mouse wheel N`, `mouse pan N`.
 
 ## Tests
