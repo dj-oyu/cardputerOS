@@ -89,7 +89,7 @@ Most useful commands (all of them: `help`):
 |---|---|
 | Files | `ls [-l] [-h]`, `cd`, `pwd`, `cat`, `head`, `tail`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
 | Music | `play [file\|dir]`, `pause`, `stop`, `next`, `prev`, `np`, `queue`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
-| WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `http url` |
+| WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `wifi restart`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `http url` |
 | Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt name`, `bt discoverable` |
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
@@ -199,6 +199,10 @@ wifi scan
 wifi connect "MyNetwork" "secret"
 ifconfig
 ```
+
+If the WiFi chip stops working (nothing goes out for 10 s although there is something to send),
+the system restarts the radio and rejoins the network by itself; this takes about 20–30 s.
+`wifi restart` does the same by hand. `wifi info` shows how often it happened.
 
 ## Wired LAN (USB host mode)
 

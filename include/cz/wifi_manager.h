@@ -13,7 +13,9 @@
  *   wifi.idle_off_s=120     park the radio after this long unconnected
  *   wifi.debug=0            driver verbosity (0..3)
  * Hardware driver only: wifi.wl_on_gpio=41, wifi.sdio_mhz=25, wifi.country,
- *   wifi.fw_dir=/sd/firmware/brcm, wifi.fw_name, wifi.poll_ms.
+ *   wifi.fw_dir=/sd/firmware/brcm, wifi.fw_name, wifi.poll_ms,
+ *   wifi.ampdu_tx=0 (1: A-MPDU on send; the 43439 firmware then stalls
+ *   under many small frames, see drivers/wifi/cyw43/cyw43.c fw_init).
  */
 #pragma once
 #include <cz/wireless.h>
@@ -25,6 +27,11 @@
  * from any thread or the timer thread (not IRQ); never blocks. The manager
  * then reconnects with exponential backoff. */
 void cz_wifi_notify_link(bool up);
+/* Report that the chip stopped working (no send credit, no answers) and
+ * needs a restart; why is a short phrase for the log.  Same contexts as
+ * cz_wifi_notify_link.  The manager powers the radio off and on again and
+ * rejoins (backing off when it keeps failing). */
+void cz_wifi_notify_fault(const char *why);
 
 /* Optional diagnostics interface of the active backend. */
 typedef struct cz_wifi_ext_ops {
@@ -41,6 +48,9 @@ const char *cz_wifi_backend_name(void);       /* "cyw43", "pv-wifi" or "none" */
 bool cz_wifi_is_enabled(void);                /* user setting wifi.enabled */
 bool cz_wifi_is_powered(void);                /* radio powered right now */
 int  cz_wifi_radio_off(void);                 /* radio off, stays enabled (powers up on demand) */
+/* Power the radio off and on again, then rejoin the network unless the user
+ * disconnected (`wifi restart`).  -CZ_EPERM while WiFi is switched off. */
+int  cz_wifi_restart(void);
 /* Persist wifi.enabled and power the radio on (+ autoconnect) or off. */
 int  cz_wifi_set_enabled(bool on);
 /* Saved networks */

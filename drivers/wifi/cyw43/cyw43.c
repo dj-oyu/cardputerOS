@@ -51,6 +51,7 @@ extern int  cz_netdev_register(cz_netdev_t *dev) CZ_WEAK;
 extern void cz_netdev_rx(cz_netdev_t *dev, const void *frame, size_t len) CZ_WEAK;
 extern void cz_netdev_link(cz_netdev_t *dev, bool up) CZ_WEAK;
 extern void cz_wifi_notify_link(bool up) CZ_WEAK;
+extern void cz_wifi_notify_fault(const char *why) CZ_WEAK;
 extern void cz_gpio_fsel(unsigned pin, unsigned fn) CZ_WEAK;
 extern void cz_gpio_write(unsigned pin, bool v) CZ_WEAK;
 extern int  cz_mbox_set_gpio_state(u32 gpio, u32 state) CZ_WEAK;
@@ -109,7 +110,10 @@ extern int  cz_mbox_set_gpio_state(u32 gpio, u32 state) CZ_WEAK;
 #define I_HMB_FC_CHANGE 0x20
 #define I_HMB_FRAME_IND 0x40
 #define I_HMB_HOST_INT  0x80
+#define HMB_DATA_NAKHANDLED 0x01
+#define HMB_DATA_FC      0x04     /* per-priority flow control in bits 31..24 */
 #define HMB_DATA_FWREADY 0x08
+#define HMB_DATA_FWHALT  0x10
 #define SMB_INT_ACK     0x02
 #define SDPCM_PROT_VERSION 4
 
@@ -133,6 +137,13 @@ extern int  cz_mbox_set_gpio_state(u32 gpio, u32 state) CZ_WEAK;
 #define WLC_SET_VAR         263
 #define WLC_SET_WSEC_PMK    268
 
+/* Something to send and no SDPCM credit for this long: the chip has stopped
+ * (seen on HW with A-MPDU on send, see fw_init; credit never came back, not
+ * for a mailbox interrupt nor a write-frame terminate); restart it.  Ordinary
+ * waits for credit last milliseconds; the firmware gives up on a lost AP in
+ * ~8 s and says so with an event, which carries new credit. */
+#define STALL_MS    10000
+#define IOCTL_TIMEOUTS_MAX 3        /* this many ioctls in a row unanswered: stopped too */
 #define TXQ_SLOTS   8
 #define TXQ_WAIT_MS 50              /* nd_tx with the queue full: wait this long */
 #define FRAME_BUF   (CYW_MAX_FRAME + 64)
@@ -207,6 +218,20 @@ static struct {
     u32  rx_frames, rx_data, rx_events, rx_errors, tx_frames, tx_drops, tx_waits, ioctls, ioctl_errs, irqs,
          polls;
     u32  empty_wakes;         /* card interrupts with nothing to do (status 0, no frame) */
+    /* flow control seen: per-priority bits in frame headers and in the
+     * mailbox, the bus-level FC_CHANGE interrupt */
+    u32  fc_xoff, fc_xon, fc_mbox, fc_bus;
+    u8   mbox_fc;
+    u32  bad_hdrs, bad_hdr;   /* frames with a bad SDPCM header, the last one's first word */
+    /* stall watch */
+    u64  rx_last_ms, tx_last_ms;
+    u64  blocked_since;       /* ms: something to send and no credit since then, 0 = not blocked */
+    volatile bool ctl_waiting;   /* an ioctl waits for credit */
+    volatile bool fw_halted;     /* the mailbox said the firmware halted */
+    volatile bool wedged;        /* stopped: no more bus traffic until restarted */
+    u32  ioctl_timeouts;      /* in a row */
+    u32  stalls;
+    char stall_why[40];
     /* frames handed to the firmware, for `wifi counters` (compare with its
      * txframe/txbyte; pure TCP ACKs = TCP over IPv4 without payload) */
     u32  tx_eth_frames, tx_eth_bytes, tx_acks, tx_ack_bytes;
@@ -752,6 +777,7 @@ static int start_firmware(void)
 /* ======================= frames ========================================== */
 static void handle_event(const cyw_event_t *ev);
 static int cyw_disconnect(void);
+static void link_lost(const char *why);
 
 static void terminate_rx_frame(void)
 {
@@ -768,7 +794,13 @@ static void update_credit(const cyw_sdpcm_t *h)
     u8 max = h->window;
     if ((u8)(max - W.tx_seq) > 0x40)       /* bogus window: be conservative */
         max = (u8)(W.tx_seq + 2);
+    if (h->fcmask & ~W.fcmask)
+        W.fc_xoff++;
+    if (W.fcmask & ~h->fcmask)
+        W.fc_xon++;
     if (max != W.tx_max || h->fcmask != W.fcmask) {
+        if (h->fcmask != W.fcmask)
+            DBG(2, "flow control %02x -> %02x (seq %u max %u)", W.fcmask, h->fcmask, W.tx_seq, max);
         W.tx_max = max;
         W.fcmask = h->fcmask;
         cz_waitq_wake_all(&W.credit_wq);
@@ -842,6 +874,8 @@ static int read_frame(void)
         return 0;
     if (r < 0) {
         W.rx_errors++;
+        W.bad_hdrs++;
+        W.bad_hdr = cyw_get32(f);
         DBG(1, "bad SDPCM header %02x %02x %02x %02x", f[0], f[1], f[2], f[3]);
         terminate_rx_frame();
         return 0;
@@ -855,6 +889,7 @@ static int read_frame(void)
         }
     }
     W.rx_frames++;
+    W.rx_last_ms = cz_time_ms();
     if (h.seq != W.rx_seq)
         DBG(2, "rx seq %u, expected %u", h.seq, W.rx_seq);
     W.rx_seq = (u8)(h.seq + 1);
@@ -880,6 +915,7 @@ static int send_frame(u8 *f, size_t len)
     }
     W.tx_seq++;
     W.tx_frames++;
+    W.tx_last_ms = cz_time_ms();
     return 0;
 }
 
@@ -895,11 +931,19 @@ static u32 service_irq(void)
         u32 mb = 0;
         bp_read32(W.cores.sdio + SD_TOHOSTMBOXDATA, &mb);
         bp_write32(W.cores.sdio + SD_TOSBMBOX, SMB_INT_ACK);
+        if (mb & HMB_DATA_FC) {                  /* brcmf_sdio_hostmail */
+            W.fc_mbox++;
+            W.mbox_fc = (u8)(mb >> 24);
+        }
+        if ((mb & HMB_DATA_FWHALT) && mb != 0xFFFFFFFFu)
+            W.fw_halted = true;
         if (mb & HMB_DATA_FWREADY)
             DBG(1, "firmware ready (mailbox %08x)", mb);
         else
             DBG(2, "mailbox %08x", mb);
     }
+    if (st & I_HMB_FC_CHANGE)
+        W.fc_bus++;
     return st;
 }
 
@@ -921,6 +965,62 @@ static void empty_wake_diag(void)
     sdio_host_dump();
 }
 
+/* The chip stopped working (bus lock held).  Log what it looks like, take
+ * the link down and stop using the bus; the manager restarts the radio
+ * (cz_wifi_notify_fault), which powers the chip off and on. */
+static void stall(const char *why)
+{
+    if (W.wedged || W.io_stop)
+        return;
+    W.wedged = true;
+    W.stalls++;
+    snprintf(W.stall_why, sizeof(W.stall_why), "%s", why);
+    u64 now = cz_time_ms();
+    CZ_LOGE(TAG, "%s: the chip stopped (blocked %lld ms; last frame received %lld ms ago, sent %lld ms ago)", why,
+            W.blocked_since ? (long long)(now - W.blocked_since) : -1LL,
+            W.rx_last_ms ? (long long)(now - W.rx_last_ms) : -1LL,
+            W.tx_last_ms ? (long long)(now - W.tx_last_ms) : -1LL);
+    CZ_LOGW(TAG, "stall: tx seq %u max %u fc %02x, queued %u, ioctl %u waiting %d; rx %u (err %u, bad headers %u, "
+            "last %08x) tx %u drops %u; flow control off %u on %u, mailbox %u (last %02x), bus %u; empty irqs %u",
+            W.tx_seq, W.tx_max, W.fcmask, (unsigned)(W.txq_head - W.txq_tail), W.wait_id, W.ctl_waiting,
+            W.rx_frames, W.rx_errors, W.bad_hdrs, W.bad_hdr, W.tx_frames, W.tx_drops, W.fc_xoff, W.fc_xon,
+            W.fc_mbox, W.mbox_fc, W.fc_bus, W.empty_wakes);
+    u8 ioen = 0xEE, iordy = 0xEE, inten = 0xEE, pend = 0xEE, csr = 0xEE, slp = 0xEE, bchi = 0xEE, bclo = 0xEE;
+    sdio_read8(SDIO_FN0, CCCR_IOEN, &ioen);
+    sdio_read8(SDIO_FN0, CCCR_IORDY, &iordy);
+    sdio_read8(SDIO_FN0, CCCR_INTEN, &inten);
+    sdio_read8(SDIO_FN0, CCCR_INTPEND, &pend);
+    f1_r8(F1_CHIPCLKCSR, &csr);
+    f1_r8(F1_SLEEPCSR, &slp);
+    f1_r8(F1_RFRAMEBC_HI, &bchi);
+    f1_r8(F1_RFRAMEBC_LO, &bclo);
+    u32 st = 0xEEEEEEEEu, mask = 0xEEEEEEEEu, mb = 0xEEEEEEEEu;
+    bp_read32(W.cores.sdio + SD_INTSTATUS, &st);
+    bp_read32(W.cores.sdio + SD_HOSTINTMASK, &mask);
+    bp_read32(W.cores.sdio + SD_TOHOSTMBOXDATA, &mb);
+    CZ_LOGW(TAG, "stall: CCCR ioen %02x ready %02x inten %02x pending %02x, clock csr %02x sleepcsr %02x, "
+            "rx frame bytes %02x%02x, intstatus %08x mask %08x mailbox %08x",
+            ioen, iordy, inten, pend, csr, slp, bchi, bclo, st, mask, mb);
+    sdio_host_dump();
+    W.diag_done = true;
+    fw_diag("stall");
+    if (W.state == CZ_WIFI_CONNECTED) {
+        link_lost(why);
+    } else if (W.link) {
+        W.link = false;
+        if (cz_netdev_link)
+            cz_netdev_link(&W.nd, false);
+    }
+    W.joining = W.scanning = false;
+    cz_waitq_wake_all(&W.credit_wq);
+    cz_waitq_wake_all(&W.ioctl_wq);
+    cz_waitq_wake_all(&W.txq_wq);
+    cz_waitq_wake_all(&W.join_wq);
+    cz_waitq_wake_all(&W.scan_wq);
+    if (cz_wifi_notify_fault)
+        cz_wifi_notify_fault(why);
+}
+
 static void io_thread(void *arg)
 {
     DBG(1, "I/O thread started");
@@ -928,6 +1028,10 @@ static void io_thread(void *arg)
     bool warned = false, storm_said = false;
     u32 empty_run = 0;
     while (!W.io_stop) {
+        if (W.wedged) {                 /* hands off the chip until teardown */
+            cz_wait_event(&W.txq_wq, W.io_stop, -1);
+            break;
+        }
         bool active = W.joining || W.scanning || W.wait_id || W.txq_head != W.txq_tail;
         int to = W.poll_ms > 0 ? W.poll_ms : (active ? 20 : 5000);
         /* Associated but the SDIO card interrupt has never fired (IRQ not
@@ -985,6 +1089,17 @@ static void io_thread(void *arg)
         } else {
             empty_run = 0;
         }
+        /* Stall watch: wanting to send and not allowed to, for STALL_MS. */
+        bool blocked = !can_send() && (W.txq_head != W.txq_tail || W.ctl_waiting);
+        u64 now = cz_time_ms();
+        if (!blocked)
+            W.blocked_since = 0;
+        else if (!W.blocked_since)
+            W.blocked_since = now;
+        if (W.fw_halted)
+            stall("firmware halted");
+        else if (W.blocked_since && now - W.blocked_since >= STALL_MS)
+            stall("no send credit");
         cz_mutex_unlock(&W.bus);
         cz_yield();
     }
@@ -1022,6 +1137,8 @@ static int wl_ioctl(u32 cmd, bool set, const void *data, size_t dlen, void *resp
 {
     if (!W.up)
         return -CZ_ENODEV;
+    if (W.wedged)
+        return -CZ_EIO;
     cz_mutex_lock(&W.ioctl_lock);
     u16 id = ++W.reqid;
     if (!id)
@@ -1039,7 +1156,12 @@ static int wl_ioctl(u32 cmd, bool set, const void *data, size_t dlen, void *resp
     W.ioctls++;
     u64 deadline = cz_time_ms() + (u64)timeout_ms;
     int r;
+    W.ctl_waiting = true;
     for (;;) {                                   /* wait for credit, then send */
+        if (W.wedged) {
+            r = -CZ_EIO;
+            break;
+        }
         cz_mutex_lock(&W.bus);
         if (can_send()) {
             r = send_frame(W.ctl_frame, len);
@@ -1054,6 +1176,7 @@ static int wl_ioctl(u32 cmd, bool set, const void *data, size_t dlen, void *resp
         sdio_cardirq_kick();
         cz_waitq_wait(&W.credit_wq, 20);
     }
+    W.ctl_waiting = false;
     if (!r) {
         sdio_cardirq_kick();
         int left = (int)(deadline > cz_time_ms() ? deadline - cz_time_ms() : 1);
@@ -1065,7 +1188,9 @@ static int wl_ioctl(u32 cmd, bool set, const void *data, size_t dlen, void *resp
          * 30 ms, 180 ms, then every 500 ms. */
         int slice = 30;
         for (;;) {
-            r = cz_wait_event(&W.ioctl_wq, W.resp_ready, left > slice ? slice : left);
+            r = cz_wait_event(&W.ioctl_wq, W.resp_ready || W.wedged, left > slice ? slice : left);
+            if (!r && !W.resp_ready)
+                r = -CZ_EIO;                    /* stalled meanwhile */
             if (r != -CZ_ETIMEDOUT || left <= slice)
                 break;
             if (nudge_firmware(cmd) && W.debug >= 1)
@@ -1090,6 +1215,13 @@ static int wl_ioctl(u32 cmd, bool set, const void *data, size_t dlen, void *resp
         }
     } else {
         DBG(2, "ioctl %u %s ok (%u bytes)", cmd, set ? "set" : "get", (unsigned)W.resp_len);
+    }
+    if (r != -CZ_ETIMEDOUT)
+        W.ioctl_timeouts = 0;
+    else if (++W.ioctl_timeouts >= IOCTL_TIMEOUTS_MAX) {
+        cz_mutex_lock(&W.bus);
+        stall("ioctls unanswered");
+        cz_mutex_unlock(&W.bus);
     }
     W.wait_id = 0;
     W.resp_buf = NULL;
@@ -1262,7 +1394,7 @@ static void handle_event(const cyw_event_t *ev)
 /* ======================= netdev ============================================ */
 static int nd_tx(cz_netdev_t *dev, const void *frame, size_t len)
 {
-    if (!W.up || !W.link)
+    if (!W.up || !W.link || W.wedged)
         return -CZ_ENOTCONN;
     if (len > 1536 || len < 14)
         return -CZ_EINVAL;
@@ -1272,8 +1404,8 @@ static int nd_tx(cz_netdev_t *dev, const void *frame, size_t len)
          * frame costs TCP a retransmission. */
         W.tx_waits++;
         sdio_cardirq_kick();
-        cz_wait_event(&W.txq_wq, !W.up || !W.link || W.txq_head - W.txq_tail < TXQ_SLOTS, TXQ_WAIT_MS);
-        if (!W.up || !W.link)
+        cz_wait_event(&W.txq_wq, !W.up || !W.link || W.wedged || W.txq_head - W.txq_tail < TXQ_SLOTS, TXQ_WAIT_MS);
+        if (!W.up || !W.link || W.wedged)
             return -CZ_ENOTCONN;
     }
     if (W.txq_head - W.txq_tail >= TXQ_SLOTS) {
@@ -1301,6 +1433,7 @@ static void teardown(void)
     if (W.io) {
         W.io_stop = true;
         sdio_cardirq_kick();
+        cz_waitq_wake_all(&W.txq_wq);           /* a stalled I/O thread waits there */
         cz_thread_join(W.io);
         W.io = NULL;
     }
@@ -1377,6 +1510,17 @@ static int fw_init(void)
             CZ_LOGW(TAG, "bad wifi.country '%s'", cc);
     }
     ioctl_set_u32(WLC_SET_INFRA, 1);
+    /* No A-MPDU on send (wifi.ampdu_tx=0).  With it, the firmware (7.95.88)
+     * stops sending for good under a stream of small frames (thousands a
+     * second, e.g. `hexdump` over SSH): it keeps every frame the host gave it
+     * and never grants credit again; nothing the host does gets it going (HW
+     * run 37).  Smaller aggregates or block-ack windows only made it rarer or
+     * more frequent.  Without it, an SSH binary download went 1.1-1.37 instead
+     * of 1.25-1.41 MiB/s, small frames lose most (`hexdump`: 170 instead of
+     * 540 KiB/s); receiving keeps A-MPDU.  Set while the interface is down. */
+    int ampdu_tx = cz_setting_get_int("wifi.ampdu_tx", 0);
+    if (iovar_set_u32("ampdu_tx", ampdu_tx ? 1 : 0))
+        CZ_LOGW(TAG, "ampdu_tx %d refused", ampdu_tx ? 1 : 0);
     /* WLC_UP calibrates the radio: allow what Linux allows every ioctl (2 s)
      * plus margin */
     u8 one[4] = { 1, 0, 0, 0 };
@@ -1415,6 +1559,9 @@ static int cyw_power_on(void)
     cz_mutex_lock(&W.bus);
     W.sbwindow = 0xFFFFFFFFu;
     W.fw_started = W.diag_done = false;
+    W.wedged = W.fw_halted = W.ctl_waiting = false;
+    W.blocked_since = W.rx_last_ms = W.tx_last_ms = 0;
+    W.ioctl_timeouts = 0;
     W.mfp = 0;                                  /* fresh firmware: PMF off */
     W.ramsize = 0;
     /* WL_REG_ON: the GPU firmware leaves GPIO41 high at boot (Linux never
@@ -1516,10 +1663,10 @@ static int cyw_scan(cz_wifi_ap_t *out, int max, int timeout_ms)
     cyw_escan_params(p, sizeof(p), ++sync, false);
     int r = iovar_set("escan", p, sizeof(p), 2000);
     if (!r) {
-        r = cz_wait_event(&W.scan_wq, W.scan_done, timeout_ms);
+        r = cz_wait_event(&W.scan_wq, W.scan_done || W.wedged, timeout_ms);
         if (r)
             CZ_LOGW(TAG, "scan timeout (%d results so far)", W.scan_n);
-        r = 0;
+        r = W.wedged ? -CZ_EIO : 0;
     }
     W.scanning = false;
     if (W.state == CZ_WIFI_SCANNING)
@@ -1690,8 +1837,8 @@ static int cyw_connect(const char *ssid, const char *pass, int timeout_ms)
     W.joining = true;
     r = wl_ioctl(WLC_SET_SSID, true, sp_ssid, sizeof(sp_ssid), NULL, 0, 1000);
     if (!r) {
-        int w = cz_wait_event(&W.join_wq, W.join.result != 0, timeout_ms);
-        r = w ? -CZ_ETIMEDOUT : (W.join.result == 1 ? 0 : W.join.result);
+        int w = cz_wait_event(&W.join_wq, W.join.result != 0 || W.wedged, timeout_ms);
+        r = w ? -CZ_ETIMEDOUT : W.join.result == 1 ? 0 : W.join.result ? W.join.result : -CZ_EIO;
     }
     W.joining = false;
     if (r) {
@@ -1758,14 +1905,17 @@ static int cyw_info(char *buf, size_t len)
         "state %d up %d link %d, tx seq %u max %u fc %02x\n"
         "rx %u (data %u events %u err %u)  tx %u (drops %u, waits %u)\n"
         "ioctls %u (errors %u)  card irqs %u (irq wakeups %u, poll wakeups %u, empty %u)\n"
-        "clock csr %02x sleepcsr %02x; late answers %u (firmware nudged %u times)\n",
+        "clock csr %02x sleepcsr %02x; late answers %u (firmware nudged %u times)\n"
+        "flow control: off %u on %u in headers, mailbox %u (last %02x), bus %u; bad headers %u\n"
+        "stalls %u%s%s\n",
         sdio_host_clock() / 1000000, W.fwname[0] ? W.fwname : "-", W.nvname[0] ? W.nvname : "-",
         W.fwver[0] ? W.fwver : "-", W.no_idsup ? "\n  no in-chip WPA supplicant: open networks only" : "",
         W.chipid, W.chiprev, W.ramsize / 1024, W.mac[0], W.mac[1], W.mac[2], W.mac[3], W.mac[4], W.mac[5],
         W.state, W.up, W.link, W.tx_seq, W.tx_max, W.fcmask,
         W.rx_frames, W.rx_data, W.rx_events, W.rx_errors, W.tx_frames, W.tx_drops, W.tx_waits,
         W.ioctls, W.ioctl_errs, sdio_cardirq_count(), W.irqs, W.polls, W.empty_wakes,
-        csr, slp, W.late, W.nudges);
+        csr, slp, W.late, W.nudges, W.fc_xoff, W.fc_xon, W.fc_mbox, W.mbox_fc, W.fc_bus, W.bad_hdrs,
+        W.stalls, W.stalls ? ", last: " : "", W.stall_why);
 }
 
 static void cyw_set_debug(int level)

@@ -191,7 +191,7 @@ static int do_list(cz_tty_t *t)
 
 static int usage(cz_tty_t *t)
 {
-    out(t, "usage: wifi [status|on|off|scan|connect <ssid> [pass]|disconnect|\n"
+    out(t, "usage: wifi [status|on|off|scan|connect <ssid> [pass]|disconnect|restart|\n"
            "             save [<ssid> [pass]]|forget <ssid>|list|ps on|off|info|counters|\n"
            "             iovar <name> [value]|debug <0-3>|\n"
            "             test (on without saving, info, scan, off)]\n");
@@ -233,6 +233,23 @@ static int cmd_wifi(cz_tty_t *t, int argc, char **argv)
         else
             out(t, "disconnected\n");
         return r ? 1 : 0;
+    }
+    if (!strcmp(sub, "restart")) {
+        out(t, "restarting the radio...\n");
+        int r = cz_wifi_restart();
+        if (!cz_wifi_is_powered()) {
+            out(t, "wifi: restart: %s\n", cz_wifi_strerror(r));
+            return 1;
+        }
+        cz_wifi_status_t st;
+        cz_wifi_status_cached(&st);
+        if (st.state == CZ_WIFI_CONNECTED)
+            out(t, "restarted, connected to %s\n", st.ssid);
+        else if (r)
+            out(t, "restarted, not connected yet (%s): retrying in the background\n", cz_wifi_strerror(r));
+        else
+            out(t, "restarted, not connected\n");
+        return 0;
     }
     if (!strcmp(sub, "save")) {
         int r;
@@ -298,7 +315,7 @@ static int cmd_wifi(cz_tty_t *t, int argc, char **argv)
     }
     return usage(t);
 }
-CZ_SHELL_CMD(wifi, "wifi [on|off|scan|connect <ssid> [pass]|disconnect|status|save|forget|list|ps on|off|info] - WiFi",
+CZ_SHELL_CMD(wifi, "wifi [on|off|scan|connect <ssid> [pass]|disconnect|restart|status|save|forget|list|ps on|off|info] - WiFi",
              cmd_wifi);
 
 #ifdef CZ_SELFTEST_WIFI

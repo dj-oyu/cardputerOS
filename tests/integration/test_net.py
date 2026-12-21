@@ -184,6 +184,32 @@ def wifi_connect(ctx):
     return f"associated, lease {ip}" + (f"; status: {st}" if st else "")
 
 
+@test("restart", "wifi", slow=True)
+def wifi_restart(ctx):
+    """`wifi restart` powers the radio off and on and rejoins the network (the same path the driver's
+    stall recovery takes), then the network works again."""
+    _need_net(ctx)
+    ctx.require_symbols("cz_wifi_restart", what="WiFi radio restart")
+    wifi = ctx.require_cmd("wifi")
+    g = _net_session(ctx, "wifi-restart", link_up=False)
+    try:
+        g.cmd(f"{wifi} on", timeout=8)
+        g.cmd(f"{wifi} connect CardputerNet cardputer", timeout=20, quiet_s=2.0)
+        check(_wait_ip(ctx, g, 20), "no IP address after the first connect")
+        mark = len(g.log)
+        out = g.cmd(f"{wifi} restart", timeout=40, expect=r"restarted, (connected to \S+|not connected)")
+        st = g.cmd(f"{wifi} status", timeout=8)
+        ping = g.cmd("ping -c 2 10.0.2.2", timeout=15, expect=r"\d+ sent, \d+ received")
+        log = g.log[mark:]
+    finally:
+        g.stop()
+    check("restarted, connected to CardputerNet" in out, f"not rejoined: {out.strip()[-300:]!r}")
+    check(re.search(r"radio off", log) and re.search(r"radio on", log), f"radio not power-cycled: {log[-500:]!r}")
+    check("CardputerNet" in st and "connected" in st, f"status after restart: {st.strip()[-200:]!r}")
+    check(re.search(r"sent, [12] received", ping), f"no ping after the restart: {ping.strip()[-200:]!r}")
+    return "radio off/on, rejoined CardputerNet, ping answered"
+
+
 @test("scan", "bt", slow=True)
 def bt_scan(ctx):
     """`bt scan` finds devices of the emulator's Bluetooth controller simulator."""

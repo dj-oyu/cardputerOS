@@ -7,6 +7,9 @@
  *  - saved networks in the settings store (wifi.net.N.ssid / .pass, most
  *    recently used first), autoconnect after boot, reconnect with
  *    exponential backoff (5 s .. 5 min) after an unexpected link loss
+ *  - restarts the radio (power off, on, reconnect) when the backend reports
+ *    that the chip stopped working (cz_wifi_notify_fault), or on
+ *    cz_wifi_restart (`wifi restart`)
  *  - cheap cached status for the status bar
  * The `wifi` shell command lives in wifi_cmd.c. */
 #include <cz/kernel.h>
@@ -24,6 +27,8 @@
 #define BACKOFF_MAX_MS   300000u
 #define PARK_BACKOFF_MS  60000u   /* park the radio between retries this far apart */
 #define QUICK_RETRY_MS   1000u    /* the AP did not answer: once, before the backoff */
+#define FAULT_RETRY_MS   500u     /* reconnect this soon after a restart for a fault */
+#define FAULT_AGAIN_MS   60000u   /* a fault again within this: back off */
 
 static const cz_wifi_ops_t *be;
 static const cz_wifi_ext_ops_t *be_ext;
@@ -48,7 +53,12 @@ static struct {
     int  retry_n;
     bool quick_retried;        /* QUICK_RETRY_MS used since the last success */
     u64  last_activity;
-    volatile bool ev_link_down, ev_link_up, ev_kick, boot_done;
+    /* restarts after the backend reported a fault (the chip stopped working) */
+    u32  restarts;
+    int  fault_n;              /* faults in a row, each within FAULT_AGAIN_MS of the last */
+    u64  last_fault;           /* ms */
+    char fault_why[48];
+    volatile bool ev_link_down, ev_link_up, ev_kick, ev_fault, boot_done;
 } M = { .enabled = true };
 
 /* ======================= small helpers ==================================== */
@@ -159,6 +169,15 @@ void cz_wifi_notify_link(bool up)
         cz_sem_post(&mgr_sem);
 }
 
+void cz_wifi_notify_fault(const char *why)
+{
+    snprintf(M.fault_why, sizeof(M.fault_why), "%s", why ? why : "fault");
+    M.ev_fault = true;
+    bump();
+    if (mgr_sem_ready)
+        cz_sem_post(&mgr_sem);
+}
+
 static void kick_manager(void)
 {
     M.ev_kick = true;
@@ -226,6 +245,18 @@ int cz_wifi_radio_off(void)
         return -CZ_ENODEV;
     cz_mutex_lock(&op_lock);
     int r = power_locked(false);
+    cz_mutex_unlock(&op_lock);
+    bump();
+    return r;
+}
+
+/* Power the radio off and on again (a fresh chip and firmware), then rejoin
+ * the network as after a link loss.  op_lock not held. */
+static int restart_radio(void)
+{
+    cz_mutex_lock(&op_lock);
+    power_locked(false);
+    int r = power_locked(true);
     cz_mutex_unlock(&op_lock);
     bump();
     return r;
@@ -589,11 +620,13 @@ int cz_wifi_info(char *buf, size_t len)
     cz_wifi_status_cached(&st);
     int n = snprintf(buf, len,
                      "manager: enabled %d powered %d state %s busy %d, saved %d, target '%s'\n"
-                     "         retry #%d in %lld ms, user-disconnected %d, last error %d, seq %u\n",
+                     "         retry #%d in %lld ms, user-disconnected %d, last error %d, seq %u\n"
+                     "         restarts after a fault %u%s%s\n",
                      M.enabled, M.powered, cz_wifi_state_name(st.state), M.busy, cz_wifi_saved_count(),
                      M.have_target ? M.cur_ssid : "", M.retry_n,
                      M.next_retry ? (long long)M.next_retry - (long long)cz_time_ms() : -1LL,
-                     M.user_disc, M.last_err, M.seq);
+                     M.user_disc, M.last_err, M.seq, M.restarts, M.restarts ? ", last: " : "",
+                     M.restarts ? M.fault_why : "");
     if (n < 0)
         n = 0;
     if ((size_t)n < len && be_ext && be_ext->info)
@@ -727,6 +760,28 @@ int cz_wifi_autoconnect(void)
     return autoconnect(true);
 }
 
+/* `wifi restart`: a fresh chip, then the network again unless the user left
+ * it.  Right after a power cycle the AP often ignores the first join (HW runs
+ * 23-24): a failed join hands over to the manager, which retries with its
+ * quick retry and backoff, so the radio is never left unconnected. */
+int cz_wifi_restart(void)
+{
+    if (!be)
+        return -CZ_ENODEV;
+    if (!M.enabled)
+        return -CZ_EPERM;
+    int r = restart_radio();
+    if (r)
+        return r;
+    if (M.user_disc || !have_auto_work())
+        return 0;
+    M.next_retry = 0;
+    r = autoconnect(auto_enabled());
+    if (r && r != -CZ_EPERM && !M.user_disc)
+        kick_manager();
+    return r;
+}
+
 /* ======================= manager thread ====================================== */
 static void park_radio(const char *why)
 {
@@ -769,6 +824,29 @@ static void mgr_step(u64 now)
     if (M.ev_link_up) {
         M.ev_link_up = false;
         bump();
+    }
+    /* The backend says the chip stopped working (no answers, no send credit):
+     * restart it and rejoin.  A chip that keeps failing is retried with the
+     * backoff, so a broken one does not spin. */
+    if (M.ev_fault) {
+        M.ev_fault = false;
+        if (M.powered) {
+            M.restarts++;
+            CZ_LOGW(TAG, "radio stopped working (%s): restarting it", M.fault_why);
+            cz_mutex_lock(&op_lock);
+            power_locked(false);
+            cz_mutex_unlock(&op_lock);
+            bump();
+            if (M.last_fault && now - M.last_fault < FAULT_AGAIN_MS)
+                M.fault_n++;
+            else
+                M.fault_n = 0;
+            M.last_fault = now;
+            if (M.enabled && !M.user_disc && have_auto_work()) {
+                M.retry_n = 0;
+                M.next_retry = now + (M.fault_n ? backoff_ms(M.fault_n - 1) : FAULT_RETRY_MS);
+            }
+        }
     }
     if (M.next_retry && now >= M.next_retry) {
         M.next_retry = 0;
