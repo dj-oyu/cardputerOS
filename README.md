@@ -42,6 +42,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, System | ✅ |
 | Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
 | H.264 video | `h264 bench|play|info`: Annex-B decodes on the VideoCore to I420, the CPU converts it to RGB565 (BT.601) with letterbox or crop-to-fill. About 26 fps at 320x176 | ✅ 60 frames decoded, ~26 fps bench |
+| Hardware 3D (V3D) | GPU triangle rendering on the VideoCore's V3D: tile binning, 12 QPUs, hardware Z-buffer. `v3d info tri gltest dump`, and a TinyGL front end (`glBegin`/`glEnd`, matrices, lighting) that rasterises on the GPU | ✅ 12-QPU chip renders triangle and cube on hardware |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on | ✅ |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |

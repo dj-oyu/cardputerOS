@@ -1,0 +1,121 @@
+/* cz/v3d.h — VideoCore IV V3D hardware 3D (tile binning + QPU rendering).
+
+   Only real BCM2710A1 / BCM283x-class V3D hardware has the 3D block, so every
+   entry point degrades cleanly on QEMU and the emulator (`present == false`).
+   All buffers the GPU reads come from cz_dma_alloc() and are handed to it as
+   VideoCore bus addresses (CZ_DMA_BUS(), the 0xC0000000 L2-uncached alias).
+   See docs/modules/v3d-tinygl.md. */
+#pragma once
+#include <cz/types.h>
+
+/* One NV vertex as the TinyGL frontend emits it into the V3D vertex buffer:
+ * screen-space X/Y in 12.4 fixed point, depth for the HW Z-buffer, 1/w for
+ * perspective interpolation and the Gouraud colour as three float varyings.
+ * Total 24 bytes, num_varyings = 3 (see docs/modules/v3d-tinygl.md §2.3). */
+typedef struct {
+    i16 xs;                 /* 12.4 fixed-point screen X                */
+    i16 ys;                 /* 12.4 fixed-point screen Y                */
+    float zs;                 /* 0.0f .. 1.0f -> 24-bit hardware Z        */
+    float rhw;                /* 1.0f / w                                  */
+    float r, g, b;            /* interpolated colour                      */
+} cz_v3d_nv_vertex_t;
+
+/* Drawing modes understood by cz_v3d_submit_frame() (the V3D "Vertex Array
+ * Primitives" mode field: GL_ARRAY_TRIANGLE* in vc4_packet.xml). */
+enum {
+    CZ_V3D_PRIM_TRIANGLES = 4,
+    CZ_V3D_PRIM_TRIANGLE_STRIP = 5,
+    CZ_V3D_PRIM_TRIANGLE_FAN = 6,
+};
+
+typedef struct {
+    bool     present;        /* V3D_IDENT0 magic seen                    */
+    u32      ident0, ident1, ident2;
+    u32      ver;            /* tech revision from IDENT0 bits 31:24    */
+    u32      rev;            /* IDENT1 bits 3:0                         */
+    u32      slices;         /* IDENT1 NSLC                             */
+    u32      qpus_per_slice; /* IDENT1 QUPS                             */
+    u32      qpus_total;     /* slices * qpus_per_slice                 */
+    u32      tmus_per_slice; /* IDENT1 TUPS/NTMU                        */
+    u32      vpm_kb;         /* IDENT1 VPM size field (KB, 0 => 16 KB)  */
+    i32      qpu_enable_err; /* mailbox tag 0x00030012 result           */
+} cz_v3d_info_t;
+
+/* Result of one cz_v3d_submit_frame(): the two control lists, timing and the
+ * hardware counters / error state, so `v3d tri` can report ok/px/us/bfc/rfc. */
+typedef struct {
+    u32 bcl_words;
+    u32 rcl_words;
+    u32 tiles_x, tiles_y, tile_count;
+    u32 vertex_count;        /* NV vertices submitted                    */
+    u32 bfc, rfc;            /* frame counters after each pass           */
+    u32 errstat;             /* V3D_ERRSTAT read back                   */
+    u32 ct0cs, ct1cs;        /* last control-list status                */
+    u64 us;                  /* wall time of the submit                 */
+} cz_v3d_stats_t;
+
+typedef struct {
+    const cz_v3d_nv_vertex_t *verts;   /* DMA-backed buffer owned by caller */
+    u32   count;                        /* vertices (3 for one triangle)   */
+    u32   mode;                         /* CZ_V3D_PRIM_*                   */
+    int   w, h;                         /* target size (<= 320x170)        */
+    u16  *out_rgb565;                   /* DMA output: w*h u16, linear     */
+    u32   clear_rgb565;                 /* background colour for counting  */
+    bool  depth_test;                   /* enable Z compare + Z write      */
+    bool  cull_back;
+    bool  store_ms;
+    /* Bring-up experiments:
+     *   no_prims  - do not feed primitives to the binner
+     *   no_branch - the render pass stores tiles without following sub-lists
+     *   dummy_fs  - use a constant-colour fragment shader with no varyings   */
+    bool  no_prims;
+    bool  no_branch;
+    bool  dummy_fs;
+    bool  minimal_rcl;
+    bool  wait_semaphore;            /* ask the renderer to wait on the binner's
+                                      * semaphore; this V3D never releases it,
+                                      * so we serialize passes in software by
+                                      * default and leave this off           */              /* render pass: just config + tile + EOF store */                   /* store as MS-resolved tiles (code 24/25) */                    /* disable reverse-facing triangles*/
+} cz_v3d_frame_t;
+
+/* Enable the QPU power domain (mailbox tag 0x00030012), read V3D_IDENT0..2 and
+ * cache them.  Returns 0 when the block is there, -CZ_ENODEV when it is not
+ * (QEMU / emulator), <0 for other failures (e.g. the mailbox rejected us). */
+int  cz_v3d_init(void);
+bool cz_v3d_available(void);
+const cz_v3d_info_t *cz_v3d_get_info(void);
+
+/* One clean two-pass TBDR frame: binning control list -> V3D_CT0CA/CT0EA, then
+ * the rendering control list -> V3D_CT1CA/CT1EA, both with bounded waits.
+ * The RGB565 target is filled by the hardware tile stores; the caller reads it
+ * after this returns (the driver keeps the required barriers).  Returns 0, or
+ * -CZ_E* (-CZ_ETIMEDOUT on a wedged pass, which is reset before returning). */
+int  cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out);
+
+/* Statistics of the last submit (false when none happened yet). */
+bool cz_v3d_last_stats(cz_v3d_stats_t *out);
+/* Which pass timed out on the most recent submit ("bin", "render" or ""). */
+const char *cz_v3d_last_stage(void);
+/* Shader-record shape for experiments: 0 = the project NV record, 1 = Mesa's
+ * documented V3D 2.x record with an attribute array. */
+void cz_v3d_set_shader_record_variant(int v);
+/* Override the shader-record flag word (bring-up experiments). */
+void cz_v3d_set_shader_flags(u32 flags);
+
+/* The NV vertex buffer the frontend writes into: DMA memory, `*max_count`
+ * vertices of 24 bytes each.  cz_v3d_submit_frame() only accepts this buffer. */
+cz_v3d_nv_vertex_t *cz_v3d_vertex_buffer(u32 *max_count);
+
+/* Diagnostics (used by `v3d dump` and by the host suite): read one V3D
+ * register, reach the tile allocation memory, and reach the control lists and
+ * the shader record we emitted for the last frame. */
+u32  cz_v3d_hw_read(u32 off);
+const u8 *cz_v3d_tile_memory(u32 *len_out, u32 *alloc_off_out);
+const u8 *cz_v3d_shader_record(u32 *len_out);
+const u8 *cz_v3d_bcl_bytes(u32 *len_out);
+const u8 *cz_v3d_rcl_bytes(u32 *len_out);
+const u64 *cz_v3d_fs_code_ptr(u32 *words_out);
+
+/* Number of pixels in `fb` (w*h RGB565) that differ from bg.  This is how the
+ * shell commands prove the GPU really wrote something; no CPU rasterisation. */
+u32  cz_v3d_count_pixels(const u16 *fb, int w, int h, u16 bg);
