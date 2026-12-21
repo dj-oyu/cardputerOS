@@ -10,6 +10,32 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
 
+## JavaScript on SD
+
+Use the pinned `q.crate` described below. Put the contents of `lib/node/sd`
+in `/sd/tools/node/`. The QEMU test creates a disposable card for this.
+
+```sh
+python3 tools/build.py -B build/node -j3 --strict -D CZ_NODE -D CZ_NODE_TRACE
+python3 tests/integration/node.py -B build/node --trace
+```
+
+For a combined build add `-D CZ_NODE` to the TypeScript build, pass
+`--node` to `lib/typescript/pack.py` for basic runtime declarations, and run
+`python3 tests/integration/node.py -B build/ts --typescript`. Both hosts link
+one engine. Each shell invocation owns its VM, worker and timer registry.
+The worker drains Promise jobs after each callback and blocks on terminal
+input until the next monotonic deadline. Module loading is synchronous.
+
+The provisional launch budget splits free main heap equally between the new
+VM and other workloads. An explicit smaller limit can be set per run.
+QuickJS checks its allocation counter. The backing allocator also checks
+requests against the same budget, counting arena blocks and TLSF headers.
+Rounding, temporary reallocations, the 1 MiB worker stack, file buffers
+and other tasks are outside the guarantee of either check. This snapshot
+does not reserve RAM or isolate programs. `CZ_NODE_TRACE` reports the VM
+counter before teardown, backing peak and remaining bytes after teardown.
+
 ## TypeScript on SD
 
 The optional `CZ_TYPESCRIPT` build links the QuickJS-NG execution core and

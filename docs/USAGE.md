@@ -129,6 +129,18 @@ Conversion requires [a local dictionary](modules/apps.md#zcode-optional-qemu)
 on the virtual card. Without it, Enter commits the reading as kana. This
 version supports readings without okurigana and does not learn new words.
 
+## JavaScript on SD
+
+With [CZ_NODE and its SD files](modules/apps.md#javascript-on-sd), run
+`node /sd/main.js arg` or `node -e 'console.log(6*7)'` in the shell. Ctrl+C
+interrupts the running program. To test a smaller budget, use
+`node --memory-limit-mib=32 /sd/main.js`. Use trusted scripts only.
+
+This early Node.js subset supports ES modules, relative SD imports, top-level
+await, console output, process arguments, microtasks, timers and
+`import {setTimeout as sleep} from "node:timers/promises"`. CommonJS,
+package resolution, filesystem APIs and networking are still pending.
+
 ## TypeScript
 
 Open a `.ts`, `.tsx` or `.jsx` file in zcode or save a new document with an explicit
