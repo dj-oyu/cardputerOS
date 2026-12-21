@@ -812,8 +812,8 @@ run 35 で、SSH で大きな出力を送らせている途中に WiFi が止ま
 
 この回の目標（TLS、SFTP/scp、シェルのパイプ、mDNS、Opus/AAC、プレイリスト、カバーアート、ターミナルの CJK フォント、
 panic 後の自動再起動、キークリック、Files ビューアの大きさの上限、rng-seed、オンライン更新とアプリ配布）を本体で確かめた。
-前半は版 592c86eb28fb4fd8、後半は a3f163f2df94eea2、最後に f2e49d193de26482、beb9b2df63dfaf06、e9bfcf3628674428
-（最後の 3 つの ELF は `build/hwlogs/run38/`）。どれも WiFi 経由の SSH で `.czu` を送って `update apply` で入れ、試し起動から確定した。
+前半は版 592c86eb28fb4fd8、後半は a3f163f2df94eea2、最後に f2e49d193de26482、beb9b2df63dfaf06、e9bfcf3628674428、
+3b0db3b25ffb31b7（最後の 4 つの ELF は `build/hwlogs/run38/`）。3b0db3b25ffb31b7 は設定アプリのオンライン更新で、ほかは WiFi 経由の SSH で `.czu` を送って `update apply` で入れ、どれも試し起動から確定した。
 USB スイッチは Host。
 
 カードの `config.txt` をリポジトリの版（`device_tree=cardputer.dtb` が `[all]` にある）に替えた。前半は `[tryboot]` にだけ
@@ -827,6 +827,7 @@ USB スイッチは Host。
 | IP アドレスでの TLS（修正後） | `tls 1.1.1.1`、`tls 8.8.8.8` は証明書の IP SAN で検証が通る。github.com のアドレスを直接指定すると「the certificate is for another server name」で断る（`-k` なら通る）。修正前は信頼できる証明書なら名前を見ずに通していた |
 | HTTPS のダウンロード（`wget`） | GitHub のリリースのファイル（リダイレクト 2 回）2.5 MB を 3.5 秒（697 KiB/s）。Mac に戻した SHA-256 が公開値と一致。114 バイトの `.sha256` も一致 |
 | `update online` | 既定の URL（このリポジトリの最新リリース）は「HTTP 404」（まだリリースがないため、正しい） |
+| 設定 > Software update で OS を更新（LAN 上の試験用のサイト、http） | コミットしたツリーを別のディレクトリでビルドした版（3b0db3b25ffb31b7）と、CI の Pack と同じ形の一覧を Mac から出した。「Check for updates」で Online 0.1 (3b0db3b2)、Download and install 2.7 MB、Hello は Installed。確認の画面のあと「Downloading... 40%」と進み、slot B に入れて試し起動、10 秒後に確定して「Updated to CardputerOS 0.1」の通知。パッケージは `update/applied/` に移る |
 | `pkg`（Mac の LAN 上の試験用の一覧、http） | `update online` が新しい OS と 3 つのアプリ（入っている、入っていない、新しい OS が要る）を正しく分ける。`pkg install demo` は進み具合を出して入れ、`elf` に出る。`pkg remove demo` で消える。http の警告も出る。試験のあと `update.url` は消した |
 | SFTP / scp（OpenSSH、mDNS の名前で） | `sftp` で 2 MB の put と get が 3.8 秒、`scp` と `scp -O` の往復が 3.5〜3.7 秒。ハッシュは一致 |
 | mDNS | Mac から `cardputer.local` が引け、`_ssh._tcp` と `_sftp-ssh._tcp` が見える |
@@ -852,8 +853,8 @@ USB スイッチは Host。
   （`hello.elf` が一致）、索引（`cardputeros-index.txt`）まで作れる。
 
 後片付け: 試験のファイル（`/sd/run38`、`/sd/sftptest`）、音量（75% に戻した）、`audio.keyclick`（0）、`update.url`（消した）は
-元に戻した。本体は slot A が e9bfcf3628674428（確定済み）、slot B が beb9b2df63dfaf06。どちらも git に入っていない作業中の
-ツリーの版で、e9bfcf3628674428 はコミットするツリーと同じ。beb9b2df63dfaf06 はコーデックの待ちがない版、その前の
+元に戻した。最後に設定アプリから入れた結果、本体は slot B が 3b0db3b25ffb31b7（コミット 2787828 のツリーをビルドした版、
+確定済み）、slot A が e9bfcf3628674428（同じソースの別のビルド）。beb9b2df63dfaf06 はコーデックの待ちがない版、その前の
 f2e49d193de26482 とは panic の記録をログに出す時のタグ（`panic:` から `crash:` へ。QEMU の試験の見張りが、前の起動の
 記録を今の起動の panic と取り違えたため）だけが違う。beb9b2df63dfaf06 の試し起動でも 72 バイトの乱数を読んだ。`/sd/elfshot.bmp` は run 35〜36 の残り（残してある）。
 

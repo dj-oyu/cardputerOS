@@ -264,8 +264,10 @@ The newest non-prerelease release is what `latest` means. Asset names are the pl
 * Online updates have been tried against a local server (QEMU, and on the device `update online`
   and `pkg install` / `remove` from a test index on the LAN) and GitHub's redirect chain with another
   project's asset (QEMU and device, run 38 in docs/HW_BRINGUP.md). A real release with an index exists
-  only after the next tag, so the default URL answers 404 until then, and the Settings page's OS
-  download has run in QEMU only.
+  only after the next tag, so the default URL answers 404 until then. The Settings page's whole OS
+  flow ran on the device against a site laid out like CI's release (index, `.czu`, `hello.elf`) on the
+  LAN: check, "Download and install" with the live meter, install into the other slot, trial boot,
+  commit after 10 s and the "Updated" notification (run 38).
 * Tryboot, `include os.txt` and the reboot flag work on the device (every `czterm.py update` and the
   SSH installs since). Not verified on hardware: FAT corruption on power loss, real USB MSC
   throughput.
