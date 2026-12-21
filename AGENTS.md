@@ -40,7 +40,7 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
 | `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
-| `gui/` | `gfx` (frame buffer, fonts, shapes) · `ui` (app framework, status bar, widgets, input routing) · `term` (VT100) |
+| `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
 | `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag` |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
@@ -157,6 +157,12 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
   `cardputer`) and a BT controller. The guest's SSH port is forwarded to `$SSH_PORT`.
 * **Camera and IMU.** Simulated by default (`imu tilt P R [H]`, `camera light L` in a script).
   `--lite` emulates the Cardputer Zero Lite, which has neither; test both models when you touch them.
+* **HDMI.** `--hdmi [WxH]` attaches a monitor (default 1920x1080) and starts the desktop; `hshot FILE`
+  saves it (960x540 PNG), `hdmi unplug|plug` toggles hot-plug. Open those screenshots too.
+* **Mouse.** `--mouse [rel|tablet][@PORT]` plugs QEMU's usb-mouse or usb-tablet (default) into the USB
+  host port (`rel@1.2` behind a hub from `--qemu-arg`); the script drives it with `mouse move DX DY`,
+  `mouse at X Y` (HDMI pixels with `--hdmi`, else LCD), `mouse click|dclick|down|up [button]` and
+  `mouse wheel N`. Without a device, the guest's `mouse` shell command does the same.
 * **Boot firmware.** `--fw` emulates the boot firmware (A/B slots, tryboot) for update tests.
 * **Clock.** The emulator re-syncs the wall clock from the host, so `date set` does not stick there.
 * **Processes.** Stop only the QEMU / emulator processes you started.

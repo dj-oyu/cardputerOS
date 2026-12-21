@@ -313,10 +313,33 @@ static bool draw_if_changed(bool force)
     return true;
 }
 
+/* The status bar is on the LCD, whatever context the caller draws into
+ * (an app in a desktop window calls this through cz_ui_set_fullscreen). */
+static bool draw_lcd(bool force)
+{
+    cz_gfx_ctx_t *prev = cz_gfx_ctx_bind(NULL, NULL);
+    bool r = draw_if_changed(force);
+    cz_gfx_ctx_bind(NULL, prev);
+    return r;
+}
+
 bool ui_status_refresh(bool force)
 {
     poll();
-    return draw_if_changed(force);
+    return draw_lcd(force);
+}
+
+void ui_status_get(ui_status_t *o)
+{
+    o->hh = cur.hh;
+    o->mm = cur.mm;
+    o->h24 = cur.h24;
+    o->bat = cur.bat;
+    o->charging = cur.charging;
+    o->wifi = cur.wifi;
+    o->wired = cur.wired;
+    o->bt = cur.bt;
+    o->play = cur.play;
 }
 
 int ui_status_align_ms(void)
@@ -330,7 +353,7 @@ int ui_status_align_ms(void)
 void ui_status_set_title(const char *title)
 {
     strlcpy(cur.title, title ? title : "", sizeof(cur.title));
-    draw_if_changed(false);
+    draw_lcd(false);
 }
 
 void cz_ui_statusbar_draw(void)

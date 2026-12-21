@@ -52,6 +52,8 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Power saving | Over 99 % of idle time is spent in WFI. 600 MHz when idle; the display dims after 20 s and turns off after 60 s, and any key wakes it | ✅ 0.2 idle wakeups/s (current not measured yet) |
 | USB updates | Connected to a PC, the SD card becomes the USB drive `CARDPUTER`; copy an update file (`.czu`) to it to update. Two slots (A/B) and a trial boot (tryboot): if the new version does not start, the old one comes back by itself | ✅ over the USB serial console (USB-drive path not checked yet) |
 | USB serial console | From a PC, `tools/czterm.py` runs commands, transfers files and installs updates with a trial boot | ✅ |
+| HDMI desktop | Plug in a monitor and every app gets its own window: several apps at once, a task bar, an Apps menu, keyboard window management (Alt+Tab, Alt+Enter, ...). HiDPI: windows are drawn at 2x at 1080p (1x to 4x in Settings > Display, fractional scales such as 1.5x too) with smooth TrueType text (FreeType, DejaVu), on a wallpaper lit in the accent colour. The built-in screen mirrors the active window in its own pixel font; the HDMI output is off when unused and sleeps with the display | ✅ 1080p (through a capture device; hot-plug not checked yet) |
+| Mouse | A USB mouse, trackball or tablet (USB switch on Host): drag and double-click title bars, window buttons, task bar and Apps menu on the HDMI desktop; a small cursor on the built-in screen with clickable lists, menus and home screen, and the wheel. Full/low-speed devices work through the hub (split transactions). `hid`, `mouse` | Not tried yet (emulator only: QEMU usb-mouse / usb-tablet) |
 
 ## Quick start
 
@@ -150,7 +152,8 @@ While the USB console is on, the USB controller stays powered, so the battery dr
 | Arrow keys | **Fn + F** (↑) · **Fn + Z / X / C** (← ↓ →) |
 | Arrows on screens without text input (launcher, menus, lists, settings) | **F / Z / X / C** alone are ↑ ← ↓ →. To type one of these letters there, press **Aa + the key**. Text fields, Terminal, Python and SSH keep the letters. Settings > Keyboard > "Arrows without Fn" turns this off |
 | OK / back | **Enter** / **Esc** |
-| Home (back to the launcher) | **Fn + Esc** (or Fn + K) |
+| Home (back to the launcher) | **Fn + Esc** (or Fn + K); on an HDMI monitor it opens the Apps menu |
+| Windows on an HDMI monitor | **Alt + Tab** next window · **Alt + Enter** maximise · **Alt + Q** close · **Alt + arrows** move |
 | Home / End / Page Up / Page Down | Fn + K / Fn + N / Fn + L / Fn + M |
 | Play-pause / previous / next track | Fn + Q / Fn + W / Fn + E |
 | Mute / volume − / volume + | Fn + A / Fn + S / Fn + D |
@@ -177,8 +180,10 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
   - WiFi runs in power-save mode (PM2).
   - Without a saved network, the radio turns off after 120 s.
   - Bluetooth is off by default.
-- **config.txt:** 16 MB of GPU memory and the cut-down firmware. No HDMI or composite output, and
-  unneeded probes (camera, DSI, HAT EEPROM) are off. Every line of [config/config.txt](config/config.txt)
+- **HDMI:** powered only while a monitor is plugged in and the desktop shows something; it goes off
+  with the display. The desktop is redrawn only where something changed, with no timer.
+- **config.txt:** 16 MB of GPU memory and the cut-down firmware. No composite output, and unneeded
+  probes (camera, DSI, HAT EEPROM) are off. Every line of [config/config.txt](config/config.txt)
   is commented.
 - **DMA:** display, audio and SD transfers use DMA, and the CPU sleeps in the meantime. SD completion
   arrives as an interrupt too.
@@ -192,7 +197,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, wired LAN, SSH, music, camera) |
+| [docs/USAGE.md](docs/USAGE.md) | User guide (keys, apps, shell, Python, settings, WiFi, wired LAN, mouse, SSH, music, camera, HDMI desktop) |
 | [docs/BUILD.md](docs/BUILD.md) | Building, running, testing |
 | [docs/FLASHING.md](docs/FLASHING.md) | Installing on the device |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | What to check on the device and in what order, plus the device notes (Japanese) |

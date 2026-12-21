@@ -9,10 +9,18 @@
  *   "app:<id>" one per running app; main() gets events via cz_ui_get_event().
  * Nothing runs periodically except the 1 s status timer, which only redraws
  * (and flushes) when a displayed value changed.
+ *
+ * Desktop mode (wm.c): while an HDMI monitor is connected, apps run side by
+ * side, each in a window with its own gfx context; fg is the focused one
+ * (it gets the keys and is mirrored on the LCD).  Launching an app no
+ * longer stops the foreground app, HOME opens the desktop's menu.  When the
+ * monitor goes away the focused app returns to the LCD and the others are
+ * asked to quit.
  */
 #include "ui_priv.h"
 #include <cz/gfx.h>
 #include <cz/hal.h>
+#include <cz/hdmi.h>
 #include <string.h>
 
 /* ======================================================================
@@ -47,8 +55,9 @@ const cz_app_t *cz_app_find(const char *id)
 /* ======================================================================
  * app contexts
  * ====================================================================== */
-#define MAX_CTX   4
+#define MAX_CTX   8
 #define EVQ       32
+#define PTRQ      16
 #define QUIT_TIMEOUT_MS 3000
 #define APP_STACK (64 * 1024)
 
@@ -61,6 +70,9 @@ typedef struct app_ctx {
     bool detached;        /* did not quit in time; no longer foreground */
     volatile bool quit, redraw, tick_pending;
     volatile bool text_input;   /* cz_ui_set_text_input(): F/Z/X/C stay letters */
+    volatile bool pointer;      /* cz_ui_set_pointer(): wants CZ_UI_EV_POINTER */
+    cz_ui_pointer_t pq[PTRQ];   /* pointer events (motion coalesced) */
+    u32 ph, pt;
     bool fullscreen;
     cz_waitq_t wq;
     cz_key_event_t q[EVQ];
@@ -69,6 +81,7 @@ typedef struct app_ctx {
     int tick_ms;
     cz_sem_t done;
     u64 started_ms;
+    wm_win_t *win;        /* desktop window (desktop mode) */
 } app_ctx_t;
 
 static app_ctx_t ctxs[MAX_CTX];
@@ -85,12 +98,17 @@ static bool display_was_on = true;
 static int launcher_fast_exits;
 
 static void fallback_main(void *arg);
+static const cz_app_t *launcher_app(void);
 static const cz_app_t fallback_app = {
     .id = "ui.menu", .title = "Apps", .glyph = 'A', .main = fallback_main, .flags = CZ_APP_F_HIDDEN,
 };
 
 static app_ctx_t *self_ctx(void)
 {
+    /* set for the app thread and inherited by the threads it creates */
+    app_ctx_t *t = cz_thread_local(CZ_TLS_UI);
+    if (t && t->used && t->running)
+        return t;
     cz_thread_t *me = cz_thread_self();
     for (int i = 0; i < MAX_CTX; i++)
         if (ctxs[i].used && ctxs[i].running && ctxs[i].thread == me)
@@ -128,6 +146,70 @@ static void ctx_push_key(app_ctx_t *c, const cz_key_event_t *ev)
     cz_waitq_wake_all(&c->wq);
 }
 
+/* A pointer event for app c (owner NULL = the foreground app).  Apps that
+ * did not ask for pointer events get the wheel as keys: UP / DOWN (text
+ * input apps: Shift+UP / DOWN, three per detent, the terminal's scrollback). */
+static void push_wheel_keys(app_ctx_t *c, int n, bool vertical)
+{
+    bool text = c->text_input || (c->app->flags & CZ_APP_F_TEXT_INPUT);
+    cz_key_event_t k = { 0 };
+    k.code = vertical ? (n > 0 ? CZ_KEY_UP : CZ_KEY_DOWN) : (n > 0 ? CZ_KEY_RIGHT : CZ_KEY_LEFT);
+    k.mods = text && vertical ? CZ_MOD_SHIFT : 0;
+    int reps = CZ_MIN(n < 0 ? -n : n, 8) * (text && vertical ? 3 : 1);
+    for (int i = 0; i < reps; i++) {
+        k.action = CZ_KEY_PRESSED;
+        ctx_push_key(c, &k);
+        k.action = CZ_KEY_RELEASED;
+        ctx_push_key(c, &k);
+    }
+}
+
+void ui_pointer_to_app(void *owner, const cz_ui_pointer_t *p)
+{
+    app_ctx_t *c = owner ? owner : fg;
+    if (!c || !c->used || !c->running || c->quit)
+        return;
+    if (!c->pointer) {
+        if (p->wheel)
+            push_wheel_keys(c, p->wheel, true);
+        if (p->pan)
+            push_wheel_keys(c, p->pan, false);
+        return;
+    }
+    bool motion = !p->pressed && !p->released && !p->wheel && !p->pan;
+    if (c->ph != c->pt && motion) {
+        cz_ui_pointer_t *last = &c->pq[(c->ph - 1) % PTRQ];
+        if (!last->pressed && !last->released && !last->wheel && !last->pan) {
+            *last = *p;                /* moves only: keep the newest */
+            cz_waitq_wake_all(&c->wq);
+            return;
+        }
+    }
+    if (c->ph - c->pt >= PTRQ)
+        c->pt++;
+    c->pq[c->ph % PTRQ] = *p;
+    c->ph++;
+    cz_waitq_wake_all(&c->wq);
+}
+
+bool ui_pointer_wanted(void *owner)
+{
+    app_ctx_t *c = owner ? owner : fg;
+    return c && c->used && c->running && c->pointer;
+}
+
+bool cz_ui_set_pointer(bool on)
+{
+    app_ctx_t *c = caller_ctx();
+    if (!c)
+        return false;
+    bool was = c->pointer;
+    c->pointer = on;
+    if (!on)
+        c->pt = c->ph;                 /* drop what it will not read */
+    return was;
+}
+
 int cz_ui_get_event(cz_ui_event_t *ev, int timeout_ms)
 {
     memset(ev, 0, sizeof(*ev));
@@ -155,6 +237,15 @@ int cz_ui_get_event(cz_ui_event_t *ev, int timeout_ms)
             c->qt++;
             ev->type = CZ_UI_EV_KEY;
             return ev->type;
+        }
+        if (c->ph != c->pt) {
+            ev->ptr = c->pq[c->pt % PTRQ];
+            c->pt++;
+            if (c->pointer) {
+                ev->type = CZ_UI_EV_POINTER;
+                return ev->type;
+            }
+            continue;
         }
         if (c->tick_pending) {
             c->tick_pending = false;
@@ -221,25 +312,34 @@ void cz_ui_inject_key(const cz_key_event_t *ev)
 /* ======================================================================
  * screen areas
  * ====================================================================== */
-bool ui_is_fullscreen(void) { return fg && fg->fullscreen; }
-
-cz_rect_t ui_app_rect(void)
+/* the caller's app (its window on the desktop), else the foreground app */
+bool ui_is_fullscreen(void)
 {
-    if (ui_is_fullscreen())
+    app_ctx_t *c = caller_ctx();
+    return c && c->fullscreen;
+}
+
+static cz_rect_t rect_of(const app_ctx_t *c)
+{
+    if (c && c->fullscreen)
         return cz_rect_xywh(0, 0, CZ_LCD_WIDTH, CZ_LCD_HEIGHT);
     return cz_rect_xywh(0, CZ_UI_APP_Y, CZ_LCD_WIDTH, CZ_UI_APP_H);
 }
 
+cz_rect_t ui_app_rect(void) { return rect_of(caller_ctx()); }
+
 int cz_ui_app_y(void) { return ui_is_fullscreen() ? 0 : CZ_UI_APP_Y; }
 
-/* screen limit = app area; keeps an off-screen target of the caller intact */
+/* LCD limit = the foreground app's area; keeps an off-screen target intact */
 static void apply_layout(void)
 {
-    cz_rect_t r = ui_app_rect();
+    cz_rect_t r = rect_of(fg);
+    cz_gfx_ctx_t *was = cz_gfx_ctx_bind(NULL, cz_gfx_ctx_default());
     cz_gfx_t *prev = cz_gfx_set_target(NULL);
     cz_gfx_set_limit(&r);
     cz_gfx_set_target(prev);
-    ui_status_hidden(ui_is_fullscreen());
+    cz_gfx_ctx_bind(NULL, was);
+    ui_status_hidden(fg && fg->fullscreen);
 }
 
 void cz_ui_set_fullscreen(bool on)
@@ -248,6 +348,8 @@ void cz_ui_set_fullscreen(bool on)
     if (!c || c->fullscreen == on)
         return;
     c->fullscreen = on;
+    if (c->win)
+        wm_win_set_fullscreen(c->win, on);
     if (c != fg)
         return;
     apply_layout();
@@ -263,8 +365,10 @@ bool ui_modal_ok(void)
 void cz_ui_set_title(const char *title)
 {
     app_ctx_t *me = self_ctx();
+    if (me && me->win)
+        wm_win_set_title(me->win, title);
     if (me && me != fg)
-        return;                         /* background app: not on screen */
+        return;                         /* background app: not on the LCD */
     ui_status_set_title(title);
     if (ui_started)
         ui_post(UI_MF_PRESENT);
@@ -290,8 +394,13 @@ static app_ctx_t *ctx_alloc(void)
 {
     for (int i = 0; i < MAX_CTX; i++) {
         app_ctx_t *c = &ctxs[i];
-        if (c->used && !c->running && c != fg)
-            c->used = false;          /* reap finished contexts */
+        if (c->used && !c->running && c != fg) {
+            if (c->win)               /* reap finished contexts */
+                wm_win_destroy(c->win);
+            c->win = NULL;
+            c->used = false;
+            cz_thread_local_replace(CZ_TLS_UI, c, NULL);
+        }
         if (!c->used) {
             memset(c, 0, sizeof(*c));
             c->used = true;
@@ -321,9 +430,26 @@ static void stop_foreground(void)
     }
 }
 
+static app_ctx_t *find_running(const cz_app_t *app)
+{
+    for (int i = 0; i < MAX_CTX; i++)
+        if (ctxs[i].used && ctxs[i].running && !ctxs[i].quit && !ctxs[i].detached && ctxs[i].app == app)
+            return &ctxs[i];
+    return NULL;
+}
+
 static int start_app(const cz_app_t *app, void *arg)
 {
-    stop_foreground();
+    if (wm_active()) {
+        /* desktop: apps run side by side; a running one comes to the front */
+        app_ctx_t *r = find_running(app);
+        if (r && r->win) {
+            wm_win_focus(r->win);
+            return 0;
+        }
+    } else {
+        stop_foreground();
+    }
     app_ctx_t *c = ctx_alloc();
     if (!c) {
         CZ_LOGE(UI_TAG, "no free app slot for %s", app->id);
@@ -334,6 +460,15 @@ static int start_app(const cz_app_t *app, void *arg)
     c->running = true;
     c->fullscreen = (app->flags & CZ_APP_F_FULLSCREEN) != 0;
     c->started_ms = cz_time_ms();
+    if (wm_active()) {
+        c->win = wm_win_create(c, app, c->fullscreen);
+        if (!c->win) {
+            c->running = false;
+            c->used = false;
+            cz_ui_toast("Too many windows", 1500);
+            return -CZ_ENOMEM;
+        }
+    }
     fg = c;
 
     /* fresh screen for the new app */
@@ -358,11 +493,135 @@ static int start_app(const cz_app_t *app, void *arg)
         CZ_LOGE(UI_TAG, "cannot create thread for %s", app->id);
         c->running = false;
         c->used = false;
+        if (c->win)
+            wm_win_destroy(c->win);
+        c->win = NULL;
         fg = NULL;
         return -CZ_ENOMEM;
     }
     c->thread = th;
+    cz_thread_set_local(th, CZ_TLS_UI, c);
+    cz_thread_set_local(th, CZ_TLS_GFX, NULL);
+    if (c->win) {
+        cz_gfx_ctx_bind(th, wm_win_gctx(c->win));
+        wm_win_focus(c->win);
+    }
     return 0;
+}
+
+/* ======================================================================
+ * desktop mode (wm.c)
+ * ====================================================================== */
+void ui_wm_focus(void *owner)
+{
+    app_ctx_t *c = owner;
+    if (!c || !c->used || c == fg)
+        return;
+    fg = c;
+    apply_layout();
+    ui_status_set_title(c->app->title ? c->app->title : c->app->id);
+    if (!c->fullscreen)
+        ui_status_refresh(true);
+}
+
+void ui_wm_close(void *owner)
+{
+    app_ctx_t *c = owner;
+    if (!c || !c->used || !c->running)
+        return;
+    c->quit = true;
+    cz_waitq_wake_all(&c->wq);
+}
+
+void ui_wm_redraw(void *owner)
+{
+    app_ctx_t *c = owner;
+    if (!c || !c->used || !c->running)
+        return;
+    c->redraw = true;
+    cz_waitq_wake_all(&c->wq);
+}
+
+static void lcd_clear_app_area(void)
+{
+    cz_gfx_ctx_t *was = cz_gfx_ctx_bind(NULL, cz_gfx_ctx_default());
+    cz_gfx_state_t st;
+    cz_gfx_save(&st);
+    cz_gfx_set_target(NULL);
+    cz_gfx_set_clip(NULL);
+    cz_gfx_clear(cz_theme()->bg);
+    cz_gfx_restore(&st);
+    cz_gfx_ctx_bind(NULL, was);
+}
+
+static volatile bool wm_restart_req;
+
+/* `wm restart`: apply wm.* settings through the manager, which also starts
+ * or stops the desktop as wm.enable now says */
+void ui_wm_restart(void)
+{
+    wm_restart_req = true;
+    ui_post(UI_MF_DESKTOP);
+}
+
+void cz_ui_desktop_apply(void) { ui_wm_restart(); }
+
+static void desktop_update(void)
+{
+    bool want = cz_hdmi_connected() && cz_setting_get_int("wm.enable", 1) != 0;
+    bool restart = wm_restart_req;
+    wm_restart_req = false;
+    if (want && !wm_active()) {
+        if (wm_start() != 0)
+            return;
+        /* every running app gets a window and repaints into it */
+        for (int i = 0; i < MAX_CTX; i++) {
+            app_ctx_t *c = &ctxs[i];
+            if (!c->used || !c->running || c->detached)
+                continue;
+            c->win = wm_win_create(c, c->app, c->fullscreen);
+            if (!c->win)
+                continue;
+            cz_gfx_ctx_bind(c->thread, wm_win_gctx(c->win));
+            c->redraw = true;
+            cz_waitq_wake_all(&c->wq);
+        }
+        if (fg && fg->win)
+            wm_win_focus(fg->win);
+    } else if (want && (restart || wm_mode_changed())) {
+        wm_restart();                    /* another monitor, or new settings */
+    } else if (!want && wm_active()) {
+        /* the focused app comes back to the LCD, the others are closed */
+        for (int i = 0; i < MAX_CTX; i++) {
+            app_ctx_t *c = &ctxs[i];
+            if (!c->used || !c->win)
+                continue;
+            cz_gfx_ctx_t *wc = wm_win_gctx(c->win);
+            c->win = NULL;
+            if (c == fg) {
+                cz_gfx_ctx_rebind_all(wc, NULL);           /* its helper threads too */
+                c->redraw = true;
+            } else if (c->running) {
+                cz_gfx_ctx_rebind_all(wc, wm_sink_ctx());
+                c->quit = true;
+            }
+            cz_waitq_wake_all(&c->wq);
+        }
+        wm_stop();
+        apply_layout();
+        lcd_clear_app_area();
+        if (fg && !fg->fullscreen)
+            ui_status_refresh(true);
+        if (!fg)
+            start_app(launcher_app(), NULL);
+    }
+}
+
+static void hdmi_cb(bool connected, void *arg)
+{
+    (void)connected;
+    (void)arg;
+    ui_post(UI_MF_DESKTOP);
 }
 
 static const cz_app_t *launcher_app(void)
@@ -384,8 +643,9 @@ int cz_app_launch(const char *id, void *arg)
     }
     if (!ui_started)
         return -CZ_ENODEV;
-    if (fg && fg->app == a && fg->running && !fg->quit)
-        return 0;                       /* already in front */
+    /* already in front (on the desktop its window may be minimised: raise it) */
+    if (fg && fg->app == a && fg->running && !fg->quit && !(fg->win && wm_active()))
+        return 0;
     pending_app = a;
     pending_arg = arg;
     ui_post(UI_MF_LAUNCH);
@@ -537,8 +797,12 @@ static void input_thread(void *arg)
         if (cz_input_get(&ev, -1) <= 0)
             continue;
         check_display_wake();
+        if (ev.action == CZ_KEY_PRESSED)
+            ui_pointer_key();
         nav_remap(&ev);
         if (handle_global(&ev))
+            continue;
+        if (wm_active() && wm_handle_key(&ev))
             continue;
         if (fg && fg->running)
             ctx_push_key(fg, &ev);
@@ -550,6 +814,21 @@ static void input_thread(void *arg)
  * ====================================================================== */
 static void status_timer_cb(cz_timer_t *t, void *arg) { ui_post(UI_MF_STATUS); }
 
+/* App ticks stop while the display sleeps (apps with
+ * CZ_APP_F_BACKGROUND_TICK keep theirs): a periodic timer would wake the
+ * CPU for nothing, once per open window on the HDMI desktop. */
+static void ticks_pause(bool pause)
+{
+    for (int i = 0; i < MAX_CTX; i++) {
+        app_ctx_t *c = &ctxs[i];
+        if (!c->used || !c->running || !c->tick_ms || (c->app->flags & CZ_APP_F_BACKGROUND_TICK))
+            continue;
+        cz_timer_stop(&c->tick_timer);
+        if (!pause)
+            cz_timer_start(&c->tick_timer, (u32)c->tick_ms, (u32)c->tick_ms, tick_cb, c);
+    }
+}
+
 /* Power manager notifications (optional module): stop the 1 s status poll
  * while the display sleeps, repaint immediately on wake. */
 static void pm_cb(int old_state, int new_state)
@@ -557,8 +836,12 @@ static void pm_cb(int old_state, int new_state)
     if (new_state == CZ_PM_SLEEP) {
         status_polling = false;
         cz_timer_stop(&status_timer);
+        ticks_pause(true);
+        wm_power(false);                 /* the HDMI desktop sleeps with the LCD */
         ui_post(UI_MF_STATUS);           /* notes display_was_on = false */
     } else if (old_state == CZ_PM_SLEEP) {
+        ticks_pause(false);
+        wm_power(true);
         status_polling = true;
         cz_timer_start(&status_timer, 1000, 1000, status_timer_cb, NULL);
         ui_post(UI_MF_STATUS);           /* wake: repaint + REDRAW now */
@@ -574,10 +857,14 @@ static void manager_thread(void *arg)
         u32 f = mgr_flags;
         mgr_flags = 0;
 
+        if (f & UI_MF_DESKTOP)
+            desktop_update();
         if (f & UI_MF_HOME) {
             const cz_app_t *l = launcher_app();
             pending_app = NULL;
-            if (!fg || fg->app != l || !fg->running)
+            if (wm_active())
+                wm_menu_toggle();
+            else if (!fg || fg->app != l || !fg->running)
                 start_app(l, NULL);
         }
         if ((f & UI_MF_LAUNCH) && pending_app) {
@@ -586,18 +873,39 @@ static void manager_thread(void *arg)
             start_app(a, pending_arg);
         }
         if (f & UI_MF_EXITED) {
+            /* desktop: close the windows of apps that ended */
+            for (int i = 0; i < MAX_CTX; i++) {
+                app_ctx_t *c = &ctxs[i];
+                if (c->used && !c->running && c->win) {
+                    wm_win_destroy(c->win);
+                    c->win = NULL;
+                    if (c != fg) {
+                        c->used = false;
+                        cz_thread_local_replace(CZ_TLS_UI, c, NULL);
+                    }
+                }
+            }
             if (fg && !fg->running && !pending_app) {
                 if (fg->app == launcher_app() && cz_time_ms() - fg->started_ms < 1000)
                     launcher_fast_exits++;
                 fg->used = false;
+                cz_thread_local_replace(CZ_TLS_UI, fg, NULL);
                 fg = NULL;
-                start_app(launcher_app(), NULL);
+                app_ctx_t *next = wm_active() ? wm_top_owner() : NULL;
+                if (next && next->win)
+                    wm_win_focus(next->win);
+                else
+                    start_app(launcher_app(), NULL);
+            } else if (fg && !fg->running && pending_app) {
+                fg->used = false;
+                fg = NULL;
             }
         }
         if (f & UI_MF_STATUS) {
             check_display_wake();
             if (cz_display_is_on()) {
                 ui_status_refresh(false);
+                wm_status_changed();
                 /* seconds in the clock: poll just after each wall-clock
                  * second instead of at whatever phase the timer started */
                 int d = ui_status_align_ms();
@@ -623,6 +931,7 @@ static int cz_ui_init(void)
     ui_theme_load();
     ui_status_init();
     ui_overlay_init();
+    ui_pointer_init();
     display_was_on = cz_display_is_on();
     ui_started = true;
     CZ_LOGI(UI_TAG, "%d apps registered", cz_app_count());
@@ -636,6 +945,8 @@ static int cz_ui_init(void)
     cz_timer_start(&status_timer, 1000, 1000, status_timer_cb, NULL);
     if (UI_HAVE(cz_pm_add_listener) && cz_pm_add_listener(pm_cb) == 0)
         CZ_LOGD(UI_TAG, "power manager listener installed");
+    cz_hdmi_add_listener(hdmi_cb, NULL);
+    ui_post(UI_MF_DESKTOP);              /* a monitor connected at boot */
     return 0;
 }
 CZ_INIT(cz_ui_init, CZ_INIT_APP);
@@ -680,7 +991,7 @@ static void fallback_main(void *arg)
         sel = i;
         cz_app_launch(apps[i]->id, NULL);
         cz_ui_event_t ev;
-        while (cz_ui_get_event(&ev, -1) != CZ_UI_EV_QUIT)
-            ;
+        while (!wm_active() && cz_ui_get_event(&ev, -1) != CZ_UI_EV_QUIT)
+            ;                           /* replaced by the app (no desktop) */
     }
 }

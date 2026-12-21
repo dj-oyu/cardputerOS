@@ -12,6 +12,7 @@
 #include <cz/types.h>
 #include <cz/hal.h>
 #include <cz/utf8.h>
+#include <cz/kernel.h>
 
 typedef u16 cz_color_t;   /* RGB565 */
 #define CZ_RGB(r, g, b) ((cz_color_t)((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3)))
@@ -57,13 +58,21 @@ extern const cz_font_t cz_font_5x7;     /* tiny status-bar font */
 extern const cz_font_t cz_font_ja12 __attribute__((weak));
 
 typedef struct {
-    u16 *fb;                /* CZ_LCD_WIDTH * CZ_LCD_HEIGHT pixels */
-    int  width, height;
-    cz_rect_t clip;
-    cz_rect_t dirty;        /* accumulated since last present */
+    u16 *fb;                /* pixels (physical: width*scale x height*scale) */
+    int  width, height;     /* logical size: what drawing coordinates address */
+    cz_rect_t clip;         /* logical */
+    cz_rect_t dirty;        /* logical, accumulated since last present */
+    /* ---- additive (HiDPI) ---------------------------------------------------
+     * scale: physical pixels per logical pixel (0 or 1 = 1).  Drawing always
+     * takes logical coordinates; shapes, lines and fills are drawn at full
+     * physical resolution, images are scaled up (nearest), and text uses the
+     * scalable fonts (cz/vfont.h) when they are installed.
+     * stride: physical pixels per row (0 = width * scale). */
+    int  scale;
+    int  stride;
 } cz_gfx_t;
 
-cz_gfx_t  *cz_gfx(void);                       /* the screen context */
+cz_gfx_t  *cz_gfx(void);                       /* the screen of the caller's context */
 void cz_gfx_present(void);                     /* flush dirty region */
 void cz_gfx_invalidate(const cz_rect_t *r);    /* NULL = whole screen */
 void cz_gfx_set_clip(const cz_rect_t *r);      /* NULL = whole screen */
@@ -166,6 +175,10 @@ void cz_gfx_fill_gradient(int x, int y, int w, int h, cz_color_t top, cz_color_t
 void cz_gfx_fill_rect_alpha(int x, int y, int w, int h, cz_color_t c, u8 alpha);
 /* Blend an 8-bit alpha mask (w*h bytes) in colour fg over the target. */
 void cz_gfx_alpha_mask(int x, int y, int w, int h, const u8 *alpha, cz_color_t fg);
+/* An aw x ah alpha mask drawn into the logical w x h rectangle at the
+ * target's full resolution (box-filtered down, nearest up): icons that
+ * stay sharp on 2x surfaces. */
+void cz_gfx_alpha_mask_scaled(int x, int y, int w, int h, const u8 *alpha, int aw, int ah, cz_color_t fg);
 /* Thick line (w >= 1 px). */
 void cz_gfx_line_w(int x0, int y0, int x1, int y1, int width, cz_color_t c);
 /* Scroll the pixels of a rectangle vertically by dy (>0 = down), filling the
@@ -202,6 +215,16 @@ int  cz_gfx_text_n(int x, int y, const char *utf8, size_t n, const cz_font_t *f,
 int  cz_gfx_text_width_n(const char *utf8, size_t n, const cz_font_t *f);
 /* Byte length of the longest prefix of utf8 that fits in max_w pixels. */
 size_t cz_gfx_text_fit_len(const char *utf8, int max_w, const cz_font_t *f);
+
+/* Proportional text from a scalable face (cz/vfont.h role, e.g.
+ * CZ_VFONT_SANS), size = em size in logical pixels, y = top of the line box
+ * (cz_gfx_vtext_height() tall).  Drawn at the target's full resolution;
+ * transparent background.  Without the face: the 6x8 / 8x16 bitmap font.
+ * Returns the x after the text. */
+int  cz_gfx_vtext(int x, int y, const char *utf8, int role, int size, cz_color_t fg);
+int  cz_gfx_vtext_width(const char *utf8, int role, int size);
+int  cz_gfx_vtext_height(int role, int size);
+int  cz_gfx_vtext_fit(int x, int y, const char *utf8, int max_w, int role, int size, cz_color_t fg);
 /* Word-wrapped text inside box (honours '\n').  align: 0 left, 1 centre,
  * 2 right.  line_h 0 = font height.  draw=false only measures.
  * Returns the number of lines (lines below the box are not drawn). */
@@ -218,6 +241,63 @@ int  cz_gfx_text_box(const cz_rect_t *box, const char *utf8, const cz_font_t *f,
  * the old and new overlay areas.  draw must not block. */
 typedef void (*cz_gfx_overlay_fn)(const cz_rect_t *region);
 void cz_gfx_set_overlay(cz_gfx_overlay_fn draw, const cz_rect_t *bounds);
+/* ---- contexts (multitasking, windows) ---------------------------------------
+ * A context is a screen surface plus the drawing state (target, limit).
+ * Every thread draws into its own context (thread-local, inherited by the
+ * threads it creates); a thread without one uses the default context, the
+ * built-in LCD.  The window manager gives each app window a context whose
+ * screen is the window's surface and whose present hook composites it. */
+typedef struct cz_gfx_ctx cz_gfx_ctx_t;
+/* Called by cz_gfx_present() with the logical dirty rectangle of ctx->screen
+ * (already cleared in the surface).  Runs in the presenting thread. */
+typedef void (*cz_gfx_present_fn)(cz_gfx_ctx_t *ctx, const cz_rect_t *dirty);
+struct cz_gfx_ctx {
+    cz_gfx_t   screen;
+    cz_gfx_t  *tgt;              /* current target: &screen or an off-screen surface */
+    cz_rect_t  limit;            /* outer clip on the screen (logical) */
+    cz_gfx_present_fn present;   /* NULL: the display HAL (LCD) */
+    void      *user;
+    cz_gfx_ctx_t *shadow;        /* cz_gfx_ctx_set_shadow(); NULL: none */
+    bool       in_shadow;        /* (gfx internal) a call is drawing both */
+};
+cz_gfx_ctx_t *cz_gfx_ctx_default(void);
+/* Set up ctx over pixels (physical: (w*scale) x (h*scale), stride w*scale). */
+void cz_gfx_ctx_init(cz_gfx_ctx_t *ctx, u16 *pixels, int w, int h, int scale,
+                     cz_gfx_present_fn present, void *user);
+/* Make ctx the drawing context of thread t (NULL = the caller); NULL ctx =
+ * the default context.  Returns the previous one. */
+cz_gfx_ctx_t *cz_gfx_ctx_bind(cz_thread_t *t, cz_gfx_ctx_t *ctx);
+/* Move every thread drawing into `from` (the app thread and the helper
+ * threads that inherited it) to `to` (NULL = the LCD).  Before a context's
+ * pixels are freed.  Returns the number of threads moved. */
+int cz_gfx_ctx_rebind_all(cz_gfx_ctx_t *from, cz_gfx_ctx_t *to);
+cz_gfx_ctx_t *cz_gfx_ctx_current(void);
+/* Draw everything aimed at ctx's screen into shadow's screen as well (same
+ * logical size, its own scale): each primitive and text call runs a second
+ * time there, so a 1x shadow of a 2x window holds what the app would draw
+ * on the 1x LCD, bitmap fonts included, not a scaled-down copy.  Off-screen
+ * targets are not shadowed; cz_gfx_copy() to the screen is.  The shadow
+ * collects its own dirty rectangle; ctx's presenter deals with it.
+ * NULL: no shadow. */
+void cz_gfx_ctx_set_shadow(cz_gfx_ctx_t *ctx, cz_gfx_ctx_t *shadow);
+/* Surface over caller memory with a scale (physical pixels, stride w*scale). */
+void cz_gfx_surface_init_scaled(cz_gfx_t *s, u16 *pixels, int w, int h, int scale);
+static inline int cz_gfx_scale_of(const cz_gfx_t *g) { return g->scale > 1 ? g->scale : 1; }
+static inline int cz_gfx_stride_of(const cz_gfx_t *g) { return g->stride ? g->stride : g->width * cz_gfx_scale_of(g); }
+
+/* Pixels of a region of the current target at full physical resolution
+ * (dialogs save what they cover).  restore puts them back if the target
+ * still has the same scale; returns false otherwise (then repaint). */
+typedef struct cz_gfx_pixels cz_gfx_pixels_t;
+cz_gfx_pixels_t *cz_gfx_pixels_save(const cz_rect_t *r);
+bool cz_gfx_pixels_restore(const cz_gfx_pixels_t *p);
+void cz_gfx_pixels_free(cz_gfx_pixels_t *p);
+/* Copy the logical rectangle src_r of surface src to dst at dx, dy (logical
+ * in dst).  Same scale: a plain copy; src scale a multiple of dst scale:
+ * each block is averaged (a 2x window shown on the 1x LCD).  Clipped to
+ * dst's clip and src's bounds; marks dst dirty. */
+void cz_gfx_copy(cz_gfx_t *dst, int dx, int dy, const cz_gfx_t *src, const cz_rect_t *src_r);
+
 /* Statistics: number of cz_display_flush() calls and flushed pixels so far. */
 u32  cz_gfx_flush_count(void);
 u64  cz_gfx_flush_pixels(void);

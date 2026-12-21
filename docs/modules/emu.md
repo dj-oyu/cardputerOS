@@ -218,6 +218,18 @@ Additions by emu (old CLI and `Emu.push_event` unchanged):
 * `key_down`/`key_up NAME[+mods]`, `matrix_down`/`matrix_up R C` (hold keys/modifiers, key repeat).
 * `ap_down SSID`, `ap_up SSID`, `link up|down` (with `--net`), `host <cmd>` (fails on exit != 0).
 * `--lite`, `imu ...`, `camera light L`: see [Camera, IMU and the Lite model](#camera-imu-and-the-lite-model).
+* `--hdmi [WxH]` (default 1920x1080) attaches an emulated HDMI monitor: the guest's HDMI driver uses
+  QEMU's mailbox frame buffer and publishes it in the PV header. `hshot FILE [SCALE]` saves it as a PNG
+  (default scale 0.5: 960x540 for 1080p; nothing is written while the output is off),
+  `hdmi plug|unplug` toggles hot-plug, `--hdmi-unplugged` boots without a monitor. The GUI plugin does
+  not show the HDMI picture yet.
+* `--mouse [rel|tablet][@PORT]` (default `tablet@1`) adds QEMU's `usb-mouse` (relative) or
+  `usb-tablet` (absolute) on the guest's USB host port, after any `--qemu-arg` (so `rel@1.2` can sit
+  behind a `-device usb-hub,port=1` given there), and a QMP socket in czrun's temporary directory.
+  Script verbs send `input-send-event` through it: `mouse move DX DY`, `mouse at X Y` (screen pixels:
+  the HDMI mode with `--hdmi`, else 320x170; tablet only), `mouse abs X Y` (0..32767),
+  `mouse down|up|click|dclick [left|right|middle]`, `mouse wheel N` (+ = up). QEMU's hub is full speed,
+  so no split transactions happen in the emulator (they have a host test, usb-host.md).
 * Serial output is decoded as UTF-8 incrementally (multi-byte characters split across reads are kept).
 * czrun returns as soon as the guest powers off.
 

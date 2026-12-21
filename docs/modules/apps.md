@@ -28,6 +28,11 @@ The other three apps add `apps/about` through `module.json` `include`. The kit h
   and below, and `AK_METER_CHARGING` is the "ok" colour, as the status bar's battery.
   Only the rows that changed are redrawn (row hash). Keys: Up/Down, PgUp/PgDn,
   Left/Right adjust (or back/enter), Enter/Space, Esc/Backspace, and letters jump to a row.
+  Mouse (`ak_page_run` turns pointer events on while it runs): a click (press and release on the
+  same row) selects the row and goes through the key path as Enter, so `on_key` still sees it. On
+  a range or choice row, a click on the right 36 px of the value is Right, elsewhere in the
+  value's half is Left. The wheel moves the selection; the right button and the "back" button are
+  Esc.
   The page ticks for live values.
 * `ak_job_run()` runs blocking calls (connect, scan, pair) in a worker thread. A progress box
   is shown meanwhile, and its message buffer is re-read every 80 ms, so it can be updated live.
@@ -52,7 +57,12 @@ Each key goes through the API of the module that owns it, and the change applies
   `power.sleep_s`, plus `cz_pm_set_timeouts`; dim is kept at or below sleep. Theme and accent
   go through `cz_theme_select` and `cz_theme_set_accent`, which save `ui.theme` / `ui.accent`.
   STATUS BAR: `ui.status_rssi` (WiFi signal in dBm) and `ui.status_volts` (battery voltage),
-  then `cz_ui_statusbar_draw()` so the change shows at once.
+  then `cz_ui_statusbar_draw()` so the change shows at once. HDMI DESKTOP: `wm.enable`,
+  `wm.scale` (Auto, 1x, 1.25x, 1.5x, 1.75x, 2x, 2.5x, 3x, 4x up to `cz_ui_desktop_info().max_pct`;
+  the Enter menu lists the desktop size of each; saved with `cz_ui_desktop_set_scale`, which writes
+  "1.5" and applies it), `wm.lowres` (disabled unless the scale is 2x or 4x and the firmware planes
+  can scale up) and `wm.lcd`, each followed by `cz_ui_desktop_apply()`. *Desktop size* is computed
+  from the mode and the chosen scale, so it is right before the asynchronous rebuild has run.
 * WiFi: uses the wifi manager only. That is `cz_wifi_set_enabled` (saves `wifi.enabled` and
   autoconnects), `cz_wifi_status` (never blocks), `cz_wifi_scan`, and `cz_wifi_connect`, which
   is followed by waiting for DHCP. `cz_wifi_save_network` stores the network as
@@ -85,7 +95,9 @@ Each key goes through the API of the module that owns it, and the change applies
   status bar), always written together. Also `time.24h`, `time.seconds` (*Show seconds*: home
   screen and status bar), `net.ntp_auto` and `net.ntp_server`. The page rebuilds right after
   every wall-clock second (`ak_page_t.tick_on_second`), so its Time row changes together with the
-  status bar.
+  status bar. While the display is off, `ak_page_run` waits without a timeout (no rebuilds) and
+  rebuilds once on the REDRAW of the wake: on the HDMI desktop every open Settings or System window
+  would otherwise keep polling the battery gauge in sleep.
   "Sync now" calls `cz_sntp_sync`. Manual set calls `cz_wallclock_set` and `cz_rtc_set`.
 * Storage: `cz_statfs("/sd")`. Shows a no-card state, and offers "Browse files", which launches
   `files`.

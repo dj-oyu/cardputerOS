@@ -1,12 +1,19 @@
 /* Settings > Display: brightness, dim/sleep timeouts, theme and accent
- * colour (gui theme: ui.theme / ui.accent, applied immediately), and what
+ * colour (gui theme: ui.theme / ui.accent, applied immediately), what
  * the status bar shows besides the icons (ui.status_rssi: WiFi signal in
- * dBm, ui.status_volts: battery voltage; it re-reads them every second). */
+ * dBm, ui.status_volts: battery voltage; it re-reads them every second),
+ * and the HDMI desktop: on/off (wm.enable), its scale (wm.scale: HiDPI,
+ * integer or fractional),
+ * half-resolution rendering (wm.lowres) and the LCD mirror (wm.lcd), all
+ * applied at once (cz_ui_desktop_apply). */
 #include "settings.h"
 #include <stdio.h>
 #include <limits.h>
 
-enum { R_BRIGHT = 1, R_DIM, R_SLEEP, R_INFO, R_THEME, R_ACCENT, R_H_BAR, R_RSSI, R_VOLTS };
+enum {
+    R_BRIGHT = 1, R_DIM, R_SLEEP, R_INFO, R_THEME, R_ACCENT, R_H_BAR, R_RSSI, R_VOLTS,
+    R_H_DESK, R_DESK_ON, R_DESK_SCALE, R_DESK_SIZE, R_DESK_LOWRES, R_DESK_LCD,
+};
 
 static const char *const theme_names[] = { "Dark", "High contrast" };
 
@@ -52,6 +59,61 @@ static void fmt_timeout(char *out, size_t n, int s)
         snprintf(out, n, "%d min", s / 60);
 }
 
+static bool have_desktop(void)
+{
+    return AK_HAVE(cz_ui_desktop_info) && AK_HAVE(cz_ui_desktop_apply) && AK_HAVE(cz_ui_desktop_set_scale);
+}
+
+/* the scales offered, in hundredths (0: automatic); wm.scale takes others too */
+static const int desk_pcts[] = { 0, 100, 125, 150, 175, 200, 250, 300, 400 };
+
+/* how many of desk_pcts fit this monitor */
+static int desk_count(const cz_ui_desktop_t *d)
+{
+    int n = 0;
+    while (n < (int)CZ_ARRAY_SIZE(desk_pcts) && (!d->monitor || desk_pcts[n] <= d->max_pct))
+        n++;
+    return n;
+}
+
+/* the scale the desktop gets with this setting on this monitor */
+static int desk_pct(const cz_ui_desktop_t *d, int setting)
+{
+    if (!d->monitor)
+        return setting;
+    return setting <= 0 ? d->auto_pct : CZ_MIN(setting, d->max_pct);
+}
+
+static void fmt_x(char *out, size_t n, int pct)
+{
+    if (pct % 100 == 0)
+        snprintf(out, n, "%dx", pct / 100);
+    else if (pct % 10 == 0)
+        snprintf(out, n, "%d.%dx", pct / 100, pct % 100 / 10);
+    else
+        snprintf(out, n, "%d.%02dx", pct / 100, pct % 100);
+}
+
+static void fmt_scale(char *out, size_t n, const cz_ui_desktop_t *d, int setting, bool sizes)
+{
+    int k = desk_pct(d, setting);
+    char x[12], size[24] = "";
+    fmt_x(x, sizeof x, k);
+    if (sizes && d->monitor && k > 0)
+        snprintf(size, sizeof size, "  %dx%d", d->mode_w * 100 / k, d->mode_h * 100 / k);
+    if (setting <= 0 && d->monitor)
+        snprintf(out, n, "Auto (%s)%s", x, size);
+    else if (setting <= 0)
+        snprintf(out, n, "Auto");
+    else
+        snprintf(out, n, "%s%s", x, size);
+}
+
+static void desk_apply(void)
+{
+    cz_ui_desktop_apply();
+}
+
 static void apply_timeouts(void)
 {
     if (AK_HAVE(cz_pm_set_timeouts))
@@ -87,6 +149,32 @@ static void build(ak_page_t *p)
     r->on = cz_setting_get_int("ui.status_rssi", 0) != 0;
     r = ak_row_add(p, AK_ROW_TOGGLE, R_VOLTS, "Battery voltage");
     r->on = cz_setting_get_int("ui.status_volts", 0) != 0;
+    if (have_desktop()) {
+        cz_ui_desktop_t d;
+        cz_ui_desktop_info(&d);
+        int k = desk_pct(&d, d.setting_pct);
+        ak_row_add(p, AK_ROW_HEADER, R_H_DESK, "HDMI DESKTOP");
+        r = ak_row_add(p, AK_ROW_TOGGLE, R_DESK_ON, "Desktop on HDMI");
+        r->on = cz_setting_get_int("wm.enable", 1) != 0;
+        r = ak_row_add(p, AK_ROW_CHOICE, R_DESK_SCALE, "Scale (HiDPI)");
+        fmt_scale(r->value, sizeof r->value, &d, d.setting_pct, false);
+        r = ak_row_add(p, AK_ROW_INFO, R_DESK_SIZE, "Desktop size");
+        if (d.monitor)
+            ak_row_value(r, "%dx%d", d.mode_w * 100 / k, d.mode_h * 100 / k);
+        else
+            ak_row_value(r, "no monitor");
+        r = ak_row_add(p, AK_ROW_TOGGLE, R_DESK_LOWRES, "Half resolution");
+        r->on = cz_setting_get_int("wm.lowres", 0) != 0;
+        /* the firmware planes scale the half-size desktop up by 2: 2x or 4x */
+        r->disabled = d.monitor && (!d.lowres_ok || k % 200);
+        r = ak_row_add(p, AK_ROW_TOGGLE, R_DESK_LCD, "Mirror window on LCD");
+        r->on = cz_setting_get_int("wm.lcd", 1) != 0;
+    }
+}
+
+static void set_desk_scale(int pct)
+{
+    cz_ui_desktop_set_scale(pct);    /* saves wm.scale ("1.5") and applies it */
 }
 
 static void set_dim(int v)
@@ -144,6 +232,30 @@ static void adjust(ak_page_t *p, ak_row_t *r, int dir)
         st_set_int("ui.status_volts", dir == 0 ? !r->on : dir > 0);
         cz_ui_statusbar_draw();
         break;
+    case R_DESK_ON:
+        st_set_int("wm.enable", dir == 0 ? !r->on : dir > 0);
+        desk_apply();
+        break;
+    case R_DESK_SCALE: {
+        cz_ui_desktop_t d;
+        cz_ui_desktop_info(&d);
+        int n = desk_count(&d), i = 0;
+        while (i < n - 1 && desk_pcts[i] < d.setting_pct)  /* the offered scale at or above it */
+            i++;
+        if (desk_pcts[i] != d.setting_pct && (dir ? dir : 1) > 0)
+            i--;                                           /* between two: Right takes the upper */
+        i += dir ? dir : 1;
+        set_desk_scale(desk_pcts[(i + n) % n]);            /* Auto, 1x .. the largest, around */
+        break;
+    }
+    case R_DESK_LOWRES:
+        st_set_int("wm.lowres", dir == 0 ? !r->on : dir > 0);
+        desk_apply();
+        break;
+    case R_DESK_LCD:
+        st_set_int("wm.lcd", dir == 0 ? !r->on : dir > 0);
+        desk_apply();
+        break;
     }
 }
 
@@ -167,6 +279,21 @@ static int enter(ak_page_t *p, ak_row_t *r)
         if (v >= 0)
             cz_theme_select(v);
         break;
+    case R_DESK_SCALE: {
+        cz_ui_desktop_t d;
+        cz_ui_desktop_info(&d);
+        int n = desk_count(&d);
+        static char labels[CZ_ARRAY_SIZE(desk_pcts)][32];
+        st_opt_t o[CZ_ARRAY_SIZE(desk_pcts)];
+        for (int i = 0; i < n; i++) {
+            fmt_scale(labels[i], sizeof labels[i], &d, desk_pcts[i], true);
+            o[i] = (st_opt_t){ desk_pcts[i], labels[i] };
+        }
+        v = st_opt_menu("Desktop scale", o, n, d.setting_pct);
+        if (v != INT_MIN && v != d.setting_pct)
+            set_desk_scale(v);
+        break;
+    }
     case R_ACCENT: {
         const char *names[16];
         int n = CZ_MIN(cz_theme_accent_count(), 16);

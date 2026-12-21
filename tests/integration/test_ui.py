@@ -1,5 +1,6 @@
 """UI: launcher and every registered app, captured as screenshots (build/test-artifacts/*.png)."""
 import os
+import re
 import time
 
 from czlib import test, check, Skip, Fail, image_stats, image_diff
@@ -196,3 +197,396 @@ def ui_terminal(ctx):
     d = image_diff(before, after)
     check(d > 0.01, f"typing commands did not change the terminal screen (diff {d:.1%})")
     return f"commands typed, screen changed {d:.0%}"
+
+
+@test("desktop", "ui")
+def ui_desktop(ctx):
+    """HDMI desktop (czrun --hdmi): running apps get windows; root menu, Alt+Tab, Alt+Enter,
+    Alt+Q, the LCD mirror, unplug (focused app back on the LCD) and plug in again (desktop-*.png)."""
+    ctx.require_symbols("wm_start", "cz_hdmi_info", what="HDMI desktop")
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+    g = _boot_ui(ctx, "ui-desktop", sd=ctx.sd_image("ui-desktop"), net=False, extra={"hdmi": "1920x1080"})
+    try:
+        info = g.cmd("wm", expect=r"desktop: \d+x\d+ logical")
+        check("scale 2" in info, f"1080p should get scale 2: {info!r}")
+        home = ctx.artifact("desktop-home.png")
+        check(g.hshot(home) is not None, "HDMI output is off after boot")
+        for app in ("settings", "files"):
+            m0 = g.mark()
+            g.cmd(f"app {app}")
+            check(g.wait(rf"ui: app {app} started", 4, start=m0), f"{app} did not start")
+            time.sleep(0.8)
+        info = g.cmd("wm", expect=r"\* files")
+        check(all(a in info for a in ("launcher", "settings", "files")), f"three windows expected: {info!r}")
+        windows = ctx.artifact("desktop-windows.png")
+        g.hshot(windows)
+        lcd = ctx.artifact("desktop-lcd-mirror.png")
+        g.shot(lcd)
+        # root menu: HOME opens it, a letter jumps to an app, Enter starts it
+        g.key("HOME")
+        time.sleep(0.6)
+        g.key("t")
+        time.sleep(0.3)
+        menu = ctx.artifact("desktop-menu.png")
+        g.hshot(menu)
+        m0 = g.mark()
+        g.key("ENTER")
+        started = g.wait(r"ui: app (\w+) started", 4, start=m0)
+        check(started, "Enter in the root menu started nothing")
+        time.sleep(0.8)
+        # Alt+Tab brings the bottom window up, Alt+Enter maximises it
+        g.key("TAB", "alt")
+        time.sleep(0.6)
+        info = g.cmd("wm", expect=r"\* launcher")
+        g.key("ENTER", "alt")
+        time.sleep(1.0)
+        info = g.cmd("wm", expect=r"\* launcher .* max")
+        maxed = ctx.artifact("desktop-max.png")
+        g.hshot(maxed)
+        g.key("ENTER", "alt")
+        time.sleep(0.5)
+        # Alt+Q closes the focused window
+        m0 = g.mark()
+        g.key("q", "alt")
+        check(g.wait(r"ui: app launcher exited", 4, start=m0), "Alt+Q did not close the launcher")
+        time.sleep(0.5)
+        info = g.cmd("wm")
+        check("launcher" not in info, f"launcher window still listed: {info!r}")
+        # unplug: the desktop goes, the focused app stays on the LCD
+        m0 = g.mark()
+        g.hdmi_plug(False)
+        check(g.wait(r"wm: desktop stopped", 5, start=m0), "unplugging did not stop the desktop")
+        time.sleep(1.0)
+        unplugged = ctx.artifact("desktop-unplugged-lcd.png")
+        g.shot(unplugged)
+        check("desktop: off" in g.cmd("wm"), "wm still reports a desktop")
+        m0 = g.mark()
+        g.hdmi_plug(True)
+        check(g.wait(r"wm: desktop \d+x\d+", 5, start=m0), "plugging in again did not start the desktop")
+        time.sleep(1.0)
+        info = g.cmd("wm", expect=r"\* \w+")
+        replug = ctx.artifact("desktop-replugged.png")
+        check(g.hshot(replug) is not None, "no picture after plugging in again")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    colours, nonbg = image_stats(windows)
+    check(colours >= 20, f"desktop looks blank ({colours} colours)")
+    check(image_diff(home, windows) > 0.02, "opening two apps did not change the desktop")
+    check(image_diff(windows, menu) > 0.01, "the root menu did not appear")
+    lc, ln = image_stats(lcd)
+    check(lc >= 3 and ln > 0.05, f"the LCD does not mirror the focused window ({lc} colours)")
+    lu, nu = image_stats(unplugged)
+    check(lu >= 3 and nu > 0.02, "the LCD is blank after unplugging")
+    return (f"3 windows + menu ({started.group(1)} started from it), Alt+Tab/Enter/Q, unplug/replug; "
+            f"{colours} colours on the desktop")
+
+
+def _column_runs(path, x, y0, y1):
+    """Mean length of the runs of equal pixels down column x (rows y0..y1)."""
+    from czlib import read_png
+    _, _, rows = read_png(path)
+    px = [rows[y][x * 3:x * 3 + 3] for y in range(y0, min(y1, len(rows)))]
+    runs = 1 + sum(1 for a, b in zip(px, px[1:]) if a != b)
+    return len(px) / runs, px
+
+
+@test("desktop-scale", "ui")
+def ui_desktop_scale(ctx):
+    """Settings > Display > Scale (HiDPI) on the HDMI desktop: the menu picks 3x and the desktop is
+    rebuilt at 640x360 around the same windows, Left steps 2.5x, 2x, 1.75x, 1.5x, 1.25x, 1x, Auto; then the
+    menu picks 1.5x (1280x720 drawn at 2x and shrunk), where a tablet drags a window by monitor pixels.
+    The wallpaper has no bands down a column, also after the shrink (desktop-wallpaper.png,
+    desktop-scale3.png, desktop-scale150.png)."""
+    ctx.require_symbols("wm_start", "cz_ui_desktop_info", what="HDMI desktop scale")
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+    g = _boot_ui(ctx, "ui-desktop-scale", sd=ctx.sd_image("ui-desktop-scale"), net=False,
+                 extra={"hdmi": "1920x1080", "mouse": "tablet"})
+    try:
+        info = g.cmd("wm", expect=r"wallpaper: ")
+        check("scale 2" in info and "wallpaper: 1920x" in info, f"1080p: scale 2 and a painted wallpaper: {info!r}")
+        wall = ctx.artifact("desktop-wallpaper.png")
+        check(g.hshot(wall) is not None, "HDMI output is off after boot")
+        # a column left of every window, above the taskbar (the shot is half size, nearest)
+        run, px = _column_runs(wall, 30, 20, 495)
+        check(run < 4, f"the wallpaper has bands: runs of {run:.1f} equal pixels down a column")
+        top = sum(p[2] for p in px[:40]) / 40
+        bottom = sum(p[2] for p in px[-40:]) / 40
+        check(top > bottom + 20, f"the sky should darken downwards (blue {top:.0f} at the top, {bottom:.0f} at the bottom)")
+        m0 = g.mark()
+        g.cmd("app settings")
+        check(g.wait(r"ui: app settings started", 4, start=m0), "settings did not start")
+        time.sleep(1.0)
+        g.key("ENTER")                    # Display
+        time.sleep(0.8)
+        for _ in range(8):                # Brightness .. Desktop on HDMI, Scale (HiDPI)
+            g.key("DOWN")
+        time.sleep(0.5)
+        g.key("ENTER")                    # the scale menu: Auto, 1x, 1.25x, 1.5x, 1.75x, 2x, 2.5x, 3x, 4x
+        time.sleep(0.8)
+        menu = ctx.artifact("desktop-scale-menu.png")
+        g.shot(menu)
+        for _ in range(7):
+            g.key("DOWN")
+        m0 = g.mark()
+        g.key("ENTER")
+        check(g.wait(r"wm: desktop 640x360 \(scale 3\)", 8, start=m0), "picking 3x did not rebuild the desktop")
+        time.sleep(1.0)
+        info = g.cmd("wm", expect=r"\* settings")
+        m = re.search(_WIN_RE, info)
+        check("scale 3" in info and m and m.group(8) == "3", f"the windows should follow (k=3): {info!r}")
+        check("launcher" in info, f"the other window was lost: {info!r}")
+        big = ctx.artifact("desktop-scale3.png")
+        g.hshot(big)
+        check(re.search(r"(?m)^3\s*$", g.cmd("cfg get wm.scale")), "wm.scale is not 3")
+        steps = []
+        for want in (r"768x432 \(scale 2\.5, drawn at 3x", r"960x540 \(scale 2\)", r"1097x617 \(scale 1\.75,",
+                     r"1280x720 \(scale 1\.5,", r"1536x864 \(scale 1\.25,", r"1920x1080 \(scale 1\)",
+                     r"960x540 \(scale 2\)"):
+            m0 = g.mark()
+            g.key("LEFT")                 # 3x -> 2.5x -> 2x -> 1.75x -> 1.5x -> 1.25x -> 1x -> Auto
+            check(g.wait(rf"wm: desktop {want}", 10, start=m0), f"Left did not give {want}")
+            steps.append(want.split(" ")[0])
+            time.sleep(0.8)
+        check(re.search(r"(?m)^0\s*$", g.cmd("cfg get wm.scale")), "wm.scale is not back to 0 (Auto)")
+        # 1.5x from the menu: 1280x720 logical, drawn at 2x into 2560x1440 and shrunk to the monitor
+        g.key("ENTER")
+        time.sleep(0.8)
+        for _ in range(3):
+            g.key("DOWN")
+        m0 = g.mark()
+        g.key("ENTER")
+        check(g.wait(r"wm: desktop 1280x720 \(scale 1\.5, drawn at 2x into 2560x1440\)", 10, start=m0),
+              "picking 1.5x did not rebuild the desktop")
+        time.sleep(1.0)
+        info = g.cmd("wm", expect=r"fractional: ")
+        check("shrunk to 1920x1080" in info, f"1.5x should shrink to the monitor: {info!r}")
+        check(re.search(r"(?m)^1\.5\s*$", g.cmd("cfg get wm.scale")), "wm.scale is not 1.5")
+        frac = ctx.artifact("desktop-scale150.png")
+        check(g.hshot(frac) is not None, "no picture at 1.5x")
+        run2, _ = _column_runs(frac, 30, 20, 495)
+        check(run2 < 4, f"bands after the shrink: runs of {run2:.1f} equal pixels")
+        # the tablet works in monitor pixels: a title drag of (150, 90) moves the window (200, 120)
+        # in the 2x buffer
+        m = re.search(_WIN_RE, info)
+        check(m and m.group(1) == "*", f"no focused window: {info!r}")
+        fx, fy = int(m.group(4)), int(m.group(5))
+        hx, hy = (fx + 100) * 1920 // 2560, (fy + 20) * 1080 // 1440
+        g.mouse(f"at {hx} {hy}")
+        time.sleep(0.3)
+        g.mouse("down")
+        g.mouse(f"at {hx + 150} {hy + 90}")
+        time.sleep(0.3)
+        g.mouse("up")
+        time.sleep(0.8)
+        m2 = re.search(_WIN_RE, g.cmd("wm"))
+        dx, dy = int(m2.group(4)) - fx, int(m2.group(5)) - fy
+        check(abs(dx - 200) <= 3 and abs(dy - 120) <= 3, f"the drag moved the window by {dx},{dy}, not 200,120")
+        dragged = ctx.artifact("desktop-scale150-dragged.png")
+        g.hshot(dragged)
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    colours, _ = image_stats(big)
+    check(colours >= 20, f"the 3x desktop looks blank ({colours} colours)")
+    return (f"3x from the menu (640x360, k=3), Left: {' -> '.join(steps)}; 1.5x (2560x1440 -> 1920x1080), "
+            f"drag {dx},{dy}; wallpaper runs {run:.1f} / {run2:.1f} px")
+
+
+# ---------------------------------------------------------------------------- mouse
+_WIN_RE = (r"(?m)^([* ]) (\w+)\s+(.+?)\s+(\d+),(\d+)\s+(\d+)x(\d+) k=(\d+) client (\d+),(\d+) y0 (\d+)"
+           r"( max)?( min)?\s*$")
+
+
+def _windows(g):
+    """`wm` -> (desktop scale, logical height, {app id: window})."""
+    out = g.cmd("wm", expect=r"desktop: \d+x\d+")
+    m = re.search(r"desktop: (\d+)x(\d+) logical, scale (\d+)", out)
+    check(m, f"no desktop: {out!r}")
+    wins = {}
+    for w in re.finditer(_WIN_RE, out):
+        wins[w.group(2)] = {"focus": w.group(1) == "*", "title": w.group(3).strip(), "x": int(w.group(4)),
+                            "y": int(w.group(5)), "w": int(w.group(6)), "h": int(w.group(7)),
+                            "k": int(w.group(8)), "cx": int(w.group(9)), "cy": int(w.group(10)),
+                            "y0": int(w.group(11)), "max": bool(w.group(12)), "min": bool(w.group(13))}
+    return int(m.group(3)), int(m.group(2)), wins
+
+
+@test("mouse", "ui")
+def ui_mouse(ctx):
+    """USB tablet on the HDMI desktop (czrun --mouse): the HID driver binds it; drag a title bar,
+    click a Settings row in the window (and right-click back), double-click to maximise, the
+    minimise / taskbar / close buttons, the Apps menu (mouse-*.png)."""
+    ctx.require_symbols("wm_start", "wm_pointer", "cz_pointer_report", what="mouse on the HDMI desktop")
+    if not ctx.czrun_has("--hdmi") or not ctx.czrun_has("--mouse"):
+        raise Skip("czrun has no --hdmi / --mouse")
+    g = _boot_ui(ctx, "ui-mouse", sd=ctx.sd_image("ui-mouse"), net=False,
+                 extra={"hdmi": "1920x1080", "mouse": "tablet"})
+    try:
+        check(re.search(r"usb-hid: usb \d+: .*tablet", g.log), "the HID driver did not bind QEMU's tablet")
+        m0 = g.mark()
+        g.cmd("app settings")
+        check(g.wait(r"ui: app settings started", 4, start=m0), "settings did not start")
+        time.sleep(1.0)
+        d, lh, wins = _windows(g)
+        s = wins.get("settings")
+        check(s and s["focus"], f"settings window not focused: {wins}")
+        tb = s["y"] + 11 * d                          # middle of the title bar
+        # hover: the cursor appears where the tablet points
+        g.mouse(f"at {s['x'] + 120 * d} {tb}")
+        time.sleep(0.4)
+        st = g.cmd("mouse", expect=r"cursor:")
+        check(re.search(rf"cursor: desktop {s['x'] // d + 120},{tb // d} \(shown\)", st), f"cursor: {st!r}")
+        # drag the title bar by (+200, +100) physical pixels
+        g.mouse("down left")
+        time.sleep(0.2)
+        g.mouse(f"at {s['x'] + 120 * d + 200} {tb + 100}")
+        time.sleep(0.3)
+        g.mouse("up left")
+        time.sleep(0.5)
+        _, _, wins = _windows(g)
+        s2 = wins["settings"]
+        check((s2["x"], s2["y"]) == (s["x"] + 200, s["y"] + 100), f"drag moved {s} to {s2}")
+        s = s2
+        dragged = ctx.artifact("mouse-dragged.png")
+        g.hshot(dragged)
+        # a click on the "Sound" row (the 4th) opens that page in the window
+        row_y = 13 + 3 * 18 + 9                       # appkit: AK_LIST_Y + 3 rows, middle
+        g.mouse(f"at {s['cx'] + 60 * s['k']} {s['cy'] + (row_y - s['y0']) * s['k']}")
+        time.sleep(0.2)
+        g.mouse("click")
+        time.sleep(1.0)
+        _, _, wins = _windows(g)
+        check(wins["settings"]["title"] == "Sound", f"the click did not open Sound: {wins['settings']}")
+        page = ctx.artifact("mouse-sound-page.png")
+        g.hshot(page)
+        g.mouse("click right")
+        time.sleep(0.8)
+        _, _, wins = _windows(g)
+        check(wins["settings"]["title"] == "Settings", f"right click did not go back: {wins['settings']}")
+        # double click on the title: maximised; again: back
+        g.mouse(f"at {s['x'] + 120 * d} {tb + 100}")
+        time.sleep(0.2)
+        g.mouse("dclick")
+        time.sleep(0.8)
+        _, _, wins = _windows(g)
+        check(wins["settings"]["max"], f"double click did not maximise: {wins['settings']}")
+        tbm = wins["settings"]["y"] + 11 * d
+        g.mouse(f"at {wins['settings']['x'] + 120 * d} {tbm}")
+        time.sleep(0.2)
+        g.mouse("dclick")
+        time.sleep(0.8)
+        _, _, wins = _windows(g)
+        s = wins["settings"]
+        check(not s["max"], f"double click did not restore: {s}")
+        # title buttons: minimise, then the task button brings it back
+        x1 = (s["x"] + s["w"]) // d - 1
+        xc = x1 - 16
+        xm, xn = xc - 18, xc - 36
+        ty = s["y"] + 11 * d
+        g.mouse(f"at {(xn + 4) * d} {ty}")
+        time.sleep(0.2)
+        g.mouse("click")
+        time.sleep(0.8)
+        _, _, wins = _windows(g)
+        check(wins["settings"]["min"], f"the minimise button did not: {wins['settings']}")
+        g.mouse(f"at 300 {(lh - 14) * d}")             # taskbar: a task button
+        time.sleep(0.2)
+        g.mouse("click")
+        time.sleep(0.8)
+        _, _, wins = _windows(g)
+        restored = [a for a, w in wins.items() if w["focus"] and not w["min"]]
+        check(restored, f"the task button focused nothing: {wins}")
+        # Apps button: the menu opens; "Show desktop" minimises everything
+        g.mouse(f"at {30 * d} {(lh - 14) * d}")
+        time.sleep(0.2)
+        g.mouse("click")
+        time.sleep(0.8)
+        menu = ctx.artifact("mouse-menu.png")
+        g.hshot(menu)
+        g.mouse(f"at {60 * d} {(lh - 71) * d}")
+        time.sleep(0.3)
+        g.mouse("click")
+        time.sleep(0.8)
+        _, _, wins = _windows(g)
+        check(all(w["min"] for w in wins.values()), f"Show desktop left windows up: {wins}")
+        # close: bring settings back and press its close mark
+        g.cmd("app settings")
+        time.sleep(1.0)
+        _, _, wins = _windows(g)
+        s = wins["settings"]
+        x1 = (s["x"] + s["w"]) // d - 1
+        m0 = g.mark()
+        g.mouse(f"at {(x1 - 12) * d} {s['y'] + 11 * d}")
+        time.sleep(0.2)
+        g.mouse("click")
+        check(g.wait(r"ui: app settings exited", 4, start=m0), "the close button did not close settings")
+        info = g.cmd("mouse", expect=r"pointing devices: 1")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    check(image_diff(dragged, menu) > 0.01, "the Apps menu did not appear")
+    clicks = re.search(r"clicks (\d+)", info)
+    return f"drag, row click + right click, dclick max/restore, min/task/Apps/Show desktop/close; {clicks.group(1)} clicks"
+
+
+@test("mouse-lcd", "ui")
+def ui_mouse_lcd(ctx):
+    """USB mouse behind a hub (like the Cardputer's USB-A port), no HDMI: the cursor on the LCD,
+    the wheel moves the Settings selection, a click opens a row, the launcher turns on a click
+    (mouse-lcd-*.png)."""
+    ctx.require_symbols("cz_pointer_report", "ui_overlay_cursor", what="mouse on the LCD")
+    if not ctx.czrun_has("--mouse"):
+        raise Skip("czrun has no --mouse")
+    g = _boot_ui(ctx, "ui-mouse-lcd", sd=ctx.sd_image("ui-mouse-lcd"), net=False,
+                 extra={"mouse": "rel@1.2", "qemu_arg": ["-device", "usb-hub,id=hub0,port=1"]})
+    try:
+        check(re.search(r"usb-hid: usb \d+: .*mouse, report protocol, wheel \(full speed", g.log),
+              "the HID driver did not bind the mouse behind the hub")
+        home = ctx.artifact("mouse-lcd-home.png")
+        g.shot(home)
+        g.mouse("move 50 30")
+        time.sleep(0.5)
+        st = g.cmd("mouse", expect=r"cursor:")
+        check(re.search(r"cursor: LCD \d+,\d+ \(shown\)", st), f"no LCD cursor: {st!r}")
+        cur = ctx.artifact("mouse-lcd-cursor.png")
+        g.shot(cur)
+        check(0 < image_diff(home, cur) < 0.02, "the cursor did not appear (or the screen changed)")
+        m0 = g.mark()
+        g.cmd("app settings")
+        check(g.wait(r"ui: app settings started", 4, start=m0), "settings did not start")
+        time.sleep(1.0)
+        top = ctx.artifact("mouse-lcd-settings.png")
+        g.shot(top)
+        g.mouse("wheel -2")
+        time.sleep(0.6)
+        wheel = ctx.artifact("mouse-lcd-wheel.png")
+        g.shot(wheel)
+        check(image_diff(top, wheel) > 0.01, "the wheel did not move the selection")
+        # the cursor stops in the top-left corner; 35 counts down (accelerated, a third of
+        # the desktop speed: ~21 px however QEMU splits them) is the first row, Display
+        g.mouse("move -2000 -2000")
+        time.sleep(0.3)
+        st = g.cmd("mouse", expect=r"cursor:")
+        check("cursor: LCD 0,0" in st, f"the cursor did not stop at the corner: {st!r}")
+        g.mouse("move 40 35")
+        time.sleep(0.3)
+        st = g.cmd("mouse", expect=r"cursor:")
+        y = int(re.search(r"cursor: LCD \d+,(\d+)", st).group(1))
+        check(13 <= y < 31, f"the cursor is not on the first row: {st!r}")
+        g.mouse("click")
+        time.sleep(1.0)
+        page = ctx.artifact("mouse-lcd-page.png")
+        g.shot(page)
+        check(image_diff(wheel, page) > 0.05, f"the click did not open a page ({st.strip()})")
+        g.mouse("click right")
+        time.sleep(0.8)
+        back = ctx.artifact("mouse-lcd-back.png")
+        g.shot(back)
+        check(image_diff(page, back) > 0.05, "right click did not go back")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "LCD cursor, wheel, row click, right click back (mouse behind a hub)"

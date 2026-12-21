@@ -125,6 +125,9 @@ static const u8 *builtin_icon(const char *id)
     return NULL;
 }
 
+cz_color_t cz_app_tile_color(const cz_app_t *a) { return tile_color(a); }
+const u8 *cz_app_icon_mask(const cz_app_t *a) { return a ? builtin_icon(a->id) : NULL; }
+
 /* Glyph from a monospace font scaled by s (used when an app has no icon). */
 static void big_glyph(int x, int y, char ch, int s, cz_color_t c)
 {
@@ -491,6 +494,42 @@ static void launch_selected(void)
     }
 }
 
+/* The carousel slot (-2..2 from the middle) under (x, y), or 99. */
+static int tile_at(int x, int y)
+{
+    if (napps == 0 || y < CAR_Y - 4 || y >= LABEL_Y + 16)
+        return 99;
+    int off = (x - CZ_LCD_WIDTH / 2 + SLOT_W / 2 + 2 * SLOT_W) / SLOT_W - 2;
+    if (x < CZ_LCD_WIDTH / 2 - SLOT_W / 2 - 2 * SLOT_W || off > 2)
+        return 99;
+    if (napps < 5 && (st.sel + off < 0 || st.sel + off >= napps))
+        return 99;                     /* no tile drawn there */
+    return off;
+}
+
+/* The mouse: the wheel turns the carousel; a click on a side tile brings it
+ * to the middle, a click on the middle one starts the app. */
+static void pointer(const cz_ui_pointer_t *p)
+{
+    static int down = 99;
+    if (p->wheel || p->pan) {
+        move(p->wheel ? (p->wheel > 0 ? -1 : 1) : (p->pan > 0 ? 1 : -1));
+        return;
+    }
+    int off = tile_at(p->x, p->y);
+    if (p->pressed == CZ_PTR_LEFT) {
+        down = off;
+    } else if (p->released == CZ_PTR_LEFT) {
+        if (off != 99 && off == down) {
+            if (off == 0)
+                launch_selected();
+            else
+                move(off);
+        }
+        down = 99;
+    }
+}
+
 static int next_timeout(void)
 {
     /* Display off: nothing to refresh.  The UI posts CZ_UI_EV_REDRAW on
@@ -519,6 +558,7 @@ static void launcher_main(void *arg)
     collect_apps();
     memset(st.clock, 0, sizeof st.clock);
     st.bat_pct = -2;
+    cz_ui_set_pointer(true);
     draw_all();
     st.next_status_ms = cz_time_ms() + STATUS_POLL_MS;
     for (;;) {
@@ -546,6 +586,10 @@ static void launcher_main(void *arg)
         }
         if (dirty)
             cz_gfx_present();
+        if (type == CZ_UI_EV_POINTER) {
+            pointer(&ev.ptr);
+            continue;
+        }
         if (!ak_key_down(&ev))
             continue;
         const cz_key_event_t *k = &ev.key;

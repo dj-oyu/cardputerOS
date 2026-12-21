@@ -11,6 +11,7 @@
 #include <cz/keys.h>
 #include <cz/gfx.h>
 #include <cz/board.h>
+#include <cz/pointer.h>
 
 #define CZ_UI_STATUSBAR_H 12
 #define CZ_UI_APP_Y       CZ_UI_STATUSBAR_H
@@ -39,6 +40,11 @@ typedef struct cz_app {
 /* Shown in the launcher: has main, not CZ_APP_F_HIDDEN, available(). */
 bool cz_app_listed(const cz_app_t *a);
 const cz_app_t *cz_app_find(const char *id);
+/* How the launcher draws an app (apps/launcher; weak, may be missing): the
+ * tile colour and the built-in 32x32 alpha mask of its icon (NULL: none,
+ * then a->icon or a->glyph).  The desktop's taskbar and menu use them. */
+cz_color_t cz_app_tile_color(const cz_app_t *a);
+const u8  *cz_app_icon_mask(const cz_app_t *a);
 int  cz_app_count(void);
 const cz_app_t *cz_app_get(int index);
 int  cz_app_launch(const char *id, void *arg);   /* switch foreground app */
@@ -50,10 +56,23 @@ enum {
     CZ_UI_EV_QUIT = 2,     /* app must return from main() */
     CZ_UI_EV_TICK = 3,     /* periodic tick if requested */
     CZ_UI_EV_REDRAW = 4,   /* screen was taken over (dialog/sleep): redraw everything */
+    CZ_UI_EV_POINTER = 5,  /* mouse in .ptr (only after cz_ui_set_pointer(true)) */
 };
+/* A mouse event for the app: position in the app's own 320x170 logical
+ * coordinates (y counts from the top of the screen, status bar included),
+ * whether the app is on the LCD or in a desktop window. */
+typedef struct {
+    i16 x, y;
+    u8  buttons;           /* CZ_PTR_* (cz/pointer.h) held after this event */
+    u8  pressed;           /* the button that went down with this event, or 0 */
+    u8  released;          /* the button that went up, or 0 */
+    u8  clicks;            /* with pressed: 1, 2 for a double click */
+    i8  wheel, pan;        /* detents, + = up / right */
+} cz_ui_pointer_t;
 typedef struct {
     int type;
     cz_key_event_t key;
+    cz_ui_pointer_t ptr;   /* additive: CZ_UI_EV_POINTER */
 } cz_ui_event_t;
 /* Wait for the next event (timeout ms, -1 forever). Returns event type (NONE on timeout). */
 int  cz_ui_get_event(cz_ui_event_t *ev, int timeout_ms);
@@ -113,6 +132,20 @@ static inline bool cz_ui_key_down(const cz_ui_event_t *ev)
 {
     return ev->type == CZ_UI_EV_KEY && ev->key.action != CZ_KEY_RELEASED;
 }
+/* Mouse: an app (or a widget, for as long as it runs) that handles
+ * CZ_UI_EV_POINTER calls cz_ui_set_pointer(true); returns the previous state
+ * so calls nest.  Without it the app gets no pointer events: its wheel turns
+ * into UP / DOWN keys and a click only focuses its window. */
+bool cz_ui_set_pointer(bool on);
+/* Pointer helpers for list-like screens: the row (0-based) of a y inside a
+ * list whose first row starts at y0, rows row_h tall, n rows; -1 outside. */
+static inline int cz_ui_pointer_row(const cz_ui_pointer_t *p, int y0, int row_h, int n)
+{
+    if (p->y < y0 || row_h <= 0)
+        return -1;
+    int r = (p->y - y0) / row_h;
+    return r < n ? r : -1;
+}
 bool cz_ui_running(void);                 /* UI manager active (a display exists) */
 const cz_app_t *cz_ui_foreground(void);   /* foreground app or NULL */
 void cz_ui_home(void);                    /* like pressing HOME: quit app, back to launcher */
@@ -146,6 +179,28 @@ void cz_theme_set_accent(int index);      /* index into cz_theme_accent(); setti
 int  cz_theme_accent_count(void);
 cz_color_t cz_theme_accent(int index);
 const char *cz_theme_accent_name(int index);
+
+/* ---- the HDMI desktop (gui/ui/wm.c) ---------------------------------------------- */
+/* Settings: wm.enable (desktop on HDMI), wm.scale (0 auto = height / 480, else 1 to 4,
+ * also fractional: 1.25, 1.5, ...), wm.lowres (render at half resolution, the planes
+ * scale up; even scales only), wm.lcd (mirror the focused window on the LCD).  Change
+ * them with cz_setting_set*, then cz_ui_desktop_apply; or cz_ui_desktop_set_scale.
+ * Scales are in hundredths: 150 = 1.5x. */
+typedef struct {
+    bool monitor;                /* an HDMI monitor with a mode is connected */
+    bool active;                 /* the desktop is running on it */
+    int  mode_w, mode_h;         /* the monitor's mode */
+    int  scale_pct;              /* the desktop's scale now (0 when not active) */
+    int  setting_pct;            /* wm.scale (0: automatic) */
+    int  lw, lh;                 /* its size in logical pixels */
+    int  auto_pct;               /* what wm.scale=0 picks for this monitor */
+    int  max_pct;                /* the largest scale that still fits a window */
+    bool lowres;                 /* rendered at half resolution now */
+    bool lowres_ok;              /* the output can scale up (firmware planes) */
+} cz_ui_desktop_t;
+void cz_ui_desktop_info(cz_ui_desktop_t *out);
+void cz_ui_desktop_apply(void);           /* start, stop or rebuild it (asynchronous) */
+void cz_ui_desktop_set_scale(int pct);    /* save wm.scale (0: automatic) and apply it */
 
 /* ---- more widgets --------------------------------------------------------------- */
 /* Remove the progress box drawn by cz_ui_progress() (restores what was below). */

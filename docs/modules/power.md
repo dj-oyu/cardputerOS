@@ -39,6 +39,9 @@ Everything is timer driven (one-shot `cz_timer` re-armed to the next deadline); 
   sampling at 250 ms–1 s while the display sleeps, so audio decoding still gets the max clock. Without it,
   sampling relaxes to 4 s in SLEEP. The audio driver and player already use it.
 * `cz_pm_add_listener(cb)`: called from the `pm` thread after each display state change (WiFi PS etc.).
+* HDMI: the UI's PM listener blanks the HDMI desktop together with the LCD (SLEEP → `wm_power(false)` →
+  the HDMI output is powered down with `SET_DISPLAY_POWER`; wake → on). Without a monitor, or when nothing
+  is shown on it for 5 s after boot, the HDMI output is off. See [hdmi.md](hdmi.md).
 * `cz_pm_set_timeouts()` is not persisted. `power timeouts D S` and the Settings app persist.
 * Battery: logs every % change. Warns once at 15/10/5 % with `cz_ui_notify` ("Battery low: N%"); the warnings
   re-arm above 20 % or while charging. At ≤ `power.critical_pct` (default 2, 0 = off), or when the gauge sets
@@ -221,6 +224,29 @@ Traffic adds more; see [wifi.md](wifi.md).
   a second (5.3 timer and 5.5 USB interrupts).
   Host mode cuts the battery life to about 4.2 h: leave the switch on Slave when the wired LAN is
   not needed.
+
+**HDMI desktop (HW_BRINGUP run 32).** Same method, but 75 s per state with the last ~55 s averaged,
+display on at 60 %, WiFi connected, 4.07–4.09 V, a 1920x1080@60 sink (a USB capture device). The device
+was driven over SSH: the open session and the Python logger add about 16 mA to every row (the baseline
+is 177 mA here against 161 mA in run 22), so the differences are what count. The two baseline phases at
+the start and the end agree within 1.3 mA (720 and 722 mW).
+
+| State | Current | Over no HDMI |
+|---|---|---|
+| Desktop off (`wm.enable=0`, HDMI powered down), start / end | 176.2 / 177.5 mA | — |
+| Desktop at 2x, idle | 186.1 mA | +9.3 mA (+39 mW) |
+| Desktop at 1.5x (drawn at 2x, shrunk), idle | 186.8 mA | +9.9 mA (+41 mW) |
+| Desktop at 2x, half resolution (960x540 scanned, the HVS doubles it) | 183.1 mA | +6.3 mA (+26 mW) |
+| Desktop running, output off (`wm off`, as in display sleep) | 176.5 mA | −0.3 mA |
+| 2x, a window moved twice a second | 188.2 mA | +11.4 mA |
+| 1.5x, a window moved twice a second | 190.4 mA | +13.6 mA |
+
+* **HDMI output:** about 9–10 mA (40 mW) while the desktop shows and nothing changes, that is 0.3–0.4 h
+  of the 7.2 h at 60 % with WiFi. Turning the output off (`wm off`, the display's sleep, "Turn screen
+  off") brings the current back to the level without HDMI.
+* **Half resolution:** saves about 3 mA of the 9 (a quarter of the scan-out reads).
+* **Fractional scale:** no cost while idle (+0.6 mA, inside the gauge's spread); about 2 mA more than
+  2x while a window moves twice a second (the shrink of the changed area).
 
 ## Hardware only / not verified on hardware
 

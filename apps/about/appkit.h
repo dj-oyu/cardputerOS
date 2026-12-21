@@ -169,6 +169,7 @@ struct ak_page {
     u32   drawn_hash[AK_ROWS_VISIBLE];
     int   drawn_top, drawn_sel, drawn_n;
     bool  need_full;
+    int   ptr_row;                  /* row + 1 the mouse button went down on */
 };
 void      ak_page_clear(ak_page_t *p);
 ak_row_t *ak_row_add(ak_page_t *p, int kind, int id, const char *label);

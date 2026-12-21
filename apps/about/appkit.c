@@ -528,8 +528,152 @@ static void rebuild(ak_page_t *p)
     fix_selection(p);
 }
 
+/* One key on a list page: AK_STAY, or AK_BACK / AK_QUIT to leave it. */
+static int page_key(ak_page_t *p, const cz_key_event_t *k)
+{
+    ak_row_t *r = p->nrows ? &p->rows[p->sel] : NULL;
+    int res = AK_STAY;
+    if (p->on_key && p->on_key(p, r, k, &res)) {
+        if (res == AK_BACK || res == AK_QUIT)
+            return res;
+        rebuild(p);
+        return AK_STAY;
+    }
+    switch (k->code) {
+    case CZ_KEY_UP:
+        move_sel(p, -1, k->action == CZ_KEY_PRESSED);
+        break;
+    case CZ_KEY_DOWN:
+        move_sel(p, 1, k->action == CZ_KEY_PRESSED);
+        break;
+    case CZ_KEY_PAGEUP:
+        for (int i = 0; i < AK_ROWS_VISIBLE - 1; i++)
+            move_sel(p, -1, false);
+        break;
+    case CZ_KEY_PAGEDOWN:
+        for (int i = 0; i < AK_ROWS_VISIBLE - 1; i++)
+            move_sel(p, 1, false);
+        break;
+    case CZ_KEY_HOME:
+        p->sel = 0;
+        break;
+    case CZ_KEY_END:
+        p->sel = p->nrows - 1;
+        break;
+    case CZ_KEY_LEFT:
+    case CZ_KEY_RIGHT: {
+        int dir = k->code == CZ_KEY_LEFT ? -1 : 1;
+        if (r && !r->disabled && p->on_adjust &&
+            (r->kind == AK_ROW_RANGE || r->kind == AK_ROW_CHOICE || r->kind == AK_ROW_TOGGLE)) {
+            p->on_adjust(p, r, dir);
+            rebuild(p);
+        } else if (dir < 0 && k->action == CZ_KEY_PRESSED) {
+            return AK_BACK;
+        } else if (dir > 0 && r && r->kind == AK_ROW_NAV && !r->disabled && p->on_enter) {
+            res = p->on_enter(p, r);
+            if (res == AK_BACK || res == AK_QUIT)
+                return res;
+            p->need_full = true;
+            rebuild(p);
+        }
+        break;
+    }
+    default:
+        if (ak_key_is_back(k)) {
+            if (k->action == CZ_KEY_PRESSED)
+                return AK_BACK;
+            break;
+        }
+        if (ak_key_is_enter(k)) {
+            if (!r || r->disabled || k->action != CZ_KEY_PRESSED)
+                break;
+            if (r->kind == AK_ROW_TOGGLE && p->on_adjust) {
+                p->on_adjust(p, r, 0);
+                rebuild(p);
+                break;
+            }
+            if (p->on_enter) {
+                res = p->on_enter(p, r);
+                if (res == AK_BACK || res == AK_QUIT)
+                    return res;
+                p->need_full = true;
+                rebuild(p);
+            }
+            break;
+        }
+        /* letter: jump to the next row starting with it */
+        if (k->ch > ' ' && k->ch < 0x7f && !(k->mods & (CZ_MOD_CTRL | CZ_MOD_ALT))) {
+            char c = (char)k->ch;
+            if (c >= 'A' && c <= 'Z')
+                c += 32;
+            for (int n = 1; n <= p->nrows; n++) {
+                int i = (p->sel + n) % p->nrows;
+                char l = p->rows[i].label[0];
+                if (l >= 'A' && l <= 'Z')
+                    l += 32;
+                if (l == c && selectable(&p->rows[i])) {
+                    p->sel = i;
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    return AK_STAY;
+}
+
+/* The mouse on a list page: a click on a row selects it and acts as Enter
+ * (opens it, flips a toggle); on a slider or choice row, a click on its
+ * right end steps the value up, on the rest of the value down.  The wheel
+ * moves the selection; the right button and the "back" button go back. */
+static int page_pointer(ak_page_t *p, const cz_ui_pointer_t *e)
+{
+    cz_key_event_t k = { .action = CZ_KEY_PRESSED };
+    if (e->wheel) {
+        for (int i = 0; i < CZ_MIN(e->wheel < 0 ? -e->wheel : e->wheel, 8); i++)
+            move_sel(p, e->wheel > 0 ? -1 : 1, false);
+        return AK_STAY;
+    }
+    if (e->pressed == CZ_PTR_RIGHT || e->pressed == CZ_PTR_BACK) {
+        k.code = CZ_KEY_ESC;
+        return page_key(p, &k);
+    }
+    int slot = cz_ui_pointer_row(e, AK_LIST_Y, AK_ROW_H, AK_ROWS_VISIBLE);
+    int i = slot < 0 ? -1 : p->top + slot;
+    if (i >= p->nrows || (i >= 0 && !selectable(&p->rows[i])))
+        i = -1;
+    if (e->pressed == CZ_PTR_LEFT) {
+        p->ptr_row = i + 1;                     /* acts on release over the same row */
+        if (i >= 0)
+            p->sel = i;
+        return AK_STAY;
+    }
+    if (e->released != CZ_PTR_LEFT)
+        return AK_STAY;
+    int was = p->ptr_row - 1;
+    p->ptr_row = 0;
+    if (i < 0 || i != was)
+        return AK_STAY;
+    const ak_row_t *r = &p->rows[i];
+    k.code = CZ_KEY_ENTER;
+    if ((r->kind == AK_ROW_RANGE || r->kind == AK_ROW_CHOICE) && e->x >= CZ_LCD_WIDTH / 2)
+        k.code = e->x >= CZ_LCD_WIDTH - 36 ? CZ_KEY_RIGHT : CZ_KEY_LEFT;
+    return page_key(p, &k);
+}
+
+static int page_run(ak_page_t *p);
+
 int ak_page_run(ak_page_t *p)
 {
+    bool was = cz_ui_set_pointer(true);
+    int r = page_run(p);
+    cz_ui_set_pointer(was);
+    return r;
+}
+
+static int page_run(ak_page_t *p)
+{
+    p->ptr_row = 0;
     p->need_full = true;
     p->nrows = 0;
     rebuild(p);
@@ -547,10 +691,17 @@ int ak_page_run(ak_page_t *p)
         int to = p->tick_ms > 0 ? p->tick_ms : -1;
         if (p->tick_on_second)
             to = ak_ms_to_next(1);
+        /* display off: nothing to refresh (the UI sends REDRAW on wake).
+         * On the HDMI desktop every open window would poll otherwise. */
+        bool dark = !cz_display_is_on();
+        if (dark)
+            to = -1;
         int type = cz_ui_get_event(&ev, to);
         if (type == CZ_UI_EV_QUIT)
             return AK_QUIT;
         if (type == CZ_UI_EV_REDRAW) {
+            if (dark && p->tick_ms > 0)
+                rebuild(p);              /* values went stale while asleep */
             p->need_full = true;
             continue;
         }
@@ -558,97 +709,17 @@ int ak_page_run(ak_page_t *p)
             rebuild(p);
             continue;
         }
-        if (!ak_key_down(&ev))
-            continue;
-        const cz_key_event_t *k = &ev.key;
-        ak_row_t *r = p->nrows ? &p->rows[p->sel] : NULL;
-        int res = AK_STAY;
-        if (p->on_key && p->on_key(p, r, k, &res)) {
+        if (type == CZ_UI_EV_POINTER) {
+            int res = page_pointer(p, &ev.ptr);
             if (res == AK_BACK || res == AK_QUIT)
                 return res;
-            rebuild(p);
             continue;
         }
-        switch (k->code) {
-        case CZ_KEY_UP:
-            move_sel(p, -1, k->action == CZ_KEY_PRESSED);
-            break;
-        case CZ_KEY_DOWN:
-            move_sel(p, 1, k->action == CZ_KEY_PRESSED);
-            break;
-        case CZ_KEY_PAGEUP:
-            for (int i = 0; i < AK_ROWS_VISIBLE - 1; i++)
-                move_sel(p, -1, false);
-            break;
-        case CZ_KEY_PAGEDOWN:
-            for (int i = 0; i < AK_ROWS_VISIBLE - 1; i++)
-                move_sel(p, 1, false);
-            break;
-        case CZ_KEY_HOME:
-            p->sel = 0;
-            break;
-        case CZ_KEY_END:
-            p->sel = p->nrows - 1;
-            break;
-        case CZ_KEY_LEFT:
-        case CZ_KEY_RIGHT: {
-            int dir = k->code == CZ_KEY_LEFT ? -1 : 1;
-            if (r && !r->disabled && p->on_adjust &&
-                (r->kind == AK_ROW_RANGE || r->kind == AK_ROW_CHOICE || r->kind == AK_ROW_TOGGLE)) {
-                p->on_adjust(p, r, dir);
-                rebuild(p);
-            } else if (dir < 0 && k->action == CZ_KEY_PRESSED) {
-                return AK_BACK;
-            } else if (dir > 0 && r && r->kind == AK_ROW_NAV && !r->disabled && p->on_enter) {
-                res = p->on_enter(p, r);
-                if (res == AK_BACK || res == AK_QUIT)
-                    return res;
-                p->need_full = true;
-                rebuild(p);
-            }
-            break;
-        }
-        default:
-            if (ak_key_is_back(k)) {
-                if (k->action == CZ_KEY_PRESSED)
-                    return AK_BACK;
-                break;
-            }
-            if (ak_key_is_enter(k)) {
-                if (!r || r->disabled || k->action != CZ_KEY_PRESSED)
-                    break;
-                if (r->kind == AK_ROW_TOGGLE && p->on_adjust) {
-                    p->on_adjust(p, r, 0);
-                    rebuild(p);
-                    break;
-                }
-                if (p->on_enter) {
-                    res = p->on_enter(p, r);
-                    if (res == AK_BACK || res == AK_QUIT)
-                        return res;
-                    p->need_full = true;
-                    rebuild(p);
-                }
-                break;
-            }
-            /* letter: jump to the next row starting with it */
-            if (k->ch > ' ' && k->ch < 0x7f && !(k->mods & (CZ_MOD_CTRL | CZ_MOD_ALT))) {
-                char c = (char)k->ch;
-                if (c >= 'A' && c <= 'Z')
-                    c += 32;
-                for (int n = 1; n <= p->nrows; n++) {
-                    int i = (p->sel + n) % p->nrows;
-                    char l = p->rows[i].label[0];
-                    if (l >= 'A' && l <= 'Z')
-                        l += 32;
-                    if (l == c && selectable(&p->rows[i])) {
-                        p->sel = i;
-                        break;
-                    }
-                }
-            }
-            break;
-        }
+        if (!ak_key_down(&ev))
+            continue;
+        int res = page_key(p, &ev.key);
+        if (res == AK_BACK || res == AK_QUIT)
+            return res;
     }
 }
 

@@ -65,9 +65,22 @@ Script commands (separated by ';' or newlines, via --run or --script FILE):
                        simulated IMU orientation (degrees), raw acceleration (g), rotation (deg/s);
                        no magnetometer (tools/emu/czsensors.py)
   camera light <f>     simulated camera scene brightness (1 = daylight scene)
+  hdmi plug|unplug     (--hdmi) plug the emulated HDMI monitor in / pull it out
+  mouse move <dx> <dy> | mouse at <x> <y> | mouse abs <x> <y> | mouse down|up|click|dclick [left|right|middle]
+        | mouse wheel <n>    (--mouse) USB mouse / tablet input through QMP: relative motion,
+                       a position in screen pixels (the HDMI mode with --hdmi, else the LCD's
+                       320x170; tablet only), raw 0..32767 axes, buttons, wheel detents (+ = up)
+  hshot <file.png> [scale]   screenshot of the HDMI output (QEMU's frame buffer); scale may be
+                       a fraction (0.5 halves it); black when the output is off
   quit
 Model (--lite): the Cardputer Zero Lite has no IMU and no camera; the emulator then does not
 announce them (CZPV_F_IMU / CZPV_F_CAMERA) and `imu` / `camera` script verbs do nothing.
+Mouse (--mouse [rel|tablet][@PORT], default tablet@1): QEMU's usb-mouse (relative) or usb-tablet
+(absolute) on the guest's USB host port (PORT 1, or 1.2 behind a hub from --qemu-arg); the
+guest's HID driver binds it.  Input goes through QEMU's QMP socket (input-send-event).
+HDMI (--hdmi [WxH], default 1920x1080): the guest sees a monitor on the HDMI port
+(CZPV_F_HDMI) and scans its desktop out of QEMU's bcm2835 frame buffer; `hshot` saves it.
+--hdmi-unplugged starts with the cable out (`hdmi plug` later).
 Boot firmware emulation (--fw, tools/emu/czfw.py): the kernel is picked from the --sd card like the
 Raspberry Pi firmware does (config.txt + os.txt, tryboot.txt after a tryboot reboot) and QEMU is
 restarted on every guest reboot (A/B slots and trial boots of services/update; see docs/modules/update.md).
@@ -75,6 +88,7 @@ Exit status: 0 ok, 1 expectation failed / timeout, 2 guest panic.
 """
 import argparse
 import codecs
+import json
 import mmap
 import os
 import re
@@ -98,6 +112,9 @@ OFF_NET_RX, OFF_NET_TX, OFF_BT_H2G, OFF_BT_G2H = 0x200000, 0x220000, 0x240000, 0
 OFF_CON_H2G, OFF_CON_G2H = 0x260000, 0x270000
 NET_SLOTS, NET_SLOT_SIZE, BT_RING_BYTES, CON_RING_BYTES = 64, 2048, 0x10000, 0x10000
 F_NET, F_WIFI, F_BT = 1 << 3, 1 << 4, 1 << 5
+F_HDMI = 1 << 12
+HDR_HDMI_HPD, HDR_HDMI_MODE, HDR_HDMI_FB, HDR_HDMI_WH, HDR_HDMI_PITCH, HDR_HDMI_FMT, HDR_HDMI_SEQ = (
+    44, 48, 52, 56, 60, 64, 68)
 MAGIC, VERSION = 0x56505A43, 1
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 GUEST_MAGIC = 0x54535547
@@ -228,6 +245,41 @@ def split_script(script):
     return out
 
 
+_RGB565_LUT = None
+
+
+def write_png_fast(path, data, w, h, pitch, fmt, scale=1.0):
+    """PNG of a frame buffer (RGB565 or XRGB8888) at any scale (nearest)."""
+    global _RGB565_LUT
+    ow, oh = max(1, int(w * scale)), max(1, int(h * scale))
+    xs = [min(w - 1, int(x / scale)) for x in range(ow)]
+    rows = []
+    if fmt == 16:
+        if _RGB565_LUT is None:
+            _RGB565_LUT = [bytes((((c >> 11) & 31) * 255 // 31, ((c >> 5) & 63) * 255 // 63,
+                                  (c & 31) * 255 // 31)) for c in range(65536)]
+        lut = _RGB565_LUT
+        for y in range(oh):
+            sy = min(h - 1, int(y / scale))
+            px = struct.unpack_from("<%dH" % w, data, sy * pitch)
+            rows.append(b"\x00" + b"".join(lut[px[x]] for x in xs))
+    else:
+        for y in range(oh):
+            sy = min(h - 1, int(y / scale))
+            px = struct.unpack_from("<%dI" % w, data, sy * pitch)
+            rows.append(b"\x00" + b"".join(bytes(((px[x] >> 16) & 255, (px[x] >> 8) & 255, px[x] & 255))
+                                            for x in xs))
+
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", ow, oh, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) + chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+
+
 def write_png(path, rgb565_bytes, w, h, scale=1):
     rows = []
     px = struct.unpack("<%dH" % (w * h), rgb565_bytes)
@@ -267,6 +319,9 @@ class Emu:
         self.audio_clock = None
         self.helper = None
         self.ssh_port = 0
+        self.qmp = None
+        self.qmp_path = None
+        self.mouse_buttons = set()
         import czsensors                                       # simulated IMU + camera
         self.sensors = czsensors.Sensors(self, lite=args.lite)
 
@@ -288,7 +343,11 @@ class Emu:
         if not a.no_pv:
             self.u32(OFF_HEADER + 0, MAGIC)
             self.u32(OFF_HEADER + 4, VERSION)
-            self.u32(OFF_HEADER + 8, F_ALL_HOST | self.sensors.features())
+            self.u32(OFF_HEADER + 8, F_ALL_HOST | self.sensors.features() | (F_HDMI if a.hdmi else 0))
+            if a.hdmi:
+                hw, hh = (int(v) for v in a.hdmi.lower().split("x"))
+                self.u32(OFF_HEADER + HDR_HDMI_MODE, (hw << 16) | hh)
+                self.u32(OFF_HEADER + HDR_HDMI_HPD, 0 if a.hdmi_unplugged else 1)
             struct.pack_into("<Q", self.mm, OFF_HEADER + 24, int(time.time()))
             self.u32(OFF_POWER + 0, a.battery)
             self.u32(OFF_POWER + 4, 3700 + a.battery * 5)
@@ -312,9 +371,18 @@ class Emu:
                "-serial", "stdio", "-serial", "null"]
         if a.sd:
             cmd += ["-drive", f"if=sd,format=raw,file={a.sd}"]
+        if a.mouse:
+            kind, _, port = a.mouse.partition("@")
+            dev = {"rel": "usb-mouse", "mouse": "usb-mouse", "tablet": "usb-tablet"}.get(kind)
+            if not dev:
+                raise SystemExit(f"czrun: --mouse {a.mouse}: rel or tablet")
+            self.qmp_path = os.path.join(self.tmpdir, "qmp.sock")
+            cmd += ["-qmp", f"unix:{self.qmp_path},server=on,wait=off"]
         if a.gdb:
             cmd += ["-s", "-S"]
         cmd += a.qemu_arg
+        if a.mouse:                                           # after a hub from --qemu-arg
+            cmd += ["-device", f"{dev},id=czmouse,port={port or '1'}"]
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.PIPE)
         # watchdog in its own session: kills QEMU if czrun dies without cleaning up (SIGKILL)
         me, q = os.getpid(), self.proc.pid
@@ -546,6 +614,32 @@ class Emu:
             uc = ord(c) if (c.isprintable() and c != "\n") else (13 if c == "\n" else (8 if c == "\b" else (9 if c == "\t" else (27 if c == "\x1b" else 0))))
             self.key(code, mods, uc)
 
+    def hdmi_screenshot(self, path, scale=0.5):
+        """Save the HDMI picture; returns a description or None when nothing is shown."""
+        fb = self.u32(OFF_HEADER + HDR_HDMI_FB)
+        wh = self.u32(OFF_HEADER + HDR_HDMI_WH)
+        pitch = self.u32(OFF_HEADER + HDR_HDMI_PITCH)
+        fmt = self.u32(OFF_HEADER + HDR_HDMI_FMT)
+        w, h = wh >> 16, wh & 0xFFFF
+        if not fb or not w or not h or not pitch:
+            mode = self.u32(OFF_HEADER + HDR_HDMI_MODE) or (1920 << 16 | 1080)
+            w, h = mode >> 16, mode & 0xFFFF
+            write_png_fast(path, bytes(w * 2), w, 1, 0, 16, scale)    # black (output off)
+            return None
+        base = fb & ~(mmap.PAGESIZE - 1)
+        size = (fb - base) + pitch * h
+        fd = os.open(self.shm, os.O_RDONLY)
+        try:
+            m = mmap.mmap(fd, size, offset=base, prot=mmap.PROT_READ)
+        finally:
+            os.close(fd)
+        try:
+            data = bytes(m[fb - base: fb - base + pitch * h])
+        finally:
+            m.close()
+        write_png_fast(path, data, w, h, pitch, fmt, scale)
+        return f"{w}x{h} {'RGB565' if fmt == 16 else 'XRGB8888'}"
+
     def screenshot(self, path):
         fb = bytes(self.mm[OFF_FB: OFF_FB + LCD_W * LCD_H * 2])
         write_png(path, fb, LCD_W, LCD_H, self.args.scale)
@@ -553,6 +647,95 @@ class Emu:
         changed = seq != self.last_frame_seq
         self.last_frame_seq = seq
         return changed
+
+    # ---- mouse through QMP (--mouse) -----------------------------------------
+    def qmp_cmd(self, cmd, args=None):
+        import socket
+        if self.qmp is None:
+            t0 = time.time()
+            while True:
+                try:
+                    sk = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    sk.connect(self.qmp_path)
+                    break
+                except OSError:
+                    sk.close()
+                    if time.time() - t0 > 5:
+                        raise
+                    time.sleep(0.1)
+            self.qmp = sk.makefile("rw")
+            self.qmp.readline()                               # greeting
+            self._qmp_send("qmp_capabilities")
+        return self._qmp_send(cmd, args)
+
+    def _qmp_send(self, cmd, args=None):
+        msg = {"execute": cmd}
+        if args is not None:
+            msg["arguments"] = args
+        self.qmp.write(json.dumps(msg) + "\n")
+        self.qmp.flush()
+        while True:
+            line = self.qmp.readline()
+            if not line:
+                raise OSError("QMP closed")
+            r = json.loads(line)
+            if "return" in r:
+                return r["return"]
+            if "error" in r:
+                raise OSError(f"QMP {cmd}: {r['error'].get('desc', r['error'])}")
+
+    def mouse(self, rest):
+        a = self.args
+        if not a.mouse:
+            return "needs --mouse"
+        w = rest.split()
+        if not w:
+            return "mouse what?"
+        verb, args = w[0], w[1:]
+        ev = []
+        btn = (args[0] if args and verb in ("down", "up", "click", "dclick") else "left").lower()
+        if btn not in ("left", "right", "middle", "side", "extra"):
+            return f"unknown button {btn}"
+        def press(down):
+            ev.append({"type": "btn", "data": {"down": down, "button": btn}})
+        if verb == "move" and len(args) == 2:
+            ev += [{"type": "rel", "data": {"axis": "x", "value": int(args[0])}},
+                   {"type": "rel", "data": {"axis": "y", "value": int(args[1])}}]
+        elif verb in ("at", "abs") and len(args) == 2:
+            x, y = int(args[0]), int(args[1])
+            if verb == "at":
+                if a.hdmi and not a.hdmi_unplugged:
+                    sw, sh = (int(v) for v in a.hdmi.lower().split("x"))
+                else:
+                    sw, sh = 320, 170
+                # the guest maps v -> v * (size - 1) / 32767 (rounded down): aim at the pixel
+                x = -(-x * 32767 // max(sw - 1, 1))
+                y = -(-y * 32767 // max(sh - 1, 1))
+            ev += [{"type": "abs", "data": {"axis": "x", "value": max(0, min(32767, x))}},
+                   {"type": "abs", "data": {"axis": "y", "value": max(0, min(32767, y))}}]
+        elif verb == "down":
+            press(True)
+        elif verb == "up":
+            press(False)
+        elif verb in ("click", "dclick"):
+            for _ in range(2 if verb == "dclick" else 1):
+                self.qmp_cmd("input-send-event", {"events": [{"type": "btn", "data": {"down": True, "button": btn}}]})
+                time.sleep(0.05)
+                self.qmp_cmd("input-send-event", {"events": [{"type": "btn", "data": {"down": False, "button": btn}}]})
+                time.sleep(0.08)
+            return None
+        elif verb == "wheel" and len(args) == 1:
+            n = int(args[0])
+            b = "wheel-up" if n > 0 else "wheel-down"
+            for _ in range(abs(n)):
+                self.qmp_cmd("input-send-event", {"events": [{"type": "btn", "data": {"down": True, "button": b}}]})
+                self.qmp_cmd("input-send-event", {"events": [{"type": "btn", "data": {"down": False, "button": b}}]})
+                time.sleep(0.03)
+            return None
+        else:
+            return f"bad mouse command: {rest}"
+        self.qmp_cmd("input-send-event", {"events": ev})
+        return None
 
     def finish(self):
         self.stop = True
@@ -576,6 +759,8 @@ class Emu:
                 w.writeframes(bytes(self.audio_frames))
             print(f"\n[czrun] audio: {len(self.audio_frames)} bytes -> {self.args.audio}")
         try:
+            if self.qmp_path and os.path.exists(self.qmp_path):
+                os.remove(self.qmp_path)
             self.mm.close()
             os.remove(self.shm)
             os.rmdir(self.tmpdir)
@@ -654,6 +839,15 @@ def run_script(emu, script, timeout):
         elif cmd == "shot":
             changed = emu.screenshot(rest)
             print(f"\n[czrun] screenshot -> {rest} (frame changed: {changed})")
+        elif cmd == "hshot":
+            parts = rest.split()
+            desc = emu.hdmi_screenshot(parts[0], float(parts[1]) if len(parts) > 1 else 0.5)
+            print(f"\n[czrun] HDMI screenshot -> {parts[0]} ({desc or 'output off'})")
+        elif cmd == "hdmi":
+            if not emu.args.hdmi:
+                print("\n[czrun] FAIL: hdmi needs --hdmi")
+                return 1
+            emu.u32(OFF_HEADER + HDR_HDMI_HPD, 1 if rest.strip() == "plug" else 0)
         elif cmd == "expect_fb_changed":
             if emu.u32(OFF_DISPLAY + 16) == emu.last_frame_seq:
                 print("\n[czrun] FAIL: frame buffer did not change")
@@ -674,6 +868,14 @@ def run_script(emu, script, timeout):
             with emu.log_lock:
                 mark = len(emu.log)
             if not usbhost.script_verb(emu, rest, timeout):
+                return 1
+        elif cmd == "mouse":
+            try:
+                err = emu.mouse(rest)
+            except (OSError, ValueError) as e:
+                err = str(e)
+            if err:
+                print(f"\n[czrun] FAIL: mouse {err}")
                 return 1
         elif cmd in ("imu", "camera"):
             err = emu.sensors.script(cmd, rest)
@@ -704,6 +906,11 @@ def main():
     ap.add_argument("--no-pv", action="store_true", help="do not announce the PV bridge")
     ap.add_argument("--lite", action="store_true",
                     help="emulate the Cardputer Zero Lite: no IMU, no camera (also CZ_MODEL=lite)")
+    ap.add_argument("--hdmi", nargs="?", const="1920x1080", default=None, metavar="WxH",
+                    help="emulate a monitor on the HDMI port (default 1920x1080); `hshot` saves its picture")
+    ap.add_argument("--hdmi-unplugged", action="store_true", help="--hdmi, but the cable is out at boot")
+    ap.add_argument("--mouse", nargs="?", const="tablet", default=None, metavar="rel|tablet[@PORT]",
+                    help="a USB mouse (rel) or tablet on the USB host port (default tablet@1); `mouse` drives it")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--gdb", action="store_true", help="wait for gdb on :1234")
     ap.add_argument("--qemu", default="qemu-system-aarch64")

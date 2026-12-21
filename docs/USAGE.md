@@ -15,7 +15,7 @@ Full tables: [docs/modules/input.md](modules/input.md).
 | Delete | Fn + Backspace |
 | F1 … F10, F11, F12 | Fn + 1 … 0, Fn + O, Fn + P |
 | Escape / back | **Esc** (side button) |
-| Back to the launcher (HOME) | **Fn + Esc** |
+| Back to the launcher (HOME) | **Fn + Esc** (on an HDMI monitor: the Apps menu) |
 | Play-pause / previous / next track | Fn + Q / Fn + W / Fn + E |
 | Mute / volume − / volume + | Fn + A / Fn + S / Fn + D |
 | Brightness − / + | Fn + U / Fn + I |
@@ -73,7 +73,7 @@ Most useful commands (all of them: `help`):
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
-| USB host, wired LAN | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`) |
+| USB host, wired LAN, mouse | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid` (mice), `mouse` (cursor; `mouse click`, `mouse move DX DY`... drive it without one) |
 | System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
@@ -152,6 +152,14 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `imu.mag_offset` | (empty) | compass calibration `x,y,z` in µT (written by Level > Compass > **Enter**) |
 | `imu.axes` / `imu.mag_axes` | `x,y,z` | how the sensor chip's axes map to the device's (e.g. `-y,x,z`) |
 | `imu.config` | `/sd/firmware/bosch/bmi270-config.bin` | the BMI270's configuration file (on the card from the release image) |
+| `wm.enable` | 1 | show the desktop on an HDMI monitor when one is connected |
+| `wm.scale` | 0 | desktop scale on HDMI, 1–4, decimals allowed (`1.5`, `1.25`; 0 = automatic: 2 at 1080p, 1 at 720p); Settings > Display > *Scale (HiDPI)* |
+| `wm.lowres` | 0 | draw the desktop at half the monitor's resolution and let the display hardware scale it (less work, softer text; scale 2 or 4 only) |
+| `wm.lcd` | 1 | mirror the focused window on the built-in screen while the desktop is on HDMI (0 = a static card) |
+| `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
+| `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
+| `font.cjk` | (empty) | a Japanese/Chinese/Korean `.ttf`/`.otf` you copied to `/sd/system/fonts` (by default the first non-DejaVu font there) |
+| `font.cache_kb` | 2048 | memory for rendered glyphs |
 
 ## WiFi
 
@@ -183,9 +191,35 @@ With the switch on Host the right USB-C port is not connected: no USB drive, no 
 Moving the switch back to Slave stops host mode and brings the console back if it was on. With the
 console on, a computer that goes to sleep sees the Cardputer disconnect and reconnect once: the
 Cardputer checks whether the switch moved to Host. Other
-USB Ethernet adapters of the CDC ECM kind work on the USB-A port as well. Keyboards, mice and other
-full/low-speed devices are listed but not supported yet. While host mode runs, the hub and the LAN
-chip are powered: set the switch to Slave when you do not need them, to save battery.
+USB Ethernet adapters of the CDC ECM kind work on the USB-A port as well, and so does a **USB mouse**
+(below). USB keyboards are listed by `lsusb` but not used yet. While host mode runs, the hub and the
+LAN chip are powered: set the switch to Slave when you do not need them, to save battery.
+
+## Mouse
+
+Set the USB switch to **Host** and plug a USB mouse, trackball or tablet into the USB-A port (or the
+left USB-C port with an adapter). `hid` in the shell shows it.
+
+* **Built-in screen.** A small arrow appears when the mouse moves and hides after 4 seconds or at
+  the next key press.
+  * Lists (Settings, System, the USB app, menus): a click opens the row under the arrow or flips
+    its switch. On a slider or choice, a click on the right end of the value steps it up, a click on
+    the rest of the value steps it down.
+  * The wheel moves the selection; the right button goes back (like Esc).
+  * The home screen: the wheel turns the apps, a click on a side icon brings it to the middle, a
+    click on the middle one starts it.
+  * Other apps get the wheel as ↑/↓ (the Terminal scrolls its history).
+* **HDMI desktop.** The mouse works like on a computer:
+  * Drag a title bar to move the window; double-click it to maximise or restore. The three marks
+    at its right minimise, maximise and close.
+  * A click on a window brings it to the front, and the app inside gets the click.
+  * Task bar: a click on a window's button brings it up (or minimises it if it is in front). The
+    Apps button, or a right click on the desktop, opens the Apps menu.
+  * The wheel scrolls the window under the arrow.
+* `mouse.speed` (1–10, default 5) sets how fast the arrow moves. A click while the screen is off
+  only wakes it.
+* Battery: an idle mouse costs a little CPU (it is asked for news about 16 times a second); unplug
+  it, or set the switch to Slave, when you do not use it.
 
 ## SSH
 
@@ -224,8 +258,52 @@ Camera and Level apps are hidden there, and `camera` / `imu` say "no camera / no
 * **Power**: the camera and the sensors are switched off whenever no app uses them, and also while
   the display sleeps.
 
+## HDMI monitor (desktop)
+
+Connect a monitor or TV to the HDMI port. CardputerOS opens a desktop on it: every app runs in its
+own window, several at once, and the built-in screen mirrors the window you are typing into. Text
+is drawn with smooth fonts at the monitor's resolution (2x at 1080p); the built-in screen keeps its
+own pixel font. A USB mouse works on the desktop too (see Mouse above).
+
+| Action | Keys |
+|---|---|
+| Apps menu (start an app, show the desktop, turn the screen off) | **Fn + Esc**; in the menu ↑/↓, a letter jumps, Enter starts, Esc closes |
+| Next / previous window | **Alt + Tab** / **Alt + Aa + Tab** |
+| Maximise / restore the window | **Alt + Enter** |
+| Minimise | **Alt + M** |
+| Close the window (ends the app) | **Alt + Q** (or Alt + F4); Esc in most apps does the same |
+| Move the window | **Alt + arrows** or **Alt + F/Z/X/C**; with Aa four times as far |
+
+Starting an app that is already open brings its window to the front. Unplugging the cable moves
+the app you were using back to the built-in screen and closes the others. The monitor turns off
+with the built-in screen (`power.sleep_s`) and comes back with any key.
+
+**Size (HiDPI).** Settings > Display > HDMI DESKTOP sets how large everything is on the monitor,
+and the change shows at once, with the open windows kept:
+
+| Row | What it does |
+|---|---|
+| Desktop on HDMI | open the desktop when a monitor is connected (off: the monitor stays dark) |
+| Scale (HiDPI) | Auto (2x at 1080p), 1x, 1.25x, 1.5x, 1.75x, 2x, 2.5x, 3x or 4x; Enter opens a list with the desktop size of each (1080p: 1x 1920x1080, 1.25x 1536x864, 1.5x 1280x720, 1.75x 1097x617, 2x 960x540, 2.5x 768x432, 3x 640x360, 4x 480x270) |
+| Desktop size | the desktop's size in points at this scale |
+| Half resolution | draw at half the resolution and let the display hardware enlarge it: less work, softer text (2x and 4x only) |
+| Mirror window on LCD | show the window you are using on the built-in screen too |
+
+A fractional scale (1.25x, 1.5x, ...) draws everything at the next whole scale and shrinks it to
+the monitor, so text stays sharp; it uses more memory and a little more work for each change on the
+screen (nothing while the screen is still). Other values work too: `cfg set wm.scale 1.6`, then
+`wm restart`.
+
+The wallpaper follows the accent colour (Settings > Display > Accent colour); the high-contrast
+theme has a plain black one. Settings: `wm.*` and `font.*` above (`wm restart` in the shell
+applies them at once); `config.txt` on the card can force a mode, e.g. `hdmi_group=1` +
+`hdmi_mode=4` for 1280x720. Shell: `wm` lists the windows,
+`hdmi` shows the monitor and mode, `font` the fonts.
+
 ## Battery tips
 
 * Keep WiFi and Bluetooth off when not needed (they are the biggest consumers after the display).
 * Lower `display.brightness` and `power.sleep_s`.
 * The CPU runs at 600 MHz when idle and sleeps between events; there is no background polling.
+* An HDMI monitor keeps the HDMI output and the memory bus busy while it shows a picture: unplug it
+  when you do not need it (the output is off without a cable), or use `wm.lowres=1`.

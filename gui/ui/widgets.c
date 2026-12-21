@@ -1,7 +1,13 @@
 /* Modal widgets, called from app threads: menu, line input, confirm,
  * message, progress.  Each saves the app area, dims it, draws a rounded
  * panel and restores the app's pixels when it closes, so the app does not
- * have to redraw.  A REDRAW received meanwhile is forwarded to the app. */
+ * have to redraw.  A REDRAW received meanwhile is forwarded to the app.
+ *
+ * Mouse: while a modal is open the app gets pointer events (a modal turns
+ * them on).  Everywhere the right button (or "back") cancels and the wheel
+ * acts as UP / DOWN; the menu selects the row under a click and picks it
+ * on release, a click outside its panel cancels; dialogs press the button
+ * under a click. */
 #include "ui_priv.h"
 #include <cz/gfx.h>
 #include <cz/mem.h>
@@ -17,31 +23,34 @@
 typedef struct {
     cz_gfx_state_t gs;
     cz_rect_t area;
-    u16 *pix;
+    cz_gfx_pixels_t *pix;     /* the app's pixels at full resolution */
     bool redraw_seen;
+    bool ptr_was;             /* the app's cz_ui_set_pointer() before the modal */
+    bool want_ptr;            /* modal_key() returns clicks (2) instead of mapping them */
+    cz_ui_pointer_t ptr;      /* the pointer event when modal_key() returned 2 */
 } modal_t;
 
 static void modal_begin(modal_t *m)
 {
     memset(m, 0, sizeof(*m));
+    m->ptr_was = cz_ui_set_pointer(true);
     cz_gfx_save(&m->gs);
     cz_gfx_set_target(NULL);
     m->area = ui_app_rect();
     cz_gfx_set_clip(&m->area);
-    int w = m->area.x1 - m->area.x0, h = m->area.y1 - m->area.y0;
-    m->pix = cz_malloc((size_t)w * h * 2);
-    if (m->pix)
-        cz_gfx_read(m->area.x0, m->area.y0, w, h, m->pix);
+    m->pix = cz_gfx_pixels_save(&m->area);
 }
 
 /* repaint the saved app content, dimmed */
 static void modal_backdrop(modal_t *m)
 {
     int w = m->area.x1 - m->area.x0, h = m->area.y1 - m->area.y0;
-    if (m->pix)
-        cz_gfx_blit(m->area.x0, m->area.y0, w, h, m->pix);
-    else
+    if (!cz_gfx_pixels_restore(m->pix)) {
+        /* nothing saved, or the surface changed under us (moved to another
+         * screen): plain background now, the app repaints at the end */
         cz_gfx_fill_rect(m->area.x0, m->area.y0, w, h, cz_theme()->bg);
+        m->redraw_seen = true;
+    }
     cz_gfx_fill_rect_alpha(m->area.x0, m->area.y0, w, h, CZ_BLACK, DIM_A);
 }
 
@@ -50,22 +59,23 @@ static void modal_end(modal_t *m)
     int w = m->area.x1 - m->area.x0, h = m->area.y1 - m->area.y0;
     cz_gfx_set_target(NULL);
     cz_gfx_set_clip(&m->area);
-    if (m->pix) {
-        cz_gfx_blit(m->area.x0, m->area.y0, w, h, m->pix);
-        cz_free(m->pix);
-        m->pix = NULL;
-    } else {
+    if (!cz_gfx_pixels_restore(m->pix)) {
         cz_gfx_fill_rect(m->area.x0, m->area.y0, w, h, cz_theme()->bg);
         m->redraw_seen = true;          /* app must repaint */
     }
+    cz_gfx_pixels_free(m->pix);
+    m->pix = NULL;
     cz_gfx_restore(&m->gs);
     cz_gfx_present();
+    cz_ui_set_pointer(m->ptr_was);
     if (m->redraw_seen)
         ui_repost_redraw();
 }
 
 /* Next key press (not release, not a bare modifier).  Returns 1 key,
- * 0 = redraw needed, -1 = quit requested. */
+ * 0 = redraw needed, -1 = quit requested, 2 = a mouse button or wheel
+ * event in m->ptr (only with m->want_ptr; otherwise the right button turns
+ * into Esc and the wheel into UP / DOWN). */
 static int modal_key(modal_t *m, cz_key_event_t *k)
 {
     for (;;) {
@@ -76,6 +86,24 @@ static int modal_key(modal_t *m, cz_key_event_t *k)
         if (t == CZ_UI_EV_REDRAW) {
             m->redraw_seen = true;
             return 0;
+        }
+        if (t == CZ_UI_EV_POINTER) {
+            const cz_ui_pointer_t *p = &ev.ptr;
+            memset(k, 0, sizeof(*k));
+            k->action = CZ_KEY_PRESSED;
+            if (p->pressed == CZ_PTR_RIGHT || p->pressed == CZ_PTR_BACK) {
+                k->code = CZ_KEY_ESC;
+                return 1;
+            }
+            if (m->want_ptr && (p->pressed || p->released || p->wheel)) {
+                m->ptr = *p;
+                return 2;
+            }
+            if (p->wheel) {
+                k->code = p->wheel > 0 ? CZ_KEY_UP : CZ_KEY_DOWN;
+                return 1;
+            }
+            continue;
         }
         if (t == CZ_UI_EV_KEY && ev.key.action != CZ_KEY_RELEASED && !cz_key_is_modifier(ev.key.code)) {
             *k = ev.key;
@@ -239,9 +267,10 @@ int cz_ui_menu_ex(const char *title, const char *const *items, const char *const
     mn.top = CZ_CLAMP(mn.sel - mn.vis / 2, 0, CZ_MAX(mn.count - mn.vis, 0));
 
     modal_begin(&m);
+    m.want_ptr = true;
     menu_draw_all(&m, &mn);
     cz_gfx_present();
-    int result = -1;
+    int result = -1, down_row = -1;
     for (;;) {
         cz_key_event_t k;
         int r = modal_key(&m, &k);
@@ -251,6 +280,35 @@ int cz_ui_menu_ex(const char *title, const char *const *items, const char *const
             menu_draw_all(&m, &mn);
             cz_gfx_present();
             continue;
+        }
+        if (r == 2) {
+            const cz_ui_pointer_t *p = &m.ptr;
+            if (p->wheel) {
+                k.code = p->wheel > 0 ? CZ_KEY_UP : CZ_KEY_DOWN;   /* one row per event */
+            } else {
+                int row = -1;
+                if (p->x >= mn.r.x0 && p->x < mn.r.x1 && p->y >= mn.list_y && p->y < mn.list_y + mn.vis * ROW_H)
+                    row = mn.top + (p->y - mn.list_y) / ROW_H;
+                if (row >= mn.count)
+                    row = -1;
+                if (p->pressed == CZ_PTR_LEFT) {
+                    bool inside = p->x >= mn.r.x0 && p->x < mn.r.x1 && p->y >= mn.r.y0 && p->y < mn.r.y1;
+                    if (!inside)
+                        break;                          /* a click outside cancels */
+                    down_row = row;
+                    if (row >= 0 && row != mn.sel) {
+                        int old = mn.sel;
+                        mn.sel = row;
+                        menu_row(&mn, old);
+                        menu_row(&mn, mn.sel);
+                        cz_gfx_present();
+                    }
+                } else if (p->released == CZ_PTR_LEFT && row >= 0 && row == down_row) {
+                    result = row;
+                    break;
+                }
+                continue;
+            }
         }
         if (is_back(&k))
             break;
@@ -341,6 +399,18 @@ static void draw_dialog(modal_t *m, const char *title, const char *msg, const ch
         draw_button(x + i * (bw + gap), y, bw, btns[i], i == focus);
 }
 
+/* the button of draw_dialog() at (x, y), or -1 */
+static int dialog_button_at(const cz_rect_t *r, int nb, int x, int y)
+{
+    int bw = 72, gap = 12;
+    int total = nb * bw + (nb - 1) * gap;
+    int x0 = r->x0 + ((r->x1 - r->x0) - total) / 2, y0 = r->y1 - 8 - BTN_H;
+    if (y < y0 || y >= y0 + BTN_H || x < x0)
+        return -1;
+    int i = (x - x0) / (bw + gap);
+    return i < nb && x - x0 - i * (bw + gap) < bw ? i : -1;
+}
+
 void cz_ui_message(const char *title, const char *msg)
 {
     static const char *const ok[] = { "OK" };
@@ -350,6 +420,7 @@ void cz_ui_message(const char *title, const char *msg)
     cz_rect_t r, text;
     dialog_layout(title, msg, &r, &text);
     modal_begin(&m);
+    m.want_ptr = true;
     draw_dialog(&m, title, msg, ok, 1, 0, &r, &text);
     cz_gfx_present();
     for (;;) {
@@ -357,6 +428,11 @@ void cz_ui_message(const char *title, const char *msg)
         int rc = modal_key(&m, &k);
         if (rc < 0 || rc == 1)
             break;
+        if (rc == 2) {                          /* a click on OK closes it */
+            if (m.ptr.released == CZ_PTR_LEFT && dialog_button_at(&r, 1, m.ptr.x, m.ptr.y) == 0)
+                break;
+            continue;
+        }
         draw_dialog(&m, title, msg, ok, 1, 0, &r, &text);
         cz_gfx_present();
     }
@@ -371,9 +447,10 @@ bool cz_ui_confirm(const char *title, const char *msg)
     modal_t m;
     cz_rect_t r, text;
     dialog_layout(title, msg, &r, &text);
-    int focus = 1;
+    int focus = 1, down = -1;
     bool result = false;
     modal_begin(&m);
+    m.want_ptr = true;
     draw_dialog(&m, title, msg, yn, 2, focus, &r, &text);
     cz_gfx_present();
     for (;;) {
@@ -381,6 +458,23 @@ bool cz_ui_confirm(const char *title, const char *msg)
         int rc = modal_key(&m, &k);
         if (rc < 0)
             break;
+        if (rc == 2) {                          /* press a button, act on release over it */
+            int b = dialog_button_at(&r, 2, m.ptr.x, m.ptr.y);
+            if (m.ptr.pressed == CZ_PTR_LEFT) {
+                down = b;
+                if (b < 0 || b == focus)
+                    continue;
+                focus = b;
+            } else if (m.ptr.released == CZ_PTR_LEFT) {
+                if (b >= 0 && b == down) {
+                    result = b == 1;
+                    break;
+                }
+                continue;
+            } else {
+                continue;
+            }
+        }
         if (rc == 1) {
             if (is_back(&k) || k.ch == 'n' || k.ch == 'N')
                 break;
@@ -627,7 +721,7 @@ void cz_ui_progress(const char *title, const char *msg, int percent)
         return;
     if (prog.active && (prog.owner != cz_thread_self() || now - prog.last > 3000)) {
         /* stale session (app repainted itself meanwhile): forget it */
-        cz_free(prog.m.pix);
+        cz_gfx_pixels_free(prog.m.pix);
         prog.active = false;
     }
     cz_gfx_state_t st;
@@ -686,7 +780,7 @@ void cz_ui_progress_done(void)
         return;
     prog.active = false;
     if (prog.owner != cz_thread_self()) {
-        cz_free(prog.m.pix);
+        cz_gfx_pixels_free(prog.m.pix);
         return;
     }
     modal_end(&prog.m);

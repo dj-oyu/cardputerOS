@@ -185,6 +185,9 @@ time:
   101.8 wakeups/s without the USB network device, 103.6/s with it.
 * The USB PHY, the hub and the SR9900A stay powered while host mode runs. Suspend is not
   implemented yet; switch to Slave to save power.
+* A mouse behind the hub (split transactions) is polled by the CPU: every 4..64 ms while it moves,
+  every 64 ms (2–3 interrupts) after a few idle seconds. In QEMU (no TT) a USB tablet adds nothing:
+  102.8 wakeups/s on the home screen with or without it.
 
 ## Tests
 * `tests/host/usb_host/run.sh`: descriptor walking on the SR9900A's configuration 2 (interface
@@ -211,6 +214,9 @@ time:
 * `tests/integration/test_usbhost.py` (`-k usbhost`). `usbhost.lan`: QEMU `usb-hub` + `usb-net`
   (CDC ECM, slirp) → enumeration, `eth0` DHCP, default route, ping, `usbhost stop` / `start`.
   `usbhost.idle`: without a device the controller is off after boot.
+  `ui.mouse` / `ui.mouse-lcd` (test_ui.py): QEMU's usb-tablet on the root port and usb-mouse behind
+  a usb-hub (czrun `--mouse`) bind the HID driver and drive the desktop and the LCD
+  ([gui.md](gui.md), "Mouse").
 * By hand: `czrun.py --qemu-arg=-netdev --qemu-arg=user,id=u0 --qemu-arg=-device
   --qemu-arg=usb-net,netdev=u0` (QEMU adds a hub of its own), then `lsusb -v`, `usbhost`,
   `ifconfig`, `http http://10.0.2.2:PORT/...` (5 MB at about 39 MB/s in QEMU).

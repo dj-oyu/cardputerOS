@@ -323,6 +323,20 @@ class Guest:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         return self.emu.screenshot(path)
 
+    def hshot(self, path, scale=0.5):
+        """Screenshot of the emulated HDMI monitor (czrun --hdmi); None when its output is off."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return self.emu.hdmi_screenshot(path, scale)
+
+    def mouse(self, rest):
+        """czrun's `mouse` verb (needs extra={"mouse": ...}): move / at / click / wheel."""
+        err = self.emu.mouse(rest)
+        if err:
+            raise Fail(f"mouse {rest}: {err}")
+
+    def hdmi_plug(self, plugged):
+        self.emu.u32(self.czrun.OFF_HEADER + self.czrun.HDR_HDMI_HPD, 1 if plugged else 0)
+
     def frame_seq(self):
         return self.emu.u32(self.czrun.OFF_DISPLAY + 16)
 
