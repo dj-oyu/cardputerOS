@@ -1376,6 +1376,19 @@ editor. Esc stops the run and returns to editing. HOME stops the run and
 retains a dirty draft. Run again to start with fresh JS state. Preview code
 can write files and use the network just like a shell script.
 
+While a GUI is running in Preview, press **I** and confirm the destination
+to install the running code as `/sd/apps/Name/main.js`. The name comes from
+the source filename. Replacing an existing app requires confirmation.
+HOME returns to the launcher, which scans the SD card on entry. Select the
+new tile and press Enter. Each launch starts a fresh VM.
+
+From the shell, `jsinstall /sd/Counter.js` installs a new app and refuses
+to overwrite an existing one. Only the single JS entry is installed. Use
+self-contained apps or arrange dependencies separately relative to main.js.
+The launcher lists up to 16 SD apps within its 32 total slots. Directory
+names are limited to 48 UTF-8 bytes and main.js to 1 MiB. Installing a
+preview leaves the editor file unchanged.
+
 In the shell, use
 `tsc demo.ts` to check a saved file or `tsc demo.ts demo.js` to create a new JS
 file. Existing output files are protected. These are the supported arguments

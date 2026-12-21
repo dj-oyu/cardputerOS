@@ -1,5 +1,6 @@
 #ifdef CZ_NODE
 #include <cz/ui.h>
+#include <cz/jsapp.h>
 #include <cz/shapo.h>
 #include <cz/proc.h>
 #include <cz/mem.h>
@@ -30,6 +31,7 @@ struct node_view {
     const char *source;
     size_t length;
     bool compile;
+    char *emitted;
     tree_t trees[2];
     int front, focus, action, status;
     unsigned revision, pressed;
@@ -185,10 +187,9 @@ static int evaluate(node_view_t *v)
         return 1;
 #endif
     }
-    int rc = cz_proc_stopping() ? 130 : node_view_vm(v,&v->tty,v->path,
+    v->emitted = js;
+    return cz_proc_stopping() ? 130 : node_view_vm(v,&v->tty,v->path,
              js ? js : v->source,js ? strlen(js) : v->length);
-    cz_free(js);
-    return rc;
 }
 
 static int execute(void *arg)
@@ -227,6 +228,8 @@ static void draw(node_view_t *v, u16 *pixels)
     if (v->source) {
         cz_gfx_fill_rect(x-2,y-16,w+4,h+18,CZ_RGB(43,66,86));
         cz_gfx_text(x+5,y-12,"PREVIEW",&cz_font_6x8,MINT,CZ_RGB(43,66,86));
+        if (v->revision && !v->done)
+            cz_gfx_text(x+104,y-12,"I  Install",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
         cz_gfx_text(x+w-64,y-12,"Esc  Stop",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
     }
     cz_gfx_blit(x,y,w,h,pixels);
@@ -260,6 +263,13 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
         int key = e.key.code;
         if (key == CZ_KEY_ESC) break;
         if (v->done) continue;
+        if (key == CZ_KEY_I && e.key.action == CZ_KEY_PRESSED && v->source && v->revision) {
+            const char *code = v->emitted ? v->emitted : v->source;
+            int result = cz_jsapp_install(v->path,code,v->emitted ? strlen(code) : v->length);
+            if (result != -CZ_ECANCELED)
+                cz_ui_toast(result ? "Install failed" : "Installed - HOME to launch",1800);
+            continue;
+        }
         if (key == CZ_KEY_UP || key == CZ_KEY_LEFT) focus(v,-1);
         if (key == CZ_KEY_DOWN || key == CZ_KEY_RIGHT || key == CZ_KEY_TAB) focus(v,1);
         if ((key == CZ_KEY_ENTER || key == CZ_KEY_SPACE) && v->focus >= 0 && v->action < 0) {
@@ -270,6 +280,7 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     }
     if (!v->done) cz_proc_kill(pid,CZ_SIGTERM);
     cz_proc_wait(pid,NULL,-1);
+    cz_free(v->emitted);
     goto out;
 fail:
     cz_ui_toast("Cannot start JS app",1500);
@@ -290,11 +301,19 @@ static void ui_main(void *unused)
 }
 CZ_APP(jsview, .title="JS View", .flags=CZ_APP_F_HIDDEN|CZ_APP_F_FULLSCREEN, .main=ui_main);
 
+int cz_jsapp_launch(const char *path)
+{
+    if (strncmp(path,"/sd/",4) || strlen(path) >= sizeof(selected)) return -CZ_EINVAL;
+    if (cz_ui_foreground() == &__cz_app_jsview) return -CZ_EBUSY;
+    strlcpy(selected,path,sizeof(selected));
+    return cz_app_launch("jsview",NULL);
+}
+
 static int jsapp(cz_tty_t *tty, int argc, char **argv)
 {
-    if (argc != 2 || cz_shell_path(tty,argv[1],selected,sizeof(selected)) ||
-        strncmp(selected,"/sd/",4)) return 1;
-    return cz_app_launch("jsview",NULL) < 0;
+    char path[CZ_PATH_MAX];
+    if (argc != 2 || cz_shell_path(tty,argv[1],path,sizeof(path))) return 1;
+    return cz_jsapp_launch(path) < 0;
 }
 CZ_SHELL_CMD(jsapp, "jsapp /sd/App.js - open a native JS view", jsapp);
 #endif

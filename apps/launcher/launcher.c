@@ -10,6 +10,9 @@
  * Clock updates are timed to the wall-clock second, not to the poll.      */
 #include <cz/kernel.h>
 #include <cz/ui.h>
+#ifdef CZ_NODE
+#include <cz/jsapp.h>
+#endif
 #include <cz/gfx.h>
 #include <cz/hal.h>
 #include <cz/net.h>
@@ -79,6 +82,10 @@ static void collect_apps(void)
         }
         apps[j] = a;
     }
+#ifdef CZ_NODE
+    /* Only scan names and stat main.js. Never run scripts at boot. */
+    napps += cz_jsapp_scan(apps+napps,MAX_APPS-napps);
+#endif
     st.sel = 0;
     for (int i = 0; i < napps; i++)
         if (apps[i] == last_sel)
@@ -484,7 +491,13 @@ static void launch_selected(void)
         return;
     const cz_app_t *a = apps[st.sel];
     last_sel = a;
-    if (cz_app_launch(a->id, NULL) < 0) {
+    int rc;
+#ifdef CZ_NODE
+    if (a->id[0] == '/') rc = cz_jsapp_launch(a->id);
+    else
+#endif
+        rc = cz_app_launch(a->id, NULL);
+    if (rc < 0) {
         char msg[64];
         snprintf(msg, sizeof msg, "Cannot start %s", app_title(a));
         cz_ui_toast(msg, 1500);
