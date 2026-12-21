@@ -31,7 +31,10 @@ typedef struct {
     int  slow, slowest;     /* units over CZ_POOL_UNIT_US, the longest one */
     u64  max_us;
     bool stop, waiting;
+    bool quiet;             /* the caller runs no units                    */
 } job_t;
+
+#define QUIET_PRIO 1000     /* puts quiet jobs behind every thread priority */
 
 static cz_list_t jobs = CZ_LIST_INIT(jobs);     /* highest priority first */
 static u32 idle_mask;
@@ -40,6 +43,9 @@ static cz_pool_stats_t stats;
 static int ready(const job_t *j) { return j->stop ? 0 : j->tail - j->head; }
 /* Nothing runs and nothing can start any more. */
 static bool finished(const job_t *j) { return j->running == 0 && ready(j) == 0; }
+
+/* Is there something to do for the caller? */
+static bool caller_ready(const job_t *j) { return finished(j) || (!j->quiet && ready(j)); }
 
 static void job_insert(job_t *j)                /* behind its equals */
 {
@@ -95,7 +101,7 @@ static void finish(job_t *j, int i, int core, u64 us)
         /* a worker goes on with this job, so it still needs its own slot */
         kick(j, 1, j->max_workers - j->workers - (core != 0));
     }
-    if (j->waiting && (ready(j) || finished(j))) {
+    if (j->waiting && caller_ready(j)) {
         j->waiting = false;
         cz_smp_notify(0);
     }
@@ -151,7 +157,7 @@ static bool wait_cond(void *arg)
 {
     job_t *j = arg;
     u64 f = cz_smp_lock();
-    bool go = ready(j) || finished(j);
+    bool go = caller_ready(j);
     j->waiting = !go;
     cz_smp_unlock(f);
     return go;
@@ -199,15 +205,20 @@ int cz_pool_run(const cz_pool_spec_t *spec)
         if (r < 0)
             return r;
     }
-    if (cores > 1)
+    if (spec->quiet && cz_smp_start() > 1) {
+        j.quiet = true;
+        j.max_workers = spec->cores ? CZ_MIN(spec->cores, CZ_POOL_CORES - 1) : CZ_POOL_CORES - 1;
+        j.prio -= QUIET_PRIO;
+    } else if (cores > 1) {
         cz_smp_start();
+    }
 
     u64 f = cz_smp_lock();
     stats.jobs++;
     job_insert(&j);
-    kick(&j, 1, j.max_workers);
+    kick(&j, !j.quiet, j.max_workers);
     for (;;) {
-        if (ready(&j)) {
+        if (!j.quiet && ready(&j)) {
             int i = take(&j);
             cz_smp_unlock(f);
             u64 t0 = cz_time_us();
@@ -224,8 +235,10 @@ int cz_pool_run(const cz_pool_spec_t *spec)
             break;
         } else {
             cz_smp_unlock(f);
-            cz_smp_wait(wait_cond, &j);
+            cz_smp_wait(wait_cond, &j, j.quiet && spec->cancelled ? CZ_POOL_QUIET_POLL_MS : -1);
+            bool stop = j.quiet && spec->cancelled && spec->cancelled(spec->cancel_arg);
             f = cz_smp_lock();
+            j.stop |= stop;
         }
     }
     cz_list_del(&j.node);

@@ -24,6 +24,7 @@
 #define CZ_POOL_CORES      4            /* core 0 (the caller) + 3 workers   */
 #define CZ_POOL_STACK      (30 * 1024)
 #define CZ_POOL_SUCCS_MAX  8
+#define CZ_POOL_QUIET_POLL_MS 250
 #define CZ_POOL_UNIT_US    5000         /* longest a unit should take        */
 
 typedef struct {
@@ -41,6 +42,14 @@ typedef struct {
      * fine) after each unit it ran: true = start no more units.             */
     bool (*cancelled)(void *arg);
     void  *cancel_arg;
+    /* Background work that nobody waits for at the screen: the caller sleeps
+     * and runs no unit, so core 0 stays free (and the CPU clock is not raised
+     * for it), and workers take a unit only when no other job has one for
+     * them.  `cores` then counts workers: 1-3, 0 = all 3; ask for 1 if the
+     * units mostly move memory, which slows the foreground down.
+     * cancelled() is asked every CZ_POOL_QUIET_POLL_MS instead.  Without any
+     * worker core it runs like a normal job.                                */
+    bool   quiet;
 } cz_pool_spec_t;
 
 /* Run all units and return when the last one has finished.  The calling

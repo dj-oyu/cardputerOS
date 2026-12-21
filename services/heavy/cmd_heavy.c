@@ -55,11 +55,11 @@ static int succs(void *ctx, int i, int *out) { return cz_heavy_succs(&((run_t *)
 static bool cancelled(void *tty) { return cz_shell_interrupted(tty); }
 
 /* One pass over all units.  0 or -CZ_E* (-CZ_ECANCELED: interrupted). */
-static int run_pass(cz_tty_t *tty, run_t *r, int cores)
+static int run_pass(cz_tty_t *tty, run_t *r, int cores, bool quiet)
 {
     bool deps = r->h.kind == CZ_HEAVY_WAVE || r->h.kind == CZ_HEAVY_COMPILE;
     cz_pool_spec_t s = { .unit = unit, .ctx = r, .n = r->h.n, .cores = cores, .ndeps = deps ? ndeps : NULL,
-                         .succs = deps ? succs : NULL, .cancelled = cancelled, .cancel_arg = tty };
+                         .succs = deps ? succs : NULL, .cancelled = cancelled, .cancel_arg = tty, .quiet = quiet };
     cz_heavy_reset(&r->h);
     return cz_pool_run(&s);
 }
@@ -111,8 +111,20 @@ static void report_cores(cz_tty_t *tty, run_t *r, int cores, int passes, u64 wal
     cz_tty_printf(tty, "\n");
 }
 
+static void report_quiet(cz_tty_t *tty, const run_t *r, int workers, int passes, u64 wall_us, u64 idle_us,
+                         const cz_pool_stats_t *a, const cz_pool_stats_t *b)
+{
+    u64 busy = wall_us > idle_us ? (wall_us - idle_us) * 1000 / CZ_MAX(wall_us, 1u) : 0;
+    cz_tty_printf(tty, "%-7s quiet, %d workers: %llu us, %d passes ok, core 0 busy %llu.%llu%%, units per core",
+                  cz_heavy_name(r->h.kind), workers, (unsigned long long)(wall_us / (u64)passes), passes,
+                  (unsigned long long)(busy / 10), (unsigned long long)(busy % 10));
+    for (int c = 0; c < CZ_POOL_CORES; c++)
+        cz_tty_printf(tty, "%c%llu", c ? '/' : ' ', (unsigned long long)(b->units[c] - a->units[c]));
+    cz_tty_printf(tty, "\n");
+}
+
 /* 0, 1 = failed, 130 = interrupted */
-static int run_kind(cz_tty_t *tty, cz_heavy_kind_t kind, int scale, int seconds, int cores)
+static int run_kind(cz_tty_t *tty, cz_heavy_kind_t kind, int scale, int seconds, int cores, bool quiet)
 {
     run_t r;
     if (run_alloc(&r, kind, scale) < 0) {
@@ -122,14 +134,14 @@ static int run_kind(cz_tty_t *tty, cz_heavy_kind_t kind, int scale, int seconds,
     int rc = 0;
     u32 want = scale == 1 ? cz_heavy_golden(kind) : 0;
     u64 one_wall = 0, one_work = 0;
-    /* first on one core, then, with -j, on several */
-    for (int c = 1; rc == 0; c = cores) {
+    /* first on one core, then, with -j, on several; quiet: only that */
+    for (int c = quiet ? cores : 1; rc == 0; c = cores) {
         cz_pool_stats_t s0, s1;
         int passes = 0;
         cz_pool_stats(&s0);
-        u64 t0 = cz_time_us(), end = c == cores ? t0 + (u64)seconds * 1000000u : t0;
+        u64 idle0 = cz_idle_time_us(), t0 = cz_time_us(), end = c == cores ? t0 + (u64)seconds * 1000000u : t0;
         do {
-            int e = run_pass(tty, &r, c);
+            int e = run_pass(tty, &r, c, quiet);
             if (e < 0) {
                 rc = e == -CZ_ECANCELED ? 130 : cz_shell_error(tty, "heavy", cz_heavy_name(kind), e);
                 break;
@@ -149,7 +161,9 @@ static int run_kind(cz_tty_t *tty, cz_heavy_kind_t kind, int scale, int seconds,
             break;
         u64 wall = cz_time_us() - t0;
         cz_pool_stats(&s1);
-        if (c == 1) {
+        if (quiet) {
+            report_quiet(tty, &r, c, passes, wall, cz_idle_time_us() - idle0, &s0, &s1);
+        } else if (c == 1) {
             report(tty, &r, passes, wall);
             one_wall = wall / (u64)passes;
             one_work = work_us(&r);
@@ -165,7 +179,7 @@ static int run_kind(cz_tty_t *tty, cz_heavy_kind_t kind, int scale, int seconds,
 
 static int usage(cz_tty_t *tty)
 {
-    cz_tty_printf(tty, "usage: heavy [-j 1-%d] [-s 1-%d] [-t seconds] [all|mandel|hash|mem|wave|compile]\n", CZ_POOL_CORES,
+    cz_tty_printf(tty, "usage: heavy [-q] [-j 1-%d] [-s 1-%d] [-t seconds] [all|mandel|hash|mem|wave|compile]\n", CZ_POOL_CORES,
                   CZ_HEAVY_SCALE_MAX);
     return 2;
 }
@@ -182,10 +196,13 @@ static bool parse_int(const char *s, int lo, int hi, int *out)
 
 static int cmd_heavy(cz_tty_t *tty, int argc, char **argv)
 {
-    int scale = 1, seconds = 0, cores = 1, only = -1;
+    int scale = 1, seconds = 0, cores = 0, only = -1;
+    bool quiet = false;
     for (int i = 1; i < argc; i++) {
         const char *val = i + 1 < argc ? argv[i + 1] : NULL;
-        if (argv[i][0] == '-') {
+        if (!strcmp(argv[i], "-q")) {
+            quiet = true;
+        } else if (argv[i][0] == '-') {
             if (!(!strcmp(argv[i], "-s") && parse_int(val, 1, CZ_HEAVY_SCALE_MAX, &scale)) &&
                 !(!strcmp(argv[i], "-t") && parse_int(val, 0, 86400, &seconds)) &&
                 !(!strcmp(argv[i], "-j") && parse_int(val, 1, CZ_POOL_CORES, &cores)))
@@ -198,13 +215,17 @@ static int cmd_heavy(cz_tty_t *tty, int argc, char **argv)
                 return usage(tty);
         }
     }
+    if (!cores)
+        cores = quiet ? CZ_POOL_CORES - 1 : 1;
+    if (quiet && cores == CZ_POOL_CORES)
+        return usage(tty);           /* there are three workers */
     int rc = 0;
     for (int k = 0; k < CZ_HEAVY_KINDS && rc == 0; k++)
         if (only < 0 || k == only)
-            rc = run_kind(tty, (cz_heavy_kind_t)k, scale, seconds, cores);
+            rc = run_kind(tty, (cz_heavy_kind_t)k, scale, seconds, cores, quiet);
     return rc;
 }
-CZ_SHELL_CMD(heavy, "heavy [-j cores] [-s scale] [-t secs] [all|mandel|hash|mem|wave|compile] - heavy CPU workloads, time on 1-4 cores",
+CZ_SHELL_CMD(heavy, "heavy [-q] [-j cores] [-s scale] [-t secs] [all|mandel|hash|mem|wave|compile] - heavy CPU workloads, time on 1-4 cores",
              cmd_heavy);
 
 static int cmd_cores(cz_tty_t *tty, int argc, char **argv)

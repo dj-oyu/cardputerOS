@@ -71,6 +71,29 @@ def heavy_multicore(ctx):
     return "mandel/hash/mem/wave/compile " + ", ".join(f"-j {j}: x" + "/".join(v) for j, v in speed.items())
 
 
+@test("quiet", "heavy")
+def heavy_quiet(ctx):
+    """A quiet job leaves core 0 idle, gives way to a normal job, and can be killed."""
+    ctx.require_symbols("cz_pool_run", what="worker pool")
+    g = shell_session(ctx, "heavy-quiet")
+    try:
+        out = g.cmd("heavy -q; echo H:$?", timeout=60, expect=r"H:\d+")
+        rows = re.findall(r"(?m)^(\w+)\s+quiet, 3 workers: \d+ us, 1 passes ok, core 0 busy ([\d.]+)%, units per core (\d+)/", out)
+        check("H:0" in out and len(rows) == 5, f"heavy -q failed: {out[-600:]!r}")
+        check(all(r[2] == "0" for r in rows), f"core 0 ran units of a quiet job: {rows}")
+        g.cmd("heavy -q -t 60 mandel &", expect=r"\[1\] \d+")
+        time.sleep(0.5)
+        out = g.cmd("heavy -j 4 wave; echo H:$?", timeout=20, expect=r"H:\d+")
+        check("H:0" in out and "WRONG" not in out, f"normal job next to a quiet one: {out[-300:]!r}")
+        speed = re.findall(r"4 cores measured: \d+ us \(x([\d.]+)\)", out)
+        g.cmd("kill %1; wait %1", timeout=5)
+        out = g.cmd("cores", timeout=5, expect=r"jobs running: \d+")
+        check("jobs running: 0" in out, f"quiet job left: {out!r}")
+    finally:
+        g.stop()
+    return "core 0 busy " + "/".join(r[1] for r in rows) + f" %; -j 4 wave next to a quiet job on 3 workers: x{speed[0]}"
+
+
 @test("kill", "heavy")
 def heavy_kill(ctx):
     """Killing a job that uses all cores leaves the pool empty and usable, 15 times in a row."""

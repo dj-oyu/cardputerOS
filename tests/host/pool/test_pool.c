@@ -54,7 +54,7 @@ void cz_smp_idle(int c)
     note[c] = 0;
     pthread_mutex_unlock(&note_mu);
 }
-void cz_smp_wait(bool (*cond)(void *), void *arg)
+void cz_smp_wait(bool (*cond)(void *), void *arg, int ms)
 {
     pthread_mutex_unlock(&core0);
     for (;;) {
@@ -63,14 +63,23 @@ void cz_smp_wait(bool (*cond)(void *), void *arg)
         pthread_mutex_unlock(&note_mu);
         if (cond(arg)) break;
         pthread_mutex_lock(&note_mu);
-        while (note[0] == seq) pthread_cond_wait(&note_cv, &note_mu);
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        t.tv_nsec += (ms % 1000) * 1000000L;
+        t.tv_sec += ms / 1000 + t.tv_nsec / 1000000000L;
+        t.tv_nsec %= 1000000000L;
+        int e = 0;
+        while (note[0] == seq && !e)
+            e = ms < 0 ? pthread_cond_wait(&note_cv, &note_mu) : pthread_cond_timedwait(&note_cv, &note_mu, &t);
         pthread_mutex_unlock(&note_mu);
+        if (e) break;
     }
     pthread_mutex_lock(&core0);
 }
 void cz_smp_check_stack(int c) { (void)c; }
 u32 cz_smp_online(void) { return start_mask; }
-static void *worker(void *a) { cz_pool_worker((int)(intptr_t)a); }
+static __thread bool on_worker;
+static void *worker(void *a) { on_worker = true; cz_pool_worker((int)(intptr_t)a); }
 u32 cz_smp_start(void)
 {
     static bool done;
@@ -93,7 +102,7 @@ typedef struct {
     int spin;
     u32 *val;               /* plain memory on purpose: TSan checks the ordering */
     int now, max_now;       /* units running at the same time */
-} ctx_t;
+ int by_caller; } ctx_t;
 
 static u32 expect(const ctx_t *c, const u32 *v, int i)
 {
@@ -105,6 +114,7 @@ static u32 expect(const ctx_t *c, const u32 *v, int i)
 static void unit(void *p, int i)
 {
     ctx_t *c = p;
+    if (!on_worker) __atomic_add_fetch(&c->by_caller, 1, __ATOMIC_RELAXED);
     int k = __atomic_add_fetch(&c->now, 1, __ATOMIC_RELAXED), m = __atomic_load_n(&c->max_now, __ATOMIC_RELAXED);
     while (k > m && !__atomic_compare_exchange_n(&c->max_now, &m, k, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
     for (volatile int s = 0; s < c->spin * (i % 7); s++) {}
@@ -121,10 +131,10 @@ static int succs(void *p, int i, int *o)
     return k;
 }
 
-static void run(int n, int w, int cores, int spin)
+static void run_q(int n, int w, int cores, int spin, bool quiet)
 {
     ctx_t c = { .n = n, .w = w, .spin = spin, .val = calloc((size_t)n + 1, 4) };
-    cz_pool_spec_t s = { .unit = unit, .ctx = &c, .n = n, .cores = cores, .ndeps = w ? ndeps : NULL, .succs = w ? succs : NULL };
+    cz_pool_spec_t s = { .unit = unit, .ctx = &c, .n = n, .cores = cores, .ndeps = w ? ndeps : NULL, .succs = w ? succs : NULL, .quiet = quiet };
     pthread_mutex_lock(&core0);
     int r = cz_pool_run(&s);
     pthread_mutex_unlock(&core0);
@@ -133,21 +143,26 @@ static void run(int n, int w, int cores, int spin)
     int bad = 0;
     for (int i = 0; i < n; i++) bad += c.val[i] != (v[i] = expect(&c, v, i));
     CHECK(!bad, "n=%d w=%d cores=%d: %d wrong units", n, w, cores, bad);
-    CHECK(c.max_now <= (cores ? cores : 4), "cores=%d but %d units at once", cores, c.max_now);
+    if (quiet && start_mask > 1) CHECK(!c.by_caller, "quiet, but the caller ran %d units", c.by_caller);
+    CHECK(c.max_now <= (cores ? cores : quiet && start_mask > 1 ? 3 : 4), "cores=%d but %d units at once", cores, c.max_now);
     free(v);
     free(c.val);
 }
+
+static void run(int n, int w, int cores, int spin) { run_q(n, w, cores, spin, false); }
 
 static void *submitter(void *a)
 {
     unsigned s = (unsigned)(intptr_t)a;
     my_prio = (int)(s % 4);
     for (int k = 0; k < 150; k++)
-        run(rand_r(&s) % 200, rand_r(&s) % 3 ? 1 + rand_r(&s) % 12 : 0, rand_r(&s) % 5, 20);
+        run_q(rand_r(&s) % 200, rand_r(&s) % 3 ? 1 + rand_r(&s) % 12 : 0, rand_r(&s) % 5, 20, rand_r(&s) % 3 == 0);
     return NULL;
 }
 
 static void slow_unit(void *p, int i) { (void)p; if (i == 3) usleep(CZ_POOL_UNIT_US * 4); }
+
+static void ms_unit(void *p, int i) { (void)p; (void)i; usleep(1000); }
 
 static int cancel_after;
 static bool cancelled(void *a) { (void)a; return --cancel_after <= 0; }
@@ -163,6 +178,9 @@ int main(int argc, char **argv)
         run(2000, 0, cores, 50);
         run(1, 1, cores, 0);
         run(600, 24, cores, 200);
+        run_q(2000, 0, cores, 50, true);
+        run_q(600, 24, cores, 50, true);
+        run_q(0, 0, cores, 0, true);
         run(300, 1, cores, 10);             /* a chain: never two at once */
     }
     pthread_t t[6];
@@ -174,6 +192,9 @@ int main(int argc, char **argv)
     pthread_mutex_lock(&core0);
     cancel_after = 3;
     CHECK(cz_pool_run(&s) == -CZ_ECANCELED && c.now == 0, "cancel");
+    cancel_after = 2;
+    s = (cz_pool_spec_t){ .unit = ms_unit, .n = 20000, .cancelled = cancelled, .quiet = true };
+    CHECK(cz_pool_run(&s) == -CZ_ECANCELED, "cancel a quiet job");
     s = (cz_pool_spec_t){ .unit = unit, .ctx = &c, .n = 3, .ndeps = cyc_deps, .succs = cyc_succs };
     CHECK(cz_pool_run(&s) == -CZ_EINVAL, "dependency cycle");
     s.succs = NULL;

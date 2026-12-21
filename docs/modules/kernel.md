@@ -118,6 +118,18 @@ cores do not run threads. They run **units**, pure functions, for a thread that 
   most one line per 10 s. Nothing interrupts the unit, and one that never returns is not reported.
 * **CPU clock.** The governor looks at core 0's idle time only. The caller works too, so the clock
   goes up as for any load; during long stretches where only one unit is ready, core 0 may look idle.
+* **Quiet jobs** (`spec.quiet`) are for background work nobody waits for. The caller sleeps instead of
+  running units, up to 3 workers do the work (`cores`; 0 = 3), and workers prefer the units of any other
+  job. Core 0 stays idle, so the governor leaves the clock at 600 MHz. Measured (HW_BRINGUP run 31):
+  core 0 busy 0.1 %, foreground compute unchanged, and a normal job on 4 cores next to a quiet one on 3
+  workers still gets x3.98. What a quiet job cannot hide is memory traffic: next to a quiet `mem`, a
+  foreground `mem` takes 1.9 times as long, `compile` 1.05 times: use `cores = 1` for such work.
+  On battery (run 32) a quiet pass costs 76 mJ on top of idling, 85 mJ at full speed on 4 cores and 86 mJ
+  on core 0 alone. Idling costs 583 mW (WiFi on, display off), so over a longer time the total differs by
+  a few per cent only: choose quiet for a cool device and a free core 0, not for battery life. Started
+  cores add nothing measurable to the idle current.
+  Make it one job with many units: between jobs the caller needs core 0, and a low-priority thread does
+  not get it while the foreground is busy. `cancelled` is asked every 250 ms.
 * **Memory-bound work does not get faster.** On the device one core already uses all the DRAM bandwidth
   that `heavy mem` can get (about 1.8 GB/s): x1.07 on 2 cores, x1.01 on 4, with four times the CPU
   time. Pass a small `cores` for copies and fills; work that stays in the caches gets x3.9-4.0.

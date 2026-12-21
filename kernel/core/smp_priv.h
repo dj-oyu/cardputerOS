@@ -15,8 +15,8 @@ void cz_smp_unlock(u64 flags);
 void cz_smp_notify(int core);
 void cz_smp_idle(int core);                 /* worker: until notified */
 /* Core 0, thread context: block until cond(arg).  cond is evaluated with IRQs
- * masked and may take the pool lock. */
-void cz_smp_wait(bool (*cond)(void *arg), void *arg);
+ * masked and may take the pool lock.  ms: give up after that time, -1 = never. */
+void cz_smp_wait(bool (*cond)(void *arg), void *arg, int ms);
 void cz_smp_check_stack(int core);          /* worker: fault on overflow */
 
 /* pool.c: what a worker core does, for ever. */

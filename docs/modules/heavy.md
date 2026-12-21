@@ -11,6 +11,7 @@ to speed up, and something that notices when the pool breaks.
 | `heavy.c` | the units, their dependencies, the schedule bounds. No kernel calls |
 | `compile.c`, `compile.h` | the `compile` workload: source generator, compiler, linker, VM |
 | `cmd_heavy.c` | the `heavy` and `cores` shell commands |
+| `cmd_power.c` | the `poolpower` command: battery current of each way to use the pool |
 
 ## Workloads
 
@@ -49,13 +50,15 @@ This is not a compiler for real programs, and MicroPython cannot be run this way
 
 ## Command
 
-`heavy [-j cores] [-s scale] [-t seconds] [all|mandel|hash|mem|wave|compile]`
+`heavy [-q] [-j cores] [-s scale] [-t seconds] [all|mandel|hash|mem|wave|compile]`
 
 * `-j N` runs one pass on one core, then on N cores, and prints
   `N cores measured: <time per pass> (x<speed-up>), <passes>, unit time x<slowdown>, units per core a/b/c/d`.
   `unit time` compares the sum of all unit times with the pass on one core: above 1 means the cores
   slow each other down (shared L2 and DRAM) or that core 0 had other work.
 
+* `-q` runs quiet jobs: only on workers (`-j` = how many, 1-3, default 3), and without the pass on one core first. It prints
+  how busy core 0 was. Use one long pass (`-s 8`) as a background load for measurements.
 * `-t` repeats (with `-j`: the passes on N cores) until the time is up. With `&` this is a background load (`heavy -t 60 mandel &`).
 * The pool yields after every unit on core 0. The longest unit is printed (`unit min/avg/max`) and should stay
   below 5 ms.
@@ -70,6 +73,12 @@ This is not a compiler for real programs, and MicroPython cannot be run this way
 `cores` lists each core: `kernel` (core 0), `worker` or `off`, the units it ran, the time inside
 them, and how often it was woken for work; then the longest unit since boot and how many took more
 than 5 ms.
+
+`poolpower [-f] [seconds]` measures the battery current of idling, quiet and full-speed jobs. Start it with
+`poolpower > /sd/system/logs/poolpower.txt &`, then unplug USB: it begins when the battery takes over (it
+waits up to 30 minutes), takes about 7 minutes with the display off, and turns the display on at the end; the
+normal timeouts turn it off again after a minute. Plugging the cable in earlier stops it. `-f` runs it without a battery
+(emulator), where the current reads 0. Results: HW_BRINGUP run 32.
 
 ## Using it from a scheduler
 
@@ -92,6 +101,7 @@ cz_heavy_init(&h, CZ_HEAVY_WAVE, 1, mem);
 * `tests/integration/test_heavy.py` (`-k heavy`): digests on the target on 1-4 cores, jobs that
   compete for the cores, no worker activity without work, killing jobs that use all cores, and the
   shell's response while a workload runs in the background.
+* `tests/device/quiet.czb`: quiet against normal jobs on the device: clock, core 0, foreground.
 * `tests/device/cores.czb`: the same digests on the device (`czterm.py batch`).
 
 Measured on the device at 1000 MHz (HW_BRINGUP run 30):

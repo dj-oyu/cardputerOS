@@ -142,9 +142,9 @@ static void mbox_irq(int irq, void *arg)
     cz_waitq_wake_all(&waitq);
 }
 
-void cz_smp_wait(bool (*cond)(void *arg), void *arg)
+void cz_smp_wait(bool (*cond)(void *arg), void *arg, int ms)
 {
-    cz_wait_event(&waitq, cond(arg), -1);
+    cz_wait_event(&waitq, cond(arg), ms);
 }
 
 u32 cz_smp_online(void)

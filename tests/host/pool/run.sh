@@ -1,7 +1,7 @@
 #!/bin/sh
 # Host tests for the worker pool's queue (kernel/core/pool.c) with pthreads as
-# cores: once with ASan/UBSan, once with ThreadSanitizer, and with only one of
-# the three workers "started".  Locks, start and wake-up on the real CPU
+# cores: once with ASan/UBSan, once with ThreadSanitizer, and with only one or
+# none of the three workers "started".  Locks, start and wake-up on the real CPU
 # (kernel/core/smp.c) are tested by `tests/integration/run_all.py -k heavy`.
 set -e
 cd "$(dirname "$0")/../../.."
@@ -17,4 +17,5 @@ for san in address,undefined thread; do
         tests/host/pool/test_pool.c kernel/core/pool.c -o $OUT/test_pool -lpthread
     $NOASLR $OUT/test_pool
     $NOASLR $OUT/test_pool 0x5
+    $NOASLR $OUT/test_pool 0x1
 done
