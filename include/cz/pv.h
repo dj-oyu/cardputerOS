@@ -44,6 +44,9 @@
                                         Cardputer Zero Lite has neither: the
                                         host leaves both bits clear.            */
 #define CZPV_F_CAMERA    (1u << 11)
+#define CZPV_F_HDMI      (1u << 12)  /* the host shows QEMU's bcm2835 frame
+                                        buffer as an HDMI screen; hdmi_hpd
+                                        says whether a sink is plugged in   */
 
 /* offsets inside the window */
 #define CZPV_OFF_HEADER   0x000000u
@@ -89,7 +92,17 @@ struct czpv_header {
     uint32_t reboot_flags;     /* guest: CZPV_REBOOT_F_* written just before a
                                   reboot (the mailbox SET_REBOOT_FLAGS of real
                                   firmware); host clears it after the reboot   */
-    uint32_t reserved[53];
+    uint32_t hdmi_hpd;         /* host: 1 = an HDMI sink is plugged in (with
+                                  CZPV_F_HDMI); the guest polls it every 10 ms */
+    uint32_t hdmi_mode;        /* host: (width << 16) | height of the emulated
+                                  sink; 0 = 1920x1080                          */
+    uint32_t hdmi_fb;          /* guest: physical address of the frame buffer
+                                  QEMU scans out, 0 = none / output off        */
+    uint32_t hdmi_fb_wh;       /* guest: (width << 16) | height                */
+    uint32_t hdmi_fb_pitch;    /* guest: bytes per row                         */
+    uint32_t hdmi_fb_format;   /* guest: CZ_HDMI_RGB565 (16) / XRGB8888 (32)   */
+    uint32_t hdmi_seq;         /* guest: ++ after each cz_hdmi_flush()         */
+    uint32_t reserved[46];
 };
 #define CZPV_REBOOT_F_TRYBOOT 1u      /* next boot uses tryboot.txt (once)    */
 enum { CZPV_STATE_BOOT = 0, CZPV_STATE_RUNNING = 1, CZPV_STATE_IDLE = 2,
