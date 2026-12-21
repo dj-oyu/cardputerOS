@@ -3,6 +3,7 @@
  * stty, true, false).                                                       */
 #include "sh_priv.h"
 #include <cz/services.h>
+#include <cz/proc.h>
 
 _Static_assert((int)SH_LE_NOECHO == (int)CZ_RL_NOECHO && (int)SH_LE_NOHIST == (int)CZ_RL_NOHISTORY &&
                (int)SH_LE_NOCOMPLETE == (int)CZ_RL_NOCOMPLETE, "flag mismatch");
@@ -529,6 +530,8 @@ bool cz_shell_interrupted(cz_tty_t *t)
     tty_state_t *s = state_get(t);
     if (!s)
         return false;
+    if (cz_proc_stopping())           /* a background job was killed */
+        s->interrupted = true;
     if (s->interrupted)
         return true;
     u64 now = cz_time_us();
@@ -915,6 +918,36 @@ static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c)
     return rc;
 }
 
+int sh_run_parsed(cz_tty_t *t, sh_cmd_t *c)
+{
+    tty_state_t *s = state_get(t);
+    if (!s)
+        return cz_shell_error(t, "sh", NULL, -CZ_ENOMEM);
+    s->users++;
+    int rc = run_cmd(s, t, c);
+    s->status = rc;
+    s->users--;
+    return rc;
+}
+
+int sh_state_clone(cz_tty_t *from, cz_tty_t *to)
+{
+    tty_state_t *f = state_get(from);
+    tty_state_t *s = state_get(to);
+    if (!f || !s)
+        return -CZ_ENOMEM;
+    strlcpy(s->cwd, f->cwd, sizeof(s->cwd));
+    strlcpy(s->oldpwd, f->oldpwd, sizeof(s->oldpwd));
+    s->status = f->status;
+    s->raw_out = true;
+    s->cols = 80;
+    s->rows = 24;
+    for (sh_var_t *v = f->vars; v; v = v->next)
+        if (var_set(s, v->name, v->value) == -CZ_ENOMEM)
+            return -CZ_ENOMEM;
+    return 0;
+}
+
 int cz_shell_exec(cz_tty_t *tty, const char *line)
 {
     if (!tty || !line)
@@ -941,10 +974,10 @@ int cz_shell_exec(cz_tty_t *tty, const char *line)
             status = 2;
             break;
         }
-        bool run = prev_sep == SH_SEP_SEQ || prev_sep == SH_SEP_END ||
+        bool run = prev_sep == SH_SEP_SEQ || prev_sep == SH_SEP_END || prev_sep == SH_SEP_BG ||
                    (prev_sep == SH_SEP_AND && status == 0) || (prev_sep == SH_SEP_OR && status != 0);
         if (run && cmd.argc > 0)
-            status = run_cmd(s, tty, &cmd);
+            status = cmd.sep == SH_SEP_BG ? sh_job_start(tty, &cmd) : run_cmd(s, tty, &cmd);
         s->status = status;
         prev_sep = cmd.sep;
         if (s->exit_req || cmd.sep == SH_SEP_END || status == 130 || s->closed)

@@ -17,11 +17,14 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define BENCH_W        CZ_LCD_WIDTH
 #define BENCH_H        CZ_UI_APP_H
-#define BENCH_SCENES   5
+#define BENCH_SCENES   6
 #define SCENE_RAYTRACE 4
+#define SCENE_RT_HEAVY 5
+#define IS_RT(scene)   ((scene) >= SCENE_RAYTRACE)
 #define BENCH_FRAMES   30
 #define PI_F           3.14159265f
 
@@ -53,7 +56,8 @@ static const float k_cube_c[6][3] = {
     { 0.98f, 0.85f, 0.20f }, { 0.92f, 0.25f, 0.90f }, { 0.20f, 0.90f, 0.92f },
 };
 static const char *const k_scene_name[BENCH_SCENES] = {
-    "1:Lit Cube", "2:3x3 Grid", "3:Torus", "4:Stress Torus", "5:QPU Raytrace"
+    "1:Lit Cube", "2:3x3 Grid", "3:Torus", "4:Stress Torus", "5:QPU Raytrace",
+    "6:Glass+Water+Fog"
 };
 
 static inline u32 f32_to_u32(float f)
@@ -189,6 +193,112 @@ static int submit_raytrace_frame(u16 *out_rgb565, float angle, float dist)
     return cz_v3d_submit_frame(&f, NULL);
 }
 
+/* ---- Scene 6: heavy raytracer: glass, water, fog (loops on all 12 QPUs) -- */
+static int g_rth_spheres = 8, g_rth_spp = 2, g_rth_bounces = 6, g_rth_fog = 8;
+
+static int submit_rt_heavy_frame(u16 *out_rgb565, float angle, float dist)
+{
+    u32 cap = 0;
+    cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);
+    if (!vb || cap < 6u)
+        return -CZ_ENOMEM;
+    const float asp = (float)BENCH_W / (float)BENCH_H;
+    const i16 x1 = (i16)(BENCH_W * 16);
+    const i16 y1 = (i16)(BENCH_H * 16);
+    const cz_v3d_nv_vertex_t tl = { 0,  0,  0.5f, 1.0f, -asp,  1.0f, 0.0f };
+    const cz_v3d_nv_vertex_t tr = { x1, 0,  0.5f, 1.0f,  asp,  1.0f, 0.0f };
+    const cz_v3d_nv_vertex_t br = { x1, y1, 0.5f, 1.0f,  asp, -1.0f, 0.0f };
+    const cz_v3d_nv_vertex_t bl = { 0,  y1, 0.5f, 1.0f, -asp, -1.0f, 0.0f };
+    vb[0] = tl; vb[1] = tr; vb[2] = br;
+    vb[3] = tl; vb[4] = br; vb[5] = bl;
+
+    const int n = g_rth_spheres, ns = g_rth_spp;
+    static u32 u[CZ_V3D_RTH_UNIF_COUNT];
+    memset(u, 0, sizeof(u));
+    const float rad = angle * (PI_F / 180.0f);
+    /* the sun circles slowly, low enough for long light shafts */
+    float lx = 0.75f * cosf(rad * 0.25f) - 0.2f, ly = 0.50f, lz = 0.55f * sinf(rad * 0.25f) - 0.45f;
+    const float ll = sqrtf(lx * lx + ly * ly + lz * lz);
+    u[CZ_V3D_RTH_U_CAM_Y] = f32_to_u32(0.55f);
+    u[CZ_V3D_RTH_U_CAM_Z] = f32_to_u32(dist - 0.3f);
+    u[CZ_V3D_RTH_U_L_X] = f32_to_u32(lx / ll);
+    u[CZ_V3D_RTH_U_L_Y] = f32_to_u32(ly / ll);
+    u[CZ_V3D_RTH_U_L_Z] = f32_to_u32(lz / ll);
+    u[CZ_V3D_RTH_U_FLOOR_Y] = f32_to_u32(-1.30f);
+    u[CZ_V3D_RTH_U_WATER_Y] = f32_to_u32(-0.40f);
+    u[CZ_V3D_RTH_U_NSPH] = f32_to_u32((float)n);
+    u[CZ_V3D_RTH_U_NSAMP] = f32_to_u32((float)ns);
+    u[CZ_V3D_RTH_U_NBOUNCE] = f32_to_u32((float)g_rth_bounces);
+    u[CZ_V3D_RTH_U_INVS] = f32_to_u32(1.0f / (float)ns);
+    u[CZ_V3D_RTH_U_WAVE] = f32_to_u32(rad * 0.6f);
+    u[CZ_V3D_RTH_U_FOG_STEPS] = f32_to_u32((float)g_rth_fog);
+    u[CZ_V3D_RTH_U_FOG_AIR] = f32_to_u32(0.16f);      /* thick enough for shafts */
+    u[CZ_V3D_RTH_U_FOG_WATER] = f32_to_u32(3.20f);    /* a murky river            */
+    /* motion: the wind carries the fog banks, the current the ripples */
+    u[CZ_V3D_RTH_U_WIND_X] = f32_to_u32(rad * 0.9f);
+    u[CZ_V3D_RTH_U_WIND_Z] = f32_to_u32(rad * -0.35f);
+    u[CZ_V3D_RTH_U_FOG_VAR] = f32_to_u32(1.25f);
+    /* a fast current: the driver draws a wake behind every sphere that
+     * breaks the surface */
+    u[CZ_V3D_RTH_U_FLOW_VX] = f32_to_u32(1.8f);
+    u[CZ_V3D_RTH_U_FLOW_VZ] = f32_to_u32(0.45f);
+    u[CZ_V3D_RTH_U_TIME] = f32_to_u32(rad * 0.8f);
+    /* sub-pixel offsets of the samples (rotated grid), in ray units */
+    static const float jit[8][2] = { { -0.25f, -0.25f }, { 0.25f, 0.25f }, { 0.25f, -0.25f },
+                                     { -0.25f, 0.25f }, { 0.0f, 0.375f }, { 0.375f, 0.0f },
+                                     { 0.0f, -0.375f }, { -0.375f, 0.0f } };
+    const float px = 2.0f / (float)BENCH_H;
+    for (int k = 0; k < CZ_V3D_RTH_MAX_SAMPLES; k++) {
+        u[CZ_V3D_RTH_U_JITTER + 2 * k] = f32_to_u32(ns > 1 ? jit[k][0] * px : 0.0f);
+        u[CZ_V3D_RTH_U_JITTER + 2 * k + 1] = f32_to_u32(ns > 1 ? jit[k][1] * px : 0.0f);
+    }
+    /* x y z r  R G B m  (m < 1: opaque with that mirror share; m >= 1: glass index) */
+    static const float sph[8][8] = {
+        { -0.05f,  0.05f, -0.30f, 0.55f,  0.92f, 0.97f, 1.00f, 1.50f },  /* glass, half in water */
+        {  1.15f, -0.45f, -0.90f, 0.45f,  0.95f, 0.45f, 0.25f, 0.00f },  /* matte orange   */
+        { -1.25f, -0.15f, -1.10f, 0.50f,  0.85f, 0.85f, 0.90f, 0.85f },  /* mirror         */
+        {  0.55f, -0.95f,  0.55f, 0.22f,  0.30f, 0.85f, 0.45f, 0.10f },  /* green, under water */
+        { -0.75f,  0.55f,  0.45f, 0.24f,  1.00f, 0.80f, 0.85f, 1.45f },  /* pink glass, in the air */
+        {  0.10f, -0.95f, -1.90f, 0.40f,  0.35f, 0.45f, 0.95f, 0.20f },  /* blue, deep     */
+        {  0.62f, -0.48f, -0.05f, 0.24f,  0.42f, 0.40f, 0.38f, 0.05f },  /* rock in the current */
+        { -0.55f, -0.52f,  0.95f, 0.20f,  0.30f, 0.28f, 0.26f, 0.00f },  /* rock in the current */
+    };
+    for (int k = 0; k < n; k++) {
+        u32 *p = &u[CZ_V3D_RTH_U_SPHERES + CZ_V3D_RTH_SPHERE_WORDS * k];
+        const float *q = sph[k % 8];
+        const float bob = k >= 6 ? 0.0f : 0.06f * sinf(rad * 2.0f + (float)k);
+        /* the floating glass drifts with the current and back */
+        const float drift = (k == 0) ? 0.55f * sinf(rad * 0.5f) : 0.0f;
+        p[0] = f32_to_u32(q[0] + drift);
+        p[1] = f32_to_u32(q[1] + bob);
+        p[2] = f32_to_u32(q[2] - 0.9f * (float)(k / 8));
+        p[3] = f32_to_u32(q[3] * q[3]);
+        for (int j = 4; j < 8; j++)
+            p[j] = f32_to_u32(q[j]);
+    }
+
+    cz_v3d_frame_t f;
+    memset(&f, 0, sizeof(f));
+    f.verts = vb;
+    f.count = 6u;
+    f.mode = CZ_V3D_PRIM_TRIANGLES;
+    f.w = BENCH_W;
+    f.h = BENCH_H;
+    f.out_rgb565 = out_rgb565;
+    f.clear_rgb565 = CZ_RGB(10, 14, 24);
+    f.store_ms = true;
+    f.fs_id = CZ_V3D_FS_RAYTRACE_HEAVY;
+    f.uniforms = u;
+    f.num_uniforms = CZ_V3D_RTH_UNIF_COUNT;
+    return cz_v3d_submit_frame(&f, NULL);
+}
+
+static int submit_rt_scene(int scene, u16 *out, float angle, float dist)
+{
+    return scene == SCENE_RT_HEAVY ? submit_rt_heavy_frame(out, angle, dist)
+                                   : submit_raytrace_frame(out, angle, dist);
+}
+
 static void setup_scene_frame(cz_gl_ctx_t *ctx, int scene, float angle, float dist)
 {
     cz_gl_begin_frame(ctx);
@@ -231,11 +341,64 @@ static void setup_scene_frame(cz_gl_ctx_t *ctx, int scene, float angle, float di
     }
 }
 
+/* ---- Stress: a cloud of n small lit triangles (particles) ---------------- */
+static u32 stress_rand(u32 *s)
+{
+    *s = *s * 1664525u + 1013904223u;
+    return *s >> 8;
+}
+
+static void setup_stress_frame(cz_gl_ctx_t *ctx, u32 n, float size, float angle)
+{
+    cz_gl_begin_frame(ctx);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glTranslatef(0.0f, 0.0f, -4.2f);
+    glRotatef(angle, 0.3f, 1.0f, 0.2f);
+    glEnable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_LIGHTING);
+    glEnable(GL_LIGHT0);
+    const float amb[3] = { 0.35f, 0.35f, 0.40f };
+    const float dif[3] = { 0.80f, 0.80f, 0.80f };
+    const float dir[4] = { -0.4f, -0.7f, -0.6f, 0.0f };
+    glLightfv(GL_LIGHT0, GL_AMBIENT, amb);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, dif);
+    glLightfv(GL_LIGHT0, GL_POSITION, dir);
+    glClearColor(0.02f, 0.03f, 0.06f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    u32 seed = 12345u;
+    const float k = 1.0f / 16777216.0f;
+    for (u32 i = 0; i < n; i++) {
+        /* a point in a flattened ball, a random small triangle around it */
+        float x, y, z;
+        do {
+            x = (float)stress_rand(&seed) * k * 2.0f - 1.0f;
+            y = (float)stress_rand(&seed) * k * 2.0f - 1.0f;
+            z = (float)stress_rand(&seed) * k * 2.0f - 1.0f;
+        } while (x * x + y * y + z * z > 1.0f);
+        x *= 1.9f; y *= 1.0f; z *= 1.9f;
+        const float a = (float)stress_rand(&seed) * k * 6.2831853f;
+        const float ca = cosf(a) * size, sa = sinf(a) * size;
+        glNormal3f(sa, 0.6f, ca);
+        glColor3f(0.4f + 0.6f * (float)(i & 7u) / 7.0f, 0.5f + 0.5f * y, 0.9f - 0.4f * (float)((i >> 3) & 3u) / 3.0f);
+        glBegin(GL_TRIANGLES);
+        glVertex3f(x + ca, y, z + sa);
+        glVertex3f(x - sa, y + size, z + ca);
+        glVertex3f(x - ca, y - size * 0.5f, z - sa);
+        glEnd();
+    }
+}
+
+/* Where TinyGL does the vertex work (`v3dbench path cpu|qpu`). */
+static bool g_bench_hw_vs = true;
+
 static cz_gl_ctx_t *bench_create_ctx(void)
 {
     cz_gl_ctx_t *ctx = cz_gl_create(BENCH_W, BENCH_H);
     if (!ctx)
         return NULL;
+    cz_gl_set_hw_transform(ctx, g_bench_hw_vs);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     const float asp = (float)BENCH_H / (float)BENCH_W;
@@ -249,7 +412,7 @@ static bool run_timed_scene(cz_gl_ctx_t *ctx, u16 *rt_out, int scene, bench_res_
 {
     memset(out, 0, sizeof(*out));
     out->name = k_scene_name[scene];
-    out->is_rt = (scene == SCENE_RAYTRACE);
+    out->is_rt = (IS_RT(scene));
     const float dist = (scene == 1) ? 5.2f : 3.9f;
     u64 sum_gpu = 0;
     u32 tris = 0;
@@ -257,8 +420,8 @@ static bool run_timed_scene(cz_gl_ctx_t *ctx, u16 *rt_out, int scene, bench_res_
     for (int i = 0; i < BENCH_FRAMES; i++) {
         const float ang = (float)i * 6.0f;
         int r;
-        if (scene == SCENE_RAYTRACE) {
-            r = submit_raytrace_frame(rt_out, ang, dist);
+        if (IS_RT(scene)) {
+            r = submit_rt_scene(scene, rt_out, ang, dist);
             tris = 2u;
         } else {
             setup_scene_frame(ctx, scene, ang, dist);
@@ -295,7 +458,7 @@ static void draw_live_hud(const u16 *fb, int scene, u32 tris, u32 gpu_us,
         const cz_v3d_info_t *inf = cz_v3d_get_info();
         cz_shapo_fill_rect(s, 0, y0, BENCH_W, 15, CZ_BLACK, 175);
         char top[80];
-        if (scene == SCENE_RAYTRACE) {
+        if (IS_RT(scene)) {
             snprintf(top, sizeof(top), "%s %u.%u fps GPU:%u.%ums RT (%uQPU)",
                      k_scene_name[scene], fps_x10 / 10u, fps_x10 % 10u,
                      gpu_us / 1000u, (gpu_us % 1000u) / 100u,
@@ -442,8 +605,8 @@ static void v3dbench_main(void *arg)
             const u64 t0 = cz_time_us();
             const u16 *fb;
             u32 tris;
-            if (ui.scene == SCENE_RAYTRACE) {
-                (void)submit_raytrace_frame(ui.rt_out, ui.angle, ui.dist);
+            if (IS_RT(ui.scene)) {
+                (void)submit_rt_scene(ui.scene, ui.rt_out, ui.angle, ui.dist);
                 fb = ui.rt_out;
                 tris = 2u;
             } else {
@@ -514,8 +677,126 @@ static int cmd_v3dbench(cz_tty_t *tty, int argc, char **argv)
         cz_gl_destroy(ctx);
         return 0;
     }
-    cz_tty_printf(tty, "usage: v3dbench [open | run]\n");
+    if (strcmp(sub, "heavy") == 0) {
+        /* parameters of scene 6: spheres, samples per pixel, bounces, fog steps */
+        if (argc > 2) g_rth_spheres = atoi(argv[2]);
+        if (argc > 3) g_rth_spp = atoi(argv[3]);
+        if (argc > 4) g_rth_bounces = atoi(argv[4]);
+        if (argc > 5) g_rth_fog = atoi(argv[5]);
+        if (g_rth_spheres < 1) g_rth_spheres = 1;
+        if (g_rth_spheres > CZ_V3D_RTH_MAX_SPHERES) g_rth_spheres = CZ_V3D_RTH_MAX_SPHERES;
+        if (g_rth_spp < 1) g_rth_spp = 1;
+        if (g_rth_spp > CZ_V3D_RTH_MAX_SAMPLES) g_rth_spp = CZ_V3D_RTH_MAX_SAMPLES;
+        if (g_rth_bounces < 1) g_rth_bounces = 1;
+        if (g_rth_bounces > CZ_V3D_RTH_MAX_BOUNCES) g_rth_bounces = CZ_V3D_RTH_MAX_BOUNCES;
+        if (g_rth_fog < 1) g_rth_fog = 1;
+        if (g_rth_fog > 64) g_rth_fog = 64;
+        cz_tty_printf(tty, "heavy RT: %d spheres, %d samples/pixel, %d bounces, %d fog steps\n",
+                      g_rth_spheres, g_rth_spp, g_rth_bounces, g_rth_fog);
+        return 0;
+    }
+    if (strcmp(sub, "scene") == 0 && argc > 2) {
+        /* one frame of scene N (1..6) on the screen, as the live view draws it */
+        const int scene = atoi(argv[2]) - 1;
+        const float ang = argc > 3 ? (float)atoi(argv[3]) : 25.0f;
+        if (scene < 0 || scene >= BENCH_SCENES)
+            return 2;
+        if (cz_v3d_init() < 0) {
+            cz_tty_printf(tty, "v3dbench: no V3D hardware\n");
+            return 1;
+        }
+        cz_gl_ctx_t *ctx = bench_create_ctx();
+        if (!ctx) return 1;
+        u16 *rt_out = cz_dma_alloc((size_t)BENCH_W * BENCH_H * 2u, 64);
+        if (!rt_out) {
+            cz_gl_destroy(ctx);
+            return 1;
+        }
+        const float dist = (scene == 1) ? 5.2f : 3.9f;
+        const u16 *fb = rt_out;
+        u32 tris = 2u;
+        int r;
+        if (IS_RT(scene)) {
+            r = submit_rt_scene(scene, rt_out, ang, dist);
+        } else {
+            setup_scene_frame(ctx, scene, ang, dist);
+            r = cz_gl_end_frame(ctx, NULL);
+            fb = cz_gl_output(ctx);
+            tris = cz_gl_triangles_last(ctx);
+        }
+        cz_v3d_stats_t st = {0};
+        (void)cz_v3d_last_stats(&st);
+        if (r >= 0)                   /* cz_gl_end_frame: triangles drawn */
+            draw_live_hud(fb, scene, tris, (u32)st.us, 0u, true);
+        const u32 px = r >= 0 ? cz_v3d_count_pixels(fb, BENCH_W, BENCH_H,
+                                                     IS_RT(scene) ? CZ_RGB(10, 14, 24) : 0u) : 0u;
+        cz_tty_printf(tty, "v3dbench scene %d: %s tris=%u px=%u us=%llu bin=%u render=%u\n", scene + 1,
+                      r >= 0 ? "ok" : "FAILED", tris, px, (unsigned long long)st.us,
+                      st.bin_us, st.render_us);
+        cz_dma_free(rt_out);
+        cz_gl_destroy(ctx);
+        return r >= 0 ? 0 : 1;
+    }
+    if (strcmp(sub, "path") == 0) {
+        if (argc > 2)
+            g_bench_hw_vs = strcmp(argv[2], "cpu") != 0;
+        cz_tty_printf(tty, "v3dbench path: vertex work on the %s\n", g_bench_hw_vs ? "QPUs" : "CPU");
+        return 0;
+    }
+    if (strcmp(sub, "stress") == 0 && argc > 2) {
+        /* n particles (lit triangles) of a given size; where the frame's time goes */
+        const u32 n = (u32)atoi(argv[2]);
+        const float size = argc > 3 ? (float)atoi(argv[3]) / 1000.0f : 0.03f;
+        const int frames = argc > 4 ? atoi(argv[4]) : 5;
+        if (n == 0u || frames < 1 || cz_v3d_init() < 0)
+            return 2;
+        cz_gl_ctx_t *ctx = bench_create_ctx();
+        if (!ctx) return 1;
+        u64 cpu = 0, sub_t = 0, bin = 0, ren = 0, wall0 = cz_time_us();
+        u32 tris = 0, err = 0;
+        int r = 0;
+        for (int i = 0; i < frames && r >= 0; i++) {
+            const u64 t0 = cz_time_us();
+            setup_stress_frame(ctx, n, size, (float)i * 6.0f);
+            const u64 t1 = cz_time_us();
+            r = cz_gl_end_frame(ctx, NULL);
+            const u64 t2 = cz_time_us();
+            cz_v3d_stats_t st = {0};
+            (void)cz_v3d_last_stats(&st);
+            cpu += t1 - t0;
+            sub_t += t2 - t1;
+            bin += st.bin_us;
+            ren += st.render_us;
+            tris = cz_gl_triangles_last(ctx);
+            err |= st.errstat;
+        }
+        const u64 wall = cz_time_us() - wall0;
+        const u32 fr = (u32)frames;
+        /* what the frontend costs alone: 3n vertices, nothing else */
+        cz_gl_begin_frame(ctx);
+        const u64 tv = cz_time_us();
+        glBegin(GL_TRIANGLES);
+        for (u32 i = 0; i < 3u * n; i++)
+            glVertex3f((float)(i & 63u) * 0.01f, (float)(i >> 6 & 63u) * 0.01f, -0.5f);
+        glEnd();
+        const u64 vtx_ns = (cz_time_us() - tv) * 1000u / (3u * n);
+        cz_gl_begin_frame(ctx);
+        const u32 px = r >= 0 ? cz_v3d_count_pixels(cz_gl_output(ctx), BENCH_W, BENCH_H,
+                                                     cz_gl_output(ctx)[0]) : 0u;
+        if (r >= 0)
+            draw_live_hud(cz_gl_output(ctx), 3, tris, (u32)(sub_t / fr), (u32)(fr * 10000000ull / (wall ? wall : 1)), true);
+        cz_tty_printf(tty, "v3dbench stress %u (%s): %s drawn=%u px=%u  cpu=%llu submit=%llu (bin=%llu render=%llu) us/frame  %llu Ktris/s glVertex=%llu ns errstat=0x%x\n",
+                      n, g_bench_hw_vs ? "qpu" : "cpu", r >= 0 ? "ok" : "FAILED", tris, px,
+                      (unsigned long long)(cpu / fr), (unsigned long long)(sub_t / fr),
+                      (unsigned long long)(bin / fr), (unsigned long long)(ren / fr),
+                      (unsigned long long)((u64)tris * fr * 1000ull / (wall ? wall : 1)),
+                      (unsigned long long)vtx_ns, (unsigned)err);
+        cz_gl_destroy(ctx);
+        return r >= 0 ? 0 : 1;
+    }
+    cz_tty_printf(tty, "usage: v3dbench [open | run | scene <1-6> [angle] | heavy [spheres spp bounces fog] | stress <tris> [size/1000] [frames] | path cpu|qpu]\n");
     return 2;
 }
 
-CZ_SHELL_CMD(v3dbench, "v3dbench [open | run] - VideoCore IV V3D + TinyGL 3D benchmark", cmd_v3dbench);
+CZ_SHELL_CMD(v3dbench, "v3dbench [open | run | scene <1-6> [angle] | heavy [spheres spp bounces fog] | stress <tris> [size/1000] [frames] | path cpu|qpu] - VideoCore IV V3D + TinyGL 3D benchmark",
+             cmd_v3dbench);

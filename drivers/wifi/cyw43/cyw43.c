@@ -513,7 +513,16 @@ static bool file_exists(const char *path)
  *                 (e.g. brcmfmac43436s-sdio.txt on a board WITH an external LPO) */
 static int find_firmware(void)
 {
-    const char *dir = cz_setting_get("wifi.fw_dir", "/sd/firmware/brcm");
+    /* wifi.fw_dir when set; otherwise the image's layout (/sd/firmware/brcm)
+     * and then /sd/firmware, where cards set up by hand keep the blobs (the
+     * Bluetooth patch is looked up the same way) */
+    const char *set_dir = cz_setting_get("wifi.fw_dir", "");
+    const char *dirs[2] = { "/sd/firmware/brcm", "/sd/firmware" };
+    int ndirs = 2;
+    if (set_dir && *set_dir) {
+        dirs[0] = set_dir;
+        ndirs = 1;
+    }
     const char *forced = cz_setting_get("wifi.fw_name", "");
     const char *nv_over = cz_setting_get("wifi.nvram", "");
     static char ffw[48], fnv[48], fclm[56];
@@ -530,7 +539,9 @@ static int find_firmware(void)
         CZ_LOGE(TAG, "chip %u rev %u: no known firmware (set wifi.fw_name)", W.chipid, W.chiprev);
         return -CZ_ENOENT;
     }
+    for (int d = 0; d < ndirs; d++)
     for (int i = 0; i < n; i++) {
+        const char *dir = dirs[d];
         const char *nv = (nv_over && *nv_over) ? nv_over : cand[i].nvram;
         snprintf(W.fw_path, sizeof(W.fw_path), "%s/%s", dir, cand[i].fw);
         if (!file_exists(W.fw_path)) {
@@ -550,8 +561,8 @@ static int find_firmware(void)
         CZ_LOGI(TAG, "chip %u rev %u: %s + %s (%s)", W.chipid, W.chiprev, cand[i].fw, nv, cand[i].what);
         return 0;
     }
-    CZ_LOGE(TAG, "no firmware for chip %u rev %u in %s (want %s + %s)", W.chipid, W.chiprev, dir,
-            cand[0].fw, cand[0].nvram);
+    CZ_LOGE(TAG, "no firmware for chip %u rev %u in %s%s (want %s + %s)", W.chipid, W.chiprev,
+            dirs[0], ndirs > 1 ? " or /sd/firmware" : "", cand[0].fw, cand[0].nvram);
     return -CZ_ENOENT;
 }
 

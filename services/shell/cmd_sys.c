@@ -1,6 +1,7 @@
 /* System commands: echo, clear, free, ps, top, uptime, date, dmesg, sleep,
  * reboot, poweroff, set, get, uname, version.                               */
 #include "sh_priv.h"
+#include <cz/proc.h>
 #include <cz/board.h>
 #include <cz/hal.h>
 #include <cz/services.h>
@@ -118,8 +119,37 @@ static const char *const state_names[] = { "run", "block", "sleep", "dead" };
 
 static const char *tstate(int s) { return s >= 0 && s < 4 ? state_names[s] : "?"; }
 
+static const char *const proc_states[] = { "run", "stop", "exit", "zombie" };
+
+static int ps_procs(cz_tty_t *t)
+{
+    cz_proc_info_t *pi = cz_malloc(CZ_PROC_MAX * sizeof(*pi));
+    if (!pi)
+        return cz_shell_error(t, "ps", NULL, -CZ_ENOMEM);
+    int n = cz_proc_list(pi, CZ_PROC_MAX);
+    u64 now = cz_time_us();
+    cz_tty_printf(t, "%5s %5s %-6s %3s %8s %7s %6s %s\n", "PID", "PPID", "STATE", "THR", "CPU(ms)", "WAKES/s", "MEM", "NAME");
+    for (int i = 0; i < n; i++) {
+        char mem[16];
+        sh_human(pi[i].mem_used, mem);
+        u64 age = now - pi[i].start_us;
+        unsigned wps10 = age ? (unsigned)((u64)pi[i].timer_wakes * 10000000ull / age) : 0;
+        const char *st = pi[i].unresponsive ? "unresp" : proc_states[pi[i].state & 3];
+        cz_tty_printf(t, "%5d %5d %-6s %3d %8llu %5u.%u %6s %s\n", pi[i].pid, pi[i].ppid, st, pi[i].threads,
+                      (unsigned long long)(pi[i].cpu_us / 1000), wps10 / 10, wps10 % 10, mem, pi[i].name);
+    }
+    cz_free(pi);
+    return 0;
+}
+
 static int cmd_ps(cz_tty_t *t, int argc, char **argv)
 {
+    if (argc == 2 && strcmp(argv[1], "-p") == 0)
+        return ps_procs(t);
+    if (argc != 1) {
+        cz_tty_puts(t, "usage: ps [-p]\n");
+        return 2;
+    }
     cz_thread_info_t *ti = cz_malloc(MAX_THREADS * sizeof(*ti));
     if (!ti)
         return cz_shell_error(t, "ps", NULL, -CZ_ENOMEM);
@@ -127,16 +157,16 @@ static int cmd_ps(cz_tty_t *t, int argc, char **argv)
     int cols, rows;
     cz_tty_size(t, &cols, &rows);
     int nw = cols >= 72 ? 20 : 13;           /* fits the 53 column LCD terminal */
-    cz_tty_printf(t, "%3s %-*s %-5s %3s %9s %s\n", "#", nw, "NAME", "STATE", "PRI", "CPU(ms)", "STACK(KiB)");
+    cz_tty_printf(t, "%3s %-*s %-5s %3s %4s %9s %s\n", "#", nw, "NAME", "STATE", "PRI", "PID", "CPU(ms)", "STACK(KiB)");
     for (int i = 0; i < n; i++) {
-        cz_tty_printf(t, "%3d %-*.*s %-5s %3d %9llu %zu/%zu\n", i, nw, nw, ti[i].name, tstate(ti[i].state),
-                      ti[i].prio, (unsigned long long)(ti[i].cpu_us / 1000),
+        cz_tty_printf(t, "%3d %-*.*s %-5s %3d %4d %9llu %zu/%zu\n", i, nw, nw, ti[i].name, tstate(ti[i].state),
+                      ti[i].prio, ti[i].pid, (unsigned long long)(ti[i].cpu_us / 1000),
                       (ti[i].stack_used_max + 1023) / 1024, ti[i].stack_size / 1024);
     }
     cz_free(ti);
     return 0;
 }
-CZ_SHELL_CMD(ps, "ps - list threads", cmd_ps);
+CZ_SHELL_CMD(ps, "ps [-p] - list threads (-p: processes)", cmd_ps);
 
 /* `wakeups`: who wakes the CPU.  Counts since the previous call (or boot):
  * timer wakeups per thread, software timer callbacks, interrupts per IRQ.

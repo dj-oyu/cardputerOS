@@ -274,8 +274,9 @@ int sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen
                 cmd->sep = SH_SEP_AND;
                 break;
             }
-            *err = "background jobs (&) are not supported";
-            return -1;
+            p++;
+            cmd->sep = SH_SEP_BG;
+            break;
         }
         if (c == '|') {
             if (p[1] == '|') {
@@ -332,7 +333,7 @@ int sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen
         return -1;
     }
     if (cmd->argc == 0 && cmd->sep != SH_SEP_END && cmd->sep != SH_SEP_SEQ) {
-        *err = "syntax error near && / ||";
+        *err = cmd->sep == SH_SEP_BG ? "syntax error near &" : "syntax error near && / ||";
         return -1;
     }
     *line = p;

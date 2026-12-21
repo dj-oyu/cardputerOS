@@ -159,6 +159,13 @@ void cz_mp_vm_hook(void)
     cz_mp_session_t *s = cz_mp_cur;
     if (!s)
         return;
+    /* a higher-priority thread is ready (the foreground woke up while this
+     * script runs as a background job): give it the CPU now, not after the
+     * rest of the 5 ms slice */
+    if (cz_should_yield()) {
+        cz_yield();
+        return;
+    }
     u64 now = cz_time_us();
     if (now - s->last_yield_us < YIELD_EVERY_US)
         return;

@@ -164,7 +164,11 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
 * **Enable the console.** Run `usb console on` on the device, or set `usb.console=1` in
   `/sd/system/settings.ini`. Put the USB switch on **Slave** and connect the right USB-C port to the Mac.
 * **Commands.** `python3 tools/czterm.py run '<command>'` prints the output and the exit status. Also
-  available: `ports`, `shell`, `get`, `put`.
+  available: `ports`, `shell`, `get`, `put`. On Windows it needs pyserial and has no `shell`.
+* **Checks in one go.** `python3 tools/czterm.py batch -f tests/device/<area>.czb --out build/hw/<run>
+  [--update build/<task>/kernel8.img]` runs many commands over one connection, with `@expect` /
+  `@reject` / `@status` checks and `@shot` screenshots, and ends with PASS/FAIL and the time taken.
+  Prefer it to a chain of `run` calls.
 * **Install a kernel.** `python3 tools/czterm.py update build/<task>/kernel8.img` installs the kernel
   to the other slot and trial-boots it (tryboot). It then waits for the new build to answer and commit.
   A build that hangs or crashes falls back to the old slot by itself.

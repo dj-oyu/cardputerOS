@@ -41,6 +41,13 @@ int          cz_gl_end_frame(cz_gl_ctx_t *ctx, u16 *dst_rgb565);   /* NULL = ctx
 const u16 *cz_gl_output(cz_gl_ctx_t *ctx);
 int         cz_gl_width(cz_gl_ctx_t *ctx);
 int         cz_gl_height(cz_gl_ctx_t *ctx);
+/* Where the vertex work runs: on the QPUs (true, the default: the frontend
+ * only records object-space vertices, the coordinate and vertex shaders
+ * transform and light them, the binner clips them) or on the CPU (false: the
+ * frontend transforms, lights and maps every vertex itself and drops those
+ * behind the near plane).  Change it between frames. */
+void        cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on);
+bool        cz_gl_hw_transform(cz_gl_ctx_t *ctx);
 /* Triangles accepted by the last cz_gl_end_frame(). */
 u32         cz_gl_triangles_last(cz_gl_ctx_t *ctx);
 

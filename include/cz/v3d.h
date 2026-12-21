@@ -20,6 +20,31 @@ typedef struct {
     float r, g, b;            /* interpolated colour / raytrace varyings   */
 } cz_v3d_nv_vertex_t;
 
+/* One vertex of the GL path (vertex work on the QPUs): object space, as
+ * glVertex3f / glNormal3f / glColor3f gave it.  36 bytes. */
+typedef struct {
+    float x, y, z;
+    float nx, ny, nz;
+    float r, g, b;            /* 0..1                                      */
+} cz_v3d_gl_vertex_t;
+
+/* One draw of the GL path: a range of the GL vertex buffer and the state it
+ * is drawn with.  The coordinate shader (binning) and the vertex shader
+ * (rendering) transform and light the vertices on the QPUs, and the binner
+ * clips them against the near plane. */
+typedef struct {
+    u32   first, count;       /* vertices of cz_v3d_gl_vertex_buffer()    */
+    u32   mode;               /* CZ_V3D_PRIM_*                             */
+    bool  lit;                /* GL_LIGHT0: ambient + directional diffuse  */
+    bool  depth_test, cull_back;
+    float mvp[16];            /* projection * modelview, column-major      */
+    float nmat[9];            /* the modelview's upper 3x3, column-major   */
+    float light[3];           /* eye-space direction the light shines along */
+    float amb[3], diff[3];
+    float vp[4];              /* viewport x, y, w, h in pixels (y down)    */
+} cz_v3d_gl_draw_t;
+#define CZ_V3D_GL_MAX_DRAWS 512u
+
 /* Drawing modes understood by cz_v3d_submit_frame() (the V3D "Vertex Array
  * Primitives" mode field: GL_ARRAY_TRIANGLE* in vc4_packet.xml). */
 enum {
@@ -33,10 +58,57 @@ typedef enum {
     CZ_V3D_FS_GOURAUD  = 0,  /* default 17-word Gouraud RGB shader (3 varyings) */
     CZ_V3D_FS_DUMMY    = 1,  /* solid-white diagnostic shader (0 varyings)      */
     CZ_V3D_FS_RAYTRACE = 2,  /* QPU hardware raytracing shader (2 varyings)     */
+    CZ_V3D_FS_RAYTRACE_HEAVY = 3, /* heavy raytracer: loops, N spheres, S spp, B bounces */
 } cz_v3d_fs_id_t;
 
 /* Maximum 32-bit uniform words accepted per frame by cz_v3d_submit_frame(). */
-#define CZ_V3D_MAX_UNIFORMS 32u
+#define CZ_V3D_MAX_UNIFORMS 256u
+
+/* Uniform layout for CZ_V3D_FS_RAYTRACE_HEAVY (words; floats as IEEE bits).
+ * Word 0 is the stream's own bus address: the driver fills it in (the shader
+ * re-reads the tables by pointing the uniform stream back at them), and so
+ * are the words from CZ_V3D_RTH_U_BASIS on.  Scene: a checkerboard floor under a rippled water surface, spheres, a sun
+ * (direction L) and fog in the air and in the water. */
+enum {
+    CZ_V3D_RTH_U_SELF      = 0,
+    CZ_V3D_RTH_U_CAM_Y     = 1,   /* camera at (0, cam_y, cam_z), looking down -Z */
+    CZ_V3D_RTH_U_CAM_Z     = 2,
+    CZ_V3D_RTH_U_L_X       = 3,   /* normalized direction towards the sun        */
+    CZ_V3D_RTH_U_L_Y       = 4,
+    CZ_V3D_RTH_U_L_Z       = 5,
+    CZ_V3D_RTH_U_FLOOR_Y   = 6,   /* checkerboard floor height                   */
+    CZ_V3D_RTH_U_WATER_Y   = 7,   /* water surface height (above the floor)      */
+    CZ_V3D_RTH_U_NSPH      = 8,   /* float: spheres in the table (1..12)         */
+    CZ_V3D_RTH_U_NSAMP     = 9,   /* float: samples per pixel (1..8)             */
+    CZ_V3D_RTH_U_NBOUNCE   = 10,  /* float: surface interactions per sample      */
+    CZ_V3D_RTH_U_INVS      = 11,  /* float: 1 / samples                          */
+    CZ_V3D_RTH_U_WAVE      = 12,  /* ripple phase (animate it)                   */
+    CZ_V3D_RTH_U_FOG_STEPS = 13,  /* float: fog march steps per ray segment      */
+    CZ_V3D_RTH_U_FOG_AIR   = 14,  /* fog density in the air (log2 units / length) */
+    CZ_V3D_RTH_U_FOG_WATER = 15,  /* density under water (also scales absorption) */
+    CZ_V3D_RTH_U_JITTER    = 16,  /* (dx, dy) of each sample, up to 8 samples      */
+    CZ_V3D_RTH_U_WIND_X    = 32,  /* how far the wind has carried the fog (x, z)   */
+    CZ_V3D_RTH_U_WIND_Z    = 33,
+    CZ_V3D_RTH_U_FOG_VAR   = 34,  /* fog density variation (0: even fog)          */
+    CZ_V3D_RTH_U_FLOW_X    = 35,  /* (derived) how far the current has carried it  */
+    CZ_V3D_RTH_U_FLOW_Z    = 36,
+    CZ_V3D_RTH_U_FLOW_VX   = 37,  /* the current's velocity (x, z), units/s       */
+    CZ_V3D_RTH_U_FLOW_VZ   = 38,
+    CZ_V3D_RTH_U_TIME      = 39,  /* seconds: the current and its wakes move      */
+    CZ_V3D_RTH_U_SPHERES   = 40,  /* 8 words a sphere: x y z r^2 R G B m           */
+    /* m < 1: opaque, m is its mirror share; m >= 1: glass with index m, RGB its tint */
+    CZ_V3D_RTH_SPHERE_WORDS = 8,
+    CZ_V3D_RTH_MAX_SPHERES = 12,
+    CZ_V3D_RTH_MAX_SAMPLES = 8,
+    CZ_V3D_RTH_MAX_BOUNCES = 12,
+    /* derived by the driver before each frame (callers leave them 0): */
+    CZ_V3D_RTH_U_BASIS     = 136, /* the sun's frame U, V, twice (12 words)        */
+    CZ_V3D_RTH_U_SHADOW    = 148, /* 5 words a sphere (derived, read in shader order) */
+    CZ_V3D_RTH_U_FLOWHDR   = 208, /* flow dir x z, offset x z, offset along dir    */
+    CZ_V3D_RTH_U_WAKE      = 213, /* 6 words an obstacle: x z 1/R 1/w^2 1/len more */
+    CZ_V3D_RTH_MAX_WAKES   = 6,   /* spheres through the water surface with wakes  */
+    CZ_V3D_RTH_UNIF_COUNT = 213 + 6 * 6,
+};
 
 /* Uniform slot layout for CZ_V3D_FS_RAYTRACE (IEEE-754 float bits as u32). */
 enum {
@@ -70,6 +142,8 @@ typedef struct {
     u32      tmus_per_slice; /* IDENT1 TUPS/NTMU                        */
     u32      vpm_kb;         /* IDENT1 VPM size field (KB, 0 => 16 KB)  */
     i32      qpu_enable_err; /* mailbox tag 0x00030012 result           */
+    bool     irq;            /* passes end by interrupt (GPU IRQ 10)    */
+    u32      irqs;           /* V3D interrupts taken                    */
 } cz_v3d_info_t;
 
 /* Result of one cz_v3d_submit_frame(): the two control lists, timing and the
@@ -83,6 +157,8 @@ typedef struct {
     u32 errstat;             /* V3D_ERRSTAT read back                   */
     u32 ct0cs, ct1cs;        /* last control-list status                */
     u64 us;                  /* wall time of the submit                 */
+    u32 bin_us, render_us;   /* each pass, start to completion          */
+    bool irq;                /* completion came from the interrupt      */
 } cz_v3d_stats_t;
 
 typedef struct {
@@ -107,6 +183,18 @@ typedef struct {
     bool  no_branch;
     bool  dummy_fs;
     bool  minimal_rcl;
+    /* panel_order: write RGB565 in the ST7789's byte order (high byte first,
+     * i.e. each halfword byte-swapped in memory), so out_rgb565 can go to the
+     * panel's SPI as it is.  The Gouraud shader only (NV and GL paths); the
+     * tile store then does not dither, and clear_rgb565 stays a plain
+     * RGB565 value. */
+    bool  panel_order;
+    bool  no_dither;               /* store 565 without dithering (debug) */
+    /* The GL path: when draws is set, verts / count / mode / depth_test /
+     * cull_back are ignored and the frame is these draws (vertices from
+     * cz_v3d_gl_vertex_buffer(), Gouraud fragment shader). */
+    const cz_v3d_gl_draw_t *draws;
+    u32   num_draws;               /* <= CZ_V3D_GL_MAX_DRAWS            */
     bool  wait_semaphore;            /* ask the renderer to wait on the binner's
                                       * semaphore; this V3D never releases it,
                                       * so we serialize passes in software by
@@ -119,6 +207,23 @@ typedef struct {
 int  cz_v3d_init(void);
 bool cz_v3d_available(void);
 const cz_v3d_info_t *cz_v3d_get_info(void);
+/* Bring-up: rebuild the raytrace shader ending before stage `stop` (2..11)
+ * with a constant magenta; >= 12 restores the full shader.  Returns words. */
+int cz_v3d_raytrace_debug_stop(u32 stop);
+/* Pass completion by interrupt (default) or by polling. */
+int cz_v3d_set_irq(bool on);
+
+/* Hardware performance counters over the render pass of each frame (off by
+ * default).  Events are the V3D PCTRS sources (VideoCore IV reference guide,
+ * the same numbers as Linux vc4's VC4_PERFCNT_*): 13 QPU idle cycles,
+ * 15 fragment shading cycles, 16 cycles executing valid instructions,
+ * 17/18/19 cycles stalled on TMU / scoreboard / varyings, 20/21 instruction
+ * cache hits / misses, 22/23 uniforms cache hits / misses, 28/29 L2 cache
+ * hits / misses.  cz_v3d_perf_read() returns how many counters it filled. */
+#define CZ_V3D_PERF_MAX 16
+void cz_v3d_perf_enable(bool on);
+void cz_v3d_rth_pad(u32 words);   /* experiment: shift the heavy RT program */
+int  cz_v3d_perf_read(u32 events[CZ_V3D_PERF_MAX], u32 counts[CZ_V3D_PERF_MAX]);
 
 /* One clean two-pass TBDR frame: binning control list -> V3D_CT0CA/CT0EA, then
  * the rendering control list -> V3D_CT1CA/CT1EA, both with bounded waits.
@@ -140,11 +245,33 @@ void cz_v3d_set_shader_flags(u32 flags);
 /* The NV vertex buffer the frontend writes into: DMA memory, `*max_count`
  * vertices of 24 bytes each.  cz_v3d_submit_frame() only accepts this buffer. */
 cz_v3d_nv_vertex_t *cz_v3d_vertex_buffer(u32 *max_count);
+/* The GL path's vertex buffer (the same memory as the NV one: a frame uses
+ * one or the other). */
+cz_v3d_gl_vertex_t *cz_v3d_gl_vertex_buffer(u32 *max_count);
+/* The shader record (36 bytes + 2 attribute records) and uniform stream the
+ * last GL frame used for draw i, for the host suite and `v3d dump`. */
+const u8  *cz_v3d_gl_record(u32 i, u32 *len_out);
+const u32 *cz_v3d_gl_draw_uniforms(u32 i, u32 *count_out);
+/* The coordinate shader and the vertex shaders (lit / unlit). */
+const u64 *cz_v3d_gl_code(u32 which, u32 *words_out);   /* 0 CS, 1 VS lit, 2 VS unlit */
 
 /* Diagnostics (used by `v3d dump` and by the host suite): read one V3D
  * register, reach the tile allocation memory, and reach the control lists and
  * the shader record we emitted for the last frame. */
 u32  cz_v3d_hw_read(u32 off);
+void cz_v3d_hw_write(u32 off, u32 val);   /* bring-up experiments only */
+/* What a DMA chain needs to run the last submitted frame again on its own
+ * (drivers/vc/v3d_dma_chain.c): control lists and overflow pool as V3D bus
+ * addresses, and draw 0's uniform stream (GL frames only, else NULL). */
+typedef struct {
+    u32  bcl, bcl_end, rcl, rcl_end;
+    u32  binpool, binpool_bytes;
+    u32 *unif;
+    u32  unif_words;          /* room for the stream (V3D_GL_UNIF_WORDS) */
+} cz_v3d_replay_t;
+int cz_v3d_replay_info(cz_v3d_replay_t *r);
+int cz_v3d_reset(void);     /* V3D off and on through the firmware, registers set up again */
+u32 cz_v3d_gl_build_uniforms(const cz_v3d_gl_draw_t *d, u32 *u);   /* words */
 const u8 *cz_v3d_tile_memory(u32 *len_out, u32 *alloc_off_out);
 const u8 *cz_v3d_shader_record(u32 *len_out);
 const u8 *cz_v3d_bcl_bytes(u32 *len_out);

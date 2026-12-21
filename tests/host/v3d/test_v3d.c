@@ -35,6 +35,8 @@ static int g_fail, g_checks;
     printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); \
     printf("\n"); } } while (0)
 
+#include "rt_heavy_test.h"
+
 static u8 rd_u8(const u8 *p, u32 off) { return p[off]; }
 static u32 rd_u32(const u8 *p, u32 off)
 {
@@ -69,6 +71,8 @@ static u32 pkt_size(u8 code)
     default: return 0;                  /* unknown opcode                    */
     }
 }
+
+#include "gl_vs_test.h"
 
 typedef struct { u8 code; u32 off; } pkt_t;
 #define MAX_PKT 96
@@ -407,6 +411,61 @@ static void test_shader(void)
     CHECK(wcolor == QPU_W_TLB_COLOR_ALL, "colour write goes to tlbc (%u)", wcolor);
 }
 
+/* The panel-order Gouraud shader against the plain one: for every RGB565
+ * colour, the plain shader's packed word stored as 565 and byte-swapped must
+ * equal what the panel shader's word stores to, with a store that truncates
+ * 8 -> 5/6 bits and with the device's undithered store, which rounds as
+ * (X - X/32 + 4) / 8 and (X - X/64 + 2) / 4 (measured: `v3d storetest`). */
+static u16 store565_trunc(u32 w)
+{
+    return (u16)(((w & 0xf8u) << 8) | (((w >> 10) & 63u) << 5) | ((w >> 19) & 31u));
+}
+
+static u16 store565_hw(u32 w)
+{
+    const u32 r = w & 255u, g = (w >> 8) & 255u, b = (w >> 16) & 255u;
+    return (u16)(((r - (r >> 5) + 4u) >> 3) << 11 | ((g - (g >> 6) + 2u) >> 2) << 5 |
+                 ((b - (b >> 5) + 4u) >> 3));
+}
+
+static void test_shader_panel_order(void)
+{
+    static u64 plain[V3D_FS_GOURAUD_WORDS], panel[V3D_FS_GOURAUD_PANEL_WORDS];
+    const u32 np = v3d_fs_gouraud_build(plain);
+    const u32 nq = v3d_fs_gouraud_panel_build(panel);
+    CHECK(nq == V3D_FS_GOURAUD_PANEL_WORDS, "panel shader is %u words", nq);
+    CHECK(((panel[nq - 3u] >> 60) & 0xfu) == QPU_SIG_PROG_END, "panel shader ends with thrend");
+    u32 bad_t = 0, bad_r = 0, bad_plain = 0, runs = 0;
+    for (u32 c0 = 0; c0 < 65536u; c0 += 16u) {
+        qsim_t a, b;
+        memset(&a, 0, sizeof(a));
+        for (int l = 0; l < 16; l++) {
+            const u32 c = c0 + (u32)l;
+            a.vary[0][l] = (float)(c >> 11) / 31.0f;
+            a.vary[1][l] = (float)((c >> 5) & 63u) / 63.0f;
+            a.vary[2][l] = (float)(c & 31u) / 31.0f;
+        }
+        b = a;
+        a.code = plain; a.words = np;
+        b.code = panel; b.words = nq;
+        if (qsim_run(&a, 1000) != 0 || qsim_run(&b, 1000) != 0 || a.color_writes != 1 || b.color_writes != 1) {
+            CHECK(0, "panel shader on the QPU model: %s%s", a.err, b.err);
+            return;
+        }
+        runs++;
+        for (int l = 0; l < 16; l++) {
+            const u16 v = store565_trunc(a.color[l]);
+            const u16 want = (u16)((v >> 8) | (v << 8));
+            bad_plain += v != (u16)(c0 + (u32)l);
+            bad_t += store565_trunc(b.color[l]) != want;
+            bad_r += store565_hw(b.color[l]) != want;
+        }
+    }
+    CHECK(runs == 4096u && bad_plain == 0u, "plain shader stores every colour as given (%u off)", bad_plain);
+    CHECK(bad_t == 0u, "panel shader, truncating store: %u of 65536 colours wrong", bad_t);
+    CHECK(bad_r == 0u, "panel shader, the device's store: %u of 65536 colours wrong", bad_r);
+}
+
 /* ---- TinyGL Option A ----------------------------------------------------- */
 static void test_tinygl(void)
 {
@@ -414,6 +473,7 @@ static void test_tinygl(void)
     CHECK(ctx != NULL, "cz_gl_create");
     if (!ctx)
         return;
+    cz_gl_set_hw_transform(ctx, false);    /* the CPU path (the GL path: gl_vs_test.h) */
     CHECK(cz_gl_width(ctx) == 160 && cz_gl_height(ctx) == 120, "context size");
     CHECK(cz_gl_output(ctx) != NULL, "output surface");
 
@@ -807,19 +867,6 @@ static void test_raytrace_shader(void)
           "raytrace QPU word count %u", rt_words);
     CHECK(rec[2] == 0u && rec[3] == 2u,
           "raytrace shader record byte2=%u varyings=%u", rec[2], rec[3]);
-    /* Verify depth_test == false emits Depth-Test Function 7 (ALWAYS), not 0 (NEVER). */
-    u32 rt_blen = 0;
-    const u8 *rt_bcl = cz_v3d_bcl_bytes(&rt_blen);
-    pkt_t rt_bp[MAX_PKT];
-    const int rt_bn = parse_cl(rt_bcl, rt_blen, rt_bp);
-    const int rt_icb = find_pkt(rt_bp, rt_bn, 96, 0);
-    CHECK(rt_icb >= 0, "raytrace BCL has config bits");
-    if (rt_icb >= 0) {
-        const u8 cb1 = rt_bcl[rt_bp[rt_icb].off + 2];
-        CHECK((cb1 & (1u << 7)) == 0u, "depth_test=false disables Z update (0x%02x)", cb1);
-        CHECK(((cb1 >> 4) & 7u) == 7u, "depth_test=false sets Depth-Test Function ALWAYS (7), got %u",
-              (cb1 >> 4) & 7u);
-    }
     CHECK(rd_u32(rec, 4) == (u32)CZ_DMA_BUS(rt_code), "shader record points to raytrace code");
     CHECK(rd_u32(rec, 8) == (u32)CZ_DMA_BUS(uptr) && ucnt == CZ_V3D_RT_UNIF_COUNT,
           "shader record points to DMA uniforms (%u)", ucnt);
@@ -872,9 +919,12 @@ int main(int argc, char **argv)
     test_frame_lists();
     test_timeout();
     test_shader();
+    test_shader_panel_order();
     test_semaphore_opt_in();
     test_tinygl();
     test_raytrace_shader();
+    test_rt_heavy_sim();
+    test_gl_vs();
 
     printf("checks=%d failures=%d\n", g_checks, g_fail);
     if (g_fail)

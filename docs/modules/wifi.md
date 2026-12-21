@@ -42,7 +42,7 @@ Settings (`/sd/system/settings.ini`):
 | `wifi.country` | (fw default) | 2-letter regulatory country (HW) |
 | `wifi.wl_on_gpio` | 41 | WL_REG_ON pin (HW). >= 128 means firmware expander GPIO (value - 128) |
 | `wifi.sdio_mhz` | 25 | SDIO clock; > 25 enables SDIO high speed (50 MHz max) (HW) |
-| `wifi.fw_dir` / `wifi.fw_name` | `/sd/firmware/brcm` / auto | firmware location / base name override: `<name>.bin` + `.txt` (+ `.clm_blob`) tried first (HW) |
+| `wifi.fw_dir` / `wifi.fw_name` | `/sd/firmware/brcm`, then `/sd/firmware` / auto | firmware location / base name override: `<name>.bin` + `.txt` (+ `.clm_blob`) tried first (HW) |
 | `wifi.nvram` | auto | NVRAM file name in `wifi.fw_dir` that replaces the table's choice, e.g. `brcmfmac43436s-sdio.txt` on a board WITH an external 32 kHz LPO (HW) |
 | `wifi.poll_ms` | 0 | poll the chip every N ms instead of using the SDIO card interrupt (HW debugging) |
 | `wifi.mpc` | 1 | firmware `mpc`: radio off while not associated (HW) |

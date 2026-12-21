@@ -1,0 +1,42 @@
+# V3D + 3D Bench on the real device, one connection (about a minute):
+#   python3 tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d [--update build/<task>/kernel8.img]
+# Each command must exit 0; @expect / @reject look at the command just before.
+version
+update status
+@expect tryboot: available
+v3d info
+@expect V3D completion: polling
+v3d tri
+@expect ok=1 .* poll
+v3dbench run
+v3dbench run
+v3dbench run
+@expect Stress Torus +tris=672 +fps= *\d
+@expect QPU Raytrace +RT +fps= *\d
+@expect Glass\+Water\+Fog +RT +fps= *\d
+@reject FAILED
+v3dbench scene 5 40
+@expect : ok tris=
+@shot raytrace.png
+v3dbench scene 4 40
+@expect : ok tris=
+@shot torus.png
+v3dbench scene 6 40
+@expect : ok tris=
+@shot heavy.png
+# the firmware mailbox still answers after heavy V3D use (it did not with
+# the V3D interrupt enabled: `v3d irq on`)
+update status
+@expect tryboot: available
+# hardware counters over one heavy frame
+v3d perf on
+v3dbench scene 6 40
+v3d perf
+@expect icache misses +\d
+v3d perf off
+# the panel-byte-order shader against plain RGB565, and the vertex-cache frames
+v3d panelcheck
+@expect 0 worse
+v3d reset
+v3d vcmtest 80
+@expect 0 wrong

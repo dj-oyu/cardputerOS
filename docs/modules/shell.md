@@ -15,6 +15,7 @@ Owner paths: `services/shell/**`, `include/cz/tty.h` (tty + shell sections), `in
 | `services/shell/cmd_fs.c` | `ls cat head tail hexdump cp mv rm mkdir rmdir touch df stat` |
 | `services/shell/cmd_sys.c` | `echo clear free ps top uptime date dmesg sleep reboot poweroff set get uname version` |
 | `services/shell/sh_edit.c` | `edit FILE` full-screen editor |
+| `services/shell/sh_jobs.c` | background jobs: `cmd &`, `jobs kill wait logs`, the virtual tty |
 
 ## APIs (include/cz/tty.h, additive)
 * Output: `cz_tty_printf/puts/vprintf/write` — `\n` becomes `\r\n` on terminals (ONLCR); raw bytes when
@@ -36,13 +37,16 @@ Owner paths: `services/shell/**`, `include/cz/tty.h` (tty + shell sections), `in
   `cz_shell_getvar/setvar`, `cz_shell_error`.
 * Per-tty state (history, type-ahead, cwd, variables, `$?`) is keyed by the `cz_tty_t *`;
   `cz_shell_exec` on a tty without a session uses a temporary one.
+* `cz_shell_interrupted(t)` is also true when the calling process was asked to stop
+  (`cz_proc_stopping()`, include/cz/proc.h), so every command that checks it stops when its
+  background job is killed.
 
 ## Shell language
 `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value` (also before a command), `$NAME ${NAME}
 $? $$ $0-$9`, `~`, `'single'`, `"double"` (with `$` expansion), `\` escapes, `$'ANSI-C \n \x3b'`,
-`# comments`, history expansion `!! !N !-N !prefix` at the start of a line. Exit status 127 = not
-found, 130 = interrupted, 2 = syntax error. Not supported: pipes, `<`, `&`, globbing, command
-substitution, field splitting, control flow. Prompt `user@cardputer:/sd$ ` (green/blue; settings
+`# comments`, history expansion `!! !N !-N !prefix` at the start of a line, `cmd &` (background
+job, see below). Exit status 127 = not found, 130 = interrupted, 2 = syntax error. Not supported:
+pipes, `<`, globbing, command substitution, field splitting, control flow, `fg`/`bg`. Prompt `user@cardputer:/sd$ ` (green/blue; settings
 `system.user`, `system.hostname`, `shell.color=0` disables colour). Default cwd/`$HOME` is `/sd` when
 mounted, else `/`. `sh FILE`/`sh -c` run lines in the current session (an `exit` there only ends the
 script); `source` is the same but `exit` ends the session.
@@ -50,11 +54,34 @@ script); `source` is the same but `exit` ends the session.
 ## Commands
 help, echo [-n] [-e], clear, ls [-l] [-a] [-h], cd [dir|-], pwd, cat, head/tail [-n N], hexdump [-s] [-n],
 cp [-r], mv (copy+delete fallback across file systems), rm [-r] [-f], mkdir [-p], rmdir, touch, df, stat,
-free, ps, top [-n frames] [-d secs] [-b] (q/Esc/Ctrl+C quit; CPU% from `cpu_us` deltas, idle from
+free, ps [-p], jobs, kill, wait, logs, top [-n frames] [-d secs] [-b] (q/Esc/Ctrl+C quit; CPU% from `cpu_us` deltas, idle from
 `cz_idle_time_us`; batch mode when redirected), uptime, date [+%s] / date set "YYYY-MM-DD HH:MM:SS"
 (also `cz_rtc_set`), dmesg [lines], sleep SECS, reboot, poweroff, history [-c] [N], set KEY VALUE /
 get KEY [default] (settings store), uname [-a], version, env, export, unset, exit, true, false, source,
 sh, stty [rows N] [cols N], edit FILE.
+
+## Background jobs
+`cmd args &` runs one command (the one right before `&`; `a && b &` runs `a` in the foreground and
+backgrounds `b`) in a new process (`cz_proc_spawn`, priority LOW, 64 KiB stack) and prints
+`[N] PID`. `$?` is 0 once it has started (127 if the command does not exist). The job runs on a
+virtual tty:
+* stdin is at end of file: a blocking read returns `-CZ_ECLOSED`; a timed read (the shell's input
+  polling, `cz_shell_sleep`) waits on `cz_proc_sleep_ms` and returns early on a kill;
+* output goes to a 16 KiB ring buffer (oldest bytes dropped) without LF -> CR LF or colours;
+  `logs` prints it;
+* 80x24; cwd, variables and `$?` are copied from the session that started it.
+
+The job is independent of that session: it keeps running when an SSH session closes. The table
+keeps 16 jobs, shared by every session; a finished job stays listed (and its log readable) until
+its slot is needed. Commands:
+* `jobs`: `[N] PID state seconds command`; state `running`, `stopping` (a signal was sent),
+  `unresponsive` (KILL ignored for 5 s), `done(rc)` or `killed(rc)`.
+* `kill [-INT|-TERM|-KILL|-2|-15|-9] PID|%N...` (default TERM; works for any PID).
+* `wait [PID|%N...]`: waits for the jobs (all running ones without arguments) and returns the
+  last status; Ctrl+C stops waiting (130). While it waits it checks for Ctrl+C every 100 ms.
+* `logs PID|%N`: the job's output.
+* `ps` has a `PID` column (0 = kernel threads); `ps -p` lists processes: PID, PPID, state, threads,
+  CPU, timer wakeups/s over its life, tracked memory, name.
 
 `edit`: arrows, Home/End (Ctrl+A/E), PgUp/PgDn, typing, Tab, Enter, Backspace/Delete (join lines),
 Ctrl+K cut line, Ctrl+S save, Ctrl+Q/Ctrl+C quit (twice if modified), Ctrl+L redraw. Status line on the

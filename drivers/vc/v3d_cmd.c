@@ -10,6 +10,12 @@
 #include <cz/board.h>
 #include <string.h>
 #include <stdlib.h>
+int cz_v3d_dma_probe(cz_tty_t *tty, int step, int arg);
+int cz_v3d_vcm_test(cz_tty_t *tty, int n);
+int cz_v3d_panel_check(cz_tty_t *tty);
+int cz_v3d_store_test(cz_tty_t *tty);
+int cz_v3d_dma_loop(cz_tty_t *tty, int seconds, bool no_cull, bool dry, bool dump, bool bars,
+                    bool single_swap, bool swap);
 
 #define TRI_W 320
 #define TRI_H 158
@@ -37,6 +43,8 @@ static void print_info(cz_tty_t *tty)
                   i->ident1, i->slices, i->qpus_per_slice, i->qpus_total,
                   i->tmus_per_slice, i->rev, i->vpm_kb);
     cz_tty_printf(tty, "V3D ident2=0x%08x\n", i->ident2);
+    cz_tty_printf(tty, "V3D completion: %s (%u interrupts)\n",
+                  i->irq ? "interrupt" : "polling", i->irqs);
 }
 
 static int sub_info(cz_tty_t *tty)
@@ -131,9 +139,9 @@ static int sub_tri(cz_tty_t *tty, int argc, char **argv)
     const u32 px = cz_v3d_count_pixels(out, TRI_W, TRI_H, (u16)bg);
     cz_gfx_blit(0, 12, TRI_W, TRI_H, out);
     cz_gfx_present();
-    cz_tty_printf(tty, "v3d tri: ok=%d px=%u us=%llu bfc=%u rfc=%u err=0x%x\n",
-                  px > 0u ? 1 : 0, px, (unsigned long long)st.us, st.bfc,
-                  st.rfc, st.errstat);
+    cz_tty_printf(tty, "v3d tri: ok=%d px=%u us=%llu bin=%u render=%u %s bfc=%u rfc=%u err=0x%x\n",
+                  px > 0u ? 1 : 0, px, (unsigned long long)st.us, st.bin_us,
+                  st.render_us, st.irq ? "irq" : "poll", st.bfc, st.rfc, st.errstat);
     cz_dma_free(out);
     return px > 0u ? 0 : 1;
 }
@@ -295,6 +303,80 @@ static int sub_dump(cz_tty_t *tty)
 static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "info";
+    if (!strcmp(sub, "irq") && argc > 2) {
+        int rc = cz_v3d_set_irq(!strcmp(argv[2], "on"));
+        print_info(tty);
+        return rc < 0 ? 1 : 0;
+    }
+    if (!strcmp(sub, "rtstop") && argc > 2) {
+        if (cz_v3d_init() < 0)
+            return 1;
+        int n = cz_v3d_raytrace_debug_stop((u32)atoi(argv[2]));
+        cz_tty_printf(tty, "v3d rtstop %s: %d words\n", argv[2], n);
+        return n > 0 ? 0 : 1;
+    }
+    if (!strcmp(sub, "reset")) {
+        const int r = cz_v3d_reset();
+        cz_tty_printf(tty, "v3d reset: %d, ERRSTAT 0x%x\n", r, cz_v3d_hw_read(0xf20u));
+        return r < 0;
+    }
+    if (!strcmp(sub, "rd") && argc > 2) {        /* bring-up: read a register */
+        const u32 off = (u32)strtoul(argv[2], NULL, 0);
+        cz_tty_printf(tty, "V3D[0x%03x] = 0x%08x\n", off, cz_v3d_hw_read(off));
+        return 0;
+    }
+    if (!strcmp(sub, "wr") && argc > 3) {        /* bring-up: write a register */
+        const u32 off = (u32)strtoul(argv[2], NULL, 0), v = (u32)strtoul(argv[3], NULL, 0);
+        cz_v3d_hw_write(off, v);
+        cz_tty_printf(tty, "V3D[0x%03x] = 0x%08x (wrote 0x%x)\n", off, cz_v3d_hw_read(off), v);
+        return 0;
+    }
+    if (!strcmp(sub, "storetest"))
+        return cz_v3d_store_test(tty);
+    if (!strcmp(sub, "panelcheck"))
+        return cz_v3d_panel_check(tty);
+    if (!strcmp(sub, "vcmtest"))
+        return cz_v3d_vcm_test(tty, argc > 2 ? atoi(argv[2]) : 40);
+    if (!strcmp(sub, "err")) {
+        cz_tty_printf(tty, "ERRSTAT 0x%x\n", cz_v3d_hw_read(0xf20u));
+        return 0;
+    }
+    if (!strcmp(sub, "dmaloop"))
+        return cz_v3d_dma_loop(tty, argc > 2 ? atoi(argv[2]) : 5,
+                               argc > 3 && !strcmp(argv[3], "nocull"),
+                               argc > 3 && !strcmp(argv[3], "dry"),
+                               argc > 3 && !strcmp(argv[3], "dump"),
+                               argc > 3 && !strcmp(argv[3], "bars"),
+                               argc > 3 && !strcmp(argv[3], "one"),
+                               argc > 3 && !strcmp(argv[3], "swap"));
+    if (!strcmp(sub, "dmaprobe") && argc > 2)
+        return cz_v3d_dma_probe(tty, atoi(argv[2]), argc > 3 ? atoi(argv[3]) : 0);
+    if (!strcmp(sub, "rthpad") && argc > 2) {
+        cz_v3d_rth_pad((u32)atoi(argv[2]));
+        return 0;
+    }
+    if (!strcmp(sub, "perf")) {
+        if (argc > 2) {
+            cz_v3d_perf_enable(!strcmp(argv[2], "on"));
+            return 0;
+        }
+        static const char *const names[32] = {
+            [13] = "qpu idle cycles", [15] = "qpu fragment cycles", [16] = "qpu valid instr cycles",
+            [17] = "qpu stall tmu", [18] = "qpu stall scoreboard", [19] = "qpu stall varyings",
+            [20] = "icache hits", [21] = "icache misses", [22] = "ucache hits",
+            [23] = "ucache misses", [28] = "l2 hits", [29] = "l2 misses",
+        };
+        u32 ev[CZ_V3D_PERF_MAX], cnt[CZ_V3D_PERF_MAX];
+        const int n = cz_v3d_perf_read(ev, cnt);
+        if (n <= 0) {
+            cz_tty_printf(tty, "v3d perf: no frame counted (v3d perf on, then draw)\n");
+            return 1;
+        }
+        for (int i = 0; i < n; i++)
+            cz_tty_printf(tty, "  %2u %-24s %10u\n", ev[i], ev[i] < 32u && names[ev[i]] ? names[ev[i]] : "?",
+                          cnt[i]);
+        return 0;
+    }
     if (!strcmp(sub, "info"))
         return sub_info(tty);
     if (!strcmp(sub, "tri"))
@@ -303,9 +385,9 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return sub_gltest(tty);
     if (!strcmp(sub, "dump"))
         return sub_dump(tty);
-    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump] - VideoCore IV V3D hardware 3D\n");
+    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|perf [on|off]] - VideoCore IV V3D hardware 3D\n");
     return 1;
 }
 
-CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump] - VideoCore IV V3D HW 3D + TinyGL Option A",
+CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|perf [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
              cmd_v3d);

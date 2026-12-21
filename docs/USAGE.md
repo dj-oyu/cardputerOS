@@ -68,11 +68,16 @@ Most useful commands (all of them: `help`):
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
 | USB host, wired LAN | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps` (`ps -p`: processes), `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| Background jobs | `cmd &` (runs in the background, prints `[N] PID`), `jobs`, `kill [-INT\|-TERM\|-KILL] PID\|%N`, `wait [PID\|%N]`, `logs PID\|%N` (the job's output, last 16 KiB) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
-Syntax: `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
+Syntax: `cmd; cmd && cmd || cmd`, `cmd &`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
 `\` escapes and `#` comments.
+
+A background job has no input, keeps its output for `logs`, and keeps running after the SSH
+session or terminal that started it closes. It runs at low priority: it gets the CPU when the
+foreground app is idle.
 
 ## Python
 
@@ -227,6 +232,14 @@ v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
+v3dbench run            # the 5-scene benchmark (also the "V3D 3D Bench" app)
+v3dbench scene 5 40     # one frame of scene 5 at angle 40 on the screen
+v3dbench heavy 8 2 6 8  # scene 6 load: spheres, samples/pixel, bounces, fog steps
+v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
+v3dbench stress 15000 30  # n lit particles (size/1000): CPU, bin and render time per frame
+v3dbench path cpu         # TinyGL's vertex work on the CPU (qpu, the default: on the QPUs)
+v3d dmaloop 10            # 10 s of a spinning cube drawn and sent to the LCD by DMA alone
+v3d panelcheck            # the V3D writing the LCD's byte order, checked against plain RGB565
 ```
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use

@@ -28,8 +28,12 @@ build() {
 
 if build "$SANITIZE" test_v3d 2> $OUT/cc.log; then
     echo "== sanitizer pass: address + undefined (ASan/UBSan)"
-elif build "" test_v3d; then
+elif build "" test_v3d 2> $OUT/cc-plain.log; then
     echo "(building without sanitizers)"
+else
+    cat $OUT/cc.log $OUT/cc-plain.log
+    echo "V3D host build FAILED"
+    exit 1
 fi
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 $OUT/test_v3d "$@"
