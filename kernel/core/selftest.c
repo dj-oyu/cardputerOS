@@ -17,6 +17,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <cz/hal.h>
+#include <cz/proc.h>
 
 static int fails;
 /* QEMU wakes a vCPU halted in WFI with host timer slack (macOS: up to ~10 ms),
@@ -239,6 +240,236 @@ static void test_mutex(void)
     cz_mutex_unlock(&mtx);
     CHECK(mtx.owner == NULL);
     LOG("mutex: 4x200 contended sections ok in %llu us", (unsigned long long)(cz_time_us() - t0));
+}
+
+/* ---- priority inheritance ----------------------------------------------------------
+ * LOW holds a mutex across a sleep (like SD I/O under vfs_lock), NORMAL keeps
+ * the CPU (yielding), HIGH waits for the mutex.  Without inheritance LOW
+ * cannot run again until NORMAL is done (~400 ms); with it LOW runs at HIGH,
+ * releases the mutex, and HIGH gets it after LOW's 20 ms sleep.            */
+static cz_mutex_t pi_m1, pi_m2;
+static volatile bool pi_spin;
+static volatile int pi_low_prio_boosted, pi_low_prio_after;
+static volatile u64 pi_high_wait_us;
+static cz_sem_t pi_done;
+
+static void pi_low(void *arg)
+{
+    cz_mutex_lock(&pi_m1);
+    cz_sleep_ms((u32)(uintptr_t)arg);
+    pi_low_prio_boosted = cz_thread_get_prio(cz_thread_self());
+    cz_mutex_unlock(&pi_m1);
+    pi_low_prio_after = cz_thread_get_prio(cz_thread_self());
+    cz_sem_post(&pi_done);
+}
+
+static void pi_spinner(void *arg)
+{
+    u64 end = cz_time_us() + 400000;
+    while (pi_spin && cz_time_us() < end)
+        cz_yield();
+    cz_sem_post(&pi_done);
+}
+
+static void pi_high(void *arg)
+{
+    u64 t0 = cz_time_us();
+    cz_mutex_lock(&pi_m1);
+    pi_high_wait_us = cz_time_us() - t0;
+    cz_mutex_unlock(&pi_m1);
+    pi_spin = false;
+    cz_sem_post(&pi_done);
+}
+
+/* chain: B (NORMAL) holds m2 and waits for m1 (held by A, LOW); C (HIGH)
+ * waits for m2: A must run at HIGH */
+static void pi_mid(void *arg)
+{
+    cz_mutex_lock(&pi_m2);
+    cz_mutex_lock(&pi_m1);
+    cz_mutex_unlock(&pi_m1);
+    cz_mutex_unlock(&pi_m2);
+    cz_sem_post(&pi_done);
+}
+
+static void pi_top(void *arg)
+{
+    cz_mutex_lock(&pi_m2);
+    cz_mutex_unlock(&pi_m2);
+    cz_sem_post(&pi_done);
+}
+
+static void test_prio_inherit(void)
+{
+    cz_sem_init(&pi_done, 0);
+    /* set_prio / get_prio */
+    cz_thread_t *self = cz_thread_self();
+    cz_thread_set_prio(self, CZ_PRIO_HIGH);
+    CHECK(cz_thread_get_prio(self) == CZ_PRIO_HIGH);
+    cz_thread_set_prio(self, CZ_PRIO_NORMAL);
+    CHECK(cz_thread_get_prio(self) == CZ_PRIO_NORMAL);
+
+    pi_spin = true;
+    pi_high_wait_us = 0;
+    cz_thread_create("pi-low", pi_low, (void *)(uintptr_t)20, 4096, CZ_PRIO_LOW);
+    cz_sleep_ms(2);                       /* pi-low takes the mutex and sleeps */
+    CHECK(pi_m1.owner != NULL);
+    cz_thread_create("pi-spin", pi_spinner, NULL, 4096, CZ_PRIO_NORMAL);
+    cz_thread_create("pi-high", pi_high, NULL, 4096, CZ_PRIO_HIGH);
+    for (int i = 0; i < 3; i++)
+        CHECK(cz_sem_wait(&pi_done, 2000) == 0);
+    CHECK(pi_low_prio_boosted == CZ_PRIO_HIGH);
+    CHECK(pi_low_prio_after == CZ_PRIO_LOW);
+    CHECK(pi_high_wait_us > 0 && pi_high_wait_us < 100000);
+    LOG("prio inherit: HIGH waited %llu us for LOW's mutex while NORMAL spun (LOW ran at %d)",
+        (unsigned long long)pi_high_wait_us, pi_low_prio_boosted);
+
+    cz_thread_t *a = cz_thread_create("pi-a", pi_low, (void *)(uintptr_t)50, 4096, CZ_PRIO_LOW);
+    cz_sleep_ms(2);
+    cz_thread_t *b = cz_thread_create("pi-b", pi_mid, NULL, 4096, CZ_PRIO_NORMAL);
+    cz_sleep_ms(2);
+    cz_thread_t *c = cz_thread_create("pi-c", pi_top, NULL, 4096, CZ_PRIO_HIGH);
+    cz_sleep_ms(2);
+    CHECK(cz_thread_get_prio(b) == CZ_PRIO_HIGH);
+    CHECK(cz_thread_get_prio(a) == CZ_PRIO_HIGH);
+    for (int i = 0; i < 3; i++)
+        CHECK(cz_sem_wait(&pi_done, 2000) == 0);
+    cz_thread_join(c);
+    CHECK(pi_m1.owner == NULL && pi_m2.owner == NULL);
+}
+
+/* ---- processes --------------------------------------------------------------------- */
+static volatile int pr_closed, pr_atexit;
+static void pr_close(void *obj) { pr_closed++; cz_free(obj); }
+static const cz_handle_ops_t pr_ops = { "test", pr_close };
+static void pr_atexit_fn(void *arg) { pr_atexit++; }
+
+static void pr_helper(void *arg)
+{
+    while (!cz_proc_stopping())
+        cz_proc_sleep_ms(10000);
+}
+
+static int pr_main(void *arg)
+{
+    cz_thread_create("pr-helper", pr_helper, NULL, 4096, CZ_PRIO_LOW);
+    cz_handle_add(&pr_ops, cz_malloc(32));
+    int h = cz_handle_add(&pr_ops, cz_malloc(32));
+    if (cz_handle_get(h, &pr_ops) == NULL)
+        return 1;
+    cz_proc_atexit(pr_atexit_fn, NULL);
+    void *keep = cz_proc_malloc(1000);       /* never freed: the cleanup frees it */
+    void *q = cz_proc_realloc(cz_proc_malloc(10), 5000);
+    if (!keep || !q || cz_proc_usable_size(q) != 5000)
+        return 2;
+    while (!cz_proc_sleep_ms(10000))
+        ;
+    return 7;
+}
+
+static int pr_limit_main(void *arg)
+{
+    if (cz_proc_malloc(8192))
+        return 1;
+    void *a = cz_proc_malloc(3000);
+    if (!a || cz_proc_malloc(2000))
+        return 2;
+    cz_proc_free(a);
+    return cz_proc_malloc(4000) ? 0 : 3;
+}
+
+static void pr_exiter(void *arg) { cz_proc_exit(3); }
+
+/* a thread a LOW process asks to create at HIGH runs at LOW */
+static void pr_idle(void *arg) { }
+static int pr_prio_main(void *arg)
+{
+    cz_thread_t *t = cz_thread_create("pr-hi", pr_idle, NULL, 4096, CZ_PRIO_HIGH);
+    int prio = t ? cz_thread_get_prio(t) : -1;
+    if (t)
+        cz_thread_join(t);
+    return prio;
+}
+static int pr_exit_main(void *arg)
+{
+    cz_thread_create("pr-exit", pr_exiter, NULL, 4096, CZ_PRIO_LOW);
+    while (!cz_proc_sleep_ms(10000))
+        ;
+    return 0;                                /* ignored: cz_proc_exit(3) came first */
+}
+
+static int pr_quick(void *arg) { return (int)(uintptr_t)arg; }
+
+static void test_proc(void)
+{
+    CHECK(cz_proc_getpid() == 0 && cz_proc_self() == NULL);
+    CHECK(cz_handle_add(&pr_ops, NULL) == -CZ_ENOSYS);
+    CHECK(cz_proc_kill(32767, CZ_SIGTERM) == -CZ_ENOENT);
+    cz_proc_spec_t spec = { .name = "pr", .main = pr_main, .prio = CZ_PRIO_LOW, .stack_size = 8192 };
+    cz_heap_stats_t h0, h1;
+    u64 t0 = cz_time_us();
+    int bad = 0;
+    for (int i = 0; i < 240; i++) {
+        if (i == 40)                         /* warm-up done: the graveyard of exited TCBs is full */
+            cz_heap_stats(&h0);
+        int c0 = pr_closed, a0 = pr_atexit;
+        cz_pid_t pid = cz_proc_spawn(&spec);
+        if (pid <= 0) {
+            bad++;
+            break;
+        }
+        cz_sleep_ms(1);                      /* let it (and its helper) start */
+        cz_proc_info_t pi;
+        if (cz_proc_info(pid, &pi) != 0 || pi.threads != 2 || pi.handles != 2 || pi.mem_used != 6000 ||
+            pi.state != CZ_PROC_RUNNING)
+            bad++;
+        int st = -1;
+        CHECK(cz_proc_kill(pid, i & 1 ? CZ_SIGKILL : CZ_SIGTERM) == 0);
+        if (cz_proc_wait(pid, &st, 2000) != 0 || st != 7 || pr_closed != c0 + 2 || pr_atexit != a0 + 1)
+            bad++;
+        if (cz_proc_info(pid, &pi) != -CZ_ENOENT)
+            bad++;
+    }
+    cz_heap_stats(&h1);
+    CHECK(bad == 0);
+    long delta = (long)h1.used - (long)h0.used;
+    CHECK(delta < 4096);
+    LOG("proc: 240 spawn/kill/wait in %llu us, heap delta over the last 200: %ld bytes",
+        (unsigned long long)(cz_time_us() - t0), delta);
+
+    int st = -1;
+    spec.main = pr_limit_main;
+    spec.mem_limit = 4096;
+    cz_pid_t pid = cz_proc_spawn(&spec);
+    CHECK(pid > 0 && cz_proc_wait(pid, &st, 2000) == 0 && st == 0);
+    spec.mem_limit = 0;
+    spec.main = pr_exit_main;
+    pid = cz_proc_spawn(&spec);
+    CHECK(pid > 0 && cz_proc_wait(pid, &st, 2000) == 0 && st == 3);
+
+    spec.main = pr_prio_main;
+    pid = cz_proc_spawn(&spec);
+    CHECK(pid > 0 && cz_proc_wait(pid, &st, 2000) == 0 && st == CZ_PRIO_LOW);
+
+    /* zombies are capped; AUTOREAP leaves none */
+    spec.main = pr_quick;
+    for (int i = 0; i < CZ_PROC_ZOMBIES + 6; i++) {
+        spec.arg = (void *)(uintptr_t)i;
+        CHECK(cz_proc_spawn(&spec) > 0);
+    }
+    spec.flags = CZ_PROC_F_AUTOREAP;
+    pid = cz_proc_spawn(&spec);
+    cz_sleep_ms(5);
+    cz_proc_info_t list[CZ_PROC_MAX];
+    int n = cz_proc_list(list, CZ_PROC_MAX), zombies = 0;
+    for (int i = 0; i < n; i++) {
+        zombies += list[i].state == CZ_PROC_ZOMBIE;
+        CHECK(list[i].pid != pid);
+    }
+    CHECK(zombies == CZ_PROC_ZOMBIES);
+    for (int i = 0; i < n; i++)
+        cz_proc_wait(list[i].pid, &st, 0);
+    CHECK(cz_proc_list(list, CZ_PROC_MAX) == 0);
 }
 
 /* ---- semaphore timeouts / wait_event ---------------------------------------------- */
@@ -771,6 +1002,8 @@ static void selftest_thread(void *arg)
     test_precision();
     test_threads();
     test_mutex();
+    test_prio_inherit();
+    test_proc();
     test_sem();
     test_timers();
     test_irq_wake();

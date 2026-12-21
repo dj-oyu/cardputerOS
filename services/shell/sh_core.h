@@ -75,7 +75,7 @@ int  sh_visible_width(const char *s);
 
 /* ---- tokenizer ------------------------------------------------------------- */
 #define SH_MAX_ARGS 64
-enum { SH_SEP_END = 0, SH_SEP_SEQ, SH_SEP_AND, SH_SEP_OR };
+enum { SH_SEP_END = 0, SH_SEP_SEQ, SH_SEP_AND, SH_SEP_OR, SH_SEP_BG };   /* BG: cmd & */
 enum { SH_REDIR_NONE = 0, SH_REDIR_TRUNC, SH_REDIR_APPEND };
 typedef struct {
     int   argc;

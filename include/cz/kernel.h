@@ -108,9 +108,21 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
 cz_thread_t *cz_thread_self(void);
 const char  *cz_thread_name(cz_thread_t *t);
 void cz_yield(void);
+/* True if a thread with a higher priority than the caller is ready to run
+ * (e.g. one an interrupt just woke).  Cheap (no IRQ masking, a few loads):
+ * meant for loops that run long without blocking (interpreter hooks), to
+ * call cz_yield() at once instead of after their time slice, so that a
+ * LOW background job does not delay the foreground by a whole slice. */
+bool cz_should_yield(void);
 void cz_sleep_ms(u32 ms);
 void cz_sleep_us(u64 us);
 CZ_NORETURN void cz_thread_exit(void);
+/* Change a thread's base priority (thread context).  A ready thread moves to
+ * its new queue; it does not run before the caller blocks or yields.  The
+ * effective priority can be higher while the thread holds a mutex that a
+ * higher-priority thread waits for (priority inheritance, see cz_mutex_t). */
+void cz_thread_set_prio(cz_thread_t *t, int prio);
+int  cz_thread_get_prio(cz_thread_t *t);        /* effective priority */
 /* Wait until thread t finishes (returns immediately if already finished).
  * Threads are reaped automatically after they exit; the last 32 exited
  * thread handles stay reserved so a late join cannot hit a reused handle.
@@ -126,6 +138,8 @@ typedef struct {
     u64  cpu_us;           /* accumulated run time */
     size_t stack_size, stack_used_max;
     u32  timer_wakes;      /* times the timer woke it (sleeps, wait timeouts) */
+    int  pid;              /* process (include/cz/proc.h); 0 = kernel     */
+    int  base_prio;        /* prio is the effective (maybe inherited) one */
 } cz_thread_info_t;
 int  cz_thread_list(cz_thread_info_t *out, int max);
 u64  cz_idle_time_us(void);   /* total time spent in WFI */
@@ -169,10 +183,16 @@ typedef struct {
     cz_thread_t *owner;
     int          depth;
     cz_waitq_t   wq;
+    cz_list_t    owned_node;   /* in the owner's list of held mutexes */
 } cz_mutex_t;
-#define CZ_MUTEX_INIT(name) { NULL, 0, CZ_WAITQ_INIT((name).wq) }
+#define CZ_MUTEX_INIT(name) { NULL, 0, CZ_WAITQ_INIT((name).wq), { NULL, NULL } }
 /* Recursive, FIFO hand-off on unlock (no starvation).  A zero-initialised
- * cz_mutex_t / cz_sem_t / cz_waitq_t is valid too.  Thread context only. */
+ * cz_mutex_t / cz_sem_t / cz_waitq_t is valid too.  Thread context only.
+ * Priority inheritance: while a thread waits for a mutex, the owner runs at
+ * the waiter's priority if that is higher (along a chain of up to 8 owners),
+ * so a LOW thread holding a lock cannot be starved by a NORMAL thread while a
+ * HIGH thread waits.  Unlock hands the mutex over but does not switch threads
+ * by itself.  Semaphores and wait queues have no owner and no inheritance. */
 void cz_mutex_init(cz_mutex_t *m);
 void cz_mutex_lock(cz_mutex_t *m);        /* recursive */
 bool cz_mutex_trylock(cz_mutex_t *m);

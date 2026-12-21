@@ -22,6 +22,7 @@
 #include <cz/mem.h>
 #include <string.h>
 #include "../arch/arch.h"
+#include "sched_priv.h"
 
 enum { T_READY = 0, T_BLOCKED = 1, T_SLEEPING = 2, T_DEAD = 3 };
 #define THREAD_MAGIC  0x54485244u   /* "THRD" */
@@ -33,12 +34,17 @@ enum { T_READY = 0, T_BLOCKED = 1, T_SLEEPING = 2, T_DEAD = 3 };
 #define NPRIO 4
 #define GRAVEYARD_MAX 32
 #define NO_DEADLINE   (~0ULL)
+#define PI_CHAIN_MAX  8             /* priority inheritance: owners followed */
 
 struct cz_thread {
     struct cz_ctx ctx;
     u32        magic;
     int        state;
-    int        prio;
+    int        prio;        /* effective priority (base or inherited) */
+    int        base_prio;
+    cz_mutex_t *blocked_on; /* mutex this thread waits for */
+    cz_list_t  owned;       /* mutexes held (cz_mutex_t.owned_node) */
+    struct cz_proc *proc;   /* NULL = kernel (PID 0) */
     bool       timed_out;
     bool       in_sleep_list;
     bool       static_stack;
@@ -176,6 +182,74 @@ static void make_ready(cz_thread_t *t)
     t->state = T_READY;
     cz_list_add_tail(&ready_q[t->prio], &t->node);
 }
+
+/* ---- priorities and priority inheritance (IRQs masked) --------------------- */
+static void set_effective(cz_thread_t *t, int prio)
+{
+    if (t->prio == prio)
+        return;
+    t->prio = prio;
+    if (t->state == T_READY && t != current) {   /* move to the new queue */
+        cz_list_del(&t->node);
+        cz_list_add_tail(&ready_q[prio], &t->node);
+    }
+}
+
+/* base priority, raised to the highest waiter of any mutex t holds */
+static int pi_compute(cz_thread_t *t)
+{
+    int p = t->base_prio;
+    cz_list_t *mp, *wp;
+    if (!t->owned.next)
+        return p;
+    cz_list_for_each(mp, &t->owned) {
+        cz_mutex_t *m = CZ_CONTAINER_OF(mp, cz_mutex_t, owned_node);
+        if (!m->wq.waiters.next)
+            continue;
+        cz_list_for_each(wp, &m->wq.waiters) {
+            int wpri = CZ_CONTAINER_OF(wp, cz_thread_t, node)->prio;
+            if (wpri > p)
+                p = wpri;
+        }
+    }
+    return p;
+}
+
+/* Recompute t's effective priority and pass a change on to the owner of the
+ * mutex t waits for, and so on (bounded). */
+static void pi_update(cz_thread_t *t)
+{
+    for (int depth = 0; t && depth < PI_CHAIN_MAX; depth++) {
+        int p = pi_compute(t);
+        if (p == t->prio)
+            return;
+        set_effective(t, p);
+        if (t->state != T_BLOCKED || !t->blocked_on)
+            return;
+        t = t->blocked_on->owner;
+    }
+}
+
+static void mutex_take(cz_mutex_t *m, cz_thread_t *t)
+{
+    m->owner = t;
+    m->depth = 1;
+    if (!t->owned.next)
+        cz_list_init(&t->owned);
+    cz_list_add_tail(&t->owned, &m->owned_node);
+}
+
+void cz_thread_set_prio(cz_thread_t *t, int prio)
+{
+    if (!t)
+        return;
+    cz_irqflags_t f = cz_irq_save();
+    t->base_prio = CZ_CLAMP(prio, 0, NPRIO - 1);
+    pi_update(t);
+    cz_irq_restore(f);
+}
+
+int cz_thread_get_prio(cz_thread_t *t) { return t ? t->prio : -1; }
 
 /* Wake every sleeper whose deadline passed.  IRQs masked.  Returns true if
  * the hardware deadline was reprogrammed. */
@@ -342,6 +416,15 @@ void cz_yield(void)
     cz_irq_restore(f);
 }
 
+bool cz_should_yield(void)
+{
+    /* IRQ handlers add to the ready queues: volatile loads, never cached */
+    for (int p = NPRIO - 1; p > current->prio; p--)
+        if (*(cz_list_t *volatile *)&ready_q[p].next != &ready_q[p])
+            return true;
+    return false;
+}
+
 void cz_sleep_us(u64 us)
 {
     cz_irqflags_t f = cz_irq_save();
@@ -431,14 +514,23 @@ void cz_mutex_lock(cz_mutex_t *m)
 {
     cz_irqflags_t f = cz_irq_save();
     if (!m->owner) {
-        m->owner = current;
-        m->depth = 1;
+        mutex_take(m, current);
     } else if (m->owner == current) {
         m->depth++;
     } else {
-        /* the unlocker hands ownership over directly (FIFO) */
-        while (m->owner != current)
-            waitq_block(&m->wq, NO_DEADLINE);
+        /* the unlocker hands ownership over directly (FIFO); meanwhile the
+         * owner inherits our priority if it is lower */
+        while (m->owner != current) {
+            waitq_lazy_init(&m->wq);
+            current->state = T_BLOCKED;
+            current->timed_out = false;
+            current->wq = &m->wq;
+            current->blocked_on = m;
+            cz_list_add_tail(&m->wq.waiters, &current->node);
+            pi_update(m->owner);
+            schedule();
+        }
+        current->blocked_on = NULL;
     }
     cz_irq_restore(f);
 }
@@ -448,8 +540,7 @@ bool cz_mutex_trylock(cz_mutex_t *m)
     cz_irqflags_t f = cz_irq_save();
     bool ok = true;
     if (!m->owner) {
-        m->owner = current;
-        m->depth = 1;
+        mutex_take(m, current);
     } else if (m->owner == current) {
         m->depth++;
     } else {
@@ -467,14 +558,17 @@ void cz_mutex_unlock(cz_mutex_t *m)
                  m->owner ? m->owner->name : "nobody");
     if (--m->depth == 0) {
         waitq_lazy_init(&m->wq);
+        cz_list_del(&m->owned_node);
         if (!cz_list_empty(&m->wq.waiters)) {
             cz_thread_t *t = CZ_CONTAINER_OF(m->wq.waiters.next, cz_thread_t, node);
-            m->owner = t;
-            m->depth = 1;
             wake_thread(t);
+            t->blocked_on = NULL;
+            mutex_take(m, t);
+            pi_update(t);          /* the new owner inherits the remaining waiters */
         } else {
             m->owner = NULL;
         }
+        pi_update(current);        /* drop what this mutex lent us */
     }
     cz_irq_restore(f);
 }
@@ -529,7 +623,8 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
     canary_write(t->stack);
     t->stack_size = stack_size;
     t->magic = THREAD_MAGIC;
-    t->prio = CZ_CLAMP(prio, 0, NPRIO - 1);
+    t->prio = t->base_prio = CZ_CLAMP(prio, 0, NPRIO - 1);
+    cz_list_init(&t->owned);
     strncpy(t->name, name ? name : "thread", sizeof(t->name) - 1);
     cz_waitq_init(&t->joiners);
     cz_list_init(&t->sleep_node);
@@ -540,6 +635,13 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
     t->ctx.sp = (u64)(uintptr_t)(t->stack + stack_size);
 
     cz_irqflags_t f = cz_irq_save();
+    t->proc = current ? current->proc : NULL;   /* threads join their creator's process */
+    /* ... and never outrank it: a LOW background job whose command starts a
+     * NORMAL worker (python, top) must not compete with the foreground */
+    if (t->proc && t->base_prio > current->base_prio)
+        t->prio = t->base_prio = current->base_prio;
+    if (t->proc)
+        cz__proc_thread_added(t->proc);
     cz_list_add_tail(&all_threads, &t->all_node);
     nthreads++;
     make_ready(t);
@@ -554,6 +656,11 @@ void cz_thread_exit(void)
         cz_panic("cz_thread_exit from IRQ context");
     cz_waitq_wake_all(&current->joiners);
     sleep_list_del(current);
+    if (current->proc) {
+        u64 now = cz_time_us();
+        cz__proc_thread_exited(current->proc, current->cpu_us + (now - current->run_start), current->timer_wakes);
+        current->proc = NULL;
+    }
     current->state = T_DEAD;
     cz_list_add_tail(&zombies, &current->node);
     schedule();
@@ -616,6 +723,8 @@ int cz_thread_list(cz_thread_info_t *out, int max)
         strncpy(i->name, t->name, sizeof(i->name) - 1);
         i->state = t->state == T_READY ? 0 : t->state;
         i->prio = t->prio;
+        i->base_prio = t->base_prio;
+        i->pid = t->proc ? cz__proc_pid(t->proc) : 0;
         i->cpu_us = t->cpu_us + (t == current ? cz_time_us() - t->run_start : 0);
         i->stack_size = t->stack_size;
         i->timer_wakes = t->timer_wakes;
@@ -632,6 +741,45 @@ int cz_thread_list(cz_thread_info_t *out, int max)
     for (int k = 0; k < n && k < (int)CZ_ARRAY_SIZE(st); k++)
         out[k].stack_used_max = stack_used(st[k].stack, st[k].size);
     return n;
+}
+
+/* ---- processes (kernel/core/proc.c) ----------------------------------------------- */
+struct cz_proc *cz__thread_proc(cz_thread_t *t) { return t ? t->proc : NULL; }
+
+void cz__thread_set_proc(cz_thread_t *t, struct cz_proc *p)
+{
+    cz_irqflags_t f = cz_irq_save();
+    if (t && t->magic == THREAD_MAGIC && t->state != T_DEAD && t->proc != p) {
+        if (t->proc)
+            cz__proc_thread_moved_out(t->proc, t->cpu_us, t->timer_wakes);
+        t->proc = p;
+        if (p)
+            cz__proc_thread_added(p);
+    }
+    cz_irq_restore(f);
+}
+
+/* CPU time and timer wakeups of p's live threads. */
+void cz__sched_proc_usage(struct cz_proc *p, u64 *cpu_us, u32 *timer_wakes, int *threads)
+{
+    u64 cpu = 0;
+    u32 wakes = 0;
+    int n = 0;
+    cz_irqflags_t f = cz_irq_save();
+    u64 now = cz_time_us();
+    cz_list_t *pos;
+    cz_list_for_each(pos, &all_threads) {
+        cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
+        if (t->proc != p || t->state == T_DEAD)
+            continue;
+        cpu += t->cpu_us + (t == current ? now - t->run_start : 0);
+        wakes += t->timer_wakes;
+        n++;
+    }
+    cz_irq_restore(f);
+    *cpu_us = cpu;
+    *timer_wakes = wakes;
+    *threads = n;
 }
 
 /* ---- statistics ------------------------------------------------------------- */
@@ -677,7 +825,8 @@ void cz_sched_init(void)
     cz_list_init(&graveyard);
     extern u8 __stack_bottom[];
     boot_thread.magic = THREAD_MAGIC;
-    boot_thread.prio = CZ_PRIO_NORMAL;
+    boot_thread.prio = boot_thread.base_prio = CZ_PRIO_NORMAL;
+    cz_list_init(&boot_thread.owned);
     boot_thread.static_stack = true;
     boot_thread.stack = __stack_bottom + CZ_BOOT_STACK_OFF;
     boot_thread.stack_size = CZ_BOOT_STACK_SIZE;

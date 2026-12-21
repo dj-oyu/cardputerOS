@@ -68,11 +68,16 @@ Most useful commands (all of them: `help`):
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback` |
 | USB host, wired LAN | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps` (`ps -p`: processes), `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
+| Background jobs | `cmd &` (runs in the background, prints `[N] PID`), `jobs`, `kill [-INT\|-TERM\|-KILL] PID\|%N`, `wait [PID\|%N]`, `logs PID\|%N` (the job's output, last 16 KiB) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
-Syntax: `cmd; cmd && cmd || cmd`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
+Syntax: `cmd; cmd && cmd || cmd`, `cmd &`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
 `\` escapes and `#` comments.
+
+A background job has no input, keeps its output for `logs`, and keeps running after the SSH
+session or terminal that started it closes. It runs at low priority: it gets the CPU when the
+foreground app is idle.
 
 ## Python
 

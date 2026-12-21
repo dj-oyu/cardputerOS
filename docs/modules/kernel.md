@@ -9,7 +9,8 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/arch/boot.S`, `vectors.S` | EL2/EL3 -> EL1, vectors, IRQ entry (GP+FP saved on SP_EL1), `cz_arch_switch` |
 | `kernel/arch/mmu.c` | identity map (2 MiB blocks, page 0 unmapped), `cz_mmu_apply_layout()`, cache maintenance |
 | `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..." |
-| `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex, semaphore, join, stack canaries, stats |
+| `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex (priority inheritance), semaphore, join, stack canaries, stats, `cz_thread_set_prio` |
+| `kernel/core/proc.c` | processes (`include/cz/proc.h`): PID table, life cycle, signals, handles, atexit, tracked memory; `sched_priv.h` is its private interface to the scheduler |
 | `kernel/core/time.c` | generic timer (CNTV), exact tick<->us conversion, IRQ-safe software timers, wall clock (`cz_wallclock` seconds; `cz_wallclock_us` / `cz_wallclock_set_us` keep the sub-second part, for clocks that show seconds) |
 | `kernel/core/irq.c` | BCM2835/2836 interrupt controller, per-IRQ counters |
 | `kernel/core/console.c` | console UART (IRQ RX ring, buffered TX), PV console mirror, log ring, `cz_panic` |
@@ -49,6 +50,31 @@ remapped cacheable and added to the heap (2 MiB granularity).
   `cz_waitq_wait()` callers must mask IRQs around check+wait themselves (`cz_input_get`, sem,
   console and timers do).
 * Mutex: FIFO hand-off on unlock (no barging/starvation); unlock by a non-owner panics.
+* Priority inheritance (2026-12-21): a thread blocked in `cz_mutex_lock` raises the owner's
+  effective priority to its own, following the chain of owners that are themselves blocked on a
+  mutex (8 deep). Each thread keeps the list of mutexes it holds (`cz_mutex_t.owned_node`), so on
+  unlock its priority drops to the highest waiter of the mutexes it still holds, or to its base
+  priority; the new owner inherits the remaining waiters. Unlock still does not switch threads.
+  Why: `vfs_lock` is one global mutex held across SD I/O, and LOW threads (settings, diag, and
+  background jobs) take it; without inheritance a NORMAL thread that keeps the CPU blocks the HIGH
+  player behind a LOW lock holder (the self test measures 400 ms without, 18 ms with).
+  Semaphores and wait queues have no owner and no inheritance.
+* `cz_thread_set_prio(t, p)` sets the base priority (a ready thread moves queue);
+  `cz_thread_get_prio` returns the effective one; `cz_thread_info_t` has `base_prio` and `pid`.
+* A thread created by a thread of a process never gets a higher priority than its creator's base
+  priority: a command in a LOW background job that starts a NORMAL worker (MicroPython does) gets a
+  LOW one. Threads of the kernel (PID 0) keep the priority they ask for.
+* `cz_should_yield()` is true when a thread of a higher priority than the caller is ready (an
+  interrupt woke it). It is cheap (no IRQ masking) and meant for loops that run long without
+  blocking: the MicroPython VM hook calls it every 64 bytecodes and yields at once, instead of after
+  its 5 ms slice.
+* Processes (`kernel/core/proc.c`, design in docs/MULTITASKING.md): a thread created by a thread of
+  a process belongs to that process; `cz_proc_spawn` starts one with its own main thread. When main
+  returns, the others get CZ_SIGKILL and are waited for, then atexit functions, handles and tracked
+  memory (`cz_proc_malloc`, 48-byte header) are released on the main thread. Signals are flags plus
+  a wake (`cz_proc_sleep_ms`, notify semaphore); nothing is destroyed by force: a process that
+  ignores KILL for 5 s is shown as unresponsive. Zombies are kept until `cz_proc_wait` (16 at most;
+  `CZ_PROC_F_AUTOREAP` keeps none). 32 processes, 64 handles each.
   `cz_sem_wait`: one masked loop, re-checks the count after a timeout, us precision.
 * Exit/join: exited threads' stacks are freed by the next thread that runs; their TCBs stay in a
   32-entry graveyard so a late `cz_thread_join(t)` cannot match a new thread reusing the allocation
@@ -129,7 +155,11 @@ create/exit/join (+ batch, late join after reuse, leak check), 4-thread mutex co
 yields inside the critical section, recursion/trylock, sem timeouts/counts, `cz_wait_event`,
 64 timers (cancel, re-arm, lateness), 200 system-timer IRQ -> semaphore wakeups, 30000-op heap
 stress (malloc/memalign/realloc/free with pattern checks + `cz_heap_check`), DMA pool, allocator
-benchmark, statistics/layout, 1 s idle measurement. Variants: canary trip (`stack overflow in
+benchmark, statistics/layout, 1 s idle measurement, priority inheritance (LOW holder + NORMAL
+spinner + HIGH waiter: HIGH must get the mutex in < 100 ms; a 3-thread chain must boost the LOW
+holder to HIGH; set/get prio), processes (240 spawn/kill/wait with a helper thread, 2 handles,
+atexit and leaked tracked memory: all released, heap unchanged over the last 200; mem_limit;
+`cz_proc_exit` from a second thread; zombie cap; AUTOREAP). Variants: canary trip (`stack overflow in
 thread 'canary'` + panic screen PNG), deliberate panic (PV state PANIC + PNG), console (22 KB TX
 burst with an emulated 8-byte FIFO: TX-IRQ drain + blocked writer, all 400 lines in order; RX via
 czrun `serial`). The isolated variants `--skip` all non-kernel modules so other agents' work in

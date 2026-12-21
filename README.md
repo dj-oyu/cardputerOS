@@ -48,7 +48,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
 | SSH | SSH server (ed25519 public key and password login) and SSH client (app and `ssh` command) | ✅ server |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
-| Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB | ✅ |
+| Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB. Background jobs (`cmd &`, `jobs`, `kill`, `logs`) that outlive the session | ✅ |
 | SD card | FAT32 with long and Japanese file names. Settings are saved to `/system/settings.ini` | ✅ |
 | Power saving | Over 99 % of idle time is spent in WFI. 600 MHz when idle; the display dims after 20 s and turns off after 60 s, and any key wakes it | ✅ 0.2 idle wakeups/s (current not measured yet) |
 | USB updates | Connected to a PC, the SD card becomes the USB drive `CARDPUTER`; copy an update file (`.czu`) to it to update. Two slots (A/B) and a trial boot (tryboot): if the new version does not start, the old one comes back by itself | ✅ over the USB serial console (USB-drive path not checked yet) |

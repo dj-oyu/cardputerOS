@@ -330,12 +330,27 @@ static void test_parse(void)
     CHECK(seps[0] == SH_SEP_SEQ && seps[1] == SH_SEP_AND && seps[2] == SH_SEP_OR && seps[3] == SH_SEP_SEQ);
     p = "   ";
     CHECK(sh_parse_next(&p, &c, store, sizeof(store), lookup, NULL, &err) == 0);
+    /* background: & ends one command; && still means "and" */
+    p = "sleep 1 & echo a&&echo b &";
+    n = 0;
+    while (sh_parse_next(&p, &c, store, sizeof(store), lookup, NULL, &err) == 1 && n < 8)
+        seps[n++] = c.sep;
+    CHECK(n == 3);
+    CHECK(seps[0] == SH_SEP_BG && seps[1] == SH_SEP_AND && seps[2] == SH_SEP_BG);
+    CHECK(parse1("A=1 cmd x>f &", &c, &err) == 1);
+    CHECK(c.sep == SH_SEP_BG && c.nassign == 1 && c.argc == 3 && c.redir == SH_REDIR_TRUNC);
+    CHECK_STR(c.redir_path, "f");
+    CHECK(parse1("echo 'a & b' a\\&b", &c, &err) == 1);
+    CHECK(c.argc == 3 && c.sep == SH_SEP_END);
+    CHECK_STR(c.argv[1], "a & b");
+    CHECK_STR(c.argv[2], "a&b");
 
     /* errors */
     CHECK(parse1("echo \"abc", &c, &err) == -1 && err);
     CHECK(parse1("echo 'abc", &c, &err) == -1);
     CHECK(parse1("ls | more", &c, &err) == -1 && strstr(err, "pipe"));
-    CHECK(parse1("sleep 1 &", &c, &err) == -1);
+    CHECK(parse1("&", &c, &err) == -1 && strstr(err, "&"));
+    CHECK(parse1(" & echo x", &c, &err) == -1);
     CHECK(parse1("cat < f", &c, &err) == -1);
     CHECK(parse1("echo >", &c, &err) == -1);
     CHECK(parse1("> f", &c, &err) == -1);
