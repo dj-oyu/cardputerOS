@@ -47,6 +47,7 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `include/cz/` | public headers: the contracts between modules |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU and camera |
 | `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `freetype.py`, … |
+| `.github/workflows/build.yml` | CI: the kernel (`--strict`, no warnings) and the release SD card for every push and pull request; tags `v*` become releases |
 | `tests/host/<module>/run.sh` | host unit tests (macOS clang, ASan/UBSan) |
 | `tests/integration/` | QEMU integration tests (`run_all.py`) |
 | `tests/hwmode/` | real-hardware driver paths under plain QEMU |
@@ -118,6 +119,8 @@ python3 tools/mkimage.py --emu -B build/<task> --keep # replace only kernel8.img
   New `.c` files in an existing module are picked up automatically.
 * **Toolchain.** `aarch64-elf-gcc` with `-nostdinc`: there is no newlib, no POSIX threads and no BSD
   sockets beyond `include/cz/net.h`.
+* **CI.** GitHub Actions builds with the Arm GNU Toolchain (`aarch64-none-elf`, GCC 15.2, see
+  docs/BUILD.md) and fails on any compiler warning, so code must also be warning-free there.
 
 ## Test
 

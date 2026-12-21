@@ -13,6 +13,12 @@ Build the release first:
 make release          # -> build/release/  (downloads the firmware on first use)
 ```
 
+Or download the same files: GitHub Actions builds them for every push to `main` (Actions > build, the
+run's artifact `cardputeros-<date>-<commit>`), and a tag `v*` publishes them as a release. There the
+image is compressed (`cardputeros-<ver>-<date>-sd.img.xz`); `SHA256SUMS` lists the image before and
+after compression. Raspberry Pi Imager and balenaEtcher write the `.img.xz` as it is; for `dd`, unpack
+it first with `xz -d`. The run also keeps `kernel8.img` and `kernel8.elf` (for `tools/symbolize.py`).
+
 ## Method A — flash the image (simplest)
 
 `build/release/cardputeros-<ver>-<date>-sd.img` is a complete 256 MiB card image (MBR + FAT32).

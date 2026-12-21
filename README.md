@@ -99,6 +99,11 @@ make release         # -> build/release/ (sdcard/ folder, zip, flashable .img)
 - **Option B**: copy the contents of `sdcard/` to a FAT32-formatted card. This way the whole card is
   usable.
 
+Or skip the build: GitHub Actions builds the same files for every push to `main` (the run's artifact
+`cardputeros-<date>-<commit>`, under Actions > build), and a tag `v*` publishes them as a release.
+There the image is compressed, `cardputeros-*-sd.img.xz`: Raspberry Pi Imager and balenaEtcher
+take it as it is, for `dd` unpack it with `xz -d` first.
+
 Details are in [docs/FLASHING.md](docs/FLASHING.md). The SSH password starts as `cardputer`: change it with
 `set ssh.password` or in Settings > SSH server.
 

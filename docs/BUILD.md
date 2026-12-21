@@ -14,6 +14,10 @@
 Firmware blobs (Raspberry Pi boot firmware, WiFi/Bluetooth firmware) are **downloaded**, not stored
 in the repository: `python3 tools/fetch_firmware.py` (needs internet once; cached in `tools/cache/`).
 
+On Linux the Arm GNU Toolchain for bare-metal AArch64 also works, as in CI (below): unpack
+`arm-gnu-toolchain-<ver>-x86_64-aarch64-none-elf.tar.xz` from developer.arm.com, put its `bin/` on
+`PATH` and build with `CROSS=aarch64-none-elf-`.
+
 ## Build the kernel
 
 ```sh
@@ -72,6 +76,26 @@ python3 tools/qa.py   # full QA round; regenerates docs/STATUS.md
 
 Test artifacts (screenshots of the launcher and every app, captured audio, guest logs,
 `results.md`) are written to `build/test-artifacts/`.
+
+## Continuous integration
+
+`.github/workflows/build.yml` runs on every push to `main`, every pull request and on demand
+(Actions > build > Run workflow), on `ubuntu-24.04`:
+
+1. the Arm GNU Toolchain `aarch64-none-elf`, pinned by version and SHA-256 (`ARM_GNU`,
+   `ARM_GNU_SHA256` at the top of the workflow; the download is cached), mtools, flac and lame;
+2. `tools/fetch_firmware.py` (cached by the hash of the script);
+3. `tools/build.py --strict`; the job also fails on any `warning:` in the build output;
+4. `tools/mkimage.py --release`, then the image is compressed with xz.
+
+The artifact `cardputeros-<date>-<commit>` holds `cardputeros-<ver>-<date>-sdcard.zip`,
+`cardputeros-<ver>-<date>-sd.img.xz`, `cardputeros-<ver>-update.czu`, `kernel8.img`,
+`kernel8.elf` and `SHA256SUMS`. A pushed tag `v*` (e.g. `git tag v0.2 && git push origin v0.2`)
+also makes a GitHub release with these files and generated notes.
+
+To move to a newer toolchain, change `ARM_GNU` and `ARM_GNU_SHA256` (the `.sha256asc` file next to
+the tarball on developer.arm.com) and check that the build still has no warnings. CI runs no tests:
+QEMU and the host suites stay local (see Tests).
 
 ## Clean
 

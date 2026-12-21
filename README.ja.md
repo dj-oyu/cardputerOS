@@ -98,6 +98,11 @@ make release         # → build/release/（sdcard/ フォルダ・zip・書き�
 - **方法 A**: `cardputeros-*-sd.img` を Raspberry Pi Imager / balenaEtcher / `dd` で書き込む
 - **方法 B**: FAT32 でフォーマットした SD カードに `sdcard/` の中身をコピーする（カードの容量を全部使えます）
 
+自分でビルドしなくても構いません。`main` への push ごとに GitHub Actions が同じファイルを作ります
+（Actions > build の実行結果の artifact `cardputeros-<日付>-<コミット>`）。タグ `v*` を push すると
+リリースとして公開されます。そこでのイメージは圧縮した `cardputeros-*-sd.img.xz` です。
+Raspberry Pi Imager と balenaEtcher はそのまま書き込めます。`dd` で書くときは先に `xz -d` で展開してください。
+
 詳しくは [docs/FLASHING.md](docs/FLASHING.md)。SSH のパスワードは最初 `cardputer` なので、
 `set ssh.password` か設定 > SSH server で変えてください。
 
