@@ -50,6 +50,7 @@ Settings (`/sd/system/settings.ini`):
 | `wifi.mpc` | 1 | firmware `mpc`: radio off while not associated (HW) |
 | `wifi.nudge` | 1 | write a harmless request when an ioctl answer is late (see "Requests left queued"), 0 = off (HW) |
 | `wifi.ampdu_tx` | 0 | 1 = A-MPDU (802.11n aggregation) on send. The 43439 firmware then stops sending under many small frames; see "Sending stalls" (HW) |
+| `wifi.btc_mode` | 1 | firmware `btc_mode`: share the antenna with Bluetooth. The 43439's NVRAM file says 0, and A2DP then stutters at times while WiFi is connected (HW run 39) |
 
 API for other modules: `include/cz/wireless.h` (scan/connect/status/saved networks/autoconnect)
 and `include/cz/wifi_manager.h` (status bar: `cz_wifi_status_cached()` never blocks,

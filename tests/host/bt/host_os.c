@@ -10,7 +10,7 @@
 #include "host_os.h"
 
 int host_verbose;
-static u64 vnow = 1000;
+static u64 vnow = 1000, stall_end;
 
 /* ---- transport: straight into the simulator ---------------------------------- */
 static bt_h4_rx_t hrx;
@@ -56,7 +56,8 @@ int bt_os_wait(int timeout_ms)
         return 0;
     int step = (timeout_ms < 0 || timeout_ms > 5) ? 5 : (timeout_ms > 0 ? timeout_ms : 1);
     vnow += (u64)step;
-    bt_sim_tick(vnow);
+    if (vnow >= stall_end)
+        bt_sim_tick(vnow);
     return 0;
 }
 
@@ -68,6 +69,7 @@ void bt_os_sleep(u32 ms)
 }
 
 void host_advance(u32 ms) { bt_os_sleep(ms); }
+void host_stall(u32 ms) { stall_end = vnow + ms; }
 void bt_os_wake(void) {}
 int  bt_os_rx_start(void) { return 0; }
 void bt_os_rx_stop(void) {}

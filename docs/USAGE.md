@@ -39,7 +39,7 @@ type a letter to jump to the next entry starting with it.
 
 | App | What it does |
 |---|---|
-| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair), Sound (volume), Keyboard (repeat delay/rate, key click, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), Storage, Software update (new versions and apps from the internet, see [Online updates and apps](#online-updates-and-apps)), About |
+| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair, audio output), Sound (volume, output: speaker or Bluetooth headphones), Keyboard (repeat delay/rate, key click, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), Storage, Software update (new versions and apps from the internet, see [Online updates and apps](#online-updates-and-apps)), About |
 | **System** | CPU load and clock, temperature, memory, battery voltage, uptime and a live thread list (`S` changes the sort order) |
 | **Files** | Browse the SD card; Enter opens a folder, plays audio files and playlists or shows text files of any size (H = hex view). A selected name too long for the row scrolls. Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
 | **Music** | Plays MP3, FLAC, Ogg Vorbis, Opus, AAC (`.m4a`, `.aac`) and WAV from `/sd/music` (sub-folders included) and `.m3u` playlists: track list, *Play all*, now-playing screen with the cover picture, progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
@@ -94,7 +94,7 @@ Most useful commands (all of them: `help`):
 | Files | `ls [-l] [-h]`, `cd`, `pwd`, `cat`, `head [-n N]`, `tail [-n N]`, `grep [-ivnclqF] [-e PAT]`, `sort [-nruf]`, `wc [-lwc]`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
 | Music | `play [file\|dir\|list.m3u]`, `pause`, `stop`, `next`, `prev`, `np`, `queue` / `queue save FILE.m3u8`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
 | WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `wifi restart`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `mdns` (the `.local` name), `wget [-k] URL [-O FILE]`, `curl [-k] [-i\|-I] URL [-o FILE]` (HTTP and HTTPS), `tls HOST[:PORT]` (handshake test), `tls ca` (trusted certificates) |
-| Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt name`, `bt discoverable` |
+| Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt audio <dev>\|off`, `bt name`, `bt discoverable` |
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen`; from a computer: `ssh`, `sftp`, `scp` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback`; online: `update online`, `update fetch [--apply]`, `pkg [list\|install ID\|remove ID\|upgrade]` |
@@ -341,6 +341,9 @@ guest's port 22 is forwarded to `127.0.0.1:2222`.
 ## Music
 
 Copy `.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac` or `.wav` files into `music/` on the SD card.
+For Bluetooth headphones, put them in pairing mode and choose Settings > Sound > Output > *Find Bluetooth
+audio...*; once paired, they are listed in that menu (shell: `bt audio <name>`, `bt audio off`).
+
 Open the Music app, or in the shell `play /sd/music/01-arpeggio.wav`. Headphones mute the speaker
 automatically. Fn + Q/W/E control playback from any app; the display may sleep while music keeps
 playing.

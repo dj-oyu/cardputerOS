@@ -7,12 +7,13 @@
 #include <string.h>
 #include <stdio.h>
 
-enum { R_POWER = 1, R_NAME, R_VISIBLE, R_ADDR, R_SCAN, R_PAIRED, R_AUDIO, R_NA, R_H_DEV, R_DEV = 100 };
+enum { R_POWER = 1, R_NAME, R_VISIBLE, R_ADDR, R_SCAN, R_PAIRED, R_AUDIO, R_NA, R_HIDDEN, R_DEV = 100 };
 
 #define MAX_DEVS 24
 
 static cz_bt_device_t devs[MAX_DEVS];      /* scan results */
-static int ndevs, scan_err;
+static int ndevs, scan_err, nhidden;       /* nhidden: nameless LE devices left out */
+static bool picking;                       /* scanning for an audio output */
 static cz_bt_device_t known[MAX_DEVS];     /* paired + recently seen (stack cache) */
 static int nknown;
 
@@ -41,6 +42,11 @@ static const char *dev_label(const cz_bt_device_t *d, char *buf)
         return d->name;
     addr_str(d->addr, buf);
     return buf;
+}
+
+static bool is_audio(const cz_bt_device_t *d)
+{
+    return ((d->cod >> 8) & 0x1F) == 0x04;     /* major class audio / video */
 }
 
 /* Icon from the BR/EDR class of device, or the LE appearance. */
@@ -144,13 +150,48 @@ static int pair_handler(int kind, const u8 addr[6], u32 passkey)
     return ours ? 1 : 0;
 }
 
-/* Action menu for one device (scan result or cache entry). */
-static void device_menu(const cz_bt_device_t *d)
+/* Run job_op on one device behind a progress box and report the result. */
+static bool device_op(const cz_bt_device_t *d, int op)
+{
+    char a[18];
+    static const char *const msgs[] = { "Pairing with %s...", "Connecting to %s...", "Audio to %s...",
+                                        "Disconnecting %s...", "Forgetting %s..." };
+    static const int expect[] = { 6000, 3000, 4000, 500, 300 };
+    snprintf(job_name, sizeof job_name, "%s", dev_label(d, a));
+    snprintf(job_msg, sizeof job_msg, msgs[op], job_name);
+    memcpy(job_addr, d->addr, 6);
+    job_op = op;
+    bool hook = op == OP_PAIR && AK_HAVE(cz_bt_set_pairing_handler);
+    if (hook)
+        cz_bt_set_pairing_handler(pair_handler);
+    int r = ak_job_run("Bluetooth", job_msg, dev_job, NULL, expect[op]);
+    if (hook)
+        cz_bt_set_pairing_handler(NULL);
+    if (r >= 0) {
+        static const char *const ok[] = { "Paired", "Connected", "Audio output connected", "Disconnected",
+                                          "Device forgotten" };
+        ak_toast(ok[op]);
+        return true;
+    }
+    char text[128];
+    snprintf(text, sizeof text, "%s failed: %s (%d).", op == OP_PAIR ? "Pairing" : "Operation", bt_err(r), r);
+    ak_message("Bluetooth", text);
+    return false;
+}
+
+/* Action menu for one device (scan result or cache entry).  Returns true when
+ * the device became the audio output. */
+static bool device_menu(const cz_bt_device_t *d)
 {
     char a[18];
     const char *name = dev_label(d, a);
     const char *items[5];
     int ops[5], n = 0;
+    bool can_audio = !(AK_HAVE(cz_bt_audio_active) && cz_bt_audio_active() && d->connected);
+    if (can_audio && is_audio(d)) {              /* what headphones are for: first */
+        items[n] = "Use as audio output";
+        ops[n++] = OP_AUDIO;
+    }
     if (!d->paired) {
         items[n] = "Pair";
         ops[n++] = OP_PAIR;
@@ -159,7 +200,7 @@ static void device_menu(const cz_bt_device_t *d)
         items[n] = "Connect";
         ops[n++] = OP_CONNECT;
     }
-    if (!(AK_HAVE(cz_bt_audio_active) && cz_bt_audio_active() && d->connected)) {
+    if (can_audio && !d->cod && !d->le) {        /* class not known: let the user try */
         items[n] = "Use as audio output";
         ops[n++] = OP_AUDIO;
     }
@@ -173,36 +214,14 @@ static void device_menu(const cz_bt_device_t *d)
     }
     int c = ak_menu(name, items, n, 0);
     if (c < 0 || cz_ui_should_quit())
-        return;
+        return false;
     if (ops[c] == OP_FORGET) {
         char q[96];
         snprintf(q, sizeof q, "Forget %s?", name);
         if (!ak_confirm("Bluetooth", q))
-            return;
+            return false;
     }
-    static const char *const msgs[] = { "Pairing with %s...", "Connecting to %s...", "Audio to %s...",
-                                        "Disconnecting %s...", "Forgetting %s..." };
-    static const int expect[] = { 6000, 3000, 4000, 500, 300 };
-    snprintf(job_name, sizeof job_name, "%s", name);
-    snprintf(job_msg, sizeof job_msg, msgs[ops[c]], job_name);
-    memcpy(job_addr, d->addr, 6);
-    job_op = ops[c];
-    bool hook = ops[c] == OP_PAIR && AK_HAVE(cz_bt_set_pairing_handler);
-    if (hook)
-        cz_bt_set_pairing_handler(pair_handler);
-    int r = ak_job_run("Bluetooth", job_msg, dev_job, NULL, expect[ops[c]]);
-    if (hook)
-        cz_bt_set_pairing_handler(NULL);
-    if (r >= 0) {
-        static const char *const ok[] = { "Paired", "Connected", "Audio output connected", "Disconnected",
-                                          "Device forgotten" };
-        ak_toast(ok[ops[c]]);
-    } else {
-        char text[128];
-        snprintf(text, sizeof text, "%s failed: %s (%d).", ops[c] == OP_PAIR ? "Pairing" : "Operation",
-                 bt_err(r), r);
-        ak_message("Bluetooth", text);
-    }
+    return device_op(d, ops[c]) && ops[c] == OP_AUDIO;
 }
 
 /* ----------------------------------------------------------- scan page --- */
@@ -221,15 +240,32 @@ static void scan_build(ak_page_t *p)
         else if (devs[i].le)
             ak_row_value(r, "LE");
     }
+    if (nhidden && ndevs) {
+        ak_row_t *r = ak_row_add(p, AK_ROW_INFO, R_HIDDEN, "Nameless devices");
+        ak_row_value(r, "%d hidden", nhidden);
+    }
     p->empty_text = scan_err < 0 ? "Scan failed" : "No devices found";
+}
+
+/* Audio devices first, then the strongest. */
+static bool before(const cz_bt_device_t *a, const cz_bt_device_t *b)
+{
+    return is_audio(a) != is_audio(b) ? is_audio(a) : a->rssi > b->rssi;
 }
 
 static void do_scan(ak_page_t *p)
 {
     ndevs = 0;
     scan_err = ak_job_run("Bluetooth", "Searching for devices...", scan_job, NULL, 8000);
-    for (int i = 1; i < ndevs; i++)               /* strongest first */
-        for (int j = i; j > 0 && devs[j].rssi > devs[j - 1].rssi; j--) {
+    /* LE beacons without a name (a dozen in any room) only bury the rest */
+    int k = 0;
+    for (int i = 0; i < ndevs; i++)
+        if (!devs[i].le || devs[i].name[0] || devs[i].paired)
+            devs[k++] = devs[i];
+    nhidden = ndevs - k;
+    ndevs = k;
+    for (int i = 1; i < ndevs; i++)
+        for (int j = i; j > 0 && before(&devs[j], &devs[j - 1]); j--) {
             cz_bt_device_t t = devs[j];
             devs[j] = devs[j - 1];
             devs[j - 1] = t;
@@ -248,7 +284,8 @@ static int scan_enter(ak_page_t *p, ak_row_t *r)
                 d.connected = di.d.connected;
             }
         }
-        device_menu(&d);
+        if (device_menu(&d) && picking)
+            return AK_BACK;                      /* chosen: back to where the user came from */
         /* reflect the new state in the list */
         if (AK_HAVE(cz_bt_device_info)) {
             cz_bt_devinfo_t di;
@@ -312,6 +349,93 @@ static ak_page_t paired_page = {
     .on_enter = paired_enter,
 };
 
+/* -------------------------------------------------------- audio output --- */
+static bool audio_active(void)
+{
+    return AK_HAVE(cz_bt_audio_active) && cz_bt_audio_active();
+}
+
+static const char *local_output(void)
+{
+    return cz_audio_headphones() ? "Headphones" : "Speaker";
+}
+
+void st_audio_output_name(char *out, size_t n)
+{
+    if (!audio_active()) {
+        snprintf(out, n, "%s", local_output());
+        return;
+    }
+    load_known();
+    for (int i = 0; i < nknown; i++)
+        if (known[i].connected && is_audio(&known[i])) {
+            char a[18];
+            ak_fit(out, n, dev_label(&known[i], a), 20);
+            return;
+        }
+    snprintf(out, n, "Bluetooth");
+}
+
+static bool power_on(void)
+{
+    if (bt_state() != CZ_BT_OFF)
+        return true;
+    if (ak_job_run("Bluetooth", "Turning Bluetooth on...", power_job, (void *)1, 1500) >= 0)
+        return true;
+    ak_message("Bluetooth", "Could not turn Bluetooth on.");
+    return false;
+}
+
+int st_audio_output_pick(void)
+{
+    enum { MAX_OUT = 8 };
+    static cz_bt_device_t out[MAX_OUT];          /* paired audio devices */
+    static char labels[MAX_OUT][32];
+    const char *items[MAX_OUT + 2];
+    int nout = 0, n = 0, cur = 0;
+    bool active = audio_active();
+    if (!have_bt() || !AK_HAVE(cz_bt_audio_connect)) {
+        ak_toast("Bluetooth is not available");
+        return AK_STAY;
+    }
+    items[n++] = active ? "Speaker / wired" : local_output();
+    load_known();
+    for (int i = 0; i < nknown && nout < MAX_OUT; i++) {
+        if (!known[i].paired || !is_audio(&known[i]))
+            continue;
+        char a[18];
+        out[nout] = known[i];
+        ak_fit(labels[nout], sizeof labels[0], dev_label(&known[i], a), 28);
+        if (active && known[i].connected)
+            cur = n;
+        items[n++] = labels[nout++];
+    }
+    items[n++] = "Find Bluetooth audio...";
+    int c = ak_menu("Audio output", items, n, cur);
+    if (cz_ui_should_quit())
+        return AK_QUIT;
+    if (c < 0 || (c == cur && c <= nout))
+        return AK_STAY;
+    if (c == 0) {
+        if (AK_HAVE(cz_bt_audio_disconnect))
+            cz_bt_audio_disconnect();
+    } else if (power_on()) {
+        if (c <= nout) {
+            device_op(&out[c - 1], OP_AUDIO);
+        } else {
+            do_scan(&scan_page);
+            if (!cz_ui_should_quit()) {
+                picking = true;
+                int r = ak_page_run(&scan_page);
+                picking = false;
+                if (r == AK_QUIT)
+                    return AK_QUIT;
+            }
+        }
+    }
+    return cz_ui_should_quit() ? AK_QUIT : AK_STAY;
+}
+
 /* ----------------------------------------------------------- main page --- */
 static void build(ak_page_t *p)
 {
@@ -329,6 +453,11 @@ static void build(ak_page_t *p)
         p->hint = ST_HINT_LIST;
         return;
     }
+    r = ak_row_add(p, AK_ROW_NAV, R_AUDIO, "Audio output");
+    st_audio_output_name(r->value, sizeof r->value);
+    ak_row_add(p, AK_ROW_NAV, R_SCAN, "Scan for devices");
+    r = ak_row_add(p, AK_ROW_NAV, R_PAIRED, "Paired devices");
+    ak_row_value(r, "%d", paired_count());
     r = ak_row_add(p, AK_ROW_ACTION, R_NAME, "Device name");
     local_name(r->value, sizeof r->value);
     r = ak_row_add(p, AK_ROW_TOGGLE, R_VISIBLE, "Visible to others");
@@ -338,13 +467,6 @@ static void build(ak_page_t *p)
     if (AK_HAVE(cz_bt_local_addr) && cz_bt_local_addr(a) >= 0) {
         r = ak_row_add(p, AK_ROW_INFO, R_ADDR, "Address");
         addr_str(a, r->value);
-    }
-    ak_row_add(p, AK_ROW_NAV, R_SCAN, "Scan for devices");
-    r = ak_row_add(p, AK_ROW_NAV, R_PAIRED, "Paired devices");
-    ak_row_value(r, "%d", paired_count());
-    if (AK_HAVE(cz_bt_audio_active) && cz_bt_audio_active()) {
-        r = ak_row_add(p, AK_ROW_ACTION, R_AUDIO, "Audio output");
-        ak_row_value(r, "Bluetooth");
     }
 }
 
@@ -390,8 +512,7 @@ static int enter(ak_page_t *p, ak_row_t *r)
     } else if (r->id == R_PAIRED) {
         res = ak_page_run(&paired_page);
     } else if (r->id == R_AUDIO) {
-        if (ak_confirm("Bluetooth", "Stop sending audio to the Bluetooth device?") && AK_HAVE(cz_bt_audio_disconnect))
-            cz_bt_audio_disconnect();
+        res = st_audio_output_pick();
     }
     return res == AK_QUIT || cz_ui_should_quit() ? AK_QUIT : AK_STAY;
 }

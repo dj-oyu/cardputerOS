@@ -14,6 +14,10 @@ int  st_wifi_run(void);
 void st_wifi_summary(char *out, size_t n);
 int  st_bt_run(void);
 void st_bt_summary(char *out, size_t n);
+/* Audio output, shared by the Bluetooth and Sound pages: the current one's
+ * name, and the menu that changes it (AK_STAY / AK_QUIT). */
+void st_audio_output_name(char *out, size_t n);
+int  st_audio_output_pick(void);
 int  st_keyboard_run(void);
 void st_keyboard_summary(char *out, size_t n);
 int  st_term_run(void);

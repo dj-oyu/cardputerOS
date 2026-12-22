@@ -65,6 +65,7 @@ typedef struct cz_audio_ops {
     /* optional (NULL -> -CZ_ENOSYS): */
     int  (*flush)(void);                 /* drop all queued frames now */
     int  (*pause)(bool pause);           /* hold / resume output, keep queued frames */
+    u32  (*underruns)(void);             /* times the output ran dry, since boot */
 } cz_audio_ops_t;
 void cz_audio_register_backend(const cz_audio_ops_t *ops);
 int  cz_audio_open(u32 sample_rate, int channels);

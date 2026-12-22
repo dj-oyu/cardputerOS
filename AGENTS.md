@@ -20,7 +20,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * boot, LCD, keyboard, SD (IRQ + DMA), RTC and the battery gauge;
   * WAV/MP3/Opus/AAC playback, playlists and cover art;
   * WiFi WPA2/WPA3 with DHCP/SNTP and mDNS, the SSH server with SFTP/scp, TLS (HTTPS downloads), and BT
-    on/scan;
+    on/scan/pairing and A2DP earbuds (one model), with WiFi connected;
   * the panic restart (watchdog) and boot entropy from the firmware DTB;
   * the USB serial console, USB and SSH updates (tryboot), `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
@@ -29,8 +29,8 @@ It runs in two places, and `cz_platform()` tells them apart:
   * a USB mouse (a full-speed receiver behind the hub) and the HDMI desktop (through a capture device).
 
   The following have not:
-  * the USB drive (mass storage) mode and A2DP headphones;
-  * an online update from a real GitHub release (none published yet), and whether the key click is audible;
+  * the USB drive (mass storage) mode;
+  * an online update from a real GitHub release (none published yet);
   * USB keyboards (emulator only so far);
   * the compass while tilted, and the camera outdoors or under other lamps;
   * standby current.

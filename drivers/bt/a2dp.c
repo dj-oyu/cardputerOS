@@ -65,6 +65,7 @@ static struct {
     u64  t0, sent;                /* pacing: stream start, samples sent */
     u64  idle_since;
     u32  packets;
+    u32  underruns;               /* the link fell behind real time, since boot */
 } a2;
 
 /* ============================ signalling ===================================== */
@@ -263,6 +264,12 @@ static void pkt_begin(void)
     a2.pkt_frames = 0;
 }
 
+/* ms of audio sent ahead of real time; negative: the headphones ran dry */
+static i64 lead_ms(void)
+{
+    return (i64)(a2.sent * 1000u / bt_sbc_rate(&a2.sbc)) - (i64)(bt_os_ms() - a2.t0);
+}
+
 static void pace(void)
 {
     u32 rate = bt_sbc_rate(&a2.sbc);
@@ -270,7 +277,7 @@ static void pace(void)
     if (!a2.t0)
         a2.t0 = now;
     u64 sent_ms = a2.sent * 1000u / rate;
-    i64 ahead = (i64)sent_ms - (i64)(now - a2.t0);
+    i64 ahead = lead_ms();
     if (ahead < -300) {                      /* writer stalled (pause): restart the clock */
         a2.t0 = now - sent_ms;
         ahead = 0;
@@ -291,7 +298,12 @@ static int pkt_send(void)
     if (a2.state != ST_STREAMING || !m)
         return -CZ_ENOTCONN;
     a2.pkt[12] = (u8)a2.pkt_frames;
+    /* In time before the send, late after it: the link did not take the audio
+     * fast enough.  (Late before it is a writer that paused, no underrun.) */
+    bool in_time = a2.t0 && lead_ms() >= 0;
     int r = bt_l2cap_send(m, a2.pkt, (size_t)a2.pkt_len);
+    if (in_time && lead_ms() < 0)
+        a2.underruns++;
     a2.seq++;
     a2.ts += (u32)a2.pkt_frames * FRAME_SAMPLES;
     a2.sent += (u64)a2.pkt_frames * FRAME_SAMPLES;
@@ -404,6 +416,7 @@ static void bt_aud_set_volume(int pct)
 }
 
 static bool bt_aud_headphones(void) { return true; }
+static u32  bt_aud_underruns(void) { return a2.underruns; }
 
 static const cz_audio_ops_t bt_audio_ops = {
     .name = "bt-a2dp",
@@ -413,6 +426,7 @@ static const cz_audio_ops_t bt_audio_ops = {
     .close = bt_aud_close,
     .set_volume = bt_aud_set_volume,
     .headphones = bt_aud_headphones,
+    .underruns = bt_aud_underruns,
 };
 
 static void sink_apply(void)

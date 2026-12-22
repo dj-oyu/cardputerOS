@@ -15,7 +15,8 @@
  * Hardware driver only: wifi.wl_on_gpio=41, wifi.sdio_mhz=25, wifi.country,
  *   wifi.fw_dir=/sd/firmware/brcm, wifi.fw_name, wifi.poll_ms,
  *   wifi.ampdu_tx=0 (1: A-MPDU on send; the 43439 firmware then stalls
- *   under many small frames, see drivers/wifi/cyw43/cyw43.c fw_init).
+ *   under many small frames, see drivers/wifi/cyw43/cyw43.c fw_init),
+ *   wifi.btc_mode=1 (share the antenna with Bluetooth; 0: A2DP stutters).
  */
 #pragma once
 #include <cz/wireless.h>

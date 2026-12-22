@@ -46,7 +46,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続。`cardputer.local` の名前で見つかります（mDNS） | ✅ |
 | HTTPS | TLS 1.2（BearSSL）。カードにある Mozilla のルート証明書の一覧で証明書を確かめます。`wget`・`curl`・`tls` | ✅ WiFi で約 700 KiB/s |
 | 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
-| Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング、A2DP ヘッドホンへの音声出力 | ✅ 検索まで |
+| Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング、A2DP ヘッドホンへの音声出力 | ✅ 検索、ペアリング、A2DP |
 | SSH | SSH サーバー（ed25519 公開鍵・パスワード認証、SFTP・scp）と SSH クライアント（アプリ・`ssh` コマンド） | ✅ サーバー、SFTP・scp |
 | Python | Python 3（MicroPython 1.29）の REPL とスクリプト。`/sd` のファイル、`json` `re` `hashlib` `asyncio` など | ✅ |
 | シェル | 80 以上のコマンド（`ls cat cp grep sort play wifi bt ping top dmesg set/get ...`）。パイプ、`<` / `>`、ワイルドカード。シリアル・ターミナルアプリ（日本語も表示）・SSH・USB で共通 | ✅ |

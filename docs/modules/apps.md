@@ -77,11 +77,14 @@ Each key goes through the API of the module that owns it, and the change applies
   `cz_bt_unpair`, and `bt.paired` is owned by bt. Power is `cz_bt_power` (saves `bt.enabled`)
   and the name is `cz_bt_set_name` (saves `bt.name`). Visibility is
   `cz_bt_set_discoverable`, which times out after `bt.discoverable_s`. Device actions are
-  pair, connect, use as audio output (A2DP), disconnect and forget. While Settings is pairing,
+  use as audio output (A2DP; first in the menu of an audio device), pair, connect, disconnect and
+  forget. A scan lists audio devices first, then by signal; LE devices without a name are only counted.
+  *Audio output* (`st_audio_output_pick`, shared with Sound > *Output*) offers the local output, the
+  paired audio devices and *Find Bluetooth audio...*, and turns Bluetooth on when needed. While Settings is pairing,
   the passkey or comparison code appears in the progress box (pairing handler). Device icons
   come from the class of device, or from the LE appearance.
-* Sound: `audio.volume`, plus `cz_audio_set_volume`. The output
-  row reads headphones, speaker or Bluetooth. The test chime is synthesised (48 kHz).
+* Sound: `audio.volume`, plus `cz_audio_set_volume`. *Output* names the current one (speaker,
+  headphones or the Bluetooth device) and opens the audio output menu above. The test chime is synthesised (48 kHz).
 * Keyboard: `input.repeat_delay_ms` (0 = off) and `input.repeat_rate_ms`. The keyboard driver
   reads them within 2 s. "Key click" is `audio.keyclick`, played by the UI on every key press
   (`gui/ui/ui.c`, docs/modules/audio.md). "Arrows without Fn" is `input.nav_keys` (default 1, see
@@ -143,6 +146,8 @@ Each key goes through the API of the module that owns it, and the change applies
 ## Tests
 * `sh tests/host/apps/run.sh`: host cc with ASan/UBSan. `test_appkit` passes 110 checks and
   `test_fops` passes 27 (POSIX shim).
+* `run_all.py -k bt`: `bt.audio_output` drives Sound > Output from Bluetooth off to the simulated
+  headphones, back to the speaker and to the headphones again.
 * Emulator walkthroughs (scripts in `build/apps/*.run`, screenshots `build/apps/*.png`):
   * `czrun.py -k build/apps/kernel8.img [--sd img] [--net [--net-link-up]] --script F`
   * Test card: `python3 tools/mkimage.py --emu -B build/apps --no-firmware --extra SRC=/DEST`

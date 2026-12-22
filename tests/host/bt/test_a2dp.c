@@ -198,6 +198,25 @@ void test_a2dp(void)
     double g2, snr2 = match(src + 4000, 20000, pcm, got, 1, &g2);
     CHECK(snr2 > 40 && g2 > 0.95 && g2 < 1.05);
 
+    /* underruns: none so far; a writer that pauses is not one, a link that
+     * takes nothing for 600 ms is */
+    CHECK(sink->underruns && sink->underruns() == 0);
+    CHECK(cz_audio_open(44100, 2) == 0);
+    for (int k = 0; k < 40; k++)
+        CHECK(cz_audio_write(buf, 512) == 512);
+    host_advance(1000);
+    for (int k = 0; k < 40; k++)
+        CHECK(cz_audio_write(buf, 512) == 512);
+    CHECK(sink->underruns() == 0);
+    host_stall(600);
+    for (int k = 0; k < 80; k++)
+        CHECK(cz_audio_write(buf, 512) == 512);
+    CHECK(sink->underruns() >= 1 && sink->underruns() <= 3);
+    cz_audio_close();
+    host_advance(100);
+    CHECK(sim().a2dp_bad == 0);
+    while (bt_sim_audio_read(pcm, 4096) > 0) {}
+
     /* idle -> SUSPEND, next write -> START */
     host_advance(2600);
     CHECK(sim().a2dp_state == 2);

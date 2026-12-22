@@ -41,6 +41,8 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
   * The audio core is then routed to the BT sink with `cz_audio_set_sink`, so players and beeps play to the headphones.
   * Writes are paced in real time with 120 ms ahead. Volume is a software gain on the codec curve.
   * After 2 s idle the stream is SUSPENDed; the next write sends START.
+  * `underruns` (in `audio` and `np`) counts the times the link fell behind real time. A writer that pauses is not
+    counted. It cannot see audio lost after the controller took it.
   * Disconnect, link loss or `bt off` route audio back to the local output.
   * Incoming AVDTP set-up from headphones (we act as ACP) is implemented but not tested: the simulator never starts it.
 * **Shell**:
@@ -63,10 +65,12 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
 * Shell in QEMU (`qemu_bt.py --run 'serial bt on\n; ...'`): on, scan, pair (keyboard passkey shown), devices, info, name, discoverable, disconnect/connect, `bt audio <addr>` + `audio tone` to the headphones, `bt audio off`, off. Also works through the emu agent's `czrun.py --net --helper` (czhelper built with the simulator).
 
 ## Hardware only / untested
-* `uart_hci.c` has never run on a real CYW43436. Untested:
-  * The BT_ON timing; the patchram flow (see the checklist below); the 3 Mbaud switch; the BD_ADDR derivation; UART sleep mode (`bt.lpm`).
+* Works on the CM0 with a CYW43439 (HW run 39): BT_ON, the patchram, 3 Mbaud, scan, pairing and A2DP to one pair of
+  earbuds (Redmi Buds 5 Pro: SBC 44.1 kHz joint, bitpool 39), with WiFi connected and busy. Untested:
+  * The CYW43436 / CYW43436s; other headphones; UART sleep mode (`bt.lpm`).
   * The CM0 has no external 32 kHz LPO: GPIO43 is `EMMC_REENABLE_N` there, and nothing here touches it.
-* BT/WiFi coexistence on the shared radio is untested.
+* BT/WiFi coexistence needs the WiFi firmware's `btc_mode` = 1. The WiFi driver sets it (`wifi.btc_mode`), because the
+  43439's NVRAM file says 0 and A2DP then stutters at times.
 * Not implemented:
   * LE connections are only accepted at link level: no GATT/SMP, so `pair` with an LE-only device returns -ENOSYS.
   * No AVRCP (volume or keys), no HID host (the keyboard pairs and connects but sends no input), no SDP server (SDP is refused, and the headphones don't need it).
@@ -107,6 +111,6 @@ Verify on the device, in this order (`bt on`, then read the log):
    If the 3M download fails, the driver retries without a patch. Next, check that the PL011 clock is 48 MHz
    (`docs/requests/review-radio.md`).
 3. `bt scan 5` finds devices. Then pair and play A2DP while WiFi is associated: this is the coexistence check.
-   The combo chip's firmware arbitrates the shared 2.4 GHz radio, and the host sets nothing up (as on Linux).
+   The combo chip's firmware arbitrates the shared 2.4 GHz radio when `wifi iovar btc_mode` is 1.
    Watch for audio dropouts during a WiFi scan.
 4. Keep `bt.lpm` at 0. If `BCM43430A1.hcd` misbehaves on a CYW43436s, try `bt.firmware=SYN43430A1` after adding the file.

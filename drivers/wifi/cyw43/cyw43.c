@@ -1528,6 +1528,13 @@ static int fw_init(void)
     int ampdu_tx = cz_setting_get_int("wifi.ampdu_tx", 0);
     if (iovar_set_u32("ampdu_tx", ampdu_tx ? 1 : 0))
         CZ_LOGW(TAG, "ampdu_tx %d refused", ampdu_tx ? 1 : 0);
+    /* Share the antenna with Bluetooth (wifi.btc_mode=1).  The 43439's NVRAM
+     * says btc_mode=0, no arbitration: while WiFi is associated, A2DP then
+     * drops, at times, to 23-71 % of real time; with 1 it always kept up (HW
+     * run 39).  WiFi was no slower for it with Bluetooth off. */
+    int btc = cz_setting_get_int("wifi.btc_mode", 1);
+    if (iovar_set_u32("btc_mode", (u32)btc))
+        CZ_LOGW(TAG, "btc_mode %d refused", btc);
     /* WLC_UP calibrates the radio: allow what Linux allows every ioctl (2 s)
      * plus margin */
     u8 one[4] = { 1, 0, 0, 0 };

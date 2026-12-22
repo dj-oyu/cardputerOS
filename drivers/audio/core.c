@@ -580,6 +580,8 @@ static void sink_status(cz_audio_status_t *st)
 {
     st->power = core.be_open ? CZ_AUDIO_PWR_ON : CZ_AUDIO_PWR_OFF;
     st->output = CZ_AUDIO_OUT_HEADPHONES;
+    if (core.sink->underruns)
+        st->underruns = core.sink->underruns();
 }
 
 static audio_backend_t sink_be = {

@@ -229,6 +229,51 @@ def bt_scan(ctx):
     return f"{len(set(devs))} devices"
 
 
+@test("audio_output", "bt", slow=True)
+def bt_audio_output(ctx):
+    """Settings > Sound > Output finds, pairs and connects Bluetooth headphones from Bluetooth off, lists them
+    afterwards, and switches back to the speaker."""
+    ctx.require_symbols("cz_bt_audio_connect", what="Bluetooth audio")
+    _need_net(ctx)
+    g = _net_session(ctx, "bt-audio-output", link_up=False)
+
+    def keys(*names):
+        for k in names:
+            g.key(k)
+            time.sleep(0.4)
+    try:
+        g.cmd("bt off", timeout=8)
+        m = g.mark()
+        g.cmd("app settings")
+        check(g.wait(r"ui: app settings started", 4, start=m), "settings did not start")
+        time.sleep(0.8)
+        keys("DOWN", "DOWN", "DOWN", "ENTER", "DOWN", "DOWN", "ENTER")
+        g.shot(ctx.artifact("bt-output-menu.png"))
+        keys("DOWN", "ENTER")                       # Find Bluetooth audio...
+        time.sleep(12)
+        g.shot(ctx.artifact("bt-output-found.png"))
+        keys("ENTER")
+        g.shot(ctx.artifact("bt-output-device.png"))
+        m = g.mark()
+        keys("ENTER")                               # Use as audio output
+        check(g.wait(r"audio output -> bluetooth", 12, start=m), f"not connected: {g.log[m:][-400:]!r}")
+        time.sleep(3)
+        g.shot(ctx.artifact("bt-output-connected.png"))
+        keys("ENTER")
+        g.shot(ctx.artifact("bt-output-menu2.png"))
+        m = g.mark()
+        keys("UP", "ENTER")                         # Speaker
+        check(g.wait(r"audio output -> local", 6, start=m), "not back on the speaker")
+        time.sleep(0.5)
+        keys("ENTER", "DOWN")                       # the paired headphones, without a scan
+        m = g.mark()
+        keys("ENTER")
+        check(g.wait(r"audio output -> bluetooth", 10, start=m), "paired headphones did not reconnect")
+    finally:
+        g.stop()
+    return "off -> scan -> pair -> headphones -> speaker -> headphones"
+
+
 @test("dns", "net", slow=True)
 def net_dns(ctx):
     """`nslookup example.com` resolves through the slirp DNS proxy (needs internet on the host)."""
