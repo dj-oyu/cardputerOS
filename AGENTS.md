@@ -20,7 +20,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * boot, LCD, keyboard, SD (IRQ + DMA), RTC and the battery gauge;
   * WAV/MP3/Opus/AAC playback, playlists and cover art;
   * WiFi WPA2/WPA3 with DHCP/SNTP and mDNS, the SSH server with SFTP/scp, TLS (HTTPS downloads), and BT
-    on/scan/pairing and A2DP earbuds (one model) with reconnecting, buttons and the volume link, with WiFi connected;
+    on/scan/pairing and A2DP headphones (two models) with reconnecting, buttons and the volume link, with WiFi connected;
   * the panic restart (watchdog) and boot entropy from the firmware DTB;
   * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
     `pkg` from a test index, and Python;

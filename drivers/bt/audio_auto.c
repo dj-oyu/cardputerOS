@@ -17,10 +17,28 @@ static struct {
     volatile bool running;
 } au;
 
+/* The device to reconnect.  If its pairing is gone (Forget), another paired
+ * audio device takes its place, the one paired last. */
 static bool last_device(u8 addr[6])
 {
-    return cz_setting_get_int("bt.audio_auto", 1) &&
-           cz_bt_addr_parse(cz_setting_get("bt.audio_dev", ""), addr) == 0;
+    if (!cz_setting_get_int("bt.audio_auto", 1) ||
+        cz_bt_addr_parse(cz_setting_get("bt.audio_dev", ""), addr) != 0)
+        return false;
+    cz_bt_devinfo_t di;
+    if (cz_bt_device_info(addr, &di) == 0 && di.d.paired)
+        return true;
+    static cz_bt_device_t devs[32];
+    int n = cz_bt_devices(devs, 32), pick = -1;
+    for (int i = 0; i < n; i++)
+        if (devs[i].paired && ((devs[i].cod >> 8) & 0x1F) == 0x04)      /* major class audio / video */
+            pick = i;
+    char s[18] = "";
+    if (pick >= 0) {
+        memcpy(addr, devs[pick].addr, 6);
+        cz_bt_addr_str(addr, s);
+    }
+    cz_setting_set("bt.audio_dev", s);
+    return pick >= 0;
 }
 
 static void schedule(const u8 addr[6], u32 delay_ms, int tries)

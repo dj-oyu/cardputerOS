@@ -314,6 +314,13 @@ static void test_reconnect(void)
     host_advance(3500);
     CHECK(!cz_bt_audio_active() && host_run_thread() && cz_bt_audio_active());
 
+    /* the ones used last were forgotten: the other paired headphones take over */
+    cz_setting_set("bt.audio_dev", "02:00:00:00:00:01");
+    CHECK(cz_bt_power(false) == 0 && cz_bt_power(true) == 0);
+    host_advance(1500);
+    CHECK(host_run_thread() && cz_bt_audio_active());
+    CHECK(!strcmp(cz_setting_get("bt.audio_dev", ""), "0C:A6:94:11:22:33"));
+
     /* the user chose the speaker: nothing reconnects any more */
     CHECK(cz_bt_audio_disconnect() == 0);
     CHECK(cz_bt_power(false) == 0 && cz_bt_power(true) == 0);

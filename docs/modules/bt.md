@@ -56,7 +56,8 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
   * After power on: at once, then after 15 s and 45 s. After a lost link (supervision timeout): after 3 s, then the same.
   * When they connect to us and have not set up audio within 2 s, we do. This also opens the AVRCP channel.
   * Not after a normal disconnect (switched off, in the case, taken over by a phone): they connect by themselves later.
-  * It never pairs: a lost key ends the tries.
+  * It never pairs: a lost key ends the tries. If the remembered device was forgotten, another paired audio device
+    (the one paired last) takes its place.
 * **AVRCP** (`avrcp.c`), opened after the audio stream:
   * Buttons: play, pause, stop, next and previous go to the player, without waking the display. The headphones are told
     playback status and track changes, checked at most every 200 ms while the RX thread runs anyway (500 ms round).
@@ -68,7 +69,7 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
   * `bt [status] | on | off | scan [s] | devices | pair|unpair|connect|disconnect <addr|name> | audio <dev>|off | name [n] | discoverable on|off | info | hci <ogf> <ocf> [bytes]`
 
 ## Tests
-* `tests/host/bt/run.sh`: **PASSED, 678 checks**. It links the real core, L2CAP, A2DP, AVRCP, SDP and SBC with the simulator under ASan/UBSan, on virtual time. It covers:
+* `tests/host/bt/run.sh`: **PASSED, 681 checks**. It links the real core, L2CAP, A2DP, AVRCP, SDP and SBC with the simulator under ASan/UBSan, on virtual time. It covers:
   * H4 and addresses; init and power cycles; a scan that finds all 3 devices (EIR, remote name, LE AD).
   * Just Works, keyboard passkey, numeric comparison reject/accept; unpair; incoming accept/reject; discoverable timeout.
   * Lost remote key; page timeout and command errors; L2CAP.
@@ -89,9 +90,9 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
 ## Hardware only / untested
 * Works on the CM0 with a CYW43439 (HW run 39): BT_ON, the patchram, 3 Mbaud, scan, pairing and A2DP to one pair of
   earbuds (Redmi Buds 5 Pro: SBC 44.1 kHz joint, bitpool 39), with WiFi connected and busy. Untested:
-  * AVRCP: the volume link in both directions, play, pause, next and previous work with those earbuds, and so does a set-up they start (run 40).
+  * AVRCP: the volume link in both directions, play, pause, next and previous work, and so does a set-up the headphones start: the earbuds (run 40) and Sony WH-1000XM6 headphones (run 41).
     Reconnecting after a lost link ran only against the simulator.
-  * The CYW43436 / CYW43436s; other headphones; UART sleep mode (`bt.lpm`).
+  * The CYW43436 / CYW43436s; more headphones; UART sleep mode (`bt.lpm`).
   * The CM0 has no external 32 kHz LPO: GPIO43 is `EMMC_REENABLE_N` there, and nothing here touches it.
 * BT/WiFi coexistence needs the WiFi firmware's `btc_mode` = 1. The WiFi driver sets it (`wifi.btc_mode`), because the
   43439's NVRAM file says 0 and A2DP then stutters at times.
