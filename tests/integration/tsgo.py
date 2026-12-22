@@ -67,6 +67,7 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
         assert re.search(rf'G4 total_us=\d+ status={status}', out)
         assert re.search(r'Worker_us dispatch \d+ init [1-9]\d*', out)
         assert re.search(r'Probe_us alloc \d+ read [1-9]\d* .* source \d+', out)
+        assert re.search(r'load [1-9]\d* wait \d+ hash_core [123]', out), out
         if name == "Invalid.ts":
             assert "invalid UTF-8" in out
             continue

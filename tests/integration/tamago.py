@@ -28,9 +28,13 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         r"serial mv /sd/probe.bin /sd/old.bin\n; sleep 0.5",
         r"serial mv /sd/bad.bin /sd/probe.bin\n; sleep 0.5",
         r"serial goprobe\n; waitnew TamaGo image mismatch; sleep 1",
+        r"serial mv /sd/probe.bin /sd/rejected.bin\n; sleep 0.5",
+        r"serial mv /sd/old.bin /sd/probe.bin\n; sleep 0.5",
         r"serial wakeups\n; sleep 0.5; serial ps -p\n; sleep 0.5",
     ]
     modes = ("worker", "cancel", "parked", "worker") if args.resident else ()
+    if args.resident:
+        steps.insert(-1, r"serial goprobe worker\n; waitnew G3 heap ok; sleep 0.3")
     steps[3:3] = [rf"serial goprobe {mode}\n; waitnew G3 heap ok; sleep 0.3" for mode in modes]
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
                              "--sd", card, "--timeout", "20", "--run", "; ".join(steps)],
@@ -38,6 +42,9 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     log = result.stdout.decode(errors="replace")
     print(log)
     result.check_returncode()
+    if args.resident:
+        assert re.search(r'hash_core [123]', log.rsplit("TamaGo image mismatch", 1)[-1])
+        modes += ("worker",)
     assert log.count("G1 starting TamaGo") == 2
     assert len(re.findall(r"G2 hello from TamaGo go\S+ 1\b", log)) == 2 + len(modes)
     stats = re.findall(r"G3 messages 2048 gc (\d+) allocated (\d+) live (\d+)", log)

@@ -140,8 +140,21 @@ are Go counters sampled after parsing, not peaks. `worker_us` includes
 runtime startup. `initial_heap` is HeapAlloc before parsing, `stack` is
 StackInuse after parsing, and `pause_us` is the delta of PauseTotalNs
 in microseconds. `Probe_us source` includes opening, allocating, reading
-and closing the source. `read` and `sha` count only image reads and
-hash updates. `total_us` also includes allocating the arena, loading
+and closing the source. `read` and `sha` sum image reads and hash
+updates on their respective cores. They overlap. `load` measures elapsed
+time from SHA initialization through finalization, including worker setup,
+handoffs, yields and the last join. `wait` counts the owner's handoffs and
+join. `hash_core` is the verifier core (0 for serial fallback).
+`total_us` also includes allocating the arena, loading
 and verifying the entire SD image on each invocation, reading the source
 and teardown. Use trusted test files only. The input limit alone cannot
 bound AST memory usage or guarantee timely cancellation.
+
+With `CZ_POOL_RESIDENT`, core 0 reads directly into the final arena in
+32 KiB chunks and wakes a single verifier to hash each completed chunk
+in file order. Only one chunk is in flight while the next read proceeds.
+The resident WAITING sequence acknowledges the previous chunk. On a
+short file or read failure the owner cancels an active verifier and waits
+for EXITED before releasing its context or the arena. The Go worker starts
+only after successful close and full digest verification. Without a worker
+slot the loader hashes inline. No worker stays allocated between launches.

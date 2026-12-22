@@ -211,6 +211,91 @@ u64 cz_go_dispatch(u64 op, u64 arg)
     return 0;
 }
 
+typedef struct {
+    cz_sha256_ctx hash;
+    const u8 *base;
+    size_t available, hashed;
+    u64 sha_us, read_us, yield_us, wait_us, load_us;
+    int core;
+} image_load_t;
+
+static void hash_chunk(image_load_t *load)
+{
+    u64 t = cz_time_us();
+    cz_sha256_update(&load->hash, load->base + load->hashed, load->available - load->hashed);
+    load->sha_us += cz_time_us() - t;
+    load->hashed = load->available;
+}
+
+#ifdef CZ_POOL_RESIDENT
+/* Each WAITING acknowledges the previous chunk. The owner publishes a
+ * new immutable prefix under the resident lock via WAKE. No buffer reuse. */
+static int hash_image(void *arg)
+{
+    image_load_t *load = arg;
+    while (load->hashed < PROBE_SIZE) {
+        if (!cz_res_park(&job, 0)) return 1;
+        hash_chunk(load);
+    }
+    return 0;
+}
+#endif
+
+static bool load_image(cz_file_t *f, u8 *base, image_load_t *load)
+{
+    if (cz_fsize(f) != PROBE_SIZE) return false;
+    u64 start = cz_time_us();
+    load->base = base;
+    cz_sha256_init(&load->hash);
+#ifdef CZ_POOL_RESIDENT
+    cz_res_status_t status = {0};
+    bool parallel = cz_res_start(&job, hash_image, load) == 0;
+#endif
+    size_t pos = 0;
+    while (pos < PROBE_SIZE) {
+        size_t size = CZ_MIN(32768u, PROBE_SIZE-pos);
+        u64 t = cz_time_us();
+        ssize_t n = cz_read(f, base+pos, size);
+        u64 got = cz_time_us();
+        load->read_us += got-t;
+        if (n <= 0 || (size_t)n > size) break;
+        pos += n;
+#ifdef CZ_POOL_RESIDENT
+        if (parallel) {
+            /* Wait for a fresh sequence, even if the last snapshot was WAITING. */
+            do {
+                cz_res_wait(&job, &status, -1);
+            } while (status.state != CZ_RES_WAITING && status.state != CZ_RES_EXITED);
+            if (status.state == CZ_RES_EXITED) break;
+            load->available = pos;
+            if (cz_res_signal(&job, CZ_RES_WAKE)) break;
+            load->wait_us += cz_time_us()-got;
+        } else
+#endif
+        {
+            load->available = pos;
+            hash_chunk(load);
+        }
+        t = cz_time_us();
+        cz_yield();
+        load->yield_us += cz_time_us()-t;
+    }
+#ifdef CZ_POOL_RESIDENT
+    if (parallel) {
+        u64 t = cz_time_us();
+        if (load->available != PROBE_SIZE) cz_res_signal(&job, CZ_RES_CANCEL);
+        while (status.state != CZ_RES_EXITED) cz_res_wait(&job, &status, -1);
+        load->wait_us += cz_time_us()-t;
+        load->core = status.core;
+        if (status.result) return false;
+    }
+#endif
+    u8 digest[32];
+    cz_sha256_final(&load->hash, digest);
+    load->load_us = cz_time_us()-start;
+    return load->hashed == PROBE_SIZE && !memcmp(expected, digest, sizeof(digest));
+}
+
 static int probe(cz_tty_t *tty, int argc, char **argv)
 {
     if (console) return 1;
@@ -238,7 +323,8 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     int rc = 1;
     u64 begin = cz_time_us();
     u64 ready = 0, source_us = 0;
-    u64 read_us = 0, sha_us = 0, yield_us = 0, clear_us = 0, cache_us = 0;
+    image_load_t load = {0};
+    u64 clear_us = 0, cache_us = 0;
     u8 *base = cz_memalign(PROBE_BASE, ARENA_SIZE);
     u64 allocated = cz_time_us();
     if ((uintptr_t)base != PROBE_BASE) {
@@ -262,37 +348,18 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #endif
     const char *image = cz_platform() == CZ_PLATFORM_HW ? hw_image : "/sd/probe.bin";
     if (cz_open(image,CZ_O_RDONLY,&f)) goto done;
-    cz_sha256_ctx hash;
-    cz_sha256_init(&hash);
-    size_t pos = 0;
-    if (cz_fsize(f) == PROBE_SIZE) {
-        while (pos < PROBE_SIZE) {
-            u64 t = cz_time_us();
-            ssize_t n = cz_read(f,base+pos,CZ_MIN(32768u,PROBE_SIZE-pos));
-            u64 got = cz_time_us();
-            read_us += got-t;
-            if (n <= 0) break;
-            cz_sha256_update(&hash,base+pos,n);
-            u64 hashed = cz_time_us();
-            sha_us += hashed-got;
-            pos += n;
-            cz_yield();
-            yield_us += cz_time_us()-hashed;
-        }
-    }
-    u8 digest[32];
-    cz_sha256_final(&hash,digest);
-    if (cz_close(f) || pos != PROBE_SIZE || memcmp(expected,digest,32)) {
+    bool verified = load_image(f, base, &load);
+    if (cz_close(f) || !verified) {
         cz_tty_puts(tty,"TamaGo image mismatch\n");
         goto done;
     }
-    for (; pos < ARENA_SIZE; pos += 1u<<20) {
+    for (size_t pos = PROBE_SIZE; pos < ARENA_SIZE; pos += 1u<<20) {
         u64 t = cz_time_us();
         memset(base+pos,0,CZ_MIN(1u<<20,ARENA_SIZE-pos));
         u64 cleared = cz_time_us();
         clear_us += cleared-t;
         cz_yield();
-        yield_us += cz_time_us()-cleared;
+        load.yield_us += cz_time_us()-cleared;
     }
     u64 clean = cz_time_us();
     cz_dcache_clean(base,PROBE_SIZE);
@@ -338,9 +405,9 @@ done:;
     }
     u64 end = cz_time_us();
     if (ready && (argc == 3 || (!rc && argc == 2)))
-        cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu source %lu\n",
-                      allocated-begin,read_us,sha_us,clear_us,yield_us,cache_us,ready-begin,
-                      end-release,end-begin,(u64)PROBE_SIZE,source_us);
+        cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu source %lu load %lu wait %lu hash_core %d\n",
+                      allocated-begin,load.read_us,load.sha_us,clear_us,load.yield_us,cache_us,ready-begin,
+                      end-release,end-begin,(u64)PROBE_SIZE,source_us,load.load_us,load.wait_us,load.core);
     if (argc == 3) cz_tty_printf(tty,"G4 total_us=%lu status=%d\n",end-begin,rc);
     else if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
     console = NULL;

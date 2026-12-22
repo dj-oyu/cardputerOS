@@ -46,6 +46,11 @@ def samples(text):
                 or row['G4_total_us'] != row['Probe_us_total']
                 or row['G4_worker_us'] != row['Worker_us_total']):
             raise ValueError(chunk)
+        if 'Probe_us_load' in row:
+            elapsed = row['Probe_us_load']
+            if (row['Probe_us_hash_core'] not in range(4) or elapsed > row['Probe_us_ready']
+                    or elapsed < max(row['Probe_us_read'], row['Probe_us_sha'])):
+                raise ValueError(chunk)
         yield row
 
 
@@ -65,8 +70,10 @@ if __name__ == '__main__':
         group = [row for row in rows if row['file'] == name]
         if len(group) != args.rounds:
             raise ValueError(f'{name} has {len(group)} samples')
-        print(name, 'median us', *(f'{k}={median(r[k] for r in group)}' for k in
-              ('Probe_us_read', 'Probe_us_sha', 'Worker_us_init', 'G4_parse_us', 'G4_total_us')))
+        fields = ('Probe_us_read', 'Probe_us_sha', 'Probe_us_load', 'Probe_us_wait',
+                  'Worker_us_init', 'G4_parse_us', 'G4_total_us')
+        print(name, 'median us', *(f'{k}={median(r[k] for r in group)}'
+                                  for k in fields if k in group[0]))
     with args.log.with_suffix('.metrics.csv').open('w', newline='', encoding='utf-8') as f:
         writer = csv.DictWriter(f, fieldnames=rows[0])
         writer.writeheader()
