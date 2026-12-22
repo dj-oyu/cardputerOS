@@ -137,31 +137,130 @@ done:
     return root;
 }
 
-int czgit_pack(sqlite3 *db,const void *bytes,int size,const char *hash)
+/* Descend only through intersecting children. The same walker can copy a
+ * byte range or path-copy an overwrite, retaining untouched subtree IDs.
+ * Intervals are half-open, relative to the original root. */
+typedef struct {
+    sqlite3_stmt *node;
+    builder_t *builder;
+    u8 *dst;
+    const u8 *src;
+    cz_sha256_ctx *sha;
+    int first,last;
+} span_t;
+
+static sqlite3_int64 visit(span_t *v,sqlite3_int64 id,int base,int size,int depth)
+{
+    bool changed=base<v->last && base+size>v->first;
+    if (!changed && !v->sha) return id;
+    sqlite3_stmt *s=v->node;
+    if (depth>16 || id<=0 || sqlite3_bind_int64(s,1,id) || sqlite3_step(s)!=SQLITE_ROW ||
+        sqlite3_column_int(s,0)!=size) return 0;
+    sqlite3_int64 l=sqlite3_column_int64(s,1),r=sqlite3_column_int64(s,2);
+    if (!l && !r) {
+        if (size>MAX_LEAF || sqlite3_column_bytes(s,4)!=size) return 0;
+        const u8 *bytes=sqlite3_column_blob(s,4);
+        if (!bytes) return 0;
+        if (changed) {
+            int start=CZ_MAX(base,v->first),end=CZ_MIN(base+size,v->last);
+            if (v->src) {
+                memcpy(v->dst,bytes,size);
+                memcpy(v->dst+(start-base),v->src+(start-v->first),end-start);
+                bytes=v->dst;
+            } else memcpy(v->dst+(start-v->first),bytes+(start-base),end-start);
+        }
+        if (v->sha) cz_sha256_update(v->sha,bytes,size);
+        sqlite3_reset(s);
+        if (!v->builder) return id;
+        sqlite3_int64 leaf=intern(v->builder,v->dst,size,0,0);
+        sqlite3_reset(v->builder->insert);
+        sqlite3_clear_bindings(v->builder->insert);
+        return leaf;
+    }
+    int left=sqlite3_column_int(s,3);
+    sqlite3_reset(s);
+    if (left<=0 || left>=size || l<=0 || r<=0 || l>=id || r>=id) return 0;
+    sqlite3_int64 a=visit(v,l,base,left,depth+1);
+    if (!a) return 0;
+    sqlite3_int64 b=visit(v,r,base+left,size-left,depth+1);
+    if (!b) return 0;
+    return !v->builder || (l==a && r==b) ? id : intern(v->builder,NULL,size,a,b);
+}
+
+static sqlite3_int64 walk(sqlite3 *db,span_t *v,sqlite3_int64 id,int size)
+{
+    if (czgit_prepare(db,"SELECT x.n,x.l,x.r,a.n,x.bytes FROM rope x "
+                         "LEFT JOIN rope a ON a.id=x.l WHERE x.id=?",&v->node)) return 0;
+    sqlite3_int64 result=visit(v,id,0,size,0);
+    czgit_done(v->node);
+    return result;
+}
+
+int czgit_range(sqlite3 *db,sqlite3_int64 root,int size,int start,int len,u8 *dst)
+{
+    span_t span={.first=start,.last=start+len,.dst=dst};
+    return walk(db,&span,root,size) ? 0 : -1;
+}
+
+static int pack(sqlite3 *db,const void *bytes,int size,const char *hash,
+                span_t *edit,sqlite3_int64 *root_out)
 {
     sqlite3_stmt *s=NULL;
-    if (sqlite3_prepare_v2(db,"SELECT 1 FROM payload WHERE hash=?",-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,"SELECT root FROM payload WHERE hash=?",&s)) return -1;
     int rc=sqlite3_bind_text(s,1,hash,-1,SQLITE_STATIC) ? SQLITE_ERROR : sqlite3_step(s);
-    sqlite3_finalize(s);
+    if (rc==SQLITE_ROW && root_out) *root_out=sqlite3_column_int64(s,0);
+    czgit_done(s);
     if (rc!=SQLITE_DONE) return rc==SQLITE_ROW ? 0 : -1;
     sqlite3_int64 root=0;
     if (size>=4096) {
         builder_t b={0};
-        if (!sqlite3_prepare_v2(db,"SELECT id FROM rope WHERE key=?",-1,&b.lookup,NULL) &&
-            !sqlite3_prepare_v2(db,"INSERT INTO rope(key,n,l,r,bytes) VALUES(?,?,?,?,?)",-1,&b.insert,NULL) &&
-            !sqlite3_prepare_v2(db,"UPDATE rope SET refs=refs+1 WHERE id=?",-1,&b.retain,NULL))
-            root=build(&b,bytes,size);
-        sqlite3_finalize(b.lookup);
-        sqlite3_finalize(b.insert);
-        sqlite3_finalize(b.retain);
+        if (!czgit_prepare(db,"SELECT id FROM rope WHERE key=?",&b.lookup) &&
+            !czgit_prepare(db,"INSERT INTO rope(key,n,l,r,bytes) VALUES(?,?,?,?,?)",&b.insert) &&
+            !czgit_prepare(db,"UPDATE rope SET refs=refs+1 WHERE id=?",&b.retain)) {
+            if (edit) {
+                edit->builder=&b;
+                root=walk(db,edit,*root_out,size);
+                if (root && retain(&b,root)) root=0;
+            } else root=build(&b,bytes,size);
+        }
+        czgit_done(b.lookup);
+        czgit_done(b.insert);
+        czgit_done(b.retain);
         if (!root) return -1;
     }
-    if (sqlite3_prepare_v2(db,"INSERT INTO payload(hash,n,root,data) VALUES(?,?,?,?)",-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,"INSERT INTO payload(hash,n,root,data) VALUES(?,?,?,?)",&s)) return -1;
     rc=sqlite3_bind_text(s,1,hash,-1,SQLITE_STATIC) || sqlite3_bind_int(s,2,size) ||
        (root ? sqlite3_bind_int64(s,3,root) : sqlite3_bind_blob(s,4,bytes,size,SQLITE_STATIC)) ||
        sqlite3_step(s)!=SQLITE_DONE;
-    sqlite3_finalize(s);
+    czgit_done(s);
+    if (root_out) *root_out=root;
     return rc ? -1 : 0;
+}
+
+int czgit_pack(sqlite3 *db,const void *bytes,int size,const char *hash)
+{
+    return pack(db,bytes,size,hash,NULL,NULL);
+}
+
+/* Hash the resulting byte stream first. A duplicate payload needs no
+ * writes. Otherwise revisit just the edited paths with one scratch leaf. */
+sqlite3_int64 czgit_overwrite(sqlite3 *db,sqlite3_int64 root,int size,int first,int last,
+                              const u8 *data,char hash[65])
+{
+    cz_sha256_ctx ctx;
+    u8 digest[32];
+    span_t span={.first=first,.last=last,.src=data,.sha=&ctx,.dst=cz_malloc(MAX_LEAF)};
+    if (!span.dst) return 0;
+    cz_sha256_init(&ctx);
+    if (!walk(db,&span,root,size)) root=0;
+    else {
+        cz_sha256_final(&ctx,digest);
+        czgit_hex(digest,hash);
+        span.sha=NULL;
+        if (pack(db,NULL,size,hash,&span,&root)) root=0;
+    }
+    cz_free(span.dst);
+    return root;
 }
 
 /* Only IDs allocated by this commit are mutable. Siblings keep their

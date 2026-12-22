@@ -35,7 +35,7 @@ static const char schema[] =
 int czgit_exec(sqlite3 *db, const char *sql, ...)
 {
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,sql,&s)) return -1;
     va_list ap;
     va_start(ap,sql);
     int rc=SQLITE_OK;
@@ -43,7 +43,7 @@ int czgit_exec(sqlite3 *db, const char *sql, ...)
         rc=sqlite3_bind_text(s,i,va_arg(ap,const char *),-1,SQLITE_STATIC);
     va_end(ap);
     if (rc==SQLITE_OK) rc=sqlite3_step(s);
-    sqlite3_finalize(s);
+    czgit_done(s);
     return rc==SQLITE_DONE ? 0 : -1;
 }
 
@@ -53,7 +53,7 @@ static int fail(czgit_reply_t *out, const char *reason)
     return -1;
 }
 
-static void hex(const u8 digest[32], char dst[65])
+void czgit_hex(const u8 digest[32], char dst[65])
 {
     const char digits[]="0123456789abcdef";
     for (int i=0;i<32;i++) {
@@ -68,7 +68,7 @@ int czgit_blob(sqlite3 *db, const void *bytes, int size, char hash[65])
     int status=-1;
     u8 digest[32];
     cz_sha256(bytes,size,digest);
-    hex(digest,hash);
+    czgit_hex(digest,hash);
     if (!db) return 0;
 #ifdef CZ_CZGITFS
     if (czgit_packed(db)) return czgit_pack(db,bytes,size,hash);
@@ -119,7 +119,9 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     snprintf(root,sizeof root,CZGIT_ROOT "%s/",q->other);
     /* Re-adding or unstaging a file can orphan its previous snapshot.
      * Restrict reclamation to those hashes and preserve shared content. */
-    if (sqlite3_exec(db,"CREATE TEMP TABLE discarded(hash TEXT PRIMARY KEY)",NULL,NULL,NULL)) return -1;
+    if (sqlite3_exec(db,"CREATE TEMP TABLE IF NOT EXISTS discarded(hash TEXT PRIMARY KEY);"
+                        "DELETE FROM discarded",NULL,NULL,NULL)) return -1;
+    bool discarded=false;
     size_t prefix=strlen(root);
     for (const char *p=q->path; *p;) {
         size_t n=strcspn(p,"\n");
@@ -135,6 +137,7 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         const char *rel=path+prefix;
         if (czgit_exec(db,"INSERT OR IGNORE INTO discarded SELECT hash FROM staged "
                        "WHERE branch=? AND path=? AND hash IS NOT NULL",q->branch,rel)) return -1;
+        if (sqlite3_changes(db)) discarded=true;
         if (q->op==CZGIT_UNSTAGE) {
             if (czgit_exec(db,"DELETE FROM staged WHERE branch=? AND path=?",q->branch,rel)) return -1;
             continue;
@@ -158,12 +161,13 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 #endif
         if (czgit_exec(db,"DELETE FROM staged WHERE branch=?1 AND path=?2 AND hash IS "
 #ifdef CZ_CZGITFS
-                       "(SELECT hash FROM head_files JOIN tips USING(rev) WHERE name=?1 AND path=?2)",
+                       "cz_head(?1,?2)",
 #else
                        "(SELECT hash FROM files JOIN tips USING(rev) WHERE name=?1 AND path=?2)",
 #endif
                     q->branch,rel)) return -1;
     }
+    if (!discarded) return 0;
     return czgit_exec(db,"DELETE FROM blobs WHERE hash IN (SELECT hash FROM discarded) "
 #ifdef CZ_CZGITFS
                       "AND NOT EXISTS (SELECT 1 FROM overlay WHERE hash=blobs.hash) "
@@ -314,7 +318,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (record && !merge && !count) return fail(out,"Nothing staged");
     }
     cz_sha256_final(&ctx,digest);
-    hex(digest,oid);
+    czgit_hex(digest,oid);
 
     if (init) {
         if (czgit_exec(db,"INSERT INTO revisions VALUES(0,?,?,?3,?3,0,NULL)",oid,stamp,msg) ||

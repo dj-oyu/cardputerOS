@@ -19,8 +19,13 @@ p.add_argument("-B", type=Path, required=True)
 p.add_argument("--groups", type=int, default=8)
 p.add_argument("--size", type=int, default=32768)
 p.add_argument("--versions", type=int, default=24)
+mode = p.add_mutually_exclusive_group()
+mode.add_argument("--range-check", action="store_true")
+mode.add_argument("--in-place", action="store_true")
 p.add_argument("--label", default="meter")
 args = p.parse_args()
+if (args.in_place or args.range_check) and args.size < 32768:
+    p.error("range tests require --size >= 32768")
 b = args.B
 out = b / args.label
 out.mkdir(exist_ok=True)
@@ -34,14 +39,19 @@ with tempfile.TemporaryDirectory() as tmp:
     versions = []
     for i in range(args.versions):
         pos = i * 7919 % len(data)
-        data = data[:pos] + f"/* edit {i} */".encode() + data[pos:]
+        if args.in_place and i:
+            pos = i * 7919 % 32000
+            data = data[:pos] + bytes([i]) * 16 + data[pos+16:]
+        else:
+            data = data[:pos] + f"/* edit {i} */".encode() + data[pos:]
         versions.append(data)
         path = root / f"v{i}"
         path.write_bytes(data)
         args_sd += ["--extra", f"{path}={path.name}"]
     run("tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
         "-B", b, "-o", card, *args_sd)
-    steps = (f"wait boot complete; sleep 1; serial gitmeter {args.versions} {args.groups}\\n; "
+    extra = " range" if args.range_check else " patch" if args.in_place else ""
+    steps = (f"wait boot complete; sleep 1; serial gitmeter {args.versions} {args.groups}{extra}\\n; "
              "wait METER_DONE; sleep 0.5")
     with (out / "boot.log").open("wb") as log:
         result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
@@ -67,6 +77,15 @@ with tempfile.TemporaryDirectory() as tmp:
         if args.size >= 8192 and args.versions >= 8:
             assert db.execute("SELECT count(*) FROM rope WHERE refs>1").fetchone()[0] > 0
             assert db.execute("SELECT sum(length(bytes)) FROM rope").fetchone()[0] < sum(map(len, versions))
+    if args.range_check:
+        import hashlib
+        counts = re.findall(r"payload_read=(\d+).*buffers=(\d+)", log)
+        assert counts == [("4096", "4096"), ("4144", "4096"), (str(len(versions[-1])+4144), "4096")], counts
+        expected = versions[-1][:8188] + b"\xa5" * 16 + versions[-1][8204:]
+        assert db.execute("SELECT hash,data FROM overlay JOIN blobs USING(hash) "
+                          "WHERE tree='perf' AND path='d0/code.c'").fetchone() == (
+                              hashlib.sha256(expected).hexdigest(), expected)
+        assert db.execute("SELECT count(*) FROM rope WHERE refs<=0").fetchone() == (0,)
     times = {}
     for name, usec, size in re.findall(r"MEASURE (\w+) (\d+) (\d+)", log):
         times.setdefault(name, []).append(int(usec))
@@ -74,8 +93,12 @@ with tempfile.TemporaryDirectory() as tmp:
             assert int(size) == len(versions[len(times[name])-1])
     for name in ("save", "add", "commit", "read", "status", "switch", "fsck"):
         assert len(times[name]) == {"switch": 12, "fsck": 1}.get(name, args.versions), name
+    if args.in_place:
+        assert len(times["sample"]) == args.versions-1
     medians = {k: statistics.median(v[1:] or v) / 1000 for k, v in times.items()}
-    summary = dict(build=(b / "kernel8.buildid").read_text().strip(), bytes=path.stat().st_size, median_ms=medians, groups=args.groups,
+    medians["save_add_commit"] = statistics.median(
+        sum(row) for row in zip(times["save"][1:], times["add"][1:], times["commit"][1:])) / 1000
+    summary = dict(mode=extra.strip() or "copy", build=(b / "kernel8.buildid").read_text().strip(), bytes=path.stat().st_size, median_ms=medians, groups=args.groups,
                    size=args.size, versions=args.versions, us=times)
     (out / "result.json").write_text(json.dumps(summary, indent=2))
     print(path.stat().st_size, medians)

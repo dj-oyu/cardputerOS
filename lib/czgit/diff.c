@@ -175,14 +175,15 @@ static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *ou
     const char *sql=
         "WITH changed(path) AS (SELECT path FROM overlay WHERE tree=?2 UNION "
         "SELECT path FROM staged WHERE branch=?1),"
-        " state AS (SELECT c.path,f.hash h,CASE WHEN i.path IS NULL THEN f.hash ELSE i.hash END idx,"
-        " CASE WHEN o.path IS NULL THEN f.hash ELSE nullif(o.hash,'') END work"
-        " FROM changed c LEFT JOIN head_files f ON f.rev=(SELECT rev FROM tips WHERE name=?1) AND f.path=c.path"
+        " base AS MATERIALIZED (SELECT path,cz_head(?1,path) h FROM changed),"
+        " state AS (SELECT c.path,c.h,CASE WHEN i.path IS NULL THEN c.h ELSE i.hash END idx,"
+        " CASE WHEN o.path IS NULL THEN c.h ELSE nullif(o.hash,'') END work"
+        " FROM base c"
         " LEFT JOIN staged i ON i.branch=?1 AND i.path=c.path"
         " LEFT JOIN overlay o ON o.tree=?2 AND o.path=c.path)"
         " SELECT path,h IS NOT NULL,idx IS NOT NULL,work IS NOT NULL,h IS NOT idx,idx IS NOT work"
         " FROM state ORDER BY path";
-    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,sql,&s)) return -1;
     sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
     sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
     writer_t w={.skip=q->offset,.out=out,.rows=q->slot!=0};
@@ -204,7 +205,7 @@ static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *ou
             if (!idx && work) { put(&w,"?? "); put(&w,path); put(&w,"\n"); }
         }
     }
-    sqlite3_finalize(s);
+    czgit_done(s);
     return rc==SQLITE_DONE ? (w.rows ? pending_status(db,q,out) : 0) : -1;
 }
 #endif

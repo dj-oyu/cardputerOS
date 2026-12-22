@@ -205,7 +205,12 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
         strcpy(out->error,"Database already exists");
         return;
     }
-    if (sqlite3_open_v2(CZGIT_DB,&db,flags | (init ? SQLITE_OPEN_CREATE : 0),NULL)) {
+    bool cached=false;
+#ifdef CZ_CZGITFS
+    db=czgitfs_session(q);
+    cached=db!=NULL;
+#endif
+    if (!cached && sqlite3_open_v2(CZGIT_DB,&db,flags | (init ? SQLITE_OPEN_CREATE : 0),NULL)) {
         strcpy(out->error,"Cannot open " CZGIT_DB);
     } else {
         sqlite3_stmt *s=NULL;
@@ -220,15 +225,15 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
             if (sqlite3_table_column_metadata(db,"main","merges","parent",NULL,NULL,NULL,NULL,NULL)!=SQLITE_OK)
                 version=-1;
         } else if (version==2) {
-            if (sqlite3_exec(db,"CREATE TEMP TABLE merges(id INTEGER PRIMARY KEY,parent INTEGER)",NULL,NULL,NULL))
+            if (sqlite3_exec(db,"CREATE TEMP TABLE IF NOT EXISTS merges(id INTEGER PRIMARY KEY,parent INTEGER)",NULL,NULL,NULL))
                 version=-1;
         }
         bool local=version==2 || version==3;
         if (local && sqlite3_exec(db,
-            "CREATE TEMP VIEW links AS SELECT id,parent FROM revisions WHERE parent IS NOT NULL "
+            "CREATE TEMP VIEW IF NOT EXISTS links AS SELECT id,parent FROM revisions WHERE parent IS NOT NULL "
             "UNION ALL SELECT id,parent FROM merges",NULL,NULL,NULL)) { local=false; version=-1; }
 #ifdef CZ_CZGITFS
-        if (czgitfs_check(db,q,out)) { sqlite3_close(db); return; }
+        if (czgitfs_check(db,q,out)) { if (!cached) sqlite3_close(db); return; }
 #endif
         bool maintenance=q->op==CZGIT_COUNT || q->op==CZGIT_FSCK || q->op==CZGIT_PLAN ||
                          q->op==CZGIT_GC || q->op==CZGIT_VACUUM;
@@ -239,7 +244,7 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
 #endif
                      q->op==CZGIT_STAGE || q->op==CZGIT_UNSTAGE ||
                      q->op==CZGIT_FILTER || q->op==CZGIT_PREVIEW;
-        if (local && shelves && czgit_shelves(db,q->op==CZGIT_STASH_PUSH))
+        if (!cached && local && shelves && czgit_shelves(db,q->op==CZGIT_STASH_PUSH))
             strcpy(out->error,"Cannot access stash");
         else if (maintenance && local) rc=czgit_maintenance(db,q,out);
         else if (maintenance && version==1) strcpy(out->error,"Maintenance requires local v2 history");
@@ -270,7 +275,7 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
         }
         if (rc && !*out->error) strcpy(out->error,"Invalid or changed repository");
     }
-    sqlite3_close(db);
+    if (!cached) sqlite3_close(db);
 }
 
 void czgit_query(const czgit_request_t *q, czgit_reply_t *out)

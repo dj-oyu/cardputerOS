@@ -56,7 +56,8 @@ static int run(sqlite3 *db,const char *sql)
 int czgit_snapshot(sqlite3 *db)
 {
     return run(db,"CREATE TABLE IF NOT EXISTS moves(seq INTEGER PRIMARY KEY,branch TEXT,oid TEXT,op TEXT);"
-                  "CREATE TEMP TABLE initial AS SELECT name,rev FROM tips");
+                  "CREATE TEMP TABLE IF NOT EXISTS initial(name,rev);DELETE FROM initial;"
+                  "INSERT INTO initial SELECT name,rev FROM tips");
 }
 
 int czgit_logged_commit(sqlite3 *db,const char *op)
