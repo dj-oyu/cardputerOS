@@ -117,12 +117,13 @@ static void test_basic(const char *root)
 }
 
 /* ---------------------------------------------------------------- block devices */
-typedef struct { cz_blockdev_t dev; int fd; u64 off; u8 *mem; u64 reads; } hblk_t;
+typedef struct { cz_blockdev_t dev; int fd; u64 off; u8 *mem; u64 reads; u32 largest_read; } hblk_t;
 
 static int hb_read(cz_blockdev_t *d, u64 lba, u32 n, void *buf)
 {
     hblk_t *h = d->priv;
     h->reads += n;
+    if (n > h->largest_read) h->largest_read = n;
     if (lba + n > d->num_blocks)
         return -CZ_EINVAL;
     if (h->mem) {
@@ -201,6 +202,31 @@ static void test_sd_image(const char *img)
         CHECKEQ(cz_write(f, big + off, off + 7000 > 200000 ? 200000 - off : 7000),
                 off + 7000 > 200000 ? 200000 - off : 7000);
     CHECKEQ(cz_close(f), 0);
+    /* Split a file with an allocated gap. Cross the gap, the transfer cap,
+       an unaligned head and a partial final sector on the same handle. */
+    const char *split = "/sd/hosttest/split.bin";
+    const char *gap = "/sd/hosttest/gap.bin";
+    CHECKEQ(cz_write_file(split, big, 32768), 0);
+    CHECKEQ(cz_write_file(gap, big, 8192), 0);
+    CHECKEQ(cz_open(split, CZ_O_WRONLY | CZ_O_APPEND, &f), 0);
+    CHECKEQ(cz_write(f, big + 32768, 200000-32768), 200000-32768);
+    CHECKEQ(cz_close(f), 0);
+    CHECKEQ(cz_open(split, CZ_O_RDONLY, &f), 0);
+    u8 *copy = malloc(200001);
+    sd.largest_read = 0;
+    CHECKEQ(cz_read(f, copy, 70003), 70003);
+    CHECKEQ(cz_read(f, copy + 70003, 129998), 129997);
+    CHECKEQ(cz_read(f, copy, 1), 0);
+    CHECK(!memcmp(copy, big, 200000));
+    CHECK(sd.largest_read > info.block_size / 512 && sd.largest_read <= 128);
+    CHECKEQ(cz_seek(f, 512, CZ_SEEK_SET), 512);
+    CHECKEQ(cz_read(f, copy, 131072), 131072);
+    CHECKEQ(cz_read(f, copy + 131072, 517), 517);
+    CHECK(!memcmp(copy, big + 512, 131072 + 517));
+    CHECKEQ(cz_close(f), 0);
+    free(copy);
+    CHECKEQ(cz_unlink(split), 0);
+    CHECKEQ(cz_unlink(gap), 0);
     /* Include FAT metadata reads, but reject a full copy before shrinking. */
     const char *shrink = "/sd/hosttest/shrink.bin";
     CHECKEQ(cz_write_file(shrink, big, 200000), 0);

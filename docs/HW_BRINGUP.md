@@ -438,3 +438,27 @@ B を退避して `1ed034822272acf5` に更新・確定。A は run 35 のまま
 FatFs の f_read はクラスタ境界で分割する。SDHOST の DMA 下限は 2 KiB。
 RAW は対応表の構築時間を含まない。通常の読み出し経路は変更していない。
 ログ・CSV・ELF は `build/hw-sdread/`。QEMU では 2 KiB クラスタで一致を確認。
+
+### run 37（2026-12-22）FatFs の連続クラスタ読み込み
+
+旧 A の SHA-256 を本体の MicroPython で計算し、退避した同一ビルドと照合。
+B（run 36）を残し、A に `49a28e403999d511` を導入。SD の再フォーマットや
+ファイルの再配置は行わず、同じ 7 区間を測定した。各列は中央値。
+
+| 指標 | 変更前 | 変更後 |
+|---|---:|---:|
+| FAT 32 KiB 要求で 1 MiB を読む時間（10 回） | 480.356 ms | 59.446 ms |
+| FAT 読み込み速度 | 2.082 MiB/s | 16.822 MiB/s |
+| カード要求数（メタデータを含む） | 2,067 | 57 |
+| RAW 32 KiB 上限の速度 | 18.527 MiB/s | 18.518 MiB/s |
+| Go イメージ 1,178,432 バイトの read 合計（40 回） | 538.547 ms | 60.611 ms |
+| Go main 冒頭まで | 634.006 ms | 154.592 ms |
+| goprobe worker の領域確保からヒープ検査まで | 703.929 ms | 224.477 ms |
+
+全 10 回 RAW と一致し、SD エラー、再試行、再初期化は 0。Go 試験の変更前は
+run 35 の計測値。40 回すべて Core 1 で実行しヒープ検査に成功した。
+ホスト 250 項目と fsck、QEMU の sd.mount、sd.write、sdread、G1〜G3.5 が成功。
+ログ・CSV・ELF は `build/hw-coalesce/`。
+初回の自動確定で os.txt は A に切り替わったが、state.ini の書き込みが
+-16（EBUSY）で失敗して trial が残った。通常再起動後、状態照会を遅らせて
+A の committed（tries 2）を確認し、sdread と goprobe worker を再度完走した。

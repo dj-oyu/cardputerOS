@@ -18,7 +18,7 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
 | `fs/settings.c` | Settings store (`settings.ini`), `cfg` command |
 | `fs/fs_init.c` | `CZ_INIT_FS`: mount `/tmp`, mount `/sd`, load settings |
 | `fs/selftest_fs.c` | QEMU self test, only with `-D CZ_SELFTEST_FS` |
-| `third_party/fatfs/` | FatFs R0.16 (unmodified) + our `source/ffconf.h` |
+| `third_party/fatfs/` | FatFs R0.16 with local direct-read coalescing in `source/ff.c` and configuration in `source/ffconf.h` |
 | `include/cz/fs_sd.h` | `cz_sd_info()`, `cz_sd_reinit()`, `cz_sd_set_dma()`, `cz_sd_cache_flush()` |
 | `include/cz/fs_backend.h` | `cz_fs_ops_t` + `cz_mount_fs()` for other filesystem implementations |
 | `include/cz/fs_settings.h` | Extra settings API (unset, enumerate, dirty, reload) |
@@ -62,9 +62,14 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
   `cz_fsinfo(path, &info)` checks the entry and reads the volume under the
   same lock. It returns total and free bytes, the allocation unit (one
   FAT cluster or one byte of RAM quota) and the filesystem type code.
-* Every call takes one global VFS mutex (FatFs is not reentrant). Large reads and writes are
-  efficient: FatFs moves whole clusters directly between your buffer and the card (multi-block
-  DMA). Use chunks of 32 KiB or more for media files. Do not keep files open forever: power off
+* Every call takes one global VFS mutex (FatFs is not reentrant). Our `f_read` follows
+  `get_fat` links for whole sectors in the caller's request. Adjacent clusters share
+  a transfer up to 128 sectors (64 KiB). Larger single-cluster reads keep their
+  original size. The file cursor tracks the last cluster transferred, including
+  partial clusters. No extent cache or extra data buffer is needed. Writes and
+  partial-sector reads use the original paths. Keep this change when updating
+  FatFs and rerun the split-file test and `sdread`.
+  Use chunks of 32 KiB or more for media files. Do not keep files open forever: power off
   unmounts `/sd` only when no file is open. Close files, or flush them from a `cz_pm_add_shutdown_hook()`.
 * Timestamps are written in UTC from `cz_wallclock()` (2025-01-01 until the clock is set).
   `cz_stat()` gives `mtime` in Unix seconds. `cz_fstat()` reads the open
@@ -153,7 +158,7 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
 
 ## Tests
 * `tests/host/storage/run.sh`: native build (ASan + UBSan) of vfs, ramfs, the FatFs glue, settings and
-  FatFs against a file-backed image, 232 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
+  FatFs against a file-backed image, 250 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
   check the result (UTF-8 names, rename, delete, nested 200 KB file, settings.ini, a mkfs'd RAM disk).
 * `tests/host/storage/qemu_test.sh` (env `SKIP=` passes `--skip` to build.py): builds with
   `-D CZ_SELFTEST_FS` and boots a 64 MiB SDSC image twice. Each boot must PASS 823 checks, the
