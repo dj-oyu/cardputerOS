@@ -70,7 +70,11 @@ typedef struct {
     u32 online;                         /* bit per running core (bit 0 = 1)  */
     int jobs;                           /* compute and resident jobs in flight */
     u64 units[CZ_POOL_CORES];           /* since boot                        */
-    u64 busy_us[CZ_POOL_CORES];         /* time inside units                 */
+    u64 busy_us[CZ_POOL_CORES];         /* units plus running residents */
+#ifdef CZ_POOL_RESIDENT
+    u64 res_run_us[CZ_POOL_CORES], res_wait_us[CZ_POOL_CORES], res_pause_us[CZ_POOL_CORES];
+    u64 res_queue_us; /* includes jobs not dispatched to a core yet */
+#endif
     u64 wakes[CZ_POOL_CORES];           /* times a worker left WFI for work  */
     u64 slow;                           /* units over CZ_POOL_UNIT_US        */
     u64 max_us;                         /* longest unit                      */

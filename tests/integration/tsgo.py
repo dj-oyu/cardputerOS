@@ -44,7 +44,9 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
         path.write_bytes(data)
         cmd.extend(["--extra", f"{path}={name}"])
     subprocess.run(cmd, check=True)
-    steps = ["wait boot complete; sleep 1"]
+    steps = ["wait boot complete; sleep 1",
+             r"serial goprobe parse /sd/Dense.ts\n; waitnew G4 parser checkpoint; serialhex 03; waitnew status=130; sleep 0.3",
+             r"serial cores\n; waitnew jobs running: 0; sleep 0.3"]
     for name in names:
         steps.append(rf"serial goprobe parse /sd/{name}\n; waitnew G4 total_us=; sleep 0.3")
     steps.append(r"serial ps -p\n; sleep 0.5")
@@ -55,7 +57,10 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
     print(log)
     result.check_returncode()
     assert "heap check failed" not in log
-    parts = log.split("goprobe parse /sd/")[1:]
+    stopped, normal = log.split("jobs running: 0", 1)
+    assert re.search(r"worker stopped points=\d+ result=130", stopped), stopped
+    assert "G4 bytes" not in stopped
+    parts = normal.split("goprobe parse /sd/")[1:]
     assert len(parts) == len(names)
     for name, out in zip(names, parts):
         assert out.startswith(name)

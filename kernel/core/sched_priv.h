@@ -3,6 +3,10 @@
 #include <cz/kernel.h>
 
 struct cz_proc;
+#ifdef CZ_POOL_RESIDENT
+void cz__pool_cancel_proc(struct cz_proc *p);
+void cz__pool_drain_proc(struct cz_proc *p);
+#endif
 /* sched.c */
 struct cz_proc *cz__thread_proc(cz_thread_t *t);
 void cz__thread_set_proc(cz_thread_t *t, struct cz_proc *p);

@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     ]
     modes = ("worker", "cancel", "parked", "worker") if args.resident else ()
     if args.resident:
+        steps.insert(-1, r"serial schedprobe\n; waitnew resident scheduler passed; sleep 0.3; serial cores\n; waitnew jobs running: 0; sleep 0.3")
         steps.insert(-1, r"serial goprobe worker\n; waitnew G3 heap ok; sleep 0.3")
     steps[3:3] = [rf"serial goprobe {mode}\n; waitnew G3 heap ok; sleep 0.3" for mode in modes]
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
@@ -44,6 +45,8 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     result.check_returncode()
     if args.resident:
         assert re.search(r'hash_core [123]', log.rsplit("TamaGo image mismatch", 1)[-1])
+        assert re.search(r"low ready us [1-9]\d*", log)
+        assert re.search(r"resident [123] run [1-9]\d* wait [1-9]\d* paused [1-9]\d* us", log)
         modes += ("worker",)
     assert log.count("G1 starting TamaGo") == 2
     assert len(re.findall(r"G2 hello from TamaGo go\S+ 1\b", log)) == 2 + len(modes)

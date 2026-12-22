@@ -4,6 +4,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/pool.h>
+#include <cz/proc.h>
 #include <cz/resident.h>
 #include <cz/tty.h>
 #include <cz/vfs.h>
@@ -13,6 +14,10 @@
 #define ARENA_SIZE (32u << 20)
 extern int cz_go_enter(uintptr_t entry, u8 *base, u8 *top);
 static cz_tty_t *console;
+static bool interrupted(void)
+{
+    return cz_proc_stopping() || cz_shell_interrupted(console);
+}
 static cz_sem_t request, finished;
 static volatile unsigned rounds;
 static unsigned yields, switches, sleeps;
@@ -66,6 +71,110 @@ static void compute(void *arg, int i)
     sums[cz_pool_core()] += x;
 }
 
+/* QEMU regression: the owner must join both jobs even on a failed check. */
+static int test_park(void *arg)
+{
+    return cz_res_park(arg, 0) ? 1 : 130;
+}
+
+static int test_owner(void *arg)
+{
+    cz_sem_t *ready = arg;
+    cz_resident_t r[3];
+    cz_res_status_t s[2] = {0};
+    cz_pool_stats_t before, live, after;
+    cz_pool_stats(&before);
+    int count = 0;
+    bool ok = false;
+    for (; count < 2; count++) {
+        if (cz_res_start(&r[count], test_park, &r[count])) goto done;
+        do cz_res_wait(&r[count], &s[count], -1);
+        while (s[count].state != CZ_RES_WAITING);
+    }
+    if (s[0].core == s[1].core || cz_res_start(r, test_park, r) != -CZ_EBUSY) goto done;
+    int rc = cz_res_start(&r[2], test_park, &r[2]);
+    if (!rc) {
+        cz_res_status_t extra = {0};
+        cz_res_signal(&r[2], CZ_RES_CANCEL);
+        while (extra.state != CZ_RES_EXITED) cz_res_wait(&r[2], &extra, -1);
+    }
+    if (rc != -CZ_EBUSY || cz_res_signal(r, CZ_RES_PAUSE)) goto done;
+    while (s[0].state != CZ_RES_PAUSED) cz_res_wait(r, s, -1);
+    u32 sums[CZ_POOL_CORES] = {0};
+    cz_pool_spec_t work = {.unit=compute, .ctx=sums, .n=8, .quiet=true};
+    if (cz_pool_run(&work) || !sums[6-s[0].core-s[1].core]) goto done;
+    cz_pool_stats(&live);
+    cz_sleep_ms(5);
+    cz_pool_stats(&after);
+    int a = s[0].core, b = s[1].core;
+    ok = after.jobs == before.jobs + 2 &&
+         after.res_pause_us[a] > live.res_pause_us[a] &&
+         after.res_wait_us[b] > live.res_wait_us[b] &&
+         after.busy_us[a] == live.busy_us[a] && after.busy_us[b] == live.busy_us[b];
+done:
+    cz_sem_post(ready);
+    for (int i = 0; i < count; i++) {
+        if (!ok) cz_res_signal(&r[i], CZ_RES_CANCEL);
+        while (s[i].state != CZ_RES_EXITED) cz_res_wait(&r[i], &s[i], -1);
+        ok = ok && s[i].result == 130;
+    }
+    cz_pool_stats(&after);
+    return !(ok && cz_proc_stopping() && after.jobs == before.jobs &&
+             after.res_pause_us[s[0].core] - before.res_pause_us[s[0].core] == s[0].paused_us &&
+             after.res_wait_us[s[1].core] - before.res_wait_us[s[1].core] == s[1].wait_us);
+}
+
+/* The process may return with a handle in tracked memory. The scheduler
+ * must drain its cancelled worker before releasing that memory. */
+static int test_return(void *arg)
+{
+    (void)arg;
+    cz_resident_t *r = cz_proc_malloc(sizeof(*r));
+    if (!r || cz_res_start(r, test_park, r)) return 1;
+    cz_res_status_t s = {0};
+    while (s.state != CZ_RES_WAITING) cz_res_wait(r, &s, -1);
+    return 0;
+}
+
+static void test_low(void *arg)
+{
+    *(volatile u64 *)arg = cz_time_us();
+}
+
+static int schedprobe(cz_tty_t *tty, int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    if (cz_platform() != CZ_PLATFORM_EMU) return 1;
+    volatile u64 ran = 0;
+    u64 start = cz_time_us();
+    cz_thread_t *low = cz_thread_create("low", test_low, (void *)&ran, 0, CZ_PRIO_LOW);
+    if (!low) return 1;
+    while (!ran && cz_time_us()-start < 250000)
+        if (cz_should_yield()) cz_yield();
+    bool ok = ran != 0;
+    cz_thread_join(low);
+    cz_tty_printf(tty, "low ready us %lu\n", ran-start);
+    if (!ok) return 1;
+    const int signals[] = {CZ_SIGINT, CZ_SIGTERM, CZ_SIGKILL};
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(signals); i++) {
+        cz_sem_t ready;
+        cz_sem_init(&ready, 0);
+        cz_proc_spec_t spec = {.main=test_owner, .arg=&ready, .name="res-test", .prio=CZ_PRIO_NORMAL};
+        int pid = cz_proc_spawn(&spec), status;
+        if (pid < 1) return 1;
+        cz_sem_wait(&ready, -1);
+        int rc = cz_proc_kill(pid, signals[i]);
+        if (cz_proc_wait(pid, &status, -1) || rc || status) return 1;
+    }
+    cz_proc_spec_t spec = {.main=test_return, .name="res-exit", .prio=CZ_PRIO_NORMAL};
+    int pid = cz_proc_spawn(&spec), status;
+    if (pid < 1 || cz_proc_wait(pid, &status, -1) || status) return 1;
+    cz_tty_puts(tty, "resident scheduler passed\n");
+    return 0;
+}
+CZ_SHELL_CMD(schedprobe, "schedprobe - QEMU worker scheduling self-test", schedprobe);
+
 static int exercise(u8 *base, const char *mode)
 {
     bool cancel = !strcmp(mode,"cancel");
@@ -82,15 +191,28 @@ static int exercise(u8 *base, const char *mode)
     cz_res_status_t s = {0};
     u64 started = cz_time_us();
     int rc = cz_res_start(&job,run_go,base);
-    if (rc) return 1;
+    if (rc) return rc == -CZ_ECANCELED ? 130 : 1;
+    bool stopped = false;
     bool requested = false, paused = false, resumed = false;
     u32 sums[CZ_POOL_CORES] = {0};
     cz_pool_spec_t work = {.unit=compute,.ctx=sums,.n=128,.quiet=true};
     int timeout = -1;
     for (;;) {
-        cz_res_wait(&job,&s,timeout);
+        /* Foreground Ctrl+C is polled by the shell. Process signals also
+         * reach the worker directly, including during an indefinite park. */
+        cz_res_wait(&job,&s,timeout < 0 ? 10 : CZ_MIN(timeout,10));
+        if (interrupted()) {
+            stopped = true;
+            if (s.state != CZ_RES_EXITED) cz_res_signal(&job,CZ_RES_CANCEL);
+            while (s.state != CZ_RES_EXITED) cz_res_wait(&job,&s,-1);
+            break;
+        }
         timeout = -1;
         if (s.state == CZ_RES_EXITED) break;
+        if (parsing && s.reports >= 2 && !requested && cz_platform() == CZ_PLATFORM_EMU) {
+            requested = true;
+            cz_tty_puts(console,"G4 parser checkpoint\n");
+        }
         if (!parsing && s.state == CZ_RES_RUNNING && s.reports && !requested) {
             requested = true;
             cz_res_signal(&job,CZ_RES_PAUSE);
@@ -113,6 +235,10 @@ static int exercise(u8 *base, const char *mode)
             if (now < s.deadline_us) timeout = (int)((s.deadline_us-now+999)/1000);
             else cz_res_signal(&job,CZ_RES_WAKE);
         }
+    }
+    if (stopped) {
+        cz_tty_printf(console,"worker stopped points=%u result=%d\n", yields, s.result);
+        return 130;
     }
     u64 elapsed = cz_time_us()-started;
     cz_tty_write(console,output,written);
@@ -165,7 +291,11 @@ u64 cz_go_dispatch(u64 op, u64 arg)
             return cz_res_park(&job,(arg+999)/1000) ? 0 : 130;
         case 5:
             yields++;
-            return !cz_res_checkpoint(&job,yields == 1);
+            bool report = yields == 1;
+#ifdef CZ_SELFTEST_TSGO
+            report |= source && yields == 2;
+#endif
+            return !cz_res_checkpoint(&job,report);
 #ifdef CZ_SELFTEST_TSGO
         case 6:
             switch (arg) {
@@ -205,7 +335,7 @@ u64 cz_go_dispatch(u64 op, u64 arg)
         cz_sem_post(&request);
         cz_yield();
         switches += rounds != before;
-        break;
+        return interrupted();
     }
     }
     return 0;
@@ -253,6 +383,7 @@ static bool load_image(cz_file_t *f, u8 *base, image_load_t *load)
 #endif
     size_t pos = 0;
     while (pos < PROBE_SIZE) {
+        if (interrupted()) break;
         size_t size = CZ_MIN(32768u, PROBE_SIZE-pos);
         u64 t = cz_time_us();
         ssize_t n = cz_read(f, base+pos, size);
@@ -349,7 +480,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     const char *image = cz_platform() == CZ_PLATFORM_HW ? hw_image : "/sd/probe.bin";
     if (cz_open(image,CZ_O_RDONLY,&f)) goto done;
     bool verified = load_image(f, base, &load);
-    if (cz_close(f) || !verified) {
+    int closed = cz_close(f);
+    if (interrupted()) { rc = 130; goto done; }
+    if (closed || !verified) {
         cz_tty_puts(tty,"TamaGo image mismatch\n");
         goto done;
     }
@@ -360,7 +493,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
         clear_us += cleared-t;
         cz_yield();
         load.yield_us += cz_time_us()-cleared;
+        if (interrupted()) { rc = 130; goto done; }
     }
+    if (interrupted()) { rc = 130; goto done; }
     u64 clean = cz_time_us();
     cz_dcache_clean(base,PROBE_SIZE);
     __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" ::: "memory");
@@ -391,7 +526,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     cz_sem_wait(&finished,-1);
     cz_tty_printf(tty,"G3 exit=%d yields=%u switches=%u rounds=%u sleeps=%u\n",
                   rc,yields,switches,rounds,sleeps);
-    if (yields != 32 || switches != yields || rounds != yields || !sleeps) rc = 1;
+    if (rc != 130 && (yields != 32 || switches != yields || rounds != yields || !sleeps)) rc = 1;
 done:;
     u64 release = cz_time_us();
 #ifdef CZ_SELFTEST_TSGO

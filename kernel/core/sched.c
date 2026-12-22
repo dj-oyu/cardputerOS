@@ -51,6 +51,7 @@ struct cz_thread {
     cz_list_t  node;        /* ready queue, wait queue or zombies */
     cz_list_t  sleep_node;  /* sleepers (sorted by wake_us) */
     cz_list_t  all_node;    /* all_threads, then graveyard */
+    u64        ready_since;
     u64        wake_us;
     cz_waitq_t *wq;
     u8        *stack;
@@ -74,6 +75,7 @@ static u64 idle_us;
 static cz_idle_hook_t idle_hook;
 static int irq_depth;
 static u64 ctx_switches;
+static u64 max_ready_us[NPRIO];
 static u64 timer_irqs;
 static u32 nthreads;
 /* CPU load window */
@@ -184,6 +186,7 @@ static void sleep_list_del(cz_thread_t *t)
 static void make_ready(cz_thread_t *t)
 {
     t->state = T_READY;
+    t->ready_since = cz_time_us();
     cz_list_add_tail(&ready_q[t->prio], &t->node);
 }
 
@@ -298,11 +301,36 @@ void cz_sched_timer_irq(void)
         sleep_list_reprogram();
 }
 
+/* At a cooperative boundary, give the oldest overdue queue head a
+ * turn. Never bypass realtime. IRQ handlers only append to ready queues. */
+#define READY_AGE_US 16000u
+static int aged_priority(int top)
+{
+    if (top == CZ_PRIO_REALTIME) return top;
+    int chosen = top;
+    u64 oldest = 0;
+    for (int p = top - 1; p >= 0; p--) {
+        cz_list_t *head = *(cz_list_t *volatile *)&ready_q[p].next;
+        if (head == &ready_q[p]) continue;
+        u64 since = CZ_CONTAINER_OF(head, cz_thread_t, node)->ready_since;
+        if (chosen == top || since < oldest) {
+            chosen = p;
+            oldest = since;
+        }
+    }
+    if (chosen == top || cz_time_us() - oldest < READY_AGE_US) return top;
+    return chosen;
+}
+
 static cz_thread_t *pick_ready(void)
 {
     for (int p = NPRIO - 1; p >= 0; p--) {
         if (!cz_list_empty(&ready_q[p])) {
+            int aged = aged_priority(p);
             cz_list_t *n = ready_q[p].next;
+            if (aged != p && CZ_CONTAINER_OF(ready_q[aged].next, cz_thread_t, node)->ready_since <
+                             CZ_CONTAINER_OF(n, cz_thread_t, node)->ready_since)
+                n = ready_q[aged].next;
             cz_list_del(n);
             return CZ_CONTAINER_OF(n, cz_thread_t, node);
         }
@@ -386,6 +414,8 @@ static void schedule(void)
             if (next != current) {
                 cz_thread_t *prev = current;
                 u64 now = cz_time_us();
+                u64 wait = now - next->ready_since;
+                if (wait > max_ready_us[next->prio]) max_ready_us[next->prio] = wait;
                 check_thread_stack(prev);
                 prev->cpu_us += now - prev->run_start;
                 next->run_start = now;
@@ -408,9 +438,8 @@ void cz_yield(void)
     cz_irqflags_t f = cz_irq_save();
     check_thread_stack(current);   /* long computations yield: good checkpoint */
     expire_sleepers();
-    /* fast path: nothing else ready at this or a higher priority, so the
-     * scheduler would pick us again anyway */
-    bool other = false;
+    /* Avoid rescheduling when no equal, higher or overdue peer is ready. */
+    bool other = aged_priority(current->prio) != current->prio;
     for (int p = NPRIO - 1; p >= current->prio && !other; p--)
         other = !cz_list_empty(&ready_q[p]);
     if (other) {
@@ -426,7 +455,7 @@ bool cz_should_yield(void)
     for (int p = NPRIO - 1; p > current->prio; p--)
         if (*(cz_list_t *volatile *)&ready_q[p].next != &ready_q[p])
             return true;
-    return false;
+    return aged_priority(current->prio) != current->prio;
 }
 
 void cz_sleep_us(u64 us)
@@ -809,6 +838,7 @@ void cz_sched_stats(cz_sched_stats_t *st)
     cz_irqflags_t f = cz_irq_save();
     st->uptime_us = cz_time_us();
     st->idle_us = idle_us;
+    for (int i = 0; i < NPRIO; i++) st->max_ready_us[i] = max_ready_us[i];
     st->ctx_switches = ctx_switches;
     st->timer_irqs = timer_irqs;
     st->threads = nthreads;

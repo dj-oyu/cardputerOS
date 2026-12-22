@@ -29,7 +29,31 @@ if tsgo:
     tsgo_deps.check(out)
     env["GOMODCACHE"] = str(tsgo_deps.CACHE)
     env["GOOSPKG"] = "github.com/microsoft/typescript-go/cardputer"
-    flags = ["-mod=readonly", "-modfile=tsgo.mod", "-tags=tsgo"]
+    # Go disallows overlays inside GOMODCACHE. Adapt only the verified
+    # archive in this build directory, never modify the shared module cache.
+    import zipfile
+    name = "github.com/microsoft/typescript-go"
+    version, _ = tsgo_deps.modules()[name]
+    with zipfile.ZipFile(tsgo_deps.CACHE / "cache/download" / name / "@v" / (version + ".zip")) as z:
+        z.extractall(out / "deps")
+    module = (out / "deps" / f"{name}@{version}").resolve()
+    parser = module / "internal/parser/parser.go"
+    code = parser.read_text()
+    for anchor, addition in [
+        ("import (\n", '\t"runtime/goos"\n'),
+        ("type Parser struct {\n", "\tczTokens uint8\n"),
+        ("func (p *Parser) nextToken() ast.Kind {\n",
+         "\tp.czTokens++\n\tif p.czTokens == 0 { goos.Yield() }\n"),
+    ]:
+        if code.count(anchor) != 1:
+            sys.exit("Review tsgo cancellation checkpoints for this parser version")
+        code = code.replace(anchor, anchor + addition)
+    parser.write_text(code)
+    mod = (out / "probe.mod").resolve()
+    mod.write_text((tsgo_deps.MOD / "tsgo.mod").read_text() +
+                   f'\nreplace {name} => {json.dumps(module.as_posix())}\n')
+    mod.with_suffix(".sum").write_bytes((tsgo_deps.MOD / "tsgo.sum").read_bytes())
+    flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tsgo"]
     sources.append("tsgo.go")
 subprocess.run([go, "build", "-p", "4", "-buildvcs=false", *flags, "-ldflags", f"-T {base+65536:#x} -R 0x1000",
                 "-o", elf.resolve(), *sources], cwd="lib/tamago", env=env, check=True)

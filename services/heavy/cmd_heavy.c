@@ -232,6 +232,10 @@ static int cmd_cores(cz_tty_t *tty, int argc, char **argv)
 {
     cz_pool_stats_t st;
     cz_pool_stats(&st);
+    cz_sched_stats_t sched;
+    cz_sched_stats(&sched);
+    cz_tty_printf(tty, "ready max us low %lu normal %lu high %lu rt %lu\n",
+                  sched.max_ready_us[0], sched.max_ready_us[1], sched.max_ready_us[2], sched.max_ready_us[3]);
     u64 up = CZ_MAX(cz_time_us(), 1u);
     cz_tty_printf(tty, "core  state     units     busy ms  busy%%  wakes\n");
     for (int c = 0; c < CZ_POOL_CORES; c++)
@@ -239,6 +243,12 @@ static int cmd_cores(cz_tty_t *tty, int argc, char **argv)
                       !c ? "kernel" : (st.online >> c & 1) ? "worker" : "off", (unsigned long long)st.units[c],
                       (unsigned long long)(st.busy_us[c] / 1000), (unsigned long long)(st.busy_us[c] * 100 / up),
                       (unsigned long long)st.wakes[c]);
+#ifdef CZ_POOL_RESIDENT
+    cz_tty_printf(tty, "resident queued us: %lu\n", st.res_queue_us);
+    for (int c = 1; c < CZ_POOL_CORES; c++)
+        cz_tty_printf(tty, "resident %d run %lu wait %lu paused %lu us\n",
+                      c, st.res_run_us[c], st.res_wait_us[c], st.res_pause_us[c]);
+#endif
     cz_tty_printf(tty, "longest unit: %llu us, over %d ms: %llu\n", (unsigned long long)st.max_us, CZ_POOL_UNIT_US / 1000,
                   (unsigned long long)st.slow);
     cz_tty_printf(tty, "jobs running: %d\n", st.jobs);

@@ -17,6 +17,7 @@ typedef struct {
     u32 sequence, reports, irqs;
     int core, result;
     u64 deadline_us;
+    u64 queued_us, run_us, wait_us, paused_us;
 } cz_res_status_t;
 
 typedef struct cz_resident {
@@ -24,12 +25,13 @@ typedef struct cz_resident {
     cz_res_status_t status;
     int (*run)(void *);
     void *arg;
+    u64 since;
     u32 observed;
     bool pause, cancel, waiting;
 } cz_resident_t;
 
-/* Owner only. At most one resident and at least one remaining compute
- * worker. Wait for a sequence change (initial snapshot with sequence 0).
+/* Owner only. One worker remains reserved for compute. Process stop sends
+ * CANCEL automatically, but the owner must still join through EXITED. Wait for a sequence change (initial snapshot with sequence 0).
  * ms = -1 for indefinite wait. */
 int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg);
 void cz_res_wait(cz_resident_t *r, cz_res_status_t *status, int ms);

@@ -125,11 +125,51 @@ static job_t *pick(void)
 #ifdef CZ_POOL_RESIDENT
 /* Use the regular ready queue, but never let core 0 run the resident.
  * After dispatch it owns a worker until it returns, including while idle. */
-static job_t slot;
-static cz_resident_t *resident;
+#include <cz/proc.h>
+#include "sched_priv.h"
+
+typedef struct {
+    job_t job;
+    cz_resident_t *r;
+    cz_proc_t *owner;
+} slot_t;
+static slot_t slots[CZ_POOL_CORES - 2];
+
+/* Charge a transition once. Live snapshots add only the unfinished interval
+ * to a copy. A parked worker holds its stack but consumes no compute time. */
+static void account(const cz_resident_t *r, u64 now, cz_pool_stats_t *pool, cz_res_status_t *s)
+{
+    int c = r->status.core;
+    u64 dt = now - r->since;
+    switch (r->status.state) {
+    case CZ_RES_QUEUED:
+        if (pool) pool->res_queue_us += dt;
+        if (s) s->queued_us += dt;
+        break;
+    case CZ_RES_RUNNING:
+        if (pool) {
+            pool->busy_us[c] += dt;
+            pool->res_run_us[c] += dt;
+        }
+        if (s) s->run_us += dt;
+        break;
+    case CZ_RES_WAITING:
+        if (pool) pool->res_wait_us[c] += dt;
+        if (s) s->wait_us += dt;
+        break;
+    case CZ_RES_PAUSED:
+        if (pool) pool->res_pause_us[c] += dt;
+        if (s) s->paused_us += dt;
+        break;
+    case CZ_RES_EXITED: break;
+    }
+}
 
 static void publish(cz_resident_t *r, cz_res_state_t state)
 {
+    u64 now = cz_time_us();
+    account(r, now, &stats, &r->status);
+    r->since = now;
     r->status.state = state;
     r->status.sequence++;
     cz_smp_notify(0);
@@ -139,36 +179,95 @@ int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg)
 {
     if (!r || !run) return -CZ_EINVAL;
     u32 workers = cz_smp_start() & ~1u;
-    if (!(workers & (workers-1))) return -CZ_ENODEV;
+    if (cz_proc_stopping()) return -CZ_ECANCELED;
+    int available = -1; /* reserve one online worker */
+    for (; workers; workers &= workers - 1) available++;
+    if (available < 1) return -CZ_ENODEV;
     u64 f = cz_smp_lock();
-    if (resident) {
+    slot_t *slot = NULL;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(slots); i++) {
+        if (slots[i].r == r) {
+            cz_smp_unlock(f);
+            return -CZ_EBUSY;
+        }
+        if (slots[i].r) available--;
+        else slot = &slots[i];
+    }
+    if (!slot || available < 1) {
         cz_smp_unlock(f);
         return -CZ_EBUSY;
     }
-    *r = (cz_resident_t){.run=run, .arg=arg, .status={.state=CZ_RES_QUEUED, .sequence=1}};
-    resident = r;
-    slot = (job_t){.max_workers=1, .tail=1, .prio=cz_thread_get_prio(cz_thread_self())};
+    *r = (cz_resident_t){.run=run, .arg=arg, .since=cz_time_us(),
+                         .status={.state=CZ_RES_QUEUED, .sequence=1}};
+    slot->r = r;
+    slot->owner = cz_proc_self();
+    slot->job = (job_t){.max_workers=1, .tail=1, .prio=cz_thread_get_prio(cz_thread_self())};
     stats.jobs++;
-    job_insert(&slot);
-    kick(&slot, 0, 1);
+    job_insert(&slot->job);
+    kick(&slot->job, 0, 1);
     cz_smp_unlock(f);
     return 0;
+}
+
+static void complete(slot_t *slot, int result)
+{
+    slot->r->status.result = result;
+    publish(slot->r, CZ_RES_EXITED);
+    slot->r = NULL;
+    slot->owner = NULL;
+    stats.jobs--;
+}
+
+static void cancel(slot_t *slot)
+{
+    cz_resident_t *r = slot->r;
+    r->cancel = true;
+    if (r->status.core) cz_smp_notify(r->status.core);
+    else {
+        cz_list_del(&slot->job.node);
+        complete(slot, -CZ_ECANCELED);
+    }
+}
+
+void cz__pool_cancel_proc(cz_proc_t *p)
+{
+    u64 f = cz_smp_lock();
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(slots); i++)
+        if (slots[i].r && slots[i].owner == p) cancel(&slots[i]);
+    cz_smp_unlock(f);
+}
+
+static bool drained(void *owner)
+{
+    u64 f = cz_smp_lock();
+    bool done = true;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(slots); i++)
+        if (slots[i].owner == owner) done = false;
+    cz_smp_unlock(f);
+    return done;
+}
+
+void cz__pool_drain_proc(cz_proc_t *p)
+{
+    cz_smp_wait(drained, p, -1);
 }
 
 int cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd)
 {
     u64 f = cz_smp_lock();
-    int rc = 0;
-    if (!r || r != resident || r->cancel) rc = -CZ_EINVAL;
-    else {
+    int rc = -CZ_EINVAL;
+    for (unsigned i = 0; r && i < CZ_ARRAY_SIZE(slots); i++) {
+        if (slots[i].r != r || r->cancel) continue;
+        rc = 0;
         switch (cmd) {
-        case CZ_RES_CANCEL: r->cancel = true; break;
+        case CZ_RES_CANCEL: cancel(&slots[i]); break;
         case CZ_RES_PAUSE: r->pause = true; break;
         case CZ_RES_RESUME: r->pause = false; break;
         case CZ_RES_WAKE: r->waiting = false; break;
         default: rc = -CZ_EINVAL; break;
         }
-        if (!rc && r->status.core) cz_smp_notify(r->status.core);
+        if (!rc && cmd != CZ_RES_CANCEL && r->status.core) cz_smp_notify(r->status.core);
+        break;
     }
     cz_smp_unlock(f);
     return rc;
@@ -190,6 +289,7 @@ void cz_res_wait(cz_resident_t *r, cz_res_status_t *status, int ms)
     cz_smp_wait(changed, &w, ms);
     u64 f = cz_smp_lock();
     *status = r->status;
+    account(r, cz_time_us(), NULL, status);
     cz_smp_unlock(f);
 }
 
@@ -253,9 +353,10 @@ void cz_pool_worker(int core)
             continue;
         }
 #ifdef CZ_POOL_RESIDENT
-        if (j == &slot) {
-            cz_list_del(&slot.node);
-            cz_resident_t *r = resident;
+        if (!j->spec) {
+            slot_t *slot = CZ_CONTAINER_OF(j, slot_t, job);
+            cz_list_del(&j->node);
+            cz_resident_t *r = slot->r;
             r->status.core = core;
             u32 start = cz_smp_ipi_count(core);
             cz_smp_unlock(f);
@@ -263,11 +364,8 @@ void cz_pool_worker(int core)
             cz_smp_ipi_enable(false);
             cz_smp_check_stack(core);
             f = cz_smp_lock();
-            r->status.result = result;
             r->status.irqs = cz_smp_ipi_count(core) - start;
-            resident = NULL;
-            stats.jobs--;
-            publish(r, CZ_RES_EXITED);
+            complete(slot, result);
             continue;
         }
 #endif
@@ -391,6 +489,11 @@ void cz_pool_stats(cz_pool_stats_t *out)
 {
     u64 f = cz_smp_lock();
     *out = stats;
+#ifdef CZ_POOL_RESIDENT
+    u64 now = cz_time_us();
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(slots); i++)
+        if (slots[i].r) account(slots[i].r, now, out, NULL);
+#endif
     cz_smp_unlock(f);
     out->online = cz_smp_online();
 }

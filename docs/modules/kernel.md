@@ -67,10 +67,19 @@ remapped cacheable and added to the heap (2 MiB granularity).
 * A thread created by a thread of a process never gets a higher priority than its creator's base
   priority: a command in a LOW background job that starts a NORMAL worker (MicroPython does) gets a
   LOW one. Threads of the kernel (PID 0) keep the priority they ask for.
-* `cz_should_yield()` is true when a thread of a higher priority than the caller is ready (an
-  interrupt woke it). It is cheap (no IRQ masking) and meant for loops that run long without
-  blocking: the MicroPython VM hook calls it every 64 bytecodes and yields at once, instead of after
-  its 5 ms slice.
+* At a scheduling point the oldest ready queue head waiting at least 16 ms can run
+  ahead of NORMAL or HIGH. REALTIME retains strict priority. Both `cz_should_yield()`
+  and `cz_yield()` consider overdue work. This is cooperative, so a long operation
+  without a yield can exceed 16 ms. `cores` shows maximum completed ready waits.
+* With `CZ_POOL_RESIDENT` each resident keeps its stack on one worker until exit.
+  Admission leaves at least one online worker for ordinary pool units. `cores`
+  counts running time in busy and shows queued, waiting and paused time separately.
+  INT, TERM and KILL cancel all residents of the target process. Queued work exits
+  immediately. Running work checks the mailbox at safe points. Owners must still
+  wait for EXITED before freeing memory, even after a signal or timeout. Process
+  teardown drains any remaining workers before releasing tracked memory. The G4
+  build adds a safe point every 256 parser nextToken calls in a private source copy.
+  The fixed-address Go image remains single-instance.
 * Processes (`kernel/core/proc.c`, design in docs/MULTITASKING.md): a thread created by a thread of
   a process belongs to that process; `cz_proc_spawn` starts one with its own main thread. When main
   returns, the others get CZ_SIGKILL and are waited for, then atexit functions, handles and tracked

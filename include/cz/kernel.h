@@ -110,8 +110,8 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
 cz_thread_t *cz_thread_self(void);
 const char  *cz_thread_name(cz_thread_t *t);
 void cz_yield(void);
-/* True if a thread with a higher priority than the caller is ready to run
- * (e.g. one an interrupt just woke).  Cheap (no IRQ masking, a few loads):
+/* True for higher priority work or an overdue lower queue (16 ms,
+ * never ahead of REALTIME). No IRQ masking. This hint is
  * meant for loops that run long without blocking (interpreter hooks), to
  * call cz_yield() at once instead of after their time slice, so that a
  * LOW background job does not delay the foreground by a whole slice. */
@@ -259,6 +259,7 @@ bool cz_in_irq(void);
 typedef struct {
     u64 uptime_us;
     u64 idle_us;           /* total time in WFI (same as cz_idle_time_us)   */
+    u64 max_ready_us[4];  /* longest completed wait per effective priority */
     u64 ctx_switches;      /* thread switches since boot                     */
     u64 irqs;              /* interrupts dispatched since boot               */
     u64 timer_irqs;        /* scheduler timer (CNTV) interrupts = wakeups    */
