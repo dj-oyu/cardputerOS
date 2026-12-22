@@ -10,6 +10,9 @@ import sys
 
 tsgo = "-DCZ_SELFTEST_TSGO" in sys.argv
 check = "-DCZ_SELFTEST_TSGO_CHECK" in sys.argv
+emit = "-DCZ_SELFTEST_TSGO_EMIT" in sys.argv
+if emit and not check:
+    sys.exit("CZ_SELFTEST_TSGO_EMIT requires CZ_SELFTEST_TSGO_CHECK")
 if check and not tsgo:
     sys.exit("CZ_SELFTEST_TSGO_CHECK requires CZ_SELFTEST_TSGO")
 if tsgo and not {"-DCZ_SELFTEST_TAMAGO", "-DCZ_POOL_RESIDENT"}.issubset(sys.argv):
@@ -43,8 +46,8 @@ if tsgo:
     with zipfile.ZipFile(tsgo_deps.CACHE / "cache/download" / name / "@v" / (version + ".zip")) as z:
         z.extractall(out / "deps")
     module = (out / "deps" / f"{name}@{version}").resolve()
-    def add_checkpoints(package, struct, method, counter):
-        source = module / f"internal/{package}/{package}.go"
+    def add_checkpoints(package, struct, method, counter, filename=None):
+        source = module / f"internal/{package}/{filename or package}.go"
         code = source.read_text()
         for anchor, addition in [
             ("import (\n", '\t"runtime/goos"\n'),
@@ -67,6 +70,11 @@ if tsgo:
             f'//go:embed {name}\nvar {ident} string\n'
             for name, ident in zip(names, ["ES5", "Decorators", "Legacy"])))
         sources.append("check.go")
+    if emit:
+        add_checkpoints("transformers/tstransforms", "TypeEraserTransformer",
+                        "func (tx *TypeEraserTransformer) visit(node *ast.Node) *ast.Node", "tx", "typeeraser")
+        add_checkpoints("printer", "Printer", "func (p *Printer) emitStatement(node *ast.Statement)", "p")
+        sources.append("emit.go")
     mod = (out / "probe.mod").resolve()
     mod.write_text((tsgo_deps.MOD / "tsgo.mod").read_text() +
                    f'\nreplace {name} => {json.dumps(module.as_posix())}\n')

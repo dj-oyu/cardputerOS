@@ -1,4 +1,4 @@
-# TamaGo on CardputerOS (G1–G6)
+# TamaGo on CardputerOS (G1–G7)
 
 This tests a single ARM64 Go runtime sharing the kernel's
 address space. No Go toolchain is needed for normal builds. No upstream
@@ -10,7 +10,8 @@ The integration tests run in QEMU. Hardware accepts `goprobe worker`
 with both `CZ_SELFTEST_TAMAGO` and `CZ_POOL_RESIDENT` enabled. Without
 G4 the hardware image is `/sd/go-time.bin`. With G4 and G5, worker, parse and
 bind use `/sd/g4probe/probe.bin`. A G6 build uses `/sd/g6probe/probe.bin`
-for all modes, leaving the previous payload available for rollback. QEMU always uses `/sd/probe.bin`.
+for all modes. G7 uses `/sd/g7probe/probe.bin` so that rollback preserves
+the previous payload. QEMU always uses `/sd/probe.bin`.
 Cancellation tests and execution on core 0 remain emulator-only.
 
 From the repository root with the normal QEMU build prerequisites installed:
@@ -248,3 +249,76 @@ ES5 benchmark runs. G6 reserves 40 MiB for both modes, leaving 8 MiB above
 the observed high-water offset. This is a test configuration, with no
 guarantee that other inputs fit. Core 0 holds the separate source snapshot
 until exit, then frees both allocations.
+
+## G7 single-file JavaScript output
+
+Use a matching SD image and kernel. Enable the G6 flags plus
+`CZ_SELFTEST_TSGO_EMIT`. The QuickJS execution test also needs `CZ_NODE`.
+
+```sh
+python3 tools/build.py -B build/go-g7 -j4 --strict -D CZ_SELFTEST_TAMAGO -D CZ_POOL_RESIDENT -D CZ_SELFTEST_TSGO -D CZ_SELFTEST_TSGO_CHECK -D CZ_SELFTEST_TSGO_EMIT -D CZ_NODE
+python3 tests/integration/tsgo_emit.py -B build/go-g7
+```
+
+On the device, install `gen/lib_tamago/probe.bin` and its licenses under
+`/sd/g7probe/`. The shell commands below transpile and then run a trusted
+input as separate steps. An existing JavaScript destination is replaced
+on successful emission. Check the exit status before running the output.
+
+```sh
+goprobe emit /sd/Main.ts /sd/Main.js
+node /sd/Main.js
+```
+
+The worker runs TypeScript-Go's `Program.Emit` on the same single-file
+host as G6. The options follow the upstream isolated-module transpiler
+with ES2022, ES modules and the editor's `UI.createElement` and
+`UI.Fragment` JSX factories. A TSX app needs a host providing those
+bindings. Imports stay in the output. Transpile each dependency separately
+and use its runtime path. No bundling, declaration generation, source maps
+or type checking is performed. Use `goprobe check` for semantic diagnostics.
+The regular tsc command and zcode still use the existing compiler.
+
+The Go side retains one immutable string. The worker hands off its address
+and length and exits. Core 0 validates the range in the still-owned arena,
+writes up to 16 KiB per step through the VFS stage API and publishes only
+after success. It then frees the arena. Syntax errors, cancellation before
+publication and failed stage writes leave the previous file available.
+The emitter checks for cancellation during type erasure and printing.
+`emit_us` measures the emit call, `elapsed_us` includes program creation,
+`save_us` covers staging and publication, and `total_us` includes loading,
+verification and teardown.
+
+### Optional G7 bundle test
+
+Run `tests/integration/tsgo_bundle.py` with the G7 build above.
+
+```sh
+python3 tests/integration/tsgo_bundle.py -B build/go-g7
+```
+
+The host stages a SHA-256 pinned Rollup browser module and its license.
+For manual packaging run `python3 tools/rollup.py -B build/go-g7` and
+copy `build/go-g7/bundle/` to `/sd/tools/bundle/`. With the two test
+sources on SD, the device commands are
+
+```sh
+goprobe emit /sd/Lib.ts /sd/Lib.js
+goprobe emit /sd/Main.ts /sd/Main.js
+node /sd/tools/bundle/bundle.mjs /sd/Main.js /sd/Bundle.js
+node /sd/Bundle.js
+```
+
+Rollup runs under guest QuickJS in a separate invocation. The result is
+ES module source. Relative imports must include the .js suffix. The
+loader supports absolute /sd/ paths and leaves node: imports external.
+There is no npm lookup or CommonJS conversion. Output must fit one
+chunk of at most 1 MiB. Choose a distinct output path including FAT
+aliases. Only the final write publishes the bundle.
+
+`bundle-ok` reports module count, input and output bytes, graph creation
+through save (µs), process uptime (µs) and VM peak bytes. Uptime starts
+inside runtime.js and includes loading Rollup for the bundling command.
+The test alternates launch order and samples uptime and VM peak at the
+application log statement. These figures exclude early VM startup and
+teardown. They do not measure sustained throughput or physical SD speed.

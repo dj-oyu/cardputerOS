@@ -85,6 +85,16 @@ func BindRequested() bool { return invoke(6, 5) != 0 }
 
 func CheckMode() uintptr { return invoke(6, 6) }
 
+// Retain the emitter's immutable backing store until the whole VM exits.
+// Core 0 reads it only after EXITED and before freeing the arena.
+var emitted string
+
+func PublishJS(text string) {
+	emitted = text
+	invoke(8, uintptr(unsafe.Pointer(unsafe.StringData(emitted))))
+	invoke(9, uintptr(len(emitted)))
+}
+
 func Yield() {
 	if invoke(5, 0) != 0 {
 		exit(130)

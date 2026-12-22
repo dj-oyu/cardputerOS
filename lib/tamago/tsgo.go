@@ -17,7 +17,7 @@ import (
 	"github.com/microsoft/typescript-go/internal/tspath"
 )
 
-var checkSource func(string, string, bool) int32
+var checkSource func(string, string, uintptr) int32
 
 func init() { parse = parseSource }
 
@@ -27,7 +27,7 @@ func parseSource(path, text string) int32 {
 		return 2
 	}
 	if mode := goos.CheckMode(); mode != 0 && checkSource != nil {
-		return checkSource(path, text, mode == 2)
+		return checkSource(path, text, mode)
 	}
 	opts := ast.SourceFileParseOptions{FileName: path, Path: tspath.Path(path)}
 	kind := core.GetScriptKindFromFileName(path)
@@ -61,6 +61,10 @@ func report(file *ast.SourceFile, diags []*ast.Diagnostic) int32 {
 	for i, d := range diags {
 		if i == 3 {
 			break
+		}
+		if d.File() == nil || d.Pos() < 0 {
+			println("TS"+strconv.Itoa(int(d.Code())), d.Localize(locale.Default))
+			continue
 		}
 		line, col := scanner.GetECMALineAndUTF16CharacterOfPosition(file, d.Pos())
 		println("TS"+strconv.Itoa(int(d.Code())), strconv.Itoa(line+1)+":"+strconv.Itoa(int(col)+1), "byte", d.Pos(), "length", d.Len(), d.Localize(locale.Default))

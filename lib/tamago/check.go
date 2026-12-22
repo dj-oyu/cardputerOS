@@ -40,7 +40,9 @@ func (s snapshotFS) DirectoryExists(path string) bool {
 	return path == "/" || path == "/lib" || path == "/sd"
 }
 
-func check(path, text string, library bool) int32 {
+var emitSource func(context.Context, *compiler.Program, int64, uint64) int32
+
+func check(path, text string, mode uintptr) int32 {
 	ctx := context.Background()
 	var before, parsed, bound, after runtime.MemStats
 	runtime.ReadMemStats(&before)
@@ -48,6 +50,20 @@ func check(path, text string, library bool) int32 {
 	start := goos.Nanotime()
 	fs := snapshotFS{iovfs.From(embed.FS{}, true), map[string]string{path: text}}
 	opts := &core.CompilerOptions{NoEmit: core.TSTrue, Strict: core.TSTrue, SkipLibCheck: core.TSTrue, NoLib: core.TSTrue}
+	library := mode == 2
+	if mode == 3 {
+		if emitSource == nil {
+			return 2
+		}
+		// Match transpile.TranspileModule, sharing the borrowed G6 source
+		// and single-threaded host instead of constructing a second VFS.
+		opts.NoEmit = core.TSFalse
+		opts.NoCheck, opts.NoResolve, opts.IsolatedModules = core.TSTrue, core.TSTrue, core.TSTrue
+		opts.Target, opts.Module = core.ScriptTargetES2022, core.ModuleKindESNext
+		opts.ModuleResolution = core.ModuleResolutionKindBundler
+		opts.NewLine = core.NewLineKindLF
+		opts.Jsx, opts.JsxFactory, opts.JsxFragmentFactory = core.JsxEmitReact, "UI.createElement", "UI.Fragment"
+	}
 	if library {
 		fs.files["/lib/lib.es5.d.ts"] = libs.ES5
 		fs.files["/lib/lib.decorators.d.ts"] = libs.Decorators
@@ -66,6 +82,9 @@ func check(path, text string, library bool) int32 {
 	}
 	if diags := p.GetSyntacticDiagnostics(ctx, file); len(diags) != 0 {
 		return report(file, diags)
+	}
+	if mode == 3 {
+		return emitSource(ctx, p, start, before.TotalAlloc)
 	}
 	t1 := goos.Nanotime()
 	runtime.ReadMemStats(&parsed)

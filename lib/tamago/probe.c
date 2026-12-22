@@ -33,6 +33,40 @@ static size_t source_len;
 static bool bind_source;
 static int check_mode;
 
+#ifdef CZ_SELFTEST_TSGO_EMIT
+/* Single Go arena, with publication synchronized by the worker's EXITED. */
+static struct {
+    uintptr_t data;
+    size_t size;
+    bool ready;
+} js;
+
+static int save_js(cz_tty_t *tty, const char *path)
+{
+    const uintptr_t limit = PROBE_BASE + ARENA_SIZE;
+    if (!js.ready || (js.size && (js.data < PROBE_BASE || js.data >= limit ||
+                                  js.size > limit-js.data))) return 2;
+    if (interrupted()) return 130;
+    u64 start = cz_time_us();
+    cz_stage_t *stage;
+    int rc = cz_stage_begin(path,&stage);
+    if (!rc) {
+        for (size_t pos = 0; pos < js.size && !rc; pos += 16384) {
+            if (interrupted()) rc = -CZ_ECANCELED;
+            else rc = cz_stage_write(stage,(const void *)(js.data+pos),CZ_MIN(16384u,js.size-pos));
+            cz_yield();
+        }
+        if (!rc && interrupted()) rc = -CZ_ECANCELED;
+        int end = cz_stage_finish(stage,!rc,NULL);
+        if (!rc) rc = end;
+    }
+    if (rc == -CZ_ECANCELED) return 130;
+    if (rc) return cz_shell_error(tty,"goprobe",path,rc);
+    cz_tty_printf(tty,"G7 save_us %lu output %s\n",cz_time_us()-start,path);
+    return 0;
+}
+#endif
+
 /* Core 0 owns both the VFS handle and the snapshot until EXITED. */
 static int read_source(cz_tty_t *tty, const char *name)
 {
@@ -178,6 +212,7 @@ CZ_SHELL_CMD(schedprobe, "schedprobe - QEMU worker scheduling self-test", schedp
 
 static const char *phase(const char *mode)
 {
+    if (!strcmp(mode,"emit")) return "G7";
     if (!strcmp(mode,"bind")) return "G5";
     if (!strcmp(mode,"parse")) return "G4";
     return "G6";
@@ -260,7 +295,7 @@ static int exercise(u8 *base, const char *mode)
             uintptr_t high;
             memcpy(&high, base+PROBE_BREAK_OFFSET, sizeof(high));
             if (high < PROBE_BASE+PROBE_SIZE || high > PROBE_BASE+ARENA_SIZE) return 2;
-            cz_tty_printf(console,"G6 arena_high %lu image %lu\n",high-PROBE_BASE,(u64)PROBE_SIZE);
+            cz_tty_printf(console,"%s arena_high %lu image %lu\n",phase(mode),high-PROBE_BASE,(u64)PROBE_SIZE);
         }
 #endif
         cz_tty_printf(console,"%s core=%d worker_us=%lu exit=%d\n",phase(mode),s.core,elapsed,s.result);
@@ -291,6 +326,10 @@ u64 cz_go_dispatch(u64 op, u64 arg)
 #ifdef CZ_POOL_RESIDENT
     if (cz_pool_core()) {
         switch (op) {
+#ifdef CZ_SELFTEST_TSGO_EMIT
+        case 8: js.data = arg; return 0;
+        case 9: js.size = arg; js.ready = true; return 0;
+#endif
         case 7: main_at = cz_time_us(); return 0;
         case 0: return cz_time_us()*1000;
         case 1:
@@ -455,6 +494,19 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     if (argc == 3 && (!strcmp(argv[1],"check") || !strcmp(argv[1],"check-nolib"))) source_cmd = true;
 #endif
 #endif
+#ifdef CZ_SELFTEST_TSGO_EMIT
+    char destination[CZ_PATH_MAX];
+    bool emit = argc == 4 && !strcmp(argv[1],"emit");
+    if (emit) {
+        if (cz_shell_path(tty,argv[3],destination,sizeof(destination))) return 1;
+        const char *ext = strrchr(destination,'.');
+        if (strncmp(destination,"/sd/",4) || !ext || strcmp(ext,".js")) {
+            cz_tty_puts(tty,"Expected /sd/*.js output\n");
+            return 1;
+        }
+        source_cmd = true;
+    }
+#endif
     if (cz_platform() != CZ_PLATFORM_EMU) {
 #ifdef CZ_POOL_RESIDENT
         if (cz_platform() != CZ_PLATFORM_HW) return 1;
@@ -492,6 +544,12 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     check_mode = 0;
     if (source_cmd && !strcmp(argv[1],"check")) check_mode = 2;
     if (source_cmd && !strcmp(argv[1],"check-nolib")) check_mode = 1;
+#ifdef CZ_SELFTEST_TSGO_EMIT
+    if (emit) {
+        check_mode = 3;
+        memset(&js,0,sizeof(js));
+    }
+#endif
     if (source_cmd) {
         if (read_source(tty,argv[2])) {
             cz_tty_puts(tty,"Cannot read /sd/*.ts or *.tsx (128 KiB max)\n");
@@ -501,7 +559,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     }
 #endif
     cz_file_t *f;
-#ifdef CZ_SELFTEST_TSGO_CHECK
+#ifdef CZ_SELFTEST_TSGO_EMIT
+    const char *hw_image = "/sd/g7probe/probe.bin";
+#elif defined(CZ_SELFTEST_TSGO_CHECK)
     const char *hw_image = "/sd/g6probe/probe.bin";
 #elif defined(CZ_SELFTEST_TSGO)
     const char *hw_image = "/sd/g4probe/probe.bin";
@@ -536,6 +596,12 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #ifdef CZ_SELFTEST_TSGO
     if (source) {
         rc = exercise(base,argv[1]);
+#ifdef CZ_SELFTEST_TSGO_EMIT
+        if (emit) {
+            if (!rc) rc = save_js(tty,destination);
+            memset(&js,0,sizeof(js));
+        }
+#endif
         goto done;
     }
 #endif
@@ -570,19 +636,21 @@ done:;
         rc = 2;
     }
     u64 end = cz_time_us();
-    if (ready && (argc == 3 || (!rc && argc == 2)))
+    if (ready && (argc >= 3 || (!rc && argc == 2)))
         cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu source %lu load %lu wait %lu hash_core %d\n",
                       allocated-begin,load.read_us,load.sha_us,clear_us,load.yield_us,cache_us,ready-begin,
                       end-release,end-begin,(u64)PROBE_SIZE,source_us,load.load_us,load.wait_us,load.core);
 #ifdef CZ_SELFTEST_TSGO
-    if (argc == 3) cz_tty_printf(tty,"%s total_us=%lu status=%d\n",phase(argv[1]),end-begin,rc);
+    if (source_cmd) cz_tty_printf(tty,"%s total_us=%lu status=%d\n",phase(argv[1]),end-begin,rc);
     else
 #endif
     if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
     console = NULL;
     return rc;
 }
-#ifdef CZ_SELFTEST_TSGO_CHECK
+#ifdef CZ_SELFTEST_TSGO_EMIT
+CZ_SHELL_CMD(goprobe, "goprobe emit /sd/file.ts[x] /sd/out.js | check|check-nolib|bind|parse file | worker", probe);
+#elif defined(CZ_SELFTEST_TSGO_CHECK)
 CZ_SHELL_CMD(goprobe, "goprobe worker | parse|bind|check|check-nolib /sd/file.ts[x]", probe);
 #elif defined(CZ_SELFTEST_TSGO)
 CZ_SHELL_CMD(goprobe, "goprobe worker | parse|bind /sd/file.ts[x] - TamaGo self-test", probe);
