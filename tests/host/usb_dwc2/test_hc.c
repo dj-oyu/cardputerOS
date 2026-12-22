@@ -101,11 +101,12 @@ void cz_timer_stop(cz_timer_t *t)
             tm[i].on = false;
 }
 
-/* the pending delay of channel n's timer, -1 if none */
+/* the pending delay of channel n's timer, or of the next poll if it gave the
+ * channel back; -1 if none */
 static int timer_of(unsigned n)
 {
     for (int i = 0; i < 32; i++)
-        if (tm[i].t == &h.ch[n].timer && tm[i].on)
+        if ((tm[i].t == &h.ch[n].timer || (tm[i].t == &h.poll_timer && !h.ch[n].x)) && tm[i].on)
             return (int)tm[i].delay;
     return -1;
 }
@@ -114,13 +115,14 @@ static int timer_of(unsigned n)
 static void fire(unsigned n)
 {
     for (int i = 0; i < 32; i++)
-        if (tm[i].t == &h.ch[n].timer && tm[i].on) {
+        if ((tm[i].t == &h.ch[n].timer || (tm[i].t == &h.poll_timer && !h.ch[n].x)) && tm[i].on) {
             tm[i].on = false;
             now_us += (u64)tm[i].delay * 1000;
             tm[i].fn(tm[i].t, tm[i].arg);
         }
     split_run_due();
     flush_done();
+    schedule();
 }
 
 void cz_sem_init(cz_sem_t *s, int count) { (void)s; (void)count; }
@@ -190,6 +192,7 @@ static void hc_setup(void)
         h.ch[n].bounce = b ? b : calloc(1, BOUNCE_SIZE);
     }
     h.q_head = h.q_tail = h.done_head = h.done_tail = NULL;
+    h.poll_at = 0;
     h.started = h.powered = true;
     h.n_ch = 8;
     h.max_pkts = 1023;
@@ -437,6 +440,88 @@ static void t_high_speed_unchanged(void)
     free(buf);
 }
 
+/* The device with two hubs, the LAN chip, a mouse receiver (3 endpoints) and a
+ * keyboard (2): 8 endpoints that wait for ever, 8 channels.  Every split one is
+ * asked again and again, and a control transfer still finds a channel. */
+static void t_many_endpoints(void)
+{
+    hc_setup();
+    static cz_usbh_dev_t hub2 = { .addr = 3, .speed = CZ_USB_SPEED_HIGH, .port = 2, .parent = &hub };
+    static cz_usbh_dev_t mouse = { .addr = 8, .speed = CZ_USB_SPEED_FULL, .port = 1, .parent = &hub2, .ep_mps0 = 64 };
+    static cz_usbh_dev_t kbd = { .addr = 9, .speed = CZ_USB_SPEED_FULL, .port = 2, .parent = &hub2, .ep_mps0 = 8 };
+    static u8 buf[8][64];
+    cz_usbh_xfer_t x[8];
+    memset(x, 0, sizeof(x));
+    static const struct { cz_usbh_dev_t *dev; u8 ep; } e[8] = {
+        { &hub, 0x81 }, { &hsdev, 0x81 }, { &hub2, 0x81 },
+        { &mouse, 0x82 }, { &mouse, 0x83 }, { &kbd, 0x81 }, { &kbd, 0x82 }, { &mouse, 0x81 } };
+    for (int i = 0; i < 8; i++) {
+        x[i] = (cz_usbh_xfer_t){ .dev = e[i].dev, .ep = e[i].ep, .type = CZ_USB_EP_INTR, .mps = 64, .buf = buf[i],
+                                 .length = 64, .complete = done_cb, .interval_ms = 4, .interval_max_ms = 64 };
+        CHECK(cz_usbh_submit(&x[i]) == 0, "submit %d", i);
+    }
+    int asked[8] = { 0 };
+    for (int round = 0; round < 400; round++) {
+        bool any = false;
+        for (unsigned n = 0; n < 8; n++) {
+            cz_usbh_xfer_t *o = h.ch[n].x;
+            if (!o || !h.ch[n].split || !(R(DWC2_HCCHAR(n)) & HCCHAR_CHENA))
+                continue;
+            any = true;
+            if (csplit_set(n)) {
+                asked[o - x]++;
+                answer(n, HCINT_NAK, 64, HC_PID_DATA0);
+            } else {
+                answer(n, HCINT_ACK, 64, HC_PID_DATA0);
+            }
+        }
+        if (!any) {
+            unsigned free = 0;
+            for (unsigned n = 0; n < 8; n++)
+                free += !h.ch[n].x;
+            CHECK(free == 5, "between polls only the high-speed INs hold channels (%u free)", free);
+            for (unsigned n = 0; n < 8; n++)
+                if (!h.ch[n].x) {
+                    CHECK(timer_of(n) > 0, "a poll is due");
+                    fire(n);
+                    break;
+                }
+        }
+    }
+    for (int i = 3; i < 8; i++)
+        CHECK(asked[i] > 20, "endpoint %d asked %d times", i, asked[i]);
+
+    /* the mouse moves: its report arrives */
+    unsigned n = 0;
+    for (int k = 0; k < 50 && !x[7].hc_priv[XP_CHAN]; k++) {
+        for (n = 0; n < 8 && h.ch[n].x; n++) {}
+        fire(n);
+        for (n = 0; n < 8; n++)
+            if (h.ch[n].x && h.ch[n].split && h.ch[n].x != &x[7])
+                answer(n, HCINT_NAK, 64, HC_PID_DATA0);
+    }
+    CHECK(x[7].hc_priv[XP_CHAN] != 0, "the mouse is asked");
+    n = chan(&x[7]);
+    if (!csplit_set(n))
+        answer(n, HCINT_ACK, 64, HC_PID_DATA0);
+    memcpy(h.ch[n].bounce, "\x00\x05", 2);
+    done_n = 0;
+    answer(n, HCINT_XFERCOMPL, 56, HC_PID_DATA1);
+    CHECK(done_n == 1 && done_status == 0 && done_actual == 8 && buf[7][1] == 5, "report delivered");
+
+    /* two transfers for one endpoint stay in order while the first is between polls */
+    cz_usbh_xfer_t second = x[3];
+    second.hc_next = NULL;
+    memset(second.hc_priv, 0, sizeof(second.hc_priv));
+    CHECK(cz_usbh_submit(&second) == 0 && !second.hc_priv[XP_CHAN], "the second one waits");
+
+    cz_hcd_abort_dev(&mouse);
+    cz_hcd_abort_dev(&kbd);
+    CHECK(!h.poll_at && !h.q_head, "devices gone: no timer, nothing queued");
+    abort_all();
+    flush_done();
+}
+
 int main(int argc, char **argv)
 {
     verbose = argc > 1 && !strcmp(argv[1], "-v");
@@ -447,6 +532,7 @@ int main(int argc, char **argv)
     t_nyet_forever();
     t_split_out();
     t_high_speed_unchanged();
+    t_many_endpoints();
     printf("usb_dwc2 host channels (splits): %d checks, %d failed\n", n_checks, n_fail);
     return n_fail ? 1 : 0;
 }

@@ -30,6 +30,7 @@
 #include <cz/mmio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "hdmi_mode.h"
 
 #define TAG_GET_EDID_BLOCK_DISPLAY 0x00030023
 #define TAG_FB_ALLOCATE            0x00040001
@@ -47,6 +48,7 @@
 #define TAG_GET_DISPLAY_ID         0x00040016
 #define TAG_GET_DISPLAY_TIMING     0x00040017
 #define TAG_GET_DISPLAY_CFG        0x00040018
+#define TAG_SET_DISPLAY_TIMING     0x00048017
 #define TAG_SET_PLANE              0x00048015
 #define TAG_SET_DISPLAY_POWER      0x00048019
 #define TAG_GET_DOMAIN_STATE       0x00030030
@@ -76,18 +78,6 @@ typedef struct CZ_PACKED {
     u32 transform;
 } set_plane_t;
 _Static_assert(sizeof(set_plane_t) == 60, "set_plane layout");
-
-/* GET_DISPLAY_TIMING payload (struct set_timings), 36 bytes. */
-typedef struct CZ_PACKED {
-    u8  display, pad;
-    u16 vic;
-    u32 clock_khz;
-    u16 hdisplay, hsync_start, hsync_end, htotal, hskew;
-    u16 vdisplay, vsync_start, vsync_end, vtotal, vscan;
-    u16 vrefresh, pad2;
-    u32 flags;
-} timings_t;
-_Static_assert(sizeof(timings_t) == 36, "timings layout");
 
 static struct {
     bool inited;
@@ -256,6 +246,26 @@ static void query_hw(void)
         }
     }
     read_edid();
+}
+
+/* Booted without a monitor, the firmware has HDMI off and never picks a mode
+ * by itself: choose one from the EDID and set it, as Linux' firmware KMS does. */
+static int set_mode(void)
+{
+    timings_t t;
+    u32 cfg[2] = { 0, 0 };
+    if (mbox_tag(TAG_GET_DISPLAY_CFG, cfg, 0, 8) || cfg[0] < 25175000)
+        cfg[0] = 162000000;
+    hdmi_pick_mode(hd.edid, hd.edid_len, cfg[0] / 1000, &t);
+    t.display = (u8)hd.display_id;
+    /* like SET_PLANE, applied without the response bit: look at the result */
+    cz_mbox_call_tag(TAG_SET_DISPLAY_TIMING, &t, sizeof(t), sizeof(t));
+    set_display_power(true);
+    cz_sleep_ms(200);
+    query_hw();
+    CZ_LOGI("hdmi", "set mode %ux%u@%u %u kHz vic %u flags %x: %s", t.hdisplay, t.vdisplay, t.vrefresh,
+            t.clock_khz, t.vic, t.flags, hd.active ? "active" : "not taken");
+    return hd.active ? 0 : -CZ_EIO;
 }
 
 static bool hpd_level(void)
@@ -568,6 +578,8 @@ static void hdmi_thread(void *arg)
                 set_display_power(true);
                 cz_sleep_ms(200);
                 query_hw();
+                if (!hd.active)
+                    set_mode();
                 hd.powered = true;
             }
             update_power_locked();
@@ -822,6 +834,13 @@ static int cmd_hdmi(cz_tty_t *tty, int argc, char **argv)
         }
         return 0;
     }
+    if (!strcmp(argv[1], "mode") && hd.method == 1) {
+        cz_mutex_lock(&hd_mx);
+        int r = hd.connected ? set_mode() : -CZ_ENOTCONN;
+        cz_mutex_unlock(&hd_mx);
+        cz_tty_printf(tty, "mode from the EDID -> %d (%dx%d@%d)\n", r, hd.w, hd.h, hd.hz);
+        return r ? 1 : 0;
+    }
     if (!strcmp(argv[1], "power") && argc > 2) {
         cz_mutex_lock(&hd_mx);
         int r = set_display_power(atoi(argv[2]) != 0);
@@ -829,7 +848,7 @@ static int cmd_hdmi(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "display power -> %d\n", r);
         return 0;
     }
-    cz_tty_printf(tty, "usage: hdmi [probe|edid|test [w h [16|32]]|clear|on|off|power 0|1]\n");
+    cz_tty_printf(tty, "usage: hdmi [probe|edid|mode|test [w h [16|32]]|clear|on|off|power 0|1]\n");
     return 1;
 }
 CZ_SHELL_CMD(hdmi, "hdmi [probe|edid|test|clear|on|off] - HDMI output", cmd_hdmi);

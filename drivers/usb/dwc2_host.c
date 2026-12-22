@@ -23,8 +23,10 @@
  *     NYET_FAST of them, 1 ms later), NAK -> SSPLIT again (an interrupt or
  *     bulk IN: after the transfer's interval_ms, growing to interval_max_ms
  *     while the device keeps NAKing; see usb_host.h), errors -> SSPLIT after
- *     1 ms, up to MAX_XACT_ERRS.  Delays use a one-shot timer per channel;
- *     an idle split IN costs one poll every interval_max_ms.  Interrupt
+ *     1 ms, up to MAX_XACT_ERRS.  Delays use a one-shot timer per channel.
+ *     Between two polls a split IN holds no channel (chan_park): it waits in
+ *     the queue, one timer for all; an idle one costs one poll every
+ *     interval_max_ms.  Interrupt
  *     endpoints say "bulk" to the TT (full speed) or "control" (low speed:
  *     bulk does not exist there); the tokens on the device's bus are the
  *     same.
@@ -70,6 +72,7 @@ extern int  cz_usb_msc_info(cz_msc_info_t *out) HC_WEAK;
 #define P_TX_FIFO_WORDS   512u
 #define BOUNCE_SIZE       16384u    /* per channel; a multiple of every bulk mps    */
 #define SHORT_CH_RESERVE  2u        /* channels never taken by long-pending INs     */
+#define SPLIT_CH_RESERVE  1u        /* the same for split INs, which hold one only while they ask */
 #define MAX_XACT_ERRS     3u
 #define NYET_FAST         4u        /* CSPLITs re-sent at once before waiting 1 ms  */
 #define NYET_MAX          200u      /* then the TT is stuck: start over (an error)  */
@@ -125,7 +128,9 @@ static struct {
     u32  max_pkts;          /* PktCnt limit (GHWCFG3)                          */
     u32  gahbcfg, gintmsk;
     hc_chan_t ch[DWC2_MAX_HOST_CH];
-    cz_usbh_xfer_t *q_head, *q_tail;        /* waiting for a channel           */
+    cz_usbh_xfer_t *q_head, *q_tail;        /* waiting for a channel, or for the next poll */
+    cz_timer_t poll_timer;                  /* the earliest hc_due_ms in the queue */
+    volatile u64 poll_at;                   /* what it is set to, 0 = off      */
     cz_usbh_xfer_t *done_head, *done_tail;  /* completions for the worker      */
     cz_thread_t *worker;
     cz_sem_t sem, port_sem;
@@ -193,6 +198,7 @@ static void finish(cz_usbh_xfer_t *x, int status)
     x->status = status;
     x->hc_priv[XP_KEY] = 0;
     x->hc_priv[XP_CHAN] = 0;
+    x->hc_since_ms = x->hc_due_ms = 0;
     x->hc_next = NULL;
     if (h.done_tail)
         h.done_tail->hc_next = x;
@@ -342,7 +348,8 @@ static void chan_start(unsigned n, cz_usbh_xfer_t *x)
     c->split = c->hcsplt != 0;
     c->csplit = c->due = false;
     c->nyets = c->naks = 0;
-    c->since_ms = cz_time_ms();
+    c->since_ms = x->hc_since_ms ? x->hc_since_ms : cz_time_ms();
+    x->hc_due_ms = 0;
     c->zlp_done = false;
     c->mps = x->mps ? x->mps : 64;
     c->long_in = x->type != CZ_USB_EP_CONTROL && (x->ep & 0x80u);
@@ -357,15 +364,62 @@ static void chan_start(unsigned n, cz_usbh_xfer_t *x)
 }
 
 /* One transfer per endpoint at a time: the data toggle of the next one is
- * only known when the previous one has finished. */
+ * only known when the previous one has finished.  One between two polls is
+ * in the queue, ahead of x. */
 static bool ep_busy(const cz_usbh_xfer_t *x)
 {
+    for (const cz_usbh_xfer_t *o = h.q_head; o && o != x; o = o->hc_next)
+        if (o->dev == x->dev && o->ep == x->ep)
+            return true;
     for (unsigned n = 0; n < h.n_ch; n++) {
         const cz_usbh_xfer_t *o = h.ch[n].x;
         if (o && o->dev == x->dev && o->ep == x->ep)
             return true;
     }
     return false;
+}
+
+static void poll_timer_cb(cz_timer_t *t, void *arg)
+{
+    (void)t;
+    (void)arg;
+    h.poll_at = 0;
+    kick();                                     /* the worker calls schedule() */
+}
+
+/* One timer for all split INs that wait for their next poll. */
+static void poll_timer_set(void)
+{
+    u64 at = 0;
+    for (const cz_usbh_xfer_t *x = h.q_head; x; x = x->hc_next)
+        if (x->hc_due_ms && (!at || x->hc_due_ms < at))
+            at = x->hc_due_ms;
+    u64 now = cz_time_ms();
+    if (at && at <= now)
+        at = now + 1;                           /* due just now, or no channel was free */
+    if (at == h.poll_at)
+        return;
+    cz_timer_stop(&h.poll_timer);
+    h.poll_at = at;
+    if (at)
+        cz_timer_start(&h.poll_timer, (u32)(at - now), 0, poll_timer_cb, NULL);
+}
+
+/* A split IN got NAK: give the channel back until the next poll.  There are
+ * only 8, and a hub with a keyboard and a mouse has more endpoints to ask.
+ * To the head of the queue: it stays ahead of later ones for its endpoint. */
+static void chan_park(unsigned n, u32 delay_ms)
+{
+    hc_chan_t *c = &h.ch[n];
+    cz_usbh_xfer_t *x = c->x;
+    x->hc_since_ms = c->since_ms;
+    x->hc_due_ms = cz_time_ms() + delay_ms;
+    chan_release(n);
+    x->hc_priv[XP_CHAN] = 0;
+    x->hc_next = h.q_head;
+    h.q_head = x;
+    if (!h.q_tail)
+        h.q_tail = x;
 }
 
 /* Give free channels to waiting transfers (in queue order).  Long-pending IN
@@ -378,7 +432,7 @@ static void schedule(void)
     cz_usbh_xfer_t *x = h.q_head;
     while (x) {
         cz_usbh_xfer_t *next = x->hc_next;
-        if (ep_busy(x)) {
+        if ((x->hc_due_ms && x->hc_due_ms > cz_time_ms()) || ep_busy(x)) {
             x = next;
             continue;
         }
@@ -390,14 +444,15 @@ static void schedule(void)
                 free++;
             }
         if (!free)
-            return;
+            break;
         bool long_in = x->type != CZ_USB_EP_CONTROL && (x->ep & 0x80u);
-        if (!long_in || free > SHORT_CH_RESERVE) {
+        if (!long_in || free > (tt_of(x->dev) ? SPLIT_CH_RESERVE : SHORT_CH_RESERVE)) {
             q_unlink(x);
             chan_start(pick, x);
         }
         x = next;
     }
+    poll_timer_set();
 }
 
 /* One stage / chunk of channel n halted without error. */
@@ -560,8 +615,13 @@ static void split_irq(unsigned n, u32 hcint, u32 tsiz)
             c->errs = 0;
         c->nyets = 0;
         u32 delay;
-        if (c->long_in)
+        if (c->long_in) {
             delay = poll_delay(c);
+            if (!x->hc_priv[XP_OFF]) {          /* (not in the middle of a bulk IN) */
+                chan_park(n, delay);
+                return;
+            }
+        }
         else if (c->x->type == CZ_USB_EP_CONTROL && c->in)
             delay = 0;
         else
@@ -759,6 +819,7 @@ int cz_usbh_submit(cz_usbh_xfer_t *x)
     x->hc_priv[XP_KEY] = (uintptr_t)x ^ QUEUED_KEY;
     x->hc_priv[XP_CHAN] = 0;
     x->hc_priv[XP_OFF] = 0;
+    x->hc_since_ms = x->hc_due_ms = 0;
     if (h.q_tail)
         h.q_tail->hc_next = x;
     else
@@ -778,8 +839,8 @@ int cz_usbh_cancel(cz_usbh_xfer_t *x)
         q_unlink(x);
     } else {
         chan_halt_sync(ch - 1u);
-        schedule();
     }
+    schedule();
     finish(x, -CZ_ECANCELED);
     return 0;
 }
@@ -822,6 +883,7 @@ static void abort_all(void)
         q_unlink(x);
         finish(x, -CZ_ESHUTDOWN);
     }
+    poll_timer_set();                           /* off */
 }
 
 /* ======================================================================
@@ -1553,8 +1615,8 @@ void cz_usbh_dump_regs(cz_tty_t *t)
                           h.ch[n].stage);
         cz_tty_printf(t, "\n");
     }
-    unsigned q = 0;
+    unsigned q = 0, polls = 0;
     for (cz_usbh_xfer_t *x = h.q_head; x; x = x->hc_next)
-        q++;
-    cz_tty_printf(t, "waiting for a channel: %u\n", q);
+        x->hc_due_ms ? polls++ : q++;
+    cz_tty_printf(t, "waiting for a channel: %u, between two polls: %u\n", q, polls);
 }

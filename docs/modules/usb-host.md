@@ -103,6 +103,10 @@ time:
     which the cooperative worker could not meet for periodic ones.
   * The delays use a one-shot timer per channel; its callback wakes the worker, which programs the
     channel.
+  * **Between two polls a split IN holds no channel.** It waits at the head of the queue, with one timer for
+    all of them. The core has 8 channels, and two hubs, the LAN chip, a mouse receiver (3 endpoints) and a
+    keyboard (2) already wait on 8 endpoints: when each kept its channel, the last ones were never asked.
+    Split INs may take all but one free channel, since they give it back within a millisecond or so.
   * Cost: an idle split IN polls once per `interval_max_ms`, 2–3 interrupts per poll. High-speed
     devices keep the hardware NAK retry (no CPU).
   * Isochronous transfers are not supported.
@@ -236,7 +240,7 @@ time:
   ACK, CSPLIT, NYET at once then 1 ms apart, NAK → next poll after `interval_ms`, doubling to
   `interval_max_ms`, the report and the data toggle, cancel while waiting), low speed ("control"
   to the TT, errors, STALL), a GET_DESCRIPTOR control transfer through the TT (SETUP, 3 IN packets,
-  status), a stuck TT, a split bulk OUT with NAKs, and the unchanged high-speed path. Breaking ACK →
+  status), a stuck TT, a split bulk OUT with NAKs, the unchanged high-speed path, and that device set with 8 waiting endpoints. Breaking ACK →
   CSPLIT or the back-off makes it fail.
 * `tests/host/usb_dwc2/run.sh` (`t_role`): device mode refuses a core owned by the host stack;
   the switch on Host at start (switch probe, `-EBUSY`, ID event, device mode never forced); a

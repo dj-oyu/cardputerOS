@@ -27,11 +27,12 @@ It runs in two places, and `cz_platform()` tells them apart:
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
   * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate);
-  * a USB mouse (a full-speed receiver behind the hub) and the HDMI desktop (through a capture device).
+  * a USB mouse (a full-speed receiver behind the hub), a USB keyboard (US layout), and the HDMI desktop (a capture
+    device and a 1080p monitor, also plugged in after the boot).
 
   The following have not:
   * the USB drive (mass storage) mode;
-  * USB keyboards (emulator only so far);
+  * the JIS layout and the lock LEDs of USB keyboards, and monitors other than 1080p;
   * volume keys on Bluetooth headphones (AVRCP; emulator only so far);
   * the compass while tilted, and the camera outdoors or under other lamps;
   * standby current.

@@ -178,7 +178,7 @@ Note: build.py does not rebuild on `-D` changes, touch the sources.
 * PV `CZPV_EV_KEY` events (host keyboard) bypass layers and repeat by design.
 * External keyboards: no Japanese input method (変換 / 無変換 / 半角/全角 are reported, nothing
   types); no layouts other than US and JIS; F13–F24, the Power / Sleep keys and the system-control
-  collection are not reported. Not tried on the device yet (QEMU's usb-kbd only).
+  collection are not reported. On the device one keyboard was tried, with the US layout (HW run 41).
 
 ## Hardware bring-up checklist
 Review of 2026-12-19 against `cardputerzero-v5-overlay.dts` (fragment@1/2), `tca8418_keypad_m5stack.c`,

@@ -6,7 +6,7 @@ Paths: `drivers/hdmi/**`, `include/cz/hdmi.h`. The desktop that uses it is in `g
 ## What it is
 
 The Raspberry Pi firmware owns the HDMI encoder, the PHY, the pixel clock and the EDID: it picks the
-mode at boot (or when a monitor is plugged in) and `config.txt` can force one. The driver only hands
+mode at boot and `config.txt` can force one. The driver only hands
 it pixels and switches the output on and off.
 
 | Path | How | Where |
@@ -23,9 +23,13 @@ it pixels and switches the output on and off.
   (`GET_PHYS_WH` of display 2) is used. QEMU: the PV header's `hdmi_mode` (czrun
   `--hdmi WxH`, default 1920x1080).
 * **Hot-plug.** HPD is GPIO28, active low (Linux `bcm2710-rpi-cm0.dts`). Both edges interrupt; the
-  `hdmi` thread debounces (150 ms), powers the output up so that the firmware reads the new EDID and
-  picks a mode, re-reads it and calls the listeners (`cz_hdmi_add_listener`). No polling. In QEMU the PV
+  `hdmi` thread debounces (150 ms), powers the output up, re-reads the mode and the EDID and calls the listeners (`cz_hdmi_add_listener`). No polling. In QEMU the PV
   poller watches `hdmi_hpd` (czrun `hdmi plug|unplug`).
+* **Booted without a monitor.** The firmware then has no mode and does not pick one later: the monitor gets no
+  signal (and may drop and raise HPD for ever). `hdmi_pick_mode` (`hdmi_mode.c`, portable) chooses one from
+  the EDID: the preferred mode if it is progressive, at most 1920x1200 and within the firmware's pixel clock limit,
+  else another detailed mode, 1080p60, 720p60, 1024x768 or 640x480. `SET_DISPLAY_TIMING` (0x00048017, as in
+  `vc4_firmware_kms.c`) sets it. A mode the firmware already has is kept, also for another monitor.
 * **Scan-out buffers.** `cz_hdmi_alloc` returns cacheable RAM (64-byte aligned rows) on hardware: draw,
   then `cz_hdmi_flush(px, pitch, y0, y1)` cleans the rows you changed from the data cache. The HVS
   reads the buffer continuously; there is no page flip, so a frame can show a half-drawn region for one
@@ -38,7 +42,7 @@ it pixels and switches the output on and off.
   hidden; after powering on they are sent again.
 * The firmware leaves HDMI on after boot. If nothing shows a layer within 5 s (`wm.enable=0`, no
   desktop), the `hdmi` thread turns it off.
-* Without a monitor at boot the firmware does not start HDMI at all; plugging one in later starts it.
+* Without a monitor at boot the firmware does not start HDMI at all; when one is plugged in, the driver sets the mode.
 * The desktop turns the output off with the display: the power manager's sleep (`power.sleep_s`) and
   the root menu's "Turn screen off" blank HDMI as well as the LCD.
 * The plane path costs memory bandwidth only for the buffer it scans: a 960x540 RGB565 buffer
@@ -64,13 +68,15 @@ it pixels and switches the output on and off.
 
 ## Shell
 
-`hdmi` (state), `hdmi probe` (re-read mode and EDID), `hdmi edid` (hex dump), `hdmi test [W H [16|32]
+`hdmi` (state), `hdmi probe` (re-read mode and EDID), `hdmi edid` (hex dump),
+`hdmi mode` (set the mode from the EDID, hardware only), `hdmi test [W H [16|32]
 [DW DH]]` (colour bars in a W x H buffer scaled to DW x DH), `hdmi cursor X Y` (a translucent ARGB layer
 on top), `hdmi clear`, `hdmi on|off`, `hdmi power 0|1` (raw `SET_DISPLAY_POWER`), `hdmi regs` (HVS and
 PixelValve registers, hardware only, and only while the HDMI power domain is on).
 
 ## Tests
 
+* `sh tests/host/hdmi/run.sh`: the choice of the mode (preferred, too fast, DVI, interlaced, no EDID, junk).
 * `python3 tests/hwmode/run.py -k build/<hw>/kernel8.img` (a `-D CZ_FORCE_PLATFORM_HW` build): the plane
   path under plain QEMU, where the PixelValve does not exist. The driver must not touch it.
 
@@ -85,9 +91,8 @@ PixelValve registers, hardware only, and only while the HDMI power domain is on)
 
 ## Not tested / limitations
 
-* Hot-plug on hardware (unplugging and plugging the cable while running), and booting without a
-  monitor and plugging one in later.
-* Monitors other than the capture device: other modes, 4:3, 720p, DVI sinks without audio.
+* Swapping monitors with different modes without a restart: the first one's mode is kept.
+* Monitors other than the capture device and one 1080p monitor (run 41): other modes, 4:3, 720p, DVI sinks without audio.
 * No audio over HDMI, no CEC.
 * The `hdmi regs` display-list dump stops at the first word with bit 31 set and does not follow the
   real entry sizes.

@@ -111,6 +111,7 @@ struct cz_usbh_xfer {
     /* private to the controller */
     cz_usbh_xfer_t *hc_next;
     uintptr_t hc_priv[4];
+    u64   hc_since_ms, hc_due_ms;   /* split IN: polling since, next poll (0 = now) */
 };
 
 /* Queue a transfer (any thread, not IRQ).  IN transfers on bulk/interrupt
