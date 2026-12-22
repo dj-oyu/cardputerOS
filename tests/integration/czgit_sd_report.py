@@ -11,12 +11,20 @@ def report(log):
     samples = defaultdict(list)
     pending = None
     previous = first = None
+    # Older logs contain only SD. New logs pair it with cumulative SQLite
+    # byte counts and the FatFs metadata window (512-byte sectors).
+    fields = ("db", "journal", "syncs", "truncates", "meta_sectors")
+    io = last_io = None
     done = False
     for line in log.splitlines():
         if line.startswith("MEASURE "):
             assert pending is None and previous
             _, name, us, size = line.split()
             pending = name, int(us), int(size)
+        elif line.startswith("IO "):
+            assert io is None
+            io = {k: int(v) for k, v in (field.split("=") for field in line.split()[1:])}
+            assert set(io) == set(fields)
         elif line.startswith("SD "):
             _, req, kib = line.split()
             current = int(req), int(kib)
@@ -28,8 +36,13 @@ def report(log):
                 assert all(a >= b for a, b in zip(current, previous))
                 samples[name].append(dict(us=us, output=size, requests=current[0]-previous[0],
                                           KiB=current[1]-previous[1]))
+                assert (io is None) == (last_io is None)
+                if io:
+                    assert all(io[k] >= last_io[k] for k in fields)
+                    samples[name][-1].update({k: io[k]-last_io[k] for k in fields})
             else:
                 first = current
+            last_io, io = io, None
             previous = current
             pending = None
         elif line.strip() == "METER_DONE 0":
@@ -47,13 +60,14 @@ def report(log):
                                                    "grep", "log", "ls", "diff"))
     # Keep the three operations paired per version, excluding creation of v0.
     rows = list(zip(samples["save"], samples["add"], samples["commit"]))[1:]
-    edits = [{k: sum(op[k] for op in row) for k in ("us", "requests", "KiB")} for row in rows]
+    edits = [{k: sum(op[k] for op in row) for k in ("us", "requests", "KiB") + (fields if last_io else ())} for row in rows]
 
     def summary(rows):
         return dict(count=len(rows), median_ms=statistics.median(r["us"] for r in rows)/1000,
                     p95_ms=sorted(r['us'] for r in rows)[math.ceil(.95*len(rows))-1]/1000,
                     total_KiB=sum(r["KiB"] for r in rows),
-                    requests=sum(r["requests"] for r in rows))
+                    requests=sum(r["requests"] for r in rows),
+                    **({k: sum(r[k] for r in rows) for k in fields} if last_io else {}))
 
     operations = {k: summary(v[1:] or v) for k, v in samples.items()
                   if k not in ("seed", "first_branch")}

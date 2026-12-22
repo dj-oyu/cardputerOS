@@ -3,6 +3,8 @@
 #include <sqlite3.h>
 
 #ifdef CZ_CZGITFS
+typedef struct { u64 db, journal, syncs, truncates; } czgit_io_t;
+extern czgit_io_t czgit_io;
 /* Restrict file enumeration at the root, before the recursive walk. */
 #define CZGIT_AT(REV) \
     "WITH RECURSIVE walk(id) AS (SELECT dir FROM snapshots WHERE rev=" REV \

@@ -12,7 +12,9 @@
 #include <cz/vfs.h>
 #include <sqlite3.h>
 #ifdef CZ_CZGITFS
+#include "store.h"
 extern int cz__sync_sd(void);
+czgit_io_t czgit_io;
 #define sync_storage cz__sync_sd
 #else
 #define sync_storage cz_vfs_sync_all
@@ -32,6 +34,9 @@ typedef struct {
     /* Only the sequential rollback journal is buffered. Main database
      * pages are never delayed across a journal barrier. */
     unsigned char *journal;
+#ifdef CZ_CZGITFS
+    u64 *written;
+#endif
     int pending;
     sqlite3_int64 start;
 } czsqlite_file_t;
@@ -150,6 +155,9 @@ static int czsqlite_write_direct(sqlite3_file *base, const void *buf, int amount
             czsqlite_error("write", f->path, err);
             return err == -CZ_ENOSPC ? SQLITE_FULL : SQLITE_IOERR_WRITE;
         }
+#ifdef CZ_CZGITFS
+        if (f->written) *f->written += put;
+#endif
         done += (int)put;
     }
     return SQLITE_OK;
@@ -188,6 +196,9 @@ static int czsqlite_truncate(sqlite3_file *base, sqlite3_int64 size)
     int rc = czsqlite_flush(f);
     if (rc) return rc;
     int r = cz_ftruncate(f->file, (u64)size);
+#ifdef CZ_CZGITFS
+    if (!r && f->written == &czgit_io.journal) czgit_io.truncates++;
+#endif
     if (r < 0) {
         czsqlite_error("truncate", f->path, r);
         return r == -CZ_ENOSPC ? SQLITE_FULL : SQLITE_IOERR_TRUNCATE;
@@ -202,6 +213,9 @@ static int czsqlite_sync(sqlite3_file *base, int flags)
     int rc = czsqlite_flush(f);
     if (rc) return rc;
     int r = cz_fsync(f->file);
+#ifdef CZ_CZGITFS
+    if (!r && f->written) czgit_io.syncs++;
+#endif
     if (r < 0) {
         czsqlite_error("sync", f->path, r);
         return SQLITE_IOERR_FSYNC;
@@ -330,6 +344,8 @@ static int czsqlite_open_file(sqlite3_vfs *vfs, sqlite3_filename name,
         return r == -CZ_ENOMEM ? SQLITE_NOMEM : SQLITE_CANTOPEN;
     }
 #ifdef CZ_CZGITFS
+    if (flags & SQLITE_OPEN_MAIN_DB) f->written = &czgit_io.db;
+    if (flags & SQLITE_OPEN_MAIN_JOURNAL) f->written = &czgit_io.journal;
     if ((flags & SQLITE_OPEN_MAIN_JOURNAL) && (flags & SQLITE_OPEN_READWRITE))
         f->journal = sqlite3_malloc(JOURNAL_BATCH); /* allocation failure uses direct writes */
 #endif

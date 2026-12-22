@@ -236,7 +236,7 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
     } else {
         int rc=-1;
 #ifdef CZ_CZGITFS
-        if (init && sqlite3_exec(db,"PRAGMA page_size=1024",NULL,NULL,NULL)) {
+        if (init && sqlite3_exec(db,"PRAGMA page_size=512",NULL,NULL,NULL)) {
             strcpy(out->error,"Cannot configure new store");
             sqlite3_close(db);
             return;

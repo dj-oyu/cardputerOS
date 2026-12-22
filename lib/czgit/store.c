@@ -18,7 +18,7 @@ static const char schema[] =
     "CREATE TABLE tips(name TEXT PRIMARY KEY,rev INTEGER,summary TEXT,checks TEXT,lane INTEGER);"
 #ifdef CZ_CZGITFS
     "CREATE TABLE worktrees(name TEXT PRIMARY KEY,branch TEXT UNIQUE NOT NULL);"
-    "CREATE TABLE staged(branch TEXT,path TEXT,hash TEXT,PRIMARY KEY(branch,path));"
+    "CREATE TABLE staged(branch TEXT,path TEXT,hash TEXT,PRIMARY KEY(branch,path)) WITHOUT ROWID;"
     /* Missing overlay row inherits HEAD, NULL hides it, empty hash is a directory. */
     "CREATE TABLE overlay(tree TEXT,path TEXT,hash TEXT,mtime INTEGER,PRIMARY KEY(tree,path)) WITHOUT ROWID;"
     "CREATE VIEW working AS SELECT w.name tree,f.path,f.hash,0 mtime FROM worktrees w "

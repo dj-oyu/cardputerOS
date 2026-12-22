@@ -33,6 +33,13 @@ typedef struct {
 } fat_dir_t;
 
 static cz_blockdev_t *vol_dev[FF_VOLUMES];
+#ifdef CZ_CZGITFS
+/* With FF_FS_TINY=0 FatFs writes directory, FAT and FSInfo updates from
+ * its volume window. File payloads use separate buffers. VFS lock held. */
+static const BYTE *sd_window;
+static u64 metadata_sectors;
+u64 cz__fat_metadata_sectors(void) { return metadata_sectors; }
+#endif
 
 /* ---------------------------------------------------------------- disk I/O */
 DSTATUS disk_status(BYTE pdrv)
@@ -71,7 +78,12 @@ DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
         return RES_NOTRDY;
     if (!d->write)
         return RES_WRPRT;
-    return to_dres(d->write(d, sector, count, buff));
+    int rc = d->write(d, sector, count, buff);
+#ifdef CZ_CZGITFS
+    if (!rc && buff == sd_window)
+        metadata_sectors += count;
+#endif
+    return to_dres(rc);
 }
 
 DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
@@ -464,6 +476,10 @@ static int fat_unmount(void *fs)
 {
     fat_vol_t *v = fs;
     f_mount(NULL, v->drv, 0);
+#ifdef CZ_CZGITFS
+    if (sd_window == v->fs.win)
+        sd_window = NULL;
+#endif
     vol_dev[v->vol] = NULL;
     cz_free(v);
     return 0;
@@ -551,6 +567,10 @@ int cz__fat_mount(const char *mountpoint, cz_blockdev_t *dev)
     int r = fr_err(fr);
     if (r == 0)
         r = cz_mount_fs(mountpoint, &fat_ops, v, dev->name);
+#ifdef CZ_CZGITFS
+    if (!r && !strcmp(mountpoint, "/sd"))
+        sd_window = v->fs.win;
+#endif
     if (r) {
         f_mount(NULL, v->drv, 0);     /* FatFs keeps the object registered even if mounting failed */
         vol_dev[vol] = NULL;

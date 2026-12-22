@@ -9,7 +9,7 @@ import tempfile
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
 parser.add_argument("--flat-db", type=Path, help="old czgit_tree_bench.py meter.db to verify in a separate image")
-parser.add_argument("--packed-db", type=Path, help="4 KiB czgit_tree_bench DB for hot-journal recovery")
+parser.add_argument("--packed-db", type=Path, action="append", help="packed czgit_tree_bench DB for hot-journal recovery (repeatable)")
 args = parser.parse_args()
 build = args.B
 
@@ -46,9 +46,14 @@ with tempfile.TemporaryDirectory() as tmp:
                "cat a", "czgit status --short", "czgit add a", "czgit commit -m first",
                "czgit branch old main", "echo B > a", "czgit add a", "echo C > a",
                "czgit status --short", "czgit diff", "czgit diff --cached", "czgit commit -m second",
-               "czgit switch old", "cat a", "czgit worktree list")
+               "czgit switch old", "cat a", "czgit worktree list", "echo B > a", "echo C > a")
     assert "MM a" in log and "Dirty worktree" in log and "+C" in log and "+B" in log
+    # An idle PERSIST journal has an invalidated header. Boot the next
+    # session with it still on the card, just as after an idle power loss.
+    journal = subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::czvfs.db-journal"])
+    assert 28 <= len(journal) <= 65536 and journal[:28] == bytes(28)
     with snapshot() as db:
+        assert db.execute("PRAGMA page_size").fetchone() == (512,)
         assert db.execute("SELECT data FROM working JOIN blobs USING(hash)").fetchall() == [(b"C\n",)]
         assert db.execute("SELECT data FROM files JOIN blobs USING(hash) WHERE rev=-2").fetchone()==(b"B\n",)
     log = boot("cd /wt/perf","cat a","echo B > a", "wtstats reset", "czgit status --short",
@@ -116,17 +121,18 @@ if args.flat_db:
                               "WHERE name='main' AND path='compat'").fetchone() == (b"old\n",)
         print("old flat VFS format retained")
 
-if args.packed_db:
+for packed_db in args.packed_db or []:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         card = root / "recover.img"
         source = root / "source.db"
-        original = args.packed_db.read_bytes()
+        original = packed_db.read_bytes()
         source.write_bytes(original)
         # Capture a hot rollback journal after a real cache spill, without
         # interrupting a host process or changing the supplied database.
         db = sqlite3.connect(source)
-        assert db.execute("PRAGMA page_size").fetchone() == (4096,)
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        assert page_size in (512, 1024, 2048, 4096)
         assert db.execute("PRAGMA application_id").fetchone() == (1129994068,)
         db.executescript("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=3;"
                          "BEGIN IMMEDIATE; UPDATE revisions SET title='lost';"
@@ -146,9 +152,9 @@ if args.packed_db:
                    "czgit commit -m recovered", "czgit fsck")
         assert "czgit:" not in log and "commit main" in log and "fsck: OK" in log
         with snapshot() as db:
-            assert db.execute("PRAGMA page_size").fetchone() == (4096,)
+            assert db.execute("PRAGMA page_size").fetchone() == (page_size,)
             assert not db.execute("SELECT id FROM revisions WHERE title='lost'").fetchone()
             rows = db.execute("SELECT data FROM files JOIN blobs USING(hash) "
                               "WHERE path='d0/code.c' ORDER BY rev LIMIT 2").fetchall()
             assert rows[0][0] == rows[1][0] + b"tail\n"
-        print("4 KiB packed store recovered from hot journal and retained its page size")
+        print(f"{page_size} B packed store recovered from hot journal and retained its page size")

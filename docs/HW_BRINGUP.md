@@ -805,3 +805,16 @@ integrity_check、各版の全ファイル、SHA-256、Rope参照数をPCで検�
 試験アプリ・DB・入力ファイルを撤去し、A に rollback、B を復元。
 両カーネルのサイズと SHA-256 が開始前と一致。Home、ジョブ0、再生停止。
 更新履歴には今回の rollback が残る。ローカル記録は build/gmb26/czgit-sd.zip。
+
+### run 49（2026-12-23）czgitfs のジャーナル再利用と512 Bページ
+
+A 257f134f50c947c1 を維持しBを退避、計測付きの 580dd1d5fb0b1980 と
+5f49dcef8c7bf7bf をBで順次試験した。run 48 と同じ5試料。64 B追記から
+コミットまでの書込は平均82.78 → 50.74 KiB。同期12回を維持、切り詰めは
+3 → 0回。5試料合計で編集時の書込を37.7%削減。fsck は全試料で遅くなった。
+内訳は docs/modules/czgitfs.md、ログとDBは build/gmb26/czgit-io.zip。
+SDエラー・再試行・再初期化は0。新版の64版DBはUSB転送の照合失敗で
+同じDBを再取得しSHA-256を確認。10個のDBで全版の内容、Rope参照数と
+SQLite整合性を検査した。試験アプリとデータを撤去しAへrollback、
+B 4e90939042648bca を復元、両イメージのサイズとSHA-256が開始前と一致。
+Home、ジョブ0、再生停止。更新履歴にはrollbackが残る。

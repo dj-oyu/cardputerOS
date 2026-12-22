@@ -172,6 +172,7 @@ static int sample_sd(cz_tty_t *out)
     unsigned requests,kib;
     if (rc || !line || sscanf(line,"writes: %u requests, %u KiB",&requests,&kib)!=2)
         return 1;
+    if (cz_shell_exec(out,"wtstats io")) return 1;
     cz_tty_printf(out,"SD %u %u\n",requests,kib);
     return 0;
 }

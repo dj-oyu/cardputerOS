@@ -98,6 +98,10 @@ static int disconnect(void)
         cache[i].stmt=NULL;
         cache[i].leased=false;
     }
+    /* During a clean handoff let SQLite remove its reusable journal.
+     * Never unlink it ourselves, especially after a failed transaction. */
+    if (session && sqlite3_get_autocommit(session) && sqlite3_errcode(session)==SQLITE_OK)
+        sqlite3_exec(session,"PRAGMA locking_mode=NORMAL;PRAGMA journal_mode=DELETE",NULL,NULL,NULL);
     if (sqlite3_close(session)) return -CZ_EBUSY;
     session=NULL;
     return 0;
@@ -219,7 +223,7 @@ static sqlite3 *store(void)
                      !valid(session) || (schema_version=czgit_open_schema(session))<2 ||
                      schema_version>3 || czgit_shelves(session,false) ||
                      sqlite3_exec(session,"PRAGMA locking_mode=EXCLUSIVE;"
-                                  "PRAGMA journal_mode=TRUNCATE;PRAGMA journal_size_limit=0;"
+                                  "PRAGMA journal_mode=PERSIST;PRAGMA journal_size_limit=65536;"
                                   "PRAGMA cache_size=-512",NULL,NULL,NULL))) {
         disconnect();
     }
@@ -364,13 +368,24 @@ int czgitfs_after_commit(sqlite3 *db,const char *branch)
 static int counters(cz_tty_t *tty,int argc,char **argv)
 {
     cz__vfs_lock();
+    if (argc==2 && !strcmp(argv[1],"io")) {
+        extern u64 cz__fat_metadata_sectors(void);
+        czgit_io_t io=czgit_io;
+        u64 meta=cz__fat_metadata_sectors();
+        cz__vfs_unlock();
+        cz_tty_printf(tty,"IO db=%llu journal=%llu syncs=%llu truncates=%llu meta_sectors=%llu\n",
+                      (unsigned long long)io.db,(unsigned long long)io.journal,
+                      (unsigned long long)io.syncs,(unsigned long long)io.truncates,
+                      (unsigned long long)meta);
+        return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"reset")) reads=writes=blob_queries=0;
     unsigned r=reads,w=writes,q=blob_queries,mem=(unsigned)allocated;
     cz__vfs_unlock();
     cz_tty_printf(tty,"payload_read=%u payload_write=%u blob_queries=%u buffers=%u\n",r,w,q,mem);
     return 0;
 }
-CZ_SHELL_CMD(wtstats,"wtstats [reset] - /wt payload bytes and SQL blob reads",counters);
+CZ_SHELL_CMD(wtstats,"wtstats [reset|io] - /wt payload bytes and SQL blob reads",counters);
 
 
 static node_t *lookup(const char *path)
