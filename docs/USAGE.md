@@ -343,6 +343,7 @@ guest's port 22 is forwarded to `127.0.0.1:2222`.
 Copy `.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac` or `.wav` files into `music/` on the SD card.
 For Bluetooth headphones, put them in pairing mode and choose Settings > Sound > Output > *Find Bluetooth
 audio...*; once paired, they are listed in that menu (shell: `bt audio <name>`, `bt audio off`).
+In Settings > Bluetooth, **I** on a device of a list shows its signal (RSSI), audio format and address.
 
 Open the Music app, or in the shell `play /sd/music/01-arpeggio.wav`. Headphones mute the speaker
 automatically. Fn + Q/W/E control playback from any app; the display may sleep while music keeps

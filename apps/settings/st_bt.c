@@ -4,6 +4,7 @@
 #include "settings.h"
 #include <cz/wireless.h>
 #include <cz/bt_hci.h>
+#include <cz/audio_drv.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -179,6 +180,139 @@ static bool device_op(const cz_bt_device_t *d, int op)
     return false;
 }
 
+/* ----------------------------------------------------------- info page --- */
+static cz_bt_device_t info_dev;                /* as listed; the cache has fresher data */
+static cz_bt_device_t info_scan[MAX_DEVS];
+
+static const char *class_name(const cz_bt_device_t *d, int appearance)
+{
+    static const char *const major[] = { "Other", "Computer", "Phone", "Network", "Audio / video", "Keyboard / mouse",
+                                         "Printer / camera", "Wearable", "Toy", "Health" };
+    if (d->cod) {
+        u32 m = (d->cod >> 8) & 0x1F;
+        return m < CZ_ARRAY_SIZE(major) ? major[m] : "Other";
+    }
+    switch (appearance >> 6) {
+    case 1: return "Phone";
+    case 2: return "Computer";
+    case 3: return "Watch";
+    case 15: return "Keyboard / mouse";
+    case 0x21: case 0x25: return "Audio / video";
+    default: return "Unknown";
+    }
+}
+
+static void info_row(ak_page_t *p, const char *label, const char *value)
+{
+    ak_row_value(ak_row_add(p, AK_ROW_INFO, 1 + p->nrows, label), "%s", value);
+}
+
+static void info_build(ak_page_t *p)
+{
+    char v[48];
+    cz_bt_devinfo_t di;
+    memset(&di, 0, sizeof di);
+    if (!AK_HAVE(cz_bt_device_info) || cz_bt_device_info(info_dev.addr, &di) < 0)
+        di.d = info_dev;
+    const cz_bt_device_t *d = &di.d;
+    ak_page_clear(p);
+    info_row(p, "Name", d->name[0] ? d->name : "(none)");
+    /* a scan measures dBm; for a link the controller only tells the distance
+     * from its ideal range (BR/EDR) */
+    ak_row_t *r = ak_row_add(p, AK_ROW_INFO, 1 + p->nrows, "Signal (last scan)");
+    if (d->rssi > -127) {
+        ak_row_value(r, "%d dBm", d->rssi);
+        r->bars = (i8)ak_rssi_bars(d->rssi);
+    } else {
+        ak_row_value(r, "not scanned");
+    }
+    int rssi, quality;
+    if (d->connected && AK_HAVE(cz_bt_link_info) && cz_bt_link_info(d->addr, &rssi, &quality) == 0) {
+        if (d->le)
+            snprintf(v, sizeof v, "%d dBm", rssi);
+        else if (rssi == 0)
+            snprintf(v, sizeof v, "in ideal range");
+        else
+            snprintf(v, sizeof v, "%d dB %s ideal", rssi < 0 ? -rssi : rssi, rssi < 0 ? "below" : "above");
+        info_row(p, "Signal now", v);
+        if (quality >= 0) {
+            snprintf(v, sizeof v, "%d / 255", quality);
+            info_row(p, "Link quality", v);
+        }
+    }
+    snprintf(v, sizeof v, "%s%s%s", d->connected ? "connected" : d->paired ? "paired" : "not paired",
+             d->connected && d->paired ? ", paired" : "", d->connected && di.encrypted ? ", encrypted" : "");
+    info_row(p, "State", v);
+    if (d->connected && is_audio(d) && AK_HAVE(cz_bt_audio_format) && cz_bt_audio_format(v, sizeof v) == 0) {
+        info_row(p, "Audio", v);
+        cz_audio_status_t as;
+        if (AK_HAVE(cz_audio_status) && cz_audio_status(&as) == 0) {
+            snprintf(v, sizeof v, "%u since start", (unsigned)as.underruns);
+            info_row(p, "Dropouts", v);
+        }
+    }
+    info_row(p, "Type", class_name(d, di.appearance));
+    info_row(p, "Radio", d->le ? (di.bredr ? "Classic + LE" : "LE") : "Classic");
+    if (d->cod) {
+        snprintf(v, sizeof v, "0x%06X", (unsigned)d->cod);
+        info_row(p, "Class", v);
+    }
+    addr_str(d->addr, v);
+    info_row(p, "Address", v);
+    if (!d->connected && di.last_seen_ms) {
+        ak_fmt_duration(v, sizeof v, (cz_time_ms() - di.last_seen_ms) / 1000);
+        strncat(v, " ago", sizeof v - strlen(v) - 1);
+        info_row(p, "Last seen", v);
+    }
+}
+
+static int info_scan_job(void *arg)
+{
+    (void)arg;
+    return cz_bt_scan(info_scan, MAX_DEVS, 5000);
+}
+
+static bool info_key(ak_page_t *p, ak_row_t *r, const cz_key_event_t *k, int *res)
+{
+    if (k->action != CZ_KEY_PRESSED)
+        return false;
+    if (k->ch == 'i' || k->ch == 'I') {
+        *res = AK_BACK;
+        return true;
+    }
+    if (k->ch != 'r' && k->ch != 'R')
+        return false;
+    if (ak_job_run("Bluetooth", "Measuring the signal...", info_scan_job, NULL, 5000) < 0)
+        ak_toast("Scan failed");
+    ak_page_invalidate(p);
+    return true;
+}
+
+static ak_page_t info_page = {
+    .title = "Device info",
+    .hint = "R: measure signal   Esc: back",
+    .tick_ms = 1000,
+    .build = info_build,
+    .on_key = info_key,
+};
+
+static int show_info(const cz_bt_device_t *d)
+{
+    info_dev = *d;
+    info_page.sel = info_page.top = 0;
+    return ak_page_run(&info_page);
+}
+
+/* I on a device row of the scan or paired list. */
+static bool info_shortcut(ak_page_t *p, const cz_bt_device_t *d, const cz_key_event_t *k, int *res)
+{
+    if (!d || k->action != CZ_KEY_PRESSED || (k->ch != 'i' && k->ch != 'I'))
+        return false;
+    *res = show_info(d) == AK_QUIT ? AK_QUIT : AK_STAY;
+    ak_page_invalidate(p);
+    return true;
+}
+
 /* Action menu for one device (scan result or cache entry).  Returns true when
  * the device became the audio output. */
 static bool device_menu(const cz_bt_device_t *d)
@@ -300,6 +434,8 @@ static int scan_enter(ak_page_t *p, ak_row_t *r)
 
 static bool scan_key(ak_page_t *p, ak_row_t *r, const cz_key_event_t *k, int *res)
 {
+    if (info_shortcut(p, r && r->id >= R_DEV && r->id - R_DEV < ndevs ? &devs[r->id - R_DEV] : NULL, k, res))
+        return true;
     if (k->action != CZ_KEY_PRESSED || (k->ch != 'r' && k->ch != 'R'))
         return false;
     do_scan(p);
@@ -309,7 +445,7 @@ static bool scan_key(ak_page_t *p, ak_row_t *r, const cz_key_event_t *k, int *re
 
 static ak_page_t scan_page = {
     .title = "Bluetooth devices",
-    .hint = "Enter: pair/connect   R: rescan   Esc: back",
+    .hint = "Enter: pair/connect  I: info  R: rescan  Esc: back",
     .build = scan_build,
     .on_enter = scan_enter,
     .on_key = scan_key,
@@ -341,12 +477,18 @@ static int paired_enter(ak_page_t *p, ak_row_t *r)
     return cz_ui_should_quit() ? AK_QUIT : AK_STAY;
 }
 
+static bool paired_key(ak_page_t *p, ak_row_t *r, const cz_key_event_t *k, int *res)
+{
+    return info_shortcut(p, r && r->id >= R_DEV && r->id - R_DEV < nknown ? &known[r->id - R_DEV] : NULL, k, res);
+}
+
 static ak_page_t paired_page = {
     .title = "Paired devices",
-    .hint = "Enter: options   Esc: back",
+    .hint = "Enter: options   I: info   Esc: back",
     .tick_ms = 2000,
     .build = paired_build,
     .on_enter = paired_enter,
+    .on_key = paired_key,
 };
 
 /* -------------------------------------------------------- audio output --- */

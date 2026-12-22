@@ -156,6 +156,11 @@ void test_a2dp(void)
     CHECK(cz_bt_audio_connect(HP) == 0);
     CHECK(cz_bt_audio_active());
     CHECK(on_bt() && !local.open);
+    int rssi = 0, quality = 0;
+    char fmt[48];
+    CHECK(cz_bt_link_info(HP, &rssi, &quality) == 0 && rssi < 0 && rssi > -60 && quality == 250);
+    CHECK(cz_bt_link_info(KBD, &rssi, &quality) == -CZ_ENOTCONN);
+    CHECK(cz_bt_audio_format(fmt, sizeof(fmt)) == 0 && !strcmp(fmt, "SBC 44.1 kHz joint, bitpool 53"));
     u32 f0 = sim().a2dp_frames;
     for (int k = 0; k < 16; k++)                       /* 0.256 s at 32 kHz */
         CHECK(cz_audio_write(buf, 512) == 512);
@@ -251,6 +256,7 @@ void test_a2dp(void)
     CHECK(sink == NULL);
     host_advance(100);
     CHECK(sim().a2dp_state == 0);
+    CHECK(cz_bt_audio_format(fmt, sizeof(fmt)) == -CZ_ENOTCONN);
     u64 w0 = local.written;
     CHECK(cz_audio_open(44100, 2) == 0 && cz_audio_write(buf, 16) == 16 && local.written == w0 + 16);
     cz_audio_close();

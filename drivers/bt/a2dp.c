@@ -9,6 +9,7 @@
  *
  * Power: after 2 s without audio the stream is SUSPENDed (no media packets,
  * the radio idles) and resumed with START on the next write. */
+#include <stdio.h>
 #include <string.h>
 #include <cz/kernel.h>
 #include <cz/hal.h>
@@ -658,6 +659,17 @@ int cz_bt_audio_disconnect(void)
 }
 
 bool cz_bt_audio_active(void) { return a2.state >= ST_OPEN && a2.media != NULL; }
+
+int cz_bt_audio_format(char *out, size_t n)
+{
+    if (!cz_bt_audio_active())
+        return -CZ_ENOTCONN;
+    u32 rate = bt_sbc_rate(&a2.sbc);
+    snprintf(out, n, "SBC %u.%u kHz %s, bitpool %d", (unsigned)(rate / 1000), (unsigned)(rate % 1000 / 100),
+             a2.sbc.mode == SBC_MODE_JOINT ? "joint" : a2.sbc.mode == SBC_MODE_STEREO ? "stereo" :
+             a2.sbc.mode == SBC_MODE_MONO ? "mono" : "dual", a2.sbc.bitpool);
+    return 0;
+}
 
 /* RX thread, after every packet / 500 ms: suspend an idle stream (battery). */
 void bt_a2dp_housekeeping(void)

@@ -33,6 +33,10 @@ int  cz_bt_devices(cz_bt_device_t *out, int max);
 int  cz_bt_device_info(const u8 addr[6], cz_bt_devinfo_t *out);   /* 0 / -CZ_ENOENT */
 /* Find a cached device by address string or (case-insensitive) name prefix. */
 int  cz_bt_find(const char *addr_or_name, u8 addr[6]);
+/* Signal of a connected device, asked from the controller.  BR/EDR: *rssi is
+ * dB above (+) or below (-) the receiver's ideal range, 0 inside it; LE: dBm.
+ * *quality is 0..255 (chip specific; -1 not known).  0 / -CZ_ENOTCONN / error. */
+int  cz_bt_link_info(const u8 addr[6], int *rssi, int *quality);
 int  cz_bt_unpair(const u8 addr[6]);         /* forget link key (+disconnect) */
 
 /* ---- local adapter ---------------------------------------------------------- */
@@ -89,3 +93,5 @@ const char *cz_bt_hci_status_str(int status);
  * the audio core's output there (cz_audio_set_sink) until the stream ends;
  * idle streams are SUSPENDed after 2 s and restarted on the next write.     */
 int  cz_bt_audio_disconnect(void);
+/* The stream's format, "SBC 44.1 kHz joint, bitpool 39"; -CZ_ENOTCONN without one. */
+int  cz_bt_audio_format(char *out, size_t n);

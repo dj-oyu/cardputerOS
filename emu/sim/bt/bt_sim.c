@@ -1108,6 +1108,12 @@ static void on_command(uint16_t op, const uint8_t *p, uint8_t plen)
         r[3] = (uint8_t)(k ? devs[k->dev].rssi + 10 : 0);
         cc(op, r, 4);
         break;
+    case OP(5, 0x0003):                               /* Read Link Quality */
+        r[0] = conn_by_handle(le16(p) & 0x0FFF) ? 0 : 0x02;
+        put16(r + 1, le16(p));
+        r[3] = 250;
+        cc(op, r, 4);
+        break;
     /* ---------------- LE ---------------- */
     case OP(8, 0x0001):                               /* LE Set Event Mask */
         memcpy(c.le_evmask, p, 8);

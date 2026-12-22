@@ -79,6 +79,9 @@ Each key goes through the API of the module that owns it, and the change applies
   `cz_bt_set_discoverable`, which times out after `bt.discoverable_s`. Device actions are
   use as audio output (A2DP; first in the menu of an audio device), pair, connect, disconnect and
   forget. A scan lists audio devices first, then by signal; LE devices without a name are only counted.
+  I on a device of either list opens *Device info*: dBm of the last scan (R scans again), and for a
+  connected device the link's signal and quality (`cz_bt_link_info`, asked once a second while the page
+  is open), audio format and dropouts, type, address.
   *Audio output* (`st_audio_output_pick`, shared with Sound > *Output*) offers the local output, the
   paired audio devices and *Find Bluetooth audio...*, and turns Bluetooth on when needed. While Settings is pairing,
   the passkey or comparison code appears in the progress box (pairing handler). Device icons

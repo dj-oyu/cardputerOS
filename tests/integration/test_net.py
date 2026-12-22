@@ -252,6 +252,9 @@ def bt_audio_output(ctx):
         keys("DOWN", "ENTER")                       # Find Bluetooth audio...
         time.sleep(12)
         g.shot(ctx.artifact("bt-output-found.png"))
+        keys("i")
+        g.shot(ctx.artifact("bt-info-found.png"))
+        keys("ESC")
         keys("ENTER")
         g.shot(ctx.artifact("bt-output-device.png"))
         m = g.mark()
@@ -269,6 +272,11 @@ def bt_audio_output(ctx):
         m = g.mark()
         keys("ENTER")
         check(g.wait(r"audio output -> bluetooth", 10, start=m), "paired headphones did not reconnect")
+        time.sleep(2.5)
+        # Bluetooth > Paired devices > I
+        keys("ESC", "UP", "ENTER", "DOWN", "DOWN", "DOWN", "ENTER", "i")
+        time.sleep(0.5)
+        g.shot(ctx.artifact("bt-info-connected.png"))
     finally:
         g.stop()
     return "off -> scan -> pair -> headphones -> speaker -> headphones"

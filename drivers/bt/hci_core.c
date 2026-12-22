@@ -1883,6 +1883,24 @@ int cz_bt_device_info(const u8 addr[6], cz_bt_devinfo_t *out)
     return 0;
 }
 
+int cz_bt_link_info(const u8 addr[6], int *rssi, int *quality)
+{
+    bt_dev_t *d = dev_find(addr);
+    if (!d || d->conn_state != CONN_UP)
+        return -CZ_ENOTCONN;
+    u8 h[2], r[8];
+    bt_put16(h, d->i.handle);
+    int n = cz_bt_hci_command(HCI_READ_RSSI, h, 2, r, sizeof(r), 500);
+    if (n < 0)
+        return n;
+    if (n < 4 || r[0])
+        return -CZ_EIO;
+    *rssi = (i8)r[3];
+    n = cz_bt_hci_command(HCI_READ_LINK_QUALITY, h, 2, r, sizeof(r), 500);
+    *quality = n >= 4 && !r[0] ? r[3] : -1;
+    return 0;
+}
+
 int cz_bt_find(const char *s, u8 addr[6])
 {
     if (!s || !*s)

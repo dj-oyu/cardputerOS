@@ -69,6 +69,7 @@
 #define HCI_READ_BUFFER_SIZE      HCI_OP(4, 0x0005)
 #define HCI_READ_BD_ADDR          HCI_OP(4, 0x0009)
 /* status (OGF 5) */
+#define HCI_READ_LINK_QUALITY     HCI_OP(5, 0x0003)
 #define HCI_READ_RSSI             HCI_OP(5, 0x0005)
 /* LE (OGF 8) */
 #define HCI_LE_SET_EVENT_MASK     HCI_OP(8, 0x0001)
