@@ -11,6 +11,21 @@
 #include <string.h>
 #include "probe.h"
 
+#if defined(CZ_SELFTEST_TSGO) || defined(CZ_SELFTEST_ESBUILD)
+#define PROBE_SOURCE
+#endif
+#if defined(CZ_SELFTEST_TSGO_CHECK) || defined(CZ_SELFTEST_ESBUILD)
+#define PROBE_HIGH_WATER
+#endif
+#if defined(CZ_SELFTEST_TSGO_EMIT) || defined(CZ_SELFTEST_ESBUILD)
+#define PROBE_OUTPUT
+#endif
+#ifdef CZ_SELFTEST_ESBUILD
+#define EMIT_PHASE "esbuild"
+#else
+#define EMIT_PHASE "G7"
+#endif
+
 extern int cz_go_enter(uintptr_t entry, u8 *base, u8 *top);
 static cz_tty_t *console;
 static bool interrupted(void)
@@ -27,13 +42,42 @@ static cz_resident_t job;
 static u64 entered, main_at, exited;
 static u8 entropy[256], output[1024];
 static unsigned consumed, written;
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
 static char source_path[CZ_PATH_MAX], *source;
 static size_t source_len;
 static bool bind_source;
 static int check_mode;
 
-#ifdef CZ_SELFTEST_TSGO_EMIT
+#ifdef CZ_SELFTEST_ESBUILD
+static char destination[CZ_PATH_MAX];
+static struct module_request {
+    char name[CZ_PATH_MAX];
+    char data[128*1024];
+} *module_request;
+static size_t module_result;
+
+/* WAITING publishes the request. WAKE publishes the bytes and length + 1. */
+static size_t read_module(struct module_request *m)
+{
+    if (!memchr(m->name,0,sizeof(m->name)) || strncmp(m->name,"/sd/",4) ||
+        !strcasecmp(m->name,destination)) return 0;
+    cz_file_t *f;
+    if (cz_open(m->name,CZ_O_RDONLY,&f)) return 0;
+    i64 n = cz_fsize(f);
+    size_t pos = 0;
+    if (n >= 0 && (u64)n <= sizeof(m->data)) {
+        while (pos < (size_t)n) {
+            ssize_t got = cz_read(f,m->data+pos,CZ_MIN(32768u,(size_t)n-pos));
+            if (got <= 0) break;
+            pos += got;
+            cz_yield();
+        }
+    }
+    return cz_close(f) || pos != (size_t)n ? 0 : pos+1;
+}
+#endif
+
+#ifdef PROBE_OUTPUT
 /* Single Go arena, with publication synchronized by the worker's EXITED. */
 static struct {
     uintptr_t data;
@@ -62,7 +106,7 @@ static int save_js(cz_tty_t *tty, const char *path)
     }
     if (rc == -CZ_ECANCELED) return 130;
     if (rc) return cz_shell_error(tty,"goprobe",path,rc);
-    cz_tty_printf(tty,"G7 save_us %lu output %s\n",cz_time_us()-start,path);
+    cz_tty_printf(tty,EMIT_PHASE " save_us %lu output %s\n",cz_time_us()-start,path);
     return 0;
 }
 #endif
@@ -73,7 +117,14 @@ static int read_source(cz_tty_t *tty, const char *name)
     if (cz_shell_path(tty,name,source_path,sizeof(source_path)) ||
         strncmp(source_path,"/sd/",4)) return 1;
     const char *ext = strrchr(source_path,'.');
-    if (!ext || (strcmp(ext,".ts") && strcmp(ext,".tsx"))) return 1;
+#ifdef CZ_SELFTEST_ESBUILD
+    if (!strcasecmp(source_path,destination)) return 1;
+#endif
+    if (!ext || (strcmp(ext,".ts") && strcmp(ext,".tsx")
+#ifdef CZ_SELFTEST_ESBUILD
+                 && strcmp(ext,".js")
+#endif
+                 )) return 1;
     cz_file_t *f;
     if (cz_open(source_path,CZ_O_RDONLY,&f)) return 1;
     i64 n = cz_fsize(f);
@@ -212,6 +263,7 @@ CZ_SHELL_CMD(schedprobe, "schedprobe - QEMU worker scheduling self-test", schedp
 
 static const char *phase(const char *mode)
 {
+    if (!strcmp(mode,"bundle")) return "esbuild";
     if (!strcmp(mode,"emit")) return "G7";
     if (!strcmp(mode,"bind")) return "G5";
     if (!strcmp(mode,"parse")) return "G4";
@@ -223,7 +275,7 @@ static int exercise(u8 *base, const char *mode)
     bool cancel = !strcmp(mode,"cancel");
     bool parked = !strcmp(mode,"parked");
     bool parsing = false;
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
     parsing = source != NULL;
 #endif
     if (!parsing && !cancel && !parked && strcmp(mode,"worker")) return 1;
@@ -254,7 +306,11 @@ static int exercise(u8 *base, const char *mode)
         if (s.state == CZ_RES_EXITED) break;
         if (parsing && s.reports >= 2 && !requested && cz_platform() == CZ_PLATFORM_EMU) {
             requested = true;
+#ifdef CZ_SELFTEST_ESBUILD
+            cz_tty_puts(console,"esbuild module checkpoint\n");
+#else
             cz_tty_puts(console,"G4 parser checkpoint\n");
+#endif
         }
         if (!parsing && s.state == CZ_RES_RUNNING && s.reports && !requested) {
             requested = true;
@@ -269,6 +325,14 @@ static int exercise(u8 *base, const char *mode)
             else if (!rc) rc = cz_pool_run(&work);
         } else if (s.state == CZ_RES_WAITING) {
             if (!s.deadline_us) {
+#ifdef CZ_SELFTEST_ESBUILD
+                if (module_request) {
+                    module_result = read_module(module_request);
+                    module_request = NULL;
+                    cz_res_signal(&job,CZ_RES_WAKE);
+                    continue;
+                }
+#endif
                 cz_random_bytes(entropy,sizeof(entropy));
                 requests++;
                 cz_res_signal(&job,CZ_RES_WAKE);
@@ -289,7 +353,7 @@ static int exercise(u8 *base, const char *mode)
         cz_tty_printf(console,"Worker_us dispatch %lu init %lu main %lu notify %lu total %lu\n",
                       entered-started,main_at-entered,exited-main_at,started+elapsed-exited,elapsed);
     if (parsing) {
-#ifdef CZ_SELFTEST_TSGO_CHECK
+#ifdef PROBE_HIGH_WATER
         if (check_mode && main_at) {
             /* EXITED makes the high-water mark stable until the owner frees base. */
             uintptr_t high;
@@ -326,7 +390,14 @@ u64 cz_go_dispatch(u64 op, u64 arg)
 #ifdef CZ_POOL_RESIDENT
     if (cz_pool_core()) {
         switch (op) {
-#ifdef CZ_SELFTEST_TSGO_EMIT
+#ifdef PROBE_OUTPUT
+#ifdef CZ_SELFTEST_ESBUILD
+        case 10:
+            if (arg < PROBE_BASE || arg > PROBE_BASE+ARENA_SIZE-sizeof(*module_request)) return 0;
+            module_request = (struct module_request *)arg;
+            if (!cz_res_park(&job,0)) return 0;
+            return module_result;
+#endif
         case 8: js.data = arg; return 0;
         case 9: js.size = arg; js.ready = true; return 0;
 #endif
@@ -348,11 +419,11 @@ u64 cz_go_dispatch(u64 op, u64 arg)
         case 5:
             yields++;
             bool report = yields == 1;
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
             report |= source && yields == 2;
 #endif
             return !cz_res_checkpoint(&job,report);
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
         case 6:
             switch (arg) {
             case 0: return source != NULL;
@@ -488,15 +559,23 @@ static bool load_image(cz_file_t *f, u8 *base, image_load_t *load)
 static int probe(cz_tty_t *tty, int argc, char **argv)
 {
     if (console) return 1;
-#ifdef CZ_SELFTEST_TSGO
+#ifdef CZ_SELFTEST_ESBUILD
+    if (cz_platform() != CZ_PLATFORM_EMU) return 1;
+    module_request = NULL;
+    bool source_cmd = false;
+#elif defined(CZ_SELFTEST_TSGO)
     bool source_cmd = argc == 3 && (!strcmp(argv[1],"parse") || !strcmp(argv[1],"bind"));
 #ifdef CZ_SELFTEST_TSGO_CHECK
     if (argc == 3 && (!strcmp(argv[1],"check") || !strcmp(argv[1],"check-nolib"))) source_cmd = true;
 #endif
 #endif
-#ifdef CZ_SELFTEST_TSGO_EMIT
+#ifdef PROBE_OUTPUT
+#ifdef CZ_SELFTEST_ESBUILD
+    bool emit = argc == 4 && !strcmp(argv[1],"bundle");
+#else
     char destination[CZ_PATH_MAX];
     bool emit = argc == 4 && !strcmp(argv[1],"emit");
+#endif
     if (emit) {
         if (cz_shell_path(tty,argv[3],destination,sizeof(destination))) return 1;
         const char *ext = strrchr(destination,'.');
@@ -511,7 +590,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #ifdef CZ_POOL_RESIDENT
         if (cz_platform() != CZ_PLATFORM_HW) return 1;
         bool allowed = argc == 2 && !strcmp(argv[1],"worker");
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
         allowed |= source_cmd;
 #endif
         if (!allowed) return 1;
@@ -523,7 +602,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #ifdef CZ_POOL_RESIDENT
         && !(argc == 2 && (!strcmp(argv[1],"worker") || !strcmp(argv[1],"cancel") || !strcmp(argv[1],"parked")))
 #endif
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
         && !source_cmd
 #endif
     ) return 1;
@@ -539,12 +618,12 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
         cz_tty_puts(tty,"TamaGo fixed address unavailable\n");
         goto done;
     }
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
     bind_source = source_cmd && !strcmp(argv[1],"bind");
     check_mode = 0;
     if (source_cmd && !strcmp(argv[1],"check")) check_mode = 2;
     if (source_cmd && !strcmp(argv[1],"check-nolib")) check_mode = 1;
-#ifdef CZ_SELFTEST_TSGO_EMIT
+#ifdef PROBE_OUTPUT
     if (emit) {
         check_mode = 3;
         memset(&js,0,sizeof(js));
@@ -552,14 +631,18 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #endif
     if (source_cmd) {
         if (read_source(tty,argv[2])) {
+#ifdef CZ_SELFTEST_ESBUILD
+            cz_tty_puts(tty,"Expected distinct SD input (.js/.ts/.tsx, 128 KiB max)\n");
+#else
             cz_tty_puts(tty,"Cannot read /sd/*.ts or *.tsx (128 KiB max)\n");
+#endif
             goto done;
         }
         source_us = cz_time_us()-allocated;
     }
 #endif
     cz_file_t *f;
-#ifdef CZ_SELFTEST_TSGO_EMIT
+#ifdef PROBE_OUTPUT
     const char *hw_image = "/sd/g7probe/probe.bin";
 #elif defined(CZ_SELFTEST_TSGO_CHECK)
     const char *hw_image = "/sd/g6probe/probe.bin";
@@ -593,10 +676,10 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     ready = cz_time_us();
     cache_us = ready-clean;
 #ifdef CZ_POOL_RESIDENT
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
     if (source) {
         rc = exercise(base,argv[1]);
-#ifdef CZ_SELFTEST_TSGO_EMIT
+#ifdef PROBE_OUTPUT
         if (emit) {
             if (!rc) rc = save_js(tty,destination);
             memset(&js,0,sizeof(js));
@@ -626,7 +709,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     if (rc != 130 && (yields != 32 || switches != yields || rounds != yields || !sleeps)) rc = 1;
 done:;
     u64 release = cz_time_us();
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
     cz_free(source);
     source = NULL;
 #endif
@@ -640,7 +723,7 @@ done:;
         cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu source %lu load %lu wait %lu hash_core %d\n",
                       allocated-begin,load.read_us,load.sha_us,clear_us,load.yield_us,cache_us,ready-begin,
                       end-release,end-begin,(u64)PROBE_SIZE,source_us,load.load_us,load.wait_us,load.core);
-#ifdef CZ_SELFTEST_TSGO
+#ifdef PROBE_SOURCE
     if (source_cmd) cz_tty_printf(tty,"%s total_us=%lu status=%d\n",phase(argv[1]),end-begin,rc);
     else
 #endif
@@ -648,7 +731,9 @@ done:;
     console = NULL;
     return rc;
 }
-#ifdef CZ_SELFTEST_TSGO_EMIT
+#ifdef CZ_SELFTEST_ESBUILD
+CZ_SHELL_CMD(goprobe, "goprobe bundle /sd/main.js /sd/out.js - QEMU esbuild", probe);
+#elif defined(CZ_SELFTEST_TSGO_EMIT)
 CZ_SHELL_CMD(goprobe, "goprobe emit /sd/file.ts[x] /sd/out.js | check|check-nolib|bind|parse file | worker", probe);
 #elif defined(CZ_SELFTEST_TSGO_CHECK)
 CZ_SHELL_CMD(goprobe, "goprobe worker | parse|bind|check|check-nolib /sd/file.ts[x]", probe);

@@ -11,6 +11,9 @@ import sys
 tsgo = "-DCZ_SELFTEST_TSGO" in sys.argv
 check = "-DCZ_SELFTEST_TSGO_CHECK" in sys.argv
 emit = "-DCZ_SELFTEST_TSGO_EMIT" in sys.argv
+esbuild = "-DCZ_SELFTEST_ESBUILD" in sys.argv
+if esbuild and (tsgo or not {"-DCZ_SELFTEST_TAMAGO", "-DCZ_POOL_RESIDENT"}.issubset(sys.argv)):
+    sys.exit("Use a separate esbuild probe with CZ_POOL_RESIDENT and CZ_SELFTEST_TAMAGO")
 if emit and not check:
     sys.exit("CZ_SELFTEST_TSGO_EMIT requires CZ_SELFTEST_TSGO_CHECK")
 if check and not tsgo:
@@ -28,11 +31,28 @@ env = dict(os.environ, GOOS="tamago", GOARCH="arm64", CGO_ENABLED="0",
            GOWORK="off", GOFLAGS="")
 elf = out / "probe.elf"
 base = 0x04000000
-arena_file = "arena_check.go" if check else "arena_base.go"
+arena_file = "arena_check.go" if check or esbuild else "arena_base.go"
 arena_source = (Path("lib/tamago/goos") / arena_file).read_text()
 arena = int(re.search(r"^const arenaMiB = (\d+)$", arena_source, re.M)[1]) << 20
 flags = []
 sources = ["main.go"]
+if esbuild:
+    import zipfile
+    name = "github.com/evanw/esbuild"
+    version = "v0.25.12"
+    archive = Path("build/esdeps/es.zip")
+    if not archive.exists() or hashlib.sha256(archive.read_bytes()).hexdigest() != (
+            "841de17476284796baae9949f058c9ac1bec8aeab745c099e7bc10135dc200b9"):
+        sys.exit(f"Expected https://proxy.golang.org/{name}/@v/{version}.zip in {archive}")
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(out / "deps")
+    module = (out / "deps" / f"{name}@{version}").resolve()
+    (out / "esbuild.LICENSE.md").write_bytes((module / "LICENSE.md").read_bytes())
+    mod = (out / "probe.mod").resolve()
+    mod.write_text(Path("lib/tamago/go.mod").read_text() +
+                   f'\nrequire {name} {version}\nreplace {name} => {json.dumps(module.as_posix())}\n')
+    flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tscheck,czesbuild"]
+    sources.append("bundle.go")
 if tsgo:
     import tsgo_deps
     tsgo_deps.check(out)
@@ -122,7 +142,7 @@ header = f"""#define PROBE_BASE 0x{base:x}ul
 #define ARENA_SIZE {arena}u
 static const u8 expected[32] = {{{','.join(map(str, digest))}}};
 """
-if check:
+if check or esbuild:
     # TamaGo's sbrk keeps the high-water mark even when a GC frees pages.
     # Resolve its address from the exact image whose digest we just pinned.
     match = re.search(r"^([0-9a-fA-F]+) [Bb] runtime\.blocMax$", inspect("nm"), re.M)

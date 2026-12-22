@@ -322,3 +322,43 @@ inside runtime.js and includes loading Rollup for the bundling command.
 The test alternates launch order and samples uptime and VM peak at the
 application log statement. These figures exclude early VM startup and
 teardown. They do not measure sustained throughput or physical SD speed.
+
+## QEMU esbuild worker
+
+This is a separate SD payload. Use the same TAMAGO and CROSS environment
+as G7. Use an unpacked Hono 4.12.15 package for the integration fixture.
+The build verifies the Go proxy archive SHA-256 before extraction. Only
+the guest runs esbuild and the Hono code.
+
+```sh
+mkdir -p build/esdeps
+curl -fSL https://proxy.golang.org/github.com/evanw/esbuild/@v/v0.25.12.zip -o build/esdeps/es.zip
+python3 tools/build.py -B build/go-es -j4 --strict -D CZ_SELFTEST_TAMAGO -D CZ_POOL_RESIDENT -D CZ_SELFTEST_ESBUILD -D CZ_NODE
+python3 tests/integration/hono_stage.py /path/to/hono/package build/hono
+python3 tests/integration/esbuild_hono.py -B build/go-es --hono build/hono
+```
+
+The emulator command `goprobe bundle /sd/h/main.js /sd/out.js` starts
+one Go runtime in a resident worker for this invocation. Core 0 supplies
+the entry snapshot. Each esbuild OnLoad for a dependency parks the worker
+with a request in its arena. Core 0 reads into the shared buffer and sends
+WAKE. A mutex serializes loads until Go owns a copy of each source. A
+module checkpoint observes cancellation, with no preemption guarantee
+inside a single parse or link. After worker exit Core 0 stages the retained
+JS slice and publishes it atomically before releasing the 40 MiB arena.
+
+Use explicit .js, .ts or .tsx paths relative to the importer or absolute
+under /sd. The plugin leaves node: imports external. No npm discovery,
+tsconfig search or type checking. Use a distinct output file including
+FAT aliases. Each input is limited to 128 KiB and the single ES2022 module
+to 1 MiB. Source files can change between separate reads.
+
+The test checks 25 modules with the JS entry, then adds a typed wrapper
+and runs the 26-module build. It verifies the previous output still serves
+a Hono route after Ctrl+C and after a missing import. For the JS run on
+QEMU (build 0b90d42561b93bc0), 71,609 bytes produced 60,628 bytes.
+Image load and verification overlapped (2,060,723 µs combined), the
+build including dependency reads took 302,729 µs and publication 23,206 µs.
+Total 2,546,925 µs. The arena high-water offset was 24 MiB including
+the 7,420,544-byte image. HeapAlloc at build completion was 3,043,752
+bytes. This single emulator sample does not predict device throughput.
