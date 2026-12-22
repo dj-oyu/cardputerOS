@@ -211,14 +211,29 @@ bad_vector:
     bl      cz_exception_fatal
     b       .
 
-/* Worker cores (kernel/core/smp.c) keep interrupts masked, so whatever arrives
- * here is a fault: hand the registers to core 0. */
+/* Resident workers may take mailbox IRQs from EL1t on the exception stack. */
     .balign 0x800
     .global vectors_worker
 vectors_worker:
-    .rept 16
+    VENTRY  worker_fault
+#ifdef CZ_POOL_RESIDENT
+    VENTRY  worker_irq
+#else
+    VENTRY  worker_fault
+#endif
+    .rept 14
     VENTRY  worker_fault
     .endr
+
+#ifdef CZ_POOL_RESIDENT
+worker_irq:
+    SAVE_GP
+    SAVE_FP
+    bl      cz_smp_worker_irq
+    RESTORE_FP
+    RESTORE_GP
+    eret
+#endif
 
 worker_fault:
     SAVE_GP

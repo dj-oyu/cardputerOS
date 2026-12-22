@@ -8,8 +8,8 @@
  * calls cz_smp_main.  A started core never goes back to the firmware loop.
  *
  * Notification: mailbox 0 of each core in the BCM2836 local peripherals.  A
- * pending mailbox ends WFI even though the workers keep IRQs masked, so they
- * have no interrupt handlers and no interrupted state to save.  Core 0 gets a
+ * pending mailbox ends WFI even with IRQs masked. Only resident jobs
+ * unmask worker IRQs while running. Core 0 gets a
  * normal interrupt (CZ_IRQ_LOCAL_MBOX0).
  *
  * Faults: any exception on a worker stores its registers and notifies core 0,
@@ -105,7 +105,33 @@ void cz_smp_check_stack(int core)
         __asm__ volatile("brk #1");
 }
 
-/* From boot.S, on the worker's stack, IRQs masked for good. */
+#ifdef CZ_POOL_RESIDENT
+static u32 received[CZ_POOL_CORES];
+
+void cz_smp_ipi_enable(bool enable)
+{
+    if (enable) __asm__ volatile("msr daifclr, #2; isb" ::: "memory");
+    else __asm__ volatile("msr daifset, #2; isb" ::: "memory");
+}
+
+u32 cz_smp_ipi_count(int core)
+{
+    return __atomic_load_n(&received[core], __ATOMIC_RELAXED);
+}
+
+/* Only local mailbox 0 is routed here. Shared state under the pool lock
+ * is authoritative, even if multiple doorbells coalesce. Never take the
+ * pool lock, touch the Go stack or invoke a scheduler from an IRQ. */
+void cz_smp_worker_irq(void)
+{
+    int core = cz_pool_core();
+    mmio_write32(MBOX_CLR(core), 1);
+    __asm__ volatile("dsb sy" ::: "memory");
+    __atomic_fetch_add(&received[core], 1, __ATOMIC_RELAXED);
+}
+#endif
+
+/* From boot.S, on the worker's stack, IRQs initially masked. */
 CZ_NORETURN void cz_smp_main(int core)
 {
     *(u64 *)(void *)(stack_base(core) + CZ_WORKER_EXC_SIZE) = STACK_MAGIC;

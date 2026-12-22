@@ -1,0 +1,73 @@
+//go:build tamago && arm64
+
+// Package goos supplies the TamaGo runtime hooks for the CardputerOS probe.
+package goos
+
+import "unsafe"
+
+const (
+	ArenaBaseOffset     = 0
+	HeapAddrBits        = 40
+	LogHeapArenaBytes   = 22
+	LogPallocChunkPages = 9
+	MinPhysPageSize     = 4096
+	StackSystem         = 0
+)
+
+var (
+	RamStart       uint = 0x04000000
+	RamSize        uint = 32 << 20
+	RamStackOffset uint
+	Bloc, BlocMax  uintptr
+	Exit           = exit
+	Idle           = idle
+	ProcID         func() uint64
+	Task           func(sp, mp, gp, fn unsafe.Pointer)
+	Wake           func(uint64)
+)
+
+func CPUInit()
+func invoke(op, arg uintptr) uintptr
+
+//go:nosplit
+func Hwinit0() {}
+
+//go:nosplit
+func InitRNG() {}
+
+//go:nosplit
+func Hwinit1() {}
+
+//go:nosplit
+func Nanotime() int64 { return int64(invoke(0, 0)) }
+
+//go:nosplit
+func Printk(c byte) { invoke(1, uintptr(c)) }
+
+//go:nosplit
+func GetRandomData(b []byte) {
+	for i := range b {
+		v := invoke(2, 0)
+		if v > 255 {
+			exit(130)
+		}
+		b[i] = byte(v)
+	}
+}
+
+func idle(until int64) {
+	// This single-threaded test only has timed wakeups. Fail closed on
+	// a deadlock instead of spinning in the scheduler with no event source.
+	if rc := invoke(3, uintptr(until)); rc == 130 {
+		exit(130)
+	} else if rc != 0 {
+		exit(2)
+	}
+}
+
+func exit(code int32)  { invoke(4, uintptr(code)) }
+func Yield() {
+	if invoke(5, 0) != 0 {
+		exit(130)
+	}
+}

@@ -15,6 +15,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/pool.h>
+#include <cz/resident.h>
 #include "smp_priv.h"
 
 typedef struct {
@@ -121,6 +122,119 @@ static job_t *pick(void)
     return NULL;
 }
 
+#ifdef CZ_POOL_RESIDENT
+/* Use the regular ready queue, but never let core 0 run the resident.
+ * After dispatch it owns a worker until it returns, including while idle. */
+static job_t slot;
+static cz_resident_t *resident;
+
+static void publish(cz_resident_t *r, cz_res_state_t state)
+{
+    r->status.state = state;
+    r->status.sequence++;
+    cz_smp_notify(0);
+}
+
+int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg)
+{
+    if (!r || !run) return -CZ_EINVAL;
+    u32 workers = cz_smp_start() & ~1u;
+    if (!(workers & (workers-1))) return -CZ_ENODEV;
+    u64 f = cz_smp_lock();
+    if (resident) {
+        cz_smp_unlock(f);
+        return -CZ_EBUSY;
+    }
+    *r = (cz_resident_t){.run=run, .arg=arg, .status={.state=CZ_RES_QUEUED, .sequence=1}};
+    resident = r;
+    slot = (job_t){.max_workers=1, .tail=1, .prio=cz_thread_get_prio(cz_thread_self())};
+    stats.jobs++;
+    job_insert(&slot);
+    kick(&slot, 0, 1);
+    cz_smp_unlock(f);
+    return 0;
+}
+
+int cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd)
+{
+    u64 f = cz_smp_lock();
+    int rc = 0;
+    if (!r || r != resident || r->cancel) rc = -CZ_EINVAL;
+    else {
+        switch (cmd) {
+        case CZ_RES_CANCEL: r->cancel = true; break;
+        case CZ_RES_PAUSE: r->pause = true; break;
+        case CZ_RES_RESUME: r->pause = false; break;
+        case CZ_RES_WAKE: r->waiting = false; break;
+        default: rc = -CZ_EINVAL; break;
+        }
+        if (!rc && r->status.core) cz_smp_notify(r->status.core);
+    }
+    cz_smp_unlock(f);
+    return rc;
+}
+
+typedef struct { cz_resident_t *r; u32 sequence; } watch_t;
+static bool changed(void *arg)
+{
+    watch_t *w = arg;
+    u64 f = cz_smp_lock();
+    bool ready = w->r->status.sequence != w->sequence || w->r->status.state == CZ_RES_EXITED;
+    cz_smp_unlock(f);
+    return ready;
+}
+
+void cz_res_wait(cz_resident_t *r, cz_res_status_t *status, int ms)
+{
+    watch_t w = {r, status->sequence};
+    cz_smp_wait(changed, &w, ms);
+    u64 f = cz_smp_lock();
+    *status = r->status;
+    cz_smp_unlock(f);
+}
+
+static bool checkpoint(cz_resident_t *r, bool report, bool park, u64 deadline)
+{
+    /* Mask before checking the condition. If a signal arrives between
+     * unlock and WFI, the pending mailbox still wakes the masked core. */
+    cz_smp_ipi_enable(false);
+    u64 f = cz_smp_lock();
+    if (report) r->status.reports++;
+    if (park) {
+        r->waiting = true;
+        r->status.deadline_us = deadline;
+    }
+    while (!r->cancel) {
+        cz_res_state_t next = r->pause ? CZ_RES_PAUSED :
+                              r->waiting ? CZ_RES_WAITING : CZ_RES_RUNNING;
+        if (report || r->status.state != next) publish(r, next);
+        if (next == CZ_RES_RUNNING) break;
+        report = false;
+        cz_smp_unlock(f);
+        cz_smp_idle(r->status.core);
+        f = cz_smp_lock();
+    }
+    bool ok = !r->cancel;
+    r->observed = cz_smp_ipi_count(r->status.core);
+    cz_smp_unlock(f);
+    cz_smp_ipi_enable(true);
+    return ok;
+}
+
+bool cz_res_checkpoint(cz_resident_t *r, bool report)
+{
+    /* Ordinary safe points only read the local interrupt counter. The
+     * locked path rechecks the durable command even for coalesced IRQs. */
+    if (!report && r->observed == cz_smp_ipi_count(r->status.core)) return true;
+    return checkpoint(r, report, false, 0);
+}
+
+bool cz_res_park(cz_resident_t *r, u64 until)
+{
+    return checkpoint(r, false, true, until);
+}
+#endif
+
 void cz_pool_worker(int core)
 {
     job_t *last = NULL;                 /* finished a unit of it in this lock hold */
@@ -138,6 +252,25 @@ void cz_pool_worker(int core)
             idle_mask &= ~(1u << core);
             continue;
         }
+#ifdef CZ_POOL_RESIDENT
+        if (j == &slot) {
+            cz_list_del(&slot.node);
+            cz_resident_t *r = resident;
+            r->status.core = core;
+            u32 start = cz_smp_ipi_count(core);
+            cz_smp_unlock(f);
+            int result = checkpoint(r, false, false, 0) ? r->run(r->arg) : -CZ_ECANCELED;
+            cz_smp_ipi_enable(false);
+            cz_smp_check_stack(core);
+            f = cz_smp_lock();
+            r->status.result = result;
+            r->status.irqs = cz_smp_ipi_count(core) - start;
+            resident = NULL;
+            stats.jobs--;
+            publish(r, CZ_RES_EXITED);
+            continue;
+        }
+#endif
         int i = take(j);
         j->workers++;
         const cz_pool_spec_t *spec = j->spec;
