@@ -67,6 +67,8 @@ Owner paths: `lib/codecs/**`, `lib/opus/**`, `lib/image/**`, `services/player/**
 * Latency: a user seek, skip, or stop calls `cz_audio_flush()` first. Pause and resume call `cz_audio_pause()`, which
   holds the queued frames and plays them first on resume, so nothing is lost or repeated. The audio core powers the
   output down when the device stays idle. Automatic track changes do not flush, so playback stays gapless.
+  When the next track has another sample rate or channel count, the output is reopened in its format after the
+  old one has played out (`audio.rate_change`).
   Backends without these calls return `-CZ_ENOSYS`; the fallback lets the buffer play out (up to about 75 ms) and
   closes the device after 15 s of pause.
 * `position_ms` is the audible position: decoded frames minus `cz_audio_queued()`.

@@ -1,6 +1,10 @@
 """Audio output: play files from the SD card, record the PV audio stream, check it is not silent."""
+import array
+import math
 import os
+import subprocess
 import time
+import wave
 
 from czlib import test, check, Skip, Fail, wav_analysis
 from test_shell import shell_session
@@ -52,6 +56,48 @@ def audio_flac(ctx):
     """Plays /sd/music/02-chords.flac (FLAC decoder)."""
     a, _ = _play(ctx, "flac", "02-chords.flac", 3.0)
     return f"{a['rate']} Hz x{a['channels']}, {a['active_s']:.1f}s audible, {a['rms_dbfs']:.0f} dBFS"
+
+
+@test("rate_change", "audio")
+def audio_rate_change(ctx):
+    """Tracks of different sample rates and channel counts in one queue all keep their pitch (440 Hz)."""
+    ctx.require_symbols("cz_decoder_open", what="codecs")
+    play = ctx.require_cmd("play")
+    sd = ctx.sd_image("audio-rates")
+    d = ctx.artifact("rates")
+    os.makedirs(d, exist_ok=True)
+    formats = [(44100, 2), (48000, 2), (22050, 1)]
+    for i, (rate, ch) in enumerate(formats):
+        pcm = array.array("h")
+        for n in range(rate * 2):
+            pcm.extend([int(9000 * math.sin(2 * math.pi * 440 * n / rate))] * ch)
+        with wave.open(f"{d}/{i + 1}.wav", "wb") as w:
+            w.setnchannels(ch)
+            w.setsampwidth(2)
+            w.setframerate(rate)
+            w.writeframes(pcm.tobytes())
+    r = subprocess.run(["mcopy", "-s", "-i", sd + "@@1M", d, "::/rates"], capture_output=True, text=True)
+    check(r.returncode == 0, "mcopy failed: " + r.stderr)
+    wav = ctx.artifact("audio-rate_change.wav")
+    for i in range(1, 9):                        # parts of an earlier run
+        if os.path.exists(f"{wav[:-4]}.{i}.wav"):
+            os.unlink(f"{wav[:-4]}.{i}.wav")
+    g = shell_session(ctx, "audio-rate_change", sd=sd, audio=wav)
+    try:
+        g.cmd(f"{play} /sd/rates", timeout=8, quiet_s=0.8)
+        time.sleep(7)
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    got = []
+    for i in range(1, 9):
+        part = f"{wav[:-4]}.{i}.wav"
+        if os.path.exists(part):
+            a = wav_analysis(part)
+            got.append((a["rate"], a["channels"], round(a["freq_hz"]), round(a["active_s"], 1)))
+    check([p[:2] for p in got] == formats and all(430 <= p[2] <= 450 and p[3] > 1.7 for p in got),
+          f"expected {formats} at 440 Hz for 2 s each, captured (rate, channels, Hz, s): {got}")
+    return ", ".join(f"{p[0]} Hz x{p[1]}: {p[2]} Hz" for p in got)
 
 
 @test("keyclick", "audio")

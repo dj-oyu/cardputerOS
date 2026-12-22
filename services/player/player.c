@@ -823,7 +823,8 @@ static void do_seek(void)
     if (P.rs)
         cz_resampler_reset(P.rs);
     P.opend = 0;
-    P.out_pos = (u64)f * P.dev_rate / (P.info.sample_rate ? P.info.sample_rate : 1);
+    /* (the device may still run at the previous track's rate here) */
+    P.out_pos = (u64)f * pick_out_rate(P.info.sample_rate) / (P.info.sample_rate ? P.info.sample_rate : 1);
     snap_reset();
 }
 
@@ -970,7 +971,7 @@ static void player_thread(void *arg)
         }
         set_hold(true);
         unpause_audio();
-        if (!P.audio_open && open_audio() < 0) {
+        if (open_audio() < 0) {     /* also reopens when the next track has another rate or channel count */
             cz_ui_toast("No audio output", 1500);
             P.state = CZ_PLAYER_STOPPED;
             continue;

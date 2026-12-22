@@ -324,6 +324,7 @@ class Emu:
         self.last_frame_seq = 0
         self.stop = False
         self.audio_frames = bytearray()
+        self.audio_parts = []                            # (offset in audio_frames, rate, channels)
         self.audio_rate = 48000
         self.audio_channels = 2
         self.audio_clock = None
@@ -563,6 +564,8 @@ class Emu:
         if first < avail:
             data += bytes(self.mm[ring_off: ring_off + avail - first])
         if self.args.audio:
+            if not self.audio_parts or self.audio_parts[-1][1:] != (self.audio_rate, self.audio_channels):
+                self.audio_parts.append((len(self.audio_frames), self.audio_rate, self.audio_channels))
             self.audio_frames += data
         self.u32(a + 28, rpos + avail)
 
@@ -839,6 +842,16 @@ class Emu:
                 w.setframerate(self.audio_rate)
                 w.writeframes(bytes(self.audio_frames))
             print(f"\n[czrun] audio: {len(self.audio_frames)} bytes -> {self.args.audio}")
+            if len(self.audio_parts) > 1:                # one header cannot describe them all
+                ends = [p[0] for p in self.audio_parts[1:]] + [len(self.audio_frames)]
+                for i, ((start, rate, ch), end) in enumerate(zip(self.audio_parts, ends), 1):
+                    part = f"{os.path.splitext(self.args.audio)[0]}.{i}.wav"
+                    with wave.open(part, "wb") as w:
+                        w.setnchannels(ch)
+                        w.setsampwidth(2)
+                        w.setframerate(rate)
+                        w.writeframes(bytes(self.audio_frames[start:end]))
+                    print(f"[czrun] audio part {i}: {rate} Hz x{ch} -> {part}")
         try:
             if self.qmp_path and os.path.exists(self.qmp_path):
                 os.remove(self.qmp_path)
@@ -990,7 +1003,8 @@ def main():
     ap.add_argument("--expect", help="regex that must appear in the serial log")
     ap.add_argument("--run", default="", help="inline script")
     ap.add_argument("--script", help="script file")
-    ap.add_argument("--audio", help="record guest audio to this WAV file")
+    ap.add_argument("--audio", help="record guest audio to this WAV file (plus FILE.1.wav, FILE.2.wav, ... "
+                    "when the guest changes the format)")
     ap.add_argument("--scale", type=int, default=2, help="screenshot scale factor")
     ap.add_argument("--battery", type=int, default=80)
     ap.add_argument("--no-pv", action="store_true", help="do not announce the PV bridge")
