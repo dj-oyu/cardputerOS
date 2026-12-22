@@ -40,7 +40,25 @@ func bundle(entry, text string) int32 {
 				return api.OnResolveResult{}, errors.New("unsupported import: " + id)
 			}
 			id = path.Clean(id)
-			if !strings.HasPrefix(id, "/sd/") || strings.ContainsAny(id, "\\\x00") || loaders[path.Ext(id)] == 0 {
+			if !strings.HasPrefix(id, "/sd/") || strings.ContainsAny(id, "\\\x00") {
+				return api.OnResolveResult{}, errors.New("unsupported import: " + id)
+			}
+			if enabled && path.Ext(id) == "" {
+				lock.Lock()
+				defer lock.Unlock()
+				for _, suffix := range []string{".ts", "/index.ts"} {
+					name := id + suffix
+					if _, found := files[name]; !found {
+						src, ok := goos.ReadModule(name)
+						if !ok {
+							continue
+						}
+						files[name] = src
+					}
+					return api.OnResolveResult{Path: name, Namespace: "sd"}, nil
+				}
+			}
+			if loaders[path.Ext(id)] == 0 {
 				return api.OnResolveResult{}, errors.New("unsupported import: " + id)
 			}
 			return api.OnResolveResult{Path: id, Namespace: "sd"}, nil
@@ -50,7 +68,9 @@ func bundle(entry, text string) int32 {
 			defer lock.Unlock()
 			goos.Yield()
 			src := text
-			if a.Path != entry {
+			if cached, ok := files[a.Path]; ok {
+				src = cached
+			} else if a.Path != entry {
 				var ok bool
 				src, ok = goos.ReadModule(a.Path)
 				if !ok {

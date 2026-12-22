@@ -9,6 +9,10 @@ typedef struct {
 /* Lookup borrows the editor snapshot. A miss must use the normal TS service. */
 bool cz_czc_query(const char *src, size_t len, char *msg, size_t cap,
                   const char *kind, u32 pos, const char *path);
+/* Enumerate declaration types from one validated snapshot. Strings are borrowed. */
+typedef void (*cz_czc_decl_fn)(void *, u32, u32, const u8 *, size_t);
+bool cz_czc_declarations(const char *path, const char *src, size_t len,
+                         cz_czc_decl_fn visit, void *arg);
 bool cz_czc_cached(const char *path, const char *draft, size_t len, cz_czc_info_t *info);
 bool cz_czc_publish(const char *path, const char *draft, size_t len,
                     const void *data, size_t size, cz_czc_info_t *info);

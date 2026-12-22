@@ -39,6 +39,15 @@ impl Ui {
             unsafe { cz_shapo_fill_round_rect(self.0, x, y, w, h, r, c, 255) }
         }
     }
+    #[cfg(inlays)]
+    pub fn shadow(&self, x: i32, y: i32, w: i32) {
+        if !self.0.is_null() {
+            unsafe {
+                cz_shapo_fill_round_rect(self.0, x - 1, y + 2, w + 2, 25, 7, 0x0022, 95);
+                cz_shapo_fill_round_rect(self.0, x, y + 2, w, 24, 6, 0x0022, 120);
+            }
+        }
+    }
     pub fn dot(&self, x: i32, y: i32, c: u16) {
         if self.0.is_null() {
             fill(x - 2, y - 2, 4, 4, c);

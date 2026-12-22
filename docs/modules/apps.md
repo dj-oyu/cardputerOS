@@ -342,7 +342,7 @@ retaining the draft. This keeps each frame tied to exactly one revision.
 Run `python3 tests/integration/zcode_preview.py -B build/ts` for unsaved
 TSX, JS output, HOME during compilation, reopening and dismissal.
 
-### CZC in the editor (optional, QEMU)
+### CZC in the editor (optional, QEMU and hardware)
 
 Use the [TamaGo dependencies](../../lib/tamago/README.md) for both tsgo and
 esbuild and the Node and TypeScript archives described above. Set CROSS and
@@ -355,6 +355,7 @@ python3 tools/build.py -B build/czc -j4 --strict -D CZ_SELFTEST_TAMAGO \
   -D CZ_ZCODE -D CZ_IME_SKK -D CZ_CZGITFS
 python3 lib/typescript/pack.py build/ts/ts.tgz build/czc/tools/typescript --node
 python3 tests/integration/zcode_czc.py -B build/czc
+python3 tests/integration/zcode_inlays.py -B build/czc
 ```
 
 Build / CZC uses the preview process lifetime, with no JS execution. Its
@@ -369,6 +370,28 @@ image is /sd/probe.bin on QEMU and /sd/czc/probe.bin on hardware.
 The current implementation only accepts SD paths. Virtual worktrees
 continue to use the TypeScript service. The Oxide diagnostic VM remains
 a separate test build.
+
+Esc → Settings → Inlay hints saves one of four values in `zcode.inlays`.
+Off (default) skips the index request. Inline adds gray type text to layout
+only. Dotted + card underlines the identifier and shows a card when the
+caret enters it. Line end + card uses available space at the right and opens
+the card only for a type that did not fit. Ctrl+H still works in every mode.
+
+Build / CZC creates the index for a saved SD file. The existing checker reads
+and validates it once per snapshot on open, mode selection or build. Cursor
+movement uses the resulting declaration list. Edits invalidate that list,
+and undo to the saved version allows another lookup. Rebuild after changing
+an imported file externally. There is no file watcher. CZC1 supplies spans
+and types, so automatic hints cover simple unannotated const, let and var
+bindings with initializers. Cache misses do not start the TS service.
+
+Hardware [run 51](../HW_BRINGUP.md) covers a TypeScript entry with a JS
+dependency, cache reuse, hover and local definition lookup. The build panel
+shows the increase in system heap usage at its peak during cz_czc_build.
+The checker logs the equivalent window around cz_zcode_check. Both exclude
+existing allocations and UI latency. Concurrent allocations can affect the
+reading. A fresh build reserves the entire Go arena. The arena_high log
+includes the compiler image and measures the program break, not live objects.
 
 ## Shared SKK input (optional, QEMU)
 

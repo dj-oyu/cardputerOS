@@ -23,6 +23,8 @@ if "-DCZ_SELFTEST_ESBUILD" in flags:
     atlas.extend(["--cfg", "esbuild"])
 if "-DCZ_OXIDE_CZC" in flags:
     atlas.extend(["--cfg", "czc"])
+if "-DCZ_OXIDE_CZC" in flags and "-DCZ_TYPESCRIPT" in flags:
+    atlas.extend(["--cfg", "inlays"])
 if "-DCZ_TYPESCRIPT" in flags:
     atlas.extend(["--cfg", "typescript"])
 if "-DCZ_IME_SKK" in flags:

@@ -7,6 +7,9 @@ mod check;
 #[cfg(heap_profile)]
 #[path = "heap_profile.rs"]
 mod heap_profile;
+#[cfg(inlays)]
+#[path = "inlay.rs"]
+mod inlay;
 #[path = "layout.rs"]
 mod layout;
 #[path = "settings.rs"]
@@ -407,11 +410,13 @@ fn edit(draft: Draft, mut msg: &'static str) {
         #[cfg(typescript)]
         check.sync(&file.path);
         frame.error = None;
+        #[cfg(inlays)]
+        frame.hints.sync(&e, &file.path, &mut check);
         #[cfg(not(typescript))]
         let status = msg;
         #[cfg(typescript)]
         let status = if msg.is_empty() && is_ts(&file.path) && !e.ime.pending() {
-            check.poll(&mut e, &mut file, &mut frame.popup);
+            check.poll(&mut e, &mut file, &mut frame);
             if frame.popup.open() {
                 frame.popup.hint()
             } else {
@@ -456,7 +461,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
             ime::Action::Pass => {}
         }
         let key = if key == -8 {
-            match settings::menu(!e.doc.text.is_instance(&e.saved)) {
+            match settings::menu(!e.doc.text.is_instance(&e.saved), #[cfg(inlays)] &mut frame.hints) {
                 settings::Choice::Back(note) => {
                     msg = note;
                     continue;
@@ -474,6 +479,8 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 continue;
             }
             draw(&mut e, &file.path, if build { "Build" } else { "Preview" }, &mut frame);
+            #[cfg(inlays)]
+            if build { frame.hints.clear(); }
             match preview(&e, &file.path, build) {
                 Ok(true) => -1,
                 Ok(false) => continue,

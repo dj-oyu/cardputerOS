@@ -28,6 +28,8 @@ extern "C" {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
+    #[cfg(inlays)]
+    Inlays,
     Check,
     Hover,
     Definition,
@@ -40,6 +42,8 @@ pub(super) enum Action {
 impl Action {
     fn name(self) -> &'static CStr {
         match self {
+            #[cfg(inlays)]
+            Self::Inlays => c"inlays",
             Self::Check => c"check",
             Self::Hover => c"hover",
             Self::Definition => c"definition",
@@ -57,6 +61,8 @@ struct Item {
 }
 
 struct Report {
+    #[cfg(inlays)]
+    hints: Vec<inlay::Hint>,
     cached: bool,
     action: Action,
     version: Rope,
@@ -151,6 +157,8 @@ impl Checker {
         self.notice.clear();
         let job = Box::new(Job {
             report: Report {
+                #[cfg(inlays)]
+                hints: Vec::new(),
                 cached: false,
                 action,
                 version: doc.text.clone(),
@@ -200,7 +208,8 @@ impl Checker {
         ""
     }
 
-    pub fn poll(&mut self, e: &mut Editor, file: &mut storage::File, popup: &mut Popup) {
+    pub fn poll(&mut self, e: &mut Editor, file: &mut storage::File, frame: &mut layout::Frame) {
+        let popup = &mut frame.popup;
         if self
             .diagnostics
             .as_ref()
@@ -216,6 +225,16 @@ impl Checker {
         };
         self.pending = None;
         let action = report.action;
+        #[cfg(inlays)]
+        if action == Action::Inlays {
+            if report.version.is_instance(&e.doc.text) {
+                frame.hints.accept(report.hints);
+            }
+            if core::mem::take(&mut self.retry) && !e.ime.pending() {
+                self.start(&e.doc, Action::Auto);
+            }
+            return;
+        }
         let valid = report.version.is_instance(&e.doc.text)
             && (action == Action::Check || report.at == e.doc.at);
         if !valid {
@@ -282,6 +301,8 @@ impl Checker {
         if !self.notice.is_empty() {
             return &self.notice;
         }
+        #[cfg(inlays)]
+        if self.pending == Some(Action::Inlays) { return ""; }
         if let Some(action) = self.pending {
             return if action == Action::Check {
                 "Checking TypeScript..."
@@ -463,6 +484,12 @@ unsafe extern "C" fn cz_zcode_check(ptr: *mut c_void) {
     let report = &mut job.report;
     let text = &report.version;
     let src = String::from(text.slice(..));
+    #[cfg(inlays)]
+    if report.action == Action::Inlays {
+        report.hints = inlay::read(text, &src, &job.path);
+        job.done.swap(Some(job.report));
+        return;
+    }
     let pos = text.char_to_utf16_cu(text.byte_to_char(report.at));
     let mut buf = vec![0u8; 65536];
     #[cfg(czc)]

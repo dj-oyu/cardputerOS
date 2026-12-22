@@ -4,6 +4,50 @@
 
 この構成は信頼済みの試験入力専用。単一 VM を前提に、カーネルのヒープに生成した機械語を実行する。メモリ分離や W^X の保証はなく、Rust の panic は停止する。CZC のチェックサムに認証機能はない。通常の起動イメージや外部コードの実行には使わない。
 
+## zcode の生成物から HTTP までの試験
+
+[CZC 版のビルド](../../docs/modules/apps.md#czc-in-the-editor-optional-qemu-and-hardware) 後に
+次のコマンドで診断専用イメージと試験ファイルを作る。通常版の F5 は変更しない。
+
+```sh
+bash tests/oxide/zcode-link.sh
+python3 tests/oxide/zcode-fixture.py "$HONO" build/oxcheck/sd
+```
+
+公式宣言を検証するときは空の出力先を使い、最後のコマンドに `--typed` を付ける。
+Hono の dist/types を JS と同じ階層に置き、アプリの Bindings.n を number と指定する。
+Request と Response はこの同期試験用の最小の型。tsgo は解決した .d.ts を SD
+から読み、依存マニフェストに加える。以前なかった宣言ファイルを新規に追加する
+場合は古い CZC を除いて再生成する。型付きのアプリ側の編集索引を確認する試験で、
+この npm 版では Hono 本体の型付き実装は含まれない。
+
+内部の最適化を検証する場合は Hono v4.12.15 の公式ソースアーカイブを使う。
+zcode-fixture.py は SHA-256 を照合し、tiny が使う TS と型専用の依存先を展開する。
+
+```sh
+TRACE_HINTS=1 bash tests/oxide/zcode-link.sh
+python3 tests/oxide/zcode-fixture.py "$HONO_TAR_GZ" build/oxtrace/sd
+```
+
+下記手順の oxcheck を oxtrace に置き換える。QEMU のログと SD から取り出した
+生成物を `python3 tests/oxide/check-hints.py XHono.ts.czc qemu.log` で照合する。
+第3引数に同じ入力から生成した旧 CZC を指定すると JS のバイト一致も検査する。
+計測版は build 以下のコピーだけを変更し、構造チェックを通過した読み出しを数える。
+計測によって生成コードが変わるので速度比較には使わない。
+CZC は実行用 JS と TS の識別子の開始位置をソースマップで照合し、関数が一意な場合だけ
+ヒントを出す。型診断と編集索引はエントリーが対象。依存先全体の型検査は行わない。
+旧版のエントリー限定キャッシュは次回の Build / CZC で再生成する。
+
+QEMU では build/oxcheck/kernel8.img を使い、試験用 SD に sd 以下の内容、
+lib/node/sd を tools/node、build/czc/gen/lib_tamago/probe.bin を probe.bin として置く。
+zcode で XHono.ts の先頭の 6 を 67 に変えて保存し、Build / CZC を選ぶ。
+エディタを閉じてシェルで `node /sd/zox.mjs` を実行する。
+診断用ブリッジは XHono.ts.czc の依存関係を検証して Oxide に渡す。
+読み込み失敗時の再コンパイルは行わない。
+HTTP は Node 互換層、同期ルートは Oxide の Hono が担当する。
+127.0.0.1:8123 の5経路を各6回確認し、全件一致時は hono-oxide-ok 30 を出す。
+実機での記録は [run 52](../../docs/HW_BRINGUP.md) を参照。
+
 ## 構成
 
 - [Rust 移植部](../../lib/oxide) と [Oxide フォーク](../../third_party/quickjs-oxide/PORT.md) がフロントエンドと AArch64 コード生成を提供する。レジスタ VM の命令から基本ブロックを生成し、命令ごとのヘルパーも併用する。型、shape、関数の同一性などが条件を満たす箇所で直接呼び出しや特殊化を行う。

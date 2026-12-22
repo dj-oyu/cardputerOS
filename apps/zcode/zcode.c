@@ -3,6 +3,7 @@
 #include <cz/ui.h>
 #include <cz/vfs.h>
 #include <cz/kernel.h>
+#include <cz/mem.h>
 #include <string.h>
 
 extern void cz_zcode_run(void);
@@ -29,7 +30,16 @@ static void check_worker(void *unused)
         void *request = pending;
         pending = NULL;
         working = true;
+#ifdef CZ_OXIDE_CZC
+        bool measured = cz_heap_window_begin();
+        u64 start = cz_time_us();
+#endif
         cz_zcode_check(request);
+#ifdef CZ_OXIDE_CZC
+        u64 elapsed = cz_time_us()-start;
+        size_t peak = measured ? cz_heap_window_end() : 0;
+        CZ_LOGI("zcode","Query us=%lu heap=%lu measured=%d",elapsed,peak,measured);
+#endif
         working = false;
         CZ_LOGI("zcode", "TypeScript check complete");
         if (cz_ui_foreground() == &__cz_app_zcode) cz_ui_request_redraw();

@@ -383,6 +383,9 @@ static int exercise(u8 *base, const char *mode, bool preview)
             uintptr_t high;
             memcpy(&high, base+PROBE_BREAK_OFFSET, sizeof(high));
             if (high < PROBE_BASE+PROBE_SIZE || high > PROBE_BASE+ARENA_SIZE) return 2;
+#ifdef CZ_OXIDE_CZC
+            if (building) CZ_LOGI("zcode","CZC arena_high=%lu image=%lu",high-PROBE_BASE,(u64)PROBE_SIZE);
+#endif
             cz_tty_printf(console,"%s arena_high %lu image %lu\n",phase(mode),high-PROBE_BASE,(u64)PROBE_SIZE);
         }
 #endif

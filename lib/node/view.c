@@ -43,6 +43,8 @@ struct node_view {
     bool build;
     cz_czc_info_t info;
     u64 elapsed;
+    size_t peak;
+    bool measured;
 #endif
     char *emitted;
     tree_t trees[2];
@@ -191,13 +193,15 @@ static int evaluate(node_view_t *v)
 {
 #ifdef CZ_OXIDE_CZC
     if (v->build) {
+        v->measured = cz_heap_window_begin();
         u64 start = cz_time_us();
         int rc = cz_czc_build(&v->tty,v->path,v->source,v->length,
                               v->log,sizeof(v->log),&v->info);
         v->elapsed = cz_time_us()-start;
+        if (v->measured) v->peak = cz_heap_window_end();
         if (cz_proc_stopping()) return 130;
-        CZ_LOGI("zcode","CZC %s us=%lu bytes=%u index=%u",rc ? "failed" :
-                (v->info.cached ? "hit" : "built"),v->elapsed,v->info.bytes,v->info.index);
+        CZ_LOGI("zcode","CZC %s us=%lu bytes=%u index=%u heap=%lu measured=%d",rc ? "failed" :
+                (v->info.cached ? "hit" : "built"),v->elapsed,v->info.bytes,v->info.index,v->peak,v->measured);
         return rc;
     }
 #endif
@@ -262,6 +266,10 @@ static void draw(node_view_t *v, u16 *pixels)
                 cz_gfx_text(10,41,line,&cz_font_6x8,CZ_WHITE,PAPER);
                 snprintf(line,sizeof(line),"Index  %u B     Hints  %u B",v->info.index,v->info.hints);
                 cz_gfx_text(10,58,line,&cz_font_6x8,CZ_WHITE,PAPER);
+                if (v->measured) {
+                    snprintf(line,sizeof(line),"Peak heap +%lu B",v->peak);
+                    cz_gfx_text(10,74,line,&cz_font_6x8,MINT,PAPER);
+                }
                 cz_gfx_text(10,101,v->info.index ? "Ctrl+H  Type     Ctrl+D  Definition" :
                             "No index  /  Use TS service",&cz_font_6x8,MINT,PAPER);
             }
@@ -270,7 +278,7 @@ static void draw(node_view_t *v, u16 *pixels)
             cz_rect_t rect = {10,34,w-10,h-4};
             cz_gfx_text_box(&rect,v->log,&cz_font_8x16,CZ_WHITE,PAPER,CZ_ALIGN_LEFT,17,true);
         } else {
-            cz_gfx_text_fit(10,80,v->path,w-20,&cz_font_6x8,MUTED,PAPER);
+            cz_gfx_text_fit(10,v->done ? 88 : 80,v->path,w-20,&cz_font_6x8,MUTED,PAPER);
         }
     } else
 #endif
