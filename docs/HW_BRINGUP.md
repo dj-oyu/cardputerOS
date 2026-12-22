@@ -632,3 +632,19 @@ jsapp では UI.createElement からボタンを ShapoGFX で描画。
 初期、加算、Reset 選択、リセットの各 320×170 RGB565 画面は TSX と JSX で完全一致。
 Esc 後は jsapp プロセスなし、jobs running 0、ホームに復帰。/sd/esui は削除済み。
 ログ・生成物・画面は build/hw-esui-b2/、カーネルと ELF は build/hw-esjsx/。
+
+### run 45（2026-12-23）zcode の未保存 TSX からアプリをインストール
+
+実機 A 631fa9ccf5f6e451 を全長と SHA-256 の一致確認後に退避。
+B 4e90939042648bca と /sd/esjsx を維持し、QEMU 試験済みの A 257f134f50c947c1
+（zcode 連携 cfa7391、別作業の czgit 追加前のビルド）を起動確定。
+記録、対応 ELF、旧 A は build/hw-zpreview/ に保存。
+
+USB の kbd matrix から Ctrl+O で XPreview.tsx を選択。F5 で seedxp.ts 由来の
+初期値 3 を表示。Esc で閉じて先頭に x を入力し、init() を xinit() に変更。
+未保存のまま F5 で 7、Enter で 8 を表示。I で /sd/apps/XPreview/main.js に
+インストール。764 B のバンドルに seed と xinit があり import はなし。
+SD の入力 2 件が元のバイト列のままであることを確認。Esc、Ctrl+Z で開いた直後の
+画面と一致。ホームから起動し 7 → 8 を確認。試験用の入力 2 件を削除後も再起動時の
+画面が完全一致した。既存の Counter と新規 XPreview は保持。ホームに戻り jsapp なし、
+実行中のジョブ 0。
