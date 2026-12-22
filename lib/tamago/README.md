@@ -1,12 +1,16 @@
 # TamaGo on CardputerOS (G1–G4)
 
-This is a QEMU-only test of a single ARM64 Go runtime sharing the kernel's
+This tests a single ARM64 Go runtime sharing the kernel's
 address space. No Go toolchain is needed for normal builds. No upstream
 runtime source is vendored. Use the official [TamaGo 1.27.5 release](https://github.com/usbarmory/tamago-go/releases/tag/tamago-go1.27.5)
 for Linux amd64. Its archive SHA-256 is
 `b00faf20f962e336f638afa0ceff488867462f9cc0b2058d7a74f34e2a554deb`.
 The compiler must be explicitly installed and approved for host use.
-The test runs the generated code only inside the CardputerOS emulator.
+The integration tests run in QEMU. Hardware accepts only `goprobe worker`
+with both `CZ_SELFTEST_TAMAGO` and `CZ_POOL_RESIDENT` enabled. Copy the
+matching `probe.bin` to `/sd/go-time.bin` on hardware (QEMU uses
+`/sd/probe.bin`). The parser, cancellation tests and
+execution on core 0 remain emulator-only.
 
 From the repository root with the normal QEMU build prerequisites installed:
 
@@ -59,6 +63,15 @@ python3 tests/integration/run_all.py -B build/go-all -k heavy.multicore,heavy.qu
 * `goprobe worker` pauses at a cooperative checkpoint, runs a quiet
   computation on the remaining workers, resumes, submits another computation
   and completes the Go channel, GC and timer checks.
+  Run `tests/device/tamago.czb` with czterm to check two consecutive launches.
+  Times use the OS monotonic clock in microseconds. `Probe_us ready` includes
+  allocation, file operations, SHA updates, arena clearing, yields and cache
+  maintenance. `read` and `sha` sum just the read calls and digest updates.
+  `Worker_us init` measures Go entry to the first main hook, including RNG
+  waits. `Go_us work` includes automatic GC and checkpoint waits.
+  `pause_total` overlaps work and forced GC. `Go_bytes` samples runtime
+  counters after explicit collection except for the initial heap size.
+  Probe total ends after heap verification, before the final summary lines.
 * `goprobe cancel` sends cancellation after resume. `goprobe parked` sends
   cancellation while paused. Both require exit 130 before the full workload
   completes. The test then runs the normal path again and verifies the heap.

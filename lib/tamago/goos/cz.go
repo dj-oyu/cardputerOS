@@ -44,6 +44,9 @@ func Nanotime() int64 { return int64(invoke(0, 0)) }
 //go:nosplit
 func Printk(c byte) { invoke(1, uintptr(c)) }
 
+// Stamp main entry on the same clock as the worker launch.
+func MainEntered() { invoke(7, 0) }
+
 //go:nosplit
 func GetRandomData(b []byte) {
 	for i := range b {

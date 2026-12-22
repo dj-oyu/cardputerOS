@@ -119,6 +119,13 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
     interrupt only 8 731; BUSY + block end 87 timer wake-ups + 2 516 interrupts, and 4 % faster.
 * Read cache: 32 recently read single 512-byte blocks (FAT and directory sectors), write-through.
   Writes are synchronous: the driver waits until the card leaves the programming state.
+* Optional `-D CZ_SELFTEST_SDREAD` adds the read-only `sdread` command. It needs
+  at least 1 MiB in `/sd/go-time.bin` on hardware or `/sd/probe.bin` in QEMU.
+  It records direct FAT data reads into a private buffer and replays the same
+  sectors through the block device, splitting at physical gaps. It compares
+  all bytes after each pass. Keep the file and mount unchanged during the test.
+  Times sum read calls only, excluding explicit yields, comparison and setup.
+  Card counters include concurrent traffic. See HW_BRINGUP run 36.
 * SDHOST "hazardous sectors" (rpi `bcm2835-sdhost.c`): without CMD23 the controller may read on past the last
   requested block until CMD12 arrives. When a multi-block read touches sector (capacity - 64) or (capacity - 32),
   the next data command waits until 250 µs after that read's CMD12 (`sd_host_t.card_blocks`, set by sd_card.c).

@@ -20,6 +20,7 @@ static bool stopping;
 
 #ifdef CZ_POOL_RESIDENT
 static cz_resident_t job;
+static u64 entered, main_at, exited;
 static u8 entropy[256], output[1024];
 static unsigned consumed, written;
 #ifdef CZ_SELFTEST_TSGO
@@ -51,7 +52,10 @@ static int run_go(void *arg)
 {
     u8 *base = arg;
     __asm__ volatile("ic iallu; dsb ish; isb" ::: "memory");
-    return cz_go_enter(PROBE_ENTRY,base,base+ARENA_SIZE);
+    entered = cz_time_us();
+    int result = cz_go_enter(PROBE_ENTRY,base,base+ARENA_SIZE);
+    exited = cz_time_us();
+    return result;
 }
 
 static void compute(void *arg, int i)
@@ -71,11 +75,12 @@ static int exercise(u8 *base, const char *mode)
     parsing = source != NULL;
 #endif
     if (!parsing && !cancel && !parked && strcmp(mode,"worker")) return 1;
-    u64 started = cz_time_us();
+    main_at = 0;
     consumed = sizeof(entropy);
     written = yields = sleeps = 0;
     unsigned requests = 0;
     cz_res_status_t s = {0};
+    u64 started = cz_time_us();
     int rc = cz_res_start(&job,run_go,base);
     if (rc) return 1;
     bool requested = false, paused = false, resumed = false;
@@ -111,6 +116,9 @@ static int exercise(u8 *base, const char *mode)
     }
     u64 elapsed = cz_time_us()-started;
     cz_tty_write(console,output,written);
+    if (main_at)
+        cz_tty_printf(console,"Worker_us dispatch %lu init %lu main %lu notify %lu total %lu\n",
+                      entered-started,main_at-entered,exited-main_at,started+elapsed-exited,elapsed);
     if (parsing) {
         cz_tty_printf(console,"G4 core=%d worker_us=%lu exit=%d\n",s.core,elapsed,s.result);
         return s.result;
@@ -140,6 +148,7 @@ u64 cz_go_dispatch(u64 op, u64 arg)
 #ifdef CZ_POOL_RESIDENT
     if (cz_pool_core()) {
         switch (op) {
+        case 7: main_at = cz_time_us(); return 0;
         case 0: return cz_time_us()*1000;
         case 1:
             if (written < sizeof(output)) output[written++] = arg;
@@ -204,7 +213,15 @@ u64 cz_go_dispatch(u64 op, u64 arg)
 
 static int probe(cz_tty_t *tty, int argc, char **argv)
 {
-    if (cz_platform() != CZ_PLATFORM_EMU || console) return 1;
+    if (console) return 1;
+    if (cz_platform() != CZ_PLATFORM_EMU) {
+#ifdef CZ_POOL_RESIDENT
+        if (cz_platform() != CZ_PLATFORM_HW || argc != 2 || strcmp(argv[1],"worker"))
+            return 1;
+#else
+        return 1;
+#endif
+    }
     if (argc != 1
 #ifdef CZ_POOL_RESIDENT
         && !(argc == 2 && (!strcmp(argv[1],"worker") || !strcmp(argv[1],"cancel") || !strcmp(argv[1],"parked")))
@@ -216,7 +233,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     console = tty;
     int rc = 1;
     u64 begin = cz_time_us();
+    u64 read_us = 0, sha_us = 0, yield_us = 0, clear_us = 0, cache_us = 0;
     u8 *base = cz_memalign(PROBE_BASE, ARENA_SIZE);
+    u64 allocated = cz_time_us();
     if ((uintptr_t)base != PROBE_BASE) {
         cz_tty_puts(tty,"TamaGo fixed address unavailable\n");
         goto done;
@@ -228,17 +247,24 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     }
 #endif
     cz_file_t *f;
-    if (cz_open("/sd/probe.bin",CZ_O_RDONLY,&f)) goto done;
+    const char *image = cz_platform() == CZ_PLATFORM_HW ? "/sd/go-time.bin" : "/sd/probe.bin";
+    if (cz_open(image,CZ_O_RDONLY,&f)) goto done;
     cz_sha256_ctx hash;
     cz_sha256_init(&hash);
     size_t pos = 0;
     if (cz_fsize(f) == PROBE_SIZE) {
         while (pos < PROBE_SIZE) {
+            u64 t = cz_time_us();
             ssize_t n = cz_read(f,base+pos,CZ_MIN(32768u,PROBE_SIZE-pos));
+            u64 got = cz_time_us();
+            read_us += got-t;
             if (n <= 0) break;
             cz_sha256_update(&hash,base+pos,n);
+            u64 hashed = cz_time_us();
+            sha_us += hashed-got;
             pos += n;
             cz_yield();
+            yield_us += cz_time_us()-hashed;
         }
     }
     u8 digest[32];
@@ -248,11 +274,18 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
         goto done;
     }
     for (; pos < ARENA_SIZE; pos += 1u<<20) {
+        u64 t = cz_time_us();
         memset(base+pos,0,CZ_MIN(1u<<20,ARENA_SIZE-pos));
+        u64 cleared = cz_time_us();
+        clear_us += cleared-t;
         cz_yield();
+        yield_us += cz_time_us()-cleared;
     }
+    u64 clean = cz_time_us();
     cz_dcache_clean(base,PROBE_SIZE);
     __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" ::: "memory");
+    u64 ready = cz_time_us();
+    cache_us = ready-clean;
 #ifdef CZ_POOL_RESIDENT
 #ifdef CZ_SELFTEST_TSGO
     if (source) {
@@ -279,23 +312,31 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     cz_tty_printf(tty,"G3 exit=%d yields=%u switches=%u rounds=%u sleeps=%u\n",
                   rc,yields,switches,rounds,sleeps);
     if (yields != 32 || switches != yields || rounds != yields || !sleeps) rc = 1;
-done:
+done:;
 #ifdef CZ_SELFTEST_TSGO
     cz_free(source);
     source = NULL;
 #endif
+    u64 release = cz_time_us();
     cz_free(base);
     if (cz_heap_check()) {
         cz_tty_puts(tty,"probe heap check failed\n");
         rc = 2;
     }
-    if (argc == 3) cz_tty_printf(tty,"G4 total_us=%lu status=%d\n",cz_time_us()-begin,rc);
+    u64 end = cz_time_us();
+    if (!rc && argc == 2)
+        cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu\n",
+                      allocated-begin,read_us,sha_us,clear_us,yield_us,cache_us,ready-begin,
+                      end-release,end-begin,(u64)PROBE_SIZE);
+    if (argc == 3) cz_tty_printf(tty,"G4 total_us=%lu status=%d\n",end-begin,rc);
     else if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
     console = NULL;
     return rc;
 }
 #ifdef CZ_SELFTEST_TSGO
 CZ_SHELL_CMD(goprobe, "goprobe [worker|cancel|parked|parse /sd/file.ts[x]] - QEMU TamaGo", probe);
+#elif defined(CZ_POOL_RESIDENT)
+CZ_SHELL_CMD(goprobe, "goprobe worker - run the TamaGo worker self-test", probe);
 #else
 CZ_SHELL_CMD(goprobe, "goprobe - run the QEMU TamaGo self-test", probe);
 #endif

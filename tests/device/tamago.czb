@@ -1,0 +1,16 @@
+# Install the matching /sd/go-time.bin before running this batch.
+goprobe worker
+@expect G2 hello from TamaGo
+@expect G3 messages 2048 gc [1-9]
+@expect G3 timer ok
+@expect Go_us work [1-9]
+@expect Worker_us dispatch [0-9]+ init [1-9]
+@expect Probe_us alloc [0-9]+ read [1-9]
+@expect G35 core=[1-3] irq=[1-9][0-9]* paused=1 resumed=1 .* yields=32 sleeps=[1-9][0-9]* exit=0
+@expect G3 heap ok
+# A second launch must acquire the arena and worker again.
+goprobe worker
+@expect G2 hello from TamaGo
+@expect G3 heap ok
+update status
+@expect state: +committed

@@ -10,6 +10,7 @@ import (
 var parse func(string, string) int32
 
 func main() {
+	goos.MainEntered()
 	if parse != nil {
 		if name, text := goos.Source(); name != "" {
 			goos.Exit(parse(name, text))
@@ -22,6 +23,7 @@ func main() {
 	}
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
+	work := goos.Nanotime()
 	ch := make(chan []byte)
 	go func() {
 		defer close(ch)
@@ -41,7 +43,9 @@ func main() {
 		}
 		n++
 	}
+	drained := goos.Nanotime()
 	runtime.GC()
+	collected := goos.Nanotime()
 	runtime.ReadMemStats(&after)
 	println("G3 messages", n, "gc", after.NumGC-before.NumGC, "allocated", after.TotalAlloc-before.TotalAlloc, "live", after.HeapAlloc)
 	if n != 2048 || after.NumGC <= before.NumGC || after.HeapAlloc > before.HeapAlloc+1<<20 {
@@ -49,8 +53,13 @@ func main() {
 	}
 	start := time.Now()
 	time.Sleep(20 * time.Millisecond)
-	if time.Since(start) < 20*time.Millisecond {
+	slept := time.Since(start)
+	if slept < 20*time.Millisecond {
 		panic("clock")
 	}
 	println("G3 timer ok")
+	println("Go_us work", (drained-work)/1000, "forced_gc", (collected-drained)/1000,
+		"sleep", slept.Microseconds(), "pause_total", (after.PauseTotalNs-before.PauseTotalNs)/1000)
+	println("Go_bytes initial", before.HeapAlloc, "heap_sys", after.HeapSys, "sys", after.Sys,
+		"stack", after.StackInuse, "forced_cycles", after.NumForcedGC-before.NumForcedGC)
 }

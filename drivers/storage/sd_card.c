@@ -382,6 +382,17 @@ static int sd_rw(u64 lba, u32 count, void *buf, bool write)
 }
 
 /* ---------------------------------------------------------------- block device */
+#ifdef CZ_SELFTEST_SDREAD
+#include <cz/vfs.h>
+#define SAMPLE_SECTORS 2048u
+#define SAMPLE_BYTES (SAMPLE_SECTORS * 512u)
+/* Trace direct FatFs reads into a private buffer. Protected by card.lock. */
+static struct {
+    u8 *buf;
+    u64 *lbas;
+} sample;
+#endif
+
 static int bdev_read(cz_blockdev_t *d, u64 lba, u32 count, void *buf)
 {
     (void)d;
@@ -389,6 +400,13 @@ static int bdev_read(cz_blockdev_t *d, u64 lba, u32 count, void *buf)
         return 0;
     cz_mutex_lock(&card.lock);
     int r = 0;
+#ifdef CZ_SELFTEST_SDREAD
+    uintptr_t offset = (uintptr_t)buf - (uintptr_t)sample.buf;
+    if (sample.buf && offset < SAMPLE_BYTES && !(offset % 512) &&
+        count <= SAMPLE_SECTORS - offset/512) {
+        for (u32 i = 0; i < count; i++) sample.lbas[offset/512+i] = lba+i;
+    }
+#endif
     if (count == 1 && cache_get(lba, buf)) {
         card.hits++;
     } else {
@@ -612,3 +630,90 @@ static int cmd_sdinfo(cz_tty_t *t, int argc, char **argv)
     return 0;
 }
 CZ_SHELL_CMD(sdinfo, "sdinfo [-r | irq on|busy|off] - SD card / controller information, wait statistics", cmd_sdinfo);
+
+#ifdef CZ_SELFTEST_SDREAD
+static int sdread_pass(cz_tty_t *t, cz_file_t *file, u8 *buf, const u64 *map, u32 limit)
+{
+    cz_sd_info_t a, b;
+    if (cz_sd_info(&a)) return 1;
+    u64 elapsed = 0, longest = 0;
+    u32 calls = 0;
+    for (u32 i = 0; i < SAMPLE_SECTORS;) {
+        u32 n = CZ_MIN(limit, SAMPLE_SECTORS-i);
+        if (!file) {
+            u32 run = 1;
+            while (run < n && map[i+run] == map[i]+run) run++;
+            n = run;
+        }
+        u8 *dst = buf + 512*i;
+        u64 start = cz_time_us();
+        if (file) {
+            if (cz_read(file, dst, 512*n) != (ssize_t)(512*n)) return 1;
+        } else if (bdev_read(&card.bdev, map[i], n, dst)) return 1;
+        u64 dt = cz_time_us() - start;
+        elapsed += dt;
+        if (dt > longest) longest = dt;
+        calls++;
+        i += n;
+        if (!(i % 32) || dt >= 2000) cz_yield();
+    }
+    if (cz_sd_info(&b)) return 1;
+    cz_tty_printf(t, "sdread %s chunk=%u calls=%u us=%lu max=%lu req=%u blocks=%lu hits=%u errors=%u\n",
+                  file ? "fat" : "raw", limit*512, calls, elapsed, longest,
+                  b.read_reqs-a.read_reqs, b.read_blocks-a.read_blocks,
+                  b.cache_hits-a.cache_hits, b.errors-a.errors);
+    return b.errors != a.errors;
+}
+
+static int cmd_sdread(cz_tty_t *t, int argc, char **argv)
+{
+    (void)argv;
+    if (argc != 1) return 1;
+    const char *path = cz_platform() == CZ_PLATFORM_HW ? "/sd/go-time.bin" : "/sd/probe.bin";
+    cz_fsinfo_t fs;
+    if (cz_fsinfo(path, &fs)) return 1;
+    cz_tty_printf(t, "sdread bytes=%u cluster=%u\n", SAMPLE_BYTES, fs.block_size);
+    int rc = 1;
+    u8 *ref = cz_memalign(64, SAMPLE_BYTES);
+    u8 *buf = cz_memalign(64, SAMPLE_BYTES);
+    u64 *map = cz_malloc(SAMPLE_SECTORS*sizeof(*map));
+    if (!ref || !buf || !map) goto done;
+    memset(map, 0xff, SAMPLE_SECTORS*sizeof(*map));
+    cz_file_t *f;
+    if (cz_open(path, CZ_O_RDONLY, &f)) goto done;
+    cz_mutex_lock(&card.lock);
+    if (sample.buf) {
+        cz_mutex_unlock(&card.lock);
+        cz_close(f);
+        goto done;
+    }
+    sample.buf = ref;
+    sample.lbas = map;
+    cz_mutex_unlock(&card.lock);
+    int err = sdread_pass(t, f, ref, NULL, 64);
+    cz_mutex_lock(&card.lock);
+    sample.buf = NULL;
+    sample.lbas = NULL;
+    cz_mutex_unlock(&card.lock);
+    if (cz_close(f) || err) goto done;
+    u32 runs = 1;
+    for (u32 i = 0; i < SAMPLE_SECTORS; i++) {
+        if (map[i] >= card.bdev.num_blocks) goto done;
+        if (i && map[i] != map[i-1]+1) runs++;
+    }
+    cz_tty_printf(t, "sdread runs=%u\n", runs);
+    static const u32 sizes[] = {1, 8, 32, 64, 128, 256};
+    for (unsigned i = 0; i < sizeof(sizes)/sizeof(sizes[0]); i++) {
+        memset(buf, 0, SAMPLE_BYTES);
+        if (sdread_pass(t, NULL, buf, map, sizes[i]) || memcmp(ref, buf, SAMPLE_BYTES)) goto done;
+    }
+    rc = 0;
+done:
+    cz_free(map);
+    cz_free(buf);
+    cz_free(ref);
+    cz_tty_puts(t, rc ? "sdread failed\n" : "sdread matched\n");
+    return rc;
+}
+CZ_SHELL_CMD(sdread, "sdread - compare 1 MiB of FAT and raw SD reads", cmd_sdread);
+#endif
