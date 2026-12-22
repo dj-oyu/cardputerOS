@@ -1,6 +1,7 @@
 # V3D + 3D Bench on the real device, one connection (about a minute):
 #   python3 tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d [--update build/<task>/kernel8.img]
 # Each command must exit 0; @expect / @reject look at the command just before.
+# v3dbench is a user app: `python3 tools/czterm.py install build/<task>/apps/v3dbench.app` first.
 version
 update status
 @expect tryboot: available

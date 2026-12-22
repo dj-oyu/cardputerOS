@@ -452,3 +452,18 @@ V3D ブランチ（726170b）を早送りで取り込んだ上に第1段階を�
 | 待機 | サービスと購読者を 10 秒放置: CPU 0 ms、タイマー起床 0 回/秒 |
 | 終了 | サービスを `kill` すると、購読中の別プロセスも「終了した」と受け取って自分で終わる |
 | 検証 | `tests/device/port.czb` PASS（19 コマンド、17.0 秒） |
+
+### run 34（2026-12-22）ユーザーアプリを SD カードから読み込む（`/sd/apps/*.app`）
+
+| 項目 | 内容 |
+|---|---|
+| ビルド | **ea050d7f40eedf06**（`kernel8.img` 2,361,912 バイト、Bambuddy と V3D 3D Bench をカーネルから外した） |
+| 中身 | ユーザーアプリの読み込み・導入・削除（`services/appmod`、`docs/modules/appmod.md`） |
+| 導入 | `tools/czterm.py install` で bambuddy.app（32,056 B）、v3dbench.app（17,840 B）、hello.app（1,824 B）を COM ポート経由で導入。合わせて 1 秒未満、再起動なし |
+| 読み込み | 初回起動時に読み込み: bambuddy 355 KiB を 16 ms、v3dbench 15 KiB を 9 ms、hello 1 KiB を 1 ms |
+| 動作 | Bambuddy、Hello、V3D 3D Bench の画面を確認。`v3dbench run` は Stress Torus 379 fps、QPU Raytrace 376 fps で、カーネルに組み込んでいたときと同じ程度。シェルコマンド（`hello`、`bambuddy`、`v3dbench`）も動く |
+| 削除・失敗 | `app remove hello` で一覧から消える。存在しないファイルの `app install` は終了コード 1 で理由を表示 |
+| 既存の `/sd/apps` | JS アプリのディレクトリ（`Counter/`）はそのまま残り、読み込みの対象外 |
+| 検証 | 確認用のバッチ PASS（23 コマンド、18.9 秒）、`tests/device/v3d.czb` PASS（18 コマンド、15.6 秒） |
+| 気づいた点 | 試験起動の確定時に `cannot write /sd/system/update/state.ini: -16`（EBUSY）が出て、`os.txt` は slot B に切り替わったのに状態は `trial` のまま残った。czterm が `update status` で同じファイルを読んでいる最中と重なった可能性が高い（update サービスは今回変えていない）。次の起動で自動的にもう一度確定する |
+| 後片付け | 検証のあと `update rollback` で元のビルド（fa63a3506b23f3b8、slot A）に戻した。`/sd/apps` の `.app` は残してある |

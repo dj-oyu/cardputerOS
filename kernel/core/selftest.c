@@ -28,6 +28,11 @@ static int fails;
 #define SLACK_US 15000
 #define CHECK(c) do { if (!(c)) { fails++; CZ_LOGE("selftest", "FAIL %s:%d %s", __FILE__, __LINE__, #c); } } while (0)
 #define LOG(...) CZ_LOGI("selftest", __VA_ARGS__)
+/* a check inside a loop: counts into `bad` and logs the first few lines that failed */
+#define BAD(c) do { if (c) { if (bad++ < 4) CZ_LOGE("selftest", "bad %s:%d %s", __FILE__, __LINE__, #c); } } while (0)
+/* let lower-priority threads run until `cond` holds, at most `ms` ms. A fixed cz_sleep_ms(1)
+ * is not enough: under a loaded host QEMU's clock can pass 1 ms before they got the CPU. */
+#define WAIT_UNTIL(cond, ms) do { for (int w_ = 0; w_ < (ms) && !(cond); w_++) cz_sleep_ms(1); } while (0)
 
 static u32 rng_state = 0x12345678;
 static u32 rnd(void)
@@ -315,7 +320,7 @@ static void test_prio_inherit(void)
     pi_spin = true;
     pi_high_wait_us = 0;
     cz_thread_create("pi-low", pi_low, (void *)(uintptr_t)20, 4096, CZ_PRIO_LOW);
-    cz_sleep_ms(2);                       /* pi-low takes the mutex and sleeps */
+    WAIT_UNTIL(pi_m1.owner != NULL, 1000);  /* pi-low takes the mutex and sleeps */
     CHECK(pi_m1.owner != NULL);
     cz_thread_create("pi-spin", pi_spinner, NULL, 4096, CZ_PRIO_NORMAL);
     cz_thread_create("pi-high", pi_high, NULL, 4096, CZ_PRIO_HIGH);
@@ -327,12 +332,14 @@ static void test_prio_inherit(void)
     LOG("prio inherit: HIGH waited %llu us for LOW's mutex while NORMAL spun (LOW ran at %d)",
         (unsigned long long)pi_high_wait_us, pi_low_prio_boosted);
 
-    cz_thread_t *a = cz_thread_create("pi-a", pi_low, (void *)(uintptr_t)50, 4096, CZ_PRIO_LOW);
-    cz_sleep_ms(2);
+    /* A holds m1 for 300 ms: long enough to look at the chain even when QEMU's host is busy */
+    cz_thread_t *a = cz_thread_create("pi-a", pi_low, (void *)(uintptr_t)300, 4096, CZ_PRIO_LOW);
+    WAIT_UNTIL(pi_m1.owner == a, 1000);
     cz_thread_t *b = cz_thread_create("pi-b", pi_mid, NULL, 4096, CZ_PRIO_NORMAL);
-    cz_sleep_ms(2);
+    WAIT_UNTIL(pi_m2.owner == b, 1000);
     cz_thread_t *c = cz_thread_create("pi-c", pi_top, NULL, 4096, CZ_PRIO_HIGH);
-    cz_sleep_ms(2);
+    WAIT_UNTIL(cz_thread_get_prio(a) == CZ_PRIO_HIGH, 200);
+    CHECK(pi_m1.owner == a);              /* A still holds m1: the chain is still there */
     CHECK(cz_thread_get_prio(b) == CZ_PRIO_HIGH);
     CHECK(cz_thread_get_prio(a) == CZ_PRIO_HIGH);
     for (int i = 0; i < 3; i++)
@@ -342,7 +349,7 @@ static void test_prio_inherit(void)
 }
 
 /* ---- processes --------------------------------------------------------------------- */
-static volatile int pr_closed, pr_atexit;
+static volatile int pr_closed, pr_atexit, pr_ready;
 static void pr_close(void *obj) { pr_closed++; cz_free(obj); }
 static const cz_handle_ops_t pr_ops = { "test", pr_close };
 static void pr_atexit_fn(void *arg) { pr_atexit++; }
@@ -365,6 +372,7 @@ static int pr_main(void *arg)
     void *q = cz_proc_realloc(cz_proc_malloc(10), 5000);
     if (!keep || !q || cz_proc_usable_size(q) != 5000)
         return 2;
+    pr_ready++;
     while (!cz_proc_sleep_ms(10000))
         ;
     return 7;
@@ -403,6 +411,17 @@ static int pr_exit_main(void *arg)
 
 static int pr_quick(void *arg) { return (int)(uintptr_t)arg; }
 
+/* every process has ended (only zombies are left), and `gone` is not listed */
+static bool pr_all_ended(cz_pid_t gone)
+{
+    cz_proc_info_t list[CZ_PROC_MAX];
+    int n = cz_proc_list(list, CZ_PROC_MAX);
+    for (int i = 0; i < n; i++)
+        if (list[i].state != CZ_PROC_ZOMBIE || list[i].pid == gone)
+            return false;
+    return true;
+}
+
 static void test_proc(void)
 {
     CHECK(cz_proc_getpid() == 0 && cz_proc_self() == NULL);
@@ -415,23 +434,24 @@ static void test_proc(void)
     for (int i = 0; i < 240; i++) {
         if (i == 40)                         /* warm-up done: the graveyard of exited TCBs is full */
             cz_heap_stats(&h0);
-        int c0 = pr_closed, a0 = pr_atexit;
+        int c0 = pr_closed, a0 = pr_atexit, r0 = pr_ready;
         cz_pid_t pid = cz_proc_spawn(&spec);
         if (pid <= 0) {
             bad++;
             break;
         }
-        cz_sleep_ms(1);                      /* let it (and its helper) start */
+        WAIT_UNTIL(pr_ready != r0, 1000);   /* let it set itself up */
         cz_proc_info_t pi;
-        if (cz_proc_info(pid, &pi) != 0 || pi.threads != 2 || pi.handles != 2 || pi.mem_used != 6000 ||
-            pi.state != CZ_PROC_RUNNING)
-            bad++;
+        BAD(cz_proc_info(pid, &pi) != 0);
+        BAD(pi.threads != 2);
+        BAD(pi.handles != 2);
+        BAD(pi.mem_used != 6000);
+        BAD(pi.state != CZ_PROC_RUNNING);
         int st = -1;
         CHECK(cz_proc_kill(pid, i & 1 ? CZ_SIGKILL : CZ_SIGTERM) == 0);
-        if (cz_proc_wait(pid, &st, 2000) != 0 || st != 7 || pr_closed != c0 + 2 || pr_atexit != a0 + 1)
-            bad++;
-        if (cz_proc_info(pid, &pi) != -CZ_ENOENT)
-            bad++;
+        BAD(cz_proc_wait(pid, &st, 2000) != 0 || st != 7);
+        BAD(pr_closed != c0 + 2 || pr_atexit != a0 + 1);
+        BAD(cz_proc_info(pid, &pi) != -CZ_ENOENT);
     }
     cz_heap_stats(&h1);
     CHECK(bad == 0);
@@ -462,7 +482,7 @@ static void test_proc(void)
     }
     spec.flags = CZ_PROC_F_AUTOREAP;
     pid = cz_proc_spawn(&spec);
-    cz_sleep_ms(5);
+    WAIT_UNTIL(pr_all_ended(pid), 1000);
     cz_proc_info_t list[CZ_PROC_MAX];
     int n = cz_proc_list(list, CZ_PROC_MAX), zombies = 0;
     for (int i = 0; i < n; i++) {
@@ -533,46 +553,47 @@ static void test_port(void)
             cz_heap_stats(&h0);
         int st = -1, e = 0;
         cz_pid_t pid = cz_proc_spawn(&spec);
-        bad += cz_port_wait("st", 1000) != 0;
-        bad += cz_port_create("st", 1, 1, &e) != NULL || e != -CZ_EEXIST;
-        bad += cz_port_watch("st", &seq, &res, 4, 0) != -CZ_ETIMEDOUT;       /* nothing published yet */
-        bad += cz_port_call("st", v, 8, &res, 4, 1000) != 4 || res != 42;
-        bad += cz_port_watch("st", &seq, &res, 4, 0) != 4 || res != 42;
-        bad += cz_port_call("st", v, 9, &res, 4, 0) != -CZ_EINVAL;
-        bad += cz_port_call("st", v, 8, &res, 3, 1000) != -CZ_ENOSPC;
+        BAD(cz_port_wait("st", 1000) != 0);
+        BAD(cz_port_create("st", 1, 1, &e) != NULL || e != -CZ_EEXIST);
+        BAD(cz_port_watch("st", &seq, &res, 4, 0) != -CZ_ETIMEDOUT);       /* nothing published yet */
+        BAD(cz_port_call("st", v, 8, &res, 4, 1000) != 4 || res != 42);
+        BAD(cz_port_watch("st", &seq, &res, 4, 0) != 4 || res != 42);
+        BAD(cz_port_call("st", v, 9, &res, 4, 0) != -CZ_EINVAL);
+        BAD(cz_port_call("st", v, 8, &res, 3, 1000) != -CZ_ENOSPC);
         /* the queue: LOW service, so it does not run in between */
-        bad += cz_port_send("st", v, 8) != 0 || cz_port_send("st", v, 8) != 0;
-        bad += cz_port_send("st", v, 8) != -CZ_EAGAIN;
-        cz_sleep_ms(1);
+        BAD(cz_port_send("st", v, 8) != 0 || cz_port_send("st", v, 8) != 0);
+        BAD(cz_port_send("st", v, 8) != -CZ_EAGAIN);
+        cz_port_info_t pi;
+        WAIT_UNTIL(cz_port_list(&pi, 1) == 1 && !pi.queued && !pi.pending, 1000);   /* both read */
         /* give up while queued, and while the service has the call */
         u32 zero[2] = { 0, 0 };
-        bad += cz_port_call("st", zero, 8, &res, 4, 0) != -CZ_ETIMEDOUT;
-        bad += cz_port_call("st", zero, 8, &res, 4, 2) != -CZ_ETIMEDOUT;
-        cz_port_info_t pi;
-        bad += cz_port_list(&pi, 1) != 1 || pi.queued || pi.pending || pi.pid != pid;
+        BAD(cz_port_call("st", zero, 8, &res, 4, 0) != -CZ_ETIMEDOUT);
+        BAD(cz_port_call("st", zero, 8, &res, 4, 2) != -CZ_ETIMEDOUT);
+        BAD(cz_port_list(&pi, 1) != 1 || pi.queued || pi.pending || pi.pid != pid);
         /* a caller that is killed */
         cz_pid_t c = cz_proc_spawn(&cl);
-        cz_sleep_ms(1);
-        bad += cz_port_list(&pi, 1) != 1 || pi.pending != 1;
+        WAIT_UNTIL(cz_port_list(&pi, 1) == 1 && pi.pending == 1, 1000);
+        BAD(cz_port_list(&pi, 1) != 1 || pi.pending != 1);
         cz_proc_kill(c, CZ_SIGTERM);
-        bad += cz_proc_wait(c, &st, 1000) != 0 || po_result != -CZ_ECANCELED;
-        bad += cz_port_list(&pi, 1) != 1 || pi.pending;
+        BAD(cz_proc_wait(c, &st, 1000) != 0 || po_result != -CZ_ECANCELED);
+        BAD(cz_port_list(&pi, 1) != 1 || pi.pending);
         /* a service that is killed under a caller and a watcher */
         cz_thread_t *a = cz_thread_create("po-call", po_caller, NULL, 8192, CZ_PRIO_NORMAL);
-        cz_sleep_ms(1);
+        WAIT_UNTIL(cz_port_list(&pi, 1) == 1 && pi.pending == 1, 1000);
+        BAD(pi.pending != 1);
         po_seen = 0;
         cz_thread_t *w = cz_thread_create("po-watch", po_watcher, NULL, 8192, CZ_PRIO_NORMAL);
-        bad += cz_port_call("st", v, 8, &res, 4, 1000) != 4;
-        cz_sleep_ms(1);
-        bad += po_seen != 42;
+        BAD(cz_port_call("st", v, 8, &res, 4, 1000) != 4);
+        WAIT_UNTIL(po_seen == 42, 1000);
+        BAD(po_seen != 42);
         po_result = 0;
         cz_proc_kill(pid, CZ_SIGKILL);
-        bad += cz_proc_wait(pid, &st, 1000) != 0 || st != 0;
+        BAD(cz_proc_wait(pid, &st, 1000) != 0 || st != 0);
         cz_thread_join(a);
-        bad += po_result != -CZ_ECLOSED;
+        BAD(po_result != -CZ_ECLOSED);
         cz_thread_join(w);
-        bad += po_result != -CZ_ECLOSED;
-        bad += cz_port_list(&pi, 1) != 0;
+        BAD(po_result != -CZ_ECLOSED);
+        BAD(cz_port_list(&pi, 1) != 0);
     }
     cz_heap_stats(&h1);
     CHECK(bad == 0);
@@ -657,8 +678,8 @@ static void test_timers(void)
     }
     for (int i = 0; i < NTIMERS; i += 4)             /* cancel a quarter */
         cz_timer_stop(&tms[i].t);
+    tms[1].due = cz_time_us() + 70000;   /* read before the start: a stall in between is not "early" */
     cz_timer_start(&tms[1].t, 70, 0, many_cb, (void *)(uintptr_t)1);   /* re-arm while active */
-    tms[1].due = cz_time_us() + 70000;
     cz_sleep_ms(90);
     int ok = 0;
     u64 worst = 0;

@@ -1,5 +1,6 @@
 /* Fatal exception reporting. */
 #include <cz/kernel.h>
+#include <cz/appmod.h>
 #include "arch.h"
 
 static const char *const kind_names[] = {
@@ -49,6 +50,13 @@ static const char *dump(const struct cz_regs *r)
         fp = (u64 *)fp[0];
     }
     cz_printk("\n");
+    u32 off;
+    const char *app = cz_appmod_at((uintptr_t)r->elr, &off);
+    if (app)
+        cz_printk("PC is in user app %s at offset 0x%x (apps/%s.elf)\n", app, off, app);
+    app = cz_appmod_at((uintptr_t)r->x[30], &off);
+    if (app)
+        cz_printk("LR is in user app %s at offset 0x%x\n", app, off);
     const char *what = ec_name(ec);
     if ((ec == 0x24 || ec == 0x25 || ec == 0x20 || ec == 0x21) && r->far < 0x1000)
         what = ec >= 0x24 ? "NULL pointer access" : "call through NULL / unresolved symbol";
