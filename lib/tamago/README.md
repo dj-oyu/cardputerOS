@@ -349,8 +349,16 @@ esbuild /sd/view.jsx /sd/view.js
 jsapp /sd/view.js
 ```
 
-JSX and TSX use UI.createElement and UI.Fragment from jsapp. The editor's
-in-process TypeScript preview is independent of these shell commands.
+JSX and TSX use UI.createElement and UI.Fragment from jsapp. With CZ_ZCODE and CZ_SELFTEST_ESBUILD, F5 on a lower-case .ts, .tsx
+or .jsx entry under /sd uses the same worker. The preview process lends
+the unsaved snapshot until worker exit and reads other modules from SD.
+It copies only the emitted bundle out of the Go arena for QuickJS and
+Install. No temporary JS file is published. Esc and HOME cancel the
+process and join it before the editor releases the snapshot. Ctrl+Enter
+still invokes the TypeScript checker. Plain JS keeps the direct VM path.
+Run tests/integration/zcode_preview.py and zcode_install.py with
+`-B build/go-es --esbuild` and the TypeScript tools staged in that build.
+
 With the launcher open and /sd/esui absent, run
 `python3 tests/integration/esbuild_ui.py --device --jsx -B build/esui`
 to compare interactive TSX and JSX frames on hardware.

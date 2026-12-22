@@ -1370,8 +1370,11 @@ or normal font. Use trusted scripts only. They have normal Node file and
 network access.
 
 In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Esc → Run /
-Preview** (F5). The preview uses your current edits. TypeScript and JSX
-use the SD compiler's single-file checks. Output and errors appear over the
+Preview** (F5). The preview uses your current edits. On esbuild firmware,
+SD entries ending in .ts, .tsx or .jsx are bundled in memory. Use explicit
+extensions for imports and save edits to dependencies before running.
+Press Ctrl+Enter separately for TypeScript diagnostics. Other builds use
+the SD compiler's single-file checks. Output and errors appear over the
 editor. Esc stops the run and returns to editing. HOME stops the run and
 retains a dirty draft. Run again to start with fresh JS state. Preview code
 can write files and use the network just like a shell script.

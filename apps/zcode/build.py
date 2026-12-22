@@ -17,6 +17,8 @@ asm = out / "editor.s"
 atlas = []
 if "-DCZ_NODE" in flags:
     atlas.extend(["--cfg", "node"])
+if "-DCZ_SELFTEST_ESBUILD" in flags:
+    atlas.extend(["--cfg", "esbuild"])
 if "-DCZ_TYPESCRIPT" in flags:
     atlas.extend(["--cfg", "typescript"])
 if "-DCZ_IME_SKK" in flags:

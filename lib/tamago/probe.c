@@ -21,6 +21,7 @@
 #define PROBE_OUTPUT
 #endif
 #ifdef CZ_SELFTEST_ESBUILD
+#include <cz/esbuild.h>
 #define EMIT_PHASE "esbuild"
 #else
 #define EMIT_PHASE "G7"
@@ -85,12 +86,22 @@ static struct {
     bool ready;
 } js;
 
-static int save_js(cz_tty_t *tty, const char *path)
+static int save_js(cz_tty_t *tty, const char *path, char **memory)
 {
     const uintptr_t limit = PROBE_BASE + ARENA_SIZE;
     if (!js.ready || (js.size && (js.data < PROBE_BASE || js.data >= limit ||
                                   js.size > limit-js.data))) return 2;
     if (interrupted()) return 130;
+    if (memory) {
+        // Only the output must outlive the Go arena. Install reuses this copy.
+        if (js.size > 1024*1024) return 2;
+        char *data = cz_malloc(js.size+1);
+        if (!data) return 2;
+        if (js.size) memcpy(data,(const void *)js.data,js.size);
+        data[js.size] = 0;
+        *memory = data;
+        return 0;
+    }
     u64 start = cz_time_us();
     cz_stage_t *stage;
     int rc = cz_stage_begin(path,&stage);
@@ -270,7 +281,7 @@ static const char *phase(const char *mode)
     return "G6";
 }
 
-static int exercise(u8 *base, const char *mode)
+static int exercise(u8 *base, const char *mode, bool preview)
 {
     bool cancel = !strcmp(mode,"cancel");
     bool parked = !strcmp(mode,"parked");
@@ -295,7 +306,9 @@ static int exercise(u8 *base, const char *mode)
     for (;;) {
         /* Foreground Ctrl+C is polled by the shell. Process signals also
          * reach the worker directly, including during an indefinite park. */
-        cz_res_wait(&job,&s,timeout < 0 ? 10 : CZ_MIN(timeout,10));
+        // Preview has no shell input. Its process signal cancels the resident.
+        int wait_ms = preview ? timeout : (timeout < 0 ? 10 : CZ_MIN(timeout,10));
+        cz_res_wait(&job,&s,wait_ms);
         if (interrupted()) {
             stopped = true;
             if (s.state != CZ_RES_EXITED) cz_res_signal(&job,CZ_RES_CANCEL);
@@ -556,7 +569,8 @@ static bool load_image(cz_file_t *f, u8 *base, image_load_t *load)
     return load->hashed == PROBE_SIZE && !memcmp(expected, digest, sizeof(digest));
 }
 
-static int probe(cz_tty_t *tty, int argc, char **argv)
+static int run_probe(cz_tty_t *tty, int argc, char **argv,
+                     const char *draft, size_t length, char **result)
 {
     if (console) return 1;
 #ifdef CZ_SELFTEST_ESBUILD
@@ -570,10 +584,19 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #endif
 #ifdef PROBE_OUTPUT
 #ifdef CZ_SELFTEST_ESBUILD
-    bool emit = argc == 4 && !strcmp(argv[1],"bundle");
+    bool emit = draft || (argc == 4 && !strcmp(argv[1],"bundle"));
 #else
     char destination[CZ_PATH_MAX];
     bool emit = argc == 4 && !strcmp(argv[1],"emit");
+#endif
+#ifdef CZ_SELFTEST_ESBUILD
+    if (draft) {
+        destination[0] = 0;
+        if (length > 128*1024 || strncmp(argv[2],"/sd/",4) ||
+            strlcpy(source_path,argv[2],sizeof(source_path)) >= sizeof(source_path))
+            return 1;
+        source_cmd = true;
+    } else
 #endif
     if (emit) {
         if (cz_shell_path(tty,argv[3],destination,sizeof(destination))) return 1;
@@ -629,7 +652,10 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     }
 #endif
     if (source_cmd) {
-        if (read_source(tty,argv[2])) {
+        if (draft) {
+            source = (char *)draft; // borrowed until the worker exits
+            source_len = length;
+        } else if (read_source(tty,argv[2])) {
 #ifdef CZ_SELFTEST_ESBUILD
             cz_tty_puts(tty,"Expected distinct SD input (.js/.jsx/.ts/.tsx, 128 KiB max)\n");
 #else
@@ -679,10 +705,10 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #ifdef CZ_POOL_RESIDENT
 #ifdef PROBE_SOURCE
     if (source) {
-        rc = exercise(base,argv[1]);
+        rc = exercise(base,argv[1],draft != NULL);
 #ifdef PROBE_OUTPUT
         if (emit) {
-            if (!rc) rc = save_js(tty,destination);
+            if (!rc) rc = save_js(tty,destination,result);
             memset(&js,0,sizeof(js));
         }
 #endif
@@ -690,7 +716,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     }
 #endif
     if (argc == 2) {
-        rc = exercise(base,argv[1]);
+        rc = exercise(base,argv[1],false);
         goto done;
     }
 #endif
@@ -711,13 +737,17 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 done:;
     u64 release = cz_time_us();
 #ifdef PROBE_SOURCE
-    cz_free(source);
+    if (!draft) cz_free(source);
     source = NULL;
 #endif
     cz_free(base);
     if (cz_heap_check()) {
         cz_tty_puts(tty,"probe heap check failed\n");
         rc = 2;
+    }
+    if (draft) {
+        console = NULL;
+        return rc;
     }
     u64 end = cz_time_us();
     if (ready && (argc >= 3 || (!rc && argc == 2)))
@@ -732,7 +762,35 @@ done:;
     console = NULL;
     return rc;
 }
+static int probe(cz_tty_t *tty, int argc, char **argv)
+{
+    return run_probe(tty,argc,argv,NULL,0,NULL);
+}
+
 #ifdef CZ_SELFTEST_ESBUILD
+int cz_esbuild_preview(cz_tty_t *tty, const char *path, const char *draft,
+                       size_t length, char *error, size_t capacity, char **result)
+{
+    *result = NULL;
+    if (console || length > 128*1024) {
+        strlcpy(error,console ? "esbuild busy" : "Entry exceeds 128 KiB",capacity);
+        return 1;
+    }
+    written = 0;
+    char *args[] = {"esbuild","bundle",(char *)path,NULL};
+    int rc = run_probe(tty,3,args,draft,length,result);
+    if (rc) {
+        cz_free(*result);
+        *result = NULL;
+        if (written && capacity) {
+            size_t n = CZ_MIN(written,capacity-1);
+            memcpy(error,output,n);
+            error[n] = 0;
+        } else if (!*error) strlcpy(error,"esbuild unavailable",capacity);
+    }
+    return rc;
+}
+
 CZ_SHELL_CMD(goprobe, "goprobe bundle /sd/main.js /sd/out.js - esbuild", probe);
 
 static int cmd_esbuild(cz_tty_t *tty, int argc, char **argv)

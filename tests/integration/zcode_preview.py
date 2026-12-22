@@ -7,6 +7,7 @@ import tempfile
 
 p = argparse.ArgumentParser()
 p.add_argument("-B", type=Path, required=True)
+p.add_argument("--esbuild", action="store_true")
 p.add_argument("--gzip", action="store_true")
 args = p.parse_args()
 b = args.B
@@ -24,7 +25,8 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", b, "-o", card, "--extra", f"{tools}=tools/typescript",
                     "--extra", "lib/node/sd=tools/node", "--extra", "examples/node/Counter.tsx=Counter.tsx",
-                    "--extra", f"{js}=Demo.js"], check=True)
+                    "--extra", f"{js}=Demo.js",
+                    *(["--extra", f"{b}/gen/lib_tamago/probe.bin=probe.bin"] if args.esbuild else [])], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8",
         "key o+ctrl; sleep 0.5; key d; key ENTER; sleep 0.6; key F5; waitnew VM exit 0; sleep 0.5; shot @js.png",
@@ -40,11 +42,14 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         r"key HOME; sleep 0.7; serial ps -p\n; sleep 0.6",
     ]
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
-                             "--sd", card, "--timeout", "50", "--run",
+                             "--sd", card, "--timeout", "100" if args.esbuild else "50", "--run",
                              "; ".join(steps).replace("@", str(shots) + "/")], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     print(result.stdout.decode(errors="replace"))
     result.check_returncode()
+    if args.esbuild:
+        assert b"VM exit 1\n" not in result.stdout.replace(b"\r", b"")
+        assert result.stdout.count(b"VM exit 130") >= 5
     assert b"jsapp" not in result.stdout.rsplit(b"PPID",1)[-1]
     draft, clicked, again = [(shots / (name+".png")).read_bytes() for name in ("draft","clicked","again")]
     assert draft != clicked and draft != again

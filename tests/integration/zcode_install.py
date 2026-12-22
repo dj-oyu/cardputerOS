@@ -7,14 +7,26 @@ import tempfile
 
 p = argparse.ArgumentParser()
 p.add_argument("-B", type=Path, required=True)
-b = p.parse_args().B
+p.add_argument("--esbuild", action="store_true")
+args = p.parse_args()
+b = args.B
 shots = b / "install-shots"
 shots.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=b) as tmp:
     card = Path(tmp) / "preview.img"
+    entry = Path("examples/node/Counter.tsx")
+    extra = []
+    if args.esbuild:
+        helper = Path(tmp) / "initial.ts"
+        helper.write_text("export const initial: number = 3;")
+        code = entry.read_text().replace("let count = 0;", "let count = initial;")
+        entry = Path(tmp) / "Counter.tsx"
+        entry.write_text('import {initial} from "./initial.ts";\n' + code)
+        extra = ["--extra", f"{b}/gen/lib_tamago/probe.bin=probe.bin",
+                 "--extra", f"{helper}=initial.ts"]
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", b, "-o", card, "--extra", f"{b}/tools/typescript=tools/typescript",
-                    "--extra", "lib/node/sd=tools/node", "--extra", "examples/node/Counter.tsx=Counter.tsx"], check=True)
+                    "--extra", "lib/node/sd=tools/node", "--extra", f"{entry}=Counter.tsx", *extra], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8",
         "key o+ctrl; sleep 0.5; key c; key ENTER; sleep 0.6; key F5; waitnew UI mounted; sleep 0.5",
@@ -34,4 +46,8 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     assert result.stdout.count(b"App installed") == 1
     assert (shots / "standalone.png").read_bytes() != (shots / "plus.png").read_bytes()
     code = subprocess.check_output(["mtype","-i",f"{card}@@1048576","::apps/Counter/main.js"])
-    assert b"createElement" in code and b"export default" in code
+    assert b"createElement" in code
+    if args.esbuild:
+        assert b"initial = 3" in code and b"import " not in code
+    else:
+        assert b"export default" in code

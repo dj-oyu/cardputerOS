@@ -7,6 +7,9 @@
 #include <cz/vfs.h>
 #include <string.h>
 #include "view.h"
+#ifdef CZ_SELFTEST_ESBUILD
+#include <cz/esbuild.h>
+#endif
 
 #define MAX_NODES 96
 #define PAPER CZ_RGB(14, 21, 34)
@@ -177,6 +180,14 @@ static void dimensions(cz_tty_t *t, int *cols, int *rows) { *cols = 42; *rows = 
 static int evaluate(node_view_t *v)
 {
     char *js = NULL;
+#ifdef CZ_SELFTEST_ESBUILD
+    if (v->compile && !strncmp(v->path,"/sd/",4)) {
+        int rc = cz_esbuild_preview(&v->tty,v->path,v->source,v->length,
+                                     v->log,sizeof(v->log),&js);
+        if (rc) return cz_proc_stopping() ? 130 : rc;
+        v->log[0] = 0;
+    } else
+#endif
     if (v->compile) {
 #ifdef CZ_TYPESCRIPT
         extern int cz_ts_emit(const char *, const char *, size_t, char *, size_t, char **);
