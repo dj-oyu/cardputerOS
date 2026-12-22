@@ -20,12 +20,12 @@ int czgit_tree(sqlite3 *db, const char *branch, char tree[48])
 {
     *tree=0;
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='worktrees'",-1,&s,NULL))
+    if (czgit_prepare(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='worktrees'",&s))
         return -1;
     int rc=sqlite3_step(s);
-    sqlite3_finalize(s);
+    czgit_done(s);
     if (rc==SQLITE_DONE) return 0;
-    if (rc!=SQLITE_ROW || sqlite3_prepare_v2(db,"SELECT name FROM worktrees WHERE branch=?",-1,&s,NULL))
+    if (rc!=SQLITE_ROW || czgit_prepare(db,"SELECT name FROM worktrees WHERE branch=?",&s))
         return -1;
     sqlite3_bind_text(s,1,branch,-1,SQLITE_STATIC);
     rc=sqlite3_step(s);
@@ -36,19 +36,19 @@ int czgit_tree(sqlite3 *db, const char *branch, char tree[48])
             rc=SQLITE_DONE;
         }
     }
-    sqlite3_finalize(s);
+    czgit_done(s);
     return rc==SQLITE_DONE ? 0 : -1;
 }
 
 static int revision(sqlite3 *db, const char *sql, const char *name, const char *oid, int *rev)
 {
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,sql,&s)) return -1;
     sqlite3_bind_text(s,1,name,-1,SQLITE_STATIC);
     if (oid) sqlite3_bind_text(s,2,oid,-1,SQLITE_STATIC);
     int rc=sqlite3_step(s);
     if (rc==SQLITE_ROW) *rev=sqlite3_column_int(s,0);
-    sqlite3_finalize(s);
+    czgit_done(s);
     return rc==SQLITE_ROW ? 1 : rc==SQLITE_DONE ? 0 : -1;
 }
 

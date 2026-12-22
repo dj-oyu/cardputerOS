@@ -92,12 +92,24 @@ done:
 int czgit_blame(sqlite3 *db,const char *oid,const char *path,czgit_reply_t *out)
 {
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"WITH RECURSIVE chain(id) AS (SELECT id FROM revisions WHERE oid=?1 UNION "
+    const char *sql=
+#ifdef CZ_CZGITFS
+        czgit_packed(db) ?
+        "WITH RECURSIVE chain(id) AS (SELECT id FROM revisions WHERE oid=?1 UNION "
+        "SELECT parent FROM chain JOIN revisions USING(id) WHERE parent>id),"
+        "versions AS MATERIALIZED (SELECT r.id,r.parent,r.oid,cz_at(r.id,?2) hash FROM chain JOIN revisions r USING(id)),"
+        "edits AS MATERIALIZED (SELECT v.oid,v.hash,p.hash old FROM versions v LEFT JOIN versions p "
+        "ON p.id=v.parent WHERE v.hash IS NOT NULL AND (v.hash IS NOT p.hash OR v.oid=?1) ORDER BY v.id DESC) "
+        "SELECT oid,coalesce((SELECT data FROM blobs WHERE hash=e.old),x''),"
+        "(SELECT data FROM blobs WHERE hash=e.hash),oid=?1 FROM edits e" :
+#endif
+        "WITH RECURSIVE chain(id) AS (SELECT id FROM revisions WHERE oid=?1 UNION "
         "SELECT parent FROM chain JOIN revisions USING(id) WHERE parent>id) "
         "SELECT r.oid,coalesce(a.data,x''),b.data,r.oid=?1 FROM chain JOIN revisions r USING(id) "
         "JOIN files f ON f.rev=r.id AND f.path=?2 JOIN blobs b ON b.hash=f.hash "
         "LEFT JOIN files old ON old.rev=r.parent AND old.path=f.path LEFT JOIN blobs a ON a.hash=old.hash "
-        "ORDER BY r.id DESC",-1,&s,NULL)) return -1;
+        "ORDER BY r.id DESC";
+    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
     sqlite3_bind_text(s,1,oid,-1,SQLITE_STATIC);
     sqlite3_bind_text(s,2,path,-1,SQLITE_STATIC);
     typedef struct { char id[11]; } origin_t;

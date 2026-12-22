@@ -3,14 +3,51 @@
 #include <sqlite3.h>
 
 #ifdef CZ_CZGITFS
+/* Restrict file enumeration at the root, before the recursive walk. */
+#define CZGIT_AT(REV) \
+    "WITH RECURSIVE walk(id) AS (SELECT dir FROM snapshots WHERE rev=" REV \
+    " UNION ALL SELECT child FROM walk w JOIN edges e ON e.dir=w.id WHERE child IS NOT NULL) " \
+    "SELECT d.prefix||e.name path,p.hash hash FROM walk w JOIN dirs d ON d.id=w.id " \
+    "JOIN edges e ON e.dir=w.id JOIN payload p ON p.id=e.obj "
+
+/* Walk changed directory pairs only. Walk the second side separately
+ * for additions, including a file becoming a directory or vice versa. */
+#define CZGIT_TREE_DELTA(LEFT,RIGHT) \
+    "WITH RECURSIVE pairs(a,b) AS (SELECT x.dir,y.dir FROM snapshots x,snapshots y " \
+    "WHERE x.rev=" LEFT " AND y.rev=" RIGHT " AND x.dir<>y.dir UNION ALL " \
+    "SELECT e.child,f.child FROM pairs p JOIN edges e ON e.dir=p.a " \
+    "LEFT JOIN edges f ON f.dir=p.b AND f.name=e.name " \
+    "WHERE e.child IS NOT NULL AND e.child IS NOT f.child UNION ALL " \
+    "SELECT NULL,f.child FROM pairs p JOIN edges f ON f.dir=p.b " \
+    "LEFT JOIN edges e ON e.dir=p.a AND e.name=f.name WHERE f.child IS NOT NULL AND e.child IS NULL)," \
+    "changes(path,old,new) AS (" \
+    "SELECT d.prefix||e.name,x.hash,y.hash FROM pairs p JOIN dirs d ON d.id=p.a " \
+    "JOIN edges e ON e.dir=p.a JOIN payload x ON x.id=e.obj " \
+    "LEFT JOIN edges f ON f.dir=p.b AND f.name=e.name LEFT JOIN payload y ON y.id=f.obj " \
+    "WHERE e.obj IS NOT f.obj UNION ALL " \
+    "SELECT d.prefix||f.name,NULL,y.hash FROM pairs p JOIN dirs d ON d.id=p.b " \
+    "JOIN edges f ON f.dir=p.b JOIN payload y ON y.id=f.obj " \
+    "LEFT JOIN edges e ON e.dir=p.a AND e.name=f.name WHERE e.obj IS NULL) "
+
 bool czgit_packed(sqlite3 *);
 int czgit_storage_init(sqlite3 *);
-int czgit_pack(sqlite3 *,const void *,int,const char *);
-sqlite3_int64 czgit_overwrite(sqlite3 *,sqlite3_int64,int,int,int,const u8 *,char hash[65]);
+int czgit_pack(sqlite3 *,const void *,int,const char *,sqlite3_int64 *);
+typedef struct { u32 start,end,offset; } czgit_extent_t;
+typedef struct {
+    czgit_extent_t *items;
+    unsigned count,capacity;
+    size_t base;
+} czgit_edits_t;
+void czgit_forget_prefix(void);
+sqlite3_int64 czgit_overwrite(sqlite3 *,sqlite3_int64,int,const czgit_edits_t *,const u8 *,
+                              char hash[65],unsigned *scanned);
 int czgit_range(sqlite3 *,sqlite3_int64,int,int,int,u8 *);
 int czgit_snapshot_tree(sqlite3 *,const char *,bool,const char *,const char *);
 int czgit_storage_check(sqlite3 *);
-int czgit_prune_dirs(sqlite3 *);
+int czgit_check_payloads(sqlite3 *);
+int czgit_collect_candidates(sqlite3 *,const char *);
+int czgitfs_version(void);
+bool czgitfs_object(sqlite3 *,const char *,char hash[65]);
 int czgitfs_mount(void);
 void czgitfs_enter(void);
 sqlite3 *czgitfs_session(const czgit_request_t *);
@@ -27,8 +64,16 @@ int czgitfs_stage(sqlite3 *,const char *,const char *,const char *);
 #define czgit_prepare(db,sql,out) sqlite3_prepare_v2(db,sql,-1,out,NULL)
 #define czgit_done sqlite3_finalize
 #endif
+/* Use a revision-scoped iterator where the flat schema has an index. */
+#ifdef CZ_CZGITFS
+#define CZGIT_SNAPSHOT(DB,REV,BEFORE,AFTER) (czgit_packed(DB) ? \
+    BEFORE CZGIT_AT(REV) AFTER : BEFORE "SELECT path,hash FROM files WHERE rev=" REV " " AFTER)
+#else
+#define CZGIT_SNAPSHOT(DB,REV,BEFORE,AFTER) BEFORE "SELECT path,hash FROM files WHERE rev=" REV " " AFTER
+#endif
 #define CZGIT_FILE_LIMIT (256 * 1024)
 
+int czgit_open_schema(sqlite3 *);
 int czgit_draft_active(sqlite3 *db, const char *tree);
 int czgit_exec(sqlite3 *db, const char *sql, ...);
 void czgit_hex(const u8 digest[32],char dst[65]);

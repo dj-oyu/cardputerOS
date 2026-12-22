@@ -985,7 +985,12 @@ static int copy_locked(mount_t *m, void *dst, const char *name, u64 skip, u64 li
     void *src;
     int rc = ops->open(m->fs, name, CZ_O_RDONLY, &src);
     if (rc) return rc;
-    rc = copy_handle_locked(m, dst, src, skip, limit, cancel);
+    rc = -CZ_ENOSYS;
+    if (ops->clone_stage && !skip && (!cancel || !*cancel)) {
+        i64 size = ops->size(src);
+        if (size >= 0 && (u64)size <= limit) rc = ops->clone_stage(dst,src);
+    }
+    if (rc == -CZ_ENOSYS) rc = copy_handle_locked(m, dst, src, skip, limit, cancel);
     int err = ops->close(src);
     return rc ? rc : err;
 }

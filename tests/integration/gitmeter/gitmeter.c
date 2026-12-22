@@ -62,6 +62,38 @@ done:
     return cz_close(file) || rc;
 }
 
+static int mixed_check(cz_tty_t *t)
+{
+    const char *path="/wt/perf/d0/code.c";
+    cz_stage_t *stage;
+    /* A competing replacement can release the original, uncommitted
+     * payload. The private snapshot must remain usable. */
+    if (cz_stage_update(path,&stage,NULL)) return 1;
+    if (cz_publish_file(path,"other",5,false,NULL) ||
+        cz_stage_finish(stage,true,NULL)) return 1;
+    if (cz_stage_update(path,&stage,NULL) ||
+        cz_stage_write_at(stage,"cancel",6,0,NULL) || cz_stage_finish(stage,false,NULL)) return 1;
+
+    if (cz_stage_update(path,&stage,NULL)) return 1;
+    cz_file_t *f=cz_stage_view(stage);
+    i64 end=cz_seek(f,0,CZ_SEEK_END);
+    u8 got[12];
+    if (end<32768 ||
+        cz_stage_write_at(stage,"56789",5,105,NULL) ||
+        cz_stage_write_at(stage,"012",3,100,NULL) ||
+        cz_stage_write_at(stage,"ABCDE",5,102,NULL) ||
+        cz_stage_write_at(stage,"xyz",3,24000,NULL) ||
+        cz_seek(f,100,CZ_SEEK_SET)!=100 || cz_read(f,got,10)!=10 || memcmp(got,"01ABCDE789",10) ||
+        cz_seek(f,end+5000,CZ_SEEK_SET)!=end+5000 || cz_write(f,"tail",4)!=4 ||
+        cz_seek(f,end+4992,CZ_SEEK_SET)!=end+4992 || cz_read(f,got,12)!=12 ||
+        memcmp(got,"\0\0\0\0\0\0\0\0tail",12)) return 1;
+    cz_shell_exec(t,"wtstats");
+    if (cz_stage_finish(stage,true,NULL)) return 1;
+    if (cz_stage_open(path,&stage,CZ_O_CREAT|CZ_O_APPEND|CZ_O_WRONLY,NULL) ||
+        cz_stage_write(stage,"suffix",6) || cz_stage_append(stage,NULL)) return 1;
+    return 0;
+}
+
 static int in_place(cz_tty_t *t,int i)
 {
     const char *path="/wt/perf/d0/code.c";
@@ -83,12 +115,47 @@ static int in_place(cz_tty_t *t,int i)
     return 0;
 }
 
+static int edit(cz_tty_t *t,int i,const char *mode)
+{
+    const char *path="/wt/perf/d0/code.c";
+    u8 data[64];
+    memset(data,i,sizeof data);
+    bool scattered=!strcmp(mode,"scatter");
+    unsigned flags=scattered ? CZ_O_RDWR : CZ_O_WRONLY|CZ_O_APPEND;
+    u64 start=cz_time_us();
+    unsigned probe=0;
+    if (!strcmp(mode,"publish")) {
+        if (cz_publish_file(path,data,sizeof data,true,NULL)) return 1;
+    } else {
+        cz_file_t *file;
+        if (cz_open(path,flags,&file)) return 1;
+        int rc=0;
+        if (scattered) {
+            for (int j=0;j<4 && !rc;j++) {
+                int pos=((j*3+1)%4)*8192+(i*7919)%8100;
+                rc=cz_seek(file,pos,CZ_SEEK_SET)!=pos || cz_write(file,data,16)!=16;
+            }
+        } else rc=cz_write(file,data,sizeof data)!=sizeof data;
+        if (!rc) rc=cz_fsync(file);
+        if (i==1 && !rc) {
+            u64 before=cz_time_us();
+            cz_shell_exec(t,"wtstats");
+            probe=(unsigned)(cz_time_us()-before);
+        }
+        if (cz_close(file) || rc) return 1;
+    }
+    cz_tty_printf(t,"MEASURE save %u 64\n",(unsigned)(cz_time_us()-start)-probe);
+    return 0;
+}
+
 static int meter(cz_tty_t *t,int argc,char **argv)
 {
     unsigned bytes=0;
     cz_tty_t tmp={.read=idle,.write=sink,.priv=&bytes};
     char line[160];
     int rc=1;
+    bool survey=argc>3 && !strcmp(argv[argc-1],"survey");
+    if (survey) argc--;
     if ((argc!=3 && argc!=4) || cz_tty_set_onlcr(&tmp,false)) return 1;
     int count=atoi(argv[1]), groups=atoi(argv[2]);
     if (count<2 || count>64 || groups<1 || groups>32) goto out;
@@ -112,8 +179,14 @@ static int meter(cz_tty_t *t,int argc,char **argv)
     for (int i=0;i<count;i++) {
         if (i && argc==4 && !strcmp(argv[3],"patch")) {
             if (in_place(t,i)) goto out;
+        } else if (i && argc==4 && strcmp(argv[3],"range")) {
+            if (i==2) cz_shell_exec(&tmp,"wtstats reset");
+            if (edit(t,i,argv[3])) goto out;
+            if (i==2) cz_shell_exec(t,"wtstats");
         } else RUN("save","cp /sd/v%d d0/code.c",i);
+        if (survey && i==count-1) RUN("pending","czgit diff");
         RUN("add","czgit add d0/code.c");
+        if (survey && i==count-1) RUN("cached","czgit diff --cached");
         RUN("commit","czgit commit -m edit%d",i);
         RUN("read","cat d0/code.c");
         RUN("status","czgit status --short");
@@ -123,7 +196,22 @@ static int meter(cz_tty_t *t,int argc,char **argv)
     for (int i=0;i<12;i++) RUN("switch","czgit switch %s",i%2 ? "main" : "first");
     if (argc==4 && !strcmp(argv[3],"range")) {
         RUN("","wtstats reset");
-        if (range_check(t,count-1)) goto out;
+        if (range_check(t,count-1) || mixed_check(t)) goto out;
+    }
+    if (survey) {
+        for (int i=0;i<5;i++) {
+            RUN("log","czgit log");
+            RUN("ls","czgit ls-files");
+            RUN("diff","czgit diff first main");
+        }
+        for (int i=0;i<5;i++) {
+            RUN("branch","czgit branch scratch main");
+            RUN("attach","czgit worktree add tmpwt scratch");
+            RUN("detach","czgit worktree remove tmpwt");
+            RUN("delete","czgit branch -d scratch");
+            RUN("grep","czgit grep file0-1");
+        }
+        RUN("plan","czgit gc --dry-run");
     }
     RUN("fsck","czgit fsck");
     rc=0;

@@ -262,15 +262,60 @@ static int inspect(writer_t *w, sqlite3_stmt *s, enum czgit_op op, const char *r
     return 0;
 }
 
+#ifdef CZ_CZGITFS
+/* The overlay and index are the complete set of possible dirty paths.
+ * Resolve only those paths. Delay both bodies until after ordering. */
+static int virtual_changes(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
+{
+    static const char pending[]=
+        "WITH paths(path) AS (SELECT path FROM overlay WHERE tree=?2 UNION "
+        "SELECT path FROM staged WHERE branch=?1),"
+        "base AS MATERIALIZED (SELECT path,cz_head(?1,path) h FROM paths),"
+        "pairs AS MATERIALIZED (SELECT b.path,CASE WHEN i.path IS NULL THEN b.h ELSE i.hash END old,"
+        "CASE WHEN o.path IS NULL THEN b.h ELSE nullif(o.hash,'') END new FROM base b "
+        "LEFT JOIN staged i ON i.branch=?1 AND i.path=b.path "
+        "LEFT JOIN overlay o ON o.tree=?2 AND o.path=b.path ORDER BY b.path) "
+        "SELECT path,(SELECT data FROM blobs WHERE hash=old),(SELECT data FROM blobs WHERE hash=new) "
+        "FROM pairs WHERE old IS NOT NULL AND old IS NOT new";
+    static const char cached[]=
+        "SELECT path,(SELECT data FROM blobs WHERE hash=cz_head(?1,i.path)),"
+        "(SELECT data FROM blobs WHERE hash=i.hash) FROM staged i WHERE branch=?1 ORDER BY path";
+    static const char listing[]=
+        "WITH RECURSIVE walk(id) AS (SELECT dir FROM snapshots JOIN tips USING(rev) WHERE name=?1 "
+        "UNION ALL SELECT child FROM walk w JOIN edges e ON e.dir=w.id WHERE child IS NOT NULL),"
+        "base(path) AS (SELECT prefix||name FROM walk w JOIN dirs d ON w.id=d.id "
+        "JOIN edges e ON e.dir=w.id WHERE obj IS NOT NULL) "
+        "SELECT path FROM base b WHERE NOT EXISTS(SELECT 1 FROM staged WHERE branch=?1 AND path=b.path) "
+        "UNION ALL SELECT path FROM staged WHERE branch=?1 AND hash IS NOT NULL ORDER BY path";
+    sqlite3_stmt *s;
+    bool list=q->op==CZGIT_LS;
+    if (czgit_prepare(db,list ? listing : q->op==CZGIT_CACHED ? cached : pending,&s)) return -1;
+    int rc=sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
+    if (!rc && q->op==CZGIT_PENDING) rc=sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
+    writer_t w={.skip=q->offset,.out=out};
+    if (!rc) while ((rc=sqlite3_step(s))==SQLITE_ROW) {
+        const char *path=(const char *)sqlite3_column_text(s,0);
+        if (!path) break;
+        if (list) { put(&w,path); put(&w,"\n"); }
+        else if (render(&w,path,body(s,1),sqlite3_column_bytes(s,1),
+                        body(s,2),sqlite3_column_bytes(s,2))) break;
+        if (out->more) break;
+    }
+    czgit_done(s);
+    return rc==SQLITE_DONE || (out->more && w.used) ? 0 : -1;
+}
+#endif
+
 int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 {
     char tree[48], root[CZ_PATH_MAX];
     if (czgit_tree(db,q->branch,tree) || !*tree || strcmp(tree,q->other)) return -1;
 #ifdef CZ_CZGITFS
     if (q->op==CZGIT_STATUS) return virtual_status(db,q,out);
+    if (q->op!=CZGIT_LS || czgit_packed(db)) return virtual_changes(db,q,out);
 #endif
     snprintf(root,sizeof root,CZGIT_ROOT "%s",tree);
-    if (sqlite3_exec(db,"CREATE TEMP TABLE disk(path TEXT PRIMARY KEY)",NULL,NULL,NULL)) return -1;
+    if (sqlite3_exec(db,"CREATE TEMP TABLE IF NOT EXISTS disk(path TEXT PRIMARY KEY);DELETE FROM disk",NULL,NULL,NULL)) return -1;
     sqlite3_stmt *s;
     if (q->op==CZGIT_STATUS || q->op==CZGIT_PENDING) {
         if (sqlite3_prepare_v2(db,"INSERT INTO disk VALUES(?)",-1,&s,NULL)) return -1;
@@ -318,7 +363,14 @@ int czgit_patch(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         " SELECT path,(SELECT data FROM blobs WHERE hash=old),"
         " (SELECT data FROM blobs WHERE hash=new) FROM changed";
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
+    const char *query=sql;
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db)) query=
+        CZGIT_TREE_DELTA("(SELECT id FROM revisions WHERE oid=?1)","(SELECT id FROM revisions WHERE oid=?2)")
+        ",sorted AS MATERIALIZED (SELECT * FROM changes ORDER BY path) "
+        "SELECT path,(SELECT data FROM blobs WHERE hash=old),(SELECT data FROM blobs WHERE hash=new) FROM sorted";
+#endif
+    if (czgit_prepare(db,query,&s)) return -1;
     sqlite3_bind_text(s,1,q->oid,-1,SQLITE_STATIC);
     sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
     writer_t w={.skip=q->offset,.out=out};
@@ -328,7 +380,7 @@ int czgit_patch(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
                    body(s,2),sqlite3_column_bytes(s,2))) break;
         if (out->more) break;
     }
-    sqlite3_finalize(s);
+    czgit_done(s);
     return rc==SQLITE_DONE || (out->more && w.used) ? 0 : -1;
 }
 #endif

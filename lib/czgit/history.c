@@ -22,25 +22,25 @@ static int column(sqlite3_stmt *s, int n, char *out, size_t size)
 static int position(sqlite3 *db, int id)
 {
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"SELECT count(*) FROM revisions WHERE id<?",-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,"SELECT count(*) FROM revisions WHERE id<?",&s)) return -1;
     sqlite3_bind_int(s,1,id);
     int pos=sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_int(s,0) : -1;
-    sqlite3_finalize(s);
+    czgit_done(s);
     return pos;
 }
 static int history(sqlite3 *db, const czgit_request_t *q, czgit_history_t *h)
 {
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"SELECT id,oid,(SELECT max(id) FROM revisions),(SELECT count(*) FROM revisions) "
-                              "FROM revisions ORDER BY id LIMIT 1",-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,"SELECT id,oid,(SELECT max(id) FROM revisions),(SELECT count(*) FROM revisions) "
+                              "FROM revisions ORDER BY id LIMIT 1",&s)) return -1;
     if (sqlite3_step(s)!=SQLITE_ROW || column(s,1,h->newest,sizeof h->newest)) {
-        sqlite3_finalize(s);
+        czgit_done(s);
         return -1;
     }
     int base=sqlite3_column_int(s,0);
     i64 total=sqlite3_column_int64(s,3);
     bool sparse=(i64)sqlite3_column_int(s,2)-base+1!=total;
-    sqlite3_finalize(s);
+    czgit_done(s);
     if ((sparse && !h->writable) || total<1 || total>0x7fffffff || q->offset<0 || q->offset>=total ||
         (*q->oid && strcmp(q->oid,h->newest))) return -1;
     h->total=(int)total;
@@ -52,7 +52,7 @@ static int history(sqlite3 *db, const czgit_request_t *q, czgit_history_t *h)
              h->writable?"parent,(SELECT parent FROM merges WHERE id=revisions.id)":"parents",walk?"id>=?":"id IN (SELECT rev FROM tips)",CZGIT_WINDOW);
     if (sparse && walk)
         snprintf(sql,sizeof sql,"SELECT id,oid,stamp,title,lane,parent,(SELECT parent FROM merges WHERE id=revisions.id) FROM revisions ORDER BY id LIMIT %d OFFSET ?",CZGIT_WINDOW);
-    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,sql,&s)) return -1;
     if (walk) sqlite3_bind_int(s,1,sparse ? h->start : base+h->start);
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -86,11 +86,10 @@ static int history(sqlite3 *db, const czgit_request_t *q, czgit_history_t *h)
             r->parents=mask>>h->start;
         }
     }
-    sqlite3_finalize(s);
+    czgit_done(s);
     if (rc!=SQLITE_DONE || !h->count) return -1;
     if (walk && edges) {
-        if (sqlite3_prepare_v2(db,"SELECT child,parent FROM edges WHERE child>=? AND child<? ORDER BY child,parent",
-                               -1,&s,NULL)) return -1;
+        if (czgit_prepare(db,"SELECT child,parent FROM edges WHERE child>=? AND child<? ORDER BY child,parent",&s)) return -1;
         sqlite3_bind_int(s,1,h->start);
         sqlite3_bind_int(s,2,h->start+h->count);
         while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -100,11 +99,11 @@ static int history(sqlite3 *db, const czgit_request_t *q, czgit_history_t *h)
             if (r->parent<0) r->parent=parent;
             if (parent-h->start<h->count) r->parents|=1u<<(parent-h->start);
         }
-        sqlite3_finalize(s);
+        czgit_done(s);
         if (rc!=SQLITE_DONE) return -1;
     }
     if (walk) return 0;
-    if (sqlite3_prepare_v2(db,"SELECT name,rev,summary,EXISTS(SELECT 1 FROM revisions WHERE id=rev) FROM tips ORDER BY rev,name",-1,&s,NULL)) return -1;
+    if (czgit_prepare(db,"SELECT name,rev,summary,EXISTS(SELECT 1 FROM revisions WHERE id=rev) FROM tips ORDER BY rev,name",&s)) return -1;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
         if (h->branches>=CZGIT_BRANCHES || !sqlite3_column_int(s,3)) break;
         czgit_tip_t *t=&h->tips[h->branches++];
@@ -114,7 +113,7 @@ static int history(sqlite3 *db, const czgit_request_t *q, czgit_history_t *h)
         if (t->rev >= (unsigned)h->count || column(s,0,t->name,sizeof t->name) ||
             column(s,2,t->summary,sizeof t->summary)) break;
     }
-    sqlite3_finalize(s);
+    czgit_done(s);
     if (rc!=SQLITE_DONE || !h->branches) return -1;
     for (int i=0; h->writable && i<h->branches; i++)
         if (czgit_tree(db,h->tips[i].name,h->tips[i].tree)) return -1;
@@ -125,27 +124,26 @@ static int lookup(sqlite3 *db, const char *prefix, int back, char *oid)
 {
     if (!back && !sqlite3_table_column_metadata(db,"main","tags","name",NULL,NULL,NULL,NULL,NULL)) {
         sqlite3_stmt *tag;
-        if (sqlite3_prepare_v2(db,"SELECT oid FROM tags JOIN revisions ON rev=id WHERE name=?",-1,&tag,NULL)) return -1;
+        if (czgit_prepare(db,"SELECT oid FROM tags JOIN revisions ON rev=id WHERE name=?",&tag)) return -1;
         sqlite3_bind_text(tag,1,prefix,-1,SQLITE_STATIC);
         bool found=sqlite3_step(tag)==SQLITE_ROW && !column(tag,0,oid,65);
-        sqlite3_finalize(tag);
+        czgit_done(tag);
         if (found) return 0;
     }
     if (!*prefix || prefix[strspn(prefix,"0123456789abcdef")]) return -1;
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"SELECT oid FROM revisions WHERE oid>=?1 AND oid<?1||'g' LIMIT 2",
-                           -1,&s,NULL)) return -1;
+    if (czgit_prepare(db,"SELECT oid FROM revisions WHERE oid>=?1 AND oid<?1||'g' LIMIT 2",&s)) return -1;
     sqlite3_bind_text(s,1,prefix,-1,SQLITE_STATIC);
     int ok=sqlite3_step(s)==SQLITE_ROW && !column(s,0,oid,65) && sqlite3_step(s)==SQLITE_DONE;
-    sqlite3_finalize(s);
+    czgit_done(s);
     if (ok && back>0) {
-        if (sqlite3_prepare_v2(db,"WITH RECURSIVE chain(id,n) AS (SELECT id,0 FROM revisions WHERE oid=?1 "
+        if (czgit_prepare(db,"WITH RECURSIVE chain(id,n) AS (SELECT id,0 FROM revisions WHERE oid=?1 "
             "UNION ALL SELECT parent,n+1 FROM chain JOIN revisions USING(id) WHERE n<?2 AND parent>id) "
-            "SELECT oid FROM chain JOIN revisions USING(id) WHERE n=?2",-1,&s,NULL)) return -1;
+            "SELECT oid FROM chain JOIN revisions USING(id) WHERE n=?2",&s)) return -1;
         sqlite3_bind_text(s,1,oid,-1,SQLITE_TRANSIENT);
         sqlite3_bind_int(s,2,back);
         ok=sqlite3_step(s)==SQLITE_ROW && !column(s,0,oid,65);
-        sqlite3_finalize(s);
+        czgit_done(s);
     }
     return ok ? 0 : -1;
 }
@@ -171,13 +169,13 @@ static int page(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     } else return -1;
 
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db, sql, -1, &s, NULL)) return -1;
+    if (czgit_prepare(db,sql,&s)) return -1;
     sqlite3_bind_text(s, 1, q->oid, -1, SQLITE_STATIC);
     if (q->op == CZGIT_DIFF) sqlite3_bind_text(s, 2, q->other, -1, SQLITE_STATIC);
     sqlite3_blob *blob = NULL;
     if (sqlite3_step(s) == SQLITE_ROW)
         sqlite3_blob_open(db, "main", table, field, sqlite3_column_int64(s, 0), 0, &blob);
-    sqlite3_finalize(s);
+    czgit_done(s);
     if (!blob) return -1;
 
     int left = sqlite3_blob_bytes(blob) - q->offset;
@@ -191,6 +189,29 @@ static int page(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     out->text[n] = 0;
     out->more = n < (size_t)left;
     return 0;
+}
+
+int czgit_open_schema(sqlite3 *db)
+{
+    sqlite3_stmt *s=NULL;
+    int version=-1;
+    if (!sqlite3_prepare_v2(db,"PRAGMA user_version",-1,&s,NULL) && sqlite3_step(s)==SQLITE_ROW)
+        version=sqlite3_column_int(s,0);
+    sqlite3_finalize(s);
+    /* Only a real two-parent commit upgrades the database. Older
+     * readers must never collect a reachable second parent. */
+    if (version==3) {
+        if (sqlite3_table_column_metadata(db,"main","merges","parent",NULL,NULL,NULL,NULL,NULL)!=SQLITE_OK)
+            version=-1;
+    } else if (version==2) {
+        if (sqlite3_exec(db,"CREATE TEMP TABLE IF NOT EXISTS merges(id INTEGER PRIMARY KEY,parent INTEGER)",NULL,NULL,NULL))
+            version=-1;
+    }
+    bool local=version==2 || version==3;
+    if (local && sqlite3_exec(db,
+        "CREATE TEMP VIEW IF NOT EXISTS links AS SELECT id,parent FROM revisions WHERE parent IS NOT NULL "
+        "UNION ALL SELECT id,parent FROM merges",NULL,NULL,NULL)) version=-1;
+    return version;
 }
 
 static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
@@ -213,25 +234,18 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
     if (!cached && sqlite3_open_v2(CZGIT_DB,&db,flags | (init ? SQLITE_OPEN_CREATE : 0),NULL)) {
         strcpy(out->error,"Cannot open " CZGIT_DB);
     } else {
-        sqlite3_stmt *s=NULL;
-        int version=-1;
-        if (!sqlite3_prepare_v2(db,"PRAGMA user_version",-1,&s,NULL) && sqlite3_step(s)==SQLITE_ROW)
-            version=sqlite3_column_int(s,0);
-        sqlite3_finalize(s);
         int rc=-1;
-        /* Only a real two-parent commit upgrades the database. Older
-         * readers must never collect a reachable second parent. */
-        if (version==3) {
-            if (sqlite3_table_column_metadata(db,"main","merges","parent",NULL,NULL,NULL,NULL,NULL)!=SQLITE_OK)
-                version=-1;
-        } else if (version==2) {
-            if (sqlite3_exec(db,"CREATE TEMP TABLE IF NOT EXISTS merges(id INTEGER PRIMARY KEY,parent INTEGER)",NULL,NULL,NULL))
-                version=-1;
+#ifdef CZ_CZGITFS
+        if (init && sqlite3_exec(db,"PRAGMA page_size=1024",NULL,NULL,NULL)) {
+            strcpy(out->error,"Cannot configure new store");
+            sqlite3_close(db);
+            return;
         }
+        int version=cached ? czgitfs_version() : czgit_open_schema(db);
+#else
+        int version=czgit_open_schema(db);
+#endif
         bool local=version==2 || version==3;
-        if (local && sqlite3_exec(db,
-            "CREATE TEMP VIEW IF NOT EXISTS links AS SELECT id,parent FROM revisions WHERE parent IS NOT NULL "
-            "UNION ALL SELECT id,parent FROM merges",NULL,NULL,NULL)) { local=false; version=-1; }
 #ifdef CZ_CZGITFS
         if (czgitfs_check(db,q,out)) { if (!cached) sqlite3_close(db); return; }
 #endif

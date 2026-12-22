@@ -71,7 +71,7 @@ int czgit_blob(sqlite3 *db, const void *bytes, int size, char hash[65])
     czgit_hex(digest,hash);
     if (!db) return 0;
 #ifdef CZ_CZGITFS
-    if (czgit_packed(db)) return czgit_pack(db,bytes,size,hash);
+    if (czgit_packed(db)) return czgit_pack(db,bytes,size,hash,NULL);
 #endif
     sqlite3_stmt *s=NULL;
     if (!sqlite3_prepare_v2(db,"INSERT OR IGNORE INTO blobs VALUES(?,?)",-1,&s,NULL) &&
@@ -168,6 +168,9 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
                     q->branch,rel)) return -1;
     }
     if (!discarded) return 0;
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db)) return czgit_collect_candidates(db,"SELECT hash FROM discarded");
+#endif
     return czgit_exec(db,"DELETE FROM blobs WHERE hash IN (SELECT hash FROM discarded) "
 #ifdef CZ_CZGITFS
                       "AND NOT EXISTS (SELECT 1 FROM overlay WHERE hash=blobs.hash) "
@@ -267,7 +270,11 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
                         !strncasecmp(normalized,CZGIT_ROOT,strlen(CZGIT_ROOT)))))
             return fail(out,"File outside branch worktree");
         path=normalized+n+1;
-        if (q->op==CZGIT_COMMIT && czgit_save_blob(db,normalized,hash,out)) return -1;
+        if (q->op==CZGIT_COMMIT &&
+#ifdef CZ_CZGITFS
+            !czgitfs_object(db,normalized,hash) &&
+#endif
+            czgit_save_blob(db,normalized,hash,out)) return -1;
 #ifdef CZ_CZGITFS
         /* The single-path rm command changes history only. A checked-out
          * file remains visible as an untracked file, just as on FAT. */
@@ -366,6 +373,11 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 int czgit_change(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 {
     if (sqlite3_exec(db,"PRAGMA synchronous=FULL; BEGIN IMMEDIATE",NULL,NULL,NULL)) return -1;
+    /* Index-only transactions cannot move a ref or create a reflog entry. */
+    if (q->op==CZGIT_STAGE || q->op==CZGIT_UNSTAGE) {
+        if (!czgit_record(db,q,out) && !sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)) return 0;
+        goto rollback;
+    }
     if ((q->op==CZGIT_INIT || !czgit_snapshot(db)) &&
 #ifdef CZ_CZGITFS
         (q->op!=CZGIT_RECORD || !czgitfs_before_commit(db,q->branch)) &&
@@ -377,6 +389,7 @@ int czgit_change(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 #endif
         !(q->op==CZGIT_INIT ? sqlite3_exec(db,"COMMIT",NULL,NULL,NULL) :
           czgit_logged_commit(db,q->op==CZGIT_RENAME ? "rename" : "commit"))) return 0;
+rollback:
     if (!*out->error) fail(out,sqlite3_errmsg(db));
     sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
     return -1;

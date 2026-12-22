@@ -31,6 +31,9 @@ struct cz_fs_ops {
     const char *(*type)(void *fs);                      /* optional, default name */
     int (*publish)(void *fs, const char *stage, const char *dest);
     int (*fstat)(void *fh, cz_stat_t *st);
+    /* Optional whole-file snapshot into an empty stage. Advance dst on
+     * success. Return -CZ_ENOSYS without changing either handle to copy. */
+    int (*clone_stage)(void *dst,void *src);
 };
 
 /* Attach a mounted backend instance at mountpoint ("/x" or "/x/y"). */

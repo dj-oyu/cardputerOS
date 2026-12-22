@@ -118,11 +118,11 @@ static int capture(sqlite3 *db, const czgit_request_t *q, const char *root, czgi
     sqlite3_snprintf(sizeof id,id,"%lld",sqlite3_last_insert_rowid(db));
     if (czgit_exec(db,"WITH paths AS (SELECT path FROM overlay WHERE tree=?2 UNION "
                       "SELECT path FROM staged WHERE branch=?1), "
-                      "state AS (SELECT p.path,h.hash base,CASE WHEN i.path IS NULL THEN h.hash ELSE i.hash END idx,"
+                      "heads AS MATERIALIZED (SELECT path,cz_head(?1,path) hash FROM paths),"
+                      "state AS (SELECT h.path,h.hash base,CASE WHEN i.path IS NULL THEN h.hash ELSE i.hash END idx,"
                       "CASE WHEN o.path IS NULL THEN h.hash ELSE nullif(o.hash,'') END work "
-                      "FROM paths p LEFT JOIN files h ON h.rev=(SELECT rev FROM tips WHERE name=?1) AND h.path=p.path "
-                      "LEFT JOIN staged i ON i.branch=?1 AND i.path=p.path "
-                      "LEFT JOIN overlay o ON o.tree=?2 AND o.path=p.path) "
+                      "FROM heads h LEFT JOIN staged i ON i.branch=?1 AND i.path=h.path "
+                      "LEFT JOIN overlay o ON o.tree=?2 AND o.path=h.path) "
                       "INSERT INTO saves SELECT ?3,path,base,idx,work FROM state "
                       "WHERE (base IS NOT idx OR idx IS NOT work) AND (base IS NOT NULL OR idx IS NOT NULL OR ?4='-u')",
                    q->branch,q->path,id,q->other)) return -1;
@@ -205,11 +205,17 @@ int czgit_merge_base(sqlite3 *db, const czgit_request_t *q, int *base, int *tip)
 static int tree_delta(sqlite3 *db, int from, int to)
 {
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"WITH a AS (SELECT path,hash FROM files WHERE rev=?1),"
+    const char *sql=
+#ifdef CZ_CZGITFS
+        czgit_packed(db) ? CZGIT_TREE_DELTA("?1","?2")
+        "INSERT INTO delta SELECT path,old,new,new FROM changes" :
+#endif
+        "WITH a AS (SELECT path,hash FROM files WHERE rev=?1),"
         "b AS (SELECT path,hash FROM files WHERE rev=?2),"
         "paths AS (SELECT path FROM a UNION SELECT path FROM b) "
         "INSERT INTO delta SELECT paths.path,a.hash,b.hash,b.hash FROM paths "
-        "LEFT JOIN a USING(path) LEFT JOIN b USING(path) WHERE a.hash IS NOT b.hash",-1,&s,NULL)) return -1;
+        "LEFT JOIN a USING(path) LEFT JOIN b USING(path) WHERE a.hash IS NOT b.hash";
+    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
     sqlite3_bind_int(s,1,from);
     sqlite3_bind_int(s,2,to);
     int rc=sqlite3_step(s);
@@ -290,12 +296,10 @@ static int apply_virtual(sqlite3 *db,const char *root,bool merge,resolution_t *r
                       "WHERE tree=? AND hash<>'' AND path IN (SELECT path FROM edits)",tree) ||
         czgit_exec(db,"DELETE FROM overlay WHERE tree=? AND path IN (SELECT path FROM edits)",tree) ||
         czgit_exec(db,"INSERT INTO overlay SELECT ?1,e.path,e.work,0 FROM edits e "
-                      "LEFT JOIN files f ON f.rev=(SELECT rev FROM tips JOIN worktrees w ON "
-                      "tips.name=w.branch WHERE w.name=?1) AND f.path=e.path WHERE e.work IS NOT f.hash",tree))
+                      "WHERE e.work IS NOT (SELECT cz_head(branch,e.path) FROM worktrees WHERE name=?1)",tree))
         return -1;
     if (czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND hash IS "
-                      "(SELECT hash FROM files JOIN tips USING(rev) JOIN worktrees w ON tips.name=w.branch "
-                      "WHERE w.name=?1 AND path=overlay.path)",tree)) return -1;
+                      "(SELECT cz_head(branch,overlay.path) FROM worktrees WHERE name=?1)",tree)) return -1;
     /* Match FAT publication: prune parents of removed files, but keep
      * unrelated empty directories and parents with surviving children. */
     if (czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND hash='' AND EXISTS "
@@ -305,7 +309,9 @@ static int apply_virtual(sqlite3 *db,const char *root,bool merge,resolution_t *r
                       "substr(w.path,1,length(overlay.path)+1)=overlay.path||'/')",tree)) return -1;
     /* A replay can replace an unstaged edit. Reclaim only superseded
      * versions, preserving snapshots still held by another checkout. */
-    if (run(db,"DELETE FROM blobs WHERE hash IN (SELECT hash FROM retired_overlay) "
+    if (czgit_packed(db)) {
+        if (czgit_collect_candidates(db,"SELECT hash FROM retired_overlay")) return -1;
+    } else if (run(db,"DELETE FROM blobs WHERE hash IN (SELECT hash FROM retired_overlay) "
                "AND NOT EXISTS(SELECT 1 FROM overlay WHERE hash=blobs.hash) "
                "AND NOT EXISTS(SELECT 1 FROM staged WHERE hash=blobs.hash) "
                "AND NOT EXISTS(SELECT 1 FROM held WHERE hash=blobs.hash) "
@@ -594,7 +600,7 @@ static int replay_series(sqlite3 *db, const czgit_request_t *q, resolution_t *re
     if (planned) strcpy(record.path,q->oid);
     int head=upstream,done=kept,step=0,folded=0;
     if (run(db,"DELETE FROM current") ||
-        czgit_exec(db,"INSERT INTO current SELECT path,hash FROM files JOIN tips USING(rev) WHERE name=?",q->branch) ||
+        czgit_exec(db,CZGIT_SNAPSHOT(db,"(SELECT rev FROM tips WHERE name=?)","INSERT INTO current ",""),q->branch) ||
         sqlite3_prepare_v2(db,"SELECT id,parent,oid,message,action FROM todo ORDER BY pos",-1,&s,NULL)) return -1;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
         int child=sqlite3_column_int(s,0),parent=sqlite3_column_int(s,1);
@@ -781,7 +787,7 @@ static int rebase_graph(sqlite3 *db, const czgit_request_t *q, resolution_t *res
                 res->skip=false;
                 size_t before=strlen(res->summary);
                 if (graph_tip(db,q->branch,head) || run(db,"DELETE FROM current;DELETE FROM delta") ||
-                    czgit_exec(db,"INSERT INTO current SELECT path,hash FROM files JOIN tips USING(rev) WHERE name=?",
+                    czgit_exec(db,CZGIT_SNAPSHOT(db,"(SELECT rev FROM tips WHERE name=?)","INSERT INTO current ",""),
                                q->branch) || tree_delta(db,from,to)) break;
                 if (czgit_resolve_delta(db,res)) {
                     if (!res->skip) break;
@@ -925,8 +931,8 @@ static int replay(sqlite3 *db, czgit_request_t *q, const char *root, resolution_
         return fail(out,"Worktree changed");
     if (run(db,"CREATE TEMP TABLE delta(path TEXT PRIMARY KEY,base TEXT,idx TEXT,work TEXT);"
                "CREATE TEMP TABLE current(path TEXT PRIMARY KEY,hash TEXT)") ||
-        czgit_exec(db,"INSERT INTO current SELECT path,hash FROM files WHERE rev=(SELECT rev FROM tips "
-                      "JOIN revisions ON rev=id WHERE name=? AND oid=?)",q->branch,q->oid)) return -1;
+        czgit_exec(db,CZGIT_SNAPSHOT(db,"(SELECT rev FROM tips JOIN revisions ON rev=id WHERE name=? AND oid=?)",
+                                     "INSERT INTO current ",""),q->branch,q->oid)) return -1;
     sqlite3_stmt *s;
     if (sqlite3_prepare_v2(db,"SELECT EXISTS(SELECT 1 FROM staged WHERE branch=?1) FROM tips "
                               "JOIN revisions ON rev=id WHERE name=?1 AND oid=?2",-1,&s,NULL)) return -1;

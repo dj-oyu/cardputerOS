@@ -29,8 +29,9 @@ static bool safe(const char *path)
 static int archive(sqlite3 *db,cz_file_t *f,const char *oid)
 {
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"SELECT path,data FROM files JOIN revisions ON rev=id "
-        "LEFT JOIN blobs USING(hash) WHERE oid=? ORDER BY path",-1,&s,NULL)) return -1;
+    if (sqlite3_prepare_v2(db,CZGIT_SNAPSHOT(db,"(SELECT id FROM revisions WHERE oid=?)",
+        "WITH sorted AS MATERIALIZED (","ORDER BY path) SELECT path,(SELECT data FROM blobs WHERE hash=s.hash) FROM sorted s"),
+        -1,&s,NULL)) return -1;
     sqlite3_bind_text(s,1,oid,-1,SQLITE_STATIC);
     static const u8 zeros[1024]={0};
     int rc;
@@ -95,17 +96,42 @@ static int object(sqlite3 *db,int type,const void *data,int n,const char *hash,u
     return rc;
 }
 
-static int tree(sqlite3 *db,int rev,const char *prefix,int depth,u8 id[32])
+/* An immutable directory or payload has exactly one Git object ID during
+ * this export. Empty directories have a zero-length mapping and are omitted. */
+enum { EMPTY_DIR=2 };
+
+static int remember(sqlite3 *db,sqlite3_int64 key,const u8 *id)
 {
     sqlite3_stmt *s;
-    if (depth>16 || sqlite3_prepare_v2(db,
+    if (sqlite3_prepare_v2(db,"INSERT OR IGNORE INTO translated VALUES(?,?)",-1,&s,NULL)) return -1;
+    int rc=sqlite3_bind_int64(s,1,key) ||
+           sqlite3_bind_blob(s,2,id ? (const void *)id : (const void *)"",id?32:0,SQLITE_STATIC) ||
+           sqlite3_step(s)!=SQLITE_DONE;
+    sqlite3_finalize(s);
+    return rc ? -1 : 0;
+}
+
+static int tree(sqlite3 *db,int rev,const char *prefix,int depth,sqlite3_int64 dir,u8 id[32])
+{
+    sqlite3_stmt *s;
+    if (depth>16) return -1;
+    const char *sql=dir ?
+        "WITH entries AS MATERIALIZED (SELECT CASE WHEN child IS NULL THEN name ELSE name||'/' END label,"
+        "p.hash,child,obj FROM edges e LEFT JOIN payload p ON p.id=e.obj WHERE e.dir=?1 ORDER BY label) "
+        "SELECT label,hash,CASE WHEN t.key IS NULL AND obj IS NOT NULL THEN "
+        "(SELECT data FROM blobs WHERE hash=e.hash) END,child,obj,t.git FROM entries e "
+        "LEFT JOIN translated t ON t.key=coalesce(child,-obj)" :
         "WITH paths AS (SELECT substr(path,length(?1)+1) p,hash FROM files "
         "WHERE rev=?2 AND substr(path,1,length(?1))=?1), entries AS ("
         "SELECT DISTINCT CASE WHEN instr(p,'/') THEN substr(p,1,instr(p,'/')) ELSE p END name,"
         "CASE WHEN NOT instr(p,'/') THEN hash END hash FROM paths) "
-        "SELECT name,hash,data FROM entries LEFT JOIN blobs USING(hash) ORDER BY name",-1,&s,NULL)) return -1;
-    sqlite3_bind_text(s,1,prefix,-1,SQLITE_STATIC);
-    sqlite3_bind_int(s,2,rev);
+        "SELECT name,hash,data FROM entries LEFT JOIN blobs USING(hash) ORDER BY name";
+    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
+    if (dir) sqlite3_bind_int64(s,1,dir);
+    else {
+        sqlite3_bind_text(s,1,prefix,-1,SQLITE_STATIC);
+        sqlite3_bind_int(s,2,rev);
+    }
     sqlite3_str *buf=sqlite3_str_new(db);
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -113,16 +139,33 @@ static int tree(sqlite3 *db,int rev,const char *prefix,int depth,u8 id[32])
         const char *hash=(const char *)sqlite3_column_text(s,1);
         if (!name || !*name || !strcasecmp(name,".git/")) break;
         u8 child[32];
+        bool known=dir && sqlite3_column_type(s,5)!=SQLITE_NULL;
+        if (known) {
+            int n=sqlite3_column_bytes(s,5);
+            if (!n && !hash) continue;
+            const void *p=sqlite3_column_blob(s,5);
+            if (!p || n!=32) break;
+            memcpy(child,p,32);
+        }
         if (hash) {
-            const void *data=sqlite3_column_blob(s,2);
-            int n=sqlite3_column_bytes(s,2);
-            if (sqlite3_column_type(s,2)!=SQLITE_BLOB || (n && !data) || !safe(name) ||
-                object(db,3,data,n,hash,child)) break;
+            if (!safe(name)) break;
+            if (!known) {
+                const void *data=sqlite3_column_blob(s,2);
+                int n=sqlite3_column_bytes(s,2);
+                if (sqlite3_column_type(s,2)!=SQLITE_BLOB || (n && !data) ||
+                    object(db,3,data,n,hash,child) ||
+                    (dir && remember(db,-sqlite3_column_int64(s,4),child))) break;
+            }
             sqlite3_str_appendf(buf,"100644 %s",name);
         } else {
             char sub[CZ_PATH_MAX];
-            if (snprintf(sub,sizeof sub,"%s%s",prefix,name)>=(int)sizeof sub ||
-                tree(db,rev,sub,depth+1,child)) break;
+            sqlite3_int64 next=dir ? sqlite3_column_int64(s,3) : 0;
+            if ((dir && next<=0) || snprintf(sub,sizeof sub,"%s%s",prefix,name)>=(int)sizeof sub) break;
+            if (!known) {
+                int status=tree(db,rev,sub,depth+1,next,child);
+                if (status==EMPTY_DIR) continue;
+                if (status) break;
+            }
             sqlite3_str_appendf(buf,"40000 %.*s",(int)strlen(name)-1,name);
         }
         sqlite3_str_appendchar(buf,1,0);
@@ -131,7 +174,12 @@ static int tree(sqlite3 *db,int rev,const char *prefix,int depth,u8 id[32])
     sqlite3_finalize(s);
     int n=sqlite3_str_length(buf),err=sqlite3_str_errcode(buf);
     char *data=sqlite3_str_finish(buf);
-    int result=rc!=SQLITE_DONE || err || (n && !data) || object(db,2,data,n,NULL,id);
+    bool empty=dir && depth && !n;
+    int result=rc!=SQLITE_DONE || err || (n && !data) || (!empty && object(db,2,data,n,NULL,id));
+    if (!result && dir && depth) {
+        if (remember(db,dir,empty ? NULL : id)) result=-1;
+        else if (empty) result=EMPTY_DIR;
+    }
     sqlite3_free(data);
     return result;
 }
@@ -141,18 +189,29 @@ static int commits(sqlite3 *db,const char *oid)
     if (sqlite3_exec(db,"CREATE TEMP TABLE objects(oid TEXT PRIMARY KEY,type INTEGER,hash TEXT,data BLOB);"
                         "CREATE TEMP TABLE mapped(rev INTEGER PRIMARY KEY,git TEXT);"
                         "CREATE TEMP TABLE refs(name TEXT PRIMARY KEY,rev INTEGER)",NULL,NULL,NULL)) return -1;
+    const char *root="0";
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db)) {
+        if (sqlite3_exec(db,"CREATE TEMP TABLE translated(key INTEGER PRIMARY KEY,git BLOB)",NULL,NULL,NULL))
+            return -1;
+        root="(SELECT dir FROM snapshots WHERE rev=r.id)";
+    }
+#endif
     if (oid ? czgit_exec(db,"INSERT INTO refs SELECT 'refs/heads/main',id FROM revisions WHERE oid=?",oid) :
         czgit_exec(db,"INSERT INTO refs SELECT 'refs/heads/'||name,rev FROM tips UNION ALL "
                       "SELECT 'refs/tags/'||name,rev FROM tags")) return -1;
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"WITH RECURSIVE live(id) AS (SELECT rev FROM refs UNION SELECT parent "
-        "FROM live JOIN links USING(id)) SELECT r.id,r.parent,m.parent,r.message,coalesce(strftime('%s',stamp),0) "
-        "FROM live JOIN revisions r USING(id) LEFT JOIN merges m USING(id) ORDER BY r.id DESC",-1,&s,NULL)) return -1;
+    char query[512];
+    snprintf(query,sizeof query,"WITH RECURSIVE live(id) AS (SELECT rev FROM refs UNION SELECT parent "
+        "FROM live JOIN links USING(id)) SELECT r.id,r.parent,m.parent,r.message,coalesce(strftime('%%s',stamp),0),%s "
+        "FROM live JOIN revisions r USING(id) LEFT JOIN merges m USING(id) ORDER BY r.id DESC",root);
+    if (sqlite3_prepare_v2(db,query,-1,&s,NULL)) return -1;
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
         int rev=sqlite3_column_int(s,0);
         u8 id[32];
-        if (tree(db,rev,"",0,id)) break;
+        if (sqlite3_column_type(s,5)==SQLITE_NULL ||
+            tree(db,rev,"",0,sqlite3_column_int64(s,5),id)) break;
         char obj[65],num[16],parent[2][80]={{0}};
         hex(id,obj);
         bool valid=true;

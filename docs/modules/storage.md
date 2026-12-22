@@ -77,6 +77,11 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
   alongside the open file to query the last directory timestamp on demand.
   RAM files retain their node after unlink. `cz_stage_stat()` includes
   the current destination size for suffix-only append stages.
+* Backends can implement the optional `clone_stage` callback for whole-file
+  copies into an empty stage. The callback runs under the VFS lock and
+  advances the destination cursor on success. Return `-CZ_ENOSYS` with
+  both handles unchanged to use the ordinary copy loop. czgitfs shares
+  immutable roots this way for staged updates and atomic appends.
 
 ## Settings (`cz/services.h` + `cz/fs_settings.h`)
 * `cz_setting_get(key, def)` returns a pointer that stays valid until the next `set` of the same key. Use

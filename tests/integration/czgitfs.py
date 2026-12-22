@@ -9,6 +9,7 @@ import tempfile
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
 parser.add_argument("--flat-db", type=Path, help="old czgit_tree_bench.py meter.db to verify in a separate image")
+parser.add_argument("--packed-db", type=Path, help="4 KiB czgit_tree_bench DB for hot-journal recovery")
 args = parser.parse_args()
 build = args.B
 
@@ -68,6 +69,12 @@ with tempfile.TemporaryDirectory() as tmp:
         rows = db.execute("SELECT tree,path,data FROM working JOIN blobs USING(hash) ORDER BY tree").fetchall()
         assert rows == [("other", "src/file", b"X\nY\n"), ("perf", "a", b"B\n")], rows
         assert db.execute("SELECT count(*) FROM staged").fetchone() == (0,)
+    log = boot("cd /wt/other", "czgit diff old main", "czgit diff main old",
+               "echo Z >> src/file", "czgit diff", "czgit diff", "czgit add src/file",
+               "czgit diff --cached", "czgit diff --cached", "czgit restore --staged src/file",
+               "echo X > src/file", "echo Y >> src/file", "czgit status --short")
+    assert "czgit:" not in log and log.count("+Z") == 4, log[-1200:]
+    assert "-D" in log and "+D" in log and "-X" in log and "+X" in log
     # Repeated whole-buffer editor saves must reuse space. Keep a staged
     # version and an independent worktree alive across replacement and GC.
     versions = [bytes([i]) * 65536 for i in range(1, 17)]
@@ -108,3 +115,40 @@ if args.flat_db:
             assert db.execute("SELECT data FROM files JOIN blobs USING(hash) JOIN tips USING(rev) "
                               "WHERE name='main' AND path='compat'").fetchone() == (b"old\n",)
         print("old flat VFS format retained")
+
+if args.packed_db:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        card = root / "recover.img"
+        source = root / "source.db"
+        original = args.packed_db.read_bytes()
+        source.write_bytes(original)
+        # Capture a hot rollback journal after a real cache spill, without
+        # interrupting a host process or changing the supplied database.
+        db = sqlite3.connect(source)
+        assert db.execute("PRAGMA page_size").fetchone() == (4096,)
+        assert db.execute("PRAGMA application_id").fetchone() == (1129994068,)
+        db.executescript("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=3;"
+                         "BEGIN IMMEDIATE; UPDATE revisions SET title='lost';"
+                         "UPDATE rope SET key=randomblob(32) WHERE bytes IS NOT NULL;"
+                         "UPDATE rope SET bytes=zeroblob(n) WHERE bytes IS NOT NULL;")
+        journal = (root / "source.db-journal").read_bytes()
+        spilled = source.read_bytes()
+        db.rollback()
+        db.close()
+        assert spilled != original and journal[:8] == bytes.fromhex("d9d505f920a163d7")
+        (root / "dirty").write_bytes(spilled)
+        (root / "undo").write_bytes(journal)
+        subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
+                        "-B", build, "-o", card, "--extra", f"{root / 'dirty'}=czvfs.db",
+                        "--extra", f"{root / 'undo'}=czvfs.db-journal"], check=True)
+        log = boot("cd /wt/perf", "echo tail >> d0/code.c", "czgit add d0/code.c",
+                   "czgit commit -m recovered", "czgit fsck")
+        assert "czgit:" not in log and "commit main" in log and "fsck: OK" in log
+        with snapshot() as db:
+            assert db.execute("PRAGMA page_size").fetchone() == (4096,)
+            assert not db.execute("SELECT id FROM revisions WHERE title='lost'").fetchone()
+            rows = db.execute("SELECT data FROM files JOIN blobs USING(hash) "
+                              "WHERE path='d0/code.c' ORDER BY rev LIMIT 2").fetchall()
+            assert rows[0][0] == rows[1][0] + b"tail\n"
+        print("4 KiB packed store recovered from hot journal and retained its page size")

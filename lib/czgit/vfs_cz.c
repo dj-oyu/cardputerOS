@@ -29,6 +29,11 @@ typedef struct {
     int slot;
     int lock_level;
     bool delete_on_close;
+    /* Only the sequential rollback journal is buffered. Main database
+     * pages are never delayed across a journal barrier. */
+    unsigned char *journal;
+    int pending;
+    sqlite3_int64 start;
 } czsqlite_file_t;
 
 static czsqlite_file_t *czsqlite_open[CZSQLITE_MAX_OPEN];
@@ -49,10 +54,15 @@ static int czsqlite_find_slot(void)
     return -1;
 }
 
+#define JOURNAL_BATCH 16384
+static int czsqlite_flush(czsqlite_file_t *f);
+
 static int czsqlite_close(sqlite3_file *base)
 {
     czsqlite_file_t *f = (czsqlite_file_t *)base;
-    int rc = SQLITE_OK;
+    int rc = czsqlite_flush(f);
+    sqlite3_free(f->journal);
+    f->journal = NULL;
 
     if (f->slot >= 0 && f->slot < CZSQLITE_MAX_OPEN)
         czsqlite_open[f->slot] = NULL;
@@ -86,6 +96,8 @@ static int czsqlite_read(sqlite3_file *base, void *buf, int amount,
     czsqlite_file_t *f = (czsqlite_file_t *)base;
     if (amount < 0 || offset < 0)
         return SQLITE_IOERR_READ;
+    int rc = czsqlite_flush(f);
+    if (rc) return rc;
     i64 size = cz_fsize(f->file);
     if (size < 0) {
         czsqlite_error("file size for read", f->path, (int)size);
@@ -118,7 +130,7 @@ static int czsqlite_read(sqlite3_file *base, void *buf, int amount,
     return SQLITE_OK;
 }
 
-static int czsqlite_write(sqlite3_file *base, const void *buf, int amount,
+static int czsqlite_write_direct(sqlite3_file *base, const void *buf, int amount,
                           sqlite3_int64 offset)
 {
     czsqlite_file_t *f = (czsqlite_file_t *)base;
@@ -143,11 +155,38 @@ static int czsqlite_write(sqlite3_file *base, const void *buf, int amount,
     return SQLITE_OK;
 }
 
+static int czsqlite_flush(czsqlite_file_t *f)
+{
+    if (!f->pending) return SQLITE_OK;
+    int amount = f->pending;
+    f->pending = 0;
+    return czsqlite_write_direct(&f->base, f->journal, amount, f->start);
+}
+
+static int czsqlite_write(sqlite3_file *base, const void *buf, int amount,
+                          sqlite3_int64 offset)
+{
+    czsqlite_file_t *f = (czsqlite_file_t *)base;
+    if (!f->journal) return czsqlite_write_direct(base, buf, amount, offset);
+    if (amount < 0 || offset < 0) return SQLITE_IOERR_WRITE;
+    if (f->pending && (offset != f->start + f->pending || amount > JOURNAL_BATCH - f->pending)) {
+        int rc = czsqlite_flush(f);
+        if (rc) return rc;
+    }
+    if (amount >= JOURNAL_BATCH) return czsqlite_write_direct(base, buf, amount, offset);
+    if (!f->pending) f->start = offset;
+    memcpy(f->journal + f->pending, buf, amount);
+    f->pending += amount;
+    return SQLITE_OK;
+}
+
 static int czsqlite_truncate(sqlite3_file *base, sqlite3_int64 size)
 {
     czsqlite_file_t *f = (czsqlite_file_t *)base;
     if (size < 0)
         return SQLITE_IOERR_TRUNCATE;
+    int rc = czsqlite_flush(f);
+    if (rc) return rc;
     int r = cz_ftruncate(f->file, (u64)size);
     if (r < 0) {
         czsqlite_error("truncate", f->path, r);
@@ -160,6 +199,8 @@ static int czsqlite_sync(sqlite3_file *base, int flags)
 {
     (void)flags;                 /* NORMAL and FULL both mean a full sync. */
     czsqlite_file_t *f = (czsqlite_file_t *)base;
+    int rc = czsqlite_flush(f);
+    if (rc) return rc;
     int r = cz_fsync(f->file);
     if (r < 0) {
         czsqlite_error("sync", f->path, r);
@@ -171,6 +212,8 @@ static int czsqlite_sync(sqlite3_file *base, int flags)
 static int czsqlite_file_size(sqlite3_file *base, sqlite3_int64 *size)
 {
     czsqlite_file_t *f = (czsqlite_file_t *)base;
+    int rc = czsqlite_flush(f);
+    if (rc) return rc;
     i64 r = cz_fsize(f->file);
     if (r < 0) {
         czsqlite_error("file size", f->path, (int)r);
@@ -286,6 +329,10 @@ static int czsqlite_open_file(sqlite3_vfs *vfs, sqlite3_filename name,
         czsqlite_error("open", f->path, r);
         return r == -CZ_ENOMEM ? SQLITE_NOMEM : SQLITE_CANTOPEN;
     }
+#ifdef CZ_CZGITFS
+    if ((flags & SQLITE_OPEN_MAIN_JOURNAL) && (flags & SQLITE_OPEN_READWRITE))
+        f->journal = sqlite3_malloc(JOURNAL_BATCH); /* allocation failure uses direct writes */
+#endif
     f->slot = slot;
     f->delete_on_close = (flags & SQLITE_OPEN_DELETEONCLOSE) != 0;
     f->base.pMethods = &czsqlite_io;

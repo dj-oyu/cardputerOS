@@ -140,7 +140,7 @@ static int ref(sqlite3 *db,const czgit_request_t *q,const char *name,char oid[65
     if (!one(query(db,"SELECT oid FROM tips JOIN revisions ON id=rev WHERE name=%Q",name),oid)) return 0;
     if (!one(query(db,"SELECT oid FROM tags JOIN revisions ON id=rev WHERE name=%Q",name),oid)) return 0;
     if (!*name || name[strspn(name,"0123456789abcdef")]) return -1;
-    return one(query(db,"SELECT oid FROM revisions WHERE oid LIKE %Q||'%%' LIMIT 2",name),oid);
+    return one(query(db,"SELECT oid FROM revisions WHERE oid>=%Q AND oid<%Q||'g' LIMIT 2",name,name),oid);
 }
 
 static int refs(sqlite3 *db,const czgit_request_t *q,int n,char **a,czgit_reply_t *out)
@@ -366,14 +366,31 @@ static int grep(sqlite3 *db,const czgit_request_t *q,const char *root,int n,char
     if (n && !strcmp(*a,"-n")) { a++; n--; }
     char oid[65];
     if (n<1 || n>2 || (n==2 && ref(db,q,a[1],oid))) return -1;
-    sqlite3_stmt *s=n==2 ? query(db,"SELECT path,data FROM files JOIN revisions ON id=rev "
-        "JOIN blobs USING(hash) WHERE oid=%Q ORDER BY path",oid) : query(db,"SELECT path FROM idx ORDER BY path");
+    sqlite3_stmt *s;
+#ifdef CZ_CZGITFS
+    bool virtual_work=n==1 && czgit_packed(db);
+    if (virtual_work) {
+        /* Enumerate the index, but read the working version. Respect
+         * tombstones and staged deletions, and ignore untracked files. */
+        s=query(db,"WITH head AS (" CZGIT_AT("(SELECT rev FROM tips WHERE name=%Q)") "),"
+                "idx AS (SELECT path FROM head WHERE path NOT IN (SELECT path FROM staged WHERE branch=%Q) "
+                "UNION ALL SELECT path FROM staged WHERE branch=%Q AND hash IS NOT NULL),"
+                "visible AS MATERIALIZED (SELECT i.path,CASE WHEN o.path IS NULL THEN h.hash ELSE o.hash END hash "
+                "FROM idx i LEFT JOIN head h ON i.path=h.path LEFT JOIN overlay o ON o.tree=%Q AND o.path=i.path "
+                "ORDER BY i.path) SELECT path,(SELECT data FROM blobs WHERE hash=v.hash) "
+                "FROM visible v WHERE hash<>''",q->branch,q->branch,q->branch,q->path);
+    } else
+#else
+    bool virtual_work=false;
+#endif
+    s=n==2 ? query(db,CZGIT_SNAPSHOT(db,"(SELECT id FROM revisions WHERE oid=%Q)",
+        "WITH sorted AS MATERIALIZED (","ORDER BY path) SELECT path,(SELECT data FROM blobs WHERE hash=s.hash) FROM sorted s"),oid) : query(db,"SELECT path FROM idx ORDER BY path");
     if (!s) return -1;
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
         char *data=NULL;
         int len;
-        if (n==1) {
+        if (n==1 && !virtual_work) {
             char file[CZ_PATH_MAX];
             cz_stat_t st;
             if (full(file,root,col(s,0))) break;
@@ -388,18 +405,18 @@ static int grep(sqlite3 *db,const czgit_request_t *q,const char *root,int n,char
         int err=0;
         if (data && !memchr(data,0,len) && cz_utf8_validate(data,len)) {
             int line=1;
-            const char *p=data;
+            const char *p=data,*hit=strstr(data,*a);
             while (*p) {
                 size_t k=strcspn(p,"\n");
-                const char *hit=strstr(p,*a);
                 if (!hit) break;
                 if (hit<p+k && czgit_line(out,"%s:%d:%.*s\n",col(s,0),line,(int)k,p)) { err=1; break; }
                 line++;
                 p+=k;
                 if (*p) p++;
+                if (hit<p) hit=strstr(p,*a);
             }
         }
-        if (n==1) cz_free(data);
+        if (n==1 && !virtual_work) cz_free(data);
         if (err) break;
     }
     sqlite3_finalize(s);
@@ -480,9 +497,14 @@ int czgit_command(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
     int rc=-1;
     if (*q->branch && (one(query(db,"SELECT oid FROM tips JOIN revisions ON rev=id WHERE name=%Q",q->branch),oid)
         || strcmp(q->oid,oid))) goto done;
-    if (local && czgit_exec(db,"CREATE TEMP TABLE idx AS SELECT path,hash FROM files JOIN tips USING(rev) "
-        "WHERE name=?1 AND path NOT IN (SELECT path FROM staged WHERE branch=?1) UNION ALL "
-        "SELECT path,hash FROM staged WHERE branch=?1 AND hash IS NOT NULL",q->branch)) goto done;
+    bool need_index=local;
+#ifdef CZ_CZGITFS
+    if (!change && czgit_packed(db)) need_index=false;
+#endif
+    if (need_index && czgit_exec(db,CZGIT_SNAPSHOT(db,"(SELECT rev FROM tips WHERE name=?1)",
+        "CREATE TEMP TABLE idx AS SELECT * FROM (",
+        ") WHERE path NOT IN (SELECT path FROM staged WHERE branch=?1) UNION ALL "
+        "SELECT path,hash FROM staged WHERE branch=?1 AND hash IS NOT NULL"),q->branch)) goto done;
     if (change) {
         if (!sqlite3_table_column_metadata(db,"main","pending","tree",NULL,NULL,NULL,NULL,NULL) &&
             czgit_draft_active(db,q->path)) {

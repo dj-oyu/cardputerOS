@@ -22,7 +22,8 @@ typedef struct node {
     u8 *data;
     size_t cap, size;
     sqlite3_int64 root;
-    size_t first,last; /* resident interval of an immutable rope */
+    size_t first,last; /* clean read-ahead window */
+    czgit_edits_t edits; /* otherwise data packs the modified intervals */
     i64 mtime;
     u32 tag;
 } node_t;
@@ -50,7 +51,7 @@ static unsigned reads, writes, blob_queries;
 
 /* One bounded cache under the recursive mount lock. A leased statement
  * may be stepped repeatedly or call back into the filesystem. */
-static struct { sqlite3_stmt *stmt; bool leased; } cache[48];
+static struct { sqlite3_stmt *stmt; bool leased; } cache[80];
 static unsigned hand;
 #define SLOTS (sizeof cache/sizeof cache[0])
 
@@ -91,6 +92,7 @@ void czgit_done(sqlite3_stmt *s)
 
 static int disconnect(void)
 {
+    czgit_forget_prefix();
     for (unsigned i=0;i<SLOTS;i++) {
         sqlite3_finalize(cache[i].stmt);
         cache[i].stmt=NULL;
@@ -139,18 +141,22 @@ static int observe(void *ctx,int op,const char *table,const char *column,
     return SQLITE_OK;
 }
 
-/* Follow the (dir,name) primary key once per path component. NULL means
- * no file at this path, including paths that name a directory. */
+/* One primary-key lookup per path component. cz_head and cz_dir start
+ * at a branch. cz_at starts at a historical revision for blame. */
+static int want_dir,by_revision;
 static void head_hash(sqlite3_context *ctx,int argc,sqlite3_value **args)
 {
     (void)argc;
     sqlite3 *db=sqlite3_context_db_handle(ctx);
+    bool directory=sqlite3_user_data(ctx)==&want_dir;
+    bool revision=sqlite3_user_data(ctx)==&by_revision;
+    if (sqlite3_value_type(args[0])==SQLITE_NULL) return;
     const char *branch=(const char *)sqlite3_value_text(args[0]);
     const char *path=(const char *)sqlite3_value_text(args[1]);
     sqlite3_stmt *s=NULL;
     if (!branch || !path) goto error;
     bool packed=czgit_packed(db);
-    if (czgit_prepare(db,packed ?
+    if (czgit_prepare(db,revision ? "SELECT dir FROM snapshots WHERE rev=?" : packed ?
         "SELECT dir FROM snapshots JOIN tips USING(rev) WHERE name=?" :
         "SELECT hash FROM files JOIN tips USING(rev) WHERE name=? AND path=?",&s) ||
         sqlite3_bind_text(s,1,branch,-1,SQLITE_STATIC) ||
@@ -159,6 +165,7 @@ static void head_hash(sqlite3_context *ctx,int argc,sqlite3_value **args)
     if (packed && rc==SQLITE_ROW) {
         sqlite3_int64 dir=sqlite3_column_int64(s,0);
         czgit_done(s);
+        if (directory && !*path) { sqlite3_result_int64(ctx,dir); return; }
         if (czgit_prepare(db,"SELECT p.hash,e.child FROM edges e LEFT JOIN payload p ON p.id=e.obj "
                              "WHERE e.dir=? AND e.name=?",&s)) goto error;
         for (;;) {
@@ -173,7 +180,7 @@ static void head_hash(sqlite3_context *ctx,int argc,sqlite3_value **args)
             path=slash+1;
         }
     }
-    if (rc==SQLITE_ROW) sqlite3_result_value(ctx,sqlite3_column_value(s,0));
+    if (rc==SQLITE_ROW) sqlite3_result_value(ctx,sqlite3_column_value(s,directory ? 1 : 0));
     else if (rc!=SQLITE_DONE) goto error;
     czgit_done(s);
     return;
@@ -194,14 +201,26 @@ static bool valid(sqlite3 *db)
                sqlite3_exec(db,"PRAGMA recursive_triggers=ON",NULL,NULL,NULL)) return false;
     if (sqlite3_create_function(db,"cz_head",2,SQLITE_UTF8|SQLITE_DIRECTONLY,NULL,head_hash,NULL,NULL))
         return false;
+    if (id==1129994068 &&
+        (sqlite3_create_function(db,"cz_dir",2,SQLITE_UTF8|SQLITE_DIRECTONLY,&want_dir,head_hash,NULL,NULL) ||
+         sqlite3_create_function(db,"cz_at",2,SQLITE_UTF8|SQLITE_DIRECTONLY,&by_revision,head_hash,NULL,NULL)))
+        return false;
     return !sqlite3_set_authorizer(db,observe,NULL);
 }
+
+static int schema_version;
+
+int czgitfs_version(void) { return schema_version; }
 
 static sqlite3 *store(void)
 {
     if (borrowed) return borrowed;
     if (!session && (sqlite3_open_v2(CZGIT_DB,&session,SQLITE_OPEN_READWRITE,NULL) ||
-                     !valid(session) || czgit_shelves(session,false))) {
+                     !valid(session) || (schema_version=czgit_open_schema(session))<2 ||
+                     schema_version>3 || czgit_shelves(session,false) ||
+                     sqlite3_exec(session,"PRAGMA locking_mode=EXCLUSIVE;"
+                                  "PRAGMA journal_mode=TRUNCATE;PRAGMA journal_size_limit=0;"
+                                  "PRAGMA cache_size=-512",NULL,NULL,NULL))) {
         disconnect();
     }
     return session;
@@ -217,9 +236,27 @@ void czgitfs_enter(void)
 sqlite3 *czgitfs_session(const czgit_request_t *q)
 {
     switch (q->op) {
+    case CZGIT_COMMAND:
+        if (!strcmp(q->other,"grep")) {
+            sqlite3 *db=store();
+            if (db && czgit_packed(db)) return db;
+            disconnect();
+            return NULL;
+        }
+        /* Only commands without per-call temporary schema are reusable. */
+        if (strcmp(q->other,"blame") &&
+            strcmp(q->other,"reflog") && strcmp(q->other,"describe") &&
+            strcmp(q->other,"tag")) {
+            disconnect();
+            return NULL;
+        }
+        return store();
     case CZGIT_HISTORY: case CZGIT_WALK: case CZGIT_LOOKUP:
     case CZGIT_STATUS: case CZGIT_PENDING: case CZGIT_STAGE: case CZGIT_UNSTAGE:
-    case CZGIT_RECORD: case CZGIT_CHECKOUT:
+    case CZGIT_LS: case CZGIT_CACHED: case CZGIT_DIFF: case CZGIT_MESSAGE: case CZGIT_CHECKS:
+    case CZGIT_BRANCH: case CZGIT_RENAME: case CZGIT_DELETE: case CZGIT_FORCE_DELETE:
+    case CZGIT_RECORD: case CZGIT_COMMIT: case CZGIT_REMOVE: case CZGIT_CHECKOUT:
+    case CZGIT_ADD_TREE: case CZGIT_DROP_TREE: case CZGIT_FF: case CZGIT_COUNT:
         return store();
     default:
         disconnect();
@@ -261,7 +298,9 @@ int czgitfs_check(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
     if (db!=session && !valid(db)) { strcpy(out->error,"Expected czgitfs store"); return -1; }
     borrowed=db;
     /* A detached reader must survive pruning and reuse of SQLite row IDs. */
-    if (q->op>CZGIT_RECORD) {
+    /* Cached operations cannot prune a commit. A clean checkout can
+     * detach its readers without first copying the old file contents. */
+    if (q->op>CZGIT_RECORD && db!=session) {
         for (node_t *n=nodes;n;n=n->next)
             if (materialize(n)) { strcpy(out->error,"Cannot preserve open file"); return -1; }
     }
@@ -341,11 +380,22 @@ static node_t *lookup(const char *path)
     return NULL;
 }
 
+static size_t metadata;
+
+static void clear_edits(node_t *n)
+{
+    metadata-=n->edits.capacity*sizeof(czgit_extent_t);
+    cz_free(n->edits.items);
+    n->edits=(czgit_edits_t){.base=n->size};
+    n->first=n->last=0;
+}
+
 static void release(node_t *n)
 {
     node_t **link=&nodes;
     while (*link!=n) link=&(*link)->next;
     *link=n->next;
+    clear_edits(n);
     allocated-=n->cap;
     cz_free(n->data);
     cz_free(n);
@@ -356,7 +406,7 @@ static int reserve(node_t *n,size_t size)
     if (size>CZGIT_FILE_LIMIT) return -CZ_ENOSPC;
     if (size>n->cap) {
         size_t cap=CZ_ALIGN_UP(size,4096u);
-        if (allocated+cap-n->cap>CACHE_LIMIT) return -CZ_ENOMEM;
+        if (allocated+metadata+cap-n->cap>CACHE_LIMIT) return -CZ_ENOMEM;
         void *data=cz_realloc(n->data,cap);
         if (!data) return -CZ_ENOMEM;
         n->data=data;
@@ -395,6 +445,38 @@ static bool direct(sqlite3 *db) { return db==session && czgit_packed(db); }
                 "LEFT JOIN payload p ON p.hash=CASE WHEN o.path IS NULL THEN cz_head(w.branch,?2) " \
                 "ELSE o.hash END WHERE w.name=?1 AND (p.id IS NOT NULL OR o.hash IS NOT NULL)"
 
+/* Follow only the selected subtree. A tracked child hidden by a tombstone
+ * must not keep a directory alive. The overlay prefix is a binary range. */
+#define SUBTREE \
+    "WITH RECURSIVE sub(id) AS (SELECT cz_dir(branch,?2) FROM worktrees WHERE name=?1 " \
+    "UNION ALL SELECT child FROM sub s JOIN edges e ON e.dir=s.id WHERE child IS NOT NULL)," \
+    "visible(path,hash) AS (SELECT d.prefix||e.name,p.hash FROM sub s JOIN dirs d ON d.id=s.id " \
+    "JOIN edges e ON e.dir=s.id JOIN payload p ON p.id=e.obj WHERE NOT EXISTS " \
+    "(SELECT 1 FROM overlay WHERE tree=?1 AND path=d.prefix||e.name) UNION ALL " \
+    "SELECT path,hash FROM overlay WHERE tree=?1 AND hash IS NOT NULL " \
+    "AND path>=CASE WHEN ?2='' THEN '' ELSE ?2||'/' END " \
+    "AND path<CASE WHEN ?2='' THEN x'ff' ELSE ?2||'0' END) "
+
+/* Reuse the stored object when the single-file commit source is an
+ * already-published /wt file. Other sources keep normal VFS semantics. */
+bool czgitfs_object(sqlite3 *db,const char *path,char hash[65])
+{
+    if (!direct(db) || strncmp(path,CZGIT_ROOT,strlen(CZGIT_ROOT))) return false;
+    const char *name=path+strlen(CZGIT_ROOT)-1,*rel;
+    char tree[48];
+    if (!split(name,tree,&rel) || !*rel || czgitfs_busy(tree,false)) return false;
+    sqlite3_stmt *s;
+    if (czgit_prepare(db,"SELECT p.hash" VISIBLE,&s)) return false;
+    bool found=false;
+    if (!sqlite3_bind_text(s,1,tree,-1,SQLITE_STATIC) &&
+        !sqlite3_bind_text(s,2,rel,-1,SQLITE_STATIC) && sqlite3_step(s)==SQLITE_ROW) {
+        const char *value=(const char *)sqlite3_column_text(s,0);
+        if (value && strlen(value)==64) { memcpy(hash,value,65); found=true; }
+    }
+    czgit_done(s);
+    return found;
+}
+
 static int inspect(void *fs,const char *path,cz_stat_t *st,sqlite3_int64 *root)
 {
     (void)fs;
@@ -431,7 +513,8 @@ static int inspect(void *fs,const char *path,cz_stat_t *st,sqlite3_int64 *root)
     czgit_done(s);
     if (rc==SQLITE_ROW) return 0;
     if (rc!=SQLITE_DONE) return -CZ_EIO;
-    int dir=scalar(db,"SELECT 1 FROM working WHERE tree=?1 AND substr(path,1,length(?2)+1)=?2||'/' LIMIT 1",tree,rel);
+    int dir=scalar(db,direct(db) ? SUBTREE "SELECT 1 FROM visible LIMIT 1" :
+                      "SELECT 1 FROM working WHERE tree=?1 AND substr(path,1,length(?2)+1)=?2||'/' LIMIT 1",tree,rel);
     return dir<0 ? dir : dir ? 0 : -CZ_ENOENT;
 }
 
@@ -440,36 +523,95 @@ static int info(void *fs,const char *path,cz_stat_t *st)
     return inspect(fs,path,st,NULL);
 }
 
-/* While root is set, data starts at file offset first and ends at last. A
- * single read-only window stays small even for a seek near EOF. */
+/* Store only written bytes, sorted by file offset. Coalescing also handles
+ * overlap and reverse-order writes. A hole beyond the old EOF is implicit. */
+static int patch(node_t *n,size_t pos,const u8 *data,size_t len)
+{
+    czgit_edits_t *e=&n->edits;
+    czgit_extent_t *v=e->items;
+    unsigned i=0,j;
+    while (i<e->count && v[i].end<pos) i++;
+    for (j=i;j<e->count && v[j].start<=pos+len;j++) {}
+    size_t start=pos,end=pos+len;
+    if (i<j) {
+        start=CZ_MIN(start,v[i].start);
+        end=CZ_MAX(end,v[j-1].end);
+    }
+    size_t offset=i ? v[i-1].offset+v[i-1].end-v[i-1].start : 0;
+    size_t used=e->count ? v[e->count-1].offset+v[e->count-1].end-v[e->count-1].start : 0;
+    size_t tail=j<e->count ? v[j].offset : used;
+    size_t extra=(end-start)-(tail-offset);
+    if (i==j && e->count==e->capacity) {
+        unsigned cap=e->capacity ? 2*e->capacity : 4;
+        size_t growth=(cap-e->capacity)*sizeof *v;
+        if (allocated+metadata+growth>CACHE_LIMIT) return -CZ_ENOMEM;
+        v=cz_realloc(v,cap*sizeof *v);
+        if (!v) return -CZ_ENOMEM;
+        metadata+=growth;
+        e->items=v;
+        e->capacity=cap;
+    }
+    int rc=reserve(n,used+extra);
+    if (rc) return rc;
+    /* Preserve a possible suffix inside the last overlapping interval. */
+    size_t keep=tail-(end-(pos+len));
+    memmove(n->data+keep+extra,n->data+keep,used-keep);
+    memcpy(n->data+offset+(pos-start),data,len);
+    memmove(v+i+1,v+j,(e->count-j)*sizeof *v);
+    e->count=e->count-(j-i)+1;
+    for (unsigned k=i+1;k<e->count;k++) v[k].offset+=extra;
+    v[i]=(czgit_extent_t){start,end,offset};
+    n->size=CZ_MAX(n->size,end);
+    return 0;
+}
+
 static int fetch(node_t *n,size_t start,size_t end,u8 *dst)
 {
-    if (start==end) return 0;
+    size_t limit=n->edits.base;
+    if (end>limit) {
+        size_t from=CZ_MAX(limit,start);
+        memset(dst+(from-start),0,end-from);
+        end=limit;
+    }
+    if (start>=end) return 0;
     sqlite3 *db=store();
-    if (!db || czgit_range(db,n->root,n->size,start,end-start,dst)) return -CZ_EIO;
+    if (!db || czgit_range(db,n->root,limit,start,end-start,dst)) return -CZ_EIO;
     reads+=end-start;
     return 0;
 }
 
-static int fill(node_t *n)
+static int read_patched(node_t *n,size_t pos,size_t end,u8 *dst)
 {
-    size_t start=n->first,end=n->last;
-    int rc=resize(n,n->size);
-    if (rc) return rc;
-    if (start) memmove(n->data+start,n->data,end-start);
-    if (fetch(n,0,start,n->data) || fetch(n,end,n->size,n->data+end)) {
-        memmove(n->data,n->data+start,end-start);
-        return -CZ_EIO;
+    for (unsigned i=0;i<n->edits.count && pos<end;i++) {
+        czgit_extent_t x=n->edits.items[i];
+        if (x.end<=pos) continue;
+        if (x.start>=end) break;
+        size_t a=CZ_MAX(pos,x.start),b=CZ_MIN(end,x.end);
+        if (fetch(n,pos,a,dst)) return -CZ_EIO;
+        memcpy(dst+(a-pos),n->data+x.offset+(a-x.start),b-a);
+        dst+=b-pos;
+        pos=b;
     }
-    return 0;
+    return fetch(n,pos,end,dst);
 }
 
+/* Only needed to detach a snapshot from a disappearing root or truncate. */
 static int materialize(node_t *n)
 {
     if (!n || !n->root) return 0;
-    int rc=fill(n);
-    if (!rc) n->root=0;
-    return rc;
+    size_t cap=CZ_ALIGN_UP(n->size,4096u);
+    if (allocated+metadata+cap-n->cap>CACHE_LIMIT) return -CZ_ENOMEM;
+    u8 *data=cz_malloc(cap);
+    if (!data) return -CZ_ENOMEM;
+    int rc=read_patched(n,0,n->size,data);
+    if (rc) { cz_free(data); return rc; }
+    clear_edits(n);
+    allocated=allocated-n->cap+cap;
+    cz_free(n->data);
+    n->data=data;
+    n->cap=cap;
+    n->root=0;
+    return 0;
 }
 
 static int parent(const char *path)
@@ -539,9 +681,27 @@ static int replaced(sqlite3 *db,const char *tree,const char *path,char hash[65])
     return rc==SQLITE_ROW || rc==SQLITE_DONE ? 0 : -1;
 }
 
-static int collect(sqlite3 *db,const char *hash)
+static int collect(sqlite3 *db,const char *hash,node_t *publishing)
 {
-    return *hash && czgit_exec(db,"DELETE FROM blobs WHERE hash=?1 "
+    /* A private stage may outlive a replacement of its original overlay.
+     * Preserve it before the last database reference can disappear. */
+    if (!*hash) return 0;
+    for (node_t *n=nodes;n;n=n->next) {
+        if (!n->temp || !n->root || n==publishing) continue;
+        sqlite3_stmt *s;
+        if (czgit_prepare(db,"SELECT 1 FROM payload WHERE hash=? AND root=?",&s)) return -1;
+        int rc=sqlite3_bind_text(s,1,hash,-1,SQLITE_STATIC) ||
+               sqlite3_bind_int64(s,2,n->root) ? SQLITE_ERROR : sqlite3_step(s);
+        czgit_done(s);
+        if (rc!=SQLITE_DONE && (rc!=SQLITE_ROW || materialize(n))) return -1;
+    }
+    /* Avoid materializing old.data in the INSTEAD OF DELETE view. */
+    if (czgit_packed(db)) return czgit_exec(db,"DELETE FROM payload WHERE hash=?1 "
+             "AND NOT EXISTS(SELECT 1 FROM overlay WHERE hash=?1) "
+             "AND NOT EXISTS(SELECT 1 FROM staged WHERE hash=?1) "
+             "AND NOT EXISTS(SELECT 1 FROM held WHERE hash=?1) "
+             "AND NOT EXISTS(SELECT 1 FROM edges WHERE obj=payload.id)",hash);
+    return czgit_exec(db,"DELETE FROM blobs WHERE hash=?1 "
              "AND NOT EXISTS(SELECT 1 FROM overlay WHERE hash=?1) "
              "AND NOT EXISTS(SELECT 1 FROM staged WHERE hash=?1) "
              "AND NOT EXISTS(SELECT 1 FROM held WHERE hash=?1) "
@@ -570,13 +730,25 @@ static int save(node_t *n,const char *dest)
     sqlite3_int64 root=0;
     int rc=replaced(db,tree,rel,old);
     if (!rc && n->root) {
-        root=czgit_overwrite(db,n->root,n->size,n->first,n->last,n->data,hash);
-        reads+=n->size;
+        unsigned scanned=0;
+        root=czgit_overwrite(db,n->root,n->size,&n->edits,n->data,hash,&scanned);
+        reads+=scanned;
         if (!root) rc=-1;
+    } else if (!rc && n->size>=4096 && czgit_packed(db)) {
+        /* A new file can stay open across fsync and subsequent appends. */
+        rc=czgit_blob(NULL,n->data,n->size,hash) ||
+           czgit_pack(db,n->data,n->size,hash,&root) || !root;
     } else if (!rc) rc=czgit_blob(db,n->size ? (void *)n->data : (void *)"",n->size,hash);
-    if (!rc) rc=put(db,tree,rel,hash) || (strcmp(hash,old) && collect(db,old));
+    if (!rc) rc=put(db,tree,rel,hash) || (strcmp(hash,old) && collect(db,old,n));
     if (!finish(db,rc)) {
+        if (root && n->cap>4096) {
+            allocated-=n->cap;
+            cz_free(n->data);
+            n->data=NULL;
+            n->cap=0;
+        }
         n->root=root;
+        clear_edits(n);
         writes+=n->size;
         n->dirty=false;
         return 0;
@@ -628,14 +800,14 @@ static int open_file(void *fs,const char *path,int flags,void **out)
         strlcpy(n->path,path,sizeof n->path);
         if (root && !trunc && st.size>0 && st.size<=CZGIT_FILE_LIMIT) {
             n->root=root;
-            n->size=st.size;
+            n->size=n->edits.base=st.size;
         } else if (!create && !trunc && (rc=load(n))) {
             release(n);
             cz_free(f);
             return rc;
         }
     }
-    if (create || trunc) { n->root=0; n->size=0; changed(n); }
+    if (create || trunc) { n->root=0; n->size=0; clear_edits(n); changed(n); }
     if (writer) n->writer=true;
     n->refs++;
     f->node=n;
@@ -667,12 +839,8 @@ static ssize_t read_file(void *fh,void *data,size_t size)
     size=CZ_MIN(size,f->node->size-f->pos);
     node_t *n=f->node;
     if (!size) return 0;
-    if (n->root && n->dirty) {
-        size_t end=f->pos+size;
-        size_t a=CZ_MIN(end,CZ_MAX(f->pos,n->first));
-        size_t b=CZ_MAX(a,CZ_MIN(end,n->last));
-        if (fetch(n,f->pos,a,data) || fetch(n,b,end,(u8 *)data+(b-f->pos))) return -CZ_EIO;
-        if (b>a) memcpy((u8 *)data+(a-f->pos),n->data+(a-n->first),b-a);
+    if (n->root && n->edits.count) {
+        if (read_patched(n,f->pos,f->pos+size,data)) return -CZ_EIO;
     } else if (n->root) {
         if (f->pos<n->first || f->pos+size>n->last) {
             if (size>=4096) {
@@ -700,28 +868,16 @@ static ssize_t write_file(void *fh,const void *data,size_t size)
     if (f->flags&CZ_O_APPEND) f->pos=n->size;
     if (!size) return 0;
     if (size>CZGIT_FILE_LIMIT-f->pos) return -CZ_ENOSPC;
-    if (n->root && f->pos+size<=n->size &&
-        (!n->dirty || (f->pos>=n->first && f->pos<=n->last))) {
-        size_t start=n->dirty ? n->first : f->pos;
-        size_t len=f->pos+size-start;
-        int rc=reserve(n,len);
+    if (n->root) {
+        int rc=patch(n,f->pos,data,size);
         if (rc) return rc;
-        memcpy(n->data+(f->pos-start),data,size);
-        n->first=start;
-        n->last=n->dirty ? CZ_MAX(n->last,f->pos+size) : f->pos+size;
-        f->pos+=size;
-        changed(n);
-        return size;
-    }
-    int rc=materialize(n);
-    if (rc) return rc;
-    rc=resize(n,CZ_MAX(n->size,f->pos+size));
-    if (rc) return rc;
-    if (size) {
+    } else {
+        int rc=resize(n,CZ_MAX(n->size,f->pos+size));
+        if (rc) return rc;
         memcpy(n->data+f->pos,data,size);
-        f->pos+=size;
-        changed(n);
     }
+    f->pos+=size;
+    changed(n);
     return size;
 }
 
@@ -751,17 +907,29 @@ static int entry(listing_t *d,const char *path,size_t size,bool dir)
     size_t len=strcspn(path,"/");
     if (!len || len>=sizeof d->entries[0].name) return -CZ_EINVAL;
     if (path[len]) dir=true;
-    unsigned i=0;
-    for (;i<d->count;i++)
-        if (!strncmp(path,d->entries[i].name,len) && !d->entries[i].name[len]) break;
-    if (i==d->cap) {
+    /* Keep the materialized listing sorted. SQL already supplies sorted
+     * paths; open files can be inserted or updated out of order. */
+    char name[sizeof d->entries[0].name];
+    memcpy(name,path,len);
+    name[len]=0;
+    unsigned i=0,hi=d->count;
+    while (i<hi) {
+        unsigned m=i+(hi-i)/2;
+        if (strcmp(d->entries[m].name,name)<0) i=m+1;
+        else hi=m;
+    }
+    bool insert=i==d->count || strcmp(d->entries[i].name,name);
+    if (insert && d->count==d->cap) {
         unsigned cap=d->cap ? d->cap*2 : 8;
         if (cap>8192) return -CZ_ENOMEM;
         void *p=cz_realloc(d->entries,sizeof(*d->entries)*cap);
         if (!p) return -CZ_ENOMEM;
         d->entries=p; d->cap=cap;
     }
-    if (i==d->count) d->count++;
+    if (insert) {
+        memmove(d->entries+i+1,d->entries+i,(d->count-i)*sizeof *d->entries);
+        d->count++;
+    }
     cz_dirent_t *e=d->entries+i;
     memcpy(e->name,path,len);
     e->name[len]=0;
@@ -796,10 +964,12 @@ static int opendir_fs(void *fs,const char *path,void **out)
     sqlite3_stmt *s=NULL;
     size_t prefix=strlen(rel);
     if (db) {
-        if (sqlite3_prepare_v2(db,root ? "SELECT name,0,1 FROM worktrees ORDER BY name" :
+        if (czgit_prepare(db,root ? "SELECT name,0,1 FROM worktrees ORDER BY name" :
+              direct(db) ? SUBTREE "SELECT path,(SELECT n FROM payload p WHERE p.hash=v.hash),hash='' "
+                                    "FROM visible v ORDER BY path" :
               "SELECT path,(SELECT n FROM blob_sizes b WHERE b.hash=w.hash),hash='' "
               "FROM working w WHERE tree=?1 AND (?2='' OR substr(path,1,length(?2)+1)=?2||'/') "
-              "ORDER BY path",-1,&s,NULL)) rc=-CZ_EIO;
+              "ORDER BY path",&s)) rc=-CZ_EIO;
         if (!rc && !root) {
             sqlite3_bind_text(s,1,d->tree,-1,SQLITE_STATIC);
             sqlite3_bind_text(s,2,rel,-1,SQLITE_STATIC);
@@ -811,7 +981,7 @@ static int opendir_fs(void *fs,const char *path,void **out)
             if (!name) { rc=-CZ_EIO; break; }
             rc=entry(d,name+prefix+(prefix!=0),sqlite3_column_int(s,1),sqlite3_column_int(s,2));
         }
-        sqlite3_finalize(s);
+        czgit_done(s);
     }
     size_t len=strlen(path);
     for (node_t *n=nodes;!rc && !root && n;n=n->next)
@@ -866,7 +1036,7 @@ static int edit_path(void *fs,const char *path,bool create)
     sqlite3 *db=store();
     if (begin(db)) return -CZ_EIO;
     char old[65];
-    rc=finish(db,materialize(lookup(path)) || replaced(db,tree,rel,old) || put(db,tree,rel,create ? "" : NULL) || collect(db,old));
+    rc=finish(db,materialize(lookup(path)) || replaced(db,tree,rel,old) || put(db,tree,rel,create ? "" : NULL) || collect(db,old,NULL));
     if (!rc && !create) detach(lookup(path));
     return rc;
 }
@@ -909,7 +1079,7 @@ static int move_file(void *fs,const char *src,const char *dst,bool publish)
        put(db,tree,old,NULL) ||
        czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND path=?2 AND hash IS "
                   "(SELECT cz_head(branch,?2) FROM worktrees WHERE name=?1)",tree,rel);
-    rc=finish(db,rc || collect(db,overwritten));
+    rc=finish(db,rc || collect(db,overwritten,NULL));
     if (!rc) {
         detach(target);
         if (n) strlcpy(n->path,dst,sizeof n->path);
@@ -932,13 +1102,25 @@ static int unmount_fs(void *fs)
     return disconnect();
 }
 
+static int clone_stage(void *dest,void *source)
+{
+    file_t *dst=dest,*src=source;
+    node_t *n=dst->node,*old=src->node;
+    if (!n->temp || n->size || dst->pos || !old->root || old->dirty || old->temp)
+        return -CZ_ENOSYS;
+    n->root=old->root;
+    n->size=n->edits.base=dst->pos=old->size;
+    changed(n);
+    return 0;
+}
+
 static const cz_fs_ops_t ops={
     .name="czgitfs", .open=open_file, .read=read_file, .write=write_file,
     .seek=seek_file, .tell=tell_file, .size=size_file, .truncate=truncate_file,
     .sync=sync_file, .close=close_file, .stat=info, .fstat=stat_file,
     .opendir=opendir_fs, .readdir=readdir_fs, .closedir=closedir_fs,
     .mkdir=mkdir_fs, .unlink=unlink_fs, .rename=rename_fs, .publish=publish_fs,
-    .statfs=statfs_fs, .unmount=unmount_fs
+    .statfs=statfs_fs, .unmount=unmount_fs, .clone_stage=clone_stage
 };
 
 int czgitfs_mount(void)

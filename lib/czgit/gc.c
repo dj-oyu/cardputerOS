@@ -67,6 +67,9 @@ static int stats(sqlite3 *db, char *dest, int capacity, i64 *bytes)
 static int check_blobs(sqlite3 *db, czgit_reply_t *out)
 {
     sqlite3_stmt *s;
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db)) return czgit_check_payloads(db) ? fail(out,"fsck: blob hash or size mismatch") : 0;
+#endif
     if (sqlite3_prepare_v2(db,"SELECT hash,data FROM blobs",-1,&s,NULL)) return -1;
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -101,6 +104,17 @@ static int verify(sqlite3 *db, czgit_reply_t *out, bool full)
 #ifdef CZ_CZGITFS
     if (czgit_packed(db) && czgit_storage_check(db)) return fail(out,"fsck: broken persistent tree");
 #endif
+    /* Packed stores verify every edge and snapshot once above. Expanding
+     * every file in every historical revision repeats that work. */
+#ifdef CZ_CZGITFS
+    if (!czgit_packed(db))
+#endif
+    {
+        i64 bad;
+        if (number(db,"SELECT EXISTS(SELECT 1 FROM files WHERE rev IS NULL OR rev NOT IN (SELECT id FROM revisions) "
+                      "OR path IS NULL OR path='' OR hash IS NULL OR NOT EXISTS(SELECT 1 FROM blobs WHERE blobs.hash=files.hash))",
+                   &bad) || bad) return fail(out,"fsck: missing revision or blob");
+    }
     /* Every parent must be older, so cycles are impossible. Local IDs
      * encode different inputs across versions; verify format and links. */
     static const struct { const char *query, *error; } checks[]={
@@ -118,9 +132,6 @@ static int verify(sqlite3 *db, czgit_reply_t *out, bool full)
         {"SELECT EXISTS(SELECT 1 FROM tags WHERE rev NOT IN (SELECT id FROM revisions))","broken tag"},
         {"SELECT EXISTS(SELECT 1 FROM hunt WHERE start NOT IN (SELECT id FROM revisions) OR "
          "good NOT IN (SELECT id FROM revisions) OR bad NOT IN (SELECT id FROM revisions))","broken bisect"},
-        {"SELECT EXISTS(SELECT 1 FROM files WHERE rev IS NULL OR rev NOT IN (SELECT id FROM revisions) "
-         "OR path IS NULL OR path='' OR hash IS NULL OR NOT EXISTS(SELECT 1 FROM blobs WHERE blobs.hash=files.hash))",
-         "missing revision or blob"},
         {"SELECT EXISTS(SELECT 1 FROM staged WHERE branch IS NULL OR branch NOT IN (SELECT name FROM tips) "
          "OR path IS NULL OR path='' OR (hash IS NOT NULL AND NOT EXISTS(SELECT 1 FROM blobs WHERE blobs.hash=staged.hash)))","broken index"},
         {"SELECT EXISTS(SELECT 1 FROM saves WHERE sid NOT IN (SELECT id FROM shelves)) "
@@ -182,8 +193,24 @@ static int plan(sqlite3 *db, bool now, bool preview, czgit_reply_t *out)
                          clock<CLOCK_MIN ? -1 : clock-GRACE,NULL)) return -1;
     if (run(db,"CREATE TEMP TABLE dead(id INTEGER PRIMARY KEY);"
                "INSERT INTO dead SELECT id FROM revisions WHERE id NOT IN live;"
-               "CREATE TEMP TABLE trash(hash TEXT PRIMARY KEY);"
-               "INSERT INTO trash SELECT hash FROM blobs WHERE hash NOT IN "
+               "CREATE TEMP TABLE trash(hash TEXT PRIMARY KEY)")) return -1;
+    const char *sizes="SELECT coalesce(sum(length(data)),0) FROM blobs WHERE hash IN trash";
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db)) {
+        /* Materialize reachable directories once, shared across all roots.
+         * Reuse the mark set in both dry-run accounting and sweep. */
+        if (run(db,"CREATE TEMP TABLE marked(id INTEGER PRIMARY KEY);"
+                   "WITH RECURSIVE walk(id) AS (SELECT dir FROM snapshots WHERE rev IN live UNION "
+                   "SELECT child FROM walk w JOIN edges ON dir=w.id WHERE child IS NOT NULL) "
+                   "INSERT INTO marked SELECT id FROM walk;"
+                   "INSERT INTO trash SELECT hash FROM payload WHERE id NOT IN "
+                   "(SELECT obj FROM edges WHERE dir IN marked AND obj IS NOT NULL) "
+                   "AND hash NOT IN (SELECT hash FROM held UNION ALL SELECT hash FROM staged "
+                   "WHERE hash IS NOT NULL UNION ALL SELECT hash FROM overlay WHERE hash<>'')")) return -1;
+        sizes="SELECT coalesce(sum(n),0) FROM payload WHERE hash IN trash";
+    } else
+#endif
+    if (run(db,"INSERT INTO trash SELECT hash FROM blobs WHERE hash NOT IN "
                "(SELECT hash FROM files WHERE rev IN live UNION SELECT hash FROM held UNION SELECT hash FROM staged WHERE hash IS NOT NULL"
 #ifdef CZ_CZGITFS
                " UNION SELECT hash FROM overlay WHERE hash<>''"
@@ -193,7 +220,7 @@ static int plan(sqlite3 *db, bool now, bool preview, czgit_reply_t *out)
     i64 commits, blobs, bytes, protected;
     if (number(db,"SELECT count(*) FROM dead",&commits) ||
         number(db,"SELECT count(*) FROM trash",&blobs) ||
-        number(db,"SELECT coalesce(sum(length(data)),0) FROM blobs WHERE hash IN trash",&bytes) ||
+        number(db,sizes,&bytes) ||
         number(db,"SELECT count(*) FROM roots WHERE id IN live",&protected)) return -1;
     sqlite3_snprintf(sizeof out->text,out->text,
         "%s commits=%lld blobs=%lld payload=%lld bytes\nprotected_tips=%lld grace_days=%d",
@@ -201,13 +228,14 @@ static int plan(sqlite3 *db, bool now, bool preview, czgit_reply_t *out)
     if (preview) return 0;
 #ifdef CZ_CZGITFS
     if (czgit_packed(db)) {
-        if (run(db,"DELETE FROM snapshots WHERE rev IN dead") || czgit_prune_dirs(db)) return -1;
+        if (run(db,"DELETE FROM snapshots WHERE rev IN dead;"
+                   "DELETE FROM edges WHERE dir NOT IN marked;DELETE FROM dirs WHERE id NOT IN marked;"
+                   "DELETE FROM payload WHERE hash IN trash")) return -1;
     } else
 #endif
-    if (run(db,"DELETE FROM files WHERE rev IN dead")) return -1;
+    if (run(db,"DELETE FROM files WHERE rev IN dead;DELETE FROM blobs WHERE hash IN trash")) return -1;
     return run(db,
                   "DELETE FROM merges WHERE id IN dead;DELETE FROM revisions WHERE id IN dead;"
-                  "DELETE FROM blobs WHERE hash IN trash;"
                   "DELETE FROM gc_age WHERE id NOT IN (SELECT id FROM roots) OR id IN dead;"
                   "INSERT OR REPLACE INTO gc_age SELECT id,since FROM roots WHERE id NOT IN dead");
 }

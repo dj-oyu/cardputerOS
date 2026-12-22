@@ -138,14 +138,20 @@ int czgit_filter(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (run_path(db,"DELETE FROM staged WHERE " MATCH,path) ||
             run_path(db,"DELETE FROM saves WHERE " MATCH,path) ||
             sqlite3_exec(db,"DELETE FROM shelves WHERE id NOT IN (SELECT sid FROM saves)",NULL,NULL,NULL) ||
+#ifdef CZ_CZGITFS
+            (czgit_packed(db) ? czgit_collect_candidates(db,"SELECT hash FROM removed") :
+#endif
             sqlite3_exec(db,"DELETE FROM blobs WHERE hash IN removed AND "
                             "NOT EXISTS(SELECT 1 FROM files WHERE files.hash=blobs.hash) AND "
 #ifdef CZ_CZGITFS
                             "NOT EXISTS(SELECT 1 FROM overlay WHERE hash=blobs.hash) AND "
 #endif
                             "NOT EXISTS(SELECT 1 FROM held WHERE hash=blobs.hash) AND "
-                            "NOT EXISTS(SELECT 1 FROM staged WHERE staged.hash=blobs.hash);"
-                            "UPDATE tips SET summary='',checks='' WHERE rev IN affected",NULL,NULL,NULL) ||
+                            "NOT EXISTS(SELECT 1 FROM staged WHERE staged.hash=blobs.hash)",NULL,NULL,NULL)
+#ifdef CZ_CZGITFS
+            )
+#endif
+            || sqlite3_exec(db,"UPDATE tips SET summary='',checks='' WHERE rev IN affected",NULL,NULL,NULL) ||
             rewrite(db)) goto fail;
     }
     if (sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)) goto fail;
