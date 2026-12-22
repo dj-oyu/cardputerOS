@@ -1,4 +1,4 @@
-# czgitfs 実験版 0.16-vfs と設計目標
+# czgitfs 実験版 0.17-vfs と設計目標
 
 ## 現在使える範囲
 
@@ -358,6 +358,65 @@ python3 tests/integration/czgitfs.py -B build/gitfs-fast --flat-db build/gitfs-c
 先行試作は共通部分を比較して固定長に分割する。端末版とは分割方法と測定範囲が異なる。
 
 以下の仕様案は未実装の目標と合格条件を含む。
+
+## エージェントから使うCLI
+
+対応するカーネルとアプリをセットで更新する。旧カーネルが拡張に対応していない場合、アプリは拡張オプションの要求を送信する前に停止する。旧版で --amend が通常の commit として扱われるのを防ぐ。
+
+```sh
+cd /wt/agent
+czgit rev-parse --show-toplevel
+czgit rev-parse --abbrev-ref HEAD
+czgit rev-parse --verify HEAD
+czgit status --porcelain=v2
+czgit diff --name-only
+czgit add app.py
+czgit diff --cached --stat
+czgit commit -m update
+czgit diff --stat HEAD~1 HEAD
+czgit log --format=%h:%s --grep=update -n 3
+```
+
+- status は通常ファイルの変更を `1 XY N... mH mI mW hH hI path`、未追跡を `? path` として出す。XY はステージと作業中の状態を表す。hH と hI は czgit 内の内容ID。空白を含むパスは残り全体を読む。改行区切りのみ。リネーム推定、Gitの未マージレコード、サブモジュール、-z には対応していない。競合の確認は czgit resolve を使う。
+- rev-parse は作業ツリー内で1件を指定する。HEAD、HEAD~N、ブランチ、タグ、一意なID接頭辞に対応し、--short は先頭10桁を表示する。端末内IDはPCのGit IDと異なる。
+- diff は作業中、--cached（--staged）、2リビジョンに対応。--name-only はVFSで本文の復元を省く。--stat は前後の共通行を除外して最長共通部分列を求める。片側16,384行、比較4,194,304セルを超える場合やメモリ不足の場合は、中央部分の行数で概算し、その旨を合計の前に表示する。通常のパッチは従来の1ファイル1ハンク。
+- 引数なしの log は全体の時系列。オプション付きは作業中のHEADか指定した1件から両親をたどる。--grep=文字列 はコミットメッセージの部分一致。--format= の指定子は %H、%h、%s、%B、%n、%%。--oneline と -n 件数も使える。
+- `czgit commit --amend --no-edit` はメッセージを再利用し、`czgit commit --amend -m MSG` は再指定する。ステージ外の変更を残し、指定したブランチだけを動かす。旧版はreflogから参照できる。ルートは固定。メッセージ再利用は511バイト以内。
+
+## PCのGitと往復する
+
+PC上の Git がリモートとの認証・転送を担当する。端末では新しい試験用SDに1本の履歴を持ち込み、編集後のブランチをbundleとして戻す。以下の repo はPCのローカルリポジトリ、transfer は新規ディレクトリ。
+
+```sh
+git -C repo fetch origin main
+python3 tools/czgit_sync.py prepare repo transfer FETCH_HEAD
+```
+
+完全なbundleから始める場合は `python3 tools/czgit_sync.py prepare input.bundle transfer main` も使える。PCには元の履歴と transfer/anchors.json を残す。元のコミットごとに端末で再出力されるIDを計算し、対応付ける。端末へは transfer/czvfs.db だけをコピーする。**停止中で /sd/czvfs.db とその副ファイルが存在しない環境に限る。既存DBへの追記や置換は行わない。** 起動後に init は不要。
+
+```sh
+czgit checkout main agent
+cd /wt/agent
+# 編集・テスト・コミット後
+czgit fsck
+czgit bundle create /sd/out.bundle --all
+```
+
+out.bundle をPCへ戻し、元のリポジトリに未使用のブランチ名で取り込む。
+
+```sh
+python3 tools/czgit_sync.py receive repo transfer out.bundle review/cz --source main
+git -C repo log --oneline main..review/cz
+git -C repo diff --stat main review/cz
+```
+
+受信は隔離した一時Gitリポジトリでbundleを検証する。PC上の既知の履歴を再利用し、新しいコミットだけをPCのオブジェクト形式に変換する。既存ブランチは上書きしない。リモートへの公開は通常の Git で別途行う。対応表は信頼できるPC側のものを使う。
+
+### 制限と試験
+
+- SHA-1 / SHA-256、単一ルート、親2つまで、通常ファイル（100644、各256 KiB以内）、UTF-8を対象にする。実行ビット、リンク、サブモジュール、浅い履歴は非対応。異なるコミットが端末の著者・時刻精度で同じIDになる場合は準備を中止する。新規コミットは端末の著者名と分単位の時刻を使う。
+- 持ち込みは互換用のフラットDB形式。全版のファイル一覧を保持するため小規模な開発リポジトリ向け。新規作成した永続木の実機ベンチとは性能条件が異なる。端末単体でのネットワーク同期は未実装。
+- `python3 tests/integration/czgit_sync.py -B build/gitfs-check --format sha1` と `--format sha256` でローカルの試験用リモート、bundle入力、QEMUでの編集・Python実行・マージのamend、PCの別ブランチへの復元、Git fsck、リモートへのpushを検証する。ホスト側でブランチやネットワーク設定を用意する必要はない。
 
 ## 1. 利用者との約束
 

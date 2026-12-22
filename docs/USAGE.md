@@ -78,6 +78,9 @@ czgit.app. Run `czgit init`, then `czgit checkout main perf` and edit files
 under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
 uses a separate database. It supports replay, stash, history filtering and GC.
 Filtering preserves checked-out files as untracked content in the database.
+Use `czgit status --porcelain=v2`, `czgit diff --name-only`, `czgit diff --cached --stat`
+and `czgit rev-parse HEAD` for scripts. See [the CLI and PC transfer guide](modules/czgitfs.md#エージェントから使うcli)
+for supported fields, amend, and round trips via `tools/czgit_sync.py`.
 
 ## Shared SKK input
 
