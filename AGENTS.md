@@ -22,7 +22,8 @@ It runs in two places, and `cz_platform()` tells them apart:
   * WiFi WPA2/WPA3 with DHCP/SNTP and mDNS, the SSH server with SFTP/scp, TLS (HTTPS downloads), and BT
     on/scan/pairing and A2DP earbuds (one model) with reconnecting and the volume link, with WiFi connected;
   * the panic restart (watchdog) and boot entropy from the firmware DTB;
-  * the USB serial console, USB and SSH updates (tryboot), `pkg` from a test index, and Python;
+  * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
+    `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
   * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate);
@@ -30,7 +31,6 @@ It runs in two places, and `cz_platform()` tells them apart:
 
   The following have not:
   * the USB drive (mass storage) mode;
-  * an online update from a real GitHub release (none published yet);
   * USB keyboards (emulator only so far);
   * the buttons and volume keys of Bluetooth headphones (AVRCP; emulator only so far);
   * the compass while tilted, and the camera outdoors or under other lamps;
