@@ -11,21 +11,26 @@
  * (and flushes) when a displayed value changed.
  */
 #include "ui_priv.h"
+#include <cz/appmod.h>
 #include <cz/gfx.h>
 #include <cz/hal.h>
 #include <string.h>
 
 /* ======================================================================
- * app registry (linker section .cz_app.*)
+ * app registry (linker section .cz_app.*, then the user apps on the card)
  * ====================================================================== */
 extern const cz_app_t __app_start[], __app_end[];
 
-int cz_app_count(void) { return (int)(__app_end - __app_start); }
+static int builtin_count(void) { return (int)(__app_end - __app_start); }
+
+int cz_app_count(void) { return builtin_count() + cz_appmod_count(); }
 
 const cz_app_t *cz_app_get(int index)
 {
-    if (index < 0 || index >= cz_app_count())
+    if (index < 0)
         return NULL;
+    if (index >= builtin_count())
+        return cz_appmod_get(index - builtin_count());
     return &__app_start[index];
 }
 
@@ -33,7 +38,8 @@ const cz_app_t *cz_app_find(const char *id)
 {
     if (!id)
         return NULL;
-    for (const cz_app_t *a = __app_start; a < __app_end; a++)
+    const cz_app_t *a;
+    for (int i = 0; (a = cz_app_get(i)); i++)
         if (a->id && strcmp(a->id, id) == 0)
             return a;
     return NULL;
@@ -273,7 +279,15 @@ static void app_entry(void *arg)
     app_ctx_t *c = arg;
     c->thread = cz_thread_self();
     CZ_LOGI(UI_TAG, "app %s started", c->app->id);
-    c->app->main(c->arg);
+    if (c->app->flags & CZ_APP_F_EXTERNAL) {
+        char err[96] = "";
+        if (cz_appmod_run(c->app, c->arg, err, sizeof(err)) < 0) {
+            CZ_LOGE(UI_TAG, "app %s: %s", c->app->id, err);
+            cz_ui_message("Cannot start the app", err);
+        }
+    } else {
+        c->app->main(c->arg);
+    }
     cz_timer_stop(&c->tick_timer);
     c->running = false;
     CZ_LOGI(UI_TAG, "app %s exited", c->app->id);

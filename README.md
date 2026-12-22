@@ -40,6 +40,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 |---|---|---|
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, System | ✅ |
+| User apps | Apps that are not part of the OS are single files in `apps/` on the SD card (Bambuddy, V3D 3D Bench). Install, replace and remove them without updating the kernel: copy the file or `czterm.py install` | not checked yet |
 | Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
 | H.264 video | `h264 bench|play|info`: Annex-B decodes on the VideoCore to I420, the CPU converts it to RGB565 (BT.601) with letterbox or crop-to-fill. About 26 fps at 320x176 | ✅ 60 frames decoded, ~26 fps bench |
 | Hardware 3D (V3D) | GPU triangle rendering on the VideoCore's V3D: tile binning, 12 QPUs, hardware Z-buffer. `v3d info tri gltest dump`, and a TinyGL front end (`glBegin`/`glEnd`, matrices, lighting) that rasterises on the GPU | ✅ 12-QPU chip renders triangle and cube on hardware |
@@ -139,6 +140,7 @@ python3 tools/czterm.py ports                          # find the Cardputer Zero
 python3 tools/czterm.py run 'version'                  # a command's output and exit status
 python3 tools/czterm.py shell                          # interactive shell (Ctrl+] quits)
 python3 tools/czterm.py update build/default/kernel8.img   # update with a trial boot and wait until it is final
+python3 tools/czterm.py install build/default/apps/*.app   # install user apps, no kernel update
 python3 tools/czterm.py logs build/hwlogs/run1         # copy /sd/system/logs to the PC
 ```
 
@@ -207,6 +209,7 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design (threads, memory, HAL, emulator) |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | Hardware (pins, devices) |
 | [docs/modules/](docs/modules/) | One document per module (API, tests, hardware notes) |
+| [docs/modules/appmod.md](docs/modules/appmod.md) | Writing and installing user apps |
 | [AGENTS.md](AGENTS.md) | Guide for AI agents (rules, build, tests, working on the device) |
 
 ## Tests

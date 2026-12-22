@@ -31,6 +31,12 @@ The build directory remembers its `-D` flags: building the same directory with d
 rebuilds everything automatically (no `make clean` needed), but it is faster to keep one directory per
 flag set (`make selftest` uses `<BUILD>-selftest`).
 
+## User apps
+
+`tools/build.py` also builds the apps in `userapps/` into `build/<dir>/apps/*.app` (`--no-apps` skips
+them). They are not in the kernel but on the SD card. `python3 tools/buildapp.py -B build/<dir> DIR` builds
+a single one: see [modules/appmod.md](modules/appmod.md).
+
 ## SD card images
 
 ```sh
@@ -42,7 +48,7 @@ python3 tools/mkimage.py --release -B build/me --size 512M
 ```
 
 `make run`, `make console` and `make emu` create `sd.img` when it is missing and otherwise only
-replace its `kernel8.img` (`mkimage.py --emu --keep`), so files and settings you changed on the
+replace its `kernel8.img` and the built user apps (`mkimage.py --emu --keep`), so files and settings you changed on the
 emulated card survive rebuilds. `make image` always writes a fresh card.
 
 Card contents and layout: see [docs/modules/image.md](modules/image.md). Firmware settings:

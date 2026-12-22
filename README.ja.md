@@ -40,6 +40,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 |---|---|---|
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
+| ユーザーアプリ | OS 本体に含まれないアプリは SD カードの `apps/` に置く 1 個のファイルです（Bambuddy、V3D 3D Bench）。カーネルを更新せずに追加・差し替え・削除できます（ファイルをコピーするか `czterm.py install`） | 未確認 |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
@@ -135,6 +136,7 @@ python3 tools/czterm.py ports                          # Cardputer Zero のポ�
 python3 tools/czterm.py run 'version'                  # コマンドの出力と終了コード
 python3 tools/czterm.py shell                          # 対話シェル（Ctrl+] で終了）
 python3 tools/czterm.py update build/default/kernel8.img   # 試し起動つきで更新し、確定まで待つ
+python3 tools/czterm.py install build/default/apps/*.app   # ユーザーアプリを入れる（カーネルの更新は不要）
 python3 tools/czterm.py logs build/hwlogs/run1         # /sd/system/logs を PC にコピー
 ```
 
@@ -193,6 +195,7 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 設計（スレッド、メモリ、HAL、エミュレータ） |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | ハードウェア（ピン、デバイス） |
 | [docs/modules/](docs/modules/) | 各モジュールの詳細（API、テスト、実機の注意点） |
+| [docs/modules/appmod.md](docs/modules/appmod.md) | ユーザーアプリの作り方と入れ方（英語） |
 | [AGENTS.md](AGENTS.md) | AI エージェント向けのガイド（ルール、ビルド、テスト、実機での作業） |
 
 ## テスト

@@ -16,6 +16,7 @@ Windows needs pyserial (`pip install pyserial`) and has no `shell`.  Emulator: r
   python3 tools/czterm.py update build/default/kernel8.img
         # .czu -> card -> `update apply` -> trial boot -> waits for the new
         # build to answer and to commit (falls back to the old one by itself)
+  python3 tools/czterm.py install build/default/apps/*.app   # user apps, no kernel update
   python3 tools/czterm.py wait | shell | ports
   python3 tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d
         # many commands over one connection, with @shot / @expect / @status
@@ -439,6 +440,18 @@ def cmd_update(a):
     return 0
 
 
+def cmd_install(a):
+    p = connect(a)
+    for f in a.files:
+        p.put(f, "/sd/app-upload.tmp")
+        st, out = p.run("app install /sd/app-upload.tmp", a.timeout)
+        p.run("rm -f /sd/app-upload.tmp")
+        print(f"{f}: {out.strip()}")
+        if st:
+            return 1
+    return 0
+
+
 def save_shot(p, out, timeout, scale=2):
     w, h, pix, bmp = fetch_screenshot(p, timeout)
     d = os.path.dirname(out)
@@ -535,6 +548,8 @@ def main(argv=None):
     pu.add_argument("remote")
     u = sub.add_parser("update", help="install a kernel8.img / .czu with a trial boot and wait for it")
     u.add_argument("file")
+    ins = sub.add_parser("install", help="install user apps (.app, tools/buildapp.py) on the SD card")
+    ins.add_argument("files", nargs="+")
     sh = sub.add_parser("shot", help="screenshot of the device's display (.png, or .bmp as stored)")
     sh.add_argument("out")
     sh.add_argument("--scale", type=int, default=2, help="PNG scale factor (default 2, like czrun)")
@@ -551,6 +566,8 @@ def main(argv=None):
             return 0
         if a.cmd == "update":
             return cmd_update(a)
+        if a.cmd == "install":
+            return cmd_install(a)
         if a.cmd == "batch":
             lines = list(a.lines)
             if a.file:

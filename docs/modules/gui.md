@@ -78,6 +78,9 @@ Rules: draw only from your app thread. Return from `main()` promptly on QUIT (3 
 Ticks and flushes stop while the display is off. You get REDRAW on wake. Widgets ignore
 RELEASE events and modifier keys.
 
+An app does not have to be in the kernel: the same code can be a user app on the SD card, see
+[appmod.md](appmod.md).
+
 ## Tests
 
 ```sh

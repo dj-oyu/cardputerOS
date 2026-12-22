@@ -50,6 +50,20 @@ type a letter to jump to the next entry starting with it.
 The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
 for the power-off / reboot dialog.
 
+### User apps
+
+Apps that are not part of the OS are files in `apps/` on the SD card, for example `bambuddy.app` and
+`v3dbench.app`. To install one, use any of these; no OS update or restart is needed:
+
+* copy the `.app` file into `apps/` (USB drive or card reader) and go back to the launcher;
+* from a computer with the USB console: `python3 tools/czterm.py install my.app`;
+* in the shell: `app install /sd/my.app`.
+
+`app list` shows the installed apps and their versions, `app info ID` the details, and `app remove ID`
+deletes one (or delete the file). An OS update leaves the apps alone. If an app says that it needs
+another CardputerOS version, install a newer build of the app or of the OS. Apps have full control of the
+device: install only those you trust. Writing one: [modules/appmod.md](modules/appmod.md).
+
 ## Shell (serial console, Terminal app, SSH)
 
 The same command shell is available on the serial console (115200 8N1 on GPIO14/15, or the QEMU
@@ -70,6 +84,7 @@ Most useful commands (all of them: `help`):
 | USB host, wired LAN | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`) |
 | System | `version`, `uname -a`, `uptime`, `free`, `ps` (`ps -p`: processes), `top`, `dmesg`, `hwinfo`, `vchiq [status|init|peek|open FOURCC]` (VideoCore channel), `mmal [version|probe|try NAME|pair A B FLAGS|post NAME DIR IDX|act NAME DIR IDX VERB|dbgact|dbgtun|svc HEX|req VER MIN|status|close]` (MMAL control plane over VCHIQ - the isp is not registered in the current firmware build and GPU tunnels are not answered there, so `probe` reports exactly what happened and exits non-zero until they work), `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>`, `reboot`, `poweroff` |
 | Background jobs | `cmd &` (runs in the background, prints `[N] PID`), `jobs`, `kill [-INT\|-TERM\|-KILL] PID\|%N`, `wait [PID\|%N]`, `logs PID\|%N` (the job's output, last 16 KiB) |
+| Apps | `app list`, `app <id>`, `app home`, `app install FILE`, `app remove ID`, `app info ID`, `app rescan` |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, `cmd &`, `> file`, `>> file`, `NAME=value`, `$NAME`, `$?`, quotes,
@@ -260,7 +275,7 @@ v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
-v3dbench run            # the 5-scene benchmark (also the "V3D 3D Bench" app)
+v3dbench run            # the 5-scene benchmark (from the user app "V3D 3D Bench", as all v3dbench commands)
 v3dbench scene 5 40     # one frame of scene 5 at angle 40 on the screen
 v3dbench heavy 8 2 6 8  # scene 6 load: spheres, samples/pixel, bounces, fog steps
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`

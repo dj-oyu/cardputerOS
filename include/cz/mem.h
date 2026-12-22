@@ -52,3 +52,5 @@ void  cz_dma_free(void *p);
 void cz_dcache_clean(const void *addr, size_t len);       /* write back      */
 void cz_dcache_invalidate(void *addr, size_t len);        /* discard         */
 void cz_dcache_clean_invalidate(const void *addr, size_t len);
+/* After writing code to memory, before running it (on any core). */
+void cz_icache_sync(const void *addr, size_t len);

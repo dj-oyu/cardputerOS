@@ -22,6 +22,7 @@ Card layout (identical for both):
   /firmware/brcm/      WiFi + Bluetooth blobs         /firmware/licenses/
   /system/settings.ini (config/settings.ini + --set overrides)
   /system/version.txt  /system/ssh/authorized_keys (only with --authorized-keys)
+  /apps/               user apps: <build-dir>/apps/*.app (tools/buildapp.py)
   /music/              CC0 test tracks (tools/gen_music.py)
 
 Blobs come from tools/fetch_firmware.py (downloaded into tools/cache/, never committed).
@@ -34,7 +35,7 @@ Other options:
   --no-music / --no-firmware / --extra SRC=DEST (copy a host file or dir to the card)
   -o FILE              output image path (--emu)
   --keep               --emu: if the image exists only replace /kernel8.img (slot A) and reset
-                       /os.txt to slot A (keeps files and settings stored on the emulated card);
+                       /os.txt to slot A, and update the apps in /apps (keeps files and settings stored on the emulated card);
                        create it otherwise
 --release also writes cardputeros-<ver>-update.czu (tools/mkupdate.py) for USB updates.
 
@@ -157,6 +158,11 @@ def copy(src, dst):
     shutil.copy2(src, dst)
 
 
+def built_apps(build_dir):
+    d = os.path.join(build_dir, "apps")
+    return [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".app")] if os.path.isdir(d) else []
+
+
 def stage(root, kernel, args, firmware_required):
     """Assemble the card contents in directory `root`. Returns a list of warnings."""
     warnings = []
@@ -200,6 +206,9 @@ def stage(root, kernel, args, firmware_required):
                 f"kernel8.img build id: {kernel_build_id(kernel) or 'none'}\n")
     if args.authorized_keys:
         copy(args.authorized_keys, os.path.join(root, "system", "ssh", "authorized_keys"))
+
+    for app in built_apps(args.build_dir):
+        copy(app, os.path.join(root, "apps", os.path.basename(app)))
 
     if not args.no_music:
         tracks = gen_music.generate(quiet=not args.verbose)
@@ -326,6 +335,10 @@ def main():
         out = args.output or os.path.join(args.build_dir, "sd.img")
         if args.keep and os.path.exists(out):
             run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", kernel, "::/kernel8.img"])
+            for app in built_apps(args.build_dir):
+                if sd_list(out, "/apps") is None:
+                    run(["mmd", "-i", _spec(out), "::/apps"])
+                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", app, "::/apps/" + os.path.basename(app)])
             sd_write(out, "/os.txt", os_txt("A"))      # boot the new kernel (slot A)
             print(f"OK {out} (kept; kernel8.img = slot A updated, os.txt -> slot A)")
             return 0

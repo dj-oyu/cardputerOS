@@ -41,6 +41,9 @@ rebuilt needlessly) and prints, as the LAST line of stdout, a JSON object
  "include": [extra -I directories]}.  A non-zero exit fails the module.
 lib/python uses it for MicroPython's generated headers (tools/mpy_genhdr.py).
 
+After the kernel, the user apps (userapps/*/app.json) are built into
+build/<variant>/apps/*.app (tools/buildapp.py).  They are not part of the kernel.
+
 Usage:
   python3 tools/build.py                 # build default variant (build/default)
   python3 tools/build.py -B build/me     # private build dir (use one per agent!)
@@ -66,6 +69,7 @@ CROSS = os.environ.get("CROSS", "aarch64-elf-")
 CC = CROSS + "gcc"
 CXX = os.environ.get("CXX", CROSS + "g++")
 AR = CROSS + "ar"
+LD = CROSS + "ld"
 OBJCOPY = CROSS + "objcopy"
 SIZE = CROSS + "size"
 NM = CROSS + "nm"
@@ -271,6 +275,7 @@ def main():
     ap.add_argument("--skip", default="", help="comma separated module dirs to leave out of the link")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--no-apps", action="store_true", help="do not build userapps/ (tools/buildapp.py)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
     args = ap.parse_args()
@@ -413,6 +418,15 @@ def main():
         print("\nFAILED MODULES: " + ", ".join(m.rel for m in failed_mods)
               + "  (previous archives, if any, were linked instead)")
 
+    # the symbols user apps on the SD card may use (tools/appsdk.py)
+    import appsdk
+    import buildapp
+    try:
+        linked_objs = [appsdk.kernel_exports(bdir, incs + extra_d, linked)]
+    except appsdk.AppError as e:
+        print(f"APP EXPORTS FAILED: {e}")
+        return 2
+
     # link
     elf = os.path.join(bdir, "kernel8.elf")
     img = os.path.join(bdir, "kernel8.img")
@@ -423,7 +437,7 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
-    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf, "-Wl,--whole-archive"] + linked + \
+    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ["-Wl,--whole-archive"] + linked + \
           ["-Wl,--no-whole-archive", libgcc()]
     r = sh(cmd)
     if r.returncode != 0:
@@ -446,6 +460,9 @@ def main():
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
+    if not args.no_apps and buildapp.build_all(appsdk.user_apps(), bdir, args.jobs):
+        print("USER APPS FAILED (the kernel itself is built)")
+        return 1 if args.strict else 0
     return 0
 
 

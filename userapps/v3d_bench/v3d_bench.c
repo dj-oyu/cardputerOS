@@ -1,4 +1,4 @@
-/* apps/v3d_bench/v3d_bench.c — VideoCore IV V3D + TinyGL Option A 3D Test & Benchmark App.
+/* userapps/v3d_bench/v3d_bench.c — VideoCore IV V3D + TinyGL Option A 3D Test & Benchmark App.
  *
  * Scenes 1..4 rasterize 3D geometry on the BCM2710A1 VideoCore IV V3D hardware
  * (12 QPUs) through the TinyGL Option A OpenGL 1.x frontend; Scene 5 runs a

@@ -216,3 +216,9 @@ void cz_dcache_clean_invalidate(const void *addr, size_t len)
         __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
     __asm__ volatile("dsb sy" ::: "memory");
 }
+
+void cz_icache_sync(const void *addr, size_t len)
+{
+    cz_dcache_clean(addr, len);
+    __asm__ volatile("ic ialluis\n dsb ish\n isb" ::: "memory");
+}

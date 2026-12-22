@@ -40,8 +40,9 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
 | `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
 | `gui/` | `gfx` (frame buffer, fonts, shapes) · `ui` (app framework, status bar, widgets, input routing) · `term` (VT100) |
-| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `video` (H.264 session: NAL/AU split, MMAL decode, I420->RGB565 including the NEON row, `h264` command), `heavy` (CPU workloads for scheduler work) |
+| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `video` (H.264 session: NAL/AU split, MMAL decode, I420->RGB565 including the NEON row, `h264` command), `heavy` (CPU workloads for scheduler work), `appmod` (loads user apps from `/sd/apps`) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, about (= "System"; also holds `appkit`, the shared app helpers) |
+| `userapps/` | apps on the SD card, not in the kernel: bambuddy, v3d_bench (`app.json` instead of `module.json`); `examples/hello` is the template |
 | `include/cz/` | public headers: the contracts between modules |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators |
 | `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, … |
@@ -113,6 +114,11 @@ python3 tools/mkimage.py --emu -B build/<task> --keep # replace only kernel8.img
   New `.c` files in an existing module are picked up automatically.
 * **Toolchain.** `aarch64-elf-gcc` with `-nostdinc`: there is no newlib, no POSIX threads and no BSD
   sockets beyond `include/cz/net.h`.
+
+* **User apps.** A new app that is not part of the system goes into `userapps/`, not `apps/`: it ships as
+  `/sd/apps/<id>.app` and needs no kernel update ([docs/modules/appmod.md](docs/modules/appmod.md)).
+  `build.py` builds them too; `tools/buildapp.py -B build/<task> DIR` builds one.
+  `tools/czterm.py install FILE.app` puts it on the device.
 
 ## Test
 
@@ -194,7 +200,8 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
 * **Style.** C11 (gnu11), 4-space indent. Public symbols take the `cz_` prefix; everything else is
   `static`.
 * **Headers.** Public APIs live in `include/cz/<module>*.h`. Change existing headers additively; never
-  break a signature other modules use.
+  break a signature other modules use. Installed user apps are bound to these headers: an incompatible
+  change (also a struct that grows) needs a new `CZ_APP_ABI`; `services/appmod/abi.c` catches the usual ones.
 * **Errors and logs.** Return `-CZ_E*` (`include/cz/types.h`). Log with `CZ_LOGI/W/E/D("tag", ...)`.
 * **Cooperative threads.** A thread runs until it blocks or calls `cz_yield()`.
   * Wait with `cz_sleep_ms`, wait queues, semaphores or `cz_timer_*`.
