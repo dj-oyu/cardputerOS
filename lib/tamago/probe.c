@@ -501,7 +501,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     }
 #endif
     cz_file_t *f;
-#ifdef CZ_SELFTEST_TSGO
+#ifdef CZ_SELFTEST_TSGO_CHECK
+    const char *hw_image = "/sd/g6probe/probe.bin";
+#elif defined(CZ_SELFTEST_TSGO)
     const char *hw_image = "/sd/g4probe/probe.bin";
 #else
     const char *hw_image = "/sd/go-time.bin";

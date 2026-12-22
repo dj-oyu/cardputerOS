@@ -9,7 +9,8 @@ The compiler must be explicitly installed and approved for host use.
 The integration tests run in QEMU. Hardware accepts `goprobe worker`
 with both `CZ_SELFTEST_TAMAGO` and `CZ_POOL_RESIDENT` enabled. Without
 G4 the hardware image is `/sd/go-time.bin`. With G4 and G5, worker, parse and
-bind use `/sd/g4probe/probe.bin`. QEMU always uses `/sd/probe.bin`.
+bind use `/sd/g4probe/probe.bin`. A G6 build uses `/sd/g6probe/probe.bin`
+for all modes, leaving the previous payload available for rollback. QEMU always uses `/sd/probe.bin`.
 Cancellation tests and execution on core 0 remain emulator-only.
 
 From the repository root with the normal QEMU build prerequisites installed:
@@ -202,6 +203,14 @@ This is a measurement baseline. Global diagnostics (including missing built-in
 types) are counted separately. In this mode the exit code reflects input
 diagnostics only. The integration test checks TS2322 in both modes and the
 availability of Math only with the library.
+
+For hardware, export the same inputs with
+`python3 tests/integration/tsgo_check.py -B build/go-g6 --export-fixtures`.
+Install the matching kernel and place the contents of `g6-inputs/`,
+`gen/lib_tamago/probe.bin` and its licenses under `/sd/g6probe/`.
+Use `python3 tests/integration/tsgo_check.py -B build/go-g6 --device`
+with a fresh log path. It writes `device.log` and `device.csv`.
+The serial port can be selected with `--port`.
 
 ### QEMU measurements
 
