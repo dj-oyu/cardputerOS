@@ -1,5 +1,6 @@
 """Exercise czgit maintenance against a disposable QEMU FAT image."""
 import argparse
+import random
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -19,7 +20,11 @@ def boot(*commands):
     steps = ["wait boot complete", "sleep 1"]
     for i, cmd in enumerate(commands):
         steps.append(f"serial {cmd}\\n")
-        if "--aggressive" in cmd and "--dry-run" not in cmd:
+        if checkout.virtual and ("large.bin" in cmd or cmd == "czgit fsck" or cmd.startswith("cp ")):
+            # A 240 KiB high-entropy fixture takes longer than one command
+            # interval. A wait on "fsck:" may match an earlier check.
+            steps.append("sleep 3")
+        elif "--aggressive" in cmd and "--dry-run" not in cmd:
             steps += ["wait (VACUUM before=|VACUUM failed|GC failed|Not enough free space)", "sleep 0.3"]
         elif cmd == "czgit fsck" and i == len(commands)-1:
             steps += ["wait fsck:", "sleep 0.5"]
@@ -55,7 +60,9 @@ with tempfile.TemporaryDirectory() as tmp:
     card = root / "gc.img"
     fat = f"{card}@@1048576"
     fixture = root / "large.bin"
-    fixture.write_bytes(bytes(range(256)) * 960)
+    # Repeating 256 bytes deduplicates to one leaf. Use unique data so
+    # deleting the revision actually releases pages for VACUUM to trim.
+    fixture.write_bytes(random.Random(42).randbytes(245760))
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
                     "--extra", f"{fixture}=large.bin",
@@ -100,6 +107,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert dict(db.execute("select id,oid from revisions")) == {k: ids[k] for k in [0, -1, -4]}
     assert db.execute("select count(*) from staged").fetchone() == (1,)
     assert db.execute("select count(*) from blobs").fetchone() == (3,)
+    if checkout.virtual:
+        assert db.execute("SELECT count(*) FROM rope").fetchone() == (0,)
     db.close()
     log = boot("cd wt/stable", "czgit commit -m after", "czgit log", "czgit fsck")
     assert "commit main" in log and "fsck: OK" in log
@@ -108,7 +117,8 @@ with tempfile.TemporaryDirectory() as tmp:
                "czgit branch -D tmp")
     assert "deleted tmp" in log
     db = snapshot("inject.db")
-    db.execute("""CREATE TRIGGER abort_gc BEFORE DELETE ON blobs
+    table = "payload" if checkout.virtual else "blobs"
+    db.execute(f"""CREATE TRIGGER abort_gc BEFORE DELETE ON {table}
                   BEGIN SELECT RAISE(ABORT,'test rollback'); END""")
     db.commit()
     db.close()
@@ -130,8 +140,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "VACUUM before=" in log and "fsck: OK" in log
     db = snapshot("bad.db")
     assert db.execute("SELECT count(*) FROM blobs WHERE length(data)=229376").fetchone() == (3,)
+    if checkout.virtual:
+        assert db.execute("SELECT sum(length(bytes)) FROM rope").fetchone()[0] < 3 * 8192
     assert not db.execute("SELECT id FROM revisions WHERE title='disposable'").fetchall()
-    db.execute("update blobs set data=x'01' where hash=(select min(hash) from blobs)")
+    db.execute(f"update {table} set data=x'01' where hash=(select min(hash) from {table} where data is not null)")
     db.commit()
     db.close()
     install("bad.db")

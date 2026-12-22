@@ -86,8 +86,15 @@ static int observe(void *ctx,int op,const char *table,const char *column,
 
 static bool valid(sqlite3 *db)
 {
-    return scalar(db,"PRAGMA application_id",NULL,NULL)==1129994067 &&
-           !sqlite3_set_authorizer(db,observe,NULL);
+    int id=scalar(db,"PRAGMA application_id",NULL,NULL);
+    if (id==1129994067) {
+        /* The original flat schema stays writable without repacking. */
+        if (sqlite3_exec(db,"CREATE TEMP VIEW head_files AS SELECT * FROM files;"
+                            "CREATE TEMP VIEW blob_sizes AS SELECT hash,length(data) n FROM blobs",
+                         NULL,NULL,NULL)) return false;
+    } else if (id!=1129994068 || !czgit_packed(db) ||
+               sqlite3_exec(db,"PRAGMA recursive_triggers=ON",NULL,NULL,NULL)) return false;
+    return !sqlite3_set_authorizer(db,observe,NULL);
 }
 
 static sqlite3 *store(void)
@@ -135,7 +142,7 @@ void czgitfs_switched(const char *tree)
 
 int czgitfs_check(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
 {
-    if (q->op==CZGIT_INIT) return 0;
+    if (q->op==CZGIT_INIT) return sqlite3_exec(db,"PRAGMA recursive_triggers=ON",NULL,NULL,NULL);
     if (!valid(db)) { strcpy(out->error,"Expected czgitfs store"); return -1; }
     borrowed=db;
     const char *tree=NULL;
@@ -176,7 +183,7 @@ int czgitfs_stage(sqlite3 *db,const char *tree,const char *branch,const char *pa
         return czgit_exec(db,"INSERT OR REPLACE INTO staged SELECT ?1,path,hash FROM working "
                           "WHERE tree=?2 AND path=?3",branch,tree,path);
     if (czgit_exec(db,"INSERT OR REPLACE INTO staged SELECT ?1,?2,NULL WHERE EXISTS "
-                   "(SELECT 1 FROM files JOIN tips USING(rev) WHERE name=?1 AND path=?2) "
+                   "(SELECT 1 FROM head_files JOIN tips USING(rev) WHERE name=?1 AND path=?2) "
                    "OR EXISTS (SELECT 1 FROM staged WHERE branch=?1 AND path=?2)",branch,path)) return -1;
     return sqlite3_changes(db) ? 0 : -1;
 }
@@ -186,14 +193,14 @@ int czgitfs_before_commit(sqlite3 *db,const char *branch)
     /* Pin the visible version even when edited back to HEAD after add. */
     return czgit_exec(db,"INSERT OR IGNORE INTO overlay SELECT w.name,i.path,f.hash,0 "
                       "FROM staged i JOIN worktrees w USING(branch) JOIN tips t ON t.name=i.branch "
-                      "LEFT JOIN files f ON f.rev=t.rev AND f.path=i.path WHERE i.branch=?",branch);
+                      "LEFT JOIN head_files f ON f.rev=t.rev AND f.path=i.path WHERE i.branch=?",branch);
 }
 
 int czgitfs_after_commit(sqlite3 *db,const char *branch)
 {
     return czgit_exec(db,"DELETE FROM overlay WHERE tree=(SELECT name FROM worktrees WHERE branch=?1) "
-                      "AND (hash IS (SELECT hash FROM files JOIN tips USING(rev) WHERE name=?1 AND path=overlay.path) "
-                      "OR (hash='' AND EXISTS(SELECT 1 FROM files JOIN tips USING(rev) WHERE name=?1 "
+                      "AND (hash IS (SELECT hash FROM head_files JOIN tips USING(rev) WHERE name=?1 AND path=overlay.path) "
+                      "OR (hash='' AND EXISTS(SELECT 1 FROM head_files JOIN tips USING(rev) WHERE name=?1 "
                       "AND substr(path,1,length(overlay.path)+1)=overlay.path||'/')))",branch);
 }
 
@@ -273,7 +280,7 @@ static int info(void *fs,const char *path,cz_stat_t *st)
         return exists<0 ? exists : exists ? 0 : -CZ_ENOENT;
     }
     sqlite3_stmt *s;
-    if (sqlite3_prepare_v2(db,"SELECT hash='',mtime,(SELECT length(data) FROM blobs b WHERE b.hash=w.hash) "
+    if (sqlite3_prepare_v2(db,"SELECT hash='',mtime,(SELECT n FROM blob_sizes b WHERE b.hash=w.hash) "
                            "FROM working w WHERE tree=? AND path=?",-1,&s,NULL)) return -CZ_EIO;
     sqlite3_bind_text(s,1,tree,-1,SQLITE_STATIC);
     sqlite3_bind_text(s,2,rel,-1,SQLITE_STATIC);
@@ -377,7 +384,7 @@ static int put(sqlite3 *db,const char *tree,const char *path,const char *hash)
     snprintf(stamp,sizeof stamp,"%lld",(long long)cz_wallclock());
     return czgit_exec(db,"INSERT OR REPLACE INTO overlay VALUES(?,?,?,?)",tree,path,hash,stamp) ||
            czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND path=?2 AND hash IS "
-                      "(SELECT hash FROM files JOIN tips USING(rev) JOIN worktrees w ON tips.name=w.branch "
+                      "(SELECT hash FROM head_files JOIN tips USING(rev) JOIN worktrees w ON tips.name=w.branch "
                       "WHERE w.name=?1 AND path=?2)",tree,path);
 }
 
@@ -569,7 +576,7 @@ static int opendir_fs(void *fs,const char *path,void **out)
     size_t prefix=strlen(rel);
     if (db) {
         if (sqlite3_prepare_v2(db,root ? "SELECT name,0,1 FROM worktrees ORDER BY name" :
-              "SELECT path,(SELECT length(data) FROM blobs b WHERE b.hash=w.hash),hash='' "
+              "SELECT path,(SELECT n FROM blob_sizes b WHERE b.hash=w.hash),hash='' "
               "FROM working w WHERE tree=?1 AND (?2='' OR substr(path,1,length(?2)+1)=?2||'/') "
               "ORDER BY path",-1,&s,NULL)) rc=-CZ_EIO;
         if (!rc && !root) {
@@ -679,7 +686,7 @@ static int move_file(void *fs,const char *src,const char *dst,bool publish)
                   "WHERE tree=?2 AND path=?3",rel,tree,old) || sqlite3_changes(db)!=1 ||
        put(db,tree,old,NULL) ||
        czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND path=?2 AND hash IS "
-                  "(SELECT hash FROM files JOIN tips USING(rev) JOIN worktrees w ON tips.name=w.branch "
+                  "(SELECT hash FROM head_files JOIN tips USING(rev) JOIN worktrees w ON tips.name=w.branch "
                   "WHERE w.name=?1 AND path=?2)",tree,rel);
     rc=finish(db,rc || collect(db,overwritten));
     if (!rc) {

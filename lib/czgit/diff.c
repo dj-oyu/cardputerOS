@@ -177,7 +177,7 @@ static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *ou
         "SELECT path FROM staged WHERE branch=?1),"
         " state AS (SELECT c.path,f.hash h,CASE WHEN i.path IS NULL THEN f.hash ELSE i.hash END idx,"
         " CASE WHEN o.path IS NULL THEN f.hash ELSE nullif(o.hash,'') END work"
-        " FROM changed c LEFT JOIN files f ON f.rev=(SELECT rev FROM tips WHERE name=?1) AND f.path=c.path"
+        " FROM changed c LEFT JOIN head_files f ON f.rev=(SELECT rev FROM tips WHERE name=?1) AND f.path=c.path"
         " LEFT JOIN staged i ON i.branch=?1 AND i.path=c.path"
         " LEFT JOIN overlay o ON o.tree=?2 AND o.path=c.path)"
         " SELECT path,h IS NOT NULL,idx IS NOT NULL,work IS NOT NULL,h IS NOT idx,idx IS NOT work"

@@ -125,8 +125,17 @@ int czgit_filter(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (run_path(db,"INSERT OR IGNORE INTO overlay SELECT tree,path,hash,mtime FROM working WHERE " MATCH,path) ||
             run_path(db,"DELETE FROM overlay WHERE hash IS NULL AND " MATCH,path)) goto fail;
 #endif
-        if (run_path(db,"DELETE FROM files WHERE " MATCH,path) ||
-            run_path(db,"DELETE FROM staged WHERE " MATCH,path) ||
+#ifdef CZ_CZGITFS
+        if (czgit_packed(db)) {
+            /* A directory is only shared at the same prefix. Filtering is
+             * a global rewrite, so remove the edge in every version. */
+            if (run_path(db,"DELETE FROM edges WHERE (dir,name) IN (SELECT dir,name FROM "
+                           "(SELECT dir,name,prefix||name path FROM edges JOIN dirs ON dir=id "
+                           "WHERE obj IS NOT NULL) WHERE " MATCH ")",path)) goto fail;
+        } else
+#endif
+        if (run_path(db,"DELETE FROM files WHERE " MATCH,path)) goto fail;
+        if (run_path(db,"DELETE FROM staged WHERE " MATCH,path) ||
             run_path(db,"DELETE FROM saves WHERE " MATCH,path) ||
             sqlite3_exec(db,"DELETE FROM shelves WHERE id NOT IN (SELECT sid FROM saves)",NULL,NULL,NULL) ||
             sqlite3_exec(db,"DELETE FROM blobs WHERE hash IN removed AND "

@@ -16,21 +16,19 @@ static const char schema[] =
     "CREATE TABLE revisions(id INTEGER PRIMARY KEY,oid TEXT UNIQUE NOT NULL,"
     "stamp TEXT,title TEXT,message TEXT,lane INTEGER,parent INTEGER);"
     "CREATE TABLE tips(name TEXT PRIMARY KEY,rev INTEGER,summary TEXT,checks TEXT,lane INTEGER);"
-    "CREATE TABLE blobs(hash TEXT PRIMARY KEY,data BLOB NOT NULL);"
-    "CREATE TABLE files(rev INTEGER,path TEXT,hash TEXT,PRIMARY KEY(rev,path))"
 #ifdef CZ_CZGITFS
-    " WITHOUT ROWID;"
     "CREATE TABLE worktrees(name TEXT PRIMARY KEY,branch TEXT UNIQUE NOT NULL);"
     "CREATE TABLE staged(branch TEXT,path TEXT,hash TEXT,PRIMARY KEY(branch,path));"
     /* Missing overlay row inherits HEAD, NULL hides it, empty hash is a directory. */
     "CREATE TABLE overlay(tree TEXT,path TEXT,hash TEXT,mtime INTEGER,PRIMARY KEY(tree,path)) WITHOUT ROWID;"
     "CREATE VIEW working AS SELECT w.name tree,f.path,f.hash,0 mtime FROM worktrees w "
-    "JOIN tips t ON t.name=w.branch JOIN files f ON f.rev=t.rev WHERE NOT EXISTS "
+    "JOIN tips t ON t.name=w.branch JOIN head_files f ON f.rev=t.rev WHERE NOT EXISTS "
     "(SELECT 1 FROM overlay WHERE tree=w.name AND path=f.path) UNION ALL "
     "SELECT tree,path,hash,mtime FROM overlay WHERE hash IS NOT NULL;"
-    "PRAGMA application_id=1129994067;"
+    "PRAGMA application_id=1129994068;"
 #else
-    ";"
+    "CREATE TABLE blobs(hash TEXT PRIMARY KEY,data BLOB NOT NULL);"
+    "CREATE TABLE files(rev INTEGER,path TEXT,hash TEXT,PRIMARY KEY(rev,path));"
 #endif
     "PRAGMA user_version=2;";
 
@@ -72,6 +70,9 @@ int czgit_blob(sqlite3 *db, const void *bytes, int size, char hash[65])
     cz_sha256(bytes,size,digest);
     hex(digest,hash);
     if (!db) return 0;
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db)) return czgit_pack(db,bytes,size,hash);
+#endif
     sqlite3_stmt *s=NULL;
     if (!sqlite3_prepare_v2(db,"INSERT OR IGNORE INTO blobs VALUES(?,?)",-1,&s,NULL) &&
         !sqlite3_bind_text(s,1,hash,-1,SQLITE_STATIC) &&
@@ -156,7 +157,11 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         }
 #endif
         if (czgit_exec(db,"DELETE FROM staged WHERE branch=?1 AND path=?2 AND hash IS "
+#ifdef CZ_CZGITFS
+                       "(SELECT hash FROM head_files JOIN tips USING(rev) WHERE name=?1 AND path=?2)",
+#else
                        "(SELECT hash FROM files JOIN tips USING(rev) WHERE name=?1 AND path=?2)",
+#endif
                     q->branch,rel)) return -1;
     }
     return czgit_exec(db,"DELETE FROM blobs WHERE hash IN (SELECT hash FROM discarded) "
@@ -220,6 +225,9 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     if (q->op==CZGIT_RENAME || q->op==CZGIT_DELETE || q->op==CZGIT_FORCE_DELETE)
         return edit_branch(db,q,out);
     if (init) {
+#ifdef CZ_CZGITFS
+        if (czgit_storage_init(db)) return -1;
+#endif
         if (sqlite3_exec(db,schema,NULL,NULL,NULL)) return -1;
     } else if (q->op==CZGIT_BRANCH) {
         if (czgit_exec(db,"INSERT INTO tips SELECT ?1,id,'','',(SELECT candidate FROM "
@@ -318,21 +326,30 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
                        "FROM tips t JOIN revisions r ON r.id=t.rev "
                        "WHERE t.name=?4 AND r.oid=?5",oid,stamp,msg,name,q->oid)) return -1;
         if (sqlite3_changes(db)!=1) return fail(out,"Branch moved; reopen history");
-        if (czgit_exec(db,"INSERT INTO files SELECT (SELECT min(id) FROM revisions),path,hash "
-                       "FROM files WHERE rev=(SELECT rev FROM tips WHERE name=?)",name)) return -1;
-        if (record) {
-            if (czgit_exec(db,"DELETE FROM files WHERE rev=(SELECT min(id) FROM revisions) AND "
-                           "path IN (SELECT path FROM staged WHERE branch=?)",name) ||
-                czgit_exec(db,"INSERT INTO files SELECT (SELECT min(id) FROM revisions),path,hash "
-                           "FROM staged WHERE branch=? AND hash IS NOT NULL",name) ||
-                czgit_exec(db,"DELETE FROM staged WHERE branch=?",name)) return -1;
-        } else if (q->op==CZGIT_REMOVE) {
-            if (czgit_exec(db,"DELETE FROM files WHERE rev=(SELECT min(id) FROM revisions) AND path=?",path))
-                return -1;
-        } else if (czgit_exec(db,"INSERT INTO files VALUES((SELECT min(id) FROM revisions),?,?) "
-                             "ON CONFLICT(rev,path) DO UPDATE SET hash=excluded.hash "
-                             "WHERE hash<>excluded.hash",path,hash)) return -1;
-        if (!merge && !sqlite3_changes(db)) return fail(out,"No changes");
+#ifdef CZ_CZGITFS
+        if (czgit_packed(db)) {
+            int changed=czgit_snapshot_tree(db,name,record,path,q->op==CZGIT_REMOVE ? NULL : hash);
+            if (changed<0) return -1;
+            if (!changed && !merge) return fail(out,"No changes");
+        } else
+#endif
+        {
+            if (czgit_exec(db,"INSERT INTO files SELECT (SELECT min(id) FROM revisions),path,hash "
+                           "FROM files WHERE rev=(SELECT rev FROM tips WHERE name=?)",name)) return -1;
+            if (record) {
+                if (czgit_exec(db,"DELETE FROM files WHERE rev=(SELECT min(id) FROM revisions) AND "
+                               "path IN (SELECT path FROM staged WHERE branch=?)",name) ||
+                    czgit_exec(db,"INSERT INTO files SELECT (SELECT min(id) FROM revisions),path,hash "
+                               "FROM staged WHERE branch=? AND hash IS NOT NULL",name) ||
+                    czgit_exec(db,"DELETE FROM staged WHERE branch=?",name)) return -1;
+            } else if (q->op==CZGIT_REMOVE) {
+                if (czgit_exec(db,"DELETE FROM files WHERE rev=(SELECT min(id) FROM revisions) AND path=?",path))
+                    return -1;
+            } else if (czgit_exec(db,"INSERT INTO files VALUES((SELECT min(id) FROM revisions),?,?) "
+                                 "ON CONFLICT(rev,path) DO UPDATE SET hash=excluded.hash "
+                                 "WHERE hash<>excluded.hash",path,hash)) return -1;
+            if (!merge && !sqlite3_changes(db)) return fail(out,"No changes");
+        }
         if (merge && (czgit_exec(db,"INSERT INTO main.merges SELECT (SELECT min(id) FROM revisions),id "
                                   "FROM revisions WHERE oid=?",q->path) || sqlite3_changes(db)!=1)) return -1;
         if (czgit_exec(db,"UPDATE tips SET rev=(SELECT min(id) FROM revisions),summary='',checks='' "

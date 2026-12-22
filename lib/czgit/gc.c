@@ -98,6 +98,9 @@ static int verify(sqlite3 *db, czgit_reply_t *out, bool full)
     sqlite3_finalize(s);
     if (!ok) return fail(out,"fsck: SQLite integrity failure");
 
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db) && czgit_storage_check(db)) return fail(out,"fsck: broken persistent tree");
+#endif
     /* Every parent must be older, so cycles are impossible. Local IDs
      * encode different inputs across versions; verify format and links. */
     static const struct { const char *query, *error; } checks[]={
@@ -196,7 +199,13 @@ static int plan(sqlite3 *db, bool now, bool preview, czgit_reply_t *out)
         "%s commits=%lld blobs=%lld payload=%lld bytes\nprotected_tips=%lld grace_days=%d",
         preview?"Dry run":"Pruned",commits,blobs,bytes,protected,now?0:14);
     if (preview) return 0;
-    return run(db,"DELETE FROM files WHERE rev IN dead;"
+#ifdef CZ_CZGITFS
+    if (czgit_packed(db)) {
+        if (run(db,"DELETE FROM snapshots WHERE rev IN dead") || czgit_prune_dirs(db)) return -1;
+    } else
+#endif
+    if (run(db,"DELETE FROM files WHERE rev IN dead")) return -1;
+    return run(db,
                   "DELETE FROM merges WHERE id IN dead;DELETE FROM revisions WHERE id IN dead;"
                   "DELETE FROM blobs WHERE hash IN trash;"
                   "DELETE FROM gc_age WHERE id NOT IN (SELECT id FROM roots) OR id IN dead;"

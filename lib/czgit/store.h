@@ -3,6 +3,12 @@
 #include <sqlite3.h>
 
 #ifdef CZ_CZGITFS
+bool czgit_packed(sqlite3 *);
+int czgit_storage_init(sqlite3 *);
+int czgit_pack(sqlite3 *,const void *,int,const char *);
+int czgit_snapshot_tree(sqlite3 *,const char *,bool,const char *,const char *);
+int czgit_storage_check(sqlite3 *);
+int czgit_prune_dirs(sqlite3 *);
 int czgitfs_mount(void);
 void czgitfs_enter(void);
 void czgitfs_leave(void);

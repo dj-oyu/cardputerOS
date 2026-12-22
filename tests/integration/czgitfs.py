@@ -8,13 +8,17 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+parser.add_argument("--flat-db", type=Path, help="old czgit_tree_bench.py meter.db to verify in a separate image")
+args = parser.parse_args()
+build = args.B
 
 
 def boot(*commands):
     steps = ["wait boot complete", "sleep 1"]
     for i, command in enumerate(commands):
         steps += [f"serial {command}\\n", "sleep 1.2" if i == 0 else "sleep 0.5"]
+    if commands[-1] == "czgit fsck":
+        steps += ["wait fsck: OK", "sleep 0.25"]
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
                              "--sd", card, "--timeout", "75", "--run", "; ".join(steps)],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -89,3 +93,18 @@ with tempfile.TemporaryDirectory() as tmp:
                           (versions[1],)).fetchall() == [("other", "keep")]
         print(f"64 KiB saves: DB after 6 saves {early}, after 16 and GC {late}")
     print("virtual checkout, staged versions, reboot, rename, delete and metadata-only operations passed")
+
+if args.flat_db:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        card = root / "legacy.img"
+        subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
+                        "-B", build, "-o", card, "--extra", f"{args.flat_db}=czvfs.db"], check=True)
+        log = boot("cd /wt/perf", "echo old > compat", "czgit add compat", "czgit commit -m compat",
+                   "czgit gc", "czgit fsck")
+        assert "fsck: OK" in log and "commit main" in log
+        with snapshot() as db:
+            assert db.execute("PRAGMA application_id").fetchone() == (1129994067,)
+            assert db.execute("SELECT data FROM files JOIN blobs USING(hash) JOIN tips USING(rev) "
+                              "WHERE name='main' AND path='compat'").fetchone() == (b"old\n",)
+        print("old flat VFS format retained")
