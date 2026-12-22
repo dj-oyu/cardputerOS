@@ -6,5 +6,5 @@
 #define CZ_SHELL_CMD(cmdname, helptext, func)                                 \
     int usbmsc_shell_cmd(cz_tty_t *t, int argc, char **argv);                 \
     int usbmsc_shell_cmd(cz_tty_t *t, int argc, char **argv) { return func(t, argc, argv); } \
-    const cz_shell_cmd_t usbmsc_cmd_entry = { #cmdname, helptext, func, NULL }
+    const cz_shell_cmd_t usbmsc_cmd_entry = { #cmdname, helptext, func }
 #include "../../../services/usb/cmd_usbmsc.c"
