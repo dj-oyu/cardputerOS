@@ -553,3 +553,29 @@ USB 再接続後、B（8cfed11bd3bd22ec）の goprobe check で 4 例を検査�
 'foo' | 'bar' への 'foo' の代入と kind による value の型の絞り込みは成功。
 'baz' の代入と kind に合わない value はそれぞれ TS2322。全例でグローバル診断 0。
 QEMU と一致し、試験用の SD ファイルとディレクトリを削除した。記録は build/hw-g6/literals.log。
+
+### run 42（2026-12-22）Hono の分割 ESM とバンドルの比較
+
+B（8cfed11bd3bd22ec）を維持。既存の Hono 4.12.15 配布 JS を利用。
+PC では `python tests/integration/hono_stage.py <展開済みパッケージ> build/g7/hono`
+と `python tools/rollup.py -B build/g7` を実行し、生成した hono と bundle の中身を
+czterm で /sd/honog7 とその下の tool にそれぞれ転送。実機で
+`node /sd/honog7/tool/bundle.mjs /sd/honog7/main.js /sd/honog7/packed.js`
+を実行した。25 ファイル 71,609 B → 1 ファイル 60,476 B。node:http は両方外部。
+Rollup は request.js と utils/body.js の循環依存を警告した。生成・保存 4.166 s、
+ツールの process.uptime() 4.859 s、VM ピーク 14,505,088 B（各値は 1 回）。
+
+予備測定各 10 回の後、`python tests/integration/hono_bench.py --device`
+で各 30 回。Windows では従来の czterm_g4 を使用。毎回新規 VM を起動し、各組で
+順番を反転。ループバックの動的ポートで GET /ping/42 の HTTP 200 と JSON の id を
+全回確認して終了。下表は本測定の中央値。起動は runtime.js 内の時計開始から
+listen コールバックまで。VM 作成前後の初期化の一部は含まず、SD キャッシュの
+リセットなし。メモリは VM の課金分で、応答時ピークには同一 VM のクライアントも含む。
+
+| 構成 | 起動 ms（最小–最大） | listen 時 B | listen までのピーク B | 応答までのピーク B |
+|---|---:|---:|---:|---:|
+| 分割 | 223.718（157.790–236.504） | 1,195,648 | 1,195,648 | 1,269,056 |
+| バンドル | 185.407（139.523–213.431） | 1,144,448 | 1,148,064 | 1,221,952 |
+
+予備測定の中央値は 214.188 / 192.067 ms。ログは build/g7/honobench.log、
+hono30.log。実機での TypeScript 変換や継続的なリクエスト処理性能は対象外。

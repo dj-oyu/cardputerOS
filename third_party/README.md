@@ -2,6 +2,7 @@
 
 | Name | Version | URL | License | Added by |
 |---|---|---|---|---|
+| Hono (optional SD fixture) | 4.12.15 | [Hono](https://www.npmjs.com/package/hono/v/4.12.15) | MIT (LICENSE copied by tests/integration/hono_stage.py) | Loopback server benchmark |
 | Rollup browser ES module (optional SD tool) | 2.80.0 | [Rollup](https://www.npmjs.com/package/rollup/v/2.80.0) | MIT and bundled notices (LICENSE.md next to rollup.mjs, packaged by tools/rollup.py) | G7 bundling test |
 | TypeScript-Go parser (optional QEMU SD image) | 89d5d5b2849a | [Microsoft](https://github.com/microsoft/typescript-go/tree/89d5d5b2849a) | Apache-2.0 and BSD dependencies ([license packaging](../lib/tamago/README.md#g4-native-typescript-parser)) | TamaGo probe |
 | Undici streaming request bodies (adapted) | 8.14.1 | [Undici Fetch](https://github.com/nodejs/undici/tree/v8.14.1/lib/web/fetch) | MIT ([license](../lib/node/sd/undici.LICENSE)) | Node.js host |
