@@ -6,14 +6,18 @@ import subprocess
 import sys
 import tempfile
 
+from czgit_fixture import Checkout
+
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+checkout = Checkout(parser)
+build = checkout.build
 shots = build / "git-shots"
 shots.mkdir(exist_ok=True)
 
 
 def boot(*commands, ui=()):
+    commands = checkout.commands(commands)
     steps = ["wait boot complete", "sleep 1"]
     for i, cmd in enumerate(commands):
         steps += [f"serial {cmd}\\n", "sleep 1.5" if i == 0 else "sleep 0.5"]
@@ -37,18 +41,23 @@ def boot(*commands, ui=()):
 
 
 def read(name):
+    if checkout.virtual and name.startswith("wt/"):
+        _, tree, path = name.split("/", 2)
+        return checkout.files(snapshot, tree)[path]
     return subprocess.check_output(["mtype", "-i", fat, "::" + name])
 
 
 def snapshot():
     path = root / "check.db"
-    path.write_bytes(read("czgit.db"))
+    path.write_bytes(read(checkout.db))
     db = sqlite3.connect(path)
     assert db.execute("pragma integrity_check").fetchone() == ("ok",)
     return db
 
 
 def stable():
+    if checkout.virtual:
+        return checkout.files(snapshot, "stable")
     paths = subprocess.check_output(["mdir", "-i", fat, "-b", "::wt/stable"]).decode().splitlines()
     return {Path(p).name: read(p[3:]) for p in paths}
 
@@ -63,7 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def put(name, data):
         src = root / "input"
         src.write_bytes(data)
-        subprocess.run(["mcopy", "-o", "-i", fat, str(src), "::wt/" + name + "/a"], check=True)
+        checkout.put(fat, src, name + "/a")
 
     main, rx = "cd /sd/wt/stable", "cd /sd/wt/agent"
     base = b"one\r\ntwo\r\nthree\r\nfour"
@@ -94,7 +103,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert read("wt/stable/a") == both.replace(b"two", b"private")
     db = snapshot()
     assert db.execute("SELECT data FROM files JOIN blobs USING(hash) WHERE rev=-6").fetchone() == (both,)
-    assert not db.execute("SELECT 1 FROM blobs WHERE instr(data,'private')").fetchone()
+    if checkout.virtual:
+        # Only the live unstaged overlay may reference this private edit.
+        assert db.execute("SELECT data FROM blobs WHERE instr(data,'private')").fetchall() == [
+            (both.replace(b"two", b"private"),)]
+        for table in ("files", "staged"):
+            assert not db.execute(f"SELECT 1 FROM {table} JOIN blobs USING(hash) WHERE instr(data,'private')").fetchone()
+    else:
+        assert not db.execute("SELECT 1 FROM blobs WHERE instr(data,'private')").fetchone()
     db.close()
     put("stable", both)
     print("GUI merge, ancestry, CRLF, no final LF, revert and cherry-pick passed")

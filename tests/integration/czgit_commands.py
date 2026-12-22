@@ -6,14 +6,18 @@ import subprocess
 import sys
 import tempfile
 
+from czgit_fixture import Checkout
+
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+checkout = Checkout(parser)
+build = checkout.build
 shots = build / "git-shots"
 shots.mkdir(exist_ok=True)
 
 
 def boot(*commands, ui=()):
+    commands = checkout.commands(commands)
     steps = ["wait boot complete", "sleep 1"]
     for i, cmd in enumerate(commands):
         steps += [f"serial {cmd}\\n", "sleep 1.5" if i == 0 else "sleep 0.8"]
@@ -37,18 +41,23 @@ def boot(*commands, ui=()):
 
 
 def read(name):
+    if checkout.virtual and name.startswith("wt/"):
+        _, tree, path = name.split("/", 2)
+        return checkout.files(snapshot, tree)[path]
     return subprocess.check_output(["mtype", "-i", fat, "::" + name])
 
 
 def snapshot():
     path = root / "check.db"
-    path.write_bytes(read("czgit.db"))
+    path.write_bytes(read(checkout.db))
     db = sqlite3.connect(path)
     assert db.execute("pragma integrity_check").fetchone() == ("ok",)
     return db
 
 
 def stable():
+    if checkout.virtual:
+        return checkout.files(snapshot, "stable")
     paths = subprocess.check_output(["mdir", "-i", fat, "-b", "::wt/stable"]).decode().splitlines()
     return {Path(p).name: read(p[3:]) for p in paths}
 
@@ -138,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def put(path, data):
         file=root/"input"
         file.write_bytes(data)
-        subprocess.run(["mcopy","-o","-i",fat,file,"::wt/stable/"+path],check=True)
+        checkout.put(fat, file, "stable/" + path)
 
     lines=[f"needle-{i:03}\n".encode() for i in range(240)]
     put("long",b"".join(lines))

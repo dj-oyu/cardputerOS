@@ -64,4 +64,28 @@ with tempfile.TemporaryDirectory() as tmp:
         rows = db.execute("SELECT tree,path,data FROM working JOIN blobs USING(hash) ORDER BY tree").fetchall()
         assert rows == [("other", "src/file", b"X\nY\n"), ("perf", "a", b"B\n")], rows
         assert db.execute("SELECT count(*) FROM staged").fetchone() == (0,)
+    # Repeated whole-buffer editor saves must reuse space. Keep a staged
+    # version and an independent worktree alive across replacement and GC.
+    versions = [bytes([i]) * 65536 for i in range(1, 17)]
+    for i, data in enumerate(versions):
+        src = root / f"edit{i}"
+        src.write_bytes(data)
+        subprocess.run(["mcopy", "-i", f"{card}@@1048576", src, "::" + src.name], check=True)
+    boot("cd /wt/perf", "cp /sd/edit0 draft", "czgit add draft",
+         "cp /sd/edit1 /wt/other/keep", *[f"cp /sd/edit{i} draft" for i in range(1, 6)])
+    with snapshot() as db:
+        early = (root / "copy.db").stat().st_size
+        assert db.execute("SELECT count(*) FROM blobs WHERE length(data)=65536").fetchone() == (3,)
+    log = boot("cd /wt/perf", *[f"cp /sd/edit{i} draft" for i in range(6, 16)],
+               "czgit gc --prune=now", "czgit fsck")
+    assert "fsck: OK" in log
+    with snapshot() as db:
+        late = (root / "copy.db").stat().st_size
+        assert late <= early + 32768, (early, late)
+        assert db.execute("SELECT data FROM staged JOIN blobs USING(hash)").fetchone() == (versions[0],)
+        assert set(db.execute("SELECT data FROM blobs WHERE length(data)=65536")) == {
+            (versions[0],), (versions[1],), (versions[-1],)}
+        assert db.execute("SELECT tree,path FROM working JOIN blobs USING(hash) WHERE data=?",
+                          (versions[1],)).fetchall() == [("other", "keep")]
+        print(f"64 KiB saves: DB after 6 saves {early}, after 16 and GC {late}")
     print("virtual checkout, staged versions, reboot, rename, delete and metadata-only operations passed")

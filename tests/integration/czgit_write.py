@@ -6,14 +6,21 @@ import subprocess
 import sys
 import tempfile
 
+from czgit_fixture import Checkout
+
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+checkout = Checkout(parser)
+build = checkout.build
+wt = "/wt/" if checkout.virtual else "/sd/wt/"
 shots = build / "git-shots"
 shots.mkdir(exist_ok=True)
 
 
 def boot(steps):
+    if checkout.virtual:
+        uploads = [step for c in checkout.commands([]) for step in [f"serial {c}\\n", "sleep 1"]]
+        steps = uploads + [s.replace("/sd/wt/", "/wt/").replace(" wt/", " /wt/") for s in steps]
     run = "wait boot complete; sleep 1; " + "; ".join(steps) + "; sleep 0.6"
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
                              "--sd", card, "--timeout", "45", "--run", run],
@@ -26,7 +33,7 @@ def boot(steps):
 
 def snapshot(n):
     path = root / f"saved-{n}.db"
-    subprocess.run(["mcopy", "-i", f"{card}@@1048576", "::czgit.db", path], check=True)
+    subprocess.run(["mcopy", "-i", f"{card}@@1048576", "::" + checkout.db, path], check=True)
     db = sqlite3.connect(path)
     assert db.execute("pragma integrity_check").fetchone() == ("ok",)
     return db
@@ -99,6 +106,11 @@ with tempfile.TemporaryDirectory() as tmp:
                 for step in [f"serial czgit {line}\\n", "sleep 1.5" if i == 0 else "sleep 0.65"]]
 
     def contents(name):
+        if checkout.virtual:
+            tree, path = name.split("/", 1)
+            db = sqlite3.connect(":memory:")
+            db.deserialize(subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::" + checkout.db]))
+            return checkout.files(lambda: db, tree)[path]
         return subprocess.check_output(["mtype", "-i", f"{card}@@1048576", f"::wt/{name}"])
 
     log = boot(commands("worktree add agent rx", "worktree add other rx", "branch trial main",
@@ -118,22 +130,22 @@ with tempfile.TemporaryDirectory() as tmp:
     db.close()
 
     def put(path):
-        subprocess.run(["mcopy", "-o", "-i", f"{card}@@1048576", source, f"::wt/{path}"], check=True)
+        checkout.put(f"{card}@@1048576", source, path)
 
     put("stable/radio.c")
     put("agent/local")
     log = boot(commands("checkout trial stable", "worktree remove agent", "commit main wt/agent/local wrong",
                         "commit main wt/stable/radio.c timeout", "checkout trial stable",
                         "worktree list", "diff trial main"))
-    assert log.count("Dirty or unreadable worktree") == 2
-    assert "File outside branch worktree" in log and "/sd/wt/stable trial" in log
+    assert log.count("Dirty worktree" if checkout.virtual else "Dirty or unreadable worktree") == 2
+    assert "File outside branch worktree" in log and wt + "stable trial" in log
     assert "-wait_rx();\n+wait_rx(100);" in log
     assert contents("stable/radio.c") == original and contents("agent/local") == source.read_bytes()
     log = boot([r"serial cd /sd/wt/stable\n", "sleep 0.4"] +
                commands("checkout main", "checkout main", "commit rx /sd/wt/agent/local local",
                         "worktree remove agent", "worktree list"))
-    assert log.count("/sd/wt/stable main") == 3
-    assert "/sd/wt/agent removed" in log and contents("stable/radio.c") == source.read_bytes()
+    assert log.count(wt + "stable main") == 3
+    assert wt + "agent removed" in log and contents("stable/radio.c") == source.read_bytes()
     db = snapshot(5)
     assert dict(db.execute("SELECT name,branch FROM worktrees")) == {"stable": "main"}
     db.close()
@@ -141,10 +153,11 @@ with tempfile.TemporaryDirectory() as tmp:
                [r"serial app czgit\n", "sleep 1", "key RIGHT", "key DOWN", "key DOWN",
                 "key DOWN", "key DOWN", "sleep 0.3", f"shot {shots}/remove-tree.png",
                 "key ENTER", "sleep 0.5", "key ENTER", "sleep 1", "key HOME"])
-    assert "/sd/wt/work trial" in log
+    assert wt + "work trial" in log
     db = snapshot(6)
     assert dict(db.execute("SELECT name,branch FROM worktrees")) == {"stable": "main"}
     db.close()
-    listing = subprocess.check_output(["mdir", "-i", f"{card}@@1048576", "-b", "::wt"])
-    assert listing.lower().splitlines() == [b"::/wt/stable/"], listing
+    if not checkout.virtual:
+        listing = subprocess.check_output(["mdir", "-i", f"{card}@@1048576", "-b", "::wt"])
+        assert listing.lower().splitlines() == [b"::/wt/stable/"], listing
     print("czgit: independent trees, GUI checkout, dirty guards, clean switch and removal passed")

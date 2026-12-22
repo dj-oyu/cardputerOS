@@ -94,7 +94,7 @@ static sqlite3 *store(void)
 {
     if (borrowed) return borrowed;
     if (!session && (sqlite3_open_v2(CZGIT_DB,&session,SQLITE_OPEN_READWRITE,NULL) ||
-                     !valid(session))) {
+                     !valid(session) || czgit_shelves(session,false))) {
         sqlite3_close(session);
         session=NULL;
     }
@@ -138,32 +138,31 @@ int czgitfs_check(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
     if (q->op==CZGIT_INIT) return 0;
     if (!valid(db)) { strcpy(out->error,"Expected czgitfs store"); return -1; }
     borrowed=db;
-    /* Operations that still assume a physical FAT worktree fail closed.
-     * In particular GC doesn't yet trace overlay-only references. */
+    const char *tree=NULL;
     switch (q->op) {
-    case CZGIT_HISTORY: case CZGIT_WALK: case CZGIT_LOOKUP: case CZGIT_MESSAGE:
-    case CZGIT_DIFF: case CZGIT_CHECKS: case CZGIT_BRANCH: case CZGIT_DELETE:
-    case CZGIT_RENAME: case CZGIT_FORCE_DELETE: case CZGIT_ADD_TREE:
-    case CZGIT_CHECKOUT: case CZGIT_DROP_TREE: case CZGIT_FSCK: case CZGIT_COUNT:
-    case CZGIT_LS: case CZGIT_CACHED: case CZGIT_UNSTAGE: case CZGIT_RECORD:
-        return 0;
-    case CZGIT_STATUS: case CZGIT_PENDING: case CZGIT_STAGE:
-        if (!czgitfs_busy(q->other,false)) return 0;
-        strcpy(out->error,"Finish writing files first");
-        return -1;
-    case CZGIT_COMMAND:
-        if (!strcmp(q->other,"tag") || !strcmp(q->other,"reflog") ||
-            !strcmp(q->other,"describe")) return 0;
+    case CZGIT_STATUS: case CZGIT_PENDING: case CZGIT_STAGE: case CZGIT_RECORD:
+        tree=q->other;
         break;
+    case CZGIT_REVERT: case CZGIT_PICK: case CZGIT_STASH_PUSH: case CZGIT_STASH_APPLY:
+    case CZGIT_STASH_POP: case CZGIT_MERGE: case CZGIT_RESOLVE: case CZGIT_REBASE:
+    case CZGIT_TODO: case CZGIT_COMMAND:
+        tree=q->path;
+        break;
+    case CZGIT_FILTER: case CZGIT_GC: case CZGIT_VACUUM:
+        for (node_t *n=nodes;n;n=n->next)
+            if (n->writer || n->dirty || n->temp) goto busy;
+        return 0;
     case CZGIT_COMMIT: case CZGIT_REMOVE: {
         char tree[48];
-        if (!czgit_tree(db,q->branch,tree) && !*tree) return 0;
-        strcpy(out->error,"Use add and commit -m inside /wt");
-        return -1;
+        if (czgit_tree(db,q->branch,tree)) return -1;
+        if (*tree && czgitfs_busy(tree,false)) goto busy;
+        return 0;
     }
-    default: break;
+    default: return 0;
     }
-    strcpy(out->error,"Unsupported on virtual worktrees");
+    if (!*tree || !czgitfs_busy(tree,false)) return 0;
+busy:
+    strcpy(out->error,"Finish writing files first");
     return -1;
 }
 
@@ -341,6 +340,35 @@ static int finish(sqlite3 *db,int rc)
     return -CZ_EIO;
 }
 
+/* Save only the replaced ID. The caller may still need it as a rename
+ * source, so collect after publishing and before committing. */
+static int replaced(sqlite3 *db,const char *tree,const char *path,char hash[65])
+{
+    sqlite3_stmt *s;
+    if (sqlite3_prepare_v2(db,"SELECT hash FROM overlay WHERE tree=? AND path=? AND hash<>''",
+                           -1,&s,NULL)) return -1;
+    sqlite3_bind_text(s,1,tree,-1,SQLITE_STATIC);
+    sqlite3_bind_text(s,2,path,-1,SQLITE_STATIC);
+    int rc=sqlite3_step(s);
+    *hash=0;
+    if (rc==SQLITE_ROW) {
+        const char *value=(const char *)sqlite3_column_text(s,0);
+        if (value) strlcpy(hash,value,65);
+        else rc=SQLITE_ERROR;
+    }
+    sqlite3_finalize(s);
+    return rc==SQLITE_ROW || rc==SQLITE_DONE ? 0 : -1;
+}
+
+static int collect(sqlite3 *db,const char *hash)
+{
+    return *hash && czgit_exec(db,"DELETE FROM blobs WHERE hash=?1 "
+             "AND NOT EXISTS(SELECT 1 FROM overlay WHERE hash=?1) "
+             "AND NOT EXISTS(SELECT 1 FROM staged WHERE hash=?1) "
+             "AND NOT EXISTS(SELECT 1 FROM held WHERE hash=?1) "
+             "AND NOT EXISTS(SELECT 1 FROM files WHERE hash=?1)",hash);
+}
+
 /* Reduce overrides back to the base tree. An empty directory is recorded
  * only when explicitly created and not represented by a tracked child. */
 static int put(sqlite3 *db,const char *tree,const char *path,const char *hash)
@@ -360,8 +388,9 @@ static int save(node_t *n,const char *dest)
     if (!split(dest,tree,&rel) || !*rel) return -CZ_EINVAL;
     sqlite3 *db=store();
     if (begin(db)) return -CZ_EIO;
-    int rc=czgit_blob(db,n->size ? (void *)n->data : (void *)"",n->size,hash) ||
-           put(db,tree,rel,hash);
+    char old[65];
+    int rc=replaced(db,tree,rel,old) || czgit_blob(db,n->size ? (void *)n->data : (void *)"",n->size,hash) ||
+           put(db,tree,rel,hash) || (strcmp(hash,old) && collect(db,old));
     if (!finish(db,rc)) {
         writes+=n->size;
         n->dirty=false;
@@ -608,7 +637,8 @@ static int edit_path(void *fs,const char *path,bool create)
     }
     sqlite3 *db=store();
     if (begin(db)) return -CZ_EIO;
-    rc=finish(db,put(db,tree,rel,create ? "" : NULL));
+    char old[65];
+    rc=finish(db,replaced(db,tree,rel,old) || put(db,tree,rel,create ? "" : NULL) || collect(db,old));
     if (!rc && !create) detach(lookup(path));
     return rc;
 }
@@ -644,13 +674,14 @@ static int move_file(void *fs,const char *src,const char *dst,bool publish)
     sqlite3 *db=store();
     if (begin(db)) return -CZ_EIO;
     const char *old=src+strlen(tree)+2;
-    rc=czgit_exec(db,"INSERT OR REPLACE INTO overlay SELECT tree,?1,hash,mtime FROM working "
+    char overwritten[65];
+    rc=replaced(db,tree,rel,overwritten) || czgit_exec(db,"INSERT OR REPLACE INTO overlay SELECT tree,?1,hash,mtime FROM working "
                   "WHERE tree=?2 AND path=?3",rel,tree,old) || sqlite3_changes(db)!=1 ||
        put(db,tree,old,NULL) ||
        czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND path=?2 AND hash IS "
                   "(SELECT hash FROM files JOIN tips USING(rev) JOIN worktrees w ON tips.name=w.branch "
                   "WHERE w.name=?1 AND path=?2)",tree,rel);
-    rc=finish(db,rc);
+    rc=finish(db,rc || collect(db,overwritten));
     if (!rc) {
         detach(target);
         if (n) strlcpy(n->path,dst,sizeof n->path);

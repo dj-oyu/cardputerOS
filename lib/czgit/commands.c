@@ -243,6 +243,16 @@ static int reset(sqlite3 *db,const czgit_request_t *q,const char *root,const cha
         } else if (strcmp(mode,"--mixed")) return -1;
         if (czgit_exec(db,"DELETE FROM staged WHERE branch=?",q->branch)) return -1;
     }
+#ifdef CZ_CZGITFS
+    /* Soft/mixed moves keep the visible files, including absent target paths. */
+    if (strcmp(mode,"--hard") &&
+        czgit_exec(db,"WITH old AS (SELECT path,hash FROM files JOIN tips USING(rev) WHERE name=?1),"
+                      "new AS (SELECT path,hash FROM files JOIN revisions ON rev=id WHERE oid=?2),"
+                      "paths AS (SELECT path FROM old UNION SELECT path FROM new) "
+                      "INSERT OR IGNORE INTO overlay SELECT ?3,path,old.hash,0 FROM paths "
+                      "LEFT JOIN old USING(path) LEFT JOIN new USING(path) WHERE old.hash IS NOT new.hash",
+                      q->branch,oid,q->path)) return -1;
+#endif
     if (strcmp(q->oid,oid) && czgit_retire(db,q->oid)) return -1;
     return czgit_exec(db,"UPDATE tips SET rev=(SELECT id FROM revisions WHERE oid=?),summary='',checks='' "
                          "WHERE name=?",oid,q->branch) || sqlite3_changes(db)!=1 ? -1 : 0;

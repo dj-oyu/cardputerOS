@@ -97,6 +97,9 @@ int czgit_filter(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
                               "(SELECT count(*) FROM removed WHERE hash IN "
                               "(SELECT hash FROM files WHERE NOT " MATCH
                               " UNION SELECT hash FROM held WHERE NOT " MATCH
+#ifdef CZ_CZGITFS
+                              " UNION SELECT hash FROM working WHERE hash<>'' "
+#endif
                               " UNION SELECT hash FROM staged WHERE NOT " MATCH ")),"
                               "(SELECT count(*) FROM saves WHERE " MATCH ")",-1,&s,NULL)) goto fail;
     if (sqlite3_bind_text(s,1,path,-1,SQLITE_STATIC) || sqlite3_step(s)!=SQLITE_ROW) {
@@ -117,12 +120,20 @@ int czgit_filter(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
             }
             if (state<0 || sqlite3_exec(db,"DELETE FROM pending",NULL,NULL,NULL)) goto fail;
         }
+#ifdef CZ_CZGITFS
+        /* Removing history must leave the checked-out bytes as untracked files. */
+        if (run_path(db,"INSERT OR IGNORE INTO overlay SELECT tree,path,hash,mtime FROM working WHERE " MATCH,path) ||
+            run_path(db,"DELETE FROM overlay WHERE hash IS NULL AND " MATCH,path)) goto fail;
+#endif
         if (run_path(db,"DELETE FROM files WHERE " MATCH,path) ||
             run_path(db,"DELETE FROM staged WHERE " MATCH,path) ||
             run_path(db,"DELETE FROM saves WHERE " MATCH,path) ||
             sqlite3_exec(db,"DELETE FROM shelves WHERE id NOT IN (SELECT sid FROM saves)",NULL,NULL,NULL) ||
             sqlite3_exec(db,"DELETE FROM blobs WHERE hash IN removed AND "
                             "NOT EXISTS(SELECT 1 FROM files WHERE files.hash=blobs.hash) AND "
+#ifdef CZ_CZGITFS
+                            "NOT EXISTS(SELECT 1 FROM overlay WHERE hash=blobs.hash) AND "
+#endif
                             "NOT EXISTS(SELECT 1 FROM held WHERE hash=blobs.hash) AND "
                             "NOT EXISTS(SELECT 1 FROM staged WHERE staged.hash=blobs.hash);"
                             "UPDATE tips SET summary='',checks='' WHERE rev IN affected",NULL,NULL,NULL) ||

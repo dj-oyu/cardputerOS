@@ -110,6 +110,24 @@ static int full_path(char *path, const char *root, const char *rel)
 static int capture(sqlite3 *db, const czgit_request_t *q, const char *root, czgit_reply_t *out)
 {
     if (!cz_utf8_validate(q->message,strlen(q->message))) return fail(out,"Invalid stash message");
+#ifdef CZ_CZGITFS
+    (void)root;
+    if (czgit_exec(db,"INSERT INTO shelves(branch,note) VALUES(?,?)",q->branch,
+                   *q->message?q->message:"Work in progress")) return -1;
+    char id[32];
+    sqlite3_snprintf(sizeof id,id,"%lld",sqlite3_last_insert_rowid(db));
+    if (czgit_exec(db,"WITH paths AS (SELECT path FROM overlay WHERE tree=?2 UNION "
+                      "SELECT path FROM staged WHERE branch=?1), "
+                      "state AS (SELECT p.path,h.hash base,CASE WHEN i.path IS NULL THEN h.hash ELSE i.hash END idx,"
+                      "CASE WHEN o.path IS NULL THEN h.hash ELSE nullif(o.hash,'') END work "
+                      "FROM paths p LEFT JOIN files h ON h.rev=(SELECT rev FROM tips WHERE name=?1) AND h.path=p.path "
+                      "LEFT JOIN staged i ON i.branch=?1 AND i.path=p.path "
+                      "LEFT JOIN overlay o ON o.tree=?2 AND o.path=p.path) "
+                      "INSERT INTO saves SELECT ?3,path,base,idx,work FROM state "
+                      "WHERE (base IS NOT idx OR idx IS NOT work) AND (base IS NOT NULL OR idx IS NOT NULL OR ?4='-u')",
+                   q->branch,q->path,id,q->other)) return -1;
+    int count=sqlite3_changes(db);
+#else
     if (run(db,"CREATE TEMP TABLE disk(path TEXT PRIMARY KEY)")) return -1;
     if (!strcmp(q->other,"-u")) {
         char dir[CZ_PATH_MAX];
@@ -147,6 +165,7 @@ static int capture(sqlite3 *db, const czgit_request_t *q, const char *root, czgi
     }
     sqlite3_finalize(s);
     if (rc!=SQLITE_DONE) return -1;
+#endif
     if (!count) return fail(out,"No changes to stash");
     if (czgit_exec(db,"INSERT INTO delta SELECT path,work,base,base FROM saves WHERE sid=?",id) ||
         czgit_exec(db,"DELETE FROM staged WHERE branch=?",q->branch)) return -1;
@@ -219,6 +238,86 @@ static int commit_delta(sqlite3 *db, const czgit_request_t *q, czgit_request_t *
     return tree_delta(db,undo?child:parent,undo?parent:child);
 }
 
+#ifdef CZ_CZGITFS
+/* Replay can advance tips several times. Nested VFS reads, including the
+ * local side of a conflict, must still see the pre-operation checkout. */
+static int pin_checkout(sqlite3 *db)
+{
+    return run(db,"CREATE TEMP VIEW working AS "
+                  "SELECT w.name tree,f.path,f.hash,0 mtime FROM worktrees w "
+                  "JOIN initial t ON t.name=w.branch JOIN files f ON f.rev=t.rev "
+                  "WHERE NOT EXISTS (SELECT 1 FROM overlay WHERE tree=w.name AND path=f.path) "
+                  "UNION ALL SELECT tree,path,hash,mtime FROM overlay WHERE hash IS NOT NULL");
+}
+
+static int apply_virtual(sqlite3 *db,const char *root,bool merge,resolution_t *res)
+{
+    const char *tree=root+strlen(CZGIT_ROOT);
+    if (czgitfs_busy(tree,false)) return fail(res->out,"Finish writing files first");
+    if (czgit_exec(db,"CREATE TEMP TABLE edits AS SELECT d.path,d.base,d.work,w.hash actual "
+                      "FROM delta d LEFT JOIN working w ON w.tree=? AND w.path=d.path "
+                      "WHERE d.base IS NOT d.work",tree)) return -1;
+    sqlite3_stmt *s;
+    if (sqlite3_prepare_v2(db,"SELECT path,base,work FROM edits WHERE base IS NOT actual ORDER BY path",
+                           -1,&s,NULL)) return -1;
+    int rc;
+    while ((rc=sqlite3_step(s))==SQLITE_ROW) {
+        const char *rel=(const char *)sqlite3_column_text(s,0);
+        const char *old=(const char *)sqlite3_column_text(s,1);
+        const char *next=(const char *)sqlite3_column_text(s,2);
+        char path[CZ_PATH_MAX],before[65],after[65],*data=NULL;
+        if (full_path(path,root,rel)) break;
+        int size=-1;
+        if (merge && old && next) {
+            strlcpy(before,old,sizeof before);
+            strlcpy(after,next,sizeof after);
+            size=czgit_merge_local(db,path,before,after,&data,res);
+        }
+        if (size<0) {
+            if (!*res->out->error || res->waiting)
+                snprintf(res->out->error,sizeof res->out->error,"Local change: %.60s%s",
+                         path,res->waiting?" (czgit resolve)":"");
+            break;
+        }
+        int err=czgit_blob(db,data,size,after);
+        cz_free(data);
+        if (err || czgit_exec(db,"UPDATE edits SET work=? WHERE path=?",after,rel)) break;
+    }
+    sqlite3_finalize(s);
+    if (rc!=SQLITE_DONE) return -1;
+    /* HEAD is already updated. Only a local difference needs an override. */
+    if (czgit_exec(db,"CREATE TEMP TABLE retired_overlay AS SELECT hash FROM overlay "
+                      "WHERE tree=? AND hash<>'' AND path IN (SELECT path FROM edits)",tree) ||
+        czgit_exec(db,"DELETE FROM overlay WHERE tree=? AND path IN (SELECT path FROM edits)",tree) ||
+        czgit_exec(db,"INSERT INTO overlay SELECT ?1,e.path,e.work,0 FROM edits e "
+                      "LEFT JOIN files f ON f.rev=(SELECT rev FROM tips JOIN worktrees w ON "
+                      "tips.name=w.branch WHERE w.name=?1) AND f.path=e.path WHERE e.work IS NOT f.hash",tree))
+        return -1;
+    if (czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND hash IS "
+                      "(SELECT hash FROM files JOIN tips USING(rev) JOIN worktrees w ON tips.name=w.branch "
+                      "WHERE w.name=?1 AND path=overlay.path)",tree)) return -1;
+    /* Match FAT publication: prune parents of removed files, but keep
+     * unrelated empty directories and parents with surviving children. */
+    if (czgit_exec(db,"DELETE FROM overlay WHERE tree=?1 AND hash='' AND EXISTS "
+                      "(SELECT 1 FROM edits e WHERE e.work IS NULL AND "
+                      "substr(e.path,1,length(overlay.path)+1)=overlay.path||'/') AND NOT EXISTS "
+                      "(SELECT 1 FROM main.working w WHERE w.tree=?1 AND w.hash<>'' AND "
+                      "substr(w.path,1,length(overlay.path)+1)=overlay.path||'/')",tree)) return -1;
+    /* A replay can replace an unstaged edit. Reclaim only superseded
+     * versions, preserving snapshots still held by another checkout. */
+    if (run(db,"DELETE FROM blobs WHERE hash IN (SELECT hash FROM retired_overlay) "
+               "AND NOT EXISTS(SELECT 1 FROM overlay WHERE hash=blobs.hash) "
+               "AND NOT EXISTS(SELECT 1 FROM staged WHERE hash=blobs.hash) "
+               "AND NOT EXISTS(SELECT 1 FROM held WHERE hash=blobs.hash) "
+               "AND NOT EXISTS(SELECT 1 FROM files WHERE hash=blobs.hash)")) return -1;
+    /* Reject file/directory collisions with untracked paths. */
+    if (czgit_exec(db,"SELECT 1 FROM edits e JOIN main.working w ON w.tree=? WHERE e.work IS NOT NULL AND "
+                      "(substr(w.path,1,length(e.path)+1)=e.path||'/' OR "
+                      "(w.hash<>'' AND substr(e.path,1,length(w.path)+1)=w.path||'/')) LIMIT 1",tree))
+        return fail(res->out,"Conflicting file and directory");
+    return 0;
+}
+#else
 /* Keep recovery state outside SQLite: a failed COMMIT can automatically
  * roll back temp tables. Only touched files move through .next and .prev. */
 typedef struct file_step {
@@ -364,10 +463,20 @@ static bool finish(file_step *steps, bool committed, size_t root_len, czgit_repl
     return ok;
 }
 
+#endif
+
 /* The caller owns BEGIN IMMEDIATE and has built delta from actual disk hashes. */
 int czgit_publish_delta(sqlite3 *db,const char *root,const char *op,czgit_reply_t *out)
 {
     resolution_t res={.db=db,.out=out};
+#ifdef CZ_CZGITFS
+    if (pin_checkout(db) || apply_virtual(db,root,false,&res) || czgit_logged_commit(db,op)) {
+        run(db,"ROLLBACK");
+        return -1;
+    }
+    czgitfs_switched(root+strlen(CZGIT_ROOT));
+    return 0;
+#else
     file_step *steps=NULL;
     bool next=absent(NEXT) && absent(PREV) && !cz_mkdir(NEXT);
     bool prev=next && !cz_mkdir(PREV);
@@ -379,6 +488,7 @@ int czgit_publish_delta(sqlite3 *db,const char *root,const char *op,czgit_reply_
     if (next && cz_unlink(NEXT)) clean=false;
     if (!clean) return fail(out,"Inspect worktree staging directories");
     return ok ? 0 : -1;
+#endif
 }
 
 /* "current" is the virtual index. Squash/fixup patches accumulate here
@@ -726,6 +836,12 @@ static int rebase(sqlite3 *db, const czgit_request_t *q, const char *root, resol
     }
 
     sqlite3_stmt *s;
+#ifdef CZ_CZGITFS
+    (void)root;
+    int rc;
+    if (czgit_exec(db,"SELECT 1 FROM overlay JOIN current USING(path) WHERE tree=? LIMIT 1",q->path))
+        return fail(out,"Commit or stash local changes first");
+#else
     if (sqlite3_prepare_v2(db,"SELECT path,hash FROM current",-1,&s,NULL)) return -1;
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -737,6 +853,7 @@ static int rebase(sqlite3 *db, const czgit_request_t *q, const char *root, resol
     sqlite3_finalize(s);
     if (rc!=SQLITE_DONE) return fail(out,"Commit or stash local changes first");
 
+#endif
     if (graph) return rebase_graph(db,q,res);
     if (run(db,"CREATE TEMP TABLE todo(pos INTEGER PRIMARY KEY,id INTEGER,parent INTEGER,oid TEXT,"
                "message TEXT,action TEXT)")) return -1;
@@ -889,8 +1006,11 @@ int czgit_replay(sqlite3 *db, const czgit_request_t *cmd, czgit_reply_t *out)
     char root[64];
     if (!drop && strlen(q.path)>=48) return fail(out,"Invalid worktree");
     snprintf(root,sizeof root,CZGIT_ROOT "%.47s",q.path);
+    bool committed=false, paused=false, starting=false;
+#ifndef CZ_CZGITFS
     file_step *steps=NULL;
-    bool next=false, prev=false, committed=false, paused=false;
+    bool next=false, prev=false;
+#endif
     if (run(db,"PRAGMA synchronous=FULL; BEGIN IMMEDIATE")) goto done;
     if (czgit_snapshot(db)) goto done;
     if (q.op==CZGIT_TODO) {
@@ -900,7 +1020,7 @@ int czgit_replay(sqlite3 *db, const czgit_request_t *cmd, czgit_reply_t *out)
     int status=czgit_resume(&res,&q);
     if (status<0) goto done;
     if (status>0) goto commit;
-    bool starting=q.op==CZGIT_REBASE && czgit_planning(q.slot);
+    starting=q.op==CZGIT_REBASE && czgit_planning(q.slot);
     if (!resume && q.op==CZGIT_REBASE && q.slot) {
         if (czgit_plan_create(db,&q,out)) goto done;
         if (starting) {
@@ -914,11 +1034,20 @@ int czgit_replay(sqlite3 *db, const czgit_request_t *cmd, czgit_reply_t *out)
     if (starting) q.slot=q.slot==CZ_PLANNING ? CZ_PLANNED :
                          q.slot==CZ_EDIT_MERGES ? CZ_RUN_MERGES : CZ_RUN_COUSINS;
     if (run(db,"SAVEPOINT trial")) goto done;
+#ifdef CZ_CZGITFS
+    if (pin_checkout(db)) goto done;
+#endif
     if (replay(db,&q,root,&res)) {
         if (res.waiting) goto pause;
         goto done;
     }
     if (!drop) {
+#ifdef CZ_CZGITFS
+        if (apply_virtual(db,root,q.op!=CZGIT_STASH_PUSH && q.op!=CZGIT_REBASE,&res)) {
+            if (res.waiting) goto pause;
+            goto done;
+        }
+#else
         if (!preview) {
             if (!absent(NEXT) || !absent(PREV) || cz_mkdir(NEXT)) {
                 fail(out,"Inspect /sd/wt staging directories");
@@ -932,6 +1061,7 @@ int czgit_replay(sqlite3 *db, const czgit_request_t *cmd, czgit_reply_t *out)
             if (res.waiting) goto pause;
             goto done;
         }
+#endif
         if (preview) goto pause;
         if (resume && !starting) {
             czgit_blob(NULL,res.key,strlen(res.key)+1,res.key);
@@ -941,7 +1071,9 @@ int czgit_replay(sqlite3 *db, const czgit_request_t *cmd, czgit_reply_t *out)
             }
         }
         if (q.op!=CZGIT_STASH_PUSH && czgit_clear(db,q.path)) goto done;
+#ifndef CZ_CZGITFS
         if (publish(steps,out)) goto done;
+#endif
     }
 commit:
     committed=!czgit_logged_commit(db,q.op==CZGIT_REBASE ? "rebase" : q.op==CZGIT_MERGE ? "merge" :
@@ -959,10 +1091,15 @@ done:
         run(db,"ROLLBACK");
         out->conflict=false;
     }
+#ifdef CZ_CZGITFS
+    if (committed && !paused && !drop && !preview && !starting && q.op!=CZGIT_TODO)
+        czgitfs_switched(q.path);
+#else
     bool clean=finish(steps,committed && !paused,strlen(root),out);
     if (next && cz_unlink(NEXT)) clean=false;
     if (prev && cz_unlink(PREV)) clean=false;
     if (!clean) return fail(out,committed ? "Saved; inspect /sd/wt staging dirs" : "Recovery needed in /sd/wt");
+#endif
     if (!committed && !*out->error) fail(out,"Cannot apply changes");
     return committed && !*out->error ? 0 : -1;
 }

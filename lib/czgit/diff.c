@@ -147,6 +147,26 @@ static int file_row(writer_t *w,const char *path,char state,bool staged)
     return strpbrk(path,"\r\n") || strlcpy(f->path,path,sizeof f->path)>=sizeof f->path ? -1 : 0;
 }
 
+static int pending_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
+{
+    sqlite3_stmt *s;
+    if (!sqlite3_table_column_metadata(db,"main","pending","tree",NULL,NULL,NULL,NULL,NULL)) {
+        if (sqlite3_prepare_v2(db,"SELECT op,slot FROM pending WHERE tree=? AND branch=?",-1,&s,NULL)) return -1;
+        sqlite3_bind_text(s,1,q->other,-1,SQLITE_STATIC);
+        sqlite3_bind_text(s,2,q->branch,-1,SQLITE_STATIC);
+        int status=sqlite3_step(s);
+        if (status==SQLITE_ROW) {
+            int mode=sqlite3_column_int(s,1);
+            out->pending=true;
+            out->planning=sqlite3_column_int(s,0)==CZGIT_REBASE &&
+                (mode==CZ_PLANNING || mode==CZ_EDIT_MERGES || mode==CZ_EDIT_COUSINS);
+        }
+        sqlite3_finalize(s);
+        if (status!=SQLITE_ROW && status!=SQLITE_DONE) return -1;
+    }
+    return 0;
+}
+
 #ifdef CZ_CZGITFS
 /* Only changed paths can differ. No directory scan or blob lookup. */
 static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
@@ -185,7 +205,7 @@ static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *ou
         }
     }
     sqlite3_finalize(s);
-    return rc==SQLITE_DONE ? 0 : -1;
+    return rc==SQLITE_DONE ? (w.rows ? pending_status(db,q,out) : 0) : -1;
 }
 #endif
 
@@ -279,21 +299,7 @@ int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (out->more) break;
     }
     sqlite3_finalize(s);
-    if (rc==SQLITE_DONE && w.rows &&
-        !sqlite3_table_column_metadata(db,"main","pending","tree",NULL,NULL,NULL,NULL,NULL)) {
-        if (sqlite3_prepare_v2(db,"SELECT op,slot FROM pending WHERE tree=? AND branch=?",-1,&s,NULL)) return -1;
-        sqlite3_bind_text(s,1,tree,-1,SQLITE_STATIC);
-        sqlite3_bind_text(s,2,q->branch,-1,SQLITE_STATIC);
-        int status=sqlite3_step(s);
-        if (status==SQLITE_ROW) {
-            int mode=sqlite3_column_int(s,1);
-            out->pending=true;
-            out->planning=sqlite3_column_int(s,0)==CZGIT_REBASE &&
-                (mode==CZ_PLANNING || mode==CZ_EDIT_MERGES || mode==CZ_EDIT_COUSINS);
-        }
-        sqlite3_finalize(s);
-        if (status!=SQLITE_ROW && status!=SQLITE_DONE) return -1;
-    }
+    if (rc==SQLITE_DONE && w.rows && pending_status(db,q,out)) return -1;
     if (rc==SQLITE_DONE || (out->more && w.used)) return 0;
     strcpy(out->error,"Cannot read worktree or file exceeds 256 KiB");
     return -1;

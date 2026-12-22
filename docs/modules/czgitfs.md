@@ -18,8 +18,38 @@ examples/czgitfs の軽量な SD アプリがポート経由で使用する。
 - 各 worktree はブランチの先端を参照する。保存時に本文を内容 ID で格納し、変更したパスだけ overlay に記録する。add で ID を固定する。switch と worktree add は接続先だけを DB トランザクションで変更する。status は overlay と staged に現れるパスを照合する。
 - ファイルを開いた時点で本文を RAM に読み、同時に開いている同一パスで共有する。通常の書き込みは sync / close、既存の一時保存 API は publish で確定。上限は1件256 KiB、本文バッファ合計4 MiB。ディレクトリの改名、空ディレクトリの完全な保持、部分読み込みは未対応。
 - 現実装では再帰可能な VFS ロックで SQLite と通常 I/O を直列化し、DB の下位同期先を /sd に限定した。大きい処理では他の I/O を待たせ得る。DB の直接変更や SD の着脱は禁止運用で、別名経由の保護や再接続の保証は未実装。
-- 履歴、ブランチ、worktree、差分、add、restore --staged、commit -m、fsck が中心。再生系、merge、stash、filter-repo、GC など実ファイル前提の処理は拒否する。未参照の本文が DB に残り得るため試験用データで使う。
-- `wtstats reset` の後に対象操作を行い `wtstats` で本文バイト数と SQLite の blobs.data 列参照認可回数を確認できる。[実機記録 run 47](../HW_BRINGUP.md) 参照。計測後の変更はビルドのアプリ選択、GUI の操作候補、add のエラー判定、ルートへの作成および0バイト書き込みの処理。最終ビルドは QEMU で検証した。
+- merge（--ff-only を含む）、revert、cherry-pick、stash、rebase（-i、--onto、--rebase-merges を含む）、resolve、reset、mv、clean、bisect、filter-repo、GC、fsck を利用できる。GUI のコミット操作、作業中の変更、競合解消と並べ替えも同じストアを使う。
+- `wtstats reset` の後に対象操作を行い `wtstats` で本文バイト数と SQLite の blobs.data 列参照認可回数を確認できる。[実機記録 run 47](../HW_BRINGUP.md) は初期版の計測値。コマンド拡張後の検証は QEMU 上で行った。
+
+### 変更の公開と容量管理
+
+再生処理の開始時にブランチ先端を記録する。トランザクション内でコミットが進んでも、一時ビュー経由で操作前の先端と作業中の上書きを参照できる。適用後の本文 ID が新しい先端と異なるパスだけを overlay に保存し、ブランチ、ステージ、stash と一括で確定する。競合時は試行を巻き戻して判断内容を残す。FAT の .next / .prev ディレクトリは使わない。
+
+- 通常の上書き・削除・ファイル置換では、置き換えた旧 ID だけを回収候補にする。files、staged、stash、全 worktree の overlay のいずれかに残っていれば保持する。保存ごとの参照確認は履歴が大きいと重くなる可能性がある。
+- `czgit count-objects` で db / used / reusable を確認できる。解放ページは次の書き込みで再利用する。ファイルサイズを縮める場合は `czgit gc --dry-run` の内容を確認し、空き容量に余裕がある時に `czgit gc --aggressive` を実行する。通常の GC は猶予期間を尊重する。
+- filter-repo は作業ファイルを維持する。チェックアウト中の対象が未追跡ファイルとして残る場合、その本文は DB 内に残る。機密情報の削除では作業コピーと他パスの共有参照にも注意する。SD の物理消去は保証しない。
+- 新規 DB の files は WITHOUT ROWID で複合主キーの二重格納を避ける。既存 DB は変換しない。1,000パス×64版、各版で1件変更の PC 試験では files 単体が 8,268 → 6,960 KiB。依然として各コミットに全パスを記録する。次の改善候補はディレクトリ単位の不変木で、変更のあった祖先だけを作り直す方式。
+
+QEMU では64 KiB の内容を16回差し替え、ステージと別 worktree に各1版を保持。6回後と16回＋GC後はいずれも316 KiB、残存する64 KiB 本文は3件。別の GC 試験では VACUUM で304 → 64 KiB。再現用コマンドは以下のとおり。
+
+```sh
+for case_name in write index context commands merge replay resolve rebase interactive merges edit_merges gc
+do
+    python3 tests/integration/czgit_${case_name}.py -B build/gitfs-check --vfs || exit 1
+done
+```
+
+### 永続 Rope の実験（PC、未導入）
+
+`python3 tools/czgit_rope_bench.py` でホスト SQLite の4 KiB ページを集計する。全体保存の前後で共通の先頭・末尾を求め、変更範囲外の葉と同じ部分木を共有する。葉の上限を1 KiB と4 KiB で比較した。重複判定用インデックスを含む本文ストアのみの測定で、全版を再構築しバイト一致を検査する。
+
+| 試料 | 全文 KiB | 1 KiB 葉 | 4 KiB 葉 |
+|---|---:|---:|---:|
+| services/shell/shell.c の履歴7版（42d78bc 時点） | 280 | 232 | 208 |
+| 同ファイルに短い挿入を63回、計64版 | 2,576 | 268 | 440 |
+| 短い設定値64版 | 28 | 36 | 36 |
+
+小さい値は直接格納し、大きく変更範囲が局所的なファイルに限り、履歴確定時に共有木へ昇格する案が有力。通常の Git 操作からは全文の内容 ID を使い続ける。試作は各保存で木を組み直す。実装判断には、既存の blobs.data 読み出し、GC の到達性、エクスポート、部分読み出し、ノードの断片化、SD 上でのランダム読み出し回数と保存時間を検証する必要がある。
 
 以下の仕様案は未実装の目標と合格条件を含む。
 

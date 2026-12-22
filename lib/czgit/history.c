@@ -233,7 +233,11 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
         bool maintenance=q->op==CZGIT_COUNT || q->op==CZGIT_FSCK || q->op==CZGIT_PLAN ||
                          q->op==CZGIT_GC || q->op==CZGIT_VACUUM;
         bool replay=q->op==CZGIT_STASH_LIST || q->op==CZGIT_STASH_SHOW || q->op>=CZGIT_REVERT;
-        bool shelves=maintenance || replay || q->op==CZGIT_STAGE || q->op==CZGIT_UNSTAGE ||
+        bool shelves=maintenance || replay ||
+#ifdef CZ_CZGITFS
+                     q->op==CZGIT_COMMAND ||
+#endif
+                     q->op==CZGIT_STAGE || q->op==CZGIT_UNSTAGE ||
                      q->op==CZGIT_FILTER || q->op==CZGIT_PREVIEW;
         if (local && shelves && czgit_shelves(db,q->op==CZGIT_STASH_PUSH))
             strcpy(out->error,"Cannot access stash");

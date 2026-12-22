@@ -237,12 +237,7 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         strcpy(out->text,"Already up to date");
         return 0;
     }
-#ifdef CZ_CZGITFS
-    int unused;
-    if (exists && revision(db,"SELECT 1 FROM overlay WHERE tree=? LIMIT 1",name,NULL,&unused)!=0) {
-        error="Dirty worktree"; goto fail;
-    }
-#else
+#ifndef CZ_CZGITFS
     if (cz_mkdir_p("/sd/wt") || cz_stat(NEXT,&st)!=-CZ_ENOENT || cz_stat(PREV,&st)!=-CZ_ENOENT) {
         error="Inspect /sd/wt staging directories";
         goto fail;
@@ -265,12 +260,14 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (czgit_clear(db,name)) goto fail;
     }
 #ifdef CZ_CZGITFS
-    if (ff || bind_tree(db,name,drop ? NULL : q->branch) || sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)) goto fail;
-    czgitfs_switched(name);
-    snprintf(out->text,sizeof out->text,"%s %s",root,drop ? "removed" : q->branch);
-    return 0;
+    int unused;
+    if (exists && revision(db,"SELECT 1 FROM overlay WHERE tree=? LIMIT 1",name,NULL,&unused)!=0) {
+        error="Dirty worktree"; goto fail;
+    }
+    if (ff && czgit_snapshot(db)) goto fail;
 #else
     if (exists && files(db,old,root,VERIFY)) { error="Dirty or unreadable worktree"; goto fail; }
+#endif
     if (ff) {
         sqlite3_stmt *s;
         if (sqlite3_prepare_v2(db,"UPDATE tips SET rev=?,summary='',checks='' WHERE name=?",-1,&s,NULL)) goto fail;
@@ -279,7 +276,12 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         sqlite3_finalize(s);
         if (failed) goto fail;
     } else if (bind_tree(db,name,drop ? NULL : q->branch)) goto fail;
-
+#ifdef CZ_CZGITFS
+    if (ff ? czgit_logged_commit(db,"fast-forward") : sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)) goto fail;
+    czgitfs_switched(name);
+    snprintf(out->text,sizeof out->text,"%s %s",root,drop ? "removed" : q->branch);
+    return 0;
+#else
     /* The original directory stays intact until the replacement is complete.
      * Never reuse leftovers from a failed rollback or an interrupted switch. */
     error="Cannot stage worktree";

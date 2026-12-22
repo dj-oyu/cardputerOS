@@ -76,7 +76,8 @@ and rebase plans appear first. See [czgit](modules/apps.md#czgit).
 For virtual worktrees, build with `-D CZ_CZGITFS` and install the matching
 czgit.app. Run `czgit init`, then `czgit checkout main perf` and edit files
 under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
-uses a separate database and supports a subset of the regular app's commands.
+uses a separate database. It supports replay, stash, history filtering and GC.
+Filtering preserves checked-out files as untracked content in the database.
 
 ## Shared SKK input
 

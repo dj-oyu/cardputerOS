@@ -17,8 +17,9 @@ static const char schema[] =
     "stamp TEXT,title TEXT,message TEXT,lane INTEGER,parent INTEGER);"
     "CREATE TABLE tips(name TEXT PRIMARY KEY,rev INTEGER,summary TEXT,checks TEXT,lane INTEGER);"
     "CREATE TABLE blobs(hash TEXT PRIMARY KEY,data BLOB NOT NULL);"
-    "CREATE TABLE files(rev INTEGER,path TEXT,hash TEXT,PRIMARY KEY(rev,path));"
+    "CREATE TABLE files(rev INTEGER,path TEXT,hash TEXT,PRIMARY KEY(rev,path))"
 #ifdef CZ_CZGITFS
+    " WITHOUT ROWID;"
     "CREATE TABLE worktrees(name TEXT PRIMARY KEY,branch TEXT UNIQUE NOT NULL);"
     "CREATE TABLE staged(branch TEXT,path TEXT,hash TEXT,PRIMARY KEY(branch,path));"
     /* Missing overlay row inherits HEAD, NULL hides it, empty hash is a directory. */
@@ -28,6 +29,8 @@ static const char schema[] =
     "(SELECT 1 FROM overlay WHERE tree=w.name AND path=f.path) UNION ALL "
     "SELECT tree,path,hash,mtime FROM overlay WHERE hash IS NOT NULL;"
     "PRAGMA application_id=1129994067;"
+#else
+    ";"
 #endif
     "PRAGMA user_version=2;";
 
@@ -136,7 +139,7 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
             continue;
         }
 #ifdef CZ_CZGITFS
-        if (czgitfs_stage(db,q->other,q->branch,rel)) return fail(out,"Unknown or busy path");
+        if (czgitfs_stage(db,q->other,q->branch,rel)) return fail(out,"Unknown file or busy path");
 #else
         cz_stat_t st;
         int rc=cz_stat(path,&st);
@@ -253,6 +256,13 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
             return fail(out,"File outside branch worktree");
         path=normalized+n+1;
         if (q->op==CZGIT_COMMIT && czgit_save_blob(db,normalized,hash,out)) return -1;
+#ifdef CZ_CZGITFS
+        /* The single-path rm command changes history only. A checked-out
+         * file remains visible as an untracked file, just as on FAT. */
+        if (q->op==CZGIT_REMOVE && *tree &&
+            czgit_exec(db,"INSERT OR IGNORE INTO overlay SELECT tree,path,hash,mtime FROM working "
+                          "WHERE tree=? AND path=?",tree,path)) return -1;
+#endif
     }
 
     time_t now=cz_wallclock();
@@ -341,7 +351,8 @@ int czgit_change(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 #endif
         !czgit_record(db,q,out) &&
 #ifdef CZ_CZGITFS
-        (q->op!=CZGIT_RECORD || !czgitfs_after_commit(db,q->branch)) &&
+        ((q->op!=CZGIT_RECORD && q->op!=CZGIT_COMMIT && q->op!=CZGIT_REMOVE) ||
+         !czgitfs_after_commit(db,q->branch)) &&
 #endif
         !(q->op==CZGIT_INIT ? sqlite3_exec(db,"COMMIT",NULL,NULL,NULL) :
           czgit_logged_commit(db,q->op==CZGIT_RENAME ? "rename" : "commit"))) return 0;

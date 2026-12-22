@@ -6,12 +6,17 @@ import subprocess
 import sys
 import tempfile
 
+from czgit_fixture import Checkout
+
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+checkout = Checkout(parser)
+build = checkout.build
+wt = "/wt/" if checkout.virtual else "/sd/wt/"
 
 
 def boot(*commands, ui=False):
+    commands = checkout.commands(commands)
     steps = ["wait boot complete", "sleep 1"]
     for i, command in enumerate(commands):
         steps.extend([f"serial {command}\\n", "sleep 1.5" if i == 0 else "sleep 0.45"])
@@ -33,6 +38,11 @@ def boot(*commands, ui=False):
 
 
 def read(path):
+    if checkout.virtual and path.startswith("wt/"):
+        _, tree, name = path.split("/", 2)
+        db = sqlite3.connect(":memory:")
+        db.deserialize(read(checkout.db))
+        return checkout.files(lambda: db, tree)[name]
     return subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::" + path])
 
 
@@ -60,9 +70,9 @@ with tempfile.TemporaryDirectory() as tmp:
                "cd /sd/wt/stable", "rm b", "czgit status", "czgit add b",
                "czgit commit -m stable", "czgit merge --ff-only rx",
                "czgit branch test main", "czgit switch test", "czgit worktree list")
-    assert " D b" in log and "Not a fast-forward" in log and "/sd/wt/stable test" in log
+    assert " D b" in log and "Not a fast-forward" in log and wt + "stable test" in log
     path = Path(tmp) / "check.db"
-    path.write_bytes(read("czgit.db"))
+    path.write_bytes(read(checkout.db))
     db = sqlite3.connect(path)
     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     assert db.execute("SELECT count(*) FROM revisions").fetchone() == (4,)

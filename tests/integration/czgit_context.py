@@ -6,14 +6,18 @@ import subprocess
 import sys
 import tempfile
 
+from czgit_fixture import Checkout
+
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+checkout = Checkout(parser)
+build = checkout.build
 shots = build / "git-shots"
 shots.mkdir(exist_ok=True)
 
 
 def boot(*commands, ui=()):
+    commands = checkout.commands(commands)
     steps = ["wait boot complete", "sleep 1"]
     for i, cmd in enumerate(commands):
         steps += [f"serial {cmd}\\n", "sleep 1.5" if i == 0 else "sleep 0.5"]
@@ -42,7 +46,7 @@ def read(name):
 
 def snapshot():
     path = root / "check.db"
-    path.write_bytes(read("czgit.db"))
+    path.write_bytes(read(checkout.db))
     db = sqlite3.connect(path)
     assert db.execute("pragma integrity_check").fetchone() == ("ok",)
     return db

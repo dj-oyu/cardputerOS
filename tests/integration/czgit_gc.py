@@ -6,12 +6,16 @@ import subprocess
 import sys
 import tempfile
 
+from czgit_fixture import Checkout
+
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+checkout = Checkout(parser)
+build = checkout.build
 
 
 def boot(*commands):
+    commands = checkout.commands(commands)
     steps = ["wait boot complete", "sleep 1"]
     for i, cmd in enumerate(commands):
         steps.append(f"serial {cmd}\\n")
@@ -31,7 +35,7 @@ def boot(*commands):
 
 
 def raw():
-    return subprocess.check_output(["mtype", "-i", fat, "::czgit.db"])
+    return subprocess.check_output(["mtype", "-i", fat, "::" + checkout.db])
 
 
 def snapshot(name):
@@ -43,7 +47,7 @@ def snapshot(name):
 
 
 def install(name):
-    subprocess.run(["mcopy", "-o", "-i", fat, root / name, "::czgit.db"], check=True)
+    subprocess.run(["mcopy", "-o", "-i", fat, root / name, "::" + checkout.db], check=True)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -119,7 +123,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for i in range(3):
         large = root / f"keep{i}"
         large.write_bytes(bytes([i + 1]) * 229376)
-        subprocess.run(["mcopy", "-i", fat, large, f"::wt/stable/keep{i}"], check=True)
+        checkout.put(fat, large, f"stable/keep{i}")
     log = boot("cd wt/stable", "czgit add keep0 keep1 keep2", "czgit commit -m retained",
                "czgit gc --aggressive --dry-run", "czgit gc --aggressive --prune=now", "czgit fsck")
     assert "Dry run commits=0" in log and "Pruned commits=1 blobs=1" in log

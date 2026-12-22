@@ -122,6 +122,10 @@ static int verify(sqlite3 *db, czgit_reply_t *out, bool full)
          "OR path IS NULL OR path='' OR (hash IS NOT NULL AND NOT EXISTS(SELECT 1 FROM blobs WHERE blobs.hash=staged.hash)))","broken index"},
         {"SELECT EXISTS(SELECT 1 FROM saves WHERE sid NOT IN (SELECT id FROM shelves)) "
          "OR EXISTS(SELECT 1 FROM held WHERE hash NOT IN (SELECT hash FROM blobs))","broken stash"},
+#ifdef CZ_CZGITFS
+        {"SELECT EXISTS(SELECT 1 FROM overlay WHERE tree NOT IN (SELECT name FROM worktrees) "
+         "OR path='' OR (hash<>'' AND hash NOT IN (SELECT hash FROM blobs)))","broken overlay"},
+#endif
         {"SELECT EXISTS(SELECT 1 FROM worktrees WHERE branch IS NULL OR branch NOT IN (SELECT name FROM tips))",
          "broken worktree ref"}
     };
@@ -177,7 +181,11 @@ static int plan(sqlite3 *db, bool now, bool preview, czgit_reply_t *out)
                "INSERT INTO dead SELECT id FROM revisions WHERE id NOT IN live;"
                "CREATE TEMP TABLE trash(hash TEXT PRIMARY KEY);"
                "INSERT INTO trash SELECT hash FROM blobs WHERE hash NOT IN "
-               "(SELECT hash FROM files WHERE rev IN live UNION SELECT hash FROM held UNION SELECT hash FROM staged WHERE hash IS NOT NULL)"))
+               "(SELECT hash FROM files WHERE rev IN live UNION SELECT hash FROM held UNION SELECT hash FROM staged WHERE hash IS NOT NULL"
+#ifdef CZ_CZGITFS
+               " UNION SELECT hash FROM overlay WHERE hash<>''"
+#endif
+               ")"))
         return -1;
     i64 commits, blobs, bytes, protected;
     if (number(db,"SELECT count(*) FROM dead",&commits) ||

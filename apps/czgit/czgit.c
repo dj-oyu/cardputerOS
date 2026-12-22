@@ -317,7 +317,6 @@ static int commit_items(browser_t *b,int ids[16])
     if (b->h.total>1) ids[n++]=COMPARE;
     ids[n++]=BRANCH;
     ids[n++]=TAG;
-#ifndef CZ_CZGITFS
     const czgit_tip_t *tip=&b->h.tips[b->branch];
     const czgit_revision_t *rev=selected(b);
     bool current=b->h.items[tip->rev].pos==b->cursor;
@@ -334,7 +333,6 @@ static int commit_items(browser_t *b,int ids[16])
             ids[n++]=ONTO_MERGES;
         }
     }
-#endif
     return n;
 }
 
@@ -396,18 +394,11 @@ static void commit_view(browser_t *b)
     }
 }
 
-static const int work_ops[]={COMMIT,UNSTAGED,STAGED,
-#ifndef CZ_CZGITFS
-    STASH,STASH_ALL,STASH_LIST,
-#endif
-    REFLOG};
+static const int work_ops[]={COMMIT,UNSTAGED,STAGED,STASH,STASH_ALL,STASH_LIST,REFLOG};
 
-/* On a clean tree keep reflog and, where available, stash list. */
 static int work_skip(const browser_t *b)
 {
-    if (b->reply.total) return 0;
-    int first=(int)(sizeof work_ops/sizeof *work_ops)-1;
-    return work_ops[first-1]==STASH_LIST ? first-1 : first;
+    return b->reply.total ? 0 : (int)(sizeof work_ops/sizeof *work_ops)-2;
 }
 
 static int work_count(const browser_t *b)
@@ -1070,15 +1061,6 @@ static bool navigate(browser_t *b, int key)
         break;
     case SUMMARY:
         if (step) b->option=move(b->option,step,b->h.writable ? 7 : 2);
-#ifdef CZ_CZGITFS
-        else if (b->option==2 && *b->h.tips[b->branch].tree) {
-            work_open(b,0);
-            if (b->screen==INDEX_MENU && b->reply.staged_count) {
-                work_open(b,b->reply.total);
-                if (b->work_row==b->reply.total) index_action(b);
-            }
-        }
-#endif
         else if (b->option>=2) edit(b);
         else {
             if (!seek_row(b,b->h.items[b->h.tips[b->branch].rev].pos)) break;

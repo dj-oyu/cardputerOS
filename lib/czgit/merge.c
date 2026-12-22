@@ -214,7 +214,8 @@ done:
 }
 
 /* Overlay unstaged edits on the new worktree only. Neither the local
- * bytes nor their combined result belong in the commit or blob store. */
+ * bytes nor their combined result belong in the commit. The VFS keeps
+ * the combined result in its working overlay. */
 int czgit_merge_local(sqlite3 *db, const char *path, char before[65], char after[65],
                       char **result, resolution_t *res)
 {

@@ -6,14 +6,18 @@ import subprocess
 import sys
 import tempfile
 
+from czgit_fixture import Checkout
+
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+checkout = Checkout(parser)
+build = checkout.build
 shots = build / "git-shots"
 shots.mkdir(exist_ok=True)
 
 
 def boot(*commands, ui=()):
+    commands = checkout.commands(commands)
     steps = ["wait boot complete", "sleep 1"]
     for i, cmd in enumerate(commands):
         steps += [f"serial {cmd}\\n", "sleep 1.5" if i == 0 else "sleep 0.5"]
@@ -37,18 +41,23 @@ def boot(*commands, ui=()):
 
 
 def read(name):
+    if checkout.virtual and name.startswith("wt/"):
+        _, tree, path = name.split("/", 2)
+        return checkout.files(snapshot, tree)[path]
     return subprocess.check_output(["mtype", "-i", fat, "::" + name])
 
 
 def snapshot():
     path = root / "check.db"
-    path.write_bytes(read("czgit.db"))
+    path.write_bytes(read(checkout.db))
     db = sqlite3.connect(path)
     assert db.execute("pragma integrity_check").fetchone() == ("ok",)
     return db
 
 
 def stable():
+    if checkout.virtual:
+        return checkout.files(snapshot, "stable")
     paths = subprocess.check_output(["mdir", "-i", fat, "-b", "::wt/stable"]).decode().splitlines()
     return {Path(p).name: read(p[3:]) for p in paths}
 
@@ -127,6 +136,6 @@ with tempfile.TemporaryDirectory() as tmp:
     log = boot("cd wt/stable", "rm nested", "czgit stash pop", "czgit fsck")
     assert "Applied stash@{0}" in log and "fsck: OK" in log
     assert read("wt/stable/nested/file") == b"one\n" and read("wt/stable/z") == b"two\n"
-    assert not any(p.endswith((b"/.prev/", b"/.next/")) for p in
+    assert checkout.virtual or not any(p.endswith((b"/.prev/", b"/.next/")) for p in
                    subprocess.check_output(["mdir", "-i", fat, "-b", "::wt"]).splitlines())
     print("czgit: blocked restore retained stash and working files, retry passed")
