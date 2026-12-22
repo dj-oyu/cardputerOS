@@ -11,7 +11,6 @@
 #include <string.h>
 #include "probe.h"
 
-#define ARENA_SIZE (32u << 20)
 extern int cz_go_enter(uintptr_t entry, u8 *base, u8 *top);
 static cz_tty_t *console;
 static bool interrupted(void)
@@ -32,6 +31,7 @@ static unsigned consumed, written;
 static char source_path[CZ_PATH_MAX], *source;
 static size_t source_len;
 static bool bind_source;
+static int check_mode;
 
 /* Core 0 owns both the VFS handle and the snapshot until EXITED. */
 static int read_source(cz_tty_t *tty, const char *name)
@@ -176,6 +176,13 @@ static int schedprobe(cz_tty_t *tty, int argc, char **argv)
 }
 CZ_SHELL_CMD(schedprobe, "schedprobe - QEMU worker scheduling self-test", schedprobe);
 
+static const char *phase(const char *mode)
+{
+    if (!strcmp(mode,"bind")) return "G5";
+    if (!strcmp(mode,"parse")) return "G4";
+    return "G6";
+}
+
 static int exercise(u8 *base, const char *mode)
 {
     bool cancel = !strcmp(mode,"cancel");
@@ -247,7 +254,16 @@ static int exercise(u8 *base, const char *mode)
         cz_tty_printf(console,"Worker_us dispatch %lu init %lu main %lu notify %lu total %lu\n",
                       entered-started,main_at-entered,exited-main_at,started+elapsed-exited,elapsed);
     if (parsing) {
-        cz_tty_printf(console,"%s core=%d worker_us=%lu exit=%d\n",!strcmp(mode,"bind") ? "G5" : "G4",s.core,elapsed,s.result);
+#ifdef CZ_SELFTEST_TSGO_CHECK
+        if (check_mode && main_at) {
+            /* EXITED makes the high-water mark stable until the owner frees base. */
+            uintptr_t high;
+            memcpy(&high, base+PROBE_BREAK_OFFSET, sizeof(high));
+            if (high < PROBE_BASE+PROBE_SIZE || high > PROBE_BASE+ARENA_SIZE) return 2;
+            cz_tty_printf(console,"G6 arena_high %lu image %lu\n",high-PROBE_BASE,(u64)PROBE_SIZE);
+        }
+#endif
+        cz_tty_printf(console,"%s core=%d worker_us=%lu exit=%d\n",phase(mode),s.core,elapsed,s.result);
         return s.result;
     }
     unsigned mask = 0;
@@ -306,6 +322,7 @@ u64 cz_go_dispatch(u64 op, u64 arg)
             case 3: return (uintptr_t)source;
             case 4: return source_len;
             case 5: return bind_source;
+            case 6: return check_mode;
             }
             return 0;
 #endif
@@ -434,6 +451,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     if (console) return 1;
 #ifdef CZ_SELFTEST_TSGO
     bool source_cmd = argc == 3 && (!strcmp(argv[1],"parse") || !strcmp(argv[1],"bind"));
+#ifdef CZ_SELFTEST_TSGO_CHECK
+    if (argc == 3 && (!strcmp(argv[1],"check") || !strcmp(argv[1],"check-nolib"))) source_cmd = true;
+#endif
 #endif
     if (cz_platform() != CZ_PLATFORM_EMU) {
 #ifdef CZ_POOL_RESIDENT
@@ -469,6 +489,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     }
 #ifdef CZ_SELFTEST_TSGO
     bind_source = source_cmd && !strcmp(argv[1],"bind");
+    check_mode = 0;
+    if (source_cmd && !strcmp(argv[1],"check")) check_mode = 2;
+    if (source_cmd && !strcmp(argv[1],"check-nolib")) check_mode = 1;
     if (source_cmd) {
         if (read_source(tty,argv[2])) {
             cz_tty_puts(tty,"Cannot read /sd/*.ts or *.tsx (128 KiB max)\n");
@@ -549,12 +572,17 @@ done:;
         cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu source %lu load %lu wait %lu hash_core %d\n",
                       allocated-begin,load.read_us,load.sha_us,clear_us,load.yield_us,cache_us,ready-begin,
                       end-release,end-begin,(u64)PROBE_SIZE,source_us,load.load_us,load.wait_us,load.core);
-    if (argc == 3) cz_tty_printf(tty,"%s total_us=%lu status=%d\n",!strcmp(argv[1],"bind") ? "G5" : "G4",end-begin,rc);
-    else if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
+#ifdef CZ_SELFTEST_TSGO
+    if (argc == 3) cz_tty_printf(tty,"%s total_us=%lu status=%d\n",phase(argv[1]),end-begin,rc);
+    else
+#endif
+    if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
     console = NULL;
     return rc;
 }
-#ifdef CZ_SELFTEST_TSGO
+#ifdef CZ_SELFTEST_TSGO_CHECK
+CZ_SHELL_CMD(goprobe, "goprobe worker | parse|bind|check|check-nolib /sd/file.ts[x]", probe);
+#elif defined(CZ_SELFTEST_TSGO)
 CZ_SHELL_CMD(goprobe, "goprobe worker | parse|bind /sd/file.ts[x] - TamaGo self-test", probe);
 #elif defined(CZ_POOL_RESIDENT)
 CZ_SHELL_CMD(goprobe, "goprobe worker - run the TamaGo worker self-test", probe);

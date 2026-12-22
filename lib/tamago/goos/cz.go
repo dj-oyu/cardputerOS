@@ -16,7 +16,7 @@ const (
 
 var (
 	RamStart       uint = 0x04000000
-	RamSize        uint = 32 << 20
+	RamSize        uint = arenaMiB << 20
 	RamStackOffset uint
 	Bloc, BlocMax  uintptr
 	Exit           = exit
@@ -82,6 +82,8 @@ func Source() (string, string) {
 
 // BindRequested selects declaration binding for the current source snapshot.
 func BindRequested() bool { return invoke(6, 5) != 0 }
+
+func CheckMode() uintptr { return invoke(6, 6) }
 
 func Yield() {
 	if invoke(5, 0) != 0 {

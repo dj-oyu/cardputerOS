@@ -17,12 +17,17 @@ import (
 	"github.com/microsoft/typescript-go/internal/tspath"
 )
 
+var checkSource func(string, string, bool) int32
+
 func init() { parse = parseSource }
 
 func parseSource(path, text string) int32 {
 	if !utf8.ValidString(text) {
 		println("G4 invalid UTF-8")
 		return 2
+	}
+	if mode := goos.CheckMode(); mode != 0 && checkSource != nil {
+		return checkSource(path, text, mode == 2)
 	}
 	opts := ast.SourceFileParseOptions{FileName: path, Path: tspath.Path(path)}
 	kind := core.GetScriptKindFromFileName(path)
@@ -49,6 +54,10 @@ func parseSource(path, text string) int32 {
 		println("G5 symbols", file.SymbolCount, "errors", len(diags))
 		println("G5 bind_us", us, "allocated", after.TotalAlloc-before.TotalAlloc, "heap", after.HeapAlloc, "gc", after.NumGC-before.NumGC)
 	}
+	return report(file, diags)
+}
+
+func report(file *ast.SourceFile, diags []*ast.Diagnostic) int32 {
 	for i, d := range diags {
 		if i == 3 {
 			break

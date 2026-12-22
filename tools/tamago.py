@@ -9,6 +9,9 @@ import subprocess
 import sys
 
 tsgo = "-DCZ_SELFTEST_TSGO" in sys.argv
+check = "-DCZ_SELFTEST_TSGO_CHECK" in sys.argv
+if check and not tsgo:
+    sys.exit("CZ_SELFTEST_TSGO_CHECK requires CZ_SELFTEST_TSGO")
 if tsgo and not {"-DCZ_SELFTEST_TAMAGO", "-DCZ_POOL_RESIDENT"}.issubset(sys.argv):
     sys.exit("CZ_SELFTEST_TSGO requires CZ_POOL_RESIDENT and CZ_SELFTEST_TAMAGO")
 if "-DCZ_SELFTEST_TAMAGO" not in sys.argv:
@@ -22,6 +25,9 @@ env = dict(os.environ, GOOS="tamago", GOARCH="arm64", CGO_ENABLED="0",
            GOWORK="off", GOFLAGS="")
 elf = out / "probe.elf"
 base = 0x04000000
+arena_file = "arena_check.go" if check else "arena_base.go"
+arena_source = (Path("lib/tamago/goos") / arena_file).read_text()
+arena = int(re.search(r"^const arenaMiB = (\d+)$", arena_source, re.M)[1]) << 20
 flags = []
 sources = ["main.go"]
 if tsgo:
@@ -52,11 +58,20 @@ if tsgo:
 
     add_checkpoints("parser", "Parser", "func (p *Parser) nextToken() ast.Kind", "p")
     add_checkpoints("binder", "Binder", "func (b *Binder) bind(node *ast.Node) bool", "b")
+    if check:
+        add_checkpoints("checker", "Checker", "func (c *Checker) checkSourceElement(node *ast.Node) bool", "c")
+        # Keep the declarations in the SD executable, identical for both runs.
+        libs = module / "internal/bundled/libs"
+        names = ["lib.es5.d.ts", "lib.decorators.d.ts", "lib.decorators.legacy.d.ts"]
+        (libs / "czlib.go").write_text('package libs\nimport _ "embed"\n' + "".join(
+            f'//go:embed {name}\nvar {ident} string\n'
+            for name, ident in zip(names, ["ES5", "Decorators", "Legacy"])))
+        sources.append("check.go")
     mod = (out / "probe.mod").resolve()
     mod.write_text((tsgo_deps.MOD / "tsgo.mod").read_text() +
                    f'\nreplace {name} => {json.dumps(module.as_posix())}\n')
     mod.with_suffix(".sum").write_bytes((tsgo_deps.MOD / "tsgo.sum").read_bytes())
-    flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tsgo"]
+    flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tsgo,tscheck" if check else "-tags=tsgo"]
     sources.append("tsgo.go")
 subprocess.run([go, "build", "-p", "4", "-buildvcs=false", *flags, "-ldflags", f"-T {base+65536:#x} -R 0x1000",
                 "-o", elf.resolve(), *sources], cwd="lib/tamago", env=env, check=True)
@@ -73,6 +88,7 @@ entry, phoff = struct.unpack_from("<QQ", raw, 24)
 stride, count = struct.unpack_from("<HH", raw, 54)
 image = bytearray()
 executable = False
+writable = []
 for i in range(count):
     kind, flags, offset, addr, _, size, mem, _ = struct.unpack_from("<II6Q", raw, phoff+i*stride)
     if kind in (2, 3):
@@ -81,8 +97,10 @@ for i in range(count):
         continue
     pos = addr - base
     if not (len(image) <= pos and pos >= 4096 and size <= mem and
-            pos + mem <= (32 << 20)-65536 and offset + size <= len(raw)):
+            pos + mem <= arena-65536 and offset + size <= len(raw)):
         sys.exit("Unexpected PT_LOAD layout")
+    if flags & 2:
+        writable.append((addr, addr + mem))
     executable |= bool(flags & 1 and addr <= entry < addr + size)
     image.extend(bytes(pos - len(image)))
     image.extend(raw[offset:offset+size])
@@ -93,8 +111,16 @@ digest = hashlib.sha256(image).digest()
 header = f"""#define PROBE_BASE 0x{base:x}ul
 #define PROBE_ENTRY 0x{entry:x}ul
 #define PROBE_SIZE {len(image)}u
+#define ARENA_SIZE {arena}u
 static const u8 expected[32] = {{{','.join(map(str, digest))}}};
 """
+if check:
+    # TamaGo's sbrk keeps the high-water mark even when a GC frees pages.
+    # Resolve its address from the exact image whose digest we just pinned.
+    match = re.search(r"^([0-9a-fA-F]+) [Bb] runtime\.blocMax$", inspect("nm"), re.M)
+    if not match or not any(lo <= int(match[1], 16) <= hi - 8 for lo, hi in writable):
+        sys.exit("Cannot locate TamaGo runtime.blocMax inside a writable load segment")
+    header += f"#define PROBE_BREAK_OFFSET {int(match[1], 16) - base}u\n"
 (out / "probe.h").write_text(header)
 print(f"TamaGo entry={entry:#x} size={len(image)} undefined=0 svc=0")
 print(json.dumps({"include": [str(out)]}))

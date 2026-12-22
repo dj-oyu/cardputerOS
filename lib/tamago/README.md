@@ -1,4 +1,4 @@
-# TamaGo on CardputerOS (G1–G5)
+# TamaGo on CardputerOS (G1–G6)
 
 This tests a single ARM64 Go runtime sharing the kernel's
 address space. No Go toolchain is needed for normal builds. No upstream
@@ -31,7 +31,8 @@ Rebuild and replace the file together after changing the Go probe.
   `goos/`. The default Linux user hooks would emit SVC instructions.
   `tools/tamago.py` checks for those instructions, undefined symbols and
   dynamic linkage, then flattens ELF load segments at build time.
-  The kernel stores only the expected digest, size and entry point.
+  The kernel stores image metadata and the expected digest. G6 also records the offset
+  of the runtime memory counter.
 * G2 asks the OS heap for a 32 MiB test arena at 64 MiB. If the allocator
   returns any other address, the probe releases it and fails. There is no
   fixed reservation at boot. The 32 MiB includes code, data, stack and Go
@@ -176,3 +177,65 @@ The QEMU integration test covers duplicate block-scoped declarations,
 nested scopes, syntax errors, TSX and large files. Binding does not check
 assignment types or resolve imports. The editor and tsc still use the
 existing compiler.
+
+## G6 single-file type checking on a worker
+
+Enable `CZ_SELFTEST_TSGO_CHECK` in addition to G4's flags. Use a matching
+kernel and SD payload. The G5-only build still uses the smaller image.
+
+```sh
+python3 tools/build.py -B build/go-g6 -j4 --strict -D CZ_SELFTEST_TAMAGO -D CZ_POOL_RESIDENT -D CZ_SELFTEST_TSGO -D CZ_SELFTEST_TSGO_CHECK
+python3 tests/integration/tsgo_check.py -B build/go-g6 --rounds 3
+```
+
+`goprobe check /sd/Bench.ts` runs the upstream TypeScript-Go program and
+semantic checker in single-threaded strict mode with no emit. Its read-only
+file system exposes a borrowed input snapshot and the pinned ES5, decorators
+and legacy decorators declarations (233,387 bytes together). The three
+files live inside the SD executable. No DOM or ambient Node declarations are
+loaded. The compiler binds the libraries but skips checking their bodies.
+Imports cannot access other files. The checker checks for cancellation every
+256 source element visits. The probe is intended for trusted test files.
+
+`goprobe check-nolib /sd/Bench.ts` uses the same executable with NoLib.
+This is a measurement baseline. Global diagnostics (including missing built-in
+types) are counted separately. In this mode the exit code reflects input
+diagnostics only. The integration test checks TS2322 in both modes and the
+availability of Math only with the library.
+
+### QEMU measurements
+
+The benchmark creates 1,000 numeric constant declarations. Each run starts
+a fresh worker and runtime. The order switches each round. The test writes
+all samples to `check.csv` in the build directory. These are per-column
+medians of three cold runs with a 14,649,632-byte SD image.
+
+| Metric | NoLib | ES5 |
+| --- | ---: | ---: |
+| Program creation and syntax (ms) | 37.64 | 77.10 |
+| Binding (ms) | 7.35 | 29.83 |
+| Semantic and global diagnostics (ms) | 50.11 | 63.16 |
+| Analysis elapsed (ms) | 95.37 | 170.37 |
+| Entire command including SD and verification (ms) | 4636.50 | 4625.58 |
+| Heap after parsing (bytes) | 1,336,424 | 2,488,264 |
+| Heap after binding (bytes) | 1,606,448 | 3,488,472 |
+| Heap after checking (bytes) | 2,168,520 | 4,041,144 |
+| Runtime Sys after checking (bytes) | 5,402,624 | 9,924,608 |
+| Arena high-water offset (MiB) | 26 | 32 |
+
+Analysis elapsed includes intermediate memory sampling and safe points.
+The three phase durations exclude those samples. The full command varied
+from 4.62 to 7.33 seconds in QEMU. Use the phase measurements to compare
+compiler work. No benchmark round collected garbage. HeapAlloc is a sample
+and includes allocations awaiting collection.
+
+The pinned TamaGo sbrk maintains `runtime.blocMax`. After EXITED the owner
+reads this address using the offset from the verified image's ELF symbols.
+The reported high-water offset is relative to the arena base and includes
+the executable, static data, alignment gaps and runtime reservations.
+It excludes the initial stack at the top. Do not add Sys or HeapAlloc to it.
+The original 32 MiB arena failed a 4 MiB runtime allocation in all three
+ES5 benchmark runs. G6 reserves 40 MiB for both modes, leaving 8 MiB above
+the observed high-water offset. This is a test configuration, with no
+guarantee that other inputs fit. Core 0 holds the separate source snapshot
+until exit, then frees both allocations.
