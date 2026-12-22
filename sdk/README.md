@@ -114,14 +114,17 @@ reference (`__attribute__((weak))`) to a missing symbol is allowed and becomes N
 * **Pointers.** The UI copies titles, toasts and window titles. Do not hand the kernel any other pointer
   into the app's memory that it keeps after `main()` returns.
 * **Cooperative threads.** The app runs until it waits (`cz_ui_get_event`, `cz_sleep_ms`, a semaphore…).
-  A long computation calls `cz_yield()` about every 5 ms, or the rest of the system stands still.
+  A long computation calls `cz_yield()` about every 5 ms. Without it the rest of the system stands still
+  for 100 ms; then the app is stopped now and then, at the lowest priority, to let the others run.
+  Threads of the app that share data over such a computation need a `cz_mutex_t`. An app that also
+  ignores QUIT is ended.
 * **Battery.** No busy loops and no polling: wait for events (`cz_ui_get_event(&ev, -1)`), and use a
   tick only while something moves.
 * **No registration sections.** `CZ_APP`, `CZ_SHELL_CMD` and `CZ_INIT` do not work in an app. Constructors
   and destructors (`__attribute__((constructor))`) do, around `main()`.
 * **C.** C++ is untested (there is no C++ runtime in the kernel).
 * **Trust.** An app runs with the kernel's full rights; there is no memory protection between apps. A
-  crashing app takes the system down like a crashing built-in one.
+  crash in the app's own code ends only the app, but what it overwrote before that stays overwritten.
 
 ## The project's Makefile
 
@@ -154,9 +157,10 @@ where the headers are, so completion and errors work in the editor too.
   error. `elf info /sd/apps/NAME.elf` tries to load the file without running it.
 * A start that fails shows a toast ("Snake needs cz_foo") and the launcher stays.
 * `dmesg` shows the kernel log, with `elf: NAME loaded at 0x…` and `elf: NAME unloaded`.
-* **A crash** stops the system with a panic screen. Its first line gives the address, and inside an
-  app also the file and the offset in it: `… at PC=42f1d8 (snake.elf+0x1d8) …`. The USB console
-  shows the register dump and the backtrace, with the addresses inside apps named the same way. Look
+* **A crash** in the app's code ends the app with a toast ("Snake: crashed"). A crash deeper in the kernel, in a
+  timer callback or with a damaged stack stops the system with a panic screen, whose first line gives the address.
+  The USB console shows the register dump and the backtrace either way, with the addresses inside apps
+  named by file and offset: `pc  000000000042f1d8 = snake.elf+0x1d8`. Look
   the offset up in the file with symbols:
 
   ```sh

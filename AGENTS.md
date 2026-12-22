@@ -21,7 +21,8 @@ It runs in two places, and `cz_platform()` tells them apart:
   * WAV/MP3/Opus/AAC playback, playlists and cover art;
   * WiFi WPA2/WPA3 with DHCP/SNTP and mDNS, the SSH server with SFTP/scp, TLS (HTTPS downloads), and BT
     on/scan/pairing and A2DP headphones (two models) with reconnecting, buttons and the volume link, with WiFi connected;
-  * the panic restart (watchdog) and boot entropy from the firmware DTB;
+  * the panic restart (watchdog), the guard (hung code, ELF apps that hang or crash) and boot entropy from the firmware DTB;
+  * IPv6 (SLAAC, DNS, ping, outgoing TCP) and TLS 1.3;
   * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
     `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
@@ -38,6 +39,8 @@ It runs in two places, and `cz_platform()` tells them apart:
   * the microphone of wired headsets (the built-in one, that of Redmi Buds and the Recorder app work);
   * Bluetooth keyboards and mice, and LE pairing;
   * the compass while tilted, and the camera outdoors or under other lamps;
+  * pulling the SD card while running, and GPT cards;
+  * ALAC, gapless playback between sample rates, several sounds at once, and copy and paste in the Terminal;
   * standby current.
 
   Each device run is recorded under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).
@@ -150,7 +153,7 @@ Build `--strict` first, then pick the tests by what you touched:
 | hardware driver paths | a `-D CZ_FORCE_PLATFORM_HW` build + `tests/hwmode/run.py` (paths must fail cleanly without chips), then the real device |
 | a full QA round | `python3 tools/qa.py`, which rewrites `docs/STATUS.md` |
 
-Always pass `--artifacts` with your own directory. The default, `build/test-artifacts`, is shared.
+`run_all.py` runs up to 8 tests at once (`-j N`; `-j1` for one at a time). Always pass `--artifacts` with your own directory. The default, `build/test-artifacts`, is shared.
 
 ### Driving QEMU with czrun
 

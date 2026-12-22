@@ -18,6 +18,7 @@ typedef struct {
     u64       size;
     i64       mtime;
     int       running;                 /* instances whose main() has not returned */
+    cz_thread_t *thread;               /* the one that runs main() (while running) */
     uintptr_t base;                    /* where the running copy is loaded (0: not) */
     size_t    memsize;
     char      err[96];                 /* why it is not registered / failed last */

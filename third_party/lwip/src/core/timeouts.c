@@ -94,14 +94,14 @@ const struct lwip_cyclic_timer lwip_cyclic_timers[] = {
 #if LWIP_ACD
   {ACD_TMR_INTERVAL, HANDLER(acd_tmr)},
 #endif /* LWIP_ACD */
-#if LWIP_IGMP
+#if LWIP_IGMP && !CZ_LWIP_ONDEMAND_TIMERS /* CardputerOS patch: run by the port when needed */
   {IGMP_TMR_INTERVAL, HANDLER(igmp_tmr)},
 #endif /* LWIP_IGMP */
 #endif /* LWIP_IPV4 */
 #if LWIP_DNS
   {DNS_TMR_INTERVAL, HANDLER(dns_tmr)},
 #endif /* LWIP_DNS */
-#if LWIP_IPV6
+#if LWIP_IPV6 && !CZ_LWIP_ONDEMAND_TIMERS /* CardputerOS patch: run by the port when needed */
   {ND6_TMR_INTERVAL, HANDLER(nd6_tmr)},
 #if LWIP_IPV6_REASS
   {IP6_REASS_TMR_INTERVAL, HANDLER(ip6_reass_tmr)},

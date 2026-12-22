@@ -136,6 +136,26 @@ int   cz_thread_local_replace(int slot, void *old, void *v);
  * the same stack.  Interrupts run on their own stack (SP_EL1). */
 void  cz_call_on_stack(void (*fn)(void *), void *arg, void *stack_top);
 
+/* ---- threads that run an ELF app's code (services/elf) ----
+ * Kernel code runs until it blocks or yields.  The code of an ELF app, in the
+ * image [lo, hi), may also be stopped anywhere in it: a thread that stays in
+ * it for more than ~100 ms without yielding shares the CPU from then on, at the
+ * lowest priority, and a fault in it ends the app instead of the system.
+ *
+ * image_enter marks the calling thread (and the threads it creates with an
+ * entry in the image); unwind (a jmp_buf) is where it goes when the app is
+ * ended, with setjmp() returning a CZ_UNWIND_*.  image_leave undoes it.
+ * abort asks for the end of t: it happens when t next runs in, or returns from a
+ * sleep into, the image, and not while t holds a kernel mutex.  false if t runs no
+ * image, or hogs_only and it does not keep the CPU. */
+enum { CZ_UNWIND_ABORT = 1, CZ_UNWIND_FAULT = 2 };
+void cz_thread_image_enter(uintptr_t lo, uintptr_t hi, void *unwind);
+void cz_thread_image_leave(void);
+bool cz_thread_abort(cz_thread_t *t, bool hogs_only);
+/* after an unwind (which stopped the app's timers): end its other threads, as
+ * abort; returns how many there were */
+int  cz_image_abandon(uintptr_t lo, uintptr_t hi);
+
 /* Thread statistics for `ps`/`top`. Returns number filled. */
 typedef struct {
     char name[24];

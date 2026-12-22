@@ -107,7 +107,8 @@ Host native: ChaCha20 1.7x Monocypher's.
 * No hardware measurements yet. ChaCha20 >= 50 MB/s depends on A53 NEON throughput; if it falls
   short, interleave a scalar block with the 3 NEON blocks the way OpenSSL does.
 * AES is constant time but slow (bitsliced, no ARMv8 crypto extensions); prefer chacha20-poly1305.
-* Boot entropy from the DTB `/chosen/rng-seed` isn't used yet (the kernel drops the DTB
-  pointer). See `docs/requests/crypto.md`, which also lists optional entropy feeds.
+* Boot entropy: `kernel/core/dtb.c` copies `/chosen/rng-seed` and `kaslr-seed` from the firmware's DTB
+  before the heap exists and feeds them to the CSPRNG before the init calls (72 bytes on the device,
+  run 38 in docs/HW_BRINGUP.md). `docs/requests/crypto.md` lists optional further feeds.
 * No AES decryption (CTR and SSH don't need it), no SHA-1/RSA/ECDSA (not required by our SSH
   algorithm set).

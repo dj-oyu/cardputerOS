@@ -20,6 +20,7 @@
 #endif
 #include <cz/kernel.h>
 #include <cz/mem.h>
+#include <setjmp.h>
 #include <string.h>
 #include "../arch/arch.h"
 
@@ -57,8 +58,22 @@ struct cz_thread {
     u64        run_start;
     void      *local[CZ_TLS_SLOTS];  /* cz_thread_local(); inherited at create */
     char       name[24];
+    /* an ELF app's thread: its image, and where to go when the app is ended */
+    uintptr_t  img_lo, img_hi;
+    void      *unwind;
+    bool       hog;          /* did not yield: preempted, at the lowest priority */
+    bool       abort;
+    int        base_prio;    /* prio to go back to when it yields (hog) */
+    int        locks;        /* kernel mutexes it holds */
 };
 
+/* the guard's check (guard.c): how long a thread may run without yielding
+ * before it is looked at, and the time slice of one that was stopped */
+#define GUARD_MS      100
+#define GUARD_HOG_MS  10
+
+static bool guard_armed;
+static bool thread_alive(cz_thread_t *t);
 static cz_list_t ready_q[NPRIO];
 static cz_list_t sleepers;
 static cz_list_t all_threads;
@@ -82,12 +97,9 @@ static u64 *exc_stack_canary;
 cz_irqflags_t cz_irq_save(void)
 {
     u64 f;
-#ifdef CZ_STALLCHECK
-    /* leave FIQs on: the stall check's FIQ must reach masked sections too */
+    /* leave FIQs on: the guard (or the stall check) must see masked sections
+     * that hang too.  Its handler only reads there. */
     __asm__ volatile("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
-#else
-    __asm__ volatile("mrs %0, daif\n msr daifset, #3" : "=r"(f) :: "memory");
-#endif
     return f;
 }
 
@@ -323,6 +335,10 @@ static void idle_wait(void)
     u64 t0 = cz_time_us();
     if (current)
         current->cpu_us += t0 - current->run_start;
+    if (guard_armed) {
+        cz__guard_off();
+        guard_armed = false;
+    }
     if (idle_hook)
         idle_hook(cz_list_empty(&sleepers) ? NO_DEADLINE
                   : CZ_CONTAINER_OF(sleepers.next, cz_thread_t, sleep_node)->wake_us);
@@ -343,8 +359,20 @@ static void idle_wait(void)
 volatile u64 cz__sched_entries;   /* read by the stall check's FIQ */
 #endif
 
+volatile u32 cz__progress;
+
+/* The current thread gives the CPU away by itself: no hog any more. */
+static inline void hog_end(void)
+{
+    if (CZ_UNLIKELY(current->hog)) {
+        current->hog = false;
+        current->prio = current->base_prio;
+    }
+}
+
 static void schedule(void)
 {
+    cz__progress++;
 #ifdef CZ_STALLCHECK
     cz__sched_entries++;
 #endif
@@ -354,6 +382,10 @@ static void schedule(void)
         expire_sleepers();
         cz_thread_t *next = pick_ready();
         if (next) {
+            if (CZ_UNLIKELY(next->hog) || !guard_armed) {
+                cz__guard_arm(next->hog ? GUARD_HOG_MS : GUARD_MS);
+                guard_armed = true;
+            }
             if (next != current) {
                 cz_thread_t *prev = current;
                 u64 now = cz_time_us();
@@ -374,9 +406,105 @@ static void schedule(void)
     }
 }
 
+static inline bool in_image(const cz_thread_t *t, uintptr_t pc) { return pc >= t->img_lo && pc < t->img_hi; }
+
+/* An app that is to end leaves here if it is about to go on in its own code. */
+static void abort_check(uintptr_t pc)
+{
+    if (CZ_UNLIKELY(current->abort) && in_image(current, pc) && !current->locks && !irq_depth)
+        cz__thread_unwind(CZ_UNWIND_ABORT);
+}
+
+void cz__thread_unwind(int why)
+{
+    cz_thread_t *t = current;
+    t->abort = false;
+    hog_end();
+    /* the app's timers, before the stack they may live in is used again */
+    cz__timers_purge(t->img_lo, t->img_hi);
+    void *jb = t->unwind;
+    t->unwind = NULL;
+    __asm__ volatile("msr daifclr, #3" ::: "memory");
+    if (jb)
+        longjmp(*(jmp_buf *)jb, why);
+    cz_thread_exit();                       /* a helper thread of the app */
+}
+
+/* A thread that was stopped in its app's code (cz_arch_preempted). */
+void cz__preempted(void)
+{
+    cz_irqflags_t f = cz_irq_save();
+    check_thread_stack(current);
+    if (!current->hog) {
+        current->hog = true;
+        current->base_prio = current->prio;
+        current->prio = CZ_PRIO_LOW;
+    }
+    if (!current->abort) {
+        make_ready(current);
+        schedule();
+    }
+    cz_irq_restore(f);
+    if (current->abort && !current->locks)
+        cz__thread_unwind(CZ_UNWIND_ABORT);
+}
+
+bool cz__thread_has_image(void) { return current && current->img_hi; }
+bool cz__thread_is_hog(void) { return current && current->hog; }
+bool cz__thread_in_image(uintptr_t pc) { return current && in_image(current, pc); }
+bool cz__thread_room(uintptr_t sp, size_t n)
+{
+    uintptr_t lo = (uintptr_t)current->stack + STACK_CANARY_WORDS * 8;
+    return current->stack && sp >= lo + n && sp <= (uintptr_t)current->stack + current->stack_size;
+}
+bool cz__thread_unwindable(void)
+{
+    return current && current->img_hi && !current->locks && !irq_depth && canary_ok(current->stack);
+}
+
+void cz_thread_image_enter(uintptr_t lo, uintptr_t hi, void *unwind)
+{
+    cz_irqflags_t f = cz_irq_save();
+    current->img_lo = lo;
+    current->img_hi = hi;
+    current->unwind = unwind;
+    current->abort = false;
+    cz_irq_restore(f);
+}
+
+void cz_thread_image_leave(void) { cz_thread_image_enter(0, 0, NULL); }
+
+bool cz_thread_abort(cz_thread_t *t, bool hogs_only)
+{
+    cz_irqflags_t f = cz_irq_save();
+    bool ok = thread_alive(t) && t->img_hi && (t->hog || !hogs_only);
+    if (ok)
+        t->abort = true;
+    cz_irq_restore(f);
+    return ok;
+}
+
+int cz_image_abandon(uintptr_t lo, uintptr_t hi)
+{
+    int n = 0;
+    cz_irqflags_t f = cz_irq_save();
+    cz_list_t *pos;
+    cz_list_for_each(pos, &all_threads) {
+        cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
+        if (t != current && t->state != T_DEAD && t->img_lo == lo && t->img_hi == hi) {
+            t->abort = true;
+            n++;
+        }
+    }
+    cz_irq_restore(f);
+    return n;
+}
+
 void cz_yield(void)
 {
     cz_irqflags_t f = cz_irq_save();
+    hog_end();
+    cz__progress++;
     check_thread_stack(current);   /* long computations yield: good checkpoint */
     expire_sleepers();
     /* fast path: nothing else ready at this or a higher priority, so the
@@ -389,6 +517,7 @@ void cz_yield(void)
         schedule();
     }
     cz_irq_restore(f);
+    abort_check((uintptr_t)__builtin_return_address(0));
 }
 
 /* The caller of every sleep / timed wait is kept, so that `wakeups` can say
@@ -398,11 +527,13 @@ void cz_yield(void)
 static void sleep_us_from(u64 us, uintptr_t pc)
 {
     cz_irqflags_t f = cz_irq_save();
+    hog_end();
     current->state = T_SLEEPING;
     current->wait_pc = pc;
     sleep_list_add(current, cz_deadline_add(cz_time_us(), us));
     schedule();
     cz_irq_restore(f);
+    abort_check(pc);
 }
 
 void cz_sleep_us(u64 us) { sleep_us_from(us, WAIT_PC); }
@@ -421,6 +552,7 @@ static inline void waitq_lazy_init(cz_waitq_t *wq)
 static int waitq_block(cz_waitq_t *wq, u64 deadline_us)
 {
     waitq_lazy_init(wq);
+    hog_end();
     current->state = T_BLOCKED;
     current->timed_out = false;
     current->wq = wq;
@@ -442,6 +574,8 @@ int cz_waitq_wait_until(cz_waitq_t *wq, u64 deadline_us)
         r = waitq_block(wq, deadline_us);
     }
     cz_irq_restore(f);
+    if (!(f & (1u << 7)))                   /* not inside the caller's masked section */
+        abort_check(WAIT_PC);
     return r;
 }
 
@@ -454,6 +588,8 @@ int cz_waitq_wait(cz_waitq_t *wq, int timeout_ms)
     current->wait_pc = WAIT_PC;
     int r = waitq_block(wq, dl);
     cz_irq_restore(f);
+    if (!(f & (1u << 7)))
+        abort_check(WAIT_PC);
     return r;
 }
 
@@ -485,12 +621,16 @@ void cz_waitq_wake_all(cz_waitq_t *wq)
 /* ---- mutex / semaphore ----------------------------------------------------- */
 void cz_mutex_init(cz_mutex_t *m) { m->owner = NULL; m->depth = 0; cz_waitq_init(&m->wq); }
 
+/* mutexes an app keeps in its own image do not count: they go with it */
+static inline int counted(const cz_thread_t *t, const cz_mutex_t *m) { return !in_image(t, (uintptr_t)m); }
+
 void cz_mutex_lock(cz_mutex_t *m)
 {
     cz_irqflags_t f = cz_irq_save();
     if (!m->owner) {
         m->owner = current;
         m->depth = 1;
+        current->locks += counted(current, m);
     } else if (m->owner == current) {
         m->depth++;
     } else {
@@ -508,6 +648,7 @@ bool cz_mutex_trylock(cz_mutex_t *m)
     if (!m->owner) {
         m->owner = current;
         m->depth = 1;
+        current->locks += counted(current, m);
     } else if (m->owner == current) {
         m->depth++;
     } else {
@@ -524,11 +665,13 @@ void cz_mutex_unlock(cz_mutex_t *m)
         cz_panic("mutex %p unlocked by '%s' but owned by '%s'", m, current->name,
                  m->owner ? m->owner->name : "nobody");
     if (--m->depth == 0) {
+        current->locks -= counted(current, m);
         waitq_lazy_init(&m->wq);
         if (!cz_list_empty(&m->wq.waiters)) {
             cz_thread_t *t = CZ_CONTAINER_OF(m->wq.waiters.next, cz_thread_t, node);
             m->owner = t;
             m->depth = 1;
+            t->locks += counted(t, m);
             wake_thread(t);
         } else {
             m->owner = NULL;
@@ -590,6 +733,10 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
     t->magic = THREAD_MAGIC;
     t->prio = CZ_CLAMP(prio, 0, NPRIO - 1);
     strncpy(t->name, name ? name : "thread", sizeof(t->name) - 1);
+    if (current && (uintptr_t)fn >= current->img_lo && (uintptr_t)fn < current->img_hi) {
+        t->img_lo = current->img_lo;
+        t->img_hi = current->img_hi;
+    }
     if (current)
         memcpy(t->local, current->local, sizeof(t->local));
     cz_waitq_init(&t->joiners);

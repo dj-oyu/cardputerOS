@@ -267,10 +267,9 @@ def elf_sdk(ctx):
         check(r.returncode == 0, f"czapp install crash: {r.stdout[-400:]}")
         m3 = g.mark()
         g.serial("app crash\n")
-        m = g.wait(r"pc  [0-9a-f]{16} = crash\.elf\+0x([0-9a-f]+)", 8, start=m3)
+        m = g.wait(r"pc  [0-9a-f]{16} = crash\.elf\+0x([0-9a-f]+)", 8, start=m3, allow_fault=True)
         check(m, "the crash report does not name crash.elf")
-        check(g.wait(r"PC=[0-9a-f]+ \(crash\.elf\+0x" + m.group(1) + r"\)", 3, start=m3),
-              "the panic line does not name crash.elf")
+        check(g.wait(r"elf: crash ended by force", 3, start=m3, allow_fault=True), "the app did not end alone")
     finally:
         g.stop()
     cross = os.environ.get("CROSS", "aarch64-elf-")         # as tools/build.py
@@ -279,3 +278,128 @@ def elf_sdk(ctx):
     check(r.stdout.splitlines()[:1] == ["crash_here"], f"addr2line crash.elf+0x{m.group(1)}: {r.stdout!r}")
     return (f"SDK made; hello identical to build.py's; sdk-demo installed and started over SSH, "
             f"replaced while running, quit; no-app refused; crash at crash.elf+0x{m.group(1)} = crash_here")
+
+
+# ---------------------------------------------------------------------------- apps that misbehave
+HANG_SRC = r'''
+#include <cz/elfapp.h>
+#include <cz/ui.h>
+#include <cz/kernel.h>
+#include <cz/gfx.h>
+static volatile unsigned long n;
+static volatile double acc;
+static double spin(double x) { for (int i = 0; i < 1000; i++) { x = x * 1.0000001 + 0.5; n++; } return x; }
+static void helper(void *arg) { (void)arg; for (;;) cz_sleep_ms(200); }
+static void tick(cz_timer_t *t, void *arg) { (void)t; (void)arg; n++; }
+static void hang_main(void *arg)
+{
+    (void)arg;
+    cz_timer_t tm = {0};
+    cz_thread_create("hanghelp", helper, 0, 0, CZ_PRIO_NORMAL);
+    cz_timer_start(&tm, 50, 50, tick, 0);
+    cz_printk("hang: spinning\n");
+    /* the FP state has to survive being stopped: two equal sums stay equal */
+    double a = 1, b = 1;
+    for (;;) {
+        a = spin(a); b = spin(b);
+        if (a != b) cz_printk("hang: FP STATE LOST\n");
+        acc = a;
+    }
+}
+CZ_ELF_APP("hang", .title = "Hang", .main = hang_main);
+'''
+BADPTR_SRC = r'''
+#include <cz/elfapp.h>
+#include <string.h>
+static void badptr_main(void *arg) { (void)arg; char *volatile p = (char *)0x20; memset(p, 1, 64); p[1] = 2; }
+CZ_ELF_APP("badptr", .title = "Badptr", .main = badptr_main);
+'''
+
+
+def _put_apps(ctx, img, apps):
+    for name, src in apps.items():
+        c, out = ctx.artifact(f"elf-{name}.c"), ctx.artifact(f"{name}.elf")
+        with open(c, "w") as f:
+            f.write(src)
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkelfapp.py"), "--no-check", "-o", out, c],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
+        check(r.returncode == 0, "mkelfapp: " + r.stdout[-600:])
+        r = subprocess.run(["mcopy", "-i", img + "@@1M", "-o", out, f"::/apps/{name}.elf"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        check(r.returncode == 0, "mcopy: " + r.stdout)
+
+
+@test("elf_misbehave", "elf")
+def elf_misbehave(ctx):
+    """An ELF app that loops without yielding does not freeze the system: the shell answers, HOME
+    ends the app (its helper thread and timer too) and the launcher comes back. `elf kill` does the
+    same. An app that crashes, in its own code or in memset() with a bad pointer, ends alone, with a
+    message (elf-crashed.png); other apps still run afterwards."""
+    img = ctx.sd_image("elfbad")
+    _put_apps(ctx, img, {"hang": HANG_SRC, "crash": CRASH_SRC, "badptr": BADPTR_SRC})
+    with ctx.guest("elfbad", sd=img) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        for how in ("home", "kill"):
+            m0 = g.mark()
+            g.serial("app hang\n")
+            check(g.wait(r"hang: spinning", 5, start=m0, allow_fault=True), "hang did not start")
+            time.sleep(1.0)
+            t0 = time.time()
+            out = g.cmd("ps")
+            dt = time.time() - t0
+            check("app:hang" in out and dt < 2, f"shell while it hangs: {dt:.1f} s, {out!r}")
+            if how == "home":
+                g.key("HOME")
+            else:
+                out = g.cmd("elf kill hang", expect=r"\$ ", quiet_s=1.5)
+                check("cannot be ended" not in out, f"elf kill: {out!r}")
+            check(g.wait(r"hang ended by force", 6, start=m0, allow_fault=True), f"{how}: hang was not ended")
+            check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"{how}: no launcher")
+            time.sleep(0.8)
+            out = g.cmd("ps")
+            check("app:hang" not in out and "hanghelp" not in out, f"{how}: its threads are left: {out!r}")
+            check("FP STATE LOST" not in g.since(m0), "FP registers lost over a preemption")
+        for name in ("crash", "badptr"):
+            m0 = g.mark()
+            g.serial(f"app {name}\n")
+            check(g.wait(rf"elf: {name} ended by force", 6, start=m0, allow_fault=True), f"{name}: not contained")
+            check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"{name}: no launcher")
+            if name == "crash":
+                time.sleep(0.3)
+                g.shot(ctx.artifact("elf-crashed.png"))
+        m0 = g.mark()
+        g.serial("app hello\n")
+        check(g.wait(r"elf: hello loaded", 5, start=m0, allow_fault=True), "hello does not start any more")
+        time.sleep(0.5)
+        g.key("ESC")
+        check(g.wait(r"elf: hello unloaded", 5, start=m0, allow_fault=True), "hello did not unload")
+        check("KERNEL PANIC" not in g.since(0), "panic")
+    return "hang ended by HOME and by elf kill, two crashes contained, hello runs after them"
+
+
+STUCK_SRC = r'''
+#include <cz/elfapp.h>
+#include <cz/kernel.h>
+static void stuck_main(void *arg) { (void)arg; cz_irq_save(); for (;;) __asm__ volatile("nop"); }
+CZ_ELF_APP("stuck", .title = "Stuck", .main = stuck_main);
+'''
+
+
+@test("elf_stuck", "elf")
+def elf_stuck(ctx):
+    """Code that hangs where it cannot be stopped (interrupts masked) does not freeze the system for
+    good: after 10 s without a yield the panic path reports the place."""
+    img = ctx.sd_image("elfstuck")
+    _put_apps(ctx, img, {"stuck": STUCK_SRC})
+    with ctx.guest("elfstuck", sd=img) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        m0 = g.mark()
+        t0 = time.time()
+        g.serial("app stuck\n")
+        check(g.wait(r"KERNEL PANIC: thread 'app:stuck' hung: no yield for 1\d s at PC=[0-9a-f]+ stuck\.elf\+0x",
+                     25, start=m0, allow_fault=True), "no report of the hang")
+        dt = time.time() - t0
+        check(9 < dt < 20, f"reported after {dt:.1f} s")
+    return f"hang with interrupts masked reported after {dt:.1f} s"

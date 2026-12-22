@@ -1,12 +1,13 @@
 /* Portable shell tokenizer + path/time helpers.
  *
  * Grammar (a small, predictable subset of POSIX sh):
- *   line     := pipeline { (';' | '&&' | '||') pipeline }
+ *   line     := list { (';' | '&') list }          ('&': run the list as a job)
+ *   list     := pipeline { ('&&' | '||') pipeline }
  *   pipeline := command { '|' command }
  *   command  := { NAME=value } [ word { word } ] { ('>' | '>>' | '<') word }
  *   word     := characters, 'single quoted', "double quoted", \escape,
  *               $'ANSI-C \n \t \xHH \e quoted',
- *               $NAME ${NAME} $? $$ $0-$9, leading ~ (= $HOME)
+ *               $NAME ${NAME} $? $$ $! $0-$9, leading ~ (= $HOME)
  *   '#' at the start of a word starts a comment.
  * Expansions never split into several words (no IFS field splitting).
  * Unquoted * ? [ are wildcards (SH_PARSE_GLOB); the caller expands them. */
@@ -65,7 +66,7 @@ static const char *expand_var(const char *p, sbuf_t *b, sh_lookup_fn lookup, voi
             return NULL;
         }
         q++;
-    } else if (*q == '?' || *q == '$' || isdigit((unsigned char)*q)) {
+    } else if (*q == '?' || *q == '$' || *q == '!' || isdigit((unsigned char)*q)) {
         name[n++] = *q++;
     } else if (isalpha((unsigned char)*q) || *q == '_') {
         while ((isalnum((unsigned char)*q) || *q == '_') && n < sizeof(name) - 1)
@@ -287,8 +288,13 @@ int sh_parse_next_ex(const char **line, sh_cmd_t *cmd, char *store, size_t store
                 cmd->sep = SH_SEP_AND;
                 break;
             }
-            *err = "background jobs (&) are not supported";
-            return -1;
+            if (p[1] == '>') {
+                *err = "&> is not supported (use >: there is one output only)";
+                return -1;
+            }
+            p++;
+            cmd->sep = SH_SEP_BG;
+            break;
         }
         if (c == '|') {
             if (p[1] == '|') {
@@ -351,7 +357,7 @@ int sh_parse_next_ex(const char **line, sh_cmd_t *cmd, char *store, size_t store
         return -1;
     }
     if (cmd->argc == 0 && cmd->sep != SH_SEP_END && cmd->sep != SH_SEP_SEQ) {
-        *err = "syntax error near && / ||";
+        *err = cmd->sep == SH_SEP_BG ? "syntax error near &" : "syntax error near && / ||";
         return -1;
     }
     if (cmd->sep == SH_SEP_PIPE) {                  /* "a |" at the end of the line */
@@ -363,6 +369,28 @@ int sh_parse_next_ex(const char **line, sh_cmd_t *cmd, char *store, size_t store
             return -1;
         }
     }
+    *line = p;
+    return 1;
+}
+
+int sh_sep_len(int sep)
+{
+    return sep == SH_SEP_END ? 0 : sep == SH_SEP_AND || sep == SH_SEP_OR ? 2 : 1;
+}
+
+int sh_parse_list(const char **line, size_t *len, bool *bg, char *store, size_t storelen, const char **err)
+{
+    const char *p = *line;
+    sh_cmd_t c;
+    int r, n = 0;
+    do {
+        r = sh_parse_next(&p, &c, store, storelen, NULL, NULL, err);
+        n += r == 1;
+    } while (r == 1 && (c.sep == SH_SEP_PIPE || c.sep == SH_SEP_AND || c.sep == SH_SEP_OR));
+    if (r < 0 || !n)
+        return r;
+    *bg = r == 1 && c.sep == SH_SEP_BG;
+    *len = (size_t)(p - *line) - (r == 1 ? (size_t)sh_sep_len(c.sep) : 0);
     *line = p;
     return 1;
 }

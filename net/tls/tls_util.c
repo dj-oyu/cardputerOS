@@ -194,7 +194,7 @@ static unsigned xi_end_chain(const br_x509_class **ctx)
 {
     tls_x509_ip_t *x = (tls_x509_ip_t *)(void *)ctx;
     unsigned r = (*x->inner)->end_chain(x->inner);
-    if (r == 0 && (x->too_big || !x->cert || !tls_cert_has_ip(x->cert, x->len, x->ip, 4)))
+    if (r == 0 && (x->too_big || !x->cert || !tls_cert_has_ip(x->cert, x->len, x->ip, x->iplen)))
         r = BR_ERR_X509_BAD_SERVER_NAME;
     free(x->cert);
     x->cert = NULL;
@@ -212,12 +212,13 @@ static const br_x509_class xi_vtable = {
     sizeof(tls_x509_ip_t), xi_start_chain, xi_start_cert, xi_append, xi_end_cert, xi_end_chain, xi_get_pkey,
 };
 
-void tls_x509_ip_init(tls_x509_ip_t *x, const br_x509_class **inner, const u8 ip[4])
+void tls_x509_ip_init(tls_x509_ip_t *x, const br_x509_class **inner, const u8 *ip, size_t iplen)
 {
     memset(x, 0, sizeof(*x));
     x->vtable = &xi_vtable;
     x->inner = inner;
-    memcpy(x->ip, ip, 4);
+    x->iplen = (u8)iplen;
+    memcpy(x->ip, ip, iplen);
 }
 
 void tls_x509_ip_free(tls_x509_ip_t *x)
@@ -255,6 +256,9 @@ int tls_time_any(void *ctx, uint32_t nbd, uint32_t nbs, uint32_t nad, uint32_t n
 
 /* ---- names ------------------------------------------------------------------------- */
 static const struct { u16 id; const char *name; } suite_names[] = {
+    { 0x1301, "TLS_AES_128_GCM_SHA256" },
+    { 0x1302, "TLS_AES_256_GCM_SHA384" },
+    { 0x1303, "TLS_CHACHA20_POLY1305_SHA256" },
     { BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, "ECDHE-ECDSA-CHACHA20-POLY1305" },
     { BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256, "ECDHE-RSA-CHACHA20-POLY1305" },
     { BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, "ECDHE-ECDSA-AES128-GCM-SHA256" },

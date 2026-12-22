@@ -41,9 +41,9 @@ type a letter to jump to the next entry starting with it.
 |---|---|
 | **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair, audio output), Sound (volume, output: speaker or Bluetooth headphones), Keyboard (repeat delay/rate, key click, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), Storage, Software update (new versions and apps from the internet, see [Online updates and apps](#online-updates-and-apps)), About |
 | **System** | CPU load and clock, temperature, memory, battery voltage, uptime and a live thread list (`S` changes the sort order) |
-| **Files** | Browse the SD card; Enter opens a folder, plays audio files and playlists or shows text files of any size (H = hex view). A selected name too long for the row scrolls. Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
-| **Music** | Plays MP3, FLAC, Ogg Vorbis, Opus, AAC (`.m4a`, `.aac`) and WAV from `/sd/music` (sub-folders included) and `.m3u` playlists: track list, *Play all*, now-playing screen with the cover picture, progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
-| **Terminal** | The command shell (below) in a VT100 terminal; Fn + K is a normal key here, use Fn + Esc for HOME. Japanese text (kana, kanji, half-width katakana) shows in two columns with the 8x8 Misaki font |
+| **Files** | Browse the SD card; Enter opens a folder, plays audio files and playlists or shows text files of any size (G = go to a line or percentage, H = hex view). Tab opens a menu, also to eject the SD card. A selected name too long for the row scrolls. Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
+| **Music** | Plays MP3, FLAC, ALAC, Ogg Vorbis, Opus, AAC (`.m4a`, `.aac`) and WAV from `/sd/music` (sub-folders included) and `.m3u` playlists: track list, *Play all*, now-playing screen with the cover picture, progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
+| **Terminal** | The command shell (below) in a VT100 terminal; Fn + K is a normal key here, use Fn + Esc for HOME. Copy and paste: [below](#copy-and-paste-in-the-terminal). Japanese text (kana, kanji, half-width katakana) shows in two columns with the 8x8 Misaki font |
 | **Python** | Python 3 REPL (MicroPython) on the screen; files on `/sd`, `os.system()` for shell commands. Ctrl+D or `exit()` returns to the launcher; Fn + Esc also stops a running program — see [Python](#python) |
 | **SSH** | SSH client: *New connection* (`user@host:port`) and up to 16 saved hosts (Connect / Edit / Delete; passwords are never saved), password or key login (create a key with `ssh-keygen` in the shell) |
 | **USB** | *Connect to PC*: the SD card becomes the USB drive `CARDPUTER` on a PC (USB switch on Slave, right USB-C port); software updates (*Install update*, *Previous version*), running version / build / slot — see [Updates over USB](#updates-over-usb) |
@@ -86,23 +86,26 @@ device over the USB console or SSH and starts it. Its guide: [sdk/README.md](../
 
 The same command shell is available on the serial console (115200 8N1 on GPIO14/15, or the QEMU
 console), in the Terminal app and over SSH. `help` lists all commands, `help <cmd>` explains one.
-Line editing: Tab completes, Up/Down history, Ctrl+A/E/K/U/W/L, Ctrl+C interrupts.
+Line editing: Tab completes, Up/Down history, Ctrl+A/E/K/U/W/L, Ctrl+C interrupts, Ctrl+Z stops
+(see [Jobs](#jobs)).
 
 Most useful commands (all of them: `help`):
 
 | Area | Commands |
 |---|---|
-| Files | `ls [-l] [-h]`, `cd`, `pwd`, `cat`, `head [-n N]`, `tail [-n N]`, `grep [-ivnclqF] [-e PAT]`, `sort [-nruf]`, `wc [-lwc]`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit) |
+| SD card | `sd` (state and partitions), `sd eject [-f]` (before you pull it out), `sd mount [sd0pN]`, `cfg adopt` (save the settings on another card) |
+| Files | `ls [-l] [-h]`, `cd`, `pwd`, `cat`, `head [-n N]`, `tail [-n N]`, `grep [-ivnclqF] [-e PAT]`, `sort [-nruf]`, `wc [-lwc]`, `cp [-r]`, `mv`, `rm [-r]`, `mkdir [-p]`, `rmdir`, `touch`, `stat`, `df`, `hexdump`, `edit FILE` (full-screen editor, ^S save, ^Q quit, ^K cut, ^V paste), `clip` (print the clipboard; `cmd \| clip` fills it) |
 | Music | `play [file\|dir\|list.m3u]`, `pause`, `stop`, `next`, `prev`, `np`, `queue` / `queue save FILE.m3u8`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
-| WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `wifi restart`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `mdns` (the `.local` name), `wget [-k] URL [-O FILE]`, `curl [-k] [-i\|-I] URL [-o FILE]` (HTTP and HTTPS), `tls HOST[:PORT]` (handshake test), `tls ca` (trusted certificates) |
+| WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `wifi restart`, `ifconfig`, `ping [-4\|-6] [-c n] host`, `nslookup`, `ntp`, `netstat`, `mdns` (the `.local` name), `wget [-k] URL [-O FILE]`, `curl [-k] [-i\|-I] [-X METHOD] [-H LINE] [-d DATA] [--compressed] URL [-o FILE]` (HTTP and HTTPS), `tls [-2\|-3] HOST[:PORT]` (handshake test), `tls ca` (trusted certificates) |
 | Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt audio <dev>\|off`, `bt name`, `bt discoverable` |
 | Microphone | `mic status`, `mic level [seconds] [source]`, `mic rec FILE [seconds] [source]`, `mic gain DB [source]`; sources: `auto`, `built-in`, `headset`, `bluetooth` |
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen`; from a computer: `ssh`, `sftp`, `scp` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback`; online: `update online`, `update fetch [--apply]`, `pkg [list\|install ID\|remove ID\|upgrade]` |
 | USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
+| Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &` |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, pipes `cmd | cmd`, `> file`, `>> file`, `< file`, `NAME=value`,
@@ -110,6 +113,34 @@ Syntax: `cmd; cmd && cmd || cmd`, pipes `cmd | cmd`, `> file`, `>> file`, `< fil
 (`ls /sd/music/*.flac`, `rm /sd/tmp/x?.txt`); a pattern that matches nothing stays as it is. The
 commands of a pipeline (up to 8) run at the same time, each one's output feeding the next one's
 input (`ls -l | grep mp3 | wc -l`, `dmesg | tail -n 20`).
+
+### Jobs
+
+`wget https://example.com/a.zip &` runs in the background and gives the prompt back; a message says when it is done.
+**Ctrl+Z** stops the command in the foreground: `bg` lets it go on in the background, `fg` brings it back.
+`jobs` lists them, `kill %1` ends one, `wait` waits for all. Pipelines and lists (`a && b &`) are one job.
+
+Commands stop or end only where they look for it (when they read a key, sleep, print or check for Ctrl+C), so a few
+react late. Python and `ssh` get Ctrl+Z themselves. A background job that needs the keyboard stops until `fg`.
+Closing the Terminal app or the SSH session ends its jobs; `nohup cmd &` or `disown` keeps one going without output.
+
+### Copy and paste in the Terminal
+
+This works in the Terminal, SSH and Python apps. **Fn + Y** (or Ctrl + Aa + C) starts the copy mode, **Fn + V** (or
+Ctrl + Aa + V) pastes.
+
+| In copy mode | |
+|---|---|
+| F Z X C or the arrow keys, PgUp/PgDn, Home/End | move the cursor, also into the history (Ctrl + ←/→: by words) |
+| Space · W · L · A | select from here · words · whole lines · everything |
+| Enter (or Y) | copy and leave |
+| Esc | drop the selection, then leave |
+
+With a mouse in the Terminal and SSH apps: drag to select (this copies), double click for a word, triple click for a line,
+middle button to paste.
+Text with several lines asks before it is pasted, because each line end works like Enter (`set term.paste_confirm 0`
+turns the question off). `set term.osc52 1` lets programs, also on SSH hosts, put text on the clipboard; it is
+off because the next paste would then be theirs.
 
 Sizes count in units of 1024 and say so: KiB, MiB, GiB (`ls -lh`, `df`, `top`, `free`, and the Files,
 Settings and System apps).
@@ -136,6 +167,19 @@ checks the server's certificate against the root certificates in `/sd/system/cer
 card carries Mozilla's list as `ca-bundle.pem`; add your own `.pem` or `.crt` files there and run
 `tls ca reload`). The check needs the right time, which comes from the network (`ntp`) after WiFi
 connects. `-k` skips the check for a single command (`wget -k`, `curl -k`, `tls -k`).
+
+TLS 1.3 and 1.2 are supported; `tls HOST` shows which one a server uses (`-2` and `-3` allow only that version).
+
+`curl` can also send data:
+
+| Option | |
+|---|---|
+| `-d 'a=1&b=2'`, `-d @FILE` | send a form (POST); `@FILE` reads it from a file without its line ends |
+| `--data-binary @FILE` | send a file as it is |
+| `-X METHOD` | another method: `PUT`, `DELETE`, `PATCH`, ... |
+| `-H 'Name: value'` | add a request header; may be repeated |
+| `-I`, `-i` | only the response headers (`HEAD`); the headers and the body |
+| `--compressed` | let the server compress the answer (gzip, deflate) |
 
 ## Online updates and apps
 
@@ -178,6 +222,11 @@ card selects the slot (`kernel=kernel8.img` or `kernel=kernel8b.img`).
 
 ## Settings
 
+**SD card.** FAT32 or exFAT, with an MBR or GPT partition table. You can take the card out while the device
+runs: choose *Eject SD card* in the Files app (Tab) or run `sd eject` first, so nothing is lost. A new card is
+found when something needs it, when the display wakes, or with `sd mount`. Settings are saved only on the card they came from;
+`cfg adopt` moves them to the one in the slot.
+
 Settings are stored in `/sd/system/settings.ini` on the SD card (also editable on a PC) and changed
 in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 
@@ -203,6 +252,9 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ssh.sftp` | 1 | SFTP and scp from a computer (`sftp cardputer@cardputer.local`); they start in `/sd` |
 | `net.hostname` | cardputer | the device's name on the network: DHCP, and `cardputer.local` for mDNS |
 | `net.mdns` | 1 | answer for `HOSTNAME.local` and announce the SSH and SFTP servers on the local network |
+| `net.ipv6` | 1 | use IPv6 where the network has it (0 = IPv4 only; from the next connection on) |
+| `net.ipv6_id` | stable | the device's part of its IPv6 addresses: `stable` (its own in every network), `random` (new at every connection) or `mac` (shows the MAC address) |
+| `net.ipv6_inbound` | 0 | 1 = accept connections over IPv6 (SSH) from the whole internet, not only from the local network. Change `ssh.password` first |
 | `audio.keyclick` | 0 | a short click on every key press (Settings > Keyboard > *Key click*); not while music plays, and not for the key that wakes the display. After a few quiet seconds the first click comes a little late (the sound chip powers up) |
 | `kernel.panic_reboot_s` | 10 | after a crash, restart after this many seconds, 1–15 (0 = stay on the crash screen); not after 3 crashes in a row within 2 minutes of booting. `panic` in the shell shows the last crash |
 | `update.url` | (empty) | where online updates look for the release index (empty: the latest release of the repository the build came from) |
@@ -360,7 +412,7 @@ guest's port 22 is forwarded to `127.0.0.1:2222`.
 
 ## Music
 
-Copy `.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac` or `.wav` files into `music/` on the SD card.
+Copy `.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a` (AAC or ALAC), `.aac` or `.wav` files into `music/` on the SD card.
 For Bluetooth headphones, put them in pairing mode and choose Settings > Sound > Output > *Find Bluetooth
 audio...*; once paired, they are listed in that menu (shell: `bt audio <name>`, `bt audio off`).
 The headphones used last reconnect by themselves when Bluetooth comes up, after the connection was lost, or
@@ -376,10 +428,12 @@ Open the Music app, or in the shell `play /sd/music/01-arpeggio.wav`. Headphones
 automatically. Fn + Q/W/E control playback from any app; the display may sleep while music keeps
 playing.
 
-* **Formats.** MP3, FLAC, Ogg Vorbis, Opus (`.opus`, up to 8 channels), AAC-LC in `.m4a` / `.m4b`
-  or ADTS `.aac`, and WAV. Surround files are mixed down to stereo. HE-AAC plays its basic layer
+* **Formats.** MP3, FLAC, Ogg Vorbis, Opus (`.opus`, up to 8 channels), AAC-LC in `.m4a` / `.m4b` / `.mp4`
+  or ADTS `.aac`, ALAC (Apple Lossless) in `.m4a` / `.mp4` / `.caf`, and WAV. Surround files are mixed down to stereo. HE-AAC plays its basic layer
   (half the sample rate, the treble above it missing); AAC Main/LTP and fragmented MP4 are not
   supported.
+* **Gapless.** Tracks follow each other without a pause, also when their sample rates differ. The sound of
+  other apps is mixed into the music.
 * **Playlists.** `.m3u` and `.m3u8` files play from the Music app, the Files app or `play
   list.m3u`. Entries may be relative to the playlist, absolute (`/sd/...`, or `/music/...` and
   `C:\Music\...` as written on a PC) or `file://` URLs. `queue save /sd/music/mix.m3u8` saves the

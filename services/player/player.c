@@ -4,19 +4,20 @@
  * requested seek, state) and wake the "player" thread; every decoder and
  * audio device call happens in the player thread.  Threads are cooperative,
  * so plain variables are enough; the player re-checks requests after each
- * blocking call (decoder I/O, cz_audio_write).
+ * blocking call (decoder I/O, writing the audio).
  *
  * Battery: decode ~26 ms chunks in bursts, then sleep until the audio
  * driver's buffer drains to half (few wake-ups per second); the CPU is held
  * awake (CZ_PM_HOLD_CPU) only while playing; the audio device (codec + amp)
- * is closed when stopped; a pause uses cz_audio_pause (the audio core powers
- * the output down when idle) or, without it, closes after PAUSE_CLOSE_MS; the
- * spectrum is only computed while somebody calls cz_player_levels().
+ * is closed when stopped; during a pause the audio core powers the output down
+ * after a few seconds; the spectrum is only computed while somebody calls
+ * cz_player_levels().
  *
- * Latency: user seeks / skips / stops cz_audio_flush() the queued audio and
- * pause / resume use cz_audio_pause(), so they are heard at once; both fall
- * back to letting the buffer play out (-CZ_ENOSYS).  Automatic track changes
- * do not flush (gapless). */
+ * Output: a stream of the audio core (cz/audio_stream.h), mixed with what
+ * other programs play.  User seeks, skips and stops flush the queued audio and
+ * pause holds it, so they are heard at once.  Automatic track changes do not
+ * flush: they are gapless, also when the next track has another rate or
+ * channel count (the core then converts it to the running output rate). */
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -26,6 +27,7 @@
 #include <cz/services.h>
 #include <cz/audio_util.h>
 #include <cz/audio_drv.h>
+#include <cz/audio_stream.h>
 #include <cz/music_codec.h>
 #include <cz/music_player.h>
 #include <cz/ui.h>
@@ -37,7 +39,6 @@
 #define CHUNK          1152          /* frames decoded per step              */
 #define MAX_QUEUE      4096
 #define MAX_DEPTH      8
-#define PAUSE_CLOSE_MS 15000         /* power the codec down after this pause */
 #define VIS_TIMEOUT_MS 1500          /* spectrum only while somebody looks    */
 #define SNAP_N         64
 #define PREV_RESTART_MS 3000
@@ -63,25 +64,20 @@ static struct {
     bool   flush_req;        /* user change: drop the queued audio first */
     /* state */
     volatile int state;
-    u64    pause_since;
     cz_decoder_t *dec;
     cz_decoder_info_t info;
     char   path[256];
     int    cur;              /* queue index of the loaded track, -1 */
     bool   held;
     /* output */
-    bool   audio_open;
-    int    dev_pause;        /* 0 running, 1 paused by cz_audio_pause, 2 not supported */
-    u32    dev_rate;
+    cz_audio_stream_t *out;  /* NULL: closed */
+    bool   dev_paused;
+    u32    dev_rate;         /* of the stream = the track that feeds it */
     int    dev_ch;
     u32    low_water;        /* frames */
     u32    high_water;       /* frames: a refill burst stops this close to full */
     bool   refill;           /* in a refill burst */
-    cz_resampler_t *rs;
-    i16   *rbuf;             /* resampler output */
-    size_t rcap;
     i16    dbuf[CHUNK * 2];  /* decoder output */
-    const i16 *optr;         /* pending output */
     size_t opend, ooff;
     u64    out_pos;          /* device frames of this track handed to the driver */
     /* stats */
@@ -434,7 +430,6 @@ void cz_player_pause(void)
 {
     if (P.state == CZ_PLAYER_PLAYING) {
         P.state = CZ_PLAYER_PAUSED;
-        P.pause_since = cz_time_ms();
         wake();
     }
 }
@@ -568,7 +563,7 @@ static u32 position_ms(void)
 {
     if (!P.dev_rate)
         return 0;
-    u64 q = P.audio_open ? cz_audio_queued() : 0;
+    u64 q = P.out ? cz_audio_stream_queued(P.out) : 0;
     u64 p = P.out_pos > q ? P.out_pos - q : 0;
     return (u32)(p * 1000 / P.dev_rate);
 }
@@ -601,10 +596,11 @@ void cz_player_stats(cz_player_stats_t *st)
         strlcpy(st->codec, cz_decoder_codec(P.dec), sizeof(st->codec));
         st->bitrate_kbps = cz_decoder_bitrate(P.dec);
     }
-    st->out_rate = P.audio_open ? P.dev_rate : 0;
     cz_audio_status_t as;
-    if (cz_audio_status(&as) == 0)
+    if (cz_audio_status(&as) == 0) {
+        st->out_rate = P.out ? as.out_rate : 0;
         st->underruns = as.underruns;
+    }
     st->decode_us = P.decode_us;
     st->decoded_frames = P.decoded;
     st->errors = P.errors;
@@ -619,7 +615,7 @@ void cz_player_levels(u8 bands[16])
     P.lv_ms = now;
     u8 target[CZP_BANDS] = { 0 };
     if (P.state == CZ_PLAYER_PLAYING && P.snap_n) {
-        u64 q = P.audio_open ? cz_audio_queued() : 0;
+        u64 q = P.out ? cz_audio_stream_queued(P.out) : 0;
         u64 audible = P.out_pos > q ? P.out_pos - q : 0;
         /* newest snapshot that is already audible */
         const snap_t *best = NULL;
@@ -679,69 +675,57 @@ static void close_decoder(void)
         cz_decoder_close(P.dec);
         P.dec = NULL;
     }
-    if (P.rs) {
-        cz_resampler_destroy(P.rs);
-        P.rs = NULL;
-    }
     P.opend = 0;
 }
 
 static void close_audio(void)
 {
-    if (P.audio_open) {
-        cz_audio_close();           /* (a held pause is dropped, not played) */
-        P.audio_open = false;
-    }
-    P.dev_pause = 0;
+    cz_audio_stream_t *s = P.out;
+    P.out = NULL;                   /* (other threads ask for the position) */
+    if (s)
+        cz_audio_stream_close(s);   /* (a held pause is dropped, not played) */
+    P.dev_paused = false;
 }
 
 /* Drop what the device still has queued so a seek / skip / stop is heard at
- * once.  Without cz_audio_flush (-CZ_ENOSYS) the tail just plays out. */
+ * once. */
 static void flush_audio(void)
 {
     P.flush_req = false;
-    if (P.audio_open)
-        cz_audio_flush();
+    if (P.out)
+        cz_audio_stream_flush(P.out);
 }
 
 /* Pause the device at once, keeping the queued frames (played first on
- * resume).  Fallback without cz_audio_pause: stop writing, the buffer drains. */
+ * resume). */
 static void pause_audio(void)
 {
-    if (P.audio_open && P.dev_pause == 0)
-        P.dev_pause = cz_audio_pause(true) == 0 ? 1 : 2;
+    if (P.out && !P.dev_paused) {
+        cz_audio_stream_pause(P.out, true);
+        P.dev_paused = true;
+    }
 }
 
 static void unpause_audio(void)
 {
-    if (P.dev_pause == 1 && P.audio_open)
-        cz_audio_pause(false);
-    P.dev_pause = 0;
-}
-
-static u32 pick_out_rate(u32 sr)
-{
-    if (sr >= 8000 && sr <= 96000)
-        return sr;
-    if (sr > 96000)
-        return sr % 11025 == 0 ? 44100 : 48000;
-    return 8000;
+    if (P.dev_paused && P.out)
+        cz_audio_stream_pause(P.out, false);
+    P.dev_paused = false;
 }
 
 static int open_audio(void)
 {
-    u32 rate = pick_out_rate(P.info.sample_rate);
+    u32 rate = P.info.sample_rate;
     int ch = P.info.channels;
-    if (P.audio_open && rate == P.dev_rate && ch == P.dev_ch)
+    if (P.out && rate == P.dev_rate && ch == P.dev_ch)
         return 0;
-    int r = cz_audio_open(rate, ch);
+    int r = P.out ? cz_audio_stream_format(P.out, rate, ch) : cz_audio_stream_open(&P.out, "music", rate, ch, 0);
     if (r < 0) {
         CZ_LOGE(TAG, "cannot open audio %u Hz %d ch: %d", (unsigned)rate, ch, r);
-        P.audio_open = false;
+        close_audio();
         return r;
     }
-    P.audio_open = true;
-    P.dev_pause = 0;                /* (re)open ends a device pause */
+    P.dev_paused = false;           /* a new format ends a device pause */
     P.dev_rate = rate;
     P.dev_ch = ch;
     cz_audio_status_t as;
@@ -771,6 +755,10 @@ static int load_current(void)
         cz_decoder_info_t info;
         cz_decoder_t *dec;
         int r = cz_decoder_open(P.path, &dec, &info);
+        if (r == 0 && (info.sample_rate < 4000 || info.sample_rate > 192000)) {
+            cz_decoder_close(dec);           /* no output runs, or converts, this rate */
+            r = -CZ_ENOSYS;
+        }
         if (r == 0) {
             P.dec = dec;
             P.info = info;
@@ -783,22 +771,7 @@ static int load_current(void)
                     (unsigned)cz_decoder_bitrate(dec),
                     (unsigned)(info.sample_rate ? info.total_frames / info.sample_rate : 0),
                     (unsigned long long)(cz_time_us() - t0));
-            u32 orate = pick_out_rate(info.sample_rate);
-            if (orate != info.sample_rate) {
-                P.rs = cz_resampler_create(info.sample_rate, orate, info.channels, CZ_RESAMPLE_SINC);
-                size_t need = P.rs ? cz_resampler_max_out(P.rs, CHUNK) + 16 : 0;
-                if (P.rs && need > P.rcap) {
-                    free(P.rbuf);
-                    P.rbuf = malloc(need * 2 * sizeof(i16));
-                    P.rcap = P.rbuf ? need : 0;
-                }
-                if (!P.rs || !P.rbuf) {
-                    close_decoder();
-                    r = -CZ_ENOMEM;
-                }
-            }
-            if (r == 0)
-                return 0;
+            return 0;
         }
         P.errors++;
         CZ_LOGW(TAG, "cannot play %s: %d", P.path, r);
@@ -820,11 +793,8 @@ static void do_seek(void)
     int r = cz_decoder_seek(P.dec, (u64)f);
     if (r < 0)
         CZ_LOGW(TAG, "seek failed: %d", r);
-    if (P.rs)
-        cz_resampler_reset(P.rs);
     P.opend = 0;
-    /* (the device may still run at the previous track's rate here) */
-    P.out_pos = (u64)f * pick_out_rate(P.info.sample_rate) / (P.info.sample_rate ? P.info.sample_rate : 1);
+    P.out_pos = (u64)f;
     snap_reset();
 }
 
@@ -839,19 +809,7 @@ static int decode_chunk(void)
     int ch = P.info.channels;
     if (cz_time_ms() - P.vis_ms < VIS_TIMEOUT_MS)
         snap_push(P.dbuf, n, ch);
-    if (P.rs) {
-        size_t done = 0, got = 0;
-        while (done < (size_t)n && got < P.rcap) {
-            size_t used = (size_t)n - done;
-            got += cz_resampler_process(P.rs, P.dbuf + done * ch, &used, P.rbuf + got * ch, P.rcap - got);
-            done += used;
-        }
-        P.optr = P.rbuf;
-        P.opend = got;
-    } else {
-        P.optr = P.dbuf;
-        P.opend = (size_t)n;
-    }
+    P.opend = (size_t)n;
     P.ooff = 0;
     return n;
 }
@@ -865,9 +823,9 @@ static void write_pending(void)
 {
     int ch = P.dev_ch;
     while (P.opend > 0 && !interrupted()) {
-        int r = cz_audio_write(P.optr + P.ooff * ch, P.opend);
+        int r = cz_audio_stream_write(P.out, P.dbuf + P.ooff * ch, P.opend);
         if (r == -CZ_EAGAIN) {      /* device still paused */
-            P.dev_pause = 1;
+            P.dev_paused = true;
             unpause_audio();
             continue;
         }
@@ -946,18 +904,7 @@ static void player_thread(void *arg)
         if (P.state == CZ_PLAYER_PAUSED) {
             set_hold(false);
             pause_audio();
-            /* a device pause is powered down by the audio core after a few
-             * idle seconds; without one, close the device after a while */
-            if (P.audio_open && P.dev_pause != 1) {
-                u64 waited = cz_time_ms() - P.pause_since;
-                if (waited >= PAUSE_CLOSE_MS) {
-                    close_audio();          /* codec + amp power down */
-                } else {
-                    wait_ms((int)(PAUSE_CLOSE_MS - waited));
-                    continue;
-                }
-            }
-            wait_ms(-1);
+            wait_ms(-1);            /* the audio core powers the output down */
             continue;
         }
         /* playing */
@@ -978,7 +925,7 @@ static void player_thread(void *arg)
         }
         if (P.opend == 0) {
             if (P.low_water) {
-                size_t q = cz_audio_queued();
+                size_t q = cz_audio_stream_queued(P.out);
                 if (P.refill && q + CHUNK > P.high_water)
                     P.refill = false;               /* full enough: end of the burst */
                 if (!P.refill && q > P.low_water) {

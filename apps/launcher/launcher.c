@@ -368,8 +368,10 @@ static bool update_status(void)
     int bars = -1, pct = -1;
     bool chg = false, on = false;
     /* WiFi / IP */
-    char ip[20];
+    char ip[AK_IP_STR];
     bool have_ip = ak_ip_string(ip, sizeof ip);
+    if (have_ip && strchr(ip, ':'))          /* too long for the line */
+        strlcpy(ip, "IPv6", sizeof ip);
     cz_wifi_status_t ws = { 0 };
     bool have_wifi = false;
     if (AK_HAVE(cz_wifi_has_backend) && !cz_wifi_has_backend()) {

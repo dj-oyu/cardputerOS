@@ -138,8 +138,10 @@ static const czc_codec_t *codec_by_ext(const char *ext)
         return &czc_codec_ogg;
     if (!strcasecmp(ext, "opus"))
         return &czc_codec_opus;
-    if (!strcasecmp(ext, "m4a") || !strcasecmp(ext, "m4b"))
+    if (!strcasecmp(ext, "m4a") || !strcasecmp(ext, "m4b") || !strcasecmp(ext, "mp4"))
         return &czc_codec_m4a;
+    if (!strcasecmp(ext, "caf"))
+        return &czc_codec_caf;
     if (!strcasecmp(ext, "aac") || !strcasecmp(ext, "adts"))
         return &czc_codec_adts;
     return NULL;
@@ -152,7 +154,8 @@ bool cz_decoder_supported(const char *path)
 
 const char *cz_decoder_extensions(void)
 {
-    return czc_have_vorbis ? "wav,mp3,mp2,flac,ogg,oga,opus,m4a,m4b,aac" : "wav,mp3,mp2,flac,opus,m4a,m4b,aac";
+    return czc_have_vorbis ? "wav,mp3,mp2,flac,ogg,oga,opus,m4a,m4b,mp4,aac,caf"
+                           : "wav,mp3,mp2,flac,opus,m4a,m4b,mp4,aac,caf";
 }
 
 static const czc_codec_t *sniff(const u8 *h, size_t n, const char *ext)
@@ -165,6 +168,8 @@ static const czc_codec_t *sniff(const u8 *h, size_t n, const char *ext)
         return &czc_codec_flac;
     if (n >= 8 && !memcmp(h + 4, "ftyp", 4))
         return &czc_codec_m4a;
+    if (n >= 4 && !memcmp(h, "caff", 4))
+        return &czc_codec_caf;
     if (n >= 4 && !memcmp(h, "OggS", 4)) {
         /* first page holds the identification header: Vorbis or FLAC-in-Ogg */
         for (size_t i = 0; i + 7 <= n; i++) {

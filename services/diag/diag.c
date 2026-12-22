@@ -21,6 +21,7 @@
 #include <cz/services.h>
 #include <cz/tty.h>
 #include <cz/vfs.h>
+#include <cz/fs_sd.h>
 #include <cz/power_pm.h>
 #include <cz/board.h>
 #include <cz/soc.h>
@@ -129,7 +130,8 @@ static void saver_thread(void *arg)
         save_req = false;
         if (cz_time_ms() < at_ms[0] && !hw_running)
             continue;
-        if (log_has_new() && save_boot_log() == 0 && !announced) {
+        /* never by itself onto a card that was put in later */
+        if (cz_sd_is_home() && log_has_new() && save_boot_log() == 0 && !announced) {
             announced = true;
             CZ_LOGI(TAG, "boot log saved to %s", BOOT_LOG);
         }

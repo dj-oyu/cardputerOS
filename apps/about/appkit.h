@@ -116,6 +116,8 @@ i64  ak_local_time(void);                        /* wall clock + tz */
 bool ak_time_valid(void);                        /* wall clock looks set (>= 2020) */
 void ak_fmt_clock(char *out, size_t n, const ak_tm_t *tm, bool with_seconds);  /* "13:05" / "1:05 PM" */
 /* "192.168.1.20" or "" when no address. Returns true if connected. */
+/* the IPv4 address, or without one the IPv6 address if n >= AK_IP_STR */
+#define AK_IP_STR 40
 bool ak_ip_string(char *out, size_t n);
 bool ak_net_wired(void);          /* the default route is wired Ethernet with link and an address */
 int  ak_cpu_mhz(void);                           /* -1 unknown */

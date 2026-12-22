@@ -68,6 +68,8 @@ typedef struct cz_audio_ops {
     u32  (*underruns)(void);             /* times the output ran dry, since boot */
 } cz_audio_ops_t;
 void cz_audio_register_backend(const cz_audio_ops_t *ops);
+/* One stream per calling thread; several are mixed (more control: cz/audio_stream.h).
+ * Opening again with another format changes it without a gap. */
 int  cz_audio_open(u32 sample_rate, int channels);
 int  cz_audio_write(const i16 *frames, size_t nframes);
 size_t cz_audio_queued(void);

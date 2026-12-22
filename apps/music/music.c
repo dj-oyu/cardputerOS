@@ -24,7 +24,7 @@
 #define W        CZ_LCD_WIDTH
 #define Y0       CZ_UI_APP_Y
 #define HDR_H    18
-#define ROW_H    20
+#define ROW_H    19
 #define LIST_Y   (Y0 + HDR_H + 1)
 #define MINI_H   20
 #define MAX_ENTS 1024
@@ -44,8 +44,11 @@
 #define BOT_Y    (Y0 + 132)
 
 enum { SCR_BROWSE, SCR_NOW };
+#define SCROLL_PASSES 2
+#define SCROLL_TICK   50
+#define SCROLL_HOLD   16                    /* ticks before each pass */
 
-typedef struct { char *name; bool dir, list; } ent_t;      /* list: an .m3u playlist */
+typedef struct { char *name; bool dir, list; int count; } ent_t;  /* list: an .m3u playlist; count: things in a folder, -1 = not looked yet */
 
 typedef struct {
     int    screen;
@@ -54,6 +57,9 @@ typedef struct {
     ent_t *ents;
     int    n;
     bool   playall;              /* row 0 = "Play all" */
+    char   fmt[8];               /* the format all tracks here have ("" = mixed: each row shows its own) */
+    /* the selected name, when too long, scrolls through SCROLL_PASSES times and rests */
+    int    sc_idx, sc_off, sc_span, sc_hold, sc_pass;   /* sc_span 0 = it fits */
     int    sel, top;
     struct { int sel, top; } stack[16];
     int    depth;
@@ -172,6 +178,37 @@ static int ent_cmp(const void *x, const void *y)
     return cz_player_namecmp(p->name, q->name);
 }
 
+/* "mp3" of a file name in capitals */
+static void ext_of(const char *name, char out[8])
+{
+    const char *dot = strrchr(name, '.');
+    int i = 0;
+    if (dot && dot != name)
+        for (; dot[1 + i] && i < 5; i++)
+            out[i] = (char)(dot[1 + i] >= 'a' && dot[1 + i] <= 'z' ? dot[1 + i] - 32 : dot[1 + i]);
+    out[i] = 0;
+}
+
+static bool shown(const cz_dirent_t *de)
+{
+    return de->name[0] != '.' && (de->is_dir || cz_player_is_playlist(de->name) || cz_decoder_supported(de->name));
+}
+
+/* what the browser would list in a folder */
+static int count_dir(const char *cwd, const char *name)
+{
+    char p[256];
+    cz_dir_t *d;
+    if (snprintf(p, sizeof(p), "%s/%s", cwd, name) >= (int)sizeof(p) || cz_opendir(p, &d) < 0)
+        return 0;
+    int n = 0;
+    cz_dirent_t de;
+    while (n < MAX_ENTS && cz_readdir(d, &de) > 0)
+        n += shown(&de);
+    cz_closedir(d);
+    return n;
+}
+
 static int rows_total(const app_t *a) { return a->n + (a->playall ? 1 : 0); }
 
 static void load_dir(app_t *a, const char *playing)
@@ -186,11 +223,9 @@ static void load_dir(app_t *a, const char *playing)
     int cap = 0;
     cz_dirent_t de;
     while (a->n < MAX_ENTS && cz_readdir(d, &de) > 0) {
-        if (de.name[0] == '.')
+        if (!shown(&de))
             continue;
         bool list = !de.is_dir && cz_player_is_playlist(de.name);
-        if (!de.is_dir && !list && !cz_decoder_supported(de.name))
-            continue;
         if (a->n == cap) {
             cap = cap ? cap * 2 : 32;
             ent_t *ne = realloc(a->ents, sizeof(ent_t) * (size_t)cap);
@@ -201,6 +236,7 @@ static void load_dir(app_t *a, const char *playing)
         a->ents[a->n].name = strdup(de.name);
         a->ents[a->n].dir = de.is_dir;
         a->ents[a->n].list = list;
+        a->ents[a->n].count = -1;
         if (a->ents[a->n].name)
             a->n++;
     }
@@ -209,6 +245,33 @@ static void load_dir(app_t *a, const char *playing)
     a->playall = false;                        /* "Play all": only with tracks or folders */
     for (int i = 0; i < a->n; i++)
         a->playall |= !a->ents[i].list;
+    a->fmt[0] = 0;
+    for (int i = 0, first = 1; i < a->n; i++) {
+        if (a->ents[i].dir || a->ents[i].list)
+            continue;
+        char x[8];
+        ext_of(a->ents[i].name, x);
+        if (first)
+            strlcpy(a->fmt, x, sizeof(a->fmt));
+        else if (strcmp(x, a->fmt))
+            a->fmt[0] = 0;
+        if (!a->fmt[0])
+            break;
+        first = 0;
+    }
+    a->sc_idx = -1;
+    /* the title bar names the folder this one is in; the header has its own name */
+    char up[96] = "Music";
+    if (strcmp(a->cwd, a->root)) {
+        char tmp[256];
+        strlcpy(tmp, a->cwd, sizeof(tmp));
+        char *s = strrchr(tmp, '/');
+        if (s)
+            *s = 0;
+        if (strcmp(tmp, a->root))
+            strlcpy(up, base_name(tmp), sizeof(up));
+    }
+    cz_ui_set_title(up);
     /* preselect the playing track */
     if (playing && playing[0])
         for (int i = 0; i < a->n; i++)
@@ -257,17 +320,38 @@ static void draw_header(app_t *a)
         strlcpy(title, "Music", sizeof(title));
     else
         strlcpy(title, base_name(a->cwd), sizeof(title));
-    char cnt[24];
-    int nf = 0;
-    for (int i = 0; i < a->n; i++)
+    char cnt[32];
+    int nf = 0, nd = 0;
+    for (int i = 0; i < a->n; i++) {
         nf += !a->ents[i].dir && !a->ents[i].list;
-    if (nf)
+        nd += a->ents[i].dir;
+    }
+    if (nf && a->fmt[0])
+        snprintf(cnt, sizeof(cnt), "%d %s", nf, a->fmt);
+    else if (nf || !nd)
         snprintf(cnt, sizeof(cnt), "%d track%s", nf, nf == 1 ? "" : "s");
     else
-        snprintf(cnt, sizeof(cnt), "%d", a->n);
+        snprintf(cnt, sizeof(cnt), "%d folder%s", nd, nd == 1 ? "" : "s");
     int cw = cz_gfx_text_width(cnt, &cz_font_6x8);
     cz_gfx_text_right(W - 6, Y0 + 6, cnt, &cz_font_6x8, a->dim, a->dim);
     cz_gfx_text_fit(22, Y0 + 1, title, W - 22 - cw - 14, &cz_font_8x16, a->fg, a->fg);
+}
+
+/* A name in w pixels.  The selected one, when it is longer, shows the part it has scrolled to. */
+static void draw_name(app_t *a, bool sel, int x, int y, int w, const char *name, cz_color_t fg, cz_color_t bg)
+{
+    int tw = sel ? cz_gfx_text_width(name, &cz_font_8x16) : 0;
+    if (sel)
+        a->sc_span = tw > w ? tw + 40 : 0;
+    if (!sel || !a->sc_span || a->sc_off == 0) {
+        cz_gfx_text_fit(x, y, name, w, &cz_font_8x16, fg, bg);
+        return;
+    }
+    cz_rect_t clip = cz_rect_xywh(x, y, w, 16);
+    cz_gfx_set_clip(&clip);
+    cz_gfx_text(x - a->sc_off, y, name, &cz_font_8x16, fg, bg);
+    cz_gfx_text(x - a->sc_off + a->sc_span, y, name, &cz_font_8x16, fg, bg);
+    cz_gfx_set_clip(NULL);
 }
 
 static void draw_row(app_t *a, int row, int idx, const char *playing)
@@ -284,41 +368,61 @@ static void draw_row(app_t *a, int row, int idx, const char *playing)
     }
     int ty = y + (ROW_H - 16) / 2;
     if (a->playall && idx == 0) {
-        icon(9, y + 6, ic_play, 9, sel ? fg : a->accent);
+        icon(9, y + 5, ic_play, 9, sel ? fg : a->accent);
         cz_gfx_text(24, ty, "Play all", &cz_font_8x16, sel ? fg : a->accent, bg);
         return;
     }
-    const ent_t *e = &a->ents[idx - (a->playall ? 1 : 0)];
+    ent_t *e = &a->ents[idx - (a->playall ? 1 : 0)];
     char name[256];
     strlcpy(name, e->name, sizeof(name));
     int right = W - 12;
     if (e->dir) {
-        icon(8, y + 6, ic_folder, 9, sel ? fg : cz_color_blend(a->accent, a->dim, 140));
+        /* the folder the playing track is in, at any depth */
+        size_t cl = strlen(a->cwd), nl = strlen(e->name);
+        bool now = playing && !strncmp(playing, a->cwd, cl) && playing[cl] == '/' &&
+                   !strncmp(playing + cl + 1, e->name, nl) && playing[cl + 1 + nl] == '/';
+        if (e->count < 0)
+            e->count = count_dir(a->cwd, e->name);
+        icon(7, y + 5, ic_folder, 9, sel ? fg : e->count ? a->accent : a->dim);
         cz_gfx_text_right(right, ty, ">", &cz_font_8x16, dim, bg);
-        right -= 14;
+        right -= 12;
+        char cnt[12];
+        if (e->count)
+            snprintf(cnt, sizeof(cnt), "%d", e->count);
+        else
+            strlcpy(cnt, "empty", sizeof(cnt));
+        right -= cz_gfx_text_width(cnt, &cz_font_6x8);
+        cz_gfx_text(right, y + 6, cnt, &cz_font_6x8, dim, dim);
+        right -= 6;
+        if (now) {
+            icon(right - 8, y + 5, ic_speaker, 8, sel ? fg : a->accent);
+            right -= 14;
+        }
+        if (!sel)
+            fg = now ? a->accent : e->count ? a->fg : a->dim;
     } else {
         bool now = playing && is_playing_path(a->cwd, e->name, playing);
         char *dot = strrchr(name, '.');
-        char ext[8] = "";
-        if (dot && dot != name) {
-            for (int i = 0; dot[1 + i] && i < 5; i++)
-                ext[i] = (char)(dot[1 + i] >= 'a' && dot[1 + i] <= 'z' ? dot[1 + i] - 32 : dot[1 + i]);
+        char ext[8];
+        ext_of(name, ext);
+        if (dot && dot != name)
             *dot = 0;
-        }
         if (now)
             icon(8, y + 5, ic_speaker, 8, sel ? fg : a->accent);
         else if (e->list)
-            icon(8, y + 6, ic_list, 9, sel ? fg : a->accent);
+            icon(8, y + 5, ic_list, 9, sel ? fg : a->accent);
         else
-            icon(7, y + 5, ic_note, 10, sel ? dim : a->dim);
-        int ew = cz_gfx_text_width(ext, &cz_font_5x7) + 6;
-        cz_gfx_round_rect(right - ew, y + 5, ew, 11, 3, sel ? cz_color_blend(a->sel_fg, a->sel_bg, 60) : a->panel, true);
-        cz_gfx_text(right - ew + 3, y + 7, ext, &cz_font_5x7, dim, dim);
-        right -= ew + 6;
+            icon(7, y + 4, ic_note, 10, sel ? dim : a->dim);
+        if (e->list || !a->fmt[0]) {           /* one format for all: the header says it */
+            int ew = cz_gfx_text_width(ext, &cz_font_5x7) + 6;
+            cz_gfx_round_rect(right - ew, y + 4, ew, 11, 3, sel ? cz_color_blend(a->sel_fg, a->sel_bg, 60) : a->panel, true);
+            cz_gfx_text(right - ew + 3, y + 6, ext, &cz_font_5x7, dim, dim);
+            right -= ew + 6;
+        }
         if (now && !sel)
             fg = a->accent;
     }
-    cz_gfx_text_fit(24, ty, name, right - 24, &cz_font_8x16, fg, bg);
+    draw_name(a, sel, 24, ty, right - 24, name, fg, bg);
 }
 
 static void draw_list(app_t *a, const char *playing)
@@ -329,7 +433,7 @@ static void draw_list(app_t *a, const char *playing)
     if (total == 0) {
         cz_gfx_text_center(LIST_Y + 34, "No music here", &cz_font_8x16, a->fg, a->fg);
         char hint[80];
-        snprintf(hint, sizeof(hint), "Copy %s files to", "MP3/FLAC/OGG/OPUS/WAV");
+        snprintf(hint, sizeof(hint), "Copy %s files to", "MP3/FLAC/M4A/OGG/OPUS/WAV");
         cz_gfx_text_center(LIST_Y + 58, hint, &cz_font_6x8, a->dim, a->dim);
         cz_gfx_text_center(LIST_Y + 70, a->root, &cz_font_6x8, a->accent, a->accent);
         return;
@@ -369,6 +473,11 @@ static void draw_browser(app_t *a)
     cz_player_status(&st);
     a->d_mini = st.path[0] != 0;
     clamp_scroll(a);
+    if (a->sc_idx != a->sel) {                 /* another row: its name starts from the beginning */
+        a->sc_idx = a->sel;
+        a->sc_off = a->sc_pass = a->sc_span = 0;
+        a->sc_hold = SCROLL_HOLD;
+    }
     draw_header(a);
     draw_list(a, st.path);
     if (a->d_mini)
@@ -703,6 +812,29 @@ static void draw_now(app_t *a, bool full)
 }
 
 /* ======================= control ============================================== */
+static bool scrolling(const app_t *a) { return a->sc_span && a->sc_pass < SCROLL_PASSES; }
+
+/* one step of the selected name; only its row is drawn */
+static void scroll_step(app_t *a)
+{
+    if (!scrolling(a))
+        return;
+    if (a->sc_hold > 0) {
+        a->sc_hold--;
+        return;
+    }
+    a->sc_off += 3;
+    if (a->sc_off >= a->sc_span) {
+        a->sc_off = 0;
+        a->sc_hold = SCROLL_HOLD;
+        a->sc_pass++;
+    }
+    cz_player_status_t st;
+    cz_player_status(&st);
+    draw_row(a, a->sel - a->top, a->sel, st.path);
+    cz_gfx_present();
+}
+
 static void update_tick(app_t *a)
 {
     cz_player_status_t st;
@@ -713,6 +845,8 @@ static void update_tick(app_t *a)
         falling |= a->peaks[i] != 0;
     if (a->screen == SCR_NOW)
         t = st.state == CZ_PLAYER_PLAYING || falling ? 50 : 250;
+    else if (scrolling(a) && cz_display_is_on())
+        t = SCROLL_TICK;
     else
         t = st.state == CZ_PLAYER_PLAYING ? 500 : 1000;
     if (t != a->tick) {
@@ -942,7 +1076,6 @@ static void music_main(void *arg)
         load_dir(a, st.path);
     }
     a->screen = st.state != CZ_PLAYER_STOPPED ? SCR_NOW : SCR_BROWSE;
-    cz_ui_set_title("Music");
     redraw(a);
     update_tick(a);
     for (;;) {
@@ -954,8 +1087,10 @@ static void music_main(void *arg)
             load_theme(a);
             redraw(a);
         } else if (t == CZ_UI_EV_TICK) {
-            if (!cz_display_is_on())
+            if (!cz_display_is_on()) {
+                update_tick(a);              /* no fast ticks in the dark */
                 continue;
+            }
             if (a->screen == SCR_NOW) {
                 draw_now(a, false);
             } else {
@@ -967,6 +1102,7 @@ static void music_main(void *arg)
                     draw_mini(a, &st);
                     cz_gfx_present();
                 }
+                scroll_step(a);
             }
         } else if (t == CZ_UI_EV_KEY && ev.key.action != CZ_KEY_RELEASED) {
             int old = a->screen;

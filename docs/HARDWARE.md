@@ -21,7 +21,7 @@ A bare-metal (Circle based) boot splash that drives the LCD is in `tools/cache/r
 | Grove | | GPIO4 (fun), 5V out via m5ioe1 IO3 | |
 | WiFi | CYW43436 (CM0 wireless) | SDIO on Arasan EMMC controller, GPIO34-39 ALT3 | firmware `brcmfmac43436-sdio.bin` + `.txt` + `.clm_blob` (from RPi-Distro/firmware-nonfree) |
 | Bluetooth | same chip | PL011 UART0 on GPIO30-33 ALT3 (CTS/RTS) | patch `BCM43430B0.hcd`/`BCM4343A2.hcd` (bluez-firmware), reset via firmware expander GPIO |
-| SD card | | SDHOST on GPIO48-53 ALT0 | FAT32 boot partition |
+| SD card | | SDHOST on GPIO48-53 ALT0 | FAT32 boot partition. The socket's detect switch is not connected (schematic V0.6.1, page 6, U17 pin 9) and its 3.3 V is always on, so a pulled card shows only when a command gets no answer |
 | Debug UART | mini UART | GPIO14 TX / GPIO15 RX, 115200 | `enable_uart=1` |
 | USB switch | SW2 `USB_SW` + FSW7227 mux | CM0 USB (DWC_otg, IRQ 9) | **Slave**: right USB-C (device mode). **Host** (green LED on): the hub, and Q4 grounds the CM0's ID pin (`USB_OTG`). No GPIO reads the switch, and `GOTGCTL.ConIDSts` does not follow it on the device; the OS looks for the hub instead. See [modules/usb-host.md](modules/usb-host.md) |
 | USB hub | Genesys GL852G, 4 ports | upstream = CM0 USB on Host; `RST#` = `PYG3_KB&HUB_RST` (m5ioe1, shared with the keyboard reset) | self-powered (VSYS_3V3). Port 1 = SR9900A, 2 = USB-A, 3 = left USB-C, 4 = HAT P0/P1 |

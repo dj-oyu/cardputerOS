@@ -230,6 +230,10 @@ static void hw_worker(void *arg)
 static void hw_choose(u32 rate, int ch, u32 *orate, int *och)
 {
     *och = 2;                                      /* PCM always runs 2 channels */
+    if (hw.mic && hw.state == HW_ON && pcm_rate() >= 44100) {
+        *orate = pcm_rate();                       /* no codec restart under a recording */
+        return;
+    }
     if (es8389_rate_supported(rate, hw.bclk_fs))
         *orate = rate;
     else if (rate % 11025 == 0)

@@ -1,6 +1,7 @@
 /* net/tls internals. */
 #pragma once
 #include <cz/types.h>
+#include <cz/tls.h>
 #include <bearssl.h>
 
 #define TLS_CA_DIR "/sd/system/certs"
@@ -34,13 +35,14 @@ void tls_x509_any_init(tls_x509_any_t *x);
 typedef struct {
     const br_x509_class *vtable;
     const br_x509_class **inner;
-    u8   ip[4];
+    u8   ip[16];
+    u8   iplen;                       /* 4 or 16 */
     u8  *cert;
     u32  len, cap;
     unsigned ncert;
     bool too_big;
 } tls_x509_ip_t;
-void tls_x509_ip_init(tls_x509_ip_t *x, const br_x509_class **inner, const u8 ip[4]);
+void tls_x509_ip_init(tls_x509_ip_t *x, const br_x509_class **inner, const u8 *ip, size_t iplen);
 void tls_x509_ip_free(tls_x509_ip_t *x);
 /* Does the DER certificate list ip (iplen 4 or 16) in its subjectAltName? (portable) */
 bool tls_cert_has_ip(const u8 *der, size_t len, const u8 *ip, size_t iplen);
@@ -53,3 +55,9 @@ const char *tls_errstr(int br_err, char *buf, size_t n);
 /* The elliptic curve code: P-256 and X25519 with the 64-bit implementations
  * (__int128), P-384 / P-521 with i31. */
 const br_ec_impl *tls_ec_impl(void);
+
+/* For the connection pool of http.c. */
+cz_sock_t *tls_sock(cz_tls_t *t);
+bool tls_idle(cz_tls_t *t);               /* usable, and no unread data in the TLS layer */
+/* http.c: close every idle pooled connection (the trust anchors changed). */
+void http_pool_flush(void);

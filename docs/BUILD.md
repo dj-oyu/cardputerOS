@@ -88,6 +88,7 @@ make test-quick       # same without the slow tests (self test build, networking
 make hosttest         # host unit tests of the portable modules (tests/host/*/run.sh)
 make selftest         # kernel self test in QEMU
 python3 tests/integration/run_all.py -k ui,audio -v     # a subset, verbose
+python3 tests/integration/run_all.py -j1     # one test at a time (default: up to 8 at once)
 python3 tools/qa.py   # full QA round; regenerates docs/STATUS.md
 ```
 

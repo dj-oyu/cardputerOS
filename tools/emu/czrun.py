@@ -68,6 +68,9 @@ Script commands (separated by ';' or newlines, via --run or --script FILE):
                        simulated IMU orientation (degrees), raw acceleration (g), rotation (deg/s);
                        no magnetometer (tools/emu/czsensors.py)
   camera light <f>     simulated camera scene brightness (1 = daylight scene)
+  sd eject | sd insert [IMAGE]
+                       (--sd) pull the SD card out / put one in (default: the --sd image), through QMP.
+                       IMAGE is a raw image with a power-of-two size, as for --sd
   hdmi plug|unplug     (--hdmi) plug the emulated HDMI monitor in / pull it out
   mouse move <dx> <dy> | mouse at <x> <y> | mouse abs <x> <y> | mouse down|up|click|dclick [left|right|middle]
         | mouse wheel <n>    (--mouse) USB mouse / tablet input through QMP: relative motion,
@@ -107,6 +110,7 @@ import math
 import mmap
 import os
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -394,6 +398,7 @@ class Emu:
                "-serial", "stdio", "-serial", "null"]
         if a.sd:
             cmd += ["-drive", f"if=sd,format=raw,file={a.sd}"]
+            self.qmp_path = os.path.join(self.tmpdir, "qmp.sock")     # `sd eject` / `sd insert`
         usb_devs = []
         if a.mouse:
             kind, _, port = a.mouse.partition("@")
@@ -408,6 +413,7 @@ class Emu:
             usb_devs = [["usb-hub", "czhub", "1"]] + [[d[0], d[1], f"1.{i + 1}"] for i, d in enumerate(usb_devs)]
         if usb_devs:
             self.qmp_path = os.path.join(self.tmpdir, "qmp.sock")
+        if self.qmp_path:
             cmd += ["-qmp", f"unix:{self.qmp_path},server=on,wait=off"]
         if a.gdb:
             cmd += ["-s", "-S"]
@@ -754,6 +760,20 @@ class Emu:
             if "error" in r:
                 raise OSError(f"QMP {cmd}: {r['error'].get('desc', r['error'])}")
 
+    # ---- SD card through QMP: pull it out, put one in ------------------------
+    def sdcard(self, rest):
+        w = shlex.split(rest)
+        if not self.args.sd:
+            return "needs --sd"
+        if w[:1] == ["eject"]:
+            self.qmp_cmd("eject", {"device": "sd0", "force": True})
+        elif w[:1] == ["insert"]:
+            self.qmp_cmd("blockdev-change-medium", {"device": "sd0", "format": "raw",
+                                                    "filename": os.path.abspath(w[1] if len(w) > 1 else self.args.sd)})
+        else:
+            return "eject | insert [IMAGE]"
+        return None
+
     def mouse(self, rest):
         a = self.args
         if not a.mouse:
@@ -1011,6 +1031,14 @@ def run_script(emu, script, timeout):
             with emu.log_lock:
                 mark = len(emu.log)
             if not usbhost.script_verb(emu, rest, timeout):
+                return 1
+        elif cmd == "sd":
+            try:
+                err = emu.sdcard(rest)
+            except (OSError, ValueError) as e:
+                err = str(e)
+            if err:
+                print(f"\n[czrun] FAIL: sd {err}")
                 return 1
         elif cmd == "mouse":
             try:

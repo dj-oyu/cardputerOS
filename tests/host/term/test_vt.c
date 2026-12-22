@@ -570,6 +570,7 @@ static void test_keys(void)
 }
 
 int test_transcripts(void);
+int test_select(void);
 
 int main(void)
 {
@@ -590,7 +591,7 @@ int main(void)
     test_rep_misc();
     test_resize();
     test_keys();
-    int tf = test_transcripts();
-    printf("term: %d checks, %d failures; transcripts: %d failures\n", checks, fails, tf);
+    int tf = test_transcripts() + test_select();
+    printf("term: %d checks, %d failures; transcripts + selection: %d failures\n", checks, fails, tf);
     return (fails || tf) ? 1 : 0;
 }

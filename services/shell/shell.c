@@ -1,7 +1,7 @@
 /* CardputerOS shell: tty helpers, readline glue, sessions, command execution
  * and the session builtins (help, cd, pwd, history, env, unset, exit, source,
  * stty, true, false).                                                       */
-#include "sh_priv.h"
+#include "sh_state.h"
 #include <cz/services.h>
 
 _Static_assert((int)SH_LE_NOECHO == (int)CZ_RL_NOECHO && (int)SH_LE_NOHIST == (int)CZ_RL_NOHISTORY &&
@@ -11,34 +11,6 @@ _Static_assert((int)SH_LE_NOECHO == (int)CZ_RL_NOECHO && (int)SH_LE_NOHIST == (i
 #define STORE_LEN      4096
 #define ESC_WAIT_MS    100
 #define POLL_EVERY_US  20000
-
-typedef struct sh_var {
-    struct sh_var *next;
-    char *name, *value;
-} sh_var_t;
-
-/* Per-tty state: input queue, key decoder, history and the shell session. */
-typedef struct tty_state {
-    struct tty_state *next;
-    cz_tty_t *tty;
-    u8     in[256];
-    size_t in_pos, in_len;
-    sh_keydec_t dec;
-    bool   closed;
-    bool   interrupted;
-    u64    last_poll_us;
-    int    cols, rows;            /* stty override, 0 = ask the tty */
-    sh_hist_t hist;
-    int    users;                 /* running cz_shell_run / cz_shell_exec */
-    bool   release_pending;
-    char   cwd[SH_PATH_MAX];
-    char   oldpwd[SH_PATH_MAX];
-    sh_var_t *vars;
-    int    status;
-    bool   exit_req;
-    bool   raw_out;               /* cz_tty_set_onlcr(t, false): no LF -> CR LF */
-    int    id;
-} tty_state_t;
 
 static tty_state_t *states;
 static int next_id = 1;
@@ -212,7 +184,7 @@ static void default_home(char *out, size_t n)
     strlcpy(out, cz_is_mounted("/sd") ? "/sd" : "/", n);
 }
 
-static tty_state_t *state_find(cz_tty_t *t)
+tty_state_t *sh_state_find(cz_tty_t *t)
 {
     for (tty_state_t *s = states; s; s = s->next)
         if (s->tty == t)
@@ -229,32 +201,58 @@ bool sh_is_terminal(cz_tty_t *t)
     if (!t || out_redirected(t))
         return false;
     t = resolve(t);
-    tty_state_t *s = state_find(t);
+    tty_state_t *s = sh_state_find(t);
     return !s || !s->raw_out;
 }
 
-static tty_state_t *state_get(cz_tty_t *t)
+int sh_next_pid(void) { return next_id++; }
+
+tty_state_t *sh_state_new(cz_tty_t *t)
 {
-    t = resolve(t);
-    if (!t)
-        return NULL;
-    tty_state_t *s = state_find(t);
-    if (s)
-        return s;
-    s = cz_calloc(1, sizeof(*s));
+    static u32 serial;
+    tty_state_t *s = cz_calloc(1, sizeof(*s));
     if (!s)
         return NULL;
     s->tty = t;
-    s->id = next_id++;
-    default_home(s->cwd, sizeof(s->cwd));
-    strlcpy(s->oldpwd, s->cwd, sizeof(s->oldpwd));
+    s->serial = ++serial;
+    cz_mutex_init(&s->out_mx);
     s->next = states;
     states = s;
     return s;
 }
 
-static void state_free(tty_state_t *s)
+tty_state_t *sh_state_get(cz_tty_t *t)
 {
+    t = resolve(t);
+    if (!t)
+        return NULL;
+    tty_state_t *s = sh_state_find(t);
+    if (s)
+        return s;
+    s = sh_state_new(t);
+    if (!s)
+        return NULL;
+    s->id = sh_next_pid();
+    default_home(s->cwd, sizeof(s->cwd));
+    strlcpy(s->oldpwd, s->cwd, sizeof(s->oldpwd));
+    return s;
+}
+
+void sh_vars_free(tty_state_t *s)
+{
+    for (sh_var_t *v = s->vars, *n; v; v = n) {
+        n = v->next;
+        cz_free(v->name);
+        cz_free(v->value);
+        cz_free(v);
+    }
+    s->vars = NULL;
+}
+
+void sh_state_free(tty_state_t *s)
+{
+    if (!s->job)
+        sh_jobs_end(s);                  /* nothing touches the tty after this */
     for (tty_state_t **pp = &states; *pp; pp = &(*pp)->next) {
         if (*pp == s) {
             *pp = s->next;
@@ -262,29 +260,26 @@ static void state_free(tty_state_t *s)
         }
     }
     sh_hist_clear(&s->hist);
-    for (sh_var_t *v = s->vars, *n; v; v = n) {
-        n = v->next;
-        cz_free(v->name);
-        cz_free(v->value);
-        cz_free(v);
-    }
+    sh_vars_free(s);
     cz_free(s);
 }
 
 void cz_tty_release(cz_tty_t *t)
 {
-    tty_state_t *s = state_find(resolve(t));
+    tty_state_t *s = sh_state_find(resolve(t));
     if (!s)
         return;
-    if (s->users > 0)
+    if (s->users > 0 || s->job)
         s->release_pending = true;    /* freed when the session ends */
     else
-        state_free(s);
+        sh_state_free(s);
 }
 
 sh_hist_t *sh_history(cz_tty_t *t)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
+    if (s && s->job)
+        s = s->job->sess;                /* `history | grep x`: the session's */
     return s ? &s->hist : NULL;
 }
 
@@ -297,7 +292,7 @@ static sh_var_t *var_find(tty_state_t *s, const char *name)
     return NULL;
 }
 
-static int var_set(tty_state_t *s, const char *name, const char *value)
+int sh_var_set(tty_state_t *s, const char *name, const char *value)
 {
     if (!sh_valid_name(name, strlen(name)) && !(name[0] >= '0' && name[0] <= '9' && !name[1]))
         return -CZ_EINVAL;
@@ -345,6 +340,12 @@ static const char *var_lookup(tty_state_t *s, const char *name, char *tmp, size_
         snprintf(tmp, tmplen, "%d", s->status);
         return tmp;
     }
+    if (!strcmp(name, "!")) {
+        if (!s->last_bg)
+            return NULL;
+        snprintf(tmp, tmplen, "%d", s->last_bg);
+        return tmp;
+    }
     if (!strcmp(name, "$")) {
         snprintf(tmp, tmplen, "%d", s->id);
         return tmp;
@@ -371,7 +372,7 @@ static const char *parse_lookup(void *ctx, const char *name, char *tmp, size_t t
 
 const char *cz_shell_getvar(cz_tty_t *tty, const char *name)
 {
-    tty_state_t *s = state_find(resolve(tty));
+    tty_state_t *s = sh_state_find(resolve(tty));
     if (!s)
         return NULL;
     sh_var_t *v = var_find(s, name);
@@ -384,14 +385,14 @@ const char *cz_shell_getvar(cz_tty_t *tty, const char *name)
 
 int cz_shell_setvar(cz_tty_t *tty, const char *name, const char *value)
 {
-    tty_state_t *s = state_get(tty);
+    tty_state_t *s = sh_state_get(tty);
     if (!s)
         return -CZ_ENOMEM;
     if (!value) {
         var_unset(s, name);
         return 0;
     }
-    return var_set(s, name, value);
+    return sh_var_set(s, name, value);
 }
 
 /* ---- output helpers -------------------------------------------------------------- */
@@ -400,10 +401,10 @@ int cz_tty_set_onlcr(cz_tty_t *t, bool on)
     t = resolve(t);
     if (!t)
         return -CZ_EINVAL;
-    tty_state_t *s = state_find(t);
+    tty_state_t *s = sh_state_find(t);
     if (!s && on)
         return 0;                 /* the default, no state needed */
-    if (!s && !(s = state_get(t)))
+    if (!s && !(s = sh_state_get(t)))
         return -CZ_ENOMEM;
     s->raw_out = !on;
     return 0;
@@ -483,7 +484,7 @@ void cz_tty_size(cz_tty_t *t, int *cols, int *rows)
 {
     int c = 0, r = 0;
     cz_tty_t *base = resolve(t);
-    tty_state_t *s = base ? state_find(base) : NULL;
+    tty_state_t *s = base ? sh_state_find(base) : NULL;
     if (base && base->get_size)
         base->get_size(base, &c, &r);
     if (s && s->cols)
@@ -495,21 +496,51 @@ void cz_tty_size(cz_tty_t *t, int *cols, int *rows)
 }
 
 /* ---- input --------------------------------------------------------------------- */
+static int tty_rd(tty_state_t *s, void *buf, size_t n, int timeout_ms, bool poll)
+{
+    return s->job ? sh_job_read(s->job, buf, n, timeout_ms, poll) : s->tty->read(s->tty, buf, n, timeout_ms);
+}
+
+static void in_append(tty_state_t *s, const u8 *p, size_t n)
+{
+    if (s->in_pos) {
+        memmove(s->in, s->in + s->in_pos, s->in_len - s->in_pos);
+        s->in_len -= s->in_pos;
+        s->in_pos = 0;
+    }
+    n = CZ_MIN(n, sizeof(s->in) - s->in_len);
+    memcpy(s->in + s->in_len, p, n);
+    s->in_len += n;
+}
+
+void sh_unread(tty_state_t *s, const void *buf, size_t n)
+{
+    size_t have = s->in_len - s->in_pos;
+    n = CZ_MIN(n, sizeof(s->in));
+    have = CZ_MIN(have, sizeof(s->in) - n);
+    memmove(s->in + n, s->in + s->in_pos, have);
+    memcpy(s->in, buf, n);
+    s->in_pos = 0;
+    s->in_len = n + have;
+}
+
 static int getc_st(tty_state_t *s, int timeout_ms)
 {
-    if (s->in_pos < s->in_len)
-        return s->in[s->in_pos++];
-    if (s->closed)
-        return -CZ_ECLOSED;
-    s->in_pos = s->in_len = 0;
-    int r = s->tty->read(s->tty, s->in, sizeof(s->in), timeout_ms);
-    if (r < 0) {
-        s->closed = true;
-        return -CZ_ECLOSED;
+    if (s->in_pos == s->in_len) {
+        if (s->closed)
+            return -CZ_ECLOSED;
+        u8 tmp[256];                     /* another thread may queue input while this one waits */
+        int r = tty_rd(s, tmp, sizeof(tmp), timeout_ms, false);
+        if (r > 0) {
+            in_append(s, tmp, (size_t)r);
+        } else if (r < 0) {
+            s->closed = true;
+            if (s->in_pos == s->in_len)
+                return -CZ_ECLOSED;
+        } else if (s->in_pos == s->in_len) {
+            return -CZ_ETIMEDOUT;
+        }
     }
-    if (r == 0)
-        return -CZ_ETIMEDOUT;
-    s->in_len = (size_t)r;
     return s->in[s->in_pos++];
 }
 
@@ -539,6 +570,8 @@ static int getkey_st(tty_state_t *s, int timeout_ms)
                 cz_sleep_ms(10);
                 continue;
             }
+            if (s->job && cz_time_ms() < deadline)
+                continue;                /* the job was stopped or moved meanwhile */
             return -CZ_ETIMEDOUT;
         }
         if (c < 0)
@@ -549,93 +582,113 @@ static int getkey_st(tty_state_t *s, int timeout_ms)
     }
 }
 
+/* The command reads keys itself: Ctrl+Z is input, not a request to stop. */
+static tty_state_t *raw_state(cz_tty_t *t)
+{
+    tty_state_t *s = sh_state_get(t);
+    if (s && s->job)
+        s->job->raw = true;
+    return s;
+}
+
 int cz_tty_getc(cz_tty_t *t, int timeout_ms)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = raw_state(t);
     return s ? getc_st(s, timeout_ms) : -CZ_ENOMEM;
+}
+
+static int read_raw_st(tty_state_t *s, void *buf, size_t n, int timeout_ms)
+{
+    if (!n)
+        return 0;
+    for (;;) {
+        if (s->in_pos < s->in_len) {             /* type-ahead first */
+            size_t k = CZ_MIN(s->in_len - s->in_pos, n);
+            memcpy(buf, s->in + s->in_pos, k);
+            s->in_pos += k;
+            return (int)k;
+        }
+        if (s->closed)
+            return -CZ_ECLOSED;
+        int r = tty_rd(s, buf, n, timeout_ms, false);
+        if (r < 0) {
+            s->closed = true;
+            return -CZ_ECLOSED;
+        }
+        if (r || s->in_pos == s->in_len)
+            return r;
+    }
 }
 
 int cz_tty_read_raw(cz_tty_t *t, void *buf, size_t n, int timeout_ms)
 {
-    tty_state_t *s = state_get(t);
-    if (!s)
-        return -CZ_ENOMEM;
-    if (!n)
-        return 0;
-    if (s->in_pos < s->in_len) {                 /* type-ahead first */
-        size_t k = s->in_len - s->in_pos;
-        if (k > n)
-            k = n;
-        memcpy(buf, s->in + s->in_pos, k);
-        s->in_pos += k;
-        return (int)k;
-    }
-    if (s->closed)
-        return -CZ_ECLOSED;
-    int r = s->tty->read(s->tty, buf, n, timeout_ms);
-    if (r < 0) {
-        s->closed = true;
-        return -CZ_ECLOSED;
-    }
-    return r;
+    tty_state_t *s = raw_state(t);
+    return s ? read_raw_st(s, buf, n, timeout_ms) : -CZ_ENOMEM;
 }
 
 int cz_tty_getkey(cz_tty_t *t, int timeout_ms)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = raw_state(t);
     return s ? getkey_st(s, timeout_ms) : -CZ_ENOMEM;
 }
 
-/* Read whatever input is available (waiting up to timeout_ms) into the
- * type-ahead queue; Ctrl+C sets the interrupt flag and drops type-ahead. */
-static void poll_input(tty_state_t *s, int timeout_ms)
+/* Handles the Ctrl+C and Ctrl+Z in p[0..n): input typed before them is
+ * dropped.  Returns the offset of the first byte to keep. */
+static size_t take_signals(tty_state_t *s, const u8 *p, size_t n)
+{
+    size_t keep = 0;
+    bool can_stop = sh_job_can_stop(s->job);
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == CZ_TTY_CTRL('c')) {
+            s->interrupted = true;
+        } else if (p[i] == CZ_TTY_CTRL('z') && can_stop) {
+            s->job->stop_req = true;
+            s->job->why = NULL;
+        } else {
+            continue;
+        }
+        keep = i + 1;
+        sh_keydec_reset(&s->dec);
+    }
+    return keep;
+}
+
+void sh_poll_input(tty_state_t *s, int timeout_ms)
 {
     /* a Ctrl+C already queued (same packet as the command line) counts too */
-    u8 *q = memchr(s->in + s->in_pos, CZ_TTY_CTRL('c'), s->in_len - s->in_pos);
-    if (q) {
+    size_t k = take_signals(s, s->in + s->in_pos, s->in_len - s->in_pos);
+    if (k) {
+        s->in_pos += k;
+    } else if (s->closed) {
         s->interrupted = true;
-        s->in_pos = (size_t)(q - s->in) + 1;
-        sh_keydec_reset(&s->dec);
-        return;
-    }
-    if (s->closed) {
-        s->interrupted = true;
-        return;
-    }
-    u8 tmp[64];
-    int r = s->tty->read(s->tty, tmp, sizeof(tmp), timeout_ms);
-    if (r < 0) {
-        s->closed = true;
-        s->interrupted = true;
-        return;
-    }
-    u8 *src = tmp;
-    for (int i = 0; i < r; i++) {
-        if (tmp[i] == CZ_TTY_CTRL('c')) {
-            /* drop type-ahead typed before Ctrl+C, keep what follows it */
+    } else {
+        u8 tmp[64];
+        int r = tty_rd(s, tmp, sizeof(tmp), timeout_ms, true);
+        if (r < 0) {
+            s->closed = true;
             s->interrupted = true;
-            s->in_pos = s->in_len = 0;
-            sh_keydec_reset(&s->dec);
-            src = tmp + i + 1;
+        } else if (r > 0) {
+            k = take_signals(s, tmp, (size_t)r);
+            if (k)
+                s->in_pos = s->in_len = 0;
+            in_append(s, tmp + k, (size_t)r - k);
         }
     }
-    r -= (int)(src - tmp);
-    if (s->in_pos) {
-        memmove(s->in, s->in + s->in_pos, s->in_len - s->in_pos);
-        s->in_len -= s->in_pos;
-        s->in_pos = 0;
-    }
-    size_t room = sizeof(s->in) - s->in_len;
-    size_t k = (size_t)r < room ? (size_t)r : room;
-    memcpy(s->in + s->in_len, src, k);
-    s->in_len += k;
+    if (s->job)
+        sh_job_stop_point(s->job);
 }
 
 bool cz_shell_interrupted(cz_tty_t *t)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return false;
+    if (s->job) {
+        if (s->job->stop_req)
+            sh_job_stop_point(s->job);
+        if (s->job->killed)
+            s->interrupted = true;
+    }
     if (s->interrupted || pipe_broken(t))
         return true;
     u64 now = cz_time_us();
@@ -643,13 +696,13 @@ bool cz_shell_interrupted(cz_tty_t *t)
         return false;
     s->last_poll_us = now;
     cz_yield();
-    poll_input(s, 0);
+    sh_poll_input(s, 0);
     return s->interrupted;
 }
 
 bool cz_shell_sleep(cz_tty_t *t, int ms)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s) {
         cz_sleep_ms((u32)ms);
         return false;
@@ -662,12 +715,27 @@ bool cz_shell_sleep(cz_tty_t *t, int ms)
         int left = (int)(deadline - now);
         if (s->in_len - s->in_pos >= sizeof(s->in) - 64) {
             cz_sleep_ms((u32)CZ_MIN(left, 50));      /* type-ahead full */
-            poll_input(s, 0);
+            sh_poll_input(s, 0);
             continue;
         }
-        poll_input(s, left);
+        sh_poll_input(s, left);
     }
     return s->interrupted;
+}
+
+bool cz_shell_background(cz_tty_t *t)
+{
+    tty_state_t *s = sh_state_find(resolve(t));
+    return s && s->job && !s->job->fg;
+}
+
+bool cz_shell_suspend(cz_tty_t *t)
+{
+    tty_state_t *s = sh_state_find(resolve(t));
+    if (!s || !sh_job_can_stop(s->job))
+        return false;
+    sh_job_stop(s->job, s->job->fg ? NULL : "tty output");
+    return true;
 }
 
 /* ---- readline -------------------------------------------------------------------- */
@@ -729,7 +797,7 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
     if (!t || !buf || len < 2)
         return -1;
     t = resolve(t);
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return -1;
     int cols, rows;
@@ -742,7 +810,14 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
         e->complete = shell_complete;
         e->cctx = t;
     }
+    if (s->job)
+        s->job->raw = true;
+    /* out_mx: output of background jobs goes above the line being edited */
+    cz_mutex_lock(&s->out_mx);
+    if (!s->job)
+        s->rl = e;
     sh_ledit_start(e);
+    cz_mutex_unlock(&s->out_mx);
     int r;
     for (;;) {
         int k = getkey_st(s, -1);
@@ -750,7 +825,11 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
             r = -1;
             break;
         }
+        cz_mutex_lock(&s->out_mx);
         int st = sh_ledit_feed(e, k);
+        if (st != SH_LE_MORE)
+            s->rl = NULL;
+        cz_mutex_unlock(&s->out_mx);
         if (st == SH_LE_DONE) {
             r = (int)e->len;
             break;
@@ -764,6 +843,9 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
             break;
         }
     }
+    cz_mutex_lock(&s->out_mx);               /* a job may be redrawing it */
+    s->rl = NULL;
+    cz_mutex_unlock(&s->out_mx);
     sh_ledit_done(e);
     cz_free(e);
     return r;
@@ -949,7 +1031,7 @@ const cz_shell_cmd_t *cz_shell_find(const char *name)
 
 const char *cz_shell_cwd(cz_tty_t *tty)
 {
-    tty_state_t *s = state_find(resolve(tty));
+    tty_state_t *s = sh_state_find(resolve(tty));
     if (s)
         return s->cwd;
     return cz_is_mounted("/sd") ? "/sd" : "/";
@@ -1106,7 +1188,7 @@ static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c, sh_pipe_t *in, sh_p
         sh_glob_strip(c->argv[i]);
         char *eq = strchr(c->argv[i], '=');
         *eq = 0;
-        var_set(s, c->argv[i], eq + 1);
+        sh_var_set(s, c->argv[i], eq + 1);
     }
     if (c->redir_path)
         sh_glob_strip(c->redir_path);
@@ -1296,12 +1378,28 @@ static int run_pipeline(tty_state_t *s, cz_tty_t *t, stage_t *st, int n)
     return rc;
 }
 
+/* Commands that work on the session itself: they never run as a job of their
+ * own in the foreground (alone; in a pipeline they work on the job's copy). */
+static bool is_session_cmd(const sh_cmd_t *c)
+{
+    static const char *const names[] = {
+        "bg", "cd", "disown", "echo", "env", "exit", "export", "false", "fg", "help", "history", "jobs",
+        "kill", "pwd", "source", "stty", "true", "unset", "wait",
+    };
+    if (c->argc == c->nassign)
+        return true;                            /* NAME=value, or nothing */
+    for (size_t i = 0; i < CZ_ARRAY_SIZE(names); i++)
+        if (!strcmp(c->argv[c->nassign], names[i]))
+            return true;
+    return false;
+}
+
 int cz_shell_exec(cz_tty_t *tty, const char *line)
 {
     if (!tty || !line)
         return -CZ_EINVAL;
-    bool existed = state_find(resolve(tty)) != NULL;
-    tty_state_t *s = state_get(tty);
+    bool existed = sh_state_find(resolve(tty)) != NULL;
+    tty_state_t *s = sh_state_get(tty);
     stage_t *st = cz_calloc(PIPE_MAX_STAGES, sizeof(stage_t));
     if (!s || !st) {
         cz_free(st);
@@ -1311,10 +1409,34 @@ int cz_shell_exec(cz_tty_t *tty, const char *line)
     const char *p = line;
     int status = s->status;
     int prev_sep = SH_SEP_SEQ;
+    /* the interactive shell itself: job control */
+    bool jobs = s->shell && s->shell == cz_thread_self();
     for (;;) {
+        if (prev_sep == SH_SEP_SEQ) {
+            /* at the start of a list: does it go to the background? */
+            const char *q = p, *err = NULL;
+            size_t len = 0;
+            bool bg = false;
+            if (!st[0].store && !(st[0].store = cz_malloc(STORE_LEN))) {
+                status = cz_shell_error(tty, "sh", NULL, -CZ_ENOMEM);
+                break;
+            }
+            int r = sh_parse_list(&q, &len, &bg, st[0].store, STORE_LEN, &err);
+            if (r < 0) {
+                cz_tty_printf(tty, "sh: %s\n", err ? err : "syntax error");
+                status = 2;
+                break;
+            }
+            if (r == 1 && bg) {
+                status = sh_job_run_bg(s, tty, p, len);
+                s->status = status;
+                p = q;
+                continue;
+            }
+        }
         /* one pipeline: commands up to a separator other than '|' */
         int n = 0, r = 1;
-        const char *err = NULL;
+        const char *err = NULL, *start = p;
         do {
             if (n == PIPE_MAX_STAGES) {
                 err = "too many commands in a pipeline";
@@ -1340,22 +1462,27 @@ int cz_shell_exec(cz_tty_t *tty, const char *line)
         sh_cmd_t *last = &st[n - 1].cmd;
         bool run = prev_sep == SH_SEP_SEQ || prev_sep == SH_SEP_END ||
                    (prev_sep == SH_SEP_AND && status == 0) || (prev_sep == SH_SEP_OR && status != 0);
-        if (run && n > 1)
+        if (run && jobs && (n > 1 || !is_session_cmd(last)) &&
+            sh_job_run_fg(s, start, (size_t)(p - start) - (size_t)sh_sep_len(last->sep), &status))
+            ;                                   /* ran as a job */
+        else if (run && n > 1)
             status = run_pipeline(s, tty, st, n);
         else if (run && last->argc > 0)
             status = run_cmd(s, tty, last, NULL, NULL, false);
         s->status = status;
         prev_sep = last->sep;
-        if (s->exit_req || last->sep == SH_SEP_END || status == 130 || s->closed)
+        if (s->exit_req || last->sep == SH_SEP_END || status == 130 || s->closed || (s->job && s->job->killed))
             break;
     }
     s->status = status;
     for (int i = 0; i < PIPE_MAX_STAGES; i++)
         cz_free(st[i].store);
     cz_free(st);
+    if (!s->job && !s->shell && s->users == 1)
+        sh_jobs_finish(s);                      /* `ssh device 'cmd &'`: nobody else waits */
     s->users--;
-    if (s->users == 0 && (s->release_pending || !existed))
-        state_free(s);
+    if (s->users == 0 && !s->job && (s->release_pending || !existed))
+        sh_state_free(s);
     return status;
 }
 
@@ -1374,22 +1501,31 @@ int cz_shell_read_stdin(cz_tty_t *t, void *buf, size_t n)
                 return r == -CZ_ECLOSED ? 0 : r;
         }
     }
+    tty_state_t *s = sh_state_get(t);
+    if (!s)
+        return -CZ_ENOMEM;
     for (;;) {
-        int r = cz_tty_read_raw(t, buf, n, -1);
+        int r = read_raw_st(s, buf, n, -1);
         if (r < 0)
             return r == -CZ_ECLOSED ? 0 : r;
-        if (r == 0)
-            continue;
-        u8 *eot = memchr(buf, CZ_TTY_CTRL('d'), (size_t)r);
-        if (eot)
-            return (int)(eot - (u8 *)buf);
-        if (memchr(buf, CZ_TTY_CTRL('c'), (size_t)r)) {
-            tty_state_t *s = state_get(t);
-            if (s)
+        u8 *b = buf;
+        for (int i = 0; i < r; i++) {
+            bool stop = b[i] == CZ_TTY_CTRL('z') && sh_job_can_stop(s->job);
+            if (!stop && b[i] != CZ_TTY_CTRL('c') && b[i] != CZ_TTY_CTRL('d'))
+                continue;
+            u8 c = b[i];
+            sh_unread(s, b + i + 1, (size_t)(r - i - 1));
+            if (c == CZ_TTY_CTRL('d'))
+                return i;
+            if (c == CZ_TTY_CTRL('c')) {
                 s->interrupted = true;
-            return 0;
+                return 0;
+            }
+            sh_job_stop(s->job, NULL);
+            r = 0;                       /* continued: read on */
         }
-        return r;
+        if (r > 0)
+            return r;
     }
 }
 
@@ -1454,7 +1590,7 @@ static bool hist_expand(tty_state_t *s, cz_tty_t *t, char *line, size_t len)
 
 void cz_shell_run(cz_tty_t *tty)
 {
-    tty_state_t *s = state_get(tty);
+    tty_state_t *s = sh_state_get(tty);
     char *line = cz_malloc(LINE_MAX_LEN);
     char *prompt = cz_malloc(SH_PATH_MAX + 128);
     if (!s || !line || !prompt) {
@@ -1464,14 +1600,28 @@ void cz_shell_run(cz_tty_t *tty)
     }
     s->users++;
     s->exit_req = false;
+    s->shell = cz_thread_self();
+    bool warned = false;
     cz_tty_puts(tty, "\nCardputerOS shell - type 'help' for commands\n");
-    while (!s->exit_req && !s->closed) {
+    while (!s->closed) {
+        if (s->exit_req) {
+            if (warned || !sh_jobs_active(s))
+                break;
+            s->exit_req = false;
+            warned = true;
+            cz_tty_puts(tty, "There are jobs: exit again to end them (`jobs` lists them, `disown` keeps one).\n");
+        }
+        sh_jobs_notify(s);
         int cols, rows;
         cz_tty_size(tty, &cols, &rows);
         build_prompt(s, prompt, SH_PATH_MAX + 128, cols);
         int n = cz_tty_readline_ex(tty, prompt, line, LINE_MAX_LEN, 0);
-        if (n == -1)
-            break;
+        if (n == -1) {                          /* Ctrl+D, or closed */
+            s->exit_req = true;
+            continue;
+        }
+        bool was_warned = warned;
+        warned = false;
         if (n == CZ_RL_INTERRUPTED) {
             s->status = 130;
             continue;
@@ -1482,12 +1632,15 @@ void cz_shell_run(cz_tty_t *tty)
             continue;
         }
         cz_shell_exec(tty, line);
+        warned = was_warned && s->exit_req;     /* the second `exit` in a row */
     }
     cz_free(line);
     cz_free(prompt);
+    sh_jobs_end(s);
+    s->shell = NULL;
     s->users--;
     if (s->users == 0)
-        state_free(s);
+        sh_state_free(s);
 }
 
 /* ======================= session builtins ====================================== */
@@ -1525,16 +1678,18 @@ static int cmd_help(cz_tty_t *t, int argc, char **argv)
         if (cz_shell_interrupted(t))
             return 130;
     }
-    cz_tty_puts(t, "Syntax: cmd; cmd && cmd || cmd, > file, >> file, NAME=value, $NAME, $?,\n"
+    cz_tty_puts(t, "Syntax: cmd; cmd && cmd || cmd, cmd | cmd, cmd & (background), > file, >> file,\n"
+                   "  < file, NAME=value, $NAME, $?, $!,\n"
                    "  'quotes', \"quotes\", \\escapes, # comment. Keys: Tab completes, Up/Down\n"
-                   "  history, Ctrl+A/E/K/U/W/L, Ctrl+C interrupts, Ctrl+D exits.\n");
+                   "  history, Ctrl+A/E/K/U/W/L, Ctrl+C interrupts, Ctrl+Z stops (fg, bg, jobs),\n"
+                   "  Ctrl+D exits.\n");
     return 0;
 }
 CZ_SHELL_CMD(help, "help [command] - list commands or show help for one", cmd_help);
 
 static int cmd_cd(cz_tty_t *t, int argc, char **argv)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return 1;
     char tmp[SH_PATH_MAX];
@@ -1595,7 +1750,7 @@ CZ_SHELL_CMD(history, "history [-c] [N] - show (last N) or clear command history
 
 static int cmd_env(cz_tty_t *t, int argc, char **argv)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return 1;
     char tmp[32];
@@ -1611,7 +1766,7 @@ CZ_SHELL_CMD(env, "env - list shell variables (assign with NAME=value)", cmd_env
 
 static int cmd_unset(cz_tty_t *t, int argc, char **argv)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return 1;
     for (int i = 1; i < argc; i++)
@@ -1622,7 +1777,7 @@ CZ_SHELL_CMD(unset, "unset NAME... - remove shell variables", cmd_unset);
 
 static int cmd_export(cz_tty_t *t, int argc, char **argv)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return 1;
     for (int i = 1; i < argc; i++) {
@@ -1630,7 +1785,7 @@ static int cmd_export(cz_tty_t *t, int argc, char **argv)
         if (!eq)
             continue;
         *eq = 0;
-        if (var_set(s, argv[i], eq + 1) < 0) {
+        if (sh_var_set(s, argv[i], eq + 1) < 0) {
             cz_tty_printf(t, "export: bad variable name: %s\n", argv[i]);
             return 1;
         }
@@ -1641,7 +1796,7 @@ CZ_SHELL_CMD(export, "export NAME=value... - set shell variables", cmd_export);
 
 static int cmd_exit(cz_tty_t *t, int argc, char **argv)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return 1;
     s->exit_req = true;
@@ -1662,7 +1817,7 @@ static int cmd_source(cz_tty_t *t, int argc, char **argv)
         cz_tty_printf(t, "usage: %s FILE [args] | sh -c 'commands'\n", argv[0]);
         return 2;
     }
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     char path[SH_PATH_MAX];
     if (!s || cz_shell_path(t, argv[1], path, sizeof(path)) < 0)
         return 1;
@@ -1672,7 +1827,7 @@ static int cmd_source(cz_tty_t *t, int argc, char **argv)
         return cz_shell_error(t, argv[0], argv[1], r);
     for (int i = 0; i < 10; i++) {
         if (i < argc - 1)
-            var_set(s, (char[]){ (char)('0' + i), 0 }, argv[i + 1]);
+            sh_var_set(s, (char[]){ (char)('0' + i), 0 }, argv[i + 1]);
         else
             var_unset(s, (char[]){ (char)('0' + i), 0 });
     }
@@ -1695,7 +1850,7 @@ CZ_SHELL_CMD(source, "source FILE [args] - run a script in this shell", cmd_sour
  * variables and cd still affect the session). */
 static int cmd_sh(cz_tty_t *t, int argc, char **argv)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return 1;
     bool was = s->exit_req;
@@ -1708,7 +1863,7 @@ CZ_SHELL_CMD(sh, "sh FILE [args] | sh -c 'commands' - run a script", cmd_sh);
 
 static int cmd_stty(cz_tty_t *t, int argc, char **argv)
 {
-    tty_state_t *s = state_get(t);
+    tty_state_t *s = sh_state_get(t);
     if (!s)
         return 1;
     for (int i = 1; i + 1 < argc; i += 2) {

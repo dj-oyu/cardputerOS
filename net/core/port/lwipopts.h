@@ -14,7 +14,10 @@
 #define LWIP_NETCONN                    0
 #define LWIP_TIMERS                     1
 #define LWIP_IPV4                       1
-#define LWIP_IPV6                       0
+#define LWIP_IPV6                       1       /* setting net.ipv6; see net_ip6.c */
+#define LWIP_HOOK_FILENAME              "lwip_hooks.h"
+#define CZ_LWIP_ONDEMAND_TIMERS         1       /* our patch: IGMP, ND6, MLD, reassembly and DHCPv6
+                                                   timers are run by net_ip6.c, only when needed */
 
 void cz_net_assert_thread(void);
 #define LWIP_ASSERT_CORE_LOCKED()       cz_net_assert_thread()
@@ -34,14 +37,14 @@ void  cz_free(void *p);
 
 #define MEMP_NUM_PBUF                   32
 #define MEMP_NUM_RAW_PCB                4
-#define MEMP_NUM_UDP_PCB                12
+#define MEMP_NUM_UDP_PCB                16
 #define MEMP_NUM_TCP_PCB                32
 #define MEMP_NUM_TCP_PCB_LISTEN         8
 #define MEMP_NUM_TCP_SEG                256
 #define MEMP_NUM_REASSDATA              4
 #define MEMP_NUM_FRAG_PBUF              16
 #define MEMP_NUM_ARP_QUEUE              32
-#define MEMP_NUM_SYS_TIMEOUT            (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 6 + 10)   /* +10: mDNS */
+#define MEMP_NUM_SYS_TIMEOUT            (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 6 + 40)   /* +40: mDNS (v4 + v6 per interface) */
 #define PBUF_POOL_SIZE                  96             /* ~150 KB of RX frame buffers */
 #define PBUF_POOL_BUFSIZE               1536
 
@@ -66,6 +69,26 @@ void  cz_free(void *p);
 #define LWIP_AUTOIP                     0
 #define LWIP_ACD                        0       /* its 100 ms timer costs battery */
 
+/* ---- IPv6 ------------------------------------------------------------------ */
+#define LWIP_IPV6_NUM_ADDRESSES         6       /* link-local, then one per advertised prefix */
+#define LWIP_IPV6_SCOPES                1
+#define LWIP_IPV6_AUTOCONFIG            1       /* SLAAC; identifiers: LWIP_HOOK_ND6_AUTOCONFIG_IID */
+#define LWIP_IPV6_DUP_DETECT_ATTEMPTS   1
+#define LWIP_IPV6_FORWARD               0
+#define LWIP_IPV6_FRAG                  1
+#define LWIP_IPV6_REASS                 1
+#define IPV6_FRAG_COPYHEADER            1       /* 64-bit pointers do not fit into the header */
+#define LWIP_IPV6_MLD                   1
+#define MEMP_NUM_MLD6_GROUP             40      /* 5 interfaces x (addresses + mDNS) */
+#define LWIP_ND6_NUM_NEIGHBORS          16
+#define LWIP_ND6_NUM_DESTINATIONS       16
+#define LWIP_ND6_NUM_PREFIXES           8
+#define LWIP_ND6_NUM_ROUTERS            4
+#define LWIP_ND6_RDNSS_MAX_DNS_SERVERS  2       /* kept by net_ip6.c */
+#define LWIP_IPV6_DHCP6                 1       /* stateless: DNS servers when the router asks for it */
+#define LWIP_IPV6_DHCP6_STATELESS       1
+#define LWIP_DHCP6_MAX_DNS_SERVERS      2
+
 /* ---- DHCP ------------------------------------------------------------------ */
 #define LWIP_DHCP                       1
 #define LWIP_DHCP_DOES_ACD_CHECK        0
@@ -76,7 +99,10 @@ void  cz_free(void *p);
 #define LWIP_DNS                        1
 #define DNS_TABLE_SIZE                  8
 #define DNS_MAX_NAME_LENGTH             256
-#define DNS_MAX_SERVERS                 2
+#define DNS_MAX_SERVERS                 2       /* IPv4 ones, or IPv6 ones when there are none */
+#define LWIP_DHCP_MAX_DNS_SERVERS       2
+unsigned char cz_net_dns_addrtype(void);        /* SNTP: AAAA first without IPv4 */
+#define LWIP_DNS_ADDRTYPE_DEFAULT       cz_net_dns_addrtype()
 #define DNS_MAX_RETRIES                 4
 #define DNS_LOCAL_HOSTLIST              1
 #define DNS_LOCAL_HOSTLIST_IS_DYNAMIC   0
@@ -147,6 +173,11 @@ void  cz_free(void *p);
 #define IP_STATS                        1
 #define IPFRAG_STATS                    1
 #define ICMP_STATS                      1
+#define IP6_STATS                       1
+#define ICMP6_STATS                     1
+#define ND6_STATS                       1
+#define MLD6_STATS                      1
+#define IP6_FRAG_STATS                  1
 #define UDP_STATS                       1
 #define TCP_STATS                       1
 #define MEM_STATS                       1

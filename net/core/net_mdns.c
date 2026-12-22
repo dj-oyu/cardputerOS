@@ -8,8 +8,12 @@
  * LWIP_DNS_SUPPORT_MDNS_QUERIES: such names are asked on 224.0.0.251:5353 and
  * the answer comes back by unicast (legacy unicast, RFC 6762 6.7).
  *
- * Power: lwIP joins 224.0.0.251 with IGMP; the WiFi chip only passes that one
- * multicast group (drivers/wifi/cyw43: mcast_list).  Probing and the
+ * Both families answer with the A and AAAA records of the interface.  IPv6
+ * queries from outside the local network are dropped (RFC 6762 11): with a
+ * global address, anybody could ask port 5353 for our services.
+ *
+ * Power: lwIP joins 224.0.0.251 and ff02::fb; the WiFi chip only passes the
+ * groups in use (net_ip6.c: net_mcast_sync, drivers/wifi/cyw43: mcast_list).  Probing and the
  * announcements run for a few seconds after an address change; after that
  * the responder only works when a query arrives. */
 #include "net_priv.h"
@@ -19,12 +23,33 @@
 #include <string.h>
 #include "lwip/apps/mdns.h"
 #include "lwip/igmp.h"
+#include "lwip/prot/iana.h"
+#include "lwip/udp.h"
 
 static struct {
     bool inited, on;
     u32  conflicts;
     char name[40];          /* the name in use (after a conflict: NAME-2, ...) */
 } M;
+
+static udp_recv_fn mdns_input;
+
+static void local_only(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
+{
+    if (IP_IS_V6(addr) && !net_ip6_is_local(ip_2_ip6(addr)))
+        pbuf_free(p);
+    else
+        mdns_input(arg, pcb, p, addr, port);
+}
+
+static void guard_input(void)
+{
+    for (struct udp_pcb *u = udp_pcbs; u; u = u->next)
+        if (u->local_port == LWIP_IANA_PORT_MDNS && u->recv) {
+            mdns_input = u->recv;
+            udp_recv(u, local_only, u->recv_arg);
+        }
+}
 
 static void no_txt(struct mdns_service *service, void *ctx)
 {
@@ -71,6 +96,7 @@ void net_mdns_add_netif(struct netif *nif, const char *hostname)
         snprintf(M.name, sizeof(M.name), "%s", hostname);
         mdns_resp_register_name_result_cb(name_result);
         mdns_resp_init();
+        guard_input();
     }
     if (!M.on || !(nif->flags & NETIF_FLAG_IGMP))
         return;
@@ -107,6 +133,13 @@ static int cmd_mdns(cz_tty_t *t, int argc, char **argv)
         cz_tty_printf(t, "%-8s %-15s %s\n", ni->dev->name ? ni->dev->name : "?",
                       !ni->link ? "no link" : ip4_addr_isany_val(*netif_ip4_addr(&ni->nif)) ? "no address" : ip,
                       on ? "answering" : "off");
+        for (int i = 0; ni->link && i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+            char s[CZ_IPADDR_STRLEN];
+            cz_ipaddr_t a = net_from_ip(netif_ip_addr6(&ni->nif, i));
+            a.zone = 0;
+            if (ip6_addr_isvalid(netif_ip6_addr_state(&ni->nif, i)))
+                cz_tty_printf(t, "%-8s %s\n", "", cz_ipaddr_to_str(&a, s));
+        }
     }
     if (cz_setting_get_int("ssh.enabled", 1))
         cz_tty_printf(t, "services _ssh._tcp%s port %d\n", cz_setting_get_int("ssh.sftp", 1) ? ", _sftp-ssh._tcp" : "",

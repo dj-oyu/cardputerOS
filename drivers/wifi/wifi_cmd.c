@@ -12,6 +12,8 @@
 
 extern int  cz_tty_printf(cz_tty_t *t, const char *fmt, ...) CZ_WEAK;
 extern int  cz_net_info(cz_netinfo_t *info) CZ_WEAK;
+extern int  cz_net_info6(cz_netinfo6_t *info) CZ_WEAK;
+extern char *cz_ipaddr_to_str(const cz_ipaddr_t *a, char out[CZ_IPADDR_STRLEN]) CZ_WEAK;
 extern void cz_ip_to_str(u32 ip_be, char out[16]) CZ_WEAK;
 
 /* Print to the shell tty, or to the console when run without one. */
@@ -64,6 +66,12 @@ static int show_status(cz_tty_t *t)
             else
                 out(t, "ip: (waiting for DHCP)\n");
         }
+        cz_netinfo6_t n6;
+        if (cz_net_info6 && ni.up && cz_net_info6(&n6) == 0)
+            for (int i = 0; i < n6.naddr; i++) {
+                char ip6[CZ_IPADDR_STRLEN];
+                out(t, "ipv6: %s\n", cz_ipaddr_to_str(&n6.addr[i], ip6));
+            }
     }
     out(t, "saved networks: %d\n", cz_wifi_saved_count());
     return 0;

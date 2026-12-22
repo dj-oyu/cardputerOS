@@ -5,7 +5,7 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
 ## Files
 | File | What |
 |---|---|
-| `drivers/audio/core.c` | HAL front end (`cz_audio_ops_t`): format conversion, beep mixing, power hold, backend selection, `audio.volume` setting |
+| `drivers/audio/core.c` | HAL front end (`cz_audio_ops_t`) and the streams: format conversion, mixing, beeps, idle suspend, power hold, backend selection, `audio.volume` setting |
 | `drivers/audio/pv_audio.c` | Emulator backend `pv-audio` (PV PCM ring, `CZPV_F_AUDIO`) |
 | `drivers/audio/hw_audio.c` | Hardware backend `es8389`: power states, speaker amp, headphone detect, idle power down |
 | `drivers/audio/bcm_pcm.c/.h` | BCM2835 PCM/I2S master + looped TX DMA ring (hardware only) |
@@ -16,6 +16,7 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
 | `drivers/audio/shell_audio.c` | `audio` shell command |
 | `drivers/audio/selftest_audio.c` | Self test, only with `-D CZ_SELFTEST_AUDIO` |
 | `include/cz/audio_util.h` | DSP API (portable, no kernel dependencies) |
+| `include/cz/audio_stream.h` | Streams: several sounds at once (`cz_audio_stream_*`) |
 | `include/cz/audio_in.h` | Microphone API (`cz_mic_*`) |
 | `services/recorder/`, `include/cz/recorder.h` | WAV recorder service (`cz_rec_*`, `/sd/recordings`) and the `mic` shell command; the app is `apps/recorder` |
 | `include/cz/audio_drv.h` | Status, blocking tone, power-down delay |
@@ -26,10 +27,13 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
   blocks while the device buffer is full and returns `n`), `cz_audio_queued()`, `cz_audio_close()` (drains),
   `cz_audio_set_volume/get_volume` (0..100, default 50, restored from setting `audio.volume` at `CZ_INIT_APP`),
   `cz_audio_headphones()`.
-* Any rate from 4000 to 192000 Hz, 1 or 2 channels. When the backend cannot take the format, the core converts
-  (stereo to mono, polyphase sinc resampler, mono to stereo). `cz_audio_status()` shows `out_rate`,
+* Any rate from 4000 to 192000 Hz, 1 or 2 channels. When the output runs in another format, the core converts
+  (polyphase sinc resampler, mono to stereo; see "Streams and mixing"). `cz_audio_status()` shows `out_rate`,
   `out_channels`, `resampling`, and `buffer_frames` (device buffer, in output frames). Calling `cz_audio_open`
-  again while open is allowed: the same format is a no-op, and a new format drains the old data first.
+  again while open is allowed: the same format is a no-op, and a new format continues without a gap.
+* The stream belongs to the calling thread. When a second thread (another app) calls `cz_audio_open` while music plays,
+  it gets its own stream and is mixed. A thread that did not open the audio itself uses the latest stream of its app,
+  or else the latest one.
 * `cz_audio_flush()` (HAL) drops everything queued at once; the stream stays open. On PV, the driver sets
   `enabled=0`, waits 2 ms, rewinds `write_pos` to `read_pos`, then re-enables. On HW, it cuts the playing DMA
   period 32 frames ahead of the read position, and new data starts at the next period boundary (<=43 ms).
@@ -38,13 +42,13 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
   counts the held frames, `flush` drops them, and `open`/`close` end the pause. Both are optional ops in
   `cz_audio_ops_t` (HAL returns `-CZ_ENOSYS` without them).
 * `cz_audio_set_sink(ops)` (`audio_drv.h`) routes the output (streams and beeps, after conversion) to an external
-  sink such as Bluetooth A2DP; NULL restores the local output. An open stream moves over: it is drained on the old
-  output and reopened on the new one. The sink gets the stream's own rate and channels, and the
+  sink such as Bluetooth A2DP; NULL restores the local output. Open streams move over: the old output is drained,
+  the new one opened. The sink gets one mixed stereo stream at 44.1 or 48 kHz, and the
   `audio force` debug override does not apply to it. `cz_audio_get_backend()` (weak) returns the core's HAL ops.
-* Idle suspend: if a user stream receives no writes for 3 s, its backend stream stops. This lets the codec power
+* Idle suspend: if no stream receives a write for 3 s, the backend stops. This lets the codec power
   down and releases the PM hold. It restarts on the next write.
-* `cz_audio_beep(freq, ms)` (`audio_util.h`) does not block: 50..12000 Hz, 1..2000 ms. It is mixed into a running
-  stream, or plays on its own short internal stream when idle. `cz_audio_tone(freq, ms, amp%)` blocks.
+* `cz_audio_beep(freq, ms)` (`audio_util.h`) does not block: 50..12000 Hz, 1..2000 ms. It is mixed into what
+  plays, or starts the output for itself when nothing does. `cz_audio_tone(freq, ms, amp%)` blocks.
 * Key click (`audio.keyclick`, Settings > Keyboard > *Key click*): `gui/ui/ui.c` calls `cz_audio_beep(2400, 4)` on
   every key press from any keyboard (built-in, USB, the emulator), except while a stream is open (a tick mixed
   into music is only noise). The setting is re-read at most every 2 s. The key that wakes the display does not
@@ -58,6 +62,36 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
   `cz_tone_*` (sine generator with fades).
 * Volume curve: 0 = mute, 1..100 maps to -49.5..0 dB (0.5 dB per step). The codec DAC volume register is
   `0xBF + 2*(dB)` (0.5 dB/LSB), and the PV backend passes the percentage to the host.
+
+## Streams and mixing (`include/cz/audio_stream.h`)
+* `cz_audio_stream_open(&s, name, rate, ch, flags)`, `_write`, `_queued`, `_format`, `_flush`, `_pause`, `_set_volume`
+  (0..100, the curve of the main volume), `_close`, `_close_thread`, `_list`. Up to 8 streams, each with its own format.
+  ELF apps can use them: the build exports every function of the public headers.
+* `CZ_AUDIO_STREAM_DUCK`: while such a stream plays, the others go down by 12 dB (30 ms down, 150 ms up).
+* **Output format.** The output is always stereo, at 44.1 kHz or more: a lower rate goes to 44.1 kHz (multiples of 11025) or
+  48 kHz, so that a stream or track that comes later does not have to come down to a poor format. Streams that run at
+  the output's rate are not resampled; the sum is saturated once.
+* **Changing the format** (`_format`, or `cz_audio_open` again) while frames are queued is gapless: the output keeps its rate
+  and the new frames are converted to it. The end of the old format and the start of the new one are extended by
+  reflection in the resampler, so there is no click between them. The output takes the native rate of the new format
+  only when nothing is queued (a stream that was just opened or flushed, or has run dry) and no other stream plays or
+  holds frames. For music: at a manual start, skip or seek into another track, after a stop, and after the queue ran dry,
+  but not in the middle of a queue, however many tracks of the new rate follow (the conversion has > 90 dB SNR and
+  took roughly 3-6 % of the CPU in QEMU, not measured on the device; a rate change restarts the codec, 0.6 s of silence on the device).
+* **One stream playing** is the fast path: its writer converts and writes to the backend itself, without a copy for stereo
+  at the output's rate. No thread wakes up for it.
+* **Several playing**: a writer fills the ring of its stream (8192 frames, allocated on first use), and the `audio`
+  thread mixes them into the backend. It keeps 100 ms queued there (120 ms for a sink) and sleeps until 60 % of that is
+  left. A stream without data is waited for until 40 ms (60 ms) are left, then left out until it writes again
+  (`late` in `audio`), so a client that stalls only loses its own sound. Which of the two ways applies is decided at each write; a
+  stream counts as playing for 300 ms after its last write.
+* A new stream is heard after what is already in the backend (at most 150 ms on PV, 128 ms on the codec). Flush and pause
+  are immediate for a single stream; while others play, up to 100 ms that are already mixed still sound.
+* One mutex covers the state and all calls to the backend; a writer that waits for room in its ring does not hold it.
+  Backends and sinks must not call the audio API from their ops.
+* A stream left open by a thread that is gone keeps its slot; `cz_audio_open` takes it back after 10 s without a write when all
+  8 are in use. Whoever ends a thread can call `cz_audio_stream_close_thread(t)`.
+* While a microphone records, the codec keeps its rate (when it is 44.1 kHz or more) also for a new stream.
 
 ## Microphones (`include/cz/audio_in.h`)
 * `cz_mic_open(rate, source)`, `cz_mic_read(buf, n, timeout_ms)` (mono S16), `cz_mic_close()`. One user at a time; a second
@@ -126,35 +160,47 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
 ## Shell
 `mic status` · `mic level [s] [source]` · `mic rec FILE [s] [source]` · `mic gain DB [source]`
 
-`audio` (status) · `audio vol <0-100>` (also saved to `audio.volume`) · `audio tone <hz> <ms> [amp%]` ·
+`audio` (status, one line per stream) · `audio vol <0-100>` (also saved to `audio.volume`) ·
+`audio tone <hz> <ms> [amp%] [vol%] [duck] [bg]` (its own stream; `bg` returns at once) ·
 `audio beep [hz] [ms]` · `audio force <rate|0>` (debug: force the backend rate to exercise the resampler).
 Bring-up (es8389 only): `audio codec` (driver state, amp, raw headphone GPIO, PCM CS/MODE/TXC/DREQ, PCM clock, CSM
 state, register dump) · `audio reg <r> [v]` (read or write a codec register) · `audio bclk [32|64]` (BCLK per
 frame, used from the next power up; refused while the codec is on).
 
 ## Tests
-* `tests/host/audio/run.sh`: 416 checks with ASan/UBSan. They cover the tone/sine table, mix and volume saturation,
+* `tests/host/audio/run.sh`: 497 checks with ASan/UBSan, once with and once without NEON. They cover the tone/sine table, mix and volume saturation,
   channel conversion, and the resampler. Every rate pair (44.1k/48k both ways, 8k/16k/22.05k/32k/96k) is tested at
-  all 3 qualities, mono and stereo, for frame count and chunking invariance. Sinc SNR is 77-93 dB, alias
-  rejection (96k to 48k, 30 kHz tone) is -81 dB, and the passband is flat at 19 kHz.
+  all 3 qualities, mono and stereo, for frame count and chunking invariance. Sinc SNR is 90-94 dB, the
+  alias of a 30 kHz tone (96k to 48k) is silence, and the passband is flat at 19 kHz. One sine cut into 7 parts of
+  different rates, each converted to 44.1 kHz, stays one sine (off by at most 4 of 32768 at the joins). Gain ramps and
+  the mixer's saturation are checked too.
 * `tests/host/audio/emu_test.sh` (QEMU + `czrun --audio`; set `SKIP=` for broken modules). It covers 48k stereo
-  passthrough, 44.1k mono passthrough, 44.1k mono resampled to 48k stereo, and 22.05k resampled to 48k. It also
+  passthrough, 44.1k mono, 44.1k mono resampled to 48k stereo, and 22.05k resampled to 48k. It also
   covers a beep mixed into a running stream plus idle suspend/resume, and pause/resume: 1.000 s of tone with
   nothing lost or doubled, split with `split_wav.py`. The remaining cases are flush (300 ms written, ~200 ms
-  captured), `audio vol/tone/status` over serial, and an idle beep. The main self test also covers the sink
+  captured), `audio vol/tone/status` over serial, an idle beep, and several streams: 440 Hz for 3 s, sample exact, while a
+  second thread uses `cz_audio_open`, one client stalls, one pauses, and all slots are taken. The main self test also covers the sink
   route, reopen, and error codes. `check_wav.py` checks the
   duration, the frequency (±0.2 %), sine-fit SNR (≥60 dB; measured 80-86 dB), jumps, and zero runs. A dropped or
   repeated chunk is detected.
+* `tests/integration/test_audio2.py`, measured in the recorded output: a 440 Hz sine cut into 44.1k stereo, 48k stereo,
+  22.05k mono and 44.1k stereo tracks (exact length, SNR 85 dB, off by at most 4 of 32768 at the joins); noise over four tracks of one format,
+  bit exact; music, a second stream and a beep at once (the music unbroken, off by at most 2); ducking and stream volume;
+  ALAC; two streams on Bluetooth headphones, over to the speaker and back.
+* CPU (QEMU, MP3 at 44.1 kHz, `top`): the player takes 1.5-3.1 % before and after the mixer; with a second stream the `audio`
+  thread adds 0.1 % (the second stream's own conversion is on its writer). Wakeups in idle are unchanged.
 * The QEMU check of the HW probe path (`-DCZ_AUDIO_FORCE_HW`, no codec on I2C) falls back to `null`.
 * The integration selftest build defines every `CZ_SELFTEST_*` identifier found in the sources. The self test's
-  tuning macros are therefore named `CZ_AUDIOTEST_RATE/CH/FREQ/MS/BEEPMIX`.
+  tuning macros are therefore named `CZ_AUDIOTEST_RATE/CH/FREQ/MS/BEEPMIX/PAUSE/STREAMS`.
 
 ## Limitations / TODO
 * Playback works on the device (speaker and headphones, "実機の記録" in `docs/HW_BRINGUP.md`).
 * The built-in microphone works on the device (HW run 42); the headset's gave no signal with
   the one headset tried, cause unknown. While playback changes the rate, the
   codec restarts and a capture reads about 0.6 s of silence.
-* There is a single output stream. Beeps are the only mixing; a multi-client mixer would go in `core.c`.
+* The mixer, the gapless format change and the new resampler have not run on the device yet (CPU load, codec, headphones).
+* The Bluetooth sink runs at the headphones' rate, mostly 44.1 kHz, and converts 48 kHz music itself with linear interpolation;
+  it has no way to tell the core which rate it prefers.
 
 ## Hardware bring-up checklist
 Results of the hardware review (Dec 2026) against M5Stack's `es8389_m5stack.c`, `cardputerzero-audio.c`, the

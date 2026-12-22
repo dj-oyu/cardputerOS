@@ -201,6 +201,17 @@ static void bridge_reply(void *ctx, const char *data, size_t n)
     b->tty->write(b->tty, data, n);
 }
 
+/* Pasted text: a write waits for the host's window, so in pieces */
+static void bridge_input(void *ctx, const char *data, size_t n)
+{
+    bridge_t *b = ctx;
+    for (size_t k; n; data += k, n -= k) {
+        k = CZ_MIN(n, (size_t)1024);
+        if (b->stop || b->done || b->tty->write(b->tty, data, k) < 0)
+            return;
+    }
+}
+
 /* Returns true if the user quit the app (HOME) during the session. */
 static bool run_session(const host_t *h, const char *password)
 {
@@ -253,6 +264,8 @@ static bool run_session(const host_t *h, const char *password)
     cz_term_size(b.term, &tc, &tr);
     cz_ssh_client_resize(c, tc, tr);
     cz_term_set_reply_cb(b.term, bridge_reply, &b);
+    cz_term_set_input_cb(b.term, bridge_input, &b);
+    bool was_ptr = cz_ui_set_pointer(true);
     bool blink = cz_setting_get_int("term.cursor_blink", 0);
     cz_term_set_cursor_blink(b.term, blink);
     if (blink)
@@ -281,6 +294,10 @@ static bool run_session(const host_t *h, const char *password)
                 b.done = true;
             break;
         }
+        case CZ_UI_EV_POINTER:
+            cz_term_pointer(b.term, ev.ptr.x, ev.ptr.y, ev.ptr.buttons, ev.ptr.pressed, ev.ptr.released,
+                            ev.ptr.clicks, ev.ptr.wheel);
+            break;
         case CZ_UI_EV_TICK:
             cz_term_blink_tick(b.term);
             break;
@@ -293,6 +310,7 @@ static bool run_session(const host_t *h, const char *password)
         }
     }
     cz_ui_set_tick(0);
+    cz_ui_set_pointer(was_ptr);
     cz_ui_set_text_input(was_text);
     b.stop = true;
     if (thr)

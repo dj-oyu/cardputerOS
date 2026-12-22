@@ -2,8 +2,10 @@
  * and the run that loads one, starts it and frees it again (include/cz/elfapp.h). */
 #include "elf_priv.h"
 #include <cz/kernel.h>
+#include <cz/audio_stream.h>
 #include <cz/mem.h>
 #include <cz/vfs.h>
+#include <setjmp.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -292,9 +294,28 @@ static int load_and_run(elf_app_t *e, void *arg, char *err, size_t errlen)
     e->memsize = im.size;
     CZ_LOGI(ELF_TAG, "%s loaded at %p (%u bytes, %u relocations, %u kernel symbols)", e->id, (void *)im.mem,
             (unsigned)im.size, (unsigned)im.nrela, (unsigned)im.nimports);
-    elf_run_init(&im);
-    info->main(arg);
-    elf_run_fini(&im);
+    uintptr_t lo = (uintptr_t)im.mem, hi = lo + im.size;
+    jmp_buf unwind;
+    int why = setjmp(unwind);
+    if (why == 0) {
+        cz_thread_image_enter(lo, hi, &unwind);
+        elf_run_init(&im);
+        info->main(arg);
+        elf_run_fini(&im);
+    }
+    cz_thread_image_leave();
+    cz_audio_stream_close_thread(cz_thread_self());  /* sound it left open */
+    if (why) {
+        /* Ended in the middle of its code, by a fault or because it kept the
+         * CPU.  Whatever still points into the image (callbacks, helper
+         * threads on their way out) must not hit freed memory, so the image
+         * and what the app allocated stay until the next start of the system. */
+        int left = cz_image_abandon(lo, hi);
+        snprintf(err, errlen, "%s", why == CZ_UNWIND_FAULT ? "crashed" : "did not respond, ended");
+        CZ_LOGE(ELF_TAG, "%s ended by force: %u bytes of it stay allocated, %d more thread%s to end", e->id,
+                (unsigned)im.size, left, left == 1 ? "" : "s");
+        return -CZ_EIO;
+    }
     e->base = 0;
     elf_unload(&im, &elf_kernel_env);
     CZ_LOGI(ELF_TAG, "%s unloaded", e->id);
@@ -305,6 +326,7 @@ static void elf_run(const cz_app_t *self, void *arg)
 {
     elf_app_t *e = CZ_CONTAINER_OF(self, elf_app_t, app);
     e->running++;
+    e->thread = cz_thread_self();
     char err[128];
     int r = load_and_run(e, arg, err, sizeof err);
     if (r < 0) {

@@ -2,7 +2,7 @@
 """Generate decoder test vectors for tests/host/music.
 
 Writes into OUT (argv[1]):
-  *.wav / *.flac / *.mp3 / *.mp2 / *.ogg / *.opus / *.m4a / *.aac   test inputs
+  *.wav / *.flac / *.mp3 / *.mp2 / *.ogg / *.opus / *.m4a / *.mp4 / *.aac / *.caf   test inputs
   *.ref                                    expected S16LE interleaved output
   cases.txt                                one test case per line (see test_codecs.c)
 
@@ -337,6 +337,115 @@ if shutil.which('afconvert'):
     run(['afconvert', '-f', 'm4af', '-d', 'aac', '-b', '96000', src16, p])
     ffdecode(p, os.path.join(OUT, 'aac_apple.ref'), 2)
     add('aac_apple', 'm4a', 44100, 2, 'lossy', 60, 'aac_apple')
+
+# ---------------------------------------------------------------- ALAC --------
+# Lossless: the references are the source samples (their top 16 bits), bit for
+# bit and to the exact length.  Encoders: ffmpeg, Apple's (afconvert, macOS
+# only), and gen_alac.py for the corners of the format, which ffmpeg's decoder
+# confirms.
+def shift_ref(path, frames, bits):
+    pack_ref(path, [[v >> (bits - 16) for v in fr] for fr in frames])
+
+
+p = os.path.join(OUT, 'alac_16.m4a')
+run(['ffmpeg', '-y', '-v', 'error', '-i', src16, '-c:a', 'alac', '-map_metadata', '-1', '-metadata', 'title=ALAC Title',
+     '-metadata', 'artist=ALAC Artist', '-metadata', 'album=ALAC Album', p])
+shutil.copy(os.path.join(OUT, 'wav_s16_44k.ref'), os.path.join(OUT, 'alac_16.ref'))
+add('alac_16', 'm4a', 44100, 2, 'exact', 0, 'ALAC Title', 'ALAC Artist', 'ALAC Album')
+
+src24 = os.path.join(OUT, 'wav_s24_48k.wav')
+for name, lo, hi in (('alac_24_o1', 1, 1), ('alac_24_o30', 30, 30), ('alac_24', 4, 6)):
+    run(['ffmpeg', '-y', '-v', 'error', '-i', src24, '-c:a', 'alac', '-sample_fmt', 's32p', '-min_prediction_order', str(lo),
+         '-max_prediction_order', str(hi), '-map_metadata', '-1', os.path.join(OUT, name + '.mp4')])
+    shutil.copy(os.path.join(OUT, 'wav_s24_48k.ref'), os.path.join(OUT, name + '.ref'))
+    add(name, 'mp4', 48000, 2, 'exact', 0, name)
+
+run(['ffmpeg', '-y', '-v', 'error', '-i', tmp, '-c:a', 'alac', '-sample_fmt', 's32p', '-map_metadata', '-1',
+     os.path.join(OUT, 'alac_24m.m4a')])
+shutil.copy(os.path.join(OUT, 'flac_24_96k.ref'), os.path.join(OUT, 'alac_24m.ref'))
+add('alac_24m', 'm4a', 96000, 1, 'exact', 0, 'alac_24m')
+
+# 5.1: the same downmix as Opus (above)
+run(['ffmpeg', '-y', '-v', 'error', '-i', w51, '-c:a', 'alac', '-sample_fmt', 's16p', '-map_metadata', '-1',
+     os.path.join(OUT, 'alac_51.m4a')])
+
+
+def rdiv(a, b):
+    return (a + b // 2) // b if a >= 0 else -((-a + b // 2) // b)
+
+
+mix = []
+for f in ([s16(v * 0.6) for v in fr] for fr in sig6):
+    mix.append([rdiv(256 * f[0] + 181 * f[2] + 181 * f[4], 618), rdiv(256 * f[1] + 181 * f[2] + 181 * f[5], 618)])
+pack_ref(os.path.join(OUT, 'alac_51.ref'), mix)
+add('alac_51', 'm4a', 48000, 2, 'exact', 0, 'alac_51')
+
+if shutil.which('afconvert'):
+    s32st = [[max(-2 ** 31, min(2 ** 31 - 1, int(round(v * 2147483647)))) for v in fr] for fr in signal(48000, 2, 2.0, seed=9)]
+    w32 = os.path.join(OUT, 'src32.wav')
+    write_wav(w32, 48000, 2, 1, 32, struct.pack('<%di' % (len(s32st) * 2), *[v for fr in s32st for v in fr]))
+    for name, ext, fmt, src, ref in (
+            ('alac_apple16', 'm4a', 'alac/1', src16, 'wav_s16_44k'), ('alac_apple20', 'm4a', 'alac/2', src24, 'wav_s24_48k'),
+            ('alac_apple24', 'm4a', 'alac/3', src24, 'wav_s24_48k'), ('alac_apple32', 'm4a', 'alac/4', w32, None),
+            ('alac_apple24', 'caf', 'alac/3', src24, 'wav_s24_48k')):
+        dst = os.path.join(OUT, name + '.' + ext)
+        run(['afconvert', '-f', 'm4af' if ext == 'm4a' else 'caff', '-d', fmt, src, dst])
+        name2 = name if ext == 'm4a' else 'alac_caf24'
+        if name2 != name:
+            os.replace(dst, os.path.join(OUT, name2 + '.' + ext))
+        rp = os.path.join(OUT, name2 + '.ref')
+        if ref is None:
+            shift_ref(rp, s32st, 32)
+        elif fmt == 'alac/2':              # 24 -> 20 bits is the encoder's rounding: ask ffmpeg what is in the file
+            raw = rp + '.s32'
+            run(['ffmpeg', '-y', '-v', 'error', '-i', dst, '-f', 's32le', '-acodec', 'pcm_s32le', raw])
+            with open(raw, 'rb') as f:
+                d = f.read()
+            v = struct.unpack('<%di' % (len(d) // 4), d)
+            pack_ref(rp, [[v[i] >> 16, v[i + 1] >> 16] for i in range(0, len(v), 2)])
+        else:
+            shutil.copy(os.path.join(OUT, ref + '.ref'), rp)
+        add(name2, ext, 48000 if src != src16 else 44100, 2, 'exact', 0, name2)
+
+import gen_alac  # noqa: E402
+
+corner = [
+    ('alac_orders', 16, 2, 512, [dict(order=o, shift=s, mix=m) for o, s, m in
+                                 zip(range(32), [9, 8, 10, 5, 12, 15, 1, 9] * 4, [(0, 0), (2, 2), (4, 3), (1, 1)] * 8)]),
+    ('alac_modes', 16, 1, 700, [dict(order=6, mode=15), dict(order=0), dict(order=31), dict(escape=1), dict(order=0, mode=15),
+                                dict(order=12, pbf=7), dict(order=4, pbf=1)]),
+    ('alac_fill', 16, 1, 700, [dict(order=4, dse=1), dict(order=12, fil=1)]),
+    ('alac_20', 20, 2, 1000, [dict(order=8, mix=(2, 1)), dict(escape=1), dict(order=16, low=8)]),
+    ('alac_low24', 24, 2, 1000, [dict(order=8, low=8, mix=(2, 3)), dict(order=8), dict(order=5, low=16, shift=7), dict(escape=1)]),
+    ('alac_low32', 32, 2, 1000, [dict(order=8, low=16, mix=(2, 1)), dict(order=8, low=8)]),
+    ('alac_esc32', 32, 2, 1000, [dict(escape=1), dict(order=8, low=16)]),
+    ('alac_8ch', 16, 8, 1000, [dict(order=4)]),
+    ('alac_3ch', 24, 3, 1000, [dict(order=4, low=8)]),
+]
+for k, (name, bits, nch, flen, params) in enumerate(corner):
+    x = gen_alac.noise_music(flen * max(len(params), 8) + 333, bits, nch, k)
+    p = os.path.join(OUT, name + '.caf')
+    gen_alac.encode(p, x, 44100, bits, flen, params)
+    frames = list(zip(*x))
+    if nch <= 2 and name not in ('alac_fill', 'alac_esc32'):      # these two are not in ffmpeg's decoder
+        raw = os.path.join(OUT, name + '.s32')
+        run(['ffmpeg', '-y', '-v', 'error', '-i', p, '-f', 's32le', '-acodec', 'pcm_s32le', raw])
+        with open(raw, 'rb') as f:
+            d = f.read()
+        want = struct.pack('<%di' % (len(x[0]) * nch), *[(v << (32 - bits)) for fr in frames for v in fr])
+        # (ffmpeg's CAF demuxer cuts the padding off a last packet that is short already)
+        pad = -len(frames) % flen * nch * 4
+        if d[:len(want)] != want[:len(d)] or len(d) < len(want) - pad:
+            sys.exit('gen_alac.py: ffmpeg decodes %s differently' % name)
+    if nch <= 2:
+        shift_ref(os.path.join(OUT, name + '.ref'), frames, bits)
+    else:
+        wl, wr = {8: ((181, 181, 0, 256, 0, 181, 0, 0), (181, 0, 181, 0, 256, 0, 181, 0)),
+                  3: ((181, 256, 0), (181, 0, 256))}[nch]
+        t = [[v >> (bits - 16) for v in fr] for fr in frames]
+        pack_ref(os.path.join(OUT, name + '.ref'),
+                 [[rdiv(sum(a * b for a, b in zip(wl, fr)), sum(wl)), rdiv(sum(a * b for a, b in zip(wr, fr)), sum(wr))] for fr in t])
+    add(name, 'caf', 44100, min(nch, 2), 'exact', 0, 'Caf Title', 'Caf Artist')
 
 with open(os.path.join(OUT, 'cases.txt'), 'w') as f:
     f.write('\n'.join(cases) + '\n')

@@ -76,6 +76,11 @@ struct cz_vt {
     char title[64];
     cz_vt_reply_fn reply;
     void *reply_ctx;
+    cz_vt_clip_fn clip;                 /* OSC 52; NULL: ignored */
+    void *clip_ctx;
+    char *clip_buf;                     /* "c;BASE64" while one arrives */
+    size_t clip_len, clip_cap;
+    bool clip_bad;                      /* too long, or no memory */
     u32  gen, bells;
 };
 
@@ -419,6 +424,7 @@ static void put_char(cz_vt_t *vt, u32 c)
         w = 1;
     bool aw = vt->modes & CZ_VT_M_AUTOWRAP;
     if (vt->wrapnext && aw) {
+        vt->screen[vt->cy][vt->cols - 1].attr |= CZ_VT_A_WRAP;
         vt->cx = 0;
         linefeed(vt);
     }
@@ -429,6 +435,7 @@ static void put_char(cz_vt_t *vt, u32 c)
         cz_vt_cell_t *row = vt->screen[vt->cy];
         fix_wide(vt, row, vt->cx);
         row[vt->cx] = blank(vt);
+        row[vt->cx].attr |= CZ_VT_A_WRAP;
         vt->cx = 0;
         linefeed(vt);
     }
@@ -606,6 +613,7 @@ void cz_vt_destroy(cz_vt_t *vt)
         return;
     free_grids(vt);
     free(vt->sb);
+    free(vt->clip_buf);
     free(vt);
 }
 
@@ -1128,6 +1136,66 @@ static void esc_dispatch(cz_vt_t *vt, u32 f)
 }
 
 /* ---- OSC ------------------------------------------------------------------------ */
+#define CLIP_MAX (64 * 1024 / 3 * 4 + 64)     /* a full clipboard in base64 */
+
+static void clip_drop(cz_vt_t *vt)
+{
+    free(vt->clip_buf);
+    vt->clip_buf = NULL;
+    vt->clip_len = vt->clip_cap = 0;
+    vt->clip_bad = false;
+}
+
+static void clip_put(cz_vt_t *vt, char c)
+{
+    if (vt->clip_len == vt->clip_cap && !vt->clip_bad) {
+        size_t nc = vt->clip_cap ? vt->clip_cap * 2 : 256;
+        char *nb = nc <= 2 * CLIP_MAX && vt->clip_len < CLIP_MAX ? realloc(vt->clip_buf, nc) : NULL;
+        if (nb) {
+            vt->clip_buf = nb;
+            vt->clip_cap = nc;
+        } else {
+            vt->clip_bad = true;
+        }
+    }
+    if (!vt->clip_bad)
+        vt->clip_buf[vt->clip_len++] = c;
+}
+
+/* "c;BASE64": decoded in place */
+static void clip_dispatch(cz_vt_t *vt)
+{
+    size_t i = 0, o = 0, n = vt->clip_len;
+    char *b = vt->clip_buf;
+    u32 acc = 0;
+    int bits = 0;
+    while (i < n && b[i] != ';')
+        i++;
+    bool ok = vt->clip && !vt->clip_bad && i < n;
+    for (i++; ok && i < n && b[i] != '='; i++) {
+        char c = b[i];
+        int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 :
+                c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+        if (v < 0)
+            ok = false;                       /* also "?": a read, never answered */
+        acc = acc << 6 | (u32)(v & 63);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            b[o++] = (char)(acc >> bits);
+        }
+    }
+    if (ok && o)
+        vt->clip(vt->clip_ctx, b, o);
+    clip_drop(vt);
+}
+
+void cz_vt_set_clip(cz_vt_t *vt, cz_vt_clip_fn fn, void *ctx)
+{
+    vt->clip = fn;
+    vt->clip_ctx = ctx;
+}
+
 static void osc_dispatch(cz_vt_t *vt)
 {
     vt->osc[CZ_MIN(vt->osc_len, OSC_MAX - 1)] = 0;
@@ -1151,12 +1219,17 @@ static void osc_dispatch(cz_vt_t *vt)
             replyf(vt, "\x1b]%d;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\", cmd, r, r, g, g, b, b);
         }
         break;
-    default: break;   /* 1 icon, 4 palette, 7 cwd, 8 hyperlink, 52 clipboard ... */
+    case 52: clip_dispatch(vt); break;
+    default: break;   /* 1 icon, 4 palette, 7 cwd, 8 hyperlink ... */
     }
 }
 
 static void osc_put(cz_vt_t *vt, u32 c)
 {
+    if (vt->clip && vt->osc_len == 3 && !memcmp(vt->osc, "52;", 3)) {
+        clip_put(vt, c < 0x80 ? (char)c : '?');    /* may be long: a buffer of its own */
+        return;
+    }
     char tmp[4];
     int n;
     if (c < 0x80) { tmp[0] = (char)c; n = 1; }
@@ -1177,6 +1250,8 @@ static void begin_seq(cz_vt_t *vt, int state)
     vt->priv = 0;
     vt->ninter = 0;
     vt->osc_len = 0;
+    if (vt->clip_buf || vt->clip_bad)
+        clip_drop(vt);
 }
 
 static void execute(cz_vt_t *vt, u32 c)

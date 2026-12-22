@@ -112,12 +112,12 @@ ssh_io_t *ssh_cz_sock_io(cz_sock_t *s)
     si->io.write = sock_write;
     si->io.close = sock_close;
     si->io.ctx = si;
-    u32 ip;
+    cz_ipaddr_t ip;
     u16 port;
-    if (cz_sock_peer(s, &ip, &port) == 0) {
-        char a[16];
-        cz_ip_to_str(ip, a);
-        snprintf(si->io.peer, sizeof(si->io.peer), "%s:%u", a, port);
+    if (cz_sock_peer_ip(s, &ip, &port) == 0) {
+        char a[CZ_IPADDR_STRLEN];
+        cz_ipaddr_to_str(&ip, a);
+        snprintf(si->io.peer, sizeof(si->io.peer), ip.family == 6 ? "[%s]:%u" : "%s:%u", a, port);
     }
     return &si->io;
 }

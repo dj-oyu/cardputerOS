@@ -91,9 +91,18 @@ rebuild needs. `app ID` would only bring the running copy to the front.
 **Crashes.** `kernel/arch/exceptions.c` asks `cz_elfapp_where(addr)` about the PC, `x30` and every
 backtrace address. For an address inside a running app's image it gives `FILE.elf+0xOFFSET`, the
 address in `FILE.debug.elf` (the image is loaded from vaddr 0), so the report shows
-`pc  000000000042f1d8 = crash.elf+0x1d8` and the panic line `at PC=42f1d8 (crash.elf+0x1d8)`.
+`pc  000000000042f1d8 = crash.elf+0x1d8` (and so does the panic line, when it is a panic).
 `addr2line -f -e crash.debug.elf 0x1d8` names the function. It reads the app table without a lock;
 `kernel/stubs` has a weak version for kernels without this module.
+
+**Apps that hang or crash.** `elf_run` gives the thread the image's address range and a `setjmp` target
+(`cz_thread_image_enter`, kernel.md "Guard"). An app that computes for more than 100 ms without yielding is
+stopped in its own code and continues in 10 ms slices at the lowest priority, so the rest of the system
+keeps running. When it is told to quit (HOME, `app quit`) and still keeps the CPU after 1 s, it is ended:
+its thread leaves through the `setjmp`, its helper threads end when they next return to its code, its
+timers are stopped, and a toast says "did not respond, ended". A CPU fault in the app's code, or in a kernel
+function it called directly with a bad argument, ends it the same way ("crashed") after the usual report on
+the console.
 
 **The export table.** `tools/build.py` lists the global symbols of the kernel's module archives with
 `nm` (`cz_*`, `ak_*`, everything of `lib/libc`), writes `build/<v>/gen/exports/cz_exports.S`, sorted by
@@ -108,6 +117,7 @@ elf                  the apps in /sd/apps, with refused files and the last start
 elf scan             look at /sd/apps again (the launcher does it whenever it shows)
 elf info FILE        descriptor, then a trial load (relocations, kernel symbols): nothing runs
 elf run ID|FILE      start an app; a copy that is running is quit first (the file's current version starts)
+elf kill ID          end an app: ask it to quit, after 3 s stop it in its own code
 elf exports [TEXT]   the number of exported symbols, or those whose name contains TEXT
 ```
 
@@ -137,6 +147,10 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   copy replaces the running one (`sdk-demo-2.png`), `app quit` ends it, `czapp.py install` reports the
   file that is no app as refused. The crashing app's report names `crash.elf+0x…` for the PC, and
   `addr2line` finds `crash_here` at that offset in `crash.debug.elf`.
+* `run_all.py -k elf_misbehave`: an app that loops without yielding (its FP registers checked over the
+  preemptions) leaves the shell usable and is ended by HOME and by `elf kill`, with its helper thread and
+  timer; an app that crashes, and one that passes `memset()` a bad pointer, end alone; `hello` runs
+  afterwards. `-k elf_stuck`: a hang with interrupts masked is reported after 10 s.
 * CI builds the SDK of every run and builds `examples/hello` (compared with `tools/build.py`'s) and a
   `czapp.py new` project with it, with GCC 15.2 found by the make rules.
 
@@ -153,4 +167,11 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
 * No shared libraries between apps, no thread-local storage, no lazy binding.
 * The kernel's own symbols named neither `cz_*` nor `ak_*` (driver internals, lwIP, MicroPython,
   FreeType) are not exported.
-* No isolation: a crashing app takes the system down like a crashing built-in app.
+* Containment, not isolation: apps share the kernel's address space and run at its privilege level, so
+  an app that writes through a wild pointer can damage anything before it is caught. What an ended app had
+  allocated, and its image, stay in memory until a restart. An app is not ended while it waits inside the
+  kernel or holds a kernel mutex, and a fault inside a deeper kernel call, in a timer callback or with a
+  smashed stack is still a panic.
+* An app built without frame pointers or with several threads may see one of them stopped for the others
+  after 100 ms without a yield: threads that share data over such a computation need a `cz_mutex_t`.
+* Preemption, `elf kill`, contained crashes and the 10 s hang restart were checked on the device in run 43.

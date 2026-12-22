@@ -126,9 +126,8 @@ static void listener_main(void *arg)
 {
     (void)arg;
     while (!g.stop) {
-        cz_netinfo_t ni;
-        while (!g.stop && !(cz_net_info(&ni) == 0 && ni.has_ip))
-            cz_net_wait_ip(-1);       /* blocks (no polling) until DHCP finishes */
+        if (cz_net_wait_any(-1) < 0)  /* blocks (no polling) until there is an address */
+            continue;
         if (g.stop)
             break;
         load_hostkey();
@@ -141,9 +140,15 @@ static void listener_main(void *arg)
         }
         g.listener = l;
         g.listening = true;
-        char ip[16];
-        cz_ip_to_str(ni.ip, ip);
-        CZ_LOGI(TAG, "listening on %s:%u", ip, g.port);
+        char ip[CZ_IPADDR_STRLEN];      /* both families, whichever came first */
+        cz_netinfo_t ni;
+        cz_netinfo6_t n6;
+        if (cz_net_info(&ni) == 0 && ni.has_ip) {
+            cz_ip_to_str(ni.ip, ip);
+            CZ_LOGI(TAG, "listening on %s:%u", ip, g.port);
+        } else if (cz_net_info6(&n6) == 0 && n6.has_ip6) {
+            CZ_LOGI(TAG, "listening on [%s]:%u", cz_ipaddr_to_str(&n6.addr[0], ip), g.port);
+        }
         while (!g.stop) {
             cz_sock_t *s;
             r = cz_tcp_accept(l, &s, -1);   /* cz_sshd_stop closes the listener */

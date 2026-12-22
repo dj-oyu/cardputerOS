@@ -10,6 +10,9 @@ Owner paths: `gui/term/**`, `apps/terminal/**`, `apps/sshclient/**`, `include/cz
 | `gui/term/vt.c` | Portable emulator core `cz_vt_*` (no kernel/gfx deps): UTF-8 decoder (invalid → U+FFFD, overlong/surrogates rejected), DEC-style parser (GROUND/ESC/CSI/OSC/DCS-ignore, C0 executed inside sequences, CAN/SUB abort, 8-bit C1 as decoded U+0080-9F), cell grid with row-pointer scrolling, scrollback ring, alt screen. |
 | `gui/term/keys.c` | `cz_term_key_to_bytes[_ex]`: xterm key encoding. |
 | `gui/term/term.c` | On-screen widget `cz_term_*` (tty.h + term_vt.h): diff renderer, render thread, tty adapter, scrollback view. |
+| `gui/term/select.c` | Portable: words, lines and text of a selection (`cz_vt_sel_range`, `cz_vt_copy_text`), paste encoding. |
+| `gui/term/copy.c` | Copy mode, paste, mouse selection, OSC 52 policy. |
+| `gui/term/clipboard.c` | The system clipboard (`cz/clipboard.h`). |
 | `gui/term/glyphs.c` | Procedural box drawing U+2500-257F (light/heavy/double), blocks U+2580-259F, braille, powerline E0B0-E0B3, DEC scan lines, diamond; ASCII fallbacks for glyphs the font lacks. |
 | `gui/term/selftest.c` | `-D CZ_SELFTEST_TERM`: full-screen terminal + shell straight on the input HAL (no UI manager needed); F1/F2 draw colour/box demos. |
 | `apps/terminal/terminal.c` | `CZ_APP(terminal, "Terminal")`: local shell (`cz_shell_run`) in its own thread on `cz_term_tty()`. |
@@ -28,7 +31,7 @@ Modes: DECCKM 1, DECSCNM 5, DECOM 6, DECAWM 7, 12, DECTCEM 25, 47/1047/1048/1049
 (render waits up to 200 ms for the end of a synchronized frame), DECKPAM/DECKPNM, DECSCUSR shapes.
 Replies (via reply callback): DA1 `ESC[?62;22c`, DA2 `ESC[>1;10;0c`, DSR 5/6, DECXCPR, DECRQM
 (ANSI and DEC), XTWINOPS 14/16/18, OSC 10/11 `?` colour queries. Charsets: G0-G3 ASCII/DEC
-special graphics/UK, SO/SI. RIS, DECSTR. OSC 0/2 title stored; OSC 8/52/7, DCS, APC, PM ignored;
+special graphics/UK, SO/SI. RIS, DECSTR. OSC 0/2 title stored; OSC 52: see "Copy and paste"; OSC 8/7, DCS, APC, PM ignored;
 kitty keyboard queries (`CSI ? u`), modifyOtherKeys (`CSI > m`) ignored without side effects.
 
 ### Rendering
@@ -59,10 +62,41 @@ Backspace → DEL (Ctrl: BS), Shift+Tab → `ESC[Z`, chars as UTF-8.
 produces input returns to live and is sent (bare modifier presses do not). A `[n/total]` marker
 shows the position. On the alternate screen all keys (incl. PgUp/PgDn) go to the application.
 
+### Copy and paste (`copy.c`, part of `cz_term_handle_key`: Terminal, SSH and Python)
+| Key | Does |
+|---|---|
+| Ctrl+Shift+C or Fn+Y | copy mode; with a selection: copies it |
+| Ctrl+Shift+V or Fn+V | paste |
+
+In copy mode nothing reaches the program, and its output does not move the text on the screen:
+
+| Key | Does |
+|---|---|
+| arrows (built-in keyboard also F Z X C, `input.nav_keys`), PgUp/PgDn, Home/End | move, also into the scrollback |
+| Ctrl + ←/→, Ctrl + ↑/↓, Ctrl + Home/End | by words, by 5 lines, to the start / end of everything |
+| Space or V · W · L · A | select by characters · words · lines · everything |
+| Enter, Y or Ctrl+C | copy and leave |
+| Esc, Q | drop the selection, then leave · leave |
+
+* Positions are line numbers since the terminal was created (`cz_vt_line`), so a selection stays on its text while
+  output scrolls. A row that autowrap continued has `CZ_VT_A_WRAP` in its last cell: such rows are joined
+  without a line end. Blanks at line ends are dropped; both halves of a wide character belong together. A
+  word is a run of letters, digits and `-_./~:@%+=?&#,` (paths, URLs).
+* **Paste** (`cz_term_paste_encode`): line ends become CR; other control characters except Tab are dropped, C1 too,
+  with and without bracketed paste (an ESC could end the brackets). Several lines for a program without
+  bracketed paste (such as our shell) ask first (`term.paste_confirm`, default 1): each line end acts as Enter. A paste
+  waits outside the 2 KiB key queue until it is read, so none is lost; Ctrl+C drops the rest. The SSH app sends it to the
+  host in 1 KiB pieces.
+* **Mouse** (`cz_term_pointer`; LCD cursor and HDMI desktop; Terminal and SSH apps): drag selects and copies when the button goes
+  up, double click a word, triple click a line, middle button pastes, right button clears, wheel scrolls
+  (arrow keys on the alternate screen).
+* **OSC 52**: a program, also on a remote host, could plant text for the next paste, so writes are ignored unless
+  `term.osc52=1` (read when the terminal opens; at most 64 KiB, with a message on the screen). Reads never get an answer.
+
 ### tty adapter (`cz_term_tty`)
 write → emulator (+ONLCR `\n`→`\r\n`, `cz_term_set_onlcr`), render requested; read ← 2 KiB queue fed
 by `cz_term_input()` (keys, paste, DA/CPR replies). `cz_term_tty_close()` makes reads return
-`-CZ_ECLOSED`. get_size = cols/rows.
+`-CZ_ECLOSED`, and writes too. get_size = cols/rows.
 
 ### Apps
 * Terminal: HOME quits (tty closed → shell gets EOF; a busy command keeps the session alive in the
@@ -77,7 +111,7 @@ by `cz_term_input()` (keys, paste, DA/CPR replies). `cz_term_tty_close()` makes 
   (exit 0) or message with the status; connection loss → message with the error; back to the list.
 * Settings: `term.cursor_blink` (0: steady cursor, saves wakeups; 1: 500 ms UI tick),
   `term.scrollback` (lines, default 1000, max 10000), `term.bold` (1), `term.fullscreen` (Terminal
-  app, 0), `ssh.client.fullscreen` (1), `ssh.client.last_user`.
+  app, 0), `term.osc52` (0), `term.paste_confirm` (1), `ssh.client.fullscreen` (1), `ssh.client.last_user`.
 
 ## Tests
 * `tests/host/term/run.sh` — host cc + ASan/UBSan: 235 unit checks (wrap, cursor, regions, origin,
@@ -89,6 +123,8 @@ by `cz_term_input()` (keys, paste, DA/CPR replies). `cz_term_tty_close()` makes 
   compared at 30 checkpoints against tmux's screen (`capture.py` records them, needs tmux).
 * `tests/host/term/render_host.c` + `png.py` — renders transcripts with the real 6x8 font on the
   host (mock gfx) to PNG for legibility review; also checks no out-of-bounds drawing.
+* The same script: 61 checks of selections, OSC 52, paste and clipboard (`test_select.c`) and 28 of copy mode, mouse and
+  paste with key and pointer events (`render_host --copy`). In QEMU: `run_all.py -k jobs` (`copy-keys`, `copy-ssh`, `copy-mouse`).
 * Emulator: `python3 tools/build.py -B build/term -D CZ_SELFTEST_TERM` then
   `python3 tools/emu/czrun.py -k build/term/kernel8.img --run 'wait term selftest: .* ready; type help\n; key PAGEUP+shift; shot a.png'`
   (shell output, scrollback, line editing, shell `top`, Ctrl+C, `stty` = 53x21 verified on screenshots).
@@ -100,4 +136,5 @@ by `cz_term_input()` (keys, paste, DA/CPR replies). `cz_term_tty_close()` makes 
   2-cell box. The Misaki glyphs are 8 px tall in a 6x8 grid: kanji are legible but dense.
 * Application keypad mode is tracked but the Sym-layer keypad always sends plain digits.
 * Bell is counted (`cz_vt_bell_count`) but not signalled (no visual/audio bell yet).
-* No copy/paste UI yet (`cz_term_paste` exists, bracketed paste supported).
+* The Python app has the copy keys but no mouse selection. No rectangular selection and no search in copy mode.
+* Copy and paste and job control have run in QEMU only, not on the device.

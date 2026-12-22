@@ -44,3 +44,29 @@ Configuration lives in `net/core/port/` (lwipopts.h, arch/cc.h).
 
 Patches 2 and 3 are covered by `net/core/net_selftest.c` ("sack", a scripted TCP peer on the
 fake Ethernet netdev that loses two segments). Each part removed on its own fails it.
+
+5. IPv6 timers on demand (marked `CardputerOS patch`): `src/core/timeouts.c`. With
+   `CZ_LWIP_ONDEMAND_TIMERS`, the IGMP, ND6, MLD, IPv6 reassembly and DHCPv6 timers are not in the
+   cyclic table. Upstream runs them for ever (the MLD and IGMP ones 10 times a second), which would
+   wake an idle CPU; `net/core/net_ip6.c` runs them while they have something to do.
+
+6. Neighbour discovery (marked `CardputerOS patch`): `src/core/ipv6/nd6.c`, `src/core/ipv6/dhcp6.c`.
+   * **Hooks.** `LWIP_HOOK_ND6_AUTOCONFIG_IID` chooses the interface identifier of an address per
+     prefix (RFC 7217; upstream copies the one of the link-local address). `LWIP_HOOK_ND6_RDNSS` and
+     `LWIP_HOOK_DHCP6_DNS` hand the DNS servers to the port; upstream writes them over the IPv4 ones.
+   * **Path MTU.** A Packet Too Big message only lowers the path MTU, and not below 1280 (RFC 8201).
+     Upstream stores any value: a forged tiny one gave `ip6_frag()` a fragment size of zero or less.
+   * **Silent routers.** Upstream solicits a router that does not answer every second until its
+     lifetime ends. After the normal number of probes it is now stale (or left alone when its
+     address was never resolved) until there is something to send.
+   * **Router solicitation.** `nd6_restart_netif()` sends the first one at the next tick instead of
+     up to 4 s later.
+
+7. mDNS over one family (marked `CardputerOS patch`): `src/apps/mdns/mdns.c`
+   (`mdns_probe_and_announce`). With IPv4 and IPv6 built in, upstream finishes probing only when
+   probes go out over both, so an interface with one kind of address never answered, and it tried
+   again every 250 ms for ever. It now probes over the families that have an address, and stops the
+   timer without any (the address change starts it again).
+
+Patches 5 to 7 are covered by `net/core/net_selftest6.c` (a scripted router and neighbours) and
+`tests/integration/test_ipv6.py`.

@@ -97,6 +97,16 @@ int  cz_shell_read_stdin(cz_tty_t *t, void *buf, size_t n);
 /* Sleep ms milliseconds (blocking on tty input, no polling); returns true
  * early if Ctrl+C was pressed or the tty closed.                           */
 bool cz_shell_sleep(cz_tty_t *t, int ms);
+/* Job control (docs/modules/shell.md).  In an interactive session a command runs
+ * as a job; it stops (Ctrl+Z) or ends (`kill`) at its next
+ * cz_shell_interrupted(), cz_shell_sleep() or read from tty, so there is
+ * nothing to do for most commands.  A full-screen command that gets Ctrl+Z
+ * (0x1a) as a key restores the screen, calls cz_shell_suspend() and redraws
+ * when it returns: true = the job was stopped and continued, false = there is
+ * no job control here.
+ * cz_shell_background: the job does not own the terminal now.                */
+bool cz_shell_suspend(cz_tty_t *t);
+bool cz_shell_background(cz_tty_t *t);
 /* Resolve path against the session's cwd ("." / ".." normalised). 0 or -CZ_E*. */
 int  cz_shell_path(cz_tty_t *tty, const char *path, char *out, size_t outlen);
 /* Shell variables of the session running on tty (NULL if unset).           */

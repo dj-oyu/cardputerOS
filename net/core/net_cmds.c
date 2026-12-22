@@ -2,6 +2,7 @@
  * tcpecho (test server). */
 #include "net_priv.h"
 #include <cz/tty.h>
+#include <cz/services.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,20 @@ static void print_if(cz_tty_t *tty, struct netif *n, net_if_t *ni)
                       n->hwaddr[2], n->hwaddr[3], n->hwaddr[4], n->hwaddr[5]);
     cz_tty_printf(tty, "       inet %s netmask %s gateway %s%s\n", ip, mask, gw,
                   (ni && ni->dhcp_on) ? " (dhcp)" : "");
+    static const char *const kinds[] = { [NET_C_LINK6] = " link", [NET_C_ULA6] = " local", [NET_C_LOOP6] = "" };
+    for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        u8 st = netif_ip6_addr_state(n, i);
+        if (ip6_addr_isinvalid(st))
+            continue;
+        char s[CZ_IPADDR_STRLEN];
+        cz_ipaddr_t a = net_from_ip(netif_ip_addr6(n, i));
+        a.zone = 0;
+        net_class_t c = net_addr_class(&a);
+        cz_tty_printf(tty, "       inet6 %s/64%s%s\n", cz_ipaddr_to_str(&a, s),
+                      c < CZ_ARRAY_SIZE(kinds) && kinds[c] ? kinds[c] : " global",
+                      ip6_addr_istentative(st) ? " tentative" : ip6_addr_isduplicated(st) ? " duplicate" :
+                      ip6_addr_ispreferred(st) || c == NET_C_LOOP6 ? "" : " deprecated");
+    }
     if (ni)
         cz_tty_printf(tty, "       rx %llu frames (%llu dropped)  tx %llu frames (%llu dropped)\n",
                       (unsigned long long)ni->rx_frames, (unsigned long long)ni->rx_dropped,
@@ -47,45 +62,63 @@ static int cmd_ifconfig(cz_tty_t *tty, int argc, char **argv)
     for (int i = 0; i < DNS_MAX_SERVERS; i++) {
         const ip_addr_t *d = dns_getserver((u8_t)i);
         if (d && !ip_addr_isany(d)) {
-            char s[16];
-            cz_ip_to_str(ip4_addr_get_u32(ip_2_ip4(d)), s);
-            cz_tty_printf(tty, "dns%d   %s\n", i, s);
+            char s[CZ_IPADDR_STRLEN];
+            cz_ipaddr_t a = net_from_ip(d);
+            cz_tty_printf(tty, "dns%d   %s\n", i, cz_ipaddr_to_str(&a, s));
         }
+    }
+    cz_netinfo6_t v6;
+    if (cz_net_info6(&v6) == 0) {
+        char s[CZ_IPADDR_STRLEN];
+        if (v6.has_router)
+            cz_tty_printf(tty, "router6 %s\n", cz_ipaddr_to_str(&v6.gw, s));
+        for (int i = 0; i < v6.ndns; i++)
+            cz_tty_printf(tty, "dns6   %s\n", cz_ipaddr_to_str(&v6.dns[i], s));
     }
     return 0;
 }
 CZ_SHELL_CMD(ifconfig, "ifconfig - show network interfaces", cmd_ifconfig);
 
+/* -4 / -6 options of ping and nslookup */
+static bool family_opt(const char *a, int *family)
+{
+    if (strcmp(a, "-4") && strcmp(a, "-6"))
+        return false;
+    *family = a[1] - '0';
+    return true;
+}
+
 static int cmd_ping(cz_tty_t *tty, int argc, char **argv)
 {
-    int count = 4;
+    int count = 4, family = 0;
     const char *host = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-c") && i + 1 < argc)
             count = atoi(argv[++i]);
-        else
+        else if (!family_opt(argv[i], &family))
             host = argv[i];
     }
     if (!host || count <= 0) {
-        cz_tty_puts(tty, "usage: ping [-c count] host\n");
+        cz_tty_puts(tty, "usage: ping [-4|-6] [-c count] host\n");
         return 1;
     }
-    u32 ip;
-    int r = cz_dns_resolve(host, &ip, 5000);
+    cz_ipaddr_t ip;
+    int r = cz_dns_resolve_all(host, family, &ip, 1, 5000);
     if (r < 0) {
         cz_tty_printf(tty, "ping: cannot resolve %s (%d)\n", host, r);
         return 1;
     }
-    char s[16];
-    cz_ip_to_str(ip, s);
+    char s[CZ_IPADDR_STRLEN];
+    cz_ipaddr_to_str(&ip, s);
     cz_tty_printf(tty, "PING %s (%s)\n", host, s);
-    int ok = 0;
+    int ok = 0, sent = 0;
     u32 min = ~0u, max = 0;
     u64 sum = 0;
     for (int i = 0; i < count; i++) {
         u64 t0 = cz_time_ms();
         u32 rtt = 0;
-        r = cz_ping(ip, 2000, &rtt);
+        sent++;
+        r = cz_ping_ip(&ip, 2000, &rtt);
         if (r == 0) {
             ok++;
             sum += rtt;
@@ -94,41 +127,59 @@ static int cmd_ping(cz_tty_t *tty, int argc, char **argv)
             cz_tty_printf(tty, "reply from %s: seq=%d time=%u.%03u ms\n", s, i + 1, rtt / 1000,
                           rtt % 1000);
         } else {
-            cz_tty_printf(tty, "seq=%d: %s\n", i + 1, r == -CZ_ETIMEDOUT ? "timeout" : "error");
+            cz_tty_printf(tty, "seq=%d: %s\n", i + 1, r == -CZ_ETIMEDOUT ? "timeout" :
+                          r == -CZ_EHOSTUNREACH ? "no route" : "error");
         }
         u64 el = cz_time_ms() - t0;
         if (i + 1 < count && el < 1000)
             cz_sleep_ms((u32)(1000 - el));
+        if (cz_shell_interrupted(tty))
+            break;
     }
-    cz_tty_printf(tty, "%d sent, %d received", count, ok);
+    cz_tty_printf(tty, "%d sent, %d received", sent, ok);
     if (ok)
         cz_tty_printf(tty, ", rtt min/avg/max %u/%u/%u us", min, (u32)(sum / (u64)ok), max);
     cz_tty_puts(tty, "\n");
     return ok ? 0 : 1;
 }
-CZ_SHELL_CMD(ping, "ping [-c n] host - ICMP echo", cmd_ping);
+CZ_SHELL_CMD(ping, "ping [-4|-6] [-c n] host - ICMP echo", cmd_ping);
 
 static int cmd_nslookup(cz_tty_t *tty, int argc, char **argv)
 {
-    if (argc < 2) {
-        cz_tty_puts(tty, "usage: nslookup name\n");
+    int family = 0;
+    const char *name = NULL;
+    for (int i = 1; i < argc; i++)
+        if (!family_opt(argv[i], &family))
+            name = argv[i];
+    if (!name) {
+        cz_tty_puts(tty, "usage: nslookup [-4|-6] name\n");
         return 1;
     }
-    u32 ip;
-    u64 t0 = cz_time_ms();
-    int r = cz_dns_resolve(argv[1], &ip, 10000);
-    if (r < 0) {
-        cz_tty_printf(tty, "%s: %s (%d)\n", argv[1],
-                      r == -CZ_ENOENT ? "not found" : r == -CZ_ETIMEDOUT ? "timeout" :
-                      r == -CZ_EHOSTUNREACH ? "no DNS server" : "error", r);
-        return 1;
+    /* one family after the other: AAAA is shown also when we would not use it */
+    int found = 0, err = 0;
+    for (int f = 4; f <= 6; f += 2) {
+        if (family && family != f)
+            continue;
+        cz_ipaddr_t ip;
+        u64 t0 = cz_time_ms();
+        int r = cz_dns_resolve_all(name, f, &ip, 1, 10000);
+        if (r < 0) {
+            err = err && err != -CZ_ENOENT ? err : r;
+            continue;
+        }
+        char s[CZ_IPADDR_STRLEN];
+        cz_tty_printf(tty, "%s -> %s (%llu ms)\n", name, cz_ipaddr_to_str(&ip, s),
+                      (unsigned long long)(cz_time_ms() - t0));
+        found++;
     }
-    char s[16];
-    cz_ip_to_str(ip, s);
-    cz_tty_printf(tty, "%s -> %s (%llu ms)\n", argv[1], s, (unsigned long long)(cz_time_ms() - t0));
-    return 0;
+    if (found)
+        return 0;
+    cz_tty_printf(tty, "%s: %s (%d)\n", name,
+                  err == -CZ_ENOENT ? "not found" : err == -CZ_ETIMEDOUT ? "timeout" :
+                  err == -CZ_EHOSTUNREACH ? "no DNS server" : "error", err);
+    return 1;
 }
-CZ_SHELL_CMD(nslookup, "nslookup name - resolve a host name", cmd_nslookup);
+CZ_SHELL_CMD(nslookup, "nslookup [-4|-6] name - resolve a host name (A and AAAA)", cmd_nslookup);
 
 static int cmd_ntp(cz_tty_t *tty, int argc, char **argv)
 {
@@ -165,9 +216,10 @@ static int cmd_netstat(cz_tty_t *tty, int argc, char **argv)
     if (argc > 1 && !strcmp(argv[1], "-s")) {
 #if LWIP_STATS
         const struct stats_proto *pr[] = { &lwip_stats.link, &lwip_stats.etharp, &lwip_stats.ip,
-                                           &lwip_stats.icmp, &lwip_stats.udp, &lwip_stats.tcp };
-        const char *nm[] = { "link", "etharp", "ip", "icmp", "udp", "tcp" };
-        for (int i = 0; i < 6; i++)
+                                           &lwip_stats.icmp, &lwip_stats.udp, &lwip_stats.tcp,
+                                           &lwip_stats.ip6, &lwip_stats.icmp6, &lwip_stats.nd6 };
+        const char *nm[] = { "link", "etharp", "ip", "icmp", "udp", "tcp", "ip6", "icmp6", "nd6" };
+        for (unsigned i = 0; i < CZ_ARRAY_SIZE(pr); i++)
             cz_tty_printf(tty, "%-6s xmit %u recv %u fw %u drop %u chkerr %u lenerr %u memerr %u "
                           "rterr %u proterr %u err %u\n", nm[i],
                           (unsigned)pr[i]->xmit, (unsigned)pr[i]->recv, (unsigned)pr[i]->fw,
@@ -176,6 +228,8 @@ static int cmd_netstat(cz_tty_t *tty, int argc, char **argv)
                           (unsigned)pr[i]->err);
         cz_tty_printf(tty, "tcp retransmissions: fast %u, timeout %u\n", (unsigned)cz_tcp_fast_rexmits,
                       (unsigned)cz_tcp_rto_rexmits);
+        cz_tty_printf(tty, "ipv6 connections refused from outside the local network: %u\n",
+                      (unsigned)net_ip6_refused());
         for (int i = 0; i < MEMP_MAX; i++) {
             const struct stats_mem *m = lwip_stats.memp[i];
             if (m)
@@ -214,8 +268,9 @@ static int cmd_http(cz_tty_t *tty, int argc, char **argv)
     }
     char req[512];
     int n = snprintf(req, sizeof(req),
-                     "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: CardputerOS\r\nAccept: */*\r\n"
-                     "Connection: close\r\n\r\n", u.path, u.host);
+                     "GET %s HTTP/1.0\r\nHost: %s%s%s\r\nUser-Agent: CardputerOS\r\nAccept: */*\r\n"
+                     "Connection: close\r\n\r\n", u.path, strchr(u.host, ':') ? "[" : "", u.host,
+                     strchr(u.host, ':') ? "]" : "");
     if (cz_sock_write(s, req, (size_t)n) != n) {
         cz_tty_puts(tty, "http: send failed\n");
         cz_sock_close(s);

@@ -143,6 +143,27 @@ static int run(cz_tty_t *t, const char *arg)
     return 0;
 }
 
+/* End an app that does not quit: ask, then stop its threads in its own code. */
+static int kill_app(cz_tty_t *t, const char *id)
+{
+    int r = cz_app_quit(id);
+    if (r == 0)
+        return 0;
+    if (r != -CZ_ETIMEDOUT)
+        return cz_shell_error(t, "elf", id, r);
+    for (int i = 0; i < ELF_MAX_APPS; i++) {
+        elf_app_t *e = elf_app_slot(i);
+        if (!e->used || !e->running || strcmp(e->id, id) || !cz_thread_abort(e->thread, false))
+            continue;
+        for (int ms = 0; ms < 2000 && e->running; ms += 50)
+            cz_sleep_ms(50);
+        if (!e->running)
+            return 0;
+    }
+    cz_tty_printf(t, "elf: %s waits inside the kernel and cannot be ended\n", id);
+    return 1;
+}
+
 static int cmd_elf(cz_tty_t *t, int argc, char **argv)
 {
     const char *sub = argc > 1 ? argv[1] : "list";
@@ -162,7 +183,9 @@ static int cmd_elf(cz_tty_t *t, int argc, char **argv)
         return exports(t, argc > 2 ? argv[2] : NULL);
     if (!strcmp(sub, "run") && argc > 2)
         return run(t, argv[2]);
-    cz_tty_printf(t, "usage: elf [list] | elf scan | elf info FILE | elf run ID|FILE | elf exports [TEXT]\n");
+    if (!strcmp(sub, "kill") && argc > 2)
+        return kill_app(t, argv[2]);
+    cz_tty_printf(t, "usage: elf [list] | elf scan | elf info FILE | elf run ID|FILE | elf kill ID | elf exports [TEXT]\n");
     return 2;
 }
-CZ_SHELL_CMD(elf, "elf [list|scan|info FILE|run ID|exports [TEXT]] - apps loaded from /sd/apps", cmd_elf);
+CZ_SHELL_CMD(elf, "elf [list|scan|info FILE|run ID|kill ID|exports [TEXT]] - apps loaded from /sd/apps", cmd_elf);

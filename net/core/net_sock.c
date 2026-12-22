@@ -32,7 +32,7 @@ struct cz_sock {
     u32             rx_bufs;
     cz_waitq_t      wq;
     int             users;       /* threads inside a blocking call */
-    u32             rip, lip;
+    cz_ipaddr_t     rip, lip;
     u16             rport, lport;
     /* listener */
     cz_list_t       accq;
@@ -166,7 +166,7 @@ static err_t sk_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err)
     cz_sock_t *s = arg;
     if (s) {
         s->connected = true;
-        s->lip = ip4_addr_get_u32(ip_2_ip4(&pcb->local_ip));
+        s->lip = net_from_ip(&pcb->local_ip);
         s->lport = pcb->local_port;
         sk_wake(s);
     }
@@ -195,9 +195,9 @@ static err_t sk_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
         return ERR_MEM;
     sk_setup(s, newpcb);
     s->connected = true;
-    s->rip = ip4_addr_get_u32(ip_2_ip4(&newpcb->remote_ip));
+    s->rip = net_from_ip(&newpcb->remote_ip);
     s->rport = newpcb->remote_port;
-    s->lip = ip4_addr_get_u32(ip_2_ip4(&newpcb->local_ip));
+    s->lip = net_from_ip(&newpcb->local_ip);
     s->lport = newpcb->local_port;
     s->parent = l;
     cz_list_add_tail(&l->accq, &s->accnode);
@@ -207,28 +207,24 @@ static err_t sk_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
 }
 
 /* ---- API ---------------------------------------------------------------------- */
-int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
+static int sk_start(const cz_ipaddr_t *to, u16 port, cz_sem_t *sem, cz_sock_t **out)
 {
-    if (!host || !out || !port)
-        return -CZ_EINVAL;
-    *out = NULL;
-    net_ensure();
-    u64 deadline = cz_time_ms() + (u64)(timeout_ms < 0 ? 0 : timeout_ms);
     ip_addr_t ip;
-    int r = net_dns_lookup(host, &ip, timeout_ms);
+    int r = net_to_ip(to, &ip);
     if (r < 0)
         return r;
     cz_sock_t *s = sk_alloc(SK_CONN);
     if (!s)
         return -CZ_ENOMEM;
-    struct tcp_pcb *pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
+    struct tcp_pcb *pcb = tcp_new_ip_type(IP_GET_TYPE(&ip));
     if (!pcb) {
         sk_free(s);
         return -CZ_ENOMEM;
     }
     sk_setup(s, pcb);
-    s->rip = ip4_addr_get_u32(ip_2_ip4(&ip));
+    s->rip = net_from_ip(&ip);
     s->rport = port;
+    s->notify = sem;
     err_t e = tcp_connect(pcb, &ip, port, sk_connected_cb);
     if (e != ERR_OK) {
         sk_detach(pcb);
@@ -237,14 +233,12 @@ int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
         return net_err(e);
     }
     net_kick();
-    s->users++;
-    cz_wait_event(&s->wq, s->connected || s->err || !s->pcb, net_left(deadline, timeout_ms));
-    s->users--;
-    if (s->connected && s->pcb && !s->err) {
-        *out = s;
-        return 0;
-    }
-    r = s->err ? s->err : (s->connected ? -CZ_ECLOSED : -CZ_ETIMEDOUT);
+    *out = s;
+    return 0;
+}
+
+static void sk_drop(cz_sock_t *s)
+{
     if (s->pcb) {
         sk_detach(s->pcb);
         tcp_abort(s->pcb);
@@ -252,7 +246,92 @@ int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
         net_kick();
     }
     sk_free(s);
-    return r;
+}
+
+/* Connect to the first of n addresses that answers (net_addr.h: net_he_t). */
+static int connect_any(const cz_ipaddr_t *to, int n, u16 port, u64 deadline, int timeout_ms, cz_sock_t **out)
+{
+    cz_sock_t *s[2] = { NULL, NULL };
+    u64 begun[2] = { 0, 0 };
+    net_he_t he;
+    cz_sem_t sem;
+    int err = -CZ_EHOSTUNREACH, won = -1;
+    cz_sem_init(&sem, 0);
+    net_he_init(&he, n);
+    for (;;) {
+        for (int i = 0; i < he.started && won < 0; i++) {
+            if (!s[i])
+                continue;
+            if (s[i]->connected && s[i]->pcb && !s[i]->err) {
+                won = i;
+            } else if (s[i]->err || !s[i]->pcb) {
+                int e = s[i]->err ? s[i]->err : -CZ_ECLOSED;
+                if (err == -CZ_EHOSTUNREACH || e == -CZ_ECONNREFUSED)
+                    err = e;
+                sk_drop(s[i]);
+                s[i] = NULL;
+                he.failed++;
+            }
+        }
+        if (won >= 0)
+            break;
+        int wait, left = net_left(deadline, timeout_ms);
+        int act = net_he_step(&he, cz_time_ms(), &wait);
+        if (act == NET_HE_FAILED)
+            break;
+        if (act == NET_HE_START) {
+            int i = he.started - 1, r = sk_start(&to[i], port, &sem, &s[i]);
+            begun[i] = cz_time_ms();
+            if (r < 0) {
+                he.failed++;
+                if (err == -CZ_EHOSTUNREACH)
+                    err = r;
+            }
+            continue;
+        }
+        if (!left) {
+            err = -CZ_ETIMEDOUT;
+            break;
+        }
+        cz_sem_wait(&sem, wait < 0 ? left : left < 0 ? wait : CZ_MIN(wait, left));
+    }
+    /* remember whether IPv6 is any good here (only to compare: IPv4 worked) */
+    for (int i = 0; i < n && won >= 0; i++)
+        if (to[i].family == 6 && net_addr_class(&to[i]) == NET_C_GLOBAL6) {
+            if (i == won)
+                net_ip6_result(true);
+            else if (to[won].family == 4 && s[i] && cz_time_ms() - begun[i] >= NET_HE_DELAY_MS)
+                net_ip6_result(false);
+        }
+    for (int i = 0; i < n; i++)
+        if (i != won && s[i])
+            sk_drop(s[i]);
+    if (won < 0)
+        return err;
+    s[won]->notify = NULL;
+    *out = s[won];
+    return 0;
+}
+
+int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
+{
+    if (!host || !out || !port)
+        return -CZ_EINVAL;
+    *out = NULL;
+    net_ensure();
+    u64 deadline = cz_time_ms() + (u64)(timeout_ms < 0 ? 0 : timeout_ms);
+    cz_ipaddr_t ip[2];
+    int n = net_dns_lookup_all(host, 0, ip, timeout_ms);
+    return n < 0 ? n : connect_any(ip, n, port, deadline, timeout_ms, out);
+}
+
+int cz_tcp_connect_ip(const cz_ipaddr_t *ip, u16 port, int timeout_ms, cz_sock_t **out)
+{
+    if (!ip || !out || !port)
+        return -CZ_EINVAL;
+    *out = NULL;
+    net_ensure();
+    return connect_any(ip, 1, port, cz_time_ms() + (u64)(timeout_ms < 0 ? 0 : timeout_ms), timeout_ms, out);
 }
 
 int cz_tcp_listen(u16 port, int backlog, cz_sock_t **out)
@@ -264,13 +343,13 @@ int cz_tcp_listen(u16 port, int backlog, cz_sock_t **out)
     cz_sock_t *s = sk_alloc(SK_LISTEN);
     if (!s)
         return -CZ_ENOMEM;
-    struct tcp_pcb *pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
+    struct tcp_pcb *pcb = tcp_new_ip_type(IPADDR_TYPE_ANY);     /* both families */
     if (!pcb) {
         sk_free(s);
         return -CZ_ENOMEM;
     }
     ip_set_option(pcb, SOF_REUSEADDR);
-    err_t e = tcp_bind(pcb, IP4_ADDR_ANY, port);
+    err_t e = tcp_bind(pcb, IP_ANY_TYPE, port);
     if (e != ERR_OK) {
         tcp_close(pcb);
         sk_free(s);
@@ -495,9 +574,31 @@ int cz_sock_peer(cz_sock_t *s, u32 *ip_be, u16 *port)
     if (!s || s->closed)
         return -CZ_EINVAL;
     if (ip_be)
-        *ip_be = s->rip;
+        *ip_be = s->rip.family == 4 ? s->rip.v4 : 0;
     if (port)
         *port = s->rport;
+    return 0;
+}
+
+int cz_sock_peer_ip(cz_sock_t *s, cz_ipaddr_t *ip, u16 *port)
+{
+    if (!s || s->closed)
+        return -CZ_EINVAL;
+    if (ip)
+        *ip = s->rip;
+    if (port)
+        *port = s->rport;
+    return 0;
+}
+
+int cz_sock_local_ip(cz_sock_t *s, cz_ipaddr_t *ip, u16 *port)
+{
+    if (!s || s->closed)
+        return -CZ_EINVAL;
+    if (ip)
+        *ip = s->lip;
+    if (port)
+        *port = s->lport;
     return 0;
 }
 
@@ -506,7 +607,7 @@ int cz_sock_local(cz_sock_t *s, u32 *ip_be, u16 *port)
     if (!s || s->closed)
         return -CZ_EINVAL;
     if (ip_be)
-        *ip_be = s->lip;
+        *ip_be = s->lip.family == 4 ? s->lip.v4 : 0;
     if (port)
         *port = s->lport;
     return 0;
@@ -559,23 +660,40 @@ static const char *const tcp_states[] = {
     "FIN_WAIT_2", "CLOSE_WAIT", "CLOSING", "LAST_ACK", "TIME_WAIT",
 };
 
+/* "address:port", right-aligned as long as it fits the column */
+static void ep_str(const ip_addr_t *ip, const char *port, char *out, size_t n)
+{
+    char a[CZ_IPADDR_STRLEN];
+    if (IP_GET_TYPE(ip) == IPADDR_TYPE_ANY) {
+        strcpy(a, "*");
+    } else {
+        cz_ipaddr_t x = net_from_ip(ip);
+        cz_ipaddr_to_str(&x, a);
+    }
+    if (IP_IS_V6_VAL(*ip) && IP_GET_TYPE(ip) != IPADDR_TYPE_ANY)
+        snprintf(out, n, "[%s]:%s", a, port);
+    else
+        snprintf(out, n, "%15s:%-5s", a, port);
+}
+
 static void pcb_line(cz_tty_t *tty, struct tcp_pcb *p, enum tcp_state st, const char *extra)
 {
-    char l[16], r[16];
-    cz_ip_to_str(ip4_addr_get_u32(ip_2_ip4(&p->local_ip)), l);
-    cz_ip_to_str(ip4_addr_get_u32(ip_2_ip4(&p->remote_ip)), r);
-    cz_tty_printf(tty, "tcp  %15s:%-5u %15s:%-5u %-11s %s\n", l, p->local_port, r,
-                  st == LISTEN ? 0 : p->remote_port, tcp_states[st < 11 ? st : 0], extra);
+    char l[CZ_IPADDR_STRLEN + 10], r[CZ_IPADDR_STRLEN + 10], lp[8], rp[8];
+    snprintf(lp, sizeof(lp), "%u", p->local_port);
+    snprintf(rp, sizeof(rp), "%u", p->remote_port);
+    ep_str(&p->local_ip, lp, l, sizeof(l));
+    ep_str(&p->remote_ip, rp, r, sizeof(r));
+    cz_tty_printf(tty, "tcp  %21s %21s %-11s %s\n", l, r, tcp_states[st < 11 ? st : 0], extra);
 }
 
 void net_sock_dump(cz_tty_t *tty)
 {
     cz_tty_printf(tty, "proto local                 remote                state\n");
     for (struct tcp_pcb_listen *p = tcp_listen_pcbs.listen_pcbs; p; p = p->next) {
-        char l[16];
-        cz_ip_to_str(ip4_addr_get_u32(ip_2_ip4(&p->local_ip)), l);
-        cz_tty_printf(tty, "tcp  %15s:%-5u %15s:%-5s %-11s\n", l, p->local_port, "0.0.0.0", "*",
-                      "LISTEN");
+        char l[CZ_IPADDR_STRLEN + 10], lp[8];
+        snprintf(lp, sizeof(lp), "%u", p->local_port);
+        ep_str(&p->local_ip, lp, l, sizeof(l));
+        cz_tty_printf(tty, "tcp  %21s %15s:%-5s %-11s\n", l, "*", "*", "LISTEN");
     }
     for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next) {
         char extra[48] = "";

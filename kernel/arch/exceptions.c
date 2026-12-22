@@ -28,10 +28,10 @@ static const char *ec_name(u32 ec)
     }
 }
 
-void cz_exception_fatal(struct cz_regs *r, int kind)
+/* registers and backtrace to the console */
+void cz_dump_regs(const struct cz_regs *r)
 {
     u32 ec = (u32)(r->esr >> 26) & 0x3f;
-    cz_printk("\n\n*** CPU EXCEPTION: %s ***\n", kind < 9 ? kind_names[kind] : "?");
     cz_printk("ESR=%016llx (%s)  FAR=%016llx\n", (unsigned long long)r->esr, ec_name(ec),
               (unsigned long long)r->far);
     cz_printk("ELR=%016llx  SPSR=%016llx  SP_EL0=%016llx\n", (unsigned long long)r->elr,
@@ -49,18 +49,28 @@ void cz_exception_fatal(struct cz_regs *r, int kind)
     bt[nbt++] = r->elr;
     bt[nbt++] = r->x[30];                  /* the caller, if the fault is in a leaf function */
     cz_printk("backtrace: %016llx", (unsigned long long)r->elr);
-    u64 *fp = (u64 *)r->x[29];
+    const u64 *fp = (const u64 *)r->x[29];
     for (int i = 0; i < 16 && ((u64)fp & 7) == 0 && (u64)fp >= 0x1000 && (u64)fp < 0x1FFFFFF0ULL; i++) {
         cz_printk(" %016llx", (unsigned long long)fp[1]);
         bt[nbt++] = fp[1];
-        fp = (u64 *)fp[0];
+        fp = (const u64 *)fp[0];
     }
     cz_printk("\n");
     /* code of an ELF app from /sd/apps: its offset in FILE.debug.elf (addr2line) */
-    char where[48], pc_app[64] = "";
+    char where[48];
     for (int i = 0; i < nbt; i++)
         if (cz_elfapp_where((uintptr_t)bt[i], where, sizeof where))
             cz_printk("%s %016llx = %s\n", i == 0 ? "pc " : i == 1 ? "x30" : "   ", (unsigned long long)bt[i], where);
+}
+
+void cz_exception_fatal(struct cz_regs *r, int kind)
+{
+    u32 ec = (u32)(r->esr >> 26) & 0x3f;
+    char where[48], pc_app[64] = "";
+    cz_printk("\n\n*** CPU EXCEPTION: %s ***\n", kind < 9 ? kind_names[kind] : "?");
+    cz_dump_regs(r);
+    if (kind == 0 && cz__guard_contain(r))
+        return;                             /* only the app ends */
     if (cz_elfapp_where((uintptr_t)r->elr, where, sizeof where))
         snprintf(pc_app, sizeof pc_app, " (%s)", where);
     cz_thread_t *t = cz_thread_self();

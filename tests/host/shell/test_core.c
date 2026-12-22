@@ -388,7 +388,16 @@ static void test_parse(void)
     CHECK(parse1("ls |", &c, &err) == -1 && strstr(err, "|"));
     CHECK(parse1("| ls", &c, &err) == -1 && strstr(err, "|"));
     CHECK(parse1("ls | ; x", &c, &err) == -1);
-    CHECK(parse1("sleep 1 &", &c, &err) == -1);
+    /* background */
+    CHECK(parse1("sleep 1 &", &c, &err) == 1 && c.sep == SH_SEP_BG && c.argc == 2);
+    CHECK(parse1("echo 'a&b' \"c&\" d\\&", &c, &err) == 1 && c.sep == SH_SEP_END && c.argc == 4);
+    CHECK_STR(c.argv[1], "a&b");
+    CHECK_STR(c.argv[3], "d&");
+    CHECK(parse1("&", &c, &err) == -1 && strstr(err, "&"));
+    CHECK(parse1("; &", &c, &err) == 1);
+    CHECK(parse1("ls | &", &c, &err) == -1);
+    CHECK(parse1("ls &> f", &c, &err) == -1 && strstr(err, "&>"));
+    CHECK(parse1("ls >& f", &c, &err) == -1);
     CHECK(parse1("cat <", &c, &err) == -1);
     CHECK(parse1("< f", &c, &err) == -1);
     CHECK(parse1("echo >", &c, &err) == -1);
@@ -464,8 +473,70 @@ static void test_path_time(void)
     CHECK(sh_valid_name("A_1", 3) && !sh_valid_name("1A", 2) && !sh_valid_name("a-b", 3));
 }
 
+/* ---- lists: what an '&' sends to the background -------------------------------- */
+static void test_list(void)
+{
+    static const struct { const char *line; const char *text[4]; bool bg[4]; int n; } t[] = {
+        { "a & b", { "a ", " b" }, { true, false }, 2 },
+        { "a && b | c || d & e; f &", { "a && b | c || d ", " e", " f " }, { true, false, true }, 3 },
+        { "echo '&' \"; &\" x\\&y; z", { "echo '&' \"; &\" x\\&y", " z" }, { false, false }, 2 },
+        { "X=$Y a > f & # b &", { "X=$Y a > f " }, { true }, 1 },
+        { "  ", { 0 }, { 0 }, 0 },
+    };
+    char store[256];
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        const char *p = t[i].line, *err;
+        int n = 0, r;
+        for (;;) {
+            const char *s = p;
+            size_t len;
+            bool bg;
+            r = sh_parse_list(&p, &len, &bg, store, sizeof(store), &err);
+            if (r != 1 || n == t[i].n)
+                break;
+            CHECK(len == strlen(t[i].text[n]) && !strncmp(s, t[i].text[n], len) && bg == t[i].bg[n]);
+            n++;
+        }
+        /* a trailing comment is an empty command */
+        CHECK(n == t[i].n && (r == 0 || strchr(t[i].line, '#')));
+    }
+    const char *p = "a && \"b", *err = NULL;
+    size_t len;
+    bool bg;
+    CHECK(sh_parse_list(&p, &len, &bg, store, sizeof(store), &err) == -1 && err);
+}
+
+/* output of a job above the line being edited */
+static void test_hide_show(void)
+{
+    char buf[64];
+    sh_ledit_t e;
+    sh_keydec_t d;
+    sh_keydec_reset(&d);
+    sh_ledit_init(&e, buf, sizeof(buf), "$ ", 80, 0, NULL, cap_write, NULL);
+    sh_ledit_start(&e);
+    feed(&e, &d, "abc\x1b[D");
+    outlen = 0;
+    sh_ledit_hide(&e);
+    outbuf[outlen] = 0;
+    CHECK_STR(outbuf, "\r\x1b[K");
+    outlen = 0;
+    sh_ledit_show(&e);
+    outbuf[outlen] = 0;
+    CHECK_STR(outbuf, "\r$ abc\x1b[K\r\x1b[4C");
+    sh_ledit_done(&e);
+    sh_ledit_init(&e, buf, sizeof(buf), "Password: ", 80, SH_LE_NOECHO, NULL, cap_write, NULL);
+    outlen = 0;
+    sh_ledit_show(&e);
+    outbuf[outlen] = 0;
+    CHECK_STR(outbuf, "Password: ");
+    sh_ledit_done(&e);
+}
+
 int main(void)
 {
+    test_list();
+    test_hide_show();
     test_keydec();
     test_ledit();
     test_parse();

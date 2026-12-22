@@ -2288,25 +2288,39 @@ mdns_probe_and_announce(void* arg)
   struct netif *netif = (struct netif *)arg;
   struct mdns_host* mdns = NETIF_TO_HOST(netif);
   u32_t announce_delay;
-
+  u8_t have_addr = 0, sent = 0; /* CardputerOS patch */
+#if LWIP_IPV6
+  int i;
+#endif
 
   switch (mdns->state) {
     case MDNS_STATE_OFF:
     case MDNS_STATE_PROBE_WAIT:
     case MDNS_STATE_PROBING:
+      /* CardputerOS patch: probe over the families that have an address (upstream needs both,
+       * so an IPv4-only interface never got past probing with LWIP_IPV6), and wait without a
+       * timer while there is none: mdns_netif_ext_status_callback() restarts the probing. */
 #if LWIP_IPV4
-      /*if ipv4 wait with probing until address is set*/
-      if (!ip4_addr_isany_val(*netif_ip4_addr(netif)) &&
-          mdns_send_probe(netif, &v4group) == ERR_OK)
+      if (!ip4_addr_isany_val(*netif_ip4_addr(netif))) {
+        have_addr = 1;
+        sent |= mdns_send_probe(netif, &v4group) == ERR_OK;
+      }
 #endif
-      {
 #if LWIP_IPV6
-        if (mdns_send_probe(netif, &v6group) == ERR_OK)
-#endif
-        {
-          mdns->state = MDNS_STATE_PROBING;
-          mdns->sent_num++;
+      for (i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        if (ip6_addr_isvalid(netif_ip6_addr_state(netif, i))) {
+          have_addr = 1;
+          sent |= mdns_send_probe(netif, &v6group) == ERR_OK;
+          break;
         }
+      }
+#endif
+      if (!have_addr) {
+        break;
+      }
+      if (sent) {
+        mdns->state = MDNS_STATE_PROBING;
+        mdns->sent_num++;
       }
 
       if (mdns->sent_num >= MDNS_PROBE_COUNT) {

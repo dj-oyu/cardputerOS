@@ -2,10 +2,12 @@
 # Host unit tests for the storage stack (VFS, RAM fs, FatFs glue, settings,
 # f_mkfs).  The images written by the test are re-checked with mtools and,
 # when available, fsck_msdos / fsck.fat (independent FAT implementations).
-# The SD driver itself is tested in QEMU: tests/host/storage/qemu_test.sh
+# test_part: partition tables, also damaged ones.  test_media: pulling and
+# exchanging the card, from sd_card.c on a fake host controller to the settings.
+# The host controllers are tested in QEMU: tests/host/storage/qemu_test.sh
 set -e
 cd "$(dirname "$0")/../../.."
-OUT=build/storage/host
+OUT=${OUT:-build/storage/host}
 mkdir -p $OUT
 export MTOOLS_SKIP_CHECK=1 LC_ALL=${LC_ALL:-en_US.UTF-8}
 CC=${CC:-cc}
@@ -14,23 +16,32 @@ CC=${CC:-cc}
 # CZ_INIT / CZ_SHELL_CMD (registration does not matter on the host).
 # Built with ASan + UBSan when the compiler supports it (SANITIZE= to disable).
 SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined}
+FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
+    -Wno-missing-field-initializers -Dsection(x)=used -DCZ_HOST_TEST
+    -Iinclude -Ifs -Idrivers/storage -Ithird_party/fatfs/source"
+LIB="tests/host/storage/shim.c tests/host/storage/fake_sd.c fs/vfs.c fs/ramfs.c fs/fs_fat.c fs/settings.c fs/media.c
+    drivers/storage/blk.c drivers/storage/sd_part.c drivers/storage/sd_card.c
+    third_party/fatfs/source/ff.c third_party/fatfs/source/ffunicode.c"
 build() {
-    $CC -std=gnu11 -O1 -g $1 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
-        -Wno-missing-field-initializers -D'section(x)=used' \
-        -Iinclude -Ifs -Ithird_party/fatfs/source \
-        tests/host/storage/test_fs.c tests/host/storage/shim.c \
-        fs/vfs.c fs/ramfs.c fs/fs_fat.c fs/settings.c \
-        third_party/fatfs/source/ff.c third_party/fatfs/source/ffunicode.c \
-        -o $OUT/test_fs
+    $CC $FLAGS $1 tests/host/storage/test_fs.c $LIB -o $OUT/test_fs &&
+    $CC $FLAGS $1 tests/host/storage/test_media.c $LIB -o $OUT/test_media &&
+    $CC $FLAGS $1 tests/host/storage/test_part.c drivers/storage/sd_part.c -o $OUT/test_part
 }
 build "$SANITIZE" 2> $OUT/cc.log || { echo "(building without sanitizers)"; build ""; }
 cat $OUT/cc.log >&2
 export ASAN_OPTIONS=${ASAN_OPTIONS:-symbolize=0:detect_leaks=0}
 
-tests/host/storage/mkimg.sh $OUT/sd.img 64 > /dev/null
-$OUT/test_fs $OUT/sd.img $OUT/ram.img
-
 fail=0
+$OUT/test_part || fail=1
+tests/host/storage/mkimg.sh $OUT/sd.img 64 > /dev/null
+tests/host/storage/mkimg.sh $OUT/sd-b.img 64 > /dev/null
+mkdir -p $OUT/sys/system && echo x=1 > $OUT/sys/system/settings.ini
+python3 tests/host/storage/mkgpt.py $OUT/gpt1.img 128 esp:32 linux:4 data:40 data:48:$OUT/sys > /dev/null
+python3 tests/host/storage/mkgpt.py $OUT/gpt2.img 128 esp:40:$OUT/sys data:0 > /dev/null
+$OUT/test_media $OUT/sd.img $OUT/sd-b.img $OUT/gpt1.img $OUT/gpt2.img 2> $OUT/media.log ||
+    { fail=1; tail -20 $OUT/media.log; }
+$OUT/test_fs $OUT/sd.img $OUT/ram.img || fail=1
+
 check() {  # check DESCRIPTION COMMAND...
     d=$1; shift
     if "$@" > /dev/null 2>&1; then echo "  ok   $d"; else echo "  FAIL $d"; fail=1; fi

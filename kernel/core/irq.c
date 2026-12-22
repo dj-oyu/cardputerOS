@@ -118,7 +118,7 @@ void cz_fiq_dispatch(struct cz_regs *r)
     void cz__stallcheck_fiq(struct cz_regs *r);
     cz__stallcheck_fiq(r);
 #else
-    (void)r;                            /* FIQ is not used */
+    cz__guard_fiq(r);
 #endif
 }
 

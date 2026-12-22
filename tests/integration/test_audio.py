@@ -62,7 +62,8 @@ def audio_flac(ctx):
 
 @test("rate_change", "audio")
 def audio_rate_change(ctx):
-    """Tracks of different sample rates and channel counts in one queue all keep their pitch (440 Hz)."""
+    """Tracks of different sample rates and channel counts in one queue all keep their pitch (440 Hz).  They
+    are converted to the format the first one started the output in (gapless: audio2.gapless_formats)."""
     ctx.require_symbols("cz_decoder_open", what="codecs")
     play = ctx.require_cmd("play")
     sd = ctx.sd_image("audio-rates")
@@ -91,15 +92,12 @@ def audio_rate_change(ctx):
         check(not g.faulted(), f"fault: {g.faulted()}")
     finally:
         g.stop()
-    got = []
-    for i in range(1, 9):
-        part = f"{wav[:-4]}.{i}.wav"
-        if os.path.exists(part):
-            a = wav_analysis(part)
-            got.append((a["rate"], a["channels"], round(a["freq_hz"]), round(a["active_s"], 1)))
-    check([p[:2] for p in got] == formats and all(430 <= p[2] <= 450 and p[3] > 1.7 for p in got),
-          f"expected {formats} at 440 Hz for 2 s each, captured (rate, channels, Hz, s): {got}")
-    return ", ".join(f"{p[0]} Hz x{p[1]}: {p[2]} Hz" for p in got)
+    check(not os.path.exists(f"{wav[:-4]}.1.wav"), "the output changed its format between the tracks")
+    a = wav_analysis(wav)
+    check((a["rate"], a["channels"]) == (44100, 2) and 430 <= a["freq_hz"] <= 450 and a["active_s"] > 5.8,
+          f"expected 6 s of 440 Hz at 44100 Hz x2, captured {a['active_s']:.1f} s of {a['freq_hz']:.0f} Hz "
+          f"at {a['rate']} Hz x{a['channels']}")
+    return f"{len(formats)} formats -> {a['rate']} Hz x{a['channels']}, {a['active_s']:.1f} s, {a['freq_hz']:.0f} Hz"
 
 
 @test("keyclick", "audio")

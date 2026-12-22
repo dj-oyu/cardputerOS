@@ -123,6 +123,32 @@ seconds (default 10, 1–15, 0 = stay on the panic screen, which then shows "res
   posts a "System error" notification, and `panic` in the shell shows it again. `panic reboot S`
   sets the delay, `panic test [MSG]` panics on purpose.
 
+## Guard (`kernel/core/guard.c`)
+
+What happens to code that never gives the CPU away. The physical timer (CNTP; the scheduler uses CNTV)
+raises a FIQ when the CPU has neither idled nor passed `cz_yield()` or the scheduler for 100 ms. The scheduler
+switches the timer off before every WFI, so it never wakes an idle system. `cz_irq_save()` masks IRQs only:
+the FIQ also arrives in masked sections, where its handler just counts.
+
+* **ELF app code.** `cz_thread_image_enter(lo, hi, jmp_buf)` marks a thread as running the image `[lo, hi)`;
+  threads it creates with an entry in there inherit it. If the FIQ finds such a thread's PC in its image (IRQs
+  on, room on its stack), the handler copies the whole register frame, FP included, to the thread's stack and
+  returns into `cz_arch_preempted`, which calls the scheduler and later restores the frame. Kernel data
+  cannot be half changed at such a point. The thread runs on at `CZ_PRIO_LOW` in 10 ms slices until it
+  yields by itself. If the PC is in a kernel function the app called, the next look comes 2 ms later.
+* **Ending an app.** `cz_thread_abort(t, hogs_only)` sets a flag. The thread leaves through its `jmp_buf` (a
+  helper thread exits) when it is next preempted, or when a sleep, wait or `cz_yield()` called directly from the
+  image returns, and never while it holds a kernel mutex. Timers with a callback in the image are stopped first.
+* **Faults.** `cz_exception_fatal()` prints the report; `cz__guard_contain()` then ends just the app if the
+  PC (or `x30`, for a kernel function called with a bad argument) is in the image, IRQs were on, no kernel
+  mutex is held and the stack is intact. Everything else panics as before.
+* **Kernel code**, built-in apps included: 10 s without progress panics with `thread '...' hung: no yield for
+  10 s at PC=...`, and the system restarts as after any panic. The time is counted in timer checks, so a suspended
+  emulator is not a hang.
+
+`-D CZ_STALLCHECK` builds give the timer to the stall check and have no guard. Tests: `run_all.py -k elf_misbehave`
+and `-k elf_stuck`. Checked on the device too (run 43 in docs/HW_BRINGUP.md).
+
 ## Stall check (`-D CZ_STALLCHECK`, debugging only)
 For hangs that leave nothing behind: an IRQ storm, a spin with IRQs masked, or a lost wakeup in a
 loop. Build with `-D CZ_STALLCHECK` in its own build directory and install the build with
@@ -201,12 +227,14 @@ the DMA pool and its cacheable remap, the RAM-size sanity panic, `flush_polled` 
 (display agent), DTB entropy with the real firmware (since checked: run 38 in docs/HW_BRINGUP.md).
 
 ## Known limitations / TODO
-* Cooperative only: a thread that never blocks/yields starves everything (by design).
+* Cooperative by design. Only the code of ELF apps is preempted (see "Guard"); a built-in app or driver
+  that never yields still stops everything, for 10 s, then the system restarts. There are no processes
+  and no memory protection between apps and the kernel.
 * FPCR/FPSR are not part of the thread context (only d8-d15); do not change rounding modes.
 * Graveyard depth 32: joining a thread that exited more than 32 thread exits ago is undefined.
 * The panic screen is drawn only if the display backend provides `flush_polled` (hardware) or
-  in the emulator. A hang that never panics is not caught (no watchdog while running; see the
-  stall check for debugging).
+  in the emulator. A hang inside an IRQ handler is not caught (FIQs are masked there; see the stall
+  check for debugging).
 
 ## Hardware bring-up checklist (review 2026-12-19)
 Checked against raspberrypi/documentation (config_txt, legacy_config_txt, revision-codes, UART

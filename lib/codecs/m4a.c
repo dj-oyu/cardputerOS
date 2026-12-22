@@ -1,8 +1,9 @@
-/* AAC in MP4 (.m4a, .m4b) and in ADTS (.aac): the containers of lib/codecs/aac.c.
+/* The containers of lib/codecs/aac.c and alac.c: MP4 (.m4a, .m4b, .mp4) for both,
+ * ADTS (.aac) and, for ALAC, Apple's Core Audio Format (.caf).
  *
  * MP4 (ISO/IEC 14496-12/14): the boxes are read with seeks, never the whole
  * moov.  The first audio track with an 'mp4a' entry and an AAC
- * AudioSpecificConfig is played.  Its sample tables (stsz, stsc, stco/co64,
+ * AudioSpecificConfig, or with an 'alac' entry, is played.  Its sample tables (stsz, stsc, stco/co64,
  * stts) stay in memory for seeking.  Gapless playback: the edit list (elst
  * media_time and duration, as ffmpeg writes it) or iTunes' iTunSMPB gives the
  * encoder delay and the length; without either the whole stream plays.
@@ -10,10 +11,15 @@
  *
  * ADTS: a header in front of every frame.  The length is estimated from the
  * first frames (like an MP3 without a Xing header) and a seek lands near the
- * byte position, on a header the next header confirms. */
+ * byte position, on a header the next header confirms.
+ *
+ * ALAC: every packet stands alone, so a seek needs no pre-roll, and the
+ * length is the container's sum of packet durations.  A CAF file's packet
+ * table is turned into the same tables as MP4's (one chunk with all packets). */
 #include <string.h>
 #include <stdlib.h>
 #include "aac_priv.h"
+#include "alac_priv.h"
 
 #define MAX_SAMPLES  (8u << 20)          /* ~54 h at 44.1 kHz */
 #define MAX_FRAME    (8192 * 2)          /* an AAC frame is at most 6144 bits per channel */
@@ -21,10 +27,14 @@
 typedef struct { u32 first, count; } stsc_t;
 
 typedef struct {
-    czc_aac_t *aac;
+    czc_aac_t *aac;             /* one of the two */
+    czc_alac_t *alac;
+    u32  flen;                  /* samples in a packet (the last may be shorter) */
+    u32  max_frame;             /* bytes in the largest packet */
+    u64  dur;                   /* samples in the track by the container (ALAC) */
     bool adts;
     int  och;
-    u8  *frame;                 /* MAX_FRAME */
+    u8  *frame;                 /* max_frame + 8 */
     i16 *pcm;                   /* one decoded frame */
     int  pcm_len, pcm_pos;
     i64  gpos;                  /* sample position (incl. the delay) of pcm[pcm_pos] */
@@ -232,8 +242,80 @@ static void free_tables(m4a_t *m)
     m->stsc = NULL;
 }
 
-/* the sample tables of a trak; 1 = an AAC audio track (cfg filled) */
-static int read_trak(czc_io_t *io, const box_t *trak, m4a_t *m, czc_aac_cfg_t *cfg, u32 *timescale,
+/* the codec's configuration from a sample entry */
+typedef struct {
+    bool alac;
+    czc_aac_cfg_t aac;
+    czc_alac_cfg_t al;
+} cfg_t;
+
+/* the esds box of an 'mp4a' sample entry */
+static int read_aac_entry(czc_io_t *io, i64 off, i64 end, u32 timescale, int entry_ch, czc_aac_cfg_t *cfg)
+{
+    box_t esds;
+    if (!find_box(io, off, end, FOURCC('e', 's', 'd', 's'), &esds))
+        return 0;
+    u8 *e = read_payload(io, &esds, 4096);
+    if (!e)
+        return 0;
+    const u8 *asc;
+    int asc_len, oti;
+    int ok = esds_asc(e, (int)(esds.end - esds.off), &asc, &asc_len, &oti);
+    if (ok && asc && asc_len >= 2 && (oti == 0x40 || oti == 0x66 || oti == 0x67 || oti == 0x68)) {
+        ok = czc_aac_parse_asc(asc, asc_len, cfg) == 0;
+    } else if (ok && oti == 0x67) {            /* MPEG-2 AAC LC without a config */
+        memset(cfg, 0, sizeof(*cfg));
+        cfg->aot = 2;
+        cfg->rate = (int)timescale;
+        cfg->sf_index = -1;
+        for (int i = 0; i < 13; i++)
+            if (czc_aac_rate(i) == cfg->rate)
+                cfg->sf_index = i;
+        cfg->channels = entry_ch;
+        cfg->channel_config = entry_ch;
+        ok = cfg->sf_index >= 0 && entry_ch >= 1 && entry_ch <= 2;
+    } else {
+        ok = 0;
+    }
+    free(e);
+    return ok;
+}
+
+/* the 'alac' box (magic cookie) of an 'alac' sample entry; QuickTime files wrap it in 'wave' */
+static int read_alac_entry(czc_io_t *io, i64 off, i64 end, czc_alac_cfg_t *al)
+{
+    box_t b;
+    if (!find_box(io, off, end, FOURCC('a', 'l', 'a', 'c'), &b)) {
+        if (!find_box(io, off, end, FOURCC('w', 'a', 'v', 'e'), &b) ||
+            !find_box(io, b.off, b.end, FOURCC('a', 'l', 'a', 'c'), &b))
+            return 0;
+    }
+    u8 *c = read_payload(io, &b, 4096);
+    int ok = c && b.end - b.off >= 28 && czc_alac_parse_cookie(c + 4, (int)(b.end - b.off) - 4, al) == 0;
+    free(c);
+    return ok;
+}
+
+/* the track's length: the sum of the sample durations (stts) */
+static u64 read_stts(czc_io_t *io, const box_t *stbl)
+{
+    box_t b;
+    u8 h[8];
+    u64 sum = 0;
+    if (!find_box(io, stbl->off, stbl->end, FOURCC('s', 't', 't', 's'), &b) || czc_seek(io, b.off) < 0 ||
+        czc_read(io, h, 8) != 8)
+        return 0;
+    u32 n = czc_be32(h + 4);
+    for (u32 i = 0; i < n && czc_tell(io) + 8 <= b.end && czc_read(io, h, 8) == 8; i++) {
+        sum += (u64)czc_be32(h) * czc_be32(h + 4);
+        if ((i & 1023) == 1023)
+            czc_maybe_yield();
+    }
+    return sum;
+}
+
+/* the sample tables of a trak; 1 = an AAC or ALAC audio track (cf filled) */
+static int read_trak(czc_io_t *io, const box_t *trak, m4a_t *m, cfg_t *cf, u32 *timescale,
                      u64 *media_len, i64 *elst_skip, u64 *elst_len)
 {
     box_t mdia, hdlr, mdhd, minf, stbl, stsd, b;
@@ -258,40 +340,19 @@ static int read_trak(czc_io_t *io, const box_t *trak, m4a_t *m, czc_aac_cfg_t *c
         return 0;
     /* stsd: version/flags, count, then the first sample entry */
     box_t ent;
-    if (!next_box(io, stsd.off + 8, stsd.end, &ent) || ent.type != FOURCC('m', 'p', '4', 'a'))
+    if (!next_box(io, stsd.off + 8, stsd.end, &ent) ||
+        (ent.type != FOURCC('m', 'p', '4', 'a') && ent.type != FOURCC('a', 'l', 'a', 'c')))
         return 0;
     if (czc_seek(io, ent.off) < 0 || czc_read(io, h, 28) != 28)
         return 0;
     int ver = czc_be16(h + 8), entry_ch = czc_be16(h + 16);
     i64 kids = ent.off + 28 + (ver == 1 ? 16 : ver == 2 ? 36 : 0);
-    box_t esds;
-    if (!find_box(io, kids, ent.end, FOURCC('e', 's', 'd', 's'), &esds))
+    cf->alac = ent.type == FOURCC('a', 'l', 'a', 'c');
+    if (cf->alac ? !read_alac_entry(io, kids, ent.end, &cf->al)
+                 : !read_aac_entry(io, kids, ent.end, *timescale, entry_ch, &cf->aac))
         return 0;
-    u8 *e = read_payload(io, &esds, 4096);
-    if (!e)
-        return 0;
-    const u8 *asc;
-    int asc_len, oti;
-    int ok = esds_asc(e, (int)(esds.end - esds.off), &asc, &asc_len, &oti);
-    if (ok && asc && asc_len >= 2 && (oti == 0x40 || oti == 0x66 || oti == 0x67 || oti == 0x68)) {
-        ok = czc_aac_parse_asc(asc, asc_len, cfg) == 0;
-    } else if (ok && oti == 0x67) {            /* MPEG-2 AAC LC without a config */
-        memset(cfg, 0, sizeof(*cfg));
-        cfg->aot = 2;
-        cfg->rate = (int)*timescale;
-        cfg->sf_index = -1;
-        for (int i = 0; i < 13; i++)
-            if (czc_aac_rate(i) == cfg->rate)
-                cfg->sf_index = i;
-        cfg->channels = entry_ch;
-        cfg->channel_config = entry_ch;
-        ok = cfg->sf_index >= 0 && entry_ch >= 1 && entry_ch <= 2;
-    } else {
-        ok = 0;
-    }
-    free(e);
-    if (!ok)
-        return 0;
+    if (cf->alac)
+        m->dur = read_stts(io, &stbl);
 
     /* sample tables */
     if (!find_box(io, stbl.off, stbl.end, FOURCC('s', 't', 's', 'z'), &b) || czc_seek(io, b.off) < 0 ||
@@ -401,7 +462,7 @@ static int mp4_next(cz_decoder_t *d, m4a_t *m)
         return 0;
     u32 size = m->sizes ? m->sizes[m->sample] : m->const_size;
     int got = 0;
-    if (size > 0 && size <= MAX_FRAME) {
+    if (size > 0 && size <= m->max_frame) {
         if (czc_seek(&d->io, (i64)m->off) < 0)
             return 0;
         ssize_t r = czc_read(&d->io, m->frame, size);
@@ -508,6 +569,7 @@ static void m4a_close(cz_decoder_t *d)
         return;
     if (m->aac)
         czc_aac_free(m->aac);
+    czc_alac_free(m->alac);
     free_tables(m);
     free(m->frame);
     free(m->pcm);
@@ -515,17 +577,39 @@ static void m4a_close(cz_decoder_t *d)
     d->st = NULL;
 }
 
-static int start(cz_decoder_t *d, m4a_t *m, const czc_aac_cfg_t *cfg)
+static int start(cz_decoder_t *d, m4a_t *m, const cfg_t *cf)
 {
-    m->aac = czc_aac_new(cfg);
-    m->frame = malloc(MAX_FRAME);
-    m->och = m->aac ? czc_aac_out_channels(m->aac) : 0;
-    m->pcm = malloc(CZC_AAC_FRAME * 2 * sizeof(i16));
-    if (!m->aac || !m->frame || !m->pcm)
+    if (cf->alac) {
+        m->alac = czc_alac_new(&cf->al);
+        m->flen = cf->al.frame_len;
+        m->max_frame = czc_alac_max_packet(&cf->al);
+        m->och = m->alac ? czc_alac_out_channels(m->alac) : 0;
+        d->info.sample_rate = cf->al.rate;
+        strlcpy(d->name, "alac", sizeof(d->name));
+    } else {
+        m->aac = czc_aac_new(&cf->aac);
+        m->flen = CZC_AAC_FRAME;
+        m->max_frame = MAX_FRAME;
+        m->och = m->aac ? czc_aac_out_channels(m->aac) : 0;
+        d->info.sample_rate = (u32)cf->aac.rate;
+    }
+    m->frame = calloc(1, m->max_frame + 8);
+    m->pcm = malloc((size_t)m->flen * 2 * sizeof(i16));
+    if ((!m->aac && !m->alac) || !m->frame || !m->pcm)
         return -CZ_ENOMEM;
-    d->info.sample_rate = (u32)cfg->rate;
     d->info.channels = m->och;
     return 0;
+}
+
+static void set_bitrate(cz_decoder_t *d, const m4a_t *m)
+{
+    if (!d->info.total_frames)
+        return;
+    u64 bytes = (u64)m->const_size * m->nsamples;
+    if (m->sizes)
+        for (u32 i = 0; i < m->nsamples; i++)
+            bytes += m->sizes[i];
+    d->bitrate_kbps = (u32)(bytes * 8 * d->info.sample_rate / d->info.total_frames / 1000);
 }
 
 static int mp4_open(cz_decoder_t *d)
@@ -557,7 +641,7 @@ static int mp4_open(cz_decoder_t *d)
         if (czc_seek(io, b.off) == 0 && czc_read(io, h, 24) == 24)
             movie_scale = czc_be32(h + (h[0] == 1 ? 20 : 12));
     }
-    czc_aac_cfg_t cfg;
+    cfg_t cf;
     u32 timescale = 0;
     u64 media_len = 0, elst_len = 0;
     i64 elst_skip = -1;
@@ -565,7 +649,7 @@ static int mp4_open(cz_decoder_t *d)
     for (i64 at = moov.off; !found && next_box(io, at, moov.end, &b); at = b.end) {
         if (b.type != FOURCC('t', 'r', 'a', 'k'))
             continue;
-        found = read_trak(io, &b, m, &cfg, &timescale, &media_len, &elst_skip, &elst_len);
+        found = read_trak(io, &b, m, &cf, &timescale, &media_len, &elst_skip, &elst_len);
         if (found <= 0) {
             free_tables(m);
             if (found < 0) {
@@ -585,38 +669,39 @@ static int mp4_open(cz_decoder_t *d)
     if (find_box(io, moov.off, moov.end, FOURCC('u', 'd', 't', 'a'), &udta) &&
         find_box(io, udta.off, udta.end, FOURCC('m', 'e', 't', 'a'), &meta))
         read_ilst(io, &meta, &d->info, &smpb_delay, &smpb_len);
-    int r = start(d, m, &cfg);
+    int r = start(d, m, &cf);
     if (r < 0) {
         m4a_close(d);
         return r;
     }
     /* timing, in samples of the core rate (the media timescale is the sample rate
      * of the track, which for HE-AAC may be twice the core's) */
-    u64 total = (u64)m->nsamples * CZC_AAC_FRAME;
-    double tsc = timescale ? (double)cfg.rate / timescale : 1;
+    const u32 rate = d->info.sample_rate;
+    u64 total = (u64)m->nsamples * m->flen;
+    double tsc = timescale ? (double)rate / timescale : 1;
+    if (cf.alac && m->dur) {                   /* the last packet is short */
+        u64 dur = timescale == rate ? m->dur : (u64)((double)m->dur * tsc + 0.5);
+        total = CZ_MIN(total, dur);
+    }
     m->end = -1;
     if (elst_skip >= 0 && movie_scale) {
         m->delay = (u32)((double)elst_skip * tsc + 0.5);
-        u64 len = (u64)((double)elst_len * cfg.rate / movie_scale + 0.5);
-        if (len && m->delay + len <= total + CZC_AAC_FRAME)
+        u64 len = (u64)((double)elst_len * rate / movie_scale + 0.5);
+        /* ALAC has no padding: the edit list only matters where it cuts more
+         * than the rounding to the movie's time scale (often milliseconds) */
+        if (cf.alac && len + m->delay + rate / movie_scale + 1 >= total)
+            len = 0;
+        if (len && m->delay + len <= total + m->flen)
             m->end = (i64)(m->delay + len);
-    } else if (smpb_len) {
+    } else if (smpb_len && !cf.alac) {
         m->delay = smpb_delay;
         m->end = (i64)(smpb_delay + smpb_len);
     }
-    if (m->end > (i64)total)
+    if (m->end > (i64)total || (cf.alac && m->end < 0))
         m->end = (i64)total;
     i64 len = (m->end >= 0 ? m->end : (i64)total) - m->delay;
     d->info.total_frames = len > 0 ? (u64)len : 0;
-    if (d->info.total_frames) {
-        u64 bytes = 0;
-        if (m->sizes)
-            for (u32 i = 0; i < m->nsamples; i++)
-                bytes += m->sizes[i];
-        else
-            bytes = (u64)m->const_size * m->nsamples;
-        d->bitrate_kbps = (u32)(bytes * 8 * (u64)cfg.rate / d->info.total_frames / 1000);
-    }
+    set_bitrate(d, m);
     (void)media_len;
     mp4_goto(m, 0);
     m->gpos = 0;
@@ -637,9 +722,9 @@ static int adts_open(cz_decoder_t *d)
         m4a_close(d);
         return first < 0 ? -CZ_EINVAL : -CZ_ENOSYS;
     }
-    czc_aac_cfg_t cfg = { .aot = 2, .sf_index = a.sf_index, .rate = czc_aac_rate(a.sf_index),
-                          .channel_config = a.chcfg, .channels = a.chcfg ? (a.chcfg == 7 ? 8 : a.chcfg) : 2 };
-    int r = start(d, m, &cfg);
+    cfg_t cf = { .aac = { .aot = 2, .sf_index = a.sf_index, .rate = czc_aac_rate(a.sf_index),
+                          .channel_config = a.chcfg, .channels = a.chcfg ? (a.chcfg == 7 ? 8 : a.chcfg) : 2 } };
+    int r = start(d, m, &cf);
     if (r < 0) {
         m4a_close(d);
         return r;
@@ -656,11 +741,136 @@ static int adts_open(cz_decoder_t *d)
     if (m->avg_frame) {
         u64 frames = (u64)(czc_size(&d->io) - first) / m->avg_frame;
         d->info.total_frames = frames * CZC_AAC_FRAME;
-        d->bitrate_kbps = (u32)((u64)m->avg_frame * 8 * (u64)cfg.rate / CZC_AAC_FRAME / 1000);
+        d->bitrate_kbps = (u32)((u64)m->avg_frame * 8 * (u64)cf.aac.rate / CZC_AAC_FRAME / 1000);
     }
     m->aoff = first;
     m->end = -1;
     return 0;
+}
+
+/* ---- CAF -------------------------------------------------------------------------- */
+static u64 be64(const u8 *p) { return (u64)czc_be32(p) << 32 | czc_be32(p + 4); }
+
+/* the packet table: 24 bytes, then one 7-bit coded size per packet */
+static int caf_packets(const u8 *t, i64 len, m4a_t *m)
+{
+    u64 n = be64(t);
+    m->dur = be64(t + 8);                      /* valid frames, without priming and remainder */
+    m->delay = czc_be32(t + 16);
+    if (!n || n > MAX_SAMPLES || m->delay > 1u << 20 || m->dur > 1ull << 40)
+        return -CZ_EINVAL;
+    m->sizes = malloc(4 * (size_t)n);
+    if (!m->sizes)
+        return -CZ_ENOMEM;
+    i64 at = 24;
+    for (u64 i = 0; i < n; i++) {
+        u32 v = 0;
+        u8 c;
+        do {
+            if (at >= len)
+                return -CZ_EINVAL;
+            c = t[at++];
+            v = v << 7 | (c & 0x7F);
+        } while (c & 0x80);
+        m->sizes[i] = v;
+    }
+    m->nsamples = (u32)n;
+    return 0;
+}
+
+static void caf_info(cz_decoder_info_t *info, const char *p, i64 len)
+{
+    const char *end = p + len;
+    p += 4;                                    /* count; then "key\0value\0" pairs */
+    while (p < end) {
+        size_t kl = strnlen(p, (size_t)(end - p));
+        const char *v = p + kl + 1;
+        if (v >= end)
+            break;
+        size_t vl = strnlen(v, (size_t)(end - v));
+        if (!strncmp(p, "title", kl + 1))
+            czc_set_text(info->title, sizeof(info->title), v, vl);
+        else if (!strncmp(p, "artist", kl + 1))
+            czc_set_text(info->artist, sizeof(info->artist), v, vl);
+        else if (!strncmp(p, "album", kl + 1))
+            czc_set_text(info->album, sizeof(info->album), v, vl);
+        p = v + vl + 1;
+    }
+}
+
+static int caf_parse(cz_decoder_t *d, m4a_t *m)
+{
+    czc_io_t *io = &d->io;
+    const i64 size = czc_size(io);
+    i64 data = -1;
+    bool alac = false;
+    cfg_t cf = { .alac = true };
+    int cookie = -CZ_EINVAL;
+    u8 h[32];
+    for (i64 at = 8; at + 12 <= size;) {
+        if (czc_seek(io, at) < 0 || czc_read(io, h, 12) != 12)
+            break;
+        i64 len = (i64)be64(h + 4), off = at + 12;
+        u32 type = czc_be32(h);
+        if (type == FOURCC('d', 'a', 't', 'a')) {
+            data = off + 4;                    /* after the edit count */
+            if (len == -1)
+                break;                         /* up to the end of the file */
+        }
+        if (len < 0 || len > size - off)
+            len = size - off;                  /* cut short: play what is there */
+        box_t b = { type, off, off + len };
+        if (type == FOURCC('d', 'e', 's', 'c') && len >= 32 && czc_read(io, h, 32) == 32) {
+            alac = czc_be32(h + 8) == FOURCC('a', 'l', 'a', 'c');
+            if (!alac)
+                return -CZ_ENOSYS;
+        } else if (type == FOURCC('k', 'u', 'k', 'i') || type == FOURCC('p', 'a', 'k', 't') ||
+                   type == FOURCC('i', 'n', 'f', 'o')) {
+            u8 *p = read_payload(io, &b, type == FOURCC('p', 'a', 'k', 't') ? 32 << 20 : 65536);
+            int r = 0;
+            if (p && type == FOURCC('k', 'u', 'k', 'i'))
+                cookie = czc_alac_parse_cookie(p, (int)len, &cf.al);
+            else if (p && type == FOURCC('p', 'a', 'k', 't') && len >= 24 && !m->sizes)
+                r = caf_packets(p, len, m);
+            else if (p && type == FOURCC('i', 'n', 'f', 'o') && len > 4)
+                caf_info(&d->info, (const char *)p, len);
+            free(p);
+            if (r < 0)
+                return r;
+        }
+        at = off + len;
+    }
+    if (!alac || cookie < 0 || !m->nsamples || data < 0)
+        return cookie == -CZ_ENOSYS ? cookie : -CZ_EINVAL;
+    m->chunk_off = malloc(8);
+    m->stsc = malloc(sizeof(stsc_t));
+    if (!m->chunk_off || !m->stsc)
+        return -CZ_ENOMEM;
+    m->nchunks = m->nstsc = 1;
+    m->chunk_off[0] = (u64)data;
+    m->stsc[0] = (stsc_t){ 0, m->nsamples };
+    int r = start(d, m, &cf);
+    if (r < 0)
+        return r;
+    i64 total = (i64)m->nsamples * m->flen;
+    m->end = m->dur ? CZ_MIN(total, (i64)(m->delay + m->dur)) : total;
+    d->info.total_frames = m->end > m->delay ? (u64)(m->end - m->delay) : 0;
+    set_bitrate(d, m);
+    mp4_goto(m, 0);
+    m->discard_to = m->delay;
+    return 0;
+}
+
+static int caf_open(cz_decoder_t *d)
+{
+    m4a_t *m = calloc(1, sizeof(*m));
+    if (!m)
+        return -CZ_ENOMEM;
+    d->st = m;
+    int r = caf_parse(d, m);
+    if (r < 0)
+        m4a_close(d);
+    return r;
 }
 
 static int m4a_read(cz_decoder_t *d, i16 *out, int max_frames)
@@ -674,11 +884,18 @@ static int m4a_read(cz_decoder_t *d, i16 *out, int max_frames)
                 break;
             if (n < 0 && n != -CZ_EIO)
                 return got ? got : n;
-            if (n > 0)
+            m->pcm_len = (int)m->flen;
+            if (m->alac && n > 0) {
+                n = czc_alac_decode(m->alac, m->frame, n, m->pcm);
+                if (n > 0 && m->sample >= m->nsamples)
+                    m->pcm_len = n;                            /* the last packet */
+                else if (n > 0 && n < m->pcm_len)              /* a short one before the end: keep the time */
+                    memset(m->pcm + n * och, 0, (size_t)(m->pcm_len - n) * (size_t)och * sizeof(i16));
+            } else if (n > 0) {
                 czc_aac_decode(m->aac, m->frame, n, m->pcm);   /* a damaged frame: silence */
-            else
-                memset(m->pcm, 0, CZC_AAC_FRAME * (size_t)och * sizeof(i16));
-            m->pcm_len = CZC_AAC_FRAME;
+            }
+            if (n <= 0)
+                memset(m->pcm, 0, (size_t)m->pcm_len * (size_t)och * sizeof(i16));
             m->pcm_pos = 0;
             czc_maybe_yield();
         }
@@ -711,9 +928,10 @@ static int m4a_seek(cz_decoder_t *d, u64 frame)
 {
     m4a_t *m = d->st;
     i64 target = (i64)frame + m->delay;
-    i64 f = target / CZC_AAC_FRAME;
-    i64 from = f > 0 ? f - 1 : 0;              /* one frame of pre-roll for the overlap */
-    czc_aac_reset(m->aac);
+    i64 f = target / m->flen;
+    i64 from = f > 0 && m->aac ? f - 1 : f;    /* AAC: one frame of pre-roll for the overlap */
+    if (m->aac)
+        czc_aac_reset(m->aac);
     m->pcm_len = m->pcm_pos = 0;
     if (m->adts) {
         if (!m->avg_frame)
@@ -729,7 +947,7 @@ static int m4a_seek(cz_decoder_t *d, u64 frame)
             from = m->nsamples;
         mp4_goto(m, (u32)from);
     }
-    m->gpos = from * CZC_AAC_FRAME;
+    m->gpos = from * m->flen;
     m->discard_to = target;
     return 0;
 }
@@ -745,6 +963,14 @@ const czc_codec_t czc_codec_m4a = {
 const czc_codec_t czc_codec_adts = {
     .name = "aac",
     .open = adts_open,
+    .read = m4a_read,
+    .seek = m4a_seek,
+    .close = m4a_close,
+};
+
+const czc_codec_t czc_codec_caf = {
+    .name = "alac",
+    .open = caf_open,
     .read = m4a_read,
     .seek = m4a_seek,
     .close = m4a_close,

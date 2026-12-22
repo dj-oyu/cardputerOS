@@ -1,268 +1,233 @@
 /* Files: text viewer (word wrap, two font sizes) and hex viewer.
  * Keys: Up/Down line, Left/Right/PgUp/PgDn/Space page, Home/End,
- * S (or Z, = and -) font size, H text/hex, Esc/Backspace/Q close.  Without
- * Fn, Z is Left (page up) when the arrow shortcut is on (cz/ui.h): S is the
- * font size key that always works.
+ * G go to a line, an offset or a percentage, S (or Z, = and -) font size,
+ * H text/hex, Esc/Backspace/Q close.  Without Fn, Z is Left (page up) when the
+ * arrow shortcut is on (cz/ui.h): S is the font size key that always works.
  *
- * Files of any size: the viewer keeps the file open and reads a 128 KiB
- * window around what is on the screen.  Text is wrapped as it scrolls into
- * view; the index keeps the file offset of every 32nd display line (8 bytes
- * per 32 lines), so a page is drawn by wrapping forward from the nearest
- * one.  End wraps the whole file first, with a progress box (Esc stops it). */
+ * Files of any size: pager.c reads a 128 KiB window around the screen, and the
+ * place in the file is a byte offset, so End is as quick as Home.  Line numbers
+ * need the newlines counted from the start: done at once for small files, else
+ * by "go to line" (with a progress box, Esc stops it).
+ *
+ * The file is open only while something is read.  A page that is just being
+ * looked at does not keep the card from being ejected, nor a program from
+ * writing the file; a change is noticed at the next read.                    */
 #include <cz/kernel.h>
 #include <cz/ui.h>
 #include <cz/gfx.h>
 #include <cz/vfs.h>
+#include <cz/fs_sd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
 #include "appkit.h"
+#include "pager.h"
 #include "files.h"
 
-#define WIN_SIZE  (128 * 1024)    /* > AK_WRAP_MAX_LINE: a line always fits */
-#define CP_EVERY  32              /* display lines per index entry */
 #define HDR_H     13
 #define TEXT_Y    (CZ_UI_APP_Y + HDR_H + 2)
 #define TEXT_H    (CZ_LCD_HEIGHT - TEXT_Y)
 #define HEX_BPL   8
+#define COUNT_NOW (1024 * 1024)   /* newlines counted without being asked, per page */
 
 static struct {
-    cz_file_t *f;
-    u64   size;
-    int   err;                    /* first read error, shown in the header */
-    u8   *win;                    /* file bytes [win_off, win_off + win_len) */
-    u64   win_off;
-    size_t win_len;
-    bool  hex, big;
-    int   cols, rows, line_h;
-    const cz_font_t *font;
-    /* text index */
-    u64  *cp;                     /* cp[k] = offset of display line k * CP_EVERY */
-    int   cp_cap;
-    int   nlines;                 /* display lines wrapped so far */
-    u64   scan_off;               /* where wrapping goes on */
-    bool  scan_done;
-    int   top;
+    pager_t pg;
+    char  path[512];
     char  name[64];
+    cz_file_t *f;                 /* open while something is read */
+    i64   mtime;                  /* the file as it was first read */
+    u64   fsize;
+    u32   gen;                    /* the SD card it was on */
+    bool  changed;                /* found out while opening it again */
+    bool  hex, big;
+    int   rows, line_h;
+    const cz_font_t *font;
+    u64   top;                    /* offset of the first line shown */
 } v;
 
 static const cz_theme_t *T(void) { return cz_theme(); }
 
-/* ---- reading -------------------------------------------------------------------- */
-static void win_load(u64 off)
+/* ---- the file --------------------------------------------------------------------- */
+static void file_close(void)
 {
-    v.win_off = off;
-    v.win_len = 0;
-    if (off >= v.size)
-        return;
-    size_t want = (size_t)CZ_MIN((u64)WIN_SIZE, v.size - off);
-    if (cz_seek(v.f, (i64)off, CZ_SEEK_SET) == (i64)off) {
-        while (v.win_len < want) {
-            ssize_t n = cz_read(v.f, v.win + v.win_len, want - v.win_len);
-            if (n <= 0) {
-                if (n < 0 && !v.err)
-                    v.err = (int)n;
-                break;
-            }
-            v.win_len += (size_t)n;
-        }
-    } else if (!v.err) {
-        v.err = -CZ_EIO;
-    }
-    if (v.win_len < want)             /* a read error or a file that shrank: it ends here */
-        v.size = off + v.win_len;
+    if (v.f)
+        cz_close(v.f);
+    v.f = NULL;
 }
 
-/* Make [off, off + n) readable (as far as the file goes); returns a pointer
- * to off.  Going backwards, the window starts a quarter before off, so a
- * page up does not read again for every line. */
-static const u8 *win_at(u64 off, size_t n, size_t *avail)
+static int file_open(void)
 {
-    u64 end = CZ_MIN(off + n, v.size);
-    if (off < v.win_off || end > v.win_off + v.win_len) {
-        u64 start = off;
-        if (off < v.win_off && off + WIN_SIZE / 4 > v.win_off)
-            start = off > WIN_SIZE / 4 ? off - WIN_SIZE / 4 : 0;
-        win_load(start);
-        if (off < v.win_off || CZ_MIN(off + n, v.size) > v.win_off + v.win_len)
-            win_load(off);
+    if (v.f)
+        return 0;
+    int r = cz_open(v.path, CZ_O_RDONLY, &v.f);
+    if (r < 0) {
+        v.f = NULL;
+        return r;
     }
-    if (off < v.win_off || off > v.win_off + v.win_len) {
-        *avail = 0;
-        return v.win;
+    cz_stat_t st;
+    memset(&st, 0, sizeof st);
+    cz_stat(v.path, &st);
+    i64 sz = cz_fsize(v.f);
+    u64 size = sz > 0 ? (u64)sz : 0;
+    if (size != v.fsize || st.mtime != v.mtime || cz_sd_media_gen() != v.gen) {
+        v.fsize = size;
+        v.mtime = st.mtime;
+        v.gen = cz_sd_media_gen();
+        v.changed = true;
     }
-    *avail = (size_t)(v.win_off + v.win_len - off);
-    return v.win + (off - v.win_off);
+    return 0;
 }
 
-/* Wrap the display line that starts at off. */
-static void wrap_at(u64 off, u64 *end, u64 *next)
+static int char_width(pager_t *p, const char *ch, size_t n)
 {
-    for (int pass = 0; pass < 2; pass++) {
-        if (pass || off < v.win_off || off > v.win_off + v.win_len)
-            win_load(off);
-        size_t e, nx;
-        bool eof = v.win_off + v.win_len >= v.size;
-        if (ak_wrap_one((const char *)v.win, v.win_len, (size_t)(off - v.win_off), eof, v.cols, &e, &nx)) {
-            *end = v.win_off + e;
-            *next = v.win_off + nx;
-            return;
-        }
-    }
-    *end = *next = v.size;            /* not reached: a fresh window always holds a line */
+    (void)p;
+    return cz_gfx_text_width_n(ch, n, v.font);
 }
 
-/* ---- text index ----------------------------------------------------------------- */
-static void index_reset(void)
+static ssize_t file_read(pager_t *p, u64 off, void *buf, size_t n)
 {
-    free(v.cp);
-    v.cp = NULL;
-    v.cp_cap = 0;
-    v.nlines = 0;
-    v.scan_off = 0;
-    v.scan_done = false;
+    (void)p;
+    int r = file_open();
+    if (r < 0)
+        return r;
+    if (v.changed)
+        return -CZ_EAGAIN;            /* what is in memory is out of date: settle() */
+    i64 at = cz_seek(v.f, (i64)off, CZ_SEEK_SET);
+    if (at != (i64)off)
+        return at < 0 ? (ssize_t)at : -CZ_EIO;
+    return cz_read(v.f, buf, n);
 }
 
-/* Wrap up to `budget` more lines.  false: out of memory (the index stops). */
-static bool index_step(int budget)
+/* After a change found while reading: start again with the new contents, at the
+ * same place.  Returns true if so. */
+static bool settle(void)
 {
-    while (!v.scan_done && budget-- > 0) {
-        if (v.nlines % CP_EVERY == 0) {
-            int k = v.nlines / CP_EVERY;
-            if (k >= v.cp_cap) {
-                int cap = v.cp_cap ? v.cp_cap * 2 : 256;
-                u64 *n = realloc(v.cp, sizeof *n * (size_t)cap);
-                if (!n) {
-                    v.scan_done = true;
-                    return false;
-                }
-                v.cp = n;
-                v.cp_cap = cap;
-            }
-            v.cp[k] = v.scan_off;
-        }
-        u64 end, next;
-        wrap_at(v.scan_off, &end, &next);
-        v.nlines++;
-        v.scan_off = next;
-        if (next >= v.size)
-            v.scan_done = true;       /* a trailing newline does not start another line */
-    }
+    if (!v.changed)
+        return false;
+    v.changed = false;
+    pg_reset(&v.pg, v.fsize);
+    v.top = v.hex ? CZ_MIN(v.top, v.fsize ? (v.fsize - 1) / HEX_BPL * HEX_BPL : 0) : pg_sync(&v.pg, v.top);
     return true;
 }
 
-/* Index at least up to display line li (fewer if the file ends before). */
-static void index_until(int li)
+/* ---- moving ------------------------------------------------------------------------- */
+static u64 last_top(void)
 {
-    while (!v.scan_done && v.nlines <= li) {
-        index_step(CZ_MIN(li + 1 - v.nlines, 2048));
-        cz_yield();
-    }
+    if (!v.hex)
+        return pg_back(&v.pg, v.pg.size, v.rows);
+    u64 lines = (v.pg.size + HEX_BPL - 1) / HEX_BPL;
+    return lines > (u64)v.rows ? (lines - (u64)v.rows) * HEX_BPL : 0;
 }
 
-/* File offset of display line li (li < nlines). */
-static u64 line_off(int li)
+static bool at_end(u64 top)
 {
-    u64 o = v.cp[li / CP_EVERY];
-    for (int k = li - li % CP_EVERY; k < li; k++) {
-        u64 end, next;
-        wrap_at(o, &end, &next);
-        o = next;
-    }
-    return o;
+    return v.hex ? top + (u64)v.rows * HEX_BPL >= v.pg.size : pg_forward(&v.pg, top, v.rows) >= v.pg.size;
 }
 
-/* The display line that holds byte off. */
-static int line_of(u64 off)
+static void move(int lines)
 {
-    while (!v.scan_done && v.scan_off <= off) {
-        index_step(2048);
-        cz_yield();
+    u64 to;
+    if (lines < 0) {
+        u64 d = (u64)-lines * HEX_BPL;
+        to = !v.hex ? pg_back(&v.pg, v.top, -lines) : v.top > d ? v.top - d : 0;
+    } else {
+        if (at_end(v.top))
+            return;
+        to = v.hex ? v.top + (u64)lines * HEX_BPL : pg_forward(&v.pg, v.top, lines);
+        if (at_end(to))
+            to = CZ_MAX(v.top, last_top());
     }
-    if (!v.nlines)
-        return 0;
-    int lo = 0, hi = (v.nlines - 1) / CP_EVERY;
-    while (lo < hi) {                 /* last index entry at or before off */
-        int mid = (lo + hi + 1) / 2;
-        if (v.cp[mid] <= off)
-            lo = mid;
-        else
-            hi = mid - 1;
-    }
-    int li = lo * CP_EVERY;
-    u64 o = v.cp[lo];
-    while (li + 1 < v.nlines) {
-        u64 end, next;
-        wrap_at(o, &end, &next);
-        if (next > off || next == o)
-            break;
-        o = next;
-        li++;
-    }
-    return li;
+    if (!v.pg.err)                    /* else stay where something can be shown */
+        v.top = to;
 }
 
-/* Wrap the whole file (End).  A box shows how far; Esc stops.  false: stopped. */
-static bool index_all(void)
+/* Show the line that holds byte off, but no empty space after the end. */
+static void go_to(u64 off)
 {
-    if (v.scan_done)
-        return true;
+    u64 to = v.hex ? CZ_MIN(off, v.pg.size) / HEX_BPL * HEX_BPL : pg_sync(&v.pg, off);
+    if (at_end(to))
+        to = last_top();
+    if (!v.pg.err)
+        v.top = to;
+}
+
+/* Count lines until line n is found or the file ends.  false: stopped. */
+static bool count_to(u64 n, u64 *off, int *res)
+{
     u64 t0 = cz_time_ms(), shown = 0;
     int frame = 0;
-    while (!v.scan_done) {
-        index_step(4096);
+    while ((*res = pg_line_start(&v.pg, n, off)) == 0) {
+        if (!pg_scan(&v.pg, 256 * 1024) && !pg_scanned(&v.pg))
+            return false;             /* a read error */
         u64 now = cz_time_ms();
         if (now - t0 > 300 && now - shown > 100) {
-            int pct = v.size ? (int)(v.scan_off * 100 / v.size) : 100;
-            ak_busy("Viewer", "Wrapping the text (Esc stops)", pct, frame++);
-            cz_gfx_present();
+            ak_busy("Viewer", "Counting lines (Esc stops)", (int)(v.pg.scan_off * 100 / v.pg.size), frame++);
             shown = now;
         }
         cz_ui_event_t ev;
-        if (cz_ui_get_event(&ev, 0) > 0) {
-            if (ev.type == CZ_UI_EV_QUIT)
+        while (cz_ui_get_event(&ev, 0) > 0)
+            if (ev.type == CZ_UI_EV_QUIT || (ak_key_down(&ev) && ak_key_is_back(&ev.key)))
                 return false;
-            if (ak_key_down(&ev) && ak_key_is_back(&ev.key))
-                return false;
-        }
         cz_yield();
     }
     return true;
 }
 
-/* ---- layout and drawing ----------------------------------------------------------- */
-static int hex_lines(void) { return (int)CZ_CLAMP((v.size + HEX_BPL - 1) / HEX_BPL, 1, 0x7fffffffu); }
-
-/* Offset of the top line, kept across layout changes. */
-static u64 top_off(void)
+static void ask_go_to(void)
 {
-    if (v.hex)
-        return (u64)v.top * HEX_BPL;
-    return v.top < v.nlines ? line_off(v.top) : 0;
-}
-
-static void layout(u64 keep_off)
-{
-    v.font = v.big && !v.hex ? &cz_font_8x16 : &cz_font_6x8;
-    v.line_h = v.font->height + (v.big ? 0 : 1);
-    v.rows = TEXT_H / v.line_h;
-    v.cols = (CZ_LCD_WIDTH - 8) / v.font->width;
-    if (v.hex) {
-        v.top = (int)(keep_off / HEX_BPL);
+    char in[24] = "", *e;
+    if (ak_input("Go to", v.hex ? "Offset (hex), or percent: 50%" : "Line number, or percent: 50%", in, sizeof in,
+                 false) <= 0)
+        return;
+    u64 n = strtoull(in, &e, strchr(in, '%') || !v.hex ? 10 : 16);
+    while (*e == ' ')
+        e++;
+    if (e == in || (*e && strcmp(e, "%"))) {
+        ak_toast(v.hex ? "Not an offset" : "Not a number");
         return;
     }
-    index_reset();
-    index_until(v.rows);
-    v.top = keep_off ? line_of(keep_off) : 0;
+    if (*e) {
+        n = CZ_MIN(n, 100);
+        go_to(v.pg.size / 100 * n + v.pg.size % 100 * n / 100);
+    } else if (v.hex) {
+        if (n >= v.pg.size)
+            ak_toast("The file ends before that");
+        go_to(n);
+    } else {
+        u64 off = 0;
+        int r = 0;
+        if (!count_to(n, &off, &r))
+            return;
+        if (r < 0) {
+            char m[48];
+            snprintf(m, sizeof m, "The file has %llu line%s", (unsigned long long)pg_lines(&v.pg),
+                     pg_lines(&v.pg) == 1 ? "" : "s");
+            ak_toast(m);
+            off = v.pg.size;
+        }
+        go_to(off);
+    }
 }
 
-/* Last top line; while the text is not wrapped to its end, the next page. */
-static int max_top(void)
+/* ---- layout and drawing ----------------------------------------------------------- */
+static void layout(void)
 {
-    if (v.hex)
-        return CZ_MAX(0, hex_lines() - v.rows);
-    index_until(v.top + 2 * v.rows);
-    return CZ_MAX(0, v.nlines - v.rows);
+    v.font = v.big && !v.hex ? &cz_font_8x16 : &cz_font_6x8;
+    v.line_h = v.font->height + (v.big && !v.hex ? 0 : 1);
+    v.rows = TEXT_H / v.line_h;
+    v.pg.cols = CZ_LCD_WIDTH - 8;
+    v.pg.adv = v.font->width;
+    v.pg.width = char_width;
+    go_to(v.top);
+}
+
+static const char *err_text(int err)
+{
+    switch (err) {
+    case -CZ_ENOENT: return "the file is gone";
+    case -CZ_ENODEV: return "the card was removed";
+    default: return "read error";
+    }
 }
 
 static void draw_header(void)
@@ -270,27 +235,35 @@ static void draw_header(void)
     const cz_theme_t *t = T();
     cz_color_t panel = ak_blend(t->fg, t->bg, 22);
     cz_gfx_fill_rect(0, CZ_UI_APP_Y, CZ_LCD_WIDTH, HDR_H, panel);
-    char pos[48];
-    u64 off = top_off();
-    int pct = v.size ? (int)((v.top >= max_top() ? v.size : off) * 100 / v.size) : 100;
-    if (v.err)
-        snprintf(pos, sizeof pos, "read error %d", v.err);
+    char pos[64];
+    int pct = at_end(v.top) ? 100 : (int)((v.top * 100 + 50) / v.pg.size);
+    u64 line = 0;
+    if (!v.hex && !v.pg.err) {
+        /* the number, if few bytes are left to count for it */
+        if (!pg_scanned(&v.pg) && v.pg.scan_off < v.top + COUNT_NOW && v.top <= v.pg.scan_off + COUNT_NOW)
+            pg_scan(&v.pg, COUNT_NOW);
+        line = pg_line(&v.pg, v.top);
+    }
+    if (v.pg.err)
+        snprintf(pos, sizeof pos, "%s", err_text(v.pg.err));
     else if (v.hex)
-        snprintf(pos, sizeof pos, "HEX  %08llx  %d%%", (unsigned long long)off, pct);
-    else if (v.scan_done)
-        snprintf(pos, sizeof pos, "%d/%d  %d%%", v.top + 1, v.nlines, pct);
+        snprintf(pos, sizeof pos, "HEX  %08llx  %d%%", (unsigned long long)v.top, pct);
+    else if (line && pg_scanned(&v.pg))
+        snprintf(pos, sizeof pos, "line %llu/%llu  %d%%", (unsigned long long)CZ_MIN(line, pg_lines(&v.pg)),
+                 (unsigned long long)pg_lines(&v.pg), pct);
+    else if (line)
+        snprintf(pos, sizeof pos, "line %llu  %d%%", (unsigned long long)line, pct);
     else
-        snprintf(pos, sizeof pos, "%d  %d%%", v.top + 1, pct);
-    int px = ak_text_right(CZ_LCD_WIDTH - 5, CZ_UI_APP_Y + 3, pos, &cz_font_6x8, v.err ? t->warn : t->dim, panel);
+        snprintf(pos, sizeof pos, "%d%%", pct);
+    int px = ak_text_right(CZ_LCD_WIDTH - 5, CZ_UI_APP_Y + 3, pos, &cz_font_6x8, v.pg.err ? t->warn : t->dim, panel);
     ak_text_fit(5, CZ_UI_APP_Y + 3, v.name, px - 14, &cz_font_6x8, t->fg, panel);
 }
 
-static void draw_hex_line(int li, int y, char *line, size_t lsz)
+static void draw_hex_line(u64 off, int y, char *line, size_t lsz)
 {
     const cz_theme_t *t = T();
-    u64 off = (u64)li * HEX_BPL;
     size_t avail;
-    const u8 *p = win_at(off, HEX_BPL, &avail);
+    const u8 *p = pg_at(&v.pg, off, HEX_BPL, &avail);
     int o = snprintf(line, lsz, off >= 0x1000000 ? "%08llx " : "%06llx ", (unsigned long long)off);
     char asc[HEX_BPL + 1];
     for (int i = 0; i < HEX_BPL; i++) {
@@ -313,20 +286,16 @@ static void draw_text(void)
     const cz_theme_t *t = T();
     cz_gfx_fill_rect(0, CZ_UI_APP_Y + HDR_H, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - CZ_UI_APP_Y - HDR_H, t->bg);
     char line[256];
-    if (v.hex) {
-        for (int r = 0; r < v.rows && v.top + r < hex_lines(); r++)
-            draw_hex_line(v.top + r, TEXT_Y + r * v.line_h, line, sizeof line);
-        return;
-    }
-    index_until(v.top + v.rows);
-    if (v.top >= v.nlines)
-        return;
-    u64 o = line_off(v.top);
-    for (int r = 0; r < v.rows && v.top + r < v.nlines; r++) {
-        u64 end, next;
-        wrap_at(o, &end, &next);
+    u64 o = v.top;
+    for (int r = 0; r < v.rows && o < v.pg.size; r++) {
+        if (v.hex) {
+            draw_hex_line(o, TEXT_Y + r * v.line_h, line, sizeof line);
+            o += HEX_BPL;
+            continue;
+        }
+        u64 end, next = pg_next(&v.pg, o, &end);
         size_t avail;
-        const char *s = (const char *)win_at(o, (size_t)(end - o), &avail);
+        const char *s = (const char *)pg_at(&v.pg, o, (size_t)(end - o), &avail);
         int n = (int)CZ_MIN((u64)avail, end - o);
         o = next;
         /* expand tabs, hide control characters */
@@ -356,32 +325,32 @@ static void draw_text(void)
 
 static void draw(void)
 {
-    draw_text();
-    draw_header();
+    for (int i = 0; i < 3; i++) {     /* again if the file changed meanwhile */
+        draw_text();
+        draw_header();
+        if (!settle())
+            break;
+    }
     cz_gfx_present();
+    file_close();
 }
 
 static void cleanup(void)
 {
-    if (v.f)
-        cz_close(v.f);
-    free(v.win);
-    free(v.cp);
+    file_close();
+    pg_free(&v.pg);
     memset(&v, 0, sizeof v);
 }
 
 bool fv_view(const char *path, bool force_hex)
 {
     memset(&v, 0, sizeof v);
+    snprintf(v.path, sizeof v.path, "%s", path);
     ak_fit(v.name, sizeof v.name, ak_basename(path), 60);
-    int r = cz_open(path, CZ_O_RDONLY, &v.f);
-    if (r >= 0) {
-        i64 sz = cz_fsize(v.f);
-        v.size = sz > 0 ? (u64)sz : 0;
-        v.win = malloc(WIN_SIZE);
-        if (!v.win)
-            r = -CZ_ENOMEM;
-    }
+    v.pg.read = file_read;
+    int r = file_open();
+    if (r >= 0)
+        r = pg_init(&v.pg, v.fsize, 1);
     if (r < 0) {
         cleanup();
         char m[80];
@@ -389,10 +358,11 @@ bool fv_view(const char *path, bool force_hex)
         ak_message("Viewer", m);
         return !cz_ui_should_quit();
     }
+    v.changed = false;
     size_t avail;
-    const u8 *head = win_at(0, 4096, &avail);
-    v.hex = force_hex || !ak_is_text(head, avail);
-    layout(0);
+    const u8 *head = pg_at(&v.pg, 0, 4096, &avail);
+    v.hex = force_hex || !ak_is_text(head, CZ_MIN(avail, 4096));
+    layout();
     cz_ui_set_title(v.hex ? "Hex viewer" : "Text viewer");
     draw();
     bool keep = true;
@@ -410,38 +380,43 @@ bool fv_view(const char *path, bool force_hex)
         if (!ak_key_down(&ev))
             continue;
         const cz_key_event_t *k = &ev.key;
-        int old = v.top;
-        int page = v.rows - 1;
-        bool relayout = false;
+        bool press = k->action == CZ_KEY_PRESSED;
+        u64 old = v.top;
+        int page = v.rows - 1, old_err = v.pg.err;
+        bool redraw = false;
+        v.pg.err = 0;                 /* try again */
         switch (k->code) {
-        case CZ_KEY_UP: v.top--; break;
-        case CZ_KEY_DOWN: case CZ_KEY_ENTER: v.top++; break;
-        case CZ_KEY_LEFT: case CZ_KEY_PAGEUP: v.top -= page; break;
-        case CZ_KEY_RIGHT: case CZ_KEY_PAGEDOWN: case CZ_KEY_SPACE: v.top += page; break;
+        case CZ_KEY_UP: move(-1); break;
+        case CZ_KEY_DOWN: case CZ_KEY_ENTER: move(1); break;
+        case CZ_KEY_LEFT: case CZ_KEY_PAGEUP: move(-page); break;
+        case CZ_KEY_RIGHT: case CZ_KEY_PAGEDOWN: case CZ_KEY_SPACE: move(page); break;
         case CZ_KEY_HOME: v.top = 0; break;
         case CZ_KEY_END:
-            if (k->action == CZ_KEY_PRESSED && (v.hex || index_all()))
-                v.top = max_top();
-            relayout = true;              /* the progress box covered the page */
+            if (press)
+                go_to(v.pg.size);
+            break;
+        case CZ_KEY_G:
+            if (press) {
+                ask_go_to();
+                redraw = true;
+            }
             break;
         case CZ_KEY_ESC: case CZ_KEY_BACKSPACE: case CZ_KEY_Q:
-            if (k->action == CZ_KEY_PRESSED)
+            if (press)
                 goto done;
             break;
         case CZ_KEY_S: case CZ_KEY_Z: case CZ_KEY_EQUAL: case CZ_KEY_MINUS:
-            if (k->action == CZ_KEY_PRESSED && !v.hex) {
-                u64 at = top_off();         /* keep the same text position */
+            if (press && !v.hex) {
                 v.big = !v.big;
-                layout(at);
-                relayout = true;
+                layout();
+                redraw = true;
             }
             break;
         case CZ_KEY_H:
-            if (k->action == CZ_KEY_PRESSED) {
-                u64 at = top_off();
+            if (press) {
                 v.hex = !v.hex;
-                layout(at);
-                relayout = true;
+                layout();
+                redraw = true;
                 cz_ui_set_title(v.hex ? "Hex viewer" : "Text viewer");
             }
             break;
@@ -450,11 +425,10 @@ bool fv_view(const char *path, bool force_hex)
             keep = false;
             break;
         }
-        if (v.top > old)
-            index_until(v.top + v.rows);
-        v.top = CZ_CLAMP(v.top, 0, max_top());
-        if (v.top != old || relayout)
+        redraw |= settle();
+        if (v.top != old || v.pg.err != old_err || redraw)
             draw();
+        file_close();
     }
 done:
     cleanup();

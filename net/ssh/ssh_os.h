@@ -30,7 +30,7 @@ struct ssh_io {
     /* closes the stream and frees the ssh_io_t */
     void (*close)(ssh_io_t *io);
     void *ctx;
-    char peer[48];          /* "1.2.3.4:5678" for logs */
+    char peer[80];          /* "1.2.3.4:5678" or "[fe80::1%wlan0]:5678" for logs */
 };
 /* Connect to host:port. Returns 0 and a new io, or <0 (-CZ_E*). */
 int  ssh_os_tcp_connect(const char *host, u16 port, int timeout_ms, ssh_io_t **out);

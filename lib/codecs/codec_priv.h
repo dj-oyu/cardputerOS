@@ -65,6 +65,7 @@ extern const czc_codec_t czc_codec_ogg;
 extern const czc_codec_t czc_codec_opus;
 extern const czc_codec_t czc_codec_m4a;
 extern const czc_codec_t czc_codec_adts;
+extern const czc_codec_t czc_codec_caf;
 extern const bool czc_have_vorbis;
 
 /* ---- helpers ------------------------------------------------------------------ */

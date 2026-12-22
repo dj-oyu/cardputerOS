@@ -263,6 +263,7 @@ int cz_tls_ca_reload(void)
     cz_mutex_lock(&ca_lock);
     int r = load_locked();
     cz_mutex_unlock(&ca_lock);
+    http_pool_flush();                    /* kept connections were checked against the old ones */
     return r;
 }
 

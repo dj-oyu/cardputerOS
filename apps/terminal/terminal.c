@@ -2,7 +2,8 @@
  *
  * The shell (cz_shell_run) runs in its own thread on the terminal's tty;
  * this app thread turns UI key events into terminal input bytes.  HOME quits
- * (the tty is closed, the shell sees EOF); `exit` in the shell quits too.
+ * (the tty is closed, the shell sees EOF and ends its background jobs);
+ * `exit` in the shell quits too.  Copy and paste: gui/term/copy.c.
  * Settings: term.cursor_blink (0/1, default 0 = steady, saves battery),
  *           term.fullscreen (0/1, default 0: keep the status bar).        */
 #include <cz/kernel.h>
@@ -72,6 +73,7 @@ static void terminal_main(void *arg)
     }
     if (blink)
         cz_ui_set_tick(500);
+    cz_ui_set_pointer(true);
 
     for (;;) {
         cz_ui_event_t ev;
@@ -86,6 +88,10 @@ static void terminal_main(void *arg)
                 cz_term_input(s->term, out, n);
             break;
         }
+        case CZ_UI_EV_POINTER:
+            cz_term_pointer(s->term, ev.ptr.x, ev.ptr.y, ev.ptr.buttons, ev.ptr.pressed, ev.ptr.released,
+                            ev.ptr.clicks, ev.ptr.wheel);
+            break;
         case CZ_UI_EV_TICK:
             cz_term_blink_tick(s->term);
             break;
@@ -99,6 +105,7 @@ static void terminal_main(void *arg)
     }
 
     cz_ui_set_tick(0);
+    cz_ui_set_pointer(false);
     cz_term_set_active(s->term, false);   /* never draw over the next app */
     cz_term_tty_close(s->term);           /* shell reads EOF and returns */
     for (int i = 0; i < 50 && !s->shell_done; i++)

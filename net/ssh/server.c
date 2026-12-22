@@ -11,7 +11,7 @@ typedef struct srv {
     struct srv *next;
     const ssh_server_cfg_t *cfg;
     ssh_conn_t *c;
-    char peer[48];
+    char peer[80];
     char user[64];
 } srv_t;
 

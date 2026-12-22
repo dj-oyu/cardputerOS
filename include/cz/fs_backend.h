@@ -29,7 +29,17 @@ struct cz_fs_ops {
     int     (*unmount)(void *fs);
     int     (*label)(void *fs, char *buf, size_t len);  /* optional */
     const char *(*type)(void *fs);                      /* optional, default name */
+    /* Removable media (optional, both or none).  gone: the medium under fs was
+     * pulled out or exchanged.  detach: forget the medium without touching it;
+     * the open handles stay allocated until their close(), and unmount() runs
+     * after the last one. */
+    bool    (*gone)(void *fs);
+    void    (*detach)(void *fs);
 };
+
+/* Unmount although files are open: from now on they return -CZ_ENODEV, and
+ * nothing of them reaches the medium any more (-CZ_ENOSYS without detach). */
+int cz_umount_detach(const char *mountpoint);
 
 /* Attach a mounted backend instance at mountpoint ("/x" or "/x/y"). */
 int cz_mount_fs(const char *mountpoint, const cz_fs_ops_t *ops, void *fs, const char *source);

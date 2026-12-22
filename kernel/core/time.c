@@ -160,6 +160,23 @@ void cz_timer_stop(cz_timer_t *t)
     cz_irq_restore(f);
 }
 
+int cz__timers_purge(uintptr_t lo, uintptr_t hi)
+{
+    int n = 0;
+    cz_irqflags_t f = cz_irq_save();
+    cz_list_t *pos, *tmp;
+    cz_list_for_each_safe(pos, tmp, &timers) {
+        cz_timer_t *t = CZ_CONTAINER_OF(pos, cz_timer_t, node);
+        if ((uintptr_t)t->fn >= lo && (uintptr_t)t->fn < hi) {
+            cz_list_del(&t->node);
+            t->active = false;
+            n++;
+        }
+    }
+    cz_irq_restore(f);
+    return n;
+}
+
 u64 cz__timer_fired_count(void) { return timer_fired; }
 
 static void timer_thread(void *arg)

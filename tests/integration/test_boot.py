@@ -121,7 +121,7 @@ def panic_restart(ctx):
         run("panic reboot 2", r"restart in 2 s")
         m0 = run("panic test itest", r"KERNEL PANIC: panic test from the shell: itest")
         check(g.wait(r"restarting in 2 s", 5, start=m0, allow_fault=True), "no restart countdown")
-        check(g.wait(r"crash: previous boot .* in thread 'shell', restarted by itself", 20, start=m0, allow_fault=True),
+        check(g.wait(r"crash: previous boot .* in thread 'sh:panic', restarted by itself", 20, start=m0, allow_fault=True),
               "the next boot did not report the panic")
         check(g.wait(r"boot complete", 15, start=m0, allow_fault=True), "no second boot")
         g.wait_quiet(0.8, 6)

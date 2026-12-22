@@ -8,6 +8,8 @@
 #include <cz/kernel.h>
 #include <cz/services.h>
 #include <cz/board.h>
+#include <cz/clipboard.h>
+#include <cz/ui.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,13 +24,25 @@ void cz_waitq_init(cz_waitq_t *w) { cz_list_init(&w->waiters); }
 int  cz_waitq_wait(cz_waitq_t *w, int t) { return -CZ_ETIMEDOUT; }
 void cz_waitq_wake_all(cz_waitq_t *w) {}
 void cz_sleep_ms(u32 ms) {}
-u64  cz_time_ms(void) { return 0; }
+static u64 now_ms;
+u64  cz_time_ms(void) { return now_ms; }
 u64  cz_time_us(void) { return 0; }
 int  cz_waitq_wait_until(cz_waitq_t *w, u64 dl) { return -CZ_ETIMEDOUT; }
 cz_irqflags_t cz_irq_save(void) { return 0; }
 void cz_irq_restore(cz_irqflags_t f) {}
 void cz_log(int l, const char *tag, const char *fmt, ...) {}
 int  cz_setting_get_int(const char *k, int d) { return d; }
+/* ---- mock UI ------------------------------------------------------------------ */
+static char toast[64];
+static bool confirm_answer;
+static int  confirms;
+void cz_ui_toast(const char *m, int ms) { snprintf(toast, sizeof(toast), "%s", m); }
+bool cz_ui_confirm(const char *t, const char *m) { confirms++; return confirm_answer; }
+const cz_theme_t *cz_theme(void)
+{
+    static const cz_theme_t t = { .sel_bg = CZ_RGB(0x20, 0x50, 0xA0), .sel_fg = CZ_RGB(0xFF, 0xFF, 0xFF) };
+    return &t;
+}
 int  cz_pm_state(void) { return CZ_PM_ACTIVE; }
 
 /* ---- mock gfx (only what the terminal uses) --------------------------------- */
@@ -136,8 +150,177 @@ static const char demo[] =
     "{}[]<>|\\/~`'\";:,.?-_=+  gjpqy  Il1| O0o  rn m  ,;:.\r\n"
     "\x1b[1;32mpi@cz\x1b[0m:\x1b[1;34m~\x1b[0m$ \x1b[7m \x1b[0m";
 
+/* ---- copy mode with key and mouse events ------------------------------------------ */
+static int fails, checks;
+#define CHECK(cond) do { checks++; if (!(cond)) { fails++; \
+    printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+
+static int key(cz_term_t *t, u16 code, u32 ch, u8 mods)
+{
+    char out[8];
+    cz_key_event_t e = { .code = code, .ch = ch, .mods = mods, .action = CZ_KEY_PRESSED };
+    int n = cz_term_handle_key(t, &e, out);
+    e.action = CZ_KEY_RELEASED;
+    cz_term_handle_key(t, &e, out);
+    cz_term_render(t);
+    return n;
+}
+
+static bool clip_is(const char *want)
+{
+    char *s = cz_clipboard_dup(NULL);
+    bool ok = s && !strcmp(s, want);
+    if (!ok)
+        printf("  clipboard \"%s\", want \"%s\"\n", s ? s : "(empty)", want);
+    free(s);
+    return ok;
+}
+
+/* a press, a drag and a release at character cells of the 53x19 grid */
+static void mouse(cz_term_t *t, int c0, int r0, int c1, int r1, int clicks)
+{
+    int ox = (CZ_LCD_WIDTH - 53 * 6) / 2 + 3, oy = 12 + (158 - 19 * 8) / 2 + 4;
+    cz_term_pointer(t, ox + c0 * 6, oy + r0 * 8, CZ_PTR_LEFT, CZ_PTR_LEFT, 0, (u8)clicks, 0);
+    if (c0 != c1 || r0 != r1)
+        cz_term_pointer(t, ox + c1 * 6, oy + r1 * 8, CZ_PTR_LEFT, 0, 0, 0, 0);
+    cz_term_pointer(t, ox + c1 * 6, oy + r1 * 8, 0, 0, CZ_PTR_LEFT, 0, 0);
+    cz_term_render(t);
+}
+
+static int tty_get(cz_term_t *t, char *buf, size_t n)
+{
+    cz_tty_t *y = cz_term_tty(t);
+    int k, got = 0;
+    while (got < (int)n - 1 && (k = y->read(y, buf + got, CZ_MIN((size_t)7, n - 1 - got), 0)) > 0)
+        got += k;
+    buf[got] = 0;
+    return got;
+}
+
+static int copy_test(const char *path)
+{
+    static char buf[70000];
+    cz_term_t *t = cz_term_create(0, 12, 320, 158);
+    char l[80];
+    for (int i = 1; i <= 40; i++) {
+        snprintf(l, sizeof(l), "row %d /sd/file-%d.txt\r\n", i, i);
+        cz_term_feed(t, l, strlen(l));
+    }
+    cz_term_feed(t, "$ ", 2);
+    cz_term_render(t);
+    const u8 cs = CZ_MOD_CTRL | CZ_MOD_SHIFT;
+    /* F Z X C are arrows; nothing reaches the program */
+    CHECK(key(t, CZ_KEY_C, 'c', cs) == 0 && cz_term_copy_mode(t));
+    CHECK(key(t, CZ_KEY_F, 'f', 0) == 0 && key(t, CZ_KEY_HOME, 0, CZ_MOD_FN) == 0);
+    key(t, CZ_KEY_SPACE, ' ', 0);
+    key(t, CZ_KEY_C, 'c', 0);
+    key(t, CZ_KEY_RIGHT, 0, CZ_MOD_FN);
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("row") && !cz_term_copy_mode(t) && !strcmp(toast, "Copied 3 characters"));
+    CHECK(tty_get(t, buf, sizeof(buf)) == 0);
+    /* into the scrollback, words, then whole lines; output meanwhile does not move the text */
+    key(t, CZ_KEY_Y, 'y', CZ_MOD_FN);
+    for (int i = 0; i < 25; i++)
+        key(t, CZ_KEY_UP, 0, CZ_MOD_FN);
+    CHECK(cz_term_view_offset(t) > 0);
+    key(t, CZ_KEY_END, 0, CZ_MOD_FN);
+    key(t, CZ_KEY_W, 'w', 0);
+    cz_term_feed(t, "more\r\nmore\r\n", 12);
+    cz_term_render(t);
+    key(t, CZ_KEY_Y, 'y', 0);
+    CHECK(clip_is("/sd/file-16.txt") && cz_term_view_offset(t) == 0);
+    key(t, CZ_KEY_Y, 'y', CZ_MOD_FN);
+    cz_term_feed(t, "1\r\n2\r\n3\r\n", 9);
+    key(t, CZ_KEY_UP, 0, 0);
+    key(t, CZ_KEY_L, 'l', 0);
+    key(t, CZ_KEY_UP, 0, 0);
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("$ more\nmore"));
+    /* Esc: first the selection, then the mode */
+    key(t, CZ_KEY_C, 'c', cs);
+    key(t, CZ_KEY_SPACE, ' ', 0);
+    key(t, CZ_KEY_ESC, 0x1b, 0);
+    CHECK(cz_term_copy_mode(t));
+    key(t, CZ_KEY_ESC, 0x1b, 0);
+    CHECK(!cz_term_copy_mode(t));
+    CHECK(key(t, CZ_KEY_F, 'f', 0) == 1);                 /* a letter again */
+    key(t, CZ_KEY_C, 'c', cs);
+    key(t, CZ_KEY_A, 'a', 0);
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(cz_clipboard_len() > 800);
+
+    /* mouse: drag, double and triple click, both directions, past the grid */
+    cz_term_feed(t, "\x1b[2J\x1b[Hfirst line here\r\nsecond /tmp/x.c end\r\n", 43);
+    cz_term_render(t);
+    mouse(t, 6, 0, 9, 0, 1);
+    CHECK(clip_is("line"));
+    mouse(t, 5, 1, 6, 0, 1);
+    CHECK(clip_is("line here\nsecond"));
+    mouse(t, 9, 1, 9, 1, 2);
+    CHECK(clip_is("/tmp/x.c"));
+    now_ms += 100;
+    mouse(t, 9, 1, 9, 1, 1);
+    CHECK(clip_is("second /tmp/x.c end"));
+    now_ms += 1000;
+    mouse(t, 11, 0, 11, 0, 1);                            /* a plain click copies nothing */
+    CHECK(clip_is("second /tmp/x.c end"));
+    mouse(t, 0, 0, 60, 30, 1);
+    CHECK(clip_is("first line here\nsecond /tmp/x.c end"));
+    /* the wheel: history on the main screen, arrow keys on the alternate one */
+    cz_term_pointer(t, 50, 50, 0, 0, 0, 0, 2);
+    CHECK(cz_term_view_offset(t) == 6);
+    cz_term_pointer(t, 50, 50, 0, 0, 0, 0, -2);
+    CHECK(cz_term_view_offset(t) == 0 && tty_get(t, buf, sizeof(buf)) == 0);
+    cz_term_feed(t, "\x1b[?1049h", 8);
+    cz_term_pointer(t, 50, 50, 0, 0, 0, 0, 1);
+    CHECK(tty_get(t, buf, sizeof(buf)) == 9 && !strcmp(buf, "\x1b[A\x1b[A\x1b[A"));
+    cz_term_feed(t, "\x1b[?1049l", 8);
+
+    /* paste: a question for several lines unless the program asked for brackets */
+    cz_clipboard_set("one", 3);
+    key(t, CZ_KEY_V, 'v', CZ_MOD_FN);
+    CHECK(tty_get(t, buf, sizeof(buf)) == 3 && !strcmp(buf, "one") && !confirms);
+    cz_clipboard_set("a\nb\x1b[31m\n", 9);
+    key(t, CZ_KEY_V, 'v', cs);
+    CHECK(tty_get(t, buf, sizeof(buf)) == 0 && confirms == 1);
+    confirm_answer = true;
+    cz_term_pointer(t, 50, 50, CZ_PTR_MIDDLE, CZ_PTR_MIDDLE, 0, 1, 0);
+    CHECK(tty_get(t, buf, sizeof(buf)) == 8 && !strcmp(buf, "a\rb[31m\r") && confirms == 2);
+    cz_term_feed(t, "\x1b[?2004h", 8);
+    key(t, CZ_KEY_V, 'v', cs);
+    CHECK(tty_get(t, buf, sizeof(buf)) == 20 && !strcmp(buf, "\x1b[200~a\rb[31m\r\x1b[201~") && confirms == 2);
+    cz_term_feed(t, "\x1b[?2004l", 8);
+    /* longer than the input queue; typed keys come after it, Ctrl+C drops the rest */
+    char *big = malloc(60000);
+    memset(big, 'p', 60000);
+    cz_term_paste(t, big, 60000);
+    cz_term_input(t, "K", 1);
+    CHECK(tty_get(t, buf, sizeof(buf)) == 60001 && buf[59999] == 'p' && buf[60000] == 'K');
+    cz_term_paste(t, big, 60000);
+    cz_tty_t *y = cz_term_tty(t);
+    CHECK(y->read(y, buf, 100, 0) == 100);
+    cz_term_input(t, "\x03", 1);
+    CHECK(tty_get(t, buf, sizeof(buf)) == 1 && buf[0] == 3);
+    cz_term_paste(t, big, 60000);                         /* freed with the terminal */
+    free(big);
+
+    key(t, CZ_KEY_C, 'c', cs);                            /* for the picture */
+    key(t, CZ_KEY_UP, 0, 0);
+    key(t, CZ_KEY_W, 'w', 0);
+    CHECK(oob == 0);
+    FILE *f = fopen(path, "wb");
+    fwrite(fb, 1, sizeof(fb), f);
+    fclose(f);
+    cz_term_destroy(t);
+    cz_clipboard_set(NULL, 0);
+    printf("copy mode: %d checks, %d failures\n", checks, fails);
+    return fails != 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--copy"))
+        return copy_test(argv[2]);
     if (argc < 4) {
         fprintf(stderr, "usage: %s out.rgb565 fullscreen file...\n", argv[0]);
         return 2;

@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QA = os.path.join(ROOT, "build", "qa")
@@ -129,18 +130,22 @@ def host_tests():
     base = os.path.join(ROOT, "tests", "host")
     if not os.path.isdir(base):
         return res
-    for d in sorted(os.listdir(base)):
-        run = os.path.join(base, d, "run.sh")
-        if not os.path.isfile(run):
-            continue
+    dirs = [d for d in sorted(os.listdir(base)) if os.path.isfile(os.path.join(base, d, "run.sh"))]
+
+    def one(d):
         try:
             # emulator-based suites take KERNEL=...: test the integrated kernel
             env = dict(os.environ, KERNEL=os.path.join(ROOT, "build", "image", "kernel8.img"))
-            rc, out, dt = sh(["sh", run], log=os.path.join(QA, "hosttests", d + ".log"), timeout=600, env=env)
+            rc, out, dt = sh(["sh", os.path.join(base, d, "run.sh")], log=os.path.join(QA, "hosttests", d + ".log"),
+                             timeout=600, env=env)
         except subprocess.TimeoutExpired:
             rc, out, dt = 124, "timeout", 600
-        last = [ln for ln in out.strip().splitlines() if ln.strip()][-1:] or [""]
-        res[d] = dict(rc=rc, last=last[0][:120], seconds=round(dt, 1))
+        last = [ln for ln in out.replace(ROOT + os.sep, "").strip().splitlines() if ln.strip()][-1:] or [""]
+        return dict(rc=rc, last=last[0][:120], seconds=round(dt, 1))
+
+    with ThreadPoolExecutor(max(1, min(6, (os.cpu_count() or 2) // 3))) as ex:
+        for d, r in zip(dirs, ex.map(one, dirs)):
+            res[d] = r
     return res
 
 

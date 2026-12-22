@@ -9,7 +9,7 @@
  * extension fallback and the default title. */
 int  cz_decoder_open_mem(const void *data, size_t len, const char *name_hint,
                          cz_decoder_t **out, cz_decoder_info_t *info);
-/* Codec name: "wav", "mp3", "flac", "vorbis". */
+/* Codec name: "wav", "mp3", "flac", "vorbis", "opus", "aac", "alac". */
 const char *cz_decoder_codec(const cz_decoder_t *d);
 /* Average bitrate in kbit/s (0 unknown). */
 u32  cz_decoder_bitrate(const cz_decoder_t *d);

@@ -100,6 +100,7 @@ void cz_app_unregister(const cz_app_t *a)
 #define EVQ       32
 #define PTRQ      16
 #define QUIT_TIMEOUT_MS 3000
+#define HOG_GRACE_MS    1000
 #define APP_STACK (64 * 1024)
 
 typedef struct app_ctx {
@@ -121,6 +122,7 @@ typedef struct app_ctx {
     cz_timer_t tick_timer;
     int tick_ms;
     cz_sem_t done;
+    int         waiters;        /* threads in wait_done(): the slot is not reused */
     u64 started_ms;
     wm_win_t *win;        /* desktop window (desktop mode) */
 } app_ctx_t;
@@ -445,7 +447,7 @@ static app_ctx_t *ctx_alloc(void)
             c->used = false;
             cz_thread_local_replace(CZ_TLS_UI, c, NULL);
         }
-        if (!c->used) {
+        if (!c->used && !c->waiters) {
             memset(c, 0, sizeof(*c));
             c->used = true;
             cz_waitq_init(&c->wq);
@@ -454,6 +456,21 @@ static app_ctx_t *ctx_alloc(void)
         }
     }
     return NULL;
+}
+
+/* Wait for an app that was told to quit.  An ELF app that keeps the CPU
+ * instead (a loop without a wait) is ended by force. */
+static bool wait_done(app_ctx_t *c)
+{
+    c->waiters++;
+    bool ok = cz_sem_wait(&c->done, HOG_GRACE_MS) == 0;
+    if (!ok) {
+        if (c->running && cz_thread_abort(c->thread, true))
+            CZ_LOGW(UI_TAG, "app %s keeps the CPU and does not quit; ending it", c->app->id);
+        ok = cz_sem_wait(&c->done, QUIT_TIMEOUT_MS - HOG_GRACE_MS) == 0;
+    }
+    c->waiters--;
+    return ok;
 }
 
 /* Ask the foreground app to quit and wait (bounded) for it. */
@@ -466,7 +483,7 @@ static void stop_foreground(void)
     if (c->running) {
         c->quit = true;
         cz_waitq_wake_all(&c->wq);
-        if (cz_sem_wait(&c->done, QUIT_TIMEOUT_MS) != 0) {
+        if (!wait_done(c)) {
             CZ_LOGW(UI_TAG, "app %s did not quit within %d ms; detaching it", c->app->id, QUIT_TIMEOUT_MS);
             c->detached = true;
             cz_timer_stop(&c->tick_timer);
@@ -727,7 +744,7 @@ int cz_app_quit(const char *id)
             return -CZ_EINVAL;
         c->quit = true;                     /* as ui_wm_close: the app returns, the UI follows */
         cz_waitq_wake_all(&c->wq);
-        if (cz_sem_wait(&c->done, QUIT_TIMEOUT_MS) != 0)
+        if (!wait_done(c))
             return -CZ_ETIMEDOUT;
         cz_sem_post(&c->done);              /* for stop_foreground, should it wait too */
         return 0;

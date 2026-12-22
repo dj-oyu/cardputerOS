@@ -597,6 +597,14 @@ void sh_ledit_start(sh_ledit_t *e)
     }
 }
 
+void sh_ledit_hide(sh_ledit_t *e)
+{
+    outs(e, "\r\x1b[K");
+    out_flush(e);
+}
+
+void sh_ledit_show(sh_ledit_t *e) { sh_ledit_start(e); }
+
 void sh_ledit_done(sh_ledit_t *e)
 {
     free(e->saved);

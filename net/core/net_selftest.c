@@ -7,6 +7,7 @@
  * Part 2 (when a netdev exists, e.g. czrun --net): DHCP lease, ping gateway,
  * DNS, HTTP GET to the host (10.0.2.2:CZ_NETTEST_HTTP_PORT), an echo server on
  * :22 reached from the host through the 2222 forward.
+ * Part 3: IPv6 on a virtual interface (net_selftest6.c), about 45 s.
  * Prints "NETTEST PASSED" or "NETTEST FAILED (n failures)".            */
 #ifdef CZ_SELFTEST_NET
 #include "net_priv.h"
@@ -28,6 +29,7 @@
 
 #define T "nettest"
 static int fails;
+int net_selftest6(void);           /* net_selftest6.c */
 #define CHECK(c) do { if (!(c)) { fails++; CZ_LOGE(T, "FAIL %s:%d %s", __FILE__, __LINE__, #c); } } while (0)
 
 static u32 lcg(u32 *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
@@ -924,6 +926,7 @@ static void nettest_thread(void *arg)
     CZ_LOGI(T, "veth part: %d failures", fails);
     if (have_real)
         test_link();
+    fails += net_selftest6();
     cz_net_stats_t st;
     cz_net_stats(&st);
     CZ_LOGI(T, "frames rx %llu tx %llu dropped rx %llu tx %llu", (unsigned long long)st.rx_frames,

@@ -1,9 +1,12 @@
 /* edit FILE: a tiny full-screen ANSI text editor.
  * Keys: arrows, Home/End, PgUp/PgDn, typing, Backspace/Delete, Enter, Tab,
- * Ctrl+S save, Ctrl+Q (or Ctrl+C) quit, Ctrl+K cut line, Ctrl+L redraw.
+ * Ctrl+S save, Ctrl+Q (or Ctrl+C) quit, Ctrl+K cut line (to the clipboard;
+ * several in a row collect), Ctrl+V paste, Ctrl+Z stop (fg continues),
+ * Ctrl+L redraw.
  * The screen size comes from the tty; the last row is the status line.
  * Only the cursor line is redrawn while typing (cheap over serial).      */
 #include "sh_priv.h"
+#include <cz/clipboard.h>
 
 #define TABSTOP   4
 #define MAX_FILE  (1024 * 1024)
@@ -21,6 +24,7 @@ typedef struct {
     int       rowoff, coloff;       /* scroll (coloff in screen columns) */
     int       rows, cols;           /* text rows (screen rows - 1)       */
     bool      dirty, quit_armed, crlf, full;
+    bool      cutting;              /* the last key was Ctrl+K */
     char      path[SH_PATH_MAX];
     const char *name;
     char      msg[96];
@@ -389,11 +393,63 @@ static void clamp_cx(ed_t *e)
         e->cx--;
 }
 
+/* Ctrl+K: the line goes to the clipboard, after the ones cut just before it */
+static void cut_line(ed_t *e, bool more)
+{
+    const eline_t *l = &e->ln[e->cy];
+    size_t n = 0;
+    char *old = more ? cz_clipboard_dup(&n) : NULL;
+    if (!old)
+        n = 0;
+    char *b = cz_malloc(n + (size_t)l->len + 1);
+    if (b) {
+        if (old)
+            memcpy(b, old, n);
+        memcpy(b + n, l->s, (size_t)l->len);
+        b[n + (size_t)l->len] = '\n';
+        if (cz_clipboard_set(b, n + (size_t)l->len + 1) < 0)
+            set_msg(e, "Too much for the clipboard");
+    }
+    cz_free(b);
+    cz_free(old);
+}
+
+static void paste(ed_t *e)
+{
+    size_t n = 0;
+    char *b = cz_clipboard_dup(&n);
+    if (!n)
+        set_msg(e, "The clipboard is empty");
+    for (size_t i = 0; i < n; i++) {
+        if (b[i] == '\n')
+            ins_newline(e);
+        else if (b[i] == '\t' || (u8)b[i] >= 0x20)
+            ins_char(e, b[i]);
+    }
+    cz_free(b);
+}
+
+static void open_screen(ed_t *e)
+{
+    int cols, rows;
+    cz_tty_size(e->t, &cols, &rows);
+    e->cols = cols;
+    e->rows = rows - 1;
+    e->full = true;
+    ob_str(e, "\x1b[?1049h\x1b[H\x1b[2J");
+}
+
+static void close_screen(ed_t *e)
+{
+    ob_str(e, "\x1b[2J\x1b[H\x1b[?1049l");
+    ob_flush(e);
+}
+
 /* returns false when the editor should quit */
 static bool handle_key(ed_t *e, int k)
 {
-    bool was_armed = e->quit_armed;
-    e->quit_armed = false;
+    bool was_armed = e->quit_armed, was_cutting = e->cutting;
+    e->quit_armed = e->cutting = false;
     switch (k) {
     case CZ_TTY_CTRL('q'):
     case CZ_TTY_CTRL('c'):
@@ -416,7 +472,20 @@ static bool handle_key(ed_t *e, int k)
         e->full = true;
         ob_str(e, "\x1b[2J");
         return true;
+    case CZ_TTY_CTRL('v'):
+        paste(e);
+        return true;
+    case CZ_TTY_CTRL('z'):
+        close_screen(e);
+        do {
+            if (!cz_shell_suspend(e->t))
+                break;
+        } while (cz_shell_background(e->t));     /* bg: it needs the screen */
+        open_screen(e);
+        return true;
     case CZ_TTY_CTRL('k'):
+        cut_line(e, was_cutting);
+        e->cutting = true;
         if (e->n > 1) {
             delete_line(e, e->cy);
             if (e->cy >= e->n)
@@ -522,12 +591,9 @@ static int cmd_edit(cz_tty_t *t, int argc, char **argv)
         cz_free(e);
         return cz_shell_error(t, "edit", argv[1], r);
     }
-    int cols, rows;
-    cz_tty_size(t, &cols, &rows);
-    e->cols = cols;
-    e->rows = rows - 1;
-    e->full = true;
-    ob_str(e, "\x1b[?1049h\x1b[H\x1b[2J");
+    while (cz_shell_background(t) && cz_shell_suspend(t))
+        ;                                     /* `edit f &`: wait for fg */
+    open_screen(e);
     for (;;) {
         refresh(e);
         u64 now = cz_time_ms();
@@ -540,8 +606,7 @@ static int cmd_edit(cz_tty_t *t, int argc, char **argv)
         if (!handle_key(e, k))
             break;
     }
-    ob_str(e, "\x1b[2J\x1b[H\x1b[?1049l");
-    ob_flush(e);
+    close_screen(e);
     free_lines(e);
     cz_free(e->ob);
     cz_free(e);

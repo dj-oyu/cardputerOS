@@ -290,8 +290,12 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
     }
     int np = cz_thread_list(prev, MAX_THREADS);
     u64 t_prev = cz_time_us(), idle_prev = cz_idle_time_us();
-    if (!batch)
-        cz_tty_puts(t, "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J");
+    static const char on[] = "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J", off[] = "\x1b[?25h\x1b[2J\x1b[H\x1b[?1049l";
+    if (!batch) {
+        while (cz_shell_background(t) && cz_shell_suspend(t))
+            ;                          /* `top &`: wait for fg */
+        cz_tty_puts(t, on);
+    }
     int rc = 0;
     long wait = 300;                       /* first frame quickly */
     for (int frame = 0; iters == 0 || frame < iters; frame++) {
@@ -312,6 +316,13 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
                     break;
                 if (k < 0 || k == 'q' || k == 'Q' || k == CZ_TTY_CTRL('c') || k == CZ_TTY_KEY_ESC) {
                     quit = true;
+                    break;
+                }
+                if (k == CZ_TTY_CTRL('z')) {
+                    cz_tty_puts(t, off);
+                    while (cz_shell_suspend(t) && cz_shell_background(t))
+                        ;              /* bg: it needs the screen */
+                    cz_tty_puts(t, on);
                     break;
                 }
                 if (k == ' ')
@@ -387,7 +398,7 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
         idle_prev = idle;
     }
     if (!batch)
-        cz_tty_puts(t, "\x1b[?25h\x1b[2J\x1b[H\x1b[?1049l");
+        cz_tty_puts(t, off);
     cz_free(prev);
     cz_free(cur);
     cz_free(rows);

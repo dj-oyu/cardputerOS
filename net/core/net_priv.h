@@ -4,6 +4,7 @@
 #include <cz/mem.h>
 #include <cz/net.h>
 #include "net_util.h"
+#include "net_addr.h"
 
 #include "lwip/opt.h"
 #include "lwip/err.h"
@@ -12,6 +13,8 @@
 #include "lwip/pbuf.h"
 
 #define NET_TAG "net"
+
+enum { NET_IID_STABLE = 0, NET_IID_RANDOM, NET_IID_MAC };
 
 /* One registered link-layer device (WiFi / PV). */
 typedef struct net_if {
@@ -25,6 +28,13 @@ typedef struct net_if {
     u64            link_down_ms;  /* when the link went down (DHCP grace) */
     u32            last_ip;
     u64            rx_frames, tx_frames, rx_dropped, tx_dropped;
+    /* IPv6 (net_ip6.c) */
+    bool           ip6_on;        /* net.ipv6 when the link came up */
+    bool           ip6_dup;       /* a duplicate address to replace */
+    u8             ip6_mode;      /* NET_IID_* */
+    u8             ip6_dad;       /* duplicates so far: part of the identifier */
+    u8             ip6_valid;     /* bit per usable address slot */
+    volatile bool  mcast_dirty;   /* the driver's multicast filter is out of date */
 } net_if_t;
 
 /* net_core.c */
@@ -36,10 +46,29 @@ net_if_t *net_if_default(void);
 extern cz_waitq_t net_ip_wq;             /* woken on any address change */
 
 /* net_dns.c */
-int  net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms);
+/* family 0 = both, 4, 6; at most 2 results, in the order to try them */
+int  net_dns_lookup_all(const char *host, int family, cz_ipaddr_t out[2], int timeout_ms);
 bool net_dns_busy(void);                 /* lookups in flight */
 void net_sntp_poll(void);                /* net thread: deferred SNTP work */
 void net_sntp_auto_start(void);          /* first lease: background sync */
+
+/* net_ip6.c */
+cz_ipaddr_t net_from_ip(const ip_addr_t *ip);
+int  net_to_ip(const cz_ipaddr_t *a, ip_addr_t *ip);
+void net_ip6_ifinit(net_if_t *ni);
+void net_ip6_link_prepare(net_if_t *ni);
+void net_ip6_link_up(net_if_t *ni);
+void net_ip6_release(net_if_t *ni);
+bool net_ip6_status(net_if_t *ni);
+int  net_ip6_timers(void);
+void net_ip6_result(bool good);          /* a connection over IPv6 worked / did not */
+bool net_ip6_routable(struct netif *n);  /* has more than a link-local address */
+bool net_ip6_is_local(const ip6_addr_t *a);
+u32  net_ip6_refused(void);
+void net_get_srcs(net_srcs_t *s);
+void net_dns_refresh(void);
+void net_mcast_ifinit(net_if_t *ni);
+void net_mcast_sync(net_if_t *ni);
 
 /* net_mdns.c */
 void net_mdns_add_netif(struct netif *nif, const char *hostname);

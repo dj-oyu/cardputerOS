@@ -136,14 +136,18 @@ Each key goes through the API of the module that owns it, and the change applies
   "copied: NAME"). Both are fitted by their drawn width, so full-width (CJK) names, which are
   twice as wide as ASCII, no longer run over the count.
 * Enter opens a folder or file. Text files open in the viewer (6x8 font with wrapping; S
-  switches to 8x16; H switches to hex). Files of any size: the viewer keeps the file open and reads a
-  128 KiB window around the screen; an index keeps the offset of every 32nd display line, so a page
-  is drawn by wrapping forward from the nearest one; End wraps the whole file first, with a progress
-  box (Esc stops it). The header shows the position in percent of the bytes. Audio files play with `cz_player_play_file`.
+  switches to 8x16; H switches to hex). Files of any size, with bounded memory (`pager.c`):
+  a place is a byte offset, and a 128 KiB window around the screen is read, so End is as quick as
+  Home. G goes to a line or a percentage (hex: an offset). Line numbers need the newlines counted from
+  the start; that happens by itself for small files, else on "go to line" with a progress box (Esc stops it).
+  Lines wrap by their drawn width, so Japanese text is not cut off. The file is open only while something is
+  read: a changed file is read again at the same place, and a missing one is reported in the header. Audio files play with `cz_player_play_file`.
 * Tab opens the action menu. "Play folder" uses `cz_player_play_dir(dir, recursive, start)`.
 * Shortcuts: Ctrl+C/X/V copy, cut and paste (into the same folder makes "name copy.ext").
   Ctrl+R renames and Ctrl+N makes a new folder. Ctrl+D or Delete deletes (with a confirm).
   Ctrl+I shows info.
+* *Eject SD card* in the action menu unmounts the card (after a question if files are open). Without a card the app
+  waits for the redraw that `fs/media.c` requests when one is mounted (no polling); Enter looks for one.
 * Copy and delete work on whole trees (`fops.c`). They report progress, Esc cancels, and a
   failed copy cleans up after itself. Copying a folder into itself is refused, and so is
   deleting `/` or `/sd`.
@@ -151,6 +155,8 @@ Each key goes through the API of the module that owns it, and the change applies
 ## Tests
 * `sh tests/host/apps/run.sh`: host cc with ASan/UBSan. `test_appkit` passes 110 checks and
   `test_fops` passes 27 (POSIX shim).
+* `sh tests/host/files/run.sh`: the viewer's pager against a plain wrap of the whole text, files that shrink
+  or fail, and a made-up 4 GiB file.
 * `run_all.py -k bt`: `bt.audio_output` drives Sound > Output from Bluetooth off to the simulated
   headphones, back to the speaker and to the headphones again.
 * Emulator walkthroughs (scripts in `build/apps/*.run`, screenshots `build/apps/*.png`):
@@ -171,5 +177,5 @@ Each key goes through the API of the module that owns it, and the change applies
 ## Limitations
 * Pairing auto-accepts numeric comparison, because the remote IO capability is not exposed. The
   code is shown so the user can compare it on the other device.
-* The Files viewer loads at most 512 KiB. Copy has no overwrite prompt: pasting onto an
+* Copy has no overwrite prompt: pasting onto an
   existing name gives it a unique name.

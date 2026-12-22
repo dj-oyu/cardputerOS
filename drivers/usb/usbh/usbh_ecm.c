@@ -442,7 +442,8 @@ static int ecm_probe(cz_usbh_dev_t *dev, const cz_usb_intf_desc_t *intf, void **
         free_buffers(e);
         return r;
     }
-    /* directed + broadcast + all multicast (IPv4 needs no more) */
+    /* directed + broadcast + all multicast: no per-group filter (the port
+     * is powered anyway, and net/core drops what nobody joined) */
     cz_usbh_control(dev, USB_RT_CLASS_INTF_OUT, CDC_SET_ETH_PACKET_FILTER,
                     CDC_FILTER_DIRECTED | CDC_FILTER_BROADCAST | CDC_FILTER_ALL_MULTICAST, e->ctrl_if,
                     NULL, 0, 0);

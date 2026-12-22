@@ -6,6 +6,7 @@
 #include <cz/services.h>
 #include <cz/audio_util.h>
 #include <cz/audio_drv.h>
+#include <cz/audio_stream.h>
 #include <stdlib.h>
 #include <string.h>
 #include "audio_priv.h"
@@ -30,11 +31,21 @@ static int audio_print_status(cz_tty_t *tty)
         return 1;
     }
     cz_tty_printf(tty, "backend  %s\n", st.backend);
-    if (st.open)
-        cz_tty_printf(tty, "stream   open %u Hz %dch -> %u Hz %dch%s%s\n", (unsigned)st.rate, st.channels,
-                      (unsigned)st.out_rate, st.out_channels, st.resampling ? " (resampling)" : "",
-                      st.paused ? " paused" : st.out_rate ? "" : " (output suspended)");
-    else
+    cz_audio_stream_info_t v[8];
+    int ns = cz_audio_stream_list(v, 8);
+    for (int i = 0; i < ns && i < 8; i++) {
+        const cz_audio_stream_info_t *s = &v[i];
+        cz_tty_printf(tty, "stream   open %u Hz %dch -> %u Hz %dch%s%s  %s", (unsigned)s->rate, s->channels,
+                      (unsigned)st.out_rate, st.out_channels, s->resampling ? " (resampling)" : "",
+                      s->paused ? " paused" : !st.out_rate ? " (output suspended)" : s->playing ? " playing" : " idle",
+                      s->name);
+        cz_tty_printf(tty, ", queued %u ms, volume %d%%%s", (unsigned)((u64)s->queued * 1000 / s->rate), s->volume,
+                      s->flags & CZ_AUDIO_STREAM_DUCK ? ", ducks others" : "");
+        if (s->late)
+            cz_tty_printf(tty, ", late %u", (unsigned)s->late);
+        cz_tty_printf(tty, "\n");
+    }
+    if (!ns)
         cz_tty_printf(tty, "stream   %s\n", st.out_rate ? "internal (beep)" : "idle");
     cz_tty_printf(tty, "volume   %d%%\n", st.volume);
     cz_tty_printf(tty, "output   %s%s\n", out_name(st.output), st.beeping ? " (beeping)" : "");
@@ -95,6 +106,14 @@ static int audio_print_codec(cz_tty_t *tty)
     return 0;
 }
 
+struct tone_bg { u32 hz, ms; int amp, vol; u32 flags; };
+
+static void tone_thread(void *arg)
+{
+    struct tone_bg t = *(struct tone_bg *)arg;
+    audio_core_tone(t.hz, t.ms, t.amp, t.vol, t.flags);
+}
+
 static int cmd_audio(cz_tty_t *tty, int argc, char **argv)
 {
     if (argc < 2 || !strcmp(argv[1], "status"))
@@ -116,12 +135,29 @@ static int cmd_audio(cz_tty_t *tty, int argc, char **argv)
     }
     if (!strcmp(argv[1], "tone")) {
         if (argc < 4) {
-            cz_tty_printf(tty, "usage: audio tone <hz> <ms> [amp%%]\n");
+            cz_tty_printf(tty, "usage: audio tone <hz> <ms> [amp%%] [volume%%] [duck] [bg]\n");
             return 1;
         }
         u32 hz = (u32)atoi(argv[2]), ms = (u32)atoi(argv[3]);
         int amp = argc > 4 ? atoi(argv[4]) : 50;
-        int r = cz_audio_tone(hz, ms, amp);
+        static struct tone_bg bg;
+        bool in_bg = false;
+        struct tone_bg t = { hz, ms, amp, 100, 0 };
+        for (int i = 5; i < argc; i++) {
+            if (!strcmp(argv[i], "duck"))
+                t.flags = CZ_AUDIO_STREAM_DUCK;
+            else if (!strcmp(argv[i], "bg"))
+                in_bg = true;
+            else
+                t.vol = atoi(argv[i]);
+        }
+        if (in_bg) {
+            bg = t;                            /* read before the next command can run */
+            cz_thread_t *th = cz_thread_create("tone", tone_thread, &bg, 0, CZ_PRIO_NORMAL);
+            cz_sleep_ms(1);
+            return th ? 0 : 1;
+        }
+        int r = audio_core_tone(hz, ms, amp, t.vol, t.flags);
         if (r < 0) {
             cz_tty_printf(tty, "audio tone failed: %d\n", r);
             return 1;
@@ -180,7 +216,7 @@ static int cmd_audio(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "bclk %u fs (next power up)\n", (unsigned)in.bclk_fs);
         return 0;
     }
-    cz_tty_printf(tty, "usage: audio [status] | vol <0-100> | tone <hz> <ms> [amp%%] | beep [hz] [ms] | force <rate|0>\n"
+    cz_tty_printf(tty, "usage: audio [status] | vol <0-100> | tone <hz> <ms> [amp%%] [vol%%] [duck] [bg]\n       | beep [hz] [ms] | force <rate|0>\n"
                        "       | codec | reg <r> [v] | bclk [32|64]   (es8389 bring-up)\n");
     return 1;
 }

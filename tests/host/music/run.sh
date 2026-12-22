@@ -37,16 +37,19 @@ $CC $CFLAGS -o "$OUT/test_player_dsp" "$HERE/test_player_dsp.c" "$HERE/host_shim
 $CC $CFLAGS -fsanitize=address,undefined -o "$OUT/test_m3u" "$HERE/test_m3u.c" "$ROOT/services/player/m3u.c"
 $CC $CFLAGS -fsanitize=address,undefined -o "$OUT/test_cover" "$HERE/test_cover.c" "$HERE/host_shim.c" "$ROOT"/lib/codecs/*.c "$OPUS_A" -lm
 
-if [ ! -f "$OUT/vectors/cases.txt" ] || [ "$HERE/gen.py" -nt "$OUT/vectors/cases.txt" ]; then
+if [ ! -f "$OUT/vectors/cases.txt" ] || [ "$HERE/gen.py" -nt "$OUT/vectors/cases.txt" ] || [ "$HERE/gen_alac.py" -nt "$OUT/vectors/cases.txt" ]; then
     echo "== generating test vectors"
     python3 "$HERE/gen.py" "$OUT/vectors"
 fi
 
 echo "== codecs"
 "$OUT/test_codecs" "$OUT/vectors/cases.txt"
-echo "== damaged input (ASan)"
+echo "== lossless codecs again, and damaged input (ASan)"
 $CC $CFLAGS -fsanitize=address,undefined -fno-sanitize-recover=all -o "$OUT/test_codecs_asan" "$HERE/test_codecs.c" "$HERE/host_shim.c" \
     "$ROOT"/lib/codecs/*.c "$OPUS_A" -lm
+grep -E '^(wav|flac|alac)_' "$OUT/vectors/cases.txt" > "$OUT/vectors/lossless.txt"
+"$OUT/test_codecs_asan" "$OUT/vectors/lossless.txt" > "$OUT/lossless.log" || { tail -20 "$OUT/lossless.log"; exit 1; }
+tail -1 "$OUT/lossless.log"
 # HE-AAC (Apple's encoder): only the AAC-LC core is decoded, at half the rate
 if command -v afconvert >/dev/null 2>&1; then
     afconvert -f m4af -d aach -b 48000 "$OUT/vectors/wav_s16_44k.wav" "$OUT/vectors/aac_he.m4a"
@@ -54,7 +57,8 @@ if command -v afconvert >/dev/null 2>&1; then
         { echo "HE-AAC: the core did not decode at 22050 Hz"; exit 1; }
     echo "aac_he.m4a: the LC core decodes (22050 Hz)"
 fi
-for f in opus_48k.opus opus_silk.ogg opus_51.opus aac_44k.m4a aac_mono.aac aac_51.m4a aac_pluck_pns.m4a; do
+for f in opus_48k.opus opus_silk.ogg opus_51.opus aac_44k.m4a aac_mono.aac aac_51.m4a aac_pluck_pns.m4a \
+    alac_16.m4a alac_24.mp4 alac_51.m4a alac_orders.caf alac_modes.caf alac_low24.caf alac_8ch.caf; do
     "$OUT/test_codecs_asan" damage "$OUT/vectors/$f"
 done
 echo "== AAC encoder"
@@ -105,5 +109,6 @@ echo "== bench (host)"
 "$OUT/test_codecs" bench "$OUT/vectors/mp3_cbr_44k.mp3"
 "$OUT/test_codecs" bench "$OUT/vectors/flac_16_44k.flac"
 "$OUT/test_codecs" bench "$OUT/vectors/ogg_44k.ogg"
+"$OUT/test_codecs" bench "$OUT/vectors/alac_16.m4a"
 "$OUT/test_codecs" bench "$OUT/vectors/opus_long.opus"
 echo "ALL MUSIC HOST TESTS PASSED"

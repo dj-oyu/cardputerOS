@@ -28,6 +28,7 @@ enum {
     CZ_VT_A_BLINK     = 1 << 7,   /* stored, not rendered */
     CZ_VT_A_WIDE      = 1 << 8,   /* left half of a double width character */
     CZ_VT_A_WIDE_CONT = 1 << 9,   /* right half (cp = 0) */
+    CZ_VT_A_WRAP      = 1 << 10,  /* last column: the text goes on in the next row (autowrap) */
 };
 
 typedef struct {
@@ -91,6 +92,31 @@ size_t cz_vt_row_text(cz_vt_t *vt, int row, char *out, size_t outlen);
 /* Column width of a code point: 0 (combining), 1, or 2 (East Asian wide / emoji). */
 int  cz_vt_wcwidth(u32 cp);
 
+/* ---- selecting text (gui/term/select.c) ----
+ * Lines are numbered since the terminal was created: cz_vt_line_first is the
+ * oldest one still in the scrollback, cz_vt_line_last the bottom of the screen
+ * (alternate screen: no scrollback). */
+typedef struct { int line, col; } cz_vt_pos_t;
+enum { CZ_VT_SEL_CHAR = 0, CZ_VT_SEL_WORD, CZ_VT_SEL_LINE };
+int  cz_vt_line_first(cz_vt_t *vt);
+int  cz_vt_line_last(cz_vt_t *vt);
+const cz_vt_cell_t *cz_vt_line(cz_vt_t *vt, int line);     /* NULL when it is gone */
+int  cz_vt_line_end(cz_vt_t *vt, int line);                /* column of its last character */
+int  cz_vt_pos_cmp(cz_vt_pos_t a, cz_vt_pos_t b);
+cz_vt_pos_t cz_vt_pos_clamp(cz_vt_t *vt, cz_vt_pos_t p);   /* onto the text, left half of a wide character */
+cz_vt_pos_t cz_vt_word_next(cz_vt_t *vt, cz_vt_pos_t p, int dir);  /* start of the next / previous word */
+/* What a selection between a and b covers (first and last cell): words and
+ * lines are followed over wrapped rows. */
+void cz_vt_sel_range(cz_vt_t *vt, cz_vt_pos_t a, cz_vt_pos_t b, int unit, cz_vt_pos_t *from, cz_vt_pos_t *to);
+/* Its text (UTF-8, malloc'd, NUL terminated): wrapped rows are joined, blanks
+ * at line ends and empty rows at the end dropped, '\n' between lines.  NULL: no memory. */
+char *cz_vt_copy_text(cz_vt_t *vt, cz_vt_pos_t from, cz_vt_pos_t to, size_t *len);
+/* OSC 52 writes (ESC ] 52 ; c ; BASE64 BEL): called with the decoded bytes.
+ * Without a callback (the default) they are ignored.  Reads ("?") never get
+ * an answer. */
+typedef void (*cz_vt_clip_fn)(void *ctx, const char *data, size_t n);
+void cz_vt_set_clip(cz_vt_t *vt, cz_vt_clip_fn fn, void *ctx);
+
 /* ======================= key -> bytes ====================================== */
 enum {
     CZ_TERM_KEY_APP_CURSOR = 1 << 0,   /* DECCKM set: ESC O A instead of ESC [ A */
@@ -125,8 +151,27 @@ void cz_term_request_render(cz_term_t *t);
 /* Cursor blinking: enable + toggle phase (call from a ~500 ms UI tick). */
 void cz_term_set_cursor_blink(cz_term_t *t, bool on);
 void cz_term_blink_tick(cz_term_t *t);
-/* Paste text into the input queue (bracketed if the host enabled 2004). */
+/* Paste text into the input queue (bracketed if the host enabled 2004), any
+ * length.  Control characters except Tab and line ends are dropped (ESC could
+ * end the bracketed paste); a line end is sent as Enter (CR). */
 void cz_term_paste(cz_term_t *t, const char *text, size_t n);
+/* The bytes a paste sends.  out: n + 12 bytes.  Returns their number. */
+size_t cz_term_paste_encode(const char *text, size_t n, bool bracketed, char *out);
+
+/* ---- copy mode, clipboard, mouse (gui/term/copy.c) ----
+ * cz_term_handle_key() runs them: Ctrl+Shift+C or Fn+Y starts the copy mode
+ * (or copies what the mouse selected), Ctrl+Shift+V or Fn+V pastes the
+ * clipboard; docs/modules/term.md lists the keys.  It may show a dialog
+ * (pasting several lines), so call it from the app's thread. */
+bool cz_term_copy_mode(cz_term_t *t);
+void cz_term_paste_clipboard(cz_term_t *t);
+/* Where pasted text (and arrow keys made from the wheel) go.  Default: into
+ * the cz_term_tty() input queue. */
+void cz_term_set_input_cb(cz_term_t *t, cz_vt_reply_fn fn, void *ctx);
+/* A mouse event (the fields of cz_ui_pointer_t; x, y in screen pixels): drag
+ * selects and copies, double / triple click takes a word / line, the middle
+ * button pastes, the wheel scrolls. */
+void cz_term_pointer(cz_term_t *t, int x, int y, u8 buttons, u8 pressed, u8 released, u8 clicks, int wheel);
 
 /* tty input side (what cz_term_tty()->read returns) */
 void cz_term_input(cz_term_t *t, const void *data, size_t n);

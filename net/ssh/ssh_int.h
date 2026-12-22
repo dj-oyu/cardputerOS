@@ -115,7 +115,7 @@ typedef struct ssh_chan ssh_chan_t;
 struct ssh_conn {
     int        role;
     ssh_io_t  *io;
-    char       peer[48];
+    char       peer[80];
     int        refs;
     char       v_local[64], v_peer[256];
     ssh_dir_t  tx, rx;

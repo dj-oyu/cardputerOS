@@ -145,6 +145,7 @@ extern int  cz_mbox_set_gpio_state(u32 gpio, u32 state) CZ_WEAK;
 #define STALL_MS    10000
 #define IOCTL_TIMEOUTS_MAX 3        /* this many ioctls in a row unanswered: stopped too */
 #define TXQ_SLOTS   8
+#define MCAST_MAX   16
 #define TXQ_WAIT_MS 50              /* nd_tx with the queue full: wait this long */
 #define FRAME_BUF   (CYW_MAX_FRAME + 64)
 #define SCAN_MAX    32
@@ -214,6 +215,7 @@ static struct {
     /* netdev */
     cz_netdev_t nd;
     bool nd_registered, link;
+    u8 mcast[4 + 6 * MCAST_MAX];    /* the "mcast_list" iovar: count, addresses */
     /* statistics */
     u32  rx_frames, rx_data, rx_events, rx_errors, tx_frames, tx_drops, tx_waits, ioctls, ioctl_errs, irqs,
          polls;
@@ -1392,6 +1394,27 @@ static void handle_event(const cyw_event_t *ev)
 }
 
 /* ======================= netdev ============================================ */
+/* The firmware drops multicast frames of groups that are not on this list, so
+ * only the groups in use (mDNS; IPv6: router advertisements and the neighbour
+ * solicitations for our own addresses) wake the host. */
+static int mcast_apply(void)
+{
+    int r = iovar_set("mcast_list", W.mcast, 4 + 6u * W.mcast[0], 1000);
+    if (r)
+        CZ_LOGW(TAG, "mcast_list refused: mDNS and IPv6 will not work");
+    return r;
+}
+
+static int nd_set_mcast(cz_netdev_t *dev, const u8 (*macs)[6], int n)
+{
+    if (n > MCAST_MAX)
+        n = MCAST_MAX;
+    memset(W.mcast, 0, sizeof(W.mcast));
+    W.mcast[0] = (u8)n;             /* u32, little endian */
+    memcpy(W.mcast + 4, macs, 6u * (size_t)n);
+    return W.up ? mcast_apply() : 0;        /* otherwise when the firmware runs */
+}
+
 static int nd_tx(cz_netdev_t *dev, const void *frame, size_t len)
 {
     if (!W.up || !W.link || W.wedged)
@@ -1501,13 +1524,8 @@ static int fw_init(void)
     cyw_event_mask(mask);
     if ((r = iovar_set("event_msgs", mask, sizeof(mask), 1000)))
         return r;
-    /* mDNS (net/core/net_mdns.c): the firmware drops multicast frames of
-     * groups that are not on this list; pass 224.0.0.251 (01:00:5e:00:00:fb). */
-    if (cz_setting_get_int("net.mdns", 1)) {
-        static const u8 ml[4 + 6] = { 1, 0, 0, 0, 0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb };
-        if (iovar_set("mcast_list", ml, sizeof(ml), 1000))
-            CZ_LOGW(TAG, "mcast_list refused: mDNS queries will not arrive");
-    }
+    if (W.mcast[0])                 /* the groups from before the restart */
+        mcast_apply();
     const char *cc = cz_setting_get("wifi.country", "");
     if (cc && *cc) {
         u8 cp[CYW_COUNTRY_PARAM_LEN];
@@ -1635,6 +1653,7 @@ static int cyw_power_on(void)
         memcpy(W.nd.mac, W.mac, 6);
         W.nd.mtu = 1500;
         W.nd.tx = nd_tx;
+        W.nd.set_mcast = nd_set_mcast;
         if (cz_netdev_register(&W.nd) == 0)
             W.nd_registered = true;
     }
