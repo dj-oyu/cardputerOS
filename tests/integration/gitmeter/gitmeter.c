@@ -1,4 +1,4 @@
-/* Test-only user app. The host supplies a fresh disposable FAT image. */
+/* Test-only user app. Requires a disposable store. The sd option uses /sd/gmb26. */
 #include <cz/gfx.h>
 #include <cz/kernel.h>
 #include <cz/tty.h>
@@ -148,24 +148,58 @@ static int edit(cz_tty_t *t,int i,const char *mode)
     return 0;
 }
 
+/* Sample the same driver counters on both stock kernels, outside timed
+ * regions. sdinfo reports cumulative whole KiB, rounded down. */
+typedef struct { char text[768]; size_t len; } capture_t;
+
+static int capture(cz_tty_t *t,const void *data,size_t n)
+{
+    capture_t *c=t->priv;
+    size_t k=CZ_MIN(n,sizeof c->text-1-c->len);
+    memcpy(c->text+c->len,data,k);
+    c->len+=k;
+    c->text[c->len]=0;
+    return (int)n;
+}
+
+static int sample_sd(cz_tty_t *out)
+{
+    capture_t c={0};
+    cz_tty_t tty={.read=idle,.write=capture,.priv=&c};
+    int rc=cz_shell_exec(&tty,"sdinfo");
+    cz_tty_release(&tty);
+    char *line=strstr(c.text,"writes:");
+    unsigned requests,kib;
+    if (rc || !line || sscanf(line,"writes: %u requests, %u KiB",&requests,&kib)!=2)
+        return 1;
+    cz_tty_printf(out,"SD %u %u\n",requests,kib);
+    return 0;
+}
+
 static int meter(cz_tty_t *t,int argc,char **argv)
 {
     unsigned bytes=0;
     cz_tty_t tmp={.read=idle,.write=sink,.priv=&bytes};
     char line[160];
     int rc=1;
+    bool sd=argc>3 && !strcmp(argv[argc-1],"sd");
+    if (sd) argc--;
     bool survey=argc>3 && !strcmp(argv[argc-1],"survey");
     if (survey) argc--;
     if ((argc!=3 && argc!=4) || cz_tty_set_onlcr(&tmp,false)) return 1;
     int count=atoi(argv[1]), groups=atoi(argv[2]);
     if (count<2 || count>64 || groups<1 || groups>32) goto out;
+#define SAMPLE() do { if (sd && sample_sd(t)) goto out; } while(0)
 #define RUN(label,...) do { \
     snprintf(line,sizeof line,__VA_ARGS__); bytes=0; \
     u64 start=cz_time_us(); int status=cz_shell_exec(&tmp,line); \
     unsigned elapsed=(unsigned)(cz_time_us()-start); \
     if (status) { cz_tty_printf(t,"failed %s (%d)\n",line,status); goto out; } \
     if (label[0]) cz_tty_printf(t,"MEASURE %s %u %u\n",label,elapsed,bytes); \
+    if (label[0]) SAMPLE(); \
 } while(0)
+    SAMPLE();
+    if (sd && argc==4 && strcmp(argv[3],"append") && strcmp(argv[3],"scatter")) goto out;
     RUN("","czgit init");
     RUN("","czgit checkout main perf");
     RUN("","cd /wt/perf");
@@ -176,14 +210,16 @@ static int meter(cz_tty_t *t,int argc,char **argv)
             RUN("","czgit add d%d/f%d d%d/f%d d%d/f%d d%d/f%d",i,j,i,j+1,i,j+2,i,j+3);
     }
     RUN("","czgit commit -m seed");
+    SAMPLE();
     for (int i=0;i<count;i++) {
         if (i && argc==4 && !strcmp(argv[3],"patch")) {
             if (in_place(t,i)) goto out;
         } else if (i && argc==4 && strcmp(argv[3],"range")) {
             if (i==2) cz_shell_exec(&tmp,"wtstats reset");
             if (edit(t,i,argv[3])) goto out;
+            SAMPLE();
             if (i==2) cz_shell_exec(t,"wtstats");
-        } else RUN("save","cp /sd/v%d d0/code.c",i);
+        } else RUN("save","cp /sd/%sv%d d0/code.c",sd ? "gmb26/" : "",i);
         if (survey && i==count-1) RUN("pending","czgit diff");
         RUN("add","czgit add d0/code.c");
         if (survey && i==count-1) RUN("cached","czgit diff --cached");
@@ -191,7 +227,10 @@ static int meter(cz_tty_t *t,int argc,char **argv)
         RUN("read","cat d0/code.c");
         RUN("status","czgit status --short");
         if (bytes) goto out;
-        if (!i) RUN("","czgit branch first main");
+        if (!i) {
+            RUN("","czgit branch first main");
+            SAMPLE();
+        }
     }
     for (int i=0;i<12;i++) RUN("switch","czgit switch %s",i%2 ? "main" : "first");
     if (argc==4 && !strcmp(argv[3],"range")) {
@@ -220,4 +259,4 @@ out:
     cz_tty_printf(t,"METER_DONE %d\n",rc);
     return rc;
 }
-CZ_SHELL_CMD(gitmeter,"gitmeter versions groups",meter);
+CZ_SHELL_CMD(gitmeter,"gitmeter versions groups [mode] [survey] [sd]",meter);

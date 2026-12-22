@@ -789,3 +789,19 @@ SQLite のメタデータ・ジャーナルを含む SD の物理 I/O、同期�
 試験アプリ、DB、退避用ディレクトリを撤去。A 257f134f50c947c1 に rollback、
 B 4e90939042648bca を復元。両イメージのサイズと SHA-256 は開始前と一致。
 Home、実行中のジョブ0。更新履歴には今回の rollback が残る。
+
+### run 48（2026-12-23）czgitfs のSD書込量と操作時間
+
+A 257f134f50c947c1 を維持し、B 4e90939042648bca を退避。B で
+3f699741595c2219 と db1bee5ce5b06cee を順番に起動した。各ビルドの
+czgit.app と同一の gitmeter.app を使用。sdhost 4-bit 50 MHz DMA。
+[操作別の実測値と再現条件](modules/czgitfs.md#実機での比較2026-12-23)。
+
+初回作成を除く5試料155回の保存・add・commitで、ドライバがSDに送った
+書込は40,338 → 17,167 KiB。各試料の所要時間中央値は53〜62%短縮。
+追記試料の gc --dry-run と fsck は各1回の計測で増加。全10試料で
+SDエラー・再試行・再初期化は0。端末の fsck に加え、回収した全DBの
+integrity_check、各版の全ファイル、SHA-256、Rope参照数をPCで検査した。
+試験アプリ・DB・入力ファイルを撤去し、A に rollback、B を復元。
+両カーネルのサイズと SHA-256 が開始前と一致。Home、ジョブ0、再生停止。
+更新履歴には今回の rollback が残る。ローカル記録は build/gmb26/czgit-sd.zip。
