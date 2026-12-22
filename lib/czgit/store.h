@@ -100,5 +100,6 @@ int czgit_snapshot(sqlite3 *);
 int czgit_logged_commit(sqlite3 *, const char *);
 int czgit_publish_delta(sqlite3 *,const char *,const char *,czgit_reply_t *);
 int czgit_line(czgit_reply_t *,const char *,...);
+int czgit_matching_lines(const char *left,int n,const char *right,int m);
 int czgit_blame(sqlite3 *,const char *,const char *,czgit_reply_t *);
 int czgit_export(sqlite3 *,const char *,const char *,bool,czgit_reply_t *);

@@ -10,7 +10,8 @@
 /* Page a unified patch without retaining it or writing it to the SD. */
 typedef struct {
     size_t skip, used;
-    bool rows;
+    bool rows, approximate;
+    int format, files, added, removed;
     czgit_reply_t *out;
 } writer_t;
 
@@ -83,6 +84,24 @@ static void hunk(writer_t *w, const char *a, const char *ae, const char *b, cons
         x=u;
         y=v;
     }
+    if (w->format==CZ_STAT) {
+        int minus=count(left,x),plus=count(right,y);
+        if (minus && plus) {
+            int common=czgit_matching_lines(left,x-left,right,y-right);
+            if (common<0) w->approximate=true;
+            else { minus-=common; plus-=common; }
+        }
+        w->removed+=minus;
+        w->added+=plus;
+        char buf[64];
+        snprintf(buf,sizeof buf," | %d ",minus+plus);
+        put(w,buf);
+        int total=minus+plus;
+        int np=total>40 ? (40*plus+total/2)/total : plus;
+        for (int i=0;i<total && i<40;i++) put(w,i<np?"+":"-");
+        put(w,"\n");
+        return;
+    }
     const char *start=left,*end=x;
     for (int i=0;i<3 && start>a;i++) start=last_line(a,start);
     for (int i=0;i<3 && end<ae;i++) end=next_line(end,ae);
@@ -101,12 +120,25 @@ static void hunk(writer_t *w, const char *a, const char *ae, const char *b, cons
 
 static int render(writer_t *w, const char *path, const char *a, int na, const char *b, int nb)
 {
+    if (!path) return -1;
+    if (w->format==CZ_NAMES) { put(w,path); put(w,"\n"); return 0; }
     const char *data[2]={na ? a : "",nb ? b : ""};
     int len[2]={na,nb};
     bool binary=false;
     for (int i=0;i<2;i++) {
         if (!data[i] || !path) return -1;
         if (memchr(data[i],0,len[i]) || !cz_utf8_validate(data[i],len[i])) binary=true;
+    }
+    if (w->format==CZ_STAT) {
+        w->files++;
+        put(w," ");
+        put(w,path);
+        if (binary) {
+            char buf[64];
+            snprintf(buf,sizeof buf," | Bin %d -> %d bytes\n",na,nb);
+            put(w,buf);
+        } else hunk(w,data[0],data[0]+na,data[1],data[1]+nb);
+        return 0;
     }
     bool created=!a, deleted=!b;
     put(w,"diff --git a/"); put(w,path); put(w," b/"); put(w,path); put(w,"\n");
@@ -124,6 +156,34 @@ static int render(writer_t *w, const char *path, const char *a, int na, const ch
     put(w,"\n");
     hunk(w,data[0],data[0]+len[0],data[1],data[1]+len[1]);
     return 0;
+}
+
+static void totals(writer_t *w)
+{
+    if (!w->files || w->out->more) return;
+    if (w->approximate) put(w," approximate counts (line comparison limit)\n");
+    char buf[120];
+    snprintf(buf,sizeof buf," %d file%s changed, %d insertion%s(+), %d deletion%s(-)\n",
+             w->files,w->files==1?"":"s",w->added,w->added==1?"":"s",w->removed,w->removed==1?"":"s");
+    put(w,buf);
+}
+
+static void status_line(writer_t *w,const char *xy,const char *path,bool untracked,
+                        const char *head,const char *idx)
+{
+    if (xy[0]!=' ' || xy[1]!=' ') {
+        if (w->format==CZ_V2) {
+            static const char zero[]="0000000000000000000000000000000000000000000000000000000000000000";
+            char buf[196];
+            snprintf(buf,sizeof buf,"1 %c%c N... %s %s %s %s %s ",
+                     xy[0]==' '?'.':xy[0],xy[1]==' '?'.':xy[1],
+                     head?"100644":"000000",idx?"100644":"000000",idx && xy[1]!='D'?"100644":"000000",
+                     head?head:zero,idx?idx:zero);
+            put(w,buf);
+        } else put(w,xy);
+        put(w,path); put(w,"\n");
+    }
+    if (untracked) { put(w,w->format==CZ_V2?"? ":"?? "); put(w,path); put(w,"\n"); }
 }
 
 /* SQLite returns a null pointer for both missing and zero-byte blobs. */
@@ -181,12 +241,12 @@ static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *ou
         " FROM base c"
         " LEFT JOIN staged i ON i.branch=?1 AND i.path=c.path"
         " LEFT JOIN overlay o ON o.tree=?2 AND o.path=c.path)"
-        " SELECT path,h IS NOT NULL,idx IS NOT NULL,work IS NOT NULL,h IS NOT idx,idx IS NOT work"
+        " SELECT path,h IS NOT NULL,idx IS NOT NULL,work IS NOT NULL,h IS NOT idx,idx IS NOT work,h,idx"
         " FROM state ORDER BY path";
     if (czgit_prepare(db,sql,&s)) return -1;
     sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
     sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
-    writer_t w={.skip=q->offset,.out=out,.rows=q->slot!=0};
+    writer_t w={.skip=q->offset,.format=q->slot,.out=out,.rows=q->slot>0};
     if (w.rows) out->first=q->offset;
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -201,8 +261,8 @@ static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *ou
                 (xy[1]!=' ' && file_row(&w,path,xy[1],false)) ||
                 (!idx && work && file_row(&w,path,'?',false))) break;
         } else {
-            if (xy[0]!=' ' || xy[1]!=' ') { put(&w,xy); put(&w,path); put(&w,"\n"); }
-            if (!idx && work) { put(&w,"?? "); put(&w,path); put(&w,"\n"); }
+            status_line(&w,xy,path,!idx && work,(const char *)sqlite3_column_text(s,6),
+                        (const char *)sqlite3_column_text(s,7));
         }
     }
     czgit_done(s);
@@ -256,8 +316,8 @@ static int inspect(writer_t *w, sqlite3_stmt *s, enum czgit_op op, const char *r
         return 0;
     }
     if (op==CZGIT_STATUS) {
-        if (xy[0]!=' ' || xy[1]!=' ') { put(w,xy); put(w,path); put(w,"\n"); }
-        if (disk && !indexed) { put(w,"?? "); put(w,path); put(w,"\n"); }
+        status_line(w,xy,path,disk && !indexed,(const char *)sqlite3_column_text(s,5),
+                    (const char *)sqlite3_column_text(s,6));
     }
     return 0;
 }
@@ -275,11 +335,12 @@ static int virtual_changes(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *o
         "CASE WHEN o.path IS NULL THEN b.h ELSE nullif(o.hash,'') END new FROM base b "
         "LEFT JOIN staged i ON i.branch=?1 AND i.path=b.path "
         "LEFT JOIN overlay o ON o.tree=?2 AND o.path=b.path ORDER BY b.path) "
-        "SELECT path,(SELECT data FROM blobs WHERE hash=old),(SELECT data FROM blobs WHERE hash=new) "
+        "SELECT path,CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=old) END,"
+        "CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=new) END "
         "FROM pairs WHERE old IS NOT NULL AND old IS NOT new";
     static const char cached[]=
-        "SELECT path,(SELECT data FROM blobs WHERE hash=cz_head(?1,i.path)),"
-        "(SELECT data FROM blobs WHERE hash=i.hash) FROM staged i WHERE branch=?1 ORDER BY path";
+        "SELECT path,CASE WHEN ?2 THEN (SELECT data FROM blobs WHERE hash=cz_head(?1,i.path)) END,"
+        "CASE WHEN ?2 THEN (SELECT data FROM blobs WHERE hash=i.hash) END FROM staged i WHERE branch=?1 ORDER BY path";
     static const char listing[]=
         "WITH RECURSIVE walk(id) AS (SELECT dir FROM snapshots JOIN tips USING(rev) WHERE name=?1 "
         "UNION ALL SELECT child FROM walk w JOIN edges e ON e.dir=w.id WHERE child IS NOT NULL),"
@@ -292,7 +353,8 @@ static int virtual_changes(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *o
     if (czgit_prepare(db,list ? listing : q->op==CZGIT_CACHED ? cached : pending,&s)) return -1;
     int rc=sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
     if (!rc && q->op==CZGIT_PENDING) rc=sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
-    writer_t w={.skip=q->offset,.out=out};
+    if (!rc && !list) rc=sqlite3_bind_int(s,q->op==CZGIT_PENDING?3:2,q->slot!=CZ_NAMES);
+    writer_t w={.skip=q->offset,.format=q->slot,.out=out};
     if (!rc) while ((rc=sqlite3_step(s))==SQLITE_ROW) {
         const char *path=(const char *)sqlite3_column_text(s,0);
         if (!path) break;
@@ -302,6 +364,7 @@ static int virtual_changes(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *o
         if (out->more) break;
     }
     czgit_done(s);
+    if (rc==SQLITE_DONE) totals(&w);
     return rc==SQLITE_DONE || (out->more && w.used) ? 0 : -1;
 }
 #endif
@@ -332,12 +395,12 @@ int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         " i.path IS NOT NULL changed,disk.path IS NOT NULL present FROM paths"
         " LEFT JOIN h USING(path) LEFT JOIN i USING(path) LEFT JOIN disk USING(path) ORDER BY paths.path)"
         " SELECT path,CASE WHEN ?2 THEN (SELECT data FROM blobs WHERE hash=old) ELSE old END,"
-        " CASE WHEN ?3 THEN new ELSE (SELECT data FROM blobs WHERE hash=new) END,changed,present FROM entries";
+        " CASE WHEN ?3 THEN new ELSE (SELECT data FROM blobs WHERE hash=new) END,changed,present,old,new FROM entries";
     if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
     sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
     sqlite3_bind_int(s,2,q->op==CZGIT_CACHED);
     sqlite3_bind_int(s,3,q->op==CZGIT_LS);
-    writer_t w={.skip=q->offset,.out=out,.rows=q->op==CZGIT_STATUS && q->slot};
+    writer_t w={.skip=q->offset,.format=q->slot,.out=out,.rows=q->op==CZGIT_STATUS && q->slot>0};
     if (w.rows) out->first=q->offset;
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -345,6 +408,7 @@ int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (out->more) break;
     }
     sqlite3_finalize(s);
+    if (rc==SQLITE_DONE) totals(&w);
     if (rc==SQLITE_DONE && w.rows && pending_status(db,q,out)) return -1;
     if (rc==SQLITE_DONE || (out->more && w.used)) return 0;
     strcpy(out->error,"Cannot read worktree or file exceeds 256 KiB");
@@ -360,20 +424,22 @@ int czgit_patch(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         /* Sort only names and hashes. Fetch file bodies for the current row. */
         " changed AS MATERIALIZED (SELECT names.path,a.hash old,b.hash new FROM names"
         " LEFT JOIN a USING(path) LEFT JOIN b USING(path) WHERE a.hash IS NOT b.hash ORDER BY names.path)"
-        " SELECT path,(SELECT data FROM blobs WHERE hash=old),"
-        " (SELECT data FROM blobs WHERE hash=new) FROM changed";
+        " SELECT path,CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=old) END,"
+        " CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=new) END FROM changed";
     sqlite3_stmt *s;
     const char *query=sql;
 #ifdef CZ_CZGITFS
     if (czgit_packed(db)) query=
         CZGIT_TREE_DELTA("(SELECT id FROM revisions WHERE oid=?1)","(SELECT id FROM revisions WHERE oid=?2)")
         ",sorted AS MATERIALIZED (SELECT * FROM changes ORDER BY path) "
-        "SELECT path,(SELECT data FROM blobs WHERE hash=old),(SELECT data FROM blobs WHERE hash=new) FROM sorted";
+        "SELECT path,CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=old) END,"
+        "CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=new) END FROM sorted";
 #endif
     if (czgit_prepare(db,query,&s)) return -1;
     sqlite3_bind_text(s,1,q->oid,-1,SQLITE_STATIC);
     sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
-    writer_t w={.skip=q->offset,.out=out};
+    sqlite3_bind_int(s,3,q->slot!=CZ_NAMES);
+    writer_t w={.skip=q->offset,.format=q->slot,.out=out};
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
         if (render(&w,(const char *)sqlite3_column_text(s,0),body(s,1),sqlite3_column_bytes(s,1),
@@ -381,6 +447,7 @@ int czgit_patch(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (out->more) break;
     }
     czgit_done(s);
+    if (rc==SQLITE_DONE) totals(&w);
     return rc==SQLITE_DONE || (out->more && w.used) ? 0 : -1;
 }
 #endif

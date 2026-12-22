@@ -79,7 +79,8 @@ with tempfile.TemporaryDirectory() as tmp:
     ours = base.replace(b"one", b"ONE")
     theirs = base.replace(b"four", b"FOUR")
     both = ours.replace(b"four", b"FOUR")
-    boot("czgit init", "czgit checkout main stable")
+    log = boot("czgit init", "czgit checkout main stable", main, "czgit commit --amend -m forbidden")
+    assert "Cannot amend repository root" in log
     put("stable", base)
     boot(main, "czgit add a", "czgit commit -m base", "czgit branch rx main", "czgit worktree add agent rx")
     put("agent", theirs)

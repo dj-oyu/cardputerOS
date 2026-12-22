@@ -80,4 +80,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert dict(db.execute("SELECT name,rev FROM tips")) == {"main": -3, "rx": -2, "test": -3}
     assert db.execute("SELECT count(*) FROM blobs").fetchone() == (3,)
     db.close()
+    log = boot("cd wt/agent", "czgit rev-parse --show-toplevel", "czgit rev-parse --abbrev-ref HEAD",
+               "czgit rev-parse --verify HEAD", "czgit branch prior rx", "echo staged > a",
+               "czgit add a", "echo pending > a", "echo unknown > u", "czgit status --porcelain=v2",
+               "czgit diff --name-only", "czgit diff --stat --cached", "czgit commit --amend --no-edit",
+               "czgit diff --stat prior HEAD", "czgit commit --amend -m amended",
+               "czgit log --format=subject=%s --grep=amended -n 1", "czgit fsck")
+    for expected in [wt+"agent\n", "\nrx\n", "1 MM N... 100644 100644 100644 ", "? u\n",
+                     "1 file changed, 1 insertion(+), 1 deletion(-)", "subject=amended", "fsck: OK"]:
+        assert expected in log, expected
+    assert log.count("commit rx ") == 2 and log.count("1 file changed") == 2
+    with sqlite3.connect(":memory:") as checked:
+        checked.deserialize(checkout.snapshot(f"{card}@@1048576"))
+        def tip(branch):
+            return checked.execute("SELECT id,parent,title,oid FROM revisions JOIN tips ON rev=id WHERE name=?",
+                                   (branch,)).fetchone()
+        old, new = tip("prior"), tip("rx")
+        assert old[3] in log and old[0] != new[0] and old[1] == new[1] and new[2] == "amended"
+        assert checked.execute("SELECT data FROM files JOIN blobs USING(hash) WHERE rev=? AND path='a'",
+                               (new[0],)).fetchone() == (b"staged\n",)
+    assert read("wt/agent/a") == b"pending\n"
+    log = boot("cd wt/agent", "echo old > multi", "echo unchanged >> multi", "echo end >> multi",
+               "czgit add multi", "echo new > multi", "echo unchanged >> multi", "echo updated >> multi",
+               "czgit diff --stat")
+    assert "multi | 4 ++--" in log
     print("czgit: stage rollback, staged snapshot, status, diff, per-tree commits, FF and divergence passed")

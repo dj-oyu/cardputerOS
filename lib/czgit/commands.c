@@ -472,6 +472,51 @@ static int ranges(sqlite3 *db,const czgit_request_t *q,char **a,czgit_reply_t *o
     return rc==SQLITE_DONE ? 0 : -1;
 }
 
+/* Formatted queries follow the chosen tip, not the dashboard timeline. */
+static int log_query(sqlite3 *db,const czgit_request_t *q,int n,char **a,czgit_reply_t *out)
+{
+    const char *fmt="%h %s",*needle="",*name=NULL;
+    int limit=-1;
+    char oid[65];
+    for (int i=0;i<n;i++) {
+        if (!strncmp(a[i],"--format=",9)) fmt=a[i]+9;
+        else if (!strncmp(a[i],"--grep=",7)) needle=a[i]+7;
+        else if (!strcmp(a[i],"--oneline")) fmt="%h %s";
+        else if (!strcmp(a[i],"-n") && i+1<n) {
+            if ((limit=number(a[++i]))<0) return -1;
+        } else if (a[i][0]!='-' && !name) name=a[i];
+        else return -1;
+    }
+    for (const char *p=fmt;*p;p++)
+        if (*p=='%' && (!*++p || !strchr("HhsBn%",*p))) return -1;
+    if (ref(db,q,name,oid)) return fail(out,"Select a revision or run in a worktree");
+    sqlite3_stmt *s=query(db,"WITH RECURSIVE live(id) AS (SELECT id FROM revisions WHERE oid=%Q "
+        "UNION SELECT parent FROM live JOIN links USING(id)) SELECT oid,title,message FROM live "
+        "JOIN revisions USING(id) WHERE instr(message,%Q)>0 ORDER BY id LIMIT %d",oid,needle,limit);
+    if (!s) return -1;
+    int rc;
+    while ((rc=sqlite3_step(s))==SQLITE_ROW) {
+        const char *p=fmt;
+        while (*p && !out->more) {
+            size_t len=strcspn(p,"%");
+            if (len && czgit_line(out,"%.*s",(int)len,p)) goto error;
+            p+=len;
+            if (!*p) break;
+            char code=p[1];
+            const char *val=code=='%'?"%":code=='n'?"\n":col(s,code=='s'?1:code=='B'?2:0);
+            if (!val || czgit_line(out,code=='h'?"%.10s":"%s",val)) goto error;
+            p+=2;
+        }
+        if (czgit_line(out,"\n")) goto error;
+        if (out->more) break;
+    }
+    sqlite3_finalize(s);
+    return rc==SQLITE_DONE || out->more ? 0 : -1;
+error:
+    sqlite3_finalize(s);
+    return -1;
+}
+
 int czgit_command(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
 {
     char args[512],*a[6]={0},root[CZ_PATH_MAX],tree[48],oid[65];
@@ -485,6 +530,7 @@ int czgit_command(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
         if (p) *p++=0;
     }
     const char *cmd=q->other;
+    if (!strcmp(cmd,"log")) return log_query(db,q,n,a,out);
     bool move=!strcmp(cmd,"mv"),bis=!strcmp(cmd,"bisect"),remove=!strcmp(cmd,"clean");
     bool change=move || bis || remove || !strcmp(cmd,"reset");
     bool local=change || (!strcmp(cmd,"grep") && (n==1 || (n==2 && !strcmp(*a,"-n"))));

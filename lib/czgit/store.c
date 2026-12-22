@@ -248,6 +248,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     }
 
     bool merge=q->op==CZGIT_MERGE;
+    bool amend=q->op==CZGIT_RECORD && (q->slot==CZ_AMEND || q->slot==CZ_KEEP_MSG);
     bool record=q->op==CZGIT_RECORD || merge;
     char tree[48]="";
     if (!init && czgit_tree(db,name,tree)) return -1;
@@ -256,6 +257,26 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (!record) return stage(db,q,out);
     }
     const char *msg=init ? "Initial empty tree" : q->message;
+    if (amend) {
+        /* A czgit store has one immutable root at revision zero. */
+        sqlite3_stmt *check;
+        if (sqlite3_prepare_v2(db,"SELECT parent FROM revisions WHERE oid=?",-1,&check,NULL)) return -1;
+        sqlite3_bind_text(check,1,q->oid,-1,SQLITE_STATIC);
+        bool root=sqlite3_step(check)!=SQLITE_ROW || sqlite3_column_type(check,0)==SQLITE_NULL;
+        sqlite3_finalize(check);
+        if (root) return fail(out,"Cannot amend repository root");
+    }
+    char previous[sizeof q->message];
+    if (amend && q->slot==CZ_KEEP_MSG) {
+        sqlite3_stmt *st;
+        if (sqlite3_prepare_v2(db,"SELECT message FROM revisions WHERE oid=?",-1,&st,NULL)) return -1;
+        sqlite3_bind_text(st,1,q->oid,-1,SQLITE_STATIC);
+        const char *value=sqlite3_step(st)==SQLITE_ROW ? (const char *)sqlite3_column_text(st,0) : NULL;
+        bool ok=value && strlcpy(previous,value,sizeof previous)<sizeof previous;
+        sqlite3_finalize(st);
+        if (!ok) return fail(out,"Cannot reuse message");
+        msg=previous;
+    }
     if (!msg[strspn(msg," \t\r\n")] || !cz_utf8_validate(msg,strlen(msg)))
         return fail(out,"Message required");
     char normalized[CZ_PATH_MAX], hash[65]="";
@@ -294,6 +315,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     cz_sha256_init(&ctx);
     /* A reordered/reworded pick can otherwise collide with an existing
      * commit produced by this branch within the same clock minute. */
+    if (amend) cz_sha256_update(&ctx,"amend",6);
     if (record && !merge && *q->path) cz_sha256_update(&ctx,q->path,strlen(q->path)+1);
     /* Distinguish identical sibling patches replayed onto one parent. */
     if (record && q->dest) {
@@ -322,7 +344,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         sqlite3_finalize(s);
         if (rc!=SQLITE_DONE) return -1;
         if (!record && count) return fail(out,"Staged changes: use commit -m");
-        if (record && !merge && !count) return fail(out,"Nothing staged");
+        if (record && !merge && !amend && !count) return fail(out,"Nothing staged");
     }
     cz_sha256_final(&ctx,digest);
     czgit_hex(digest,oid);
@@ -341,7 +363,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (czgit_packed(db)) {
             int changed=czgit_snapshot_tree(db,name,record,path,q->op==CZGIT_REMOVE ? NULL : hash);
             if (changed<0) return -1;
-            if (!changed && !merge) return fail(out,"No changes");
+            if (!changed && !merge && !amend) return fail(out,"No changes");
         } else
 #endif
         {
@@ -359,8 +381,14 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
             } else if (czgit_exec(db,"INSERT INTO files VALUES((SELECT min(id) FROM revisions),?,?) "
                                  "ON CONFLICT(rev,path) DO UPDATE SET hash=excluded.hash "
                                  "WHERE hash<>excluded.hash",path,hash)) return -1;
-            if (!merge && !sqlite3_changes(db)) return fail(out,"No changes");
+            if (!merge && !amend && !sqlite3_changes(db)) return fail(out,"No changes");
         }
+        /* Keep the old snapshot and all other refs. Only the replacement
+         * inherits both parents of the original revision. */
+        if (amend && (czgit_exec(db,"UPDATE revisions SET parent=(SELECT parent FROM revisions WHERE oid=?) "
+                                 "WHERE id=(SELECT min(id) FROM revisions)",q->oid) ||
+            czgit_exec(db,"INSERT INTO merges SELECT (SELECT min(id) FROM revisions),m.parent FROM merges m "
+                          "JOIN revisions r USING(id) WHERE r.oid=?",q->oid))) return -1;
         if (merge && (czgit_exec(db,"INSERT INTO main.merges SELECT (SELECT min(id) FROM revisions),id "
                                   "FROM revisions WHERE oid=?",q->path) || sqlite3_changes(db)!=1)) return -1;
         if (czgit_exec(db,"UPDATE tips SET rev=(SELECT min(id) FROM revisions),summary='',checks='' "
@@ -388,7 +416,8 @@ int czgit_change(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
          !czgitfs_after_commit(db,q->branch)) &&
 #endif
         !(q->op==CZGIT_INIT ? sqlite3_exec(db,"COMMIT",NULL,NULL,NULL) :
-          czgit_logged_commit(db,q->op==CZGIT_RENAME ? "rename" : "commit"))) return 0;
+          czgit_logged_commit(db,q->op==CZGIT_RENAME ? "rename" :
+                              q->op==CZGIT_RECORD && (q->slot==CZ_AMEND || q->slot==CZ_KEEP_MSG) ? "commit (amend)" : "commit"))) return 0;
 rollback:
     if (!*out->error) fail(out,sqlite3_errmsg(db));
     sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);

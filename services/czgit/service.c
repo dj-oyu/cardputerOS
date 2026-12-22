@@ -192,9 +192,11 @@ static int command(cz_tty_t *tty, int argc, char **argv)
     }
     if (czgit_read(&q, out)) goto error;
     const czgit_history_t *h = &out->history;
+    bool extended=!strcmp(out->token,"cli-v2");
     static const char *const extra[]={"reset","reflog","clean","grep","blame","tag","bisect","mv",
-                                     "archive","bundle","range-diff","describe"};
+                                     "archive","bundle","range-diff","describe","log"};
     for (unsigned k=0;k<sizeof extra/sizeof extra[0];k++) if (!strcmp(argv[1],extra[k])) {
+        if (!strcmp(argv[1],"log") && argc==2) break;
         q.op=CZGIT_COMMAND;
         strcpy(q.other,argv[1]);
         const char *cwd=cz_shell_cwd(tty);
@@ -214,6 +216,10 @@ static int command(cz_tty_t *tty, int argc, char **argv)
             if (!*argv[i] || strpbrk(argv[i],"\r\n") ||
                 (i>2 && strlcat(q.message,"\n",sizeof q.message)>=sizeof q.message) ||
                 strlcat(q.message,argv[i],sizeof q.message)>=sizeof q.message) goto invalid;
+        }
+        if (!strcmp(argv[1],"log")) {
+            if (!extended || !h->writable) goto incompatible;
+            goto pages;
         }
         goto write;
     }
@@ -278,11 +284,39 @@ static int command(cz_tty_t *tty, int argc, char **argv)
         }
     } else if (argc==3 && !strcmp(argv[1],"revert")) q.op=CZGIT_REVERT;
     else if (argc==3 && !strcmp(argv[1],"cherry-pick")) q.op=CZGIT_PICK;
-    else if (!strcmp(argv[1],"status") && (argc==2 || (argc==3 && !strcmp(argv[2],"--short")))) q.op=CZGIT_STATUS;
-    else if (!strcmp(argv[1],"ls-files") && argc==2) q.op=CZGIT_LS;
-    else if (!strcmp(argv[1],"diff") && argc==2) q.op=CZGIT_PENDING;
-    else if (!strcmp(argv[1],"diff") && argc==3 &&
-             (!strcmp(argv[2],"--cached") || !strcmp(argv[2],"--staged"))) q.op=CZGIT_CACHED;
+    else if (!strcmp(argv[1],"status")) {
+        q.op=CZGIT_STATUS;
+        if (argc==3 && !strcmp(argv[2],"--porcelain=v2")) q.slot=CZ_V2;
+        else if (argc!=2 && (argc!=3 || (strcmp(argv[2],"--short") && strcmp(argv[2],"--porcelain")))) goto usage;
+    } else if (!strcmp(argv[1],"ls-files") && argc==2) q.op=CZGIT_LS;
+    else if (!strcmp(argv[1],"diff")) {
+        q.op=CZGIT_PENDING;
+        int i=2;
+        for (;i<argc && argv[i][0]=='-';i++) {
+            if (!q.slot && !strcmp(argv[i],"--stat")) q.slot=CZ_STAT;
+            else if (!q.slot && !strcmp(argv[i],"--name-only")) q.slot=CZ_NAMES;
+            else if (q.op==CZGIT_PENDING && (!strcmp(argv[i],"--cached") || !strcmp(argv[i],"--staged"))) q.op=CZGIT_CACHED;
+            else goto usage;
+        }
+        if (i<argc) {
+            if (argc-i!=2 || q.op!=CZGIT_PENDING) goto usage;
+            if (q.slot && !extended) goto incompatible;
+            if (q.slot && !h->writable) goto usage;
+            q.op=CZGIT_DIFF;
+            if (strcmp(argv[i],"HEAD") && strncmp(argv[i],"HEAD~",5) &&
+                strcmp(argv[i+1],"HEAD") && strncmp(argv[i+1],"HEAD~",5)) {
+                if (resolve(h,argv[i],q.oid) || resolve(h,argv[i+1],q.other)) goto unknown;
+                goto pages;
+            }
+            files=i;
+        }
+    } else if (!strcmp(argv[1],"rev-parse")) q.op=CZGIT_LOOKUP;
+    else if (!strcmp(argv[1],"commit") && argc>=3 && !strcmp(argv[2],"--amend")) {
+        q.op=CZGIT_RECORD;
+        if (argc==4 && !strcmp(argv[3],"--no-edit")) q.slot=CZ_KEEP_MSG;
+        else if (argc>=5 && !strcmp(argv[3],"-m")) q.slot=CZ_AMEND;
+        else goto usage;
+    }
     else if (!strcmp(argv[1],"add") && argc>=3) { q.op=CZGIT_STAGE; files=2; }
     else if (!strcmp(argv[1],"restore") && argc>=4 && !strcmp(argv[2],"--staged")) {
         q.op=CZGIT_UNSTAGE;
@@ -290,6 +324,7 @@ static int command(cz_tty_t *tty, int argc, char **argv)
     } else if (!strcmp(argv[1],"commit") && argc>=4 && !strcmp(argv[2],"-m")) q.op=CZGIT_RECORD;
     else if (argc==3 && !strcmp(argv[1],"merge")) q.op=CZGIT_MERGE;
     else if (!strcmp(argv[1],"merge") && argc==4 && !strcmp(argv[2],"--ff-only")) q.op=CZGIT_FF;
+    if (!extended && q.slot<0) goto incompatible;
     if (q.op!=CZGIT_HISTORY) {
         const char *cwd=cz_shell_cwd(tty);
         const czgit_tip_t *t=NULL;
@@ -302,6 +337,24 @@ static int command(cz_tty_t *tty, int argc, char **argv)
         if (!t) { cz_tty_puts(tty,"Run inside a czgit worktree\n"); goto done; }
         strcpy(q.branch,t->name);
         strcpy(q.oid,h->items[t->rev].oid);
+        if (q.op==CZGIT_LOOKUP) {
+            if (argc==3 && !strcmp(argv[2],"--show-toplevel")) cz_tty_printf(tty,CZGIT_ROOT "%s\n",t->tree);
+            else if (argc==3 && !strcmp(argv[2],"--is-inside-work-tree")) cz_tty_puts(tty,"true\n");
+            else if (argc==4 && !strcmp(argv[2],"--abbrev-ref") && !strcmp(argv[3],"HEAD"))
+                cz_tty_printf(tty,"%s\n",t->name);
+            else {
+                bool brief=argc==4 && !strcmp(argv[2],"--short");
+                if (argc!=3 && !brief && !(argc==4 && !strcmp(argv[2],"--verify"))) goto usage;
+                if (rebase_ref(h,q.oid,argv[argc-1],q.other)) goto unknown;
+                cz_tty_printf(tty,brief ? "%.10s\n" : "%s\n",q.other);
+            }
+            goto success;
+        }
+        if (q.op==CZGIT_DIFF) {
+            if (rebase_ref(h,q.oid,argv[files+1],q.other) ||
+                rebase_ref(h,h->items[t->rev].oid,argv[files],q.oid)) goto unknown;
+            goto pages;
+        }
         if (q.op>=CZGIT_REVERT) {
             if (q.op==CZGIT_REBASE) {
                 if (rebase_ref(h,q.oid,onto ? onto : upstream,q.other) ||
@@ -320,8 +373,9 @@ static int command(cz_tty_t *tty, int argc, char **argv)
         }
         strcpy(q.other,t->tree);
         if (q.op==CZGIT_RECORD) {
-            for (int i=3;i<argc;i++) {
-                if (i>3 && strlcat(q.message," ",sizeof q.message)>=sizeof q.message) goto invalid;
+            int start=q.slot ? 4 : 3;
+            for (int i=start;i<argc;i++) {
+                if (i>start && strlcat(q.message," ",sizeof q.message)>=sizeof q.message) goto invalid;
                 if (strlcat(q.message,argv[i],sizeof q.message)>=sizeof q.message) goto invalid;
             }
             goto write;
@@ -442,7 +496,7 @@ usage:
             cz_tty_puts(tty,"czgit revert REF | cherry-pick REF | stash [push [-u] [-m MSG] | list | show [N] | apply [N] | pop [N] | drop [N]]\n");
             cz_tty_puts(tty,"czgit count-objects | fsck | gc [--dry-run] [--aggressive] [--prune=now]\n");
             cz_tty_puts(tty,"czgit branch -m OLD NEW | branch -d NAME | branch -D NAME\nczgit filter-repo --path PATH --invert-paths [--dry-run | --force]\n");
-            cz_tty_puts(tty,"czgit status [--short] | ls-files | diff [--cached] | add FILE... | restore --staged FILE...\nczgit commit -m MSG | switch BRANCH [NAME] | merge [--ff-only] REF\n");
+            cz_tty_puts(tty,"czgit rev-parse REF | --show-toplevel | --abbrev-ref HEAD\nczgit status [--short|--porcelain=v2] | ls-files | diff [--cached] [--name-only|--stat] | add FILE... | restore --staged FILE...\nczgit commit [--amend] -m MSG | commit --amend --no-edit | switch BRANCH [NAME] | merge [--ff-only] REF\n");
             cz_tty_puts(tty,"czgit worktree list | worktree add NAME BRANCH | worktree remove NAME | checkout BRANCH [NAME]\n");
             cz_tty_puts(tty, "czgit init | branch [NAME REF] | commit BRANCH FILE MSG | rm BRANCH FILE MSG\nczgit log | show REF | checks REF | diff REF REF\n");
             goto done;
@@ -457,9 +511,12 @@ pages:
             cz_tty_puts(tty, out->text);
             q.offset += strlen(out->text);
         } while (out->more);
-        if (q.op==CZGIT_DIFF || q.op==CZGIT_MESSAGE || q.op==CZGIT_CHECKS) cz_tty_puts(tty, "\n");
+        if ((q.op==CZGIT_DIFF && !q.slot) || q.op==CZGIT_MESSAGE || q.op==CZGIT_CHECKS) cz_tty_puts(tty, "\n");
     }
     goto success;
+incompatible:
+    cz_tty_puts(tty,"Update czgitfs for this option\n");
+    goto done;
 unknown:
     cz_tty_puts(tty,"unknown or ambiguous ref\n");
     goto done;

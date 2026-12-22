@@ -267,7 +267,7 @@ sqlite3 *czgitfs_session(const czgit_request_t *q)
             return NULL;
         }
         /* Only commands without per-call temporary schema are reusable. */
-        if (strcmp(q->other,"blame") &&
+        if (strcmp(q->other,"log") && strcmp(q->other,"blame") &&
             strcmp(q->other,"reflog") && strcmp(q->other,"describe") &&
             strcmp(q->other,"tag")) {
             disconnect();

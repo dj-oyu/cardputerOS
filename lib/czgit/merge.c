@@ -12,13 +12,8 @@
 typedef struct { const char **at; int n; } lines_t;
 typedef struct { int start, end; const char *data; int len; } edit_t;
 
-static int split(lines_t *l, sqlite3_stmt *s, int col)
+static int split_bytes(lines_t *l,const char *p,int n)
 {
-    const char *p=sqlite3_column_blob(s,col);
-    int n=sqlite3_column_bytes(s,col);
-    if (sqlite3_column_type(s,col)!=SQLITE_BLOB || n>CZGIT_FILE_LIMIT || (n && !p)) return -1;
-    if (!n) p="";
-    if (memchr(p,0,n) || !cz_utf8_validate(p,n)) return -2;
     int count=0;
     for (int i=0;i<n;i++) if (p[i]=='\n' || i==n-1) count++;
     if (count>MAX_LINES) return -2;
@@ -29,10 +24,55 @@ static int split(lines_t *l, sqlite3_stmt *s, int col)
     return 0;
 }
 
+static int split(lines_t *l, sqlite3_stmt *s, int col)
+{
+    const char *p=sqlite3_column_blob(s,col);
+    int n=sqlite3_column_bytes(s,col);
+    if (sqlite3_column_type(s,col)!=SQLITE_BLOB || n>CZGIT_FILE_LIMIT || (n && !p)) return -1;
+    if (!n) p="";
+    if (memchr(p,0,n) || !cz_utf8_validate(p,n)) return -2;
+    return split_bytes(l,p,n);
+}
+
 static bool equal(lines_t a, int i, lines_t b, int j)
 {
     int n=a.at[i+1]-a.at[i];
     return n==b.at[j+1]-b.at[j] && !memcmp(a.at[i],b.at[j],n);
+}
+
+/* Statistics need only the last row, merge and blame also need the path. */
+static void lcs(lines_t a,lines_t b,int lo,int x,int y,u16 *row,u8 *moves)
+{
+    int width=y-lo;
+    for (int i=x-1;i>=lo;i--) {
+        int diag=0;
+        for (int j=y-1;j>=lo;j--) {
+            int k=j-lo, prev=row[k], pos=(i-lo)*width+k;
+            int move=0;
+            if (equal(a,i,b,j)) row[k]=diag+1;
+            else if (prev>=row[k+1]) move=1;
+            else { move=2; row[k]=row[k+1]; }
+            if (moves) moves[pos/4]|=move<<((pos%4)*2);
+            diag=prev;
+        }
+    }
+}
+
+int czgit_matching_lines(const char *left,int n,const char *right,int m)
+{
+    lines_t a={0},b={0};
+    int result=-1;
+    if (split_bytes(&a,left,n) || split_bytes(&b,right,m) || a.n*b.n>MAX_CELLS) goto done;
+    u16 *row=cz_calloc(b.n+1,sizeof *row);
+    if (row) {
+        lcs(a,b,0,a.n,b.n,row,NULL);
+        result=row[0];
+        cz_free(row);
+    }
+done:
+    cz_free(a.at);
+    cz_free(b.at);
+    return result;
 }
 
 /* A minimal insert/delete script in half-open base coordinates. */
@@ -49,18 +89,7 @@ static edit_t *changes(lines_t a, lines_t b)
      * except a possible trailing insertion. Reserve a sentinel too. */
     edit_t *list=cz_malloc((x-lo+2)*sizeof *list);
     if (!moves || !row || !list) { cz_free(list); list=NULL; goto done; }
-    for (int i=x-1;i>=lo;i--) {
-        int diag=0;
-        for (int j=y-1;j>=lo;j--) {
-            int k=j-lo, prev=row[k], pos=(i-lo)*width+k;
-            int move=0;
-            if (equal(a,i,b,j)) row[k]=diag+1;
-            else if (prev>=row[k+1]) move=1;
-            else { move=2; row[k]=row[k+1]; }
-            moves[pos/4]|=move<<((pos%4)*2);
-            diag=prev;
-        }
-    }
+    lcs(a,b,lo,x,y,row,moves);
     int i=lo, j=lo, count=0;
     while (i<x || j<y) {
         int start=i, from=j;

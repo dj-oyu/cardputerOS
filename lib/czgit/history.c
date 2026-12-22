@@ -291,6 +291,8 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
             else if (q->op>=CZGIT_ADD_TREE) rc=czgit_worktree(db,q,out);
             else if (write) rc=czgit_change(db,q,out);
             else if (q->op==CZGIT_HISTORY || q->op==CZGIT_WALK) {
+                /* Advertise extended CLI slots without changing the port ABI. */
+                if (q->op==CZGIT_HISTORY) strcpy(out->token,"cli-v2");
                 out->history.writable=local;
                 rc=history(db,q,&out->history);
             } else if (local && q->op==CZGIT_DIFF) rc=czgit_patch(db,q,out);

@@ -44,6 +44,8 @@ enum czgit_op { CZGIT_HISTORY, CZGIT_COUNT, CZGIT_FSCK, CZGIT_PLAN, CZGIT_WALK, 
 enum czgit_plan_mode { CZ_LINEAR, CZ_PLANNING, CZ_PLANNED, CZ_MERGES, CZ_COUSINS,
                        CZ_EDIT_MERGES, CZ_EDIT_COUSINS, CZ_RUN_MERGES, CZ_RUN_COUSINS };
 enum czgit_edit { CZ_LIST, CZ_MOVE, CZ_PICK, CZ_SQUASH, CZ_FIXUP, CZ_DROP, CZ_REWORD };
+/* CLI-only formats use negative slots, distinct from GUI row selectors. */
+enum czgit_cli { CZ_NAMES=-1, CZ_STAT=-2, CZ_V2=-3, CZ_AMEND=-4, CZ_KEEP_MSG=-5 };
 #define CZ_TODO_ROWS 5
 typedef struct {
     int first, last, lane, left, right;
