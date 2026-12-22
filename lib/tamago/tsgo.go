@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/binder"
 	"github.com/microsoft/typescript-go/internal/core"
 	"github.com/microsoft/typescript-go/internal/locale"
 	"github.com/microsoft/typescript-go/internal/parser"
@@ -37,6 +38,17 @@ func parseSource(path, text string) int32 {
 	println("G4 bytes", len(text), "statements", len(file.Statements.Nodes), "nodes", file.NodeCount, "errors", len(diags))
 	println("G4 parse_us", us, "allocated", after.TotalAlloc-before.TotalAlloc, "heap", after.HeapAlloc, "sys", after.Sys, "gc", after.NumGC-before.NumGC)
 	println("G4 initial_heap", before.HeapAlloc, "stack", after.StackInuse, "pause_us", (after.PauseTotalNs-before.PauseTotalNs)/1000)
+	if len(diags) == 0 && goos.BindRequested() {
+		before = after
+		start = goos.Nanotime()
+		binder.BindSourceFile(file)
+		us = (goos.Nanotime() - start) / 1000
+		goos.Yield()
+		runtime.ReadMemStats(&after)
+		diags = file.BindDiagnostics()
+		println("G5 symbols", file.SymbolCount, "errors", len(diags))
+		println("G5 bind_us", us, "allocated", after.TotalAlloc-before.TotalAlloc, "heap", after.HeapAlloc, "gc", after.NumGC-before.NumGC)
+	}
 	for i, d := range diags {
 		if i == 3 {
 			break

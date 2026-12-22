@@ -80,6 +80,9 @@ func Source() (string, string) {
 	return path, text
 }
 
+// BindRequested selects declaration binding for the current source snapshot.
+func BindRequested() bool { return invoke(6, 5) != 0 }
+
 func Yield() {
 	if invoke(5, 0) != 0 {
 		exit(130)

@@ -1,4 +1,4 @@
-"""Run the native tsgo parser on a resident worker, without evaluating source."""
+"""Run the native tsgo parser and binder on a resident worker, without evaluating source."""
 import argparse
 from pathlib import Path
 import re
@@ -25,10 +25,15 @@ fixtures = {
     'Invalid.ts': b'const n = "\xff";',
     'Limit.ts': b' ' * (128*1024 + 1),
 }
+bind_inputs = {
+    'Duplicate.ts': 'const 名前 = 1;\nconst 名前 = 2;\n'.encode(),
+    'Scope.ts': b'const x = 1; function f() { const x = 2; return x; }',
+}
+bind_names = [*bind_inputs, 'Error.ts', 'Counter.tsx', 'Large.ts', 'Dense.ts']
 if args.export_fixtures:
     target = b / 'g4-inputs'
     target.mkdir(parents=True, exist_ok=True)
-    for name, data in fixtures.items():
+    for name, data in (fixtures | bind_inputs).items():
         (target / name).write_bytes(data)
     (target / 'runtime.d.ts').write_bytes(Path('lib/node/runtime.d.ts').read_bytes())
     sys.exit(0)
@@ -39,7 +44,7 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
     cmd = [sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
            "-B", b, "-o", card, "--extra", f"{image}=probe.bin"]
     names = [*fixtures, 'Counter.tsx']
-    for name, data in fixtures.items():
+    for name, data in (fixtures | bind_inputs).items():
         path = Path(temp) / name
         path.write_bytes(data)
         cmd.extend(["--extra", f"{path}={name}"])
@@ -49,6 +54,9 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
              r"serial cores\n; waitnew jobs running: 0; sleep 0.3"]
     for name in names:
         steps.append(rf"serial goprobe parse /sd/{name}\n; waitnew G4 total_us=; sleep 0.3")
+    for name in bind_names:
+        steps.append(rf"serial goprobe bind /sd/{name}\n; waitnew G5 total_us=; sleep 0.3")
+    steps.append(r"serial cores\n; waitnew jobs running: 0; sleep 0.3")
     steps.append(r"serial ps -p\n; sleep 0.5")
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
                              "--sd", card, "--timeout", "35", "--run", "; ".join(steps)],
@@ -60,6 +68,25 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
     stopped, normal = log.split("jobs running: 0", 1)
     assert re.search(r"worker stopped points=\d+ result=130", stopped), stopped
     assert "G4 bytes" not in stopped
+    normal, *bindings = normal.split("goprobe bind /sd/")
+    assert len(bindings) == len(bind_names)
+    for name, out in zip(bind_names, bindings):
+        assert out.startswith(name)
+        status = int(name in ("Duplicate.ts", "Error.ts"))
+        assert re.search(rf'G5 core=[123] worker_us=\d+ exit={status}', out), out
+        assert re.search(rf'G5 total_us=\d+ status={status}', out), out
+        if name == "Error.ts":
+            assert "TS1109" in out and "G5 symbols" not in out
+            continue
+        m = re.search(r"G5 symbols (\d+) errors (\d+)", out)
+        assert m and int(m[2]) == (2 if name == "Duplicate.ts" else 0), out
+        assert re.search(r"G5 bind_us \d+ allocated \d+ heap \d+ gc \d+", out)
+        if name == "Duplicate.ts":
+            assert "TS2451 1:7 byte 6 length 6" in out and "TS2451 2:7" in out, out
+        elif name == "Scope.ts":
+            assert int(m[1]) >= 3
+        elif name == "Large.ts":
+            assert int(m[1]) >= 8000
     parts = normal.split("goprobe parse /sd/")[1:]
     assert len(parts) == len(names)
     for name, out in zip(names, parts):
@@ -92,4 +119,4 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
         elif name == 'Counter.tsx':
             assert statements == 2 and nodes > 100
     assert 'PPID' in log and 'goprobe' not in log.rsplit('PPID',1)[-1]
-    print('G4 native parser passed')
+    print('G4 native parser and G5 binder passed')

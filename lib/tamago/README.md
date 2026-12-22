@@ -1,4 +1,4 @@
-# TamaGo on CardputerOS (G1–G4)
+# TamaGo on CardputerOS (G1–G5)
 
 This tests a single ARM64 Go runtime sharing the kernel's
 address space. No Go toolchain is needed for normal builds. No upstream
@@ -8,8 +8,8 @@ for Linux amd64. Its archive SHA-256 is
 The compiler must be explicitly installed and approved for host use.
 The integration tests run in QEMU. Hardware accepts `goprobe worker`
 with both `CZ_SELFTEST_TAMAGO` and `CZ_POOL_RESIDENT` enabled. Without
-G4 the hardware image is `/sd/go-time.bin`. With G4 both worker and
-parse use `/sd/g4probe/probe.bin`. QEMU always uses `/sd/probe.bin`.
+G4 the hardware image is `/sd/go-time.bin`. With G4 and G5, worker, parse and
+bind use `/sd/g4probe/probe.bin`. QEMU always uses `/sd/probe.bin`.
 Cancellation tests and execution on core 0 remain emulator-only.
 
 From the repository root with the normal QEMU build prerequisites installed:
@@ -81,7 +81,8 @@ python3 tests/integration/run_all.py -B build/go-all -k heavy.multicore,heavy.qu
   only inspect this counter. While parked the worker masks IRQs and checks
   state under the pool lock before WFI. A pending mailbox wakes it directly,
   so the IRQ count need not equal the number of signals.
-* The pool admits one resident with at least two online workers. Core 0
+* The pool reserves one online worker for compute and admits up to two
+  residents. Only one probe can hold the fixed Go arena. Core 0
   waits for sequence changes. Signals set durable state, so repeated pause
   and resume requests can merge. Wait for the paused acknowledgement before
   resuming if the intermediate state matters. The arena cannot be reclaimed
@@ -91,14 +92,15 @@ The gate supports this one trusted fixture. It provides no isolation,
 relocation, VFS bindings for Go, extra Go OS threads or forced preemption.
 A CPU-bound goroutine without explicit handoffs can starve the OS on core 0
 or delay cancellation indefinitely in resident mode. A worker exception
-still triggers the kernel's fatal fault path. The probe tests cancellation
-through the resident API, without wiring shell kill to that API.
+still triggers the kernel's fatal fault path. The probe polls for foreground Ctrl+C. Process stop signals cancel
+owned residents and process teardown waits for their exit.
 
 ## G4 native TypeScript parser
 
 The optional probe uses Microsoft's [typescript-go parser](https://github.com/microsoft/typescript-go/tree/89d5d5b2849a/internal/parser)
 directly. The separate `tsgo.mod` places the adapter under the import path
-required by Go's internal package rule. The upstream source is unmodified.
+required by Go's internal package rule. The build adds cancellation checkpoints to a private copy of the
+verified upstream sources. The shared module cache stays unchanged.
 The default G1–G3.5 build does not require the extra modules.
 
 Set TAMAGO and CROSS as above, then run:
@@ -135,7 +137,8 @@ No type checking, code generation, project resolution or execution of
 user code occurs. Existing tsc and zcode still use the SD JS compiler.
 
 `parse_us` brackets ParseSourceFile, including any GC inside it. The
-two cooperative checkpoints are outside that call. `heap` and `sys`
+worker checks for cancellation before and after parsing and every 256
+calls to `nextToken`. `heap` and `sys`
 are Go counters sampled after parsing, not peaks. `worker_us` includes
 runtime startup. `initial_heap` is HeapAlloc before parsing, `stack` is
 StackInuse after parsing, and `pause_us` is the delta of PauseTotalNs
@@ -158,3 +161,18 @@ short file or read failure the owner cancels an active verifier and waits
 for EXITED before releasing its context or the arena. The Go worker starts
 only after successful close and full digest verification. Without a worker
 slot the loader hashes inline. No worker stays allocated between launches.
+
+## G5 single-file declaration binding
+
+Run `goprobe bind /sd/Scope.ts` with the same build flags as G4.
+The worker calls TypeScript-Go's `binder.BindSourceFile` on the existing
+AST after a successful parse. Syntax errors skip binding. The worker
+reports symbol count, binder diagnostics, elapsed microseconds, allocated
+bytes, heap after binding and GC count. Every 256 binder visits it checks
+for cancellation. Each invocation loads the SD image and releases its
+arena on exit. No symbols survive to the next invocation.
+
+The QEMU integration test covers duplicate block-scoped declarations,
+nested scopes, syntax errors, TSX and large files. Binding does not check
+assignment types or resolve imports. The editor and tsc still use the
+existing compiler.

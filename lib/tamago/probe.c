@@ -31,6 +31,7 @@ static unsigned consumed, written;
 #ifdef CZ_SELFTEST_TSGO
 static char source_path[CZ_PATH_MAX], *source;
 static size_t source_len;
+static bool bind_source;
 
 /* Core 0 owns both the VFS handle and the snapshot until EXITED. */
 static int read_source(cz_tty_t *tty, const char *name)
@@ -246,7 +247,7 @@ static int exercise(u8 *base, const char *mode)
         cz_tty_printf(console,"Worker_us dispatch %lu init %lu main %lu notify %lu total %lu\n",
                       entered-started,main_at-entered,exited-main_at,started+elapsed-exited,elapsed);
     if (parsing) {
-        cz_tty_printf(console,"G4 core=%d worker_us=%lu exit=%d\n",s.core,elapsed,s.result);
+        cz_tty_printf(console,"%s core=%d worker_us=%lu exit=%d\n",!strcmp(mode,"bind") ? "G5" : "G4",s.core,elapsed,s.result);
         return s.result;
     }
     unsigned mask = 0;
@@ -304,6 +305,7 @@ u64 cz_go_dispatch(u64 op, u64 arg)
             case 2: return strlen(source_path);
             case 3: return (uintptr_t)source;
             case 4: return source_len;
+            case 5: return bind_source;
             }
             return 0;
 #endif
@@ -430,12 +432,15 @@ static bool load_image(cz_file_t *f, u8 *base, image_load_t *load)
 static int probe(cz_tty_t *tty, int argc, char **argv)
 {
     if (console) return 1;
+#ifdef CZ_SELFTEST_TSGO
+    bool source_cmd = argc == 3 && (!strcmp(argv[1],"parse") || !strcmp(argv[1],"bind"));
+#endif
     if (cz_platform() != CZ_PLATFORM_EMU) {
 #ifdef CZ_POOL_RESIDENT
         if (cz_platform() != CZ_PLATFORM_HW) return 1;
         bool allowed = argc == 2 && !strcmp(argv[1],"worker");
 #ifdef CZ_SELFTEST_TSGO
-        allowed |= argc == 3 && !strcmp(argv[1],"parse");
+        allowed |= source_cmd;
 #endif
         if (!allowed) return 1;
 #else
@@ -447,7 +452,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
         && !(argc == 2 && (!strcmp(argv[1],"worker") || !strcmp(argv[1],"cancel") || !strcmp(argv[1],"parked")))
 #endif
 #ifdef CZ_SELFTEST_TSGO
-        && !(argc == 3 && !strcmp(argv[1],"parse"))
+        && !source_cmd
 #endif
     ) return 1;
     console = tty;
@@ -463,7 +468,8 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
         goto done;
     }
 #ifdef CZ_SELFTEST_TSGO
-    if (argc == 3) {
+    bind_source = source_cmd && !strcmp(argv[1],"bind");
+    if (source_cmd) {
         if (read_source(tty,argv[2])) {
             cz_tty_puts(tty,"Cannot read /sd/*.ts or *.tsx (128 KiB max)\n");
             goto done;
@@ -504,7 +510,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 #ifdef CZ_POOL_RESIDENT
 #ifdef CZ_SELFTEST_TSGO
     if (source) {
-        rc = exercise(base,"parse");
+        rc = exercise(base,argv[1]);
         goto done;
     }
 #endif
@@ -543,13 +549,13 @@ done:;
         cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu source %lu load %lu wait %lu hash_core %d\n",
                       allocated-begin,load.read_us,load.sha_us,clear_us,load.yield_us,cache_us,ready-begin,
                       end-release,end-begin,(u64)PROBE_SIZE,source_us,load.load_us,load.wait_us,load.core);
-    if (argc == 3) cz_tty_printf(tty,"G4 total_us=%lu status=%d\n",end-begin,rc);
+    if (argc == 3) cz_tty_printf(tty,"%s total_us=%lu status=%d\n",!strcmp(argv[1],"bind") ? "G5" : "G4",end-begin,rc);
     else if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
     console = NULL;
     return rc;
 }
 #ifdef CZ_SELFTEST_TSGO
-CZ_SHELL_CMD(goprobe, "goprobe worker | parse /sd/file.ts[x] - TamaGo self-test", probe);
+CZ_SHELL_CMD(goprobe, "goprobe worker | parse|bind /sd/file.ts[x] - TamaGo self-test", probe);
 #elif defined(CZ_POOL_RESIDENT)
 CZ_SHELL_CMD(goprobe, "goprobe worker - run the TamaGo worker self-test", probe);
 #else

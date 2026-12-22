@@ -37,18 +37,21 @@ if tsgo:
     with zipfile.ZipFile(tsgo_deps.CACHE / "cache/download" / name / "@v" / (version + ".zip")) as z:
         z.extractall(out / "deps")
     module = (out / "deps" / f"{name}@{version}").resolve()
-    parser = module / "internal/parser/parser.go"
-    code = parser.read_text()
-    for anchor, addition in [
-        ("import (\n", '\t"runtime/goos"\n'),
-        ("type Parser struct {\n", "\tczTokens uint8\n"),
-        ("func (p *Parser) nextToken() ast.Kind {\n",
-         "\tp.czTokens++\n\tif p.czTokens == 0 { goos.Yield() }\n"),
-    ]:
-        if code.count(anchor) != 1:
-            sys.exit("Review tsgo cancellation checkpoints for this parser version")
-        code = code.replace(anchor, anchor + addition)
-    parser.write_text(code)
+    def add_checkpoints(package, struct, method, counter):
+        source = module / f"internal/{package}/{package}.go"
+        code = source.read_text()
+        for anchor, addition in [
+            ("import (\n", '\t"runtime/goos"\n'),
+            (f"type {struct} struct {{\n", "\tczSteps uint8\n"),
+            (method + " {\n", f"\t{counter}.czSteps++\n\tif {counter}.czSteps == 0 {{ goos.Yield() }}\n"),
+        ]:
+            if code.count(anchor) != 1:
+                sys.exit(f"Review tsgo cancellation checkpoints in {source}")
+            code = code.replace(anchor, anchor + addition)
+        source.write_text(code)
+
+    add_checkpoints("parser", "Parser", "func (p *Parser) nextToken() ast.Kind", "p")
+    add_checkpoints("binder", "Binder", "func (b *Binder) bind(node *ast.Node) bool", "b")
     mod = (out / "probe.mod").resolve()
     mod.write_text((tsgo_deps.MOD / "tsgo.mod").read_text() +
                    f'\nreplace {name} => {json.dumps(module.as_posix())}\n')
