@@ -34,7 +34,7 @@ flag set (`make selftest` uses `<BUILD>-selftest`).
 ## User apps
 
 `tools/build.py` also builds the apps in `userapps/` into `build/<dir>/apps/*.app` (`--no-apps` skips
-them). They are not in the kernel but on the SD card. `python3 tools/buildapp.py -B build/<dir> DIR` builds
+them, and so does `--skip`, whose kernel lacks API they need). They are not in the kernel but on the SD card. `python3 tools/buildapp.py -B build/<dir> DIR` builds
 a single one: see [modules/appmod.md](modules/appmod.md).
 
 ## SD card images

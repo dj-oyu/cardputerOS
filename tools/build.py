@@ -43,6 +43,7 @@ lib/python uses it for MicroPython's generated headers (tools/mpy_genhdr.py).
 
 After the kernel, the user apps (userapps/*/app.json) are built into
 build/<variant>/apps/*.app (tools/buildapp.py).  They are not part of the kernel.
+A build with --skip leaves them out: such a kernel lacks API they need.
 
 Usage:
   python3 tools/build.py                 # build default variant (build/default)
@@ -460,7 +461,10 @@ def main():
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
-    if not args.no_apps and buildapp.build_all(appsdk.user_apps(), bdir, args.jobs):
+    if skip and not args.no_apps:
+        # a kernel without some modules (the isolated test builds) lacks API the apps need
+        print("user apps not built (--skip leaves modules out of the kernel)")
+    elif not args.no_apps and buildapp.build_all(appsdk.user_apps(), bdir, args.jobs):
         print("USER APPS FAILED (the kernel itself is built)")
         return 1 if args.strict else 0
     return 0
