@@ -216,8 +216,12 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     if (console) return 1;
     if (cz_platform() != CZ_PLATFORM_EMU) {
 #ifdef CZ_POOL_RESIDENT
-        if (cz_platform() != CZ_PLATFORM_HW || argc != 2 || strcmp(argv[1],"worker"))
-            return 1;
+        if (cz_platform() != CZ_PLATFORM_HW) return 1;
+        bool allowed = argc == 2 && !strcmp(argv[1],"worker");
+#ifdef CZ_SELFTEST_TSGO
+        allowed |= argc == 3 && !strcmp(argv[1],"parse");
+#endif
+        if (!allowed) return 1;
 #else
         return 1;
 #endif
@@ -233,6 +237,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     console = tty;
     int rc = 1;
     u64 begin = cz_time_us();
+    u64 ready = 0, source_us = 0;
     u64 read_us = 0, sha_us = 0, yield_us = 0, clear_us = 0, cache_us = 0;
     u8 *base = cz_memalign(PROBE_BASE, ARENA_SIZE);
     u64 allocated = cz_time_us();
@@ -241,13 +246,21 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
         goto done;
     }
 #ifdef CZ_SELFTEST_TSGO
-    if (argc == 3 && read_source(tty,argv[2])) {
-        cz_tty_puts(tty,"Cannot read /sd/*.ts or *.tsx (128 KiB max)\n");
-        goto done;
+    if (argc == 3) {
+        if (read_source(tty,argv[2])) {
+            cz_tty_puts(tty,"Cannot read /sd/*.ts or *.tsx (128 KiB max)\n");
+            goto done;
+        }
+        source_us = cz_time_us()-allocated;
     }
 #endif
     cz_file_t *f;
-    const char *image = cz_platform() == CZ_PLATFORM_HW ? "/sd/go-time.bin" : "/sd/probe.bin";
+#ifdef CZ_SELFTEST_TSGO
+    const char *hw_image = "/sd/g4probe/probe.bin";
+#else
+    const char *hw_image = "/sd/go-time.bin";
+#endif
+    const char *image = cz_platform() == CZ_PLATFORM_HW ? hw_image : "/sd/probe.bin";
     if (cz_open(image,CZ_O_RDONLY,&f)) goto done;
     cz_sha256_ctx hash;
     cz_sha256_init(&hash);
@@ -284,7 +297,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     u64 clean = cz_time_us();
     cz_dcache_clean(base,PROBE_SIZE);
     __asm__ volatile("dsb ish; ic iallu; dsb ish; isb" ::: "memory");
-    u64 ready = cz_time_us();
+    ready = cz_time_us();
     cache_us = ready-clean;
 #ifdef CZ_POOL_RESIDENT
 #ifdef CZ_SELFTEST_TSGO
@@ -313,28 +326,28 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
                   rc,yields,switches,rounds,sleeps);
     if (yields != 32 || switches != yields || rounds != yields || !sleeps) rc = 1;
 done:;
+    u64 release = cz_time_us();
 #ifdef CZ_SELFTEST_TSGO
     cz_free(source);
     source = NULL;
 #endif
-    u64 release = cz_time_us();
     cz_free(base);
     if (cz_heap_check()) {
         cz_tty_puts(tty,"probe heap check failed\n");
         rc = 2;
     }
     u64 end = cz_time_us();
-    if (!rc && argc == 2)
-        cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu\n",
+    if (ready && (argc == 3 || (!rc && argc == 2)))
+        cz_tty_printf(tty,"Probe_us alloc %lu read %lu sha %lu clear %lu yield %lu cache %lu ready %lu release %lu total %lu bytes %lu source %lu\n",
                       allocated-begin,read_us,sha_us,clear_us,yield_us,cache_us,ready-begin,
-                      end-release,end-begin,(u64)PROBE_SIZE);
+                      end-release,end-begin,(u64)PROBE_SIZE,source_us);
     if (argc == 3) cz_tty_printf(tty,"G4 total_us=%lu status=%d\n",end-begin,rc);
     else if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
     console = NULL;
     return rc;
 }
 #ifdef CZ_SELFTEST_TSGO
-CZ_SHELL_CMD(goprobe, "goprobe [worker|cancel|parked|parse /sd/file.ts[x]] - QEMU TamaGo", probe);
+CZ_SHELL_CMD(goprobe, "goprobe worker | parse /sd/file.ts[x] - TamaGo self-test", probe);
 #elif defined(CZ_POOL_RESIDENT)
 CZ_SHELL_CMD(goprobe, "goprobe worker - run the TamaGo worker self-test", probe);
 #else

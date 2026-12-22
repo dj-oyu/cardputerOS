@@ -8,7 +8,9 @@ import tempfile
 
 cli = argparse.ArgumentParser()
 cli.add_argument("-B", type=Path, required=True)
-b = cli.parse_args().B
+cli.add_argument('--export-fixtures', action='store_true', help='write device inputs under BUILD/g4-inputs and exit')
+args = cli.parse_args()
+b = args.B
 bad_line = 'const label = "日本😀"; const n = ;'
 bad = ('// first\r\n' + bad_line + '\r\n').encode()
 large = ''.join(f'const n{i}=0;\n' for i in range(8000)).encode()
@@ -23,6 +25,14 @@ fixtures = {
     'Invalid.ts': b'const n = "\xff";',
     'Limit.ts': b' ' * (128*1024 + 1),
 }
+if args.export_fixtures:
+    target = b / 'g4-inputs'
+    target.mkdir(parents=True, exist_ok=True)
+    for name, data in fixtures.items():
+        (target / name).write_bytes(data)
+    (target / 'runtime.d.ts').write_bytes(Path('lib/node/runtime.d.ts').read_bytes())
+    sys.exit(0)
+
 with tempfile.TemporaryDirectory(dir=b) as temp:
     card = Path(temp) / "tsgo.img"
     image = b / "gen/lib_tamago/probe.bin"
@@ -55,6 +65,8 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
         status = 2 if name == "Invalid.ts" else int(name in ("Error.ts", "Bad.tsx"))
         assert re.search(rf'G4 core=[123] worker_us=\d+ exit={status}', out), out
         assert re.search(rf'G4 total_us=\d+ status={status}', out)
+        assert re.search(r'Worker_us dispatch \d+ init [1-9]\d*', out)
+        assert re.search(r'Probe_us alloc \d+ read [1-9]\d* .* source \d+', out)
         if name == "Invalid.ts":
             assert "invalid UTF-8" in out
             continue

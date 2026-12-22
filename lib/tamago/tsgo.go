@@ -36,6 +36,7 @@ func parseSource(path, text string) int32 {
 	diags := file.Diagnostics()
 	println("G4 bytes", len(text), "statements", len(file.Statements.Nodes), "nodes", file.NodeCount, "errors", len(diags))
 	println("G4 parse_us", us, "allocated", after.TotalAlloc-before.TotalAlloc, "heap", after.HeapAlloc, "sys", after.Sys, "gc", after.NumGC-before.NumGC)
+	println("G4 initial_heap", before.HeapAlloc, "stack", after.StackInuse, "pause_us", (after.PauseTotalNs-before.PauseTotalNs)/1000)
 	for i, d := range diags {
 		if i == 3 {
 			break

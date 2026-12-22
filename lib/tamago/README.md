@@ -6,11 +6,11 @@ runtime source is vendored. Use the official [TamaGo 1.27.5 release](https://git
 for Linux amd64. Its archive SHA-256 is
 `b00faf20f962e336f638afa0ceff488867462f9cc0b2058d7a74f34e2a554deb`.
 The compiler must be explicitly installed and approved for host use.
-The integration tests run in QEMU. Hardware accepts only `goprobe worker`
-with both `CZ_SELFTEST_TAMAGO` and `CZ_POOL_RESIDENT` enabled. Copy the
-matching `probe.bin` to `/sd/go-time.bin` on hardware (QEMU uses
-`/sd/probe.bin`). The parser, cancellation tests and
-execution on core 0 remain emulator-only.
+The integration tests run in QEMU. Hardware accepts `goprobe worker`
+with both `CZ_SELFTEST_TAMAGO` and `CZ_POOL_RESIDENT` enabled. Without
+G4 the hardware image is `/sd/go-time.bin`. With G4 both worker and
+parse use `/sd/g4probe/probe.bin`. QEMU always uses `/sd/probe.bin`.
+Cancellation tests and execution on core 0 remain emulator-only.
 
 From the repository root with the normal QEMU build prerequisites installed:
 
@@ -115,8 +115,17 @@ pinned modules under build/tsgo-deps. Go module checksums and raw archive
 SHA-256 values are pinned. Keep the generated licenses directory with
 the SD payload when redistributing it.
 
-Run `goprobe parse /sd/Counter.tsx` in the emulator with the matching
-probe.bin and source file on SD. Core 0 reads one UTF-8 .ts or .tsx file
+To prepare the device inputs run
+`python3 tests/integration/tsgo.py -B build/go-all --export-fixtures`.
+Install the matching kernel and put `gen/lib_tamago/probe.bin`, its
+`licenses/` directory and the contents of `g4-inputs/` from that build
+under `/sd/g4probe/`. Use `goprobe parse /sd/g4probe/Counter.tsx` or
+the commands in `tests/device/tsgo.czb` after boot (use `batch -f` on
+czterm versions supporting batches). Run
+`python3 tests/device/tsgo_metrics.py build/go-all/device.log` to measure
+ten rounds of four files with a fresh worker launch for each input.
+The log path must be new. Add `--replay` to regenerate the CSV from a log.
+Core 0 reads one UTF-8 .ts or .tsx file
 of up to 128 KiB and retains the snapshot through EXITED. The worker
 borrows the bytes without another source copy. It builds an AST and
 returns counts and up to three syntax diagnostics in a 1 KiB output
@@ -128,7 +137,11 @@ user code occurs. Existing tsc and zcode still use the SD JS compiler.
 `parse_us` brackets ParseSourceFile, including any GC inside it. The
 two cooperative checkpoints are outside that call. `heap` and `sys`
 are Go counters sampled after parsing, not peaks. `worker_us` includes
-runtime startup. `total_us` also includes allocating the arena, loading
+runtime startup. `initial_heap` is HeapAlloc before parsing, `stack` is
+StackInuse after parsing, and `pause_us` is the delta of PauseTotalNs
+in microseconds. `Probe_us source` includes opening, allocating, reading
+and closing the source. `read` and `sha` count only image reads and
+hash updates. `total_us` also includes allocating the arena, loading
 and verifying the entire SD image on each invocation, reading the source
 and teardown. Use trusted test files only. The input limit alone cannot
 bound AST memory usage or guarantee timely cancellation.

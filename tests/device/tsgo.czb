@@ -1,0 +1,34 @@
+# Install the G4 image and the exported fixtures in /sd/g4probe/.
+goprobe parse /sd/g4probe/Counter.tsx
+@expect G4 bytes 477 statements 2 nodes 125 errors 0
+@expect G4 core=[1-3] worker_us=[1-9][0-9]* exit=0
+@expect Probe_us alloc [0-9]+ read [1-9]
+goprobe parse /sd/g4probe/Error.ts
+@status 1
+@expect TS1109 2:33 byte 48 length 1
+goprobe parse /sd/g4probe/Bad.tsx
+@status 1
+@expect TS17008 1:25 byte 24 length 4
+goprobe parse /sd/g4probe/Type.ts
+@expect G4 bytes 53 statements 2 nodes [0-9]+ errors 0
+goprobe parse /sd/g4probe/Large.ts
+@expect statements 8000 nodes 40002 errors 0
+goprobe parse /sd/g4probe/Dense.ts
+@expect statements 12000 nodes 72002 errors 0
+@expect gc [1-9]
+goprobe parse /sd/g4probe/Empty.ts
+@expect G4 bytes 0 statements 0 nodes [0-9]+ errors 0
+goprobe parse /sd/g4probe/Invalid.ts
+@status 2
+@expect G4 invalid UTF-8
+goprobe parse /sd/g4probe/Limit.ts
+@status 1
+@expect 128 KiB max
+@reject G4 core=
+goprobe parse /sd/g4probe/runtime.d.ts
+@expect G4 bytes [1-9][0-9]* statements [1-9][0-9]* nodes [1-9][0-9]* errors 0
+goprobe parse /sd/g4probe/Counter.tsx
+@expect G4 bytes 477 statements 2 nodes 125 errors 0
+@expect G4 total_us=[1-9][0-9]* status=0
+update status
+@expect state: +committed
