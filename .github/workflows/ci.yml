@@ -21,7 +21,7 @@ jobs:
             ffmpeg lame vorbis-tools mtools cbmc clang
 
       - name: Install Quint
-        run: npm install -g @informalsystems/quint
+        run: npm install -g @informalsystems/quint@0.35.0
 
       - name: Strict kernel build (AArch64)
         run: CROSS=aarch64-linux-gnu- python3 tools/build.py -B build/ci -j4 --strict
