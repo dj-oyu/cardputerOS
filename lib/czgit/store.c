@@ -112,11 +112,44 @@ int czgit_save_blob(sqlite3 *db, const char *path, char hash[65], czgit_reply_t 
     return status;
 }
 
+/* Bind confirmation to the complete staged set, including deletions.
+ * Sorting and NUL separators distinguish paths containing spaces. */
+int czgit_index_token(sqlite3 *db,const char *branch,char token[65])
+{
+    sqlite3_stmt *st;
+    if (czgit_prepare(db,"SELECT path,coalesce(hash,'') FROM staged WHERE branch=? ORDER BY path",&st))
+        return -1;
+    cz_sha256_ctx ctx;
+    cz_sha256_init(&ctx);
+    int n=0, rc=sqlite3_bind_text(st,1,branch,-1,SQLITE_STATIC);
+    if (!rc) while ((rc=sqlite3_step(st))==SQLITE_ROW) {
+        for (int i=0;i<2;i++) {
+            const u8 *p=sqlite3_column_text(st,i);
+            if (!p) { czgit_done(st); return -1; }
+            cz_sha256_update(&ctx,p,sqlite3_column_bytes(st,i)+1);
+        }
+        n++;
+    }
+    czgit_done(st);
+    if (rc!=SQLITE_DONE) return -1;
+    u8 digest[32];
+    cz_sha256_final(&ctx,digest);
+    czgit_hex(digest,token);
+    return n;
+}
+
 /* The index only stores overrides. A NULL hash means tracked deletion. */
 static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 {
     char root[64], path[CZ_PATH_MAX];
     snprintf(root,sizeof root,CZGIT_ROOT "%s/",q->other);
+#ifdef CZ_CZGITFS
+    if (q->slot==CZ_FILE_PATCH) {
+        char state[200];
+        if (czgit_file_state(db,q,state) || strcmp(state,q->message))
+            return fail(out,"File or index changed");
+    }
+#endif
     /* Re-adding or unstaging a file can orphan its previous snapshot.
      * Restrict reclamation to those hashes and preserve shared content. */
     if (sqlite3_exec(db,"CREATE TEMP TABLE IF NOT EXISTS discarded(hash TEXT PRIMARY KEY);"
@@ -256,6 +289,11 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (!*tree || strcmp(tree,q->other)) return fail(out,"Worktree changed");
         if (!record) return stage(db,q,out);
     }
+    if (q->op==CZGIT_RECORD && q->slot==CZ_GUARDED_COMMIT) {
+        char token[65];
+        if (czgit_index_token(db,name,token)<=0 || strcmp(token,q->path))
+            return fail(out,"Index changed; review again");
+    }
     const char *msg=init ? "Initial empty tree" : q->message;
     if (amend) {
         /* A czgit store has one immutable root at revision zero. */
@@ -316,7 +354,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     /* A reordered/reworded pick can otherwise collide with an existing
      * commit produced by this branch within the same clock minute. */
     if (amend) cz_sha256_update(&ctx,"amend",6);
-    if (record && !merge && *q->path) cz_sha256_update(&ctx,q->path,strlen(q->path)+1);
+    if (record && !merge && q->slot!=CZ_GUARDED_COMMIT && *q->path) cz_sha256_update(&ctx,q->path,strlen(q->path)+1);
     /* Distinguish identical sibling patches replayed onto one parent. */
     if (record && q->dest) {
         char source[24];

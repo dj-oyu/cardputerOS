@@ -281,6 +281,8 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
             "Space Convert  Enter OK  Esc"
         } else if !e.ime.label().is_empty() {
             "Shift Read  q Kana  l ASCII"
+        } else if cfg!(czgitfs) && path.starts_with("/wt/") {
+            "Esc Menu   ^K czgit   ^S Save"
         } else if is_ts(path) && cfg!(typescript) {
             "Esc Menu  ^Enter Check  ^S Save"
         } else {
@@ -368,7 +370,7 @@ pub extern "C" fn cz_zcode_run() {
                 match unsafe { cz_zcode_wait(&mut 0) } {
                     -1 | -8 => return,
                     -24 => return edit(blank(), ""),
-                    -25 => match storage::pick() {
+                    -25 => match storage::pick(false) {
                         Ok(Some(draft)) => return edit(draft, ""),
                         Err(e) => msg = e,
                         _ => {}
@@ -520,9 +522,20 @@ fn edit(draft: Draft, mut msg: &'static str) {
             -3 => e.source = !e.source,
             -4 => e.toggle(),
             -5 | -6 => e.history(key == -6),
-            -8 | -24 | -25 if file.busy() => msg = "Wait for save to finish",
+            #[cfg(czgitfs)]
+            -38 if file.path.starts_with("/wt/") => {
+                msg = if file.busy() {
+                    "Wait for save to finish"
+                } else if !e.doc.text.is_instance(&e.saved) {
+                    "Save changes first (Ctrl+S)"
+                } else {
+                    let Some(note) = storage::git(&e, &file.path) else { return };
+                    note
+                };
+            }
+            -8 | -24 | -25 | -38 if file.busy() => msg = "Wait for save to finish",
             -7 | -23 => msg = file.save(&e, key == -23).unwrap_or_else(|err| err),
-            -24 | -25 => {
+            -24 | -25 | -38 => {
                 if !e.doc.text.is_instance(&e.saved) {
                     msg = "Save changes first (Ctrl+S)";
                     continue;
@@ -530,7 +543,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 let next = if key == -24 {
                     Ok(Some(blank()))
                 } else {
-                    storage::pick()
+                    storage::pick(key == -38)
                 };
                 match next {
                     Ok(Some(mut draft)) => {

@@ -175,8 +175,16 @@ impl Encoding {
     }
 }
 
-// Accept a relative name below /sd, with no silently normalised FAT components.
+// Relative names live below /sd. Worktree names must be explicit.
 pub(super) fn new_path(input: &str) -> Result<String, &'static str> {
+    #[cfg(czgitfs)]
+    let (root, input) = match input.strip_prefix("/wt/") {
+        Some(name) if name.contains('/') => ("/wt", name),
+        Some(_) => return Err("Use /wt/tree/file"),
+        None => ("/sd", input),
+    };
+    #[cfg(not(czgitfs))]
+    let root = "/sd";
     for part in input.split('/') {
         if part.is_empty()
             || part.starts_with(' ')
@@ -188,7 +196,7 @@ pub(super) fn new_path(input: &str) -> Result<String, &'static str> {
             return Err("Invalid file name");
         }
     }
-    let mut path = format!("/sd/{input}");
+    let mut path = format!("{root}/{input}");
     let leaf = input.rsplit('/').next().unwrap();
     if let Some((stem, ext)) = leaf.rsplit_once('.') {
         if stem.is_empty()
@@ -358,6 +366,13 @@ mod tests {
         assert_eq!(new_path("app.js").unwrap(), "/sd/app.js");
         assert_eq!(new_path("app.mjs").unwrap(), "/sd/app.mjs");
         assert_eq!(new_path("todo.MD").unwrap(), "/sd/todo.MD");
+        #[cfg(czgitfs)]
+        assert_eq!(new_path("/wt/radio/src/main.js").unwrap(), "/wt/radio/src/main.js");
+        #[cfg(not(czgitfs))]
+        assert!(new_path("/wt/radio/src/main.js").is_err());
+        for path in ["/wt/", "/wt/tree", "/wt/tree/../other.js", "/wt//x", "/wt/tree/a//b"] {
+            assert!(new_path(path).is_err(), "{path}");
+        }
         for path in [
             "/sd/a", "../x", "a//b", "a/..", "foo.txt", "a\\b", "x. ", ".md", "x:y", "",
         ] {

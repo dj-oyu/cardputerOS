@@ -22,6 +22,8 @@ const ENTRIES: &[(&str, &str, i32)] = &[
     ("Find", "Ctrl+F", -26),
     #[cfg(node)]
     ("Run / Preview", "F5", -37),
+    #[cfg(czgitfs)]
+    ("czgit", "Ctrl+K", -38),
     ("Settings", "Font", 0),
     ("Close editor", "", -8),
 ];
@@ -47,13 +49,15 @@ pub(super) fn menu(dirty: bool) -> Choice {
                 bg,
             );
         }
-        ui.label(
-            14,
-            156,
-            "Up/Down  Select     Enter  Open     Esc  Back",
-            DIM,
-            BG,
-        );
+        if ENTRIES.len() < 9 {
+            ui.label(
+                14,
+                156,
+                "Up/Down  Select     Enter  Open     Esc  Back",
+                DIM,
+                BG,
+            );
+        }
         match wait() {
             -1 => return Choice::Command(-1),
             -8 => return Choice::Back(""),

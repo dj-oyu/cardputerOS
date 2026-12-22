@@ -125,6 +125,9 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_S: return *shift ? -23 : -7;
             case CZ_KEY_N: return -24;
             case CZ_KEY_O: return -25;
+#ifdef CZ_CZGITFS
+            case CZ_KEY_K: return -38;
+#endif
             case CZ_KEY_F: return -26;
             case CZ_KEY_G: return -27;
             case CZ_KEY_J: return -28;

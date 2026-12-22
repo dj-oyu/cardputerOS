@@ -1,4 +1,4 @@
-/* The picker returns an absolute path on the virtual SD, or no selection. */
+/* The picker returns an absolute path or no selection. */
 #ifdef CZ_ZCODE
 #include <cz/ui.h>
 #include <cz/vfs.h>
@@ -14,6 +14,10 @@ size_t cz_zcode_heap(void)
     cz_heap_stats(&stats);
     return stats.used;
 }
+
+#ifdef CZ_CZGITFS
+#include <cz/czgit_ui.h>
+#endif
 
 #define MAX_ITEMS 512
 
@@ -35,6 +39,9 @@ static bool editable(const char *name)
 
 static int choose_entry(const char *dir, char *name)
 {
+#ifdef CZ_CZGITFS
+    if (!strcmp(dir, "/wt")) return czgit_ui_choose_tree(name);
+#endif
     cz_dir_t *d;
     if (cz_opendir(dir, &d)) return -1;
     const char **items = cz_calloc(MAX_ITEMS + 1, sizeof(*items));
@@ -43,8 +50,17 @@ static int choose_entry(const char *dir, char *name)
         return -1;
     }
     int first = strcmp(dir, "/sd") != 0;
-    int count = first;
     if (first) items[0] = "../";
+#ifdef CZ_CZGITFS
+    if (!first) {
+        cz_stat_t st;
+        if (!cz_stat(CZGIT_DB, &st)) {
+            items[0] = "/wt/";
+            first = 1;
+        }
+    }
+#endif
+    int count = first;
     cz_dirent_t ent;
     int r;
     while ((r = cz_readdir(d, &ent)) > 0) {
@@ -81,17 +97,36 @@ static int choose_entry(const char *dir, char *name)
     return r;
 }
 
-int cz_zcode_pick(char *out, size_t cap)
+int cz_zcode_pick(char *out, size_t cap, bool worktrees)
 {
     char dir[CZ_PATH_MAX] = "/sd", name[256];
+#ifdef CZ_CZGITFS
+    if (worktrees) strcpy(dir, "/wt");
+#else
+    (void)worktrees;
+#endif
     for (;;) {
         int rc = choose_entry(dir, name);
         if (rc <= 0) return rc;
+#ifdef CZ_CZGITFS
+        if (!strcmp(dir, "/wt") && !strcmp(name, "../")) {
+            strcpy(dir, "/sd");
+            continue;
+        }
+#endif
         if (cz_path_join(out, cap, dir, name) < 0) return -1;
         if (name[strlen(name)-1] != '/') return 1;
         strlcpy(dir, out, sizeof(dir));
     }
 }
+
+#ifdef CZ_CZGITFS
+extern bool cz_zcode_matches(const void *editor, const char *path);
+int cz_zcode_git(const void *editor, const char *path)
+{
+    return czgit_ui_file(path, cz_zcode_matches, editor);
+}
+#endif
 
 /* The temporary and backup names are siblings. Never truncate either path. */
 static bool siblings(const char *path, char *tmp, char *bak)
@@ -108,6 +143,9 @@ static bool siblings(const char *path, char *tmp, char *bak)
 int cz_zcode_source(const char *path, cz_file_t **out, size_t limit)
 {
     char tmp[CZ_PATH_MAX], bak[CZ_PATH_MAX];
+#ifdef CZ_CZGITFS
+    if (strncmp(path, CZGIT_ROOT, strlen(CZGIT_ROOT)))
+#endif
     if (!siblings(path, tmp, bak)) return -2;
     cz_file_t *f;
     int err = cz_open(path, CZ_O_RDONLY, &f);
@@ -123,13 +161,13 @@ int cz_zcode_source(const char *path, cz_file_t **out, size_t limit)
 }
 
 /* The context is borrowed only for this call. Rust supplies bounded chunks. */
-extern int cz_zcode_stream(void *context, cz_file_t *file);
+extern int cz_zcode_stream(void *context, void *sink, bool staged);
 
 static int write_new(const char *path, void *context)
 {
     cz_file_t *f;
     if (cz_open(path, CZ_O_CREAT | CZ_O_EXCL | CZ_O_WRONLY, &f)) return -1;
-    bool ok = !cz_zcode_stream(context, f) && !cz_fsync(f);
+    bool ok = !cz_zcode_stream(context, f, false) && !cz_fsync(f);
     if (cz_close(f) || !ok) {
         cz_unlink(path);
         return -1;
@@ -140,6 +178,15 @@ static int write_new(const char *path, void *context)
 int cz_zcode_save(const char *path, void *context, int create)
 {
     char tmp[CZ_PATH_MAX], bak[CZ_PATH_MAX];
+#ifdef CZ_CZGITFS
+    if (!strncmp(path, CZGIT_ROOT, strlen(CZGIT_ROOT))) {
+        cz_stage_t *stage;
+        int flags = CZ_O_WRONLY | CZ_O_TRUNC | (create ? CZ_O_CREAT | CZ_O_EXCL : 0);
+        if (cz_stage_open(path, &stage, flags, NULL)) return -1;
+        bool ok = !cz_zcode_stream(context, stage, true);
+        return cz_stage_finish(stage, ok, NULL) || !ok ? -1 : 0;
+    }
+#endif
     if (!siblings(path, tmp, bak)) return -1;
     if (create) return write_new(path, context);
     cz_stat_t st;

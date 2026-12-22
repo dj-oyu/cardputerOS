@@ -15,6 +15,8 @@ if "-DCZ_ZCODE" not in flags:
 # the assembler track the generated file without changing the kernel linker.
 asm = out / "editor.s"
 atlas = []
+if "-DCZ_CZGITFS" in flags:
+    atlas.extend(["--cfg", "czgitfs"])
 if "-DCZ_NODE" in flags:
     atlas.extend(["--cfg", "node"])
 if "-DCZ_SELFTEST_ESBUILD" in flags:
@@ -34,14 +36,16 @@ if os.environ.get("ZCODE_FONT"):
     atlas.extend(["--cfg", "atlas"])
 from rope_build import build
 target = ["--target=aarch64-unknown-none", "-Cpanic=abort"]
-deps = build(out / "rope", target)
+# rustc writes transient LTO files into its cwd. Isolate concurrent
+# configurations so a plain editor cannot link the czgitfs assembly.
+deps = build(out.resolve() / "rope", target)
 subprocess.run(["rustc", "--edition=2021", *target, *deps,
                 *atlas,
                 "--crate-type=staticlib", "-Clto=fat",
                 "-Ccodegen-units=1", "-Copt-level=s",
                 # Request link too so fat LTO includes core and alloc in the assembly.
-                f"--emit=asm={asm},link={out / 'editor.a'}",
-                "apps/zcode/editor.rs"], check=True)
+                "--emit=asm=editor.s,link=editor.a",
+                Path("apps/zcode/editor.rs").resolve()], cwd=out, check=True)
 wrapper = out / "zcode_rust.S"
 wrapper.write_text(f'.include "{asm}"\n')
 print(json.dumps({"sources": [str(wrapper)]}))

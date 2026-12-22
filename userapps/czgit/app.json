@@ -3,6 +3,7 @@
   "sources": [
     "../../apps/czgit/czgit.c",
     "../../services/czgit/service.c",
+    "../../services/czgit/ui.c",
     "../../lib/czgit/history.c",
     "../../lib/czgit/commands.c",
     "../../lib/czgit/export.c",

@@ -10,10 +10,11 @@ extern "C" {
     fn cz_sleep_ms(ms: u32);
     fn cz_close(file: *mut core::ffi::c_void) -> i32;
     fn cz_read(file: *mut core::ffi::c_void, p: *mut u8, len: usize) -> isize;
+    fn cz_stage_write(stage: *mut c_void, p: *const u8, len: usize) -> i32;
     fn cz_write(file: *mut c_void, p: *const u8, len: usize) -> isize;
     fn cz_zcode_source(path: *const c_char, out: *mut *mut c_void, limit: usize) -> i32;
     fn cz_zcode_save(path: *const c_char, context: *mut c_void, create: i32) -> i32;
-    fn cz_zcode_pick(out: *mut u8, cap: usize) -> i32;
+    fn cz_zcode_pick(out: *mut u8, cap: usize, worktrees: bool) -> i32;
     fn cz_ui_input(
         title: *const c_char,
         prompt: *const c_char,
@@ -42,9 +43,9 @@ pub(super) fn prompt(title: &CStr, label: &CStr) -> Option<String> {
         .map(String::from)
 }
 
-pub(super) fn pick() -> Result<Option<Draft>, &'static str> {
+pub(super) fn pick(worktrees: bool) -> Result<Option<Draft>, &'static str> {
     let mut bytes = [0u8; 512];
-    match unsafe { cz_zcode_pick(bytes.as_mut_ptr(), bytes.len()) } {
+    match unsafe { cz_zcode_pick(bytes.as_mut_ptr(), bytes.len(), worktrees) } {
         0 => Ok(None),
         1 => {
             let path = CStr::from_bytes_until_nul(&bytes)
@@ -115,6 +116,59 @@ pub(super) fn open(path: &str, sample: bool) -> Result<Draft, &'static str> {
     })
 }
 
+fn verify(file: *mut c_void, size: usize, format: Encoding, expected: &Rope,
+          buffer: &mut [u8]) -> Result<(), &'static str> {
+    if format.size(expected) != size {
+        return Err("File changed on disk");
+    }
+    let mut bytes = format.encoded(expected);
+    let mut remaining = size;
+    while remaining != 0 {
+        let n = remaining.min(buffer.len());
+        let part = &mut buffer[..n];
+        if !read(file, part) {
+            return Err("Read failed");
+        }
+        if !bytes.by_ref().take(n).eq(part.iter().copied()) {
+            return Err("File changed on disk");
+        }
+        remaining -= n;
+        if remaining != 0 {
+            unsafe { cz_yield() }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(czgitfs)]
+#[no_mangle]
+pub extern "C" fn cz_zcode_matches(editor: *const c_void, path: *const c_char) -> bool {
+    // Both are borrowed during the modal action. A changed file must be reopened.
+    let editor = unsafe { &*editor.cast::<Editor>() };
+    let path = unsafe { CStr::from_ptr(path) };
+    matches!(source(path, |file, size| {
+        let mut buf = vec![0; size.clamp(1, CHUNK)];
+        verify(file, size, editor.format, &editor.saved, &mut buf)
+    }), Ok(Some(())))
+}
+
+#[cfg(czgitfs)]
+pub(super) fn git(editor: &Editor, path: &str) -> Option<&'static str> {
+    extern "C" {
+        fn cz_zcode_git(editor: *const c_void, path: *const c_char) -> i32;
+    }
+    let Ok(name) = CString::new(path) else { return Some("Invalid path") };
+    Some(match unsafe { cz_zcode_git(core::ptr::from_ref(editor).cast(), name.as_ptr()) } {
+        0 => "",
+        1 => "Staged",
+        2 => "Unstaged",
+        3 => "Committed",
+        -2 => "File changed - reopen it",
+        -3 => return None,
+        _ => "Check worktree and retry",
+    })
+}
+
 fn write(req: &Request) -> Result<(), &'static str> {
     #[cfg(heap_profile)]
     let _scope = heap_profile::measure(c"write");
@@ -131,26 +185,7 @@ fn write(req: &Request) -> Result<(), &'static str> {
             return Err("Name already exists");
         }
         let expected = req.expected.as_ref().ok_or("File changed on disk")?;
-        if req.format.size(expected) != size {
-            return Err("File changed on disk");
-        }
-        let mut bytes = req.format.encoded(expected);
-        let mut remaining = size;
-        while remaining != 0 {
-            let n = remaining.min(buffer.len());
-            let part = &mut buffer[..n];
-            if !read(file, part) {
-                return Err("Read failed");
-            }
-            if !bytes.by_ref().take(n).eq(part.iter().copied()) {
-                return Err("File changed on disk");
-            }
-            remaining -= n;
-            if remaining != 0 {
-                unsafe { cz_yield() }
-            }
-        }
-        Ok(())
+        verify(file, size, req.format, expected, &mut buffer)
     })?
     .is_some();
     if exists != req.expected.is_some() {
@@ -179,14 +214,18 @@ struct Output<'a> {
 }
 
 #[no_mangle]
-pub extern "C" fn cz_zcode_stream(context: *mut c_void, file: *mut c_void) -> i32 {
+pub extern "C" fn cz_zcode_stream(context: *mut c_void, file: *mut c_void, staged: bool) -> i32 {
     // write_new calls back synchronously and never retains the pointer.
     let output = unsafe { &mut *context.cast::<Output<'_>>() };
     let req = output.req;
     let result = req
         .format
         .stream(&req.snapshot, output.buffer, |part| unsafe {
-            cz_write(file, part.as_ptr(), part.len()) == part.len() as isize
+            if staged {
+                cz_stage_write(file, part.as_ptr(), part.len()) == 0
+            } else {
+                cz_write(file, part.as_ptr(), part.len()) == part.len() as isize
+            }
         });
     if result.is_ok() {
         0
@@ -238,7 +277,8 @@ impl File {
         }
         let choose = save_as || self.path.is_empty();
         let path = if choose {
-            let Some(input) = prompt(c"Save As", c"/sd .md .js .mjs .ts .tsx .jsx") else {
+            let label = if cfg!(czgitfs) { c"SD name or /wt/tree/file" } else { c"/sd .md .js .mjs .ts .tsx .jsx" };
+            let Some(input) = prompt(c"Save As", label) else {
                 return Ok("");
             };
             new_path(&input)?

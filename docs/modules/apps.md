@@ -488,11 +488,52 @@ python3 tools/mkimage.py --emu --no-firmware --no-music -B build/zcode \
 
 This milestone uses a bounded UTF-8 buffer with snapshot history and a line-based
 Markdown subset. It redraws on events and blocks on the UI queue while idle.
-Layout yields during long scans. Saving still runs synchronously in the app thread.
+Layout yields during long scans. The save worker writes a snapshot.
 It checks for external changes before saving. New files use exclusive creation.
-Updates sync a temporary file and move the previous file aside before installing
+On /sd, updates sync a temporary file and move the previous file aside before installing
 the new one. This is not power-loss atomic.
 See [controls and limits](../USAGE.md#zcode-optional-emulator-build).
+
+### Editing a czgitfs worktree
+
+Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
+The matching czgit.app provides the shell commands to create or attach worktrees.
+From the shell, run `czgit checkout main radio` on an initialized repository.
+Ctrl+O offers /wt/ alongside the SD folders. Each worktree appears with its
+branch. From an SD document Ctrl+K opens the worktree picker directly. In Save As,
+use an absolute name like `/wt/radio/src/app.js`. Relative names still go to /sd.
+The parent directory must exist. The czgitfs file limit is 256 KiB.
+
+In a saved worktree file, Ctrl+K or Esc → czgit opens the current file's actions.
+Use diff for working vs staged, diff --cached for staged vs HEAD, add to stage
+the saved version and restore --staged to unstage it. Scroll with Up/Down and
+return with Left or Esc. In czgit, Ctrl+K on a worktree file row opens the
+same menu. The file must still exist. A clean file has no actions.
+
+For a staged file choose commit. Both apps call the same dialog in
+`services/czgit/ui.c`, including the commit action on the czgit worktree screen.
+The prompt shows the branch and count. Committing includes **all staged paths**
+on that branch, leaving unstaged edits alone. Confirmation checks the branch tip
+and the full index again, including staged deletions. A stale request is rejected.
+Saving never stages or commits automatically.
+
+Build with `-D CZ_IME_SKK` and install the packed dictionary at `/sd/zcode.skk`
+for Japanese conversion in the dialog. Use Ctrl+Space or Henkan to switch input
+mode, Space to convert, Enter to accept a candidate, then Enter to review the
+message. Esc cancels the dialog when no composition is pending. The editor's
+document input retains its separate Ctrl+J binding.
+
+The ordinary save worker streams through a private VFS stage on /wt. No .tmp or
+.bak siblings are created there. If a file changes externally, reopen it or
+save the draft under another name. The service checks the branch tip, index and
+working version again before applying a menu operation. The SD picker and
+ordinary SD save procedure also work without czgitfs.
+
+```sh
+python3 tools/build.py -B build/zgit --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_NODE -D CZ_IME_SKK
+python3 tests/integration/zcode_czgit.py -B build/zgit
+python3 tests/integration/czgit_commit_ui.py -B build/zgit
+```
 
 ## Shared kit (`apps/about/appkit.h`)
 The other three apps add `apps/about` through `module.json` `include`. The kit has these parts:

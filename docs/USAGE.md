@@ -119,7 +119,8 @@ Undoing back to the saved version clears the modified indicator.
 | Keys | Action |
 |---|---|
 | Ctrl+N | Start an empty document |
-| Ctrl+O | Browse the virtual SD for folders, Markdown and TypeScript files. Choose `../` to go up |
+| Ctrl+O | Browse SD folders or open /wt/ in a czgitfs build. Choose `../` to go up |
+| Ctrl+K (czgitfs) | Open a worktree from SD or review and stage the current saved worktree file |
 | Ctrl+F / Ctrl+G | Find literal text / find the next match, using the current selection if present |
 | Ctrl+Shift+V | Switch preview and source |
 | Ctrl+Enter | Toggle the task on the current line |
@@ -143,7 +144,13 @@ use Up/Down to compare **Smooth** (default) and **Bitmap** (AA off, one screen
 pixel per font dot). Enter applies and saves the choice for zcode. Esc cancels.
 Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
 
-Names are relative to `/sd`.
+With [czgitfs](modules/apps.md#editing-a-czgitfs-worktree), Save As accepts an
+explicit worktree path like `/wt/radio/app.js` (256 KiB limit). Ctrl+K shows
+the current branch and file. After staging, choose commit to record all staged
+changes on the branch. The same dialog is available in czgit. Use Ctrl+Space
+for [SKK input](#shared-skk-input) in the dialog when enabled.
+
+On SD, names are relative to `/sd`.
 For example, enter `notes/todo` to create `/sd/notes/todo.md` in an existing
 folder. Save As refuses existing names. The picker lists up to 512 matching
 items per folder. Saving stops if the document changed on disk. After an

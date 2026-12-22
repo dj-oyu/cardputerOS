@@ -141,7 +141,9 @@ static int render(writer_t *w, const char *path, const char *a, int na, const ch
         return 0;
     }
     bool created=!a, deleted=!b;
-    put(w,"diff --git a/"); put(w,path); put(w," b/"); put(w,path); put(w,"\n");
+    if (w->format!=CZ_FILE_PATCH) {
+        put(w,"diff --git a/"); put(w,path); put(w," b/"); put(w,path); put(w,"\n");
+    }
     if (created) put(w,"new file mode 100644\n");
     if (deleted) put(w,"deleted file mode 100644\n");
     if (binary) {
@@ -149,11 +151,13 @@ static int render(writer_t *w, const char *path, const char *a, int na, const ch
         return 0;
     }
     if (!len[0] && !len[1]) return 0;
-    put(w,created?"--- /dev/null":"--- a/");
-    if (!created) put(w,path);
-    put(w,deleted?"\n+++ /dev/null":"\n+++ b/");
-    if (!deleted) put(w,path);
-    put(w,"\n");
+    if (w->format!=CZ_FILE_PATCH) {
+        put(w,created?"--- /dev/null":"--- a/");
+        if (!created) put(w,path);
+        put(w,deleted?"\n+++ /dev/null":"\n+++ b/");
+        if (!deleted) put(w,path);
+        put(w,"\n");
+    }
     hunk(w,data[0],data[0]+len[0],data[1],data[1]+len[1]);
     return 0;
 }
@@ -209,6 +213,7 @@ static int file_row(writer_t *w,const char *path,char state,bool staged)
 
 static int pending_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
 {
+    if (out->staged_count && czgit_index_token(db,q->branch,out->token)!=out->staged_count) return -1;
     sqlite3_stmt *s;
     if (!sqlite3_table_column_metadata(db,"main","pending","tree",NULL,NULL,NULL,NULL,NULL)) {
         if (sqlite3_prepare_v2(db,"SELECT op,slot FROM pending WHERE tree=? AND branch=?",-1,&s,NULL)) return -1;
@@ -228,6 +233,40 @@ static int pending_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *ou
 }
 
 #ifdef CZ_CZGITFS
+/* An editor request addresses one absolute path. Return a snapshot of
+ * HEAD, index and visible file, also used as an optimistic write guard. */
+int czgit_file_state(sqlite3 *db,const czgit_request_t *q,char state[200])
+{
+    char root[64];
+    snprintf(root,sizeof root,CZGIT_ROOT "%s/",q->other);
+    if (strncmp(q->path,root,strlen(root)) || strpbrk(q->path,"\r\n")) return -1;
+    sqlite3_stmt *s;
+    if (czgit_prepare(db,"WITH base AS (SELECT cz_head(?1,?3) h) "
+        "SELECT h,CASE WHEN i.path IS NULL THEN h ELSE i.hash END,"
+        "CASE WHEN o.path IS NULL THEN h ELSE nullif(o.hash,'') END "
+        "FROM base LEFT JOIN staged i ON i.branch=?1 AND i.path=?3 "
+        "LEFT JOIN overlay o ON o.tree=?2 AND o.path=?3 "
+        "WHERE EXISTS(SELECT 1 FROM tips JOIN revisions ON rev=id WHERE name=?1 AND oid=?4)",&s))
+        return -1;
+    sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
+    sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
+    sqlite3_bind_text(s,3,q->path+strlen(root),-1,SQLITE_STATIC);
+    sqlite3_bind_text(s,4,q->oid,-1,SQLITE_STATIC);
+    int rc=-1;
+    if (sqlite3_step(s)==SQLITE_ROW) {
+        const char *a=(const char *)sqlite3_column_text(s,0);
+        const char *b=(const char *)sqlite3_column_text(s,1);
+        const char *c=(const char *)sqlite3_column_text(s,2);
+        if (c && strlen(c)==64 && (!a || strlen(a)==64) && (!b || strlen(b)==64)) {
+            snprintf(state,200,"%c%c%s:%s:%s",strcmp(a?a:"",b?b:"")?'S':'-',
+                     !b || strcmp(b,c)?(b?'M':'?'):'-',a?a:"",b?b:"",c);
+            rc=0;
+        }
+    }
+    czgit_done(s);
+    return rc;
+}
+
 /* Only changed paths can differ. No directory scan or blob lookup. */
 static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
 {
@@ -337,10 +376,10 @@ static int virtual_changes(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *o
         "LEFT JOIN overlay o ON o.tree=?2 AND o.path=b.path ORDER BY b.path) "
         "SELECT path,CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=old) END,"
         "CASE WHEN ?3 THEN (SELECT data FROM blobs WHERE hash=new) END "
-        "FROM pairs WHERE old IS NOT NULL AND old IS NOT new";
+        "FROM pairs WHERE old IS NOT NULL AND old IS NOT new AND (?4 IS NULL OR path=?4)";
     static const char cached[]=
         "SELECT path,CASE WHEN ?2 THEN (SELECT data FROM blobs WHERE hash=cz_head(?1,i.path)) END,"
-        "CASE WHEN ?2 THEN (SELECT data FROM blobs WHERE hash=i.hash) END FROM staged i WHERE branch=?1 ORDER BY path";
+        "CASE WHEN ?2 THEN (SELECT data FROM blobs WHERE hash=i.hash) END FROM staged i WHERE branch=?1 AND (?3 IS NULL OR path=?3) ORDER BY path";
     static const char listing[]=
         "WITH RECURSIVE walk(id) AS (SELECT dir FROM snapshots JOIN tips USING(rev) WHERE name=?1 "
         "UNION ALL SELECT child FROM walk w JOIN edges e ON e.dir=w.id WHERE child IS NOT NULL),"
@@ -353,6 +392,12 @@ static int virtual_changes(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *o
     if (czgit_prepare(db,list ? listing : q->op==CZGIT_CACHED ? cached : pending,&s)) return -1;
     int rc=sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
     if (!rc && q->op==CZGIT_PENDING) rc=sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
+    if (!rc && !list) {
+        int col=q->op==CZGIT_PENDING?4:3;
+        if (q->slot==CZ_FILE_PATCH)
+            rc=sqlite3_bind_text(s,col,q->path+strlen(CZGIT_ROOT)+strlen(q->other)+1,-1,SQLITE_STATIC);
+        else rc=sqlite3_bind_null(s,col);
+    }
     if (!rc && !list) rc=sqlite3_bind_int(s,q->op==CZGIT_PENDING?3:2,q->slot!=CZ_NAMES);
     writer_t w={.skip=q->offset,.format=q->slot,.out=out};
     if (!rc) while ((rc=sqlite3_step(s))==SQLITE_ROW) {
@@ -374,6 +419,17 @@ int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     char tree[48], root[CZ_PATH_MAX];
     if (czgit_tree(db,q->branch,tree) || !*tree || strcmp(tree,q->other)) return -1;
 #ifdef CZ_CZGITFS
+    if (q->slot==CZ_FILE_PATCH) {
+        char state[200];
+        if (czgit_file_state(db,q,state)) return -1;
+        if (q->op==CZGIT_STATUS) {
+            strcpy(out->text,state);
+            /* text and staged_count share a union. Use total for file requests. */
+            if (state[0]=='S' && (out->total=czgit_index_token(db,q->branch,out->token))<1) return -1;
+            return 0;
+        }
+        if (strcmp(state,q->message)) return -1;
+    }
     if (q->op==CZGIT_STATUS) return virtual_status(db,q,out);
     if (q->op!=CZGIT_LS || czgit_packed(db)) return virtual_changes(db,q,out);
 #endif

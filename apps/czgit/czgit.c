@@ -1,5 +1,5 @@
 #if defined(CZ_CZGIT) && (!defined(CZ_CZGITFS) || defined(CZ_USER_APP))
-#include <cz/czgit.h>
+#include <cz/czgit_ui.h>
 #include <cz/mem.h>
 #include <cz/ui.h>
 #include <cz/utf8.h>
@@ -1005,24 +1005,19 @@ static void index_action(browser_t *b)
         return;
     }
     if (b->action==COMMIT) {
-        if (!b->reply.staged_count) { cz_ui_toast("コミットするファイルを追加",1600); return; }
-        q.op=CZGIT_RECORD;
-        char prompt[160];
-        snprintf(prompt,sizeof prompt,"%s  /  %d staged",tip->name,b->reply.staged_count);
-        if (cz_ui_input(actions[COMMIT],prompt,q.message,sizeof q.message,false)<=0 ||
-            !cz_ui_confirm(prompt,q.message)) return;
+        int rc=czgit_ui_commit(&q,&b->reply,b->reply.staged_count,b->reply.token);
+        if (rc==CZ_GIT_CANCEL) return;
+        if (rc==CZ_GIT_COMMITTED) {
+            if (!refresh(b,q.branch)) cz_ui_toast(b->reply.error,2200);
+            return;
+        }
     } else {
         const czgit_file_row_t *file=&b->reply.files[b->work_row-b->reply.pending-b->reply.first];
-        q.op=file->staged ? CZGIT_UNSTAGE : CZGIT_STAGE;
         if (snprintf(q.path,sizeof q.path,CZGIT_ROOT "%s/%s",tip->tree,file->path)>=(int)sizeof q.path) {
             cz_ui_toast("Path too long",1500);
             return;
         }
-    }
-    if (czgit_read(&q,&b->reply)) cz_ui_toast(b->reply.error,2200);
-    else if (q.op==CZGIT_RECORD) {
-        if (!refresh(b,q.branch)) cz_ui_toast(b->reply.error,2200);
-        return;
+        czgit_ui_stage(&q,&b->reply,file->staged);
     }
     work_open(b,b->work_row);
 }
@@ -1160,6 +1155,24 @@ static void run(void *arg)
                 b->request=(czgit_request_t){.op=CZGIT_INIT};
                 if (!czgit_read(&b->request,&b->reply)) ready=refresh(b,NULL);
             }
+#ifdef CZ_CZGITFS
+        } else if (b->screen==INDEX_MENU && (ev.key.mods & CZ_MOD_CTRL) && ev.key.code==CZ_KEY_K) {
+            int op=work_op(b,b->work_row);
+            if (op!=ADD && op!=UNSTAGE) continue;
+            const czgit_tip_t *tip=&b->h.tips[b->branch];
+            const czgit_file_row_t *file=&b->reply.files[b->work_row-b->reply.pending-b->reply.first];
+            char path[512];
+            if (snprintf(path,sizeof path,CZGIT_ROOT "%s/%s",tip->tree,file->path)>=(int)sizeof path)
+                continue;
+            int rc=czgit_ui_file(path,NULL,NULL);
+            if (rc==CZ_GIT_QUIT) break;
+            if (rc==CZ_GIT_COMMITTED) {
+                char branch[sizeof tip->name];
+                strcpy(branch,tip->name);
+                ready=refresh(b,branch);
+            }
+            else work_open(b,b->work_row);
+#endif
         } else if (!navigate(b,ev.key.code)) break;
     }
     cz_free(b->offsets);

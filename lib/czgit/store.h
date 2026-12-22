@@ -2,6 +2,8 @@
 #include <cz/czgit.h>
 #include <sqlite3.h>
 
+int czgit_index_token(sqlite3 *db,const char *branch,char token[65]);
+
 #ifdef CZ_CZGITFS
 typedef struct { u64 db, journal, syncs, truncates; } czgit_io_t;
 extern czgit_io_t czgit_io;
@@ -61,6 +63,7 @@ bool czgitfs_busy(const char *, bool);
 void czgitfs_switched(const char *);
 int czgitfs_before_commit(sqlite3 *, const char *);
 int czgitfs_after_commit(sqlite3 *, const char *);
+int czgit_file_state(sqlite3 *,const czgit_request_t *,char state[200]);
 int czgitfs_stage(sqlite3 *,const char *,const char *,const char *);
 #else
 #define czgit_prepare(db,sql,out) sqlite3_prepare_v2(db,sql,-1,out,NULL)
