@@ -1,4 +1,4 @@
-# TamaGo on CardputerOS (G1–G3.5)
+# TamaGo on CardputerOS (G1–G4)
 
 This is a QEMU-only test of a single ARM64 Go runtime sharing the kernel's
 address space. No Go toolchain is needed for normal builds. No upstream
@@ -80,6 +80,42 @@ A CPU-bound goroutine without explicit handoffs can starve the OS on core 0
 or delay cancellation indefinitely in resident mode. A worker exception
 still triggers the kernel's fatal fault path. The probe tests cancellation
 through the resident API, without wiring shell kill to that API.
-The tsgo parser and compiler have not been linked yet. For G4, measure
-the longest interval without a handoff during parsing and GC, and peak
-arena usage before selecting a scheduling or memory policy.
+
+## G4 native TypeScript parser
+
+The optional probe uses Microsoft's [typescript-go parser](https://github.com/microsoft/typescript-go/tree/89d5d5b2849a/internal/parser)
+directly. The separate `tsgo.mod` places the adapter under the import path
+required by Go's internal package rule. The upstream source is unmodified.
+The default G1–G3.5 build does not require the extra modules.
+
+Set TAMAGO and CROSS as above, then run:
+
+```sh
+python3 tools/tsgo_deps.py
+python3 tools/build.py -B build/go-all -j4 --strict -D CZ_SELFTEST_TAMAGO -D CZ_POOL_RESIDENT -D CZ_SELFTEST_TSGO
+python3 tests/integration/tsgo.py -B build/go-all
+python3 tests/integration/tamago.py -B build/go-all --resident
+```
+
+Only the first command needs network access. The helper downloads the five
+pinned modules under build/tsgo-deps. Go module checksums and raw archive
+SHA-256 values are pinned. Keep the generated licenses directory with
+the SD payload when redistributing it.
+
+Run `goprobe parse /sd/Counter.tsx` in the emulator with the matching
+probe.bin and source file on SD. Core 0 reads one UTF-8 .ts or .tsx file
+of up to 128 KiB and retains the snapshot through EXITED. The worker
+borrows the bytes without another source copy. It builds an AST and
+returns counts and up to three syntax diagnostics in a 1 KiB output
+buffer. Positions are one-based lines and UTF-16 columns, with zero-based
+UTF-8 byte offsets and byte lengths. The AST lives only in the Go arena.
+No type checking, code generation, project resolution or execution of
+user code occurs. Existing tsc and zcode still use the SD JS compiler.
+
+`parse_us` brackets ParseSourceFile, including any GC inside it. The
+two cooperative checkpoints are outside that call. `heap` and `sys`
+are Go counters sampled after parsing, not peaks. `worker_us` includes
+runtime startup. `total_us` also includes allocating the arena, loading
+and verifying the entire SD image on each invocation, reading the source
+and teardown. Use trusted test files only. The input limit alone cannot
+bound AST memory usage or guarantee timely cancellation.

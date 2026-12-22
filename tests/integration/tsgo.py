@@ -1,0 +1,77 @@
+"""Run the native tsgo parser on a resident worker, without evaluating source."""
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+cli = argparse.ArgumentParser()
+cli.add_argument("-B", type=Path, required=True)
+b = cli.parse_args().B
+bad_line = 'const label = "日本😀"; const n = ;'
+bad = ('// first\r\n' + bad_line + '\r\n').encode()
+large = ''.join(f'const n{i}=0;\n' for i in range(8000)).encode()
+fixtures = {
+    'Counter.tsx': Path('examples/node/Counter.tsx').read_bytes(),
+    'Error.ts': bad,
+    'Bad.tsx': b'export default <Column><Text>O</Column>;',
+    'Type.ts': b'const n: number = "a"; throw Error("do not execute");',
+    'Large.ts': large,
+    'Dense.ts': b'f(1,2,3);\n' * 12000,
+    'Empty.ts': b'',
+    'Invalid.ts': b'const n = "\xff";',
+    'Limit.ts': b' ' * (128*1024 + 1),
+}
+with tempfile.TemporaryDirectory(dir=b) as temp:
+    card = Path(temp) / "tsgo.img"
+    image = b / "gen/lib_tamago/probe.bin"
+    cmd = [sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
+           "-B", b, "-o", card, "--extra", f"{image}=probe.bin"]
+    names = [*fixtures, 'Counter.tsx']
+    for name, data in fixtures.items():
+        path = Path(temp) / name
+        path.write_bytes(data)
+        cmd.extend(["--extra", f"{path}={name}"])
+    subprocess.run(cmd, check=True)
+    steps = ["wait boot complete; sleep 1"]
+    for name in names:
+        steps.append(rf"serial goprobe parse /sd/{name}\n; waitnew G4 total_us=; sleep 0.3")
+    steps.append(r"serial ps -p\n; sleep 0.5")
+    result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
+                             "--sd", card, "--timeout", "35", "--run", "; ".join(steps)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+    log = result.stdout.decode(errors="replace")
+    print(log)
+    result.check_returncode()
+    assert "heap check failed" not in log
+    parts = log.split("goprobe parse /sd/")[1:]
+    assert len(parts) == len(names)
+    for name, out in zip(names, parts):
+        assert out.startswith(name)
+        if name == "Limit.ts":
+            assert "128 KiB max" in out and "G4 core=" not in out and "status=1" in out
+            continue
+        status = 2 if name == "Invalid.ts" else int(name in ("Error.ts", "Bad.tsx"))
+        assert re.search(rf'G4 core=[123] worker_us=\d+ exit={status}', out), out
+        assert re.search(rf'G4 total_us=\d+ status={status}', out)
+        if name == "Invalid.ts":
+            assert "invalid UTF-8" in out
+            continue
+        m = re.search(r'G4 bytes (\d+) statements (\d+) nodes (\d+) errors (\d+)', out)
+        size, statements, nodes, errors = map(int, m.groups())
+        assert size == len(fixtures[name]) and bool(errors) == bool(status)
+        if name == 'Error.ts':
+            column = len(bad_line[:-1].encode('utf-16-le'))//2 + 1
+            assert f'TS1109 2:{column} byte {bad.rindex(b";")} length 1 Expression expected.' in out, out
+        elif name == 'Bad.tsx':
+            assert "TS17008 1:25 byte 24 length 4 JSX element 'Text' has no corresponding closing tag." in out
+        elif name == 'Large.ts':
+            assert statements == 8000 and nodes > 4*statements
+        elif name == 'Dense.ts':
+            assert statements == 12000 and nodes > 5*statements
+            assert re.search(r' gc [1-9]\d*', out), out
+        elif name == 'Counter.tsx':
+            assert statements == 2 and nodes > 100
+    assert 'PPID' in log and 'goprobe' not in log.rsplit('PPID',1)[-1]
+    print('G4 native parser passed')

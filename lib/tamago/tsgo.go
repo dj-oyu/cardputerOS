@@ -1,0 +1,50 @@
+//go:build tsgo
+
+package main
+
+import (
+	"runtime"
+	"runtime/goos"
+	"strconv"
+	"unicode/utf8"
+
+	"github.com/microsoft/typescript-go/internal/ast"
+	"github.com/microsoft/typescript-go/internal/core"
+	"github.com/microsoft/typescript-go/internal/locale"
+	"github.com/microsoft/typescript-go/internal/parser"
+	"github.com/microsoft/typescript-go/internal/scanner"
+	"github.com/microsoft/typescript-go/internal/tspath"
+)
+
+func init() { parse = parseSource }
+
+func parseSource(path, text string) int32 {
+	if !utf8.ValidString(text) {
+		println("G4 invalid UTF-8")
+		return 2
+	}
+	opts := ast.SourceFileParseOptions{FileName: path, Path: tspath.Path(path)}
+	kind := core.GetScriptKindFromFileName(path)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	goos.Yield()
+	start := goos.Nanotime()
+	file := parser.ParseSourceFile(opts, text, kind)
+	us := (goos.Nanotime() - start) / 1000
+	goos.Yield()
+	runtime.ReadMemStats(&after)
+	diags := file.Diagnostics()
+	println("G4 bytes", len(text), "statements", len(file.Statements.Nodes), "nodes", file.NodeCount, "errors", len(diags))
+	println("G4 parse_us", us, "allocated", after.TotalAlloc-before.TotalAlloc, "heap", after.HeapAlloc, "sys", after.Sys, "gc", after.NumGC-before.NumGC)
+	for i, d := range diags {
+		if i == 3 {
+			break
+		}
+		line, col := scanner.GetECMALineAndUTF16CharacterOfPosition(file, d.Pos())
+		println("TS"+strconv.Itoa(int(d.Code())), strconv.Itoa(line+1)+":"+strconv.Itoa(int(col)+1), "byte", d.Pos(), "length", d.Len(), d.Localize(locale.Default))
+	}
+	if len(diags) > 0 {
+		return 1
+	}
+	return 0
+}

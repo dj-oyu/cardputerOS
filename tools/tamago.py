@@ -8,6 +8,9 @@ import struct
 import subprocess
 import sys
 
+tsgo = "-DCZ_SELFTEST_TSGO" in sys.argv
+if tsgo and not {"-DCZ_SELFTEST_TAMAGO", "-DCZ_POOL_RESIDENT"}.issubset(sys.argv):
+    sys.exit("CZ_SELFTEST_TSGO requires CZ_POOL_RESIDENT and CZ_SELFTEST_TAMAGO")
 if "-DCZ_SELFTEST_TAMAGO" not in sys.argv:
     print("{}")
     sys.exit(0)
@@ -19,8 +22,17 @@ env = dict(os.environ, GOOS="tamago", GOARCH="arm64", CGO_ENABLED="0",
            GOWORK="off", GOFLAGS="")
 elf = out / "probe.elf"
 base = 0x04000000
-subprocess.run([go, "build", "-buildvcs=false", "-ldflags", f"-T {base+65536:#x} -R 0x1000",
-                "-o", elf.resolve(), "main.go"], cwd="lib/tamago", env=env, check=True)
+flags = []
+sources = ["main.go"]
+if tsgo:
+    import tsgo_deps
+    tsgo_deps.check(out)
+    env["GOMODCACHE"] = str(tsgo_deps.CACHE)
+    env["GOOSPKG"] = "github.com/microsoft/typescript-go/cardputer"
+    flags = ["-mod=readonly", "-modfile=tsgo.mod", "-tags=tsgo"]
+    sources.append("tsgo.go")
+subprocess.run([go, "build", "-p", "4", "-buildvcs=false", *flags, "-ldflags", f"-T {base+65536:#x} -R 0x1000",
+                "-o", elf.resolve(), *sources], cwd="lib/tamago", env=env, check=True)
 cross = os.environ.get("CROSS", "aarch64-elf-")
 def inspect(*cmd):
     return subprocess.check_output([cross + cmd[0], *cmd[1:], elf], text=True)

@@ -6,7 +6,16 @@ import (
 	"time"
 )
 
+// The optional parser is linked only in the G4 payload.
+var parse func(string, string) int32
+
 func main() {
+	if parse != nil {
+		if name, text := goos.Source(); name != "" {
+			goos.Exit(parse(name, text))
+			return
+		}
+	}
 	println("G2 hello from TamaGo", runtime.Version(), runtime.GOMAXPROCS(0))
 	if runtime.GOMAXPROCS(0) != 1 {
 		panic("expected one P")

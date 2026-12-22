@@ -65,7 +65,18 @@ func idle(until int64) {
 	}
 }
 
-func exit(code int32)  { invoke(4, uintptr(code)) }
+func exit(code int32) { invoke(4, uintptr(code)) }
+
+// Source borrows an immutable snapshot until the worker exits.
+func Source() (string, string) {
+	if invoke(6, 0) == 0 {
+		return "", ""
+	}
+	path := unsafe.String((*byte)(unsafe.Pointer(invoke(6, 1))), int(invoke(6, 2)))
+	text := unsafe.String((*byte)(unsafe.Pointer(invoke(6, 3))), int(invoke(6, 4)))
+	return path, text
+}
+
 func Yield() {
 	if invoke(5, 0) != 0 {
 		exit(130)
