@@ -1,0 +1,21 @@
+[package]
+name = "quickjs-oxide-regexp"
+# The generated tables carry Unicode 17 data (NOTICE).
+edition = "2024"
+version = "0.5.0"
+license = "MIT AND Unicode-3.0"
+description = "The quickjs-oxide regular-expression engine and Unicode tables, over UTF-16 code units"
+
+include = ["/src", "/README.md", "/LICENSE", "/NOTICE", "/LICENSES"]
+
+[lib]
+name = "oxide_regexp"
+
+
+
+
+[features]
+default = []
+# Exposes the thread-local allocation-failure hooks of the case and
+# normalization buffers, for the root crate's String tests.
+test-hooks = []

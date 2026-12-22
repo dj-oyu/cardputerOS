@@ -12,7 +12,10 @@ tsgo = "-DCZ_SELFTEST_TSGO" in sys.argv
 check = "-DCZ_SELFTEST_TSGO_CHECK" in sys.argv
 emit = "-DCZ_SELFTEST_TSGO_EMIT" in sys.argv
 esbuild = "-DCZ_SELFTEST_ESBUILD" in sys.argv
-if esbuild and (tsgo or not {"-DCZ_SELFTEST_TAMAGO", "-DCZ_POOL_RESIDENT"}.issubset(sys.argv)):
+oxide = "-DCZ_OXIDE_CZC" in sys.argv
+if oxide and not (esbuild and tsgo and check and not emit):
+    sys.exit("CZ_OXIDE_CZC requires esbuild and tsgo check without emit")
+if esbuild and ((tsgo and not oxide) or not {"-DCZ_SELFTEST_TAMAGO", "-DCZ_POOL_RESIDENT"}.issubset(sys.argv)):
     sys.exit("Use a separate esbuild probe with CZ_POOL_RESIDENT and CZ_SELFTEST_TAMAGO")
 if emit and not check:
     sys.exit("CZ_SELFTEST_TSGO_EMIT requires CZ_SELFTEST_TSGO_CHECK")
@@ -32,6 +35,8 @@ env = dict(os.environ, GOOS="tamago", GOARCH="arm64", CGO_ENABLED="0",
 elf = out / "probe.elf"
 base = 0x04000000
 arena_file = "arena_check.go" if check or esbuild else "arena_base.go"
+if oxide:
+    arena_file = "arena_oxide.go"
 arena_source = (Path("lib/tamago/goos") / arena_file).read_text()
 arena = int(re.search(r"^const arenaMiB = (\d+)$", arena_source, re.M)[1]) << 20
 flags = []
@@ -52,7 +57,7 @@ if esbuild:
     mod.write_text(Path("lib/tamago/go.mod").read_text() +
                    f'\nrequire {name} {version}\nreplace {name} => {json.dumps(module.as_posix())}\n')
     flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tscheck,czesbuild"]
-    sources.append("bundle.go")
+    sources.append("oxide_bundle.go" if oxide else "bundle.go")
 if tsgo:
     import tsgo_deps
     tsgo_deps.check(out)
@@ -89,7 +94,7 @@ if tsgo:
         (libs / "czlib.go").write_text('package libs\nimport _ "embed"\n' + "".join(
             f'//go:embed {name}\nvar {ident} string\n'
             for name, ident in zip(names, ["ES5", "Decorators", "Legacy"])))
-        sources.append("check.go")
+        sources.append("oxide_check.go" if oxide else "check.go")
     if emit:
         add_checkpoints("transformers/tstransforms", "TypeEraserTransformer",
                         "func (tx *TypeEraserTransformer) visit(node *ast.Node) *ast.Node", "tx", "typeeraser")
@@ -100,7 +105,18 @@ if tsgo:
                    f'\nreplace {name} => {json.dumps(module.as_posix())}\n')
     mod.with_suffix(".sum").write_bytes((tsgo_deps.MOD / "tsgo.sum").read_bytes())
     flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tsgo,tscheck" if check else "-tags=tsgo"]
-    sources.append("tsgo.go")
+    if oxide:
+        # Enable lazy module loading for this private copy of esbuild.
+        es = (out / "deps/github.com/evanw/esbuild@v0.25.12").resolve()
+        em = es / "go.mod"
+        em.write_text(em.read_text().replace("go 1.13", "go 1.27"))
+        with mod.open("a") as f:
+            print("require github.com/evanw/esbuild v0.25.12", file=f)
+            print("replace github.com/evanw/esbuild => " + json.dumps(es.as_posix()), file=f)
+        flags[-1] = "-tags=tsgo,tscheck,czesbuild,czoxide"
+        sources.append("oxide_hints.go")
+    else:
+        sources.append("tsgo.go")
 subprocess.run([go, "build", "-p", "4", "-buildvcs=false", *flags, "-ldflags", f"-T {base+65536:#x} -R 0x1000",
                 "-o", elf.resolve(), *sources], cwd="lib/tamago", env=env, check=True)
 cross = os.environ.get("CROSS", "aarch64-elf-")

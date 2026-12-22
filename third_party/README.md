@@ -2,6 +2,7 @@
 
 | Name | Version | URL | License | Added by |
 |---|---|---|---|---|
+| QuickJS Oxide (experimental port) | d0bd0da | [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide/tree/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a) | MIT and Unicode-3.0 (see quickjs-oxide/NOTICE and LICENSES) | Oxide diagnostics |
 | esbuild (SD probe) | 0.25.12 | [esbuild](https://github.com/evanw/esbuild/tree/v0.25.12) | MIT (esbuild.LICENSE.md copied alongside probe.bin) | TamaGo bundler |
 | Hono (optional SD fixture) | 4.12.15 | [Hono](https://www.npmjs.com/package/hono/v/4.12.15) | MIT (LICENSE copied by tests/integration/hono_stage.py) | Loopback server benchmark |
 | Rollup browser ES module (optional SD tool) | 2.80.0 | [Rollup](https://www.npmjs.com/package/rollup/v/2.80.0) | MIT and bundled notices (LICENSE.md next to rollup.mjs, packaged by tools/rollup.py) | G7 bundling test |
