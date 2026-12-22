@@ -8,7 +8,7 @@
 
 extern void czgit_query(const czgit_request_t *, czgit_reply_t *);
 
-#ifdef CZ_USER_APP
+#if defined(CZ_USER_APP) && !defined(CZ_CZGITFS)
 /* GUI and shell share this loaded image, including SQLite's single-thread
  * state. Hold the lock only for one page, never while waiting for input. */
 int czgit_read(const czgit_request_t *request, czgit_reply_t *result)
@@ -20,6 +20,7 @@ int czgit_read(const czgit_request_t *request, czgit_reply_t *result)
     return result->error[0] ? -1 : 0;
 }
 #else
+#ifndef CZ_USER_APP
 static void serve(void *arg)
 {
     cz_msg_t msg;
@@ -40,22 +41,29 @@ static void serve(void *arg)
 static int start_czgit(void)
 {
     int err;
-    cz_port_t *port = cz_port_create("czgit", 4, sizeof(czgit_request_t), &err);
+#ifdef CZ_CZGITFS
+    extern int czgitfs_mount(void);
+    err=czgitfs_mount();
+    if (err) return err;
+#endif
+    cz_port_t *port = cz_port_create(CZGIT_PORT, 4, sizeof(czgit_request_t), &err);
     if (!port) return err;
     if (cz_thread_create("czgit", serve, port, 128*1024, CZ_PRIO_NORMAL)) return 0;
     cz_port_close(port);
     return -CZ_ENOMEM;
 }
 CZ_INIT(start_czgit, CZ_INIT_SERVICE);
+#endif
 
 int czgit_read(const czgit_request_t *request, czgit_reply_t *result)
 {
-    int n = cz_port_call("czgit", request, sizeof *request, result, sizeof *result, -1);
+    int n = cz_port_call(CZGIT_PORT, request, sizeof *request, result, sizeof *result, -1);
     if (n != sizeof *result) strcpy(result->error, "czgit service unavailable");
     return result->error[0] ? -1 : 0;
 }
 #endif
 
+#if !defined(CZ_CZGITFS) || defined(CZ_USER_APP)
 static int resolve(const czgit_history_t *h, const char *ref, char *oid)
 {
     for (int i = 0; i < h->branches; i++) {
@@ -495,5 +503,6 @@ done:
     cz_free(out);
     return status;
 }
-CZ_SHELL_CMD(czgit, "local history in /sd/czgit.db", command);
+CZ_SHELL_CMD(czgit, "local history in " CZGIT_DB, command);
+#endif
 #endif

@@ -18,6 +18,17 @@ static const char schema[] =
     "CREATE TABLE tips(name TEXT PRIMARY KEY,rev INTEGER,summary TEXT,checks TEXT,lane INTEGER);"
     "CREATE TABLE blobs(hash TEXT PRIMARY KEY,data BLOB NOT NULL);"
     "CREATE TABLE files(rev INTEGER,path TEXT,hash TEXT,PRIMARY KEY(rev,path));"
+#ifdef CZ_CZGITFS
+    "CREATE TABLE worktrees(name TEXT PRIMARY KEY,branch TEXT UNIQUE NOT NULL);"
+    "CREATE TABLE staged(branch TEXT,path TEXT,hash TEXT,PRIMARY KEY(branch,path));"
+    /* Missing overlay row inherits HEAD, NULL hides it, empty hash is a directory. */
+    "CREATE TABLE overlay(tree TEXT,path TEXT,hash TEXT,mtime INTEGER,PRIMARY KEY(tree,path)) WITHOUT ROWID;"
+    "CREATE VIEW working AS SELECT w.name tree,f.path,f.hash,0 mtime FROM worktrees w "
+    "JOIN tips t ON t.name=w.branch JOIN files f ON f.rev=t.rev WHERE NOT EXISTS "
+    "(SELECT 1 FROM overlay WHERE tree=w.name AND path=f.path) UNION ALL "
+    "SELECT tree,path,hash,mtime FROM overlay WHERE hash IS NOT NULL;"
+    "PRAGMA application_id=1129994067;"
+#endif
     "PRAGMA user_version=2;";
 
 int czgit_exec(sqlite3 *db, const char *sql, ...)
@@ -124,6 +135,9 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
             if (czgit_exec(db,"DELETE FROM staged WHERE branch=? AND path=?",q->branch,rel)) return -1;
             continue;
         }
+#ifdef CZ_CZGITFS
+        if (czgitfs_stage(db,q->other,q->branch,rel)) return fail(out,"Unknown or busy path");
+#else
         cz_stat_t st;
         int rc=cz_stat(path,&st);
         char hash[65]="";
@@ -137,11 +151,15 @@ static int stage(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
             if (czgit_save_blob(db,path,hash,out) ||
                 czgit_exec(db,"INSERT OR REPLACE INTO staged VALUES(?,?,?)",q->branch,rel,hash)) return -1;
         }
+#endif
         if (czgit_exec(db,"DELETE FROM staged WHERE branch=?1 AND path=?2 AND hash IS "
                        "(SELECT hash FROM files JOIN tips USING(rev) WHERE name=?1 AND path=?2)",
                     q->branch,rel)) return -1;
     }
     return czgit_exec(db,"DELETE FROM blobs WHERE hash IN (SELECT hash FROM discarded) "
+#ifdef CZ_CZGITFS
+                      "AND NOT EXISTS (SELECT 1 FROM overlay WHERE hash=blobs.hash) "
+#endif
                       "AND NOT EXISTS (SELECT 1 FROM staged WHERE hash=blobs.hash) "
                       "AND NOT EXISTS (SELECT 1 FROM held WHERE hash=blobs.hash) "
                       "AND NOT EXISTS (SELECT 1 FROM files WHERE hash=blobs.hash)");
@@ -317,7 +335,14 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 int czgit_change(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 {
     if (sqlite3_exec(db,"PRAGMA synchronous=FULL; BEGIN IMMEDIATE",NULL,NULL,NULL)) return -1;
-    if ((q->op==CZGIT_INIT || !czgit_snapshot(db)) && !czgit_record(db,q,out) &&
+    if ((q->op==CZGIT_INIT || !czgit_snapshot(db)) &&
+#ifdef CZ_CZGITFS
+        (q->op!=CZGIT_RECORD || !czgitfs_before_commit(db,q->branch)) &&
+#endif
+        !czgit_record(db,q,out) &&
+#ifdef CZ_CZGITFS
+        (q->op!=CZGIT_RECORD || !czgitfs_after_commit(db,q->branch)) &&
+#endif
         !(q->op==CZGIT_INIT ? sqlite3_exec(db,"COMMIT",NULL,NULL,NULL) :
           czgit_logged_commit(db,q->op==CZGIT_RENAME ? "rename" : "commit"))) return 0;
     if (!*out->error) fail(out,sqlite3_errmsg(db));

@@ -104,9 +104,9 @@ with tempfile.TemporaryDirectory() as tmp:
     menu = ["RIGHT", "DOWN", "RIGHT"]
     confirm = ["RIGHT", "sleep 0.4", "ENTER", "sleep 0.9"]
     ui = menu + ["DOWN"] * 6 + ["replay-menu.png"] + confirm
-    ui += menu + ["DOWN"] * 8 + ["RIGHT", "shelf.png", "RIGHT", "DOWN", "stash-pop.png"] + confirm
-    ui += menu + ["DOWN"] * 9 + ["RIGHT", "revert.png"] + confirm
-    ui += menu + ["DOWN"] * 10 + ["RIGHT", "DOWN", "cherry.png"] + confirm
+    ui += menu + ["DOWN"] * 7 + ["RIGHT", "shelf.png", "RIGHT", "DOWN", "stash-pop.png"] + confirm
+    ui += ["RIGHT","RIGHT","RIGHT"] + ["DOWN"]*3 + ["revert.png"] + confirm
+    ui += ["RIGHT","RIGHT","DOWN","RIGHT"] + ["DOWN"]*4 + ["cherry.png"] + confirm
     boot("cd wt/stable", "echo new > e", "czgit add e", "czgit commit -m gui",
          "echo temp > d", ui=ui)
     assert read("wt/stable/d") == b"temp\n" and read("wt/stable/e") == b"new\n"

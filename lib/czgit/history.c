@@ -193,7 +193,7 @@ static int page(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     return 0;
 }
 
-void czgit_query(const czgit_request_t *q, czgit_reply_t *out)
+static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
 {
     sqlite3 *db = NULL;
     memset(out, 0, sizeof *out);
@@ -206,7 +206,7 @@ void czgit_query(const czgit_request_t *q, czgit_reply_t *out)
         return;
     }
     if (sqlite3_open_v2(CZGIT_DB,&db,flags | (init ? SQLITE_OPEN_CREATE : 0),NULL)) {
-        strcpy(out->error,"Cannot open /sd/czgit.db");
+        strcpy(out->error,"Cannot open " CZGIT_DB);
     } else {
         sqlite3_stmt *s=NULL;
         int version=-1;
@@ -227,6 +227,9 @@ void czgit_query(const czgit_request_t *q, czgit_reply_t *out)
         if (local && sqlite3_exec(db,
             "CREATE TEMP VIEW links AS SELECT id,parent FROM revisions WHERE parent IS NOT NULL "
             "UNION ALL SELECT id,parent FROM merges",NULL,NULL,NULL)) { local=false; version=-1; }
+#ifdef CZ_CZGITFS
+        if (czgitfs_check(db,q,out)) { sqlite3_close(db); return; }
+#endif
         bool maintenance=q->op==CZGIT_COUNT || q->op==CZGIT_FSCK || q->op==CZGIT_PLAN ||
                          q->op==CZGIT_GC || q->op==CZGIT_VACUUM;
         bool replay=q->op==CZGIT_STASH_LIST || q->op==CZGIT_STASH_SHOW || q->op>=CZGIT_REVERT;
@@ -264,5 +267,16 @@ void czgit_query(const czgit_request_t *q, czgit_reply_t *out)
         if (rc && !*out->error) strcpy(out->error,"Invalid or changed repository");
     }
     sqlite3_close(db);
+}
+
+void czgit_query(const czgit_request_t *q, czgit_reply_t *out)
+{
+#ifdef CZ_CZGITFS
+    czgitfs_enter();
+#endif
+    query_impl(q,out);
+#ifdef CZ_CZGITFS
+    czgitfs_leave();
+#endif
 }
 #endif

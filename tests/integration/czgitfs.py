@@ -1,0 +1,67 @@
+"""Virtual worktrees through the real CardputerOS shell, QEMU + FAT."""
+import argparse
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+parser = argparse.ArgumentParser()
+parser.add_argument("-B", type=Path, required=True)
+build = parser.parse_args().B
+
+
+def boot(*commands):
+    steps = ["wait boot complete", "sleep 1"]
+    for i, command in enumerate(commands):
+        steps += [f"serial {command}\\n", "sleep 1.2" if i == 0 else "sleep 0.5"]
+    result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
+                             "--sd", card, "--timeout", "75", "--run", "; ".join(steps)],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output = result.stdout.decode(errors="replace").replace("\r", "")
+    print(output[output.find("boot complete"):], flush=True)
+    result.check_returncode()
+    return output
+
+
+def snapshot():
+    path = root / "copy.db"
+    path.write_bytes(subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::czvfs.db"]))
+    db = sqlite3.connect(path)
+    assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    return db
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    card = root / "test.img"
+    subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
+                    "-B", build, "-o", card], check=True)
+    log = boot("czgit init", "czgit checkout main perf", "cd /wt/perf", "echo A > a",
+               "cat a", "czgit status --short", "czgit add a", "czgit commit -m first",
+               "czgit branch old main", "echo B > a", "czgit add a", "echo C > a",
+               "czgit status --short", "czgit diff", "czgit diff --cached", "czgit commit -m second",
+               "czgit switch old", "cat a", "czgit worktree list")
+    assert "MM a" in log and "Dirty worktree" in log and "+C" in log and "+B" in log
+    with snapshot() as db:
+        assert db.execute("SELECT data FROM working JOIN blobs USING(hash)").fetchall() == [(b"C\n",)]
+        assert db.execute("SELECT data FROM files JOIN blobs USING(hash) WHERE rev=-2").fetchone()==(b"B\n",)
+    log = boot("cd /wt/perf","cat a","echo B > a", "wtstats reset", "czgit status --short",
+               "czgit switch old", "czgit switch main", "czgit worktree add other old", "wtstats",
+               "cat /wt/other/a", "echo D > a","czgit add a","echo B > a","czgit commit -m third",
+               "cat a","czgit status --short","czgit fsck")
+    assert "payload_read=0 payload_write=0 blob_queries=0 buffers=0" in log.split("czgit worktree add")[-1]
+    assert "fsck: OK" in log
+    with snapshot() as db:
+        assert dict(db.execute("SELECT tree,data FROM working JOIN blobs USING(hash)"))=={"perf":b"B\n","other":b"A\n"}
+        assert db.execute("SELECT data FROM files JOIN blobs USING(hash) WHERE rev=-3").fetchone()==(b"D\n",)
+    log = boot("cd /wt/other", "mkdir src", "echo X > src/new", "echo Y >> src/new",
+               "mv src/new src/file", "czgit add src/file missing", "czgit status --short",
+               "czgit add src/file", "czgit commit -m nested", "rm a", "czgit add a",
+               "czgit commit -m deleted", "czgit fsck", "cat /wt/perf/a")
+    assert "?? src/file" in log and "fsck: OK" in log
+    with snapshot() as db:
+        rows = db.execute("SELECT tree,path,data FROM working JOIN blobs USING(hash) ORDER BY tree").fetchall()
+        assert rows == [("other", "src/file", b"X\nY\n"), ("perf", "a", b"B\n")], rows
+        assert db.execute("SELECT count(*) FROM staged").fetchone() == (0,)
+    print("virtual checkout, staged versions, reboot, rename, delete and metadata-only operations passed")

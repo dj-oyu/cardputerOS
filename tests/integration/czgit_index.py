@@ -19,9 +19,9 @@ def boot(*commands, ui=False):
         shots = build / "git-shots"
         shots.mkdir(exist_ok=True)
         steps.extend([r"serial app czgit\n", "sleep 1", "key DOWN", "key RIGHT", "key DOWN", "key RIGHT",
-                      "sleep 0.4", f"shot {shots}/index.png", "key ENTER", "sleep 0.4",
-                      f"shot {shots}/status.png", "key LEFT", "key DOWN", "key RIGHT",
-                      "sleep 0.4", f"shot {shots}/pending.png", "key LEFT", "key DOWN", "key RIGHT",
+                      "sleep 0.4", f"shot {shots}/index.png", "key DOWN", "key DOWN", "key ENTER",
+                      "sleep 0.4", f"shot {shots}/status.png", "key ENTER", "sleep 0.4",
+                      "key DOWN", "key DOWN", "key RIGHT", "sleep 0.4", f"shot {shots}/pending.png", "key LEFT", "key DOWN", "key RIGHT",
                       "sleep 0.4", f"shot {shots}/staged.png", "key HOME", "sleep 0.4"])
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
                              "--sd", card, "--timeout", "45", "--run", "; ".join(steps)],

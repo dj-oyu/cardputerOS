@@ -10,6 +10,7 @@
 /* Page a unified patch without retaining it or writing it to the SD. */
 typedef struct {
     size_t skip, used;
+    bool rows;
     czgit_reply_t *out;
 } writer_t;
 
@@ -132,6 +133,62 @@ static const char *body(sqlite3_stmt *s, int col)
     return sqlite3_column_bytes(s,col) ? sqlite3_column_blob(s,col) : "";
 }
 
+/* One action per snapshot. MM has two distinct targets and a path
+ * must never be reconstructed from a clipped label or a status string. */
+static int file_row(writer_t *w,const char *path,char state,bool staged)
+{
+    czgit_reply_t *out=w->out;
+    if (staged) out->staged_count++;
+    int i=out->total++-out->first;
+    if (i<0 || i>=CZ_FILE_ROWS) return 0;
+    czgit_file_row_t *f=&out->files[i];
+    f->state=state;
+    f->staged=staged;
+    return strpbrk(path,"\r\n") || strlcpy(f->path,path,sizeof f->path)>=sizeof f->path ? -1 : 0;
+}
+
+#ifdef CZ_CZGITFS
+/* Only changed paths can differ. No directory scan or blob lookup. */
+static int virtual_status(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
+{
+    sqlite3_stmt *s;
+    const char *sql=
+        "WITH changed(path) AS (SELECT path FROM overlay WHERE tree=?2 UNION "
+        "SELECT path FROM staged WHERE branch=?1),"
+        " state AS (SELECT c.path,f.hash h,CASE WHEN i.path IS NULL THEN f.hash ELSE i.hash END idx,"
+        " CASE WHEN o.path IS NULL THEN f.hash ELSE nullif(o.hash,'') END work"
+        " FROM changed c LEFT JOIN files f ON f.rev=(SELECT rev FROM tips WHERE name=?1) AND f.path=c.path"
+        " LEFT JOIN staged i ON i.branch=?1 AND i.path=c.path"
+        " LEFT JOIN overlay o ON o.tree=?2 AND o.path=c.path)"
+        " SELECT path,h IS NOT NULL,idx IS NOT NULL,work IS NOT NULL,h IS NOT idx,idx IS NOT work"
+        " FROM state ORDER BY path";
+    if (sqlite3_prepare_v2(db,sql,-1,&s,NULL)) return -1;
+    sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
+    sqlite3_bind_text(s,2,q->other,-1,SQLITE_STATIC);
+    writer_t w={.skip=q->offset,.out=out,.rows=q->slot!=0};
+    if (w.rows) out->first=q->offset;
+    int rc;
+    while ((rc=sqlite3_step(s))==SQLITE_ROW) {
+        const char *path=(const char *)sqlite3_column_text(s,0);
+        bool head=sqlite3_column_int(s,1),idx=sqlite3_column_int(s,2),work=sqlite3_column_int(s,3);
+        char xy[]="   ";
+        if (sqlite3_column_int(s,4)) xy[0]=head ? (idx?'M':'D') : 'A';
+        if (idx && sqlite3_column_int(s,5)) xy[1]=work?'M':'D';
+        if (!path) break;
+        if (w.rows) {
+            if ((xy[0]!=' ' && file_row(&w,path,xy[0],true)) ||
+                (xy[1]!=' ' && file_row(&w,path,xy[1],false)) ||
+                (!idx && work && file_row(&w,path,'?',false))) break;
+        } else {
+            if (xy[0]!=' ' || xy[1]!=' ') { put(&w,xy); put(&w,path); put(&w,"\n"); }
+            if (!idx && work) { put(&w,"?? "); put(&w,path); put(&w,"\n"); }
+        }
+    }
+    sqlite3_finalize(s);
+    return rc==SQLITE_DONE ? 0 : -1;
+}
+#endif
+
 static int inspect(writer_t *w, sqlite3_stmt *s, enum czgit_op op, const char *root)
 {
     const char *path=(const char *)sqlite3_column_text(s,0);
@@ -171,6 +228,12 @@ static int inspect(writer_t *w, sqlite3_stmt *s, enum czgit_op op, const char *r
         cz_free(buf);
         if (rc) return rc;
     }
+    if (op==CZGIT_STATUS && w->rows) {
+        if (xy[0]!=' ' && file_row(w,path,xy[0],true)) return -1;
+        if (xy[1]!=' ' && file_row(w,path,xy[1],false)) return -1;
+        if (disk && !indexed && file_row(w,path,'?',false)) return -1;
+        return 0;
+    }
     if (op==CZGIT_STATUS) {
         if (xy[0]!=' ' || xy[1]!=' ') { put(w,xy); put(w,path); put(w,"\n"); }
         if (disk && !indexed) { put(w,"?? "); put(w,path); put(w,"\n"); }
@@ -182,6 +245,9 @@ int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 {
     char tree[48], root[CZ_PATH_MAX];
     if (czgit_tree(db,q->branch,tree) || !*tree || strcmp(tree,q->other)) return -1;
+#ifdef CZ_CZGITFS
+    if (q->op==CZGIT_STATUS) return virtual_status(db,q,out);
+#endif
     snprintf(root,sizeof root,CZGIT_ROOT "%s",tree);
     if (sqlite3_exec(db,"CREATE TEMP TABLE disk(path TEXT PRIMARY KEY)",NULL,NULL,NULL)) return -1;
     sqlite3_stmt *s;
@@ -205,13 +271,29 @@ int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     sqlite3_bind_text(s,1,q->branch,-1,SQLITE_STATIC);
     sqlite3_bind_int(s,2,q->op==CZGIT_CACHED);
     sqlite3_bind_int(s,3,q->op==CZGIT_LS);
-    writer_t w={.skip=q->offset,.out=out};
+    writer_t w={.skip=q->offset,.out=out,.rows=q->op==CZGIT_STATUS && q->slot};
+    if (w.rows) out->first=q->offset;
     int rc;
     while ((rc=sqlite3_step(s))==SQLITE_ROW) {
         if (inspect(&w,s,q->op,root)) break;
         if (out->more) break;
     }
     sqlite3_finalize(s);
+    if (rc==SQLITE_DONE && w.rows &&
+        !sqlite3_table_column_metadata(db,"main","pending","tree",NULL,NULL,NULL,NULL,NULL)) {
+        if (sqlite3_prepare_v2(db,"SELECT op,slot FROM pending WHERE tree=? AND branch=?",-1,&s,NULL)) return -1;
+        sqlite3_bind_text(s,1,tree,-1,SQLITE_STATIC);
+        sqlite3_bind_text(s,2,q->branch,-1,SQLITE_STATIC);
+        int status=sqlite3_step(s);
+        if (status==SQLITE_ROW) {
+            int mode=sqlite3_column_int(s,1);
+            out->pending=true;
+            out->planning=sqlite3_column_int(s,0)==CZGIT_REBASE &&
+                (mode==CZ_PLANNING || mode==CZ_EDIT_MERGES || mode==CZ_EDIT_COUSINS);
+        }
+        sqlite3_finalize(s);
+        if (status!=SQLITE_ROW && status!=SQLITE_DONE) return -1;
+    }
     if (rc==SQLITE_DONE || (out->more && w.used)) return 0;
     strcpy(out->error,"Cannot read worktree or file exceeds 256 KiB");
     return -1;

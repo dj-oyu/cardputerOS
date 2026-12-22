@@ -1,7 +1,15 @@
 #pragma once
 #include <cz/types.h>
 
+#ifdef CZ_CZGITFS
+#define CZGIT_ROOT "/wt/"
+#define CZGIT_DB "/sd/czvfs.db"
+#define CZGIT_PORT "czgitfs"
+#else
 #define CZGIT_ROOT "/sd/wt/"
+#define CZGIT_DB "/sd/czgit.db"
+#define CZGIT_PORT "czgit"
+#endif
 #define CZGIT_WINDOW 16
 #define CZGIT_BRANCHES 8
 #define CZGIT_PAGE 4096
@@ -49,6 +57,13 @@ typedef struct {
     char branch[128], path[512], message[512];
 } czgit_request_t;
 
+#define CZ_FILE_ROWS 6
+typedef struct {
+    char path[512];
+    char state;
+    bool staged;
+} czgit_file_row_t;
+
 typedef struct {
     char error[100], stash_id[32];
     char token[65], operation[48];
@@ -58,6 +73,11 @@ typedef struct {
     bool conflict, ready, editable, rebasing, graph;
     union {
         czgit_history_t history;
+        struct {
+            czgit_file_row_t files[CZ_FILE_ROWS];
+            int staged_count;
+            bool pending, planning;
+        };
         struct { char text[CZGIT_PAGE+1]; int more, next_slot; };
     };
 } czgit_reply_t;

@@ -11,6 +11,12 @@
 #include <cz/kernel.h>
 #include <cz/vfs.h>
 #include <sqlite3.h>
+#ifdef CZ_CZGITFS
+extern int cz__sync_sd(void);
+#define sync_storage cz__sync_sd
+#else
+#define sync_storage cz_vfs_sync_all
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -64,7 +70,7 @@ static int czsqlite_close(sqlite3_file *base)
             czsqlite_error("delete-on-close", f->path, r);
             rc = SQLITE_IOERR_DELETE;
         }
-        r = cz_vfs_sync_all();
+        r = sync_storage();
         if (r < 0 && rc == SQLITE_OK) {
             czsqlite_error("sync directory", f->path, r);
             rc = SQLITE_IOERR_DIR_FSYNC;
@@ -298,7 +304,7 @@ static int czsqlite_delete(sqlite3_vfs *vfs, const char *name, int sync_dir)
         return r == -CZ_ENOENT ? SQLITE_IOERR_DELETE_NOENT : SQLITE_IOERR_DELETE;
     }
     if (sync_dir) {
-        r = cz_vfs_sync_all();
+        r = sync_storage();
         if (r < 0) {
             czsqlite_error("sync directory", name, r);
             return SQLITE_IOERR_DIR_FSYNC;

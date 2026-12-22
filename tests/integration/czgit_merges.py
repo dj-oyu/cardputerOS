@@ -86,8 +86,8 @@ with tempfile.TemporaryDirectory() as tmp:
     log = boot(main, "czgit rebase up", "echo dirty > a", "czgit rebase -r up", "echo base > a")
     assert "Cannot rebase across a merge" in log and "stash local changes" in log
     assert graph() == (before,rows) and stable() == files
-    ui = ["RIGHT","DOWN","RIGHT"] + ["DOWN"]*17 + ["merges-menu.png","RIGHT"]
-    ui += ["DOWN"]*7 + ["merges-base.png","RIGHT","sleep 0.5","ENTER","sleep 1","merges-done.png",
+    ui = ["RIGHT","RIGHT"] + ["DOWN"]*7 + ["merges-base.png","RIGHT"]
+    ui += ["DOWN"]*8 + ["merges-menu.png","RIGHT","sleep 0.5","ENTER","sleep 1","merges-done.png",
                        "RIGHT","RIGHT","DOWN","DOWN","merges-log.png"]
     boot(main, ui=ui)
     tips, after = graph()

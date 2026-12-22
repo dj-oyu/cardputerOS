@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert log.count("Cannot cross a fork or merge") == 3 and "First kept row" in log and "Aborted" in log
     assert graph() == (before,rows) and stable() == files
     menu = ["RIGHT","DOWN","RIGHT"]
-    ui = menu + ["DOWN"]*18 + ["edit-graph-menu.png","RIGHT"] + ["DOWN"]*7
+    ui = ["RIGHT","RIGHT"] + ["DOWN"]*7 + ["RIGHT"] + ["DOWN"]*9 + ["edit-graph-menu.png"]
     ui += ["RIGHT","sleep 0.6","edit-graph-start.png"] + ["DOWN"]*4
     ui += ["RIGHT","RIGHT","sleep 0.6","RIGHT","DOWN","DOWN","edit-graph-action.png",
            "RIGHT","sleep 0.6","edit-graph-fold.png","DOWN","DOWN","sleep 0.5","edit-graph-merge.png"]
@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert plan[2:5] == [("pick","radio"),("squash","validate"),("pick","signal")], plan
     db.close()
     assert graph() == (before,rows) and stable() == files
-    ui = menu + ["DOWN"]*16 + ["RIGHT","sleep 0.5"] + ["DOWN"]*7
+    ui = menu + ["RIGHT","sleep 0.5"] + ["DOWN"]*7
     ui += ["RIGHT","sleep 0.5","ENTER","sleep 1.5","edit-graph-done.png"]
     log = boot(main, edit+" reword 6 integrate", edit, ui=ui)
     assert "merge 2+5" in log

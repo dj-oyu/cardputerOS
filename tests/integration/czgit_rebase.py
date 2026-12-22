@@ -89,8 +89,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert stable() == original and state() == before
     print("abort, skip, undo and dirty guard passed")
 
-    menu = ["RIGHT", "DOWN", "RIGHT"]
-    ui = menu + ["DOWN"] * 13 + ["rebase-menu.png", "RIGHT"] + ["DOWN"] * 4
+    ui = ["RIGHT","RIGHT"] + ["DOWN"]*4 + ["rebase-menu.png","RIGHT"] + ["DOWN"]*6
     ui += ["rebase-target.png", "RIGHT", "sleep 0.5", "ENTER", "sleep 1", "rebase-conflict.png",
            "RIGHT", "DOWN", "RIGHT", "sleep 1", "rebase-next.png", "RIGHT", "rebase-options.png"]
     boot(main, ui=ui)

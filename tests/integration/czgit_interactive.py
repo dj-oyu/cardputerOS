@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory() as tmp:
     print("plain --onto selected only the requested series")
 
     menu = ["RIGHT", "DOWN", "RIGHT"]
-    ui = menu + ["DOWN"]*14 + ["RIGHT","DOWN","DOWN","plan-base.png","RIGHT","sleep 0.5","plan.png",
+    ui = ["RIGHT","RIGHT","DOWN","DOWN","RIGHT"] + ["DOWN"]*7 + ["plan-base.png","RIGHT","sleep 0.5","plan.png",
         "RIGHT","DOWN","plan-move.png","RIGHT","sleep 0.5","plan-swap.png","RIGHT","DOWN","DOWN",
         "plan-actions.png","RIGHT","sleep 0.5","plan-fold.png"]
     boot(main,*add("led","blink"),*add("gps","track"),ui=ui)
@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert db.execute("select action,title from steps join revisions using(oid) order by pos").fetchall() == [
         ("pick","track"),("squash","blink")]
     db.close()
-    ui=menu+["DOWN"]*16+["RIGHT","sleep 0.5","RIGHT"]+["DOWN"]*4+["RIGHT","sleep 0.4","type combined",
+    ui=menu+["RIGHT","sleep 0.5","RIGHT"]+["DOWN"]*4+["RIGHT","sleep 0.4","type combined",
         "ENTER","sleep 0.7","plan-title.png","DOWN","DOWN","RIGHT","sleep 0.5","ENTER","sleep 1","plan-done.png"]
     boot(main,ui=ui)
     assert chain()[0] == "combined\n\nblink", chain()

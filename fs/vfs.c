@@ -472,17 +472,21 @@ int cz_close(cz_file_t *f)
     return r;
 }
 
-int cz_vfs_sync_all(void)
+/* A layered filesystem must never sync itself through its backing store. */
+static int sync_mounts(const char *only)
 {
     int err = 0;
     cz_mutex_lock(&vfs_lock);
-    for (cz_file_t *f = open_list; f; f = f->next)
+    for (cz_file_t *f = open_list; f; f = f->next) {
+        if (only && strcmp(only,f->m->path)) continue;
         if ((f->flags & 3) != CZ_O_RDONLY && f->m->ops->sync) {
             int r = f->m->ops->sync(f->fh);
             if (r < 0 && !err)
                 err = r;
         }
+    }
     for (int i = 0; i < MAX_MOUNTS; i++) {
+        if (only && strcmp(only,mounts[i].path)) continue;
         cz_blockdev_t *d = mounts[i].used ? cz_blockdev_find(mounts[i].source) : NULL;
         if (d && d->sync) {
             int r = d->sync(d);
@@ -493,6 +497,11 @@ int cz_vfs_sync_all(void)
     cz_mutex_unlock(&vfs_lock);
     return err;
 }
+
+int cz_vfs_sync_all(void) { return sync_mounts(NULL); }
+#ifdef CZ_CZGITFS
+int cz__sync_sd(void) { return sync_mounts("/sd"); }
+#endif
 
 /* ---------------------------------------------------------------- directories */
 int cz_opendir(const char *path, cz_dir_t **out)

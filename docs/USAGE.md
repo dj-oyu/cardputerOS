@@ -64,6 +64,20 @@ deletes one (or delete the file). An OS update leaves the apps alone. If an app 
 another CardputerOS version, install a newer build of the app or of the OS. Apps have full control of the
 device: install only those you trust. Writing one: [modules/appmod.md](modules/appmod.md).
 
+### czgit (optional app)
+
+Select a destination branch, then open 変更履歴 for the graph or 作業中の変更
+for the attached worktree. Use Up/Down to move, Right or Enter to open,
+and Left or Esc to return. Open a revision for its message, comparison,
+branch, tag and replay actions. In a worktree, 追加 stages the file and
+外す unstages it. Review 追加済みの差分 before committing. Pending conflicts
+and rebase plans appear first. See [czgit](modules/apps.md#czgit).
+
+For virtual worktrees, build with `-D CZ_CZGITFS` and install the matching
+czgit.app. Run `czgit init`, then `czgit checkout main perf` and edit files
+under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
+uses a separate database and supports a subset of the regular app's commands.
+
 ## Shared SKK input
 
 With [CZ_IME_SKK](modules/apps.md#shared-skk-input-optional-qemu), Terminal,

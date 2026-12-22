@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as tmp:
     put("agent", theirs)
     put("stable", ours)
     menu = ["RIGHT", "DOWN", "RIGHT"]
-    ui = menu + ["DOWN"] * 11 + ["RIGHT", "DOWN", "RIGHT", "sleep 0.4", "ENTER", "sleep 1",
+    ui = ["RIGHT","RIGHT","DOWN","RIGHT"] + ["DOWN"]*5 + ["RIGHT", "sleep 0.4", "ENTER", "sleep 1",
         "conflict.png", "RIGHT", "choose.png", "RIGHT", "sleep 0.7", "second.png"]
     boot(rx, "czgit add a", "czgit commit -m radio", main, "czgit add a", "czgit commit -m local", ui=ui)
     assert read("wt/stable/a") == ours
@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "Finish or abort czgit resolve first" in log
     assert "retry = 6;" in log and "int delay = 20;" in log and "Conflict: a" in log
     assert read("wt/stable/a") == ours
-    ui = menu + ["DOWN"] * 12 + ["RIGHT", "sleep 0.5", "RIGHT", "DOWN", "RIGHT", "sleep 0.7",
+    ui = menu + ["RIGHT", "sleep 0.5", "RIGHT", "DOWN", "RIGHT", "sleep 0.7",
         "resolved.png", "RIGHT", "RIGHT", "sleep 0.4", "ENTER", "sleep 1", "resolved-home.png"]
     boot(main, ui=ui)
     merged = b"int delay = 20;\r\nlocal\r\nx\r\nradio\r\nretry = 6;"

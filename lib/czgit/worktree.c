@@ -81,6 +81,7 @@ int czgit_inventory(char *path, unsigned depth, sqlite3_stmt *insert, size_t pre
 
 enum mode { BUILD, VERIFY, CLEAN };
 
+#ifndef CZ_CZGITFS
 static void prune(char *path, size_t base)
 {
     char *slash;
@@ -151,6 +152,7 @@ static int files(sqlite3 *db, int rev, const char *root, enum mode mode)
     return mode==CLEAN ? cz_unlink(root) : 0;
 }
 
+#endif
 static int bind_tree(sqlite3 *db, const char *name, const char *branch)
 {
     sqlite3_stmt *s;
@@ -175,14 +177,21 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     }
     char root[64], other[48];
     snprintf(root,sizeof root,CZGIT_ROOT "%s",name);
-    bool drop=q->op==CZGIT_DROP_TREE, staged=false, saved=false, published=false;
+    bool drop=q->op==CZGIT_DROP_TREE;
     int old=0, next=0;
+#ifndef CZ_CZGITFS
+    bool staged=false, saved=false, published=false;
     cz_stat_t st;
+#endif
     const char *error="Worktree database error";
     if (sqlite3_exec(db,"PRAGMA synchronous=FULL; BEGIN IMMEDIATE;"
                         "CREATE TABLE IF NOT EXISTS worktrees(name TEXT PRIMARY KEY,branch TEXT UNIQUE NOT NULL)",
                         NULL,NULL,NULL)) goto fail;
+#ifdef CZ_CZGITFS
+    if (czgitfs_busy(name,drop)) { error="Open worktree handles"; goto fail; }
+#else
     if (czgit_snapshot(db)) goto fail;
+#endif
     int exists=revision(db,"SELECT rev FROM worktrees JOIN tips ON tips.name=branch WHERE worktrees.name=?",
                         name,NULL,&old);
     if (exists<0) goto fail;
@@ -209,7 +218,9 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
                      q->branch,q->oid,&next)!=1) { error="Branch missing or moved"; goto fail; }
         if (czgit_tree(db,q->branch,other)) goto fail;
         if (*other && !strcmp(other,name) && q->op==CZGIT_CHECKOUT) {
+#ifndef CZ_CZGITFS
             if (cz_stat(root,&st) || !st.is_dir) { error="Worktree missing"; goto fail; }
+#endif
             sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
             snprintf(out->text,sizeof out->text,"%s %s",root,q->branch);
             return 0;
@@ -226,11 +237,18 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         strcpy(out->text,"Already up to date");
         return 0;
     }
+#ifdef CZ_CZGITFS
+    int unused;
+    if (exists && revision(db,"SELECT 1 FROM overlay WHERE tree=? LIMIT 1",name,NULL,&unused)!=0) {
+        error="Dirty worktree"; goto fail;
+    }
+#else
     if (cz_mkdir_p("/sd/wt") || cz_stat(NEXT,&st)!=-CZ_ENOENT || cz_stat(PREV,&st)!=-CZ_ENOENT) {
         error="Inspect /sd/wt staging directories";
         goto fail;
     }
     if (!exists && cz_stat(root,&st)!=-CZ_ENOENT) { error="Destination exists"; goto fail; }
+#endif
     int pending;
     if (exists && !sqlite3_table_column_metadata(db,"main","hunt","branch",NULL,NULL,NULL,NULL,NULL) &&
         czgit_exec(db,"SELECT 1 FROM hunt JOIN worktrees USING(branch) WHERE name=?",name)) {
@@ -246,6 +264,12 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         }
         if (czgit_clear(db,name)) goto fail;
     }
+#ifdef CZ_CZGITFS
+    if (ff || bind_tree(db,name,drop ? NULL : q->branch) || sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)) goto fail;
+    czgitfs_switched(name);
+    snprintf(out->text,sizeof out->text,"%s %s",root,drop ? "removed" : q->branch);
+    return 0;
+#else
     if (exists && files(db,old,root,VERIFY)) { error="Dirty or unreadable worktree"; goto fail; }
     if (ff) {
         sqlite3_stmt *s;
@@ -280,10 +304,13 @@ int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
              saved && files(db,old,PREV,CLEAN) ? " (inspect .prev)" : "");
     return 0;
 
+#endif
 fail:
+#ifndef CZ_CZGITFS
     if (published && cz_rename(root,NEXT)) error="Recovery required in /sd/wt";
     if (saved && cz_rename(PREV,root)) error="Recovery required in /sd/wt";
     if (staged && files(db,next,NEXT,CLEAN)) error="Inspect /sd/wt/.next";
+#endif
     sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
     strcpy(out->error,error);
     return -1;

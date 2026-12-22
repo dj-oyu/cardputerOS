@@ -2,7 +2,17 @@
 #include <cz/czgit.h>
 #include <sqlite3.h>
 
-#define CZGIT_DB "/sd/czgit.db"
+#ifdef CZ_CZGITFS
+int czgitfs_mount(void);
+void czgitfs_enter(void);
+void czgitfs_leave(void);
+int czgitfs_check(sqlite3 *, const czgit_request_t *, czgit_reply_t *);
+bool czgitfs_busy(const char *, bool);
+void czgitfs_switched(const char *);
+int czgitfs_before_commit(sqlite3 *, const char *);
+int czgitfs_after_commit(sqlite3 *, const char *);
+int czgitfs_stage(sqlite3 *,const char *,const char *,const char *);
+#endif
 #define CZGIT_FILE_LIMIT (256 * 1024)
 
 int czgit_draft_active(sqlite3 *db, const char *tree);

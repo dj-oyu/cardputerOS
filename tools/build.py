@@ -302,6 +302,9 @@ def main():
     for m in mods:
         for p in m.cfg.get("public_include", []):
             incs.append("-I" + os.path.normpath(os.path.join(m.rel, p)))
+    virtual_git = "CZ_CZGITFS" in {d.split("=")[0] for d in args.D}
+    if virtual_git and not any(d.split("=")[0] == "CZ_CZGIT" for d in args.D):
+        args.D.append("CZ_CZGIT")
     extra_d = ["-D" + d for d in args.D]
 
     objdir = os.path.join(bdir, "obj")
@@ -464,9 +467,15 @@ def main():
     if skip and not args.no_apps:
         # a kernel without some modules (the isolated test builds) lacks API the apps need
         print("user apps not built (--skip leaves modules out of the kernel)")
-    elif not args.no_apps and buildapp.build_all(appsdk.user_apps(), bdir, args.jobs):
-        print("USER APPS FAILED (the kernel itself is built)")
-        return 1 if args.strict else 0
+    elif not args.no_apps:
+        apps = appsdk.user_apps()
+        if virtual_git:
+            # The normal czgit app embeds a private SQLite engine and uses /sd/wt.
+            apps = [os.path.join("examples", "czgitfs") if os.path.basename(p) == "czgit" else p
+                    for p in apps]
+        if buildapp.build_all(apps, bdir, args.jobs):
+            print("USER APPS FAILED (the kernel itself is built)")
+            return 1 if args.strict else 0
     return 0
 
 

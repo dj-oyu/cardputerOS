@@ -1,0 +1,5 @@
+{
+  "version": "0.16-vfs",
+  "sources": ["../../apps/czgit/czgit.c", "../../services/czgit/service.c"],
+  "cflags": ["-DCZ_CZGIT", "-DCZ_CZGITFS"]
+}

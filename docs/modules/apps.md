@@ -630,6 +630,7 @@ python3 "$SDK/tools/buildapp.py" -B "$OUT" userapps/czgit
 python3 tests/integration/czgit.py -B "$OUT" --user-app
 python3 tests/integration/czgit_write.py -B "$OUT"
 python3 tests/integration/czgit_index.py -B "$OUT"
+python3 tests/integration/czgit_context.py -B "$OUT"
 python3 tests/integration/czgit_history.py -B "$OUT"
 python3 tests/integration/czgit_gc.py -B "$OUT"
 python3 tests/integration/czgit_replay.py -B "$OUT"
@@ -680,6 +681,27 @@ and trees are specific to czgit and cannot be pushed to Git. Unchanged
 file contents are shared. Text diffs include one hunk per changed file,
 with up to three lines of surrounding context. Binary changes show status only.
 
+### Browsing on the device (0.15)
+
+The dashboard shows branch names, stored subjects, timestamps and worktree
+paths. Choose the branch where you want to work. Right or Enter opens the
+selection. Left or Esc returns. A confirmation dialog has its own Yes/No
+selection. Esc cancels it.
+
+* **変更履歴** opens the graph across all branches at the selected tip.
+  Open a commit for its message and actions. For longer messages, select
+  全文 above the first action. The branch in the header stays the destination
+  even when the cursor crosses lanes. Compare pins the selected revision.
+  Choose the second point on the graph and check the displayed argument
+  order. The diff can be reversed in place. Branch and tag use the selected
+  revision directly. Replaying changes requires an attached worktree.
+* **作業中の変更** shows paths in that worktree. 追加 stages the current
+  file and 外す unstages it. A path with two different snapshots has a row
+  for each. Review the staged diff before committing. Stash and reflog
+  follow the file actions. An unfinished conflict or plan appears first.
+* Shell-only operations such as bisect and history filtering stay outside
+  the menus. Imported snapshots use the read-only message and checks views.
+
 ### Worktrees and checkout
 
 Each worktree holds an independent copy under `/sd/wt/NAME`. Use lowercase
@@ -727,7 +749,7 @@ restoring or moving them. Further switches stop while either exists.
 Run these commands inside an attached worktree. To follow this example,
 start with stable and agent on the same revision, on main and rx respectively.
 The GUI exposes index commands under 作業中の変更 for the selected worktree.
-Choose czgit merge here to select a source commit from the graph.
+To merge, open the source commit in 変更履歴 and choose czgit merge.
 
 ~~~sh
 cd /sd/wt/agent
@@ -835,8 +857,8 @@ czgit resolve --continue
 
 ### Rebase
 
-Open the branch to rewrite, choose 作業中の変更 → czgit rebase, select the
-new base from the graph and confirm. In the shell run the command from the
+Open the branch to rewrite, select the new base in 変更履歴, then choose
+czgit rebase and confirm. In the shell run the command from the
 branch's attached worktree. For example, replay the agent branch onto main.
 
 ~~~sh
@@ -886,9 +908,9 @@ czgit rebase --continue
 
 In the destination worktree of the branch you want to rewrite, use
 `czgit rebase -i HEAD~4` to edit the most recent four commits. HEAD~N
-follows first parents. The GUI offers two entries under 作業中の変更.
+follows first parents. Open a revision in 変更履歴.
 
-* **czgit rebase -i** selects the upstream commit from the graph.
+* **czgit rebase -i** uses that revision as the upstream.
 * **czgit rebase -i --onto** selects the new base first, then the upstream
   boundary. For `czgit rebase -i --onto main legacy` on rx, choose main
   and then legacy. Commits reachable from rx but outside legacy are
@@ -935,8 +957,8 @@ czgit rebase --continue
 
 ### Preserving merge history (0.12)
 
-Select **czgit rebase --rebase-merges** under 作業中の変更, choose the
-new base in the history graph and confirm. The shell also accepts a
+Select the new base in 変更履歴, choose **czgit rebase --rebase-merges**
+and confirm. The shell also accepts a
 separate boundary with --onto. Run one of these forms in the worktree
 of the branch being moved.
 
@@ -970,8 +992,8 @@ or newer installed until the operation finishes.
 
 ### Editing merge history (0.13)
 
-Open **czgit rebase -i --rebase-merges** under 作業中の変更 and select
-the upstream in the graph. With **czgit rebase -i -r --onto**, select
+Open the upstream in 変更履歴 and select
+**czgit rebase -i --rebase-merges**. With **czgit rebase -i -r --onto**, select
 the destination first, then the excluded upstream boundary. The shell
 accepts -r and both cousin modes with -i.
 
@@ -1043,9 +1065,9 @@ czgit filter-repo --path accidental.txt --invert-paths --force
 
 ### Replaying a commit and saving work
 
-On a local v2/v3 card, open an attached branch and choose 作業中の変更.
-Select merge, revert or cherry-pick, choose one log entry, check the destination
-branch and confirm. The stash list previews up to five changed paths per
+On a local v2/v3 card, open an attached branch and choose 変更履歴.
+Select one log entry, choose merge, revert or cherry-pick, check the destination
+branch and confirm. Under 作業中の変更 the stash list previews up to five changed paths per
 entry. Move up or down through the stack and open one for apply, pop or drop.
 
 Run these examples from a bound worktree. Substitute your commit or branch.
@@ -1125,7 +1147,7 @@ to its root, including from subdirectories. The new commands accept local
 branches, lightweight tags, unique ID prefixes, HEAD, HEAD~N and HEAD@{N}.
 The latter indexes the current branch's retained reflog. Tag names also
 work with show, diff and the history pickers that use the shell resolver.
-The GUI remains unchanged.
+The 0.15 GUI exposes tag creation and reflog inspection.
 
 ~~~sh
 czgit tag tested

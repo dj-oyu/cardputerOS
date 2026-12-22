@@ -75,9 +75,8 @@ with tempfile.TemporaryDirectory() as tmp:
     boot(main, "czgit add a", "czgit commit -m base", "czgit branch rx main", "czgit worktree add agent rx")
     put("agent", theirs)
     put("stable", ours)
-    menu = ["RIGHT", "DOWN", "RIGHT"] + ["DOWN"] * 11
-    ui = menu + ["merge-menu.png", "RIGHT", "DOWN", "merge.png", "RIGHT", "sleep 0.5",
-                 "ENTER", "sleep 1", "merged.png", "RIGHT", "DOWN", "RIGHT"] + ["DOWN"] * 11 + ["RIGHT", "merge-graph.png"]
+    menu = ["RIGHT","RIGHT","DOWN","RIGHT"] + ["DOWN"]*5
+    ui = menu + ["merge-menu.png","RIGHT","sleep 0.5","merge.png","ENTER","sleep 1","merged.png","RIGHT","RIGHT","merge-graph.png"]
     log = boot(rx, "czgit add a", "czgit commit -m radio", main, "czgit add a", "czgit commit -m local",
                "czgit merge --ff-only rx", ui=ui)
     assert "Not a fast-forward" in log
