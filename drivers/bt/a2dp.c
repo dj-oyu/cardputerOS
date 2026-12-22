@@ -57,6 +57,7 @@ static struct {
     u32  frac, step;              /* 16.16 linear resampler */
     i16  prev_s[2];
     int  gain_q16;
+    int  vol;                     /* percent, as the audio core set it */
     i16  pcm[FRAME_SAMPLES * 2];
     int  pcm_n;
     u8   pkt[1024];
@@ -105,6 +106,8 @@ static int av_cmd(u8 sig, const u8 *d, size_t n)
 }
 
 static void set_backend(bool on);
+static void setup_encoder(void);
+static void stream_reset(void);
 
 static void parse_config(const u8 *caps, size_t n)
 {
@@ -158,6 +161,11 @@ static void acp_command(u8 label, u8 sig, const u8 *p, size_t n)
     case AV_START:
         sig_send(label, MSG_ACCEPT, sig, NULL, 0);
         if (a2.media) {
+            if (!a2.sink_want) {             /* they set the stream up, not we */
+                setup_encoder();
+                stream_reset();
+                a2.idle_since = bt_os_ms();
+            }
             a2.state = ST_STREAMING;
             set_backend(true);
         }
@@ -412,9 +420,19 @@ static void bt_aud_close(void)
 
 static void bt_aud_set_volume(int pct)
 {
-    /* no AVRCP absolute volume: software gain on the same curve as the codec */
-    a2.gain_q16 = (int)cz_audio_volume_gain_q16(CZ_CLAMP(pct, 0, 100));
+    /* the headphones' own volume when they take it (AVRCP), else a software
+     * gain on the same curve as the codec */
+    a2.vol = CZ_CLAMP(pct, 0, 100);
+    a2.gain_q16 = bt_avrcp_set_volume(a2.vol) ? 65536 : (int)cz_audio_volume_gain_q16(a2.vol);
 }
+
+void bt_a2dp_volume_refresh(void)
+{
+    if (a2.sink_on)
+        bt_aud_set_volume(a2.vol);
+}
+
+bool cz_bt_audio_volume_linked(void) { return cz_bt_audio_active() && bt_avrcp_volume_linked(); }
 
 static bool bt_aud_headphones(void) { return true; }
 static u32  bt_aud_underruns(void) { return a2.underruns; }
@@ -555,20 +573,27 @@ static void teardown(void)
     a2.state = ST_IDLE;
 }
 
-int cz_bt_audio_connect(const u8 addr[6])
+static int audio_connect(const u8 addr[6], bool may_pair)
 {
     int r;
     bt_os_lock();
-    if (a2.state >= ST_OPEN && a2.sig && !memcmp(a2.addr, addr, 6)) {
-        bt_os_unlock();
-        return 0;
+    bool same = a2.sig && !memcmp(a2.addr, addr, 6);
+    if (same && a2.state != ST_IDLE)         /* maybe they are setting it up right now */
+        BT_WAIT(cz_bt_audio_active() || !a2.sig || a2.state == ST_IDLE, 3000);
+    if (same && cz_bt_audio_active()) {
+        r = 0;
+        goto out;
     }
-    if (a2.sig)
+    if (a2.sig && (!same || a2.state != ST_IDLE))
         teardown();
     cz_bt_devinfo_t di;
     bool paired = cz_bt_device_info(addr, &di) == 0 && di.d.paired;
+    if (!paired && !may_pair) {
+        r = -CZ_ENOENT;
+        goto out;
+    }
     r = paired ? cz_bt_connect(addr, 15000) : cz_bt_pair(addr, 30000);
-    if (r == -CZ_EAUTH && paired)
+    if (r == -CZ_EAUTH && paired && may_pair)
         r = cz_bt_pair(addr, 30000);         /* the headphones forgot us */
     if (r < 0)
         goto out;
@@ -645,12 +670,25 @@ fail:
     CZ_LOGW(BT_TAG, "A2DP setup failed: %d", r);
     teardown();
 out:
+    if (r == 0)
+        bt_avrcp_start(a2.handle);
     bt_os_unlock();
+    return r;
+}
+
+int bt_audio_connect_paired(const u8 addr[6]) { return audio_connect(addr, false); }
+
+int cz_bt_audio_connect(const u8 addr[6])
+{
+    int r = audio_connect(addr, true);
+    if (r == 0)
+        bt_auto_remember(addr);
     return r;
 }
 
 int cz_bt_audio_disconnect(void)
 {
+    bt_auto_remember(NULL);
     bt_os_lock();
     if (a2.sig)
         teardown();
@@ -702,6 +740,8 @@ void bt_a2dp_init(void)
     memset(&a2, 0, sizeof(a2));
     a2.gain_q16 = 65536;
     bt_l2cap_register_psm(L2CAP_PSM_AVDTP, avdtp_accept);
+    bt_avrcp_init();
+    bt_sdp_init();
 }
 
 u32 bt_a2dp_packets(void) { return a2.packets; }

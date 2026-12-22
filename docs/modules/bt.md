@@ -1,4 +1,4 @@
-# bt: Bluetooth host stack (HCI, pairing, L2CAP, A2DP source), transports, controller simulator
+# bt: Bluetooth host stack (HCI, pairing, L2CAP, A2DP source, AVRCP), transports, controller simulator
 
 Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/host/bt/**`.
 
@@ -9,6 +9,9 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
 | `drivers/bt/h4.c` | H4 packet reassembly with garbage resync |
 | `drivers/bt/l2cap.c` | L2CAP basic mode (BR/EDR): reassembly, signalling (conn/config/disc/echo/info), PSM registry |
 | `drivers/bt/a2dp.c` | A2DP source: AVDTP INT + ACP, SBC/RTP media, audio sink for the audio core, idle SUSPEND |
+| `drivers/bt/avrcp.c` | AVRCP on one AVCTP channel: target (buttons, playback status) and controller (absolute volume) |
+| `drivers/bt/sdp.c` | SDP server: constant records for A2DP source, AVRCP target and controller |
+| `drivers/bt/audio_auto.c` | Reconnects the headphones used last |
 | `drivers/bt/sbc_enc.c`, `sbc.h` | Float SBC encoder: 8 subbands, 4-16 blocks, mono/dual/stereo/joint, loudness/SNR, CRC |
 | `drivers/bt/pv_hci.c` | Emulator transport `pv-h4` (PV byte rings, `CZPV_F_BT`) |
 | `drivers/bt/uart_hci.c` | Hardware transport `uart-h4`: BT_ON GPIO42, UART0 115200 then 3 Mbaud, BCM patchram chosen by LMP subversion, BD_ADDR. **Hardware only** |
@@ -34,22 +37,37 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
 * **Settings**:
   * `bt.enabled`: set by `bt on/off`; BT is powered at boot if 1.
   * `bt.name` (default "Cardputer"). `bt.discoverable_s` (default 180; 0 = until turned off).
+  * `bt.audio_dev`: address of the headphones in use, empty for the local output. `bt.audio_auto` (default 1):
+    reconnect them. `bt.absvol` (default 1): let the headphones apply the volume.
   * `bt.key.<ADDR>` = 32 hex link key + type. `bt.dev.<ADDR>` = "cod,le,name". `bt.paired` = list.
   * Hardware: `bt.firmware` (patch name in `/sd/firmware/brcm`, without `.hcd`; tried first), `bt.lpm` (UART sleep VSC, opt-in; **leave off on the CM0**, which has no BT_WAKE/HOST_WAKE lines).
 * **A2DP**:
   * `cz_bt_audio_connect(addr)` pairs/connects, then DISCOVER, GET_CAPS, SET_CONFIG (SBC 44.1 kHz joint, 16 blocks, loudness, bitpool ≤53), OPEN, media channel, START.
   * The audio core is then routed to the BT sink with `cz_audio_set_sink`, so players and beeps play to the headphones.
-  * Writes are paced in real time with 120 ms ahead. Volume is a software gain on the codec curve.
+  * Writes are paced in real time with 120 ms ahead. Volume is a software gain on the codec curve, or the headphones' own (AVRCP, below).
   * After 2 s idle the stream is SUSPENDed; the next write sends START.
   * `underruns` (in `audio` and `np`) counts the times the link fell behind real time. A writer that pauses is not
     counted. It cannot see audio lost after the controller took it.
   * Disconnect, link loss or `bt off` route audio back to the local output.
-  * Incoming AVDTP set-up from headphones (we act as ACP) is implemented but not tested: the simulator never starts it.
+  * Headphones may also set the stream up themselves (we act as ACP).
+* **Reconnecting** (`audio_auto.c`): `cz_bt_audio_connect` remembers the device, `cz_bt_audio_disconnect` (the user
+  chose the speaker) forgets it. Tries are bounded, so nothing pages for ever:
+  * After power on: at once, then after 15 s and 45 s. After a lost link (supervision timeout): after 3 s, then the same.
+  * When they connect to us and have not set up audio within 2 s, we do. This also opens the AVRCP channel.
+  * Not after a normal disconnect (switched off, in the case, taken over by a phone): they connect by themselves later.
+  * It never pairs: a lost key ends the tries.
+* **AVRCP** (`avrcp.c`), opened after the audio stream:
+  * Buttons: play, pause, stop, next and previous go to the player, without waking the display. The headphones are told
+    playback status and track changes, checked at most every 200 ms while the RX thread runs anyway (500 ms round).
+  * Title, artist and album are answered on request.
+  * Volume: we register for their volume, then set ours. Once they accept, the stream goes out at full scale and
+    `cz_bt_audio_volume_linked()` is true. Their volume keys change `audio.volume`. When the channel closes, or if they
+    refuse, the software gain is back.
 * **Shell**:
   * `bt [status] | on | off | scan [s] | devices | pair|unpair|connect|disconnect <addr|name> | audio <dev>|off | name [n] | discoverable on|off | info | hci <ogf> <ocf> [bytes]`
 
 ## Tests
-* `tests/host/bt/run.sh`: **PASSED, 392 checks**. It links the real core, L2CAP, A2DP and SBC with the simulator under ASan/UBSan, on virtual time. It covers:
+* `tests/host/bt/run.sh`: **PASSED, 672 checks**. It links the real core, L2CAP, A2DP, AVRCP, SDP and SBC with the simulator under ASan/UBSan, on virtual time. It covers:
   * H4 and addresses; init and power cycles; a scan that finds all 3 devices (EIR, remote name, LE AD).
   * Just Works, keyboard passkey, numeric comparison reject/accept; unpair; incoming accept/reject; discoverable timeout.
   * Lost remote key; page timeout and command errors; L2CAP.
@@ -58,6 +76,9 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
     * 1.5 s of audio decoded by the simulated headphones: gain 1.0, more than 40 dB SNR, real-time pacing.
     * Resampling 22.05 kHz mono and the volume curve; suspend/resume.
     * Moving a playing stream to BT and back; link loss; power off.
+  * AVRCP buttons, playback status, volume both ways without an echo; SDP requests, continuation and truncated input.
+  * Reconnecting after link loss, after power on, and when the headphones connect (with and without their own set-up);
+    none after a normal disconnect or once the speaker is chosen.
 * `python3 tools/build.py -B build/bt -j4 -D CZ_SELFTEST_BT -D CZ_SELFTEST_BT_AUDIO` + `python3 tests/host/bt/qemu_bt.py -k build/bt/kernel8.img --expect "BT SELFTEST (PASSED|FAILED)" --timeout 60 --wav-bt build/bt/a2dp.wav`: **BT SELFTEST PASSED**.
   * Scan finds 3 devices in 4.2 s; pairing takes about 200 ms.
   * A2DP: 345 SBC frames, 0 bad. The WAV holds the 1 kHz tone.
@@ -67,13 +88,15 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
 ## Hardware only / untested
 * Works on the CM0 with a CYW43439 (HW run 39): BT_ON, the patchram, 3 Mbaud, scan, pairing and A2DP to one pair of
   earbuds (Redmi Buds 5 Pro: SBC 44.1 kHz joint, bitpool 39), with WiFi connected and busy. Untested:
+  * AVRCP: the volume link is accepted by those earbuds (run 40). Their buttons and volume keys, and a set-up started
+    by the earbuds, ran only against the simulator.
   * The CYW43436 / CYW43436s; other headphones; UART sleep mode (`bt.lpm`).
   * The CM0 has no external 32 kHz LPO: GPIO43 is `EMMC_REENABLE_N` there, and nothing here touches it.
 * BT/WiFi coexistence needs the WiFi firmware's `btc_mode` = 1. The WiFi driver sets it (`wifi.btc_mode`), because the
   43439's NVRAM file says 0 and A2DP then stutters at times.
 * Not implemented:
   * LE connections are only accepted at link level: no GATT/SMP, so `pair` with an LE-only device returns -ENOSYS.
-  * No AVRCP (volume or keys), no HID host (the keyboard pairs and connects but sends no input), no SDP server (SDP is refused, and the headphones don't need it).
+  * No HID host (the keyboard pairs and connects but sends no input), no AVRCP browsing.
   * Only SBC; no EDR 2/3-Mbit packet-type tuning.
 
 ## Hardware bring-up checklist

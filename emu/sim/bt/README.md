@@ -41,7 +41,7 @@ patchram/baud/sleep VSCs are accepted.
 
 | Device | Address | Radio | Pairing (IO cap) | Notes |
 |---|---|---|---|---|
-| CZ Headphones | 0C:A6:94:11:22:33 | BR/EDR, EIR name, RSSI -48 | NoInputNoOutput: just works | A2DP SBC sink (AVDTP), decodes the stream |
+| CZ Headphones | 0C:A6:94:11:22:33 | BR/EDR, EIR name, RSSI -48 | NoInputNoOutput: just works | A2DP SBC sink (AVDTP, also as initiator), decodes the stream; AVRCP volume and buttons |
 | BT Keyboard | 04:52:C7:AA:BB:CC | BR/EDR, no EIR, RSSI -62 | KeyboardOnly: passkey entry, the "user" types it after 0.4 s | name only via Remote Name Request |
 | Pixel Phone | 3C:28:6D:44:55:66 | dual mode: EIR + LE ADV_IND (flags 0x1A, appearance 0x0040) + SCAN_RSP name | DisplayYesNo: numeric comparison | can connect to us: `bt_sim_remote_connect("Pixel")` |
 
@@ -61,4 +61,7 @@ after 0.8 s.
   and SBC frame counters (good for a status line or tests).
 * `bt_sim_remote_connect(name_prefix)`: a remote device pages us (needs `bt on`
   and page scan; unpaired devices also need `bt discoverable on`).
+* `bt_sim_hp_setup()`, `bt_sim_hp_drop()`, `bt_sim_hp_key(op)`, `bt_sim_hp_volume(v)`,
+  `bt_sim_hp_state(&volume, &status)`: the headphones set the stream up, lose the link,
+  press a button, change their volume; what they were told.
 * `bt_sim_set_logger(fn)`: one line per notable event ("CZ Headphones paired").

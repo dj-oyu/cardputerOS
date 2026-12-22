@@ -273,6 +273,13 @@ def bt_audio_output(ctx):
         keys("ENTER")
         check(g.wait(r"audio output -> bluetooth", 10, start=m), "paired headphones did not reconnect")
         time.sleep(2.5)
+        # off and on: the headphones come back by themselves, volume linked
+        m = g.mark()
+        g.cmd("bt off", timeout=8)
+        g.cmd("bt on", timeout=8)
+        check(g.wait(r"audio output -> bluetooth", 12, start=m), "no reconnect after power on")
+        check(g.wait(r"volume linked", 5, start=m), "no absolute volume")
+        time.sleep(1)
         # Bluetooth > Paired devices > I
         keys("ESC", "UP", "ENTER", "DOWN", "DOWN", "DOWN", "ENTER", "i")
         time.sleep(0.5)

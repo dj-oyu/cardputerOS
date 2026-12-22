@@ -3,6 +3,9 @@
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <cz/services.h>
+#include <cz/music_player.h>
+#include <cz/hal.h>
+#include <string.h>
 #include "bt_internal.h"
 
 void bt_pv_register(void);
@@ -52,6 +55,56 @@ void bt_os_rx_stop(void)
 int bt_os_thread(const char *name, void (*fn)(void *), void *arg)
 {
     return cz_thread_create(name, fn, arg, 0, CZ_PRIO_NORMAL) ? 0 : -CZ_ENOMEM;
+}
+
+/* ---- player and volume for AVRCP: the player calls only set flags ---- */
+void bt_os_media(int key)
+{
+    switch (key) {
+    case BT_MEDIA_PLAY:  cz_player_resume(); break;
+    case BT_MEDIA_PAUSE: cz_player_pause(); break;
+    case BT_MEDIA_STOP:  cz_player_stop(); break;
+    case BT_MEDIA_NEXT:  cz_player_next(); break;
+    case BT_MEDIA_PREV:  cz_player_prev(); break;
+    }
+}
+
+void bt_os_media_status(bt_media_status_t *st)
+{
+    static cz_player_status_t ps;             /* RX thread only */
+    cz_player_status(&ps);
+    st->state = ps.state == CZ_PLAYER_PLAYING ? 1 : ps.state == CZ_PLAYER_PAUSED ? 2 : 0;
+    st->track = ps.index;
+    st->position_ms = ps.position_ms;
+    st->duration_ms = ps.duration_ms;
+    strlcpy(st->title, ps.title, sizeof(st->title));
+    strlcpy(st->artist, ps.artist, sizeof(st->artist));
+    strlcpy(st->album, ps.album, sizeof(st->album));
+}
+
+static volatile int vol_req = -1;
+static volatile bool vol_busy;
+
+static void volume_thread(void *arg)
+{
+    (void)arg;
+    int v;
+    while ((v = vol_req) >= 0) {
+        vol_req = -1;
+        cz_audio_set_volume(v);
+        cz_setting_set_int("audio.volume", v);
+    }
+    vol_busy = false;
+}
+
+void bt_os_volume(int pct)
+{
+    vol_req = pct;
+    if (vol_busy)
+        return;
+    vol_busy = true;
+    if (bt_os_thread("bt-vol", volume_thread, NULL) < 0)
+        vol_busy = false;
 }
 
 static void autostart(void *arg)

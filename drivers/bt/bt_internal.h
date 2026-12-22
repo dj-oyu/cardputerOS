@@ -206,6 +206,7 @@ int  bt_hci_err(int hci_status);      /* HCI status -> -CZ_E* (records last stat
 /* ACL: send a complete L2CAP PDU (fragmented to the controller MTU, waits for credits). */
 int  bt_acl_send(u16 handle, const u8 *pdu, size_t len, int timeout_ms);
 bool bt_conn_alive(u16 handle);
+bool bt_conn_encrypted(u16 handle);
 void bt_notify(int ev, const u8 addr[6]);
 bool bt_addr_of_handle(u16 handle, u8 addr[6]);
 u16  bt_handle_of_addr(const u8 addr[6]);
@@ -216,6 +217,7 @@ void bt_hci_set_firmware(const char *name);   /* transport reports the patch it 
 #define L2CAP_CID_SIGNALING 0x0001
 #define L2CAP_PSM_SDP       0x0001
 #define L2CAP_PSM_AVDTP     0x0019
+#define L2CAP_PSM_AVCTP     0x0017
 typedef struct bt_l2cap_chan bt_l2cap_chan_t;
 struct bt_l2cap_chan {
     bool  used;
@@ -236,6 +238,10 @@ enum { L2CAP_ST_CLOSED = 0, L2CAP_ST_WAIT_CONN = 1, L2CAP_ST_CONFIG = 2, L2CAP_S
 typedef bool (*bt_l2cap_accept_t)(bt_l2cap_chan_t *c);
 void bt_l2cap_register_psm(u16 psm, bt_l2cap_accept_t accept);
 int  bt_l2cap_connect(u16 handle, u16 psm, bt_l2cap_chan_t **out, int timeout_ms);
+/* The same with the callbacks set before the first packet can arrive (closed is
+ * also called when the connection fails). */
+int  bt_l2cap_open(u16 handle, u16 psm, void (*recv)(bt_l2cap_chan_t *, const u8 *, size_t),
+                   void (*closed)(bt_l2cap_chan_t *), bt_l2cap_chan_t **out, int timeout_ms);
 int  bt_l2cap_send(bt_l2cap_chan_t *c, const u8 *data, size_t len);
 int  bt_l2cap_disconnect(bt_l2cap_chan_t *c, int timeout_ms);
 void bt_l2cap_acl_rx(u16 handle, u8 pb, const u8 *data, size_t len);  /* from the core */
@@ -246,5 +252,34 @@ void bt_l2cap_reset(void);
 void bt_a2dp_init(void);
 void bt_a2dp_conn_closed(u16 handle);
 void bt_a2dp_housekeeping(void);
-bool bt_hci_in_rx(void);                  /* true while dispatching events in the RX thread */          /* RX thread: suspend idle streams */
+bool bt_hci_in_rx(void);                  /* true while dispatching events in the RX thread */
+void bt_a2dp_volume_refresh(void);        /* absolute volume came or went: gain again */
+int  bt_audio_connect_paired(const u8 addr[6]);   /* cz_bt_audio_connect without pairing */
 u32  bt_a2dp_packets(void);
+
+/* ---- AVRCP (avrcp.c), SDP server (sdp.c), reconnecting (audio_auto.c) ---------------- */
+void bt_avrcp_init(void);
+void bt_avrcp_start(u16 handle);
+void bt_avrcp_housekeeping(void);
+bool bt_avrcp_set_volume(int pct);        /* true: the headphones apply it */
+bool bt_avrcp_volume_linked(void);
+void bt_sdp_init(void);
+size_t bt_sdp_handle(const u8 *req, size_t n, u8 *rsp, size_t max);
+void bt_auto_power_on(void);
+void bt_auto_incoming(const u8 addr[6]);
+void bt_auto_lost(const u8 addr[6], int reason);
+void bt_auto_remember(const u8 *addr);
+void bt_auto_cancel(void);
+void bt_auto_housekeeping(void);
+
+/* the player and the system volume, for AVRCP (OS glue) */
+enum { BT_MEDIA_PLAY = 1, BT_MEDIA_PAUSE, BT_MEDIA_STOP, BT_MEDIA_NEXT, BT_MEDIA_PREV };
+typedef struct {
+    int  state;                           /* 0 stopped, 1 playing, 2 paused */
+    int  track;                           /* changes with the track */
+    u32  position_ms, duration_ms;
+    char title[96], artist[64], album[64];
+} bt_media_status_t;
+void bt_os_media(int key);
+void bt_os_media_status(bt_media_status_t *st);
+void bt_os_volume(int pct);               /* apply + save; must not block */

@@ -643,6 +643,12 @@ bool bt_conn_alive(u16 handle)
     return d && d->conn_state == CONN_UP;
 }
 
+bool bt_conn_encrypted(u16 handle)
+{
+    bt_dev_t *d = dev_by_handle(handle);
+    return d && d->conn_state == CONN_UP && d->i.encrypted;
+}
+
 bool bt_addr_of_handle(u16 handle, u8 addr[6])
 {
     bt_dev_t *d = dev_by_handle(handle);
@@ -679,6 +685,7 @@ static void conn_down(bt_dev_t *d, int reason)
         bt_l2cap_conn_closed(h);
         bt_a2dp_conn_closed(h);
         CZ_LOGI(BT_TAG, "disconnected %s (0x%02x %s)", dev_label(d), reason, cz_bt_hci_status_str(reason));
+        bt_auto_lost(d->i.d.addr, reason);
         bt_notify(CZ_BT_EV_DISCONNECTED, d->i.d.addr);
     }
 }
@@ -692,6 +699,8 @@ static void conn_up(bt_dev_t *d, u16 handle, bool le)
     d->le_link = le;
     d->i.last_seen_ms = bt_os_ms();
     CZ_LOGI(BT_TAG, "connected %s handle %u%s", dev_label(d), handle, le ? " (LE)" : "");
+    if (!le && !d->we_initiated && d->has_key)
+        bt_auto_incoming(d->i.d.addr);
     if (!le && !d->i.d.name[0] && !d->name_pending) {   /* connected by address: learn the name */
         u8 b[10];
         bt_put_addr(b, d->i.d.addr);
@@ -1205,6 +1214,8 @@ int bt_hci_rx_once(int timeout_ms)
     }
     bt_hci_housekeeping();
     bt_a2dp_housekeeping();
+    bt_avrcp_housekeeping();
+    bt_auto_housekeeping();
     return n > 0 ? 1 : n;
 }
 
@@ -1381,6 +1392,7 @@ static int power_off_locked(void)
 {
     if (state == CZ_BT_OFF && !link_up)
         return 0;
+    bt_auto_cancel();
     if (link_up) {
         bool any = false;
         for (int i = 0; i < MAX_DEVS; i++) {
@@ -1447,6 +1459,7 @@ static int power_on_locked(void)
         return r;
     }
     state = CZ_BT_ON;
+    bt_auto_power_on();
     bt_notify(CZ_BT_EV_POWER, NULL);
     return 0;
 }

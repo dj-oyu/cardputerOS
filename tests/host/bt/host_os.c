@@ -77,7 +77,31 @@ void bt_os_lock(void) {}
 void bt_os_unlock(void) {}
 void bt_os_tx_lock(void) {}
 void bt_os_tx_unlock(void) {}
-int  bt_os_thread(const char *name, void (*fn)(void *), void *arg) { (void)name; (void)fn; (void)arg; return -CZ_ENOSYS; }
+/* only the reconnect thread is kept, for the test to run; the others' callers
+ * do the work themselves then */
+static void (*pending)(void *);
+int  bt_os_thread(const char *name, void (*fn)(void *), void *arg)
+{
+    (void)arg;
+    if (strcmp(name, "bt-auto"))
+        return -CZ_ENOSYS;
+    pending = fn;
+    return 0;
+}
+int host_run_thread(void)
+{
+    void (*fn)(void *) = pending;
+    pending = NULL;
+    if (fn)
+        fn(NULL);
+    return fn != NULL;
+}
+
+int host_media_key, host_volume = -1;
+bt_media_status_t host_media;
+void bt_os_media(int key) { host_media_key = key; }
+void bt_os_media_status(bt_media_status_t *st) { *st = host_media; }
+void bt_os_volume(int pct) { host_volume = pct; }
 
 /* ---- kernel services used by the core -------------------------------------------- */
 void cz_log(int level, const char *tag, const char *fmt, ...)
@@ -152,4 +176,5 @@ void host_init(void)
     bt_sim_set_logger(sim_log);
     bt_sim_factory_reset();
     cz_bt_register_transport(&host_transport);
+    bt_a2dp_init();
 }

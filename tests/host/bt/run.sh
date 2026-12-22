@@ -15,7 +15,7 @@ for f in emu/sim/bt/*.c; do
     $CC -std=c99 -pedantic -Wall -Wextra -Werror -c "$f" -o "$OUT/$(basename "$f" .c).sim.o"
 done
 
-BT_SRC="drivers/bt/hci_core.c drivers/bt/h4.c drivers/bt/l2cap.c drivers/bt/a2dp.c"
+BT_SRC="drivers/bt/hci_core.c drivers/bt/h4.c drivers/bt/l2cap.c drivers/bt/a2dp.c drivers/bt/avrcp.c drivers/bt/sdp.c drivers/bt/audio_auto.c"
 BT_SRC="$BT_SRC drivers/bt/sbc_enc.c drivers/audio/util.c"   # util.c: volume curve (audio agent)
 $CC -std=gnu11 -O1 -g $WARN $SAN -Iinclude -DBT_HOST_TEST \
     -o "$OUT/test_bt" $BT_SRC emu/sim/bt/bt_sim.c emu/sim/bt/sbc_dec.c \

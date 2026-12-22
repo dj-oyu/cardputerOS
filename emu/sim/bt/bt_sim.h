@@ -39,6 +39,17 @@ const char *bt_sim_device_name(int idx);
 /* Make a remote device (by name prefix) connect to us; it then authenticates
  * (pairs if it has no key).  Needs page scan (connectable).  0 started, -1 no. */
 int    bt_sim_remote_connect(const char *name);
+/* The connected headphones (0 ok, -1 not possible now):
+ * bt_sim_hp_setup    set the A2DP stream up themselves (we only accept)
+ * bt_sim_hp_drop     walk out of range: link lost with a connection timeout
+ * bt_sim_hp_key      press + release an AVRCP button (0x44 play, 0x46 pause, 0x4B next, ...)
+ * bt_sim_hp_volume   their own volume keys: 0..127
+ * bt_sim_hp_state    absolute volume (0..127) and the playback status they were told (-1 none) */
+int    bt_sim_hp_setup(void);
+int    bt_sim_hp_drop(void);
+int    bt_sim_hp_key(int op);
+int    bt_sim_hp_volume(int v);
+void   bt_sim_hp_state(int *volume, int *status);
 
 typedef struct {
     uint32_t cmds, events, acl_in, acl_out, unknown_cmds;

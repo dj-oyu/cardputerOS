@@ -189,6 +189,8 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `wifi.autoconnect` | 1 | join known networks automatically |
 | `bt.enabled` | 0 | Bluetooth radio on at boot |
 | `bt.name` | Cardputer | Bluetooth device name |
+| `bt.audio_auto` | 1 | reconnect the headphones used last (Settings > Bluetooth > *Reconnect headphones*) |
+| `bt.absvol` | 1 | the volume keys set the headphones' own volume; 0 = scale the sound on the Cardputer |
 | `ssh.enabled` | 1 | SSH server on port 22 |
 | `ssh.password` | cardputer | SSH password — **change it** |
 | `ssh.sftp` | 1 | SFTP and scp from a computer (`sftp cardputer@cardputer.local`); they start in `/sd` |
@@ -343,6 +345,9 @@ guest's port 22 is forwarded to `127.0.0.1:2222`.
 Copy `.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac` or `.wav` files into `music/` on the SD card.
 For Bluetooth headphones, put them in pairing mode and choose Settings > Sound > Output > *Find Bluetooth
 audio...*; once paired, they are listed in that menu (shell: `bt audio <name>`, `bt audio off`).
+The headphones used last reconnect by themselves when Bluetooth comes up, after the connection was lost, or
+when you switch them on; choosing the speaker as output ends that. Their buttons play, pause and skip, and
+their volume follows the Cardputer's and the other way round, if the headphones support it.
 In Settings > Bluetooth, **I** on a device of a list shows its signal (RSSI), audio format and address.
 
 Open the Music app, or in the shell `play /sd/music/01-arpeggio.wav`. Headphones mute the speaker

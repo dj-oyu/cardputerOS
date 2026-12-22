@@ -88,7 +88,11 @@ typedef struct {
     /* AVDTP sink */
     int      avdtp_state;      /* 0 idle 1 configured 2 open 3 streaming */
     uint8_t  sbc_cfg[4];
+    int      hp_int;           /* the headphones set the stream up: step 1.. */
+    int      vol_label;        /* label of the volume registration, -1 none */
+    int      status;           /* playback status the host told */
 } sim_conn_t;
+static int hp_vol = 100;       /* 0..127, kept across connections */
 
 enum { T_INQ_RESULT = 1, T_INQ_DONE, T_CONN_DONE, T_NAME_DONE, T_DISC_DONE, T_PASSKEY_TYPED,
        T_ENC_DONE, T_LE_CONN_DONE, T_REMOTE_AUTH, T_LE_ADV, T_ACCEPT_DONE, T_PAGE_FAIL };
@@ -280,6 +284,8 @@ static sim_conn_t *conn_new(int d, int le)
             conns[i].handle = c.next_handle++;
             conns[i].next_cid = 0x0040;
             conns[i].sig_ident = 0x80;
+            conns[i].vol_label = -1;
+            conns[i].status = -1;
             return &conns[i];
         }
     return NULL;
@@ -513,10 +519,120 @@ static void avdtp_send(sim_conn_t *k, sim_ch_t *ch, uint8_t label, uint8_t msgty
     l2_send(k, ch->dcid, b, n + 2);
 }
 
+static sim_ch_t *ch_by_psm(sim_conn_t *k, uint16_t psm, int media)
+{
+    for (int i = 0; i < MAX_CH; i++)
+        if (k->ch[i].used && k->ch[i].psm == psm && k->ch[i].media == media)
+            return &k->ch[i];
+    return NULL;
+}
+
+/* ---- the headphones as initiator: signalling, SET_CONFIGURATION, OPEN, media, START ---- */
+static void hp_open_channel(sim_conn_t *k, int media)
+{
+    for (int i = 0; i < MAX_CH; i++)
+        if (!k->ch[i].used) {
+            sim_ch_t *ch = &k->ch[i];
+            memset(ch, 0, sizeof(*ch));
+            ch->used = 1;
+            ch->scid = k->next_cid++;
+            ch->psm = 0x0019;
+            ch->media = media;
+            uint8_t d[4];
+            put16(d, ch->psm);
+            put16(d + 2, ch->scid);
+            sig_send(k, 0x02, k->sig_ident++, d, 4);
+            return;
+        }
+}
+
+static void hp_step(sim_conn_t *k)
+{
+    static const uint8_t cfg[] = { 1 << 2, 1 << 2, 0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x21, 0x15, 2, 35 };
+    static const uint8_t seid[] = { 1 << 2 };
+    sim_ch_t *s = ch_by_psm(k, 0x0019, 0);
+    switch (k->hp_int) {
+    case 1: k->hp_int = 2; memcpy(k->sbc_cfg, cfg + 8, 4); avdtp_send(k, s, 1, 0, 0x03, cfg, sizeof(cfg)); break;
+    case 2: k->hp_int = 3; avdtp_send(k, s, 2, 0, 0x06, seid, 1); break;
+    case 3: k->hp_int = 4; k->avdtp_state = 2; hp_open_channel(k, 1); break;
+    case 4: k->hp_int = 5; avdtp_send(k, s, 3, 0, 0x07, seid, 1); break;
+    case 5: k->hp_int = 0; k->avdtp_state = 3; stats.a2dp_state = 3; break;
+    default: break;
+    }
+}
+
+/* ---- AVRCP: volume target, and what the buttons send ---- */
+static void avrcp_send(sim_conn_t *k, uint8_t label, int rsp, const uint8_t *avc, size_t n)
+{
+    sim_ch_t *ch = ch_by_psm(k, 0x0017, 0);
+    uint8_t b[64] = { (uint8_t)(label << 4 | (rsp ? 2 : 0)), 0x11, 0x0E };
+    if (!ch)
+        return;
+    memcpy(b + 3, avc, n);
+    l2_send(k, ch->dcid, b, n + 3);
+}
+
+static void avrcp_vendor(sim_conn_t *k, uint8_t label, int rsp, uint8_t ctype, uint8_t pdu, const uint8_t *d, size_t n)
+{
+    uint8_t b[32] = { ctype, 0x48, 0x00, 0x00, 0x19, 0x58, pdu, 0, 0, (uint8_t)n };
+    memcpy(b + 10, d, n);
+    avrcp_send(k, label, rsp, b, n + 10);
+}
+
+static void hp_register_status(sim_conn_t *k)
+{
+    const uint8_t d[5] = { 0x01 };
+    avrcp_vendor(k, 9, 0, 0x03, 0x31, d, 5);
+}
+
+static void on_avrcp(sim_conn_t *k, const uint8_t *p, size_t n)
+{
+    if (n < 6)
+        return;
+    uint8_t label = p[0] >> 4, r[2];
+    const uint8_t *a = p + 3;
+    if (a[2] != 0x00 || n < 13)
+        return;
+    if (p[0] & 2) {                    /* response: the playback status we registered for */
+        if (a[6] == 0x31 && n >= 15 && a[10] == 0x01) {
+            k->status = a[11];
+            if ((a[0] & 0x0F) == 0x0D)
+                hp_register_status(k);
+        }
+        return;
+    }
+    if (a[6] == 0x31 && n >= 14 && a[10] == 0x0D) {        /* register: volume changed */
+        k->vol_label = label;
+        r[0] = 0x0D;
+        r[1] = (uint8_t)hp_vol;
+        avrcp_vendor(k, label, 1, 0x0F, 0x31, r, 2);
+    } else if (a[6] == 0x50 && n >= 14) {                  /* set absolute volume */
+        hp_vol = a[10] & 0x7F;
+        r[0] = (uint8_t)hp_vol;
+        avrcp_vendor(k, label, 1, 0x09, 0x50, r, 1);
+        logf_("bt-sim: absolute volume %d", hp_vol);
+    }
+}
+
+static void channel_ready(sim_conn_t *k, sim_ch_t *ch)
+{
+    if (ch->cfg != 3)
+        return;
+    ch->cfg |= 4;
+    if (ch->psm == 0x0017)
+        hp_register_status(k);
+    else if (k->hp_int == 1 || (k->hp_int == 4 && ch->media))
+        hp_step(k);
+}
+
 static void on_avdtp(sim_conn_t *k, sim_ch_t *ch, const uint8_t *p, size_t n)
 {
     if (n < 2)
         return;
+    if ((p[0] & 3) == 2 && k->hp_int) {        /* accepted: the next step of our set-up */
+        hp_step(k);
+        return;
+    }
     uint8_t label = p[0] >> 4, ptype = (p[0] >> 2) & 3, mtype = p[0] & 3, sig = p[1] & 0x3F;
     if (ptype != 0 || mtype != 0)      /* only single-packet commands expected */
         return;
@@ -628,7 +744,7 @@ static void on_signal(sim_conn_t *k, uint8_t code, uint8_t id, const uint8_t *d,
     switch (code) {
     case 0x02: {                       /* connection request */
         uint16_t psm = le16(d), hcid = le16(d + 2);
-        int ok = devs[k->dev].a2dp_sink && psm == 0x0019;
+        int ok = devs[k->dev].a2dp_sink && (psm == 0x0019 || psm == 0x0017);
         ch = NULL;
         for (int i = 0; ok && i < MAX_CH; i++)
             if (!k->ch[i].used) {
@@ -646,7 +762,7 @@ static void on_signal(sim_conn_t *k, uint8_t code, uint8_t id, const uint8_t *d,
             for (int i = 0; i < MAX_CH; i++)
                 if (k->ch[i].used && k->ch[i].psm == 0x0019 && &k->ch[i] != ch)
                     sigs++;
-            ch->media = sigs > 0 && k->avdtp_state >= 2;
+            ch->media = psm == 0x0019 && sigs > 0 && k->avdtp_state >= 2;
         }
         put16(r, ch ? ch->scid : 0);
         put16(r + 2, hcid);
@@ -662,20 +778,39 @@ static void on_signal(sim_conn_t *k, uint8_t code, uint8_t id, const uint8_t *d,
         }
         break;
     }
+    case 0x03:                         /* connection response (headphones as initiator) */
+        ch = ch_by_scid(k, le16(d + 2));
+        if (!ch || le16(d + 4) == 1)
+            break;
+        if (le16(d + 4)) {
+            ch->used = 0;
+            break;
+        }
+        ch->dcid = le16(d);
+        put16(r, ch->dcid);
+        put16(r + 2, 0);
+        r[4] = 0x01; r[5] = 2;
+        put16(r + 6, 895);
+        sig_send(k, 0x04, k->sig_ident++, r, 8);
+        break;
     case 0x04: {                       /* configuration request from host */
         ch = ch_by_scid(k, le16(d));
         put16(r, ch ? ch->dcid : 0);
         put16(r + 2, 0);
         put16(r + 4, ch ? 0 : 0x0002);
         sig_send(k, 0x05, id, r, 6);
-        if (ch)
+        if (ch) {
             ch->cfg |= 2;
+            channel_ready(k, ch);
+        }
         break;
     }
     case 0x05:                         /* configuration response */
         ch = ch_by_scid(k, le16(d));
-        if (ch && le16(d + 4) == 0)
+        if (ch && le16(d + 4) == 0) {
             ch->cfg |= 1;
+            channel_ready(k, ch);
+        }
         break;
     case 0x06: {                       /* disconnection request */
         uint16_t dcid = le16(d), scid = le16(d + 2);
@@ -684,7 +819,7 @@ static void on_signal(sim_conn_t *k, uint8_t code, uint8_t id, const uint8_t *d,
         sig_send(k, 0x07, id, r, 4);
         ch = ch_by_scid(k, dcid);
         if (ch) {
-            if (!ch->media) {
+            if (!ch->media && ch->psm == 0x0019) {
                 k->avdtp_state = 0;
                 stats.a2dp_state = 0;
             }
@@ -734,7 +869,9 @@ static void on_acl(const uint8_t *p, size_t n)
     sim_ch_t *ch = ch_by_scid(k, cid);
     if (!ch)
         return;
-    if (ch->media)
+    if (ch->psm == 0x0017)
+        on_avrcp(k, l2, plen);
+    else if (ch->media)
         on_media(k, l2, plen);
     else
         on_avdtp(k, ch, l2, plen);
@@ -1451,6 +1588,64 @@ int bt_sim_remote_connect(const char *name)
         return 0;
     }
     return -1;
+}
+
+static sim_conn_t *hp_conn(void)
+{
+    sim_conn_t *k = conn_by_dev(0);
+    return k && k->up ? k : NULL;
+}
+
+int bt_sim_hp_setup(void)
+{
+    sim_conn_t *k = hp_conn();
+    if (!k || k->hp_int || k->avdtp_state)
+        return -1;
+    k->hp_int = 1;
+    hp_open_channel(k, 0);
+    return 0;
+}
+
+int bt_sim_hp_drop(void)
+{
+    sim_conn_t *k = hp_conn();
+    if (!k)
+        return -1;
+    stats.a2dp_state = 0;
+    disc_complete(k, 0x08);
+    return 0;
+}
+
+int bt_sim_hp_key(int op)
+{
+    sim_conn_t *k = hp_conn();
+    if (!k || !ch_by_psm(k, 0x0017, 0))
+        return -1;
+    uint8_t b[5] = { 0x00, 0x48, 0x7C, (uint8_t)op, 0 };
+    avrcp_send(k, 5, 0, b, 5);
+    b[3] |= 0x80;
+    avrcp_send(k, 6, 0, b, 5);
+    return 0;
+}
+
+int bt_sim_hp_volume(int v)
+{
+    sim_conn_t *k = hp_conn();
+    hp_vol = v & 0x7F;
+    if (!k || k->vol_label < 0)
+        return -1;
+    uint8_t r[2] = { 0x0D, (uint8_t)hp_vol };
+    int label = k->vol_label;
+    k->vol_label = -1;
+    avrcp_vendor(k, (uint8_t)label, 1, 0x0D, 0x31, r, 2);
+    return 0;
+}
+
+void bt_sim_hp_state(int *volume, int *status)
+{
+    sim_conn_t *k = hp_conn();
+    *volume = hp_vol;
+    *status = k ? k->status : -1;
 }
 
 void bt_sim_get_stats(bt_sim_stats_t *st)

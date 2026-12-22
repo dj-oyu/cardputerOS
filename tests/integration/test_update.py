@@ -101,7 +101,7 @@ def state(img):
 def apply_update(g, b):
     """update apply -> reboot for the trial boot of B; returns the log mark before the command."""
     m = g.mark()
-    out = g.cmd("update apply", timeout=40, expect=r"installed\. Rebooting|Error|error|failed|cannot")
+    out = g.cmd("update apply", timeout=40, expect=r"installed\. Rebooting|\b[Ee]rror\b|failed|cannot")
     check("installed" in out, f"update apply: {out[-400:]!r}")
     return m
 

@@ -8,7 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 
-enum { R_POWER = 1, R_NAME, R_VISIBLE, R_ADDR, R_SCAN, R_PAIRED, R_AUDIO, R_NA, R_HIDDEN, R_DEV = 100 };
+enum { R_POWER = 1, R_NAME, R_VISIBLE, R_ADDR, R_SCAN, R_PAIRED, R_AUDIO, R_AUTO, R_NA, R_HIDDEN, R_DEV = 100 };
 
 #define MAX_DEVS 24
 
@@ -245,6 +245,8 @@ static void info_build(ak_page_t *p)
     info_row(p, "State", v);
     if (d->connected && is_audio(d) && AK_HAVE(cz_bt_audio_format) && cz_bt_audio_format(v, sizeof v) == 0) {
         info_row(p, "Audio", v);
+        if (AK_HAVE(cz_bt_audio_volume_linked))
+            info_row(p, "Volume", cz_bt_audio_volume_linked() ? "on the headphones" : "on this device");
         cz_audio_status_t as;
         if (AK_HAVE(cz_audio_status) && cz_audio_status(&as) == 0) {
             snprintf(v, sizeof v, "%u since start", (unsigned)as.underruns);
@@ -600,6 +602,8 @@ static void build(ak_page_t *p)
     ak_row_add(p, AK_ROW_NAV, R_SCAN, "Scan for devices");
     r = ak_row_add(p, AK_ROW_NAV, R_PAIRED, "Paired devices");
     ak_row_value(r, "%d", paired_count());
+    r = ak_row_add(p, AK_ROW_TOGGLE, R_AUTO, "Reconnect headphones");
+    r->on = cz_setting_get_int("bt.audio_auto", 1) != 0;
     r = ak_row_add(p, AK_ROW_ACTION, R_NAME, "Device name");
     local_name(r->value, sizeof r->value);
     r = ak_row_add(p, AK_ROW_TOGGLE, R_VISIBLE, "Visible to others");
@@ -623,6 +627,8 @@ static void adjust(ak_page_t *p, ak_row_t *r, int dir)
         if (res < 0)
             ak_message("Bluetooth", on ? "Could not turn Bluetooth on." : "Could not turn Bluetooth off.");
         ak_page_invalidate(p);
+    } else if (r->id == R_AUTO) {
+        st_set_int("bt.audio_auto", on);
     } else if (r->id == R_VISIBLE) {
         if (cz_bt_set_discoverable(on) >= 0 && on) {
             int s = cz_setting_get_int("bt.discoverable_s", 180);

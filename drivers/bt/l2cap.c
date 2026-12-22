@@ -392,9 +392,17 @@ void bt_l2cap_conn_closed(u16 handle)
 
 int bt_l2cap_connect(u16 handle, u16 psm, bt_l2cap_chan_t **out, int timeout_ms)
 {
+    return bt_l2cap_open(handle, psm, NULL, NULL, out, timeout_ms);
+}
+
+int bt_l2cap_open(u16 handle, u16 psm, void (*recv)(bt_l2cap_chan_t *, const u8 *, size_t),
+                  void (*closed)(bt_l2cap_chan_t *), bt_l2cap_chan_t **out, int timeout_ms)
+{
     bt_l2cap_chan_t *c = chan_alloc(handle, psm);
     if (!c)
         return -CZ_ENOMEM;
+    c->recv = recv;
+    c->closed = closed;
     c->state = L2CAP_ST_WAIT_CONN;
     c->ident = ident();
     u8 d[4];
