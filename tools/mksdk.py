@@ -12,7 +12,7 @@ Build the kernel first (tools/build.py): the SDK takes its export list
 
   README.md              the guide for writing, building and installing apps (sdk/README.md)
   include/cz/ include/libc/ include/appkit.h      the kernel's headers
-  lib/exports.txt        the kernel symbols an app may use
+  lib/exports.txt        libcz's symbols: what an app may use
   mk/app.mk              the make rules (sdk/mk/app.mk)
   mk/config.mk           generated: the compiler and linker flags of tools/build.py, the version
   template/              a new app (tools/czapp.py new copies it)

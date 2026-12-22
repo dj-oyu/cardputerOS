@@ -1,7 +1,5 @@
 /* Fatal exception reporting. */
 #include <cz/kernel.h>
-#include <cz/elfapp.h>
-#include <stdio.h>
 #include "arch.h"
 
 static const char *const kind_names[] = {
@@ -44,40 +42,25 @@ void cz_dump_regs(const struct cz_regs *r)
                       (unsigned long long)r->x[i + 1]);
     }
     /* frame-pointer backtrace (threads are compiled with frame pointers) */
-    u64 bt[18];
-    int nbt = 0;
-    bt[nbt++] = r->elr;
-    bt[nbt++] = r->x[30];                  /* the caller, if the fault is in a leaf function */
     cz_printk("backtrace: %016llx", (unsigned long long)r->elr);
     const u64 *fp = (const u64 *)r->x[29];
     for (int i = 0; i < 16 && ((u64)fp & 7) == 0 && (u64)fp >= 0x1000 && (u64)fp < 0x1FFFFFF0ULL; i++) {
         cz_printk(" %016llx", (unsigned long long)fp[1]);
-        bt[nbt++] = fp[1];
         fp = (const u64 *)fp[0];
     }
     cz_printk("\n");
-    /* code of an ELF app from /sd/apps: its offset in FILE.debug.elf (addr2line) */
-    char where[48];
-    for (int i = 0; i < nbt; i++)
-        if (cz_elfapp_where((uintptr_t)bt[i], where, sizeof where))
-            cz_printk("%s %016llx = %s\n", i == 0 ? "pc " : i == 1 ? "x30" : "   ", (unsigned long long)bt[i], where);
 }
 
 void cz_exception_fatal(struct cz_regs *r, int kind)
 {
     u32 ec = (u32)(r->esr >> 26) & 0x3f;
-    char where[48], pc_app[64] = "";
     cz_printk("\n\n*** CPU EXCEPTION: %s ***\n", kind < 9 ? kind_names[kind] : "?");
     cz_dump_regs(r);
-    if (kind == 0 && cz__guard_contain(r))
-        return;                             /* only the app ends */
-    if (cz_elfapp_where((uintptr_t)r->elr, where, sizeof where))
-        snprintf(pc_app, sizeof pc_app, " (%s)", where);
     cz_thread_t *t = cz_thread_self();
     const char *what = ec_name(ec);
     if ((ec == 0x24 || ec == 0x25 || ec == 0x20 || ec == 0x21) && r->far < 0x1000)
         what = ec >= 0x24 ? "NULL pointer access" : "call through NULL / unresolved symbol";
-    cz_panic("CPU exception %s: %s at PC=%llx%s FAR=%llx in thread '%s'",
-             kind < 9 ? kind_names[kind] : "?", what, (unsigned long long)r->elr, pc_app,
+    cz_panic("CPU exception %s: %s at PC=%llx FAR=%llx in thread '%s'",
+             kind < 9 ? kind_names[kind] : "?", what, (unsigned long long)r->elr,
              (unsigned long long)r->far, t ? cz_thread_name(t) : "?");
 }

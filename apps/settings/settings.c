@@ -48,7 +48,7 @@ void st_set_str(const char *key, const char *v)
 }
 
 /* ---------------------------------------------------------- main menu ---- */
-enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_UPDATE, M_ABOUT };
+enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_UPDATE, M_PERMS, M_ABOUT };
 
 static const struct {
     int id, icon;
@@ -67,6 +67,7 @@ static const struct {
     { M_TIME, AK_IC_CLOCK, "Date & time", st_time_run, st_time_summary },
     { M_STORAGE, AK_IC_STORAGE, "Storage", st_storage_run, st_storage_summary },
     { M_UPDATE, AK_IC_UP, "Software update", st_update_run, st_update_summary },
+    { M_PERMS, AK_IC_KEY, "App permissions", st_perms_run, st_perms_summary },
     { M_ABOUT, AK_IC_INFO, "About", st_about_run, st_about_summary },
 };
 

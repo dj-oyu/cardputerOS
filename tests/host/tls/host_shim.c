@@ -77,15 +77,11 @@ int cz_net_info(cz_netinfo_t *i)
     return 0;
 }
 
-int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
+int cz_tcp_connect_ip(const cz_ipaddr_t *addr, u16 port, int timeout_ms, cz_sock_t **out)
 {
     (void)timeout_ms;
-    cz_ipaddr_t ip;
+    cz_ipaddr_t ip = *addr;
     int fd, r;
-    if (cz_ipaddr_from_str(host, &ip) < 0) {            /* every name is this machine */
-        ip.family = 4;
-        ip.v4 = htonl(INADDR_LOOPBACK);
-    }
     fd = socket(ip.family == 6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
     if (ip.family == 6) {
         struct sockaddr_in6 a = { .sin6_family = AF_INET6, .sin6_port = htons(port) };
@@ -108,6 +104,16 @@ int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
     *out = malloc(sizeof(**out));
     (*out)->fd = fd;
     return 0;
+}
+
+int cz_tcp_connect(const char *host, u16 port, int timeout_ms, cz_sock_t **out)
+{
+    cz_ipaddr_t ip;
+    if (cz_ipaddr_from_str(host, &ip) < 0) {            /* every name is this machine */
+        ip.family = 4;
+        ip.v4 = htonl(INADDR_LOOPBACK);
+    }
+    return cz_tcp_connect_ip(&ip, port, timeout_ms, out);
 }
 
 ssize_t cz_sock_read(cz_sock_t *s, void *buf, size_t n, int timeout_ms)

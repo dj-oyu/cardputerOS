@@ -46,16 +46,22 @@ files are closed when `python` exits.
 FAT refuses to open a file for writing while it is open for reading.
 
 **Imports:** `sys.path` is `['', '.frozen', '/sd/lib']`. `''` is the script's directory (the
-current directory for the REPL). Put your modules in `/sd/lib`. `.mpy` files (compiled with a
-matching `mpy-cross`) can be imported too.
+current directory for the REPL). Put your modules in `/sd/lib`. `.mpy` files
+cannot be imported: MicroPython does not check bytecode, and a damaged or hostile file could
+write anywhere in the kernel's memory.
+
+**Trust:** Python runs inside the kernel, not at EL0 like ELF apps. It has no way to raw memory, but
+it has the shell (`os.system`) and every file. Run only scripts you trust; ELF apps cannot put a
+`.py` file outside their own folder.
 
 **Modules:** builtins and `sys`, `os` (with `os.system(cmd)` running a CardputerOS shell command
 and `os.getenv/putenv` on the shell variables), `time` (`time()`, `sleep*`, `ticks_*`,
 `localtime()` with the time zone from Settings, `gmtime`, `mktime`), `math`, `cmath`, `random`,
 `json`, `re`, `struct`, `binascii`, `hashlib` (sha256 only: sha1/md5 need an SSL backend),
 `collections`, `heapq`, `io`,
-`array`, `errno`, `select`, `asyncio`, `deflate`, `framebuf`, `uctypes`, `gc`, `micropython`,
+`array`, `errno`, `select`, `asyncio`, `deflate`, `framebuf`, `gc`, `micropython`,
 `platform`, `vfs`. `help('modules')` lists them.
+Left out on purpose: `uctypes` (raw access to all memory) and `marshal` (it loads bytecode).
 Not available yet: `machine`, `socket`/`ssl`, threads, and a module for the screen and keyboard.
 
 **Memory:** each session gets its own GC heap (setting `python.heap_kb`, default 8192), at most
@@ -175,4 +181,4 @@ unicode, import, io, stress):
 * A `cardputer` module (screen through `framebuf`, keyboard events, battery, audio).
 * `socket`/`ssl` on lwIP (the interfaces exist in `extmod/modsocket` / `modlwip`; needs a
   CardputerOS socket bridge), `_thread` (needs preemption or a GIL on cooperative threads).
-* `mpy-cross` is not built here; `.mpy` files from a matching release import fine.
+* A process of its own at EL0, like ELF apps have (elf.md).

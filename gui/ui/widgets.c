@@ -439,7 +439,7 @@ void cz_ui_message(const char *title, const char *msg)
     modal_end(&m);
 }
 
-bool cz_ui_confirm(const char *title, const char *msg)
+static bool ask(const char *title, const char *msg, int focus)
 {
     static const char *const yn[] = { "No", "Yes" };
     if (!ui_modal_ok())
@@ -447,7 +447,7 @@ bool cz_ui_confirm(const char *title, const char *msg)
     modal_t m;
     cz_rect_t r, text;
     dialog_layout(title, msg, &r, &text);
-    int focus = 1, down = -1;
+    int down = -1;
     bool result = false;
     modal_begin(&m);
     m.want_ptr = true;
@@ -498,6 +498,9 @@ bool cz_ui_confirm(const char *title, const char *msg)
     modal_end(&m);
     return result;
 }
+
+bool cz_ui_confirm(const char *title, const char *msg) { return ask(title, msg, 1); }
+bool cz_ui_confirm_no(const char *title, const char *msg) { return ask(title, msg, 0); }
 
 /* ======================================================================
  * line input

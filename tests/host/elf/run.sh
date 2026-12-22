@@ -13,4 +13,7 @@ CFLAGS="-std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -g -O1 
 $CC $CFLAGS -I"$ROOT/include" -I"$ROOT/services/elf" \
     "$ROOT/tests/host/elf/test_elf.c" "$ROOT/services/elf/elf_load.c" -o "$OUT/test_elf"
 "$OUT/test_elf" "$OUT/fixture.elf"
+$CC $CFLAGS -DCZ_HOST -I"$ROOT/include" -I"$ROOT/services/elf" -include "$ROOT/tests/host/elf/shim.h" \
+    "$ROOT/tests/host/elf/test_policy.c" "$ROOT/services/elf/policy.c" "$ROOT/fs/path.c" -o "$OUT/test_policy"
+"$OUT/test_policy"
 echo "elf host tests: OK"

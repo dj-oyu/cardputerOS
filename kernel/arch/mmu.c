@@ -2,7 +2,8 @@
  *
  *   0x00000000-0x00001000  unmapped (NULL trap; firmware armstub + spin tables
  *                          of the parked cores 1-3 at 0xd8-0xf0 live here)
- *   0x00001000-0x1A000000  Normal, write-back cacheable (kernel + heap)
+ *   0x00001000-0x1A000000  Normal, write-back cacheable (kernel + heap; only the
+ *                          kernel's .text is executable)
  *   0x1A000000-0x20000000  Normal, non-cacheable, execute-never (DMA pool, PV
  *                          window, VC RAM); after cz_mmu_apply_layout() on
  *                          hardware: 0x1B000000-ARM RAM end cacheable heap,
@@ -16,6 +17,14 @@
  * and the ARM on BCM2837 does not use the VideoCore L2 (disable_l2cache
  * defaults to 1), so the only coherency work is the ARM's own caches: the
  * DMA pool is non-cacheable, everything else needs cz_dcache_* around DMA.
+ *
+ * Protection.  Everything here is EL1 only: ELF apps run at EL0 with tables
+ * of their own (uspace.c) that share this part and cannot touch it.  For the
+ * kernel itself nothing is both writable and executable: its code is read
+ * only, its constants are read only and not executable, all other memory is
+ * not executable.  The image is mapped with 4 KiB pages for that (IMG_L3
+ * tables), in groups of 16 with the contiguous hint so they cost few TLB
+ * entries.
  *
  * Caches and the MMU are required for exclusive load/store (spinlocks,
  * atomics) and for any reasonable performance on the Cortex-A53.
@@ -40,35 +49,69 @@
 #define PTE_PXN       (1UL << 53)
 #define PTE_UXN       (1UL << 54)
 
-static u64 l1_table[512] CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
+#define PTE_RO        (1UL << 7)
+#define PTE_CONT      (1UL << 52)
+#define PTE_NX        (PTE_PXN | PTE_UXN)
+#define IMG_L3        8            /* 4 KiB pages for the first 16 MiB (linker.ld checks) */
+
+u64 l1_table[512] CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
 static u64 l2_low[512]   CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
 static u64 l2_high[512]  CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
-static u64 l3_first[512] CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
+static u64 l3_img[IMG_L3][512] CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
 #define PTE_PAGE      (1UL << 1)   /* level 3 page descriptor */
+
+extern u8 __text_start[], __text_end[], __rodata_end[];
+
+const u64 *cz_mmu_kernel_l1(void) { return l1_table; }
+
+static void drop_lines(const void *p, size_t n)
+{
+    for (uintptr_t a = (uintptr_t)p; a < (uintptr_t)p + n; a += 64)
+        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
+}
+
+static u64 img_attr(u64 pa)
+{
+    if (pa >= (u64)(uintptr_t)__text_start && pa < (u64)(uintptr_t)__text_end)
+        return PTE_RO | PTE_UXN;
+    if (pa >= (u64)(uintptr_t)__text_end && pa < (u64)(uintptr_t)__rodata_end)
+        return PTE_RO | PTE_NX;
+    return PTE_NX;
+}
 
 void cz_mmu_init(void)
 {
     /* .pagetables is NOLOAD and not part of .bss: clear explicitly. */
-    for (int i = 0; i < 512; i++) { l1_table[i] = 0; l2_low[i] = 0; l2_high[i] = 0; l3_first[i] = 0; }
+    for (int i = 0; i < 512; i++) { l1_table[i] = 0; l2_low[i] = 0; l2_high[i] = 0; }
 
-    /* First 2 MiB with 4 KiB pages so that page 0 can stay unmapped: NULL
+    /* 4 KiB pages: the image's protection, and page 0 can stay unmapped: NULL
      * pointer dereferences and calls through unresolved (weak/undefined,
      * value 0) symbols fault immediately instead of running firmware code. */
-    for (u64 i = 1; i < 512; i++)
-        l3_first[i] = (i << 12) | PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER | PTE_AF | PTE_PAGE | PTE_VALID;
+    u64 *pg = &l3_img[0][0];
+    pg[0] = 0;
+    for (u64 i = 1; i < IMG_L3 * 512; i++)
+        pg[i] = (i << 12) | PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER | PTE_AF | PTE_PAGE | PTE_VALID | img_attr(i << 12);
+    for (u64 i = 16; i < IMG_L3 * 512; i += 16) {          /* 64 KiB runs with one attribute */
+        bool same = true;
+        for (u64 k = 1; k < 16; k++)
+            same = same && img_attr((i + k) << 12) == img_attr(i << 12);
+        for (u64 k = 0; same && k < 16; k++)
+            pg[i + k] |= PTE_CONT;
+    }
 
     for (u64 i = 0; i < 512; i++) {
         u64 pa = i << 21;
         u64 d;
         if (pa < CZ_DMA_BASE)
-            d = PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER;
+            d = PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER | PTE_NX;
         else if (pa < CZ_PERIPH_BASE)
             d = PTE_ATTR(ATTR_NC) | PTE_SH_INNER | PTE_PXN | PTE_UXN;
         else
             d = PTE_ATTR(ATTR_DEVICE) | PTE_PXN | PTE_UXN;
         l2_low[i] = pa | d | PTE_AF | PTE_BLOCK | PTE_VALID;
     }
-    l2_low[0] = (u64)(uintptr_t)l3_first | PTE_TABLE | PTE_VALID;
+    for (int i = 0; i < IMG_L3; i++)
+        l2_low[i] = (u64)(uintptr_t)l3_img[i] | PTE_TABLE | PTE_VALID;
     /* 0x40000000: local peripherals (first 2 MiB only) */
     l2_high[0] = CZ_LOCAL_BASE | PTE_ATTR(ATTR_DEVICE) | PTE_PXN | PTE_UXN | PTE_AF | PTE_BLOCK | PTE_VALID;
 
@@ -79,16 +122,12 @@ void cz_mmu_init(void)
      * to RAM, but the walker below uses cacheable (WBWA) accesses: drop any
      * stale line for them first (as Linux arm64 head.S does).  DC IVAC works
      * with the MMU off (VA == PA). */
-    for (uintptr_t a = (uintptr_t)l3_first; a < (uintptr_t)l3_first + sizeof(l3_first); a += 64)
-        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
-    for (uintptr_t a = (uintptr_t)l2_high; a < (uintptr_t)l2_high + sizeof(l2_high); a += 64)
-        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
-    for (uintptr_t a = (uintptr_t)l2_low; a < (uintptr_t)l2_low + sizeof(l2_low); a += 64)
-        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
-    for (uintptr_t a = (uintptr_t)l1_table; a < (uintptr_t)l1_table + sizeof(l1_table); a += 64)
-        __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
+    drop_lines(l3_img, sizeof(l3_img));
+    drop_lines(l2_high, sizeof(l2_high));
+    drop_lines(l2_low, sizeof(l2_low));
+    drop_lines(l1_table, sizeof(l1_table));
 
-    u64 tcr = 32                 /* T0SZ: 4 GiB */
+    u64 tcr = 25                 /* T0SZ: 39 bits (the walk starts at level 1; apps are above 4 GiB) */
             | (1UL << 8)         /* IRGN0 WBWA */
             | (1UL << 10)        /* ORGN0 WBWA */
             | (3UL << 12)        /* SH0 inner shareable */
@@ -113,7 +152,13 @@ void cz_mmu_init(void)
            | (1UL << 2)    /* C: data cache */
            | (1UL << 12);  /* I: instruction cache */
     sctlr &= ~(1UL << 1);  /* A: no alignment faults */
-    sctlr &= ~(1UL << 19); /* WXN off */
+    sctlr |= 1UL << 19;    /* WXN: nothing writable is executable, whatever the tables say */
+    /* EL0 (ELF apps): DC ZVA works (memset uses it); cache maintenance, CTR_EL0,
+     * WFI / WFE and the interrupt masks trap */
+    sctlr |= 1UL << 14;
+    sctlr &= ~((1UL << 26) | (1UL << 15) | (1UL << 9) | (1UL << 16) | (1UL << 18));
+    /* no timers, counters, performance monitors or debug channel for EL0 */
+    __asm__ volatile("msr cntkctl_el1, xzr\n msr pmuserenr_el0, xzr\n msr mdscr_el1, %0" :: "r"(1UL << 12));
     __asm__ volatile("msr sctlr_el1, %0\n isb" :: "r"(sctlr) : "memory");
 }
 
@@ -125,7 +170,7 @@ static u64 layout_desc(u64 i, uintptr_t ram, bool hw, u64 cur)
     if (pa >= 0x20000000UL && pa < CZ_PERIPH_BASE)
         return 0;                                       /* no RAM there */
     if (hw && pa >= CZ_PV_BASE && pa + (1UL << 21) <= ram)
-        return pa | PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER | PTE_AF | PTE_BLOCK | PTE_VALID;
+        return pa | PTE_ATTR(ATTR_NORMAL) | PTE_SH_INNER | PTE_NX | PTE_AF | PTE_BLOCK | PTE_VALID;
     if (hw && ram && pa >= CZ_ALIGN_UP(ram, (uintptr_t)(1u << 21)) && pa < 0x20000000UL)
         return 0;                                       /* VideoCore RAM: not ours */
     return cur;
@@ -141,8 +186,8 @@ static u64 layout_desc(u64 i, uintptr_t ram, bool hw, u64 cur)
  *    it so stray pointers fault instead of aliasing RAM.
  * Changing the memory type of a live block needs break-before-make (ARM ARM
  * "TLB maintenance requirements and break-before-make"): write an invalid
- * entry, TLBI, then the new descriptor.  Block 0/1 (code, stacks, tables)
- * never change, so running through this is safe. */
+ * entry, TLBI, then the new descriptor.  The image's blocks (code, stacks,
+ * tables) never change, so running through this is safe. */
 void cz_mmu_apply_layout(void)
 {
     static u64 next[512];

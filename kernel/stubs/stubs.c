@@ -31,6 +31,9 @@ CZ_WEAK int cz_ioe_gpio_read(int pin, bool *v) { return -CZ_ENODEV; }
 CZ_WEAK int cz_ioe_gpio_dir(int pin, bool output) { return -CZ_ENODEV; }
 CZ_WEAK bool cz_is_mounted(const char *mp) { return false; }
 CZ_WEAK int cz_elfapp_scan(void) { return 0; }
-CZ_WEAK bool cz_elfapp_where(uintptr_t addr, char *buf, size_t n) { return false; }
+CZ_WEAK bool cz_elfapp_abort(cz_thread_t *t, bool hogs_only) { return false; }
+CZ_WEAK int cz_elfapp_perms(const char *id) { return -1; }
+CZ_WEAK int cz_elfapp_set_perms(const char *id, u32 perms) { return -CZ_ENOSYS; }
+CZ_WEAK bool cz_elfapp_get(int i, char id[24], char title[32], u32 *wants) { return false; }
 CZ_WEAK void cz_reboot(void) { cz_panic("reboot not implemented"); }
 CZ_WEAK void cz_poweroff(void) { cz_panic("poweroff not implemented"); }

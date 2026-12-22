@@ -1,6 +1,6 @@
 """ELF apps (services/elf): an app in /sd/apps is listed by the launcher, starts, draws, takes keys
 and leaves no memory behind; a file that is no app, a second app with the same id and an app that
-needs a symbol the kernel does not export are refused without harm.  The SDK (tools/mksdk.py)
+needs a symbol libcz does not have are refused without harm.  The SDK (tools/mksdk.py)
 builds apps without the tree, and its czapp.py installs and restarts them over SSH."""
 import os
 import re
@@ -28,7 +28,7 @@ def _heap_used(free_out):
 
 
 def _missing_app(ctx, img):
-    """An app that calls a function the kernel does not have: built on the host (the symbol check
+    """An app that calls a function libcz does not have: built on the host (the symbol check
     of tools/mkelfapp.py off), copied onto the card image."""
     src = ctx.artifact("elf-missing.c")
     out = ctx.artifact("missing.elf")
@@ -51,7 +51,7 @@ def elf_app(ctx):
     the dot on arrows and unloads on Esc, twice, with the heap back where it was. A garbage file and
     a copy with the same id are refused by `elf scan`; an app with an undefined symbol fails to
     start with a message and the launcher comes back."""
-    ctx.require_symbols("cz_elfapp_scan", "cz_app_register", "cz_export_find", what="ELF apps")
+    ctx.require_symbols("cz_elfapp_scan", "cz_app_register", "cz_elfapp_abort", what="ELF apps")
     if not os.path.exists(os.path.join(ctx.build_dir, "elfapps", "hello.elf")):
         raise Fail("build/<v>/elfapps/hello.elf missing: sdk/examples/hello did not build")
     img = ctx.sd_image("elf")
@@ -66,8 +66,8 @@ def elf_app(ctx):
         check("app:     id hello" in info and re.search(r"load:\s+OK, \d+ bytes of memory", info), f"info: {info!r}")
         info = g.cmd("elf info /sd/apps/missing.elf")
         check("FAILED: 1 undefined symbol: cz_no_such_function" in info, f"info missing: {info!r}")
-        n = int(re.search(r"(\d+) kernel symbols are exported", g.cmd("elf exports")).group(1))
-        check(n > 1000, f"only {n} exports")
+        n = int(re.search(r"offers (\d+) symbols", g.cmd("elf exports")).group(1))
+        check(n > 700, f"only {n} exports")
 
         g.key("h")                                  # letters jump in the launcher
         time.sleep(0.6)
@@ -89,7 +89,7 @@ def elf_app(ctx):
             g.shot(b)
             check(image_diff(a, b) > 0.002, f"run {run}: the dot did not move ({image_diff(a, b):.4f})")
             g.key("ESC")
-            check(g.wait(r"elf: hello unloaded", 5, start=m0), "hello did not unload")
+            check(g.wait(r"elf: hello ended", 5, start=m0), "hello did not unload")
             check(g.wait(r"ui: app launcher started", 5, start=m0), "launcher did not come back")
             shots.append(a)
         colours, drawn = image_stats(shots[0])
@@ -160,7 +160,7 @@ def elf_sdk(ctx):
     to the guest and starts it (sdk-demo.png); a rebuilt copy replaces the running one
     (sdk-demo-2.png); `app quit` ends it; a file that is no app is refused. An app that crashes is
     named in the crash report with its offset, which addr2line finds in its .debug.elf."""
-    ctx.require_symbols("cz_elfapp_scan", "cz_app_quit", "cz_elfapp_where", "cz_sshd_start", what="ELF apps, SSH")
+    ctx.require_symbols("cz_elfapp_scan", "cz_app_quit", "cz_elfapp_abort", "cz_sshd_start", what="ELF apps, SSH")
     import shutil
     from test_net import _net_session, _ssh_port, _port_open, _wait_ip
     for tool in ("make", "ssh", "ssh-keygen"):
@@ -197,7 +197,7 @@ def elf_sdk(ctx):
     _make(ctx, noapp, "noapp")
     miss = _project(ctx, sdk, "missing", MISSING_SRC)
     r = subprocess.run(["make", "-C", miss], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    check(r.returncode != 0 and "does not export" in r.stdout and "cz_no_such_function" in r.stdout
+    check(r.returncode != 0 and "does not have" in r.stdout and "cz_no_such_function" in r.stdout
           and not os.path.exists(os.path.join(miss, "missing.elf")), f"make took a missing symbol: {r.stdout[-400:]}")
 
     kdir = ctx.artifact("ssh")
@@ -255,7 +255,7 @@ def elf_sdk(ctx):
 
         m2 = g.mark()
         out = g.cmd("app quit sdk-demo")
-        check(g.wait(r"elf: sdk-demo unloaded", 5, start=m2), f"app quit: {out!r}")
+        check(g.wait(r"elf: sdk-demo ended", 5, start=m2), f"app quit: {out!r}")
         check(g.wait(r"ui: app launcher started", 5, start=m2), "launcher did not come back")
         out = g.cmd("app quit sdk-demo")
         check("not running" in out, f"app quit when not running: {out!r}")
@@ -269,7 +269,7 @@ def elf_sdk(ctx):
         g.serial("app crash\n")
         m = g.wait(r"pc  [0-9a-f]{16} = crash\.elf\+0x([0-9a-f]+)", 8, start=m3, allow_fault=True)
         check(m, "the crash report does not name crash.elf")
-        check(g.wait(r"elf: crash ended by force", 3, start=m3, allow_fault=True), "the app did not end alone")
+        check(g.wait(r"elf: /sd/apps/crash\.elf: crashed", 3, start=m3, allow_fault=True), "the app did not end alone")
     finally:
         g.stop()
     cross = os.environ.get("CROSS", "aarch64-elf-")         # as tools/build.py
@@ -353,8 +353,8 @@ def elf_misbehave(ctx):
                 g.key("HOME")
             else:
                 out = g.cmd("elf kill hang", expect=r"\$ ", quiet_s=1.5)
-                check("cannot be ended" not in out, f"elf kill: {out!r}")
-            check(g.wait(r"hang ended by force", 6, start=m0, allow_fault=True), f"{how}: hang was not ended")
+                check("still in" not in out, f"elf kill: {out!r}")
+            check(g.wait(r"elf: /sd/apps/hang\.elf: did not respond, ended", 6, start=m0, allow_fault=True), f"{how}: hang was not ended")
             check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"{how}: no launcher")
             time.sleep(0.8)
             out = g.cmd("ps")
@@ -363,7 +363,7 @@ def elf_misbehave(ctx):
         for name in ("crash", "badptr"):
             m0 = g.mark()
             g.serial(f"app {name}\n")
-            check(g.wait(rf"elf: {name} ended by force", 6, start=m0, allow_fault=True), f"{name}: not contained")
+            check(g.wait(rf"elf: /sd/apps/{name}\.elf: crashed", 6, start=m0, allow_fault=True), f"{name}: not contained")
             check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"{name}: no launcher")
             if name == "crash":
                 time.sleep(0.3)
@@ -373,33 +373,279 @@ def elf_misbehave(ctx):
         check(g.wait(r"elf: hello loaded", 5, start=m0, allow_fault=True), "hello does not start any more")
         time.sleep(0.5)
         g.key("ESC")
-        check(g.wait(r"elf: hello unloaded", 5, start=m0, allow_fault=True), "hello did not unload")
+        check(g.wait(r"elf: hello ended", 5, start=m0, allow_fault=True), "hello did not unload")
         check("KERNEL PANIC" not in g.since(0), "panic")
     return "hang ended by HOME and by elf kill, two crashes contained, hello runs after them"
 
 
-STUCK_SRC = r'''
-#include <cz/elfapp.h>
-#include <cz/kernel.h>
-static void stuck_main(void *arg) { (void)arg; cz_irq_save(); for (;;) __asm__ volatile("nop"); }
-CZ_ELF_APP("stuck", .title = "Stuck", .main = stuck_main);
-'''
+# ---------------------------------------------------------------------------- apps that attack
+ATTACK = os.path.join(ROOT, "tests", "integration", "elf_attack.c")
+FATAL = {1: "read the kernel's code", 2: "write its data", 3: "MMIO", 4: "mask interrupts", 5: "change TTBR0",
+         6: "jump into the kernel", 7: "write its own code", 8: "run code on the heap", 9: "run code on the stack",
+         10: "stack overflow", 11: "SP = 0", 12: "eret", 13: "cache maintenance on the kernel", 14: "wfi / smc",
+         15: "abort()", 16: "read system registers", 17: "below its images", 18: "double free"}
 
 
-@test("elf_stuck", "elf")
-def elf_stuck(ctx):
-    """Code that hangs where it cannot be stopped (interrupts masked) does not freeze the system for
-    good: after 10 s without a yield the panic path reports the place."""
-    img = ctx.sd_image("elfstuck")
-    _put_apps(ctx, img, {"stuck": STUCK_SRC})
-    with ctx.guest("elfstuck", sd=img) as g:
+def _put_attacks(ctx, img, specs):
+    """specs: {app id: (CASE, perms expression)}"""
+    for name, (case, perms) in specs.items():
+        out = ctx.artifact(f"{name}.elf")
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkelfapp.py"), "--no-check", "-o", out,
+                            "-I", os.path.join(ROOT, "services", "elf"), "-I", os.path.join(ROOT, "lib", "libcz"),
+                            "-D", f"CASE={case}", "-D", f'NAME="{name}"', "-D", f"PERMS={perms}", "-D", "SEED=1", ATTACK],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
+        check(r.returncode == 0, "mkelfapp: " + r.stdout[-900:])
+        r = subprocess.run(["mcopy", "-i", img + "@@1M", "-o", out, f"::/apps/{name}.elf"],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        check(r.returncode == 0, "mcopy: " + r.stdout)
+
+
+@test("elf_attack", "elf")
+def elf_attack(ctx):
+    """Apps run at EL0 with permissions. Refused without harm, with and without permissions: files of the
+    system in every spelling FAT knows, files that boot the device, scripts outside the app's folder, other
+    settings, this device over the network, foreign pointers and handles, too many files / threads / bytes.
+    18 ways to break out (kernel memory, MMIO, system registers, code in data pages, ...) each end the app
+    and nothing else, and no memory is left behind."""
+    img = ctx.sd_image("elfattack")
+    specs = {"attack": (0, "0"), "attackp": (0, "CZ_PERM_ALL")}
+    specs.update({f"evil{n}": (n, "0") for n in FATAL})
+    _put_attacks(ctx, img, specs)
+    with ctx.guest("elfattack", sd=img) as g:
         g.boot(15)
         g.wait_quiet(1.0, 6)
+        g.cmd("elf allow attackp all")
+        for name in ("attack", "attackp", "attack"):
+            m0 = g.mark()
+            g.serial(f"app {name}\n")
+            m = g.wait(r"attack: done, (\d+) wrong.*", 40, start=m0, allow_fault=True)
+            out = g.since(m0)
+            check(m, f"{name} did not finish: {out[-1500:]}")
+            wrong = re.findall(r"attack: (?:ALLOWED|REFUSED|\d+ |own).*", out)
+            check(m.group(1) == "0", f"{name}: {wrong[:12]}")
+            check(g.cmd("cfg list").count(f"app.{name}/") == 64, f"{name}: not 64 settings")
+            check(g.wait(r"ui: app launcher started", 8, start=m0, allow_fault=True), f"{name}: no launcher")
+        time.sleep(1.0)
+        g.cmd("elf reset attackp")
+        left = g.cmd("cfg list")
+        check("app.attackp/" not in left and "perm.attackp" not in left and "app.attack/" in left, "elf reset")
+        used0 = _heap_used(g.cmd("free"))
+        for n, what in FATAL.items():
+            m0 = g.mark()
+            g.serial(f"app evil{n}\n")
+            check(g.wait(rf"elf: /sd/apps/evil{n}\.elf: (crashed|stopped): ", 8, start=m0, allow_fault=True),
+                  f"case {n} ({what}) was not stopped: {g.since(m0)[-800:]}")
+            check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"case {n}: no launcher")
+            check("KERNEL PANIC" not in g.since(m0), f"case {n} ({what}): kernel panic")
+        time.sleep(0.5)
+        used1 = _heap_used(g.cmd("free"))
+        check(used1 <= used0 + 8, f"heap grew from {used0} to {used1} KiB over {len(FATAL)} crashes")
+        check("app:evil" not in g.cmd("ps"), "threads left")
+    return f"{len(FATAL)} break-outs ended the app alone, all refusals right, heap {used0} -> {used1} KiB"
+
+
+@test("elf_fuzz", "elf", slow=True)
+def elf_fuzz(ctx):
+    """12 s of random system calls with random arguments, with no permission and with all: the kernel
+    stays up and gets everything back."""
+    img = ctx.sd_image("elffuzz")
+    _put_attacks(ctx, img, {"fuzz": (50, "0"), "fuzzp": (50, "CZ_PERM_ALL")})
+    res = []
+    with ctx.guest("elffuzz", sd=img) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        g.cmd("elf allow fuzzp all")
+        for name in ("fuzz", "fuzzp"):
+            m0 = g.mark()
+            g.serial(f"app {name}\n")
+            m = g.wait(r"attack: done, (\d+) calls, (\d+) ok", 60, start=m0, allow_fault=True)
+            check(m, f"{name} did not finish: {g.since(m0)[-1500:]}")
+            check(g.wait(r"ui: app launcher started", 8, start=m0, allow_fault=True), f"{name}: no launcher")
+            check("KERNEL PANIC" not in g.since(m0), "kernel panic")
+            res.append(f"{name} {m.group(1)} calls ({m.group(2)} ok)")
+            time.sleep(1.0)
+            check(f"app:{name}" not in g.cmd("ps"), "threads left")
+    return ", ".join(res)
+
+
+@test("elf_noquit", "elf")
+def elf_noquit(ctx):
+    """An app whose two threads spin, and one that waits but ignores QUIT: HOME ends both, the shell
+    answers meanwhile."""
+    img = ctx.sd_image("elfnoquit")
+    _put_attacks(ctx, img, {"spin": (51, "0"), "ignore": (52, "0")})
+    took = []
+    with ctx.guest("elfnoquit", sd=img) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        for name, word in (("spin", "spinning"), ("ignore", "ignoring")):
+            m0 = g.mark()
+            g.serial(f"app {name}\n")
+            check(g.wait(rf"attack: {word}", 5, start=m0, allow_fault=True), f"{name} did not start")
+            time.sleep(1.0)
+            t0 = time.time()
+            out = g.cmd("ps")
+            check(f"app:{name}" in out and time.time() - t0 < 2, f"shell while {name} runs: {out!r}")
+            t0 = time.time()
+            g.key("HOME")
+            check(g.wait(r"did not respond, ended", 8, start=m0, allow_fault=True), f"{name} was not ended")
+            check(g.wait(r"ui: app launcher started", 5, start=m0, allow_fault=True), f"{name}: no launcher")
+            took.append(time.time() - t0)
+            time.sleep(0.5)
+            out = g.cmd("ps")
+            check("app:" + name not in out and "spin2" not in out, f"threads of {name} left: {out!r}")
+    return f"spinning app ended after {took[0]:.1f} s, one that ignores QUIT after {took[1]:.1f} s"
+
+
+# ---------------------------------------------------------------------------- the API at EL0
+class _Upper:
+    """A TLS server that answers in capitals."""
+
+    def __init__(self, cert, key):
+        import socket
+        import ssl
+        import threading
+        self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.ctx.load_cert_chain(cert, key)
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                with self.ctx.wrap_socket(c, server_side=True) as t:
+                    t.sendall(t.recv(100).upper())
+                    t.recv(1)
+            except OSError:
+                pass
+
+    def close(self):
+        self.sock.close()
+
+
+@test("elf_api", "elf", slow=True)
+def elf_api(ctx):
+    """An app that asks for permissions: the question comes up (elf-perms.png), its default grants
+    nothing, `elf perms` shows the state. With all granted, the API works through libcz: threads, locks,
+    timers, heap, files, settings, clipboard, sound, microphone, camera, images, IMU, HTTP, TLS, crypto
+    (elf_api.c), menu, input, ticks, full screen (elf-api*.png), and in a window of the HDMI desktop."""
+    import shutil
+    from test_net import _http_server, _net_session, _test_pki, _wait_ip
+    if not shutil.which("openssl"):
+        raise Fail("host has no openssl")
+    root, pki = ctx.artifact("elf-www"), ctx.artifact("elf-pki")
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, "hello.txt"), "w") as f:
+        f.write("hello from the host\n")
+    _test_pki(pki)
+    www, tls = _http_server(root), _Upper(os.path.join(pki, "ip.pem"), os.path.join(pki, "ip.key"))
+    img = ctx.sd_image("elfapi")
+    out = ctx.artifact("api.elf")
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "mkelfapp.py"), "-B", ctx.build_dir, "-o", out,
+                        "-D", f'URL="http://10.0.2.2:{www.server_address[1]}/hello.txt"', "-D", 'TLS_HOST="10.0.2.2"',
+                        "-D", f"TLS_PORT={tls.port}", os.path.join(ROOT, "tests", "integration", "elf_api.c")],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
+    check(r.returncode == 0, "mkelfapp: " + r.stdout[-900:])
+    r = subprocess.run(["mcopy", "-i", img + "@@1M", "-o", out, "::/apps/api.elf"], stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True)
+    check(r.returncode == 0, "mcopy: " + r.stdout)
+    g = _net_session(ctx, "elfapi", sd=img)
+    try:
+        check(_wait_ip(ctx, g), "no DHCP lease")
         m0 = g.mark()
-        t0 = time.time()
-        g.serial("app stuck\n")
-        check(g.wait(r"KERNEL PANIC: thread 'app:stuck' hung: no yield for 1\d s at PC=[0-9a-f]+ stuck\.elf\+0x",
-                     25, start=m0, allow_fault=True), "no report of the hang")
-        dt = time.time() - t0
-        check(9 < dt < 20, f"reported after {dt:.1f} s")
-    return f"hang with interrupts masked reported after {dt:.1f} s"
+        g.serial("app api\n")
+        time.sleep(2.0)
+        g.shot(ctx.artifact("elf-perms.png"))
+        check("elf: api loaded" not in g.since(m0), "the app started before the question was answered")
+        g.key("ENTER")                                      # the default: no
+        check(g.wait(r"elf: api loaded", 5, start=m0), "the app did not start after the question")
+        check(g.wait(r"api: checked, [1-9]\d* failed", 60, start=m0), "nothing failed without permissions")
+        g.key("ESC")
+        check(g.wait(r"ui: app launcher started", 5, start=m0), "no launcher")
+        perms = g.cmd("elf perms api")
+        g.serial("app settings\n")                          # Settings > App permissions
+        time.sleep(1.0)
+        g.key("a")                                          # a letter jumps to the next entry with it
+        g.key("ENTER")
+        time.sleep(0.6)
+        g.shot(ctx.artifact("elf-settings.png"))
+        g.key("DOWN")                                       # below Hello, which asks for nothing
+        g.key("ENTER")
+        time.sleep(0.6)
+        g.key("ENTER")                                      # the first switch: network
+        time.sleep(0.4)
+        g.shot(ctx.artifact("elf-settings-app.png"))
+        net = g.cmd("elf perms api")
+        check(net != perms and "net" in net, f"Settings changed nothing: {net!r}")
+        g.key("HOME")
+        time.sleep(1.0)
+        g.cmd("elf allow api all")
+        granted = g.cmd("elf perms api")
+        check(perms != granted, f"elf perms: {perms!r} / {granted!r}")
+
+        m0 = g.mark()
+        g.serial("app api\n")
+        m = g.wait(r"api: checked, (\d+) failed", 60, start=m0)
+        out = g.since(m0)
+        check(m, f"api did not finish: {out[-1200:]}")
+        check(m.group(1) == "0" and "microphone peak" not in out, f"{re.findall(r'api: .*', out)}")
+        check(g.wait(r"api: five ticks", 5, start=m0), "no ticks")
+        a = ctx.artifact("elf-api.png")
+        g.shot(a)
+        check(image_stats(a)[0] >= 6, "the API app's screen looks empty")
+        g.key("m")
+        time.sleep(0.6)
+        g.shot(ctx.artifact("elf-api-menu.png"))
+        g.key("DOWN")
+        g.key("ENTER")
+        check(g.wait(r"api: menu 2", 5, start=m0), "menu")
+        g.key("i")
+        time.sleep(0.4)
+        g.key("c")                                          # text, not an arrow
+        time.sleep(0.3)
+        g.shot(ctx.artifact("elf-api-input.png"))
+        g.key("ENTER")
+        check(g.wait(r"api: input \d+ 'abc'", 5, start=m0), f"input: {g.since(m0)[-300:]!r}")
+        g.key("w")                                          # (f is an arrow)
+        check(g.wait(r"api: app y 0", 5, start=m0), "full screen")
+        time.sleep(0.4)
+        g.shot(ctx.artifact("elf-api-full.png"))
+        g.key("ESC")
+        check(g.wait(r"api: bye", 5, start=m0), "Esc")
+        check(g.wait(r"ui: app launcher started", 5, start=m0), "no launcher")
+        time.sleep(0.5)
+        g.shot(ctx.artifact("elf-api-after.png"))
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+        www.shutdown()
+        www.server_close()
+        tls.close()
+    if ctx.czrun_has("--hdmi"):
+        with ctx.guest("elfhdmi", sd=ctx.sd_image("elfhdmi"), extra={"hdmi": "1920x1080"}) as g:
+            g.boot(15)
+            g.wait_quiet(1.0, 6)
+            m0 = g.mark()
+            g.serial("app hello\n")
+            check(g.wait(r"elf: hello loaded", 5, start=m0), "hello did not load on the desktop")
+            time.sleep(1.5)
+            a, b = ctx.artifact("elf-desktop.png"), ctx.artifact("elf-desktop-max.png")
+            g.hshot(a)
+            g.key("ENTER", "alt")
+            time.sleep(1.5)
+            g.hshot(b)
+            check(image_diff(a, b) > 0.02, "maximising changed nothing")
+            g.hdmi_plug(False)
+            time.sleep(1.5)
+            c = ctx.artifact("elf-desktop-unplugged.png")
+            g.shot(c)
+            check(image_stats(c)[0] >= 6, "the app is not on the LCD after unplugging")
+            g.key("ESC")
+            check(g.wait(r"elf: hello ended", 5, start=m0), "hello did not end")
+            check(not g.faulted(), f"fault: {g.faulted()}")
+    return "question asked and refused by default; the API works with permissions; window, maximised, unplugged"

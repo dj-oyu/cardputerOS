@@ -116,6 +116,8 @@ int  cz_ui_menu(const char *title, const char *const *items, int count, int init
 /* Line editor; returns length or -1 when cancelled. password masks input. */
 int  cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen, bool password);
 bool cz_ui_confirm(const char *title, const char *msg);
+/* The same with "No" chosen at first: a stray Enter does no harm. */
+bool cz_ui_confirm_no(const char *title, const char *msg);
 void cz_ui_message(const char *title, const char *msg);          /* waits for a key */
 void cz_ui_progress(const char *title, const char *msg, int percent);  /* non blocking draw */
 

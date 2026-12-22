@@ -19,6 +19,7 @@ extern i64 cz_http_get(const char *url, cz_http_req_t *req) UPD_WEAK;
 extern i64 cz_http_get_buf(const char *url, int flags, size_t max, char **out) UPD_WEAK;
 extern const char *cz_http_last_error(void) UPD_WEAK;
 extern int cz_elfapp_scan(void) UPD_WEAK;
+extern int cz_elfapp_forget(const char *id) UPD_WEAK;
 
 static void seterr(char *buf, size_t n, const char *fmt, const char *arg)
 {
@@ -243,6 +244,8 @@ int cz_ota_remove_app(cz_ota_index_t *ix, int i, char *err, size_t errlen)
         return r;
     }
     ix->apps[i].state = CZ_OTA_APP_NEW;
+    if (UPD_HAVE(cz_elfapp_forget))
+        cz_elfapp_forget(ix->apps[i].id);      /* another app of this name asks again */
     if (UPD_HAVE(cz_elfapp_scan))
         cz_elfapp_scan();
     return 0;

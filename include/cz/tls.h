@@ -24,6 +24,10 @@ enum {
  * Returns 0 or -CZ_E*; on a handshake failure *out is NULL and
  * cz_tls_last_error() says why. */
 int  cz_tls_connect(const char *host, u16 port, int flags, int timeout_ms, cz_tls_t **out);
+/* The same to one of the n addresses ip[] (tried in order) instead of what host resolves to;
+ * host is still the name that is checked. */
+int  cz_tls_connect_ips(const char *host, const cz_ipaddr_t *ip, int n, u16 port, int flags, int timeout_ms,
+                        cz_tls_t **out);
 /* The same over a connected socket (owned by the cz_tls_t from now on, also on failure).
  * Both offer TLS 1.3 and 1.2 in one hello and go on with what the server picks, on the
  * same connection.  Only cz_tls_connect can also reach a TLS 1.2 server that cannot live

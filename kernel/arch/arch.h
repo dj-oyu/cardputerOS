@@ -21,6 +21,7 @@ struct cz_ctx {
 void cz_arch_switch(struct cz_ctx *from, struct cz_ctx *to);
 void cz_arch_thread_start(void);
 void cz_mmu_init(void);
+const u64 *cz_mmu_kernel_l1(void);           /* entries 0 and 1 go into every user space (uspace.c) */
 /* Apply the RAM layout found by cz_platform_detect(): on hardware map the RAM
  * above the DMA pool cacheable (extra heap); unmap 0x20000000-0x3F000000
  * (no RAM there) so wild pointers fault. */
@@ -57,21 +58,12 @@ void cz_dtb_feed_entropy(void);
 /* RAM size reported by the firmware (0 if the mailbox failed). */
 uintptr_t cz_arm_ram_size(void);
 /* Guard against code that never yields (kernel/core/guard.c, sched.c) */
-enum { CZ_FAULT_FRAME = 288 + 528 };          /* vectors.S: FRAME_FP below FRAME_GP */
 extern volatile u32 cz__progress;             /* cz_yield() and scheduler entries */
 void cz_guard_init(void);
 void cz__guard_arm(u32 ms);                   /* the next check in ms (IRQs masked) */
 void cz__guard_off(void);                     /* the CPU goes idle */
 void cz__guard_fiq(struct cz_regs *r);
-bool cz__guard_contain(struct cz_regs *r);    /* a fault in an ELF app: true = unwind it */
-bool cz__thread_is_hog(void);
-bool cz__thread_has_image(void);              /* runs an ELF app */
-bool cz__thread_in_image(uintptr_t pc);       /* pc in the current thread's ELF app */
-bool cz__thread_room(uintptr_t sp, size_t n); /* n bytes free below sp on its own stack */
-bool cz__thread_unwindable(void);             /* holds no kernel mutex, stack intact */
-CZ_NORETURN void cz__thread_unwind(int why);
-void cz_arch_preempted(void);
-int  cz__timers_purge(uintptr_t lo, uintptr_t hi);   /* stop the timers with a callback in there */
+bool cz__thread_is_hog(void);                 /* the current thread is an app that does not yield */
 void cz_dump_regs(const struct cz_regs *r);   /* exceptions.c */
 /* panic screen (kernel/core/panic.c) */
 void cz__panic_screen(const char *msg, const char *thread);

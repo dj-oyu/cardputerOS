@@ -132,7 +132,7 @@ static void hello_main(void *arg)
         case CZ_KEY_RIGHT: move(STEP, 0); break;
         case CZ_KEY_SPACE: st.colour++; break;
         case CZ_KEY_ENTER:
-            ak_message("Hello", "This dialog comes from the kernel's appkit, called by an app that was "
+            ak_message("Hello", "This dialog comes from the system, asked by an app that was "
                                 "loaded from the SD card a moment ago.");
             draw_all();
             continue;

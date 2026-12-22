@@ -32,6 +32,14 @@
 #define W CZ_LCD_WIDTH
 #define H CZ_LCD_HEIGHT
 
+#ifdef CZ_USER_LIB
+/* In an ELF app (lib/libcz) the default context is the app's window: libcz
+ * gives it its pixels, and presenting it is a system call. */
+#include "ucz.h"
+static cz_gfx_ctx_t lcd_ctx;
+static u32 n_flush;
+static u64 n_pixels;
+#else
 static u16 fb_main[W * H] CZ_ALIGNED(64);
 static u16 fb_comp[W * H] CZ_ALIGNED(64);   /* composite (app + overlays) */
 
@@ -47,6 +55,7 @@ static cz_gfx_overlay_fn ov_fn;
 static cz_rect_t ov_bounds;
 static u32 n_flush;
 static u64 n_pixels;
+#endif
 
 /* ======================================================================
  * contexts
@@ -900,6 +909,9 @@ static void copy_1(cz_gfx_t *dst, int dx, int dy, const cz_gfx_t *src, const cz_
 
 #undef tgt
 
+#ifdef CZ_USER_LIB
+static void lcd_present(void) { cz__u_present(&lcd_ctx); }
+#else
 /* ======================================================================
  * presentation
  * ====================================================================== */
@@ -956,6 +968,7 @@ static void lcd_present(void)
     n_pixels += (u64)cz_rect_area(&r);
     cz_mutex_unlock(&present_mx);
 }
+#endif
 
 /* A context with a shadow is presented when either of them has damage; the
  * presenter takes the shadow's dirty rectangle itself (the dirty rectangle

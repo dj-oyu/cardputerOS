@@ -179,6 +179,8 @@ int  cz_sock_peer_ip(cz_sock_t *s, cz_ipaddr_t *ip, u16 *port);
 int  cz_sock_local_ip(cz_sock_t *s, cz_ipaddr_t *ip, u16 *port);
 int  cz_udp_sendto_ip(cz_udp_t *u, const cz_ipaddr_t *ip, u16 port, const void *buf, size_t n);
 ssize_t cz_udp_recvfrom_ip(cz_udp_t *u, void *buf, size_t n, cz_ipaddr_t *ip, u16 *port, int timeout_ms);
+/* True when packets to ip stay on this device: loopback, "any", the address of an interface. */
+bool cz_net_is_own(const cz_ipaddr_t *ip);
 int  cz_ping_ip(const cz_ipaddr_t *ip, int timeout_ms, u32 *rtt_us);
 
 /* IPv6 state of the default interface (a struct of its own: cz_netinfo_t keeps

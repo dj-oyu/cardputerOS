@@ -1,7 +1,7 @@
 /* ELF apps, kernel side (owner: services/elf): the apps found in /sd/apps
  * (elf_apps.c) and the `elf` shell command (elf_cmd.c). */
 #pragma once
-#include "elf_load.h"
+#include "proc.h"
 #include <cz/elfapp.h>
 #include <cz/ui.h>
 
@@ -18,13 +18,10 @@ typedef struct {
     u64       size;
     i64       mtime;
     int       running;                 /* instances whose main() has not returned */
-    cz_thread_t *thread;               /* the one that runs main() (while running) */
-    uintptr_t base;                    /* where the running copy is loaded (0: not) */
-    size_t    memsize;
+    u32       perms;                   /* CZ_PERM_* it asks for */
+    uproc_t  *proc;                    /* the running copy (NULL: not) */
     char      err[96];                 /* why it is not registered / failed last */
 } elf_app_t;
-
-extern const elf_env_t elf_kernel_env;  /* binds to the kernel's exports */
 
 /* the table, for `elf` (thread context; do not keep the pointer across yields) */
 elf_app_t *elf_app_slot(int i);

@@ -7,8 +7,9 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | File | What |
 |---|---|
 | `kernel/arch/boot.S`, `vectors.S` | EL2/EL3 -> EL1, vectors, IRQ entry (GP+FP saved on SP_EL1), `cz_arch_switch` |
-| `kernel/arch/mmu.c` | identity map (2 MiB blocks, page 0 unmapped), `cz_mmu_apply_layout()`, cache maintenance |
-| `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..."; addresses inside a running ELF app are named `FILE.elf+0xOFFSET` (`cz_elfapp_where`, [elf.md](elf.md)) |
+| `kernel/arch/mmu.c` | identity map (2 MiB blocks, page 0 unmapped; the kernel image in 4 KiB pages: code read-only and executable, constants read-only, everything else never executable, `SCTLR_EL1.WXN`), `cz_mmu_apply_layout()`, cache maintenance |
+| `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..."; EL1 only: faults of ELF apps go to services/elf ([elf.md](elf.md)) |
+| `kernel/arch/uspace.c` | user address spaces and EL0 (`include/cz/uspace.h`, see "EL0") |
 | `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex, semaphore, join, stack canaries, stats |
 | `kernel/core/time.c` | generic timer (CNTV), exact tick<->us conversion, IRQ-safe software timers, wall clock (`cz_wallclock` seconds; `cz_wallclock_us` / `cz_wallclock_set_us` keep the sub-second part, for clocks that show seconds) |
 | `kernel/core/irq.c` | BCM2835/2836 interrupt controller, per-IRQ counters |
@@ -130,24 +131,31 @@ raises a FIQ when the CPU has neither idled nor passed `cz_yield()` or the sched
 switches the timer off before every WFI, so it never wakes an idle system. `cz_irq_save()` masks IRQs only:
 the FIQ also arrives in masked sections, where its handler just counts.
 
-* **ELF app code.** `cz_thread_image_enter(lo, hi, jmp_buf)` marks a thread as running the image `[lo, hi)`;
-  threads it creates with an entry in there inherit it. If the FIQ finds such a thread's PC in its image (IRQs
-  on, room on its stack), the handler copies the whole register frame, FP included, to the thread's stack and
-  returns into `cz_arch_preempted`, which calls the scheduler and later restores the frame. Kernel data
-  cannot be half changed at such a point. The thread runs on at `CZ_PRIO_LOW` in 10 ms slices until it
-  yields by itself. If the PC is in a kernel function the app called, the next look comes 2 ms later.
-* **Ending an app.** `cz_thread_abort(t, hogs_only)` sets a flag. The thread leaves through its `jmp_buf` (a
-  helper thread exits) when it is next preempted, or when a sleep, wait or `cz_yield()` called directly from the
-  image returns, and never while it holds a kernel mutex. Timers with a callback in the image are stopped first.
-* **Faults.** `cz_exception_fatal()` prints the report; `cz__guard_contain()` then ends just the app if the
-  PC (or `x30`, for a kernel function called with a bad argument) is in the image, IRQs were on, no kernel
-  mutex is held and the stack is intact. Everything else panics as before.
-* **Kernel code**, built-in apps included: 10 s without progress panics with `thread '...' hung: no yield for
+* **ELF apps** run at EL0 (next section). The FIQ, like any interrupt, brings the CPU back into the thread's loop
+  in the kernel, which calls `cz_thread_user_resched()`: threads of a higher priority run first, and an app that
+  has not waited for 100 ms goes on in 10 ms slices at `CZ_PRIO_LOW` until it waits by itself.
+* **Ending an app.** `cz_thread_abort(t, hogs_only)` marks the thread: `cz_thread_user_resched()` then returns
+  false, and a wait inside `cz_thread_set_intr(true)` … `(false)` ends as if it had timed out. Kernel code is
+  never cut short anywhere else, so locks and kernel data stay whole.
+* **Kernel code**, built-in apps and system calls included: 10 s without progress panics with `thread '...' hung: no yield for
   10 s at PC=...`, and the system restarts as after any panic. The time is counted in timer checks, so a suspended
   emulator is not a hang.
 
 `-D CZ_STALLCHECK` builds give the timer to the stall check and have no guard. Tests: `run_all.py -k elf_misbehave`
-and `-k elf_stuck`. Checked on the device too (run 43 in docs/HW_BRINGUP.md).
+and `-k elf_noquit`. The hang restart was checked on the device in run 43 (docs/HW_BRINGUP.md).
+
+## EL0 (`kernel/arch/uspace.c`, `include/cz/uspace.h`)
+
+A user address space (`cz_uspace_t`) is a translation table with its own ASID. It shares the kernel's identity map,
+which EL0 can neither read, write nor execute, and maps pages from `CZ_USER_BASE` (4 GiB) to `CZ_USER_END` (5 GiB)
+for EL0. Nothing is mapped writable and executable, and the kernel never executes a user page (PXN). The kernel's own
+table does not have the user range, so an unchecked pointer from an app faults in the kernel instead of being followed.
+
+`cz_user_run(ctx)` loads the thread's EL0 registers (FP included) and its table, enters EL0, and returns like a
+function at the next exception, on the thread's own kernel stack, with the kernel's table back. An interrupt is handled
+before it returns. So a thread at EL0 is, for the scheduler, a thread inside a function call. EL0 has the FP unit,
+the virtual counter, `DC ZVA` and nothing else: no cache maintenance, no WFI, no interrupt masks.
+
 
 ## Stall check (`-D CZ_STALLCHECK`, debugging only)
 For hangs that leave nothing behind: an IRQ storm, a spin with IRQs masked, or a lost wakeup in a
@@ -228,8 +236,8 @@ the DMA pool and its cacheable remap, the RAM-size sanity panic, `flush_polled` 
 
 ## Known limitations / TODO
 * Cooperative by design. Only the code of ELF apps is preempted (see "Guard"); a built-in app or driver
-  that never yields still stops everything, for 10 s, then the system restarts. There are no processes
-  and no memory protection between apps and the kernel.
+  that never yields still stops everything, for 10 s, then the system restarts. Built-in apps
+  and Python run in the kernel, without memory protection; ELF apps have processes of their own at EL0.
 * FPCR/FPSR are not part of the thread context (only d8-d15); do not change rounding modes.
 * Graveyard depth 32: joining a thread that exited more than 32 thread exits ago is undefined.
 * The panic screen is drawn only if the display backend provides `flush_polled` (hardware) or

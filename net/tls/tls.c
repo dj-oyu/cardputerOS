@@ -572,13 +572,30 @@ static int only12_find(const char *host, u16 port)
 
 int cz_tls_connect(const char *host, u16 port, int flags, int timeout_ms, cz_tls_t **out)
 {
+    return cz_tls_connect_ips(host, NULL, 0, port, flags, timeout_ms, out);
+}
+
+static int tcp_open(const char *host, const cz_ipaddr_t *ip, int n, u16 port, int timeout_ms, cz_sock_t **s)
+{
+    if (!ip)
+        return cz_tcp_connect(host, port, timeout_ms, s);
+    int r = -CZ_ENOENT;
+    for (int i = 0; i < n; i++)
+        if ((r = cz_tcp_connect_ip(&ip[i], port, timeout_ms, s)) == 0)
+            break;
+    return r;
+}
+
+int cz_tls_connect_ips(const char *host, const cz_ipaddr_t *ip, int n, u16 port, int flags, int timeout_ms,
+                       cz_tls_t **out)
+{
     *out = NULL;
     last_err[0] = 0;
     int known = flags & (CZ_TLS_NO_13 | CZ_TLS_NO_12) ? -1 : only12_find(host, port);
     bool hello12 = known >= 0, refused = false;
     for (;;) {
         cz_sock_t *s;
-        int r = cz_tcp_connect(host, port, timeout_ms, &s);
+        int r = tcp_open(host, ip, n, port, timeout_ms, &s);
         if (r < 0) {
             snprintf(last_err, sizeof(last_err), "cannot connect to %s:%u (%d)", host, port, r);
             return r;

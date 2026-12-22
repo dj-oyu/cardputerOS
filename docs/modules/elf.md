@@ -1,14 +1,36 @@
 # elf: apps loaded from the SD card (services/elf, sdk/)
 
-Paths: `services/elf/**`, `include/cz/elfapp.h`, `sdk/**` (the SDK's source), `tools/mksdk.py`,
-`tools/mkelfapp.py`, `tests/host/elf/**`, `tests/integration/test_elf.py`; in `tools/build.py` the
-`"elfapp"` modules and the export table; the app offsets in `kernel/arch/exceptions.c`.
+Paths: `services/elf/**`, `lib/libcz/**`, `include/cz/elfapp.h`, `sdk/**` (the SDK's source), `tools/mksdk.py`,
+`tools/mkelfapp.py`, `tests/host/elf/**`, `tests/integration/test_elf.py` with `elf_attack.c` and `elf_api.c`; in
+`tools/build.py` the `"elfapp"` and `"userlib"` modules. EL0 itself is the kernel's ([kernel.md](kernel.md), "EL0").
 
 An ELF app is an app that is not linked into the kernel. It is a file in `/sd/apps` (`*.elf`), and the
-launcher shows it next to the built-in apps. Starting it loads the file into memory, binds it to the
-kernel and runs it; when it returns, it is unloaded again. Inside, it is an ordinary app: the same
-headers, the same `cz_ui_get_event` loop, the same appkit (`apps/about/appkit.h`). Only the `CZ_APP`
+launcher shows it next to the built-in apps. Starting it makes a process: an address space of its own, in
+which the app runs at EL0, the CPU's unprivileged level. When it returns, crashes or is ended, all of it is
+given back. Inside, it is an ordinary app: the same headers, the same `cz_ui_get_event` loop, the same appkit (`apps/about/appkit.h`). Only the `CZ_APP`
 line becomes `CZ_ELF_APP`.
+
+## What an app can and cannot do
+
+| | |
+|---|---|
+| Memory | its own only. The kernel, the other apps and the hardware registers are not accessible at EL0; no page is writable and executable; stacks and images have unmapped gaps around them and random addresses |
+| CPU | stopped at any point; it cannot mask interrupts or keep the CPU (kernel.md, "Guard") |
+| Always | its window, dialogs and notifications (with its title), sound, the IMU, the battery level, its folder `/sd/apps/data/ID` (relative paths lead there), its settings (`app.ID/KEY` in the store; at most 64), and reading a few public settings (time zone, 24 h, theme) |
+| `CZ_PERM_NET` | TCP, UDP, TLS, HTTP, DNS, ping, listening on ports from 1024. Never this device's own addresses (its SSH server), whatever name or spelling leads there |
+| `CZ_PERM_FILES_READ`, `CZ_PERM_FILES` | the card and `/tmp`, read or read and write |
+| `CZ_PERM_MIC`, `CZ_PERM_CAMERA`, `CZ_PERM_CLIPBOARD` | those |
+| Never | `/sd/system` (settings with the WiFi passwords, SSH keys, logs, certificates), `/sd/apps` except its own folder; writing the card's top folder, `firmware`, `overlays`, `update`, `lib`, or files that others run (`.py .mpy .sh .elf .czu .img`) outside its folder; the shell, starting apps, key injection, the player, WiFi/Bluetooth/power control |
+| Limits | 16 threads, 64 open handles, 64 MiB of memory (32 MiB stay free for the kernel) |
+
+The descriptor's `.perms` lists what the app asks for. At the first start `elf_apps.c` shows the question
+(`cz_ui_confirm_no`: No is preselected) and stores the answer as `perm.ID = asked,granted`; an update that asks for
+more is asked about the new part only. Permissions belong to the id: `pkg remove` forgets them, after deleting a
+file by hand `elf reset ID` does. Without a permission the calls return `-CZ_EPERM`.
+
+What this does not protect against: an app may draw anything in its window (a fake password dialog), fill the
+card through its folder, and use the network it was allowed. Side channels between apps are not considered. The
+built-in apps, Python and the shell run in the kernel and are trusted.
 
 ## Writing and building apps
 
@@ -24,7 +46,7 @@ There are three ways to build one:
   `build/<v>/sdk/cardputeros-<ver>-<date>-sdk/` and its zip; CI builds one for every run and release
   (`.github/workflows/build.yml`) and builds `examples/hello` and a `czapp.py new` project with it.
   It holds `include/` (the tree's `include/cz`, `include/libc` and `apps/about/appkit.h`),
-  `lib/exports.txt` (the build's export list), `mk/app.mk` (`sdk/mk/app.mk`, the make rules) with
+  `lib/exports.txt` (libcz's symbols), `mk/app.mk` (`sdk/mk/app.mk`, the make rules) with
   `mk/config.mk` (generated: `tools/build.py`'s `APP_CFLAGS`, `BASE_ASFLAGS`, `ARCH_FLAGS` +
   `APP_LDFLAGS`, so the flags have one source), `template/`, `examples/` (without `module.json`),
   `tools/czapp.py` (`sdk/tools/czapp.py`: `new`, `install`, `run`) with a copy of `tools/czterm.py`,
@@ -35,8 +57,7 @@ There are three ways to build one:
 * **A module in the tree** (like `sdk/examples/hello`): a directory with a `module.json` of
   `{ "elfapp": true, "include": ["apps/about"] }`. `tools/build.py` compiles it with `-fPIC
   -fvisibility=hidden`, links it `-shared` into `build/<v>/elfapps/<dir>.elf` (stripped; the
-  `.debug.elf` next to it keeps the symbols) and checks its undefined symbols against the export
-  table; `"elfapp": "name"` names the file. `tools/mkimage.py` copies the apps to `/apps` on the card
+  `.debug.elf` next to it keeps the symbols) and checks its undefined symbols against libcz's; `"elfapp": "name"` names the file. `tools/mkimage.py` copies the apps to `/apps` on the card
   (also with `--keep`; `--no-apps` leaves them out). `--keep --extra FILE=apps/FILE` adds an app built
   elsewhere to the emulator's card.
 * **`tools/mkelfapp.py`**: sources against the tree and a kernel build's `exports.txt`, without an SDK
@@ -64,61 +85,80 @@ A file that is gone is unregistered (when its app is running, after it returns).
 app, or whose id is taken, is skipped with a log line and shown by `elf`.
 
 **Starting.** The registered `cz_app_t` has `.run` instead of `.main`, so the UI starts it like any
-app, on its own thread. `elf_run` reads the file (at most 8 MiB), then `elf_load`
-(`services/elf/elf_load.c`):
+app, on its own thread. `elf_run` reads the file (at most 8 MiB), asks for permissions, and `proc_run`
+(`services/elf/proc.c`) makes the process. `elf_load` (`services/elf/elf_load.c`) loads first libcz, then the app,
+each into kernel memory but relocated for its address in the process:
 
 1. checks the headers: ELF64, little-endian, AArch64, `ET_DYN`, program headers inside the file;
-   refused: `PT_TLS`, `DT_NEEDED` (no shared libraries), a `PT_LOAD` aligned to more than 4 KiB (link
-   with `-z max-page-size=4096`), an image over 32 MiB;
+   refused: `PT_TLS`, `DT_NEEDED` (no shared libraries but libcz, which is implied), a `PT_LOAD` aligned to more than 4 KiB (link
+   with `-z max-page-size=4096`), a segment that is writable and executable, segments that share a page, an image
+   over 32 MiB;
 2. allocates the span of all `PT_LOAD` segments, 4 KiB aligned (`cz_memalign`; ADRP needs the page
    offsets of the link), copies the file parts and clears the rest (`.bss`);
 3. reads `PT_DYNAMIC`: `DT_RELA`, `DT_JMPREL`, `DT_SYMTAB`, `DT_STRTAB`, `DT_HASH` (or the section
    headers) for the symbol count, `DT_INIT(_ARRAY)`, `DT_FINI(_ARRAY)`;
 4. applies the relocations: `R_AARCH64_RELATIVE`, `ABS64`, `GLOB_DAT`, `JUMP_SLOT` (bound at once, there
-   is no lazy binding) and `NONE`. A symbol the app defines binds to itself, any other to the kernel's
-   export table (`cz_export_find`: a binary search of the sorted names), a weak undefined one to 0.
+   is no lazy binding) and `NONE`. A symbol the app defines binds to itself, any other to libcz
+   (its `DT_HASH`), a weak undefined one to 0.
    Every offset, index and string is bounds-checked; a missing symbol fails the load with its name.
 
-Then `cz_icache_sync` (data cache clean to the point of unification, instruction cache invalidate,
-over the image), the constructors, `main(arg)`, the destructors, and `cz_free`. A failure is logged,
-kept for `elf`, and shown as a toast ("My App needs cz_foo").
+The segments are then mapped with their protections (code read and execute, constants read, data read and write), the
+code is made visible to the instruction cache, and the app's kernel thread enters EL0 at `cz__ustart` in libcz, which
+runs the constructors, `main(arg)` and the destructors. A failure is logged, kept for `elf`, and shown as a toast
+("My App needs cz_foo").
+
+**libcz** (`lib/libcz`) is what the app is bound to: the public API as a shared object, embedded in the kernel image
+(`tools/build.py`, `"userlib"`) and loaded afresh for every app. Most of it is the tree's own code compiled a second time
+with `-DCZ_USER_LIB`: the C library, the heap, `gfx`, the appkit, image decoders, crypto, HTTP. `lib/libcz/ucz_*.c`
+replaces the rest by system calls: threads and locks (`ucz_core.c`), the window (`ucz_gfx.c`: the app draws into its own
+surface, `cz_gfx_present` hands the changed rectangle over), files, sound, network and TLS (`ucz_io.c`).
+
+**System calls.** `svc #0` with the number in `x8`, arguments in `x0`–`x5`, the result in `x0`
+(`services/elf/usys.h`; the numbers may change with every build, since libcz comes with the kernel). `sys.c`
+checks everything it gets: addresses against the process's regions (`uptr`, `copy_in`, `copy_out`, `copy_str`), handles
+against its table, numbers against their range, paths and settings against `policy.c`. TLS runs in the kernel, so
+that certificate checks and the trust store are the system's.
+
+**Paths** (`policy.c`) are made absolute and normalised, then compared without regard to case. FAT knows more spellings of
+a name (8.3 aliases, trailing dots and spaces, letters that fold to ASCII); those are refused.
+
+**Threads.** An app's thread is a kernel thread that loops: run at EL0, deal with the exception, go on. The API promises
+cooperative threads, so only one thread of an app is at EL0 at a time (`uproc_t.run`); it changes over in the calls marked `B` in
+`usys.h`, which may block. Timer callbacks run on a thread of libcz.
+
+### Adding a call
+
+1. Add it to `USYS_LIST` in `usys.h` (`B` if it can block) and write `SYS(name)` in `sys.c`. Copy structures in once and use
+   only the copy; clear structures that go out. Never keep a user address after the call. Ask `NEED(CZ_PERM_…)`.
+2. Add the function to `lib/libcz/ucz_*.c` with the signature of the public header.
+3. Try to misuse it in `tests/integration/elf_attack.c`, use it in `elf_api.c`, and run `-k elf`.
 
 **Restarting.** `elf run ID|FILE` quits a copy of the app that is still running (`cz_app_quit`, which
 sets the app's QUIT and waits up to 3 s for `main()` to return), scans again so that a rebuilt file's
 descriptor is read, and starts it: the file's current contents run, which is what `make run` after a
 rebuild needs. `app ID` would only bring the running copy to the front.
 
-**Crashes.** `kernel/arch/exceptions.c` asks `cz_elfapp_where(addr)` about the PC, `x30` and every
-backtrace address. For an address inside a running app's image it gives `FILE.elf+0xOFFSET`, the
-address in `FILE.debug.elf` (the image is loaded from vaddr 0), so the report shows
-`pc  000000000042f1d8 = crash.elf+0x1d8` (and so does the panic line, when it is a panic).
-`addr2line -f -e crash.debug.elf 0x1d8` names the function. It reads the app table without a lock;
-`kernel/stubs` has a weak version for kernels without this module.
+**Crashes.** A fault at EL0 ends the process, and only that. The console and `dmesg` get the reason, the registers and the
+backtrace, addresses as `FILE.elf+0xOFFSET` (the address in `FILE.debug.elf`) or `libcz.so+0xOFFSET`
+(`build/<v>/libcz.debug.so`); a toast says what happened. `addr2line -f -e crash.debug.elf 0x1d8` names the function.
 
-**Apps that hang or crash.** `elf_run` gives the thread the image's address range and a `setjmp` target
-(`cz_thread_image_enter`, kernel.md "Guard"). An app that computes for more than 100 ms without yielding is
-stopped in its own code and continues in 10 ms slices at the lowest priority, so the rest of the system
-keeps running. When it is told to quit (HOME, `app quit`) and still keeps the CPU after 1 s, it is ended:
-its thread leaves through the `setjmp`, its helper threads end when they next return to its code, its
-timers are stopped, and a toast says "did not respond, ended". A CPU fault in the app's code, or in a kernel
-function it called directly with a bad argument, ends it the same way ("crashed") after the usual report on
-the console.
-
-**The export table.** `tools/build.py` lists the global symbols of the kernel's module archives with
-`nm` (`cz_*`, `ak_*`, everything of `lib/libc`), writes `build/<v>/gen/exports/cz_exports.S`, sorted by
-name (`.quad name, symbol` pairs, the names in `.rodata`), and links it first. Referring to every
-exported symbol keeps them from `--gc-sections`: the kernel image grows by about 120 KiB (the table and
-the names about 40 KiB, the rest functions no built-in code calls).
+**Apps that hang.** An app that computes without waiting shares the CPU after 100 ms, at the lowest priority. When it is told
+to quit (HOME, `app quit`) it is ended after 1 s if it keeps the CPU, after 3 s in any case, with a toast "did not respond,
+ended". The end comes at EL0 or in an interruptible wait; a thread in a longer system call (a connection attempt) finishes that
+first, and the memory goes when the last thread is gone.
 
 ## Shell
 
 ```
 elf                  the apps in /sd/apps, with refused files and the last start error
 elf scan             look at /sd/apps again (the launcher does it whenever it shows)
-elf info FILE        descriptor, then a trial load (relocations, kernel symbols): nothing runs
+elf info FILE        descriptor, then a trial load (relocations, symbols): nothing runs
 elf run ID|FILE      start an app; a copy that is running is quit first (the file's current version starts)
-elf kill ID          end an app: ask it to quit, after 3 s stop it in its own code
-elf exports [TEXT]   the number of exported symbols, or those whose name contains TEXT
+elf kill ID          end an app: ask it to quit, after 3 s end it
+elf perms [ID]       what the apps ask for and may do
+elf allow ID all|none|ask|PERMISSION...   change it (net files-read files mic camera clipboard; ask: ask again)
+elf reset ID         forget an app's permissions and settings (its folder stays)
+elf exports [TEXT]   the number of symbols libcz offers, or those whose name contains TEXT
 ```
 
 Apps from the internet: a release's index lists its ELF apps (`app.<id>.*` with the `abi` from the
@@ -134,7 +174,7 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   relocation type (pointers into the app, a kernel data symbol, a weak undefined symbol, the GOT);
   a missing symbol; damaged headers (magic, machine, type, offsets, alignment); an unsupported
   relocation, an offset out of the image, a bad symbol index; out of memory; 4000 randomly damaged
-  copies (no out-of-bounds access, no leak).
+  copies (no out-of-bounds access, no leak); images placed at another address, page protections. `test_policy.c`: paths and settings.
 * `run_all.py -k elf` (`test_elf.py`): `hello.elf` is listed, `elf info` loads it, its launcher tile
   (`elf-launcher.png`); started twice (`elf-hello.png`, `elf-hello-moved.png`): it draws, the arrows
   move the dot, Esc unloads it, the heap is back to where it was; a garbage file and a copy with the
@@ -150,7 +190,14 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
 * `run_all.py -k elf_misbehave`: an app that loops without yielding (its FP registers checked over the
   preemptions) leaves the shell usable and is ended by HOME and by `elf kill`, with its helper thread and
   timer; an app that crashes, and one that passes `memset()` a bad pointer, end alone; `hello` runs
-  afterwards. `-k elf_stuck`: a hang with interrupts masked is reported after 10 s.
+  afterwards. `-k elf_noquit`: two spinning threads, and an app that ignores QUIT.
+* `run_all.py -k elf_attack` (`elf_attack.c`): hostile apps, without and with all permissions. Calls that must be refused
+  (system files in every spelling, boot files, other settings, this device's addresses, bad pointers, stale and wrong handles,
+  exhaustion) and 18 ways to break out, which each end the app alone; the heap is back to where it was.
+  `-k elf_fuzz`: random system calls with random arguments for 12 s each.
+* `run_all.py -k elf_api` (`elf_api.c`): the permission question and its default, Settings > *App permissions*, and the API through
+  libcz: threads, locks, timers, heap, files, settings, clipboard, sound, microphone, camera, images, IMU, HTTP, TLS,
+  crypto, dialogs, full screen; then `hello` on the HDMI desktop.
 * CI builds the SDK of every run and builds `examples/hello` (compared with `tools/build.py`'s) and a
   `czapp.py new` project with it, with GCC 15.2 found by the make rules.
 
@@ -165,13 +212,7 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   offsets in crash reports have run only in QEMU; `czapp.py`'s USB console path has not run at all.
 * At most 32 ELF apps, files up to 8 MiB.
 * No shared libraries between apps, no thread-local storage, no lazy binding.
-* The kernel's own symbols named neither `cz_*` nor `ak_*` (driver internals, lwIP, MicroPython,
-  FreeType) are not exported.
-* Containment, not isolation: apps share the kernel's address space and run at its privilege level, so
-  an app that writes through a wild pointer can damage anything before it is caught. What an ended app had
-  allocated, and its image, stay in memory until a restart. An app is not ended while it waits inside the
-  kernel or holds a kernel mutex, and a fault inside a deeper kernel call, in a timer callback or with a
-  smashed stack is still a panic.
-* An app built without frame pointers or with several threads may see one of them stopped for the others
-  after 100 ms without a yield: threads that share data over such a computation need a `cz_mutex_t`.
-* Preemption, `elf kill`, contained crashes and the 10 s hang restart were checked on the device in run 43.
+* Apps get the API that libcz has (`elf exports`), not the whole kernel: no player, decoders, shell or tty, SSH client, app
+  launching, key injection, drivers or device control.
+* A thread in a system call that waits for something not interruptible delays the release of the app's memory, by at most 30 s.
+* The font files of `cz_vfont` are rendered by the kernel; the app gets the coverage bitmaps.

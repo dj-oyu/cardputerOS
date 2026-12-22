@@ -4,8 +4,8 @@ Outside the tree, use the SDK instead (tools/mksdk.py, sdk/README.md).
 
 The app is compiled with the kernel's headers and flags (tools/build.py), but
 position independent (-fPIC) and linked as a shared object: the kernel's ELF
-app loader (services/elf) binds it to the kernel's exported symbols when the
-app starts.  One of the sources declares the app with CZ_ELF_APP
+app loader (services/elf) binds it to libcz (lib/libcz), the library that apps
+run with, when the app starts.  One of the sources declares the app with CZ_ELF_APP
 (include/cz/elfapp.h; docs/modules/elf.md).
 
 Usage:

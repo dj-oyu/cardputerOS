@@ -87,8 +87,10 @@ L(set_long):
 #ifndef __APPLE__
 	/* CardputerOS: DC ZVA faults on Device memory, i.e. while the MMU is
 	   still off (all accesses are Device-nGnRnE): use plain stores then. */
+#ifndef CZ_USER_LIB	/* ELF apps run with the MMU on, and cannot ask */
 	mrs	zva_val, sctlr_el1
 	tbz	zva_val, 0, L(no_zva)
+#endif
 	/* CardputerOS: QEMU emulates every DC ZVA with a helper call, which
 	   makes zeroing 2-4x slower than plain stores there (CZ_SELFTEST_LIBC
 	   benchmark): libc init clears this flag unless on real hardware. */

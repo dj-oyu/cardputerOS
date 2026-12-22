@@ -1,11 +1,12 @@
 /* ELF app loader core (owner: services/elf).  Portable: no I/O, no cache
  * maintenance, no kernel calls (tests/host/elf builds it with the host
- * compiler).  It takes a whole ELF file in memory and makes a running image
- * of it: AArch64, ELF64 little endian, ET_DYN (position independent), the
- * PT_LOAD segments copied into one 4 KiB aligned block, relocations applied
- * at once (RELATIVE, ABS64, GLOB_DAT, JUMP_SLOT), undefined symbols bound
- * through a resolver.  The caller then makes the code visible to the CPU
- * (cz_icache_sync) before it runs it. */
+ * compiler).  It takes a whole ELF file in memory and makes an image of it:
+ * AArch64, ELF64 little endian, ET_DYN (position independent), the PT_LOAD
+ * segments copied into one 4 KiB aligned block, relocations applied at once
+ * (RELATIVE, ABS64, GLOB_DAT, JUMP_SLOT), undefined symbols bound through a
+ * resolver.  The image is made in kernel memory (mem) for the address the app
+ * will see it at (run): the caller maps the segments there with the
+ * protections in seg[], never writable and executable at once. */
 #pragma once
 #include <cz/types.h>
 #include <stddef.h>
@@ -70,15 +71,25 @@ typedef struct {
     void *ctx;
     void *(*alloc)(size_t align, size_t size);   /* zeroed or not: the loader clears it */
     void  (*free)(void *p);
+    /* where an image of size bytes will run (4 KiB aligned; 0 = refuse);
+     * NULL: where it lies in memory */
+    uintptr_t (*place)(void *ctx, size_t size);
 } elf_env_t;
+
+#define ELF_MAX_SEG 8
+enum { ELF_X = 1, ELF_W = 2, ELF_R = 4 };          /* p_flags */
 
 typedef struct {
     u8       *mem;              /* the allocation (4 KiB aligned) */
     size_t    size;             /* bytes of it in use */
     uintptr_t base;             /* load bias: vaddr v is at base + v */
+    uintptr_t run;              /* the address mem has when the image runs */
+    struct { u32 off, size, prot; } seg[ELF_MAX_SEG];   /* whole pages of mem, ELF_R | W | X */
+    int       nseg;
     u64       lo, hi;           /* vaddr span of the PT_LOAD segments */
     const elf64_sym_t *syms;    /* dynamic symbols (in the image) */
     u32       nsyms;
+    u64       hash;             /* DT_HASH (vaddr), 0 = none */
     const char *strtab;
     u64       strsz;
     u64       init, fini, init_array, init_arraysz, fini_array, fini_arraysz;
@@ -93,9 +104,8 @@ int  elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env,
 void elf_unload(elf_image_t *im, const elf_env_t *env);
 /* A defined dynamic symbol of a loaded image (NULL if absent). */
 void *elf_sym(const elf_image_t *im, const char *name);
-/* The constructors / destructors (DT_INIT, DT_INIT_ARRAY; DT_FINI_ARRAY, DT_FINI). */
-void elf_run_init(const elf_image_t *im);
-void elf_run_fini(const elf_image_t *im);
+/* Its address when the image runs (0 if absent). */
+uintptr_t elf_sym_run(const elf_image_t *im, const char *name);
 
 /* Read a defined dynamic symbol's bytes straight from the file, without
  * loading it (the launcher's scan): copies up to n bytes of its initial

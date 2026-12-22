@@ -25,7 +25,10 @@ Public APIs are in `include/cz/*.h` — that is the contract between modules.
 * **Cooperative threads** (`cz_thread_create`). A thread runs until it blocks or calls `cz_yield()`.
   No locks are needed between threads except across blocking calls (`cz_mutex_t`).
 * IRQ handlers are short; they wake threads with `cz_waitq_wake_*` / `cz_sem_post`.
-* Threads run on SP_EL0, exceptions on a dedicated SP_EL1 stack. FP/SIMD is enabled everywhere and
+* **Privilege.** The kernel, drivers, built-in apps and Python run at EL1 and are trusted. ELF apps from the card run at
+  EL0, each in an address space of its own, with system calls and permissions ([modules/elf.md](modules/elf.md)). They are
+  the only code that is preempted.
+* Kernel threads run on SP_EL0, exceptions on a dedicated SP_EL1 stack. FP/SIMD is enabled everywhere and
   fully saved on IRQ entry.
 * **Tickless idle**: with nothing runnable the scheduler programs the ARM generic timer for the earliest
   sleeper and executes WFI. There is no periodic tick (except the 10 ms PV poll in the emulator).
@@ -34,7 +37,8 @@ Public APIs are in `include/cz/*.h` — that is the contract between modules.
   `CZ_APP(...)` registers apps, `CZ_SHELL_CMD(...)` shell commands — no central lists to edit.
 
 ## Memory
-Identity mapped, 2 MiB blocks (first 2 MiB with 4 KiB pages; page 0 unmapped to trap NULL).
+Identity mapped, 2 MiB blocks (first 2 MiB with 4 KiB pages; page 0 unmapped to trap NULL). The kernel image
+is mapped write-xor-execute, and nothing outside its code is executable. ELF apps live from 4 to 5 GiB in tables of their own.
 Heap = end of image .. 0x1A000000 (cacheable). 16 MiB non-cacheable DMA pool at 0x1A000000.
 16 MiB PV window at 0x1B000000 (emulator only). Peripherals as Device-nGnRnE.
 

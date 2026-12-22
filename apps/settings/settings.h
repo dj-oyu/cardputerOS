@@ -34,6 +34,8 @@ int  st_storage_run(void);
 void st_storage_summary(char *out, size_t n);
 int  st_update_run(void);
 void st_update_summary(char *out, size_t n);
+int  st_perms_run(void);
+void st_perms_summary(char *out, size_t n);
 int  st_about_run(void);
 void st_about_summary(char *out, size_t n);
 

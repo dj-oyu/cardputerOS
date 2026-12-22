@@ -136,25 +136,22 @@ int   cz_thread_local_replace(int slot, void *old, void *v);
  * the same stack.  Interrupts run on their own stack (SP_EL1). */
 void  cz_call_on_stack(void (*fn)(void *), void *arg, void *stack_top);
 
-/* ---- threads that run an ELF app's code (services/elf) ----
- * Kernel code runs until it blocks or yields.  The code of an ELF app, in the
- * image [lo, hi), may also be stopped anywhere in it: a thread that stays in
- * it for more than ~100 ms without yielding shares the CPU from then on, at the
- * lowest priority, and a fault in it ends the app instead of the system.
+/* ---- threads that run an ELF app at EL0 (services/elf) ----
+ * Kernel code runs until it blocks or yields.  A thread that runs an app at
+ * EL0 (cz/uspace.h) may be stopped anywhere there: it calls user_resched
+ * before it goes back to EL0, where threads of a higher priority run first and
+ * an app that has not waited for ~100 ms shares the CPU at the lowest priority.
  *
- * image_enter marks the calling thread (and the threads it creates with an
- * entry in the image); unwind (a jmp_buf) is where it goes when the app is
- * ended, with setjmp() returning a CZ_UNWIND_*.  image_leave undoes it.
- * abort asks for the end of t: it happens when t next runs in, or returns from a
- * sleep into, the image, and not while t holds a kernel mutex.  false if t runs no
- * image, or hogs_only and it does not keep the CPU. */
-enum { CZ_UNWIND_ABORT = 1, CZ_UNWIND_FAULT = 2 };
-void cz_thread_image_enter(uintptr_t lo, uintptr_t hi, void *unwind);
-void cz_thread_image_leave(void);
-bool cz_thread_abort(cz_thread_t *t, bool hogs_only);
-/* after an unwind (which stopped the app's timers): end its other threads, as
- * abort; returns how many there were */
-int  cz_image_abandon(uintptr_t lo, uintptr_t hi);
+ * set_user marks the calling thread (NULL: no longer) with its owner's data.
+ * abort asks for the end of such a thread: user_resched then returns false, and
+ * a wait between set_intr(true) and set_intr(false) ends as if it had timed
+ * out.  set_intr returns false when the thread is to end.  abort returns false
+ * if t is no such thread, or hogs_only and it does not keep the CPU. */
+void  cz_thread_set_user(void *user);
+void *cz_thread_user(void);
+bool  cz_thread_user_resched(void);
+bool  cz_thread_set_intr(bool on);
+bool  cz_thread_abort(cz_thread_t *t, bool hogs_only);
 
 /* Thread statistics for `ps`/`top`. Returns number filled. */
 typedef struct {

@@ -707,3 +707,35 @@ int cz_net_stats(cz_net_stats_t *st)
     st->net_wakeups = net_wakeups;
     return 0;
 }
+
+/* Would a packet to ip come back to this device?  (loopback, "any", an address
+ * of any interface, also spelt as an IPv4-mapped IPv6 address) */
+bool cz_net_is_own(const cz_ipaddr_t *ip)
+{
+    static const u8 zero[16], mapped[12] = { [10] = 0xff, [11] = 0xff };
+    u32 v4 = ip->v4;
+    if (ip->family == 6) {
+        if (memcmp(ip->v6, mapped, 12) && memcmp(ip->v6, zero, 12)) {
+            struct netif *n;
+            NETIF_FOREACH(n)
+                for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++)
+                    if (!ip6_addr_isinvalid(netif_ip6_addr_state(n, i)) &&
+                        !memcmp(netif_ip6_addr(n, i)->addr, ip->v6, 16))
+                        return true;
+            return false;
+        }
+        memcpy(&v4, ip->v6 + 12, 4);         /* mapped, compatible, :: and ::1 */
+        if (!memcmp(ip->v6, zero, 12) && lwip_ntohl(v4) <= 1)
+            return true;
+    } else if (ip->family != 4) {
+        return true;
+    }
+    u8 top = (u8)v4;                         /* network byte order */
+    if (top == 127 || top == 0)
+        return true;
+    struct netif *n;
+    NETIF_FOREACH(n)
+        if (ip4_addr_get_u32(netif_ip4_addr(n)) == v4)
+            return true;
+    return false;
+}

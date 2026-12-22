@@ -21,6 +21,7 @@
 #include <cz/gfx.h>
 #include <cz/hal.h>
 #include <cz/hdmi.h>
+#include <cz/elfapp.h>
 #include <string.h>
 
 /* ======================================================================
@@ -298,7 +299,13 @@ int cz_ui_get_event(cz_ui_event_t *ev, int timeout_ms)
         u64 now = cz_time_ms();
         if (timeout_ms >= 0 && now >= deadline)
             return CZ_UI_EV_NONE;
-        cz_waitq_wait(&c->wq, timeout_ms < 0 ? -1 : (int)(deadline - now));
+        bool go = cz_thread_set_intr(true);      /* an ELF app that is ended leaves here */
+        if (go)
+            cz_waitq_wait(&c->wq, timeout_ms < 0 ? -1 : (int)(deadline - now));
+        if (!cz_thread_set_intr(false) || !go) {
+            ev->type = CZ_UI_EV_QUIT;
+            return ev->type;
+        }
     }
 }
 
@@ -458,16 +465,21 @@ static app_ctx_t *ctx_alloc(void)
     return NULL;
 }
 
-/* Wait for an app that was told to quit.  An ELF app that keeps the CPU
- * instead (a loop without a wait) is ended by force. */
+/* Wait for an app that was told to quit.  An ELF app that does not is ended
+ * by force: after a second when it keeps the CPU (a loop without a wait),
+ * else when the time is up. */
 static bool wait_done(app_ctx_t *c)
 {
     c->waiters++;
     bool ok = cz_sem_wait(&c->done, HOG_GRACE_MS) == 0;
     if (!ok) {
-        if (c->running && cz_thread_abort(c->thread, true))
+        if (c->running && cz_elfapp_abort(c->thread, true))
             CZ_LOGW(UI_TAG, "app %s keeps the CPU and does not quit; ending it", c->app->id);
         ok = cz_sem_wait(&c->done, QUIT_TIMEOUT_MS - HOG_GRACE_MS) == 0;
+        if (!ok && c->running && cz_elfapp_abort(c->thread, false)) {
+            CZ_LOGW(UI_TAG, "app %s does not quit; ending it", c->app->id);
+            ok = cz_sem_wait(&c->done, HOG_GRACE_MS) == 0;
+        }
     }
     c->waiters--;
     return ok;

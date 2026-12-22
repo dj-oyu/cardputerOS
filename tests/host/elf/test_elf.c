@@ -61,7 +61,13 @@ static void t_free(void *p)
     frees++;
     free(p);
 }
-static const elf_env_t env = { resolve, NULL, t_alloc, t_free };
+static const elf_env_t env = { resolve, NULL, t_alloc, t_free, NULL };
+/* an image that runs elsewhere than it lies in memory */
+#define RUN 0x100200000ull
+static uintptr_t t_place(void *ctx, size_t size) { (void)ctx; return size < 0x100000 ? RUN : 0; }
+static uintptr_t t_nowhere(void *ctx, size_t size) { (void)ctx; (void)size; return 0; }
+static const elf_env_t env_run = { resolve, NULL, t_alloc, t_free, t_place };
+static const elf_env_t env_nowhere = { resolve, NULL, t_alloc, t_free, t_nowhere };
 
 static u8 *file;
 static size_t flen;
@@ -135,6 +141,44 @@ static void test_load(void)
     CHECK(found, "snprintf bound in the GOT");
     elf_unload(&im, &env);
     CHECK(allocs - a0 == 1 && frees - f0 == 1, "one allocation, freed (%d/%d)", allocs - a0, frees - f0);
+}
+
+static void test_place(void)
+{
+    char err[200];
+    elf_image_t im;
+    int r = elf_load(&im, file, flen, &env_run, err, sizeof err);
+    CHECK(r == 0, "load: %d %s", r, err);
+    if (r)
+        return;
+    const cz_elf_app_info_t *info = elf_sym(&im, "cz_app_info");
+    CHECK(im.run == RUN && info && (uintptr_t)info->main >= RUN && (uintptr_t)info->main < RUN + im.size,
+          "pointers are for the run address");
+    CHECK(elf_sym_run(&im, "cz_app_info") == RUN + (uintptr_t)((const u8 *)info - im.mem), "elf_sym_run");
+    CHECK(elf_sym_run(&im, "no_such_symbol") == 0, "elf_sym_run of an absent name");
+    int x = 0, w = 0;
+    size_t end = 0;
+    for (int i = 0; i < im.nseg; i++) {
+        CHECK((im.seg[i].prot & (ELF_W | ELF_X)) != (ELF_W | ELF_X), "segment %d is W+X", i);
+        CHECK(!(im.seg[i].off & 4095) && !(im.seg[i].size & 4095) && im.seg[i].off >= end, "segment %d pages", i);
+        end = (size_t)im.seg[i].off + im.seg[i].size;
+        x += !!(im.seg[i].prot & ELF_X);
+        w += !!(im.seg[i].prot & ELF_W);
+    }
+    CHECK(x == 1 && w >= 1 && end <= ((im.size + 4095) & ~4095ull), "%d code, %d data segments", x, w);
+    elf_unload(&im, &env_run);
+    int a0 = allocs, f0 = frees;
+    CHECK(elf_load(&im, file, flen, &env_nowhere, err, sizeof err) < 0, "no room in the address space");
+    CHECK(allocs - a0 == frees - f0 && !im.mem, "freed after the failure");
+
+    /* all segments writable and executable */
+    u8 *c = copy();
+    elf64_phdr_t *ph = (elf64_phdr_t *)(c + ((elf64_ehdr_t *)c)->e_phoff);
+    for (int i = 0; i < ((elf64_ehdr_t *)c)->e_phnum; i++)
+        if (ph[i].p_type == PT_LOAD)
+            ph[i].p_flags = ELF_R | ELF_W | ELF_X;
+    CHECK(load_copy(c, flen, err, sizeof err) < 0, "W+X segment taken");
+    free(c);
 }
 
 static void test_missing(void)
@@ -268,6 +312,7 @@ int main(int argc, char **argv)
     fclose(f);
     test_peek();
     test_load();
+    test_place();
     test_missing();
     test_damaged();
     test_fuzz();

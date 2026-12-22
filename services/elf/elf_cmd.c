@@ -1,7 +1,10 @@
-/* `elf`: the ELF apps of /sd/apps, checking a file, the kernel's exports. */
+/* `elf`: the ELF apps of /sd/apps, checking a file, what libcz
+ * offers, permissions. */
 #include "elf_priv.h"
+#include <cz/fs_settings.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
+#include <cz/services.h>
 #include <cz/tty.h>
 #include <cz/ui.h>
 #include <cz/vfs.h>
@@ -19,8 +22,9 @@ static void list(cz_tty_t *t)
         if (e->registered || e->running) {
             cz_tty_printf(t, "%-12s %-20s %s, %llu bytes%s", e->id, e->title, e->path, (unsigned long long)e->size,
                           e->icon ? ", icon" : "");
-            if (e->base)
-                cz_tty_printf(t, ", running at 0x%lx (%u bytes)", (unsigned long)e->base, (unsigned)e->memsize);
+            if (e->proc)
+                cz_tty_printf(t, ", running (%u KiB, %d thread%s)", (unsigned)(e->proc->mem >> 10), e->proc->refs - 1,
+                              e->proc->refs == 2 ? "" : "s");
             if (e->gone)
                 cz_tty_printf(t, ", file removed");
             cz_tty_printf(t, "\n");
@@ -32,6 +36,14 @@ static void list(cz_tty_t *t)
     }
     if (!n)
         cz_tty_printf(t, "no ELF apps in %s\n", CZ_ELF_APP_DIR);
+}
+
+static void perm_names(cz_tty_t *t, u32 p)
+{
+    for (u32 b = 1; b <= CZ_PERM_ALL; b <<= 1)
+        if (p & b)
+            cz_tty_printf(t, " %s", cz_elfapp_perm_name(b));
+    cz_tty_printf(t, p ? "\n" : " nothing\n");
 }
 
 static int info(cz_tty_t *t, const char *arg)
@@ -49,43 +61,112 @@ static int info(cz_tty_t *t, const char *arg)
     char err[160];
     cz_elf_app_info_t ai;
     int ri = elf_read_info(buf, len, &ai, err, sizeof err);
-    if (ri == 0)
+    if (ri == 0) {
         cz_tty_printf(t, "app:     id %s, title \"%s\", glyph '%c', colour 0x%04x, flags 0x%x, order %d, ABI %u\n", ai.id,
                       ai.title, ai.glyph ? ai.glyph : ' ', ai.color, (unsigned)ai.flags, (int)ai.order,
                       (unsigned)ai.abi);
-    else
+        cz_tty_printf(t, "wants:  ");
+        perm_names(t, ai.perms);
+    } else
         cz_tty_printf(t, "app:     %s\n", err);
     elf_image_t im;
-    r = elf_load(&im, buf, len, &elf_kernel_env, err, sizeof err);
+    r = proc_check(buf, len, &im, err, sizeof err);
     cz_free(buf);
     if (r < 0) {
         cz_tty_printf(t, "load:    FAILED: %s\n", err);
         return 1;
     }
-    cz_tty_printf(t, "load:    OK, %u bytes of memory, %u dynamic symbols, %u relocations, %u kernel symbols bound\n",
+    cz_tty_printf(t, "load:    OK, %u bytes of memory, %u dynamic symbols, %u relocations, %u symbols of libcz bound\n",
                   (unsigned)im.size, (unsigned)im.nsyms, (unsigned)im.nrela, (unsigned)im.nimports);
-    elf_unload(&im, &elf_kernel_env);              /* nothing of it ran */
     return ri == 0 ? 0 : 1;
 }
 
 static int exports(cz_tty_t *t, const char *pat)
 {
-    int n = cz_export_count(), shown = 0;
-    if (!pat) {
-        cz_tty_printf(t, "%d kernel symbols are exported to ELF apps (elf exports TEXT lists those containing TEXT)\n", n);
-        return 0;
-    }
-    for (int i = 0; i < n; i++) {
-        const cz_export_t *x = cz_export_get(i);
-        if (strstr(x->name, pat)) {
-            cz_tty_printf(t, "%-40s 0x%lx\n", x->name, (unsigned long)(uintptr_t)x->addr);
+    const elf_image_t *lib = libcz_image();
+    int n = 0, shown = 0;
+    for (u32 i = 1; lib && i < lib->nsyms; i++) {
+        const elf64_sym_t *s = &lib->syms[i];
+        if (s->st_shndx == 0 || s->st_name >= lib->strsz)
+            continue;
+        n++;
+        if (pat && strstr(lib->strtab + s->st_name, pat)) {
+            cz_tty_printf(t, "%s\n", lib->strtab + s->st_name);
             shown++;
             if (cz_shell_interrupted(t))
                 return 130;
         }
     }
-    cz_tty_printf(t, "%d of %d\n", shown, n);
+    if (pat)
+        cz_tty_printf(t, "%d of %d\n", shown, n);
+    else
+        cz_tty_printf(t, "libcz offers %d symbols to ELF apps (elf exports TEXT lists those containing TEXT)\n", n);
     return 0;
+}
+
+static elf_app_t *by_id(const char *id)
+{
+    for (int i = 0; i < ELF_MAX_APPS; i++) {
+        elf_app_t *e = elf_app_slot(i);
+        if (e->used && (e->registered || e->running) && !strcmp(e->id, id))
+            return e;
+    }
+    return NULL;
+}
+
+static int perms(cz_tty_t *t, const char *id)
+{
+    int shown = 0;
+    for (int i = 0; i < ELF_MAX_APPS; i++) {
+        elf_app_t *e = elf_app_slot(i);
+        if (!e->used || !e->registered || (id && strcmp(id, e->id)))
+            continue;
+        shown++;
+        int p = cz_elfapp_perms(e->id);
+        cz_tty_printf(t, "%s\n  wants:  ", e->id);
+        perm_names(t, e->perms);
+        cz_tty_printf(t, "  may:    ");
+        if (p < 0 && e->perms)
+            cz_tty_printf(t, "(not asked yet)\n");
+        else
+            perm_names(t, p < 0 ? 0 : (u32)p & e->perms);
+    }
+    if (!shown)
+        cz_tty_printf(t, id ? "elf: no app %s\n" : "no ELF apps\n", id);
+    return shown ? 0 : 1;
+}
+
+/* elf allow ID [all | none | ask | NAME...]: what it may do from its next start on */
+static int allow(cz_tty_t *t, int argc, char **argv)
+{
+    const char *id = argv[0];
+    if (!by_id(id)) {
+        cz_tty_printf(t, "elf: no app %s\n", id);
+        return 1;
+    }
+    u32 p = 0;
+    for (int i = 1; i < argc; i++) {
+        u32 bit = 0;
+        for (u32 b = 1; b <= CZ_PERM_ALL; b <<= 1)
+            if (!strcmp(argv[i], cz_elfapp_perm_name(b)))
+                bit = b;
+        if (!strcmp(argv[i], "ask") && argc == 2) {
+            char k[CZ_SETTING_KEY_MAX];
+            snprintf(k, sizeof k, "perm.%s", id);
+            cz_setting_unset(k);
+            return 0;
+        }
+        if (!strcmp(argv[i], "all"))
+            bit = CZ_PERM_ALL;
+        else if (!bit && strcmp(argv[i], "none")) {
+            cz_tty_printf(t, "elf: no permission \"%s\" (net files-read files mic camera clipboard, all, none, ask)\n",
+                          argv[i]);
+            return 2;
+        }
+        p |= bit;
+    }
+    int r = cz_elfapp_set_perms(id, p);
+    return r < 0 ? cz_shell_error(t, "elf", id, r) : 0;
 }
 
 /* The app from PATH (a registered one), or NULL. */
@@ -143,24 +224,20 @@ static int run(cz_tty_t *t, const char *arg)
     return 0;
 }
 
-/* End an app that does not quit: ask, then stop its threads in its own code. */
+/* End an app: ask, then by force. */
 static int kill_app(cz_tty_t *t, const char *id)
 {
-    int r = cz_app_quit(id);
-    if (r == 0)
-        return 0;
+    int r = cz_app_quit(id);                    /* ends an ELF app by force after 3 s */
     if (r != -CZ_ETIMEDOUT)
-        return cz_shell_error(t, "elf", id, r);
-    for (int i = 0; i < ELF_MAX_APPS; i++) {
-        elf_app_t *e = elf_app_slot(i);
-        if (!e->used || !e->running || strcmp(e->id, id) || !cz_thread_abort(e->thread, false))
-            continue;
-        for (int ms = 0; ms < 2000 && e->running; ms += 50)
-            cz_sleep_ms(50);
-        if (!e->running)
-            return 0;
-    }
-    cz_tty_printf(t, "elf: %s waits inside the kernel and cannot be ended\n", id);
+        return r ? cz_shell_error(t, "elf", id, r) : 0;
+    elf_app_t *e = by_id(id);
+    if (e && e->proc)
+        proc_abort(e->proc, false);
+    for (int ms = 0; e && ms < 3000 && e->running; ms += 50)
+        cz_sleep_ms(50);
+    if (!e || !e->running)
+        return 0;
+    cz_tty_printf(t, "elf: %s is still in a system call\n", id);
     return 1;
 }
 
@@ -185,7 +262,17 @@ static int cmd_elf(cz_tty_t *t, int argc, char **argv)
         return run(t, argv[2]);
     if (!strcmp(sub, "kill") && argc > 2)
         return kill_app(t, argv[2]);
-    cz_tty_printf(t, "usage: elf [list] | elf scan | elf info FILE | elf run ID|FILE | elf kill ID | elf exports [TEXT]\n");
+    if (!strcmp(sub, "perms"))
+        return perms(t, argc > 2 ? argv[2] : NULL);
+    if (!strcmp(sub, "allow") && argc > 3)
+        return allow(t, argc - 2, argv + 2);
+    if (!strcmp(sub, "reset") && argc > 2) {
+        int r = cz_elfapp_forget(argv[2]);
+        cz_tty_printf(t, r < 0 ? "elf: bad id %s\n" : "%s: permissions and settings forgotten\n", argv[2]);
+        return r < 0;
+    }
+    cz_tty_printf(t, "usage: elf [list] | elf scan | elf info FILE | elf run ID|FILE | elf kill ID | elf exports [TEXT]\n"
+                     "       elf perms [ID] | elf allow ID all|none|ask|PERMISSION... | elf reset ID\n");
     return 2;
 }
-CZ_SHELL_CMD(elf, "elf [list|scan|info FILE|run ID|kill ID|exports [TEXT]] - apps loaded from /sd/apps", cmd_elf);
+CZ_SHELL_CMD(elf, "elf [list|scan|info FILE|run ID|kill ID|perms|allow ID ...|reset ID|exports [TEXT]] - apps loaded from /sd/apps", cmd_elf);

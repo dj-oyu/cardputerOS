@@ -26,6 +26,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
     `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
+  * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44);
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
   * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate);
   * the USB drive (mass storage) mode with macOS (mount, copy, eject) and Windows;
@@ -41,6 +42,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * the compass while tilted, and the camera outdoors or under other lamps;
   * pulling the SD card while running, and GPT cards;
   * ALAC, gapless playback between sample rates, several sounds at once, and copy and paste in the Terminal;
+  * the permission question and Settings > App permissions by hand, and HTTP/TLS from an ELF app;
   * standby current.
 
   Each device run is recorded under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).
@@ -53,9 +55,9 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389, microphones), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP, HFP microphone, HID and LE), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
-| `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port) |
+| `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
-| `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps loaded from `/sd/apps`) |
+| `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
 | `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
@@ -240,6 +242,10 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
   * Hand DMA engines bus addresses: `CZ_PHYS_TO_BUS(ptr)`, `CZ_PERIPH_BUS(offset)`.
 * **Registration.** `CZ_INIT(fn, level)`, `CZ_APP(...)` and `CZ_SHELL_CMD(...)` go into linker
   sections, so there are no central lists to edit.
+* **ELF apps are untrusted.** They run at EL0 and reach the kernel only through `services/elf/sys.c`. A public
+  function that apps should have needs a wrapper in `lib/libcz` and a system call that checks every argument,
+  the permission and the paths (docs/modules/elf.md, "Adding a call"). Add its misuse to
+  `tests/integration/elf_attack.c`. Never pass a pointer from an app on without `uptr` / `copy_in`.
 * **Settings.** Read with `cz_setting_get_int("module.key", default)` or
   `cz_setting_get("module.key", default)` for strings. Document new keys in the
   module doc and in `docs/USAGE.md`. Defaults that should be visible on the card go in

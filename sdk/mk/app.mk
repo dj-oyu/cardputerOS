@@ -82,7 +82,7 @@ $(APP).debug.elf: $(OBJS)
 	$(call SAY,LD,$@)
 	$(Q)$(CC) $(CZ_LDFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS) $(LIBGCC)
 
-# The kernel binds the app by name to what it exports (lib/exports.txt): refuse anything else here
+# The app is bound by name to libcz, the library it runs with (lib/exports.txt): refuse anything else here
 # rather than on the device.  Weak references (w) may stay unresolved: they become 0.
 $(APP).elf: $(APP).debug.elf $(CZ_SDK_DIR)/lib/exports.txt
 	@rm -f $@
@@ -90,7 +90,7 @@ $(APP).elf: $(APP).debug.elf $(CZ_SDK_DIR)/lib/exports.txt
 	$(Q)und=$$($(NM) -D --undefined-only -P $< | awk '$$2 == "U" { print $$1 }' | \
 	        grep -vxF -f $(CZ_SDK_DIR)/lib/exports.txt); \
 	if [ -n "$$und" ]; then \
-	    echo "$(APP): uses symbols the kernel does not export (only cz_*, ak_* and the C library are):" $$und >&2; \
+	    echo "$(APP): uses symbols libcz does not have (lib/exports.txt lists them):" $$und >&2; \
 	    exit 1; \
 	fi
 	$(Q)$(OBJCOPY) --strip-debug $< $@

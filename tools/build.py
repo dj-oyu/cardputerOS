@@ -28,12 +28,17 @@ module.json (all keys optional):
     "elfapp": true                    an ELF app for /sd/apps (services/elf), not part
                                       of the kernel: compiled -fPIC, linked -shared into
                                       build/<v>/elfapps/<dir name>.elf (a string: that name)
+    "userlib": "libcz", "uses": [..]  the library of ELF apps, see below
   }
 
-Exports: every kernel symbol named cz_* or ak_* and everything the C library
-(lib/libc) defines is listed by name in a table linked into the kernel
-(build/<v>/gen/exports/cz_exports.S, the names also in build/<v>/exports.txt);
-the ELF app loader binds apps to it.  An ELF app that needs a symbol missing
+libcz (lib/libcz, "userlib": "libcz"): the library of ELF apps, which run at EL0
+(docs/modules/elf.md).  It is linked from its own sources plus those of other
+modules ("uses"), compiled a second time with -fPIC and -DCZ_USER_LIB into
+build/<v>/uobj/, and the result (build/<v>/libcz.so) is embedded in the kernel.
+  "uses": [{"module": "gui/gfx", "only": [...], "exclude": [...], "archive": true}]
+only / exclude: fnmatch on the module-relative path; archive: take only what the
+rest refers to.  It exports its cz_* and ak_* functions and the C library; the
+names are in build/<v>/exports.txt.  An ELF app that needs a symbol missing
 from it fails its module.
 
 "generate": the script is run as
@@ -92,6 +97,8 @@ BASE_ASFLAGS = ARCH_FLAGS + ["-g", "-D__ASSEMBLY__", "-D__CARDPUTER_OS__=1"]
 APP_CFLAGS = [f for f in BASE_CFLAGS if f not in ("-fno-pic", "-fno-pie")] + ["-fPIC", "-fvisibility=hidden"]
 APP_LDFLAGS = ["-shared", "-nostdlib", "-Wl,-z,text", "-Wl,-z,max-page-size=4096", "-Wl,--hash-style=sysv",
                "-Wl,-z,noexecstack", "-Wl,--build-id=none"]
+# libcz: the same, without hiding (a version script picks what it exports)
+ULIB_CFLAGS = [f for f in APP_CFLAGS if f != "-fvisibility=hidden"]
 
 
 def sh(cmd, **kw):
@@ -287,6 +294,7 @@ def main():
     extra_d = ["-D" + d for d in args.D]
 
     objdir = os.path.join(bdir, "obj")
+    ulib = next((m for m in mods if m.cfg.get("userlib")), None)
     libdir = os.path.join(bdir, "lib")
     os.makedirs(libdir, exist_ok=True)
 
@@ -296,7 +304,7 @@ def main():
             m.failed = True
             m.errors.append(m.cfg_error)
             continue
-        if only and m.rel not in only:
+        if (only and m.rel not in only) or m is ulib:
             continue
         mflags = list(m.cfg.get("cflags", []))
         minc = ["-I" + os.path.normpath(p) for p in m.cfg.get("include", [])]
@@ -313,6 +321,10 @@ def main():
                 flags = cbase + incs + minc + mflags + extra_d
             cmd = [CC] + flags + ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
             jobs.append((m, src, obj, dep, cmd))
+
+    ulib_objs = []
+    if ulib and (not only or ulib.rel in only):
+        ulib_objs = userlib_jobs(ulib, mods, bdir, incs, extra_d, jobs)
 
     def run(job):
         m, src, obj, dep, cmd = job
@@ -349,14 +361,12 @@ def main():
     # archive modules
     linked = []
     failed_mods = []
-    lib_mod = {}                      # archive -> module (for the export table)
     for m in mods:
-        if m.cfg.get("elfapp"):
+        if m.cfg.get("elfapp") or m is ulib:
             if m.failed:
                 failed_mods.append(m)
-            continue                  # linked on its own after the kernel
+            continue                  # linked on its own
         lib = os.path.join(libdir, f"lib{m.name}.a")
-        lib_mod[lib] = m
         if m.failed:
             failed_mods.append(m)
             if os.path.exists(lib):
@@ -387,6 +397,16 @@ def main():
             compiled += 1
         linked.append(lib)
 
+    ulib_obj, exported = None, set()
+    if ulib:
+        if ulib_objs and not ulib.failed:
+            msg = link_userlib(ulib_objs, bdir)
+            if msg:
+                ulib.failed = True
+                ulib.errors.append(msg)
+                failed_mods.append(ulib)
+        ulib_obj, exported = embed_userlib(bdir)
+
     for m in failed_mods:
         print(f"\n==== MODULE FAILED: {m.rel} ====")
         for e in m.errors:
@@ -405,11 +425,7 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
-    exp_obj, exported = gen_exports(bdir, linked, lib_mod)
-    if exp_obj is None:
-        print("EXPORT TABLE FAILED")
-        return 2
-    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf, exp_obj, "-Wl,--whole-archive"] + linked + \
+    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + ([ulib_obj] if ulib_obj else []) + ["-Wl,--whole-archive"] + linked + \
           ["-Wl,--no-whole-archive", libgcc()]
     r = sh(cmd)
     if r.returncode != 0:
@@ -452,61 +468,115 @@ def main():
     return 0
 
 
-def gen_exports(bdir, libs, lib_mod):
-    """The kernel's export table for ELF apps: the global symbols the kernel
-    archives define, named cz_* / ak_*, plus everything of the C library.  It
-    is assembly (no prototypes to clash with) and refers to the symbols by
-    name, so the linker fills in their addresses.  Returns (object, names)."""
-    names = set()
-    for lib in libs:
-        m = lib_mod.get(lib)
-        libc = m is not None and (m.rel == "lib/libc" or m.rel.startswith("lib/libc/"))
-        out = sh([NM, "-g", "--defined-only", "-P", lib]).stdout
-        for line in out.splitlines():
-            parts = line.split()
-            if len(parts) < 2 or line.rstrip().endswith(":"):
+def userlib_jobs(ulib, mods, bdir, incs, extra_d, jobs):
+    """Add the compile jobs of libcz to jobs.  Returns [(object, module, take whole?)]."""
+    byrel = {m.rel: m for m in mods}
+    own = ["-I" + ulib.rel] + ["-I" + os.path.normpath(p) for p in ulib.cfg.get("include", [])]
+    uflags = list(ulib.cfg.get("cflags", []))
+    out = []
+    for use in [{"module": ulib.rel}] + ulib.cfg.get("uses", []):
+        m = byrel.get(use["module"])
+        if m is None:
+            ulib.failed = True
+            ulib.errors.append(f"{ulib.rel} needs the module {use['module']} (left out with --skip?)")
+            continue
+        flags = incs + own + (["-I" + os.path.normpath(p) for p in m.cfg.get("include", [])] +
+                              list(m.cfg.get("cflags", [])) if m is not ulib else []) + uflags + extra_d
+        for src in m.sources:
+            rel = os.path.relpath(src, m.rel)
+            if use.get("only") and not any(fnmatch.fnmatch(rel, p) for p in use["only"]):
                 continue
-            n = parts[0]
-            if libc or n.startswith(("cz_", "ak_")):
-                names.add(n)
-    names -= {"cz_exports", "cz_exports_count"}
-    names = sorted(names)                  # byte order = strcmp order (the loader bisects)
-    gdir = os.path.join(bdir, "gen", "exports")
-    os.makedirs(gdir, exist_ok=True)
-    src = os.path.join(gdir, "cz_exports.S")
-    lines = ["/* generated by tools/build.py: the kernel symbols ELF apps can use */",
-             '\t.section .rodata.cz_exports, "a"', "\t.balign 8", "\t.global cz_exports",
-             "\t.type cz_exports, %object", "cz_exports:"]
-    lines += [f"\t.quad .Lczx{i}, {n}" for i, n in enumerate(names)]
-    lines += ["\t.size cz_exports, . - cz_exports", "\t.balign 4", "\t.global cz_exports_count",
-              "\t.type cz_exports_count, %object", "cz_exports_count:", f"\t.word {len(names)}",
-              "\t.size cz_exports_count, 4", '\t.section .rodata.cz_export_names, "a"']
-    lines += [f'.Lczx{i}:\t.asciz "{n}"' for i, n in enumerate(names)]
-    text = "\n".join(lines) + "\n"
-    old = None
-    if os.path.exists(src):
-        with open(src) as f:
-            old = f.read()
-    obj = os.path.join(gdir, "cz_exports.o")
-    if old != text or not os.path.exists(obj):
+            if any(fnmatch.fnmatch(rel, p) for p in use.get("exclude", [])):
+                continue
+            obj = os.path.join(bdir, "uobj", src + ".o")
+            dep = os.path.join(bdir, "uobj", src + ".d")
+            os.makedirs(os.path.dirname(obj), exist_ok=True)
+            cmd = [CC] + (BASE_ASFLAGS if src.endswith(".S") else ULIB_CFLAGS) + flags + \
+                  ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
+            jobs.append((ulib, src, obj, dep, cmd))
+            out.append((obj, m, not use.get("archive")))
+    return out
+
+
+def defined_symbols(objs):
+    names = set()
+    for line in sh([NM, "-g", "--defined-only", "-P"] + objs).stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and not line.rstrip().endswith(":"):
+            names.add(parts[0])
+    return names
+
+
+def link_userlib(objs, bdir):
+    """build/<v>/libcz.so (stripped) and libcz.debug.so.  Returns None or the error text."""
+    whole = [o for o, _, w in objs if w]
+    libc = [o for o, m, w in objs if w and (m.rel + "/").startswith("lib/libc/")]
+    names = {n for n in defined_symbols(whole)
+             if n.startswith(("cz_", "ak_")) and not n.startswith(("cz__", "cz_mbox_"))}
+    names |= defined_symbols(libc) | {"cz__ustart", "cz__uthread"}
+    ver = os.path.join(bdir, "libcz.ver")
+    with open(ver, "w") as f:
+        f.write("{ global:\n" + "".join(f"  {n};\n" for n in sorted(names)) + "local: *; };\n")
+    arch = os.path.join(bdir, "libcz-parts.a")
+    if os.path.exists(arch):
+        os.remove(arch)
+    parts = [o for o, _, w in objs if not w]
+    if parts:
+        r = sh([AR, "rcsD", arch] + parts)
+        if r.returncode != 0:
+            return r.stdout
+    full, out = os.path.join(bdir, "libcz.debug.so"), os.path.join(bdir, "libcz.so")
+    r = sh([CC] + ARCH_FLAGS + APP_LDFLAGS + ["-Wl,-z,defs", "-Wl,-Bsymbolic", "-Wl,--gc-sections",
+           "-Wl,--version-script=" + ver, "-o", full] + whole + ([arch] if parts else []) + [libgcc()])
+    if r.returncode != 0:
+        return r.stdout
+    if r.stdout.strip():
+        sys.stdout.write(r.stdout)
+    tmp = out + ".tmp"
+    r = sh([OBJCOPY, "--strip-all", full, tmp])
+    if r.returncode != 0:
+        return r.stdout
+    with open(tmp, "rb") as f:
+        new = f.read()
+    if os.path.exists(out):
+        with open(out, "rb") as f:
+            if f.read() == new:
+                os.remove(tmp)
+                return None
+    os.replace(tmp, out)
+    return None
+
+
+def embed_userlib(bdir):
+    """The object that holds libcz.so for services/elf, and the names it
+    exports (also written to exports.txt).  (None, empty) without a libcz."""
+    so = os.path.join(bdir, "libcz.so")
+    if not os.path.exists(so):
+        return None, set()
+    names = {line.split()[0] for line in sh([NM, "-D", "--defined-only", "-P", so]).stdout.splitlines() if line}
+    names -= {"cz__ustart", "cz__uthread"}
+    with open(os.path.join(bdir, "exports.txt"), "w") as f:
+        f.write("\n".join(sorted(names)) + "\n")
+    src, obj = os.path.join(bdir, "libcz-embed.S"), os.path.join(bdir, "libcz-embed.o")
+    if not os.path.exists(obj) or os.path.getmtime(obj) <= os.path.getmtime(so):
         with open(src, "w") as f:
-            f.write(text)
+            f.write("/* generated by tools/build.py: the library of ELF apps (services/elf/proc.c) */\n"
+                    '\t.section .rodata.libcz, "a"\n\t.balign 64\n\t.global cz_libcz_start, cz_libcz_end\n'
+                    f'cz_libcz_start:\n\t.incbin "{so}"\ncz_libcz_end:\n')
         r = sh([CC] + BASE_ASFLAGS + ["-c", src, "-o", obj])
         if r.returncode != 0:
             sys.stdout.write(r.stdout)
             return None, names
-    with open(os.path.join(bdir, "exports.txt"), "w") as f:
-        f.write("\n".join(names) + "\n")
-    return obj, set(names)
+    return obj, names
 
 
-UNEXPORTED = "uses symbols the kernel does not export"
+UNEXPORTED = "uses symbols libcz does not have"
 
 
 def link_elfapp(objs, out, exported=None):
     """Link an ELF app (position-independent shared object) from its objects
     into out, stripped of debug info (out minus .elf plus .debug.elf keeps
-    it).  exported: the kernel's export names, to refuse an app that uses
+    it).  exported: the names libcz exports, to refuse an app that uses
     anything else.  Returns None, or the error text."""
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     full = out[:-4] + ".debug.elf" if out.endswith(".elf") else out + ".debug"
@@ -523,7 +593,7 @@ def link_elfapp(objs, out, exported=None):
             if len(parts) >= 2 and parts[1] == "U" and parts[0] not in exported:
                 und.append(parts[0])
         if und:
-            return UNEXPORTED + " (only cz_*, ak_* and the C library are): " + " ".join(sorted(und))
+            return UNEXPORTED + " (exports.txt lists what apps can use): " + " ".join(sorted(und))
     r = sh([OBJCOPY, "--strip-debug", full, out])
     if r.returncode != 0:
         return r.stdout

@@ -1,49 +1,14 @@
 /* ELF apps from /sd/apps: the scan that registers them with the launcher,
  * and the run that loads one, starts it and frees it again (include/cz/elfapp.h). */
 #include "elf_priv.h"
+#include <cz/fs_settings.h>
 #include <cz/kernel.h>
-#include <cz/audio_stream.h>
 #include <cz/mem.h>
+#include <cz/services.h>
 #include <cz/vfs.h>
-#include <setjmp.h>
 #include <string.h>
 #include <stdio.h>
-
-/* ---------------------------------------------------------------- exports -- */
-extern const cz_export_t cz_exports[] CZ_WEAK;          /* tools/build.py writes them */
-extern const u32 cz_exports_count CZ_WEAK;
-
-int cz_export_count(void) { return &cz_exports_count ? (int)cz_exports_count : 0; }
-
-const cz_export_t *cz_export_get(int i)
-{
-    return i >= 0 && i < cz_export_count() ? &cz_exports[i] : NULL;
-}
-
-const void *cz_export_find(const char *name)
-{
-    int lo = 0, hi = cz_export_count() - 1;
-    while (lo <= hi) {
-        int mid = (lo + hi) / 2, c = strcmp(name, cz_exports[mid].name);
-        if (!c)
-            return cz_exports[mid].addr;
-        if (c < 0)
-            hi = mid - 1;
-        else
-            lo = mid + 1;
-    }
-    return NULL;
-}
-
-static const void *k_resolve(const char *name, void *ctx)
-{
-    (void)ctx;
-    return cz_export_find(name);
-}
-static void *k_alloc(size_t align, size_t size) { return cz_memalign(align, size); }
-static void k_free(void *p) { cz_free(p); }
-
-const elf_env_t elf_kernel_env = { k_resolve, NULL, k_alloc, k_free };
+#include <stdlib.h>
 
 /* ------------------------------------------------------------------ files -- */
 int elf_read_file(const char *path, u8 **buf, size_t *len)
@@ -64,16 +29,6 @@ int elf_read_file(const char *path, u8 **buf, size_t *len)
     return 0;
 }
 
-static bool id_ok(const char *id)
-{
-    if (!id[0])
-        return false;
-    for (const char *p = id; *p; p++)
-        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_' || *p == '-' || *p == '.'))
-            return false;
-    return true;
-}
-
 int elf_read_info(const u8 *buf, size_t len, cz_elf_app_info_t *info, char *err, size_t errlen)
 {
     memset(info, 0, sizeof(*info));
@@ -86,7 +41,7 @@ int elf_read_info(const u8 *buf, size_t len, cz_elf_app_info_t *info, char *err,
         snprintf(err, errlen, "not an AArch64 ELF app (-fPIC -shared)");
         return -CZ_EINVAL;
     }
-    if ((size_t)n < sizeof(*info) || info->magic != CZ_ELF_APP_MAGIC) {
+    if ((size_t)n < offsetof(cz_elf_app_info_t, id) || info->magic != CZ_ELF_APP_MAGIC) {
         snprintf(err, errlen, "cz_app_info is not a CZ_ELF_APP descriptor");
         return -CZ_EINVAL;
     }
@@ -95,10 +50,18 @@ int elf_read_info(const u8 *buf, size_t len, cz_elf_app_info_t *info, char *err,
                  (unsigned)CZ_ELF_ABI);
         return -CZ_EINVAL;
     }
+    if ((size_t)n < sizeof(*info)) {
+        snprintf(err, errlen, "cz_app_info is cut short");
+        return -CZ_EINVAL;
+    }
     info->id[sizeof(info->id) - 1] = 0;
     info->title[sizeof(info->title) - 1] = 0;
-    if (!id_ok(info->id)) {
-        snprintf(err, errlen, "bad id \"%s\" (a-z, 0-9, . _ -)", info->id);
+    info->perms &= CZ_PERM_ALL;
+    for (char *c = info->title; *c; c++)
+        if ((u8)*c < ' ' || *c == 0x7f)
+            *c = ' ';
+    if (!policy_id_ok(info->id)) {
+        snprintf(err, errlen, "bad id (a-z, 0-9, then also . _ -)");
         return -CZ_EINVAL;
     }
     return 0;
@@ -157,6 +120,7 @@ static void load_entry(elf_app_t *e, const char *path, const cz_stat_t *st)
     }
     strlcpy(e->id, info.id, sizeof(e->id));
     strlcpy(e->title, info.title[0] ? info.title : info.id, sizeof(e->title));
+    e->perms = info.perms;
     memset(&e->app, 0, sizeof(e->app));
     e->app.id = e->id;
     e->app.title = e->title;
@@ -252,83 +216,157 @@ int cz_elfapp_scan(void)
     return n;
 }
 
-/* Called from the exception handler: reads the table, takes no lock. */
-bool cz_elfapp_where(uintptr_t addr, char *buf, size_t n)
+/* ------------------------------------------------------------ permissions -- */
+static const struct { u32 bit; const char *name, *what; } perm_tab[] = {
+    { CZ_PERM_NET, "net", "the network" },
+    { CZ_PERM_FILES_READ, "files-read", "your files (read)" },
+    { CZ_PERM_FILES, "files", "your files (read, change, delete)" },
+    { CZ_PERM_MIC, "mic", "the microphone" },
+    { CZ_PERM_CAMERA, "camera", "the camera" },
+    { CZ_PERM_CLIPBOARD, "clipboard", "the clipboard" },
+};
+
+const char *cz_elfapp_perm_name(u32 bit)
 {
-    for (int i = 0; i < ELF_MAX_APPS; i++) {
-        const elf_app_t *e = &tab[i];
-        if (e->used && e->base && addr >= e->base && addr - e->base < e->memsize) {
-            const char *f = strrchr(e->path, '/');
-            snprintf(buf, n, "%s+0x%lx", f ? f + 1 : e->path, (unsigned long)(addr - e->base));
+    for (size_t i = 0; i < CZ_ARRAY_SIZE(perm_tab); i++)
+        if (perm_tab[i].bit == bit)
+            return perm_tab[i].name;
+    return NULL;
+}
+
+/* setting perm.ID = "asked,granted" */
+static void perms_get(const char *id, u32 *asked, u32 *granted)
+{
+    char k[CZ_SETTING_KEY_MAX], *e;
+    snprintf(k, sizeof k, "perm.%s", id);
+    const char *v = cz_setting_get(k, "0,0");
+    *asked = (u32)strtoul(v, &e, 0) & CZ_PERM_ALL;
+    *granted = *e == ',' ? (u32)strtoul(e + 1, NULL, 0) & *asked : 0;
+}
+
+static int perms_put(const char *id, u32 asked, u32 granted)
+{
+    char k[CZ_SETTING_KEY_MAX], v[32];
+    snprintf(k, sizeof k, "perm.%s", id);
+    snprintf(v, sizeof v, "%u,%u", (unsigned)asked, (unsigned)granted);
+    return cz_setting_set(k, v);
+}
+
+int cz_elfapp_perms(const char *id)
+{
+    u32 asked, granted;
+    perms_get(id, &asked, &granted);
+    return asked ? (int)granted : -1;
+}
+
+int cz_elfapp_set_perms(const char *id, u32 perms)
+{
+    if (!policy_id_ok(id) || (perms & ~(u32)CZ_PERM_ALL))
+        return -CZ_EINVAL;
+    u32 asked = CZ_PERM_ALL, had, granted;
+    for (int k = 0; k < ELF_MAX_APPS; k++)     /* what a later version adds is still asked about */
+        if (tab[k].used && tab[k].registered && !strcmp(tab[k].id, id)) {
+            perms_get(id, &had, &granted);
+            asked = had | tab[k].perms | perms;
+        }
+    return perms_put(id, asked, perms);
+}
+
+int cz_elfapp_forget(const char *id)
+{
+    if (!policy_id_ok(id) || strlen(id) >= sizeof(tab[0].id))
+        return -CZ_EINVAL;
+    char k[CZ_SETTING_KEY_MAX], pre[CZ_SETTING_KEY_MAX];
+    snprintf(k, sizeof k, "perm.%s", id);
+    snprintf(pre, sizeof pre, "app.%s/", id);
+    int n = cz_setting_unset(k) == 0;
+    const char *key;
+    for (int i = 0; cz_setting_at(i, &key, NULL) == 1;) {
+        if (strncmp(key, pre, strlen(pre))) {
+            i++;
+            continue;
+        }
+        strlcpy(k, key, sizeof k);
+        if (cz_setting_unset(k) < 0)
+            i++;
+        else
+            n++;
+    }
+    return n;
+}
+
+bool cz_elfapp_get(int i, char id[24], char title[32], u32 *wants)
+{
+    for (int k = 0; k < ELF_MAX_APPS; k++)
+        if (tab[k].used && tab[k].registered && i-- == 0) {
+            strlcpy(id, tab[k].id, 24);
+            strlcpy(title, tab[k].title, 32);
+            *wants = tab[k].perms;
             return true;
         }
-    }
     return false;
 }
 
+/* What the app may do: asks the user about what they were not asked before.
+ * false: the app was told to quit meanwhile. */
+static bool ask_perms(const elf_app_t *e, u32 want, u32 *granted)
+{
+    u32 asked;
+    perms_get(e->id, &asked, granted);
+    u32 ask = want & ~asked;
+    if (ask) {
+        char m[256];                       /* all of it has to fit on the LCD: five lines */
+        size_t n = (size_t)snprintf(m, sizeof m, "%s (%s) wants to use", e->title, e->id);
+        const char *sep = " ";
+        for (size_t i = 0; i < CZ_ARRAY_SIZE(perm_tab); i++)
+            if (ask & perm_tab[i].bit && !(perm_tab[i].bit == CZ_PERM_FILES_READ && (ask & CZ_PERM_FILES))) {
+                n += (size_t)snprintf(m + n, sizeof m - n, "%s%s", sep, perm_tab[i].what);
+                sep = ", ";
+            }
+        bool yes = cz_ui_confirm_no("Allow access?", m);
+        if (cz_ui_should_quit())
+            return false;
+        if (yes)
+            *granted |= ask;
+        perms_put(e->id, asked | ask, *granted);
+        CZ_LOGI(ELF_TAG, "%s: permissions 0x%x %s", e->id, (unsigned)ask, yes ? "allowed" : "refused");
+    }
+    *granted &= want;
+    return true;
+}
+
 /* -------------------------------------------------------------------- run -- */
-static int load_and_run(elf_app_t *e, void *arg, char *err, size_t errlen)
+static int load_and_run(elf_app_t *e, char *err, size_t errlen)
 {
     u8 *buf;
     size_t len;
     int r = elf_read_file(e->path, &buf, &len);
     if (r < 0) {
-        snprintf(err, errlen, "cannot read %s (%d)", e->path, r);
+        snprintf(err, errlen, "cannot read it (%d)", r);
         return r;
     }
-    elf_image_t im;
-    r = elf_load(&im, buf, len, &elf_kernel_env, err, errlen);
+    /* the file may have changed since the scan: what counts is what runs */
+    cz_elf_app_info_t info;
+    u32 perms = 0;
+    r = elf_read_info(buf, len, &info, err, errlen);
+    if (r == 0 && strcmp(info.id, e->id)) {
+        snprintf(err, errlen, "the file changed; try again");
+        r = -CZ_EAGAIN;
+    }
+    if (r == 0 && ask_perms(e, info.perms, &perms))
+        r = proc_run(&info, e->path, buf, len, perms, &e->proc, err, errlen);
     cz_free(buf);
-    if (r < 0)
-        return r;
-    const cz_elf_app_info_t *info = elf_sym(&im, "cz_app_info");
-    uintptr_t m = info ? (uintptr_t)info->main : 0;
-    if (!info || info->magic != CZ_ELF_APP_MAGIC || info->abi != CZ_ELF_ABI ||
-        m < (uintptr_t)im.mem || m >= (uintptr_t)im.mem + im.size) {
-        snprintf(err, errlen, "no main() in its CZ_ELF_APP descriptor");
-        elf_unload(&im, &elf_kernel_env);
-        return -CZ_EINVAL;
-    }
-    cz_icache_sync(im.mem, im.size);
-    e->base = (uintptr_t)im.mem;
-    e->memsize = im.size;
-    CZ_LOGI(ELF_TAG, "%s loaded at %p (%u bytes, %u relocations, %u kernel symbols)", e->id, (void *)im.mem,
-            (unsigned)im.size, (unsigned)im.nrela, (unsigned)im.nimports);
-    uintptr_t lo = (uintptr_t)im.mem, hi = lo + im.size;
-    jmp_buf unwind;
-    int why = setjmp(unwind);
-    if (why == 0) {
-        cz_thread_image_enter(lo, hi, &unwind);
-        elf_run_init(&im);
-        info->main(arg);
-        elf_run_fini(&im);
-    }
-    cz_thread_image_leave();
-    cz_audio_stream_close_thread(cz_thread_self());  /* sound it left open */
-    if (why) {
-        /* Ended in the middle of its code, by a fault or because it kept the
-         * CPU.  Whatever still points into the image (callbacks, helper
-         * threads on their way out) must not hit freed memory, so the image
-         * and what the app allocated stay until the next start of the system. */
-        int left = cz_image_abandon(lo, hi);
-        snprintf(err, errlen, "%s", why == CZ_UNWIND_FAULT ? "crashed" : "did not respond, ended");
-        CZ_LOGE(ELF_TAG, "%s ended by force: %u bytes of it stay allocated, %d more thread%s to end", e->id,
-                (unsigned)im.size, left, left == 1 ? "" : "s");
-        return -CZ_EIO;
-    }
-    e->base = 0;
-    elf_unload(&im, &elf_kernel_env);
-    CZ_LOGI(ELF_TAG, "%s unloaded", e->id);
-    return 0;
+    if (r == 0)
+        CZ_LOGI(ELF_TAG, "%s ended", e->id);
+    return r;
 }
 
 static void elf_run(const cz_app_t *self, void *arg)
 {
     elf_app_t *e = CZ_CONTAINER_OF(self, elf_app_t, app);
     e->running++;
-    e->thread = cz_thread_self();
-    char err[128];
-    int r = load_and_run(e, arg, err, sizeof err);
+    char err[160] = "";
+    int r = load_and_run(e, err, sizeof err);
     if (r < 0) {
         CZ_LOGE(ELF_TAG, "%s: %s", e->path, err);
         strlcpy(e->err, err, sizeof(e->err));

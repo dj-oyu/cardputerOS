@@ -39,7 +39,7 @@ type a letter to jump to the next entry starting with it.
 
 | App | What it does |
 |---|---|
-| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair, audio output), Sound (volume, output: speaker or Bluetooth headphones), Keyboard (repeat delay/rate, key click, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), Storage, Software update (new versions and apps from the internet, see [Online updates and apps](#online-updates-and-apps)), About |
+| **Settings** | Display (brightness, status bar: WiFi dBm, battery voltage), WiFi (scan, connect, forget), Bluetooth (on/off, scan, pair, audio output), Sound (volume, output: speaker or Bluetooth headphones), Keyboard (repeat delay/rate, key click, USB keyboard layout), Terminal (cursor), SSH server (on/off, password, keys), Power & battery (dim/sleep timers), Date & time (time zone, 24 h, show seconds), Storage, Software update (new versions and apps from the internet, see [Online updates and apps](#online-updates-and-apps)), App permissions (what [apps from the card](#apps-from-the-sd-card) may use), About |
 | **System** | CPU load and clock, temperature, memory, battery voltage, uptime and a live thread list (`S` changes the sort order) |
 | **Files** | Browse the SD card; Enter opens a folder, plays audio files and playlists or shows text files of any size (G = go to a line or percentage, H = hex view). Tab opens a menu, also to eject the SD card. A selected name too long for the row scrolls. Ctrl+C / X / V copy, cut, paste; Ctrl+R rename; Ctrl+N new folder; Ctrl+D or Delete deletes; Ctrl+H shows hidden files |
 | **Music** | Plays MP3, FLAC, ALAC, Ogg Vorbis, Opus, AAC (`.m4a`, `.aac`) and WAV from `/sd/music` (sub-folders included) and `.m3u` playlists: track list, *Play all*, now-playing screen with the cover picture, progress, spectrum, shuffle and repeat. Playback continues while the display is off and in other apps (Fn + Q/W/E control it anywhere) |
@@ -67,9 +67,20 @@ folder each time it shows. Delete the file to remove the app. The card made by `
 carries the example app **Hello** (arrows move a dot, Space changes its colour, Enter opens a
 dialog).
 
-An app from the card runs with the same rights as the system, so install only apps you trust. It must
-be built for the kernel that runs it; when it is not (it calls a function this kernel does not have),
-starting it shows a message naming the function, and `elf` lists the error. Shell: `elf` lists the
+An app from the card runs apart from the system: it cannot reach the memory of the kernel or of other
+apps, nor the hardware, and when it crashes or hangs, it ends alone. By itself an app has its window,
+sound, the motion sensor, its own settings and a folder of its own (`/sd/apps/data/ID`). For the network,
+your files, the microphone, the camera and the clipboard it needs your permission. It asks at its first
+start (**No** is preselected; with No it starts without them), and Settings > *App permissions* changes the
+answer later, from the app's next start. Even with permission for your files, an app never gets to
+`/sd/system` (passwords, keys), other apps or their data, and cannot change what the device boots from, nor
+write scripts, updates or apps outside its folder. An app can still draw what it likes in its window: do not
+type passwords into an app you do not trust.
+
+Apps must be built for the app version this system has (apps made before permissions need a rebuild) and for
+functions it knows; otherwise starting one shows a message, and `elf` lists the error. Shell: `elf perms [ID]`
+shows permissions, `elf allow ID all|none|ask|PERMISSION...` sets them (`net`, `files-read`, `files`, `mic`,
+`camera`, `clipboard`; `ask`: ask again at the next start), `elf reset ID` forgets an app's permissions and settings. `elf` lists the
 apps and refused files, `elf info FILE` checks a file without running it, `elf scan` reads the folder
 again, `elf run ID|FILE` starts an app (a copy that is running is quit first, so a file just replaced
 starts anew), `app quit ID` ends a running app.

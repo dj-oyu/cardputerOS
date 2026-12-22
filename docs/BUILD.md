@@ -37,7 +37,12 @@ flag set (`make selftest` uses `<BUILD>-selftest`).
 
 A module with `"elfapp": true` in its `module.json` is not part of the kernel: it becomes an app for
 the SD card, `build/<v>/elfapps/<dir>.elf` (`sdk/examples/hello`), and `tools/mkimage.py` copies it to
-`/apps`. The kernel gets a table of the symbols such apps may use (`build/<v>/exports.txt`).
+`/apps`.
+
+A module with `"userlib": "NAME"` (`lib/libcz`) becomes the library that such apps run with. Its own sources
+and those of the modules in `"uses"` are compiled a second time with `-fPIC -DCZ_USER_LIB` (`build/<v>/uobj/`),
+only what is needed is linked into `build/<v>/libcz.so` (symbols: `libcz.debug.so`), and that file is embedded
+in the kernel image. Its symbols are what apps may use (`build/<v>/exports.txt`).
 
 ## SDK for apps
 
@@ -46,7 +51,7 @@ make sdk              # kernel + build/default/sdk/: cardputeros-<ver>-<date>-sd
 python3 tools/mksdk.py -B build/me -o somewhere/
 ```
 
-The SDK builds apps for the SD card without this tree: the kernel's headers and export list, make
+The SDK builds apps for the SD card without this tree: the kernel's headers and the list of libcz's symbols, make
 rules (`make`, `make run` onto the device), a template (`tools/czapp.py new NAME`) and the example.
 Its README is [sdk/README.md](../sdk/README.md); how the apps are loaded is in
 [docs/modules/elf.md](modules/elf.md). Inside the tree, `python3 tools/mkelfapp.py -o app.elf app.c`

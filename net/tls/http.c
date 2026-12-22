@@ -286,6 +286,7 @@ static int c_open(conn_t **out, const url_t *u, int flags, int timeout)
 }
 
 /* ---- kept connections ----------------------------------------------------------------- */
+#ifndef CZ_USER_LIB
 static conn_t *pool[POOL_MAX];
 static cz_sem_t pool_sem;                 /* something happened on an idle socket, or the pool shrank */
 static bool pool_thread;
@@ -395,6 +396,11 @@ void http_pool_flush(void)
         if (pool[i])
             c_free(pool_remove(i));
 }
+#else   /* in an ELF app (lib/libcz): a connection per request, no pool thread */
+static conn_t *pool_take(const url_t *u, int flags) { return NULL; }
+static void pool_put(conn_t *c) { c_free(c); }
+void http_pool_flush(void) {}
+#endif
 
 /* ---- response head --------------------------------------------------------------------- */
 typedef struct {

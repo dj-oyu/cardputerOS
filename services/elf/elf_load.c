@@ -140,6 +140,7 @@ static int apply_relocs(elf_image_t *im, u64 va, u64 size, const elf_env_t *env,
     if (size % sizeof(elf64_rela_t) || !in_image(im, va, size) || (va & 7))
         FAIL(-CZ_EINVAL, "bad relocation table");
     const elf64_rela_t *r = (const elf64_rela_t *)(im->base + va);
+    const u64 bias = (u64)im->run - im->lo;
     for (u64 i = 0; i < size / sizeof(elf64_rela_t); i++) {
         u32 type = (u32)(r[i].r_info & 0xffffffffu), si = (u32)(r[i].r_info >> 32);
         u64 off = r[i].r_offset, val;
@@ -150,7 +151,7 @@ static int apply_relocs(elf_image_t *im, u64 va, u64 size, const elf_env_t *env,
         im->nrela++;
         switch (type) {
         case R_AARCH64_RELATIVE:
-            val = (u64)im->base + (u64)r[i].r_addend;
+            val = bias + (u64)r[i].r_addend;
             break;
         case R_AARCH64_ABS64:
         case R_AARCH64_GLOB_DAT:
@@ -162,7 +163,7 @@ static int apply_relocs(elf_image_t *im, u64 va, u64 size, const elf_env_t *env,
             if (s->st_shndx == SHN_ABS) {
                 sv = s->st_value;
             } else if (s->st_shndx != SHN_UNDEF) {
-                sv = (u64)im->base + s->st_value;           /* the app's own symbol */
+                sv = bias + s->st_value;                    /* the app's own symbol */
             } else {
                 const char *name = sym_name(im, s);
                 if (!name)
@@ -204,6 +205,7 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
     /* span of the loadable segments */
     u64 lo = ~0ull, hi = 0;
     const elf64_phdr_t *dynp = NULL;
+    int nload = 0;
     for (int i = 0; i < eh->e_phnum; i++) {
         const elf64_phdr_t *p = &ph[i];
         if (p->p_type == PT_TLS)
@@ -217,6 +219,10 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
             FAIL(-CZ_EINVAL, "bad PT_LOAD segment");
         if (p->p_align > PAGE)
             FAIL1(-CZ_EINVAL, "segments aligned to %llu bytes (link with -z max-page-size=4096)", p->p_align);
+        if (nload++ == ELF_MAX_SEG)
+            FAIL(-CZ_EINVAL, "too many segments");
+        if ((p->p_flags & (ELF_W | ELF_X)) == (ELF_W | ELF_X))
+            FAIL(-CZ_EINVAL, "a segment is writable and executable");
         if (p->p_vaddr < lo)
             lo = p->p_vaddr;
         if (p->p_vaddr + p->p_memsz > hi)
@@ -230,7 +236,20 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
     if (hi - lo > MAX_IMAGE)
         FAIL(-CZ_EINVAL, "image too large");
 
-    im->size = (size_t)(hi - lo);
+    im->size = (size_t)CZ_ALIGN_UP(hi - lo, (u64)PAGE);
+    for (int i = 0; i < eh->e_phnum; i++) {          /* protections are per page */
+        const elf64_phdr_t *p = &ph[i];
+        if (p->p_type != PT_LOAD || !p->p_memsz)
+            continue;
+        u32 a = (u32)((p->p_vaddr & ~(u64)(PAGE - 1)) - lo);
+        u32 b = (u32)CZ_ALIGN_UP(p->p_vaddr + p->p_memsz - lo, (u64)PAGE);
+        for (int k = 0; k < im->nseg; k++)
+            if (a < im->seg[k].off + im->seg[k].size && im->seg[k].off < b)
+                FAIL(-CZ_EINVAL, "segments share a page (link with -z max-page-size=4096)");
+        im->seg[im->nseg].off = a;
+        im->seg[im->nseg].size = b - a;
+        im->seg[im->nseg++].prot = ELF_R | (p->p_flags & (ELF_W | ELF_X));
+    }
     im->mem = env->alloc(PAGE, im->size);
     if (!im->mem)
         FAIL1(-CZ_ENOMEM, "out of memory (%llu bytes)", im->size);
@@ -238,6 +257,11 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
     im->lo = lo;
     im->hi = hi;
     im->base = (uintptr_t)im->mem - (uintptr_t)lo;
+    im->run = env->place ? env->place(env->ctx, im->size) : (uintptr_t)im->mem;
+    if (!im->run) {
+        rc = fail(err, errlen, -CZ_ENOMEM, "%sno room in the address space", "", 0);
+        goto out;
+    }
     for (int i = 0; i < eh->e_phnum; i++) {
         const elf64_phdr_t *p = &ph[i];
         if (p->p_type == PT_LOAD && p->p_filesz)
@@ -263,6 +287,7 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
         rc = fail(err, errlen, -CZ_EINVAL, "needs the shared library %s (not supported: link it in)", lib, 0);
         goto out;
     }
+    im->hash = di.hash;
     im->nsyms = count_syms(file, len, eh, ph, di.hash);
     if (!in_image(im, di.symtab, (u64)im->nsyms * sizeof(elf64_sym_t))) {
         rc = fail(err, errlen, -CZ_EINVAL, "%sbad dynamic symbol table", "", 0);
@@ -312,44 +337,54 @@ void elf_unload(elf_image_t *im, const elf_env_t *env)
     memset(im, 0, sizeof(*im));
 }
 
-void *elf_sym(const elf_image_t *im, const char *name)
+static const elf64_sym_t *sym_match(const elf_image_t *im, u32 i, const char *name)
 {
+    const elf64_sym_t *s = &im->syms[i];
+    if (s->st_shndx == SHN_UNDEF)
+        return NULL;
+    const char *n = sym_name(im, s);
+    return n && !strcmp(n, name) && in_image(im, s->st_value, s->st_size ? s->st_size : 1) ? s : NULL;
+}
+
+static const elf64_sym_t *sym_find(const elf_image_t *im, const char *name)
+{
+    /* the hash table (nbucket, nchain, buckets, chains), when it is sane */
+    const u32 *h = (const u32 *)(im->base + im->hash);
+    if (im->hash && !(im->hash & 3) && in_image(im, im->hash, 8) && h[0] && h[1] == im->nsyms &&
+        in_image(im, im->hash, ((u64)h[0] + h[1] + 2) * 4)) {
+        u32 v = 0;
+        for (const u8 *p = (const u8 *)name; *p; p++) {
+            v = (v << 4) + *p;
+            u32 g = v & 0xf0000000u;
+            v = (v ^ (g >> 24)) & ~g;
+        }
+        u32 i = h[2 + v % h[0]];
+        for (u32 n = 0; i && i < im->nsyms && n < im->nsyms; n++) {
+            const elf64_sym_t *s = sym_match(im, i, name);
+            if (s)
+                return s;
+            i = h[2 + h[0] + i];
+        }
+        return NULL;
+    }
     for (u32 i = 1; i < im->nsyms; i++) {
-        const elf64_sym_t *s = &im->syms[i];
-        if (s->st_shndx == SHN_UNDEF)
-            continue;
-        const char *n = sym_name(im, s);
-        if (n && !strcmp(n, name) && in_image(im, s->st_value, s->st_size ? s->st_size : 1))
-            return (void *)(im->base + s->st_value);
+        const elf64_sym_t *s = sym_match(im, i, name);
+        if (s)
+            return s;
     }
     return NULL;
 }
 
-typedef void (*elf_fn_t)(void);
-
-static bool code_ptr_ok(const elf_image_t *im, u64 a)
+void *elf_sym(const elf_image_t *im, const char *name)
 {
-    return a >= im->base + im->lo && a < im->base + im->hi;
+    const elf64_sym_t *s = sym_find(im, name);
+    return s ? (void *)(im->base + s->st_value) : NULL;
 }
 
-void elf_run_init(const elf_image_t *im)
+uintptr_t elf_sym_run(const elf_image_t *im, const char *name)
 {
-    if (im->init)
-        ((elf_fn_t)(im->base + im->init))();
-    const u64 *a = (const u64 *)(im->base + im->init_array);
-    for (u64 i = 0; i < im->init_arraysz / 8; i++)
-        if (code_ptr_ok(im, a[i]))
-            ((elf_fn_t)(uintptr_t)a[i])();
-}
-
-void elf_run_fini(const elf_image_t *im)
-{
-    const u64 *a = (const u64 *)(im->base + im->fini_array);
-    for (u64 i = im->fini_arraysz / 8; i > 0; i--)
-        if (code_ptr_ok(im, a[i - 1]))
-            ((elf_fn_t)(uintptr_t)a[i - 1])();
-    if (im->fini)
-        ((elf_fn_t)(im->base + im->fini))();
+    const elf64_sym_t *s = sym_find(im, name);
+    return s ? im->run + (uintptr_t)(s->st_value - im->lo) : 0;
 }
 
 long elf_peek(const u8 *file, size_t len, const char *name, void *out, size_t n)

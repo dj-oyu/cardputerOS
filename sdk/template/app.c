@@ -3,7 +3,7 @@
  *   make        builds myapp.elf
  *   make run    copies it to /sd/apps on the device and starts it
  *
- * The API is the kernel's own: include/cz/ (gfx.h draws, ui.h is the app's event loop, keys.h)
+ * The API is that of the built-in apps: include/cz/ (gfx.h draws, ui.h is the app's event loop, keys.h)
  * and include/appkit.h (footers, dialogs, lists, as the built-in apps draw them). The rules for
  * apps loaded from the card are in the SDK's README.md. */
 #include <cz/kernel.h>
@@ -53,5 +53,6 @@ static void app_main(void *arg)
     }
 }
 
-/* The launcher's entry: the id (also the file's name and `app myapp`), the tile and main() */
+/* The launcher's entry: the id (also the file's name and `app myapp`), the tile and main().  For the network, the
+ * user's files, the microphone, the camera or the clipboard add e.g. .perms = CZ_PERM_NET | CZ_PERM_FILES_READ */
 CZ_ELF_APP("myapp", .title = TITLE, .glyph = 'M', .main = app_main);

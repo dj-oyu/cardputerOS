@@ -19,7 +19,7 @@ SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare
     -Wno-missing-field-initializers -Dsection(x)=used -DCZ_HOST_TEST
     -Iinclude -Ifs -Idrivers/storage -Ithird_party/fatfs/source"
-LIB="tests/host/storage/shim.c tests/host/storage/fake_sd.c fs/vfs.c fs/ramfs.c fs/fs_fat.c fs/settings.c fs/media.c
+LIB="tests/host/storage/shim.c tests/host/storage/fake_sd.c fs/vfs.c fs/path.c fs/ramfs.c fs/fs_fat.c fs/settings.c fs/media.c
     drivers/storage/blk.c drivers/storage/sd_part.c drivers/storage/sd_card.c
     third_party/fatfs/source/ff.c third_party/fatfs/source/ffunicode.c"
 build() {
