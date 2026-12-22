@@ -59,6 +59,7 @@ if esbuild:
     flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tscheck,czesbuild"]
     sources.append("oxide_bundle.go" if oxide else "bundle.go")
 if tsgo:
+    sources.append("diagnostics.go")
     import tsgo_deps
     tsgo_deps.check(out)
     env["GOMODCACHE"] = str(tsgo_deps.CACHE)
@@ -94,6 +95,10 @@ if tsgo:
         (libs / "czlib.go").write_text('package libs\nimport _ "embed"\n' + "".join(
             f'//go:embed {name}\nvar {ident} string\n'
             for name, ident in zip(names, ["ES5", "Decorators", "Legacy"])))
+        if oxide:
+            (libs / "cardputer.d.ts").write_bytes(Path("lib/typescript/ui.d.ts").read_bytes())
+            with (libs / "czlib.go").open("a") as f:
+                f.write('//go:embed cardputer.d.ts\nvar CardputerUI string\n')
         sources.append("oxide_check.go" if oxide else "check.go")
     if emit:
         add_checkpoints("transformers/tstransforms", "TypeEraserTransformer",
@@ -167,4 +172,4 @@ if check or esbuild:
     header += f"#define PROBE_BREAK_OFFSET {int(match[1], 16) - base}u\n"
 (out / "probe.h").write_text(header)
 print(f"TamaGo entry={entry:#x} size={len(image)} undefined=0 svc=0")
-print(json.dumps({"include": [str(out)]}))
+print(json.dumps({"include": [str(out)], "sources": ["lib/oxide/czc.c"] if oxide else []}))

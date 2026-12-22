@@ -22,6 +22,11 @@
 #endif
 #ifdef CZ_SELFTEST_ESBUILD
 #include <cz/esbuild.h>
+#ifdef CZ_OXIDE_CZC
+#include <cz/czc.h>
+/* Protected by the same single-owner lease as source and js. */
+static cz_czc_info_t *building;
+#endif
 #define EMIT_PHASE "esbuild"
 #else
 #define EMIT_PHASE "G7"
@@ -92,6 +97,12 @@ static int save_js(cz_tty_t *tty, const char *path, char **memory)
     if (!js.ready || (js.size && (js.data < PROBE_BASE || js.data >= limit ||
                                   js.size > limit-js.data))) return 2;
     if (interrupted()) return 130;
+#ifdef CZ_OXIDE_CZC
+    if (building) {
+        if (cz_czc_publish(source_path,source,source_len,(const void *)js.data,js.size,building)) return 0;
+        return interrupted() ? 130 : 4;
+    }
+#endif
     if (memory) {
         // Only the output must outlive the Go arena. Install reuses this copy.
         if (js.size > 1024*1024) return 2;
@@ -405,6 +416,9 @@ u64 cz_go_dispatch(u64 op, u64 arg)
         switch (op) {
 #ifdef PROBE_OUTPUT
 #ifdef CZ_SELFTEST_ESBUILD
+#ifdef CZ_OXIDE_CZC
+        case 11: return building != NULL;
+#endif
         case 10:
             if (arg < PROBE_BASE || arg > PROBE_BASE+ARENA_SIZE-sizeof(*module_request)) return 0;
             module_request = (struct module_request *)arg;
@@ -668,7 +682,11 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
 #endif
     cz_file_t *f;
 #ifdef CZ_SELFTEST_ESBUILD
+#ifdef CZ_OXIDE_CZC
+    const char *hw_image = "/sd/czc/probe.bin";
+#else
     const char *hw_image = "/sd/esjsx/probe.bin";
+#endif
 #elif defined(PROBE_OUTPUT)
     const char *hw_image = "/sd/g7probe/probe.bin";
 #elif defined(CZ_SELFTEST_TSGO_CHECK)
@@ -679,7 +697,12 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
     const char *hw_image = "/sd/go-time.bin";
 #endif
     const char *image = cz_platform() == CZ_PLATFORM_HW ? hw_image : "/sd/probe.bin";
-    if (cz_open(image,CZ_O_RDONLY,&f)) goto done;
+    if (cz_open(image,CZ_O_RDONLY,&f)) {
+#ifdef CZ_OXIDE_CZC
+        if (building) cz_tty_puts(tty,"Cache miss. Missing compiler on SD.");
+#endif
+        goto done;
+    }
     bool verified = load_image(f, base, &load);
     int closed = cz_close(f);
     if (interrupted()) { rc = 130; goto done; }
@@ -768,6 +791,42 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 }
 
 #ifdef CZ_SELFTEST_ESBUILD
+#ifdef CZ_OXIDE_CZC
+int cz_czc_build(cz_tty_t *tty, const char *path, const char *draft, size_t length,
+                 char *error, size_t capacity, cz_czc_info_t *info)
+{
+    if (length > 128*1024 || strlen(path)+5 > CZ_PATH_MAX) {
+        strlcpy(error,"Entry or path too long",capacity);
+        return 1;
+    }
+    if (cz_czc_cached(path,draft,length,info)) return 0;
+    if (cz_proc_stopping()) return 130;
+    if (console) {
+        strlcpy(error,"Compiler busy",capacity);
+        return 1;
+    }
+    written = 0;
+    building = info;
+    char *args[] = {"esbuild","bundle",(char *)path,NULL};
+    int rc = run_probe(tty,3,args,draft,length,NULL);
+    building = NULL;
+    if (rc) {
+        output[CZ_MIN(written,sizeof(output)-1)] = 0;
+        const char *diag = strstr((const char *)output,"\nTS");
+        const char *err = strstr((const char *)output,"esbuild error ");
+        if (rc == 4) strlcpy(error,"Source changed or SD write failed",capacity);
+        else if (err) strlcpy(error,err+14,capacity);
+        else if (diag) {
+            char *end = strchr(diag+1,'\n');
+            if (end) *end = 0;
+            strlcpy(error,diag+1,capacity);
+        } else if (rc == 3) strlcpy(error,"No index. Check types and imports.",capacity);
+        else if (!*error) strlcpy(error,"Check SD compiler and memory",capacity);
+    }
+    return rc;
+}
+#endif
+
 int cz_esbuild_preview(cz_tty_t *tty, const char *path, const char *draft,
                        size_t length, char *error, size_t capacity, char **result)
 {

@@ -22,6 +22,8 @@ const ENTRIES: &[(&str, &str, i32)] = &[
     ("Find", "Ctrl+F", -26),
     #[cfg(node)]
     ("Run / Preview", "F5", -37),
+    #[cfg(all(czc, node))]
+    ("Build / CZC", "tsgo + esbuild", -39),
     #[cfg(czgitfs)]
     ("czgit", "Ctrl+K", -38),
     ("Settings", "Font", 0),
@@ -30,12 +32,16 @@ const ENTRIES: &[(&str, &str, i32)] = &[
 
 pub(super) fn menu(dirty: bool) -> Choice {
     let ui = widgets::Ui::screen();
-    let mut current = 0;
+    let mut current: usize = 0;
     loop {
         ui.rect(0, 0, 320, 170, BG);
         ui.label(14, 8, "zcode  /  Menu", BLUE, BG);
-        for (i, (name, hint, _)) in ENTRIES.iter().enumerate() {
-            let y = 22 + i as i32 * 16;
+        if ENTRIES.len() > 9 {
+            ui.label(248, 8, if current < 9 { "More v" } else { "More ^" }, DIM, BG);
+        }
+        let top = current.saturating_sub(8);
+        for (i, (name, hint, _)) in ENTRIES.iter().enumerate().skip(top).take(9) {
+            let y = 22 + (i-top) as i32 * 16;
             let bg = if current == i { BAR } else { BG };
             if current == i {
                 ui.rounded(8, y, 304, 16, 4, bg);

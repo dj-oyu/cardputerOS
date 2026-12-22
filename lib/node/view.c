@@ -7,6 +7,11 @@
 #include <cz/vfs.h>
 #include <string.h>
 #include "view.h"
+#ifdef CZ_OXIDE_CZC
+#include <cz/czc.h>
+#include <cz/kernel.h>
+#include <stdio.h>
+#endif
 #ifdef CZ_SELFTEST_ESBUILD
 #include <cz/esbuild.h>
 #endif
@@ -34,6 +39,11 @@ struct node_view {
     const char *source;
     size_t length;
     bool compile;
+#ifdef CZ_OXIDE_CZC
+    bool build;
+    cz_czc_info_t info;
+    u64 elapsed;
+#endif
     char *emitted;
     tree_t trees[2];
     int front, focus, action, status;
@@ -179,6 +189,18 @@ static void dimensions(cz_tty_t *t, int *cols, int *rows) { *cols = 42; *rows = 
 
 static int evaluate(node_view_t *v)
 {
+#ifdef CZ_OXIDE_CZC
+    if (v->build) {
+        u64 start = cz_time_us();
+        int rc = cz_czc_build(&v->tty,v->path,v->source,v->length,
+                              v->log,sizeof(v->log),&v->info);
+        v->elapsed = cz_time_us()-start;
+        if (cz_proc_stopping()) return 130;
+        CZ_LOGI("zcode","CZC %s us=%lu bytes=%u index=%u",rc ? "failed" :
+                (v->info.cached ? "hit" : "built"),v->elapsed,v->info.bytes,v->info.index);
+        return rc;
+    }
+#endif
     char *js = NULL;
 #ifdef CZ_SELFTEST_ESBUILD
     if (v->compile && !strncmp(v->path,"/sd/",4)) {
@@ -226,6 +248,32 @@ static void draw(node_view_t *v, u16 *pixels)
     cz_gfx_set_target(&surface);
     cz_gfx_clear(PAPER);
     cz_shapo_t *s = cz_shapo_wrap(pixels,w,h);
+#ifdef CZ_OXIDE_CZC
+    if (v->build) {
+        const char *title = !v->done ? "Checking / building..." : v->status ? "Build failed" :
+                            v->info.cached ? "Cache hit" : "Cache saved";
+        cz_gfx_text(10,8,title,&cz_font_8x16,v->status ? CZ_RED : MINT,PAPER);
+        if (v->done) {
+            char line[64];
+            snprintf(line,sizeof(line),"%lu.%lu ms",v->elapsed/1000,(v->elapsed/100)%10);
+            cz_gfx_text(196,12,line,&cz_font_6x8,CZ_WHITE,PAPER);
+            if (!v->status) {
+                snprintf(line,sizeof(line),"JS  %u B     CZC  %u B",v->info.js,v->info.bytes);
+                cz_gfx_text(10,41,line,&cz_font_6x8,CZ_WHITE,PAPER);
+                snprintf(line,sizeof(line),"Index  %u B     Hints  %u B",v->info.index,v->info.hints);
+                cz_gfx_text(10,58,line,&cz_font_6x8,CZ_WHITE,PAPER);
+                cz_gfx_text(10,101,v->info.index ? "Ctrl+H  Type     Ctrl+D  Definition" :
+                            "No index  /  Use TS service",&cz_font_6x8,MINT,PAPER);
+            }
+        }
+        if (v->done && v->status) {
+            cz_rect_t rect = {10,34,w-10,h-4};
+            cz_gfx_text_box(&rect,v->log,&cz_font_8x16,CZ_WHITE,PAPER,CZ_ALIGN_LEFT,17,true);
+        } else {
+            cz_gfx_text_fit(10,80,v->path,w-20,&cz_font_6x8,MUTED,PAPER);
+        }
+    } else
+#endif
     if (v->revision && !v->done && s) render(v,s,w);
     else {
         const char *title = v->done ? (v->status ? "Execution failed" : "Finished") : "Running";
@@ -238,10 +286,14 @@ static void draw(node_view_t *v, u16 *pixels)
     cz_gfx_restore(&state);
     if (v->source) {
         cz_gfx_fill_rect(x-2,y-16,w+4,h+18,CZ_RGB(43,66,86));
-        cz_gfx_text(x+5,y-12,"PREVIEW",&cz_font_6x8,MINT,CZ_RGB(43,66,86));
+        const char *caption = "PREVIEW";
+#ifdef CZ_OXIDE_CZC
+        if (v->build) caption = "BUILD  /  CZC   tsgo + esbuild";
+#endif
+        cz_gfx_text(x+5,y-12,caption,&cz_font_6x8,MINT,CZ_RGB(43,66,86));
         if (v->revision && !v->done)
             cz_gfx_text(x+104,y-12,"I  Install",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
-        cz_gfx_text(x+w-64,y-12,"Esc  Stop",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
+        cz_gfx_text(x+w-64,y-12,v->done ? "Esc  Back" : "Esc  Stop",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
     }
     cz_gfx_blit(x,y,w,h,pixels);
     cz_gfx_present();
@@ -259,6 +311,9 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     v->source = source;
     v->length = len;
     v->compile = compile;
+#ifdef CZ_OXIDE_CZC
+    v->build = compile == 2;
+#endif
     v->action = v->focus = -1;
     v->tty = (cz_tty_t){.priv=v,.read=no_input,.write=output,.get_size=dimensions};
     cz_proc_spec_t spec = {.name="jsapp",.main=execute,.arg=v,.stack_size=(compile ? 2u : 1u)<<20,

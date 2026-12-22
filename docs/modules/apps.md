@@ -342,6 +342,34 @@ retaining the draft. This keeps each frame tied to exactly one revision.
 Run `python3 tests/integration/zcode_preview.py -B build/ts` for unsaved
 TSX, JS output, HOME during compilation, reopening and dismissal.
 
+### CZC in the editor (optional, QEMU)
+
+Use the [TamaGo dependencies](../../lib/tamago/README.md) for both tsgo and
+esbuild and the Node and TypeScript archives described above. Set CROSS and
+TAMAGO, then run:
+
+```sh
+python3 tools/build.py -B build/czc -j4 --strict -D CZ_SELFTEST_TAMAGO \
+  -D CZ_POOL_RESIDENT -D CZ_SELFTEST_ESBUILD -D CZ_SELFTEST_TSGO \
+  -D CZ_SELFTEST_TSGO_CHECK -D CZ_OXIDE_CZC -D CZ_NODE -D CZ_TYPESCRIPT \
+  -D CZ_ZCODE -D CZ_IME_SKK -D CZ_CZGITFS
+python3 lib/typescript/pack.py build/ts/ts.tgz build/czc/tools/typescript --node
+python3 tests/integration/zcode_czc.py -B build/czc
+```
+
+Build / CZC uses the preview process lifetime, with no JS execution. Its
+resident worker produces [CZC1](../../lib/oxide/CZC.md) in the Go arena.
+Core 0 verifies the manifest against the entry snapshot and SD before
+staging the cache. Each hover or definition lookup runs on the existing
+checker thread, validates the cache again and releases it before returning.
+Only same-file definitions are indexed. The language service handles misses.
+The tsgo environment uses the ES5 declarations and the shared UI declarations
+for JSX/TSX. It does not supply the full Node type environment. The Go
+image is /sd/probe.bin on QEMU and /sd/czc/probe.bin on hardware.
+The current implementation only accepts SD paths. Virtual worktrees
+continue to use the TypeScript service. The Oxide diagnostic VM remains
+a separate test build.
+
 ## Shared SKK input (optional, QEMU)
 
 Install the Rust `aarch64-unknown-none` target. The standalone build uses

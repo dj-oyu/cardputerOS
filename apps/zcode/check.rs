@@ -11,6 +11,9 @@ use core::{
 extern "C" {
     pub(super) fn cz_zcode_check_async(job: *mut c_void) -> i32;
     fn cz_zcode_check_close();
+    #[cfg(czc)]
+    fn cz_czc_query(src: *const u8, len: usize, msg: *mut u8, cap: usize,
+                    kind: *const c_char, pos: u32, path: *const c_char) -> bool;
     fn cz_ts_query(
         src: *const u8,
         len: usize,
@@ -54,6 +57,7 @@ struct Item {
 }
 
 struct Report {
+    cached: bool,
     action: Action,
     version: Rope,
     at: usize,
@@ -147,6 +151,7 @@ impl Checker {
         self.notice.clear();
         let job = Box::new(Job {
             report: Report {
+                cached: false,
                 action,
                 version: doc.text.clone(),
                 at: doc.at,
@@ -241,10 +246,14 @@ impl Checker {
         }
         if action == Action::Definition {
             self.notice = String::from(navigate(e, file, &items[0]));
+            if report.cached && self.notice.is_empty() {
+                self.notice = String::from("Definition / CZC");
+            }
             if self.path != file.path {
                 self.sync(&file.path);
             }
         } else {
+            popup.cached = report.cached;
             popup.action = Some(action);
             popup.items = report.items;
             popup.index = 0;
@@ -293,6 +302,7 @@ impl Checker {
 
 #[derive(Default)]
 pub(super) struct Popup {
+    cached: bool,
     action: Option<Action>,
     items: Vec<Item>,
     index: usize,
@@ -366,6 +376,7 @@ impl Popup {
         }
         let hover = self.action == Some(Action::Hover);
         let title = match self.action {
+            Some(Action::Hover) if self.cached => "TYPE INFO / CZC",
             Some(Action::Hover) => "TYPE INFO",
             Some(Action::References) => "REFERENCES",
             Some(Action::Symbols) => "SYMBOLS",
@@ -454,16 +465,25 @@ unsafe extern "C" fn cz_zcode_check(ptr: *mut c_void) {
     let src = String::from(text.slice(..));
     let pos = text.char_to_utf16_cu(text.byte_to_char(report.at));
     let mut buf = vec![0u8; 65536];
-    let rc = cz_ts_query(
-        src.as_ptr(),
-        src.len(),
-        buf.as_mut_ptr(),
-        buf.len(),
-        report.action.name().as_ptr(),
-        pos as u32,
-        job.query.as_ptr(),
-        job.path.as_ptr(),
-    );
+    #[cfg(czc)]
+    if matches!(report.action, Action::Hover | Action::Definition) {
+        report.cached = cz_czc_query(src.as_ptr(), src.len(), buf.as_mut_ptr(), buf.len(),
+                                     report.action.name().as_ptr(), pos as u32, job.path.as_ptr());
+    }
+    let rc = if report.cached {
+        0
+    } else {
+        cz_ts_query(
+            src.as_ptr(),
+            src.len(),
+            buf.as_mut_ptr(),
+            buf.len(),
+            report.action.name().as_ptr(),
+            pos as u32,
+            job.query.as_ptr(),
+            job.path.as_ptr(),
+        )
+    };
     let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     let data = String::from_utf8_lossy(&buf[..n]);
     if rc != 0 {

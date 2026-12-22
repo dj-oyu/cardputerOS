@@ -121,7 +121,16 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	files["/lib/lib.decorators.legacy.d.ts"] = libs.Legacy
 	fs := snapshotFS{iovfs.From(embed.FS{}, true), files}
 	opts := &core.CompilerOptions{NoEmit: core.TSTrue, Strict: core.TSTrue, AllowJs: core.TSTrue, SkipLibCheck: core.TSTrue, Target: core.ScriptTargetES2022, Module: core.ModuleKindESNext, ModuleResolution: core.ModuleResolutionKindBundler, Lib: []string{"lib.es5.d.ts"}}
-	cfg := tsoptions.NewParsedCommandLine(opts, []string{entry}, tspath.ComparePathsOptions{CurrentDirectory: "/", UseCaseSensitiveFileNames: true})
+	roots := []string{entry}
+	opts.AllowImportingTsExtensions = core.TSTrue
+	if strings.HasSuffix(entry, ".tsx") || strings.HasSuffix(entry, ".jsx") {
+		opts.Jsx = core.JsxEmitReact
+		opts.JsxFactory = "UI.createElement"
+		opts.JsxFragmentFactory = "UI.Fragment"
+		files["/lib/cardputer.d.ts"] = libs.CardputerUI
+		roots = append(roots, "/lib/cardputer.d.ts")
+	}
+	cfg := tsoptions.NewParsedCommandLine(opts, roots, tspath.ComparePathsOptions{CurrentDirectory: "/", UseCaseSensitiveFileNames: true})
 	p := compiler.NewProgram(compiler.ProgramOptions{Config: cfg, Host: compiler.NewCompilerHost("/", fs, "/lib", nil, nil, nil), SingleThreaded: core.TSTrue})
 	file := p.GetSourceFile(entry)
 	if file == nil {
@@ -129,9 +138,7 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	}
 	diag := p.GetSemanticDiagnostics(ctx, file)
 	println("program", len(p.SourceFiles()), "diagnostics", len(diag), "globals", len(p.GetGlobalDiagnostics(ctx)), "mapped", len(mapping))
-	for _, d := range diag[:min(3, len(diag))] {
-		println("diag", d.Code(), d.Pos())
-	}
+	reportDiagnostics(file, diag, true)
 	if len(diag) != 0 || len(p.GetGlobalDiagnostics(ctx)) != 0 {
 		return nil, false
 	}
