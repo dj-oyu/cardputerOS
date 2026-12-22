@@ -33,7 +33,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   The following have not:
   * the USB drive (mass storage) mode;
   * the JIS layout and the lock LEDs of USB keyboards, and monitors other than 1080p;
-  * volume keys on Bluetooth headphones (AVRCP; emulator only so far);
+  * reconnecting Bluetooth headphones after a lost link (emulator only so far);
   * the compass while tilted, and the camera outdoors or under other lamps;
   * standby current.
 

@@ -89,8 +89,8 @@ Owner paths: `drivers/bt/**`, `emu/sim/bt/**`, `include/cz/bt_hci.h`, `tests/hos
 ## Hardware only / untested
 * Works on the CM0 with a CYW43439 (HW run 39): BT_ON, the patchram, 3 Mbaud, scan, pairing and A2DP to one pair of
   earbuds (Redmi Buds 5 Pro: SBC 44.1 kHz joint, bitpool 39), with WiFi connected and busy. Untested:
-  * AVRCP: the volume link, play, pause and next work with those earbuds, and so does a set-up they start (run 40).
-    Volume keys on headphones, and reconnecting after a lost link, ran only against the simulator.
+  * AVRCP: the volume link in both directions, play, pause, next and previous work with those earbuds, and so does a set-up they start (run 40).
+    Reconnecting after a lost link ran only against the simulator.
   * The CYW43436 / CYW43436s; other headphones; UART sleep mode (`bt.lpm`).
   * The CM0 has no external 32 kHz LPO: GPIO43 is `EMMC_REENABLE_N` there, and nothing here touches it.
 * BT/WiFi coexistence needs the WiFi firmware's `btc_mode` = 1. The WiFi driver sets it (`wifi.btc_mode`), because the
