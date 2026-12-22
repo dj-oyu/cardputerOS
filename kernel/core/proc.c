@@ -141,6 +141,9 @@ int cz__proc_pid(struct cz_proc *p) { return p->pid; }
 static void deliver(cz_proc_t *p, int sig)
 {
     p->sig |= SIGBIT(sig);
+#ifdef CZ_POOL_RESIDENT
+    if (SIGBIT(sig) & STOP_SIGS) cz__pool_cancel_proc(p);
+#endif
     if (sig == CZ_SIGKILL && !p->kill_us)
         p->kill_us = cz_time_us();
     if (p->state == CZ_PROC_RUNNING && (sig == CZ_SIGTERM || sig == CZ_SIGKILL))
@@ -234,6 +237,10 @@ CZ_NORETURN static void finish(cz_proc_t *p, int rc)
     deliver(p, CZ_SIGKILL);           /* the other threads must stop now */
     while (p->threads > 1)
         cz_waitq_wait(&p->thr_wq, -1);
+#ifdef CZ_POOL_RESIDENT
+    /* A cancelled worker can still be unwinding against process memory. */
+    cz__pool_drain_proc(p);
+#endif
     for (atexit_ent_t *a = p->atexit, *n; a; a = n) {
         n = a->next;
         a->fn(a->arg);

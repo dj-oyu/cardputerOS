@@ -50,6 +50,7 @@ SIZE(cz_netinfo_t, 56);
 SIZE(cz_player_status_t, 512);
 SIZE(cz_decoder_info_t, 240);
 SIZE(cz_stat_t, 24);
+_Static_assert(offsetof(cz_stat_t, mtime) == 16, "cz_stat_t: preserve SD app mtime offset");
 SIZE(cz_dirent_t, 272);
 SIZE(cz_mount_info_t, 84);
 SIZE(cz_wifi_ap_t, 42);

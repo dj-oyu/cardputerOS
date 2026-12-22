@@ -20,6 +20,7 @@
 #include "lwip/timeouts.h"
 #include "lwip/etharp.h"
 #include "lwip/dhcp.h"
+#include "lwip/igmp.h"
 #include "lwip/dns.h"
 #include "lwip/stats.h"
 #include "lwip/memp.h"
@@ -226,7 +227,7 @@ static err_t ni_init(struct netif *nif)
     nif->hwaddr_len = ETH_HWADDR_LEN;
     memcpy(nif->hwaddr, dev->mac, ETH_HWADDR_LEN);
     nif->mtu = dev->mtu ? dev->mtu : 1500;
-    nif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    nif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP;
     nif->output = etharp_output;
     nif->linkoutput = ni_linkoutput;
     const char *n = dev->name ? dev->name : "en";
@@ -405,9 +406,8 @@ static bool timers_needed(void)
 }
 
 /* Idle link: no TCP state, address settled, no DNS/SNTP in flight and no
- * activity for a while. Then the 500 ms / 1 s lwIP housekeeping timers
- * (DHCP fine, ARP aging, DNS, reassembly) have nothing to do and we let
- * them run only every IDLE_TIMER_MS: 0.1 wakeups/s instead of 2.        */
+ * activity for a while. Coalesce housekeeping into IDLE_TIMER_MS unless
+ * IGMP is counting down to a membership report in 100 ms ticks. */
 static bool link_idle(void)
 {
     if (tcp_active_pcbs || tcp_tw_pcbs || sntp_enabled() || net_dns_busy())
@@ -415,6 +415,10 @@ static bool link_idle(void)
     if (cz_time_ms() - last_activity_ms < IDLE_AFTER_MS)
         return false;
     for (net_if_t *ni = ifs; ni; ni = ni->next) {
+        if (ni->link) {
+            for (struct igmp_group *g = netif_igmp_data(&ni->nif); g; g = g->next)
+                if (g->timer) return false;
+        }
         if (!ni->link || ni->static_ip)
             continue;
         struct dhcp *d = netif_dhcp_data(&ni->nif);

@@ -27,6 +27,9 @@ typedef struct tty_state {
     size_t in_pos, in_len;
     sh_keydec_t dec;
     bool   closed;
+#ifdef CZ_IME_SKK
+    bool   noecho;
+#endif
     bool   interrupted;
     u64    last_poll_us;
     int    cols, rows;            /* stty override, 0 = ask the tty */
@@ -526,6 +529,23 @@ static void poll_input(tty_state_t *s, int timeout_ms)
     s->in_len += k;
 }
 
+void cz_shell_watch_input(cz_tty_t *t, void (*ready)(void *), void *arg)
+{
+    t = resolve(t);
+    cz_irqflags_t flags = cz_irq_save();
+    t->input_arg = arg;
+    t->input_ready = ready;
+    cz_irq_restore(flags);
+}
+
+bool cz_shell_check_input(cz_tty_t *t)
+{
+    tty_state_t *s = state_get(t);
+    if (!s) return false;
+    if (!s->interrupted) poll_input(s, 0);
+    return s->interrupted;
+}
+
 bool cz_shell_interrupted(cz_tty_t *t)
 {
     tty_state_t *s = state_get(t);
@@ -635,6 +655,14 @@ static void shell_complete(void *ctx, const char *word, bool cmdpos, sh_compl_t 
     cz_closedir(d);
 }
 
+#ifdef CZ_IME_SKK
+bool cz_tty_noecho(cz_tty_t *t)
+{
+    tty_state_t *s = state_find(t);
+    return s && s->noecho;
+}
+#endif
+
 int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, int flags)
 {
     if (!t || !buf || len < 2)
@@ -653,6 +681,9 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
         e->complete = shell_complete;
         e->cctx = t;
     }
+#ifdef CZ_IME_SKK
+    s->noecho = (flags & CZ_RL_NOECHO) != 0;
+#endif
     sh_ledit_start(e);
     int r;
     for (;;) {
@@ -676,6 +707,9 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
         }
     }
     sh_ledit_done(e);
+#ifdef CZ_IME_SKK
+    s->noecho = false;
+#endif
     cz_free(e);
     return r;
 }
@@ -871,7 +905,7 @@ int cz_shell_path(cz_tty_t *tty, const char *path, char *out, size_t outlen)
     return sh_path_join(out, outlen, cz_shell_cwd(tty), path) < 0 ? -CZ_EINVAL : 0;
 }
 
-static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c)
+static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c, bool job)
 {
     for (int i = 0; i < c->nassign; i++) {
         char *eq = strchr(c->argv[i], '=');
@@ -914,7 +948,9 @@ static int run_cmd(tty_state_t *s, cz_tty_t *t, sh_cmd_t *c)
     }
     s->interrupted = false;
     s->last_poll_us = 0;
-    int rc = cmd->fn(out, argc, argv);
+    const cz_shell_job_t *spec = job ? sh_job_spec(cmd) : NULL;
+    cz_shell_fn invoke = spec ? spec->run : cmd->fn;
+    int rc = invoke(out, argc, argv);
     if (rt) {
         redir_flush(rt);
         int cr = cz_close(rt->f);
@@ -939,7 +975,7 @@ int sh_run_parsed(cz_tty_t *t, sh_cmd_t *c)
     if (!s)
         return cz_shell_error(t, "sh", NULL, -CZ_ENOMEM);
     s->users++;
-    int rc = run_cmd(s, t, c);
+    int rc = run_cmd(s, t, c, true);
     s->status = rc;
     s->users--;
     return rc;
@@ -992,7 +1028,7 @@ int cz_shell_exec(cz_tty_t *tty, const char *line)
         bool run = prev_sep == SH_SEP_SEQ || prev_sep == SH_SEP_END || prev_sep == SH_SEP_BG ||
                    (prev_sep == SH_SEP_AND && status == 0) || (prev_sep == SH_SEP_OR && status != 0);
         if (run && cmd.argc > 0)
-            status = cmd.sep == SH_SEP_BG ? sh_job_start(tty, &cmd) : run_cmd(s, tty, &cmd);
+            status = cmd.sep == SH_SEP_BG ? sh_job_start(tty, &cmd) : run_cmd(s, tty, &cmd, false);
         s->status = status;
         prev_sep = cmd.sep;
         if (s->exit_req || cmd.sep == SH_SEP_END || status == 130 || s->closed)

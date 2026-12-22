@@ -72,6 +72,42 @@ static heap_t main_heap = { .name = "heap" };
 static heap_t dma_heap = { .name = "dma" };
 static cz_mem_layout_t layout;
 
+#ifdef CZ_SELFTEST_ESBUILD
+/* Global high-water delta during one benchmark, including other OS activity.
+ * Do not reset the lifetime peak reported by cz_heap_stats. */
+static bool measuring;
+static size_t baseline, window_peak;
+
+bool cz_heap_window_begin(void)
+{
+    cz_irqflags_t f = cz_irq_save();
+    bool available = !measuring;
+    if (available) {
+        baseline = window_peak = main_heap.used;
+        measuring = true;
+    }
+    cz_irq_restore(f);
+    return available;
+}
+
+size_t cz_heap_window_end(void)
+{
+    cz_irqflags_t f = cz_irq_save();
+    measuring = false;
+    size_t delta = window_peak - baseline;
+    cz_irq_restore(f);
+    return delta;
+}
+#endif
+
+static inline void record_peak(heap_t *h)
+{
+    if (h->used > h->peak) h->peak = h->used;
+#ifdef CZ_SELFTEST_ESBUILD
+    if (measuring && h == &main_heap && h->used > window_peak) window_peak = h->used;
+#endif
+}
+
 /* ---- block helpers ---------------------------------------------------------- */
 static inline size_t bsize(const blk_t *b) { return b->size & SIZE_MASK; }
 static inline bool bfree(const blk_t *b) { return b->size & F_FREE; }
@@ -192,8 +228,7 @@ static void *mark_used(heap_t *h, blk_t *b, size_t n)
     b->req = n;
     b->seq = ++h->seq;
     h->used += bsize(b);
-    if (h->used > h->peak)
-        h->peak = h->used;
+    record_peak(h);
     h->allocs++;
     return bpayload(b);
 }
@@ -442,8 +477,7 @@ void *cz_realloc(void *p, size_t size)
     if (need <= cur) {
         split_tail(h, b, need);
         h->used -= cur - bsize(b);
-        if (h->used > h->peak)
-            h->peak = h->used;
+        record_peak(h);
         b->req = size;
         cz_irq_restore(f);
         return p;

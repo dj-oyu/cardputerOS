@@ -3,6 +3,7 @@
  * panel and restores the app's pixels when it closes, so the app does not
  * have to redraw.  A REDRAW received meanwhile is forwarded to the app. */
 #include "ui_priv.h"
+#include <cz/ime_skk.h>
 #include <cz/gfx.h>
 #include <cz/mem.h>
 #include <string.h>
@@ -547,6 +548,10 @@ int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen,
     input_draw(&m, &in);
     cz_gfx_present();
     bool was_text = cz_ui_set_text_input(true);    /* F/Z/X/C type letters here */
+#ifdef CZ_IME_SKK
+    cz_ime_t *ime = NULL;
+    cz_ime_overlay(NULL, NULL);
+#endif
     int result = -1;
     for (;;) {
         cz_key_event_t k;
@@ -558,6 +563,20 @@ int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen,
             cz_gfx_present();
             continue;
         }
+#ifdef CZ_IME_SKK
+        if (!password) {
+            char commit[CZ_IME_CAP];
+            int n = cz_ime_filter(&ime, &k, commit);
+            if (n == CZ_IME_PREEDIT) continue;
+            if (n > 0) {
+                if (in.len + (size_t)n >= in.cap) cz_ui_toast("Input full", 900);
+                else input_insert(&in, commit, (size_t)n);
+                input_draw_field(&in);
+                cz_gfx_present();
+                continue;
+            }
+        }
+#endif
         bool ctrl = (k.mods & CZ_MOD_CTRL) != 0;
         if (k.code == CZ_KEY_ESC)
             break;
@@ -601,6 +620,9 @@ int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen,
         input_draw_field(&in);
         cz_gfx_present();
     }
+#ifdef CZ_IME_SKK
+    cz_ime_close(&ime);
+#endif
     cz_ui_set_text_input(was_text);
     if (result < 0 && orig)
         memcpy(buf, orig, buflen);

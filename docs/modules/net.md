@@ -21,8 +21,8 @@ Owner: net agent. Paths: `net/core/**`, `include/cz/net.h`, `third_party/lwip/**
     directly (socket layer); `LWIP_ASSERT_CORE_LOCKED` panics if called from an IRQ.
   * Sleeps until the next lwIP timeout or a kick (no polling). No link and no TCP
     state: sleeps forever (0 wakeups). Link up but idle (DHCP bound, no TCP, no
-    DNS/SNTP in flight, 3 s without traffic): housekeeping timers run every 10 s
-    (measured 0.1 wakeups/s instead of 2/s). `netstat` shows the wakeup counter.
+    DNS/SNTP in flight, no pending IGMP reports, 3 s without traffic):
+    housekeeping timers run every 10 s. `netstat` shows the wakeup counter.
 * **Link handling**: `cz_netdev_link(up)` → `netif_set_link_up` + DHCP start (hostname
   from setting `net.hostname`, default `cardputer`). Link down → keep the lease for 30 s
   (WiFi blips do not kill SSH sessions; lwIP re-requests the address on link up), then
@@ -57,6 +57,14 @@ Existing contract + additive functions; semantics are documented in the header.
   `cz_sock_abort` (RST), `cz_sock_shutdown` (half close), `cz_sock_avail`,
   `cz_sock_set_nodelay` (default nodelay), `cz_sock_set_keepalive`,
   `cz_sock_set_notify` (semaphore for multi-source waits), `cz_sock_local`.
+  For event-driven clients, start IPv4 resolution with `cz_dns_start`.
+  On -CZ_EAGAIN keep the ticket until `cz_dns_finish` returns a result
+  or cancel with a NULL output. Then use `cz_tcp_start`, attach the
+  semaphore and check `cz_tcp_status`. Use `cz_tcp_bind_listen` for a
+  specific local IPv4 address or ephemeral port. Accept and read with a
+  zero timeout. Advance writes by the positive byte count returned by
+  `cz_sock_try_write`. Recheck readiness after wakeup. Detach notifications
+  and cancel outstanding tickets before destroying the semaphore.
   Flow control: received data is acknowledged to the window only when read.
   `cz_sock_close` may be called while another thread is blocked on the socket.
 * UDP `cz_udp_open/sendto/recvfrom/close` (32-datagram queue per socket, broadcast ok,
@@ -94,7 +102,9 @@ a pattern until the peer closes; throughput from a PC).
   poll), sshd banner through the forward.
 
 ## Limitations / TODO
-* IPv4 only (lwIP IPv6 is vendored but disabled). No TLS (`http` is plain HTTP).
+* IPv4 only (lwIP IPv6 is vendored but disabled). The shell `http` command is
+  plain HTTP. The optional [JS runtime](apps.md#preparing-tls-files) provides
+  TLS and HTTPS over the same event-driven socket API.
 * PV RX latency is bounded by the 10 ms PV poll (no doorbell in the ABI): ~1.3 MB/s
   downloads, ~7-10 ms ping to the gateway.
 * UDP socket queue (32) and IRQ RX ring (16 frames) drop on overflow (counted).
@@ -109,4 +119,7 @@ a pattern until the peer closes; throughput from a PC).
   (1.0-1.5 s at LAN RTTs). One lost segment then stalls a connection for over a second. On WiFi
   the CYW43439 firmware's TCP ACK ratio dropped such segments (0.13 MiB/s each way in an echo);
   the driver turns it off (1.7 MiB/s, see [wifi.md](wifi.md)).
-* No multicast/IGMP/mDNS yet (lwIP mdns app vendored, not built).
+* IPv4 UDP multicast uses lwIP IGMP and per-socket membership filtering.
+  The pool has 16 group entries including the all-systems group on each
+  IGMP interface. Closing a socket releases its memberships. Shared binds
+  require reuse on every socket. The lwIP mDNS app is not built.

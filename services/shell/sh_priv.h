@@ -39,6 +39,7 @@ int  sh_job_start(cz_tty_t *t, const sh_cmd_t *c);
 
 extern const cz_shell_cmd_t __shell_cmd_start[], __shell_cmd_end[];
 
+const cz_shell_job_t *sh_job_spec(const cz_shell_cmd_t *cmd);
 bool sh_have_vfs(void);
 /* Prints "<cmd>: no filesystem" and returns false if the VFS is missing. */
 bool sh_vfs_check(cz_tty_t *t, const char *cmd);

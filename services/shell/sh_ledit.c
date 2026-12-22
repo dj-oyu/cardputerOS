@@ -2,6 +2,10 @@
  * editor with horizontal scrolling (works on any terminal width), kill/yank
  * and tab completion.  Output goes through a write callback.               */
 #include "sh_core.h"
+#ifdef CZ_IME_SKK
+#include <cz/term_vt.h>
+#include <cz/utf8.h>
+#endif
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -197,6 +201,21 @@ void sh_compl_free(sh_compl_t *c)
 /* ======================= line editor ======================================= */
 static inline bool is_cont(char c) { return ((unsigned char)c & 0xC0) == 0x80; }
 
+static int cell_width(const char *s, size_t len)
+{
+#ifdef CZ_IME_SKK
+    if ((unsigned char)*s >= 0x80) {
+        uint32_t cp;
+        if (cz_utf8_decode(s, len, &cp) > 0)
+            return cz_vt_wcwidth(cp);
+    }
+#else
+    (void)s;
+    (void)len;
+#endif
+    return 1;
+}
+
 int sh_visible_width(const char *s)
 {
     int w = 0;
@@ -224,7 +243,7 @@ int sh_visible_width(const char *s)
         }
         if (c < 0x20 || c == 0x7f || is_cont((char)c))
             continue;
-        w++;
+        w += cell_width(s + i, c < 128 ? 1 : strlen(s + i));
     }
     return w;
 }
@@ -234,7 +253,7 @@ static int cols_between(const char *s, size_t a, size_t b)
     int n = 0;
     for (size_t i = a; i < b; i++)
         if (!is_cont(s[i]))
-            n++;
+            n += cell_width(s + i, b - i);
     return n;
 }
 
@@ -244,9 +263,9 @@ static size_t byte_at_col(const char *s, size_t len, int col)
     for (size_t i = 0; i < len; i++) {
         if (is_cont(s[i]))
             continue;
-        if (c == col)
+        if (c >= col)
             return i;
-        c++;
+        c += cell_width(s + i, len - i);
     }
     return len;
 }
@@ -319,6 +338,9 @@ static void refresh(sh_ledit_t *e)
     if (cur >= e->scroll + avail)
         e->scroll = cur - avail + 1;
     size_t sb = byte_at_col(e->buf, e->len, e->scroll);
+#ifdef CZ_IME_SKK
+    e->scroll = cols_between(e->buf, 0, sb);
+#endif
     size_t eb = byte_at_col(e->buf, e->len, e->scroll + avail);
     outs(e, "\r");
     outs(e, e->prompt);

@@ -1,0 +1,13 @@
+#ifdef CZ_CZGIT
+#define SQLITE_OS_OTHER 1
+#define SQLITE_THREADSAFE 0
+#define SQLITE_DEFAULT_CACHE_SIZE -256
+#define SQLITE_DEFAULT_MMAP_SIZE 0
+#define SQLITE_MAX_MMAP_SIZE 0
+#define SQLITE_DEFAULT_SYNCHRONOUS 2
+#define SQLITE_TEMP_STORE 2
+#define SQLITE_OMIT_LOAD_EXTENSION
+#define SQLITE_OMIT_DEPRECATED
+#define SQLITE_DQS 0
+#include "../../third_party/sqlite/sqlite3.c"
+#endif

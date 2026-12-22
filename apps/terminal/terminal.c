@@ -52,7 +52,7 @@ static void terminal_main(void *arg)
     int y = fullscreen ? 0 : CZ_UI_APP_Y;
     session_t *s = calloc(1, sizeof(*s));
     if (s)
-        s->term = cz_term_create(0, y, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - y);
+        s->term = cz_term_create_text(0, y, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - y);
     if (!s || !s->term) {
         free(s);
         cz_ui_message("Terminal", "Not enough memory");
@@ -80,8 +80,8 @@ static void terminal_main(void *arg)
             break;
         switch (type) {
         case CZ_UI_EV_KEY: {
-            char out[8];
-            int n = cz_term_handle_key(s->term, &ev.key, out);
+            char out[CZ_TERM_TEXT_CAP];
+            int n = cz_term_text_key(s->term, &ev.key, out);
             if (n > 0)
                 cz_term_input(s->term, out, n);
             break;

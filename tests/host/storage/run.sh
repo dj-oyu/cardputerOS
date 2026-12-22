@@ -7,7 +7,8 @@ set -e
 cd "$(dirname "$0")/../../.."
 OUT=build/storage/host
 mkdir -p $OUT
-export MTOOLS_SKIP_CHECK=1 LC_ALL=${LC_ALL:-en_US.UTF-8}
+export MTOOLS_SKIP_CHECK=1
+. tests/host/storage/utf8.sh
 CC=${CC:-cc}
 
 # section() is neutralised: Mach-O cannot take the ELF section names used by

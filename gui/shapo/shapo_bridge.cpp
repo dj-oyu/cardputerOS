@@ -145,6 +145,11 @@ cz_shapo_t *cz_shapo_wrap(void *pixels, int w, int h)
     return nullptr;  /* all four wrap slots busy */
 }
 
+void cz_shapo_unwrap(cz_shapo_t *s)
+{
+    if (s && !s->screen) s->pixels = nullptr;
+}
+
 void cz_shapo_clear(cz_shapo_t *s, cz_color_t c)
 {
     screen_sync(s);

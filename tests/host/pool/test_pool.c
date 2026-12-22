@@ -31,7 +31,15 @@ static int warnings;
 const char *cz_thread_name(cz_thread_t *t) { (void)t; return "test"; }
 void cz_log(int l, const char *tag, const char *fmt, ...) { (void)l; (void)tag; (void)fmt; warnings++; }
 int cz_thread_get_prio(cz_thread_t *t) { (void)t; return my_prio; }
-void cz_yield(void) { pthread_mutex_unlock(&core0); sched_yield(); pthread_mutex_lock(&core0); }
+static __thread bool delay_yield;
+void cz_yield(void)
+{
+    pthread_mutex_unlock(&core0);
+    /* Model another runnable thread retaining core 0 after cancellation. */
+    if (delay_yield) usleep(30000);
+    sched_yield();
+    pthread_mutex_lock(&core0);
+}
 u64 cz_time_us(void)
 {
     struct timespec t;
@@ -192,6 +200,13 @@ int main(int argc, char **argv)
     pthread_mutex_lock(&core0);
     cancel_after = 3;
     CHECK(cz_pool_run(&s) == -CZ_ECANCELED && c.now == 0, "cancel");
+    if (start_mask == 0xf) {
+        s = (cz_pool_spec_t){ .unit = ms_unit, .n = 32, .cancelled = cancelled };
+        cancel_after = 1;
+        delay_yield = true;
+        CHECK(cz_pool_run(&s) == -CZ_ECANCELED, "workers drained the job after cancellation");
+        delay_yield = false;
+    }
     cancel_after = 2;
     s = (cz_pool_spec_t){ .unit = ms_unit, .n = 20000, .cancelled = cancelled, .quiet = true };
     CHECK(cz_pool_run(&s) == -CZ_ECANCELED, "cancel a quiet job");

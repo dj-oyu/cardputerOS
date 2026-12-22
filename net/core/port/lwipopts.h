@@ -61,7 +61,9 @@ void  cz_free(void *p);
 #define LWIP_ICMP                       1
 #define LWIP_BROADCAST_PING             0
 #define LWIP_RAW                        1
-#define LWIP_IGMP                       0
+#define LWIP_IGMP                       1
+#define LWIP_LOOPIF_MULTICAST           1
+#define MEMP_NUM_IGMP_GROUP             16
 #define LWIP_AUTOIP                     0
 #define LWIP_ACD                        0       /* its 100 ms timer costs battery */
 
@@ -86,6 +88,7 @@ void  cz_free(void *p);
 #define LWIP_UDP                        1
 #define LWIP_UDPLITE                    0
 #define SO_REUSE                        1
+#define SO_REUSE_RXTOALL                1
 
 /* ---- TCP ---------------------------------------------------------------------- */
 #define LWIP_TCP                        1

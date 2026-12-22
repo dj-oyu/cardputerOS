@@ -26,8 +26,27 @@ jobs:
       - name: Strict kernel build (AArch64)
         run: CROSS=aarch64-linux-gnu- python3 tools/build.py -B build/ci -j4 --strict
 
+      - name: Cache verified zcode sources for offline tests
+        run: |
+          python3 - <<'PY'
+          from apps.zcode.rope_build import CRATES
+          from pathlib import Path
+          import hashlib
+          import subprocess
+
+          cache = Path("tools/cache")
+          cache.mkdir(parents=True, exist_ok=True)
+          for package, digest in CRATES.items():
+              name = package.rsplit("-", 1)[0]
+              url = f"https://static.crates.io/crates/{name}/{package}.crate"
+              data = subprocess.check_output(["curl", "-fsSL", "--retry", "3", url])
+              if hashlib.sha256(data).hexdigest() != digest:
+                  raise SystemExit(f"Invalid digest for {package}")
+              (cache / (package + ".crate")).write_bytes(data)
+          PY
+
       - name: Host unit tests (ASan/UBSan)
-        run: CROSS=aarch64-linux-gnu- KERNEL=build/ci/kernel8.img make hosttest
+        run: ZCODE_TEST_RUNNER=qemu-x86_64 CROSS=aarch64-linux-gnu- KERNEL=build/ci/kernel8.img make hosttest
 
       - name: QEMU boot & smoke test
         run: |

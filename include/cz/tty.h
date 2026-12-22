@@ -14,7 +14,16 @@ struct cz_tty {
     int  (*write)(cz_tty_t *t, const void *buf, size_t n);
     void (*get_size)(cz_tty_t *t, int *cols, int *rows);
     void *priv;
+    void (*input_ready)(void *arg);
+    void *input_arg;
 };
+/* Producers signal input/close. The hook must be IRQ safe. */
+static inline void cz_tty_signal_input(cz_tty_t *t)
+{
+    if (t->input_ready) t->input_ready(t->input_arg);
+}
+void cz_shell_watch_input(cz_tty_t *t, void (*ready)(void *), void *arg);
+bool cz_shell_check_input(cz_tty_t *t);
 int  cz_tty_printf(cz_tty_t *t, const char *fmt, ...) CZ_PRINTF(2, 3);
 int  cz_tty_puts(cz_tty_t *t, const char *s);
 /* Line editor with history (ANSI sequences). Returns length, -1 on EOF/closed. */
@@ -51,6 +60,9 @@ enum {
  * line) or closed tty, CZ_RL_INTERRUPTED on Ctrl+C (cz_tty_readline returns
  * 0 with an empty buffer instead).  History: 50 entries per tty.           */
 int  cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, int flags);
+#ifdef CZ_IME_SKK
+bool cz_tty_noecho(cz_tty_t *t);
+#endif
 /* Free the per-tty state (history, type-ahead) kept by the helpers above.
  * Call it before destroying a tty that used readline/getkey, once no thread
  * reads from it any more (cz_shell_run frees it itself when the session
@@ -64,14 +76,32 @@ int  cz_tty_set_onlcr(cz_tty_t *t, bool on);
 
 /* ---- shell ------------------------------------------------------------------ */
 typedef int (*cz_shell_fn)(cz_tty_t *tty, int argc, char **argv);
+/* A background process can supply the command's full stack at spawn.
+ * Foreground callers still enter through the regular shell function. */
+typedef struct {
+    size_t stack_size;
+    cz_shell_fn run;
+} cz_shell_job_t;
 typedef struct {
     const char *name;
     const char *help;       /* one line: "usage - description" */
     cz_shell_fn fn;
 } cz_shell_cmd_t;
+/* Keep the three-word SD command table stable. Only built-in commands
+ * with a separate background entry need an additional registration. */
+typedef struct {
+    const cz_shell_cmd_t *cmd;
+    const cz_shell_job_t *job;
+} cz_shell_job_entry_t;
 #define CZ_SHELL_CMD(cmdname, helptext, func)                                 \
+    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func)
+#define CZ_SHELL_CMD_JOB(cmdname, helptext, func, spec)                       \
+    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func);                             \
+    static const cz_shell_job_entry_t __cz_job_##func                         \
+        __attribute__((used, section(".cz_shell_job"))) = { &__cz_cmd_##func, spec }
+#define CZ_SHELL_CMD_ENTRY(name, helptext, func)                              \
     static const cz_shell_cmd_t __cz_cmd_##func                               \
-        __attribute__((used, section(".cz_shell_cmd." #cmdname))) = { #cmdname, helptext, func }
+        __attribute__((used, section(".cz_shell_cmd." name))) = { name, helptext, func }
 const cz_shell_cmd_t *cz_shell_find(const char *name);
 /* Interactive session on tty until "exit" or the tty closes. */
 void cz_shell_run(cz_tty_t *tty);

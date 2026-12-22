@@ -13,3 +13,11 @@ Configuration lives in `net/core/port/` (lwipopts.h, arch/cc.h).
    back until the window has room (window update or persist probe), except when
    the segment alone fills the peer's largest window (tiny-window peers).
    Covered by `net/core/net_selftest.c` ("close N ms" / "late reader").
+
+2. Empty ACK at a zero receive window in `src/core/tcp_in.c` (`tcp_receive`).
+   When both loopback peers fill their receive windows, acknowledge-only
+   segments at RCV.NXT must be accepted. The previous inclusive range ended
+   at RCV.NXT - 1, so both peers repeatedly acknowledged each other's ACK
+   and loopback processing starved the readers. The exception applies only
+   to empty segments at RCV.NXT. See the simultaneous paused readers in
+   `tests/integration/node_net.py`.

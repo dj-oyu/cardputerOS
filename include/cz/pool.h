@@ -1,9 +1,10 @@
 /* Worker pool: compute units on cores 1-3 (owner: kernel).
  *
  * The kernel itself stays on core 0: threads, drivers, IRQs and every kernel
- * API.  Cores 1-3 only run units, short pure functions, for a thread that
+ * API. Cores 1-3 normally run units, short pure functions, for a thread that
  * waits in cz_pool_run().  They are started by the first call that asks for
  * more than one core, and sleep in WFI (no timer) while there is no work.
+ * See resident.h for the optional long-lived job and its mailbox IRQ.
  *
  * A unit
  *   - may run on any core, at the same time as every unit it does not depend
@@ -67,9 +68,13 @@ int  cz_pool_core(void);
 
 typedef struct {
     u32 online;                         /* bit per running core (bit 0 = 1)  */
-    int jobs;                           /* cz_pool_run() calls in progress   */
+    int jobs;                           /* compute and resident jobs in flight */
     u64 units[CZ_POOL_CORES];           /* since boot                        */
-    u64 busy_us[CZ_POOL_CORES];         /* time inside units                 */
+    u64 busy_us[CZ_POOL_CORES];         /* units plus running residents */
+#ifdef CZ_POOL_RESIDENT
+    u64 res_run_us[CZ_POOL_CORES], res_wait_us[CZ_POOL_CORES], res_pause_us[CZ_POOL_CORES];
+    u64 res_queue_us; /* includes jobs not dispatched to a core yet */
+#endif
     u64 wakes[CZ_POOL_CORES];           /* times a worker left WFI for work  */
     u64 slow;                           /* units over CZ_POOL_UNIT_US        */
     u64 max_us;                         /* longest unit                      */

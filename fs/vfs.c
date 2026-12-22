@@ -9,6 +9,7 @@
 #include <cz/vfs.h>
 #include <cz/fs_backend.h>
 #include <string.h>
+#include <stdio.h>
 #include "fs_priv.h"
 
 #define MAX_MOUNTS 8
@@ -34,6 +35,7 @@ struct cz_file {
 };
 
 struct cz_dir {
+    bool root;
     u32 magic;
     mount_t *m;          /* NULL: virtual directory listing mount points */
     void *dh;
@@ -42,6 +44,23 @@ struct cz_dir {
 };
 
 static mount_t mounts[MAX_MOUNTS];
+struct cz_stage {
+    cz_stage_t *next;
+    mount_t *m;
+    cz_file_t *file;
+    char name[16], dest[CZ_PATH_MAX];
+    u64 prefix;
+    bool exclusive, append_snapshot, suffix_only, resized;
+    int error;
+};
+static cz_stage_t *stages;
+
+static bool staged(mount_t *m, const char *name)
+{
+    for (cz_stage_t *s = stages; s; s = s->next)
+        if (s->m == m && !strcasecmp(s->name + 1, name)) return true;
+    return false;
+}
 static cz_file_t *open_list;
 static cz_mutex_t vfs_lock = CZ_MUTEX_INIT(vfs_lock);
 
@@ -149,6 +168,7 @@ static int resolve(const char *path, char *norm, mount_t **mp, const char **rel)
     if (r)
         return r;
     *mp = find_mount(norm, rel);
+    if (*mp && rel && staged(*mp, *rel + 1)) return -CZ_EBUSY;
     return *mp ? 0 : -CZ_ENOENT;
 }
 
@@ -278,18 +298,15 @@ int cz_open(const char *path, int flags, cz_file_t **out)
         r = -CZ_EISDIR;
     if (r == 0 && (flags & CZ_O_CREAT) && (flags & 3) == CZ_O_RDONLY)
         flags = (flags & ~3) | CZ_O_RDWR;     /* creating needs write access */
-    void *fh = NULL;
-    if (r == 0)
-        r = m->ops->open ? m->ops->open(m->fs, rel, flags, &fh) : -CZ_ENOSYS;
+    /* Allocate before the backend can create or truncate a file. */
     if (r == 0) {
         cz_file_t *f = cz_malloc(sizeof(*f));
-        if (!f) {
-            m->ops->close(fh);
-            r = -CZ_ENOMEM;
-        } else {
+        if (!f) r = -CZ_ENOMEM;
+        else r = m->ops->open ? m->ops->open(m->fs, rel, flags, &f->fh) : -CZ_ENOSYS;
+        if (r) cz_free(f);
+        else {
             f->magic = FILE_MAGIC;
             f->m = m;
-            f->fh = fh;
             f->flags = flags;
             f->next = open_list;
             open_list = f;
@@ -379,6 +396,32 @@ i64 cz_fsize(cz_file_t *f)
     return r;
 }
 
+int cz_fstat(cz_file_t *f, cz_stat_t *st)
+{
+    if (!file_ok(f) || !st) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    int rc = f->m->ops->fstat ? f->m->ops->fstat(f->fh, st) : -CZ_ENOSYS;
+    cz_mutex_unlock(&vfs_lock);
+    return rc;
+}
+
+int cz_stage_stat(cz_stage_t *s, cz_stat_t *st)
+{
+    if (!s || !st) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    int rc = cz_fstat(s->file, st);
+    if (!rc && s->suffix_only && !s->exclusive) {
+        cz_stat_t prefix;
+        rc = s->m->ops->stat(s->m->fs, s->dest, &prefix);
+        if (!rc) {
+            if (prefix.is_dir) rc = -CZ_EISDIR;
+            else st->size += prefix.size;
+        } else if (rc == -CZ_ENOENT) rc = 0;
+    }
+    cz_mutex_unlock(&vfs_lock);
+    return rc;
+}
+
 int cz_fsync(cz_file_t *f)
 {
     if (!file_ok(f))
@@ -429,17 +472,21 @@ int cz_close(cz_file_t *f)
     return r;
 }
 
-int cz_vfs_sync_all(void)
+/* A layered filesystem must never sync itself through its backing store. */
+static int sync_mounts(const char *only)
 {
     int err = 0;
     cz_mutex_lock(&vfs_lock);
-    for (cz_file_t *f = open_list; f; f = f->next)
+    for (cz_file_t *f = open_list; f; f = f->next) {
+        if (only && strcmp(only,f->m->path)) continue;
         if ((f->flags & 3) != CZ_O_RDONLY && f->m->ops->sync) {
             int r = f->m->ops->sync(f->fh);
             if (r < 0 && !err)
                 err = r;
         }
+    }
     for (int i = 0; i < MAX_MOUNTS; i++) {
+        if (only && strcmp(only,mounts[i].path)) continue;
         cz_blockdev_t *d = mounts[i].used ? cz_blockdev_find(mounts[i].source) : NULL;
         if (d && d->sync) {
             int r = d->sync(d);
@@ -450,6 +497,11 @@ int cz_vfs_sync_all(void)
     cz_mutex_unlock(&vfs_lock);
     return err;
 }
+
+int cz_vfs_sync_all(void) { return sync_mounts(NULL); }
+#ifdef CZ_CZGITFS
+int cz__sync_sd(void) { return sync_mounts("/sd"); }
+#endif
 
 /* ---------------------------------------------------------------- directories */
 int cz_opendir(const char *path, cz_dir_t **out)
@@ -484,6 +536,7 @@ int cz_opendir(const char *path, cz_dir_t **out)
                 d->magic = DIR_MAGIC;
                 d->m = m;
                 d->dh = dh;
+                d->root = !strcmp(rel, "/");
                 m->open_files++;
             }
         }
@@ -512,7 +565,9 @@ int cz_readdir(cz_dir_t *d, cz_dirent_t *ent)
     cz_mutex_lock(&vfs_lock);
     int r = 0;
     if (d->m) {
-        r = d->m->ops->readdir(d->dh, ent);
+        do {
+            r = d->m->ops->readdir(d->dh, ent);
+        } while (r > 0 && d->root && staged(d->m, ent->name));
     } else {
         while (d->idx < MAX_MOUNTS) {
             size_t len;
@@ -666,21 +721,433 @@ int cz_rename(const char *from, const char *to)
     return r;
 }
 
-int cz_statfs(const char *path, u64 *total_bytes, u64 *free_bytes)
+static int copy_locked(mount_t *m, void *dst, const char *name, u64 skip, u64 limit,
+                       const volatile bool *cancel);
+
+/* Keep the mount pinned and the staging name private across network waits.
+ * The stream has one owner. Only publication holds the lock across close
+ * and rename. Never retry a short write as a successful transaction. */
+int cz_stage_open(const char *path, cz_stage_t **out, int flags, const volatile bool *cancel)
+{
+    if (!out || !path) return -CZ_EINVAL;
+    *out = NULL;
+    bool update = (flags & 3) == CZ_O_RDWR && !(flags & CZ_O_TRUNC);
+    if ((flags & 3) != CZ_O_WRONLY && (flags & 3) != CZ_O_RDWR) return -CZ_EINVAL;
+    cz_stage_t *s = cz_calloc(1, sizeof(*s));
+    if (!s) return -CZ_ENOMEM;
+    char norm[CZ_PATH_MAX], full[64];
+    const char *rel;
+    cz_mutex_lock(&vfs_lock);
+    int rc = resolve(path, norm, &s->m, &rel);
+    if (rc) goto done;
+    mount_t *m = s->m;
+    if (!m->ops->publish) { rc = -CZ_ENOSYS; goto done; }
+    cz_stat_t st;
+    rc = m->ops->stat(m->fs, rel, &st);
+    s->exclusive = (flags & CZ_O_EXCL) != 0;
+    if (s->exclusive) {
+        if (!rc) { rc = -CZ_EEXIST; goto done; }
+        for (cz_stage_t *other = stages; other; other = other->next)
+            if (other->m == m && !strcasecmp(other->dest, rel)) { rc = -CZ_EEXIST; goto done; }
+    }
+    if (!rc && st.is_dir) { rc = -CZ_EISDIR; goto done; }
+    if (!(flags & CZ_O_CREAT) && rc) goto done;
+    if (rc && rc != -CZ_ENOENT) goto done;
+    bool snapshot = update && !rc;
+    strcpy(s->dest, rel);
+    rc = -CZ_EEXIST;
+    for (unsigned i = 0; i < 128; i++) {
+        snprintf(s->name, sizeof(s->name), "/CZS%05u.TMP", i);
+        if (!strcasecmp(rel, s->name)) continue;
+        snprintf(full, sizeof(full), "%s%s", m->path, s->name);
+        if (find_mount(full, NULL) != m) continue;
+        rc = cz_open(full, CZ_O_RDWR | CZ_O_CREAT | CZ_O_EXCL, &s->file);
+        if (rc != -CZ_EEXIST && rc != -CZ_EBUSY && rc != -CZ_EISDIR) break;
+    }
+    if (!rc) {
+        s->next = stages;
+        stages = s;
+        if (flags & CZ_O_APPEND) s->file->flags |= CZ_O_APPEND;
+        s->suffix_only = (flags & CZ_O_APPEND) && !update;
+        if (snapshot) {
+            if (flags & CZ_O_APPEND) {
+                s->append_snapshot = true;
+                s->prefix = st.size;
+            }
+            rc = copy_locked(m, s->file->fh, rel, 0, st.size, cancel);
+            if (!rc) rc = (int)cz_seek(s->file, 0, CZ_SEEK_SET);
+            if (rc) {
+                cz_stage_finish(s, false, NULL);
+                s = NULL;
+                goto done;
+            }
+        }
+        *out = s;
+    }
+done:
+    cz_mutex_unlock(&vfs_lock);
+    if (rc) cz_free(s);
+    return rc;
+}
+
+int cz_stage_begin(const char *path, cz_stage_t **out)
+{
+    return cz_stage_open(path, out, CZ_O_WRONLY | CZ_O_CREAT | CZ_O_TRUNC, NULL);
+}
+
+int cz_stage_update(const char *path, cz_stage_t **out, const volatile bool *cancel)
+{
+    return cz_stage_open(path, out, CZ_O_RDWR, cancel);
+}
+
+cz_file_t *cz_stage_view(cz_stage_t *s)
+{
+    return s ? s->file : NULL;
+}
+
+int cz_stage_write(cz_stage_t *s, const void *data, size_t size)
+{
+    if (!s) return -CZ_EINVAL;
+    if (!s->error && size) {
+        ssize_t n = cz_write(s->file, data, size);
+        if (n != (ssize_t)size) s->error = n < 0 ? (int)n : -CZ_ENOSPC;
+    }
+    return s->error;
+}
+
+static int stage_fill(cz_stage_t *s, i64 pos, i64 offset, const volatile bool *cancel)
+{
+    static const u8 zeros[4096];
+    while (pos < offset) {
+        if (cancel && *cancel) return s->error = -CZ_ECANCELED;
+        size_t n = CZ_MIN((u64)(offset - pos), sizeof(zeros));
+        if (cz_stage_write(s, zeros, n)) return s->error;
+        pos += (i64)n;
+        cz_yield();
+    }
+    return 0;
+}
+
+int cz_stage_write_at(cz_stage_t *s, const void *data, size_t size, i64 offset,
+                      const volatile bool *cancel)
+{
+    if (!s || offset < 0) return -CZ_EINVAL;
+    if (s->error || !size) return s->error;
+    i64 saved = cz_tell(s->file);
+    if (saved < 0) return s->error = (int)saved;
+    i64 end = cz_fsize(s->file);
+    if (end < 0) return s->error = (int)end;
+    /* An explicit position preserves the cursor even on an append handle. */
+    if (s->file->flags & CZ_O_APPEND) offset = end;
+    /* FatFs may leave extended regions uninitialized. Never seek past EOF. */
+    i64 start = CZ_MIN(offset, end);
+    i64 pos = cz_seek(s->file, start, CZ_SEEK_SET);
+    if (pos != start) return s->error = pos < 0 ? (int)pos : -CZ_EIO;
+    if (stage_fill(s, pos, offset, cancel)) return s->error;
+    if (cz_stage_write(s, data, size)) return s->error;
+    pos = cz_seek(s->file, saved, CZ_SEEK_SET);
+    if (pos != saved) s->error = pos < 0 ? (int)pos : -CZ_EIO;
+    return s->error;
+}
+
+static int publish_locked(mount_t *m, const char *rel, const void *data, size_t len,
+                          bool append, const cz_stage_t *suffix, const volatile bool *cancel);
+
+static int finish_stage(cz_stage_t *s, bool publish, bool append, const volatile bool *cancel)
+{
+    if (!s) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    mount_t *m = s->m;
+    int rc = s->error;
+    if (!rc && publish && s->append_snapshot) {
+        i64 size = cz_fsize(s->file);
+        if (size < 0) rc = (int)size;
+        else if ((u64)size == s->prefix) publish = false;
+    }
+    if (!rc && publish) rc = cz_fsync(s->file);
+    int err = cz_close(s->file);
+    if (!rc) rc = err;
+    if (!rc && publish && cancel && *cancel) rc = -CZ_ECANCELED;
+    if (!rc && publish && staged(m, s->dest + 1)) rc = -CZ_EBUSY;
+    if (!rc && publish && s->exclusive) {
+        cz_stat_t st;
+        int found = m->ops->stat(m->fs, s->dest, &st);
+        if (found != -CZ_ENOENT) rc = found ? found : -CZ_EEXIST;
+    }
+    if (!rc && publish) {
+        if (append) rc = publish_locked(m, s->dest, NULL, 0, true, s, cancel);
+        else rc = m->ops->publish(m->fs, s->name, s->dest);
+    }
+    if (!publish || rc || append) {
+        err = m->ops->unlink(m->fs, s->name);
+        if (err) CZ_LOGW("vfs", "failed to discard %s", s->name);
+        /* A published append cannot be retried on suffix cleanup failure. */
+        if (!rc && !append) rc = err;
+    }
+    cz_stage_t **link = &stages;
+    while (*link != s) link = &(*link)->next;
+    *link = s->next;
+    cz_mutex_unlock(&vfs_lock);
+    cz_free(s);
+    return rc;
+}
+
+int cz_stage_finish(cz_stage_t *s, bool publish, const volatile bool *cancel)
+{
+    return finish_stage(s, publish, false, cancel);
+}
+
+int cz_stage_append(cz_stage_t *s, const volatile bool *cancel)
+{
+    return finish_stage(s, true, s && !s->resized, cancel);
+}
+
+/* No staging or backup names visible through the VFS, including through
+ * FAT short-name aliases. Yield between chunks while retaining ownership. */
+int cz_publish_file(const char *path, const void *data, size_t len, bool append,
+                    const volatile bool *cancel)
 {
     char norm[CZ_PATH_MAX];
     mount_t *m;
     const char *rel;
-    u64 t = 0, f = 0;
+    if (!path || (!data && len)) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    int rc = resolve(path, norm, &m, &rel);
+    if (!rc) rc = publish_locked(m, rel, data, len, append, NULL, cancel);
+    cz_mutex_unlock(&vfs_lock);
+    return rc;
+}
+
+/* Callers either own both handles privately or hold the recursive VFS
+ * mutex for the entire operation (append and resize snapshots). */
+static int copy_blocks(const cz_fs_ops_t *in, void *src, const cz_fs_ops_t *out, void *dst,
+                       i64 left, const volatile bool *cancel)
+{
+    u8 buf[4096];
+    while (left > 0) {
+        if (cancel && *cancel) return -CZ_ECANCELED;
+        size_t n = CZ_MIN((u64)left, sizeof(buf));
+        cz_mutex_lock(&vfs_lock);
+        ssize_t got = in->read(src, buf, n);
+        ssize_t wrote = got == (ssize_t)n ? out->write(dst, buf, n) : 0;
+        cz_mutex_unlock(&vfs_lock);
+        if (got != (ssize_t)n) return got < 0 ? (int)got : -CZ_EIO;
+        if (wrote != (ssize_t)n) return wrote < 0 ? (int)wrote : -CZ_ENOSPC;
+        left -= (i64)n;
+        cz_yield();
+    }
+    return 0;
+}
+
+int cz_copy_file(const char *src, const char *dest, bool exclusive, const volatile bool *cancel)
+{
+    cz_file_t *input;
+    int rc = cz_open(src, CZ_O_RDONLY, &input);
+    if (rc) return rc;
+    i64 size = cz_fsize(input);
+    cz_stage_t *stage = NULL;
+    int flags = CZ_O_WRONLY | CZ_O_CREAT | CZ_O_TRUNC | (exclusive ? CZ_O_EXCL : 0);
+    rc = size < 0 ? (int)size : cz_stage_open(dest, &stage, flags, cancel);
+    if (!rc)
+        rc = copy_blocks(input->m->ops, input->fh, stage->m->ops, stage->file->fh, size, cancel);
+    int err = cz_close(input);
+    if (!rc) rc = err;
+    if (stage) {
+        err = cz_stage_finish(stage, !rc, cancel);
+        if (!rc) rc = err;
+    }
+    return rc;
+}
+
+static int copy_handle_locked(mount_t *m, void *dst, void *src, u64 skip, u64 limit,
+                              const volatile bool *cancel)
+{
+    const cz_fs_ops_t *ops = m->ops;
+    int rc = 0;
+    i64 left = ops->size(src);
+    if (left < 0) rc = (int)left;
+    if (!rc && skip) {
+        if (skip > (u64)left) rc = -CZ_EIO;
+        else {
+            i64 pos = ops->seek(src, skip);
+            if (pos != (i64)skip) rc = pos < 0 ? (int)pos : -CZ_EIO;
+            else left -= pos;
+        }
+    }
+    if (!rc && (u64)left > limit) left = (i64)limit;
+    return rc ? rc : copy_blocks(ops, src, ops, dst, left, cancel);
+}
+
+static int copy_locked(mount_t *m, void *dst, const char *name, u64 skip, u64 limit,
+                       const volatile bool *cancel)
+{
+    const cz_fs_ops_t *ops = m->ops;
+    void *src;
+    int rc = ops->open(m->fs, name, CZ_O_RDONLY, &src);
+    if (rc) return rc;
+    rc = -CZ_ENOSYS;
+    if (ops->clone_stage && !skip && (!cancel || !*cancel)) {
+        i64 size = ops->size(src);
+        if (size >= 0 && (u64)size <= limit) rc = ops->clone_stage(dst,src);
+    }
+    if (rc == -CZ_ENOSYS) rc = copy_handle_locked(m, dst, src, skip, limit, cancel);
+    int err = ops->close(src);
+    return rc ? rc : err;
+}
+
+/* An append-only handle normally stores just a suffix. Materialize the
+ * full file only when a resize needs bytes from the existing prefix. */
+static int expand_suffix(cz_stage_t **slot, u64 limit, const volatile bool *cancel)
+{
+    cz_stage_t *old = *slot, *full = NULL;
+    char path[CZ_PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s%s", old->m->path, old->dest);
+    if (n < 0 || (size_t)n >= sizeof(path)) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    int rc = cz_stage_begin(path, &full);
+    if (!rc && full->m != old->m) rc = -CZ_EBUSY;
+    if (!rc) {
+        rc = copy_locked(old->m, full->file->fh, old->dest, 0, limit, cancel);
+        if (rc == -CZ_ENOENT) rc = 0;
+    }
+    if (!rc) {
+        i64 end = cz_tell(full->file);
+        if (end < 0) rc = (int)end;
+        else if ((u64)end < limit) {
+            rc = (int)cz_seek(old->file, 0, CZ_SEEK_SET);
+            if (!rc) rc = copy_handle_locked(old->m, full->file->fh, old->file->fh,
+                                             0, limit - (u64)end, cancel);
+        }
+    }
+    if (rc) {
+        if (full) cz_stage_finish(full, false, NULL);
+    } else {
+        full->file->flags |= CZ_O_APPEND;
+        *slot = full;
+        rc = cz_stage_finish(old, false, NULL);
+    }
+    cz_mutex_unlock(&vfs_lock);
+    return rc;
+}
+
+int cz_stage_truncate(cz_stage_t **slot, u64 size, const volatile bool *cancel)
+{
+    if (!slot || !*slot || size > 0xffffffffULL) return -CZ_EINVAL;
+    cz_stage_t *s = *slot;
+    if (s->error) return s->error;
+    if (s->suffix_only && size && !s->exclusive) {
+        int rc = expand_suffix(slot, size, cancel);
+        s = *slot;
+        if (rc) return s->error = rc;
+    }
+    s->suffix_only = s->append_snapshot = false;
+    s->resized = true;
+    i64 end = cz_fsize(s->file);
+    if (end < 0) return s->error = (int)end;
+    if (size == (u64)end) return 0;
+    if (size < (u64)end) return s->error = cz_ftruncate(s->file, size);
+    i64 saved = cz_tell(s->file);
+    if (saved < 0) return s->error = (int)saved;
+    i64 pos = cz_seek(s->file, end, CZ_SEEK_SET);
+    if (pos != end) return s->error = pos < 0 ? (int)pos : -CZ_EIO;
+    if (stage_fill(s, end, (i64)size, cancel)) return s->error;
+    pos = cz_seek(s->file, saved, CZ_SEEK_SET);
+    if (pos != saved) s->error = pos < 0 ? (int)pos : -CZ_EIO;
+    return s->error;
+}
+
+/* Keep only the requested prefix. Truncating to zero needs no data copy. */
+int cz_truncate_file(const char *path, u64 size, const volatile bool *cancel)
+{
+    if (size > 0xffffffffULL) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    cz_stage_t *s;
+    int rc = cz_stage_open(path, &s, CZ_O_WRONLY, cancel);
+    if (!rc) {
+        if (size) rc = copy_locked(s->m, s->file->fh, s->dest, 0, size, cancel);
+        if (!rc) rc = cz_stage_truncate(&s, size, cancel);
+        int err = cz_stage_finish(s, !rc, cancel);
+        if (!rc) rc = err;
+    }
+    cz_mutex_unlock(&vfs_lock);
+    return rc;
+}
+
+static int publish_locked(mount_t *m, const char *rel, const void *data, size_t len,
+                          bool append, const cz_stage_t *suffix, const volatile bool *cancel)
+{
+    char stage[16];
+    int rc;
+    const cz_fs_ops_t *ops = m->ops;
+    if (!ops->publish) { rc = -CZ_ENOSYS; goto out; }
+    cz_stat_t st;
+    rc = ops->stat(m->fs, rel, &st);
+    bool exists = !rc;
+    if (rc && rc != -CZ_ENOENT) goto out;
+    if (exists && st.is_dir) { rc = -CZ_EISDIR; goto out; }
+    void *dst;
+    for (unsigned i = 0; i < 128; ++i) {
+        snprintf(stage, sizeof(stage), "/CZ%06u.TMP", i);
+        rc = ops->open(m->fs, stage, CZ_O_WRONLY | CZ_O_CREAT | CZ_O_EXCL, &dst);
+        if (rc != -CZ_EEXIST && rc != -CZ_EISDIR) break;
+    }
+    if (rc) goto out;
+    /* Also covers an initially absent destination aliasing the stage. */
+    bool same = !exists && !ops->stat(m->fs, rel, &st);
+    if (append && exists) rc = copy_locked(m, dst, rel, 0, st.size, cancel);
+    if (!rc && suffix) rc = copy_locked(m, dst, suffix->name, suffix->prefix, UINT64_MAX, cancel);
+    const u8 *p = data;
+    while (!rc && len) {
+        if (cancel && *cancel) { rc = -CZ_ECANCELED; break; }
+        size_t n = CZ_MIN(len, 16384u);
+        ssize_t wrote = ops->write(dst, p, n);
+        if (wrote != (ssize_t)n) { rc = wrote < 0 ? (int)wrote : -CZ_ENOSPC; break; }
+        p += n;
+        len -= n;
+        cz_yield();
+    }
+    if (!rc) rc = ops->sync(dst);
+    int err = ops->close(dst);
+    if (!rc) rc = err;
+    if (!rc && cancel && *cancel) rc = -CZ_ECANCELED;
+    if (!rc && !same) rc = ops->publish(m->fs, stage, rel);
+    if (rc && ops->unlink(m->fs, stage))
+        CZ_LOGW("vfs", "failed to remove stage %s", stage);
+out:
+    return rc;
+}
+
+static int fsinfo(const char *path, cz_fsinfo_t *info, bool check_entry)
+{
+    char norm[CZ_PATH_MAX];
+    mount_t *m;
+    const char *rel;
+    cz_stat_t st;
+    memset(info, 0, sizeof(*info));
     cz_mutex_lock(&vfs_lock);
     int r = resolve(path, norm, &m, &rel);
+    if (!r && check_entry)
+        r = m->ops->stat(m->fs, rel, &st);
     if (r == 0)
-        r = m->ops->statfs ? m->ops->statfs(m->fs, &t, &f) : -CZ_ENOSYS;
+        r = m->ops->statfs ? m->ops->statfs(m->fs, info) : -CZ_ENOSYS;
+    if (!r && !info->block_size) r = -CZ_EIO;
     cz_mutex_unlock(&vfs_lock);
+    return r;
+}
+
+int cz_fsinfo(const char *path, cz_fsinfo_t *info)
+{
+    return info ? fsinfo(path, info, true) : -CZ_EINVAL;
+}
+
+int cz_statfs(const char *path, u64 *total_bytes, u64 *free_bytes)
+{
+    cz_fsinfo_t info;
+    int r = fsinfo(path, &info, false);
     if (total_bytes)
-        *total_bytes = t;
+        *total_bytes = info.total_bytes;
     if (free_bytes)
-        *free_bytes = f;
+        *free_bytes = info.free_bytes;
     return r;
 }
 

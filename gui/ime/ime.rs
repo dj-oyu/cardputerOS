@@ -1,0 +1,304 @@
+//! Per-input-context kana and okuri-nasi conversion.
+#[path = "romaji.rs"]
+mod romaji;
+use self::romaji::{to_katakana, Kana, Romaji};
+use alloc::{format, string::String, vec::Vec};
+#[cfg(not(test))]
+#[path = "dictionary.rs"]
+mod dictionary;
+#[cfg(not(test))]
+pub(super) use dictionary::lookup;
+#[cfg(shared_ime)]
+#[path = "bridge.rs"]
+mod bridge;
+
+pub(super) const CTRL_J: i32 = -28;
+const SPACE: i32 = 32;
+const ENTER: i32 = 10;
+const ESC: i32 = -8;
+const BS: i32 = -15;
+const CTRL_G: i32 = -27;
+
+#[derive(Default)]
+pub(super) struct Ime {
+    kana: bool,
+    kata: bool,
+    rom: Romaji,
+    reading: Option<String>,
+    words: Vec<String>,
+    index: usize,
+}
+
+pub(super) enum Action {
+    Pass,
+    Update,
+    Insert(String),
+    Notice(&'static str),
+}
+
+impl Ime {
+    pub(super) fn pending(&self) -> bool {
+        self.reading.is_some() || !self.rom.is_empty()
+    }
+
+    pub(super) fn label(&self) -> &'static str {
+        if !self.kana {
+            ""
+        } else if self.kata {
+            "KATA"
+        } else {
+            "HIRA"
+        }
+    }
+
+    pub(super) fn display(&self) -> String {
+        if let Some(word) = self.words.get(self.index) {
+            return format!("{}/{}  {}", self.index + 1, self.words.len(), word);
+        }
+        let reading = self.reading.as_deref().unwrap_or("");
+        let mut s = if self.kata {
+            to_katakana(reading)
+        } else {
+            reading.into()
+        };
+        s.push_str(self.rom.pending());
+        if self.reading.is_some() {
+            s.insert_str(0, "> ")
+        }
+        s
+    }
+
+    fn clear(&mut self) {
+        self.reading = None;
+        self.words.clear();
+        self.index = 0;
+        self.rom.clear();
+    }
+
+    fn finish(&mut self) -> Action {
+        let mut out = Kana::default();
+        self.rom.flush(&mut out);
+        let mut value = self.words.get(self.index).cloned().unwrap_or_else(|| {
+            let s = self.reading.as_deref().unwrap_or("");
+            if self.kata {
+                to_katakana(s)
+            } else {
+                s.into()
+            }
+        });
+        value.push_str(if self.kata { &out.kata } else { &out.hira });
+        self.clear();
+        if value.is_empty() {
+            Action::Update
+        } else {
+            Action::Insert(value)
+        }
+    }
+
+    pub(super) fn feed(
+        &mut self,
+        key: i32,
+        lookup: impl FnOnce(&str) -> Result<Vec<String>, &'static str>,
+    ) -> Action {
+        if key == CTRL_J {
+            if self.pending() {
+                return self.finish();
+            }
+            self.kana = true;
+            self.kata = false;
+            return Action::Update;
+        }
+        if !self.kana || key == -1 || key == -2 {
+            return Action::Pass;
+        }
+        if self.pending() {
+            match key {
+                ESC | CTRL_G | BS if !self.words.is_empty() => {
+                    self.words.clear();
+                    self.index = 0;
+                    return Action::Update;
+                }
+                ESC | CTRL_G => {
+                    self.clear();
+                    return Action::Update;
+                }
+                BS => {
+                    if self.rom.pop().is_none() {
+                        if let Some(s) = &mut self.reading {
+                            if s.pop().is_none() {
+                                self.clear()
+                            }
+                        }
+                    }
+                    return Action::Update;
+                }
+                ENTER => return self.finish(),
+                _ if key < 0 => return Action::Notice("Enter confirm   Esc cancel"),
+                _ => {}
+            }
+        }
+        if !self.words.is_empty() {
+            let n = self.words.len();
+            match key {
+                SPACE => self.index = (self.index + 1) % n,
+                120 => self.index = (self.index + n - 1) % n, // x
+                _ => return Action::Notice("Space next   Enter confirm"),
+            }
+            return Action::Update;
+        }
+        if key == SPACE && self.reading.is_some() {
+            let mut out = Kana::default();
+            self.rom.flush(&mut out);
+            let s = self.reading.as_mut().unwrap();
+            s.push_str(&out.hira);
+            if s.is_empty() {
+                return Action::Update;
+            }
+            match lookup(s) {
+                Ok(words) if words.is_empty() => {
+                    return Action::Notice("No match   Enter keeps kana")
+                }
+                Ok(words) => self.words = words,
+                Err(err) => return Action::Notice(err),
+            }
+            return Action::Update;
+        }
+        let Some(c) = char::from_u32(key as u32) else {
+            return Action::Pass;
+        };
+        if c == 'l' && !self.pending() {
+            self.kana = false;
+            return Action::Update;
+        }
+        if c == 'q' && !self.pending() {
+            self.kata = !self.kata;
+            return Action::Update;
+        }
+        if c.is_ascii_uppercase() && self.reading.is_none() {
+            self.reading = Some(String::new())
+        }
+        let mut out = Kana::default();
+        let literal = self.rom.feed(c.to_ascii_lowercase(), &mut out);
+        if let Some(s) = &mut self.reading {
+            if s.len() + out.hira.len() + literal.map_or(0, char::len_utf8) > 192 {
+                return Action::Notice("Reading too long");
+            }
+            s.push_str(&out.hira);
+            if let Some(c) = literal {
+                s.push(c)
+            }
+            return Action::Update;
+        }
+        let mut s = if self.kata { out.kata } else { out.hira };
+        if let Some(c) = literal {
+            s.push(c)
+        }
+        if s.is_empty() {
+            Action::Update
+        } else {
+            Action::Insert(s)
+        }
+    }
+}
+
+// Each page starts with a whole row. Seek the last page whose first key
+// does not exceed the reading, then scan just that page.
+pub(super) fn search(
+    key: &str,
+    count: usize,
+    mut read: impl FnMut(usize, &mut [u8]) -> bool,
+) -> Result<Vec<String>, &'static str> {
+    let mut buf = alloc::vec![0u8;4096];
+    let bad = "Invalid zcode.skk";
+    let (mut lo, mut hi) = (0, count);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if !read(mid, &mut buf) {
+            return Err(bad);
+        }
+        let page = core::str::from_utf8(&buf)
+            .map_err(|_| bad)?
+            .trim_end_matches('\0');
+        let first = page.split_once('\t').ok_or(bad)?.0;
+        if key < first {
+            hi = mid;
+            continue;
+        }
+        for line in page.lines() {
+            let (reading, list) = line.split_once('\t').ok_or(bad)?;
+            if reading == key {
+                return Ok(list
+                    .split('\t')
+                    .filter(|s| !s.is_empty() && s.len() <= 96 && !s.chars().any(char::is_control))
+                    .take(32)
+                    .map(String::from)
+                    .collect());
+            }
+            if reading > key {
+                return Ok(Vec::new());
+            }
+        }
+        lo = mid + 1;
+    }
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn lookup(key: &str) -> Result<Vec<String>, &'static str> {
+        let pages = [
+            "あ\t亜\n",
+            "にほん\t日本\t二本\nにほんご\t日本語\n",
+            "わ\t和\n",
+        ];
+        search(key, pages.len(), |i, b| {
+            b.fill(0);
+            b[..pages[i].len()].copy_from_slice(pages[i].as_bytes());
+            true
+        })
+    }
+    #[test]
+    fn pages() {
+        assert_eq!(lookup("あ").unwrap(), ["亜"]);
+        assert_eq!(lookup("わ").unwrap(), ["和"]);
+        assert!(lookup("み").unwrap().is_empty());
+        assert!(search("x", 1, |_, _| false).is_err());
+    }
+    #[test]
+    fn convert() {
+        let mut ime = Ime::default();
+        assert!(matches!(ime.feed(97, lookup), Action::Pass));
+        ime.feed(CTRL_J, lookup);
+        assert_eq!(ime.label(), "HIRA");
+        for c in "Nihon ".chars() {
+            ime.feed(c as i32, lookup);
+        }
+        assert_eq!(ime.display(), "1/2  日本");
+        ime.feed(SPACE, lookup);
+        assert!(matches!(ime.feed(ENTER,lookup),Action::Insert(s) if s=="二本"));
+        assert!(!ime.pending());
+        for c in "Nihongo ".chars() {
+            ime.feed(c as i32, lookup);
+        }
+        ime.feed(ESC, lookup);
+        assert_eq!(ime.display(), "> にほんご");
+        ime.feed(CTRL_G, lookup);
+        assert!(!ime.pending());
+        ime.feed('q' as i32, lookup);
+        assert!(matches!(ime.feed('a' as i32,lookup),Action::Insert(s) if s=="ア"));
+        ime.feed('l' as i32, lookup);
+        assert_eq!(ime.label(), "");
+    }
+    #[test]
+    fn missing_dict_preserves_reading() {
+        let mut ime = Ime::default();
+        ime.feed(CTRL_J, lookup);
+        ime.feed('A' as i32, lookup);
+        assert!(matches!(
+            ime.feed(SPACE, |_| Err("missing")),
+            Action::Notice("missing")
+        ));
+        assert!(matches!(ime.feed(ENTER,lookup),Action::Insert(s) if s=="あ"));
+    }
+}

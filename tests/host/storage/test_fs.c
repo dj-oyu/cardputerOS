@@ -117,11 +117,13 @@ static void test_basic(const char *root)
 }
 
 /* ---------------------------------------------------------------- block devices */
-typedef struct { cz_blockdev_t dev; int fd; u64 off; u8 *mem; } hblk_t;
+typedef struct { cz_blockdev_t dev; int fd; u64 off; u8 *mem; u64 reads; u32 largest_read; } hblk_t;
 
 static int hb_read(cz_blockdev_t *d, u64 lba, u32 n, void *buf)
 {
     hblk_t *h = d->priv;
+    h->reads += n;
+    if (n > h->largest_read) h->largest_read = n;
     if (lba + n > d->num_blocks)
         return -CZ_EINVAL;
     if (h->mem) {
@@ -174,6 +176,11 @@ static void test_sd_image(const char *img)
     CHECK(!strcmp(mi.mountpoint, "/sd") && !strcmp(mi.fstype, "fat32") && !strcmp(mi.label, "CZTEST"));
     u64 total, freeb;
     CHECKEQ(cz_statfs("/sd/dir", &total, &freeb), 0);
+    cz_fsinfo_t info;
+    CHECKEQ(cz_fsinfo("/sd/dir", &info), 0);
+    CHECK(info.type == 0x4d44 && info.block_size >= 512 && !(info.block_size % 512));
+    CHECK(info.total_bytes == total && info.free_bytes == freeb && !(freeb % info.block_size));
+    CHECKEQ(cz_fsinfo("/sd/dir/no-such-entry", &info), -CZ_ENOENT);
     CHECK(total > 60u << 20 && freeb > 50u << 20 && freeb < total);
 
     test_basic("/sd");
@@ -195,6 +202,44 @@ static void test_sd_image(const char *img)
         CHECKEQ(cz_write(f, big + off, off + 7000 > 200000 ? 200000 - off : 7000),
                 off + 7000 > 200000 ? 200000 - off : 7000);
     CHECKEQ(cz_close(f), 0);
+    /* Split a file with an allocated gap. Cross the gap, the transfer cap,
+       an unaligned head and a partial final sector on the same handle. */
+    const char *split = "/sd/hosttest/split.bin";
+    const char *gap = "/sd/hosttest/gap.bin";
+    CHECKEQ(cz_write_file(split, big, 32768), 0);
+    CHECKEQ(cz_write_file(gap, big, 8192), 0);
+    CHECKEQ(cz_open(split, CZ_O_WRONLY | CZ_O_APPEND, &f), 0);
+    CHECKEQ(cz_write(f, big + 32768, 200000-32768), 200000-32768);
+    CHECKEQ(cz_close(f), 0);
+    CHECKEQ(cz_open(split, CZ_O_RDONLY, &f), 0);
+    u8 *copy = malloc(200001);
+    sd.largest_read = 0;
+    CHECKEQ(cz_read(f, copy, 70003), 70003);
+    CHECKEQ(cz_read(f, copy + 70003, 129998), 129997);
+    CHECKEQ(cz_read(f, copy, 1), 0);
+    CHECK(!memcmp(copy, big, 200000));
+    CHECK(sd.largest_read > info.block_size / 512 && sd.largest_read <= 128);
+    CHECKEQ(cz_seek(f, 512, CZ_SEEK_SET), 512);
+    CHECKEQ(cz_read(f, copy, 131072), 131072);
+    CHECKEQ(cz_read(f, copy + 131072, 517), 517);
+    CHECK(!memcmp(copy, big + 512, 131072 + 517));
+    CHECKEQ(cz_close(f), 0);
+    free(copy);
+    CHECKEQ(cz_unlink(split), 0);
+    CHECKEQ(cz_unlink(gap), 0);
+    /* Include FAT metadata reads, but reject a full copy before shrinking. */
+    const char *shrink = "/sd/hosttest/shrink.bin";
+    CHECKEQ(cz_write_file(shrink, big, 200000), 0);
+    u64 before = sd.reads;
+    CHECKEQ(cz_truncate_file(shrink, 3, NULL), 0);
+    printf("truncate 200000 -> 3: %llu sectors read\n", (unsigned long long)(sd.reads - before));
+    CHECK((sd.reads - before) * 512 < 200000);
+    CHECKEQ(cz_open(shrink, CZ_O_RDONLY, &f), 0);
+    u8 prefix[4];
+    CHECKEQ(cz_read(f, prefix, sizeof(prefix)), 3);
+    CHECK(!memcmp(prefix, big, 3));
+    CHECKEQ(cz_close(f), 0);
+    CHECKEQ(cz_unlink(shrink), 0);
     free(big);
     u64 freeb2;
     CHECKEQ(cz_statfs("/sd", &total, &freeb2), 0);
@@ -285,9 +330,17 @@ int main(int argc, char **argv)
     CHECKEQ(cz_write(f, chunk, sizeof(chunk)), -CZ_ENOSPC);
     CHECKEQ(cz_unlink("/tmp/big"), 0);                 /* unlink while open */
     CHECKEQ(cz_fsize(f), 900000);
+    cz_stat_t held;
+    CHECKEQ(cz_fstat(f, &held), 0);
+    CHECKEQ(held.size, 900000);
+    CHECK(!held.is_dir);
     CHECKEQ(cz_close(f), 0);
     u64 t, fr;
     CHECKEQ(cz_statfs("/tmp", &t, &fr), 0);
+    cz_fsinfo_t info;
+    CHECKEQ(cz_fsinfo("/tmp", &info), 0);
+    CHECK(info.type == 0x858458f6u && info.block_size == 1 && info.free_bytes == fr);
+    CHECKEQ(cz_fsinfo("/tmp/missing", &info), -CZ_ENOENT);
     CHECK(t == 1 << 20 && fr == t);
     if (argc > 1)
         test_sd_image(argv[1]);

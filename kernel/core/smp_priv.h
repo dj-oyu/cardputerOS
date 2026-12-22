@@ -14,6 +14,10 @@ void cz_smp_unlock(u64 flags);
  * Not lost if the target is not waiting yet.  Any core, lock held or not. */
 void cz_smp_notify(int core);
 void cz_smp_idle(int core);                 /* worker: until notified */
+#ifdef CZ_POOL_RESIDENT
+void cz_smp_ipi_enable(bool enable);
+u32 cz_smp_ipi_count(int core);
+#endif
 /* Core 0, thread context: block until cond(arg).  cond is evaluated with IRQs
  * masked and may take the pool lock.  ms: give up after that time, -1 = never. */
 void cz_smp_wait(bool (*cond)(void *arg), void *arg, int ms);

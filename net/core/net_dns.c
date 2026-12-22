@@ -14,6 +14,7 @@
 
 static struct {
     bool       used, done, ok;
+    cz_sem_t   *notify;
     u32        gen;
     ip_addr_t  addr;
     cz_waitq_t wq;
@@ -33,6 +34,7 @@ static void dns_found_cb(const char *name, const ip_addr_t *ip, void *arg)
         dq[i].ok = true;
     }
     cz_waitq_wake_all(&dq[i].wq);
+    if (dq[i].notify) cz_sem_post(dq[i].notify);
 }
 
 bool net_dns_busy(void)
@@ -53,7 +55,8 @@ static int free_slot(void)
 
 __attribute__((weak)) int cz_tailscale_resolve(const char *name, u32 *ip_be);
 
-int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
+static int begin_lookup(const char *host, ip_addr_t *out, int timeout_ms,
+                        cz_sem_t *notify, u32 *ticket)
 {
     if (!host || !*host || !out)
         return -CZ_EINVAL;
@@ -74,6 +77,7 @@ int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
         return -CZ_ETIMEDOUT;
     int i = free_slot();
     dq[i].used = true;
+    dq[i].notify = notify;
     dq[i].done = dq[i].ok = false;
     dq[i].gen = (dq[i].gen + 1) & 0xffffff;
     void *arg = (void *)((uintptr_t)i | ((uintptr_t)dq[i].gen << 8));
@@ -85,6 +89,10 @@ int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
         r = 0;
     } else if (e == ERR_INPROGRESS) {
         net_kick();
+        if (ticket) {
+            *ticket = (u32)(uintptr_t)arg;
+            return -CZ_EAGAIN;
+        }
         cz_wait_event(&dq[i].wq, dq[i].done, net_left(deadline, timeout_ms));
         if (dq[i].done && dq[i].ok) {
             *out = dq[i].addr;
@@ -96,10 +104,52 @@ int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
         r = -CZ_EHOSTUNREACH;     /* no DNS server configured */
     } else {
         r = net_err(e);
+        if (ticket && r == -CZ_EAGAIN) r = -CZ_EBUSY;
     }
+    dq[i].notify = NULL;
     dq[i].used = false;
     cz_waitq_wake_one(&dq_free_wq);
     return r;
+}
+
+int net_dns_lookup(const char *host, ip_addr_t *out, int timeout_ms)
+{
+    return begin_lookup(host, out, timeout_ms, NULL, NULL);
+}
+
+int cz_dns_server(unsigned index, u32 *ip)
+{
+    if (!ip || index >= DNS_MAX_SERVERS) return -CZ_EINVAL;
+    net_ensure();
+    const ip_addr_t *addr = dns_getserver(index);
+    *ip = addr && IP_IS_V4(addr) ? ip4_addr_get_u32(ip_2_ip4(addr)) : 0;
+    return 0;
+}
+
+int cz_dns_start(const char *host, cz_sem_t *notify, u32 *ticket, u32 *ip)
+{
+    if (!notify || !ticket || !ip) return -CZ_EINVAL;
+    ip_addr_t addr;
+    int rc = begin_lookup(host, &addr, 0, notify, ticket);
+    if (!rc) *ip = ip4_addr_get_u32(ip_2_ip4(&addr));
+    return rc;
+}
+
+int cz_dns_finish(u32 ticket, u32 *ip)
+{
+    unsigned i = ticket & 255;
+    if (i >= DNS_SLOTS || !dq[i].used || !dq[i].notify || dq[i].gen != ticket >> 8)
+        return -CZ_EINVAL;
+    if (ip && !dq[i].done) return -CZ_EAGAIN;
+    int rc = 0;
+    if (ip) {
+        if (dq[i].ok) *ip = ip4_addr_get_u32(ip_2_ip4(&dq[i].addr));
+        else rc = -CZ_ENOENT;
+    }
+    dq[i].notify = NULL;
+    dq[i].used = false;
+    cz_waitq_wake_one(&dq_free_wq);
+    return rc;
 }
 
 int cz_dns_resolve(const char *host, u32 *ip_be, int timeout_ms)

@@ -108,6 +108,152 @@ static void test_paths(void)
 }
 
 /* ---------------------------------------------------------------- generic fs ops */
+typedef struct {
+    const char *path;
+    volatile bool cancel;
+    cz_sem_t done;
+    bool intact;
+} publish_probe_t;
+
+static void cancel_and_read(void *arg)
+{
+    publish_probe_t *probe = arg;
+    probe->cancel = true;
+    probe->intact = file_is(probe->path, "old");
+    cz_sem_post(&probe->done);
+}
+
+static void test_stream(const char *root, const char *path)
+{
+    cz_stage_t *first, *second;
+    CHECKEQ(cz_write_file(path, "old", 3), 0);
+    int rc = cz_stage_begin(path, &first);
+    CHECKEQ(rc, 0);
+    if (rc) return;
+    CHECKEQ(cz_stage_write(first, "new", 3), 0);
+    CHECK(file_is(path, "old"));
+    CHECK(!dir_has(root, "CZS00000.TMP", false));
+    char stage[64];
+    snprintf(stage, sizeof(stage), "%s/CZS00000.TMP", root);
+    cz_file_t *f;
+    CHECKEQ(cz_open(stage, CZ_O_RDONLY, &f), -CZ_EBUSY);
+    CHECKEQ(cz_unlink(stage), -CZ_EBUSY);
+    CHECKEQ(cz_rename(path, stage), -CZ_EBUSY);
+    rc = cz_stage_begin(path, &second);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        CHECKEQ(cz_stage_write(second, "bad", 3), 0);
+        CHECKEQ(cz_stage_finish(second, false, NULL), 0);
+    }
+    CHECKEQ(cz_stage_write_at(first, "N", 1, 0, NULL), 0);
+    CHECKEQ(cz_stage_write(first, "!", 1), 0);
+    CHECKEQ(cz_stage_finish(first, true, NULL), 0);
+    CHECK(file_is(path, "New!"));
+    rc = cz_stage_begin(path, &second);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        CHECKEQ(cz_stage_write(second, "+", 1), 0);
+        CHECKEQ(cz_publish_file(path, "?", 1, true, NULL), 0);
+        CHECKEQ(cz_stage_append(second, NULL), 0);
+        CHECK(file_is(path, "New!?+"));
+    }
+    volatile bool cancel = true;
+    CHECKEQ(cz_stage_update(path, &first, &cancel), -CZ_ECANCELED);
+    CHECK(first == NULL);
+    rc = cz_stage_update(path, &first, NULL);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        char initial = 0;
+        CHECKEQ(cz_read(cz_stage_view(first), &initial, 1), 1);
+        CHECKEQ(initial, 'N');
+        CHECKEQ(cz_stage_write(first, "ow", 2), 0);
+        CHECK(file_is(path, "New!?+"));
+        CHECKEQ(cz_stage_finish(first, true, NULL), 0);
+        CHECK(file_is(path, "Now!?+"));
+    }
+    int ap = CZ_O_CREAT | CZ_O_APPEND | CZ_O_RDWR;
+    CHECKEQ(cz_stage_open(path, &first, ap | CZ_O_EXCL, NULL), -CZ_EEXIST);
+    rc = cz_stage_open(path, &first, ap, NULL);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        CHECKEQ(cz_stage_write_at(first, "A", 1, 0, NULL), 0);
+        CHECKEQ(cz_tell(cz_stage_view(first)), 0);
+        CHECKEQ(cz_publish_file(path, "B", 1, true, NULL), 0);
+        CHECKEQ(cz_stage_append(first, NULL), 0);
+        CHECK(file_is(path, "Now!?+BA"));
+    }
+    rc = cz_stage_open(path, &first, CZ_O_WRONLY | CZ_O_APPEND | CZ_O_CREAT, NULL);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        CHECKEQ(cz_stage_write(first, "CD", 2), 0);
+        cz_stat_t staged_info;
+        CHECKEQ(cz_stage_stat(first, &staged_info), 0);
+        CHECKEQ(staged_info.size, 10);
+        CHECKEQ(cz_stage_truncate(&first, 9, NULL), 0);
+        CHECKEQ(cz_stage_write(first, "!", 1), 0);
+        CHECKEQ(cz_stage_append(first, NULL), 0);
+        CHECK(file_is(path, "Now!?+BAC!"));
+    }
+    rc = cz_stage_update(path, &first, NULL);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        CHECKEQ(cz_stage_truncate(&first, 2, NULL), 0);
+        CHECKEQ(cz_stage_truncate(&first, 10, NULL), 0);
+        char bytes[10];
+        CHECKEQ(cz_read(cz_stage_view(first), bytes, sizeof(bytes)), 10);
+        CHECK(!memcmp(bytes, "No\0\0\0\0\0\0\0\0", 10));
+        CHECKEQ(cz_stage_finish(first, false, NULL), 0);
+        CHECK(file_is(path, "Now!?+BAC!"));
+    }
+    CHECKEQ(cz_truncate_file(path, 3, &cancel), -CZ_ECANCELED);
+    CHECK(file_is(path, "Now!?+BAC!"));
+    CHECKEQ(cz_truncate_file(path, 3, NULL), 0);
+    CHECK(file_is(path, "Now"));
+    CHECKEQ(cz_unlink(path), 0);
+    CHECKEQ(cz_truncate_file(path, 0, NULL), -CZ_ENOENT);
+    CHECKEQ(cz_stage_update(path, &first, NULL), -CZ_ENOENT);
+    rc = cz_stage_open(path, &first, ap | CZ_O_EXCL, NULL);
+    CHECKEQ(rc, 0);
+    if (!rc) {
+        CHECKEQ(cz_stage_open(path, &second, ap | CZ_O_EXCL, NULL), -CZ_EEXIST);
+        CHECKEQ(cz_write_file(path, "late", 4), 0);
+        CHECKEQ(cz_stage_append(first, NULL), -CZ_EEXIST);
+        CHECK(file_is(path, "late"));
+        CHECKEQ(cz_unlink(path), 0);
+    }
+    CHECK(!dir_has(root, "CZS00000.TMP", false));
+}
+
+static void test_publish(const char *path, const char *src)
+{
+    CHECKEQ(cz_publish_file(path, "old", 3, false, NULL), 0);
+    publish_probe_t probe = {.path = path};
+    cz_sem_init(&probe.done, 0);
+    static const char data[32768] = {1};
+    if (cz_thread_create("fs-cancel", cancel_and_read, &probe, 16384, CZ_PRIO_NORMAL)) {
+        CHECKEQ(cz_publish_file(path, data, sizeof(data), false, &probe.cancel), -CZ_ECANCELED);
+        cz_sem_wait(&probe.done, -1);
+        CHECK(probe.intact);
+    } else CHECK(false);
+    CHECKEQ(cz_write_file(src, data, sizeof(data)), 0);
+    probe.cancel = probe.intact = false;
+    if (cz_thread_create("copy-cancel", cancel_and_read, &probe, 16384, CZ_PRIO_NORMAL)) {
+        CHECKEQ(cz_copy_file(src, path, false, &probe.cancel), -CZ_ECANCELED);
+        cz_sem_wait(&probe.done, -1);
+        CHECK(probe.intact && file_is(path, "old"));
+    } else CHECK(false);
+    CHECKEQ(cz_copy_file(src, path, true, NULL), -CZ_EEXIST);
+    CHECKEQ(cz_unlink(src), 0);
+    CHECKEQ(cz_copy_file(path, src, true, NULL), 0);
+    CHECK(file_is(src, "old"));
+    CHECKEQ(cz_unlink(src), 0);
+    CHECKEQ(cz_publish_file(path, "+", 1, true, NULL), 0);
+    CHECK(file_is(path, "old+"));
+    CHECKEQ(cz_publish_file(path, NULL, 0, false, NULL), 0);
+    CHECK(file_is(path, ""));
+    CHECKEQ(cz_unlink(path), 0);
+}
+
 static void test_basic(const char *root)
 {
     char base[64], p[128], q[128];
@@ -119,11 +265,18 @@ static void test_basic(const char *root)
     CHECKEQ(cz_mkdir(base), -CZ_EEXIST);
 
     snprintf(p, sizeof(p), "%s/a.txt", base);
+    snprintf(q, sizeof(q), "%s/copy-src.bin", base);
+    test_publish(p, q);
+    test_stream(root, p);
     CHECKEQ(cz_write_file(p, "hello", 5), 0);
     CHECK(file_is(p, "hello"));
     CHECKEQ(cz_open(p, CZ_O_WRONLY | CZ_O_APPEND, &f), 0);
     CHECKEQ(cz_write(f, " world", 6), 6);
     CHECKEQ(cz_fsize(f), 11);
+    cz_stat_t open_info;
+    CHECKEQ(cz_fstat(f, &open_info), 0);
+    CHECKEQ(open_info.size, 11);
+    CHECK(!open_info.is_dir);
     CHECKEQ(cz_read(f, buf, 4), -CZ_EPERM);
     CHECKEQ(cz_close(f), 0);
     CHECK(file_is(p, "hello world"));

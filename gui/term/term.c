@@ -50,6 +50,9 @@ typedef struct {
 } term_tty_t;
 
 struct cz_term {
+#ifdef CZ_IME_SKK
+    cz_ime_t *ime;
+#endif
     cz_vt_t *vt;
     const cz_font_t *font;
     int x, y, w, h;
@@ -249,6 +252,19 @@ void cz_term_render(cz_term_t *t)
                     !font_has(t->font, row[c - 1].cp))
                     s.cp = 1;
             }
+#ifdef CZ_IME_SKK
+            /* The Japanese fallback occupies both cells. Repaint its left
+             * half after clearing the right cell, including on a full redraw. */
+            if ((s.flags & SH_WIDE_CONT) && !s.cp && c > 0 && (sh[c-1].flags & SH_WIDE)
+                && t->font == &cz_font_8x16) {
+                if (s.bg != sh[c].bg || s.flags != sh[c].flags || s.cp != sh[c].cp) {
+                    draw_cell(t, c, r, &s);
+                    draw_cell(t, c-1, r, &sh[c-1]);
+                    sh[c] = s;
+                }
+                continue;
+            }
+#endif
             if (s.cp == sh[c].cp && s.fg == sh[c].fg && s.bg == sh[c].bg && s.flags == sh[c].flags)
                 continue;
             sh[c] = s;
@@ -389,12 +405,14 @@ void cz_term_input(cz_term_t *t, const void *data, size_t n)
         tp->head++;
     }
     cz_waitq_wake_all(&tp->wq);
+    cz_tty_signal_input(&tp->tty);
 }
 
 void cz_term_tty_close(cz_term_t *t)
 {
     t->tty.closed = true;
     cz_waitq_wake_all(&t->tty.wq);
+    cz_tty_signal_input(&t->tty.tty);
 }
 
 void cz_term_set_onlcr(cz_term_t *t, bool on) { t->onlcr = on; }
@@ -410,9 +428,8 @@ void cz_term_paste(cz_term_t *t, const char *text, size_t n)
 }
 
 /* ---- public API ----------------------------------------------------------------- */
-cz_term_t *cz_term_create(int x, int y, int w, int h)
+static cz_term_t *create_term(int x, int y, int w, int h, const cz_font_t *f)
 {
-    const cz_font_t *f = &cz_font_6x8;
     int fw = f->width ? f->width : 6, fh = f->height ? f->height : 8;
     int cols = w / fw, rows = h / fh;
     if (cols < 2 || rows < 2)
@@ -455,10 +472,43 @@ cz_term_t *cz_term_create(int x, int y, int w, int h)
     return t;
 }
 
+cz_term_t *cz_term_create(int x, int y, int w, int h)
+{
+    return create_term(x, y, w, h, &cz_font_6x8);
+}
+
+#ifdef CZ_IME_SKK
+cz_term_t *cz_term_create_text(int x, int y, int w, int h)
+{
+    return create_term(x, y, w, h, &cz_font_8x16);
+}
+
+int cz_term_text_key(cz_term_t *t, const cz_key_event_t *ev, char out[CZ_TERM_TEXT_CAP])
+{
+    if (cz_tty_noecho(&t->tty.tty))
+        cz_ime_close(&t->ime);
+    else {
+        int n = cz_ime_filter(&t->ime, ev, out);
+        if (n > 0) {
+            if (t->view > 0) cz_term_scroll_view(t, CZ_TERM_SCROLL_LIVE);
+            if ((size_t)n > INBUF_SIZE - (t->tty.head - t->tty.tail)) {
+                cz_ui_toast("Input full", 900);
+                return 0;
+            }
+        }
+        if (n != CZ_IME_PASS) return n;
+    }
+    return cz_term_handle_key(t, ev, out);
+}
+#endif
+
 void cz_term_destroy(cz_term_t *t)
 {
     if (!t)
         return;
+#ifdef CZ_IME_SKK
+    cz_ime_close(&t->ime);
+#endif
     t->active = false;
     cz_term_tty_close(t);
     if (t->thr) {
@@ -495,6 +545,9 @@ void cz_term_set_active(cz_term_t *t, bool active)
     if (!t)
         return;
     bool was = t->active;
+#ifdef CZ_IME_SKK
+    if (!active) cz_ime_close(&t->ime);
+#endif
     t->active = active;
     if (active && !was) {
         t->full = true;

@@ -111,6 +111,16 @@ cz_vt_t *cz_term_vt(cz_term_t *t);
  * that produces bytes also returns to the live screen).
  * Returns the number of bytes in out to send to the host.                   */
 int  cz_term_handle_key(cz_term_t *t, const cz_key_event_t *ev, char out[8]);
+#ifdef CZ_IME_SKK
+#include <cz/ime_skk.h>
+#define CZ_TERM_TEXT_CAP CZ_IME_CAP
+cz_term_t *cz_term_create_text(int x, int y, int w, int h);
+int cz_term_text_key(cz_term_t *t, const cz_key_event_t *ev, char out[CZ_TERM_TEXT_CAP]);
+#else
+#define CZ_TERM_TEXT_CAP 8
+#define cz_term_create_text cz_term_create
+#define cz_term_text_key cz_term_handle_key
+#endif
 /* Scroll the view: +n = n lines back into history, -n = towards live,
  * CZ_TERM_SCROLL_LIVE = back to the live screen. */
 #define CZ_TERM_SCROLL_LIVE (-0x7fffffff)

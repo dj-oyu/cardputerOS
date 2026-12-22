@@ -1,0 +1,162 @@
+/* Optional front end. Only the foreground app owns drawing and input. */
+#ifdef CZ_ZCODE
+#include <cz/ui.h>
+#include <cz/vfs.h>
+#include <cz/kernel.h>
+#include <string.h>
+
+extern void cz_zcode_run(void);
+static void editor_main(void *arg) { cz_zcode_run(); }
+
+CZ_APP(zcode, .title = "zcode", .glyph = 'Z', .color = CZ_RGB(25, 119, 182),
+       .main = editor_main, .order = 35,
+       .flags = CZ_APP_F_FULLSCREEN | CZ_APP_F_TEXT_INPUT);
+
+void cz_zcode_panic(void) { cz_panic("zcode"); }
+
+#ifdef CZ_TYPESCRIPT
+extern void cz_zcode_check(void *request);
+extern void cz_ts_editor_close(void);
+static cz_sem_t wake;
+static void *pending;
+static bool alive, closing, working;
+
+static void check_worker(void *unused)
+{
+    for (;;) {
+        if (cz_sem_wait(&wake, 60000) || (closing && !pending)) break;
+        if (!pending) continue; /* A preview refreshed the compiler lease. */
+        void *request = pending;
+        pending = NULL;
+        working = true;
+        cz_zcode_check(request);
+        working = false;
+        CZ_LOGI("zcode", "TypeScript check complete");
+        if (cz_ui_foreground() == &__cz_app_zcode) cz_ui_request_redraw();
+    }
+    cz_ts_editor_close();
+    alive = closing = false;
+}
+
+void cz_zcode_check_close(void)
+{
+    if (!alive || closing) return;
+    closing = true;
+    cz_sem_post(&wake);
+}
+
+int cz_zcode_check_async(void *request)
+{
+    if (working || pending || closing) return -1;
+    if (!alive) {
+        cz_sem_init(&wake, 0);
+        if (!cz_thread_create("zcode-ts", check_worker, NULL, 2u << 20, CZ_PRIO_NORMAL))
+            return -1;
+        alive = true;
+    }
+    pending = request;
+    cz_sem_post(&wake);
+    return 0;
+}
+#endif
+
+extern void cz_zcode_write(void *request);
+
+static void save_worker(void *request)
+{
+    cz_zcode_write(request);
+    /* HOME may already have switched to another application. The result
+     * stays with the draft, so no event is needed until zcode resumes. */
+    if (cz_ui_foreground() == &__cz_app_zcode) cz_ui_request_redraw();
+}
+
+int cz_zcode_submit(void *request)
+{
+    return cz_thread_create("zcode-save", save_worker, request, 0, CZ_PRIO_NORMAL) ? 0 : -1;
+}
+
+/* Native 1-bit cells. The layout only submits complete rows. */
+int cz_zcode_bitmap(u32 cp, int x, int y, u16 fg, int paint)
+{
+    const cz_font_t *font = &cz_font_6x8;
+    if (cp > 0xff && !cz_font_has(font, cp) && &cz_font_ja12)
+        font = &cz_font_ja12;
+    if (paint)
+        cz_gfx_glyph(x, y + (13 - font->height) / 2, cp, font, fg, fg);
+    return font->width;
+}
+
+int cz_zcode_text(int x, int y, const char *p, size_t n, u16 fg, u16 bg, int tiny)
+{
+    return cz_gfx_text_n(x, y, p, n, tiny ? &cz_font_6x8 : &cz_font_8x16, fg, bg);
+}
+
+/* Positive values are Unicode scalars. Negative values are editor actions. */
+int cz_zcode_wait(u8 *shift)
+{
+    for (;;) {
+        cz_ui_event_t ev;
+        int type = cz_ui_get_event(&ev, -1);
+        if (type == CZ_UI_EV_QUIT) return -1;
+        if (type == CZ_UI_EV_REDRAW) return -2;
+        if (!cz_ui_key_down(&ev)) continue;
+        cz_key_event_t k = ev.key;
+        *shift = !!(k.mods & CZ_MOD_SHIFT);
+        if ((k.mods & CZ_MOD_ALT) && k.action == CZ_KEY_PRESSED) {
+            if (k.code == CZ_KEY_B) return -21;
+            if (k.code == CZ_KEY_I) return -22;
+        }
+#ifdef CZ_TYPESCRIPT
+        if (k.code == CZ_KEY_F8) return *shift ? -36 : -35;
+#endif
+#ifdef CZ_NODE
+        if (k.code == CZ_KEY_F5 && k.action == CZ_KEY_PRESSED) return -37;
+#endif
+        if (k.mods & CZ_MOD_CTRL) {
+            if (k.action == CZ_KEY_REPEAT) continue;
+            switch (k.code) {
+            case CZ_KEY_V: return *shift ? -3 : -20;
+            case CZ_KEY_A: return -17;
+            case CZ_KEY_X: return -18;
+            case CZ_KEY_C: return -19;
+            case CZ_KEY_ENTER: return -4;
+            case CZ_KEY_Z: return k.mods & CZ_MOD_SHIFT ? -6 : -5;
+            case CZ_KEY_Y: return -6;
+            case CZ_KEY_S: return *shift ? -23 : -7;
+            case CZ_KEY_N: return -24;
+            case CZ_KEY_O: return -25;
+#ifdef CZ_CZGITFS
+            case CZ_KEY_K: return -38;
+#endif
+            case CZ_KEY_F: return -26;
+            case CZ_KEY_G: return -27;
+            case CZ_KEY_J: return -28;
+#ifdef CZ_TYPESCRIPT
+            case CZ_KEY_E: return -29;
+            case CZ_KEY_H: return -30;
+            case CZ_KEY_D: return -31;
+            case CZ_KEY_R: return -32;
+            case CZ_KEY_T: return -33;
+            case CZ_KEY_SPACE: return -34;
+#endif
+            default: break;
+            }
+            continue;
+        }
+        switch (k.code) {
+        case CZ_KEY_MENU:
+        case CZ_KEY_ESC: if (k.action == CZ_KEY_PRESSED) return -8; break;
+        case CZ_KEY_UP: return -9;
+        case CZ_KEY_DOWN: return -10;
+        case CZ_KEY_LEFT: return -11;
+        case CZ_KEY_RIGHT: return -12;
+        case CZ_KEY_HOME: return -13;
+        case CZ_KEY_END: return -14;
+        case CZ_KEY_BACKSPACE: return -15;
+        case CZ_KEY_DELETE: return -16;
+        case CZ_KEY_ENTER: return '\n';
+        default: if (k.ch >= 32 && !(k.mods & CZ_MOD_ALT)) return (int)k.ch;
+        }
+    }
+}
+#endif

@@ -18,7 +18,7 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
 | `fs/settings.c` | Settings store (`settings.ini`), `cfg` command |
 | `fs/fs_init.c` | `CZ_INIT_FS`: mount `/tmp`, mount `/sd`, load settings |
 | `fs/selftest_fs.c` | QEMU self test, only with `-D CZ_SELFTEST_FS` |
-| `third_party/fatfs/` | FatFs R0.16 (unmodified) + our `source/ffconf.h` |
+| `third_party/fatfs/` | FatFs R0.16 with local direct-read coalescing in `source/ff.c` and configuration in `source/ffconf.h` |
 | `include/cz/fs_sd.h` | `cz_sd_info()`, `cz_sd_reinit()`, `cz_sd_set_dma()`, `cz_sd_cache_flush()` |
 | `include/cz/fs_backend.h` | `cz_fs_ops_t` + `cz_mount_fs()` for other filesystem implementations |
 | `include/cz/fs_settings.h` | Extra settings API (unset, enumerate, dirty, reload) |
@@ -37,16 +37,51 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
   twice for writing, unmount with open files), `-CZ_ENOSPC`, `-CZ_ENODEV` (no filesystem / no card),
   `-CZ_EIO`.
 * `cz_rename` replaces an existing target file. Moving between mounts gives `-CZ_EINVAL` (copy, then unlink).
+* `cz_publish_file` stages a replacement in the same mount under the VFS mutex,
+  optionally copying the original for append. Other VFS clients cannot open
+  the staging file or see the switch in progress. The caller yields between
+  chunks but keeps the mutex through sync, close, publication and cleanup.
+  RAM readers with an existing handle retain the old object. FAT can return
+  `-CZ_EBUSY` for open destinations. FAT replacement uses an unused recovery
+  name and attempts to restore it on rename failure. No journal is present.
+  Media failure or power loss may leave a CZnnnnnn.TMP or CZnnnnnn.BAK at
+  the volume root. Check recovery files before cleanup. Ordinary in-place
+  `cz_write` calls retain their existing semantics.
+* `cz_stage_begin`, `cz_stage_write` and `cz_stage_finish` support one writer
+  producing a replacement incrementally. The open handle pins the mount.
+  Active CZSnnnnn.TMP entries at its root are hidden from listings and
+  reserved by the VFS. The mutex is released between writes. Finish consumes
+  the handle, publishing only after successful sync and close, or unlinks
+  the temporary file on discard or error. A crash may leave a temporary
+  file on the medium. This is an atomic visibility mechanism for VFS clients.
   FAT does not allow deleting a file that is open; the RAM fs does (POSIX semantics).
 * Helpers: `cz_read_file(path, &buf, &len)` (malloc'd, NUL terminated, up to 64 MiB; release it with
   `cz_free`), `cz_write_file`, `cz_mkdir_p`, `cz_statfs`, `cz_mount_get(i, &info)` (mount point, source,
   fstype, label, open files), `cz_umount`, `cz_format(blockdev, label)`, `cz_vfs_sync_all()`.
-* Every call takes one global VFS mutex (FatFs is not reentrant). Large reads and writes are
-  efficient: FatFs moves whole clusters directly between your buffer and the card (multi-block
-  DMA). Use chunks of 32 KiB or more for media files. Do not keep files open forever: power off
+* `cz_statfs` looks up capacity by mount, even for a future destination.
+  `cz_fsinfo(path, &info)` checks the entry and reads the volume under the
+  same lock. It returns total and free bytes, the allocation unit (one
+  FAT cluster or one byte of RAM quota) and the filesystem type code.
+* Every call takes one global VFS mutex (FatFs is not reentrant). Our `f_read` follows
+  `get_fat` links for whole sectors in the caller's request. Adjacent clusters share
+  a transfer up to 128 sectors (64 KiB). Larger single-cluster reads keep their
+  original size. The file cursor tracks the last cluster transferred, including
+  partial clusters. No extent cache or extra data buffer is needed. Writes and
+  partial-sector reads use the original paths. Keep this change when updating
+  FatFs and rerun the split-file test and `sdread`.
+  Use chunks of 32 KiB or more for media files. Do not keep files open forever: power off
   unmounts `/sd` only when no file is open. Close files, or flush them from a `cz_pm_add_shutdown_hook()`.
 * Timestamps are written in UTC from `cz_wallclock()` (2025-01-01 until the clock is set).
-  `cz_stat()` gives `mtime` in Unix seconds.
+  `cz_stat()` gives `mtime` in Unix seconds. `cz_fstat()` reads the open
+  handle's size without moving the cursor. FAT keeps the volume path
+  alongside the open file to query the last directory timestamp on demand.
+  RAM files retain their node after unlink. `cz_stage_stat()` includes
+  the current destination size for suffix-only append stages.
+* Backends can implement the optional `clone_stage` callback for whole-file
+  copies into an empty stage. The callback runs under the VFS lock and
+  advances the destination cursor on success. Return `-CZ_ENOSYS` with
+  both handles unchanged to use the ordinary copy loop. czgitfs shares
+  immutable roots this way for staged updates and atomic appends.
 
 ## Settings (`cz/services.h` + `cz/fs_settings.h`)
 * `cz_setting_get(key, def)` returns a pointer that stays valid until the next `set` of the same key. Use
@@ -98,6 +133,13 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
     interrupt only 8 731; BUSY + block end 87 timer wake-ups + 2 516 interrupts, and 4 % faster.
 * Read cache: 32 recently read single 512-byte blocks (FAT and directory sectors), write-through.
   Writes are synchronous: the driver waits until the card leaves the programming state.
+* Optional `-D CZ_SELFTEST_SDREAD` adds the read-only `sdread` command. It needs
+  at least 1 MiB in `/sd/go-time.bin` on hardware or `/sd/probe.bin` in QEMU.
+  It records direct FAT data reads into a private buffer and replays the same
+  sectors through the block device, splitting at physical gaps. It compares
+  all bytes after each pass. Keep the file and mount unchanged during the test.
+  Times sum read calls only, excluding explicit yields, comparison and setup.
+  Card counters include concurrent traffic. See HW_BRINGUP run 36.
 * SDHOST "hazardous sectors" (rpi `bcm2835-sdhost.c`): without CMD23 the controller may read on past the last
   requested block until CMD12 arrives. When a multi-block read touches sector (capacity - 64) or (capacity - 32),
   the next data command waits until 250 µs after that read's CMD12 (`sd_host_t.card_blocks`, set by sd_card.c).
@@ -125,10 +167,10 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
 
 ## Tests
 * `tests/host/storage/run.sh`: native build (ASan + UBSan) of vfs, ramfs, the FatFs glue, settings and
-  FatFs against a file-backed image, 214 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
+  FatFs against a file-backed image, 250 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
   check the result (UTF-8 names, rename, delete, nested 200 KB file, settings.ini, a mkfs'd RAM disk).
 * `tests/host/storage/qemu_test.sh` (env `SKIP=` passes `--skip` to build.py): builds with
-  `-D CZ_SELFTEST_FS` and boots a 64 MiB SDSC image twice. Each boot must PASS 571 checks, the
+  `-D CZ_SELFTEST_FS` and boots a 64 MiB SDSC image twice. Each boot must PASS 823 checks, the
   settings counter must go from `boots=1` to `boots=2`, and mtools must see the files
   (`selftest/result.txt`, `settings.ini`) and fsck must report the volume clean. Then it boots a
   4 GiB SDHC image and a run without a card. The self test covers path_join, the full set of file

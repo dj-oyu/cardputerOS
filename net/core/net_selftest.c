@@ -10,6 +10,7 @@
  * Prints "NETTEST PASSED" or "NETTEST FAILED (n failures)".            */
 #ifdef CZ_SELFTEST_NET
 #include "net_priv.h"
+#include "lwip/dns.h"
 #include <cz/ssh.h>
 #include <stdio.h>
 #include <string.h>
@@ -685,12 +686,61 @@ static void test_link(void)
     CZ_LOGI(T, "sntp -> %d (soft check)", r);
 }
 
+/* Local DNS responder. Reuse a cancelled slot before its delayed reply. */
+static void test_dns_events(void)
+{
+    cz_udp_t *server = NULL;
+    CHECK(cz_udp_open(53, &server) == 0);
+    if (!server) return;
+    ip_addr_t saved = *dns_getserver(0), local;
+    ip_addr_set_ip4_u32_val(local, 0x0100007f);
+    dns_setserver(0, &local);
+    cz_sem_t ready;
+    cz_sem_init(&ready, 0);
+    u32 ticket[2] = {0}, ip = 0;
+    bool pending[2] = {false};
+    for (int i = 0; i < 2; i++) {
+        int rc = cz_dns_start(i ? "new.test" : "old.test", &ready, &ticket[i], &ip);
+        CHECK(rc == -CZ_EAGAIN);
+        if (rc != -CZ_EAGAIN) goto done;
+        pending[i] = true;
+        CHECK(cz_dns_finish(ticket[i], &ip) == -CZ_EAGAIN);
+        if (!i) {
+            CHECK(cz_dns_finish(ticket[i], NULL) == 0);
+            pending[i] = false;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        u8 packet[512];
+        u32 peer;
+        u16 port;
+        int n = cz_udp_recvfrom(server, packet, 480, &peer, &port, 1000);
+        CHECK(n > 12);
+        if (n <= 12) goto done;
+        packet[2] = 0x81;
+        packet[3] = 0x80;
+        packet[7] = 1;
+        u8 a[] = {0xc0,12, 0,1, 0,1, 0,0,0,1, 0,4, 127,0,0,(u8)(i+1)};
+        memcpy(packet+n, a, sizeof(a));
+        n += sizeof(a);
+        CHECK(cz_udp_sendto(server, peer, port, packet, n) == n);
+        if (!i) CHECK(cz_sem_wait(&ready, 20) == -CZ_ETIMEDOUT);
+    }
+    CHECK(cz_sem_wait(&ready, 1000) == 0);
+    CHECK(cz_dns_finish(ticket[1], &ip) == 0 && ip == 0x0200007f);
+done:
+    for (int i = 0; i < 2; i++) if (pending[i]) cz_dns_finish(ticket[i], NULL);
+    dns_setserver(0, &saved);
+    cz_udp_close(server);
+}
+
 static void nettest_thread(void *arg)
 {
     cz_sleep_ms(200);
     bool have_real = net_if_first() != NULL;   /* e.g. pv0 with czrun --net */
     CZ_LOGI(T, "starting");
     test_loopback();
+    if (!have_real) test_dns_events();
     CZ_LOGI(T, "loopback part: %d failures", fails);
     test_veth(!have_real);
     CZ_LOGI(T, "veth part: %d failures", fails);

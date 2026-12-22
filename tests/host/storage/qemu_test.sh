@@ -11,7 +11,8 @@
 set -e
 cd "$(dirname "$0")/../../.."
 B=build/storage
-export MTOOLS_SKIP_CHECK=1 LC_ALL=${LC_ALL:-en_US.UTF-8}
+export MTOOLS_SKIP_CHECK=1
+. tests/host/storage/utf8.sh
 SKIPARG=""
 [ -n "$SKIP" ] && SKIPARG="--skip $SKIP"
 
