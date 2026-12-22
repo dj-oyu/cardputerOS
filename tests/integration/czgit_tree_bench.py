@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as tmp:
         files = dict(db.execute("select path,data from files join blobs using(hash) where rev=?", (-2-i,)))
         assert files.pop("d0/code.c") == data
         assert files == {f"d{k}/f{j}": f"file{k}-{j}\n".encode() for k in range(args.groups) for j in range(8)}
-    if db.execute("PRAGMA application_id").fetchone()[0] == 1129994068:
+    if db.execute("PRAGMA application_id").fetchone()[0] in (1129994068, 1129994069):
         # Each edit copies exactly the root and d0. Other directory nodes
         # are shared even when an old snapshot is opened after the last.
         assert db.execute("SELECT count(*) FROM dirs").fetchone()[0] == 2 + args.groups + 2 * args.versions

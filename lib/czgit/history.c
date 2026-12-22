@@ -228,6 +228,14 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
     }
     bool cached=false;
 #ifdef CZ_CZGITFS
+    /* A standalone query may be the first client after an interrupted
+     * session. It must be able to recover WAL before reading the schema. */
+    flags=SQLITE_OPEN_READWRITE;
+    if (init && (cz_stat(CZGIT_DB "-wal",&st)!=-CZ_ENOENT ||
+                 cz_stat(CZGIT_DB "-journal",&st)!=-CZ_ENOENT)) {
+        strcpy(out->error,"Recover existing sidecar before init");
+        return;
+    }
     db=czgitfs_session(q);
     cached=db!=NULL;
 #endif
@@ -236,7 +244,8 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
     } else {
         int rc=-1;
 #ifdef CZ_CZGITFS
-        if (init && sqlite3_exec(db,"PRAGMA page_size=512",NULL,NULL,NULL)) {
+        if (!cached && sqlite3_exec(db,init ? "PRAGMA page_size=512" :
+                       "PRAGMA locking_mode=EXCLUSIVE;PRAGMA journal_mode=DELETE",NULL,NULL,NULL)) {
             strcpy(out->error,"Cannot configure new store");
             sqlite3_close(db);
             return;

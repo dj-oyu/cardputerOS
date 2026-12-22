@@ -200,6 +200,7 @@ static int meter(cz_tty_t *t,int argc,char **argv)
     if (label[0]) SAMPLE(); \
 } while(0)
     SAMPLE();
+    if (!sd) cz_shell_exec(t,"wtstats io");
     if (sd && argc==4 && strcmp(argv[3],"append") && strcmp(argv[3],"scatter")) goto out;
     RUN("","czgit init");
     RUN("","czgit checkout main perf");
@@ -230,9 +231,13 @@ static int meter(cz_tty_t *t,int argc,char **argv)
         if (bytes) goto out;
         if (!i) {
             RUN("","czgit branch first main");
+            RUN("","wtstats checkpoint");
+            if (!sd) cz_shell_exec(t,"wtstats io");
             SAMPLE();
         }
     }
+    RUN("checkpoint","wtstats checkpoint");
+    if (!sd) cz_shell_exec(t,"wtstats io");
     for (int i=0;i<12;i++) RUN("switch","czgit switch %s",i%2 ? "main" : "first");
     if (argc==4 && !strcmp(argv[3],"range")) {
         RUN("","wtstats reset");
@@ -254,6 +259,7 @@ static int meter(cz_tty_t *t,int argc,char **argv)
         RUN("plan","czgit gc --dry-run");
     }
     RUN("fsck","czgit fsck");
+    if (!sd) cz_shell_exec(t,"wtstats io");
     rc=0;
 out:
     cz_tty_release(&tmp);

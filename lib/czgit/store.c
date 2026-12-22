@@ -25,7 +25,7 @@ static const char schema[] =
     "JOIN tips t ON t.name=w.branch JOIN head_files f ON f.rev=t.rev WHERE NOT EXISTS "
     "(SELECT 1 FROM overlay WHERE tree=w.name AND path=f.path) UNION ALL "
     "SELECT tree,path,hash,mtime FROM overlay WHERE hash IS NOT NULL;"
-    "PRAGMA application_id=1129994068;"
+    "PRAGMA application_id=1129994069;"
 #else
     "CREATE TABLE blobs(hash TEXT PRIMARY KEY,data BLOB NOT NULL);"
     "CREATE TABLE files(rev INTEGER,path TEXT,hash TEXT,PRIMARY KEY(rev,path));"

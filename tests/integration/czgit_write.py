@@ -33,7 +33,7 @@ def boot(steps):
 
 def snapshot(n):
     path = root / f"saved-{n}.db"
-    subprocess.run(["mcopy", "-i", f"{card}@@1048576", "::" + checkout.db, path], check=True)
+    path.write_bytes(checkout.snapshot(f"{card}@@1048576"))
     db = sqlite3.connect(path)
     assert db.execute("pragma integrity_check").fetchone() == ("ok",)
     return db
@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if checkout.virtual:
             tree, path = name.split("/", 1)
             db = sqlite3.connect(":memory:")
-            db.deserialize(subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::" + checkout.db]))
+            db.deserialize(checkout.snapshot(f"{card}@@1048576"))
             return checkout.files(lambda: db, tree)[path]
         return subprocess.check_output(["mtype", "-i", f"{card}@@1048576", f"::wt/{name}"])
 

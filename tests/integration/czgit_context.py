@@ -46,7 +46,7 @@ def read(name):
 
 def snapshot():
     path = root / "check.db"
-    path.write_bytes(read(checkout.db))
+    path.write_bytes(checkout.snapshot(fat))
     db = sqlite3.connect(path)
     assert db.execute("pragma integrity_check").fetchone() == ("ok",)
     return db

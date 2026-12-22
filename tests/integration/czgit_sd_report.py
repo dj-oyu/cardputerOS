@@ -71,6 +71,12 @@ def report(log):
 
     operations = {k: summary(v[1:] or v) for k, v in samples.items()
                   if k not in ("seed", "first_branch")}
+    if "checkpoint" in samples:
+        assert len(samples["checkpoint"]) == 1
+        cp = samples["checkpoint"][0]
+        # Account for deferred work exactly once, including WAL reset.
+        operations["amortized"] = {k: (sum(r[k] for r in edits)+cp[k])/len(edits)
+                                   for k in edits[0]}
     return dict(versions=n, total_KiB=previous[1]-first[1], requests=previous[0]-first[0],
                 edits=summary(edits), operations=operations, samples=samples)
 

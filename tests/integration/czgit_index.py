@@ -41,7 +41,7 @@ def read(path):
     if checkout.virtual and path.startswith("wt/"):
         _, tree, name = path.split("/", 2)
         db = sqlite3.connect(":memory:")
-        db.deserialize(read(checkout.db))
+        db.deserialize(checkout.snapshot(f"{card}@@1048576"))
         return checkout.files(lambda: db, tree)[name]
     return subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::" + path])
 
@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
                "czgit branch test main", "czgit switch test", "czgit worktree list")
     assert " D b" in log and "Not a fast-forward" in log and wt + "stable test" in log
     path = Path(tmp) / "check.db"
-    path.write_bytes(read(checkout.db))
+    path.write_bytes(checkout.snapshot(f"{card}@@1048576"))
     db = sqlite3.connect(path)
     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     assert db.execute("SELECT count(*) FROM revisions").fetchone() == (4,)

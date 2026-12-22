@@ -40,7 +40,7 @@ def boot(*commands):
 
 
 def raw():
-    return subprocess.check_output(["mtype", "-i", fat, "::" + checkout.db])
+    return checkout.snapshot(fat)
 
 
 def snapshot(name):
@@ -52,6 +52,8 @@ def snapshot(name):
 
 
 def install(name):
+    if checkout.virtual:
+        subprocess.run(["mdel", "-i", fat, "::" + checkout.db + "-wal"], capture_output=True)
     subprocess.run(["mcopy", "-o", "-i", fat, root / name, "::" + checkout.db], check=True)
 
 

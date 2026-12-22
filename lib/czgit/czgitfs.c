@@ -42,6 +42,7 @@ typedef struct listing {
 } listing_t;
 
 static sqlite3 *session, *borrowed;
+static bool wal_enabled;
 static node_t *nodes;
 static listing_t *dirs;
 static size_t allocated;
@@ -98,12 +99,13 @@ static int disconnect(void)
         cache[i].stmt=NULL;
         cache[i].leased=false;
     }
-    /* During a clean handoff let SQLite remove its reusable journal.
+    /* During a clean handoff checkpoint and leave a standalone DB.
      * Never unlink it ourselves, especially after a failed transaction. */
     if (session && sqlite3_get_autocommit(session) && sqlite3_errcode(session)==SQLITE_OK)
-        sqlite3_exec(session,"PRAGMA locking_mode=NORMAL;PRAGMA journal_mode=DELETE",NULL,NULL,NULL);
+        sqlite3_exec(session,"PRAGMA journal_mode=DELETE",NULL,NULL,NULL);
     if (sqlite3_close(session)) return -CZ_EBUSY;
     session=NULL;
+    wal_enabled=false;
     return 0;
 }
 
@@ -201,11 +203,11 @@ static bool valid(sqlite3 *db)
         if (sqlite3_exec(db,"CREATE TEMP VIEW head_files AS SELECT * FROM files;"
                             "CREATE TEMP VIEW blob_sizes AS SELECT hash,length(data) n FROM blobs",
                          NULL,NULL,NULL)) return false;
-    } else if (id!=1129994068 || !czgit_packed(db) ||
+    } else if ((id!=1129994068 && id!=1129994069) || !czgit_packed(db) ||
                sqlite3_exec(db,"PRAGMA recursive_triggers=ON",NULL,NULL,NULL)) return false;
     if (sqlite3_create_function(db,"cz_head",2,SQLITE_UTF8|SQLITE_DIRECTONLY,NULL,head_hash,NULL,NULL))
         return false;
-    if (id==1129994068 &&
+    if ((id==1129994068 || id==1129994069) &&
         (sqlite3_create_function(db,"cz_dir",2,SQLITE_UTF8|SQLITE_DIRECTONLY,&want_dir,head_hash,NULL,NULL) ||
          sqlite3_create_function(db,"cz_at",2,SQLITE_UTF8|SQLITE_DIRECTONLY,&by_revision,head_hash,NULL,NULL)))
         return false;
@@ -220,14 +222,31 @@ static sqlite3 *store(void)
 {
     if (borrowed) return borrowed;
     if (!session && (sqlite3_open_v2(CZGIT_DB,&session,SQLITE_OPEN_READWRITE,NULL) ||
+                     sqlite3_exec(session,"PRAGMA locking_mode=EXCLUSIVE",NULL,NULL,NULL) ||
                      !valid(session) || (schema_version=czgit_open_schema(session))<2 ||
                      schema_version>3 || czgit_shelves(session,false) ||
-                     sqlite3_exec(session,"PRAGMA locking_mode=EXCLUSIVE;"
-                                  "PRAGMA journal_mode=PERSIST;PRAGMA journal_size_limit=65536;"
+                     sqlite3_exec(session,"PRAGMA synchronous=FULL;"
+                                  "PRAGMA wal_autocheckpoint=1024;PRAGMA journal_size_limit=1048576;"
                                   "PRAGMA cache_size=-512",NULL,NULL,NULL))) {
         disconnect();
     }
     return session;
+}
+
+/* Merely opening an existing rollback-mode store must not change its
+ * header. Switch only before the first cached write, outside BEGIN.
+ * SQLite can return success with the old mode, so check the result. */
+static int enable_wal(sqlite3 *db)
+{
+    if (db!=session || wal_enabled) return 0;
+    sqlite3_stmt *s=NULL;
+    if (sqlite3_prepare_v2(db,"PRAGMA journal_mode=WAL",-1,&s,NULL)) return -1;
+    const unsigned char *mode=sqlite3_step(s)==SQLITE_ROW ? sqlite3_column_text(s,0) : NULL;
+    bool ok=mode && !strcmp((const char *)mode,"wal");
+    if (sqlite3_finalize(s)!=SQLITE_OK || !ok ||
+        sqlite3_exec(db,"PRAGMA synchronous=FULL",NULL,NULL,NULL)) return -1;
+    wal_enabled=true;
+    return 0;
 }
 
 void czgitfs_enter(void)
@@ -300,6 +319,11 @@ int czgitfs_check(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
 {
     if (q->op==CZGIT_INIT) return sqlite3_exec(db,"PRAGMA recursive_triggers=ON",NULL,NULL,NULL);
     if (db!=session && !valid(db)) { strcpy(out->error,"Expected czgitfs store"); return -1; }
+    if (q->op>=CZGIT_STAGE && (q->op!=CZGIT_COMMAND || !strcmp(q->other,"tag")) &&
+        enable_wal(db)) {
+        strcpy(out->error,"Cannot start exclusive WAL");
+        return -1;
+    }
     borrowed=db;
     /* A detached reader must survive pruning and reuse of SQLite row IDs. */
     /* Cached operations cannot prune a commit. A clean checkout can
@@ -368,6 +392,12 @@ int czgitfs_after_commit(sqlite3 *db,const char *branch)
 static int counters(cz_tty_t *tty,int argc,char **argv)
 {
     cz__vfs_lock();
+    if (argc==2 && !strcmp(argv[1],"checkpoint")) {
+        sqlite3 *db=store();
+        int rc=db ? sqlite3_wal_checkpoint_v2(db,"main",SQLITE_CHECKPOINT_RESTART,NULL,NULL) : SQLITE_ERROR;
+        cz__vfs_unlock();
+        return rc!=SQLITE_OK;
+    }
     if (argc==2 && !strcmp(argv[1],"io")) {
         extern u64 cz__fat_metadata_sectors(void);
         czgit_io_t io=czgit_io;
@@ -385,7 +415,7 @@ static int counters(cz_tty_t *tty,int argc,char **argv)
     cz_tty_printf(tty,"payload_read=%u payload_write=%u blob_queries=%u buffers=%u\n",r,w,q,mem);
     return 0;
 }
-CZ_SHELL_CMD(wtstats,"wtstats [reset|io] - /wt payload bytes and SQL blob reads",counters);
+CZ_SHELL_CMD(wtstats,"wtstats [reset|io|checkpoint] - /wt payload bytes and SQL blob reads",counters);
 
 
 static node_t *lookup(const char *path)
@@ -457,7 +487,8 @@ static int attrs(node_t *n,cz_stat_t *st)
 static bool direct(sqlite3 *db) { return db==session && czgit_packed(db); }
 
 #define VISIBLE " FROM worktrees w LEFT JOIN overlay o ON o.tree=w.name AND o.path=?2 " \
-                "LEFT JOIN payload p ON p.hash=CASE WHEN o.path IS NULL THEN cz_head(w.branch,?2) " \
+                "LEFT JOIN payload p ON substr(p.hash,1,8)=substr(CASE WHEN o.path IS NULL THEN cz_head(w.branch,?2) " \
+    "ELSE o.hash END,1,8) AND p.hash=CASE WHEN o.path IS NULL THEN cz_head(w.branch,?2) " \
                 "ELSE o.hash END WHERE w.name=?1 AND (p.id IS NOT NULL OR o.hash IS NOT NULL)"
 
 /* Follow only the selected subtree. A tracked child hidden by a tombstone
@@ -667,7 +698,7 @@ static int load(node_t *n)
 
 static int begin(sqlite3 *db)
 {
-    return !db || sqlite3_exec(db,"BEGIN IMMEDIATE",NULL,NULL,NULL) ? -CZ_EIO : 0;
+    return !db || enable_wal(db) || sqlite3_exec(db,"BEGIN IMMEDIATE",NULL,NULL,NULL) ? -CZ_EIO : 0;
 }
 
 static int finish(sqlite3 *db,int rc)
@@ -704,14 +735,14 @@ static int collect(sqlite3 *db,const char *hash,node_t *publishing)
     for (node_t *n=nodes;n;n=n->next) {
         if (!n->temp || !n->root || n==publishing) continue;
         sqlite3_stmt *s;
-        if (czgit_prepare(db,"SELECT 1 FROM payload WHERE hash=? AND root=?",&s)) return -1;
+        if (czgit_prepare(db,"SELECT 1 FROM payload WHERE substr(hash,1,8)=substr(?1,1,8) AND hash=?1 AND root=?",&s)) return -1;
         int rc=sqlite3_bind_text(s,1,hash,-1,SQLITE_STATIC) ||
                sqlite3_bind_int64(s,2,n->root) ? SQLITE_ERROR : sqlite3_step(s);
         czgit_done(s);
         if (rc!=SQLITE_DONE && (rc!=SQLITE_ROW || materialize(n))) return -1;
     }
     /* Avoid materializing old.data in the INSTEAD OF DELETE view. */
-    if (czgit_packed(db)) return czgit_exec(db,"DELETE FROM payload WHERE hash=?1 "
+    if (czgit_packed(db)) return czgit_exec(db,"DELETE FROM payload WHERE substr(hash,1,8)=substr(?1,1,8) AND hash=?1 "
              "AND NOT EXISTS(SELECT 1 FROM overlay WHERE hash=?1) "
              "AND NOT EXISTS(SELECT 1 FROM staged WHERE hash=?1) "
              "AND NOT EXISTS(SELECT 1 FROM held WHERE hash=?1) "

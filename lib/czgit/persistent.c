@@ -22,13 +22,30 @@ bool czgit_packed(sqlite3 *db)
     "SELECT w.rev,d.prefix||e.name path,p.hash FROM walk w JOIN dirs d ON d.id=w.dir " \
     "JOIN edges e ON e.dir=w.dir LEFT JOIN payload p ON p.id=e.obj WHERE e.obj IS NOT NULL;"
 
+/* A node is owned once by default. Only additional incoming edges take
+ * space in shared. Process the two child edges separately even for l==r. */
+#define RELEASE(ID) \
+    "DELETE FROM nodes WHERE id=" ID " AND NOT EXISTS(SELECT 1 FROM shared WHERE id=" ID ");" \
+    "DELETE FROM shared WHERE id=" ID " AND extra=1;" \
+    "UPDATE shared SET extra=extra-1 WHERE id=" ID ";"
+
 int czgit_storage_init(sqlite3 *db)
 {
     return sqlite3_exec(db,
-        "CREATE TABLE rope(id INTEGER PRIMARY KEY,key BLOB UNIQUE NOT NULL,n INTEGER NOT NULL,"
-        "l INTEGER,r INTEGER,bytes BLOB,refs INTEGER NOT NULL DEFAULT 0 CHECK(refs>=0));"
-        "CREATE TABLE payload(id INTEGER PRIMARY KEY,hash TEXT UNIQUE NOT NULL,n INTEGER NOT NULL,"
+        "CREATE TABLE nodes(id INTEGER PRIMARY KEY,key BLOB,n INTEGER NOT NULL,"
+        "l INTEGER,r INTEGER,bytes BLOB);"
+        "CREATE UNIQUE INDEX leaves ON nodes(key) WHERE key IS NOT NULL;"
+        "CREATE TABLE shared(id INTEGER PRIMARY KEY,extra INTEGER NOT NULL CHECK(extra>0));"
+        /* The scalar is unused for range reads. A LEFT JOIN here forces
+         * SQLite to materialize the view on every child lookup. */
+        "CREATE VIEW rope AS SELECT id,key,n,l,r,bytes,1+ifnull("
+        "(SELECT extra FROM shared WHERE id=x.id),0) refs FROM nodes x;"
+        "CREATE TABLE payload(id INTEGER PRIMARY KEY,hash TEXT NOT NULL,n INTEGER NOT NULL,"
         "root INTEGER,data BLOB,CHECK((root IS NULL)<>(data IS NULL)));"
+        "CREATE INDEX payload_prefix ON payload(substr(hash,1,8));"
+        "CREATE TRIGGER unique_payload BEFORE INSERT ON payload WHEN EXISTS("
+        "SELECT 1 FROM payload WHERE substr(hash,1,8)=substr(new.hash,1,8) AND hash=new.hash) "
+        "BEGIN SELECT raise(ABORT,'duplicate payload'); END;"
         /* UNION ALL must visit repeated children once per occurrence. The
          * ordered subquery also works with the host's older SQLite. */
         "CREATE VIEW blobs AS SELECT hash,CASE WHEN root IS NULL THEN data ELSE "
@@ -39,17 +56,16 @@ int czgit_storage_init(sqlite3 *db)
         "(SELECT bytes FROM walk JOIN rope USING(id) WHERE bytes IS NOT NULL ORDER BY pos)) END data FROM payload p;"
         "CREATE TRIGGER remove_blob INSTEAD OF DELETE ON blobs BEGIN DELETE FROM payload WHERE hash=old.hash; END;"
         "CREATE TRIGGER release_root AFTER DELETE ON payload WHEN old.root IS NOT NULL BEGIN "
-        "UPDATE rope SET refs=refs-1 WHERE id=old.root; END;"
-        "CREATE TRIGGER release_node AFTER UPDATE OF refs ON rope WHEN new.refs=0 BEGIN "
-        "DELETE FROM rope WHERE id=new.id;"
-        "UPDATE rope SET refs=refs-1 WHERE id=old.l;"
-        "UPDATE rope SET refs=refs-1 WHERE id=old.r; END;"
+        RELEASE("old.root") "END;"
+        "CREATE TRIGGER release_node AFTER DELETE ON nodes WHEN old.l IS NOT NULL BEGIN "
+        RELEASE("old.l") RELEASE("old.r") "END;"
         "CREATE TABLE dirs(id INTEGER PRIMARY KEY,prefix TEXT NOT NULL);"
         "CREATE TABLE edges(dir INTEGER,name TEXT,child INTEGER,obj INTEGER,PRIMARY KEY(dir,name),"
         "CHECK((child IS NULL)<>(obj IS NULL))) WITHOUT ROWID;"
         "CREATE TABLE snapshots(rev INTEGER PRIMARY KEY,dir INTEGER NOT NULL);"
         "INSERT INTO dirs VALUES(1,'');INSERT INTO snapshots VALUES(0,1);"
-        "CREATE INDEX subdirs ON edges(dir,child) WHERE child IS NOT NULL;"
+        /* The primary key already groups each directory's children.
+         * Avoid maintaining a second B-tree on each path copy. */
         "CREATE VIEW blob_sizes AS SELECT hash,n FROM payload;"
         FILES_VIEW("files","")
         FILES_VIEW("head_files","WHERE rev IN (SELECT rev FROM tips)"),
@@ -57,29 +73,46 @@ int czgit_storage_init(sqlite3 *db)
 }
 
 typedef struct {
-    sqlite3_stmt *lookup,*insert,*retain;
+    sqlite3_stmt *lookup,*insert,*retain,*branch;
+    /* Newly interned IDs are consecutive inside one build. Each fresh
+     * node consumes its implicit first reference at its first retain. */
+    bool sparse;
+    sqlite3_int64 first;
+    u8 fresh[128];
 } builder_t;
 
 static int retain(builder_t *b,sqlite3_int64 id)
 {
+    if (b->first && id>=b->first) {
+        unsigned i=(unsigned)(id-b->first);
+        if (i>=sizeof b->fresh*8) return 1;
+        u8 bit=(u8)(1u<<(i%8));
+        if (b->fresh[i/8]&bit) {
+            b->fresh[i/8]&=(u8)~bit;
+            return 0;
+        }
+    }
     sqlite3_stmt *s=b->retain;
     sqlite3_reset(s);
     return sqlite3_bind_int64(s,1,id) || sqlite3_step(s)!=SQLITE_DONE;
 }
 
-/* Domain separation by key length: a leaf has a 32-byte SHA-256 digest,
- * a branch has a pair of database-local child IDs. */
+/* Leaves use a 32-byte digest. Legacy branches store the child pair
+ * as a 16-byte key. Sparse stores compare the two integer columns. */
 static sqlite3_int64 intern(builder_t *b,const u8 *data,int n,sqlite3_int64 l,sqlite3_int64 r)
 {
     u8 key[32];
     if (data) cz_sha256(data,n,key);
-    else for (int i=0;i<8;i++) {
+    else if (!b->sparse) for (int i=0;i<8;i++) {
         key[i]=(u64)l>>(8*i);
         key[i+8]=(u64)r>>(8*i);
     }
-    sqlite3_stmt *s=b->lookup;
+    bool pair=!data && b->sparse;
+    sqlite3_stmt *s=pair ? b->branch : b->lookup;
     sqlite3_reset(s);
-    if (sqlite3_bind_blob(s,1,key,data?32:16,SQLITE_TRANSIENT)) return 0;
+    if (pair) {
+        if (sqlite3_bind_int64(s,1,l) || sqlite3_bind_int64(s,2,r)) return 0;
+    } else if (sqlite3_bind_blob(s,1,key,data?32:16,SQLITE_TRANSIENT)) return 0;
     int rc=sqlite3_step(s);
     sqlite3_int64 id=rc==SQLITE_ROW ? sqlite3_column_int64(s,0) : 0;
     sqlite3_reset(s);
@@ -87,11 +120,17 @@ static sqlite3_int64 intern(builder_t *b,const u8 *data,int n,sqlite3_int64 l,sq
     s=b->insert;
     sqlite3_reset(s);
     sqlite3_clear_bindings(s);
-    if (sqlite3_bind_blob(s,1,key,data?32:16,SQLITE_TRANSIENT) || sqlite3_bind_int(s,2,n) ||
+    if ((!pair && sqlite3_bind_blob(s,1,key,data?32:16,SQLITE_TRANSIENT)) || sqlite3_bind_int(s,2,n) ||
         (data ? sqlite3_bind_blob(s,5,data,n,SQLITE_STATIC) :
                 (sqlite3_bind_int64(s,3,l) || sqlite3_bind_int64(s,4,r))) ||
         sqlite3_step(s)!=SQLITE_DONE) return 0;
     id=sqlite3_last_insert_rowid(sqlite3_db_handle(s));
+    if (b->sparse) {
+        if (!b->first) b->first=id;
+        if (id<b->first || id-b->first>=(sqlite3_int64)sizeof b->fresh*8) return 0;
+        unsigned i=(unsigned)(id-b->first);
+        b->fresh[i/8]|=(u8)(1u<<(i%8));
+    }
     if (!data && (retain(b,l) || retain(b,r))) return 0;
     return id;
 }
@@ -325,7 +364,7 @@ static int pack(sqlite3 *db,const void *bytes,int size,const char *hash,
                 span_t *edit,sqlite3_int64 *root_out)
 {
     sqlite3_stmt *s=NULL;
-    if (czgit_prepare(db,"SELECT root FROM payload WHERE hash=?",&s)) return -1;
+    if (czgit_prepare(db,"SELECT root FROM payload WHERE substr(hash,1,8)=substr(?1,1,8) AND hash=?1",&s)) return -1;
     int rc=sqlite3_bind_text(s,1,hash,-1,SQLITE_STATIC) ? SQLITE_ERROR : sqlite3_step(s);
     if (rc==SQLITE_ROW && root_out) *root_out=sqlite3_column_int64(s,0);
     czgit_done(s);
@@ -333,9 +372,18 @@ static int pack(sqlite3 *db,const void *bytes,int size,const char *hash,
     sqlite3_int64 root=0;
     if (size>=4096) {
         builder_t b={0};
-        if (!czgit_prepare(db,"SELECT id FROM rope WHERE key=?",&b.lookup) &&
-            !czgit_prepare(db,"INSERT INTO rope(key,n,l,r,bytes) VALUES(?,?,?,?,?)",&b.insert) &&
-            !czgit_prepare(db,"UPDATE rope SET refs=refs+1 WHERE id=?",&b.retain)) {
+        b.sparse=sqlite3_table_column_metadata(db,"main","shared","extra",NULL,NULL,NULL,NULL,NULL)==SQLITE_OK;
+        /* Pair reuse is optional. Look in a bounded range immediately after
+         * the newer child, covering a complete 256 KiB balanced build.
+         * A miss creates an equivalent immutable parent, never a false hit. */
+        if ((!b.sparse || !czgit_prepare(db,"SELECT id FROM nodes WHERE id>max(?1,?2) "
+                     "AND id<=max(?1,?2)+768 AND l=?1 AND r=?2 LIMIT 1",&b.branch)) &&
+            !czgit_prepare(db,b.sparse ? "SELECT id FROM nodes WHERE key=?" :
+                            "SELECT id FROM rope WHERE key=?",&b.lookup) &&
+            !czgit_prepare(db,b.sparse ? "INSERT INTO nodes(key,n,l,r,bytes) VALUES(?,?,?,?,?)" :
+                            "INSERT INTO rope(key,n,l,r,bytes) VALUES(?,?,?,?,?)",&b.insert) &&
+            !czgit_prepare(db,b.sparse ? "INSERT INTO shared VALUES(?,1) ON CONFLICT(id) DO UPDATE SET extra=extra+1" :
+                            "UPDATE rope SET refs=refs+1 WHERE id=?",&b.retain)) {
             if (edit) {
                 if (!czgit_prepare(db,"SELECT bytes FROM rope WHERE id=?",&edit->node)) {
                     root=rebuild(&b,edit);
@@ -344,6 +392,7 @@ static int pack(sqlite3 *db,const void *bytes,int size,const char *hash,
                 if (root && retain(&b,root)) root=0;
             } else root=build(&b,bytes,size);
         }
+        czgit_done(b.branch);
         czgit_done(b.lookup);
         czgit_done(b.insert);
         czgit_done(b.retain);
@@ -377,7 +426,7 @@ static bool prefix_matches(sqlite3 *db,sqlite3_int64 root,int size)
 {
     sqlite3_stmt *s;
     if (!prefix_cache.hash[0] ||
-        czgit_prepare(db,"SELECT 1 FROM payload WHERE hash=? AND root=? AND n=?",&s)) return false;
+        czgit_prepare(db,"SELECT 1 FROM payload WHERE substr(hash,1,8)=substr(?1,1,8) AND hash=?1 AND root=? AND n=?",&s)) return false;
     bool ok=!sqlite3_bind_text(s,1,prefix_cache.hash,-1,SQLITE_STATIC) &&
             !sqlite3_bind_int64(s,2,root) && !sqlite3_bind_int(s,3,size) &&
             sqlite3_step(s)==SQLITE_ROW;
@@ -529,7 +578,7 @@ static int edit(sqlite3 *db,sqlite3_int64 root,const char *path,const char *hash
         }
         return 1;
     }
-    sqlite3_int64 obj=edge_sql(db,"SELECT id FROM payload WHERE hash=?2",0,hash,0);
+    sqlite3_int64 obj=edge_sql(db,"SELECT id FROM payload WHERE substr(hash,1,8)=substr(?2,1,8) AND hash=?2",0,hash,0);
     if (obj<1 || edge_sql(db,"INSERT INTO edges(dir,name,obj) VALUES(?,?,?) "
                       "ON CONFLICT(dir,name) DO UPDATE SET obj=excluded.obj "
                       "WHERE edges.obj IS NOT NULL AND edges.obj<>excluded.obj",dir,name,obj)) return -1;
@@ -567,6 +616,8 @@ int czgit_snapshot_tree(sqlite3 *db,const char *branch,bool staged,const char *p
  * grow at each edge, even between versions that share subtrees. */
 int czgit_storage_check(sqlite3 *db)
 {
+    if (sqlite3_table_column_metadata(db,"main","shared","extra",NULL,NULL,NULL,NULL,NULL)==SQLITE_OK &&
+        czgit_exec(db,"SELECT 1 FROM shared WHERE id NOT IN (SELECT id FROM nodes) LIMIT 1")) return -1;
     return czgit_exec(db,"SELECT 1 FROM revisions r LEFT JOIN snapshots s ON s.rev=r.id "
                        "LEFT JOIN dirs d ON d.id=s.dir WHERE d.id IS NULL OR d.prefix<>'' LIMIT 1") ||
            czgit_exec(db,"SELECT 1 FROM snapshots WHERE rev NOT IN (SELECT id FROM revisions) LIMIT 1") ||

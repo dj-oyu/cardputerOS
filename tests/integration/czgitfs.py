@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from czgit_fixture import database
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
@@ -31,7 +32,7 @@ def boot(*commands):
 
 def snapshot():
     path = root / "copy.db"
-    path.write_bytes(subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::czvfs.db"]))
+    path.write_bytes(database(f"{card}@@1048576"))
     db = sqlite3.connect(path)
     assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
     return db
@@ -48,10 +49,9 @@ with tempfile.TemporaryDirectory() as tmp:
                "czgit status --short", "czgit diff", "czgit diff --cached", "czgit commit -m second",
                "czgit switch old", "cat a", "czgit worktree list", "echo B > a", "echo C > a")
     assert "MM a" in log and "Dirty worktree" in log and "+C" in log and "+B" in log
-    # An idle PERSIST journal has an invalidated header. Boot the next
-    # session with it still on the card, just as after an idle power loss.
-    journal = subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::czvfs.db-journal"])
-    assert 28 <= len(journal) <= 65536 and journal[:28] == bytes(28)
+    # Reboot with committed frames that have not reached the main DB.
+    wal = subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::czvfs.db-wal"])
+    assert len(wal) > 32 and wal[:3] == bytes.fromhex("377f06")
     with snapshot() as db:
         assert db.execute("PRAGMA page_size").fetchone() == (512,)
         assert db.execute("SELECT data FROM working JOIN blobs USING(hash)").fetchall() == [(b"C\n",)]
@@ -133,11 +133,13 @@ for packed_db in args.packed_db or []:
         db = sqlite3.connect(source)
         page_size = db.execute("PRAGMA page_size").fetchone()[0]
         assert page_size in (512, 1024, 2048, 4096)
-        assert db.execute("PRAGMA application_id").fetchone() == (1129994068,)
+        app = db.execute("PRAGMA application_id").fetchone()[0]
+        assert app in (1129994068, 1129994069)
+        nodes = "nodes" if app == 1129994069 else "rope"
         db.executescript("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA cache_size=3;"
                          "BEGIN IMMEDIATE; UPDATE revisions SET title='lost';"
-                         "UPDATE rope SET key=randomblob(32) WHERE bytes IS NOT NULL;"
-                         "UPDATE rope SET bytes=zeroblob(n) WHERE bytes IS NOT NULL;")
+                         f"UPDATE {nodes} SET key=randomblob(32) WHERE bytes IS NOT NULL;"
+                         f"UPDATE {nodes} SET bytes=zeroblob(n) WHERE bytes IS NOT NULL;")
         journal = (root / "source.db-journal").read_bytes()
         spilled = source.read_bytes()
         db.rollback()

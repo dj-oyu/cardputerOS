@@ -1,7 +1,8 @@
 #ifdef CZ_CZGIT
 /* SQLite VFS for the CardputerOS VFS.
  *
- * Single-process, single-writer VFS: no shared memory, mmap, WAL, or OS locks.
+ * Single-process, single-writer VFS: no shared memory, mmap or OS locks.
+ * WAL is limited to exclusive connections (heap-resident WAL index).
  * Every sync is a full FatFs sync. syncDir uses cz_vfs_sync_all(), which also
  * syncs the underlying block device; SD-controller cache behaviour remains a
  * media property and is not claimed as an SQLite device characteristic.
@@ -31,13 +32,21 @@ typedef struct {
     int slot;
     int lock_level;
     bool delete_on_close;
-    /* Only the sequential rollback journal is buffered. Main database
+    /* Only sequential rollback journal and WAL writes are buffered. Main database
      * pages are never delayed across a journal barrier. */
     unsigned char *journal;
 #ifdef CZ_CZGITFS
     u64 *written;
+    /* A write-through WAL prefix avoids repeatedly walking the FAT chain
+     * for random reads during checkpoint. Never used to defer durability. */
+    unsigned char *wal;
+    int cached;
 #endif
     int pending;
+    /* WAL only. A page may arrive one frame header ahead of the
+     * contiguous prefix. No byte in the gap is ever flushed. */
+    int ahead;
+    bool wal_file;
     sqlite3_int64 start;
 } czsqlite_file_t;
 
@@ -60,12 +69,17 @@ static int czsqlite_find_slot(void)
 }
 
 #define JOURNAL_BATCH 16384
+#define FRAME_HEADER 24
+#define WAL_PREFIX (560*1024)
 static int czsqlite_flush(czsqlite_file_t *f);
 
 static int czsqlite_close(sqlite3_file *base)
 {
     czsqlite_file_t *f = (czsqlite_file_t *)base;
     int rc = czsqlite_flush(f);
+#ifdef CZ_CZGITFS
+    sqlite3_free(f->wal);
+#endif
     sqlite3_free(f->journal);
     f->journal = NULL;
 
@@ -103,6 +117,12 @@ static int czsqlite_read(sqlite3_file *base, void *buf, int amount,
         return SQLITE_IOERR_READ;
     int rc = czsqlite_flush(f);
     if (rc) return rc;
+#ifdef CZ_CZGITFS
+    if (f->wal && offset<=f->cached-amount) {
+        memcpy(buf,f->wal+offset,amount);
+        return SQLITE_OK;
+    }
+#endif
     i64 size = cz_fsize(f->file);
     if (size < 0) {
         czsqlite_error("file size for read", f->path, (int)size);
@@ -141,6 +161,10 @@ static int czsqlite_write_direct(sqlite3_file *base, const void *buf, int amount
     czsqlite_file_t *f = (czsqlite_file_t *)base;
     if (amount < 0 || offset < 0)
         return SQLITE_IOERR_WRITE;
+#ifdef CZ_CZGITFS
+    int prior=f->cached;
+    if (offset<prior) f->cached=(int)offset; /* invalidate before a possible short write */
+#endif
     i64 pos = cz_seek(f->file, offset, CZ_SEEK_SET);
     if (pos < 0) {
         czsqlite_error("seek for write", f->path, (int)pos);
@@ -160,15 +184,25 @@ static int czsqlite_write_direct(sqlite3_file *base, const void *buf, int amount
 #endif
         done += (int)put;
     }
+#ifdef CZ_CZGITFS
+    if (f->wal && offset<=prior && offset<WAL_PREFIX) {
+        int n=amount<WAL_PREFIX-(int)offset ? amount : WAL_PREFIX-(int)offset;
+        memcpy(f->wal+offset,buf,n);
+        f->cached=prior>offset+n ? prior : (int)offset+n;
+    }
+#endif
     return SQLITE_OK;
 }
 
 static int czsqlite_flush(czsqlite_file_t *f)
 {
-    if (!f->pending) return SQLITE_OK;
-    int amount = f->pending;
-    f->pending = 0;
-    return czsqlite_write_direct(&f->base, f->journal, amount, f->start);
+    int amount=f->pending, ahead=f->ahead;
+    f->pending=f->ahead=0;
+    int rc=amount ? czsqlite_write_direct(&f->base,f->journal,amount,f->start) : SQLITE_OK;
+    if (!rc && ahead)
+        rc=czsqlite_write_direct(&f->base,f->journal+amount+FRAME_HEADER,
+                                 ahead,f->start+amount+FRAME_HEADER);
+    return rc;
 }
 
 static int czsqlite_write(sqlite3_file *base, const void *buf, int amount,
@@ -177,9 +211,30 @@ static int czsqlite_write(sqlite3_file *base, const void *buf, int amount,
     czsqlite_file_t *f = (czsqlite_file_t *)base;
     if (!f->journal) return czsqlite_write_direct(base, buf, amount, offset);
     if (amount < 0 || offset < 0) return SQLITE_IOERR_WRITE;
-    if (f->pending && (offset != f->start + f->pending || amount > JOURNAL_BATCH - f->pending)) {
-        int rc = czsqlite_flush(f);
+    /* SQLite writes ordinary frame data first, then its preceding header.
+     * Padding crossing an xSync boundary arrives in forward order. Keep
+     * either sequence contiguous, even across a partial padding frame. */
+    if (f->ahead && amount==FRAME_HEADER && offset==f->start+f->pending) {
+        memcpy(f->journal+f->pending,buf,FRAME_HEADER);
+        f->pending+=FRAME_HEADER+f->ahead;
+        f->ahead=0;
+        return SQLITE_OK;
+    }
+    bool page=f->wal_file && offset>=FRAME_HEADER && amount>=512 &&
+              amount<=JOURNAL_BATCH-FRAME_HEADER && !(amount&(amount-1));
+    int space=JOURNAL_BATCH-f->pending;
+    sqlite3_int64 next=f->start+f->pending;
+    bool contiguous=offset==next && amount<=space;
+    bool follows_header=page && offset==next+FRAME_HEADER && amount<=space-FRAME_HEADER;
+    if (f->ahead || (f->pending && !contiguous && !follows_header)) {
+        int rc=czsqlite_flush(f);
         if (rc) return rc;
+    }
+    if (page && (!f->pending || offset==f->start+f->pending+FRAME_HEADER)) {
+        if (!f->pending) f->start=offset-FRAME_HEADER;
+        memcpy(f->journal+f->pending+FRAME_HEADER,buf,amount);
+        f->ahead=amount;
+        return SQLITE_OK;
     }
     if (amount >= JOURNAL_BATCH) return czsqlite_write_direct(base, buf, amount, offset);
     if (!f->pending) f->start = offset;
@@ -197,6 +252,7 @@ static int czsqlite_truncate(sqlite3_file *base, sqlite3_int64 size)
     if (rc) return rc;
     int r = cz_ftruncate(f->file, (u64)size);
 #ifdef CZ_CZGITFS
+    if (size<f->cached) f->cached=(int)size;
     if (!r && f->written == &czgit_io.journal) czgit_io.truncates++;
 #endif
     if (r < 0) {
@@ -344,9 +400,11 @@ static int czsqlite_open_file(sqlite3_vfs *vfs, sqlite3_filename name,
         return r == -CZ_ENOMEM ? SQLITE_NOMEM : SQLITE_CANTOPEN;
     }
 #ifdef CZ_CZGITFS
+    f->wal_file=(flags & SQLITE_OPEN_WAL)!=0;
+    if (f->wal_file) f->wal=sqlite3_malloc(WAL_PREFIX);
     if (flags & SQLITE_OPEN_MAIN_DB) f->written = &czgit_io.db;
-    if (flags & SQLITE_OPEN_MAIN_JOURNAL) f->written = &czgit_io.journal;
-    if ((flags & SQLITE_OPEN_MAIN_JOURNAL) && (flags & SQLITE_OPEN_READWRITE))
+    if (flags & (SQLITE_OPEN_MAIN_JOURNAL | SQLITE_OPEN_WAL)) f->written = &czgit_io.journal;
+    if ((flags & (SQLITE_OPEN_MAIN_JOURNAL | SQLITE_OPEN_WAL)) && (flags & SQLITE_OPEN_READWRITE))
         f->journal = sqlite3_malloc(JOURNAL_BATCH); /* allocation failure uses direct writes */
 #endif
     f->slot = slot;
