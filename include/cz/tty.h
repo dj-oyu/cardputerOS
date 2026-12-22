@@ -86,16 +86,22 @@ typedef struct {
     const char *name;
     const char *help;       /* one line: "usage - description" */
     cz_shell_fn fn;
-    const cz_shell_job_t *job;
 } cz_shell_cmd_t;
-/* Stringify before expanding macro names such as true and false. */
+/* Keep the three-word SD command table stable. Only built-in commands
+ * with a separate background entry need an additional registration. */
+typedef struct {
+    const cz_shell_cmd_t *cmd;
+    const cz_shell_job_t *job;
+} cz_shell_job_entry_t;
 #define CZ_SHELL_CMD(cmdname, helptext, func)                                 \
-    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func, NULL)
+    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func)
 #define CZ_SHELL_CMD_JOB(cmdname, helptext, func, spec)                       \
-    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func, spec)
-#define CZ_SHELL_CMD_ENTRY(name, helptext, func, spec)                        \
+    CZ_SHELL_CMD_ENTRY(#cmdname, helptext, func);                             \
+    static const cz_shell_job_entry_t __cz_job_##func                         \
+        __attribute__((used, section(".cz_shell_job"))) = { &__cz_cmd_##func, spec }
+#define CZ_SHELL_CMD_ENTRY(name, helptext, func)                              \
     static const cz_shell_cmd_t __cz_cmd_##func                               \
-        __attribute__((used, section(".cz_shell_cmd." name))) = { name, helptext, func, spec }
+        __attribute__((used, section(".cz_shell_cmd." name))) = { name, helptext, func }
 const cz_shell_cmd_t *cz_shell_find(const char *name);
 /* Interactive session on tty until "exit" or the tty closes. */
 void cz_shell_run(cz_tty_t *tty);

@@ -590,6 +590,41 @@ static void lcd_worker(void *arg)
 }
 
 /* ---- HAL ops ------------------------------------------------------------------ */
+/* ---- raw mode: a DMA chain owns the panel link --------------------------------- */
+static bool raw_on;
+
+int cz_st7789_raw_begin(void)
+{
+    if (!active || state != ST_ON || atomic_ctx())
+        return -CZ_EAGAIN;
+    wait_not_busy();
+    cz_mutex_lock(&bus_lock);
+    if (state != ST_ON) {
+        cz_mutex_unlock(&bus_lock);
+        return -CZ_EAGAIN;
+    }
+    set_window(0, 0, W, H);       /* full screen; the chain repeats RAMWR */
+    raw_on = true;
+    return 0;
+}
+
+void cz_st7789_raw_end(void)
+{
+    if (!raw_on)
+        return;
+    raw_on = false;
+    cz_mutex_unlock(&bus_lock);
+    band_t b = { 0, 0, W, H, 0 };   /* the panel shows the chain's frame:  */
+    submit(&b, 1, false);           /* put back what the shadow says       */
+    wait_not_busy();
+}
+
+void cz_st7789_raw_spi(cz_spi_cfg_t *data, u32 *cmd_hz)
+{
+    *data = spi_cfg;
+    *cmd_hz = spi_cmd_cfg.hz;
+}
+
 static void send_rect_polled(const band_t *b)
 {
     u8 buf[512];

@@ -269,6 +269,7 @@ static int stty_write(cz_tty_t *t, const void *buf, size_t n)
     sess_t *s = t->priv;
     const u8 *p = buf;
     size_t left = n;
+    bool retried = false;
     while (left) {
         if (s->closed || !a.enabled) {
             a.info.tx_dropped += (u32)left;
@@ -286,9 +287,25 @@ static int stty_write(cz_tty_t *t, const void *buf, size_t n)
         tx_kick();
         if (left && cz_wait_event(&a.tx_wq, TX_RING - tx_used() > 0 || s->closed || !a.enabled,
                                   TX_BLOCK_MS) == -CZ_ETIMEDOUT) {
+            /* An IN transfer can get lost in the controller (seen when the
+             * firmware leaves its boot turbo, ~10 s after power-on: the ARM,
+             * SDRAM and voltage change under a running transfer), and then
+             * nothing would complete again.  Cancel it once and send the
+             * rest again; only if that does not move either, the host is
+             * not reading and the output is dropped. */
+            if (!retried && a.tx_busy) {
+                retried = true;
+                a.info.tx_restarts++;
+                CZ_LOGW(TAG, "tx stalled %u ms: restarting the IN transfer (queued %u)",
+                        (unsigned)TX_BLOCK_MS, (unsigned)tx_used());
+                cz_udc_ep_dequeue(USBG_EP_IN, &a.tx_req);
+                tx_kick();
+                continue;
+            }
             a.info.tx_dropped += (u32)left;       /* host not reading */
             break;
         }
+        retried = false;
     }
     return (int)n;
 }
@@ -322,12 +339,13 @@ static void tx_complete(cz_usb_req_t *r)
 {
     cz_irqflags_t f = cz_irq_save();
     a.tx_busy = false;
-    if (r->status == 0)
+    const bool resend = r->status == -CZ_ECANCELED;   /* stalled transfer cancelled */
+    if (r->status == 0 || resend)
         a.tx_tail += r->actual;
     else
         a.tx_tail = a.tx_head;    /* endpoint went away: drop what was queued */
     cz_irq_restore(f);
-    if (r->status == 0)
+    if (r->status == 0 || resend)
         a.info.tx_bytes += r->actual;
     cz_waitq_wake_all(&a.tx_wq);
     if (r->status == 0)

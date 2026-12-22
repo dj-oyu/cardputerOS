@@ -105,6 +105,10 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
   bus, and statistics (errors, retries, cache hits).
 * Power: the card clock is stopped between requests (SDHOST: divider set to the maximum; SDHCI:
   `CLK_EN` off). DMA completion is an IRQ (`cz_dma_wait`). There is no polling when the driver is idle.
+* One DMA channel, control-block chain and bounce buffer serve both hosts (SDHOST for the card, SDHCI
+  for the WiFi chip's SDIO); `sd_dma_xfer` holds a mutex over the whole transfer. Without it a WiFi
+  bring-up during a card read rewrote the chain under the read, which then waited for ever (found on
+  the device: a screenshot read right after boot, while WiFi retried its bring-up).
 * Interrupt (SDHOST, IRQ 56) for the waits that take milliseconds, as Linux `bcm2835.c` does:
   * R1b commands (CMD12 after a multi-block write = the card programming flash, CMD7): `SDCMD_NEW_FLAG`
     stays set until the card releases DAT0. The thread sleeps until `SDHSTS_BUSY_IRPT`, then checks

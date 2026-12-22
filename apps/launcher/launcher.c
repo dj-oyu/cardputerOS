@@ -8,6 +8,7 @@
  * minute (just the seconds once a second when Settings > Date & time > Show
  * seconds is on), the status line when its text changes (polled every 5 s).
  * Clock updates are timed to the wall-clock second, not to the poll.      */
+#include <cz/appmod.h>
 #include <cz/kernel.h>
 #include <cz/ui.h>
 #ifdef CZ_NODE
@@ -24,7 +25,7 @@
 #include "appkit.h"
 #include "assets.h"
 
-#define MAX_APPS   32
+#define MAX_APPS   48          /* built-in + user apps */
 #define SLOT_W     64
 #define TILE       44
 #define TILE_SEL   52
@@ -72,7 +73,7 @@ static void collect_apps(void)
     int n = cz_app_count();
     for (int i = 0; i < n && napps < MAX_APPS; i++) {
         const cz_app_t *a = cz_app_get(i);
-        if (!a || (a->flags & CZ_APP_F_HIDDEN) || !a->main)
+        if (!a || (a->flags & CZ_APP_F_HIDDEN))
             continue;
         /* insertion sort by order, then title */
         int j = napps++;
@@ -533,6 +534,10 @@ static void launcher_main(void *arg)
     memset(st.clock, 0, sizeof st.clock);
     st.bat_pct = -2;
     draw_all();
+    if (cz_appmod_rescan() > 0) {      /* the card may have changed; after drawing: it takes a few ms */
+        collect_apps();
+        draw_all();
+    }
     st.next_status_ms = cz_time_ms() + STATUS_POLL_MS;
     for (;;) {
         cz_ui_event_t ev;
@@ -540,6 +545,7 @@ static void launcher_main(void *arg)
         if (type == CZ_UI_EV_QUIT || cz_ui_should_quit())
             return;
         if (type == CZ_UI_EV_REDRAW) {
+            collect_apps();            /* `app install` / `app remove` */
             draw_all();
             continue;
         }

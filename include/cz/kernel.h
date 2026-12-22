@@ -231,6 +231,7 @@ void cz_timer_stop(cz_timer_t *t);
 #define CZ_IRQ_SYSTIMER1   1
 #define CZ_IRQ_SYSTIMER3   3
 #define CZ_IRQ_USB         9
+#define CZ_IRQ_V3D         10           /* VideoCore IV 3D (FLDONE/FRDONE)  */
 #define CZ_IRQ_DMA(n)      (16 + (n))   /* DMA ch 0-10 own IRQs 16-26; ch 11-14 share IRQ 27; 28 = all channels */
 #define CZ_IRQ_AUX         29           /* mini UART / aux SPI */
 #define CZ_IRQ_I2C         53
@@ -259,7 +260,6 @@ bool cz_in_irq(void);
 typedef struct {
     u64 uptime_us;
     u64 idle_us;           /* total time in WFI (same as cz_idle_time_us)   */
-    u64 max_ready_us[4];  /* longest completed wait per effective priority */
     u64 ctx_switches;      /* thread switches since boot                     */
     u64 irqs;              /* interrupts dispatched since boot               */
     u64 timer_irqs;        /* scheduler timer (CNTV) interrupts = wakeups    */
@@ -269,6 +269,7 @@ typedef struct {
     u32 console_rx_overruns, console_tx_dropped;
 } cz_sched_stats_t;
 void cz_sched_stats(cz_sched_stats_t *st);
+void cz_sched_ready_max(u64 out[4]); /* longest completed wait per effective priority, us */
 int  cz_cpu_load(void);              /* busy permille over the last ~1 s     */
 u64  cz_ctx_switches(void);
 /* Software timer callbacks that fired most often (for `wakeups`).

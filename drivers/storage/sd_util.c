@@ -160,7 +160,29 @@ void sd_dma_disable(void)
 
 static bool dma_idle(void *arg) { (void)arg; return !cz_dma_active(dma_ch); }
 
+/* One DMA channel, one control-block chain and one bounce buffer serve both
+ * hosts (SDHOST for the card, SDHCI for the WiFi chip's SDIO).  A transfer
+ * sleeps while it waits, so another thread could start its own on the same
+ * channel and overwrite the chain under it: the lock keeps them apart.  (A
+ * WiFi bring-up retry during a card read left the card's read waiting for
+ * ever and the shell with it.) */
+static cz_mutex_t dma_lock = CZ_MUTEX_INIT(dma_lock);
+
+static int sd_dma_xfer_locked(int dreq, u32 fifo_bus, void *buf, size_t len, bool read,
+                              u32 timeout_us);
+
 int sd_dma_xfer(int dreq, u32 fifo_bus, void *buf, size_t len, bool read, u32 timeout_us)
+{
+    if (dma_state <= 0 || len == 0 || (len & 3) || len > BOUNCE_BYTES)
+        return -CZ_ENOSYS;
+    cz_mutex_lock(&dma_lock);
+    const int r = sd_dma_xfer_locked(dreq, fifo_bus, buf, len, read, timeout_us);
+    cz_mutex_unlock(&dma_lock);
+    return r;
+}
+
+static int sd_dma_xfer_locked(int dreq, u32 fifo_bus, void *buf, size_t len, bool read,
+                              u32 timeout_us)
 {
     if (dma_state <= 0 || len == 0 || (len & 3) || len > BOUNCE_BYTES)
         return -CZ_ENOSYS;

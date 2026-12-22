@@ -45,6 +45,10 @@ void cz_mem_layout(cz_mem_layout_t *out);
 /* DMA-safe memory from the non-cacheable pool at CZ_DMA_BASE.
  * Returned pointers are physical == virtual; use CZ_PHYS_TO_BUS() for DMA
  * engines.  align must be a power of two (>= 32 recommended for DMA CBs). */
+/* VideoCore bus address for DMA-pool pointers (L2-uncached 0xC0000000
+ * alias).  All V3D/VCHIQ-visible buffers must go through this. */
+#define CZ_DMA_BUS(p)       CZ_PHYS_TO_BUS(p)
+
 void *cz_dma_alloc(size_t size, size_t align);
 void  cz_dma_free(void *p);
 
@@ -52,3 +56,5 @@ void  cz_dma_free(void *p);
 void cz_dcache_clean(const void *addr, size_t len);       /* write back      */
 void cz_dcache_invalidate(void *addr, size_t len);        /* discard         */
 void cz_dcache_clean_invalidate(const void *addr, size_t len);
+/* After writing code to memory, before running it (on any core). */
+void cz_icache_sync(const void *addr, size_t len);

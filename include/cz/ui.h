@@ -16,6 +16,7 @@
 #define CZ_UI_APP_Y       CZ_UI_STATUSBAR_H
 #define CZ_UI_APP_H       (CZ_LCD_HEIGHT - CZ_UI_STATUSBAR_H)
 
+/* Built-in apps and the user apps found on the card, in that order. */
 /* ---- app registry --------------------------------------------------------- */
 typedef struct cz_app {
     const char *id;            /* "music" */
@@ -29,6 +30,7 @@ typedef struct cz_app {
 } cz_app_t;
 #define CZ_APP_F_HIDDEN     1   /* not shown in launcher (e.g. the launcher itself) */
 #define CZ_APP_F_FULLSCREEN 2   /* hide status bar */
+#define CZ_APP_F_EXTERNAL   32  /* a user app from the SD card (include/cz/appmod.h); .main is NULL */
 #define CZ_APP(ident, ...)                                                      \
     static const cz_app_t __cz_app_##ident                                      \
         __attribute__((used, section(".cz_app." #ident))) = { .id = #ident, __VA_ARGS__ }

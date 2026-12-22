@@ -15,7 +15,8 @@ linking and booting.  So this driver:
   * links all archives with --whole-archive (so initcall/app/shell-command
     sections are kept and strong symbols override the weak stubs in
     kernel/stubs).  A module that fails keeps its previous archive (if any)
-    and the failure is reported; --strict turns failures into an error.
+    and the failure is reported; --strict stops there instead (no link, and
+    the old kernel8.img is removed) and exits 1.
 
 module.json (all keys optional):
   {
@@ -39,6 +40,10 @@ rebuilt needlessly) and prints, as the LAST line of stdout, a JSON object
 {"sources": [extra source files, absolute or repo relative],
  "include": [extra -I directories]}.  A non-zero exit fails the module.
 lib/python uses it for MicroPython's generated headers (tools/mpy_genhdr.py).
+
+After the kernel, the user apps (userapps/*/app.json) are built into
+build/<variant>/apps/*.app (tools/buildapp.py).  They are not part of the kernel.
+A build with --skip leaves them out: such a kernel lacks API they need.
 
 Usage:
   python3 tools/build.py                 # build default variant (build/default)
@@ -65,6 +70,7 @@ CROSS = os.environ.get("CROSS", "aarch64-elf-")
 CC = CROSS + "gcc"
 CXX = os.environ.get("CXX", CROSS + "g++")
 AR = CROSS + "ar"
+LD = CROSS + "ld"
 OBJCOPY = CROSS + "objcopy"
 SIZE = CROSS + "size"
 NM = CROSS + "nm"
@@ -270,6 +276,7 @@ def main():
     ap.add_argument("--skip", default="", help="comma separated module dirs to leave out of the link")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--no-apps", action="store_true", help="do not build userapps/ (tools/buildapp.py)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
     args = ap.parse_args()
@@ -398,9 +405,28 @@ def main():
         print(f"\n==== MODULE FAILED: {m.rel} ====")
         for e in m.errors:
             sys.stdout.write(e if e.endswith("\n") else e + "\n")
+    if failed_mods and args.strict:
+        # Stop here: no link, and no kernel8.img left over from an earlier
+        # build that a later `czterm update` or mkimage could pick up.
+        for f in ("kernel8.elf", "kernel8.img"):
+            p = os.path.join(bdir, f)
+            if os.path.exists(p):
+                os.remove(p)
+        print("\nFAILED MODULES: " + ", ".join(m.rel for m in failed_mods)
+              + "\nBUILD FAILED (--strict: not linked, kernel8.img removed)")
+        return 1
     if failed_mods:
         print("\nFAILED MODULES: " + ", ".join(m.rel for m in failed_mods)
               + "  (previous archives, if any, were linked instead)")
+
+    # the symbols user apps on the SD card may use (tools/appsdk.py)
+    import appsdk
+    import buildapp
+    try:
+        linked_objs = [appsdk.kernel_exports(bdir, incs + extra_d, linked)]
+    except appsdk.AppError as e:
+        print(f"APP EXPORTS FAILED: {e}")
+        return 2
 
     # link
     elf = os.path.join(bdir, "kernel8.elf")
@@ -412,7 +438,7 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
-    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf, "-Wl,--whole-archive"] + linked + \
+    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ["-Wl,--whole-archive"] + linked + \
           ["-Wl,--no-whole-archive", libgcc()]
     r = sh(cmd)
     if r.returncode != 0:
@@ -435,8 +461,12 @@ def main():
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
-    if failed_mods and args.strict:
-        return 1
+    if skip and not args.no_apps:
+        # a kernel without some modules (the isolated test builds) lacks API the apps need
+        print("user apps not built (--skip leaves modules out of the kernel)")
+    elif not args.no_apps and buildapp.build_all(appsdk.user_apps(), bdir, args.jobs):
+        print("USER APPS FAILED (the kernel itself is built)")
+        return 1 if args.strict else 0
     return 0
 
 

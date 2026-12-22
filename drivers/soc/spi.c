@@ -466,6 +466,42 @@ int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len,
     return job_result;
 }
 
+/* ---- lending the bus to a DMA chain ---------------------------------------- */
+static u32 lease_cs_base;
+
+int cz_spi_lease(const cz_spi_cfg_t *cfg, u32 cmd_hz, cz_spi_lease_t *out)
+{
+    int r = check_cfg(cfg);
+    if (r)
+        return r;
+    if (!out || cz_in_irq())
+        return -CZ_EINVAL;
+    spi_ensure_init();
+    if ((r = bus_acquire(2000)) < 0)
+        return r;
+    const u32 core = cz_soc_core_clock();
+    out->cdiv_data = soc_spi_cdiv(core, cfg->hz, NULL);
+    out->cdiv_cmd = soc_spi_cdiv(core, cmd_hz ? cmd_hz : cfg->hz, NULL);
+    out->cs_base = lease_cs_base = mode_bits(cfg) | CS_CS(NATIVE_NO_PIN);
+    s.cs_pin = cfg->cs == 0 ? SOC_GPIO_SPI_CE0 : cfg->cs == 1 ? SOC_GPIO_SPI_CE1 : SOC_GPIO_SPI_CS2;
+    s.pin_was_alt = cfg->cs < 2;
+    soc_wr(SPI_CLK, out->cdiv_data);
+    soc_wr(SPI_CS, lease_cs_base | CS_CLEAR_RX | CS_CLEAR_TX);
+    cz_irqflags_t f = cz_irq_save();
+    cs_assert();
+    cz_irq_restore(f);
+    return 0;
+}
+
+void cz_spi_lease_end(void)
+{
+    soc_wr(SPI_CS, lease_cs_base | CS_CLEAR_RX | CS_CLEAR_TX);
+    cz_irqflags_t f = cz_irq_save();
+    cs_release();
+    cz_irq_restore(f);
+    bus_release();
+}
+
 int cz_spi_last_dma_result(void)
 {
     /* inside a done() callback: that job's result (the queue may already

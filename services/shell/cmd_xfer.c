@@ -126,3 +126,83 @@ static int cmd_recv(cz_tty_t *t, int argc, char **argv)
     return 0;
 }
 CZ_SHELL_CMD(recv, "recv PATH SIZE [SHA256] - receive a file over this terminal (tools/czterm.py put)", cmd_recv);
+
+/* send: binary download over the shell's tty, the reverse of recv.
+ *
+ *   send PATH
+ * prints "send: BEGIN SIZE", the file as base64 lines of 76 characters, then
+ * "send: OK <sha256> SIZE" (or "send: FAILED <reason>").  base64 is a third
+ * of hexdump -C's size, and the SHA-256 lets the receiver check it.
+ * tools/czterm.py `get` and `shot` speak this.                             */
+#define SEND_RAW 2052                 /* 36 lines of 57 bytes -> 76 chars   */
+
+static int cmd_send(cz_tty_t *t, int argc, char **argv)
+{
+    if (argc != 2) {
+        cz_tty_puts(t, "usage: send PATH\n");
+        return 2;
+    }
+    char path[SH_PATH_MAX];
+    if (cz_shell_path(t, argv[1], path, sizeof(path)) < 0) {
+        cz_tty_puts(t, "send: FAILED path too long\n");
+        return 1;
+    }
+    cz_file_t *f;
+    int r = cz_open(path, CZ_O_RDONLY, &f);
+    if (r) {
+        cz_tty_printf(t, "send: FAILED cannot open %s (%d)\n", path, r);
+        return 1;
+    }
+    u8 *raw = cz_malloc(SEND_RAW);
+    char *txt = cz_malloc(SEND_RAW / 57 * 78 + 8);
+    if (!raw || !txt) {
+        cz_free(raw);
+        cz_free(txt);
+        cz_close(f);
+        cz_tty_puts(t, "send: FAILED out of memory\n");
+        return 1;
+    }
+    long long size = cz_seek(f, 0, CZ_SEEK_END);
+    cz_seek(f, 0, CZ_SEEK_SET);
+    cz_tty_printf(t, "send: BEGIN %lld\n", size);
+    cz_sha256_ctx h;
+    cz_sha256_init(&h);
+    unsigned long long total = 0;
+    const char *err = NULL;
+    for (;;) {
+        ssize_t n = cz_read(f, raw, SEND_RAW);
+        if (n < 0) {
+            err = "read error";
+            break;
+        }
+        if (n == 0)
+            break;
+        cz_sha256_update(&h, raw, (size_t)n);
+        total += (unsigned long long)n;
+        size_t o = 0;
+        for (ssize_t i = 0; i < n; i += 57) {
+            size_t k = (size_t)(n - i) < 57 ? (size_t)(n - i) : 57;
+            o += cz_base64_encode(txt + o, 80, raw + i, k);
+            txt[o++] = '\n';
+        }
+        cz_tty_write(t, txt, o);
+        if (cz_shell_interrupted(t)) {
+            err = "interrupted";
+            break;
+        }
+    }
+    cz_free(raw);
+    cz_free(txt);
+    cz_close(f);
+    if (err) {
+        cz_tty_printf(t, "send: FAILED %s after %llu bytes\n", err, total);
+        return 1;
+    }
+    u8 dig[32];
+    cz_sha256_final(&h, dig);
+    char hex[65];
+    hex32(dig, hex);
+    cz_tty_printf(t, "send: OK %s %llu\n", hex, total);
+    return 0;
+}
+CZ_SHELL_CMD(send, "send PATH - send a file over this terminal as base64 (tools/czterm.py get/shot)", cmd_send);

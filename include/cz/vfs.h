@@ -34,8 +34,8 @@ int cz_stage_finish(cz_stage_t *s, bool publish, const volatile bool *cancel);
 typedef struct {
     u64  size;
     bool is_dir;
-    i64  mtime;        /* unix seconds, 0 unknown */
     u32  change_tag;   /* fstat hint alongside size/mtime, may repeat or be zero */
+    i64  mtime;        /* unix seconds, 0 unknown */
 } cz_stat_t;
 
 typedef struct {

@@ -15,6 +15,7 @@ Files on this card
   firmware/brcm/          WiFi (CYW43436) and Bluetooth firmware, firmware/licenses/
   system/settings.ini     settings (brightness, sleep timers, volume, WiFi, SSH ...)
   system/ssh/             SSH host key (created on first boot) and authorized_keys
+  apps/                   apps that are not part of the OS (*.app): add or delete
   music/                  put .mp3 / .flac / .wav files here (sample tracks are CC0)
 
 First steps
@@ -47,5 +48,6 @@ Linux は使いません。電源を入れると約 2〜3 秒でランチャー�
   * 矢印キー = Fn + F (上) / Z X C (左・下・右)。Enter で起動、Esc で戻る
   * SSH は有効 (ユーザー名は任意 / パスワード cardputer)。必ず設定アプリか
     system/settings.ini の ssh.password を変更してください。
+  * OS に含まれないアプリ (*.app) は apps/ フォルダへ。追加・削除に OS の更新は不要です。
   * 音楽ファイル (.mp3 .flac .wav) は music/ フォルダへ。
   * 設定は system/settings.ini に保存されます。更新時は kernel8.img だけ差し替えます。

@@ -39,6 +39,7 @@ volume label `CARDPUTER`, 2 KiB clusters at 256 MiB. Mounted by the storage modu
 /system/version.txt       "CardputerOS <ver>", build time, kernel sha256
 /system/ssh/              (empty; authorized_keys when mkimage --authorized-keys is used)
 /music/01-arpeggio.wav 02-chords.flac 03-chiptune.mp3 04-tone440.wav LICENSE.txt
+/apps/<id>.app            user apps from build/<dir>/apps (docs/modules/appmod.md)
 ```
 
 **WiFi firmware choice** (what Raspberry Pi OS does): the CM0 board (`raspberrypi,0-compute-module`)
@@ -55,7 +56,7 @@ trying 43436, then 43436s, then 43430; BT loads `/sd/firmware/brcm/<name>.hcd`. 
 H.264 and the VCHIQ transport need it; see docs/modules/vc.md), `enable_uart=1`
 (mini UART console GPIO14/15; pins core clock), `core_freq=250`/`core_freq_min=250` (fixed APB clock
 for SPI0/BSC1/mini UART dividers), `arm_freq=1000`, `arm_freq_min=600`, `force_turbo=0`,
-`initial_turbo=10`, `disable_splash=1`, `boot_delay=0`, `force_eeprom_read=0`, `ignore_lcd=1`,
+`initial_turbo=0` (the firmware leaving its boot turbo stalled a running USB transfer), `disable_splash=1`, `boot_delay=0`, `force_eeprom_read=0`, `ignore_lcd=1`,
 `camera_auto_detect=0`, `display_auto_detect=0`, HDMI ignored + `enable_tvout=0`, `max_framebuffers=0`,
 `avoid_warnings=1`. `arm_boost` is Pi 4-only and not used. QEMU ignores config.txt.
 

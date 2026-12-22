@@ -831,6 +831,13 @@ int cz_cpu_load(void)
     return (int)r;
 }
 
+void cz_sched_ready_max(u64 out[4])
+{
+    cz_irqflags_t f = cz_irq_save();
+    for (int i = 0; i < NPRIO; i++) out[i] = max_ready_us[i];
+    cz_irq_restore(f);
+}
+
 void cz_sched_stats(cz_sched_stats_t *st)
 {
     memset(st, 0, sizeof(*st));
@@ -838,7 +845,6 @@ void cz_sched_stats(cz_sched_stats_t *st)
     cz_irqflags_t f = cz_irq_save();
     st->uptime_us = cz_time_us();
     st->idle_us = idle_us;
-    for (int i = 0; i < NPRIO; i++) st->max_ready_us[i] = max_ready_us[i];
     st->ctx_switches = ctx_switches;
     st->timer_irqs = timer_irqs;
     st->threads = nthreads;

@@ -232,10 +232,10 @@ static int cmd_cores(cz_tty_t *tty, int argc, char **argv)
 {
     cz_pool_stats_t st;
     cz_pool_stats(&st);
-    cz_sched_stats_t sched;
-    cz_sched_stats(&sched);
+    u64 ready[4];
+    cz_sched_ready_max(ready);
     cz_tty_printf(tty, "ready max us low %lu normal %lu high %lu rt %lu\n",
-                  sched.max_ready_us[0], sched.max_ready_us[1], sched.max_ready_us[2], sched.max_ready_us[3]);
+                  ready[0], ready[1], ready[2], ready[3]);
     u64 up = CZ_MAX(cz_time_us(), 1u);
     cz_tty_printf(tty, "core  state     units     busy ms  busy%%  wakes\n");
     for (int c = 0; c < CZ_POOL_CORES; c++)

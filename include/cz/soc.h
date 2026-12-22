@@ -66,6 +66,16 @@ int cz_spi_transfer(const cz_spi_cfg_t *cfg, const u8 *tx, u8 *rx, size_t len); 
 int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len,
                      void (*done)(void *arg), void *arg);
 bool cz_spi_busy(void);
+/* Lend the whole bus to a DMA chain that programs the SPI registers itself
+ * (drivers/vc/v3d_dma_chain.c): waits for the bus, sets the data clock,
+ * holds the chip select low and gives the register values to use.  Every
+ * other cz_spi_* caller waits until cz_spi_lease_end(). */
+typedef struct {
+    u32 cs_base;              /* SPI CS value: mode bits + a CS field with no pin */
+    u32 cdiv_data, cdiv_cmd;  /* SPI CLK values for cfg->hz and cmd_hz         */
+} cz_spi_lease_t;
+int  cz_spi_lease(const cz_spi_cfg_t *cfg, u32 cmd_hz, cz_spi_lease_t *out);
+void cz_spi_lease_end(void);
 
 /* ======================= DMA controller =================================== */
 typedef struct CZ_ALIGNED(32) {
@@ -176,7 +186,7 @@ int  cz_spi_wait_idle(int timeout_ms);   /* wait until no transfer is in flight 
 /* ---- DMA extras --------------------------------------------------------------- */
 /* Transfer information (TI) bits of a control block */
 #define CZ_DMA_TI_INTEN          (1u << 0)
-#define CZ_DMA_TI_TDMODE         (1u << 1)    /* 2D mode (full channels only) */
+#define CZ_DMA_TI_TDMODE         (1u << 1)    /* 2D mode (full channels only).  txfr_len = YLENGTH << 16 | XLENGTH; YLENGTH n moves n + 1 rows (measured on the BCM2710A1), so pass rows - 1 or the last row runs past the buffer */
 #define CZ_DMA_TI_WAIT_RESP      (1u << 3)
 #define CZ_DMA_TI_DEST_INC       (1u << 4)
 #define CZ_DMA_TI_DEST_WIDTH     (1u << 5)    /* 128-bit (not in QEMU) */

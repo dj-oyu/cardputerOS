@@ -183,6 +183,14 @@ static int copy_cmd(job_t *j, const sh_cmd_t *c)
     return 0;
 }
 
+const cz_shell_job_t *sh_job_spec(const cz_shell_cmd_t *cmd)
+{
+    extern const cz_shell_job_entry_t __shell_job_start[], __shell_job_end[];
+    for (const cz_shell_job_entry_t *e = __shell_job_start; e < __shell_job_end; e++)
+        if (e->cmd == cmd) return e->job;
+    return NULL;
+}
+
 int sh_job_start(cz_tty_t *t, const sh_cmd_t *c)
 {
     const char *name = c->argv[c->nassign];
@@ -211,12 +219,13 @@ int sh_job_start(cz_tty_t *t, const sh_cmd_t *c)
         job_free(j);
         return cz_shell_error(t, "sh", NULL, -CZ_ENOMEM);
     }
+    const cz_shell_job_t *job = sh_job_spec(cmd);
     cz_proc_spec_t spec = {
         .name = c->argc > c->nassign ? name : "sh",
         .main = job_main,
         .arg = j,
         .prio = CZ_PRIO_LOW,
-        .stack_size = cmd && cmd->job ? CZ_MAX(JOB_STACK, cmd->job->stack_size) : JOB_STACK,
+        .stack_size = job ? CZ_MAX(JOB_STACK, job->stack_size) : JOB_STACK,
         .flags = CZ_PROC_F_AUTOREAP,
     };
     j->start_us = cz_time_us();

@@ -27,6 +27,9 @@ SECTIONS
         __shell_cmd_start = .;
         KEEP(*(SORT(.cz_shell_cmd.*)))
         __shell_cmd_end = .;
+        __shell_job_start = .;
+        KEEP(*(.cz_shell_job))
+        __shell_job_end = .;
 
         /* applications: CZ_APP() */
         . = ALIGN(8);
