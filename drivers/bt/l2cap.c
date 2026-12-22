@@ -1,11 +1,12 @@
 /* L2CAP (BR/EDR basic mode): ACL reassembly, signalling channel, connection
  * oriented channels for registered PSMs (AVDTP).  Incoming requests for other
- * PSMs (e.g. SDP) are refused politely; information/echo requests answered. */
+ * PSMs are refused politely; information/echo requests answered.  LE links
+ * have the fixed channels only: ATT (gatt.c), SMP (smp.c), LE signalling.   */
 #include <string.h>
 #include <cz/kernel.h>
 #include "bt_internal.h"
 
-#define MAX_CHANS   8
+#define MAX_CHANS   16
 #define MAX_LINKS   4
 #define RX_MAX      1100
 #define OUR_MTU     1021
@@ -18,13 +19,13 @@ enum {
 
 static bt_l2cap_chan_t chans[MAX_CHANS];
 static struct { bool used; u16 handle; u16 len, need; u8 buf[RX_MAX]; } links[MAX_LINKS];
-static struct { u16 psm; bt_l2cap_accept_t accept; } psms[4];
+static struct { u16 psm; bt_l2cap_accept_t accept; } psms[8];
 static u8 next_ident = 1;
 static u16 next_cid = 0x0040;
 
 void bt_l2cap_register_psm(u16 psm, bt_l2cap_accept_t accept)
 {
-    for (int i = 0; i < 4; i++)
+    for (size_t i = 0; i < CZ_ARRAY_SIZE(psms); i++)
         if (!psms[i].psm || psms[i].psm == psm) {
             psms[i].psm = psm;
             psms[i].accept = accept;
@@ -149,7 +150,7 @@ static void on_signal(u16 handle, u8 code, u8 id, const u8 *d, u16 len)
         u16 psm = bt_le16(d), scid = bt_le16(d + 2);
         u16 result = 0x0002;                 /* PSM not supported */
         c = NULL;
-        for (int i = 0; i < 4; i++) {
+        for (size_t i = 0; i < CZ_ARRAY_SIZE(psms); i++) {
             if (psms[i].psm == psm && psms[i].accept) {
                 c = chan_alloc(handle, psm);
                 if (!c) {
@@ -313,6 +314,34 @@ static void on_signal(u16 handle, u8 code, u8 id, const u8 *d, u16 len)
     }
 }
 
+/* LE signalling: the device asks for other connection parameters (a mouse for
+ * a short interval, a keyboard for latency, which saves its battery). */
+static void on_le_signal(u16 handle, const u8 *p, size_t n)
+{
+    if (n < 4)
+        return;
+    u16 cl = bt_le16(p + 2);
+    u8 b[6] = { SIG_CMD_REJECT, p[1], 2, 0, 0, 0 };
+    if (p[0] == SIG_CMD_REJECT)
+        return;
+    if (p[0] == 0x12 && cl >= 8 && n >= 12) {
+        u16 lo = bt_le16(p + 4), hi = bt_le16(p + 6), lat = bt_le16(p + 8), to = bt_le16(p + 10);
+        bool ok = lo >= 6 && lo <= hi && hi <= 3200 && lat < 500 && to >= 10 && to <= 3200 &&
+                  (u32)to * 4 > (1u + lat) * hi;
+        b[0] = 0x13;
+        b[4] = ok ? 0 : 1;
+        send_pdu(handle, L2CAP_CID_LE_SIG, b, 6);
+        if (ok) {
+            u8 c[14] = { 0 };
+            bt_put16(c, handle);
+            memcpy(c + 2, p + 4, 8);
+            bt_hci_cmd_async(HCI_LE_CONN_UPDATE, c, 14);
+        }
+        return;
+    }
+    send_pdu(handle, L2CAP_CID_LE_SIG, b, 6);
+}
+
 static void on_pdu(u16 handle, const u8 *p, size_t len)
 {
     if (len < 4)
@@ -330,6 +359,15 @@ static void on_pdu(u16 handle, const u8 *p, size_t len)
             on_signal(handle, p[o], p[o + 1], p + o + 4, cl);
             o += 4u + cl;
         }
+        return;
+    }
+    if (cid < 0x0040) {
+        if (cid == L2CAP_CID_ATT)
+            bt_att_rx(handle, p, plen);
+        else if (cid == L2CAP_CID_SMP)
+            bt_smp_rx(handle, p, plen);
+        else if (cid == L2CAP_CID_LE_SIG)
+            on_le_signal(handle, p, plen);
         return;
     }
     bt_l2cap_chan_t *c = chan_by_lcid(handle, cid);
@@ -398,9 +436,18 @@ int bt_l2cap_connect(u16 handle, u16 psm, bt_l2cap_chan_t **out, int timeout_ms)
 int bt_l2cap_open(u16 handle, u16 psm, void (*recv)(bt_l2cap_chan_t *, const u8 *, size_t),
                   void (*closed)(bt_l2cap_chan_t *), bt_l2cap_chan_t **out, int timeout_ms)
 {
+    return bt_l2cap_open_priv(handle, psm, recv, closed, NULL, out, timeout_ms);
+}
+
+int bt_l2cap_open_priv(u16 handle, u16 psm, void (*recv)(bt_l2cap_chan_t *, const u8 *, size_t),
+                       void (*closed)(bt_l2cap_chan_t *), void *priv, bt_l2cap_chan_t **out, int timeout_ms)
+{
     bt_l2cap_chan_t *c = chan_alloc(handle, psm);
     if (!c)
         return -CZ_ENOMEM;
+    if (priv)
+        *out = c;
+    c->priv = priv;
     c->recv = recv;
     c->closed = closed;
     c->state = L2CAP_ST_WAIT_CONN;
@@ -410,14 +457,14 @@ int bt_l2cap_open(u16 handle, u16 psm, void (*recv)(bt_l2cap_chan_t *, const u8 
     bt_put16(d + 2, c->lcid);
     int r = sig_send(handle, SIG_CONN_REQ, c->ident, d, 4);
     if (r < 0) {
-        c->used = false;
+        chan_close(c);
         return r;
     }
     r = BT_WAIT(!c->used || c->state == L2CAP_ST_OPEN, timeout_ms);
     if (!c->used)
         return c->result == 0x0002 ? -CZ_ECONNREFUSED : -CZ_EIO;
     if (r < 0) {
-        c->used = false;
+        chan_close(c);
         return r;
     }
     *out = c;

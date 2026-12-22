@@ -12,4 +12,5 @@ void host_stall(u32 ms);          /* the radio sends nothing for this long: no c
 void host_settings_clear(void);
 extern int host_media_key, host_volume;   /* last bt_os_media / bt_os_volume, 0 / -1 none */
 extern bt_media_status_t host_media;
+int  host_run_hid_thread(void);           /* the same for "bt-hid" */
 int  host_run_thread(void);               /* run the thread bt_os_thread was asked for; 0 none */

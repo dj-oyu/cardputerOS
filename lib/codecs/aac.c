@@ -147,7 +147,7 @@ static void fft(cpx_t *z, int n, const cpx_t *tw)
  *   u[2j] = Re c[j], u[M-1-2j] = -Im c[j],
  *   c[j]  = e^(-i pi (j+1/8)/M) FFT_{M/2}( (X[2p] + i X[M-1-2p]) e^(-i pi (p+1/8)/M) )[j]
  * and y[n] = u[n + M/2] (n < M/2), -u[3M/2 - 1 - n] (n < 3M/2), -u[n - 3M/2]. */
-static void imdct(const float *X, float *y, int M, cpx_t *z, float *u)
+static void dct4(const float *X, float *u, int M, float scale, cpx_t *z)
 {
     int L = M / 2;
     const cpx_t *pre = M == 1024 ? T.pre_long : T.pre_short;
@@ -158,13 +158,21 @@ static void imdct(const float *X, float *y, int M, cpx_t *z, float *u)
         z[p].im = a * pre[p].im + b * pre[p].re;
     }
     fft(z, L, tw);
-    float scale = 2.0f / (2 * M);
     for (int j = 0; j < L; j++) {
         float re = z[j].re * pre[j].re - z[j].im * pre[j].im;
         float im = z[j].re * pre[j].im + z[j].im * pre[j].re;
         u[2 * j] = re * scale;
         u[M - 1 - 2 * j] = -im * scale;
     }
+}
+
+void czc_aac_dct4_init(void) { tables_init(); }
+const float *czc_aac_sine(int M) { return M == 1024 ? T.sine_long : T.sine_short; }
+void czc_aac_dct4(const float *X, float *u, int M, float scale, float *tmp) { dct4(X, u, M, scale, (cpx_t *)tmp); }
+
+static void imdct(const float *X, float *y, int M, cpx_t *z, float *u)
+{
+    dct4(X, u, M, 2.0f / (2 * M), z);
     int h = M / 2;
     for (int n = 0; n < h; n++)
         y[n] = u[n + h];

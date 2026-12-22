@@ -12,7 +12,7 @@ and checked against a known size + SHA-256.
   brcm/      CYW43436 / CYW43436s / CYW43430 / CYW43439 WiFi NVRAM + firmware + CLM blobs
              (RPi-Distro/firmware-nonfree; the CYW43439 firmware + CLM from Infineon's
              WiFi Host Driver, see the manifest) and Bluetooth patch RAM files
-             BCM43430A1/BCM43430B0/BCM4343A2 .hcd (RPi-Distro/bluez-firmware)
+             BCM43430A1/BCM43430B0/BCM4343A2 .hcd (RPi-Distro/bluez-firmware), BCM4343A2-0071.hcd (Murata)
   bosch/     BMI270 IMU configuration ("feature engine" image, 8 KiB): extracted from
              the bmi270_config_file[] array of Bosch's BMI270_SensorAPI bmi270.c
              (BSD-3-Clause).  The C source is read as data by our own parser, never
@@ -59,6 +59,7 @@ BLUEZ = "924fde7d1f0613d796e4512ac44ac33e4b91c4e3"         # RPi-Distro/bluez-fi
 LINUX_FW = "8ac1360fee2a2144c9ece5a629fc868562ac5985"      # kernel-firmware/linux-firmware (licence texts)
 WHD = "f0d7589d565f95e6c0576797463a492fb260e265"           # Infineon/wifi-host-driver release-v4.3.1
 WIFI_RES = "224e5704ff6e9f69b6672d17577d390dd5b642cd"      # Infineon/wifi-resources latest-v1.X
+MURATA = "b7224044a019cf022027dc0903058cf2551d80ec"        # murata-wireless/cyw-bt-patch master
 BMI270 = "41129fcfe39c583ee5462d79195741945d51c1fe"        # boschsensortec/BMI270_SensorAPI v2.86.1
 DEJAVU = "version_2_37"                                    # dejavu-fonts/dejavu-fonts release 2.37
 CACERT = "2026-12-03"                                      # curl.se/ca: Mozilla CA list of that date
@@ -72,6 +73,7 @@ U_WHD = f"https://raw.githubusercontent.com/Infineon/wifi-host-driver/{WHD}/WHD/
 U_WRES = f"https://raw.githubusercontent.com/Infineon/wifi-resources/{WIFI_RES}/"
 U_BMI = f"https://raw.githubusercontent.com/boschsensortec/BMI270_SensorAPI/{BMI270}/"
 U_DJV = f"https://github.com/dejavu-fonts/dejavu-fonts/releases/download/{DEJAVU}/"
+U_MUR = f"https://raw.githubusercontent.com/murata-wireless/cyw-bt-patch/{MURATA}/"
 U_CA = "https://curl.se/ca/"
 U_SPDX = f"https://raw.githubusercontent.com/spdx/license-list-data/{SPDX}/text/"
 
@@ -131,6 +133,9 @@ MANIFEST = [
      "338c2c6631131f516bfc7e64ef0872bd0402e1f98ef9d0c900eef0c814d90a25", "synaptics"),
     ("bt", "brcm/BCM4343A2.hcd", U_BZ + "broadcom/BCM4343A2.hcd", 6746,
      "5f7fb0a863f9ee8874e4ad37ccc69abbc751fdc0257cb3fdd0ba0e89378ff76a", "synaptics"),
+    # CYW43439, build 0071: with the file above any SCO connection (headphones' microphone) hangs the chip
+    ("bt", "brcm/BCM4343A2-0071.hcd", U_MUR + "CYW4343A2_001.003.016.0071.0017.1YN.hcd", 6979,
+     "429fb4766443c96e1ab96ac7eb65c2566349a3ee28d3af118645ed935e0b61c3", "cypress"),
     # ---- licence texts --------------------------------------------------------------
     ("licenses", "licenses/LICENCE.broadcom", U_RPI + "LICENCE.broadcom", 1594,
      "c7283ff51f863d93a275c66e3b4cb08021a5dd4d8c1e7acc47d872fbe52d3d6b", "broadcom"),
@@ -138,6 +143,8 @@ MANIFEST = [
      "b7b095f324ca8aa8d4edc758165959d8385dddb58aa8a5798d9cf12cc1ef9132", "synaptics"),
     ("licenses", "licenses/LICENCE.cypress", U_LF + "LICENCE.cypress", 8914,
      "ae0db6cc4db33941148df0f67de53e76a77b1b5a46b3165edb7040aa2750015f", "cypress"),
+    ("licenses", "licenses/LICENCE.cypress-murata", U_MUR + "LICENCE.cypress", 8997,
+     "3a892759b73e8b459f1a750954b316118b0061fd9d1868d11fa258c104ee7e0c", "cypress"),
     ("licenses", "licenses/LICENCE.broadcom-bcm43xx", U_LF + "LICENCE.broadcom-bcm43xx", 4178,
      "b16056fc91b82a0e3e8de8f86c2dac98201aa9dc3cbd33e8d38f1b087fcec30d", "broadcom-bcm43xx"),
     # ---- Bosch BMI270 IMU configuration (source of bosch/bmi270-config.bin, see DERIVED) ----
@@ -164,8 +171,8 @@ LICENSE_NOTES = {
                 "allowed, only for use with Raspberry Pi devices (the CM0 is one).",
     "synaptics": "CYW43436/43436s WiFi firmware + BCM43430B0/BCM4343A2 Bluetooth patches: Synaptics "
                  "end-user licence (licenses/LICENSE.synaptics), as shipped by Raspberry Pi OS.",
-    "cypress": "CYW43430 WiFi firmware/CLM + BCM43430A1 Bluetooth patch: Cypress (Infineon) binary "
-               "licence (licenses/LICENCE.cypress).",
+    "cypress": "CYW43430 WiFi firmware/CLM + BCM43430A1 and BCM4343A2-0071 Bluetooth patches: Cypress "
+               "(Infineon) binary licence (licenses/LICENCE.cypress, LICENCE.cypress-murata).",
     "gpl2-nvram": "brcmfmac43430-sdio.txt NVRAM: GPL-2.0 (Linaro / Raspberry Pi), see debian/copyright of "
                   "RPi-Distro/firmware-nonfree.",
     "infineon-pbl": "CYW43439 WiFi firmware + CLM blob (Infineon WiFi Host Driver / wifi-resources): "

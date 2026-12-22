@@ -223,11 +223,23 @@ def icon_level():
     return down(img, ICON, ICON)
 
 
+def icon_recorder():
+    """Studio microphone: capsule in its cradle on a stand."""
+    img, d = canvas(ICON, ICON)
+    d.arc((S(6.5), S(6), S(25.5), S(25)), 0, 180, fill=255, width=int(S(2.6)))
+    d.rectangle((S(10), S(2), S(22), S(15.5)), fill=0)
+    rrect(d, 11, 2, 21, 20.5, 5)
+    line(d, [(16, 24), (16, 29)], 2.6)
+    line(d, [(10.5, 29), (21.5, 29)], 2.6)
+    return down(img, ICON, ICON)
+
+
 ICONS = [
     ("settings", icon_settings), ("files", icon_files), ("about", icon_about), ("system", icon_system),
     ("music", icon_music), ("terminal", icon_terminal), ("ssh", icon_ssh), ("wifi", icon_wifi),
     ("bluetooth", icon_bluetooth), ("clock", icon_clock), ("game", icon_game), ("globe", icon_globe),
     ("python", icon_python), ("camera", icon_camera), ("level", icon_level),
+    ("recorder", icon_recorder),
 ]
 
 # ---------------------------------------------------------------- digits ----

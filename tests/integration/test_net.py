@@ -229,6 +229,123 @@ def bt_scan(ctx):
     return f"{len(set(devs))} devices"
 
 
+@test("hid", "bt", slow=True)
+def bt_keyboard(ctx):
+    """A Bluetooth keyboard and an LE keyboard: scan, pair, type a command into the Terminal app; both connect
+    again by themselves after a lost link and after Bluetooth was off."""
+    ctx.require_symbols("cz_bt_is_input_active", what="Bluetooth keyboards")
+    _need_net(ctx)
+    g = _net_session(ctx, "bt-keyboard", link_up=False)
+
+    def dev(cmd):
+        check(g.emu.helper_control(f"btdev {cmd}"), f"simulator: {cmd}")
+
+    def type_(name, text):
+        for c in text:
+            usage = {" ": 0x2C, "\n": 0x28, "/": 0x38}.get(c) or 4 + ord(c) - ord("a")
+            dev(f"report {name} 010000{usage:02x}0000000000")
+            dev(f"report {name} 010000000000000000")
+    try:
+        g.cmd("bt on", timeout=8)
+        g.cmd("bt scan 4", timeout=25, expect=r"found \d+ device")
+        for name, short in (("BT Keyboard", "BT"), ("LE Keyboard", "LE")):
+            m = g.mark()
+            g.cmd(f"bt pair {name}", timeout=20, expect=r"bt pair: \w+")
+            check(g.wait(r"keyboard \+ mouse connected", 5, start=m), f"{name}: not usable: {g.since(m)[-500:]!r}")
+            g.serial("app terminal\n")
+            time.sleep(1.0)
+            f = short.lower()
+            type_(short, f"touch /tmp/{f}a\n")
+            time.sleep(0.5)
+            check(f"{f}a" in g.cmd("ls /tmp"), f"{name}: typing does not arrive")
+            m = g.mark()
+            dev(f"drop {short}")
+            check(g.wait(r"keyboard gone", 3, start=m), f"{name}: still there after the link was lost")
+            time.sleep(0.5)
+            dev(f"connect {short}")
+            check(g.wait(r"keyboard \+ mouse connected", 6, start=m), f"{name}: no reconnect: {g.since(m)[-500:]!r}")
+            type_(short, f"touch /tmp/{f}b\n")
+            time.sleep(0.5)
+            check(f"{f}b" in g.cmd("ls /tmp"), f"{name}: typing does not arrive after a reconnect")
+        g.shot(ctx.artifact("bt-keyboard.png"))
+        g.cmd("bt off", timeout=8)
+        g.cmd("bt on", timeout=8)
+        time.sleep(1.0)
+        for short in ("BT", "LE"):
+            m = g.mark()
+            dev(f"connect {short}")
+            check(g.wait(r"keyboard \+ mouse connected", 6, start=m), f"{short}: no reconnect after off/on")
+        g.serial("app settings\n")
+        time.sleep(0.8)
+        for k in ("DOWN", "DOWN", "ENTER", "DOWN", "DOWN", "DOWN", "ENTER", "i"):
+            g.key(k)
+            time.sleep(0.5)
+        g.shot(ctx.artifact("bt-keyboard-info.png"))
+        g.key("ESC")
+        g.key("ESC")
+        time.sleep(0.4)
+        for k in ("DOWN", "DOWN"):              # reconnect, AAC
+            g.key(k)
+            time.sleep(0.3)
+        g.shot(ctx.artifact("bt-settings.png"))
+        check(g.cmd("bt devices").count("[input]") == 2, "bt devices does not show two input devices")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "BR/EDR and LE: pair, type, reconnect"
+
+
+@test("microphone", "bt", slow=True)
+def bt_microphone(ctx):
+    """The microphone of Bluetooth headphones (hands-free profile): chosen by itself, hears the simulator's 600 Hz
+    twice in a row."""
+    ctx.require_symbols("bt_hfp_init", what="Bluetooth microphones")
+    _need_net(ctx)
+    g = _net_session(ctx, "bt-mic", link_up=False)
+    try:
+        g.cmd("bt on", timeout=8)
+        g.cmd("bt scan 4", timeout=25, expect=r"found \d+ device")
+        check(not re.search(r"bluetooth\s+available", g.cmd("mic status")), "a microphone without headphones")
+        m = g.mark()
+        g.serial("bt audio CZ Headphones\n")
+        check(g.wait(r"audio output -> bluetooth", 15, start=m), f"not connected: {g.since(m)[-400:]!r}")
+        time.sleep(0.5)
+        check(re.search(r"bluetooth\s+available", g.cmd("mic status")), "mic status does not list the headphones")
+        for source in ("bluetooth", ""):
+            out = g.cmd(f"mic level 2 {source}", timeout=12, expect=r"(?s)Hz.*microphone off", quiet_s=1.5)
+            hz = [int(x) for x in re.findall(r"~(\d+) Hz", out)]
+            check("bluetooth" in out and hz and abs(hz[-1] - 600) < 15, f"mic level: {out!r}")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "600 Hz twice"
+
+
+@test("music_codecs", "bt", slow=True)
+def bt_music_codecs(ctx):
+    """Music to Bluetooth headphones as AAC and, with bt.codec=sbc, as SBC: the simulated headphones decode every
+    packet, no underruns."""
+    ctx.require_symbols("cz_aac_enc_frame", what="the AAC encoder")
+    _need_net(ctx)
+    g = _net_session(ctx, "bt-codecs", link_up=False)
+    try:
+        g.cmd("bt on", timeout=8)
+        g.cmd("bt scan 4", timeout=25, expect=r"found \d+ device")
+        for codec, name in (("auto", "AAC"), ("sbc", "SBC")):
+            g.cmd(f"cfg set bt.codec {codec}")
+            m = g.mark()
+            g.serial("bt audio CZ Headphones\n")
+            check(g.wait(rf"audio output -> bluetooth \({name}", 15, start=m), f"not {name}: {g.since(m)[-400:]!r}")
+            g.cmd("beep 440 3000", timeout=8, quiet_s=3.5)
+            check("bad" not in g.since(m), f"{name}: bad packets: {g.since(m)[-400:]!r}")
+            check(f"{name}" in g.cmd("bt status"), f"bt status does not say {name}")
+            g.cmd("bt audio off", timeout=8)
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "AAC, SBC"
+
+
 @test("audio_output", "bt", slow=True)
 def bt_audio_output(ctx):
     """Settings > Sound > Output finds, pairs and connects Bluetooth headphones from Bluetooth off, lists them
@@ -259,7 +376,7 @@ def bt_audio_output(ctx):
         g.shot(ctx.artifact("bt-output-device.png"))
         m = g.mark()
         keys("ENTER")                               # Use as audio output
-        check(g.wait(r"audio output -> bluetooth", 12, start=m), f"not connected: {g.log[m:][-400:]!r}")
+        check(g.wait(r"audio output -> bluetooth \(AAC", 12, start=m), f"not connected: {g.log[m:][-400:]!r}")
         time.sleep(3)
         g.shot(ctx.artifact("bt-output-connected.png"))
         keys("ENTER")

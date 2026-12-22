@@ -44,6 +44,7 @@
                                         Cardputer Zero Lite has neither: the
                                         host leaves both bits clear.            */
 #define CZPV_F_CAMERA    (1u << 11)
+#define CZPV_F_MIC       (1u << 13)  /* the host feeds czpv_audio's microphone      */
 #define CZPV_F_HDMI      (1u << 12)  /* the host shows QEMU's bcm2835 frame
                                         buffer as an HDMI screen; hdmi_hpd
                                         says whether a sink is plugged in   */
@@ -78,6 +79,9 @@
 #define CZPV_OFF_CAM_BUF  0x300000u   /* camera frames: CZPV_CAM_BUFS x CZPV_CAM_BUF_BYTES */
 #define CZPV_CAM_BUFS     3u
 #define CZPV_CAM_BUF_BYTES 0x50000u   /* 320 KiB >= 640 x 480 RAW8            */
+
+#define CZPV_OFF_MIC_RING 0x3F0000u   /* host -> guest S16LE mono microphone ring */
+#define CZPV_MIC_RING_BYTES 0x10000u
 
 struct czpv_header {
     uint32_t magic;            /* host: CZPV_MAGIC */
@@ -157,6 +161,11 @@ struct czpv_audio {
     uint32_t volume;       /* guest: 0..100 (host applies it) */
     uint32_t underruns;    /* host */
     uint32_t headphones;   /* host: 1 = headphones plugged */
+    /* microphone (with CZPV_F_MIC): S16LE mono at CZPV_OFF_MIC_RING */
+    uint32_t mic_source;   /* guest: 0 off, 1 built in, 2 headset */
+    uint32_t mic_rate;     /* guest */
+    uint32_t mic_write;    /* host: free-running byte counter */
+    uint32_t mic_read;     /* guest: free-running byte counter */
 };
 
 /* ---- net: Ethernet frames (behind the virtual WiFi link) ---------------- */

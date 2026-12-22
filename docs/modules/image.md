@@ -47,7 +47,7 @@ external LPO, no CLM blob). The wifi driver loads from `/sd/firmware/brcm` (sett
 trying 43436, then 43436s, then 43430; BT loads `/sd/firmware/brcm/<name>.hcd`. Chips that report 43430 rev ≥ 2 (= 43436, "43430b0") use
 `brcmfmac43436-sdio.bin` + `.txt` + `.clm_blob`. 43430A1 (rev 1 on Pi 3B/Zero W) uses
 `brcmfmac43430-sdio.*`. BT: pick the `.hcd` matching the controller name from HCI Read Local Name
-(`BCM43430A1`, `BCM43430B0`, `BCM4343A2`).
+(`BCM43430A1`, `BCM43430B0`, `BCM4343A2`, `BCM4343A2-0071`).
 
 ## config.txt highlights
 `arm_64bit=1`, `kernel=kernel8.img`, `gpu_mem=16` + `start_cd.elf`/`fixup_cd.dat`, `enable_uart=1`

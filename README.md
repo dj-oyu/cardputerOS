@@ -40,13 +40,14 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 |---|---|---|
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
 | Crash recovery | After a kernel panic the watchdog restarts the device by itself (after 10 s; `kernel.panic_reboot_s`), and the next boot logs what happened (`panic`). After three panics in a row, each within two minutes of booting, it stays on the panic screen | ✅ |
-| Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, Camera, Level, System | ✅ |
+| Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, Camera, Level, Recorder, System | ✅ |
 | Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the same API as the built-in apps. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`). The apps of a release install from Settings > Software update or with `pkg` | ✅ the example app; an SDK project with `make run` over SSH; `pkg` from a test index (USB console path not checked yet) |
 | Music | MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC (M4A). `.m3u` playlists, cover art (embedded or `cover.jpg` in the folder), shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV, MP3, Opus and AAC with cover art, no dropouts (1–4 % of the CPU at 600 MHz) |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on. Answers as `cardputer.local` (mDNS) | ✅ |
 | HTTPS | TLS 1.2 (BearSSL) with certificate checks against the Mozilla root list on the card: `wget`, `curl`, `tls` | ✅ about 700 KiB/s over WiFi |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
-| Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones, which reconnect by themselves; their buttons and volume (AVRCP) | ✅ scan, pairing, A2DP, reconnecting, buttons, volume link |
+| Bluetooth | Power on/off, scan, pairing (classic and LE), AAC or SBC audio to A2DP headphones, which reconnect by themselves; their buttons, volume (AVRCP) and microphone; keyboards and mice (US layout) | ✅ scan, pairing, A2DP (SBC, AAC), reconnecting, buttons, volume link; the microphone; LE, keyboards and mice: only in the emulator so far |
+| Recorder | Records the built-in, a wired headset's or Bluetooth headphones' microphone as WAV. `mic` command | ✅ built-in microphone, the app (a wired headset's gave no sound with the one tried) |
 | SSH | SSH server (ed25519 public key and password login) with SFTP and scp, and SSH client (app and `ssh` command) | ✅ server, SFTP and scp |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
 | Shell | Over 80 commands (`ls cat cp grep sort play wifi bt ping top dmesg set/get ...`) with pipes, `<` / `>` and wildcards. The same shell over serial, in the Terminal app (Japanese text included), over SSH and over USB | ✅ |

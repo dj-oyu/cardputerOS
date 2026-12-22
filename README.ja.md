@@ -40,13 +40,14 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 |---|---|---|
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
 | 異常からの復帰 | カーネルが panic すると、ウォッチドッグが自動で再起動し（10 秒後。`kernel.panic_reboot_s`）、次の起動で何が起きたかをログに残します（`panic`）。起動から 2 分以内の panic が 3 回続いたら、panic の画面のまま止まります | ✅ |
-| ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、カメラ、水準器、システム情報 | ✅ |
+| ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、カメラ、水準器、録音、システム情報 | ✅ |
 | SD カードのアプリ | `/sd/apps` の ELF アプリがランチャーに並び、起動した時に読み込まれます。内蔵アプリと同じ API を使って C で書きます。SDK（リリースごとに付属、または `make sdk`）があれば `make` でビルドでき、`make run` で本体にコピーして起動します（例：`sdk/examples/hello`）。リリースのアプリは設定 > Software update か `pkg` で入れられます | ✅ 例のアプリ、SDK のプロジェクトを SSH 経由の `make run` で、試験用の一覧から `pkg` で（USB コンソール経由は未確認） |
 | 音楽再生 | MP3 / FLAC / WAV / Ogg Vorbis / Opus / AAC（M4A）。`.m3u` プレイリスト、カバーアート（ファイルに埋め込んだもの、またはフォルダーの `cover.jpg`）、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3・Opus・AAC とカバーアート（音切れなし、600 MHz で CPU の 1〜4%） |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続。`cardputer.local` の名前で見つかります（mDNS） | ✅ |
 | HTTPS | TLS 1.2（BearSSL）。カードにある Mozilla のルート証明書の一覧で証明書を確かめます。`wget`・`curl`・`tls` | ✅ WiFi で約 700 KiB/s |
 | 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
-| Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング、A2DP ヘッドホンへの音声出力と自動の再接続、ヘッドホンのボタンと音量の連動（AVRCP） | ✅ 検索、ペアリング、A2DP、再接続、ボタン、音量の連動 |
+| Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング（クラシックと LE）、A2DP ヘッドホンへの音声出力（AAC・SBC）と自動の再接続、ヘッドホンのボタンと音量の連動（AVRCP）とマイク、キーボードとマウス（US 配列） | ✅ 検索、ペアリング、A2DP（SBC、AAC）、再接続、ボタン、音量の連動、マイク。LE、キーボードとマウスはまだエミュレータのみ |
+| 録音 | 内蔵マイク、有線ヘッドセットのマイク、Bluetooth ヘッドホンのマイクを WAV で録音します。`mic` コマンド | ✅ 内蔵マイクとアプリ（有線ヘッドセットのマイクは、試した 1 つでは音が入らず） |
 | SSH | SSH サーバー（ed25519 公開鍵・パスワード認証、SFTP・scp）と SSH クライアント（アプリ・`ssh` コマンド） | ✅ サーバー、SFTP・scp |
 | Python | Python 3（MicroPython 1.29）の REPL とスクリプト。`/sd` のファイル、`json` `re` `hashlib` `asyncio` など | ✅ |
 | シェル | 80 以上のコマンド（`ls cat cp grep sort play wifi bt ping top dmesg set/get ...`）。パイプ、`<` / `>`、ワイルドカード。シリアル・ターミナルアプリ（日本語も表示）・SSH・USB で共通 | ✅ |

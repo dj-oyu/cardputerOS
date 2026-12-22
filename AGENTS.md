@@ -35,6 +35,8 @@ It runs in two places, and `cz_platform()` tells them apart:
   * the USB drive with Linux, and a cable pulled while it copies;
   * the JIS layout and the lock LEDs of USB keyboards, and monitors other than 1080p;
   * reconnecting Bluetooth headphones after a lost link (emulator only so far);
+  * the microphone of wired headsets (the built-in one, that of Redmi Buds and the Recorder app work);
+  * Bluetooth keyboards and mice, and LE pairing;
   * the compass while tilted, and the camera outdoors or under other lamps;
   * standby current.
 
@@ -45,13 +47,13 @@ It runs in two places, and `cz_platform()` tells them apart:
 | Path | Contents |
 |---|---|
 | `kernel/` | boot, MMU, vectors, scheduler, IRQ, time, heap, HAL dispatch, weak stubs |
-| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `pv` (emulator devices) |
+| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389, microphones), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP, HFP microphone, HID and LE), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
 | `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
-| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps loaded from `/sd/apps`) |
-| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, about (= "System"; also holds `appkit`, the shared app helpers) |
+| `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps loaded from `/sd/apps`) |
+| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
 | `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU and camera |
@@ -162,7 +164,7 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
 * **Screenshots.** `shot` writes the 320x170 LCD at 2× (640x340 PNG). Open it with your
   image-reading tool.
 * **Shell commands.** `serial <command>\n` runs a shell command on the console. `app <id>` brings an
-  app to the front; the ids are `settings files music terminal python ssh usb camera level about`.
+  app to the front; the ids are `settings files music terminal python ssh usb camera level recorder about`.
   Prefer it to walking the launcher.
 * **Keys.**
   * `key NAME[+mods]` sends a translated key.
@@ -174,6 +176,9 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
   `cardputer`) and a BT controller. The guest's SSH port is forwarded to `$SSH_PORT`.
 * **Camera and IMU.** Simulated by default (`imu tilt P R [H]`, `camera light L` in a script).
   `--lite` emulates the Cardputer Zero Lite, which has neither; test both models when you touch them.
+* **Bluetooth devices.** With `--net`, `btdev connect|drop NAME` and `btdev report NAME HEX` drive the simulated keyboards
+  (`BT`, `LE`) and headphones (`CZ`).
+* **Microphone.** czrun feeds a tone, or `--mic FILE`; `--headphones` plugs a headset in.
 * **HDMI.** `--hdmi [WxH]` attaches a monitor (default 1920x1080) and starts the desktop; `hshot FILE`
   saves it (960x540 PNG), `hdmi unplug|plug` toggles hot-plug. Open those screenshots too.
 * **Mouse.** `--mouse [rel|tablet][@PORT]` plugs QEMU's usb-mouse or usb-tablet (default) into the USB

@@ -1,5 +1,5 @@
 /* A2DP source: AVDTP signalling (we initiate as INT, and answer as ACP when the
- * headphones set the stream up themselves), SBC frames in RTP media packets on
+ * headphones set the stream up themselves), SBC or AAC frames in RTP media packets on
  * the AVDTP transport channel, and an audio sink (cz_audio_ops_t) that the
  * audio core routes its output to while the stream is up (cz_audio_set_sink,
  * drivers/audio), so the player, beeps and every other audio user play to the
@@ -15,6 +15,8 @@
 #include <cz/hal.h>
 #include <cz/audio_drv.h>
 #include <cz/audio_util.h>
+#include <cz/aac_enc.h>
+#include <cz/services.h>
 #include "bt_internal.h"
 #include "sbc.h"
 
@@ -24,15 +26,23 @@ enum { AV_DISCOVER = 0x01, AV_GET_CAPS = 0x02, AV_SET_CONFIG = 0x03, AV_GET_CONF
 enum { MSG_CMD = 0, MSG_GEN_REJECT = 1, MSG_ACCEPT = 2, MSG_REJECT = 3 };
 enum { ST_IDLE = 0, ST_CONFIGURED = 1, ST_OPEN = 2, ST_STREAMING = 3 };
 
-#define LOCAL_SEID      1
+#define LOCAL_SEID      1         /* SBC */
+#define LOCAL_SEID_AAC  2
+#define CODEC_SBC       0x00      /* media codec types of A2DP */
+#define CODEC_AAC       0x02
+#define AAC_BITRATE     256000    /* the most we send */
+#define AAC_HEAD        8         /* room for the LATM header and the length */
 #define SIG_TIMEOUT_MS  3000
 #define PACE_AHEAD_MS   120       /* audio queued in the headphones before we sleep */
 #define SUSPEND_IDLE_MS 2000
-#define FRAME_SAMPLES   128       /* 16 blocks x 8 subbands */
+#define SBC_SAMPLES     128       /* 16 blocks x 8 subbands */
 
 /* our SEP capabilities: SBC, 44.1/48 kHz, all channel modes, all block lengths,
  * 8 subbands, both allocations, bitpool 2..53 */
 static const u8 our_caps[] = { 0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x3F, 0xF7, 2, 53 };
+/* the second one: MPEG-2/4 AAC LC, 44.1/48 kHz, 1 or 2 channels, variable rate up to AAC_BITRATE */
+static const u8 our_aac[] = { 0x01, 0x00, 0x07, 0x08, 0x00, 0x02, 0xC0, 0x01, 0x8C,
+                              0x80 | (AAC_BITRATE >> 16), (AAC_BITRATE >> 8) & 0xFF, AAC_BITRATE & 0xFF };
 
 static struct {
     u16  handle;
@@ -45,20 +55,26 @@ static struct {
     u8   rsp_type, rsp_sig;
     u8   rsp[96];
     int  rsp_len;
-    u8   cfg[4];                  /* chosen SBC codec information */
+    u8   codec;                   /* CODEC_* */
+    u8   cfg[6];                  /* its codec information: 4 bytes for SBC, 6 for AAC */
     bt_sbc_t sbc;
+    cz_aac_enc_t *aac;
+    u32  aac_rate;
+    int  aac_ch, aac_max;         /* channels, longest frame in bytes */
+    int  frame;                   /* samples per channel in a codec frame */
     /* audio sink */
     volatile bool sink_want;      /* routing requested */
     bool sink_on;                 /* routing applied */
     volatile bool sink_worker;    /* a "bt-sink" thread is applying it */
     bool opened;
+    volatile bool hold, writing;  /* bt_a2dp_hold(); a thread is in bt_aud_write() */
     u32  in_rate;
     int  in_ch;
     u32  frac, step;              /* 16.16 linear resampler */
     i16  prev_s[2];
     int  gain_q16;
     int  vol;                     /* percent, as the audio core set it */
-    i16  pcm[FRAME_SAMPLES * 2];
+    i16  pcm[CZ_AAC_ENC_FRAME * 2];
     int  pcm_n;
     u8   pkt[1024];
     int  pkt_len, pkt_frames, max_frames;
@@ -69,6 +85,9 @@ static struct {
     u32  packets;
     u32  underruns;               /* the link fell behind real time, since boot */
 } a2;
+
+static u32 out_rate(void) { return a2.codec == CODEC_AAC ? a2.aac_rate : bt_sbc_rate(&a2.sbc); }
+static int out_channels(void) { return a2.codec == CODEC_AAC ? a2.aac_ch : bt_sbc_channels(&a2.sbc); }
 
 /* ============================ signalling ===================================== */
 static int sig_send(u8 label, u8 type, u8 sig, const u8 *d, size_t n)
@@ -106,23 +125,44 @@ static int av_cmd(u8 sig, const u8 *d, size_t n)
 }
 
 static void set_backend(bool on);
-static void setup_encoder(void);
+static int setup_encoder(void);
 static void stream_reset(void);
 
-static void parse_config(const u8 *caps, size_t n)
+/* The media codec capability of `type`: its codec information, or NULL. */
+static const u8 *find_codec(const u8 *caps, size_t n, u8 type)
 {
+    const u8 *found = NULL;
     size_t o = 0;
     while (o + 2 <= n) {
         u8 cat = caps[o], l = caps[o + 1];
         if (o + 2u + l > n)
             break;
-        if (cat == 0x07 && l >= 6 && caps[o + 2] >> 4 == 0 && caps[o + 3] == 0x00)
-            memcpy(a2.cfg, caps + o + 4, 4);
+        if (cat == 0x07 && l >= (type == CODEC_AAC ? 8 : 6) && caps[o + 2] >> 4 == 0 && caps[o + 3] == type)
+            found = caps + o + 4;
         o += 2u + l;
     }
+    return found;
 }
 
-/* Remote (headphones) commands: we are ACP for our SBC source SEP. */
+static bool aac_rate_ok(const u8 *c) { return (c[1] == 0x01 && !(c[2] & 0xF0)) || (c[1] == 0 && (c[2] & 0xF0) == 0x80); }
+
+/* A configuration the headphones chose for one of our endpoints. */
+static bool parse_config(u8 seid, const u8 *caps, size_t n)
+{
+    u8 type = seid == LOCAL_SEID_AAC ? CODEC_AAC : CODEC_SBC;
+    const u8 *c = find_codec(caps, n, type);
+    if (!c || (type == CODEC_AAC && !((c[0] == 0x80 || c[0] == 0x40) && aac_rate_ok(c) &&
+                                     ((c[2] & 0x0C) == 0x04 || (c[2] & 0x0C) == 0x08))))
+        return false;
+    a2.codec = type;
+    memcpy(a2.cfg, c, type == CODEC_AAC ? 6 : 4);
+    return true;
+}
+
+/* Setting bt.codec: "auto" (AAC when the headphones have it) or "sbc". */
+static bool use_aac(void) { return strcmp(cz_setting_get("bt.codec", "auto"), "sbc") != 0; }
+
+/* Remote (headphones) commands: we are ACP for our two source endpoints. */
 static void acp_command(u8 label, u8 sig, const u8 *p, size_t n)
 {
     u8 r[16];
@@ -130,11 +170,16 @@ static void acp_command(u8 label, u8 sig, const u8 *p, size_t n)
     case AV_DISCOVER:
         r[0] = (u8)(LOCAL_SEID << 2 | (a2.state != ST_IDLE ? 2 : 0));
         r[1] = 0x00;                         /* audio, TSEP = source */
-        sig_send(label, MSG_ACCEPT, sig, r, 2);
+        r[2] = (u8)(LOCAL_SEID_AAC << 2 | (r[0] & 2));
+        r[3] = 0x00;
+        sig_send(label, MSG_ACCEPT, sig, r, use_aac() ? 4 : 2);
         break;
     case AV_GET_CAPS:
     case AV_GET_ALL_CAPS:
-        sig_send(label, MSG_ACCEPT, sig, our_caps, sizeof(our_caps));
+        if (n && p[0] >> 2 == LOCAL_SEID_AAC)
+            sig_send(label, MSG_ACCEPT, sig, our_aac, sizeof(our_aac));
+        else
+            sig_send(label, MSG_ACCEPT, sig, our_caps, sizeof(our_caps));
         break;
     case AV_SET_CONFIG:
         if (n < 2 || a2.state != ST_IDLE) {
@@ -143,15 +188,20 @@ static void acp_command(u8 label, u8 sig, const u8 *p, size_t n)
             sig_send(label, MSG_REJECT, sig, r, 2);
             break;
         }
+        if (!parse_config(p[0] >> 2, p + 2, n - 2)) {
+            r[0] = 0x07;
+            r[1] = 0x29;                     /* unsupported configuration */
+            sig_send(label, MSG_REJECT, sig, r, 2);
+            break;
+        }
         a2.rseid = p[1] >> 2;
-        parse_config(p + 2, n - 2);
         a2.state = ST_CONFIGURED;
         sig_send(label, MSG_ACCEPT, sig, NULL, 0);
         break;
     case AV_GET_CONFIG: {
-        u8 c[10] = { 0x01, 0x00, 0x07, 0x06, 0x00, 0x00 };
-        memcpy(c + 6, a2.cfg, 4);
-        sig_send(label, MSG_ACCEPT, sig, c, sizeof(c));
+        u8 k = a2.codec == CODEC_AAC ? 6 : 4, c[12] = { 0x01, 0x00, 0x07, (u8)(k + 2), 0x00, a2.codec };
+        memcpy(c + 6, a2.cfg, k);
+        sig_send(label, MSG_ACCEPT, sig, c, 6u + k);
         break;
     }
     case AV_OPEN:
@@ -162,7 +212,8 @@ static void acp_command(u8 label, u8 sig, const u8 *p, size_t n)
         sig_send(label, MSG_ACCEPT, sig, NULL, 0);
         if (a2.media) {
             if (!a2.sink_want) {             /* they set the stream up, not we */
-                setup_encoder();
+                if (setup_encoder() < 0)
+                    break;
                 stream_reset();
                 a2.idle_since = bt_os_ms();
             }
@@ -258,6 +309,8 @@ static void stream_reset(void)
     a2.sent = 0;
     a2.frac = 0;
     a2.prev_s[0] = a2.prev_s[1] = 0;
+    if (a2.aac)
+        cz_aac_enc_reset(a2.aac);
 }
 
 static void pkt_begin(void)
@@ -269,19 +322,19 @@ static void pkt_begin(void)
     h[4] = (u8)(a2.ts >> 24); h[5] = (u8)(a2.ts >> 16); h[6] = (u8)(a2.ts >> 8); h[7] = (u8)a2.ts;
     h[8] = 0; h[9] = 0; h[10] = 0; h[11] = 1;   /* SSRC */
     h[12] = 0;                               /* SBC payload header: frame count */
-    a2.pkt_len = 13;
+    a2.pkt_len = a2.codec == CODEC_AAC ? 12 : 13;
     a2.pkt_frames = 0;
 }
 
 /* ms of audio sent ahead of real time; negative: the headphones ran dry */
 static i64 lead_ms(void)
 {
-    return (i64)(a2.sent * 1000u / bt_sbc_rate(&a2.sbc)) - (i64)(bt_os_ms() - a2.t0);
+    return (i64)(a2.sent * 1000u / out_rate()) - (i64)(bt_os_ms() - a2.t0);
 }
 
 static void pace(void)
 {
-    u32 rate = bt_sbc_rate(&a2.sbc);
+    u32 rate = out_rate();
     u64 now = bt_os_ms();
     if (!a2.t0)
         a2.t0 = now;
@@ -299,6 +352,8 @@ static int resume(void);
 
 static int pkt_send(void)
 {
+    if (a2.hold)
+        a2.pkt_len = a2.pkt_frames = 0;
     if (!a2.pkt_frames)
         return 0;
     if (a2.state == ST_OPEN && resume() < 0)
@@ -306,7 +361,10 @@ static int pkt_send(void)
     bt_l2cap_chan_t *m = a2.media;
     if (a2.state != ST_STREAMING || !m)
         return -CZ_ENOTCONN;
-    a2.pkt[12] = (u8)a2.pkt_frames;
+    if (a2.codec == CODEC_SBC)
+        a2.pkt[12] = (u8)a2.pkt_frames;
+    else
+        a2.pkt[1] |= 0x80;                   /* marker: a whole AudioMuxElement */
     /* In time before the send, late after it: the link did not take the audio
      * fast enough.  (Late before it is a writer that paused, no underrun.) */
     bool in_time = a2.t0 && lead_ms() >= 0;
@@ -314,8 +372,8 @@ static int pkt_send(void)
     if (in_time && lead_ms() < 0)
         a2.underruns++;
     a2.seq++;
-    a2.ts += (u32)a2.pkt_frames * FRAME_SAMPLES;
-    a2.sent += (u64)a2.pkt_frames * FRAME_SAMPLES;
+    a2.ts += (u32)a2.pkt_frames * a2.frame;
+    a2.sent += (u64)a2.pkt_frames * a2.frame;
     a2.packets++;
     a2.pkt_len = 0;
     a2.pkt_frames = 0;
@@ -323,11 +381,49 @@ static int pkt_send(void)
     return r;
 }
 
+/* One raw AAC block as a LATM AudioMuxElement (RFC 3016 / 14496-3 1.7.3) that
+ * carries its configuration.  The 45 configuration bits leave the rest
+ * shifted by 5 bits. */
+static int latm(u8 *o, const u8 *raw, int n)
+{
+    /* useSameStreamMux 0, audioMuxVersion 0, allStreamsSameTimeFraming 1, numSubFrames 0 (6),
+     * numProgram 0 (4), numLayer 0 (3), AudioSpecificConfig (16), frameLengthType 0 (3),
+     * latmBufferFullness 0xFF (8), otherDataPresent 0, crcCheckPresent 0 */
+    u32 asc = 2u << 11 | (a2.aac_rate == 48000 ? 3u : 4u) << 7 | (u32)a2.aac_ch << 3;
+    u64 h = 1ull << 42 | (u64)asc << 13 | 0xFFu << 2;
+    for (int i = 0; i < 5; i++)
+        o[i] = (u8)(h >> (37 - 8 * i));
+    int k = 5;
+    u8 carry = (u8)((h & 0x1F) << 3);        /* 5 bits wait for 3 more */
+#define PUT(v) do { u8 v_ = (v); o[k++] = (u8)(carry | v_ >> 5); carry = (u8)(v_ << 3); } while (0)
+    int l = n;
+    for (; l >= 255; l -= 255)
+        PUT(255);
+    PUT((u8)l);
+    for (int i = 0; i < n; i++)
+        PUT(raw[i]);
+#undef PUT
+    o[k++] = carry;
+    return k;
+}
+
+static int encode(u8 *out)
+{
+    if (a2.codec == CODEC_SBC)
+        return bt_sbc_encode(&a2.sbc, a2.pcm, out);
+    if (!a2.aac)
+        return 0;
+    /* the raw block goes to the end of the packet buffer; latm() moves it down */
+    u8 *raw = a2.pkt + sizeof(a2.pkt) - a2.aac_max;
+    int n = cz_aac_enc_frame(a2.aac, a2.pcm, raw, (size_t)a2.aac_max);
+    return latm(out, raw, n);
+}
+
 static void frame_done(void)
 {
     if (!a2.pkt_len)
         pkt_begin();
-    a2.pkt_len += bt_sbc_encode(&a2.sbc, a2.pcm, a2.pkt + a2.pkt_len);
+    a2.pkt_len += encode(a2.pkt + a2.pkt_len);
     a2.pkt_frames++;
     a2.pcm_n = 0;
     if (a2.pkt_frames >= a2.max_frames)
@@ -336,7 +432,7 @@ static void frame_done(void)
 
 static void push_frame(i16 l, i16 r)
 {
-    int och = bt_sbc_channels(&a2.sbc);
+    int och = out_channels();
     if (a2.gain_q16 != 65536) {
         l = (i16)(((i32)l * a2.gain_q16) >> 16);
         r = (i16)(((i32)r * a2.gain_q16) >> 16);
@@ -347,7 +443,7 @@ static void push_frame(i16 l, i16 r)
         a2.pcm[2 * a2.pcm_n] = l;
         a2.pcm[2 * a2.pcm_n + 1] = r;
     }
-    if (++a2.pcm_n == FRAME_SAMPLES)
+    if (++a2.pcm_n == a2.frame)
         frame_done();
 }
 
@@ -357,17 +453,17 @@ static int bt_aud_open(u32 rate, int ch)
     a2.in_ch = ch == 1 ? 1 : 2;
     if (a2.state < ST_OPEN)
         return -CZ_ENOTCONN;
-    a2.step = (u32)(((u64)a2.in_rate << 16) / bt_sbc_rate(&a2.sbc));
+    a2.step = (u32)(((u64)a2.in_rate << 16) / out_rate());
     a2.opened = true;
     a2.idle_since = 0;
     stream_reset();
-    return a2.state == ST_OPEN ? resume() : 0;
+    return a2.state == ST_OPEN && !a2.hold ? resume() : 0;
 }
 
 static int bt_aud_write(const i16 *f, size_t n)
 {
-    if (a2.state < ST_OPEN) {
-        /* stream lost, the audio core is about to be switched back to the
+    if (a2.state < ST_OPEN || a2.hold) {
+        /* the microphone has the link; or: stream lost, the audio core is about to be switched back to the
          * local output: swallow the audio in real time instead of failing */
         bt_os_sleep((u32)((u64)n * 1000u / (a2.in_rate ? a2.in_rate : 44100)));
         return (int)n;
@@ -378,6 +474,7 @@ static int bt_aud_write(const i16 *f, size_t n)
             return r;
     }
     a2.idle_since = 0;
+    a2.writing = true;
     bool same = a2.step == 0x10000;
     for (size_t i = 0; i < n; i++) {
         i16 l = f[i * a2.in_ch], r = a2.in_ch == 2 ? f[i * 2 + 1] : l;
@@ -395,6 +492,9 @@ static int bt_aud_write(const i16 *f, size_t n)
         a2.prev_s[0] = l;
         a2.prev_s[1] = r;
     }
+    a2.writing = false;
+    if (a2.hold)
+        bt_os_wake();
     return (int)n;
 }
 
@@ -402,17 +502,18 @@ static size_t bt_aud_queued(void)
 {
     if (!a2.t0 || !a2.in_rate || a2.state != ST_STREAMING)
         return 0;
-    u32 rate = bt_sbc_rate(&a2.sbc);
+    u32 rate = out_rate();
     i64 ahead = (i64)(a2.sent * 1000u / rate) - (i64)(bt_os_ms() - a2.t0);
     return ahead > 0 ? (size_t)((u64)ahead * a2.in_rate / 1000u) : 0;
 }
 
 static void bt_aud_close(void)
 {
-    if (a2.pcm_n) {                          /* pad the last SBC frame with silence */
-        while (a2.pcm_n)
-            push_frame(0, 0);
-    }
+    while (a2.pcm_n)                         /* pad the last frame with silence */
+        push_frame(0, 0);
+    if (a2.codec == CODEC_AAC && a2.state >= ST_OPEN && a2.sent)
+        for (int i = 0; i < CZ_AAC_ENC_DELAY; i++)
+            push_frame(0, 0);                /* the end is still in the encoder */
     pkt_send();
     a2.opened = false;
     a2.idle_since = bt_os_ms();              /* suspended after SUSPEND_IDLE_MS */
@@ -461,9 +562,13 @@ static void sink_apply(void)
         a2.sink_on = on;
         if (r < 0)
             continue;
-        if (on)
+        if (on && a2.codec == CODEC_AAC)
+            CZ_LOGI(BT_TAG, "audio output -> bluetooth (AAC %u Hz %s, up to %u kbit/s)", (unsigned)a2.aac_rate,
+                    a2.aac_ch == 1 ? "mono" : "stereo",
+                    (unsigned)((u32)a2.aac_max * 8u * a2.aac_rate / CZ_AAC_ENC_FRAME / 1000u));
+        else if (on)
             CZ_LOGI(BT_TAG, "audio output -> bluetooth (SBC %u Hz %s bitpool %d, %d frames/packet)",
-                    (unsigned)bt_sbc_rate(&a2.sbc), a2.sbc.mode == SBC_MODE_JOINT ? "joint" :
+                    (unsigned)out_rate(), a2.sbc.mode == SBC_MODE_JOINT ? "joint" :
                     a2.sbc.mode == SBC_MODE_STEREO ? "stereo" :
                     a2.sbc.mode == SBC_MODE_MONO ? "mono" : "dual", a2.sbc.bitpool, a2.max_frames);
         else
@@ -501,8 +606,28 @@ static void set_backend(bool on)
 }
 
 /* ============================ stream setup (INT) ============================== */
-static void setup_encoder(void)
+static int setup_encoder(void)
 {
+    size_t mtu = a2.media ? a2.media->rmtu : 672;
+    if (mtu > sizeof(a2.pkt))
+        mtu = sizeof(a2.pkt);
+    cz_aac_enc_free(a2.aac);
+    a2.aac = NULL;
+    if (a2.codec == CODEC_AAC) {
+        a2.aac_rate = a2.cfg[1] ? 44100 : 48000;
+        a2.aac_ch = (a2.cfg[2] & 0x0C) == 0x08 ? 1 : 2;
+        u32 bps = (u32)(a2.cfg[3] & 0x7F) << 16 | (u32)a2.cfg[4] << 8 | a2.cfg[5];
+        bps = bps ? CZ_MIN(bps, AAC_BITRATE) : AAC_BITRATE;
+        if (a2.aac_ch == 1)
+            bps = CZ_MIN(bps, AAC_BITRATE / 2);
+        /* a frame has to fit one packet */
+        a2.aac_max = (int)CZ_MIN(bps / 8 * CZ_AAC_ENC_FRAME / a2.aac_rate, (u32)mtu - 12 - AAC_HEAD - 4);
+        a2.frame = CZ_AAC_ENC_FRAME;
+        a2.max_frames = 1;
+        a2.aac = cz_aac_enc_new(a2.aac_rate, a2.aac_ch, a2.aac_max);
+        return a2.aac ? 0 : -CZ_ENOMEM;
+    }
+    a2.frame = SBC_SAMPLES;
     u8 c0 = a2.cfg[0], c1 = a2.cfg[1];
     int freq = c0 & 0x80 ? SBC_FREQ_16K : c0 & 0x40 ? SBC_FREQ_32K : c0 & 0x20 ? SBC_FREQ_44K1 : SBC_FREQ_48K;
     int mode = c0 & 0x08 ? SBC_MODE_MONO : c0 & 0x04 ? SBC_MODE_DUAL : c0 & 0x02 ? SBC_MODE_STEREO : SBC_MODE_JOINT;
@@ -511,24 +636,32 @@ static void setup_encoder(void)
     int bitpool = a2.cfg[3];
     bt_sbc_init(&a2.sbc, freq, mode, blocks, alloc, bitpool);
     size_t fl = bt_sbc_frame_len(&a2.sbc);
-    size_t mtu = a2.media ? a2.media->rmtu : 672;
-    if (mtu > sizeof(a2.pkt))
-        mtu = sizeof(a2.pkt);
     a2.max_frames = (int)CZ_CLAMP((mtu - 13) / fl, 1, 15);
+    return 0;
+}
+
+static int choose_aac(const u8 *caps, size_t n)
+{
+    const u8 *c = find_codec(caps, n, CODEC_AAC);
+    if (!c || !(c[0] & 0xC0) || !(c[1] & 0x01 || c[2] & 0x80) || !(c[2] & 0x0C))
+        return -CZ_ENOSYS;
+    u32 bps = (u32)(c[3] & 0x7F) << 16 | (u32)c[4] << 8 | c[5];
+    if (bps && bps < 128000)
+        return -CZ_ENOSYS;                   /* SBC sounds better */
+    bps = bps ? CZ_MIN(bps, AAC_BITRATE) : AAC_BITRATE;
+    a2.cfg[0] = c[0] & 0x80 ? 0x80 : 0x40;   /* MPEG-2 AAC LC is the mandatory one */
+    a2.cfg[1] = c[1] & 0x01;
+    a2.cfg[2] = (u8)((c[1] & 0x01 ? 0 : 0x80) | (c[2] & 0x04 ? 0x04 : 0x08));
+    a2.cfg[3] = (u8)((c[3] & 0x80) | bps >> 16);
+    a2.cfg[4] = (u8)(bps >> 8);
+    a2.cfg[5] = (u8)bps;
+    a2.codec = CODEC_AAC;
+    return 0;
 }
 
 static int choose_config(const u8 *caps, size_t n)
 {
-    const u8 *sbc = NULL;
-    size_t o = 0;
-    while (o + 2 <= n) {
-        u8 cat = caps[o], l = caps[o + 1];
-        if (o + 2u + l > n)
-            break;
-        if (cat == 0x07 && l >= 6 && caps[o + 2] >> 4 == 0 && caps[o + 3] == 0x00)
-            sbc = caps + o + 4;
-        o += 2u + l;
-    }
+    const u8 *sbc = find_codec(caps, n, CODEC_SBC);
     if (!sbc || !(sbc[1] & 0x04))
         return -CZ_ENOSYS;                   /* no SBC with 8 subbands */
     u8 f = sbc[0] & 0x20 ? 0x20 : sbc[0] & 0x10 ? 0x10 : sbc[0] & 0x40 ? 0x40 : 0x80;
@@ -546,6 +679,7 @@ static int choose_config(const u8 *caps, size_t n)
     a2.cfg[1] = (u8)(b | 0x04 | al);
     a2.cfg[2] = (u8)minbp;
     a2.cfg[3] = (u8)maxbp;
+    a2.codec = CODEC_SBC;
     return 0;
 }
 
@@ -582,12 +716,13 @@ static int audio_connect(const u8 addr[6], bool may_pair)
     if (same && a2.state != ST_IDLE)         /* maybe they are setting it up right now */
         BT_WAIT(cz_bt_audio_active() || !a2.sig || a2.state == ST_IDLE, 3000);
     if (same && cz_bt_audio_active()) {
-        if (!a2.sink_want) {                 /* they set it up; starting it is up to us: */
-            setup_encoder();                 /* the first write does (pkt_send) */
-            stream_reset();
-            set_backend(true);
-        }
         r = 0;
+        if (!a2.sink_want) {                 /* they set it up; starting it is up to us: */
+            r = setup_encoder();             /* the first write does (pkt_send) */
+            stream_reset();
+            if (r == 0)
+                set_backend(true);
+        }
         goto out;
     }
     if (a2.sig && (!same || a2.state != ST_IDLE))
@@ -624,34 +759,47 @@ static int audio_connect(const u8 addr[6], bool may_pair)
     r = av_cmd(AV_DISCOVER, NULL, 0);
     if (r < 0)
         goto fail;
-    a2.rseid = 0;
-    for (int i = 0; i + 1 < a2.rsp_len; i += 2) {
+    u8 seids[8];
+    int nseid = 0;
+    for (int i = 0; i + 1 < a2.rsp_len && nseid < (int)sizeof(seids); i += 2) {
         u8 seid = a2.rsp[i] >> 2, inuse = (a2.rsp[i] >> 1) & 1;
         u8 media = a2.rsp[i + 1] >> 4, tsep = (a2.rsp[i + 1] >> 3) & 1;
-        if (!inuse && media == 0 && tsep == 1) {
-            a2.rseid = seid;
-            break;
-        }
+        if (!inuse && media == 0 && tsep == 1)
+            seids[nseid++] = seid;
     }
-    if (!a2.rseid) {
+    if (!nseid) {
         CZ_LOGW(BT_TAG, "no free audio sink endpoint");
         r = -CZ_ENOENT;
         goto fail;
     }
-    u8 q[1] = { (u8)(a2.rseid << 2) };
-    r = av_cmd(AV_GET_CAPS, q, 1);
-    if (r < 0)
-        goto fail;
-    r = choose_config(a2.rsp, (size_t)a2.rsp_len);
+    /* AAC first, SBC (every sink has it) when there is none or it is refused */
+    u8 q[1];
+    r = -CZ_ENOSYS;
+    for (int want = use_aac() ? CODEC_AAC : CODEC_SBC; want >= 0 && r < 0; want -= CODEC_AAC) {
+        for (int i = 0; i < nseid && r < 0; i++) {
+            q[0] = (u8)(seids[i] << 2);
+            r = av_cmd(AV_GET_CAPS, q, 1);
+            if (!a2.sig)
+                goto fail;
+            if (r < 0)
+                continue;
+            r = want == CODEC_AAC ? choose_aac(a2.rsp, (size_t)a2.rsp_len) : choose_config(a2.rsp, (size_t)a2.rsp_len);
+            if (r < 0)
+                continue;
+            u8 k = want == CODEC_AAC ? 6 : 4;
+            u8 sc[14] = { q[0], (u8)((want == CODEC_AAC ? LOCAL_SEID_AAC : LOCAL_SEID) << 2), 0x01, 0x00, 0x07,
+                          (u8)(k + 2), 0x00, a2.codec };
+            memcpy(sc + 8, a2.cfg, k);
+            r = av_cmd(AV_SET_CONFIG, sc, 8u + k);
+            if (!a2.sig)
+                goto fail;
+        }
+    }
     if (r < 0) {
         CZ_LOGW(BT_TAG, "sink has no usable SBC configuration");
         goto fail;
     }
-    u8 sc[12] = { (u8)(a2.rseid << 2), LOCAL_SEID << 2, 0x01, 0x00, 0x07, 0x06, 0x00, 0x00 };
-    memcpy(sc + 8, a2.cfg, 4);
-    r = av_cmd(AV_SET_CONFIG, sc, sizeof(sc));
-    if (r < 0)
-        goto fail;
+    a2.rseid = q[0] >> 2;
     a2.state = ST_CONFIGURED;
     r = av_cmd(AV_OPEN, q, 1);
     if (r < 0)
@@ -663,7 +811,9 @@ static int audio_connect(const u8 addr[6], bool may_pair)
     a2.media = c;
     c->recv = NULL;
     c->closed = media_closed;
-    setup_encoder();
+    r = setup_encoder();
+    if (r < 0)
+        goto fail;
     stream_reset();
     r = resume();
     if (r < 0)
@@ -702,17 +852,46 @@ int cz_bt_audio_disconnect(void)
     return 0;
 }
 
+bool bt_a2dp_addr(u8 addr[6])
+{
+    if (!cz_bt_audio_active())
+        return false;
+    memcpy(addr, a2.addr, 6);
+    return true;
+}
+
 bool cz_bt_audio_active(void) { return a2.state >= ST_OPEN && a2.media != NULL; }
 
 int cz_bt_audio_format(char *out, size_t n)
 {
     if (!cz_bt_audio_active())
         return -CZ_ENOTCONN;
-    u32 rate = bt_sbc_rate(&a2.sbc);
+    u32 rate = out_rate();
+    if (a2.codec == CODEC_AAC) {
+        snprintf(out, n, "AAC %u.%u kHz %s, up to %u kbit/s", (unsigned)(rate / 1000), (unsigned)(rate % 1000 / 100),
+                 a2.aac_ch == 1 ? "mono" : "stereo", (unsigned)((u32)a2.aac_max * 8u * rate / CZ_AAC_ENC_FRAME / 1000u));
+        return 0;
+    }
     snprintf(out, n, "SBC %u.%u kHz %s, bitpool %d", (unsigned)(rate / 1000), (unsigned)(rate % 1000 / 100),
              a2.sbc.mode == SBC_MODE_JOINT ? "joint" : a2.sbc.mode == SBC_MODE_STEREO ? "stereo" :
              a2.sbc.mode == SBC_MODE_MONO ? "mono" : "dual", a2.sbc.bitpool);
     return 0;
+}
+
+/* The headphones' microphone needs the link for itself, like a call: while held
+ * the stream is suspended and what is played goes on unheard.  Not from the RX
+ * thread, bt_os_lock() held. */
+void bt_a2dp_hold(bool on)
+{
+    a2.hold = on;
+    if (!on)
+        return;
+    BT_WAIT(!a2.writing, 1000);
+    if (a2.state == ST_STREAMING && a2.sig) {
+        a2.state = ST_OPEN;
+        a2.idle_since = 0;
+        av_cmd(AV_SUSPEND, (u8[]){ (u8)(a2.rseid << 2) }, 1);
+    }
 }
 
 /* RX thread, after every packet / 500 ms: suspend an idle stream (battery). */
@@ -748,6 +927,8 @@ void bt_a2dp_init(void)
     bt_l2cap_register_psm(L2CAP_PSM_AVDTP, avdtp_accept);
     bt_avrcp_init();
     bt_sdp_init();
+    bt_hid_init();
+    bt_hfp_init();
 }
 
 u32 bt_a2dp_packets(void) { return a2.packets; }

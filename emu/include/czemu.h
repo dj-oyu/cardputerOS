@@ -172,6 +172,9 @@ void czemu_set_link(czemu_t *e, int up); /* force link state (tests) */
 /* WiFi simulator: take AP `ssid` off the air / back (e.g. test reconnect after
  * link loss).  0 ok, -1 unknown SSID or WiFi service not running. */
 int  czemu_wifi_ap(czemu_t *e, const char *ssid, int up);
+/* Simulated Bluetooth devices, by the start of their name: "connect BT" (it connects to
+ * us), "drop BT", "report BT 0100000400000000" (HID report, hex).  0 / -1. */
+int  czemu_bt_command(czemu_t *e, const char *cmd);
 
 /* ---- generic ring helpers (exported for tests) ---- */
 size_t czemu_byte_ring_write(volatile struct czpv_byte_ring *r, volatile uint8_t *data,

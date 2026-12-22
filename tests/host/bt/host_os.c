@@ -80,13 +80,26 @@ void bt_os_tx_unlock(void) {}
 /* only the reconnect thread is kept, for the test to run; the others' callers
  * do the work themselves then */
 static void (*pending)(void *);
+static struct { void (*fn)(void *); void *arg; } hid_thread;
 int  bt_os_thread(const char *name, void (*fn)(void *), void *arg)
 {
-    (void)arg;
+    if (!strcmp(name, "bt-hid")) {
+        hid_thread.fn = fn;
+        hid_thread.arg = arg;
+        return 0;
+    }
     if (strcmp(name, "bt-auto"))
         return -CZ_ENOSYS;
     pending = fn;
     return 0;
+}
+int host_run_hid_thread(void)
+{
+    void (*fn)(void *) = hid_thread.fn;
+    hid_thread.fn = NULL;
+    if (fn)
+        fn(hid_thread.arg);
+    return fn != NULL;
 }
 int host_run_thread(void)
 {

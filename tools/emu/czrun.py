@@ -54,6 +54,9 @@ Script commands (separated by ';' or newlines, via --run or --script FILE):
   ap_down <SSID>       (--net) take a simulated access point off the air: an associated guest
                        loses the link, scans no longer list it; ap_up <SSID> brings it back
   link up|down         (--net) force the network link state
+  btdev connect NAME   (--net) a simulated Bluetooth device (BT = "BT Keyboard", LE = "LE Keyboard",
+                       CZ = headphones) connects to the guest; btdev drop NAME: its link is lost;
+                       btdev report NAME HEX: a keyboard sends a HID report (01 mods 00 keys...)
   usb connect [hs|fs]  plug a USB host ("the PC") into the device port, enumerate, probe the disk
                        (guest exports it with `usbmsc start -f`; tools/emu/usbhost.py)
   usb copy HOST PATH   copy a host file onto the exported FAT volume like a PC (mtools)
@@ -97,8 +100,10 @@ restarted on every guest reboot (A/B slots and trial boots of services/update; s
 Exit status: 0 ok, 1 expectation failed / timeout, 2 guest panic.
 """
 import argparse
+import array
 import codecs
 import json
+import math
 import mmap
 import os
 import re
@@ -118,6 +123,8 @@ OFF_HEADER, OFF_DISPLAY, OFF_INPUT, OFF_AUDIO = 0x0, 0x1000, 0x2000, 0x3000
 OFF_NET, OFF_WIFI, OFF_BT, OFF_POWER, OFF_CONSOLE = 0x4000, 0x5000, 0x6000, 0x7000, 0x8000
 OFF_FB = 0x10000
 OFF_AUDIO_RING = 0x100000
+OFF_MIC_RING, MIC_RING_BYTES = 0x3F0000, 0x10000
+F_MIC = 1 << 13
 OFF_NET_RX, OFF_NET_TX, OFF_BT_H2G, OFF_BT_G2H = 0x200000, 0x220000, 0x240000, 0x250000
 OFF_CON_H2G, OFF_CON_G2H = 0x260000, 0x270000
 NET_SLOTS, NET_SLOT_SIZE, BT_RING_BYTES, CON_RING_BYTES = 64, 2048, 0x10000, 0x10000
@@ -328,6 +335,9 @@ class Emu:
         self.audio_rate = 48000
         self.audio_channels = 2
         self.audio_clock = None
+        self.mic_clock = None
+        self.mic_phase = 0
+        self.mic_pcm = None                              # --mic FILE: (rate, samples)
         self.helper = None
         self.ssh_port = 0
         self.qmp = None
@@ -355,12 +365,13 @@ class Emu:
         if not a.no_pv:
             self.u32(OFF_HEADER + 0, MAGIC)
             self.u32(OFF_HEADER + 4, VERSION)
-            self.u32(OFF_HEADER + 8, F_ALL_HOST | self.sensors.features() | (F_HDMI if a.hdmi else 0))
+            self.u32(OFF_HEADER + 8, F_ALL_HOST | F_MIC | self.sensors.features() | (F_HDMI if a.hdmi else 0))
             if a.hdmi:
                 hw, hh = (int(v) for v in a.hdmi.lower().split("x"))
                 self.u32(OFF_HEADER + HDR_HDMI_MODE, (hw << 16) | hh)
                 self.u32(OFF_HEADER + HDR_HDMI_HPD, 0 if a.hdmi_unplugged else 1)
             struct.pack_into("<Q", self.mm, OFF_HEADER + 24, int(time.time()))
+            self.u32(OFF_AUDIO + 40, 1 if a.headphones else 0)
             self.u32(OFF_POWER + 0, a.battery)
             self.u32(OFF_POWER + 4, 3700 + a.battery * 5)
             # host-initialised ring geometry (net slots, BT / console byte rings)
@@ -483,9 +494,9 @@ class Emu:
             print(f"\n[czrun] FAIL: `{line}` needs --net (czhelper)")
             return False
         cmd, _, arg = line.partition(" ")
-        if cmd == "link":
-            cmd, arg = "link", arg.strip()
-            ok_rx = re.escape(f"control: link {arg} ok")
+        if cmd in ("link", "btdev"):
+            arg = arg.strip()
+            ok_rx = re.escape(f"control: {cmd} {arg} ok")
         else:
             ok_rx = re.escape(f"wifi: AP {arg.strip()} ") + ("back on the air" if cmd == "ap_up" else "off the air")
         with self.log_lock:
@@ -501,7 +512,7 @@ class Emu:
             if "control: bad command" in tail:
                 break
             time.sleep(0.02)
-        print(f"\n[czrun] FAIL: czhelper rejected `{line}` (unknown SSID? APs: CardputerNet CafeFree Neighbor-5G)")
+        print(f"\n[czrun] FAIL: czhelper rejected `{line}` (APs: CardputerNet CafeFree Neighbor-5G)")
         return False
 
     def _helper_reader(self):
@@ -532,6 +543,7 @@ class Emu:
             if not self.args.no_pv:
                 struct.pack_into("<Q", self.mm, OFF_HEADER + 24, int(time.time()))
                 self._drain_audio()
+                self._feed_mic()
                 self.sensors.tick(time.monotonic())
             time.sleep(0.01)
             n += 1
@@ -568,6 +580,42 @@ class Emu:
                 self.audio_parts.append((len(self.audio_frames), self.audio_rate, self.audio_channels))
             self.audio_frames += data
         self.u32(a + 28, rpos + avail)
+
+    def _feed_mic(self):
+        """The simulated microphones: --mic FILE.wav, or a tone (440 Hz built in, 1000 Hz headset)."""
+        a = OFF_AUDIO + 44
+        src, rate = self.u32(a), self.u32(a + 4)
+        if not src or not rate:
+            self.mic_clock = None
+            return
+        now = time.monotonic()
+        if self.mic_clock is None:
+            self.mic_clock, self.mic_phase = now, 0
+        n = int((now - self.mic_clock) * rate)
+        w, r = self.u32(a + 8), self.u32(a + 12)
+        room = (MIC_RING_BYTES - ((w - r) & 0xFFFFFFFF)) // 2
+        if n <= 0 or room <= 0:
+            return
+        self.mic_clock += n / rate
+        n = min(n, room)
+        if self.args.mic:
+            if self.mic_pcm is None:
+                with wave.open(self.args.mic, "rb") as f:
+                    pcm = array.array("h", f.readframes(f.getnframes()))
+                    self.mic_pcm = f.getframerate(), pcm[::f.getnchannels()]
+            fr, pcm = self.mic_pcm
+            out = [pcm[int((self.mic_phase + i) * fr / rate) % len(pcm)] for i in range(n)]
+        else:
+            k = 2 * math.pi * (1000 if src == 2 else 440) / rate
+            out = [int(8000 * math.sin(k * (self.mic_phase + i))) for i in range(n)]
+        self.mic_phase += n
+        data = struct.pack(f"<{n}h", *out)
+        off = w % MIC_RING_BYTES
+        first = min(len(data), MIC_RING_BYTES - off)
+        self.mm[OFF_MIC_RING + off: OFF_MIC_RING + off + first] = data[:first]
+        if first < len(data):
+            self.mm[OFF_MIC_RING: OFF_MIC_RING + len(data) - first] = data[first:]
+        self.u32(a + 8, w + len(data))
 
     # ---- actions -------------------------------------------------------------
     def guest_state(self):
@@ -879,7 +927,7 @@ def run_script(emu, script, timeout):
     mark = 0          # log position at the last input/control command (for waitnew)
     for cmd, rest in steps:
         if cmd in ("type", "key", "key_down", "key_up", "matrix", "matrix_down", "matrix_up", "serial",
-                   "serialhex", "pvcon", "battery", "power", "host", "ap_down", "ap_up", "link",
+                   "serialhex", "pvcon", "battery", "power", "host", "ap_down", "ap_up", "link", "btdev",
                    "usbkey", "usbkey_down", "usbkey_up", "usbtype"):
             with emu.log_lock:
                 mark = len(emu.log)
@@ -921,7 +969,7 @@ def run_script(emu, script, timeout):
                 data = bytes.fromhex(rest.replace(" ", ""))
             emu.proc.stdin.write(data)
             emu.proc.stdin.flush()
-        elif cmd in ("ap_down", "ap_up", "link"):
+        elif cmd in ("ap_down", "ap_up", "link", "btdev"):
             # WiFi simulator / link control through czhelper (needs --net)
             if not emu.helper_control(f"{cmd} {rest}", timeout=5):
                 return 1
@@ -1025,6 +1073,9 @@ def main():
     ap.add_argument("--qemu", default="qemu-system-aarch64")
     ap.add_argument("--qemu-arg", action="append", default=[])
     ap.add_argument("--linger", type=float, default=0.5, help="seconds to keep running after the script")
+    ap.add_argument("--mic", metavar="FILE", help="WAV file the simulated microphones hear, looped (default: a "
+                    "440 Hz tone, 1000 Hz on the headset)")
+    ap.add_argument("--headphones", action="store_true", help="headphones (a headset) are plugged in")
     ap.add_argument("--audio-fast", action="store_true",
                     help="drain the audio ring immediately instead of at the real-time rate")
     ap.add_argument("--net", action="store_true",

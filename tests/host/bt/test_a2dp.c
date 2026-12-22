@@ -50,6 +50,7 @@ void cz_audio_close(void)
     if (sink) sink->close(); else local_close();
 }
 void cz_audio_set_volume(int p) { volume = p; if (sink && sink->set_volume) sink->set_volume(p); }
+const cz_audio_ops_t *host_sink(void) { return sink; }
 int cz_audio_set_sink(const cz_audio_ops_t *ops)
 {
     if (ops == sink)
@@ -231,13 +232,13 @@ static void test_sdp(void)
         memcpy(c, s + 8 + part, cl);
     } while (cl && ++rounds < 20);
     CHECK(rounds >= 2 && got == n - 8 && !memcmp(all, r + 7, got));
-    /* a service we do not have: an empty list; ServiceSearch L2CAP: all three; junk: errors, no overrun */
-    static const u8 none[] = { 0x06, 0, 1, 0, 13, 0x35, 3, 0x19, 0x11, 0x1E, 0x02, 0x00, 0x35, 3, 0x09, 0, 1, 0 };
+    /* a service we do not have: an empty list; ServiceSearch L2CAP: all four; junk: errors, no overrun */
+    static const u8 none[] = { 0x06, 0, 1, 0, 13, 0x35, 3, 0x19, 0x11, 0x24, 0x02, 0x00, 0x35, 3, 0x09, 0, 1, 0 };
     n = bt_sdp_handle(none, sizeof(none), r, sizeof(r));
     CHECK(n == 11 && r[0] == 0x07 && r[7] == 0x36 && r[8] == 0 && r[9] == 0);
     static const u8 srch[] = { 0x02, 0, 2, 0, 8, 0x35, 3, 0x19, 0x01, 0x00, 0, 10, 0 };
     n = bt_sdp_handle(srch, sizeof(srch), r, sizeof(r));
-    CHECK(n == 22 && r[0] == 0x03 && r[6] == 3);
+    CHECK(n == 26 && r[0] == 0x03 && r[6] == 4);
     for (size_t cut = 0; cut < sizeof(q); cut++) {
         u8 *h = malloc(cut ? cut : 1);                /* ASan sees reads past the end */
         memcpy(h, q, cut);

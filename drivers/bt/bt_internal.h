@@ -41,6 +41,7 @@
 #define HCI_USER_CONFIRM_NEG_REPLY HCI_OP(1, 0x002D)
 #define HCI_USER_PASSKEY_REPLY    HCI_OP(1, 0x002E)
 #define HCI_USER_PASSKEY_NEG_REPLY HCI_OP(1, 0x002F)
+#define HCI_SETUP_SYNC_CONN       HCI_OP(1, 0x0028)
 #define HCI_IO_CAP_NEG_REPLY      HCI_OP(1, 0x0034)
 /* link policy (OGF 2) */
 #define HCI_SNIFF_MODE            HCI_OP(2, 0x0003)
@@ -57,6 +58,7 @@
 #define HCI_WRITE_PAGE_SCAN_ACT   HCI_OP(3, 0x001C)
 #define HCI_WRITE_INQ_SCAN_ACT    HCI_OP(3, 0x001E)
 #define HCI_WRITE_CLASS_OF_DEV    HCI_OP(3, 0x0024)
+#define HCI_WRITE_VOICE_SETTING   HCI_OP(3, 0x0026)
 #define HCI_WRITE_INQUIRY_MODE    HCI_OP(3, 0x0045)
 #define HCI_WRITE_PAGE_SCAN_TYPE  HCI_OP(3, 0x0047)
 #define HCI_WRITE_EIR             HCI_OP(3, 0x0052)
@@ -82,8 +84,13 @@
 #define HCI_LE_SET_SCAN_ENABLE    HCI_OP(8, 0x000C)
 #define HCI_LE_CREATE_CONN        HCI_OP(8, 0x000D)
 #define HCI_LE_CREATE_CONN_CANCEL HCI_OP(8, 0x000E)
+#define HCI_LE_CLEAR_ACCEPT_LIST  HCI_OP(8, 0x0010)
+#define HCI_LE_ADD_ACCEPT_LIST    HCI_OP(8, 0x0011)
+#define HCI_LE_CONN_UPDATE        HCI_OP(8, 0x0013)
+#define HCI_LE_START_ENCRYPTION   HCI_OP(8, 0x0019)
 /* Broadcom vendor specific (OGF 0x3F) */
 #define HCI_BCM_WRITE_BDADDR      HCI_OP(0x3F, 0x0001)
+#define HCI_BCM_WRITE_SCO_PCM     HCI_OP(0x3F, 0x001C)
 #define HCI_BCM_UPDATE_BAUD       HCI_OP(0x3F, 0x0018)
 #define HCI_BCM_WRITE_SLEEP_MODE  HCI_OP(0x3F, 0x0027)
 #define HCI_BCM_DOWNLOAD_MINIDRV  HCI_OP(0x3F, 0x002E)
@@ -111,6 +118,7 @@
 #define EVT_LINK_KEY_NOTIFY       0x18
 #define EVT_DATA_BUFFER_OVERFLOW  0x1A
 #define EVT_INQUIRY_RESULT_RSSI   0x22
+#define EVT_SYNC_CONN_COMPLETE    0x2C
 #define EVT_EXT_INQUIRY_RESULT    0x2F
 #define EVT_IO_CAP_REQUEST        0x31
 #define EVT_IO_CAP_RESPONSE       0x32
@@ -215,6 +223,9 @@ void bt_hci_set_firmware(const char *name);   /* transport reports the patch it 
 
 /* ---- L2CAP (l2cap.c) --------------------------------------------------------------- */
 #define L2CAP_CID_SIGNALING 0x0001
+#define L2CAP_CID_ATT       0x0004
+#define L2CAP_CID_LE_SIG    0x0005
+#define L2CAP_CID_SMP       0x0006
 #define L2CAP_PSM_SDP       0x0001
 #define L2CAP_PSM_AVDTP     0x0019
 #define L2CAP_PSM_AVCTP     0x0017
@@ -242,6 +253,10 @@ int  bt_l2cap_connect(u16 handle, u16 psm, bt_l2cap_chan_t **out, int timeout_ms
  * also called when the connection fails). */
 int  bt_l2cap_open(u16 handle, u16 psm, void (*recv)(bt_l2cap_chan_t *, const u8 *, size_t),
                    void (*closed)(bt_l2cap_chan_t *), bt_l2cap_chan_t **out, int timeout_ms);
+/* The same with c->priv = priv and *out set before the request goes out
+ * (closed() has to clear *out: it is called when the opening fails, too). */
+int  bt_l2cap_open_priv(u16 handle, u16 psm, void (*recv)(bt_l2cap_chan_t *, const u8 *, size_t),
+                        void (*closed)(bt_l2cap_chan_t *), void *priv, bt_l2cap_chan_t **out, int timeout_ms);
 int  bt_l2cap_send(bt_l2cap_chan_t *c, const u8 *data, size_t len);
 int  bt_l2cap_disconnect(bt_l2cap_chan_t *c, int timeout_ms);
 void bt_l2cap_acl_rx(u16 handle, u8 pb, const u8 *data, size_t len);  /* from the core */
@@ -252,11 +267,66 @@ void bt_l2cap_reset(void);
 void bt_a2dp_init(void);
 void bt_a2dp_conn_closed(u16 handle);
 void bt_a2dp_housekeeping(void);
+void bt_a2dp_hold(bool on);               /* the microphone has the link: no music */
 bool bt_hci_in_rx(void);                  /* true while dispatching events in the RX thread */
 void bt_a2dp_volume_refresh(void);        /* absolute volume came or went: gain again */
 bool bt_a2dp_routed(void);                /* the audio core plays to the headphones */
 int  bt_audio_connect_paired(const u8 addr[6]);   /* cz_bt_audio_connect without pairing */
 u32  bt_a2dp_packets(void);
+
+/* ---- keyboards and mice: hid.c (BR/EDR and the common part), LE: smp.c, gatt.c ------- */
+typedef struct bt_hid bt_hid_t;
+void bt_hid_init(void);
+bool bt_hid_is_input(const cz_bt_devinfo_t *i);
+int  bt_hid_connect(const u8 addr[6], u16 handle);    /* BR/EDR, the link is up */
+void bt_hid_allow(const u8 a[6], bool on);
+void bt_hid_forget(const u8 a[6]);
+bt_hid_t *bt_hid_slot(const u8 a[6]);                 /* existing or new; NULL: all in use */
+bool bt_hid_known(const bt_hid_t *h);
+bool bt_hid_uses_ids(const bt_hid_t *h);
+int  bt_hid_describe(bt_hid_t *h, const u8 *desc, int len);
+void bt_hid_attach(bt_hid_t *h, void (*led)(bt_hid_t *, u8 id, const u8 *rep, size_t n));
+void bt_hid_detach(bt_hid_t *h);
+void bt_hid_input(bt_hid_t *h, const u8 *rep, int len);
+
+typedef struct {
+    u8   ltk[16], rand[8], ediv[2];       /* as sent over the air / to the controller */
+    u8   irk[16], id_addr[6], id_type;    /* big-endian / display order */
+    bool has_irk, sc, mitm;
+} bt_le_keys_t;
+/* Pair on an LE link we opened (thread context, blocks); encrypts it. */
+int  bt_smp_pair(u16 handle, const u8 ia[6], const u8 ra[6], u8 ra_type, int io_cap, bt_le_keys_t *k, u64 deadline);
+void bt_smp_rx(u16 handle, const u8 *p, size_t n);
+bool bt_smp_resolve(const u8 irk[16], const u8 a[6]);
+/* the specification's functions, for the tests */
+void bt_smp_cmac(const u8 key[16], const u8 *m, size_t n, u8 mac[16]);
+void bt_smp_f4(const u8 u[32], const u8 v[32], const u8 x[16], u8 z, u8 out[16]);
+void bt_smp_f5(const u8 w[32], const u8 n1[16], const u8 n2[16], const u8 a1[7], const u8 a2[7], u8 mackey[16], u8 ltk[16]);
+void bt_smp_f6(const u8 w[16], const u8 n1[16], const u8 n2[16], const u8 r[16], const u8 io[3], const u8 a1[7],
+               const u8 a2[7], u8 out[16]);
+u32  bt_smp_g2(const u8 u[32], const u8 v[32], const u8 x[16], const u8 y[16]);
+void bt_smp_c1(const u8 k[16], const u8 r[16], const u8 preq[7], const u8 pres[7], u8 iat, const u8 ia[6], u8 rat,
+               const u8 ra[6], u8 out[16]);
+void bt_smp_s1(const u8 k[16], const u8 r1[16], const u8 r2[16], u8 out[16]);
+/* in hci_core.c, for them */
+int  bt_le_encrypt(u16 handle, const u8 rand[8], const u8 ediv[2], const u8 ltk[16]);   /* waits */
+void bt_pair_show(const u8 addr[6], u32 passkey);
+bool bt_pair_confirm(const u8 addr[6], u32 value, u64 deadline);
+int  cz_bt_connect_link(const u8 addr[6], int timeout_ms);    /* the link and its encryption, no profile */
+
+void bt_att_rx(u16 handle, const u8 *p, size_t n);
+int  bt_hogp_start(const u8 addr[6], u16 handle);     /* the link is encrypted; thread context */
+void bt_hogp_forget(bt_hid_t *hid);
+void bt_gatt_conn_closed(u16 handle);
+
+/* ---- hands-free: the headphones' microphone (hfp.c) ----------------------------------- */
+#define BT_HFP_AG_CHANNEL 3                           /* our RFCOMM server channel */
+void bt_hfp_init(void);
+void bt_hfp_on_sync(int status, u16 handle);          /* synchronous connection complete */
+bool bt_hfp_on_disconnect(u16 handle);                /* true: it was the synchronous link */
+void bt_hfp_sco_rx(const u8 *pkt, size_t n);
+int  bt_sco_send(const u8 *pkt, size_t n);            /* hci_core.c: a whole H4 SCO packet */
+bool bt_a2dp_addr(u8 addr[6]);                        /* a2dp.c: the connected headphones */
 
 /* ---- AVRCP (avrcp.c), SDP server (sdp.c), reconnecting (audio_auto.c) ---------------- */
 void bt_avrcp_init(void);
@@ -265,6 +335,9 @@ void bt_avrcp_housekeeping(void);
 bool bt_avrcp_set_volume(int pct);        /* true: the headphones apply it */
 bool bt_avrcp_volume_linked(void);
 void bt_sdp_init(void);
+/* One attribute of the peer's records with this service class (16-bit UUID):
+ * the raw attribute lists.  Length (0: none), or -CZ_E*.  Not in the RX thread. */
+int  bt_sdp_query(u16 handle, u16 uuid, u16 attr, u8 *out, size_t max);
 size_t bt_sdp_handle(const u8 *req, size_t n, u8 *rsp, size_t max);
 void bt_auto_power_on(void);
 void bt_auto_incoming(const u8 addr[6]);

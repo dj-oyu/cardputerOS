@@ -1300,6 +1300,8 @@ void czemu_set_link(czemu_t *e, int up)
         WR32(&NET(e)->link_up, up ? 1 : 0);
 }
 
+int czemu_bt_command(czemu_t *e, const char *cmd) { return e->bt ? czemu_bt_run(e->bt, cmd) : -1; }
+
 int czemu_wifi_ap(czemu_t *e, const char *ssid, int up)
 {
     if (!e->wifi || czemu_wifi_set_ap(e->wifi, ssid, up) != 0)

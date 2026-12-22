@@ -8,7 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 
-enum { R_POWER = 1, R_NAME, R_VISIBLE, R_ADDR, R_SCAN, R_PAIRED, R_AUDIO, R_AUTO, R_NA, R_HIDDEN, R_DEV = 100 };
+enum { R_POWER = 1, R_NAME, R_VISIBLE, R_ADDR, R_SCAN, R_PAIRED, R_AUDIO, R_AUTO, R_AAC, R_NA, R_HIDDEN, R_DEV = 100 };
 
 #define MAX_DEVS 24
 
@@ -253,6 +253,8 @@ static void info_build(ak_page_t *p)
             info_row(p, "Dropouts", v);
         }
     }
+    if (d->connected && AK_HAVE(cz_bt_is_input_active) && cz_bt_is_input_active(d->addr))
+        info_row(p, "Input", "keyboard / mouse in use");
     info_row(p, "Type", class_name(d, di.appearance));
     info_row(p, "Radio", d->le ? (di.bredr ? "Classic + LE" : "LE") : "Classic");
     if (d->cod) {
@@ -604,6 +606,8 @@ static void build(ak_page_t *p)
     ak_row_value(r, "%d", paired_count());
     r = ak_row_add(p, AK_ROW_TOGGLE, R_AUTO, "Reconnect headphones");
     r->on = cz_setting_get_int("bt.audio_auto", 1) != 0;
+    r = ak_row_add(p, AK_ROW_TOGGLE, R_AAC, "AAC sound (else SBC)");
+    r->on = strcmp(cz_setting_get("bt.codec", "auto"), "sbc") != 0;
     r = ak_row_add(p, AK_ROW_ACTION, R_NAME, "Device name");
     local_name(r->value, sizeof r->value);
     r = ak_row_add(p, AK_ROW_TOGGLE, R_VISIBLE, "Visible to others");
@@ -629,6 +633,10 @@ static void adjust(ak_page_t *p, ak_row_t *r, int dir)
         ak_page_invalidate(p);
     } else if (r->id == R_AUTO) {
         st_set_int("bt.audio_auto", on);
+    } else if (r->id == R_AAC) {
+        st_set_str("bt.codec", on ? "auto" : "sbc");
+        if (audio_active())
+            ak_toast("From the next connection on");
     } else if (r->id == R_VISIBLE) {
         if (cz_bt_set_discoverable(on) >= 0 && on) {
             int s = cz_setting_get_int("bt.discoverable_s", 180);

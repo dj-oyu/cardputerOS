@@ -33,6 +33,18 @@ typedef struct audio_backend {
 
 void audio_core_register(const audio_backend_t *be);
 
+/* The codec's microphones (mic.c is the only caller, one stream at a time). */
+typedef struct audio_mic {
+    bool (*available)(int source);                       /* CZ_MIC_BUILTIN / HEADSET */
+    int  (*start)(int source, u32 rate, int gain_db);    /* returns the rate it runs at, or -CZ_E* */
+    int  (*read)(i16 *mono, size_t n, int timeout_ms);   /* waits for some; 0 on timeout */
+    u32  (*rate)(void);                                  /* now (playback may change it) */
+    void (*stop)(void);
+    void (*set_gain)(int db);
+    u32  (*overruns)(void);
+} audio_mic_t;
+void audio_mic_register(const audio_mic_t *be);
+
 /* backends' init hooks (called by core init in platform order) */
 int  audio_pv_init(void);
 int  audio_null_init(void);

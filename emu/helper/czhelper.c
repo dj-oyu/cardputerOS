@@ -81,6 +81,8 @@ static void *control_thread(void *arg)
             ok = czemu_wifi_ap(e, arg1, line[3] == 'u') == 0;
         else if (!strcmp(line, "link"))
             ok = (!strcmp(arg1, "up") || !strcmp(arg1, "down")) && (czemu_set_link(e, arg1[0] == 'u'), 1);
+        else if (!strcmp(line, "btdev"))
+            ok = czemu_bt_command(e, arg1) == 0;
         else if (!strcmp(line, "quit")) {
             quit = 1;
             ok = 1;

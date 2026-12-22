@@ -49,6 +49,7 @@ type a letter to jump to the next entry starting with it.
 | **USB** | *Connect to PC*: the SD card becomes the USB drive `CARDPUTER` on a PC (USB switch on Slave, right USB-C port); software updates (*Install update*, *Previous version*), running version / build / slot — see [Updates over USB](#updates-over-usb) |
 | **Camera** | Full-screen viewfinder with auto exposure and white balance, the shutter speed, ISO and fps; on the right the photo size, the shutter and the last photo. **Enter** (or Space) takes a photo into `/sd/DCIM/IMG_0001.bmp`, … ; **Tab** changes the photo size; **G** shows a grid; **V** opens the photos (Left/Right browse, **D** deletes). See [Camera and motion sensor](#camera-and-motion-sensor) |
 | **Level** | Spirit level (bubble, pitch and roll; **Enter** sets the current position as zero, **R** resets), compass (**Enter** calibrates), raw sensor data with a graph. **Tab** switches between the three views |
+| **Recorder** | Records a microphone to `/sd/recordings` (WAV, 48 kHz mono): the built-in one, a wired headset's or that of Bluetooth headphones (*Microphone: Auto* takes what is connected), with adjustable gain. **Enter** starts and saves a recording, or plays the selected one; **D** deletes it. Leaving the app ends the recording |
 
 The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
 for the power-off / reboot dialog.
@@ -95,6 +96,7 @@ Most useful commands (all of them: `help`):
 | Music | `play [file\|dir\|list.m3u]`, `pause`, `stop`, `next`, `prev`, `np`, `queue` / `queue save FILE.m3u8`, `seek`, `shuffle`, `repeat`, `music` (open the app), `audio vol 0-100` |
 | WiFi | `wifi on\|off`, `wifi scan`, `wifi connect <ssid> [password]`, `wifi status`, `wifi list`, `wifi forget`, `wifi restart`, `ifconfig`, `ping [-c n] host`, `nslookup`, `ntp`, `netstat`, `mdns` (the `.local` name), `wget [-k] URL [-O FILE]`, `curl [-k] [-i\|-I] URL [-o FILE]` (HTTP and HTTPS), `tls HOST[:PORT]` (handshake test), `tls ca` (trusted certificates) |
 | Bluetooth | `bt on\|off`, `bt scan [seconds]`, `bt devices`, `bt pair\|connect\|disconnect <dev>`, `bt audio <dev>\|off`, `bt name`, `bt discoverable` |
+| Microphone | `mic status`, `mic level [seconds] [source]`, `mic rec FILE [seconds] [source]`, `mic gain DB [source]`; sources: `auto`, `built-in`, `headset`, `bluetooth` |
 | SSH | `ssh [-p port] [user@]host [cmd]` (client, `~.` quits), `sshd start\|stop\|status`, `ssh-keygen`; from a computer: `ssh`, `sftp`, `scp` |
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback`; online: `update online`, `update fetch [--apply]`, `pkg [list\|install ID\|remove ID\|upgrade]` |
@@ -191,6 +193,11 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `bt.name` | Cardputer | Bluetooth device name |
 | `bt.audio_auto` | 1 | reconnect the headphones used last (Settings > Bluetooth > *Reconnect headphones*) |
 | `bt.absvol` | 1 | the volume keys set the headphones' own volume; 0 = scale the sound on the Cardputer |
+| `bt.codec` | auto | sound to Bluetooth headphones: `auto` = AAC when they have it, else SBC; `sbc` = always SBC (Settings > Bluetooth > *AAC sound*) |
+| `bt.mic` | automatic | `1` offers the microphone of Bluetooth headphones, `0` does not. Without the setting it is off only when the card lacks `firmware/brcm/BCM4343A2-0071.hcd` (cards made before 0.2.3): with the older patch the Bluetooth chip stops working when the microphone is used |
+| `audio.mic_gain` / `audio.headset_gain` | 24 | gain of the built-in / wired headset microphone in dB, 0–42 in steps of 3 |
+| `audio.headset` | ctia | wiring of a headset plug: `ctia` (most) or `omtp` (some older ones), if its microphone stays silent |
+| `recorder.source` | 0 | the Recorder's microphone: 0 = automatic, 1 = built-in, 2 = headset, 3 = Bluetooth |
 | `ssh.enabled` | 1 | SSH server on port 22 |
 | `ssh.password` | cardputer | SSH password — **change it** |
 | `ssh.sftp` | 1 | SFTP and scp from a computer (`sftp cardputer@cardputer.local`); they start in `/sd` |
@@ -323,6 +330,17 @@ with an adapter). It works next to the built-in keyboard and a mouse. `hid` in t
   the built-in keyboard keeps its own Caps Lock).
 * Battery: like a mouse, an idle keyboard is asked for keys about 16 times a second.
 
+## Bluetooth keyboard and mouse
+
+Put the keyboard or mouse in pairing mode, then Settings > Bluetooth > *Scan for devices* > *Pair*. If it asks for a code,
+type the six digits shown on the Cardputer on the new keyboard and press Enter. Both classic Bluetooth and
+Bluetooth LE devices work. They act like USB ones (see above); the keyboard layout is US.
+
+* After that they connect by themselves when you press a key or move them, as long as Bluetooth is on. Some LE devices
+  change their address for privacy: connect those from *Paired devices*.
+* Only keyboards and mice you paired or connected from the Cardputer can type on it.
+* A paired LE device that is switched off costs a little battery, because the radio keeps listening for it.
+
 ## SSH
 
 With WiFi or wired LAN connected, log in from a computer:
@@ -348,6 +366,10 @@ audio...*; once paired, they are listed in that menu (shell: `bt audio <name>`, 
 The headphones used last reconnect by themselves when Bluetooth comes up, after the connection was lost, or
 when you switch them on; choosing the speaker as output ends that. Their buttons play, pause and skip, and
 their volume follows the Cardputer's and the other way round, if the headphones support it.
+Headphones that support it get AAC sound, the others SBC. If AAC stutters or does not play, turn *AAC sound* off in
+Settings > Bluetooth and reconnect. The headphones' microphone works in the Recorder app, in telephone
+quality; most headphones stop the music while it is on.
+
 In Settings > Bluetooth, **I** on a device of a list shows its signal (RSSI), audio format and address.
 
 Open the Music app, or in the shell `play /sd/music/01-arpeggio.wav`. Headphones mute the speaker

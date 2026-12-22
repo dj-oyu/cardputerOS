@@ -216,6 +216,8 @@ Additions by emu (old CLI and `Emu.push_event` unchanged):
 * `key NAME[+mods]` now carries the character: `key SPACE` → ' ', `key a+shift` → 'A',
   `key 2+shift` → '@', `key ENTER` → '\r'. Punctuation names: MINUS SLASH COMMA DOT ...
 * `key_down`/`key_up NAME[+mods]`, `matrix_down`/`matrix_up R C` (hold keys/modifiers, key repeat).
+* `btdev connect|drop NAME`, `btdev report NAME HEX` (with `--net`): a simulated Bluetooth device connects to the guest, loses
+  its link, sends a HID report. `--mic FILE`, `--headphones`: the microphone and the headphone jack.
 * `ap_down SSID`, `ap_up SSID`, `link up|down` (with `--net`), `host <cmd>` (fails on exit != 0).
 * `--lite`, `imu ...`, `camera light L`: see [Camera, IMU and the Lite model](#camera-imu-and-the-lite-model).
 * `--hdmi [WxH]` (default 1920x1080) attaches an emulated HDMI monitor: the guest's HDMI driver uses
@@ -242,7 +244,7 @@ Additions by emu (old CLI and `Emu.push_event` unchanged):
 
 czhelper standalone: `emu/build/czhelper --shm FILE [--offset 0x1B000000] [--hostfwd SPEC]...
 [--ssh-port N] [--link-up] [--no-net|--no-wifi|--no-bt] [--trace-net] [--ppid PID]`. In attach mode
-stdin takes control lines (`ap_down SSID`, `ap_up SSID`, `link up|down`, `quit`).
+stdin takes control lines (`ap_down SSID`, `ap_up SSID`, `link up|down`, `btdev ...`, `quit`).
 `czhelper --launch -k kernel8.img [--sd sd.img]` runs QEMU too (serial on stdio), with the USB port
 (`--no-usb`), the simulated camera and IMU (`--lite`: none) and registered for `usbhost.py`; `--fw` (+ `--fw-no-tryboot`, `--fw-wdog S`,
 `--fw-panic-reset S`, `--fw-tool PATH`, `--python PATH`) = headless firmware mode (`-k` not needed).

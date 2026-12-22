@@ -99,5 +99,6 @@ czemu_bt_t *czemu_bt_new(czemu_t *e);
 void czemu_bt_reset(czemu_bt_t *b);
 void czemu_bt_poll(czemu_bt_t *b, uint64_t now_ms);
 void czemu_bt_free(czemu_bt_t *b);
+int  czemu_bt_run(czemu_bt_t *b, const char *cmd);
 size_t czemu_bt_audio_read_frames(czemu_bt_t *b, int16_t *dst, size_t max_frames, int *rate);
 size_t czemu_bt_audio_avail_frames(czemu_bt_t *b, int *rate);

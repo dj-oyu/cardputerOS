@@ -92,6 +92,8 @@
 #define CZ_GPIO_PCM_DIN     20
 #define CZ_GPIO_PCM_DOUT    21
 
+#define CZ_IOE_MIC_SW       5      /* headset jack: low = CTIA, high = OMTP (pull-down) */
+
 /* ---- power --------------------------------------------------------------- */
 #define CZ_GPIO_POWERFAIL   6      /* M5Stack "SW_DET": power slide switch, high = ON;
                                       falling edge = switched off, power about to fail */

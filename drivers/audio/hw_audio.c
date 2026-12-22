@@ -22,10 +22,14 @@
 #include <cz/board.h>
 #include <cz/hal.h>
 #include <cz/audio_drv.h>
+#include <cz/audio_in.h>
+#include <cz/board_ioe.h>
+#include <cz/services.h>
 #include <cz/power_pm.h>
 #include "audio_priv.h"
 #include "bcm_pcm.h"
 #include "es8389.h"
+#include <string.h>
 
 /* hp-det-gpios = <&gpio 17 0> (GPIO_ACTIVE_HIGH) with pull-up in the DT:
  * the jack switch pulls the line low while nothing is plugged in. */
@@ -54,6 +58,8 @@ static struct {
     bool hp_irq;
     bool amp;
     u32  bclk_fs;                   /* bit clocks per frame (32/64), next power up */
+    int  mic;                       /* CZ_MIC_* capturing now, 0 = none */
+    int  mic_gain;
 } hw = { .grace_ms = 2000, .volume = 50, .bclk_fs = CZ_AUDIO_BCLK_FS };
 
 static bool hp_read(void)
@@ -73,7 +79,8 @@ static void amp_set(bool on)
 
 static void update_amp(bool settle)
 {
-    bool want = hw.state == HW_ON && !hw.hp && hw.volume > 0;
+    /* on only for the microphone: the speaker has nothing to play */
+    bool want = hw.state == HW_ON && !hw.hp && hw.volume > 0 && (!hw.mic || hw.streaming);
     if (want && !hw.amp && settle)
         cz_sleep_ms(AMP_SETTLE_MS);
     amp_set(want);
@@ -115,6 +122,10 @@ static int power_up(u32 rate)
                 "is BCLK reaching the codec?", csm, (unsigned)(cz_time_ms() - t0));
     else
         CZ_LOGD(AUDIO_TAG, "es8389 normal %u ms after power on", (unsigned)(cz_time_ms() - t0));
+    if (hw.mic) {                                  /* capture went through a rate change */
+        es8389_mic_on(hw.mic == CZ_MIC_HEADSET ? 2 : 1, hw.mic_gain);
+        pcm_rx_quiet(false);
+    }
     update_amp(true);
     CZ_LOGI(AUDIO_TAG, "on: %u Hz, %u fs, %s", (unsigned)rate, (unsigned)hw.bclk_fs,
             hw.hp ? "headphones" : "speaker");
@@ -125,6 +136,8 @@ static int power_up(u32 rate)
  * codec's MCLK and the CSM needs it to ramp down) -> DMA/PCM/clock off */
 static void codec_down(void)
 {
+    if (hw.mic)
+        pcm_rx_quiet(true);
     amp_set(false);
     cz_sleep_ms(10);
     es8389_mute(true);
@@ -203,7 +216,10 @@ static void hw_worker(void *arg)
             cz_mutex_lock(&hw.lock);
             if (!hw.streaming && hw.off_deadline && cz_time_ms() >= hw.off_deadline) {
                 hw.off_deadline = 0;
-                power_down();
+                if (hw.mic)
+                    update_amp(false);
+                else
+                    power_down();
             }
             cz_mutex_unlock(&hw.lock);
         }
@@ -239,6 +255,7 @@ static int hw_open(u32 rate, int ch)
     if (r == 0) {
         hw.streaming = true;
         pcm_set_streaming(true);
+        update_amp(true);
     }
     cz_mutex_unlock(&hw.lock);
     return r;
@@ -306,6 +323,77 @@ static const audio_backend_t hw_backend = {
     .set_volume = hw_set_volume,
     .headphones = hw_headphones,
     .status = hw_status,
+};
+
+/* ---- microphones --------------------------------------------------------------- */
+static bool hw_mic_available(int source)
+{
+    return hw.probed && (source == CZ_MIC_BUILTIN || (source == CZ_MIC_HEADSET && hp_read()));
+}
+
+static int hw_mic_start(int source, u32 rate, int gain_db)
+{
+    cz_wait_event(&hw.init_wq, hw.init_done, 2000);
+    cz_mutex_lock(&hw.lock);
+    int r = hw.codec_ok ? 0 : -CZ_ENODEV;
+    if (r == 0 && source == CZ_MIC_HEADSET) {
+        /* the switch on the jack: low = CTIA (the sleeve is the microphone, most
+         * headsets), high = OMTP; pulled low on the board */
+        bool omtp = !strcmp(cz_setting_get("audio.headset", "ctia"), "omtp");
+        if (cz_ioe_gpio_write(CZ_IOE_MIC_SW, omtp) == 0)
+            cz_ioe_gpio_dir(CZ_IOE_MIC_SW, true);
+    }
+    hw.mic_gain = gain_db;
+    if (r == 0) {
+        if (hw.state != HW_ON) {
+            u32 orate;
+            int och;
+            hw_choose(rate, 1, &orate, &och);
+            hw.mic = source;
+            r = power_up(orate);                   /* switches the ADC on too */
+        } else {
+            r = es8389_mic_on(source == CZ_MIC_HEADSET ? 2 : 1, gain_db);
+            hw.mic = source;
+        }
+    }
+    if (r == 0)
+        r = pcm_rx_start();
+    if (r < 0) {
+        hw.mic = 0;
+        if (hw.state == HW_ON && !hw.streaming)
+            hw.off_deadline = cz_time_ms() + hw.grace_ms;
+    }
+    cz_mutex_unlock(&hw.lock);
+    cz_sem_post(&hw.sem);
+    return r < 0 ? r : (int)pcm_rate();
+}
+
+static void hw_mic_stop(void)
+{
+    pcm_rx_stop();
+    cz_mutex_lock(&hw.lock);
+    hw.mic = 0;
+    if (hw.state == HW_ON) {
+        es8389_mic_off();
+        if (!hw.streaming)
+            hw.off_deadline = cz_time_ms() + hw.grace_ms;
+    }
+    cz_mutex_unlock(&hw.lock);
+    cz_sem_post(&hw.sem);
+}
+
+static void hw_mic_gain(int db)
+{
+    cz_mutex_lock(&hw.lock);
+    hw.mic_gain = db;
+    if (hw.mic && hw.state == HW_ON)
+        es8389_mic_on(hw.mic == CZ_MIC_HEADSET ? 2 : 1, db);
+    cz_mutex_unlock(&hw.lock);
+}
+
+static const audio_mic_t hw_mic = {
+    .available = hw_mic_available, .start = hw_mic_start, .read = pcm_rx_read, .rate = pcm_rate,
+    .stop = hw_mic_stop, .set_gain = hw_mic_gain, .overruns = pcm_rx_overruns,
 };
 
 void cz_audio_set_powerdown_delay_ms(u32 ms)
@@ -395,5 +483,6 @@ int audio_hw_init(void)
     if (cz_pm_add_shutdown_hook)
         cz_pm_add_shutdown_hook(hw_shutdown);
     audio_core_register(&hw_backend);
+    audio_mic_register(&hw_mic);
     return 0;
 }

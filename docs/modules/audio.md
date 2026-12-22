@@ -10,11 +10,14 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
 | `drivers/audio/hw_audio.c` | Hardware backend `es8389`: power states, speaker amp, headphone detect, idle power down |
 | `drivers/audio/bcm_pcm.c/.h` | BCM2835 PCM/I2S master + looped TX DMA ring (hardware only) |
 | `drivers/audio/es8389.c/.h` | ES8389 register sequences (init, hw_params, power on/standby, mute, volume) |
+| `drivers/audio/mic.c` | Microphone core: picks the source (built-in, headset, Bluetooth), converts the rate, gain settings |
 | `drivers/audio/null_audio.c` | `null` backend: discards samples at real-time pace (no codec / no PV audio) |
 | `drivers/audio/util.c` | Portable DSP (also built on the host): resampler, channel conversion, volume, mixing, tone generator, `cz_audio_beep` |
 | `drivers/audio/shell_audio.c` | `audio` shell command |
 | `drivers/audio/selftest_audio.c` | Self test, only with `-D CZ_SELFTEST_AUDIO` |
 | `include/cz/audio_util.h` | DSP API (portable, no kernel dependencies) |
+| `include/cz/audio_in.h` | Microphone API (`cz_mic_*`) |
+| `services/recorder/`, `include/cz/recorder.h` | WAV recorder service (`cz_rec_*`, `/sd/recordings`) and the `mic` shell command; the app is `apps/recorder` |
 | `include/cz/audio_drv.h` | Status, blocking tone, power-down delay |
 | `tests/host/audio/` | `run.sh` (host unit tests), `emu_test.sh` (QEMU + WAV capture), `check_wav.py` |
 
@@ -56,6 +59,20 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
 * Volume curve: 0 = mute, 1..100 maps to -49.5..0 dB (0.5 dB per step). The codec DAC volume register is
   `0xBF + 2*(dB)` (0.5 dB/LSB), and the PV backend passes the percentage to the host.
 
+## Microphones (`include/cz/audio_in.h`)
+* `cz_mic_open(rate, source)`, `cz_mic_read(buf, n, timeout_ms)` (mono S16), `cz_mic_close()`. One user at a time; a second
+  gets `-CZ_EBUSY`. 8..48 kHz; the core resamples when the source runs at another rate, also when that changes meanwhile.
+* Sources: `CZ_MIC_BUILTIN`, `CZ_MIC_HEADSET` (a 4-pole plug in the headphone jack), `CZ_MIC_BLUETOOTH`
+  ([bt.md](bt.md)). `CZ_MIC_AUTO` takes the headset, else Bluetooth headphones, else the built-in one.
+* Gain: `audio.mic_gain` and `audio.headset_gain`, 0..42 dB in steps of 3, default 24. `audio.headset` = `ctia` (default) or
+  `omtp`: how the plug is wired.
+* Hardware: the built-in microphone is on the codec's LIN1/RIN1, the headset's on LIN2/RIN2; IO expander pin 5 switches the
+  plug's wiring. The PCM block records with the clock of the output and a DMA ring of 8 x 1024 frames. The ADC and
+  the ring run only while a microphone is open; the speaker amplifier stays off when nothing plays. No detection of
+  a plug without a microphone: it records silence.
+* Emulator: `CZPV_F_MIC`; czrun feeds 440 Hz as the built-in and 1000 Hz as the headset microphone (`--headphones`), or
+  `--mic FILE`. The GUI emulator has no microphone yet.
+
 ## Emulator backend (`pv-audio`)
 * Writes into the 1 MiB PV ring with ~150 ms of buffering, then sleeps (~37 ms) when the buffer is full.
   `czrun` drains the ring instantly every 10 ms, so the driver also paces itself against a real-time clock: playback
@@ -63,7 +80,7 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
   driver drops data at real-time pace (with a warning) and keeps going.
 * `close` drains, then sets `enabled = 0`. Volume and headphones go through `czpv_audio.volume/headphones`.
 
-## Hardware backend (`es8389`), hardware only, untested
+## Hardware backend (`es8389`), hardware only
 * **I2S**: the PCM block (0x3F203000) is bit and frame clock master on GPIO18-21 ALT0 (DT dai-link
   `bitclock-master`/`frame-master` = cpu). I2S format, 2 x 16-bit in 32 fs by default (16-bit slots, the frame the
   vendor Linux stack produces for S16_LE: bcm2835-i2s frame = 2 x sample width). 64 fs (32-bit slots) is
@@ -107,6 +124,8 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
   (checked in QEMU with `-DCZ_AUDIO_FORCE_HW`).
 
 ## Shell
+`mic status` · `mic level [s] [source]` · `mic rec FILE [s] [source]` · `mic gain DB [source]`
+
 `audio` (status) · `audio vol <0-100>` (also saved to `audio.volume`) · `audio tone <hz> <ms> [amp%]` ·
 `audio beep [hz] [ms]` · `audio force <rate|0>` (debug: force the backend rate to exercise the resampler).
 Bring-up (es8389 only): `audio codec` (driver state, amp, raw headphone GPIO, PCM CS/MODE/TXC/DREQ, PCM clock, CSM
@@ -131,9 +150,10 @@ frame, used from the next power up; refused while the codec is on).
   tuning macros are therefore named `CZ_AUDIOTEST_RATE/CH/FREQ/MS/BEEPMIX`.
 
 ## Limitations / TODO
-* Everything in `hw_audio.c`, `bcm_pcm.c`, and `es8389.c` is untested on hardware. See the bring-up checklist
-  below.
-* There is no capture (microphone) path, and the codec's ADC stays powered down.
+* Playback works on the device (speaker and headphones, "実機の記録" in `docs/HW_BRINGUP.md`).
+* The built-in microphone works on the device (HW run 42); the headset's gave no signal with
+  the one headset tried, cause unknown. While playback changes the rate, the
+  codec restarts and a capture reads about 0.6 s of silence.
 * There is a single output stream. Beeps are the only mixing; a multi-client mixer would go in `core.c`.
 
 ## Hardware bring-up checklist

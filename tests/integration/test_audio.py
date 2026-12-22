@@ -2,6 +2,8 @@
 import array
 import math
 import os
+import re
+import struct
 import subprocess
 import time
 import wave
@@ -139,3 +141,91 @@ def audio_keyclick(ctx):
         else:
             check(frames == 0, f"{frames} frames of audio with the key click off")
     return f"on: {results[1]} frames for 4 keys, off: {results[0]}"
+
+
+def _pull(g, path):
+    """Size and data peak of a WAV in the guest (its header must match the file)."""
+    out = g.cmd(f"hexdump -n 48 {path}", timeout=5)
+    data = bytes(int(b, 16) for line in re.findall(r"^[0-9a-f]{4,8}:?\s+((?:[0-9a-f]{2}\s+){1,16})", out, re.M)
+                 for b in line.split())
+    check(data[:4] == b"RIFF" and data[8:16] == b"WAVEfmt ", f"no WAV header: {out[:200]!r}")
+    return struct.unpack_from("<I", data, 24)[0], struct.unpack_from("<I", data, 40)[0]
+
+
+@test("microphone", "audio")
+def audio_microphone(ctx):
+    """`mic`: the built-in microphone hears czrun's 440 Hz, the headset (plugged in) its 1000 Hz and is chosen
+    by itself; a recording at 48 kHz has a right header and plays back at the same pitch while the microphone
+    is off; two users at once: the second gets "busy"."""
+    ctx.require_cmd("mic")
+    res = []
+    for plugged in (False, True):
+        wav = ctx.artifact(f"audio-mic-{int(plugged)}.wav")
+        want = 1000 if plugged else 440
+        g = shell_session(ctx, f"audio-mic-{int(plugged)}", sd=ctx.sd_image(f"mic-{int(plugged)}", no_music=True),
+                          audio=wav, extra={"headphones": plugged})
+        try:
+            st = g.cmd("mic status")
+            check(bool(re.search(r"headset\s+available", st)) == plugged, f"headset state: {st!r}")
+            out = g.cmd("mic level 1", timeout=6, quiet_s=1.2)
+            hz = [int(x) for x in re.findall(r"~(\d+) Hz", out)]
+            check(("headset" if plugged else "built-in") in out and hz and all(abs(h - want) < want * 0.02 for h in hz),
+                  f"mic level: {out!r}")
+            out = g.cmd("mic rec /tmp/r.wav 2", timeout=8, quiet_s=2.6)
+            check(re.search(r": 2\.[0-3] s", out), f"mic rec: {out!r}")
+            rate, data = _pull(g, "/tmp/r.wav")
+            check(rate == 48000 and 192000 <= data <= 222000, f"header: {rate} Hz, {data} bytes")
+            g.cmd("play /tmp/r.wav", timeout=5)
+            time.sleep(2.8)
+            check(re.search(r"microphone off", g.log) and "in use" not in g.cmd("mic status"), "microphone still on")
+            check(not g.faulted(), f"fault: {g.faulted()}")
+        finally:
+            g.stop()
+        a = wav_analysis(wav)
+        check(abs(a["freq_hz"] - want) < want * 0.03, f"played back at {a['freq_hz']:.0f} Hz, not {want}")
+        res.append(f"{want} Hz -> {a['freq_hz']:.0f} Hz")
+    return ", ".join(res)
+
+
+@test("recorder_app", "ui")
+def recorder_app(ctx):
+    """Recorder app: Enter records (recorder-rec.png), Enter saves; the file is listed and selected
+    (recorder-list.png), plays with Enter, and D deletes it; HOME while recording finishes the file."""
+    ctx.require_symbols("cz_rec_start", what="recorder")
+    g = shell_session(ctx, "recorder", sd=ctx.sd_image("recorder", no_music=True))
+    try:
+        g.serial("app recorder\n")
+        time.sleep(0.8)
+        g.key("ENTER")
+        time.sleep(2.5)
+        check("in use: built-in" in g.cmd("mic status"), "not recording")
+        g.shot(ctx.artifact("recorder-rec.png"))
+        g.key("ENTER")
+        time.sleep(2.0)
+        check("in use" not in g.cmd("mic status"), "the microphone stays on after the recording")
+        g.shot(ctx.artifact("recorder-list.png"))
+        check(len(re.findall(r"REC_\d{8}_\d{6}\.wav", g.cmd("ls /sd/recordings"))) == 1, "no recording saved")
+        g.key("ENTER")
+        time.sleep(0.8)
+        check("REC_" in g.cmd("np"), "Enter does not play the recording")
+        g.key("D")
+        time.sleep(0.5)
+        g.shot(ctx.artifact("recorder-delete.png"))
+        g.key("ENTER")
+        time.sleep(0.5)
+        check("REC_" not in g.cmd("ls /sd/recordings"), "D does not delete")
+        g.serial("app recorder\n")
+        time.sleep(0.3)
+        g.key("HOME")
+        time.sleep(0.5)
+        g.serial("app recorder\n")
+        time.sleep(0.8)
+        g.key("ENTER")
+        time.sleep(1.5)
+        g.serial("app launcher\n")
+        time.sleep(1.5)
+        check("in use" not in g.cmd("mic status"), "the microphone stays on in the background")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "record, save, play, delete; stops when the app leaves"

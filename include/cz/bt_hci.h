@@ -79,6 +79,12 @@ enum { CZ_BT_EV_POWER = 1, CZ_BT_EV_DEVICE_FOUND = 2, CZ_BT_EV_CONNECTED = 3,
 typedef void (*cz_bt_listener_t)(int ev, const u8 addr[6], void *arg);
 int  cz_bt_add_listener(cz_bt_listener_t fn, void *arg);
 
+/* ---- keyboards and mice -------------------------------------------------------
+ * cz_bt_pair() and cz_bt_connect() also set an input device up (HID over
+ * BR/EDR or over LE GATT); it then reconnects by itself.  True while this one
+ * is attached to the input system. */
+bool cz_bt_is_input_active(const u8 addr[6]);
+
 /* ---- raw HCI (diagnostics) ---------------------------------------------------
  * Synchronous command; rsp receives the Command Complete return parameters
  * (status first).  Returns rsp length, or <0 error.                            */

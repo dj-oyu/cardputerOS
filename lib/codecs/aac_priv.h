@@ -11,6 +11,12 @@ extern const u16 *const czc_aac_swb_short[13];
 extern const u8 czc_aac_num_swb_long[13];
 extern const u8 czc_aac_num_swb_short[13];
 
+/* ---- shared with the encoder (aac.c) -------------------------------------- */
+void czc_aac_dct4_init(void);
+/* u[n] = scale * sum_k X[k] cos(pi / M (n + 1/2)(k + 1/2)), M 1024 or 128; tmp: M floats */
+void czc_aac_dct4(const float *X, float *u, int M, float scale, float *tmp);
+const float *czc_aac_sine(int M);       /* rising half of the sine window */
+
 /* ---- decoder ----------------------------------------------------------------- */
 #define CZC_AAC_FRAME 1024              /* samples per channel per frame */
 

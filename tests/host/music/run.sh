@@ -57,6 +57,24 @@ fi
 for f in opus_48k.opus opus_silk.ogg opus_51.opus aac_44k.m4a aac_mono.aac aac_51.m4a aac_pluck_pns.m4a; do
     "$OUT/test_codecs_asan" damage "$OUT/vectors/$f"
 done
+echo "== AAC encoder"
+$CC $CFLAGS -fsanitize=address,undefined -fno-sanitize-recover=all -o "$OUT/test_aac_enc" "$HERE/test_aac_enc.c" \
+    "$ROOT/lib/codecs/aac.c" "$ROOT/lib/codecs/aac_tables.c" "$ROOT/lib/codecs/aac_enc.c" -lm
+"$OUT/test_aac_enc"
+# another decoder reads it without a complaint, all of it
+"$OUT/test_aac_enc" encode "$OUT/vectors/wav_s16_44k.wav" "$OUT/enc.aac" 740
+ffmpeg -v warning -y -i "$OUT/enc.aac" -c:a pcm_s16le "$OUT/enc.wav" 2>&1 | grep -v 'Estimating duration' && { echo "ffmpeg complains"; exit 1; }
+python3 - "$OUT/vectors/wav_s16_44k.wav" "$OUT/enc.wav" <<'PY'
+import array, math, sys, wave
+a, b = (array.array("h", w.readframes(w.getnframes())) for w in map(wave.open, sys.argv[1:]))
+d = 2048 * 2
+n = min(len(a), len(b) - d)
+assert n > len(a) - 4 * 1024 * 2, "ffmpeg decoded too little"
+s = sum(x * x for x in a[:n]); e = sum((a[i] - b[i + d]) ** 2 for i in range(n))
+snr = 10 * math.log10((s + 1) / (e + 1))
+print(f"decoded by ffmpeg: SNR {snr:.1f} dB")
+assert snr > 15
+PY
 echo "== player dsp"
 "$OUT/test_player_dsp"
 echo "== playlists"

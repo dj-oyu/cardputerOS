@@ -5,8 +5,11 @@ Host-side HCI controller for the CardputerOS emulator: the guest's BT stack
 (include/cz/pv.h); this library is the controller on the other end.
 
 * Files: `bt_sim.h` (API), `bt_sim.c` (controller + remote devices + L2CAP/AVDTP
-  sink), `sbc_dec.c` (SBC decoder for the simulated headphones).
-  Compile **all `*.c` in this directory**; plain C99, no dependencies (no libm),
+  sink), `sbc_dec.c` (SBC decoder for the simulated headphones), `sim_hfp.c` (their
+  hands-free unit: RFCOMM, AT commands), `sim_ble.c` (the LE keyboard: SMP, GATT),
+  `aac_dec.c` (glue to the AAC decoder of `lib/codecs`; without it, and
+  `bt_sim_set_aac()`, the headphones offer SBC only).
+  Compile all `*.c` in this directory but, if you like, `aac_dec.c`; plain C99, no dependencies (no libm),
   single-threaded, no allocation.  `cc -std=c99 -pedantic -Wall -Wextra -Werror` clean.
 * Owner: bt agent.  Tests: `tests/host/bt/run.sh` (links it with the guest HCI
   core), `tests/host/bt/qemu_bt.py` (serves the PV rings from Python via ctypes).
@@ -41,8 +44,9 @@ patchram/baud/sleep VSCs are accepted.
 
 | Device | Address | Radio | Pairing (IO cap) | Notes |
 |---|---|---|---|---|
-| CZ Headphones | 0C:A6:94:11:22:33 | BR/EDR, EIR name, RSSI -48 | NoInputNoOutput: just works | A2DP SBC sink (AVDTP, also as initiator), decodes the stream; AVRCP volume and buttons |
-| BT Keyboard | 04:52:C7:AA:BB:CC | BR/EDR, no EIR, RSSI -62 | KeyboardOnly: passkey entry, the "user" types it after 0.4 s | name only via Remote Name Request |
+| CZ Headphones | 0C:A6:94:11:22:33 | BR/EDR, EIR name, RSSI -48 | NoInputNoOutput: just works | A2DP SBC sink (AVDTP, also as initiator), decodes the stream (SBC, AAC); AVRCP volume and buttons; HFP microphone: a 600 Hz tone |
+| BT Keyboard | 04:52:C7:AA:BB:CC | BR/EDR, no EIR, RSSI -62 | KeyboardOnly: passkey entry, the "user" types it after 0.4 s | name only via Remote Name Request; HID keyboard + mouse |
+| LE Keyboard | F4:3E:9D:77:88:99 (random static) | LE only | just works or passkey, legacy or Secure Connections (`bt_sim_le_mode`) | HID over GATT keyboard + mouse; advertises after `bt_sim_remote_connect("LE")` |
 | Pixel Phone | 3C:28:6D:44:55:66 | dual mode: EIR + LE ADV_IND (flags 0x1A, appearance 0x0040) + SCAN_RSP name | DisplayYesNo: numeric comparison | can connect to us: `bt_sim_remote_connect("Pixel")` |
 
 Inquiry results arrive 0.3 s, 0.75 s, 1.2 s after HCI_Inquiry (extended inquiry
@@ -64,4 +68,5 @@ after 0.8 s.
 * `bt_sim_hp_setup(start)`, `bt_sim_hp_drop()`, `bt_sim_hp_key(op)`, `bt_sim_hp_volume(v)`,
   `bt_sim_hp_state(&volume, &status)`: the headphones set the stream up, lose the link,
   press a button, change their volume; what they were told.
+* `bt_sim_hid_report(name, rep, n)`, `bt_sim_hid_leds(name)`, `bt_sim_link_drop(name, reason)`: use the keyboards.
 * `bt_sim_set_logger(fn)`: one line per notable event ("CZ Headphones paired").
