@@ -17,6 +17,10 @@ typedef struct {
     u32    allocs, frees;
 } cz_heap_stats_t;
 void cz_heap_stats(cz_heap_stats_t *st);          /* main heap */
+#ifdef CZ_SELFTEST_ESBUILD
+bool cz_heap_window_begin(void);
+size_t cz_heap_window_end(void);
+#endif
 void cz_dma_stats(cz_heap_stats_t *st);           /* DMA pool  */
 /* Walk the main heap and the DMA pool and verify every block header, the
  * physical chain and the free lists.  Returns 0 if consistent, -CZ_EIO on

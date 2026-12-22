@@ -11,7 +11,8 @@ with both `CZ_SELFTEST_TAMAGO` and `CZ_POOL_RESIDENT` enabled. Without
 G4 the hardware image is `/sd/go-time.bin`. With G4 and G5, worker, parse and
 bind use `/sd/g4probe/probe.bin`. A G6 build uses `/sd/g6probe/probe.bin`
 for all modes. G7 uses `/sd/g7probe/probe.bin` so that rollback preserves
-the previous payload. QEMU always uses `/sd/probe.bin`.
+the previous payload. The alternative esbuild image goes in
+`/sd/esjsx/probe.bin`. QEMU always uses `/sd/probe.bin`.
 Cancellation tests and execution on core 0 remain emulator-only.
 
 From the repository root with the normal QEMU build prerequisites installed:
@@ -323,7 +324,7 @@ The test alternates launch order and samples uptime and VM peak at the
 application log statement. These figures exclude early VM startup and
 teardown. They do not measure sustained throughput or physical SD speed.
 
-## QEMU esbuild worker
+## esbuild worker
 
 This is a separate SD payload. Use the same TAMAGO and CROSS environment
 as G7. Use an unpacked Hono 4.12.15 package for the integration fixture.
@@ -338,7 +339,23 @@ python3 tests/integration/hono_stage.py /path/to/hono/package build/hono
 python3 tests/integration/esbuild_hono.py -B build/go-es --hono build/hono
 ```
 
-The emulator command `goprobe bundle /sd/h/main.js /sd/out.js` starts
+Use esbuild for application bundles in this configuration. Rollup remains
+available for benchmarking. Example shell commands for files on SD:
+
+```sh
+esbuild /sd/main.ts /sd/main.js
+node /sd/main.js
+esbuild /sd/view.jsx /sd/view.js
+jsapp /sd/view.js
+```
+
+JSX and TSX use UI.createElement and UI.Fragment from jsapp. The editor's
+in-process TypeScript preview is independent of these shell commands.
+With the launcher open and /sd/esui absent, run
+`python3 tests/integration/esbuild_ui.py --device --jsx -B build/esui`
+to compare interactive TSX and JSX frames on hardware.
+
+Each command (`esbuild` or its alias `goprobe bundle`) starts
 one Go runtime in a resident worker for this invocation. Core 0 supplies
 the entry snapshot. Each esbuild OnLoad for a dependency parks the worker
 with a request in its arena. Core 0 reads into the shared buffer and sends
@@ -347,7 +364,7 @@ module checkpoint observes cancellation, with no preemption guarantee
 inside a single parse or link. After worker exit Core 0 stages the retained
 JS slice and publishes it atomically before releasing the 40 MiB arena.
 
-Use explicit .js, .ts or .tsx paths relative to the importer or absolute
+Use explicit .js, .jsx, .ts or .tsx paths relative to the importer or absolute
 under /sd. The plugin leaves node: imports external. No npm discovery,
 tsconfig search or type checking. Use a distinct output file including
 FAT aliases. Each input is limited to 128 KiB and the single ES2022 module
@@ -362,3 +379,26 @@ build including dependency reads took 302,729 µs and publication 23,206 µs.
 Total 2,546,925 µs. The arena high-water offset was 24 MiB including
 the 7,420,544-byte image. HeapAlloc at build completion was 3,043,752
 bytes. This single emulator sample does not predict device throughput.
+
+### Device comparison with Rollup
+
+The benchmark build retains the editor, SKK, the regular TypeScript tool
+and the SD read benchmark. Add `-D CZ_TYPESCRIPT -D CZ_ZCODE -D CZ_IME_SKK
+-D CZ_SELFTEST_SDREAD` to the esbuild build command. The Go payload
+replaces the G6 probe in this slot only. Copy `probe.bin` and
+`esbuild.LICENSE.md` from `gen/lib_tamago` to `/sd/esjsx/`. Keep `/sd/esprobe/` intact for older firmware.
+
+For a disposable fixture, stage the same Hono tree as in QEMU at
+`/sd/honog7/` and the contents of the rollup.py output at
+`/sd/honog7/tool/`. The test overwrites es.js and ru.js in that tree.
+Run `python3 tests/integration/hono_bundlers.py --device`. Each pair
+alternates the order and runs each output through the loopback test.
+
+`bundlebench esbuild` and `bundlebench rollup` enclose the complete
+nested shell command, including loading the tool, diagnostic output,
+saving and teardown. The main heap peak above its value at command
+entry includes concurrent OS activity and the full Go arena reservation.
+It excludes the DMA pool. Go's arena high-water position and Rollup's
+VM accounting have different scopes. Compare the OS measurements directly.
+The inner build and save timers exclude startup, and the Go entry snapshot
+is read separately before starting the worker.

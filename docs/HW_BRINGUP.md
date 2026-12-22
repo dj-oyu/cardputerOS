@@ -579,3 +579,56 @@ listen コールバックまで。VM 作成前後の初期化の一部は含ま�
 
 予備測定の中央値は 214.188 / 192.067 ms。ログは build/g7/honobench.log、
 hono30.log。実機での TypeScript 変換や継続的なリクエスト処理性能は対象外。
+
+### run 43（2026-12-22）TamaGo esbuild と QuickJS Rollup で Hono をバンドル
+
+旧 A（b6947b422c6891fa）の全 3,422,424 B を実機で SHA-256 照合して退避。
+B（8cfed11bd3bd22ec）を残して A（631fa9ccf5f6e451）を試験起動し、初回で committed。
+/sd/esprobe/probe.bin は 7,420,544 B。G6 の SD データは維持。
+再現手順は lib/tamago/README.md。QEMU で双方の動作確認後、
+tests/integration/hono_bundlers.py --device を実行した。
+
+Hono 4.12.15 の同じ 25 モジュール（71,609 B）を各 6 回、各組で順番を反転。
+毎回ツールを新規起動。node:http は外部で、生成した JS は別の QuickJS で毎回起動し、
+全 12 回でループバック HTTP 200 と JSON の id を確認。終了時の残存ジョブ 0。
+Rollup は前回同様に request.js と utils/body.js の循環依存を警告した。
+
+| 中央値 | esbuild 0.25.12 | Rollup 2.80.0 |
+|---|---:|---:|
+| コマンド全体 ms（最小–最大） | 763.284（752–804） | 4,299.675（4,234–4,796） |
+| 生成と保存 ms | 306.862 | 3,504.718 |
+| OS メインヒープのピーク増分 B | 41,949,920 | 15,625,040 |
+| 出力 B | 60,728 | 60,476 |
+
+シェル実行の前後を共通の計測区間とし、ヒープはその間の他タスクの増減も含む。
+esbuild の生成と保存には別計測のエントリ読み込みを含まない。Core 1 で実行し、
+SD イメージ読み込みと検証の重複込みで 407.656 ms、Go 初期化 13.980 ms、
+依存読み込み込みの生成 163.424 ms、保存 143.741 ms。各中央値は独立に算出した。
+Go の 40 MiB 予約のうちイメージ込みの最大到達位置は全回 24 MiB。
+完了時 HeapAlloc は 3,636,984 B、GC 全回 0。Rollup の VM ピーク 14,505,232 B。
+記録と対応 ELF、退避イメージは build/hw-es/ に保存。
+
+### run 44（2026-12-22）esbuild の TS 実行と TSX・JSX の ShapoGFX 描画
+
+A 631fa9ccf5f6e451 で goprobe bundle による TS と TSX の動作を確認。
+画面復帰で最初の Enter が消費されたため、操作前に割り当てのない Q を送信。
+旧 B 8cfed11bd3bd22ec は全 3,430,616 B の SHA-256 を照合し、
+build/hw-esjsx/slot-B-8cfed11bd3bd22ec.img に退避。QEMU で JSX を確認後、
+A と /sd/esprobe を維持し、B 4e90939042648bca と /sd/esjsx で起動確定。
+
+tests/integration/esbuild_ui.py --device --jsx で各回 Core 1 に新しい Go ランタイムを起動。
+初回は BMP の USB 転送が途中で切れたため、不完全な取得だけ再試行可能にした。
+再実行は全画面を再取得なしで完走。各入力 1 回。総時間はコマンド内の計測で、
+イメージ読み込み・検証、初期化、生成、保存を含み、node と jsapp の時間は含まない。
+
+| 入力 | モジュール数 | 読込・検証 ms | 依存読込込み生成 ms | 総時間 ms |
+|---|---:|---:|---:|---:|
+| cli.ts | 2 | 410.477 | 24.417 | 496.219 |
+| counter.tsx | 2 | 410.305 | 25.167 | 495.104 |
+| view.jsx | 1 | 410.628 | 21.869 | 496.396 |
+
+型注釈・未使用の定数が消え、node で Promise を経由して es-ts-ok 42 を出力。
+jsapp では UI.createElement からボタンを ShapoGFX で描画。
+初期、加算、Reset 選択、リセットの各 320×170 RGB565 画面は TSX と JSX で完全一致。
+Esc 後は jsapp プロセスなし、jobs running 0、ホームに復帰。/sd/esui は削除済み。
+ログ・生成物・画面は build/hw-esui-b2/、カーネルと ELF は build/hw-esjsx/。

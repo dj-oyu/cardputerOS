@@ -122,7 +122,7 @@ static int read_source(cz_tty_t *tty, const char *name)
 #endif
     if (!ext || (strcmp(ext,".ts") && strcmp(ext,".tsx")
 #ifdef CZ_SELFTEST_ESBUILD
-                 && strcmp(ext,".js")
+                 && strcmp(ext,".js") && strcmp(ext,".jsx")
 #endif
                  )) return 1;
     cz_file_t *f;
@@ -560,7 +560,6 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
 {
     if (console) return 1;
 #ifdef CZ_SELFTEST_ESBUILD
-    if (cz_platform() != CZ_PLATFORM_EMU) return 1;
     module_request = NULL;
     bool source_cmd = false;
 #elif defined(CZ_SELFTEST_TSGO)
@@ -632,7 +631,7 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     if (source_cmd) {
         if (read_source(tty,argv[2])) {
 #ifdef CZ_SELFTEST_ESBUILD
-            cz_tty_puts(tty,"Expected distinct SD input (.js/.ts/.tsx, 128 KiB max)\n");
+            cz_tty_puts(tty,"Expected distinct SD input (.js/.jsx/.ts/.tsx, 128 KiB max)\n");
 #else
             cz_tty_puts(tty,"Cannot read /sd/*.ts or *.tsx (128 KiB max)\n");
 #endif
@@ -642,7 +641,9 @@ static int probe(cz_tty_t *tty, int argc, char **argv)
     }
 #endif
     cz_file_t *f;
-#ifdef PROBE_OUTPUT
+#ifdef CZ_SELFTEST_ESBUILD
+    const char *hw_image = "/sd/esjsx/probe.bin";
+#elif defined(PROBE_OUTPUT)
     const char *hw_image = "/sd/g7probe/probe.bin";
 #elif defined(CZ_SELFTEST_TSGO_CHECK)
     const char *hw_image = "/sd/g6probe/probe.bin";
@@ -732,7 +733,38 @@ done:;
     return rc;
 }
 #ifdef CZ_SELFTEST_ESBUILD
-CZ_SHELL_CMD(goprobe, "goprobe bundle /sd/main.js /sd/out.js - QEMU esbuild", probe);
+CZ_SHELL_CMD(goprobe, "goprobe bundle /sd/main.js /sd/out.js - esbuild", probe);
+
+static int cmd_esbuild(cz_tty_t *tty, int argc, char **argv)
+{
+    if (argc != 3) {
+        cz_tty_puts(tty,"Usage: esbuild <input.js|jsx|ts|tsx> <output.js>\n");
+        return 1;
+    }
+    char *args[] = {argv[0],"bundle",argv[1],argv[2],NULL};
+    return probe(tty,4,args);
+}
+CZ_SHELL_CMD(esbuild, "esbuild <entry> <out.js> - bundle JS, JSX, TS or TSX on SD", cmd_esbuild);
+
+/* Time both tools at the same boundary, including VM startup and teardown. */
+static int bundlebench(cz_tty_t *tty, int argc, char **argv)
+{
+    if (argc != 2) return 1;
+    const char *line;
+    if (!strcmp(argv[1],"esbuild"))
+        line = "goprobe bundle /sd/honog7/main.js /sd/honog7/es.js";
+    else if (!strcmp(argv[1],"rollup"))
+        line = "node /sd/honog7/tool/bundle.mjs /sd/honog7/main.js /sd/honog7/ru.js";
+    else return 1;
+    if (!cz_heap_window_begin()) return 1;
+    u64 start = cz_time_us();
+    int rc = cz_shell_exec(tty,line);
+    u64 dt = cz_time_us()-start;
+    size_t peak = cz_heap_window_end();
+    cz_tty_printf(tty,"bundlebench %s wall_us %lu heap_delta %lu status %d\n",argv[1],dt,peak,rc);
+    return rc;
+}
+CZ_SHELL_CMD(bundlebench, "bundlebench esbuild|rollup - write Hono test outputs in /sd/honog7", bundlebench);
 #elif defined(CZ_SELFTEST_TSGO_EMIT)
 CZ_SHELL_CMD(goprobe, "goprobe emit /sd/file.ts[x] /sd/out.js | check|check-nolib|bind|parse file | worker", probe);
 #elif defined(CZ_SELFTEST_TSGO_CHECK)

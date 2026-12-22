@@ -19,7 +19,10 @@ func bundle(entry, text string) int32 {
 	start := goos.Nanotime()
 	var lock sync.Mutex
 	count, size := 0, 0
-	loaders := map[string]api.Loader{".js": api.LoaderJS, ".ts": api.LoaderTS, ".tsx": api.LoaderTSX}
+	loaders := map[string]api.Loader{
+		".js": api.LoaderJS, ".jsx": api.LoaderJSX,
+		".ts": api.LoaderTS, ".tsx": api.LoaderTSX,
+	}
 	sd := api.Plugin{Name: "sd", Setup: func(b api.PluginBuild) {
 		b.OnResolve(api.OnResolveOptions{Filter: ".*"}, func(a api.OnResolveArgs) (api.OnResolveResult, error) {
 			id := a.Path
