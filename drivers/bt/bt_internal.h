@@ -254,6 +254,7 @@ void bt_a2dp_conn_closed(u16 handle);
 void bt_a2dp_housekeeping(void);
 bool bt_hci_in_rx(void);                  /* true while dispatching events in the RX thread */
 void bt_a2dp_volume_refresh(void);        /* absolute volume came or went: gain again */
+bool bt_a2dp_routed(void);                /* the audio core plays to the headphones */
 int  bt_audio_connect_paired(const u8 addr[6]);   /* cz_bt_audio_connect without pairing */
 u32  bt_a2dp_packets(void);
 

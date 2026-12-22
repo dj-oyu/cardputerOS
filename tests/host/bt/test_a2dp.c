@@ -275,9 +275,17 @@ static void test_reconnect(void)
     /* they connect and set the stream up themselves */
     CHECK(bt_sim_remote_connect("CZ") == 0);
     host_advance(600);
-    CHECK(bt_sim_hp_setup() == 0);
-    host_advance(500);
-    CHECK(cz_bt_audio_active() && on_bt());
+    cz_audio_set_volume(40);
+    CHECK(bt_sim_hp_setup(0) == 0);
+    host_advance(500);                                /* set up, but starting it is left to us */
+    CHECK(cz_bt_audio_active() && !on_bt() && !cz_bt_audio_volume_linked());
+    host_advance(1500);
+    CHECK(host_run_thread() && on_bt());
+    host_advance(600);
+    int vol, st;
+    bt_sim_hp_state(&vol, &st);
+    CHECK(cz_bt_audio_volume_linked() && vol == 51);  /* our 40 %, not a default */
+    cz_audio_set_volume(100);
     char fmt[48];
     CHECK(cz_bt_audio_format(fmt, sizeof(fmt)) == 0 && !strcmp(fmt, "SBC 44.1 kHz joint, bitpool 35"));
     u32 f = sim().a2dp_frames, bad = sim().a2dp_bad;
@@ -287,6 +295,14 @@ static void test_reconnect(void)
     cz_audio_close();
     host_advance(100);
     CHECK(sim().a2dp_frames - f == 160 && sim().a2dp_bad == bad);
+
+    /* the same with headphones that also start it */
+    CHECK(cz_bt_disconnect(HP) == 0);
+    CHECK(bt_sim_remote_connect("CZ") == 0);
+    host_advance(600);
+    CHECK(bt_sim_hp_setup(1) == 0);
+    host_advance(500);
+    CHECK(cz_bt_audio_active() && on_bt());
     host_advance(2000);
     CHECK(host_run_thread() && cz_bt_audio_active());  /* adds the remote control */
     host_advance(300);

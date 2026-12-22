@@ -46,7 +46,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping. Joins a saved network about 7–8 s after power-on. Answers as `cardputer.local` (mDNS) | ✅ |
 | HTTPS | TLS 1.2 (BearSSL) with certificate checks against the Mozilla root list on the card: `wget`, `curl`, `tls` | ✅ about 700 KiB/s over WiFi |
 | Wired LAN | The RJ45 port (USB switch on Host): USB host mode with the internal hub, USB Ethernet (CDC ECM) as `eth0`, DHCP, preferred over WiFi. `lsusb`, `usbhost` | ✅ 11.5 MB/s download |
-| Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones, which reconnect by themselves; their buttons and volume (AVRCP) | ✅ scan, pairing, A2DP, reconnecting, volume link (buttons only in the emulator so far) |
+| Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones, which reconnect by themselves; their buttons and volume (AVRCP) | ✅ scan, pairing, A2DP, reconnecting, buttons, volume link |
 | SSH | SSH server (ed25519 public key and password login) with SFTP and scp, and SSH client (app and `ssh` command) | ✅ server, SFTP and scp |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
 | Shell | Over 80 commands (`ls cat cp grep sort play wifi bt ping top dmesg set/get ...`) with pipes, `<` / `>` and wildcards. The same shell over serial, in the Terminal app (Japanese text included), over SSH and over USB | ✅ |

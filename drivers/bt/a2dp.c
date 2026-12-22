@@ -432,6 +432,7 @@ void bt_a2dp_volume_refresh(void)
         bt_aud_set_volume(a2.vol);
 }
 
+bool bt_a2dp_routed(void) { return a2.sink_on && cz_bt_audio_active(); }
 bool cz_bt_audio_volume_linked(void) { return cz_bt_audio_active() && bt_avrcp_volume_linked(); }
 
 static bool bt_aud_headphones(void) { return true; }
@@ -581,6 +582,11 @@ static int audio_connect(const u8 addr[6], bool may_pair)
     if (same && a2.state != ST_IDLE)         /* maybe they are setting it up right now */
         BT_WAIT(cz_bt_audio_active() || !a2.sig || a2.state == ST_IDLE, 3000);
     if (same && cz_bt_audio_active()) {
+        if (!a2.sink_want) {                 /* they set it up; starting it is up to us: */
+            setup_encoder();                 /* the first write does (pkt_send) */
+            stream_reset();
+            set_backend(true);
+        }
         r = 0;
         goto out;
     }

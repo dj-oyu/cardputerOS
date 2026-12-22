@@ -546,6 +546,7 @@ static void hp_open_channel(sim_conn_t *k, int media)
         }
 }
 
+static int hp_start;
 static void hp_step(sim_conn_t *k)
 {
     static const uint8_t cfg[] = { 1 << 2, 1 << 2, 0x01, 0x00, 0x07, 0x06, 0x00, 0x00, 0x21, 0x15, 2, 35 };
@@ -555,7 +556,12 @@ static void hp_step(sim_conn_t *k)
     case 1: k->hp_int = 2; memcpy(k->sbc_cfg, cfg + 8, 4); avdtp_send(k, s, 1, 0, 0x03, cfg, sizeof(cfg)); break;
     case 2: k->hp_int = 3; avdtp_send(k, s, 2, 0, 0x06, seid, 1); break;
     case 3: k->hp_int = 4; k->avdtp_state = 2; hp_open_channel(k, 1); break;
-    case 4: k->hp_int = 5; avdtp_send(k, s, 3, 0, 0x07, seid, 1); break;
+    case 4:
+        if (!hp_start) {
+            k->hp_int = 0;
+            break;
+        }
+        k->hp_int = 5; avdtp_send(k, s, 3, 0, 0x07, seid, 1); break;
     case 5: k->hp_int = 0; k->avdtp_state = 3; stats.a2dp_state = 3; break;
     default: break;
     }
@@ -1596,11 +1602,12 @@ static sim_conn_t *hp_conn(void)
     return k && k->up ? k : NULL;
 }
 
-int bt_sim_hp_setup(void)
+int bt_sim_hp_setup(int start)
 {
     sim_conn_t *k = hp_conn();
     if (!k || k->hp_int || k->avdtp_state)
         return -1;
+    hp_start = start;
     k->hp_int = 1;
     hp_open_channel(k, 0);
     return 0;

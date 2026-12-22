@@ -61,7 +61,7 @@ after 0.8 s.
   and SBC frame counters (good for a status line or tests).
 * `bt_sim_remote_connect(name_prefix)`: a remote device pages us (needs `bt on`
   and page scan; unpaired devices also need `bt discoverable on`).
-* `bt_sim_hp_setup()`, `bt_sim_hp_drop()`, `bt_sim_hp_key(op)`, `bt_sim_hp_volume(v)`,
+* `bt_sim_hp_setup(start)`, `bt_sim_hp_drop()`, `bt_sim_hp_key(op)`, `bt_sim_hp_volume(v)`,
   `bt_sim_hp_state(&volume, &status)`: the headphones set the stream up, lose the link,
   press a button, change their volume; what they were told.
 * `bt_sim_set_logger(fn)`: one line per notable event ("CZ Headphones paired").

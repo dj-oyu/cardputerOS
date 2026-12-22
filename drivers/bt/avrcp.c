@@ -335,7 +335,8 @@ void bt_avrcp_housekeeping(void)
 {
     if (!av.ch || av.ch->state != L2CAP_ST_OPEN)
         return;
-    if (!av.asked && cz_bt_audio_active() && cz_setting_get_int("bt.absvol", 1))
+    /* only once the audio core has given us its volume */
+    if (!av.asked && bt_a2dp_routed() && cz_setting_get_int("bt.absvol", 1))
         ask_volume();
     u64 now = bt_os_ms();
     if ((!av.reg_status && !av.reg_track) || now < av.next_poll)

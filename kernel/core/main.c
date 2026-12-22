@@ -5,7 +5,7 @@
 #include <cz/pv.h>
 #include "../arch/arch.h"
 
-const char cz_version_string[] = "CardputerOS 0.2 (" __DATE__ " " __TIME__ ")";
+const char cz_version_string[] = "CardputerOS 0.2.1 (" __DATE__ " " __TIME__ ")";
 
 extern const cz_initcall_t __initcall_start[], __initcall_end[];
 
