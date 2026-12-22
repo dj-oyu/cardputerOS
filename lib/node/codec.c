@@ -2,6 +2,10 @@
 #include "io.h"
 #include "codec_config.h"
 #include "zlib/zlib.h"
+#ifdef CZ_TYPESCRIPT
+#include <cz/kernel.h>
+#include <cz/proc.h>
+#endif
 
 typedef struct {
     z_stream z;
@@ -17,6 +21,27 @@ static void codec_free(void *rt, void *ptr)
 {
     js_free_rt(rt, ptr);
 }
+
+#ifdef CZ_TYPESCRIPT
+/* One gzip member. Bound output per turn and verify CRC, ISIZE and EOF
+ * before the compiler can evaluate any of the decompressed source. */
+bool cz_ts_inflate(JSRuntime *rt, char *src, unsigned size, char *out, unsigned len)
+{
+    z_stream z = {.zalloc=codec_alloc, .zfree=codec_free, .opaque=rt,
+                  .next_in=(Bytef *)src, .avail_in=size, .next_out=(Bytef *)out};
+    if (inflateInit2(&z, 31) != Z_OK) return false;
+    int rc = Z_OK;
+    while (rc == Z_OK && z.total_out <= len && !cz_proc_stopping()) {
+        /* One spare byte lets inflate read the trailer at an exact boundary. */
+        z.avail_out = CZ_MIN(65536u, len+1-z.total_out);
+        rc = inflate(&z, Z_NO_FLUSH);
+        cz_yield();
+    }
+    bool ok = rc == Z_STREAM_END && z.total_out == len && !z.avail_in;
+    inflateEnd(&z);
+    return ok;
+}
+#endif
 
 static void codec_close(JSRuntime *rt, JSValue value)
 {

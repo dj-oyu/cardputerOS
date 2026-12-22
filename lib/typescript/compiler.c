@@ -9,6 +9,12 @@
 #include "quickjs.h"
 
 #define TS_DIR "/sd/tools/typescript/"
+#ifdef CZ_TS_TRACE
+#define PHASE(label) do { u64 now = cz_time_us(); \
+    CZ_LOGI("ts", label " %u us", (unsigned)(now - mark)); mark = now; } while (0)
+#else
+#define PHASE(label) ((void)0)
+#endif
 static int load(const char *path, size_t limit, char **data, size_t *len)
 {
     cz_file_t *f;
@@ -34,6 +40,33 @@ static int load(const char *path, size_t limit, char **data, size_t *len)
     return 0;
 }
 
+static int load_compiler(JSRuntime *rt, char **buf, size_t *len)
+{
+#ifdef CZ_NODE
+    cz_stat_t st;
+    if (cz_stat(TS_DIR "typescript.js", &st) == -CZ_ENOENT) {
+        extern bool cz_ts_inflate(JSRuntime *, char *, unsigned, char *, unsigned);
+        char *packed;
+        size_t size;
+        if (load(TS_DIR "typescript.js.gz", 16u << 20, &packed, &size)) return -1;
+        u32 n = 0;
+        if (size >= 18) memcpy(&n, packed + size - 4, 4); /* little-endian ISIZE */
+        char *out = n && n <= (16u << 20) ? cz_malloc(n+1) : NULL;
+        bool ok = out && cz_ts_inflate(rt, packed, size, out, n);
+        cz_free(packed);
+        if (!ok) {
+            cz_free(out);
+            return -1;
+        }
+        out[n] = 0;
+        *buf = out;
+        *len = n;
+        return 0;
+    }
+#endif
+    return load(TS_DIR "typescript.js", 16u << 20, buf, len);
+}
+
 static bool running;
 
 static int cooperate(JSRuntime *rt, void *opaque)
@@ -48,12 +81,14 @@ static int cooperate(JSRuntime *rt, void *opaque)
     return 0;
 }
 
-/* Only the editor worker retains a context between requests. */
+/* Only zcode retains a compiler. Its two callers run serially on core 0.
+ * No JS values cross into the application runtime. */
 typedef struct {
     JSRuntime *rt;
     JSContext *ctx;
     u64 deadlines[2];
     char document[CZ_PATH_MAX];
+    bool service, active, closing;
 } session_t;
 static session_t editor;
 
@@ -66,7 +101,8 @@ static void dispose(session_t *session)
 
 void cz_ts_editor_close(void)
 {
-    dispose(&editor);
+    if (editor.active) editor.closing = true;
+    else dispose(&editor);
 }
 
 /* A bounded, read-only view of the open file's directory. The language
@@ -118,7 +154,12 @@ static int run(session_t *session, const char *source, size_t len, const char *d
         return -1;
     }
     running = true;
+    session->active = true;
+#ifdef CZ_TS_TRACE
+    u64 mark = cz_time_us();
+#endif
     int result = -1;
+    bool diagnostic = false;
     strlcpy(msg, "Compiler out of memory", cap);
     bool cold = !session->ctx;
     session->deadlines[0] = cz_time_us() + 4000;
@@ -131,6 +172,9 @@ static int run(session_t *session, const char *source, size_t len, const char *d
         JS_SetMaxStackSize(rt, 1536u << 10);
         session->ctx = JS_NewContext(rt);
         if (!session->ctx) goto done;
+    } else {
+        /* Preview runs on its own process stack, checks on zcode-ts. */
+        JS_UpdateStackTop(session->rt);
     }
     JSContext *ctx = session->ctx;
     JSValue global = JS_GetGlobalObject(ctx);
@@ -138,9 +182,15 @@ static int run(session_t *session, const char *source, size_t len, const char *d
     size_t nbytes;
     JSValue value;
     if (cold) {
-        if (load(TS_DIR "typescript.js", 16u << 20, &buf, &nbytes)) goto missing;
-        value = JS_Eval(ctx, buf, nbytes, "typescript.js", JS_EVAL_TYPE_GLOBAL);
+        if (load_compiler(session->rt, &buf, &nbytes)) goto missing;
+        PHASE("read");
+        int flags = JS_EVAL_TYPE_GLOBAL;
+#ifdef JS_EVAL_FLAG_OMIT_SOURCE
+        flags |= JS_EVAL_FLAG_OMIT_SOURCE;
+#endif
+        value = JS_Eval(ctx, buf, nbytes, "typescript.js", flags);
         cz_free(buf);
+        PHASE("init");
         if (JS_IsException(value)) goto exception;
         JS_FreeValue(ctx, value);
         if (load(TS_DIR "lib.es5.d.ts", 2u << 20, &buf, &nbytes)) goto missing;
@@ -154,15 +204,16 @@ static int run(session_t *session, const char *source, size_t len, const char *d
             if (JS_IsException(ui) || JS_SetPropertyStr(ctx, global, "uiDeclarations", ui) < 0)
                 goto exception;
         }
-        if (kind) {
+    }
+    if (kind) {
+        if (!session->service) {
             if (load(TS_DIR "service.js", 256u << 10, &buf, &nbytes)) goto missing;
             value = JS_Eval(ctx, buf, nbytes, "service.js", JS_EVAL_TYPE_GLOBAL);
             cz_free(buf);
             if (JS_IsException(value)) goto exception;
             JS_FreeValue(ctx, value);
+            session->service = true;
         }
-    }
-    if (kind) {
         JSValue fn = JS_GetPropertyStr(ctx, global, "zcodeQuery");
         const char *leaf = strrchr(path, '/');
         bool refresh = cold || strcmp(path, session->document) || strcmp(kind, "complete");
@@ -196,13 +247,18 @@ static int run(session_t *session, const char *source, size_t len, const char *d
     if (JS_IsException(input) || JS_SetPropertyStr(ctx, global, "sourceText", input) < 0)
         goto exception;
     if (load(TS_DIR "driver.js", 256u << 10, &buf, &nbytes)) goto missing;
+    PHASE("host");
     value = JS_Eval(ctx, buf, nbytes, "driver.js", JS_EVAL_TYPE_GLOBAL);
+    PHASE("check+emit");
     cz_free(buf);
     if (JS_IsException(value)) goto exception;
     JSValue error = JS_GetPropertyStr(ctx, value, "error");
     if (JS_IsString(error)) {
         const char *s = JS_ToCString(ctx, error);
-        if (s) strlcpy(msg, s, cap);
+        if (s) {
+            strlcpy(msg, s, cap);
+            diagnostic = true; /* An ordinary type error leaves the VM usable. */
+        }
         JS_FreeCString(ctx, s);
     } else {
         JSValue output = JS_GetPropertyStr(ctx, value, "output");
@@ -252,7 +308,10 @@ exception:
 cleanup:
     JS_FreeValue(ctx, global);
 done:
-    if (!kind || result) dispose(session);
+    session->active = false;
+    if (session != &editor || session->closing || (result && !diagnostic) || cz_proc_stopping())
+        dispose(session);
+    PHASE("finish");
     running = false;
     return result;
 }
@@ -265,9 +324,8 @@ int cz_ts_query(const char *source, size_t len, char *msg, size_t cap, const cha
 
 int cz_ts_emit(const char *path, const char *source, size_t len, char *msg, size_t cap, char **js)
 {
-    session_t cli = {0};
     *js = NULL;
-    return run(&cli, source, len, NULL, msg, cap, NULL, 0, NULL, path, js);
+    return run(&editor, source, len, NULL, msg, cap, NULL, 0, NULL, path, js);
 }
 
 typedef struct {

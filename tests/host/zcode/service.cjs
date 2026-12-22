@@ -44,4 +44,17 @@ for (const name of ["view.tsx", "view.jsx", "App.TSX"]) {
     assert.doesNotMatch(result.output, /React|jsx-runtime/);
 }
 assert.match(checkView("const x = Column;", "normal.ts"), /TS2304/);
+const driver = new (require("node:vm").Script)(fs.readFileSync(path.join(dir, "driver.js"), "utf8"));
+function emit(name, text) {
+    global.sourceName = name;
+    global.sourceText = text;
+    return driver.runInThisContext();
+}
+const first = emit("a.tsx", view);
+assert.equal(emit("a.tsx", view).output, first.output);
+assert.match(emit("a.tsx", view.replace("Hi", "Edited")).output, /Edited/);
+assert.match(emit("a.tsx", view.replace("{redraw}", "{3}")).error, /TS2322/);
+assert.match(emit("a.ts", view).error, /TS/);
+assert.match(emit("a.ts", "const x = Column;").error, /TS2304/);
+assert.equal(emit("a.tsx", view).output, first.output);
 console.log("TypeScript language service passed");

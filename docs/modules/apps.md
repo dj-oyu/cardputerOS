@@ -319,7 +319,21 @@ CZ_TYPESCRIPT to check TSX emission, focus, activation and teardown.
 
 With CZ_ZCODE, Run / Preview lends a snapshot of the active Rope to a
 modal session. A 2 MiB process stack hosts the single-file TypeScript
-compiler when needed. Its context is disposed before the Node host starts.
+compiler when needed. The checker and preview serialize access to one
+compiler VM and reset QuickJS's stack top on each change of caller. The
+existing checker worker releases the VM after 60 seconds idle or on exit.
+The preview reuses parsed declarations and the last successful output for
+the same input text and language. Only generated JS enters the fresh Node
+VM. Close zcode before replacing tools on SD. CLI invocations remain cold.
+
+With CZ_NODE, optionally use `python3 lib/typescript/pack.py build/ts/ts.tgz
+build/ts/compact --node --gzip` and deploy the contents of that fresh
+directory to `/sd/tools/typescript`. Plain `typescript.js` takes priority
+over `typescript.js.gz`. The compressed source uses the runtime's zlib
+and is checked before evaluation. Build with `-D CZ_TS_TRACE` for phase
+times in microseconds. Run `python3 tests/integration/zcode_preview.py
+-B build/ts --gzip` to exercise compressed loading and warm edits.
+
 The entry module uses the in-memory source and the document's real path for
 relative imports. No temporary JavaScript file is written. The editor owns
 the overlay and joins the process on Esc or HOME before resuming edits or

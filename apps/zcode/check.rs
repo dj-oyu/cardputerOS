@@ -1,4 +1,4 @@
-//! Only the worker owns the JS context. Results carry a Rope snapshot and
+//! Checks and previews take turns using the compiler. Results carry a Rope snapshot and
 //! cursor position so late completions cannot overwrite newer edits.
 use super::*;
 use crate::save::Slot;
@@ -9,7 +9,7 @@ use core::{
 };
 
 extern "C" {
-    fn cz_zcode_check_async(job: *mut c_void) -> i32;
+    pub(super) fn cz_zcode_check_async(job: *mut c_void) -> i32;
     fn cz_zcode_check_close();
     fn cz_ts_query(
         src: *const u8,

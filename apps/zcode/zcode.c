@@ -25,6 +25,7 @@ static void check_worker(void *unused)
 {
     for (;;) {
         if (cz_sem_wait(&wake, 60000) || (closing && !pending)) break;
+        if (!pending) continue; /* A preview refreshed the compiler lease. */
         void *request = pending;
         pending = NULL;
         working = true;

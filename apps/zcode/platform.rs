@@ -147,6 +147,12 @@ fn preview(e: &Editor, path: &str) -> Result<bool, &'static str> {
         if i % 32 == 31 { unsafe { cz_yield() } }
     }
     src.push('\0');
+    // Start or refresh the idle owner from the editor. A thread created
+    // inside the preview process would keep that process alive on Esc.
+    #[cfg(typescript)]
+    if compile && unsafe { check::cz_zcode_check_async(core::ptr::null_mut()) } != 0 {
+        return Err("Compiler busy");
+    }
     // Modal lifetime. The native side joins the process before either borrow ends.
     Ok(unsafe { cz_node_preview(name.as_ptr(),src.as_ptr(),src.len()-1,compile as i32) } < 0)
 }
