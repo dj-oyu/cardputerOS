@@ -6,6 +6,7 @@
 | Hono (optional SD fixture) | 4.12.15 | [Hono](https://www.npmjs.com/package/hono/v/4.12.15) | MIT (LICENSE copied by tests/integration/hono_stage.py) | Loopback server benchmark |
 | Rollup browser ES module (optional SD tool) | 2.80.0 | [Rollup](https://www.npmjs.com/package/rollup/v/2.80.0) | MIT and bundled notices (LICENSE.md next to rollup.mjs, packaged by tools/rollup.py) | G7 bundling test |
 | TypeScript-Go parser (optional QEMU SD image) | 89d5d5b2849a | [Microsoft](https://github.com/microsoft/typescript-go/tree/89d5d5b2849a) | Apache-2.0 and BSD dependencies ([license packaging](../lib/tamago/README.md#g4-native-typescript-parser)) | TamaGo probe |
+| SQLite | 3.55.0 | [SQLite](https://sqlite.org/) | [Public domain](sqlite/LICENSE.md) | czgit |
 | Undici streaming request bodies (adapted) | 8.14.1 | [Undici Fetch](https://github.com/nodejs/undici/tree/v8.14.1/lib/web/fetch) | MIT ([license](../lib/node/sd/undici.LICENSE)) | Node.js host |
 | Node.js Web Streams adapters, encoding and compression (adapted) | v26.15.1 | [Node.js internal/webstreams](https://github.com/nodejs/node/tree/v26.15.1/lib/internal/webstreams) | MIT ([adapters](../lib/node/sd/stream-adapters.js), [codecs](../lib/node/sd/web-codecs.js)) | Node.js host |
 | web-streams-polyfill (ES2018 ponyfill) | 3.3.3 | [npm](https://www.npmjs.com/package/web-streams-polyfill/v/3.3.3) | MIT ([license](../lib/node/sd/web-streams-polyfill.LICENSE)) | Node.js host |
