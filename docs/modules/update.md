@@ -269,7 +269,8 @@ The newest non-prerelease release is what `latest` means. Asset names are the pl
   LAN: check, "Download and install" with the live meter, install into the other slot, trial boot,
   commit after 10 s and the "Updated" notification (run 38).
 * Tryboot, `include os.txt` and the reboot flag work on the device (every `czterm.py update` and the
-  SSH installs since). Not verified on hardware: FAT corruption on power loss, real USB MSC
-  throughput.
+  SSH installs since). `tools/usbupdate.py` copied a package
+  to the device over USB from macOS, and the device found it (run 41; not installed that way yet). Not verified
+  on hardware: FAT corruption on power loss.
 * A trial kernel that hangs before `CZ_INIT_FS` is only recovered by a manual power cycle.
 * PC-side recovery is always possible: edit `os.txt` (`kernel=kernel8.img`), or rename files.

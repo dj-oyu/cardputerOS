@@ -218,6 +218,10 @@ controller, speed, medium, traffic, bus counters), `usbmsc wait [s]` (prints sta
   5-7.7 MB/s, see storage.md), not the PV link.
 
 ## Hardware bring-up checklist
+Run on the device with macOS (HW_BRINGUP run 41): 1-5 and 9, with 7.3 MiB/s write and 13.7 MiB/s read, 0 errors.
+That run was started from the shell (`usb drive`); the user confirmed *Connect to PC* in the USB app, and Windows.
+Not run yet: 6-8, Linux, a full-speed port, and installing the copied package.
+
 1. Switch in Slave, cable to a PC, `usbmsc start -f`: `usbmsc status` shows controller `dwc2`, state
    `connected`, speed high speed. If not: `usbmsc status` bus counters (resets, setups), the dwc2 log.
 2. Enumeration: macOS `system_profiler SPUSBDataType`, Linux `lsusb -v -d 1209:0001` + `dmesg`, Windows
