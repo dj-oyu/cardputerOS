@@ -1,0 +1,17 @@
+[package]
+name="cz-source"
+version="0.1.0"
+edition="2024"
+[lib]
+path="lib.rs"
+crate-type=["staticlib"]
+[dependencies]
+quickjs-oxide-core={path="../../third_party/quickjs-oxide/core"}
+frontend={path="../../third_party/quickjs-oxide/frontend"}
+[features]
+pmu=['quickjs-oxide-core/pmu']
+stock=['quickjs-oxide-core/stock']
+oracle=['quickjs-oxide-core/oracle']
+[profile.release]
+panic="abort"
+opt-level=2
