@@ -71,7 +71,7 @@
 #define MBEDTLS_SSL_CLI_C
 #define MBEDTLS_SSL_PROTO_TLS1_2
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #define MBEDTLS_HAVE_TIME
 #define MBEDTLS_HAVE_TIME_DATE
 #define MBEDTLS_PLATFORM_C
@@ -101,7 +101,7 @@
 /* Keep peer certificate for hostname verification after the handshake. */
 #define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
 
-/* Without CZ_NODE, MBEDTLS_HAVE_TIME / HAVE_TIME_DATE stay undefined, so no
+/* Without a Node runtime, MBEDTLS_HAVE_TIME / HAVE_TIME_DATE stay undefined, so no
  * time()/gettimeofday() reference and certificate validity dates are not
  * checked in library code. net/tailscale checks them against the RTC if it
  * has one (cz_rtc_now). */

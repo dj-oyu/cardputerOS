@@ -46,13 +46,14 @@ type point struct{ line, col int }
 
 // Both axes of a Source Map use zero-based UTF-16 columns. Only exact
 // token starts qualify. Never borrow the previous span.
-func decode(data []byte, entry string) (map[point]sourcePoint, bool) {
+func decode(data []byte, entry string, origins *hintWriter) (map[point]sourcePoint, bool) {
 	var sm sourceMap
 	if json.Unmarshal(data, &sm) != nil {
 		return nil, false
 	}
 	loc := map[point]sourcePoint{}
 	file, line, col := 0, 0, 0
+	sdk := false
 	for row, raw := range strings.Split(sm.Mappings, ";") {
 		gen := 0
 		for _, seg := range strings.Split(raw, ",") {
@@ -93,6 +94,20 @@ func decode(data []byte, entry string) (map[point]sourcePoint, bool) {
 				return nil, false
 			}
 			path := strings.TrimPrefix(sm.Sources[file], "sd:")
+			// SDK sources have no tsgo source file. Decode their VLQ deltas
+			// but never retain one map entry per token in the runtime.
+			builtin := strings.HasPrefix(sm.Sources[file], "builtin:")
+			if origins != nil && builtin != sdk {
+				sdk = builtin
+				kind := "source.user"
+				if sdk {
+					kind = "source.sdk"
+				}
+				origins.put(row+1, 255, "origin", kind, "", 0, 0)
+			}
+			if entry == "" && builtin {
+				continue
+			}
 			if entry == "" || path == entry {
 				loc[point{row, gen}] = sourcePoint{point{line, col}, path}
 			}
@@ -117,7 +132,7 @@ func offset(line string, col int) int {
 }
 func annotate(entry string, files map[string]string, js, data []byte) ([]byte, bool) {
 	start := goos.Nanotime()
-	// Leave room for the image, stacks and the final esbuild pass in the 96 MiB arena.
+	// Leave room for the image, stacks and the final esbuild pass in the compiler arena.
 	previousLimit := debug.SetMemoryLimit(40 << 20)
 	defer debug.SetMemoryLimit(previousLimit)
 	// A deep dependency graph can exhaust the arena before the next
@@ -126,30 +141,14 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 		growth := debug.SetGCPercent(35)
 		defer debug.SetGCPercent(growth)
 	}
-	mapping, ok := decode(data, "")
+	hints := hintWriter{calls: make(map[point]callHint), fields: make(map[point]fieldHint)}
+	mapping, ok := decode(data, "", &hints)
 	if !ok || len(mapping) == 0 {
 		println("invalid map", len(mapping), string(data[:min(140, len(data))]))
 		return nil, false
 	}
 	ctx := context.Background()
-	files["/lib/lib.es5.d.ts"] = libs.ES5
-	// Include the standard groups declaration for both match and exec results.
-	files["/lib/lib.es2018.regexp.d.ts"] = libs.RegExp2018
-	files["/lib/lib.decorators.d.ts"] = libs.Decorators
-	files["/lib/lib.decorators.legacy.d.ts"] = libs.Legacy
-	fs := &snapshotFS{FS: iovfs.From(embed.FS{}, true), files: files, missing: make(map[string]bool)}
-	opts := &core.CompilerOptions{NoEmit: core.TSTrue, Strict: core.TSTrue, AllowJs: core.TSTrue, SkipLibCheck: core.TSTrue, Target: core.ScriptTargetES2022, Module: core.ModuleKindESNext, ModuleResolution: core.ModuleResolutionKindBundler, Lib: []string{"lib.es5.d.ts", "lib.es2018.regexp.d.ts"}}
-	roots := []string{entry}
-	opts.AllowImportingTsExtensions = core.TSTrue
-	if strings.HasSuffix(entry, ".tsx") || strings.HasSuffix(entry, ".jsx") {
-		opts.Jsx = core.JsxEmitReact
-		opts.JsxFactory = "UI.createElement"
-		opts.JsxFragmentFactory = "UI.Fragment"
-		files["/lib/cardputer.d.ts"] = libs.CardputerUI
-		roots = append(roots, "/lib/cardputer.d.ts")
-	}
-	cfg := tsoptions.NewParsedCommandLine(opts, roots, tspath.ComparePathsOptions{CurrentDirectory: "/", UseCaseSensitiveFileNames: true})
-	p := compiler.NewProgram(compiler.ProgramOptions{Config: cfg, Host: compiler.NewCompilerHost("/", fs, "/lib", nil, nil, nil), SingleThreaded: core.TSTrue})
+	p, fs := programFor(entry, files, false)
 	file := p.GetSourceFile(entry)
 	if file == nil {
 		return nil, false
@@ -161,11 +160,11 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	}
 	println("program", len(p.SourceFiles()), "diagnostics", len(diag), "globals", len(p.GetGlobalDiagnostics(ctx)), "mapped", len(mapping))
 	reportDiagnostics(file, diag, true)
+	reportDiagnostics(file, p.GetGlobalDiagnostics(ctx), true)
 	if len(diag) != 0 || len(p.GetGlobalDiagnostics(ctx)) != 0 {
 		return nil, false
 	}
 	c, done := p.GetTypeCheckerForFile(ctx, file)
-	defer done()
 	src := files[entry]
 
 	// Match lexical scopes by exact token pairs, not by spelling of a function
@@ -306,7 +305,7 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	}
 	gen.AsNode().ForEachChild(collect)
 	valid := func(b *binding) bool { return b != nil && !b.ambiguous && rows[b.row] == 1 }
-	hints := hintWriter{calls: make(map[point]callHint), fields: make(map[point]fieldHint)}
+
 	count, facts := 0, 0
 	intrinsicLength := func(t *checker.Type) bool {
 		return t.Flags()&checker.TypeFlagsStringLike != 0 || c.IsArrayType(t) || checker.IsTupleType(t)
@@ -527,6 +526,12 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	if file.AsNode().ForEachChild(visit) {
 		index = nil
 	}
+	done()
+	if len(js) >= 256<<10 {
+		// Release the checker and first AST before the minification pass.
+		runtime.GC()
+		mem("before_pack")
+	}
 	return pack(entry, files, js, hints, index)
 
 }
@@ -624,7 +629,7 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 		println("minify failed")
 		return nil, false
 	}
-	mp, ok := decode(t.Map, "bundle.js")
+	mp, ok := decode(t.Map, "bundle.js", nil)
 	if !ok || len(mp) == 0 {
 		println("transform map", string(t.Map[:min(100, len(t.Map))]))
 		return nil, false
@@ -702,6 +707,9 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 		}
 	}
 	// An ignored slot keeps CZC1 readable by existing engines. See cz_czc_cached.
+	if libs.ShellTag != "" {
+		records.put(1, 255, "sdk", libs.ShellTag, "", 0, 0)
+	}
 	records.put(1, 255, "czc", "graph-v4", "", 0, 0)
 	if records.invalid {
 		return nil, false
@@ -726,4 +734,27 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 	copy(b[32:], hash.Sum(nil))
 	println("CZC", len(b), "js", len(js), len(t.Code), "hints", len(h), "index", len(index), "map", len(loc), "deps", len(paths))
 	return b, true
+}
+
+func programFor(entry string, files map[string]string, editor bool) (*compiler.Program, *snapshotFS) {
+	files["/lib/lib.es5.d.ts"] = libs.ES5
+	// Include the standard groups declaration for both match and exec results.
+	files["/lib/lib.es2018.regexp.d.ts"] = libs.RegExp2018
+	files["/lib/lib.decorators.d.ts"] = libs.Decorators
+	files["/lib/lib.decorators.legacy.d.ts"] = libs.Legacy
+	fs := &snapshotFS{editor: editor, FS: iovfs.From(embed.FS{}, true), files: files, missing: make(map[string]bool)}
+	opts := &core.CompilerOptions{NoEmit: core.TSTrue, Strict: core.TSTrue, AllowJs: core.TSTrue, SkipLibCheck: core.TSTrue, Target: core.ScriptTargetES2022, Module: core.ModuleKindESNext, ModuleResolution: core.ModuleResolutionKindBundler, Lib: []string{"lib.es5.d.ts", "lib.es2018.regexp.d.ts"}}
+	roots := []string{entry}
+	opts.AllowImportingTsExtensions = core.TSTrue
+	if strings.HasSuffix(entry, ".tsx") || strings.HasSuffix(entry, ".jsx") {
+		opts.Jsx = core.JsxEmitReact
+		opts.JsxFactory = "UI.createElement"
+		opts.JsxFragmentFactory = "UI.Fragment"
+		files["/lib/cardputer.d.ts"] = libs.CardputerUI
+		roots = append(roots, "/lib/cardputer.d.ts")
+	}
+	cfg := tsoptions.NewParsedCommandLine(opts, roots, tspath.ComparePathsOptions{CurrentDirectory: "/", UseCaseSensitiveFileNames: true})
+	p := compiler.NewProgram(compiler.ProgramOptions{Config: cfg, Host: compiler.NewCompilerHost("/", fs, "/lib", nil, nil, nil), SingleThreaded: core.TSTrue})
+
+	return p, fs
 }

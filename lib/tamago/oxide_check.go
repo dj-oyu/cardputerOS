@@ -18,6 +18,7 @@ type snapshotFS struct {
 	missing  map[string]bool
 	bytes    int
 	overflow bool
+	editor   bool
 }
 
 // esbuild omits type-only imports. Let tsgo resolve declaration files, using
@@ -30,7 +31,14 @@ func (s *snapshotFS) ReadFile(name string) (string, bool) {
 	}
 	// Type-only edges can also refer to .ts sources. Never substitute a
 	// same-named .ts implementation for the .js we actually bundled.
-	if !strings.HasPrefix(name, "/sd/") || !strings.HasSuffix(name, ".ts") ||
+	allowed := strings.HasSuffix(name, ".ts")
+	if s.editor {
+		switch path.Ext(name) {
+		case ".tsx", ".js", ".jsx", ".mjs", ".cjs":
+			allowed = true
+		}
+	}
+	if !strings.HasPrefix(name, "/sd/") || !allowed ||
 		strings.ContainsAny(name, "\\\x00") || path.Clean(name) != name ||
 		s.missing[name] || s.overflow {
 		return "", false

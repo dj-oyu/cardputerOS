@@ -108,4 +108,24 @@ for (const value of [badPromise,{get then(){throw reason}}, {then(ok,no){no(reas
     check("rejected end",(await g.next()).done);
 }
 check("non-callable handler",await Promise.resolve(42).then({})===42);
+// A normal break, a labelled continue and a return must await closing.
+let closes=0;
+const source={
+    [Symbol.asyncIterator](){return this},
+    async next(){return {value:7,done:false}},
+    async return(){await 0; closes++; return {done:true}}
+};
+for await (const v of source) break;
+check("async break",closes===1);
+outer: for(let n=0;n<2;n++){
+    check("async continue",closes===n+1);
+    for await(const v of source) continue outer;
+}
+async function take(){for await(const v of source)return v}
+check("async return",await take()===7 && closes===4);
+let invalid=false;
+try {
+    for await (const v of {...source,async return(){return 1}}) break;
+} catch(e) {invalid=e instanceof TypeError}
+check("invalid close result",invalid);
 console.log("iterators-ok");

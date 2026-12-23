@@ -1,4 +1,4 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include "io.h"
 #include <cz/mem.h>
 #include <cz/utf8.h>
@@ -50,6 +50,7 @@ void node_io_close(node_io_t *io)
     node_tls_roots_free(io);
 }
 
+#ifdef CZ_NODE
 static void *resize_bytes(JSRuntime *rt, void *opaque, void *ptr, size_t size)
 {
     return node_buffer(opaque, ptr, size);
@@ -69,6 +70,7 @@ JSValue node_take_bytes(JSContext *ctx, node_io_t *io, u8 **data, size_t size)
     return result;
 }
 
+#endif
 static int free_slot(node_io_t *io)
 {
     int i = 0;
@@ -110,6 +112,52 @@ static int open_endpoint(node_io_t *io, const char *host, int port, endpoint_t *
     return i + 1;
 }
 
+static int bind_udp(node_io_t *io, const char *host, int port, bool reuse)
+{
+    int i = free_slot(io);
+    u32 ip;
+    if (i == NODE_HANDLES) return -CZ_ENOMEM;
+    if (cz_ip_from_str(host, &ip)) return -CZ_EINVAL;
+    int rc = cz_udp_bind_ex(ip, port, reuse, &io->ready, &io->slots[i].udp);
+    if (rc) return rc;
+    io->active++;
+    return i + 1;
+}
+
+/* Zero means an immediate address, a positive number is a pending slot. */
+static int lookup_start(node_io_t *io, const char *host, u32 *ip)
+{
+    int i = free_slot(io);
+    if (i == NODE_HANDLES) return -CZ_ENOMEM;
+    endpoint_t *slot = &io->slots[i];
+    int rc = cz_dns_start(host, &io->ready, &slot->ticket, ip);
+    if (rc != -CZ_EAGAIN) return rc;
+    slot->port = 0;
+    slot->resolving = true;
+    io->active++;
+    return i + 1;
+}
+
+static int lookup_finish(node_io_t *io, endpoint_t *e, u32 *ip)
+{
+    int rc = cz_dns_finish(e->ticket, ip);
+    if (rc != -CZ_EAGAIN) {
+        e->resolving = false;
+        drop(io, e, false);
+    }
+    return rc;
+}
+
+static int recv_udp(node_io_t *io, cz_udp_t *udp, u8 **data, u32 *ip, u16 *port)
+{
+    int n = cz_udp_next_size(udp);
+    if (n < 0) return n;
+    *data = n ? node_buffer(io, NULL, n) : NULL;
+    if (n && !*data) return -CZ_ENOMEM;
+    return cz_udp_recvfrom(udp, *data, n, ip, port, 0);
+}
+
+#ifdef CZ_NODE
 static JSValue address(JSContext *ctx, u32 ip)
 {
     char buf[16];
@@ -139,14 +187,16 @@ static JSValue socket_name(JSContext *ctx, cz_sock_t *sock, bool peer)
 
 static JSValue datagram(JSContext *ctx, node_io_t *io, cz_udp_t *udp)
 {
-    int n = cz_udp_next_size(udp);
-    if (n == -CZ_EAGAIN) return JS_NULL;
-    if (n < 0) return JS_NewInt32(ctx, n);
-    u8 *data = n ? node_buffer(io, NULL, n) : NULL;
-    if (n && !data) return JS_ThrowOutOfMemory(ctx);
+    u8 *data = NULL;
     u32 ip;
     u16 port;
-    int got = cz_udp_recvfrom(udp, data, n, &ip, &port, 0);
+    int got = recv_udp(io, udp, &data, &ip, &port);
+    if (got < 0) {
+        node_buffer(io, data, 0);
+        if (got == -CZ_EAGAIN) return JS_NULL;
+        if (got == -CZ_ENOMEM) return JS_ThrowOutOfMemory(ctx);
+        return JS_NewInt32(ctx, got);
+    }
     JSValue bytes = got < 0 ? JS_NewInt32(ctx, got) : node_take_bytes(ctx, io, &data, got);
     node_buffer(io, data, 0);
     if (got < 0 || JS_IsException(bytes)) return bytes;
@@ -161,6 +211,7 @@ static JSValue datagram(JSContext *ctx, node_io_t *io, cz_udp_t *udp)
     return packet;
 }
 
+#endif
 static int connected(node_io_t *io, endpoint_t *e)
 {
     if (e->resolving) {
@@ -180,6 +231,29 @@ static int connected(node_io_t *io, endpoint_t *e)
     return rc == -CZ_EAGAIN ? 0 : rc ? rc : 1;
 }
 
+static u32 tcp_ready(node_io_t *io)
+{
+    u32 pending = io->pending | io->resolving_tcp;
+    io->pending = 0;
+    return pending;
+}
+
+static int tcp_read(node_io_t *io, endpoint_t *e)
+{
+    if (!io->rx) io->rx = node_buffer(io, NULL, 4096);
+    if (!io->rx) return -CZ_ENOMEM;
+    return e->tls ? node_tls_read(e->tls, io->rx, 4096) : cz_sock_read(e->sock, io->rx, 4096, 0);
+}
+
+static int tcp_write(endpoint_t *e, const u8 *bytes, size_t n)
+{
+    int rc = e->tls ? node_tls_write(e->tls, bytes, n) : cz_sock_try_write(e->sock, bytes, n);
+    return rc == -CZ_EAGAIN ? 0 : rc;
+}
+
+#ifdef CZ_OXIDE_SHELL
+#include "../oxide/net.inc"
+#else
 static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args,
                         int magic, void *opaque)
 {
@@ -204,9 +278,7 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     if (!strcmp(op, "tcpReady")) {
         /* No yield between snapshot and clear. DNS still signals only the
          * shared semaphore, so include connecting DNS tickets until resolved. */
-        u32 pending = io->pending | io->resolving_tcp;
-        io->pending = 0;
-        result = JS_NewUint32(ctx, pending);
+        result = JS_NewUint32(ctx, tcp_ready(io));
         goto out;
     }
     if (!strcmp(op, "fsPack") && argc == 4) {
@@ -390,32 +462,14 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         const char *host = JS_ToCStringLen(ctx, &n, args[2]);
         if (!host) goto out;
         if (n == strlen(host) && !strcmp(op, "udpBind")) {
-            int i = free_slot(io);
-            u32 ip;
-            if (i == NODE_HANDLES) rc = -CZ_ENOMEM;
-            else if (!cz_ip_from_str(host, &ip)) {
-                bool reuse = argc > 3 && JS_ToBool(ctx, args[3]);
-                rc = cz_udp_bind_ex(ip, id, reuse, &io->ready, &io->slots[i].udp);
-                if (!rc) { io->active++; rc = i + 1; }
-            }
+            rc = bind_udp(io, host, id, argc > 3 && JS_ToBool(ctx, args[3]));
         } else if (n == strlen(host) && !strcmp(op, "lookup")) {
-            int i = free_slot(io);
-            rc = -CZ_ENOMEM;
-            if (i < NODE_HANDLES) {
-                endpoint_t *slot = &io->slots[i];
-                u32 ip;
-                rc = cz_dns_start(host, &io->ready, &slot->ticket, &ip);
-                if (!rc) {
-                    result = address(ctx, ip);
-                    JS_FreeCString(ctx, host);
-                    goto out;
-                }
-                if (rc == -CZ_EAGAIN) {
-                    slot->port = 0;
-                    slot->resolving = true;
-                    io->active++;
-                    rc = i + 1;
-                }
+            u32 ip;
+            rc = lookup_start(io, host, &ip);
+            if (!rc) {
+                result = address(ctx, ip);
+                JS_FreeCString(ctx, host);
+                goto out;
             }
         } else if (n == strlen(host)) rc = open_endpoint(io, host, id, NULL, !strcmp(op, "listen"));
         JS_FreeCString(ctx, host);
@@ -477,15 +531,11 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         }
     } else if (!strcmp(op, "resolved") && e->resolving && !e->port) {
         u32 ip;
-        rc = cz_dns_finish(e->ticket, &ip);
+        rc = lookup_finish(io, e, &ip);
         if (rc == -CZ_EAGAIN) rc = 0;
-        else {
-            e->resolving = false;
-            drop(io, e, false);
-            if (!rc) {
-                result = address(ctx, ip);
-                goto out;
-            }
+        else if (!rc) {
+            result = address(ctx, ip);
+            goto out;
         }
     } else if (!strcmp(op, "status")) rc = connected(io, e);
     else if (!e->sock) rc = -CZ_EAGAIN;
@@ -528,9 +578,7 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     else if (!strcmp(op, "read")) {
         /* Reuse scratch on EAGAIN and tiny reads. Retaining 4 KiB per
          * one-byte message costs more than copying small payloads. */
-        if (!io->rx) io->rx = node_buffer(io, NULL, 4096);
-        if (!io->rx) { rc = -CZ_ENOMEM; goto number; }
-        rc = e->tls ? node_tls_read(e->tls, io->rx, 4096) : cz_sock_read(e->sock, io->rx, 4096, 0);
+        rc = tcp_read(io, e);
         if (rc > 0) {
             result = rc >= 2048 ? node_take_bytes(ctx, io, &io->rx, rc)
                                 : JS_NewUint8ArrayCopy(ctx, io->rx, rc);
@@ -546,9 +594,7 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         if (JS_ToUint32(ctx, &offset, args[3])) goto out;
         u8 *p = JS_GetUint8Array(ctx, &n, args[2]);
         if (!p) goto out;
-        if (offset < n) rc = e->tls ? node_tls_write(e->tls, p + offset, n - offset)
-                                    : cz_sock_try_write(e->sock, p + offset, n - offset);
-        if (rc == -CZ_EAGAIN) rc = 0;
+        if (offset < n) rc = tcp_write(e, p + offset, n - offset);
     }
 number:
     result = JS_NewInt32(ctx, rc);
@@ -561,4 +607,5 @@ JSValue node_binding(JSContext *ctx, node_io_t *io)
 {
     return JS_NewCClosure(ctx, dispatch, "io", NULL, 2, 0, io);
 }
+#endif
 #endif

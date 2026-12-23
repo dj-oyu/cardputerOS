@@ -11,6 +11,12 @@
 #include <string.h>
 #include "probe.h"
 
+#if defined(CZ_OXIDE_SHELL) && !defined(CZ_OXIDE_METRICS)
+#define TOOLCHAIN_RELEASE 1
+#else
+#define TOOLCHAIN_RELEASE 0
+#endif
+
 #if defined(CZ_SELFTEST_TSGO) || defined(CZ_SELFTEST_ESBUILD)
 #define PROBE_SOURCE
 #endif
@@ -26,6 +32,8 @@
 #include <cz/czc.h>
 /* Protected by the same single-owner lease as source and js. */
 static cz_czc_info_t *building;
+static const char *editor_kind, *editor_filter;
+static u32 editor_position;
 #endif
 #define EMIT_PHASE "esbuild"
 #else
@@ -65,7 +73,15 @@ static size_t module_result;
 /* WAITING publishes the request. WAKE publishes the bytes and length + 1. */
 static size_t read_module(struct module_request *m)
 {
-    if (!memchr(m->name,0,sizeof(m->name)) || strncmp(m->name,"/sd/",4) ||
+    if (!memchr(m->name,0,sizeof(m->name))) return 0;
+    if (m->name[0] == '?') {
+        const char *name = m->name+1;
+        cz_stat_t st;
+        if (!strcmp(name,"/sd")) return 2;
+        if (strncmp(name,"/sd/",4) || cz_stat(name,&st)) return 0;
+        return st.is_dir ? 2 : 1;
+    }
+    if (strncmp(m->name,"/sd/",4) ||
         !strcasecmp(m->name,destination)) return 0;
     cz_file_t *f;
     if (cz_open(m->name,CZ_O_RDONLY,&f)) return 0;
@@ -145,6 +161,9 @@ static int read_source(cz_tty_t *tty, const char *name)
     if (!ext || (strcmp(ext,".ts") && strcmp(ext,".tsx")
 #ifdef CZ_SELFTEST_ESBUILD
                  && strcmp(ext,".js") && strcmp(ext,".jsx")
+#ifdef CZ_OXIDE_SHELL
+                 && strcmp(ext,".mjs") && strcmp(ext,".cjs")
+#endif
 #endif
                  )) return 1;
     cz_file_t *f;
@@ -179,6 +198,7 @@ static void compute(void *arg, int i)
     sums[cz_pool_core()] += x;
 }
 
+#if !TOOLCHAIN_RELEASE
 /* QEMU regression: the owner must join both jobs even on a failed check. */
 static int test_park(void *arg)
 {
@@ -282,6 +302,7 @@ static int schedprobe(cz_tty_t *tty, int argc, char **argv)
     return 0;
 }
 CZ_SHELL_CMD(schedprobe, "schedprobe - QEMU worker scheduling self-test", schedprobe);
+#endif
 
 static const char *phase(const char *mode)
 {
@@ -328,7 +349,7 @@ static int exercise(u8 *base, const char *mode, bool preview)
         }
         timeout = -1;
         if (s.state == CZ_RES_EXITED) break;
-        if (parsing && s.reports >= 2 && !requested && cz_platform() == CZ_PLATFORM_EMU) {
+        if (!TOOLCHAIN_RELEASE && parsing && s.reports >= 2 && !requested && cz_platform() == CZ_PLATFORM_EMU) {
             requested = true;
 #ifdef CZ_SELFTEST_ESBUILD
             cz_tty_puts(console,"esbuild module checkpoint\n");
@@ -372,6 +393,11 @@ static int exercise(u8 *base, const char *mode, bool preview)
         return 130;
     }
     u64 elapsed = cz_time_us()-started;
+    if (TOOLCHAIN_RELEASE && parsing) {
+        // The caller formats compiler diagnostics for the shell or zcode.
+        if (s.result && !preview) cz_tty_write(console,output,written);
+        return s.result;
+    }
     cz_tty_write(console,output,written);
     if (main_at)
         cz_tty_printf(console,"Worker_us dispatch %lu init %lu main %lu notify %lu total %lu\n",
@@ -421,6 +447,17 @@ u64 cz_go_dispatch(u64 op, u64 arg)
 #ifdef CZ_SELFTEST_ESBUILD
 #ifdef CZ_OXIDE_CZC
         case 11: return building != NULL;
+        case 12:
+            if (!editor_kind) return 0;
+            switch (arg) {
+            case 0: return 1;
+            case 1: return (uintptr_t)editor_kind;
+            case 2: return strlen(editor_kind);
+            case 3: return (uintptr_t)editor_filter;
+            case 4: return strlen(editor_filter);
+            case 5: return editor_position;
+            }
+            return 0;
 #endif
         case 10:
             if (arg < PROBE_BASE || arg > PROBE_BASE+ARENA_SIZE-sizeof(*module_request)) return 0;
@@ -586,6 +623,17 @@ static bool load_image(cz_file_t *f, u8 *base, image_load_t *load)
     return load->hashed == PROBE_SIZE && !memcmp(expected, digest, sizeof(digest));
 }
 
+#ifdef CZ_SELFTEST_ESBUILD
+static size_t preview_limit(const char *path)
+{
+#ifdef CZ_OXIDE_SHELL
+    const char *ext = strrchr(path, '.');
+    if (ext && !strcmp(ext, ".js")) return 1024*1024;
+#endif
+    return 128*1024;
+}
+#endif
+
 static int run_probe(cz_tty_t *tty, int argc, char **argv,
                      const char *draft, size_t length, char **result)
 {
@@ -601,15 +649,19 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
 #endif
 #ifdef PROBE_OUTPUT
 #ifdef CZ_SELFTEST_ESBUILD
-    bool emit = draft || (argc == 4 && !strcmp(argv[1],"bundle"));
+    bool editor = draft != NULL;
+#ifdef CZ_OXIDE_CZC
+    editor |= building != NULL;
+#endif
+    bool emit = editor || (argc == 4 && !strcmp(argv[1],"bundle"));
 #else
     char destination[CZ_PATH_MAX];
     bool emit = argc == 4 && !strcmp(argv[1],"emit");
 #endif
 #ifdef CZ_SELFTEST_ESBUILD
-    if (draft) {
+    if (editor) {
         destination[0] = 0;
-        if (length > 128*1024 || strncmp(argv[2],"/sd/",4) ||
+        if (length > preview_limit(argv[2]) || strncmp(argv[2],"/sd/",4) ||
             strlcpy(source_path,argv[2],sizeof(source_path)) >= sizeof(source_path))
             return 1;
         source_cmd = true;
@@ -685,7 +737,9 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
 #endif
     cz_file_t *f;
 #ifdef CZ_SELFTEST_ESBUILD
-#ifdef CZ_OXIDE_CZC
+#ifdef CZ_OXIDE_SHELL
+    const char *hw_image = "/sd/oxide/probe.bin";
+#elif defined(CZ_OXIDE_CZC)
     const char *hw_image = "/sd/czc/probe.bin";
 #else
     const char *hw_image = "/sd/esjsx/probe.bin";
@@ -731,7 +785,11 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
 #ifdef CZ_POOL_RESIDENT
 #ifdef PROBE_SOURCE
     if (source) {
+#ifdef CZ_SELFTEST_ESBUILD
+        rc = exercise(base,argv[1],editor);
+#else
         rc = exercise(base,argv[1],draft != NULL);
+#endif
 #ifdef PROBE_OUTPUT
         if (emit) {
             if (!rc) rc = save_js(tty,destination,result);
@@ -767,11 +825,15 @@ done:;
     source = NULL;
 #endif
     cz_free(base);
-    if (cz_heap_check()) {
+    if (!TOOLCHAIN_RELEASE && cz_heap_check()) {
         cz_tty_puts(tty,"probe heap check failed\n");
         rc = 2;
     }
+#ifdef CZ_SELFTEST_ESBUILD
+    if (editor || TOOLCHAIN_RELEASE) {
+#else
     if (draft) {
+#endif
         console = NULL;
         return rc;
     }
@@ -830,12 +892,32 @@ int cz_czc_build(cz_tty_t *tty, const char *path, const char *draft, size_t leng
 }
 #endif
 
+#ifdef CZ_OXIDE_SHELL
+int cz_oxide_query(cz_tty_t *tty, const char *src, size_t len, char *msg, size_t cap,
+                   const char *kind, u32 pos, const char *filter, const char *path)
+{
+    if (console) { strlcpy(msg,"Compiler busy",cap); return 1; }
+    editor_kind = kind;
+    editor_position = pos;
+    editor_filter = filter ? filter : "";
+    char *result = NULL;
+    int rc = cz_esbuild_preview(tty,path,src,len,msg,cap,&result);
+    editor_kind = editor_filter = NULL;
+    if (!rc && (!result || strlcpy(msg,result,cap) >= cap)) {
+        strlcpy(msg,"Invalid query response",cap);
+        rc = 1;
+    }
+    cz_free(result);
+    return rc;
+}
+#endif
+
 int cz_esbuild_preview(cz_tty_t *tty, const char *path, const char *draft,
                        size_t length, char *error, size_t capacity, char **result)
 {
     *result = NULL;
-    if (console || length > 128*1024) {
-        strlcpy(error,console ? "esbuild busy" : "Entry exceeds 128 KiB",capacity);
+    if (console || length > preview_limit(path)) {
+        strlcpy(error,console ? "esbuild busy" : "Entry too large",capacity);
         return 1;
     }
     written = 0;
@@ -853,7 +935,9 @@ int cz_esbuild_preview(cz_tty_t *tty, const char *path, const char *draft,
     return rc;
 }
 
+#if !TOOLCHAIN_RELEASE
 CZ_SHELL_CMD(goprobe, "goprobe bundle /sd/main.js /sd/out.js - esbuild", probe);
+#endif
 
 static int cmd_esbuild(cz_tty_t *tty, int argc, char **argv)
 {
@@ -866,6 +950,7 @@ static int cmd_esbuild(cz_tty_t *tty, int argc, char **argv)
 }
 CZ_SHELL_CMD(esbuild, "esbuild <entry> <out.js> - bundle JS, JSX, TS or TSX on SD", cmd_esbuild);
 
+#if !TOOLCHAIN_RELEASE
 /* Time both tools at the same boundary, including VM startup and teardown. */
 static int bundlebench(cz_tty_t *tty, int argc, char **argv)
 {
@@ -885,6 +970,7 @@ static int bundlebench(cz_tty_t *tty, int argc, char **argv)
     return rc;
 }
 CZ_SHELL_CMD(bundlebench, "bundlebench esbuild|rollup - write Hono test outputs in /sd/honog7", bundlebench);
+#endif
 #elif defined(CZ_SELFTEST_TSGO_EMIT)
 CZ_SHELL_CMD(goprobe, "goprobe emit /sd/file.ts[x] /sd/out.js | check|check-nolib|bind|parse file | worker", probe);
 #elif defined(CZ_SELFTEST_TSGO_CHECK)

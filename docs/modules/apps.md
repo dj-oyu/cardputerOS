@@ -13,6 +13,17 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 
 ## JavaScript on SD
 
+The JavaScript and TypeScript profiles (`-D CZ_NODE` or `-D CZ_TYPESCRIPT`)
+select tsgo, esbuild and QuickJS Oxide together. The base OS remains opt-in.
+Use a separate build directory. The SD image builder verifies the bundled
+toolchain against the digest in the kernel. A kernel-only update also needs
+the matching `gen/lib_tamago/probe.bin` at `/sd/oxide/probe.bin` on hardware.
+See [Oxide setup and tests](../../lib/oxide/SHELL.md).
+
+### Legacy QuickJS test profile
+
+The remaining QuickJS-NG instructions apply with `--legacy-quickjs`.
+
 Use the pinned `q.crate`, `memchr.crate` and `zlib.tar.gz` described below. Put the contents of `lib/node/sd`
 in `/sd/tools/node/`. The QEMU test creates a disposable card for this.
 
@@ -30,7 +41,7 @@ code only for the RFC 6455 challenge. It leaves TLS policy unchanged.
 
 ```sh
 rustup target add aarch64-unknown-none
-python3 tools/build.py -B build/node -j3 --strict -D CZ_NODE -D CZ_NODE_TRACE
+python3 tools/build.py --legacy-quickjs -B build/node -j3 --strict -D CZ_NODE -D CZ_NODE_TRACE
 python3 tests/integration/node.py -B build/node --trace
 python3 tests/integration/node_net.py -B build/node --trace
 python3 tests/integration/node_base64.py -B build/node
@@ -319,7 +330,7 @@ curl -fL https://static.crates.io/crates/rquickjs-sys/rquickjs-sys-0.14.0.crate 
 # Required only for CZ_NODE
 curl -fL https://zlib.net/zlib-1.4.tar.gz -o build/ts/zlib.tar.gz
 curl -fL https://static.crates.io/crates/memchr/memchr-2.8.3.crate -o build/ts/memchr.crate
-python3 tools/build.py -B build/ts -j3 --strict -D CZ_ZCODE -D CZ_IME_SKK -D CZ_TYPESCRIPT
+python3 tools/build.py --legacy-quickjs -B build/ts -j3 --strict -D CZ_ZCODE -D CZ_IME_SKK -D CZ_TYPESCRIPT
 curl -fL https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o build/ts/ts.tgz
 python3 lib/typescript/pack.py build/ts/ts.tgz build/ts/tools/typescript
 python3 tools/mkimage.py --emu --no-music --no-firmware -B build/ts \

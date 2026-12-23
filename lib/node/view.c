@@ -1,4 +1,4 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include <cz/ui.h>
 #include <cz/jsapp.h>
 #include <cz/shapo.h>
@@ -67,17 +67,13 @@ static void focus(node_view_t *v, int step)
 
 /* The producer yields only on core 0. Publish the entire tree at once,
  * keeping JS values and event handlers exclusively in the owning VM. */
-JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+bool oxide_widget(node_view_t *v, int count, const int *a, const char *text, bool enabled)
 {
-    node_view_t *v = node_view_owner(ctx);
-    int32_t a[7];
-    if (!v || (argc != 1 && argc != 9)) return JS_ThrowTypeError(ctx, "Bad widget");
-    for (int i = 0; i < (argc == 1 ? 1 : 7); i++)
-        if (JS_ToInt32(ctx, &a[i], argv[i])) return JS_EXCEPTION;
+    if (!v || (count != 1 && count != 9)) return false;
     int i = a[0];
     tree_t *t = &v->trees[1-v->front];
-    if (argc == 1) {
-        if (i < 0 || i > MAX_NODES) return JS_ThrowRangeError(ctx, "Widget limit");
+    if (count == 1) {
+        if (i < 0 || i > MAX_NODES) return false;
         t->count = i;
         v->front ^= 1;
         v->revision++;
@@ -87,10 +83,10 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
             focus(v, 1);
         }
         cz_ui_request_redraw();
-        return JS_UNDEFINED;
+        return true;
     }
     if (i < 0 || i >= MAX_NODES || a[1] < -1 || a[1] >= i || a[2] < 0 || a[2] > 3)
-        return JS_ThrowRangeError(ctx, "Invalid tree or more than 96 widgets");
+        return false;
     widget_t *w = &t->nodes[i];
     w->parent = a[1];
     w->kind = a[2];
@@ -99,13 +95,26 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     w->size = a[5];
     u32 rgb = a[6];
     w->color = CZ_RGB(rgb >> 16, rgb >> 8, rgb & 255);
-    w->enabled = w->kind == 3 && JS_ToBool(ctx, argv[8]);
-    const char *text = JS_ToCString(ctx, argv[7]);
-    if (!text) return JS_EXCEPTION;
+    w->enabled = w->kind == 3 && enabled;
     strlcpy(w->label, text, sizeof(w->label));
-    JS_FreeCString(ctx, text);
-    return JS_UNDEFINED;
+    return true;
 }
+
+#ifdef CZ_NODE
+JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+{
+    node_view_t *v = node_view_owner(ctx);
+    int32_t a[7];
+    if (!v || (argc != 1 && argc != 9)) return JS_ThrowTypeError(ctx, "Bad widget");
+    for (int i = 0; i < (argc == 1 ? 1 : 7); i++)
+        if (JS_ToInt32(ctx, &a[i], argv[i])) return JS_EXCEPTION;
+    const char *text = argc == 9 ? JS_ToCString(ctx, argv[7]) : NULL;
+    if (argc == 9 && !text) return JS_EXCEPTION;
+    bool ok = oxide_widget(v, argc, a, text, argc == 9 && JS_ToBool(ctx, argv[8]));
+    if (text) JS_FreeCString(ctx, text);
+    return ok ? JS_UNDEFINED : JS_ThrowRangeError(ctx, "Invalid tree or more than 96 widgets");
+}
+#endif
 
 int node_view_action(node_view_t *v)
 {
@@ -207,7 +216,11 @@ static int evaluate(node_view_t *v)
 #endif
     char *js = NULL;
 #ifdef CZ_SELFTEST_ESBUILD
+#ifdef CZ_OXIDE_SHELL
+    if (v->source && !strncmp(v->path,"/sd/",4)) {
+#else
     if (v->compile && !strncmp(v->path,"/sd/",4)) {
+#endif
         int rc = cz_esbuild_preview(&v->tty,v->path,v->source,v->length,
                                      v->log,sizeof(v->log),&js);
         if (rc) return cz_proc_stopping() ? 130 : rc;

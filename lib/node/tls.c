@@ -1,4 +1,4 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include "io.h"
 #include <cz/crypto.h>
 #include <cz/mem.h>

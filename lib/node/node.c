@@ -181,22 +181,13 @@ static JSValue tty_io(JSContext *ctx, JSValueConst self, int argc, JSValueConst 
     return JS_UNDEFINED;
 }
 
-// Take at most one line per turn. Leave subsequent input in the shell's
-// type-ahead buffer if the JS consumer pauses or closes in its callback.
+#include "stdin.h"
+#include "limit.h"
 static int pump_stdin(JSContext *ctx, runner_t *r, JSValueConst process)
 {
     u8 buf[256];
-    size_t n = 0;
-    while (n < sizeof(buf)) {
-        int c = cz_tty_getc(r->tty, 0);
-        if (c == -CZ_ETIMEDOUT) break;
-        if (c < 0 || c == 3) {
-            r->stopped = true;
-            return -1;
-        }
-        buf[n++] = (u8)c;
-        if (c == '\n' || c == '\r' || c == 4) break;
-    }
+    int n = node_read_line(r->tty, buf);
+    if (n < 0) { r->stopped = true; return -1; }
     if (!n) return 0;
     JSValue data = JS_NewUint8ArrayCopy(ctx, buf, n);
     if (JS_IsException(data)) return -1;
@@ -900,25 +891,8 @@ static void worker(void *arg)
 
 static int launch(cz_tty_t *tty, int argc, char **argv, bool own_stack)
 {
-    /* Provisional sharing policy: leave an equal share for other workloads.
-     * This is a launch-time budget, not an OS reservation. */
-    cz_heap_stats_t heap;
-    cz_heap_stats(&heap);
-    size_t limit = heap.free / 2;
-    if (argc > 1 && !strncmp(argv[1], "--memory-limit-mib=", 19)) {
-        unsigned mib = 0;
-        for (const char *p = argv[1] + 19; *p; p++) {
-            if (*p < '0' || *p > '9' || mib > 512) return 1;
-            mib = mib * 10 + *p - '0';
-        }
-        if (!mib || mib > 512 || ((size_t)mib << 20) > limit) {
-            cz_tty_puts(tty, "node: memory limit must fit the available share\n");
-            return 1;
-        }
-        limit = (size_t)mib << 20;
-        argc--;
-        argv++;
-    }
+    size_t limit;
+    if (node_memory_limit(tty, &argc, &argv, &limit)) return 1;
     if (argc < 2 || (!strcmp(argv[1], "-e") && argc < 3)) {
         cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] script.js [args] | node -e 'code'\n");
         return 1;

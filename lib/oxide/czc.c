@@ -1,5 +1,8 @@
 /* CZC1. The caller owns the buffer while the compiler or query borrows it. */
 #include <cz/crypto.h>
+#ifdef CZ_OXIDE_SHELL
+#include "oxide_policy.h"
+#endif
 #include <cz/czc.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
@@ -26,7 +29,14 @@ static bool string_part(Slice *s,Slice *out) {
 static bool filename(const char *path,char *out) {
     size_t n=strlen(path);
     if(strncmp(path,"/sd/",4)||n+5>CZ_PATH_MAX)return false;
-    memcpy(out,path,n);memcpy(out+n,".czc",5);return true;
+    memcpy(out,path,n);
+#ifdef CZ_OXIDE_SHELL
+    /* The standalone compiler includes Promise and console declarations. */
+    memcpy(out+n,".oxc",5);
+#else
+    memcpy(out+n,".czc",5);
+#endif
+    return true;
 }
 static bool read_exact(cz_file_t *f,u8 *p,size_t n,cz_sha256_ctx *ctx){
     while(n){
@@ -79,7 +89,11 @@ static bool validate(const u8 *p,size_t n,const char *path,const char *draft,siz
     }
     if(body.n||parts[4].n%12)return false;
     /* Apply the compiler policy to publication, queries and execution too. */
-    static const char revision[]="\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v4";
+    static const char revision[]=
+#ifdef CZ_OXIDE_SHELL
+        "\x01\0\0\0\xff\x03\0sdk\x40\0" OXIDE_POLICY
+#endif
+        "\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v4";
     size_t tag=sizeof(revision)-1;
     if(parts[2].n<tag||memcmp(parts[2].p+parts[2].n-tag,revision,tag))return false;
     cz_sha256_ctx ctx;u8 hash[32];cz_sha256_init(&ctx);
@@ -97,6 +111,12 @@ static u8 *load(const char *path,const char *draft,size_t len,Slice *index,size_
     if(cz_close(f)||!ok||!validate(buf,n,path,draft,len,index)){cz_free(buf);return NULL;}
     *size=n;return buf;
 }
+#ifdef CZ_OXIDE_SHELL
+u8 *cz_czc_read(const char *path, size_t *size) {
+    return load(path, NULL, 0, NULL, size);
+}
+#endif
+
 static void describe(const u8 *p,size_t n,bool cached,cz_czc_info_t *info){
     *info=(cz_czc_info_t){.bytes=n,.js=le(p+12),.hints=le(p+16),.index=le(p+20),.cached=cached};
 }
