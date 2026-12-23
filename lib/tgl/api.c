@@ -216,6 +216,32 @@ N(glColor3f) { glColor3f(clamp01(F(0)), clamp01(F(1)), clamp01(F(2))); }
 N(glColor3fv) { float v[3]; const void *q = tgl_mem(vm, a[0].u, 12); if (q) { memcpy(v, q, 12); glColor3f(clamp01(v[0]), clamp01(v[1]), clamp01(v[2])); } }
 N(glColor3ub) { glColor3f((float)(a[0].u & 255u) / 255.f, (float)(a[1].u & 255u) / 255.f, (float)(a[2].u & 255u) / 255.f); }
 
+/* The driver's ray tracers: the uniforms are checked and kept until the frame ends. */
+N(tglShader)
+{
+    const u32 id = a[0].u, want = id == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT;
+    if (!outside(vm)) return;
+    if (id != CZ_V3D_FS_RAYTRACE && id != CZ_V3D_FS_RAYTRACE_HEAVY) { tgl_trap(vm, "tglShader: the shaders are 2 and 3"); return; }
+    if (a[2].u != want) { tgl_trap(vm, "tglShader: shader %d takes %d uniforms", (int)id, (int)want); return; }
+    const void *q = tgl_mem(vm, a[1].u, want * 4u);
+    if (!q) return;
+    memcpy(RUN->uniforms, q, want * 4u);
+    if (!finite_args(vm, RUN->uniforms, (int)want)) return;
+    if (id == CZ_V3D_FS_RAYTRACE_HEAVY) {   /* loop counts: they decide whether the GPU comes back */
+        static const u8 at[4] = { CZ_V3D_RTH_U_NSPH, CZ_V3D_RTH_U_NSAMP, CZ_V3D_RTH_U_NBOUNCE, CZ_V3D_RTH_U_FOG_STEPS };
+        static const u8 most[4] = { CZ_V3D_RTH_MAX_SPHERES, CZ_V3D_RTH_MAX_SAMPLES, CZ_V3D_RTH_MAX_BOUNCES, 64 };
+        for (int i = 0; i < 4; i++) {
+            const float v = RUN->uniforms[at[i]].f;
+            if (v < 1 || v > (float)most[i] || v != floorf(v)) {
+                tgl_trap(vm, "tglShader: uniform %d must be 1..%d", at[i], most[i]);
+                return;
+            }
+        }
+    }
+    RUN->shader = id;
+    ret->i = RUN->gpu ? 0 : -CZ_ENODEV;
+}
+
 /* ---- C ---------------------------------------------------------------------------------- */
 #define MATH1(name) N(name) { ret->f = name(F(0)); }
 #define MATH2(name) N(name) { ret->f = name(F(0), F(1)); }
@@ -357,6 +383,7 @@ const tgl_native_t tgl_natives[] = {
     E(tglWidth, "i", "int tglWidth(void)"),
     E(tglHeight, "i", "int tglHeight(void)"),
     E(tglKey, "ii", "int tglKey(int key)"),
+    E(tglShader, "iiwi", "int tglShader(int shader, const void *uniforms, int count)"),
     E(tglFps, "vi", "void tglFps(int frames_per_second)"),
 };
 const u32 tgl_native_count = CZ_ARRAY_SIZE(tgl_natives);

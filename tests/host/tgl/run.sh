@@ -16,14 +16,27 @@ SRC="tests/host/tgl/test_tgl.c tests/host/tgl/shim.c tests/host/tgl/ref.c tests/
 OBJ=
 for s in examples/tinygl/*.c; do        # the sketches as ordinary C, floats only
     n=$(basename $s .c)
+    [ $n = v3dbench ] && continue       # against the real app: bench_app.c
     $CC -std=gnu11 -O2 -w -ffp-contract=off -fsingle-precision-constant -Iinclude -Itests/host/tgl/include \
         $EXTRA -DSKETCH=$n -include tests/host/tgl/native.h -c $s -o $OUT/$n.o
     OBJ="$OBJ $OUT/$n.o"
 done
+# v3dbench.c carries the app's code unchanged, comments too
+python3 - <<'PY'
+sketch = open("examples/tinygl/v3dbench.c", encoding="utf-8").read()
+mark = "// ---- userapps/v3d_bench/v3d_bench.c, unchanged ----\n"
+app = open("userapps/v3d_bench/v3d_bench.c", encoding="utf-8").read()
+copy = sketch.split(mark)[1].split("// ---- end ----")[0]
+lines = [l for l in copy.split("\n") if l]
+have = iter([l for l in app.split("\n") if l])
+missing = [l for l in lines if l not in have]       # in order
+assert len(lines) > 300 and not missing, missing[:3]
+PY
 all() { for p in $PIDS; do wait $p; done; PIDS=; }      # one failure fails the suite
 PIDS=
+$CC -std=gnu11 -O2 -w -ffp-contract=off -Iinclude -Iuserapps/v3d_bench $EXTRA -c tests/host/tgl/bench_app.c -o $OUT/bench_app.o
 $CC $FLAGS -O2 -ffp-contract=off $EXTRA $SRC $OBJ -lm -o $OUT/bench_tgl & PIDS="$PIDS $!"
-$CC $FLAGS -O1 $SANITIZE $EXTRA -DCZ_V3D_HOST_TEST -Idrivers/vc -Itests/host/v3d tests/host/tgl/test_gpu.c \
+$CC $FLAGS -O1 $SANITIZE $EXTRA -ffp-contract=off -DCZ_V3D_HOST_TEST -Idrivers/vc -Itests/host/v3d tests/host/tgl/test_gpu.c $OUT/bench_app.o \
     tests/host/v3d/mock_regs.c tests/host/v3d/shim.c drivers/vc/v3d.c gui/tinygl/gl_frontend.c \
     lib/tgl/compile.c lib/tgl/lower.c lib/tgl/vm.c lib/tgl/api.c lib/tgl/run.c -lm -o $OUT/test_gpu & PIDS="$PIDS $!"
 $CC $FLAGS -O1 $SANITIZE $EXTRA $SRC $OBJ -lm -o $OUT/test_tgl & PIDS="$PIDS $!"

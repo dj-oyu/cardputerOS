@@ -9,8 +9,10 @@ void setup(void) { glEnable(GL_DEPTH_TEST); }       /* optional, once; init() is
 void draw(float t) { ... }                          /* every frame, t in seconds; display() too */
 ```
 
-`examples/tinygl` has three sketches: `cube.c`, `waves.c` and `torus.c`, which is scene 4 of the
-V3D benchmark (`userapps/v3d_bench`).
+`examples/tinygl` has `cube.c`, `waves.c`, `torus.c` and `v3dbench.c`. The last one is the V3D benchmark
+(`userapps/v3d_bench`) in the VM: its scene functions are copied unchanged, and a short prelude supplies the kernel's
+types and calls. Left/Right change the scene, Up/Down zoom, and `#define SCENE` picks the first one for `tgl run`.
+Scene 7 is `v3dbench stress`. After a change to the app's scenes, copy them over: the host suite compares the two files.
 
 ## Language
 
@@ -51,7 +53,8 @@ is two instructions. `lower.c` also
 * drops the pointer check, but never the index check, of an access to an array whose place is known.
 
 On a PC, the frames of `torus.c` and `waves.c` take about half the time they took with the interpreter for
-stack code (`tests/host/tgl/run.sh` prints both). Not measured on the device.
+stack code (`tests/host/tgl/run.sh` prints both). Against native code, the C part of `v3dbench.c`'s scenes takes 4 to 8 times
+as long there (scene 4: 20 us native, 128 us in the VM). Not measured on the device.
 
 **Checks.** A sketch cannot reach memory outside its own block. Array indices, pointers, integer division,
 the call depth and the time per call (2 s) are checked, and so are the arguments and the order of GL calls. A
@@ -70,6 +73,11 @@ QEMU has no V3D. There a recorder context (`cz_gl_create_recorder`) keeps the sa
 draws, and `wire.c` draws the edges. The metrics of the V3D are then empty (`null`).
 
 There is one V3D: only one sketch runs at a time, and a second one is refused as busy.
+
+**Shaders.** `tglShader(shader, uniforms, count)` draws the whole picture with one of the V3D driver's two ray tracers
+(`CZ_V3D_FS_RAYTRACE` = 2, `CZ_V3D_FS_RAYTRACE_HEAVY` = 3; uniform layouts in `include/cz/v3d.h`) and covers any
+triangles of the frame. Values must be finite, and the heavy tracer's loop counts are checked: 12 spheres, 8 samples,
+12 bounces and 64 fog steps at most. It returns a negative number without a V3D, and the picture is then empty.
 
 ## Shell and scripts
 
@@ -95,7 +103,8 @@ empty picture, dropped vertices or a slow frame back, up to three times. It neve
 * `sh tests/host/tgl/run.sh`: the language and its errors; OpenGL's directions; 3000 random programs and 9000
   damaged sources in the register code and in the stack interpreter it replaced (`stackvm.c`), which must agree on
   errors, output, variables and vertices; the examples against the same source compiled by the host compiler, bit
-  for bit; and the examples through `drivers/vc/v3d.c` with mocked registers, with its vertex shaders on the
+  for bit; `v3dbench.c` against the app itself, compiled for the host: the same vertices, matrices and shader inputs
+  (the light vector alone differs, by its length); and the examples through `drivers/vc/v3d.c` with mocked registers, with its vertex shaders on the
   QPU simulator.
 * `python3 tests/integration/zcode_tinygl.py -B build/zcode`: `tgl` and the editor in QEMU (`CZ_ZCODE`).
 * `python3 tests/integration/zclaw_tinygl.py -B build/ts`: `gl.mjs` against a mock webhook (`CZ_NODE`).

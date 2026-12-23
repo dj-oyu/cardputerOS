@@ -19,6 +19,8 @@ struct tgl_run {
     u32  keys, seed;
     u16 *pixels;                        /* wireframe, or an empty GPU frame   */
     const u16 *shown;
+    u32  shader;                        /* tglShader() in this frame, or 0    */
+    tgl_cell_t uniforms[CZ_V3D_RTH_UNIF_COUNT];
     u64  call_start, polled, yielded;
     /* metrics */
     tgl_metrics_t m;

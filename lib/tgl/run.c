@@ -116,12 +116,39 @@ void tgl_run_close(tgl_run_t *r)
     in_use = false;
 }
 
+static u16 clear565(const tgl_run_t *r)
+{
+    return (u16)((u32)(r->clear[0] * 31.f + .5f) << 11 | (u32)(r->clear[1] * 63.f + .5f) << 5 |
+                 (u32)(r->clear[2] * 31.f + .5f));
+}
+
 static void fill(tgl_run_t *r)
 {
-    const u16 c = (u16)((u32)(r->clear[0] * 31.f + .5f) << 11 | (u32)(r->clear[1] * 63.f + .5f) << 5 |
-                        (u32)(r->clear[2] * 31.f + .5f));
+    const u16 c = clear565(r);
     for (int i = 0; i < r->w * r->h; i++) r->pixels[i] = c;
     r->shown = r->pixels;
+}
+
+/* The whole picture through one of the driver's shaders, as v3dbench draws it. */
+static int shade(tgl_run_t *r)
+{
+    u32 cap = 0;
+    cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);
+    if (!vb || cap < 6) return -CZ_ENOMEM;
+    const float asp = (float)r->w / (float)r->h;
+    for (int i = 0; i < 6; i++) {
+        const bool right = i == 1 || i == 2 || i == 4, low = i == 2 || i >= 4;
+        vb[i] = (cz_v3d_nv_vertex_t){ .xs = (i16)(right ? r->w * 16 : 0), .ys = (i16)(low ? r->h * 16 : 0),
+                                      .zs = .5f, .rhw = 1, .r = right ? asp : -asp, .g = low ? -1.f : 1.f };
+    }
+    cz_v3d_frame_t f = {
+        .verts = vb, .count = 6, .mode = CZ_V3D_PRIM_TRIANGLES, .w = r->w, .h = r->h,
+        .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl), .clear_rgb565 = clear565(r), .store_ms = true, .fs_id = r->shader,
+        .uniforms = &r->uniforms[0].u,
+        .num_uniforms = r->shader == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT,
+    };
+    const int rc = cz_v3d_submit_frame(&f, NULL);
+    return rc < 0 ? rc : 2;
 }
 
 static void measure(tgl_run_t *r, u64 now)
@@ -165,11 +192,13 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     r->dt = r->m.frames ? t - r->t : 0;
     r->t = t;
     r->keys = keys;
+    r->shader = 0;
     cz_gl_begin_frame(r->gl);
     const tgl_cell_t arg = { .f = t };
     if (call(r, r->prog->draw, &arg, r->prog->draw_t, err)) return -1;
     const u64 drawn = cz_time_us();
-    const int tris = cz_gl_end_frame(r->gl, NULL);
+    int tris = cz_gl_end_frame(r->gl, NULL);
+    if (r->shader && r->gpu && tris >= 0) tris = shade(r);
     const u64 done = cz_time_us();
     if (tris < 0) {
         err->line = err->col = 0;

@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
                        "blocks.c": BLOCKS, "typo.c": SPIN.replace("while (1) ;", "glVertx3f(0, 0, 0);")}.items():
         (tmp / name).write_text(text, newline="\n")
         fat("mcopy", tmp / name, "::gl/" + name)
-    for name in ("cube.c", "waves.c"):
+    for name in ("cube.c", "waves.c", "v3dbench.c"):
         fat("mcopy", Path("examples/tinygl") / name, "::gl/" + name)
 
     def run(name, steps, check):
@@ -107,10 +107,14 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "key F5; sleep 1.5; shot @starter-run.png; key ESC+fn; sleep 0.7; shot @home.png",
         r"serial app zcode\n; sleep 1; shot @restored.png; key ENTER+ctrl; sleep 0.4; shot @checked.png",
         "key s+ctrl; sleep 0.8", r"serial tgl run /sd/gl/new.c --frames 2\n; sleep 1",
+        # the V3D benchmark's code: all seven scenes
+        "key o+ctrl; sleep 0.4; key g; key ENTER; sleep 0.4; key v; key ENTER; sleep 0.7; key F5; wait running /sd/gl/v3dbench.c; sleep 0.8",
+        "; ".join(f"shot @bench{i}.png; key RIGHT; sleep 0.8" for i in range(1, 8)) + "; key ESC; sleep 0.5; shot @bench-back.png",
     ]
 
     def check_editor(log, image):
         assert '"ok":true' in log.rsplit("tgl run", 1)[1], log[-2000:]
+        assert len({(shots / f"bench{i}.png").read_bytes() for i in (1, 2, 3, 4, 7)}) == 5
         assert b"gluPerspective" in fat("mtype", "::gl/new.c", image=image)
 
     with ThreadPoolExecutor() as pool:
