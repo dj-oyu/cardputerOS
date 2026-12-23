@@ -682,9 +682,12 @@ static int run(JSContext *ctx, runner_t *r)
     if (r->view) {
         JSValue init = eval_file(ctx, NODE_DIR "ui.js", NODE_DIR "ui.js", JS_EVAL_TYPE_GLOBAL);
         if (JS_IsException(init)) goto error;
-        JSValue publish = JS_NewCFunction(ctx, node_view_publish, "publish", 9);
-        ui = JS_IsException(publish) ? JS_EXCEPTION : JS_Call(ctx, init, JS_UNDEFINED, 1, &publish);
-        JS_FreeValue(ctx, publish);
+        JSValue hooks_ui[] = {JS_NewCFunction(ctx, node_view_publish, "publish", 9),
+                              JS_NewCFunction(ctx, node_surface, "surface", 2)};
+        ui = JS_IsException(hooks_ui[0]) || JS_IsException(hooks_ui[1]) ? JS_EXCEPTION :
+             JS_Call(ctx, init, JS_UNDEFINED, 2, hooks_ui);
+        JS_FreeValue(ctx, hooks_ui[0]);
+        JS_FreeValue(ctx, hooks_ui[1]);
         JS_FreeValue(ctx, init);
         if (JS_IsException(ui)) goto error;
     }
@@ -743,9 +746,11 @@ static int run(JSContext *ctx, runner_t *r)
             break;
         }
         if (r->view && JS_PromiseState(ctx, main) == JS_PROMISE_FULFILLED) {
-            int action = node_view_action(r->view);
+            /* A module may request a frame before its default export mounts. */
+            int action = JS_IsUndefined(entry) ? node_view_action(r->view) : -1;
             if (!JS_IsUndefined(entry) || action >= 0) {
                 JSValue args[] = {JS_NewInt32(ctx, action), JS_UNDEFINED};
+                if (action == NODE_FRAME) args[1] = JS_NewFloat64(ctx, (double)cz_time_us()/1000.0);
                 if (!JS_IsUndefined(entry)) {
                     JSValue ns = JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(entry));
                     if (JS_IsException(ns)) goto error;
@@ -760,6 +765,7 @@ static int run(JSContext *ctx, runner_t *r)
                 if (JS_IsException(result)) goto error;
                 mounted = JS_ToBool(ctx, result);
                 JS_FreeValue(ctx, result);
+                if (action == NODE_FRAME) node_frame_done(r->view, rt, r->backing);
                 continue;
             }
         }
@@ -844,6 +850,10 @@ static void run_vm(runner_t *r)
         JSContext *ctx = JS_NewContext(rt);
         if (ctx) {
             JS_SetContextOpaque(ctx, r);
+#ifdef CZ_ZCLAW
+            extern void zclaw_bind(JSContext *);
+            zclaw_bind(ctx);
+#endif
             cz_sem_init(&r->io.ready, 0);
             r->io.tty = r->tty;
             cz_shell_watch_input(r->tty, signal_input, &r->io.ready);
@@ -938,4 +948,21 @@ static int cmd_node(cz_tty_t *t, int argc, char **argv) { return launch(t, argc,
 static int job_node(cz_tty_t *t, int argc, char **argv) { return launch(t, argc, argv, true); }
 static const cz_shell_job_t node_job = {NODE_STACK, job_node};
 CZ_SHELL_CMD_JOB(node, "node file.js [args] | node -e 'code' - run an ES module", cmd_node, &node_job);
+#ifdef CZ_ZCLAW
+static int cmd_zclaw(cz_tty_t *tty, int argc, char **argv)
+{
+    extern int cz_zcode_generated(const char *tree, const char *name);
+    char *args[66] = {"node", "/sd/zclaw/make.mjs"};
+    if (argc < 4 || argc > 64) {
+        cz_tty_puts(tty, "Usage: zclaw TREE NAME prompt... | --demo | --studio | --motion\n");
+        return 1;
+    }
+    for (int i = 1; i < argc; ++i) args[i+1] = argv[i];
+    int rc = launch(tty, argc+1, args, false);
+    if (!rc && cz_zcode_generated(argv[1], argv[2]))
+        cz_tty_puts(tty, "Open the new file manually with Ctrl+O.\n");
+    return rc;
+}
+CZ_SHELL_CMD(zclaw, "zclaw TREE NAME prompt... - create an Oxide app and open zcode", cmd_zclaw);
+#endif
 #endif

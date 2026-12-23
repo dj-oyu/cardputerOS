@@ -1,0 +1,66 @@
+/* Regular UV lattice, projected XY pairs in signed Q4 screen pixels.
+ * No pointers are retained across JS calls. Sample at LCD pixel centres. */
+#pragma once
+
+static u32 mesh_mix(u32 a, u32 b, unsigned f)
+{
+    const u32 mask=0x07e0f81fu;
+    return (((a* (32-f) + b*f) >> 5) & mask);
+}
+
+static u32 mesh_channels(u16 p)
+{
+    return (p | ((u32)p<<16)) & 0x07e0f81fu;
+}
+
+static u32 mesh_sample(const u16 *tex, int w, int h, int u, int v)
+{
+    u=CZ_CLAMP(u-16,0,(w-1)*32);
+    v=CZ_CLAMP(v-16,0,(h-1)*32);
+    int x=u>>5, y=v>>5, dx=x+1<w, dy=y+1<h ? w : 0;
+    const u16 *p=tex+y*w+x;
+    u32 a=mesh_mix(mesh_channels(p[0]),mesh_channels(p[dx]),u&31);
+    u32 b=mesh_mix(mesh_channels(p[dy]),mesh_channels(p[dy+dx]),u&31);
+    return mesh_mix(a,b,v&31);
+}
+
+static bool mesh_draw(layer_t *dst, const u16 *tex, int w, int h,
+                      const int16_t *xy, int cols, int rows)
+{
+    /* Both triangles start at the right angle, UV legs parallel to texture axes. */
+    int stride=2*(cols+1), budget=16*CZ_LCD_WIDTH*CZ_LCD_HEIGHT;
+    for (int j=0; j<rows; ++j) for (int i=0; i<cols; ++i) for (int k=0; k<2; ++k) {
+        int sign=k ? -1 : 1;
+        const int16_t *a=xy+(j+k)*stride+2*(i+k), *b=a+sign*2, *c=a+sign*stride;
+        int x0=CZ_MAX(0,CZ_MIN(a[0],CZ_MIN(b[0],c[0]))/16);
+        int y0=CZ_MAX(0,CZ_MIN(a[1],CZ_MIN(b[1],c[1]))/16);
+        int x1=CZ_MIN(dst->w,(CZ_MAX(a[0],CZ_MAX(b[0],c[0]))+15)/16);
+        int y1=CZ_MIN(dst->h,(CZ_MAX(a[1],CZ_MAX(b[1],c[1]))+15)/16);
+        if (x1<=x0 || y1<=y0) continue;
+        budget-=(x1-x0)*(y1-y0);
+        if (budget<0) return false;
+        int bx=b[0]-a[0], by=b[1]-a[1], cx=c[0]-a[0], cy=c[1]-a[1];
+        int det=bx*cy-by*cx;
+        if (det<=0) continue;
+        float du=(float)(sign*w*32)/(cols*(float)det), dv=(float)(sign*h*32)/(rows*(float)det);
+        float u=(i+k)*(float)(w*32)/cols, v=(j+k)*(float)(h*32)/rows;
+        for (int y=y0; y<y1; ++y) {
+            int dx=x0*16+8-a[0], dy=y*16+8-a[1];
+            int s=dx*cy-dy*cx, t=dy*bx-dx*by;
+            for (int x=x0; x<x1; ++x,s+=cy*16,t-=by*16) {
+                if (s<0 || t<0 || s+t>det) continue;
+                int tx=(int)(u+s*du), ty=(int)(v+t*dv);
+                u32 rgb;
+                if (w>=dst->w*2 && h>=dst->h*2) {
+                    /* Four taps for reduced pixel art to suppress crawling edges. */
+                    rgb=(mesh_sample(tex,w,h,tx-21,ty-21)+mesh_sample(tex,w,h,tx+21,ty-21)
+                        +mesh_sample(tex,w,h,tx-21,ty+21)+mesh_sample(tex,w,h,tx+21,ty+21)
+                        +0x00401002u)>>2;
+                    rgb&=0x07e0f81fu;
+                } else rgb=mesh_sample(tex,w,h,tx,ty);
+                dst->pixels[y*dst->w+x]=(u16)(rgb | (rgb>>16));
+            }
+        }
+    }
+    return true;
+}

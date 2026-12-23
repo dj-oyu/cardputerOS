@@ -258,6 +258,19 @@ with archive("q.crate", "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9
             data = b"#include <cz/mem.h>\n" + data[:a] + b"{ return cz_malloc_usable_size((void *)ptr);" + data[b:]
             data = data.replace(b"defined(__linux__)", b"0")
         if p.name == "quickjs.c":
+            if "-DCZ_FRAME_STATS" in flags and "-DCZ_NODE" in flags:
+                # Count arena requests too, not just TLSF backing blocks.
+                hooks = [
+                    (b"struct JSRuntime {", b"    size_t frame_stats[4];"),
+                    (b"    ptr = js_arena_malloc(rt, size);", b"    if (ptr) { rt->frame_stats[0]++; rt->frame_stats[1] += size; }"),
+                    (b"ptr = js_arena_calloc(rt, count, size);", b"    if (ptr) { rt->frame_stats[0]++; rt->frame_stats[1] += count * size; }"),
+                    (b"ptr = js_arena_realloc(rt, ptr, size);", b"    if (ptr) { rt->frame_stats[2]++; rt->frame_stats[1] += size; }"),
+                    (b"void JS_RunGC(JSRuntime *rt)\n{", b"    rt->frame_stats[3]++;"),
+                ]
+                for anchor, extra in hooks:
+                    assert data.count(anchor) == 1, anchor
+                    data = data.replace(anchor, anchor + b"\n" + extra)
+                data += b"\nvoid cz_frame_stats(JSRuntime *rt, size_t *out) { memcpy(out, rt->frame_stats, sizeof(rt->frame_stats)); }\n"
             if "-DCZ_NODE" in flags:
                 data = async_frames(data)
             # Mark intentional switch fallthroughs in the pinned source for GCC.

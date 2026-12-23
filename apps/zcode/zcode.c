@@ -5,14 +5,29 @@
 #include <cz/kernel.h>
 #include <string.h>
 
-extern void cz_zcode_run(void);
-static void editor_main(void *arg) { cz_zcode_run(); }
+extern void cz_zcode_run(const char *path);
+static void editor_main(void *arg) { cz_zcode_run(arg); }
 
 CZ_APP(zcode, .title = "zcode", .glyph = 'Z', .color = CZ_RGB(25, 119, 182),
        .main = editor_main, .order = 35,
        .flags = CZ_APP_F_FULLSCREEN | CZ_APP_F_TEXT_INPUT);
 
 void cz_zcode_panic(void) { cz_panic("zcode"); }
+
+#ifdef CZ_ZCLAW
+#include <stdio.h>
+int cz_zcode_generated(const char *tree, const char *name)
+{
+    // Launch is asynchronous. The editor copies this before yielding.
+    static char path[64];
+    if (cz_ui_foreground() == &__cz_app_zcode) return -1;
+    const char *allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    if (!*tree || !*name || strlen(tree) > 16 || strlen(name) > 16 ||
+        strspn(tree, allowed) != strlen(tree) || strspn(name, allowed) != strlen(name)) return -1;
+    snprintf(path, sizeof(path), "/wt/%s/%s.js", tree, name);
+    return cz_app_launch("zcode", path);
+}
+#endif
 
 #ifdef CZ_TYPESCRIPT
 extern void cz_zcode_check(void *request);

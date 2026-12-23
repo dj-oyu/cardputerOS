@@ -336,7 +336,12 @@ fn blank() -> Draft {
 }
 
 #[no_mangle]
-pub extern "C" fn cz_zcode_run() {
+pub unsafe extern "C" fn cz_zcode_run(path: *const core::ffi::c_char) {
+    let requested = if path.is_null() {
+        None
+    } else {
+        unsafe { core::ffi::CStr::from_ptr(path) }.to_str().ok().map(alloc::string::String::from)
+    };
     #[cfg(atlas)]
     atlas::load_setting();
     #[cfg(heap_profile)]
@@ -350,13 +355,13 @@ pub extern "C" fn cz_zcode_run() {
         edit(*draft, "Restored draft   Ctrl+S Save");
         return;
     }
-    match storage::open("/sd/zcode.md", true) {
+    match storage::open(requested.as_deref().unwrap_or("/sd/zcode.md"), requested.is_none()) {
         Ok(draft) => edit(draft, ""),
         Err(reason) => {
             let mut msg = reason;
             loop {
                 fill(0, 0, 320, 170, BG);
-                text(8, 54, "Cannot open /sd/zcode.md", CODE, BG, false);
+                text(8, 54, "Cannot open document", CODE, BG, false);
                 text(8, 78, msg, FG, BG, true);
                 text(
                     8,

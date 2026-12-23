@@ -441,8 +441,19 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
+    extra_libs = []
+    if "-DCZ_ZCLAW" in extra_d:
+        if not {"-DCZ_NODE", "-DCZ_ZCODE", "-DCZ_CZGITFS"}.issubset(extra_d):
+            print("CZ_ZCLAW requires CZ_NODE, CZ_ZCODE and CZ_CZGITFS")
+            return 2
+        target = "aarch64-unknown-none"
+        out = os.path.join(bdir, "oxide")
+        subprocess.run(["cargo", "build", "--release", "--locked", "--offline",
+                        "--target", target, "--target-dir", out,
+                        "--manifest-path", "lib/oxide/Cargo.toml", "--features", "zclaw"], check=True)
+        extra_libs.append(os.path.join(out, target, "release", "libcz_source.a"))
     cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ["-Wl,--whole-archive"] + linked + \
-          ["-Wl,--no-whole-archive", libgcc()]
+          ["-Wl,--no-whole-archive"] + extra_libs + [libgcc()]
     r = sh(cmd)
     if r.returncode != 0:
         sys.stdout.write(r.stdout)

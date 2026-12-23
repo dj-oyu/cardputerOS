@@ -25,6 +25,11 @@
 #include <cz/gfx.h>
 
 typedef struct cz_shapo cz_shapo_t;
+typedef struct cz_shapo_rig cz_shapo_rig_t;
+/* 12 floats per bone: parent (-1 for root), two local x/y/radian keys,
+ * then world x/y/cos/sin and slot index in paint order. */
+bool cz_shapo_rig_pose(cz_shapo_rig_t **state, float *rows, int count, float phase);
+void cz_shapo_rig_free(cz_shapo_rig_t *state);
 
 /* The shared context on the screen frame buffer (clipped like normal
  * drawing).  NULL when there is no frame buffer yet. */

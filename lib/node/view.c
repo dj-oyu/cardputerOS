@@ -7,6 +7,8 @@
 #include <cz/vfs.h>
 #include <string.h>
 #include "view.h"
+#include "vector.h"
+#include "animation.h"
 #ifdef CZ_SELFTEST_ESBUILD
 #include <cz/esbuild.h>
 #endif
@@ -18,6 +20,8 @@
 
 typedef struct {
     int parent, kind, pad, gap, size, height;
+    int start, words;
+    bool painted;
     u16 color;
     bool enabled;
     char label[128];
@@ -25,10 +29,12 @@ typedef struct {
 
 typedef struct {
     widget_t nodes[MAX_NODES];
+    int vectors[VECTOR_WORDS], used;
     int count;
 } tree_t;
 
 struct node_view {
+    animation_t anim;
     cz_tty_t tty;
     const char *path;
     const char *source;
@@ -41,6 +47,34 @@ struct node_view {
     bool done;
     char log[512];
 };
+
+static animation_t *animation_owner(JSContext *ctx)
+{
+    node_view_t *v = node_view_owner(ctx);
+    return v ? &v->anim : NULL;
+}
+
+void node_frame_done(node_view_t *v, JSRuntime *rt, size_t backing)
+{
+    animation_t *a=&v->anim;
+    layer_t *l=&a->layer[0];
+    cz_rect_t r=a->dirty;
+    if (!cz_rect_empty(&r)) {
+        for (int y=r.y0;y<r.y1;y++) {
+            int at=y*l->w+r.x0;
+            memcpy(a->front+at,l->pixels+at,(r.x1-r.x0)*sizeof(u16));
+        }
+    }
+#ifdef CZ_FRAME_STATS
+    cz_frame_stats(rt,a->stats);
+    a->paint_us+=cz_time_us()-a->paint_start;
+    cz_frame_threads[0]=cz_thread_self();
+    a->backing=backing;
+#endif
+    a->painting=false;
+    a->ready=true;
+    cz_ui_request_redraw();
+}
 
 static void focus(node_view_t *v, int step)
 {
@@ -59,7 +93,7 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
 {
     node_view_t *v = node_view_owner(ctx);
     int32_t a[7];
-    if (!v || (argc != 1 && argc != 9)) return JS_ThrowTypeError(ctx, "Bad widget");
+    if (!v || (argc != 1 && argc != 9 && argc != 10)) return JS_ThrowTypeError(ctx, "Bad widget");
     for (int i = 0; i < (argc == 1 ? 1 : 7); i++)
         if (JS_ToInt32(ctx, &a[i], argv[i])) return JS_EXCEPTION;
     int i = a[0];
@@ -68,6 +102,7 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
         if (i < 0 || i > MAX_NODES) return JS_ThrowRangeError(ctx, "Widget limit");
         t->count = i;
         v->front ^= 1;
+        v->anim.full=true;
         v->revision++;
         if (v->revision == 1) CZ_LOGI("jsapp", "UI mounted");
         if (v->focus < 0 || v->focus >= i || !t->nodes[v->focus].enabled) {
@@ -77,9 +112,24 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
         cz_ui_request_redraw();
         return JS_UNDEFINED;
     }
-    if (i < 0 || i >= MAX_NODES || a[1] < -1 || a[1] >= i || a[2] < 0 || a[2] > 3)
+    if (i < 0 || i >= MAX_NODES || a[1] < -1 || a[1] >= i || a[2] < 0 || a[2] > 8)
         return JS_ThrowRangeError(ctx, "Invalid tree or more than 96 widgets");
     widget_t *w = &t->nodes[i];
+    if (!i) t->used = 0;
+    if (a[2] == 4) {
+        if (argc != 10) return JS_ThrowTypeError(ctx, "Missing drawing");
+        size_t bytes;
+        const u8 *data = JS_GetArrayBuffer(ctx,&bytes,argv[9]);
+        if (!data && JS_HasException(ctx)) return JS_EXCEPTION;
+        if (bytes % sizeof(int) || bytes > (VECTOR_WORDS-t->used)*sizeof(int))
+            return JS_ThrowRangeError(ctx,"Drawing limit");
+        w->start = t->used;
+        w->words = bytes/sizeof(int);
+        if (bytes) memcpy(t->vectors+t->used,data,bytes);
+        if (!vector_valid(t->vectors+t->used,w->words))
+            return JS_ThrowRangeError(ctx,"Invalid drawing");
+        t->used += w->words;
+    }
     w->parent = a[1];
     w->kind = a[2];
     w->pad = CZ_CLAMP(a[3], 0, 32);
@@ -87,7 +137,8 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     w->size = a[5];
     u32 rgb = a[6];
     w->color = CZ_RGB(rgb >> 16, rgb >> 8, rgb & 255);
-    w->enabled = w->kind == 3 && JS_ToBool(ctx, argv[8]);
+    w->painted = argc == 10 && a[6] != -1;
+    w->enabled = (w->kind == 3 || w->kind == 6 || w->kind == 7) && JS_ToBool(ctx, argv[8]);
     const char *text = JS_ToCString(ctx, argv[7]);
     if (!text) return JS_EXCEPTION;
     strlcpy(w->label, text, sizeof(w->label));
@@ -97,6 +148,18 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
 
 int node_view_action(node_view_t *v)
 {
+    if (v->anim.requested) {
+        v->anim.requested=false;
+        if (v->anim.fps && cz_display_is_on()) {
+            v->anim.painting=true;
+#ifdef CZ_FRAME_STATS
+            v->anim.paint_start=cz_time_us();
+#endif
+            v->anim.dirty=(cz_rect_t){0};
+            return NODE_FRAME;
+        }
+        cz_ui_request_redraw();
+    }
     int action = v->action;
     v->action = -1;
     return v->pressed == v->revision ? action : -1;
@@ -105,7 +168,8 @@ int node_view_action(node_view_t *v)
 static int measure(tree_t *tree, int i)
 {
     widget_t *w = &tree->nodes[i];
-    if (w->kind == 3) return 26;
+    if (w->kind == 4 || w->kind == 8) return CZ_CLAMP(w->size,1,CZ_LCD_HEIGHT);
+    if (w->kind == 3 || w->kind >= 6) return 26;
     if (w->kind == 2) return w->size <= 10 ? 12 : 18;
     int h = 0;
     for (int j = i+1; j < tree->count; j++) {
@@ -121,6 +185,8 @@ static void render(node_view_t *v, cz_shapo_t *s, int width)
 {
     tree_t *tree = &v->trees[v->front];
     struct box { int x, y, width, offset; } boxes[MAX_NODES];
+    v->anim.placed=(cz_rect_t){0};
+    v->anim.overlay=false;
     for (int i = tree->count-1; i >= 0; i--) tree->nodes[i].height = measure(tree,i);
     int top = 8;
     for (int i = 0; i < tree->count; i++) {
@@ -140,17 +206,30 @@ static void render(node_view_t *v, cz_shapo_t *s, int width)
                 span = (span - (n-1)*p->gap)/n;
                 x += b->offset;
                 b->offset += CZ_MAX(0, span) + p->gap;
-            } else {
+            } else if (p->kind != 5) {
                 y += b->offset;
                 b->offset += w->height + p->gap;
             }
         }
         boxes[i] = (struct box){x,y,span,0};
         if (span <= 0) continue;
-        if (w->kind == 2) {
+        if (w->kind == 8 && v->anim.front) {
+            layer_t *l=&v->anim.layer[0];
+            int h=CZ_MIN(l->h,(v->source ? CZ_LCD_HEIGHT-48 : CZ_LCD_HEIGHT)-y);
+            if (h<=0 || !l->ctx) continue;
+            v->anim.placed=cz_rect_xywh(x,y,CZ_MIN(span,l->w),h);
+            for (int j=w->parent; j>=0; j=tree->nodes[j].parent)
+                if (tree->nodes[j].kind==5) v->anim.overlay=true;
+            cz_rect_t r=cz_rect_xywh(0,0,CZ_MIN(span,l->w),h);
+            cz_shapo_blit(s,x,y,v->anim.front,l->w,l->h,&r);
+        } else if (w->kind == 4) {
+            vector_draw(tree->vectors+w->start,w->words,x,y,span,w->height);
+        } else if ((w->kind < 2 || w->kind == 5) && w->painted) {
+            cz_gfx_fill_rect(x,y,span,w->height,w->color);
+        } else if (w->kind == 2) {
             const cz_font_t *font = w->size <= 10 ? &cz_font_6x8 : &cz_font_8x16;
-            cz_gfx_text_fit(x,y+1,w->label,span,font,w->color,PAPER);
-        } else if (w->kind == 3 && span >= 12) {
+            cz_gfx_text_fit(x,y+1,w->label,span,font,w->color,w->color);
+        } else if ((w->kind == 3 || w->kind == 6 || w->kind == 7) && span >= 12) {
             bool active = i == v->focus;
             u16 bg = active ? MINT : CZ_RGB(38,52,74);
             u16 fg = active ? PAPER : w->enabled ? CZ_WHITE : MUTED;
@@ -247,6 +326,26 @@ static void draw(node_view_t *v, u16 *pixels)
     cz_gfx_present();
 }
 
+static void present_frame(node_view_t *v, u16 *pixels)
+{
+    animation_t *a=&v->anim;
+    cz_rect_t p=a->placed, r=a->dirty;
+    if (a->full || a->overlay || v->done) {
+        draw(v,pixels);
+    } else if (!cz_rect_empty(&p)) {
+        r.x1=CZ_MIN(r.x1,p.x1-p.x0);
+        r.y1=CZ_MIN(r.y1,p.y1-p.y0);
+        if (cz_rect_empty(&r)) return;
+        int dx=p.x0+(v->source?22:0), dy=p.y0+(v->source?32:0);
+        for (int y=r.y0;y<r.y1;y++)
+            cz_gfx_blit(dx+r.x0,dy+y,r.x1-r.x0,1,a->front+y*a->layer[0].w+r.x0);
+        cz_gfx_present();
+    } else return;
+#ifdef CZ_FRAME_STATS
+    if (!cz_rect_empty(&r)) frame_report(a,(r.x1-r.x0)*(r.y1-r.y0));
+#endif
+}
+
 /* The editor lends one immutable snapshot through the modal call. Joining
  * before returning also prevents stale redraws and callbacks on a later run. */
 int cz_node_preview(const char *path, const char *source, size_t len, int compile)
@@ -265,15 +364,49 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
                            .prio=CZ_PRIO_NORMAL};
     int pid = cz_proc_spawn(&spec);
     if (pid < 0) goto fail;
+    animation_t *a=&v->anim;
+    a->full=true;
     for (;;) {
-        draw(v,pixels);
+        if (a->ready) {
+            present_frame(v,pixels);
+            a->ready=false;
+        } else if (a->full) draw(v,pixels);
+        a->full=false;
+        int wait=-1;
+        if (!v->done && a->fps && !a->requested && !a->painting && cz_display_is_on()) {
+            u64 now=cz_time_us();
+            if (now>=a->due) {
+                u64 period=(1000000u+a->fps/2)/a->fps;
+                a->due=(now-a->due>=period ? now : a->due)+period;
+                a->requested=true;
+                cz_tty_signal_input(&v->tty);
+            } else wait=(int)((a->due-now+999)/1000);
+        }
         cz_ui_event_t e;
-        int type = cz_ui_get_event(&e,-1);
+        int type = cz_ui_get_event(&e,wait);
         if (type == CZ_UI_EV_QUIT) { rc = -1; break; }
+        if (type == CZ_UI_EV_REDRAW && !a->ready) a->full=true;
         if (!cz_ui_key_down(&e)) continue;
+        a->full=true;
         int key = e.key.code;
         if (key == CZ_KEY_ESC) break;
         if (v->done) continue;
+        int kind = v->focus >= 0 ? v->trees[v->front].nodes[v->focus].kind : -1;
+        int ch = 0;
+        if (kind == 6 && !(e.key.mods & CZ_MOD_CTRL)) {
+            if (key == CZ_KEY_BACKSPACE) ch = 8;
+            else if (e.key.ch >= 32 && e.key.ch < 127) ch = e.key.ch;
+        }
+        if (kind == 7 && (key == CZ_KEY_LEFT || key == CZ_KEY_RIGHT))
+            ch = key == CZ_KEY_LEFT ? 1 : 2;
+        if (ch) {
+            if (v->action < 0) {
+                v->action = v->focus + (ch << 8);
+                v->pressed = v->revision;
+                cz_tty_signal_input(&v->tty);
+            }
+            continue;
+        }
         if (key == CZ_KEY_I && e.key.action == CZ_KEY_PRESSED && v->source && v->revision) {
             const char *code = v->emitted ? v->emitted : v->source;
             int result = cz_jsapp_install(v->path,code,v->emitted ? strlen(code) : v->length);
@@ -291,11 +424,15 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     }
     if (!v->done) cz_proc_kill(pid,CZ_SIGTERM);
     cz_proc_wait(pid,NULL,-1);
+#ifdef CZ_FRAME_STATS
+    cz_frame_threads[0]=cz_frame_threads[1]=NULL;
+#endif
     cz_free(v->emitted);
     goto out;
 fail:
     cz_ui_toast("Cannot start JS app",1500);
 out:
+    if (v) animation_free(&v->anim);
     cz_free(pixels);
     cz_free(v);
     return rc;

@@ -31,4 +31,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 
 extern crate alloc;
 
+#[cfg(not(feature = "zclaw"))]
 mod engine;
+#[cfg(feature = "zclaw")]
+mod actions;

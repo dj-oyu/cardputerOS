@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZClaw • Companion</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#10131e;color:#edf3ff;font:15px/1.6 system-ui,sans-serif}
+main{width:min(680px,96%);margin:4vh auto;padding:12px}
+header,nav,form,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,footer{justify-content:space-between}
+h1{font-size:21px;letter-spacing:.04em;margin:0}
+small,footer,#status{color:#a8b7d4;font-size:13px}
+canvas{width:100%;display:block;image-rendering:pixelated;background:#080b14;border-radius:12px;margin:16px 0}
+button,input{color:inherit;background:#22293b;border:1px solid #39425a;font:inherit;padding:9px 12px;border-radius:10px}
+button{cursor:pointer;font-weight:600}
+button:hover,button:focus-visible{border-color:#73f6d1}
+button[aria-pressed=true],form button[type=submit]{background:#73f6d1;color:#10242c}
+button:disabled{opacity:.5;cursor:wait}
+nav button{flex:1;font-size:13px;padding:8px 4px}
+section{min-height:100px;padding:14px 0;overflow-wrap:anywhere}
+p{margin:4px 0}
+#answer{color:#88f3d9}
+#text{flex:1;min-width:140px}
+footer{margin-top:12px}
+#mic[aria-pressed=true]{background:#ff957c}
+#studio{margin-top:12px;padding:12px 14px;background:#191f30;border-radius:12px}
+#studio[hidden]{display:none}
+#studio .settings{display:grid;grid-template-columns:repeat(auto-fit,minmax(178px,1fr));gap:8px 20px}
+#studio label{font-size:13px;color:#c8d6ed}
+#studio input[type=range]{width:100%;accent-color:#73f6d1;padding:0}
+#studio output{float:right;color:#73f6d1}
+#studio footer{justify-content:flex-start;margin:4px 0 10px}
+#caption{flex:1;min-width:120px}
+#studio button{font-size:13px;padding:6px 11px}
+</style>
+<main>
+<header><h1>ZClaw / Companion</h1><small id="mode">QEMU ・ 接続中</small></header>
+<canvas width="320" height="170" aria-label="CardputerOS 画面"></canvas>
+<nav aria-label="アバター"></nav>
+<div id="studio" hidden>
+<footer id="period"><button data-time="auto">時計に合わせる</button><button data-time="morning">朝</button><button data-time="day">昼</button><button data-time="evening">夕</button><button data-time="night">夜</button></footer>
+<div id="sun-wave" hidden><footer>夕日の揺れ<button>なし</button><button>弱め</button><button>強め</button></footer></div>
+<div class="settings">
+<label>雲の厚さ <output></output><input type="range" id="thickness" min="0" max="100"></label>
+<label>雲量 <output></output><input type="range" id="coverage" min="0" max="100"></label>
+<label>不透明度 <output></output><input type="range" id="opacity" min="0" max="100"></label>
+<label>基準風速 <output></output><input type="range" id="speed" min="0" max="10"></label>
+</div>
+<footer><label><input type="checkbox" id="visible">吹き出し</label>
+<input id="caption" maxlength="90" aria-label="吹き出しの文字" placeholder="Ready to code?">
+<button id="apply">反映</button></footer>
+</div>
+<section aria-live="polite"><p id="question">テキストを入力するか、録音して話しかけてください。</p><p id="answer"></p></section>
+<form>
+<input id="text" maxlength="128" autocomplete="off" placeholder="こんにちは" aria-label="メッセージ" required>
+<button type="submit">送信</button><button type="button" id="mic">● 録音</button>
+</form>
+<footer><label><input type="checkbox" id="read">文字入力の返答も読み上げる</label><button id="repeat" disabled>もう一度聞く</button></footer>
+<p id="status" role="status"></p>
+<small>録音は最長8秒。音声認識と読み上げはブラウザ内で処理し、QEMU には文字と口の動き用の音量を渡します。</small>
+</main>
+<script type="module">
+const $=s=>document.querySelector(s);
+const ctx=$("canvas").getContext("2d"), image=ctx.createImageData(320,170);
+async function screen(){
+    try{
+        const res=await fetch("/screen"), pixels=new Uint16Array(await res.arrayBuffer());
+        if(!res.ok || pixels.length!==54400)throw Error();
+        for(let i=0;i<pixels.length;i++){
+            const p=pixels[i],j=i*4;
+            image.data[j]=(p>>11)*255/31;
+            image.data[j+1]=((p>>5)&63)*255/63;
+            image.data[j+2]=(p&31)*255/31;
+            image.data[j+3]=255;
+        }
+        ctx.putImageData(image,0,0);
+        setTimeout(screen,65);
+    }catch{$("#mode").textContent="接続待ち";setTimeout(screen,1500)}
+}
+screen();
+const codes=["A2","A3","B1","B3","C1","C4","D3"];
+async function post(data){
+    const date=new Date();
+    data.localMs=(date.getTime()-date.getTimezoneOffset()*60000)%86400000;
+    const res=await fetch("/chat",{method:"POST",headers:{"X-Panel":"1"},body:JSON.stringify(data)});
+    if(!res.ok)throw Error("QEMU に接続できません");
+    const result=await res.json();
+    $("#mode").textContent=result.online?"ZClaw 設定あり":"QEMU ・ デモ応答";
+    for(const b of $("nav").children)b.setAttribute("aria-pressed",b.textContent===result.scene);
+    $("#studio").hidden=result.scene!=="B1";
+    $("#sun-wave").hidden=result.light!=="evening";
+    document.querySelectorAll("#sun-wave button").forEach((b,i)=>b.setAttribute("aria-pressed",i===result.sunWave));
+    for(const b of $("#period").children)b.setAttribute("aria-pressed",b.dataset.time===result.daylight);
+    if(!$("#studio").hidden && !$("#studio").contains(document.activeElement)){
+        $("#visible").checked=result.visible;
+        $("#caption").value=result.balloon;
+        for(const [key,v] of Object.entries(result.weather)){
+            const input=$("#"+key);
+            input.value=v;
+            input.oninput();
+        }
+    }
+    return result.reply;
+}
+let context,recorder,last="",worker;
+const status=s=>$("#status").textContent=s;
+async function run(fn){
+    const controls=document.querySelectorAll("button,#text");
+    controls.forEach(b=>b.disabled=true);
+    status("");
+    try{await fn();status("")}
+    catch(e){status(e.message)}
+    finally{
+        controls.forEach(b=>b.disabled=false);
+        $("#repeat").disabled=!last;
+    }
+}
+codes.forEach((name,scene)=>{
+    const b=document.createElement("button");
+    b.textContent=name;
+    b.onclick=()=>run(()=>post({scene}));
+    $("nav").append(b);
+});
+for(const b of $("#period").children)b.onclick=()=>run(()=>post({daylight:b.dataset.time}));
+document.querySelectorAll("#sun-wave button").forEach((b,i)=>b.onclick=()=>run(()=>post({sunWave:i})));
+for(const input of document.querySelectorAll("#studio input[type=range]")){
+    input.oninput=()=>input.previousElementSibling.value=input.value+(input.id==="speed"?" px/s":"%");
+    input.onchange=()=>run(()=>post({weather:{[input.id]:Number(input.value)}}));
+}
+$("#visible").onchange=()=>run(()=>post({visible:$("#visible").checked}));
+$("#apply").onclick=()=>run(()=>post({balloon:$("#caption").value,visible:$("#visible").checked}));
+$("#caption").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)$("#apply").click()};
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)post({}).catch(e=>status(e.message))});
+run(()=>post({}));
+function infer(data){
+    return new Promise((resolve,reject)=>{
+        worker??=new Worker("/speech.mjs",{type:"module"});
+        worker.onerror=()=>{worker.terminate();worker=null;reject(Error("音声処理を開始できません"))};
+        worker.onmessage=({data})=>data.error?reject(Error(data.error)):resolve(data);
+        worker.postMessage(data);
+    });
+}
+async function unlock(){
+    context??=new AudioContext();
+    await context.resume();
+}
+async function speak(){
+    status("読み上げを準備中…");
+    const {audio,sampleRate}=await infer({text:last});
+    const src=context.createBufferSource();
+    src.buffer=context.createBuffer(1,audio.length,sampleRate);
+    src.buffer.copyToChannel(audio,0);
+    src.connect(context.destination);
+    const levels=[],step=Math.round(sampleRate/20);
+    for(let i=0;i<audio.length && levels.length<500;i+=step){
+        let sum=0;
+        for(let j=i;j<Math.min(i+step,audio.length);j++)sum+=audio[j]*audio[j];
+        levels.push(Math.min(100,Math.round(Math.sqrt(sum/step)*800)));
+    }
+    await post({levels});
+    status("再生中…");
+    await new Promise(done=>{src.onended=done;src.start()});
+}
+async function ask(text,voice){
+    if(!text.trim())throw Error("聞き取れませんでした");
+    $("#question").textContent=text;
+    $("#answer").textContent="";
+    status("返答を待っています…");
+    last=await post({text});
+    $("#answer").textContent=last;
+    $("#text").value="";
+    if(voice && last)await speak();
+}
+$("form").onsubmit=e=>{
+    e.preventDefault();
+    run(async()=>{
+        const read=$("#read").checked;
+        if(read)await unlock();
+        await ask($("#text").value,read);
+    });
+};
+$("#repeat").onclick=()=>run(async()=>{await unlock();await speak()});
+const mic=$("#mic");
+mic.onclick=()=>{
+    if(recorder?.state==="recording"){recorder.stop();mic.disabled=true;return}
+    run(async()=>{
+        await unlock();
+        const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+        const chunks=[];
+        let timer;
+        try{
+            recorder=new MediaRecorder(stream);
+            recorder.ondataavailable=e=>chunks.push(e.data);
+            await new Promise((resolve,reject)=>{
+                recorder.onstop=resolve;
+                recorder.onerror=e=>reject(e.error || Error("録音エラー"));
+                recorder.start();
+                timer=setTimeout(()=>{if(recorder.state==="recording")recorder.stop()},8000);
+                mic.disabled=false;
+                mic.textContent="■ 停止";
+                mic.setAttribute("aria-pressed",true);
+                status("録音中…");
+            });
+        }finally{
+            clearTimeout(timer);
+            stream.getTracks().forEach(t=>t.stop());
+            mic.disabled=true;
+            mic.textContent="● 録音";
+            mic.setAttribute("aria-pressed",false);
+        }
+        status("日本語を認識中…");
+        const clip=await context.decodeAudioData(await new Blob(chunks).arrayBuffer());
+        const offline=new OfflineAudioContext(1,Math.ceil(clip.duration*16000),16000);
+        const src=offline.createBufferSource();
+        src.buffer=clip;
+        src.connect(offline.destination);
+        src.start();
+        const wave=(await offline.startRendering()).getChannelData(0);
+        const samples=Int16Array.from(wave,v=>Math.round(32767*Math.min(1,Math.max(-1,v))));
+        const {text}=await infer({samples});
+        await ask(text || "",true);
+    });
+};
+</script>
+</html>
