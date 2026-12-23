@@ -8,6 +8,7 @@ CardputerOS に同梱した ShapoGFX 1.27.0 と B1 の作例。公式仕様は [
 | 帯ごとの描画と転送、速度とメモリの比較 | [StripQueue](strip-queue.md) | [strip.cpp](strip.cpp) |
 | 曲線のパス、塗り、グラデーション | [vg](vg.md) | [examples.cpp の paintWing](examples.cpp) |
 | 親子ボーン、キー補間、座標変換 | [rig](rig.md) | [examples.cpp の reference_examples](examples.cpp) と [B1.js](../characters/B1.js) |
+| 顔の側面と首の見え方 | [3D ダミーヘッド比較](#3d-ダミーヘッド比較) | [QEMU 収録](head_capture.py) と [重ね合わせ](head_overlay.mjs) |
 
 ## QEMU での再現
 
@@ -29,3 +30,17 @@ python3 examples/zclaw/avatar/reference/measure.py -B build/strip --portraits
 ## 適用範囲
 
 StripQueue は作例と計測ツリーのみ。B1 の通常版は全面描画。vg と rig の作例は C++ のネイティブ API を使う。Companion での利用は、JS から使える [Canvas の型定義](../../../../lib/typescript/ui.d.ts) と [ブリッジ](../../../../gui/shapo/rig_bridge.cpp) も参照する。
+
+## 3D ダミーヘッド比較
+
+通常の QEMU 用カーネルで、OS ルートから以下を実行する。ループバック18132番、Node、drawtext 対応の FFmpeg が必要。収録用の一時コピーで左端にフレーム番号を埋め、通常表示と肌だけの表示を同じ時刻で照合する。20 Hz は収録用の時刻刻みであり性能値ではない。
+
+```sh
+python3 examples/zclaw/avatar/reference/head_capture.py -B build/claw
+python3 examples/zclaw/avatar/reference/head_capture.py -B build/claw --skin
+node examples/zclaw/avatar/reference/head_overlay.mjs
+```
+
+出力は build/avatars/B1-head.mp4 と B1-head.csv。水色は正射影した比較用の頭部、黄色は QEMU の肌の外周。十字は B1 の目の画像中心、丸は仮定した眼球の前端で、黒目の追跡結果ではない。橙の斜線は画面右側で頭部が肌素材を超える範囲。髪で隠れる領域を含む。赤は上着の画像に含まれる首の不透明部分の上端。
+
+CSV は両耳の中点より画面下に4 pxの走査線で、肌と比較頭部の右端を比較する。首は上端を20点で調べて肌に覆われない点数を記録する。比較形状、ボーンの座標式、素材寸法は B1 の変更時に再確認すること。

@@ -10,8 +10,8 @@ typedef struct {
     int w,h;
 } layer_t;
 
-#include "mesh.h"
 #include "sprite.h"
+#include "mesh.h"
 
 typedef struct {
     layer_t layer[3]; /* leave one Shapo wrap for composing ordinary widgets */
@@ -74,10 +74,11 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
     if (!a || argc < 2 || argc > 11) return JS_ThrowTypeError(ctx,"Canvas arguments");
     for (int j=0; j<argc; ++j) {
         if (j==9) {
+            if (p[0]==9 && argc==10) break;
             if (p[0]!=15) return JS_ThrowTypeError(ctx,"Canvas arguments");
             break;
         }
-        if ((p[0]==8 && j>=6) || (p[0]==9 && j==8) || (p[0]==10 && j==3) ||
+        if (((p[0]==8 || p[0]==17) && j>=6) || (p[0]==9 && j==8 && argc==9) || (p[0]==10 && j==3) ||
             (p[0]==12 && j==7)) break;
         if (!JS_IsNumber(argv[j])) return JS_ThrowTypeError(ctx,"Canvas number");
         if (JS_ToInt32(ctx,&p[j],argv[j])) return JS_EXCEPTION;
@@ -108,6 +109,15 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
     int u=CZ_CLAMP(p[4],-1024,1024), v=CZ_CLAMP(p[5],-1024,1024);
     cz_rect_t bounds=cz_rect_xywh(0,0,l->w,l->h), r=bounds;
     switch (op) {
+    case 16: {
+        unsigned width=(unsigned)p[8]>>24;
+        if (!width) break;
+        cz_shapo_quad(l->ctx,CZ_CLAMP(p[2],-16384,16384)/16.f,CZ_CLAMP(p[3],-16384,16384)/16.f,
+                      CZ_CLAMP(p[4],-16384,16384)/16.f,CZ_CLAMP(p[5],-16384,16384)/16.f,
+                      CZ_CLAMP(p[6],-16384,16384)/16.f,CZ_CLAMP(p[7],-16384,16384)/16.f,
+                      width/4.f,vector_color(p[8]&0xffffff));
+        break;
+    }
     case 14: {
         int x2=CZ_CLAMP(p[6],-1024,1024), y2=CZ_CLAMP(p[7],-1024,1024);
         cz_shapo_fill_triangle_f(l->ctx,x,y,u,v,x2,y2,vector_color(p[8]&0xffffff),
@@ -167,12 +177,13 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
         return JS_UNDEFINED;
     }
     case 9: {
-        if (argc!=9 || p[2]<-16384 || p[2]>16384 || p[3]<-16384 || p[3]>16384 ||
+        if ((argc!=9 && argc!=10) || p[8]<-2048 || p[8]>2048 ||
+            p[2]<-16384 || p[2]>16384 || p[3]<-16384 || p[3]>16384 ||
             !p[4] || !p[5] || p[4]<-16384 || p[4]>16384 || p[5]<-16384 || p[5]>16384 ||
             p[6]<-4096 || p[6]>4096 || p[7]<-4096 || p[7]>4096)
             return JS_ThrowRangeError(ctx,"Sprite transform");
         size_t len;
-        const u32 *src=(const u32 *)JS_GetArrayBuffer(ctx,&len,argv[8]);
+        const u32 *src=(const u32 *)JS_GetArrayBuffer(ctx,&len,argv[argc-1]);
         if (!src) return JS_EXCEPTION;
         if (len<4) return JS_ThrowRangeError(ctx,"Sprite header");
         int w=src[0]&65535, h=src[0]>>16;
@@ -181,21 +192,28 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
         sprite_draw(l,src+1,w,h,p);
         break;
     }
+    case 17: /* premultiplied sprite with a regular UV mesh */
     case 8: {
         int w=p[2], h=p[3], cols=p[4], rows=p[5];
-        if (argc!=8 || w<1 || h<1 || w>1024 || h>1024 ||
-            cols<1 || rows<1 || cols>96 || rows>64)
+        if (argc!=8 || cols<1 || rows<1 || cols>96 || rows>64)
             return JS_ThrowRangeError(ctx,"Mesh dimensions");
         size_t len;
-        const u16 *tex=(const u16 *)JS_GetArrayBuffer(ctx,&len,argv[6]);
+        const void *tex=JS_GetArrayBuffer(ctx,&len,argv[6]);
         if (!tex) return JS_EXCEPTION;
-        if (len!=(size_t)w*h*2) return JS_ThrowRangeError(ctx,"Texture length");
+        if (op==17) {
+            if (len<4) return JS_ThrowRangeError(ctx,"Sprite header");
+            u32 size=*(const u32 *)tex;
+            w=size&65535; h=size>>16;
+        }
+        if (w<1 || h<1 || w>1024 || h>1024 || len!=(op==17?4+(size_t)w*h*4:(size_t)w*h*2))
+            return JS_ThrowRangeError(ctx,"Texture length");
         const int16_t *xy=(const int16_t *)JS_GetArrayBuffer(ctx,&len,argv[7]);
         if (!xy) return JS_EXCEPTION;
         if (len!=(size_t)(cols+1)*(rows+1)*4) return JS_ThrowRangeError(ctx,"Mesh length");
         for (size_t n=0; n<len/2; ++n)
             if (xy[n]<-8192 || xy[n]>8192) return JS_ThrowRangeError(ctx,"Mesh coordinate");
-        if (!mesh_draw(l,tex,w,h,xy,cols,rows)) return JS_ThrowRangeError(ctx,"Mesh overdraw");
+        if (!mesh_draw(l,tex,w,h,xy,cols,rows,op==17,op==17 && p[2],0))
+            return JS_ThrowRangeError(ctx,"Mesh overdraw");
         break;
     }
     case 3:

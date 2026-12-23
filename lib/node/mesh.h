@@ -24,8 +24,8 @@ static u32 mesh_sample(const u16 *tex, int w, int h, int u, int v)
     return mesh_mix(a,b,v&31);
 }
 
-static bool mesh_draw(layer_t *dst, const u16 *tex, int w, int h,
-                      const int16_t *xy, int cols, int rows)
+static bool mesh_draw(layer_t *dst, const void *tex, int w, int h,
+                      const int16_t *xy, int cols, int rows, bool sprite, bool mirror, int origin)
 {
     /* Both triangles start at the right angle, UV legs parallel to texture axes. */
     int stride=2*(cols+1), budget=16*CZ_LCD_WIDTH*CZ_LCD_HEIGHT;
@@ -33,22 +33,31 @@ static bool mesh_draw(layer_t *dst, const u16 *tex, int w, int h,
         int sign=k ? -1 : 1;
         const int16_t *a=xy+(j+k)*stride+2*(i+k), *b=a+sign*2, *c=a+sign*stride;
         int x0=CZ_MAX(0,CZ_MIN(a[0],CZ_MIN(b[0],c[0]))/16);
-        int y0=CZ_MAX(0,CZ_MIN(a[1],CZ_MIN(b[1],c[1]))/16);
+        int y0=CZ_MAX(0,CZ_MIN(a[1],CZ_MIN(b[1],c[1]))/16-origin);
         int x1=CZ_MIN(dst->w,(CZ_MAX(a[0],CZ_MAX(b[0],c[0]))+15)/16);
-        int y1=CZ_MIN(dst->h,(CZ_MAX(a[1],CZ_MAX(b[1],c[1]))+15)/16);
+        int y1=CZ_MIN(dst->h,(CZ_MAX(a[1],CZ_MAX(b[1],c[1]))+15)/16-origin);
         if (x1<=x0 || y1<=y0) continue;
         budget-=(x1-x0)*(y1-y0);
         if (budget<0) return false;
         int bx=b[0]-a[0], by=b[1]-a[1], cx=c[0]-a[0], cy=c[1]-a[1];
         int det=bx*cy-by*cx;
         if (det<=0) continue;
+        // Top-left rule for alpha: each shared edge has exactly one owner.
+        int minS=sprite && !(cy>0 || (!cy && cx<0));
+        int minT=sprite && !(by<0 || (!by && bx>0));
+        int maxST=det-(sprite && !(cy<by || (cy==by && cx>bx)));
         float du=(float)(sign*w*32)/(cols*(float)det), dv=(float)(sign*h*32)/(rows*(float)det);
         float u=(i+k)*(float)(w*32)/cols, v=(j+k)*(float)(h*32)/rows;
         for (int y=y0; y<y1; ++y) {
-            int dx=x0*16+8-a[0], dy=y*16+8-a[1];
+            int dx=x0*16+8-a[0], dy=(y+origin)*16+8-a[1];
             int s=dx*cy-dy*cx, t=dy*bx-dx*by;
             for (int x=x0; x<x1; ++x,s+=cy*16,t-=by*16) {
-                if (s<0 || t<0 || s+t>det) continue;
+                if (s<minS || t<minT || s+t>maxST) continue;
+                if (sprite) {
+                    float tu=(u+s*du)/32.f, tv=(v+t*dv)/32.f;
+                    sprite_sample(dst->pixels+y*dst->w+x,(const u32 *)tex+1,w,h,mirror?w-tu:tu,tv);
+                    continue;
+                }
                 int tx=(int)(u+s*du), ty=(int)(v+t*dv);
                 u32 rgb;
                 if (w>=dst->w*2 && h>=dst->h*2) {

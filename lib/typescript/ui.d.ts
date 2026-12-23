@@ -57,6 +57,8 @@ declare function Chart(props:UI.Surface & {values:readonly number[];min?:number;
 declare function Image(props:{rows:readonly string[];palette:{[key:string]:UI.Color};scale?:number}): UI.JSX.Element;
 declare function Icon(props:{d:string;size?:number;color?:UI.Color}): UI.JSX.Element;
 interface CanvasContext {
+    /** Round-capped quadratic Bezier. Width in quarter-pixel steps, maximum 63.75 px. */
+    strokeQuad(x:number,y:number,cx:number,cy:number,ex:number,ey:number,width:number,color:number):void;
     fillTriangle(x:number,y:number,u:number,v:number,x2:number,y2:number,color:number,alpha?:number):void;
     fillOval(x:number,y:number,rx:number,ry:number,color:number,shear?:number):void;
     drawLabel(text:string,x:number,y:number,width:number,color:number,zoom?:1|2):void;
@@ -68,7 +70,10 @@ interface CanvasContext {
     /** Float32 rows: parent, two (x,y,radians) keys, then output x,y,cos,sin,slot. */
     poseRig(rows:ArrayBuffer,phase:number):void;
     /** LE u16 width,height then premultiplied BGRA. Centre XY, signed size, radians. */
-    drawSprite(data:ArrayBuffer,x:number,y:number,w:number,h:number,angle?:number):void;
+    /** split in [-0.5,0.5] scales local left/right widths by 1+split and 1-split. */
+    drawSprite(data:ArrayBuffer,x:number,y:number,w:number,h:number,angle?:number,split?:number):void;
+    /** Premultiplied .spr on a row-major Q4 grid, optional horizontal UV reflection. */
+    drawSpriteMesh(data:ArrayBuffer,xy:ArrayBuffer,cols:number,rows:number,mirror?:boolean):void;
     /** RGB565 texture and row-major signed Q4 XY pairs for (cols+1)*(rows+1) vertices. */
     drawMesh(texture:ArrayBuffer,w:number,h:number,xy:ArrayBuffer,cols:number,rows:number):void;
     readonly width:number; readonly height:number;

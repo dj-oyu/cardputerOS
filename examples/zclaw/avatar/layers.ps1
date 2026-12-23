@@ -23,14 +23,25 @@ function Write-Layer($name,$x,$y,$w,$h,$width,$height) {
 $atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/pilot.png))
 try {
     Write-Layer back 20 28 420 368 176 154
-    Write-Layer skin 485 57 283 330 109 127
     Write-Layer bangs 813 68 423 284 168 113
     Write-Layer goggles 25 534 420 170 128 52
     Write-Layer phone 525 435 240 366 64 98
-    Write-Layer lock 936 434 211 358 49 83
     Write-Layer jacket 20 869 427 346 156 126
     Write-Layer eye 491 895 305 248 42 34
     Write-Layer smile 917 957 216 184 27 23
+} finally { $atlas.Dispose() }
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/B1-lock.png))
+try {
+    Write-Layer lock 393 265 399 812 49 83
+} finally { $atlas.Dispose() }
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/B1-temple-root.png))
+try {
+    Write-Layer temple 120 200 610 1634 32 88
+} finally { $atlas.Dispose() }
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/B1-skin.png))
+try {
+    # Keep the original face pivot and layer size for all existing rig poses.
+    Write-Layer skin 126 26 990 1228 109 127
 } finally { $atlas.Dispose() }
 $atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/mascots.png))
 try {

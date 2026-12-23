@@ -1,5 +1,6 @@
 import {c,rect,dot,line,pill,oval,text,white,orange,poly,smile,badge} from "../shared/draw.js";
-import {yaw,nod,sprite,faceFrame,faceOval,arcEye,createRig} from "../shared/motion.js";
+import {faceOval,faceTrim} from "../shared/motion.js";
+import {createPortrait} from "../shared/portrait.js";
 import {skyline,resetSky} from "../shared/city.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 
@@ -72,20 +73,57 @@ function setConvergence(buffer,pixels){
         }
     }
 }
-// A headband runs behind the fringe. Its ends and the pad centres use the
-// same head rotation, including the vertical offset of the nearer ear on nod.
-function headband(side){
-    for(let pass=0;pass<2;pass++){
-        for(let j=0;j<=24;j++){
-            const t=j/24, u=side*(39+19*sin(t*PI/2)), z=-3;
-            const x=u*cos(yaw)+z*sin(yaw);
-            const y=(-42+43*t)*cos(nod)-(z*cos(yaw)-u*sin(yaw))*sin(nod);
-            const r=pass?2.2:4.4;
-            faceOval(x,y,r,r,pass?(t<.61?0xff8420:0x546299):0x091032);
+// The foreground lock crosses the temple under the fringe. Fade its root
+// towards the underlying hair, including the ink on the two overlapping
+// edges. Keep the face edge, outer silhouette and pointed ends intact.
+function bindHair(set){
+    const lock=new Uint8Array(set.lock,4),temple=new Uint8Array(set.temple,4);
+    if(lock.length!==49*83*4||temple.length!==32*88*4)return;
+    for(let y=0;y<27;y++){
+        const t=min(1,max(0,(y-5)/22)),weight=t*t*(3-2*t);
+        for(let x=0;x<49;x++){
+            const p=(y*49+x)*4;
+            for(let k=0;k<4;k++)lock[p+k]=R(lock[p+k]*weight);
+        }
+    }
+    for(let y=0;y<49;y++){
+        for(let x=0;x<16;x++){
+            const p=(y*32+x)*4;
+            const coverage=max(0,min(1,(x-5)/9))+max(0,(y-32)/17);
+            if(coverage>=1)continue;
+            // Keep coverage over skin. Grade the inward seam into the
+            // same blue as the lock instead of punching through to skin.
+            const f=(1-coverage)*temple[p+3]/255;
+            temple[p]=R(temple[p]*coverage+247*f);
+            temple[p+1]=R(temple[p+1]*coverage+156*f);
+            temple[p+2]=R(temple[p+2]*coverage+82*f);
+        }
+    }
+    // Where the fringe sits over the temple, carry the strand shadow
+    // across the root. Stop before the outward point at either temple.
+    const fringe=new Uint8Array(set.bangs,4);
+    if(fringe.length!==168*113*4)return;
+    for(let y=22;y<53;y++)for(let i=0;i<2;i++){
+        const t=max(0,1-((y-38)/15)**2);
+        for(let j=0;j<41;j++){
+            const p=4*(168*y+(i?167-j:j)),alpha=fringe[p+3];
+            if(alpha<32)continue;
+            const f=t*max(0,1-fringe[p]*2/alpha);
+            fringe[p]=R(fringe[p]*(1-f)+.94*alpha*f);
+            fringe[p+1]=R(fringe[p+1]*(1-f)+.54*alpha*f);
+            fringe[p+2]=R(fringe[p+2]*(1-f)+.29*alpha*f);
         }
     }
 }
-function earcup(side){
+// A headband runs behind the fringe. Its ends and the pad centres use the
+// same head rotation, including the vertical offset of the nearer ear on nod.
+function headband(side,yaw,nod){
+    // The arch curves from behind the crown to the ear plane.
+    const u=sin(yaw),v=cos(yaw)*sin(nod),a=side*cos(yaw),b=side*u*sin(nod),h=cos(nod);
+    faceTrim(39*a-12*u,39*b-50*h+12*v,60*a-9*u,60*b-28*h+9*v,
+        58*a,58*b-3*h,.62,9,5,0x091032,0x303d78,0x96b4da);
+}
+function earcup(side,yaw,nod){
     // The outer normal tilts down slightly. Its projected length controls
     // thickness, its dot product with the camera controls end-cap visibility.
     const tilt=.115, ct=cos(tilt),st=sin(tilt);
@@ -117,60 +155,43 @@ function earcup(side){
     }
     faceOval(side*11*length,-9,1.8,3,0xffce77);
 }
-// Rows are ordered parent first and back to front. Bone 0 is the head;
-// the face (7) is the common parent for the eyes and mouth.
-const {key,pose}=createRig(15);
-function pilotKeys(k,t){
-    const breath=1.6*sin(t*2.55),drag=.065*sin(t*1.48-.8);
-    const turn=.23*sin(t*1.48)-.115,pitch=.105*cos(t*2.13);
-    const sy=sin(turn),cy=cos(turn),sn=sin(pitch),cn=cos(pitch);
-    key(k,0,-1,218+3*sin(t*1.48),65+breath,-.095+.075*sin(1.48*t-.3));
-    key(k,1,0,-18*sy,-1+18*sn,drag*.42);
-    key(k,2,-1,219,109+breath*.45,.01*sin(t*2));
-    for(let i=0;i<2;i++){
-        const s=i*2-1;
-        key(k,3+i,0,0,0);
-        const nx=cos(.115)*cy,ny=s*sin(.115)*cn+cos(.115)*sy*sn;
-        key(k,5+i,0,s*46*cy-3*sy,4*cn+(3*cy+s*46*sy)*sn,Math.atan2(ny,nx));
-        key(k,8+i,7,s*24,8);
-        key(k,11+i,0,s*45*cy+14*sy,-12-14*sn,drag+s*.07);
-    }
-    key(k,7,0,9*sy,5-9*sn);
-    key(k,10,7,0,28);
-    key(k,13,0,20*sy,-47-20*sn,drag*.28);
-    key(k,14,0,16*sy,-43-16*sn,-.025);
-}
-function pilotParts(t,m,blink){
-    const pilotRig=pose(t,pilotKeys);
-    for(let n=7;n<pilotRig.length;n+=12){
-        const x=pilotRig[n],y=pilotRig[n+1],a=Math.atan2(pilotRig[n+3],pilotRig[n+2]);
-        const id=pilotRig[n+4];
-        switch(id){
-        case 0: break;
-        case 1: sprite("back",x,y,149,132,a);break;
-        case 2: sprite("jacket",x,y,148,115,a,.5,.07);break;
-        case 3: case 4: faceFrame(x,y,a);headband(id===3?-1:1);break;
-        case 5: case 6: faceFrame(x,y,a);earcup(id===5?-1:1);break;
-        case 7: sprite("skin",x,y,97,108,a);break;
-        case 8: case 9:
-            if(blink>.87){faceFrame(x,y,a);arcEye(0,0,10,0x161639)}
-            else sprite("eye",x,y,id===8?-32:32,26.88*(1-blink),a);
-            break;
-        case 10: sprite("smile",x,y,14+min(4,m),3+2.25*m,a,.5,.25);break;
-        case 11: case 12:{
-            const s=id===11?-1:1;
-            sprite("lock",x,y,s*24*(1-s*45*sin(yaw)/250),65,a,.48,.12);
-            break;
-        }
-        case 13: sprite("bangs",x,y,129,65,a,.5,.10);break;
-        case 14: sprite("goggles",x,y,105,37,a);break;
-        }
-    }
-}
+// Head origin between the ears. Positive Z points towards the camera.
+const portrait=createPortrait({
+    motion(p,t){
+        p.yaw=.445*sin(t*1.48);
+        p.pitch=.165*cos(t*2.13);
+        p.roll=.22*sin(1.48*t-.3);
+        p.breath=1.6*sin(t*2.55);
+        p.x=218+3*sin(t*1.48);
+        p.y=73+p.breath;
+        p.swing=.065*sin(t*1.48-.8);
+    },
+    contour:{radius:60,depth:36,cols:16,profile:[1,1,1,1,.97,.72,.12]},
+    layers:[
+        {asset:"back",y:-9,z:-15,w:149,h:132,swing:.42},
+        {asset:"jacket",parent:"world",x:219,y:109,w:148,h:115,ay:.07,
+            lift:p=>p.breath*.45,rotate:(_,t)=>.01*sin(t*2),
+            neck:{x:1.4,y:13,outer:21,inner:16,ink:0x080e31,fill:0xfba398}},
+        {pair:true,paint:headband},
+        {name:"ear",pair:true,x:46,paint:earcup,rotate:(p,t,s)=>{
+            const nx=cos(.115)*cos(p.yaw),ny=s*sin(.115)*cos(p.pitch)+cos(.115)*sin(p.yaw)*sin(p.pitch);
+            return Math.atan2(ny,nx);
+        }},
+        {kind:"skin",asset:"skin",y:-3,z:32,w:97,h:108},
+        {kind:"eye",asset:"eye",parent:"face",pair:true,x:24,y:8,w:32,h:26.88,
+            radius:14,rise:4,close:.87,lid:10},
+        {kind:"mouth",asset:"smile",parent:"face",y:28,w:14,h:3,ay:.25,widen:4,open:2.25},
+        {asset:"lock",pair:true,x:45,y:-20,z:23,w:24,h:62,ax:.58,ay:.12,
+            swing:.24,angle:.04,perspective:250,
+            temple:{asset:"temple",anchor:"ear",x:-3,y:-5,w:25,h:74,rate:66}},
+        {asset:"bangs",parent:"face",y:-52,w:129,h:65,ay:.10,swing:.12,curve:[78,37,16]},
+        {asset:"goggles",y:-51,z:46,w:105,h:37,angle:-.025,curve:[84,68,12]}
+    ]
+});
 
 export default {
     id:"B1",asset:"skin",label:"Ready to code?",background:city,fallback:pilot,
-    parts:["jacket","back","skin","eye","smile","bangs","goggles","lock"],draw:pilotParts,
-    yawBias:-.115,backdrop:skyline,reset:resetSky,
-    prepare(set){setConvergence(set.eye,2)}
+    ...portrait,
+    backdrop:skyline,reset:resetSky,
+    prepare(set){setConvergence(set.eye,2);bindHair(set)}
 };

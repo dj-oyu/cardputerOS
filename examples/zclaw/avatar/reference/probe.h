@@ -40,7 +40,7 @@ static recorded_t *record_op(const int *p)
     case 5: op->first=y-p[4]-1;op->end=y+p[4]+2;break;
     case 6: op->first=CZ_MIN(y,p[5])-1;op->end=CZ_MAX(y,p[5])+2;break;
     case 13: op->first=y/4096-p[5]-2;op->end=y/4096+p[5]+3;break;
-    case 9: case 14: break;
+    case 9: case 14: case 16: case 17: break;
     default: probe.failed=1;
     }
     return op;
@@ -57,7 +57,8 @@ static void replay(void *user,u16 *pixels,int origin,int height)
         int p[9];
         memcpy(p,cmd->p,sizeof(p));
         int op=p[0];
-        p[3]-=origin*(op==13?4096:op==9?16:1);
+        p[3]-=origin*(op==13?4096:(op==9||op==16)?16:1);
+        if(op==16){p[5]-=origin*16;p[7]-=origin*16;}
         if(op==6||op==14)p[5]-=origin;
         if(op==14)p[7]-=origin;
         int x=p[2],y=p[3],u=p[4],v=p[5];
@@ -75,6 +76,7 @@ static void compare_frame(animation_t *a)
 {
     static int frame;
     if (!probe.pose||frame>=68) return;
+    CZ_LOGI("strip","paint=%d",(int)(cz_time_us()-a->paint_start));
     if (probe.failed||a->layer[0].w!=304||a->layer[0].h!=154) {
         CZ_LOGI("strip","ERROR count=%d",probe.count);
         return;

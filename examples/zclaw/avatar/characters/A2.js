@@ -1,5 +1,6 @@
 import {c,rect,dot,line,pill,oval,spark,text,white,poly,smile,badge} from "../shared/draw.js";
-import {headX,headY,roll,setHead,sprite,joint,ellipse,faceFrame,faceSprite,faceOval,arcEye,mouth} from "../shared/motion.js";
+import {sprite,ellipse,faceOval,arcEye,mouth} from "../shared/motion.js";
+import {createPortrait} from "../shared/portrait.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 
 function foxBack(){
@@ -31,24 +32,33 @@ function fox(t,m){
     oval(x,y+6,5,3,b);oval(x,y+19,8,5+m,b);oval(x,y+22+m,5,2,0xff8792);
     if(sin(t*4)>0)spark(183,26,5,0xfb8119);
 }
-function foxParts(t,m){
-    setHead(240+2*sin(1.48*t),100+2*cos(t*2.55),-.085+.08*sin(1.48*t));
+const foxRig=createPortrait({
+    motion(p,t){
+        p.x=240+2*sin(1.48*t);
+        p.y=100+2*cos(t*2.55);
+        p.roll=-.085+.08*sin(1.48*t);
+        p.yaw=.23*sin(1.48*t);
+        p.pitch=.105*cos(t*2.13);
+    },
+    contour:{radius:72,depth:30,profile:[.8,1,1,1,.85]},
+    layers:[
+        {asset:"ear",pair:true,x:31,y:-21,z:-10,w:43,h:56,ax:.51,ay:.86,
+            perspective:250,angle:.12,rotate:(_,t,s)=>s*.23*max(0,cos(4*t+s))**12},
+        {kind:"skin",asset:"fox",z:24,w:121,h:94},
+        {parent:"face",pair:true,x:21,y:4,paint:()=>arcEye(0,0,8,0x24110e)},
+        {parent:"face",y:12,paint:()=>faceOval(0,0,4,2,0x321109)},
+        {parent:"face",x:1,y:23,paint:(s,yaw,pitch,m)=>mouth(0,0,9,m,0x441311)}
+    ]
+});
+function foxParts(t,m,blink){
     ellipse(240,144,39,19,0x47200b);
     ellipse(240,144,36,17,0xff8023);
     ellipse(240,144,24,14,0xffefcf);
-    for(let s=-1;s<=1;s+=2){
-        const flick=.23*max(0,cos(4*t+s))**12;
-        joint("ear",s*31,-21,-10,s*43,56,s*(.12+flick),.51,.86);
-    }
-    faceFrame(headX,headY,roll);
-    faceSprite("fox",0,0,121,94);
-    for(let s=-1;s<=1;s+=2)arcEye(21*s,4,8,0x24110e);
-    faceOval(0,12,4,2,0x321109);
-    mouth(1,23,9,m,0x441311);
+    foxRig.draw(t,m,blink);
     for(let s=-1;s<=1;s+=2)sprite("paw",240+s*27,142+sin(t*2+s),s*34,27,-s*.09);
 }
 
 export default {
     id:"A2",label:"Build passed!",background:foxBack,fallback:fox,
-    parts:["fox","ear","paw"],draw:foxParts
+    parts:[...foxRig.parts,"paw"],draw:foxParts
 };

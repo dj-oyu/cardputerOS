@@ -22,10 +22,16 @@ def instrument(src):
     # Reuse the exact native raster loops, after input validation. The
     # fixture accepts only B1's opcodes, dimensions and immutable inputs.
     switch = src[src.index("    switch (op) {"):]
-    cases = between(switch,"    case 14:", "    case 12:")
-    cases += """    case 9: {
+    cases = between(switch,"    case 16:", "    case 12:")
+    cases += """    case 17: {
         const u32 *src=cmd->data;
-        if (probe.baseline) sprite_original(l,src+1,src[0]&65535,src[0]>>16,p);
+        if (!mesh_draw(l,src,src[0]&65535,src[0]>>16,cmd->tiles,p[4],p[5],true,p[2],origin))
+            probe.failed=1;
+        break;
+    }
+    case 9: {
+        const u32 *src=cmd->data;
+        if (probe.baseline && !p[8]) sprite_original(l,src+1,src[0]&65535,src[0]>>16,p);
         else sprite_draw(l,src+1,src[0]&65535,src[0]>>16,p);
         break;
     }
@@ -47,6 +53,11 @@ def instrument(src):
     switch (op) {""")
     src = edit(src,"        sprite_draw(l,src+1,w,h,p);","""        if (rec) rec->data=snapshot(src,len);
         sprite_draw(l,src+1,w,h,p);""")
+    src = edit(src,"        if (!mesh_draw(l,tex,", """        if (rec && op==17) {
+            rec->data=snapshot(tex,4+(size_t)w*h*4);
+            rec->tiles=snapshot(xy,len);
+        }
+        if (!mesh_draw(l,tex,""")
     src = edit(src,"            unsigned count=len/128;","""            unsigned count=len/128;
             if (rec) {
                 if (count!=68) probe.failed=1;
@@ -83,7 +94,14 @@ def main():
     demo=DEST/"examples/zclaw/avatar/demo.py"
     demo.write_text(demo.read_text().replace("18117","18128"))
     app=demo.parent/"Companion.js"
-    src=edit(app.read_text(),"function animate(ctx,time){","let sample=0;\nfunction animate(ctx,time){")
+    # Seven replays can overrun the display interval indefinitely. Yield a
+    # display tick between batches without advancing the measured time.
+    src=edit(app.read_text(),"function animate(ctx,time){","""let sample=0,pausedAt=0;
+function animate(ctx,time){
+    if(index===2 && sample<=68 && sample%16===0 && pausedAt!==sample){
+        pausedAt=sample;
+        return;
+    }""")
     app.write_text(edit(src,"const t=(time-origin)*.001;","const t=index===2?sample++/20:(time-origin)*.001;"))
     clouds=demo.parent/"shared/clouds.js"
     clouds.write_text(edit(clouds.read_text(),"crypto.getRandomValues(seedWord);","seedWord[0]=1234;"))

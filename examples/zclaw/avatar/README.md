@@ -8,6 +8,7 @@
 
 - [characters/](characters/) は1キャラクターにつき1ファイル。例えば [B1.js](characters/B1.js) に目の寄せ方、ヘッドホン、ボーンの位置、固有の動き、素材一覧をまとめた。
 - [shared/draw.js](shared/draw.js) は描画先の切り替え、図形、文字、色の補間を扱う。
+- [shared/portrait.js](shared/portrait.js) は B1 と A2 の骨格、パーツの重ね順、顔の曲面と輪郭補正を扱う。[設定例](reference/rig.md#共通の顔リグを使う) を参照。
 - [shared/motion.js](shared/motion.js) は素材の読み込み、顔の座標変換、関節、まばたき、口の開閉、ShapoGFX のキー補間を扱う。
 - [shared/city.js](shared/city.js) は時刻別の背景と吹き出し、[shared/clouds.js](shared/clouds.js) は雲の生成・移動・遮蔽、[shared/raster.js](shared/raster.js) は走査線単位の横揺れを扱う。
 

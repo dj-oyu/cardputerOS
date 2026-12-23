@@ -26,6 +26,10 @@ def measure(emu, token, pilot):
     assert [int(row[0]) for row in rows] == list(range(68))
     data=[list(map(int,r[2].split(","))) for r in rows[4:]]
     assert all(len(r)==7 for r in data)
+    paint=list(map(int,re.findall(r"strip: paint=(\d+)",emu.log)))
+    assert len(paint)==68
+    print("paint_us",statistics.median(paint[4:]),"p95",sorted(paint[4:])[60],
+          "commands",statistics.median(int(r[1]) for r in rows[4:]))
     demo.czrun.write_png(demo.out/"strip.png",demo.pixels(emu),320,170,2)
     for i,label in enumerate(["original","full","4x4","8x4","16x4","32x4","64x2"]):
         base=0 if i<2 else 1
