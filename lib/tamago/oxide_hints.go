@@ -118,7 +118,7 @@ func offset(line string, col int) int {
 func annotate(entry string, files map[string]string, js, data []byte) ([]byte, bool) {
 	start := goos.Nanotime()
 	// Leave room for the image, stacks and the final esbuild pass in the 96 MiB arena.
-	previousLimit := debug.SetMemoryLimit(52 << 20)
+	previousLimit := debug.SetMemoryLimit(40 << 20)
 	defer debug.SetMemoryLimit(previousLimit)
 	mapping, ok := decode(data, "")
 	if !ok || len(mapping) == 0 {
@@ -127,10 +127,12 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	}
 	ctx := context.Background()
 	files["/lib/lib.es5.d.ts"] = libs.ES5
+	// Include the standard groups declaration for both match and exec results.
+	files["/lib/lib.es2018.regexp.d.ts"] = libs.RegExp2018
 	files["/lib/lib.decorators.d.ts"] = libs.Decorators
 	files["/lib/lib.decorators.legacy.d.ts"] = libs.Legacy
 	fs := &snapshotFS{FS: iovfs.From(embed.FS{}, true), files: files, missing: make(map[string]bool)}
-	opts := &core.CompilerOptions{NoEmit: core.TSTrue, Strict: core.TSTrue, AllowJs: core.TSTrue, SkipLibCheck: core.TSTrue, Target: core.ScriptTargetES2022, Module: core.ModuleKindESNext, ModuleResolution: core.ModuleResolutionKindBundler, Lib: []string{"lib.es5.d.ts"}}
+	opts := &core.CompilerOptions{NoEmit: core.TSTrue, Strict: core.TSTrue, AllowJs: core.TSTrue, SkipLibCheck: core.TSTrue, Target: core.ScriptTargetES2022, Module: core.ModuleKindESNext, ModuleResolution: core.ModuleResolutionKindBundler, Lib: []string{"lib.es5.d.ts", "lib.es2018.regexp.d.ts"}}
 	roots := []string{entry}
 	opts.AllowImportingTsExtensions = core.TSTrue
 	if strings.HasSuffix(entry, ".tsx") || strings.HasSuffix(entry, ".jsx") {
@@ -196,7 +198,13 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	collect = func(n *ast.Node) bool {
 		if ast.IsFunctionLikeDeclaration(n) {
 			prev := current
-			row := rowOf(astnav.GetStartOfNode(n, gen, false))
+			// Oxide records the class token as the definition of both base
+			// and derived constructors (frontend/compiler/class.rs).
+			definition := n
+			if n.Kind == ast.KindConstructor {
+				definition = n.Parent
+			}
+			row := rowOf(astnav.GetStartOfNode(definition, gen, false))
 			rows[row]++
 			name := "@anonymous"
 			switch n.Kind {
@@ -345,6 +353,14 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 				}
 				info = "op." + info + ".number"
 			case ast.KindPropertyAccessExpression:
+				// The native plan serves GetField. A simple assignment only
+				// stores its final property; retain reads of the receiver.
+				if parent := node.Parent; parent != nil && parent.Kind == ast.KindBinaryExpression {
+					b := parent.AsBinaryExpression()
+					if b.Left == node && b.OperatorToken.Kind == ast.KindEqualsToken {
+						continue
+					}
+				}
 				sym := c.GetSymbolAtLocation(node.Name())
 				if sym == nil || sym.ValueDeclaration == nil {
 					continue
@@ -508,7 +524,7 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 		}
 	}
 	// An ignored slot keeps CZC1 readable by existing engines. See cz_czc_cached.
-	records.put(1, 255, "czc", "graph-v1", "", 0, 0)
+	records.put(1, 255, "czc", "graph-v2", "", 0, 0)
 	if records.invalid {
 		return nil, false
 	}

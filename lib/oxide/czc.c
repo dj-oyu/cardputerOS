@@ -103,7 +103,7 @@ bool cz_czc_cached(const char *path,const char *draft,size_t len,cz_czc_info_t *
     if(!data)return false;
     /* The last hint identifies the compiler policy without changing CZC1.
        Earlier entry-only artifacts remain readable but require a rebuild. */
-    static const char revision[]="\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v1";
+    static const char revision[]="\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v2";
     size_t hints=le(data+16),end=64+le(data+8)+le(data+12)+hints;
     if(hints<sizeof(revision)-1||memcmp(data+end-(sizeof(revision)-1),revision,sizeof(revision)-1)){
         cz_free(data);

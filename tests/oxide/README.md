@@ -32,11 +32,18 @@ python3 tests/oxide/zcode-fixture.py "$HONO_TAR_GZ" build/oxtrace/sd
 下記手順の oxcheck を oxtrace に置き換える。QEMU のログと SD から取り出した
 生成物を `python3 tests/oxide/check-hints.py XHono.ts.czc qemu.log` で照合する。
 第3引数に同じ入力から生成した旧 CZC を指定すると JS のバイト一致も検査する。
-計測版は build 以下のコピーだけを変更し、構造チェックを通過した読み出しを数える。
+計測版は build 以下のコピーだけを変更する。UNIT は生成した関数ごとの演算、フィールド、
+メソッド、TypedArray 引数の照合結果。SITE は GetField の命令位置、GUARD は
+slot_fast の試行数と成功数。検査結果はプロパティごとに成功数/試行数を表示する。
+数値なしはこの経路での試行記録なし、? は命令位置から名前を特定できない箇所。
+ヒントは関数単位のため、同じ関数内でヒントがないプロパティにもガードが入る。
+ガード成功数には別の最適化や通常の IC は含まれない。
+Context は class の位置で照合し、代入先を除く5つの読み出しを検証する。
+PatternRouter では ES2018 の標準宣言から取得する groups も確認する。
 計測によって生成コードが変わるので速度比較には使わない。
 CZC は実行用 JS と TS の識別子の開始位置をソースマップで照合し、関数が一意な場合だけ
 ヒントを出す。型診断と編集索引はエントリーが対象。依存先全体の型検査は行わない。
-旧版のエントリー限定キャッシュは次回の Build / CZC で再生成する。
+旧版のキャッシュは次回の Build / CZC で再生成する。
 
 QEMU では build/oxcheck/kernel8.img を使い、試験用 SD に sd 以下の内容、
 lib/node/sd を tools/node、build/czc/gen/lib_tamago/probe.bin を probe.bin として置く。
@@ -45,7 +52,7 @@ zcode で XHono.ts の先頭の 6 を 67 に変えて保存し、Build / CZC を
 診断用ブリッジは XHono.ts.czc の依存関係を検証して Oxide に渡す。
 読み込み失敗時の再コンパイルは行わない。
 HTTP は Node 互換層、同期ルートは Oxide の Hono が担当する。
-127.0.0.1:8123 の5経路を各6回確認し、全件一致時は hono-oxide-ok 30 を出す。
+127.0.0.1:8123 の全10経路を各6回確認し、全件一致時は hono-oxide-ok 60 を出す。
 実機での記録は [run 52](../../docs/HW_BRINGUP.md) を参照。
 
 ## 構成

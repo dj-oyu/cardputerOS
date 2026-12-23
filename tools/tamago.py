@@ -98,6 +98,7 @@ if tsgo:
         if oxide:
             (libs / "cardputer.d.ts").write_bytes(Path("lib/typescript/ui.d.ts").read_bytes())
             with (libs / "czlib.go").open("a") as f:
+                f.write('//go:embed lib.es2018.regexp.d.ts\nvar RegExp2018 string\n')
                 f.write('//go:embed cardputer.d.ts\nvar CardputerUI string\n')
         sources.append("oxide_check.go" if oxide else "check.go")
     if emit:

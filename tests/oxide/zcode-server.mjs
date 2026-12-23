@@ -17,7 +17,8 @@ try {
   });
   console.log("hono-listening", url);
   for (const [path, expected] of Object.entries({
-    edit: 2814, ping: 42, field: 1664, method: 1664, verify: 1
+    edit: 2814, ping: 42, field: 1664, method: 1664, verify: 1,
+    f: 4, i: -7, u: 15, wrong: -7, num: 1664
   })) {
     const times = [];
     for (let i=0; i<6; ++i) {
@@ -31,7 +32,7 @@ try {
     }
     console.log("median-us", path, times.sort((a,b)=>a-b)[2]);
   }
-  if (served !== 30) throw Error("count");
+  if (served !== 60) throw Error("count");
 } finally {
   await new Promise(resolve => server.close(resolve));
   toggle();

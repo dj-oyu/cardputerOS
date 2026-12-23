@@ -39,13 +39,100 @@ assert any(name == "@anonymous" and kind.endswith(".n.number") and module(r) == 
            for r, name, kind in facts)
 for name, kind in zip(("plusI", "plusU", "plusF"), ("Int32Array", "Uint32Array", "Float64Array")):
     assert {s for _, s, n, k in records if n == name and k == kind} == {2, 3, 4}
+
+def audit(log):
+    """Correlate CZC facts with each compiled unit and each emitted GetField."""
+    from collections import Counter
+    units = {}
+    pattern = r'UNIT row=(\d+) fn="([^"]*)" ops=(\d+) fields=(\d+) method=(\d+) args=\[([0-9, ]+)\]'
+    for r, name, ops, count, method, tags in re.findall(pattern, log):
+        row = int(r)
+        assert row and row not in units, ("ambiguous unit", row)
+        units[row] = name
+        expected = [k for line, _, k in facts if line == row]
+        assert sum(k.startswith("field.") for k in expected) == int(count), (row, expected)
+        mask = sum(bit for bit, op in OP_BITS if "op."+op+".number" in expected)
+        assert mask == int(ops), (row, expected)
+        targets = [int(k.split(".")[-2]) for k in expected if k.startswith("method.")]
+        assert int(method) == (targets[0] if len(targets) == 1 else 0xffffffff if targets else 0)
+        args = [0]*8
+        for line, slot, _, kind in records:
+            if line == row and 0 < slot < 8:
+                args[slot] = {"Float64Array": 13, "Int32Array": 14, "Uint32Array": 14}.get(kind, 0)
+        assert args == list(map(int, tags.split(","))), (row, args, tags)
+
+    sites = {}
+    for r, ic, src, col in re.findall(r"SITE row=(\d+) ic=(\d+) src=(\d+) col=(\d+)", log):
+        key = int(r), int(ic)
+        assert key[0] in units and key not in sites
+        # This fixture's minified JS is one ASCII line. Never guess a key
+        # from a nearby position for computed accesses or destructuring.
+        m = re.match(rb"\??\.([a-zA-Z_$][\w$]*)", js[int(col)-1:])
+        sites[key] = m[1].decode() if m else "?"
+    guards = {}
+    for r, ic, attempts, hits in re.findall(r"GUARD row=(\d+) ic=(\d+) attempts=(\d+) hits=(\d+)", log):
+        key = int(r), int(ic)
+        assert key in sites and key not in guards and 0 <= int(hits) <= int(attempts)
+        guards[key] = int(attempts), int(hits)
+
+    totals = Counter()
+    unhinted = []
+    assert units and len(re.findall(r"UNIT row=", log)) == len(units)
+    assert int(re.search(r"JIT built=(\d+)", log)[1]) == len(units)
+    for row, name in units.items():
+        # Top-level code spans the whole bundle. Its first line is not
+        # evidence of ownership by the first module.
+        path = "<bundle>" if name == "<eval>" else module(row)
+        keys = [key for key in sites if key[0] == row]
+        names = [k.split(".")[-2] for r, _, k in facts if row == r and k.startswith("field.")]
+        used = [key for key in keys if key in guards]
+        assert sum(guards[key][1] for key in used) == sum(n for r, n in slot_hits if r == row)
+        details = []
+        for key in keys:
+            prop = sites[key]
+            attempts, hits = guards.get(key, (0, 0))
+            details.append(f"{prop}={hits}/{attempts}" if attempts else prop)
+            if path.startswith("/sd/zhono/"):
+                totals["attempts"] += attempts
+                totals["hits"] += hits
+                totals["sites"] += 1
+                totals["active"] += bool(attempts)
+                if hits and prop not in names:
+                    unhinted.append((row, prop))
+        print(row, path, name or "-", "fields", names, "GetField", *details)
+    print("units", len(units), "Hono", dict(totals))
+    # Require the actual execution sites, independently of the CZC row keys.
+    def check(module_suffix, props):
+        candidates = [r for r in units if module(r).endswith(module_suffix)
+                      and props <= {sites[k] for k in sites if k[0] == r}]
+        assert len(candidates) == 1, (module_suffix, props, candidates)
+        row = candidates[0]
+        emitted = [k.split(".")[-2] for r, _, k in facts if row == r and k.startswith("field.")]
+        assert props <= set(emitted), (row, props, emitted)
+        return row, emitted
+    ctor, reads = check("/context.ts", {"executionCtx", "env", "notFoundHandler", "path", "matchResult"})
+    assert len(reads) == 5 and len([k for k in sites if k[0] == ctor]) == 5
+    assert all(guards[k][1] > 0 for k in sites if k[0] == ctor)
+    check("/hono-base.ts", {"getPath", "router"})
+    check("/hono-base.ts", {"method"})
+    check("/hono-base.ts", {"_basePath", "routes"})
+    check("/utils/url.ts", {"url", "length"})
+    check("/pattern-router/router.ts", {"groups", "length"})
+    check("/XHono.ts", {"fetch", "body"})
+    assert not unhinted, ("unhinted hits", unhinted)
+    callbacks = {r for r, n, k in facts if n == "@anonymous" and k.endswith(".n.number")
+                 and module(r) == "/sd/XHono.ts"}
+    assert len(callbacks) == 2 and callbacks <= units.keys()
+    for row in callbacks:
+        assert {sites[k] for k in guards if k[0] == row} == {"env", "n"}
+
+OP_BITS = [(1, "add"), (2, "xor"), (4, "or"), (8, "sub")]
 if len(sys.argv) > 2:
     log = Path(sys.argv[2]).read_text(errors="replace")
-    assert "hono-oxide-ok 30" in log and re.search(r"oxide end peak=\d+ live=0", log)
-    hits = [(int(r), int(n)) for r, n in re.findall(r"SLOTS row=(\d+) hits=(\d+)", log)
-            if int(r) in fields and int(n)]
-    print("Hono guarded slot hits", sum(n for _, n in hits), hits)
-    assert hits
+    assert "hono-oxide-ok 60" in log and re.search(r"oxide end peak=\d+ live=0", log)
+    slot_hits = [(int(r), int(n)) for r, n in re.findall(r"SLOTS row=(\d+) hits=(\d+)", log)]
+    audit(log)
+
 if len(sys.argv) > 3:
     old, baseline = read(sys.argv[3])
     assert old == js
