@@ -109,9 +109,7 @@ int cz_zcode_wait(u8 *shift)
 #ifdef CZ_TYPESCRIPT
         if (k.code == CZ_KEY_F8) return *shift ? -36 : -35;
 #endif
-#ifdef CZ_NODE
         if (k.code == CZ_KEY_F5 && k.action == CZ_KEY_PRESSED) return -37;
-#endif
         if (k.mods & CZ_MOD_CTRL) {
             if (k.action == CZ_KEY_REPEAT) continue;
             switch (k.code) {
@@ -131,13 +129,13 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_F: return -26;
             case CZ_KEY_G: return -27;
             case CZ_KEY_J: return -28;
-#ifdef CZ_TYPESCRIPT
             case CZ_KEY_E: return -29;
             case CZ_KEY_H: return -30;
+            case CZ_KEY_SPACE: return -34;
+#ifdef CZ_TYPESCRIPT
             case CZ_KEY_D: return -31;
             case CZ_KEY_R: return -32;
             case CZ_KEY_T: return -33;
-            case CZ_KEY_SPACE: return -34;
 #endif
             default: break;
             }

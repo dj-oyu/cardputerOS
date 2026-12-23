@@ -33,7 +33,7 @@ static bool editable(const char *name)
 {
     const char *ext = strrchr(name, '.');
     return ext && (!strcasecmp(ext, ".md") || !strcasecmp(ext, ".markdown") ||
-                   !strcasecmp(ext, ".js") || !strcasecmp(ext, ".mjs") ||
+                   !strcasecmp(ext, ".c") || !strcasecmp(ext, ".js") || !strcasecmp(ext, ".mjs") ||
                    !strcasecmp(ext, ".ts") || !strcasecmp(ext, ".tsx") || !strcasecmp(ext, ".jsx"));
 }
 

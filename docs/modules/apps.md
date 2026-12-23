@@ -486,6 +486,10 @@ python3 tools/mkimage.py --emu --no-firmware --no-music -B build/zcode \
     --extra build/zcode/zcode.skk=zcode.skk -o build/zcode/zcode-jp.img
 ```
 
+For a `.c` document, F5, Ctrl+Enter, Ctrl+Space and Ctrl+H go to the TinyGL compiler and preview in
+[lib/tgl](tgl.md) (`sketch.rs`, `sketch.c`). The preview runs modally on the editor's thread. Run
+`python3 tests/integration/zcode_tinygl.py -B build/zcode`.
+
 This milestone uses a bounded UTF-8 buffer with snapshot history and a line-based
 Markdown subset. It redraws on events and blocks on the UI queue while idle.
 Layout yields during long scans. The save worker writes a snapshot.

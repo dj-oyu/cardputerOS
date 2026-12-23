@@ -38,7 +38,7 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP), `board` (IO expander, RTC, gauge), `usb` (DWC2), `vc` (VCHIQ transport to the VideoCore), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
-| `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
+| `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port), `tgl` (TinyGL sketches: C compiler, register VM, preview) |
 | `gui/` | `gfx` (frame buffer, fonts, shapes) · `ui` (app framework, status bar, widgets, input routing) · `term` (VT100) |
 | `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `video` (H.264 session: NAL/AU split, MMAL decode, I420->RGB565 including the NEON row, `h264` command), `heavy` (CPU workloads for scheduler work), `appmod` (loads user apps from `/sd/apps`) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, about (= "System"; also holds `appkit`, the shared app helpers) |

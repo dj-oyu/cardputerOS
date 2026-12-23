@@ -168,6 +168,47 @@ Conversion requires [a local dictionary](modules/apps.md#zcode-optional-qemu)
 on the virtual card. Without it, Enter commits the reading as kana. This
 version supports readings without okurigana and does not learn new words.
 
+## TinyGL sketches
+
+Write C code that draws with OpenGL calls, and run it without a PC. Open a `.c` file in zcode.
+For a new one, press Ctrl+N and save it as `gl/NAME.c` (the folder must exist). The first F5 in an empty file fills
+in a small sketch, the next one runs it. A sketch defines `void draw(float t)`, which runs for every frame. Copy `examples/tinygl` to
+`/sd/gl` for samples. The language is [a subset of C](modules/tgl.md#language).
+
+| Keys in the editor | Action |
+|---|---|
+| F5 | Compile and run the current edits, saved or not |
+| Ctrl+Enter | Compile only |
+| Ctrl+E | Jump to the error |
+| Ctrl+Space | Complete a name and show its declaration. On an empty spot: list everything |
+| Ctrl+H | Show the declaration of the function at the cursor |
+
+| Keys in the preview | Action |
+|---|---|
+| Tab or H | Metrics: panel, one line, off |
+| Space / N | Pause / next frame |
+| R | Start again |
+| Arrows, Enter | For the sketch (`tglKey(KEY_LEFT)`) |
+| Esc | Back to the editor |
+| HOME | Leave. The draft is kept |
+
+The panel shows the frame rate, how busy the V3D and its 12 QPUs are, the CPU load, the time of the C code and of the
+V3D's two passes, triangles, draws, memory, and the SoC temperature. The emulator has no V3D: it draws the edges
+of the same triangles and shows `--` for the V3D.
+
+In the shell, `tgl run /sd/gl/cube.c --shot /sd/cube.png` runs a sketch without showing it and prints the measurements as
+JSON, `tgl check FILE.c` compiles it, and `tgl api rotate` looks up functions. These commands need no zcode.
+
+To have a ZeroClaw agent write sketches (needs CZ_NODE), copy `examples/zclaw/gl.mjs` to `/sd/zclaw/` and put the webhook in
+`/sd/zclaw/config.json` as `{"url": "https://HOST/webhook", "agent": "NAME", "secret": "..."}`:
+
+```
+node /sd/zclaw/gl.mjs /sd/gl/ring.c a spinning ring of coloured cubes
+```
+
+The script compiles and runs each answer on the device and returns errors and measurements to the agent, up
+to three times. If the file exists, the agent changes that sketch and the result goes to `ring-2.c`.
+
 ## JavaScript on SD
 
 With [CZ_NODE and its SD files](modules/apps.md#javascript-on-sd), run

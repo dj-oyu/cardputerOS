@@ -202,13 +202,14 @@ pub(super) fn new_path(input: &str) -> Result<String, &'static str> {
         if stem.is_empty()
             || !(ext.eq_ignore_ascii_case("md")
                 || ext.eq_ignore_ascii_case("markdown")
+                || ext.eq_ignore_ascii_case("c")
                 || ext.eq_ignore_ascii_case("ts")
                 || ext.eq_ignore_ascii_case("js")
                 || ext.eq_ignore_ascii_case("mjs")
                 || ext.eq_ignore_ascii_case("tsx")
                 || ext.eq_ignore_ascii_case("jsx"))
         {
-            return Err("Use .md, .js, .mjs, .ts, .tsx or .jsx");
+            return Err("Use .md .c .js .mjs .ts .tsx .jsx");
         }
     } else {
         path.push_str(".md")
@@ -364,6 +365,7 @@ mod tests {
         assert_eq!(new_path("src/App.TSX").unwrap(), "/sd/src/App.TSX");
         assert_eq!(new_path("view.jsx").unwrap(), "/sd/view.jsx");
         assert_eq!(new_path("app.js").unwrap(), "/sd/app.js");
+        assert_eq!(new_path("gl/cube.c").unwrap(), "/sd/gl/cube.c");
         assert_eq!(new_path("app.mjs").unwrap(), "/sd/app.mjs");
         assert_eq!(new_path("todo.MD").unwrap(), "/sd/todo.MD");
         #[cfg(czgitfs)]

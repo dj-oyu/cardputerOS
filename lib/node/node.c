@@ -832,6 +832,9 @@ out:
     return r->exiting ? r->status : r->stopped ? 130 : status;
 }
 
+static int sketch_stop(void *r) { return cooperate(NULL, r); }
+extern void node_gl_init(JSContext *ctx, int (*stop)(void *));
+
 static void run_vm(runner_t *r)
 {
     JSRuntime *rt = JS_NewRuntime2(&allocator, r);
@@ -844,6 +847,7 @@ static void run_vm(runner_t *r)
         JSContext *ctx = JS_NewContext(rt);
         if (ctx) {
             JS_SetContextOpaque(ctx, r);
+            node_gl_init(ctx, sketch_stop);
             cz_sem_init(&r->io.ready, 0);
             r->io.tty = r->tty;
             cz_shell_watch_input(r->tty, signal_input, &r->io.ready);

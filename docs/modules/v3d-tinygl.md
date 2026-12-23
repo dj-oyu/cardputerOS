@@ -70,6 +70,9 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   - Context lifecycle: `cz_gl_create(w, h)`, `cz_gl_destroy(ctx)`, `cz_gl_begin_frame(ctx)`, `cz_gl_end_frame(ctx, dst_rgb565)`
   - Matrix stack: `glMatrixMode(GL_MODELVIEW | GL_PROJECTION)`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`, `glTranslatef`, `glRotatef`, `glScalef`, `glFrustum`, `glOrtho`, `glViewport`
   - State: `glClearColor`, `glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)`, `glEnable/glDisable(GL_DEPTH_TEST | GL_CULL_FACE | GL_LIGHTING | GL_LIGHT0)`, `glLightfv` (directional diffuse + ambient)
+  - Added for [sketches](tgl.md): `glLoadMatrixf`, `glMultMatrixf`, `cz_gl_normalize_light`, `cz_gl_frame_info` (the last
+    frame's vertices, draws and dropped vertices), and `cz_gl_create_recorder`, a context that collects frames without a V3D
+  - The clear colour's green channel was scaled to 31 instead of 63 (half as bright) until these were added
   - Geometry submission: `glBegin(GL_TRIANGLES | GL_QUADS | GL_TRIANGLE_STRIP)`, `glEnd`, `glVertex3f`, `glColor3f`, `glNormal3f`
 - **Vertex work on the QPUs (the default, `cz_gl_set_hw_transform(ctx, true)`)**: `glVertex3f`
   only stores the object-space vertex (position, the current normal and colour: 36 bytes,

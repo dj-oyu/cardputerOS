@@ -2506,3 +2506,23 @@ declare module "node:ws" {
     export default WebSocket;
 }
 declare module "ws" { export * from "node:ws"; export {default} from "node:ws"; }
+
+/** What a TinyGL sketch did (docs/modules/tgl.md). Numbers are absent when it never drew. */
+interface TglReport {
+    ok: boolean;
+    error?: {line: number; col: number; message: string};
+    renderer?: "v3d" | "wireframe";
+    frames?: number; fps?: number; triangles?: number; vertices?: number; draws?: number; dropped?: number;
+    script_us?: number; gpu_us?: number; bin_us?: number; render_us?: number;
+    v3d_percent?: number; qpu_percent?: number | null; temp_c?: number | null;
+    memory?: number; code?: number;
+    /** Pixels that differ from the top left one. */
+    pixels?: number;
+    shot?: string; shot_error?: number;
+    /** printf output, up to 2 KiB. */
+    output: string; output_cut?: boolean;
+}
+/** Compile C source and draw frames off screen (0 to 600, default 30). shot: PNG path. */
+declare function tglRun(source: string, options?: {frames?: number; shot?: string}): TglReport;
+/** Declarations of every function and constant a sketch can use. */
+declare function tglApi(): string[];

@@ -1,0 +1,31 @@
+# TinyGL sketches on the V3D of the real device, one connection (about 20 s):
+#   python3 tools/czterm.py batch -f tests/device/tinygl.czb --out build/hw/tinygl [--update build/<task>/kernel8.img]
+# Each command must exit 0; @expect / @reject look at the command just before.
+# Copy the sketches first: python3 tools/czterm.py put examples/tinygl/cube.c /sd/gl/cube.c
+# (and torus.c, waves.c).  The pictures are written by the GPU: compare them
+# with the wireframes QEMU draws from the same frames.
+version
+v3d info
+tgl check /sd/gl/torus.c
+tgl run /sd/gl/cube.c --frames 60 --shot /sd/gl/cube.png
+@expect "renderer":"v3d"
+@expect "triangles":12
+@expect "pixels":\d{4}
+@expect "bin_us":[1-9]
+@expect "qpu_percent":\d
+@expect "temp_c":\d
+tgl run /sd/gl/torus.c --frames 120 --shot /sd/gl/torus.png
+@expect "renderer":"v3d"
+@expect "triangles":672
+@expect "dropped":0
+@reject "ok":false
+tgl run /sd/gl/waves.c --frames 120 --shot /sd/gl/waves.png
+@expect "draws":20
+@reject "ok":false
+# an error in a sketch leaves the V3D usable
+v3d tri
+@expect ok=1
+# the same scene as native code, to compare script time and fps with torus.c
+# (user app: python3 tools/czterm.py install build/<task>/apps/v3dbench.app)
+v3dbench scene 4 40
+@expect : ok tris=
