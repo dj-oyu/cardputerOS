@@ -43,7 +43,10 @@ graph-v3 は field.<行>:<列>.<名前>.<型> を出力する。実行 JS の行
 
 GUARD の cold は未学習、epoch は ABI 世代不一致、shape は同世代の構造不一致。
 非オブジェクトはこの内訳に入らない。icmiss は低速経路で通常キャッシュを利用できなかった回数。
-gc / arena / values / buffer は前回学習後の無効化要因で、同一アクセスへの重複を含む。
+gc / arena / values は前回学習後の無効化要因で、同一アクセスへの重複を含む。
+arena は ObjectHeader の格納領域、values は値の格納領域に限る。
+この2つの再確保は FIELD_EPOCH を更新する。バッファの変更は BUFFER_EPOCH に限り、
+メソッドが比較する関数 ID の世代は ID_EPOCH で追跡する。GC は回収前に3世代とも更新する。
 relocated は世代不一致時にオブジェクトか値のベースアドレスが異なった回数。
 アドレスが同じ場合でも再利用の可能性があるため、無効化を省く根拠にはできない。
 ガード成功数には別の最適化や通常の IC は含まれない。
@@ -62,6 +65,10 @@ zcode で XHono.ts の先頭の 6 を 67 に変えて保存し、Build / CZC を
 読み込み失敗時の再コンパイルは行わない。
 HTTP は Node 互換層、同期ルートは Oxide の Hono が担当する。
 127.0.0.1:8123 の全10経路を各6回確認し、全件一致時は hono-oxide-ok 60 を出す。
+同じ SD に zcode-epochs.mjs を置き、シェルで `node /sd/zcode-epochs.mjs` を実行すると、
+入力値を変えながら TypedArray 操作、メソッド呼び出し、Context 参照を交互に行う。
+2回の開閉で `epochs-ok 2336` と各終了時の `live=0` を確認する。
+
 実機での記録は [run 52](../../docs/HW_BRINGUP.md) を参照。
 
 ## 構成

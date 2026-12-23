@@ -130,7 +130,10 @@ def audit(log):
         values = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
         assert sum(values[k] for k in ("cold", "epoch", "shape", "other", "hits")) == values["attempts"]
         assert values["relocated"] <= values["epoch"]
-        for k in ("gc", "arena", "values", "buffer"):
+        # Every field invalidation must have at least one relevant cause.
+        # Several reallocations can occur between two calls.
+        assert values["epoch"] <= sum(values[k] for k in ("gc", "arena", "values"))
+        for k in ("gc", "arena", "values"):
             assert values[k] <= values["epoch"]
         reasons.update({k:v for k,v in values.items() if k not in ("row", "ic")})
     print("Context totals", dict(reasons))
