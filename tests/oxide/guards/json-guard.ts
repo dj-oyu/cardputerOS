@@ -29,5 +29,27 @@ app.get("/jsoncheck", () => {
     try { JSON.parse(invalid) } catch { failed = true }
     if (!failed) throw Error("invalid");
   }
+  for (const ch of ["ÿ", "漢"]) {
+    for (const n of [7, 8, 15, 16, 31, 32, 33, 129]) {
+      const s = new Array(n + 1).join(ch);
+      const x = JSON.parse('{"' + s + '":"' + s + '\\n' + ch + '"}');
+      if (x[s] !== s + "\n" + ch) throw Error("scan boundary");
+    }
+    // String coercion creates an input not otherwise held by the caller.
+    const input = {toString() {
+      return '["' + ch + '\\u0041",1.20e2,' + new Array(513).join('{"k":1},') + '"tail"]';
+    }};
+    const revived = (JSON.parse as any)(input, (k: string, v: any, context: any) => {
+      if (k === "0" && typeof v === "string") {
+        if (context.source !== '"' + ch + '\\u0041"') throw Error("source");
+        JSON.parse("[" + new Array(257).join('{"a":1},') + '0]');
+      }
+      if (k === "1" && context.source !== "1.20e2") throw Error("exponent source");
+      return v;
+    });
+    if (revived[0] !== ch + "A" || revived[1] !== 120 || revived[514] !== "tail") throw Error("revive");
+  }
+  if (JSON.stringify(JSON.parse("[2147483647,2147483648,4294967294,4294967295,9007199254740991]"))
+      !== "[2147483647,2147483648,4294967294,4294967295,9007199254740991]") throw Error("integers");
   return new Reply("1");
 });
