@@ -25,6 +25,7 @@ typedef struct {
 
 typedef struct {
     cz_sem_t ready;
+    u32 pending, resolving_tcp, stalled_accept;
     JSClassID hash_class;
     JSClassID codec_class;
     cz_tty_t *tty;
@@ -65,5 +66,5 @@ JSValue node_base64(JSContext *ctx, JSValueConst input);
 JSValue node_utf8(JSContext *ctx, JSValueConst input, bool measure);
 JSValue node_write_text(JSContext *ctx, JSValueConst *args, bool fill);
 JSValue node_swap(JSContext *ctx, JSValueConst view, JSValueConst width);
-JSValue node_http_scan(JSContext *ctx, JSValueConst bytes, JSValueConst offset, bool chunks);
+JSValue node_http_scan(JSContext *ctx, JSValueConst bytes, JSValueConst offset, bool chunks, bool head);
 void node_io_close(node_io_t *io);

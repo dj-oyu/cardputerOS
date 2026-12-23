@@ -2,9 +2,22 @@
 #include "io.h"
 #include <cz/mem.h>
 #include <cz/utf8.h>
+#include <cz/vfs.h>
 #include <string.h>
 
 /* All handles belong to one VM. No JS values cross the network callbacks. */
+_Static_assert(NODE_HANDLES <= 32, "one bit per handle");
+
+static u32 slot_bit(node_io_t *io, endpoint_t *e)
+{
+    return 1u << (e - io->slots);
+}
+
+static void watch_tcp(node_io_t *io, endpoint_t *e)
+{
+    cz_sock_set_notify_bits(e->sock, &io->ready, &io->pending, slot_bit(io, e));
+}
+
 static void drop(node_io_t *io, endpoint_t *e, bool abort)
 {
     if (e->tls) node_tls_free(e->tls);
@@ -15,6 +28,12 @@ static void drop(node_io_t *io, endpoint_t *e, bool abort)
         if (abort) cz_sock_abort(e->sock);
         else cz_sock_close(e->sock);
     }
+    /* A full table can leave an accepted connection queued with no further
+     * network edge. Retry those listeners when a slot actually becomes free. */
+    u32 bit = slot_bit(io, e);
+    io->pending = (io->pending | io->stalled_accept) & ~bit;
+    io->stalled_accept = 0;
+    io->resolving_tcp &= ~bit;
     if (e->unref) io->unreferenced--;
     *e = (endpoint_t){0};
     io->active--;
@@ -57,15 +76,19 @@ static int free_slot(node_io_t *io)
     return i;
 }
 
-static int open_endpoint(node_io_t *io, const char *host, int port, cz_sock_t *listener, bool listen)
+static int open_endpoint(node_io_t *io, const char *host, int port, endpoint_t *listener, bool listen)
 {
     int i = free_slot(io);
-    if (i == NODE_HANDLES) return listener ? 0 : -CZ_ENOMEM;
+    if (i == NODE_HANDLES) {
+        if (!listener) return -CZ_ENOMEM;
+        io->stalled_accept |= slot_bit(io, listener);
+        return 0;
+    }
     endpoint_t *e = &io->slots[i];
     int rc;
     u32 ip;
     if (listener) {
-        rc = cz_tcp_accept(listener, &e->sock, 0);
+        rc = cz_tcp_accept(listener->sock, &e->sock, 0);
         if (rc == -CZ_ETIMEDOUT) return 0;
     } else if (listen) {
         if (cz_ip_from_str(host, &ip)) return -CZ_EINVAL;
@@ -75,13 +98,14 @@ static int open_endpoint(node_io_t *io, const char *host, int port, cz_sock_t *l
         rc = cz_dns_start(host, &io->ready, &e->ticket, &ip);
         if (rc == -CZ_EAGAIN) {
             e->resolving = true;
+            io->resolving_tcp |= slot_bit(io, e);
             rc = 0;
         } else if (!rc) {
             rc = cz_tcp_start(ip, port, &e->sock);
         }
     }
     if (rc) return rc;
-    if (e->sock) cz_sock_set_notify(e->sock, &io->ready);
+    if (e->sock) watch_tcp(io, e);
     io->active++;
     return i + 1;
 }
@@ -144,12 +168,13 @@ static int connected(node_io_t *io, endpoint_t *e)
         int rc = cz_dns_finish(e->ticket, &ip);
         if (rc == -CZ_EAGAIN) return 0;
         e->resolving = false;
+        io->resolving_tcp &= ~slot_bit(io, e);
         if (!rc) rc = cz_tcp_start(ip, e->port, &e->sock);
         if (rc) {
             drop(io, e, true);
             return rc;
         }
-        cz_sock_set_notify(e->sock, &io->ready);
+        watch_tcp(io, e);
     }
     int rc = cz_tcp_status(e->sock);
     return rc == -CZ_EAGAIN ? 0 : rc ? rc : 1;
@@ -164,12 +189,32 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
     if (!op) return JS_EXCEPTION;
     JSValue result = JS_EXCEPTION;
     int rc = -CZ_EINVAL;
+    if (!strcmp(op, "pathNormalize") && argc == 3 && JS_IsString(args[2])) {
+        size_t n;
+        const char *path = JS_ToCStringLen(ctx, &n, args[2]);
+        if (!path) goto out;
+        char buf[CZ_PATH_MAX];
+        /* The JS caller restores the leading and trailing separators. */
+        result = n < sizeof(buf) && n == strlen(path) && path[0] == '/' &&
+                 !cz_path_join(buf, sizeof(buf), "/", path)
+                 ? JS_NewString(ctx, buf + 1) : JS_UNDEFINED;
+        JS_FreeCString(ctx, path);
+        goto out;
+    }
+    if (!strcmp(op, "tcpReady")) {
+        /* No yield between snapshot and clear. DNS still signals only the
+         * shared semaphore, so include connecting DNS tickets until resolved. */
+        u32 pending = io->pending | io->resolving_tcp;
+        io->pending = 0;
+        result = JS_NewUint32(ctx, pending);
+        goto out;
+    }
     if (!strcmp(op, "fsPack") && argc == 4) {
         result = node_fs_pack(ctx, io, args);
         goto out;
     }
     if (!strcmp(op, "httpScan") && argc == 4) {
-        result = node_http_scan(ctx, args[1], args[2], JS_ToBool(ctx, args[3]));
+        result = node_http_scan(ctx, args[1], args[2], JS_ToBool(ctx, args[3]), JS_IsNull(args[3]));
         goto out;
     }
     if (!strcmp(op, "ws") && argc == 3) {
@@ -478,7 +523,7 @@ static JSValue dispatch(JSContext *ctx, JSValueConst self, int argc, JSValueCons
         u16 port;
         rc = cz_sock_local(e->sock, NULL, &port);
         if (!rc) rc = port;
-    } else if (!strcmp(op, "accept")) rc = open_endpoint(io, NULL, 0, e->sock, false);
+    } else if (!strcmp(op, "accept")) rc = open_endpoint(io, NULL, 0, e, false);
     else if (!strcmp(op, "end")) rc = e->tls ? node_tls_end(e->tls) : cz_sock_shutdown(e->sock);
     else if (!strcmp(op, "read")) {
         /* Reuse scratch on EAGAIN and tiny reads. Retaining 4 KiB per

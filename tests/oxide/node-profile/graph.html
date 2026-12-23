@@ -1,0 +1,44 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>QuickJS | Node.js API call graph</title>
+<style>
+body{background:#10151d;color:#eef3fc;font:14px system-ui;margin:3vw}h1{font-size:22px}p{color:#acbdd4}
+main{display:grid;grid-template-columns:1fr 1fr;gap:24px}aside{position:sticky;top:10px;align-self:start}
+button,input,select{color:inherit;background:#1c2736;border:1px solid #324561;border-radius:5px;padding:9px;font:inherit}
+button{display:flex;justify-content:space-between;text-align:left;cursor:pointer;width:100%;margin:3px 0;font:13px monospace;overflow-wrap:anywhere}
+button:hover,.on{border-color:#4cdec6;color:#4cdec6}b{color:#8acaff;white-space:nowrap;margin-left:10px}
+h3{color:#4cdec6;overflow-wrap:anywhere}small{color:#a5b6cc}section{min-width:0}
+@media(max-width:800px){main{display:flex;flex-direction:column-reverse}aside{position:static}}
+</style>
+<h1>QuickJS · Node.js API 呼び出しグラフ</h1>
+<select id="cases"></select> <select id="sort"><option value="4">自身の命令数</option><option value="2">呼び出し回数</option><option value="6">呼び出し元の数</option><option value="8">出現ケース数</option></select>
+<input id="filter" placeholder="関数名・ファイル名">
+<p>1操作あたりの平均。右の関数を選ぶと前後の経路をたどれます。命令数はJSバイトコードのみで、時間とは異なります。</p>
+<main><section><h3 id="total"></h3><div id="list"></div></section><aside id="detail"></aside></main>
+<script>
+const [nodes,edges]=DATA_HERE;
+const el=id=>document.getElementById(id),cases=el("cases"),order=el("sort"),query=el("filter");
+for(const key of new Set(nodes.map(n=>n[0])))cases.add(new Option(key,key));
+function add(box,tag,value){const x=document.createElement(tag);x.textContent=value;box.append(x);return x}
+function button(box,label,n,active){
+ const btn=add(box,"button",label);add(btn,"b",Number(n.toFixed(2)));
+ if(active)btn.className="on";btn.onclick=()=>{query.value="";show(label)};
+}
+function show(selected){
+ const all=nodes.filter(n=>n[0]===cases.value),k=+order.value;
+ const rows=all.filter(n=>n[1].toLowerCase().includes(query.value.toLowerCase())).sort((a,b)=>b[k]-a[k]);
+ const current=selected||rows[0]?.[1],box=el("detail"),list=el("list");
+ box.replaceChildren();list.replaceChildren();
+ el("total").textContent=rows.length+" 関数 / 計 "+Math.round(all.reduce((s,n)=>s+n[4],0))+" 命令";
+ for(const n of rows)button(list,n[1],n[k],current===n[1]);
+ if(!current)return;
+ const node=all.find(n=>n[1]===current);
+ add(box,"h3",current);
+ if(node)add(box,"p",node[2]+" 回 / 再開 "+node[3]+" 回 / "+node[4]+" 命令 ("+node[5]+"%)");
+ for(const [idx,title] of [[3,"呼び出し元 →"],[2,"→ 呼び出し先"]]){
+  add(box,"h4",title+"　実行開始・再開の合計");
+  for(const e of edges.filter(e=>e[0]===cases.value&&e[idx]===current).sort((a,b)=>b[1]-a[1]))button(box,e[5-idx],e[1],false);
+ }
+ add(box,"small","<runtime> はJSの親フレームがない実行。非同期の登録元には遡りません。");
+}
+cases.onchange=order.onchange=query.oninput=()=>show();show();
+</script></html>

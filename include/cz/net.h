@@ -130,6 +130,9 @@ int  cz_sock_set_keepalive(cz_sock_t *s, int idle_s);
  * the peer or fails. Lets one thread wait for several event sources (e.g.
  * keyboard + socket). NULL to remove. */
 void cz_sock_set_notify(cz_sock_t *s, cz_sem_t *sem);
+/* Also OR bits into a shared ready mask before posting. Cooperative network
+ * core only. Keep the mask alive until detached with cz_sock_set_notify. */
+void cz_sock_set_notify_bits(cz_sock_t *s, cz_sem_t *sem, u32 *ready, u32 bits);
 /* Event-driven IPv4. DNS returns 0 for immediate success, -CZ_EAGAIN
  * with a ticket otherwise. Finish or cancel before freeing the semaphore.
  * A successful start owns a socket even while status returns -CZ_EAGAIN. */

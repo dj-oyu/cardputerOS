@@ -16,6 +16,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     card = Path(tmp) / "net.img"
     files = Path(tmp) / "scripts"
     files.mkdir()
+    (files / "ready.mjs").write_bytes(Path("tests/integration/node_tcp_ready.mjs").read_bytes())
     (files / "udp.js").write_bytes(Path("tests/integration/node_udp.js").read_bytes())
     (files / "timeouts.js").write_bytes(Path("tests/integration/node_timeouts.js").read_bytes())
     (files / "refs.js").write_bytes(Path("tests/integration/node_refs.js").read_bytes())
@@ -262,6 +263,7 @@ server.unref().ref().listen({port:0,host:address,signal:stop.signal}, () => {
                     "--extra", f"{files}=scripts", *extra], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial node /sd/scripts/echo.js\n; wait echo-ok 3",
+        r"sleep 0.2; serial node /sd/scripts/ready.mjs\n; wait tcp-ready-ok",
         r"sleep 0.2; serial node /sd/scripts/duplex.js\n; wait duplex-ok",
         r"sleep 0.2; serial node /sd/scripts/context-http.mjs\n; wait context-http-ok",
         r"sleep 0.2; serial node /sd/scripts/pool.js\n; wait pool-ok",

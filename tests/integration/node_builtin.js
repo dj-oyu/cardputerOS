@@ -231,6 +231,11 @@ process.nextTick(() => bus.emit("x",1));
 check((await ready)[0] === 1 && values.join() === "0,1" && !bus.listenerCount("error"), "events");
 check(os.totalmem() >= os.freemem() && os.freemem() > 0 && process.hrtime.bigint() > 0n, "os");
 check(posix === path.posix && path === posix, "path aliases");
+for (const segment of ["日", "a".repeat(1024), "x\0y", "x\ud800"]) {
+    check(path.join("/", "", segment, "tmp", "..", "end/")==="/"+segment+"/end/", "path fallback");
+}
+check(path.normalize("a/../../b//")==="../b/" && path.join("", "", "x", "", "y")==="x/y",
+      "relative path stack");
 check(path.join("/a", "b/") === "/a/b/" && path.join("", "x") === "x" &&
       path.join() === "." && path.normalize("") === "." &&
       path.normalize("../../rel") === "../../rel" &&
@@ -555,6 +560,11 @@ check(timingSafeEqual(random,Buffer.from(random)) && crypto.randomUUID()[14]==="
 createHash("sha384").update("abandoned");
 const u = new URL("../a?q=one+two&q=3","https://EXAMPLE.org:443/x/y");
 check(u.searchParams.getAll("q").join()==="one two,3","params");
+check(new URL("http://host/a/%2E./b").pathname==="/b" &&
+      new URL("http://host/a//b").pathname==="/a//b" &&
+      new URLSearchParams("?a=b=c").get("a")==="b=c" &&
+      new URLSearchParams("flag").get("flag")==="" &&
+      new URLSearchParams("?=a").get("")==="a","URL segments and single pair");
 u.searchParams.set("q","a b");
 u.searchParams.append("k","日");
 check(u.href==="https://example.org/a?q=a+b&k=%E6%97%A5","url");

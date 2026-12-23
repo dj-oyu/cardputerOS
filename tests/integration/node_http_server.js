@@ -89,7 +89,35 @@ const expired = new Promise(resolve=>idle.once("close",resolve));
 idle.write(get("/idle"));
 await expired;
 check(idle.destroyed,"idle timeout");
+// Complete, split and more than 32 fields must use identical framing.
+for (const [fields,split] of [[1,false],[1,true],[33,false]]) {
+    const client=await connect();
+    let answer="";
+    client.on("data",chunk=>answer+=chunk.toString());
+    const done=once(client,"end");
+    const head="POST /echo HTTP/1.1\r\nHost: z\r\nConnection: close\r\n"+
+        "X-Test:\t abc \t\r\n".repeat(fields)+"Content-Length: 3\r\n\r\nxyz";
+    if (split) {
+        client.write(head.slice(0,12));
+        await new Promise(resolve=>setTimeout(resolve,10));
+        client.write(head.slice(12));
+    } else client.write(head);
+    await done;
+    check(answer.includes("xyz"),"request head "+fields+" "+split);
+}
+for (const bad of ["Host: other","Bad Name: x","X-Bad: a\rb","Content-Length: 2\r\nContent-Length: 2"]) {
+    const client=await connect();
+    const failure=once(server,"clientError");
+    client.write("GET / HTTP/1.1\r\nHost: z\r\n"+bad+"\r\n\r\n");
+    await failure;
+    client.destroy();
+}
 server.headersTimeout=40;
+server.requestTimeout=100;
+const partial=await connect();
+const stalled=once(server,"clientError");
+partial.write("POST /echo HTTP/1.1\r\nHost: z\r\nContent-Length: 4\r\n\r\nx");
+check((await stalled)[0].code==="ERR_HTTP_REQUEST_TIMEOUT","body timeout");
 const incomplete=await connect();
 const timedOut=once(server,"clientError");
 incomplete.write("GET / HTTP/1.1\r\nHo");

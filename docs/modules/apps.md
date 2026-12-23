@@ -56,12 +56,24 @@ again on wakeup. It unregisters the semaphore before tearing down the VM.
 This lets `kill %1` stop an idle listener without a polling timer.
 Each turn dispatches at most one ready endpoint or timer before a Promise
 checkpoint. Up to 32 network handles share a VM. There is no thread per socket.
+TCP sockets set a per-VM bit before posting the shared semaphore. On the
+cooperative network core the VM consumes the mask without yielding. The
+dispatcher adds local writes, resume, end and TLS setup completions to the
+same rotation, dropping idle sockets until their next notification. A
+listener blocked by a full handle table retries when a slot is released.
+DNS and UDP retain the shared wakeup path. Older kernels still use the
+endpoint scan with the updated SD module.
 Timer handles live in a binary heap ordered by monotonic deadline and
 insertion order. The dispatcher reads the first deadline and referenced
 handle count without scanning the heap. Numeric cancellation IDs are
 indexed only after conversion. Socket progress refreshes the existing
 unreferenced handle in place. Readiness checks that transfer no bytes
 do not extend it. HTTP detaches each exchange's timeout listeners on release.
+Keep-alive sockets keep their parser listeners across requests. Only the
+active exchange owns the header, body and completion callbacks. Idle data
+invalidates a pooled client connection. The server arms the earlier of the
+header and request deadlines, then uses the remaining request time for a
+body. The VM still passes a single next deadline to the OS.
 The VM counts open and unreferenced endpoints separately. Idle HTTP
 clients use the same unref operation as other sockets and regain a
 reference on checkout. VM teardown closes every endpoint regardless
@@ -150,6 +162,12 @@ peak allocations include the test data.
 The allocation-free WebSocket header writer, masking loop and NEON JSON
 scanner are shared with the Linux build. Their canonical files are
 `crates/cz-net/src/ws_wire.rs` and `crates/cz-json/src/json_neon.rs`.
+The HTTP scanner also shares `scan_newline` and `peek_line_len` from
+`crates/cz-hal/src/http.rs`. A complete CRLF head with up to 32 fields in
+one read uses bounded byte ranges. Partial heads and larger field counts
+use the incremental parser. Both paths enforce the same cumulative byte
+limit, header names, duplicates and framing rules. Neither retains pointers
+into an incoming view.
 Run `python3 tools/sync_node_core.py /path/to/cardputer-zero-llrt` to check
 the local snapshot, or add `--update` to refresh it. Builds work offline
 from the snapshot. Check both targets after changes. Keep I/O, allocation,
