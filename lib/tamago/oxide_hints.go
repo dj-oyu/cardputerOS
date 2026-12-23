@@ -120,6 +120,12 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	// Leave room for the image, stacks and the final esbuild pass in the 96 MiB arena.
 	previousLimit := debug.SetMemoryLimit(40 << 20)
 	defer debug.SetMemoryLimit(previousLimit)
+	// A deep dependency graph can exhaust the arena before the next
+	// soft-limit collection. Keep the heap growth between cycles bounded.
+	if len(files) > 1 {
+		growth := debug.SetGCPercent(35)
+		defer debug.SetGCPercent(growth)
+	}
 	mapping, ok := decode(data, "")
 	if !ok || len(mapping) == 0 {
 		println("invalid map", len(mapping), string(data[:min(140, len(data))]))
@@ -184,9 +190,10 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 		ambiguous bool
 	}
 	type match struct {
-		tok  *ast.Node
-		fn   *binding
-		slot int
+		tok   *ast.Node
+		fn    *binding
+		slot  int
+		field point
 	}
 	var matches []match
 	rows := map[int]int{}
@@ -288,13 +295,27 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 		if tok.Parent.Kind != ast.KindParameter || tok.Parent.Name() != tok {
 			slot = 0
 		}
-		matches = append(matches, match{tok, current, slot})
+		m := match{tok: tok, fn: current, slot: slot}
+		if n.Parent.Kind == ast.KindPropertyAccessExpression && n.Parent.Name() == n && n.Text() == tok.Text() {
+			m.field = point{row, col}
+		}
+		matches = append(matches, m)
 		return false
 	}
 	gen.AsNode().ForEachChild(collect)
 	valid := func(b *binding) bool { return b != nil && !b.ambiguous && rows[b.row] == 1 }
-	var hints hintWriter
+	hints := hintWriter{fields: make(map[point]fieldHint)}
 	count, facts := 0, 0
+	intrinsicLength := func(t *checker.Type) bool {
+		return t.Flags()&checker.TypeFlagsStringLike != 0 || c.IsArrayType(t) || checker.IsTupleType(t)
+	}
+	// Only methods present in the bundle can be direct call targets.
+	methods := map[string]bool{}
+	for decl, b := range owners {
+		if decl.Kind == ast.KindMethodDeclaration && valid(b) && decl.Name().Kind == ast.KindIdentifier {
+			methods[decl.Name().Text()] = true
+		}
+	}
 	seen := map[*ast.Node]bool{}
 	for _, m := range matches {
 		if !valid(m.fn) {
@@ -328,6 +349,11 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 		}
 
 		for node := tok; node != nil && node != owner; node = node.Parent {
+			// Bind a read only at the mapped property token, never at
+			// another token in the same expression (including its receiver).
+			if node.Kind == ast.KindPropertyAccessExpression && (node.Name() != tok || m.field == (point{})) {
+				continue
+			}
 			if seen[node] {
 				continue
 			}
@@ -336,9 +362,6 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 			switch node.Kind {
 			case ast.KindBinaryExpression:
 				b := node.AsBinaryExpression()
-				if c.GetTypeAtLocation(node) != c.GetNumberType() {
-					continue
-				}
 				switch b.OperatorToken.Kind {
 				case ast.KindPlusToken:
 					info = "add"
@@ -349,6 +372,9 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 				case ast.KindMinusToken:
 					info = "sub"
 				default:
+					continue
+				}
+				if c.GetTypeAtLocation(node) != c.GetNumberType() {
 					continue
 				}
 				info = "op." + info + ".number"
@@ -379,10 +405,30 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 				case checker.TypeFlagsBoolean | checker.TypeFlagsUnion:
 					kind = "boolean"
 				}
-				info = "field.slot." + sym.Name + "." + kind
+				// Native object slots cannot implement the intrinsic length
+				// of a primitive string, array or tuple.
+				if sym.Name == "length" {
+					receiver := c.GetTypeAtLocation(node.AsPropertyAccessExpression().Expression)
+					skip := intrinsicLength(receiver)
+					if receiver.IsUnion() {
+						skip = true
+						for _, part := range receiver.Types() {
+							if !intrinsicLength(part) {
+								skip = false
+								break
+							}
+						}
+					}
+					if skip {
+						continue
+					}
+				}
+				hints.fields[m.field] = fieldHint{def, name, tok.Text(), kind}
+				facts++
+				continue
 			case ast.KindCallExpression:
 				callee := node.AsCallExpression().Expression
-				if callee.Kind != ast.KindPropertyAccessExpression {
+				if callee.Kind != ast.KindPropertyAccessExpression || callee.Name().Kind != ast.KindIdentifier || !methods[callee.Name().Text()] {
 					continue
 				}
 				sig := c.GetResolvedSignature(node)
@@ -484,7 +530,12 @@ func (b *blob) text(s string) {
 	*b = append(*b, s...)
 }
 
+type fieldHint struct {
+	row           int
+	fn, key, kind string
+}
 type hintWriter struct {
+	fields  map[point]fieldHint
 	data    blob
 	invalid bool
 }
@@ -523,12 +574,6 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 			records.put(j+1, 0, "module", "source."+line[6:], "", 0, 0)
 		}
 	}
-	// An ignored slot keeps CZC1 readable by existing engines. See cz_czc_cached.
-	records.put(1, 255, "czc", "graph-v2", "", 0, 0)
-	if records.invalid {
-		return nil, false
-	}
-	h := records.data
 	t := api.Transform(string(js), api.TransformOptions{
 		Sourcefile: "bundle.js", MinifyWhitespace: true, Target: api.ES2022,
 		Sourcemap: api.SourceMapExternal, SourcesContent: api.SourcesContentExclude,
@@ -546,7 +591,20 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 	var prev int
 	for j, line := range strings.Split(string(t.Code), "\n") {
 		for k := 0; k <= len(line); k++ {
-			if v, ok := mp[point{j, k}]; ok && (prev != v.line+1 || k == 0) {
+			v, ok := mp[point{j, k}]
+			if !ok {
+				continue
+			}
+			// Output is ASCII. Oxide's GetField position is the one-based
+			// column of the dot, just before the zero-based key offset.
+			if f, found := records.fields[v.point]; found && k > 0 && line[k-1] == '.' && strings.HasPrefix(line[k:], f.key) {
+				col := k
+				if k >= 2 && line[k-2] == '?' {
+					col--
+				}
+				records.put(f.row, 0, f.fn, "field."+strconv.Itoa(j+1)+":"+strconv.Itoa(col)+"."+f.key+"."+f.kind, "", 0, 0)
+			}
+			if prev != v.line+1 || k == 0 {
 				loc.number(j + 1)
 				loc.number(k + 1)
 				loc.number(v.line + 1)
@@ -554,6 +612,12 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 			}
 		}
 	}
+	// An ignored slot keeps CZC1 readable by existing engines. See cz_czc_cached.
+	records.put(1, 255, "czc", "graph-v3", "", 0, 0)
+	if records.invalid {
+		return nil, false
+	}
+	h := records.data
 	b := blob("CZC1")
 	b.number(1)
 	for _, part := range []blob{manifest, t.Code, h, index, loc} {

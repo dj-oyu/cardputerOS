@@ -61,9 +61,20 @@ def audit(log):
                 args[slot] = {"Float64Array": 13, "Int32Array": 14, "Uint32Array": 14}.get(kind, 0)
         assert args == list(map(int, tags.split(","))), (row, args, tags)
 
+    assert len(js.splitlines()) == 1 and js.isascii()
+    targets = {}
+    for row, _, kind in facts:
+        if kind.startswith("field."):
+            _, pos, prop, _ = kind.split(".")
+            line, column = map(int, pos.split(":"))
+            assert line == 1 and column > 0
+            assert (row, column) not in targets
+            targets[row, column] = prop
+    positions = {}
     sites = {}
     for r, ic, src, col in re.findall(r"SITE row=(\d+) ic=(\d+) src=(\d+) col=(\d+)", log):
         key = int(r), int(ic)
+        positions[key] = int(col)
         assert key[0] in units and key not in sites
         # This fixture's minified JS is one ASCII line. Never guess a key
         # from a nearby position for computed accesses or destructuring.
@@ -73,10 +84,10 @@ def audit(log):
     for r, ic, attempts, hits in re.findall(r"GUARD row=(\d+) ic=(\d+) attempts=(\d+) hits=(\d+)", log):
         key = int(r), int(ic)
         assert key in sites and key not in guards and 0 <= int(hits) <= int(attempts)
+        assert targets.get((key[0], positions[key])) == sites[key], ("guard outside hint", key, sites[key])
         guards[key] = int(attempts), int(hits)
 
     totals = Counter()
-    unhinted = []
     assert units and len(re.findall(r"UNIT row=", log)) == len(units)
     assert int(re.search(r"JIT built=(\d+)", log)[1]) == len(units)
     for row, name in units.items():
@@ -97,8 +108,7 @@ def audit(log):
                 totals["hits"] += hits
                 totals["sites"] += 1
                 totals["active"] += bool(attempts)
-                if hits and prop not in names:
-                    unhinted.append((row, prop))
+
         print(row, path, name or "-", "fields", names, "GetField", *details)
     print("units", len(units), "Hono", dict(totals))
     # Require the actual execution sites, independently of the CZC row keys.
@@ -108,18 +118,31 @@ def audit(log):
         assert len(candidates) == 1, (module_suffix, props, candidates)
         row = candidates[0]
         emitted = [k.split(".")[-2] for r, _, k in facts if row == r and k.startswith("field.")]
-        assert props <= set(emitted), (row, props, emitted)
+        assert props - {"length"} <= set(emitted), (row, props, emitted)
         return row, emitted
     ctor, reads = check("/context.ts", {"executionCtx", "env", "notFoundHandler", "path", "matchResult"})
     assert len(reads) == 5 and len([k for k in sites if k[0] == ctor]) == 5
     assert all(guards[k][1] > 0 for k in sites if k[0] == ctor)
+    reasons = Counter()
+    for line in log.splitlines():
+        if f"GUARD row={ctor} " not in line:
+            continue
+        values = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
+        assert sum(values[k] for k in ("cold", "epoch", "shape", "other", "hits")) == values["attempts"]
+        assert values["relocated"] <= values["epoch"]
+        for k in ("gc", "arena", "values", "buffer"):
+            assert values[k] <= values["epoch"]
+        reasons.update({k:v for k,v in values.items() if k not in ("row", "ic")})
+    print("Context totals", dict(reasons))
     check("/hono-base.ts", {"getPath", "router"})
     check("/hono-base.ts", {"method"})
     check("/hono-base.ts", {"_basePath", "routes"})
     check("/utils/url.ts", {"url", "length"})
     check("/pattern-router/router.ts", {"groups", "length"})
     check("/XHono.ts", {"fetch", "body"})
-    assert not unhinted, ("unhinted hits", unhinted)
+    assert all(sites[k] not in {"exec", "charCodeAt", "length", "indexOf"} for k in guards)
+    assert any(sites[k] == "groups" for k in guards)
+    assert sum(sites[k] == "_basePath" for k in guards) == 2
     callbacks = {r for r, n, k in facts if n == "@anonymous" and k.endswith(".n.number")
                  and module(r) == "/sd/XHono.ts"}
     assert len(callbacks) == 2 and callbacks <= units.keys()
