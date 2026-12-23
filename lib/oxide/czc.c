@@ -78,6 +78,10 @@ static bool validate(const u8 *p,size_t n,const char *path,const char *draft,siz
         if(!parts[i].p)return false;
     }
     if(body.n||parts[4].n%12)return false;
+    /* Apply the compiler policy to publication, queries and execution too. */
+    static const char revision[]="\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v3";
+    size_t tag=sizeof(revision)-1;
+    if(parts[2].n<tag||memcmp(parts[2].p+parts[2].n-tag,revision,tag))return false;
     cz_sha256_ctx ctx;u8 hash[32];cz_sha256_init(&ctx);
     cz_sha256_update(&ctx,p,32);cz_sha256_update(&ctx,p+64,n-64);cz_sha256_final(&ctx,hash);
     if(memcmp(hash,p+32,32)||!dependencies(parts[0],path,draft,len))return false;
@@ -101,14 +105,6 @@ bool cz_czc_cached(const char *path,const char *draft,size_t len,cz_czc_info_t *
     size_t n;
     u8 *data=load(path,draft,len,NULL,&n);
     if(!data)return false;
-    /* The last hint identifies the compiler policy without changing CZC1.
-       Earlier entry-only artifacts remain readable but require a rebuild. */
-    static const char revision[]="\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v3";
-    size_t hints=le(data+16),end=64+le(data+8)+le(data+12)+hints;
-    if(hints<sizeof(revision)-1||memcmp(data+end-(sizeof(revision)-1),revision,sizeof(revision)-1)){
-        cz_free(data);
-        return false;
-    }
     describe(data,n,true,info);
     cz_free(data);
     return true;

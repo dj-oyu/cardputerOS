@@ -123,6 +123,24 @@ EV 行は呼出番号、種別、4個の値。VM 初期化中のイベントは�
 | 8 | ObjectHeader の回収前の穴、新規回収数、生存数、長さ |
 | 9 | 回収前と回収後の拡張予測（1 は ObjectHeader、2 は Value、3 は両方）、通常の回収判定、上限超過判定 |
 
+### graph-v3 の実行ヒントを6条件で比較
+
+QEMU の zcode が生成した Hono tiny TS 版の XHono.ts.czc を使用する。
+`SIX_CZC=path/to/XHono.ts.czc bash tests/oxide/zcode-link.sh` はチェックサムと末尾の世代、
+主要なヒントを検査し、その1ファイルを build/oxsix/kernel8.img に埋め込む。
+通常の SD 読み込みを通らないので、入力は信頼済みのテスト用に限る。
+`TRACE_HINTS=1` を併用すると監査版になる。zcode-server.mjs の toggle の第1引数を
+"F" にしたテスト用コピーを QEMU で実行し、check-hints.py に CZC とログを渡す。
+時間は TRACE_HINTS なしのビルドで測る。
+
+`node /sd/six.mjs 0` の末尾の番号を0〜5で循環させ、1回ごとに別ログに保存する。
+A は TS ヒントなし、B は数値演算、C はフィールド、D はメソッド、E は TypedArray、
+F は全件。モード15の通常 JIT は全条件共通。ロード時に選別し、実行ループでは判定しない。
+各条件が全位置に同じ回数入る6回単位で `python3 tests/oxide/six-stats.py board*.log` を実行する。
+時間は µs、メモリは B。直接実行は先頭5経路を16回予熱し128回の平均、配列3経路は3回予熱し8回の平均。
+HTTP は先頭5経路の10回から初回を除く中央値。さらに各 VM の値の中央値を取る。
+ピークは開始から誤った型と境界値の検証が終了するまでを含む。
+
 ### cz_realloc の比較
 
 Oxide の GlobalAlloc はブリッジ経由で主ヒープの cz_realloc を使用する。

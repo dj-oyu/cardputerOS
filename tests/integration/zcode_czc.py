@@ -20,6 +20,12 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     entry = Path(tmp) / "Xcalc.ts"
     entry.write_text('square(3);\nimport {seed} from "./seed.js";\n'
                      'export function square(x: number) {\n  return x * x + seed;\n}\n')
+    with entry.open("a") as f:
+        f.write('import type {Kind} from "./kind";\nexport declare const tag: Kind;\n')
+    decl, changed = Path(tmp)/"kind.d.ts", Path(tmp)/"next.d.ts"
+    decl.write_text("export type Kind = number;")
+    changed.write_text("export type Kind = string;")
+    assert decl.stat().st_size == changed.stat().st_size
     dep = Path(tmp) / "seed.js"
     dep.write_text("export const seed = 3;")
     new = Path(tmp) / "new.js"
@@ -28,7 +34,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     invalid.write_text('export const value: number = "bad";')
     extra = ["examples/node/Counter.tsx=Counter.tsx", f"{invalid}=Wrong.ts",f"{b}/tools/typescript=tools/typescript", "lib/node/sd=tools/node",
              f"{b}/gen/lib_tamago/probe.bin=probe.bin", f"{entry}=Xcalc.ts",
-             f"{dep}=seed.js", f"{new}=new.js"]
+             f"{dep}=seed.js", f"{new}=new.js", f"{decl}=kind.d.ts", f"{changed}=next.d.ts"]
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", b, "-o", card, *(x for file in extra for x in ("--extra", file))], check=True)
     steps = [
@@ -42,6 +48,10 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         "key SPACE; sleep 0.3; " + build + "sleep 0.4; shot @dirty.png",
         "key h+ctrl; " + query + "fallback.png; key ESC; sleep 0.4",
         "key z+ctrl; sleep 0.4",
+        r"serial mv /sd/kind.d.ts /sd/saved.d.ts\n; sleep 0.4; serial mv /sd/next.d.ts /sd/kind.d.ts\n; sleep 0.5",
+        build + "waitnew VM exit; sleep 0.4; shot @decl-miss.png", back,
+        r"serial mv /sd/kind.d.ts /sd/next.d.ts\n; sleep 0.4; serial mv /sd/saved.d.ts /sd/kind.d.ts\n; sleep 0.5",
+        build + "waitnew VM exit; sleep 0.4; shot @decl-hit.png", back,
         r"serial mv /sd/seed.js /sd/old.js\n; sleep 0.4; serial mv /sd/new.js /sd/seed.js\n; sleep 0.5",
         build + "waitnew VM exit; sleep 0.4; shot @miss.png", back,
         r"serial mv /sd/off.bin /sd/probe.bin\n; sleep 0.4",
@@ -62,8 +72,8 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     run.check_returncode()
     assert run.stdout.count(b"CZC query hover") == 1
     assert run.stdout.count(b"CZC query definition") == 1
-    assert run.stdout.count(b"CZC built") == 3 and run.stdout.count(b"CZC hit") == 1
-    assert run.stdout.count(b"CZC failed") == 2
+    assert run.stdout.count(b"CZC built") == 3 and run.stdout.count(b"CZC hit") == 2
+    assert run.stdout.count(b"CZC failed") == 3
     assert b"VM exit 130" in run.stdout.split(b"CZC built")[1]
     assert b"jsapp" not in run.stdout.rsplit(b"PPID", 1)[-1]
     def read(name):
@@ -72,6 +82,8 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     cache = read("Xcalc.ts.czc")
     assert cache.startswith(b"CZC1") and hashlib.sha256(new.read_bytes()).digest() in cache
     assert hashlib.sha256(dep.read_bytes()).digest() not in cache
+    assert b"graph-v3" in cache and hashlib.sha256(decl.read_bytes()).digest() in cache
+    assert hashlib.sha256(changed.read_bytes()).digest() not in cache
     assert read("Counter.tsx.czc").startswith(b"CZC1")
     assert b"Wrong.ts.czc" not in subprocess.check_output(
         ["mdir", "-b", "-i", f"{card}@@1048576", "::/"])

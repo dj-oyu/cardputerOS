@@ -24,6 +24,7 @@ def read(path):
     return js, records
 
 js, records = read(sys.argv[1])
+assert records[-1] == (1, 255, "czc", "graph-v3"), "rebuild stale CZC"
 sources = sorted((row, kind[7:]) for row, _, _, kind in records if kind.startswith("source."))
 def module(row):
     return max((pair for pair in sources if pair[0] <= row), default=(0, ""))[1]
