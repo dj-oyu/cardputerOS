@@ -8,6 +8,7 @@ import tempfile
 p = argparse.ArgumentParser()
 p.add_argument("-B", type=Path, required=True)
 p.add_argument("--esbuild", action="store_true")
+p.add_argument("--oxide", action="store_true")
 args = p.parse_args()
 b = args.B
 shots = b / "install-shots"
@@ -24,8 +25,15 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         entry.write_text('import {initial} from "./initial.ts";\n' + code)
         extra = ["--extra", f"{b}/gen/lib_tamago/probe.bin=probe.bin",
                  "--extra", f"{helper}=initial.ts"]
+    if args.oxide:
+        legacy = Path(tmp) / "legacy.js"
+        legacy.write_text("export default function App(){return UI.createElement(Text,null,'Legacy')}")
+        extra.extend(["--extra", f"{legacy}=legacy.js"])
+    sdk = b / "tools/typescript"
+    if sdk.is_dir():
+        extra.extend(["--extra", f"{sdk}=tools/typescript"])
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
-                    "-B", b, "-o", card, "--extra", f"{b}/tools/typescript=tools/typescript",
+                    "-B", b, "-o", card,
                     "--extra", "lib/node/sd=tools/node", "--extra", f"{entry}=Counter.tsx", *extra], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8",
@@ -36,8 +44,10 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         "shot @standalone.png; key ENTER; sleep 0.4; shot @plus.png; key HOME; sleep 1",
         r"serial ps -p\n; sleep 0.5",
     ]
+    if args.oxide:
+        steps.insert(-1, r"serial jsapp /sd/legacy.js\n; waitnew UI mounted; sleep 0.5; shot @legacy.png; key HOME; sleep 1")
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
-                             "--sd", card, "--timeout", "50", "--run",
+                             "--sd", card, "--timeout", "80" if args.oxide else "50", "--run",
                              "; ".join(steps).replace("@", str(shots) + "/")], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     print(result.stdout.decode(errors="replace"))
@@ -51,3 +61,5 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         assert b"initial = 3" in code and b"import " not in code
     else:
         assert b"export default" in code
+    if args.oxide:
+        assert subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::legacy.js"]) == legacy.read_bytes()

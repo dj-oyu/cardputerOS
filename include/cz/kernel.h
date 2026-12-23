@@ -108,6 +108,10 @@ enum { CZ_PRIO_LOW = 0, CZ_PRIO_NORMAL = 1, CZ_PRIO_HIGH = 2, CZ_PRIO_REALTIME =
  * stack_size 0 = CZ_STACK_DEFAULT, minimum 2 KiB. Returns NULL on OOM. */
 cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio);
 cz_thread_t *cz_thread_self(void);
+/* Borrowed runtime context of the calling thread. Not inherited. The
+ * caller must restore the previous value before leaving its scope. */
+void *cz_thread_context(void);
+void *cz_thread_swap_context(void *next);
 const char  *cz_thread_name(cz_thread_t *t);
 void cz_yield(void);
 /* True for higher priority work or an overdue lower queue (16 ms,

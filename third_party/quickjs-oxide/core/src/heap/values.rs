@@ -314,7 +314,11 @@ impl ValueHeap {
         if end > self.values.capacity() {
             let before = self.values.capacity();
             let target = room.grown_capacity(before, end, 8);
-            crate::heap::buffer::invalidate_abi(); self.values.reserve_exact(target - self.values.len());
+            let old_base = self.values.as_ptr().addr();
+            self.values.reserve_exact(target - self.values.len());
+            if self.values.as_ptr().addr() != old_base {
+                super::epoch::invalidate_fields();
+            }
             room.take((self.values.capacity() - before) * 8);
         }
         self.values.resize(end, Value::EMPTY);
@@ -467,7 +471,13 @@ impl ValueHeap {
                     room.shrink_target(self.values.capacity(), start, size_of::<Value>())
             {
                 self.values.truncate(start);
-                crate::heap::buffer::invalidate_abi(); self.values.shrink_to(target);
+                if !room.retain_fields {
+                    let old_base = self.values.as_ptr().addr();
+                    self.values.shrink_to(target);
+                    if self.values.as_ptr().addr() != old_base {
+                        super::epoch::invalidate_fields();
+                    }
+                }
                 continue;
             }
             self.free_slots += stop - start;

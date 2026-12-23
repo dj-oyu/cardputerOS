@@ -1,5 +1,22 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
+#include "../oxide/io.h"
+void *node_buffer(node_io_t *io, void *ptr, size_t size)
+{
+    size_t old = ptr ? cz_malloc_usable_size(ptr) : 0;
+    if (!size) {
+        io->used -= old;
+        cz_free(ptr);
+        return NULL;
+    }
+    if (size > io->budget || io->used - old > io->budget - size) return NULL;
+    void *data = ptr ? cz_realloc(ptr, size) : cz_malloc(size);
+    if (data) io->used = io->used - old + cz_malloc_usable_size(data);
+    return data;
+}
+#else
 #include "io.h"
+#endif
 #include <cz/vfs.h>
 #include <string.h>
 
@@ -16,7 +33,11 @@ enum operation { READ, TEXT, WRITE, APPEND, MKDIR, MKDIR_P, LIST, STAT, UNLINK,
 typedef struct { u8 *data; size_t used; } pack_t;
 typedef struct job {
     struct job *next;
+#ifdef CZ_OXIDE_SHELL
+    int token;
+#else
     JSValue settle[2];
+#endif
     char path[CZ_PATH_MAX], dest[CZ_PATH_MAX];
     enum operation op;
     int32_t slot;
@@ -316,6 +337,67 @@ static void worker(void *arg)
     cz_sem_post(&fs->exited);
 }
 
+static int prepare(node_io_t *io, int op, bool sync)
+{
+    if (!io->fs) {
+        fs_t *fs = node_buffer(io, NULL, sizeof(*fs));
+        if (!fs) return -CZ_ENOMEM;
+        memset(fs, 0, sizeof(*fs));
+        io->fs = fs;
+    }
+    fs_t *fs = io->fs;
+    if (!sync && !fs->started) {
+        cz_sem_init(&fs->work, 0);
+        cz_sem_init(&fs->exited, 0);
+        cz_sem_init(&fs->sync_done, 0);
+        if (!cz_thread_create("node-fs", worker, io, 64u << 10, cz_thread_get_prio(cz_thread_self())))
+            return -CZ_ENOMEM;
+        fs->started = true;
+    }
+    /* Reserve cleanup requests even when normal submissions are saturated. */
+    if (!sync && fs->count >= (op == DISCARD || op == CLOSE_READER || op == CLOSE_DIR ? 64 + 3 * STREAMS : 64))
+        return -CZ_EAGAIN;
+    return 0;
+}
+
+static void submit(node_io_t *io, job_t *j)
+{
+    fs_t *fs = io->fs;
+    if (j->packed) {
+        pack_t *p = &fs->packs[j->slot];
+        j->data = p->data;
+        j->size = p->used;
+        *p = (pack_t){0};
+    }
+    enqueue(&fs->pending, &fs->tail, j);
+    fs->count++;
+    io->active++;
+    cz_sem_post(&fs->work);
+}
+
+static void submit_sync(node_io_t *io, job_t *j)
+{
+    fs_t *fs = io->fs;
+    j->sync = true;
+    if (!fs->started) {
+        j->rc = execute(io, j);
+    } else {
+        /* Preserve ordering without draining asynchronous completions. */
+        enqueue(&fs->pending, &fs->tail, j);
+        cz_sem_post(&fs->work);
+        cz_sem_wait(&fs->sync_done, -1);
+    }
+}
+
+static void free_job(node_io_t *io, job_t *j)
+{
+    node_buffer(io, j->data, 0);
+    node_buffer(io, j, 0);
+}
+
+#ifdef CZ_OXIDE_SHELL
+#include "../oxide/fs.inc"
+#else
 static int path(JSContext *ctx, node_io_t *io, JSValueConst value, char *out)
 {
     if (!JS_IsString(value)) return -CZ_EINVAL;
@@ -350,12 +432,6 @@ JSValue node_fs_pack(JSContext *ctx, node_io_t *io, JSValueConst *args)
     return JS_NewInt32(ctx, p->used);
 }
 
-static void free_job(node_io_t *io, job_t *j)
-{
-    node_buffer(io, j->data, 0);
-    node_buffer(io, j, 0);
-}
-
 static JSValue result(JSContext *ctx, node_io_t *io, job_t *j);
 
 JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args, bool sync)
@@ -363,24 +439,9 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
     int32_t op;
     if (argc < 3 || !JS_IsNumber(args[1]) || JS_ToInt32(ctx, &op, args[1]) ||
         op < 0 || op >= OP_COUNT) return JS_NewInt32(ctx, -CZ_EINVAL);
-    if (!io->fs) {
-        fs_t *fs = node_buffer(io, NULL, sizeof(*fs));
-        if (!fs) return JS_NewInt32(ctx, -CZ_ENOMEM);
-        memset(fs, 0, sizeof(*fs));
-        io->fs = fs;
-    }
+    int status = prepare(io, op, sync);
+    if (status) return JS_NewInt32(ctx, status);
     fs_t *fs = io->fs;
-    if (!sync && !fs->started) {
-        cz_sem_init(&fs->work, 0);
-        cz_sem_init(&fs->exited, 0);
-        cz_sem_init(&fs->sync_done, 0);
-        if (!cz_thread_create("node-fs", worker, io, 64u << 10, cz_thread_get_prio(cz_thread_self())))
-            return JS_NewInt32(ctx, -CZ_ENOMEM);
-        fs->started = true;
-    }
-    /* Reserve cleanup requests even when normal submissions are saturated. */
-    if (!sync && fs->count >= (op == DISCARD || op == CLOSE_READER || op == CLOSE_DIR ? 64 + 3 * STREAMS : 64))
-        return JS_NewInt32(ctx, -CZ_EAGAIN);
     job_t *j = node_buffer(io, NULL, sizeof(*j));
     if (!j) return JS_NewInt32(ctx, -CZ_ENOMEM);
     memset(j, 0, sizeof(*j));
@@ -461,31 +522,14 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
         return JS_HasException(ctx) ? JS_EXCEPTION : JS_NewInt32(ctx, rc);
     }
     if (sync) {
-        j->sync = true;
-        if (!fs->started) {
-            j->rc = execute(io, j);
-        } else {
-            /* Preserve ordering with earlier asynchronous requests. */
-            enqueue(&fs->pending, &fs->tail, j);
-            cz_sem_post(&fs->work);
-            cz_sem_wait(&fs->sync_done, -1);
-        }
+        submit_sync(io, j);
         JSValue value = result(ctx, io, j);
         free_job(io, j);
         return value;
     }
     JSValue promise = JS_NewPromiseCapability(ctx, j->settle);
     if (JS_IsException(promise)) { free_job(io, j); return promise; }
-    if (j->packed) {
-        pack_t *p = &fs->packs[j->slot];
-        j->data = p->data;
-        j->size = p->used;
-        *p = (pack_t){0};
-    }
-    enqueue(&fs->pending, &fs->tail, j);
-    fs->count++;
-    io->active++;
-    cz_sem_post(&fs->work);
+    submit(io, j);
     return promise;
 }
 
@@ -532,7 +576,9 @@ fail:
     return JS_EXCEPTION;
 }
 
-static void dispose(JSContext *ctx, node_io_t *io, job_t *j)
+#endif
+
+static void dispose(node_io_t *io, job_t *j)
 {
     pack_t *p = &io->fs->packs[j->slot];
     if (j->packed && !p->data) {
@@ -543,11 +589,18 @@ static void dispose(JSContext *ctx, node_io_t *io, job_t *j)
         node_buffer(io, p->data, 0);
         *p = (pack_t){0};
     }
-    JS_FreeValue(ctx, j->settle[0]);
-    JS_FreeValue(ctx, j->settle[1]);
+
     free_job(io, j);
     io->active--;
     io->fs->count--;
+}
+
+#ifdef CZ_NODE
+static void release(JSContext *ctx, node_io_t *io, job_t *j)
+{
+    JS_FreeValue(ctx, j->settle[0]);
+    JS_FreeValue(ctx, j->settle[1]);
+    dispose(io, j);
 }
 
 JSValue node_fs_complete(JSContext *ctx, node_io_t *io)
@@ -560,13 +613,16 @@ JSValue node_fs_complete(JSContext *ctx, node_io_t *io)
     if (JS_IsException(value)) value = JS_GetException(ctx);
     JSValue v = JS_Call(ctx, j->settle[fail], JS_UNDEFINED, 1, &value);
     JS_FreeValue(ctx, value);
-    dispose(ctx, io, j);
+    release(ctx, io, j);
     if (JS_IsException(v)) return v;
     JS_FreeValue(ctx, v);
     return JS_TRUE;
 }
 
 void node_fs_shutdown(JSContext *ctx, node_io_t *io)
+#else
+void oxide_fs_shutdown(node_io_t *io)
+#endif
 {
     fs_t *fs = io->fs;
     if (!fs) return;
@@ -576,8 +632,13 @@ void node_fs_shutdown(JSContext *ctx, node_io_t *io)
         cz_sem_wait(&fs->exited, -1);
     } else close_handles(fs);
     job_t *j;
-    while ((j = take(&fs->pending, &fs->tail))) dispose(ctx, io, j);
-    while ((j = take(&fs->done, &fs->last))) dispose(ctx, io, j);
+    while ((j = take(&fs->pending, &fs->tail)) || (j = take(&fs->done, &fs->last))) {
+#ifdef CZ_NODE
+        release(ctx, io, j);
+#else
+        dispose(io, j);
+#endif
+    }
     for (unsigned i = 0; i < STREAMS; ++i) node_buffer(io, fs->packs[i].data, 0);
     node_buffer(io, fs, 0);
     io->fs = NULL;

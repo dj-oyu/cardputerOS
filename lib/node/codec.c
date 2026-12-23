@@ -1,4 +1,7 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
+#include "../oxide/io.h"
+#endif
 #include "io.h"
 #include "codec_config.h"
 #include "zlib/zlib.h"
@@ -14,12 +17,21 @@ typedef struct {
 
 static void *codec_alloc(void *rt, unsigned count, unsigned size)
 {
+    if (!size || count > SIZE_MAX / size) return NULL;
+#ifdef CZ_OXIDE_SHELL
+    return node_buffer(rt, NULL, (size_t)count * size);
+#else
     return js_malloc_rt(rt, (size_t)count * size);
+#endif
 }
 
 static void codec_free(void *rt, void *ptr)
 {
+#ifdef CZ_OXIDE_SHELL
+    node_buffer(rt, ptr, 0);
+#else
     js_free_rt(rt, ptr);
+#endif
 }
 
 #ifdef CZ_TYPESCRIPT
@@ -43,15 +55,72 @@ bool cz_ts_inflate(JSRuntime *rt, char *src, unsigned size, char *out, unsigned 
 }
 #endif
 
+static int codec_init(codec_t *c, void *rt, int bits, int level, bool encode)
+{
+    c->encode = encode;
+    c->z.zalloc = codec_alloc;
+    c->z.zfree = codec_free;
+    c->z.opaque = rt;
+    return encode ? deflateInit2(&c->z, level, Z_DEFLATED, bits, 8, Z_DEFAULT_STRATEGY)
+                    : inflateInit2(&c->z, bits);
+}
+
+static void codec_end(codec_t *c)
+{
+    if (c->z.state) {
+        if (c->encode) deflateEnd(&c->z);
+        else inflateEnd(&c->z);
+    }
+}
+
+static int codec_step(codec_t *c, const u8 *src, unsigned n, u8 *dst, unsigned m, bool finish)
+{
+    z_stream *z = &c->z;
+    z->next_in = (Bytef *)src;
+    z->avail_in = n;
+    z->next_out = dst;
+    z->avail_out = m;
+    int flush = finish ? Z_FINISH : Z_NO_FLUSH;
+    int rc = c->encode ? deflate(z, flush) : inflate(z, flush);
+    /* The VM can detach either buffer between steps. */
+    z->next_in = NULL;
+    z->next_out = NULL;
+    return rc;
+}
+
+#ifdef CZ_OXIDE_SHELL
+void oxide_codec_drop(codec_t *c)
+{
+    if (!c) return;
+    codec_end(c);
+    node_buffer(oxide_io(), c, 0);
+}
+
+codec_t *oxide_codec_new(int bits, int level, bool encode)
+{
+    codec_t *c = node_buffer(oxide_io(), NULL, sizeof(*c));
+    if (!c) return NULL;
+    *c = (codec_t){0};
+    if (codec_init(c, oxide_io(), bits, level, encode) == Z_OK) return c;
+    oxide_codec_drop(c);
+    return NULL;
+}
+
+/* Both counts fit in 15 bits for a 16 KiB chunk. */
+int oxide_codec_run(codec_t *c, const u8 *src, unsigned n, u8 *dst, unsigned m, bool finish)
+{
+    if (!c || n > 16384 || !m || m > 16384) return -1;
+    int rc = codec_step(c, src, n, dst, m, finish);
+    if (rc != Z_OK && rc != Z_BUF_ERROR && rc != Z_STREAM_END) return -1;
+    return (n - c->z.avail_in) | ((m - c->z.avail_out) << 15) | ((rc == Z_STREAM_END) << 30);
+}
+#else
 static void codec_close(JSRuntime *rt, JSValue value)
 {
     codec_t *c = JS_GetOpaque(value, JS_GetClassID(value));
     if (!c) return;
     JS_SetOpaque(value, NULL);
-    if (c->z.state) {
-        if (c->encode) deflateEnd(&c->z);
-        else inflateEnd(&c->z);
-    }
+    codec_end(c);
     js_free_rt(rt, c);
 }
 
@@ -70,12 +139,7 @@ static JSValue codec_open(JSContext *ctx, node_io_t *io, int bits, int level, bo
     codec_t *c = js_mallocz(ctx, sizeof(*c));
     if (!c) { JS_FreeValue(ctx, handle); return JS_EXCEPTION; }
     JS_SetOpaque(handle, c);
-    c->encode = encode;
-    c->z.zalloc = codec_alloc;
-    c->z.zfree = codec_free;
-    c->z.opaque = rt;
-    int rc = encode ? deflateInit2(&c->z, level, Z_DEFLATED, bits, 8, Z_DEFAULT_STRATEGY)
-                    : inflateInit2(&c->z, bits);
+    int rc = codec_init(c, rt, bits, level, encode);
     if (rc == Z_OK) return handle;
     JS_FreeValue(ctx, handle);
     return rc == Z_MEM_ERROR ? JS_ThrowOutOfMemory(ctx) : JS_ThrowRangeError(ctx, "Invalid zlib options");
@@ -105,15 +169,7 @@ JSValue node_codec(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args)
         (uintptr_t)dst < (uintptr_t)(src + n)))
         return JS_ThrowRangeError(ctx, "Invalid zlib buffers");
     z_stream *z = &c->z;
-    z->next_in = src;
-    z->avail_in = n;
-    z->next_out = dst;
-    z->avail_out = m;
-    int flush = JS_ToBool(ctx, args[4]) ? Z_FINISH : Z_NO_FLUSH;
-    int rc = c->encode ? deflate(z, flush) : inflate(z, flush);
-    /* The VM can detach either buffer between steps. */
-    z->next_in = NULL;
-    z->next_out = NULL;
+    int rc = codec_step(c, src, n, dst, m, JS_ToBool(ctx, args[4]));
     if (rc == Z_MEM_ERROR) return JS_ThrowOutOfMemory(ctx);
     if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR)
         return JS_ThrowTypeError(ctx, "%s", z->msg ? z->msg : "Invalid compressed data");
@@ -127,4 +183,5 @@ JSValue node_codec(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args)
     }
     return result;
 }
+#endif
 #endif

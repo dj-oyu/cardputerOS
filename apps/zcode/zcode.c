@@ -3,6 +3,7 @@
 #include <cz/ui.h>
 #include <cz/vfs.h>
 #include <cz/kernel.h>
+#include <cz/mem.h>
 #include <string.h>
 
 extern void cz_zcode_run(void);
@@ -14,7 +15,7 @@ CZ_APP(zcode, .title = "zcode", .glyph = 'Z', .color = CZ_RGB(25, 119, 182),
 
 void cz_zcode_panic(void) { cz_panic("zcode"); }
 
-#ifdef CZ_TYPESCRIPT
+#if defined(CZ_TYPESCRIPT) || defined(CZ_OXIDE_SHELL)
 extern void cz_zcode_check(void *request);
 extern void cz_ts_editor_close(void);
 static cz_sem_t wake;
@@ -29,12 +30,23 @@ static void check_worker(void *unused)
         void *request = pending;
         pending = NULL;
         working = true;
+#ifdef CZ_OXIDE_CZC
+        bool measured = cz_heap_window_begin();
+        u64 start = cz_time_us();
+#endif
         cz_zcode_check(request);
+#ifdef CZ_OXIDE_CZC
+        u64 elapsed = cz_time_us()-start;
+        size_t peak = measured ? cz_heap_window_end() : 0;
+        CZ_LOGI("zcode","Query us=%lu heap=%lu measured=%d",elapsed,peak,measured);
+#endif
         working = false;
         CZ_LOGI("zcode", "TypeScript check complete");
         if (cz_ui_foreground() == &__cz_app_zcode) cz_ui_request_redraw();
     }
+#ifdef CZ_TYPESCRIPT
     cz_ts_editor_close();
+#endif
     alive = closing = false;
 }
 
@@ -106,10 +118,10 @@ int cz_zcode_wait(u8 *shift)
             if (k.code == CZ_KEY_B) return -21;
             if (k.code == CZ_KEY_I) return -22;
         }
-#ifdef CZ_TYPESCRIPT
+#if defined(CZ_TYPESCRIPT) || defined(CZ_OXIDE_SHELL)
         if (k.code == CZ_KEY_F8) return *shift ? -36 : -35;
 #endif
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
         if (k.code == CZ_KEY_F5 && k.action == CZ_KEY_PRESSED) return -37;
 #endif
         if (k.mods & CZ_MOD_CTRL) {
@@ -131,7 +143,7 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_F: return -26;
             case CZ_KEY_G: return -27;
             case CZ_KEY_J: return -28;
-#ifdef CZ_TYPESCRIPT
+#if defined(CZ_TYPESCRIPT) || defined(CZ_OXIDE_SHELL)
             case CZ_KEY_E: return -29;
             case CZ_KEY_H: return -30;
             case CZ_KEY_D: return -31;

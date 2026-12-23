@@ -17,11 +17,16 @@ asm = out / "editor.s"
 atlas = []
 if "-DCZ_CZGITFS" in flags:
     atlas.extend(["--cfg", "czgitfs"])
-if "-DCZ_NODE" in flags:
+if "-DCZ_NODE" in flags or "-DCZ_OXIDE_SHELL" in flags:
     atlas.extend(["--cfg", "node"])
 if "-DCZ_SELFTEST_ESBUILD" in flags:
     atlas.extend(["--cfg", "esbuild"])
-if "-DCZ_TYPESCRIPT" in flags:
+if "-DCZ_OXIDE_CZC" in flags:
+    atlas.extend(["--cfg", "czc"])
+checker = "-DCZ_TYPESCRIPT" in flags or "-DCZ_OXIDE_SHELL" in flags
+if "-DCZ_OXIDE_CZC" in flags and checker:
+    atlas.extend(["--cfg", "inlays"])
+if checker:
     atlas.extend(["--cfg", "typescript"])
 if "-DCZ_IME_SKK" in flags:
     atlas.extend(["--cfg", "shared_ime"])

@@ -2,6 +2,9 @@
 #include "io.h"
 #include <string.h>
 
+typedef struct { u16 start, len; } span_t;
+extern size_t cz_http_head(const u8 *src, size_t n, span_t *out, size_t cap);
+
 /* Recognize a complete, non-empty plain chunk in a single socket read.
  * Return zero for extensions, boundaries and invalid input: the normal
  * parser remains responsible for those cases and for the final trailer. */
@@ -24,7 +27,7 @@ static size_t chunk(const u8 *src, size_t n, size_t *payload, size_t *length)
     return i + 4 + len;
 }
 
-JSValue node_http_scan(JSContext *ctx, JSValueConst bytes, JSValueConst offset, bool chunks)
+JSValue node_http_scan(JSContext *ctx, JSValueConst bytes, JSValueConst offset, bool chunks, bool head)
 {
     size_t n;
     uint32_t at;
@@ -34,6 +37,25 @@ JSValue node_http_scan(JSContext *ctx, JSValueConst bytes, JSValueConst offset, 
     if (at >= n) return JS_ThrowRangeError(ctx, "Invalid HTTP offset");
     n -= at;
     src += at;
+    if (head) {
+        span_t spans[66] = {0}; /* start line and up to 32 fields */
+        size_t count = cz_http_head(src, n, spans, 66);
+        if (count) {
+            JSValue lines = JS_NewArray(ctx);
+            if (JS_IsException(lines)) return lines;
+            for (size_t j = 0; j < count; j++) {
+                span_t s = spans[j];
+                JSValue value = j ? JS_NewStringLen(ctx, (const char *)src + s.start, s.len)
+                                  : JS_NewInt32(ctx, s.len);
+                if (JS_IsException(value) ||
+                    JS_DefinePropertyValueUint32(ctx, lines, j, value, JS_PROP_C_W_E) < 0) {
+                    JS_FreeValue(ctx, lines);
+                    return JS_EXCEPTION;
+                }
+            }
+            return lines;
+        }
+    }
     if (chunks && n <= 4096) {
         size_t pos = 0, total = 0, start, len, used, count = 0;
         while ((used = chunk(src + pos, n - pos, &start, &len))) {

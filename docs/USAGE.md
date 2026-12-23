@@ -1418,6 +1418,15 @@ editor. Esc stops the run and returns to editing. HOME stops the run and
 retains a dirty draft. Run again to start with fresh JS state. Preview code
 can write files and use the network just like a shell script.
 
+With the optional CZC build, save a .ts, .tsx or .jsx entry under `/sd/`
+and choose **Esc → Build / CZC**. This checks or creates a cache alongside
+the source (for example `Counter.tsx.czc`) without running the app. It shows
+elapsed time and byte sizes for the bundle, cache, index and type hints.
+Ctrl+H and Ctrl+D use the partial index for type and local definition
+lookups. The CZC label indicates an index hit. A changed draft, changed
+dependency or missing symbol falls back to the TypeScript service.
+F5 continues to preview the current draft in QuickJS.
+
 While a GUI is running in Preview, press **I** and confirm the destination
 to install the running code as `/sd/apps/Name/main.js`. The name comes from
 the source filename. Replacing an existing app requires confirmation.

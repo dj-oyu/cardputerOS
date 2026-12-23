@@ -1,12 +1,12 @@
 use memchr::memmem::{Finder, FinderRev};
 
-extern "C" {
+unsafe extern "C" {
     fn cz_yield();
 }
 
 // Safety: both input spans remain readable for the synchronous call. The
 // owning VM runs no JS while yielded. The caller checks 0 < m <= n.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn cz_node_search(
     data: *const u8, n: usize, key: *const u8, m: usize, forward: bool, wide: bool,
 ) -> usize {

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 import sys
@@ -9,7 +10,8 @@ import tarfile
 
 flags = sys.argv[sys.argv.index("--") + 1:]
 node = Path(sys.argv[sys.argv.index("--module") + 1]).name == "node"
-if ("-DCZ_NODE" if node else "-DCZ_TYPESCRIPT") not in flags:
+oxide = node and "-DCZ_OXIDE_SHELL" in flags
+if not oxide and ("-DCZ_NODE" if node else "-DCZ_TYPESCRIPT") not in flags:
     print("{}")
     sys.exit(0)
 
@@ -22,6 +24,133 @@ def write(name, data):
     if not path.exists() or path.read_bytes() != data:
         path.write_bytes(data)
     return str(path)
+
+
+def iterator_slots(data):
+    """Reuse private iteration state, never observable promises or results."""
+    def change(old, new):
+        nonlocal data
+        assert data.count(old) == 1, old
+        data = data.replace(old, new)
+
+    # Async functions, async generators and AsyncFromSync all perform
+    # PromiseResolve on their input. Only primitives without a promise
+    # hook can skip that allocation. Keep constructor/then lookups intact.
+    data, count = re.subn(
+        rb"js_promise_resolve\(ctx, ctx->promise_ctor,\n +1, vc\(&value\), 0\);",
+        b"node_await_input(ctx, value);", data)
+    assert count == 3
+    anchor = b"static bool js_async_function_resume(JSContext *ctx, JSAsyncFunctionData *s)\n{"
+    change(anchor, b"""static JSValue node_await_input(JSContext *ctx, JSValue value)
+{
+    if (!JS_IsObject(value) && !ctx->rt->promise_hook)
+        return js_dup(value);
+    return js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&value), 0);
+}
+
+static bool node_await_ready(JSContext *ctx, JSValueConst input)
+{
+    return !JS_IsObject(input) || JS_PromiseState(ctx, input) == JS_PROMISE_FULFILLED;
+}
+
+""" + anchor)
+    change(b"js_async_function_resolve_create(ctx, s, resolving_funcs)",
+           b"js_async_function_resolve_create(ctx, s, resolving_funcs, node_await_ready(ctx, promise))")
+    # On success an async function needs just its resolve callback.
+    start = data.index(b"static int js_async_function_resolve_create(")
+    end = data.index(b"static JSValue node_await_input", start)
+    func = data[start:end]
+    assert func.count(b"JSValue *resolving_funcs)") == func.count(b"for(i = 0; i < 2; i++) {") == 1
+    change(func, func.replace(b"JSValue *resolving_funcs)", b"JSValue *resolving_funcs, bool ready)")
+           .replace(b"for(i = 0; i < 2; i++) {", b"""resolving_funcs[1] = JS_UNDEFINED;
+    for(i = 0; i < (ready ? 1 : 2); i++) {"""))
+    # The existing job queue roots the generator and the value until
+    # resume. No pair of closures, and no generator -> callback cycle.
+    anchor = b"static int js_async_generator_await(JSContext *ctx,"
+    change(anchor, b"""static JSValue node_resume_generator(JSContext *ctx, int argc, JSValueConst *args)
+{
+    return js_async_generator_resolve_function(ctx, JS_UNDEFINED, 1, args + 1, 0, args);
+}
+
+""" + anchor)
+    anchor = b"    if (js_async_generator_resolve_function_create(ctx, JS_MKPTR(JS_TAG_OBJECT, s->generator),"
+    change(anchor, b"""    if (node_await_ready(ctx, promise)) {
+        JSValue args[2] = { JS_MKPTR(JS_TAG_OBJECT, s->generator),
+            JS_IsObject(promise) ? JS_PromiseResult(ctx, promise) : js_dup(promise) };
+        res = JS_EnqueueJob(ctx, node_resume_generator, 2, vc(args));
+        JS_FreeValue(ctx, args[1]);
+        JS_FreeValue(ctx, promise);
+        return res;
+    }
+""" + anchor)
+
+    # A fulfilled input has no reaction to park. Enqueue exactly one job
+    # with the current async frame. Rejections retain host tracking.
+    anchor = b"    rd_array[0] = NULL;\n    rd_array[1] = NULL;"
+    change(anchor, b"""    if (!JS_IsObject(promise) || s->promise_state == JS_PROMISE_FULFILLED) {
+        JSValueConst handler = resolve_reject[0];
+        JSValueConst args[] = { cap_resolving_funcs[0], cap_resolving_funcs[1],
+            JS_IsFunction(ctx, handler) ? handler : JS_UNDEFINED, JS_FALSE,
+            s ? s->promise_result : promise };
+        if (s)
+            s->is_handled = true;
+        return JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
+    }
+""" + anchor)
+
+    # Keep the first request in the generator. The queue alone cannot
+    # indicate availability: resolving a detached request can reenter JS.
+    change(b"} JSAsyncGeneratorData;", b"""    JSAsyncGeneratorRequest first;
+    bool first_busy, settling;
+} JSAsyncGeneratorData;""")
+    change(b"    req = js_mallocz(ctx, sizeof(*req));", b"""    if (!s->first_busy) {
+        s->first_busy = true;
+        req = &s->first;
+    } else {
+        req = js_mallocz(ctx, sizeof(*req));
+    }""")
+    change(b"        js_free_rt(rt, req);", b"""        if (req != &s->first)
+            js_free_rt(rt, req);""")
+    change(b"    js_free(ctx, next);", b"""    if (next == &s->first)
+        s->first_busy = false;
+    else
+        js_free(ctx, next);""")
+
+    # Promise resolution reads result.then, which can itself call next().
+    # Only the active drain may resume the frame, including after return().
+    change(b"    list_del(&next->link);\n    ret = JS_Call(ctx, next->resolving_funcs",
+           b"    list_del(&next->link);\n    s->settling = true;\n    ret = JS_Call(ctx, next->resolving_funcs")
+    change(b"    if (next == &s->first)", b"    s->settling = false;\n    if (next == &s->first)")
+    change(b"    if (s->state != JS_ASYNC_GENERATOR_STATE_EXECUTING) {",
+           b"    if (!s->settling && s->state != JS_ASYNC_GENERATOR_STATE_EXECUTING) {")
+    change(b"""            goto done;
+        case JS_ASYNC_GENERATOR_STATE_SUSPENDED_YIELD:""",
+           b"""            break;
+        case JS_ASYNC_GENERATOR_STATE_SUSPENDED_YIELD:""")
+    change(b"            js_async_generator_resolve(ctx, s, arg, true);\n        }",
+           b"            js_async_generator_resolve(ctx, s, arg, true);\n        }\n        js_async_generator_resume_next(ctx, s);")
+
+    # AsyncFromSync wraps each value in a fresh result after await. Its
+    # handler captures only the done bit, so share two per realm.
+    for pattern in (b"    JSValue promise_ctor;", b"    ctx->promise_ctor = JS_NULL;",
+                    b"    JS_MarkValue(rt, ctx->promise_ctor, mark_func);",
+                    b"    JS_FreeValue(ctx, ctx->promise_ctor);"):
+        fields = [pattern.replace(b"promise_ctor", b"iter_unwrap[2]")] if pattern.startswith(b"    JSValue") else [
+            pattern.replace(b"promise_ctor", b"iter_unwrap[" + i + b"]") for i in (b"0", b"1")]
+        change(pattern, b"\n".join([pattern, *fields]))
+    change(b"""    func_data[0] = js_bool(done);
+    return JS_NewCFunctionData(ctx, js_async_from_sync_iterator_unwrap,
+                               1, 0, 1, func_data);""", b"""    JSValue *slot = &ctx->iter_unwrap[done];
+    if (JS_IsNull(*slot)) {
+        func_data[0] = js_bool(done);
+        JSValue fn = JS_NewCFunctionData(ctx, js_async_from_sync_iterator_unwrap,
+                                         1, 0, 1, func_data);
+        if (JS_IsException(fn))
+            return fn;
+        *slot = fn;
+    }
+    return js_dup(*slot);""")
+    return data
 
 
 def async_frames(data):
@@ -217,7 +346,63 @@ static int js_write_quoted(JSContext *ctx, JSValueConst val1, StringBuffer *b)""
     return data
 
 
-sources = []
+if node:
+    # Compile the no_std search library directly for the target, without
+    # cargo build scripts or a host executable.
+    with archive("memchr.crate", "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98") as ar:
+        for entry in ar:
+            if entry.isfile() and entry.name.startswith("memchr-2.8.3/"):
+                (out / entry.name).parent.mkdir(parents=True, exist_ok=True)
+                write(entry.name, ar.extractfile(entry).read())
+    search = out / "libmemchr.rlib"
+    subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none",
+                    "--crate-name=memchr", "--crate-type=rlib", "-Cpanic=abort",
+                    "-Copt-level=3", "-Adeprecated", "-Adead-code",
+                    out / "memchr-2.8.3/src/lib.rs", "-o", search], check=True)
+    sources = []
+    for unit in (("frames",) if oxide else ("frames", "json_scan", "utf8")):
+        asm = out / f"{unit}.s"
+        crate = ["--crate-type=lib", f"--emit=asm={asm}"]
+        if unit == "utf8":
+            # Request final linkage too so LTO includes core::str::Utf8Chunks
+            # in this assembly unit. The kernel only consumes the assembly.
+            crate = ["--crate-type=staticlib", "-Clto=fat", "-Ccodegen-units=1",
+                     "--extern", f"memchr={search}",
+                     f"--emit=asm={asm},link={out / 'utf8.a'}"]
+        subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none",
+                        "--out-dir", out, *crate, "-Cpanic=abort", "-Copt-level=s", "-Dwarnings",
+                        f"lib/node/{unit}.rs"], check=True)
+        # GCC depfiles omit assembler .include inputs. Change the wrapper
+        # whenever rustc changed the assembly, even on incremental builds.
+        digest = hashlib.sha256(asm.read_bytes()).hexdigest()
+        sources.append(write(f"{unit}_rust.S", f'/* {digest} */\n.include "{asm}"\n'.encode()))
+    # The streaming codec needs neither gzFile nor a host filesystem.
+    units = {"adler32.c", "crc32.c", "deflate.c", "trees.c", "zutil.c",
+             "inflate.c", "inftrees.c", "inffast.c"}
+    (out / "zlib").mkdir(exist_ok=True)
+    with archive("zlib.tar.gz", "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584") as ar:
+        for item in ar:
+            p = Path(item.name)
+            if str(p.parent) != "zlib-1.4":
+                continue
+            if p.name in units or p.suffix == ".h" or p.name == "LICENSE":
+                write("zlib/" + p.name, ar.extractfile(item).read())
+            if p.name in units:
+                wrapper = '#include "codec_config.h"\n#include "zlib/' + p.name + '"\n'
+                sources.append(write("node_z_" + p.name, wrapper.encode()))
+    write("codec_config.h", b"""#include <string.h>
+#define Z_SOLO
+#define Z_U4 unsigned
+#define Z_U8 unsigned long
+#define HAVE_MEMCPY
+""")
+
+    if oxide:
+        # Oxide links the same no_std search through cargo rustc, without QuickJS.
+        print(json.dumps({"sources": sources, "include": [str(out)]}))
+        sys.exit(0)
+else:
+    sources = []
 with archive("q.crate", "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423") as ar:
     for item in ar:
         p = Path(item.name)
@@ -259,7 +444,7 @@ with archive("q.crate", "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9
             data = data.replace(b"defined(__linux__)", b"0")
         if p.name == "quickjs.c":
             if "-DCZ_NODE" in flags:
-                data = async_frames(data)
+                data = iterator_slots(async_frames(data))
             # Mark intentional switch fallthroughs in the pinned source for GCC.
             for line in (b"c = (uint32_t)p[i+2];", b"b = (uint32_t)p[i+1];",
                          b"// fallthru\n    }\n    default:\n        return false;",
@@ -425,55 +610,5 @@ size_t cz_node_write_text(JSValueConst input, uint8_t *dst, size_t capacity,
 }
 """
         write(p.name, data)
-
-if node:
-    # Compile the no_std search library directly for the target, without
-    # cargo build scripts or a host executable.
-    with archive("memchr.crate", "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98") as ar:
-        for entry in ar:
-            if entry.isfile() and entry.name.startswith("memchr-2.8.3/"):
-                (out / entry.name).parent.mkdir(parents=True, exist_ok=True)
-                write(entry.name, ar.extractfile(entry).read())
-    search = out / "libmemchr.rlib"
-    subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none",
-                    "--crate-name=memchr", "--crate-type=rlib", "-Cpanic=abort",
-                    "-Copt-level=3", "-Adeprecated", "-Adead-code",
-                    out / "memchr-2.8.3/src/lib.rs", "-o", search], check=True)
-    for unit in ("frames", "json_scan", "utf8"):
-        asm = out / f"{unit}.s"
-        crate = ["--crate-type=lib", f"--emit=asm={asm}"]
-        if unit == "utf8":
-            # Request final linkage too so LTO includes core::str::Utf8Chunks
-            # in this assembly unit. The kernel only consumes the assembly.
-            crate = ["--crate-type=staticlib", "-Clto=fat", "-Ccodegen-units=1",
-                     "--extern", f"memchr={search}",
-                     f"--emit=asm={asm},link={out / 'utf8.a'}"]
-        subprocess.run(["rustc", "--edition=2021", "--target=aarch64-unknown-none",
-                        "--out-dir", out, *crate, "-Cpanic=abort", "-Copt-level=s", "-Dwarnings",
-                        f"lib/node/{unit}.rs"], check=True)
-        # GCC depfiles omit assembler .include inputs. Change the wrapper
-        # whenever rustc changed the assembly, even on incremental builds.
-        digest = hashlib.sha256(asm.read_bytes()).hexdigest()
-        sources.append(write(f"{unit}_rust.S", f'/* {digest} */\n.include "{asm}"\n'.encode()))
-    # The streaming codec needs neither gzFile nor a host filesystem.
-    units = {"adler32.c", "crc32.c", "deflate.c", "trees.c", "zutil.c",
-             "inflate.c", "inftrees.c", "inffast.c"}
-    (out / "zlib").mkdir(exist_ok=True)
-    with archive("zlib.tar.gz", "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584") as ar:
-        for item in ar:
-            p = Path(item.name)
-            if str(p.parent) != "zlib-1.4":
-                continue
-            if p.name in units or p.suffix == ".h" or p.name == "LICENSE":
-                write("zlib/" + p.name, ar.extractfile(item).read())
-            if p.name in units:
-                wrapper = '#include "codec_config.h"\n#include "zlib/' + p.name + '"\n'
-                sources.append(write("node_z_" + p.name, wrapper.encode()))
-    write("codec_config.h", b"""#include <string.h>
-#define Z_SOLO
-#define Z_U4 unsigned
-#define Z_U8 unsigned long
-#define HAVE_MEMCPY
-""")
 
 print(json.dumps({"sources": sources, "include": [str(out)]}))

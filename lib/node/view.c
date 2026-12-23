@@ -1,4 +1,4 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include <cz/ui.h>
 #include <cz/jsapp.h>
 #include <cz/shapo.h>
@@ -7,6 +7,11 @@
 #include <cz/vfs.h>
 #include <string.h>
 #include "view.h"
+#ifdef CZ_OXIDE_CZC
+#include <cz/czc.h>
+#include <cz/kernel.h>
+#include <stdio.h>
+#endif
 #ifdef CZ_SELFTEST_ESBUILD
 #include <cz/esbuild.h>
 #endif
@@ -34,6 +39,13 @@ struct node_view {
     const char *source;
     size_t length;
     bool compile;
+#ifdef CZ_OXIDE_CZC
+    bool build;
+    cz_czc_info_t info;
+    u64 elapsed;
+    size_t peak;
+    bool measured;
+#endif
     char *emitted;
     tree_t trees[2];
     int front, focus, action, status;
@@ -55,17 +67,13 @@ static void focus(node_view_t *v, int step)
 
 /* The producer yields only on core 0. Publish the entire tree at once,
  * keeping JS values and event handlers exclusively in the owning VM. */
-JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+bool oxide_widget(node_view_t *v, int count, const int *a, const char *text, bool enabled)
 {
-    node_view_t *v = node_view_owner(ctx);
-    int32_t a[7];
-    if (!v || (argc != 1 && argc != 9)) return JS_ThrowTypeError(ctx, "Bad widget");
-    for (int i = 0; i < (argc == 1 ? 1 : 7); i++)
-        if (JS_ToInt32(ctx, &a[i], argv[i])) return JS_EXCEPTION;
+    if (!v || (count != 1 && count != 9)) return false;
     int i = a[0];
     tree_t *t = &v->trees[1-v->front];
-    if (argc == 1) {
-        if (i < 0 || i > MAX_NODES) return JS_ThrowRangeError(ctx, "Widget limit");
+    if (count == 1) {
+        if (i < 0 || i > MAX_NODES) return false;
         t->count = i;
         v->front ^= 1;
         v->revision++;
@@ -75,10 +83,10 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
             focus(v, 1);
         }
         cz_ui_request_redraw();
-        return JS_UNDEFINED;
+        return true;
     }
     if (i < 0 || i >= MAX_NODES || a[1] < -1 || a[1] >= i || a[2] < 0 || a[2] > 3)
-        return JS_ThrowRangeError(ctx, "Invalid tree or more than 96 widgets");
+        return false;
     widget_t *w = &t->nodes[i];
     w->parent = a[1];
     w->kind = a[2];
@@ -87,13 +95,26 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     w->size = a[5];
     u32 rgb = a[6];
     w->color = CZ_RGB(rgb >> 16, rgb >> 8, rgb & 255);
-    w->enabled = w->kind == 3 && JS_ToBool(ctx, argv[8]);
-    const char *text = JS_ToCString(ctx, argv[7]);
-    if (!text) return JS_EXCEPTION;
+    w->enabled = w->kind == 3 && enabled;
     strlcpy(w->label, text, sizeof(w->label));
-    JS_FreeCString(ctx, text);
-    return JS_UNDEFINED;
+    return true;
 }
+
+#ifdef CZ_NODE
+JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+{
+    node_view_t *v = node_view_owner(ctx);
+    int32_t a[7];
+    if (!v || (argc != 1 && argc != 9)) return JS_ThrowTypeError(ctx, "Bad widget");
+    for (int i = 0; i < (argc == 1 ? 1 : 7); i++)
+        if (JS_ToInt32(ctx, &a[i], argv[i])) return JS_EXCEPTION;
+    const char *text = argc == 9 ? JS_ToCString(ctx, argv[7]) : NULL;
+    if (argc == 9 && !text) return JS_EXCEPTION;
+    bool ok = oxide_widget(v, argc, a, text, argc == 9 && JS_ToBool(ctx, argv[8]));
+    if (text) JS_FreeCString(ctx, text);
+    return ok ? JS_UNDEFINED : JS_ThrowRangeError(ctx, "Invalid tree or more than 96 widgets");
+}
+#endif
 
 int node_view_action(node_view_t *v)
 {
@@ -179,9 +200,27 @@ static void dimensions(cz_tty_t *t, int *cols, int *rows) { *cols = 42; *rows = 
 
 static int evaluate(node_view_t *v)
 {
+#ifdef CZ_OXIDE_CZC
+    if (v->build) {
+        v->measured = cz_heap_window_begin();
+        u64 start = cz_time_us();
+        int rc = cz_czc_build(&v->tty,v->path,v->source,v->length,
+                              v->log,sizeof(v->log),&v->info);
+        v->elapsed = cz_time_us()-start;
+        if (v->measured) v->peak = cz_heap_window_end();
+        if (cz_proc_stopping()) return 130;
+        CZ_LOGI("zcode","CZC %s us=%lu bytes=%u index=%u heap=%lu measured=%d",rc ? "failed" :
+                (v->info.cached ? "hit" : "built"),v->elapsed,v->info.bytes,v->info.index,v->peak,v->measured);
+        return rc;
+    }
+#endif
     char *js = NULL;
 #ifdef CZ_SELFTEST_ESBUILD
+#ifdef CZ_OXIDE_SHELL
+    if (v->source && !strncmp(v->path,"/sd/",4)) {
+#else
     if (v->compile && !strncmp(v->path,"/sd/",4)) {
+#endif
         int rc = cz_esbuild_preview(&v->tty,v->path,v->source,v->length,
                                      v->log,sizeof(v->log),&js);
         if (rc) return cz_proc_stopping() ? 130 : rc;
@@ -226,6 +265,36 @@ static void draw(node_view_t *v, u16 *pixels)
     cz_gfx_set_target(&surface);
     cz_gfx_clear(PAPER);
     cz_shapo_t *s = cz_shapo_wrap(pixels,w,h);
+#ifdef CZ_OXIDE_CZC
+    if (v->build) {
+        const char *title = !v->done ? "Checking / building..." : v->status ? "Build failed" :
+                            v->info.cached ? "Cache hit" : "Cache saved";
+        cz_gfx_text(10,8,title,&cz_font_8x16,v->status ? CZ_RED : MINT,PAPER);
+        if (v->done) {
+            char line[64];
+            snprintf(line,sizeof(line),"%lu.%lu ms",v->elapsed/1000,(v->elapsed/100)%10);
+            cz_gfx_text(196,12,line,&cz_font_6x8,CZ_WHITE,PAPER);
+            if (!v->status) {
+                snprintf(line,sizeof(line),"JS  %u B     CZC  %u B",v->info.js,v->info.bytes);
+                cz_gfx_text(10,41,line,&cz_font_6x8,CZ_WHITE,PAPER);
+                snprintf(line,sizeof(line),"Index  %u B     Hints  %u B",v->info.index,v->info.hints);
+                cz_gfx_text(10,58,line,&cz_font_6x8,CZ_WHITE,PAPER);
+                if (v->measured) {
+                    snprintf(line,sizeof(line),"Peak heap +%lu B",v->peak);
+                    cz_gfx_text(10,74,line,&cz_font_6x8,MINT,PAPER);
+                }
+                cz_gfx_text(10,101,v->info.index ? "Ctrl+H  Type     Ctrl+D  Definition" :
+                            "No index  /  Use TS service",&cz_font_6x8,MINT,PAPER);
+            }
+        }
+        if (v->done && v->status) {
+            cz_rect_t rect = {10,34,w-10,h-4};
+            cz_gfx_text_box(&rect,v->log,&cz_font_8x16,CZ_WHITE,PAPER,CZ_ALIGN_LEFT,17,true);
+        } else {
+            cz_gfx_text_fit(10,v->done ? 88 : 80,v->path,w-20,&cz_font_6x8,MUTED,PAPER);
+        }
+    } else
+#endif
     if (v->revision && !v->done && s) render(v,s,w);
     else {
         const char *title = v->done ? (v->status ? "Execution failed" : "Finished") : "Running";
@@ -238,10 +307,14 @@ static void draw(node_view_t *v, u16 *pixels)
     cz_gfx_restore(&state);
     if (v->source) {
         cz_gfx_fill_rect(x-2,y-16,w+4,h+18,CZ_RGB(43,66,86));
-        cz_gfx_text(x+5,y-12,"PREVIEW",&cz_font_6x8,MINT,CZ_RGB(43,66,86));
+        const char *caption = "PREVIEW";
+#ifdef CZ_OXIDE_CZC
+        if (v->build) caption = "BUILD  /  CZC   tsgo + esbuild";
+#endif
+        cz_gfx_text(x+5,y-12,caption,&cz_font_6x8,MINT,CZ_RGB(43,66,86));
         if (v->revision && !v->done)
             cz_gfx_text(x+104,y-12,"I  Install",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
-        cz_gfx_text(x+w-64,y-12,"Esc  Stop",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
+        cz_gfx_text(x+w-64,y-12,v->done ? "Esc  Back" : "Esc  Stop",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
     }
     cz_gfx_blit(x,y,w,h,pixels);
     cz_gfx_present();
@@ -259,6 +332,9 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     v->source = source;
     v->length = len;
     v->compile = compile;
+#ifdef CZ_OXIDE_CZC
+    v->build = compile == 2;
+#endif
     v->action = v->focus = -1;
     v->tty = (cz_tty_t){.priv=v,.read=no_input,.write=output,.get_size=dimensions};
     cz_proc_spec_t spec = {.name="jsapp",.main=execute,.arg=v,.stack_size=(compile ? 2u : 1u)<<20,
