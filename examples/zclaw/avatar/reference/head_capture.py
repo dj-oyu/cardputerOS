@@ -50,6 +50,8 @@ if __name__ == "__main__":
         shutil.copy2(src/"README.md",d)
         (d/"demo.py").write_text((src/"demo.py").read_text().replace("18117","18132"))
         app = (src/"Companion.js").read_text()
+        if index==2:
+            app=app.replace("const scenes=", "B1.draw=B1.drawRange; B1.blink=null; delete B1.restMouth;\nconst scenes=")
         assert "const t=(time-origin)*.001;" in app
         app = app.replace("function animate(ctx,time){","let sample=0;\nfunction animate(ctx,time){")
         app = app.replace("const t=(time-origin)*.001;", """const n=sample%180;

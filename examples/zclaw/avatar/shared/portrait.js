@@ -41,8 +41,9 @@ export function createPortrait({motion,contour,layers}){
     if(faceId<0||slots.length>24)throw RangeError("Portrait needs skin and at most 24 bones");
     const {key,pose}=createRig(slots.length);
     const state={yaw:0,pitch:0,roll:0,swing:0};
+    let sample=motion;
     function keys(k,t){
-        motion(state,t);
+        sample(state,t);
         const sy=sin(state.yaw),cy=cos(state.yaw),sn=sin(state.pitch),cn=cos(state.pitch);
         key(k,0,-1,state.x,state.y,state.roll);
         for(let id=1;id<slots.length;id++){
@@ -64,9 +65,10 @@ export function createPortrait({motion,contour,layers}){
             key(k,id,p.parent,x,y,a);
         }
     }
-    function draw(t,m,blink){
+    function draw(t,m,blink,sequence=motion){
+        sample=sequence;
         const rig=pose(t,keys);
-        motion(state,t);
+        sample(state,t);
         const {yaw,pitch}=state;
         face.turn(yaw,pitch);
         skin.turn(yaw,pitch);
@@ -81,10 +83,23 @@ export function createPortrait({motion,contour,layers}){
             }else if(p.kind==="skin"){
                 skin.draw(asset,x,y,w,h,a,0,p.ay,p.z);
             }else if(p.eye){
-                if(blink>p.close)face.lid(x,y,a,p.x,p.lid);
-                else p.eye.draw(asset,x,y,s*w,h*(1-blink),a,p.x,yaw,pitch,1-blink);
+                const aperture=p.openness?p.openness(state,s):1;
+                if(aperture>0){
+                    const open=(1-blink)*aperture;
+                    if(blink>p.close)face.lid(x,y,a,p.x,p.lid);
+                    else p.eye.draw(p.look?p.look(state,s):asset,x,y,s*w,h*open,a,p.x,yaw,pitch,open);
+                }
+                if(p.detail){
+                    const d=face.z(p.x),u=p.x*(cos(yaw)-1)+d*sin(yaw);
+                    const v=(p.x*sin(yaw)-d*cos(yaw))*sin(pitch);
+                    faceFrame(x+u*cos(a)-v*sin(a),y+u*sin(a)+v*cos(a),a);
+                    p.detail(state,s,blink);
+                }
             }else if(p.kind==="mouth"){
-                face.draw(asset,x,y,w+min(p.widen,m),h+p.open*m,a,p.x,p.ay);
+                if(m===0&&p.rest){
+                    faceFrame(x,y,a);
+                    p.rest(state);
+                }else face.draw(asset,x,y,w+min(p.widen,m),h+p.open*m,a,p.x,p.ay);
             }else if(p.surface){
                 p.surface.turn(yaw,pitch);
                 p.surface.draw(asset,x,y,s*w,h,a,0,p.ay);

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import pilot from "./characters/B1.js";
 import fox from "./characters/A2.js";
 import {createPortrait} from "./shared/portrait.js";
+import {keys,createExpressionControl} from "./shared/expression.js";
 import {art,bindRig,beginPose} from "./shared/motion.js";
 const {sin,cos}=Math;
 bindRig(pilot,fileURLToPath(new URL("./layers/",import.meta.url)));
@@ -43,7 +44,7 @@ c.drawSpriteMesh=(buf,xy,cols,rows,mirror)=>{
     const name=names.get(buf)+(mirror?"-left":"");
     if(grids.has(name))assert.equal(grids.get(name),xy);
     grids.set(name,xy);
-    assert.equal(rows,name==="fox"?4:name.startsWith("eye")||name==="skin"?6:1);
+    assert.equal(rows,name==="fox"?4:/^(eye|inward|outward|half|skin)/.test(name)?6:1);
     const g=new Int16Array(xy).slice(),stride=2*(cols+1);
     for(let r=0;r<rows;r++)for(let i=0;i<cols;i++){
         for(let k=0;k<2;k++){
@@ -57,7 +58,7 @@ c.poseRig=poseRig;
 c.strokeQuad=(...args)=>curves.push(args);
 function run(t,m,blink){
     beginPose(c,t);
-    pilot.draw(t,m,blink);
+    pilot.drawRange(t,m,blink);
 }
 let peak=0;
 for(let i=0;i<1800;i++){
@@ -113,6 +114,57 @@ for(let i=0;i<1800;i++){
 }
 console.log("B1 maximum projected anchor error (px)",peak);
 assert.ok(peak<.05); // Q4 vertex rounding: sqrt(2)/32 px
+
+// Idle gaze changes the iris only. The two mirrored eyes move together.
+const looks=new Set();
+for(let i=0;i<60*46;i++){
+    const t=i/60,b=pilot.blink(t);
+    assert.ok(b>=0&&b<=1);
+    calls.length=curves.length=0;
+    beginPose(c,t);
+    pilot.draw(t,pilot.restMouth,b);
+    assert.ok(!calls.some(p=>p[0]==="smile"));
+    const eyes=calls.filter(p=>/^(eye|inward|outward|half)/.test(p[0]));
+    assert.equal(eyes.length,b>.87?0:2);
+    if(eyes.length)looks.add(eyes.map(p=>p[0]).join("/"));
+    assert.ok(Math.abs(Math.atan2(bones[10],bones[9]))<.11);
+}
+assert.deepEqual([...looks],["eye-left/eye","outward-left/inward","inward-left/outward"]);
+console.log("B1 idle gaze and blink passed");
+
+const ctl=createExpressionControl();
+const lips=[];
+c.fillRect=(x,y,w,h,color)=>{if(color===0x722f46||color===0xff8889)lips.push([x,y,w,color])};
+for(const args of [{key:"unknown"},{key:"wink",seconds:0},{key:"laugh",extra:true},null])
+    assert.throws(()=>ctl.call(pilot,args,0));
+assert.throws(()=>ctl.call(fox,{key:"wink"},0));
+for(const key of keys){
+    ctl.call(pilot,{key,seconds:1},10);
+    assert.equal(ctl.update(pilot,1009),key);
+    for(const b of [0,.6,1]){
+        calls.length=curves.length=0;
+        beginPose(c,3);
+        lips.length=0;
+        pilot.draw(3,0,b);
+        if(key==="puzzled"||key==="shock"){
+            const rim=lips.filter(row=>row[3]===0x722f46);
+            assert.equal(rim.length,10);
+            assert.ok(rim.every(row=>row[2]>=3));
+            assert.equal(rim[7][2]>rim[2][2],key==="puzzled");
+            for(const [x,y,w,color] of lips)if(color===0xff8889){
+                const row=rim.find(r=>r[1]===y);
+                assert.ok(row[0]<x&&row[0]+row[2]>x+w);
+            }
+        }
+        const eyes=calls.filter(p=>/^(eye|inward|outward|half)/.test(p[0]));
+        assert.equal(eyes.length,b===1||key==="laugh"?0:key==="wink"?1:2,key);
+        assert.ok(curves.every(row=>row.every(Number.isFinite)));
+        pilot.draw(3,4,b);
+        assert.ok(calls.some(p=>p[0]==="smile"),key);
+    }
+    assert.equal(ctl.update(pilot,1010),"calm");
+}
+console.log("B1 expression keys, blinks, speech and reset passed");
 
 // A differently proportioned muzzle, independent ears and VG expressions.
 bindRig(fox,fileURLToPath(new URL("./layers/",import.meta.url)));

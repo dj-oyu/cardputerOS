@@ -129,6 +129,11 @@ function faceY(x,y){return fy+fs*fw*x+fc*fh*y}
 function faceSprite(key,x,y,w,h,ax=.5,ay=.5){
     sprite(key,faceX(x,y),faceY(x,y),fw*w,fh*h,fa,ax,ay);
 }
+export function faceStroke(x,y,u,v,ex,ey,width,color){
+    c.strokeQuad(offset+scale*faceX(x,y),scale*faceY(x,y),
+        offset+scale*faceX(u,v),scale*faceY(u,v),
+        offset+scale*faceX(ex,ey),scale*faceY(ex,ey),width*scale,color);
+}
 // Split a two-tone trim at t with de Casteljau, in the current bone frame.
 export function faceTrim(x,y,u,v,ex,ey,t,outer,inner,ink,first,last){
     const ax=offset+scale*faceX(x,y),ay=scale*faceY(x,y);
@@ -200,7 +205,7 @@ export function portrait(scene,ctx,t,m){
         }
         ctx.drawImage(cache,0,0,0,0,ctx.width,ctx.height);
     }
-    const blink=min(1,max(0,1.36-abs(t%3.17-1.32)/.125));
+    const blink=scene.blink?scene.blink(t):min(1,max(0,1.36-abs(t%3.17-1.32)/.125));
     scene.draw(t,m,blink);
 }
 export {scale,offset,headX,headY,roll,yaw,nod,setHead,sprite,joint,ellipse,faceFrame,faceX,faceY,faceSprite,faceOval,arcEye,mouth,createRig};

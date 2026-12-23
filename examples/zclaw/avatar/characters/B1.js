@@ -1,5 +1,5 @@
 import {c,rect,dot,line,pill,oval,text,white,orange,poly,smile,badge} from "../shared/draw.js";
-import {faceOval,faceTrim} from "../shared/motion.js";
+import {faceOval,faceTrim,faceStroke,faceSprite,faceX,faceY,scale,offset} from "../shared/motion.js";
 import {createPortrait} from "../shared/portrait.js";
 import {skyline,resetSky} from "../shared/city.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
@@ -155,22 +155,143 @@ function earcup(side,yaw,nod){
     }
     faceOval(side*11*length,-9,1.8,3,0xffce77);
 }
+// Facial strokes are local to each projected eye or to the mouth bone.
+let expression="calm";
+function openness(p,s){
+    switch(p.expression){
+    case "laugh":return 0;
+    case "wink":return s>0?0:1;
+    case "smug":return .74;
+    case "focus":return .85;
+    case "shock":return 1.13;
+    default:return 1;
+    }
+}
+function eyeDetail(p,s,blink){
+    const key=p.expression,ink=0x151538;
+    if(key==="calm")return;
+    // Inner end, control point and outer end of the eyebrow.
+    let i=-14,c=-19,o=-14;
+    switch(key){
+    case "think":i=s>0?-10:-15;c=-12;o=-16;break;
+    case "puzzled":i=-14;c=-8;o=-9;break;
+    case "smug":i=-8;c=s>0?-16:-10;o=-15;break;
+    case "focus":i=-6;c=-11;o=-16;break;
+    case "shock":i=-14;c=-23;o=-15;break;
+    case "worry":i=-17;c=-10;o=-11;break;
+    case "deadpan":i=c=o=-11;break;
+    case "curious":if(s>0){i=-16;c=-22;o=-15}break;
+    }
+    faceStroke(-9*s,i,0,c,7*s,o,1.8,ink);
+    if(key==="laugh"||key==="wink"&&s>0){
+        faceStroke(-9*s,3,0,-6,10*s,2,3.5,ink);
+        faceStroke(8*s,1,11*s,2,13*s,-1,2.4,ink);
+    }
+    if((key==="puzzled"||key==="deadpan")&&blink<=.87){
+        const y=-1.6*(1-blink),tilt=key==="puzzled"?2:0;
+        faceStroke(-9*s,y,0,y+tilt,11*s,y-.7,2.8,ink);
+        faceStroke(9*s,y,12*s,y-1,13*s,y-3,1.8,ink);
+    }
+    if(key==="laugh"||key==="wink"||key==="happy"){
+        for(let j=0;j<3;j++){
+            const x=s*(1+3*j);
+            faceStroke(x,10,x-1,11.5,x-2,13,1.2,0xff8184);
+        }
+    }
+}
+// Half widths in whole pixels. Snap both colours to the same centre.
+const puzzledRim=[1,3,3,4,4,5,5,5,4,3],puzzledFill=[0,0,0,1,2,3,4,4,3,0];
+const shockRim=[1,2,3,3,3,3,3,3,2,1],shockFill=[0,0,0,1,2,2,2,2,1,0];
+function pixelMouth(rim,fill){
+    const x=R(offset+scale*faceX(0,3)),h=R(10*scale);
+    const top=R(scale*faceY(0,3)-h/2);
+    for(let j=0;j<h;j++){
+        const i=Math.floor((j+.5)*10/h),r=max(1,R(rim[i]*scale));
+        c.fillRect(x-r,top+j,2*r+1,1,0x722f46);
+        if(fill[i]){
+            const inside=min(r-1,R(fill[i]*scale));
+            c.fillRect(x-inside,top+j,2*inside+1,1,0xff8889);
+        }
+    }
+}
+function restMouth(p){
+    const ink=0x722f46;
+    switch(p.expression){
+    case "think":faceStroke(-3,3,0,-1,3,1,1.8,ink);break;
+    case "focus":faceStroke(-4,3,0,1,4,3,1.8,ink);break;
+    case "deadpan":faceStroke(-4,2,0,2,4,2,1.7,ink);break;
+    case "worry":
+        faceStroke(-6,3,-4,-1,-2,3,1.6,ink);
+        faceStroke(-2,3,0,-1,2,3,1.6,ink);
+        faceStroke(2,3,4,-1,6,3,1.6,ink);break;
+    case "smug":
+        faceStroke(-6,3,2,9,8,-1,4,ink);
+        faceStroke(-5,3,2,8,7,0,2,white);
+        faceStroke(-6,2,2,4,8,-2,1.5,ink);break;
+    case "puzzled":pixelMouth(puzzledRim,puzzledFill);break;
+    case "shock":pixelMouth(shockRim,shockFill);break;
+    case "curious":case "happy":case "laugh":case "wink":{
+        const wide=p.expression==="laugh",small=p.expression==="curious";
+        // The smile texture is centred on the projected mouth.
+        faceSprite("smile",0,3,wide?21:small?12:16,wide?13:small?7:10);break;
+    }
+    default:faceStroke(-5,1,0,5,5,1,1.7,ink);
+    }
+}
+// A full sweep for projection tests and the 3D overlay only.
+function range(p,t){
+    p.expression="calm";
+    p.demo=true;
+    p.gaze=0;
+    p.yaw=.445*sin(t*1.48);
+    p.pitch=.165*cos(t*2.13);
+    p.roll=.22*sin(1.48*t-.3);
+    p.breath=1.6*sin(t*2.55);
+    p.x=218+3*sin(t*1.48);
+    p.y=73+p.breath;
+    p.swing=.065*sin(t*1.48-.8);
+}
+// Ease in, dwell, then settle. The eye leads the head on each glance.
+function beat(t,start,rise,hold,fall){
+    t-=start;
+    if(t<=0||t>=rise+hold+fall)return 0;
+    const u=t<rise?t/rise:min(1,(rise+hold+fall-t)/fall);
+    return u*u*(3-2*u);
+}
+function blink(t){
+    const u=t%17.9;
+    return beat(u,1.65,.075,.04,.135)+beat(u,5.1,.085,.055,.17)
+        +beat(u,8.84,.07,.035,.12)+beat(u,9.17,.075,.035,.14)
+        +beat(u,14.32,.08,.055,.16);
+}
+function idle(p,t){
+    p.expression=expression;
+    p.demo=false;
+    const u=t%22.6;
+    const read=beat(u,2.52,.62,1.28,.96),listen=beat(u,7.15,1.04,.52,1.12);
+    const glance=beat(u,11.28,.52,.53,.85),nod=beat(u,16.05,.32,.04,.61);
+    const lean=beat(u,18.6,.95,.38,1.2);
+    const breath=1.51*t+.21*sin(.67*t);
+    p.gaze=u>=2.34&&u<4.43?-1:u>=11.12&&u<12.34?1:0;
+    if(expression==="think")p.gaze=-1;
+    else if(expression!=="calm")p.gaze=0;
+    p.breath=-.94*sin(breath)-.13*sin(2*breath);
+    p.x=218+.46*sin(.82*t)-1.2*read+.66*glance;
+    p.y=73+p.breath+.68*nod;
+    p.yaw=.015*sin(.93*t)-.155*read+.099*glance-.044*lean;
+    p.pitch=.016*sin(breath-.52)+.043*read-.034*listen-.085*nod;
+    p.roll=.012*sin(.71*t)-.048*read+.092*listen+.022*glance-.064*lean;
+    p.swing=.009*sin(breath-.8)+.028*(beat(u,2.68,.62,1.28,.96)-read)
+        -.023*beat(u,16.26,.31,.03,.55);
+}
 // Head origin between the ears. Positive Z points towards the camera.
 const portrait=createPortrait({
-    motion(p,t){
-        p.yaw=.445*sin(t*1.48);
-        p.pitch=.165*cos(t*2.13);
-        p.roll=.22*sin(1.48*t-.3);
-        p.breath=1.6*sin(t*2.55);
-        p.x=218+3*sin(t*1.48);
-        p.y=73+p.breath;
-        p.swing=.065*sin(t*1.48-.8);
-    },
+    motion:idle,
     contour:{radius:60,depth:36,cols:16,profile:[1,1,1,1,.97,.72,.12]},
     layers:[
         {asset:"back",y:-9,z:-15,w:149,h:132,swing:.42},
         {asset:"jacket",parent:"world",x:219,y:109,w:148,h:115,ay:.07,
-            lift:p=>p.breath*.45,rotate:(_,t)=>.01*sin(t*2),
+            lift:p=>p.breath*.45,rotate:(p,t)=>p.demo ? .01*sin(t*2) : .004*sin(t*1.51),
             neck:{x:1.4,y:13,outer:21,inner:16,ink:0x080e31,fill:0xfba398}},
         {pair:true,paint:headband},
         {name:"ear",pair:true,x:46,paint:earcup,rotate:(p,t,s)=>{
@@ -179,8 +300,11 @@ const portrait=createPortrait({
         }},
         {kind:"skin",asset:"skin",y:-3,z:32,w:97,h:108},
         {kind:"eye",asset:"eye",parent:"face",pair:true,x:24,y:8,w:32,h:26.88,
-            radius:14,rise:4,close:.87,lid:10},
-        {kind:"mouth",asset:"smile",parent:"face",y:28,w:14,h:3,ay:.25,widen:4,open:2.25},
+            radius:14,rise:4,close:.87,lid:10,openness,detail:eyeDetail,
+            look:(p,s)=>p.expression==="puzzled"||p.expression==="deadpan"?"half":
+                !p.gaze?"eye":p.gaze*s>0?"outward":"inward"},
+        {kind:"mouth",asset:"smile",parent:"face",y:28,w:14,h:3,ay:.25,widen:4,open:2.25,
+            rest:restMouth},
         {asset:"lock",pair:true,x:45,y:-20,z:23,w:24,h:62,ax:.58,ay:.12,
             swing:.24,angle:.04,perspective:250,
             temple:{asset:"temple",anchor:"ear",x:-3,y:-5,w:25,h:74,rate:66}},
@@ -191,7 +315,20 @@ const portrait=createPortrait({
 
 export default {
     id:"B1",asset:"skin",label:"Ready to code?",background:city,fallback:pilot,
-    ...portrait,
+    ...portrait,blink,restMouth:0,
+    setExpression(key){expression=key},
+    drawRange(t,m,b){portrait.draw(t,m,b,range)},
     backdrop:skyline,reset:resetSky,
-    prepare(set){setConvergence(set.eye,2);bindHair(set)}
+    prepare(set){
+        set.outward=set.eye.slice(0);
+        set.inward=set.eye.slice(0);
+        setConvergence(set.outward,.75);
+        setConvergence(set.inward,3.25);
+        setConvergence(set.eye,2);
+        // Occlude the upper iris without flattening it. Keep the lower lid and highlights.
+        set.half=set.eye.slice(0);
+        const [w,h]=new Uint16Array(set.half,0,2);
+        new Uint8Array(set.half,4).fill(0,0,w*R(h*.44)*4);
+        bindHair(set);
+    }
 };

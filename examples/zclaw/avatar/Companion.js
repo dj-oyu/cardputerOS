@@ -10,6 +10,8 @@ import D3 from "./characters/D3.js";
 import {initStage,target,cache,bg} from "./shared/draw.js";
 import {art,bindRig,portrait} from "./shared/motion.js";
 import {configureSky,skyStatus} from "./shared/city.js";
+import {createExpressionControl} from "./shared/expression.js";
+const expressions=createExpressionControl();
 
 const scenes=[A2,A3,B1,B3,C1,C4,D3];
 const {sin,cos,round:R,abs,max,min}=Math;
@@ -28,13 +30,17 @@ function animate(ctx,time){
     target(ctx);
     const t=(time-origin)*.001;
     const now=performance.now(), level=levels[Math.floor((now-started)/50)];
-    const m=level!==undefined ? 1+R(5*level) : busy?1:now<talking || !message?2+R(2*abs(sin(t*10)+.3*cos(t*17))):1;
+    const rest=scene.restMouth??1;
+    expressions.update(scene,now);
+    const m=level!==undefined ? (level===0?rest:1+R(5*level)) :
+        busy?rest:now<talking || (!message&&scene.restMouth===undefined)?2+R(2*abs(sin(t*10)+.3*cos(t*17))):rest;
     if(art)portrait(scene,ctx,t,m);
     else{ctx.drawImage(cache,0,0);scene.fallback(t,m)}
 }
 function select(i){
     index=(i+scenes.length)%scenes.length;
     levels=[];talking=0;
+    expressions.reset(scenes[index]);
     bindRig(scenes[index]);
     message="";
     redraw();
@@ -84,13 +90,14 @@ if(existsSync("/sd/avatar.key")){
                 const p=JSON.parse(data);
                 if(p.scene!==undefined && Number.isInteger(p.scene) && p.scene>=0 && p.scene<scenes.length)select(p.scene);
                 configureSky(p);
+                if(p.expression!==undefined)expressions.call(scenes[index],p.expression,performance.now());
                 if(Array.isArray(p.levels)){
                     levels=p.levels.slice(0,500).map(v=>max(0,min(1,v/100)));
                     started=performance.now();
                     talking=0;
                 }
                 const reply=typeof p.text==="string"?await chat(p.text):"";
-                res.end(JSON.stringify({reply,scene:scenes[index].id,...skyStatus(),online:existsSync(config)}));
+                res.end(JSON.stringify({reply,scene:scenes[index].id,expression:expressions.update(scenes[index],performance.now()),...skyStatus(),online:existsSync(config)}));
             }catch{res.statusCode=400;res.end()}
         });
     }).listen(8117,"0.0.0.0");

@@ -1,5 +1,37 @@
 # ZClaw Companion を QEMU で試す
 
+## B1 の表情をツールから指定する
+
+[表情設定画](art/B1-expressions.png) の左上から順に次のキーを使う。顔全体の差し替えは行わず、待機中の呼吸と首の動きはそのまま続く。発話中は口パクを優先する。
+
+| 1 | 2 | 3 | 4 |
+|---|---|---|---|
+| calm 通常 | curious 興味 | think 思案 | puzzled 困り顔 |
+| happy 喜び | laugh 笑顔・両目閉じ | smug 得意顔 | wink 片目閉じ |
+| focus 集中 | shock 驚き | worry 心配 | deadpan ジト目 |
+
+1. QEMU ホストで `python3 examples/zclaw/avatar/demo.py -B build/claw` を起動する。既定で B1 を表示する。コンパニオンからも外部へ会話を送る場合のみ `--config /path/to/config.json` を加える。[Webhook の設定](../README.md) は一時 SD 内にコピーされる。URL にはゲストから到達できるアドレスを指定する。
+2. 同じホストで動く ZeroClaw の設定に以下を統合する。既存のエージェント名に合わせ、既存のバンドルを維持して companion を追加する。Node.js 23.11.1 で検証。パスは絶対パスに置き換える。
+
+```toml
+[[mcp.servers]]
+name = "avatar"
+command = "node"
+args = ["/absolute/path/cardputerOS-zcode/examples/zclaw/avatar/expression-mcp.mjs"]
+
+[mcp_bundles.companion]
+servers = ["avatar"]
+
+[agents.assistant]
+mcp_bundles = ["companion"]
+```
+
+3. エージェントのツール一覧で `avatar__set_expression` を確認し、例として `{"key":"wink","seconds":1.5}` を渡す。seconds は 0.25〜60 秒、省略時は5秒。次の指定で上書きし、calm で即時解除する。B1 以外のキャラクターには適用しない。
+
+[stdio MCP サーバー](expression-mcp.mjs) は [ツール定義](shared/expression.js) にあるキーと秒数だけをローカルパネルに送る。パネルは 127.0.0.1:18118 で受け付け、起動時のトークンを使ってゲストに転送する。通常の Webhook の返答本文はツールとして解釈しない。パネルがない --offline や実機単独ではこの経路は使えない。
+
+動作確認には OS ルートで `node examples/zclaw/avatar/face-test.mjs` と `python3 examples/zclaw/avatar/expression-test.py -B build/claw` を実行する。後者は独立した QEMU を使うのでパネルと同時に起動しない。MCP の初期化、一覧、12回の呼び出しと自動復帰を検証し、320×170 RGB565 の動画を build/avatars/faces.rgb に保存する。外部 AI は不要。
+
 アプリは CardputerOS の jsapp で動く。画面は 320 × 170。操作画面から起動すると、原画表示の Canvas は 304 × 154、返信時は 304 × 134。キーボード操作用の --offline と --record では入力欄を残して 304 × 104 を使う。描画の目標は 30 fps。
 
 ### ファイルの分担

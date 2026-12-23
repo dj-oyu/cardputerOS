@@ -20,12 +20,14 @@ out.mkdir(exist_ok=True, parents=True)
 codes = ["A2","A3","B1","B3","C1","C4","D3"]
 
 
-def card(b,sd,key=None,stage=False):
+def card(b,sd,key=None,stage=False,config=None):
     extras = ["--extra",f"{here}/Companion.js=apps/Companion/main.js","--extra","lib/node/sd=tools/node"]
     for folder in ("characters", "shared"):
         extras += ["--extra", f"{here}/{folder}=apps/Companion/{folder}"]
     if key:
         extras += ["--extra",f"{key}=avatar.key"]
+    if config:
+        extras += ["--extra",f"{config}=zclaw/config.json"]
     for sprite in sorted((here/"layers").glob("*.spr")):
         if sprite.name not in ("B1.spr","phone.spr"):
             extras += ["--extra",f"{sprite}=layers/{sprite.name}"]
@@ -161,7 +163,10 @@ def main():
     parser.add_argument("--pilot",action="store_true")
     parser.add_argument("--sky",action="store_true")
     parser.add_argument("--offline",action="store_true")
+    parser.add_argument("--config",type=Path,help="ZClaw webhook config for the interactive panel")
     args=parser.parse_args()
+    if args.config and (args.record or args.offline or args.sky or args.portraits or args.pilot):
+        parser.error("--config is only for interactive use")
     args.portraits |= args.pilot
     if args.sky and (args.portraits or args.record or args.offline):
         parser.error("--sky requires its own bridge session")
@@ -173,7 +178,7 @@ def main():
         key=Path(temp)/"avatar.key"
         if token:
             key.write_text(token)
-        card(args.B,sd,key if token else None,token and not args.record)
+        card(args.B,sd,key if token else None,token and not args.record,args.config)
         opts=SimpleNamespace(kernel=str(args.B/"kernel8.img"),sd=str(sd),audio=None,audio_fast=False,
             no_pv=False,battery=80,gdb=False,qemu="qemu-system-aarch64",qemu_arg=[],scale=2,
             net=bool(token),net_link_up=bool(token),ssh_port=0,helper=None,trace_net=False,quiet=False,
