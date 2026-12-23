@@ -5,7 +5,8 @@ function check(index) {
   const [path, expected] = routes[index];
   if (oxideRoute(path,42) !== expected) throw Error(path);
 }
-for (const variant of "FHGGHFGFHHFGHGFFGH") {
+const order = process.argv[2] === "--score" ? "FFF" : "FHGGHFGFHHFGHGFFGH";
+for (const variant of order) {
   toggle(variant,15);
   for(let i=0;i<40;i++)check(i%10);
   toggle(1);

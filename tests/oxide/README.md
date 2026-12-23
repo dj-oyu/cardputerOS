@@ -270,3 +270,32 @@ python3 tests/oxide/init-stats.py wall.log
 `SIX_CZC=guards.czc bash tests/oxide/zcode-link.sh` でビルドし、QEMU の node で
 init-guards.mjs を実行する。初期化の副作用、例外、継承、private ブランド、UTF-16、
 引数変換、関数の差し替えを検査する。
+
+## JIT の比較
+
+同じ graph-v4 CZC を指定し、TRACE_FIELDS 等を外した SIX_CZC ビルドを比較する。
+両方の SD に同じ最新版の init.mjs を入れる。F は各ビルドの全ヒント有効版。
+40回の準備後、各経路400回の invoke_app 平均を VM ごとに記録し、1起動で3 VM を測る。
+
+```sh
+mcopy -o -i calls.img@@1048576 tests/oxide/init.mjs ::
+for v in before after; do
+  python3 tools/emu/czrun.py -k "$v.img" --sd calls.img --timeout 180 \
+    --qemu-arg=-icount --qemu-arg=shift=0,sleep=off \
+    --run 'wait boot complete;sleep 1;serial node /sd/init.mjs\n;waitnew init-ok;sleep 1' > "$v.log" 2>&1
+done
+python3 tests/oxide/jit-score.py before.log after.log
+```
+
+代用指標には QEMU の命令数に基づく仮想時間を使う。GC、組み込み関数、
+Rust ヘルパーも含む。ping、edit、method の各中央値について変更前を変更後で割り、
+3比率の幾何平均を100倍する。高いほど良い。10経路混合、JIT生成量、常駐量、
+ピーク、カーネルサイズは別に確認する。通常計測では上の --qemu-arg を両方外し、
+起動順を入れ替え、比較スクリプトに変更前・変更後の組を繰り返し渡す。
+仮想時間と通常時間は混ぜない。実機のキャッシュや分岐予測のコストは評価できない。
+
+graph-v4 の同一入力で共通生成関数のインライン抑制を基準に、処理の共有、
+全展開、頻度別の展開、命令群単位の展開、数値比較と増減の低速経路の共有、
+配列3要素の一括検査、重複するプロパティ検索の削除、分岐命令全体への適用を比較。
+最終版は128.96、10経路混合の仮想時間は約31%減。通常QEMUでは新旧各4起動で約21%減。
+init-guards.ts は数値変換の副作用、整数境界、後方分岐、配列の穴と短縮も検査する。

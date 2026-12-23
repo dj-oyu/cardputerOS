@@ -23,7 +23,32 @@ class Effect {
 }
 class Parent { value = 5 }
 class Child extends Parent { value = 9 }
+// A retry must reach the generic handler before the first coercion.
+function checkDispatch() {
+  let calls = 0
+  const v = { valueOf() { calls++; return 3 } }
+  let n: any = v
+  if (n++ !== 3 || n !== 4 || calls !== 1) throw Error("increment")
+  if ((v as any) < 3 || Number(calls) !== 2) throw Error("comparison")
+  let hi = 2147483647, lo = -2147483648
+  if (++hi !== 2147483648 || --lo !== -2147483649) throw Error("overflow")
+  let i = 0
+  do { i++ } while (i < 5)
+  if (i !== 5) throw Error("loop")
+  const read = (xs: number[]) => {
+    const [a, b, c] = xs
+    return a + (b ?? 10) + (c ?? 100)
+  }
+  const xs = [1, 2, 3]
+  if (read(xs) !== 6) throw Error("dense")
+  delete xs[1]
+  if (read(xs) !== 14) throw Error("hole")
+  xs.length = 1
+  if (read(xs) !== 111) throw Error("length")
+}
+
 app.get("/init", () => {
+  checkDispatch()
   const text = "a\u3042\ud83d\ude00"
   if (text.charCodeAt(0) !== 97 || text.charCodeAt(1) !== 0x3042 ||
       text.charCodeAt(2) !== 0xd83d || text.charCodeAt(3) !== 0xde00 ||
