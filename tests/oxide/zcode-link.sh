@@ -7,6 +7,7 @@ bridge=tests/oxide/bridge.c
 adapter=tests/oxide/zcode-open.c
 if [[ -n ${SIX_CZC:-} ]]; then
     args=("$SIX_CZC")
+    if [[ ${TRACE_FIELDS:-0} == 1 ]]; then args+=(--fields); fi
     if [[ ${TRACE_CALLS:-0} == 1 ]]; then args+=(--calls); fi
     if [[ ${TRACE_HINTS:-0} == 1 ]]; then args+=(--audit); fi
     python3 tests/oxide/six.py "${args[@]}"

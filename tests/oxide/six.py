@@ -60,6 +60,21 @@ s += '''int oxide_build_memory(const char *path,int mode,void **out){
  *out=start_app((const char*)fixture,sizeof fixture,mode);
  return *out?0:-1;
 }'''
+if "--fields" in sys.argv:
+    # F baseline, G field initializers, H also primitive charCodeAt.
+    s = s.replace("8,31};", "8,31,63,127};").replace("*path>'F'", "*path>'H'")
+    path = p.parent/"handlers.rs"
+    code = path.read_text()
+    key = "if method && insn.c == 1"
+    assert code.count(key) == 1
+    path.write_text(code.replace(key, """unsafe extern "C" { fn hint_mask() -> u32; }
+                                if method && insn.c == 1 && unsafe { hint_mask() } & 64 != 0"""))
+    path = p.parent/"jit/ctor.rs"
+    code = path.read_text()
+    key = "    if cx.heap.vm.jit.mode != 15"
+    assert code.count(key) == 1
+    path.write_text(code.replace(key, """    unsafe extern "C" { fn hint_mask() -> u32; }
+    if unsafe { hint_mask() } & 32 == 0 || cx.heap.vm.jit.mode != 15"""))
 (root/"six.c").write_text(s)
 if "--calls" in sys.argv:
     runpy.run_path("tests/oxide/trace-calls.py")

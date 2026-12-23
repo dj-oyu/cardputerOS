@@ -238,3 +238,35 @@ python3 tests/oxide/pmu-report.py
 pmu は直前の typed.ts.czc を埋め込み、同じページ内オフセットに置いた3種類の初期化を切り替える。kernel8.img は再リンクで置き換わる。QEMU の pmu-ok は返り値と試験経路の確認用。PMU カウンタの実測には実機が必要で、この手順は実機へ書き込まない。
 
 [最適化の採否](decisions.md) と [実機での測定条件と結果](pmu.md) は移植元の記録。集計スクリプトは既定で収録済みの計測行を読む。新しい実機計測を集計する場合は pmu.mjs の rotation を 0, 1, 2, 3, 3, 2, 1, 0 の順に指定し、各回の cal、pmu、pmu-ok の行を hw0.txt から hw7.txt に保存したディレクトリを引数に渡す。
+
+### 呼び出し位置キャッシュの撤回とインライン化
+
+graph-v4 のヒントは維持する。呼び出し位置に Weak<Image> を持たせる試作は
+12,486回中12,021回ヒットしたが、余白解放のみの版と比べて QEMU の混合経路で
+仮想時間の短縮は0.04%未満、常駐RAMは約8 KiB増えたので撤回した。
+フレームの準備も省けるか、実機でコード検索の負担が確認できた場合に再検討する。
+モード15で呼び出し情報がある場合、生成コードの余剰容量は再配置前に解放する。
+
+次の比較は全条件で同じ graph-v4 を使い、余白を解放する。F は基準、
+G は即値の公開フィールドだけを定義する初期化関数のフレームを省略、
+H はさらに組み込み charCodeAt の文字列と整数の組み合わせで変換を省略する。
+初期化関数の本体と全 shape 遷移を検査し、途中で副作用を起こし得る場合は元の経路に戻る。
+Hono の Context は対象外。テストアプリの Reply が対象になる。
+
+```sh
+TRACE_FIELDS=1 SIX_CZC=XHono.ts.czc bash tests/oxide/zcode-link.sh
+mcopy -o -i calls.img@@1048576 tests/oxide/init.mjs ::
+python3 tools/emu/czrun.py -k build/oxsix/kernel8.img --sd calls.img --timeout 180 \
+  --run 'wait boot complete;sleep 1;serial node /sd/init.mjs\n;waitnew init-ok;sleep 1' > wall.log 2>&1
+python3 tests/oxide/init-stats.py wall.log
+```
+
+3条件の全順列を1回ずつ実行。各 VM で40回準備し、ping、edit、method、10ルート混合の
+各400回について invoke_app の平均時間を求める。HTTP は含まない。メモリは終了直前と
+起動からのピークを測る。通常計測は別起動のログをまとめて渡せる。
+`--qemu-arg=-icount --qemu-arg=shift=0,sleep=off` の仮想時間は通常計測と別集計する。
+
+回帰試験は編集済み XHono.ts に init-guards.ts を追記し、zcode で別の CZC を生成する。
+`SIX_CZC=guards.czc bash tests/oxide/zcode-link.sh` でビルドし、QEMU の node で
+init-guards.mjs を実行する。初期化の副作用、例外、継承、private ブランド、UTF-16、
+引数変換、関数の差し替えを検査する。
