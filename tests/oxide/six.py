@@ -61,3 +61,5 @@ s += '''int oxide_build_memory(const char *path,int mode,void **out){
  return *out?0:-1;
 }'''
 (root/"six.c").write_text(s)
+if "--calls" in sys.argv:
+    runpy.run_path("tests/oxide/trace-calls.py")
