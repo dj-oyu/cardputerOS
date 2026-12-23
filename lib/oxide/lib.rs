@@ -4,6 +4,7 @@ use oxide_core::{Runtime, RuntimeConfig};
 unsafe extern "C" {
     fn take(n: usize) -> *mut u8;
     fn give(p: *mut u8);
+    fn oxide_resize(p: *mut u8, size: usize) -> *mut u8;
 
     fn panic_report();
 }
@@ -14,6 +15,11 @@ unsafe impl GlobalAlloc for A {
             return core::ptr::null_mut();
         }
         unsafe { take(l.size()) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, _layout: Layout, size: usize) -> *mut u8 {
+        // Only allocations with alignment <= 16 reach here. The main heap
+        // preserves that alignment even when it has to move the block.
+        unsafe { oxide_resize(p, size) }
     }
     unsafe fn dealloc(&self, p: *mut u8, _: Layout) {
         unsafe { give(p) }

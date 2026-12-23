@@ -45,10 +45,10 @@ GUARD の cold は未学習、epoch は ABI 世代不一致、shape は同世代
 非オブジェクトはこの内訳に入らない。icmiss は低速経路で通常キャッシュを利用できなかった回数。
 gc / arena / values は前回学習後の無効化要因で、同一アクセスへの重複を含む。
 arena は ObjectHeader の格納領域、values は値の格納領域に限る。
-この2つの再確保は FIELD_EPOCH を更新する。バッファの変更は BUFFER_EPOCH に限り、
+この2つは容量変更の直前と直後で先頭アドレスが変わったときだけ FIELD_EPOCH を更新する。バッファの変更は BUFFER_EPOCH に限り、
 メソッドが比較する関数 ID の世代は ID_EPOCH で追跡する。GC は回収前に3世代とも更新する。
 relocated は世代不一致時にオブジェクトか値のベースアドレスが異なった回数。
-アドレスが同じ場合でも再利用の可能性があるため、無効化を省く根拠にはできない。
+前回学習時と現在の比較だけでは途中の移動を検知できないため、容量変更ごとに比較する。
 ガード成功数には別の最適化や通常の IC は含まれない。
 Context は class の位置で照合し、代入先を除く5つの読み出しを検証する。
 PatternRouter では ES2018 の標準宣言から取得する groups も確認する。
@@ -70,6 +70,126 @@ HTTP は Node 互換層、同期ルートは Oxide の Hono が担当する。
 2回の開閉で `epochs-ok 2336` と各終了時の `live=0` を確認する。
 
 実機での記録は [run 52](../../docs/HW_BRINGUP.md) を参照。
+
+## QEMU での容量縮小の比較
+
+同じ zcode 版 XHono.ts.czc を使う。上記の SD に zcode-capacity.mjs を追加し、
+次のいずれかで生成した build/oxcapacity/kernel8.img で起動する。
+
+```sh
+CAPACITY_TEST=detail bash tests/oxide/zcode-link.sh
+CAPACITY_TEST=timing bash tests/oxide/zcode-link.sh
+```
+
+診断版は build/hint-trace 内だけを変更し、同じカーネル内で次の4条件を切り替える。
+
+| 条件 | GCの判定 | ObjectHeader、Valueの縮小 |
+| --- | --- | --- |
+| A | 通常 | あり |
+| B | 通常 | なし |
+| C | 通常＋拡張予測時 | あり |
+| D | 通常＋拡張予測時 | なし |
+
+C、D はリクエスト処理中の allocation safepoint で既存の growth_for が
+ObjectHeader または Value の容量増加を予測したとき、keep を保護して一度だけ回収する。
+Value の複数範囲の見積もりは保守的。回収後も足りなければ通常どおり拡張する。
+実行時間には予測処理を含む。起動中は追加の回収判定を行わない。
+
+B、D は ObjectHeader と Value の Vec に対する shrink_to とそのための世代更新だけを省略する。
+GC、末尾の truncate、空き領域の再利用、VM 終了時の解放は全条件で行う。
+起動ごとに独立した VM で10ルートを各6回ずつ、1周と10周で検査する。
+
+- 4条件の比較では detail で `node /sd/zcode-capacity.mjs --four` を1回、
+  timing で `node /sd/zcode-capacity.mjs --matrix` を起動ごとに1回実行する。
+  後者は ABDC、BCAD、CDBA、DACB の順で各条件の位置と直前の条件を分散する。
+  `python3 tests/oxide/capacity-stats.py detail.log timing*.log` で時間・容量の中央値、
+  詳細版のGC数、拡張予測数、回収後に拡張予測が消えた件数、実アドレス変更数をCSVに出力する。
+- detail では `node /sd/zcode-capacity.mjs --pair` を実行する。A、B 各1回。
+- timing では `node /sd/zcode-capacity.mjs` を実行する。ABBA を3組。
+  `--reverse` で BAAB に変更できる。HTTP、起動、終了を除く invoke_app の積算時間を測る。
+- 各 VM の live=0 と最後の capacity-ok を確認する。CAP 行は条件番号（A〜D が 0〜3）、呼出数、
+  合計 µs、30回目・60回目・終了直前・ピークの Oxide 確保量（B）、イベント数。
+  詳細版はイベント数が上限の1024に達した場合、以降のイベントが欠落する。
+
+EV 行は呼出番号、種別、4個の値。VM 初期化中のイベントは記録しない。
+
+| 種別 | 値の順序 |
+| --- | --- |
+| 1 / 5 | ObjectHeader / Value の GC 後使用数、最終使用位置+1、切り詰め前の長さ、元容量 |
+| 2 | ObjectHeader の穴を使い切った時の使用数、長さ、容量、0 |
+| 3 | ObjectHeader 拡張直前の空き数、長さ、容量、新規分を含む使用数 |
+| 4 | Value 拡張直前の空き数、連続要求数、長さ、容量 |
+| 6 / 7 | ObjectHeader / Value の旧容量、新容量、旧アドレス、新アドレス |
+| 8 | ObjectHeader の回収前の穴、新規回収数、生存数、長さ |
+| 9 | 回収前と回収後の拡張予測（1 は ObjectHeader、2 は Value、3 は両方）、通常の回収判定、上限超過判定 |
+
+### cz_realloc の比較
+
+Oxide の GlobalAlloc はブリッジ経由で主ヒープの cz_realloc を使用する。
+同一アドレスなら確保量の差だけを反映し、移動時は旧領域と新領域の同時確保をピークに含める。
+失敗時は旧領域とその課金を維持する。世代の更新条件は変更しない。
+
+detail で `node /sd/zcode-capacity.mjs --four --resize`、timing で
+`node /sd/zcode-capacity.mjs --matrix --resize` を実行する。
+全条件で通常GC。CAP の条件番号は 4/5 が従来の確保・コピー・解放、0/1 が cz_realloc。
+偶数は縮小あり、奇数は縮小なし。詳細版の EV 6/7 ではアドレスが変化した場合だけ移動に数える。
+実際の移動回数はヒープの配置にも依存する。
+
+```sh
+python3 tests/oxide/capacity-stats.py --resize detail.log timing*.log
+```
+
+### フィールド参照の世代更新
+
+detail は `node /sd/zcode-capacity.mjs --four --epoch`、timing は
+`node /sd/zcode-capacity.mjs --matrix --epoch` で比較する。全条件で cz_realloc と通常GCを使う。
+8/9 は容量変更ごとに更新、0/1 は移動時に更新。偶数は縮小あり、奇数は縮小なし。
+GC 前の無効化は全条件共通。編集後の XHono の Context（row 564）で5か所の試行・成功・失敗を合計する。
+他のビルドで位置が変わる場合は SITE と GUARD を再照合する。
+
+```sh
+python3 tests/oxide/capacity-stats.py --epoch detail.log timing*.log
+```
+
+### 縮小を止めたときの余裕量の比較
+
+同じ SD と2種類のカーネルを使い、detail で `node /sd/zcode-capacity.mjs --room`、
+timing で `node /sd/zcode-capacity.mjs --rotate` を実行する。
+timing は1起動につき各条件8回、前後の組合せと実行位置を均等にする。
+各 VM に600リクエストを流す。ホストで次のように集計する。
+
+```sh
+python3 tests/oxide/capacity-stats.py --room room-detail.log roomtime1.log roomtime2.log
+```
+
+起動後の ObjectHeader と Value の配列の追加容量合計が 0〜48 KiB（8 KiB 刻み）
+に達した後、次の拡張予測から追加の GC 判定を有効にする。比較対象は B。
+一括確保は行わず、通常の GC とヒープ上限は常に有効。段階的な拡張で設定値を超える場合や、
+設定値に届かないまま安定する場合もある。管理用ビットマップは追加容量に含めない。
+ROOM 行には設定値（KiB）、実際の追加容量（B）、各呼出直後の Oxide 確保量の合計（B）を出す。
+平均確保量はその合計を呼出数で割った値。ピークは起動を含む。時間と確保量は timing の中央値、
+GC と実アドレス変更は detail の値。最後の移動が 0 の場合は一度も移動していない。
+
+### 大きな一時配列の解放後
+
+Oxide アプリの既定は A。通常 GC の回収後に ObjectHeader と Value の末尾に
+十分な空きがあれば配列を縮小する。診断版の B では容量を維持して VM 終了時に解放する。
+
+`CAPACITY_TEST=retention bash tests/oxide/zcode-link.sh` で作成したカーネルで
+`node /sd/zcode-retention.mjs` を実行する。同じ CZC に計測用の関数を追加し、
+数値262,144個と2プロパティのオブジェクト32,768個を別々の VM で配列に追加する。
+各入力は A、B それぞれで2回実行し、配列の長さと末尾の値、Hono の10ルートを検査する。
+
+- `--resize` を追加するとコピー方式も含めて4条件を試す。
+- BURST は種類、要素数、上記の条件番号。段階 -1 は通常の120リクエストと明示GC後。
+  10/20 は各負荷の直後、11/21 は通常60回後、12/22 は通常600回後。
+  -10/-20 はその後に明示GCを追加した結果。負の段階だけ明示的に回収する。
+- RES は段階、現在の確保量、累積ピーク、対象配列の累積拡張量（B）。
+- HEAP は段階、GC累計、使用量（B）、ObjectHeader 使用数と予約量（B）、
+  Value 使用数と予約量（B）。明示GC前は回収待ちのデータを含む。
+- AUX は段階、GC作業領域、VMスタック、ルートとジョブ、テーブル、ヒープ全体、
+  アリーナ合計（B）。各内訳は重複するため合算しない。
+- 負の段階で HEAP の使用量と使用数が元に戻ること、各終了時の live=0 と retention-ok を確認する。
 
 ## 構成
 

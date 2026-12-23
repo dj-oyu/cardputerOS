@@ -3,7 +3,18 @@
 set -euo pipefail
 w=build/oxcheck
 manifest=lib/oxide/Cargo.toml
-if [[ ${TRACE_HINTS:-0} == 1 ]]; then
+bridge=tests/oxide/bridge.c
+if [[ -n ${CAPACITY_TEST:-} ]]; then
+    case "$CAPACITY_TEST" in
+        detail) python3 tests/oxide/trace-capacity.py ;;
+        timing) python3 tests/oxide/trace-capacity.py --timing ;;
+        retention) python3 tests/oxide/trace-capacity.py --timing --retention ;;
+        *) echo "CAPACITY_TEST must be detail, timing or retention" >&2; exit 2 ;;
+    esac
+    bridge=build/hint-trace/capacity.c
+    manifest=build/hint-trace/lib/oxide/Cargo.toml
+    w=build/oxcapacity
+elif [[ ${TRACE_HINTS:-0} == 1 ]]; then
     python3 tests/oxide/trace-hints.py
     manifest=build/hint-trace/lib/oxide/Cargo.toml
     w=build/oxtrace
@@ -15,7 +26,7 @@ cc=aarch64-linux-gnu-gcc
 flags=(-O2 -mcpu=cortex-a53+nocrypto -ffreestanding -fno-pie -fno-pic -nostdinc -fno-stack-protector
        -ffunction-sections -fdata-sections -Iinclude -Iinclude/libc -isystem "$($cc -print-file-name=include)"
        -Ibuild/czc/gen/lib_node -D__CARDPUTER_OS__=1 -DCZ_NODE)
-$cc "${flags[@]}" -c tests/oxide/bridge.c -o "$w/bridge.o"
+$cc "${flags[@]}" -c "$bridge" -o "$w/bridge.o"
 $cc "${flags[@]}" -Wall -Werror -c lib/oxide/czc.c -o "$w/czc.o"
 $cc "${flags[@]}" -Wall -Werror -c tests/oxide/zcode-open.c -o "$w/open.o"
 # Keep the editor compiler but use the diagnostic cache opener. No compile fallback.
