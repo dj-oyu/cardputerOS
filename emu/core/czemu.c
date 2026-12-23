@@ -147,6 +147,8 @@ static uint32_t host_features(czemu_t *e)
         f |= CZPV_F_USB;
     if (e->fw)
         f |= CZPV_F_FIRMWARE;
+    if (!e->attach && (e->cfg.services & CZEMU_SVC_SENSORS))
+        f |= CZPV_F_IR;
     if (e->sensors)
         f |= CZPV_F_IMU | CZPV_F_CAMERA;
     return f;
@@ -556,6 +558,7 @@ static void services_reset(czemu_t *e)
         czemu_bt_reset(e->bt);
     if (e->sensors)
         czemu_sensors_reset(e->sensors);
+    memset(&e->ir, 0, sizeof(e->ir));
 }
 
 /* ------------------------------------------------------------------------ */
@@ -891,6 +894,10 @@ static void *service_thread(void *arg)
             czemu_bt_poll(e->bt, now);
         if (e->sensors)
             czemu_sensors_poll(e->sensors, now);
+        if (!e->attach && (e->cfg.services & CZEMU_SVC_SENSORS) && czemu_ir_poll(&e->ir, e->pv, now)) {
+            volatile struct czpv_ir *ir = (volatile struct czpv_ir *)(e->pv + CZPV_OFF_IR);
+            czemu_logf(e, "ir: guest sent %u durations at %u Hz", RD32(&ir->tx_count), RD32(&ir->tx_hz));
+        }
         if (e->cfg.services & CZEMU_SVC_CONSOLE)
             console_poll(e);
         if (e->net)

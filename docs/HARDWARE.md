@@ -18,6 +18,8 @@ A bare-metal (Circle based) boot splash that drives the LCD is in `tools/cache/r
 | RTC | Epson RX8130 | I2C1 @0x32 | |
 | Fuel gauge | TI BQ27220 | I2C1 @0x55 | 1750 mAh design capacity, 10 mΩ sense; `modules/bq27220-1.0/` |
 | Power fail | | GPIO6 falling edge | debounce 500 ms; m5ioe1 IO11 |
+| Infrared LED | MHS153IRCT behind an N-MOSFET | GPIO12 (high = on; PWM0 channel 1 = ALT0), 100 kΩ pull-down | schematic V0.6.1 page 7; vendor config `gpio-ir-tx,gpio_pin=12`. [modules/ir.md](modules/ir.md) |
+| Infrared receiver | XL-IRM-V838M3, 38 kHz | GPIO13 (low = carrier seen); the external pull-up R99 is not fitted: internal pull-up | always powered (`IR_3V3`); vendor config `gpio-ir,gpio_pin=13,gpio_pull=up` |
 | Grove | | GPIO4 (fun), 5V out via m5ioe1 IO3 | |
 | WiFi | CYW43436 (CM0 wireless) | SDIO on Arasan EMMC controller, GPIO34-39 ALT3 | firmware `brcmfmac43436-sdio.bin` + `.txt` + `.clm_blob` (from RPi-Distro/firmware-nonfree) |
 | Bluetooth | same chip | PL011 UART0 on GPIO30-33 ALT3 (CTS/RTS) | patch `BCM43430B0.hcd`/`BCM4343A2.hcd` (bluez-firmware), reset via firmware expander GPIO |

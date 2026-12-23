@@ -167,8 +167,9 @@ void cz_gfx_get_clip(cz_rect_t *out);
 void cz_gfx_set_limit(const cz_rect_t *r);
 void cz_gfx_get_limit(cz_rect_t *out);
 /* Save/restore target + clips + limit around a short drawing section
- * (clip = screen clip, target_clip = clip of an off-screen target). */
-typedef struct { cz_gfx_t *target; cz_rect_t clip, limit, target_clip; } cz_gfx_state_t;
+ * (clip = screen clip, target_clip = clip of an off-screen target; w, h: the
+ * screen's size then: rectangles that reached its edge follow a new size). */
+typedef struct { cz_gfx_t *target; cz_rect_t clip, limit, target_clip; int w, h; } cz_gfx_state_t;
 void cz_gfx_save(cz_gfx_state_t *s);
 void cz_gfx_restore(const cz_gfx_state_t *s);
 

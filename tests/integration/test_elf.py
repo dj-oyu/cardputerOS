@@ -528,6 +528,77 @@ class _Upper:
         self.sock.close()
 
 
+@test("elf_window_full", "elf")
+def elf_window_full(ctx):
+    """An ELF app that covers the monitor by itself (elf_full.c): cz_ui_set_window_full with the 320x170 screen
+    enlarged and, with cz_ui_set_reflow, one of the monitor's proportions; the LCD's part; leaving it with the
+    keys; unplugged and plugged in again (elf-full-*.png)."""
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+    img, out = ctx.sd_image("elffull"), ctx.artifact("full.elf")
+    for cmd in ([sys.executable, os.path.join(ROOT, "tools", "mkelfapp.py"), "-B", ctx.build_dir, "-o", out,
+                 os.path.join(ROOT, "tests", "integration", "elf_full.c")],
+                ["mcopy", "-i", img + "@@1M", "-o", out, "::/apps/full.elf"]):
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
+        check(r.returncode == 0, r.stdout[-900:])
+    from PIL import Image
+
+    def shot(name, lcd=False):
+        time.sleep(1.2)
+        path = ctx.artifact(f"elf-full-{name}.png")
+        (g.shot if lcd else g.hshot)(path)
+        return Image.open(path).convert("RGB")
+
+    def red(im, x, y):
+        """red within 3 pixels of a point near the edge"""
+        x, y = x % im.width, y % im.height
+        return any(p[0] > 150 and p[1] < 90 for i in range(-3, 4) for j in range(-3, 4)
+                   if 0 <= x + i < im.width and 0 <= y + j < im.height for p in [im.getpixel((x + i, y + j))])
+
+    with ctx.guest("elffull", sd=img, extra={"hdmi": "1920x1080"}) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        m0 = g.mark()
+        g.serial("app full\n")
+        check(g.wait(r"full: 320x170", 5, start=m0), "did not start")
+        g.key("m")
+        check(g.wait(r"full: window 1 was 0", 5, start=m0), "window full")
+        im = shot("enlarged")                          # 6x: 1920x1020, 30 px of black above and below
+        w, h = im.size
+        check(red(im, 0, h * 30 // 1080) and not red(im, w // 2, 0), "not 320x170 enlarged over the monitor")
+        m = g.mark()
+        g.key("r")
+        check(g.wait(r"full: 960x540", 5, start=m), "reflow: not the monitor's size")
+        im = shot("reflow")
+        check(red(im, 0, 0) and red(im, -1, -1) and red(im, w // 2, 0), "the app does not reach the edges")
+        lcd = shot("reflow-lcd", lcd=True)
+        check(red(lcd, 0, 0) and not red(lcd, -1, -1), "the LCD should show the top left part")
+        g.key("v")
+        lcd = shot("reflow-lcd-corner", lcd=True)
+        check(red(lcd, -1, -1) and not red(lcd, 0, 0), "the LCD should show the bottom right part")
+        m = g.mark()
+        g.hdmi_plug(False)
+        check(g.wait(r"full: 320x170", 8, start=m), "unplugged: not 320x170")
+        lcd = shot("unplugged", lcd=True)
+        check(red(lcd, 0, 0) and red(lcd, -1, -1), "unplugged: the LCD")
+        m = g.mark()
+        g.hdmi_plug(True)
+        check(g.wait(r"full: 960x540", 8, start=m), "plugged in again: not over the monitor")
+        im = shot("replugged")
+        check(red(im, 0, 0) and red(im, -1, -1), "plugged in again: the app does not reach the edges")
+        m = g.mark()
+        g.key("ENTER", "alt+shift")                    # the user leaves it: the app sees that it was
+        check(g.wait(r"full: 320x170", 5, start=m), "the keys do not leave full screen")
+        g.key("m")
+        check(g.wait(r"full: window 0 was 0", 5, start=m), "was it left?")
+        g.key("r")
+        check(g.wait(r"full: reflow 0 was 1", 5, start=m), "reflow off")
+        g.key("ESC")
+        check(g.wait(r"elf: full ended", 5, start=m0), "did not end")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    return "enlarged 6x, 960x540 at 2x, LCD part, unplugged and plugged in again, left with the keys"
+
+
 @test("elf_api", "elf", slow=True)
 def elf_api(ctx):
     """An app that asks for permissions: the question comes up (elf-perms.png), its default grants

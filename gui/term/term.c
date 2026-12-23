@@ -21,6 +21,7 @@
 #define TAG "term"
 #define RENDER_INTERVAL_MS 30
 #define SYNC_MAX_MS        200
+#define YIELD_US           4000   /* a large window: let the other threads run */
 
 /* ---- helpers --------------------------------------------------------------- */
 static u16 blend(u16 a, u16 b)        /* 50 % mix (dim) */
@@ -162,6 +163,25 @@ void term_sync_view(cz_term_t *t)
         t->view = 0;
 }
 
+/* The LCD shows a part of a larger desktop window: the cells around the
+ * cursor.  The left edge stays at column 0 while the cursor is within the
+ * first LCD width; otherwise the part moves only when the cursor leaves it. */
+static void lcd_follow(cz_term_t *t, int col, int row)
+{
+    int vc = CZ_LCD_WIDTH / t->fw, vr = (CZ_LCD_HEIGHT - t->y) / t->fh;
+    if (col < vc)
+        t->lvx = 0;
+    else if (col < t->lvx || col >= t->lvx + vc)
+        t->lvx = col - vc * 2 / 3;
+    if (row < t->lvy)
+        t->lvy = row;
+    else if (row >= t->lvy + vr)
+        t->lvy = row - vr + 1;
+    t->lvx = CZ_CLAMP(t->lvx, 0, CZ_MAX(0, t->cols - vc));
+    t->lvy = CZ_CLAMP(t->lvy, 0, CZ_MAX(0, t->rows - vr));
+    cz_ui_set_lcd_view(t->lvx * t->fw, t->lvy * t->fh);
+}
+
 void cz_term_render(cz_term_t *t)
 {
     if (!t || !t->active)
@@ -189,6 +209,7 @@ void cz_term_render(cz_term_t *t)
         cz_gfx_fill_rect(t->x, t->y, t->w, t->h, (modes & CZ_VT_M_REVERSE) ? dfg : dbg);
         for (int i = 0; i < t->cols * t->rows; i++)
             t->shadow[i].flags = 0;
+        t->full = false;              /* now: an invalidate during a yield counts for the next one */
     }
     int ccol, crow;
     cz_vt_cursor(vt, &ccol, &crow);
@@ -205,7 +226,17 @@ void cz_term_render(cz_term_t *t)
         indx = t->cols - indlen;
     }
 
+    u64 t0 = cz_time_us();
     for (int r = 0; r < t->rows; r++) {
+        if (cz_time_us() - t0 > YIELD_US) {
+            cz_yield();
+            if (!t->active) {         /* a dialog or the next app has the screen now */
+                t->full = true;
+                t->rendering = t->render_again = false;
+                return;
+            }
+            t0 = cz_time_us();
+        }
         const cz_vt_cell_t *row = cz_vt_view_row(vt, t->view, r);
         shadow_t *sh = &t->shadow[r * t->cols];
         int wide_at = -1;                               /* column of the wide cell just drawn */
@@ -253,7 +284,10 @@ void cz_term_render(cz_term_t *t)
             }
         }
     }
-    t->full = false;
+    if (ov.cursor)
+        lcd_follow(t, ov.cur.col, ov.cur.line - line0);
+    else if (t->view == 0 && (modes & CZ_VT_M_CURSOR_VIS))
+        lcd_follow(t, ccol, crow);
     cz_gfx_present();
     t->rendering = false;
     if (t->render_again) {
@@ -495,6 +529,36 @@ cz_term_t *cz_term_create(int x, int y, int w, int h)
         CZ_LOGW(TAG, "no render thread: output rendered on explicit cz_term_render()");
     CZ_LOGI(TAG, "terminal %dx%d at (%d,%d), scrollback %d", cols, rows, t->ox, t->oy, sb);
     return t;
+}
+
+int cz_term_resize(cz_term_t *t, int x, int y, int w, int h)
+{
+    int cols = w / t->fw, rows = h / t->fh;
+    if (cols < 2 || rows < 2)
+        return -CZ_EINVAL;
+    while (t->rendering)              /* the render thread yields in the middle of a frame */
+        cz_sleep_ms(2);
+    bool grid = cols != t->cols || rows != t->rows;
+    if (grid) {
+        shadow_t *sh = calloc((size_t)cols * rows, sizeof(shadow_t));
+        int r = sh ? cz_vt_resize(t->vt, cols, rows) : -CZ_ENOMEM;
+        if (r < 0) {
+            free(sh);
+            return r;
+        }
+        free(t->shadow);
+        t->shadow = sh;
+        t->cols = cols;
+        t->rows = rows;
+        t->sel = t->drag = t->copy_mode = false;    /* the text has other positions now */
+        t->view = 0;
+        t->view_anchor = cz_vt_scrolled_lines(t->vt);
+    }
+    t->x = x; t->y = y; t->w = w; t->h = h;
+    t->ox = x + (w - cols * t->fw) / 2;
+    t->oy = y + (h - rows * t->fh) / 2;
+    t->full = true;
+    return grid;
 }
 
 void cz_term_destroy(cz_term_t *t)

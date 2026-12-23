@@ -17,6 +17,16 @@ typedef struct czemu_net czemu_net_t;
 typedef struct czemu_bt czemu_bt_t;
 typedef struct czemu_sensors czemu_sensors_t;
 
+/* simulated infrared (ir.c) */
+typedef struct {
+    uint64_t next_ms;        /* the demo remote's next key press, 0: not listening */
+    int next;                /* its next code */
+    uint32_t tx_seq;         /* last signal of the guest seen */
+} czemu_ir_t;
+/* Returns true when the guest sent a signal (in the PV window). */
+int czemu_ir_poll(czemu_ir_t *ir, volatile uint8_t *pv, uint64_t now_ms);
+
+
 struct czemu {
     czemu_config_t cfg;
     /* owned copies of config strings */
@@ -71,6 +81,7 @@ struct czemu {
     czemu_wifi_t *wifi;
     czemu_bt_t *bt;
     czemu_sensors_t *sensors;
+    czemu_ir_t ir;
     char con_line[512];
     size_t con_len;
 };

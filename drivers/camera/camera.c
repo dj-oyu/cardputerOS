@@ -8,6 +8,7 @@
 #include <cz/tty.h>
 #include <cz/services.h>
 #include <cz/power_pm.h>
+#include <cz/smp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,7 @@ static struct {
     u32  seq0;
     u64  t0;
     u32  fps_x10;
+    u32  isp_us;                     /* time the last conversion took    */
     int  last_error;
 } cs;
 
@@ -203,6 +205,19 @@ fail:
     return r;
 }
 
+/* The conversion in bands of rows, shared with the worker cores (cz/smp.h). */
+#define ISP_BANDS 16
+typedef struct { isp_job_t job; isp_stats_t st[ISP_BANDS]; } isp_par_t;
+static isp_par_t par;                   /* `lock` held */
+
+static void isp_band(void *arg, int i, int core)
+{
+    isp_par_t *a = arg;
+    isp_stats_t st;                     /* on this core's stack: no shared cache lines in the loop */
+    isp_rows(&a->job, a->job.oh * (u32)i / ISP_BANDS, a->job.oh * (u32)(i + 1) / ISP_BANDS, &st);
+    a->st[i] = st;
+}
+
 /* Convert the next raw frame into buf; runs the control loops. */
 static int next_frame(u8 *buf, u16 w, u16 h, u8 fmt, cz_camera_frame_t *out, int timeout_ms)
 {
@@ -218,7 +233,15 @@ static int next_frame(u8 *buf, u16 w, u16 h, u8 fmt, cz_camera_frame_t *out, int
     p.vflip = cs.vflip;
     isp_stats_t st;
     u32 stride = (u32)w * (fmt == CZ_CAM_GRAY8 ? 1u : 2u);
-    r = isp_convert(raw.data, be->raw_w, be->raw_h, raw.stride, be->bayer, buf, w, h, stride, fmt, &p, &st);
+    r = isp_begin(&par.job, raw.data, be->raw_w, be->raw_h, raw.stride, be->bayer, buf, w, h, stride, fmt, &p);
+    if (r == 0) {
+        u64 t0 = cz_time_us();
+        cz_parallel_for(ISP_BANDS, isp_band, &par);
+        memset(&st, 0, sizeof(st));
+        for (int i = 0; i < ISP_BANDS; i++)
+            isp_stats_add(&st, &par.st[i]);
+        cs.isp_us = (u32)(cz_time_us() - t0);
+    }
     be->put(&raw);
     if (r < 0)
         return r;
@@ -353,6 +376,8 @@ static void print_info(cz_tty_t *t)
                   i.wb_fixed ? " (fixed, camera.wb)" : "");
     if (i.last_error)
         cz_tty_printf(t, "error     %d\n", i.last_error);
+    if (cs.isp_us)
+        cz_tty_printf(t, "convert   %u us for the last frame (up to %d cores)\n", cs.isp_us, cz_smp_cores());
 }
 
 static int cmd_camera(cz_tty_t *t, int argc, char **argv)

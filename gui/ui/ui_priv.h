@@ -112,6 +112,10 @@ cz_gfx_ctx_t *wm_win_gctx(wm_win_t *w);
 void wm_win_focus(wm_win_t *w);          /* raise, focus, mirror on the LCD */
 void wm_win_set_title(wm_win_t *w, const char *title);
 void wm_win_set_fullscreen(wm_win_t *w, bool fs);
+void wm_win_set_reflow(wm_win_t *w, bool on);      /* cz_ui_set_reflow */
+void wm_win_set_lcd_view(wm_win_t *w, int x, int y);
+bool wm_win_is_full(const wm_win_t *w);
+void wm_win_set_full(wm_win_t *w, bool on);        /* cz_ui_set_window_full */
 void *wm_top_owner(void);                /* owner of the front window of the workspace shown, NULL if none */
 void *wm_any_owner(void);                /* the focused window's owner, else the top one of any workspace */
 int  wm_window_count(void);              /* windows on all workspaces */

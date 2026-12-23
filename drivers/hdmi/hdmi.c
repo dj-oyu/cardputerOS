@@ -59,6 +59,8 @@
 #define PLANES_PER_CRTC 8     /* firmware plane ids per display (fkms) */
 #define HPD_GPIO       28     /* active low */
 #define HPD_DEBOUNCE_MS 150
+#define WAKE_SETTLE_US  5000000u    /* after the output comes back on ... */
+#define WAKE_PULSE_MS   1500        /* ... a sink may let go of HPD for this long */
 
 #define VC_IMAGE_RGB565   1
 #define VC_IMAGE_ARGB8888 43
@@ -83,6 +85,8 @@ static struct {
     bool inited;
     int  method;                  /* 0 none, 1 plane, 2 fb */
     bool connected, active, on, want_on, powered;
+    bool missed;                  /* HPD moved while blanked: look at the sink when the output is back */
+    u64  on_us;                   /* when cz_hdmi_set_power(true) ended a blank */
     int  w, h, hz;
     u32  pixel_khz;
     int  display_id;
@@ -514,10 +518,15 @@ int cz_hdmi_set_layer(int n, const cz_hdmi_layer_t *l)
 void cz_hdmi_set_power(bool on)
 {
     cz_mutex_lock(&hd_mx);
+    if (on && !hd.want_on)
+        hd.on_us = cz_time_us();
     hd.want_on = on;
     update_power_locked();
     pv_publish();
+    bool look = on && hd.missed;
     cz_mutex_unlock(&hd_mx);
+    if (look)
+        cz_sem_post(&hd_sem);
 }
 
 void cz_hdmi_add_listener(cz_hdmi_listener_t fn, void *arg)
@@ -540,6 +549,13 @@ static void hpd_irq(unsigned pin, void *arg)
     cz_sem_post(&hd_sem);
 }
 
+static void notify(bool c)
+{
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(listeners); i++)
+        if (listeners[i].fn)
+            listeners[i].fn(c, listeners[i].arg);
+}
+
 static u32 pv_hpd_last;
 static void pv_hpd_poll(void)
 {
@@ -548,6 +564,29 @@ static void pv_hpd_poll(void)
         pv_hpd_last = v;
         cz_sem_post(&hd_sem);
     }
+}
+
+/* The sink after a blank or a short loss of HPD: true if it is another one (or
+ * another mode).  The firmware may have dropped the planes meanwhile. */
+static bool sink_changed_locked(void)
+{
+    if (hd.method != 1)
+        return false;
+    int w = hd.w, h = hd.h;
+    char mon[sizeof(hd.monitor)];
+    memcpy(mon, hd.monitor, sizeof(mon));
+    query_hw();
+    if (!hd.active) {                      /* no answer: keep what we had */
+        hd.active = true;
+        hd.w = w;
+        hd.h = h;
+        memcpy(hd.monitor, mon, sizeof(mon));
+    }
+    if (hd.powered)
+        for (int n = 0; n < CZ_HDMI_PLANES; n++)
+            if (hd.shown & (1u << n))
+                plane_send(n, &hd.layers[n]);
+    return w != hd.w || h != hd.h || strcmp(mon, hd.monitor) != 0;
 }
 
 static void hdmi_thread(void *arg)
@@ -567,9 +606,36 @@ static void hdmi_thread(void *arg)
         cz_sleep_ms(HPD_DEBOUNCE_MS);
         while (!cz_sem_wait(&hd_sem, 0)) {}    /* collapse bounces */
         bool c = hpd_level();
-        if (c == hd.connected)
-            continue;
         cz_mutex_lock(&hd_mx);
+        /* Blanked with a picture (the display sleeps): many monitors drop HPD
+         * for a moment when the signal goes, or when they go to standby.
+         * Acting on it would tear the desktop down, and reading the sink
+         * switches the output on, which wakes the monitor again.  Look when the
+         * output is wanted again. */
+        if (!hd.want_on && hd.connected && hd.shown) {
+            hd.missed = true;
+            cz_mutex_unlock(&hd_mx);
+            CZ_LOGD("hdmi", "HPD %s while the output is off", c ? "on" : "off");
+            continue;
+        }
+        bool check = hd.missed;
+        hd.missed = false;
+        if (!c && hd.connected && hd.on_us && cz_time_us() - hd.on_us < WAKE_SETTLE_US) {
+            cz_mutex_unlock(&hd_mx);
+            cz_sleep_ms(WAKE_PULSE_MS);        /* waking up, or really unplugged? */
+            cz_mutex_lock(&hd_mx);
+            c = hpd_level();
+            check = true;
+        }
+        if (c == hd.connected) {
+            bool other = c && check && sink_changed_locked();
+            cz_mutex_unlock(&hd_mx);
+            if (check)
+                CZ_LOGI("hdmi", "output back on: %s", !c ? "no sink" : other ? "another sink" : "same sink");
+            if (other)
+                notify(true);
+            continue;
+        }
         hd.connected = c;
         hd.hotplugs++;
         if (hd.method == 1) {
@@ -589,9 +655,7 @@ static void hdmi_thread(void *arg)
         cz_mutex_unlock(&hd_mx);
         CZ_LOGI("hdmi", "sink %s%s%s", c ? "connected" : "disconnected", hd.monitor[0] ? ": " : "",
                 c ? hd.monitor : "");
-        for (unsigned i = 0; i < CZ_ARRAY_SIZE(listeners); i++)
-            if (listeners[i].fn)
-                listeners[i].fn(c, listeners[i].arg);
+        notify(c);
     }
 }
 

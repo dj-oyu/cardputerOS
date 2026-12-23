@@ -41,6 +41,7 @@ struct cz_term {
     int x, y, w, h;
     int ox, oy;
     int cols, rows, fw, fh;
+    int lvx, lvy;                 /* first cell the LCD shows of a grid larger than it */
     shadow_t *shadow;
     bool full;
     bool active;

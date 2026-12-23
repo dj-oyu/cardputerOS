@@ -64,6 +64,10 @@ One user at a time.
 
 ## ISP and control loops
 
+The conversion is split into 16 bands of rows, shared with the worker cores (`cz_parallel_for`; `isp_begin` / `isp_rows`,
+same pixels and statistics as in one go: host test). On the device at 1 GHz: 640x480 in 8.4 ms instead of 33.3 ms, 320x240 in 3.2 ms
+instead of 12.8 ms. `camera` shows the time of the last one.
+
 Per frame, in this order:
 
 1. **Black level.**

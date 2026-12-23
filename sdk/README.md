@@ -79,7 +79,9 @@ CZ_ELF_APP("myapp", .title = "My App", .glyph = 'M', .color = CZ_RGB(40, 160, 25
 (`cz_ui_set_tick`), a redraw or the request to quit. `include/appkit.h` draws like the built-in apps:
 footers with the keys of the screen, lists, toggles, dialogs, busy boxes. The screen is 320x170
 RGB565 with the status bar on top (`CZ_UI_APP_Y`); on the HDMI desktop the app runs in a window of the
-same size. The headers' comments are the API's documentation.
+same size. There, `cz_ui_set_window_full(true)` covers the whole monitor, and `cz_ui_set_reflow(true)` gives the app a
+larger screen instead of an enlarged one (`cz_gfx()->width` x `height`, read again at every redraw). The headers'
+comments are the API's documentation.
 
 | Field of `CZ_ELF_APP(id, ...)` | |
 |---|---|

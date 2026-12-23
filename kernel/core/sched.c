@@ -1,6 +1,6 @@
 /* Cooperative scheduler, wait queues, mutexes, semaphores, sleep.
  *
- * Single core (core 0), no preemption.  The scheduler state is protected by
+ * Core 0 only (cores 1-3 just compute: smp.c), no preemption.  The scheduler state is protected by
  * masking IRQs, because IRQ handlers may wake threads.  When nothing is
  * runnable the scheduler idles in place with WFI (tickless: the generic timer
  * is programmed for the earliest sleeper, or switched off if there is none).
@@ -374,6 +374,7 @@ static inline void hog_end(void)
 
 static void schedule(void)
 {
+    cz__core0_only("scheduler (a blocking call)");
     cz__progress++;
 #ifdef CZ_STALLCHECK
     cz__sched_entries++;
@@ -478,6 +479,7 @@ bool cz_thread_abort(cz_thread_t *t, bool hogs_only)
 
 void cz_yield(void)
 {
+    cz__core0_only("cz_yield()");
     cz_irqflags_t f = cz_irq_save();
     hog_end();
     cz__progress++;

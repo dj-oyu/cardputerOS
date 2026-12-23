@@ -97,7 +97,7 @@ void ak_draw_check(int x, int y, cz_color_t c);           /* 10x8 tick */
 enum { AK_IC_NONE = 0, AK_IC_FOLDER, AK_IC_FILE, AK_IC_TEXT, AK_IC_AUDIO, AK_IC_IMAGE, AK_IC_ARCHIVE,
        AK_IC_BIN, AK_IC_UP, AK_IC_DISPLAY, AK_IC_WIFI, AK_IC_BT, AK_IC_SOUND, AK_IC_SSH, AK_IC_POWER,
        AK_IC_CLOCK, AK_IC_STORAGE, AK_IC_INFO, AK_IC_PLUS, AK_IC_DEVICE, AK_IC_KEYBOARD,
-       AK_IC_PHONE, AK_IC_KEY, AK_IC_COUNT };
+       AK_IC_PHONE, AK_IC_KEY, AK_IC_REMOTE, AK_IC_COUNT };
 void ak_draw_icon(int x, int y, int icon, cz_color_t c, cz_color_t bg);
 void ak_draw_icon_scaled(int x, int y, int icon, int scale, cz_color_t c, cz_color_t bg);
 /* Text clipped to max_w pixels with ".." when too long.  Returns end x. */

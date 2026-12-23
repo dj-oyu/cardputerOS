@@ -825,7 +825,9 @@ int cz_tty_readline_ex(cz_tty_t *t, const char *prompt, char *buf, size_t len, i
             r = -1;
             break;
         }
+        cz_tty_size(t, &cols, &rows);        /* the terminal window may have been resized */
         cz_mutex_lock(&s->out_mx);
+        sh_ledit_resize(e, cols);
         int st = sh_ledit_feed(e, k);
         if (st != SH_LE_MORE)
             s->rl = NULL;

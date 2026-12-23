@@ -146,6 +146,8 @@ jobs, copy and paste (docs/modules/term.md).
 ## Limitations / notes
 * Commands from other modules must poll `cz_shell_interrupted()` themselves; there is no preemption.
 * Commands reading input should use `cz_tty_getc/getkey` (not `tty->read`) so type-ahead is not lost.
+* A resized terminal window: the line editor redraws at the next key (`sh_ledit_resize`; it assumes the terminal
+  wrapped the old line again, as ours does), `edit` too; `top` at its next picture.
 * Serial tty size is fixed at 80x24 (use `stty cols N rows M`); no ESC[6n size probing.
 * Variables are per session, not exported to anything.
 * czrun splits scripts on `;`; tests write `\x3b` (czrun decodes it in `serial`, the shell in `$'..'`).

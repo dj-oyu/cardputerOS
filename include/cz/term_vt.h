@@ -62,7 +62,9 @@ typedef void (*cz_vt_reply_fn)(void *ctx, const char *data, size_t n);
 /* scrollback_lines: lines kept above the main screen (0 = none). */
 cz_vt_t *cz_vt_create(int cols, int rows, int scrollback_lines);
 void cz_vt_destroy(cz_vt_t *vt);
-/* Change the grid size (keeps the top-left content, clears scrollback). */
+/* Change the grid size.  The main screen and the scrollback keep their text:
+ * wrapped lines are joined and broken again at the new width.  The alternate
+ * screen is cut or padded (its program repaints it). */
 int  cz_vt_resize(cz_vt_t *vt, int cols, int rows);
 void cz_vt_feed(cz_vt_t *vt, const void *data, size_t n);
 void cz_vt_set_reply(cz_vt_t *vt, cz_vt_reply_fn fn, void *ctx);
@@ -146,6 +148,11 @@ int  cz_term_view_offset(cz_term_t *t);
  * Activating forces a full redraw. Default: active. */
 void cz_term_set_active(cz_term_t *t, bool active);
 void cz_term_invalidate(cz_term_t *t);            /* full redraw on next render */
+/* Another pixel area (a resized desktop window, cz_ui_set_reflow): the grid
+ * follows with the same font, the text is wrapped again.  Call it from the
+ * app's thread, then render.  1: other columns or rows (tell the remote
+ * host), 0: the same grid, -CZ_ENOMEM / -CZ_EINVAL: nothing changed. */
+int  cz_term_resize(cz_term_t *t, int x, int y, int w, int h);
 /* Rate limited render (immediately if idle, else from a timer within ~30 ms). */
 void cz_term_request_render(cz_term_t *t);
 /* Cursor blinking: enable + toggle phase (call from a ~500 ms UI tick). */

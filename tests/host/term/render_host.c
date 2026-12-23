@@ -24,6 +24,7 @@ void cz_waitq_init(cz_waitq_t *w) { cz_list_init(&w->waiters); }
 int  cz_waitq_wait(cz_waitq_t *w, int t) { return -CZ_ETIMEDOUT; }
 void cz_waitq_wake_all(cz_waitq_t *w) {}
 void cz_sleep_ms(u32 ms) {}
+void cz_yield(void) {}
 static u64 now_ms;
 u64  cz_time_ms(void) { return now_ms; }
 u64  cz_time_us(void) { return 0; }
@@ -43,14 +44,19 @@ const cz_theme_t *cz_theme(void)
     static const cz_theme_t t = { .sel_bg = CZ_RGB(0x20, 0x50, 0xA0), .sel_fg = CZ_RGB(0xFF, 0xFF, 0xFF) };
     return &t;
 }
+static int lcd_x, lcd_y;
+void cz_ui_set_lcd_view(int x, int y) { lcd_x = x; lcd_y = y; }
 int  cz_pm_state(void) { return CZ_PM_ACTIVE; }
 
 /* ---- mock gfx (only what the terminal uses) --------------------------------- */
 static u16 fb[CZ_LCD_WIDTH * CZ_LCD_HEIGHT];
+static bool larger;             /* resize_test: a screen larger than fb */
 static int oob;
 
 void cz_gfx_pixel(int x, int y, cz_color_t c)
 {
+    if (larger && x >= 0 && y >= 0 && x < 960 && y < 512)
+        return;
     if (x < 0 || y < 0 || x >= CZ_LCD_WIDTH || y >= CZ_LCD_HEIGHT) {
         oob++;
         return;
@@ -307,6 +313,29 @@ static int copy_test(const char *path)
     key(t, CZ_KEY_C, 'c', cs);                            /* for the picture */
     key(t, CZ_KEY_UP, 0, 0);
     key(t, CZ_KEY_W, 'w', 0);
+    /* a larger window: the LCD's part follows the cursor */
+    larger = true;
+    int c, r;
+    cz_term_feed(t, "\x1b[2J\x1b[H$ ", 9);
+    CHECK(cz_term_resize(t, 0, 12, 960, 500) == 1 && !cz_term_copy_mode(t));
+    cz_term_size(t, &c, &r);
+    CHECK(c == 160 && r == 62);
+    cz_term_render(t);
+    CHECK(lcd_x == 0 && lcd_y == 0);
+    cz_term_feed(t, "\x1b[62;160H", 9);
+    cz_term_render(t);
+    CHECK(lcd_x == (160 - 53) * 6 && lcd_y == (62 - 19) * 8);
+    cz_term_feed(t, "\r", 1);
+    cz_term_render(t);
+    CHECK(lcd_x == 0 && lcd_y == (62 - 19) * 8);
+    CHECK(cz_term_resize(t, 0, 12, 962, 501) == 0);        /* the same grid */
+    CHECK(cz_term_resize(t, 0, 12, 5, 5) == -CZ_EINVAL);
+    CHECK(cz_term_resize(t, 0, 12, 320, 158) == 1);
+    larger = false;
+    cz_term_feed(t, "one two three", 13);
+    cz_term_render(t);
+    CHECK(lcd_x == 0 && lcd_y == 0);
+    key(t, CZ_KEY_C, 'c', cs);
     CHECK(oob == 0);
     FILE *f = fopen(path, "wb");
     fwrite(fb, 1, sizeof(fb), f);

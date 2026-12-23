@@ -207,19 +207,34 @@ void cz_gfx_save(cz_gfx_state_t *s)
     s->clip = cx->screen.clip;
     s->limit = cx->limit;
     s->target_clip = cx->tgt->clip;
+    s->w = cx->screen.width;
+    s->h = cx->screen.height;
+}
+
+/* a saved screen rectangle on a screen that has another size now */
+static cz_rect_t resized(cz_rect_t r, const cz_gfx_state_t *s, const cz_rect_t *b)
+{
+    if (r.x1 == s->w)
+        r.x1 = b->x1;
+    if (r.y1 == s->h)
+        r.y1 = b->y1;
+    return r;
 }
 
 void cz_gfx_restore(const cz_gfx_state_t *s)
 {
     cz_gfx_ctx_t *cx = CUR;
     cz_rect_t b = bounds_of(&cx->screen);
-    cz_rect_intersect(&cx->limit, &s->limit, &b);
-    cz_rect_intersect(&cx->screen.clip, &s->clip, &cx->limit);
+    cz_rect_t lim = resized(s->limit, s, &b), clip = resized(s->clip, s, &b);
+    cz_rect_intersect(&cx->limit, &lim, &b);
+    cz_rect_intersect(&cx->screen.clip, &clip, &cx->limit);
     cx->tgt = s->target ? s->target : &cx->screen;
     if (s->target)
         cx->tgt->clip = s->target_clip;
-    else
-        cz_rect_intersect(&cx->tgt->clip, &s->target_clip, &cx->limit);
+    else {
+        clip = resized(s->target_clip, s, &b);
+        cz_rect_intersect(&cx->tgt->clip, &clip, &cx->limit);
+    }
 }
 
 /* ======================================================================

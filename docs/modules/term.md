@@ -51,6 +51,15 @@ span both cells. The right cell (`SH_WIDE_CONT`) is never drawn on its own: when
 left cell is redrawn. A wide character the fonts lack is a 2-cell box. Checked on the device (run 38 in
 docs/HW_BRINGUP.md): kana, kanji of both JIS levels, half-width katakana and fullwidth letters.
 
+### Size changes (`cz_term_resize`)
+Terminal and SSH call `cz_ui_set_reflow` (`term.reflow`, default 1; docs/modules/gui.md, "Larger screens") and fit the
+grid to the screen at every REDRAW: 160x61 in a maximised window at 1080p. `cz_vt_resize` joins the rows
+autowrap continued (`CZ_VT_A_WRAP`), in the scrollback too, and breaks them at the new width; the cursor
+stays on its character. The alternate screen is cut or padded, as its program repaints it. A full screen keeps
+its last line at the bottom, so more rows bring lines back from the scrollback; a cleared one stays cleared. Copy
+mode and a selection end. SSH sends the new size to the host. The LCD shows the 53 columns around the cursor
+(`lcd_follow`): from column 0 while the cursor is within them. Rendering a large grid yields every 4 ms.
+
 ### Keys (`cz_term_key_to_bytes`)
 Arrows `ESC[A` / application `ESCOA`, with modifiers `ESC[1;mA` (m = 1+shift+2·alt+4·ctrl; Fn/Sym
 are layers, not modifiers). Home/End `ESC[H`/`ESC[F` (app: `ESCOH`/`ESCOF`), Ins/Del/PgUp/PgDn
@@ -111,10 +120,10 @@ by `cz_term_input()` (keys, paste, DA/CPR replies). `cz_term_tty_close()` makes 
   (exit 0) or message with the status; connection loss → message with the error; back to the list.
 * Settings: `term.cursor_blink` (0: steady cursor, saves wakeups; 1: 500 ms UI tick),
   `term.scrollback` (lines, default 1000, max 10000), `term.bold` (1), `term.fullscreen` (Terminal
-  app, 0), `term.osc52` (0), `term.paste_confirm` (1), `ssh.client.fullscreen` (1), `ssh.client.last_user`.
+  app, 0), `term.reflow` (1), `term.osc52` (0), `term.paste_confirm` (1), `ssh.client.fullscreen` (1), `ssh.client.last_user`.
 
 ## Tests
-* `tests/host/term/run.sh` — host cc + ASan/UBSan: 235 unit checks (wrap, cursor, regions, origin,
+* `tests/host/term/run.sh` — host cc + ASan/UBSan: 1473 unit checks (wrap, cursor, regions, origin,
   erase/insert/delete, tabs, SGR incl. colon forms, alt screens, replies, save/restore, OSC/DCS,
   charsets, UTF-8 edge cases, wide chars, scrollback, REP, resize, key encoding) plus transcript
   replay: real output of vim (edit, wrap), vim scrolling (Ctrl-D/U/E/Y/F, :split, nowrap+zl), less
@@ -123,15 +132,15 @@ by `cz_term_input()` (keys, paste, DA/CPR replies). `cz_term_tty_close()` makes 
   compared at 30 checkpoints against tmux's screen (`capture.py` records them, needs tmux).
 * `tests/host/term/render_host.c` + `png.py` — renders transcripts with the real 6x8 font on the
   host (mock gfx) to PNG for legibility review; also checks no out-of-bounds drawing.
-* The same script: 61 checks of selections, OSC 52, paste and clipboard (`test_select.c`) and 28 of copy mode, mouse and
+* The same script: 61 checks of selections, OSC 52, paste and clipboard (`test_select.c`) and 37 of copy mode, mouse, resize and
   paste with key and pointer events (`render_host --copy`). In QEMU: `run_all.py -k jobs` (`copy-keys`, `copy-ssh`, `copy-mouse`).
 * Emulator: `python3 tools/build.py -B build/term -D CZ_SELFTEST_TERM` then
   `python3 tools/emu/czrun.py -k build/term/kernel8.img --run 'wait term selftest: .* ready; type help\n; key PAGEUP+shift; shot a.png'`
   (shell output, scrollback, line editing, shell `top`, Ctrl+C, `stty` = 53x21 verified on screenshots).
 
 ## Limitations / TODO
-* No mouse reporting, no left/right margins (DECSLRM), no double-width/height lines, no
-  reflow on resize (scrollback is cleared when the width changes), no 132-column mode.
+* No mouse reporting, no left/right margins (DECSLRM), no double-width/height lines, no 132-column mode.
+* The Python app keeps 53 columns (its window enlarges the text). Resizing has run in QEMU only.
 * Combining characters are dropped; wide glyphs missing from the fonts (Hangul, emoji) are drawn as a
   2-cell box. The Misaki glyphs are 8 px tall in a 6x8 grid: kanji are legible but dense.
 * Application keypad mode is tracked but the Sym-layer keypad always sends plain digits.

@@ -72,6 +72,7 @@ int  sh_ledit_feed(sh_ledit_t *e, int key);   /* SH_LE_* */
 void sh_ledit_done(sh_ledit_t *e);            /* free temporaries */
 /* Take the prompt and the line off the screen (the cursor is then at the start
  * of an empty row: others may print whole lines), and draw them again. */
+void sh_ledit_resize(sh_ledit_t *e, int cols);   /* the terminal's width changed */
 void sh_ledit_hide(sh_ledit_t *e);
 void sh_ledit_show(sh_ledit_t *e);
 /* Visible width: skips ANSI escape sequences, counts UTF-8 code points. */

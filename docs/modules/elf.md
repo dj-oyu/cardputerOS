@@ -198,6 +198,8 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
 * `run_all.py -k elf_api` (`elf_api.c`): the permission question and its default, Settings > *App permissions*, and the API through
   libcz: threads, locks, timers, heap, files, settings, clipboard, sound, microphone, camera, images, IMU, HTTP, TLS,
   crypto, dialogs, full screen; then `hello` on the HDMI desktop.
+* `run_all.py -k elf_window_full` (`elf_full.c`): an app that covers the monitor (`cz_ui_set_window_full`) with a screen of
+  its proportions (`cz_ui_set_reflow`), unplugged and plugged in again.
 * CI builds the SDK of every run and builds `examples/hello` (compared with `tools/build.py`'s) and a
   `czapp.py new` project with it, with GCC 15.2 found by the make rules.
 

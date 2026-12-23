@@ -11,6 +11,7 @@ Contracts: `include/cz/kernel.h`, `mem.h`, `hal.h`, `pv_guest.h` (all changes ad
 | `kernel/arch/exceptions.c` | register dump + FP backtrace, panic "CPU exception ... NULL pointer access ..."; EL1 only: faults of ELF apps go to services/elf ([elf.md](elf.md)) |
 | `kernel/arch/uspace.c` | user address spaces and EL0 (`include/cz/uspace.h`, see "EL0") |
 | `kernel/core/sched.c` | cooperative scheduler, wait queues, mutex, semaphore, join, stack canaries, stats |
+| `kernel/core/smp.c`, `kernel/arch/smp_entry.S` | cores 1-3 as compute workers (`include/cz/smp.h`, see "Worker cores"), shell command `cores` |
 | `kernel/core/time.c` | generic timer (CNTV), exact tick<->us conversion, IRQ-safe software timers, wall clock (`cz_wallclock` seconds; `cz_wallclock_us` / `cz_wallclock_set_us` keep the sub-second part, for clocks that show seconds) |
 | `kernel/core/irq.c` | BCM2835/2836 interrupt controller, per-IRQ counters |
 | `kernel/core/console.c` | console UART (IRQ RX ring, buffered TX), PV console mirror, log ring, `cz_panic` |
@@ -76,6 +77,28 @@ remapped cacheable and added to the heap (2 MiB granularity).
   caller's address. When the timer ends one, the thread records it, and `cz_thread_info_t.timer_wake_pc`
   reports it. `wakeups` prints it as `last 0x…`, so a thread the timer keeps waking can be traced to
   the line that sleeps: `tools/symbolize.py <elf> <file>`. The cost is one store per wait.
+
+## Worker cores (`kernel/core/smp.c`)
+The kernel locks by masking the IRQs of core 0, so all of it stays there. Cores 1-3 only run the items of a
+`cz_parallel_for(n, fn, arg)`; the calling thread takes items too.
+* **Start.** At the first use, not at a fixed point of the boot: without a monitor at a fractional scale (whose first frame
+  already uses them) a boot does not depend on them. Core 0 writes the entry into the firmware's
+  spin table and sends an event; each core drops to EL1, takes over core 0's page tables and waits in WFI with all interrupts masked.
+* **Hand-over.** Core 0 rings a worker's local mailbox, whose masked interrupt ends the WFI. Items are taken from an atomic
+  counter. The last worker to finish rings core 0's mailbox (`CZ_IRQ_LOCAL_MBOX0`), which wakes the caller. No polling.
+* **One at a time.** A second thread that calls meanwhile does its items itself on core 0.
+* **Rules for items** (`include/cz/smp.h`): memory and arithmetic only. `cz_yield`, everything that blocks, `cz_malloc`/`cz_free` and
+  `cz_log` panic by name on a worker; other kernel calls are not checked. Scratch memory needs a copy per core.
+* **Faults.** An exception or a panic on a worker is handed to core 0, which panics with it (`core 2: CPU exception ...`),
+  so the screen, the record and the restart work as always. An item that runs for 10 s panics (`core 2 hung: item 5 of 0x...`;
+  resolve the address with `tools/symbolize.py`).
+* **Stacks**: 32 KiB for items and 8 KiB for exceptions per core, in the unused half of the boot stacks, with a canary.
+* **Users**: the camera's ISP and the HDMI shrinker. Limits: [power.md](power.md).
+* `cores` shows items, busy time and wakeups per core; `cores bench` checks results and speed on 1-4 cores; `cores load
+  CORES S` keeps them busy to measure the current; `cores test fault|malloc|yield|hang` panics on purpose.
+* Tests: `run_all.py -k cores`, `test_smp` in the self test. On the device (run 47): started in 113 us, a hand-over
+  takes about 2 us, computing is 3.98 times faster on 4 cores. Copying memory is not faster at all: one core already fills
+  the memory bus, so share arithmetic, not `memcpy`. A fault on a worker ended in the panic and the restart; a hang was only tried in QEMU.
 
 ## Time
 * tick->us uses a 64.64 multiplier rounded up and us->ticks rounds up, so a CNTV interrupt always
@@ -200,8 +223,8 @@ A53). QEMU timing jitter dominates worst-case numbers, so the O(1) bound is not 
 * No periodic tick: with nothing scheduled the CNTV timer is switched off and core 0 sits in WFI.
   Measured (plain QEMU, kernel-only build): 1 timer wakeup and 1 IRQ during a 1 s sleep, 99.9 %
   idle, 0 context switches. In the emulator the PV poll adds 100 wakeups/s (99.4 % idle).
-* Cores 1-3 are never released: QMP `info registers -a` shows them at PC 0x310 in EL2 (spin-table
-  WFE stub) while core 0 is at the instruction after `wfi` in `idle_wait`.
+* Cores 1-3 stay in the firmware's WFE stub until the first `cz_parallel_for()`, and in WFI between computations
+  (`cores` counts their wakeups: 0 while idle).
 * Wakeup precision: 0-22 us late when the CPU is busy; 0.1-2.6 ms (rarely ~10 ms) when idle under
   QEMU on macOS - QEMU waking a halted vCPU with host timer slack, not the kernel.
 
@@ -273,7 +296,8 @@ Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
   EL2->EL1: HCR_EL2.RW, CNTHCTL_EL2 EL1PCTEN/EL1PCEN, CNTVOFF_EL2 = 0, CPTR_EL2.TFP = 0, SCTLR_EL1
   RES1 only, CPACR_EL1.FPEN before any C code, VBAR_EL1 2 KiB aligned.
 * Nothing is placed below 0x80000: heap from `__heap_start`, stacks/page tables inside the image.
-  Page 0 is never needed again (no SMP). A SEV only makes cores 1-3 re-read a zero spin entry.
+  Page 0 is mapped once more, for the spin table (`cz_mmu_release_cores`). A SEV before that only makes cores 1-3
+  re-read a zero spin entry.
 * Timer IRQ: CNTV -> core 0 via 0x40000040 bit 3, source 0x40000060 bit 3; GPU IRQs routed to core 0
   (0x4000000C = 0), GPU pending via source bit 8. FIQ unused and masked.
 * RAM: with `gpu_mem=16` a 512 MB part reports ARM 0x0-0x1F000000; the DMA pool (0x1A000000) and

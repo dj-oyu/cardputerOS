@@ -30,14 +30,22 @@ typedef struct {
     cz_ui_pointer_t ptr;      /* the pointer event when modal_key() returned 2 */
 } modal_t;
 
+/* The app area, also after its window was resized; the LCD mirror of a larger
+ * window shows its middle, where the dialogs are. */
+static void modal_area(modal_t *m)
+{
+    m->area = ui_app_rect();
+    cz_gfx_set_clip(&m->area);
+    cz_ui_set_lcd_view((m->area.x1 - CZ_LCD_WIDTH) / 2, (m->area.y1 - CZ_LCD_HEIGHT) / 2);
+}
+
 static void modal_begin(modal_t *m)
 {
     memset(m, 0, sizeof(*m));
     m->ptr_was = cz_ui_set_pointer(true);
     cz_gfx_save(&m->gs);
     cz_gfx_set_target(NULL);
-    m->area = ui_app_rect();
-    cz_gfx_set_clip(&m->area);
+    modal_area(m);
     m->pix = cz_gfx_pixels_save(&m->area);
 }
 
@@ -85,6 +93,7 @@ static int modal_key(modal_t *m, cz_key_event_t *k)
             return -1;
         if (t == CZ_UI_EV_REDRAW) {
             m->redraw_seen = true;
+            modal_area(m);
             return 0;
         }
         if (t == CZ_UI_EV_POINTER) {
@@ -433,6 +442,7 @@ void cz_ui_message(const char *title, const char *msg)
                 break;
             continue;
         }
+        dialog_layout(title, msg, &r, &text);   /* the window may have another size */
         draw_dialog(&m, title, msg, ok, 1, 0, &r, &text);
         cz_gfx_present();
     }
@@ -492,6 +502,7 @@ static bool ask(const char *title, const char *msg, int focus)
             else
                 continue;
         }
+        dialog_layout(title, msg, &r, &text);   /* the window may have another size */
         draw_dialog(&m, title, msg, yn, 2, focus, &r, &text);
         cz_gfx_present();
     }

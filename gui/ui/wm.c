@@ -6,12 +6,14 @@
  * status bar shows: wm_tray.c), title
  * bars with minimise / maximise / close marks, and a root menu that lists
  * the apps.  The mouse (pointer.c) works as in JWM: drag a title bar to
- * move, double-click it to maximise, click the marks, the task buttons and
- * the menu; a right click on the desktop opens the menu.  The keyboard does
+ * move, an edge or a corner to resize, double-click it to maximise, click
+ * the marks, the task buttons and the menu; a right click on the desktop
+ * opens the menu.  The keyboard does
  * all of it too (docs/USAGE.md):
  *
  *   Fn+Esc (HOME)     root menu          Alt+Tab / Alt+Shift+Tab  next window
  *   Alt+Enter         maximise / restore Alt+M                    minimise
+ *   Alt+Shift+Enter, Alt+F11  full screen Alt+- / Alt+=            smaller / larger
  *   Alt+Q, Alt+F4     close              Alt+arrows (Alt+F/Z/X/C) move
  *   Alt+1..9          workspace N        Alt+Shift+1..9           send the window there
  *   Ctrl+Alt+Left/Right  previous / next workspace (with Shift: take the window along)
@@ -27,8 +29,13 @@
  * HiDPI: an app keeps its logical 320x170 screen; its window surface has
  * scale k (the desktop scale D, wm.scale, auto = height / 480, so 2 at
  * 1080p), and gfx draws every primitive and glyph at k times the
- * resolution (vector fonts, cz/vfont.h).  A maximised window uses the
- * largest k that fits.  A fractional wm.scale (1.25, 1.5, 1.75, 2.5, ...)
+ * resolution (vector fonts, cz/vfont.h).  A window can have any size: the
+ * app's screen is shown as large as fits in it (the view), drawn at the next
+ * integer scale k and shrunk (scaler.c) into a buffer of the window's own;
+ * bars fill the rest.  An app that lays itself out for any size (terminals,
+ * cz_ui_set_reflow) gets a larger logical screen (aw x ah) instead, at the
+ * desktop's scale: the LCD then mirrors a 320x170 part of it.  Only while an edge is dragged the last picture is
+ * stretched instead (nearest); the app redraws at the new k on release.  A fractional wm.scale (1.25, 1.5, 1.75, 2.5, ...)
  * draws the whole desktop at the next integer scale into a larger buffer
  * and shrinks what changed into the scan-out buffer (scaler.c).  The LCD mirrors the focused window (wm.lcd=1):
  * each window also has a 1x shadow surface that gfx draws every call into a
@@ -47,6 +54,7 @@
 #include "ui_priv.h"
 #include "wallpaper.h"
 #include "scaler.h"
+#include <cz/smp.h>
 #include "wm_tray.h"
 #include <cz/gfx.h>
 #include <cz/hdmi.h>
@@ -70,6 +78,7 @@
 #define MENU_MAX 24
 #define MOVE_STEP 24
 #define WS_MAX   9
+#define K_MAX    12          /* largest surface scale (320 x 12 = 3840) */
 #define PG_GAP   3           /* between two pager boxes */
 
 void cz_pm_sleep_now(void) __attribute__((weak));
@@ -87,15 +96,27 @@ struct wm_win {
     cz_gfx_ctx_t lcd;            /* its 1x shadow: what the LCD mirror shows */
     u16 *lcd_pix;                /* NULL: no shadow (wm.lcd=0, no memory) */
     int k;                       /* surface scale */
+    int aw, ah;                  /* the app's logical screen (hidden status bar rows included): */
+    bool reflow;                 /* 320x170, or as large as the window has room for */
+    int lx, ly;                  /* reflow: the part of it the LCD mirrors */
     int ws;                      /* its workspace */
-    bool fullscreen, minimized, maximized;
-    int x, y;                    /* frame top-left, physical */
-    int rx, ry, rk;              /* position and scale before maximising */
+    bool fullscreen;             /* the app hides its status bar: 170 rows, not 158 */
+    bool minimized, maximized;
+    bool full;                   /* covers the whole monitor, no frame, no taskbar */
+    bool sizing;                 /* an edge is being dragged: the view is stretched */
+    int x, y;                    /* frame top-left, physical (also while maximised / full: */
+    int cw, ch;                  /* client size       where the window goes back to) */
+    int vw, vh;                  /* the app's screen as shown in the client (view_rect) */
+    u16 *view;                   /* vw x vh: the surface shrunk; NULL: shown 1:1, or no memory */
+    ui_taps_t *tx, *ty;
+    cz_rect_t stale;             /* of view: the surface changed since it was shrunk */
 };
 
 /* what the mouse is over (hit_test) */
 enum { HIT_DESKTOP, HIT_MENU, HIT_MENU_ROW, HIT_APPS, HIT_PAGER, HIT_TASK, HIT_BAR, HIT_TITLE, HIT_CLOSE,
-       HIT_MAX, HIT_MIN, HIT_CLIENT, HIT_FRAME, HIT_NONE };
+       HIT_MAX, HIT_MIN, HIT_CLIENT, HIT_FRAME, HIT_RESIZE, HIT_NONE };
+enum { EDGE_L = 1, EDGE_R = 2, EDGE_T = 4, EDGE_B = 8 };    /* HIT_RESIZE: hit_t.idx */
+enum { CUR_ARROW, CUR_EW, CUR_NS, CUR_NWSE, CUR_NESW, CUR_N };
 
 static struct {
     bool active, shown;
@@ -133,8 +154,16 @@ static struct {
     /* mouse */
     int cx, cy;                  /* cursor (physical) */
     bool cur_on;
-    u8 *cur_fill, *cur_edge;     /* coverage masks at the desktop scale */
-    int cur_w, cur_h, cur_hot;
+    struct {                     /* coverage masks at the desktop scale, built when first shown */
+        u8 *fill, *edge;
+        int w, h, hot;
+    } cur[CUR_N];
+    int cur_shape;               /* CUR_* */
+    struct {                     /* an edge being dragged */
+        wm_win_t *w;             /* NULL: none */
+        int edges, px, py;       /* EDGE_*, where the button went down */
+        int x, y, cw, ch;        /* the window then */
+    } rs;
     int task_x0, task_bw;        /* task buttons as last drawn (logical); bw 0 = none */
     struct {
         int kind;                /* HIT_* the left button went down on */
@@ -172,6 +201,7 @@ static wm_win_t wins[MAX_WIN];
  * what the last frame changed.  wm_mx guards all of it. */
 #define DMG_MAX    8
 #define BAND_PX    (48 * 1024)   /* drawn and shrunk between two yields */
+#define SHRINK_MIN_PX 4096        /* output pixels per core, at least (~10 us each way to hand over) */
 enum { PH_BG, PH_WIN, PH_UI, PH_CURSOR, PH_OUT, PH_FLUSH, PH_SYNC, PH_FLIP, PH_N };
 static struct {
     cz_rect_t r[DMG_MAX];        /* waiting (physical, whole logical pixels) */
@@ -212,19 +242,112 @@ cz_gfx_ctx_t *wm_win_gctx(wm_win_t *w) { return w ? &w->gctx : NULL; }
 static int app_rows(const wm_win_t *w) { return w->fullscreen ? APP_H : APP_H - CZ_UI_APP_Y; }
 static int app_y0(const wm_win_t *w) { return w->fullscreen ? 0 : CZ_UI_APP_Y; }
 
+static int view_rows(const wm_win_t *w) { return w->ah - app_y0(w); }       /* of the app's screen, shown */
+
+static int work_h(void) { return wm.H - BAR_H * wm.D; }
+static int def_k(void) { return wm.lowres ? 1 : wm.D; }      /* a new window's surface scale */
+
 static cz_rect_t client_rect(const wm_win_t *w)
 {
     int b = wm.D, t = TITLE_H * wm.D;
-    return cz_rect_xywh(w->x + b, w->y + t, APP_W * w->k, app_rows(w) * w->k);
+    if (w->full)
+        return (cz_rect_t){ 0, 0, wm.W, wm.H };
+    if (w->maximized)                            /* no side borders: 1080p fits 6x exactly */
+        return (cz_rect_t){ 0, t, wm.W, work_h() };
+    return cz_rect_xywh(w->x + b, w->y + t, w->cw, w->ch);
 }
 
 static cz_rect_t frame_rect(const wm_win_t *w)
 {
     int b = wm.D, t = TITLE_H * wm.D;
-    return cz_rect_xywh(w->x, w->y, APP_W * w->k + 2 * b, t + app_rows(w) * w->k + b);
+    if (w->full)
+        return (cz_rect_t){ 0, 0, wm.W, wm.H };
+    if (w->maximized)
+        return (cz_rect_t){ 0, 0, wm.W, work_h() };
+    return cz_rect_xywh(w->x, w->y, w->cw + 2 * b, t + w->ch + b);
 }
 
-static int work_h(void) { return wm.H - BAR_H * wm.D; }
+static cz_rect_t title_rect(const wm_win_t *w)
+{
+    cz_rect_t f = frame_rect(w);
+    f.y1 = CZ_MIN(f.y1, f.y0 + TITLE_H * wm.D);
+    return f;
+}
+
+/* where the app's screen is in the client: centred */
+static cz_rect_t view_rect(const wm_win_t *w)
+{
+    cz_rect_t c = client_rect(w);
+    if (w->sizing && w->reflow)                  /* the picture stays until the app has its new size */
+        return cz_rect_xywh(c.x0, c.y0, w->vw, w->vh);
+    return cz_rect_xywh(c.x0 + (c.x1 - c.x0 - w->vw) / 2, c.y0 + (c.y1 - c.y0 - w->vh) / 2, w->vw, w->vh);
+}
+
+/* the smallest client: the app at 1x, the title bar's marks */
+static int min_cw(void) { return (CZ_MAX(APP_W, 150 * wm.D) + wm.D - 1) / wm.D * wm.D; }
+static int min_ch(void) { return (CZ_MAX(APP_H, 60 * wm.D) + wm.D - 1) / wm.D * wm.D; }
+
+/* The logical screen for the client: 320 x app_rows, unless the app takes any
+ * size.  Then as much as fits at the desktop's scale; a client too small for
+ * 320 x app_rows at that scale gets smaller text instead (widgets need that much),
+ * and both fill the client. */
+static void want_size(const wm_win_t *w, int *aw, int *rows)
+{
+    *aw = APP_W;
+    *rows = app_rows(w);
+    if (!w->reflow)
+        return;
+    cz_rect_t c = client_rect(w);
+    int cw = c.x1 - c.x0, ch = c.y1 - c.y0, k = def_k();
+    if (cw < APP_W * k || ch < *rows * k) {
+        if (cw * *rows <= ch * APP_W)
+            *rows = CZ_MAX(*rows, ch * APP_W / cw);
+        else
+            *aw = CZ_MAX(APP_W, cw * *rows / ch);
+        k = cw / *aw;
+        if (k < 1 || cw - *aw * k > cw / 25)     /* fit_view: near an integer scale it is that one */
+            return;
+    }
+    *aw = cw / k;
+    *rows = ch / k;
+}
+
+/* The largest view with the app's proportions (aw x rows) that fits in the client;
+ * returns the surface scale it needs.  Within 4 % above an integer scale it
+ * is that one: sharp, and copied instead of shrunk. */
+static int fit_view(wm_win_t *w, int aw, int rows)
+{
+    cz_rect_t c = client_rect(w);
+    int cw = CZ_MIN(c.x1 - c.x0, aw * K_MAX), ch = CZ_MIN(c.y1 - c.y0, rows * K_MAX);
+    if (cw * rows <= ch * aw) {
+        w->vw = cw;
+        w->vh = cw * rows / aw;
+    } else {
+        w->vh = ch;
+        w->vw = ch * aw / rows;
+    }
+    int q = w->vw / aw;
+    if (q >= 1 && w->vw - aw * q <= w->vw / 25) {
+        w->vw = aw * q;
+        w->vh = rows * q;
+        return q;
+    }
+    return CZ_CLAMP(CZ_MAX((w->vw + aw - 1) / aw, (w->vh + rows - 1) / rows), 1, K_MAX);
+}
+
+static bool visible(const wm_win_t *w) { return w->used && !w->minimized && w->ws == wm.ws; }
+
+/* The taskbar hides while the window in front is full screen (not while
+ * the menu is open). */
+static bool bar_shown(void)
+{
+    if (wm.menu_open)
+        return true;
+    for (int i = wm.n - 1; i >= 0; i--)
+        if (visible(wm.order[i]))
+            return !wm.order[i]->full;
+    return true;
+}
 
 /* outward to whole logical desktop pixels, inside the screen */
 static cz_rect_t align_d(cz_rect_t r)
@@ -241,12 +364,11 @@ static cz_rect_t align_d(cz_rect_t r)
 
 static void clamp_pos(wm_win_t *w)
 {
-    cz_rect_t f = frame_rect(w);
-    int fw = f.x1 - f.x0, fh = f.y1 - f.y0, d = wm.D;
+    int d = wm.D, fw = w->cw + 2 * d, fh = w->ch + (TITLE_H + 1) * d;
     int minv = TITLE_H * d;                       /* keep a piece of the title bar visible */
     w->x = CZ_CLAMP(w->x, -fw + 64 * d, wm.W - 64 * d);
     w->y = CZ_CLAMP(w->y, 0, CZ_MAX(0, work_h() - minv));
-    if (fh <= work_h() && w->y + fh > work_h() && !w->maximized)
+    if (fh <= work_h() && w->y + fh > work_h())
         w->y = CZ_MAX(0, CZ_MIN(w->y, work_h() - fh));
     w->x = w->x / d * d;
     w->y = w->y / d * d;
@@ -394,17 +516,105 @@ static void draw_frame(wm_win_t *w, bool focused)
     title_buttons(x + fw - 1, y + 1, TITLE_H - 1, txt);
 }
 
-/* copy the window's pixels that fall into r (physical) */
+/* ui_scaler_rect() shared with the worker cores, in strips of whole groups of 3
+ * rows (the fast path keeps source rows between the rows of a group). */
+typedef struct {
+    const u16 *src;
+    u16 *dst;
+    const ui_taps_t *tx, *ty;
+    int sst, dst_st, x0, y0, x1, y1, rows;
+} shrink_t;
+
+static void shrink_strip(void *arg, int i, int core)
+{
+    const shrink_t *s = arg;
+    int y = s->y0 + i * s->rows;
+    ui_scaler_rect_slot(core, s->src, s->sst, s->dst, s->dst_st, s->tx, s->ty, s->x0, y, s->x1,
+                        CZ_MIN(y + s->rows, s->y1));
+}
+
+_Static_assert(UI_SCALER_SLOTS >= CZ_MAX_CORES, "a scratch slot per core");
+
+static void shrink(const u16 *src, int sst, u16 *dst, int dst_st, const ui_taps_t *tx, const ui_taps_t *ty, int x0,
+                   int y0, int x1, int y1)
+{
+    int h = y1 - y0, w = x1 - x0;
+    if (h <= 0 || w <= 0)
+        return;
+    shrink_t s = { src, dst, tx, ty, sst, dst_st, x0, y0, x1, y1, h };
+    int n = CZ_MIN(cz_smp_cores(), h * w / SHRINK_MIN_PX);   /* a small area is not worth the hand-over */
+    if (n > 1)
+        s.rows = (h + n * 3 - 1) / (n * 3) * 3;
+    cz_parallel_for((h + s.rows - 1) / s.rows, shrink_strip, &s);
+}
+
+/* shrink what changed in the surface into w->view (wm_mx held), in bands
+ * with a yield between them */
+static void refresh_view(wm_win_t *w)
+{
+    cz_rect_t q = w->stale;
+    w->stale = cz_rect_xywh(0, 0, 0, 0);
+    if (cz_rect_empty(&q))
+        return;
+    int k = w->k, sst = w->aw * k, band = CZ_CLAMP(BAND_PX / (q.x1 - q.x0), 6, 512) / 3 * 3;
+    const u16 *src = w->pix + (size_t)app_y0(w) * k * sst;
+    for (int y = q.y0; y < q.y1; y += band) {
+        shrink(src, sst, w->view, w->vw, w->tx, w->ty, q.x0, y, q.x1, CZ_MIN(y + band, q.y1));
+        cz_yield();
+    }
+}
+
+/* while an edge is dragged; an app that takes any size keeps its picture */
+static bool stretched(const wm_win_t *w) { return w->sizing && !w->reflow; }
+
+static void fill_px(cz_rect_t a, const cz_rect_t *clip, cz_color_t c)
+{
+    if (!cz_rect_intersect(&a, &a, clip))
+        return;
+    for (int y = a.y0; y < a.y1; y++) {
+        u16 *o = wm.fb + (size_t)y * (wm.pitch / 2);
+        for (int x = a.x0; x < a.x1; x++)
+            o[x] = c;
+    }
+}
+
+/* the window's pixels that fall into r (physical), and the bars beside them */
 static void draw_client(wm_win_t *w, const cz_rect_t *r)
 {
-    cz_rect_t c = client_rect(w), d;
+    cz_rect_t c = client_rect(w), v = view_rect(w), d;
     if (!cz_rect_intersect(&d, &c, r))
         return;
-    int k = w->k, sst = APP_W * k, dst = wm.pitch / 2, n = d.x1 - d.x0;
-    const u16 *src = w->pix + (app_y0(w) * k + (d.y0 - c.y0)) * sst + (d.x0 - c.x0);
-    u16 *o = wm.fb + d.y0 * dst + d.x0;
-    for (int y = d.y0; y < d.y1; y++, src += sst, o += dst)
-        memcpy(o, src, (size_t)n * 2);
+    if (v.x0 > c.x0 || v.y0 > c.y0 || v.x1 < c.x1 || v.y1 < c.y1) {
+        cz_color_t bar = w->full || w->reflow ? CZ_BLACK : cz_theme()->bg;
+        fill_px((cz_rect_t){ c.x0, c.y0, c.x1, v.y0 }, r, bar);
+        fill_px((cz_rect_t){ c.x0, v.y1, c.x1, c.y1 }, r, bar);
+        fill_px((cz_rect_t){ c.x0, v.y0, v.x0, v.y1 }, r, bar);
+        fill_px((cz_rect_t){ v.x1, v.y0, c.x1, v.y1 }, r, bar);
+        if (!cz_rect_intersect(&d, &v, &d))
+            return;
+    }
+    int k = w->k, sst = w->aw * k, srows = view_rows(w) * k, dst = wm.pitch / 2, n = d.x1 - d.x0;
+    const u16 *src = w->pix + (size_t)app_y0(w) * k * sst;
+    u16 *o = wm.fb + (size_t)d.y0 * dst + d.x0;
+    bool same = w->vw == sst && w->vh == srows;
+    if (same || (w->view && !stretched(w))) {
+        if (!same) {
+            refresh_view(w);
+            src = w->view;
+            sst = w->vw;
+        }
+        src += (size_t)(d.y0 - v.y0) * sst + (d.x0 - v.x0);
+        for (int y = d.y0; y < d.y1; y++, src += sst, o += dst)
+            memcpy(o, src, (size_t)n * 2);
+    } else {                                     /* while it is resized (or without memory): nearest */
+        u32 step = ((u32)sst << 16) / (u32)w->vw, f0 = (u32)(d.x0 - v.x0) * step + step / 2;
+        for (int y = d.y0; y < d.y1; y++, o += dst) {
+            const u16 *s = src + (size_t)((y - v.y0) * srows / w->vh) * sst;
+            u32 f = f0;
+            for (int x = 0; x < n; x++, f += step)
+                o[x] = s[f >> 16];
+        }
+    }
     wm.composed_px += (u64)n * (u64)(d.y1 - d.y0);
 }
 
@@ -562,14 +772,19 @@ void wm_overlay(const char *toast, const char *osd_label, int osd_pct)
     cz_mutex_unlock(&wm_mx);
 }
 
+#define MENU_EXTRA 3         /* rows after the apps */
 static cz_rect_t menu_rect(void)
 {
-    int h = 30 + wm.menu_n * MENU_ROW + 8 + 2 * MENU_ROW + 6;
+    int h = 30 + wm.menu_n * MENU_ROW + 8 + MENU_EXTRA * MENU_ROW + 6;
     int y = wm.lh - BAR_H - 4 - h;
     return cz_rect_xywh(4, CZ_MAX(4, y), MENU_W, h);
 }
 
-static const char *const menu_extra[2] = { "Show desktop", "Turn screen off" };
+static const char *menu_extra(int i)
+{
+    static const char *const s[MENU_EXTRA] = { "Full screen", "Show desktop", "Turn screen off" };
+    return i == 0 && wm.focus && wm.focus->full ? "Leave full screen" : s[i];
+}
 
 static void draw_menu(void)
 {
@@ -581,7 +796,7 @@ static void draw_menu(void)
     cz_gfx_vtext(x + 12, y + 7, "CardputerOS", CZ_VFONT_SANS_BOLD, 14, t->accent);
     int th = cz_gfx_vtext_height(CZ_VFONT_SANS, 13);
     int ry = y + 30;
-    for (int i = 0; i < wm.menu_n + 2; i++) {
+    for (int i = 0; i < wm.menu_n + MENU_EXTRA; i++) {
         if (i == wm.menu_n) {
             cz_gfx_hline(x + 10, ry + 4, w - 20, mix(t->border, t->panel, 160));
             ry += 8;
@@ -596,7 +811,8 @@ static void draw_menu(void)
             cz_gfx_vtext_fit(x + 34, ry + (MENU_ROW - th) / 2, a->title ? a->title : a->id, w - 44,
                              CZ_VFONT_SANS, 13, fg);
         } else {
-            cz_gfx_vtext(x + 34, ry + (MENU_ROW - th) / 2, menu_extra[i - wm.menu_n], CZ_VFONT_SANS, 13, fg);
+            cz_gfx_vtext(x + 34, ry + (MENU_ROW - th) / 2, menu_extra(i - wm.menu_n), CZ_VFONT_SANS, 13,
+                         i == wm.menu_n && !(wm.focus && visible(wm.focus)) ? t->dim : fg);
         }
         ry += MENU_ROW;
     }
@@ -609,13 +825,17 @@ static void draw_menu(void)
 static const float arrow[][2] = {
     { 0, 0 }, { 0, 16 }, { 4, 12.3f }, { 6.8f, 18.6f }, { 9.2f, 17.6f }, { 6.5f, 11.6f }, { 11.5f, 11.6f },
 };
+/* resizing: a double arrow around 0,0, turned for the edge */
+static const float darrow[][2] = {
+    { -10, 0 }, { -5, -5 }, { -5, -1.5f }, { 5, -1.5f }, { 5, -5 }, { 10, 0 }, { 5, 5 }, { 5, 1.5f },
+    { -5, 1.5f }, { -5, 5 },
+};
 
-static bool in_arrow(float x, float y)
+static bool in_poly(const float (*p)[2], int n, float x, float y)
 {
     bool in = false;
-    int n = (int)CZ_ARRAY_SIZE(arrow);
     for (int i = 0, j = n - 1; i < n; j = i++) {
-        float xi = arrow[i][0], yi = arrow[i][1], xj = arrow[j][0], yj = arrow[j][1];
+        float xi = p[i][0], yi = p[i][1], xj = p[j][0], yj = p[j][1];
         if ((yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi)
             in = !in;
     }
@@ -624,29 +844,48 @@ static bool in_arrow(float x, float y)
 
 static void cursor_free(void)
 {
-    cz_free(wm.cur_fill);
-    cz_free(wm.cur_edge);
-    wm.cur_fill = wm.cur_edge = NULL;
+    for (int i = 0; i < CUR_N; i++) {
+        cz_free(wm.cur[i].fill);
+        cz_free(wm.cur[i].edge);
+        wm.cur[i].fill = wm.cur[i].edge = NULL;
+    }
+    wm.cur_shape = CUR_ARROW;
 }
 
-static void cursor_build(void)
+static bool cursor_build(int shape)
 {
-    cursor_free();
+    if (wm.cur[shape].fill)
+        return true;
+    float p[CZ_ARRAY_SIZE(darrow)][2], bw = 12, bh = 19, org = 0;
+    int np = (int)CZ_ARRAY_SIZE(arrow);
+    if (shape == CUR_ARROW) {
+        memcpy(p, arrow, sizeof arrow);
+    } else {
+        np = (int)CZ_ARRAY_SIZE(darrow);
+        bw = bh = 21;
+        org = 10.5f;
+        for (int i = 0; i < np; i++) {
+            float x = darrow[i][0], y = darrow[i][1], h = 0.7071f;
+            p[i][0] = org + (shape == CUR_EW ? x : shape == CUR_NS ? y : (x - y) * h);
+            p[i][1] = org + (shape == CUR_EW ? y : shape == CUR_NS ? x : shape == CUR_NWSE ? (x + y) * h : -(x + y) * h);
+        }
+    }
     float s = (float)wm.D;
     int e = CZ_MAX(1, wm.D * 3 / 4);              /* edge width (physical) */
-    int w = (int)(12 * s) + 2 * e + 2, h = (int)(19 * s) + 2 * e + 2, o = e + 1;
+    int w = (int)(bw * s) + 2 * e + 2, h = (int)(bh * s) + 2 * e + 2, o = e + 1;
     u8 *fill = cz_malloc((size_t)w * h), *edge = cz_malloc((size_t)w * h);
     if (!fill || !edge) {
         cz_free(fill);
         cz_free(edge);
-        return;
+        return false;
     }
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++) {
             int n = 0;
             for (int sy = 0; sy < 4; sy++)
                 for (int sx = 0; sx < 4; sx++)
-                    n += in_arrow(((float)(x - o) + (sx + 0.5f) / 4) / s, ((float)(y - o) + (sy + 0.5f) / 4) / s);
+                    n += in_poly((const float(*)[2])p, np, ((float)(x - o) + (sx + 0.5f) / 4) / s,
+                                 ((float)(y - o) + (sy + 0.5f) / 4) / s);
             fill[y * w + x] = (u8)(n * 255 / 16);
         }
     /* the edge: the fill grown by e pixels (max over a disc) */
@@ -662,28 +901,32 @@ static void cursor_build(void)
                 }
             edge[y * w + x] = m;
         }
-    wm.cur_fill = fill;
-    wm.cur_edge = edge;
-    wm.cur_w = w;
-    wm.cur_h = h;
-    wm.cur_hot = o;
+    wm.cur[shape].fill = fill;
+    wm.cur[shape].edge = edge;
+    wm.cur[shape].w = w;
+    wm.cur[shape].h = h;
+    wm.cur[shape].hot = o + (int)(org * s);
+    return true;
 }
 
 static cz_rect_t cursor_rect(void)
 {
-    return cz_rect_xywh(wm.cx - wm.cur_hot, wm.cy - wm.cur_hot, wm.cur_w, wm.cur_h);
+    int i = wm.cur_shape;
+    return cz_rect_xywh(wm.cx - wm.cur[i].hot, wm.cy - wm.cur[i].hot, wm.cur[i].w, wm.cur[i].h);
 }
 
 /* compose() helper: the cursor over r (physical) */
 static void draw_cursor(const cz_rect_t *r)
 {
     cz_rect_t c = cursor_rect(), d;
-    if (!wm.cur_on || !wm.cur_fill || !cz_rect_intersect(&d, &c, r))
+    const u8 *fill = wm.cur[wm.cur_shape].fill, *edge = wm.cur[wm.cur_shape].edge;
+    int cw = wm.cur[wm.cur_shape].w;
+    if (!wm.cur_on || !fill || !cz_rect_intersect(&d, &c, r))
         return;
     int st = wm.pitch / 2;
     for (int y = d.y0; y < d.y1; y++) {
         u16 *o = wm.fb + y * st;
-        const u8 *f = wm.cur_fill + (y - c.y0) * wm.cur_w - c.x0, *e = wm.cur_edge + (y - c.y0) * wm.cur_w - c.x0;
+        const u8 *f = fill + (y - c.y0) * cw - c.x0, *e = edge + (y - c.y0) * cw - c.x0;
         for (int x = d.x0; x < d.x1; x++) {
             if (e[x])
                 o[x] = cz_color_blend(CZ_BLACK, o[x], e[x]);
@@ -696,8 +939,6 @@ static void draw_cursor(const cz_rect_t *r)
 /* ======================================================================
  * composition
  * ====================================================================== */
-static bool visible(const wm_win_t *w) { return w->used && !w->minimized && w->ws == wm.ws; }
-
 /* Draw r (physical, whole logical pixels) into wm.fb: the wallpaper, the
  * windows from the topmost one that covers r, the taskbar, overlays, the
  * menu and the cursor.  wm_mx held, the compositor's context bound. */
@@ -708,7 +949,8 @@ static void draw_area(cz_rect_t r)
     cz_rect_t lr = { r.x0 / d, r.y0 / d, r.x1 / d, r.y1 / d };
     cz_gfx_set_target(NULL);
     cz_gfx_set_clip(&lr);
-    cz_rect_t work = { 0, 0, wm.W, work_h() };
+    bool bar = bar_shown();
+    cz_rect_t work = { 0, 0, wm.W, bar ? work_h() : wm.H };
     /* start at the topmost window whose client covers r: nothing below shows */
     int first = 0;
     bool bg = true;
@@ -728,7 +970,7 @@ static void draw_area(cz_rect_t r)
         wallpaper(r);
     u64 t1 = cz_time_us();
     cz_rect_t wclip;
-    cz_rect_intersect(&wclip, &lr, &(cz_rect_t){ 0, 0, wm.lw, wm.lh - BAR_H });
+    cz_rect_intersect(&wclip, &lr, &(cz_rect_t){ 0, 0, wm.lw, bar ? wm.lh - BAR_H : wm.lh });
     cz_gfx_set_clip(&wclip);
     cz_rect_t pr = { wclip.x0 * d, wclip.y0 * d, wclip.x1 * d, wclip.y1 * d };
     for (int i = first; i < wm.n; i++) {
@@ -744,7 +986,7 @@ static void draw_area(cz_rect_t r)
     }
     u64 t2 = cz_time_us();
     cz_gfx_set_clip(&lr);
-    if (lr.y1 > wm.lh - BAR_H)
+    if (bar && lr.y1 > wm.lh - BAR_H)
         draw_taskbar();
     cz_rect_t u;
     if (wov.on && cz_rect_intersect(&u, &wov.r, &lr))
@@ -806,7 +1048,7 @@ static void render_rect(cz_rect_t r, cz_rect_t o, u16 *ob)
                     oe++;
             }
             if (oe > oy) {
-                ui_scaler_rect(wm.fb, wm.pitch / 2, ob, wm.out_pitch / 2, wm.tx, wm.ty, o.x0, oy, o.x1, oe);
+                shrink(wm.fb, wm.pitch / 2, ob, wm.out_pitch / 2, wm.tx, wm.ty, o.x0, oy, o.x1, oe);
                 t1 = cz_time_us();
                 cz_hdmi_flush(ob, wm.out_pitch, oy, oe);
                 oy = oe;
@@ -999,7 +1241,9 @@ static void mirror(wm_win_t *w, const cz_rect_t *r)
     cz_rect_t keep = scr->clip;
     scr->clip = lcd->limit;
     /* the 1x shadow; without one, the window's pixels averaged down */
-    cz_gfx_copy(scr, r->x0, r->y0, w->lcd_pix ? &w->lcd.screen : &w->gctx.screen, r);
+    cz_rect_t part = cz_rect_xywh(w->lx, w->ly, APP_W, APP_H);
+    if (cz_rect_intersect(&part, &part, r))
+        cz_gfx_copy(scr, part.x0 - w->lx, part.y0 - w->ly, w->lcd_pix ? &w->lcd.screen : &w->gctx.screen, &part);
     scr->clip = keep;
     cz_gfx_ctx_t *prev = cz_gfx_ctx_bind(NULL, lcd);
     cz_gfx_present();
@@ -1016,13 +1260,17 @@ static void win_present(cz_gfx_ctx_t *c, const cz_rect_t *dirty)
         lr = w->lcd.screen.dirty;
         w->lcd.screen.dirty = cz_rect_xywh(0, 0, 0, 0);
     }
-    if (alive && wm.shown && visible(w) && !cz_rect_empty(dirty)) {
-        int k = w->k;
-        cz_rect_t cl = client_rect(w);
-        cz_rect_t r = { cl.x0 + dirty->x0 * k, cl.y0 + (dirty->y0 - app_y0(w)) * k, cl.x0 + dirty->x1 * k,
-                        cl.y0 + (dirty->y1 - app_y0(w)) * k };
-        if (cz_rect_intersect(&r, &r, &cl))
-            compose(r);
+    if (alive && !cz_rect_empty(dirty)) {
+        int k = w->k, y0 = app_y0(w), rows = view_rows(w);
+        cz_rect_t v = view_rect(w), r;
+        ui_scaler_span(w->aw * k, w->vw, dirty->x0 * k, dirty->x1 * k, &r.x0, &r.x1);
+        ui_scaler_span(rows * k, w->vh, CZ_MAX(dirty->y0 - y0, 0) * k, CZ_MAX(dirty->y1 - y0, 0) * k, &r.y0, &r.y1);
+        if (!cz_rect_empty(&r)) {
+            if (w->view && !stretched(w))
+                cz_rect_union(&w->stale, &r);    /* shrunk when it is composed */
+            if (wm.shown && visible(w))
+                compose((cz_rect_t){ v.x0 + r.x0, v.y0 + r.y0, v.x0 + r.x1, v.y0 + r.y1 });
+        }
     }
     bool focused = alive && w == wm.focus;
     if (!w->lcd_pix)
@@ -1056,26 +1304,51 @@ static void unlink_win(wm_win_t *w)
 
 static cz_rect_t app_limit(const wm_win_t *w)
 {
-    return w->fullscreen ? cz_rect_xywh(0, 0, APP_W, APP_H) : cz_rect_xywh(0, CZ_UI_APP_Y, APP_W, CZ_UI_APP_H);
+    return (cz_rect_t){ 0, app_y0(w), w->aw, w->ah };
 }
 
-/* (re)point the window's context at a new surface, keeping the app's state */
-static bool set_surface(wm_win_t *w, int k)
+static void shadow_attach(wm_win_t *w);
+static void shadow_detach(wm_win_t *w);
+
+/* (re)point the window's context at a new surface of aw x ah logical pixels,
+ * keeping the app's state; it shows the old picture (nearest, from the top
+ * left corner) until the app has redrawn */
+static bool set_surface(wm_win_t *w, int k, int aw, int ah)
 {
-    u16 *p = cz_malloc((size_t)APP_W * k * APP_H * k * 2);
+    int st = aw * k, ok = w->k, ow = w->aw * ok, oh = w->ah * ok;
+    u16 *p = cz_malloc((size_t)st * ah * k * 2);
     if (!p)
         return false;
-    const cz_theme_t *t = cz_theme();
-    for (int i = 0; i < APP_W * k * APP_H * k; i++)
-        p[i] = t->bg;
+    cz_color_t bg = w->reflow ? CZ_BLACK : cz_theme()->bg;
+    for (int y = 0, last = -1; y < ah * k; y++) {
+        int sy = w->pix ? y * ok / k : 0;
+        u16 *o = p + (size_t)y * st;
+        if (sy == last) {
+            memcpy(o, o - st, (size_t)st * 2);
+            continue;
+        }
+        int x = 0;
+        if (w->pix && sy < oh) {
+            const u16 *s = w->pix + (size_t)sy * ow;
+            for (int sx; x < st && (sx = x * ok / k) < ow; x++)
+                o[x] = s[sx];
+        }
+        for (; x < st; x++)
+            o[x] = bg;
+        last = sy;
+    }
+    bool size = aw != w->aw || ah != w->ah;
+    w->aw = aw;
+    w->ah = ah;
     cz_gfx_ctx_t *c = &w->gctx;
     if (!w->pix) {
-        cz_gfx_ctx_init(c, p, APP_W, APP_H, k, win_present, w);
+        cz_gfx_ctx_init(c, p, aw, ah, k, win_present, w);
     } else {
         cz_gfx_t *tg = c->tgt == &c->screen ? NULL : c->tgt;
         cz_rect_t clip = c->screen.clip;
-        cz_gfx_surface_init_scaled(&c->screen, p, APP_W, APP_H, k);
-        c->screen.clip = clip;
+        cz_gfx_surface_init_scaled(&c->screen, p, aw, ah, k);
+        if (!size)
+            c->screen.clip = clip;
         c->tgt = tg ? tg : &c->screen;
         cz_free(w->pix);
     }
@@ -1083,7 +1356,56 @@ static bool set_surface(wm_win_t *w, int k)
     cz_rect_intersect(&c->screen.clip, &c->screen.clip, &c->limit);
     w->pix = p;
     w->k = k;
+    if (size && w->lcd_pix) {
+        shadow_detach(w);
+        shadow_attach(w);
+    }
     return true;
+}
+
+static void view_free(wm_win_t *w)
+{
+    cz_free(w->view);
+    cz_free(w->tx);
+    cz_free(w->ty);
+    w->view = NULL;
+    w->tx = w->ty = NULL;
+}
+
+/* After any change of the client's size (wm_mx held): the view, a surface
+ * at the scale it needs and the buffer it is shrunk into.  Without memory
+ * the surface it has is stretched.  true: a new surface, the app must
+ * redraw (ui_wm_redraw, without wm_mx). */
+static bool layout(wm_win_t *w)
+{
+    view_free(w);
+    w->sizing = false;
+    int aw, rows, y0 = app_y0(w);
+    want_size(w, &aw, &rows);
+    int k = fit_view(w, aw, rows);
+    bool fresh = (k != w->k || aw != w->aw || rows + y0 != w->ah) && set_surface(w, k, aw, rows + y0);
+    if (!w->pix)
+        return false;
+    if (w->aw != aw || w->ah != rows + y0) {     /* no memory: the screen it has */
+        aw = w->aw;
+        rows = view_rows(w);
+        fit_view(w, aw, rows);
+    }
+    w->lx = CZ_CLAMP(w->lx, 0, w->aw - APP_W);
+    w->ly = CZ_CLAMP(w->ly, 0, w->ah - APP_H);
+    k = w->k;
+    if (w->vw == aw * k && w->vh == rows * k)
+        return fresh;
+    w->view = cz_malloc((size_t)w->vw * w->vh * 2);
+    w->tx = cz_malloc((size_t)w->vw * sizeof(ui_taps_t));
+    w->ty = cz_malloc((size_t)w->vh * sizeof(ui_taps_t));
+    if (!w->view || !w->tx || !w->ty || ui_scaler_taps(w->tx, w->vw, aw * k) ||
+        ui_scaler_taps(w->ty, w->vh, rows * k)) {
+        CZ_LOGW(WM_TAG, "%s: %dx%d stretched from %dx", w->app ? w->app->id : "?", w->vw, w->vh, k);
+        view_free(w);
+    }
+    w->stale = cz_rect_xywh(0, 0, w->vw, w->vh);
+    return fresh;
 }
 
 /* The window's 1x shadow (wm.lcd=1); its app is asked to redraw by the
@@ -1092,15 +1414,15 @@ static void shadow_attach(wm_win_t *w)
 {
     if (w->lcd_pix || !wm.lcd_mirror)
         return;
-    u16 *p = cz_malloc((size_t)APP_W * APP_H * 2);
+    u16 *p = cz_malloc((size_t)w->aw * w->ah * 2);
     if (!p) {
         CZ_LOGW(WM_TAG, "no memory for the LCD copy of %s", w->app ? w->app->id : "?");
         return;
     }
     const cz_theme_t *t = cz_theme();
-    for (int i = 0; i < APP_W * APP_H; i++)
+    for (int i = 0; i < w->aw * w->ah; i++)
         p[i] = t->bg;
-    cz_gfx_ctx_init(&w->lcd, p, APP_W, APP_H, 1, NULL, NULL);
+    cz_gfx_ctx_init(&w->lcd, p, w->aw, w->ah, 1, NULL, NULL);
     w->lcd_pix = p;
     cz_gfx_ctx_set_shadow(&w->gctx, &w->lcd);
 }
@@ -1133,7 +1455,10 @@ wm_win_t *wm_win_create(void *owner, const cz_app_t *app, bool fullscreen)
     w->app = app;
     w->fullscreen = fullscreen;
     strlcpy(w->title, app && app->title ? app->title : app ? app->id : "", sizeof(w->title));
-    if (!set_surface(w, wm.lowres ? 1 : wm.D)) {
+    w->cw = APP_W * def_k();
+    w->ch = app_rows(w) * def_k();
+    layout(w);
+    if (!w->pix) {
         cz_mutex_unlock(&wm_mx);
         CZ_LOGW(WM_TAG, "no memory for the window of %s", app ? app->id : "?");
         return NULL;
@@ -1169,7 +1494,10 @@ void wm_win_destroy(wm_win_t *w)
         wm.press.kind = HIT_NONE;
     if (wm.title_w == w)
         wm.title_w = NULL;
+    if (wm.rs.w == w)
+        wm.rs.w = NULL;
     w->used = false;
+    view_free(w);
     cz_gfx_ctx_rebind_all(&w->gctx, &sink_ctx);   /* helpers of a closed app */
     shadow_detach(w);
     u16 *p = w->pix;
@@ -1189,8 +1517,7 @@ void wm_win_set_title(wm_win_t *w, const char *title)
     cz_mutex_lock(&wm_mx);
     if (strcmp(w->title, title ? title : "") && w->ws == wm.ws) {
         strlcpy(w->title, title ? title : "", sizeof(w->title));
-        cz_rect_t f = frame_rect(w);
-        compose(cz_rect_xywh(f.x0, f.y0, f.x1 - f.x0, TITLE_H * wm.D));
+        compose(title_rect(w));
         damage_bar();
     } else {
         strlcpy(w->title, title ? title : "", sizeof(w->title));
@@ -1204,9 +1531,14 @@ void wm_win_set_fullscreen(wm_win_t *w, bool fs)
         return;
     cz_mutex_lock(&wm_mx);
     cz_rect_t before = frame_rect(w);
+    int d = wm.D;
+    bool fits = w->ch == w->cw * app_rows(w) / APP_W / d * d;    /* the app's proportions: keep them */
     w->fullscreen = fs;
+    if (fits)
+        w->ch = w->cw * app_rows(w) / APP_W / d * d;
     w->gctx.limit = app_limit(w);
     w->gctx.screen.clip = w->gctx.limit;
+    bool fresh = layout(w);
     clamp_pos(w);
     cz_rect_t after = frame_rect(w);
     cz_rect_union(&after, &before);
@@ -1214,12 +1546,44 @@ void wm_win_set_fullscreen(wm_win_t *w, bool fs)
         compose(after);
     damage_pager();
     cz_mutex_unlock(&wm_mx);
+    if (fresh)
+        ui_wm_redraw(w->owner);
 }
 
 static void lcd_full_mirror(wm_win_t *w)
 {
-    cz_rect_t all = cz_rect_xywh(0, 0, APP_W, APP_H);
+    cz_rect_t all = cz_rect_xywh(w->lx, w->ly, APP_W, APP_H);
     mirror(w, &all);
+}
+
+/* the app takes any screen size from now on, or 320x170 again */
+void wm_win_set_reflow(wm_win_t *w, bool on)
+{
+    if (!w || !w->used || w->reflow == on)
+        return;
+    cz_mutex_lock(&wm_mx);
+    w->reflow = on;
+    w->lx = w->ly = 0;
+    bool fresh = layout(w);
+    if (visible(w))
+        compose(client_rect(w));
+    cz_mutex_unlock(&wm_mx);
+    if (fresh)
+        ui_wm_redraw(w->owner);
+}
+
+void wm_win_set_lcd_view(wm_win_t *w, int x, int y)
+{
+    if (!w || !w->used)
+        return;
+    x = CZ_CLAMP(x, 0, w->aw - APP_W);
+    y = CZ_CLAMP(y, 0, w->ah - APP_H);
+    if (x == w->lx && y == w->ly)
+        return;
+    w->lx = x;
+    w->ly = y;
+    if (w == wm.focus)
+        lcd_full_mirror(w);
 }
 
 /* wm.lcd=0: the LCD shows where the apps went, once, and is left alone */
@@ -1307,7 +1671,7 @@ void wm_win_focus(wm_win_t *w)
     wm.focus = w;
     if (changed) {
         if (old && old != w && old->used && !old->minimized)
-            compose(cz_rect_xywh(old->x, old->y, frame_rect(old).x1 - old->x, TITLE_H * wm.D));
+            compose(title_rect(old));
         damage_win(w);
         damage_bar();
     }
@@ -1351,7 +1715,7 @@ void wm_focus_none(void)
     wm_win_t *old = wm.focus;
     wm.focus = NULL;
     if (old && old->used && visible(old))
-        compose(cz_rect_xywh(old->x, old->y, frame_rect(old).x1 - old->x, TITLE_H * wm.D));
+        compose(title_rect(old));
     damage_bar();
     cz_mutex_unlock(&wm_mx);
     char title[24];
@@ -1427,7 +1791,7 @@ static void minimise(wm_win_t *w)
 
 static void move_by(wm_win_t *w, int dx, int dy)
 {
-    if (w->maximized)
+    if (w->maximized || w->full)
         return;
     cz_mutex_lock(&wm_mx);
     cz_rect_t before = frame_rect(w);
@@ -1441,53 +1805,88 @@ static void move_by(wm_win_t *w, int dx, int dy)
     cz_mutex_unlock(&wm_mx);
 }
 
-static int max_scale(const wm_win_t *w)
+/* before: the frame it had; wm_mx held */
+static void damage_change(const wm_win_t *w, cz_rect_t before)
 {
-    int b = 2 * wm.D, t = TITLE_H * wm.D + wm.D;
-    int k = CZ_MIN((wm.W - b) / APP_W, (work_h() - t) / app_rows(w));
-    return CZ_CLAMP(k, 1, 8);
-}
-
-static void toggle_max(wm_win_t *w)
-{
-    cz_mutex_lock(&wm_mx);
-    cz_rect_t before = frame_rect(w);
-    bool ok = true;
-    if (!w->maximized) {
-        int k = max_scale(w);
-        if (k <= w->k) {
-            ok = false;                      /* already as large as it gets */
-        } else {
-            int ok_k = w->k;
-            w->rx = w->x;
-            w->ry = w->y;
-            w->rk = ok_k;
-            ok = set_surface(w, k);
-            if (ok) {
-                w->maximized = true;
-                cz_rect_t f = frame_rect(w);
-                w->x = (wm.W - (f.x1 - f.x0)) / 2 / wm.D * wm.D;
-                w->y = 0;
-            }
-        }
-    } else {
-        ok = set_surface(w, w->rk ? w->rk : (wm.lowres ? 1 : wm.D));
-        if (ok) {
-            w->maximized = false;
-            w->x = w->rx;
-            w->y = w->ry;
-            clamp_pos(w);
-        }
-    }
     cz_rect_t after = frame_rect(w);
     cz_rect_union(&after, &before);
-    if (ok) {
+    if (w->ws == wm.ws)
         compose(after);
-        damage_pager();
-    }
+    damage_bar();                            /* it may hide or show */
+}
+
+/* A window's own size and place stay in x, y, cw, ch while it is maximised
+ * or full screen: leaving either brings them back. */
+static void set_state(wm_win_t *w, bool maximized, bool full)
+{
+    cz_mutex_lock(&wm_mx);
+    if (wm.rs.w == w)
+        wm.rs.w = NULL;                      /* a drag ends here */
+    cz_rect_t before = frame_rect(w);
+    w->maximized = maximized;
+    w->full = full;
+    bool fresh = layout(w);
+    clamp_pos(w);
+    damage_change(w, before);
     cz_mutex_unlock(&wm_mx);
-    if (ok)
+    if (fresh)
         ui_wm_redraw(w->owner);
+}
+
+/* full screen goes back to what it was before, maximised or not */
+static void toggle_max(wm_win_t *w) { set_state(w, w->full ? w->maximized : !w->maximized, false); }
+
+static void toggle_full(wm_win_t *w)
+{
+    if (!w || !w->used || !visible(w))
+        return;
+    set_state(w, w->maximized, !w->full);
+    if (w->full)
+        cz_ui_toast("Alt+Shift+Enter leaves full screen", 2500);
+}
+
+/* asked for by the app: no hint about the keys, it would cover what the app shows */
+bool wm_win_is_full(const wm_win_t *w) { return w && w->used && w->full; }
+void wm_win_set_full(wm_win_t *w, bool on)
+{
+    if (w && w->used && w->full != on)
+        set_state(w, w->maximized, on);
+}
+
+/* a client of cw x ch (physical), inside the work area */
+static void resize_win(wm_win_t *w, int cw, int ch)
+{
+    if (w->maximized || w->full)
+        return;
+    cz_mutex_lock(&wm_mx);
+    if (wm.rs.w == w)
+        wm.rs.w = NULL;
+    int d = wm.D;
+    cz_rect_t before = frame_rect(w);
+    w->cw = CZ_CLAMP(cw, min_cw(), CZ_MAX(min_cw(), wm.W - 2 * d)) / d * d;
+    w->ch = CZ_CLAMP(ch, min_ch(), CZ_MAX(min_ch(), work_h() - (TITLE_H + 1) * d)) / d * d;
+    bool fresh = layout(w);
+    clamp_pos(w);
+    damage_change(w, before);
+    cz_mutex_unlock(&wm_mx);
+    if (fresh)
+        ui_wm_redraw(w->owner);
+}
+
+/* Alt+= / Alt+-: 32 logical pixels wider / narrower, with the app's
+ * proportions, as far as the work area goes; an app that takes any size
+ * gets 32 x 16 more */
+static void resize_step(wm_win_t *w, int dir)
+{
+    if (w->reflow) {
+        resize_win(w, w->cw + dir * 32 * wm.D, w->ch + dir * 16 * wm.D);
+        return;
+    }
+    int d = wm.D, rows = app_rows(w);
+    int most = CZ_MIN(wm.W - 2 * d, (work_h() - (TITLE_H + 1) * d) * APP_W / rows);
+    int least = CZ_MAX(min_cw(), (min_ch() * APP_W + rows - 1) / rows);
+    int cw = CZ_CLAMP(w->cw + dir * 32 * d, least, CZ_MAX(least, most));
+    resize_win(w, cw, cw * rows / APP_W);
 }
 
 /* ======================================================================
@@ -1549,7 +1948,9 @@ static void menu_activate(int i)
     menu_show(false);
     if (i < wm.menu_n) {
         cz_app_launch(wm.menu_apps[i]->id, NULL);
-    } else if (i == wm.menu_n) {             /* show desktop: minimise this workspace's windows */
+    } else if (i == wm.menu_n) {
+        toggle_full(wm.focus);
+    } else if (i == wm.menu_n + 1) {         /* show desktop: minimise this workspace's windows */
         cz_mutex_lock(&wm_mx);
         for (int j = 0; j < wm.n; j++)
             if (wm.order[j]->ws == wm.ws)
@@ -1568,7 +1969,7 @@ static bool menu_key(const cz_key_event_t *ev)
 {
     if (ev->action == CZ_KEY_RELEASED)
         return true;
-    int n = wm.menu_n + 2;
+    int n = wm.menu_n + MENU_EXTRA;
     u16 code = ev->code;
     bool plain = !(ev->mods & (CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_FN | CZ_MOD_SYM | CZ_MOD_SHIFT)) &&
                  ev->src != CZ_KEY_SRC_EXT;   /* an external keyboard has arrows */
@@ -1628,7 +2029,7 @@ static int menu_row_at(int ly)
 {
     cz_rect_t r = menu_rect();
     int ry = r.y0 + 30;
-    for (int i = 0; i < wm.menu_n + 2; i++) {
+    for (int i = 0; i < wm.menu_n + MENU_EXTRA; i++) {
         if (i == wm.menu_n)
             ry += 8;
         if (ly >= ry && ly < ry + MENU_ROW)
@@ -1636,6 +2037,38 @@ static int menu_row_at(int ly)
         ry += MENU_ROW;
     }
     return -1;
+}
+
+/* the edges to resize at px, py: from 5 logical pixels outside the frame to
+ * its border (the title bar's top 3), 14 along each side for a corner */
+static int edges_at(const wm_win_t *w, int px, int py)
+{
+    int d = wm.D, g = 5 * d, corner = 14 * d, e = 0;
+    cz_rect_t f = frame_rect(w);
+    if (w->maximized || w->full || px < f.x0 - g || px >= f.x1 + g || py < f.y0 - g || py >= f.y1 + g)
+        return 0;
+    if (px < f.x0 + d)
+        e |= EDGE_L;
+    else if (px >= f.x1 - d)
+        e |= EDGE_R;
+    if (py < f.y0 + 3 * d)
+        e |= EDGE_T;
+    else if (py >= f.y1 - d)
+        e |= EDGE_B;
+    if (e & (EDGE_T | EDGE_B))
+        e |= px < f.x0 + corner ? EDGE_L : px >= f.x1 - corner ? EDGE_R : 0;
+    if (e & (EDGE_L | EDGE_R))
+        e |= py < f.y0 + corner ? EDGE_T : py >= f.y1 - corner ? EDGE_B : 0;
+    return e;
+}
+
+static int edge_cursor(int e)
+{
+    if (e == EDGE_L || e == EDGE_R)
+        return CUR_EW;
+    if (e == EDGE_T || e == EDGE_B)
+        return CUR_NS;
+    return e == (EDGE_L | EDGE_T) || e == (EDGE_R | EDGE_B) ? CUR_NWSE : CUR_NESW;
 }
 
 static hit_t hit_test(int px, int py)
@@ -1650,7 +2083,7 @@ static hit_t hit_test(int px, int py)
             return h;
         }
     }
-    if (ly >= wm.lh - BAR_H) {
+    if (ly >= wm.lh - BAR_H && bar_shown()) {
         wm_win_t *tw[MAX_WIN];
         int n = tasks(tw);
         h.kind = HIT_BAR;
@@ -1672,9 +2105,18 @@ static hit_t hit_test(int px, int py)
     for (int i = wm.n - 1; i >= 0; i--) {
         wm_win_t *w = wm.order[i];
         cz_rect_t f = frame_rect(w), c = client_rect(w);
-        if (!visible(w) || !inside(&f, px, py))
+        if (!visible(w))
             continue;
         h.w = w;
+        if ((h.idx = edges_at(w, px, py)) != 0) {
+            h.kind = HIT_RESIZE;
+            return h;
+        }
+        h.idx = -1;
+        if (!inside(&f, px, py)) {
+            h.w = NULL;
+            continue;
+        }
         if (inside(&c, px, py)) {
             h.kind = HIT_CLIENT;
         } else if (py < f.y0 + TITLE_H * d) {
@@ -1690,6 +2132,22 @@ static hit_t hit_test(int px, int py)
         return h;
     }
     return h;
+}
+
+static void cursor_shape(int shape)
+{
+    if (shape == wm.cur_shape)
+        return;
+    cz_mutex_lock(&wm_mx);
+    if (cursor_build(shape)) {
+        cz_rect_t r = cursor_rect();
+        wm.cur_shape = shape;
+        cz_rect_t now = cursor_rect();
+        cz_rect_union(&r, &now);
+        if (wm.shown && wm.cur_on)
+            compose(r);
+    }
+    cz_mutex_unlock(&wm_mx);
 }
 
 static void cursor_to(int x, int y, bool on)
@@ -1732,8 +2190,56 @@ void wm_logical_size(int *w, int *h)
     *h = wm.lh > 0 ? wm.lh : 1;
 }
 
+/* The dragged edge follows the cursor; the opposite one stays. */
+static void resize_drag(void)
+{
+    cz_mutex_lock(&wm_mx);
+    wm_win_t *w = wm.rs.w;
+    int d = wm.D, e = wm.rs.edges, dx = wm.cx - wm.rs.px, dy = wm.cy - wm.rs.py;
+    int cw = wm.rs.cw + (e & EDGE_R ? dx : e & EDGE_L ? -dx : 0);
+    int ch = wm.rs.ch + (e & EDGE_B ? dy : e & EDGE_T ? -CZ_MAX(dy, -wm.rs.y) : 0);
+    cw = CZ_MAX(cw, min_cw()) / d * d;
+    ch = CZ_MAX(ch, min_ch()) / d * d;
+    if (cw != w->cw || ch != w->ch) {
+        cz_rect_t before = frame_rect(w);
+        w->sizing = true;
+        w->cw = cw;
+        w->ch = ch;
+        if (e & EDGE_L)
+            w->x = wm.rs.x + wm.rs.cw - cw;
+        if (e & EDGE_T)
+            w->y = wm.rs.y + wm.rs.ch - ch;
+        if (!w->reflow)
+            fit_view(w, w->aw, view_rows(w));
+        cz_rect_t after = frame_rect(w);
+        cz_rect_union(&after, &before);
+        if (w->ws == wm.ws)
+            compose(after);
+        damage_pager();
+    }
+    cz_mutex_unlock(&wm_mx);
+}
+
+static void resize_end(void)
+{
+    cz_mutex_lock(&wm_mx);
+    wm_win_t *w = wm.rs.w;
+    bool fresh = false;
+    wm.rs.w = NULL;
+    if (w && w->sizing) {
+        cz_rect_t before = frame_rect(w);
+        fresh = layout(w);
+        clamp_pos(w);
+        damage_change(w, before);
+    }
+    cz_mutex_unlock(&wm_mx);
+    if (fresh)
+        ui_wm_redraw(w->owner);
+}
+
 void wm_cursor_hide(void)
 {
+    resize_end();
     if (wm.active)
         cursor_to(wm.cx, wm.cy, false);
     wm.capture = NULL;
@@ -1742,7 +2248,7 @@ void wm_cursor_hide(void)
 
 static void move_to(wm_win_t *w, int x, int y)
 {
-    if (w->maximized || !w->used)
+    if (w->maximized || w->full || !w->used)
         return;
     cz_mutex_lock(&wm_mx);
     cz_rect_t before = frame_rect(w);
@@ -1769,10 +2275,9 @@ static void to_app(wm_win_t *w, u8 pressed, u8 released, int wheel, int pan)
 {
     if (!w || !w->used)
         return;
-    cz_rect_t c = client_rect(w);
-    int k = w->k;
-    int x = CZ_CLAMP((wm.cx - c.x0) / k, 0, APP_W - 1);
-    int y = CZ_CLAMP((wm.cy - c.y0) / k + app_y0(w), 0, APP_H - 1);
+    cz_rect_t v = view_rect(w);
+    int x = CZ_CLAMP((wm.cx - v.x0) * w->aw / w->vw, 0, w->aw - 1);
+    int y = CZ_CLAMP((wm.cy - v.y0) * view_rows(w) / w->vh, 0, view_rows(w) - 1) + app_y0(w);
     ui_pointer_app_event(w->owner, x, y, pressed, released, wheel, pan);
 }
 
@@ -1828,8 +2333,24 @@ static void press(const ui_ptr_t *e, const hit_t *h)
         wm.press.sx = h->w->x;
         wm.press.sy = h->w->y;
         break;
+    case HIT_RESIZE:
+        raise_focus(h->w);
+        if (b != CZ_PTR_LEFT)
+            break;
+        wm.rs.edges = h->idx;
+        wm.rs.px = wm.cx;
+        wm.rs.py = wm.cy;
+        wm.rs.x = h->w->x;
+        wm.rs.y = h->w->y;
+        wm.rs.cw = h->w->cw;
+        wm.rs.ch = h->w->ch;
+        wm.rs.w = h->w;
+        break;
     case HIT_CLIENT:
         raise_focus(h->w);
+        cz_rect_t v = view_rect(h->w);
+        if (!inside(&v, wm.cx, wm.cy))
+            break;                             /* the bars beside the app's screen */
         wm.capture = h->w;
         to_app(h->w, b, 0, 0, 0);
         break;
@@ -1894,7 +2415,12 @@ void wm_pointer(const ui_ptr_t *e)
     /* dragging a title bar */
     if (moved && wm.press.kind == HIT_TITLE && (e->buttons & CZ_PTR_LEFT) && wm.press.w)
         move_to(wm.press.w, wm.cx - wm.press.offx, wm.cy - wm.press.offy);
+    if (moved && wm.rs.w)
+        resize_drag();
+    if (wm.rs.w && !(e->buttons & CZ_PTR_LEFT))
+        resize_end();
     hit_t h = hit_test(wm.cx, wm.cy);
+    cursor_shape(wm.rs.w ? edge_cursor(wm.rs.edges) : h.kind == HIT_RESIZE ? edge_cursor(h.idx) : CUR_ARROW);
     if (wm.menu_open && h.kind == HIT_MENU_ROW && h.idx != wm.menu_sel) {
         wm.menu_sel = h.idx;                   /* the row under the cursor is selected */
         menu_redraw();
@@ -1903,7 +2429,7 @@ void wm_pointer(const ui_ptr_t *e)
         press(e, &h);
     if (e->released)
         release(e, &h);
-    if (moved && !e->pressed && !e->released) {
+    if (moved && !e->pressed && !e->released && !wm.rs.w) {
         if (wm.capture)
             to_app(wm.capture, 0, 0, 0, 0);
         else if (h.kind == HIT_CLIENT && h.w == wm.focus && ui_pointer_wanted(h.w->owner))
@@ -1911,7 +2437,7 @@ void wm_pointer(const ui_ptr_t *e)
     }
     if (e->wheel || e->pan) {
         if (wm.menu_open && (h.kind == HIT_MENU || h.kind == HIT_MENU_ROW)) {
-            int n = wm.menu_n + 2;
+            int n = wm.menu_n + MENU_EXTRA;
             wm.menu_sel = ((wm.menu_sel - e->wheel) % n + n) % n;
             menu_redraw();
         } else if ((h.kind == HIT_PAGER || h.kind == HIT_DESKTOP) && wm.nws > 1 && !wm.menu_open) {
@@ -1996,8 +2522,17 @@ bool wm_handle_key(const cz_key_event_t *ev)
             wm_win_focus(tw[0]);               /* the bottom one comes up */
         }
     } else if (ev->code == CZ_KEY_ENTER && f) {
-        if (ev->action == CZ_KEY_PRESSED)
+        if (ev->action != CZ_KEY_PRESSED) {
+        } else if (shift) {
+            toggle_full(f);
+        } else {
             toggle_max(f);
+        }
+    } else if (ev->code == CZ_KEY_F11 && f) {
+        if (ev->action == CZ_KEY_PRESSED)
+            toggle_full(f);
+    } else if ((ev->code == CZ_KEY_MINUS || ev->code == CZ_KEY_EQUAL) && f) {
+        resize_step(f, ev->code == CZ_KEY_EQUAL ? 1 : -1);
     } else if ((ev->code == CZ_KEY_Q || ev->code == CZ_KEY_F4) && f) {
         if (ev->action == CZ_KEY_PRESSED)
             ui_wm_close(f->owner);
@@ -2217,11 +2752,13 @@ static bool setup(const cz_hdmi_info_t *hi)
     cz_gfx_ctx_init(&wm.gctx, wm.fb, wm.lw, wm.lh, wm.D, NULL, NULL);
     wm.gctx.screen.stride = wm.pitch / 2;
     wm.lcd_mirror = cz_setting_get_int("wm.lcd", 1) != 0;
-    cursor_build();
+    cursor_free();                       /* another scale */
+    cursor_build(CUR_ARROW);
     wm.cx = CZ_CLAMP(wm.cx, 0, wm.W - 1);
     wm.cy = CZ_CLAMP(wm.cy, 0, wm.H - 1);
     wm.press.kind = HIT_NONE;
     wm.capture = NULL;
+    wm.rs.w = NULL;
     return true;
 }
 
@@ -2292,7 +2829,7 @@ int wm_restart(void)
     if (!hi.connected || !hi.active || hi.width < 640 || hi.height < 400)
         return -CZ_ENODEV;
     cz_mutex_lock(&wm_mx);
-    int oldD = wm.D, oldW = wm.W, oldH = wm.H;
+    int oldD = wm.D, oldW = wm.W, oldH = wm.H, oldk = def_k();
     wm.menu_open = false;
     cz_hdmi_set_layer(0, NULL);
     buffers_free();
@@ -2304,17 +2841,21 @@ int wm_restart(void)
     if (ok)
         for (int i = 0; i < wm.n; i++) {
             wm_win_t *w = wm.order[i];
-            int k = w->maximized ? max_scale(w) : (wm.lowres ? 1 : wm.D);
+            if (w->cw == APP_W * oldk && w->ch == app_rows(w) * oldk) {
+                w->cw = APP_W * def_k();         /* never resized */
+                w->ch = app_rows(w) * def_k();
+            } else {
+                w->cw = CZ_CLAMP(w->cw / oldD * wm.D, min_cw(), CZ_MAX(min_cw(), wm.W - 2 * wm.D)) / wm.D * wm.D;
+                w->ch = CZ_CLAMP(w->ch / oldD * wm.D, min_ch(),
+                                 CZ_MAX(min_ch(), work_h() - (TITLE_H + 1) * wm.D)) / wm.D * wm.D;
+            }
             w->x = w->x / oldD * wm.D;
             w->y = w->y / oldD * wm.D;
-            if (!set_surface(w, k))
-                set_surface(w, 1);
+            layout(w);
             if (wm.lcd_mirror)
                 shadow_attach(w);
             else
                 shadow_detach(w);
-            if (w->maximized)
-                w->y = 0;
             clamp_pos(w);
             w->ws = CZ_MIN(w->ws, wm.nws - 1);    /* fewer workspaces: the last one takes the rest */
         }
@@ -2355,11 +2896,12 @@ void wm_stop(void)
             wins[i].gctx.present = NULL;
             cz_free(wins[i].pix);
             wins[i].pix = NULL;
+            view_free(&wins[i]);
         }
     wm.n = 0;
     wm.focus = NULL;
     wm.menu_open = false;
-    wm.capture = wm.title_w = wm.press.w = NULL;
+    wm.capture = wm.title_w = wm.press.w = wm.rs.w = NULL;
     wm.cur_on = false;
     cursor_free();
     wallpaper_free();
@@ -2419,7 +2961,7 @@ void cz_ui_desktop_set_scale(int pct)
 cz_gfx_ctx_t *wm_sink_ctx(void) { return &sink_ctx; }
 
 /* ======================================================================
- * shell: wm [menu | next | max | min | move DX DY | close | on | off | restart]
+ * shell: wm [menu | next | max | full | min | move DX DY | size W H | close | on | off | restart]
  * The keyboard's WM actions, for scripts and SSH sessions.
  * ====================================================================== */
 static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
@@ -2461,6 +3003,10 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
         }
         else if (!strcmp(c, "max") && f)
             toggle_max(f);
+        else if (!strcmp(c, "full") && f)
+            toggle_full(f);
+        else if (!strcmp(c, "size") && f && argc > 3)      /* the client, logical desktop pixels */
+            resize_win(f, CZ_CLAMP(atoi(argv[2]), 0, 8192) * wm.D, CZ_CLAMP(atoi(argv[3]), 0, 8192) * wm.D);
         else if (!strcmp(c, "min") && f)
             minimise(f);
         else if (!strcmp(c, "move") && f && argc > 3)
@@ -2484,10 +3030,13 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
             u64 t1 = cz_time_us();
             ui_scaler_rect_ref(wm.fb, wm.pitch / 2, tmp, wm.out_w, wm.tx, wm.ty, 0, 0, wm.out_w, wm.out_h);
             u64 t2 = cz_time_us();
+            shrink(wm.fb, wm.pitch / 2, tmp, wm.out_w, wm.tx, wm.ty, 0, 0, wm.out_w, wm.out_h);
+            u64 t3 = cz_time_us();
             cz_mutex_unlock(&wm_mx);
             cz_free(tmp);
-            cz_tty_printf(tty, "shrinking %dx%d: %llu us, generic loop %llu us\n", wm.out_w, wm.out_h,
-                          (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t1));
+            cz_tty_printf(tty, "shrinking %dx%d: %llu us, generic loop %llu us, on %d cores %llu us\n", wm.out_w,
+                          wm.out_h, (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t1), cz_smp_cores(),
+                          (unsigned long long)(t3 - t2));
         } else if (!strcmp(c, "stats")) {
             /* the frames since the last `wm stats`: where their time went */
             static const char *const nm[PH_N] = { "background", "windows", "bar+menu", "cursor",
@@ -2513,7 +3062,7 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
             fr.ph_n = 0;
             cz_mutex_unlock(&wm_mx);
         } else if (strcmp(c, "next")) {
-            cz_tty_printf(tty, "usage: wm [menu | next | max | min | move DX DY | close | ws [N] | send N [follow] | on | off |\n"
+            cz_tty_printf(tty, "usage: wm [menu | next | max | full | min | move DX DY | size W H | close | ws [N] | send N [follow] | on | off |\n"
                                "           stats | bench | restart]\n");
             return 1;
         }
@@ -2539,13 +3088,19 @@ static int cmd_wm(cz_tty_t *tty, int argc, char **argv)
     for (int i = wm.n - 1; i >= 0; i--) {
         wm_win_t *w = wm.order[i];
         cz_rect_t fr = frame_rect(w);
-        cz_rect_t cr = client_rect(w);
-        cz_tty_printf(tty, "%c %-10s %-20s %4d,%-4d %dx%d k=%d client %d,%d y0 %d ws %d%s%s\n",
+        cz_rect_t cr = client_rect(w), v = view_rect(w);
+        char view[40] = "", app[24] = "";
+        if (w->aw != APP_W || w->ah != APP_H)
+            snprintf(app, sizeof app, " app %dx%d", w->aw, w->ah);
+        if (memcmp(&cr, &v, sizeof v) || v.x1 - v.x0 != w->aw * w->k)     /* not simply k times the app */
+            snprintf(view, sizeof view, " view %d,%d %dx%d", v.x0, v.y0, w->vw, w->vh);
+        cz_tty_printf(tty, "%c %-10s %-20s %4d,%-4d %dx%d k=%d client %d,%d y0 %d ws %d%s%s%s%s%s\n",
                       w == wm.focus ? '*' : ' ', w->app ? w->app->id : "?", w->title, fr.x0, fr.y0,
                       fr.x1 - fr.x0, fr.y1 - fr.y0, w->k, cr.x0, cr.y0, app_y0(w), w->ws + 1,
-                      w->maximized ? " max" : "", w->minimized ? " min" : "");
+                      w->maximized ? " max" : "", w->minimized ? " min" : "",
+                      w->full ? " full" : "", view, app);
     }
     return 0;
 }
-CZ_SHELL_CMD(wm, "wm [menu|next|max|min|move DX DY|close|ws [N]|send N [follow]|on|off|stats|bench|restart] - the HDMI desktop: windows, workspaces, frames",
+CZ_SHELL_CMD(wm, "wm [menu|next|max|full|min|move DX DY|size W H|close|ws [N]|send N [follow]|on|off|stats|bench|restart] - the HDMI desktop: windows, workspaces, frames",
              cmd_wm);

@@ -827,6 +827,12 @@ static void test_scaler43(void)
         ui_scaler_rect(src, IW, a, OW, tx, ty, r[k][0], r[k][1], r[k][2], r[k][3]);
         ui_scaler_rect_ref(src, IW, b, OW, tx, ty, r[k][0], r[k][1], r[k][2], r[k][3]);
         CHECK(!memcmp(a, b, sizeof a));            /* also: nothing outside the rectangle */
+        /* in strips of 3 rows, as the worker cores do it */
+        memset(a, 0x55, sizeof a);
+        for (int y = r[k][1], i = 0; y < r[k][3]; y += 3, i++)
+            ui_scaler_rect_slot(i % UI_SCALER_SLOTS, src, IW, a, OW, tx, ty, r[k][0], y, r[k][2],
+                                y + 3 < r[k][3] ? y + 3 : r[k][3]);
+        CHECK(!memcmp(a, b, sizeof a));
     }
 }
 

@@ -6,7 +6,7 @@ shared file, and the board devices are paravirtual (PV) devices in a 16 MiB wind
 
 | Part | Path | What it does |
 |---|---|---|
-| core library | `emu/core`, `emu/include/czemu.h` | creates the sparse shared RAM file, writes the PV header, launches/supervises QEMU (reboot → relaunch, poweroff → stop), host time, input ring, frame buffer, audio PCM ring, libslirp NAT, WiFi simulator, Bluetooth (bt agent's simulator in `emu/sim/bt`), battery/power button, PV console, USB device port (rings; the PC is `tools/emu/usbhost.py`), simulated IMU and camera (`core/sensors.c`, left out for the Lite), optional boot firmware emulation (A/B slots, tryboot), instance registry |
+| core library | `emu/core`, `emu/include/czemu.h` | creates the sparse shared RAM file, writes the PV header, launches/supervises QEMU (reboot → relaunch, poweroff → stop), host time, input ring, frame buffer, audio PCM ring, libslirp NAT, WiFi simulator, Bluetooth (bt agent's simulator in `emu/sim/bt`), battery/power button, PV console, USB device port (rings; the PC is `tools/emu/usbhost.py`), simulated IMU and camera (`core/sensors.c`, left out for the Lite) and infrared (`core/ir.c`), optional boot firmware emulation (A/B slots, tryboot), instance registry |
 | plugin | `emu/plugin` → `emu/build/libczbridge.dylib` | app for the [CardputerZero emulator](https://github.com/CardputerZero/emulator): full-screen 320x170 LVGL canvas fed from the PV frame buffer, keyboard + skin → PV input, audio via SDL, all services above |
 | headless helper | `emu/helper` → `emu/build/czhelper` | net/WiFi/BT services for `tools/emu/czrun.py --net`, or a standalone headless runner |
 | czrun | `tools/emu/czrun.py` | headless test runner (see `-h`), used by every agent |
@@ -192,6 +192,17 @@ Driving them:
   `emu.sensors.light = L`.
 * GUI: `CZ_IMU_TILT=pitch,roll[,heading]` at start. The core API is `czemu_imu_tilt()`,
   `czemu_imu_gyro()` and `czemu_camera_light()` (`emu/include/czemu.h`).
+
+## Infrared
+
+`struct czpv_ir` (`CZPV_F_IR`, both models) carries signals as lists of durations in µs, mark first.
+
+* **czrun** (`tools/emu/czir.py`): `ir nec ADDR CMD [REPEATS]` and `ir raw US US ...` press a key of a remote control
+  (an error while the guest does not listen); `ir loop on|off` reflects what the guest sends into its
+  receiver. Every signal the guest sends is printed. In Python tests: `emu.ir.send(durations)`,
+  `emu.ir.listening()`, `emu.ir.sent` (carrier, duty, durations).
+* **GUI and `czhelper --launch`** (`emu/core/ir.c`): a demo remote presses a key every 1.5 s while the guest
+  listens (NEC, address 4, eight commands in turn), so the Remote app can be tried. What the guest sends is logged.
 
 ## Headless tests: czrun
 

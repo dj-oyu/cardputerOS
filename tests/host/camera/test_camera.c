@@ -115,6 +115,40 @@ static void test_flat(void)
     free(rgb); free(raw); free(out); free(grey);
 }
 
+/* ---- in parts (the worker cores): same pixels and sums as in one go ------------- */
+static void test_rows(void)
+{
+    enum { W = 64, H = 48 };
+    static u8 raw[W * H];
+    static u16 a[W * H], b[W * H];
+    u32 seed = 99;
+    for (int i = 0; i < W * H; i++)
+        raw[i] = (u8)((seed = seed * 1103515245u + 12345u) >> 16);
+    static const u32 sizes[][2] = { { W, H }, { W / 2, H / 2 }, { W / 4, H / 4 }, { W / 8, H / 8 } };
+    for (int si = 0; si < 4; si++)
+        for (int flip = 0; flip < 2; flip++)
+            for (u32 parts = 1; parts <= 16; parts++) {
+                u32 ow = sizes[si][0], oh = sizes[si][1];
+                isp_params_t p = { 400, 300, 16, flip, flip };
+                isp_stats_t one, sum, st;
+                memset(a, 0x55, sizeof(a));
+                memset(b, 0x55, sizeof(b));
+                CHECK(isp_convert(raw, W, H, W, ISP_GRBG, a, ow, oh, ow * 2, ISP_RGB565, &p, &one) == 0);
+                isp_job_t j;
+                CHECK(isp_begin(&j, raw, W, H, W, ISP_GRBG, b, ow, oh, ow * 2, ISP_RGB565, &p) == 0);
+                memset(&sum, 0, sizeof(sum));
+                for (u32 i = parts; i-- > 0;) {
+                    isp_rows(&j, oh * i / parts, oh * (i + 1) / parts, &st);
+                    isp_stats_add(&sum, &st);
+                }
+                CHECK(!memcmp(a, b, sizeof(a)));
+                CHECK(sum.sum_r == one.sum_r && sum.sum_g == one.sum_g && sum.sum_b == one.sum_b && sum.n == one.n);
+                CHECK(sum.sum_nr == one.sum_nr && sum.sum_ng == one.sum_ng && sum.sum_nb == one.sum_nb);
+                CHECK(sum.n_neutral == one.n_neutral && sum.sum_luma == one.sum_luma && sum.n_all == one.n_all);
+                CHECK(sum.saturated == one.saturated && sum.out_luma_sum == one.out_luma_sum);
+            }
+}
+
 /* ---- black level, white balance, saturation ----------------------------------- */
 static void test_levels(void)
 {
@@ -353,6 +387,7 @@ int main(void)
 {
     test_factor();
     test_flat();
+    test_rows();
     test_levels();
     test_geometry();
     test_awb();

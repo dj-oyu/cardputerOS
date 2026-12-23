@@ -10,7 +10,7 @@ user guide is [docs/USAGE.md](docs/USAGE.md).
 CardputerOS is a bare-metal OS for the M5Stack Cardputer Zero: Raspberry Pi CM0, BCM2710A1,
 Cortex-A53, 512 MB. The Raspberry Pi GPU firmware loads `kernel8.img` and there is no Linux. It is
 freestanding C11 built with `aarch64-elf-gcc` against our own libc (`include/libc`, `lib/libc`). It
-uses one core, cooperative threads and tickless WFI idle. Battery life is a primary goal.
+uses one core, cooperative threads and tickless WFI idle; the other three only compute (`cz_parallel_for`). Battery life is a primary goal.
 
 It runs in two places, and `cz_platform()` tells them apart:
 
@@ -27,6 +27,7 @@ It runs in two places, and `cz_platform()` tells them apart:
     `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
   * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44);
+  * infrared: the receiver decodes what the LED sends, in every protocol, and a light with its remote (run 45);
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
   * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate);
   * the USB drive (mass storage) mode with macOS (mount, copy, eject) and Windows;
@@ -36,6 +37,8 @@ It runs in two places, and `cz_platform()` tells them apart:
   The following have not:
   * the USB drive with Linux, and a cable pulled while it copies;
   * the JIS layout and the lock LEDs of USB keyboards, and monitors other than 1080p;
+  * resizing windows (with more columns in Terminal and SSH) and full screen on the HDMI desktop (emulator only so far);
+  * the limits on the worker cores 1-3 (75 °C, battery at 10 %) and a hang on one of them (speed, current and a fault: run 47);
   * reconnecting Bluetooth headphones after a lost link (emulator only so far);
   * the microphone of wired headsets (the built-in one, that of Redmi Buds and the Recorder app work);
   * Bluetooth keyboards and mice, and LE pairing;
@@ -43,6 +46,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * pulling the SD card while running, and GPT cards;
   * ALAC, gapless playback between sample rates, several sounds at once, and copy and paste in the Terminal;
   * the permission question and Settings > App permissions by hand, and HTTP/TLS from an ELF app;
+  * infrared with TVs and air conditioners, the range, and learning in the Remote app;
   * standby current.
 
   Each device run is recorded under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).
@@ -52,16 +56,16 @@ It runs in two places, and `cz_platform()` tells them apart:
 | Path | Contents |
 |---|---|
 | `kernel/` | boot, MMU, vectors, scheduler, IRQ, time, heap, HAL dispatch, weak stubs |
-| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389, microphones), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP, HFP microphone, HID and LE), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `pv` (emulator devices) |
+| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389, microphones), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP, HFP microphone, HID and LE), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `ir` (infrared LED and receiver, codec, `.ir` files), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
 | `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
 | `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions) |
-| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, about (= "System"; also holds `appkit`, the shared app helpers) |
+| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers) |
 | `include/cz/` | public headers: the contracts between modules |
 | `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
-| `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU and camera |
+| `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU, camera and infrared |
 | `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `mkupdate.py` (packages, release index), `freetype.py`, `bearssl.py`, `opus.py`, `stb_image.py`, `aac_tables.py`, `mkelfapp.py`, `mksdk.py`, … |
 | `.github/workflows/build.yml` | CI: the kernel (`--strict`, no warnings), the release SD card and the SDK for every push and pull request; tags `v*` become releases |
 | `tests/host/<module>/run.sh` | host unit tests (macOS clang, ASan/UBSan) |
@@ -169,7 +173,7 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
 * **Screenshots.** `shot` writes the 320x170 LCD at 2× (640x340 PNG). Open it with your
   image-reading tool.
 * **Shell commands.** `serial <command>\n` runs a shell command on the console. `app <id>` brings an
-  app to the front; the ids are `settings files music terminal python ssh usb camera level recorder about`.
+  app to the front; the ids are `settings files music terminal python ssh usb camera level recorder remote about`.
   Prefer it to walking the launcher.
 * **Keys.**
   * `key NAME[+mods]` sends a translated key.
@@ -181,6 +185,8 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
   `cardputer`) and a BT controller. The guest's SSH port is forwarded to `$SSH_PORT`.
 * **Camera and IMU.** Simulated by default (`imu tilt P R [H]`, `camera light L` in a script).
   `--lite` emulates the Cardputer Zero Lite, which has neither; test both models when you touch them.
+* **Infrared.** `ir nec ADDR CMD [REPEATS]` and `ir raw US US ...` press a key of a remote control while the guest listens;
+  `ir loop on` reflects what the guest sends into its receiver. Tests read `emu.ir.sent`.
 * **Bluetooth devices.** With `--net`, `btdev connect|drop NAME` and `btdev report NAME HEX` drive the simulated keyboards
   (`BT`, `LE`) and headphones (`CZ`).
 * **Microphone.** czrun feeds a tone, or `--mic FILE`; `--headphones` plugs a headset in.
@@ -235,6 +241,8 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
   * Wait with `cz_sleep_ms`, wait queues, semaphores or `cz_timer_*`.
   * Long computations call `cz_yield()` about every 5 ms.
   * IRQ handlers stay short and only wake threads.
+* **Worker cores.** `cz_parallel_for()` (`include/cz/smp.h`) shares a long computation with cores 1-3. Its items may
+  read and write memory and nothing else: no kernel call, no static scratch buffer without a slot per core.
 * **DMA.**
   * Take buffers from `cz_dma_alloc()` (the non-cacheable pool). Any other buffer always needs
     `cz_dcache_clean` / `cz_dcache_invalidate` (`include/cz/mem.h`), whatever its address: on the

@@ -283,6 +283,68 @@ def ui_desktop(ctx):
             f"{colours} colours on the desktop")
 
 
+@test("desktop-sleep", "ui")
+def ui_desktop_sleep(ctx):
+    """Display sleep with a monitor that drops HPD when its signal goes: the output stays off, and the windows are
+    still there after the wake (desktop-sleep-wake.png).  Really unplugged meanwhile: the desktop stops at the wake.
+    Plugged in while asleep: the display wakes."""
+    ctx.require_symbols("wm_start", "cz_hdmi_info", what="HDMI desktop")
+    if not ctx.czrun_has("--hdmi"):
+        raise Skip("czrun has no --hdmi")
+    g = _boot_ui(ctx, "ui-desktop-sleep", sd=ctx.sd_image("ui-desktop-sleep"), net=False, extra={"hdmi": "1920x1080"})
+    off = ctx.artifact("desktop-sleep-off.png")
+
+    def state():
+        return re.search(r"state\s+(\w+)", g.cmd("power", expect=r"state\s+\w+")).group(1)
+    try:
+        for app in ("settings", "files"):
+            g.cmd(f"app {app}")
+            time.sleep(0.8)
+        m0 = g.mark()
+        g.cmd("power sleep")
+        time.sleep(0.5)
+        for on in (False, True, False, True):                  # standby: HPD comes and goes
+            g.hdmi_plug(on)
+            time.sleep(0.6)
+        check(state() == "sleep", "HPD changes woke the display")
+        check(g.hshot(off) is None, "the HDMI output came on while the display sleeps")
+        g.cmd("power wake")
+        check(g.wait(r"hdmi: output back on: same sink", 4, start=m0), "no look at the sink after the wake")
+        time.sleep(0.8)
+        check("desktop stopped" not in g.since(m0), "the desktop was torn down by the sleep")
+        info = g.cmd("wm", expect=r"\* files")
+        check(all(a in info for a in ("launcher", "settings", "files")), f"windows lost: {info!r}")
+        check(g.hshot(ctx.artifact("desktop-sleep-wake.png")) is not None, "no picture after the wake")
+        # a short drop right after a wake is not an unplug either
+        g.cmd("power sleep")
+        time.sleep(0.5)
+        g.cmd("power wake")
+        g.hdmi_plug(False)
+        time.sleep(0.6)
+        g.hdmi_plug(True)
+        time.sleep(2.0)
+        check("desktop stopped" not in g.since(m0), "a short drop after the wake stopped the desktop")
+        # unplugged while asleep
+        g.cmd("power sleep")
+        time.sleep(0.5)
+        g.hdmi_plug(False)
+        time.sleep(0.6)
+        m1 = g.mark()
+        g.cmd("power wake")
+        check(g.wait(r"wm: desktop stopped", 6, start=m1), "unplugged while asleep: the desktop is still there")
+        # plugged in while asleep, without a desktop
+        g.cmd("power sleep")
+        time.sleep(0.5)
+        m1 = g.mark()
+        g.hdmi_plug(True)
+        check(g.wait(r"wm: desktop \d+x\d+", 6, start=m1), "no desktop after plugging in")
+        check(state() == "active", "plugging a monitor in did not wake the display")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "windows kept, output off while asleep, unplug and plug noticed"
+
+
 @test("desktop-workspaces", "ui")
 def ui_desktop_workspaces(ctx):
     """HDMI desktop workspaces: Alt+2 shows an empty one (no focus, the LCD says so), an app
@@ -519,7 +581,7 @@ def ui_desktop_scale(ctx):
 
 # ---------------------------------------------------------------------------- mouse
 _WIN_RE = (r"(?m)^([* ]) (\w+)\s+(.+?)\s+(\d+),(\d+)\s+(\d+)x(\d+) k=(\d+) client (\d+),(\d+) y0 (\d+)"
-           r"(?: ws \d+)?( max)?( min)?\s*$")
+           r"(?: ws \d+)?( max)?( min)?( full)?(?: view (\d+),(\d+) (\d+)x(\d+))?(?: app (\d+)x(\d+))?\s*$")
 
 
 def _windows(g):
@@ -532,7 +594,10 @@ def _windows(g):
         wins[w.group(2)] = {"focus": w.group(1) == "*", "title": w.group(3).strip(), "x": int(w.group(4)),
                             "y": int(w.group(5)), "w": int(w.group(6)), "h": int(w.group(7)),
                             "k": int(w.group(8)), "cx": int(w.group(9)), "cy": int(w.group(10)),
-                            "y0": int(w.group(11)), "max": bool(w.group(12)), "min": bool(w.group(13))}
+                            "y0": int(w.group(11)), "max": bool(w.group(12)), "min": bool(w.group(13)),
+                            "full": bool(w.group(14)),
+                            "view": tuple(int(v) for v in w.group(15, 16, 17, 18)) if w.group(15) else None,
+                            "app": (int(w.group(19)), int(w.group(20))) if w.group(19) else (320, 170)}
     return int(m.group(3)), int(m.group(2)), wins
 
 
@@ -652,6 +717,356 @@ def ui_mouse(ctx):
     check(image_diff(dragged, menu) > 0.01, "the Apps menu did not appear")
     clicks = re.search(r"clicks (\d+)", info)
     return f"drag, row click + right click, dclick max/restore, min/task/Apps/Show desktop/close; {clicks.group(1)} clicks"
+
+
+@test("desktop-resize", "ui")
+def ui_desktop_resize(ctx):
+    """HDMI desktop windows of any size: drag the corner (proportions free, bars beside the app), the
+    left edge, a click lands on the right row of the shrunk app, Alt+= / Alt+-, `wm size`, maximise
+    fills the work area; full screen by Alt+Shift+Enter, Alt+F11 and the Apps menu covers the task
+    bar and gives the size back; a new desktop scale keeps the proportions (desktop-resize-*.png)."""
+    ctx.require_symbols("wm_start", "wm_pointer", what="window sizes on the HDMI desktop")
+    if not ctx.czrun_has("--hdmi") or not ctx.czrun_has("--mouse"):
+        raise Skip("czrun has no --hdmi / --mouse")
+    g = _boot_ui(ctx, "ui-desktop-resize", sd=ctx.sd_image("ui-desktop-resize"), net=False,
+                 extra={"hdmi": "1920x1080", "mouse": "tablet"})
+
+    def win():
+        return _windows(g)[2]["settings"]
+
+    def drag(x0, y0, x1, y1, shot=None):
+        g.mouse(f"at {x0} {y0}")
+        time.sleep(0.2)
+        g.mouse("down left")
+        g.mouse(f"at {(x0 + x1) // 2} {(y0 + y1) // 2}")
+        g.mouse(f"at {x1} {y1}")
+        time.sleep(0.5)
+        if shot:
+            g.hshot(shot)
+        g.mouse("up left")
+        time.sleep(0.8)
+
+    try:
+        m0 = g.mark()
+        g.cmd("app settings")
+        check(g.wait(r"ui: app settings started", 4, start=m0), "settings did not start")
+        time.sleep(1.0)
+        s = win()
+        check((s["w"], s["h"], s["k"], s["view"]) == (644, 362, 2, None), f"a new window: {s}")
+        # the bottom right corner: +300, +300 leaves bars above and below the app
+        during = ctx.artifact("desktop-resize-during.png")
+        x, y = s["x"] + s["w"] - 1, s["y"] + s["h"] - 1
+        drag(x, y, x + 300, y + 300, during)
+        a = win()
+        check((a["x"], a["y"]) == (s["x"], s["y"]) and abs(a["w"] - 944) <= 2 and abs(a["h"] - 662) <= 2,
+              f"the corner: {s} -> {a}")
+        check(a["k"] == 3 and a["view"] and a["view"][2] == a["w"] - 4 and a["view"][3] < a["h"] - 46,
+              f"the app should fill the width, drawn at 3x: {a}")
+        after = ctx.artifact("desktop-resize-corner.png")
+        g.hshot(after)
+        # a click on the "Sound" row (the 4th) of the shrunk app
+        vx, vy, vw, vh = a["view"]
+        row_y = 13 + 3 * 18 + 9
+        g.mouse(f"at {vx + 60 * vw // 320} {vy + (row_y - a['y0']) * vw // 320}")
+        g.mouse("click")
+        time.sleep(1.0)
+        check(win()["title"] == "Sound", f"the click did not open Sound: {win()}")
+        g.key("ESC")
+        time.sleep(0.6)
+        # the left edge: the right one stays
+        drag(a["x"], a["y"] + 300, a["x"] - 100, a["y"] + 300)
+        b = win()
+        check(b["x"] == a["x"] - 100 and b["x"] + b["w"] == a["x"] + a["w"] and b["h"] == a["h"], f"left edge: {a} -> {b}")
+        # no smaller than the app at 1x
+        drag(b["x"] + b["w"] - 1, b["y"] + b["h"] - 1, b["x"] + 20, b["y"] + 20)
+        c = win()
+        check(c["w"] >= 320 and c["h"] >= 158 and c["w"] < 400, f"the smallest window: {c}")
+        small = ctx.artifact("desktop-resize-small.png")
+        g.hshot(small)
+        # keys and the shell
+        g.cmd("wm size 400 200")
+        time.sleep(0.6)
+        e = win()
+        check((e["w"], e["h"]) == (804, 446), f"wm size: {e}")
+        g.key("=", "alt")
+        time.sleep(0.6)
+        f = win()
+        check(f["w"] == 868, f"Alt+=: {f}")
+        g.key("-", "alt")
+        time.sleep(0.6)
+        check(win()["w"] == 804, f"Alt+-: {win()}")
+        n = win()
+        # maximise: the whole work area, the app at exactly 6x
+        g.key("ENTER", "alt")
+        time.sleep(1.0)
+        x = win()
+        check(x["max"] and (x["x"], x["y"], x["w"], x["h"], x["k"]) == (0, 0, 1920, 1024, 6), f"maximised: {x}")
+        maxed = ctx.artifact("desktop-resize-max.png")
+        g.hshot(maxed)
+        # full screen from there and back: still maximised, then the old size
+        g.key("ENTER", "alt+shift")
+        time.sleep(1.0)
+        x = win()
+        check(x["full"] and (x["w"], x["h"], x["k"]) == (1920, 1080, 6), f"full screen: {x}")
+        time.sleep(2.5)                                    # the toast goes
+        full = ctx.artifact("desktop-resize-full.png")
+        g.hshot(full)
+        g.key("F11", "alt")
+        time.sleep(1.0)
+        check(win()["max"] and not win()["full"], f"Alt+F11 did not go back to maximised: {win()}")
+        g.key("ENTER", "alt")
+        time.sleep(1.0)
+        x = win()
+        check(all(x[q] == n[q] for q in ("x", "y", "w", "h", "k", "view")), f"restored: {n} -> {x}")
+        # the Apps menu: up from the first row wraps to the last, "Full screen" is the third from below
+        g.key("HOME")
+        time.sleep(0.5)
+        for _ in range(3):
+            g.key("UP")
+        time.sleep(0.3)
+        g.key("ENTER")
+        time.sleep(1.0)
+        check(win()["full"], f"the menu's Full screen: {win()}")
+        g.key("HOME")
+        time.sleep(0.5)
+        menu = ctx.artifact("desktop-resize-full-menu.png")
+        g.hshot(menu)
+        g.key("ESC")
+        # another window in front: the task bar is back
+        g.cmd("app files")
+        time.sleep(1.2)
+        front = ctx.artifact("desktop-resize-full-behind.png")
+        g.hshot(front)
+        g.cmd("app settings")
+        time.sleep(0.6)
+        g.key("ENTER", "alt+shift")
+        time.sleep(1.0)
+        # another scale: the same window in logical pixels
+        m0 = g.mark()
+        g.cmd("cfg set wm.scale 1")
+        g.cmd("wm restart")
+        check(g.wait(r"wm: desktop 1920x1080 \(scale 1\)", 8, start=m0), "no 1x desktop")
+        time.sleep(1.0)
+        r = win()
+        check((r["w"], r["h"]) == (402, 220), f"the size at 1x: {r}")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    from czlib import read_png
+    _, h, rows = read_png(full)
+    mid = len(rows[0]) // 6 * 3
+    check(all(v == 0 for v in rows[h - 4][:mid]), "the task bar shows in full screen")
+    _, h, rows = read_png(front)
+    check(any(v != 0 for v in rows[h - 4][:mid]), "no task bar with another window in front")
+    return "corner, left edge, smallest, click in a shrunk app, Alt+=/-, wm size, max 6x, full screen by keys and menu"
+
+
+def _reflow_boot(ctx, name, settings=()):
+    ctx.require_symbols("wm_win_set_reflow", "cz_term_resize", what="terminals that follow the window size")
+    if not ctx.czrun_has("--hdmi") or not ctx.czrun_has("--mouse"):
+        raise Skip("czrun has no --hdmi / --mouse")
+    return _boot_ui(ctx, name, sd=ctx.sd_image(name, settings=list(settings)), net=bool(settings),
+                    extra={"hdmi": "1920x1080", "mouse": "tablet"})
+
+
+def _reflow_grid(g, name):
+    """what `stty` typed into the focused terminal says: (columns, rows)"""
+    g.type(f"stty > /sd/{name}\n")
+    time.sleep(1.0)
+    out = g.cmd(f"cat /sd/{name}", expect=r"rows \d+ cols \d+")
+    m = re.search(r"rows (\d+) cols (\d+)", out)
+    check(m, f"stty: {out!r}")
+    return int(m.group(2)), int(m.group(1))
+
+
+def _reflow_shot(ctx, g, name, lcd=False):
+    path = ctx.artifact(f"desktop-reflow-{name}.png")
+    (g.shot if lcd else g.hshot)(path)
+    return path
+
+
+@test("desktop-reflow", "ui")
+def ui_desktop_reflow(ctx):
+    """A Terminal window on the HDMI desktop gets more columns and rows when it grows (text of the same
+    size), wrapped lines and the scrollback are kept, the LCD shows the part around the cursor, unplugging goes back to 53 columns, term.reflow=0 enlarges the text instead
+    (desktop-reflow-*.png)."""
+    g = _reflow_boot(ctx, "ui-desktop-reflow")
+
+    def win(app):
+        return _windows(g)[2][app]
+
+    try:
+        g.cmd("app terminal")
+        time.sleep(1.2)
+        check(_reflow_grid(g, "g0") == (53, 19), "a new Terminal window is not 53x19")
+        g.type("ls -l /sd/system\n")
+        time.sleep(0.8)
+        g.type("echo " + "0123456789" * 9 + "\n")
+        time.sleep(0.8)
+        _reflow_shot(ctx, g, "before")
+        # drag the corner by +400, +300: the picture stays, then 33 columns and 18 rows more
+        w = win("terminal")
+        x, y = w["x"] + w["w"] - 1, w["y"] + w["h"] - 1
+        g.mouse(f"at {x} {y}")
+        time.sleep(0.2)
+        g.mouse("down left")
+        g.mouse(f"at {x + 200} {y + 150}")
+        g.mouse(f"at {x + 400} {y + 300}")
+        time.sleep(0.5)
+        _reflow_shot(ctx, g, "during")
+        g.mouse("up left")
+        time.sleep(1.0)
+        w = win("terminal")
+        check(w["k"] == 2 and w["view"] is None and abs(w["app"][0] - 520) <= 1, f"after the drag: {w}")
+        _reflow_shot(ctx, g, "corner")
+        got = _reflow_grid(g, "g1")
+        check(got == (w["app"][0] // 6, (w["app"][1] - 12) // 8) and got[0] >= 86, f"{got} in {w}")
+        # maximised, full screen
+        g.key("ENTER", "alt")
+        time.sleep(1.2)
+        check(_reflow_grid(g, "g2") == (160, 61), f"maximised: {win('terminal')}")
+        g.type("ps\n")
+        time.sleep(1.0)
+        _reflow_shot(ctx, g, "max")
+        _reflow_shot(ctx, g, "max-lcd", lcd=True)
+        g.type("echo " + "abcdefghij" * 12)                # the cursor beyond the LCD's 53 columns
+        time.sleep(0.8)
+        _reflow_shot(ctx, g, "max-lcd-right", lcd=True)
+        g.type("\n")
+        g.key("ENTER", "alt+shift")
+        time.sleep(1.2)
+        check(_reflow_grid(g, "g3") == (160, 67), f"full screen: {win('terminal')}")
+        g.key("ENTER", "alt+shift")
+        time.sleep(1.0)
+        # smaller than 53x19 at 2x: smaller text, never fewer columns
+        g.key("ENTER", "alt")
+        time.sleep(0.8)
+        g.cmd("wm size 200 150")
+        time.sleep(1.0)
+        w = win("terminal")
+        check(w["app"][0] >= 320 and w["app"][1] >= 170, f"small: {w}")
+        got = _reflow_grid(g, "g4")
+        check(got[0] >= 53 and got[1] >= 19, f"small: {got}")
+        _reflow_shot(ctx, g, "small")
+        # unplugged: the Terminal is on the LCD with its 53 columns
+        g.cmd("app terminal")
+        time.sleep(0.8)
+        g.key("ENTER", "alt")
+        time.sleep(1.0)
+        m0 = g.mark()
+        g.hdmi_plug(False)
+        check(g.wait(r"wm: desktop stopped", 5, start=m0), "unplugging did not stop the desktop")
+        time.sleep(1.0)
+        check(_reflow_grid(g, "g5") == (53, 19), "on the LCD it should be 53x19 again")
+        _reflow_shot(ctx, g, "unplugged-lcd", lcd=True)
+        m0 = g.mark()
+        g.hdmi_plug(True)
+        check(g.wait(r"wm: desktop \d+x\d+", 5, start=m0), "plugging in again did not start the desktop")
+        time.sleep(1.0)
+        g.key("ENTER", "alt")
+        time.sleep(1.2)
+        check(_reflow_grid(g, "g6") == (160, 61), "maximised after plugging in again")
+        # the old way
+        g.type("exit\n")
+        time.sleep(1.0)
+        g.cmd("cfg set term.reflow 0")
+        g.cmd("app terminal")
+        time.sleep(1.0)
+        g.key("ENTER", "alt")
+        time.sleep(1.2)
+        w = win("terminal")
+        check(w["k"] == 6 and _reflow_grid(g, "g7") == (53, 19), f"term.reflow=0: {w}")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "53x19 -> corner -> 160x61 (max) -> 160x67 (full); unplug / replug; term.reflow=0"
+
+
+@test("desktop-reflow-ssh", "ui")
+def ui_desktop_reflow_ssh(ctx):
+    """The SSH app on the HDMI desktop: the session's grid follows the window and the host learns it; the
+    host list is 320x170 again afterwards (desktop-reflow-ssh*.png)."""
+    g = _reflow_boot(ctx, "ui-desktop-reflow-ssh", [
+        "ssh.enabled=1", "ssh.password=cardputer", "ssh.client.0.host=127.0.0.1", "ssh.client.0.user=tester"])
+    try:
+        # the SSH app: the saved host (this machine)
+        g.cmd("app ssh")
+        time.sleep(1.0)
+        g.key("DOWN")
+        g.key("ENTER")
+        time.sleep(0.6)
+        g.key("ENTER")                                     # Connect
+        time.sleep(4.0)
+        _reflow_shot(ctx, g, "ssh-hostkey")
+        g.key("ENTER")                                     # trust the host key
+        time.sleep(3.0)
+        g.type("cardputer\n")
+        time.sleep(4.0)
+        check(_reflow_grid(g, "s0") == (53, 21), f"SSH: {_windows(g)[2]['ssh']}")
+        g.cmd("wm size 700 400")
+        time.sleep(1.5)
+        check(_reflow_grid(g, "s1") == (116, 50), f"SSH at 700x400: {_windows(g)[2]['ssh']}")
+        _reflow_shot(ctx, g, "ssh")
+        g.type("exit\n")
+        time.sleep(3.0)
+        w = _windows(g)[2]["ssh"]
+        check(w["app"] == (320, 170), f"the host list should be 320x170 again: {w}")
+        _reflow_shot(ctx, g, "ssh-list")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "the host saw 53x21 -> 116x50; list 320x170"
+
+
+@test("desktop-reflow-dialog", "ui")
+def ui_desktop_reflow_dialog(ctx):
+    """A dialog (pasting two lines) in a large Terminal window: in the middle, on the LCD too, also when the
+    window is resized under it; the terminal then fills the new size.  `edit` and the line editor follow a
+    resize (desktop-reflow-dialog*.png, -edit*.png)."""
+    g = _reflow_boot(ctx, "ui-desktop-reflow-dialog")
+    try:
+        g.cmd("echo one > /sd/two.txt")
+        g.cmd("echo two >> /sd/two.txt")
+        g.cmd("clip < /sd/two.txt")
+        g.cmd("app terminal")
+        time.sleep(1.0)
+        g.cmd("wm size 700 400")
+        time.sleep(0.8)
+        g.key("v", "ctrl+shift")
+        time.sleep(0.8)
+        _reflow_shot(ctx, g, "dialog")
+        _reflow_shot(ctx, g, "dialog-lcd", lcd=True)
+        g.cmd("wm size 850 450")
+        time.sleep(0.8)
+        _reflow_shot(ctx, g, "dialog-larger")
+        g.key("ESC")
+        time.sleep(0.8)
+        _reflow_shot(ctx, g, "dialog-closed")
+        check(_reflow_grid(g, "d0") == (141, 56), f"after the dialog: {_windows(g)[2]['terminal']}")
+        # typed at 141 columns, then narrower: the line editor scrolls within the new width
+        g.type("echo " + "abcdefghij" * 9)
+        time.sleep(0.5)
+        g.cmd("wm size 330 200")
+        time.sleep(0.8)
+        g.type("k")
+        time.sleep(0.6)
+        _reflow_shot(ctx, g, "line-narrow")
+        g.key("c", "ctrl")
+        time.sleep(0.4)
+        g.type("edit /sd/two.txt\n")
+        time.sleep(1.0)
+        g.cmd("wm size 600 300")
+        time.sleep(0.8)
+        g.key("DOWN")
+        time.sleep(0.8)
+        _reflow_shot(ctx, g, "edit")
+        g.key("q", "ctrl")
+        time.sleep(0.8)
+        check(_reflow_grid(g, "d1") == (100, 37), f"after edit: {_windows(g)[2]['terminal']}")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "dialog at 700x400, resized to 850x450 under it; line editor and edit follow"
 
 
 @test("keyboard", "ui")

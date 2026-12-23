@@ -45,6 +45,7 @@
                                         host leaves both bits clear.            */
 #define CZPV_F_CAMERA    (1u << 11)
 #define CZPV_F_MIC       (1u << 13)  /* the host feeds czpv_audio's microphone      */
+#define CZPV_F_IR        (1u << 14)  /* struct czpv_ir: infrared LED and receiver   */
 #define CZPV_F_HDMI      (1u << 12)  /* the host shows QEMU's bcm2835 frame
                                         buffer as an HDMI screen; hdmi_hpd
                                         says whether a sink is plugged in   */
@@ -62,6 +63,7 @@
 #define CZPV_OFF_USB      0x009000u   /* struct czpv_usb (owner: services/usb)  */
 #define CZPV_OFF_IMU      0x00A000u   /* struct czpv_imu (owner: drivers/imu)   */
 #define CZPV_OFF_CAMERA   0x00B000u   /* struct czpv_camera (owner: drivers/camera) */
+#define CZPV_OFF_IR       0x00C000u   /* struct czpv_ir (owner: drivers/ir)     */
 #define CZPV_OFF_FB       0x010000u   /* 320*170*2 = 108800 bytes        */
 #define CZPV_OFF_AUDIO_RING 0x100000u /* 1 MiB PCM ring                  */
 #define CZPV_AUDIO_RING_BYTES 0x100000u
@@ -279,6 +281,26 @@ struct czpv_camera {
     uint32_t guest_buf;       /* guest: buffer being read, CZPV_CAM_NONE = none  */
     uint32_t hflip, vflip;    /* guest: sensor readout mirror / flip (info)      */
     uint32_t pad[3];
+};
+
+/* ---- infrared (owner: drivers/ir) -------------------------------------------
+ * Present only with CZPV_F_IR.  A signal is a list of durations in
+ * microseconds: mark (carrier on), space, mark ...  The writer fills the
+ * list, then increments the sequence number.  The host sends only while
+ * rx_on; it should not overwrite a signal within 20 ms (the guest polls
+ * every 10 ms).                                                          */
+#define CZPV_IR_MAX 1024u
+struct czpv_ir {
+    uint32_t rx_on;           /* guest: 1 while the receiver is open            */
+    uint32_t rx_seq;          /* host: ++ after rx[] was written                */
+    uint32_t rx_count;        /* host: durations in rx[]                        */
+    uint32_t tx_seq;          /* guest: ++ after tx[] was written               */
+    uint32_t tx_count;        /* guest: durations in tx[]                       */
+    uint32_t tx_hz;           /* guest: carrier                                 */
+    uint32_t tx_duty;         /* guest: percent                                 */
+    uint32_t pad;
+    uint32_t rx[CZPV_IR_MAX];
+    uint32_t tx[CZPV_IR_MAX];
 };
 
 /* ---- console: extra byte channel (e.g. bridge terminal / test harness) -- */

@@ -56,7 +56,8 @@ typedef struct {
 typedef struct { u64 entry, arg, stack; int prio; char name[24]; } us_thread_t;
 
 enum { UI_OP_TICK, UI_OP_SHOULD_QUIT, UI_OP_TEXT_INPUT, UI_OP_POINTER, UI_OP_FULLSCREEN, UI_OP_HOME,
-       UI_OP_REDRAW, UI_OP_RUNNING, UI_OP_NAV_KEYS, UI_OP_PROGRESS_DONE, UI_OP_DISPLAY_ON, UI_OP_STATUSBAR };
+       UI_OP_REDRAW, UI_OP_RUNNING, UI_OP_NAV_KEYS, UI_OP_PROGRESS_DONE, UI_OP_DISPLAY_ON, UI_OP_STATUSBAR,
+       UI_OP_REFLOW, UI_OP_LCD_VIEW, UI_OP_WINDOW_FULL };
 enum { UI_TEXT_TITLE, UI_TEXT_TOAST, UI_TEXT_NOTIFY, UI_TEXT_OSD, UI_TEXT_PROGRESS };
 enum { UI_DLG_MESSAGE, UI_DLG_CONFIRM, UI_DLG_CONFIRM_NO };
 #define US_ACCENTS 16
@@ -67,10 +68,10 @@ typedef struct {
     char name[US_ACCENTS][16];
 } us_theme_t;
 
-typedef struct { int scale; int shadow; cz_rect_t limit; } us_gfx_t;
+typedef struct { int w, h, scale; int shadow; cz_rect_t limit; } us_gfx_t;   /* w, h: logical */
 typedef struct {
     u64 fb, sfb;                      /* the app's surface and its 1x shadow (0: none) */
-    int scale;
+    int w, h, scale;                  /* of the surface; the shadow is w x h too */
     cz_rect_t dirty, sdirty;          /* logical */
 } us_present_t;
 typedef struct { u16 w, h; i16 left, top; i32 adv64; u32 index; } us_glyph_t;

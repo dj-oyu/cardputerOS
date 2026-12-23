@@ -171,6 +171,27 @@ static void test_ledit(void)
     CHECK(edit_line("\x04", buf, sizeof(buf), &h, 80) == SH_LE_EOF);
     CHECK(edit_line("ab\x04", buf, sizeof(buf), &h, 80) == SH_LE_MORE);  /* not empty: no EOF */
 
+    /* the terminal gets narrower: "$ " + 60 characters at 80 columns are 3 rows at 30 */
+    {
+        sh_ledit_t e;
+        sh_keydec_t d;
+        sh_keydec_reset(&d);
+        sh_ledit_init(&e, buf, sizeof(buf), "$ ", 80, 0, &h, cap_write, NULL);
+        sh_ledit_start(&e);
+        feed(&e, &d, "012345678901234567890123456789012345678901234567890123456789");
+        outlen = 0;
+        sh_ledit_resize(&e, 80);                     /* the same width: nothing */
+        CHECK(outlen == 0);
+        sh_ledit_resize(&e, 30);
+        outbuf[outlen] = 0;
+        CHECK(strstr(outbuf, "\x1b[2A\r\x1b[J\r$ ") == outbuf);
+        outlen = 0;
+        sh_ledit_resize(&e, 100);                    /* wider: one row */
+        outbuf[outlen] = 0;
+        CHECK(strstr(outbuf, "\r\x1b[J\r$ 0123") == outbuf);
+        sh_ledit_done(&e);
+    }
+
     /* history: up/down, Ctrl+P/N, saved line restored */
     sh_hist_t h2;
     memset(&h2, 0, sizeof(h2));

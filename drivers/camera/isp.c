@@ -34,10 +34,7 @@ static inline u32 linearize(u32 v, u32 black, u32 scale)   /* scale x256 */
     return l > 255 ? 255 : l;
 }
 
-typedef struct {
-    u8  r[256], g[256], b[256];     /* raw average -> gamma output */
-    u8  lin[256];                   /* raw average -> linear (stats) */
-} luts_t;
+typedef isp_luts_t luts_t;
 
 static void make_luts(luts_t *t, const isp_params_t *p)
 {
@@ -121,13 +118,14 @@ static inline void account(isp_stats_t *st, const luts_t *t, const isp_params_t 
 
 /* ---- box mode: average k x k quads ---------------------------------------- */
 static void convert_box(const u8 *raw, u32 stride, int bayer, u32 k, void *out, u32 ow, u32 oh,
-                        u32 ostride, int fmt, const isp_params_t *p, const luts_t *t, isp_stats_t *st)
+                        u32 ostride, int fmt, const isp_params_t *p, const luts_t *t, isp_stats_t *st,
+                        u32 y0, u32 y1)
 {
     u32 rx, ry;
     red_pos(bayer, &rx, &ry);
     u32 bx = 1 - rx, by = 1 - ry;
     u32 shift_rb = k == 1 ? 0 : k == 2 ? 2 : 4;      /* log2(k * k) */
-    for (u32 oy = 0; oy < oh; oy++) {
+    for (u32 oy = y0; oy < y1; oy++) {
         u32 dy = p->vflip ? oh - 1 - oy : oy;
         const u8 *row = raw + (size_t)oy * 2 * k * stride;
         for (u32 ox = 0; ox < ow; ox++) {
@@ -161,12 +159,12 @@ static inline u32 refl(i32 v, u32 n)
 }
 
 static void convert_bilinear(const u8 *raw, u32 w, u32 h, u32 stride, int bayer, void *out, u32 ostride,
-                             int fmt, const isp_params_t *p, const luts_t *t, isp_stats_t *st)
+                             int fmt, const isp_params_t *p, const luts_t *t, isp_stats_t *st, u32 y0, u32 y1)
 {
     u32 rx, ry;
     red_pos(bayer, &rx, &ry);
 #define P(xx, yy) raw[(size_t)refl((yy), h) * stride + refl((xx), w)]
-    for (u32 y = 0; y < h; y++) {
+    for (u32 y = y0; y < y1; y++) {
         u32 dy = p->vflip ? h - 1 - y : y;
         bool rrow = (y & 1) == ry;
         for (u32 x = 0; x < w; x++) {
@@ -194,23 +192,60 @@ static void convert_bilinear(const u8 *raw, u32 w, u32 h, u32 stride, int bayer,
 #undef P
 }
 
-int isp_convert(const u8 *raw, u32 w, u32 h, u32 stride, int bayer,
-                void *out, u32 ow, u32 oh, u32 ostride, int fmt,
-                const isp_params_t *p, isp_stats_t *st)
+int isp_begin(isp_job_t *j, const u8 *raw, u32 w, u32 h, u32 stride, int bayer,
+              void *out, u32 ow, u32 oh, u32 ostride, int fmt, const isp_params_t *p)
 {
     int k = isp_factor(w, h, ow, oh);
     if (k < 0 || !raw || !out || !p || stride < w || (fmt != ISP_RGB565 && fmt != ISP_GRAY8) ||
         ostride < ow * (fmt == ISP_RGB565 ? 2u : 1u))
         return -CZ_EINVAL;
-    luts_t t;
-    make_luts(&t, p);
+    j->raw = raw; j->w = w; j->h = h; j->stride = stride; j->bayer = bayer;
+    j->out = out; j->ow = ow; j->oh = oh; j->ostride = ostride; j->fmt = fmt;
+    j->k = k;
+    j->p = *p;
+    make_luts(&j->luts, p);
+    return 0;
+}
+
+void isp_rows(const isp_job_t *j, u32 y0, u32 y1, isp_stats_t *st)
+{
     if (st)
         memset(st, 0, sizeof(*st));
-    if (k == 0)
-        convert_bilinear(raw, w, h, stride, bayer, out, ostride, fmt, p, &t, st);
+    if (y1 > j->oh)
+        y1 = j->oh;
+    if (j->k == 0)
+        convert_bilinear(j->raw, j->w, j->h, j->stride, j->bayer, j->out, j->ostride, j->fmt, &j->p, &j->luts, st,
+                         y0, y1);
     else
-        convert_box(raw, stride, bayer, (u32)k, out, ow, oh, ostride, fmt, p, &t, st);
-    return 0;
+        convert_box(j->raw, j->stride, j->bayer, (u32)j->k, j->out, j->ow, j->oh, j->ostride, j->fmt, &j->p,
+                    &j->luts, st, y0, y1);
+}
+
+void isp_stats_add(isp_stats_t *a, const isp_stats_t *b)
+{
+    a->sum_r += b->sum_r;
+    a->sum_g += b->sum_g;
+    a->sum_b += b->sum_b;
+    a->n += b->n;
+    a->sum_nr += b->sum_nr;
+    a->sum_ng += b->sum_ng;
+    a->sum_nb += b->sum_nb;
+    a->n_neutral += b->n_neutral;
+    a->sum_luma += b->sum_luma;
+    a->n_all += b->n_all;
+    a->saturated += b->saturated;
+    a->out_luma_sum += b->out_luma_sum;
+}
+
+int isp_convert(const u8 *raw, u32 w, u32 h, u32 stride, int bayer,
+                void *out, u32 ow, u32 oh, u32 ostride, int fmt,
+                const isp_params_t *p, isp_stats_t *st)
+{
+    isp_job_t j;
+    int r = isp_begin(&j, raw, w, h, stride, bayer, out, ow, oh, ostride, fmt, p);
+    if (r == 0)
+        isp_rows(&j, 0, oh, st);
+    return r;
 }
 
 u8 isp_mean_luma(const isp_stats_t *st)

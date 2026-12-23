@@ -429,12 +429,21 @@ static void paste(ed_t *e)
     cz_free(b);
 }
 
-static void open_screen(ed_t *e)
+/* also between keys: the terminal window may have been resized */
+static void fit_screen(ed_t *e)
 {
     int cols, rows;
     cz_tty_size(e->t, &cols, &rows);
+    if (e->cols == cols && e->rows == rows - 1)
+        return;
     e->cols = cols;
     e->rows = rows - 1;
+    e->full = true;
+}
+
+static void open_screen(ed_t *e)
+{
+    fit_screen(e);
     e->full = true;
     ob_str(e, "\x1b[?1049h\x1b[H\x1b[2J");
 }
@@ -595,6 +604,7 @@ static int cmd_edit(cz_tty_t *t, int argc, char **argv)
         ;                                     /* `edit f &`: wait for fg */
     open_screen(e);
     for (;;) {
+        fit_screen(e);
         refresh(e);
         u64 now = cz_time_ms();
         int timeout = e->msg_until > now ? (int)(e->msg_until - now) + 10 : -1;

@@ -16,16 +16,17 @@
 static us_theme_t theme;
 static cz_gfx_ctx_t shadow;
 
-/* Surfaces with the window's scale.  What was drawn stays (scaled) until the app draws again. */
-static u16 *surface(const u16 *old, int os, int s)
+/* Surfaces with the window's size and scale.  What was drawn stays (scaled, from the top
+ * left corner) until the app draws again. */
+static u16 *surface(const cz_gfx_t *old, int w, int h, int s)
 {
-    int w = CZ_LCD_WIDTH * s, h = CZ_LCD_HEIGHT * s;
-    u16 *p = cz_calloc((size_t)w * h, 2);
+    int st = w * s, os = cz_gfx_scale_of(old), ow = old->width * os, oh = old->height * os;
+    u16 *p = cz_calloc((size_t)st * h * s, 2);
     if (!p)
         cz_panic("no memory for the window");
-    for (int y = 0; old && y < h; y++)
-        for (int x = 0; x < w; x++)
-            p[y * w + x] = old[(y * os / s) * CZ_LCD_WIDTH * os + x * os / s];
+    for (int y = 0; old->fb && y < h * s && y * os / s < oh; y++)
+        for (int x = 0; x < st && x * os / s < ow; x++)
+            p[y * st + x] = old->fb[(y * os / s) * ow + x * os / s];
     return p;
 }
 
@@ -36,22 +37,24 @@ static void window_update(void)
         return;
     cz_gfx_ctx_t *c = cz_gfx_ctx_default();
     int s = CZ_CLAMP(g.scale, 1, 16);
-    cz_rect_t all = cz_rect_xywh(0, 0, CZ_LCD_WIDTH, CZ_LCD_HEIGHT);
-    if (!c->screen.fb || c->screen.scale != s) {
-        u16 *old = c->screen.fb, *p = surface(old, c->screen.scale, s);
+    cz_rect_t all = cz_rect_xywh(0, 0, g.w, g.h);
+    bool size = c->screen.width != g.w || c->screen.height != g.h;
+    if (shadow.screen.fb && (size || !g.shadow)) {
+        cz_free(shadow.screen.fb);
+        shadow.screen.fb = NULL;
+    }
+    if (!c->screen.fb || c->screen.scale != s || size) {
+        u16 *old = c->screen.fb, *p = surface(&c->screen, g.w, g.h, s);
         bool own = !c->tgt || c->tgt == &c->screen;
-        cz_gfx_surface_init_scaled(&c->screen, p, CZ_LCD_WIDTH, CZ_LCD_HEIGHT, s);
+        cz_gfx_surface_init_scaled(&c->screen, p, g.w, g.h, s);
         if (own)
             c->tgt = &c->screen;
         cz_free(old);
         c->screen.dirty = all;
     }
     if (g.shadow && !shadow.screen.fb) {
-        cz_gfx_ctx_init(&shadow, surface(c->screen.fb, s, 1), CZ_LCD_WIDTH, CZ_LCD_HEIGHT, 1, NULL, NULL);
+        cz_gfx_ctx_init(&shadow, surface(&c->screen, g.w, g.h, 1), g.w, g.h, 1, NULL, NULL);
         shadow.screen.dirty = all;
-    } else if (!g.shadow && shadow.screen.fb) {
-        cz_free(shadow.screen.fb);
-        shadow.screen.fb = NULL;
     }
     c->shadow = g.shadow ? &shadow : NULL;
     if (memcmp(&g.limit, &c->limit, sizeof(g.limit))) {
@@ -70,7 +73,8 @@ void cz__u_gfx_init(void) { cz__u_window_changed(); }
 void cz__u_present(cz_gfx_ctx_t *c)
 {
     for (int i = 0; i < 2; i++) {
-        us_present_t p = { .fb = (u64)c->screen.fb, .scale = c->screen.scale, .dirty = c->screen.dirty };
+        us_present_t p = { .fb = (u64)c->screen.fb, .w = c->screen.width, .h = c->screen.height,
+                           .scale = c->screen.scale, .dirty = c->screen.dirty };
         if (c->shadow) {
             p.sfb = (u64)c->shadow->screen.fb;
             p.sdirty = c->shadow->screen.dirty;
@@ -194,6 +198,20 @@ void cz_ui_set_fullscreen(bool on)
 {
     US(ui_op, UI_OP_FULLSCREEN, on);
     window_update();
+}
+
+bool cz_ui_set_reflow(bool on)
+{
+    bool was = US(ui_op, UI_OP_REFLOW, on) > 0;
+    window_update();
+    return was;
+}
+void cz_ui_set_lcd_view(int x, int y) { US(ui_op, UI_OP_LCD_VIEW, x, y); }
+bool cz_ui_set_window_full(bool on)
+{
+    bool was = US(ui_op, UI_OP_WINDOW_FULL, on) > 0;
+    window_update();
+    return was;
 }
 
 void cz_ui_set_title(const char *s) { US(ui_text, UI_TEXT_TITLE, CUT(s, 128)); }

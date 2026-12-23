@@ -1,7 +1,8 @@
 /* Identity-mapped MMU setup with 2 MiB blocks (4 KiB granule, 32-bit VA).
  *
  *   0x00000000-0x00001000  unmapped (NULL trap; firmware armstub + spin tables
- *                          of the parked cores 1-3 at 0xd8-0xf0 live here)
+ *                          of the parked cores 1-3 at 0xd8-0xf0 live here; mapped
+ *                          for a moment by cz_mmu_release_cores())
  *   0x00001000-0x1A000000  Normal, write-back cacheable (kernel + heap; only the
  *                          kernel's .text is executable)
  *   0x1A000000-0x20000000  Normal, non-cacheable, execute-never (DMA pool, PV
@@ -206,6 +207,22 @@ void cz_mmu_apply_layout(void)
     for (u64 i = 1; i < 512; i++)
         l2_low[i] = next[i];                            /* make */
     __asm__ volatile("dsb ishst\n tlbi vmalle1\n dsb ish\n isb" ::: "memory");
+}
+
+/* The spin table is in page 0, which stays unmapped: map it (non-cacheable:
+ * the parked cores read it with their caches off) just for the write.  The
+ * parked cores do not use these tables yet, so nobody else can get at it. */
+void cz_mmu_release_cores(uintptr_t table, u64 entry)
+{
+    cz_irqflags_t f = cz_irq_save();
+    l3_img[0][0] = PTE_ATTR(ATTR_NC) | PTE_SH_INNER | PTE_NX | PTE_AF | PTE_PAGE | PTE_VALID;
+    __asm__ volatile("dsb ishst\n isb" ::: "memory");
+    for (uintptr_t core = 1; core < 4; core++)
+        __asm__ volatile("str %0, [%1]" :: "r"(entry), "r"(table + 8 * core) : "memory");
+    __asm__ volatile("dsb sy" ::: "memory");
+    l3_img[0][0] = 0;
+    __asm__ volatile("dsb ishst\n tlbi vmalle1is\n dsb ish\n isb\n sev" ::: "memory");
+    cz_irq_restore(f);
 }
 
 /* ---- cache maintenance ---------------------------------------------------- */

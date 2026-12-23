@@ -76,8 +76,9 @@ enum {
     CZ_UI_EV_REDRAW = 4,   /* screen was taken over (dialog/sleep): redraw everything */
     CZ_UI_EV_POINTER = 5,  /* mouse in .ptr (only after cz_ui_set_pointer(true)) */
 };
-/* A mouse event for the app: position in the app's own 320x170 logical
- * coordinates (y counts from the top of the screen, status bar included),
+/* A mouse event for the app: position in the app's own logical coordinates
+ * (320x170, more with cz_ui_set_reflow)
+ *  (y counts from the top of the screen, status bar included),
  * whether the app is on the LCD or in a desktop window. */
 typedef struct {
     i16 x, y;
@@ -175,6 +176,24 @@ void cz_ui_request_redraw(void);          /* post CZ_UI_EV_REDRAW to the foregro
  * The app area then starts at cz_ui_app_y(). */
 void cz_ui_set_fullscreen(bool on);
 int  cz_ui_app_y(void);                   /* CZ_UI_APP_Y, or 0 when fullscreen */
+/* The caller's app lays itself out for any screen size from 320x170 up
+ * (terminals).  On the HDMI desktop a larger window then has a larger screen,
+ * with text of the same size, instead of the 320x170 one enlarged; a smaller
+ * one still shrinks it.  The size is cz_gfx()->width x cz_gfx()->height (status
+ * bar rows included): read it after this call and at every CZ_UI_EV_REDRAW.  On
+ * the LCD it stays 320x170.  Turn it off for screens laid out for 320x170 and
+ * for cz_ui_menu / cz_ui_input.  Returns the previous state. */
+bool cz_ui_set_reflow(bool on);
+/* The LCD mirror of such a window shows a 320x170 part of it: its top left
+ * corner (the status bar rows do not count).  No effect without one. */
+void cz_ui_set_lcd_view(int x, int y);
+/* The caller's window on the HDMI desktop covers the whole monitor, without title
+ * bar and task bar (as Alt+Shift+Enter does), or goes back to what it was; the
+ * user can still leave it with the keys.  Without a desktop the wish is kept for
+ * when a monitor is plugged in.  Not to be confused with cz_ui_set_fullscreen.
+ * With cz_ui_set_reflow the app's screen has the monitor's proportions.  Read
+ * the size again after this call.  Returns the previous state. */
+bool cz_ui_set_window_full(bool on);
 /* Post a key event to the foreground app as if typed (automation, tests). */
 void cz_ui_inject_key(const cz_key_event_t *ev);
 

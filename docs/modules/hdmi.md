@@ -25,6 +25,11 @@ it pixels and switches the output on and off.
 * **Hot-plug.** HPD is GPIO28, active low (Linux `bcm2710-rpi-cm0.dts`). Both edges interrupt; the
   `hdmi` thread debounces (150 ms), powers the output up, re-reads the mode and the EDID and calls the listeners (`cz_hdmi_add_listener`). No polling. In QEMU the PV
   poller watches `hdmi_hpd` (czrun `hdmi plug|unplug`).
+* **HPD while blanked.** Many monitors drop HPD for a moment when the signal goes (DELL S2421HGF: 3.7 s after it, run 48).
+  After `cz_hdmi_set_power(false)` with a layer shown, changes of HPD are only noted. `cz_hdmi_set_power(true)` brings the
+  picture back at once, then the thread looks: same sink, nothing happens; another sink or mode, or none, the listeners are called.
+  Within 5 s after that, a loss of HPD counts only if it lasts 1.5 s. Until the output is wanted again an unplugged monitor
+  is reported as connected.
 * **Booted without a monitor.** The firmware then has no mode and does not pick one later: the monitor gets no
   signal (and may drop and raise HPD for ever). `hdmi_pick_mode` (`hdmi_mode.c`, portable) chooses one from
   the EDID: the preferred mode if it is progressive, at most 1920x1200 and within the firmware's pixel clock limit,

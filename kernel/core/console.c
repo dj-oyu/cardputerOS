@@ -573,6 +573,7 @@ size_t cz_log_read_from(u64 *pos, char *buf, size_t len, u64 *lost)
 
 void cz_log(int level, const char *tag, const char *fmt, ...)
 {
+    cz__core0_only("cz_log()");
     static const char lv[] = "EWID";
     char buf[384];
     u64 us = cz_time_us();
@@ -602,6 +603,11 @@ void cz_panic(const char *fmt, ...)
 {
     cz_irq_save();
     __asm__ volatile("msr daifset, #1" ::: "memory");   /* and FIQs (stall check) */
+    va_list ap;
+    va_start(ap, fmt);
+    cz__smp_panic(fmt, ap);              /* on a worker core: does not return */
+    va_end(ap);
+    cz__smp_stop();
     static int depth;
     if (depth++ > 0) {
         /* panic while panicking (e.g. fault in the display driver while
@@ -615,7 +621,6 @@ void cz_panic(const char *fmt, ...)
     }
     cz_console_panic_mode();
     char buf[256];
-    va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);

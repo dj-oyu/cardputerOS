@@ -131,3 +131,74 @@ def panic_restart(ctx):
         time.sleep(4)
         check(not re.search(r"restarting in|boot complete", g.since(m1)), "restarted although kernel.panic_reboot_s=0")
     return "panic -> countdown -> restart -> record shown; 0 = stays"
+
+
+def _cores(g):
+    """`cores`: (limit, shared jobs, [(items, wakeups) per core])."""
+    out = g.cmd("cores", expect=r"core 3 .*wakeups")
+    m = re.search(r"limit (\d) of 4", out)
+    j = re.search(r"jobs\s+(\d+) shared", out)
+    per = re.findall(r"core \d\s+(\d+) items, \d+ ms busy, (\d+) wakeups", out)
+    check(m and j and len(per) == 4, f"`cores`: {out!r}")
+    return int(m.group(1)), int(j.group(1)), [(int(a), int(b)) for a, b in per]
+
+
+@test("cores", "boot")
+def cores(ctx):
+    """Worker cores 1-3 (cz_parallel_for): not started by the boot, right results on 1-4 cores, asleep when
+    idle; one core with the powersave policy and at a low battery."""
+    ctx.require_symbols("cz_parallel_for", what="worker cores")
+    with ctx.guest("cores", sd=ctx.sd_image("cores"), battery=80) as g:
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        check("smp: cores 1-3 started" not in g.log, "the boot started the worker cores")
+        out = g.cmd("cores bench", timeout=30, expect=r"(?m)^4 .*(ok|WRONG)")
+        rows = re.findall(r"(?m)^(\d)\s+(\d+) us.*?(ok|WRONG)", out)
+        check([r[0] for r in rows] == list("1234") and all(r[2] == "ok" for r in rows), f"bench: {out!r}")
+        lim, jobs, a = _cores(g)
+        check(lim == 4 and jobs > 0 and all(i > 0 for i, _ in a), f"limit {lim}, {jobs} jobs, {a}")
+        time.sleep(3)
+        _, jobs2, b = _cores(g)
+        check(jobs2 == jobs and [w for _, w in a] == [w for _, w in b], f"workers woke while idle: {a} -> {b}")
+        g.cmd("power policy powersave")
+        time.sleep(0.5)
+        check(_cores(g)[0] == 1, "powersave does not limit the cores")
+        g.cmd("power policy ondemand")
+        time.sleep(0.5)
+        check(_cores(g)[0] == 4, "the limit did not come back")
+        g.battery(8)
+        time.sleep(3)
+        check(_cores(g)[0] == 1, "battery at 8 % does not limit the cores")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    return f"results ok on 1-4 cores, items {[i for i, _ in a]}, no wakeups while idle"
+
+
+def _core_panic(ctx, kind, rx, timeout):
+    ctx.require_symbols("cz_parallel_for", what="worker cores")
+    with ctx.guest("cores-" + kind, sd=ctx.sd_image("cores-" + kind)) as g:
+        g.boot(15)
+        g.wait_quiet(0.8, 6)
+        m = g.mark()
+        g.serial("panic reboot 2\n")
+        check(g.wait(r"restart in 2 s", 5, start=m, allow_fault=True), "panic reboot 2")
+        g.serial(f"cores test {kind}\n")
+        check(g.wait("KERNEL PANIC: " + rx, timeout, start=m, allow_fault=True), f"{rx!r} not seen: {g.since(m)[-500:]!r}")
+        check(g.wait(r"crash: previous boot", 20, start=m, allow_fault=True), "no restart with the record")
+
+
+@test("cores-fault", "boot")
+def cores_fault(ctx):
+    """A CPU exception on a worker core: core 0 panics with it and restarts."""
+    _core_panic(ctx, "fault", r"core [1-3]: CPU exception data abort at PC=\w+ FAR=1?[0-9a-f]", 8)
+
+
+@test("cores-misuse", "boot")
+def cores_misuse(ctx):
+    """A kernel call on a worker core (cz_malloc) panics with its name instead of corrupting the heap."""
+    _core_panic(ctx, "malloc", r"core [1-3]: cz_malloc\(\) on a worker core", 8)
+
+
+@test("cores-hang", "boot")
+def cores_hang(ctx):
+    """An item that never ends on a worker core: panic after 10 s."""
+    _core_panic(ctx, "hang", r"core [1-3] hung: item \d+", 20)

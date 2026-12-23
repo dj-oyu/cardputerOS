@@ -17,6 +17,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <cz/hal.h>
+#include <cz/smp.h>
 
 static int fails;
 /* QEMU wakes a vCPU halted in WFI with host timer slack (macOS: up to ~10 ms),
@@ -674,6 +675,60 @@ static void test_stats(void)
         (unsigned long)ml.dma_end, (unsigned long)ml.pv_start, (unsigned long)ml.pv_end);
 }
 
+/* Worker cores: every item runs exactly once, on several cores, also with a
+ * second thread asking at the same time; float state is per core. */
+#define SMP_N 512
+static u8 smp_hits[SMP_N];
+static u8 smp_seen[CZ_MAX_CORES];
+static float smp_f[SMP_N];
+static void smp_item(void *arg, int i, int core)
+{
+    float x = (float)i;
+    for (int k = 0; k < 2000; k++)
+        x = x * 0.5f + 1.0f;
+    smp_f[i] = x + (float)i;
+    __atomic_fetch_add(&smp_hits[i], 1, __ATOMIC_RELAXED);
+    smp_seen[core] = 1;
+}
+static void smp_rival_item(void *arg, int i, int core) { __atomic_fetch_add((int *)arg, 1, __ATOMIC_RELAXED); }
+static void smp_rival(void *arg)
+{
+    for (int i = 0; i < 50; i++) {
+        cz_parallel_for(20, smp_rival_item, arg);
+        cz_sleep_us(200);
+    }
+}
+
+static void test_smp(void)
+{
+    int rival = 0;
+    cz_thread_t *t = cz_thread_create("rival", smp_rival, &rival, 0, CZ_PRIO_NORMAL);
+    for (int round = 0; round < 20; round++) {
+        memset(smp_hits, 0, sizeof(smp_hits));
+        cz_parallel_for(SMP_N, smp_item, NULL);
+        int bad = 0;
+        for (int i = 0; i < SMP_N; i++)
+            bad += smp_hits[i] != 1 || smp_f[i] != 2.0f + (float)i;
+        CHECK(bad == 0);
+    }
+    cz_thread_join(t);
+    CHECK(rival == 1000);
+    cz_smp_stats_t a, b;
+    cz_smp_stats(&a);
+    LOG("smp: %d cores online, items %u/%u/%u/%u, %u shared jobs, %u solo", a.online, a.items[0], a.items[1],
+        a.items[2], a.items[3], a.jobs, a.solo);
+    CHECK(a.online == CZ_MAX_CORES);
+    CHECK(smp_seen[0] && smp_seen[1] && smp_seen[2] && smp_seen[3]);
+    cz_smp_set_limit(1);                    /* no worker takes part */
+    cz_parallel_for(SMP_N, smp_item, NULL);
+    cz_sleep_ms(300);
+    cz_smp_stats(&b);
+    cz_smp_set_limit(CZ_MAX_CORES);
+    CHECK(b.jobs == a.jobs);
+    for (int c = 1; c < CZ_MAX_CORES; c++)
+        CHECK(b.wakes[c] == a.wakes[c]);    /* asleep while there is nothing to do */
+}
+
 /* Battery: measure what happens while this thread sleeps 1 s.  With nothing
  * else scheduled the CPU must stay in WFI with a single timer wakeup (plus
  * the 10 ms PV poll in the emulator and whatever other modules schedule). */
@@ -777,6 +832,7 @@ static void selftest_thread(void *arg)
     test_heap();
     test_heap_bench();
     test_stats();
+    test_smp();
     test_idle();
 
     cz_thread_info_t ti[24];

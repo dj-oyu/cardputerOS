@@ -234,12 +234,25 @@ def icon_recorder():
     return down(img, ICON, ICON)
 
 
+def icon_remote():
+    """Remote control, upright, with the waves above it."""
+    img, d = canvas(ICON, ICON)
+    rrect(d, 10, 11, 22, 30.5, 3.5)
+    d.ellipse((S(14), S(13.5), S(18), S(17.5)), fill=0)
+    for y in (20, 24):
+        for x in (12.8, 17):
+            d.rectangle((S(x), S(y), S(x + 2.2), S(y + 1.8)), fill=0)
+    arc(d, 16, 11.5, 6.5, 6.5, 218, 322, 1.9)
+    arc(d, 16, 11.5, 10.5, 10.5, 218, 322, 1.9)
+    return down(img, ICON, ICON)
+
+
 ICONS = [
     ("settings", icon_settings), ("files", icon_files), ("about", icon_about), ("system", icon_system),
     ("music", icon_music), ("terminal", icon_terminal), ("ssh", icon_ssh), ("wifi", icon_wifi),
     ("bluetooth", icon_bluetooth), ("clock", icon_clock), ("game", icon_game), ("globe", icon_globe),
     ("python", icon_python), ("camera", icon_camera), ("level", icon_level),
-    ("recorder", icon_recorder),
+    ("recorder", icon_recorder), ("remote", icon_remote),
 ]
 
 # ---------------------------------------------------------------- digits ----
@@ -524,12 +537,24 @@ def sm_key():
     return down(img, SM, SM)
 
 
+def sm_remote():
+    """Remote control with the waves above it."""
+    img, d = canvas(SM, SM)
+    d.rounded_rectangle((S(3.2), S(4.0), S(8.8), S(11.8)), S(1.2), fill=255)
+    d.ellipse((S(5.1), S(5.2), S(6.9), S(7.0)), fill=0)
+    for y in (8.0, 9.8):
+        for x in (4.4, 6.4):
+            d.rectangle((S(x), S(y), S(x + 1.1), S(y + 0.9)), fill=0)
+    arc(d, 6, 5.6, 5.2, 5.2, 225, 315, 1.2)
+    return down(img, SM, SM)
+
+
 SMALL = [("folder", sm_folder), ("file", sm_file), ("text", sm_text), ("audio", sm_audio),
          ("image", sm_image), ("archive", sm_archive), ("bin", sm_bin), ("up", sm_up),
          ("display", sm_display), ("wifi", sm_wifi), ("bt", sm_bt), ("sound", sm_sound), ("ssh", sm_ssh),
          ("power", sm_power), ("clock", sm_clock), ("storage", sm_storage), ("info", sm_info),
          ("plus", sm_plus), ("device", sm_device), ("keyboard", sm_keyboard),
-         ("phone", sm_phone), ("key", sm_key)]
+         ("phone", sm_phone), ("key", sm_key), ("remote", sm_remote)]
 
 
 def write_small(path):

@@ -54,6 +54,7 @@ void cz_dump_regs(const struct cz_regs *r)
 void cz_exception_fatal(struct cz_regs *r, int kind)
 {
     u32 ec = (u32)(r->esr >> 26) & 0x3f;
+    cz__smp_fault(r, ec_name(ec));      /* on a worker core: does not return */
     cz_printk("\n\n*** CPU EXCEPTION: %s ***\n", kind < 9 ? kind_names[kind] : "?");
     cz_dump_regs(r);
     cz_thread_t *t = cz_thread_self();

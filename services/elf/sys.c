@@ -200,6 +200,9 @@ SYS(ui_op)
     case UI_OP_PROGRESS_DONE: cz_ui_progress_done(); return 0;
     case UI_OP_DISPLAY_ON: return cz_display_is_on();
     case UI_OP_STATUSBAR: cz_ui_statusbar_draw(); return 0;
+    case UI_OP_REFLOW: return cz_ui_set_reflow(v != 0);
+    case UI_OP_LCD_VIEW: cz_ui_set_lcd_view(v, (int)a[2]); return 0;
+    case UI_OP_WINDOW_FULL: return cz_ui_set_window_full(v != 0);
     default: return -CZ_EINVAL;
     }
 }
@@ -316,18 +319,18 @@ SYS(ui_dialog)
 SYS(gfx_info)
 {
     cz_gfx_ctx_t *c = cz_gfx_ctx_current();
-    us_gfx_t o = { cz_gfx_scale_of(&c->screen), c->shadow != NULL, c->limit };
+    us_gfx_t o = { c->screen.width, c->screen.height, cz_gfx_scale_of(&c->screen), c->shadow != NULL, c->limit };
     return OUT(a[0], o);
 }
 
-/* one surface of the app into one of ours: the rectangle, inside lim */
+/* one surface of the app into one of ours, of the same size: the rectangle, inside lim */
 static int present(uproc_t *p, cz_gfx_t *g, u64 fb, const cz_rect_t *dirty, const cz_rect_t *lim)
 {
-    cz_rect_t r, b = { 0, 0, CZ_MIN(g->width, CZ_LCD_WIDTH), CZ_MIN(g->height, CZ_LCD_HEIGHT) };
+    cz_rect_t r, b = { 0, 0, g->width, g->height };
     if (!cz_rect_intersect(&r, dirty, &b) || !cz_rect_intersect(&r, &r, lim))
         return 0;
     int s = cz_gfx_scale_of(g), st = cz_gfx_stride_of(g);
-    size_t n = (size_t)(r.x1 - r.x0) * s * 2, row = (size_t)CZ_LCD_WIDTH * s * 2;
+    size_t n = (size_t)(r.x1 - r.x0) * s * 2, row = (size_t)g->width * s * 2;
     for (int y = r.y0 * s; y < r.y1 * s; y++)
         if (copy_in(p, g->fb + y * st + r.x0 * s, fb + (size_t)y * row + (size_t)r.x0 * s * 2, n) < 0)
             return -CZ_EINVAL;
@@ -340,7 +343,8 @@ SYS(gfx_present)
     us_present_t u;
     IN(u, a[0]);
     cz_gfx_ctx_t *c = cz_gfx_ctx_current();
-    if (u.scale != cz_gfx_scale_of(&c->screen) || !u.sfb != !c->shadow)
+    if (u.w != c->screen.width || u.h != c->screen.height || u.scale != cz_gfx_scale_of(&c->screen) ||
+        !u.sfb != !c->shadow)
         return -CZ_EAGAIN;                 /* the window changed: libcz makes new surfaces */
     int r = present(p, &c->screen, u.fb, &u.dirty, &c->limit);
     if (r == 0 && c->shadow)

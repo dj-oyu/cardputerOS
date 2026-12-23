@@ -163,17 +163,18 @@ static void h43(const u16 *row, int g0, int g1, u16 *hr, u16 *hg, u16 *hb)
     }
 }
 
-static u16 q_h[2][3][Q_GROUPS * 3];     /* two shrunk source rows, by row parity */
-static int q_tag[2];
+/* two shrunk source rows, by row parity, for each slot */
+static u16 q_rows[UI_SCALER_SLOTS][2][3][Q_GROUPS * 3];
 
 /* The 4:3 path for output rows y0..y1, columns x0..x1, both multiples of 3
- * (whole groups; the caller checked the taps).  Not reentrant: the
- * compositor is its only user. */
-static void rect43(const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *ty, int x0, int y0,
+ * (whole groups; the caller checked the taps).  Calls that run at the same
+ * time need different slots. */
+static void rect43(int slot_nr, const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *ty, int x0, int y0,
                    int x1, int y1)
 {
     int g0 = x0 / 3, g1 = x1 / 3, n = x1 - x0;
-    q_tag[0] = q_tag[1] = -1;
+    int q_tag[2] = { -1, -1 };
+    u16(*q_h)[3][Q_GROUPS * 3] = q_rows[slot_nr];
     for (int oy = y0; oy < y1; oy++) {
         const ui_taps_t *vy = &ty[oy];
         int s0 = vy->s0;
@@ -223,8 +224,8 @@ static void rect43(const u16 *src, int sstride, u16 *dst, int dstride, const ui_
     }
 }
 
-void ui_scaler_rect(const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *tx,
-                    const ui_taps_t *ty, int x0, int y0, int x1, int y1)
+void ui_scaler_rect_slot(int slot, const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *tx,
+                         const ui_taps_t *ty, int x0, int y0, int x1, int y1)
 {
     if (x1 <= x0 || y1 <= y0)
         return;
@@ -232,7 +233,7 @@ void ui_scaler_rect(const u16 *src, int sstride, u16 *dst, int dstride, const ui
      * at either end the generic one */
     int xa = (x0 + 2) / 3 * 3, xb = x1 / 3 * 3;
     if (xb - xa >= 24 && xb - xa <= Q_COLS && is43(tx, xa, xb) && is43(ty, y0, y1)) {
-        rect43(src, sstride, dst, dstride, ty, xa, y0, xb, y1);
+        rect43(slot, src, sstride, dst, dstride, ty, xa, y0, xb, y1);
         if (x0 < xa)
             ui_scaler_rect_ref(src, sstride, dst, dstride, tx, ty, x0, y0, xa, y1);
         if (xb < x1)
@@ -240,4 +241,10 @@ void ui_scaler_rect(const u16 *src, int sstride, u16 *dst, int dstride, const ui
         return;
     }
     ui_scaler_rect_ref(src, sstride, dst, dstride, tx, ty, x0, y0, x1, y1);
+}
+
+void ui_scaler_rect(const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *tx,
+                    const ui_taps_t *ty, int x0, int y0, int x1, int y1)
+{
+    ui_scaler_rect_slot(0, src, sstride, dst, dstride, tx, ty, x0, y0, x1, y1);
 }

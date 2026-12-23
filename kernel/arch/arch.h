@@ -26,6 +26,8 @@ const u64 *cz_mmu_kernel_l1(void);           /* entries 0 and 1 go into every us
  * above the DMA pool cacheable (extra heap); unmap 0x20000000-0x3F000000
  * (no RAM there) so wild pointers fault. */
 void cz_mmu_apply_layout(void);
+/* Start the parked cores 1-3 at entry: writes the firmware's spin table (page 0). */
+void cz_mmu_release_cores(uintptr_t table, u64 entry);
 void cz_irq_dispatch(void);
 void cz_fiq_dispatch(struct cz_regs *r);
 void cz_exception_fatal(struct cz_regs *r, int kind);
@@ -65,17 +67,28 @@ void cz__guard_off(void);                     /* the CPU goes idle */
 void cz__guard_fiq(struct cz_regs *r);
 bool cz__thread_is_hog(void);                 /* the current thread is an app that does not yield */
 void cz_dump_regs(const struct cz_regs *r);   /* exceptions.c */
+/* Worker cores (kernel/core/smp.c).  smp_panic and smp_fault return on core 0
+ * and never on a worker, where core 0 panics instead. */
+void cz__smp_panic(const char *fmt, __builtin_va_list ap);
+void cz__smp_fault(const struct cz_regs *r, const char *what);
+void cz__smp_stop(void);
+void cz__core0_only(const char *what);        /* panics on a worker core */
 /* panic screen (kernel/core/panic.c) */
 void cz__panic_screen(const char *msg, const char *thread);
 int  cz__display_panic_flush(const u16 *fb);   /* kernel/hal */
 /* Boot stacks (linker): 4 x 64 KiB.  Layout from __stack_bottom:
- *   +0x00000..+0x20000  unused
+ *   +0x00000..+0x1E000  worker cores 1-3 (smp_layout.h)
  *   +0x20000..+0x30000  boot ("init") thread stack (SP_EL0)
  *   +0x30000..+0x40000  exception stack (SP_EL1)                         */
 #define CZ_BOOT_STACK_OFF   0x20000u
 #define CZ_EXC_STACK_OFF    0x30000u
 #define CZ_BOOT_STACK_SIZE  0x10000u
 
+static inline u64 cz_read_mpidr(void) {
+    u64 v;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(v));
+    return v;
+}
 static inline u64 cz_read_cntvct(void) {
     u64 v;
     __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));

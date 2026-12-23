@@ -66,6 +66,16 @@ Turbo would also move the VPU core clock if `core_freq_min` != `core_freq`; conf
 (SPI/I2C dividers depend on it). Guard: on hardware the core clock is re-read after each change; if it moved,
 the CPU is pinned to the minimum for the session and an error is logged.
 
+## Worker cores
+
+Computations may share cores 1-3 (`cz_parallel_for()`, [kernel.md](kernel.md)). `cores_update()` in `pm.c` limits how many:
+`power.cores` (default 4), one with the `powersave` policy or on battery at 10 % and below, two from 75 °C (the firmware
+throttles at 80-85 °C). It runs with the battery check, once a minute, and when the policy changes. On the device,
+four busy cores at 1 GHz went from 45 to 59 °C in 55 s, without throttling (run 47). On battery,
+one busy core draws 111 mA more than the idle system and four draw 398 mA more, for 3.9 times the work: the same work costs about
+9 % less. Sleeping workers draw nothing measurable. The voltage fell by about 45 mV at 95 % charge; it was not measured at a low one,
+so the 10 % limit is an estimate. The governor sees core 0 only, which always takes part in a computation.
+
 ## Shutdown / reboot
 
 `cz_poweroff()`, `cz_reboot()`, power fail and an empty battery all go through `cz_pm_shutdown(reason)`:
@@ -102,7 +112,7 @@ This also works while the display sleeps.
   `GET_DOMAIN_STATE` (0x00030030) reports it on; without that tag nothing is sent. HDMI and VEC stay on even then
   (the firmware's own display output may use them) unless `power.trim=2`. `power trim` shows the counts.
 * What is not possible on BCM2837 bare metal:
-  * no CPU core power gating (cores 1–3 stay in WFE in the boot stub);
+  * no CPU core power gating (cores 1–3 stay in WFE in the boot stub, and in WFI once they were used);
   * no DVFS below `arm_freq_min` (the firmware owns the voltage);
   * no suspend-to-RAM.
 

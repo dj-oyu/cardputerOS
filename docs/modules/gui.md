@@ -73,7 +73,7 @@ CZ_APP(myapp, .title = "My App", .glyph = 'M', .color = CZ_RGB(40, 160, 255),
 | Hardware apps | `.available = fn` in `CZ_APP(...)`: `bool fn(void)`. When it returns false, the launcher and the fallback menu leave the app out and `app list` marks it "(no hardware)". `app <id>` still starts it, so it should show a notice. `cz_app_listed(app)` combines this with `CZ_APP_F_HIDDEN`. Camera and Level use it for the Cardputer Zero Lite |
 | App flags | `CZ_APP_F_HIDDEN` (not in launcher), `CZ_APP_F_FULLSCREEN` (no status bar), `CZ_APP_F_BACKGROUND_TICK` (ticks while the screen is off), `CZ_APP_F_RAW_HOME` (Fn+K = `CZ_KEY_HOME` with `CZ_MOD_FN` is delivered as a normal key; Fn+Esc and a HOME key without Fn still go home; set by terminal and ssh), `CZ_APP_F_TEXT_INPUT` (the app types text all the time: no arrows without Fn; set by terminal and python) |
 | Arrows without Fn | While the foreground app takes no text, the UI turns F Z X C (no Shift/Ctrl/Alt/Sym/Fn) into Up Left Down Right, `ch` 0; Aa + key gives the letter. Decided at the press, repeats and release follow it. Not for keys of a USB keyboard (`src = CZ_KEY_SRC_EXT`): it has arrows, so its letters stay letters (also in the desktop's root menu). `cz_ui_set_text_input(true)` while an app reads text (returns the previous state; `cz_ui_input()` and the ssh session do it), `cz_ui_nav_keys_active()`. Setting `input.nav_keys` (default 1) |
-| Misc | `cz_ui_set_title`, `cz_ui_set_fullscreen(bool)`, `cz_ui_should_quit()` (poll it in long loops), `cz_ui_request_redraw()`, `cz_ui_inject_key()` |
+| Misc | `cz_ui_set_title`, `cz_ui_set_fullscreen(bool)` (no status bar), `cz_ui_set_window_full(bool)` (the HDMI window over the whole monitor), `cz_ui_set_reflow(bool)`, `cz_ui_should_quit()` (poll it in long loops), `cz_ui_request_redraw()`, `cz_ui_inject_key()` |
 | Theme | `cz_theme()` → bg fg accent dim sel_bg sel_fg bar_bg bar_fg warn panel border ok; `cz_theme_select(CZ_THEME_DARK/CONTRAST)`, `cz_theme_set_accent(i)`, `cz_theme_accent(i)`, `cz_theme_accent_name(i)` |
 
 Widget keys: Up/Down (wrap), PgUp/PgDn and Left/Right page, End, a letter jumps to the next
@@ -121,7 +121,7 @@ window, all at the same time.
   that still fits a window and the task bar (1080p: 4, 720p: 3.25). A task bar (28 px) at the bottom: the
   Apps button, the pager (below), one button per window of the workspace shown (focused one
   highlighted), and the tray. The root menu (Apps button, Fn+Esc) lists the launcher apps with their
-  icons, "Show desktop" (minimises the workspace's windows) and "Turn screen off".
+  icons, "Full screen" / "Leave full screen" (the focused window), "Show desktop" (minimises the workspace's windows) and "Turn screen off".
 * **Tray** (`gui/ui/wm_tray.c`). What the LCD's status bar shows, in the same order and colours, from
   the same poll (`ui_status_get`, so it costs no extra polling): keyboard layer tags (SHIFT / CAPS, SYM,
   FN; locked ones in the accent), the unread-notification dot, play / pause, Bluetooth (accent with
@@ -175,6 +175,8 @@ window, all at the same time.
   1.5x on a 1080p or 4K monitor is an exact 4:3 shrink (weights in quarters), which a NEON path does
   bit for bit like the generic loop (the host test compares them): 2.3 times faster on the device
   (1920x1080 in 68 ms instead of 154 ms at 1 GHz; `wm bench`), 5.5 times on the Mac.
+  The shrink is shared with the worker cores (`shrink()` in `wm.c`, a scratch slot of the scaler per core) from 8192
+  output pixels on: the whole screen in 18.9 ms instead of 68.9 ms on the device at 1 GHz.
   On battery, 1.5x idle draws the same as 2x (within 1 mA); a window moved twice a second costs about
   2 mA more than at 2x.
   Low-res mode does not apply. The mouse moves by monitor pixels at every scale (relative motion is
@@ -194,19 +196,52 @@ window, all at the same time.
 * **Windows.** Each app's window shows its app area, 320x158 logical pixels at the desktop scale (the
   title bar and the task bar do the status bar's job), or all 320x170 for `CZ_APP_F_FULLSCREEN` apps,
   under a 22 px title bar (app icon, title, minimise/maximise/close glyphs). New windows cascade.
-  Maximise picks the largest integer scale that fits and centres the window (1080p: scale 5, 1604x836
-  physical pixels); the app gets REDRAW.
+* **Window sizes.** A window can have any size from 1x the app up to the work area. The app keeps its
+  logical 320x170 screen (so nothing in an app changes, and the LCD mirror stays exact) unless it asks
+  for more ("Larger screens" below); the largest
+  view with its proportions is centred in the client area and bars fill the rest (theme background;
+  black in full screen).
+  * The surface is drawn at the next integer scale k (at most 12) and shrunk to the view by the
+    area-averaging of `scaler.c` into a buffer of the window (`wm_win.view`). Only what the app
+    changed is shrunk, once, when it is composed, so moving a window or the cursor stays a copy. A view
+    exactly k times the app has no buffer and is copied from the surface; a view up to 4 % above an
+    integer scale is snapped to it.
+  * While an edge is dragged, the last surface is stretched (nearest) with no allocation; on release
+    `layout()` makes the surface and the view for the new size, and the app gets REDRAW if k changed. A
+    new surface starts with the old picture. Without memory the window stays stretched.
+  * Maximise fills the work area without side borders (1080p: the app at exactly 6x). Full screen
+    covers the monitor, without title and task bar (1080p: 6x with 66 px black bars above and below); the task bar
+    comes back while the Apps menu is open or another window is in front. `x, y, cw, ch` keep the
+    normal place and size meanwhile. Sizes follow a change of `wm.scale`; they are not saved when the
+    window closes.
+  * An app makes its own window full screen, and back, with `cz_ui_set_window_full(bool)` (ELF apps too), without the
+    hint about the keys. The user's keys still work. The wish outlives unplugging: a new window starts with it.
+* **Larger screens** (`cz_ui_set_reflow(true)`; the Terminal app, the SSH app during a session, and ELF apps that ask). The
+  window's logical screen (`aw` x `ah`) then grows with the client instead of the scale: client / desktop
+  scale, shown 1:1. A client too small for 320x158 at that scale gets that many logical pixels in the
+  narrower direction, as many as fit in the other, and is shrunk as above.
+  * The app reads `cz_gfx()->width/height` (status bar rows included) after the call and at every
+    `CZ_UI_EV_REDRAW`; on the LCD, also after unplugging, they are 320x170. `layout()` makes a new surface and
+    shadow; without memory the window keeps the ones it has and scales them. The flag survives plugging in
+    and out; `wm` prints `app WxH` for such a window.
+  * While an edge is dragged the old picture stays at the top left; the app gets its new size on release.
+  * The LCD shows a 320x170 part of the shadow, chosen with `cz_ui_set_lcd_view(x, y)`. The terminal follows its
+    cursor; an open dialog moves it to the middle of the window.
+  * `cz_ui_message` / `cz_ui_confirm` are centred in the larger screen and follow a resize while open. Menus,
+    input boxes and hand-made layouts expect 320x170: turn it off for them.
+  * `cz_gfx_save` keeps the screen's size, so clips that reached its edge follow a new size on `cz_gfx_restore`.
 * **Multitasking.** Starting an app no longer stops the foreground one: it opens a new window (an app
   that is already running is focused instead). Keys go to the focused window's app. Closing a window
   (Alt+Q, or Esc in the app) ends that app only. Up to 8 windows.
 * **Keys** (all with Alt, so apps keep every plain key): Alt+Tab / Alt+Shift+Tab cycle focus, Alt+Enter
-  maximise/restore, Alt+M minimise, Alt+Q or Alt+F4 close, Alt+arrows (or Alt+F/Z/X/C) move the window
+  maximise/restore, Alt+Shift+Enter or Alt+F11 full screen, Alt+= / Alt+- 32 px wider / narrower (with the
+  app's proportions), Alt+M minimise, Alt+Q or Alt+F4 close, Alt+arrows (or Alt+F/Z/X/C) move the window
   by 24 px (Shift: 4x). Fn+Esc (HOME) opens the root menu instead of going home; in the menu Up/Down
   (F/X), a letter jumps, Enter or Right starts, Esc or Left closes. Alt key releases are swallowed so an
   app never sees half a shortcut.
 * **LCD.** The focused window is mirrored to the LCD, so the device still shows what you type into.
   Every window draws a second time into a 1x **shadow** context (`cz_gfx_ctx_set_shadow`, 320x170,
-  54 KiB per window), and the LCD copies the focused window's shadow: the LCD keeps the bitmap
+  54 KiB per window; larger with a larger screen), and the LCD copies the focused window's shadow: the LCD keeps the bitmap
   ProggyClean font and shows the very pixels the app draws without HDMI (not a scaled-down copy
   of the FreeType window). `wm.lcd=0`: no shadows; the LCD shows a static "Desktop on HDMI" card
   and is not redrawn (less SPI traffic).
@@ -252,7 +287,8 @@ window, all at the same time.
   4 mA at 1.5x.
 * **Hot-plug.** Unplugging stops the desktop: the focused app moves back to the LCD (rebound, REDRAW),
   the others get QUIT. Plugging in starts it again and adopts the running app. A different mode on
-  replug rebuilds the desktop (`wm restart`).
+  replug rebuilds the desktop (`wm restart`). While the display sleeps, unplugging takes effect at the wake (hdmi.md), and a
+  monitor plugged in without a desktop running wakes the display. Test: `run_all.py -k desktop-sleep`.
 * **Settings** `wm.enable` (1), `wm.scale` (0 = auto; 1 to 4, decimals allowed), `wm.lowres` (0),
   `wm.lcd` (1), `wm.buffers` (3; 1 or 2 to save memory), `wm.workspaces` (4; 1 to 9). Settings > Display
   or `wm restart` applies them without a reboot (through the UI manager: it also starts or stops the
@@ -260,7 +296,8 @@ window, all at the same time.
 * **Shell** `wm` (desktop size, scale, output, LCD mode, for a fractional scale the drawing buffer and
   what it is shrunk to, the wallpaper's size and paint time,
   the number of buffers, frame statistics, the workspace shown, the window list with position, size,
-  scale and workspace), `wm menu|next|max|min|close`, `wm move DX DY`, `wm ws [N]` (show workspace N, or
+  scale and workspace), `wm menu|next|max|full|min|close`, `wm move DX DY`, `wm size W H` (the
+  client area, logical desktop pixels), `wm ws [N]` (show workspace N, or
   say which one is shown), `wm send N [follow]` (the focused window to workspace N), `wm on|off`,
   `wm restart`. `wm stats`: the frames since
   the last `wm stats`, where their time went (background, windows, bar and menu, cursor, shrink, cache
@@ -275,7 +312,7 @@ asleep (HDMI off): 1.6 timer wakeups/s, the same as the build without HDMI with 
 Before tick timers were stopped in sleep and appkit pages stopped polling, the background windows
 raised that to 2.85/s plus 12.9 I2C interrupts/s.
 
-Limitations: windows cannot be resized (only maximised), no window snapping or virtual desktops, one
+Limitations: a larger window enlarges the app and does not show more of it, except in Terminal and SSH; window sizes and full screen have not run on the device yet; no window snapping; one
 scan-out buffer in QEMU (frames can tear there), and the emulator GUI plugin (`emu/`) does not show
 the HDMI output (czrun `hshot` does).
 
@@ -302,6 +339,8 @@ nothing runs: its "uiptr" thread sleeps on a semaphore.
   that wakes the screen presses nothing.
 * **HDMI desktop.** A vector arrow, rasterised for the desktop scale (4x4 supersampled, black edge),
   drawn by the compositor over everything (moving it composes the old and new place only).
+  * Edges and corners (from 5 logical px outside the frame to its border, 14 px along each side for a
+    corner): the cursor becomes a double arrow, drag resizes; the opposite edge stays.
   * Title bar: drag moves the window, double click maximises / restores. The three marks
     minimise, maximise and close (on release over the same mark).
   * Task bar: a click on a task button focuses that window, or minimises it if it is already
@@ -365,6 +404,13 @@ HOME, Home edits the Terminal's line; `keyboard-launcher-f.png`, `keyboard-termi
 jump + Enter starts Terminal), Alt+Tab, Alt+Enter, Alt+Q, the LCD mirror, unplug (focused app back on the
 LCD) and replug; screenshots `desktop-home`, `-windows`, `-menu`, `-max`, `-lcd-mirror`,
 `-unplugged-lcd`, `-replugged`.
+`run_all.py -k desktop-resize` (`ui.desktop-resize`): `--hdmi --mouse tablet`, drags of a corner and the
+left edge, the smallest size, a click on a row of a shrunk app, Alt+= / Alt+-, `wm size`, maximise,
+full screen by the keys and the Apps menu and back, a change of scale; `desktop-resize-*.png`.
+`run_all.py -k desktop-reflow`: `ui.desktop-reflow` (columns and rows after a drag, maximised, full screen, small,
+unplugged and plugged in again, `term.reflow=0`; the LCD's part), `ui.desktop-reflow-ssh` (the host's view of the
+size) and `ui.desktop-reflow-dialog` (a dialog resized while open, the line editor and `edit`);
+`desktop-reflow-*.png`.
 `run_all.py -k desktop-workspaces` (`ui.desktop-workspaces`): `--hdmi`, Alt+2 shows an empty workspace
 (no window has the focus, no app is in the foreground, the LCD shows its card), an app started there
 opens there, Alt+Shift+3 sends it away, Ctrl+Alt+Right follows it with the focus, `app settings` goes back

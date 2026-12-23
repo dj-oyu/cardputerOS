@@ -494,10 +494,102 @@ static void test_resize(void)
     ROW(vt, 0, "c");
     ROW(vt, 2, "e");
     CUR(vt, 1, 2);
+    CHECK(cz_vt_scrollback_count(vt) == 2);
     CHECK(cz_vt_resize(vt, 20, 6) == 0);
-    ROW(vt, 0, "c");
+    ROW(vt, 0, "a");                     /* back from the scrollback */
+    ROW(vt, 4, "e");
+    CUR(vt, 1, 4);
     feed(vt, "\x1b[18t");
     REPLY("\x1b[8;6;20t");
+    cz_vt_destroy(vt);
+
+    /* wrapped lines are joined and broken again, hard line ends stay */
+    vt = mk(10, 4);
+    feed(vt, "0123456789abcdefghijKLM\r\nxy\r\n$ ");
+    CHECK(cz_vt_scrollback_count(vt) == 1);
+    CHECK(cz_vt_resize(vt, 30, 4) == 0);
+    ROW(vt, 0, "0123456789abcdefghijKLM");
+    ROW(vt, 1, "xy");
+    ROW(vt, 2, "$");
+    CUR(vt, 2, 2);
+    CHECK(cz_vt_scrollback_count(vt) == 0);
+    CHECK(cz_vt_resize(vt, 8, 3) == 0);
+    ROW(vt, 0, "ghijKLM");
+    ROW(vt, 1, "xy");
+    CUR(vt, 2, 2);
+    CHECK(cz_vt_scrollback_count(vt) == 2 && cz_vt_view_row(vt, 2, 0)[0].cp == '0' &&
+          cz_vt_view_row(vt, 1, 0)[0].cp == '8');
+    size_t n;
+    char *s = cz_vt_copy_text(vt, (cz_vt_pos_t){ cz_vt_line_first(vt), 0 },
+                              (cz_vt_pos_t){ cz_vt_line_last(vt), 7 }, &n);
+    CHECK(s && !strcmp(s, "0123456789abcdefghijKLM\nxy\n$"));
+    free(s);
+    cz_vt_destroy(vt);
+
+    /* a cleared screen stays cleared: the history does not come back into it */
+    vt = mk(10, 3);
+    feed(vt, "1\r\n2\r\n3\r\n4\r\n5\x1b[H\x1b[2J$ ");
+    CHECK(cz_vt_resize(vt, 12, 5) == 0);
+    ROW(vt, 0, "$");
+    CUR(vt, 2, 0);
+    CHECK(cz_vt_scrollback_count(vt) == 2);
+    cz_vt_destroy(vt);
+
+    /* a wide character that no longer fits goes to the next row, and back */
+    vt = mk(8, 4);
+    feed(vt, "abc\xe6\xbc\xa2\xe5\xad\x97z");
+    CHECK(cz_vt_resize(vt, 4, 4) == 0);
+    ROW(vt, 0, "abc");
+    CHECK(cz_vt_row(vt, 1)[0].cp == 0x6f22 && cz_vt_row(vt, 1)[2].cp == 0x5b57);
+    ROW(vt, 2, "z");
+    CHECK(cz_vt_resize(vt, 8, 4) == 0);
+    ROW(vt, 0, "abc\xe6\xbc\xa2\xe5\xad\x97z");
+    cz_vt_destroy(vt);
+
+    /* a line that ends exactly at the margin: the next character wraps */
+    vt = mk(10, 3);
+    feed(vt, "abcde");
+    CHECK(cz_vt_resize(vt, 5, 3) == 0);
+    CUR(vt, 4, 0);
+    feed(vt, "f");
+    ROW(vt, 0, "abcde");
+    ROW(vt, 1, "f");
+    cz_vt_destroy(vt);
+
+    /* the alternate screen is cut; the main one behind it is wrapped again */
+    vt = mk(10, 4);
+    feed(vt, "0123456789ab\r\n$ \x1b[?1049h\x1b[2J\x1b[Hfull screen\x1b[4;1Hlast");
+    CHECK(cz_vt_resize(vt, 20, 3) == 0);
+    ROW(vt, 2, "last");
+    CUR(vt, 4, 2);
+    feed(vt, "\x1b[?1049l");
+    ROW(vt, 0, "0123456789ab");
+    ROW(vt, 1, "$");
+    CUR(vt, 2, 1);
+    cz_vt_destroy(vt);
+
+    /* any sizes, with a full scrollback: nothing out of bounds, no text lost at the end */
+    vt = cz_vt_create(40, 10, 50);
+    u32 rnd = 1;
+    for (int i = 0; i < 400; i++) {
+        char l[160];
+        rnd = rnd * 1103515245u + 12345u;
+        int k = snprintf(l, sizeof l, "%s%d %.*s\xe6\xbc\xa2\xe5\xad\x97", i ? "\r\n" : "", i, (int)(rnd >> 16) % 90,
+                         "the quick brown fox jumps over the lazy dog and the quick brown fox jumps over the lazy dog");
+        cz_vt_feed(vt, l, (size_t)k);
+        CHECK(cz_vt_resize(vt, 1 + (int)(rnd >> 8) % 70, 1 + (int)(rnd >> 20) % 30) == 0);
+        int c, r, cc, rr;
+        cz_vt_cursor(vt, &c, &r);
+        cz_vt_size(vt, &cc, &rr);
+        CHECK(c >= 0 && c < cc && r >= 0 && r < rr && cz_vt_scrollback_count(vt) <= 50);
+        CHECK(cz_vt_line_first(vt) >= 0);
+    }
+    CHECK(cz_vt_resize(vt, 120, 20) == 0);
+    int cy;
+    cz_vt_cursor(vt, NULL, &cy);
+    char last[256];
+    cz_vt_row_text(vt, cy, last, sizeof last);
+    CHECK(!strncmp(last, "399 ", 4));
     cz_vt_destroy(vt);
 }
 

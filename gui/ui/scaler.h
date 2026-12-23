@@ -21,9 +21,14 @@ void ui_scaler_span(int in_n, int out_n, int s0, int s1, int *o0, int *o1);
 /* Output rectangle [x0, x1) x [y0, y1) of dst from src (RGB565, strides in
  * pixels), dithered (interleaved gradient noise) back to 5/6/5 bits: a flat
  * colour stays exactly that colour.  A 4:3 shrink (1.5 on 1080p) takes a
- * faster path with the same result; not reentrant. */
+ * faster path with the same result; it uses slot 0. */
 void ui_scaler_rect(const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *tx,
                     const ui_taps_t *ty, int x0, int y0, int x1, int y1);
+/* The same, for parts of a picture shrunk on several cores at once: calls that
+ * overlap in time need different slots (their scratch memory). */
+#define UI_SCALER_SLOTS 4
+void ui_scaler_rect_slot(int slot, const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *tx,
+                         const ui_taps_t *ty, int x0, int y0, int x1, int y1);
 /* The same, always by the generic loop (the tests compare the two). */
 void ui_scaler_rect_ref(const u16 *src, int sstride, u16 *dst, int dstride, const ui_taps_t *tx,
                         const ui_taps_t *ty, int x0, int y0, int x1, int y1);

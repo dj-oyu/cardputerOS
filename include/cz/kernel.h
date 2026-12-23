@@ -1,7 +1,8 @@
 /* CardputerOS kernel API.
  *
  * Execution model (IMPORTANT for every module):
- *   - Everything runs on core 0.  Cores 1-3 stay parked (battery).
+ *   - Everything runs on core 0.  Cores 1-3 sleep; cz_parallel_for() (cz/smp.h)
+ *     lends them to one computation at a time.
  *   - Threads are COOPERATIVE: a thread runs until it blocks (sleep, wait,
  *     mutex, I/O) or calls cz_yield().  Long computations (decoders, crypto)
  *     must call cz_yield() every few milliseconds.
@@ -257,6 +258,7 @@ void cz_timer_stop(cz_timer_t *t);
 #define CZ_IRQ_GPIO1       50
 #define CZ_IRQ_GPIO_ALL    52
 #define CZ_IRQ_LOCAL_CNTV  (96 + 3)     /* generic virtual timer (used by kernel) */
+#define CZ_IRQ_LOCAL_MBOX0 (96 + 4)     /* core 0's mailbox 0: the worker cores (smp.c) */
 #define CZ_IRQ_MAX         128
 typedef void (*cz_irq_handler_t)(int irq, void *arg);
 int  cz_irq_register(int irq, cz_irq_handler_t h, void *arg);  /* also enables it */

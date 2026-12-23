@@ -41,6 +41,25 @@ int  isp_factor(u32 w, u32 h, u32 ow, u32 oh);
 int  isp_convert(const u8 *raw, u32 w, u32 h, u32 stride, int bayer,
                  void *out, u32 ow, u32 oh, u32 ostride, int fmt,
                  const isp_params_t *p, isp_stats_t *st);
+/* The same in parts: isp_begin() checks and prepares, isp_rows() converts the
+ * output rows [y0, y1) (before vflip) and counts them in *st, from any core and in
+ * any order; the sums of all parts (isp_stats_add) are those of isp_convert(). */
+typedef struct {
+    u8 r[256], g[256], b[256];      /* raw average -> gamma output             */
+    u8 lin[256];                    /* raw average -> linear (stats)           */
+} isp_luts_t;
+typedef struct {
+    const u8 *raw;
+    void *out;
+    u32 w, h, stride, ow, oh, ostride;
+    int bayer, fmt, k;
+    isp_params_t p;
+    isp_luts_t luts;
+} isp_job_t;
+int  isp_begin(isp_job_t *j, const u8 *raw, u32 w, u32 h, u32 stride, int bayer,
+               void *out, u32 ow, u32 oh, u32 ostride, int fmt, const isp_params_t *p);
+void isp_rows(const isp_job_t *j, u32 y0, u32 y1, isp_stats_t *st);
+void isp_stats_add(isp_stats_t *sum, const isp_stats_t *part);
 u8   isp_mean_luma(const isp_stats_t *st);          /* output brightness 0..255 */
 
 /* ---- control loops ---------------------------------------------------------- */

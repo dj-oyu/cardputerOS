@@ -67,6 +67,9 @@ Script commands (separated by ';' or newlines, via --run or --script FILE):
   imu tilt <pitch> <roll> [heading] | imu accel <x> <y> <z> | imu gyro <x> <y> <z> | imu nomag
                        simulated IMU orientation (degrees), raw acceleration (g), rotation (deg/s);
                        no magnetometer (tools/emu/czsensors.py)
+  ir nec <addr> <cmd> [repeats] | ir raw <us> <us> ... | ir loop on|off
+                       a remote control in front of the infrared receiver (the guest must be listening);
+                       loop: the receiver sees what the guest sends (tools/emu/czir.py)
   camera light <f>     simulated camera scene brightness (1 = daylight scene)
   sd eject | sd insert [IMAGE]
                        (--sd) pull the SD card out / put one in (default: the --sd image), through QMP.
@@ -148,7 +151,7 @@ KEYS = {
     "ESC": 1, "BACKSPACE": 14, "TAB": 15, "ENTER": 28, "SPACE": 57, "UP": 103, "DOWN": 108,
     "LEFT": 105, "RIGHT": 106, "HOME": 102, "END": 107, "PAGEUP": 104, "PAGEDOWN": 109,
     "DELETE": 111, "POWER": 116, "F1": 59, "F2": 60, "F3": 61, "F4": 62, "F5": 63, "F6": 64,
-    "F7": 65, "F8": 66, "F9": 67, "F10": 68, "VOLUMEUP": 115, "VOLUMEDOWN": 114, "MUTE": 113,
+    "F7": 65, "F8": 66, "F9": 67, "F10": 68, "F11": 87, "F12": 88, "VOLUMEUP": 115, "VOLUMEDOWN": 114, "MUTE": 113,
     "PLAYPAUSE": 164, "NEXTSONG": 163, "PREVIOUSSONG": 165,
     "BRIGHTNESSUP": 225, "BRIGHTNESSDOWN": 224, "MENU": 139,
 }
@@ -350,6 +353,8 @@ class Emu:
         self.usbkbd_held = []
         import czsensors                                       # simulated IMU + camera
         self.sensors = czsensors.Sensors(self, lite=args.lite)
+        import czir                                            # simulated infrared
+        self.ir = czir.Infrared(self)
 
     # ---- PV helpers -------------------------------------------------------
     def u32(self, off, val=None):
@@ -358,6 +363,7 @@ class Emu:
         struct.pack_into("<I", self.mm, off, val & 0xFFFFFFFF)
 
     def start(self):
+        import czir
         a = self.args
         self.tmpdir = tempfile.mkdtemp(prefix="czrun-")
         self.shm = os.path.join(self.tmpdir, "ram.shm")
@@ -369,7 +375,7 @@ class Emu:
         if not a.no_pv:
             self.u32(OFF_HEADER + 0, MAGIC)
             self.u32(OFF_HEADER + 4, VERSION)
-            self.u32(OFF_HEADER + 8, F_ALL_HOST | F_MIC | self.sensors.features() | (F_HDMI if a.hdmi else 0))
+            self.u32(OFF_HEADER + 8, F_ALL_HOST | F_MIC | self.sensors.features() | czir.F_IR | (F_HDMI if a.hdmi else 0))
             if a.hdmi:
                 hw, hh = (int(v) for v in a.hdmi.lower().split("x"))
                 self.u32(OFF_HEADER + HDR_HDMI_MODE, (hw << 16) | hh)
@@ -551,6 +557,7 @@ class Emu:
                 self._drain_audio()
                 self._feed_mic()
                 self.sensors.tick(time.monotonic())
+                self.ir.tick()
             time.sleep(0.01)
             n += 1
 
@@ -1055,6 +1062,11 @@ def run_script(emu, script, timeout):
                 err = str(e)
             if err:
                 print(f"\n[czrun] FAIL: {cmd} {err}")
+                return 1
+        elif cmd == "ir":
+            err = emu.ir.script(rest)
+            if err:
+                print(f"\n[czrun] FAIL: ir {err}")
                 return 1
         elif cmd in ("imu", "camera"):
             err = emu.sensors.script(cmd, rest)

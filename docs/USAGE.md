@@ -50,6 +50,7 @@ type a letter to jump to the next entry starting with it.
 | **Camera** | Full-screen viewfinder with auto exposure and white balance, the shutter speed, ISO and fps; on the right the photo size, the shutter and the last photo. **Enter** (or Space) takes a photo into `/sd/DCIM/IMG_0001.bmp`, … ; **Tab** changes the photo size; **G** shows a grid; **V** opens the photos (Left/Right browse, **D** deletes). See [Camera and motion sensor](#camera-and-motion-sensor) |
 | **Level** | Spirit level (bubble, pitch and roll; **Enter** sets the current position as zero, **R** resets), compass (**Enter** calibrates), raw sensor data with a graph. **Tab** switches between the three views |
 | **Recorder** | Records a microphone to `/sd/recordings` (WAV, 48 kHz mono): the built-in one, a wired headset's or that of Bluetooth headphones (*Microphone: Auto* takes what is connected), with adjustable gain. **Enter** starts and saves a recording, or plays the selected one; **D** deletes it. Leaving the app ends the recording |
+| **Remote** | An infrared remote control that learns: *New remote*, then a free key takes over a button of your own remote controls (TV, light, air conditioner). The screen shows the 7 x 4 keys in the middle of the keyboard as a grid, and each **key** sends its button at once and repeats it while held. **Tab** opens the button list to edit them. See [Infrared remote control](#infrared-remote-control) |
 
 The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
 for the power-off / reboot dialog.
@@ -114,8 +115,9 @@ Most useful commands (all of them: `help`):
 | Settings | `set KEY VALUE`, `get KEY`, `cfg list` / `cfg get` / `cfg set` / `cfg unset` |
 | USB & updates | `usb` / `usb drive` (SD card as a USB drive, Ctrl+C stops) / `usb stop`, `update status`, `update check`, `update apply [FILE]`, `update rollback`; online: `update online`, `update fetch [--apply]`, `pkg [list\|install ID\|remove ID\|upgrade]` |
 | USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
-| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
+| System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `cores`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
+| Infrared | `ir` (state), `ir recv [-r] [SECONDS]` (show what a remote control sends; `-r`: the durations), `ir send PROTOCOL ADDR CMD [N]`, `ir send FILE.ir [BUTTON [N]]` (no button: list them), `ir test` (send and receive the reflection) |
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &` |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
@@ -246,6 +248,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `display.brightness` | 60 | backlight 0–100 |
 | `power.dim_s` | 20 | seconds without input before the display dims |
 | `power.sleep_s` | 60 | seconds before the display turns off (any key wakes it) |
+| `power.cores` | 4 | cores that heavy computations (camera pictures, shrinking the HDMI desktop) may use, 1 to 4. One with the `powersave` policy or at 10 % battery and below, two when the chip is at 75 °C or hotter. A change takes effect within a minute; `cores` shows the state, `cores bench` the speed |
 | `audio.volume` | 50 | speaker / headphone volume 0–100 |
 | `wifi.enabled` | 1 | WiFi radio on at boot (powers down after 120 s idle without a saved network) |
 | `wifi.autoconnect` | 1 | join known networks automatically |
@@ -292,6 +295,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `wm.lowres` | 0 | draw the desktop at half the monitor's resolution and let the display hardware scale it (less work, softer text; scale 2 or 4 only) |
 | `wm.lcd` | 1 | mirror the focused window on the built-in screen while the desktop is on HDMI (0 = a static card) |
 | `wm.workspaces` | 4 | workspaces on the HDMI desktop, 1–9 (1: none, no pager); Settings > Display > *Workspaces* |
+| `term.reflow` | 1 | Terminal and SSH on the HDMI desktop: a larger window has more columns and rows (0 = larger text, always 53 columns) |
 | `wm.buffers` | 3 | picture buffers for the HDMI desktop, 1–3: with 2 or 3 the monitor never shows a half-drawn picture (no tearing while you drag a window); 1 saves 8 MB at 1080p |
 | `font.vector` | 1 | smooth TrueType text on HDMI (DejaVu fonts in `/sd/system/fonts`); 0 = enlarged pixel fonts |
 | `mouse.speed` | 5 | how fast the mouse arrow moves, 1 (slow) to 10 (fast) |
@@ -352,6 +356,9 @@ left USB-C port with an adapter). `hid` in the shell shows it.
     click on the middle one starts it.
   * Other apps get the wheel as ↑/↓ (the Terminal scrolls its history).
 * **HDMI desktop.** The mouse works like on a computer:
+  * Drag an edge or a corner to give the window any size. The app's screen grows and shrinks with
+    it (it keeps its proportions; bars fill the rest). Terminal and SSH windows get more columns and
+    rows instead.
   * Drag a title bar to move the window; double-click it to maximise or restore. The three marks
     at its right minimise, maximise and close.
   * A click on a window brings it to the front, and the app inside gets the click.
@@ -472,6 +479,45 @@ Camera and Level apps are hidden there, and `camera` / `imu` say "no camera / no
 * **Power**: the camera and the sensors are switched off whenever no app uses them, and also while
   the display sleeps.
 
+## Infrared remote control
+
+The Remote app keeps one file per remote control in `/sd/remotes`.
+
+1. *New remote*, and a name (`TV`). The key pad opens: the 28 keys in the middle of the keyboard (4 to 0, E to O,
+   D to L, Z to M), a grid of 7 x 4, all of them free.
+2. Press the key that shall send the button, and enter a name for it (`Power`).
+3. Hold your remote control 5 to 20 cm in front of the Cardputer and press the button briefly. The
+   screen shows the signal and what it is: a protocol with address and command, `AEHA` with its length
+   (Japanese air conditioners and lights), or `Raw`.
+4. **T** sends it as a test, **Enter** keeps it, **R** receives again.
+
+From then on, one press of that key sends the button, and holding it repeats. F, Z, X and C are ordinary keys here. With a
+mouse, click the key on the screen.
+
+**Tab** switches to the button list and back. There, the arrows select a button, **Enter** sends it, and:
+
+| Key | |
+|---|---|
+| N | learn a new button, on the first free key |
+| R | learn the selected one again |
+| E / D | rename / delete |
+| K | give it another key: press the new one. If that key has a button, the two swap |
+
+* **Files without keys** (from elsewhere, or made before the key pad) get them in the order of the file: 4 to 0, E to O, D to L, Z to
+  M. The app saves them with the next change, as a comment (`# key: P`). Buttons beyond the 28th are only in the list.
+
+* **Air conditioners** send the whole state (mode, temperature, fan) with every key. Set the state you
+  want on the original remote control first, then learn one button for it (`Cool 26`). Such long codes are
+  sent once, also when Enter is held.
+* **Files** use the text format of the Flipper Zero (`.ir`), so remotes from elsewhere can be copied to
+  `/sd/remotes`. NEC, NECext, Samsung32, Kaseikyo (AEHA 48 bit), SIRC (12, 15, 20 bit), RC5, RC5X, RC6 and raw
+  signals are sent. Buttons with another protocol are shown grey and stay in the file.
+  A remote has at most 200 buttons.
+* **"No clear signal"**: hold the remote control closer, away from sunlight and lamps. The receiver only
+  sees carriers near 38 kHz; most remote controls use 36 to 40 kHz. It cannot measure the carrier, so raw
+  signals are sent at 38 kHz (`frequency:` in the file changes it).
+* **Power**: the receiver interrupts only while the learning screen is open.
+
 ## HDMI monitor (desktop)
 
 Connect a monitor or TV to the HDMI port. CardputerOS opens a desktop on it: every app runs in its
@@ -482,9 +528,11 @@ Windows key opens the Apps menu).
 
 | Action | Keys |
 |---|---|
-| Apps menu (start an app, show the desktop, turn the screen off) | **Fn + Esc**; in the menu ↑/↓, a letter jumps, Enter starts, Esc closes |
+| Apps menu (start an app, full screen, show the desktop, turn the screen off) | **Fn + Esc**; in the menu ↑/↓, a letter jumps, Enter starts, Esc closes |
 | Next / previous window | **Alt + Tab** / **Alt + Aa + Tab** |
 | Maximise / restore the window | **Alt + Enter** |
+| Full screen (no title bar, no task bar) and back | **Alt + Aa + Enter** or **Alt + F11**; also in the Apps menu |
+| Larger / smaller window | **Alt + =** / **Alt + -** |
 | Minimise | **Alt + M** |
 | Close the window (ends the app) | **Alt + Q** (or Alt + F4); Esc in most apps does the same |
 | Move the window | **Alt + arrows** or **Alt + F/Z/X/C**; with Aa four times as far |
@@ -495,6 +543,12 @@ Windows key opens the Apps menu).
 Starting an app that is already open brings its window to the front (on its workspace). Unplugging
 the cable moves the app you were using back to the built-in screen and closes the others. The
 monitor turns off with the built-in screen (`power.sleep_s`) and comes back with any key.
+
+**Terminal and SSH.** A larger window shows more columns and rows, with text of the same size: at 1080p
+53 x 19 in a new Terminal window, 160 x 61 maximised, 160 x 67 full screen. Long lines are wrapped again and the
+history is kept; an SSH host is told the new size. In a window smaller than a new one the text shrinks. The
+built-in screen has room for 53 columns only, so it shows the part around the cursor. To enlarge
+the text instead, like the other apps do: `cfg set term.reflow 0`, then open the app again.
 
 **Workspaces.** The desktop has four workspaces, like JWM's desktops: each keeps its own windows,
 and the task bar lists the windows of the one shown. The boxes left of the window buttons (the

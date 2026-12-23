@@ -415,8 +415,13 @@ void cz_heap_init(void)
 void cz_mem_layout(cz_mem_layout_t *out) { *out = layout; }
 #endif
 
+#ifdef CZ_USER_LIB
+#define cz__core0_only(what) ((void)0)   /* an app has no other core */
+#endif
+
 void *cz_malloc(size_t size)
 {
+    cz__core0_only("cz_malloc()");
     cz_irqflags_t f = cz_irq_save();
     void *p = heap_alloc(&main_heap, size);
     cz_irq_restore(f);
@@ -425,6 +430,7 @@ void *cz_malloc(size_t size)
 
 void cz_free(void *p)
 {
+    cz__core0_only("cz_free()");
     if (!p)
         return;
     heap_t *h = heap_of(p);
@@ -435,6 +441,7 @@ void cz_free(void *p)
 
 void *cz_memalign(size_t align, size_t size)
 {
+    cz__core0_only("cz_memalign()");
     cz_irqflags_t f = cz_irq_save();
     void *p = heap_memalign(&main_heap, align, size);
     cz_irq_restore(f);
@@ -464,6 +471,7 @@ size_t cz_malloc_usable_size(void *p)
 
 void *cz_realloc(void *p, size_t size)
 {
+    cz__core0_only("cz_realloc()");
     if (!p)
         return cz_malloc(size);
     if (!size) {

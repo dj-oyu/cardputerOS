@@ -117,6 +117,8 @@ typedef struct app_ctx {
     cz_ui_pointer_t pq[PTRQ];   /* pointer events (motion coalesced) */
     u32 ph, pt;
     bool fullscreen;
+    bool reflow;          /* cz_ui_set_reflow(): any screen size */
+    bool full;            /* cz_ui_set_window_full(): for a new window (a monitor plugged in) */
     cz_waitq_t wq;
     cz_key_event_t q[EVQ];
     u32 qh, qt;
@@ -376,7 +378,18 @@ static cz_rect_t rect_of(const app_ctx_t *c)
     return cz_rect_xywh(0, CZ_UI_APP_Y, CZ_LCD_WIDTH, CZ_UI_APP_H);
 }
 
-cz_rect_t ui_app_rect(void) { return rect_of(caller_ctx()); }
+/* on the desktop the window's screen, which may be larger than the LCD */
+cz_rect_t ui_app_rect(void)
+{
+    app_ctx_t *c = caller_ctx();
+    cz_rect_t r = rect_of(c);
+    if (c && c->win) {
+        const cz_gfx_t *g = &wm_win_gctx(c->win)->screen;
+        r.x1 = g->width;
+        r.y1 = g->height;
+    }
+    return r;
+}
 
 int cz_ui_app_y(void) { return ui_is_fullscreen() ? 0 : CZ_UI_APP_Y; }
 
@@ -405,6 +418,36 @@ void cz_ui_set_fullscreen(bool on)
     apply_layout();
     if (!on)
         ui_status_refresh(true);
+}
+
+bool cz_ui_set_reflow(bool on)
+{
+    app_ctx_t *c = caller_ctx();
+    if (!c)
+        return false;
+    bool was = c->reflow;
+    c->reflow = on;
+    if (c->win)
+        wm_win_set_reflow(c->win, on);
+    return was;
+}
+
+void cz_ui_set_lcd_view(int x, int y)
+{
+    app_ctx_t *c = caller_ctx();
+    if (c && c->win)
+        wm_win_set_lcd_view(c->win, x, y);
+}
+
+bool cz_ui_set_window_full(bool on)
+{
+    app_ctx_t *c = caller_ctx();
+    if (!c)
+        return false;
+    bool was = c->win ? wm_win_is_full(c->win) : c->full;
+    c->full = on;
+    wm_win_set_full(c->win, on);
+    return was;
 }
 
 bool ui_modal_ok(void)
@@ -663,6 +706,8 @@ static void desktop_update(void)
             c->win = wm_win_create(c, c->app, c->fullscreen);
             if (!c->win)
                 continue;
+            wm_win_set_reflow(c->win, c->reflow);
+            wm_win_set_full(c->win, c->full);
             cz_gfx_ctx_bind(c->thread, wm_win_gctx(c->win));
             c->redraw = true;
             cz_waitq_wake_all(&c->wq);
@@ -702,8 +747,12 @@ static void desktop_update(void)
 
 static void hdmi_cb(bool connected, void *arg)
 {
-    (void)connected;
     (void)arg;
+    /* a monitor plugged in while the display sleeps: wake up, as for a key (else its
+     * picture would stay on until the next sleep) */
+    if (connected && !wm_active() && UI_HAVE(cz_pm_state) && UI_HAVE(cz_pm_activity) && cz_pm_state() == CZ_PM_SLEEP &&
+        cz_setting_get_int("wm.enable", 1))
+        cz_pm_activity();
     ui_post(UI_MF_DESKTOP);
 }
 
