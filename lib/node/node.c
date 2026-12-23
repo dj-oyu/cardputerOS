@@ -246,9 +246,13 @@ static JSValue eval_file(JSContext *ctx, const char *path, const char *name, int
     cz_stat_t st;
     char *source;
     size_t n;
-    if (strncmp(path, "/sd/", 4) || cz_stat(path, &st) || st.is_dir ||
+    bool allowed = !strncmp(path, "/sd/", 4);
+#ifdef CZ_CZGITFS
+    allowed |= !strncmp(path, "/wt/", 4);
+#endif
+    if (!allowed || cz_stat(path, &st) || st.is_dir ||
         st.size > (1u << 20) || cz_read_file(path, &source, &n))
-        return JS_ThrowReferenceError(ctx, "cannot read %s (SD, max 1 MiB)", path);
+        return JS_ThrowReferenceError(ctx, "cannot read %s (max 1 MiB)", path);
     if (!strncmp(path, NODE_DIR, sizeof(NODE_DIR)-1) &&
         !strchr(path + sizeof(NODE_DIR)-1, '/'))
         flags |= JS_EVAL_FLAG_OMIT_SOURCE;
@@ -751,6 +755,12 @@ static int run(JSContext *ctx, runner_t *r)
             if (!JS_IsUndefined(entry) || action >= 0) {
                 JSValue args[] = {JS_NewInt32(ctx, action), JS_UNDEFINED};
                 if (action == NODE_FRAME) args[1] = JS_NewFloat64(ctx, (double)cz_time_us()/1000.0);
+#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
+                if (action >= NODE_COMMIT) {
+                    args[1] = node_view_commit(ctx,r->view);
+                    if (JS_IsException(args[1])) goto error;
+                }
+#endif
                 if (!JS_IsUndefined(entry)) {
                     JSValue ns = JS_GetModuleNamespace(ctx, JS_VALUE_GET_PTR(entry));
                     if (JS_IsException(ns)) goto error;
@@ -851,8 +861,8 @@ static void run_vm(runner_t *r)
         if (ctx) {
             JS_SetContextOpaque(ctx, r);
 #ifdef CZ_ZCLAW
-            extern void zclaw_bind(JSContext *);
-            zclaw_bind(ctx);
+            extern void zclaw_bind(JSContext *, const char *, bool);
+            zclaw_bind(ctx, r->argv[1], r->view && !r->source);
 #endif
             cz_sem_init(&r->io.ready, 0);
             r->io.tty = r->tty;
@@ -949,17 +959,22 @@ static int job_node(cz_tty_t *t, int argc, char **argv) { return launch(t, argc,
 static const cz_shell_job_t node_job = {NODE_STACK, job_node};
 CZ_SHELL_CMD_JOB(node, "node file.js [args] | node -e 'code' - run an ES module", cmd_node, &node_job);
 #ifdef CZ_ZCLAW
+int cz_sora_run(cz_tty_t *tty, int argc, char **args)
+{
+    return launch(tty, argc, args, true);
+}
+
 static int cmd_zclaw(cz_tty_t *tty, int argc, char **argv)
 {
-    extern int cz_zcode_generated(const char *tree, const char *name);
+    extern int cz_zcode_generated(const char *tree, const char *name, bool jsx);
     char *args[66] = {"node", "/sd/zclaw/make.mjs"};
     if (argc < 4 || argc > 64) {
-        cz_tty_puts(tty, "Usage: zclaw TREE NAME prompt... | --demo | --studio | --motion\n");
+        cz_tty_puts(tty, "Usage: zclaw TREE NAME [--jsx|--hono] prompt... | --demo | --studio | --motion\n");
         return 1;
     }
     for (int i = 1; i < argc; ++i) args[i+1] = argv[i];
     int rc = launch(tty, argc+1, args, false);
-    if (!rc && cz_zcode_generated(argv[1], argv[2]))
+    if (!rc && cz_zcode_generated(argv[1], argv[2], !strcmp(argv[3], "--jsx")))
         cz_tty_puts(tty, "Open the new file manually with Ctrl+O.\n");
     return rc;
 }

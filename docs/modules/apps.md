@@ -6,6 +6,7 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | App id | Title | What it does |
 |---|---|---|
 | `czgit` | czgit | [Local version control and imported Git history](#czgit). |
+| `zclaw` | Sora | Optional Japanese chat and app creation, opened with Tab from the two-pane launcher. |
 | `launcher` | Home | Hidden app, started by the UI manager. Big clock (with *Show seconds* the seconds are small, right of the minutes on the baseline; in 12-hour mode AM/PM sits above them), weekday and date, network line (WiFi bars + SSID + IP; *Wired LAN* + IP with a network icon while the default route is wired, `ak_net_wired`; when the line is too long the label is shortened — the SSID with "..", *Wired LAN* to *Wired* — never the address), battery line, and a carousel of every non-hidden app. The clock is redrawn on the wall-clock minute, or just the seconds on every wall-clock second (`ak_ms_to_next`). |
 | `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. |
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
@@ -495,6 +496,17 @@ the new one. This is not power-loss atomic.
 See [controls and limits](../USAGE.md#zcode-optional-emulator-build).
 
 ### Editing a czgitfs worktree
+
+With `CZ_ZCLAW`, Home and zcode share a local file path with Sora. Ctrl+L in
+zcode requires a saved buffer. Ctrl+K in Sora calls the same foreground
+`czgit_ui_file` dialog for the saved version. A single auto-reaped process
+owns each request and its own Node VM and virtual tty. The Canvas VM and SKK
+context belong to the foreground view and close on Tab. Only a draft, latest
+reply, path and status survive in RAM. Finishing a request requests a redraw
+on Home without switching apps. The other app keeps its display and input.
+Home reads one 188×130 sky and two 88×78 poses from the SD atlas on demand.
+After a short pose change it returns to the existing clock and status deadlines.
+See [build and test instructions](../../examples/zclaw/README.md).
 
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
 The matching czgit.app provides the shell commands to create or attach worktrees.

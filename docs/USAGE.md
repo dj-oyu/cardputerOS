@@ -26,7 +26,18 @@ Holding a key repeats it after 0.4 s (settings `input.repeat_delay_ms`, `input.r
 
 ## The launcher and apps
 
-After power-on the launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
+The [ZClaw build](../examples/zclaw/README.md) starts with a Japanese app list and Sora.
+Use **Tab** to switch between Home and chat. **Ctrl+Space** starts SKK. Type
+`Nihongo`, press Space for candidates, Enter to accept 日本語, then Enter to send.
+Tab leaves the request running. The latest reply appears on Home. Use `/next` and
+`/prev` in chat for longer answers. Settings → H changes the layout, ZClaw access,
+reply visibility, motion and SKK shortcut. The dictionary is spelled `/sd/zcode.skk`.
+
+In zcode, save and press **Ctrl+L** to open Sora with the current file path.
+In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
+actions. With no linked file these keys open the corresponding app.
+
+The classic launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
 return with **Fn + Esc** (HOME). The status bar (top line) shows the time, WiFi/Bluetooth state and
 the battery level.
 

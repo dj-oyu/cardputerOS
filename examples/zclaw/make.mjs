@@ -1,11 +1,14 @@
 import {readFileSync, writeFileSync, existsSync} from "node:fs";
 
 const [tree, name, ...words] = process.argv.slice(2);
+const jsx=words[0]==="--jsx";
+const hono=words[0]==="--hono";
+if(jsx||hono)words.shift();
 const goal = words.join(" ");
 const valid = s => typeof s === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,15}$/.test(s);
 if (!valid(tree) || !valid(name) || !goal || goal.length > 512)
     throw Error("node /sd/zclaw/make.mjs TREE NAME prompt... | --demo | --studio | --motion");
-const path = "/wt/" + tree + "/" + name + ".js";
+const path = "/wt/" + tree + "/" + name + (jsx?".jsx":".js");
 if (existsSync(path)) throw Error("Choose a new name. Open existing source in zcode.");
 if (typeof globalThis.oxideStep !== "function") throw Error("Build with CZ_ZCLAW");
 
@@ -117,11 +120,19 @@ function layoutCode(view,buttons) {
         }
         const args=children.map(c=>{
             if (["Button","Text","SvgText"].includes(tag) && ["string","number"].includes(typeof c))
-                return literal(c);
+                return jsx?"{"+literal(c)+"}":literal(c);
             if (!["Row","Column","Grid","Box","Stack","ScrollView","Tabs","Modal","Svg","G"].includes(tag))
                 throw Error("Unexpected child for "+tag);
             return node(c,depth+1,tag==="Svg" || tag==="G");
         });
+        if(jsx){
+            const prefix="<"+tag+props.map(prop=>{
+                const at=prop.indexOf(":");
+                return " "+prop.slice(0,at)+"={"+prop.slice(at+1)+"}";
+            }).join("");
+            const nl="\n"+"  ".repeat(depth);
+            return args.length?prefix+">"+nl+"  "+args.join(nl+"  ")+nl+"</"+tag+">":prefix+" />";
+        }
         return "h("+tag+",{"+props.join(",")+"}"+(args.length?",\n"+"  ".repeat(depth+1)+args.join(",\n"+"  ".repeat(depth+1)):"")+")";
     }
     return node(view,0,false);
@@ -129,6 +140,7 @@ function layoutCode(view,buttons) {
 
 // Treat every field as data, including strings that will appear in the emitted source.
 function render(spec) {
+    if(hono)return renderServer(spec);
     const {title, initial, buttons} = spec;
     const int = v => Number.isInteger(v) && (v | 0) === v;
     const text = (s,n) => typeof s === "string" && /^[ -~]+$/.test(s) && s.trim() && s.length <= n;
@@ -141,13 +153,24 @@ function render(spec) {
         if (actual !== expect) throw Error("Button " + i + " produced " + actual + " instead of expect");
         return `            h(Button, {onPress: () => press(${JSON.stringify(code)})}, ${JSON.stringify(label)})`;
     });
+    if(jsx&&spec.frames){
+        if(spec.view)throw Error("Choose frames or view, not both");
+        if(buttons.length&&!spec.frames.some(cmd=>Array.isArray(cmd)&&cmd.includes("$value")))
+            throw Error("Use $value in a frame command so the button affects the drawing");
+        spec.view=["Column",{gap:4},["Canvas",{width:248,height:66,fps:30,commands:spec.frames}],
+            ["Row",{gap:4},["Text",{},title],...buttons.map((_,action)=>["Button",{action}])]];
+    }
+    if(jsx&&!spec.view)spec.view=["Column",{gap:4},["Text",{},title],["Text",{},"$value"],
+        ["Row",{gap:4},...buttons.map((_,action)=>["Button",{action}])]];
     return `const h = UI.createElement;
 let value = ${initial};
-${spec.view ? 'let input = "", popup = false; const local = [];' : ""}
+${spec.view ? 'let input = "", popup = false; /** @type {number[]} */ const local = [];' : ""}
 
+${jsx?`const {oxideStep} = /** @type {typeof globalThis & {oxideStep:(program:string,state:number)=>number}} */ (globalThis);
+/** @param {string} code */`:""}
 function press(code) {
     value = oxideStep(code, value);
-    console.log("state", value);
+    ${jsx?"":'console.log("state", value);'}
     redraw();
 }
 
@@ -196,6 +219,12 @@ async function request(config, message) {
     return reply.response;
 }
 
+const motionInstructions = `Build an editable JSX UI for ShapoGFX. Return exactly one JSON object, starting with { and ending with }. No markdown, wrapper or explanation.
+Example of a stationary circle controlled by a button:
+{"title":"Circle","initial":5,"buttons":[{"label":"Toggle","code":"x 5 == 10 5 ?","expect":10}],"frames":[["clear","#111933"],["fillCircle",124,33,"$value","#ff8800"]]}
+Adapt the example to the requested direction, color and controls. To animate replace ONE coordinate with a wave array. For up/down, keep x constant and replace y. For left/right, keep y constant and replace x. Canvas is 248 by 66 pixels at 30 fps. Keep shapes inside. Each wave is ["wave",center,amplitude,period_ms,phase_radians]. Only use clear(color), fillCircle(x,y,r,color), fillRect(x,y,w,h,color), drawLine(x1,y1,x2,y2,color) as arrays as shown. Colors are #rrggbb.
+The integer state starts at initial. Use "$value" in frames for the parameter controlled by buttons. Each button uses space-separated postfix code with x as current value. "condition yes no ?" selects one of two values. expect is the integer after one press from initial. Use printable ASCII title up to 22 characters, labels up to 7. No view field. User request: `;
+
 const instructions = `Design a one-screen integer app. Return only JSON, no markdown.
 Example: {"title":"Score","initial":0,"buttons":[{"label":"Add","code":"x 1 +","expect":1},{"label":"Clear","code":"0","expect":0}]}.
 Use 1-3 buttons (or zero with a custom view). Title up to 22 printable ASCII characters, labels 1-7.
@@ -214,15 +243,55 @@ Methods with argument counts: ${JSON.stringify(ops)}. Styles fillStyle strokeSty
 For one animated Canvas add fps 15, 30 or 60 and use ONLY these commands instead:
 ${JSON.stringify(frameOps)}. Color is the last argument. Start with clear.
 Use numbers, "$value", #rrggbb, or ["wave",center,amplitude,period_ms,phase_radians] for motion.
-No tools or file access. User request: `;
+For example ["Canvas",{"width":240,"height":50,"fps":30,"commands":[["clear","#122036"],["fillCircle",["wave",120,80,2400,0],25,8,"#65eed0"]]}].
+Never emit code or Markdown. Return a single JSON object. User request: `;
 
+// Only route data is model-controlled. Never run a model-supplied JS string.
+function renderServer({path,greeting}){
+    if(typeof path!=="string"||!/^\/[a-z][a-z0-9_-]{0,23}\/:name$/.test(path)||
+       typeof greeting!=="string"||!greeting.trim()||greeting.length>48)
+        throw Error("Expected /hello/:name and a short greeting");
+    if(!existsSync("/sd/hono/dist/index.js"))throw Error("Install Hono on SD");
+    return `import http from "node:http";
+import {Hono} from "/sd/hono/dist/index.js";
+const app=new Hono();
+const greeting=${JSON.stringify(greeting)};
+app.get(${JSON.stringify(path)},c=>c.json({name:c.req.param("name"),greeting}));
+const host="127.0.0.1";
+const test=process.argv[2]==="--test";
+const server=http.createServer(async(req,res)=>{
+    const reply=await app.fetch(new Request("http://"+host+req.url,{method:req.method}));
+    res.writeHead(reply.status,{"Content-Type":reply.headers.get("content-type")});
+    res.end(await reply.text());
+});
+server.listen(test?0:8787,host,()=>{
+    const port=server.address().port;
+    if(!test){console.log("Listening",host,port);return}
+    http.get({host,port,path:${JSON.stringify(path.replace(":name","Sora"))},agent:false},res=>{
+        let body="";
+        res.on("data",chunk=>body+=chunk.toString());
+        res.on("end",()=>{
+            server.close();
+            const data=JSON.parse(body);
+            if(res.statusCode!==200||data.name!=="Sora"||data.greeting!==greeting)throw Error("Unexpected reply");
+            console.log("hono-ok",res.statusCode,body);
+        });
+    });
+});
+`;
+}
 async function generate() {
+    if(hono&&goal==="--demo")return renderServer(existsSync("/sd/zclaw/hono.json") ?
+        JSON.parse(readFileSync("/sd/zclaw/hono.json","utf8")) : {path:"/hello/:name",greeting:"こんにちは"});
     if (goal === "--demo" || goal === "--studio" || goal === "--motion")
         return render(JSON.parse(readFileSync("/sd/zclaw/"+goal.slice(2)+".json","utf8")));
     const config = JSON.parse(readFileSync("/sd/zclaw/config.json","utf8"));
     let feedback = "";
     for (let attempt = 0; attempt < 3; attempt++) {
-        const reply = await request(config, instructions + goal + feedback);
+        const task=hono?'Return only JSON {"path":"/hello/:name","greeting":"こんにちは"}. One short ASCII route segment followed by /:name. User request: ':
+            jsx&&/animat|bounc|motion|アニメ|動か|跳ね|揺れ|弾[むま]|回転/i.test(goal)?motionInstructions:
+            (jsx?"Build an editable JSX UI for ShapoGFX. Include view. ":"")+instructions;
+        const reply = await request(config, task + goal + feedback);
         try {
             return render(JSON.parse(reply));
         } catch (err) {

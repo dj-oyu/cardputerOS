@@ -7,6 +7,7 @@ async function dispatch(method,params){
     case "initialize":return {
         protocolVersion:["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].includes(params.protocolVersion)
             ?params.protocolVersion:"2025-06-18",
+        instructions:"ソラの表情専用。選択中のB1にのみ反映。会話の返答は別途ユーザーに返してください。",
         capabilities:{tools:{}},serverInfo:{name:"companion",version:"1.0.0"}
     };
     case "ping":return {};

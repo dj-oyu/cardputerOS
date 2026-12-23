@@ -24,6 +24,8 @@ const ENTRIES: &[(&str, &str, i32)] = &[
     ("Run / Preview", "F5", -37),
     #[cfg(czgitfs)]
     ("czgit", "Ctrl+K", -38),
+    #[cfg(zclaw)]
+    ("ZClaw", "Ctrl+L", -39),
     ("Settings", "Font", 0),
     ("Close editor", "", -8),
 ];
@@ -35,7 +37,7 @@ pub(super) fn menu(dirty: bool) -> Choice {
         ui.rect(0, 0, 320, 170, BG);
         ui.label(14, 8, "zcode  /  Menu", BLUE, BG);
         for (i, (name, hint, _)) in ENTRIES.iter().enumerate() {
-            let y = 22 + i as i32 * 16;
+            let y = 20 + i as i32 * if ENTRIES.len()>9 { 15 } else { 16 };
             let bg = if current == i { BAR } else { BG };
             if current == i {
                 ui.rounded(8, y, 304, 16, 4, bg);

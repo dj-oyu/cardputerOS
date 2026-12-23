@@ -48,7 +48,96 @@ void st_set_str(const char *key, const char *v)
 }
 
 /* ---------------------------------------------------------- main menu ---- */
-enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_ABOUT };
+#ifdef CZ_ZCLAW
+#include <cz/vfs.h>
+#include <cz/zclaw.h>
+static const char *const keys[]={"home.split","sora.enabled","sora.preview","sora.motion"};
+static const char *const labels[]={"ホームを2画面に分割","ZClawを使う","ホームに返信を表示","ソラの動き"};
+static const st_opt_t waits[]={{10,"10 s"},{30,"30 s"},{60,"60 s"},{120,"120 s"}};
+static void info(ak_page_t *p,int id,const char *label,const char *value)
+{
+    ak_row_t *r=ak_row_add(p,AK_ROW_INFO,id,label);
+    r->disabled=true;
+    ak_row_value(r,"%s",*value?value:"--");
+}
+static void ai_build(ak_page_t *p)
+{
+    const cz_sora_state_t *s=cz_sora_state();
+    ak_page_clear(p);
+    ak_row_add(p,AK_ROW_TOGGLE,1,"外部通信")->on=cz_setting_get_int("sora.online",1)!=0;
+    ak_row_value(ak_row_add(p,AK_ROW_CHOICE,2,"会話の待ち時間"),"%d 秒",cz_sora_timeout());
+    cz_stat_t st;
+    info(p,3,"接続設定",cz_stat("/sd/zclaw/config.json",&st)?"デモ":"SD / Webhook");
+    info(p,4,"前回の接続先",s->provider);
+    info(p,5,"モデル",s->model);
+    info(p,6,"処理結果",s->busy?"実行中":s->result);
+    char ms[32]="";
+    if (!s->busy && *s->result) snprintf(ms,sizeof ms,"%lu ms",(unsigned long)s->elapsed_ms);
+    info(p,7,"所要時間",ms);
+    ak_row_add(p,AK_ROW_ACTION,8,"会話とファイルの連携を解除")->disabled=s->busy;
+}
+static void ai_adjust(ak_page_t *p,ak_row_t *r,int dir)
+{
+    if (r->id==1) st_set_int("sora.online",dir?dir>0:!r->on);
+    if (r->id==2) st_set_int("sora.timeout",st_opt_step(waits,CZ_ARRAY_SIZE(waits),cz_sora_timeout(),dir));
+}
+static int ai_enter(ak_page_t *p,ak_row_t *r)
+{
+    if (r->id==1) ai_adjust(p,r,0);
+    if (r->id==2) {
+        int v=st_opt_menu("Timeout",waits,CZ_ARRAY_SIZE(waits),cz_sora_timeout());
+        if (v!=INT_MIN) st_set_int("sora.timeout",v);
+    }
+    if (r->id==8 && cz_ui_confirm("ZClaw","下書きと返信も消去しますか？")) cz_sora_clear();
+    return cz_ui_should_quit()?AK_QUIT:AK_STAY;
+}
+static void home_build(ak_page_t *p)
+{
+    ak_page_clear(p);
+    for (int i=0;i<4;i++) {
+        ak_row_t *r=ak_row_add(p, AK_ROW_TOGGLE,i+1,labels[i]);
+        r->on=cz_setting_get_int(keys[i],1)!=0;
+    }
+    cz_stat_t st;
+#ifdef CZ_IME_SKK
+    ak_row_t *ime=ak_row_add(p,AK_ROW_CHOICE,6,"日本語入力");
+    ak_row_value(ime,"%s",cz_setting_get_int("ime.alt_j",0)?"Alt+J":"Ctrl+Space");
+    ak_row_t *dict=ak_row_add(p,AK_ROW_INFO,7,"SKK辞書");
+    dict->disabled=true;
+    ak_row_value(dict,"%s",cz_stat("/sd/zcode.skk",&st)?"未配置":"SD");
+#endif
+    ak_row_t *row=ak_row_add(p,AK_ROW_NAV,5,"AI通信");
+    ak_row_value(row,"%s",cz_stat(CZ_SORA_APP,&st)?"SDに未導入":
+                 !cz_setting_get_int("sora.online",1)?"オフ":
+                 cz_stat("/sd/zclaw/config.json",&st)?"デモ":"SD設定");
+}
+static void home_adjust(ak_page_t *p, ak_row_t *r, int dir)
+{
+    if (r->id>=1 && r->id<=4) st_set_int(keys[r->id-1],dir?dir>0:!r->on);
+    if (r->id==6) st_set_int("ime.alt_j",dir?dir>0:!cz_setting_get_int("ime.alt_j",0));
+}
+static int home_enter(ak_page_t *p, ak_row_t *r)
+{
+    if (r->id==5) {
+        static ak_page_t ai={.title="ZClaw / API",.hint=ST_HINT_LIST,.tick_ms=2000,
+            .build=ai_build,.on_adjust=ai_adjust,.on_enter=ai_enter};
+        return ak_page_run(&ai)==AK_QUIT?AK_QUIT:AK_STAY;
+    }
+    home_adjust(p,r,0);
+    return AK_STAY;
+}
+static int home_run(void)
+{
+    static ak_page_t page={.title="Home / ZClaw",.hint=ST_HINT_LIST,.build=home_build,
+                           .on_adjust=home_adjust,.on_enter=home_enter};
+    return ak_page_run(&page);
+}
+static void home_summary(char *out,size_t n)
+{
+    snprintf(out,n,"%s / %s",cz_setting_get_int(keys[0],1)?"一覧":"アイコン",cz_sora_enabled()?"入":"切");
+}
+#endif
+enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_ABOUT, M_HOME };
 
 static const struct {
     int id, icon;
@@ -66,6 +155,9 @@ static const struct {
     { M_POWER, AK_IC_POWER, "Power & battery", st_power_run, st_power_summary },
     { M_TIME, AK_IC_CLOCK, "Date & time", st_time_run, st_time_summary },
     { M_STORAGE, AK_IC_STORAGE, "Storage", st_storage_run, st_storage_summary },
+#ifdef CZ_ZCLAW
+    { M_HOME, AK_IC_DISPLAY, "Home", home_run, home_summary },
+#endif
     { M_ABOUT, AK_IC_INFO, "About", st_about_run, st_about_summary },
 };
 
@@ -74,6 +166,15 @@ static void main_build(ak_page_t *p)
     ak_page_clear(p);
     for (size_t i = 0; i < CZ_ARRAY_SIZE(entries); i++) {
         ak_row_t *r = ak_row_add(p, AK_ROW_NAV, entries[i].id, entries[i].label);
+#ifdef CZ_ZCLAW
+        static const char *const ja[]={
+            [M_DISPLAY]="画面", [M_WIFI]="Wi-Fi", [M_BT]="Bluetooth", [M_SOUND]="音量",
+            [M_KEYBOARD]="キーボード", [M_TERM]="ターミナル", [M_SSH]="SSHサーバー",
+            [M_POWER]="電源と電池", [M_TIME]="日付と時刻", [M_STORAGE]="ストレージ",
+            [M_HOME]="ホームとZClaw", [M_ABOUT]="端末情報"
+        };
+        snprintf(r->label,sizeof r->label,"%c  %s",entries[i].label[0],ja[r->id]);
+#endif
         r->icon = (u8)entries[i].icon;
         entries[i].summary(r->value, sizeof r->value);
     }

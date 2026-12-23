@@ -15,6 +15,8 @@ if "-DCZ_ZCODE" not in flags:
 # the assembler track the generated file without changing the kernel linker.
 asm = out / "editor.s"
 atlas = []
+if "-DCZ_ZCLAW" in flags:
+    atlas.extend(["--cfg", "zclaw"])
 if "-DCZ_CZGITFS" in flags:
     atlas.extend(["--cfg", "czgitfs"])
 if "-DCZ_NODE" in flags:

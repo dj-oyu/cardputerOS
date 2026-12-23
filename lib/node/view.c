@@ -1,4 +1,8 @@
 #ifdef CZ_NODE
+#ifdef CZ_ZCLAW
+#include <cz/zclaw.h>
+#include <cz/ime_skk.h>
+#endif
 #include <cz/ui.h>
 #include <cz/jsapp.h>
 #include <cz/shapo.h>
@@ -46,7 +50,18 @@ struct node_view {
     unsigned revision, pressed;
     bool done;
     char log[512];
+#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
+    cz_ime_t *ime;
+    char commit[CZ_IME_CAP];
+#endif
 };
+
+#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
+JSValue node_view_commit(JSContext *ctx, node_view_t *v)
+{
+    return JS_NewString(ctx,v->commit);
+}
+#endif
 
 static animation_t *animation_owner(JSContext *ctx)
 {
@@ -148,7 +163,7 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
 
 int node_view_action(node_view_t *v)
 {
-    if (v->anim.requested) {
+    if (v->anim.requested && v->action < 0) {
         v->anim.requested=false;
         if (v->anim.fps && cz_display_is_on()) {
             v->anim.painting=true;
@@ -389,6 +404,32 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
         if (!cz_ui_key_down(&e)) continue;
         a->full=true;
         int key = e.key.code;
+#ifdef CZ_ZCLAW
+        if (!source && !strcmp(path, CZ_SORA_APP)) {
+            if (key == CZ_KEY_TAB) break;
+#ifdef CZ_IME_SKK
+            if (!v->done && v->focus>=0 && v->trees[v->front].nodes[v->focus].kind==6) {
+                char text[CZ_IME_CAP];
+                int n=cz_ime_filter(&v->ime,&e.key,text);
+                if (n==CZ_IME_PREEDIT) continue;
+                if (n>0) {
+                    if (v->action<0) {
+                        memcpy(v->commit,text,n);
+                        v->commit[n]=0;
+                        v->pressed=v->revision;
+                        v->action=NODE_COMMIT+v->focus;
+                        cz_tty_signal_input(&v->tty);
+                    } else cz_ui_toast("入力待ち",600);
+                    continue;
+                }
+            }
+#endif
+            if (e.key.mods & CZ_MOD_CTRL) {
+                if (key == CZ_KEY_O) { cz_sora_open_file(); continue; }
+                if (key == CZ_KEY_K) { cz_sora_review(); continue; }
+            }
+        }
+#endif
         if (key == CZ_KEY_ESC) break;
         if (v->done) continue;
         int kind = v->focus >= 0 ? v->trees[v->front].nodes[v->focus].kind : -1;
@@ -422,6 +463,9 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             cz_tty_signal_input(&v->tty);
         }
     }
+#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
+    cz_ime_close(&v->ime);
+#endif
     if (!v->done) cz_proc_kill(pid,CZ_SIGTERM);
     cz_proc_wait(pid,NULL,-1);
 #ifdef CZ_FRAME_STATS

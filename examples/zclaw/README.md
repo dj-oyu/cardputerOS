@@ -3,7 +3,111 @@
 [アバター7案と文字・音声会話を QEMU で試す](avatar/README.md)
 
 QEMU 用の実験構成。ZClaw と同じ ZeroClaw Webhook の要求・応答形式を使う。
-エージェント本体は外部で動く。端末に常駐プロセスは追加しない。
+エージェント本体は外部で動く。端末では送信ごとにプロセスを起動し、処理後に解放する。
+
+## ソラと話すファームウェア
+
+下記の依存アーカイブを準備し、リポジトリ直下で実行する。辞書は手元のものを使い、配布しない。
+
+```sh
+export CROSS=aarch64-linux-gnu-
+b=build/sora
+python3 tools/build.py -B "$b" -j4 --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_NODE -D CZ_TYPESCRIPT -D CZ_ZCLAW -D CZ_IME_SKK
+python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L "$b/zcode.skk"
+python3 lib/typescript/pack.py build/ts/ts.tgz "$b/tools/typescript"
+python3 examples/zclaw/image.py -B "$b" --emu --no-music --no-firmware --dictionary "$b/zcode.skk" -o "$b/sora.img"
+timeout -k 3s 65s python3 tests/integration/sora.py -B "$b" --dictionary "$b/zcode.skk"
+```
+
+カーネルとSDのJSランタイムは同時に更新する。設定ファイルを同梱しなければオフラインのデモ応答になる。
+設定の「H ホームとZClaw」から一覧表示、会話の有効化、返信の表示、動き、日本語入力キーを変更できる。
+日本語入力キーはOSの共有設定。辞書と接続先の表示はファイルの有無を示す。
+
+「AI通信」ではソラからの外部通信の可否、チャットの待ち時間、直近の接続情報、下書きと返信の消去を扱う。シェルから直接実行するプログラムの通信設定は独立している。
+
+### 会話から開発へ
+
+通常の文章はチャットに送る。開発時は `czgit init` と `czgit checkout main radio` でテスト用作業ツリーを準備する。以下の例で最後の引数を日本語の依頼文に置き換えると、設定したWebhookに仕様を問い合わせる。生成先は新規ファイルに限る。
+
+- `/jsx radio Orbit --motion` で編集できるJSXを生成。Ctrl+OでZCodeから開き、F5でShapoGFXのCanvasをプレビューする。
+- `/hono radio hello --demo` でNode互換QuickJS用のサーバーを生成。イメージ作成前に `python3 tests/integration/hono_stage.py /path/to/hono-4.12.15/package "$b/hono"` で依存モジュールを準備する。`node /wt/radio/hello.js --test` はループバックの一時ポートでJSONを検証して終了する。通常起動は127.0.0.1の8787番で待機する。
+- `/git` で選択中のファイルの状態を端末内で確認する。`/git 次はどうする？` は状態と質問をWebhookに送る。パスや本文は自動で付けない。
+- `/make` は従来のJavaScript形式。Ctrl+Kで変更を確認できる。
+
+### OpenRouterの隔離試験
+
+WindowsからWSLのビルド先を指定する。親ディレクトリの `.env` にある `OPENROUTER_API_KEY` はWindows側でのみ読む。モデルは `z-ai/glm-5.3:free` 固定。ログは `build/sora/openrouter-*` に保存する。
+
+```powershell
+python examples/zclaw/openrouter_test.py -B /path/to/build/sora chat
+python examples/zclaw/openrouter_test.py -B /path/to/build/sora tools
+python examples/zclaw/openrouter_test.py -B /path/to/build/sora fixture
+wsl -- pgrep -af qemu-system
+```
+
+`chat` はSKK入力をテスト用中継経由で送信する。`tools` はPC側でモデルの関数呼び出しを検証し、新しいSDで状態確認、Hono生成、HTTP試験、生成ファイルのステージ、状態確認の順に実行する。既存のSDやホストのGitは操作しない。`fixture` は同じ操作を固定入力で試し、APIには接続しない。通常の会話画面からの自動ステージには対応していない。
+
+- ホームでTabを押すと会話画面。Ctrl+Spaceか変換キーでSKKを開始し、Nihongo → Space → Enterで「日本語」を確定する。さらにEnterで送信。Tabで戻っても返信を受け取れる。長い返信は `/next` と `/prev` で読む。
+- 下の手順でradioを作成したら、会話欄で `/make radio Lap --demo` を実行。外部連携時には `--demo` の代わりに作りたいアプリの説明を書く。生成成功時も自動で編集やステージは行わない。
+- ホームまたは会話画面でCtrl+Oで編集、Ctrl+Kでczgitの確認。zcodeで保存後にCtrl+Lでソラに戻り、`/new Timer --demo` で同じ作業ツリーに追加できる。ファイル名は端末内で保持し、コードを自動送信しない。
+- 下書きと最新の返信はRAMに保持する。未確定の変換は画面を離れると取り消す。ホームの「返信を表示」を切っても会話画面からは読める。
+
+ホームの空4種類とポーズ4種類各2枚は `home.bin` にRGB565で収録した。素材変更時は
+`CHROME=/path/to/chromium bun examples/zclaw/launcher-mock/build.mjs --bake` で再生成する。
+会話画面ではB1のリグと動的な空を使用する。
+
+### Windows版Sync-Strataで会話を確認する
+
+Sync-Strataのセットアップで作成された `run/cfg/auto.json` とローカルモデルを使用する。
+WSL側には同じソース、ビルド済みカーネル、ビルド先の `zcode.skk` が必要。
+Windowsのリポジトリ直下で次のように実行する。-BはWSL側の絶対パスで指定する。
+
+```powershell
+python examples/zclaw/sync_strata_test.py --sync D:/apps/sync-strata/app/launcher/sync.cmd -B /path/to/cardputerOS/build/sora
+wsl -- pgrep -af qemu-system
+```
+
+テスト専用に同梱のAPIサーバーを127.0.0.1の18181番で起動する。WSLの一時Webhookは
+SKK入力の「日本語であいさつして」だけを受け付ける。API応答を端末に返し、ホームと会話の
+画面を保存して終了する。常用ゲートウェイとしては使えない。
+
+同じコマンドに次の引数を付けるとモデルによる開発を試せる。
+
+- `--tools` はモデルに関数一覧を渡し、Honoの作成、HTTP試験、czgitの操作を最大12ターンで試す。呼び出し順はモデルが決める。テスト前のステージは拒否し、理由をモデルに返す。表情は最後の指定を `summary.json` に保存する。この試験ではソラの画面に配信しない。
+- `--repair` は [repair](repair) の不具合を含むHonoアプリを使う。モデルはファイルを調べ、QEMUで例外を再現し、部分置換、再テスト、差分確認、ステージを行う。最大18ターン。サンプルの誤りは再現用に残す。
+- `--jsx` はソラの入力欄から動くボールとサイズ変更ボタンを依頼する。ファームウェアが仕様を検査し、失敗時はエラーを付けて最大2回再依頼する。ZCodeのプレビューと生成された `Bounce.jsx` を保存する。
+
+### 既存のJSをローカルモデルで修正する
+
+Windowsのリポジトリ直下から次のように実行する。WSL側のビルド先は手元の環境に合わせる。作業対象のJSをログとローカルモデルへ渡すので、機密ファイルを含まない専用フォルダを指定する。
+
+```powershell
+python examples/zclaw/sync_strata_test.py --sync D:/apps/sync-strata/app/launcher/sync.cmd -B /path/to/build/sora --project examples/zclaw/repair --task 'まずテストで再現し、単価と個数から合計額を求める処理を直して。再テストして差分を確認して。'
+```
+
+- 入力は指定フォルダ直下のUTF-8の `.js` と `.mjs` が1〜12個。各16 KiB以下。ファイル名の拡張子より前は英字で始まる英数字と `_`、`-` の32文字以内。サブフォルダは対象外。
+- 読み取り専用の `check.mjs` が `/wt/radio/app.js` などを読み込み、実測値をJSON化できる値としてdefault exportする。ホストが `expected.json` と比較する。Honoを使う場合は上記のHono依存モジュールを準備する。
+- 元ファイルは変更しない。修正後のコピーは `build/sora/sync-*/work/`、差分は `changes.diff`、各試験の実測値とシリアルログは `run-*/result.json` と `run-*/qemu.log`。ツールの引数と結果は `model-*.json` と `tool-*.json`。最終回答の有無と試験の合否は別々に確認する。
+- 実行ごとに新しい隔離SDでJSを実行する。テストとステージは別起動で、作業ツリーの全ファイルとステージ内容をSQLiteから取り出して照合する。初期コミットに元ソースは含まれないので、変更したファイルは `A`、未変更のファイルは `??` になる。元ソースとの比較には `show_diff` を使う。ステージ後は再編集できない。終了時にSDは破棄される。
+
+### 開発用MCP
+
+Windowsのstdioサーバー。ZeroClawのMCP設定例は以下の通り。パスはそれぞれWindowsのソースとWSLのビルド先に合わせる。既存のエージェントのMCPバンドルに `sora_dev` を追加する。
+
+```toml
+[[mcp.servers]]
+name = "sora_dev"
+command = "python"
+args = ["D:/path/to/examples/zclaw/dev_mcp.py", "-B", "/path/to/build/sora"]
+```
+
+最初の呼び出しで専用SDを作る。対象は `radio/hello.js` のみ。5つのツールは `czgit_status`、`create_hono`、`read_hono`、`test_hono`、`czgit_add`。各操作が終了するとQEMUを停止し、接続終了時にSDを破棄する。生成したソースと試験ログは `build/sora/mcp-*` に残る。通常のSD、任意のコマンド、コミットやpushにはアクセスできない。
+
+既存コードの修正には上の `args` の末尾に `"--project", "D:/path/to/project"` を追加する。ツール一覧は `list_files`、`read_file`、`edit_file`、`run_tests`、`show_diff`、`czgit_add`、`czgit_status` に切り替わる。読み取り済みのファイルで1か所だけ一致する文字列を置換できる。編集のたびに前の合格結果は失効する。ホスト単体試験は `python examples/zclaw/project_test.py`。
+
+会話用Webhookは `{"response":"できたよ！","expression":{"key":"happy","seconds":4}}` の形式で任意の表情を指定できる。キーと表示時間は[表情用MCP](avatar/README.md)と共通。本文中の命令は実行しない。不正な表情でも返信本文は表示する。
+Windowsの `build/sora/sync-日時/` に `server.log`、`strata-auto.log`、`qemu.log`、
+`inference.json` と画面が残る。ログにはローカルパスが入るため配布しない。
 
 ## 試す
 

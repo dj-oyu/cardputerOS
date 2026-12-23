@@ -475,6 +475,22 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 Err(why) => { msg = why; continue; }
             }
         } else { key };
+        #[cfg(zclaw)]
+        if key == -39 {
+            extern "C" {
+                fn cz_sora_from_editor(path: *const core::ffi::c_char) -> bool;
+            }
+            if file.busy() || e.ime.pending() || !e.doc.text.is_instance(&e.saved) {
+                msg = "Save changes first (Ctrl+S)";
+            } else if let Ok(path) = alloc::ffi::CString::new(file.path.as_str()) {
+                // Only the local path is retained. No buffer is sent to the agent.
+                if unsafe { cz_sora_from_editor(path.as_ptr()) } {
+                    return;
+                }
+                msg = "ZClaw busy or unavailable";
+            }
+            continue;
+        }
         let d = &mut e.doc;
         let at = d.at;
         if (-14..=-9).contains(&key) {

@@ -16,7 +16,7 @@ void cz_zcode_panic(void) { cz_panic("zcode"); }
 
 #ifdef CZ_ZCLAW
 #include <stdio.h>
-int cz_zcode_generated(const char *tree, const char *name)
+int cz_zcode_generated(const char *tree, const char *name, bool jsx)
 {
     // Launch is asynchronous. The editor copies this before yielding.
     static char path[64];
@@ -24,7 +24,7 @@ int cz_zcode_generated(const char *tree, const char *name)
     const char *allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
     if (!*tree || !*name || strlen(tree) > 16 || strlen(name) > 16 ||
         strspn(tree, allowed) != strlen(tree) || strspn(name, allowed) != strlen(name)) return -1;
-    snprintf(path, sizeof(path), "/wt/%s/%s.js", tree, name);
+    snprintf(path, sizeof(path), "/wt/%s/%s.js%s", tree, name, jsx ? "x" : "");
     return cz_app_launch("zcode", path);
 }
 #endif
@@ -140,6 +140,9 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_S: return *shift ? -23 : -7;
             case CZ_KEY_N: return -24;
             case CZ_KEY_O: return -25;
+#ifdef CZ_ZCLAW
+            case CZ_KEY_L: return -39;
+#endif
 #ifdef CZ_CZGITFS
             case CZ_KEY_K: return -38;
 #endif

@@ -1,9 +1,10 @@
 export const keys=["calm","curious","think","puzzled","happy","laugh","smug","wink","focus","shock","worry","deadpan"];
 export const tool={
     name:"set_expression",
-    description:"Set Sora's expression (B1). calm resets, curious listens, think considers, puzzled is confused, happy smiles, laugh closes both eyes, smug grins, wink closes one eye, focus concentrates, shock is surprised, worry is concerned, deadpan is unimpressed. Defaults to 5 seconds.",
+    description:"ソラの表情を一時変更。会話の節目に一度だけ使う。質問を聞く curious、検討中 think、実装中 focus、情報不足 puzzled、失敗や心配 worry、予想外の驚き shock、確認済みの成功 happy、軽い励まし wink、笑い laugh、得意顔 smug、冗談への無表情 deadpan、通常に戻す calm。完了報告の代わりにはならない。失敗を笑わない。",
     inputSchema:{type:"object",additionalProperties:false,required:["key"],properties:{
-        key:{type:"string",enum:keys},seconds:{type:"number",minimum:.25,maximum:60}
+        key:{type:"string",enum:keys,description:"表情キーを1つ指定。calm は即時解除。"},
+        seconds:{type:"number",minimum:.25,maximum:60,default:5,description:"表示秒数。通常は省略。次の表情で上書き。"}
     }}
 };
 export function validate(args){

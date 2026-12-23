@@ -1,4 +1,5 @@
-/* Launcher: home screen with a big clock, date, WiFi/IP + battery line and a
+/* CZ_ZCLAW uses a two-pane list with a status panel and Tab for Sora.
+ * Classic home screen with a big clock, date, WiFi/IP + battery line and a
  * carousel of app tiles (owner: apps).
  *
  * Keys: Left/Right (also Up/Down, Tab) move, Enter/Space launches, a letter
@@ -59,9 +60,23 @@ static struct {
 
 static const cz_theme_t *T(void) { return cz_theme(); }
 
+#ifdef CZ_ZCLAW
+static bool split;
+static int home_rank(const cz_app_t *a)
+{
+    static const char *const first[]={"files","terminal","zcode","czgit","music","settings","about"};
+    for (size_t i=0;i<CZ_ARRAY_SIZE(first);i++)
+        if (!strcmp(a->id,first[i])) return (int)i;
+    return (int)CZ_ARRAY_SIZE(first);
+}
+#endif
+
 /* ----------------------------------------------------------- app list ---- */
 static int app_cmp(const cz_app_t *a, const cz_app_t *b)
 {
+#ifdef CZ_ZCLAW
+    if (split && home_rank(a)!=home_rank(b)) return home_rank(a)-home_rank(b);
+#endif
     if (a->order != b->order)
         return a->order < b->order ? -1 : 1;
     return ak_natcmp(a->title ? a->title : a->id, b->title ? b->title : b->id);
@@ -447,12 +462,187 @@ static void draw_status(void)
                 t->bg);
 }
 
+#ifdef CZ_ZCLAW
+#include <cz/zclaw.h>
+#include <cz/mem.h>
+#include <cz/vfs.h>
+
+#define NAVY CZ_RGB(16,23,43)
+#define ICE CZ_RGB(149,237,255)
+#define SOFT CZ_RGB(199,215,241)
+#define SKY CZ_RGB(18,31,75)
+#define SMALL (&cz_font_6x8)
+static u64 pose_until;
+
+/* home.bin: four 188x130 skies then two frames each of four 88x78 poses.
+ * Cache only the active layers. Missing SD data still leaves a usable Home. */
+enum { CLOUD = 188*130, MINI = 88*78 };
+static u16 sky[CLOUD], poses[2*MINI];
+static int cached_light, cached_pose;
+
+static bool read_layer(u16 *dest, int offset, int count)
+{
+    cz_file_t *f;
+    if (cz_open("/sd/zclaw/home.bin", CZ_O_RDONLY, &f)) return false;
+    bool ok = cz_seek(f, 2*offset, CZ_SEEK_SET) == 2*offset &&
+              cz_read(f, dest, 2*count) == 2*count;
+    cz_close(f);
+    return ok;
+}
+
+static const char *localized(const cz_app_t *a)
+{
+    static const struct { const char *id, *title; } names[] = {
+        {"files","ファイル"}, {"terminal","ターミナル"}, {"music","音楽"},
+        {"settings","設定"}, {"about","システム"}, {"sshclient","SSH接続"}
+    };
+    for (size_t i=0;i<CZ_ARRAY_SIZE(names);i++)
+        if (!strcmp(a->id,names[i].id)) return names[i].title;
+    return app_title(a);
+}
+
+static void draw_list(void)
+{
+    char count[24];
+    cz_gfx_fill_rect(0, 0, 132, 152, NAVY);
+    cz_gfx_text(9, 2, "アプリ", &cz_font_8x16, ICE, NAVY);
+    snprintf(count, sizeof count, "%02d / %02d", napps ? st.sel+1 : 0, napps);
+    cz_gfx_text_right(123, 7, count, SMALL, SOFT, NAVY);
+    int start = CZ_CLAMP(st.sel-3, 0, CZ_MAX(0,napps-7)), y = 21;
+    for (int i=start; i<napps && i<start+7; i++) {
+        const cz_app_t *a = apps[i];
+        if (i != st.sel) {
+            cz_gfx_fill_rect(12,y+7,3,3,CZ_RGB(86,103,139));
+            ak_text_fit(23,y,localized(a),102,&cz_font_8x16,SOFT,NAVY);
+            y += 16;
+            continue;
+        }
+        cz_gfx_round_rect(5,y,122,30,5,ICE,true);
+        u16 col = tile_color(a);
+        cz_gfx_round_rect(9,y+3,24,24,5,col,true);
+        const u8 *mask = builtin_icon(a->id);
+        if (mask || a->icon) {
+            u16 icon[20*20];
+            for (int j=0; j<400; j++) {
+                int k = (j/20*32/20)*32 + (j%20)*32/20;
+                icon[j] = a->icon ? a->icon[k] : cz_color_blend(CZ_WHITE,col,mask[k]);
+            }
+            cz_gfx_blit_key(11,y+5,20,20,icon,0xf81f);
+        } else {
+            char g[2] = {a->glyph ? a->glyph : app_title(a)[0],0};
+            cz_gfx_text(18,y+7,g,&cz_font_8x16,CZ_WHITE,col);
+        }
+        ak_text_fit(38,y+7,localized(a),74,&cz_font_8x16,NAVY,ICE);
+        cz_gfx_text(115,y+7,">",&cz_font_8x16,NAVY,ICE);
+        y += 32;
+    }
+}
+
+static void bubble(const char *s)
+{
+    u16 paper = CZ_RGB(255,250,241);
+    cz_gfx_round_rect(138,75,96,52,7,NAVY,true);
+    cz_gfx_round_rect(140,77,92,48,5,paper,true);
+    for (int i=0; i<7; i++) cz_gfx_fill_rect(231,110+i,8-i,1,paper);
+    const cz_font_t *font = &cz_font_8x16;
+    for (int i=0; i<3 && *s; i++) {
+        char row[64];
+        size_t n = CZ_MIN(cz_gfx_text_fit_len(s,80,font),sizeof row-1);
+        size_t stop = strcspn(s,"\n");
+        n = CZ_MIN(n,stop);
+        if (s[n] && i==2) n= CZ_MIN(n,cz_gfx_text_fit_len(s,65,font));
+        else if (s[n] && s[n]!=' ' && n<stop) {
+            size_t word=n;
+            while (word && s[word-1]!=' ') word--;
+            if (word) n=word;
+        }
+        memcpy(row,s,n);
+        row[n]=0;
+        s+=n;
+        if (*s && i==2) strlcat(row,"...",sizeof row);
+        cz_gfx_text(146,81+14*i,row,font,NAVY,paper);
+        while (*s==' ' || *s=='\n') s++;
+    }
+}
+
+static void draw_panel(void)
+{
+    const cz_sora_state_t *s = cz_sora_state();
+    bool on=cz_sora_enabled(), show=cz_setting_get_int("sora.preview",1);
+    int h=21;
+    if (ak_time_valid()) {
+        ak_tm_t tm;
+        ak_time_split(ak_local_time(),&tm);
+        h=tm.hour;
+    }
+    int light=h<5||h>=18?3:h<10?0:h<16?1:2;
+    int pose=!on?3:s->busy?1:s->unread?2:0;
+    if (light!=cached_light)
+        cached_light=read_layer(sky,light*CLOUD,CLOUD)?light:-1;
+    if (pose!=cached_pose) {
+        cached_pose=read_layer(poses,4*CLOUD+pose*2*MINI,2*MINI)?pose:-1;
+        if (cached_pose>=0 && cz_setting_get_int("sora.motion",1)) pose_until=cz_time_ms()+1300;
+    }
+    cz_gfx_fill_rect(132,0,188,152,SKY);
+    if (cached_light>=0) cz_gfx_blit(132,22,188,130,sky);
+    if (cached_pose>=0) {
+        u64 now=cz_time_ms();
+        int frame=now<pose_until ? (int)((pose_until-now)/325)%2 : 0;
+        cz_gfx_blit_key(231,73,88,78,poses+frame*MINI,0xf81f);
+    }
+    char buf[64];
+    if (ak_time_valid()) {
+        ak_tm_t tm;
+        ak_time_split(ak_local_time(),&tm);
+        snprintf(buf,sizeof buf,"%02d/%02d  %.3s",tm.mon,tm.mday,st.date1);
+    } else strcpy(buf,"Clock not set");
+    ak_text_fit(139,7,buf,103,SMALL,CZ_WHITE,SKY);
+    ak_draw_bars(248,5,CZ_MAX(0,st.bars),ICE,NAVY);
+    ak_draw_battery(268,5,st.bat_pct,st.bat_chg,CZ_WHITE,NAVY);
+    if (st.bat_pct>=0) {
+        snprintf(buf,sizeof buf,"%d%%",st.bat_pct);
+        cz_gfx_text_right(316,7,buf,SMALL,CZ_WHITE,SKY);
+    }
+    cz_gfx_round_rect(138,27,176,38,5,SKY,true);
+    snprintf(buf,sizeof buf,"%s%s%s%s",st.clock,*st.secs?":":"",st.secs,st.ampm);
+    cz_gfx_text(145,30,buf,&cz_font_8x16,CZ_WHITE,SKY);
+    if (st.net_on) ak_text_fit(145,50,st.net,80,SMALL,ICE,SKY);
+    else cz_gfx_text(145,46,"未接続",&cz_font_8x16,SOFT,SKY);
+    cz_heap_stats_t heap;
+    cz_heap_stats(&heap);
+    int val[]={cz_cpu_load()/10,heap.total?(int)((100ull*heap.used+heap.total-1)/heap.total):0};
+    for (int i=0; i<2; i++) {
+        int y=32+i*15;
+        cz_gfx_text(229,y,i?"MEM":"CPU",SMALL,SOFT,SKY);
+        for(int j=0;j<8;j++)
+            cz_gfx_fill_rect(252+4*j,y+1,3,6,j*100<val[i]*8?ICE:CZ_RGB(65,82,117));
+        snprintf(buf,sizeof buf,"%d%%",val[i]);
+        cz_gfx_text_right(311,y,buf,SMALL,CZ_WHITE,SKY);
+    }
+    bubble(!on?"お休み中":s->busy?"考え中…":!show?(s->unread?"返事が届いたよ":"Tabで会話"):
+           *s->reply?s->reply:"何を作ろう？");
+    cz_gfx_fill_rect(0,152,320,18,NAVY);
+    cz_gfx_text(8,153,"Enter で開く",&cz_font_8x16,SOFT,NAVY);
+    cz_gfx_text(139,153,"Tab ソラと会話",&cz_font_8x16,ICE,NAVY);
+    cz_gfx_text_right(311,153,!on?"停止":s->busy?"実行中":s->unread?"新着":"待機中",
+                      &cz_font_8x16,s->unread||s->busy?CZ_RGB(255,202,78):ICE,NAVY);
+}
+#endif
+
 static void draw_all(void)
 {
     cz_ui_set_title("Home");
     cz_gfx_fill_rect(0, CZ_UI_APP_Y, CZ_LCD_WIDTH, CZ_UI_APP_H, T()->bg);
     update_clock();
     update_status();
+#ifdef CZ_ZCLAW
+    if (split) {
+        draw_list();
+        draw_panel();
+        cz_gfx_present();
+        return;
+    }
+#endif
     draw_clock();
     draw_status();
     draw_carousel();
@@ -466,6 +656,10 @@ static void move(int dir)
         return;
     st.sel = ((st.sel + dir) % napps + napps) % napps;
     last_sel = apps[st.sel];
+#ifdef CZ_ZCLAW
+    if (split) draw_list();
+    else
+#endif
     draw_carousel();
     cz_gfx_present();
 }
@@ -524,12 +718,21 @@ static int next_timeout(void)
     } else if (to > 1000) {
         to = 1000;                     /* clock may get set any moment (NTP/RTC) */
     }
+#ifdef CZ_ZCLAW
+    if (split && now<pose_until) to=CZ_MIN(to, (int)((pose_until-now)%325)+1);
+#endif
     return to < 20 ? 20 : to;
 }
 
 static void launcher_main(void *arg)
 {
     (void)arg;
+#ifdef CZ_ZCLAW
+    split=cz_setting_get_int("home.split",1)!=0;
+    cached_light=cached_pose=-1;
+    pose_until=0;
+    if (split) cz_ui_set_fullscreen(true);
+#endif
     collect_apps();
     memset(st.clock, 0, sizeof st.clock);
     st.bat_pct = -2;
@@ -551,6 +754,20 @@ static void launcher_main(void *arg)
         }
         bool dirty = false;
         int clk = update_clock();
+#ifdef CZ_ZCLAW
+        if (split) {
+            bool tick=cz_time_ms()>=st.next_status_ms;
+            if (tick) {
+                st.next_status_ms=cz_time_ms()+STATUS_POLL_MS;
+                update_status();
+            }
+            if ((tick || clk || pose_until) && cz_display_is_on()) {
+                if (cz_time_ms()>=pose_until) pose_until=0;
+                draw_panel();
+                cz_gfx_present();
+            }
+        } else {
+#endif
         if (clk == CLK_ALL)
             draw_clock();
         else if (clk == CLK_SECS)
@@ -565,9 +782,22 @@ static void launcher_main(void *arg)
         }
         if (dirty)
             cz_gfx_present();
+#ifdef CZ_ZCLAW
+        }
+#endif
         if (!ak_key_down(&ev))
             continue;
         const cz_key_event_t *k = &ev.key;
+#ifdef CZ_ZCLAW
+        if (k->code==CZ_KEY_TAB) {
+            if (k->action==CZ_KEY_PRESSED) cz_app_launch("zclaw",NULL);
+            continue;
+        }
+        if ((k->mods & CZ_MOD_CTRL) && k->action==CZ_KEY_PRESSED) {
+            if (k->code==CZ_KEY_O) { cz_sora_open_file(); continue; }
+            if (k->code==CZ_KEY_K) { cz_sora_review(); continue; }
+        }
+#endif
         switch (k->code) {
         case CZ_KEY_LEFT:
         case CZ_KEY_UP:

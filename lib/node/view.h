@@ -7,6 +7,10 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
 node_view_t *node_view_owner(JSContext *ctx);
 int node_view_action(node_view_t *view);
 #define NODE_FRAME 65536
+#define NODE_COMMIT 131072
+#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
+JSValue node_view_commit(JSContext *ctx, node_view_t *view);
+#endif
 JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv);
 void node_frame_done(node_view_t *view, JSRuntime *rt, size_t backing);
 int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char *source, size_t len);
