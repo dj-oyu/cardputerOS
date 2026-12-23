@@ -45,6 +45,17 @@ function checkDispatch() {
   if (read(xs) !== 14) throw Error("hole")
   xs.length = 1
   if (read(xs) !== 111) throw Error("length")
+  let reads = 0
+  const getter = [1, 2, 3]
+  Object.defineProperty(getter, "1", { get() { reads++; return 7 } })
+  if (read(getter) !== 11 || reads !== 1) throw Error("getter")
+  let steps = 0, closes = 0
+  const custom: any = [7, 8, 9]
+  custom[(globalThis as any).Symbol.iterator] = () => ({
+    next() { return { value: ++steps, done: false } },
+    return() { closes++; return { done: true } }
+  })
+  if (read(custom) !== 6 || steps !== 3 || closes !== 1) throw Error("iterator")
 }
 
 app.get("/init", () => {
