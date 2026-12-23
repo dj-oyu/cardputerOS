@@ -2,6 +2,36 @@ import {c} from "./draw.js";
 import {createRig,createCylinder,createEye,sprite,faceFrame,scale,offset} from "./motion.js";
 const {sin,cos,atan2,min,max}=Math;
 
+// Start on the first displayed frame. Keep the previous gesture's offset
+// through interruptions, then ease it out over the new motion's first beat.
+// The rig samples two key times and finally the actual display time.
+export function createGesture(animate){
+    const last={yaw:0,pitch:0,roll:0},from={yaw:0,pitch:0,roll:0};
+    let start=0,pending=false;
+    function reset(){
+        last.yaw=last.pitch=last.roll=from.yaw=from.pitch=from.roll=0;
+        pending=false;
+    }
+    function trigger(){pending=true}
+    function begin(t){
+        if(!pending)return;
+        pending=false;
+        start=t;
+        from.yaw=last.yaw;from.pitch=last.pitch;from.roll=last.roll;
+    }
+    function apply(p,t){
+        const age=max(0,t-start),u=min(1,age/.24);
+        const fade=1-u*u*(3-2*u);
+        const yaw=p.yaw,pitch=p.pitch,roll=p.roll;
+        animate(p,age);
+        p.yaw+=fade*from.yaw;
+        p.pitch+=fade*from.pitch;
+        p.roll+=fade*from.roll;
+        last.yaw=p.yaw-yaw;last.pitch=p.pitch-pitch;last.roll=p.roll-roll;
+    }
+    return {trigger,begin,apply,reset};
+}
+
 // The head hinge is bone zero. Expand pairs once, in painter's order.
 // Head children use 3D rest positions. Face children share the skin surface
 // and keep their local X until mesh projection (or point projection for VG).

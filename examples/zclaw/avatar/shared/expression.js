@@ -1,7 +1,7 @@
 export const keys=["calm","curious","think","puzzled","happy","laugh","smug","wink","focus","shock","worry","deadpan"];
 export const tool={
     name:"set_expression",
-    description:"Show one B1 face. calm resets, curious listens, think considers, puzzled is confused, happy smiles, laugh closes both eyes, smug grins, wink closes one eye, focus concentrates, shock is surprised, worry is concerned, deadpan is unimpressed. Defaults to 5 seconds.",
+    description:"Set Sora's expression (B1). calm resets, curious listens, think considers, puzzled is confused, happy smiles, laugh closes both eyes, smug grins, wink closes one eye, focus concentrates, shock is surprised, worry is concerned, deadpan is unimpressed. Defaults to 5 seconds.",
     inputSchema:{type:"object",additionalProperties:false,required:["key"],properties:{
         key:{type:"string",enum:keys},seconds:{type:"number",minimum:.25,maximum:60}
     }}
@@ -24,7 +24,7 @@ export function createExpressionControl(){
     }
     function call(scene,args,now){
         validate(args);
-        if(!scene.setExpression)throw Error("Select B1 first");
+        if(!scene.setExpression)throw Error("Select Sora (B1) first");
         current=args.key;
         until=current==="calm"?0:now+1000*(args.seconds??5);
         scene.setExpression(current);

@@ -1,7 +1,8 @@
 // Run the guest's procedural sky against a two-pixel grid and a fixed seed.
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {mixRGB} from "./shared/draw.js";
+import {mixRGB,target} from "./shared/draw.js";
+import {configureSky,fallbackClock,skyStatus} from "./shared/city.js";
 const src=["clouds","city"].map(name=>readFileSync(new URL("./shared/"+name+".js",import.meta.url),"utf8")).join("\n");
 function section(start,end){
     const a=src.indexOf(start), b=src.indexOf(end,a);
@@ -126,3 +127,24 @@ assert.deepEqual(px,frozen);
 `)(assert,pixels,sheet,mixRGB);
 assert.ok(colors.size>=15);
 console.log("Sky mask, cloud forms, reseed, shadows and reflections OK");
+
+// Calendar rollover on the device is independent of the preview lighting.
+const labels=[];
+target({fillRect(){},fillCircle(){},drawLabel(s){labels.push(s)}});
+const originalNow=Date.now;
+try{
+    for(const [local,period,date,time] of [
+        ["2026-12-31T23:59:59","auto","12/31","23:59"],
+        ["2027-01-01T00:00:00","auto","01/01","00:00"],
+        ["2027-01-01T00:01:00","day","01/01","00:01"],
+        ["2027-01-01T06:05:00","auto","01/01","06:05"]
+    ]){
+        Date.now=()=>new Date(local).getTime();
+        configureSky({daylight:period});
+        labels.length=0;
+        fallbackClock();
+        assert.deepEqual(labels,[date,time]);
+        assert.equal(skyStatus().light,period==="day"?"day":time==="06:05"?"morning":"night");
+    }
+}finally{Date.now=originalNow}
+console.log("Local clock, midnight rollover and preview lighting OK");

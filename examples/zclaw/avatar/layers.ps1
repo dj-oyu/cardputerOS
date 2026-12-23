@@ -20,6 +20,22 @@ function Write-Layer($name,$x,$y,$w,$h,$width,$height) {
         [IO.File]::WriteAllBytes((Join-Path $dir "$name.spr"),$data)
     } finally { $graphics.Dispose(); $sprite.Dispose() }
 }
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/Sora-parts.png))
+try {
+    Write-Layer miniFace 30 51 331 277 56 47
+    Write-Layer miniLaugh 381 51 332 277 56 47
+    Write-Layer miniSleep 735 51 333 277 56 47
+    Write-Layer miniFocus 1084 51 336 277 56 47
+    Write-Layer miniWink 1090 738 344 277 56 47
+    Write-Layer miniCoat 66 433 260 220 34 29
+    Write-Layer miniSleeve 480 419 122 179 17 25
+    Write-Layer miniHand 496 578 101 95 14 13
+    Write-Layer miniLeg 819 411 144 260 20 36
+    Write-Layer miniBent 1120 438 259 184 36 26
+    Write-Layer miniSit 23 820 335 174 46 24
+    Write-Layer miniLaptop 380 790 313 197 48 30
+    Write-Layer miniDock 734 843 336 114 78 26
+} finally { $atlas.Dispose() }
 $atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/pilot.png))
 try {
     Write-Layer back 20 28 420 368 176 154

@@ -17,7 +17,7 @@ import czrun
 here = Path(__file__).resolve().parent
 out = Path("build/avatars")
 out.mkdir(exist_ok=True, parents=True)
-codes = ["A2","A3","B1","B3","C1","C4","D3"]
+codes = ["A2","A3","B1","B3","C1","C4","D3","Chibi"]
 
 
 def card(b,sd,key=None,stage=False,config=None):
@@ -125,6 +125,25 @@ def portraits(emu,token,pilot=False):
     assert "KERNEL PANIC" not in emu.log
 
 
+def chibi(emu,token):
+    assert send(token,{"scene":codes.index("Chibi")})["scene"]=="Chibi"
+    time.sleep(.4)
+    frames=[]
+    start=time.monotonic()
+    for i in range(160):
+        time.sleep(max(0,start+i/20-time.monotonic()))
+        frames.append(pixels(emu))
+    (out/"chibi.rgb").write_bytes(b"".join(frames))
+    for i in range(6):
+        x,y=10+i%3*101,10+i//3*77
+        def tile(frame):
+            return b"".join(frame[2*(320*j+x):2*(320*j+x+98)] for j in range(y,y+73))
+        distinct=len({tile(frame) for frame in frames})
+        print("Chibi",i+1,distinct,"distinct frames")
+        assert distinct>10
+    assert "KERNEL PANIC" not in emu.log
+
+
 def sky(emu,token):
     assert send(token,{"scene":2})["scene"]=="B1"
     for hour,expected in [(4,"night"),(5,"morning"),(10,"day"),(16,"evening"),(18,"night")]:
@@ -162,9 +181,12 @@ def main():
     parser.add_argument("--portraits",action="store_true")
     parser.add_argument("--pilot",action="store_true")
     parser.add_argument("--sky",action="store_true")
+    parser.add_argument("--chibi",action="store_true")
     parser.add_argument("--offline",action="store_true")
     parser.add_argument("--config",type=Path,help="ZClaw webhook config for the interactive panel")
     args=parser.parse_args()
+    if args.chibi and (args.config or args.record or args.offline or args.sky or args.portraits or args.pilot):
+        parser.error("--chibi requires its own bridge session")
     if args.config and (args.record or args.offline or args.sky or args.portraits or args.pilot):
         parser.error("--config is only for interactive use")
     args.portraits |= args.pilot
@@ -191,7 +213,9 @@ def main():
                 raise RuntimeError("boot")
             emu.screenshot(out/"boot.png")
             assert "UI mounted" in emu.log
-            if args.sky:
+            if args.chibi:
+                chibi(emu,token)
+            elif args.sky:
                 sky(emu,token)
             elif args.portraits:
                 portraits(emu,token,args.pilot)
@@ -199,8 +223,7 @@ def main():
                 record(emu,token)
             else:
                 from panel import serve
-                clock=time.localtime()
-                send(token,{"scene":2,"localMs":((clock.tm_hour*60+clock.tm_min)*60+clock.tm_sec)*1000})
+                send(token,{"scene":2})
                 serve(emu,token,send,pixels)
         finally:
             emu.finish()

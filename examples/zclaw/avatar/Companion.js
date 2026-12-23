@@ -7,13 +7,14 @@ import B3 from "./characters/B3.js";
 import C1 from "./characters/C1.js";
 import C4 from "./characters/C4.js";
 import D3 from "./characters/D3.js";
+import Chibi from "./characters/Chibi.js";
 import {initStage,target,cache,bg} from "./shared/draw.js";
 import {art,bindRig,portrait} from "./shared/motion.js";
 import {configureSky,skyStatus} from "./shared/city.js";
 import {createExpressionControl} from "./shared/expression.js";
 const expressions=createExpressionControl();
 
-const scenes=[A2,A3,B1,B3,C1,C4,D3];
+const scenes=[A2,A3,B1,B3,C1,C4,D3,Chibi];
 const {sin,cos,round:R,abs,max,min}=Math;
 const h=UI.createElement, stage=existsSync("/sd/portrait.mode");
 let index=0, previous=-1, origin=0;
@@ -97,7 +98,7 @@ if(existsSync("/sd/avatar.key")){
                     talking=0;
                 }
                 const reply=typeof p.text==="string"?await chat(p.text):"";
-                res.end(JSON.stringify({reply,scene:scenes[index].id,expression:expressions.update(scenes[index],performance.now()),...skyStatus(),online:existsSync(config)}));
+                res.end(JSON.stringify({reply,scene:scenes[index].id,name:scenes[index].name,expression:expressions.update(scenes[index],performance.now()),...skyStatus(),online:existsSync(config)}));
             }catch{res.statusCode=400;res.end()}
         });
     }).listen(8117,"0.0.0.0");

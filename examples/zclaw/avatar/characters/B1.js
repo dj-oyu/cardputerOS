@@ -1,11 +1,11 @@
-import {c,rect,dot,line,pill,oval,text,white,orange,poly,smile,badge} from "../shared/draw.js";
+import {c,rect,dot,line,pill,oval,text,white,orange,poly,smile} from "../shared/draw.js";
 import {faceOval,faceTrim,faceStroke,faceSprite,faceX,faceY,scale,offset} from "../shared/motion.js";
-import {createPortrait} from "../shared/portrait.js";
-import {skyline,resetSky} from "../shared/city.js";
+import {createPortrait,createGesture} from "../shared/portrait.js";
+import {skyline,resetSky,fallbackClock} from "../shared/city.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 
 function city(){
-    c.clear(0x0a1045);badge("B1",0x60eeff);
+    c.clear(0x0a1045);
     for(let i=0;i<24;i++)rect(11*i,85-6*cos(i),12,28,0x5748bd);
     for(let i=0;i<21;i++){
         const y=86+i*13%14;
@@ -16,6 +16,7 @@ function city(){
     text(23,33,"READY TO",0xf4fdff,2);text(23,51,"CODE?",0xf4fdff,2);
 }
 function pilot(t,m){
+    fallbackClock();
     const x=225+3*sin(t*1.7), y=53+2*cos(t*3),b=0x09133b, blue=0x418bfb,light=0x84dfff;
     // Jacket and earpiece, separate from the head and hair.
     oval(227,121,76,34,b);oval(227,121,69,31,0x4f6bd1);
@@ -264,6 +265,52 @@ function blink(t){
         +beat(u,8.84,.07,.035,.12)+beat(u,9.17,.075,.035,.14)
         +beat(u,14.32,.08,.055,.16);
 }
+// One accent per expression call. Keep breathing underneath, and let the
+// normal glances return after the accent even if the face stays selected.
+const gesture=createGesture((p,t)=>{
+    if(t>=1.6)return;
+    switch(p.expression){
+    case "calm":case "puzzled":case "focus":case "deadpan":return;
+    }
+    const weight=beat(t,0,.24,.66,.70);
+    p.yaw*=1-.86*weight;
+    p.pitch*=1-.8*weight;
+    p.roll*=1-.86*weight;
+    switch(p.expression){
+    case "wink":{
+        const tilt=beat(t,0,.28,.29,.56);
+        p.roll+=.21*tilt;
+        p.yaw+=.068*tilt;
+        p.pitch-=.059*beat(t,.055,.22,.08,.44);
+        break;
+    }
+    case "worry":
+        p.yaw-=.205*sin(9.6*t)*beat(t,0,.14,.26,.91);
+        p.pitch-=.065*beat(t,0,.28,.45,.65);
+        p.roll-=.037*sin(9.6*t-.4)*beat(t,0,.19,.26,.91);
+        break;
+    case "curious":
+        p.roll-=.145*beat(t,0,.42,.38,.67);
+        p.pitch+=.046*weight;
+        break;
+    case "think":
+        p.yaw-=.172*beat(t,.09,.38,.48,.64);
+        p.pitch+=.084*weight;
+        break;
+    case "happy":
+        p.pitch-=.117*beat(t,0,.21,.02,.30)-.047*beat(t,.46,.16,.02,.34);
+        break;
+    case "laugh":
+        p.pitch+=.093*beat(t,0,.19,.03,.21)+.071*beat(t,.4,.16,.02,.27);
+        p.roll-=.057*weight;
+        break;
+    case "smug":
+        p.pitch+=.111*beat(t,0,.31,.41,.58);
+        p.yaw+=.121*weight;
+        break;
+    case "shock":p.pitch+=.14*beat(t,0,.15,.13,.51);break;
+    }
+});
 function idle(p,t){
     p.expression=expression;
     p.demo=false;
@@ -281,6 +328,7 @@ function idle(p,t){
     p.yaw=.015*sin(.93*t)-.155*read+.099*glance-.044*lean;
     p.pitch=.016*sin(breath-.52)+.043*read-.034*listen-.085*nod;
     p.roll=.012*sin(.71*t)-.048*read+.092*listen+.022*glance-.064*lean;
+    gesture.apply(p,t);
     p.swing=.009*sin(breath-.8)+.028*(beat(u,2.68,.62,1.28,.96)-read)
         -.023*beat(u,16.26,.31,.03,.55);
 }
@@ -314,12 +362,15 @@ const portrait=createPortrait({
 });
 
 export default {
-    id:"B1",asset:"skin",label:"Ready to code?",background:city,fallback:pilot,
+    id:"B1",name:"Sora",asset:"skin",label:"ソラ  Ready to code?",background:city,fallback:pilot,
     ...portrait,blink,restMouth:0,
-    setExpression(key){expression=key},
+    setExpression(key){expression=key;gesture.trigger()},
+    draw(t,m,b){gesture.begin(t);portrait.draw(t,m,b)},
     drawRange(t,m,b){portrait.draw(t,m,b,range)},
     backdrop:skyline,reset:resetSky,
     prepare(set){
+        expression="calm";
+        gesture.reset();
         set.outward=set.eye.slice(0);
         set.inward=set.eye.slice(0);
         setConvergence(set.outward,.75);

@@ -4,6 +4,7 @@ import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import pilot from "./characters/B1.js";
 import fox from "./characters/A2.js";
+import chibi,{chibis} from "./characters/Chibi.js";
 import {createPortrait} from "./shared/portrait.js";
 import {keys,createExpressionControl} from "./shared/expression.js";
 import {art,bindRig,beginPose} from "./shared/motion.js";
@@ -166,6 +167,40 @@ for(const key of keys){
 }
 console.log("B1 expression keys, blinks, speech and reset passed");
 
+// Measure the head in its own coordinate system, before roll. Compare with
+// the identical idle beat so that breathing cannot pass as a gesture.
+function headAt(t){
+    calls.length=curves.length=0;
+    beginPose(c,t);
+    pilot.draw(t,0,0);
+    const a=Math.atan2(bones[10],bones[9]);
+    const x=bones[7*12+7]-bones[7],y=bones[7*12+8]-bones[8];
+    return [a,x*cos(a)+y*sin(a),y*cos(a)-x*sin(a)];
+}
+pilot.setExpression("calm");
+headAt(0);
+const baseline=Array.from({length:121},(_,i)=>headAt(2+i/60));
+for(const key of keys){
+    pilot.setExpression(key);
+    const delta=baseline.map((b,i)=>headAt(2+i/60).map((v,j)=>v-b[j]));
+    assert.deepEqual(delta[0],[0,0,0]);
+    assert.deepEqual(delta[120],[0,0,0]);
+    if(["calm","puzzled","focus","deadpan"].includes(key))
+        assert.ok(delta.flat().every(v=>v===0),key);
+    else assert.ok(delta.some(([r,x,y])=>Math.abs(r)>.1||Math.hypot(x,y)>2),key);
+    if(key==="wink")assert.ok(delta[20][0]>.18);
+    if(key==="worry")assert.ok(delta[10][1]<-5&&delta[30][1]>5&&delta[50][1]<-1);
+}
+pilot.setExpression("wink");
+headAt(5);
+const tilted=headAt(5.35);
+pilot.setExpression("worry");
+assert.deepEqual(headAt(5.35),tilted);
+const midShake=headAt(5.55);
+pilot.setExpression("calm");
+assert.deepEqual(headAt(5.55),midShake);
+console.log("B1 head gestures, idle return and interruption passed");
+
 // A differently proportioned muzzle, independent ears and VG expressions.
 bindRig(fox,fileURLToPath(new URL("./layers/",import.meta.url)));
 for(const [name,buf] of Object.entries(art))names.set(buf,name);
@@ -191,3 +226,28 @@ assert.throws(()=>createPortrait({contour,layers:[{asset:"lock",temple:{anchor:"
 assert.throws(()=>createPortrait({contour,layers:[{kind:"skin",asset:"skin",z:30},
     ...Array(12).fill({pair:true,asset:"ear"})]}),/24 bones/);
 console.log("A2 360 poses and portrait constraints passed");
+
+bindRig(chibi,fileURLToPath(new URL("./layers/",import.meta.url)));
+for(const [name,buf] of Object.entries(art))names.set(buf,name);
+const armatures=new Set();
+for(let i=0;i<chibis.length;i++){
+    let buffer;
+    for(let j=0;j<480;j++){
+        calls.length=0;
+        const t=j/59;
+        beginPose(c,t);
+        chibis[i](0,0,t);
+        if(!buffer)buffer=bones.buffer;
+        assert.equal(buffer,bones.buffer);
+        assert.equal(calls.length,bones.length/12);
+        for(const [name,...args] of calls)assert.ok(name&&args.every(Number.isFinite));
+        if(i===0){
+            assert.equal(bones[5*12],4);
+            assert.ok(Math.abs(Math.hypot(bones[67]-bones[55],bones[68]-bones[56])-11)<.001);
+        }
+        if(i===2||i===4)assert.equal(calls.find(row=>row[0]==="miniDock")[5],0);
+    }
+    armatures.add(buffer);
+}
+assert.equal(armatures.size,6);
+console.log("Six chibi rigs, 480 poses each, stable buffers and anchors passed");
