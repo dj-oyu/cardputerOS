@@ -255,6 +255,61 @@ static int copy_test(const char *path)
     key(t, CZ_KEY_ENTER, '\r', 0);
     CHECK(cz_clipboard_len() > 800);
 
+    /* Shift + arrows select from the cursor, like a text editor */
+    const u8 sf = CZ_MOD_SHIFT | CZ_MOD_FN;
+    cz_term_feed(t, "\x1b[2J\x1b[Hone two\r\nabc def", 23);
+    cz_term_render(t);
+    CHECK(key(t, CZ_KEY_RIGHT, 0, sf) == 0 && !cz_term_copy_mode(t));       /* nothing there */
+    CHECK(key(t, CZ_KEY_LEFT, 0, sf) == 0 && cz_term_copy_mode(t));
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_Z, 'z', 0);                                /* goes on without Shift and Fn */
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("def") && !cz_term_copy_mode(t));
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_RIGHT, 0, sf);                             /* back by one */
+    key(t, CZ_KEY_C, 3, CZ_MOD_CTRL);
+    CHECK(clip_is("f") && !cz_term_copy_mode(t));
+    key(t, CZ_KEY_HOME, 0, sf);
+    key(t, CZ_KEY_Y, 'y', CZ_MOD_FN);
+    CHECK(clip_is("abc def") && !cz_term_copy_mode(t));
+    key(t, CZ_KEY_LEFT, 0, sf | CZ_MOD_CTRL);                /* a word */
+    key(t, CZ_KEY_UP, 0, sf);
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("two\nabc def"));
+    key(t, CZ_KEY_HOME, 0, sf);
+    key(t, CZ_KEY_LEFT, 0, sf);                              /* over the line end */
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("o\nabc def"));
+    key(t, CZ_KEY_LEFT, 0, sf);                              /* down to nothing: stays, says so */
+    key(t, CZ_KEY_RIGHT, 0, sf);
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(cz_term_copy_mode(t) && !strncmp(toast, "Nothing selected", 16));
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_W, 'w', 0);                                /* the word under it */
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("def"));
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_ESC, 0x1b, 0);                             /* one Esc leaves */
+    CHECK(!cz_term_copy_mode(t) && tty_get(t, buf, sizeof(buf)) == 0);
+    cz_term_feed(t, "\r\n\xe6\x97\xa5\xe6\x9c\xac", 8);
+    cz_term_render(t);
+    key(t, CZ_KEY_LEFT, 0, sf);                              /* a wide character is one step */
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("\xe6\x9c\xac"));
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_LEFT, 0, sf);
+    key(t, CZ_KEY_ENTER, '\r', 0);
+    CHECK(clip_is("\n\xe6\x97\xa5\xe6\x9c\xac"));
+    CHECK(key(t, CZ_KEY_UP, 0, sf) == 0 && !cz_term_copy_mode(t));          /* scrolls, as before */
+    cz_term_scroll_view(t, CZ_TERM_SCROLL_LIVE);
+    cz_term_feed(t, "\x1b[?1049h", 8);
+    CHECK(key(t, CZ_KEY_LEFT, 0, sf) > 0 && !cz_term_copy_mode(t));         /* a full-screen program gets it */
+    cz_term_feed(t, "\x1b[?1049l", 8);
+    cz_term_render(t);
+
     /* mouse: drag, double and triple click, both directions, past the grid */
     cz_term_feed(t, "\x1b[2J\x1b[Hfirst line here\r\nsecond /tmp/x.c end\r\n", 43);
     cz_term_render(t);

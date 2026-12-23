@@ -141,6 +141,55 @@ def audio_keyclick(ctx):
     return f"on: {results[1]} frames for 4 keys, off: {results[0]}"
 
 
+@test("keyclick_music", "audio")
+def audio_keyclick_music(ctx):
+    """audio.keyclick=1 while music plays (a 440 Hz tone): four key presses are four clicks at 2.4 kHz mixed
+    into it, and the tone goes on."""
+    ctx.require_symbols("cz_audio_beep", "cz_decoder_open", what="audio")
+    play = ctx.require_cmd("play")
+    rate = 48000
+    src, wav = ctx.artifact("click-tone.wav"), ctx.artifact("audio-keyclick-music.wav")
+    with wave.open(src, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(array.array("h", [int(4000 * math.sin(2 * math.pi * 440 * n / rate))
+                                        for n in range(rate * 8)]).tobytes())
+    if os.path.exists(wav):
+        os.unlink(wav)
+    sd = ctx.sd_image("keyclick-music", settings=["audio.keyclick=1"], no_music=True)
+    r = subprocess.run(["mcopy", "-i", sd + "@@1M", src, "::/tone.wav"], capture_output=True, text=True)
+    check(r.returncode == 0, "mcopy failed: " + r.stderr)
+    g = shell_session(ctx, "audio-keyclick-music", sd=sd, audio=wav)
+    try:
+        g.cmd("app settings", expect=r"ui: app settings started")
+        g.cmd(f"{play} /sd/tone.wav", timeout=5, quiet_s=0.5)
+        time.sleep(1.0)
+        for k in ("DOWN", "DOWN", "UP", "UP"):
+            g.key(k)
+            time.sleep(0.4)
+        time.sleep(0.5)
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    with wave.open(wav, "rb") as w:
+        ch, fs = w.getnchannels(), w.getframerate()
+        pcm = array.array("h", w.readframes(w.getnframes()))[::ch]
+
+    def level(at, n, hz):
+        c = sum(pcm[at + i] * math.cos(2 * math.pi * hz * i / fs) for i in range(n))
+        s = sum(pcm[at + i] * math.sin(2 * math.pi * hz * i / fs) for i in range(n))
+        return 2 * math.hypot(c, s) / n
+
+    n = fs // 200                                # 5 ms: 12 periods of 2.4 kHz
+    loud = [level(at, n, 2400) > 300 for at in range(0, len(pcm) - n, n)]
+    clicks = sum(b and not a for a, b in zip([False] + loud, loud))
+    check(clicks == 4, f"{clicks} clicks for 4 keys")
+    gaps = [at for at in range(fs // 2, len(pcm) - fs // 2, fs // 10) if level(at, fs // 20, 440) < 1500]
+    check(not gaps, f"the music stops at {[round(a / fs, 2) for a in gaps]} s")
+    return f"4 clicks in {len(pcm) / fs:.1f} s of music"
+
+
 def _pull(g, path):
     """Size and data peak of a WAV in the guest (its header must match the file)."""
     out = g.cmd(f"hexdump -n 48 {path}", timeout=5)

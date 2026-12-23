@@ -343,6 +343,27 @@ static int cmd_test(cz_tty_t *t)
     return ok ? 0 : 1;
 }
 
+/* ir ac BRAND on|off MODE TEMP FAN */
+static int cmd_ac(cz_tty_t *t, int argc, char **argv)
+{
+    char text[64];
+    cz_ir_ac_t ac;
+    cz_ir_signal_t s;
+    if (argc != 7)
+        return 2;
+    snprintf(text, sizeof(text), "%s %s %s %s %s", argv[2], argv[3], argv[4], argv[5], argv[6]);
+    if (cz_ir_ac_parse(text, strlen(text), &ac) < 0)
+        return 2;
+    int r = cz_ir_ac_encode(&ac, false, &s);
+    if (r == 0) {
+        r = cz_ir_send(&s, NULL, NULL);
+        cz_ir_signal_free(&s);
+    }
+    if (r < 0)
+        cz_tty_printf(t, "ir: %s\n", strerror(-r));
+    return r < 0;
+}
+
 static int cmd_ir(cz_tty_t *t, int argc, char **argv)
 {
     const char *sub = argc > 1 ? argv[1] : "info";
@@ -363,6 +384,8 @@ static int cmd_ir(cz_tty_t *t, int argc, char **argv)
         rc = cmd_recv(t, argc, argv);
     else if (!strcmp(sub, "send") && argc > 2)
         rc = cmd_send(t, argc, argv);
+    else if (!strcmp(sub, "ac"))
+        rc = cmd_ac(t, argc, argv);
     else if (!strcmp(sub, "test"))
         rc = cmd_test(t);
     if (rc == 2) {
@@ -373,8 +396,11 @@ static int cmd_ir(cz_tty_t *t, int argc, char **argv)
         for (int i = CZ_IR_NEC; i < CZ_IR_PROTO_COUNT; i++)
             cz_tty_printf(t, " %s", cz_ir_proto_name(i));
         cz_tty_printf(t, "\n       ir send FILE.ir [BUTTON [N]]    send a button of a file, or list them\n"
+                         "       ir ac BRAND on|off MODE TEMP FAN   air conditioner: daikin mitsubishi panasonic\n"
+                         "                                       hitachi fujitsu toshiba sharp mhi;\n"
+                         "                                       auto|cool|heat|dry|fan  auto|low|mid|high\n"
                          "       ir test                         send and receive the reflection\n");
     }
     return rc;
 }
-CZ_SHELL_CMD(ir, "ir [info|recv|send|test] - infrared remote control", cmd_ir);
+CZ_SHELL_CMD(ir, "ir [info|recv|send|ac|test] - infrared remote control", cmd_ir);

@@ -317,6 +317,118 @@ static void test_plan(void)
     CHECK(ir_plan(d, 10, 0, 16000, s, 10) == -CZ_EINVAL);
 }
 
+/* The state bytes as hex, "" for an error. */
+static const char *ac_hex(const char *text, bool was_on)
+{
+    static char h[2 * IR_AC_MAX_STATE + 1];
+    u8 b[IR_AC_MAX_STATE];
+    cz_ir_ac_t a;
+    h[0] = 0;
+    if (cz_ir_ac_parse(text, strlen(text), &a) < 0)
+        return h;
+    int n = ir_ac_state(&a, was_on, b);
+    for (int i = 0; i < n; i++)
+        snprintf(h + 2 * i, 3, "%02X", b[i]);
+    return h;
+}
+
+static void test_ac(void)
+{
+    /* from captures of real remotes, but for vane, quiet and timer bits that we leave alone */
+    CHECK(!strcmp(ac_hex("mitsubishi off cool 24 auto", true), "23CB26010000180836C0000000000000002B"));
+    CHECK(!strncmp(ac_hex("mitsubishi on heat 20 auto", false), "23CB260100200804", 16));
+    CHECK(!strcmp(ac_hex("fujitsu on cool 24 auto", true), "1463001010FE0930800100000000202F"));
+    CHECK(!strcmp(ac_hex("fujitsu on heat 24 auto", false), "1463001010FE0930810400000000202B"));
+    CHECK(!strcmp(ac_hex("fujitsu on auto 24 auto", false), "1463001010FE0930810000000000202F"));
+    CHECK(!strcmp(ac_hex("fujitsu off cool 24 auto", true), "146300101002FD"));
+    CHECK(!strcmp(ac_hex("toshiba on auto 17 auto", false), "F20D03FC0100000001"));
+    CHECK(!strcmp(ac_hex("toshiba off cool 20 auto", true), "F20D03FC0130070036"));
+    CHECK(!strcmp(ac_hex("sharp on auto 25 auto", false), "AA5ACF1000112000088000E001"));
+    CHECK(!strcmp(ac_hex("sharp off auto 25 auto", true), "AA5ACF1000212000088000E031"));
+    CHECK(!strncmp(ac_hex("sharp on cool 27 auto", true), "AA5ACF10CC3122000880", 20));
+    CHECK(!strcmp(ac_hex("mhi on heat 24 high", false), "AD513CE51A0CF307F803FC00FF00FF00FF807F"));
+    CHECK(!strcmp(ac_hex("mhi off heat 24 auto", true), "AD513CE51A04FB07F800FF00FF00FF00FF807F"));
+    CHECK(!strcmp(ac_hex("hitachi on cool 23 auto", false),
+                  "01100040BFFF00CC33926D13EC5CA300FF00FF00FF00FF00FF53ACF10E00FF00FF807F03FC01FE887700FF00FFFF00"
+                  "FF00FF00FF00"));
+    const char *h = ac_hex("daikin on cool 29 auto", false);
+    CHECK(strlen(h) == 70 && !strncmp(h, "11DA2700C50000D711DA270042000054", 32) &&
+          !strcmp(h + 32, "11DA270000393A00A0000006600000C000004B"));
+    h = ac_hex("panasonic off cool 25 auto", true);
+    CHECK(strlen(h) == 54 && !strncmp(h, "0220E004000000060220E00400303280AF00", 36));
+
+    /* the checksum rules on captures with settings that we do not send */
+    static const u8 pana[] = { 0x02, 0x20, 0xE0, 0x04, 0, 0, 0, 0x06, 0x02, 0x20, 0xE0, 0x04, 0, 0x39, 0x34, 0x80, 0xAF,
+                               0x0D, 0, 0x0E, 0xE0, 0, 0, 0x81, 0, 0, 0x1E };
+    u8 b[IR_AC_MAX_STATE];
+    cz_ir_ac_t a = { .brand = 3, .on = true, .mode = CZ_IR_AC_COOL, .temp = 26 };
+    CHECK(ir_ac_state(&a, true, b) == 27);
+    b[13] |= 8;                                 /* what differs: this bit and the vane */
+    b[17] = 0x0D;
+    b[26] = (u8)(b[26] + 8 + 0x0D);
+    CHECK(!memcmp(b, pana, 27));
+
+    /* every brand, state and the signal: read the bits back */
+    int brands = 0;
+    for (int br = 1; cz_ir_ac_brand_name(br); br++, brands++)
+        for (int k = 0; k < 2 * CZ_IR_AC_MODES * CZ_IR_AC_FANS * 45; k++) {
+            cz_ir_ac_t x = { .brand = (u8)br, .on = k & 1, .mode = (u8)(k / 2 % CZ_IR_AC_MODES),
+                             .fan = (u8)(k / 10 % CZ_IR_AC_FANS), .temp = (u8)(k / 40) }, y;
+            cz_ir_ac_fix(&x);
+            char text[48];
+            cz_ir_ac_format(&x, text, sizeof(text));
+            CHECK(cz_ir_ac_parse(text, strlen(text), &y) == 0 && y.brand == x.brand && y.on == x.on &&
+                  y.mode == x.mode && y.fan == x.fan && y.temp == x.temp);
+            cz_ir_signal_t s;
+            int n = ir_ac_state(&x, false, b);
+            CHECK(cz_ir_ac_encode(&x, false, &s) == 0 && s.proto == CZ_IR_RAW && (s.n & 1) && s.n <= CZ_IR_MAX_RAW);
+            u8 got[2 * IR_AC_MAX_STATE] = { 0 };
+            int bits = 0;
+            u64 us = s.raw[0];
+            for (int i = 2; i + 1 < s.n; i += 2)
+                us += s.raw[i - 1] + s.raw[i];
+            CHECK(us < 1000000);
+            for (int i = 0; i + 1 < s.n; i += 2) {
+                if (br == 1 && i < 12)
+                    continue;                   /* the zeros ahead */
+                if (s.raw[i] > 1000 || s.raw[i + 1] > 5000)
+                    continue;                   /* header, leader, stop mark */
+                bool one = (s.raw[i + 1] > 800) != (br == 8);
+                if (one)
+                    got[bits / 8] |= (u8)(br == 6 ? 0x80 >> bits % 8 : 1 << bits % 8);
+                bits++;
+            }
+            int sends = br == 2 || br == 6 ? 2 : 1;
+            CHECK(bits == n * 8 * sends && !memcmp(got, b, (size_t)n) && (sends == 1 || !memcmp(got + n, b, (size_t)n)));
+            cz_ir_signal_free(&s);
+        }
+    CHECK(brands == 8);
+
+    static const char *const bad[] = { "", "daikin", "acme on cool 26 auto", "daikin maybe cool 26 auto",
+        "daikin on cold 26 auto", "daikin on cool 9 auto", "daikin on cool 33 auto", "daikin on cool x auto",
+        "daikin on cool 26 fast", "daikin on cool 26 auto x", "hitachi on auto 26 auto", "sharp on fan 26 auto",
+        "daikin on cool 99999999999 auto", "averyveryverylongword on cool 26 auto" };
+    for (int i = 0; i < (int)CZ_ARRAY_SIZE(bad); i++)
+        CHECK(cz_ir_ac_parse(bad[i], strlen(bad[i]), &a) == -CZ_EINVAL);
+    a = (cz_ir_ac_t){ 0 };
+    cz_ir_signal_t s;
+    CHECK(cz_ir_ac_encode(&a, false, &s) == -CZ_EINVAL && !s.raw);
+
+    /* in a file, beside buttons; a broken comment is only a comment */
+    cz_ir_remote_t r = { 0 };
+    char *text;
+    size_t len;
+    CHECK(cz_ir_ac_parse("sharp on heat 21 low", 20, &r.ac) == 0);
+    CHECK(cz_ir_format(&r, &text, &len) == 0 && strstr(text, "# ac: sharp on heat 21 low\n"));
+    cz_ir_remote_t q;
+    CHECK(cz_ir_parse(text, len, &q) == 0 && !memcmp(&q.ac, &r.ac, sizeof(q.ac)) && q.n == 0);
+    free(text);
+    cz_ir_remote_free(&q);
+    static const char other[] = "Filetype: IR signals file\nVersion: 1\n# ac: see the manual\n# ac:\n";
+    CHECK(cz_ir_parse(other, sizeof(other) - 1, &q) == 0 && !q.ac.brand);
+    cz_ir_remote_free(&q);
+}
+
 int main(void)
 {
     srand(1);
@@ -325,6 +437,7 @@ int main(void)
     test_learn();
     test_file();
     test_plan();
+    test_ac();
     printf("ir: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

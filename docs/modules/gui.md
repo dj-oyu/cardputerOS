@@ -312,7 +312,7 @@ asleep (HDMI off): 1.6 timer wakeups/s, the same as the build without HDMI with 
 Before tick timers were stopped in sleep and appkit pages stopped polling, the background windows
 raised that to 2.85/s plus 12.9 I2C interrupts/s.
 
-Limitations: a larger window enlarges the app and does not show more of it, except in Terminal and SSH; window sizes and full screen have not run on the device yet; no window snapping; one
+Limitations: a larger window enlarges the app and does not show more of it, except in Terminal and SSH; the drawing speed of a large Terminal has not been measured on the device; no window snapping; one
 scan-out buffer in QEMU (frames can tear there), and the emulator GUI plugin (`emu/`) does not show
 the HDMI output (czrun `hshot` does).
 

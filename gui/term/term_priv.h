@@ -69,6 +69,7 @@ struct cz_term {
     bool copy_mode;               /* the keyboard moves copy_cur */
     bool sel;                     /* text between sel_a and copy_cur is selected */
     bool drag;                    /* the left button is held */
+    bool sel_caret;               /* begun with Shift + arrow: sel_a and copy_cur are places between characters */
     bool sel_alt;                 /* made on the alternate screen */
     int  sel_unit;                /* CZ_VT_SEL_* */
     cz_vt_pos_t copy_cur, sel_a;

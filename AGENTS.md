@@ -26,8 +26,10 @@ It runs in two places, and `cz_platform()` tells them apart:
   * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
     `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
-  * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44);
-  * infrared: the receiver decodes what the LED sends, in every protocol, and a light with its remote (run 45);
+  * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44), the permission question and Settings > App permissions (tried by the user);
+  * resizing windows and full screen on the HDMI desktop, and pulling the SD card and putting it back (tried by the user, run 51);
+  * infrared: the receiver decodes what the LED sends, in every protocol, a light with its remote (run 45), and learning and
+    sending in the Remote app (tried by the user, run 51);
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
   * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate);
   * the USB drive (mass storage) mode with macOS (mount, copy, eject) and Windows;
@@ -37,16 +39,17 @@ It runs in two places, and `cz_platform()` tells them apart:
   The following have not:
   * the USB drive with Linux, and a cable pulled while it copies;
   * the JIS layout and the lock LEDs of USB keyboards, and monitors other than 1080p;
-  * resizing windows (with more columns in Terminal and SSH) and full screen on the HDMI desktop (emulator only so far);
+  * the drawing speed of Terminal and SSH with many more columns on the HDMI desktop;
   * the limits on the worker cores 1-3 (75 °C, battery at 10 %) and a hang on one of them (speed, current and a fault: run 47);
   * reconnecting Bluetooth headphones after a lost link (emulator only so far);
   * the microphone of wired headsets (the built-in one, that of Redmi Buds and the Recorder app work);
   * Bluetooth keyboards and mice, and LE pairing;
   * the compass while tilted, and the camera outdoors or under other lamps;
-  * pulling the SD card while running, and GPT cards;
+  * pulling the SD card while it is written to, and GPT cards;
   * ALAC, gapless playback between sample rates, several sounds at once, and copy and paste in the Terminal;
-  * the permission question and Settings > App permissions by hand, and HTTP/TLS from an ELF app;
-  * infrared with TVs and air conditioners, the range, and learning in the Remote app;
+  * HTTP/TLS from an ELF app;
+  * infrared with air conditioners (the presets too) and the range;
+  * key clicks while music plays, and selecting with Shift + arrows in the Terminal;
   * standby current.
 
   Each device run is recorded under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).

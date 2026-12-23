@@ -95,6 +95,8 @@ def remote_app(ctx):
         g.shot(ctx.artifact("remote-empty.png"))
         g.key("ENTER")
         time.sleep(0.5)
+        g.key("ENTER")                        # learn from a remote control
+        time.sleep(0.4)
         g.type("TV")
         g.key("ENTER")
         time.sleep(0.6)
@@ -339,3 +341,81 @@ def remote_keypad(ctx):
         check(not g.faulted(), f"fault: {g.faulted()}")
     check(image_stats(pad)[1] > 0.1, "the pad is empty")
     return "16 keys send with one press, rollover, held, a free key learns, K swaps, the file keeps the keys"
+
+
+def _ac_bytes(d, ones_from=800):
+    """The bits of an air conditioner's signal, least significant first; headers and gaps are left out."""
+    bits = [int(d[i + 1] > ones_from) for i in range(0, len(d) - 1, 2) if d[i] < 1000 and d[i + 1] < 5000]
+    return bytes(sum(b << k for k, b in enumerate(bits[i:i + 8])) for i in range(0, len(bits) // 8 * 8, 8))
+
+
+@test("remote_ac", "ir")
+def remote_ac(ctx):
+    """Air conditioner presets: `ir ac`, then the app: New remote > Air conditioner > Mitsubishi Electric
+    (remote-ac-brands.png), power, temperature, mode and fan (remote-ac.png): each change is sent as a
+    whole state, quick keys as one; off sends nothing but off; the state is kept in the file."""
+    ctx.require_symbols("cz_ir_ac_encode", what="IR driver")
+    with ctx.guest("remote-ac", sd=ctx.sd_image("remote-ac")) as g:
+        ir = _ir(g)
+        g.boot(15)
+        g.wait_quiet(1.0, 6)
+        g.cmd("ir ac toshiba off cool 20 auto")
+        check(len(ir.sent) == 1 and len(ir.sent[0][2]) == 2 * (2 * 72 + 4) - 1, f"ir ac: {ir.sent}")
+        check("usage" in g.cmd("ir ac sharp on fan 20 auto"), "a mode that Sharp does not have")
+        del ir.sent[:]
+
+        def state():
+            check(_until(lambda: ir.sent, 3), "nothing sent")
+            time.sleep(0.6)
+            check(len(ir.sent) == 1, f"{len(ir.sent)} signals instead of one")
+            b = _ac_bytes(ir.sent.pop()[2])
+            check(len(b) == 36 and b[:18] == b[18:] and b[17] == sum(b[:17]) & 255, f"bad code: {b.hex()}")
+            return b[5], b[6], b[7] + 16, b[9]
+
+        g.serial("app remote\n")
+        check(g.wait(r"ui: app remote started", 4), "remote app did not start")
+        time.sleep(0.8)
+        g.key("ENTER")
+        time.sleep(0.4)
+        g.shot(ctx.artifact("remote-new.png"))
+        g.key("DOWN")
+        g.key("ENTER")
+        time.sleep(0.4)
+        g.shot(ctx.artifact("remote-ac-brands.png"))
+        g.key("DOWN")
+        g.key("ENTER")
+        time.sleep(0.4)
+        g.key("ENTER")                        # the brand is the name
+        time.sleep(0.8)
+        g.shot(ctx.artifact("remote-ac-off.png"))
+        g.key("DOWN")                         # off: only the number changes
+        time.sleep(0.8)
+        check(not ir.sent, "a key sent while the air conditioner is off")
+        g.key("ENTER")
+        check(state() == (0x20, 0x18, 25, 0xC0), "on, cool, 25")
+        for _ in range(3):
+            g.key("UP")
+        check(state() == (0x20, 0x18, 28, 0xC0), "three quick keys: 28 degrees")
+        g.key("RIGHT")
+        check(state()[1] == 0x08, "heat")
+        g.key("w")
+        check(state()[3] == 0x41, "fan low")
+        g.shot(ctx.artifact("remote-ac.png"))
+        g.key("s")
+        check(state() == (0x20, 0x08, 28, 0x41), "S sends the same again")
+        g.key("RIGHT")
+        g.key("RIGHT")
+        check(state()[1] == 0x38, "fan only")
+        g.shot(ctx.artifact("remote-ac-fan.png"))
+        g.key("ENTER")
+        g.key("ESC")                          # at once: it is still sent
+        check(state()[0] == 0, "off")
+        g.shot(ctx.artifact("remote-ac-list.png"))
+        text = g.cmd("cat '/sd/remotes/Mitsubishi Electric.ir'")
+        check("# ac: mitsubishi off fan 28 low" in text, f"file: {text!r}")
+        g.key("ENTER")
+        time.sleep(0.6)
+        g.key("ENTER")
+        check(state()[:2] == (0x20, 0x38), "opened again")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    return "Toshiba by command; Mitsubishi in the app: on, 3 keys as one, mode, fan, again, off, file"

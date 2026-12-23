@@ -259,6 +259,7 @@ def term_copy_keys(ctx):
     _need_jobs(ctx)
     g = shell_session(ctx, "term-copy", sd=ctx.sd_image("term-copy"))
     try:
+        g.cmd("echo -n /sd/music/one.mp3 > /sd/word.txt")
         g.cmd("app terminal", expect=r"ui: app terminal started")
         time.sleep(1.0)
         g.type("echo /sd/music/one.mp3 two")
@@ -281,6 +282,19 @@ def term_copy_keys(ctx):
         got = _clip(g)
         check(got == "/sd/music/one.mp3", f"copied {got!r}")
         check(image_diff(ctx.artifact("term-plain.png"), sel) > 0.01, "copy mode is not visible")
+        # Shift + arrows: from the cursor, no copy mode to start first
+        g.type("echo abc")
+        for _ in range(3):
+            g.key("LEFT", "shift+fn")
+        time.sleep(0.3)
+        g.shot(ctx.artifact("term-shift-select.png"))
+        g.key("ENTER")
+        time.sleep(0.3)
+        got = _clip(g)
+        check(got == "abc", f"Shift + Left copied {got!r}")
+        g.key("c", "ctrl")
+        time.sleep(0.3)
+        g.cmd("clip < /sd/word.txt")
         # paste on the command line (one line: no question)
         g.type("echo > ")
         g.key("v", "fn")

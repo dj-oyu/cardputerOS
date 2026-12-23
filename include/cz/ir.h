@@ -55,6 +55,27 @@ bool cz_ir_decode(const u32 *d, int n, cz_ir_signal_t *out);
  * -CZ_EINVAL: noise, no signal.  -CZ_ENOMEM. */
 int  cz_ir_learn(const u32 *d, int n, cz_ir_signal_t *out);
 
+/* ---- air conditioners (portable, ir_ac.c) ------------------------------------- */
+/* Their remote controls send the whole state with every key. */
+enum { CZ_IR_AC_AUTO = 0, CZ_IR_AC_COOL, CZ_IR_AC_HEAT, CZ_IR_AC_DRY, CZ_IR_AC_FAN, CZ_IR_AC_MODES };
+enum { CZ_IR_AC_FAN_AUTO = 0, CZ_IR_AC_FAN_LOW, CZ_IR_AC_FAN_MID, CZ_IR_AC_FAN_HIGH, CZ_IR_AC_FANS };
+typedef struct {
+    u8   brand;             /* 1.., 0: no air conditioner                     */
+    bool on;
+    u8   mode, fan;         /* CZ_IR_AC_*                                     */
+    u8   temp;              /* degrees C                                      */
+} cz_ir_ac_t;
+const char *cz_ir_ac_brand_name(int brand);        /* NULL after the last one */
+bool cz_ir_ac_has_mode(int brand, int mode);
+bool cz_ir_ac_has_temp(const cz_ir_ac_t *ac);      /* in its mode             */
+void cz_ir_ac_fix(cz_ir_ac_t *ac);                 /* to what the brand has   */
+/* The raw signal that sets this state; was_on: the state sent before was on.
+ * 0, -CZ_EINVAL (no brand), -CZ_ENOMEM. */
+int  cz_ir_ac_encode(const cz_ir_ac_t *ac, bool was_on, cz_ir_signal_t *out);
+/* "daikin on cool 26 auto" */
+void cz_ir_ac_format(const cz_ir_ac_t *ac, char *out, size_t n);
+int  cz_ir_ac_parse(const char *text, size_t len, cz_ir_ac_t *out);   /* 0 or -CZ_EINVAL */
+
 /* ---- .ir files (portable, ir_file.c) ----------------------------------------- */
 #define CZ_IR_MAX_BUTTONS 200
 #define CZ_IR_NAME_MAX    32
@@ -66,6 +87,7 @@ typedef struct {
 typedef struct {
     int n, cap;
     cz_ir_button_t *b;
+    cz_ir_ac_t ac;          /* brand != 0: the remote of an air conditioner    */
 } cz_ir_remote_t;
 void cz_ir_remote_free(cz_ir_remote_t *r);
 /* Append a button; the remote takes over sig->raw. */

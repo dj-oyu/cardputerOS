@@ -6,7 +6,9 @@
  * them sends its button at once and repeats it while held; a free key learns one.
  * Tab opens the button list to edit them: N learns a new button from another
  * remote control, R learns the selected one again, K gives it another key.
- * Every change is saved at once.  The receiver is on only while the
+ * Every change is saved at once.  An air conditioner is a preset instead: a
+ * screen with its state (mode, temperature, fan), sent as a whole after each
+ * change.  The receiver is on only while the
  * learning screen waits.  Docs: docs/modules/ir.md. */
 #include <cz/kernel.h>
 #include <cz/ui.h>
@@ -659,6 +661,161 @@ static int pad_press(char key, u16 code)
     return AK_STAY;
 }
 
+/* ---- air conditioners -------------------------------------------------------------------- */
+#define AC_SETTLE_MS 350                       /* several quick keys become one signal */
+#define AC_ROW_X 172
+#define AC_ROW_Y(i) (CZ_UI_APP_Y + 8 + (i) * 40)
+#define AC_ROW_W 140
+#define AC_ROW_H 34
+enum { AC_POWER = 0, AC_MODE, AC_FAN, AC_ROWS };
+
+/* A digit in seven segments, 34 x 64. */
+static void seven_seg(int x, int y, int digit, cz_color_t c)
+{
+    static const u8 seg[] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+    static const struct { u8 x, y, w, h; } at[] = {
+        { 4, 0, 26, 6 }, { 28, 4, 6, 26 }, { 28, 34, 6, 26 }, { 4, 58, 26, 6 },
+        { 0, 34, 6, 26 }, { 0, 4, 6, 26 }, { 4, 29, 26, 6 },
+    };
+    for (int i = 0; i < 7; i++)
+        if (digit < 0 ? i == 6 : seg[digit] >> i & 1)          /* -1: a dash */
+            cz_gfx_round_rect(x + at[i].x, y + at[i].y, at[i].w, at[i].h, 3, c, true);
+}
+
+static void draw_ac(bool sending)
+{
+    static const char *const modes[] = { "Auto", "Cool", "Heat", "Dry", "Fan only" };
+    static const char *const fans[] = { "Auto", "Low", "Medium", "High" };
+    static const char *const labels[] = { "Power  Enter", "Mode  Left/Right", "Fan  W" };
+    const cz_theme_t *t = T();
+    const cz_ir_ac_t *a = &A.r.ac;
+    cz_color_t mode_col[] = { t->ok, t->accent, t->warn, t->ok, t->fg };
+    cz_color_t c = a->on ? mode_col[a->mode] : t->dim;
+    int y = CZ_UI_APP_Y + 8, h = AC_ROW_Y(AC_ROWS - 1) + AC_ROW_H - y;
+    cz_ui_set_title(A.title);
+    cz_gfx_fill_rect(0, CZ_UI_APP_Y, CZ_LCD_WIDTH, CZ_UI_APP_H, t->bg);
+    cz_gfx_round_rect(8, y, 156, h, 8, t->panel, true);
+    cz_gfx_text(18, y + 7, cz_ir_ac_brand_name(a->brand), &cz_font_6x8, t->dim, t->panel);
+    bool temp = cz_ir_ac_has_temp(a);
+    seven_seg(34, y + 24, temp ? a->temp / 10 : -1, c);
+    seven_seg(76, y + 24, temp ? a->temp % 10 : -1, c);
+    if (temp) {
+        cz_gfx_circle(119, y + 28, 3, c, false);
+        cz_gfx_text(125, y + 24, "C", &cz_font_8x16, c, t->panel);
+    }
+    const char *note = sending ? "Sending" : a->on ? "S sends it again" : "Off: Enter turns it on";
+    cz_gfx_text(18, y + h - 14, note, &cz_font_6x8, sending ? t->warn : t->dim, t->panel);
+    const char *val[] = { a->on ? "On" : "Off", modes[a->mode], fans[a->fan] };
+    for (int i = 0; i < AC_ROWS; i++) {
+        int ry = AC_ROW_Y(i);
+        cz_gfx_round_rect(AC_ROW_X, ry, AC_ROW_W, AC_ROW_H, 6, t->panel, true);
+        cz_gfx_text(AC_ROW_X + 9, ry + 4, labels[i], &cz_font_6x8, t->dim, t->panel);
+        cz_gfx_text(AC_ROW_X + 9, ry + 15, val[i], &cz_font_8x16, a->on ? i ? t->fg : t->ok : t->dim, t->panel);
+    }
+    ak_draw_footer("Up/Down temperature  Left/Right mode  Esc back");
+    cz_gfx_present();
+}
+
+/* Change the state; true: it has to be sent. */
+static bool ac_change(int row, int dir)
+{
+    cz_ir_ac_t *a = &A.r.ac, old = *a;
+    if (row == AC_POWER) {
+        a->on = !a->on;
+        return true;
+    }
+    if (row == AC_MODE) {
+        do
+            a->mode = (u8)((a->mode + CZ_IR_AC_MODES + dir) % CZ_IR_AC_MODES);
+        while (!cz_ir_ac_has_mode(a->brand, a->mode));
+    } else if (row == AC_FAN) {
+        a->fan = (u8)((a->fan + 1) % CZ_IR_AC_FANS);
+    } else if (cz_ir_ac_has_temp(a)) {
+        a->temp = (u8)(a->temp + dir);
+        cz_ir_ac_fix(a);
+    }
+    return a->on && memcmp(a, &old, sizeof(old));
+}
+
+static void ac_send(bool *was_on)
+{
+    cz_ir_signal_t s;
+    draw_ac(true);
+    int r = cz_ir_ac_encode(&A.r.ac, *was_on, &s);
+    if (r == 0) {
+        r = cz_ir_send(&s, NULL, NULL);
+        cz_ir_signal_free(&s);
+    }
+    if (r < 0)
+        ak_message("Not sent", err_text(r));
+    else
+        *was_on = A.r.ac.on;
+}
+
+static int ac_screen(void)
+{
+    bool was = cz_ui_set_pointer(true), was_on = A.r.ac.on, pending = false, dirty = false;
+    int res = AK_STAY;
+    draw_ac(false);
+    while (res == AK_STAY) {
+        cz_ui_event_t ev;
+        int type = cz_ui_get_event(&ev, pending ? AC_SETTLE_MS : -1), row = -1, dir = 1;
+        bool temp = false, again = false;
+        if (type == CZ_UI_EV_NONE && pending) {
+            ac_send(&was_on);
+            pending = false;
+            save();
+            dirty = false;
+        } else if (type == CZ_UI_EV_QUIT) {
+            res = AK_QUIT;
+        } else if (type == CZ_UI_EV_POINTER) {
+            if (ev.ptr.pressed == CZ_PTR_RIGHT || ev.ptr.pressed == CZ_PTR_BACK)
+                res = AK_BACK;
+            else if (ev.ptr.wheel)
+                temp = true, dir = ev.ptr.wheel > 0 ? 1 : -1;
+            else if (ev.ptr.pressed == CZ_PTR_LEFT && ev.ptr.x >= AC_ROW_X && ev.ptr.x < AC_ROW_X + AC_ROW_W)
+                for (int i = 0; i < AC_ROWS; i++)
+                    if (ev.ptr.y >= AC_ROW_Y(i) && ev.ptr.y < AC_ROW_Y(i) + AC_ROW_H)
+                        row = i;
+        } else if (ak_key_down(&ev)) {
+            int ch = ev.key.ch >= 'A' && ev.key.ch <= 'Z' ? (int)ev.key.ch + 32 : (int)ev.key.ch;
+            bool press = ev.key.action == CZ_KEY_PRESSED;
+            if (ev.key.code == CZ_KEY_UP || ev.key.code == CZ_KEY_DOWN)
+                temp = true, dir = ev.key.code == CZ_KEY_UP ? 1 : -1;
+            else if (!press)
+                continue;
+            else if (ev.key.code == CZ_KEY_LEFT || ev.key.code == CZ_KEY_RIGHT)
+                row = AC_MODE, dir = ev.key.code == CZ_KEY_RIGHT ? 1 : -1;
+            else if (ak_key_is_enter(&ev.key))
+                row = AC_POWER;
+            else if (ch == 'w')
+                row = AC_FAN;
+            else if (ch == 's')
+                again = true;
+            else if (ak_key_is_back(&ev.key))
+                res = AK_BACK;
+        } else if (type != CZ_UI_EV_REDRAW) {
+            continue;
+        }
+        if (row >= 0 || temp) {
+            pending |= ac_change(temp ? AC_ROWS : row, dir);
+            dirty = true;
+        }
+        pending |= again;
+        if (cz_ui_should_quit())
+            res = AK_QUIT;
+        if (res == AK_STAY)
+            draw_ac(false);
+    }
+    if (pending)
+        ac_send(&was_on);                      /* left right after a key */
+    if (dirty)
+        save();
+    cz_ui_set_pointer(was);
+    cz_ir_remote_free(&A.r);
+    return res == AK_QUIT ? AK_QUIT : AK_REBUILD;
+}
+
 static int open_remote(const char *name)
 {
     remote_path(A.path, sizeof(A.path), name);
@@ -666,6 +823,10 @@ static int open_remote(const char *name)
     if (r < 0) {
         ak_message(name, err_text(r));
         return cz_ui_should_quit() ? AK_QUIT : AK_REBUILD;
+    }
+    if (A.r.ac.brand) {
+        A.title = name;
+        return ac_screen();
     }
     cz_ir_keys_assign(&A.r);                   /* kept in the file with the next change */
     static const char footer[] = "Key: send  Free key: learn  Tab edit  Esc back";
@@ -743,6 +904,26 @@ static void select_remote(ak_page_t *p, const char *name)
             ak_page_select(p, R_FILE0 + i);
 }
 
+/* What a new remote is: 0 learned buttons, else the brand of an air conditioner; -1 cancelled. */
+static int ask_kind(void)
+{
+    static const char *const kinds[] = { "Learn from a remote control", "Air conditioner" };
+    const char *names[16];
+    int n = 0;
+    for (;;) {
+        int k = ak_menu("New remote", kinds, 2, 0);
+        if (k <= 0)
+            return k;
+        for (n = 0; n < 16 && cz_ir_ac_brand_name(n + 1); n++)
+            names[n] = cz_ir_ac_brand_name(n + 1);
+        k = ak_menu("Air conditioner", names, n, 0);
+        if (k >= 0)
+            return k + 1;
+        if (cz_ui_should_quit())
+            return -1;
+    }
+}
+
 static int on_enter(ak_page_t *p, ak_row_t *r)
 {
     char name[48] = "";
@@ -754,9 +935,14 @@ static int on_enter(ak_page_t *p, ak_row_t *r)
         return AK_REBUILD;
     if (A.n >= MAX_REMOTES) {
         ak_message("New remote", "There are too many remotes.");
-    } else if (ask_remote_name("New remote", name, 33, NULL)) {
+        return cz_ui_should_quit() ? AK_QUIT : AK_REBUILD;
+    }
+    int kind = ask_kind();
+    if (kind > 0)
+        snprintf(name, sizeof(name), "%s", cz_ir_ac_brand_name(kind));
+    if (kind >= 0 && ask_remote_name("New remote", name, 33, NULL)) {
         char path[CZ_PATH_MAX];
-        cz_ir_remote_t empty = { 0 };
+        cz_ir_remote_t empty = { .ac = { .brand = (u8)kind, .mode = CZ_IR_AC_COOL, .temp = 26 } };
         remote_path(path, sizeof(path), name);
         int e = cz_mkdir_p(CZ_IR_DIR);
         if (e == 0)

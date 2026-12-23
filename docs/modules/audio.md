@@ -50,11 +50,10 @@ Owner paths: `drivers/audio/**`, `include/cz/audio_*.h`, `tests/host/audio/**`.
 * `cz_audio_beep(freq, ms)` (`audio_util.h`) does not block: 50..12000 Hz, 1..2000 ms. It is mixed into what
   plays, or starts the output for itself when nothing does. `cz_audio_tone(freq, ms, amp%)` blocks.
 * Key click (`audio.keyclick`, Settings > Keyboard > *Key click*): `gui/ui/ui.c` calls `cz_audio_beep(2400, 4)` on
-  every key press from any keyboard (built-in, USB, the emulator), except while a stream is open (a tick mixed
-  into music is only noise). The setting is re-read at most every 2 s. The key that wakes the display does not
+  every key press from any keyboard (built-in, USB, the emulator), mixed into what plays. The setting is re-read at most every 2 s. The key that wakes the display does not
   click (the power manager takes it before the UI sees it). From standby the first click comes about 0.6 s late,
   because the codec is powered up first (below); during the 2 s grace that follows, clicks are immediate.
-  Checked in QEMU (`audio.keyclick`: the PV audio ring) and on the device (run 38: the click's frames reach the
+  Checked in QEMU (`audio.keyclick`, `audio.keyclick_music`: the PV audio ring) and on the device (run 38: the click's frames reach the
   codec in its "normal" state with the amp on); nobody has listened to it yet.
 * `audio_util.h`: `cz_resampler_*` (`CZ_RESAMPLE_LINEAR/CUBIC/SINC`, streaming, exact rational position,
   `flush` emits `ceil(in*out/in_rate)` frames in total), `cz_audio_mono_to_stereo` (in place is OK),

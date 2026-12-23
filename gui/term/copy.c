@@ -4,6 +4,8 @@
  * over the screen and the scrollback, and the keys below select.  Nothing is
  * sent to the program.  The arrows also work without Fn on the built-in
  * keyboard (F Z X C, as in lists), so those letters are not commands.
+ * Shift + Left / Right / Home / End starts it with a selection from the
+ * cursor, as in a text editor.
  * Mouse: dragging selects; the text is copied when the button goes up.      */
 #include "term_priv.h"
 #include <cz/clipboard.h>
@@ -21,8 +23,43 @@
 void term_sel_clear(cz_term_t *t)
 {
     if (t->sel || t->drag || t->copy_mode) {
-        t->sel = t->drag = t->copy_mode = false;
+        t->sel = t->drag = t->copy_mode = t->sel_caret = false;
         cz_term_request_render(t);
+    }
+}
+
+/* The first and last selected cell; false when nothing is. */
+static bool sel_range(cz_term_t *t, cz_vt_pos_t *from, cz_vt_pos_t *to)
+{
+    cz_vt_pos_t a = t->sel_a, b = t->copy_cur;
+    if (!t->sel)
+        return false;
+    if (t->sel_caret) {                   /* up to the character before the later place */
+        int c = cz_vt_pos_cmp(a, b);
+        if (!c)
+            return false;
+        cz_vt_pos_t *hi = c > 0 ? &a : &b;
+        if (hi->col > 0)
+            hi->col--;
+        else
+            *hi = (cz_vt_pos_t){ hi->line - 1, t->cols - 1 };
+    }
+    cz_vt_sel_range(t->vt, a, b, t->sel_unit, from, to);
+    return true;
+}
+
+/* From places between characters to characters, for the keys of the copy mode. */
+static void caret_off(cz_term_t *t)
+{
+    cz_vt_pos_t from, to;
+    bool back = cz_vt_pos_cmp(t->copy_cur, t->sel_a) < 0;
+    if (!t->sel_caret)
+        return;
+    t->sel = sel_range(t, &from, &to);
+    t->sel_caret = false;
+    if (t->sel) {
+        t->sel_a = back ? to : from;
+        t->copy_cur = back ? from : to;
     }
 }
 
@@ -40,7 +77,8 @@ static bool copy_selection(cz_term_t *t)
 {
     cz_vt_pos_t a, b;
     size_t n = 0;
-    cz_vt_sel_range(t->vt, t->sel_a, t->copy_cur, t->sel_unit, &a, &b);
+    if (!sel_range(t, &a, &b))
+        return false;
     char *s = cz_vt_copy_text(t->vt, a, b, &n);
     int r = s ? cz_clipboard_set(s, n) : -CZ_ENOMEM;
     if (r == -CZ_ENOSPC)
@@ -65,10 +103,7 @@ void term_overlay(cz_term_t *t, term_overlay_t *o)
     }
     if (t->sel && cz_vt_line_first(t->vt) > CZ_MAX(t->sel_a.line, t->copy_cur.line))
         t->sel = false;                   /* it left the scrollback */
-    if (t->sel) {
-        o->sel = true;
-        cz_vt_sel_range(t->vt, t->sel_a, t->copy_cur, t->sel_unit, &o->from, &o->to);
-    }
+    o->sel = sel_range(t, &o->from, &o->to);
     if (!t->copy_mode)
         return;
     o->cursor = true;
@@ -85,7 +120,8 @@ void term_overlay(cz_term_t *t, term_overlay_t *o)
             snprintf(what, sizeof(what), "%d lines", l);
         else
             snprintf(what, sizeof(what), "%d columns", o->to.col - o->from.col + 1);
-        snprintf(o->hint_text, sizeof(o->hint_text), "%s  Enter copy  W word  L line  Esc undo", what);
+        snprintf(o->hint_text, sizeof(o->hint_text), "%s  Enter copy  W word  L line  Esc %s", what,
+                 t->sel_caret ? "quit" : "undo");
     }
 }
 
@@ -99,7 +135,7 @@ static void copy_enter(cz_term_t *t)
     t->copy_cur.line = (int)cz_vt_scrolled_lines(t->vt) - t->view + row;
     t->copy_cur.col = col;
     t->sel_alt = cz_vt_modes(t->vt) & CZ_VT_M_ALTSCREEN;
-    t->sel = t->drag = false;
+    t->sel = t->drag = t->sel_caret = false;
     t->copy_mode = true;
     cz_term_request_render(t);
 }
@@ -115,6 +151,7 @@ static void show_cursor(cz_term_t *t)
 
 static void toggle_sel(cz_term_t *t, int unit)
 {
+    caret_off(t);
     if (!t->sel) {
         t->sel = true;
         t->sel_a = t->copy_cur;
@@ -140,12 +177,29 @@ static u16 arrow_code(const cz_key_event_t *ev)
     }
 }
 
+static int last_text_line(cz_term_t *t)
+{
+    int l = cz_vt_line_last(t->vt);
+    while (l > cz_vt_line_first(t->vt) && cz_vt_line_end(t->vt, l) == 0 && cz_vt_line(t->vt, l)[0].cp <= ' ')
+        l--;
+    return l;
+}
+
+/* The place after the last character of a line. */
+static int caret_end(cz_term_t *t, int line)
+{
+    int x = cz_vt_line_end(t->vt, line);
+    const cz_vt_cell_t *c = cz_vt_line(t->vt, line) + x;
+    return (c->cp == 0 || c->cp == ' ') && !(c->attr & CZ_VT_A_WIDE_CONT) ? x : CZ_MIN(x + 1, t->cols - 1);
+}
+
 static void copy_key(cz_term_t *t, const cz_key_event_t *ev)
 {
     cz_vt_pos_t *c = &t->copy_cur;
     bool ctrl = ev->mods & CZ_MOD_CTRL;
     int page = t->rows - 2;
     u16 code = arrow_code(ev);
+    cz_vt_pos_t from, to;
     term_sync_view(t);
     *c = cz_vt_pos_clamp(t->vt, *c);
     switch (code) {
@@ -156,14 +210,17 @@ static void copy_key(cz_term_t *t, const cz_key_event_t *ev)
             c->col--;
         else if (c->line > cz_vt_line_first(t->vt)) {
             c->line--;
-            c->col = cz_vt_line_end(t->vt, c->line);
+            c->col = t->sel_caret ? caret_end(t, c->line) : cz_vt_line_end(t->vt, c->line);
         }
         break;
     case CZ_KEY_RIGHT: {
         int w = (cz_vt_line(t->vt, c->line)[c->col].attr & CZ_VT_A_WIDE) ? 2 : 1;
         if (ctrl)
             *c = cz_vt_word_next(t->vt, *c, 1);
-        else if (c->col + w < t->cols)
+        else if (t->sel_caret && c->col >= caret_end(t, c->line) && c->col + w < t->cols) {
+            if (c->line < last_text_line(t))
+                *c = (cz_vt_pos_t){ c->line + 1, 0 };      /* no walk through the blanks */
+        } else if (c->col + w < t->cols)
             c->col += w;
         else if (c->line < cz_vt_line_last(t->vt)) {
             c->line++;
@@ -183,10 +240,10 @@ static void copy_key(cz_term_t *t, const cz_key_event_t *ev)
     case CZ_KEY_END:
         if (ctrl)
             c->line = cz_vt_line_last(t->vt);
-        c->col = cz_vt_line_end(t->vt, c->line);
+        c->col = t->sel_caret ? caret_end(t, c->line) : cz_vt_line_end(t->vt, c->line);
         break;
     case CZ_KEY_ESC:
-        if (t->sel) {
+        if (t->sel && !t->sel_caret) {
             t->sel = false;
             break;
         }
@@ -197,7 +254,7 @@ static void copy_key(cz_term_t *t, const cz_key_event_t *ev)
     case CZ_KEY_KPENTER:
     case CZ_KEY_Y:
     copy:
-        if (!t->sel) {
+        if (!sel_range(t, &from, &to)) {
             cz_ui_toast("Nothing selected (Space starts)", 1500);
             break;
         }
@@ -218,17 +275,13 @@ static void copy_key(cz_term_t *t, const cz_key_event_t *ev)
     case CZ_KEY_V: toggle_sel(t, CZ_VT_SEL_CHAR); break;
     case CZ_KEY_W: toggle_sel(t, CZ_VT_SEL_WORD); break;
     case CZ_KEY_L: toggle_sel(t, CZ_VT_SEL_LINE); break;
-    case CZ_KEY_A: {
-        /* everything up to the last line with text */
-        int l = cz_vt_line_last(t->vt);
-        while (l > cz_vt_line_first(t->vt) && cz_vt_line_end(t->vt, l) == 0 && cz_vt_line(t->vt, l)[0].cp <= ' ')
-            l--;
+    case CZ_KEY_A:
         t->sel = true;
+        t->sel_caret = false;
         t->sel_unit = CZ_VT_SEL_CHAR;
         t->sel_a = (cz_vt_pos_t){ cz_vt_line_first(t->vt), 0 };
-        *c = (cz_vt_pos_t){ l, t->cols - 1 };
+        *c = (cz_vt_pos_t){ last_text_line(t), t->cols - 1 };
         break;
-    }
     default:
         return;
     }
@@ -290,6 +343,21 @@ bool term_copy_key(cz_term_t *t, const cz_key_event_t *ev)
         }
         return true;
     }
+    /* Shift + Left / Right / Home / End select from the cursor on.  Up and Down
+     * scroll as before, until something is selected; a full-screen program gets
+     * all of them. */
+    if (!t->copy_mode && (m & CZ_MOD_SHIFT) && !(m & (CZ_MOD_ALT | CZ_MOD_SYM)) &&
+        (ev->code == CZ_KEY_LEFT || ev->code == CZ_KEY_RIGHT || ev->code == CZ_KEY_HOME || ev->code == CZ_KEY_END) &&
+        !(cz_vt_modes(t->vt) & CZ_VT_M_ALTSCREEN)) {
+        copy_enter(t);
+        t->sel = t->sel_caret = true;
+        t->sel_unit = CZ_VT_SEL_CHAR;
+        t->sel_a = t->copy_cur;
+        copy_key(t, ev);
+        if (!cz_vt_pos_cmp(t->sel_a, t->copy_cur))
+            term_sel_clear(t);            /* nothing in that direction */
+        return true;
+    }
     if (!t->copy_mode)
         return false;
     if (!cz_key_is_modifier(ev->code))
@@ -348,6 +416,7 @@ void cz_term_pointer(cz_term_t *t, int x, int y, u8 buttons, u8 pressed, u8 rele
         term_sel_clear(t);
         t->sel_alt = cz_vt_modes(t->vt) & CZ_VT_M_ALTSCREEN;
         t->sel_a = t->copy_cur = p;
+        t->sel_caret = false;
         t->sel_unit = t->click_n - 1;              /* CZ_VT_SEL_CHAR, WORD, LINE */
         t->sel = t->click_n > 1;
         t->drag = true;

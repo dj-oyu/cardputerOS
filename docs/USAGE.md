@@ -50,7 +50,7 @@ type a letter to jump to the next entry starting with it.
 | **Camera** | Full-screen viewfinder with auto exposure and white balance, the shutter speed, ISO and fps; on the right the photo size, the shutter and the last photo. **Enter** (or Space) takes a photo into `/sd/DCIM/IMG_0001.bmp`, … ; **Tab** changes the photo size; **G** shows a grid; **V** opens the photos (Left/Right browse, **D** deletes). See [Camera and motion sensor](#camera-and-motion-sensor) |
 | **Level** | Spirit level (bubble, pitch and roll; **Enter** sets the current position as zero, **R** resets), compass (**Enter** calibrates), raw sensor data with a graph. **Tab** switches between the three views |
 | **Recorder** | Records a microphone to `/sd/recordings` (WAV, 48 kHz mono): the built-in one, a wired headset's or that of Bluetooth headphones (*Microphone: Auto* takes what is connected), with adjustable gain. **Enter** starts and saves a recording, or plays the selected one; **D** deletes it. Leaving the app ends the recording |
-| **Remote** | An infrared remote control that learns: *New remote*, then a free key takes over a button of your own remote controls (TV, light, air conditioner). The screen shows the 7 x 4 keys in the middle of the keyboard as a grid, and each **key** sends its button at once and repeats it while held. **Tab** opens the button list to edit them. See [Infrared remote control](#infrared-remote-control) |
+| **Remote** | An infrared remote control. Air conditioners of eight makers have presets with temperature, mode and fan. It also learns: *New remote* > *Learn from a remote control*, then a free key takes over a button of your own remote controls (TV, light, air conditioner). The screen shows the 7 x 4 keys in the middle of the keyboard as a grid, and each **key** sends its button at once and repeats it while held. **Tab** opens the button list to edit them. See [Infrared remote control](#infrared-remote-control) |
 
 The **power button**: short press turns the display off/on (music keeps playing), hold it for 1.5 s
 for the power-off / reboot dialog.
@@ -117,7 +117,7 @@ Most useful commands (all of them: `help`):
 | USB host, wired LAN, mouse, keyboard | `lsusb [-v]`, `usbhost` (status) / `usbhost check` / `usbhost start` / `usbhost stop`, `ifconfig` (`eth0`), `hid [-v]` (USB keyboards and mice; `-v`: the report layout and the last report), `mouse` (cursor and the last movement; `mouse click`, `mouse move DX DY [STEPS MS]`... drive it without one), `kbd` (keyboards: USB layout, lock keys; `kbd log on` logs every key) |
 | System | `version`, `uname -a`, `uptime`, `free`, `ps`, `top`, `dmesg`, `hwinfo`, `sdinfo`, `battery`, `power`, `cores`, `date`, `lcd`, `kbd`, `app list` / `app <id>` / `app quit <id>`, `elf` (apps from `/sd/apps`: `elf info FILE`, `elf scan`, `elf run ID`, `elf kill ID`), `panic` (the last crash; `panic reboot S`), `reboot`, `poweroff` |
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
-| Infrared | `ir` (state), `ir recv [-r] [SECONDS]` (show what a remote control sends; `-r`: the durations), `ir send PROTOCOL ADDR CMD [N]`, `ir send FILE.ir [BUTTON [N]]` (no button: list them), `ir test` (send and receive the reflection) |
+| Infrared | `ir` (state), `ir recv [-r] [SECONDS]` (show what a remote control sends; `-r`: the durations), `ir send PROTOCOL ADDR CMD [N]`, `ir send FILE.ir [BUTTON [N]]` (no button: list them), `ir ac BRAND on\|off MODE TEMP FAN` (air conditioner, `ir ac daikin on cool 26 auto`), `ir test` (send and receive the reflection) |
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &` |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
@@ -141,6 +141,10 @@ Closing the Terminal app or the SSH session ends its jobs; `nohup cmd &` or `dis
 
 This works in the Terminal, SSH and Python apps. **Fn + Y** (or Ctrl + Aa + C) starts the copy mode, **Fn + V** (or
 Ctrl + Aa + V) pastes.
+
+**Aa + Fn + Z / C** (Shift + ← / →) selects right away from the cursor, as in a text editor; Shift + Home / End to the start /
+end of the line, with Ctrl by words. After the first step the arrows go on without Aa and Fn, also up and down.
+**Enter** copies, **Esc** leaves. Full-screen programs (`edit`, vim) get these keys themselves.
 
 | In copy mode | |
 |---|---|
@@ -269,7 +273,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `net.ipv6` | 1 | use IPv6 where the network has it (0 = IPv4 only; from the next connection on) |
 | `net.ipv6_id` | stable | the device's part of its IPv6 addresses: `stable` (its own in every network), `random` (new at every connection) or `mac` (shows the MAC address) |
 | `net.ipv6_inbound` | 0 | 1 = accept connections over IPv6 (SSH) from the whole internet, not only from the local network. Change `ssh.password` first |
-| `audio.keyclick` | 0 | a short click on every key press (Settings > Keyboard > *Key click*); not while music plays, and not for the key that wakes the display. After a few quiet seconds the first click comes a little late (the sound chip powers up) |
+| `audio.keyclick` | 0 | a short click on every key press (Settings > Keyboard > *Key click*); also while music plays, but not for the key that wakes the display. After a few quiet seconds the first click comes a little late (the sound chip powers up) |
 | `kernel.panic_reboot_s` | 10 | after a crash, restart after this many seconds, 1–15 (0 = stay on the crash screen); not after 3 crashes in a row within 2 minutes of booting. `panic` in the shell shows the last crash |
 | `update.url` | (empty) | where online updates look for the release index (empty: the latest release of the repository the build came from) |
 | `time.tz_offset_min` + `time.tz_min` | 540 | time zone, minutes east of UTC (540 = JST); set both (the Settings app does) |
@@ -483,7 +487,28 @@ Camera and Level apps are hidden there, and `camera` / `imu` say "no camera / no
 
 The Remote app keeps one file per remote control in `/sd/remotes`.
 
-1. *New remote*, and a name (`TV`). The key pad opens: the 28 keys in the middle of the keyboard (4 to 0, E to O,
+### Air conditioners
+
+*New remote* > *Air conditioner*, then the maker: Daikin, Mitsubishi Electric, Panasonic, Hitachi, Fujitsu General, Toshiba,
+Sharp or Mitsubishi Heavy Industries. Nothing has to be learned.
+
+| Key | |
+|---|---|
+| Enter | on / off |
+| ↑ / ↓ | temperature |
+| ← / → | mode: auto, cool, heat, dry, fan only (what the maker has) |
+| W | fan: auto, low, medium, high |
+| S | send the state again |
+
+While it is on, each change is sent a moment after the last key. Infrared goes one way: the screen shows what was sent last, not
+what the air conditioner does. Set the vanes and timers on the original remote control; each signal puts the vanes on automatic
+and clears the timers.
+
+There is one code per maker, a common one, and makers use several: if yours does not react, learn its buttons instead.
+
+### Learned remote controls
+
+1. *New remote* > *Learn from a remote control*, and a name (`TV`). The key pad opens: the 28 keys in the middle of the keyboard (4 to 0, E to O,
    D to L, Z to M), a grid of 7 x 4, all of them free.
 2. Press the key that shall send the button, and enter a name for it (`Power`).
 3. Hold your remote control 5 to 20 cm in front of the Cardputer and press the button briefly. The
@@ -506,9 +531,9 @@ mouse, click the key on the screen.
 * **Files without keys** (from elsewhere, or made before the key pad) get them in the order of the file: 4 to 0, E to O, D to L, Z to
   M. The app saves them with the next change, as a comment (`# key: P`). Buttons beyond the 28th are only in the list.
 
-* **Air conditioners** send the whole state (mode, temperature, fan) with every key. Set the state you
-  want on the original remote control first, then learn one button for it (`Cool 26`). Such long codes are
-  sent once, also when Enter is held.
+* **Air conditioners** whose maker is not in the list below: their remotes send the whole state (mode, temperature, fan) with
+  every key. Set the state you want on the original remote control first, then learn one button for it (`Cool 26`). Such
+  long codes are sent once, also when Enter is held.
 * **Files** use the text format of the Flipper Zero (`.ir`), so remotes from elsewhere can be copied to
   `/sd/remotes`. NEC, NECext, Samsung32, Kaseikyo (AEHA 48 bit), SIRC (12, 15, 20 bit), RC5, RC5X, RC6 and raw
   signals are sent. Buttons with another protocol are shown grey and stay in the file.

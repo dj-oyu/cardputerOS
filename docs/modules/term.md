@@ -76,6 +76,7 @@ shows the position. On the alternate screen all keys (incl. PgUp/PgDn) go to the
 |---|---|
 | Ctrl+Shift+C or Fn+Y | copy mode; with a selection: copies it |
 | Ctrl+Shift+V or Fn+V | paste |
+| Shift + ←/→/Home/End (Ctrl: by words) | copy mode with a selection from the cursor |
 
 In copy mode nothing reaches the program, and its output does not move the text on the screen:
 
@@ -87,6 +88,9 @@ In copy mode nothing reaches the program, and its output does not move the text 
 | Enter, Y or Ctrl+C | copy and leave |
 | Esc, Q | drop the selection, then leave · leave |
 
+* A selection begun with Shift lies between two places between characters (`sel_caret`), so that Shift+← takes the character
+  before the cursor and → gives it back; the other keys of the copy mode turn it into a range of characters. Shift+↑/↓ scroll
+  until something is selected. On the alternate screen the program gets all of them.
 * Positions are line numbers since the terminal was created (`cz_vt_line`), so a selection stays on its text while
   output scrolls. A row that autowrap continued has `CZ_VT_A_WRAP` in its last cell: such rows are joined
   without a line end. Blanks at line ends are dropped; both halves of a wide character belong together. A

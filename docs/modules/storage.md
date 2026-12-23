@@ -194,8 +194,8 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
   multi-block reads (DMA all blocks except the last, then PIO for the last one, as in Linux) is not
   verified. The same goes for 50 MHz high-speed signal integrity and the error-recovery paths
   (CRC/timeout retries).
-* Pulling and exchanging the card on the device: written from the SD specification and tested in QEMU and with the
-  fake controller only. Real contacts bounce, and a card can be pulled while it programs its flash.
+* Pulling the card and putting it back works on the device (tried by the user, run 51). Pulling it during a write and
+  exchanging it for another card were tested in QEMU and with the fake controller only.
 * SDHCI on the board (ALT3 on GPIO48-53) is unused: the controller drives WiFi.
 * UHS-I (1.8 V, SDR50/104) is not supported: the board has no 1.8 V switch on the SD slot.
 

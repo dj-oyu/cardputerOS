@@ -981,12 +981,9 @@ static void check_display_wake(void)
 
 /* Key click (audio.keyclick, Settings > Sound / Keyboard): a 4 ms tick at
  * 2.4 kHz on every key press, from every keyboard (built-in, USB, the
- * emulator).  Skipped while a stream plays (music, a call to cz_audio_open):
- * a tick mixed into the music is only noise.  The setting is re-read at most
- * every 2 s, like input.repeat_*.  Weak: the UI links without the audio
- * driver. */
+ * emulator), mixed into what plays.  The setting is re-read at most every
+ * 2 s, like input.repeat_*.  Weak: the UI links without the audio driver. */
 extern int  cz_audio_beep(u32 freq, u32 ms) __attribute__((weak));
-extern bool cz_audio_is_open(void) __attribute__((weak));
 
 static void key_click(const cz_key_event_t *ev)
 {
@@ -1000,9 +997,8 @@ static void key_click(const cz_key_event_t *ev)
         read_ms = now;
         on = cz_setting_get_int("audio.keyclick", 0) != 0;
     }
-    if (!on || (cz_audio_is_open && cz_audio_is_open()))
-        return;
-    cz_audio_beep(2400, 4);
+    if (on)
+        cz_audio_beep(2400, 4);
 }
 
 static void input_thread(void *arg)

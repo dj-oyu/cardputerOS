@@ -3,6 +3,7 @@
  *
  *   Filetype: IR signals file
  *   Version: 1
+ *   # ac: daikin on cool 26 auto   (ours: an air conditioner and its last state)
  *   # key: P                        (ours, a comment elsewhere: the key that sends it)
  *   name: Power
  *   type: parsed
@@ -198,6 +199,8 @@ int cz_ir_parse(const char *text, size_t len, cz_ir_remote_t *out)
             char k = le > p ? parse_key(p, le) : 0;
             if (k)
                 next_key = k;
+            if (le - p > 6 && !memcmp(p, "# ac: ", 6))
+                cz_ir_ac_parse(p + 6, (size_t)(le - p - 6), &out->ac);   /* else a comment like any other */
             p = next;
             continue;
         }
@@ -311,6 +314,11 @@ int cz_ir_format(const cz_ir_remote_t *r, char **text, size_t *len)
 {
     buf_t b = { 0 };
     add(&b, "Filetype: IR signals file\nVersion: 1\n");
+    if (r->ac.brand) {
+        char ac[48];
+        cz_ir_ac_format(&r->ac, ac, sizeof(ac));
+        add(&b, "# ac: %s\n", ac);
+    }
     for (int i = 0; i < r->n; i++) {
         const cz_ir_signal_t *s = &r->b[i].sig;
         if (r->b[i].key)
