@@ -11,9 +11,9 @@ const suites = [
     flowguard:1, flowcheck:1, read:240, make:240, write:146, update:240, across:1320, callloop:53
   }],
   ["ipa ipa-guard", {ipaguard:1, pick:1128, sum:1272, second:1272, fourth:1272, each:1272}],
-  ["ctor-guard shell-guard", {shellcheck:1, ctorcheck:1, ctxcheck:1, pathcheck:1}],
+  ["ctor-guard shell-guard lazy-guard", {lazycheck:1, shellcheck:1, ctorcheck:1, ctxcheck:1, pathcheck:1}],
   ["move-guard", {movecheck:1}],
-  ["links-guard", {linkcheck:1}]
+  ["links-guard json-guard", {linkcheck:1, jsoncheck:1}]
 ];
 
 for (const [names, expected] of suites) {
@@ -23,7 +23,7 @@ for (const [names, expected] of suites) {
     toggle(entry, 15);
     try {
       for (const [key, value] of Object.entries({...expected, verify:1, wrong:-7, ping:42})) {
-        const repeat = ["ctxcheck", "shellcheck"].includes(key) ? 100 : 4;
+        const repeat = ["ctxcheck", "shellcheck", "lazycheck"].includes(key) ? 100 : 4;
         for (let i = 0; i < repeat; i++) {
           const result = oxideRoute("/" + key, 42);
           if (result !== value) throw Error(key + " returned " + result);
