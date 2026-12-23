@@ -82,7 +82,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     cache = read("Xcalc.ts.czc")
     assert cache.startswith(b"CZC1") and hashlib.sha256(new.read_bytes()).digest() in cache
     assert hashlib.sha256(dep.read_bytes()).digest() not in cache
-    assert b"graph-v3" in cache and hashlib.sha256(decl.read_bytes()).digest() in cache
+    assert b"graph-v4" in cache and hashlib.sha256(decl.read_bytes()).digest() in cache
     assert hashlib.sha256(changed.read_bytes()).digest() not in cache
     assert read("Counter.tsx.czc").startswith(b"CZC1")
     assert b"Wrong.ts.czc" not in subprocess.check_output(

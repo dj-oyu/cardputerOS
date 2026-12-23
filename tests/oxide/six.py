@@ -28,7 +28,7 @@ assert s.count(anchor) == 1
 p.write_text(s.replace(anchor, """            unsafe extern "C" { fn hint_mask() -> u32; }
             let bit = if slot == 0 && kind.starts_with("op.") { 1 }
                 else if slot == 0 && kind.starts_with("field.") { 2 }
-                else if slot == 0 && kind.starts_with("method.") { 4 }
+                else if slot == 0 && kind.starts_with("call.") { 4 }
                 else if matches!(kind, "Float64Array" | "Int32Array" | "Uint32Array") { 8 }
                 else { 16 };
             if unsafe { hint_mask() } & bit != 0 {

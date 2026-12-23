@@ -79,7 +79,7 @@ static bool validate(const u8 *p,size_t n,const char *path,const char *draft,siz
     }
     if(body.n||parts[4].n%12)return false;
     /* Apply the compiler policy to publication, queries and execution too. */
-    static const char revision[]="\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v3";
+    static const char revision[]="\x01\0\0\0\xff\x03\0" "czc" "\x08\0graph-v4";
     size_t tag=sizeof(revision)-1;
     if(parts[2].n<tag||memcmp(parts[2].p+parts[2].n-tag,revision,tag))return false;
     cz_sha256_ctx ctx;u8 hash[32];cz_sha256_init(&ctx);

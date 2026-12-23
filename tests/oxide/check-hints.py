@@ -24,12 +24,12 @@ def read(path):
     return js, records
 
 js, records = read(sys.argv[1])
-assert records[-1] == (1, 255, "czc", "graph-v3"), "rebuild stale CZC"
+assert records[-1] == (1, 255, "czc", "graph-v4"), "rebuild stale CZC"
 sources = sorted((row, kind[7:]) for row, _, _, kind in records if kind.startswith("source."))
 def module(row):
     return max((pair for pair in sources if pair[0] <= row), default=(0, ""))[1]
 facts = [(r, name, kind) for r, slot, name, kind in records
-         if not slot and kind.startswith(("field.", "op.", "method."))]
+         if not slot and kind.startswith(("field.", "op.", "call."))]
 hono = [(r, name, kind) for r, name, kind in facts if module(r).startswith("/sd/zhono/")]
 fields = {r for r, _, k in hono if k.startswith("field.")}
 print(len(records), "records,", len(hono), "Hono facts,", len(fields), "Hono functions with fields")
@@ -54,8 +54,11 @@ def audit(log):
         assert sum(k.startswith("field.") for k in expected) == int(count), (row, expected)
         mask = sum(bit for bit, op in OP_BITS if "op."+op+".number" in expected)
         assert mask == int(ops), (row, expected)
-        targets = [int(k.split(".")[-2]) for k in expected if k.startswith("method.")]
-        assert int(method) == (targets[0] if len(targets) == 1 else 0xffffffff if targets else 0)
+        targets = [int(k.split(".", 4)[3]) for k in expected
+                   if k.startswith("call.") and ".property." in k and k.split(".", 4)[4].startswith("number\t")]
+        assert not int(method) or int(method) in targets
+        if name == "methods":
+            assert int(method) != 0
         args = [0]*8
         for line, slot, _, kind in records:
             if line == row and 0 < slot < 8:

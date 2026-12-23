@@ -2,8 +2,8 @@
 
 Use the strict build/czc objects and a disposable copy of the matching SD image
 with the node runtime. Use the edited XHono.ts fixture from zcode-fixture.py.
-The measured graph-v3 CZC SHA-256 was
-116dd158959257acb33806ebb50a8905c5d72645e57521559b2efc77dab0e634.
+The measured graph-v4 CZC SHA-256 was
+0f8cdd991e500703af418af0cb00f110014e664a1708042f3646ac4e5d98c28f.
 This diagnostic embeds the CZC. Never install the diagnostic kernel.
 
     TRACE_CALLS=1 SIX_CZC=XHono.ts.czc bash tests/oxide/zcode-link.sh
@@ -33,3 +33,13 @@ Hono also issued 600 implicit field initializations, 600 handler calls and
 RegExpExec). StringCharCodeAt varied with path length (2760). StringIndexOf
 ran 1200 times, StringSlice and ArrayPush 600 each. No inference about cycles
 or other routers, middleware or async workloads follows from these counts.
+
+With graph-v4 the identical JS has 226 call records, 184 in Hono modules.
+The JIT matched 39 of 57 compiled Hono call instructions outside the bundle
+wrapper, including all 11 explicit sites executed during the 600 requests.
+Of the four internal JS sites, #dispatch and new Context have matching target
+rows. getPath and router.match have signatures only. The element handler has
+an any result. The implicit class initializer has no explicit call token.
+The arithmetic inliner still recorded 3810 hits on Mixer.mix and zero inside
+Hono. CZC grew from 59187 to 80612 bytes. Peak tracked Oxide allocation with
+the probes grew from 1153472 to 1158272 bytes.

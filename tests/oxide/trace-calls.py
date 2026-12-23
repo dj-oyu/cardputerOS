@@ -28,7 +28,7 @@ shutil.copy("tests/oxide/calls.rs", jit.with_suffix("")/"calls.rs")
 after(jit, "mod scalar;", "\npub(super) mod calls;")
 after(jit, "pub(crate) struct Cache {", "\n    profile: calls::Profile,")
 after(jit, "pub(crate) fn report(&self) {", "\n        self.profile.dump();")
-after(jit, "facts.original = line;", "\n        calls::describe(u, facts);")
+after(jit, "facts.original = line;", "\n        calls::describe(self, u, facts);")
 after(jit, "            labels.push(a.words.len());", """
             if calls::is_call(i.op) {
                 assert!(unit.code[pc].op == i.op && unit.code[pc].b == i.b && unit.code[pc].c == i.c);

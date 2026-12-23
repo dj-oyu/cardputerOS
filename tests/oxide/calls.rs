@@ -29,7 +29,7 @@ impl Profile {
     }
 }
 
-pub(super) fn describe(u: &CodeUnit, f: Facts) {
+pub(super) fn describe(cache: &Cache, u: &CodeUnit, f: Facts) {
     let c = &u.code;
     let methods = c.iter().filter(|i| i.op == Opcode::CallMethod).count();
     let first = c.first().unwrap();
@@ -64,7 +64,10 @@ pub(super) fn describe(u: &CodeUnit, f: Facts) {
     ));
     for (pc, i) in c.iter().enumerate() {
         if is_call(i.op) {
-            let (_, col) = u.position(pc as u32).unwrap_or_default();
+            let (line, col) = u.position(pc as u32).unwrap_or_default();
+            if let Some(h) = cache.call_hint(f.original, u, pc) {
+                log(format!("CALLHINT {} {pc} {line} {col} {}", f.original, h.target));
+            }
             log(format!(
                 "CALLPC {} {} {} {} {}",
                 f.original,

@@ -36,7 +36,7 @@ python3 tests/oxide/zcode-fixture.py "$HONO_TAR_GZ" build/oxtrace/sd
 メソッド、TypedArray 引数の照合結果。SITE は GetField の命令位置、GUARD は
 slot_fast の試行数と成功数。検査結果はプロパティごとに成功数/試行数を表示する。
 数値なしはこの経路での試行記録なし、? は命令位置から名前を特定できない箇所。
-graph-v3 は field.<行>:<列>.<名前>.<型> を出力する。実行 JS の行・列は1始まりで、
+graph-v4 は field.<行>:<列>.<名前>.<型> を出力する。実行 JS の行・列は1始まりで、
 通常はドットの位置を指す。関数と命令位置の両方が一致した GetField のみ JIT で
 ガードを生成する。古い位置情報なしのフィールドは通常のインラインキャッシュに戻る。
 文字列・配列・タプルの組み込み length は除外し、自前の length は対象に残す。
@@ -123,7 +123,7 @@ EV 行は呼出番号、種別、4個の値。VM 初期化中のイベントは�
 | 8 | ObjectHeader の回収前の穴、新規回収数、生存数、長さ |
 | 9 | 回収前と回収後の拡張予測（1 は ObjectHeader、2 は Value、3 は両方）、通常の回収判定、上限超過判定 |
 
-### graph-v3 の実行ヒントを6条件で比較
+### graph-v4 の実行ヒントを6条件で比較
 
 QEMU の zcode が生成した Hono tiny TS 版の XHono.ts.czc を使用する。
 `SIX_CZC=path/to/XHono.ts.czc bash tests/oxide/zcode-link.sh` はチェックサムと末尾の世代、

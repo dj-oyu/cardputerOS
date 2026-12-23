@@ -194,6 +194,8 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 		fn    *binding
 		slot  int
 		field point
+		key   point
+		gen   *ast.Node
 	}
 	var matches []match
 	rows := map[int]int{}
@@ -232,7 +234,7 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 			current = prev
 			return false
 		}
-		if current == nil || n.Kind != ast.KindIdentifier {
+		if current == nil || (n.Kind != ast.KindIdentifier && n.Kind != ast.KindPrivateIdentifier) {
 			return n.ForEachChild(collect)
 		}
 		pos := astnav.GetStartOfNode(n, gen, false)
@@ -271,7 +273,7 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 		}
 		at := a[orig.line] + off
 		tok := astnav.GetTokenAtPosition(sf, at)
-		if tok == nil || tok.Kind != ast.KindIdentifier || astnav.GetStartOfNode(tok, sf, false) != at {
+		if tok == nil || tok.Kind != n.Kind || astnav.GetStartOfNode(tok, sf, false) != at {
 			return false
 		}
 		owner := tok.Parent
@@ -295,7 +297,7 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 		if tok.Parent.Kind != ast.KindParameter || tok.Parent.Name() != tok {
 			slot = 0
 		}
-		m := match{tok: tok, fn: current, slot: slot}
+		m := match{tok: tok, fn: current, slot: slot, key: point{row, col}, gen: n}
 		if n.Parent.Kind == ast.KindPropertyAccessExpression && n.Parent.Name() == n && n.Text() == tok.Text() {
 			m.field = point{row, col}
 		}
@@ -304,17 +306,21 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 	}
 	gen.AsNode().ForEachChild(collect)
 	valid := func(b *binding) bool { return b != nil && !b.ambiguous && rows[b.row] == 1 }
-	hints := hintWriter{fields: make(map[point]fieldHint)}
+	hints := hintWriter{calls: make(map[point]callHint), fields: make(map[point]fieldHint)}
 	count, facts := 0, 0
 	intrinsicLength := func(t *checker.Type) bool {
 		return t.Flags()&checker.TypeFlagsStringLike != 0 || c.IsArrayType(t) || checker.IsTupleType(t)
 	}
-	// Only methods present in the bundle can be direct call targets.
-	methods := map[string]bool{}
-	for decl, b := range owners {
-		if decl.Kind == ast.KindMethodDeclaration && valid(b) && decl.Name().Kind == ast.KindIdentifier {
-			methods[decl.Name().Text()] = true
+	// Capture signature facts independently of the consumer's inline policy.
+	typeName := func(t *checker.Type) string {
+		if t == nil {
+			return "unknown"
 		}
+		name := c.TypeToString(t)
+		if len(name) > 128 || strings.ContainsAny(name, "\t\n\r\x00") {
+			return "unknown"
+		}
+		return name
 	}
 	seen := map[*ast.Node]bool{}
 	for _, m := range matches {
@@ -322,6 +328,28 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 			continue
 		}
 		def, name, owner, tok := m.fn.row, m.fn.name, m.fn.owner, m.tok
+		if call, form := callAt(tok); call != nil {
+			if generated, kind := callAt(m.gen); generated != nil && kind == form {
+				if sig := c.GetResolvedSignature(call); sig != nil && sig.Declaration() != nil {
+					target := 0
+					if b := owners[sig.Declaration()]; valid(b) {
+						target = b.row
+					}
+					args := make([]string, 0, len(call.Arguments()))
+					for _, arg := range call.Arguments() {
+						args = append(args, typeName(c.GetTypeAtLocation(arg)))
+					}
+					result := typeName(c.GetReturnTypeOfSignature(sig))
+					detail, _ := json.Marshal([]any{tok.Text(), args})
+					if len(detail) <= 1024 {
+						hints.calls[m.key] = callHint{def, name, form + "." + strconv.Itoa(target) + "." + result + "\t" + string(detail)}
+					}
+				}
+			}
+		}
+		if tok.Kind == ast.KindPrivateIdentifier {
+			continue
+		}
 		if m.slot > 0 && m.slot < 8 {
 			t := c.GetTypeAtLocation(tok)
 			kind := ""
@@ -426,23 +454,7 @@ func annotate(entry string, files map[string]string, js, data []byte) ([]byte, b
 				hints.fields[m.field] = fieldHint{def, name, tok.Text(), kind}
 				facts++
 				continue
-			case ast.KindCallExpression:
-				callee := node.AsCallExpression().Expression
-				if callee.Kind != ast.KindPropertyAccessExpression || callee.Name().Kind != ast.KindIdentifier || !methods[callee.Name().Text()] {
-					continue
-				}
-				sig := c.GetResolvedSignature(node)
-				if sig == nil || sig.Declaration() == nil || sig.Declaration().Kind != ast.KindMethodDeclaration {
-					continue
-				}
-				if c.GetReturnTypeOfSignature(sig) != c.GetNumberType() {
-					continue
-				}
-				method := sig.Declaration().Name()
-				if method == nil || method.Kind != ast.KindIdentifier || !valid(owners[sig.Declaration()]) {
-					continue
-				}
-				info = "method." + c.TypeToString(c.GetTypeAtLocation(callee.AsPropertyAccessExpression().Expression)) + "." + method.Text() + "." + strconv.Itoa(owners[sig.Declaration()].row) + ".number"
+
 			default:
 				continue
 			}
@@ -530,11 +542,40 @@ func (b *blob) text(s string) {
 	*b = append(*b, s...)
 }
 
+// Identify the callee token itself. Never attribute a nested argument's
+// signature to the enclosing call. A property can be interface-dispatched.
+func callAt(key *ast.Node) (*ast.Node, string) {
+	expr := key
+	form := "function"
+	if key.Parent.Kind == ast.KindPropertyAccessExpression && key.Parent.Name() == key {
+		expr = key.Parent
+		form = "property"
+	}
+	for expr.Parent.Kind == ast.KindElementAccessExpression && expr.Parent.AsElementAccessExpression().Expression == expr {
+		expr = expr.Parent
+		form = "element"
+	}
+	n := expr.Parent
+	if n.Kind == ast.KindCallExpression && n.AsCallExpression().Expression == expr {
+		return n, form
+	}
+	if n.Kind == ast.KindNewExpression && n.AsNewExpression().Expression == expr {
+		return n, "new"
+	}
+	return nil, ""
+}
+
+type callHint struct {
+	row      int
+	fn, info string
+}
+
 type fieldHint struct {
 	row           int
 	fn, key, kind string
 }
 type hintWriter struct {
+	calls   map[point]callHint
 	fields  map[point]fieldHint
 	data    blob
 	invalid bool
@@ -588,6 +629,54 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 		println("transform map", string(t.Map[:min(100, len(t.Map))]))
 		return nil, false
 	}
+	// Resolve final positions after whitespace minification. Oxide uses
+	// the opening paren, except for return calls (parser/statements.rs).
+	if len(records.calls) > 0 {
+		code := string(t.Code)
+		final := parser.ParseSourceFile(ast.SourceFileParseOptions{FileName: "/min.js", Path: tspath.Path("/min.js")}, code, core.GetScriptKindFromFileName("/min.js"))
+		starts := []int{0}
+		for i, b := range t.Code {
+			if b == '\n' {
+				starts = append(starts, i+1)
+			}
+		}
+		locate := func(pos int) point {
+			r := sort.Search(len(starts), func(i int) bool { return starts[i] > pos }) - 1
+			return point{r, pos - starts[r]}
+		}
+		var walk func(*ast.Node) bool
+		walk = func(key *ast.Node) bool {
+			if key.Kind != ast.KindIdentifier && key.Kind != ast.KindPrivateIdentifier {
+				return key.ForEachChild(walk)
+			}
+			call, form := callAt(key)
+			if call == nil {
+				return false
+			}
+			v, ok := mp[locate(astnav.GetStartOfNode(key, final, false))]
+			if !ok {
+				return false
+			}
+			h, ok := records.calls[v.point]
+			if !ok || !strings.HasPrefix(h.info, form+".") {
+				return false
+			}
+			pos := key.End()
+			if form == "element" {
+				pos = call.AsCallExpression().Expression.End()
+			}
+			if pos >= len(code) || code[pos] != '(' {
+				return false
+			}
+			if form != "new" && call.Parent.Kind == ast.KindReturnStatement {
+				pos = astnav.GetStartOfNode(call.Parent, final, false)
+			}
+			pt := locate(pos)
+			records.put(h.row, 0, h.fn, "call."+strconv.Itoa(pt.line+1)+":"+strconv.Itoa(pt.col+1)+"."+h.info, "", 0, 0)
+			return false
+		}
+		final.AsNode().ForEachChild(walk)
+	}
 	var prev int
 	for j, line := range strings.Split(string(t.Code), "\n") {
 		for k := 0; k <= len(line); k++ {
@@ -613,7 +702,7 @@ func pack(entry string, files map[string]string, js []byte, records hintWriter, 
 		}
 	}
 	// An ignored slot keeps CZC1 readable by existing engines. See cz_czc_cached.
-	records.put(1, 255, "czc", "graph-v3", "", 0, 0)
+	records.put(1, 255, "czc", "graph-v4", "", 0, 0)
 	if records.invalid {
 		return nil, false
 	}
