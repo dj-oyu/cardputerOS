@@ -161,6 +161,7 @@ console.log("ms-cache-ok");
     (files / "adapters.mjs").write_bytes(Path("tests/integration/node_adapters.mjs").read_bytes())
     (files / "webpipe.mjs").write_bytes(Path("tests/integration/node_web_pipeline.mjs").read_bytes())
     (files / "codecs.mjs").write_bytes(Path("tests/integration/node_web_codecs.mjs").read_bytes())
+    (files / "iterators.mjs").write_bytes(Path("tests/integration/node_iterators.mjs").read_bytes())
     (files / "response.mjs").write_bytes(Path("tests/integration/node_response.mjs").read_bytes())
     (files / "file-blob.mjs").write_bytes(Path("tests/integration/node_file_blob.mjs").read_bytes())
     (files / "agent-queue.mjs").write_bytes(Path("tests/integration/node_agent_queue.mjs").read_bytes())
@@ -825,6 +826,7 @@ console.log('emitted', n);
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/adapters.mjs\n; wait adapters-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/webpipe.mjs\n; wait web-pipeline-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/codecs.mjs\n; wait web-codecs-ok",
+        r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/iterators.mjs\n; wait iterators-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/response.mjs\n; wait response-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/file-blob.mjs\n; wait file-blob-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/agent-queue.mjs\n; wait agent-queue-ok",

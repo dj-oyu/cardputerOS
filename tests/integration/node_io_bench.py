@@ -14,6 +14,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     root = Path(tmp)
     scripts = root / "scripts"
     scripts.mkdir()
+    (scripts / "iteration.mjs").write_bytes(Path(__file__).with_name("node_iteration_bench.mjs").read_bytes())
     (scripts / "parser.js").write_text(r"""
 import {createServer} from "node:http";
 import {Socket} from "node:net";
@@ -94,6 +95,7 @@ console.log("save-ms",Number(process.hrtime.bigint()-start)/1e6);
                     "--extra",f"{scripts}=scripts","--extra",f"{root / 'data'}=bench.dat"],check=True)
     limit = "--memory-limit-mib=2 " if args.low_memory else ""
     steps = [r"wait boot complete; sleep 1; serial node /sd/scripts/parser.js\n; wait parser-ok",
+             r"sleep 0.5; serial node /sd/scripts/iteration.mjs\n; waitnew iteration-ok",
              r"sleep 0.5; serial node /sd/scripts/json.js text\n; wait json-us text",
              r"sleep 0.5; serial node /sd/scripts/json.js direct\n; wait json-us direct",
              r"sleep 0.5; serial node /sd/scripts/json.js ascii\n; wait json-us ascii",

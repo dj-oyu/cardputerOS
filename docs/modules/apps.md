@@ -148,6 +148,18 @@ cluster as a replacement hint and locks out writers during the read.
 RAM files use a revision counter checked again after each block.
 The tag is internal and can repeat. It provides no snapshot guarantee.
 
+The I/O benchmark also runs `node_iteration_bench.mjs`. Each
+`iteration-us` row reports a case name, median and p95 in microseconds
+over 32 trials after eight warmups, including GC. The `cursor` case reads
+32 two-byte arrays through `Response.bytes()`, `generator` yields those
+arrays directly, and `combined` yields the bytes read from each response.
+`fetch` and `fetch-gzip` measure one loopback round trip per trial on a
+single reused connection. The gzip payload is compressed before timing.
+The regular image serves a fixed response. On a diagnostic image with
+`oxideRoute`, both HTTP cases run the Hono route. To isolate the changes,
+vary the SD version of `fetch.js` independently of the QuickJS kernel and
+keep the other SD modules fixed.
+
 Run `python3 tests/integration/node_io_bench.py -B build/node --low-memory`
 with tracing enabled to compare JSON reads in fresh VMs. Each run measures
 the median of five reads after warmup on a 256 KiB quoted ASCII string,
@@ -172,6 +184,31 @@ Run `python3 tools/sync_node_core.py /path/to/cardputer-zero-llrt` to check
 the local snapshot, or add `--update` to refresh it. Builds work offline
 from the snapshot. Check both targets after changes. Keep I/O, allocation,
 VM ownership and wakeups in the respective hosts.
+
+For CZ_NODE, `tools/quickjs.py` embeds one request slot per async generator.
+The slot stays busy through promise settlement. Concurrent requests use
+the existing FIFO, including requests made by a getter on a result's
+`then` property. Only the active drain resumes the generator. Each call
+still returns its own promise and result. When `for await` adapts a sync
+iterator, the two handlers that capture only the completion bit are
+created lazily and traced with the JS context. The synchronous engine
+already passes native iterator values and completion flags separately.
+
+Primitive await inputs skip the temporary promise when promise hooks
+are absent. Objects still pass through PromiseResolve for observable
+constructor and thenable lookups. Fulfilled reactions enter the existing
+job queue with the current async frame. For an async generator the job
+holds the generator and its value directly until resumption. Pending
+and rejected promises keep both handlers and rejection tracking.
+Test job ordering, thenables, primitive identity and AsyncLocalStorage
+with `node_iterators.mjs` after changing this path.
+
+The private fetch body cursor consumes queued bytes directly, returns
+null at EOF and waits for input or decoding when needed. An exposed Web
+stream keeps its reader, tee and cancellation semantics. The node.py
+suite runs `node_iterators.mjs` for queued calls, reentry, async context
+and closing, and `node_response.mjs` for single consumption, file-like
+bodies, cloned responses and errors.
 
 When CZ_NODE is enabled, the shared QuickJS engine uses an ARMv8 NEON
 scanner for unescaped runs. UTF-8 input stops at the first high byte for
