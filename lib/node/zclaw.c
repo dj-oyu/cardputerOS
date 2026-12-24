@@ -28,6 +28,9 @@ static cz_proc_t *owner;
 enum request_kind { MESSAGE, PROPOSE_EDIT, REVIEW, ASK, AUTO, SAVE_EDIT, DROP_EDIT };
 static enum request_kind request_kind;
 static char project[17];
+#ifdef CZ_ZCLAW_LONG_TEST
+static char *sample;
+#endif
 static cz_sem_t decision;
 static unsigned ticket;
 static char *details;
@@ -207,6 +210,9 @@ static int request(void *arg)
         snprintf(timeout,sizeof timeout,"%d",online?cz_sora_timeout():0);
         char *args[] = {"node", CZ_SORA_CHAT, prompt, timeout,
                         request_kind==PROPOSE_EDIT?"propose":NULL, NULL};
+#ifdef CZ_ZCLAW_LONG_TEST
+        if (sample && !strcmp(prompt,"@longchat")) { args[2]=sample; args[3]="300"; }
+#endif
         rc = cz_sora_run(&tty, args[4]?5:4, args);
     }
     cz_tty_release(&tty);
@@ -302,6 +308,10 @@ static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
     if (cz_proc_self()!=owner) sora.unread = false;
     if (!sora.busy) out->text=sora.reply;
 }
+
+#ifdef CZ_ZCLAW_LONG_TEST
+#include "../../tests/integration/longchat.inc"
+#endif
 
 static void chat_main(void *unused)
 {
