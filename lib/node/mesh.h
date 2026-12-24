@@ -55,6 +55,22 @@ static bool mesh_draw(layer_t *dst, const void *tex, int w, int h,
                 if (s<minS || t<minT || s+t>maxST) continue;
                 if (sprite) {
                     float tu=(u+s*du)/32.f, tv=(v+t*dv)/32.f;
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+                    if (dst->rgba) {
+                        u64 rgba=sprite_filter((const u32 *)tex+1,w,h,mirror?w-tu:tu,tv);
+                        u32 *out=&dst->rgba[y*dst->w+x];
+                        unsigned inv=255-(unsigned)(rgba>>48);
+                        if (inv!=255) {
+                            u32 result=0;
+                            for (int k2=0;k2<4;k2++) {
+                                unsigned v2=((rgba>>(k2*16))&255)+(((*out>>(k2*8))&255)*inv+127)/255;
+                                result|=CZ_MIN(v2,255u)<<(k2*8);
+                            }
+                            *out=result;
+                        }
+                        continue;
+                    }
+#endif
                     sprite_sample(dst->pixels+y*dst->w+x,(const u32 *)tex+1,w,h,mirror?w-tu:tu,tv);
                     continue;
                 }

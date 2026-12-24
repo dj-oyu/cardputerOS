@@ -108,6 +108,24 @@ void cz_smp_check_stack(int core)
 #ifdef CZ_POOL_RESIDENT
 static u32 received[CZ_POOL_CORES];
 
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+/* Called with IRQ delivery masked. CNTV is local to this PE. A pending
+ * timer or mailbox wakes WFI without entering the mailbox-only vector.
+ * Leave the mailbox pending for the normal IRQ path after unmasking. */
+void cz_smp_timed_idle(int core, u64 deadline)
+{
+    uintptr_t ctl=CZ_LOCAL_BASE+0x40+4u*(u32)core;
+    u32 saved=mmio_read32(ctl);
+    mmio_write32(ctl,saved|(1u<<3));
+    cz_timer_hw_set_deadline(deadline);
+    while (!mmio_read32(MBOX_CLR(core)) && cz_time_us()<deadline)
+        __asm__ volatile("dsb sy\n wfi" ::: "memory");
+    cz_timer_hw_set_deadline(~0ULL);
+    mmio_write32(ctl,saved);
+    __asm__ volatile("dsb sy\n isb" ::: "memory");
+}
+#endif
+
 void cz_smp_ipi_enable(bool enable)
 {
     if (enable) __asm__ volatile("msr daifclr, #2; isb" ::: "memory");

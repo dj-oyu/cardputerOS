@@ -14,6 +14,10 @@
 extern int oxide_execute(const u8 *data, size_t size, bool cached, bool gui, bool emit);
 
 typedef struct {
+#ifdef CZ_OXIDE_WORKERS
+    struct oxide_worker *workers[2];
+    int next_worker;
+#endif
     cz_tty_t *tty;
     node_view_t *view;
     node_io_t io;
@@ -39,11 +43,39 @@ typedef struct {
 /* Jobs, allocator callbacks and the frontend run on the VM thread.
  * The scheduler restores its context on every wake, including nested I/O. */
 static launch_t *current_vm(void) { return cz_thread_context(); }
-size_t *oxide_stack_floor(void) { return &current_vm()->stack_floor; }
+static int load_czc_file(launch_t *r, const char *path, bool installed, u8 **bytes,
+                         size_t *len, bool *hit, char error[256])
+{
+    *bytes=cz_czc_read(path,len);
+    *hit=*bytes!=NULL;
+    if (*hit) return 0;
+    if (installed && !strncmp(path,"/sd/apps/",9)) return 1;
+    cz_czc_info_t info;
+    int rc=cz_czc_build(r->tty,path,NULL,0,error,256,&info);
+    if (rc==130 || cz_proc_stopping()) return 130;
+    if (rc) return rc;
+    *bytes=cz_czc_read(path,len);
+    if (!*bytes) { strlcpy(error,"CZC validation failed",256); return 1; }
+    return 0;
+}
+#ifdef CZ_OXIDE_WORKERS
+static u8 *image_read_path(const char *,const u8 *,size_t *);
+void give(void *);
+#include "workers.h"
+#endif
+size_t *oxide_stack_floor(void) {
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) return &ow_self()->floor;
+#endif
+    return &current_vm()->stack_floor;
+}
 
 /* Match the Hono benchmark accounting, including the heap block header. */
 void *take(size_t n)
 {
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) return cz_private_resize(ow_self()->heap,NULL,n);
+#endif
     launch_t *r = current_vm();
     // Bytecode compilation and teardown can allocate for hundreds of ms
     // without entering the interpreter. Never run JS jobs from this path.
@@ -61,11 +93,20 @@ void *take(size_t n)
 }
 void give(void *p)
 {
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) {
+        if (p) cz_private_resize(ow_self()->heap,p,0);
+        return;
+    }
+#endif
     if (p) current_vm()->live -= cz_malloc_usable_size(p) + 32;
     cz_free(p);
 }
 void *oxide_resize(void *p, size_t size)
 {
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) return cz_private_resize(ow_self()->heap,p,size);
+#endif
     launch_t *r = current_vm();
     uintptr_t address = (uintptr_t)p;
     size_t old = cz_malloc_usable_size(p) + 32;
@@ -91,7 +132,12 @@ size_t oxide_memory(int field)
 }
 void report(const char *msg) { CZ_LOGD("oxide", "%s", msg); }
 void panic_report(void) { cz_panic("Oxide panic"); }
-void oxide_write(const u8 *p, size_t n) { cz_tty_write(current_vm()->tty, p, n); }
+void oxide_write(const u8 *p, size_t n) {
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) { ow_error(ow_self(),p,n); return; }
+#endif
+    cz_tty_write(current_vm()->tty, p, n);
+}
 
 void publish_code(const void *p, size_t size)
 {
@@ -101,6 +147,9 @@ void publish_code(const void *p, size_t size)
 
 int native_poll(void)
 {
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) return !cz_res_checkpoint(&ow_self()->res,false);
+#endif
     if (cz_should_yield()) cz_yield();
     if (current_vm()->exiting) return 1;
     if (cz_proc_stopping() || (!current_vm()->view && !current_vm()->reading && cz_shell_check_input(current_vm()->tty))) current_vm()->stopped = true;
@@ -140,6 +189,9 @@ static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
     cz_proc_set_notify(&r->io.ready);
     cz_shell_watch_input(r->tty, wake, &r->io.ready);
     int rc = oxide_execute(src, len, cached, r->view != NULL, r->emit);
+#ifdef CZ_OXIDE_WORKERS
+    ow_shutdown(r);
+#endif
     cz_shell_watch_input(r->tty, NULL, NULL);
     cz_proc_set_notify(NULL);
     node_io_close(&r->io);
@@ -159,32 +211,18 @@ static int execute_file(launch_t *r, bool *fallback)
 #ifdef CZ_OXIDE_METRICS
     u64 start = cz_time_us(), build_us = 0;
 #endif
-    u8 *data = cz_czc_read(r->input, &n);
+    u8 *data;
+    bool hit;
+    int load_rc=load_czc_file(r,r->input,fallback!=NULL,&data,&n,&hit,error);
 #ifdef CZ_OXIDE_METRICS
-    r->cache_hit = data != NULL;
+    r->cache_hit=hit;
+    if (!hit) build_us=cz_time_us()-start;
 #endif
-    if (!data) {
-        /* Installed apps may already be bundled. Keep /sd/apps free of
-         * new sidecars when launched by the GUI. */
-        if (fallback && !strncmp(r->input, "/sd/apps/", 9)) {
-            *fallback = true;
-            return 0;
-        }
-        cz_czc_info_t info;
-#ifdef CZ_OXIDE_METRICS
-        u64 before = cz_time_us();
-#endif
-        int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
-#ifdef CZ_OXIDE_METRICS
-        build_us = cz_time_us() - before;
-#endif
-        if (rc == 130 || cz_proc_stopping()) return 130;
-        if (!rc) data = cz_czc_read(r->input, &n);
-        if (!data) {
-            if (fallback) *fallback = true;
-            else cz_tty_printf(r->tty, "node: %s\n", rc ? error : "CZC validation failed");
-            return rc ? rc : 1;
-        }
+    if (load_rc) {
+        if (load_rc==130) return 130;
+        if (fallback) *fallback=true;
+        else cz_tty_printf(r->tty,"node: %s\n",error);
+        return load_rc;
     }
 #ifdef CZ_OXIDE_METRICS
     r->ready_us = cz_time_us();

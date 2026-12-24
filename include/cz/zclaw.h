@@ -8,6 +8,7 @@
 /* Persisted skin numbers are also the order of the Sora.js scene table. */
 enum cz_sora_skin { SKIN_B1, SKIN_A2, SKIN_A3, SKIN_B3, SKIN_C1, SKIN_C4, SKIN_D3, SKIN_COUNT };
 enum cz_sora_skin cz_sora_skin(void);
+int cz_sora_fps(void);
 
 /* Home needs only the two visible summaries. The outgoing row is a bitmap. */
 enum { CZ_SORA_LINES=2 };

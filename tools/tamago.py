@@ -146,10 +146,15 @@ if tsgo:
                         "fs/promises": "fs-promises.js", "./validators.js": "validators.js",
                         "./file-handle.js": "file-handle.js", "./dir.js": "dir.js",
                         "./fs-paths.js": "fs-paths.js", "./fs-tree.js": "fs-tree.js"}
+            if "-DCZ_OXIDE_WORKERS" in sys.argv:
+                builtins["worker_threads"] = "worker_threads.js"
+                declarations += "\n" + Path("lib/node/worker_threads.d.ts").read_text()
             # Use the complete Node SDK, including BuiltinModuleMap and bare aliases.
             std = ["es5", "es2015.core", "es2015.promise", "es2015.symbol",
                    "es2015.collection", "es2015.iterable", "es2016.array.include",
                    "es2018.asynciterable", "es2020.bigint", "esnext.disposable"]
+            if "worker_threads" in builtins:
+                std.append("es2017.sharedmemory")
             root.write_bytes(b"\n".join((libs / f"lib.{name}.d.ts").read_bytes() for name in std)
                              + b"\n" + declarations.encode())
             # Builtins are inputs to the bundle, just like the SD dependencies.

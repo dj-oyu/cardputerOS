@@ -299,7 +299,7 @@ export default function App(){
         h(Input,{value:workspace,placeholder:"例 radio",maxLength:16,
             onChange:v=>{workspace=v;redraw()},onMode:switchMode,onSubmit:selectTree}));
     return h(Column,{gap:1},
-        h(Canvas,{width:304,height:108,onFrame:animate,fps:15}),
+        h(Canvas,{width:304,height:108,onFrame:animate,fps:soraMotion?globalThis.soraFps||15:15}),
         h(Text,{color:0xfff0bd,size:16},pending?pending.target:inputGuide()),
         pending?h(UI.Confirm,{label:pending.kind==="create"?"y 作成  n 取消":"y 全文を送信  n 取消",onAnswer:answer}):
             h(Input,{value:draft,placeholder:hint,maxLength:96,onChange:change,onSubmit:submit,

@@ -1,7 +1,13 @@
 # ZClaw Companion を QEMU で試す
 
 新しいスキンを作る前に[ソラで詰めた顔・奥行き・時刻演出の記録](art-direction.md)を参照。
-通常の会話画面とホームでは「設定 → Home → スキン」で7種類を切り替える。
+「設定 → ホームとZClaw → スキン」で会話画面とホームの7種類を切り替える。
+その下の「全スキンの描画上限」で会話画面の上限を15 fps（初期値）と30 fpsから選ぶ。
+左右キーまたはEnterで変更し、次に開いた会話画面から反映する。
+動きの速さは同じで、15 fpsは描画回数を抑える。動きを止める場合は「ソラの動き」を切る。
+ホームのミニキャラは独自の低速な更新間隔を維持する。
+
+クラゲと焚火の [Worker実装とQEMUでの比較](reference/worker-threads.md) は実験用ビルドで試せる。
 以下の比較用ギャラリーとは画面の高さや吹き出しの配置が異なる。
 
 A2 の会話画面では、動作中の依頼と下書きがないとき、入室時に一度だけ片方の前足で2回招く。
@@ -91,7 +97,7 @@ shared/motion.js の bindRig が素材を読み、portrait が背景を一度だ
 
 顔の輪郭と表情は faceFrame の平行移動・回転・拡縮を共有する。顔の上の支点には独立した奥行きを与えない。B1 の目の中心と口の上側の支点は `node examples/zclaw/avatar/face-test.mjs` で描画前の座標を検査できる。
 
-B1 は Canvas の poseRig を介して [ShapoGFX](../../../third_party/shapo-gfx/CARDPUTER.md) の rig::Instance で15本のボーンの移動・回転を補間する。画像の選択、奥行きと拡縮は characters/B1.js と shared/motion.js が担当する。他の案は従来の JS 制御を使う。
+B1 は Canvas の poseRig を介して [ShapoGFX](../../../third_party/shapo-gfx/CARDPUTER.md) の rig::Instance で15本のボーンの移動・回転を補間する。A2、A3、B3、C1、C4 も同じ経路で姿勢を求める。D3 は独自の3D投影を使う。[rig の応用課題　クラゲと焚き火](reference/rig-flow.md) ではボーンの動きを輪郭に伝える。
 
 ### ソラの時計と空の演出
 

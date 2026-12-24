@@ -1,7 +1,8 @@
 import {period} from "../shared/city.js";
 import {randomBelow} from "../shared/clouds.js";
 import {W,c,cache,bg,mixRGB,rect,dot,oval,spark,ink,white,poly,badge} from "../shared/draw.js";
-import {art,scale,offset,createRig,ellipse,faceFrame,faceSprite,faceOval,faceStroke,mouth} from "../shared/motion.js";
+import {art,scale,offset,createRig,createFlow,createSkinGrid,ellipse,faceFrame,faceOval,faceStroke,mouth} from "../shared/motion.js";
+import {field,cells} from "../shared/fire-field.js";
 const {sin,cos,round:R,abs,max}=Math;
 
 function pine(x,y,s,col){
@@ -78,11 +79,89 @@ function lightCamp(){
         }
     }
 }
-const root=createRig(1);
+const root=createRig(4),wind=createFlow(),fireSkin=createSkinGrid("thermal",8,10);
+function startFire(temp,noise,tick){
+    const {Worker,copy,now}=globalThis.__czWorkers;
+    const frames=new SharedArrayBuffer(32+3*cells),state=new Int32Array(frames,0,8);
+    const tape=new SharedArrayBuffer(256);
+    copy(noise.buffer,0,tape,0,256);
+    copy(temp.buffer,0,frames,32,cells);
+    const fps=globalThis.soraFps||15,epoch=now()-(fps===30?22:30);
+    const worker=new Worker("/sd/zclaw/shared/fire-worker.js",{workerData:{frames,noise:tape,tick,fps,epoch}});
+    let shown=0,failed=false;
+    worker.on("error",()=>{failed=true});
+    worker.on("exit",()=>{failed=true});
+    return fuel=>{
+        if(failed)return -1;
+        Atomics.store(state,7,fuel);
+        const gen=Atomics.load(state,0),k=gen%3;
+        if(gen>shown&&Atomics.compareExchange(state,1+k,0,1)===0){
+            if(Atomics.load(state,4+k)===gen){
+                copy(frames,32+k*cells,temp.buffer,0,cells);
+                shown=gen;
+            }
+            Atomics.store(state,1+k,0);
+        }
+        if(shown)soraWorkerFrame(shown,R(1000*(now()-epoch-(shown-1)*1000/fps)));
+        return shown;
+    };
+}
+function prepareFire(set){
+    const tex=set.thermal=new ArrayBuffer(4+cells*4);
+    new Uint16Array(tex,0,2).set([32,40]);
+    const pixels=new Uint32Array(tex,4),temp=new Uint8Array(cells),noise=new Int8Array(256);
+    wind(0);
+    for(let i=0;i<256;i++)noise[i]=R(wind.tape[i]*15);
+    const sim=field(noise,temp);
+    let last=-1,frames=0,poll=null;
+    set.flow=(t,fuel)=>{
+        const tick=Math.floor(t*30);
+        if(last<0||tick<last)last=tick-1;
+        if(c.height===108&&typeof soraWorkerFrame==="function"){
+            // The shared mesh benchmark caches immutable textures. Our
+            // palette output changes every tick, even during warm-up.
+            if(++frames===1)soraWorkerFrame(0,0);
+            if(frames===32){
+                try{poll=startFire(temp,noise,last)}
+                catch{poll=null} // Continue the same field locally.
+            }
+        }
+        const gen=poll?poll(fuel):0;
+        if(gen<0)poll=null;
+        if(gen<=0)for(let n=max(last+1,tick-2);n<=tick;n++)sim.step(n,fuel);
+        last=tick;
+        sim.shade(pixels);
+    };
+}
 function flameKey(k,t){
     const lean=expression==="curious"||expression==="wink"?.17:
         expression==="puzzled"?-.16:expression==="think"?.09*sin(t*2.5):0;
-    root.key(k,0,-1,158,102,lean+.048*sin(t*5)+.021*cos(t*8));
+    root.key(k,0,-1,158,102,lean+.055*wind(t*1.7));
+    // Local offsets of the left, centre and right tongues.
+    for(let i=0;i<3;i++){
+        const gust=wind(t*2.1-.18*i,1),flicker=wind(t*3.8+i*.23,2+i);
+        root.key(k,i+1,0,6*gust+2*flicker,(i===1?10:14)*flicker+3*gust);
+    }
+}
+function tongues(r,t,power){
+    const ca=r[9],sa=r[10];
+    for(let j=0;j<=10;j++){
+        const y=8*j-76,rise=max(0,(-y-20)/56);
+        const wave=wind(t*3.7+j*.21,5)*(3+2*power)*rise;
+        // Stretch above the eyes. Limit the reach near the top of the LCD.
+        const lift=power*Math.min(23,max(0,-y-21)*.86);
+        const widen=1+power*.27*Math.min(1,rise*3);
+        for(let i=0;i<=8;i++){
+            const x=8*(i-4),f=Math.min(1,abs(i-4)/2.5);
+            const p=i<4?19:43;
+            const dx=r[31]-r[7]+(r[p]-r[31])*f;
+            const dy=r[32]-r[8]+(r[p+1]-r[32])*f;
+            const weight=rise*(.65+.35*rise);
+            fireSkin.point(i,j,x*widen+wave+weight*(dx*ca+dy*sa),
+                y-lift+rise*(dy*ca-dx*sa)*(1-.47*power));
+        }
+    }
+    fireSkin.draw();
 }
 
 // The bottom of the 154px study contains a baked English caption. In chat,
@@ -98,18 +177,25 @@ function backdrop(ctx){
     }
     ctx.drawImage(cache,0,0,0,0,W,ctx.height);
 }
+let effort=0,previous=0;
 function fireParts(t,m,blink){
     const chat=c.height===108;
+    const editing=chat&&globalThis.soraMotion&&globalThis.soraEditing?.();
+    const dt=Math.min(.1,max(0,t-previous));
+    previous=t;
+    effort=editing?Math.min(1,effort+dt*3.5):max(0,effort-dt*1.5);
+    const power=effort*effort*(3-2*effort);
     const size=chat?142/154:scale;
     const e=expression,happy=e==="happy"||e==="laugh",worry=e==="worry"||e==="puzzled";
     const shock=e==="shock",thinking=e==="think",focus=e==="focus";
     const pose=root.pose(t,flameKey);
     const x=chat?(pose[7]-offset)/scale:pose[7],y=pose[8]*size/scale;
     const flameScale=size/scale,heat=happy||shock?1.08:worry?.94:1;
-    // The root stays inside the stone ring and the face shares the flame pivot.
-    faceFrame(x,y,Math.atan2(pose[10],pose[9]),flameScale*(1+.035*sin(t*7)),
-        flameScale*(heat+.042*cos(t*6)));
-    faceSprite("flame",0,0,54,61,.5,.94);
+    const glow=wind(t*3.4,6);
+    faceFrame(x,y,Math.atan2(pose[10],pose[9]),flameScale*(1-.055*glow),
+        flameScale*(heat+.05*glow));
+    art.flow(t,R(power*24));
+    tongues(pose,t,power);
     const ink=0x361220;
     for(let s=-1;s<=1;s+=2){
         const u=8*s;
@@ -118,8 +204,8 @@ function fireParts(t,m,blink){
         }else{
             const r=shock?4:e==="deadpan"||e==="smug"?1:3;
             faceOval(u+(thinking?1.4:0),thinking?-21:-19,shock?2.5:1.7,max(.7,r*(1-blink)),ink);
-            if(focus||worry||e==="curious"){
-                const slope=focus?2:worry?-2:0;
+            if(focus||worry||e==="curious"||power>.5){
+                const slope=focus||power>.5?2:worry?-2:0;
                 faceStroke(u-3*s,-24+slope,u,-24,u+3*s,-24-slope,1.5,ink);
             }
         }
@@ -130,23 +216,23 @@ function fireParts(t,m,blink){
         faceStroke(-4,-15,0,-10,4,-15,2,ink);
     else mouth(0,-13,shock?3:e==="laugh"?5:3,max(m,shock?5:e==="laugh"?4:0),ink);
     // Each ember follows a stable path. Quiet the hearth while pondering.
-    for(let i=0;i<(thinking?2:6);i++){
+    for(let i=0;i<(power>.5?6:thinking?2:6);i++){
         const p=(embers[i]/96+t*(.26+embers[i+6]/300))%1;
         const drift=(embers[i+12]-48)*.3;
         ellipse(x+flameScale*(drift+3*sin(t*2+i*4)+p*6),
-            y-flameScale*(42+p*(20+embers[i]/5)),1,1,p<.55?0xffed64:0xff7421);
+            y-flameScale*(42+18*power+p*(20+embers[i]/5)),1,1,p<.55?0xffed64:0xff7421);
     }
     if(chat&&period===3){
-        const glint=sin(t*5)+.45*cos(t*8);
+        const glint=glow+.45*wind(t*4,2);
         rect(144,98,5,1,glint>0?0xffb453:0xce7a36);
         rect(170,97,4,1,glint>.55?0xffcd75:0xd98848);
     }
 }
 
 export default {
-    id:"C4",name:"焚き火",asset:"flame",homeX:192,restMouth:0,
+    id:"C4",name:"焚き火",asset:"C4",homeX:192,restMouth:0,
     label:"Waiting for input",background:camp,fallback:fire,
-    parts:["C4","flame"],backdrop,draw:fireParts,
-    reset(){cachedHeight=0;expression="calm"},
+    parts:["C4"],prepare:prepareFire,backdrop,draw:fireParts,
+    reset(){cachedHeight=0;expression="calm";effort=previous=0},
     setExpression(key){expression=key}
 };

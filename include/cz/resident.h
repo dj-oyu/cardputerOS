@@ -15,6 +15,9 @@ typedef enum {
 typedef struct {
     cz_res_state_t state;
     u32 sequence, reports, irqs;
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+    u32 wake_requests;
+#endif
     int core, result;
     u64 deadline_us;
     u64 queued_us, run_us, wait_us, paused_us;
@@ -42,4 +45,8 @@ int cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd);
  * Both are cooperative pause points and return false on cancellation. */
 bool cz_res_checkpoint(cz_resident_t *r, bool publish);
 bool cz_res_park(cz_resident_t *r, u64 deadline_us);
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+/* Worker only. Local absolute monotonic deadline, no owner notification. */
+bool cz_res_sleep_until(cz_resident_t *r, u64 deadline_us);
+#endif
 #endif

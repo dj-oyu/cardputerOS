@@ -263,7 +263,12 @@ int cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd)
         case CZ_RES_CANCEL: cancel(&slots[i]); break;
         case CZ_RES_PAUSE: r->pause = true; break;
         case CZ_RES_RESUME: r->pause = false; break;
-        case CZ_RES_WAKE: r->waiting = false; break;
+        case CZ_RES_WAKE:
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+            r->status.wake_requests++;
+#endif
+            r->waiting = false;
+            break;
         default: rc = -CZ_EINVAL; break;
         }
         if (!rc && cmd != CZ_RES_CANCEL && r->status.core) cz_smp_notify(r->status.core);
@@ -333,6 +338,37 @@ bool cz_res_park(cz_resident_t *r, u64 until)
 {
     return checkpoint(r, false, true, until);
 }
+
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+bool cz_res_sleep_until(cz_resident_t *r, u64 deadline)
+{
+    if (deadline>=~0ULL-1) return false;
+    while (cz_time_us()<deadline) {
+        cz_smp_ipi_enable(false);
+        u64 f=cz_smp_lock();
+        if (r->cancel || r->pause) {
+            cz_smp_unlock(f);
+            if (!checkpoint(r,false,false,0)) return false;
+            continue;
+        }
+        // Account local sleep without publishing a status/IRQ every tick.
+        u64 now=cz_time_us();
+        account(r,now,&stats,&r->status);
+        r->since=now;
+        r->status.state=CZ_RES_WAITING;
+        cz_smp_unlock(f);
+        cz_smp_timed_idle(r->status.core,deadline);
+        f=cz_smp_lock();
+        now=cz_time_us();
+        account(r,now,&stats,&r->status);
+        r->since=now;
+        r->status.state=CZ_RES_RUNNING;
+        cz_smp_unlock(f);
+        cz_smp_ipi_enable(true);
+    }
+    return cz_res_checkpoint(r,false);
+}
+#endif
 #endif
 
 void cz_pool_worker(int core)

@@ -8,6 +8,7 @@ import jelly from "./characters/A3.js";
 import bunny from "./characters/B3.js";
 import crt from "./characters/C1.js";
 import fire from "./characters/C4.js";
+import {cells,field} from "./shared/fire-field.js";
 import cat from "./characters/D3.js";
 import {configureSky,period} from "./shared/city.js";
 import {initStage} from "./shared/draw.js";
@@ -342,6 +343,84 @@ for(const scene of [fox,jelly,bunny,crt,fire,cat]){
     ctl.reset(scene);
 }
 console.log("Six chat skins, four lighting periods and twelve expressions passed");
+
+// Validate every projected triangle, including the small joints at the
+// ends of the jellyfish's arms and the flame's fastest rising edge.
+// The two runs share an identical noise tape. Verify a hot write pulse
+// and exact continuity when a Worker takes over an existing grid.
+{
+    const noise=Int8Array.from({length:256},(_,i)=>(i*71%31)-15);
+    const data=new Uint8Array(cells),warm=data.slice(),pixels=new Uint32Array(cells);
+    const quiet=field(noise,data),active=field(noise,warm);
+    let extra=0;
+    for(let i=0;i<120;i++){
+        quiet.step(i,0);active.step(i,24);
+        quiet.shade(pixels);
+        assert.equal(pixels[29*32+15]>>>24,255);
+        for(let p=0;p<32*20;p++)extra+=warm[p]-data[p];
+    }
+    assert.ok(extra>0);
+    const copy=data.slice(),resumed=field(noise,copy);
+    quiet.step(120,0);resumed.step(120,0);
+    assert.deepEqual(copy,data);
+    assert.equal(new Set(pixels).size,6);
+}
+for(const scene of [jelly,fire]){
+    bindRig(scene,fileURLToPath(new URL("./layers/",import.meta.url)));
+    const buffers=new Set();
+    let meshes=0;
+    const snapshot=[];
+    lcd.drawSpriteMesh=(buf,xy,cols,rows)=>{
+        buffers.add(xy);
+        meshes++;
+        const p=new Int16Array(xy),stride=2*(cols+1);
+        for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)for(let k=0;k<2;k++){
+            const a=(y+k)*stride+2*(x+k),b=a+(1-2*k)*2,d=a+(1-2*k)*stride;
+            assert.ok((p[b]-p[a])*(p[d+1]-p[a+1])>(p[d]-p[a])*(p[b+1]-p[a+1]),
+                scene.id+" inverted cell "+x+","+y);
+        }
+    };
+    for(let i=0;i<1200;i++){
+        if(i%100===0)scene.setExpression(keys[i/100]);
+        if(scene===fire&&i===0){
+            globalThis.soraMotion=true;
+            globalThis.soraEditing=()=>false;
+        }
+        if(scene===fire&&i%100===10)globalThis.soraEditing=()=>true;
+        if(scene===fire&&i%100===75)globalThis.soraEditing=()=>false;
+        meshes=0;
+        drawScene(scene,lcd,i/30,0);
+        assert.equal(meshes,scene===jelly?7:1);
+        if(scene===fire){
+            assert.equal(bones.length,4*12);
+            assert.equal(bones[7],158);
+            assert.equal(bones[8],102);
+            for(let j=1;j<=3;j++)assert.equal(bones[12*j],0);
+        }else{
+            assert.equal(bones.length,19*12);
+            for(let arm=0;arm<6;arm++){
+                const root=1+arm*3;
+                assert.equal(bones[root*12],0);
+                for(let j=root+1;j<=root+2;j++){
+                    const p=j*12;
+                    assert.equal(bones[p],j-1);
+                    const length=Math.hypot(bones[p+7]-bones[p-5],bones[p+8]-bones[p-4]);
+                    assert.ok(Math.abs(length-(41+4*cos(arm*2))/3)<.001);
+                }
+            }
+        }
+        if(i===0){
+            for(const buf of buffers)snapshot.push(new Int16Array(buf).slice());
+            drawScene(scene,lcd,0,0);
+            let j=0;
+            for(const buf of buffers)assert.deepEqual(new Int16Array(buf),snapshot[j++]);
+        }
+    }
+    assert.equal(buffers.size,scene===jelly?7:1);
+    if(scene===fire){delete globalThis.soraMotion;delete globalThis.soraEditing}
+    console.log(scene.id,"1200 poses, mesh orientation and buffer reuse passed");
+}
+lcd.drawSpriteMesh=check;
 
 // Each C1 pupil is rasterized from top to bottom. Check the visible
 // midpoint including pixel rounding and the extra roll in puzzled.

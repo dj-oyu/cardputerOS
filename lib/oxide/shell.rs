@@ -1,6 +1,9 @@
 use crate::{Runtime, RuntimeConfig};
 #[path = "io.rs"]
 mod io;
+#[cfg(feature="workers")]
+#[path = "workers.rs"]
+mod workers;
 #[allow(unsafe_op_in_unsafe_fn)]
 #[path = "../node/search.rs"]
 mod search;
@@ -55,12 +58,16 @@ fn error(s: &str) -> i32 {
 }
 
 fn eval(rt: &mut Runtime, src: &[u8], path: &str) -> Result<Value, i32> {
+    #[cfg(feature="workers")]
+    let start=unsafe { cz_time_us() };
     let debug = if path == "app.js" {
         DebugInfoMode::Full
     } else {
         DebugInfoMode::StripSource
     };
     let f = publish_script(rt, src, path, debug).map_err(|e| error(&e))?;
+    #[cfg(feature="workers")]
+    if path=="worker.js" { unsafe { oxide_entry_stats(0,cz_time_us()-start) }; }
     rt.run_script(f).map_err(|e| error(&rt.print_value(e.0)))
 }
 
@@ -204,7 +211,7 @@ fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
                         a[i].kind = 4;
                         a[i].len = bytes.len();
                         a[i].data = bytes.as_ptr();
-                        if op == 1 && i == 3 && a[0].value == 10.0 {
+                        if op == 1 && i == 3 && (a[0].value == 10.0 || a[0].value == 18.0) {
                             if bytes.len() > core::mem::size_of_val(&pose) {
                                 return Err(fail());
                             }
@@ -288,17 +295,23 @@ fn with_image<T>(digest: &[u8], read: impl FnOnce(&[u8]) -> Option<T>) -> Option
     result
 }
 
-fn run_entry(rt: &mut Runtime, source: &[u8], digest: &[u8]) -> Result<Value, i32> {
+// Some means an owner-provided snapshot (empty on a miss). A resident
+// never performs file I/O or touches the foreground VM's allocator.
+fn run_entry(rt: &mut Runtime, bytes: &[u8], pinned: Option<&[u8]>) -> Result<Value, i32> {
+    let Some(body) = rt.load_czc(bytes, 15) else { return Err(error("Invalid CZC")) };
     let start = unsafe { cz_time_us() };
-    let image = with_image(digest, |data| {
-        rt.load_image(data).ok().map(|f| (f, data.len()))
-    });
+    let mut decode = |data: &[u8]| rt.load_image(data).ok().map(|f| (f, data.len()));
+    let image = match pinned {
+        Some([]) => None,
+        Some(data) => decode(data),
+        None => with_image(&bytes[32..64], decode),
+    };
     if unsafe { native_poll() } != 0 {
         return Err(130);
     }
     let (entry, size) = match image {
         Some(pair) => pair,
-        None => (publish_script(rt, source, "app.js", DebugInfoMode::Full)
+        None => (publish_script(rt, body.as_bytes(), "app.js", DebugInfoMode::Full)
             .map_err(|e| error(&e))?, 0),
     };
     unsafe { oxide_entry_stats(size, cz_time_us() - start) };
@@ -348,6 +361,8 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
     if rt.install_print().is_err() {
         return error("Cannot install console");
     }
+    #[cfg(feature="workers")]
+    if !emit && workers::setup(&mut rt, None).is_err() { return error("Worker bootstrap failed"); }
     let init_start = unsafe { cz_time_us() };
     let events = match init_events(&mut rt) {
         Ok(h) => h,
@@ -359,10 +374,7 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
     };
     unsafe { oxide_builtin_stats(cz_time_us() - init_start, cfg!(feature = "static-builtins")) };
     let result = if cached {
-        let Some(body) = rt.load_czc(bytes, 15) else {
-            return error("Invalid CZC");
-        };
-        run_entry(&mut rt, body.as_bytes(), &bytes[32..64])
+        run_entry(&mut rt, bytes, None)
     } else {
         eval(&mut rt, bytes, "app.js")
     };

@@ -2,9 +2,8 @@
  * validated CZC1 snapshot. Oxide verifies the OXBC format and checksum. */
 #define IMAGE_LIMIT (4u * 1024 * 1024)
 
-static bool image_path(char path[CZ_PATH_MAX])
+static bool image_path(const char *src, char path[CZ_PATH_MAX])
 {
-    const char *src = current_vm()->input;
     size_t len = strlen(src);
     if (len + 5 > CZ_PATH_MAX || strncmp(src, "/sd/", 4)) return false;
     memcpy(path, src, len);
@@ -12,11 +11,11 @@ static bool image_path(char path[CZ_PATH_MAX])
     return true;
 }
 
-u8 *oxide_image_read(const u8 *digest, size_t *size)
+static u8 *image_read_path(const char *src, const u8 *digest, size_t *size)
 {
     char path[CZ_PATH_MAX];
     cz_file_t *f;
-    if (!image_path(path) || cz_open(path, CZ_O_RDONLY, &f)) return NULL;
+    if (!image_path(src,path) || cz_open(path, CZ_O_RDONLY, &f)) return NULL;
     i64 n = cz_fsize(f);
     u8 tag[32], *data = NULL;
     if (n > 32 && n <= IMAGE_LIMIT + 32 && cz_read(f, tag, 32) == 32 &&
@@ -38,11 +37,16 @@ u8 *oxide_image_read(const u8 *digest, size_t *size)
     return data;
 }
 
+u8 *oxide_image_read(const u8 *digest, size_t *size)
+{
+    return image_read_path(current_vm()->input,digest,size);
+}
+
 bool oxide_image_write(const u8 *digest, const u8 *data, size_t size)
 {
     char path[CZ_PATH_MAX];
     cz_stage_t *stage;
-    if (!size || size > IMAGE_LIMIT || !image_path(path) || cz_proc_stopping() ||
+    if (!size || size > IMAGE_LIMIT || !image_path(current_vm()->input,path) || cz_proc_stopping() ||
         cz_stage_begin(path, &stage)) return false;
     bool ok = !cz_stage_write(stage, digest, 32);
     for (size_t at = 0; ok && at < size;) {
@@ -70,6 +74,13 @@ void oxide_builtin_stats(u64 us, bool compiled)
 
 void oxide_entry_stats(size_t bytes, u64 us)
 {
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) {
+        ow_self()->entry_us=us;
+        ow_self()->image_bytes=bytes;
+        return;
+    }
+#endif
 #ifdef CZ_OXIDE_METRICS
     launch_t *r = current_vm();
     r->image_bytes = bytes;

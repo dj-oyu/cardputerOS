@@ -8,13 +8,31 @@ typedef struct {
     cz_shapo_t *ctx;
     u16 *pixels;
     int w,h;
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+    u32 *rgba;
+#endif
 } layer_t;
 
 #include "sprite.h"
 #include "mesh.h"
+#ifdef CZ_RIG_BENCH
+#include "../../tests/oxide/rig_bench.h"
+#endif
 
 typedef struct {
     layer_t layer[3]; /* leave one Shapo wrap for composing ordinary widgets */
+#ifdef CZ_RIG_SHARED
+    struct shared_rig *shared;
+    bool shared_enabled;
+#ifdef CZ_RIG_JS
+    int js_frames,js_repeat,js_skipped,js_gen,js_paint[31],js_age[31];
+    u64 js_first,js_last,js_epoch;
+    bool js_swap;
+#endif
+#ifdef CZ_RIG_AUTO
+    struct auto_rig *autonomous;
+#endif
+#endif
     cz_shapo_rig_t *rig;
     u16 *front;
     cz_rect_t dirty, placed;
@@ -29,6 +47,13 @@ typedef struct {
 #endif
 } animation_t;
 
+#ifdef CZ_RIG_SHARED
+#include "../../tests/oxide/rig_shared.h"
+#ifdef CZ_RIG_AUTO
+#include "../../tests/oxide/rig_auto.h"
+#endif
+#endif
+
 
 
 static void layer_free(layer_t *l)
@@ -40,6 +65,12 @@ static void layer_free(layer_t *l)
 
 static void animation_free(animation_t *a)
 {
+#ifdef CZ_RIG_SHARED
+    cz_free(a->shared);
+#ifdef CZ_RIG_AUTO
+    cz_free(a->autonomous);
+#endif
+#endif
     cz_shapo_rig_free(a->rig);
     for (int i=0; i<3; ++i) layer_free(&a->layer[i]);
     cz_free(a->front);
@@ -90,6 +121,16 @@ static const char *surface(animation_t *a, int argc, const oxide_arg_t *argv)
     }
     int op=p[0], i=p[1];
     if (i < 0 || i > 2) return "Canvas slot";
+#ifdef CZ_RIG_SHARED
+    // schedule() updates the frame rate even if the back buffer is busy.
+    if (!i && op!=1 && a->shared && a->shared->active) {
+        if (sr_complete(a->shared)) {
+            if (!sr_flush(a)) return "Shared mesh";
+        } else {
+            return sr_record(a->shared,p,argc,argv);
+        }
+    }
+#endif
     layer_t *l=&a->layer[i];
     if (op == 0) {
         if (!layer_init(a,i,p[2],p[3])) return "Canvas size or wrap limit";
@@ -178,6 +219,13 @@ static const char *surface(animation_t *a, int argc, const oxide_arg_t *argv)
         if (!rows) return "Canvas buffer";
         if (len%48 || len>24*48 || !cz_shapo_rig_pose(&a->rig,rows,(int)(len/48),p[2]/65536.f))
             return "Rig pose";
+#ifdef CZ_RIG_SHARED
+        if (!i && a->shared_enabled && l->w==304 && l->h==108 && (len==19*48 || len==4*48))
+            sr_begin(a,len==19*48 ? 7 : 1);
+#endif
+#ifdef CZ_RIG_BENCH
+        rb_pose(rows,(int)(len/48),p[2]/65536.f);
+#endif
         return NULL;
     }
     case 9: {
@@ -216,8 +264,15 @@ static const char *surface(animation_t *a, int argc, const oxide_arg_t *argv)
         if (len!=(size_t)(cols+1)*(rows+1)*4) return "Mesh length";
         for (size_t n=0; n<len/2; ++n)
             if (xy[n]<-8192 || xy[n]>8192) return "Mesh coordinate";
+#ifdef CZ_RIG_SHARED
+        if (!i && op==17 && a->shared && a->shared->collecting)
+            return sr_mesh(a,tex,w,h,xy,cols,rows,p[2]!=0);
+#endif
         if (!mesh_draw(l,tex,w,h,xy,cols,rows,op==17,op==17 && p[2],0))
             return "Mesh overdraw";
+#ifdef CZ_RIG_BENCH
+        if (op==17 && !i) rb_mesh(tex,w,h,xy,cols,rows,p[2]!=0);
+#endif
         break;
     }
     case 3:

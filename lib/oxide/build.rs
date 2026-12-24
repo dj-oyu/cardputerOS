@@ -41,11 +41,20 @@ fn main() {
         ("URL", "../node/sd/web-url.js"),
         ("WEB_EVENTS", "../node/sd/web-events.js"),
         ("BINDINGS", "bindings.js"),
-        ("UI", "../node/sd/ui.js"),
     ] {
         println!("cargo:rerun-if-changed={path}");
         let js = fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
         add(id, path.rsplit('/').next().unwrap(), &js);
+    }
+    println!("cargo:rerun-if-changed=../node/sd/ui.js");
+    println!("cargo:rerun-if-changed=../node/sd/ui-elements.js");
+    let ui = include_str!("../node/sd/ui.js");
+    let elements = include_str!("../node/sd/ui-elements.js");
+    let foreground = format!("((publish,surface)=>({ui})(publish,surface,({elements})()))");
+    add("UI", "ui.js", foreground.as_bytes());
+    if env::var_os("CARGO_FEATURE_WORKERS").is_some() {
+        println!("cargo:rerun-if-changed=workers.js");
+        add("WORKERS", "workers.js", &fs::read("workers.js").unwrap());
     }
     add("ENTRY", "entry.js", b"globalThis.__czExports?.default");
     add("EXIT", "exit.js", b"process._emitExit?.() ?? process.exitCode");

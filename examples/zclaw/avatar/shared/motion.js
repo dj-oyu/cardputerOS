@@ -1,5 +1,121 @@
 import {readFileSync,existsSync} from "node:fs";
 import {c,target,cache,bg,W,oval} from "./draw.js";
+import {randomBelow} from "./clouds.js";
+
+// Sample a continuous current at any time, including delayed joint keys.
+// A fixed tape keeps a paused scene still and avoids RNG calls per frame.
+export function createFlow(){
+    const tape=new Float32Array(256);
+    let ready=false;
+    const sample=(time,channel=0)=>{
+        if(!ready){
+            for(let i=0;i<tape.length;i++)tape[i]=randomBelow(255)/127-1;
+            ready=true;
+        }
+        const i=Math.floor(time),f=time-i,j=(i+37*channel)&255;
+        return tape[j]+(tape[(j+1)&255]-tape[j])*f*f*(3-2*f);
+    };
+    sample.tape=tape;
+    return sample;
+}
+
+// The experimental resident renderer publishes the face anchor with its pixels.
+// Send immutable assets only at startup. A zero result keeps the JS fallback.
+let autoPose=null, samples=0;
+let workerScene=null;
+
+function startBands(t,flow,jelly){
+    // End the notification-mode measurement and give its two slots back.
+    soraWorkerFrame(0,0);
+    const {Worker,copy,now}=globalThis.__czWorkers;
+    const share=buffer=>{
+        const result=new SharedArrayBuffer(buffer.byteLength);
+        copy(buffer,0,result,0,buffer.byteLength);
+        return result;
+    };
+    flow(0);
+    const tape=share(flow.tape.buffer);
+    const texture=jelly?{tentacle:share(art.tentacle),dome:share(art.dome)}:{flame:share(art.flame)};
+    const control=new SharedArrayBuffer(8*4),status=new Int32Array(control);
+    const bytes=128*54*4;
+    const frames=[new SharedArrayBuffer(96+bytes*3),new SharedArrayBuffer(96+bytes*3)];
+    const fps=globalThis.soraFps||15;
+    const lead=fps===30?22:30,epoch=now()-lead;
+    frames.forEach((buffer,band)=>new Worker("/sd/zclaw/shared/rig-worker.js",{workerData:{
+        jelly,band,fps,epoch,start:t-lead/1000,control,frames:buffer,texture,tape
+    }}));
+    const sprite=new ArrayBuffer(4+bytes*2);
+    new Uint16Array(sprite,0,2).set([128,108]);
+    const anchor=new Float32Array(7),other=new Float32Array(7);
+    const genTop=new Int32Array(frames[0]),genBottom=new Int32Array(frames[1]);
+    let shown=0;
+    return function(){
+        const gen=Math.min(Atomics.load(status,0),Atomics.load(status,1)),k=gen%3;
+        if(gen>shown && Atomics.compareExchange(status,2+k,0,1)===0){
+            if(Atomics.compareExchange(status,5+k,0,1)===0){
+                const index=8*k+7;
+                if(Atomics.load(genTop,index)===gen && Atomics.load(genBottom,index)===gen){
+                    copy(frames[0],32*k,anchor.buffer,0,28);
+                    copy(frames[1],32*k,other.buffer,0,28);
+                    for(let i=0;i<7;i++)if(anchor[i]!==other[i])throw Error("Worker pose mismatch");
+                    copy(frames[0],96+k*bytes,sprite,4,bytes);
+                    copy(frames[1],96+k*bytes,sprite,4+bytes,bytes);
+                    shown=gen;
+                }
+                Atomics.store(status,5+k,0);
+            }
+            Atomics.store(status,2+k,0);
+        }
+        if(!shown)return null;
+        c.drawSprite(sprite,jelly?208:158,54,128,108);
+        faceFrame(anchor[1],anchor[2],anchor[3],anchor[4],anchor[5]);
+        soraWorkerFrame(shown,R(1000*(now()-epoch-(shown-1)*1000/fps)));
+        return anchor;
+    };
+}
+export function residentPose(t,flow,jelly,expression){
+    if(c.height!==108 || expression!=="calm")return null;
+    if(typeof soraWorkerFrame==="function"){
+        if(++samples<78)return null;
+        if(!workerScene)workerScene=startBands(t,flow,jelly);
+        return workerScene();
+    }
+    if(typeof soraRigFrame!=="function")return null;
+    if(++samples<78)return null;
+    if(!autoPose){
+        flow(0);
+        autoPose=new Float32Array(7);
+        autoPose[0]=t;
+        soraRigFrame(jelly?19:4,autoPose.buffer,flow.tape.buffer,
+            jelly?art.dome:art.flame,jelly?art.tentacle:art.plume);
+    }
+    autoPose[0]=0;
+    soraRigFrame(0,autoPose.buffer);
+    if(!autoPose[0])return null;
+    faceFrame(autoPose[1],autoPose[2],autoPose[3],autoPose[4],autoPose[5]);
+    return autoPose;
+}
+
+// Reuse the same Q4 mesh for every frame. Coordinates are local to faceFrame.
+export function createSkinGrid(key,cols,rows){
+    const xy=new Int16Array(2*(cols+1)*(rows+1));
+    return {
+        point(i,j,x,y){
+            const k=2*(j*(cols+1)+i);
+            xy[k]=R(16*(offset+scale*faceX(x,y)));
+            xy[k+1]=R(16*scale*faceY(x,y));
+        },
+        // A one-cell ribbon shares a single transform across each row.
+        span(j,x,y,r){
+            const k=j*4,a=16*scale*fc*fw,b=16*scale*fs*fw;
+            const cx=16*(offset+scale*fx)+a*x-16*scale*fs*fh*y;
+            const cy=16*scale*fy+b*x+16*scale*fc*fh*y;
+            xy[k]=R(cx-a*r); xy[k+1]=R(cy-b*r);
+            xy[k+2]=R(cx+a*r); xy[k+3]=R(cy+b*r);
+        },
+        draw(){c.drawSpriteMesh(art[key],xy.buffer,cols,rows,false)}
+    };
+}
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 // The backdrop is immutable. A part has its own local attachment (ax,ay),
 // parent rotation and optional hinge. Positive depth travels towards the gaze.

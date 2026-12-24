@@ -26,6 +26,7 @@ static bool beckon;
 
 /* Bounded display summaries only. Never copy source, stdout or a raw tool
  * request into the launcher. No filesystem access from the animation loop. */
+static u64 edit_until;
 static void activity_begin(const char *label,bool editing)
 {
     cz_sora_activity_t *a=&sora.activity;
@@ -35,6 +36,9 @@ static void activity_begin(const char *label,bool editing)
     a->editing=editing;
     a->started=cz_time_ms();
     a->finished=0;
+    // A small write can finish between two frames and the next tool can
+    // immediately replace the activity. Keep its visual cue independently.
+    if (editing) edit_until=a->started+2000;
 }
 
 static void activity_end(bool failed)
@@ -123,6 +127,10 @@ enum cz_sora_skin cz_sora_skin(void)
     int id=cz_setting_get_int("sora.skin",SKIN_B1);
     return id>=0 && id<SKIN_COUNT ? id : SKIN_B1;
 }
+int cz_sora_fps(void)
+{
+    return cz_setting_get_int("sora.fps",15)==30 ? 30 : 15;
+}
 int cz_sora_timeout(void)
 {
     return CZ_CLAMP(cz_setting_get_int("sora.timeout",30),10,120);
@@ -130,7 +138,7 @@ int cz_sora_timeout(void)
 
 void cz_sora_clear(void)
 {
-    if (!sora.busy && !chat.flushing) { chat_reset(); discard_edit(); memset(&sora,0,sizeof sora); }
+    if (!sora.busy && !chat.flushing) { chat_reset(); discard_edit(); memset(&sora,0,sizeof sora); edit_until=0; }
 }
 
 bool cz_sora_from_editor(const char *path)
@@ -198,6 +206,7 @@ static int request(void *arg)
     bool dev=request_kind==ASK || request_kind==AUTO || request_kind==REVIEW;
     agent_task=0;
     sora.activity=(cz_sora_activity_t){0};
+    edit_until=0;
     reviewed_index[0]=0;
     agent_finished=false;
     if (dev) {
@@ -440,6 +449,24 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
         out->kind=OX_NUM;out->value=result;return NULL;
     }
     if (role==1) return "Not a Sora session";
+    if (op==19 && role==2 && !argc) {out->kind=OX_NUM;out->value=cz_sora_fps();return NULL;}
+    if (op==20 && role==2 && !argc) {
+        out->kind=OX_BOOL;
+        out->value=(sora.activity.editing && !sora.activity.finished) || cz_time_ms()<edit_until;
+        return NULL;
+    }
+    if (op==18 && role==2 && !argc) {
+        out->kind=OX_BOOL;
+#ifdef CZ_RIG_JS
+        out->kind=OX_NUM;
+        out->value=2;
+#elif defined(CZ_RIG_AUTO)
+        out->value=1;
+#else
+        out->value=0;
+#endif
+        return NULL;
+    }
     if (op==14 && role==3 && path && !strcmp(path,CZ_SORA_CHAT) && request_kind==MESSAGE)
         return chat_bridge(argc,args,out);
     if (op==15 && role==2 && !argc) {

@@ -1,5 +1,5 @@
 import {c,rect,dot,pill,oval,spark,text,white,smile,badge,target,bg,cache,mixRGB} from "../shared/draw.js";
-import {scale,offset,faceFrame,faceSprite,faceOval,faceStroke,faceShape,mouth,createRig,sprite} from "../shared/motion.js";
+import {art,scale,offset,faceFrame,faceOval,faceStroke,faceShape,mouth,createRig,createFlow,createSkinGrid,residentPose} from "../shared/motion.js";
 import {period} from "../shared/city.js";
 import {randomBelow} from "../shared/clouds.js";
 const {sin,cos,round:R,abs,atan2,PI}=Math;
@@ -81,22 +81,51 @@ function jelly(t,m){
     }
     oval(x,y+5,5,2+m,0x392056);oval(x,y+6+m,3,1,0xff97bd);
 }
-// One parent under the bell and six hanging arms. Each arm rotates at its
-// attachment point and follows the parent's translation and tilt.
-const rig=createRig(7);
-function pulse(t){return .5-.5*cos(t*2.35)}
+const rig=createRig(19),current=createFlow(),bell=createSkinGrid("dome",8,6);
+const strands=Array.from({length:6},()=>new Int16Array(16));
+// A quick contraction and a slower refill, with a varying beat length.
+function pulse(t){
+    const p=t*2.35+.43*current(t*.59);
+    return .5-.5*cos(p-.43*sin(p));
+}
+function width(t){return 1.07-.16*pulse(t)}
+function rim(u,t){
+    return 2.2*sin(5*u-3*t)+2.1*current(t*1.23+u,1)+3*u*current(t*.84,2);
+}
 function keys(k,t){
     const x=landscape?232:152,y=landscape?78:57;
     const angle=expression==="curious"||expression==="wink" ? .17 :
         expression==="puzzled"?-.18:0;
     const lift=expression==="worry"?5:expression==="shock"?-5:0;
-    rig.key(k,0,-1,x+4*sin(t*1.48),y+lift+4*sin(t*2.35),angle+.05*sin(t*1.48));
+    const jet=pulse(t-.24),drift=current(t*.56,3);
+    rig.key(k,0,-1,x+4*sin(t*1.48)+3*drift,y+lift+4-10*jet,angle+.09*drift);
+    const w=width(t),h=.94+.13*pulse(t);
     for(let i=0;i<6;i++){
-        const u=(i-2.5)*13,stretch=expression==="shock" ? .016 : .008;
-        const trailing=pulse(t-.24-i*.023);
-        rig.key(k,i+1,0,u*(1.03-.055*pulse(t)),12,
-            .14*sin(2.35*t+i*.68)-u*stretch*(.6+.75*trailing));
+        const u=(i-2.5)*13,len=(41+4*cos(i*2))/3;
+        let parent=0,prev=0;
+        for(let j=0;j<3;j++){
+            const lag=t-j*.20-i*.024,id=1+3*i+j;
+            const a=-u*(expression==="shock"?.014:.008)*(1.18-.89*pulse(lag))+
+                .16*sin(3.1*lag+i*.76)+(.06+.045*j)*current(lag*1.22,i+4)+
+                .21*current(lag*.9+u*.006,3);
+            rig.key(k,id,parent,j?0:u*w,j?len:(11+rim(u/51.5,t))*h,a-prev);
+            parent=id;prev=a;
+        }
     }
+}
+function drawStrand(r,i){
+    const mesh=strands[i],len=(41+4*cos(i*2))/3;
+    for(let j=0;j<=3;j++){
+        const p=19+i*36+12*Math.min(2,j),dx=r[p+2],dy=r[p+3];
+        const x=r[p]-(j===3?len*dy:0),y=r[p+1]+(j===3?len*dx:0);
+        const w=(i%2?7:8)*(1-.045*j);
+        for(let side=0;side<2;side++){
+            const k=4*j+side*2,d=side?w:-w;
+            mesh[k]=R(16*(offset+scale*(x+d*dx)));
+            mesh[k+1]=R(16*scale*(y+d*dy));
+        }
+    }
+    c.drawSpriteMesh(art.tentacle,mesh.buffer,1,3,i%2===0);
 }
 // From the high inner corner down to a soft, low outer canthus.
 const iris=[-.98,-.52,-.87,-.84,-.6,-1,-.2,-.98,.42,-.77,.84,-.48,
@@ -132,18 +161,25 @@ function eye(s,blink,t){
     }
     faceOval(s*26,13,5,2,0xffbada);
 }
-function jellyParts(t,m,blink){
+function jellyBody(t){
     const rows=rig.pose(t,keys);
-    for(let i=0;i<6;i++){
-        const j=19+i*12;
-        sprite("tentacle",rows[j],rows[j+1],i%2?14:-16,41+4*cos(i*2),
-            atan2(rows[j+3],rows[j+2]),.5,.08);
-    }
+    for(let i=0;i<6;i++)drawStrand(rows,i);
     // As the bell contracts, the roots move inward with its rim. The free
     // ends swing a little later, while the face never leaves the bell.
     const squeeze=pulse(t);
-    faceFrame(rows[7],rows[8],atan2(rows[10],rows[9]),1.03-.055*squeeze,.97+.05*squeeze);
-    faceSprite("dome",0,0,103,63);
+    faceFrame(rows[7],rows[8],atan2(rows[10],rows[9]),width(t),.94+.13*squeeze);
+    for(let i=0;i<=8;i++){
+        const u=i/4-1,wave=rim(u,t),crown=current(t*.92+u,2);
+        for(let j=0;j<=6;j++){
+            const v=j/3-1;
+            bell.point(i,j,51.5*u+v*v*(3*crown+4*u*squeeze),
+                31.5*v+(v>0?wave*v*v:3*crown*v*v));
+        }
+    }
+    bell.draw();
+}
+function jellyParts(t,m,blink){
+    if(!residentPose(t,current,true,expression))jellyBody(t);
     const k=expression,think=k==="think";
     for(let s=-1;s<=1;s+=2){
         eye(s,blink,t);

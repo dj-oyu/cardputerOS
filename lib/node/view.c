@@ -23,6 +23,23 @@
 #include "vector.h"
 #include "animation.h"
 
+#ifdef CZ_OXIDE_WORKERS
+bool node_worker_mesh(u32 *out,int width,int height,const void *tex,size_t tn,
+                      const void *coords,size_t xn,int cols,int rows,bool mirror)
+{
+    if (tn<4 || cols<1 || cols>96 || rows<1 || rows>64 ||
+        xn!=(size_t)(cols+1)*(rows+1)*4) return false;
+    u32 header;
+    memcpy(&header,tex,4);
+    int w=header&65535,h=header>>16;
+    if (!w || w>1024 || !h || h>1024 || tn!=4+(size_t)w*h*4) return false;
+    const int16_t *xy=coords;
+    for (size_t i=0;i<xn/2;i++) if (xy[i]<-8192 || xy[i]>8192) return false;
+    layer_t dst={.w=width,.h=height,.rgba=out};
+    return mesh_draw(&dst,tex,w,h,xy,cols,rows,true,mirror,0);
+}
+#endif
+
 #define MAX_NODES 96
 #define PAPER CZ_RGB(14, 21, 34)
 #define MINT CZ_RGB(91, 232, 193)
@@ -102,30 +119,110 @@ const char *node_view_ime(node_view_t *v)
 
 const char *oxide_surface(node_view_t *v,int n,const oxide_arg_t *args)
 {
+#ifdef CZ_RIG_JS
+    if (n==4 && args[0].value==19 && v->anim.painting) {
+        animation_t *a=&v->anim;
+        if (a->layer[0].w!=304 || a->layer[0].h!=108) return "Worker canvas size";
+        if (a->shared_enabled && a->shared && !a->shared->active) {
+            shared_rig_t *old=a->shared;
+            a->shared_enabled=false;
+            a->shared=NULL;
+            sr_end(old);
+            cz_free(old);
+        }
+        int gen=(int)args[2].value;
+        if (gen>0) {
+            if (gen==a->js_gen) a->js_repeat++;
+            if (a->js_gen && gen>a->js_gen+1) a->js_skipped+=gen-a->js_gen-1;
+            a->js_gen=gen;
+            a->js_epoch=cz_time_us()-(u32)(int)args[3].value;
+            a->js_swap=true;
+        }
+        return NULL;
+    }
+#endif
+#ifdef CZ_RIG_AUTO
+    if (n>=3 && args[0].kind==OX_NUM && args[0].value==18)
+        return ar_surface(&v->anim,n,args);
+#endif
     return surface(&v->anim,n,args);
 }
 
-void node_frame_done(node_view_t *v, size_t backing, const size_t *stats)
+static void commit_canvas(animation_t *a)
 {
-    animation_t *a=&v->anim;
     layer_t *l=&a->layer[0];
     cz_rect_t r=a->dirty;
+#ifdef CZ_RIG_SHARED
+#ifdef CZ_RIG_JS
+    if (a->js_swap) {
+        a->js_swap=false;
+        cz_shapo_unwrap(l->ctx);
+        u16 *old=a->front;
+        a->front=l->pixels;
+        l->pixels=old;
+        l->ctx=cz_shapo_wrap(old,l->w,l->h);
+        a->js_last=cz_time_us();
+        if (!a->js_frames) a->js_first=a->js_last;
+        int n=a->js_frames++-5;
+        if (n>=0 && n<31) {
+            a->js_paint[n]=(int)(a->js_last-a->paint_start);
+            a->js_age[n]=(int)(a->js_last-a->js_epoch);
+            if (n==30) {
+                sr_sort(a->js_paint); sr_sort(a->js_age);
+                CZ_LOGI("jsrig","paint=%d/%d age=%d/%d",a->js_paint[15],a->js_paint[29],a->js_age[15],a->js_age[29]);
+            }
+        }
+    } else
+#endif
+#ifdef CZ_RIG_AUTO
+    if (a->autonomous && a->autonomous->drawn) ar_commit(a);
+    else
+#endif
+    if (a->shared && a->shared->swap) sr_publish(a);
+    else
+#endif
     if (!cz_rect_empty(&r)) {
         for (int y=r.y0;y<r.y1;y++) {
             int at=y*l->w+r.x0;
             memcpy(a->front+at,l->pixels+at,(r.x1-r.x0)*sizeof(u16));
         }
     }
+#ifdef CZ_RIG_SHARED
+    if (a->shared && a->shared->frame>5 && a->shared->frame<=5+SR_SAMPLES)
+        a->shared->serial[a->shared->frame-6]=(int)(cz_time_us()-a->paint_start);
+#endif
 #ifdef CZ_FRAME_STATS
-
-    memcpy(a->stats,stats,4*sizeof(size_t));
     a->paint_us+=cz_time_us()-a->paint_start;
-    cz_frame_threads[0]=cz_thread_self();
-    a->backing=backing;
+#ifdef CZ_RIG_BENCH
+    rb_frame(cz_time_us()-a->paint_start);
+#endif
 #endif
     a->painting=false;
     a->ready=true;
     cz_ui_request_redraw();
+}
+
+void node_frame_done(node_view_t *v, size_t backing, const size_t *stats)
+{
+    animation_t *a=&v->anim;
+#ifdef CZ_FRAME_STATS
+    memcpy(a->stats,stats,4*sizeof(size_t));
+    cz_frame_threads[0]=cz_thread_self();
+    a->backing=backing;
+#endif
+#ifdef CZ_RIG_SHARED
+    shared_rig_t *s=a->shared;
+    if (s && s->active) {
+        if (!sr_complete(s)) {
+            s->late++;
+            s->pending=true;
+            cz_ui_request_redraw();
+            return;
+        }
+        if (!sr_flush(a)) { a->painting=false; return; }
+    }
+#endif
+    commit_canvas(a);
 }
 
 static void focus(node_view_t *v, int step)
@@ -374,6 +471,17 @@ static int execute(void *arg)
 {
     node_view_t *v = arg;
     int status = evaluate(v);
+#ifdef CZ_RIG_JS
+    if (v->anim.js_frames)
+        CZ_LOGI("jsrig","frames=%d repeats=%d skipped=%d elapsed=%lu",v->anim.js_frames,v->anim.js_repeat,
+            v->anim.js_skipped,(unsigned long)(v->anim.js_last-v->anim.js_first));
+#endif
+#ifdef CZ_RIG_AUTO
+    ar_close(v->anim.autonomous);
+#endif
+#ifdef CZ_RIG_SHARED
+    if (v->anim.shared) sr_end(v->anim.shared);
+#endif
     cz_tty_release(&v->tty);
     v->status = status;
     v->done = true;
@@ -480,6 +588,9 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     v->source = source;
     v->length = len;
     v->compile = compile;
+#ifdef CZ_RIG_SHARED
+    v->anim.shared_enabled=path && !strcmp(path,CZ_SORA_APP) && !source;
+#endif
 #ifdef CZ_OXIDE_CZC
     v->build = compile == 2;
 #endif
@@ -492,12 +603,28 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     animation_t *a=&v->anim;
     a->full=true;
     for (;;) {
+#ifdef CZ_RIG_SHARED
+        if (a->shared && a->shared->pending && sr_complete(a->shared)) {
+            a->shared->pending=false;
+            if (sr_flush(a)) commit_canvas(a);
+            else a->painting=false;
+        }
+#endif
         if (a->ready) {
             present_frame(v,pixels);
             a->ready=false;
         } else if (a->full) draw(v,pixels);
         a->full=false;
         int wait=-1;
+#ifdef CZ_RIG_SHARED
+        // Keep displaying the previous generation. Retry on the next
+        // presentation tick or earlier if a UI event arrives.
+        if (a->shared && a->shared->pending) {
+            u64 now=cz_time_us();
+            int period=a->fps ? (1000+a->fps-1)/a->fps : 17;
+            wait=a->due>now ? CZ_MIN(period,(int)((a->due-now+999)/1000)) : period;
+        }
+#endif
         if (!v->done && a->fps && !a->requested && !a->painting && cz_display_is_on()) {
             u64 now=cz_time_us();
             if (now>=a->due) {

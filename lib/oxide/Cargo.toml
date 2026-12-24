@@ -15,6 +15,7 @@ oxide-regexp={package="quickjs-oxide-regexp",path="../../third_party/quickjs-oxi
 num-bigint={version="=0.5.1",default-features=false}
 num-traits={version="=0.2.19",default-features=false}
 [features]
+workers=["shell"]
 static-builtins=["quickjs-oxide-core/static-code"]
 zclaw=[]
 shell=["frontend/thread-stack"]

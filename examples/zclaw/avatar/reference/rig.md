@@ -1,5 +1,7 @@
 # rig で親子の動きを作る
 
+親子変換の次は [応用課題　クラゲと焚き火](rig-flow.md) で、時間差を持つ関節と複数のボーンで動かすメッシュを試せる。
+
 [公式の 2D Rig](https://shapoco.github.io/shapo-gfx/ref/gfx2d/rig.html) ・ [同梱の rig.hpp](../../../../third_party/shapo-gfx/include/shapoco/gfx2d/rig.hpp) ・ [C++ の最小例](examples.cpp) ・ [B1 の JS](../characters/B1.js)
 
 ## 親を動かすと子はどうなるか

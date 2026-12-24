@@ -54,6 +54,7 @@ void st_set_str(const char *key, const char *v)
 static const char *const keys[]={"home.split","sora.enabled","sora.preview","sora.motion"};
 static const char *const labels[]={"ホームを2画面に分割","ZClawを使う","ホームに返信を表示","ソラの動き"};
 static const st_opt_t waits[]={{10,"10 s"},{30,"30 s"},{60,"60 s"},{120,"120 s"}};
+static const st_opt_t rates[]={{15,"15 fps"},{30,"30 fps"}};
 static const st_opt_t skins[]={
     {SKIN_B1,"B1 ソラ"},{SKIN_A2,"A2 キツネ"},{SKIN_A3,"A3 クラゲ"},
     {SKIN_B3,"B3 ウサギ"},{SKIN_C1,"C1 CRT"},{SKIN_C4,"C4 焚き火"},{SKIN_D3,"D3 電脳猫"}
@@ -105,6 +106,7 @@ static void home_build(ak_page_t *p)
         r->on=cz_setting_get_int(keys[i],1)!=0;
     }
     ak_row_value(ak_row_add(p,AK_ROW_CHOICE,8,"スキン"),"%s",skins[cz_sora_skin()].label);
+    ak_row_value(ak_row_add(p,AK_ROW_CHOICE,9,"全スキンの描画上限"),"%d fps",cz_sora_fps());
     cz_stat_t st;
 #ifdef CZ_IME_SKK
     ak_row_t *ime=ak_row_add(p,AK_ROW_INFO,6,"日本語入力");
@@ -123,9 +125,15 @@ static void home_adjust(ak_page_t *p, ak_row_t *r, int dir)
 {
     if (r->id>=1 && r->id<=4) st_set_int(keys[r->id-1],dir?dir>0:!r->on);
     if (r->id==8) st_set_int("sora.skin",st_opt_step(skins,SKIN_COUNT,cz_sora_skin(),dir));
+    if (r->id==9) st_set_int("sora.fps",st_opt_step(rates,CZ_ARRAY_SIZE(rates),cz_sora_fps(),dir));
 }
 static int home_enter(ak_page_t *p, ak_row_t *r)
 {
+    if (r->id==9) {
+        int v=st_opt_menu("全スキンの描画上限",rates,CZ_ARRAY_SIZE(rates),cz_sora_fps());
+        if (v!=INT_MIN) st_set_int("sora.fps",v);
+        return AK_STAY;
+    }
     if (r->id==8) {
         int v=st_opt_menu("スキン",skins,SKIN_COUNT,cz_sora_skin());
         if (v!=INT_MIN) st_set_int("sora.skin",v);

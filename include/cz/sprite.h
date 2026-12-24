@@ -18,7 +18,7 @@ static u64 sprite_lerp(u64 a, u64 b, unsigned f)
     return ((a*(256-f)+b*f)>>8) & 0x00ff00ff00ff00ffULL;
 }
 
-static inline void sprite_sample(u16 *pixel, const u32 *src, int w, int h, float u, float v)
+static inline u64 sprite_filter(const u32 *src, int w, int h, float u, float v)
 {
     int tx=CZ_CLAMP((int)(u*256)-128,0,(w-1)*256);
     int ty=CZ_CLAMP((int)(v*256)-128,0,(h-1)*256);
@@ -26,7 +26,12 @@ static inline void sprite_sample(u16 *pixel, const u32 *src, int w, int h, float
     const u32 *s=src+j*w+i;
     u64 top=sprite_lerp(sprite_expand(s[0]),sprite_expand(s[du]),tx&255);
     u64 low=sprite_lerp(sprite_expand(s[dv]),sprite_expand(s[dv+du]),tx&255);
-    u64 color=sprite_lerp(top,low,ty&255);
+    return sprite_lerp(top,low,ty&255);
+}
+
+static inline void sprite_sample(u16 *pixel, const u32 *src, int w, int h, float u, float v)
+{
+    u64 color=sprite_filter(src,w,h,u,v);
     int alpha=color>>48;
     if (!alpha) return;
     int r=color>>16&255, g=color>>32&255, blue=color&255;
