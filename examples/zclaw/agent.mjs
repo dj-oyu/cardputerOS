@@ -1,6 +1,6 @@
 // CardputerOS owns the conversation, worktree, language service and test run.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import {endpoint,infer,persona} from "./inference.mjs";
+import {config,infer,persona} from "./inference.mjs";
 import {progressGuard} from "./progress.mjs";
 import {api,rules,shaderRules,trial} from "./sketch.mjs";
 import {keys} from "./shared/expression.js";
@@ -10,7 +10,7 @@ const readTools=["list_files","read_file","lsp_hover","lsp_definition","ui_types
 const allowed=name=>tools.some(t=>t.function.name===name)&&
     (!readonly||readTools.includes(name));
 const read=p=>readFileSync(p,"utf8"), json=p=>JSON.parse(read(p));
-let model="",tokens=0,face="",reviewed=false,changed=false,picture=null;
+let provider="推論サーバー",model="",tokens=0,face="",reviewed=false,changed=false,picture=null;
 // What each file has been, to notice an edit that only goes back.
 const past=new Map(),returned=new Set();
 // Every edit has to be run again: a sketch by run_sketch, TS/TSX by run_tests.
@@ -205,7 +205,7 @@ function execute(name,a){
     }
     case "set_expression":
         requireThat(keys.includes(a.key),"Invalid key");
-        face=a.key;soraExchange("開発中","開発中","Sync Strata",model,face,4);return face;
+        face=a.key;soraExchange("開発中","開発中",provider,model,face,4);return face;
     default:throw Error("Unknown tool");
     }
 }
@@ -216,7 +216,8 @@ const busyWith={git:"Gitを操作中",list_files:"ファイルを探し中",read
     set_expression:"気分転換中"};
 async function develop(){
     requireThat(/^[A-Za-z0-9_-]{1,16}$/.test(tree)&&prompt,"作業名と依頼を確認してね。");
-    const cfg=json(endpoint);
+    const cfg=config();
+    provider=cfg.name||provider;
     model=cfg.model;
     if(prompt==="@task"&&!soraGate(JSON.stringify({tree,name:"read_file",args:{path:"task.txt"}})))
         throw Error("task.txt の読み取りを中止しました。");
@@ -257,7 +258,7 @@ async function develop(){
             if(content)event(1,"ソラ",content);
             continue;
         }
-        messages.push({role:"assistant",content,tool_calls:calls});
+        messages.push({role:"assistant",content,tool_calls:calls,...(m.reasoning_details?{reasoning_details:m.reasoning_details}:{})});
         if(content)event(1,"ソラ",content);
         for(const call of calls){
             const {name,arguments:raw}=call.function;
@@ -297,8 +298,8 @@ async function develop(){
 try{
     const reply=await develop();
     event(1,"ソラ",reply,"","",true);
-    soraExchange(reply.slice(0,290),"完了","Sync Strata",model,face||"happy",4);
+    soraExchange(reply.slice(0,290),"完了",provider,model,face||"happy",4);
 }catch(e){
-    soraExchange(String(e).slice(0,290),"失敗","Sync Strata",model,"worry",4);
+    soraExchange(String(e).slice(0,290),"失敗",provider,model,"worry",4);
     event(4,"開発中断",String(e),"","",true);
 }

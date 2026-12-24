@@ -207,7 +207,10 @@ static int request(void *arg)
     agent_finished=false;
     if (dev) {
         char *args[]={"node",AGENT,project,prompt,request_kind==REVIEW?"review":request_kind==ASK?"ask":"auto",NULL};
+        cz_stat_t st;
         if (!online) strlcpy(answer,"外部通信がオフです。",sizeof answer);
+        else if (cz_stat("/sd/zclaw/inference.json",&st))
+            strlcpy(answer,"推論サーバーが未設定だよ。設定の「ホームとZClaw」→「推論サーバー」で、接続先を教えてね。",sizeof answer);
         else rc=cz_sora_run(&tty,5,args);
         if (!agent_finished) {
             rc=1;

@@ -9,6 +9,9 @@ CC="${CC:-cc}"
 CFLAGS="-std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -g -O1 -fsanitize=address,undefined"
 $CC $CFLAGS -DAK_HOST_TEST -I"$ROOT/include" -I"$ROOT/apps/about" \
     "$ROOT/tests/host/apps/test_appkit.c" "$ROOT/apps/about/ak_util.c" -o "$OUT/test_appkit"
+$CC $CFLAGS -DAK_HOST_TEST -I"$ROOT/include" -I"$ROOT/apps/settings" \
+    "$ROOT/tests/host/apps/test_infer.c" "$ROOT/apps/settings/infer_cfg.c" -o "$OUT/test_infer"
+"$OUT/test_infer"
 "$OUT/test_appkit"
 if [ -f "$ROOT/tests/host/apps/test_fops.c" ]; then
     $CC $CFLAGS -DAK_HOST_TEST -I"$ROOT/include" -I"$ROOT/apps/about" -I"$ROOT/apps/files" \
