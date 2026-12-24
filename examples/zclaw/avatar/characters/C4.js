@@ -57,26 +57,51 @@ function fire(t,m){
 }
 
 let expression="calm",cachedHeight=0,cachedLight=-1;
-const skyTop=[0x7ab5e6,0x307dd3,0x803b82],skyEdge=[0xf7e8cf,0xb5eaf9,0xff9c61];
-const sunY=[20,9,25],wash=[0xb7e7ff,0x76cbed,0xf97747],strength=[79,57,45];
+const skyTop=[0x7ab5e6,0x307dd3,0x803b82,0x080e36];
+const skyEdge=[0xf7e8cf,0xb5eaf9,0xff9c61,0x393477];
+const sunY=[21,12,29],wash=[0xb7e7ff,0x76cbed,0xf97747],strength=[65,46,48];
 const embers=new Uint8Array(18);
-function lightCamp(){
-    for(let i=0;i<embers.length;i++)embers[i]=randomBelow(96);
-    if(period===3)return;
-    // Reuse the mountain silhouettes, replacing only the strip of night sky.
-    const tint=wash[period],alpha=strength[period];
-    bg.fillTriangle(0,0,W,0,W,108,tint,alpha);
-    bg.fillTriangle(0,0,W,108,0,108,tint,alpha);
-    for(let y=0;y<20;y++)bg.fillRect(0,y,W,1,mixRGB(skyTop[period],skyEdge[period],y/19));
-    // The valley under the old crescent extends lower than the other ridges.
-    bg.fillTriangle(196,20,286,20,242,39,skyEdge[period],255);
-    bg.fillCircle(245,sunY[period],period===2?10:7,period===2?0xffeb98:0xfff9cd);
-    if(period===2)bg.fillRect(235,31,20,2,0xffb674);
+function campSky(dst){
+    for(let y=0;y<64;y++)
+        dst.fillRect(0,y,W,1,mixRGB(skyTop[period],skyEdge[period],y/63));
+    if(period===3){
+        for(let i=0;i<24;i++){
+            const x=(i*83+embers[i%18])%W,y=3+(i*19+embers[(i+3)%18])%38;
+            dst.fillRect(x,y,1,1,0xfff7dd);
+            if(i%7===0){
+                dst.fillRect(x-2,y,5,1,0xbadfff);
+                dst.fillRect(x,y-2,1,5,white);
+            }
+        }
+        for(let y=-11;y<=11;y++){
+            const r=R(Math.sqrt(121-y*y)),cut=121-(y+3)*(y+3);
+            const left=cut<0?-r:max(-r,R(Math.sqrt(cut))-6);
+            if(left<=r)dst.fillRect(246+left,16+y,r-left+1,1,0xffee9e);
+        }
+    }else dst.fillCircle(245,sunY[period],period===2?11:7,period===2?0xffdb88:0xfff9cd);
     if(period===0){
         for(let i=0;i<3;i++){
             const x=134+i*14,y=10+(embers[i]%9);
-            bg.drawLine(x-3,y-2,x,y,0x445474);bg.drawLine(x,y,x+3,y-2,0x445474);
+            dst.drawLine(x-3,y-2,x,y,0x445474);dst.drawLine(x,y,x+3,y-2,0x445474);
         }
+    }
+}
+function campScene(dst,shift,height){
+    const chat=height===108;
+    const ground=chat?74:max(64,R(height*.45)),bottom=chat?117:height;
+    dst.clear(skyEdge[period]);
+    campSky(dst);
+    dst.drawSprite(art.campRidge,152,ground-23.5,304,59);
+    dst.drawSprite(art.campPines,152+shift,ground-12,308,44);
+    dst.drawSprite(art.campGround,152,(ground+bottom)*.5,304,bottom-ground);
+    dst.drawSprite(art.campCabin,59,ground-18.5,81,57);
+    dst.drawSprite(art.campLogs,254,ground+5.5,48,27);
+    dst.drawSprite(art.campFir,10,ground-21.5,52,69);
+    dst.drawSprite(art.campFir,297,ground-23.5,-52,69);
+    if(period!==3){
+        const tint=wash[period],alpha=strength[period];
+        dst.fillTriangle(0,0,W,0,W,height,tint,alpha);
+        dst.fillTriangle(0,0,W,height,0,height,tint,alpha);
     }
 }
 const root=createRig(4),wind=createFlow(),fireSkin=createSkinGrid("thermal",8,10);
@@ -164,73 +189,157 @@ function tongues(r,t,power){
     fireSkin.draw();
 }
 
-let soft,pan=0,tilt=0,breeze=0;
-const grass=new Uint16Array(28*3);
+let soft,layer,breeze=0;
+const grass=new Uint16Array(18*3);
+const tuft=new Uint32Array(1+16*14),blades=new Int16Array(5*4);
+const closeTuft=new Uint32Array(1+20*18);
+const shadeColor=[0x10283e,0x092538,0x28162e,0x050c20];
+const rimColor=[0xcceca0,0xc6e867,0xffb958,0x54918d];
+const leafColors=[
+    [0x173e4e,0x30716b,0x5ba878,0xb6dc87],
+    [0x143d48,0x266254,0x57974f,0xabce62],
+    [0x412942,0x774842,0xac713a,0xeaba52],
+    [0x0c1a34,0x162e43,0x245058,0x417774]
+];
+function growTuft(){
+    tuft[0]=16|(14<<16);
+    const colors=leafColors[period];
+    // Three curved, folded leaves, shaded on the side facing away from the sky.
+    for(let y=0;y<14;y++)for(let x=0;x<16;x++){
+        let pixel=0;
+        for(let s=-1;s<=1;s++){
+            const u=(14-y)/(s<0?10:s>0?8:14);
+            if(u>1)continue;
+            const center=7.5+s*(1.6+5.5*u*u)+(s===0?1.4*u:0);
+            const d=x-center;
+            if(abs(d)>.55+1.85*(1-u*u))continue;
+            const shade=(u>.74?2:u>.29?1:0)+(d<0?1:0);
+            pixel=0xff000000|colors[shade];
+        }
+        tuft[1+y*16+x]=pixel;
+    }
+    // The nearest blades stay outside the focus range. Soften premultiplied
+    // colour and coverage together, including the transparent fringe.
+    closeTuft[0]=20|(18<<16);
+    for(let y=0;y<18;y++)for(let x=0;x<20;x++){
+        let a=0,r=0,g=0,b=0;
+        for(let j=max(0,y-4);j<=Math.min(y,13);j++){
+            for(let i=max(0,x-4);i<=Math.min(x,15);i++){
+                const pixel=tuft[1+j*16+i];
+                const weight=(3-abs(x-i-2))*(3-abs(y-j-2));
+                a+=(pixel>>>24)*weight;r+=((pixel>>16)&255)*weight;
+                g+=((pixel>>8)&255)*weight;b+=(pixel&255)*weight;
+            }
+        }
+        // Bake a broad backlit silhouette into the defocused sprite. The
+        // shadow joins the leaves near the root and moves with the mesh.
+        const u=(x-9.5)/9.5,v=(y-13)/6.5;
+        const shadow=max(0,1-u*u-v*v);
+        const coverage=a/(81*255);
+        const density=1-(1-coverage)*(1-.62*coverage)*(1-.76*shadow*shadow);
+        const rim=max(0,1-abs(y-3)/4);
+        const light=mixRGB(shadeColor[period],rimColor[period],.65*rim*rim);
+        const detail=.18;
+        const tint=density-detail*coverage;
+        const red=R(detail*r/81+tint*(light>>16));
+        const green=R(detail*g/81+tint*((light>>8)&255));
+        const blue=R(detail*b/81+tint*(light&255));
+        closeTuft[1+y*20+x]=(R(255*density)<<24)|(red<<16)|(green<<8)|blue;
+    }
+}
 function prepareLandscape(){
     soft=stageAtlas();
-    const layer=soft.getContext("2d");
-    // Accumulate a disc of shifted exposures only when the light changes.
+    layer=soft.getContext("2d");
+    for(let i=0;i<embers.length;i++)embers[i]=randomBelow(96);
+    campScene(bg,0,108);
+    // Keep both wind directions below the 108 visible rows. Only the
+    // conifers change position, so the mountain visible between them stays put.
+    for(let side=0;side<2;side++){
+        campScene(layer,side?2:-2,108);
+        bg.drawImage(soft,152*side,110,104,40,152,30);
+    }
+    // Cache the defocused painting only when the lighting changes.
     layer.drawImage(cache,0,0,0,0,W,108);
     let count=1;
     for(let y=-2;y<=2;y++)for(let x=-2;x<=2;x++){
         if(x*x+y*y>5||(!x&&!y))continue;
         layer.drawKeyed(cache,x,y,0,0,W,108,R(255/++count));
     }
+    growTuft();
     for(let i=0;i<grass.length;i+=3){
-        const x=randomBelow(229);
+        const x=4+4*i+randomBelow(11);
         grass[i]=x<120?x:x+75;
-        grass[i+1]=86+randomBelow(22);
-        grass[i+2]=3+randomBelow(6);
+        grass[i+1]=91+randomBelow(17);
+        grass[i+2]=randomBelow(5);
+    }
+}
+function landscape(ctx,t,focus){
+    ctx.drawImage(cache,0,0,0,0,W,108);
+    // Three broad scanline bands, confined to the conifers. Fade in a
+    // two-pixel shift so the crowns sway smoothly even at low speed.
+    const sway=.65*wind(t*1.12,14)+.35*wind(t*1.8-2.8,20);
+    const sx=sway>0?152:0;
+    for(let i=0;i<3;i++){
+        const weight=abs(sway)*(1-i*.34);
+        ctx.drawKeyed(cache,104,40+10*i,sx,110+10*i,152,10,R(weight*255));
+    }
+    const blur=R(173*(1-focus));
+    if(blur)ctx.drawKeyed(soft,0,0,0,0,W,70,blur);
+    for(let i=0;i<4;i++){
+        const y=70+i*5;
+        ctx.drawKeyed(soft,0,y,0,y,W,5,R(blur*(4-i)*.2+focus*(i+1)*23));
+    }
+    if(focus>0)ctx.drawKeyed(soft,0,90,0,90,W,18,R(focus*115));
+}
+function meadow(ctx,t){
+    // Draw the twelve rooted tufts first, then the three at each lens edge.
+    for(let n=0;n<18;n++){
+        const close=n>=12,right=n>=15;
+        const i=close?(right?51-3*(n-15):3*(n-12)):9+n*3;
+        const x=grass[i],y=grass[i+1];
+        const cx=16*(close?(right?W-1:1)+(right?-1:1)*(n%3)*10.5:x);
+        const cy=16*(close?117:y);
+        const h=close?31-3*(n%3)+grass[i+2]*.75:7+(y-91)*.35+grass[i+2];
+        const w=h*(close?.66:.64);
+        const phase=t*1.8-x*.016;
+        const base=.35*breeze+.32*wind(phase,20);
+        const tip=.35*breeze+.32*wind(phase-.32,20)+.13*wind(phase*2+i,21);
+        for(let j=0;j<=4;j++){
+            const z=1-j*.25,lean=(base+(tip-base)*z)*(close?.55:1);
+            const mid=cx+16*h*z*z*lean,top=cy-16*h*z*(1-.38*lean*lean*z);
+            blades[4*j]=R(mid-16*w);blades[4*j+2]=R(mid+16*w);
+            blades[4*j+1]=blades[4*j+3]=R(top);
+        }
+        ctx.drawSpriteMesh(close?closeTuft.buffer:tuft.buffer,blades.buffer,1,4,!!(i&1));
     }
 }
 function camera(ctx,t){
     breeze=.4+.82*wind(t*.52,12)+.28*wind(t*1.4,13);
-    pan=R(1.35*wind(t*.73,14)+.42*wind(t*3,15));
-    tilt=R(.92*wind(t*.86,16)+.29*wind(t*2.3,17));
-    // Fill the narrow margins exposed by the camera.
-    if(pan)ctx.drawImage(cache,pan>0?0:W+pan,0,pan>0?0:W+pan,0,abs(pan),108);
-    if(tilt)ctx.drawImage(cache,0,tilt>0?0:107,0,tilt>0?0:107,W,1);
-    ctx.drawImage(cache,pan,tilt,0,0,W,108);
-    // Briefly pick up the distant ridge, then settle back on the hearth.
     const phase=t*.82+.52*wind(t*.35,18);
     const far=max(0,1-abs(phase%6.28-2.1)*1.12);
-    const focus=far*far*(3-2*far);
-    const blur=R((173+29*wind(t*.94,19))*(1-focus));
-    if(blur)ctx.drawKeyed(soft,pan,tilt,0,0,W,70,blur);
-    for(let i=0;i<4;i++){
-        const y=70+i*5;
-        ctx.drawKeyed(soft,pan,tilt+y,0,y,W,5,R(blur*(4-i)*.2+focus*(i+1)*23));
-    }
-    if(focus>0)ctx.drawKeyed(soft,pan,tilt+90,0,90,W,18,R(focus*115));
+    landscape(ctx,t,far*far*(3-2*far));
     // Gusts travel through the grass and carry leaves across the clearing.
-    for(let i=0;i<grass.length;i+=3){
-        const x=grass[i]+pan,y=grass[i+1]+tilt,h=grass[i+2];
-        const bend=R(h*(.5*breeze+.34*wind(t*1.8-x*.016,20)));
-        const col=period===3?0x386268:period===2?0xb48a43:0x76ab54;
-        ctx.fillTriangle(x-1,y,x+2,y,x+bend,y-h,col,185);
-        ctx.drawLine(x,y,x+bend-2,y-R(h*.6),0x235246);
-    }
     for(let i=0;i<6;i++){
         const a=t*(11+embers[i]*.1)+embers[i+6]*4;
-        const x=R((a+12*wind(t*.52,12))%340)-16+pan;
-        const y=R(38+embers[i+12]*.53+8*sin(a*.062+i)+6*wind(t*.8,i))+tilt;
+        const x=R((a+12*wind(t*.52,12))%340)-16;
+        const y=R(38+embers[i+12]*.53+8*sin(a*.062+i)+6*wind(t*.8,i));
         ctx.drawLine(x,y,x+R(3*sin(a*.22)),y+1,period===3?0x597069:0xe5be62);
     }
+    meadow(ctx,t);
 }
 
-// The bottom of the 154px study contains a baked English caption. In chat,
-// retain only the landscape above it, including the hearth and the cabin.
 function backdrop(ctx,t){
     if(cachedHeight!==ctx.height||cachedLight!==period){
         cachedLight=period;
         cachedHeight=ctx.height;
-        const height=ctx.height===108?142:ctx.height;
-        bg.clear(0x101337);
-        bg.drawSprite(art.C4,W/2,height/2,ctx.height===108?W:W*scale,height,0);
-        if(ctx.height===108){bg.fillRect(4,1,33,19,0x101337);lightCamp();prepareLandscape()}
+        const height=ctx.height;
+        if(height===108)prepareLandscape();
+        else{
+            campScene(bg,0,height);
+        }
     }
     if(ctx.height===108){camera(ctx,t);return}
-    pan=tilt=breeze=0;
+    breeze=0;
     ctx.drawImage(cache,0,0,0,0,W,ctx.height);
 }
 
@@ -286,7 +395,7 @@ function fireParts(t,m,blink){
     const e=expression,happy=e==="happy"||e==="laugh",worry=e==="worry"||e==="puzzled";
     const shock=e==="shock",thinking=e==="think";
     const pose=root.pose(t,flameKey);
-    const x=chat?(pose[7]+pan-offset)/scale:pose[7],y=(pose[8]*size+tilt)/scale;
+    const x=chat?(pose[7]-offset)/scale:pose[7],y=pose[8]*size/scale;
     const flameScale=size/scale,heat=happy||shock?1.08:worry?.94:1;
     const glow=wind(t*3.4,6);
     faceFrame(x,y,Math.atan2(pose[10],pose[9]),flameScale*(1-.055*glow),
@@ -303,15 +412,15 @@ function fireParts(t,m,blink){
     }
     if(chat&&period===3){
         const glint=glow+.45*wind(t*4,2);
-        rect(144+pan,98+tilt,5,1,glint>0?0xffb453:0xce7a36);
-        rect(170+pan,97+tilt,4,1,glint>.55?0xffcd75:0xd98848);
+        rect(144,98,5,1,glint>0?0xffb453:0xce7a36);
+        rect(170,97,4,1,glint>.55?0xffcd75:0xd98848);
     }
 }
 
 export default {
-    id:"C4",name:"焚き火",asset:"C4",homeX:192,restMouth:0,
+    id:"C4",name:"焚き火",asset:"campRidge",homeX:192,restMouth:0,
     label:"Waiting for input",background:camp,fallback:fire,
-    parts:["C4"],prepare:prepareFire,backdrop,draw:fireParts,
+    parts:["campRidge","campPines","campGround","campCabin","campLogs","campFir"],prepare:prepareFire,backdrop,draw:fireParts,
     reset(){cachedHeight=0;expression="calm";effort=previous=0},
     setExpression(key){expression=key}
 };

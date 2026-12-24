@@ -15,7 +15,8 @@ def extras(build):
     for name in ["Sora.js", "home.bin", "inference.mjs", "agent.mjs", "progress.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
         files.append(f"{root}/{name}=zclaw/{name}")
     for part in ("skin eye jacket smile goggles temple back bangs lock "
-                 "ear fox paw forearm dome tentacle floppy shirt C4 flame").split():
+                 "ear fox paw forearm dome tentacle floppy shirt flame "
+                 "campRidge campPines campCabin campFir campLogs campGround").split():
         files.append(f"{art}/layers/{part}.spr=layers/{part}.spr")
     if (build / "hono/dist/index.js").is_file():
         files.extend([f"{build}/hono/dist=hono/dist", f"{build}/hono/LICENSE=hono/LICENSE"])

@@ -349,7 +349,7 @@ console.log("Six chat skins, four lighting periods and twelve expressions passed
 for(const scene of [jelly,fire]){
     bindRig(scene,fileURLToPath(new URL("./layers/",import.meta.url)));
     const trace=[],ctx={...lcd};
-    for(const name of ["drawImage","drawKeyed","drawSprite","fillTriangle","fillOval","strokeQuad","drawLine","fillRect"]){
+    for(const name of ["drawImage","drawKeyed","drawSprite","drawSpriteMesh","fillTriangle","fillOval","strokeQuad","drawLine","fillRect"]){
         ctx[name]=(...args)=>trace.push([name,...args]);
     }
     function capture(t){
@@ -384,6 +384,27 @@ for(const scene of [jelly,fire]){
                 return capture(1).filter(call=>call[0]==="drawSprite").slice(3);
             }
             assert.deepEqual(runSchool(15),runSchool(30));
+        }else{
+            // Only the three forest bands may draw from a shifted source.
+            const bands=new Set();
+            for(const [op,,x,y,sx,sy,w,h] of first){
+                if(op!=="drawKeyed"&&op!=="drawImage")continue;
+                if(x===sx){assert.equal(y,sy);continue}
+                assert.equal(sy-y,70);
+                assert.ok(sx===0||sx===152);
+                assert.deepEqual([x,w,h],[104,152,10]);
+                bands.add(y);
+            }
+            assert.deepEqual([...bands],[40,50,60]);
+            // The out-of-focus leaves keep a bright rim and a dark base.
+            const grass=first.filter(call=>call[0]==="drawSpriteMesh");
+            const rgba=new Uint8Array(grass.at(-1)[1],4);
+            for(let i=0;i<rgba.length;i+=4){
+                assert.ok(Math.max(rgba[i],rgba[i+1],rgba[i+2])<=rgba[i+3]);
+            }
+            const tip=4*(3*20+11),base=4*(12*20+10);
+            assert.ok(rgba[base+3]>200);
+            assert.ok(rgba[tip+1]*rgba[base+3]>rgba[base+1]*rgba[tip+3]);
         }
     }
 }
@@ -413,12 +434,29 @@ console.log("A3 and C4 background motion, pause and rewind passed");
 for(const scene of [jelly,fire]){
     bindRig(scene,fileURLToPath(new URL("./layers/",import.meta.url)));
     const buffers=new Set();
-    let meshes=0;
+    let meshes=0,leftTufts=0,rightTufts=0,softTuft;
+    const roots=[];
     const snapshot=[];
     lcd.drawSpriteMesh=(buf,xy,cols,rows)=>{
         buffers.add(xy);
         meshes++;
         const p=new Int16Array(xy),stride=2*(cols+1);
+        if(scene===fire&&cols===1&&rows===4){
+            const root=p.slice(16);
+            if(!roots[meshes])roots[meshes]=root;
+            assert.deepEqual(root,roots[meshes]);
+        }
+        if(scene===fire&&cols===1&&rows===4&&p[17]>108*16){
+            if(!softTuft){
+                softTuft=buf;
+                assert.ok(new Uint32Array(buf,4).some(pixel=>(pixel>>>24)>0&&(pixel>>>24)<255));
+            }
+            assert.equal(buf,softTuft);
+            assert.ok(p[1]>=81*16);
+            const root=(p[16]+p[18])/32;
+            if(root<31)leftTufts++;
+            if(root>304-31)rightTufts++;
+        }
         for(let y=0;y<rows;y++)for(let x=0;x<cols;x++)for(let k=0;k<2;k++){
             const a=(y+k)*stride+2*(x+k),b=a+(1-2*k)*2,d=a+(1-2*k)*stride;
             assert.ok((p[b]-p[a])*(p[d+1]-p[a+1])>(p[d]-p[a])*(p[b+1]-p[a+1]),
@@ -433,10 +471,12 @@ for(const scene of [jelly,fire]){
         }
         if(scene===fire&&i%100===10)globalThis.soraEditing=()=>true;
         if(scene===fire&&i%100===75)globalThis.soraEditing=()=>false;
-        meshes=0;
+        meshes=leftTufts=rightTufts=0;
         drawScene(scene,lcd,i/30,0);
-        assert.equal(meshes,scene===jelly?7:1);
+        assert.equal(meshes,scene===jelly?7:19);
         if(scene===fire){
+            assert.equal(leftTufts,3);
+            assert.equal(rightTufts,3);
             assert.equal(bones.length,4*12);
             assert.equal(bones[7],158);
             assert.equal(bones[8],102);
@@ -461,7 +501,7 @@ for(const scene of [jelly,fire]){
             for(const buf of buffers)assert.deepEqual(new Int16Array(buf),snapshot[j++]);
         }
     }
-    assert.equal(buffers.size,scene===jelly?7:1);
+    assert.equal(buffers.size,scene===jelly?7:2);
     if(scene===fire){delete globalThis.soraMotion;delete globalThis.soraEditing}
     console.log(scene.id,"1200 poses, mesh orientation and buffer reuse passed");
 }

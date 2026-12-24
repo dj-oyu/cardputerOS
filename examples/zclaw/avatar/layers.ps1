@@ -1,4 +1,5 @@
 # Pack isolated sprites into the Canvas runtime format. Source PNGs stay intact.
+param([switch]$CampOnly)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $dir = Join-Path $PSScriptRoot layers
@@ -20,6 +21,16 @@ function Write-Layer($name,$x,$y,$w,$h,$width,$height) {
         [IO.File]::WriteAllBytes((Join-Path $dir "$name.spr"),$data)
     } finally { $graphics.Dispose(); $sprite.Dispose() }
 }
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/C4-parts.png))
+try {
+    Write-Layer campRidge 5 75 1244 200 256 50
+    Write-Layer campPines 5 369 1244 218 264 38
+    Write-Layer campCabin 56 677 414 297 81 57
+    Write-Layer campFir 562 653 239 320 52 69
+    Write-Layer campLogs 920 821 264 150 48 27
+    Write-Layer campGround 6 1060 1195 184 272 38
+} finally { $atlas.Dispose() }
+if($CampOnly){return}
 $atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/Sora-parts.png))
 try {
     Write-Layer miniFace 30 51 331 277 56 47

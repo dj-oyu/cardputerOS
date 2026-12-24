@@ -29,7 +29,7 @@ def card(b,sd,key=None,stage=False,config=None):
     if config:
         extras += ["--extra",f"{config}=zclaw/config.json"]
     for sprite in sorted((here/"layers").glob("*.spr")):
-        if sprite.name not in ("B1.spr","phone.spr"):
+        if sprite.name not in ("B1.spr","C4.spr","phone.spr"):
             extras += ["--extra",f"{sprite}=layers/{sprite.name}"]
     if stage:
         extras += ["--extra",f"{here}/README.md=portrait.mode"]
