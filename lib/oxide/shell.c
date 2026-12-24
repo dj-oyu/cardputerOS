@@ -361,8 +361,15 @@ static int cmd_zclaw(cz_tty_t *tty, int argc, char **argv)
 {
     extern int cz_zcode_generated(const char *tree, const char *name, bool jsx);
     char *args[66] = {"node", "/sd/zclaw/make.mjs"};
+    extern bool cz_sora_ask(const char *tree, const char *text);
+    const bool ask = argc == 4 && !strcmp(argv[1], "--ask");
+    if (ask || (argc == 3 && !strcmp(argv[1], "--say"))) {
+        if (cz_sora_ask(ask ? argv[2] : NULL, argv[argc - 1])) return 0;
+        cz_tty_puts(tty, "zclaw: busy, switched off, or no such worktree\n");
+        return 1;
+    }
     if (argc < 4 || argc > 64) {
-        cz_tty_puts(tty, "Usage: zclaw TREE NAME [--jsx|--hono] prompt... | --demo | --studio | --motion\n");
+        cz_tty_puts(tty, "Usage: zclaw --say 'TEXT' | --ask TREE 'TEXT' | TREE NAME [--jsx|--hono] prompt... | --demo | --studio | --motion\n");
         return 1;
     }
     for (int i = 1; i < argc; ++i) args[i+1] = argv[i];

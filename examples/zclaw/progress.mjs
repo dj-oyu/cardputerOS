@@ -1,4 +1,4 @@
-// Keep references to the last 16 results, never copy a file or scan prose.
+// Keep references to the last 32 results, never copy a file or scan prose.
 // Tool schemas have flat string arguments, plus ui_types.symbols (string[]).
 function same(a,b){
     if(a.name!==b.name || a.result!==b.result || a.keys.length!==b.keys.length)return false;
@@ -18,8 +18,8 @@ export function progressGuard(){
             worked=true;
             // The temporary run directory changes even with identical GUI states.
             const result=name==="run_tests"?answer.replace(/^PASS \/sd\/zclaw\/run\d+\/App\.js /,"PASS "):
-                name==="run_sketch"?answer.replace(/\d+(\.\d+)? (?=[um]s\b)/g,""):answer;       // timings
-            if(recent.length===16)recent.shift();
+                name==="run_sketch"||name==="edit_file"?answer.replace(/\d+(\.\d+)? (?=[um]s\b)|PASS number \d+/g,""):answer;     // timings and counts
+            if(recent.length===32)recent.shift();
             recent.push({name,args,keys:Object.keys(args).sort(),result});
         },
         finish(){
@@ -30,7 +30,7 @@ export function progressGuard(){
             worked=false;
             stalled=0;
             const n=recent.length;
-            for(let period=1;period<=4 && n>=3*period;period++){
+            for(let period=1;period<=8 && n>=3*period;period++){
                 let span=period;
                 while(span<n && same(recent[n-span-1],recent[n-span-1+period]))span++;
                 if(span<3*period)continue;

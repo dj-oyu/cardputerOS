@@ -3,7 +3,7 @@
 //   node /sd/zclaw/gl.mjs /sd/gl/ring.c a spinning ring of coloured cubes
 // An existing file is sent along and stays: the answer goes to ring-2.c.
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from "node:fs";
-import {api, gpu, review, rules} from "./sketch.mjs";
+import {api, gpu, review, rules, shaderRules} from "./sketch.mjs";
 
 const ATTEMPTS = 3, REPLY_MAX = 32768;
 const [file, ...words] = process.argv.slice(2);
@@ -12,7 +12,7 @@ if (!file || !/^\/(sd|wt)\/[^:*?"<>|\\]+\.c$/.test(file) || !goal || goal.length
     throw Error("node /sd/zclaw/gl.mjs /sd/gl/NAME.c what to draw...");
 if (typeof globalThis.tglRun !== "function") throw Error("This kernel has no tglRun");
 
-const intro = "Write one OpenGL 1.x program in C. Answer with the C source only.\n" + rules + "Everything available:\n" + api();
+const intro = "Write one sketch in C. Answer with the C source only.\n" + rules + "\nFor effects computed per pixel (fire, water, clouds, noise, fractals, ray marching):\n" + shaderRules + "Everything available:\n" + api();
 
 async function ask(message) {
     const {url, agent, secret} = JSON.parse(readFileSync("/sd/zclaw/config.json", "utf8"));
@@ -56,7 +56,7 @@ let message = start, best = null, report;
 for (let i = 1; i <= ATTEMPTS; i++) {
     const source = strip(await ask(message));
     report = tglRun(source, {frames: 30});      // a checked VM: no files, no network
-    const problem = review(report);
+    const problem = review(report, source);
     if (report.ok && (!problem || report.pixels >= 50)) best = {source, report};
     if (!problem) break;
     console.log(`Attempt ${i}: ${problem}`);

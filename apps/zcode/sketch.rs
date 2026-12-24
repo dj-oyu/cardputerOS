@@ -18,8 +18,9 @@ extern "C" {
         run: i32,
         err: *mut Fault,
     ) -> i32;
-    fn cz_zcode_sketch_decl(name: *const u8, n: usize) -> *const c_char;
-    fn cz_zcode_sketch_complete(word: *const u8, n: usize) -> *const c_char;
+    fn cz_zcode_sketch_decl(name: *const u8, n: usize, glsl: i32) -> *const c_char;
+    fn cz_zcode_sketch_complete(word: *const u8, n: usize, glsl: i32) -> *const c_char;
+    fn cz_zcode_sketch_kind() -> i32;
 }
 
 pub(super) fn is_c(path: &str) -> bool {
@@ -51,6 +52,29 @@ void draw(float t)
 }
 ";
 
+const SHADER: &str = "#include <tgl.h>
+
+int s;
+
+void setup(void)
+{
+    s = tglFragmentShader(R\"(
+void mainImage(out vec4 color, in vec2 at)
+{
+    vec2 p = (at - 0.5 * iResolution.xy) / iResolution.y;
+    float ring = 0.01 / abs(length(p) - 0.3);
+    color = vec4(ring * (0.6 + 0.4 * cos(iTime + 4.0 * p.x
+                 + vec3(0.0, 2.0, 4.0))), 1.0);
+}
+)\");
+}
+
+void draw(float t)
+{
+    tglShader(s, 0, 0);
+}
+";
+
 /// An error of the current text, or the declaration under the cursor.
 #[derive(Default)]
 pub(super) struct Report {
@@ -74,6 +98,21 @@ fn word(d: &Doc, whole: bool) -> (usize, String) {
         to += 1;
     }
     (from, d.text.byte_slice(from..to).chunks().collect())
+}
+
+/// Is the cursor in a shader's text, between R"( and )"?
+fn glsl(d: &Doc) -> bool {
+    let mut last = [0u8; 2];
+    let mut inside = false;
+    for b in d.text.byte_slice(..d.at).bytes() {
+        if !inside && last == [b'R', b'"'] && b == b'(' {
+            inside = true;
+        } else if inside && last[1] == b')' && b == b'"' {
+            inside = false;
+        }
+        last = [last[1], b];
+    }
+    inside
 }
 
 impl Report {
@@ -122,7 +161,11 @@ impl Report {
     pub fn start(&mut self, e: &mut Editor, path: &str, run: bool) -> Result<bool, &'static str> {
         self.text = None;
         if e.doc.text.len_bytes() == 0 {
-            e.put(STARTER);
+            match unsafe { cz_zcode_sketch_kind() } {
+                0 => e.put(STARTER),
+                1 => e.put(SHADER),
+                _ => return Err(""),
+            };
             return Err("Starter sketch   F5 Run");
         }
         let src = source(e)?;
@@ -144,7 +187,7 @@ impl Report {
     /// Show the declaration of the function under (or just before) the cursor.
     pub fn explain(&mut self, d: &Doc) -> &'static str {
         let (_, name) = word(d, true);
-        let decl = unsafe { cz_zcode_sketch_decl(name.as_ptr(), name.len()) };
+        let decl = unsafe { cz_zcode_sketch_decl(name.as_ptr(), name.len(), glsl(d) as i32) };
         if decl.is_null() {
             return "No TinyGL name here   ^Space List";
         }
@@ -157,7 +200,7 @@ impl Report {
     }
     pub fn complete(&mut self, e: &mut Editor) -> &'static str {
         let (from, start) = word(&e.doc, false);
-        let name = unsafe { cz_zcode_sketch_complete(start.as_ptr(), start.len()) };
+        let name = unsafe { cz_zcode_sketch_complete(start.as_ptr(), start.len(), glsl(&e.doc) as i32) };
         if name.is_null() {
             return "";
         }

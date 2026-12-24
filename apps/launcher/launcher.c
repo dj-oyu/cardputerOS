@@ -64,7 +64,7 @@ static const cz_theme_t *T(void) { return cz_theme(); }
 static bool split;
 static int home_rank(const cz_app_t *a)
 {
-    static const char *const first[]={"files","terminal","zcode","czgit","music","settings","about"};
+    static const char *const first[]={"tour","files","terminal","zcode","czgit","music","settings","about"};
     for (size_t i=0;i<CZ_ARRAY_SIZE(first);i++)
         if (!strcmp(a->id,first[i])) return (int)i;
     return (int)CZ_ARRAY_SIZE(first);
@@ -494,7 +494,7 @@ static const char *localized(const cz_app_t *a)
 {
     static const struct { const char *id, *title; } names[] = {
         {"files","ファイル"}, {"terminal","ターミナル"}, {"music","音楽"},
-        {"settings","設定"}, {"about","システム"}, {"sshclient","SSH接続"}
+        {"settings","設定"}, {"about","システム"}, {"tour","できること"}, {"sshclient","SSH接続"}
     };
     for (size_t i=0;i<CZ_ARRAY_SIZE(names);i++)
         if (!strcmp(a->id,names[i].id)) return names[i].title;
@@ -916,6 +916,7 @@ static void launcher_main(void *arg)
             if (k->action==CZ_KEY_PRESSED) cz_app_launch("zclaw",NULL);
             continue;
         }
+        if (k->code==CZ_KEY_F5 && k->action==CZ_KEY_PRESSED) { cz_sora_play(); cz_ui_request_redraw(); continue; }
         if ((k->mods & CZ_MOD_CTRL) && k->action==CZ_KEY_PRESSED) {
             if (k->code==CZ_KEY_H) { if (cz_sora_history()) return; cz_ui_request_redraw(); continue; }
             if (k->code==CZ_KEY_O) { cz_sora_open_file(); continue; }

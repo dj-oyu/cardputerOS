@@ -188,11 +188,14 @@ function send(request){
     if(!ok){display("送信できません");redraw()}
     return ok;
 }
+// The user cannot see what Sora sees: an empty Enter plays the finished sketch.
+const playable=()=>!busy&&file.endsWith(".c")&&typeof soraPlay==="function";
 function submit(value){
     let q=value.trim();
-    if(!q||busy||pending||review||approval)return;
+    if(busy||pending||review||approval)return;
+    if(!q){if(playable()){change("");soraPlay()}return}
     if(q==="?"||q==="/help"||q==="/"){
-        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 /clear 会話をリセット");
+        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 F5 スケッチを再生 /clear 会話をリセット");
         change("");return;
     }
     if(q==="/clear" && typeof soraNewChat==="function"){
@@ -263,8 +266,9 @@ export default function App(){
                 redraw();
             }}));
     }
-    const hint=pages.length>1?"← →  "+(page+1)+"/"+pages.length+"  続きを読む":
-        file?"Ctrl+O 編集  Ctrl+K 差分  Ctrl+H 履歴":
+    const sketch=playable();
+    const hint=pages.length>1?"← →  "+(page+1)+"/"+pages.length+(sketch?"  Enter で再生":"  続きを読む"):
+        sketch?"Enter で再生  Ctrl+O 編集":file?"Ctrl+O 編集  Ctrl+K 差分  Ctrl+H 履歴":
             (soraIme?soraIme+" 日本語  ":"")+"Enter 送信  ? 使い方";
     if(choosing)return h(Column,{gap:2},
         h(Text,{size:16,color:0x65eed0},"作業先  /wt/"),

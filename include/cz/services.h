@@ -64,8 +64,9 @@ int  cz_pm_state(void);
 void cz_pm_activity(void);                  /* user activity: wake / reset timers */
 void cz_pm_set_timeouts(int dim_s, int sleep_s);
 /* Keep the system awake (e.g. while playing music the CPU must run but the
- * display may sleep). Reference counted. */
-enum { CZ_PM_HOLD_CPU = 1, CZ_PM_HOLD_DISPLAY = 2 };
+ * display may sleep). Reference counted.
+ * WAIT: the user waits for something: a key on the dimmed screen only lights it. */
+enum { CZ_PM_HOLD_CPU = 1, CZ_PM_HOLD_DISPLAY = 2, CZ_PM_HOLD_WAIT = 4 };
 void cz_pm_hold(int what);
 void cz_pm_release(int what);
 /* CPU frequency control. */

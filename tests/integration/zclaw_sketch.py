@@ -1,5 +1,6 @@
 """The on-device ZClaw agent writes a TinyGL sketch: a compile error, an empty
-picture, then the right one, against an inference server inside the guest.
+picture, a shader, then the right one, against an inference server inside the
+guest. Every edit of a sketch is run at once.
 
 The mock checks what the agent hears: error lines, the text picture and, with
 "images", the PNG itself. QEMU has no V3D, so the picture is a wireframe."""
@@ -27,23 +28,25 @@ const images = IMAGES;
 const bad = "void draw(float t)\n{\n    glClear(GL_COLOR_BUFFER_BIT);\n    glVertx3f(0, 0, 0);\n}\n";
 const good = "    glBegin(GL_TRIANGLES);\n    glColor3f(1, 0.2, 0.2);\n" +
     "    glVertex2f(-0.9, -0.9); glVertex2f(0.9, -0.9); glVertex2f(0, 0.9);\n    glEnd();\n";
-const edit = (old_text, new_text) => ["edit_file", {path: "ring.c", old_text, new_text}];
+const shader = "    tglShader(tglFragmentShader(R\"(\nvoid main() { gl_FragColor = vec4(y); })\"), 0, 0);\n}\n";
+const edit = (find, replace) => ["edit_file", {find, path: "ring.c", replace}];
 const say = (ok, what) => { if (!ok) { writeFileSync("/tmp/loop", "MOCK FAULT " + what); throw Error(what); } };
 // [tool, arguments, check of the result]
 const steps = [
-    ["gl_api", {words: ""}, r => r.includes("void draw(float t)") && r.includes("void glRotatef(float")],
+    ["gl_api", {words: ""}, r => r.includes("void glRotatef(float") && r.includes("int tglFragmentShader(")],
     ["gl_api", {words: "vertex3f"}, r => r.includes("glVertex3f") && !r.includes("glRotatef")],
-    [...edit("", bad), r => r === "saved ring.c"],
-    ["run_sketch", {path: "ring.c"}, r => r.startsWith("FAIL line 4, column 5: unknown function 'glVertx3f'")],
+    [...edit("", bad), r => r.startsWith("saved ring.c\nFAIL line 4, column 5: unknown function 'glVertx3f' Did you mean glVertex3f") && r.includes("line 4 of the file: glVertx3f(0, 0, 0);")],
+    [...edit("    glClear(GL_COLOR_BUFFER_BIT);\n    glVertx3f(1, 0, 0);\n", ""), r => /find is not in the file.*The file has:/s.test(r) && r.includes("glClear")],
     null,                                           // an early report must not be accepted
-    [...edit("    glVertx3f(0, 0, 0);\n", ""), r => r === "saved ring.c"],
-    ["run_sketch", {path: "ring.c"}, r => r.startsWith("FAIL it runs, but the picture is empty")],
-    [...edit("}\n", good + "}\n"), r => r === "saved ring.c"],
-    ["run_sketch", {path: "ring.c"}, r => r.startsWith("PASS\n30 frames, 1 triangles") && /[RrWw]/.test(r.split("dark:\n")[1])],
+    [...edit("    glVertx3f(0, 0, 0);\n", ""), r => r.startsWith("saved ring.c\nFAIL it runs, but the picture is one colour")],
+    [...edit("}\n", shader), r => r.includes("FAIL line 5, column 35: shader: y is not declared\nline 5 of the file: void main()")],
+    [...edit(shader, good + "}\n"), r => r.startsWith("saved ring.c\nPASS")],
+    ["run_sketch", {path: "ring.c"}, r => r.startsWith("PASS\n30 frames, 1 triangles") && /^165 [.RrWw]{40} TOP edge\n155 /.test(r.split("dark:\n")[1]) && /[RrWw]/.test(r.split("dark:\n")[1])],
     ["run_sketch", {path: "../ring.c"}, r => r.includes("Use a JS, JSX, TS, TSX or C file")],
     ["list_files", {}, r => r === '["ring.c"]'],
     ["git", {command: "add ring.c"}, r => !/Error/.test(r)],
     ["show_diff", {}, r => r.includes("ring.c")],
+    ["run_sketch", {path: "ring.c"}, r => r.startsWith("PASS")],        // a second time without a change: that is enough
 ];
 let at = 0;
 const server = createServer((req, res) => {
@@ -51,16 +54,17 @@ const server = createServer((req, res) => {
     req.on("data", c => parts.push(c));
     req.on("end", () => {
         const {messages, tools} = JSON.parse(Buffer.concat(parts).toString());
-        say(tools.every(t => t.function.parameters.required[0] === "say"), "say");
-        say(["gl_api", "run_sketch"].every(n => tools.some(t => t.function.name === n)), "tools");
+        if (at === steps.length) say(!tools && messages.at(-1).content.startsWith("作業はここまで"), "the last answer is without tools");
+        else say(tools.every(t => t.function.parameters.required[0] === "say"), "say");
+        if (tools) say(["gl_api", "run_sketch"].every(n => tools.some(t => t.function.name === n)), "tools");
         const pictures = messages.filter(m => Array.isArray(m.content));
         const last = messages.filter(m => m.role === "tool").at(-1)?.content;
         const before = steps[at - 1];
         if (before) say(before[2](last), "step " + at + ": " + last);
-        else if (at) say(messages.at(-1).content.startsWith("run_sketch ring.c、show_diff"), "early report");
+        else if (at) say(messages.at(-1).content.startsWith("ring.c の FAIL を直す、最後の返答"), "early report");
         // The empty picture is shown too, and only the newest one is kept.
-        say(pictures.length === (images && at > 6 ? 1 : 0), "pictures " + pictures.length + " at " + at);
-        if (images && (at === 7 || at === 9)) {
+        say(pictures.length === (images && at > 5 ? 1 : 0), "pictures " + pictures.length + " at " + at);
+        if (images && (at === 6 || at === 9)) {
             const url = pictures[0].content[1].image_url.url, png = Buffer.from(url.split(",")[1], "base64");
             say(url.startsWith("data:image/png;base64,") && png.length === 164283, "png " + png.length);
             writeFileSync("/sd/seen" + at + ".png", png);
@@ -95,6 +99,8 @@ let threw = 0;
 try { tglRun("", {get frames() { throw Error("x"); }}); } catch { threw++; }
 try { tglRun(Symbol()); } catch { threw++; }
 ok(threw === 2, "exceptions");
+const day = new Date(Date.UTC(2026, 11, 24, 15, 30));      // the card is set to JST
+ok(day.getTimezoneOffset() === -540 && day.getHours() === 0 && day.getDate() === 25 && day.toISOString().startsWith("2026-12-24T15:30"), "time zone " + day);
 console.log("unit-ok");
 """, encoding="utf-8")
     subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", b, "--emu", "--no-music", "--no-firmware",
@@ -112,7 +118,7 @@ console.log("unit-ok");
                             r"serial node /sd/server.mjs &\n; sleep 1.5; key TAB; wait UI mounted; sleep 1",
                             r"key w+ctrl; sleep 0.4; type radio\n; sleep 0.4; key TAB+shift; sleep 0.3; key TAB+shift; sleep 0.4",
                             r"type red triangle\n; sleep 4.5; shot @live.png; sleep 2.6; shot @live2.png; key ESC; sleep 1.5; shot @home.png; key TAB",
-                            r"wait zclaw agent DONE; sleep 1; shot @reply.png; serial cat /tmp/loop\n; sleep 0.5",
+                            r"wait zclaw agent DONE; sleep 1; shot @reply.png; key F5; wait running /wt/radio/ring.c; sleep 1; shot @play.png; key ESC; sleep 1; shot @played.png; key ENTER; waitnew running /wt/radio/ring.c; sleep 0.5; key ESC; sleep 1; serial cat /tmp/loop\n; sleep 0.5",
                             "key o+ctrl; sleep 1.5; shot @editor.png; key F5; sleep 1.5; shot @preview.png",
                             r"key ESC; sleep 0.5; key ESC; sleep 1; key ESC; sleep 1.2; shot @top.png; serial lcd\n; sleep 3; shot @scroll.png; serial lcd\n; sleep 0.3",
                             r"key PAGEUP; sleep 0.3; key PAGEUP; sleep 0.3; shot @manual.png; serial czgit fsck\n; sleep 1",

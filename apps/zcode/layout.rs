@@ -193,9 +193,11 @@ impl Layout {
                     .map_or(s.len(), |n| i + n);
                 let color = match &s[i..end] {
                     "int" | "float" | "double" | "char" | "unsigned" | "signed" | "short" | "long"
-                    | "bool" | "NULL" | "void" if c_source => CODE,
+                    | "bool" | "NULL" | "void" | "vec2" | "vec3" | "vec4" | "ivec2" | "ivec3" | "ivec4"
+                    | "mat2" | "mat3" | "mat4" if c_source => CODE,
                     "struct" | "typedef" | "enum" | "static" | "do" | "switch" | "case" | "break"
-                    | "continue" | "sizeof" | "define" | "include" if c_source => BLUE,
+                    | "continue" | "sizeof" | "define" | "include" | "uniform" | "in" | "out" | "inout"
+                    | "discard" if c_source => BLUE,
                     "const" | "let" | "var" | "if" | "for" | "while" | "else" | "return"
                     | "class" | "function" | "import" | "export" | "from" | "interface"
                     | "type" | "async" | "await" | "new" | "extends" | "as" | "throw"

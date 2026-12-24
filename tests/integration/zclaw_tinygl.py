@@ -14,7 +14,7 @@ import {createServer} from "node:http";
 const good = "void draw(float t) {\n  glClear(GL_COLOR_BUFFER_BIT);\n  glBegin(GL_TRIANGLES);\n" +
     "  glVertex2f(-1, -1); glVertex2f(1, -1); glVertex2f(0, 1);\n  glEnd();\n}\n";
 const answers = ["void draw(float t) {\n  glVertx();\n}\n", "void draw(float t) { }\n", "Here:\n```c\n" + good + "```\n", good];
-const wants = ["Task: one triangle", "unknown function 'glVertx'", "picture is empty", "Change this sketch:"];
+const wants = ["Task: one triangle", "unknown function 'glVertx'", "picture is one colour", "Change this sketch:"];
 let calls = 0;
 const server = createServer((req, res) => {
     let body = "";

@@ -98,6 +98,9 @@ static void pmtest_thread(void *arg)
     CHECK(!key_delivered(CZ_KEY_A, CZ_KEY_PRESSED, 'a'));
     CHECK(cz_pm_state() == CZ_PM_ACTIVE);
     CHECK(!key_delivered(CZ_KEY_A, CZ_KEY_RELEASED, 0));
+    CHECK(!key_delivered(CZ_KEY_B, CZ_KEY_PRESSED, 'b'));       /* the picture is not up yet */
+    CHECK(!key_delivered(CZ_KEY_B, CZ_KEY_RELEASED, 0));
+    cz_sleep_ms(PMC_BLIND_MS);
     CHECK(key_delivered(CZ_KEY_B, CZ_KEY_PRESSED, 'b'));
     CHECK(key_delivered(CZ_KEY_B, CZ_KEY_RELEASED, 0));
     cz_sleep_ms(50);
@@ -111,7 +114,14 @@ static void pmtest_thread(void *arg)
     CHECK(key_delivered(CZ_KEY_C, CZ_KEY_RELEASED, 0));
     CHECK(wait_state(CZ_PM_ACTIVE, 100));
     CHECK(cz_display_get_backlight() == user_bl);
-    CZ_LOGI(T, "3 dim key delivered ok");
+    cz_pm_hold(CZ_PM_HOLD_WAIT);
+    CHECK(wait_state(CZ_PM_DIM, 1500));
+    CHECK(!key_delivered(CZ_KEY_C, CZ_KEY_PRESSED, 'c'));
+    CHECK(!key_delivered(CZ_KEY_C, CZ_KEY_RELEASED, 0));
+    CHECK(key_delivered(CZ_KEY_C, CZ_KEY_PRESSED, 'c'));
+    CHECK(key_delivered(CZ_KEY_C, CZ_KEY_RELEASED, 0));
+    cz_pm_release(CZ_PM_HOLD_WAIT);
+    CZ_LOGI(T, "3 dim key delivered, or only lights the display while the user waits ok");
 
     /* 4. display hold blocks the timeouts; release restarts them */
     cz_pm_hold(CZ_PM_HOLD_DISPLAY);

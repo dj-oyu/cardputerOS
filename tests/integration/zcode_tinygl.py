@@ -156,7 +156,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "sleep 0.3; shot @undone.png",
         # HOME out of the preview keeps the draft
         "key F5; sleep 1; key s+ctrl; sleep 0.6",
-        "key n+ctrl; sleep 0.3; key s+ctrl; sleep 0.3; type gl/new.c; key ENTER; sleep 0.7; key F5; sleep 0.4; shot @starter.png",
+        "key n+ctrl; sleep 0.3; key s+ctrl; sleep 0.3; type gl/new.c; key ENTER; sleep 0.7; key F5; sleep 0.4; shot @kind.png; key ENTER; sleep 0.4; shot @starter.png",
         "key F5; sleep 1.5; shot @starter-run.png; key ESC+fn; sleep 0.7; shot @home.png",
         r"serial app zcode\n; sleep 1; shot @restored.png; key ENTER+ctrl; sleep 0.4; shot @checked.png",
         "key s+ctrl; sleep 0.8", r"serial tgl run /sd/gl/new.c --frames 2\n; sleep 1; serial tgl run /sd/gl/new.c --frames 2 --vm\n; sleep 1",
@@ -174,8 +174,8 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         demo, fine, deep, blocks, typo = reports
         assert demo["ok"] and demo["pixels"] > 20000 and fine["ok"], (demo, fine)
         for bad in (deep, blocks):
-            assert re.search(r"shader line \d+: .*too (deep|long)", bad["error"]["message"]), bad
-        assert typo["error"]["line"] == 2 and "shader line 2: y is not declared" in typo["error"]["message"], typo
+            assert re.search(r"shader( line [\d:]+)?: .*too (deep|long)", bad["error"]["message"]), bad
+        assert typo["error"] == {"line": 3, "col": 1, "message": "shader: y is not declared"}, typo
         (shots / "shader.png").write_bytes(fat("mtype", "::shader.png", image=image))
 
     def check_editor(log, image):

@@ -511,6 +511,13 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
         int type = cz_ui_get_event(&e,wait);
         if (type == CZ_UI_EV_QUIT) { rc = -1; break; }
         if (type == CZ_UI_EV_REDRAW && !a->ready) a->full=true;
+#ifdef CZ_ZCLAW
+        if (!source && !strcmp(path, CZ_SORA_APP) && cz_sora_play_asked()) {
+            if (cz_sora_play()) { rc=-1; break; }
+            a->full=true;
+            continue;
+        }
+#endif
         if (!cz_ui_key_down(&e)) continue;
         a->full=true;
         int key = e.key.code;
@@ -542,6 +549,10 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
 #ifdef CZ_ZCLAW
         if (!source && !strcmp(path, CZ_SORA_APP)) {
             if (key == CZ_KEY_TAB) break;
+            if (key == CZ_KEY_F5) {
+                if (e.key.action==CZ_KEY_PRESSED && cz_sora_play()) { rc=-1; break; }
+                continue;
+            }
             if (key==CZ_KEY_H && (e.key.mods & CZ_MOD_CTRL)) {
                 if (e.key.action==CZ_KEY_PRESSED && cz_sora_history()) { rc=-1; break; }
                 continue;
