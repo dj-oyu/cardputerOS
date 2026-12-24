@@ -19,13 +19,17 @@ export function api(words = "") {
     return tglApi().filter(d => !list.length || list.some(w => d.toLowerCase().includes(w))).join("\n");
 }
 
+// The two passes of the last frame. r.gpu_us includes waits: it was 10 times
+// higher while Sora's screen was drawing, and a model took that for its own doing.
+export const gpu = r => r.bin_us + r.render_us;
+
 // What to change, or "" when the sketch is fine.
 export function review(r) {
     if (!r.ok) return `line ${r.error.line}, column ${r.error.col}: ${r.error.message}`;
     if (r.pixels < 50) return "it runs, but the picture is empty: check the camera, the clip planes and the winding";
     if (r.dropped) return `${r.dropped} vertices were dropped: too many triangles or glBegin blocks`;
-    const ms = (r.script_us + r.gpu_us) / 1000;
-    if (ms > 33) return `a frame takes ${ms.toFixed(1)} ms (C code ${r.script_us} us, V3D ${r.gpu_us} us), 33 ms is the limit`;
+    const ms = (r.script_us + gpu(r)) / 1000;
+    if (ms > 33) return `a frame takes ${ms.toFixed(1)} ms (C code ${r.script_us} us, V3D ${gpu(r)} us), 33 ms is the limit`;
     return "";
 }
 
@@ -67,7 +71,7 @@ export function trial(source, shot) {
     const problem = review(r);
     let text = (problem ? "FAIL " + problem : "PASS") + "\n";
     if (r.frames) text += `${r.frames} frames, ${r.triangles} triangles, ${r.draws} draws, ${r.pixels} pixels drawn, ` +
-        `C ${r.script_us} us, ` + (r.renderer === "v3d" ? `V3D ${r.gpu_us} us` : "wireframe (no V3D here)") + "\n";
+        `C ${r.script_us} us, ` + (r.renderer === "v3d" ? `V3D ${gpu(r)} us` : "wireframe (no V3D here)") + "\n";
     if (r.output) text += "printf: " + r.output.slice(0, 1000) + "\n";
     let png = null;
     if (r.shot) {

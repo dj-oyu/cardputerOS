@@ -3,7 +3,7 @@
 //   node /sd/zclaw/gl.mjs /sd/gl/ring.c a spinning ring of coloured cubes
 // An existing file is sent along and stays: the answer goes to ring-2.c.
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from "node:fs";
-import {api, review, rules} from "./sketch.mjs";
+import {api, gpu, review, rules} from "./sketch.mjs";
 
 const ATTEMPTS = 3, REPLY_MAX = 32768;
 const [file, ...words] = process.argv.slice(2);
@@ -71,5 +71,5 @@ if (!existsSync(dir)) mkdirSync(dir, {recursive: true});
 writeFileSync(path, best.source, {flag: "wx"});
 report = best.report;
 console.log(`Created ${path}: ${report.triangles} triangles, C ${report.script_us} us, ` +
-    (report.renderer === "v3d" ? `V3D ${report.gpu_us} us, QPU ${report.qpu_percent}%` : "no V3D here"));
+    (report.renderer === "v3d" ? `V3D ${gpu(report)} us, QPU ${report.qpu_percent}%` : "no V3D here"));
 console.log("zcode: Ctrl+O open, F5 run");

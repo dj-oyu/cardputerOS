@@ -114,7 +114,7 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
 * `python3 tests/integration/zcode_tinygl.py -B build/zcode`: `tgl` and the editor in QEMU (`CZ_ZCODE`).
 * `python3 tests/integration/zclaw_tinygl.py -B build/zclaw`: `gl.mjs` against a mock webhook (`--oxide`).
 * `python3 tests/integration/zclaw_sketch.py -B build/zclaw [--no-images]`: the ZClaw agent repairs a compile error
-  and an empty picture against a mock inference server, then the sketch opens in zcode (`CZ_ZCLAW`). No real
-  model has been tried.
-* `tests/device/tinygl.czb`: the real device. **Not run yet**: no sketch has been drawn by a real V3D, and the
-  V3D and QPU figures have not been checked against it.
+  and an empty picture against a mock inference server, then the sketch opens in zcode (`CZ_ZCLAW`). A real
+  model on the real device: run 56 in [HW_BRINGUP.md](../HW_BRINGUP.md).
+* `tests/device/tinygl.czb`: the real device. Passed on 2026-12-24 (run 56 in HW_BRINGUP.md).
+  The V3D and QPU percentages have not been checked against another measurement.
