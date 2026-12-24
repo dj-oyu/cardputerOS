@@ -20,12 +20,18 @@ tgl run /sd/gl/torus.c --frames 120 --shot /sd/gl/torus.png
 @expect "dropped":0
 @reject "ok":false
 tgl run /sd/gl/waves.c --frames 120 --shot /sd/gl/waves.png
-@expect "draws":20
+@expect "draws":1,
 @reject "ok":false
 # the benchmark's own code in the VM (scene 1; #define SCENE for the others)
 tgl run /sd/gl/v3dbench.c --frames 120
 @expect "renderer":"v3d"
 @reject "ok":false
+# script_us with machine code and in the VM; "ok" and the triangles must agree
+tgl run /sd/gl/torus.c --frames 120
+@expect "machine_code":true
+tgl run /sd/gl/torus.c --frames 120 --vm
+@expect "machine_code":false
+@expect "triangles":672
 # an error in a sketch leaves the V3D usable
 v3d tri
 @expect ok=1

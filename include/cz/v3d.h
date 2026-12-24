@@ -28,6 +28,51 @@ typedef struct {
     float r, g, b;            /* 0..1                                      */
 } cz_v3d_gl_vertex_t;
 
+/* What a draw's pixels need beyond Gouraud colours: the word `shader` of
+ * cz_v3d_gl_fx_t (drivers/vc/v3d_fx_shader.h builds a program for each). */
+enum {
+    CZ_V3D_FX_TEX = 1u << 0,        /* a texture, and which channels it has   */
+    CZ_V3D_FX_TEX_RGB = 1u << 1, CZ_V3D_FX_TEX_A = 1u << 2,
+    CZ_V3D_FX_BLEND = 1u << 11,
+    CZ_V3D_FX_ENV_MODULATE = 0, CZ_V3D_FX_ENV_REPLACE, CZ_V3D_FX_ENV_DECAL, CZ_V3D_FX_ENV_BLEND, CZ_V3D_FX_ENV_ADD,
+    CZ_V3D_FX_FOG_LINEAR = 1, CZ_V3D_FX_FOG_EXP, CZ_V3D_FX_FOG_EXP2,
+    CZ_V3D_FX_ALPHA_LESS = 1, CZ_V3D_FX_ALPHA_LEQUAL, CZ_V3D_FX_ALPHA_GREATER, CZ_V3D_FX_ALPHA_GEQUAL,
+    CZ_V3D_FX_ALPHA_EQUAL, CZ_V3D_FX_ALPHA_NOTEQUAL,
+    CZ_V3D_FX_EQ_ADD = 0, CZ_V3D_FX_EQ_SUB, CZ_V3D_FX_EQ_REVSUB, CZ_V3D_FX_EQ_MIN, CZ_V3D_FX_EQ_MAX,
+    CZ_V3D_BLEND_ZERO = 0, CZ_V3D_BLEND_ONE, CZ_V3D_BLEND_SRC_COLOR, CZ_V3D_BLEND_INV_SRC_COLOR,
+    CZ_V3D_BLEND_DST_COLOR, CZ_V3D_BLEND_INV_DST_COLOR, CZ_V3D_BLEND_SRC_ALPHA, CZ_V3D_BLEND_INV_SRC_ALPHA,
+    CZ_V3D_BLEND_DST_ALPHA, CZ_V3D_BLEND_INV_DST_ALPHA, CZ_V3D_BLEND_SRC_ALPHA_SATURATE,
+};
+#define CZ_V3D_FX_ENV(w)   ((w) >> 3 & 7u)
+#define CZ_V3D_FX_FOG(w)   ((w) >> 6 & 3u)
+#define CZ_V3D_FX_ALPHA(w) ((w) >> 8 & 7u)      /* 0: no alpha test           */
+#define CZ_V3D_FX_SRC(w)   ((w) >> 12 & 15u)
+#define CZ_V3D_FX_DST(w)   ((w) >> 16 & 15u)
+#define CZ_V3D_FX_EQ(w)    ((w) >> 20 & 7u)
+#define CZ_V3D_FX_MASK(w)  ((w) >> 23 & 15u)    /* channels r g b a NOT written; 15: Z only */
+
+/* The state of a draw with CZ_V3D_HOW_FX.  Its vertices carry no normal: nx ny
+ * are s t and nz is alpha. */
+typedef struct {
+    u32   shader;             /* CZ_V3D_FX_*                               */
+    u8    zfunc, zwrite;      /* 0 NEVER, LESS, EQUAL, LEQUAL, GREATER, NOTEQUAL, GEQUAL, 7 ALWAYS */
+    u8    offset;             /* add offs[] to the depth                   */
+    u8    faces;              /* which triangles: 1 counter-clockwise, 2 clockwise, 3 all */
+    i16   clip[4];            /* x y w h in pixels: nothing is drawn outside */
+    u32   tex;                /* cz_v3d_tex_create()                       */
+    u32   tex_mode;           /* CZ_V3D_TEX_*                              */
+    float fog[2];             /* linear: scale and offset (f = [1] - W * [0]); others: the exponent's factor */
+    float fog_rgb[3];
+    float alpha_ref;
+    float offs[2];            /* glPolygonOffset's factor and units        */
+    float env[3];             /* CZ_V3D_FX_ENV_BLEND's colour              */
+} cz_v3d_gl_fx_t;
+enum {
+    CZ_V3D_HOW_FX = 1,        /* `fx` holds the state, `lit` is false      */
+    CZ_V3D_HOW_LESS = 2,      /* the depth test is LESS, not LEQUAL        */
+    CZ_V3D_HOW_LINES = 4, CZ_V3D_HOW_POINTS = 8,   /* 6 vertices are a line's / a point's quad */
+};
+
 /* One draw of the GL path: a range of the GL vertex buffer and the state it
  * is drawn with.  The coordinate shader (binning) and the vertex shader
  * (rendering) transform and light the vertices on the QPUs, and the binner
@@ -37,13 +82,20 @@ typedef struct {
     u32   mode;               /* CZ_V3D_PRIM_*                             */
     bool  lit;                /* GL_LIGHT0: ambient + directional diffuse  */
     bool  depth_test, cull_back;
+    u8    how;                /* CZ_V3D_HOW_*, 0: as before there were any */
     float mvp[16];            /* projection * modelview, column-major      */
-    float nmat[9];            /* the modelview's upper 3x3, column-major   */
-    float light[3];           /* eye-space direction the light shines along */
-    float amb[3], diff[3];
+    union {
+        struct {
+            float nmat[9];    /* for normals: the modelview's upper 3x3, column-major */
+            float light[3];   /* eye-space direction the light shines along */
+            float amb[3], diff[3];
+        };
+        cz_v3d_gl_fx_t fx;
+    };
     float vp[4];              /* viewport x, y, w, h in pixels (y down)    */
 } cz_v3d_gl_draw_t;
-#define CZ_V3D_GL_MAX_DRAWS 512u
+#define CZ_V3D_GL_MAX_DRAWS 2048u
+#define CZ_V3D_GL_UNIF_BYTES 160u   /* from one draw's uniforms to the next */
 
 /* Drawing modes understood by cz_v3d_submit_frame() (the V3D "Vertex Array
  * Primitives" mode field: GL_ARRAY_TRIANGLE* in vc4_packet.xml). */
@@ -212,10 +264,20 @@ const cz_v3d_info_t *cz_v3d_get_info(void);
 int cz_v3d_raytrace_debug_stop(u32 stop);
 /* Pass completion by interrupt (default) or by polling. */
 int cz_v3d_set_irq(bool on);
+/* Experiment, off by default: early-Z drops hidden quads before their pixels
+ * are shaded, in draws with a depth test.  Not tried on the device yet. */
+void cz_v3d_set_early_z(bool on);
+bool cz_v3d_early_z(void);
+/* Run the triangle, vertex and light raytracing shaders packed (add and mul
+ * operations sharing instructions, the default) or as emitted, to compare. */
+int cz_v3d_set_packed(bool on);
+bool cz_v3d_packed(void);
 
 /* Hardware performance counters over the render pass of each frame (off by
  * default).  Events are the V3D PCTRS sources (VideoCore IV reference guide,
- * the same numbers as Linux vc4's VC4_PERFCNT_*): 13 QPU idle cycles,
+ * the same numbers as Linux vc4's VC4_PERFCNT_*): 2 quads clipped by early-Z
+ * or the near / far plane, 3 quads sent on to the QPUs, 5 quads whose pixels all
+ * failed the Z test after shading, 13 QPU idle cycles, 14 vertex and
  * 15 fragment shading cycles, 16 cycles executing valid instructions,
  * 17/18/19 cycles stalled on TMU / scoreboard / varyings, 20/21 instruction
  * cache hits / misses, 22/23 uniforms cache hits / misses, 28/29 L2 cache
@@ -253,7 +315,10 @@ cz_v3d_gl_vertex_t *cz_v3d_gl_vertex_buffer(u32 *max_count);
 const u8  *cz_v3d_gl_record(u32 i, u32 *len_out);
 const u32 *cz_v3d_gl_draw_uniforms(u32 i, u32 *count_out);
 /* The coordinate shader and the vertex shaders (lit / unlit). */
-const u64 *cz_v3d_gl_code(u32 which, u32 *words_out);   /* 0 CS, 1 VS lit, 2 VS unlit */
+const u64 *cz_v3d_gl_code(u32 which, u32 *words_out);   /* 0 CS, 1 VS lit, 2 VS unlit, 3 and 4 VS of FX draws without / with a texture */
+/* The fragment shader and the uniforms of draw i of the last frame, or NULL
+ * when it was no FX draw. */
+const u64 *cz_v3d_gl_fx_code(u32 i, u32 *words_out, const u32 **unif_out);
 
 /* Diagnostics (used by `v3d dump` and by the host suite): read one V3D
  * register, reach the tile allocation memory, and reach the control lists and
@@ -270,6 +335,9 @@ typedef struct {
     u32  unif_words;          /* room for the stream (V3D_GL_UNIF_WORDS) */
 } cz_v3d_replay_t;
 int cz_v3d_replay_info(cz_v3d_replay_t *r);
+/* Lend the V3D to a DMA chain: cz_v3d_submit_frame() and
+ * cz_v3d_set_packed() return -CZ_EBUSY until it is given back. */
+int cz_v3d_lend(bool on);
 int cz_v3d_reset(void);     /* V3D off and on through the firmware, registers set up again */
 u32 cz_v3d_gl_build_uniforms(const cz_v3d_gl_draw_t *d, u32 *u);   /* words */
 const u8 *cz_v3d_tile_memory(u32 *len_out, u32 *alloc_off_out);
@@ -279,6 +347,17 @@ const u8 *cz_v3d_rcl_bytes(u32 *len_out);
 const u64 *cz_v3d_fs_code_ptr(u32 *words_out);
 const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out);
 const u32 *cz_v3d_uniforms_ptr(u32 *count_out);
+
+/* A colour (0 to 1) as RGB565 the way the tile store rounds it without dither
+ * (measured with `v3d storetest`): a clear colour made with this is the shade
+ * a face of the same colour gets. */
+static inline u16 cz_v3d_565(float r, float g, float b)
+{
+    const float in[3] = { r, g, b };
+    u32 c[3];
+    for (int i = 0; i < 3; i++) c[i] = in[i] > 0 ? in[i] < 1 ? (u32)(in[i] * 255.f + .5f) : 255u : 0u;
+    return (u16)((c[0] - c[0] / 32 + 4) >> 3 << 11 | (c[1] - c[1] / 64 + 2) >> 2 << 5 | (c[2] - c[2] / 32 + 4) >> 3);
+}
 
 /* Number of pixels in `fb` (w*h RGB565) that differ from bg.  This is how the
  * shell commands prove the GPU really wrote something; no CPU rasterisation. */

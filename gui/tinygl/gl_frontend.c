@@ -19,6 +19,7 @@
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
 #define GL_STACK      CZ_GL_MATRIX_DEPTH
@@ -42,14 +43,15 @@ struct cz_gl_ctx {
     bool  cull_back;
     bool  lighting;
     bool  light0;
+    bool  less;                /* the depth test is LESS, not LEQUAL        */
     float light_amb[3];
     float light_diff[3];
     float light_dir[3];        /* eye-space direction (w == 0 convention)   */
     float cur_color[3];
     float cur_normal[3];
     int   matrix;              /* GL_MODELVIEW | GL_PROJECTION              */
-    float stack[2][GL_STACK][16];
-    int   sp[2];
+    float stack[3][GL_STACK][16];   /* the third: textures, for the caller   */
+    int   sp[3];
     /* scratch for one vertex */
     float clip[4];
     /* The GL path (hw_vs): object-space vertices, cut into draws of one
@@ -58,11 +60,13 @@ struct cz_gl_ctx {
     cz_v3d_gl_vertex_t *gverts;
     cz_v3d_gl_draw_t   *draws;     /* CZ_V3D_GL_MAX_DRAWS               */
     u32   ndraws;                  /* draws[ndraws - 1] is the open one */
+    u32   joints;                  /* triangles without area between strips */
     bool  dirty;                   /* state changed since it opened     */
     bool  new_prim;                /* a strip or fan starts a draw      */
     u32   hw_mode;                 /* CZ_V3D_PRIM_* of glBegin's mode   */
     u32   prim_n;                  /* vertices since glBegin            */
-    bool  recorder;                /* no V3D: gverts is on the heap     */
+    bool  recorder;                /* draws nothing                     */
+    cz_v3d_gl_vertex_t *heap_verts;/* gverts of a recorder              */
     u32   dropped, last_verts, last_draws, last_dropped;
 };
 
@@ -140,7 +144,7 @@ static cz_gl_ctx_t *gl_create(int w, int h, bool recorder)
     c->recorder = recorder;
     if (recorder) {
         c->vert_max = 65535u;
-        c->gverts = cz_malloc(c->vert_max * sizeof(cz_v3d_gl_vertex_t));
+        c->gverts = c->heap_verts = cz_malloc(c->vert_max * sizeof(cz_v3d_gl_vertex_t));
     } else {
         c->out = cz_dma_alloc((size_t)w * h * 2u, 64);
         c->gverts = cz_v3d_gl_vertex_buffer(&c->vert_max);     /* allocates it */
@@ -155,13 +159,9 @@ static cz_gl_ctx_t *gl_create(int w, int h, bool recorder)
     }
     c->hw_vs = true;
     c->matrix = IDX_MODELVIEW;
-    m_ident(c->stack[IDX_MODELVIEW][0]);
-    m_ident(c->stack[IDX_PROJECTION][0]);
-    for (int i = 1; i < GL_STACK; i++) {
-        m_ident(c->stack[IDX_MODELVIEW][i]);
-        m_ident(c->stack[IDX_PROJECTION][i]);
-    }
-    c->sp[0] = c->sp[1] = 0;
+    for (int m = 0; m < 3; m++)
+        for (int i = 0; i < GL_STACK; i++)
+            m_ident(c->stack[m][i]);
     c->viewport[2] = (float)w;
     c->viewport[3] = (float)h;
     c->clear[0] = c->clear[1] = c->clear[2] = 0.12f;
@@ -184,14 +184,24 @@ void cz_gl_frame_info(cz_gl_ctx_t *c, cz_gl_frame_info_t *out)
     *out = (cz_gl_frame_info_t){ c->gverts, c->draws, c->last_verts, c->last_draws, c->last_dropped };
 }
 
+int cz_gl_set_recording(cz_gl_ctx_t *c, bool on)
+{
+    if (!c || !c->out || !c->hw_vs)
+        return -CZ_EINVAL;              /* a recorder stays one */
+    if (on && !c->heap_verts && !(c->heap_verts = cz_malloc(c->vert_max * sizeof(cz_v3d_gl_vertex_t))))
+        return -CZ_ENOMEM;
+    c->recorder = on;
+    c->gverts = on ? c->heap_verts : cz_v3d_gl_vertex_buffer(NULL);
+    return 0;
+}
+
 void cz_gl_destroy(cz_gl_ctx_t *ctx)
 {
     if (!ctx)
         return;
     if (ctx->out)
         cz_dma_free(ctx->out);
-    if (ctx->recorder)
-        cz_free(ctx->gverts);
+    cz_free(ctx->heap_verts);
     cz_free(ctx->draws);
     cz_free(ctx);
     if (g_ctx == ctx)
@@ -219,7 +229,7 @@ void cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on)
     if (ctx && !ctx->recorder) {
         ctx->hw_vs = on;
         ctx->nverts = 0;
-        ctx->ndraws = 0;
+        ctx->ndraws = ctx->joints = 0;
     }
 }
 
@@ -234,7 +244,7 @@ u32 cz_gl_triangles_last(cz_gl_ctx_t *ctx) { return ctx ? ctx->tris_last : 0; }
 void glMatrixMode(int mode)
 {
     if (!g_ctx) return;
-    g_ctx->matrix = (mode == GL_PROJECTION) ? 1 : 0;
+    g_ctx->matrix = mode == GL_PROJECTION ? 1 : mode == GL_TEXTURE ? 2 : 0;
 }
 void glLoadIdentity(void) { if (g_ctx) { m_ident(cur()); DIRTY(); } }
 void glPushMatrix(void)
@@ -341,16 +351,7 @@ void glClearColor(float r, float g, float b, float a)
     g_ctx->clear[3] = a;
 }
 
-static u16 pack565(const float *rgb)
-{
-    int r = (int)(rgb[0] * 31.0f + 0.5f);
-    int g = (int)(rgb[1] * 63.0f + 0.5f);
-    int b = (int)(rgb[2] * 31.0f + 0.5f);
-    r = r < 0 ? 0 : (r > 31 ? 31 : r);
-    g = g < 0 ? 0 : (g > 63 ? 63 : g);
-    b = b < 0 ? 0 : (b > 31 ? 31 : b);
-    return (u16)((r << 11) | (g << 5) | b);
-}
+static u16 pack565(const float *rgb) { return cz_v3d_565(rgb[0], rgb[1], rgb[2]); }
 
 void glClear(u32 mask)
 {
@@ -450,6 +451,66 @@ void glBegin(int mode)
     g_ctx->new_prim = g_ctx->hw_mode != CZ_V3D_PRIM_TRIANGLES;
 }
 
+/* The matrix for normals.  Rotations and even scales keep the modelview's
+ * 3x3 (the shader normalizes); anything else needs its inverse transposed,
+ * and the cofactors are that but for a positive factor. */
+void cz_gl_normal_matrix(const float *mv, float *n)
+{
+    const float *a = mv, *b = mv + 4, *c = mv + 8;
+    const float aa = a[0] * a[0] + a[1] * a[1] + a[2] * a[2], bb = b[0] * b[0] + b[1] * b[1] + b[2] * b[2];
+    const float cc = c[0] * c[0] + c[1] * c[1] + c[2] * c[2], tol = 1e-3f * aa;
+    if (fabsf(aa - bb) <= tol && fabsf(aa - cc) <= tol && fabsf(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) <= tol &&
+        fabsf(a[0] * c[0] + a[1] * c[1] + a[2] * c[2]) <= tol && fabsf(b[0] * c[0] + b[1] * c[1] + b[2] * c[2]) <= tol) {
+        for (int col = 0; col < 3; col++)
+            for (int r = 0; r < 3; r++)
+                n[col * 3 + r] = mv[col * 4 + r];
+        return;
+    }
+    const float *col[3] = { a, b, c };
+    float det = 0, big = 0;
+    for (int k = 0; k < 3; k++) {
+        const float *u = col[(k + 1) % 3], *v = col[(k + 2) % 3];
+        n[k * 3 + 0] = u[1] * v[2] - u[2] * v[1];
+        n[k * 3 + 1] = u[2] * v[0] - u[0] * v[2];
+        n[k * 3 + 2] = u[0] * v[1] - u[1] * v[0];
+    }
+    for (int k = 0; k < 3; k++)
+        det += a[k] * n[k];
+    for (int k = 0; k < 9; k++)
+        big = fmaxf(big, fabsf(n[k]));
+    /* keep the numbers near 1: the shader squares them */
+    const float f = big > 0.0f ? (det < 0.0f ? -1.0f : 1.0f) / big : 1.0f;
+    for (int k = 0; k < 9; k++)
+        n[k] *= f;
+}
+
+float *cz_gl_matrix(cz_gl_ctx_t *c, int which) { return c->stack[which][c->sp[which]]; }
+void cz_gl_joints(cz_gl_ctx_t *c, u32 n) { c->joints += n; }
+bool cz_gl_empty(cz_gl_ctx_t *c) { return c->nverts == 0u; }
+
+void cz_gl_restart(cz_gl_ctx_t *c)
+{
+    c->nverts = c->ndraws = c->joints = 0;
+    c->dirty = true;
+}
+
+void cz_gl_set_state(cz_gl_ctx_t *c, const cz_gl_state_t *s)
+{
+    if (c->lighting != s->lit || c->light0 != s->lit || c->depth_test != s->depth_test || c->cull_back != s->cull_back || c->less != s->less)
+        c->dirty = true;
+    c->lighting = c->light0 = s->lit;
+    c->depth_test = s->depth_test;
+    c->cull_back = s->cull_back;
+    c->less = s->less;
+    if (!s->lit || (!memcmp(c->light_dir, s->dir, sizeof(s->dir)) && !memcmp(c->light_amb, s->amb, sizeof(s->amb)) &&
+                    !memcmp(c->light_diff, s->diff, sizeof(s->diff))))
+        return;
+    memcpy(c->light_dir, s->dir, sizeof(s->dir));
+    memcpy(c->light_amb, s->amb, sizeof(s->amb));
+    memcpy(c->light_diff, s->diff, sizeof(s->diff));
+    c->dirty = true;
+}
+
 /* ---- the GL path: draws ------------------------------------------------ */
 /* Ends the open draw: whole triangles only, an empty one is given back. */
 static void gl_close_draw(cz_gl_ctx_t *c)
@@ -481,9 +542,8 @@ static bool gl_open_draw(cz_gl_ctx_t *c)
     d->depth_test = c->depth_test;
     d->cull_back = c->cull_back;
     m_mul(d->mvp, pj, mv);
-    for (int col = 0; col < 3; col++)
-        for (int r = 0; r < 3; r++)
-            d->nmat[col * 3 + r] = mv[col * 4 + r];
+    d->how = c->less && c->depth_test ? CZ_V3D_HOW_LESS : 0;
+    cz_gl_normal_matrix(mv, d->nmat);
     memcpy(d->light, c->light_dir, sizeof(d->light));
     memcpy(d->amb, c->light_amb, sizeof(d->amb));
     memcpy(d->diff, c->light_diff, sizeof(d->diff));
@@ -502,6 +562,22 @@ static void gl_vertex_hw(cz_gl_ctx_t *c, float x, float y, float z)
         return;
     }
     cz_v3d_gl_draw_t *d = c->ndraws ? &c->draws[c->ndraws - 1u] : NULL;
+    if (d && c->new_prim && !c->dirty && c->hw_mode == CZ_V3D_PRIM_TRIANGLE_STRIP && d->mode == c->hw_mode && d->count >= 3u &&
+        c->nverts + 4u <= c->vert_max) {
+        /* A strip goes on where the last one ended: its last vertex and this
+         * one again make triangles without an area.  The third extra vertex
+         * keeps the turning direction (odd triangles of a strip turn). */
+        const u32 extra = 2u + (d->count & 1u);
+        cz_v3d_gl_vertex_t *v = &c->gverts[c->nverts];
+        v[0] = v[-1];
+        for (u32 i = 1; i < extra; i++)
+            v[i] = (cz_v3d_gl_vertex_t){ x, y, z, c->cur_normal[0], c->cur_normal[1], c->cur_normal[2],
+                                         c->cur_color[0], c->cur_color[1], c->cur_color[2] };
+        c->nverts += extra;
+        d->count += extra;
+        c->joints += extra + 2u;
+        c->new_prim = false;
+    }
     if (!d || c->dirty || c->new_prim || d->mode != c->hw_mode) {
         if (!gl_open_draw(c)) {
             c->dropped++;
@@ -527,6 +603,55 @@ static void gl_vertex_hw(cz_gl_ctx_t *c, float x, float y, float z)
     c->nverts += need;
     d->count += need;
     c->prim_n++;
+}
+
+bool cz_gl_add(cz_gl_ctx_t *c, const cz_v3d_gl_draw_t *s, const cz_v3d_gl_vertex_t *v, u32 n, bool join)
+{
+    if (c->nverts + n > c->vert_max) {
+        c->dropped += n;
+        return false;
+    }
+    enum { FROM = offsetof(cz_v3d_gl_draw_t, mode) };
+    cz_v3d_gl_draw_t *d = c->ndraws ? &c->draws[c->ndraws - 1u] : NULL;
+    if (!d || !join || d->first + d->count != c->nverts || (d->mode == CZ_V3D_PRIM_TRIANGLES && d->count % 3u) || memcmp((u8 *)d + FROM, (const u8 *)s + FROM, sizeof(*s) - FROM)) {
+        gl_close_draw(c);
+        if (c->ndraws >= CZ_V3D_GL_MAX_DRAWS) {
+            c->dropped += n;
+            return false;
+        }
+        d = &c->draws[c->ndraws++];
+        *d = *s;
+        d->first = c->nverts;
+        d->count = 0;
+    }
+    memcpy(&c->gverts[c->nverts], v, n * sizeof(*v));
+    c->nverts += n;
+    d->count += n;
+    c->dirty = true;                     /* glVertex3f() opens its own draw   */
+    return true;
+}
+
+u32 cz_gl_take_open(cz_gl_ctx_t *c, cz_v3d_gl_vertex_t out[3], u32 *total)
+{
+    const u32 n = c->prim_n;
+    cz_v3d_gl_draw_t *d = c->ndraws ? &c->draws[c->ndraws - 1u] : NULL;
+    *total = n;
+    if (!n || !d)
+        return 0;
+    c->dirty = true;
+    if (c->mode == GL_TRIANGLE_FAN || c->mode == GL_TRIANGLE_STRIP) {
+        const u32 k = CZ_MIN(n, 2u);
+        out[0] = c->mode == GL_TRIANGLE_FAN ? c->gverts[d->first] : c->gverts[c->nverts - k];
+        out[1] = c->gverts[c->nverts - 1u];
+        return k;
+    }
+    const u32 k = n % (c->mode == GL_QUADS ? 4u : 3u);
+    memcpy(out, &c->gverts[c->nverts - k], k * sizeof(*out));
+    c->nverts -= k;
+    d->count -= CZ_MIN(k, d->count);
+    if (!d->count)
+        c->ndraws--;
+    return k;
 }
 
 /* Shade one vertex with GL_LIGHT0 (ambient + directional diffuse). */
@@ -702,6 +827,8 @@ int cz_gl_end_frame(cz_gl_ctx_t *ctx, u16 *dst_rgb565)
         for (u32 i = 0; i < nd; i++)
             tris += c->draws[i].mode == CZ_V3D_PRIM_TRIANGLES ? c->draws[i].count / 3u
                                                                : c->draws[i].count - 2u;
+        tris -= CZ_MIN(tris, c->joints);
+        c->joints = 0;
         if (c->recorder) {
             c->tris_last = tris;
             return (int)tris;

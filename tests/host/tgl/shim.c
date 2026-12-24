@@ -1,4 +1,6 @@
 /* Kernel calls used by lib/tgl and gui/tinygl; there is no V3D. */
+#include "../../../lib/tgl/run_priv.h"
+#include <cz/hal.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/soc.h>
@@ -29,6 +31,7 @@ void *cz_realloc(void *p, size_t n) { if (deny()) return NULL; void *q = realloc
 void cz_free(void *p) { if (p) shim_blocks--; free(p); }
 void *cz_dma_alloc(size_t n, size_t a) { return cz_malloc(n); }
 void cz_dma_free(void *p) { cz_free(p); }
+void *cz_memalign(size_t a, size_t n) { return cz_malloc(n); }
 int cz_mbox_get_clock_rate(u32 clk, u32 *hz) { return -CZ_ENODEV; }
 int cz_mbox_get_temperature(u32 *t) { return -CZ_ENODEV; }
 int cz_v3d_init(void) { return -CZ_ENODEV; }
@@ -40,6 +43,13 @@ const char *cz_v3d_last_stage(void) { return ""; }
 void cz_v3d_perf_enable(bool on) { }
 int cz_v3d_perf_read(u32 e[CZ_V3D_PERF_MAX], u32 c[CZ_V3D_PERF_MAX]) { return 0; }
 const cz_v3d_info_t *cz_v3d_get_info(void) { return NULL; }
+void cz_sched_stats(cz_sched_stats_t *s) { memset(s, 0, sizeof(*s)); }
+void cz_sleep_ms(u32 ms) { }
+bool cz_display_is_on(void) { return true; }
+bool tgl_run_direct_active(const tgl_run_t *r) { return false; }
+void tgl_run_direct(tgl_run_t *r, bool on) { }
+void tgl_direct_pause(tgl_run_t *r) { }
+int tgl_direct_frame(tgl_run_t *r, int tris) { return tris; }
 /* report.c: only tgl_report() and the PNG writer are run here */
 int cz_open(const char *path, int flags, cz_file_t **out) { FILE *f = fopen(path, "wb"); *out = (cz_file_t *)f; return f ? 0 : -CZ_ENOENT; }
 ssize_t cz_write(cz_file_t *f, const void *p, size_t n) { return (ssize_t)fwrite(p, 1, n, (FILE *)f); }

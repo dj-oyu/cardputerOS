@@ -172,8 +172,9 @@ version supports readings without okurigana and does not learn new words.
 
 Write C code that draws with OpenGL calls, and run it without a PC. Open a `.c` file in zcode.
 For a new one, press Ctrl+N and save it as `gl/NAME.c` (the folder must exist). The first F5 in an empty file fills
-in a small sketch, the next one runs it. A sketch defines `void draw(float t)`, which runs for every frame. Copy `examples/tinygl` to
-`/sd/gl` for samples. The language is [a subset of C](modules/tgl.md#language).
+in a small sketch, the next one runs it. A sketch defines `void draw(float t)`, which runs for every frame, or is a GLUT
+program with `main()`. Copy `examples/tinygl` to `/sd/gl` for samples. Programs for OpenGL 1.x on a PC run mostly unchanged:
+[what there is, and what is missing](modules/tgl.md#opengl-1x).
 
 | Keys in the editor | Action |
 |---|---|
@@ -188,7 +189,8 @@ in a small sketch, the next one runs it. A sketch defines `void draw(float t)`, 
 | Tab or H | Metrics: panel, one line, off |
 | Space / N | Pause / next frame |
 | R | Start again |
-| Arrows, Enter | For the sketch (`tglKey(KEY_LEFT)`) |
+| Arrows, Enter | For the sketch (`tglKey(KEY_LEFT)`, `glutSpecialFunc()`) |
+| Letters, Space | For the sketch if it has a `glutKeyboardFunc()`. H, Space, N and R then do nothing else: use Tab and Esc |
 | Esc | Back to the editor |
 | HOME | Leave. The draft is kept |
 
@@ -197,7 +199,11 @@ V3D's two passes, triangles, draws, memory, and the SoC temperature. The emulato
 of the same triangles and shows `--` for the V3D.
 
 In the shell, `tgl run /sd/gl/cube.c --shot /sd/cube.png` runs a sketch without showing it and prints the measurements as
-JSON, `tgl check FILE.c` compiles it, and `tgl api rotate` looks up functions. These commands need no zcode.
+JSON (`--vm` interprets the C code instead of compiling it to machine code, for comparison), `tgl check FILE.c` compiles it, and `tgl api rotate` looks up functions. These commands need no zcode.
+
+`tgl.direct=1` in `/sd/system/settings.ini` lets the preview without metrics send frames to the LCD by DMA, which saves CPU
+time for sketches that move the same shapes with matrices. It is off by default and has not been tried on the device yet.
+Volume and other notices do not show while such a sketch runs.
 
 To have a ZeroClaw agent write sketches (needs CZ_NODE), copy `examples/zclaw/gl.mjs` to `/sd/zclaw/` and put the webhook in
 `/sd/zclaw/config.json` as `{"url": "https://HOST/webhook", "agent": "NAME", "secret": "..."}`:
@@ -1692,9 +1698,13 @@ v3dbench run            # the 5-scene benchmark (from the user app "V3D 3D Bench
 v3dbench scene 5 40     # one frame of scene 5 at angle 40 on the screen
 v3dbench heavy 8 2 6 8  # scene 6 load: spheres, samples/pixel, bounces, fog steps
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
+v3d earlyz test           # experiment: drop hidden pixels before shading; compares pictures and times (on|off)
+v3d pack off              # shaders with one operation per instruction, to compare (on, the default: packed)
 v3dbench stress 15000 30  # n lit particles (size/1000): CPU, bin and render time per frame
 v3dbench path cpu         # TinyGL's vertex work on the CPU (qpu, the default: on the QPUs)
 v3d dmaloop 10            # 10 s of a spinning cube drawn and sent to the LCD by DMA alone
+v3d dmaloop 6 time        # where a frame's time goes (empty: without the cube, overlap: draw and send at once)
+tgl show /sd/gl/cube.c 10 # the same for a sketch whose vertices do not change (--fast: no frame limit)
 v3d panelcheck            # the V3D writing the LCD's byte order, checked against plain RGB565
 ```
 

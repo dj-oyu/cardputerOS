@@ -33,9 +33,16 @@ static tgl_cell_t nat_p(const float *p, int n) { __builtin_memcpy(nat->vm.mem + 
 #define glNormal3fv(p) NAT(glNormal3fv, nat_p(p, 3))
 #define glColor3fv(p) NAT(glColor3fv, nat_p(p, 3))
 #define glLightfv(a, b, p) NAT(glLightfv, nat_i(a), nat_i(b), nat_p(p, 4))
+#define glLightModelfv(a, p) NAT(glLightModelfv, nat_i(a), nat_p(p, 4))
 #define gluPerspective(a, b, c, d) NAT(gluPerspective, nat_f(a), nat_f(b), nat_f(c), nat_f(d))
 #define glFrustum(a, b, c, d, e, f) NAT(glFrustum, nat_f(a), nat_f(b), nat_f(c), nat_f(d), nat_f(e), nat_f(f))
 #define gluLookAt(a, b, c, d, e, f, g, h, i) NAT(gluLookAt, nat_f(a), nat_f(b), nat_f(c), nat_f(d), nat_f(e), nat_f(f), nat_f(g), nat_f(h), nat_f(i))
+#undef GL_LIGHTING                      /* cz/gl.h has a value of its own    */
+#define GL_LIGHTING 0x0B50
+#ifndef GL_COLOR_MATERIAL
+#define GL_COLOR_MATERIAL 0x0B57
+#define GL_LIGHT_MODEL_AMBIENT 0x0B53
+#endif
 #define tglWidth() 320
 #define tglHeight() 170
 #define tglFps(n) ((void)0)

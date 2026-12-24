@@ -46,6 +46,7 @@ void cz_sleep_us(u64 us)
 }
 
 /* Memory: the DMA pool and the general heap are the same host heap here. */
+void *shim_last_dma;
 void *cz_dma_alloc(size_t size, size_t align)
 {
     void *p = NULL;
@@ -54,7 +55,7 @@ void *cz_dma_alloc(size_t size, size_t align)
     if (posix_memalign(&p, align, size) != 0)
         return NULL;
     memset(p, 0, size);
-    return p;
+    return shim_last_dma = p;
 }
 void cz_dma_free(void *p) { free(p); }
 void *cz_malloc(size_t n) { return calloc(1, n); }

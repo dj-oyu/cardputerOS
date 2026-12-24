@@ -54,6 +54,12 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
         cz_display_set_backlight(atoi(argv[2]));
         return 0;
     }
+    if (!strcmp(argv[1], "hz") && cz_platform() == CZ_PLATFORM_HW) {
+        const u32 hz = cz_st7789_set_hz(argc > 2 ? (u32)atoi(argv[2]) * 100000u : 0u);
+        cz_tty_printf(tty, "pixel clock %u kHz, %u us a full frame\n", hz / 1000u,
+                      (u32)((u64)CZ_LCD_WIDTH * CZ_LCD_HEIGHT * 16u * 1000000u / hz));
+        return 0;
+    }
     if (!strcmp(argv[1], "splash") || !strcmp(argv[1], "test")) {
         u16 *fb = cz_malloc(CZ_LCD_WIDTH * CZ_LCD_HEIGHT * 2);
         if (!fb)
@@ -79,7 +85,7 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
                       (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t0));
         return 0;
     }
-    cz_tty_printf(tty, "usage: lcd [on|off|bl <0-100>|splash [text]|test]\n");
+    cz_tty_printf(tty, "usage: lcd [on|off|bl <0-100>|hz [100 kHz units]|splash [text]|test]\n");
     return 1;
 }
-CZ_SHELL_CMD(lcd, "lcd [on|off|bl N|splash|test] - display status and control", cmd_lcd);
+CZ_SHELL_CMD(lcd, "lcd [on|off|bl N|hz [N]|splash|test] - display status and control", cmd_lcd);

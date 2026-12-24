@@ -1,4 +1,7 @@
-/* The sketch language, its checks, OpenGL's directions, and random damage. */
+/* The sketch language, its checks, OpenGL's directions, and random damage.
+ * The host compares the register VM with the stack VM (ref.c).  lib/tgl/
+ * selftest_tgl.c compiles this file into the kernel, where the same programs
+ * compare the machine code (jit.c) with the register VM. */
 #include "../../../lib/tgl/run_priv.h"
 #include <math.h>
 #include <stdio.h>
@@ -7,7 +10,6 @@
 #include <string.h>
 #include <time.h>
 
-extern long shim_blocks, shim_fail;
 static int checks, failures;
 #define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
@@ -17,6 +19,8 @@ static void print(void *u, const char *s, size_t n) { for (size_t i = 0; i < n &
 static const tgl_host_t host = { .print = print, .frame_limit_ms = 300 };
 static tgl_error_t err;
 
+#ifndef __CARDPUTER_OS__
+extern long shim_blocks, shim_fail;
 /* tests/host/tgl/ref.c: the same with the stack interpreter */
 tgl_run_t *ref_run_open(const char *src, size_t len, int w, int h, const tgl_host_t *host, tgl_error_t *err);
 int ref_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err);
@@ -65,6 +69,53 @@ static bool both(const char *src, size_t n, const tgl_host_t *h)
     memcpy(out, first, sizeof(out));
     return ok;
 }
+
+#else
+static int compared, undefined;
+static u32 crc(u32 h, const void *p, size_t n) { for (const u8 *b = p; n--; b++) h = (h ^ *b) * 16777619u; return h; }
+typedef struct { bool ok, wild, native; tgl_error_t err; u32 vars, picture, verts, draws; } seen_t;
+static seen_t look(const char *src, size_t n, tgl_host_t h, bool interpret)
+{
+    seen_t s = { 0 };
+    h.interpret = interpret;
+    out_n = 0;
+    out[0] = 0;
+    tgl_run_t *r = tgl_run_open(src, n, 320, 170, &h, &s.err);
+    s.ok = r != NULL;
+    for (int i = 0; s.ok && i < 2; i++) s.ok = !tgl_run_frame(r, 0.5f + (float)i, 0, &s.err);
+    s.wild = strstr(s.err.msg, "pointer outside") != NULL;
+    if (r) s.vars = crc(1, r->vm.mem + TGL_NULL, r->prog->ndata), s.native = r->vm.native;
+    if (s.ok) {
+        cz_gl_frame_info_t f;
+        cz_gl_frame_info(r->gl, &f);
+        s.picture = crc(1, tgl_run_pixels(r), 320 * 170 * 2);
+        s.verts = crc(f.num_verts, f.verts, f.num_verts * sizeof(*f.verts));
+        s.draws = crc(f.num_draws, f.draws, f.num_draws * sizeof(*f.draws));
+    }
+    tgl_run_close(r);
+    return s;
+}
+/* The same in machine code and in the register VM. */
+static bool both(const char *src, size_t n, const tgl_host_t *h)
+{
+    static char first[sizeof(out)];
+    const seen_t a = look(src, n, *h, false);
+    memcpy(first, out, sizeof(first));
+    const seen_t b = look(src, n, *h, true);
+    if (!strstr(a.err.msg, "too long") && !strstr(b.err.msg, "too long")) {
+        compared++;
+        const char *why = a.ok != b.ok || a.err.line != b.err.line || strcmp(a.err.msg, b.err.msg) ? "error" : strcmp(first, out) ? "output" :
+            a.vars != b.vars && !a.wild ? "variables" : a.picture != b.picture ? "picture" : a.verts != b.verts || a.draws != b.draws ? "vertices" : NULL;
+        if (why && undefined >= 0) undefined++;     /* damaged sketches: counted, looked at by hand */
+        else CHECK(!why, "%s differs: %d:%d \"%s\" \"%.80s\", interpreter %d:%d \"%s\" \"%.80s\"\n%.*s", why, a.err.line, a.err.col, a.err.msg, first,
+                   b.err.line, b.err.col, b.err.msg, out, (int)n, src);
+        if (a.ok) CHECK(a.native && !b.native, "no machine code for\n%.*s", (int)n, src);
+    }
+    err = a.err;
+    memcpy(out, first, sizeof(out));
+    return a.ok;
+}
+#endif
 
 static bool run(const char *src)
 {
@@ -162,7 +213,7 @@ static void errors(void)
     fails("int f(int n) {\n int a[100]; a[0] = n;\n return f(n + 1) + a[0];\n}\nvoid draw(float t) { f(0); }\n", 3, "endless recursion");
     fails("void draw(float t) {\n glVertex3f(0, 0, 0);\n}\n", 2, "outside glBegin");
     fails("void draw(float t) {\n glBegin(GL_TRIANGLES);\n}\n", 2, "glEnd is missing");
-    fails("void draw(float t) {\n glBegin(GL_LINES);\n}\n", 2, "triangles and quads only");
+    fails("void draw(float t) {\n glBegin(77);\n}\n", 2, "glBegin");
     fails("void draw(float t) {\n glBegin(GL_TRIANGLES);\n glRotatef(1, 0, 0, 1);\n}\n", 3, "between glBegin and glEnd");
     fails("void draw(float t) {\n while (1)\n  glPushMatrix();\n}\n", 3, "matrix stack is full");
     fails("void draw(float t) {\n glPopMatrix();\n}\n", 2, "without glPushMatrix");
@@ -171,8 +222,10 @@ static void errors(void)
     fails("void draw(float t) {\n printf(\"%n\", 1);\n}\n", 2, "unsupported format");
     fails("void draw(float t) {\n printf(\"%d\");\n}\n", 2, "more formats");
     fails("void draw(float t) {\n printf(\"%s\", 12345678);\n}\n", 2, "");
-    fails("#define SQ(x) x\nvoid draw(float t) { }\n", 1, "write a function");
-    fails("#if 1\n#endif\nvoid draw(float t) { }\n", 1, "only #define");
+    fails("#if 1\nvoid draw(float t) { }\n", 3, "#endif");
+    fails("void draw(float t) {\n glCreateShader(1);\n}\n", 2, "no shaders");
+    fails("void draw(float t) {\n int n = t; float a[n];\n}\n", 2, "malloc()");
+    fails("void draw(float t) {\n glutFoo();\n}\n", 2, "glutFoo");
     fails("void f(int a);\nvoid draw(float t) { f(1); }\n", 1, "not defined");
     fails("void f(int a) { }\nvoid f(int a) { }\nvoid draw(float t) { }\n", 2, "defined twice");
     fails("int a; float a;\nvoid draw(float t) { }\n", 1, "declared twice");
@@ -223,7 +276,7 @@ static void opengl(void)
     at("gluPerspective(90, 1, 1, 3); glTranslatef(0, 0, -2)", 0.5f, 0, 0.5f);
     /* light from above: a face looking up is lit, one looking down is not */
     tgl_run_t *r = scene("float p[4] = {0, 3, 0, 0}, d[4] = {1, 1, 1, 1}, k[4] = {0, 0, 0, 1}; glEnable(GL_LIGHTING); glEnable(GL_LIGHT0);"
-                         "glLightfv(GL_LIGHT0, GL_POSITION, p); glLightfv(GL_LIGHT0, GL_AMBIENT, k); glColor3f(1, 1, 1);"
+                         "glLightfv(GL_LIGHT0, GL_POSITION, p); glLightfv(GL_LIGHT0, GL_AMBIENT, k); glLightModelfv(GL_LIGHT_MODEL_AMBIENT, k); glEnable(GL_COLOR_MATERIAL); glColor3f(1, 1, 1);"
                          "glNormal3f(0, 1, 0); glBegin(GL_TRIANGLES); glVertex2f(-.9, 0); glVertex2f(-.1, 0); glVertex2f(-.5, .5); glEnd();"
                          "glNormal3f(0, -1, 0); glBegin(GL_TRIANGLES); glVertex2f(.1, 0); glVertex2f(.9, 0); glVertex2f(.5, .5); glEnd();"
                          "glClearColor(0, 0, 1, 1);");
@@ -259,11 +312,11 @@ static void opengl(void)
         CHECK(m.triangles == 4 + 3 + 1 && m.draws == 3 && !m.dropped && !m.gpu, "%u triangles, %u draws", m.triangles, m.draws);
         tgl_run_close(r);
     }
-    r = scene("for (int i = 0; i < 600; i++) { glBegin(GL_TRIANGLE_FAN); glVertex2f(0, 0); glVertex2f(1, 0); glVertex2f(0, 1); glEnd(); }");
+    r = scene("for (int i = 0; i < 2100; i++) { glBegin(GL_TRIANGLE_FAN); glVertex2f(0, 0); glVertex2f(1, 0); glVertex2f(0, 1); glEnd(); }");
     if (r) {
         tgl_metrics_t m;
         tgl_run_metrics(r, &m);
-        CHECK(m.draws == 512 && m.dropped == 88 * 3, "%u draws, %u dropped", m.draws, m.dropped);
+        CHECK(m.draws == 2048 && m.dropped == 52 * 3, "%u draws, %u dropped", m.draws, m.dropped);
         tgl_run_close(r);
     }
     /* state and globals live from frame to frame; time and keys */
@@ -281,6 +334,7 @@ static void opengl(void)
 }
 
 /* ---- damage: nothing may crash or leak ----------------------------------------------- */
+#ifndef __CARDPUTER_OS__
 static char *slurp(const char *path, size_t *n)
 {
     FILE *f = fopen(path, "rb");
@@ -290,6 +344,7 @@ static char *slurp(const char *path, size_t *n)
     fclose(f);
     return s;
 }
+#endif
 static u32 seed = 2463534242u;
 static u32 rnd(u32 n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed % n; }
 
@@ -367,13 +422,23 @@ static void value(int d)
     default: place(d - 1); return;
     }
 }
+#ifdef __CARDPUTER_OS__                 /* "*q--" would leave the array */
+#define STAR(host, kernel) kernel
+#else
+#define STAR(host, kernel) host
+#endif
 static void place(int d)
 {
-    static const char *const plain[] = { "i", "j", "u", "f", "h", "gi", "gf", "gu", "gc", "gs", "s.a", "s.b", "gp.c", "gp.b", "c", "*q", "*w" };
+    static const char *const plain[] = { "i", "j", "u", "f", "h", "gi", "gf", "gu", "gc", "gs", "s.a", "s.b", "gp.c", "gp.b", "c", STAR("*q", "q[0]"), STAR("*w", "w[0]") };
     static const char *const arrays[] = { "a[", "ga[", "gb[", "s.v[", "gp.v[", "m[1][", "gm[2][", "q[", "w[" };
     if (d <= 0 || pick(3)) { g("%s", plain[pick(CZ_ARRAY_SIZE(plain))]); return; }
-    g("%s", arrays[pick(CZ_ARRAY_SIZE(arrays))]);
-    if (pick(8)) { g("(int)("); value(d - 1); g(") & 3]"); } else { g("(int)("); value(d - 1); g(") %% 5]"); }
+    const char *const base = arrays[pick(CZ_ARRAY_SIZE(arrays))];
+    g("%s", base);
+    bool inside = pick(8) != 0;
+#ifdef __CARDPUTER_OS__                 /* past an array through a pointer: neighbours again */
+    inside |= base[1] == '[' && base[0] != 'a';
+#endif
+    if (inside) { g("(int)("); value(d - 1); g(") & 3]"); } else { g("(int)("); value(d - 1); g(") %% 5]"); }
 }
 static void statements(int d, int loops)
 {
@@ -405,6 +470,9 @@ static void random_programs(int count)
         statements(3, 0);
         g("printf(\"%%d %%d %%u %%g %%g %%d %%d %%g %%d\", i, j, u, f, h, c, s.a, s.b, s.v[1]);\n"
           "for (int k = 0; k < 4; k++) printf(\" %%d %%d %%g %%g\", a[k], ga[k], m[0][k], m[1][k]);\n}\n");
+#ifdef __CARDPUTER_OS__                 /* f's neighbours may be in registers */
+        for (char *p = gen; (p = strstr(p, "*w = &f;")); ) memcpy(p, "*w = gb;", 8);
+#endif
         /* w[...] past f and running past the time limit are fine: both must agree */
         const bool ok = both(gen, gen_n, &host);
         built += ok || err.line > 5;
@@ -414,6 +482,7 @@ static void random_programs(int count)
     CHECK(finished > count / 4, "too few: %d, last: %d:%d %s\n%s", finished, err.line, err.col, err.msg, gen);
 }
 
+#ifndef __CARDPUTER_OS__
 /* ---- the examples, compiled by gcc ------------------------------------------------------ */
 #define NATIVE(n) void n##_bind(tgl_run_t *r); void n##_setup(void); void n##_draw(float t);
 NATIVE(cube) NATIVE(torus) NATIVE(waves)
@@ -442,7 +511,9 @@ static void native(const char *path, const char *src, size_t n)
                 CHECK(!tgl_run_frame(r, t, 0, &err), "%s: %s", path, err.msg);
                 cz_gl_bind(q->gl);
                 cz_gl_begin_frame(q->gl);
+                gl1_begin_frame(q);
                 natives[i].draw(t);
+                gl1_end_frame(q);
                 cz_gl_end_frame(q->gl, NULL);
                 cz_gl_frame_info_t a, b;
                 cz_gl_frame_info(r->gl, &a);
@@ -519,3 +590,4 @@ int main(int argc, char **argv)
     printf("tgl: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
+#endif

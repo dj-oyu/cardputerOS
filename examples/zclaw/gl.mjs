@@ -11,16 +11,16 @@ if (!file || !/^\/(sd|wt)\/[^:*?"<>|\\]+\.c$/.test(file) || !goal || goal.length
     throw Error("node /sd/zclaw/gl.mjs /sd/gl/NAME.c what to draw...");
 if (typeof globalThis.tglRun !== "function") throw Error("This kernel has no tglRun");
 
-const rules = `Write one TinyGL sketch in C for a 320x170 screen. Answer with the C source only.
-It defines void draw(float t), called every frame with the time in seconds, and optionally
-void setup(void), called once. Clear the colour and depth buffers and call glLoadIdentity first in draw().
-Language: a C subset. int, unsigned, short, char, float, bool, pointers, arrays, structs, typedef, enum,
-if, for, while, do, switch, functions, global and static variables, #define of constants.
-double is float. No unions, bit fields, function pointers, goto, macros with arguments, other #if or #include.
-OpenGL 1.x immediate mode: filled triangles and quads, one directional light GL_LIGHT0, no textures,
-no blending, no display lists, matrix stack depth 8. Triangles are flat or colour-interpolated per vertex.
-Keep it under 4000 triangles and 500 glBegin blocks a frame. printf goes to the preview's log line.
-Everything available:
+const rules = `Write one OpenGL 1.x program in C for a 320x170 screen. Answer with the C source only.
+Either a GLUT program with main() and glutMainLoop(), or void draw(float t), called every frame with the time in
+seconds, and optionally void setup(void), called once.
+Language: C99 in one file, with function pointers, unions, malloc, printf and macros. double is float.
+No bit fields, variable-length arrays, files or input.
+OpenGL 1.x with GLU and GLUT: glBegin, vertex arrays, display lists, matrices, 8 lights and materials, textures,
+blending, fog, lines, points, glutSolid* and glu quadrics, glutBitmapCharacter. No shaders, buffer objects, stencil
+buffer, glReadPixels or glDrawPixels. Follow the standard: glColor needs GL_COLOR_MATERIAL when lighting is on.
+Fastest: triangles with one directional light GL_LIGHT0 and no specular. Keep it under 4000 triangles.
+Functions:
 `;
 
 async function ask(message) {
@@ -69,7 +69,7 @@ function review(r) {
     return "";
 }
 
-const start = rules + tglApi().join("\n") + "\nTask: " + goal +
+const start = rules + tglApi().filter(d => d.includes("(")).join("\n") + "\nTask: " + goal +
     (existsSync(file) ? "\nChange this sketch:\n" + readFileSync(file, "utf8") : "");
 let message = start, best = null, report;
 for (let i = 1; i <= ATTEMPTS; i++) {

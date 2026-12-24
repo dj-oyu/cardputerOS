@@ -425,6 +425,11 @@ cz_gl_ctx_t gl;
 void setup(void)
 {
     tglFps(60);
+    // TinyGL's rules: glColor lights up, only LIGHT0 has ambient light, equal depth passes
+    float dark[4] = { 0, 0, 0, 1 };
+    glEnable(GL_COLOR_MATERIAL);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, dark);
+    glDepthFunc(GL_LEQUAL);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     float asp = (float)BENCH_H / (float)BENCH_W;

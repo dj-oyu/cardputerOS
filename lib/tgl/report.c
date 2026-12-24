@@ -2,6 +2,7 @@
  * The result is JSON, so an agent can compile, run, look at the picture and
  * read the numbers with one command. */
 #include "tgl_priv.h"
+#include <cz/hal.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/tty.h>
@@ -62,6 +63,8 @@ typedef struct { printed_t *printed; int (*poll)(void *); void *user; } link_t;
 static void print_link(void *user, const char *s, size_t n) { keep(((link_t *)user)->printed, s, n); }
 static int poll_link(void *user) { link_t *l = user; return l->poll ? l->poll(l->user) : 0; }
 
+static bool vm_only;                    /* tgl run --vm */
+
 int tgl_report(const char *src, size_t len, int frames, const char *shot,
                int (*poll)(void *), void *user, char *out, size_t cap)
 {
@@ -72,27 +75,29 @@ int tgl_report(const char *src, size_t len, int frames, const char *shot,
     printed_t *printed = cz_calloc(1, sizeof(*printed));
     if (!printed) { add(&t, "{\"ok\":false,\"error\":{\"line\":0,\"col\":0,\"message\":\"out of memory\"}}"); return 1; }
     link_t l = { printed, poll, user };
-    const tgl_host_t host = { .poll = poll_link, .print = print_link, .user = &l };
+    const tgl_host_t host = { .poll = poll_link, .print = print_link, .user = &l, .interpret = vm_only };
     tgl_run_t *r = tgl_run_open(src, len, REPORT_W, REPORT_H, &host, &err);
-    bool ok = r != NULL;
+    bool ok = r != NULL, ended = !r && tgl_ended(&err);     /* exit() is no mistake */
     u64 script = 0, gpu = 0;
     u32 lit = 0;
     int shot_rc = 0;
     /* A fixed 30 Hz clock: the same frames on every run, as fast as they go. */
     for (int i = 0; ok && i < frames; i++) {
         ok = !tgl_run_frame(r, (float)i / 30.f, 0, &err);
+        if (!ok && tgl_ended(&err)) { ended = true; break; }
         tgl_run_metrics(r, &m);
         script += m.script_us;
         gpu += m.bin_us + m.render_us;
         if (ok && poll_link(&l)) { strlcpy(err.msg, "stopped", sizeof(err.msg)); err.line = err.col = 0; ok = false; }
         cz_yield();
     }
-    if (ok && frames > 0) {
+    ok |= ended;
+    if (r && ok && frames > 0) {
         const u16 *px = tgl_run_pixels(r);
         for (int i = 1; i < REPORT_W * REPORT_H; i++) lit += px[i] != px[0];
         if (shot) shot_rc = tgl_write_png(shot, px, REPORT_W, REPORT_H);
     }
-    tgl_run_close(r);
+    if (r) tgl_run_close(r);
     add(&t, "{\"ok\":%s", ok ? "true" : "false");
     if (!ok) {
         add(&t, ",\"error\":{\"line\":%d,\"col\":%d,\"message\":", err.line, err.col);
@@ -109,6 +114,7 @@ int tgl_report(const char *src, size_t len, int frames, const char *shot,
         else add(&t, ",\"qpu_percent\":null");
         if (m.temp_mc >= 0) add(&t, ",\"temp_c\":%d.%d", (int)m.temp_mc / 1000, (int)m.temp_mc % 1000 / 100);
         else add(&t, ",\"temp_c\":null");
+        add(&t, ",\"machine_code\":%s", m.native ? "true" : "false");
         add(&t, ",\"memory\":%u,\"code\":%u,\"pixels\":%u", m.mem_bytes, m.code_bytes, lit);
         if (ok && shot && !shot_rc) { add(&t, ",\"shot\":"); quote(&t, shot, strlen(shot), 256); }
         if (shot_rc) add(&t, ",\"shot_error\":%d", shot_rc);
@@ -216,6 +222,51 @@ static char *read_source(cz_tty_t *tty, const char *arg, size_t *len)
     return s;
 }
 
+/* Full screen for some seconds through the DMA chain, over whatever app is in
+ * front, and what it cost.  --fast: as many frames as go, not tglFps(). */
+static int show(cz_tty_t *tty, const char *src, size_t len, int seconds, bool fast)
+{
+    const tgl_host_t host = { .poll = interrupted, .user = tty };
+    tgl_error_t err;
+    tgl_run_t *r = tgl_run_open(src, len, REPORT_W, REPORT_H, &host, &err);
+    int rc = r ? 0 : 1;
+    u32 frames = 0, chained = 0;
+    u64 script = 0, from = 0;
+    cz_sched_stats_t a, b;
+    cz_sched_stats(&a);
+    const u64 start = cz_time_us(), end = start + (u64)seconds * 1000000;
+    for (u64 now = start; !rc && now < end && !cz_shell_interrupted(tty); now = cz_time_us()) {
+        if (!cz_display_is_on()) break;
+        tgl_run_direct(r, true);
+        if (tgl_run_frame(r, (float)(now - start) * 1e-6f, 0, &err)) { rc = 1; break; }
+        frames++;
+        if (tgl_run_direct_active(r)) {
+            if (!chained++) { from = cz_time_us(); cz_sched_stats(&a); script = 0; }
+            tgl_metrics_t m;
+            tgl_run_metrics(r, &m);
+            script += m.script_us;
+        } else if (!chained && frames >= 30) break;
+        const u64 next = now + 1000000u / (u32)tgl_run_fps(r), t = cz_time_us();
+        if (!fast && next > t + 999) cz_sleep_ms((u32)((next - t) / 1000));
+        else cz_yield();
+    }
+    cz_sched_stats(&b);
+    const u64 us = chained ? cz_time_us() - from : 0;
+    if (r) tgl_run_close(r);
+    if (rc && !tgl_stopped(&err) && !tgl_ended(&err)) {
+        cz_tty_printf(tty, "%d:%d: error: %s\n", err.line, err.col, err.msg);
+        return 1;
+    }
+    if (!chained || !us) {
+        cz_tty_printf(tty, "tgl: %u frames, none through the DMA chain: it needs the V3D, the display on, and the same "
+                      "vertices, draws and clear colour in every frame\n", frames);
+        return 1;
+    }
+    cz_tty_printf(tty, "tgl: %u frames, %u through the DMA chain at %.1f fps, script %u us, CPU idle %.1f%%\n", frames, chained,
+                  (double)chained * 1e6 / (double)us, (u32)(script / chained), 100.0 * (double)(b.idle_us - a.idle_us) / (double)us);
+    return 0;
+}
+
 static int cmd_tgl(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc > 1 ? argv[1] : "";
@@ -240,10 +291,12 @@ static int cmd_tgl(cz_tty_t *tty, int argc, char **argv)
     if (!strcmp(sub, "run") && argc >= 3) {
         int frames = 30;
         const char *shot = NULL;
+        bool vm = false;
         char path[CZ_PATH_MAX];
         for (int i = 3; i < argc; i++) {
             if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
             else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+            else if (!strcmp(argv[i], "--vm")) vm = true;
             else goto usage;
         }
         if (frames < 1 || frames > 3600) goto usage;
@@ -259,7 +312,9 @@ static int cmd_tgl(cz_tty_t *tty, int argc, char **argv)
         char *json = cz_malloc(cap);
         int rc = 1;
         if (json) {
+            vm_only = vm;
             rc = tgl_report(src, len, frames, shot, interrupted, tty, json, cap);
+            vm_only = false;
             cz_tty_puts(tty, json);
             cz_tty_puts(tty, "\n");
         } else cz_shell_error(tty, "tgl", argv[2], -CZ_ENOMEM);
@@ -267,10 +322,25 @@ static int cmd_tgl(cz_tty_t *tty, int argc, char **argv)
         cz_free(src);
         return rc;
     }
+    if (!strcmp(sub, "show") && argc >= 3) {
+        int seconds = 5;
+        bool fast = false;
+        for (int i = 3; i < argc; i++) {
+            if (!strcmp(argv[i], "--fast")) fast = true;
+            else if ((seconds = atoi(argv[i])) < 1 || seconds > 600) goto usage;
+        }
+        size_t len;
+        char *src = read_source(tty, argv[2], &len);
+        if (!src) return 1;
+        const int rc = show(tty, src, len, seconds, fast);
+        cz_free(src);
+        return rc;
+    }
 usage:
     cz_tty_puts(tty, "usage: tgl check FILE.c\n"
-                     "       tgl run FILE.c [--frames 1..3600] [--shot FILE.png]\n"
+                     "       tgl show FILE.c [SECONDS] [--fast]\n"
+                     "       tgl run FILE.c [--frames 1..3600] [--shot FILE.png] [--vm]\n"
                      "       tgl api [TEXT]\n");
     return 2;
 }
-CZ_SHELL_CMD(tgl, "tgl check|run|api - compile and run a TinyGL sketch (C)", cmd_tgl);
+CZ_SHELL_CMD(tgl, "tgl check|run|show|api - compile and run a TinyGL sketch (C)", cmd_tgl);

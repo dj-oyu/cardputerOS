@@ -5,6 +5,7 @@
 #include <cz/hal.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
+#include <cz/services.h>
 #include <cz/shapo.h>
 #include <cz/ui.h>
 #include <stdio.h>
@@ -21,6 +22,8 @@ typedef struct {
     u32  keys;                  /* held, TGL_KEY_* */
     bool back, quit, pause, restart, redraw, step;
     int  hud;
+    tgl_run_t *run;
+    bool typing;                /* the sketch reads the keyboard */
     char line[52];              /* the newest printf line */
     size_t n;
     bool ended;
@@ -40,15 +43,43 @@ static u32 key_bit(u32 code)
     }
 }
 
+/* GLUT_KEY_* of a key without a character, 0: none */
+static int special(u32 code)
+{
+    static const struct { u8 code, glut; } keys[] = {
+        { CZ_KEY_LEFT, 100 }, { CZ_KEY_UP, 101 }, { CZ_KEY_RIGHT, 102 }, { CZ_KEY_DOWN, 103 }, { CZ_KEY_PAGEUP, 104 },
+        { CZ_KEY_PAGEDOWN, 105 }, { CZ_KEY_HOME, 106 }, { CZ_KEY_END, 107 }, { CZ_KEY_INSERT, 108 },
+        { CZ_KEY_F11, 11 }, { CZ_KEY_F12, 12 },
+    };
+    if (code >= CZ_KEY_F1 && code <= CZ_KEY_F10) return (int)(code - CZ_KEY_F1) + 1;
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(keys); i++) if (keys[i].code == code) return keys[i].glut;
+    return 0;
+}
+
+/* A key for glutKeyboardFunc() or glutSpecialFunc().  Esc and Tab stay here. */
+static void type(state_t *s, const cz_key_event_t *k)
+{
+    if (!s->run || k->code == CZ_KEY_ESC || k->code == CZ_KEY_TAB) return;
+    const bool down = k->action != CZ_KEY_RELEASED;
+    const int glut = special(k->code);
+    if (glut) tgl_run_key(s->run, glut, true, down);
+    else if (s->typing) {
+        const int ch = k->code == CZ_KEY_ENTER ? 13 : k->code == CZ_KEY_BACKSPACE ? 8 : k->code == CZ_KEY_DELETE ? 127 : (int)k->ch;
+        if (ch > 0 && ch < 128) tgl_run_key(s->run, ch, false, down);
+    }
+}
+
 static void event(state_t *s, const cz_ui_event_t *ev)
 {
     if (ev->type == CZ_UI_EV_QUIT) s->quit = true;
     if (ev->type == CZ_UI_EV_REDRAW) s->redraw = true;
     if (ev->type != CZ_UI_EV_KEY) return;
+    type(s, &ev->key);
     const u32 bit = key_bit(ev->key.code);
     if (ev->key.action == CZ_KEY_RELEASED) { s->keys &= ~bit; return; }
     s->keys |= bit;
     if (ev->key.action != CZ_KEY_PRESSED) return;
+    if (s->typing && ev->key.code != CZ_KEY_ESC && ev->key.code != CZ_KEY_TAB) return;
     switch (ev->key.code) {
     case CZ_KEY_ESC: s->back = true; break;
     case CZ_KEY_SPACE: s->pause = !s->pause; s->redraw = true; break;
@@ -174,6 +205,7 @@ int tgl_preview(const char *path, const char *src, size_t len, tgl_error_t *err)
     state_t *s = cz_calloc(1, sizeof(*s));
     if (!s) { memset(err, 0, sizeof(*err)); strlcpy(err->msg, "out of memory", sizeof(err->msg)); return 1; }
     const tgl_host_t host = { .poll = poll, .print = print, .user = s };
+    const bool direct = cz_setting_get_int("tgl.direct", 0) != 0;
     int rc = 0;
     do {
         s->restart = false;
@@ -183,10 +215,15 @@ int tgl_preview(const char *path, const char *src, size_t len, tgl_error_t *err)
         tgl_run_t *r = tgl_run_open(src, len, W, H, &host, err);
         if (!r) { rc = 1; break; }
         CZ_LOGI("tgl", "running %s", path);
+        s->run = r;
+        s->typing = tgl_run_wants_keys(r);
+        const bool text = cz_ui_set_text_input(s->typing);      /* F Z X C are letters then */
         float t = 0;
         while (!poll(s) && !s->restart) {
             const bool idle = !cz_display_is_on();
-            if ((s->pause && !s->step) || idle) {
+            /* without metrics nothing is painted over the picture */
+            tgl_run_direct(r, direct && s->hud == HUD_OFF && !s->pause && !idle);
+            if ((s->pause && !s->step) || idle || tgl_run_waiting(r)) {
                 if (s->redraw && !idle) { s->redraw = false; paint(s, r); }
                 cz_ui_event_t ev;
                 cz_ui_get_event(&ev, -1);       /* asleep until a key */
@@ -201,7 +238,7 @@ int tgl_preview(const char *path, const char *src, size_t len, tgl_error_t *err)
             s->script[s->at] = (u16)CZ_MIN(m.script_us / 100, 65535u);
             s->gpu[s->at] = (u16)CZ_MIN((m.bin_us + m.render_us) / 100, 65535u);
             s->at = (s->at + 1) % GRAPH;
-            paint(s, r);
+            if (!tgl_run_direct_active(r)) paint(s, r);
             const u32 frame = 1000000u / (u32)tgl_run_fps(r);
             const u64 used = cz_time_us() - start;
             /* the sketch's time stands still while it is paused */
@@ -214,9 +251,11 @@ int tgl_preview(const char *path, const char *src, size_t len, tgl_error_t *err)
             }
             if (used >= frame) cz_yield();
         }
+        cz_ui_set_text_input(text);
+        s->run = NULL;
         tgl_run_close(r);
     } while (!rc && s->restart && !s->back && !s->quit);
-    if (rc && tgl_stopped(err)) rc = 0;
+    if (rc && (tgl_stopped(err) || tgl_ended(err))) rc = 0;
     if (rc) CZ_LOGI("tgl", "%s:%d:%d: %s", path, err->line, err->col, err->msg);
     if (s->quit) rc = -1;
     cz_free(s);

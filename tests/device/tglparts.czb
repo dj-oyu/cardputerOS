@@ -1,0 +1,22 @@
+# Where the CPU time of a sketch goes: gcc's code, machine code and the VM, with the A53's counters.
+# Needs a kernel of its own; put the usual one back afterwards:
+#   python3 tools/build.py -B build/tgljit -j8 --strict -D CZ_SELFTEST_TGL
+#   python3 tools/czterm.py put examples/tinygl/v3dbench.c /sd/gl/v3dbench.c
+#   python3 tools/czterm.py batch -f tests/device/tglparts.czb --out build/hw/tglparts --update build/tgljit/kernel8.img
+# How to read it (docs/modules/tgl.md):
+#   store: V3D much dearer than cached, copied   -> collect the vertices in cached memory first
+#   glVertex3f: machine dearer than gcc          -> the call and its checks; both dear: the GL front end
+#   load, address or fp waits above gcc's        -> the order of the machine code's instructions
+#   L1I, fetch                                   -> the machine code is too long
+version
+v3d info
+tgltest parts
+@expect all counters
+@expect tgltest parts: 14 checks, 0 failures
+@reject FAIL
+tgltest scenes 0 0 /sd/gl/v3dbench.c
+@expect scene 7: native
+@expect one frame
+# again: do the figures repeat?
+tgltest parts
+@expect tgltest parts: 14 checks, 0 failures

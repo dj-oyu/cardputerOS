@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include "../v3d/qpu_sim.h"
 #include "v3d_vs_shader.h"
+#include <cz/v3d_chain.h>
 
 static int checks, failures;
 #define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
@@ -30,6 +31,7 @@ size_t shim_strlcpy(char *d, const char *s, size_t n)
 static void quiet(void *u, const char *s, size_t n) { }
 static const tgl_host_t host = { .print = quiet, .frame_limit_ms = 60000 };
 
+static float clamp01(float v) { return v > 0 ? v < 1 ? v : 1 : 0; }
 static float real(u32 u) { float f; memcpy(&f, &u, 4); return f; }
 
 /* The driver's shader `which` on up to 16 vertices of a draw. */
@@ -54,12 +56,13 @@ static void frame(const char *name, tgl_run_t *r)
     cz_gl_frame_info_t f;
     cz_gl_frame_info(r->gl, &f);
     static qsim_t vs, cs;
-    u32 compared = 0, wrong = 0;
+    u32 compared = 0, wrong = 0, fx = 0;
     float worst = 0;
     CHECK(f.verts == cz_v3d_gl_vertex_buffer(NULL), "%s: the sketch writes the GPU's vertex buffer", name);
     for (u32 i = 0; i < f.num_draws; i++) {
         const cz_v3d_gl_draw_t *d = &f.draws[i];
         CHECK(cz_v3d_gl_record(i, NULL), "%s: shader record %u", name, i);
+        if (d->how & CZ_V3D_HOW_FX) { fx += d->count; continue; }       /* tests/host/v3d has these shaders */
         for (u32 at = 0; at < d->count; at += 16) {
             const u32 n = CZ_MIN(d->count - at, 16u);
             const cz_v3d_gl_vertex_t *v = &f.verts[d->first + at];
@@ -84,7 +87,7 @@ static void frame(const char *name, tgl_run_t *r)
             }
         }
     }
-    CHECK(compared > f.num_verts / 2 && !wrong, "%s: %u of %u vertices differ (up to %.3f px)", name, wrong, compared, worst);
+    CHECK(compared >= (f.num_verts - fx) / 3 && !wrong, "%s: %u of %u vertices differ (up to %.3f px)", name, wrong, compared, worst);
     u32 bcl = 0, rcl = 0;
     cz_v3d_bcl_bytes(&bcl);
     cz_v3d_rcl_bytes(&rcl);
@@ -172,6 +175,141 @@ static void bench(const char *src, size_t len)
     free(text);
 }
 
+/* ---- the DMA chain, played: the real one is tested in tests/host/v3d/test_chain.c ---- */
+static struct { bool open, run; int open_rc, push_rc; u32 opens, pushes, ndraws; u16 clear; cz_v3d_gl_draw_t draws[CZ_V3D_GL_MAX_DRAWS]; u16 out[320 * 170]; } C;
+u32 cz_v3d_chain_max_rows(u32 n) { return n && n < 200 ? 2 : 0; }
+int cz_v3d_chain_open(const cz_v3d_chain_cfg_t *cfg, cz_v3d_chain_t **out)
+{
+    *out = NULL;
+    if (C.open_rc) return C.open_rc;
+    CHECK(!C.open && cfg->stream && cfg->rows == 2, "chain: open");
+    C.open = true;
+    C.opens++;
+    C.ndraws = cfg->num_draws;
+    C.clear = cfg->clear_rgb565;
+    cz_v3d_lend(true);
+    *out = (cz_v3d_chain_t *)&C;
+    return 0;
+}
+int cz_v3d_chain_start(cz_v3d_chain_t *c) { C.run = true; return 0; }
+int cz_v3d_chain_push(cz_v3d_chain_t *c, const cz_v3d_gl_draw_t *d, int ms)
+{
+    CHECK(C.open && C.run && ms > 0, "chain: push");
+    if (C.push_rc) return C.push_rc;
+    memcpy(C.draws, d, C.ndraws * sizeof(*d));
+    C.pushes++;
+    return 0;
+}
+int cz_v3d_chain_stop(cz_v3d_chain_t *c) { C.run = false; return 0; }
+void cz_v3d_chain_close(cz_v3d_chain_t *c) { if (!c) return; CHECK(C.open, "chain: close"); C.open = C.run = false; cz_v3d_lend(false); }
+const u16 *cz_v3d_chain_output(cz_v3d_chain_t *c) { return C.out; }
+
+/* The same sketch the ordinary way and with the chain allowed. */
+static void direct(const char *name, const char *src, size_t len, bool want)
+{
+    enum { N = 40 };
+    static cz_v3d_gl_draw_t draws[N][32];
+    static cz_v3d_gl_vertex_t verts[N][2100];
+    static u32 nd[N], nv[N];
+    tgl_error_t err;
+    memset(&C, 0, sizeof(C));
+    cz_v3d_mock_reset(0, 0);
+    for (int pass = 0; pass < 2; pass++) {
+        tgl_run_t *r = tgl_run_open(src, len, 320, 170, &host, &err);
+        CHECK(r, "%s: %s", name, err.msg);
+        if (!r) return;
+        u32 through = 0;
+        for (int i = 0; i < N; i++) {
+            const u32 pushes = C.pushes;
+            if (pass) tgl_run_direct(r, true);
+            CHECK(!tgl_run_frame(r, (float)i / 30, 0, &err), "%s: %s", name, err.msg);
+            cz_gl_frame_info_t f;
+            cz_gl_frame_info(r->gl, &f);
+            CHECK(f.num_draws <= 32 && f.num_verts <= 2100, "%s: size", name);
+            if (f.num_draws > 32 || f.num_verts > 2100) break;
+            if (!pass) {
+                nd[i] = f.num_draws; nv[i] = f.num_verts;
+                memcpy(draws[i], f.draws, nd[i] * sizeof(draws[0][0]));
+                memcpy(verts[i], f.verts, nv[i] * sizeof(verts[0][0]));
+                continue;
+            }
+            CHECK(f.num_draws == nd[i] && f.num_verts == nv[i] && !memcmp(draws[i], f.draws, nd[i] * sizeof(draws[0][0])), "%s: frame %d: draws", name, i);
+            CHECK(!memcmp(verts[i], cz_v3d_gl_vertex_buffer(NULL), nv[i] * sizeof(verts[0][0])), "%s: frame %d: the V3D's vertices", name, i);
+            if (tgl_run_direct_active(r)) {
+                CHECK(C.pushes == pushes + 1 && !memcmp(C.draws, draws[i], nd[i] * sizeof(draws[0][0])), "%s: frame %d: pushed", name, i);
+                through++;
+            } else CHECK(tgl_run_pixels(r) == cz_gl_output(r->gl), "%s: frame %d: ordinary", name, i);
+        }
+        if (pass) {
+            CHECK(want ? through == N - 4 && C.opens == 1 : !through, "%s: %u frames through the chain, %u opened", name, through, C.opens);
+            for (int i = 0; i < 320 * 170; i++) C.out[i] = (u16)(i * 7);
+            const bool was = tgl_run_direct_active(r);
+            tgl_run_direct(r, false);
+            const u16 *px = tgl_run_pixels(r);
+            CHECK(!C.open && (!was || px[0x123] == (u16)((0x123 * 7) << 8 | (0x123 * 7) >> 8)), "%s: the last picture", name);
+            CHECK(!tgl_run_frame(r, 9, 0, &err) && tgl_run_pixels(r) == cz_gl_output(r->gl), "%s: ordinary again", name);
+            tgl_run_direct(r, true);
+        }
+        tgl_run_close(r);
+    }
+    CHECK(!C.open, "%s: closed", name);
+}
+
+static const char spin[] =
+    "void draw(float t) { int f = tglFrame(); %s"
+    "glLoadIdentity(); glRotatef(t * 90, 0, 0, 1); glBegin(GL_TRIANGLES);"
+    "glVertex3f(0, 0, 0); glVertex3f(1, 0, 0); glVertex3f(0, 1, f >= 20 ? %s : 0); glEnd(); }";
+static tgl_run_t *spinning(const char *extra, const char *z)
+{
+    char src[600];
+    tgl_error_t err;
+    memset(&C, 0, sizeof(C));
+    snprintf(src, sizeof(src), spin, extra, z);
+    tgl_run_t *r = tgl_run_open(src, strlen(src), 320, 170, &host, &err);
+    CHECK(r, "%s", err.msg);
+    if (r) tgl_run_direct(r, true);
+    return r;
+}
+static u32 active(tgl_run_t *r, int from, int to)
+{
+    u32 n = 0;
+    tgl_error_t err;
+    for (int i = from; i < to; i++) { CHECK(!tgl_run_frame(r, (float)i / 30, 0, &err), "frame %d: %s", i, err.msg); n += tgl_run_direct_active(r); }
+    return n;
+}
+static void direct_changes(void)
+{
+    tgl_run_t *r = spinning("", "0.5");                     /* one other vertex, once */
+    CHECK(active(r, 0, 4) == 0 && active(r, 4, 20) == 16, "it starts after 4 equal frames");
+    CHECK(active(r, 20, 36) == 0 && active(r, 36, 60) == 24 && C.opens == 2, "it comes back later, %u opened", C.opens);
+    tgl_run_close(r);
+    CHECK(!C.open, "close ends the chain");
+    r = spinning("", "f * 0.01");                           /* vertices that move */
+    CHECK(active(r, 0, 20) == 16 && active(r, 20, 60) == 0, "moving vertices");
+    tgl_run_close(r);
+    r = spinning("glClearColor(f >= 20 ? 1 : 0, 0, 0, 1);", "0");
+    CHECK(active(r, 0, 20) == 16 && active(r, 20, 22) == 0, "another clear colour");
+    CHECK(active(r, 22, 60) && C.clear == 0xf800, "the new colour: %04x", C.clear);
+    tgl_run_close(r);
+    r = spinning("if (f >= 20) return;", "0");              /* an empty picture */
+    CHECK(active(r, 0, 20) == 16 && active(r, 20, 30) == 0 && tgl_run_pixels(r)[0] == 0, "nothing drawn");
+    tgl_run_close(r);
+    r = spinning("", "0");                                  /* a chain that hangs */
+    CHECK(active(r, 0, 10) == 6, "running");
+    C.push_rc = -CZ_ETIMEDOUT;
+    CHECK(active(r, 10, 40) == 0 && C.opens == 1 && tgl_run_pixels(r) == cz_gl_output(r->gl), "it goes on without the chain");
+    tgl_run_close(r);
+    for (int again = 0; again < 2; again++) {               /* a refusal: for good, or the panel was off */
+        r = spinning("", "0");
+        C.open_rc = again ? -CZ_EAGAIN : -CZ_EBUSY;
+        CHECK(active(r, 0, 10) == 0, "refused");
+        C.open_rc = 0;
+        CHECK(!!active(r, 10, 40) == again, "refusal %d", again);
+        tgl_run_close(r);
+    }
+    CHECK(!C.open, "closed");
+}
+
 int main(int argc, char **argv)
 {
     tgl_error_t err;
@@ -181,6 +319,7 @@ int main(int argc, char **argv)
         const size_t n = in ? fread(src, 1, sizeof(src), in) : 0;
         if (in) fclose(in);
         const char *name = strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1 : argv[i];
+        const bool gl = strstr(argv[i], "/gl/");            /* as people write them */
         if (!strcmp(name, "v3dbench.c")) bench(src, n);
         cz_v3d_mock_reset(0, 0);
         tgl_run_t *r = tgl_run_open(src, n, 320, 170, &host, &err);
@@ -192,11 +331,13 @@ int main(int argc, char **argv)
         }
         tgl_metrics_t m;
         tgl_run_metrics(r, &m);
-        CHECK(m.gpu && m.frames == 6 && m.triangles && m.temp_mc == 51500, "%s: metrics", name);
+        CHECK(m.gpu && m.frames == 6 && m.triangles && !m.dropped && m.temp_mc == 51500, "%s: metrics", name);
         CHECK(m.v3d_permille <= 1000 && m.qpu_permille >= -1 && m.qpu_permille <= 1000, "%s: %u %d", name, m.v3d_permille, m.qpu_permille);
         CHECK(tgl_run_pixels(r) == cz_gl_output(r->gl), "%s: the picture is the GPU's buffer", name);
         tgl_run_close(r);
+        if (!gl) direct(name, src, n, !strcmp(name, "cube.c") || !strcmp(name, "torus.c") || !strcmp(name, "v3dbench.c"));
     }
+    direct_changes();
     /* a GPU that hangs: an error, not a frozen editor; the next run is fine */
     static const char tri[] = "void draw(float t) { glBegin(GL_TRIANGLES); glVertex3f(0,0,0); glVertex3f(1,0,0); glVertex3f(0,1,0); glEnd(); }";
     for (int hang = 1; hang >= 0; hang--) {

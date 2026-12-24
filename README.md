@@ -49,7 +49,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
 | SSH | SSH server (ed25519 public key and password login) and SSH client (app and `ssh` command) | ✅ server |
 | [Japanese input](docs/USAGE.md#shared-skk-input) | Optional SKK for Terminal, SSH Client and text dialogs (`-D CZ_IME_SKK`) | QEMU |
-| [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown preview and TypeScript source editing (`-D CZ_ZCODE`). Edits [TinyGL sketches](docs/USAGE.md#tinygl-sketches) in C: compile, run and preview on the device, with V3D metrics | QEMU |
+| [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown preview and TypeScript source editing (`-D CZ_ZCODE`). Edits [TinyGL sketches](docs/USAGE.md#tinygl-sketches) (OpenGL 1.x and GLUT programs) in C: compile, run and preview on the device, with V3D metrics | QEMU |
 | [TypeScript](docs/USAGE.md#typescript) | Local type checks and JS emission using SD tools (`-D CZ_TYPESCRIPT`) | QEMU |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
 | Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB. Background jobs (`cmd &`, `jobs`, `kill`, `logs`) that outlive the session | ✅ |

@@ -1,7 +1,8 @@
 /* lib/tgl internals: stack code, register code, program image, VM.
  *
  * compile.c writes stack code in one pass; lower.c turns each function into
- * register code, which is what vm.c runs. */
+ * register code.  jit.c makes machine code of it; vm.c interprets it where
+ * that is not possible. */
 #pragma once
 #include <cz/tgl.h>
 
@@ -83,6 +84,7 @@ static inline float tgl_divf(float a, float b)
 #define TGL_STACK      (64u << 10)      /* bytes for local variables         */
 #define TGL_DEPTH      256u             /* nested calls                      */
 #define TGL_DATA_MAX   (4u << 20)
+#define TGL_HEAP       (1u << 20)       /* bytes for malloc()                */
 
 typedef union { i32 i; u32 u; float f; } __attribute__((may_alias)) tgl_cell_t;
 
@@ -90,19 +92,25 @@ typedef struct {
     u32 entry, end;                     /* code index                        */
     u32 frame, total;                   /* bytes: locals, with temporaries   */
     u16 params, cells;                  /* deepest operand stack             */
+    u32 span, span_end;                 /* its objects in tgl_prog.spans     */
     bool value;                         /* returns one                       */
     int line;
 } tgl_func_t;
+
+typedef struct { u32 off, size; } tgl_span_t;   /* one local variable        */
 
 struct tgl_prog {
     u32 *code;  u32 ncode;              /* stack code, gone after lowering   */
     u64 *ins;   u32 nins;
     tgl_cell_t *k; u32 nk;              /* constants                         */
     u16 *lines;
-    u8  *data;  u32 ndata;              /* starts at address TGL_NULL        */
+    u8  *data;  u32 ndata, ninit;       /* starts at address TGL_NULL; ninit bytes are in data */
+    u32  heap, nheap;                   /* malloc()'s part of it, or 0       */
     tgl_func_t *funcs; u32 nfuncs;
+    tgl_span_t *spans; u32 nspans;
     int  setup, draw;                   /* function index or -1              */
     bool draw_t;                        /* draw takes the time               */
+    bool glut;                          /* main() and GLUT's callbacks       */
 };
 
 #define TGL_CODE_BYTES(p) ((p)->nins * 8u + (p)->nk * 4u)
@@ -120,8 +128,17 @@ struct tgl_vm {
     void *user;
     u32  pc;
     bool trapped;
+    bool native;                        /* runs vm->jit                      */
+    bool interpret;                     /* set before tgl_vm_init(): no machine code */
     tgl_error_t err;
+    u32  *jit, *jit_at;                 /* machine code or NULL; word of each function */
+    u32  jit_bytes;
+    u8   *save, *save_end;              /* its return addresses              */
 };
+
+/* Machine code for vm->p; vm->jit stays NULL when there is no memory for it. */
+void tgl_jit(tgl_vm_t *vm);
+int  tgl_jit_call(tgl_vm_t *vm, int func, const tgl_cell_t *args, u32 nargs);
 
 /* 0, or -CZ_ENOMEM.  Global variables start with their initial values. */
 int  tgl_vm_init(tgl_vm_t *vm, const tgl_prog_t *p);
@@ -140,9 +157,14 @@ typedef void (*tgl_native_fn)(tgl_vm_t *vm, const tgl_cell_t *a, tgl_cell_t *ret
 typedef struct {
     const char *name, *sig, *decl;
     tgl_native_fn fn;
+    void *direct;                       /* the same as fn(vm, float...) or float fn(float...), at most 8 */
+    u8   inlined;                       /* one instruction: TGL_I_*          */
 } tgl_native_t;
+enum { TGL_I_SQRT = 1, TGL_I_ABS, TGL_I_FLOOR, TGL_I_CEIL };
 typedef struct { const char *name; i32 value; } tgl_const_t;
 extern const tgl_native_t tgl_natives[];
 extern const u32 tgl_native_count;
 extern const tgl_const_t tgl_consts[];
 extern const u32 tgl_const_count;
+/* What to use instead of a well-known name that is missing here, or NULL. */
+const char *tgl_hint(const char *name);

@@ -8,7 +8,7 @@
 #undef CZ_SHELL_CMD
 #define CZ_APP(...) struct unused_app
 #define CZ_SHELL_CMD(...) struct unused_cmd
-#include "v3d_bench.c"
+#include "../../../userapps/v3d_bench/v3d_bench.c"
 
 /* scene 0..5, or 6 for `v3dbench stress` with n triangles; leaves the frame in the driver */
 int bench_app_frame(int scene, int n, float angle, cz_gl_ctx_t **out)
@@ -24,9 +24,11 @@ int bench_app_frame(int scene, int n, float angle, cz_gl_ctx_t **out)
     return cz_gl_end_frame(ctx, NULL);
 }
 
+#ifndef __CARDPUTER_OS__
 /* the parts of the app that are not run here */
 bool cz_ui_should_quit(void) { return true; }
 int cz_ui_get_event(cz_ui_event_t *e, int ms) { return 0; }
 void cz_ui_set_title(const char *s) { }
 void cz_gfx_present(void) { }
 cz_shapo_t *cz_shapo_screen(void) { return NULL; }
+#endif

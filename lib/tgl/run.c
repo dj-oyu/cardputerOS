@@ -10,6 +10,9 @@
 static bool in_use;
 
 static const char stopped[] = "stopped";
+static const char ended[] = "the sketch called exit()";
+void tgl_exit(tgl_vm_t *vm) { tgl_trap(vm, ended); }
+bool tgl_ended(const tgl_error_t *err) { return !strcmp(err->msg, ended); }
 bool tgl_stopped(const tgl_error_t *err) { return !strcmp(err->msg, stopped); }
 
 static int poll(tgl_vm_t *vm)
@@ -45,23 +48,6 @@ static int call(tgl_run_t *r, int func, const tgl_cell_t *args, u32 n, tgl_error
     return rc;
 }
 
-/* OpenGL's initial state; the frontend starts with other values. */
-static void initial_state(tgl_run_t *r)
-{
-    static const float one[4] = { 1, 1, 1, 1 }, ambient[4] = { .2f, .2f, .2f, 1 };
-    static const float along[4] = { 0, 0, -1, 0 };      /* GL_POSITION 0 0 1 0 */
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    glDisable(GL_LIGHTING);
-    glDisable(GL_LIGHT0);
-    glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
-    glLightfv(GL_LIGHT0, GL_DIFFUSE, one);
-    glLightfv(GL_LIGHT0, GL_POSITION, along);
-    glClearColor(0, 0, 0, 1);
-    glNormal3f(0, 0, 1);
-    glViewport(0, 0, r->w, r->h);
-}
-
 tgl_run_t *tgl_run_open(const char *src, size_t len, int w, int h, const tgl_host_t *host, tgl_error_t *err)
 {
     memset(err, 0, sizeof(*err));
@@ -70,14 +56,15 @@ tgl_run_t *tgl_run_open(const char *src, size_t len, int w, int h, const tgl_hos
     tgl_run_t *r = cz_calloc(1, sizeof(*r));
     if (!r) goto memory;
     r->host = *host;
+    r->opened = cz_time_us();
     r->w = w;
     r->h = h;
-    r->fps = 30;
     r->seed = 1;
     r->m.qpu_permille = r->m.temp_mc = -1;
     r->prog = tgl_compile(src, len, err);
     if (!r->prog) { tgl_run_close(r); return NULL; }
     r->pixels = cz_calloc((size_t)w * (size_t)h, 2);
+    r->vm.interpret = host->interpret;
     if (!r->pixels || tgl_vm_init(&r->vm, r->prog)) goto memory;
     r->vm.user = r;
     r->vm.poll = poll;
@@ -91,11 +78,14 @@ tgl_run_t *tgl_run_open(const char *src, size_t len, int w, int h, const tgl_hos
     }
     r->shown = r->pixels;
     r->m.gpu = r->gpu;
+    r->m.native = r->vm.native;
     r->m.mem_bytes = r->vm.size;
-    r->m.code_bytes = TGL_CODE_BYTES(r->prog);
-    initial_state(r);
+    r->m.code_bytes = TGL_CODE_BYTES(r->prog) + r->vm.jit_bytes;
+    if (!gl1_open(r)) goto memory;
     cz_gl_begin_frame(r->gl);
+    gl1_begin_frame(r);
     if (r->prog->setup >= 0 && call(r, r->prog->setup, NULL, 0, err)) { tgl_run_close(r); return NULL; }
+    gl1_drawn(r);
     r->second = cz_time_us();
     return r;
 memory:
@@ -107,7 +97,10 @@ memory:
 void tgl_run_close(tgl_run_t *r)
 {
     if (!r) return;
+    tgl_run_direct(r, false);
     if (r->perf) cz_v3d_perf_enable(false);
+    gl1_close(r);
+    tgl_glut_close(r);
     cz_gl_destroy(r->gl);
     tgl_vm_free(&r->vm);
     tgl_prog_free(r->prog);
@@ -116,15 +109,9 @@ void tgl_run_close(tgl_run_t *r)
     in_use = false;
 }
 
-static u16 clear565(const tgl_run_t *r)
-{
-    return (u16)((u32)(r->clear[0] * 31.f + .5f) << 11 | (u32)(r->clear[1] * 63.f + .5f) << 5 |
-                 (u32)(r->clear[2] * 31.f + .5f));
-}
-
 static void fill(tgl_run_t *r)
 {
-    const u16 c = clear565(r);
+    const u16 c = tgl_clear565(r);
     for (int i = 0; i < r->w * r->h; i++) r->pixels[i] = c;
     r->shown = r->pixels;
 }
@@ -143,7 +130,7 @@ static int shade(tgl_run_t *r)
     }
     cz_v3d_frame_t f = {
         .verts = vb, .count = 6, .mode = CZ_V3D_PRIM_TRIANGLES, .w = r->w, .h = r->h,
-        .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl), .clear_rgb565 = clear565(r), .store_ms = true, .fs_id = r->shader,
+        .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl), .clear_rgb565 = tgl_clear565(r), .store_ms = true, .fs_id = r->shader,
         .uniforms = &r->uniforms[0].u,
         .num_uniforms = r->shader == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT,
     };
@@ -154,7 +141,7 @@ static int shade(tgl_run_t *r)
 static void measure(tgl_run_t *r, u64 now)
 {
     tgl_metrics_t *m = &r->m;
-    if (r->gpu && m->triangles) {
+    if (r->gpu && m->bin_us) {
         u32 ev[CZ_V3D_PERF_MAX], n[CZ_V3D_PERF_MAX];
         const int k = cz_v3d_perf_read(ev, n);
         /* event 13: idle cycles, summed over all QPUs */
@@ -181,6 +168,8 @@ static void measure(tgl_run_t *r, u64 now)
         u32 t;
         m->temp_mc = cz_mbox_get_temperature(&t) ? -1 : (i32)t;
         r->temp_at = now + 2000000;
+        /* the firmware moves this clock (250 to 300 MHz) with the load */
+        if (cz_mbox_get_clock_rate(CZ_CLK_V3D, &r->v3d_hz)) r->v3d_hz = 0;
     }
 }
 
@@ -194,11 +183,26 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     r->keys = keys;
     r->shader = 0;
     cz_gl_begin_frame(r->gl);
+    gl1_begin_frame(r);
+    tgl_glut_frame(r);
     const tgl_cell_t arg = { .f = t };
     if (call(r, r->prog->draw, &arg, r->prog->draw_t, err)) return -1;
     const u64 drawn = cz_time_us();
+    if (r->prog->glut && r->m.frames && !r->shader && !r->gl1.cleared && cz_gl_empty(r->gl)) {
+        r->m.frames++;                  /* no callback drew: the picture stays */
+        r->m.script_us = (u32)(drawn - start);
+        r->m.bin_us = r->m.render_us = r->m.gpu_us = 0;
+        gl1_drawn(r);
+        measure(r, drawn);
+        return 0;
+    }
+    gl1_end_frame(r);
     int tris = cz_gl_end_frame(r->gl, NULL);
+    if (r->direct && (r->shader || tris <= 0)) tgl_direct_pause(r);
+    else if (r->direct) tris = tgl_direct_frame(r, tris);
     if (r->shader && r->gpu && tris >= 0) tris = shade(r);
+    gl1_drawn(r);
+    const bool chained = tgl_run_direct_active(r);
     const u64 done = cz_time_us();
     if (tris < 0) {
         err->line = err->col = 0;
@@ -216,12 +220,12 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     m->dropped = f.dropped;
     m->bin_us = m->render_us = m->gpu_us = 0;
     cz_v3d_stats_t st;
-    if (r->gpu && tris && cz_v3d_last_stats(&st)) {
+    if (r->gpu && tris && !chained && cz_v3d_last_stats(&st)) {
         m->bin_us = st.bin_us;
         m->render_us = st.render_us;
         m->gpu_us = (u32)(done - drawn);
     }
-    if (r->gpu && tris) r->shown = cz_gl_output(r->gl);
+    if (r->gpu && tris) { if (!chained) r->shown = cz_gl_output(r->gl); }
     else {
         fill(r);                        /* nothing drawn: only the clear colour */
         if (!r->gpu) tgl_wireframe(&f, r->pixels, r->w, r->h);
@@ -232,4 +236,4 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
 
 const u16 *tgl_run_pixels(tgl_run_t *r) { return r->shown; }
 void tgl_run_metrics(tgl_run_t *r, tgl_metrics_t *m) { *m = r->m; }
-int tgl_run_fps(tgl_run_t *r) { return r->fps; }
+int tgl_run_fps(tgl_run_t *r) { return r->fps ? r->fps : r->glut.idle || r->glut.quick ? 60 : 30; }

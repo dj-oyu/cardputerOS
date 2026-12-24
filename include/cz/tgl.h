@@ -1,7 +1,7 @@
 /* cz/tgl.h — TinyGL sketches: build and run C source on the device.
  *
  * A sketch is one C file that defines `void draw(float t)` (and, optionally,
- * `void setup(void)`).  tgl_compile() turns it into register code; the VM runs it
+ * `void setup(void)`), or a GLUT program with main().  tgl_compile() turns it into register code; the VM runs it
  * with every pointer checked, so a wrong sketch ends with a line number and
  * not with a kernel panic.  The gl* calls go to TinyGL (cz/gl.h) and the V3D.
  * Language, functions and tools: docs/modules/tgl.md. */
@@ -43,6 +43,7 @@ typedef struct {
     i32 temp_mc;                    /* SoC, milli degrees C; -1 unknown       */
     u32 mem_bytes, code_bytes;      /* the sketch's memory and code           */
     bool gpu;                       /* false: no V3D, wireframe picture       */
+    bool native;                    /* the sketch runs as machine code        */
 } tgl_metrics_t;
 
 typedef struct {
@@ -51,6 +52,7 @@ typedef struct {
     void (*print)(void *user, const char *s, size_t n);     /* printf output  */
     void *user;
     u32  frame_limit_ms;            /* one setup() / draw() call; 0 = 2000     */
+    bool interpret;                 /* no machine code: the register VM        */
 } tgl_host_t;
 
 enum {                              /* tglKey(): held keys                    */
@@ -68,8 +70,23 @@ int        tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err);
 const u16 *tgl_run_pixels(tgl_run_t *r);           /* w * h RGB565            */
 void       tgl_run_metrics(tgl_run_t *r, tgl_metrics_t *m);
 int        tgl_run_fps(tgl_run_t *r);              /* what the sketch asked for */
+/* Call before a frame.  On: once some frames in a row had the same vertices,
+ * draws and clear colour, and only matrices or light moved, the V3D
+ * and DMA draw and show them full screen by themselves (cz/v3d_chain.h).
+ * While tgl_run_direct_active() the caller paints nothing, and turns this off
+ * before it does or when the display goes off; tgl_run_pixels() is then the
+ * last frame.  Any other frame goes the ordinary way.  320x170 only. */
+void       tgl_run_direct(tgl_run_t *r, bool on);
+bool       tgl_run_direct_active(const tgl_run_t *r);
 void       tgl_run_close(tgl_run_t *r);
 bool       tgl_stopped(const tgl_error_t *err);    /* poll() ended it          */
+bool       tgl_ended(const tgl_error_t *err);      /* exit(): not a mistake    */
+/* GLUT programs.  A key for glutKeyboardFunc() (a character) or, special, for
+ * glutSpecialFunc() (GLUT_KEY_*); seen in the next frame. */
+void       tgl_run_key(tgl_run_t *r, int key, bool special, bool down);
+bool       tgl_run_wants_keys(const tgl_run_t *r);  /* it has glutKeyboardFunc() */
+/* No timer, idle function or redisplay: the next frame needs a key first. */
+bool       tgl_run_waiting(const tgl_run_t *r);
 
 /* ---- front ends ------------------------------------------------------------ */
 /* Full-screen preview on the calling app's thread.  1: compile or run time

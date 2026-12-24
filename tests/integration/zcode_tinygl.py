@@ -27,6 +27,52 @@ void draw(float t)
     table[tglFrame() + 2] = 1;
 }
 """
+# Keys reach a GLUT program, F Z X C as letters too; it draws only after glutPostRedisplay(); q ends it.
+GLUT = """#include <GL/glut.h>
+#include <stdio.h>
+#include <stdlib.h>
+static float turn;
+static void display(void)
+{
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glLoadIdentity();
+    gluLookAt(0, 2, 5, 0, 0, 0, 0, 1, 0);
+    glRotatef(turn, 0, 1, 0);
+    glColor3f(1, 0.6, 0.1);
+    glutSolidTeapot(1);
+    glutSwapBuffers();
+    printf("drawn at %d\\n", (int)turn);
+}
+static void reshape(int w, int h)
+{
+    glViewport(0, 0, w, h);
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    gluPerspective(45, (double)w / h, 1, 20);
+    glMatrixMode(GL_MODELVIEW);
+}
+static void keyboard(unsigned char key, int x, int y)
+{
+    if (key == 'q') exit(0);
+    if (key == 'x') turn += 30;
+    if (key == ' ') turn += 5;
+    glutPostRedisplay();
+}
+static void special(int key, int x, int y) { if (key == GLUT_KEY_LEFT) turn -= 100; glutPostRedisplay(); }
+int main(int argc, char **argv)
+{
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB | GLUT_DEPTH);
+    glutCreateWindow("keys");
+    glEnable(GL_DEPTH_TEST);
+    glutDisplayFunc(display);
+    glutReshapeFunc(reshape);
+    glutKeyboardFunc(keyboard);
+    glutSpecialFunc(special);
+    glutMainLoop();
+    return 0;
+}
+"""
 SPIN = "void draw(float t) {\n  while (1) ;\n}\n"
 # The deepest source the compiler allows must fit the 64 KiB stacks.
 DEEP = ["float x; void draw(float t) { x = " + "(" * n + "t" + ")" * n + "; }\n" for n in (30, 5000)]
@@ -42,7 +88,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         return subprocess.check_output([tool, "-i", f"{image}@@1048576", *args])
 
     fat("mmd", "::gl")
-    for name, text in {"broken.c": BROKEN, "spin.c": SPIN, "deep0.c": DEEP[0], "deep1.c": DEEP[1],
+    for name, text in {"glut.c": GLUT, "broken.c": BROKEN, "spin.c": SPIN, "deep0.c": DEEP[0], "deep1.c": DEEP[1],
                        "blocks.c": BLOCKS, "typo.c": SPIN.replace("while (1) ;", "glVertx3f(0, 0, 0);")}.items():
         (tmp / name).write_text(text, newline="\n")
         fat("mcopy", tmp / name, "::gl/" + name)
@@ -106,7 +152,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "key n+ctrl; sleep 0.3; key s+ctrl; sleep 0.3; type gl/new.c; key ENTER; sleep 0.7; key F5; sleep 0.4; shot @starter.png",
         "key F5; sleep 1.5; shot @starter-run.png; key ESC+fn; sleep 0.7; shot @home.png",
         r"serial app zcode\n; sleep 1; shot @restored.png; key ENTER+ctrl; sleep 0.4; shot @checked.png",
-        "key s+ctrl; sleep 0.8", r"serial tgl run /sd/gl/new.c --frames 2\n; sleep 1",
+        "key s+ctrl; sleep 0.8", r"serial tgl run /sd/gl/new.c --frames 2\n; sleep 1; serial tgl run /sd/gl/new.c --frames 2 --vm\n; sleep 1",
         # the V3D benchmark's code: all seven scenes
         "key o+ctrl; sleep 0.4; key g; key ENTER; sleep 0.4; key v; key ENTER; sleep 0.7; key F5; wait running /sd/gl/v3dbench.c; sleep 0.8",
         "; ".join(f"shot @bench{i}.png; key RIGHT; sleep 0.8" for i in range(1, 8)) + "; key ESC; sleep 0.5; shot @bench-back.png",
@@ -114,10 +160,23 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
 
     def check_editor(log, image):
         assert '"ok":true' in log.rsplit("tgl run", 1)[1], log[-2000:]
+        assert '"machine_code":true' in log.rsplit("tgl run", 2)[1] and '"machine_code":false' in log.rsplit("tgl run", 1)[1], log[-2000:]
         assert len({(shots / f"bench{i}.png").read_bytes() for i in (1, 2, 3, 4, 7)}) == 5
         assert b"gluPerspective" in fat("mtype", "::gl/new.c", image=image)
 
+    glut = [
+        r"wait boot complete; sleep 1; serial app zcode\n; sleep 1",
+        "key o+ctrl; sleep 0.5; key g; key ENTER; sleep 0.5; key g; key ENTER; sleep 0.6; key F5; wait running /sd/gl/glut.c; sleep 1; shot @glut0.png",
+        "key x; sleep 0.4; key x; sleep 0.4; key SPACE; sleep 0.6; shot @glut1.png; key LEFT; sleep 0.6; shot @glut2.png; sleep 0.6; shot @glut3.png",
+        "key q; sleep 0.8; shot @glut-back.png",
+    ]
+
+    def check_glut(log, image):
+        pictures = [(shots / f"glut{i}.png").read_bytes() for i in range(4)]
+        assert len(set(pictures[:3])) == 3 and pictures[2] == pictures[3], "GLUT keys and waiting"
+        assert (shots / "glut-back.png").read_bytes() not in pictures
+
     with ThreadPoolExecutor() as pool:
-        for job in [pool.submit(run, "shell", shell, check_shell), pool.submit(run, "editor", editor, check_editor)]:
+        for job in [pool.submit(run, "shell", shell, check_shell), pool.submit(run, "glut", glut, check_glut), pool.submit(run, "editor", editor, check_editor)]:
             job.result()
     print("zcode_tinygl: shell reports, PNG, editor run, errors, completion and draft verified")

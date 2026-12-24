@@ -40,7 +40,8 @@
 #include "v3d_shaders.h"
 #include "v3d_raytrace_shader.h"
 #include "v3d_rt_heavy_shader.h"
-#include "v3d_vs_shader.h"
+#include "v3d_fx_shader.h"
+#include <cz/v3d_tex.h>
 
 #define V3D_BASE            (CZ_PERIPH_BASE + 0x00C00000UL)
 #define MBOX_TAG_ENABLE_QPU 0x00030012u
@@ -99,14 +100,17 @@
 #define PK_SHADER_STATE_GL 64u
 #define PK_SHADER_STATE_NV 65u
 #define PK_CONFIG_BITS    96u
+#define CONFIG_CW         (1u << 2)
+#define PK_DEPTH_OFFSET   101u
 #define PK_CLIP_WINDOW    102u
 #define PK_VIEWPORT_OFFSET 103u
 #define PK_CLIPPER_XY     105u
 #define PK_CLIPPER_Z      106u
 #define R_VPMBASE       0x00504u    /* VPM kept for user programs (none: 0)   */
-#define V3D_BCL_BYTES   32768u      /* up to CZ_V3D_GL_MAX_DRAWS draws        */
+#define V3D_GL_BCL_BYTES 64u        /* bin list bytes of one draw, at most     */
+#define V3D_BCL_BYTES   (4096u + CZ_V3D_GL_MAX_DRAWS * V3D_GL_BCL_BYTES)
 #define V3D_GL_REC_BYTES 64u        /* shader record + 2 attribute records   */
-#define V3D_GL_UNIF_WORDS 40u       /* >= V3D_GLU_LIT_WORDS                  */
+#define V3D_GL_UNIF_WORDS (CZ_V3D_GL_UNIF_BYTES / 4u)       /* >= V3D_GLU_LIT_WORDS                  */
 #define PK_TILE_BIN_CFG   112u
 #define PK_TILE_RENDER_CFG 113u
 #define PK_CLEAR_COLORS   114u
@@ -163,6 +167,8 @@ static u32  g_binpool_peak;     /* most a frame has needed                  */
 static u32  g_tile_alloc_off;   /* tile alloc offset inside g_tiles         */
 static u32  g_tiles_bytes;
 static u64 *g_fs_code;    /* QPU Gouraud microcode                          */
+static u32  g_fs_code_words, g_fs_panel_words;
+static bool g_packed = true;   /* shaders packed by v3d_qpu_schedule()         */
 static u64 *g_fs_panel;   /* the same, writing the panel's byte order      */
 static u64 *g_fs_dummy;   /* QPU solid-white diagnostic microcode           */
 static u64 *g_fs_raytrace;/* QPU hardware raytracing microcode              */
@@ -178,8 +184,13 @@ static cz_v3d_nv_vertex_t *g_verts;   /* also the GL path's vertices         */
 static u8  *g_gl_recs;    /* GL shader records, V3D_GL_REC_BYTES a draw     */
 static u32 *g_gl_unif;    /* their uniform streams, V3D_GL_UNIF_WORDS a draw */
 static u32  g_gl_draws;   /* draws of the last GL frame                    */
-static u64 *g_gl_code[3]; /* coordinate shader, vertex shader lit / unlit  */
-static u32  g_gl_words[3];
+#define V3D_GL_CODES 5u
+static u64 *g_gl_code[V3D_GL_CODES]; /* coordinate shader, vertex shader lit / unlit, FX without / with a texture */
+static u32  g_gl_words[V3D_GL_CODES];
+/* Fragment shaders of FX draws, one for each `shader` word in use. */
+#define V3D_FX_CODES 64u
+static struct { u64 *code; u32 key, words, used; } g_fx[V3D_FX_CODES];
+static u32  g_fx_clock;
 static u32  g_verts_cap = 65535;   /* 21845 triangles a frame (1.5 MiB of NV vertices) */
 static u32  g_frames;
 static u32  g_bcl_len, g_rcl_len;
@@ -197,6 +208,7 @@ static u32  g_pass_pred_us[4][2];  /* per fragment shader: a heavy raytrace fram
 static u32  g_pass_pred_vc[4][2];  /* vertices of the frame that set it    */
 static u32  g_pass_vc;             /* vertices of the frame in flight      */
 static u32  g_pass_fs;
+static bool g_early_z;    /* experiment: `v3d earlyz on`                      */
 static bool g_perf_on;
 static u32  g_perf_n, g_perf_ev[CZ_V3D_PERF_MAX], g_perf_cnt[CZ_V3D_PERF_MAX];
 
@@ -205,6 +217,9 @@ void cz_v3d_rth_pad(u32 words)
     v3d_rth_pad_words = words;
     g_fs_rth_nsph = 0u;                  /* rebuilt by the next heavy frame */
 }
+
+void cz_v3d_set_early_z(bool on) { g_early_z = on; }
+bool cz_v3d_early_z(void) { return g_early_z; }
 
 void cz_v3d_perf_enable(bool on)
 {
@@ -308,6 +323,34 @@ static void cl_pbits(u8 *b, u32 bit, u32 size, u64 val)
 }
 
 /* ---- memory ------------------------------------------------------------ */
+/* The triangle, vertex and light raytracing programs, packed or as emitted. */
+static int v3d_build_shaders(void)
+{
+    const bool p = g_packed;
+    g_fs_code_words = p ? v3d_fs_gouraud_build(g_fs_code) : v3d_fs_gouraud_emit(g_fs_code);
+    g_fs_panel_words = p ? v3d_fs_gouraud_panel_build(g_fs_panel) : v3d_fs_gouraud_panel_emit(g_fs_panel);
+    g_gl_words[0] = p ? v3d_cs_build(g_gl_code[0]) : v3d_cs_emit(g_gl_code[0]);
+    g_gl_words[1] = p ? v3d_vs_build(g_gl_code[1], true) : v3d_vs_emit(g_gl_code[1], true);
+    g_gl_words[2] = p ? v3d_vs_build(g_gl_code[2], false) : v3d_vs_emit(g_gl_code[2], false);
+    for (u32 t = 0; t < 2u; t++) {
+        const u32 n = v3d_vs_fx_build(g_gl_code[3u + t], t);
+        g_gl_words[3u + t] = p ? v3d_qpu_pack_program(g_gl_code[3u + t], n) : n;
+    }
+    g_fs_raytrace_words = p ? v3d_fs_raytrace_build(g_fs_raytrace)
+                            : v3d_fs_raytrace_build_upto(g_fs_raytrace, 99u);
+    for (u32 k = 0; k < V3D_GL_CODES; k++) {
+        if (g_gl_words[k] > V3D_VS_MAX_WORDS) {
+            CZ_LOGE("v3d", "vertex shader %u is %u words (max %u)", k, g_gl_words[k], V3D_VS_MAX_WORDS);
+            return -CZ_ENOMEM;
+        }
+        cz_dcache_clean_invalidate(g_gl_code[k], V3D_VS_MAX_WORDS * sizeof(u64));
+    }
+    cz_dcache_clean_invalidate(g_fs_code, V3D_FS_GOURAUD_WORDS * sizeof(u64));
+    cz_dcache_clean_invalidate(g_fs_panel, V3D_FS_GOURAUD_PANEL_WORDS * sizeof(u64));
+    cz_dcache_clean_invalidate(g_fs_raytrace, V3D_FS_RAYTRACE_MAX_WORDS * sizeof(u64));
+    return 0;
+}
+
 static int v3d_ensure_memory(void)
 {
     if (g_bcl)
@@ -332,29 +375,20 @@ static int v3d_ensure_memory(void)
     g_verts = cz_dma_alloc((size_t)g_verts_cap * sizeof(cz_v3d_gl_vertex_t), 32);
     g_gl_recs = cz_dma_alloc(CZ_V3D_GL_MAX_DRAWS * V3D_GL_REC_BYTES, 16);
     g_gl_unif = cz_dma_alloc(CZ_V3D_GL_MAX_DRAWS * V3D_GL_UNIF_WORDS * sizeof(u32), 16);
-    for (int k = 0; k < 3; k++)
-        g_gl_code[k] = cz_dma_alloc(V3D_VS_MAX_WORDS * sizeof(u64), 64);
+    bool codes = true;
+    for (u32 k = 0; k < V3D_GL_CODES; k++)
+        codes &= (g_gl_code[k] = cz_dma_alloc(V3D_VS_MAX_WORDS * sizeof(u64), 64)) != NULL;
     if (!g_bcl || !g_rcl || !g_tiles || !g_fs_code || !g_fs_panel || !g_fs_dummy ||
         !g_fs_raytrace || !g_fs_rth || !g_uniforms || !g_shader_rec || !g_verts ||
-        !g_gl_recs || !g_gl_unif || !g_gl_code[0] || !g_gl_code[1] || !g_gl_code[2]) {
+        !g_gl_recs || !g_gl_unif || !codes) {
         CZ_LOGE("v3d", "DMA allocation failed");
         return -CZ_ENOMEM;
     }
 
-    v3d_fs_gouraud_build(g_fs_code);
-    v3d_fs_gouraud_panel_build(g_fs_panel);
-    g_gl_words[0] = v3d_cs_build(g_gl_code[0]);
-    g_gl_words[1] = v3d_vs_build(g_gl_code[1], true);
-    g_gl_words[2] = v3d_vs_build(g_gl_code[2], false);
-    for (int k = 0; k < 3; k++) {
-        if (g_gl_words[k] > V3D_VS_MAX_WORDS) {
-            CZ_LOGE("v3d", "vertex shader %d is %u words (max %u)", k, g_gl_words[k], V3D_VS_MAX_WORDS);
-            return -CZ_ENOMEM;
-        }
-        cz_dcache_clean_invalidate(g_gl_code[k], V3D_VS_MAX_WORDS * sizeof(u64));
-    }
+    const int rc = v3d_build_shaders();
+    if (rc < 0)
+        return rc;
     v3d_fs_dummy_build(g_fs_dummy);
-    g_fs_raytrace_words = v3d_fs_raytrace_build(g_fs_raytrace);
     g_fs_rth_nsph = 6u;
     g_fs_rth_nwake = 0u;
     g_fs_rth_words = v3d_fs_rt_heavy_build(g_fs_rth, g_fs_rth_nsph, g_fs_rth_nwake);
@@ -363,10 +397,7 @@ static int v3d_ensure_memory(void)
         g_fs_rth_words = 0u;
     }
     cz_dcache_clean_invalidate(g_fs_rth, V3D_FS_RTH_MAX_WORDS * sizeof(u64));
-    cz_dcache_clean_invalidate(g_fs_code, V3D_FS_GOURAUD_WORDS * sizeof(u64));
-    cz_dcache_clean_invalidate(g_fs_panel, V3D_FS_GOURAUD_PANEL_WORDS * sizeof(u64));
     cz_dcache_clean_invalidate(g_fs_dummy, V3D_FS_DUMMY_WORDS * sizeof(u64));
-    cz_dcache_clean_invalidate(g_fs_raytrace, V3D_FS_RAYTRACE_MAX_WORDS * sizeof(u64));
     memset(g_uniforms, 0, CZ_V3D_MAX_UNIFORMS * sizeof(u32));
     memset(g_shader_rec, 0, 256);
     return 0;
@@ -474,14 +505,62 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
     r[43] = 0u;                        /* CS VPM offset                    */
 }
 
+/* The fragment shader for an FX draw's `shader` word.  One that this frame
+ * does not use yet makes room when all places are taken. */
+static int v3d_fx_code(u32 key, u32 frame)
+{
+    u32 at = 0;
+    for (u32 i = 0; i < V3D_FX_CODES; i++) {
+        if (g_fx[i].words && g_fx[i].key == key) { g_fx[i].used = frame; return (int)i; }
+        if (g_fx[i].used < g_fx[at].used) at = i;
+    }
+    if (g_fx[at].used == frame)
+        return -CZ_ENOMEM;
+    if (!g_fx[at].code && !(g_fx[at].code = cz_dma_alloc(V3D_FX_MAX_WORDS * sizeof(u64), 64)))
+        return -CZ_ENOMEM;
+    g_fx[at].words = v3d_fx_build(g_fx[at].code, key);
+    if (g_fx[at].words > V3D_FX_MAX_WORDS) {
+        CZ_LOGE("v3d", "fragment shader %08x is %u words", key, g_fx[at].words);
+        g_fx[at].words = 0u;
+        return -CZ_ENOMEM;
+    }
+    cz_dcache_clean_invalidate(g_fx[at].code, V3D_FX_MAX_WORDS * sizeof(u64));
+    g_fx[at].key = key;
+    g_fx[at].used = frame;
+    return (int)at;
+}
+
+/* An FX draw: its own fragment shader, whose uniforms follow the vertex
+ * shader's; r g b a and perhaps s t between the two. */
+static int v3d_fill_fx(const cz_v3d_gl_draw_t *d, u8 *r, u32 *u, u32 frame)
+{
+    const bool tex = d->fx.shader & CZ_V3D_FX_TEX;
+    u32 p[2] = { 0u, 0u };
+    if (tex && !cz_v3d_tex_config((int)d->fx.tex, d->fx.tex_mode, p))
+        return -CZ_EINVAL;
+    const int at = v3d_fx_code(d->fx.shader, frame);
+    if (at < 0)
+        return at;
+    v3d_fx_uniforms(&d->fx, p, u + V3D_FX_UNIF_AT);
+    const u32 fs = V3D_BUS(g_fx[at].code), vs = V3D_BUS(g_gl_code[tex ? 4 : 3]);
+    const u32 fu = V3D_BUS(u + V3D_FX_UNIF_AT);
+    r[3] = tex ? 6u : 4u;
+    memcpy(r + 4, &fs, 4);
+    memcpy(r + 8, &fu, 4);
+    memcpy(r + 16, &vs, 4);
+    return 0;
+}
+
 /* GL path: one shader record and uniform stream per draw.  The record is
  * vc4_packet.xml's "Shader Record" (byte offsets): flags, FS varyings, FS
  * code / uniforms, then for the vertex and the coordinate shader the number
  * of uniforms, the attribute arrays they select, the bytes of attributes
  * and the code / uniforms addresses; the two attribute records follow (the
  * position, then normal + colour, from the same interleaved buffer). */
-static void v3d_fill_gl_records(const cz_v3d_frame_t *f)
+static int v3d_fill_gl_records(const cz_v3d_frame_t *f)
 {
+    const u32 frame = ++g_fx_clock;
+    g_gl_draws = 0;
     const u32 vbus = V3D_BUS(g_verts);
     const u32 stride = (u32)sizeof(cz_v3d_gl_vertex_t);
     for (u32 i = 0; i < f->num_draws; i++) {
@@ -519,8 +598,14 @@ static void v3d_fill_gl_records(const cz_v3d_frame_t *f)
         r[49] = (u8)stride;
         r[50] = 12u;
         r[51] = 0u;
+        if (d->how & CZ_V3D_HOW_FX) {
+            const int rc = v3d_fill_fx(d, r, u, frame);
+            if (rc < 0)
+                return rc;
+        }
     }
     g_gl_draws = f->num_draws;
+    return 0;
 }
 
 /* ---- cache flush before a pass (vc4_gem.c vc4_flush_caches()) ------------ */
@@ -737,19 +822,54 @@ static void v3d_start_pass(bool binning, u32 bus_start, u32 bus_end)
     }
     v3d_dsb();
 }
-/* Configuration bits byte 0: forward/reverse faces; byte 1: Z update and the
+/* Configuration bits byte 0: forward (1) and reverse (2) faces, and what is
+ * forward: 4 is clockwise as the chip counts it.  Its Y points down, so that is
+ * OpenGL's counter-clockwise.  Byte 1: Z update and the
  * comparison (LEQUAL 3, or ALWAYS 7 without a depth test: 0 is NEVER and
- * drops every fragment); byte 2: early-Z knobs off. */
-static void v3d_bcl_config(v3d_cl_t *cl, bool depth_test, bool cull_back)
+ * drops every fragment); byte 2: early-Z on and kept up to date, when switched
+ * on and the draw tests the depth.  A draw without a depth test changes no Z, so
+ * what early-Z knows stays true for the draws after it. */
+static void v3d_bcl_config(v3d_cl_t *cl, bool depth_test, bool cull_back, u32 func, bool early)
 {
-    u32 cb0 = 1u << 0;
+    u32 cb0 = 1u << 0 | CONFIG_CW;
     if (!cull_back)
         cb0 |= 1u << 1;
-    const u32 cb1 = depth_test ? ((1u << 7) | (3u << 4)) : (7u << 4);
+    const u32 cb1 = depth_test ? ((1u << 7) | (func << 4)) : (7u << 4);
     u8 *cb = cl_pkt(cl, PK_CONFIG_BITS, 3);
     cl_p8(cb, 0, (u8)cb0);
     cl_p8(cb, 1, (u8)cb1);
-    cl_p8(cb, 2, 0);
+    cl_p8(cb, 2, early && depth_test ? 3u : 0u);
+}
+
+/* The same for an FX draw, which says each of these itself. */
+static void v3d_bcl_fx_config(v3d_cl_t *cl, const cz_v3d_gl_fx_t *x)
+{
+    u8 *cb = cl_pkt(cl, PK_CONFIG_BITS, 3);
+    cl_p8(cb, 0, (u8)((x->faces & 3u) | CONFIG_CW | (x->offset ? 8u : 0u)));
+    cl_p8(cb, 1, (u8)((x->zwrite ? 0x80u : 0u) | (x->zfunc & 7u) << 4));
+    cl_p8(cb, 2, 0u);
+    if (!x->offset)
+        return;
+    u8 *o = cl_pkt(cl, PK_DEPTH_OFFSET, 4);         /* the top halves of floats */
+    cl_p16(o, 0, v3d_f32_bits(x->offs[0]) >> 16);
+    cl_p16(o, 2, v3d_f32_bits(x->offs[1]) >> 16);
+}
+
+/* What a draw may paint: OpenGL clips to the viewport, the hardware's
+ * clipper only to the depth range. */
+static void v3d_draw_window(const cz_v3d_gl_draw_t *d, int w, int h, i32 out[4])
+{
+    i32 x0, y0, x1, y1;
+    if (d->how & CZ_V3D_HOW_FX) {
+        x0 = d->fx.clip[0]; y0 = d->fx.clip[1];
+        x1 = x0 + d->fx.clip[2]; y1 = y0 + d->fx.clip[3];
+    } else {
+        x0 = (i32)floorf(d->vp[0]); y0 = (i32)floorf(d->vp[1]);
+        x1 = (i32)ceilf(d->vp[0] + d->vp[2]); y1 = (i32)ceilf(d->vp[1] + d->vp[3]);
+    }
+    x0 = CZ_CLAMP(x0, 0, w); y0 = CZ_CLAMP(y0, 0, h);
+    x1 = CZ_CLAMP(x1, x0, w); y1 = CZ_CLAMP(y1, y0, h);
+    out[0] = x0; out[1] = y0; out[2] = x1 - x0; out[3] = y1 - y0;
 }
 
 static void cl_pf(u8 *b, u32 off, float v) { if (b) memcpy(b + off, &v, 4); }
@@ -760,9 +880,26 @@ static void cl_pf(u8 *b, u32 off, float v) { if (b) memcpy(b + off, &v, 4); }
  * makes when it cuts a triangle at the near plane. */
 static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f)
 {
+    i32 window[4] = { 0, 0, f->w, f->h };           /* v3d_build_bcl() set it */
+    bool early = g_early_z;
+    for (u32 i = 0; i < f->num_draws; i++)
+        early &= !(f->draws[i].how & CZ_V3D_HOW_FX);    /* these leave its Z behind */
     for (u32 i = 0; i < f->num_draws; i++) {
         const cz_v3d_gl_draw_t *d = &f->draws[i];
-        v3d_bcl_config(cl, d->depth_test, d->cull_back);
+        i32 win[4];
+        v3d_draw_window(d, f->w, f->h, win);
+        if (!win[2] || !win[3])
+            continue;                               /* all of it is outside   */
+        if (memcmp(win, window, sizeof(win))) {
+            u8 *cw = cl_pkt(cl, PK_CLIP_WINDOW, 8);
+            for (u32 k = 0; k < 4u; k++)
+                cl_p16(cw, 2u * k, (u32)win[k]);
+            memcpy(window, win, sizeof(win));
+        }
+        if (d->how & CZ_V3D_HOW_FX)
+            v3d_bcl_fx_config(cl, &d->fx);
+        else
+            v3d_bcl_config(cl, d->depth_test, d->cull_back, d->how & CZ_V3D_HOW_LESS ? 1u : 3u, early);
         u8 *vp = cl_pkt(cl, PK_VIEWPORT_OFFSET, 4);
         cl_p16(vp, 0, (u32)(i32)((d->vp[0] + d->vp[2] * 0.5f) * 16.0f) & 0xffffu);
         cl_p16(vp, 2, (u32)(i32)((d->vp[1] + d->vp[3] * 0.5f) * 16.0f) & 0xffffu);
@@ -785,7 +922,8 @@ static void v3d_bcl_gl_draws(v3d_cl_t *cl, const cz_v3d_frame_t *f)
 static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
                           u32 tiles_x, u32 tiles_y)
 {
-    cl_reset(cl, g_bcl, V3D_BCL_BYTES);
+    /* only the part this frame can use: the memory is not cached */
+    cl_reset(cl, g_bcl, f->draws ? 4096u + f->num_draws * V3D_GL_BCL_BYTES : 4096u);
 
     /* Tile Binning Mode Configuration.  Field offsets are vc4_packet.xml's,
      * counted from the payload that follows the code byte: tile allocation
@@ -826,7 +964,7 @@ static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
 
     /* (ALWAYS without a depth test: seen on the device, NEVER made the
      * full-screen raytrace quad store only the clear colour.) */
-    v3d_bcl_config(cl, f->depth_test, f->cull_back);
+    v3d_bcl_config(cl, f->depth_test, f->cull_back, 3u, g_early_z);
 
     /* Shader state: the record address in bits 31:4 and the number of
      * attribute arrays in bits 2..0 (vc4_packet.xml Shader State packets). */
@@ -858,31 +996,38 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
 {
     cl_reset(cl, g_rcl, 4096);
 
-    /* Tile Rendering Mode Configuration MUST come first in the RCL. */
-    u8 *tr = cl_pkt(cl, PK_TILE_RENDER_CFG, 10);
-    cl_p32(tr, 0, V3D_BUS(f->out_rgb565));
-    cl_p16(tr, 4, (u32)f->w);
-    cl_p16(tr, 6, (u32)f->h);
-    /* Linear BGR565 (bits 3:2 = 2 = BGR565 non-dithered, bits 7:6 = 0 = Linear). */
-    cl_pbits(tr, 64, 16, (2ull << 2) | (1ull << 11));
-
     if (!f->minimal_rcl) {
-        /* Clear Colors: RGB565 -> ABGR8888 (R in bits 7:0, G in 15:8, B in 23:16, A in 31:24). */
+        /* Before the configuration: after it, the device used the clear
+         * colour of the frame before (and its Z: the first frame after a
+         * power-on was empty).
+         * Clear Colors: RGB565 -> ABGR8888 (R in bits 7:0, G in 15:8, B in 23:16, A in 31:24). */
         /* panel_order: the swapped value, as the shader writes it
          * (v3d_fs_gouraud_panel_build) */
         const u32 c = f->panel_order ? (u32)(u16)((f->clear_rgb565 >> 8) | (f->clear_rgb565 << 8))
                                      : (u32)f->clear_rgb565;
         const u32 r5 = (c >> 11) & 0x1fu, g6 = (c >> 5) & 0x3fu, b5 = c & 0x1fu;
-        const u32 r8 = (r5 << 3) | (f->panel_order ? r5 >> 2 : 0u);
-        const u32 g8 = (g6 << 2) | (f->panel_order ? g6 >> 4 : 0u);
-        const u32 b8 = (b5 << 3) | (f->panel_order ? b5 >> 2 : 0u);
+        /* the top bits again below: the store rounds this to the same value,
+         * and white (31) without them to 30 */
+        const u32 r8 = (r5 << 3) | r5 >> 2;
+        const u32 g8 = (g6 << 2) | g6 >> 4;
+        const u32 b8 = (b5 << 3) | b5 >> 2;
         const u32 clear_rgba = r8 | (g8 << 8) | (b8 << 16) | (0xffu << 24);
         u8 *cc = cl_pkt(cl, PK_CLEAR_COLORS, 13);
         cl_p32(cc, 0, clear_rgba);
         cl_p32(cc, 4, clear_rgba);
         cl_p32(cc, 8, 0x00ffffffu);
         cl_p8(cc, 12, 0u);
+    }
 
+    u8 *tr = cl_pkt(cl, PK_TILE_RENDER_CFG, 10);
+    cl_p32(tr, 0, V3D_BUS(f->out_rgb565));
+    cl_p16(tr, 4, (u32)f->w);
+    cl_p16(tr, 6, (u32)f->h);
+    /* Linear BGR565 (bits 3:2 = 2 = BGR565 non-dithered, bits 7:6 = 0 = Linear). */
+    /* Bit 11 turns early-Z off; bit 10, its direction, stays 0: nearer is less. */
+    cl_pbits(tr, 64, 16, (2ull << 2) | (g_early_z ? 0ull : 1ull << 11));
+
+    if (!f->minimal_rcl) {
         u8 *tc0 = cl_pkt(cl, PK_TILE_COORDS, 2);
         cl_p8(tc0, 0, 0u);
         cl_p8(tc0, 1, 0u);
@@ -965,7 +1110,9 @@ int cz_v3d_init(void)
     g_info.slices = (g_info.ident1 >> 4) & 0xfu;
     g_info.qpus_per_slice = (g_info.ident1 >> 8) & 0xfu;
     g_info.tmus_per_slice = (g_info.ident1 >> 12) & 0xfu;
-    g_info.vpm_kb = (((g_info.ident1 >> 28) & 0xfu) != 0u) ? ((g_info.ident1 >> 28) & 0xfu) * 1024u : 16u;
+    g_info.vpm_kb = (g_info.ident1 >> 28) & 0xfu;             /* in KB, 0 for 16 */
+    if (!g_info.vpm_kb)
+        g_info.vpm_kb = 16u;
     g_info.qpus_total = g_info.slices * g_info.qpus_per_slice;
     g_info.present = (g_info.ident0 & 0xffffffu) == 0x443356u; /* 'V','3','D' */
 
@@ -1015,14 +1162,35 @@ int cz_v3d_set_irq(bool on)
     return 0;
 }
 
+bool cz_v3d_packed(void) { return g_packed; }
+
+static bool g_lent;                  /* a DMA chain runs the V3D               */
+int cz_v3d_lend(bool on)
+{
+    if (on && g_lent)
+        return -CZ_EBUSY;
+    g_lent = on;
+    return 0;
+}
+
+int cz_v3d_set_packed(bool on)
+{
+    if (g_lent)
+        return -CZ_EBUSY;
+    g_packed = on;
+    if (!g_bcl)
+        return 0;                    /* built with the memory, on first use    */
+    return v3d_build_shaders();      /* every job flushes the QPU's caches     */
+}
+
 int cz_v3d_raytrace_debug_stop(u32 stop)
 {
     int rc = v3d_ensure_memory();
     if (rc < 0)
         return rc;
     if (stop >= 100u && stop < 100u + V3D_FS_RAYTRACE_MAX_WORDS - 16u) {
-        /* the first (stop - 100) words of the full program, then magenta */
-        const u32 full = v3d_fs_raytrace_build(g_fs_raytrace);
+        /* the first (stop - 100) words of the full program (not packed), then magenta */
+        const u32 full = v3d_fs_raytrace_build_upto(g_fs_raytrace, 99u);
         qpu_asm_t A = { g_fs_raytrace, stop - 100u, V3D_FS_RAYTRACE_MAX_WORDS, -1, -1, 0 };
         if (A.n > full)
             A.n = full;
@@ -1077,6 +1245,11 @@ static int v3d_check_gl_draws(cz_v3d_frame_t *f)
             : (d->mode != CZ_V3D_PRIM_TRIANGLE_STRIP && d->mode != CZ_V3D_PRIM_TRIANGLE_FAN) ||
               d->count < 3u)
             return -CZ_EINVAL;
+        /* an FX draw's shader word comes from cz/v3d.h's values only */
+        if ((d->how & CZ_V3D_HOW_FX) && (f->panel_order || d->lit || CZ_V3D_FX_ENV(d->fx.shader) > CZ_V3D_FX_ENV_ADD ||
+            CZ_V3D_FX_ALPHA(d->fx.shader) > CZ_V3D_FX_ALPHA_NOTEQUAL || CZ_V3D_FX_EQ(d->fx.shader) > CZ_V3D_FX_EQ_MAX ||
+            CZ_V3D_FX_SRC(d->fx.shader) > CZ_V3D_BLEND_SRC_ALPHA_SATURATE || CZ_V3D_FX_DST(d->fx.shader) > CZ_V3D_BLEND_SRC_ALPHA_SATURATE))
+            return -CZ_EINVAL;
         total += d->count;
     }
     f->count = total;
@@ -1087,6 +1260,8 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
 {
     if (!f)
         return -CZ_EINVAL;
+    if (g_lent)
+        return -CZ_EBUSY;
     if (f->draws) {
         if (v3d_check_gl_draws(f) < 0 || f->fs_id != CZ_V3D_FS_GOURAUD || f->dummy_fs)
             return -CZ_EINVAL;
@@ -1116,10 +1291,12 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     const u32 tiles_x = ((u32)f->w + V3D_TILE_PX - 1u) / V3D_TILE_PX;
     const u32 tiles_y = ((u32)f->h + V3D_TILE_PX - 1u) / V3D_TILE_PX;
 
-    if (f->draws)
-        v3d_fill_gl_records(f);
-    else
+    if (f->draws) {
+        rc = v3d_fill_gl_records(f);
+        if (rc < 0) { g_last_stage = "shaders"; return rc; }
+    } else {
         v3d_fill_shader_record(f);
+    }
 
     cz_dcache_clean_invalidate(g_tiles, g_tiles_bytes);
 
@@ -1144,7 +1321,7 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     rc = v3d_wait_pass(true, bfc0, tb, &g_stats.bin_us);
     if (rc < 0) { g_last_stage = "bin"; return rc; }
 
-    static const u8 perf_ev[] = { 13, 15, 16, 17, 18, 19, 20, 21, 22, 23, 28, 29 };
+    static const u8 perf_ev[CZ_V3D_PERF_MAX] = { 2, 3, 5, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 28, 29 };
     if (g_perf_on) {
         const u32 mask = (1u << sizeof(perf_ev)) - 1u;
         v3d_wr(R_PCTRE, 0u);
@@ -1251,11 +1428,26 @@ const u32 *cz_v3d_gl_draw_uniforms(u32 i, u32 *count_out)
 
 const u64 *cz_v3d_gl_code(u32 which, u32 *words_out)
 {
-    if (which > 2u)
+    if (which >= V3D_GL_CODES)
         return NULL;
     if (words_out)
         *words_out = g_gl_words[which];
     return g_gl_code[which];
+}
+
+const u64 *cz_v3d_gl_fx_code(u32 i, u32 *words_out, const u32 **unif_out)
+{
+    const u8 *r = cz_v3d_gl_record(i, NULL);
+    u32 fs = 0;
+    if (r)
+        memcpy(&fs, r + 4, 4);
+    for (u32 k = 0; r && k < V3D_FX_CODES; k++)
+        if (g_fx[k].words && V3D_BUS(g_fx[k].code) == fs) {
+            *words_out = g_fx[k].words;
+            *unif_out = &g_gl_unif[i * V3D_GL_UNIF_WORDS + V3D_FX_UNIF_AT];
+            return g_fx[k].code;
+        }
+    return NULL;
 }
 
 u32 cz_v3d_hw_read(u32 off)
@@ -1300,7 +1492,7 @@ void cz_v3d_hw_write(u32 off, u32 val)
 const u64 *cz_v3d_fs_code_ptr(u32 *words_out)
 {
     if (words_out)
-        *words_out = V3D_FS_GOURAUD_WORDS;
+        *words_out = g_fs_code_words;
     return g_fs_code;
 }
 
@@ -1318,7 +1510,7 @@ const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out)
         if (words_out) *words_out = g_fs_rth_words;
         return g_fs_rth;
     }
-    if (words_out) *words_out = V3D_FS_GOURAUD_WORDS;
+    if (words_out) *words_out = g_fs_code_words;
     return g_fs_code;
 }
 

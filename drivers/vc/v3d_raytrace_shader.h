@@ -24,7 +24,7 @@
  *   register files (ra15 = payload_W and rb15 = payload_Z are strictly preserved).
  */
 #pragma once
-#include "v3d_shaders.h"
+#include "v3d_qpu_sched.h"
 #include <cz/v3d.h>
 
 #define V3D_FS_RAYTRACE_MAX_WORDS 1024u
@@ -920,4 +920,8 @@ static inline u32 v3d_fs_raytrace_build_upto(u64 *dst, u32 stop)
     return a->n;
 }
 
-static inline u32 v3d_fs_raytrace_build(u64 *dst) { return v3d_fs_raytrace_build_upto(dst, 99u); }
+/* the whole program, packed */
+static inline u32 v3d_fs_raytrace_build(u64 *dst)
+{
+    return v3d_qpu_pack_program(dst, v3d_fs_raytrace_build_upto(dst, 99u));
+}

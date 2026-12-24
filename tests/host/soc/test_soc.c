@@ -559,6 +559,8 @@ static void test_calc(void)
 
     u32 a;
     CHECK(soc_spi_cdiv(250000000, 60000000, &a) == 6 && a == 41666666);
+    CHECK(soc_spi_cdiv(250000000, CZ_LCD_SPI_HZ, &a) == 4 && a == 62500000);
+    CHECK(soc_spi_cdiv(400000000, CZ_LCD_SPI_HZ, &a) == 8 && a == 50000000);   /* never above the limit */
     CHECK(soc_spi_cdiv(250000000, 62500000, &a) == 4 && a == 62500000);
     CHECK(soc_spi_cdiv(250000000, 1000000, &a) == 250 && a == 1000000);
     CHECK(soc_spi_cdiv(250000000, 125000000, &a) == 2);

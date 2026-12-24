@@ -10,15 +10,23 @@
 #include <string.h>
 
 #define FUEL 512            /* loops and calls between two polls */
+#ifdef __aarch64__
+#define JIT_RUNS 1
+#else
+#define JIT_RUNS 0          /* the host suite builds the code, no more */
+#endif
 
 int tgl_vm_init(tgl_vm_t *vm, const tgl_prog_t *p)
 {
     vm->p = p;
-    vm->size = TGL_NULL + ((p->ndata + 15u) & ~15u) + TGL_STACK;
-    vm->mem = cz_calloc(1, vm->size);
+    /* a multiple of 4 KiB is one compare in jit.c, which may touch 3 bytes past the end */
+    vm->size = TGL_NULL + ((p->ndata + 4095u) & ~4095u) + TGL_STACK;
+    vm->mem = cz_calloc(1, vm->size + 16u);
     vm->calls = cz_calloc(TGL_DEPTH, sizeof(*vm->calls));
     if (!vm->mem || !vm->calls) { tgl_vm_free(vm); return -CZ_ENOMEM; }
-    if (p->ndata) memcpy(vm->mem + TGL_NULL, p->data, p->ndata);
+    if (p->ninit) memcpy(vm->mem + TGL_NULL, p->data, p->ninit);
+    if (!vm->interpret && p->ins) tgl_jit(vm);
+    vm->native = JIT_RUNS && vm->jit;
     return 0;
 }
 
@@ -26,6 +34,11 @@ void tgl_vm_free(tgl_vm_t *vm)
 {
     cz_free(vm->mem);
     cz_free(vm->calls);
+    cz_free(vm->jit);
+    cz_free(vm->jit_at);
+    cz_free(vm->save);
+    vm->jit = vm->jit_at = NULL;
+    vm->save = NULL;
     vm->mem = NULL;
     vm->calls = NULL;
 }
@@ -82,7 +95,9 @@ int tgl_vm_call(tgl_vm_t *vm, int func, const tgl_cell_t *args, u32 nargs)
     u64 w;
     const tgl_func_t *f = &p->funcs[func];
     if (vm->trapped) return -1;
+    const bool machine = vm->native && nargs <= 1;
     if (frame + (u64)f->total > size) { vm->pc = f->entry; tgl_trap(vm, "the stack is full"); return -1; }
+    if (machine) return tgl_jit_call(vm, func, args, nargs);
     r = (tgl_cell_t *)(mem + frame);
     memset(r, 0, f->frame);
     if (nargs) memcpy(r, args, nargs * sizeof(*r));

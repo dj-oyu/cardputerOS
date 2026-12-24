@@ -11,6 +11,7 @@
 /* ---- GL 1.x tokens ------------------------------------------------------- */
 #define GL_MODELVIEW                      0x1700
 #define GL_PROJECTION                     0x1701
+#define GL_TEXTURE                        0x1702   /* a third stack: cz_gl_matrix() */
 #define GL_COLOR_BUFFER_BIT               0x00004000
 #define GL_DEPTH_BUFFER_BIT               0x00000100
 #define GL_DEPTH_TEST                     0x0B71
@@ -65,11 +66,40 @@ typedef struct {
     u32 dropped;                    /* vertices beyond the buffer or CZ_V3D_GL_MAX_DRAWS */
 } cz_gl_frame_info_t;
 void cz_gl_frame_info(cz_gl_ctx_t *ctx, cz_gl_frame_info_t *out);
+/* Between frames.  On: as cz_gl_create_recorder(), the vertices go to ordinary
+ * memory and end_frame draws nothing; the state is kept.  0 or -CZ_ENOMEM. */
+int  cz_gl_set_recording(cz_gl_ctx_t *ctx, bool on);
 /* Give GL_LIGHT0's direction unit length (after a GL_POSITION with w != 0). */
 void cz_gl_normalize_light(cz_gl_ctx_t *ctx);
 
+/* ---- for a layer with more of OpenGL on top (lib/tgl/gl1.c) --------------- */
+/* The current matrix of a stack: 0 modelview, 1 projection, 2 texture. */
+float *cz_gl_matrix(cz_gl_ctx_t *ctx, int which);
+/* 3x3 for normals, from a modelview matrix. */
+void   cz_gl_normal_matrix(const float *modelview, float *n9);
+/* No vertices yet in this frame / forget those there are. */
+bool   cz_gl_empty(cz_gl_ctx_t *ctx);
+void   cz_gl_restart(cz_gl_ctx_t *ctx);
+/* The state glVertex3f() draws with, all at once.  A new draw starts only when
+ * something is different. */
+typedef struct {
+    bool  lit, depth_test, cull_back, less;
+    float dir[3], amb[3], diff[3];
+} cz_gl_state_t;
+void   cz_gl_set_state(cz_gl_ctx_t *ctx, const cz_gl_state_t *s);
+/* n vertices (whole triangles) with any state; `first` and `count` of the draw
+ * do not matter, and unused bytes of it must be 0.  join: they may go on in
+ * the draw before (a strip: as its continuation).  false: no room. */
+bool   cz_gl_add(cz_gl_ctx_t *ctx, const cz_v3d_gl_draw_t *state, const cz_v3d_gl_vertex_t *v, u32 n, bool join);
+/* So many of the triangles have no area, they join strips: not counted. */
+void   cz_gl_joints(cz_gl_ctx_t *ctx, u32 n);
+/* Between glBegin and glEnd: the vertices the next triangle still needs.
+ * Those of an unfinished triangle or quad are taken out of the frame.
+ * total: glVertex3f() calls since glBegin. */
+u32    cz_gl_take_open(cz_gl_ctx_t *ctx, cz_v3d_gl_vertex_t out[3], u32 *total);
+
 /* ---- matrices / viewport ------------------------------------------------- */
-#define CZ_GL_MATRIX_DEPTH 8        /* of each stack */
+#define CZ_GL_MATRIX_DEPTH 32       /* of each stack */
 void glMatrixMode(int mode);
 void glLoadIdentity(void);
 void glPushMatrix(void);

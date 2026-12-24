@@ -9,6 +9,8 @@ static tgl_prog_t *ref_compile(const char *src, size_t len, tgl_error_t *err)
 }
 #define tgl_compile     ref_compile
 #define tgl_vm_call     ref_vm_call
+#define tgl_exit        ref_exit
+#define tgl_ended       ref_ended
 #define tgl_stopped     ref_stopped
 #define tgl_run_open    ref_run_open
 #define tgl_run_close   ref_run_close

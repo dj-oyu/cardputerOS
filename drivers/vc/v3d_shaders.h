@@ -56,8 +56,9 @@ enum { QPU_OP_ADD_NOP = 0, QPU_OP_ADD_FADD = 1, QPU_OP_ADD_FSUB = 2,
        QPU_OP_ADD_FMIN = 3, QPU_OP_ADD_FMAX = 4, QPU_OP_ADD_FTOI = 7,
        QPU_OP_ADD_ITOF = 8, QPU_OP_ADD_ADD = 12, QPU_OP_ADD_SUB = 13, QPU_OP_ADD_SHR = 14,
        QPU_OP_ADD_SHL = 17, QPU_OP_ADD_AND = 20, QPU_OP_ADD_OR = 21, QPU_OP_ADD_XOR = 22,
-       QPU_OP_MUL_NOP = 0, QPU_OP_MUL_FMUL = 1, QPU_OP_MUL_V8MIN = 4 };   /* 7 is V8SUBS */
-enum { QPU_PACK_NOP = 0, QPU_PACK_MUL_8A = 4, QPU_PACK_MUL_8B = 5,
+       QPU_OP_MUL_NOP = 0, QPU_OP_MUL_FMUL = 1, QPU_OP_MUL_MUL24 = 2,
+       QPU_OP_MUL_V8MIN = 4 };   /* 7 is V8SUBS */
+enum { QPU_PACK_NOP = 0, QPU_PACK_MUL_8888 = 3, QPU_PACK_MUL_8A = 4, QPU_PACK_MUL_8B = 5,
        QPU_PACK_MUL_8C = 6, QPU_PACK_MUL_8D = 7,
        QPU_COND_NEVER = 0, QPU_COND_ALWAYS = 1,
        QPU_COND_ZS = 2, QPU_COND_ZC = 3,
@@ -215,12 +216,15 @@ static inline u64 v3d_qpu_write_tlb_color(u32 sig)
     return v3d_qpu_msf(&i);
 }
 
+/* as emitted, one operation per instruction; the packed programs
+ * (v3d_qpu_sched.h) are shorter */
 #define V3D_FS_GOURAUD_WORDS 17u
-#define V3D_FS_GOURAUD_PANEL_WORDS 51u
+#define V3D_FS_GOURAUD_PANEL_WORDS 44u
 #define V3D_FS_DUMMY_WORDS   10u
 
-/* Build the 17-word Gouraud fragment shader (3 varyings: R, G, B in [0..1]). */
-static inline u32 v3d_fs_gouraud_build(u64 *dst)
+/* The Gouraud fragment shader (3 varyings: R, G, B in [0..1]), not packed yet:
+ * v3d_fs_gouraud_build() in v3d_qpu_sched.h is the one to run. */
+static inline u32 v3d_fs_gouraud_emit(u64 *dst)
 {
     u32 n = 0;
     dst[n++] = v3d_qpu_load_w();                     /*  0: mov r3, W            */
@@ -243,29 +247,31 @@ static inline u32 v3d_fs_gouraud_build(u64 *dst)
     return n;
 }
 
-/* acc[dst] = acc[a] OP small-immediate k (an integer 0..15, or 16..31 = -16..-1,
- * whose low five bits are k: what a shift reads). */
-static inline u64 v3d_qpu_int_imm(u32 op, u32 dst, u32 a, u32 k)
+/* One add or mul operation: a and b are muxes; with simm, mux B is the small
+ * immediate `rb` (an integer 0..15, or 16..31 = -16..-1, whose low five bits
+ * are what a shift reads). */
+static inline u64 v3d_qpu_op1(bool mul, u32 op, u32 waddr, bool ws, u32 a, u32 b, u32 ra, u32 rb,
+                              bool simm, u32 pack)
 {
-    v3d_qpu_msf_t i = v3d_qpu_idle_pair(QPU_SIG_SMALL_IMM);
-    i.cond_add = QPU_COND_ALWAYS;
-    i.op_add = op;
-    i.waddr_add = QPU_W_ACC0 + dst;
-    i.raddr_b = k & 31u;
-    i.mux_add_a = a;
-    i.mux_add_b = QPU_MUX_B;
-    return v3d_qpu_msf(&i);
-}
-
-/* acc[dst] = acc[a] OP acc[b] */
-static inline u64 v3d_qpu_int_acc(u32 op, u32 dst, u32 a, u32 b)
-{
-    v3d_qpu_msf_t i = v3d_qpu_idle_pair(QPU_SIG_NONE);
-    i.cond_add = QPU_COND_ALWAYS;
-    i.op_add = op;
-    i.waddr_add = QPU_W_ACC0 + dst;
-    i.mux_add_a = a;
-    i.mux_add_b = b;
+    v3d_qpu_msf_t i = v3d_qpu_idle_pair(simm ? QPU_SIG_SMALL_IMM : QPU_SIG_NONE);
+    i.ws = ws;
+    i.raddr_a = ra;
+    i.raddr_b = rb;
+    i.pm = pack != 0u;
+    i.pack = pack;
+    if (mul) {
+        i.cond_mul = QPU_COND_ALWAYS;
+        i.op_mul = op;
+        i.waddr_mul = waddr;
+        i.mux_mul_a = a;
+        i.mux_mul_b = b;
+    } else {
+        i.cond_add = QPU_COND_ALWAYS;
+        i.op_add = op;
+        i.waddr_add = waddr;
+        i.mux_add_a = a;
+        i.mux_add_b = b;
+    }
     return v3d_qpu_msf(&i);
 }
 
@@ -273,57 +279,53 @@ static inline u64 v3d_qpu_int_acc(u32 op, u32 dst, u32 a, u32 b)
  * ST7789): it writes colours whose 565 tile store, read as little-endian
  * halfwords, is already byte-swapped, so the frame goes to SPI as it is.
  *
- * From the packed word W = R | G<<8 | B<<16 it forms v = r5<<11 | g6<<5 | b5,
- * swaps it to s = v>>8 | (v&255)<<8, and writes s's three fields back as the
- * channels the store packs: R' = s>>11, G' = (s>>5)&63, B' = s&31, each as the
- * 8-bit value with its top bits repeated below (R' << 3 | R' >> 2, G' << 2 |
- * G' >> 4).  The device's undithered store rounds, as (X - X/32 + 4) / 8 and
- * (X - X/64 + 2) / 4 (measured with `v3d storetest`), and gives back exactly
- * R' and G' from those; a store that truncates would too.  A plain R' << 3
- * came out one step low near the top (248 -> 30), which after the swap is a
- * large error.  The tile store must not dither (VC4_PIXEL_BGR565). */
-static inline u32 v3d_fs_gouraud_panel_build(u64 *dst)
+ * With v = r5<<11 | g6<<5 | b5, the swapped halfword's three fields are
+ *   R' = (g6 & 7) << 2 | b5 >> 3,  G' = (b5 & 7) << 3 | r5 >> 2,
+ *   B' = (r5 & 3) << 3 | g6 >> 3.
+ * r5, g6 and b5 are the top bits of the channel's 8-bit value (as the store
+ * of the plain shader truncates them); that value is packed into all four
+ * bytes of r2, so one shift right gives the integer.  R' / 31, G' / 63 and
+ * B' / 31 then go through the ordinary colour pack.  The device's undithered
+ * store rounds, as (X - X/32 + 4) / 8 and (X - X/64 + 2) / 4 (measured with
+ * `v3d storetest`), and gives back exactly R', G' and B' from those; a store
+ * that truncates does too.  The tile store must not dither (VC4_PIXEL_BGR565).
+ *
+ * Registers: ra0..ra2 = r5 g6 b5, rb0 = 1/31, rb1 = 1/63.  Not packed yet:
+ * v3d_fs_gouraud_panel_build() in v3d_qpu_sched.h is the one to run. */
+static inline u32 v3d_fs_gouraud_panel_emit(u64 *dst)
 {
-    u32 n = v3d_fs_gouraud_build(dst) - 6u;          /* up to the sbwait      */
-    const u32 R0 = QPU_MUX_R0, R1 = QPU_MUX_R1, R2 = QPU_MUX_R2, R3 = QPU_MUX_R3;
-    /* v = r5<<11 | g6<<5 | b5 into r0 */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 0, R2, 24);   /* r0 = W<<24        */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 1, R2, 16);   /* r1 = W<<16        */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 0, R0, 27);   /* r0 = r5           */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 1, R1, 26);   /* r1 = g6           */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 0, R0, 11);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 1, R1, 5);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 0, R0, R1);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 1, R2, 8);    /* r1 = W<<8         */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 1, R1, 27);   /* r1 = b5           */
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 0, R0, R1);    /* r0 = v            */
-    /* s = ((v | v<<16) >> 8), its low 16 bits */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 1, R0, 16);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 0, R0, R1);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 0, R0, 8);    /* r0 = s (+ junk)   */
-    /* R' = (s<<16)>>27 << 3, G' = (s<<21)>>26 << 10, B' = (s<<27)>>27 << 19 */
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 1, R0, 16);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 2, R0, 21);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 3, R0, 27);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 1, R1, 27);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 2, R2, 26);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 3, R3, 27);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 1, R1, 3);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 2, R2, 10);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHL, 3, R3, 19);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 1, R1, R2);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 1, R1, R3);    /* r1 = top bits     */
-    /* repeat the top bits below: R and B from >> 5, G from >> 6 */
-    dst[n++] = v3d_qpu_ldi(QPU_W_ACC0, false, QPU_COND_ALWAYS, 0x00070007u);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 2, R1, 5);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_AND, 2, R2, R0);
-    dst[n++] = v3d_qpu_ldi(QPU_W_ACC0, false, QPU_COND_ALWAYS, 0x00000300u);
-    dst[n++] = v3d_qpu_int_imm(QPU_OP_ADD_SHR, 3, R1, 6);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_AND, 3, R3, R0);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 1, R1, R2);
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 1, R1, R3);
-    dst[n++] = v3d_qpu_ldi(QPU_W_ACC0, false, QPU_COND_ALWAYS, 0xff000000u);   /* alpha */
-    dst[n++] = v3d_qpu_int_acc(QPU_OP_ADD_OR, 2, R1, R0);    /* r2 = W'           */
+    enum { A = QPU_MUX_A, B = QPU_MUX_B, NO = QPU_R_NOP };
+    static const u8 shift[3] = { 27, 26, 27 };       /* 8 bits -> 5, 6, 5      */
+    /* field k = (ra[hi] & mask) * mult | ra[lo] >> down */
+    static const u8 hi[3] = { 1, 2, 0 }, mask[3] = { 7, 7, 3 }, mult[3] = { 4, 8, 8 };
+    static const u8 lo[3] = { 2, 0, 1 }, down[3] = { 3, 2, 3 };
+    u32 n = 0;
+    dst[n++] = v3d_qpu_ldi(0u, true, QPU_COND_ALWAYS, v3d_f32_bits(1.0f / 31.0f));
+    dst[n++] = v3d_qpu_ldi(1u, true, QPU_COND_ALWAYS, v3d_f32_bits(1.0f / 63.0f));
+    dst[n++] = v3d_qpu_load_w();
+    for (u32 c = 0; c < 3u; c++) {
+        dst[n++] = v3d_qpu_vary_mul_w();
+        dst[n++] = v3d_qpu_vary_add_c();
+        dst[n++] = v3d_qpu_op1(true, QPU_OP_MUL_FMUL, QPU_W_ACC2, false, QPU_MUX_R1, B, NO,
+                               QPU_SIMM_1_0, true, QPU_PACK_MUL_8888);
+        dst[n++] = v3d_qpu_op1(false, QPU_OP_ADD_SHR, c, false, QPU_MUX_R2, B, NO, shift[c], true, 0u);
+    }
+    dst[n++] = v3d_qpu_nop(QPU_SIG_NONE);            /* ra2 is there           */
+    for (u32 k = 0; k < 3u; k++) {
+        const u32 f = k == 2u ? 3u : k;              /* the field in r0 r1 r3  */
+        const u32 t = 2u;                            /* its low part in r2     */
+        dst[n++] = v3d_qpu_op1(false, QPU_OP_ADD_AND, QPU_W_ACC0 + f, false, A, B, hi[k], mask[k], true, 0u);
+        dst[n++] = v3d_qpu_op1(true, QPU_OP_MUL_MUL24, QPU_W_ACC0 + f, false, f, B, NO, mult[k], true, 0u);
+        dst[n++] = v3d_qpu_op1(false, QPU_OP_ADD_SHR, QPU_W_ACC0 + t, false, A, B, lo[k], down[k], true, 0u);
+        dst[n++] = v3d_qpu_op1(false, QPU_OP_ADD_OR, QPU_W_ACC0 + f, false, f, t, NO, NO, false, 0u);
+        dst[n++] = v3d_qpu_op1(false, QPU_OP_ADD_ITOF, QPU_W_ACC0 + f, false, f, f, NO, NO, false, 0u);
+    }
+    for (u32 k = 0; k < 3u; k++) {
+        const u32 f = k == 2u ? 3u : k;
+        dst[n++] = v3d_qpu_op1(true, QPU_OP_MUL_FMUL, QPU_W_ACC2, false, f, B, NO, k == 1u ? 1u : 0u,
+                               false, QPU_PACK_MUL_8A + k);
+    }
+    dst[n++] = v3d_qpu_pack_lane(QPU_MUX_B, 3);
     dst[n++] = v3d_qpu_nop(QPU_SIG_SB_WAIT);
     dst[n++] = v3d_qpu_write_tlb_z(QPU_SIG_NONE);
     dst[n++] = v3d_qpu_write_tlb_color(QPU_SIG_NONE);

@@ -21,6 +21,7 @@ void setup(void)
     glEnable(GL_CULL_FACE);
     glEnable(GL_LIGHTING);
     glEnable(GL_LIGHT0);
+    glEnable(GL_COLOR_MATERIAL);    // glColor3fv() colours lit faces too
     glClearColor(0.04, 0.06, 0.12, 1);
     glMatrixMode(GL_PROJECTION);
     gluPerspective(45, (float)tglWidth() / tglHeight(), 0.5, 20);
