@@ -279,13 +279,10 @@ def main():
     ap.add_argument("--no-apps", action="store_true", help="do not build userapps/ (tools/buildapp.py)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
-    engine = ap.add_mutually_exclusive_group()
-    engine.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
-    engine.add_argument("--legacy-quickjs", action="store_true",
-                        help="use the former engine with -D CZ_NODE or -D CZ_TYPESCRIPT")
+    ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
     args = ap.parse_args()
     js = {"CZ_NODE", "CZ_TYPESCRIPT"}
-    if not args.legacy_quickjs and 'CZ_ZCLAW' not in args.D and any(d.split("=")[0] in js for d in args.D):
+    if any(d.split("=")[0] in js for d in args.D):
         args.oxide = True
         args.D = [d for d in args.D if d.split("=")[0] not in js]
     if args.oxide:
@@ -305,6 +302,10 @@ def main():
         for m in mods:
             print(f"{m.rel:40s} {len(m.sources):4d} files")
         return 0
+
+    if args.oxide and not all(os.path.isfile(f"third_party/quickjs-oxide/{part}/Cargo.toml")
+                              for part in ("core", "frontend", "regexp")):
+        ap.error("missing QuickJS Oxide sources. Run git submodule update --init -- third_party/quickjs-oxide")
 
     skip = {s.strip().rstrip("/") for s in args.skip.split(",") if s.strip()}
     only = {s.strip().rstrip("/") for s in args.only.split(",") if s.strip()}
@@ -465,16 +466,6 @@ def main():
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
                        env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
         runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))
-    if "-DCZ_ZCLAW" in extra_d:
-        if not {"-DCZ_NODE", "-DCZ_ZCODE", "-DCZ_CZGITFS"}.issubset(extra_d):
-            print("CZ_ZCLAW requires CZ_NODE, CZ_ZCODE and CZ_CZGITFS")
-            return 2
-        target = "aarch64-unknown-none"
-        out = os.path.join(bdir, "oxide")
-        subprocess.run(["cargo", "build", "--release", "--locked", "--offline",
-                        "--target", target, "--target-dir", out,
-                        "--manifest-path", "lib/oxide/Cargo.toml", "--features", "zclaw"], check=True)
-        runtime.append(os.path.join(out, target, "release", "libcz_source.a"))
     cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ["-Wl,--whole-archive"] + linked + \
           ["-Wl,--no-whole-archive", *runtime, libgcc()]
     r = sh(cmd)

@@ -117,6 +117,14 @@ check(bare.Buffer === B && Buffer === B && fs === promises, "alias");
             check(JSON.parse(wire)[raw]===raw, "json scan "+n);
         }
     }
+    for (const n of [0, 15, 16, 31, 32, 47, 48, 63, 64]) {
+        for (const bad of ["\x00", "\x1f", "\\x", '"']) {
+            let rejected = false;
+            try { JSON.parse('"' + "ÿ".repeat(n) + bad + "a".repeat(33) + '"'); }
+            catch (e) { rejected = e instanceof SyntaxError; }
+            check(rejected, "json invalid Latin-1 at "+n);
+        }
+    }
     const record = {a:1, b:"é", c:{toJSON(){ return "😀"; }}};
     check(JSON.stringify(record, ["c","b"], 2)==='{\n  "c": "😀",\n  "b": "é"\n}', "json indent");
     check(JSON.stringify(record,(k,v)=>k==="b"?undefined:v)==='{"a":1,"c":"😀"}', "json replacer");

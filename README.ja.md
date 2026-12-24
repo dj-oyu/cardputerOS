@@ -70,6 +70,12 @@ Linux など他の環境は [docs/BUILD.md](docs/BUILD.md) を参照してくだ
 
 ### 2. ビルド
 
+[QuickJS Oxide](lib/oxide/SHELL.md) を使う場合は、初回取得時と参照先が変わったときに次を実行します。
+
+```sh
+git submodule update --init -- third_party/quickjs-oxide
+```
+
 ```sh
 make                 # カーネル → build/default/kernel8.img
 make image           # + エミュレータ用 SD イメージ build/default/sd.img（初回はファームウェアを自動ダウンロード）

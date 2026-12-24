@@ -681,12 +681,9 @@ if (!src.closed || src.bytesRead !== 2 || await fs.readFile(file+".copy","utf8")
     throw Error("typed file stream");
 console.log('emitted', n);
 """)
-    extra = []
-    if args.typescript:
-        extra = ["--extra", f"{build / 'tools/typescript'}=tools/typescript"]
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", build, "-o", card, "--extra", "lib/node/sd=tools/node",
-                    "--extra", f"{files}=scripts", *extra], check=True)
+                    "--extra", f"{files}=scripts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial node /sd/scripts/demo.js test\n",
         "wait order micro,esm,first,tick,job,inner,later,second 2 42 arm64 test",

@@ -1,6 +1,12 @@
-# Oxide と CZC の診断用ビルド
+# Oxide と CZC の検証
 
-通常の node は QuickJS のまま。専用カーネルで QuickJS の Node 互換層が HTTP とテストを担当し、Oxide が Hono の同期ルートを実行する。Reply はテスト用の簡易 Response。Node 互換層全体の移植や zcode UI の変更は含まない。
+現行版の [ビルドと回帰試験](../../lib/oxide/SHELL.md) と
+[実機の測定結果](hono-board.md) を参照。
+
+## 旧構成の測定記録
+
+以下の診断用ブリッジと node-profile は旧エンジンの内部 API に依存する。
+再現時は CardputerOS のコミット c57b637 を使う。現行のビルドには含まれない。
 
 この構成は信頼済みの試験入力専用。単一 VM を前提に、カーネルのヒープに生成した機械語を実行する。メモリ分離や W^X の保証はなく、Rust の panic は停止する。CZC のチェックサムに認証機能はない。通常の起動イメージや外部コードの実行には使わない。
 

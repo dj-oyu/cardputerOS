@@ -210,9 +210,8 @@ server.listen(0, async () => {
     server.close();
 });
 """)
-    extra = ["--extra", f"{build / 'tools/typescript'}=tools/typescript"] if args.typescript else []
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
-                    "-B", build, "-o", card, "--extra", f"{sd}=tools/node", *extra], check=True)
+                    "-B", build, "-o", card, "--extra", f"{sd}=tools/node"], check=True)
     steps = [r"wait boot complete; sleep 1; serial app terminal\n; sleep 1",
              r"serial node /sd/tools/node/https-pool.js\n; wait https-pool-ok; sleep 0.5",
              r"serial node /sd/tools/node/ws-test.js\n; wait ws-ok; wait wss-ok; sleep 0.5",

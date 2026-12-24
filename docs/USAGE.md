@@ -187,26 +187,24 @@ interrupts the running program. To test a smaller budget, use
 `node --memory-limit-mib=32 /sd/main.js`. Use trusted scripts only.
 
 `process.memoryUsage.rss()` reads the current VM allocation counter in
-bytes. On bare metal this counts charged allocator blocks, including arena
-slack and charged I/O buffers. It excludes system RAM outside that budget.
+bytes. This counts Oxide allocator blocks, including allocator overhead.
+Native I/O buffers have their own budget.
 `process.memoryUsage()` walks the heap. It reports the same counter as
 `rss`, its high-water mark as `peakRss` and the budget as `memoryLimit`.
 `arrayBuffers` and `external` count live buffer payloads once per backing
 store, including those received from I/O. `heapTotal` is the remaining
 portion of `rss` after subtracting these payloads. `heapUsed` counts
-QuickJS allocations excluding buffer payloads owned by QuickJS.
+live heap data reported by Oxide.
 
-To save RAM, scripts loaded directly from the reserved `/sd/tools/node/`
-directory omit function and class source copies. Their functions stringify
-with `[native code]`. Stack traces retain filenames and line numbers.
-Application scripts outside this directory keep their function source.
+The SD compiler packages the Node SDK with the application. Application functions
+retain their source. SDK functions can omit source copies to conserve RAM.
 
 This early Node.js subset supports ES modules, relative SD imports, top-level
 await, console output, process arguments, microtasks, timers and
 `import {setTimeout as sleep} from "node:timers/promises"`.
 
 Both `node:buffer` and `buffer` select the same built-in module. Replace the
-entire SD runtime when updating the kernel. Supported subsets include
+SD compiler with the matching build when updating the kernel. Supported subsets include
 
 * `node:readline` and `node:readline/promises` support line events, async
   iteration and questions on byte streams. Use `crlfDelay: Infinity` for
@@ -320,7 +318,7 @@ entire SD runtime when updating the kernel. Supported subsets include
   `node -e`. Supply `args` to parse a different list. It supports grouped
   short flags, repeated values, defaults, `allowNegative`, `allowPositionals`,
   `strict` and `tokens`.
-  `util.types` and `node:util/types` use QuickJS object classes to identify
+  `util.types` and `node:util/types` use Oxide object classes to identify
   typed arrays, boxed primitives, collections, generators and proxies.
   The VM exposes no External, KeyObject or CryptoKey values, so their
   predicates always return false.
@@ -561,8 +559,7 @@ Leaving a large response unread pauses the socket and can keep the VM alive.
 For manual processing use `for await (const bytes of response.body)` or
 `response.body.getReader()`. These are single-use byte streams. The convenience
 readers `bytes()`, `text()`, `json()`, `blob()` and `arrayBuffer()` buffer the entire body.
-`bytes()` returns a Uint8Array. For valid UTF-8, `json()` parses the bytes
-directly with QuickJS. The returned object is fully materialized.
+`bytes()` returns a Uint8Array. `json()` uses the Oxide JSON parser. The returned object is fully materialized.
 
 `Response.json(value, init)` serializes a value and defaults to
 `application/json`. `Response.redirect(url, status)` creates a redirect
@@ -1393,10 +1390,10 @@ up to two lines of explanation. Changing the document invalidates the result.
 | Ctrl+E | Jump to the selected diagnostic |
 | F8 / Shift+F8 | Next / previous diagnostic, wrapping around |
 
-The first query loads TypeScript from the SD card. Continue editing while it
+Each query runs tsgo from the SD card. Continue editing while it
 loads. Only results for the matching document version and query position are
 shown. Save before jumping to another file. The editor can see a bounded set
-of neighboring TypeScript and JSX files. The shell compiler handles a single file.
+of neighboring TypeScript and JSX files. The shell compiler takes one entry and resolves its imports.
 
 For JSX, try saving the following as `App.tsx`. Use Ctrl+Enter to check
 component properties or `tsc App.tsx App.js` in the shell to produce JavaScript.
@@ -1411,8 +1408,7 @@ export default function App() {
 ```
 
 The output calls `UI.createElement`. The compiler does not execute the code.
-With CZ_NODE enabled, use `jsapp /sd/App.js` to launch the resulting ES
-module. Export a default function that returns the UI and call `redraw()`
+With CZ_NODE enabled, use `jsapp /sd/App.js` to launch the resulting bundle. Export a default function that returns the UI and call `redraw()`
 after updating state. Arrows and Tab select a button, Enter or Space presses
 it, and Esc closes the app. See `examples/node/Counter.tsx`. Row distributes
 space evenly. Text accepts a 24-bit RGB color and a small (size up to 10)
@@ -1420,23 +1416,21 @@ or normal font. Use trusted scripts only. They have normal Node file and
 network access.
 
 In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Esc → Run /
-Preview** (F5). The preview uses your current edits. On esbuild firmware,
-SD entries ending in .ts, .tsx or .jsx are bundled in memory. Use explicit
+Preview** (F5). The preview uses your current edits. SD entries ending in .ts, .tsx or .jsx are bundled in memory. Use explicit
 extensions for imports and save edits to dependencies before running.
-Press Ctrl+Enter separately for TypeScript diagnostics. Other builds use
-the SD compiler's single-file checks. Output and errors appear over the
+Press Ctrl+Enter separately for TypeScript diagnostics. Output and errors appear over the
 editor. Esc stops the run and returns to editing. HOME stops the run and
 retains a dirty draft. Run again to start with fresh JS state. Preview code
 can write files and use the network just like a shell script.
 
-With the optional CZC build, save a .ts, .tsx or .jsx entry under `/sd/`
+With Oxide enabled, save a .ts, .tsx or .jsx entry under `/sd/`
 and choose **Esc → Build / CZC**. This checks or creates a cache alongside
-the source (for example `Counter.tsx.czc`) without running the app. It shows
+the source (for example `Counter.tsx.oxc`) without running the app. It shows
 elapsed time and byte sizes for the bundle, cache, index and type hints.
 Ctrl+H and Ctrl+D use the partial index for type and local definition
 lookups. The CZC label indicates an index hit. A changed draft, changed
 dependency or missing symbol falls back to the TypeScript service.
-F5 continues to preview the current draft in QuickJS.
+F5 previews the current draft in Oxide.
 
 While a GUI is running in Preview, press **I** and confirm the destination
 to install the running code as `/sd/apps/Name/main.js`. The name comes from

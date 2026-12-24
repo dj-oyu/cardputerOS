@@ -1,4 +1,4 @@
-#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
 #include "io.h"
 #include <cz/crypto.h>
 #include <mbedtls/md.h>
@@ -39,7 +39,6 @@ static int digest_update(digest_t *d, const u8 *p, size_t n)
     return 0;
 }
 
-#ifdef CZ_OXIDE_SHELL
 #include "../oxide/io.h"
 
 digest_t *oxide_hash_new(int bits, const u8 *key, size_t n)
@@ -69,86 +68,4 @@ int oxide_hash_run(digest_t *d, const u8 *p, size_t n, u8 *out)
     d->length = 0;
     return rc ? -1 : length;
 }
-#else
-static void release_hash(JSRuntime *rt, JSValue value)
-{
-    digest_t *d = JS_GetOpaque(value, JS_GetClassID(value));
-    if (d) {
-        if (d->length) mbedtls_md_free(&d->md);
-        js_free_rt(rt, d);
-    }
-}
-
-static JSValue start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args)
-{
-    int32_t bits;
-    if (argc < 3 || JS_ToInt32(ctx, &bits, args[2])) return JS_EXCEPTION;
-    bool keyed = argc > 3;
-    size_t n = 0;
-    u8 *key = keyed ? JS_GetUint8Array(ctx, &n, args[3]) : NULL;
-    if (keyed && !key) return JS_EXCEPTION;
-    if (!io->hash_class) {
-        static const JSClassDef def = {.class_name="Digest", .finalizer=release_hash};
-        JSRuntime *rt = JS_GetRuntime(ctx);
-        JSClassID id = 0;
-        JS_NewClassID(rt, &id);
-        if (JS_NewClass(rt, id, &def)) return JS_ThrowOutOfMemory(ctx);
-        io->hash_class = id;
-    }
-    JSValue handle = JS_NewObjectClass(ctx, io->hash_class);
-    if (JS_IsException(handle)) return handle;
-    digest_t *d = js_mallocz(ctx, sizeof(*d));
-    if (!d) { JS_FreeValue(ctx, handle); return JS_EXCEPTION; }
-    JS_SetOpaque(handle, d);
-    if (digest_init(d,bits,key,n,keyed)) {
-        JS_FreeValue(ctx, handle);
-        return JS_ThrowInternalError(ctx, "Digest initialization failed");
-    }
-    return handle;
-}
-
-JSValue node_crypto(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args)
-{
-    int32_t op;
-    if (!JS_IsNumber(args[1]) || JS_ToInt32(ctx, &op, args[1]) || argc < 3)
-        return JS_ThrowTypeError(ctx, "Invalid crypto operation");
-    if (op == 0) return start(ctx, io, argc, args);
-    if (op == 3 || op == 4) {
-        size_t n, m;
-        u8 *p = JS_GetUint8Array(ctx, &n, args[2]);
-        if (!p) return JS_EXCEPTION;
-        if (op == 3) {
-            if (n > 65536) return JS_ThrowRangeError(ctx, "Random request too large");
-            cz_random_bytes(p, n);
-            return JS_UNDEFINED;
-        }
-        if (argc != 4) return JS_ThrowTypeError(ctx, "Expected two buffers");
-        u8 *q = JS_GetUint8Array(ctx, &m, args[3]);
-        if (!q) return JS_EXCEPTION;
-        if (n != m) return JS_ThrowRangeError(ctx, "Different lengths");
-        return JS_NewBool(ctx, cz_ct_memeq(p,q,n));
-    }
-    if (!io->hash_class) return JS_ThrowTypeError(ctx, "Invalid digest");
-    digest_t *d = JS_GetOpaque2(ctx, args[2], io->hash_class);
-    if (!d) return JS_EXCEPTION;
-    if (!d->length) return JS_ThrowTypeError(ctx, "Digest already finalized");
-    if (op == 1 && argc == 4) {
-        size_t n;
-        const u8 *p = JS_GetUint8Array(ctx, &n, args[3]);
-        if (!p) return JS_EXCEPTION;
-        if (digest_update(d,p,n)) return JS_ThrowInternalError(ctx, "Digest update failed");
-        return JS_UNDEFINED;
-    }
-    if (op != 2) return JS_ThrowTypeError(ctx, "Invalid digest operation");
-    u8 out[MBEDTLS_MD_MAX_SIZE];
-    int rc = d->keyed ? mbedtls_md_hmac_finish(&d->md, out) : mbedtls_md_finish(&d->md, out);
-    mbedtls_md_free(&d->md);
-    size_t len = d->length;
-    d->length = 0;
-    if (rc) return JS_ThrowInternalError(ctx, "Digest failed");
-    JSValue result = JS_NewUint8ArrayCopy(ctx, out, len);
-    cz_secure_zero(out, sizeof(out));
-    return result;
-}
-#endif
 #endif

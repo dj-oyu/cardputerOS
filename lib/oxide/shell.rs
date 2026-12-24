@@ -9,20 +9,6 @@ use frontend::engine::api::image::{DebugInfoMode, install_dynamic_compiler, publ
 use oxide_core::host::{Host, Monotonic, Stream};
 use oxide_core::{ErrorKind, Handle, Throw, Value};
 
-#[allow(unsafe_op_in_unsafe_fn)]
-#[path = "../node/json_neon.rs"]
-mod json_neon;
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn cz_json_run(p: *const u8, n: usize, ascii: bool) -> usize {
-    let bytes = unsafe { core::slice::from_raw_parts(p, n) };
-    if ascii {
-        json_neon::neon_scan::<true>(bytes, 0)
-    } else {
-        json_neon::neon_scan::<false>(bytes, 0)
-    }
-}
-
 unsafe extern "C" {
     fn oxide_wait(ms: i32) -> i32;
     fn oxide_memory(field: i32) -> usize;

@@ -70,6 +70,12 @@ For Linux and other systems, see [docs/BUILD.md](docs/BUILD.md).
 
 ### 2. Build
 
+For [QuickJS Oxide](lib/oxide/SHELL.md), run
+
+```sh
+git submodule update --init -- third_party/quickjs-oxide
+```
+
 ```sh
 make                 # kernel -> build/default/kernel8.img
 make image           # + SD image for the emulator, build/default/sd.img (downloads the firmware the first time)

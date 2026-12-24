@@ -30,9 +30,8 @@ int cz_zcode_generated(const char *tree, const char *name, bool jsx)
 }
 #endif
 
-#if defined(CZ_TYPESCRIPT) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
 extern void cz_zcode_check(void *request);
-extern void cz_ts_editor_close(void);
 static cz_sem_t wake;
 static void *pending;
 static bool alive, closing, working;
@@ -41,7 +40,7 @@ static void check_worker(void *unused)
 {
     for (;;) {
         if (cz_sem_wait(&wake, 60000) || (closing && !pending)) break;
-        if (!pending) continue; /* A preview refreshed the compiler lease. */
+        if (!pending) continue;
         void *request = pending;
         pending = NULL;
         working = true;
@@ -59,9 +58,6 @@ static void check_worker(void *unused)
         CZ_LOGI("zcode", "TypeScript check complete");
         if (cz_ui_foreground() == &__cz_app_zcode) cz_ui_request_redraw();
     }
-#ifdef CZ_TYPESCRIPT
-    cz_ts_editor_close();
-#endif
     alive = closing = false;
 }
 
@@ -133,10 +129,8 @@ int cz_zcode_wait(u8 *shift)
             if (k.code == CZ_KEY_B) return -21;
             if (k.code == CZ_KEY_I) return -22;
         }
-#if defined(CZ_TYPESCRIPT) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
         if (k.code == CZ_KEY_F8) return *shift ? -36 : -35;
-#endif
-#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
         if (k.code == CZ_KEY_F5 && k.action == CZ_KEY_PRESSED) return -37;
 #endif
         if (k.mods & CZ_MOD_CTRL) {
@@ -161,7 +155,7 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_F: return -26;
             case CZ_KEY_G: return -27;
             case CZ_KEY_J: return -28;
-#if defined(CZ_TYPESCRIPT) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
             case CZ_KEY_E: return -29;
             case CZ_KEY_H: return -30;
             case CZ_KEY_D: return -31;

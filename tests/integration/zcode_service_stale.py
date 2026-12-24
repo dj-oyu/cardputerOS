@@ -17,7 +17,6 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     seed.write_text(source, encoding="utf-8")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'tools/typescript'}=tools/typescript",
                     "--extra", f"{seed}=point.ts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8; key o+ctrl; sleep 0.4",

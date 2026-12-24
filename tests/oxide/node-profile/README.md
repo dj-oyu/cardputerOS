@@ -1,5 +1,7 @@
 # QuickJS Node API call graph (QEMU only)
 
+Historical benchmark. Use CardputerOS commit c57b637 for the diagnostic kernel. The current runtime uses [Oxide](../../../lib/oxide/SHELL.md).
+
 Use a disposable copy of the existing CZC diagnostic build and a scratch SD
 containing the matching Node modules. The tools instrument the QuickJS-NG
 interpreter that runs Node, not Oxide. Do not deploy this image. The profiler

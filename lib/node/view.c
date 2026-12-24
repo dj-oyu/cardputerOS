@@ -1,4 +1,4 @@
-#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
 #ifdef CZ_ZCLAW
 #include <cz/zclaw.h>
 #include <cz/ime_skk.h>
@@ -414,11 +414,7 @@ static int evaluate(node_view_t *v)
 #endif
     char *js = NULL;
 #ifdef CZ_SELFTEST_ESBUILD
-#ifdef CZ_OXIDE_SHELL
     if (v->source && !strncmp(v->path,"/sd/",4)) {
-#else
-    if (v->compile && !strncmp(v->path,"/sd/",4)) {
-#endif
         int rc = cz_esbuild_preview(&v->tty,v->path,v->source,v->length,
                                      v->log,sizeof(v->log),&js);
         if (rc) return cz_proc_stopping() ? 130 : rc;
@@ -426,14 +422,8 @@ static int evaluate(node_view_t *v)
     } else
 #endif
     if (v->compile) {
-#ifdef CZ_TYPESCRIPT
-        extern int cz_ts_emit(const char *, const char *, size_t, char *, size_t, char **);
-        if (cz_ts_emit(v->path,v->source,v->length,v->log,sizeof(v->log),&js)) return 1;
-        v->log[0] = 0;
-#else
         strlcpy(v->log,"TypeScript is unavailable",sizeof(v->log));
         return 1;
-#endif
     }
     v->emitted = js;
     return cz_proc_stopping() ? 130 : node_view_vm(v,&v->tty,v->path,
