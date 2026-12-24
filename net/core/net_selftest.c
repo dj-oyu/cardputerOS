@@ -7,10 +7,12 @@
  * Part 2 (when a netdev exists, e.g. czrun --net): DHCP lease, ping gateway,
  * DNS, HTTP GET to the host (10.0.2.2:CZ_NETTEST_HTTP_PORT), an echo server on
  * :22 reached from the host through the 2222 forward.
+ * Part 3: IPv6 on a virtual interface (net_selftest6.c), about 45 s.
  * Prints "NETTEST PASSED" or "NETTEST FAILED (n failures)".            */
 #ifdef CZ_SELFTEST_NET
 #include "net_priv.h"
 #include "lwip/dns.h"
+#include "lwip/priv/tcp_priv.h"   /* cz_tcp_*_rexmits (our lwIP patch) */
 #include <cz/ssh.h>
 #include <stdio.h>
 #include <string.h>
@@ -28,6 +30,7 @@
 
 #define T "nettest"
 static int fails;
+int net_selftest6(void);           /* net_selftest6.c */
 #define CHECK(c) do { if (!(c)) { fails++; CZ_LOGE(T, "FAIL %s:%d %s", __FILE__, __LINE__, #c); } } while (0)
 
 static u32 lcg(u32 *s) { *s = *s * 1664525u + 1013904223u; return *s >> 8; }
@@ -308,7 +311,7 @@ static void test_loopback(void)
     for (int i = 0; i < nclients; i++)
         CHECK(cz_sem_wait(&client_done, 30000) == 0);
     CHECK(client_errors == 0);
-    CZ_LOGI(T, "%d concurrent clients x 256 KB echoed in %llu ms", nclients,
+    CZ_LOGI(T, "%d concurrent clients x 256 KiB echoed in %llu ms", nclients,
             (unsigned long long)(cz_time_ms() - tc));
 
     /* large one-way transfer to a sink */
@@ -338,7 +341,7 @@ static void test_loopback(void)
         u64 ms = cz_time_ms() - t1, close_ms = cz_time_ms() - t2;
         CHECK(res[0] == total && res[1] == sum);
         CHECK(close_ms < 500);    /* FIN not lost in a full window (lwIP patch) */
-        CZ_LOGI(T, "4 MB transfer: %u bytes, checksum %s, %llu ms (%llu KB/s), close %llu ms",
+        CZ_LOGI(T, "4 MiB transfer: %u bytes, checksum %s, %llu ms (%llu KiB/s), close %llu ms",
                 res[0], res[1] == sum ? "ok" : "BAD", (unsigned long long)ms,
                 (unsigned long long)(ms ? 4096ULL * 1000 / ms : 0), (unsigned long long)close_ms);
         cz_free(blk);
@@ -420,7 +423,8 @@ static void test_loopback(void)
 /* ---- part 1b: fake Ethernet device with a scripted peer ---------------------
  * Exercises the driver-facing API (register, link, static IP, RX queue, IRQ RX
  * ring, TX queue) plus ARP/ICMP/UDP over Ethernet. The "peer" 10.9.0.2 lives
- * inside veth_tx(): it answers ARP, ICMP echo and echoes UDP datagrams.    */
+ * inside veth_tx(): it answers ARP, ICMP echo and echoes UDP datagrams, and
+ * plays a TCP peer on port 9 that loses a segment (test_veth_sack).        */
 static const u8 self_mac[6] = { 0x02, 0xcc, 0, 0, 0, 1 };
 static const u8 peer_mac[6] = { 0x02, 0xcc, 0, 0, 0, 2 };
 static const u8 peer_ip[4] = { 10, 9, 0, 2 };
@@ -448,6 +452,187 @@ static void veth_reply(const u8 *f, size_t len)
         cz_netdev_rx_irq(&veth, f, len);
     else
         cz_netdev_rx(&veth, f, len);
+}
+
+/* A scripted TCP peer on 10.9.0.2:9 that behaves like a desktop stack in an
+ * echo test. It negotiates SACK, loses the device's 10th and 12th data
+ * segments once (the window has grown by then: lwIP has no limited transmit,
+ * so a loss with fewer than four segments in flight still needs the timeout), and answers every segment while data is missing with 16 bytes of its
+ * own data carrying the duplicate ACK and SACK blocks (macOS does exactly
+ * this). For the first segment beyond the first hole it repeats that answer
+ * twice, as a peer that keeps sending does. The device should resend the
+ * first hole after three new SACK blocks (fast retransmit) and the second one
+ * as soon as the ACK for the first arrives (NewReno), with no timeout. */
+#define TP_RANGES 8
+static struct {
+    u16 dport;              /* the device's port */
+    u32 isn;                /* the device's initial sequence number */
+    u32 rcv_nxt;            /* next byte expected from the device */
+    u32 snd_nxt;            /* our sequence number */
+    u32 rl[TP_RANGES], rr[TP_RANGES];   /* received beyond rcv_nxt */
+    int nr;
+    u32 hole[2];            /* start of the dropped segments */
+    int nholes;
+    u32 data_segs, replies, ooo_segs;
+    u32 ooo_at_refill, refill_replies[2], partial_reply;
+    u64 drop_us, refill_us[2];
+} tp;
+
+#define SEQ_LT(a, b) ((i32)((a) - (b)) < 0)
+
+static void put16(u8 *p, u32 v) { p[0] = (u8)(v >> 8); p[1] = (u8)v; }
+static void put32(u8 *p, u32 v) { put16(p, v >> 16); put16(p + 2, v); }
+static u32 get32(const u8 *p) { return (u32)p[0] << 24 | (u32)p[1] << 16 | (u32)p[2] << 8 | p[3]; }
+
+static void tp_send(const u8 *f, u32 seq, u32 ack, u8 flags, const u8 *opt, size_t optlen, size_t paylen)
+{
+    static u8 out[14 + 20 + 20 + 40 + 64];
+    const u8 *ip = f + 14;
+    size_t tcplen = 20 + optlen + paylen;
+    memcpy(out, f + 6, 6);
+    memcpy(out + 6, peer_mac, 6);
+    out[12] = 0x08; out[13] = 0x00;
+    u8 *o = out + 14;
+    memset(o, 0, 20);
+    o[0] = 0x45;
+    put16(o + 2, (u32)(20 + tcplen));
+    o[6] = 0x40;                                        /* DF */
+    o[8] = 64;
+    o[9] = 6;
+    memcpy(o + 12, peer_ip, 4);
+    memcpy(o + 16, ip + 12, 4);
+    put16(o + 10, csum16(o, 20));
+    u8 *t = o + 20;
+    memset(t, 0, 20);
+    put16(t, 9);
+    put16(t + 2, tp.dport);
+    put32(t + 4, seq);
+    put32(t + 8, ack);
+    t[12] = (u8)((20 + optlen) / 4 << 4);
+    t[13] = flags;
+    put16(t + 14, 65535);
+    if (optlen)
+        memcpy(t + 20, opt, optlen);
+    memset(t + 20 + optlen, 'x', paylen);
+    /* checksum over the pseudo header + segment */
+    static u8 ps[12 + 20 + 40 + 64];
+    memcpy(ps, o + 12, 8);
+    ps[8] = 0; ps[9] = 6;
+    put16(ps + 10, (u32)tcplen);
+    memcpy(ps + 12, t, tcplen);
+    put16(t + 16, csum16(ps, 12 + tcplen));
+    cz_netdev_rx(&veth, out, 14 + 20 + tcplen);        /* one RX path: keeps the order */
+}
+
+/* Data the device sent beyond rcv_nxt: add [l, r) to the ranges. */
+static void tp_add_range(u32 l, u32 r)
+{
+    for (int i = 0; i < tp.nr; i++)
+        if (!SEQ_LT(r, tp.rl[i]) && !SEQ_LT(tp.rr[i], l)) {     /* overlaps or touches */
+            if (SEQ_LT(l, tp.rl[i]))
+                tp.rl[i] = l;
+            if (SEQ_LT(tp.rr[i], r))
+                tp.rr[i] = r;
+            return;
+        }
+    if (tp.nr < TP_RANGES) {
+        tp.rl[tp.nr] = l;
+        tp.rr[tp.nr++] = r;
+    }
+}
+
+/* rcv_nxt moved: swallow the ranges it reached. */
+static void tp_merge(void)
+{
+    for (bool again = true; again; ) {
+        again = false;
+        for (int i = 0; i < tp.nr; i++)
+            if (!SEQ_LT(tp.rcv_nxt, tp.rl[i])) {
+                if (SEQ_LT(tp.rcv_nxt, tp.rr[i]))
+                    tp.rcv_nxt = tp.rr[i];
+                tp.rl[i] = tp.rl[--tp.nr];
+                tp.rr[i] = tp.rr[tp.nr];
+                again = true;
+                break;
+            }
+    }
+}
+
+static int tp_input(const u8 *f, const u8 *ip, size_t ihl, size_t tot)
+{
+    const u8 *t = ip + ihl;
+    if (tot < ihl + 20 || (u16)(t[2] << 8 | t[3]) != 9)
+        return 0;
+    size_t doff = (size_t)(t[12] >> 4) * 4;
+    u32 seq = get32(t + 4), len = (u32)(tot - ihl - doff);
+    u8 fl = t[13];
+    if (fl & 0x04)                                      /* RST */
+        return 0;
+    if (fl & 0x02) {                                    /* SYN: answer with MSS + SACK permitted */
+        static const u8 synopt[8] = { 2, 4, 0x05, 0xb4, 1, 1, 4, 2 };
+        memset(&tp, 0, sizeof(tp));
+        tp.dport = (u16)(t[0] << 8 | t[1]);
+        tp.isn = seq;
+        tp.rcv_nxt = seq + 1;
+        tp.snd_nxt = 7000;
+        tp_send(f, tp.snd_nxt++, tp.rcv_nxt, 0x12, synopt, sizeof(synopt), 0);
+        return 0;
+    }
+    bool refilled_first = false;
+    if (len) {
+        tp.data_segs++;
+        if ((tp.data_segs == 10 || tp.data_segs == 12) && tp.nholes < 2 && !SEQ_LT(seq, tp.rcv_nxt)) {
+            if (!tp.nholes)
+                tp.drop_us = cz_time_us();
+            tp.hole[tp.nholes++] = seq;                 /* lose this one */
+            return 0;
+        }
+        if (seq == tp.rcv_nxt) {
+            for (int i = 0; i < tp.nholes; i++)
+                if (seq == tp.hole[i] && !tp.refill_us[i]) {
+                    tp.refill_us[i] = cz_time_us();
+                    /* how many of our replies the device had read when it resent */
+                    tp.refill_replies[i] = (get32(t + 8) - 7001) / 16;
+                    if (i == 0) {
+                        tp.ooo_at_refill = tp.ooo_segs;
+                        refilled_first = true;
+                    }
+                }
+            tp.rcv_nxt = seq + len;
+            tp_merge();
+        } else if (SEQ_LT(tp.rcv_nxt, seq)) {
+            tp.ooo_segs++;
+            tp_add_range(seq, seq + len);
+        }
+    }
+    if (fl & 0x01) {                                    /* FIN: acknowledge it and close too */
+        tp.rcv_nxt = seq + len + 1;
+        tp_send(f, tp.snd_nxt++, tp.rcv_nxt, 0x11, NULL, 0, 0);
+        return 0;
+    }
+    if (!len)
+        return 0;
+    if (tp.nr) {
+        /* data + duplicate (or partial) ACK + SACK blocks */
+        u8 opt[4 + 3 * 8] = { 1, 1, 5 };
+        int nb = tp.nr < 3 ? tp.nr : 3;
+        opt[3] = (u8)(2 + 8 * nb);
+        for (int i = 0; i < nb; i++) {
+            put32(opt + 4 + 8 * i, tp.rl[i]);
+            put32(opt + 8 + 8 * i, tp.rr[i]);
+        }
+        int reps = tp.ooo_segs == 1 && !SEQ_LT(seq, tp.rcv_nxt) ? 3 : 1;
+        for (int i = 0; i < reps; i++) {
+            tp_send(f, tp.snd_nxt, tp.rcv_nxt, 0x18, opt, (size_t)(4 + 8 * nb), 16);
+            tp.snd_nxt += 16;
+            tp.replies++;
+        }
+        if (refilled_first)
+            tp.partial_reply = tp.replies;
+    } else {
+        tp_send(f, tp.snd_nxt, tp.rcv_nxt, 0x10, NULL, 0, 0);
+    }
+    return 0;
 }
 
 static int veth_tx(cz_netdev_t *dev, const void *frame, size_t len)
@@ -487,6 +672,8 @@ static int veth_tx(cz_netdev_t *dev, const void *frame, size_t len)
     u8 *oip = out + 14;
     memcpy(oip + 12, ip + 16, 4);                       /* swapping keeps the IP checksum */
     memcpy(oip + 16, ip + 12, 4);
+    if (ip[9] == 6)
+        return tp_input(f, ip, ihl, tot);
     u8 *l4 = oip + ihl;
     size_t l4len = tot - ihl;
     if (ip[9] == 1 && l4[0] == 8) {                     /* ICMP echo -> reply */
@@ -506,6 +693,47 @@ static int veth_tx(cz_netdev_t *dev, const void *frame, size_t len)
     }
     veth_reply(out, 14 + tot);
     return 0;
+}
+
+/* A lost segment while the peer sends data of its own (our lwIP patch). */
+static void test_veth_sack(void)
+{
+    u32 fast0 = cz_tcp_fast_rexmits, rto0 = cz_tcp_rto_rexmits;
+    cz_sock_t *s = NULL;
+    CHECK(cz_tcp_connect("10.9.0.2", 9, 2000, &s) == 0);
+    if (!s)
+        return;
+    static u8 buf[24 * 1460], rd[512];
+    u32 seed = 9;
+    for (size_t i = 0; i < sizeof(buf); i++)
+        buf[i] = (u8)lcg(&seed);
+    CHECK(cz_sock_write(s, buf, sizeof(buf)) == (ssize_t)sizeof(buf));
+    u64 end = cz_time_us() + 3000000;
+    while (tp.rcv_nxt - tp.isn - 1 < sizeof(buf) && cz_time_us() < end)
+        cz_sleep_ms(10);
+    u32 got = 0;
+    ssize_t n;
+    while ((n = cz_sock_read(s, rd, sizeof(rd), 50)) > 0)
+        got += (u32)n;
+    u32 back1 = tp.refill_us[0] ? (u32)((tp.refill_us[0] - tp.drop_us) / 1000) : 9999;
+    u32 back2 = tp.refill_us[1] ? (u32)((tp.refill_us[1] - tp.drop_us) / 1000) : 9999;
+    CZ_LOGI(T, "sack: peer got %u/%u bytes; 1st lost segment back after %u ms, %u segments beyond it and %u "
+            "of the peer's replies; 2nd after %u ms and %u replies (the partial ACK was reply %u); %u bytes "
+            "of the peer's data read; fast retransmits %u, timeouts %u", (unsigned)(tp.rcv_nxt - tp.isn - 1),
+            (unsigned)sizeof(buf), (unsigned)back1, (unsigned)tp.ooo_at_refill, (unsigned)tp.refill_replies[0],
+            (unsigned)back2, (unsigned)tp.refill_replies[1], (unsigned)tp.partial_reply, (unsigned)got,
+            (unsigned)(cz_tcp_fast_rexmits - fast0), (unsigned)(cz_tcp_rto_rexmits - rto0));
+    CHECK(tp.rcv_nxt - tp.isn - 1 == sizeof(buf));
+    CHECK(tp.nholes == 2 && back1 < 300 && back2 < 300);
+    /* 3 new blocks before the 1st: 1 + 2 repeats for the first segment beyond
+     * it, then one each for the next two (repeated blocks do not count) */
+    CHECK(tp.ooo_at_refill >= 3 && tp.refill_replies[0] >= 5);
+    /* the 2nd right after the partial ACK, not three duplicate ACKs later */
+    CHECK(tp.partial_reply && tp.refill_replies[1] <= tp.partial_reply);
+    CHECK(cz_tcp_fast_rexmits - fast0 == 2);
+    CHECK(cz_tcp_rto_rexmits == rto0);
+    CHECK(got == tp.replies * 16);
+    cz_sock_close(s);
 }
 
 static void test_veth(bool is_default)
@@ -561,6 +789,8 @@ static void test_veth(bool is_default)
             (int)CZ_ARRAY_SIZE(sizes), got, veth_tx_frames);
     if (u)
         cz_udp_close(u);
+
+    test_veth_sack();
 
     cz_netdev_link(&veth, false);
     cz_sleep_ms(20);
@@ -746,6 +976,7 @@ static void nettest_thread(void *arg)
     CZ_LOGI(T, "veth part: %d failures", fails);
     if (have_real)
         test_link();
+    fails += net_selftest6();
     cz_net_stats_t st;
     cz_net_stats(&st);
     CZ_LOGI(T, "frames rx %llu tx %llu dropped rx %llu tx %llu", (unsigned long long)st.rx_frames,

@@ -142,7 +142,7 @@ static void deliver(cz_proc_t *p, int sig)
 {
     p->sig |= SIGBIT(sig);
 #ifdef CZ_POOL_RESIDENT
-    if (SIGBIT(sig) & STOP_SIGS) cz__pool_cancel_proc(p);
+    if (SIGBIT(sig) & STOP_SIGS) cz__res_cancel_proc(p);
 #endif
     if (sig == CZ_SIGKILL && !p->kill_us)
         p->kill_us = cz_time_us();
@@ -239,7 +239,7 @@ CZ_NORETURN static void finish(cz_proc_t *p, int rc)
         cz_waitq_wait(&p->thr_wq, -1);
 #ifdef CZ_POOL_RESIDENT
     /* A cancelled worker can still be unwinding against process memory. */
-    cz__pool_drain_proc(p);
+    cz__res_drain_proc(p);
 #endif
     for (atexit_ent_t *a = p->atexit, *n; a; a = n) {
         n = a->next;

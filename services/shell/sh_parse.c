@@ -1,13 +1,16 @@
 /* Portable shell tokenizer + path/time helpers.
  *
  * Grammar (a small, predictable subset of POSIX sh):
- *   line     := command { (';' | '&&' | '||') command }
- *   command  := { NAME=value } [ word { word } ] [ ('>' | '>>') word ]
+ *   line     := list { (';' | '&') list }          ('&': run the list as a job)
+ *   list     := pipeline { ('&&' | '||') pipeline }
+ *   pipeline := command { '|' command }
+ *   command  := { NAME=value } [ word { word } ] { ('>' | '>>' | '<') word }
  *   word     := characters, 'single quoted', "double quoted", \escape,
  *               $'ANSI-C \n \t \xHH \e quoted',
- *               $NAME ${NAME} $? $$ $0-$9, leading ~ (= $HOME)
+ *               $NAME ${NAME} $? $$ $! $0-$9, leading ~ (= $HOME)
  *   '#' at the start of a word starts a comment.
- * Expansions never split into several words (no IFS field splitting). */
+ * Expansions never split into several words (no IFS field splitting).
+ * Unquoted * ? [ are wildcards (SH_PARSE_GLOB); the caller expands them. */
 #include "sh_core.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -63,7 +66,7 @@ static const char *expand_var(const char *p, sbuf_t *b, sh_lookup_fn lookup, voi
             return NULL;
         }
         q++;
-    } else if (*q == '?' || *q == '$' || isdigit((unsigned char)*q)) {
+    } else if (*q == '?' || *q == '$' || *q == '!' || isdigit((unsigned char)*q)) {
         name[n++] = *q++;
     } else if (isalpha((unsigned char)*q) || *q == '_') {
         while ((isalnum((unsigned char)*q) || *q == '_') && n < sizeof(name) - 1)
@@ -136,7 +139,7 @@ static const char *ansi_quote(const char *p, sbuf_t *b)
 /* Parse one word starting at *pp. Returns 0 ok, -1 error. *is_assign set if
  * the word has the form NAME=... with an unquoted, literal NAME. */
 static int parse_word(const char **pp, sbuf_t *b, sh_lookup_fn lookup, void *ctx, bool *is_assign,
-                      bool *quoted, const char **err)
+                      bool *quoted, const char **err, int flags)
 {
     const char *p = *pp;
     *quoted = false;
@@ -228,6 +231,11 @@ static int parse_word(const char **pp, sbuf_t *b, sh_lookup_fn lookup, void *ctx
             else
                 name_ok = false;
         }
+        if ((flags & SH_PARSE_GLOB) && (c == '*' || c == '?' || c == '[')) {
+            emit(b, SH_GLOB_MARK);
+            if (!have_eq)
+                name_ok = false;
+        }
         emit(b, c);
         p++;
     }
@@ -239,6 +247,12 @@ static int parse_word(const char **pp, sbuf_t *b, sh_lookup_fn lookup, void *ctx
 
 int sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen,
                   sh_lookup_fn lookup, void *ctx, const char **err)
+{
+    return sh_parse_next_ex(line, cmd, store, storelen, lookup, ctx, err, 0);
+}
+
+int sh_parse_next_ex(const char **line, sh_cmd_t *cmd, char *store, size_t storelen,
+                     sh_lookup_fn lookup, void *ctx, const char **err, int flags)
 {
     const char *p = *line;
     sbuf_t b = { store, store + storelen, false };
@@ -274,6 +288,10 @@ int sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen
                 cmd->sep = SH_SEP_AND;
                 break;
             }
+            if (p[1] == '>') {
+                *err = "&> is not supported (use >: there is one output only)";
+                return -1;
+            }
             p++;
             cmd->sep = SH_SEP_BG;
             break;
@@ -284,27 +302,29 @@ int sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen
                 cmd->sep = SH_SEP_OR;
                 break;
             }
-            *err = "pipes (|) are not supported";
-            return -1;
+            p++;
+            cmd->sep = SH_SEP_PIPE;
+            break;
         }
-        if (c == '<') {
-            *err = "input redirection (<) is not supported";
-            return -1;
-        }
-        if (c == '>') {
-            cmd->redir = p[1] == '>' ? SH_REDIR_APPEND : SH_REDIR_TRUNC;
-            p += p[1] == '>' ? 2 : 1;
+        if (c == '>' || c == '<') {
+            bool in = c == '<';
+            if (!in)
+                cmd->redir = p[1] == '>' ? SH_REDIR_APPEND : SH_REDIR_TRUNC;
+            p += !in && p[1] == '>' ? 2 : 1;
             while (*p == ' ' || *p == '\t')
                 p++;
             if (!*p || is_break(*p)) {
-                *err = "missing file name after >";
+                *err = in ? "missing file name after <" : "missing file name after >";
                 return -1;
             }
             char *w = b.out;
             bool as, q;
-            if (parse_word(&p, &b, lookup, ctx, &as, &q, err) < 0)
+            if (parse_word(&p, &b, lookup, ctx, &as, &q, err, flags) < 0)
                 return -1;
-            cmd->redir_path = w;
+            if (in)
+                cmd->in_path = w;
+            else
+                cmd->redir_path = w;
             continue;
         }
         if (cmd->argc >= SH_MAX_ARGS) {
@@ -313,7 +333,7 @@ int sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen
         }
         char *w = b.out;
         bool as = false, q = false;
-        if (parse_word(&p, &b, lookup, ctx, &as, &q, err) < 0)
+        if (parse_word(&p, &b, lookup, ctx, &as, &q, err, flags) < 0)
             return -1;
         if (!q && w < b.end && !*w) {       /* unquoted word that expanded to nothing */
             b.out = w;
@@ -328,16 +348,175 @@ int sh_parse_next(const char **line, sh_cmd_t *cmd, char *store, size_t storelen
         return -1;
     }
     cmd->argv[cmd->argc] = NULL;
-    if (cmd->argc == 0 && cmd->redir) {
-        *err = "missing command before >";
+    if (cmd->argc == 0 && (cmd->redir || cmd->in_path)) {
+        *err = cmd->redir ? "missing command before >" : "missing command before <";
+        return -1;
+    }
+    if (cmd->argc == 0 && cmd->sep == SH_SEP_PIPE) {
+        *err = "syntax error near |";
         return -1;
     }
     if (cmd->argc == 0 && cmd->sep != SH_SEP_END && cmd->sep != SH_SEP_SEQ) {
         *err = cmd->sep == SH_SEP_BG ? "syntax error near &" : "syntax error near && / ||";
         return -1;
     }
+    if (cmd->sep == SH_SEP_PIPE) {                  /* "a |" at the end of the line */
+        const char *q = p;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')
+            q++;
+        if (!*q || *q == ';' || *q == '|' || *q == '&' || *q == '#') {
+            *err = "syntax error near |";
+            return -1;
+        }
+    }
     *line = p;
     return 1;
+}
+
+int sh_sep_len(int sep)
+{
+    return sep == SH_SEP_END ? 0 : sep == SH_SEP_AND || sep == SH_SEP_OR ? 2 : 1;
+}
+
+int sh_parse_list(const char **line, size_t *len, bool *bg, char *store, size_t storelen, const char **err)
+{
+    const char *p = *line;
+    sh_cmd_t c;
+    int r, n = 0;
+    do {
+        r = sh_parse_next(&p, &c, store, storelen, NULL, NULL, err);
+        n += r == 1;
+    } while (r == 1 && (c.sep == SH_SEP_PIPE || c.sep == SH_SEP_AND || c.sep == SH_SEP_OR));
+    if (r < 0 || !n)
+        return r;
+    *bg = r == 1 && c.sep == SH_SEP_BG;
+    *len = (size_t)(p - *line) - (r == 1 ? (size_t)sh_sep_len(c.sep) : 0);
+    *line = p;
+    return 1;
+}
+
+/* ======================= wildcards ========================================= */
+bool sh_has_glob(const char *w)
+{
+    for (; *w; w++)
+        if (*w == SH_GLOB_MARK && (w[1] == '*' || w[1] == '?' || w[1] == '['))
+            return true;
+    return false;
+}
+
+void sh_glob_strip(char *w)
+{
+    char *o = w;
+    for (; *w; w++)
+        if (*w != SH_GLOB_MARK)
+            *o++ = *w;
+    *o = 0;
+}
+
+/* One UTF-8 character: its length. */
+static size_t u8len(const char *s)
+{
+    unsigned char c = (unsigned char)*s;
+    size_t n = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+    for (size_t i = 1; i < n; i++)
+        if (!s[i])
+            return i;
+    return n;
+}
+
+/* p points after a marked '['.  Sets *ok if c is in the class; returns the
+ * pointer after ']' or NULL if the class is not closed. */
+static const char *match_class(const char *p, const char *c, size_t clen, bool *ok)
+{
+    bool neg = false, hit = false;
+    if (*p == '!' || *p == '^') {
+        neg = true;
+        p++;
+    }
+    bool first = true;
+    while (*p && (*p != ']' || first)) {
+        if (*p == SH_GLOB_MARK) {
+            p++;
+            continue;
+        }
+        first = false;
+        size_t l = u8len(p);
+        if (p[l] == '-' && p[l + 1] && p[l + 1] != ']') {
+            /* range: compare single bytes (ASCII ranges) */
+            unsigned lo = (unsigned char)*p, hi = (unsigned char)p[l + 1];
+            if (clen == 1 && (unsigned char)*c >= lo && (unsigned char)*c <= hi)
+                hit = true;
+            p += l + 2;
+            continue;
+        }
+        if (l == clen && !memcmp(p, c, l))
+            hit = true;
+        p += l;
+    }
+    if (*p != ']')
+        return NULL;
+    *ok = hit != neg;
+    return p + 1;
+}
+
+static bool gmatch(const char *p, const char *s)
+{
+    while (*p) {
+        if (*p == SH_GLOB_MARK && p[1] == '*') {
+            while (*p == SH_GLOB_MARK && p[1] == '*')
+                p += 2;
+            if (!*p)
+                return true;
+            for (;;) {
+                if (gmatch(p, s))
+                    return true;
+                if (!*s)
+                    return false;
+                s += u8len(s);
+            }
+        }
+        if (!*s)
+            return false;
+        if (*p == SH_GLOB_MARK && p[1] == '?') {
+            p += 2;
+            s += u8len(s);
+            continue;
+        }
+        if (*p == SH_GLOB_MARK && p[1] == '[') {
+            bool ok = false;
+            size_t cl = u8len(s);
+            const char *q = match_class(p + 2, s, cl, &ok);
+            if (q) {
+                if (!ok)
+                    return false;
+                p = q;
+                s += cl;
+                continue;
+            }
+            p++;                            /* unclosed '[': a literal '[' */
+        }
+        if (*p == SH_GLOB_MARK) {
+            p++;
+            continue;
+        }
+        if (*p != *s)
+            return false;
+        p++;
+        s++;
+    }
+    return !*s;
+}
+
+bool sh_glob_match(const char *pat, const char *name)
+{
+    if (name[0] == '.') {                   /* hidden: only a literal leading '.' */
+        const char *p = pat;
+        while (*p == SH_GLOB_MARK && p[1] && p[1] != '*' && p[1] != '?' && p[1] != '[')
+            p++;
+        if (*p != '.')
+            return false;
+    }
+    return gmatch(pat, name);
 }
 
 /* ======================= paths ============================================= */

@@ -1,10 +1,13 @@
 /* Host unit tests for services/update/upd_core.c (package format, image
- * checks, state file, os.txt / tryboot.txt, boot decisions).
+ * checks, state file, os.txt / tryboot.txt, boot decisions) and ota_index.c
+ * (the online release index).
  *   test_update            run all tests
  *   test_update FILE.czu   parse + fully verify a package made by tools/mkupdate.py
  *                          (exit 0 = valid; prints "build <id> version <v>")
- *   test_update --ostxt A  print the os.txt bytes for slot A (compared with mkimage.py) */
+ *   test_update --ostxt A  print the os.txt bytes for slot A (compared with mkimage.py)
+ *   test_update --index F  parse a release index made by mkupdate.py --index, print it */
 #include "upd_core.h"
+#include <cz/update.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -356,8 +359,133 @@ static int check_file(const char *path)
     return 0;
 }
 
+/* ---- the online release index (ota_index.c) ------------------------------------------ */
+#define SHA_A "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+static int parse(const char *text, cz_ota_index_t *ix, char *err)
+{
+    memset(ix, 0x5a, sizeof(*ix));
+    snprintf(ix->url, sizeof(ix->url), "https://example.org/r/latest/index.txt");
+    return cz_ota_parse(text, strlen(text), ix, err, 160);
+}
+
+static void test_index(void)
+{
+    static cz_ota_index_t ix;
+    char err[160], out[300];
+    const char *good =
+        "# comment\r\n"
+        "format = 1\r\n"
+        "  os.version = 0.3\n"
+        "os.build=0123456789abcdef\n"
+        "os.file = cardputeros-0.3-update.czu\n"
+        "os.size = 2895912\n"
+        "os.sha256 = " SHA_A "\n"
+        "os.time = 1766400000\n"
+        "os.future_key = whatever\n"
+        "\n"
+        "app.hello.title = Hello World  \n"
+        "app.hello.abi = 1\n"
+        "app.hello.file = hello.elf\n"
+        "app.hello.size = 9688\n"
+        "app.hello.sha256 = " SHA_A "\n"
+        "app.half.file = half.elf\n"                       /* no size / sha: dropped */
+        "app.notitle.file = https://cdn.example.org/x/notitle.elf?sig=1\n"
+        "app.notitle.size = 1\n"
+        "app.notitle.sha256 = " SHA_A "\n"
+        "something.else = ignored";                          /* no final newline */
+    CHECK_EQ(parse(good, &ix, err), 0);
+    CHECK(!strcmp(ix.url, "https://example.org/r/latest/index.txt"));   /* kept */
+    CHECK(ix.os_valid && !ix.os_new);
+    CHECK(!strcmp(ix.version, "0.3") && !strcmp(ix.build, "0123456789abcdef"));
+    CHECK(!strcmp(ix.file, "cardputeros-0.3-update.czu"));
+    CHECK(ix.size == 2895912 && ix.time == 1766400000 && ix.sha256[0] == 0x00 && ix.sha256[1] == 0x11 &&
+          ix.sha256[31] == 0xff);
+    CHECK_EQ(ix.napps, 2);
+    CHECK(!strcmp(ix.apps[0].id, "hello") && !strcmp(ix.apps[0].title, "Hello World"));
+    CHECK(ix.apps[0].abi == 1 && ix.apps[0].size == 9688 && ix.apps[0].state == 0);
+    CHECK(!strcmp(ix.apps[1].id, "notitle") && !strcmp(ix.apps[1].title, "notitle") && ix.apps[1].abi == -1);
+
+    /* rejected indexes */
+    CHECK(parse("os.version = 1\n", &ix, err) < 0 && strstr(err, "format"));
+    CHECK(parse("format = 2\n", &ix, err) < 0 && strstr(err, "newer"));
+    CHECK(parse("format = 1\nno equals sign\n", &ix, err) < 0 && strstr(err, "line 2"));
+    CHECK(parse("format = 1\nos.size = 12x\n", &ix, err) < 0);
+    CHECK(parse("format = 1\nos.size = 99999999999999999999999\n", &ix, err) < 0);
+    CHECK(parse("format = 1\nos.sha256 = 0011\n", &ix, err) < 0);
+    CHECK(parse("format = 1\nos.build = 0123456789abcdeg\n", &ix, err) < 0);
+    CHECK(parse("format = 1\nos.file = ../kernel8.img\n", &ix, err) < 0);
+    CHECK(parse("format = 1\nos.file = .hidden.czu\n", &ix, err) < 0);
+    CHECK(parse("format = 1\napp.Hello.file = a.elf\n", &ix, err) < 0);        /* ids: lower case */
+    CHECK(parse("format = 1\napp..file = a.elf\n", &ix, err) < 0);
+    CHECK(parse("format = 1\napp.x.file = a.txt\n", &ix, err) < 0);            /* not .elf */
+    CHECK(parse("format = 1\napp.x.file = sub/a.elf\n", &ix, err) < 0);
+    CHECK(parse("format = 1\napp.x.file = ..\\a.elf\n", &ix, err) < 0);
+    char longline[400];
+    memset(longline, 'a', sizeof(longline));
+    memcpy(longline, "format = 1\nx=", 13);
+    longline[sizeof(longline) - 1] = 0;
+    CHECK(parse(longline, &ix, err) < 0 && strstr(err, "too long"));
+    /* OS entry incomplete: no os_valid */
+    CHECK(parse("format = 1\nos.build = 0123456789abcdef\nos.file = a.czu\nos.size = 5\n", &ix, err) == 0 &&
+          !ix.os_valid);
+    /* more apps than we keep: the rest are skipped, not an error */
+    char many[8192];
+    int w = snprintf(many, sizeof(many), "format = 1\n");
+    for (int i = 0; i < CZ_OTA_MAX_APPS + 5; i++)
+        w += snprintf(many + w, sizeof(many) - (size_t)w,
+                      "app.a%d.file = a%d.elf\napp.a%d.size = 1\napp.a%d.sha256 = " SHA_A "\n", i, i, i, i);
+    CHECK(parse(many, &ix, err) == 0 && ix.napps == CZ_OTA_MAX_APPS);
+
+    /* URLs of files */
+    CHECK(cz_ota_file_url("https://github.com/o/r/releases/latest/download/cardputeros-index.txt", "x.czu", out,
+                          sizeof(out)) == 0 &&
+          !strcmp(out, "https://github.com/o/r/releases/latest/download/x.czu"));
+    CHECK(cz_ota_file_url("http://10.0.2.2:8000/index.txt", "hello.elf", out, sizeof(out)) == 0 &&
+          !strcmp(out, "http://10.0.2.2:8000/hello.elf"));
+    CHECK(cz_ota_file_url("https://a.org/i.txt", "https://b.org/y.elf", out, sizeof(out)) == 0 &&
+          !strcmp(out, "https://b.org/y.elf"));
+    CHECK(cz_ota_file_url("https://a.org", "y.elf", out, sizeof(out)) < 0);         /* no path */
+    CHECK(cz_ota_file_url("https://a.org/i.txt", "y.elf", out, 10) < 0);
+    /* local names */
+    CHECK(cz_ota_local_name("hello.elf", out, sizeof(out)) && !strcmp(out, "hello.elf"));
+    CHECK(cz_ota_local_name("https://b.org/p/y.elf?a=b#c", out, sizeof(out)) && !strcmp(out, "y.elf"));
+    CHECK(!cz_ota_local_name("https://b.org/", out, sizeof(out)));
+    CHECK(!cz_ota_local_name("https://b.org/p/..?x", out, sizeof(out)));
+    CHECK(!cz_ota_local_name("a:b.elf", out, sizeof(out)));
+    CHECK(!cz_ota_local_name("", out, sizeof(out)));
+    CHECK(!cz_ota_local_name("a.elf", out, 4));
+}
+
+/* parse an index made by tools/mkupdate.py --index, print what was understood */
+static int check_index(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return 2;
+    static char text[65536];
+    size_t n = fread(text, 1, sizeof(text), f);
+    fclose(f);
+    static cz_ota_index_t ix;
+    char err[160];
+    if (cz_ota_parse(text, n, &ix, err, sizeof(err)) < 0) {
+        printf("ERR %s\n", err);
+        return 1;
+    }
+    printf("os %d %s %s %s %llu\n", ix.os_valid, ix.version, ix.build, ix.file, (unsigned long long)ix.size);
+    for (int i = 0; i < ix.napps; i++) {
+        printf("app %s|%s|%d|%s|%llu|", ix.apps[i].id, ix.apps[i].title, ix.apps[i].abi, ix.apps[i].file,
+               (unsigned long long)ix.apps[i].size);
+        for (int k = 0; k < 32; k++)
+            printf("%02x", ix.apps[i].sha256[k]);
+        printf("\n");
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 2 && !strcmp(argv[1], "--index"))
+        return check_index(argv[2]);
     if (argc > 2 && !strcmp(argv[1], "--ostxt")) {      /* raw os.txt bytes (run.sh compares) */
         char o[UPD_OSTXT_SIZE];
         upd_ostxt_format(argv[2][0], o);
@@ -372,6 +500,7 @@ int main(int argc, char **argv)
     test_tryboot();
     test_state();
     test_pick();
+    test_index();
     printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "OK", checks, fails);
     return fails ? 1 : 0;
 }

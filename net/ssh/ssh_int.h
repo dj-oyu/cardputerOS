@@ -115,7 +115,7 @@ typedef struct ssh_chan ssh_chan_t;
 struct ssh_conn {
     int        role;
     ssh_io_t  *io;
-    char       peer[48];
+    char       peer[80];
     int        refs;
     char       v_local[64], v_peer[256];
     ssh_dir_t  tx, rx;
@@ -202,6 +202,7 @@ struct ssh_chan {
     char *cmd;                 /* server: exec command */
     bool busy;                 /* a session thread / user still references it */
     int  req_state;            /* client: 0 idle, 1 pending, 2 success, 3 failure */
+    bool sftp;                 /* server: "sftp" subsystem instead of shell/exec */
     bool raw_stderr;           /* extended data goes to the same tty */
     bool eof_is_close;         /* client: peer EOF ends tty reads (server: only CLOSE) */
     bool strip_cr;             /* server exec without pty: "\r\n" -> "\n" */
@@ -244,6 +245,11 @@ typedef struct {
     int  max_auth_tries;           /* 0 = 6 */
     u64  rekey_limit;              /* 0 = default */
     bool strip_cr;                 /* sessions without pty: undo the shell's LF -> CR LF */
+    /* The "sftp" subsystem: off when sftp_home is NULL.  Client paths are
+     * sftp_root + path ("" = the real file system); relative ones start at
+     * sftp_home. */
+    const char *sftp_root;
+    const char *sftp_home;
 } ssh_server_cfg_t;
 /* Serve one connection until it closes (blocks; run it in its own thread).
  * Takes ownership of io. */
@@ -255,3 +261,12 @@ void ssh_server_stop_all(void);    /* disconnect every connection */
 /* Like cz_ssh_connect() but over an existing stream (takes ownership of io). */
 int  ssh_client_start(ssh_io_t *io, const cz_ssh_client_opts_t *opts, cz_ssh_client_t **out);
 extern u64 ssh_client_rekey_limit;   /* tests: force frequent re-keys (0 = default) */
+
+/* ---- file transfer (sftp.c) ---------------------------------------------------------- */
+/* SFTP v3 server on a channel's byte stream until the client closes it.
+ * Returns the exit status. */
+int ssh_sftp_serve(cz_tty_t *t, const char *root, const char *home);
+/* The remote end of classic scp: `scp -t|-f [-r] [-p] [-d] PATH...`
+ * (argv[0] = "scp").  Paths are relative to cwd, real paths root + path.
+ * The channel's EOF must end reads (ssh_chan_t.eof_is_close). */
+int ssh_scp_main(cz_tty_t *t, int argc, char **argv, const char *root, const char *cwd);

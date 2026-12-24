@@ -3,7 +3,7 @@
 #include <cz/gfx.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
-#include <cz/pool.h>
+#include <cz/smp.h>
 #include <cz/tty.h>
 #include <cz/ui.h>
 #include <math.h>
@@ -23,7 +23,7 @@ static cz_timer_t timer;
 static void on_timer(cz_timer_t *t, void *arg) { cz_sem_post(&sem); }
 
 static u32 sums[64];
-static void unit(void *arg, int i)
+static void item(void *arg, int i, int core)
 {
     for (u32 k = 0; k < 20000; k++)
         sums[i] += k ^ (u32)i;
@@ -42,9 +42,7 @@ static int check(void)
     cz_timer_start(&timer, 20, 0, on_timer, NULL);
     if (cz_sem_wait(&sem, 1000) != 0)
         return 3;
-    cz_pool_spec_t job = { .unit = unit, .n = 64 };
-    if (cz_pool_run(&job) != 0)
-        return 4;
+    cz_parallel_for(64, item, NULL);
     for (u32 i = 0; i < 64; i++) {
         u32 want = 0;
         for (u32 k = 0; k < 20000; k++)

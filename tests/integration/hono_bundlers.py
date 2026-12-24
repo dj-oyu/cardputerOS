@@ -48,7 +48,7 @@ try:
             verify = run("node /sd/honog7/" + output)
             assert "hono-ok" in verify
             results[name].append((wall, build, peak, size))
-    assert "jobs running: 0" in run("cores")
+    assert "limit 4 of 4 cores" in run("cores")
 finally:
     p.close()
 

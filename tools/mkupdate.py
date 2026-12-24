@@ -3,6 +3,7 @@
 
   python3 tools/mkupdate.py -k build/x/kernel8.img -o cardputeros-0.2-update.czu
   python3 tools/mkupdate.py --info file.czu          # print the header, verify everything
+  python3 tools/mkupdate.py --index dist/cardputeros-index.txt --czu dist/x.czu --app build/x/elfapps/*.elf
 
 A package is a 256-byte header followed by the kernel image (kernel8.img).
 The device installs it into its inactive A/B slot and boots it once with the
@@ -28,7 +29,18 @@ There is no signature: whoever can copy a file onto the card over USB mass
 storage already has raw write access to the whole card (and could replace
 kernel8.img directly), so a signature would not protect anything there.
 
-Importable: make_package(kernel, out), read_package(path) -> dict, image_info(bytes).
+Online updates (`update online`, `pkg`) read a release index next to the
+packages (--index): the size and SHA-256 of the .czu and of each ELF app.  The
+device fetches the index over HTTPS with the certificate checked, so the
+index is as trustworthy as the server, and every download must match it.
+Format (key = value lines, '#' comments; the device ignores unknown keys):
+
+  format = 1
+  os.version / os.build / os.file / os.size / os.sha256 / os.time
+  app.<id>.title / .abi / .file / .size / .sha256     (one group per ELF app)
+
+Importable: make_package(kernel, out), read_package(path) -> dict, image_info(bytes),
+elf_app_info(path) -> dict, make_index(out, czu, apps).
 """
 import argparse
 import hashlib
@@ -153,13 +165,92 @@ def read_package(path, verify=True):
     return p
 
 
+def elf_app_info(path):
+    """id, title and abi of an ELF app (the cz_app_info descriptor, cz/elfapp.h)."""
+    with open(path, "rb") as f:
+        d = f.read()
+    if d[:4] != b"\x7fELF" or d[4] != 2 or d[5] != 1:
+        raise PackageError(f"{path}: not a little-endian ELF64 file")
+    shoff, = struct.unpack_from("<Q", d, 0x28)
+    phoff, = struct.unpack_from("<Q", d, 0x20)
+    phentsize, phnum, shentsize, shnum = struct.unpack_from("<HHHH", d, 0x36)
+    secs = [struct.unpack_from("<IIQQQQIIQQ", d, shoff + i * shentsize) for i in range(shnum)]
+    addr = None
+    for sh in secs:
+        if sh[1] not in (2, 11):                 # SHT_SYMTAB, SHT_DYNSYM
+            continue
+        strtab = secs[sh[6]]
+        for off in range(sh[4], sh[4] + sh[5], 24):
+            name, info, other, shndx, value, size = struct.unpack_from("<IBBHQQ", d, off)
+            n0 = strtab[4] + name
+            if d[n0:d.index(b"\0", n0)] == b"cz_app_info" and shndx:
+                addr = value
+                break
+        if addr is not None:
+            break
+    if addr is None:
+        raise PackageError(f"{path}: no cz_app_info (declare the app with CZ_ELF_APP)")
+    for i in range(phnum):
+        typ, flags, off, vaddr, paddr, filesz, memsz, align = struct.unpack_from("<IIQQQQQQ", d, phoff + i * phentsize)
+        if typ == 1 and vaddr <= addr and addr + 64 <= vaddr + filesz:
+            o = off + addr - vaddr
+            magic, abi = struct.unpack_from("<II", d, o)
+            if magic != 0x31505041:              # "APP1"
+                break
+            return {"id": _cstr(d[o + 8:o + 32]), "title": _cstr(d[o + 32:o + 64]), "abi": abi}
+    raise PackageError(f"{path}: cz_app_info is not a CZ_ELF_APP descriptor")
+
+
+def _sha_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def make_index(out, czu=None, apps=()):
+    """Write the release index for `update online` / `pkg` (see the docstring).
+    The files are named by their base names: they go next to the index."""
+    lines = ["# CardputerOS release index (tools/mkupdate.py --index)", "format = 1"]
+    if czu:
+        p = read_package(czu)
+        lines += [f"os.version = {p['version']}", f"os.build = {p['build']}",
+                  f"os.file = {os.path.basename(czu)}", f"os.size = {os.path.getsize(czu)}",
+                  f"os.sha256 = {_sha_file(czu)}", f"os.time = {p['created']}"]
+    seen = set()
+    for a in apps:
+        i = elf_app_info(a)
+        if not re.match(r"^[a-z0-9_-]{1,23}$", i["id"]):
+            raise PackageError(f"{a}: app id {i['id']!r} is not usable in the index")
+        if i["id"] in seen:
+            raise PackageError(f"{a}: app id {i['id']} twice")
+        seen.add(i["id"])
+        name = os.path.basename(a)
+        if "/" in name or name.startswith(".") or not name.endswith(".elf"):
+            raise PackageError(f"{a}: bad file name")
+        k = f"app.{i['id']}"
+        lines += [f"{k}.title = {(i['title'] or i['id']).strip()}", f"{k}.abi = {i['abi']}",
+                  f"{k}.file = {name}", f"{k}.size = {os.path.getsize(a)}", f"{k}.sha256 = {_sha_file(a)}"]
+    with open(out, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return lines
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-k", "--kernel", help="kernel image (kernel8.img from tools/build.py)")
     ap.add_argument("-o", "--output", help="package to write (default cardputeros-<ver>-update.czu next to the kernel)")
     ap.add_argument("--info", metavar="CZU", help="show and verify a package")
+    ap.add_argument("--index", metavar="OUT", help="write a release index (with --czu and/or --app)")
+    ap.add_argument("--czu", help="the OS package the index offers")
+    ap.add_argument("--app", nargs="*", default=[], help="ELF apps the index offers")
     args = ap.parse_args()
     try:
+        if args.index:
+            lines = make_index(args.index, args.czu, args.app)
+            print(f"OK {args.index}: " + ("OS " + args.czu if args.czu else "no OS") + f", {len(args.app)} app(s)")
+            return 0
         if args.info:
             p = read_package(args.info)
             print(f"{args.info}: OK")

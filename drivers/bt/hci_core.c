@@ -26,6 +26,7 @@
 #define COD_CARDPUTER   0x200110u   /* service: audio; major: computer; minor: handheld/PDA */
 
 enum { CONN_NONE = 0, CONN_PENDING = 1, CONN_UP = 2, CONN_CLOSING = 3 };
+enum { CONFIRM_LE = 0x100 };
 enum { PAIR_NONE = 0, PAIR_ACTIVE = 1, PAIR_DONE = 2, PAIR_FAILED = 3 };
 
 typedef struct {
@@ -50,6 +51,11 @@ typedef struct {
     bool  confirm_pending;        /* waiting for cz_bt_pairing_reply */
     int   confirm_kind;           /* CZ_BT_PAIR_* or 0x31 (IO cap request) */
     bool  we_initiated;
+    volatile int le_answer;       /* cz_bt_pairing_reply on an LE pairing: -1 pending */
+    /* LE */
+    bt_le_keys_t le;
+    bool  has_ltk;
+    u8    air[6], air_type;       /* the address it advertises with (its private one, or d.addr) */
 } bt_dev_t;
 
 typedef struct {
@@ -88,10 +94,15 @@ static bool discoverable, connectable = true;
 static u64  discoverable_until;
 static int  io_cap = CZ_BT_IO_DISPLAY_YESNO;
 static bool inquiry_active;
+static bool le_bg;                /* the controller waits for one of our LE keyboards */
+static bt_dev_t *le_conn_dev;     /* LE connection the user asked for */
 static volatile bool le_scanning;
 static int  last_status;
 static cz_bt_pair_handler_t pair_handler;
 static struct { cz_bt_listener_t fn; void *arg; } listeners[MAX_LISTENERS];
+
+static void le_bg_start(void);
+static void le_incoming_thread(void *arg);
 
 /* ============================ utilities ==================================== */
 static const char *const status_names[] = {
@@ -219,7 +230,7 @@ static bt_dev_t *dev_get(const u8 a[6])
     if (!d) {   /* evict the stalest idle, unpaired entry */
         for (int i = 0; i < MAX_DEVS; i++) {
             bt_dev_t *c = &devs[i];
-            if (c->has_key || c->conn_state != CONN_NONE || c->pair_state == PAIR_ACTIVE)
+            if (c->has_key || c->has_ltk || c->conn_state != CONN_NONE || c->pair_state == PAIR_ACTIVE)
                 continue;
             if (!d || c->i.last_seen_ms < d->i.last_seen_ms)
                 d = c;
@@ -280,6 +291,11 @@ static void parse_ad(bt_dev_t *d, const u8 *ad, size_t len)
         case 0x0A: if (vl >= 1) d->i.tx_power = (i8)v[0]; break;
         case 0x0D: if (vl >= 3 && !d->i.d.cod) d->i.d.cod = bt_le24(v); break;
         case 0x19: if (vl >= 2) d->i.appearance = bt_le16(v); break;
+        case 0x02: case 0x03:                  /* services: HID without an appearance is a keyboard, too */
+            for (size_t k = 0; k + 2 <= vl; k += 2)
+                if (bt_le16(v + k) == 0x1812 && !d->i.appearance)
+                    d->i.appearance = 0x03C0;
+            break;
         default: break;
         }
         i += 1u + l;
@@ -310,6 +326,78 @@ static void paired_list_update(const u8 a[6], bool add)
     cz_setting_set("bt.paired", out);
 }
 
+static void hex_put(char *out, const u8 *p, int n)
+{
+    for (int i = 0; i < n; i++)
+        snprintf(out + 2 * i, 3, "%02x", p[i]);
+}
+
+static bool hex_get(const char **s, u8 *p, int n)
+{
+    for (int i = 0; i < n; i++, *s += 2) {
+        int h = hexval((*s)[0]), l = h >= 0 ? hexval((*s)[1]) : -1;
+        if (l < 0)
+            return false;
+        p[i] = (u8)(h << 4 | l);
+    }
+    return true;
+}
+
+/* "bt.le.<addr>": LTK, Rand, EDIV, flags (1 IRK, 2 SC, 4 MITM, 8 random address), IRK */
+static void le_key_store(bt_dev_t *d)
+{
+    char k[32], v[96];
+    u8 fl = (u8)((d->le.has_irk ? 1 : 0) | (d->le.sc ? 2 : 0) | (d->le.mitm ? 4 : 0) | (d->i.addr_type & 1 ? 8 : 0));
+    hex_put(v, d->le.ltk, 16);
+    hex_put(v + 32, d->le.rand, 8);
+    hex_put(v + 48, d->le.ediv, 2);
+    hex_put(v + 52, &fl, 1);
+    hex_put(v + 54, d->le.irk, d->le.has_irk ? 16 : 0);
+    addr_key(k, sizeof(k), "bt.le.", d->i.d.addr);
+    cz_setting_set(k, v);
+    addr_key(k, sizeof(k), "bt.dev.", d->i.d.addr);
+    snprintf(v, sizeof(v), "%06x,1,%s", (unsigned)d->i.appearance, d->i.d.name);   /* no class: the appearance */
+    cz_setting_set(k, v);
+    paired_list_update(d->i.d.addr, true);
+    cz_settings_save();
+}
+
+static bool le_key_load(const u8 a[6])
+{
+    char k[32];
+    bt_le_keys_t le;
+    u8 fl;
+    memset(&le, 0, sizeof(le));
+    addr_key(k, sizeof(k), "bt.le.", a);
+    const char *s = cz_setting_get(k, "");
+    if (strlen(s) < 54 || !hex_get(&s, le.ltk, 16) || !hex_get(&s, le.rand, 8) || !hex_get(&s, le.ediv, 2) ||
+        !hex_get(&s, &fl, 1))
+        return false;
+    le.has_irk = (fl & 1) && hex_get(&s, le.irk, 16);
+    le.sc = (fl & 2) != 0;
+    le.mitm = (fl & 4) != 0;
+    bt_dev_t *d = dev_get(a);
+    if (!d)
+        return false;
+    d->le = le;
+    d->has_ltk = true;
+    d->i.d.paired = true;
+    d->i.d.le = true;
+    if (d->conn_state == CONN_NONE) {
+        d->i.addr_type = (fl & 8) ? 1 : 0;
+        memcpy(d->air, a, 6);
+        d->air_type = d->i.addr_type;
+    }
+    addr_key(k, sizeof(k), "bt.dev.", a);
+    s = cz_setting_get(k, "");
+    if (*s) {
+        d->i.appearance = (u16)strtoul(s, NULL, 16);
+        if ((s = strchr(s, ',')) && (s = strchr(s + 1, ',')))
+            dev_set_name(d, (const u8 *)s + 1, strlen(s + 1), true);
+    }
+    return true;
+}
+
 static void key_store(bt_dev_t *d)
 {
     char k[32], v[128];
@@ -328,9 +416,14 @@ static void key_store(bt_dev_t *d)
 static void key_forget(bt_dev_t *d)
 {
     char k[32];
-    d->has_key = false;
+    d->has_key = d->has_ltk = false;
     d->i.d.paired = false;
     memset(d->key, 0, sizeof(d->key));
+    memset(&d->le, 0, sizeof(d->le));
+    bt_hid_forget(d->i.d.addr);
+    addr_key(k, sizeof(k), "bt.le.", d->i.d.addr);
+    if (cz_setting_get(k, "")[0])
+        cz_setting_set(k, "");
     addr_key(k, sizeof(k), "bt.key.", d->i.d.addr);
     cz_setting_set(k, "");
     addr_key(k, sizeof(k), "bt.dev.", d->i.d.addr);
@@ -352,8 +445,10 @@ static void keys_load(void)
             continue;
         addr_key(k, sizeof(k), "bt.key.", a);
         const char *v = cz_setting_get(k, "");
-        if (strlen(v) < 32)
+        if (strlen(v) < 32) {
+            le_key_load(a);
             continue;
+        }
         bt_dev_t *d = dev_get(a);
         if (!d)
             break;
@@ -609,7 +704,7 @@ int bt_acl_send(u16 handle, const u8 *pdu, size_t len, int timeout_ms)
     while (off < len) {
         size_t n = len - off < mtu ? len - off : mtu;
         pkt[0] = H4_ACL;
-        bt_put16(pkt + 1, (u16)(handle | ((off == 0 ? 0x2 : 0x1) << 12)));
+        bt_put16(pkt + 1, (u16)(handle | ((off ? 0x1 : d->le_link ? 0x0 : 0x2) << 12)));
         bt_put16(pkt + 3, (u16)n);
         memcpy(pkt + 5, pdu + off, n);
         if (in_rx && (*cred <= 0 || aq_count)) {
@@ -637,10 +732,18 @@ int bt_acl_send(u16 handle, const u8 *pdu, size_t len, int timeout_ms)
     return 0;
 }
 
+int bt_sco_send(const u8 *pkt, size_t n) { return tx(pkt, n); }
+
 bool bt_conn_alive(u16 handle)
 {
     bt_dev_t *d = dev_by_handle(handle);
     return d && d->conn_state == CONN_UP;
+}
+
+bool bt_conn_encrypted(u16 handle)
+{
+    bt_dev_t *d = dev_by_handle(handle);
+    return d && d->conn_state == CONN_UP && d->i.encrypted;
 }
 
 bool bt_addr_of_handle(u16 handle, u8 addr[6])
@@ -659,6 +762,48 @@ u16 bt_handle_of_addr(const u8 addr[6])
 }
 
 /* ============================ event handlers ================================ */
+/* Paired LE keyboards and mice advertise when they are used: the controller
+ * listens for them (accept list, 22.5 ms every 1.28 s) and connects; the CPU
+ * sleeps.  Any context; does nothing when there is nobody to wait for. */
+static void le_bg_start(void)
+{
+    if (state == CZ_BT_OFF || !info.le || le_scanning || le_bg || le_conn_dev)
+        return;
+    int n = 0;
+    for (int i = 0; i < MAX_DEVS && n < 4; i++) {
+        bt_dev_t *d = &devs[i];
+        if (!d->used || !d->has_ltk || d->conn_state != CONN_NONE || !bt_hid_is_input(&d->i))
+            continue;
+        if (!n++)
+            bt_hci_cmd_async(HCI_LE_CLEAR_ACCEPT_LIST, NULL, 0);
+        u8 b[7];
+        b[0] = d->air_type;
+        bt_put_addr(b + 1, d->air);
+        bt_hci_cmd_async(HCI_LE_ADD_ACCEPT_LIST, b, 7);
+    }
+    if (!n)
+        return;
+    u8 b[25];
+    memset(b, 0, sizeof(b));
+    bt_put16(b + 0, 0x0800);
+    bt_put16(b + 2, 0x0024);
+    b[4] = 1;                              /* whoever is on the accept list */
+    bt_put16(b + 13, 0x0018);
+    bt_put16(b + 15, 0x0028);
+    bt_put16(b + 19, 0x01F4);
+    le_bg = bt_hci_cmd_async(HCI_LE_CREATE_CONN, b, 25) == 0;
+}
+
+/* Before a scan or a connection of our own (thread context). */
+static void le_bg_stop(void)
+{
+    if (!le_bg)
+        return;
+    bt_hci_cmd(HCI_LE_CREATE_CONN_CANCEL, NULL, 0, NULL, 0, 2000);
+    if (BT_WAIT(!le_bg, 1000) < 0)
+        le_bg = false;
+}
+
 static void conn_down(bt_dev_t *d, int reason)
 {
     u16 h = d->i.handle;
@@ -678,8 +823,11 @@ static void conn_down(bt_dev_t *d, int reason)
     if (was_up) {
         bt_l2cap_conn_closed(h);
         bt_a2dp_conn_closed(h);
+        bt_gatt_conn_closed(h);
         CZ_LOGI(BT_TAG, "disconnected %s (0x%02x %s)", dev_label(d), reason, cz_bt_hci_status_str(reason));
+        bt_auto_lost(d->i.d.addr, reason);
         bt_notify(CZ_BT_EV_DISCONNECTED, d->i.d.addr);
+        le_bg_start();
     }
 }
 
@@ -692,6 +840,8 @@ static void conn_up(bt_dev_t *d, u16 handle, bool le)
     d->le_link = le;
     d->i.last_seen_ms = bt_os_ms();
     CZ_LOGI(BT_TAG, "connected %s handle %u%s", dev_label(d), handle, le ? " (LE)" : "");
+    if (!le && !d->we_initiated && d->has_key)
+        bt_auto_incoming(d->i.d.addr);
     if (!le && !d->i.d.name[0] && !d->name_pending) {   /* connected by address: learn the name */
         u8 b[10];
         bt_put_addr(b, d->i.d.addr);
@@ -745,6 +895,17 @@ static void on_inquiry_result(u8 evt, const u8 *p, size_t len)
     }
 }
 
+/* A paired device behind a private address that changes. */
+static bt_dev_t *dev_by_rpa(const u8 a[6])
+{
+    if ((a[0] & 0xC0) != 0x40)
+        return NULL;
+    for (int i = 0; i < MAX_DEVS; i++)
+        if (devs[i].used && devs[i].has_ltk && devs[i].le.has_irk && bt_smp_resolve(devs[i].le.irk, a))
+            return &devs[i];
+    return NULL;
+}
+
 static void on_le_adv(const u8 *p, size_t len)
 {
     if (len < 1)
@@ -757,11 +918,16 @@ static void on_le_adv(const u8 *p, size_t len)
             break;
         u8 a[6];
         bt_get_addr(a, p + off + 2);
-        bt_dev_t *d = dev_get(a);
-        if (!d)
-            return;
+        bt_dev_t *d = atype == 1 ? dev_by_rpa(a) : NULL;
+        if (!d) {
+            d = dev_get(a);
+            if (!d)
+                return;
+            d->i.addr_type = atype;
+        }
         d->i.d.le = true;
-        d->i.addr_type = atype;
+        memcpy(d->air, a, 6);
+        d->air_type = atype;
         parse_ad(d, p + off + 9, dl);
         (void)type;
         found(d, (i8)p[off + 9 + dl]);
@@ -910,6 +1076,11 @@ int cz_bt_pairing_reply(const u8 addr[6], bool accept)
     if (!d || !d->confirm_pending)
         return -CZ_ENOENT;
     d->confirm_pending = false;
+    if (d->confirm_kind == CONFIRM_LE) {
+        d->le_answer = accept;
+        bt_os_wake();
+        return 0;
+    }
     if (d->confirm_kind == EVT_IO_CAP_REQUEST) {
         if (accept)
             d->pair_state = PAIR_ACTIVE;
@@ -918,6 +1089,30 @@ int cz_bt_pairing_reply(const u8 addr[6], bool accept)
         send_confirm(d, accept);
     }
     return 0;
+}
+
+/* The keys are no longer known there: pair again. */
+static int le_secure(bt_dev_t *d)
+{
+    if (d->i.encrypted)
+        return 0;
+    int r = bt_le_encrypt(d->i.handle, d->le.rand, d->le.ediv, d->le.ltk);
+    if (d->enc_status == HCI_ST_KEY_MISSING) {
+        CZ_LOGW(BT_TAG, "%s lost our key: unpaired", dev_label(d));
+        key_forget(d);
+    }
+    return r;
+}
+
+static void le_incoming_thread(void *arg)
+{
+    bt_dev_t *d = arg;
+    u16 h = d->i.handle;
+    int r = le_secure(d);
+    if (r == 0)
+        r = bt_hogp_start(d->i.d.addr, h);
+    if (r < 0 && d->conn_state == CONN_UP && d->i.handle == h)
+        cz_bt_disconnect(d->i.d.addr);
 }
 
 static void on_le_meta(const u8 *p, size_t len)
@@ -935,14 +1130,30 @@ static void on_le_meta(const u8 *p, size_t len)
         u16 h = bt_le16(p + 2) & 0x0FFF;
         u8 a[6];
         bt_get_addr(a, p + 6);
-        bt_dev_t *d = dev_get(a);
-        if (!d)
-            return;
-        d->i.addr_type = p[5];
+        bool bg = le_bg;
+        bt_dev_t *d = le_conn_dev;             /* a cancelled one comes without an address */
+        le_bg = false;
+        le_conn_dev = NULL;
+        if (bg || !d) {
+            if (st)
+                return;
+            for (int i = 0; i < MAX_DEVS && !d; i++)
+                if (devs[i].used && devs[i].i.d.le && !memcmp(devs[i].air, a, 6))
+                    d = &devs[i];
+            if (!d && p[5] == 1)
+                d = dev_by_rpa(a);
+            if (!d && !(d = dev_get(a)))
+                return;
+            d->we_initiated = false;
+        }
         d->i.d.le = true;
-        if (st == 0)
+        if (st == 0) {
             conn_up(d, h, true);
-        else {
+            if (bg && d->has_ltk) {
+                bt_os_thread("bt-hid", le_incoming_thread, d);
+            }
+            le_bg_start();                     /* the others */
+        } else {
             d->conn_status = st;
             d->conn_state = CONN_NONE;
         }
@@ -970,6 +1181,10 @@ void bt_hci_dispatch(const u8 *pkt, size_t len)
         in_rx = false;
         return;
     }
+    if (pkt[0] == H4_SCO) {
+        bt_hfp_sco_rx(pkt, len);
+        return;
+    }
     if (pkt[0] != H4_EVT || len < 3)
         return;
     info.events++;
@@ -992,6 +1207,8 @@ void bt_hci_dispatch(const u8 *pkt, size_t len)
             if (op == HCI_INQUIRY && p[0])
                 inquiry_active = false;
             cmd_done(op, p[0], NULL, 0, p[1]);
+            if (op == HCI_LE_CREATE_CONN && p[0])
+                le_bg = false;
             if (p[0] && (op == HCI_CREATE_CONN || op == HCI_AUTH_REQUESTED || op == HCI_REMOTE_NAME_REQ))
                 CZ_LOGD(BT_TAG, "cmd %04x status 0x%02x", op, p[0]);
         }
@@ -1036,6 +1253,10 @@ void bt_hci_dispatch(const u8 *pkt, size_t len)
             }
         }
         break;
+    case EVT_SYNC_CONN_COMPLETE:
+        if (plen >= 3)
+            bt_hfp_on_sync(p[0], bt_le16(p + 1) & 0x0FFF);
+        break;
     case EVT_CONN_REQUEST:
         if (plen >= 10) {
             bt_get_addr(a, p);
@@ -1061,7 +1282,7 @@ void bt_hci_dispatch(const u8 *pkt, size_t len)
         }
         break;
     case EVT_DISCONN_COMPLETE:
-        if (plen >= 4 && p[0] == 0) {
+        if (plen >= 4 && p[0] == 0 && !bt_hfp_on_disconnect(bt_le16(p + 1) & 0x0FFF)) {
             d = dev_by_handle(bt_le16(p + 1) & 0x0FFF);
             if (d)
                 conn_down(d, p[3]);
@@ -1123,6 +1344,12 @@ void bt_hci_dispatch(const u8 *pkt, size_t len)
             memset(b, 0, sizeof(b));
             bt_put_addr(b, a);
             size_t pl = strlen(pin);
+            d = dev_find(a);
+            if (d && bt_hid_is_input(&d->i)) {       /* an old keyboard: the PIN is typed there */
+                char msg[96];
+                snprintf(msg, sizeof(msg), "Type %s and Enter on %s", pin, dev_label(d));
+                cz_ui_notify("Bluetooth pairing", msg);
+            }
             if (pl > 16)
                 pl = 16;
             b[6] = (u8)pl;
@@ -1205,6 +1432,8 @@ int bt_hci_rx_once(int timeout_ms)
     }
     bt_hci_housekeeping();
     bt_a2dp_housekeeping();
+    bt_avrcp_housekeeping();
+    bt_auto_housekeeping();
     return n > 0 ? 1 : n;
 }
 
@@ -1353,6 +1582,8 @@ static void runtime_reset(void)
     acl_credits = le_credits = 0;
     inquiry_active = false;
     le_scanning = false;
+    le_bg = false;
+    le_conn_dev = NULL;
     for (int i = 0; i < MAX_DEVS; i++) {
         bt_dev_t *d = &devs[i];
         if (!d->used)
@@ -1381,6 +1612,7 @@ static int power_off_locked(void)
 {
     if (state == CZ_BT_OFF && !link_up)
         return 0;
+    bt_auto_cancel();
     if (link_up) {
         bool any = false;
         for (int i = 0; i < MAX_DEVS; i++) {
@@ -1447,6 +1679,8 @@ static int power_on_locked(void)
         return r;
     }
     state = CZ_BT_ON;
+    le_bg_start();
+    bt_auto_power_on();
     bt_notify(CZ_BT_EV_POWER, NULL);
     return 0;
 }
@@ -1530,6 +1764,7 @@ int cz_bt_scan(cz_bt_device_t *out, int max, int timeout_ms)
         inquiry_active = false;
     /* LE active scan, 50 % duty cycle */
     if (info.le) {
+        le_bg_stop();
         u8 sp[7] = { 0x01, 0, 0, 0, 0, 0x00, 0x00 };
         bt_put16(sp + 1, 0x0060);
         bt_put16(sp + 3, 0x0030);
@@ -1549,6 +1784,7 @@ int cz_bt_scan(cz_bt_device_t *out, int max, int timeout_ms)
             cmd_simple(HCI_LE_SET_SCAN_ENABLE, en, 2);
             le_scanning = false;
         }
+        le_bg_start();
         /* BR/EDR devices that sent no name in EIR: remote name request */
         int asked = 0;
         for (int i = 0; i < MAX_DEVS && asked < NAME_RESOLVE_MAX && state != CZ_BT_OFF; i++) {
@@ -1588,13 +1824,15 @@ static int acl_connect(bt_dev_t *d, u64 dl)
     d->we_initiated = true;
     int r;
     if (le) {
+        le_bg_stop();
+        le_conn_dev = d;
         u8 b[25];
         memset(b, 0, sizeof(b));
         bt_put16(b + 0, 0x0060);           /* scan interval */
         bt_put16(b + 2, 0x0030);           /* scan window */
         b[4] = 0;                          /* no white list */
-        b[5] = d->i.addr_type;
-        bt_put_addr(b + 6, d->i.d.addr);
+        b[5] = d->air_type;
+        bt_put_addr(b + 6, d->air);
         b[12] = 0;                         /* own address public */
         bt_put16(b + 13, 0x0018);          /* conn interval 30..50 ms */
         bt_put16(b + 15, 0x0028);
@@ -1613,6 +1851,8 @@ static int acl_connect(bt_dev_t *d, u64 dl)
     }
     if (r < 0) {
         d->conn_state = CONN_NONE;
+        if (le)
+            le_conn_dev = NULL;
         return r;
     }
     r = BT_WAIT(d->conn_status >= 0 || state == CZ_BT_OFF, deadline_left(dl));
@@ -1674,6 +1914,91 @@ static bt_dev_t *dev_for_op(const u8 addr[6], int *err)
     return d;
 }
 
+/* ---- LE pairing: what smp.c needs, and the whole of it ---- */
+int bt_le_encrypt(u16 handle, const u8 rnd[8], const u8 ediv[2], const u8 ltk[16])
+{
+    bt_dev_t *d = dev_by_handle(handle);
+    if (!d)
+        return -CZ_ENOTCONN;
+    u8 b[28];
+    bt_put16(b, handle);
+    memcpy(b + 2, rnd, 8);
+    memcpy(b + 10, ediv, 2);
+    memcpy(b + 12, ltk, 16);
+    d->enc_status = -1;
+    int r = bt_hci_cmd(HCI_LE_START_ENCRYPTION, b, 28, NULL, 0, 2000);
+    if (r < 0)
+        return r;
+    r = BT_WAIT(d->enc_status >= 0 || d->conn_state != CONN_UP, 10000);
+    if (r < 0)
+        return r;
+    return d->enc_status ? bt_hci_err(d->enc_status) : d->i.encrypted ? 0 : -CZ_EAUTH;
+}
+
+static bt_dev_t *pairing_le;                  /* smp.c knows the address on the air */
+
+void bt_pair_show(const u8 addr[6], u32 passkey)
+{
+    u8 p[10];
+    bt_put_addr(p, pairing_le ? pairing_le->i.d.addr : addr);
+    bt_put32(p + 6, passkey);
+    on_passkey_notify(p);
+}
+
+bool bt_pair_confirm(const u8 addr[6], u32 value, u64 dl)
+{
+    bt_dev_t *d = pairing_le;
+    if (!d)
+        return false;
+    int r = pair_handler ? pair_handler(CZ_BT_PAIR_CONFIRM, d->i.d.addr, value) : 1;
+    CZ_LOGI(BT_TAG, "pairing %s: confirm %06u -> %s", dev_label(d), (unsigned)value,
+            r > 0 ? "accept" : r == 0 ? "reject" : "ask user");
+    if (r >= 0)
+        return r > 0;
+    d->le_answer = -1;
+    d->confirm_pending = true;
+    d->confirm_kind = CONFIRM_LE;
+    BT_WAIT(d->le_answer >= 0 || d->conn_state != CONN_UP, deadline_left(dl));
+    d->confirm_pending = false;
+    return d->le_answer > 0;
+}
+
+static int le_pair(bt_dev_t *d, u64 dl)
+{
+    CZ_LOGI(BT_TAG, "pairing with %s (LE)", dev_label(d));
+    int r = acl_connect(d, dl);
+    if (r < 0)
+        return r;
+    if (d->has_ltk)
+        key_forget(d);
+    if (d->i.encrypted)                        /* only a new link pairs anew */
+        return -CZ_EBUSY;
+    d->pair_state = PAIR_ACTIVE;
+    pairing_le = d;
+    bt_le_keys_t k;
+    r = bt_smp_pair(d->i.handle, local_addr, d->air, d->air_type, io_cap, &k, dl);
+    pairing_le = NULL;
+    if (r < 0) {
+        cz_bt_disconnect(d->i.d.addr);
+        return r;
+    }
+    d->le = k;
+    d->has_ltk = true;
+    d->i.d.paired = true;
+    d->i.key_type = k.mitm ? 5 : 4;
+    d->i.addr_type = d->air_type;
+    if (k.has_irk && !dev_find(k.id_addr)) {   /* its real address: the private one changes */
+        memcpy(d->i.d.addr, k.id_addr, 6);
+        d->i.addr_type = k.id_type;
+    }
+    le_key_store(d);
+    CZ_LOGI(BT_TAG, "paired with %s (LE%s)", dev_label(d), k.sc ? ", secure connections" : "");
+    bt_notify(CZ_BT_EV_PAIRED, d->i.d.addr);
+    if (bt_hid_is_input(&d->i))
+        bt_hogp_start(d->i.d.addr, d->i.handle);
+    return 0;
+}
+
 int cz_bt_pair(const u8 addr[6], int timeout_ms)
 {
     int r = 0;
@@ -1685,9 +2010,9 @@ int cz_bt_pair(const u8 addr[6], int timeout_ms)
         timeout_ms = 30000;
     u64 dl = bt_os_ms() + (u64)timeout_ms;
     if (d->i.d.le && !d->i.bredr) {
-        CZ_LOGW(BT_TAG, "%s is LE only: LE pairing (SMP) is not supported", dev_label(d));
-        r = -CZ_ENOSYS;
-        goto out;
+        r = le_pair(d, dl);
+        le_bg_start();
+        goto fail_le;
     }
     CZ_LOGI(BT_TAG, "pairing with %s", dev_label(d));
     r = acl_connect(d, dl);
@@ -1701,11 +2026,14 @@ int cz_bt_pair(const u8 addr[6], int timeout_ms)
     if (r == 0 && !d->has_key)
         r = -CZ_EAUTH;
 fail:
+fail_le:
     d->pair_state = r == 0 ? PAIR_DONE : PAIR_FAILED;
     if (r < 0) {
         CZ_LOGW(BT_TAG, "pairing with %s failed: %d (hci 0x%02x %s)", dev_label(d), r, last_status,
                 cz_bt_hci_status_str(last_status));
         bt_notify(CZ_BT_EV_PAIR_FAILED, d->i.d.addr);
+    } else if (d->has_key && bt_hid_is_input(&d->i)) {
+        bt_hid_connect(d->i.d.addr, d->i.handle);          /* paired either way; it can connect later */
     }
 out:
     bt_os_unlock();
@@ -1713,6 +2041,21 @@ out:
 }
 
 int cz_bt_connect(const u8 addr[6], int timeout_ms)
+{
+    int r = cz_bt_connect_link(addr, timeout_ms);
+    bt_dev_t *d = dev_find(addr);
+    if (r < 0 || !d || !bt_hid_is_input(&d->i))
+        return r;
+    bt_os_lock();
+    if (d->has_key && !d->le_link)
+        r = bt_hid_connect(d->i.d.addr, d->i.handle);
+    else if (d->has_ltk && d->le_link)
+        r = bt_hogp_start(d->i.d.addr, d->i.handle);
+    bt_os_unlock();
+    return r;
+}
+
+int cz_bt_connect_link(const u8 addr[6], int timeout_ms)
 {
     int r = 0;
     bt_os_lock();
@@ -1729,6 +2072,9 @@ int cz_bt_connect(const u8 addr[6], int timeout_ms)
         if (r < 0)
             CZ_LOGW(BT_TAG, "authentication with %s failed: %d", dev_label(d), r);
     }
+    if (r == 0 && d->has_ltk && d->le_link)
+        r = le_secure(d);
+    le_bg_start();
 out:
     bt_os_unlock();
     return r;
@@ -1762,7 +2108,7 @@ out:
 int cz_bt_unpair(const u8 addr[6])
 {
     bt_dev_t *d = dev_find(addr);
-    if (!d || !d->has_key) {
+    if (!d || (!d->has_key && !d->has_ltk)) {
         /* still clear any stale settings entry */
         bt_dev_t tmp;
         memset(&tmp, 0, sizeof(tmp));
@@ -1880,6 +2226,24 @@ int cz_bt_device_info(const u8 addr[6], cz_bt_devinfo_t *out)
     if (!d)
         return -CZ_ENOENT;
     *out = d->i;
+    return 0;
+}
+
+int cz_bt_link_info(const u8 addr[6], int *rssi, int *quality)
+{
+    bt_dev_t *d = dev_find(addr);
+    if (!d || d->conn_state != CONN_UP)
+        return -CZ_ENOTCONN;
+    u8 h[2], r[8];
+    bt_put16(h, d->i.handle);
+    int n = cz_bt_hci_command(HCI_READ_RSSI, h, 2, r, sizeof(r), 500);
+    if (n < 0)
+        return n;
+    if (n < 4 || r[0])
+        return -CZ_EIO;
+    *rssi = (i8)r[3];
+    n = cz_bt_hci_command(HCI_READ_LINK_QUALITY, h, 2, r, sizeof(r), 500);
+    *quality = n >= 4 && !r[0] ? r[3] : -1;
     return 0;
 }
 

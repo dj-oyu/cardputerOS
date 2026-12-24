@@ -17,11 +17,14 @@
  * are already built: a signature, a constant, or the size or layout of a
  * struct they allocate or read (services/appmod/abi.c checks the usual ones).
  * Apps built for another number are refused. */
-#define CZ_APP_ABI 1
+#define CZ_APP_ABI 2
 
 /* Bring the list up to date with the card.  Returns 1 if anything changed, 0
  * if not, or a negative error (-CZ_ENODEV: no card; the list is kept). */
 int cz_appmod_rescan(void);
+
+/* Changes whenever the list does. */
+u32 cz_appmod_generation(void);
 
 /* The installed apps.  Entries stay valid (and at the same address) for ever,
  * also after the app was removed or replaced. */

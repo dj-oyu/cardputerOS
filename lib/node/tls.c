@@ -1,5 +1,6 @@
 #ifdef CZ_OXIDE_SHELL
 #include "io.h"
+#include <cz/proc.h>
 #include <cz/crypto.h>
 #include <cz/mem.h>
 #include <cz/vfs.h>
@@ -249,7 +250,7 @@ static int enqueue(node_io_t *io, node_tls_t *t)
     io->last = t;
     if (!io->loading) {
         io->loading = true;
-        if (!cz_thread_create("node-pem", load_queue, io, 128u << 10, CZ_PRIO_NORMAL)) {
+        if (!cz_proc_thread_create("node-pem", load_queue, io, 128u << 10, CZ_PRIO_NORMAL)) {
             io->first = io->last = NULL;
             io->loading = false;
             node_tls_free(t);

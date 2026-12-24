@@ -22,13 +22,15 @@ Goals: instant boot, small, long battery life, WiFi + Bluetooth, SSH (server and
 Public APIs are in `include/cz/*.h` — that is the contract between modules.
 
 ## Execution model
-* Core 0 runs the whole kernel, every thread and every IRQ. Cores 1-3 only run compute units for
-  `cz_pool_run()` (`include/cz/pool.h`, [modules/kernel.md](modules/kernel.md)): they stay parked in
-  the firmware's WFE loop until the first use, and sleep in WFI between jobs (power).
+* Core 0 runs the whole system. Cores 1-3 sleep (power); `cz_parallel_for()` (`cz/smp.h`) lends them to one
+  computation at a time, whose items only read and write memory ([modules/kernel.md](modules/kernel.md), "Worker cores").
 * **Cooperative threads** (`cz_thread_create`). A thread runs until it blocks or calls `cz_yield()`.
   No locks are needed between threads except across blocking calls (`cz_mutex_t`).
 * IRQ handlers are short; they wake threads with `cz_waitq_wake_*` / `cz_sem_post`.
-* Threads run on SP_EL0, exceptions on a dedicated SP_EL1 stack. FP/SIMD is enabled everywhere and
+* **Privilege.** The kernel, drivers, built-in apps and Python run at EL1 and are trusted. ELF apps from the card run at
+  EL0, each in an address space of its own, with system calls and permissions ([modules/elf.md](modules/elf.md)). They are
+  the only code that is preempted.
+* Kernel threads run on SP_EL0, exceptions on a dedicated SP_EL1 stack. FP/SIMD is enabled everywhere and
   fully saved on IRQ entry.
 * **Tickless idle**: with nothing runnable the scheduler programs the ARM generic timer for the earliest
   sleeper and executes WFI. There is no periodic tick (except the 10 ms PV poll in the emulator).
@@ -42,7 +44,8 @@ the first start and binds to the kernel's public API by symbol name. They run li
 address space, same `CZ_APP()` / `CZ_SHELL_CMD()` registration. See [modules/appmod.md](modules/appmod.md).
 
 ## Memory
-Identity mapped, 2 MiB blocks (first 2 MiB with 4 KiB pages; page 0 unmapped to trap NULL).
+Identity mapped, 2 MiB blocks (first 2 MiB with 4 KiB pages; page 0 unmapped to trap NULL). The kernel image
+is mapped write-xor-execute, and nothing outside its code is executable. ELF apps live from 4 to 5 GiB in tables of their own.
 Heap = end of image .. 0x1A000000 (cacheable). 16 MiB non-cacheable DMA pool at 0x1A000000.
 16 MiB PV window at 0x1B000000 (emulator only). Peripherals as Device-nGnRnE.
 
@@ -57,7 +60,7 @@ Drivers register HAL backends (`cz_display_register_backend`, `cz_audio_register
 platform; everything above the HAL is identical on hardware and in the emulator.
 
 ## Power strategy (battery life)
-* Only core 0 running unless a pool job needs more; WFI whenever idle; no periodic tick.
+* Only core 0 running unless a computation is shared; WFI whenever idle; no periodic tick.
 * CPU clock scaled via the firmware mailbox (600 MHz idle / up to 1 GHz under load, policy in services/power).
 * Display: dim after inactivity, then backlight off + ST7789 sleep-in; any key wakes.
 * Codec + speaker amp powered down when no audio stream is open; I2S/DMA stopped.

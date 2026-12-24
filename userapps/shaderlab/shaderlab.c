@@ -1,5 +1,5 @@
 /* Shader Lab: programmable shaders on the CPU, with ShapoGFX's 3D renderer.
- * The frame is cut into bands and rendered by the worker pool on all cores
+ * The frame is cut into bands and rendered with cz_parallel_for() on all cores
  * (Enter: one core, to compare).  Drawing is in lab.cpp.
  *
  * Shell: shaderlab [open | bench [FRAMES] | show SHADER MODEL]              */
@@ -9,7 +9,7 @@
 #include <cz/hal.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
-#include <cz/pool.h>
+#include <cz/smp.h>
 #include <cz/tty.h>
 #include <cz/ui.h>
 #include <stdio.h>
@@ -17,7 +17,7 @@
 #include <string.h>
 
 _Static_assert(LAB_W == CZ_LCD_WIDTH && LAB_H == CZ_UI_APP_H, "the renderer draws the whole app area");
-_Static_assert(LAB_CTXS == CZ_POOL_CORES, "one render context per core");
+_Static_assert(LAB_CTXS == CZ_MAX_CORES, "one render context per core");
 
 #define BANDS     20                    /* units per frame: small enough to balance the load */
 #define FRAME_MS  16
@@ -26,30 +26,36 @@ static struct {
     lab_scene_t scene;
     int  cores;
     bool paused, hud;
-} ui = { .cores = CZ_POOL_CORES, .hud = true };
+} ui = { .cores = CZ_MAX_CORES, .hud = true };
 
 typedef struct {
     lab_t *lab;
     u16   *pixels;
 } job_t;
 
-static void band_unit(void *ctx, int i)
+static void band(void *ctx, int i, int core)
 {
     const job_t *j = ctx;
     const int y0 = LAB_H * i / BANDS, y1 = LAB_H * (i + 1) / BANDS;
-    lab_render(j->lab, cz_pool_core(), y0, y1 - y0, j->pixels);
+    lab_render(j->lab, core, y0, y1 - y0, j->pixels);
 }
 
-/* Returns the time in us, or a negative error */
+/* Returns the time in us */
 static int render(lab_t *lab, const lab_scene_t *scene, int cores, u16 *pixels, lab_stats_t *st)
 {
     job_t job = { lab, pixels };
-    const cz_pool_spec_t spec = { .unit = band_unit, .ctx = &job, .n = BANDS, .cores = cores };
     const u64 t0 = cz_time_us();
     lab_begin(lab, scene);
-    const int r = cz_pool_run(&spec);
+    if (cores > 1) {
+        cz_parallel_for(BANDS, band, &job);
+    } else {
+        for (int i = 0; i < BANDS; i++) {
+            band(&job, i, 0);
+            cz_yield();
+        }
+    }
     lab_end(lab, st);
-    return r < 0 ? r : (int)(cz_time_us() - t0);
+    return (int)(cz_time_us() - t0);
 }
 
 static void draw_hud(int us, int fps10)
@@ -78,7 +84,7 @@ static bool handle_key(int code)
     case CZ_KEY_LEFT:  s->shader = (s->shader + LAB_SHADERS - 1) % LAB_SHADERS; break;
     case CZ_KEY_DOWN:  s->model = (s->model + 1) % LAB_MODELS; break;
     case CZ_KEY_UP:    s->model = (s->model + LAB_MODELS - 1) % LAB_MODELS; break;
-    case CZ_KEY_ENTER: ui.cores = ui.cores == 1 ? CZ_POOL_CORES : 1; break;
+    case CZ_KEY_ENTER: ui.cores = ui.cores == 1 ? CZ_MAX_CORES : 1; break;
     case CZ_KEY_SPACE: ui.paused = !ui.paused; break;
     case CZ_KEY_H:     ui.hud = !ui.hud; break;
     default: break;
@@ -165,12 +171,7 @@ static int bench(cz_tty_t *tty, int frames)
                 const lab_scene_t sc = { .shader = s, .model = i % LAB_MODELS, .time = (float)i * 0.3f,
                                          .angle = (float)i * 0.4f };
                 memset(pix, 0, LAB_W * LAB_H * sizeof(u16));
-                const int r = render(lab, &sc, k ? CZ_POOL_CORES : 1, pix, &st);
-                if (r < 0) {
-                    cz_tty_printf(tty, "shaderlab: worker pool error %d\n", r);
-                    bad = 1;
-                    goto out;
-                }
+                const int r = render(lab, &sc, k ? CZ_MAX_CORES : 1, pix, &st);
                 us[k] += (u32)r;
                 sum[k] = sum[k] * 31u + hash_pixels(pix);
                 dropped += st.dropped;
@@ -182,7 +183,7 @@ static int bench(cz_tty_t *tty, int frames)
         const u32 ratio = us[1] ? us[0] * 100u / us[1] : 0;
         bad |= !ok;
         cz_tty_printf(tty, "%-9s 1 core %3u.%02u ms   %d cores %3u.%02u ms   x%u.%02u   %s\n", lab_shader_name(s),
-                      us[0] / 1000, us[0] / 10 % 100, CZ_POOL_CORES, us[1] / 1000, us[1] / 10 % 100, ratio / 100,
+                      us[0] / 1000, us[0] / 10 % 100, CZ_MAX_CORES, us[1] / 1000, us[1] / 10 % 100, ratio / 100,
                       ratio % 100, ok ? "same picture" : (dropped ? "DROPPED" : "PICTURES DIFFER"));
     }
 out:

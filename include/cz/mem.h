@@ -56,5 +56,14 @@ void  cz_dma_free(void *p);
 void cz_dcache_clean(const void *addr, size_t len);       /* write back      */
 void cz_dcache_invalidate(void *addr, size_t len);        /* discard         */
 void cz_dcache_clean_invalidate(const void *addr, size_t len);
-/* After writing code to memory, before running it (on any core). */
+/* Make code just written to [addr, addr+len) executable: cleans the data
+ * cache to the point of unification and invalidates the instruction cache
+ * for the range, on every core (loaders: services/elf, services/appmod). */
 void cz_icache_sync(const void *addr, size_t len);
+/* Heap memory is not executable.  A loader or compiler of the kernel allows it
+ * for its code with cz_exec_add(), and takes that back with the same range
+ * before it frees the memory.  Counted, in units of 2 MiB (4 KiB below 16 MiB):
+ * the neighbours in the same block become executable too.  Never for code at
+ * EL0.  Thread context only. */
+void cz_exec_add(const void *addr, size_t len);
+void cz_exec_remove(const void *addr, size_t len);

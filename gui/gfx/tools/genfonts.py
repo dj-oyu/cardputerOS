@@ -4,6 +4,7 @@ permissively licensed BDF sources.
 
   cz_font_5x7   status bar   X11 misc-fixed 5x7            (public domain)
   cz_font_6x8   terminal     X11 misc-fixed 6x9, cropped to 8 rows (public domain)
+                             + half-width katakana from Misaki Gothic (U+FF61-FF9F)
                              + procedurally drawn box drawing (U+2500-257F),
                              block elements (U+2580-259F), braille (U+2800-28FF)
                              and DEC scan lines (U+23BA-23BD) that tile the 6x8 cell
@@ -16,6 +17,10 @@ permissively licensed BDF sources.
                              Latin Extended, Greek, Cyrillic, arrows, box drawing, ...
   cz_font_ja12  CJK fallback X11 misc-fixed 12x13ja        (public domain)
                              kana, CJK symbols, fullwidth forms, JIS X 0208 level-1 kanji
+  cz_font_misaki8  CJK fallback of cz_font_6x8 (terminal: a wide character takes two
+                             6x8 cells): Misaki Gothic 8x8 (M+ style free licence,
+                             Num Kadoma), the full-width glyphs: kana, symbols, fullwidth
+                             forms, JIS X 0208 level-1 and level-2 kanji
 
 Usage:
   python3 gui/gfx/tools/genfonts.py [--src DIR] [--out gui/gfx/fonts]
@@ -31,6 +36,7 @@ import struct
 import sys
 import unicodedata
 import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 XORG = "https://gitlab.freedesktop.org/xorg/font/misc-misc/-/raw/master/"
@@ -43,6 +49,8 @@ SOURCES = {
     "12x13ja.bdf": (XORG + "12x13ja.bdf", "29f1edcfe319996a7c228bcb28f7445153fe16bcbcecd83fef8e8b946e2ee5ee"),
     "ProggyClean.pcf.gz": (PROGGY + "ProggyOriginal/ProggyClean.pcf.gz",
                            "5893e0b853d6dd1d9ee59636fbffbc5e6de77cb4ed1ad6cdedc45682cc70a4ea"),
+    "misaki_bdf_2021-05-05.zip": ("https://littlelimit.net/arc/misaki/misaki_bdf_2021-05-05.zip",
+                                  "a275f173cf5935890f84d3e65d05b1bf73028e4d4bf41cb3de0ef3b5ebe8e217"),
 }
 
 
@@ -554,9 +562,16 @@ def gen_6x8(src, out):
         ext[cp] = scanline_glyph(cp, w, h)
     for cp, art in ART_6X8.items():
         ext[cp] = from_art(art, w, h)
+    # half-width katakana (U+FF61-FF9F): Misaki's 4x8 glyphs, one column in
+    mgl, masc = misaki_glyphs(src)
+    for cp in range(0xFF61, 0xFFA0):
+        if cp in mgl:
+            g = mgl[cp]
+            ext[cp] = place((g[0], g[1], g[2] + 1, g[3], g[4]), w, h, masc)
     emit(os.path.join(out, "font_6x8.c"), "cz_font_6x8", "misc-fixed-6x8", w, h, 6, 0x20, 0xFF,
          dense, ext, "X11 misc-fixed 6x9 (cropped to 6x8): \"Public domain font.  Share and enjoy.\"; "
-         "box drawing, block elements, braille and scan lines are generated")
+         "box drawing, block elements, braille and scan lines are generated; half-width katakana "
+         "from Misaki Gothic (see gui/gfx/fonts/LICENSE-misaki.txt)", fallback="cz_font_misaki8")
 
 
 def gen_8x16(src, out):
@@ -639,6 +654,38 @@ def gen_ja12(src, out):
          "JIS level-1 kanji")
 
 
+def misaki_glyphs(src):
+    """Misaki Gothic's BDF glyphs (from the pinned archive) and its ascent."""
+    z = fetch(src, "misaki_bdf_2021-05-05.zip")
+    bdf = os.path.join(src, "misaki_gothic.bdf")
+    with zipfile.ZipFile(z) as zf:
+        data = zf.read("misaki_gothic.bdf")
+    with open(bdf, "wb") as f:
+        f.write(data)
+    gl, asc, desc = parse_bdf(bdf)
+    return gl, asc
+
+
+def gen_misaki8(src, out):
+    """Misaki Gothic: an 8x8 Japanese font.  Only the full-width glyphs (East
+    Asian Width W/F): they fill two 6x8 terminal cells.  The baseline is set to
+    the 6x8 font's (6) so the glyph rows land on the cell rows unshifted."""
+    gl, asc = misaki_glyphs(src)
+    w, h = 8, 8
+    sel = {}
+    for cp, g in gl.items():
+        if cp < 0x2E80 or cp >= 0x10000 or unicodedata.east_asian_width(chr(cp)) not in ("W", "F"):
+            continue
+        cell = place(g, w, h, asc)
+        if any(any(r) for r in cell) or cp == 0x3000:      # (the ideographic space is blank)
+            sel[cp] = cell
+    emit(os.path.join(out, "font_misaki8.c"), "cz_font_misaki8", "misaki-gothic-8x8", w, h, 6, 1, 0,
+         {}, sel, "Misaki Gothic 8x8, Num Kadoma (littlelimit.net): \"Unlimited permission is granted "
+         "to use, copy, and distribute it, with or without modification, either commercially and "
+         "noncommercially\" (see gui/gfx/fonts/LICENSE-misaki.txt); the full-width glyphs, the "
+         "fallback of cz_font_6x8")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", default=os.path.join(ROOT, "build", "fontsrc"))
@@ -650,6 +697,7 @@ def main():
     gen_6x8(a.src, a.out)
     gen_8x16(a.src, a.out)
     gen_ja12(a.src, a.out)
+    gen_misaki8(a.src, a.out)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,8 @@ typedef struct {
 
 static entry_t *entries[MAX_APPS];
 static int nentries;
+static u32 generation;
+u32 cz_appmod_generation(void) { return generation; }
 static image_t *images;
 static cz_mutex_t lock = CZ_MUTEX_INIT(lock);     /* list and loading; all of them read the card */
 
@@ -265,6 +267,7 @@ int cz_appmod_rescan(void)
             entries[i]->present = false;
             changed = true;
         }
+    generation += changed;
     cz_mutex_unlock(&lock);
     return r < 0 ? r : changed;
 }
@@ -326,6 +329,7 @@ static image_t *load(entry_t *e, char *err, size_t errlen)
     }
     czapp_link(file, mem, cz__app_exports, cz__app_exports_count);
     cz_icache_sync(mem, h->img_size);
+    cz_exec_add(mem, h->img_size);          /* for good: images are never freed */
     im->crc = h->crc;
     im->size = h->mem_size;
     im->base = mem;

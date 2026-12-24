@@ -1335,6 +1335,7 @@ void tgl_jit(tgl_vm_t *vm)
             j->entry = NULL;
 #ifdef __aarch64__
             cz_icache_sync(vm->jit, vm->jit_bytes);
+            cz_exec_add(vm->jit, vm->jit_bytes);
 #endif
         } else {
             cz_free(vm->save);

@@ -1,9 +1,8 @@
 /* CardputerOS kernel API.
  *
  * Execution model (IMPORTANT for every module):
- *   - Everything runs on core 0.  Cores 1-3 only run the compute units of
- *     cz_pool_run() (include/cz/pool.h) and may not call this API; they stay
- *     off until the first use and sleep when there is no work (battery).
+ *   - Everything runs on core 0.  Cores 1-3 sleep; cz_parallel_for() (cz/smp.h)
+ *     lends them to one computation at a time.
  *   - Threads are COOPERATIVE: a thread runs until it blocks (sleep, wait,
  *     mutex, I/O) or calls cz_yield().  Long computations (decoders, crypto)
  *     must call cz_yield() every few milliseconds.
@@ -136,6 +135,41 @@ int  cz_thread_get_prio(cz_thread_t *t);        /* effective priority */
  * switch: an overflow panics with "stack overflow in thread '<name>'".   */
 void cz_thread_join(cz_thread_t *t);
 
+/* Per-thread pointers owned by subsystems (CZ_TLS_UI: the app context of
+ * an app thread, CZ_TLS_GFX: its drawing context).  A new thread starts with its
+ * creator's values, so helper threads of an app draw into the app's window.
+ * set_local(NULL, ...) sets the caller's own slot. */
+enum { CZ_TLS_UI = 0, CZ_TLS_GFX = 1, CZ_TLS_SLOTS = 2 };
+void *cz_thread_local(int slot);
+void  cz_thread_set_local(cz_thread_t *t, int slot, void *v);
+/* Every thread whose slot holds old gets v instead (a drawing context that
+ * goes away, and the threads that inherited it); returns how many. */
+int   cz_thread_local_replace(int slot, void *old, void *v);
+
+/* Run fn(arg) in the calling thread but on another stack (stack_top = one
+ * past its highest byte; rounded down to 16 bytes).  For code that needs a
+ * deep stack now and then (FreeType's rasteriser) without giving every
+ * thread one.  fn must not block or yield: another thread could then take
+ * the same stack.  Interrupts run on their own stack (SP_EL1). */
+void  cz_call_on_stack(void (*fn)(void *), void *arg, void *stack_top);
+
+/* ---- threads that run an ELF app at EL0 (services/elf) ----
+ * Kernel code runs until it blocks or yields.  A thread that runs an app at
+ * EL0 (cz/uspace.h) may be stopped anywhere there: it calls user_resched
+ * before it goes back to EL0, where threads of a higher priority run first and
+ * an app that has not waited for ~100 ms shares the CPU at the lowest priority.
+ *
+ * set_user marks the calling thread (NULL: no longer) with its owner's data.
+ * abort asks for the end of such a thread: user_resched then returns false, and
+ * a wait between set_intr(true) and set_intr(false) ends as if it had timed
+ * out.  set_intr returns false when the thread is to end.  abort returns false
+ * if t is no such thread, or hogs_only and it does not keep the CPU. */
+void  cz_thread_set_user(void *user);
+void *cz_thread_user(void);
+bool  cz_thread_user_resched(void);
+bool  cz_thread_set_intr(bool on);
+bool  cz_thread_abort(cz_thread_t *t, bool hogs_only);
+
 /* Thread statistics for `ps`/`top`. Returns number filled. */
 typedef struct {
     char name[24];
@@ -146,6 +180,7 @@ typedef struct {
     u32  timer_wakes;      /* times the timer woke it (sleeps, wait timeouts) */
     int  pid;              /* process (include/cz/proc.h); 0 = kernel     */
     int  base_prio;        /* prio is the effective (maybe inherited) one */
+    uintptr_t timer_wake_pc; /* caller of the sleep / wait the timer ended last (0: none) */
 } cz_thread_info_t;
 int  cz_thread_list(cz_thread_info_t *out, int max);
 u64  cz_idle_time_us(void);   /* total time spent in WFI */

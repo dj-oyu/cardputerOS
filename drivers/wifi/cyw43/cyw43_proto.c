@@ -473,11 +473,18 @@ int cyw_join_event(cyw_join_t *j, const cyw_event_t *ev)
         else if (ev->status == CYW_E_STATUS_NO_NETWORKS)
             j->result = j->auth_fail ? -CZ_EAUTH : -CZ_ENOENT;
         else
-            j->result = j->auth_fail ? -CZ_EAUTH : -CZ_EIO;
+            j->result = j->auth_fail ? -CZ_EAUTH : j->auth_noreply ? -CZ_EHOSTUNREACH : -CZ_EIO;
         break;
     case CYW_E_AUTH:
+        /* status TIMEOUT: our authentication frames got no answer.  Except
+         * with SAE (WPA3), this step is open authentication and the password
+         * comes later, in the 4-way handshake: so it is not a wrong password.
+         * Seen on the device when joining again soon after leaving the AP
+         * (gaps up to 40 s, HW_BRINGUP runs 23-24); the next attempt joins. */
         if (ev->status == CYW_E_STATUS_SUCCESS)
-            j->auth_fail = false;
+            j->auth_fail = j->auth_noreply = false;
+        else if (ev->status == CYW_E_STATUS_TIMEOUT && !j->sae)
+            j->auth_noreply = true;
         else if (ev->status != CYW_E_STATUS_UNSOLICITED)
             j->auth_fail = true;
         break;

@@ -42,6 +42,8 @@
 #define ES8389_ADC_HPF1         0x24
 #define ES8389_ADC_HPF2         0x25
 #define ES8389_OSR_VOL          0x26
+#define ES8389_ADCL_VOL         0x27
+#define ES8389_ADCR_VOL         0x28
 #define ES8389_ADC_MUTE         0x2F
 #define ES8389_SYSTEM30         0x30
 #define ES8389_DAC_FORMAT_MUTE  0x40
@@ -79,6 +81,12 @@
 #define ES8389_STATE_ON         13      /* CSM state "Normal"  (datasheet reg 0xF1) */
 #define ES8389_STATE_STANDBY    7       /* CSM state "Standby" */
 #define ES8389_DAC_VOL_0DB      0xBF    /* -95.5 dB + 0.5 dB * reg */
+#define ES8389_ADC_VOL_0DB      0xBF    /* the same scale */
+/* MIC1/2_GAIN[6:4], the vendor driver's "PGAL / PGAR Select" */
+#define ES8389_PGAL_LINE1P      5
+#define ES8389_PGAL_LINE2P      6
+#define ES8389_PGAR_LINE2N      5
+#define ES8389_PGAR_LINE1N      6
 
 int  es8389_probe(u8 *id0, u8 *id1);          /* 0 if the codec ACKs          */
 int  es8389_init(void);                       /* vendor init + standby        */
@@ -91,6 +99,11 @@ int  es8389_power_on(void);                   /* bias ON (needs SCLK running, sl
 int  es8389_standby(void);                    /* bias STANDBY (sleeps ~80 ms)  */
 int  es8389_mute(bool mute);                  /* DAC soft mute (unmute re-powers CSM if needed) */
 int  es8389_set_volume(int percent);          /* 0..100 -> DAC volume, 0 = mute */
+/* ADC on: LIN1 / RIN1 (line 1, the built-in microphone) or LIN2 / RIN2 (line 2, the
+ * headset's); the signal is on the left channel.  gain: the PGA, 0..42 dB in 3 dB steps.
+ * es8389_power_on() has to have run; es8389_mic_off() mutes the ADC again. */
+int  es8389_mic_on(int line, int gain_db);
+int  es8389_mic_off(void);
 int  es8389_shutdown(void);                   /* deep power off (needs es8389_init again) */
 int  es8389_read(u8 reg, u8 *val);
 int  es8389_write(u8 reg, u8 val);            /* debug (shell `audio reg`) */

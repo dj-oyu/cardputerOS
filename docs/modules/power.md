@@ -40,6 +40,9 @@ Everything is timer driven (one-shot `cz_timer` re-armed to the next deadline); 
   sampling at 250 ms–1 s while the display sleeps, so audio decoding still gets the max clock. Without it,
   sampling relaxes to 4 s in SLEEP. The audio driver and player already use it.
 * `cz_pm_add_listener(cb)`: called from the `pm` thread after each display state change (WiFi PS etc.).
+* HDMI: the UI's PM listener blanks the HDMI desktop together with the LCD (SLEEP → `wm_power(false)` →
+  the HDMI output is powered down with `SET_DISPLAY_POWER`; wake → on). Without a monitor, or when nothing
+  is shown on it for 5 s after boot, the HDMI output is off. See [hdmi.md](hdmi.md).
 * `cz_pm_set_timeouts()` is not persisted. `power timeouts D S` and the Settings app persist.
 * Battery: logs every % change. Warns once at 15/10/5 % with `cz_ui_notify` ("Battery low: N%"); the warnings
   re-arm above 20 % or while charging. At ≤ `power.critical_pct` (default 2, 0 = off), or when the gauge sets
@@ -63,6 +66,16 @@ it drops back (`over_voltage_min`). With `skip_turbo = true` the ARM would run a
 Turbo would also move the VPU core clock if `core_freq_min` != `core_freq`; config.txt pins both to 250 MHz
 (SPI/I2C dividers depend on it). Guard: on hardware the core clock is re-read after each change; if it moved,
 the CPU is pinned to the minimum for the session and an error is logged.
+
+## Worker cores
+
+Computations may share cores 1-3 (`cz_parallel_for()`, [kernel.md](kernel.md)). `cores_update()` in `pm.c` limits how many:
+`power.cores` (default 4), one with the `powersave` policy or on battery at 10 % and below, two from 75 °C (the firmware
+throttles at 80-85 °C). It runs with the battery check, once a minute, and when the policy changes. On the device,
+four busy cores at 1 GHz went from 45 to 59 °C in 55 s, without throttling (run 47). On battery,
+one busy core draws 111 mA more than the idle system and four draw 398 mA more, for 3.9 times the work: the same work costs about
+9 % less. Sleeping workers draw nothing measurable. The voltage fell by about 45 mV at 95 % charge; it was not measured at a low one,
+so the 10 % limit is an estimate. The governor sees core 0 only, which always takes part in a computation.
 
 ## Shutdown / reboot
 
@@ -100,7 +113,7 @@ This also works while the display sleeps.
   `GET_DOMAIN_STATE` (0x00030030) reports it on; without that tag nothing is sent. HDMI and VEC stay on even then
   (the firmware's own display output may use them) unless `power.trim=2`. `power trim` shows the counts.
 * What is not possible on BCM2837 bare metal:
-  * no CPU core power gating (cores 1–3 stay in WFE in the boot stub);
+  * no CPU core power gating (cores 1–3 stay in WFE in the boot stub, and in WFI once they were used);
   * no DVFS below `arm_freq_min` (the firmware owns the voltage);
   * no suspend-to-RAM.
 
@@ -162,6 +175,89 @@ The QEMU self test covers:
 
 Also checked with czrun: reboot (`power reboot -f`), battery 1 % → automatic power off, and settings persisting to
 the SD card with a clean `/sd` unmount. The `power` and `battery` commands also work in plain QEMU (`--no-pv`).
+
+## Measured current
+
+Battery current read from the BQ27220 (`battery`) every 2 s with USB unplugged. Each state was held for
+90 s and the last ~74 s averaged; the CPU idled at 600 MHz and the cell was at 4.12–4.15 V. Recorded as
+HW_BRINGUP run 22.
+
+| Display | WiFi | Current | Power |
+|---|---|---|---|
+| off | off | 108 mA | 0.45 W |
+| off | connected, power save on | 140 mA | 0.58 W |
+| on, backlight 0 | connected | 146 mA | 0.60 W |
+| on, 20 % (the DIM level) | connected | 149 mA | 0.62 W |
+| on, 60 % (the default, PWM 281/1000) | connected | 161 mA | 0.67 W |
+| on, 100 % | connected | 195 mA | 0.80 W |
+| on, 60 % | off | 129 mA | 0.53 W |
+
+* **Rest of the board:** about 108 mA.
+* **Connected WiFi:** about 32 mA more, whether the display is on or off.
+* **Panel:** about 6 mA.
+* **Backlight:** up to 48 mA.
+
+The gauge's 1300 mAh at 3.7 V is about 4.8 Wh, which gives:
+
+* display and WiFi off: 10.8 h;
+* WiFi connected, display off: 8.3 h;
+* WiFi connected, display on at 60 %: 7.2 h;
+* WiFi connected, display on at 100 %: 6.0 h.
+
+Traffic adds more; see [wifi.md](wifi.md).
+
+**More states (HW_BRINGUP run 23).** Same method, display off, 4.03–4.16 V:
+
+| State | Current | Power |
+|---|---|---|
+| WiFi connected, after a fresh boot | 140 mA | 0.58 W |
+| The same, after `wifi off` / `wifi on` (run 24, three times) | 140–141 mA | 0.58 W |
+| CPU policy `performance` (1 GHz, idle) | 155 mA | 0.64 W |
+| Playing MP3 (128 kbit/s), speaker, volume 75 % | 188 mA | 0.78 W |
+| Playing WAV (44.1 kHz), speaker, volume 75 % | 190 mA | 0.78 W |
+| USB host mode, wired LAN up and idle, WiFi connected | 283 mA | 1.14 W |
+| The same, WiFi off | 246 mA | 0.99 W |
+| Host mode, wired LAN at 11 MiB/s (either way) | 306–314 mA | 1.25 W |
+
+* **After `wifi on`:** the same 140 mA as after boot, once the join is over. The first 15 s
+  (join, DHCP) average about 147 mA.
+  * Run 24 turned WiFi off and on three times, with gaps of 0.4 s, 10 s and 40 s. Each time the
+    current was back to 140.0–140.9 mA within 15–30 s.
+  * Run 23 once saw 145–146 mA that stayed for 5 minutes. The CPU woke as often as after boot, and
+    the firmware's power-save variables and beacon count were the same (`wifi iovar`,
+    `wifi counters`). It has not happened since, and the cause is not known.
+  * That run measured the `performance` row below (155 mA) in that state, so the 9 mA of the
+    next point is the difference.
+* **The CPU at 1 GHz:** about 9 mA more than the `ondemand` policy at 600 MHz.
+* **Music:** about 43 mA over idle, display off, so 6.2 h of playback.
+* **USB host mode:** about 137 mA, whether WiFi is on or not. Most of it is the board's USB hub
+  (GL852G) and Ethernet chip (SR9900A) with a 100 Mbit/s link; the CPU wakes only about 11 times
+  a second (5.3 timer and 5.5 USB interrupts).
+  Host mode cuts the battery life to about 4.2 h: leave the switch on Slave when the wired LAN is
+  not needed.
+
+**HDMI desktop (HW_BRINGUP run 32).** Same method, but 75 s per state with the last ~55 s averaged,
+display on at 60 %, WiFi connected, 4.07–4.09 V, a 1920x1080@60 sink (a USB capture device). The device
+was driven over SSH: the open session and the Python logger add about 16 mA to every row (the baseline
+is 177 mA here against 161 mA in run 22), so the differences are what count. The two baseline phases at
+the start and the end agree within 1.3 mA (720 and 722 mW).
+
+| State | Current | Over no HDMI |
+|---|---|---|
+| Desktop off (`wm.enable=0`, HDMI powered down), start / end | 176.2 / 177.5 mA | — |
+| Desktop at 2x, idle | 186.1 mA | +9.3 mA (+39 mW) |
+| Desktop at 1.5x (drawn at 2x, shrunk), idle | 186.8 mA | +9.9 mA (+41 mW) |
+| Desktop at 2x, half resolution (960x540 scanned, the HVS doubles it) | 183.1 mA | +6.3 mA (+26 mW) |
+| Desktop running, output off (`wm off`, as in display sleep) | 176.5 mA | −0.3 mA |
+| 2x, a window moved twice a second | 188.2 mA | +11.4 mA |
+| 1.5x, a window moved twice a second | 190.4 mA | +13.6 mA |
+
+* **HDMI output:** about 9–10 mA (40 mW) while the desktop shows and nothing changes, that is 0.3–0.4 h
+  of the 7.2 h at 60 % with WiFi. Turning the output off (`wm off`, the display's sleep, "Turn screen
+  off") brings the current back to the level without HDMI.
+* **Half resolution:** saves about 3 mA of the 9 (a quarter of the scan-out reads).
+* **Fractional scale:** no cost while idle (+0.6 mA, inside the gauge's spread); about 2 mA more than
+  2x while a window moves twice a second (the shrink of the changed area).
 
 ## Hardware only / not verified on hardware
 

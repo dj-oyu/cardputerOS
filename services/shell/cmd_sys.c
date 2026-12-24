@@ -169,8 +169,9 @@ static int cmd_ps(cz_tty_t *t, int argc, char **argv)
 CZ_SHELL_CMD(ps, "ps [-p] - list threads (-p: processes)", cmd_ps);
 
 /* `wakeups`: who wakes the CPU.  Counts since the previous call (or boot):
- * timer wakeups per thread, software timer callbacks, interrupts per IRQ.
- * Timer callback addresses resolve with the kernel ELF of the same build. */
+ * timer wakeups per thread (with the caller of the sleep or wait the timer
+ * ended last), software timer callbacks, interrupts per IRQ.  Addresses
+ * resolve with the kernel ELF of the same build (tools/symbolize.py). */
 static struct {
     u64 at_us, timer_irqs;
     int nthr;
@@ -229,7 +230,8 @@ static int cmd_wakeups(cz_tty_t *t, int argc, char **argv)
                 best = i;
         if (best < 0)
             break;
-        cz_tty_printf(t, "  %-20s %7u  %llu.%u/s\n", ti[best].name, d[best], WK_RATE(d[best]));
+        cz_tty_printf(t, "  %-20s %7u  %llu.%u/s  last %p\n", ti[best].name, d[best], WK_RATE(d[best]),
+                      (void *)ti[best].timer_wake_pc);
         d[best] = 0;
     }
     void *fns[16];
@@ -318,8 +320,12 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
     }
     int np = cz_thread_list(prev, MAX_THREADS);
     u64 t_prev = cz_time_us(), idle_prev = cz_idle_time_us();
-    if (!batch)
-        cz_tty_puts(t, "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J");
+    static const char on[] = "\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J", off[] = "\x1b[?25h\x1b[2J\x1b[H\x1b[?1049l";
+    if (!batch) {
+        while (cz_shell_background(t) && cz_shell_suspend(t))
+            ;                          /* `top &`: wait for fg */
+        cz_tty_puts(t, on);
+    }
     int rc = 0;
     long wait = 300;                       /* first frame quickly */
     for (int frame = 0; iters == 0 || frame < iters; frame++) {
@@ -340,6 +346,13 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
                     break;
                 if (k < 0 || k == 'q' || k == 'Q' || k == CZ_TTY_CTRL('c') || k == CZ_TTY_KEY_ESC) {
                     quit = true;
+                    break;
+                }
+                if (k == CZ_TTY_CTRL('z')) {
+                    cz_tty_puts(t, off);
+                    while (cz_shell_suspend(t) && cz_shell_background(t))
+                        ;              /* bg: it needs the screen */
+                    cz_tty_puts(t, on);
                     break;
                 }
                 if (k == ' ')
@@ -387,7 +400,7 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
         if (mhz > 0)
             cz_tty_printf(t, "  %d MHz", mhz);
         cz_tty_puts(t, eol);
-        cz_tty_printf(t, "%d threads  heap %zuK used  %zuK free%s", n, hs.used / 1024, hs.free / 1024, eol);
+        cz_tty_printf(t, "%d threads  heap %zu KiB used  %zu KiB free%s", n, hs.used / 1024, hs.free / 1024, eol);
         cz_tty_puts(t, eol);
         if (!batch)
             cz_tty_puts(t, "\x1b[7m");
@@ -415,7 +428,7 @@ static int cmd_top(cz_tty_t *t, int argc, char **argv)
         idle_prev = idle;
     }
     if (!batch)
-        cz_tty_puts(t, "\x1b[?25h\x1b[2J\x1b[H\x1b[?1049l");
+        cz_tty_puts(t, off);
     cz_free(prev);
     cz_free(cur);
     cz_free(rows);

@@ -43,7 +43,7 @@ static int cmd_hwinfo(cz_tty_t *t, int argc, char **argv)
     if (cz_mbox_get_board_revision(&rev) == 0) {
         soc_decode_revision(rev, &bi);
         if (bi.new_style)
-            cz_tty_printf(t, "board     rev 0x%06x: Pi %s (type 0x%02x) r1.%u, %s, %u MB, %s\n", rev,
+            cz_tty_printf(t, "board     rev 0x%06x: Pi %s (type 0x%02x) r1.%u, %s, %u MiB, %s\n", rev,
                           bi.type_name, bi.type, bi.revision, bi.processor_name, bi.mem_mb,
                           bi.manufacturer_name);
         else

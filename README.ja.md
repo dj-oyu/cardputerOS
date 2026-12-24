@@ -39,25 +39,34 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | 機能 | 内容 | 実機 |
 |---|---|---|
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
-| ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
+| 異常からの復帰 | カーネルが panic すると、ウォッチドッグが自動で再起動し（10 秒後。`kernel.panic_reboot_s`）、次の起動で何が起きたかをログに残します（`panic`）。起動から 2 分以内の panic が 3 回続いたら、panic の画面のまま止まります。10 秒固まったコードも panic と同じ扱いです。SD カードのアプリが固まったり異常終了したりした時は、そのアプリだけを終わらせ、ほかは動き続けます | ✅ |
+| ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、カメラ、水準器、録音、リモコン、システム情報 | ✅ |
+| SD カードのアプリ | `/sd/apps` の ELF アプリがランチャーに並び、起動した時に読み込まれます。内蔵アプリの API を使って C で書きます。システムから隔離して動き（EL0、専用のアドレス空間、システムコール）、ネットワーク、ファイル、マイク、カメラ、クリップボードを使うには許可が要ります。SDK（リリースごとに付属、または `make sdk`）があれば `make` でビルドでき、`make run` で本体にコピーして起動します（例：`sdk/examples/hello`）。リリースのアプリは設定 > Software update か `pkg` で入れられます | ✅ 例のアプリ、SDK のプロジェクトを SSH 経由の `make run` で、試験用の一覧から `pkg` で（USB コンソール経由は未確認） |
+| 音楽再生 | MP3 / FLAC / ALAC / WAV / Ogg Vorbis / Opus / AAC（M4A）。サンプリング周波数が違う曲の間もギャップレスで、ほかのアプリの音も混ぜて鳴らします。`.m3u` プレイリスト、カバーアート（ファイルに埋め込んだもの、またはフォルダーの `cover.jpg`）、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3・Opus・AAC とカバーアート（音切れなし、600 MHz で CPU の 1〜4%）。ALAC、周波数をまたぐギャップレス、ミキサーはまだエミュレータのみ |
+| WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping、IPv4 と IPv6（SLAAC・RDNSS。IPv6 の着信はローカルネットワークからのみ）。保存したネットワークには起動から約 7〜8 秒で自動接続。`cardputer.local` の名前で見つかります（mDNS） | ✅（IPv6 はアドレス取得、DNS、ping、HTTPS） |
+| HTTPS | TLS 1.3 と 1.2。カードにある Mozilla のルート証明書の一覧で証明書を確かめます。`wget`・`curl`（各種メソッド、送信データ、gzip/deflate、接続の使い回し）・`tls` | ✅ TLS 1.2、WiFi で約 700 KiB/s、TLS 1.3 は外部サーバーとの接続を確認 |
+| ユーザーアプリ | OS 本体に含まれないアプリは SD カードの `apps/` に置く 1 個のファイルです（できることを試せる入門の Tour、Bambuddy、V3D 3D Bench、Shader Lab）。カーネルを更新せずに追加・差し替え・削除できます（ファイルをコピーするか `czterm.py install`） | 未確認 |
+| H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
+| HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
 | [ZClaw構成](examples/zclaw/README.md) | 2ペインのホーム、SKKでソラと日本語会話、zcode・czgit連携。ソラが端末上でTinyGLのスケッチを書き、実行して直す | QEMU |
 | [日本語入力](docs/USAGE.md#shared-skk-input) | Terminal・SSH Client・テキスト入力欄での SKK 変換（`-D CZ_IME_SKK` で追加） | QEMU |
 | [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown プレビューと TypeScript ソース編集（`-D CZ_ZCODE`）。C の [TinyGL スケッチ](docs/USAGE.md#tinygl-sketches)（OpenGL 1.x・GLUT のプログラム、V3D の QPU で動き、前に描いた絵を読むこともできる GLSL フラグメントシェーダー）を本体だけでコンパイル・実行・プレビューし、V3D の使用率も表示 | QEMU |
 | [TypeScript](docs/USAGE.md#typescript) | SD 上のコンパイラで型検査と JS 生成（`-D CZ_TYPESCRIPT`） | QEMU |
-| ユーザーアプリ | OS 本体に含まれないアプリは SD カードの `apps/` に置く 1 個のファイルです（できることを試せる入門の Tour、Bambuddy、V3D 3D Bench、Shader Lab）。カーネルを更新せずに追加・差し替え・削除できます（ファイルをコピーするか `czterm.py install`） | 未確認 |
-| 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |
-| H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
-| HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
-| WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping。保存したネットワークには起動から約 7〜8 秒で自動接続 | ✅ |
 | 有線 LAN | RJ45 ポート（USB スイッチを Host に）。内蔵 USB ハブを使う USB ホストモード、USB イーサネット（CDC ECM）を `eth0` として DHCP、WiFi より優先。`lsusb`・`usbhost` | ✅ ダウンロード 11.5 MB/s |
-| Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング、A2DP ヘッドホンへの音声出力 | ✅ 検索まで |
-| SSH | SSH サーバー（ed25519 公開鍵・パスワード認証）と SSH クライアント（アプリ・`ssh` コマンド） | ✅ サーバー |
+| Bluetooth | 電源 ON/OFF、デバイス検索、ペアリング（クラシックと LE）、A2DP ヘッドホンへの音声出力（AAC・SBC）と自動の再接続、ヘッドホンのボタンと音量の連動（AVRCP）とマイク、キーボードとマウス（US 配列） | ✅ 検索、ペアリング、A2DP（SBC、AAC）、再接続、ボタン、音量の連動、マイク。LE、キーボードとマウスはまだエミュレータのみ |
+| 録音 | 内蔵マイク、有線ヘッドセットのマイク、Bluetooth ヘッドホンのマイクを WAV で録音します。`mic` コマンド | ✅ 内蔵マイクとアプリ（有線ヘッドセットのマイクは、試した 1 つでは音が入らず） |
+| SSH | SSH サーバー（ed25519 公開鍵・パスワード認証、SFTP・scp）と SSH クライアント（アプリ・`ssh` コマンド） | ✅ サーバー、SFTP・scp |
 | Python | Python 3（MicroPython 1.29）の REPL とスクリプト。`/sd` のファイル、`json` `re` `hashlib` `asyncio` など | ✅ |
-| シェル | 80 以上のコマンド（`ls cat cp play wifi bt ping top dmesg set/get ...`）。シリアル・ターミナルアプリ・SSH・USB で共通。セッションを閉じても動き続けるバックグラウンドジョブ（`cmd &`、`jobs`、`kill`、`logs`） | ✅ |
-| SD カード | FAT32（長いファイル名・日本語ファイル名に対応）。設定は `/system/settings.ini` に保存 | ✅ |
+| シェル | 80 以上のコマンド（`ls cat cp grep sort play wifi bt ping top dmesg set/get ...`）。パイプ、`<` / `>`、ワイルドカード、ジョブコントロール（`&`、Ctrl+Z、`jobs`、`fg`、`bg`、`logs`）。ターミナルのコピーと貼り付け（Fn+Y、Fn+V、マウス）。シリアル・ターミナルアプリ（日本語も表示）・SSH・USB で共通 | ✅（ジョブコントロールとコピー・貼り付けはまだエミュレータのみ） |
+| SD カード | FAT32（長いファイル名・日本語ファイル名に対応）、MBR と GPT。設定は `/system/settings.ini` に保存。動かしたままカードを取り出し（ファイル > Tab、`sd eject`。いきなり抜いても可）、挿し直せます | ✅（GPT はまだエミュレータのみ） |
+| カメラとモーションセンサー | カメラアプリ（IMX219。自動露出・ホワイトバランスつきのファインダー、写真は `/sd/DCIM` に BMP で保存、写真ビューア）と水準器アプリ（BMI270 / BMM150。水準器、傾き補正つきコンパス、センサー値）。`camera`・`imu` コマンド。どちらも載っていない Cardputer Zero Lite では両アプリを表示しません | ✅（コンパスは平らに置いた状態、カメラは室内の明かりで確認） |
+| 赤外線リモコン | リモコンアプリが、テレビ・照明・エアコンなどのリモコンのボタンを学習し、キーを 1 回押すだけで送信します（キーボード中央の 7×4 のキーを画面のグリッドに対応）。キーを押している間はリピートします。エアコンはプリセットがあり（ダイキン、三菱電機、パナソニック、日立、富士通ゼネラル、東芝、シャープ、三菱重工）、学習なしで電源・温度・運転モード・風量を操作できます。NEC、Samsung、家製協（AEHA / Kaseikyo）、Sony SIRC、RC5、RC6 と生の波形に対応。リモコンごとに 1 つのテキストファイルを `/sd/remotes` に保存します（Flipper Zero の `.ir` 形式）。`ir` コマンド | ✅（照明とそのリモコン。テレビとエアコンではまだ試していません） |
 | 省電力 | 何もしていない時は 99% 以上 WFI で休止。待機時は 600 MHz で動き、20 秒で減光・60 秒で画面オフ、キーで復帰 | ✅ 待機時の起床は毎秒 0.2 回（消費電流は未測定） |
-| USB アップデート | PC とつなぐと SD カードが USB ドライブ `CARDPUTER` になり、更新ファイル（`.czu`）をコピーするだけで更新できます。A/B の 2 スロットと試し起動（tryboot）を使い、新しい版が起動しなければ自動で元の版に戻ります | ✅ USB シリアル経由（USB ドライブ方式は未確認） |
+| アップデート | オンライン（設定 > Software update、`update fetch`。GitHub のリリースから取り、大きさと SHA-256 を確かめます）、または PC から：SD カードが USB ドライブ `CARDPUTER` になり、更新ファイル（`.czu`）をコピーします。A/B の 2 スロットと試し起動（tryboot）を使い、新しい版が起動しなければ自動で元の版に戻ります | ✅ USB シリアル経由と SSH 経由、オンラインは GitHub のリリースから（USB ドライブ方式は未確認） |
 | USB シリアルコンソール | PC から `tools/czterm.py` でコマンド実行、ファイル転送、試し起動つきの更新ができます | ✅ |
+| HDMI デスクトップ | モニターをつなぐと、アプリごとにウィンドウが開きます。複数のアプリを同時に動かせ、タスクバー（本体の画面と同じステータス表示）、アプリメニュー、キーボードでのウィンドウ操作（Alt+Tab、Alt+Enter など）、自由なウィンドウサイズ（ターミナルと SSH は桁数と行数が増えます）と全画面表示、ページャ付きの 4 つのワークスペース（Alt+1〜4、JWM 風）があります。HiDPI 対応：1080p ではウィンドウを 2 倍の解像度で描き（設定 > Display で 1〜4 倍に変えられます。1.5 倍などの小数倍率も選べます）、文字は TrueType（FreeType、DejaVu）でなめらかに表示します。壁紙はアクセントカラーの光で描きます。本体の画面は操作中のウィンドウを本体用のドットフォントのまま映します。HDMI 出力は使っていない時は止まり、画面オフと一緒に消えます | ✅ 1080p（キャプチャ機器とモニターで確認。起動したあとにつないでも可） |
+| マウス | USB マウス・トラックボール・タブレット（USB スイッチを Host に）。HDMI デスクトップではタイトルバーのドラッグとダブルクリック、ウィンドウのボタン、タスクバー、アプリメニュー。本体の画面には小さなカーソルが出て、リスト・メニュー・ホーム画面をクリックでき、ホイールも使えます。フル/ロースピードの機器もハブ経由で動きます（スプリットトランザクション）。`hid`・`mouse` | ✅ 無線マウスのレシーバー（ハブ経由のフルスピード、スプリットトランザクション）：レポートを正しく読み、HDMI デスクトップのカーソルが動く（手でのドラッグ、ロースピードのマウス、タブレットは未確認） |
+| USB キーボード | 本体のキーボードと並べて使えるフルサイズの USB キーボード（USB スイッチを Host に）。US 配列と日本語（JIS）配列（自動判別、または設定 > Keyboard）、矢印・Home/End・F キー・テンキー、Caps/Num Lock とそのランプ、メディア・音量キー、キーリピート。Windows キーだけを押すと HOME（HDMI デスクトップではアプリメニュー）。`hid`・`kbd` | ✅ 1 機種、US 配列（JIS 配列と Lock のランプはエミュレータのみ） |
 
 ## クイックスタート
 
@@ -106,6 +115,11 @@ make release         # → build/release/（sdcard/ フォルダ・zip・書き�
 ```
 - **方法 A**: `cardputeros-*-sd.img` を Raspberry Pi Imager / balenaEtcher / `dd` で書き込む
 - **方法 B**: FAT32 でフォーマットした SD カードに `sdcard/` の中身をコピーする（カードの容量を全部使えます）
+
+自分でビルドしなくても構いません。`main` への push ごとに GitHub Actions が同じファイルを作ります
+（Actions > build の実行結果の artifact `cardputeros-<日付>-<コミット>`）。タグ `v*` を push すると
+リリースとして公開されます。そこでのイメージは圧縮した `cardputeros-*-sd.img.xz` です。
+Raspberry Pi Imager と balenaEtcher はそのまま書き込めます。`dd` で書くときは先に `xz -d` で展開してください。
 
 詳しくは [docs/FLASHING.md](docs/FLASHING.md)。SSH のパスワードは最初 `cardputer` なので、
 `set ssh.password` か設定 > SSH server で変えてください。
@@ -159,7 +173,8 @@ USB コンソールを有効にしている間は USB コントローラに電�
 | 矢印キー | **Fn + F**（↑）· **Fn + Z / X / C**（← ↓ →） |
 | 文字を入力しない画面での矢印（ランチャー・メニュー・一覧・設定） | **F / Z / X / C** だけで ↑ ← ↓ →。その画面でこれらの文字を打つには **Aa + キー**。入力欄・ターミナル・Python・SSH ではふつうの文字になります。設定 > Keyboard >「Arrows without Fn」でオフにできます |
 | 決定 / 戻る | **Enter** / **Esc** |
-| ホーム（ランチャーへ戻る） | **Fn + Esc**（または Fn + K） |
+| ホーム（ランチャーへ戻る） | **Fn + Esc**（または Fn + K）。HDMI モニターではアプリメニューを開きます |
+| HDMI モニターのウィンドウ操作 | **Alt + Tab** 次のウィンドウ・**Alt + Enter** 最大化・**Alt + Aa + Enter** 全画面・**Alt + = / -** サイズ変更・**Alt + Q** 閉じる・**Alt + 矢印** 移動 |
 | Home / End / PageUp / PageDown | Fn + K / Fn + N / Fn + L / Fn + M |
 | 再生・一時停止 / 前の曲 / 次の曲 | Fn + Q / Fn + W / Fn + E |
 | ミュート / 音量 − / 音量 + | Fn + A / Fn + S / Fn + D |
@@ -176,28 +191,29 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 
 - **tickless + WFI**: 一定間隔のタイマー割り込みはありません。実行するスレッドがなければ、CPU は次のタイマーまで
   WFI で眠ります（アイドル率 99% 以上）。実機での待機時のタイマー起床は毎秒約 0.2 回です。
-- **OS は 1 コア**: スレッドとドライバーは 4 コアのうち 1 コアで動きます。残りはワーカープール用に書いた
-  計算だけを実行し（今のところ試験用の `heavy` コマンドのみ）、それ以外は眠っています。
+- **普段は 1 コア**: OS は 4 コアのうち 1 コアだけで動きます。残りの 3 コアは、カメラの画像処理や HDMI の縮小のような
+  重い計算の間だけ手伝い、それ以外は眠っています（`cores`、設定 `power.cores`）。
 - **CPU クロック制御**: 待機時は 600 MHz、負荷がかかった時だけ 1 GHz にします（ondemand ガバナ、メールボックス経由）。
 - **画面**: 20 秒で減光、60 秒でバックライトを消して ST7789 をスリープさせます。画面オフでも音楽は再生を続けます。
 - **オーディオ**: 再生していない時はコーデックとアンプの電源を落とし、I2S と DMA も止めます。
 - **無線**: WiFi は省電力モード（PM2）で動きます。保存済みのネットワークがなければ、120 秒で無線を止めます。
   Bluetooth は既定で OFF です。
-- **config.txt**: GPU メモリ 64 MB、フル VPU ファームウェア（`start_x.elf` / `start_x=1`、VideoCore IV と H.264 対応の基盤）。
-  `drivers/vc` に VCHIQ トランスポートに加え、汎用 MMAL クライアントと `mmal` コマンドを載せていますが、
-  現行ファームウェアビルドは isp を登録せず GPU ポートトンネルにも応答しないので、`mmal probe` はそれをそのまま
-  正直に報告します（実測マトリクスは [docs/modules/vc.md](docs/modules/vc.md)）。HDMI・コンポジット出力なし、
+- **HDMI**: モニターがつながっていて、デスクトップが何かを表示している時だけ電源を入れ、画面オフと一緒に切ります。
+  デスクトップは変わった部分だけを描き直し、タイマーは使いません。
+- **config.txt**: GPU メモリ 64 MB、フル版ファームウェア（`start_x.elf`。H.264 のデコーダーに必要、
+  [docs/modules/vc.md](docs/modules/vc.md)）、コンポジット出力なし、
   不要なプローブ（カメラ/DSI/HAT EEPROM）は無効にしています（[config/config.txt](config/config.txt) は全行にコメント付き）。
 - **DMA**: 液晶・音声・SD の転送は DMA で行い、そのあいだ CPU は眠ります。SD の完了待ちも割り込みで受けます。
-- **小ささ**: `kernel8.img` は Python まで含めて約 1.7 MiB です（同じ SoC 向けの Linux は、カーネルとモジュールだけで約 79 MiB）。
+- **小ささ**: `kernel8.img` は Python と FreeType まで含めて約 2.1 MiB です（同じ SoC 向けの Linux は、カーネルとモジュールだけで約 79 MiB）。
   起動直後のヒープ使用量は約 0.5 MiB です。詳細は [docs/BENCHMARK.md](docs/BENCHMARK.md)。
 
 ## ドキュメント
 
 | | |
 |---|---|
-| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、シェル、Python、設定、WiFi、有線 LAN、SSH、音楽） |
+| [docs/USAGE.md](docs/USAGE.md) | 使い方（キー、アプリ、SD カードのアプリ、シェル、Python、設定、WiFi、有線 LAN、マウス、USB キーボード、SSH と SFTP、HTTPS、オンラインアップデート、音楽、カメラ、HDMI デスクトップ） |
 | [docs/BUILD.md](docs/BUILD.md) | ビルド・実行・テスト |
+| [sdk/README.md](sdk/README.md) | SD カードのアプリを SDK で作る（英語） |
 | [docs/FLASHING.md](docs/FLASHING.md) | 実機への書き込み |
 | [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md) | 実機で確認する項目と順番、実機の記録 |
 | [docs/BENCHMARK.md](docs/BENCHMARK.md) | 軽さ・電池持ちの実測 |
@@ -235,3 +251,4 @@ python3 tools/qa.py  # 全部まとめて実行し docs/STATUS.md を更新
 CardputerOS は [MIT ライセンス](LICENSE) で公開しています。サードパーティのコードとフォント
 （`third_party/` と、[third_party/README.md](third_party/README.md) に挙げた取り込み元のあるファイル）は、
 それぞれのライセンスに従います。ダウンロードするファームウェアはこのリポジトリに含みません。
+Portions of this software are copyright © 2024 The FreeType Project (https://freetype.org). All rights reserved.

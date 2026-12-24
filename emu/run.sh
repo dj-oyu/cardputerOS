@@ -20,6 +20,7 @@
 #                      to create a missing SD image)
 #   --fw-no-tryboot    --fw, but firmware without tryboot support
 #   --no-usb           no USB device port (CZ_USB=0)
+#   --lite             emulate the Cardputer Zero Lite: no camera, no IMU (CZ_MODEL=lite)
 # USB: the PC side is tools/emu/usbhost.py (USB app -> Connect to PC, then
 #   python3 tools/emu/usbhost.py copy FILE /FILE  or  python3 tools/usbupdate.py --emu FILE.czu)
 # Any other CZ_* environment variable is passed through (see docs/modules/emu.md).
@@ -50,6 +51,7 @@ while [ $# -gt 0 ]; do
         --fw) export CZ_FIRMWARE=1; shift ;;
         --fw-no-tryboot) export CZ_FIRMWARE=1 CZ_FW_NO_TRYBOOT=1; shift ;;
         --no-usb) export CZ_USB=0; shift ;;
+        --lite) export CZ_MODEL=lite; shift ;;
         -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) echo "emu/run.sh: unknown option $1" >&2; exit 2 ;;
     esac
@@ -130,4 +132,5 @@ echo "    ssh     ssh -p ${CZ_SSH_PORT:-2222} root@127.0.0.1 (when sshd runs; co
 [ "${CZ_USB:-1}" = 0 ] ||
     echo "    usb     USB app -> Connect to PC, then: python3 tools/emu/usbhost.py copy FILE /FILE (or tools/usbupdate.py --emu FILE.czu)"
 [ -z "$FW_NOTE" ] || echo "    boot    $FW_NOTE"
+[ "${CZ_MODEL:-}" != lite ] || echo "    model   Cardputer Zero Lite (no camera, no IMU)"
 exec "$EMU" "$PLUGIN"

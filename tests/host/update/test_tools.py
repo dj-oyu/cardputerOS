@@ -187,11 +187,72 @@ def test_mbr_offset():
     check(czfw.partition_offset(p) == 2048 * 512, "czfw: MBR partition offset")
 
 
+def fake_elf_app(path, app_id, title, abi=1):
+    """A minimal ELF64 app: one PT_LOAD with the cz_app_info descriptor, and a
+    .dynsym / .dynstr pair naming it (what mkupdate.elf_app_info reads)."""
+    vaddr, data_off = 0x10000, 0x200
+    desc = struct.pack("<II24s32s", 0x31505041, abi, app_id.encode(), title.encode()) + bytes(48)
+    dynstr = b"\0cz_app_info\0"
+    sym = bytes(24) + struct.pack("<IBBHQQ", 1, 0x11, 0, 1, vaddr + 0x20, 64)
+    shstr = b"\0.dynsym\0.dynstr\0.shstrtab\0"
+    body = bytearray(data_off)
+    body += bytes(0x20) + desc
+    dynsym_off = len(body); body += sym
+    dynstr_off = len(body); body += dynstr
+    shstr_off = len(body); body += shstr
+    while len(body) % 8:
+        body.append(0)
+    shoff = len(body)
+    sh = [bytes(64),
+          struct.pack("<IIQQQQIIQQ", 1, 11, 2, 0, dynsym_off, len(sym), 2, 1, 8, 24),
+          struct.pack("<IIQQQQIIQQ", 9, 3, 2, 0, dynstr_off, len(dynstr), 0, 0, 1, 0),
+          struct.pack("<IIQQQQIIQQ", 17, 3, 0, 0, shstr_off, len(shstr), 0, 0, 1, 0)]
+    body += b"".join(sh)
+    eh = bytearray(64)
+    eh[:16] = b"\x7fELF\x02\x01\x01" + bytes(9)
+    struct.pack_into("<HHIQQQIHHHHHH", eh, 16, 3, 183, 1, 0, 64, shoff, 0, 64, 56, 1, 64, len(sh), 3)
+    ph = struct.pack("<IIQQQQQQ", 1, 5, data_off, vaddr, vaddr, 0x20 + len(desc), 0x20 + len(desc), 0x1000)
+    body[:64] = eh
+    body[64:64 + len(ph)] = ph
+    with open(path, "wb") as f:
+        f.write(body)
+
+
+def test_index(pkg):
+    a1, a2 = os.path.join(OUT, "hello.elf"), os.path.join(OUT, "notes-app.elf")
+    fake_elf_app(a1, "hello", "Hello")
+    fake_elf_app(a2, "notes-app", "", abi=2)
+    check(mkupdate.elf_app_info(a1) == {"id": "hello", "title": "Hello", "abi": 1}, "elf_app_info")
+    idx = os.path.join(OUT, "cardputeros-index.txt")
+    r = tool(os.path.join(ROOT, "tools", "mkupdate.py"), "--index", idx, "--czu", pkg, "--app", a1, a2)
+    check(r.returncode == 0, "mkupdate --index: " + r.stdout)
+    out = subprocess.run([CBIN, "--index", idx], stdout=subprocess.PIPE, text=True)
+    check(out.returncode == 0, "C parses the index: " + out.stdout)
+    lines = out.stdout.splitlines()
+    p = mkupdate.read_package(pkg)
+    check(lines[0] == f"os 1 {p['version']} {p['build']} {os.path.basename(pkg)} {os.path.getsize(pkg)}",
+          "index: OS entry " + lines[0])
+    sha1 = hashlib.sha256(open(a1, "rb").read()).hexdigest()
+    check(lines[1] == f"app hello|Hello|1|hello.elf|{os.path.getsize(a1)}|{sha1}", "index: app 1 " + lines[1])
+    check(lines[2].startswith("app notes-app|notes-app|2|notes-app.elf|"), "index: app 2 " + lines[2])
+    # apps only, no OS
+    r = tool(os.path.join(ROOT, "tools", "mkupdate.py"), "--index", idx, "--app", a1)
+    out = subprocess.run([CBIN, "--index", idx], stdout=subprocess.PIPE, text=True)
+    check(r.returncode == 0 and out.stdout.startswith("os 0 "), "index without OS: " + out.stdout)
+    # not an app
+    bad = os.path.join(OUT, "bad.elf")
+    with open(bad, "wb") as f:
+        f.write(b"\x7fELF\x02\x01" + bytes(200))
+    r = tool(os.path.join(ROOT, "tools", "mkupdate.py"), "--index", idx, "--app", bad)
+    check(r.returncode != 0, "index refuses a file that is not an app")
+
+
 pkg = test_mkupdate()
 test_ostxt()
 test_usbupdate(pkg)
 test_czfw()
 test_mbr_offset()
+test_index(pkg)
 if fails:
     print(f"FAIL: {len(fails)} tool checks failed")
     sys.exit(1)

@@ -20,8 +20,8 @@ ROOT = build.ROOT
 # headers declare and the kernel defines.  Headers of drivers (board, display,
 # USB, SDIO, VCHIQ, ...) and of the emulator are left out on purpose.
 API_HEADERS = ["cz/" + h for h in (
-    "appmod.h audio_util.h crypto.h gfx.h gl.h hal.h heavy.h kernel.h keys.h mem.h music_codec.h "
-    "music_player.h net.h pool.h port.h power_pm.h proc.h services.h shapo.h shell_keys.h soc.h ssh.h "
+    "appmod.h audio_util.h crypto.h gfx.h gl.h hal.h kernel.h keys.h mem.h music_codec.h "
+    "music_player.h net.h port.h power_pm.h proc.h services.h shapo.h shell_keys.h smp.h soc.h ssh.h "
     "tailscale.h term_vt.h tgl.h tty.h types.h ui.h utf8.h v3d.h vfs.h video.h wifi_manager.h wireless.h").split()]
 LIBC_DIR = "include/libc"
 
@@ -211,7 +211,7 @@ def pack(elf_data, version, exports=None):
         return at
 
     a = sym["__cz_app_start"]
-    if sym["__cz_app_end"] - a != 48:
+    if sym["__cz_app_end"] - a != 64:
         raise AppError("an app needs exactly one CZ_APP()")
     app_id, title = cstring(a, "CZ_APP id"), cstring(a + 8, ".title")
     glyph, color = bytes(img[a + 24:a + 25]), struct.unpack_from("<H", img, a + 26)[0]

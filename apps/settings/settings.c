@@ -142,7 +142,7 @@ static void home_summary(char *out,size_t n)
     snprintf(out,n,"%s / %s",cz_setting_get_int(keys[0],1)?"一覧":"アイコン",cz_sora_enabled()?"入":"切");
 }
 #endif
-enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_ABOUT, M_HOME };
+enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_UPDATE, M_PERMS, M_ABOUT, M_HOME };
 
 static const struct {
     int id, icon;
@@ -163,6 +163,8 @@ static const struct {
 #ifdef CZ_ZCLAW
     { M_HOME, AK_IC_DISPLAY, "Home", home_run, home_summary },
 #endif
+    { M_UPDATE, AK_IC_UP, "Software update", st_update_run, st_update_summary },
+    { M_PERMS, AK_IC_KEY, "App permissions", st_perms_run, st_perms_summary },
     { M_ABOUT, AK_IC_INFO, "About", st_about_run, st_about_summary },
 };
 

@@ -106,6 +106,10 @@
 #include "lwip/memp.h"
 #include "lwip/tcp.h"
 #include "lwip/priv/tcp_priv.h"
+
+/* CardputerOS patch: retransmission counters (tcp_priv.h) */
+u32_t cz_tcp_fast_rexmits, cz_tcp_rto_rexmits;
+
 #include "lwip/debug.h"
 #include "lwip/stats.h"
 #include "lwip/ip6.h"
@@ -1286,6 +1290,7 @@ tcp_slowtmr_start:
              still execute the backoff calculations below, as this means we somehow
              failed to send segment. */
           if ((tcp_rexmit_rto_prepare(pcb) == ERR_OK) || ((pcb->unacked == NULL) && (pcb->unsent != NULL))) {
+            cz_tcp_rto_rexmits++;   /* CardputerOS patch */
             /* Double retransmission time-out unless we are trying to
              * connect to somebody (i.e., we are in SYN_SENT). */
             if (pcb->state != SYN_SENT) {

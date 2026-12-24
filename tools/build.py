@@ -29,7 +29,21 @@ module.json (all keys optional):
     "disabled": false,
     "generate": "tools/gen.py"        build-time generator, run before the
                                       module compiles (see run_generator())
+    "elfapp": true                    an ELF app for /sd/apps (services/elf), not part
+                                      of the kernel: compiled -fPIC, linked -shared into
+                                      build/<v>/elfapps/<dir name>.elf (a string: that name)
+    "userlib": "libcz", "uses": [..]  the library of ELF apps, see below
   }
+
+libcz (lib/libcz, "userlib": "libcz"): the library of ELF apps, which run at EL0
+(docs/modules/elf.md).  It is linked from its own sources plus those of other
+modules ("uses"), compiled a second time with -fPIC and -DCZ_USER_LIB into
+build/<v>/uobj/, and the result (build/<v>/libcz.so) is embedded in the kernel.
+  "uses": [{"module": "gui/gfx", "only": [...], "exclude": [...], "archive": true}]
+only / exclude: fnmatch on the module-relative path; archive: take only what the
+rest refers to.  It exports its cz_* and ak_* functions and the C library; the
+names are in build/<v>/exports.txt.  An ELF app that needs a symbol missing
+from it fails its module.
 
 "generate": the script is run as
     python3 SCRIPT --module DIR --out build/<v>/gen/<module> --cc CC
@@ -63,7 +77,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SEARCH_ROOTS = ["kernel", "lib", "drivers", "fs", "net", "gui", "services", "apps", "third_party"]
+SEARCH_ROOTS = ["kernel", "lib", "drivers", "fs", "net", "gui", "services", "apps", "third_party", "sdk"]
 SKIP_DIR_NAMES = {"host", "tests", ".git", "build"}
 
 CROSS = os.environ.get("CROSS", "aarch64-elf-")
@@ -89,6 +103,12 @@ BASE_CFLAGS = ARCH_FLAGS + [
     "-D__CARDPUTER_OS__=1",
 ]
 BASE_ASFLAGS = ARCH_FLAGS + ["-g", "-D__ASSEMBLY__", "-D__CARDPUTER_OS__=1"]
+# ELF apps (module.json "elfapp"): position independent, only the descriptor visible
+APP_CFLAGS = [f for f in BASE_CFLAGS if f not in ("-fno-pic", "-fno-pie")] + ["-fPIC", "-fvisibility=hidden"]
+APP_LDFLAGS = ["-shared", "-nostdlib", "-Wl,-z,text", "-Wl,-z,max-page-size=4096", "-Wl,--hash-style=sysv",
+               "-Wl,-z,noexecstack", "-Wl,--build-id=none"]
+# libcz: the same, without hiding (a version script picks what it exports)
+ULIB_CFLAGS = [f for f in APP_CFLAGS if f != "-fvisibility=hidden"]
 
 # C++17 modules: the same freestanding core as BASE_CFLAGS but g++ with
 # -std=c++17 and no exceptions/RTTI/static-initialization overhead; no
@@ -113,7 +133,8 @@ BASE_CXXFLAGS = [
 
 
 def sh(cmd, **kw):
-    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **kw)
+    # errors="replace": a compiler message may quote bytes that are not UTF-8
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", **kw)
 
 
 def gcc_include():
@@ -323,6 +344,7 @@ def main():
     extra_d = ["-D" + d for d in args.D]
 
     objdir = os.path.join(bdir, "obj")
+    ulib = next((m for m in mods if m.cfg.get("userlib")), None)
     libdir = os.path.join(bdir, "lib")
     os.makedirs(libdir, exist_ok=True)
 
@@ -332,7 +354,7 @@ def main():
             m.failed = True
             m.errors.append(m.cfg_error)
             continue
-        if only and m.rel not in only:
+        if (only and m.rel not in only) or m is ulib:
             continue
         mflags = list(m.cfg.get("cflags", []))
         minc = ["-I" + os.path.normpath(p) for p in m.cfg.get("include", [])]
@@ -348,9 +370,14 @@ def main():
                 compiler, flags = CXX, (BASE_CXXFLAGS + incs + minc + mflags +
                                         list(m.cfg.get("cxxflags", [])) + extra_d)
             else:
-                compiler, flags = CC, BASE_CFLAGS + incs + minc + mflags + extra_d
+                cbase = APP_CFLAGS if m.cfg.get("elfapp") else BASE_CFLAGS
+                compiler, flags = CC, cbase + incs + minc + mflags + extra_d
             cmd = [compiler] + flags + ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
             jobs.append((m, src, obj, dep, cmd))
+
+    ulib_objs = []
+    if ulib and (not only or ulib.rel in only):
+        ulib_objs = userlib_jobs(ulib, mods, bdir, incs, extra_d, jobs)
 
     def run(job):
         m, src, obj, dep, cmd = job
@@ -388,6 +415,10 @@ def main():
     linked = []
     failed_mods = []
     for m in mods:
+        if m.cfg.get("elfapp") or m is ulib:
+            if m.failed:
+                failed_mods.append(m)
+            continue                  # linked on its own
         lib = os.path.join(libdir, f"lib{m.name}.a")
         if m.failed:
             failed_mods.append(m)
@@ -418,6 +449,16 @@ def main():
             _write_members(lib, objs)
             compiled += 1
         linked.append(lib)
+
+    ulib_obj, exported = None, set()
+    if ulib:
+        if ulib_objs and not ulib.failed:
+            msg = link_userlib(ulib_objs, bdir)
+            if msg:
+                ulib.failed = True
+                ulib.errors.append(msg)
+                failed_mods.append(ulib)
+        ulib_obj, exported = embed_userlib(bdir)
 
     for m in failed_mods:
         print(f"\n==== MODULE FAILED: {m.rel} ====")
@@ -468,7 +509,8 @@ def main():
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
                        env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
         runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))
-    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ["-Wl,--whole-archive"] + linked + \
+    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ([ulib_obj] if ulib_obj else []) + \
+          ["-Wl,--whole-archive"] + linked + \
           ["-Wl,--no-whole-archive", *runtime, libgcc()]
     r = sh(cmd)
     if r.returncode != 0:
@@ -488,6 +530,7 @@ def main():
         sys.stdout.write(r.stdout)
         return 2
     bid = stamp_build_id(elf, img)
+    stamp_repo(elf, img)
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
@@ -503,7 +546,155 @@ def main():
         if buildapp.build_all(apps, bdir, args.jobs):
             print("USER APPS FAILED (the kernel itself is built)")
             return 1 if args.strict else 0
+    app_failed = False
+    for m in mods:
+        if not m.cfg.get("elfapp") or m.failed or (only and m.rel not in only):
+            continue
+        name = m.cfg["elfapp"] if isinstance(m.cfg["elfapp"], str) else os.path.basename(m.rel)
+        out = os.path.join(bdir, "elfapps", name + ".elf")
+        msg = link_elfapp([os.path.join(objdir, s + ".o") for s in m.sources], out, exported)
+        if msg and skip and msg.startswith(UNEXPORTED):
+            print(f"note: ELF app {m.rel} not linked: it needs modules left out with --skip")
+        elif msg:
+            print(f"\n==== ELF APP FAILED: {m.rel} ====\n{msg}")
+            app_failed = True
+        else:
+            print(f"OK {out} ({os.path.getsize(out)} bytes)")
+    if (failed_mods or app_failed) and args.strict:
+        return 1
     return 0
+
+
+def userlib_jobs(ulib, mods, bdir, incs, extra_d, jobs):
+    """Add the compile jobs of libcz to jobs.  Returns [(object, module, take whole?)]."""
+    byrel = {m.rel: m for m in mods}
+    own = ["-I" + ulib.rel] + ["-I" + os.path.normpath(p) for p in ulib.cfg.get("include", [])]
+    uflags = list(ulib.cfg.get("cflags", []))
+    out = []
+    for use in [{"module": ulib.rel}] + ulib.cfg.get("uses", []):
+        m = byrel.get(use["module"])
+        if m is None:
+            ulib.failed = True
+            ulib.errors.append(f"{ulib.rel} needs the module {use['module']} (left out with --skip?)")
+            continue
+        flags = incs + own + (["-I" + os.path.normpath(p) for p in m.cfg.get("include", [])] +
+                              list(m.cfg.get("cflags", [])) if m is not ulib else []) + uflags + extra_d
+        for src in m.sources:
+            rel = os.path.relpath(src, m.rel)
+            if use.get("only") and not any(fnmatch.fnmatch(rel, p) for p in use["only"]):
+                continue
+            if any(fnmatch.fnmatch(rel, p) for p in use.get("exclude", [])):
+                continue
+            obj = os.path.join(bdir, "uobj", src + ".o")
+            dep = os.path.join(bdir, "uobj", src + ".d")
+            os.makedirs(os.path.dirname(obj), exist_ok=True)
+            cmd = [CC] + (BASE_ASFLAGS if src.endswith(".S") else ULIB_CFLAGS) + flags + \
+                  ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
+            jobs.append((ulib, src, obj, dep, cmd))
+            out.append((obj, m, not use.get("archive")))
+    return out
+
+
+def defined_symbols(objs):
+    names = set()
+    for line in sh([NM, "-g", "--defined-only", "-P"] + objs).stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and not line.rstrip().endswith(":"):
+            names.add(parts[0])
+    return names
+
+
+def link_userlib(objs, bdir):
+    """build/<v>/libcz.so (stripped) and libcz.debug.so.  Returns None or the error text."""
+    whole = [o for o, _, w in objs if w]
+    libc = [o for o, m, w in objs if w and (m.rel + "/").startswith("lib/libc/")]
+    names = {n for n in defined_symbols(whole)
+             if n.startswith(("cz_", "ak_")) and not n.startswith(("cz__", "cz_mbox_"))}
+    names |= defined_symbols(libc) | {"cz__ustart", "cz__uthread"}
+    ver = os.path.join(bdir, "libcz.ver")
+    with open(ver, "w") as f:
+        f.write("{ global:\n" + "".join(f"  {n};\n" for n in sorted(names)) + "local: *; };\n")
+    arch = os.path.join(bdir, "libcz-parts.a")
+    if os.path.exists(arch):
+        os.remove(arch)
+    parts = [o for o, _, w in objs if not w]
+    if parts:
+        r = sh([AR, "rcsD", arch] + parts)
+        if r.returncode != 0:
+            return r.stdout
+    full, out = os.path.join(bdir, "libcz.debug.so"), os.path.join(bdir, "libcz.so")
+    r = sh([CC] + ARCH_FLAGS + APP_LDFLAGS + ["-Wl,-z,defs", "-Wl,-Bsymbolic", "-Wl,--gc-sections",
+           "-Wl,--version-script=" + ver, "-o", full] + whole + ([arch] if parts else []) + [libgcc()])
+    if r.returncode != 0:
+        return r.stdout
+    if r.stdout.strip():
+        sys.stdout.write(r.stdout)
+    tmp = out + ".tmp"
+    r = sh([OBJCOPY, "--strip-all", full, tmp])
+    if r.returncode != 0:
+        return r.stdout
+    with open(tmp, "rb") as f:
+        new = f.read()
+    if os.path.exists(out):
+        with open(out, "rb") as f:
+            if f.read() == new:
+                os.remove(tmp)
+                return None
+    os.replace(tmp, out)
+    return None
+
+
+def embed_userlib(bdir):
+    """The object that holds libcz.so for services/elf, and the names it
+    exports (also written to exports.txt).  (None, empty) without a libcz."""
+    so = os.path.join(bdir, "libcz.so")
+    if not os.path.exists(so):
+        return None, set()
+    names = {line.split()[0] for line in sh([NM, "-D", "--defined-only", "-P", so]).stdout.splitlines() if line}
+    names -= {"cz__ustart", "cz__uthread"}
+    with open(os.path.join(bdir, "exports.txt"), "w") as f:
+        f.write("\n".join(sorted(names)) + "\n")
+    src, obj = os.path.join(bdir, "libcz-embed.S"), os.path.join(bdir, "libcz-embed.o")
+    if not os.path.exists(obj) or os.path.getmtime(obj) <= os.path.getmtime(so):
+        with open(src, "w") as f:
+            f.write("/* generated by tools/build.py: the library of ELF apps (services/elf/proc.c) */\n"
+                    '\t.section .rodata.libcz, "a"\n\t.balign 64\n\t.global cz_libcz_start, cz_libcz_end\n'
+                    f'cz_libcz_start:\n\t.incbin "{so}"\ncz_libcz_end:\n')
+        r = sh([CC] + BASE_ASFLAGS + ["-c", src, "-o", obj])
+        if r.returncode != 0:
+            sys.stdout.write(r.stdout)
+            return None, names
+    return obj, names
+
+
+UNEXPORTED = "uses symbols libcz does not have"
+
+
+def link_elfapp(objs, out, exported=None):
+    """Link an ELF app (position-independent shared object) from its objects
+    into out, stripped of debug info (out minus .elf plus .debug.elf keeps
+    it).  exported: the names libcz exports, to refuse an app that uses
+    anything else.  Returns None, or the error text."""
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    full = out[:-4] + ".debug.elf" if out.endswith(".elf") else out + ".debug"
+    for f in (out, full):              # no stale app on the card when this fails
+        if os.path.exists(f):
+            os.remove(f)
+    r = sh([CC] + ARCH_FLAGS + APP_LDFLAGS + ["-o", full] + objs + [libgcc()])
+    if r.returncode != 0:
+        return r.stdout
+    if exported is not None:
+        und = []
+        for line in sh([NM, "-D", "--undefined-only", "-P", full]).stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == "U" and parts[0] not in exported:
+                und.append(parts[0])
+        if und:
+            return UNEXPORTED + " (exports.txt lists what apps can use): " + " ".join(sorted(und))
+    r = sh([OBJCOPY, "--strip-debug", full, out])
+    if r.returncode != 0:
+        return r.stdout
+    return None
 
 
 BUILD_ID_PLACEHOLDER = b"CZBUILDID=" + b"0" * 16 + b"\0"
@@ -530,6 +721,45 @@ def stamp_build_id(elf, img):
     with open(os.path.join(os.path.dirname(img), "kernel8.buildid"), "w") as f:
         f.write(bid + "\n")
     return bid
+
+
+REPO_MARKER = b"CZUPDREPO="
+REPO_MAX = 64
+
+
+def update_repo():
+    """owner/repo of the GitHub repository this build comes from: $CZ_UPDATE_REPO
+    (empty: none), $GITHUB_REPOSITORY (CI), else the git remote "origin" if it is
+    on github.com.  Online updates look for releases there
+    (services/update/buildid.c, docs/modules/update.md)."""
+    import re
+    rx = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+    for var in ("CZ_UPDATE_REPO", "GITHUB_REPOSITORY"):
+        if var in os.environ:
+            v = os.environ[var].strip()
+            return v if rx.match(v) and len(v) < REPO_MAX else ""
+    try:
+        url = subprocess.run(["git", "-C", ROOT, "remote", "get-url", "origin"], capture_output=True,
+                             text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    m = re.match(r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([^/]+/[^/]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m and rx.match(m.group(1)) and len(m.group(1)) < REPO_MAX else ""
+
+
+def stamp_repo(elf, img):
+    """Write update_repo() after the CZUPDREPO= marker of kernel8.elf and kernel8.img."""
+    repo = update_repo().encode()
+    for path in (elf, img):
+        with open(path, "rb") as f:
+            data = f.read()
+        i = data.find(REPO_MARKER)
+        if i < 0 or data.find(REPO_MARKER, i + 1) >= 0:
+            return None
+        with open(path, "r+b") as f:
+            f.seek(i + len(REPO_MARKER))
+            f.write(repo + b"\0" * (REPO_MAX - len(repo)))
+    return repo.decode()
 
 
 def _members_file(lib):

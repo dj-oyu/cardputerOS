@@ -79,13 +79,13 @@ it uses exist and mean the same. If one is missing, the app does not start and s
 layouts. Raise it when one of them changes incompatibly; apps built for another number are refused until
 they are rebuilt. `services/appmod/abi.c` stops the build when the size of a struct that apps allocate
 changes. Growing such a struct *at the end* is a breaking change too: the kernel would write past the
-app's copy.
+app's copy. (2: the drawing contexts, HiDPI and external keyboards changed several of them.)
 
 ## Tests
 
 * `sh tests/host/appmod/run.sh`: checking and linking packages, damaged ones included (ASan/UBSan).
 * `run_all.py -k userapps`: the shipped apps start from the card; install, replace, remove, refused
-  packages, a loader probe (timer, worker pool, pointers in data), the crash report.
+  packages, a loader probe (timer, worker cores, pointers in data), the crash report.
 
 * `run_all.py -k tour`: `userapps/tour`, its sketches and its Python page. With ZClaw: `zclaw_tour.py -B build/zclaw`.
 * `run_all.py -k shaderlab`: an app with C++ code, on one core and on all.

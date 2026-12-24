@@ -12,6 +12,7 @@
 #include <cz/ui.h>
 #include <cz/gfx.h>
 #include <cz/vfs.h>
+#include <cz/fs_sd.h>
 #include <cz/services.h>
 #include <cz/music_player.h>
 #include <stdlib.h>
@@ -333,7 +334,7 @@ static void draw_scrollbar(void)
 static const char *hint(void)
 {
     if (!cz_is_mounted(ROOT))
-        return "Esc: exit";
+        return cz_sd_state() == CZ_SD_ST_NONE ? "Enter: look for a card   Esc: exit" : "Enter: mount   Esc: exit";
     if (clip.valid)
         return "Ctrl+V: paste here   Tab: menu   Bksp: up";
     if (nents && ents[sel].type == AK_FT_AUDIO)
@@ -348,8 +349,12 @@ static void draw_all(void)
     cz_gfx_fill_rect(0, CZ_UI_APP_Y, CZ_LCD_WIDTH, CZ_UI_APP_H, t->bg);
     if (!cz_is_mounted(ROOT)) {
         ak_draw_icon_scaled(142, 36, AK_IC_STORAGE, 3, t->dim, t->bg);
-        cz_gfx_text_center(82, "No SD card", &cz_font_8x16, t->fg, t->bg);
-        cz_gfx_text_center(104, "Insert a FAT32 card to browse files", &cz_font_6x8, t->dim, t->bg);
+        int st = cz_sd_state();
+        cz_gfx_text_center(82, st == CZ_SD_ST_EJECTED ? "SD card ejected"
+                           : st == CZ_SD_ST_UNMOUNTED ? "SD card not mounted" : "No SD card", &cz_font_8x16, t->fg, t->bg);
+        cz_gfx_text_center(104, st == CZ_SD_ST_EJECTED ? "It can be pulled out now"
+                           : st == CZ_SD_ST_UNMOUNTED ? "It has no FAT32 or exFAT files, or a PC has it over USB"
+                           : "Insert a FAT32 or exFAT card, then press Enter", &cz_font_6x8, t->dim, t->bg);
         ak_draw_footer(hint());
         return;
     }
@@ -554,7 +559,7 @@ static void err_msg(const char *what, int r)
     char m[96];
     const char *why = r == -CZ_EEXIST ? "it already exists" : r == -CZ_ENOSPC ? "the card is full"
                     : r == -CZ_EINVAL ? "invalid target" : r == -CZ_EAGAIN ? "cancelled"
-                    : r == -CZ_ENOENT ? "not found" : r == -CZ_EPERM ? "not allowed" : "I/O error";
+                    : r == -CZ_ENODEV ? "the card was removed" : r == -CZ_ENOENT ? "not found" : r == -CZ_EPERM ? "not allowed" : "I/O error";
     snprintf(m, sizeof m, "%s failed: %s (%d).", what, why, r);
     ak_message("Files", m);
 }
@@ -717,8 +722,20 @@ static void do_info(void)
     ak_message("Info", m);
 }
 
+static void do_eject(void)
+{
+    int r = cz_sd_eject(false);
+    if (r == -CZ_EBUSY) {
+        if (!ak_confirm("Eject SD card", "A program has files open on the card. Close them and eject?"))
+            return;
+        r = cz_sd_eject(true);
+    }
+    if (r < 0)
+        err_msg("Eject", r);
+}
+
 enum { A_OPEN, A_PLAY, A_PLAYDIR, A_TEXT, A_HEX, A_MUSIC, A_RENAME, A_DELETE, A_COPY, A_CUT, A_PASTE,
-       A_MKDIR, A_INFO, A_HIDDEN };
+       A_MKDIR, A_INFO, A_HIDDEN, A_EJECT };
 
 static void action_menu(void)
 {
@@ -753,6 +770,7 @@ static void action_menu(void)
     if (f)
         ADD(A_INFO, "Info");
     ADD(A_HIDDEN, show_hidden ? "Hide hidden files" : "Show hidden files");
+    ADD(A_EJECT, "Eject SD card");
 #undef ADD
     char title[48];
     ak_fit(title, sizeof title, f ? f->name : ak_basename(cwd), 30);
@@ -778,6 +796,7 @@ static void action_menu(void)
         show_hidden = !show_hidden;
         reload_keep(NULL);
         break;
+    case A_EJECT: do_eject(); break;
     }
 }
 
@@ -800,7 +819,10 @@ static void jump_letter(u32 ch)
 /* ---------------------------------------------------------------- main --- */
 static void files_main(void *arg)
 {
+    cz_stat_t st;
+    cz_stat(ROOT, &st);                 /* looks for a card if there is none */
     bool mounted = cz_is_mounted(ROOT);
+    u32 gen = cz_sd_media_gen();
     if (arg) {                          /* optional start folder */
         snprintf(cwd, sizeof cwd, "%s", (const char *)arg);
     }
@@ -817,12 +839,13 @@ static void files_main(void *arg)
     cz_gfx_present();
     for (;;) {
         cz_ui_event_t ev;
-        int type = cz_ui_get_event(&ev, mounted ? mq_timeout() : 2000);
+        int type = cz_ui_get_event(&ev, mounted ? mq_timeout() : -1);
         if (type == CZ_UI_EV_QUIT || cz_ui_should_quit())
             break;
         bool now_mounted = cz_is_mounted(ROOT);
-        if (now_mounted != mounted) {
+        if (now_mounted != mounted || (mounted && gen != cz_sd_media_gen())) {
             mounted = now_mounted;
+            gen = cz_sd_media_gen();
             snprintf(cwd, sizeof cwd, ROOT);
             if (mounted)
                 load_dir();
@@ -850,6 +873,12 @@ static void files_main(void *arg)
         if (!mounted) {
             if (press && ak_key_is_back(k))
                 break;
+            if (press && k->code == CZ_KEY_ENTER) {
+                int r = cz_sd_mount(NULL);  /* the redraw it asks for shows the card */
+                if (r < 0)
+                    ak_toast(r == -CZ_EBUSY ? "A PC has the card over USB" : "No card found");
+                cz_ui_request_redraw();
+            }
             continue;
         }
         if (ctrl && press) {
@@ -933,6 +962,10 @@ static void files_main(void *arg)
         }
         if (cz_ui_should_quit())
             break;
+        if (full && !cz_is_mounted(ROOT)) {
+            cz_ui_request_redraw();     /* ejected or pulled: the next round shows it */
+            continue;
+        }
         if (full) {
             fix_scroll();
             draw_all();

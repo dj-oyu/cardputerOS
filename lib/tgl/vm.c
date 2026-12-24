@@ -34,6 +34,9 @@ void tgl_vm_free(tgl_vm_t *vm)
 {
     cz_free(vm->mem);
     cz_free(vm->calls);
+#ifdef __aarch64__
+    if (vm->jit) cz_exec_remove(vm->jit, vm->jit_bytes);
+#endif
     cz_free(vm->jit);
     cz_free(vm->jit_at);
     cz_free(vm->save);

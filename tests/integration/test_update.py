@@ -101,9 +101,16 @@ def state(img):
 def apply_update(g, b):
     """update apply -> reboot for the trial boot of B; returns the log mark before the command."""
     m = g.mark()
-    out = g.cmd("update apply", timeout=40, expect=r"installed\. Rebooting|Error|error|failed|cannot")
+    out = g.cmd("update apply", timeout=40, expect=r"installed\. Rebooting|\b[Ee]rror\b|failed|cannot")
     check("installed" in out, f"update apply: {out[-400:]!r}")
     return m
+
+
+# `update status` and `update check` hash the kernels / packages for about a second before they print
+# their last line: wait for it, not for a quiet console (a log line right after the command would end
+# that wait too early)
+STATUS_END = r"tryboot: [^\n]*\n"
+CHECK_END = r"update available[^\n]*\n|no new update to offer|no update package"
 
 
 @test("update_commit", "update", slow=True)
@@ -114,16 +121,16 @@ def t_commit(ctx):
     with FwGuest(ctx, "update-commit", img) as g:
         g.need(r"\[czfw\] boot 1: config\.txt \+ os\.txt -> kernel8\.img", 15, 0, "first boot (slot A)")
         g.boot(20)
-        st = g.cmd("update status")
+        st = g.cmd("update status", expect=STATUS_END)
         check(f"build {a}, slot A" in st, f"status before: {st!r}")
         check("tryboot: available" in st, f"tryboot available with --fw: {st!r}")
-        chk = g.cmd("update check")
+        chk = g.cmd("update check", expect=CHECK_END)
         check(b in chk, f"update check lists the package: {chk!r}")
         m = apply_update(g, b)
         g.need(r"\[czfw\] boot 2: tryboot\.txt -> kernel8b\.img \(tryboot\)", 20, m, "trial boot via tryboot.txt")
         g.need(rf"update: trial boot of build {b}", 20, m, "B sees its trial")
         g.need(rf"update: committed build {b}", 20 + COMMIT_S, m, "commit")
-        st = g.cmd("update status")
+        st = g.cmd("update status", expect=STATUS_END)
         check(f"build {b}, slot B" in st and "os.txt:  slot B" in st, f"status after commit: {st!r}")
         check("state:   committed" in st, f"state committed: {st!r}")
         m = g.mark()
@@ -153,7 +160,7 @@ def t_rollback(ctx):
     with FwGuest(ctx, "update-rollback", img) as g:
         g.need(r"\[czfw\] boot 1: config\.txt \+ os\.txt -> kernel8b\.img", 15, 0, "boots B")
         g.boot(20)
-        st = g.cmd("update status")
+        st = g.cmd("update status", expect=STATUS_END)
         check(f"other:   slot A = CardputerOS" in st and a in st, f"other slot A listed: {st!r}")
         m = g.mark()
         out = g.cmd("update rollback", timeout=20, expect=r"rolled back|rollback:|cannot|error")
@@ -181,9 +188,9 @@ def t_crash(ctx):
         g.need(rf"update: update to build {b} failed: the new kernel failed during its trial boot", 20, m,
                "A reports the failed update")
         g.boot(20)
-        st = g.cmd("update status")
+        st = g.cmd("update status", expect=STATUS_END)
         check(f"build {a}, slot A" in st and "state:   failed" in st, f"status: {st!r}")
-        chk = g.cmd("update check")
+        chk = g.cmd("update check", expect=CHECK_END)
         check("not offered again" in chk and "update available" not in chk, f"failed build not offered: {chk!r}")
         time.sleep(1.0)
         check(g.fw.boots == 3, f"no boot loop ({g.fw.boots} boots)")
@@ -205,7 +212,7 @@ def t_no_tryboot(ctx):
         g.need(r"\[czfw\] boot 2: config\.txt \+ os\.txt -> kernel8\.img\n", 20, m, "boots A")
         g.need(rf"update: update to build {b} failed: the new kernel did not start", 20, m, "failure noticed")
         g.boot(20)
-        st = g.cmd("update status")
+        st = g.cmd("update status", expect=STATUS_END)
         check("state:   failed" in st and f"build {a}" in st, f"status: {st!r}")
     check(mkimage.sd_read(img, "/os.txt") == mkimage.os_txt("A"), "os.txt still slot A")
     return "tryboot ignored -> A, failed"

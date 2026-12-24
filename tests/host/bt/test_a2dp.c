@@ -2,6 +2,7 @@
  * (AVDTP sink + SBC decoder in emu/sim/bt).  Also provides the HAL audio
  * dispatch the A2DP backend switches (kernel/hal/hal.c in the real system). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <cz/types.h>
@@ -10,6 +11,7 @@
 #include <cz/audio_util.h>
 #include <cz/wireless.h>
 #include <cz/bt_hci.h>
+#include <cz/services.h>
 #include "../../../drivers/bt/bt_internal.h"
 #include "../../../drivers/bt/sbc.h"
 #include "../../../emu/sim/bt/bt_sim.h"
@@ -48,6 +50,7 @@ void cz_audio_close(void)
     if (sink) sink->close(); else local_close();
 }
 void cz_audio_set_volume(int p) { volume = p; if (sink && sink->set_volume) sink->set_volume(p); }
+const cz_audio_ops_t *host_sink(void) { return sink; }
 int cz_audio_set_sink(const cz_audio_ops_t *ops)
 {
     if (ops == sink)
@@ -138,6 +141,196 @@ static void tone(i16 *buf, size_t n, int ch, double hz, u32 rate, int amp, size_
 static const u8 HP[6] = { 0x0C, 0xA6, 0x94, 0x11, 0x22, 0x33 };
 static const u8 KBD[6] = { 0x04, 0x52, 0xC7, 0xAA, 0xBB, 0xCC };
 
+/* buttons, playback status and absolute volume, on the connected headphones */
+static void test_avrcp(void)
+{
+    int vol, st;
+    host_advance(300);
+    CHECK(cz_bt_audio_volume_linked());               /* accepted: they scale, not we */
+    bt_sim_hp_state(&vol, &st);
+    CHECK(vol == 127 && st == 0);                     /* our 100 %, nothing playing */
+    CHECK(bt_sim_hp_key(0x44) == 0);
+    host_advance(50);
+    CHECK(host_media_key == BT_MEDIA_PLAY);
+    host_media.state = 1;
+    host_advance(600);
+    bt_sim_hp_state(&vol, &st);
+    CHECK(st == 1);
+    host_media.state = 2;                             /* registered again after the change */
+    host_advance(600);
+    bt_sim_hp_state(&vol, &st);
+    CHECK(st == 2);
+    static const int keys[][2] = { { 0x46, BT_MEDIA_PAUSE }, { 0x4B, BT_MEDIA_NEXT }, { 0x4C, BT_MEDIA_PREV } };
+    for (int i = 0; i < 3; i++) {
+        bt_sim_hp_key(keys[i][0]);
+        host_advance(50);
+        CHECK(host_media_key == keys[i][1]);
+    }
+    host_media_key = 0;
+    bt_sim_hp_key(0x35);                              /* a key we do not have */
+    host_advance(50);
+    CHECK(host_media_key == 0);
+
+    cz_audio_set_volume(40);                          /* ours -> theirs */
+    host_advance(50);
+    bt_sim_hp_state(&vol, &st);
+    CHECK(vol == 51 && host_volume == -1);
+    CHECK(bt_sim_hp_volume(64) == 0);                 /* theirs -> ours, more than once */
+    host_advance(50);
+    CHECK(host_volume == 50);
+    cz_audio_set_volume(50);                          /* what bt_os_volume does: no echo */
+    host_advance(50);
+    bt_sim_hp_state(&vol, &st);
+    CHECK(vol == 64);
+    host_volume = -1;
+    CHECK(bt_sim_hp_volume(62) == 0);                 /* only rounded: left alone */
+    host_advance(50);
+    CHECK(host_volume == -1);
+    CHECK(bt_sim_hp_volume(100) == 0);
+    host_advance(50);
+    CHECK(host_volume == 79);
+    host_volume = -1;
+    host_media.state = 0;
+    cz_audio_set_volume(100);
+    host_advance(600);
+}
+
+static void test_sdp(void)
+{
+    u8 r[400];
+    /* AVRCP targets: search + all attributes, as headphones ask */
+    static const u8 q[] = { 0x06, 0, 7, 0, 15, 0x35, 3, 0x19, 0x11, 0x0C, 0x02, 0x00, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0 };
+    size_t n = bt_sdp_handle(q, sizeof(q), r, sizeof(r));
+    CHECK(n > 40 && r[0] == 0x07 && r[2] == 7 && n == 5u + (size_t)(r[3] << 8 | r[4]) && r[n - 1] == 0);
+    CHECK(r[7] == 0x36 && r[10] == 0x35 && r[11] == n - 13);
+    static const u8 psm[] = { 0x19, 0x01, 0x00, 0x09, 0x00, 0x17 };
+    bool found = false;
+    for (size_t i = 0; i + sizeof(psm) <= n; i++)
+        found |= !memcmp(r + i, psm, sizeof(psm));
+    CHECK(found);
+    /* the same in small parts gives the same bytes */
+    u8 all[400], c[24];
+    size_t got = 0, cl = 0;
+    int rounds = 0;
+    u8 p[48];
+    do {
+        memcpy(p, q, sizeof(q) - 1);
+        p[10] = 0; p[11] = 30;
+        p[sizeof(q) - 1] = (u8)cl;
+        memcpy(p + sizeof(q), c, cl);
+        p[4] = (u8)(15 + cl);
+        u8 s[64];
+        size_t m = bt_sdp_handle(p, sizeof(q) + cl, s, sizeof(s));
+        CHECK(m > 8 && s[0] == 0x07);
+        if (m <= 8 || s[0] != 0x07)
+            break;
+        size_t part = (size_t)(s[5] << 8 | s[6]);
+        CHECK(part <= 30);
+        memcpy(all + got, s + 7, part);
+        got += part;
+        cl = s[7 + part];
+        memcpy(c, s + 8 + part, cl);
+    } while (cl && ++rounds < 20);
+    CHECK(rounds >= 2 && got == n - 8 && !memcmp(all, r + 7, got));
+    /* a service we do not have: an empty list; ServiceSearch L2CAP: all four; junk: errors, no overrun */
+    static const u8 none[] = { 0x06, 0, 1, 0, 13, 0x35, 3, 0x19, 0x11, 0x24, 0x02, 0x00, 0x35, 3, 0x09, 0, 1, 0 };
+    n = bt_sdp_handle(none, sizeof(none), r, sizeof(r));
+    CHECK(n == 11 && r[0] == 0x07 && r[7] == 0x36 && r[8] == 0 && r[9] == 0);
+    static const u8 srch[] = { 0x02, 0, 2, 0, 8, 0x35, 3, 0x19, 0x01, 0x00, 0, 10, 0 };
+    n = bt_sdp_handle(srch, sizeof(srch), r, sizeof(r));
+    CHECK(n == 26 && r[0] == 0x03 && r[6] == 4);
+    for (size_t cut = 0; cut < sizeof(q); cut++) {
+        u8 *h = malloc(cut ? cut : 1);                /* ASan sees reads past the end */
+        memcpy(h, q, cut);
+        bt_sdp_handle(h, cut, r, sizeof(r));
+        if (cut >= 5) {
+            h[4] = (u8)(cut - 5);
+            CHECK(bt_sdp_handle(h, cut, r, sizeof(r)) >= 7);
+        }
+        free(h);
+    }
+}
+
+/* the last headphones come back: after a lost link, power on, and when they connect */
+static void test_reconnect(void)
+{
+    static i16 buf[512 * 2];
+    CHECK(!strcmp(cz_setting_get("bt.audio_dev", ""), "0C:A6:94:11:22:33"));
+    CHECK(bt_sim_hp_drop() == 0);
+    host_advance(500);
+    CHECK(!cz_bt_audio_active() && sink == NULL && !host_run_thread());   /* 3 s first */
+    host_advance(3500);
+    CHECK(host_run_thread() && cz_bt_audio_active() && on_bt());
+    host_advance(5000);
+    CHECK(!host_run_thread());                        /* done: nothing more to do */
+
+    CHECK(cz_bt_power(false) == 0 && cz_bt_power(true) == 0);
+    host_advance(1500);
+    CHECK(host_run_thread() && cz_bt_audio_active());
+
+    /* a normal disconnect (they were switched off) is left alone */
+    CHECK(cz_bt_disconnect(HP) == 0);
+    host_advance(60000);
+    CHECK(!host_run_thread() && !cz_bt_audio_active());
+
+    /* they connect and set the stream up themselves */
+    CHECK(bt_sim_remote_connect("CZ") == 0);
+    host_advance(600);
+    cz_audio_set_volume(40);
+    CHECK(bt_sim_hp_setup(0) == 0);
+    host_advance(500);                                /* set up, but starting it is left to us */
+    CHECK(cz_bt_audio_active() && !on_bt() && !cz_bt_audio_volume_linked());
+    host_advance(1500);
+    CHECK(host_run_thread() && on_bt());
+    host_advance(600);
+    int vol, st;
+    bt_sim_hp_state(&vol, &st);
+    CHECK(cz_bt_audio_volume_linked() && vol == 51);  /* our 40 %, not a default */
+    cz_audio_set_volume(100);
+    char fmt[48];
+    CHECK(cz_bt_audio_format(fmt, sizeof(fmt)) == 0 && !strcmp(fmt, "SBC 44.1 kHz joint, bitpool 35"));
+    u32 f = sim().a2dp_frames, bad = sim().a2dp_bad;
+    CHECK(cz_audio_open(44100, 2) == 0);
+    for (int k = 0; k < 40; k++)
+        CHECK(cz_audio_write(buf, 512) == 512);
+    cz_audio_close();
+    host_advance(100);
+    CHECK(sim().a2dp_frames - f == 160 && sim().a2dp_bad == bad);
+
+    /* the same with headphones that also start it */
+    CHECK(cz_bt_disconnect(HP) == 0);
+    CHECK(bt_sim_remote_connect("CZ") == 0);
+    host_advance(600);
+    CHECK(bt_sim_hp_setup(1) == 0);
+    host_advance(500);
+    CHECK(cz_bt_audio_active() && on_bt());
+    host_advance(2000);
+    CHECK(host_run_thread() && cz_bt_audio_active());  /* adds the remote control */
+    host_advance(300);
+    CHECK(cz_bt_audio_volume_linked());
+
+    /* they connect and leave the audio to us */
+    CHECK(cz_bt_disconnect(HP) == 0);
+    CHECK(bt_sim_remote_connect("CZ") == 0);
+    host_advance(3500);
+    CHECK(!cz_bt_audio_active() && host_run_thread() && cz_bt_audio_active());
+
+    /* the ones used last were forgotten: the other paired headphones take over */
+    cz_setting_set("bt.audio_dev", "02:00:00:00:00:01");
+    CHECK(cz_bt_power(false) == 0 && cz_bt_power(true) == 0);
+    host_advance(1500);
+    CHECK(host_run_thread() && cz_bt_audio_active());
+    CHECK(!strcmp(cz_setting_get("bt.audio_dev", ""), "0C:A6:94:11:22:33"));
+
+    /* the user chose the speaker: nothing reconnects any more */
+    CHECK(cz_bt_audio_disconnect() == 0);
+    CHECK(cz_bt_power(false) == 0 && cz_bt_power(true) == 0);
+    host_advance(5000);
+    CHECK(!host_run_thread());
+    CHECK(cz_bt_audio_connect(HP) == 0);
+    host_advance(100);
+}
+
 void test_a2dp(void)
 {
     test_sbc_roundtrip();
@@ -156,6 +349,11 @@ void test_a2dp(void)
     CHECK(cz_bt_audio_connect(HP) == 0);
     CHECK(cz_bt_audio_active());
     CHECK(on_bt() && !local.open);
+    int rssi = 0, quality = 0;
+    char fmt[48];
+    CHECK(cz_bt_link_info(HP, &rssi, &quality) == 0 && rssi < 0 && rssi > -60 && quality == 250);
+    CHECK(cz_bt_link_info(KBD, &rssi, &quality) == -CZ_ENOTCONN);
+    CHECK(cz_bt_audio_format(fmt, sizeof(fmt)) == 0 && !strcmp(fmt, "SBC 44.1 kHz joint, bitpool 53"));
     u32 f0 = sim().a2dp_frames;
     for (int k = 0; k < 16; k++)                       /* 0.256 s at 32 kHz */
         CHECK(cz_audio_write(buf, 512) == 512);
@@ -198,11 +396,38 @@ void test_a2dp(void)
     double g2, snr2 = match(src + 4000, 20000, pcm, got, 1, &g2);
     CHECK(snr2 > 40 && g2 > 0.95 && g2 < 1.05);
 
+    /* underruns: none so far; a writer that pauses is not one, a link that
+     * takes nothing for 600 ms is */
+    CHECK(sink->underruns && sink->underruns() == 0);
+    CHECK(cz_audio_open(44100, 2) == 0);
+    for (int k = 0; k < 40; k++)
+        CHECK(cz_audio_write(buf, 512) == 512);
+    host_advance(1000);
+    for (int k = 0; k < 40; k++)
+        CHECK(cz_audio_write(buf, 512) == 512);
+    CHECK(sink->underruns() == 0);
+    host_stall(600);
+    for (int k = 0; k < 80; k++)
+        CHECK(cz_audio_write(buf, 512) == 512);
+    CHECK(sink->underruns() >= 1 && sink->underruns() <= 3);
+    cz_audio_close();
+    host_advance(100);
+    CHECK(sim().a2dp_bad == 0);
+    while (bt_sim_audio_read(pcm, 4096) > 0) {}
+
+    test_avrcp();
+    test_sdp();
+
     /* idle -> SUSPEND, next write -> START */
     host_advance(2600);
     CHECK(sim().a2dp_state == 2);
     /* 22.05 kHz mono through the resampler, at half volume */
+    cz_setting_set("bt.absvol", "0");                 /* the software gain is under test */
+    CHECK(cz_bt_audio_disconnect() == 0 && cz_bt_disconnect(HP) == 0 && cz_bt_audio_connect(HP) == 0);
+    while (bt_sim_audio_read(pcm, 4096) > 0) {}
     cz_audio_set_volume(50);
+    host_advance(2600);
+    CHECK(sim().a2dp_state == 2 && !cz_bt_audio_volume_linked());
     CHECK(cz_audio_open(22050, 1) == 0);
     CHECK(sim().a2dp_state == 3);
     ph = 0;
@@ -225,6 +450,7 @@ void test_a2dp(void)
         fprintf(stderr, "a2dp 22.05k mono @50%%: snr %.1f dB gain %.3f (want %.3f)\n", snr, gain, want);
     CHECK(snr > 25 && gain > want * 0.9 && gain < want * 1.1);
     cz_audio_set_volume(100);
+    cz_setting_set("bt.absvol", "1");
 
     /* disconnect restores the local backend */
     CHECK(cz_bt_audio_disconnect() == 0);
@@ -232,6 +458,7 @@ void test_a2dp(void)
     CHECK(sink == NULL);
     host_advance(100);
     CHECK(sim().a2dp_state == 0);
+    CHECK(cz_bt_audio_format(fmt, sizeof(fmt)) == -CZ_ENOTCONN);
     u64 w0 = local.written;
     CHECK(cz_audio_open(44100, 2) == 0 && cz_audio_write(buf, 16) == 16 && local.written == w0 + 16);
     cz_audio_close();
@@ -251,6 +478,8 @@ void test_a2dp(void)
     CHECK(cz_bt_audio_active());
     host_advance(100);
     CHECK(sim().a2dp_state == 3);
+
+    test_reconnect();
 
     /* power off tears everything down */
     CHECK(cz_bt_power(false) == 0);

@@ -15,6 +15,7 @@
 #ifdef CZ_OXIDE_SHELL
 #include <cz/jsapp.h>
 #endif
+#include <cz/elfapp.h>
 #include <cz/gfx.h>
 #include <cz/hal.h>
 #include <cz/net.h>
@@ -26,7 +27,7 @@
 #include "appkit.h"
 #include "assets.h"
 
-#define MAX_APPS   48          /* built-in + user apps */
+#define MAX_APPS   80             /* built-in + ELF apps (cz_app_register allows 32) + user apps */
 #define SLOT_W     64
 #define TILE       44
 #define TILE_SEL   52
@@ -82,13 +83,16 @@ static int app_cmp(const cz_app_t *a, const cz_app_t *b)
     return ak_natcmp(a->title ? a->title : a->id, b->title ? b->title : b->id);
 }
 
+static u32 apps_gen;                    /* cz_app_generation() of the list */
+
 static void collect_apps(void)
 {
+    apps_gen = cz_app_generation();
     napps = 0;
     int n = cz_app_count();
     for (int i = 0; i < n && napps < MAX_APPS; i++) {
         const cz_app_t *a = cz_app_get(i);
-        if (!a || (a->flags & CZ_APP_F_HIDDEN))
+        if (!cz_app_listed(a))
             continue;
         /* insertion sort by order, then title */
         int j = napps++;
@@ -147,6 +151,9 @@ static const u8 *builtin_icon(const char *id)
             return lx_icons[i].alpha;
     return NULL;
 }
+
+cz_color_t cz_app_tile_color(const cz_app_t *a) { return tile_color(a); }
+const u8 *cz_app_icon_mask(const cz_app_t *a) { return a ? builtin_icon(a->id) : NULL; }
 
 /* Glyph from a monospace font scaled by s (used when an app has no icon). */
 static void big_glyph(int x, int y, char ch, int s, cz_color_t c)
@@ -384,8 +391,10 @@ static bool update_status(void)
     int bars = -1, pct = -1;
     bool chg = false, on = false;
     /* WiFi / IP */
-    char ip[20];
+    char ip[AK_IP_STR];
     bool have_ip = ak_ip_string(ip, sizeof ip);
+    if (have_ip && strchr(ip, ':'))          /* too long for the line */
+        strlcpy(ip, "IPv6", sizeof ip);
     cz_wifi_status_t ws = { 0 };
     bool have_wifi = false;
     if (AK_HAVE(cz_wifi_has_backend) && !cz_wifi_has_backend()) {
@@ -822,6 +831,42 @@ static void launch_selected(void)
     }
 }
 
+/* The carousel slot (-2..2 from the middle) under (x, y), or 99. */
+static int tile_at(int x, int y)
+{
+    if (napps == 0 || y < CAR_Y - 4 || y >= LABEL_Y + 16)
+        return 99;
+    int off = (x - CZ_LCD_WIDTH / 2 + SLOT_W / 2 + 2 * SLOT_W) / SLOT_W - 2;
+    if (x < CZ_LCD_WIDTH / 2 - SLOT_W / 2 - 2 * SLOT_W || off > 2)
+        return 99;
+    if (napps < 5 && (st.sel + off < 0 || st.sel + off >= napps))
+        return 99;                     /* no tile drawn there */
+    return off;
+}
+
+/* The mouse: the wheel turns the carousel; a click on a side tile brings it
+ * to the middle, a click on the middle one starts the app. */
+static void pointer(const cz_ui_pointer_t *p)
+{
+    static int down = 99;
+    if (p->wheel || p->pan) {
+        move(p->wheel ? (p->wheel > 0 ? -1 : 1) : (p->pan > 0 ? 1 : -1));
+        return;
+    }
+    int off = tile_at(p->x, p->y);
+    if (p->pressed == CZ_PTR_LEFT) {
+        down = off;
+    } else if (p->released == CZ_PTR_LEFT) {
+        if (off != 99 && off == down) {
+            if (off == 0)
+                launch_selected();
+            else
+                move(off);
+        }
+        down = 99;
+    }
+}
+
 static int next_timeout(void)
 {
     /* Display off: nothing to refresh.  The UI posts CZ_UI_EV_REDRAW on
@@ -860,8 +905,12 @@ static void launcher_main(void *arg)
     collect_apps();
     memset(st.clock, 0, sizeof st.clock);
     st.bat_pct = -2;
+    cz_ui_set_pointer(true);
     draw_all();
-    if (cz_appmod_rescan() > 0) {      /* the card may have changed; after drawing: it takes a few ms */
+    /* apps copied to /sd/apps since the last time show up now: a changed list
+     * comes back as CZ_UI_EV_REDRAW.  After drawing: it takes a few ms. */
+    cz_elfapp_scan();
+    if (cz_appmod_rescan() > 0) {
         collect_apps();
         draw_all();
     }
@@ -872,7 +921,11 @@ static void launcher_main(void *arg)
         if (type == CZ_UI_EV_QUIT || cz_ui_should_quit())
             return;
         if (type == CZ_UI_EV_REDRAW) {
-            collect_apps();            /* `app install` / `app remove` */
+            if (apps_gen != cz_app_generation()) {
+                if (napps)
+                    last_sel = apps[st.sel];         /* keep the selection */
+                collect_apps();
+            }
             draw_all();
             continue;
         }
@@ -908,6 +961,10 @@ static void launcher_main(void *arg)
 #ifdef CZ_ZCLAW
         }
 #endif
+        if (type == CZ_UI_EV_POINTER) {
+            pointer(&ev.ptr);
+            continue;
+        }
         if (!ak_key_down(&ev))
             continue;
         const cz_key_event_t *k = &ev.key;

@@ -63,13 +63,13 @@ with tempfile.TemporaryDirectory() as tmp:
     run(r"""
             serial node -e 'setTimeout(()=>console.log(99),60000)' &\r; waitnew \[1\] \d+; sleep 11;
             serial node -e 'Promise.resolve(7).then(v=>console.log(v*11))'\r; waitnew \b77\b; sleep 0.2;
-            serial kill %1\r; sleep 0.4; serial jobs\r; waitnew killed\(130\);
+            serial kill %1\r; waitnew Terminated +node; sleep 0.2;
             serial node -e 'setTimeout(()=>console.log(7*9),10)'\r; waitnew \b63\b; sleep 0.2""")
     run(r"""serial node /sd/hold.ts\r; waitnew stage-ready;
             serialhex 03; sleep 0.5; serial cat /sd/atomic.txt\r; waitnew published; sleep 0.2;
             serial node /sd/hold.ts &\r; waitnew \[1\] \d+; sleep 4;
             serial logs %1\r; waitnew stage-ready;
-            serial kill %1\r; sleep 0.5; serial jobs\r; waitnew killed\(130\);
+            serial kill %1\r; waitnew Terminated +node; sleep 0.2;
             serial cat /sd/atomic.txt\r; waitnew published; sleep 0.2""")
     saved = subprocess.check_output(["mtype", "-i", f"{disk}@@1048576", "::/atomic.txt"])
     if saved != b"published":

@@ -140,6 +140,7 @@ def userapps_install(ctx):
     for name, data in files.items():
         mkimage.sd_write(sd, "/" + name, data)
     check(mkimage.sd_list(sd, "/apps"), "mkimage put no apps on the card")
+    mkimage.sd_remove(sd, "/apps/hello.elf")                            # the SDK example has the same id
     mkimage.sd_write(sd, "/apps/damaged.app", files["short.app"])      # must not disturb the scan
     g = shell_session(ctx, "userapps-install", sd=sd)
     try:
@@ -194,7 +195,7 @@ def userapps_install(ctx):
 @test("shaderlab", "ui")
 def shaderlab(ctx):
     """Shader Lab: each shader draws its own picture, equal on 1 and 4 cores; pause stops the drawing."""
-    ctx.require_symbols("cz_appmod_rescan", "cz_pool_run", what="user apps")
+    ctx.require_symbols("cz_appmod_rescan", "cz_parallel_for", what="user apps")
     g = shell_session(ctx, "shaderlab", sd=ctx.sd_image("shaderlab", no_music=True))
     try:
         out = g.cmd("shaderlab bench 3", timeout=40, expect=r"Water .*\n")

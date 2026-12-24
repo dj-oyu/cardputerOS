@@ -407,13 +407,13 @@ static void handle_disco_rx(ts_ctx_t *t, const u8 *pkt, size_t len, u32 src_ip, 
                 CZ_LOGI(TS_WG_TAG, "DISCO pong -> %s (port %u)", p->hostname, src_port);
             }
             ip_addr_t ep;
-            ip_addr_set_ip4_u32(&ep, src_ip);
+            ip_addr_set_ip4_u32_val(ep, src_ip);
             (void)wireguardif_set_endpoint(&g_wg_netif, g_peer_idx[i], &ep, src_port);
             if (wireguardif_peer_is_up(&g_wg_netif, g_peer_idx[i], NULL, NULL) != ERR_OK)
                 (void)wireguardif_connect(&g_wg_netif, g_peer_idx[i]);
         } else if (dt == TS_DISCO_PONG) {
             ip_addr_t ep;
-            ip_addr_set_ip4_u32(&ep, src_ip);
+            ip_addr_set_ip4_u32_val(ep, src_ip);
             (void)wireguardif_set_endpoint(&g_wg_netif, g_peer_idx[i], &ep, src_port);
         }
         return;
@@ -440,7 +440,7 @@ static void udp_poll_once(ts_ctx_t *t, int wait_ms)
             if (p) {
                 memcpy(p->payload, buf, (size_t)r);
                 ip_addr_t sa;
-                ip_addr_set_ip4_u32(&sa, sip);
+                ip_addr_set_ip4_u32_val(sa, sip);
                 wireguardif_network_rx(g_wg_netif.state, NULL, p, &sa, sport);
                 t->perf.direct_rx_pkts++;
             }

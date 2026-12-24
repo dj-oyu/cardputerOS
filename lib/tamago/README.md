@@ -53,21 +53,18 @@ Rebuild and replace the file together after changing the Go probe.
   The test checks GC activity, retained Go heap, timer delivery, OS heap
   integrity after release, a second run and rejection of a modified file.
 
-## G3.5 resident pool job
+## G3.5 on a worker core
 
-To also test worker execution, enable the optional mailbox IRQ and resident
-API. The same SD payload runs on either the calling thread or one worker.
+`-D CZ_POOL_RESIDENT` lends a worker core to the Go image while it runs (`include/cz/resident.h`,
+[kernel.md](../../docs/modules/kernel.md), "Lending a core"). The same SD payload runs on the calling thread or on the worker.
 
 ```sh
 python3 tools/build.py -B build/go-all -j4 --strict -D CZ_SELFTEST_TAMAGO -D CZ_POOL_RESIDENT
 python3 tests/integration/tamago.py -B build/go-all --resident
-python3 tests/integration/run_all.py -B build/go-all -k heavy.multicore,heavy.quiet,heavy.kill,proc.jobs
 ```
 
-* `goprobe worker` pauses at a cooperative checkpoint, runs a quiet
-  computation on the remaining workers, resumes, submits another computation
-  and completes the Go channel, GC and timer checks.
-  Run `tests/device/tamago.czb` with czterm to check two consecutive launches.
+* `goprobe worker` shares a computation among the other cores once the image has reported, and completes the Go
+  channel, GC and timer checks. Run `tests/device/tamago.czb` with czterm to check two consecutive launches.
   Times use the OS monotonic clock in microseconds. `Probe_us ready` includes
   allocation, file operations, SHA updates, arena clearing, yields and cache
   maintenance. `read` and `sha` sum just the read calls and digest updates.
@@ -76,28 +73,16 @@ python3 tests/integration/run_all.py -B build/go-all -k heavy.multicore,heavy.qu
   `pause_total` overlaps work and forced GC. `Go_bytes` samples runtime
   counters after explicit collection except for the initial heap size.
   Probe total ends after heap verification, before the final summary lines.
-* `goprobe cancel` sends cancellation after resume. `goprobe parked` sends
-  cancellation while paused. Both require exit 130 before the full workload
-  completes. The test then runs the normal path again and verifies the heap.
-* Core 0 services random data requests and timer deadlines. Text is bounded
-  and printed by the owner after exit. During computation a local mailbox IRQ
-  increments a counter on the worker's exception stack. Normal checkpoints
-  only inspect this counter. While parked the worker masks IRQs and checks
-  state under the pool lock before WFI. A pending mailbox wakes it directly,
-  so the IRQ count need not equal the number of signals.
-* The pool reserves one online worker for compute and admits up to two
-  residents. Only one probe can hold the fixed Go arena. Core 0
-  waits for sequence changes. Signals set durable state, so repeated pause
-  and resume requests can merge. Wait for the paused acknowledgement before
-  resuming if the intermediate state matters. The arena cannot be reclaimed
-  until the worker publishes EXITED.
+* `goprobe cancel` cancels it while it runs, `goprobe parked` while it waits for core 0. Both require exit 130 before
+  the full workload completes. The test then runs the normal path again and verifies the heap.
+* Core 0 services random data requests and timer deadlines, and waits for changes of the state without polling. Text is
+  bounded and printed by the owner after exit. The arena is not freed before the worker publishes EXITED.
+* One at a time: a second start gets `-CZ_EBUSY`, and so does one while the power manager allows only one core.
 
-The gate supports this one trusted fixture. It provides no isolation,
-relocation, VFS bindings for Go, extra Go OS threads or forced preemption.
-A CPU-bound goroutine without explicit handoffs can starve the OS on core 0
-or delay cancellation indefinitely in resident mode. A worker exception
-still triggers the kernel's fatal fault path. The probe polls for foreground Ctrl+C. Process stop signals cancel
-owned residents and process teardown waits for their exit.
+The gate supports this one trusted fixture. It provides no isolation, relocation, VFS bindings for Go, extra Go OS threads
+or forced preemption. A CPU-bound goroutine without explicit handoffs can starve the OS on core 0 or delay cancellation
+indefinitely on the worker. An exception on the worker still panics the kernel. The probe polls for foreground Ctrl+C.
+Process stop signals cancel it, and process teardown waits for its exit.
 
 ## G4 native TypeScript parser
 

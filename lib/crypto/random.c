@@ -223,3 +223,14 @@ static int cz_random_init(void)
     return 0;
 }
 CZ_INIT(cz_random_init, CZ_INIT_NET);
+
+/* Long computations (RSA key generation) call this often; yield every 4 ms. */
+void cz__crypto_yield(void)
+{
+    static u64 last;
+    u64 now = cz_time_us();
+    if (now - last >= 4000) {
+        last = now;
+        cz_yield();
+    }
+}

@@ -19,6 +19,8 @@ wifi on | off              user switch, persisted as wifi.enabled
 wifi scan                  strongest first: ssid, channel, rssi, security
 wifi connect <ssid> [pass] join; saved on success (omit pass to use the saved one)
 wifi disconnect            stays disconnected until `wifi on`, `connect` or autoconnect
+wifi restart               power the radio off and on (a fresh chip and firmware), then rejoin;
+                           a join the AP ignores is retried in the background
 wifi save [<ssid> [pass]]  save (no args: the current network)
 wifi forget <ssid> | list
 wifi ps on | off           802.11 power save while associated (wifi.powersave)
@@ -47,6 +49,8 @@ Settings (`/sd/system/settings.ini`):
 | `wifi.poll_ms` | 0 | poll the chip every N ms instead of using the SDIO card interrupt (HW debugging) |
 | `wifi.mpc` | 1 | firmware `mpc`: radio off while not associated (HW) |
 | `wifi.nudge` | 1 | write a harmless request when an ioctl answer is late (see "Requests left queued"), 0 = off (HW) |
+| `wifi.ampdu_tx` | 0 | 1 = A-MPDU (802.11n aggregation) on send. The 43439 firmware then stops sending under many small frames; see "Sending stalls" (HW) |
+| `wifi.btc_mode` | 1 | firmware `btc_mode`: share the antenna with Bluetooth. The 43439's NVRAM file says 0, and A2DP then stutters at times while WiFi is connected (HW run 39) |
 
 API for other modules: `include/cz/wireless.h` (scan/connect/status/saved networks/autoconnect)
 and `include/cz/wifi_manager.h` (status bar: `cz_wifi_status_cached()` never blocks,
@@ -64,7 +68,14 @@ controls association.
   scan and join the strongest visible saved network (all saved ones are tried if the scan fails).
 * Link loss: retry after 1 s, then backoff 5 s doubling up to 300 s; from 60 s the radio is parked
   between attempts. Errors that mean "no hardware" (`-ENODEV`) or "disabled" stop the retries.
+  An AP that did not answer the authentication (`-EHOSTUNREACH`) is retried once after 1 s
+  before the backoff starts (see the limitations).
 * A user `wifi disconnect` is respected until an explicit `connect`, `wifi on` or autoconnect.
+* A backend that reports a fault (`cz_wifi_notify_fault()`: the chip stopped sending or answering)
+  gets its radio powered off and on, then the network is rejoined after 0.5 s. A fault within a
+  minute of the last one waits 5 s, then 10 s, doubling up to 300 s, so a broken chip does not
+  spin. `wifi restart` (`cz_wifi_restart()`) does the same on request. A join that fails after
+  either is retried like after a link loss. `wifi info` shows "restarts after a fault N, last: why".
 
 ## Hardware driver (CYW43436 on the CM0) - what it does
 
@@ -179,16 +190,72 @@ power-off (WLC_DOWN, controller off, WL_REG_ON low, pins parked) when disabled o
   184.4 / 185.2 mA against 183.9 / 183.9 mA (+0.9 mA, within the gauge's noise); the echo 229 mA at
   1.49 + 1.44 MiB/s against 156 mA at 0.16 + 0.16 MiB/s, a sixth of the charge per MiB. Over these
   76 s the echo still dipped for about a second a few times (not in the 8 MiB runs).
+
+  **The dips.** Each dip was one frame that still failed after all its 802.11 retries. In a 90 s
+  run with one dip, `wifi counters` showed one `tx bad` frame among 220,000. lwIP then waited for
+  its retransmission timeout, because the PC's duplicate ACKs carried data. lwIP now recovers by
+  fast retransmit, using SACK and NewReno (see [net.md](net.md)).
+
+  The test was three 90 s echoes on a noisier day: the PC also retransmitted up to 34 packets per
+  run, and the device lost frames often.
+
+  | Build | Echo, each way | Dips over 1 s |
+  |---|---|---|
+  | Committed build | 0.63 / 1.01 / 1.23 MiB/s | 10 or more per run |
+  | Now | 1.72 / 1.67 / 1.65 MiB/s | 1 in 270 s |
+
+  In the new build's runs `netstat -s` counted 41 fast retransmits and 3 timeouts.
+
   The firmware also counts `rxnobuf` (received frames dropped for lack of buffers): about 500 per
   8 MiB echo, 20 per 8 MiB sent, none when only receiving. The PC retransmitted nothing, so the AP's
   802.11 retries cover them; a faster SDIO bus would make them rarer.
   `nd_tx` used to drop frames when its 8-slot TX queue was full (238 in these tests, each a TCP
   retransmission). It now waits up to 50 ms for room (`wifi info`: "tx N (drops D, waits W)").
 
+### Sending stalls (HW run 37)
+
+Before this, WiFi stopped for good during large SSH output (`hexdump` of a screenshot, HW run 35).
+The device kept running, but nothing went out until a reboot. The cause is in the firmware (7.95.88):
+* **Trigger:** A-MPDU on send, under a stream of small frames. Our SSH server sends each output line
+  as its own packet, so `hexdump` sends thousands of ~80-byte frames a second.
+* **What the firmware does:** it keeps every frame the host has handed it and never grants SDPCM
+  credit again (`tx seq` = `max`). It is not crashed (no trap in its console). It still delivers
+  received frames, and they carry the same window.
+* **Ruled out:** power save off, a host-to-device mailbox interrupt and a write-frame terminate
+  while blocked, and frames padded to whole 512-byte blocks all left it stalled. There were no
+  flow-control bits in the headers or the mailbox, and no SDIO errors.
+* **Aggregation settings:** a block-ack window of 16 or 8 made the stalls rarer. Aggregates of at
+  most 4 frames (the setting of the Pico W drivers) made them more frequent.
+* **The fix:** with A-MPDU off on send, the stall did not happen in 13 runs of 2.2 MB `hexdump`.
+  * The cost is speed. Small frames go much slower (`hexdump` 170 instead of 540 KiB/s).
+  * An SSH binary download went 1.1–1.37 instead of 1.25–1.41 MiB/s.
+  * Receiving keeps A-MPDU.
+  * `wifi.ampdu_tx=1` turns it back on.
+
+The driver also watches for a stopped chip. Each check runs in the `wifi-io` thread's loop, which
+only runs often while there is work:
+* **When it counts as stopped:** something waits to be sent and there has been no credit for
+  10 s, or 3 ioctls in a row got no answer, or the mailbox says the firmware halted.
+* **What the log gets:**
+  * the SDPCM state (seq, window, flow control, queue);
+  * the time since the last frame each way;
+  * the counters;
+  * the CCCR, clock and sleep registers;
+  * the SDIO core's interrupt and mailbox registers;
+  * the firmware's shared area and the tail of its console.
+* **Then:** it takes the link down, stops using the bus, and reports the fault to the manager,
+  which restarts the radio.
+
+With `wifi.ampdu_tx=1` on the device, each stall was found 10 s after it began. The radio was back
+and joined 8–18 s later (the first join after a power cycle is ignored by the AP, see below).
+Running TCP connections survived when the outage was short. `wifi info` adds the flow-control
+counters (header bits, mailbox, bus `FC_CHANGE`), the frames with a bad SDPCM header and the
+stalls.
+
 ## Tests
 
 ```sh
-tests/host/wifi/run.sh            # host unit tests (cc + ASan/UBSan): 411 checks
+tests/host/wifi/run.sh            # host unit tests (cc + ASan/UBSan): 491 checks
 python3 tools/build.py -B build/wifi -j4 -D CZ_SELFTEST_WIFI
 python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
     --expect 'wifitest: PASS' --run 'wait wifitest: (PASS|FAIL)'
@@ -202,9 +269,14 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   1500 bytes (CDC length kept, SET frames never cut), pure TCP ACK classification.
 * `test_manager`: the real `manager.c` with a mock backend and a fake clock: lazy power, sorting,
   errors, saved list (order, dedupe, cap, forget), autoconnect choice, `wifi.autoconnect=0`,
-  reconnect backoff + parking, idle park, enable/disable, broken radio.
+  reconnect backoff + parking, the one quick retry when the AP did not answer, idle park,
+  enable/disable, broken radio, the restart after a fault (backoff when it repeats, nothing while
+  parked or after a user disconnect) and `wifi restart` (a join the AP ignores goes to the retries).
 * `test_pv`: the real `pv_wifi.c` against a simulated mailbox host (async completion, timeouts,
   link loss detection, secret wiping, pre-connect scan).
+* Integration `wifi.restart` (QEMU `--net`): joined `CardputerNet`, `wifi restart` powers the
+  radio off and on, rejoins, and ping answers again. The driver's stall watch has run only on the
+  device (above); `tests/hwmode` checks that `wifi restart` without a chip fails cleanly.
 * QEMU (`--net`): self test passes 8/8 (scan, wrong password -201, unknown SSID -2, connect, saved,
   DHCP 10.0.2.15, disconnect, autoconnect). Also checked by hand on an SD image: settings persist,
   boot autoconnect, forget, `wifi off/on`.
@@ -219,6 +291,9 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   ping, SSH, re-joins verified (see above). Not tried on HW: open and WPA(1) networks, WPA2/WPA3
   transition APs, 50 MHz SDIO. Start debugging with `wifi debug 2` and `wifi info`.
 * PIO only (no DMA) on the SDIO data port; no rx/tx glomming; one ioctl in flight.
+* The mailbox's flow-control bits (`HMB_DATA_FC`) and the bus-level `FC_CHANGE` are only counted
+  (`wifi info`); the driver acts only on the flow-control bits in frame headers. Neither has been
+  seen on the device.
 * `wifi counters` names the main words of counter versions 10 (this firmware) and 30 (xtlv) from
   Infineon WHD's `whd_wlioctl.h`; other words are printed by index. The MAC ucode counters and
   the AMPDU statistics are not decoded.
@@ -226,6 +301,25 @@ python3 tools/emu/czrun.py -k build/wifi/kernel8.img --net --timeout 40 \
   no H2E-only APs checked (the RSNXE is logged at `wifi debug 2`).
 * Link-loss reconnect is only unit-tested: the emulator cannot yet drop an AP (request in
   `docs/requests/emu.md`).
+* **The first join after `wifi off` / `wifi on`** (seen on the device, HW_BRINGUP runs 23 and 24):
+  * The firmware confirms our disassociation (`DISASSOC` status 0, 100 ms after the request).
+  * The first join after that still fails: the AP does not answer the 802.11 authentication
+    (`AUTH` status 2, a timeout).
+    * It happened with gaps of 0.4, 5, 6, 10, 15 and 40 s, and not with 30 or 90 s.
+    * It has never happened at boot.
+  * The next attempt always joined.
+  * The driver reports this as `-CZ_EHOSTUNREACH`, "the access point did not answer"; it used to
+    say "authentication failed (wrong password?)".
+    * It is not a password problem: WPA2's authentication step is open, and the password is
+      checked later, in the handshake.
+    * With SAE (WPA3) the authentication checks the password, so a timeout there stays
+      `-CZ_EAUTH`.
+  * The manager retries it once after 1 s instead of the 5 s backoff. `wifi on` to joined took
+    7.6 s instead of 11.7 s.
+* **Current after `wifi off` / `wifi on`:** connected and idle, it is the same 140 mA as after a
+  fresh boot (power.md). Run 24 checked three re-enables, with gaps of 0.4 s, 10 s and 40 s.
+  * Run 23 once saw 6 mA more that stayed for 5 minutes, with the same CPU wakeups, power-save
+    variables and beacon count. It has not happened again, and the cause is not known.
 
 ## Hardware bring-up checklist
 

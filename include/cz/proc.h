@@ -6,9 +6,9 @@
  * groups the threads of one program so that the program can be listed,
  * stopped and cleaned up as a whole.
  *
- *   - Threads belong to a process.  cz_thread_create() puts the new thread in
- *     its creator's process; threads created outside any process (boot,
- *     drivers, services) belong to PID 0, the kernel.
+ *   - A program's helper threads join its process with cz_proc_thread_create().
+ *     Threads of cz_thread_create() belong to PID 0, the kernel, whoever makes
+ *     them: a driver or service may start its worker on its first use.
  *   - A process ends when its main function returns (or calls cz_proc_exit).
  *     Its other threads are asked to stop (CZ_SIGKILL) and waited for; then,
  *     on the main thread, the atexit functions run (last first), every open
@@ -77,6 +77,11 @@ void cz_proc_clear_signal(int sig);            /* e.g. after handling SIGINT */
 bool cz_proc_sleep_ms(u32 ms);
 /* An event loop's semaphore, posted on every signal (NULL to clear). */
 void cz_proc_set_notify(cz_sem_t *sem);
+/* cz_thread_create() for a helper of the calling process: a thread of that
+ * process, at most at the caller's priority.  The process ends only after it,
+ * so it must watch cz_proc_stopping() or end by itself.  In the kernel it is
+ * cz_thread_create(). */
+cz_thread_t *cz_proc_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio);
 /* Move thread t into process pid (for accounting; 0 = the kernel). */
 int  cz_proc_adopt_thread(cz_pid_t pid, cz_thread_t *t);
 

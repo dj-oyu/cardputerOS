@@ -14,13 +14,13 @@ static void test_size(void)
     char b[32];
     ak_fmt_size(b, sizeof b, 0); CHECK_STR(b, "0 B");
     ak_fmt_size(b, sizeof b, 1023); CHECK_STR(b, "1023 B");
-    ak_fmt_size(b, sizeof b, 1024); CHECK_STR(b, "1.0 KB");
-    ak_fmt_size(b, sizeof b, 1536); CHECK_STR(b, "1.5 KB");
-    ak_fmt_size(b, sizeof b, 10 * 1024); CHECK_STR(b, "10 KB");
-    ak_fmt_size(b, sizeof b, 999 * 1024); CHECK_STR(b, "999 KB");
-    ak_fmt_size(b, sizeof b, 5ull * 1024 * 1024 + 300 * 1024); CHECK_STR(b, "5.3 MB");
-    ak_fmt_size(b, sizeof b, 31914983424ull); CHECK_STR(b, "30 GB");
-    ak_fmt_size(b, sizeof b, 1900ull * 1024 * 1024); CHECK_STR(b, "1.9 GB");
+    ak_fmt_size(b, sizeof b, 1024); CHECK_STR(b, "1.0 KiB");
+    ak_fmt_size(b, sizeof b, 1536); CHECK_STR(b, "1.5 KiB");
+    ak_fmt_size(b, sizeof b, 10 * 1024); CHECK_STR(b, "10 KiB");
+    ak_fmt_size(b, sizeof b, 999 * 1024); CHECK_STR(b, "999 KiB");
+    ak_fmt_size(b, sizeof b, 5ull * 1024 * 1024 + 300 * 1024); CHECK_STR(b, "5.3 MiB");
+    ak_fmt_size(b, sizeof b, 31914983424ull); CHECK_STR(b, "30 GiB");
+    ak_fmt_size(b, sizeof b, 1900ull * 1024 * 1024); CHECK_STR(b, "1.9 GiB");
     ak_fmt_duration(b, sizeof b, 45); CHECK_STR(b, "45s");
     ak_fmt_duration(b, sizeof b, 185); CHECK_STR(b, "3m 05s");
     ak_fmt_duration(b, sizeof b, 7380); CHECK_STR(b, "2h 03m");
@@ -171,6 +171,36 @@ static void test_wrap(void)
     const char *utf = "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9";   /* 4 chars, 8 bytes */
     n = ak_wrap_lines(utf, strlen(utf), 3, st, ln, 32);
     CHECK(n == 2 && ln[0] == 6 && ln[1] == 2);
+
+    /* the same wrapping, one line at a time over text cut into parts */
+    {
+        const char *w = "hello world foo\r\nsecond\n\nfourth line is long \xc3\xa9\xc3\xa9";
+        size_t wl = strlen(w), e, nx;
+        u32 ws[32];
+        u16 wn[32];
+        int wn_all = ak_wrap_lines(w, wl, 10, ws, wn, 32);
+        for (size_t cut = 1; cut < wl; cut++) {
+            size_t i = 0;
+            int k = 0;
+            bool ok = true;
+            while (i < wl && ok) {
+                /* a part ends at `cut` bytes after the line start, or the file end */
+                size_t have = CZ_MIN(wl, i + cut);
+                if (!ak_wrap_one(w, have, i, have == wl, 10, &e, &nx)) {
+                    CHECK(have < wl);
+                    have = wl;          /* "read more": supply the rest */
+                    ok = ak_wrap_one(w, have, i, true, 10, &e, &nx);
+                }
+                CHECK(ok && k < wn_all && ws[k] == i && wn[k] == e - i);
+                k++;
+                i = nx;
+            }
+            CHECK(k == wn_all);
+        }
+        CHECK(!ak_wrap_one("ab\r", 3, 0, false, 10, &e, &nx));      /* CR may be half of a CRLF */
+        CHECK(!ak_wrap_one("a\xc3", 2, 0, false, 10, &e, &nx));      /* cut inside a character */
+        CHECK(ak_wrap_one("ab cd ef", 8, 0, false, 4, &e, &nx) && e == 3 && nx == 3);
+    }
 
     CHECK(ak_is_text((const u8 *)"hello\nworld\t!", 13));
     CHECK(!ak_is_text((const u8 *)"he\0llo", 6));

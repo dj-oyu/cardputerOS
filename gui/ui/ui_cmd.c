@@ -106,8 +106,10 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
             const cz_app_t *a = cz_app_get(i);
             cz_appmod_info_t in;
             bool user = (a->flags & CZ_APP_F_EXTERNAL) && cz_appmod_info(a->id, &in) == 0;
-            cz_tty_printf(tty, "%c %-12s %s%s", a == fg ? '*' : ' ', a->id,
-                          a->title ? a->title : "", (a->flags & CZ_APP_F_HIDDEN) ? " (hidden)" : "");
+            cz_tty_printf(tty, "%c %-12s %s%s", a == fg ? '*' : ' ', a->id, a->title ? a->title : "",
+                          (a->flags & CZ_APP_F_HIDDEN)            ? " (hidden)"
+                          : (a->available && !a->available()) ? " (no hardware)"
+                                                              : "");
             if (user)
                 cz_tty_printf(tty, " (SD card, %s)", in.version);
             cz_tty_puts(tty, "\n");
@@ -116,6 +118,14 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
     }
     if (strcmp(argv[1], "home") == 0) {
         cz_ui_home();
+        return 0;
+    }
+    if (strcmp(argv[1], "quit") == 0 && argc > 2) {
+        int r = cz_app_quit(argv[2]);
+        if (r < 0) {
+            cz_tty_printf(tty, "app: %s: %s\n", argv[2], r == -CZ_ENOENT ? "not running" : "did not quit");
+            return 1;
+        }
         return 0;
     }
     if (strcmp(argv[1], "toast") == 0 || strcmp(argv[1], "notify") == 0) {
@@ -143,7 +153,7 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
     }
     return 0;
 }
-CZ_SHELL_CMD(app, "app [list|home|<id>|install FILE|remove ID|info ID|rescan|toast TEXT|notify TITLE TEXT] - list apps, bring one to the foreground, manage the user apps on the SD card", cmd_app);
+CZ_SHELL_CMD(app, "app [list|home|<id>|quit ID|install FILE|remove ID|info ID|rescan|toast TEXT|notify TITLE TEXT] - list apps, bring one to the foreground or quit it, manage the user apps on the SD card", cmd_app);
 
 /* ---- screenshot ------------------------------------------------------------ */
 static void put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }

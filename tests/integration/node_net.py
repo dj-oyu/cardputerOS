@@ -278,8 +278,8 @@ server.unref().ref().listen({port:0,host:address,signal:stop.signal}, () => {
         r"sleep 0.2; serial node /sd/scripts/addresses.js\n; wait addresses-ok",
         r"sleep 0.2; serial node /sd/scripts/idle.js &\n; wait \[1\] \d+; sleep 2; serial logs %1\n; wait idle-ready",
         # A network listener with sync-only files needs no launcher or FS thread.
-        r"sleep 0.2; serial ps -p\n; waitnew \d+\s+\d+\s+run\s+1\s+\d+\s+\d+\.\d+\s+\S+\s+node\r?\n",
-        r"sleep 0.2; serial kill %1\n; sleep 0.3; serial jobs\n; wait killed\(130\)",
+        r"sleep 0.2; serial ps -p\n; waitnew \d+\s+\d+\s+run\s+1\s+\d+\s+\d+\.\d+\s+\S+\s+sh:node\r?\n",
+        r"sleep 0.2; serial kill %1\n; waitnew Terminated +node",
         r"sleep 0.2; serial cat /sd/idle-stage.txt\n; waitnew original",
         r"sleep 0.2; serial node /sd/scripts/idle.js\n; waitnew idle-ready; sleep 0.4; serialhex 03",
         r"sleep 0.3; serial netstat\n; wait sockets: tcp 0 udp 0; sleep 0.3",
@@ -295,8 +295,8 @@ server.unref().ref().listen({port:0,host:address,signal:stop.signal}, () => {
     if args.typescript:
         # The second tsc uses exclusive creation of the same output, so it
         # also checks that a stopped compiler did not publish a result.
-        steps += [r"serial tsc /sd/scripts/demo.ts /sd/out.js &\n; waitnew \[2\] \d+; sleep 0.3",
-                  r"serial kill %2\n; sleep 0.5; serial jobs\n; waitnew \[2\]\s+\d+\s+killed\(130\)",
+        steps += [r"serial tsc /sd/scripts/demo.ts /sd/out.js &\n; waitnew \[1\] \d+; sleep 0.3",
+                  r"serial kill %1\n; waitnew Terminated +tsc",
                   r"sleep 0.2; serial tsc /sd/scripts/demo.ts /sd/out.js\n; waitnew JavaScript saved",
                   r"sleep 0.2; serial node /sd/out.js\n; wait compiled-ok 4 127.0.0.1 hello; sleep 0.3"]
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",

@@ -9,7 +9,6 @@
 #include <cz/kernel.h>
 #include <cz/net.h>
 #include <cz/mem.h>
-#include <cz/pool.h>
 #include <cz/port.h>
 #include <cz/proc.h>
 #include <cz/services.h>
@@ -22,19 +21,19 @@
 #include <stddef.h>
 
 #define SIZE(type, n) _Static_assert(sizeof(type) == (n), "user app ABI: " #type " changed, see abi.c")
-SIZE(cz_app_t, 48);
-SIZE(cz_ui_event_t, 12);
-SIZE(cz_key_event_t, 8);
+SIZE(cz_app_t, 64);
+SIZE(cz_ui_event_t, 28);
+SIZE(cz_key_event_t, 12);
 SIZE(cz_theme_t, 24);
 SIZE(cz_ui_notification_t, 136);
 SIZE(cz_shell_cmd_t, 24);
 SIZE(cz_font_t, 72);
-SIZE(cz_gfx_t, 48);
-SIZE(cz_gfx_state_t, 56);
+SIZE(cz_gfx_t, 56);
+SIZE(cz_gfx_state_t, 64);
 SIZE(cz_glyph_t, 16);
 SIZE(cz_rect_t, 16);
 SIZE(cz_battery_t, 12);
-SIZE(cz_thread_info_t, 72);
+SIZE(cz_thread_info_t, 80);
 SIZE(cz_waitq_t, 16);
 SIZE(cz_mutex_t, 48);
 SIZE(cz_sem_t, 24);
@@ -46,7 +45,6 @@ SIZE(cz_proc_info_t, 112);
 SIZE(cz_handle_ops_t, 16);
 SIZE(cz_msg_t, 16);
 SIZE(cz_port_info_t, 56);
-SIZE(cz_pool_spec_t, 64);
 SIZE(cz_netinfo_t, 56);
 SIZE(cz_player_status_t, 512);
 SIZE(cz_decoder_info_t, 240);
