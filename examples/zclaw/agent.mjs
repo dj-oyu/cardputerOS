@@ -1,6 +1,7 @@
 // CardputerOS owns the conversation, worktree, language service and test run.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import {endpoint,infer} from "./inference.mjs";
+import {progressGuard} from "./progress.mjs";
 import {keys} from "./shared/expression.js";
 const tree=process.argv[2], prompt=process.argv[3], root="/wt/"+tree+"/";
 const mode=process.argv[4],readonly=mode!=="ask"&&mode!=="auto";
@@ -132,10 +133,12 @@ async function develop(){
     const messages=[{role:"system",content:"あなたはソラ。CardputerOSのQuickJS Oxideで作業する。日本語で簡潔に答える。必要なファイルはlist_filesで調べる。"+instructions},
         {role:"user",content:task}];
     const available=tools.filter(t=>allowed(t.function.name));
-    for(let turn=0;turn<48;turn++){
+    const guard=progressGuard();
+    for(;;){
         const result=await infer(cfg,messages,available),m=result.choices[0].message;
         tokens+=result.usage?.total_tokens||0;
         if(result.choices[0].finish_reason==="length"){
+            guard.finish();
             event(4,"出力上限","応答を破棄。小さな変更に分けて再試行します。");
             messages.push({role:"user",content:"出力上限で変更は破棄されました。ファイル全体を再生成せず、必要な行だけをedit_fileで置換してください。"});
             continue;
@@ -143,6 +146,7 @@ async function develop(){
         const calls=m.tool_calls||[],content=m.content||"";
         if(!calls.length){
             if(content&&(!changed||tested&&reviewed))return content;
+            guard.finish();
             messages.push({role:"assistant",content},{role:"user",content:changed?"run_tests成功、show_diff、最終報告まで続けて。":"調査結果を簡潔に報告して。"});
             if(content)event(1,"ソラ",content);
             continue;
@@ -159,11 +163,16 @@ async function develop(){
                 answer=execute(name,args);
                 if(name==="lsp_diagnostics"&&answer!=="OK")kind=4;
             }catch(e){answer=String(e);kind=4}
+            guard.tool(name,args,answer);
             event(kind,name==="run_tests"?"GUI 実行テスト":name,String(typeof raw==="string"?raw:JSON.stringify(raw))+"\n"+answer);
             messages.push({role:"tool",tool_call_id:call.id,content:answer});
         }
+        const warning=guard.finish();
+        if(warning){
+            event(4,"反復検出",warning);
+            messages.push({role:"user",content:warning});
+        }
     }
-    throw Error("開発の回数上限");
 }
 try{
     const reply=await develop();

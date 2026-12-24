@@ -10,7 +10,7 @@ def extras(build):
     art = root / "avatar"
     files = ["lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
              f"{art}/shared=zclaw/shared", f"{art}/characters/B1.js=zclaw/characters/B1.js"]
-    for name in ["Sora.js", "home.bin", "inference.mjs", "agent.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
+    for name in ["Sora.js", "home.bin", "inference.mjs", "agent.mjs", "progress.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
         files.append(f"{root}/{name}=zclaw/{name}")
     for part in "skin eye jacket smile goggles temple back bangs lock".split():
         files.append(f"{art}/layers/{part}.spr=layers/{part}.spr")

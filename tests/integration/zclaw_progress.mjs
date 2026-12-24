@@ -1,0 +1,35 @@
+// Install alongside progress.mjs on a test SD and run with node.
+import {progressGuard} from "./progress.mjs";
+function check(ok){if(!ok)throw Error("unexpected guard result")}
+function stops(g){
+    try{g.finish()}catch(e){if(String(e).includes("中断"))return true;throw e}
+    return false;
+}
+for(let p=1;p<=4;p++){
+    const g=progressGuard();
+    for(let i=0;i<4*p;i++){
+        g.tool("read_file",{path:["App.tsx","a.ts","b.ts","c.ts"][i%p]},"unchanged");
+        g.tool("set_expression",{key:"happy"},"happy");
+        if(i===4*p-1)check(stops(g));
+        else check(Boolean(g.finish())===(i===3*p-1));
+    }
+}
+const g=progressGuard();
+for(let i=0;i<100;i++){
+    g.tool("lsp_diagnostics",{},"line "+i);
+    check(!g.finish());
+}
+for(let i=0;i<3;i++){
+    g.tool("lsp_hover",i===1?{symbol:"x",path:"a.ts"}:{path:"a.ts",symbol:"x"},"number");
+    check(Boolean(g.finish())===(i===2));
+}
+g.tool("lsp_hover",{path:"a.ts",symbol:"x"},"string");
+check(!g.finish());
+for(let i=0;i<3;i++){
+    g.tool("run_tests",{},"PASS /sd/zclaw/run"+i+"/App.js {}");
+    check(Boolean(g.finish())===(i===2));
+}
+g.tool("show_diff",{},"new patch");
+check(!g.finish());
+check(!g.finish()&&!g.finish()&&stops(g));
+console.log("PASS progress: cycles 1-4, 100 changing results, recovery, test paths, stalls");
