@@ -132,13 +132,17 @@ const iris=[-.98,-.52,-.87,-.84,-.6,-1,-.2,-.98,.42,-.77,.84,-.48,
     1,-.19,1,.53,.88,.84,.58,1,-.27,.97,-.68,.79,-.94,.49];
 function eye(s,blink,t){
     const x=s*19,k=expression;
-    if(k==="happy"||k==="laugh"||(k==="wink"&&s===1)){
+    if(k==="laugh"||(k==="wink"&&s===1)){
         faceStroke(x-6,7,x,-2,x+6,7,4,ink);
-    }else if(k==="deadpan"||blink>.68){
+    }else if(k==="deadpan"){
+        faceStroke(x-6,-6,x,-6,x+6,-6,2,ink);
+        faceStroke(x-6,4,x,4,x+6,4,3,ink);
+    }else if(blink>.68){
         faceStroke(x-5,5,x,6,x+5,5,3,ink);
     }else{
         const u=k==="think"?x-3:x;
-        const h=(k==="shock"?12:k==="smug"||k==="focus"?5:10)*(1-blink);
+        const low=k==="smug"||k==="puzzled"&&s===-1;
+        const h=(k==="shock"?12:low?5:k==="focus"?7:10)*(1-blink);
         const a=h*.38;
         faceShape(iris,u,2,7.6*s,h,ink);
         faceStroke(u-6*s,2-h*.86,u,2-h*1.15,u+9*s,2-h*.18,2.6,ink);
@@ -156,10 +160,16 @@ function eye(s,blink,t){
             faceOval(u-2,2-a,1.8,1.8,white);
         }
         if(k==="worry"||k==="puzzled"&&s===1)
-            faceStroke(x-6*s,-12,x,-8,x+6*s,-9,2,ink);
-        if(k==="focus")faceStroke(x-5*s,0,x,-3,x+5*s,-4,2,ink);
+            faceStroke(x-7*s,-16,x,-10,x+6*s,-10,2.5,ink);
+        else if(k==="focus")faceStroke(x-7*s,-6,x,-10,x+6*s,-13,2.5,ink);
+        else if(k==="shock"||k==="curious"&&s===1)
+            faceStroke(x-6,-14,x,-20,x+6,-14,2.5,ink);
+        else if(k==="think"&&s===1||k==="smug")
+            faceStroke(x-6*s,-9,x,-12,x+6*s,-12,2,ink);
+        else if(k==="happy")faceStroke(x-6,-11,x,-16,x+6,-11,2,ink);
     }
-    faceOval(s*26,13,5,2,0xffbada);
+    if(k==="happy"||k==="laugh"||k==="wink")faceOval(s*26,13,6,3,0xff81b6);
+    else faceOval(s*26,13,5,2,0xffbada);
 }
 function jellyBody(t){
     const rows=rig.pose(t,keys);
@@ -192,10 +202,19 @@ function jellyParts(t,m,blink){
             rect(x-1,y-h,3,h*2+1,color);
         }
     }
-    if(k==="shock"||k==="curious")faceOval(0,13,3,4+m,ink);
-    else if(m||k==="laugh")mouth(0,12,6,k==="laugh"?6:m,ink);
-    else if(k==="worry"||k==="puzzled")faceStroke(-5,15,0,8,5,15,2,ink);
-    else if(think||k==="deadpan"||k==="focus")faceStroke(-4,12,0,12,4,12,2,ink);
+    if(k==="shock")faceOval(0,13,3,5+m,ink);
+    else if(k==="curious")mouth(0,12,4,2+m,ink);
+    else if(k==="puzzled")mouth(0,13,5,4+m,ink);
+    else if(k==="laugh")mouth(0,13,8,5+m*.4,ink);
+    else if(k==="happy"||k==="wink")mouth(0,12,6,3+m*.5,ink);
+    else if(m)mouth(0,12,6,m,ink);
+    else if(k==="worry"){
+        faceStroke(-6,14,-3,9,0,14,2,ink);
+        faceStroke(0,14,3,9,6,14,2,ink);
+    }
+    else if(think)faceStroke(-5,14,-3,10,1,11,2,ink);
+    else if(k==="focus")faceStroke(-4,14,0,11,4,14,2,ink);
+    else if(k==="deadpan")faceStroke(-4,12,0,12,4,12,2,ink);
     else faceStroke(-5,11,0,17,5,k==="smug"?8:11,2.5,ink);
 }
 

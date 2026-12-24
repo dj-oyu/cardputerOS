@@ -130,8 +130,8 @@ function lobe(s,d,h,border,color){
     }
 }
 function paint(side,yaw,pitch,m,blink){
-    const k=expression,uneasy=k==="worry"||k==="puzzled",joy=k==="happy"||k==="laugh";
-    const aperture=k==="deadpan"?5:k==="focus"?15:k==="smug"?13:k==="shock"?30:26;
+    const k=expression,joy=k==="happy"||k==="laugh";
+    const aperture=k==="deadpan"?12:k==="focus"?15:k==="smug"?13:k==="shock"?30:26;
     const h=R(aperture*(1-blink));
     const d=k==="wink"?36:32+15*spread;
     // Limit centre separation to two LCD rows, including the rig's roll.
@@ -150,12 +150,16 @@ function paint(side,yaw,pitch,m,blink){
     for(let s=-1;s<=1;s+=2){
         const x=d*s;
         const size=k==="wink"?1:1-s*balance;
-        const slant=uneasy?8:k==="focus"?-7:0;
+        const slant=k==="worry"?8:k==="focus"?-7:k==="puzzled"?-5*s:0;
         const by=k==="shock"?-39:k==="deadpan"?-33:
+            k==="puzzled"?-36+7*s:
             k==="curious"||k==="smug"?-36+4*s:-37-(size-1)*h;
         faceStroke(x-19*s,by-slant,x,by-14,x+19*s,by+slant,7,0x742707);
         faceStroke(x-19*s,by-slant,x,by-14,x+19*s,by+slant,4,amber);
-        if(joy||k==="wink"&&s<0){
+        if(k==="laugh"){
+            faceStroke(x+17*s,-14,x,-7,x-13*s,0,8,amber);
+            faceStroke(x-13*s,0,x,5,x+17*s,10,8,amber);
+        }else if(joy||k==="wink"&&s<0){
             faceStroke(x-22,5,x,-23,x+22,5,10,amber);
             faceStroke(x-22,5,x,-23,x+22,5,6,cream);
         }else if(h<3)faceStroke(x-25,0,x,3,x+25,0,5,amber);
@@ -167,7 +171,7 @@ function paint(side,yaw,pitch,m,blink){
             const half=min(radius*aspect,h*.69*size);
             const y=k==="wink"?-2:-2+s*pupilOffset;
             faceShape(pupil,gaze,y,radius,half,0x251012);
-            if(h>10){
+            if(h>10&&k!=="deadpan"){
                 const shine=min(4*size,half*.48);
                 faceOval(gaze-4,y-half*.35,shine,shine,white);
                 faceOval(gaze+5,y+half*.32,min(2,half*.35),min(2,half*.35),amber);
@@ -179,12 +183,15 @@ function paint(side,yaw,pitch,m,blink){
                 faceStroke(u,29,u-4,33,u-8,37,4,amber);
             }
     }
-    if(uneasy)faceStroke(-14,42,0,26-m,14,42,5,amber);
-    else if(k==="deadpan"||k==="focus"||k==="think"||k==="smug")
+    if(k==="worry")faceStroke(-14,42,0,26-m,14,42,5,amber);
+    else if(k==="puzzled")faceStroke(-17,41,-9,30-m,6,36,5,amber);
+    else if(k==="think")faceOval(9,37,9,3+m,amber);
+    else if(k==="happy")faceStroke(-18,32,0,52+m,18,32,6,amber);
+    else if(k==="deadpan"||k==="focus"||k==="smug")
         faceStroke(-12,37,0,k==="smug"?52:37+2*m,12,k==="smug"?33:37,5,amber);
     else{
         const gape=min(13,4+m*1.6+(k==="shock"||k==="laugh"?7:0));
-        const width=k==="shock"?10:19;
+        const width=k==="shock"?10:k==="curious"?6:19;
         faceOval(0,38,width+2,gape+2,amber);
         faceOval(0,38,width,gape,0x371111);
         faceOval(0,38+gape*.45,width*.65,gape*.47,0xff6748);

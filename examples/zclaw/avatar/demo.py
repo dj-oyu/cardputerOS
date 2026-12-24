@@ -208,8 +208,8 @@ def main():
         emu=czrun.Emu(opts)
         try:
             emu.start()
-            script=r"wait boot complete; sleep 1; serial jsapp /sd/apps/Companion/main.js\n; sleep 2"
-            if czrun.run_script(emu,script,10):
+            script=r"wait boot complete; sleep 1; serial jsapp /sd/apps/Companion/main.js\n; wait UI mounted"
+            if czrun.run_script(emu,script,25):
                 raise RuntimeError("boot")
             emu.screenshot(out/"boot.png")
             assert "UI mounted" in emu.log

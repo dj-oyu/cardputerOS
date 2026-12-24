@@ -1,7 +1,7 @@
 import {period} from "../shared/city.js";
 import {randomBelow} from "../shared/clouds.js";
 import {W,c,cache,bg,mixRGB,rect,dot,oval,spark,ink,white,poly,badge} from "../shared/draw.js";
-import {art,scale,offset,createRig,createFlow,createSkinGrid,ellipse,faceFrame,faceOval,faceStroke,mouth} from "../shared/motion.js";
+import {art,scale,offset,createRig,createFlow,createSkinGrid,ellipse,faceFrame,faceOval,faceShape,faceStroke,mouth} from "../shared/motion.js";
 import {field,cells} from "../shared/fire-field.js";
 const {sin,cos,round:R,abs,max}=Math;
 
@@ -177,6 +177,47 @@ function backdrop(ctx){
     }
     ctx.drawImage(cache,0,0,0,0,W,ctx.height);
 }
+
+// Local coordinates keep eyes and mouth attached to the ember, below the flow.
+const puzzledMouth=[-1,2,-1,0,-.45,-1,.45,-1,1,0,1,2];
+function emberFace(e,m,blink,power){
+    const ink=0x361220,grin=e==="happy"||e==="laugh",thinking=e==="think";
+    for(let s=-1;s<=1;s+=2){
+        const u=8*s;
+        if(grin||e==="wink"&&s<0){
+            faceStroke(u-3,-18,u,e==="laugh"?-26:-24,u+3,-18,2,ink);
+        }else{
+            const half=e==="puzzled"||e==="deadpan"||e==="smug";
+            const r=e==="shock"?4:half?1.3:thinking||e==="focus"?2:3;
+            faceOval(u+(thinking?1.5:0),thinking?-20:-19,e==="shock"?2.5:half?2.3:e==="focus"?2:1.7,
+                max(.7,r*(1-blink)),ink);
+            if(e==="puzzled")faceStroke(u-3,-20,u,-19,u+3,-20,1.5,ink);
+            if(e==="curious"||e==="shock"){
+                const rise=e==="shock"?-29:s>0?-30:-26;
+                faceStroke(u-3,-24,u,rise,u+3,-24,1.5,ink);
+            }else if(thinking){
+                faceStroke(u-3*s,s>0?-22:-26,u,-25,u+3*s,-25,1.5,ink);
+            }else if(e==="smug"){
+                faceStroke(u-3*s,-22,u,s>0?-28:-23,u+3*s,-25,1.5,ink);
+            }else if(e==="focus"||e==="worry"||e==="puzzled"||power>.5){
+                const slope=e==="worry"?-2:e==="puzzled"?-1:e==="focus"?3:2;
+                faceStroke(u-3*s,-24+slope,u,-24,u+3*s,-24-slope,1.5,ink);
+            }
+        }
+        if(grin||e==="wink")faceOval(12*s,-15,2,1,0xff8042);
+    }
+    if(e==="puzzled")faceShape(puzzledMouth,0,-14,3,m?2:1.5,ink);
+    else if(e==="shock")mouth(0,-13,3,5,ink);
+    else if(e==="laugh")mouth(0,-13,5,4,ink);
+    else if(m)mouth(0,-13,e==="happy"?4:3,m,ink);
+    else if(e==="worry")faceStroke(-3,-12,0,-16,3,-12,1.8,ink);
+    else if(e==="smug")faceStroke(-4,-13,1,-10,4,-16,2,ink);
+    else if(e==="think")faceStroke(-3,-12,-1,-15,2,-14,1.8,ink);
+    else if(e==="deadpan")faceStroke(-4,-13,0,-13,4,-13,1.6,ink);
+    else if(e==="focus")faceStroke(-3,-12,0,-14,3,-12,1.8,ink);
+    else if(e==="happy"||e==="wink")faceStroke(-4,-15,0,-10,4,-15,2,ink);
+    else mouth(0,-13,e==="curious"?2:3,0,ink);
+}
 let effort=0,previous=0;
 function fireParts(t,m,blink){
     const chat=c.height===108;
@@ -187,7 +228,7 @@ function fireParts(t,m,blink){
     const power=effort*effort*(3-2*effort);
     const size=chat?142/154:scale;
     const e=expression,happy=e==="happy"||e==="laugh",worry=e==="worry"||e==="puzzled";
-    const shock=e==="shock",thinking=e==="think",focus=e==="focus";
+    const shock=e==="shock",thinking=e==="think";
     const pose=root.pose(t,flameKey);
     const x=chat?(pose[7]-offset)/scale:pose[7],y=pose[8]*size/scale;
     const flameScale=size/scale,heat=happy||shock?1.08:worry?.94:1;
@@ -196,25 +237,7 @@ function fireParts(t,m,blink){
         flameScale*(heat+.05*glow));
     art.flow(t,R(power*24));
     tongues(pose,t,power);
-    const ink=0x361220;
-    for(let s=-1;s<=1;s+=2){
-        const u=8*s;
-        if(happy || (e==="wink"&&s<0)){
-            faceStroke(u-3,-18,u,-24,u+3,-18,2,ink);
-        }else{
-            const r=shock?4:e==="deadpan"||e==="smug"?1:3;
-            faceOval(u+(thinking?1.4:0),thinking?-21:-19,shock?2.5:1.7,max(.7,r*(1-blink)),ink);
-            if(focus||worry||e==="curious"||power>.5){
-                const slope=focus||power>.5?2:worry?-2:0;
-                faceStroke(u-3*s,-24+slope,u,-24,u+3*s,-24-slope,1.5,ink);
-            }
-        }
-        if(happy||e==="wink")faceOval(12*s,-15,2,1,0xff8042);
-    }
-    if(worry&&!m)faceStroke(-3,-12,0,-16,3,-12,1.8,ink);
-    else if((happy||e==="smug"||e==="wink")&&!m&&e!=="laugh")
-        faceStroke(-4,-15,0,-10,4,-15,2,ink);
-    else mouth(0,-13,shock?3:e==="laugh"?5:3,max(m,shock?5:e==="laugh"?4:0),ink);
+    emberFace(e,m,blink,power);
     // Each ember follows a stable path. Quiet the hearth while pondering.
     for(let i=0;i<(power>.5?6:thinking?2:6);i++){
         const p=(embers[i]/96+t*(.26+embers[i+6]/300))%1;

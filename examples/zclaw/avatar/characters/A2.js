@@ -112,19 +112,27 @@ function fox(t,m){
 const sclera=[-1,.15,-.62,-.48,0,-.88,.55,-1,1,-1,.92,-.36,.63,.46,.24,.92,-.25,1,-.71,.73];
 function eye(s,yaw,pitch,m,blink){
     const k=expression;
-    if(k==="laugh"||k==="happy"||(k==="wink"&&s===1)){
+    if(k==="laugh"||k==="happy"||k==="wink"){
+        faceOval(s*7,8,6,3,0xff8678);
+    }
+    if(k==="laugh"||(k==="wink"&&s===1)){
         faceStroke(-8,3,0,-8,8,3,4,ink);
         return;
     }
-    if(k==="deadpan"||blink>.68){
+    if(k==="deadpan"){
+        faceStroke(-7,-7,0,-7,7,-7,2,ink);
+        faceStroke(-8,0,0,0,8,0,3,ink);
+        return;
+    }
+    if(blink>.68){
         faceStroke(-7,1,0,2,7,1,3,ink);
         return;
     }
-    const low=k==="think"||k==="smug",wide=k==="shock"||k==="curious";
-    const h=(low?2.8:wide?7:5.2)*(1-blink),x=-s;
+    const low=k==="think"||k==="smug"||k==="puzzled"&&s===1;
+    const h=(low?2.8:k==="shock"?8:k==="curious"?6.5:k==="focus"?4:5.2)*(1-blink),x=-s;
     const iris=k==="think"?-3:x;
     // Sweep the outer corner up, leaving a single moving catchlight.
-    faceOval(s*8,8,5,2,0xffab7c);
+    if(k!=="happy"&&k!=="wink")faceOval(s*8,8,5,2,0xffab7c);
     faceShape(sclera,x,0,11*s,h,0xfffdf3);
     faceOval(iris,0,6.2,h,obsidian);
     faceStroke(x-11*s,h*.15,x,-h-1,x+12*s,-h-1,3,obsidian);
@@ -132,16 +140,27 @@ function eye(s,yaw,pitch,m,blink){
     faceStroke(x-s,h,x+7*s,h+.6,x+12*s,-h*.55,1.9,obsidian);
     if(h>2)faceOval(iris+glint,-.8,1.6,1.6,white);
     if(k==="worry"||k==="puzzled"&&s===-1)
-        faceStroke(-s*6,-10,0,-6,s*7,-7,2.5,ink);
-    else if(k==="focus"||k==="smug")
-        faceStroke(-s*7,-5,0,-8,s*7,-9,2.5,ink);
+        faceStroke(-s*7,-14,0,-8,s*7,-9,2.5,ink);
+    else if(k==="focus")faceStroke(-s*8,-6,0,-10,s*7,-14,2.5,ink);
+    else if(k==="smug"||k==="think"&&s===1)faceStroke(-s*7,-6,0,-9,s*7,-10,2.5,ink);
+    else if(k==="shock"||k==="curious"&&s===1)faceStroke(-7,-12,0,-19,7,-12,2.5,ink);
+    else if(k==="happy")faceStroke(-7,-9,0,-14,7,-9,2,ink);
 }
 function muzzle(s,yaw,pitch,m){
     const k=expression;
-    if(k==="shock")faceOval(0,0,4,6+m,ink);
-    else if(m||k==="laugh")mouth(0,0,8,k==="laugh"?5:m,ink);
-    else if(k==="worry"||k==="puzzled")faceStroke(-6,2,0,-5,6,2,2.5,ink);
-    else if(k==="deadpan"||k==="focus"||k==="think")faceStroke(-5,0,0,0,5,0,2,ink);
+    if(k==="shock")faceOval(0,1,4,6+m*.5,ink);
+    else if(k==="laugh")mouth(0,1,10,4+m*.25,ink);
+    else if(k==="happy"||k==="wink")mouth(0,0,8,2.5+m*.5,ink);
+    else if(k==="curious")mouth(0,0,5,2+m,ink);
+    else if(k==="puzzled")mouth(0,0,5,4+m,ink);
+    else if(m)mouth(0,0,8,m,ink);
+    else if(k==="worry"){
+        faceStroke(-7,1,-4,-4,0,1,2.5,ink);
+        faceStroke(0,1,4,-4,7,1,2.5,ink);
+    }
+    else if(k==="think")faceStroke(-6,1,-3,-3,2,-1,2,ink);
+    else if(k==="focus")faceStroke(-5,1,0,-2,5,1,2,ink);
+    else if(k==="deadpan")faceStroke(-5,0,0,0,5,0,2,ink);
     else faceStroke(-8,-2,0,6,8,k==="smug"?-5:-2,2.5,ink);
 }
 function ear(state,t,s){

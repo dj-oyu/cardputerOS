@@ -66,21 +66,29 @@ function drawEar(s){
     faceSprite("floppy",0,0,-s*(chat?70:82),chat?48:67,.86,.56);
 }
 function face(side,yaw,pitch,m,blink){
-    const k=expression,uneasy=k==="worry"||k==="puzzled";
+    const k=expression;
     faceOval(0,0,54,44,blue);
     faceOval(0,0,49,39,0xffffff);
     for(let s=-1;s<=1;s+=2){
         const x=s*19;
         if(k==="deadpan"||blink>.8)
             faceStroke(x-6,-5,x,-5,x+6,-5,4,blue);
-        else if(k==="laugh"||k==="happy"||k==="calm"||k==="wink"&&s<0)
+        else if(k==="laugh"){
+            faceStroke(x+6*s,-11,x,-8,x-5*s,-5,4,blue);
+            faceStroke(x-5*s,-5,x,-2,x+6*s,0,4,blue);
+        }else if(k==="calm"||k==="wink"&&s<0)
             faceStroke(x-7,-3,x,-16+10*blink,x+7,-3,4,blue);
         else if(k==="smug")
             faceStroke(x-6,-6,x,-4,x+6,-7,4,blue);
         else{
-            const h=k==="shock"?9:k==="focus"?4:6;
-            faceOval(x+(k==="think"?3:0),k==="think"?-9:-5,k==="shock"?6:4,max(1,h*(1-blink)),blue);
-            if(uneasy||k==="focus"){
+            const h=k==="shock"?9:k==="focus"?4:k==="happy"?8:6;
+            const gaze=k==="think"?3:k==="puzzled"?-2:0;
+            faceOval(x+gaze,k==="think"?-9:-5,k==="shock"?6:k==="happy"?5:4,max(1,h*(1-blink)),blue);
+            if(k==="happy"&&blink<.4)faceOval(x-1,-8,2,2,0xffffff);
+            if(k==="puzzled"||k==="curious"){
+                const y=k==="puzzled"?-17+4*s:-18;
+                faceStroke(x-6,y,x,y-6,x+6,y,3,blue);
+            }else if(k==="worry"||k==="focus"){
                 const slope=k==="focus"?-3:3;
                 faceStroke(x-6*s,-16-slope,x,-16,x+6*s,-16+slope,3,blue);
             }
@@ -91,8 +99,11 @@ function face(side,yaw,pitch,m,blink){
                 faceStroke(u-2,9,u,5,u+2,1,3,blue);
             }
     }
-    if(k==="shock"||k==="curious")faceOval(0,12,k==="shock"?7:5,7+m*.6,blue);
-    else if(uneasy)faceStroke(-8,15,0,6-m,8,15,4,blue);
+    if(k==="shock")faceOval(0,12,7,8+m*.6,blue);
+    else if(k==="curious")faceOval(0,12,4,4+m,blue);
+    else if(k==="think")faceOval(5,10,5,2+m,blue);
+    else if(k==="puzzled")faceStroke(-9,14,-3,6-m,6,10,4,blue);
+    else if(k==="worry")faceStroke(-9,16,0,3-m,9,16,4,blue);
     else if(m||k==="laugh"||k==="happy"||k==="calm"){
         const h=5+min(5,m)+(k==="laugh"?4:0);
         // Flat upper lip and rounded chin-side arc share an opaque overlap.

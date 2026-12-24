@@ -29,6 +29,20 @@ def capture(emu, token):
             tools = rpc("tools/list", {})["tools"]
             keys = tools[0]["inputSchema"]["properties"]["key"]["enum"]
             assert len(set(keys)) == 12 and show("invalid")["isError"]
+            if all_skins:
+                for index, code in enumerate(demo.codes):
+                    assert demo.send(token, {"scene": index})["scene"] == code
+                    if code == "Chibi":
+                        assert show("wink")["isError"]
+                        continue
+                    for key in keys:
+                        result = show(key)
+                        assert result["content"][0]["text"] == key, (code, key, result)
+                        time.sleep(.18)
+                        demo.czrun.write_png(demo.out/f"face-{code}-{key}.png", demo.pixels(emu), 320, 170, 1)
+                    print(code, "12 expressions", flush=True)
+                assert "KERNEL PANIC" not in emu.log
+                return
             with (demo.out/"faces.rgb").open("wb") as out:
                 for key in keys:
                     result = show(key)
@@ -47,6 +61,9 @@ def capture(emu, token):
 
 
 if __name__ == "__main__":
+    all_skins = "--all-skins" in sys.argv
+    if all_skins:
+        sys.argv.remove("--all-skins")
     demo.sky = capture
     sys.argv.append("--sky")
     demo.main()

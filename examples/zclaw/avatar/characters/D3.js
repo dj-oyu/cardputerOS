@@ -62,7 +62,7 @@ function vertexBuffer(points){
 function edge(i,j,color){line(px[i],py[i],px[j],py[j],color)}
 function cat(t,m,blink=0){
     const chat=c.height===108,face=expression,thinking=face==="think";
-    const happy=face==="happy"||face==="laugh",shock=face==="shock";
+    const shock=face==="shock";
     const worried=face==="worry"||face==="puzzled",focus=face==="focus";
     const yaw=sin(t*(thinking?2:1.32))*(focus?.14:thinking?.59:.41);
     const pitch=.08*cos(t*2)+(thinking?.12:worried?-.075:0);
@@ -99,25 +99,51 @@ function cat(t,m,blink=0){
             project(24,s*27,9+i*3,31);project(25,s*60,3+i*12,29);
             edge(24,25,accent);
         }
+    }
+    catFace(face,m,blink,accent);
+}
+
+// Keep the facial cues legible with a stationary camera and a single wire colour.
+function catFace(face,m,blink,accent){
+    const thinking=face==="think",happy=face==="happy",laugh=face==="laugh";
+    for(let s=-1;s<=1;s+=2){
         project(24,16*s,-4,35);
         const x=px[24],y=py[24];
-        if(happy||(face==="wink"&&s<0)){
-            c.strokeQuad(x-6,y+2,x,y-9,x+6,y+2,2.5,accent);
+        if(happy||laugh||face==="wink"&&s<0){
+            c.strokeQuad(x-6,y+2,x,y-(laugh?13:9),x+6,y+2,2.5,accent);
+            if(laugh)line(x+5*s,y+1,x+8*s,y-2,accent);
         }else{
-            const h=R((shock?15:face==="deadpan"||face==="smug"?4:11)*(1-blink));
+            const h=R((face==="shock"?15:face==="deadpan"||face==="smug"?4:
+                face==="puzzled"?6:thinking?7:11)*(1-blink));
             if(h<5)rect(x-4,y,9,2,accent);
-            else pill(x-3,y-h/2,7,h,2,accent);
-            if(worried||focus){
-                const tilt=focus?2:-2;
+            else pill(x-3+(thinking?2:0),y-h/2-(thinking?2:0),7,h,2,accent);
+            if(face==="worry"||face==="focus"){
+                const tilt=face==="focus"?3:-3;
                 line(x-5*s,y-10+tilt,x+5*s,y-10-tilt,accent);
+            }else if(face==="puzzled"){
+                line(x-5*s,y-4,x+5*s,y-2,accent);
+                line(x-5*s,y-10,x+5*s,y-7,accent);
+            }else if(face==="curious"||face==="shock"){
+                c.strokeQuad(x-5,y-10,x,y-(face==="shock"?18:s>0?17:11),x+5,y-10,2,accent);
+            }else if(thinking){
+                line(x-5*s,y-(s>0?7:12),x+5*s,y-11,accent);
+            }else if(face==="smug"){
+                c.strokeQuad(x-5*s,y-6,x,y-(s>0?14:7),x+5*s,y-10,2,accent);
             }
         }
     }
     project(24,0,10,38);
     const x=px[24],y=py[24];
-    if(shock||face==="laugh"||m)oval(x,y,5,max(1,shock?5:face==="laugh"?4:R(m)),accent);
-    else if(face==="deadpan"||focus)rect(x-4,y,9,2,accent);
-    else c.strokeQuad(x-5,y,x,y+(worried?-6:happy?7:4),x+5,y,2,accent);
+    if(face==="puzzled"){
+        const h=m?4:3;
+        c.fillTriangle(R(x),R(y-h),R(x-5),R(y+h),R(x+5),R(y+h),accent);
+    }else if(face==="shock"||laugh||m){
+        oval(x,y,laugh?7:face==="shock"?4:5,max(1,face==="shock"?5:laugh?4:R(m)),accent);
+    }else if(face==="deadpan"||face==="focus")rect(x-4,y,9,2,accent);
+    else if(face==="smug")c.strokeQuad(x-6,y,x+2,y+6,x+6,y-4,2,accent);
+    else if(thinking)c.strokeQuad(x-5,y+2,x-2,y-3,x+3,y,2,accent);
+    else if(face==="curious")oval(x,y,2,2,accent);
+    else c.strokeQuad(x-5,y,x,y+(face==="worry"?-6:happy?7:4),x+5,y,2,accent);
 }
 
 export default {
