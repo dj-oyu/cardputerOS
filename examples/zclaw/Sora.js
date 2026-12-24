@@ -176,7 +176,11 @@ function submit(value){
     let q=value.trim();
     if(!q||busy||pending||review||approval)return;
     if(q==="?"||q==="/help"||q==="/"){
-        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集");
+        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 /clear 会話をリセット");
+        change("");return;
+    }
+    if(q==="/clear" && typeof soraNewChat==="function"){
+        display(soraNewChat()?"会話をリセットしました。履歴は残ります。":"処理中です");
         change("");return;
     }
     // Old single-file examples still require the selected permission.

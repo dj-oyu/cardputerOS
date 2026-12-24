@@ -42,9 +42,14 @@ async function chat(){
         model=cfg.model;
         status="接続失敗";
         const {infer}=await import("./inference.mjs");
-        const result=await infer(cfg,[{role:"system",content:"あなたはソラ。日本語で簡潔に答えてください。"},
-            {role:"user",content:message}],undefined,timeout*1000);
+        const session=source===undefined && !question.startsWith("/") && typeof soraSession==="function";
+        const system={role:"system",content:"あなたはソラ。日本語で簡潔に答えてください。"};
+        if(session)soraSession(JSON.stringify([cfg.url,model]),message);
+        const result=await infer(cfg,session?[system]:[system,{role:"user",content:message}],
+            undefined,timeout*1000,session);
         data={provider,model,response:result.choices[0].message.content};
+        if(session && typeof data.response==="string" && data.response.trim() && result.choices[0].finish_reason!=="length")
+            soraSession(data.response,result.usage?.prompt_tokens??0);
     }else{
     const {url,secret,agent}=cfg;
     if(!/^https?:\/\/[^?#]+\/webhook$/.test(url)||secret&&!url.startsWith("https://")||typeof agent!=="string")
@@ -97,6 +102,7 @@ try{
     if(face)soraExchange(answer,status,provider,model,face.key,face.seconds??5);
     else soraExchange(answer,status,provider,model);
 }catch(e){
+    if(e.message==="Session full")status="会話上限です。/clear でリセット";
     if(e.name==="TimeoutError")status="時間切れ";
     soraExchange(status==="利用制限"?"混み合っています。少し待ってね。":status+"。設定を確認してね。",status,provider,model,"worry",4);
 }

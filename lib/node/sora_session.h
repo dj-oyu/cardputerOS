@@ -1,0 +1,131 @@
+/* Included by zclaw.c. Only the foreground-independent request owner
+ * advances the stream. No pointers into the per-request JS VM survive. */
+#define CHAT_BYTES (4u << 20)
+#define CHAT_CHUNK 8192
+typedef struct chat_turn {
+    struct chat_turn *next;
+    char *reply;
+    i64 stamp;
+    int tokens;
+    char question[];
+} chat_turn_t;
+
+static struct {
+    chat_turn_t *head, *tail, *pending, *cursor;
+    size_t used, pos;
+    unsigned turns, phase;
+    char scope[512];
+    char buf[CHAT_CHUNK+1];
+    bool recorded;
+} chat;
+
+static void chat_cancel(void)
+{
+    cz_free(chat.pending);
+    chat.pending=NULL;
+    chat.cursor=NULL;
+}
+
+static void chat_reset(void)
+{
+    chat_cancel();
+    while (chat.head) {
+        chat_turn_t *t=chat.head;
+        chat.head=t->next;
+        cz_free(t->reply);
+        cz_free(t);
+    }
+    memset(&chat,0,sizeof chat);
+}
+
+static bool chat_string(const oxide_arg_t *arg)
+{
+    return arg->kind==OX_STR && arg->len && arg->len==strlen(arg->data);
+}
+
+/* Produce comma-prefixed messages following the system message. Never split
+ * a code point or an escape across the C string -> Oxide boundary. */
+static const char *chat_chunk(void)
+{
+    static const char hex[]="0123456789abcdef";
+    size_t n=0;
+    while (chat.cursor && n+40<=CHAT_CHUNK) {
+        chat_turn_t *t=chat.cursor;
+        if (!(chat.phase&1)) {
+            const char *p=chat.phase ? ",{\"role\":\"assistant\",\"content\":\""
+                                     : ",{\"role\":\"user\",\"content\":\"";
+            size_t len=strlen(p);
+            memcpy(chat.buf+n,p,len);
+            n+=len;
+            chat.phase++;
+        }
+        const unsigned char *p=(const unsigned char *)(chat.phase==1?t->question:t->reply);
+        while (p[chat.pos] && n+6<=CHAT_CHUNK) {
+            unsigned c=p[chat.pos++];
+            if (c<32) {
+                memcpy(chat.buf+n,"\\u00",4);
+                n+=4;
+                chat.buf[n++]=hex[c>>4];
+                chat.buf[n++]=hex[c&15];
+            } else {
+                if (c=='"' || c=='\\') chat.buf[n++]='\\';
+                chat.buf[n++]=(char)c;
+                while ((p[chat.pos]&0xc0)==0x80) chat.buf[n++]=(char)p[chat.pos++];
+            }
+        }
+        if (p[chat.pos]) break;
+        chat.buf[n++]='"';
+        chat.buf[n++]='}';
+        chat.pos=0;
+        if (chat.phase==1 && t->reply) chat.phase=2;
+        else {
+            chat.cursor=t==chat.pending?NULL:(t->next?t->next:chat.pending);
+            chat.phase=0;
+        }
+    }
+    chat.buf[n]=0;
+    return chat.buf;
+}
+
+static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out)
+{
+    if (argc==2 && chat_string(a) && chat_string(a+1)) {
+        if (a[0].len>=sizeof chat.scope || a[1].len>262144) return "Invalid session input";
+        if (strcmp(chat.scope,a[0].data)) {
+            chat_reset();
+            strlcpy(chat.scope,a[0].data,sizeof chat.scope);
+        }
+        chat_cancel();
+        size_t n=sizeof(chat_turn_t)+a[1].len+1;
+        if (chat.used+n>CHAT_BYTES) return "Session full";
+        chat.pending=cz_malloc(n);
+        if (!chat.pending) return "Session allocation failed";
+        *chat.pending=(chat_turn_t){.stamp=cz_wallclock()};
+        memcpy(chat.pending->question,a[1].data,a[1].len+1);
+        chat.cursor=chat.head?chat.head:chat.pending;
+        chat.pos=chat.phase=0;
+        return NULL;
+    }
+    if (!chat.pending) return "No active chat request";
+    if (!argc) {
+        out->text=chat_chunk();
+        return NULL;
+    }
+    if (argc!=2 || !chat_string(a) || a[1].kind!=OX_NUM || chat.cursor ||
+        !(a[1].value>=0 && a[1].value<=2147483647)) return "Invalid session reply";
+    chat_turn_t *t=chat.pending;
+    size_t bytes=sizeof(*t)+strlen(t->question)+a[0].len+2;
+    if (chat.used+bytes>CHAT_BYTES) return "Session full";
+    t->reply=cz_malloc(a[0].len+1);
+    if (!t->reply) return "Session allocation failed";
+    memcpy(t->reply,a[0].data,a[0].len+1);
+    t->tokens=(int)a[1].value;
+    if (chat.tail) chat.tail->next=t;
+    else chat.head=t;
+    chat.tail=t;
+    chat.pending=NULL;
+    chat.used+=bytes;
+    chat.turns++;
+    cz_printk("zclaw chat turns=%u bytes=%lu input=%d\n",chat.turns,chat.used,t->tokens);
+    return NULL;
+}

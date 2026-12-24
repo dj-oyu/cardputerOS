@@ -14,7 +14,9 @@ static bool agent_finished;
 #include <cz/czgit_ui.h>
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
 #include "view.h"
+#include "sora_session.h"
 
 /* Only one request owns prompt and result. No UI objects or JS references
  * cross VM lifetimes. The process outlives Tab/HOME, never steals focus. */
@@ -97,7 +99,7 @@ int cz_sora_timeout(void)
 
 void cz_sora_clear(void)
 {
-    if (!sora.busy) { discard_edit(); memset(&sora,0,sizeof sora); }
+    if (!sora.busy) { chat_reset(); discard_edit(); memset(&sora,0,sizeof sora); }
 }
 
 bool cz_sora_from_editor(const char *path)
@@ -206,6 +208,7 @@ static int request(void *arg)
         rc = cz_sora_run(&tty, args[4]?5:4, args);
     }
     cz_tty_release(&tty);
+    chat_cancel();
     owner = NULL;
     strlcpy(sora.reply, *answer ? answer : "応答なし。SDを確認してね。", sizeof sora.reply);
     if (!*sora.result) strlcpy(sora.result,rc?"失敗":"完了",sizeof sora.result);
@@ -418,6 +421,13 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
         out->kind=OX_NUM;out->value=result;return NULL;
     }
     if (role==1) return "Not a Sora session";
+    if (op==14 && role==3 && path && !strcmp(path,CZ_SORA_CHAT) && request_kind==MESSAGE)
+        return chat_bridge(argc,args,out);
+    if (op==15 && role==2 && !argc) {
+        out->kind=OX_BOOL;
+        if (!sora.busy) { chat_reset(); out->value=1; }
+        return NULL;
+    }
     if (op==13) {
         if (role==4 && argc==1 && args[0].kind==OX_STR) {
             out->kind=OX_BOOL;
