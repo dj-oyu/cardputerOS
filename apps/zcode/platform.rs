@@ -482,8 +482,8 @@ fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
             key
         };
         #[cfg(node)]
-        let key = if key == -37 || (cfg!(czc) && key == -39) {
-            let build = key == -39;
+        let key = if key == -37 || (cfg!(czc) && key == settings::BUILD_CZC) {
+            let build = key == settings::BUILD_CZC;
             if build && (file.busy() || !e.doc.text.is_instance(&e.saved)) {
                 msg = "Save before Build (Ctrl+S)";
                 continue;

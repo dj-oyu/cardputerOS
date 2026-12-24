@@ -1,6 +1,10 @@
 //! Foreground-only menu. The caller retains the live draft and handles HOME.
 use super::*;
 
+// Ctrl+L is -39 in the keyboard bridge. Build is a menu-only action.
+#[cfg(node)]
+pub(super) const BUILD_CZC: i32 = -41;
+
 pub(super) enum Choice {
     Back(&'static str),
     Command(i32),
@@ -23,7 +27,7 @@ const ENTRIES: &[(&str, &str, i32)] = &[
     #[cfg(node)]
     ("Run / Preview", "F5", -37),
     #[cfg(all(czc, node))]
-    ("Build / CZC", "tsgo + esbuild", -39),
+    ("Build / CZC", "tsgo + esbuild", BUILD_CZC),
     #[cfg(czgitfs)]
     ("czgit", "Ctrl+K", -38),
     #[cfg(zclaw)]
