@@ -29,8 +29,16 @@
 #define TAG "update"
 #define CHUNK (16 * 1024)
 #define WDOG_MS 15000
+#define BUSY_TRIES 40                 /* a small file someone else has open:  */
+#define BUSY_WAIT_MS 50               /* 40 * 50 ms = 2 s, well under WDOG_MS */
+#define COMMIT_RETRY_MS 5000
+#define COMMIT_TRIES 12
 
 cz_mutex_t upd_lock = CZ_MUTEX_INIT(upd_lock);
+/* Held while state.ini or os.txt is open.  FAT refuses to open a file for
+ * writing while anyone has it open, so `update status` must not overlap the
+ * commit.  Innermost: take it after upd_lock, never before. */
+static cz_mutex_t file_lock = CZ_MUTEX_INIT(file_lock);
 static upd_state_t g_st;              /* state as stored on the card          */
 static int  g_boot = UPD_BOOT_NOTHING;
 static volatile bool g_trial;         /* running an uncommitted trial         */
@@ -42,7 +50,9 @@ int upd_state_load(upd_state_t *s)
 {
     char *data = NULL;
     size_t len = 0;
+    cz_mutex_lock(&file_lock);
     int r = cz_read_file(UPD_STATE, &data, &len);
+    cz_mutex_unlock(&file_lock);
     if (r < 0) {
         upd_state_clear(s);
         return r;
@@ -58,8 +68,14 @@ int upd_state_save(const upd_state_t *s)
     int n = upd_state_format(s, buf, sizeof(buf));
     if (n < 0)
         return -CZ_EINVAL;
+    cz_mutex_lock(&file_lock);
     cz_mkdir_p(UPD_DIR);
-    int r = cz_write_file(UPD_STATE, buf, (size_t)n);
+    int r;
+    /* file_lock keeps our own readers out; `cat`, a file copy or an app may
+     * still have the file open for a moment */
+    for (int i = 0; (r = cz_write_file(UPD_STATE, buf, (size_t)n)) == -CZ_EBUSY && i < BUSY_TRIES; i++)
+        cz_sleep_ms(BUSY_WAIT_MS);
+    cz_mutex_unlock(&file_lock);
     if (r < 0)
         CZ_LOGE(TAG, "cannot write %s: %d", UPD_STATE, r);
     return r;
@@ -74,7 +90,10 @@ char upd_ostxt_read(void)
 {
     char *data = NULL;
     size_t len = 0;
-    if (cz_read_file(UPD_OSTXT, &data, &len) < 0)
+    cz_mutex_lock(&file_lock);
+    int r = cz_read_file(UPD_OSTXT, &data, &len);
+    cz_mutex_unlock(&file_lock);
+    if (r < 0)
         return 'A';                     /* no os.txt: firmware default kernel8.img */
     char s = upd_ostxt_parse(data, len);
     free(data);
@@ -89,9 +108,11 @@ int upd_ostxt_write(char slot)
     upd_ostxt_format(slot, buf);
     cz_stat_t st;
     int r;
+    cz_mutex_lock(&file_lock);
     if (cz_stat(UPD_OSTXT, &st) == 0 && !st.is_dir && st.size == UPD_OSTXT_SIZE) {
         cz_file_t *f;
-        r = cz_open(UPD_OSTXT, CZ_O_WRONLY, &f);
+        for (int i = 0; (r = cz_open(UPD_OSTXT, CZ_O_WRONLY, &f)) == -CZ_EBUSY && i < BUSY_TRIES; i++)
+            cz_sleep_ms(BUSY_WAIT_MS);
         if (r == 0) {
             ssize_t w = cz_write(f, buf, sizeof(buf));
             int s1 = cz_fsync(f);
@@ -103,6 +124,7 @@ int upd_ostxt_write(char slot)
     }
     if (r == 0 && upd_ostxt_read() != slot)
         r = -CZ_EIO;
+    cz_mutex_unlock(&file_lock);
     if (r < 0)
         CZ_LOGE(TAG, "os.txt -> slot %c failed: %d", slot, r);
     else
@@ -781,10 +803,24 @@ static void stop_watchdog(void)
     g_wdog = false;
 }
 
+/* 0 = committed.  On an error with g_trial still set the trial goes on and
+ * the commit can be repeated: every step below may run again. */
 static int do_commit(char *err, size_t errlen)
 {
     cz_mutex_lock(&upd_lock);
+    if (!g_trial) {                       /* committed or abandoned meanwhile */
+        cz_mutex_unlock(&upd_lock);
+        if (err)
+            snprintf(err, errlen, "no trial boot is running");
+        return -CZ_ENOENT;
+    }
     int r = upd_ostxt_write(g_st.slot);
+    if (r == -CZ_EBUSY) {                 /* someone keeps os.txt open */
+        cz_mutex_unlock(&upd_lock);
+        if (err)
+            snprintf(err, errlen, "os.txt is in use, try again");
+        return r;
+    }
     if (r < 0) {
         /* cannot select the new slot: give the trial up, the next boot
          * starts the old kernel (os.txt still points to it) */
@@ -800,11 +836,21 @@ static int do_commit(char *err, size_t errlen)
     }
     cz_unlink(UPD_TRYBOOT);
     move_to_applied(g_st.package);
-    g_st.state = UPD_ST_COMMITTED;
-    g_st.reason[0] = 0;
-    g_st.time = cz_wallclock();
-    upd_state_save(&g_st);
+    upd_state_t ns = g_st;
+    ns.state = UPD_ST_COMMITTED;
+    ns.reason[0] = 0;
+    ns.time = cz_wallclock();
+    r = upd_state_save(&ns);
     sync_all();
+    if (r < 0) {
+        /* os.txt selects this kernel already, but the card still says trial:
+         * not done.  A restart now would boot this kernel and commit again. */
+        cz_mutex_unlock(&upd_lock);
+        if (err)
+            snprintf(err, errlen, "cannot write the update state (%s), try again", cz_update_strerror(r));
+        return r;
+    }
+    g_st = ns;
     g_trial = false;
     stop_watchdog();
     cz_mutex_unlock(&upd_lock);
@@ -863,7 +909,13 @@ int cz_update_rollback(char *err, size_t errlen)
     cz_mutex_lock(&upd_lock);
     int r = 0;
     if (g_trial) {
-        /* os.txt still selects the old slot: abandon the trial */
+        /* abandon the trial.  os.txt still selects the old slot, except after
+         * a --no-tryboot install or a commit that could not write state.ini */
+        char old = g_st.prev_slot;
+        if ((old == 'A' || old == 'B') && upd_ostxt_read() != old && (r = upd_ostxt_write(old)) < 0) {
+            snprintf(err, errlen, "cannot write os.txt (%d)", r);
+            goto out;
+        }
         g_st.state = UPD_ST_FAILED;
         snprintf(g_st.reason, sizeof(g_st.reason), "trial abandoned (rollback)");
         cz_unlink(UPD_TRYBOOT);
@@ -944,18 +996,31 @@ static void upd_thread(void *arg)
     if (g_boot == UPD_BOOT_TRIAL) {
         int commit_s = cz_setting_get_int("update.commit_s", 10);
         commit_s = commit_s < 3 ? 3 : commit_s > 300 ? 300 : commit_s;
+        u64 next = (u64)commit_s * 1000;
+        int tries = 0;
         while (g_trial) {
             if (g_wdog && UPD_HAVE(cz_watchdog_kick))
                 cz_watchdog_kick();
             /* healthy = up for commit_s with the UI running; not while the
              * card is exported over USB (os.txt cannot be written then) */
-            if (cz_time_ms() >= (u64)commit_s * 1000 && upd_ui_ready() && !upd_usbdrive_active()) {
+            if (cz_time_ms() >= next && upd_ui_ready() && !upd_usbdrive_active()) {
                 if (do_commit(NULL, 0) == 0) {
                     char msg[64];
                     snprintf(msg, sizeof(msg), "Updated to CardputerOS %s", g_st.version);
                     notify("Software update", msg);
+                    break;
                 }
-                break;
+                if (!g_trial)
+                    break;
+                if (++tries == COMMIT_TRIES) {
+                    /* the kernel is healthy, only the card is not: no reset,
+                     * no endless polling */
+                    stop_watchdog();
+                    CZ_LOGE(TAG, "commit failed %d times: the next start tries again", tries);
+                    notify("Update not finished", "Cannot write to the SD card. Restart to try again.");
+                    break;
+                }
+                next = cz_time_ms() + COMMIT_RETRY_MS;
             }
             cz_sleep_ms(500);
         }
