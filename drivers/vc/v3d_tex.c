@@ -10,6 +10,7 @@
 #include <cz/v3d_tex.h>
 #include <cz/board.h>
 #include <cz/mem.h>
+#include <string.h>
 
 #define LEVELS 11u
 typedef struct {
@@ -17,6 +18,7 @@ typedef struct {
     u32  w, h, levels;
     u32  at[LEVELS], row[LEVELS];       /* offset and bytes of a pixel row, whole tiles */
     bool lt[LEVELS];
+    bool target;                        /* cz_v3d_target_create()              */
 } tex_t;
 static tex_t g_tex[CZ_V3D_TEX_MAX];
 
@@ -29,15 +31,15 @@ static void level_size(const tex_t *t, u32 l, u32 *w, u32 *h)
     *h = l ? CZ_MAX(pot(t->h) >> l, 1u) : t->h;
 }
 
-int cz_v3d_tex_create(u32 w, u32 h)
+static int create(u32 w, u32 h, bool target)
 {
-    if (!w || !h || w > CZ_V3D_TEX_MAX_SIZE || h > CZ_V3D_TEX_MAX_SIZE) return -CZ_EINVAL;
     int id = 0;
     while (id < (int)CZ_V3D_TEX_MAX && g_tex[id].mem) id++;
     if (id == (int)CZ_V3D_TEX_MAX) return -CZ_ENOMEM;
     tex_t *t = &g_tex[id];
-    *t = (tex_t){ .w = w, .h = h };
-    for (u32 s = CZ_MAX(pot(w), pot(h)); s; s >>= 1) t->levels++;
+    *t = (tex_t){ .w = w, .h = h, .target = target };
+    if (target) t->levels = 1;
+    else for (u32 s = CZ_MAX(pot(w), pot(h)); s; s >>= 1) t->levels++;
     u32 off = 0, first = 0;
     for (u32 l = t->levels; l-- > 0;) {
         u32 lw, lh;
@@ -51,7 +53,31 @@ int cz_v3d_tex_create(u32 w, u32 h)
     }
     for (u32 l = 1; l < t->levels; l++) t->at[l] += first;     /* right below level 0 */
     t->mem = cz_dma_alloc(off, 4096);
+    if (t->mem && target) memset(t->mem, 0, off);
     return t->mem ? id + 1 : -CZ_ENOMEM;
+}
+
+int cz_v3d_tex_create(u32 w, u32 h)
+{
+    if (!w || !h || w > CZ_V3D_TEX_MAX_SIZE || h > CZ_V3D_TEX_MAX_SIZE) return -CZ_EINVAL;
+    return create(w, h, false);
+}
+
+/* Whole tiles of 32x32: the renderer then never writes past the picture, and
+ * the smallest is "T" already, the one layout this has been tried with. */
+int cz_v3d_target_create(u32 w, u32 h)
+{
+    if (!w || !h || w % CZ_V3D_TARGET_STEP || h % CZ_V3D_TARGET_STEP || w > CZ_V3D_TARGET_MAX_W || h > CZ_V3D_TARGET_MAX_H) return -CZ_EINVAL;
+    return create(w, h, true);
+}
+
+u8 *cz_v3d_target_memory(int id, u32 *w, u32 *h)
+{
+    const tex_t *t = get(id);
+    if (!t || !t->target) return NULL;
+    *w = t->w;
+    *h = t->h;
+    return t->mem + t->at[0];
 }
 
 void cz_v3d_tex_free(int id)

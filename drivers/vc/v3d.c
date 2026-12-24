@@ -161,6 +161,7 @@ static const char *g_last_stage;
 
 static u8  *g_bcl;        /* binning control list buffer                    */
 static u8  *g_rcl;        /* rendering control list buffer                  */
+static u32  g_bcl_left, g_rcl_left;     /* cl_end(): bytes that are not known to be 0 */
 static u8  *g_tiles;      /* TSDA + tile allocation memory (one block)      */
 static u8  *g_binpool[V3D_BINPOOL_MAX];  /* binner overflow chunks (kept)   */
 static u32  g_binpool_used;     /* chunks handed out this frame             */
@@ -178,8 +179,27 @@ static u64 *g_fs_rth;      /* heavy raytracer (loops over a sphere table)    */
 static u32  g_fs_rth_words;
 static u32  g_fs_rth_nsph;  /* sphere / wake counts it was built (unrolled) for */
 static u32  g_fs_rth_nwake;
-static u64 *g_fs_user;     /* cz_v3d_user_shader(), allocated by the first     */
+/* cz_v3d_user_shader(): the programs that were checked last stay in the V3D's
+ * memory, so that a sketch which takes turns with a few (one step into a
+ * target, one picture of it) does not have each checked and copied again
+ * in every frame.  A program is known by its numbers and 64 bits of hash; one
+ * that is found is run as it was checked then. */
+#define V3D_USER_SLOTS 4u
+typedef struct {
+    u64 *code;                  /* cz_dma_alloc(), `room` words                  */
+    u32  room, words, unif, lookups;
+    u64  hash;
+    u32  used;                  /* g_user_clock when it was asked for last       */
+    u8   unit[CZ_V3D_USER_MAX_LOOKUPS];
+} v3d_user_t;
+static v3d_user_t g_user[V3D_USER_SLOTS];
+static u32  g_user_clock, g_user_loads;
+static const u64 *g_fs_user;    /* the one that runs next                        */
 static u32  g_fs_user_words, g_fs_user_unif;
+static const u8 *g_fs_user_unit;                        /* the texture of each lookup */
+static u32  g_fs_user_lookups, g_fs_user_hash;
+static cz_v3d_nv_vertex_t *g_quad;                      /* cz_v3d_user_pass()'s       */
+static const u8 *g_target;                              /* RGBA8888 in tiles, or NULL: f->out_rgb565 */
 static u32 *g_uniforms;   /* DMA QPU uniform stream (up to 32 words)        */
 static u32  g_uniforms_count;
 static u8  *g_shader_rec; /* shader record + attribute records              */
@@ -206,11 +226,12 @@ static u32  g_bcl_len, g_rcl_len;
 static bool g_irq_on;
 /* Polling: how long the last pass of each kind took, to sleep through most
  * of the next one in a single wakeup. */
-static u32  g_pass_pred_us[4][2];  /* per fragment shader: a heavy raytrace frame
+#define V3D_PRED_SLOTS 12u         /* the last 8: programs from outside, by hash */
+static u32  g_pass_pred_us[V3D_PRED_SLOTS][2];  /* per fragment shader: a heavy raytrace frame
                                     * must not make the next cube frame oversleep */
-static u32  g_pass_pred_vc[4][2];  /* vertices of the frame that set it    */
+static u32  g_pass_pred_vc[V3D_PRED_SLOTS][2];  /* vertices of the frame that set it    */
 static u32  g_pass_vc;             /* vertices of the frame in flight      */
-static u32  g_pass_fs;
+static u32  g_pass_slot;
 static bool g_early_z;    /* experiment: `v3d earlyz on`                      */
 static bool g_perf_on;
 static u32  g_perf_n, g_perf_ev[CZ_V3D_PERF_MAX], g_perf_cnt[CZ_V3D_PERF_MAX];
@@ -249,6 +270,7 @@ static volatile u32 g_irq_count;
 #ifdef CZ_V3D_HOST_TEST
 u32  cz_v3d_mock_rd(u32 off);
 void cz_v3d_mock_wr(u32 off, u32 val);
+bool cz_v3d_mock_cached(const void *p);     /* is this memory outside of the DMA pool? */
 static u32 v3d_rd(u32 off) { return cz_v3d_mock_rd(off); }
 static void v3d_wr(u32 off, u32 v) { cz_v3d_mock_wr(off, v); }
 #else
@@ -265,13 +287,48 @@ static void v3d_dsb(void) { CZ_DSB(); }
 /* Bus addresses for everything the GPU reads come from cz_dma_alloc(). */
 #define V3D_BUS(p)        CZ_DMA_BUS(p)
 
+/* Memory of cz_dma_alloc() is not cached (kernel/arch/mmu.c): there is nothing
+ * to write back or to drop, and walking 69 KiB of tile memory line by line
+ * before every pass took longer than a small pass's lists.  A buffer from
+ * somewhere else (cz_v3d_frame_t.out_rgb565 may be one) is treated as before. */
+static bool v3d_cached(const void *p)
+{
+#ifdef CZ_V3D_HOST_TEST
+    return cz_v3d_mock_cached(p);
+#else
+    static uintptr_t from, to;
+    if (!to) {
+        cz_mem_layout_t m;
+        cz_mem_layout(&m);
+        from = m.dma_start;
+        to = m.dma_end;
+    }
+    return (uintptr_t)p < from || (uintptr_t)p >= to;
+#endif
+}
+static void v3d_cache_clean_invalidate(const void *p, size_t n)
+{
+    if (v3d_cached(p))
+        cz_dcache_clean_invalidate(p, n);
+}
+
 /* ---- control list writer (byte stream, code byte first) ------------------ */
 static void cl_reset(v3d_cl_t *cl, u8 *buf, u32 cap)
 {
     cl->p = buf;
     cl->cap = cap;
     cl->pos = 0;
-    memset(buf, 0, cap);
+}
+
+/* The list is complete.  Behind it everything is 0, as if the whole list had
+ * been cleared first: only what the list before it left there is written, for
+ * the memory is not cached and a write to it is slow.  *left: how far the
+ * buffer may hold something else (at first all of it). */
+static void cl_end(const v3d_cl_t *cl, u32 *left)
+{
+    if (*left > cl->pos)
+        memset(cl->p + cl->pos, 0, *left - cl->pos);
+    *left = cl->pos;
 }
 
 static bool cl_space(v3d_cl_t *cl, u32 n)
@@ -360,6 +417,8 @@ static int v3d_ensure_memory(void)
         return 0;
     g_bcl = cz_dma_alloc(V3D_BCL_BYTES, 64);
     g_rcl = cz_dma_alloc(4096, 64);
+    g_bcl_left = V3D_BCL_BYTES;
+    g_rcl_left = 4096u;
     /* TSDA first, then the tile allocation array on a 4 KiB boundary, then the
      * overflow area (Linux vc4_validate.c lays it out exactly like this). */
     const u32 tsda = V3D_TSDA_BYTES * V3D_MAX_TILES;
@@ -458,7 +517,7 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
                 }
             }
         }
-        cz_dcache_clean_invalidate(g_uniforms, (size_t)f->num_uniforms * sizeof(u32));
+        v3d_cache_clean_invalidate(g_uniforms, (size_t)f->num_uniforms * sizeof(u32));
         uni_bus = V3D_BUS(g_uniforms);
         g_uniforms_count = f->num_uniforms;
     } else {
@@ -773,8 +832,8 @@ static int v3d_wait_pass(bool binning, u32 before, u64 t_start, u32 *pass_us)
      * is measured from the start; otherwise it becomes the time measured.  The frame counter counts from the start; the
      * idle-engine picture only after 200 us, once the engine has surely
      * picked the list up. */
-    u32 *pred = &g_pass_pred_us[g_pass_fs & 3u][binning ? 0 : 1];
-    u32 *pvc = &g_pass_pred_vc[g_pass_fs & 3u][binning ? 0 : 1];
+    u32 *pred = &g_pass_pred_us[g_pass_slot][binning ? 0 : 1];
+    u32 *pvc = &g_pass_pred_vc[g_pass_slot][binning ? 0 : 1];
     /* a frame with fewer vertices than the one measured gets a shorter
      * sleep (a 100-triangle frame after a 21K-triangle one slept 98 ms) */
     u32 guess = *pred;
@@ -1026,12 +1085,13 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     }
 
     u8 *tr = cl_pkt(cl, PK_TILE_RENDER_CFG, 10);
-    cl_p32(tr, 0, V3D_BUS(f->out_rgb565));
+    cl_p32(tr, 0, g_target ? V3D_BUS(g_target) : V3D_BUS(f->out_rgb565));
     cl_p16(tr, 4, (u32)f->w);
     cl_p16(tr, 6, (u32)f->h);
     /* Linear BGR565 (bits 3:2 = 2 = BGR565 non-dithered, bits 7:6 = 0 = Linear). */
     /* Bit 11 turns early-Z off; bit 10, its direction, stays 0: nearer is less. */
-    cl_pbits(tr, 64, 16, (2ull << 2) | (g_early_z ? 0ull : 1ull << 11));
+    /* A target: RGBA8888 (1) in "T" tiles (bits 7:6 = 1), the TMU's layout. */
+    cl_pbits(tr, 64, 16, (g_target ? 1ull << 2 | 1ull << 6 : 2ull << 2) | (g_early_z ? 0ull : 1ull << 11));
 
     if (!f->minimal_rcl) {
         u8 *tc0 = cl_pkt(cl, PK_TILE_COORDS, 2);
@@ -1262,7 +1322,7 @@ static int v3d_check_gl_draws(cz_v3d_frame_t *f)
     return 0;
 }
 
-int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
+static int v3d_submit(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
 {
     if (!f)
         return -CZ_EINVAL;
@@ -1274,9 +1334,9 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     } else if (f->count == 0u || (f->count % 3u) != 0u) {
         return -CZ_EINVAL;
     }
-    if (f->w <= 0 || f->h <= 0 || f->w > CZ_LCD_WIDTH || f->h > CZ_LCD_HEIGHT)
+    if (f->w <= 0 || f->h <= 0 || f->w > CZ_LCD_WIDTH || f->h > (g_target ? (int)CZ_V3D_TARGET_MAX_H : CZ_LCD_HEIGHT))
         return -CZ_EINVAL;
-    if (!f->draws && ((u32)f->count > g_verts_cap || f->verts != g_verts))
+    if (!f->draws && (!f->verts || (f->verts != g_quad && ((u32)f->count > g_verts_cap || f->verts != g_verts))))
         return -CZ_EINVAL;         /* vertices must live in our DMA buffer   */
     if (f->fs_id > CZ_V3D_FS_USER)
         return -CZ_EINVAL;
@@ -1306,11 +1366,13 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
         v3d_fill_shader_record(f);
     }
 
-    cz_dcache_clean_invalidate(g_tiles, g_tiles_bytes);
+    v3d_cache_clean_invalidate(g_tiles, g_tiles_bytes);
 
     v3d_cl_t bcl, rcl;
     v3d_build_bcl(&bcl, f, tiles_x, tiles_y);
+    cl_end(&bcl, &g_bcl_left);
     v3d_build_rcl(&rcl, f, tiles_x, tiles_y);
+    cl_end(&rcl, &g_rcl_left);
 
     g_stats.irq = false;
     const u64 t0 = cz_time_us();
@@ -1324,7 +1386,8 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     }
     const u64 tb = cz_time_us();
     v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
-    g_pass_fs = f->dummy_fs ? CZ_V3D_FS_DUMMY : f->fs_id;
+    const u32 fs = f->dummy_fs ? CZ_V3D_FS_DUMMY : f->fs_id;
+    g_pass_slot = fs < CZ_V3D_FS_USER ? fs : 4u + (g_fs_user_hash ^ (u32)(f->w * f->h) >> 10) % 8u;
     g_pass_vc = f->count;
     rc = v3d_wait_pass(true, bfc0, tb, &g_stats.bin_us);
     if (rc < 0) { g_last_stage = "bin"; return rc; }
@@ -1357,7 +1420,8 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
 
     /* The renderer's tile stores are visible to the CPU after this barrier. */
     v3d_dsb();
-    cz_dcache_invalidate(f->out_rgb565, (size_t)f->w * f->h * 2u);
+    if (!g_target && v3d_cached(f->out_rgb565))     /* a target is never in the CPU's cache */
+        cz_dcache_invalidate(f->out_rgb565, (size_t)f->w * f->h * 2u);
 
     g_stats.bcl_words = bcl.pos / 4u;
     g_stats.rcl_words = rcl.pos / 4u;
@@ -1398,6 +1462,53 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
         }
     }
     return 0;
+}
+
+int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
+{
+    /* these have no way to say which textures */
+    if (f && f->fs_id == CZ_V3D_FS_USER && g_fs_user_lookups)
+        return -CZ_EINVAL;
+    return v3d_submit(f, stats_out);
+}
+
+int cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
+{
+    if (!p || !g_fs_user_words || p->num_uniforms != g_fs_user_unif || (p->num_uniforms && !p->uniforms))
+        return -CZ_EINVAL;
+    u32 w = (u32)p->w, h = (u32)p->h;
+    const u8 *target = NULL;
+    if (p->target ? !(target = cz_v3d_target_memory(p->target, &w, &h)) : !p->out_rgb565)
+        return -CZ_EINVAL;
+    static u32 in[CZ_V3D_MAX_UNIFORMS];     /* the V3D is one, and so is its caller */
+    u32 n = p->num_uniforms;
+    if (n + 2u * g_fs_user_lookups > CZ_V3D_MAX_UNIFORMS)
+        return -CZ_EINVAL;
+    if (n)
+        memcpy(in, p->uniforms, n * sizeof(u32));
+    for (u32 i = 0; i < g_fs_user_lookups; i++, n += 2u) {
+        const u32 k = g_fs_user_unit[i];
+        const u32 mode = p->linear[k] ? CZ_V3D_TEX_MODE(CZ_V3D_TEX_CLAMP, CZ_V3D_TEX_CLAMP, CZ_V3D_TEX_LINEAR, false)
+                                      : CZ_V3D_TEX_MODE(CZ_V3D_TEX_CLAMP, CZ_V3D_TEX_CLAMP, CZ_V3D_TEX_NEAREST, true);
+        if ((p->target && p->tex[k] == p->target) || !cz_v3d_tex_config(p->tex[k], mode, &in[n]))
+            return -CZ_EINVAL;
+    }
+    /* vertices of its own: a GL frame may be in the making in the big buffer */
+    if (!g_quad && !(g_quad = cz_dma_alloc(6u * sizeof(*g_quad), 32)))
+        return -CZ_ENOMEM;
+    for (u32 i = 0; i < 6u; i++) {
+        const bool right = i == 1u || i == 2u || i == 4u, low = i == 2u || i >= 4u;
+        g_quad[i] = (cz_v3d_nv_vertex_t){ .xs = (i16)(right ? w * 16u : 0u), .ys = (i16)(low ? h * 16u : 0u), .zs = .5f, .rhw = 1.f,
+                                          .r = right ? (float)w : 0.f, .g = low == (target != NULL) ? (float)h : 0.f };
+    }
+    cz_v3d_frame_t f = {
+        .verts = g_quad, .count = 6u, .mode = CZ_V3D_PRIM_TRIANGLES, .w = (int)w, .h = (int)h, .out_rgb565 = p->out_rgb565,
+        .store_ms = true, .fs_id = CZ_V3D_FS_USER, .uniforms = in, .num_uniforms = n,
+    };
+    g_target = target;
+    const int rc = v3d_submit(&f, stats_out);
+    g_target = NULL;
+    return rc;
 }
 
 /* Diagnostics used by `v3d dump` so a real device can tell us what the binner
@@ -1504,25 +1615,81 @@ const u64 *cz_v3d_fs_code_ptr(u32 *words_out)
     return g_fs_code;
 }
 
-int cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms)
+int cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms) { return cz_v3d_user_shader_tex(code, words, uniforms, NULL, 0); }
+static void v3d_user_select(v3d_user_t *u)
+{
+    u->used = ++g_user_clock;
+    g_fs_user = u->code;
+    g_fs_user_words = u->words;
+    g_fs_user_unif = u->unif;
+    g_fs_user_unit = u->unit;
+    g_fs_user_lookups = u->lookups;
+    g_fs_user_hash = (u32)(u->hash ^ u->hash >> 32);
+}
+
+int cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *units, u32 lookups)
 {
     if (g_lent)
         return -CZ_EBUSY;
-    if (!code || words > CZ_V3D_USER_MAX_WORDS || uniforms > CZ_V3D_MAX_UNIFORMS)
+    if (!code || words > CZ_V3D_USER_MAX_WORDS || uniforms > CZ_V3D_MAX_UNIFORMS || lookups > CZ_V3D_USER_MAX_LOOKUPS ||
+        (lookups && !units) || uniforms + 2u * lookups > CZ_V3D_MAX_UNIFORMS)
         return -CZ_EINVAL;
-    const u32 bad = v3d_user_check(code, words, uniforms);
+    for (u32 i = 0; i < lookups; i++)
+        if (units[i] >= CZ_V3D_USER_UNITS)
+            return -CZ_EINVAL;
+    /* FNV-1a over the words, and over what the check depends on besides them */
+    u64 hash = 0xcbf29ce484222325ull ^ words;
+    for (u32 i = 0; i < words; i++)
+        hash = (hash ^ code[i]) * 0x100000001b3ull;
+    hash = (hash ^ (uniforms | (u64)lookups << 32)) * 0x100000001b3ull;
+    hash ^= hash >> 29;
+    v3d_user_t *u = &g_user[0];
+    for (u32 i = 0; i < V3D_USER_SLOTS; i++) {
+        v3d_user_t *k = &g_user[i];
+        if (k->words && k->hash == hash && k->words == words && k->unif == uniforms && k->lookups == lookups &&
+            (!lookups || !memcmp(k->unit, units, lookups))) {
+            v3d_user_select(k);         /* checked when it came, and not changed since */
+            return 0;
+        }
+        if (k->used < u->used)
+            u = k;
+    }
+    const u32 bad = v3d_user_check(code, words, uniforms, lookups);
     if (bad) {
         CZ_LOGE("v3d", "shader word %u is not allowed: 0x%016llx", bad - 1u, (unsigned long long)(words ? code[bad - 1u] : 0));
         return -CZ_EINVAL;
     }
-    if (!g_fs_user && !(g_fs_user = cz_dma_alloc(CZ_V3D_USER_MAX_WORDS * sizeof(u64), 64)))
-        return -CZ_ENOMEM;
-    memcpy(g_fs_user, code, words * sizeof(u64));
-    cz_dcache_clean_invalidate(g_fs_user, words * sizeof(u64));
-    g_fs_user_words = words;
-    g_fs_user_unif = uniforms;
+    /* The oldest makes room.  Nothing of the V3D runs now: every job is waited
+     * for before its function returns, and the DMA chain was refused above. */
+    if (u->room < words) {
+        const u32 room = CZ_MIN((words + 127u) & ~127u, CZ_V3D_USER_MAX_WORDS);
+        u64 *mem = cz_dma_alloc(room * sizeof(u64), 64);
+        if (!mem)
+            return -CZ_ENOMEM;
+        if (g_fs_user == u->code) {     /* the program that was to run next goes */
+            g_fs_user = NULL;
+            g_fs_user_words = 0;
+        }
+        if (u->code)
+            cz_dma_free(u->code);
+        u->code = mem;
+        u->room = room;
+    }
+    u->words = 0;                       /* not to be found while it is half there */
+    memcpy(u->code, code, words * sizeof(u64));
+    v3d_cache_clean_invalidate(u->code, words * sizeof(u64));
+    u->words = words;
+    u->unif = uniforms;
+    u->lookups = lookups;
+    u->hash = hash;
+    if (lookups)
+        memcpy(u->unit, units, lookups);
+    g_user_loads++;
+    v3d_user_select(u);
     return 0;
 }
+
+u32 cz_v3d_user_loads(void) { return g_user_loads; }
 
 u32 cz_v3d_pack(u64 *code, u32 n) { return v3d_qpu_pack_program(code, n); }
 

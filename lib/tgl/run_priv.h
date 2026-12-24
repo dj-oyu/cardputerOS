@@ -6,7 +6,7 @@
 #include "gl1.h"
 #include "shader.h"
 
-enum { TGL_SHADERS = 8 };
+enum { TGL_SHADERS = 8, TGL_TARGETS = 8 };
 
 /* Tokens the frontend does not know. */
 enum { TGL_GL_QUAD_STRIP = 8, TGL_GL_POLYGON = 9 };
@@ -40,10 +40,15 @@ struct tgl_run {
     u32  keys, seed;
     u16 *pixels;                        /* wireframe, or an empty GPU frame   */
     const u16 *shown;
+    u16 *spare;                         /* tgl_run_show(): the picture that was sent last */
+    u32  sent;                          /* m.drawn then                        */
+    bool no_spare;
     u32  shader;                        /* tglShader() in this frame, or 0    */
     tgl_cell_t uniforms[CZ_V3D_RTH_UNIF_COUNT];
     sl_prog_t *shaders[TGL_SHADERS];    /* tglFragmentShader(): CZ_V3D_FS_USER + i */
-    const sl_prog_t *loaded;            /* the one the driver has             */
+    int  target[TGL_TARGETS];           /* tglTarget(): the driver's ids, or 0 */
+    sl_bind_t bind, shown_bind;         /* tglTexture(); as it was at tglShader() */
+    u32  passes, pass_us, pass_bin, pass_render;        /* tglPass() in this frame */
     u64  opened, call_start, polled, yielded;
     gl1_t gl1;
     tgl_glut_t glut;
@@ -59,9 +64,16 @@ void tgl_glut_close(tgl_run_t *r);
 /* exit(): the sketch ends without an error. */
 void tgl_exit(tgl_vm_t *vm);
 
+/* target.c.  A pass of p into the driver's target, or 0: cz_gl_output(). */
+int  tgl_load_shader(const sl_prog_t *p, bool target);      /* for a target, or the screen's */
+int  tgl_shader_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_bind_t *bind, int target);
+bool tgl_textures_there(tgl_vm_t *vm, const char *name, const sl_prog_t *p, int target);    /* else an error */
+void tgl_targets_close(tgl_run_t *r);
+
 /* direct.c: the recorded frame of `tris` triangles goes to the panel or, the
  * ordinary way, to cz_gl_output().  The triangles, or the V3D's error. */
 int  tgl_direct_frame(tgl_run_t *r, int tris);
+int  tgl_direct_plain(tgl_run_t *r, int tris);      /* always the ordinary way */
 void tgl_direct_pause(tgl_run_t *r);    /* this frame is something else       */
 static inline u16 tgl_clear565(const tgl_run_t *r) { return cz_v3d_565(r->clear[0], r->clear[1], r->clear[2]); }
 

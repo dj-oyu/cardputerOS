@@ -32,6 +32,7 @@ typedef struct {
     int  backlight_permille; /* last duty written to the PWM (-1 n/a)    */
 } cz_display_stats_t;
 void cz_display_get_stats(cz_display_stats_t *st);
+u32  cz_st7789_shows(void);  /* pictures of cz_display_show()            */
 
 /* ST7789 raw mode, for a DMA chain that sends whole frames on its own
  * (drivers/vc/v3d_dma_chain.c).  begin waits for the driver to go idle,

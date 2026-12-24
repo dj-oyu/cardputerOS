@@ -151,7 +151,10 @@ static void fx_shader_tests(void)
             const bool drawn = q.depth_mask >> l & 1u;
             bool same = pass == drawn && (!color || drawn == (q.color_mask >> l & 1u));
             for (int k = 0; k < 4 && same && pass && color; k++)
-                same = fabsf((float)(q.color[l] >> 8 * k & 255u) - out[k] * 255.0f) < 0.6f;
+{
+                const float off = (float)(q.color[l] >> 8 * k & 255u) - out[k] * 255.0f;
+                same = off > -0.6f && off < 0.8f;   /* the pack rounds up from .25 .. .5 on */
+            }
             if (same && (key & CZ_V3D_FX_TEX))
                 same = tex.calls == 1 && tex.p[0] == p[0] && tex.p[1] == p[1] && fabsf(tex.s[l] - want[4][l]) < 1e-4f && fabsf(tex.t[l] - want[5][l]) < 1e-4f;
             if (!same) {

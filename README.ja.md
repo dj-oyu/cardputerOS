@@ -42,7 +42,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
 | [ZClaw構成](examples/zclaw/README.md) | 2ペインのホーム、SKKでソラと日本語会話、zcode・czgit連携。ソラが端末上でTinyGLのスケッチを書き、実行して直す | QEMU |
 | [日本語入力](docs/USAGE.md#shared-skk-input) | Terminal・SSH Client・テキスト入力欄での SKK 変換（`-D CZ_IME_SKK` で追加） | QEMU |
-| [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown プレビューと TypeScript ソース編集（`-D CZ_ZCODE`）。C の [TinyGL スケッチ](docs/USAGE.md#tinygl-sketches)（OpenGL 1.x・GLUT のプログラム、V3D の QPU で動く GLSL フラグメントシェーダー）を本体だけでコンパイル・実行・プレビューし、V3D の使用率も表示 | QEMU |
+| [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown プレビューと TypeScript ソース編集（`-D CZ_ZCODE`）。C の [TinyGL スケッチ](docs/USAGE.md#tinygl-sketches)（OpenGL 1.x・GLUT のプログラム、V3D の QPU で動き、前に描いた絵を読むこともできる GLSL フラグメントシェーダー）を本体だけでコンパイル・実行・プレビューし、V3D の使用率も表示 | QEMU |
 | [TypeScript](docs/USAGE.md#typescript) | SD 上のコンパイラで型検査と JS 生成（`-D CZ_TYPESCRIPT`） | QEMU |
 | ユーザーアプリ | OS 本体に含まれないアプリは SD カードの `apps/` に置く 1 個のファイルです（できることを試せる入門の Tour、Bambuddy、V3D 3D Bench、Shader Lab）。カーネルを更新せずに追加・差し替え・削除できます（ファイルをコピーするか `czterm.py install`） | 未確認 |
 | 音楽再生 | MP3 / FLAC / WAV。プレイリスト、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3（音切れなし） |

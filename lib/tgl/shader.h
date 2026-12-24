@@ -1,6 +1,6 @@
 /* Fragment shaders that a sketch brings as text (tglFragmentShader).
  *
- *   shader.c      GLSL (the fragment part of GLSL ES 1.00, without textures)
+ *   shader.c      GLSL (the fragment part of GLSL ES 1.00, 2D textures at level 0)
  *                 to a list of scalar operations; functions are inlined
  *   shader_tidy.c the operations rearranged: less to do for a pixel
  *   shader_qpu.c  the operations to QPU instructions for drivers/vc/v3d.c
@@ -8,20 +8,25 @@
  *
  * The QPU has no memory protection and nothing stops a program that loops
  * for ever.  So the operations below are all there is: none of them writes
- * memory or reads any but the uniforms, and every loop has a number of rounds
+ * memory or reads any but the uniforms and the textures that the driver knows
+ * to be there, and every loop has a number of rounds
  * known here.  See docs/modules/tgl.md. */
 #pragma once
 #include "tgl_priv.h"
+#include <cz/v3d_tex.h>
 
 enum {
     SL_NOP, SL_MOV,
     SL_FADD, SL_FSUB, SL_FMIN, SL_FMAX, SL_MAXABS, SL_FTOI, SL_ITOF, SL_IADD, SL_AND, SL_OR, SL_XOR,
     SL_FMUL,
     SL_RCP, SL_RSQ, SL_EXP2, SL_LOG2,
+    SL_BYTE,                /* d = byte cc of a, 0..1; right behind its SL_TEX */
     SL_SEL,                 /* d = cc(a) ? b : c                              */
+    SL_TEX,                 /* d = the 4 bytes of texture cc at (a, b); in no loop and no region */
     SL_UNIF, SL_VARY,       /* d = input a; only at the start, in order       */
     SL_LOOP, SL_ENDLOOP,    /* again while a is not 0 in any lane; c: rounds at most */
     SL_SKIP, SL_ENDSKIP,    /* past the end when cc(a) is true in no lane     */
+    SL_ALPHA,               /* a: the pixel's alpha, when it is not 1; right before SL_COLOR */
     SL_COLOR,               /* a b c: the pixel, last                         */
 };
 /* What SL_SEL and SL_SKIP ask of the 32 bits of `a` (the QPU's own numbers). */
@@ -30,9 +35,10 @@ enum { SL_ZS = 2, SL_ZC = 3, SL_NS = 4, SL_NC = 5 };
 /* Operands: a value (0..) or a constant (~index into k[]). */
 typedef struct { u8 op, cc, closed; i32 d, a, b, c; } sl_ins_t;
 
-enum { SL_U_OWN = 128, SL_U_TIME = 240, SL_U_W, SL_U_H, SL_U_FRAME };   /* SL_UNIF: not one of the sketch's; from OWN on: own[] */
+enum { SL_UNITS = 4, SL_MAX_LOOKUPS = 64 };     /* textures; reads of them in a program */
+enum { SL_U_TEX = 64, SL_U_OWN = 128, SL_U_TIME = 240, SL_U_W, SL_U_H, SL_U_FRAME };   /* SL_UNIF: not one of the sketch's; from TEX on: width, height of each texture; from OWN on: own[] */
 #define SL_MAX_UNIFORMS 64
-#define SL_MAX_INPUTS   (SL_MAX_UNIFORMS + 4 + 48)
+#define SL_MAX_INPUTS   (SL_MAX_UNIFORMS + 4 + 2 * SL_UNITS + 48)
 #define SL_PRE_INPUT    0x10000     /* in pre[]: an input, not an operation */
 #define SL_MAX_COST     100000u     /* instructions for one pixel, at worst: 0.4 s a picture, V3D_WAIT_MS is 0.9 s */
 
@@ -46,11 +52,14 @@ typedef struct {
     /* shader_qpu.c */
     u64 *code;
     u32  words;
+    u64 *plain;                     /* the same without rounding to bytes, for the screen; NULL: code */
+    u32  plain_words;
     /* shader_tidy.c */
     sl_ins_t *raw; u32 nraw;        /* as compiled                            */
     sl_ins_t *pre; u32 npre;        /* once a frame, on the CPU; operand i: what pre[i] made */
     u16  own[48]; u32 nown;         /* the inputs that come from pre[]        */
     u8   input[SL_MAX_INPUTS]; u32 inputs;          /* the uniform stream     */
+    u8   lookup[SL_MAX_LOOKUPS]; u32 lookups;       /* the texture of each SL_TEX, in order */
     u64  hash;                      /* of the source                          */
     size_t len;
 } sl_prog_t;
@@ -61,20 +70,42 @@ typedef struct {
 sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err);
 void sl_free(sl_prog_t *p);
 /* false and err: too long, or more values at a time than there are registers. */
+enum { SL_ROUND_K = 5 };
+extern const float sl_round_k[SL_ROUND_K];     /* constants sl_qpu() needs in k[] when there are lookups */
 bool sl_qpu(sl_prog_t *p, tgl_error_t *err);
-/* The picture; every `step`th pixel each way.  *u are the sketch's uniforms. */
-bool sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, u16 *px, int w, int h, int step);
+/* The program for a target (it rounds to bytes when it reads textures: what
+ * it stores is read again) or for the screen. */
+static inline const u64 *sl_code(const sl_prog_t *p, bool target, u32 *words)
+{
+    const bool plain = !target && p->plain;
+    if (words) *words = plain ? p->plain_words : p->words;
+    return plain ? p->plain : p->code;
+}
+/* The textures (cz/v3d_tex.h, 0: none) and how they are read. */
+typedef struct { int tex[SL_UNITS]; bool linear[SL_UNITS]; } sl_bind_t;
+/* The picture; every `step`th pixel each way.  *u are the sketch's uniforms;
+ * bind may be NULL when the shader reads no texture. */
+bool sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, u16 *px, int w, int h, int step);
+/* The same into a target (cz_v3d_target_create()), all 8 bits of 4 channels. */
+bool sl_draw_target(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int target);
 /* Makes ins, pre and input from raw: at most `frame` values once a frame; and
  * loops without what does not change in them. */
 bool sl_tidy(sl_prog_t *p, i32 frame, bool loops);
+void sl_lists(sl_prog_t *p);                        /* input[] and lookup[] from ins */
 /* The uniform stream of a frame, p->inputs words. */
-void sl_inputs(const sl_prog_t *p, const u32 *u, float t, u32 frame, int w, int h, u32 *in);
+void sl_inputs(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int w, int h, u32 *in);
 int  sl_reads(const sl_ins_t *s, i32 r[3]);         /* its operands           */
 u32  sl_cost(const sl_ins_t *s, i32 n);             /* instructions for a pixel at worst */
 bool sl_sweep(sl_ins_t *ins, i32 *n, i32 nv);       /* takes out what nobody needs, pairs the ends of regions */
 /* One input that is not made by pre[] as bits. */
-static inline u32 sl_input(u32 id, const u32 *u, float t, u32 frame, int w, int h)
+static inline u32 sl_input(u32 id, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int w, int h)
 {
+    if (id >= SL_U_TEX && id < SL_U_TEX + 2 * SL_UNITS) {
+        u32 size[2] = { 1, 1 };
+        if (bind) cz_v3d_tex_size(bind->tex[(id - SL_U_TEX) / 2], 0, &size[0], &size[1]);
+        const tgl_cell_t s = { .f = (float)size[id & 1] };
+        return s.u;
+    }
     const tgl_cell_t v = { .f = id == SL_U_TIME ? t : id == SL_U_W ? (float)w : id == SL_U_H ? (float)h : (float)frame };
     return id < SL_MAX_UNIFORMS ? u[id] : v.u;
 }

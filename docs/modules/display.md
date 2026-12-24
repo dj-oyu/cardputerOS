@@ -38,6 +38,10 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
   the next flush waits for the previous transfer; `wait_idle()` waits for completion.
 * Backlight: `cz_ioe_pwm_set(CZ_LCD_BL_IOE_PWM, permille)` with a CIE 1931 lightness curve
   (1%→4‰, 25%→44‰, 50%→184‰, 60%→281‰, 100%→1000‰; 0% = off). Kept off until DISPON and while asleep.
+* `cz_display_show(px)` sends a whole picture from the caller's `cz_dma_alloc()` memory: no shadow, no staging, no swap on the CPU. The panel swaps
+  instead (RAMCTRL `B0 00 F8`, ENDIAN), switched for each job, so flushes, the panic screen and DMA chains find big-endian as before. The datasheet
+  names ENDIAN for the parallel bus only; on this panel it works over SPI (looked at, run 72). The next flush sends its whole picture. Applications use
+  `cz_gfx_direct()`. `lcd test show` sends the test picture this way and must look like `lcd test`; `lcd` counts the pictures.
 * Power: `set_power(false)` = backlight off → finish transfer → DISPOFF → SLPIN. While off, flushes only update
   the shadow and record dirty rects (no SPI traffic). `set_power(true)` = SLPOUT → write pending rects →
   wait until SLPOUT+120 ms (rects that arrive meanwhile are written too) → DISPON → backlight. The 120 ms

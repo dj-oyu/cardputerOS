@@ -91,6 +91,8 @@ N(tglShader)
             }
         }
     }
+    if (p && !tgl_textures_there(vm, "tglShader", p, 0)) return;
+    RUN->shown_bind = RUN->bind;
     RUN->shader = id;
     ret->i = RUN->gpu || p ? 0 : -CZ_ENODEV;
 }
@@ -104,6 +106,7 @@ N(tglHeight) { ret->i = RUN->h; }
 N(tglKey) { ret->i = (RUN->keys & a[0].u) != 0; }
 N(tglFps) { RUN->fps = CZ_CLAMP(I(0), 1, 60); }
 
+N(tglTarget); N(tglTexture); N(tglPass); N(tglTargetPixel);
 #define E(name, sig, decl) { #name, sig, decl, tgl_n_##name, NULL, 0 }
 #define X(name, sig, decl, direct, inl) N(name);
 TGL_C_API(X)
@@ -130,6 +133,10 @@ const tgl_native_t tgl_natives[] = {
     E(tglKey, "ii", "int tglKey(int key)"),
     E(tglFragmentShader, "iw", "int tglFragmentShader(const char *glsl)"),
     E(tglShader, "iiwi", "int tglShader(int shader, const void *uniforms, int count)"),
+    E(tglTarget, "iii", "int tglTarget(int width, int height)"),
+    E(tglTexture, "viii", "void tglTexture(int unit, int target, int filter)"),
+    E(tglPass, "viiwi", "void tglPass(int target, int shader, const void *uniforms, int count)"),
+    E(tglTargetPixel, "uiii", "unsigned tglTargetPixel(int target, int x, int y)"),
     E(tglFps, "vi", "void tglFps(int frames_per_second)"),
 };
 const u32 tgl_native_count = CZ_ARRAY_SIZE(tgl_natives);
@@ -166,6 +173,7 @@ const char *tgl_const_name(u32 value)
 const char *tgl_hint(const char *name)
 {
     #define MODERN "only OpenGL 1.x, or tglShader(tglFragmentShader(glsl), uniforms, count)"
+    #define FRAMES "use tglTarget(w, h), tglPass(target, shader, uniforms, count) and tglTexture(unit, target, GL_NEAREST)"
     #define BUFFERS "there are no buffer objects: pass the array itself to glVertexPointer and glDrawArrays"
     static const struct { const char *start, *text; } hints[] = {
         { "glCreateShader", MODERN }, { "glShaderSource", MODERN }, { "glCompileShader", MODERN }, { "glCreateProgram", MODERN }, { "glUseProgram", MODERN },
@@ -191,7 +199,7 @@ const char *tgl_hint(const char *name)
         { "glClipPlane", "there are no extra clip planes: use glScissor or the near and far planes" },
         { "glTexImage1D", "use glTexImage2D with height 1" }, { "glTexImage3D", "only 2D textures" }, { "glMultiTexCoord", "there is one texture at a time: draw the object twice with blending" },
         { "glActiveTexture", "there is one texture at a time: draw the object twice with blending" }, { "glTexCoord3", "only 2D textures: use glTexCoord2f" }, { "glTexCoord4", "only 2D textures: use glTexCoord2f" },
-        { "glGenFramebuffers", "there are no framebuffer objects" }, { "glBindFramebuffer", "there are no framebuffer objects" }, { "GL_FRAMEBUFFER", "there are no framebuffer objects" },
+        { "glGenFramebuffers", FRAMES }, { "glBindFramebuffer", FRAMES }, { "glFramebuffer", FRAMES }, { "GL_FRAMEBUFFER", FRAMES },
         { "glBlendFuncSeparate", "use glBlendFunc" }, { "glDepthRange", "the depth range is always 0 to 1" }, { "glIndex", "there are no indexed colours: use glColor3f" },
         { "glPolygonStipple", "there are no polygon patterns: use blending or a texture" }, { "glInterleavedArrays", "use glVertexPointer, glNormalPointer, glColorPointer and glTexCoordPointer with a stride" },
         { "glLogicOp", "use blending" }, { "GL_BUFFER", BUFFERS }, { "glutGameMode", "the window is always the full screen" }, { "glutEnterGameMode", "the window is always the full screen" },

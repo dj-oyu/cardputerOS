@@ -12,12 +12,12 @@ static double us;
 static unsigned worst, words;
 
 /* Counted where the shader is drawn: its words per operation are known there. */
-bool __real_sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, u16 *px, int w, int h, int step);
-bool __wrap_sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, u16 *px, int w, int h, int step)
+bool __real_sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, u16 *px, int w, int h, int step);
+bool __wrap_sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, u16 *px, int w, int h, int step)
 {
     if (t > .95f) step = 1;         /* the frame that is kept: no blocks */
     sl_steps = 0;
-    const bool ok = __real_sl_draw(p, u, t, frame, px, w, h, step);
+    const bool ok = __real_sl_draw(p, u, t, frame, bind, px, w, h, step);
     /* 12 QPUs, 250 MHz, 4 clocks an instruction for 16 pixels: 750, and loops pack better */
     us = (double)sl_steps * step * step * p->words / CZ_MAX(p->n, 1u) / 900.;
     worst = p->cost;

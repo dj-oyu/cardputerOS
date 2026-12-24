@@ -21,6 +21,15 @@ enum {
 #define CZ_V3D_TEX_MAX      128u                /* textures at a time */
 /* The texture (> 0), or -CZ_EINVAL, -CZ_ENOMEM.  Its pixels are undefined. */
 int  cz_v3d_tex_create(u32 w, u32 h);
+/* A picture that the V3D can draw into (cz_v3d_user_pass()) and read as a
+ * texture afterwards: level 0 only, width and height multiples of 32, black
+ * and transparent (all bits 0) at first.  The functions below work on it too. */
+#define CZ_V3D_TARGET_STEP  32u
+#define CZ_V3D_TARGET_MAX_W 320u
+#define CZ_V3D_TARGET_MAX_H 192u
+int  cz_v3d_target_create(u32 w, u32 h);
+/* Nothing of the V3D may still run with it.  A pass is over when its function
+ * returns, also with an error: a V3D that hangs is reset first. */
 void cz_v3d_tex_free(int tex);
 u32  cz_v3d_tex_levels(int tex);                /* down to 1x1; 0: no such texture */
 void cz_v3d_tex_size(int tex, u32 level, u32 *w, u32 *h);
@@ -29,5 +38,7 @@ int  cz_v3d_tex_write(int tex, u32 level, u32 x, u32 y, u32 w, u32 h, const u32 
 u32  cz_v3d_tex_pixel(int tex, u32 level, u32 x, u32 y);
 /* Fill the levels below 0 from it. */
 void cz_v3d_tex_build_levels(int tex);
+/* The driver's: where a target is, NULL when it is none. */
+u8  *cz_v3d_target_memory(int tex, u32 *w, u32 *h);
 /* The TMU's configuration words, or false. */
 bool cz_v3d_tex_config(int tex, u32 mode, u32 p[2]);

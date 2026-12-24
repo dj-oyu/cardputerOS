@@ -66,9 +66,9 @@ def main():
     for s in ("shader", "shader_tidy", "shader_cpu", "shader_qpu"):
         objs.append(f"{out}/{s}.o")
         subprocess.run(["gcc", *c, "-c", f"{ROOT}/lib/tgl/{s}.c", "-o", objs[-1]], check=True)
-    for s in ("shim", "oracle"):
-        objs.append(f"{out}/{s}.o")
-        subprocess.run(["gcc", *c, "-c", f"{HERE}/{s}.c", "-o", objs[-1]], check=True)
+    for s in ("tests/host/tgl/shim", "tests/host/tgl/oracle", "drivers/vc/v3d_tex"):
+        objs.append(f"{out}/{Path(s).name}.o")
+        subprocess.run(["gcc", *c, "-c", f"{ROOT}/{s}.c", "-o", objs[-1]], check=True)
 
     def one(k):
         name, text = todo[k]
@@ -105,7 +105,7 @@ def main():
     print(f"{len(todo)} shaders, {len(drawn)} drawn both ways, {sum(r[2] is None for r in res)} not compared, "
           f"{len(res) - len(drawn) - sum(r[2] is None for r in res)} refused by us; {sum(r[2] == 0 for r in drawn)} the same, {len(bad)} differ")
     # 3.9 to the 17th in a fract() differs, and is no mistake
-    return len(bad) > 2 + len(drawn) // 50
+    return len(bad) > 2 + len(drawn) // 50 or len(drawn) < len(todo) // 2
 
 if __name__ == "__main__":
     sys.exit(main())

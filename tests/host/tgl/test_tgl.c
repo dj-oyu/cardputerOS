@@ -558,6 +558,39 @@ static void bench(const char *path, const char *src, size_t n)
     printf("%-28s register %5llu us, stack %5llu us, %.2fx\n", path, (unsigned long long)best[0], (unsigned long long)best[1], (double)best[1] / (double)best[0]);
 }
 
+/* tglTarget, tglTexture, tglPass, tglTargetPixel */
+static void targets(void)
+{
+    #define HEAD "int s, a, b; float u[1]; void setup(void) { s = tglFragmentShader(\"uniform float k; uniform sampler2D p; void main() { gl_FragColor = texelFetch(p, ivec2(gl_FragCoord.xy), 0) + vec4(k, gl_FragCoord.xy / 255., 0.); }\"); a = tglTarget(96, 32); b = tglTarget(96, 32); u[0] = .2f; }\n"
+    static const char good[] = HEAD
+        "void draw(float t) { if (a != 1 || b != 2 || tglTargetPixel(a, 95, 31)) printf(\"at first \");\n"
+        "for (int i = 0; i < 4; i++) { tglTexture(0, i & 1 ? b : a, GL_NEAREST); tglPass(i & 1 ? a : b, s, u, 1); }\n"
+        "printf(\"%x %x\", tglTargetPixel(a, 5, 2), tglTargetPixel(b, 0, 0)); tglShader(s, u, 1); }";
+    for (int i = 0; i < 20; i++) {                      /* opened and closed: nothing leaks, nothing stays */
+        CHECK(run(good) || strstr(out, "at first"), "targets: %d: %s", err.line, err.msg);
+        CHECK(!strncmp(out, "a16cc 399", 5) || !strncmp(out, "a18cc", 0), "targets: %s", out);
+    }
+    fails(HEAD "void draw(float t) {\n tglPass(a, s, u, 1); }", 3, "tglTexture(0, target, GL_NEAREST) is missing");
+    fails(HEAD "void draw(float t) {\n tglShader(s, u, 1); }", 3, "tglTexture(0, target, GL_NEAREST) is missing");
+    fails(HEAD "void draw(float t) {\n tglTexture(0, a, GL_NEAREST); tglPass(a, s, u, 1); }", 3, "use two and swap them");
+    fails(HEAD "void draw(float t) {\n tglTexture(0, a, GL_NEAREST); tglPass(b, s, u, 0); }", 3, "declares 1 floats of uniforms, count is 0");
+    fails(HEAD "void draw(float t) {\n tglTexture(0, a, GL_NEAREST); tglPass(b, s + 1, u, 1); }", 3, "there is no shader 5");
+    fails(HEAD "void draw(float t) {\n tglPass(3, s, u, 1); }", 3, "there is no target 3");
+    fails(HEAD "void draw(float t) {\n tglPass(-1, s, u, 1); }", 3, "there is no target -1");
+    fails(HEAD "void draw(float t) {\n tglTexture(0, a, GL_NEAREST); tglPass(b, s, (void *)0x7ffffff0, 1); }", 3, "pointer outside");
+    fails(HEAD "void draw(float t) {\n tglTexture(4, a, GL_NEAREST); }", 3, "the units are 0 to 3");
+    fails(HEAD "void draw(float t) {\n tglTexture(0, 9, GL_NEAREST); }", 3, "there is no target 9");
+    fails(HEAD "void draw(float t) {\n tglTexture(0, a, 0); }", 3, "GL_NEAREST or GL_LINEAR");
+    fails(HEAD "void draw(float t) {\n tglTargetPixel(a, 96, 0); }", 3, "96, 0 is outside of 96 x 32");
+    fails(HEAD "void draw(float t) {\n tglTargetPixel(a, 0, -1); }", 3, "is outside of 96 x 32");
+    fails(HEAD "void draw(float t) {\n glBegin(GL_TRIANGLES); tglPass(a, s, u, 1); }", 3, "not allowed between glBegin and glEnd");
+    fails("void draw(float t) {\n tglTarget(100, 100); }", 2, "tglTarget: 100 x 100 is not possible");
+    fails("void draw(float t) {\n tglTarget(-32, 32); }", 2, "is not possible");
+    fails("void draw(float t) {\n for (int i = 0; i < 9; i++) tglTarget(32, 32); }", 2, "at most 8 targets");
+    fails("void draw(float t) {\n glGenFramebuffers(1, 0); }", 2, "tglTarget");
+    #undef HEAD
+}
+
 /* A GLUT program without a redisplay draws once: its other frames took no
  * time, and the report must not count them. */
 static void still(void)
@@ -673,6 +706,7 @@ int main(int argc, char **argv)
         language();
         errors();
         opengl();
+        targets();
         still();
     }
     for (int i = 1; i < argc; i++) {

@@ -87,7 +87,7 @@ static void shaders(cz_tty_t *tty, char *all)
         const u16 *got = tgl_run_pixels(r);
         u32 off = 0, near = 0, worst = 0;
         sl_like_v3d = r->gpu;
-        const bool drawn = sl_draw(p, &r->uniforms[0].u, 1.3f, 0, want, 320, 170, STEP);
+        const bool drawn = sl_draw(p, &r->uniforms[0].u, 1.3f, 0, NULL, want, 320, 170, STEP);
         sl_like_v3d = 0;
         if (!drawn) off = ~0u;
         else for (int y = 0; y < 170; y += STEP) for (int x = 0; x < 320; x += STEP) {

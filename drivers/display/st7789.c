@@ -28,6 +28,10 @@
  *    fails is detected and the band resent polled (see DMA_LATE_MS).
  *    flush() returns once the pixels are staged; the next flush waits for
  *    the previous transfer (one staging buffer).
+ *  - show() sends a whole picture from the caller's memory instead: no shadow,
+ *    no staging, no byte swap.  The panel swaps (RAMCTRL ENDIAN), switched for
+ *    each job, so commands, flushes and DMA chains find the order they expect.
+ *    The shadow is then not what the panel shows: the next flush sends all.
  *  - while the panel sleeps, flushes only update the shadow and remember the
  *    dirty rectangles; they are written after SLPOUT and before DISPON, so a
  *    wake never shows stale or garbage content.
@@ -140,6 +144,10 @@ static bool panel_lit;              /* DISPON done and not going to sleep    */
 static volatile bool busy;          /* staging owned by a queued/running job */
 static band_t job[MAX_BANDS];
 static int job_n;
+static const u8 *job_px;            /* show(): the picture, not in staging   */
+static bool little = ST7789_RAM_LITTLE_ENDIAN;  /* the panel's RAMCTRL now   */
+static u32 shows;
+static bool shown;                  /* the panel has a show()'s picture      */
 static cz_rect_t pending[MAX_BANDS];/* changed while the panel slept         */
 static int npending;
 static cz_sem_t job_sem, dma_sem;
@@ -224,6 +232,16 @@ static void set_window(int x0, int y0, int x1, int y1)
     lcd_cmd(ST_CASET, ca, 4);
     lcd_cmd(ST_RASET, ra, 4);
     lcd_cmd(ST_RAMWR, NULL, 0);
+}
+
+/* Byte order of the pixels that follow (bus_lock held). */
+static void set_little(bool on)
+{
+    static const u8 order[2][2] = { { 0x00, 0xF0 }, { 0x00, 0xF8 } };
+    if (on == little)
+        return;
+    lcd_cmd(ST_RAMCTRL, order[on], 2);
+    little = on;
 }
 
 static void dma_done(void *arg) { cz_sem_post(&dma_sem); }
@@ -406,19 +424,22 @@ static void run_job(void)
 {
     u64 t0 = cz_time_us();
     cz_mutex_lock(&bus_lock);
+    set_little(job_px || ST7789_RAM_LITTLE_ENDIAN);
     for (int i = 0; i < job_n; i++) {
         const band_t *b = &job[i];
+        const u8 *px = job_px ? job_px : staging + b->off;
         set_window(b->x0, b->y0, b->x1, b->y1);
-        if (!send_pixels(staging + b->off, band_bytes(b))) {
+        if (!send_pixels(px, band_bytes(b))) {
             set_window(b->x0, b->y0, b->x1, b->y1);   /* DMA failed: again, polled */
             dc(true);
-            spi_tx(staging + b->off, band_bytes(b));
+            spi_tx(px, band_bytes(b));
         }
         stats.rects_sent++;
         stats.pixels_sent += (u64)(b->x1 - b->x0) * (b->y1 - b->y0);
     }
     cz_mutex_unlock(&bus_lock);
     job_n = 0;
+    job_px = NULL;
     stats.busy_us += cz_time_us() - t0;
 }
 
@@ -604,6 +625,7 @@ int cz_st7789_raw_begin(void)
         cz_mutex_unlock(&bus_lock);
         return -CZ_EAGAIN;
     }
+    set_little(ST7789_RAM_LITTLE_ENDIAN);
     set_window(0, 0, W, H);       /* full screen; the chain repeats RAMWR */
     raw_on = true;
     return 0;
@@ -613,7 +635,7 @@ void cz_st7789_raw_end(void)
 {
     if (!raw_on)
         return;
-    raw_on = false;
+    raw_on = shown = false;
     cz_mutex_unlock(&bus_lock);
     band_t b = { 0, 0, W, H, 0 };   /* the panel shows the chain's frame:  */
     submit(&b, 1, false);           /* put back what the shadow says       */
@@ -640,6 +662,7 @@ void cz_st7789_raw_spi(cz_spi_cfg_t *data, u32 *cmd_hz)
 static void send_rect_polled(const band_t *b)
 {
     u8 buf[512];
+    set_little(ST7789_RAM_LITTLE_ENDIAN);
     set_window(b->x0, b->y0, b->x1, b->y1);
     dc(true);
     for (int y = b->y0; y < b->y1; y++)
@@ -658,6 +681,11 @@ static int st_flush(const u16 *fb, const cz_rect_t *r)
         return 0;
     stats.flushes++;
     int n = diff_update(fb, &c, b, MAX_BANDS);
+    if (shown && !raw_on) {       /* the panel has something else everywhere */
+        shown = false;
+        b[0] = (band_t){ 0, 0, W, H, 0 };
+        n = 1;
+    }
     if (n == 0) {
         stats.flushes_skipped++;
         return 0;
@@ -677,6 +705,26 @@ static int st_flush(const u16 *fb, const cz_rect_t *r)
         return 0;
     }
     submit(b, n, false);
+    return 0;
+}
+
+static int st_show(const u16 *px)
+{
+    if (!px)
+        return -CZ_EINVAL;
+    if (atomic_ctx() || raw_on || state != ST_ON)
+        return -CZ_EAGAIN;
+    wait_not_busy();
+    if (raw_on || state != ST_ON)     /* while we waited */
+        return -CZ_EAGAIN;
+    job[0] = (band_t){ 0, 0, W, H, 0 };
+    job_n = 1;
+    job_px = (const u8 *)px;
+    shown = true;
+    shows++;
+    busy = true;
+    cz_sem_post(&job_sem);
+    cz_yield();                       /* as in submit() */
     return 0;
 }
 
@@ -710,9 +758,11 @@ static const cz_display_ops_t st_ops = {
     .wait_idle = wait_idle,
     .set_backlight = st_set_backlight,
     .set_power = st_set_power,
+    .show = st_show,
 };
 
 bool cz_st7789_active(void) { return active; }
+u32 cz_st7789_shows(void) { return shows; }
 
 #ifdef CZ_HOST_TEST
 void st7789_test_reenable_dma(void) { dma_ok = true; dma_fails = 0; }

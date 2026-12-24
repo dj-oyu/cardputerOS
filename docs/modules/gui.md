@@ -89,11 +89,17 @@ tests/host/gui/run.sh        # host: 115 checks (clipping, dirty/present merging
 tests/host/gui/emu_demo.sh   # builds -D CZ_SELFTEST_GUI into build/gui-demo, runs every widget in QEMU,
                              # screenshots to build/gui/demo/*.png, checks results, HOME during a dialog
 ```
-Results: host 115/115. Emulator demo PASS, `idle 5 s: 0 flushes, CPU idle 99%`.
+Results: host 151/151. Emulator demo PASS, `idle 5 s: 0 flushes, CPU idle 99%`.
 HOME during an open menu: the app exits in under 1 s.
 Normal build: launcher (apps) and terminal (term) start, HOME, OSD, display sleep/wake
 (power button) and the fallback launcher (`--skip apps/launcher`) were checked with
 `python3 tools/emu/czrun.py` screenshots.
+
+## Pictures past the frame buffer
+
+`cz_gfx_direct(px)` shows a complete 320x170 picture that is already in DMA memory, without copying or comparing it (`cz_display_show()`). Draw the next one into
+a second buffer. It is refused while an overlay is up, the display is off, or in the emulator: then call `cz_gfx_direct_end()`, blit and present. That call, which is
+also due before drawing anything else, puts the last picture into the frame buffer; an overlay that comes up and `screenshot` do it themselves.
 
 ## Limitations / TODO
 

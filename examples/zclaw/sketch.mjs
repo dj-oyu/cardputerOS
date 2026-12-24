@@ -101,7 +101,7 @@ A clock hand: line(p, vec2(0.0), 0.3 * vec2(sin(a), cos(a)), 0.01) with a = 6.28
 Soft edge of a shape with distance d: smoothstep(0.005, -0.005, d). A glow around it: 0.01 / max(d, 0.01).
 GLSL ES as on Shadertoy: iTime, iResolution, iFrame, functions, #define, structs, arrays, for, while. Functions, structs and const arrays stand
 before mainImage, and every helper you call (hash, noise, rot...) must be written out. One vec3 from a float is vec3(x).
-Missing: textures, iChannel, fwidth, switch, 32-bit integer hashes. hash: fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5).
+Missing: picture files, fwidth, switch, 32-bit integer hashes. hash: fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5).
 C values reach it as uniforms: uniform float k; ... float u[] = {1.5f}; tglShader(s, u, 1);  (all floats in order of declaration)
 Speed: 33 ms a frame at most. About 60 ray marching steps through a scene of 3 shapes, or 12 noise() calls for a pixel.
 `;

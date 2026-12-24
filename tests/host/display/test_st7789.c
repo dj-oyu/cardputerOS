@@ -11,6 +11,7 @@
 #include <cz/kernel.h>
 #include <cz/hal.h>
 #include <cz/soc.h>
+#include <cz/mem.h>
 #include <cz/board.h>
 #include <cz/display_lcd.h>
 #include "display_priv.h"
@@ -113,7 +114,7 @@ static size_t cmd_data(int ci, u8 *out, size_t max)
 /* ---- ST7789 model ---------------------------------------------------------------- */
 static struct {
     u16 ram[240][320];          /* MV space: [RASET row][CASET column] */
-    int colmod, madctl, inv, sleeping, disp_on;
+    int colmod, madctl, little, inv, sleeping, disp_on;
     int xs, xe, ys, ye, cx, cy, writing, have_hi;
     u8 hi, cur, par[16];
     int npar;
@@ -138,7 +139,7 @@ static void model_cmd(u8 c, double t)
     P.npar = 0;
     P.writing = 0;
     switch (c) {
-    case 0x01: P.colmod = 0x66; P.madctl = 0; P.inv = 0; P.sleeping = 1; P.disp_on = 0;
+    case 0x01: P.little = 0; P.colmod = 0x66; P.madctl = 0; P.inv = 0; P.sleeping = 1; P.disp_on = 0;
                P.xs = 0; P.xe = 239; P.ys = 0; P.ye = 319; break;
     case 0x10: if (t - P.t_slpout < 120) P.gap_violations++;
                P.sleeping = 1; P.t_slpin = t; break;
@@ -171,7 +172,7 @@ static void model_data(u8 b)
         if (P.cy > P.ye) { P.overflow++; return; }
         if (P.sleeping) P.ramwr_asleep++;
         if (P.cy < 240 && P.cx < 320)
-            P.ram[P.cy][P.cx] = (u16)(P.hi << 8 | b);
+            P.ram[P.cy][P.cx] = P.little ? (u16)(b << 8 | P.hi) : (u16)(P.hi << 8 | b);
         if (++P.cx > P.xe) { P.cx = P.xs; P.cy++; }
         return;
     }
@@ -184,6 +185,9 @@ static void model_data(u8 b)
     } else if (P.cur == 0x2B && P.npar == 4) {
         P.ys = P.par[0] << 8 | P.par[1]; P.ye = P.par[2] << 8 | P.par[3];
         if (P.ys > P.ye || P.ys < YOFF || P.ye >= YOFF + H) P.bad_window++;
+    } else if (P.cur == 0xB0 && P.npar == 2) {
+        CHECK(P.par[0] == 0x00 && (b & 0xF7) == 0xF0, "RAMCTRL %02x %02x", P.par[0], b);
+        P.little = b >> 3 & 1;
     } else if (P.cur == 0x36 && P.npar == 1) {
         P.madctl = b;
     } else if (P.cur == 0x3A && P.npar == 1) {
@@ -674,6 +678,108 @@ static void test_raw(void)
     CHECK(visible_mismatch(fb, "raw end") == 0, "the panel after raw mode");
 }
 
+/* cz_display_show(): from the caller's memory, in its byte order, and every
+ * other way to the panel finds things as before. */
+static void test_show(void)
+{
+    printf("show: a picture without a copy\n");
+    enum { BYTES = W * H * 2 };
+    u16 *a = cz_dma_alloc(BYTES, 64), *b = cz_dma_alloc(BYTES, 64);
+    cz_rect_t win[16];
+    fill_random(fb);
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    model_sync();
+    fill_random(a);
+    fill_random(b);
+    const u32 shows = cz_st7789_shows();
+    int mark = mock_nxfers;
+    double t = mock_now_ms();
+    CHECK(cz_display_show(a) == 0, "show");
+    CHECK(mock_now_ms() - t < 5, "show waited for its own transfer");
+    t = mock_now_ms();
+    CHECK(cz_display_show(b) == 0 && mock_now_ms() - t > 5, "the second waits for the first");
+    model_sync();
+    CHECK(visible_mismatch(a, "show a") == 0, "first picture");
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(b, "show b") == 0, "second picture");
+    int n = decode(mark, mock_nxfers);
+    CHECK(count_cmd(n, 0xB0) == 1 && count_cmd(n, 0x2C) == 2 && cz_st7789_shows() == shows + 2, "RAMCTRL once: %d", count_cmd(n, 0xB0));
+    for (int i = 0; i < n; i++)
+        CHECK(cmds[i].cmd != 0x2C || (cmds[i].n == W * H * 2 && cmds[i].dma_chunks == 1), "one DMA for a picture");
+
+    /* a flush of a rectangle, or of nothing new, brings all of the frame buffer back */
+    for (int k = 0; k < 2; k++) {
+        cz_rect_t r = { 10, 10, 20, 20 };
+        cz_display_show(a);
+        if (k) fb[12 * W + 12] ^= 0x1234;
+        mark = mock_nxfers;
+        cz_display_flush(fb, &r);
+        cz_display_wait_idle();
+        model_sync();
+        CHECK(visible_mismatch(fb, "flush after show") == 0 && !P.little, "flush after show %d", k);
+    }
+    /* and then only what changes is sent again */
+    mark = mock_nxfers;
+    fb[0] ^= 0xFFFF;
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(windows_since(mark, win, 16) == 1 && win[0].x1 == 1 && win[0].y1 == 1, "one pixel again");
+
+    /* a DMA chain sends the panel's order */
+    cz_display_show(a);
+    CHECK(cz_st7789_raw_begin() == 0, "raw begin after show");
+    model_sync();
+    CHECK(!P.little && visible_mismatch(a, "before raw") == 0, "the chain's byte order");
+    CHECK(cz_display_show(b) == -CZ_EAGAIN, "show while a chain has the panel");
+    cz_st7789_raw_end();
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(fb, "raw end after show") == 0, "raw end after show");
+
+    /* asleep: refused; a flush meanwhile is whole at DISPON */
+    cz_display_show(a);
+    cz_display_set_power(false);
+    mark = mock_nxfers;
+    CHECK(cz_display_show(b) == -CZ_EAGAIN && mock_nxfers == mark, "show while the panel sleeps");
+    cz_rect_t r = { 0, 0, 1, 1 };
+    fb[0] ^= 0x0F0F;
+    cz_display_flush(fb, &r);
+    cz_display_set_power(true);
+    model_sync();
+    int bad = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            bad += P.at_dispon[y][x] != fb[y * W + x];
+    CHECK(bad == 0, "%d pixels at DISPON after show and sleep", bad);
+
+    /* panic, and a DMA that fails */
+    cz_display_show(a);
+    cz_display_wait_idle();
+    mock_irq_masked = 1;
+    CHECK(cz_display_show(b) == -CZ_EAGAIN, "show with IRQs masked");
+    cz_display_flush(fb, NULL);
+    mock_irq_masked = 0;
+    model_sync();
+    CHECK(visible_mismatch(fb, "panic after show") == 0, "panic after show");
+    mock_dma_fail = 1;
+    cz_display_show(a);
+    cz_display_wait_idle();
+    mock_dma_fail = 0;
+    model_sync();
+    CHECK(visible_mismatch(a, "show, DMA hangs") == 0, "show with a DMA that hangs");
+    CHECK(cz_display_show(NULL) == -CZ_EINVAL, "NULL");
+    memcpy(fb2, fb, sizeof(fb));
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(fb, "end") == 0, "the frame buffer at the end");
+    cz_dma_free(a);
+    cz_dma_free(b);
+}
+
 int main(void)
 {
     mock_kernel_init();
@@ -689,6 +795,7 @@ int main(void)
     test_raw();
     test_backlight();
     test_sleep_wake();
+    test_show();
     test_panic_path();
     test_dma_failure_fallback();
     test_no_dma_fallback();

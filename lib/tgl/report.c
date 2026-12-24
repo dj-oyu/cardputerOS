@@ -2,10 +2,12 @@
  * The result is JSON, so an agent can compile, run, look at the picture and
  * read the numbers with one command. */
 #include "tgl_priv.h"
+#include <cz/gfx.h>
 #include <cz/hal.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/tty.h>
+#include <cz/ui.h>
 #include <cz/vfs.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -233,6 +235,56 @@ static char *read_source(cz_tty_t *tty, const char *arg, size_t *len)
     return s;
 }
 
+/* Full screen for some seconds the way the preview shows a sketch, frame by
+ * frame, over whatever app is in front: what a frame costs the CPU when nothing
+ * is drawn ahead and the DMA chain is not used.  copy: through the frame
+ * buffer, as with metrics over the picture. */
+static int show_live(cz_tty_t *tty, const char *src, size_t len, int seconds, bool fast, bool copy)
+{
+    const tgl_host_t host = { .poll = interrupted, .user = tty };
+    tgl_error_t err;
+    tgl_run_t *r = tgl_run_open(src, len, REPORT_W, REPORT_H, &host, &err);
+    int rc = r ? 0 : 1;
+    u32 frames = 0, sent = 0;
+    u64 script = 0, v3d = 0, from = 0;
+    cz_sched_stats_t a, b;
+    cz_sched_stats(&a);
+    const u64 start = cz_time_us(), end = start + (u64)seconds * 1000000;
+    for (u64 now = start; !rc && now < end && !cz_shell_interrupted(tty) && cz_display_is_on(); now = cz_time_us()) {
+        if (tgl_run_frame(r, (float)(now - start) * 1e-6f, 0, &err)) { rc = 1; break; }
+        if (!copy && tgl_run_show(r)) sent += frames != 0;
+        else {
+            cz_gfx_blit(0, 0, REPORT_W, REPORT_H, tgl_run_pixels(r));
+            cz_gfx_present();
+        }
+        if (!frames++) { from = cz_time_us(); cz_sched_stats(&a); }     /* the first one compiles and loads */
+        else {
+            tgl_metrics_t m;
+            tgl_run_metrics(r, &m);
+            script += m.script_us;
+            v3d += m.bin_us + m.render_us;
+        }
+        const u64 next = now + 1000000u / (u32)tgl_run_fps(r), t = cz_time_us();
+        if (!fast && next > t + 999) cz_sleep_ms((u32)((next - t) / 1000));
+        else cz_yield();
+    }
+    cz_display_wait_idle();             /* the last picture is the worker's still */
+    cz_sched_stats(&b);
+    const u64 us = cz_time_us() - from;
+    if (r) tgl_run_close(r);
+    cz_ui_request_redraw();
+    if (rc && !tgl_stopped(&err) && !tgl_ended(&err)) {
+        cz_tty_printf(tty, "%d:%d: error: %s\n", err.line, err.col, err.msg);
+        return 1;
+    }
+    if (frames < 2 || !from) { cz_tty_printf(tty, "tgl: %u frames: too few, or the display is off\n", frames); return 1; }
+    const u32 n = frames - 1;
+    const u64 idle = b.idle_us - a.idle_us;
+    cz_tty_printf(tty, "tgl: %u frames live (%u without a copy) at %.1f fps, script %u us, V3D %u us, CPU %u us a frame, CPU idle %.1f%%\n", n, sent, (double)n * 1e6 / (double)us,
+                  (u32)(script / n), (u32)(v3d / n), (u32)((us > idle ? us - idle : 0) / n), 100.0 * (double)idle / (double)us);
+    return 0;
+}
+
 /* Full screen for some seconds through the DMA chain, over whatever app is in
  * front, and what it cost.  --fast: as many frames as go, not tglFps(). */
 static int show(cz_tty_t *tty, const char *src, size_t len, int seconds, bool fast)
@@ -335,21 +387,23 @@ static int cmd_tgl(cz_tty_t *tty, int argc, char **argv)
     }
     if (!strcmp(sub, "show") && argc >= 3) {
         int seconds = 5;
-        bool fast = false;
+        bool fast = false, live = false, copy = false;
         for (int i = 3; i < argc; i++) {
             if (!strcmp(argv[i], "--fast")) fast = true;
+            else if (!strcmp(argv[i], "--live")) live = true;
+            else if (!strcmp(argv[i], "--copy")) live = copy = true;
             else if ((seconds = atoi(argv[i])) < 1 || seconds > 600) goto usage;
         }
         size_t len;
         char *src = read_source(tty, argv[2], &len);
         if (!src) return 1;
-        const int rc = show(tty, src, len, seconds, fast);
+        const int rc = live ? show_live(tty, src, len, seconds, fast, copy) : show(tty, src, len, seconds, fast);
         cz_free(src);
         return rc;
     }
 usage:
     cz_tty_puts(tty, "usage: tgl check FILE.c\n"
-                     "       tgl show FILE.c [SECONDS] [--fast]\n"
+                     "       tgl show FILE.c [SECONDS] [--fast] [--live|--copy]\n"
                      "       tgl run FILE.c [--frames 1..3600] [--shot FILE.png] [--vm]\n"
                      "       tgl api [TEXT]\n");
     return 2;

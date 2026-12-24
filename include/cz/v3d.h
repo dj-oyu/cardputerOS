@@ -351,6 +351,35 @@ const u64 *cz_v3d_fs_code_ptr(u32 *words_out);
  * registers, the SFU, branches and the tile buffer, but nothing that reaches
  * memory: -CZ_EINVAL otherwise (drivers/vc/v3d_user_shader.h). */
 int  cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms);
+/* The same for a program that also reads textures: lookup i is a write to
+ * TMU0_T, then one to TMU0_S, and a load of the result; it reads the texture
+ * that cz_v3d_user_pass() has at unit units[i].  Where a texture is in memory
+ * is added to the uniforms by the driver: the program never sees it.  Lookups
+ * may not be in a loop or be jumped over. */
+#define CZ_V3D_USER_UNITS       4u
+#define CZ_V3D_USER_MAX_LOOKUPS 64u
+int  cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *units, u32 lookups);
+/* The driver keeps the last 4 programs: one of them is not checked and copied
+ * again, so taking turns with a few costs little.  How many were, since boot. */
+u32  cz_v3d_user_loads(void);
+
+/* One rectangle drawn with that program, into a target or as RGB565.  The
+ * varyings are the pixel's place: x from the left; y from row 0 of a target
+ * up, from the bottom of a picture.  So what is in row y of a target is at
+ * the texture coordinate (y + 0.5) / height in every later pass, and only
+ * the picture for the screen has its rows turned round.
+ * It returns when the V3D is done.  -CZ_EINVAL: not a target, a unit without
+ * a texture, or a texture that is the target itself. */
+typedef struct {
+    int  target;                /* cz_v3d_target_create(), or 0: the next three  */
+    u16 *out_rgb565;            /* w * h pixels, cz_dma_alloc()                  */
+    int  w, h;                  /* at most 320 x 170                             */
+    const u32 *uniforms;
+    u32  num_uniforms;
+    int  tex[CZ_V3D_USER_UNITS];        /* 0: none.  Always clamped at the edge  */
+    bool linear[CZ_V3D_USER_UNITS];     /* or the nearest pixel                  */
+} cz_v3d_pass_t;
+int  cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out);
 #define CZ_V3D_USER_MAX_WORDS 4096u
 /* Pack a program of n words two operations to an instruction, in place: the
  * new length.  Works without a V3D. */

@@ -41,9 +41,9 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "state %s  flushes %u (unchanged %u)  rects %u  pixels %llu\n",
                       state_name(st.state), st.flushes, st.flushes_skipped, st.rects_sent,
                       (unsigned long long)st.pixels_sent);
-        cz_tty_printf(tty, "dma chunks %u  busy %llu ms  errors %u  sleeps %u wakes %u\n",
+        cz_tty_printf(tty, "dma chunks %u  busy %llu ms  errors %u  sleeps %u wakes %u  without a copy %u\n",
                       st.dma_chunks, (unsigned long long)(st.busy_us / 1000), st.errors,
-                      st.sleeps, st.wakes);
+                      st.sleeps, st.wakes, cz_st7789_shows());
         return 0;
     }
     if (!strcmp(argv[1], "on") || !strcmp(argv[1], "off")) {
@@ -61,7 +61,8 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
         return 0;
     }
     if (!strcmp(argv[1], "splash") || !strcmp(argv[1], "test")) {
-        u16 *fb = cz_malloc(CZ_LCD_WIDTH * CZ_LCD_HEIGHT * 2);
+        const bool show = argc > 2 && argv[1][0] == 't' && !strcmp(argv[2], "show");
+        u16 *fb = cz_dma_alloc(CZ_LCD_WIDTH * CZ_LCD_HEIGHT * 2, 64);
         if (!fb)
             return 1;
         if (argv[1][0] == 's') {
@@ -76,16 +77,20 @@ static int cmd_lcd(cz_tty_t *tty, int argc, char **argv)
             test_pattern(fb);
         }
         u64 t0 = cz_time_us();
-        cz_display_flush(fb, NULL);
+        const int rc = show ? cz_display_show(fb) : cz_display_flush(fb, NULL);
         u64 t1 = cz_time_us();
         cz_display_wait_idle();
         u64 t2 = cz_time_us();
-        cz_free(fb);
+        cz_dma_free(fb);
+        if (rc < 0) {
+            cz_tty_printf(tty, "lcd: not possible now (%d)\n", rc);
+            return 1;
+        }
         cz_tty_printf(tty, "flush returned after %llu us, transfer done after %llu us\n",
                       (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t0));
         return 0;
     }
-    cz_tty_printf(tty, "usage: lcd [on|off|bl <0-100>|hz [100 kHz units]|splash [text]|test]\n");
+    cz_tty_printf(tty, "usage: lcd [on|off|bl <0-100>|hz [100 kHz units]|splash [text]|test [show]]\n");
     return 1;
 }
-CZ_SHELL_CMD(lcd, "lcd [on|off|bl N|hz [N]|splash|test] - display status and control", cmd_lcd);
+CZ_SHELL_CMD(lcd, "lcd [on|off|bl N|hz [N]|splash|test [show]] - display status and control", cmd_lcd);

@@ -35,8 +35,8 @@ static sl_prog_t *build(const char *src, tgl_error_t *err)
 static bool on_qpu(const char *name, const sl_prog_t *p, const u32 *u, float t, u16 *px, int w, int h, int step)
 {
     u32 unif[SL_MAX_INPUTS];
-    sl_inputs(p, u, t, 7, w, h, unif);
-    const u32 bad = v3d_user_check(p->code, p->words, p->inputs);
+    sl_inputs(p, u, t, 7, NULL, w, h, unif);
+    const u32 bad = v3d_user_check(p->code, p->words, p->inputs, p->lookups);
     CHECK(!bad, "%s: the driver refuses word %u of %u", name, bad - 1, p->words);
     most_words = CZ_MAX(most_words, p->words);
     for (int y = 0; y < h; y += step) for (int x = 0; x < w; x += 16) {
@@ -63,7 +63,7 @@ static void both(const char *name, const char *src, const u32 *u, float t, u16 *
     CHECK(p, "%s: %d: %s", name, err.line, err.msg);
     if (!p) return;
     u16 *q = calloc((size_t)(w * h), 2);
-    CHECK(sl_draw(p, u, t, 7, cpu, w, h, 1), "%s", name);
+    CHECK(sl_draw(p, u, t, 7, NULL, cpu, w, h, 1), "%s", name);
     if (on_qpu(name, p, u, t, q, w, h, step)) {
         int diff = 0, at = 0;
         for (int y = 0; y < h; y += step) for (int x = 0; x < w; x++) {
@@ -194,7 +194,7 @@ static void wholes(void)
         CHECK(p, "%s: %s", w[i].src, err.msg);
         if (!p) continue;
         static u16 px[32 * 4];
-        CHECK(sl_draw(p, NULL, 0, 0, px, 32, 4, 1), "drawn");
+        CHECK(sl_draw(p, NULL, 0, 0, NULL, px, 32, 4, 1), "drawn");
         const u16 want = cz_v3d_565_of8(w[i].r, w[i].g, w[i].b);
         CHECK(px[0] == want && px[127] == want, "%s: %04x, not %04x", w[i].src, px[0], want);
         CHECK(p->words < 1000, "%s: %u words", w[i].src, p->words);
@@ -213,8 +213,24 @@ static void errors(void)
         { "void main() { do {} for (;;); }", "'while' expected", 1 },
         { "void main() { float s; for (int i = 0; i < 1000; i++) for (int j = 0; j < 1000; j++) s += sin(s + gl_FragCoord.x); gl_FragColor = vec4(s); }", "too slow", 0 },
         { "float f(float x) { return f(x); } void main() { gl_FragColor = vec4(f(1.)); }", "no recursion", 1 },
-        { "void main() { gl_FragColor = texture2D(iChannel0, vec2(0.)); }", "iChannel0 is not available", 1 },
-        { "uniform sampler2D s; void main() {}", "no textures", 1 },
+        { "void main() { gl_FragColor = texture2D(iChannel4, vec2(0.)); }", "iChannel4 is not available", 1 },
+        { "uniform samplerCube s; void main() {}", "only sampler2D", 1 },
+        { "uniform sampler2D a, b, c, d, e; void main() {}", "at most 4 textures", 1 },
+        { "uniform sampler2D a[2]; void main() {}", "no arrays of samplers", 1 },
+        { "uniform sampler2D a; void main() { gl_FragColor = texture(a, vec2(0.)) + texture(iChannel0, vec2(0.)); }", "either iChannel0", 1 },
+        { "uniform float iChannel0; void main() { gl_FragColor = vec4(iChannel0); }", "iChannel0 is another type", 1 },
+        { "void main() { sampler2D s; }", "a sampler2D is a uniform or a parameter", 1 },
+        { "sampler2D s; void main() { }", "a sampler2D is a uniform or a parameter", 1 },
+        { "uniform sampler2D s; void main() { gl_FragColor = vec4(s); }", "a sampler2D is a uniform or a parameter", 1 },
+        { "uniform sampler2D s; void main() { gl_FragColor = s * 2.; }", "does not work on sampler2D", 1 },
+        { "void f(out sampler2D s) {} void main() { }", "a sampler2D is a uniform or a parameter", 1 },
+        { "uniform sampler2D a, b; void main() { gl_FragColor = texture(gl_FragCoord.x > 9. ? a : b, vec2(0.)); }", "must not depend on the pixel", 1 },
+        { "uniform sampler2D s; void main() { gl_FragColor = texture(s, vec2(0.), 1.); }", "no bias", 1 },
+        { "uniform sampler2D s; void main() { gl_FragColor = texture(s, .5); }", "texture(sampler2D, vec2)", 1 },
+        { "uniform sampler2D s; void main() { gl_FragColor = texelFetch(s, ivec2(0), 1); }", "only level 0", 1 },
+        { "uniform sampler2D s; void main() { gl_FragColor = textureLod(s, vec2(0.), 0.); }", "there is no textureLod()", 1 },
+        { "uniform sampler2D s; void main() { vec4 c; for (int i = 0; i < 65; i++) c += texture(s, gl_FragCoord.xy * float(i)); gl_FragColor = c; }", "more than 64 texture lookups", 1 },
+        { "uniform sampler2D s; void main() { vec4 c; while (c.x < 1.) c += texture(s, c.xy) + .1; gl_FragColor = c; }", "a loop that reads a texture", 1 },
         { "void main() { gl_FragCoord.x = 1.; }", "gl_FragCoord cannot be changed", 1 },
         { "void main() { vec2 a; a.xx = vec2(1.); }", "assigned to twice", 1 },
         { "void main() { vec2 a; a.z = 1.; }", "vec2 has no .z", 1 },
@@ -284,39 +300,262 @@ static void refuse(void)
 {
     tgl_error_t err;
     sl_prog_t *p = build("uniform float k; void main() { float s = k; for (int i = 0; i < 60; i++) { s = sin(s + gl_FragCoord.x); if (s < 0.) break; } gl_FragColor = vec4(s, iTime, 0., 1.); }", &err);
-    CHECK(p && !v3d_user_check(p->code, p->words, p->inputs), "a good program");
+    CHECK(p && !v3d_user_check(p->code, p->words, p->inputs, p->lookups), "a good program");
     if (!p) return;
-    CHECK(v3d_user_check(p->code, p->words, p->inputs - 1), "more uniforms than there are");
-    CHECK(v3d_user_check(p->code, p->words - 1, p->inputs), "cut off");
+    CHECK(v3d_user_check(p->code, p->words, p->inputs - 1, p->lookups), "more uniforms than there are");
+    CHECK(v3d_user_check(p->code, p->words - 1, p->inputs, p->lookups), "cut off");
     static const u8 evil[] = { 15, 36, 37, 38, 40, 41, 42, 43, 45, 47, 48, 49, 50, 51, 56, 57, 58, 59, 60, 61, 62, 63 };
     const u64 keep = p->code[4];
     for (u32 i = 0; i < sizeof(evil); i++) for (int pipe = 0; pipe < 2; pipe++) {
         p->code[4] = (v3d_qpu_nop(QPU_SIG_NONE) & ~(63ull << (pipe ? 32 : 38))) | (u64)evil[i] << (pipe ? 32 : 38);
-        CHECK(v3d_user_check(p->code, p->words, p->inputs) == 5, "write address %u", evil[i]);
+        CHECK(v3d_user_check(p->code, p->words, p->inputs, p->lookups) == 5, "write address %u", evil[i]);
     }
     static const u8 read[] = { 33, 34, 36, 37, 38, 40, 41, 42, 43, 48, 49, 50, 51 };
     for (u32 i = 0; i < sizeof(read); i++) for (int port = 0; port < 2; port++) {
         p->code[4] = (v3d_qpu_nop(QPU_SIG_NONE) & ~(63ull << (port ? 12 : 18))) | (u64)read[i] << (port ? 12 : 18);
-        CHECK(v3d_user_check(p->code, p->words, p->inputs) == 5, "read address %u", read[i]);
+        CHECK(v3d_user_check(p->code, p->words, p->inputs, p->lookups) == 5, "read address %u", read[i]);
     }
     for (u32 sig = 0; sig < 15; sig++) if (sig != 1 && sig != 4 && sig != 5 && sig != 13 && sig != 14) {
         p->code[4] = v3d_qpu_nop(sig);
-        CHECK(v3d_user_check(p->code, p->words, p->inputs) == 5, "signal %u", sig);
+        CHECK(v3d_user_check(p->code, p->words, p->inputs, p->lookups) == 5, "signal %u", sig);
     }
     p->code[4] = v3d_qpu_nop(QPU_SIG_LOAD_IMM) | 4ull << 57;
-    CHECK(v3d_user_check(p->code, p->words, p->inputs), "a semaphore");
+    CHECK(v3d_user_check(p->code, p->words, p->inputs, p->lookups), "a semaphore");
     p->code[4] = keep;
     for (u32 i = 0; i < p->words; i++) if (p->code[i] >> 60 == 15u) {
         const u64 b = p->code[i];
         p->code[i] = (b & ~0xffffffffull) | (u32)(-8 * (int)(i + 5));
-        CHECK(v3d_user_check(p->code, p->words, p->inputs), "a branch to before the program");
+        CHECK(v3d_user_check(p->code, p->words, p->inputs, p->lookups), "a branch to before the program");
         p->code[i] = (b & ~0xffffffffull) | (u32)(8 * (int)p->words);
-        CHECK(v3d_user_check(p->code, p->words, p->inputs), "a branch past the program");
+        CHECK(v3d_user_check(p->code, p->words, p->inputs, p->lookups), "a branch past the program");
         p->code[i] = b | 1ull << 50;
-        CHECK(v3d_user_check(p->code, p->words, p->inputs), "a branch to a register");
+        CHECK(v3d_user_check(p->code, p->words, p->inputs, p->lookups), "a branch to a register");
         p->code[i] = b;
     }
     sl_free(p);
+}
+
+/* ---- textures and targets ------------------------------------------------------------------ */
+static void tmu(void *ctx, const float s[16], const float t[16], const u32 p[2], u32 out[16])
+{
+    const sl_bind_t *b = ctx;                   /* p: here only which texture  */
+    u32 w, h;
+    cz_v3d_tex_size(b->tex[p[0]], 0, &w, &h);
+    CHECK(w && p[1] == 77 + p[0], "the parameters of a lookup");
+    for (int l = 0; l < 16; l++) {
+        const float x = floorf(s[l] * (float)w), y = floorf(t[l] * (float)h);
+        out[l] = cz_v3d_tex_pixel(b->tex[p[0]], 0, x > 0 ? CZ_MIN((u32)x, w - 1) : 0, y > 0 ? CZ_MIN((u32)y, h - 1) : 0);
+    }
+}
+/* As the driver does it: into the target, row 0 at gl_FragCoord.y = 0.5. */
+static bool qpu_target(const char *name, const sl_prog_t *p, const u32 *u, const sl_bind_t *b, int target)
+{
+    u32 w, h, unif[SL_MAX_INPUTS + 2 * SL_MAX_LOOKUPS];
+    cz_v3d_tex_size(target, 0, &w, &h);
+    sl_inputs(p, u, 1, 7, b, (int)w, (int)h, unif);
+    for (u32 i = 0; i < p->lookups; i++) { unif[p->inputs + 2 * i] = p->lookup[i]; unif[p->inputs + 2 * i + 1] = 77u + p->lookup[i]; }
+    const u32 bad = v3d_user_check(p->code, p->words, p->inputs, p->lookups);
+    CHECK(!bad, "%s: the driver refuses word %u of %u", name, bad - 1, p->words);
+    for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x += 16) {
+        static qsim_t s;
+        memset(&s, 0, sizeof(s));
+        s.code = p->code; s.words = p->words; s.unif = unif; s.unif_words = p->inputs + 2 * p->lookups;
+        s.tmu = tmu; s.tmu_ctx = (void *)(uintptr_t)b;
+        for (u32 l = 0; l < 16; l++) { s.vary[0][l] = (float)(x + l) + .47f; s.vary[1][l] = (float)y + .53f; }
+        if (qsim_run(&s, 4000000)) { CHECK(false, "%s: %s", name, s.err); return false; }
+        cz_v3d_tex_write(target, 0, x, y, 16, 1, s.color, 16);
+    }
+    return true;
+}
+/* The most instructions that 16 pixels of a w x h picture take, with the
+ * program as the driver would check it. */
+static u32 qpu_steps(const char *name, const u64 *code, u32 words, const sl_prog_t *p, const sl_bind_t *b, int w, int h)
+{
+    u32 unif[SL_MAX_INPUTS + 2 * SL_MAX_LOOKUPS], most = 0;
+    sl_inputs(p, NULL, 1, 7, b, w, h, unif);
+    for (u32 i = 0; i < p->lookups; i++) { unif[p->inputs + 2 * i] = p->lookup[i]; unif[p->inputs + 2 * i + 1] = 77u + p->lookup[i]; }
+    const u32 bad = v3d_user_check(code, words, p->inputs, p->lookups);
+    CHECK(!bad, "%s: the driver refuses word %u of %u", name, bad - 1, words);
+    for (int y = 0; y < h; y += 7) for (int x = 0; x < w; x += 16) {
+        static qsim_t s;
+        memset(&s, 0, sizeof(s));
+        s.code = code; s.words = words; s.unif = unif; s.unif_words = p->inputs + 2 * p->lookups;
+        s.tmu = tmu; s.tmu_ctx = (void *)(uintptr_t)b;
+        for (int l = 0; l < 16; l++) { s.vary[0][l] = (float)(x + l) + .47f; s.vary[1][l] = (float)y + .53f; }
+        if (qsim_run(&s, 4000000)) { CHECK(false, "%s: %s", name, s.err); return 0; }
+        most = CZ_MAX(most, (u32)s.instructions);
+    }
+    return most;
+}
+/* The largest difference of a channel, how many pixels have one. */
+static int apart(int a, int b, u32 *many)
+{
+    u32 w, h;
+    int worst = 0;
+    *many = 0;
+    cz_v3d_tex_size(a, 0, &w, &h);
+    for (u32 y = 0; y < h; y++) for (u32 x = 0; x < w; x++) {
+        const u32 p = cz_v3d_tex_pixel(a, 0, x, y), q = cz_v3d_tex_pixel(b, 0, x, y);
+        *many += p != q;
+        for (int i = 0; i < 32; i += 8) worst = CZ_MAX(worst, abs((int)(p >> i & 255) - (int)(q >> i & 255)));
+    }
+    return worst;
+}
+static void raw_text(const char *file, int which, char *to)     /* the which-th R"(...)" of a sketch */
+{
+    static char all[32768];
+    FILE *f = fopen(file, "rb");
+    CHECK(f, "%s", file);
+    all[f ? fread(all, 1, sizeof(all) - 1, f) : 0] = 0;
+    if (f) fclose(f);
+    char *p = all;
+    for (int i = 0; i <= which && p; i++) p = strstr(p + (i > 0), "R\"(");
+    char *e = p ? strstr(p, ")\"") : NULL;
+    CHECK(e, "%s has no text %d", file, which);
+    to[0] = 0;
+    if (e) { memcpy(to, p + 3, (size_t)(e - p - 3)); to[e - p - 3] = 0; }
+}
+
+static void textures(void)
+{
+    tgl_error_t err;
+    char src[8192];
+    u32 many;
+    /* what a target may be */
+    static const u32 no[][2] = { { 0, 32 }, { 32, 0 }, { 31, 32 }, { 33, 32 }, { 16, 16 }, { 352, 32 }, { 32, 224 }, { 0xffffffe0u, 32 }, { 1u << 31, 1u << 31 } };
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(no); i++) CHECK(cz_v3d_target_create(no[i][0], no[i][1]) == -CZ_EINVAL, "target %u x %u", no[i][0], no[i][1]);
+    int ids[CZ_V3D_TEX_MAX];
+    for (int again = 0; again < 3; again++) {
+        for (u32 i = 0; i < CZ_V3D_TEX_MAX; i++) CHECK((ids[i] = cz_v3d_target_create(32, 32)) > 0, "target %u", i);
+        CHECK(cz_v3d_target_create(32, 32) == -CZ_ENOMEM, "one too many");
+        for (u32 i = 0; i < CZ_V3D_TEX_MAX; i++) cz_v3d_tex_free(ids[i]);
+    }
+    const int a = cz_v3d_target_create(96, 32), b = cz_v3d_target_create(96, 32), corners = cz_v3d_tex_create(2, 2);
+    CHECK(cz_v3d_tex_pixel(a, 0, 95, 31) == 0 && cz_v3d_tex_levels(a) == 1, "empty at first, one level");
+    static const u32 four[4] = { 0x40302010, 0x80706050, 0xc0b0a090, 0xffeeddcc };
+    cz_v3d_tex_write(corners, 0, 0, 0, 2, 2, four, 2);
+
+    static const char *const at_most_1[] = {
+        "void main() { gl_FragColor = vec4(.1, .5, .9, .25); }",
+        "void main() { gl_FragColor = vec4(gl_FragCoord.x / 255., gl_FragCoord.y / 255., iResolution.x / 255., iResolution.y / 255.); }",
+        "void main() { if (gl_FragCoord.x > 40.) discard; gl_FragColor = vec4(1., .5, .2, .7); }",
+        "void main() { gl_FragColor = texture(iChannel2, gl_FragCoord.xy / iResolution.xy); }",
+        "uniform sampler2D a, b, corners; void main() { gl_FragColor = texelFetch(corners, ivec2(gl_FragCoord.xy) / ivec2(48, 16), 0); }",
+        "uniform sampler2D a, b, corners; void main() { gl_FragColor = vec4(vec2(textureSize(corners, 0)), vec2(textureSize(a, 0))) / 255.; }",
+        "uniform sampler2D a, b, corners; void main() { gl_FragColor = texture(corners, gl_FragCoord.xy * 10. - 200.); }",       /* clamped */
+        "uniform sampler2D a, b, c; vec4 get(in sampler2D s, vec2 p) { return texture(s, p).wzyx; }"
+        "void main() { vec4 sum = vec4(0.); for (int i = 0; i < 9; i++) sum += get(c, vec2(float(i) * .1, gl_FragCoord.y / 32.)); gl_FragColor = sum / 9.; }",
+        /* behind a loop and a branch that stay in the program, and inside of an if */
+        "uniform sampler2D a, b, c; void main() { float s = 0.; for (int i = 0; i < 90; i++) { s += sin(s + float(i) + gl_FragCoord.x); if (s > 4.) break; }"
+        "if (s < 0.) { s = sin(s) * cos(s) + sin(s * 3.) + tan(s) + sin(s * 7.) + cos(s * 3.); s = sin(s) * .5; }"
+        "vec4 k = texture(c, vec2(.2)); if (gl_FragCoord.x > 30.) k = texture(c, gl_FragCoord.xy / 96.); gl_FragColor = k * .9 + (s > 0. ? .05 : 0.); }",
+        /* the result of 1/x and a lookup both want r4 */
+        "uniform sampler2D a, b, c; void main() { float r = 1. / gl_FragCoord.x; vec4 k = texture(c, vec2(r * 9., inversesqrt(gl_FragCoord.y))); gl_FragColor = k * exp2(-r) + r * .1; }",
+    };
+    const sl_bind_t bind = { .tex = { 0, 0, corners } }, bound = { .tex = { corners, corners, corners } };
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(at_most_1); i++) {
+        sl_prog_t *p = build(at_most_1[i], &err);
+        CHECK(p, "%s: %s", at_most_1[i], err.msg);
+        if (!p) continue;
+        const sl_bind_t *use = strstr(at_most_1[i], "textureSize") ? &bound : &bind;
+        CHECK(sl_draw_target(p, NULL, 1, 7, use, a) && qpu_target(at_most_1[i], p, NULL, use, b), "drawn");
+        const int d = apart(a, b, &many);
+        CHECK(d <= 1, "%s: %u pixels differ, by %d", at_most_1[i], many, d);
+        if (i == 0) CHECK(cz_v3d_tex_pixel(a, 0, 95, 31) == 0x40e6801a, "a constant: %08x", cz_v3d_tex_pixel(a, 0, 95, 31));
+        if (i == 1) CHECK(cz_v3d_tex_pixel(a, 0, 3, 0) >> 16 == 0x2060 && (cz_v3d_tex_pixel(b, 0, 90, 30) & 0xfefe) == (0x1e5a & 0xfefe), "row 0 is at y = 0.5: %08x", cz_v3d_tex_pixel(b, 0, 90, 30));
+        if (i == 2) CHECK(cz_v3d_tex_pixel(b, 0, 41, 9) == 0 && cz_v3d_tex_pixel(b, 0, 39, 9) >> 25 == 178 >> 1, "discard: %08x %08x", cz_v3d_tex_pixel(b, 0, 41, 9), cz_v3d_tex_pixel(b, 0, 39, 9));
+        if (i == 3 || i == 4)
+            for (int k = 0; k < 4; k++) CHECK(cz_v3d_tex_pixel(b, 0, k & 1 ? 95 : 0, k & 2 ? 31 : 0) == four[k], "corner %d: %08x", k, cz_v3d_tex_pixel(b, 0, k & 1 ? 95 : 0, k & 2 ? 31 : 0));
+        sl_free(p);
+    }
+    cz_v3d_tex_free(corners);
+    CHECK(!cz_v3d_tex_pixel(corners, 0, 0, 0), "a freed texture");
+
+    /* the ink of examples/tinygl/ink.c: both ways for 64 steps, from the same start */
+    raw_text("examples/tinygl/ink.c", 0, src);
+    sl_prog_t *drop = build(src, &err);
+    CHECK(drop, "drop: %s", err.msg);
+    raw_text("examples/tinygl/ink.c", 1, src);
+    sl_prog_t *step = build(src, &err);
+    CHECK(step && step->lookups == 5, "step: %s", err.msg);
+    int cpu[2], qpu[2];
+    for (int i = 0; i < 2; i++) { cpu[i] = cz_v3d_target_create(64, 64); qpu[i] = cz_v3d_target_create(64, 64); }
+    for (sl_like_v3d = 0; drop && step && sl_like_v3d < 2; sl_like_v3d++) {
+        CHECK(sl_draw_target(drop, NULL, 0, 0, NULL, cpu[0]) && sl_draw_target(drop, NULL, 0, 0, NULL, qpu[0]), "drop");
+        for (int i = 0; i < 64; i++) {
+            const sl_bind_t from_cpu = { .tex = { cpu[i & 1] } }, from_qpu = { .tex = { qpu[i & 1] } };
+            const int like = sl_like_v3d;
+            sl_like_v3d = 0;                    /* exact here, cut off there   */
+            sl_draw_target(step, NULL, 0, 0, &from_cpu, cpu[~i & 1]);
+            sl_like_v3d = like;
+            if (!qpu_target("ink", step, NULL, &from_qpu, qpu[~i & 1])) break;
+            if (i != 0 && i != 7 && i != 63) continue;
+            const int d = apart(cpu[~i & 1], qpu[~i & 1], &many);
+            printf("  ink, %s, step %d: %u of 4096 pixels differ, by %d/255 at most\n", like ? "cut off as on the V3D" : "exact", i + 1, many, d);
+            CHECK(d <= 2, "ink step %d: %d", i + 1, d);
+        }
+    }
+    sl_like_v3d = 0;
+    if (step) printf("  ink: %u words, 5 lookups\n", step->words);
+    /* what a pixel costs: the step into a target, the picture of the screen */
+    raw_text("examples/tinygl/ink.c", 2, src);
+    sl_prog_t *show = build(src, &err);
+    CHECK(show && show->lookups == 1, "show: %s", err.msg);
+    if (step && show) {
+        const sl_bind_t from = { .tex = { qpu[0] }, .linear = { true } };
+        u32 words;
+        const u64 *plain = sl_code(show, false, &words);
+        const u32 in_step = qpu_steps("ink step", step->code, step->words, step, &from, 64, 64);
+        const u32 in_show = qpu_steps("ink show", show->code, show->words, show, &from, 320, 170);
+        const u32 in_plain = qpu_steps("ink show, screen", plain, words, show, &from, 320, 170);
+        printf("  ink step: %u words, %u instructions for 16 pixels; show: %u words, %u instructions; show for the screen: %u words, %u instructions\n",
+               step->words, in_step, show->words, in_show, words, in_plain);
+        CHECK(plain != show->code && words < show->words && in_plain < in_show, "the screen's program does not round: %u words, %u instructions", words, in_plain);
+        CHECK(sl_code(step, true, &words) == step->code && words == step->words, "a target's program is the one that rounds");
+    }
+    sl_free(show);
+    /* what the driver must refuse around a lookup */
+    if (step) {
+        u32 t = 0, s = 0, load = 0;
+        for (u32 i = step->words; i-- > 0;) {
+            const u32 to = (u32)(step->code[i] >> 38) & 63;
+            if (to == 57) t = i;
+            if (to == 56) s = i;
+            if (step->code[i] >> 60 == 10) load = i;
+        }
+        const u32 n = step->words, in = step->inputs;
+        u64 *c = step->code;
+        #define BAD(what, change) do { u64 old[4096]; memcpy(old, c, n * 8); change; CHECK(v3d_user_check(c, n, in, 5), what); memcpy(c, old, n * 8); } while (0)
+        CHECK(!v3d_user_check(c, n, in, 5), "a good one");
+        CHECK(v3d_user_check(c, n, in, 4) && v3d_user_check(c, n, in, 6) && v3d_user_check(c, n, in, 0), "another number of lookups");
+        CHECK(v3d_user_check(c, n, in + 1, 5), "uniforms that are not read: a lookup would take them");
+        BAD("S without T reads any address", c[t] = v3d_qpu_nop(1));
+        BAD("T twice", c[s] = c[t]);
+        BAD("no load", c[load] = v3d_qpu_nop(1));
+        BAD("a load too early", { c[load] = v3d_qpu_nop(1); c[t] = v3d_qpu_nop(10); });
+        BAD("a lookup under a condition", c[s] = (c[s] & ~(7ull << 49)) | 2ull << 49);
+        BAD("a uniform read by the same instruction", c[t] = (c[t] & ~(63ull << 18)) | (u64)QPU_R_UNIF << 18);
+        BAD("TMU1", c[s] = (c[s] & ~(63ull << 38)) | 60ull << 38);
+        /* a branch over the first lookup, and one back to before it */
+        const u64 always = 15ull << 60 | 15ull << 52 | 1ull << 51 | (u64)QPU_W_NOP << 38 | (u64)QPU_W_NOP << 32;
+        BAD("jumped over", c[t - 4] = always | (u32)(8 * (int)(load + 1 - (t - 4) - 4)));
+        BAD("repeated", c[load + 1] = always | (u32)(8 * ((int)t - (int)(load + 1) - 4)));
+    }
+    sl_free(drop);
+    sl_free(step);
+    for (int i = 0; i < 2; i++) { cz_v3d_tex_free(cpu[i]); cz_v3d_tex_free(qpu[i]); }
+    cz_v3d_tex_free(a);
+    cz_v3d_tex_free(b);
+
+    /* the moon: numbers in, one picture; the turn of the region */
+    raw_text("examples/tinygl/moon.c", 0, src);
+    const float in[11] = { 320, 170, 3.5f, 2, 0x5a0a, 0x1234, 200, 58, 34, 0, .5f };
+    u32 u[11];
+    memcpy(u, in, sizeof(u));
+    static u16 px[320 * 170];
+    both("moon.c", src, u, 0, px, 320, 170, 6);
+    #define LUMA(x, y) (px[(y) * 320 + (x)] >> 5 & 63)
+    CHECK(LUMA(200, 58) > 52 && LUMA(200, 100) < 48, "the moon is at (200, 58) from the top: %d, %d", LUMA(200, 58), LUMA(200, 100));
 }
 
 /* ---- random programs ------------------------------------------------------------------- */
@@ -382,7 +621,7 @@ static bool sl_draw_all(sl_prog_t *p, const u32 *u, u16 *px);
 static u32 tidied;
 static bool dump;               /* the programs, for `tgltest shaders` on the device */
 /* sl_draw() needs the uniform stream, which sl_qpu() leaves alone. */
-static bool sl_draw_all(sl_prog_t *p, const u32 *u, u16 *px) { return sl_draw(p, u, 1.3f, 1, px, 32, 12, 1); }
+static bool sl_draw_all(sl_prog_t *p, const u32 *u, u16 *px) { return sl_draw(p, u, 1.3f, 1, NULL, px, 32, 12, 1); }
 static void randoms(int from, int count)
 {
     static u16 px[W * H];
@@ -473,7 +712,7 @@ static void damaged(const char *src, int count)
         char *exact = malloc(len ? len : 1);
         memcpy(exact, s, len);
         sl_prog_t *p = sl_compile(exact, len, &err);
-        if (p) { if (sl_qpu(p, &err)) CHECK(!v3d_user_check(p->code, p->words, p->inputs), "a damaged shader the driver refuses"); }
+        if (p) { if (sl_qpu(p, &err)) CHECK(!v3d_user_check(p->code, p->words, p->inputs, p->lookups), "a damaged shader the driver refuses"); }
         sl_free(p);
         free(exact);
     }
@@ -505,6 +744,7 @@ int main(int argc, char **argv)
         tidy();
         wholes();
         refuse();
+        textures();
     }
     for (int i = 1; i < argc; i++) {                /* files: .glsl, whole pictures */
         FILE *f = fopen(argv[i], "rb");
