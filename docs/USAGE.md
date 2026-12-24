@@ -52,8 +52,8 @@ for the power-off / reboot dialog.
 
 ### User apps
 
-Apps that are not part of the OS are files in `apps/` on the SD card, for example `bambuddy.app` and
-`v3dbench.app`. To install one, use any of these; no OS update or restart is needed:
+Apps that are not part of the OS are files in `apps/` on the SD card, for example `bambuddy.app`,
+`v3dbench.app` and `shaderlab.app`. To install one, use any of these; no OS update or restart is needed:
 
 * copy the `.app` file into `apps/` (USB drive or card reader) and go back to the launcher;
 * from a computer with the USB console: `python3 tools/czterm.py install my.app`;
@@ -63,6 +63,23 @@ Apps that are not part of the OS are files in `apps/` on the SD card, for exampl
 deletes one (or delete the file). An OS update leaves the apps alone. If an app says that it needs
 another CardputerOS version, install a newer build of the app or of the OS. Apps have full control of the
 device: install only those you trust. Writing one: [modules/appmod.md](modules/appmod.md).
+
+### Shader Lab (optional app)
+
+A torus, sphere or cube drawn with programmable shaders: standard, toon, wood, lava, metal and water.
+The CPU computes every pixel (ShapoGFX 3D, not the V3D). The top right corner shows the time per frame.
+
+| Key | |
+|---|---|
+| Left / Right | shader |
+| Up / Down | model |
+| Enter | one core or four, to compare the time |
+| Space | pause (no drawing at all until a key is pressed) |
+| H | hide or show the text |
+| Esc | back |
+
+`shaderlab bench` in the shell times each shader on one core and on four and checks that both draw the
+same picture; `shaderlab show 6 2` opens the app with shader 6 (water) on model 2 (sphere).
 
 ### czgit (optional app)
 
