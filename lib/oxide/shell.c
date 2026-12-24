@@ -18,10 +18,14 @@ typedef struct {
     node_view_t *view;
     node_io_t io;
     const char *input;
-    bool literal, stopped, reading, exiting;
+    bool literal, prepare, stopped, reading, exiting;
     int argc, exit_code;
     size_t limit, live, peak, stack_floor;
     u8 allocations;
+#ifdef CZ_OXIDE_METRICS
+    u64 start_us, ready_us;
+    bool cache_hit;
+#endif
 #ifdef CZ_FRAME_STATS
     size_t frame[4];
 #endif
@@ -139,10 +143,74 @@ static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
     return rc;
 }
 
+/* Both file launchers consume the validated buffer directly. On a GUI
+ * cache miss the caller can still run an in-memory bundle on read-only SD. */
+static int execute_file(launch_t *r, bool *fallback)
+{
+    char error[256] = {0};
+    size_t n;
+#ifdef CZ_OXIDE_METRICS
+    u64 start = cz_time_us(), build_us = 0;
+#endif
+    u8 *data = cz_czc_read(r->input, &n);
+#ifdef CZ_OXIDE_METRICS
+    r->cache_hit = data != NULL;
+#endif
+    if (!data) {
+        /* Installed apps may already be bundled. Keep /sd/apps free of
+         * new sidecars when launched by the GUI. */
+        if (fallback && !strncmp(r->input, "/sd/apps/", 9)) {
+            *fallback = true;
+            return 0;
+        }
+        cz_czc_info_t info;
+#ifdef CZ_OXIDE_METRICS
+        u64 before = cz_time_us();
+#endif
+        int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
+#ifdef CZ_OXIDE_METRICS
+        build_us = cz_time_us() - before;
+#endif
+        if (rc == 130 || cz_proc_stopping()) return 130;
+        if (!rc) data = cz_czc_read(r->input, &n);
+        if (!data) {
+            if (fallback) *fallback = true;
+            else cz_tty_printf(r->tty, "node: %s\n", rc ? error : "CZC validation failed");
+            return rc ? rc : 1;
+        }
+    }
+#ifdef CZ_OXIDE_METRICS
+    r->ready_us = cz_time_us();
+#endif
+    int rc = execute_js(r, data, n, true);
+#ifdef CZ_OXIDE_METRICS
+    if (!r->view)
+        cz_tty_printf(r->tty, "oxide cache=%d build_us=%llu load_us=%llu run_us=%llu peak=%zu live=%zu fs_live=%zu\n",
+                      (int)r->cache_hit, (unsigned long long)build_us,
+                      (unsigned long long)(r->ready_us - start - build_us),
+                      (unsigned long long)(cz_time_us() - r->ready_us),
+                      r->peak, r->live, r->io.used);
+#endif
+    cz_free(data);
+    return rc;
+}
+
 static int execute(launch_t *r)
 {
     char error[256] = {0};
     const char *ext = strrchr(r->input, '.');
+    if (r->prepare) {
+        if (ext && !strcmp(ext, ".cjs")) {
+            cz_tty_puts(r->tty, "node: CommonJS entries use the module loader\n");
+            return 1;
+        }
+        cz_czc_info_t info;
+        int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
+        if (rc) cz_tty_printf(r->tty, "node: %s\n", error);
+        else cz_tty_printf(r->tty, "oxide %s %s.oxc (%zu bytes)\n",
+                           info.cached ? "reused" : "prepared", r->input, (size_t)info.bytes);
+        return rc;
+    }
     if (r->literal || (ext && !strcmp(ext, ".cjs"))) {
         /* Compile eval as an ES module, including top-level await. CommonJS
          * entries use the same loader and cache as module.createRequire. */
@@ -161,38 +229,7 @@ static int execute(launch_t *r)
         cz_free(bundle);
         return rc;
     }
-    cz_czc_info_t info;
-#ifdef CZ_OXIDE_METRICS
-    u64 start = cz_time_us();
-#endif
-    int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
-    if (rc) {
-        cz_tty_printf(r->tty, "node: %s\n", error);
-        return rc;
-    }
-#ifdef CZ_OXIDE_METRICS
-    u64 built = cz_time_us();
-#endif
-    size_t n;
-    u8 *data = cz_czc_read(r->input, &n);
-    if (!data) {
-        cz_tty_puts(r->tty, "node: CZC validation failed\n");
-        return 1;
-    }
-#ifdef CZ_OXIDE_METRICS
-    r->peak = r->live;
-    u64 loaded = cz_time_us();
-#endif
-    rc = execute_js(r, data, n, true);
-#ifdef CZ_OXIDE_METRICS
-    u64 end = cz_time_us();
-    cz_tty_printf(r->tty, "oxide cache=%d build_us=%llu load_us=%llu run_us=%llu peak=%zu live=%zu fs_live=%zu\n",
-                  (int)info.cached, (unsigned long long)(built - start),
-                  (unsigned long long)(loaded - built), (unsigned long long)(end - loaded),
-                  r->peak, r->live, r->io.used);
-#endif
-    cz_free(data);
-    return rc;
+    return execute_file(r, NULL);
 }
 
 static void run(launch_t *r)
@@ -216,14 +253,15 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
     size_t limit;
     if (node_memory_limit(tty, &argc, &argv, &limit)) return 1;
     bool literal = argc > 1 && !strcmp(argv[1], "-e");
-    int first = literal ? 3 : 2;
-    if (argc < first) {
-        cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] /sd/file.ts [args] | node -e 'script'\n");
+    bool prepare = argc > 1 && !strcmp(argv[1], "--prepare");
+    int first = literal || prepare ? 3 : 2;
+    if (argc < first || (prepare && argc != first)) {
+        cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] /sd/file.ts [args] | node -e 'script' | node --prepare /sd/file.ts\n");
         return 1;
     }
     char path[CZ_PATH_MAX];
-    if (!literal && cz_shell_path(tty, argv[1], path, sizeof(path))) return 1;
-    launch_t r = {.tty = tty, .literal = literal, .input = literal ? argv[2] : path,
+    if (!literal && cz_shell_path(tty, argv[first-1], path, sizeof(path))) return 1;
+    launch_t r = {.tty = tty, .literal = literal, .prepare = prepare, .input = literal ? argv[2] : path,
                   .limit = limit, .argc = argc - first, .argv = argv + first, .status = 1};
     if (job) run(&r);
     else {
@@ -237,7 +275,7 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
 static int foreground(cz_tty_t *t, int n, char **v) { return launch(t, n, v, false); }
 static int background(cz_tty_t *t, int n, char **v) { return launch(t, n, v, true); }
 static const cz_shell_job_t node_job = {OXIDE_STACK, background};
-CZ_SHELL_CMD_JOB(node, "node /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
+CZ_SHELL_CMD_JOB(node, "node [--prepare] /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
 
 const char *oxide_entry(void);
 void oxide_frame_done(size_t collections)
@@ -254,7 +292,21 @@ void oxide_frame_done(size_t collections)
 const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *out) {
     launch_t *vm=current_vm();
     if (vm->view) {
-        if (!op) return oxide_widget(vm->view,n,args);
+        if (!op) {
+            const char *err = oxide_widget(vm->view,n,args);
+#ifdef CZ_OXIDE_METRICS
+            if (!err && n == 1 && vm->start_us) {
+                u64 now = cz_time_us();
+                CZ_LOGI("jsapp", "mount_us=%llu prepare_us=%llu vm_us=%llu cache_hit=%d peak=%zu live=%zu",
+                        (unsigned long long)(now - vm->start_us),
+                        (unsigned long long)(vm->ready_us - vm->start_us),
+                        (unsigned long long)(now - vm->ready_us),
+                        (int)vm->cache_hit, vm->peak, vm->live);
+                vm->start_us = 0;
+            }
+#endif
+            return err;
+        }
         if (op==1) return oxide_surface(vm->view,n,args);
         if (op==7) { out->text=node_view_ime(vm->view); return NULL; }
         if (op==12) { out->text=node_view_commit(vm->view); return NULL; }
@@ -313,8 +365,19 @@ int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char 
 {
     char *file = NULL;
 
-    launch_t r = {.tty = tty, .view = view};
+    launch_t r = {.tty = tty, .view = view, .input = path};
+#ifdef CZ_OXIDE_METRICS
+    r.start_us = cz_time_us();
+#endif
     void *previous = cz_thread_swap_context(&r);
+    if (!src) {
+        bool fallback = false;
+        int status = execute_file(&r, &fallback);
+        if (!fallback) {
+            cz_thread_swap_context(previous);
+            return status;
+        }
+    }
     if (!src && cz_read_file(path, &file, &len)) {
         cz_thread_swap_context(previous);
         return 1;
@@ -334,7 +397,9 @@ int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char 
         file = compiled;
         len = strlen(file);
     }
-    r.input = path;
+#ifdef CZ_OXIDE_METRICS
+    r.ready_us = cz_time_us();
+#endif
     int rc = execute_js(&r, (const u8 *)(src ? src : file), len, false);
     cz_thread_swap_context(previous);
     cz_free(file);
