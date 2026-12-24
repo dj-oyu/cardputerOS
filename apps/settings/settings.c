@@ -67,7 +67,8 @@ static void ai_build(ak_page_t *p)
     ak_row_add(p,AK_ROW_TOGGLE,1,"外部通信")->on=cz_setting_get_int("sora.online",1)!=0;
     ak_row_value(ak_row_add(p,AK_ROW_CHOICE,2,"会話の待ち時間"),"%d 秒",cz_sora_timeout());
     cz_stat_t st;
-    info(p,3,"接続設定",cz_stat("/sd/zclaw/config.json",&st)?"デモ":"SD / Webhook");
+    info(p,3,"接続方式",!cz_stat("/sd/zclaw/inference.json",&st)?"推論サーバー":
+         cz_stat("/sd/zclaw/config.json",&st)?"未設定":"Webhook");
     info(p,4,"前回の接続先",s->provider);
     info(p,5,"モデル",s->model);
     info(p,6,"処理結果",s->busy?"実行中":s->result);
@@ -111,8 +112,9 @@ static void home_build(ak_page_t *p)
 #endif
     ak_row_t *row=ak_row_add(p,AK_ROW_NAV,5,"AI通信");
     ak_row_value(row,"%s",cz_stat(CZ_SORA_APP,&st)?"SDに未導入":
-                 !cz_setting_get_int("sora.online",1)?"オフ":
-                 cz_stat("/sd/zclaw/config.json",&st)?"デモ":"SD設定");
+                 !cz_setting_get_int("sora.online",1)?"オフ":"オン");
+    row=ak_row_add(p,AK_ROW_NAV,8,"推論サーバー");
+    st_infer_summary(row->value,sizeof row->value);
 }
 static void home_adjust(ak_page_t *p, ak_row_t *r, int dir)
 {
@@ -125,6 +127,7 @@ static int home_enter(ak_page_t *p, ak_row_t *r)
             .build=ai_build,.on_adjust=ai_adjust,.on_enter=ai_enter};
         return ak_page_run(&ai)==AK_QUIT?AK_QUIT:AK_STAY;
     }
+    if (r->id==8) return st_infer_run()==AK_QUIT?AK_QUIT:AK_STAY;
     home_adjust(p,r,0);
     return AK_STAY;
 }

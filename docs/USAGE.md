@@ -34,6 +34,13 @@ Tab leaves the request running. The latest reply appears on Home. Use left
 and right for longer answers. Type `?` for help. Press **y** or **n** once
 at a confirmation prompt. Enter never confirms a permission request.
 Settings → H changes the layout, ZClaw access, reply visibility and motion.
+**推論サーバー** on the same page lists the servers Sora can use, and a check marks the one in use. **サーバーを追加** offers OpenAI,
+Anthropic, Google Gemini and OpenRouter, which need only a key and a model picked from their list, and any number of others by
+their address (`192.168.0.10:8080` is enough). Enter on a server opens its page: use it, change the model, try the connection, delete it.
+The chat goes on when you change the server, which then gets all of it once; `/clear` in the chat starts a new one.
+OpenAI, Anthropic and Gemini can keep the conversation for a while (you are asked), so the device sends only what is new.
+Keys are stored unencrypted on the SD card and are masked while you type (Tab shows them), so use ones with few rights and a
+spending limit. HTTPS servers need `/sd/tools/node/ca.pem` ([preparation](modules/apps.md#preparing-tls-files)). Details: [examples/zclaw/README.md](../examples/zclaw/README.md).
 The dictionary is spelled `/sd/zcode.skk`.
 
 In zcode, save and press **Ctrl+L** to open Sora with the current file path.

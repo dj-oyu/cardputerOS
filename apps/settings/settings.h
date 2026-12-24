@@ -28,6 +28,8 @@ int  st_time_run(void);
 void st_time_summary(char *out, size_t n);
 int  st_storage_run(void);
 void st_storage_summary(char *out, size_t n);
+int  st_infer_run(void);                          /* ZClaw kernels only */
+void st_infer_summary(char *out, size_t n);
 int  st_about_run(void);
 void st_about_summary(char *out, size_t n);
 

@@ -29,31 +29,37 @@ async function chat(){
         if(question==="/git" || !timeout || !existsSync(config))return state;
         message="czgitで選択中のファイルの状態は「"+state+"」。"+question.slice(5);
     }
-    if(!timeout || !existsSync(config)){
+    if(timeout && !existsSync(config)){
+        status="未設定";
+        return "推論サーバーが未設定だよ。設定の「ホームとZClaw」→「推論サーバー」で、接続先を教えてね。";
+    }
+    if(!timeout){
         status="デモ";
         await new Promise(resolve=>setTimeout(resolve,1200));
         return /こんにちは|hello|^hi/i.test(question)?"こんにちは！何を作ろう？":
             "「"+question.slice(0,48)+"」だね！";
     }
-    const cfg=JSON.parse(readFileSync(config,"utf8"));
     let data;
     if(direct){
-        provider="Sync Strata";
+        const {config:server,infer,persona}=await import("./inference.mjs");
+        const cfg=server();
+        provider=cfg.name||"推論サーバー";
         model=cfg.model;
         status="接続失敗";
-        const {infer,persona}=await import("./inference.mjs");
         const session=source===undefined && !question.startsWith("/") && typeof soraSession==="function";
         const system={role:"system",content:source===undefined?
             persona+"返答は小さな吹き出しに出るので80文字以内。Markdown、コード、箇条書き、改行は使わない。":
             "あなたはソラ。日本語で簡潔に答えてください。"};
-        if(session)soraSession(JSON.stringify([cfg.url,model]),message,model);
+        const again=()=>soraSession(JSON.stringify([cfg.url,model]),message,model);
+        if(session)again();
         const result=await infer(cfg,session?[system]:[system,{role:"user",content:message}],
-            undefined,timeout*1000,session);
+            undefined,timeout*1000,session&&{last:soraSession(0),message,again});
+        status="空の返事";
         data={provider,model,response:result.choices[0].message.content};
         if(session && typeof data.response==="string" && data.response.trim() && result.choices[0].finish_reason!=="length")
-            soraSession(data.response,result.usage?.prompt_tokens??0);
+            soraSession(data.response,result.usage?.prompt_tokens??0,result.last??"");
     }else{
-    const {url,secret,agent}=cfg;
+    const {url,secret,agent}=JSON.parse(readFileSync(config,"utf8"));
     if(!/^https?:\/\/[^?#]+\/webhook$/.test(url)||secret&&!url.startsWith("https://")||typeof agent!=="string")
         throw Error("Invalid gateway");
     const headers={"Content-Type":"application/json"};
@@ -106,5 +112,5 @@ try{
 }catch(e){
     if(e.message==="Session full")status="会話上限です。/clear でリセット";
     if(e.name==="TimeoutError")status="時間切れ";
-    soraExchange(status==="利用制限"?"混み合っています。少し待ってね。":status+"。設定を確認してね。",status,provider,model,"worry",4);
+    soraExchange(status==="利用制限"?"混み合っています。少し待ってね。":status==="空の返事"?"返事が空だったよ。もう一度送ってね。":status+"。設定を確認してね。",status,provider,model,"worry",4);
 }
