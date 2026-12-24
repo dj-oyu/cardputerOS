@@ -12,10 +12,10 @@
 #include <stdlib.h>
 int cz_v3d_dma_probe(cz_tty_t *tty, int step, int arg);
 int cz_v3d_vcm_test(cz_tty_t *tty, int n);
+int cz_v3d_early_z_test(cz_tty_t *tty);
 int cz_v3d_panel_check(cz_tty_t *tty);
 int cz_v3d_store_test(cz_tty_t *tty);
-int cz_v3d_dma_loop(cz_tty_t *tty, int seconds, bool no_cull, bool dry, bool dump, bool bars,
-                    bool single_swap, bool swap);
+int cz_v3d_dma_loop(cz_tty_t *tty, int seconds, const char *mode);
 
 #define TRI_W 320
 #define TRI_H 158
@@ -335,6 +335,27 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return cz_v3d_store_test(tty);
     if (!strcmp(sub, "panelcheck"))
         return cz_v3d_panel_check(tty);
+    if (!strcmp(sub, "earlyz")) {
+        if (argc > 2 && !strcmp(argv[2], "test"))
+            return cz_v3d_early_z_test(tty);
+        if (argc > 2)
+            cz_v3d_set_early_z(!strcmp(argv[2], "on"));
+        cz_tty_printf(tty, "v3d early-Z: %s\n", cz_v3d_early_z() ? "on" : "off");
+        return 0;
+    }
+    if (!strcmp(sub, "pack")) {
+        if (argc > 2 && cz_v3d_set_packed(!strcmp(argv[2], "on")) < 0)
+            return 1;
+        u32 fs = 0, cs = 0, vl = 0, vf = 0, rt = 0;
+        cz_v3d_fs_code_ptr(&fs);
+        cz_v3d_gl_code(0, &cs);
+        cz_v3d_gl_code(1, &vl);
+        cz_v3d_gl_code(2, &vf);
+        cz_v3d_fs_code_for(CZ_V3D_FS_RAYTRACE, &rt);
+        cz_tty_printf(tty, "v3d shaders: %s; words: triangle %u, coordinate %u, vertex lit %u, vertex %u, "
+                      "raytracer %u\n", cz_v3d_packed() ? "packed" : "as emitted", fs, cs, vl, vf, rt);
+        return 0;
+    }
     if (!strcmp(sub, "vcmtest"))
         return cz_v3d_vcm_test(tty, argc > 2 ? atoi(argv[2]) : 40);
     if (!strcmp(sub, "err")) {
@@ -342,13 +363,7 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return 0;
     }
     if (!strcmp(sub, "dmaloop"))
-        return cz_v3d_dma_loop(tty, argc > 2 ? atoi(argv[2]) : 5,
-                               argc > 3 && !strcmp(argv[3], "nocull"),
-                               argc > 3 && !strcmp(argv[3], "dry"),
-                               argc > 3 && !strcmp(argv[3], "dump"),
-                               argc > 3 && !strcmp(argv[3], "bars"),
-                               argc > 3 && !strcmp(argv[3], "one"),
-                               argc > 3 && !strcmp(argv[3], "swap"));
+        return cz_v3d_dma_loop(tty, argc > 2 ? atoi(argv[2]) : 5, argc > 3 ? argv[3] : "");
     if (!strcmp(sub, "dmaprobe") && argc > 2)
         return cz_v3d_dma_probe(tty, atoi(argv[2]), argc > 3 ? atoi(argv[3]) : 0);
     if (!strcmp(sub, "rthpad") && argc > 2) {
@@ -361,7 +376,8 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
             return 0;
         }
         static const char *const names[32] = {
-            [13] = "qpu idle cycles", [15] = "qpu fragment cycles", [16] = "qpu valid instr cycles",
+            [2] = "quads clipped (early-Z)", [3] = "quads shaded", [5] = "quads failing Z test",
+            [13] = "qpu idle cycles", [14] = "qpu vertex cycles", [15] = "qpu fragment cycles", [16] = "qpu valid instr cycles",
             [17] = "qpu stall tmu", [18] = "qpu stall scoreboard", [19] = "qpu stall varyings",
             [20] = "icache hits", [21] = "icache misses", [22] = "ucache hits",
             [23] = "ucache misses", [28] = "l2 hits", [29] = "l2 misses",
@@ -385,9 +401,9 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return sub_gltest(tty);
     if (!strcmp(sub, "dump"))
         return sub_dump(tty);
-    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|perf [on|off]] - VideoCore IV V3D hardware 3D\n");
+    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D hardware 3D\n");
     return 1;
 }
 
-CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|perf [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
+CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
              cmd_v3d);

@@ -30,6 +30,16 @@ static void test_sm_basic(void)
     CHECK(pmc_sm_activity(&sm, 70000) == true);
     CHECK_EQ(sm.state, PMC_ACTIVE);
     CHECK_EQ(pmc_sm_next_ms(&sm, 70000), 20000);
+    /* so must the keys before the picture is up; they do not extend that time */
+    { pmc_sm_t s2 = sm;
+      CHECK(pmc_sm_activity(&s2, 70000 + PMC_BLIND_MS - 1) == true);
+      CHECK(pmc_sm_activity(&s2, 70000 + PMC_BLIND_MS) == false);
+      /* waiting: a key in DIM lights the display only */
+      s2.wait = 1;
+      CHECK_EQ(pmc_sm_update(&s2, 70000 + PMC_BLIND_MS + 20000), PMC_DIM);
+      CHECK(pmc_sm_activity(&s2, 91000) == true);
+      CHECK_EQ(s2.state, PMC_ACTIVE);
+      CHECK(pmc_sm_activity(&s2, 91001) == false); }
     /* dim -> key restores, not consumed */
     CHECK_EQ(pmc_sm_update(&sm, 90000), PMC_DIM);
     CHECK(pmc_sm_activity(&sm, 90500) == false);

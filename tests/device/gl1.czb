@@ -1,0 +1,169 @@
+# OpenGL 1.x programs on the V3D of the real device: textures, blending, fog, lights, lines.
+#   python3 tools/czterm.py put tests/host/tgl/gl/NAME.c /sd/gl1/NAME.c          (all of them, once)
+#   python3 tools/czterm.py batch -f tests/device/gl1.czb --out build/hw/gl1
+#   python3 tools/czterm.py get /sd/gl1/NAME.png build/hw/gl1/NAME.png           (all of them)
+#   python3 tests/host/tgl/gl/compare.py build/hw/gl1 tests/host/tgl/gl/*.c      (against Mesa's pictures)
+version
+tgl run /sd/gl1/arrays.c --frames 12 --shot /sd/gl1/arrays.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/bounce.c --frames 12 --shot /sd/gl1/bounce.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/boxes.c --frames 12 --shot /sd/gl1/boxes.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/chart.c --frames 12 --shot /sd/gl1/chart.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/checker.c --frames 12 --shot /sd/gl1/checker.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/cube.c --frames 12 --shot /sd/gl1/cube.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/gears.c --frames 12 --shot /sd/gl1/gears.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/globe.c --frames 12 --shot /sd/gl1/globe.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/helix.c --frames 12 --shot /sd/gl1/helix.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/particles.c --frames 12 --shot /sd/gl1/particles.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/robot.c --frames 12 --shot /sd/gl1/robot.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/solar.c --frames 12 --shot /sd/gl1/solar.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/stars.c --frames 12 --shot /sd/gl1/stars.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_alphatri.c --frames 12 --shot /sd/gl1/t_alphatri.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_blend.c --frames 12 --shot /sd/gl1/t_blend.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_depth.c --frames 12 --shot /sd/gl1/t_depth.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_flat.c --frames 12 --shot /sd/gl1/t_flat.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_fog.c --frames 12 --shot /sd/gl1/t_fog.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_lights.c --frames 12 --shot /sd/gl1/t_lights.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_lines.c --frames 12 --shot /sd/gl1/t_lines.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_lists.c --frames 12 --shot /sd/gl1/t_lists.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_midmat.c --frames 12 --shot /sd/gl1/t_midmat.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_polymode.c --frames 12 --shot /sd/gl1/t_polymode.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_shapes.c --frames 12 --shot /sd/gl1/t_shapes.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_tex.c --frames 12 --shot /sd/gl1/t_tex.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_texgen.c --frames 12 --shot /sd/gl1/t_texgen.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_text.c --frames 12 --shot /sd/gl1/t_text.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_twoside.c --frames 12 --shot /sd/gl1/t_twoside.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/t_window.c --frames 12 --shot /sd/gl1/t_window.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/teapot.c --frames 12 --shot /sd/gl1/teapot.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/terrain.c --frames 12 --shot /sd/gl1/terrain.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+tgl run /sd/gl1/tunnel.c --frames 12 --shot /sd/gl1/tunnel.png
+@expect "ok":true
+@expect "renderer":"v3d"
+@expect "dropped":0
+@reject shot_error
+# the V3D is still well
+v3d tri
+@expect ok=1

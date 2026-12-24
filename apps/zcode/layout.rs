@@ -159,6 +159,7 @@ impl Layout {
         s: &str,
         number: usize,
         at: Option<usize>,
+        c_source: bool,
         #[cfg(inlays)] hints: &mut inlay::State,
         #[cfg(inlays)] off: usize,
     ) {
@@ -191,6 +192,12 @@ impl Layout {
                     .find(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '_' | '$'))
                     .map_or(s.len(), |n| i + n);
                 let color = match &s[i..end] {
+                    "int" | "float" | "double" | "char" | "unsigned" | "signed" | "short" | "long"
+                    | "bool" | "NULL" | "void" | "vec2" | "vec3" | "vec4" | "ivec2" | "ivec3" | "ivec4"
+                    | "mat2" | "mat3" | "mat4" if c_source => CODE,
+                    "struct" | "typedef" | "enum" | "static" | "do" | "switch" | "case" | "break"
+                    | "continue" | "sizeof" | "define" | "include" | "uniform" | "in" | "out" | "inout"
+                    | "discard" if c_source => BLUE,
                     "const" | "let" | "var" | "if" | "for" | "while" | "else" | "return"
                     | "class" | "function" | "import" | "export" | "from" | "interface"
                     | "type" | "async" | "await" | "new" | "extends" | "as" | "throw"
@@ -222,6 +229,8 @@ impl Layout {
                 continue;
             } else if c.is_ascii_digit() {
                 CODE
+            } else if c_source && c == '#' {
+                BLUE
             } else {
                 FG
             };
@@ -362,7 +371,7 @@ impl Layout {
     }
 }
 
-pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, diagnostic: bool) {
+pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, c: bool, diagnostic: bool) {
     // Keep the insertion point above the composition strip, including on
     // the last wrapped segment of a long line.
     let bottom = if e.ime.pending() {
@@ -421,6 +430,7 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, 
                 s,
                 i + 1,
                 cursor,
+                c,
                 #[cfg(inlays)]
                 &mut frame.hints,
                 #[cfg(inlays)]

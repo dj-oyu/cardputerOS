@@ -1,0 +1,41 @@
+# Packed QPU shaders on the real device: same pictures as emitted, fewer cycles?
+#   python3 tools/czterm.py batch -f tests/device/qpupack.czb --out build/hw/qpupack [--update build/<task>/kernel8.img]
+# Needs the user app v3dbench.  Compare the times, the perf counters and the
+# screenshots of the off and on halves.
+version
+v3d info
+v3d pack off
+@expect as emitted
+v3d tri
+@expect ok=1
+v3d panelcheck
+v3d perf on
+v3dbench stress 21845 300 5
+@reject FAILED
+v3d perf
+v3dbench scene 4 40
+@expect : ok tris=
+@shot torus-emitted.png
+v3dbench scene 5 40
+@expect : ok tris=
+@shot ray-emitted.png
+v3d pack on
+@expect shaders: packed
+v3d tri
+@expect ok=1
+v3d panelcheck
+v3dbench stress 21845 300 5
+@reject FAILED
+v3d perf
+v3dbench scene 4 40
+@expect : ok tris=
+@shot torus-packed.png
+v3dbench scene 5 40
+@expect : ok tris=
+@shot ray-packed.png
+v3dbench scene 6 40
+@expect : ok tris=
+v3d dmaloop 5
+@expect stop clean
+v3d perf off
+v3d err

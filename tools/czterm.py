@@ -289,8 +289,13 @@ class Port:
         if b"FAILED" in m.group(0):
             raise CzError(m.group(0).decode())
         t0 = time.monotonic()
-        for i in range(0, len(data), 16384):
-            self.write(data[i:i + 16384])
+        # The device reads up to 4 KiB at a time, and a shorter end shows by a short USB
+        # packet only.  Whole packets (512 bytes) have none: the last byte then goes alone.
+        end = len(data) - (len(data) % 512 == 0 and len(data) % 4096 != 0)
+        for i in range(0, end, 16384):
+            self.write(data[i:min(i + 16384, end)])
+        if end < len(data):
+            self.write(data[end:])
         m, _ = self.read_until(re.compile(rb"recv: (OK [0-9a-f]{64}|FAILED[^\r\n]*)"), timeout)
         if b"FAILED" in m.group(0):
             raise CzError(m.group(0).decode())

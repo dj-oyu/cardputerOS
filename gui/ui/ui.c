@@ -206,6 +206,14 @@ void cz_ui_request_redraw(void)
     }
 }
 
+void cz_ui_request_tick(void)
+{
+    if (fg && fg->running) {
+        fg->tick_pending = true;
+        cz_waitq_wake_all(&fg->wq);
+    }
+}
+
 void ui_repost_redraw(void)
 {
     app_ctx_t *c = caller_ctx();

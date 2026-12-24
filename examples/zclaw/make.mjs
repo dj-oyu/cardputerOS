@@ -286,7 +286,7 @@ async function generate() {
     if (goal === "--demo" || goal === "--studio" || goal === "--motion")
         return render(JSON.parse(readFileSync("/sd/zclaw/"+goal.slice(2)+".json","utf8")));
     const direct=existsSync("/sd/zclaw/inference.json");
-    const config = JSON.parse(readFileSync(direct?"/sd/zclaw/inference.json":"/sd/zclaw/config.json","utf8"));
+    const config = direct?(await import("./inference.mjs")).config():JSON.parse(readFileSync("/sd/zclaw/config.json","utf8"));
     let feedback = "";
     for (let attempt = 0; attempt < 3; attempt++) {
         const task=hono?'Return only JSON {"path":"/hello/:name","greeting":"こんにちは"}. One short ASCII route segment followed by /:name. User request: ':

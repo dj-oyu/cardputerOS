@@ -67,7 +67,7 @@ CZ_APP(myapp, .title = "My App", .glyph = 'M', .color = CZ_RGB(40, 160, 255),
 | Apps | `cz_app_launch(id, arg)` (asynchronous: you then get QUIT), `cz_ui_home()`, `cz_app_count/get/find`, `cz_ui_foreground()` |
 | App flags | `CZ_APP_F_HIDDEN` (not in launcher), `CZ_APP_F_FULLSCREEN` (no status bar), `CZ_APP_F_BACKGROUND_TICK` (ticks while the screen is off), `CZ_APP_F_RAW_HOME` (Fn+K = `CZ_KEY_HOME` with `CZ_MOD_FN` is delivered as a normal key; Fn+Esc and a HOME key without Fn still go home; set by terminal and ssh), `CZ_APP_F_TEXT_INPUT` (the app types text all the time: no arrows without Fn; set by terminal and python) |
 | Arrows without Fn | While the foreground app takes no text, the UI turns F Z X C (no Shift/Ctrl/Alt/Sym/Fn) into Up Left Down Right, `ch` 0; Aa + key gives the letter. Decided at the press, repeats and release follow it. `cz_ui_set_text_input(true)` while an app reads text (returns the previous state; `cz_ui_input()` and the ssh session do it), `cz_ui_nav_keys_active()`. Setting `input.nav_keys` (default 1) |
-| Misc | `cz_ui_set_title`, `cz_ui_set_fullscreen(bool)`, `cz_ui_should_quit()` (poll it in long loops), `cz_ui_request_redraw()`, `cz_ui_inject_key()` |
+| Misc | `cz_ui_set_title`, `cz_ui_set_fullscreen(bool)`, `cz_ui_should_quit()` (poll it in long loops), `cz_ui_request_redraw()`, `cz_ui_request_tick()` (one `CZ_UI_EV_TICK` to the foreground app: something changed, draw the difference), `cz_ui_inject_key()` |
 | Theme | `cz_theme()` → bg fg accent dim sel_bg sel_fg bar_bg bar_fg warn panel border ok; `cz_theme_select(CZ_THEME_DARK/CONTRAST)`, `cz_theme_set_accent(i)`, `cz_theme_accent(i)`, `cz_theme_accent_name(i)` |
 
 Widget keys: Up/Down (wrap), PgUp/PgDn and Left/Right page, End, a letter jumps to the next
@@ -89,11 +89,17 @@ tests/host/gui/run.sh        # host: 115 checks (clipping, dirty/present merging
 tests/host/gui/emu_demo.sh   # builds -D CZ_SELFTEST_GUI into build/gui-demo, runs every widget in QEMU,
                              # screenshots to build/gui/demo/*.png, checks results, HOME during a dialog
 ```
-Results: host 115/115. Emulator demo PASS, `idle 5 s: 0 flushes, CPU idle 99%`.
+Results: host 151/151. Emulator demo PASS, `idle 5 s: 0 flushes, CPU idle 99%`.
 HOME during an open menu: the app exits in under 1 s.
 Normal build: launcher (apps) and terminal (term) start, HOME, OSD, display sleep/wake
 (power button) and the fallback launcher (`--skip apps/launcher`) were checked with
 `python3 tools/emu/czrun.py` screenshots.
+
+## Pictures past the frame buffer
+
+`cz_gfx_direct(px)` shows a complete 320x170 picture that is already in DMA memory, without copying or comparing it (`cz_display_show()`). Draw the next one into
+a second buffer. It is refused while an overlay is up, the display is off, or in the emulator: then call `cz_gfx_direct_end()`, blit and present. That call, which is
+also due before drawing anything else, puts the last picture into the frame buffer; an overlay that comes up and `screenshot` do it themselves.
 
 ## Limitations / TODO
 

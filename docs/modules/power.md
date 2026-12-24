@@ -28,8 +28,9 @@ States: **ACTIVE** → (after `power.dim_s`, default 20 s) **DIM** (backlight mi
 0 = never. Timeouts count from the last key push (`cz_input_last_activity_ms`) or `cz_pm_activity()`.
 Everything is timer driven (one-shot `cz_timer` re-armed to the next deadline); no polling on hardware.
 
-* Any key wakes. In SLEEP the waking press and its release/repeats are **consumed** (input hook); in DIM the key is
-  delivered normally. Wake from SLEEP also boosts the CPU for 300 ms.
+* Any key wakes. In SLEEP the waking press and its release/repeats are **consumed** (input hook), and so are the
+  presses of the next 400 ms, before the picture is up. In DIM the key is delivered normally, except while someone holds
+  `cz_pm_hold(CZ_PM_HOLD_WAIT)`: the user waits for something (a request to ZClaw) and the key only lights the display. Wake from SLEEP also boosts the CPU for 300 ms.
 * Power button (PV `power_btn_count` or `CZ_KEY_POWER`, deduplicated within 300 ms): short press toggles
   SLEEP. Holding `CZ_KEY_POWER` for 1.5 s, `cz_pm_request_poweroff()` or `power off` shows "power off?"
   (notify/toast). The next key decides: Enter or y powers off; any other key or an 8 s timeout cancels.
@@ -148,7 +149,7 @@ python3 tests/integration/run_all.py -B build/power -k power   # image agent's s
 ```
 The QEMU self test covers:
 * dim and sleep with 1 s/2 s timeouts (PV backlight/power fields);
-* wake key consumed and dim key delivered;
+* wake key and the keys right after it consumed; dim key delivered, or consumed while waiting;
 * display hold;
 * the PV power button, pressed twice by czrun;
 * `battery 15` reaching `cz_battery_get` and `cz_battery_info`;

@@ -8,6 +8,7 @@
  *      byte after a while and the chain must leave its loop.
  *   5. byte swap with 2D transfers of one byte (RGB565 LE -> panel BE).
  *   6. one small 2D transfer into a guarded buffer (YLENGTH semantics). */
+#include <cz/display_lcd.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/soc.h>
@@ -75,12 +76,68 @@ static int run(int ch, cz_dma_cb_t *cb, int timeout_ms, u64 *us)
     return r;
 }
 
+/* Step 7: when does the SPI say a transfer is over?  The DMA sends NOPs to the
+ * panel as the chain does and then reads CS and the time over and over. */
+static int spi_done_probe(cz_tty_t *tty, int bytes)
+{
+    enum { READS = 700 };
+    const u32 spi = CZ_PERIPH_BUS(0x00204000u), len = CZ_CLAMP(bytes, 4, 256) & ~3u;
+    cz_spi_cfg_t scfg;
+    cz_spi_lease_t ls;
+    u32 cmd_hz = 0;
+    cz_st7789_raw_spi(&scfg, &cmd_hz);
+    if (cz_st7789_raw_begin() < 0) {
+        cz_tty_printf(tty, "dmaprobe: the panel is off\n");
+        return 1;
+    }
+    if (cz_spi_lease(&scfg, cmd_hz, &ls) < 0) {
+        cz_st7789_raw_end();
+        return 1;
+    }
+    const int ch = cz_dma_channel_alloc();
+    cz_dma_cb_t *cb = cz_dma_alloc((READS * 2 + 8) * sizeof(*cb), 32);
+    u32 *w = cz_dma_alloc((READS * 2 + 80) * 4u, 32);
+    if (ch >= 0 && cb && w) {
+        memset(w, 0, (READS * 2 + 80) * 4u);
+        u32 *v = w + READS * 2, n = 0;
+        v[0] = ls.cs_base | (3u << 4);
+        v[1] = ls.cdiv_cmd;
+        v[2] = 1u << CZ_LCD_GPIO_DC;
+        v[3] = len;
+        v[4] = v[0] | (1u << 7) | (1u << 8) | (1u << 11);
+        const u32 to[5] = { spi, spi + 8u, CZ_PERIPH_BUS(0x00200028u), spi + 12u, spi };
+        for (; n < 5; n++)
+            cz_dma_cb_setup(&cb[n], CZ_DMA_TI_WAIT_RESP, CZ_PHYS_TO_BUS(&v[n]), to[n], 4, &cb[n + 1]);
+        cz_dma_cb_setup(&cb[n], CZ_DMA_TI_WAIT_RESP | CZ_DMA_TI_SRC_INC | CZ_DMA_TI_DEST_DREQ | CZ_DMA_TI_PERMAP(CZ_DREQ_SPI_TX),
+                        CZ_PHYS_TO_BUS(&v[8]), spi + 4u, len, &cb[n + 1]);
+        n++;
+        for (u32 i = 0; i < READS * 2u; i++, n++)
+            cz_dma_cb_setup(&cb[n], CZ_DMA_TI_WAIT_RESP, i & 1u ? CZ_PERIPH_BUS(0x3004u) : spi, CZ_PHYS_TO_BUS(&w[i]), 4,
+                            i + 1u < READS * 2u ? &cb[n + 1] : NULL);
+        cz_dma_start(ch, cb);
+        cz_sleep_ms(5);
+        cz_tty_printf(tty, "7 spi: %u NOPs at divider %u; CS after the FIFO write (DONE is bit 16, TA bit 7):\n", len, ls.cdiv_cmd);
+        for (u32 i = 0; i < READS; i++)
+            if (!i || w[i * 2] != w[i * 2 - 2] || i + 1u == READS)
+                cz_tty_printf(tty, "  read %2u  %4u us  CS %08x\n", i, w[i * 2 + 1] - w[1], w[i * 2]);
+    }
+    if (ch >= 0)
+        cz_dma_channel_free(ch);
+    cz_dma_free(cb);
+    cz_dma_free(w);
+    cz_spi_lease_end();
+    cz_st7789_raw_end();
+    return 0;
+}
+
 int cz_v3d_dma_probe(cz_tty_t *tty, int step, int arg)
 {
     if (cz_v3d_init() < 0) {
         cz_tty_printf(tty, "dmaprobe: no V3D\n");
         return 1;
     }
+    if (step == 7)
+        return spi_done_probe(tty, arg);
     const int ch = cz_dma_channel_alloc();
     if (ch < 0) {
         cz_tty_printf(tty, "dmaprobe: no DMA channel\n");

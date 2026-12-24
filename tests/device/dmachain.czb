@@ -1,0 +1,51 @@
+# Frames with no CPU on the real device: the chain driver and sketches on it (about 70 s):
+#   python3 tools/czterm.py batch -f tests/device/dmachain.czb --out build/hw/dmachain [--update build/<task>/kernel8.img]
+# Copy the sketches first: python3 tools/czterm.py put examples/tinygl/cube.c /sd/gl/cube.c
+# (and torus.c, waves.c).  The display must be on.  Before cz/v3d_chain.h dmaloop
+# ran at 47.4 fps with the CPU 99.9% idle: anything lower is a regression.
+version
+lcd on
+v3d info
+v3d dmaloop 10
+@expect stop clean
+@expect , 0 wrong
+v3d dmaloop 5 swap
+@expect stop clean
+@expect 0 swapped pixels wrong
+v3d dmaloop 5 dry
+# where a frame's time goes (at least 6 s: the log holds 256 frames)
+v3d dmaloop 6 time
+@expect stop clean
+@expect whole frame
+# no cube: what clearing and storing the tiles costs, whatever the shaders do
+v3d dmaloop 6 empty
+@expect stop clean
+@expect whole frame
+# SPI and V3D side by side: is "render" longer than in `time`?  "whole frame" is
+# what double buffering can reach
+v3d dmaloop 6 overlap
+@expect stop clean
+@expect whole frame
+# the same with the shaders as emitted
+v3d pack off
+v3d dmaloop 6 time
+@expect whole frame
+v3d pack on
+# the panel is the ordinary driver's again
+@shot after-loop.png
+# a sketch at its own 30 fps, then as fast as the chain takes it
+# the panel sleeps after a minute without keys
+lcd on
+tgl show /sd/gl/cube.c 5
+@expect through the DMA chain at (29|30)
+tgl show /sd/gl/cube.c 5 --fast
+@expect through the DMA chain
+tgl show /sd/gl/torus.c 5 --fast
+@expect through the DMA chain
+# its vertices move: refused, and the V3D still works the ordinary way
+tgl show /sd/gl/waves.c 3
+@expect none through the DMA chain
+@status 1
+v3d tri
+@expect ok=1
+v3d err

@@ -8,7 +8,7 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | `czgit` | czgit | [Local version control and imported Git history](#czgit). |
 | `zclaw` | Sora | Optional Japanese chat and app creation, opened with Tab from the two-pane launcher. |
 | `launcher` | Home | Hidden app, started by the UI manager. Big clock (with *Show seconds* the seconds are small, right of the minutes on the baseline; in 12-hour mode AM/PM sits above them), weekday and date, network line (WiFi bars + SSID + IP; *Wired LAN* + IP with a network icon while the default route is wired, `ak_net_wired`; when the line is too long the label is shortened — the SSID with "..", *Wired LAN* to *Wired* — never the address), battery line, and a carousel of every non-hidden app. The clock is redrawn on the wall-clock minute, or just the seconds on every wall-clock second (`ak_ms_to_next`). |
-| `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. |
+| `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. ZClaw kernels add Home / ZClaw with the inference servers (`st_infer.c`: one file each in `/sd/zclaw/servers`; their format, addresses and the known services: `infer_cfg.c`). |
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
 
@@ -390,6 +390,10 @@ python3 tools/mkimage.py --emu --no-firmware --no-music -B build/zcode \
     --extra build/zcode/zcode.skk=zcode.skk -o build/zcode/zcode-jp.img
 ```
 
+For a `.c` document, F5, Ctrl+Enter, Ctrl+Space and Ctrl+H go to the TinyGL compiler and preview in
+[lib/tgl](tgl.md) (`sketch.rs`, `sketch.c`). The preview runs modally on the editor's thread. Run
+`python3 tests/integration/zcode_tinygl.py -B build/zcode`.
+
 This milestone uses a bounded UTF-8 buffer with snapshot history and a line-based
 Markdown subset. It redraws on events and blocks on the UI queue while idle.
 Layout yields during long scans. The save worker writes a snapshot.
@@ -405,10 +409,16 @@ zcode requires a saved buffer. Ctrl+K in Sora calls the same foreground
 `czgit_ui_file` dialog for the saved version. A single auto-reaped process
 owns each request and its own Node VM and virtual tty. The Canvas VM and SKK
 context belong to the foreground view and close on Tab. Only a draft, latest
-reply, path and status survive in RAM. Finishing a request requests a redraw
-on Home without switching apps. The other app keeps its display and input.
+reply, path and status survive in RAM. Finishing a request wakes Home
+without switching apps. The other app keeps its display and input.
 Home reads one 188×130 sky and two 88×78 poses from the SD atlas on demand.
 After a short pose change it returns to the existing clock and status deadlines.
+A text longer than the bubble scrolls up line by line, once (repeatedly while Sora
+works), then rests at the top without a timer. Page Up / Page Down scroll it by hand.
+Home sends only the part that changed (`update_panel`): the text area (83×44), the clock,
+the status card or the pose. A change of Sora's state or of the sky sends the whole panel.
+News from Sora arrives as one tick (`cz_ui_request_tick`), not as a redraw of the screen.
+The bubble uses the OS font: the fonts bundled with ShapoGFX are ASCII only.
 See [build and test instructions](../../examples/zclaw/README.md).
 
 Home uses the native ShapoGFX rig bridge and shared Canvas sprite sampler.
@@ -564,6 +574,9 @@ Each key goes through the API of the module that owns it, and the change applies
 ## Tests
 * `sh tests/host/apps/run.sh`: host cc with ASan/UBSan. `test_appkit` passes 110 checks and
   `test_fops` passes 27 (POSIX shim).
+* `test_infer` (same script): the parser, writer and address rules of `infer_cfg.c`.
+* `node tests/integration/zclaw_inference.mjs`: `examples/zclaw/inference.mjs` on a PC: OpenAI Responses against servers with and without a memory, Anthropic message threads, Gemini interactions, Chat Completions.
+* `python3 tests/integration/zclaw_infer.py -B build/zclaw`: the settings pages (add, test, switch, delete, 45 servers, the file of older versions) and chats over Responses, Messages, Interactions and the webhook in QEMU.
 * Emulator walkthroughs (scripts in `build/apps/*.run`, screenshots `build/apps/*.png`):
   * `czrun.py -k build/apps/kernel8.img [--sd img] [--net [--net-link-up]] --script F`
   * Test card: `python3 tools/mkimage.py --emu -B build/apps --no-firmware --extra SRC=/DEST`

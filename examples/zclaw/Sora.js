@@ -22,6 +22,7 @@ if(Sora.parts&&!art){Sora=B1;bindRig(Sora)}
 if(Sora.parts&&!art)throw Error("Missing Sora layers");
 let draft=soraDraft, pages=[], page=0, speaking=0, busy=false, painted=false;
 let file="",lastFace="calm";
+let live="",turned=0;
 let pending=null,review=null,reviewPage=0;
 const modes=["review","ask","auto"],labels=["読取専用","毎回承認","すべて許可"];
 let mode=0,tree="",choosing=false,workspace="",workspaceError=false,approval=null;
@@ -45,7 +46,7 @@ function selectTree(value){
 }
 const operations={git:"Git 操作",list_files:"一覧を取得",read_file:"ファイルを読む",ui_types:"SDKを参照",
     lsp_hover:"型を確認",lsp_definition:"定義を検索",edit_file:"ファイルを変更",
-    lsp_diagnostics:"型検査",run_tests:"アプリを実行",show_diff:"差分を取得",set_expression:"表情を変更"};
+    lsp_diagnostics:"型検査",run_tests:"アプリを実行",gl_api:"TinyGLの関数を参照",run_sketch:"スケッチを実行",show_diff:"差分を取得",set_expression:"表情を変更"};
 function checkGate(){
     const id=soraGate();
     if(id<=0){
@@ -140,10 +141,23 @@ function turnPage(step){
     showPage();
     redraw();
 }
+// While Sora works, each tool call brings a line. Turn its pages by themselves.
+function narrate(){
+    const now=performance.now(),line=soraExchange(true)||"";
+    if(line&&line!==live){
+        display(line);
+        speaking=now+1200;
+    }else if(pages.length>1&&now-turned>2500){
+        page=(page+1)%pages.length;
+        showPage();
+    }else return;
+    live=line;turned=now;
+    return true;
+}
 function update(){
     const text=soraExchange();
     if(text===null&&checkGate()){busy=true;return true}
-    if(busy&&text===null)return;
+    if(busy&&text===null)return narrate();
     if(busy){mode=0;speaking=performance.now()+1900}
     busy=text===null;
     file=soraExchange(false);
@@ -160,7 +174,9 @@ function update(){
         if(soraMotion&&face.gesture==="beckon"&&Sora===A2)A2.beckon();
     }
     else expression.reset(Sora);
+    live="";
     display(busy?"考え中…":text||"何を作ろう？");
+    if(busy)narrate();
     return true;
 }
 update();
@@ -213,11 +229,14 @@ function send(request){
     if(!ok){display("送信できません");redraw()}
     return ok;
 }
+// The user cannot see what Sora sees: an empty Enter plays the finished sketch.
+const playable=()=>!busy&&file.endsWith(".c")&&typeof soraPlay==="function";
 function submit(value){
     let q=value.trim();
-    if(!q||busy||pending||review||approval)return;
+    if(busy||pending||review||approval)return;
+    if(!q){if(playable()){change("");soraPlay()}return}
     if(q==="?"||q==="/help"||q==="/"){
-        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 /clear 会話をリセット");
+        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 F5 スケッチを再生 /clear 会話をリセット");
         change("");return;
     }
     if(q==="/clear" && typeof soraNewChat==="function"){
@@ -288,8 +307,9 @@ export default function App(){
                 redraw();
             }}));
     }
-    const hint=pages.length>1?"← →  "+(page+1)+"/"+pages.length+"  続きを読む":
-        file?"Ctrl+O 編集  Ctrl+K 差分  Ctrl+H 履歴":
+    const sketch=playable();
+    const hint=pages.length>1?"← →  "+(page+1)+"/"+pages.length+(sketch?"  Enter で再生":"  続きを読む"):
+        sketch?"Enter で再生  Ctrl+O 編集":file?"Ctrl+O 編集  Ctrl+K 差分  Ctrl+H 履歴":
             (soraIme?soraIme+" 日本語  ":"")+"Enter 送信  ? 使い方";
     if(choosing)return h(Column,{gap:2},
         h(Text,{size:16,color:0x65eed0},"作業先  /wt/"),

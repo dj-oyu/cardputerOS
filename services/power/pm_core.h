@@ -14,6 +14,8 @@ typedef struct {
     uint64_t last_activity_ms;  /* inactivity timeouts are measured from here   */
     uint32_t dim_ms, sleep_ms;  /* 0 = never                                    */
     int      hold_display;      /* >0: no timeout transitions                   */
+    int      wait;              /* >0: a key in DIM only lights the display     */
+    uint64_t blind_until_ms;    /* just woken: nobody has seen the picture yet  */
     uint32_t transitions;       /* number of state changes (stats)              */
     uint64_t state_since_ms;    /* when the current state was entered           */
 } pmc_sm_t;
@@ -22,7 +24,8 @@ void pmc_sm_init(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_
 /* New timeouts; the inactivity period restarts at now_ms. */
 void pmc_sm_set_timeouts(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_ms);
 /* A key press / explicit activity: back to ACTIVE.  Returns true when the
- * system was asleep (the waking key must be consumed). */
+ * key must be consumed: it lit the display, or came before the picture. */
+#define PMC_BLIND_MS 400
 bool pmc_sm_activity(pmc_sm_t *sm, uint64_t now_ms);
 /* Activity that only postpones the timeouts (key release/repeat) without
  * waking a sleeping display. */

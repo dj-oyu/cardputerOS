@@ -113,6 +113,7 @@ bool cz_ui_running(void);                 /* UI manager active (a display exists
 const cz_app_t *cz_ui_foreground(void);   /* foreground app or NULL */
 void cz_ui_home(void);                    /* like pressing HOME: quit app, back to launcher */
 void cz_ui_request_redraw(void);          /* post CZ_UI_EV_REDRAW to the foreground app */
+void cz_ui_request_tick(void);            /* post one CZ_UI_EV_TICK: state changed, the app draws the difference */
 /* Show/hide the status bar for the calling (foreground) app at runtime.
  * The app area then starts at cz_ui_app_y(). */
 void cz_ui_set_fullscreen(bool on);

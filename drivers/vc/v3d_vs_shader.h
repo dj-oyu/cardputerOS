@@ -45,11 +45,17 @@ static inline u32 v3d_vpm_setup(u32 num, u32 addr)
     return ((num & 15u) << 20) | (1u << 12) | (1u << 11) | (2u << 8) | (addr & 0xffu);
 }
 
-/* clip = M * (x, y, z, 1) for the inputs in rb0..rb2, into rb4..rb7; the
- * uniform stream gives M one column at a time. */
+/* The registers are chosen for the packing (v3d_qpu_sched.h): a uniform takes
+ * one read port of its instruction, so the sums are in regfile B and
+ * everything they are added to and multiplied with is in accumulators; then
+ * the multiply of one term and the add of the one before share an
+ * instruction, and the program is about as long as its uniform stream. */
+
+/* clip = M * (x, y, z, 1) for the inputs in r1..r3, into rb4..rb7; the
+ * uniform stream gives M one column at a time.  1/Wc arrives in r4. */
 static inline void v3d_vs_emit_position(qpu_asm_t *a)
 {
-    const int in[3] = { QRB(0), QRB(1), QRB(2) };
+    const int in[3] = { QR_R1, QR_R2, QR_R3 };
     for (int r = 0; r < 4; r++)
         QX_MUL(QRB(4 + r), in[0], QX_USRC);
     for (int c = 1; c < 3; c++) {
@@ -60,28 +66,35 @@ static inline void v3d_vs_emit_position(qpu_asm_t *a)
     }
     for (int r = 0; r < 4; r++)
         QX_A(FADD, QRB(4 + r), QRB(4 + r), QX_USRC);
-    /* 1/Wc into ra4 */
     QX_MOV(QR_SFU_RCP, QRB(7));
-    QX_MOV(QRA(4), QR_R4);
 }
 
-/* XsYs, Zs, 1/Wc into the VPM (uniforms 16..19). */
+/* XsYs, Zs, 1/Wc into the VPM (uniforms 16..19; ra5 = 0xffff). */
 static inline void v3d_vs_emit_screen(qpu_asm_t *a)
 {
-    QX_LDU(QRA(5), 0xffffu);
-    QX_MUL(QR_R0, QRB(4), QRA(4));
+    QX_MUL(QR_R0, QRB(4), QR_R4);
     QX_MUL(QR_R0, QR_R0, QX_USRC);              /* x scale */
-    QX_A(FTOI, QR_R1, QR_R0, QR_R0);
-    QX_A(AND, QR_R1, QR_R1, QRA(5));
-    QX_MUL(QR_R0, QRB(5), QRA(4));
-    QX_MUL(QR_R0, QR_R0, QX_USRC);              /* y scale */
-    QX_A(FTOI, QR_R2, QR_R0, QR_R0);
-    QX_A(SHL, QR_R2, QR_R2, QX_SIMM(16));       /* small immediate 16 is -16: shifts by 16 */
-    QX_A(OR, QR_VPM_WR, QR_R1, QR_R2);
-    QX_MUL(QR_R0, QRB(6), QRA(4));
-    QX_MUL(QR_R0, QR_R0, QX_USRC);              /* z scale */
-    QX_A(FADD, QR_VPM_WR, QR_R0, QX_USRC);      /* z offset */
-    QX_MOV(QR_VPM_WR, QRA(4));
+    QX_A(FTOI, QR_R0, QR_R0, QR_R0);
+    QX_A(AND, QR_R0, QR_R0, QRA(5));
+    QX_MUL(QR_R1, QRB(5), QR_R4);
+    QX_MUL(QR_R1, QR_R1, QX_USRC);              /* y scale */
+    QX_A(FTOI, QR_R1, QR_R1, QR_R1);
+    QX_A(SHL, QR_R1, QR_R1, QX_SIMM(16));       /* small immediate 16 is -16: shifts by 16 */
+    QX_A(OR, QR_VPM_WR, QR_R0, QR_R1);
+    QX_MUL(QR_R2, QRB(6), QR_R4);
+    QX_MUL(QR_R2, QR_R2, QX_USRC);              /* z scale */
+    QX_A(FADD, QR_VPM_WR, QR_R2, QX_USRC);      /* z offset */
+    QX_MOV(QR_VPM_WR, QR_R4);
+}
+
+/* `inputs` rows of attributes; the position goes to r1..r3. */
+static inline void v3d_vs_emit_begin(qpu_asm_t *a, u32 inputs)
+{
+    QX_LDU(QR_VR_SETUP, v3d_vpm_setup(inputs, 0u));
+    QX_LDU(QR_VW_SETUP, v3d_vpm_setup(0u, 0u));
+    QX_LDU(QRA(5), 0xffffu);
+    for (int k = 0; k < 3; k++)
+        QX_MOV(QR_R1 + k, QR_VPM_RD);
 }
 
 static inline void v3d_vs_emit_end(qpu_asm_t *a)
@@ -91,15 +104,12 @@ static inline void v3d_vs_emit_end(qpu_asm_t *a)
     qa_nop(a, QPU_SIG_NONE);
 }
 
-/* The coordinate shader. */
-static inline u32 v3d_cs_build(u64 *dst)
+/* The coordinate shader, not packed yet. */
+static inline u32 v3d_cs_emit(u64 *dst)
 {
     qpu_asm_t A = { dst, 0u, V3D_VS_MAX_WORDS, -1, -1, 0 };
     qpu_asm_t *a = &A;
-    QX_LDU(QR_VR_SETUP, v3d_vpm_setup(3u, 0u));
-    QX_LDU(QR_VW_SETUP, v3d_vpm_setup(0u, 0u));
-    for (int k = 0; k < 3; k++)
-        QX_MOV(QRB(k), QR_VPM_RD);
+    v3d_vs_emit_begin(a, 3u);
     v3d_vs_emit_position(a);
     for (int r = 0; r < 4; r++)
         QX_MOV(QR_VPM_WR, QRB(4 + r));
@@ -108,24 +118,23 @@ static inline u32 v3d_cs_build(u64 *dst)
     return A.n;
 }
 
-/* The vertex shader, with or without GL_LIGHT0. */
-static inline u32 v3d_vs_build(u64 *dst, bool lit)
+/* The vertex shader, with or without GL_LIGHT0, not packed yet. */
+static inline u32 v3d_vs_emit(u64 *dst, bool lit)
 {
     qpu_asm_t A = { dst, 0u, V3D_VS_MAX_WORDS, -1, -1, 0 };
     qpu_asm_t *a = &A;
-    QX_LDU(QR_VR_SETUP, v3d_vpm_setup(9u, 0u));
-    QX_LDU(QR_VW_SETUP, v3d_vpm_setup(0u, 0u));
-    for (int k = 0; k < 3; k++)
-        QX_MOV(QRB(k), QR_VPM_RD);
+    v3d_vs_emit_begin(a, 9u);
     for (int k = 0; k < 3; k++)
         QX_MOV(QRB(8 + k), QR_VPM_RD);           /* normal: rb8..rb10  */
     for (int k = 0; k < 3; k++)
-        QX_MOV(QRB(16 + k), QR_VPM_RD);          /* colour: rb16..rb18 */
+        QX_MOV(QRA(16 + k), QR_VPM_RD);          /* colour: ra16..ra18 */
+    if (lit)
+        QX_LDF(QRA(6), 1e-12f);
     v3d_vs_emit_position(a);
     v3d_vs_emit_screen(a);
     if (!lit) {
         for (int k = 0; k < 3; k++)
-            QX_MOV(QR_VPM_WR, QRB(16 + k));
+            QX_MOV(QR_VPM_WR, QRA(16 + k));
         v3d_vs_emit_end(a);
         return A.n;
     }
@@ -133,8 +142,10 @@ static inline u32 v3d_vs_build(u64 *dst, bool lit)
     for (int r = 0; r < 3; r++)
         QX_MUL(QRB(11 + r), QRB(8), QX_USRC);
     for (int c = 1; c < 3; c++) {
+        const int in = c == 1 ? QR_R3 : QR_R1;
+        QX_MOV(in, QRB(8 + c));
         for (int r = 0; r < 3; r++) {
-            QX_MUL(QR_R0, QRB(8 + c), QX_USRC);
+            QX_MUL(QR_R0, in, QX_USRC);
             QX_A(FADD, QRB(11 + r), QRB(11 + r), QR_R0);
         }
     }
@@ -144,24 +155,31 @@ static inline u32 v3d_vs_build(u64 *dst, bool lit)
     QX_A(FADD, QR_R0, QR_R0, QR_R1);
     QX_MUL(QR_R1, QRB(13), QRB(13));
     QX_A(FADD, QR_R0, QR_R0, QR_R1);
-    QX_LDF(QRA(6), 1e-12f);
     QX_A(FMAX, QR_SFU_RSQ, QR_R0, QRA(6));
     /* d = max(0, (n_eye . -L) / |n_eye|) */
-    QX_MUL(QR_R0, QRB(11), QX_USRC);
-    QX_MUL(QR_R1, QRB(12), QX_USRC);
-    QX_A(FADD, QR_R0, QR_R0, QR_R1);
-    QX_MUL(QR_R1, QRB(13), QX_USRC);
-    QX_A(FADD, QR_R0, QR_R0, QR_R1);
-    QX_MUL(QR_R0, QR_R0, QR_R4);
-    QX_A(FMAX, QR_R0, QR_R0, QX_SIMM(0));
+    QX_MUL(QR_R2, QRB(11), QX_USRC);
+    QX_MUL(QR_R3, QRB(12), QX_USRC);
+    QX_A(FADD, QR_R2, QR_R2, QR_R3);
+    QX_MUL(QR_R3, QRB(13), QX_USRC);
+    QX_A(FADD, QR_R2, QR_R2, QR_R3);
+    QX_MUL(QR_R2, QR_R2, QR_R4);
+    QX_A(FMAX, QR_R2, QR_R2, QX_SIMM(0));
     for (int k = 0; k < 3; k++) {
-        QX_MUL(QR_R1, QR_R0, QX_USRC);           /* d * diffuse    */
-        QX_A(FADD, QR_R1, QR_R1, QX_USRC);       /* + ambient      */
-        QX_MUL(QR_R1, QR_R1, QRB(16 + k));       /* * colour       */
-        QX_A(FMIN, QR_VPM_WR, QR_R1, QX_SIMM(32)); /* at most 1.0  */
+        static const int tmp[3] = { QR_R0, QR_R1, QR_R3 };
+        QX_MUL(tmp[k], QR_R2, QX_USRC);          /* d * diffuse    */
+        QX_A(FADD, tmp[k], tmp[k], QX_USRC);     /* + ambient      */
+        QX_MUL(tmp[k], tmp[k], QRA(16 + k));     /* * colour       */
+        QX_A(FMIN, QR_VPM_WR, tmp[k], QX_SIMM(32)); /* at most 1.0  */
     }
     v3d_vs_emit_end(a);
     return A.n;
+}
+
+static inline u32 v3d_cs_build(u64 *dst) { return v3d_qpu_pack_program(dst, v3d_cs_emit(dst)); }
+
+static inline u32 v3d_vs_build(u64 *dst, bool lit)
+{
+    return v3d_qpu_pack_program(dst, v3d_vs_emit(dst, lit));
 }
 
 /* The uniform stream of one draw (V3D_GLU_LIT_WORDS words when lit,

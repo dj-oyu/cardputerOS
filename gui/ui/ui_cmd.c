@@ -168,6 +168,7 @@ static int cmd_screenshot(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "screenshot: out of memory\n");
         return 1;
     }
+    cz_gfx_direct_end();                          /* a sketch's picture may not be there */
     memcpy(bmp + HDR, cz_gfx()->fb, px);          /* little-endian RGB565, like BMP */
     memset(bmp, 0, HDR);
     bmp[0] = 'B';

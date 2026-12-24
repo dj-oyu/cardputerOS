@@ -24,7 +24,7 @@ enum {
 #define PCS_RMBUSY   (1u << 3)
 
 static u32 g_ident0 = 0x02443356u;   /* ver 2, magic 'V','3','D' little-endian */
-static u32 g_ident1 = (0u << 0) | (3u << 4) | (4u << 8) | (4u << 12) | (3u << 28);
+static u32 g_ident1 = 0xc1102431u;   /* read on the device: 3 slices x 4 QPU, 2 TMU, 12 KB VPM */
 static u32 g_ident2 = 0x00000001u;
 static u32 g_l2cactl, g_slcactl, g_intctl;
 static u32 g_ct0cs, g_ct1cs, g_ct0ca, g_ct1ca, g_ct0ea, g_ct1ea;
@@ -50,7 +50,7 @@ void cz_v3d_mock_reset(int wedged, int no_block)
         g_ident1 = 0;
     } else {
         g_ident0 = 0x02443356u;
-        g_ident1 = (3u << 4) | (4u << 8) | (4u << 12) | (3u << 28);
+        g_ident1 = 0xc1102431u;
     }
 }
 

@@ -1,0 +1,9 @@
+{
+  "version": "1.0",
+  "sources": [
+    "../../third_party/shapo-gfx/src/gfx3d/gfx3d.cpp",
+    "../../third_party/shapo-gfx/src/gfx3d/shapes.cpp"
+  ],
+  "include": ["../../third_party/shapo-gfx/include"],
+  "cxxflags": ["-include", "third_party/shapo-gfx/cz-shapo-config.h", "-DSHAPOGFX3D_SHADER=1", "-fno-math-errno"]
+}

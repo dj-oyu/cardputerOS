@@ -16,8 +16,8 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
 
 ## ST7789V backend
 * Panel: SPI0 CE0 (GPIO8), mode 0, DC = GPIO25, no reset GPIO (the overlay's `reset-gpios` is commented out;
-  GPIO27 named there is the keyboard INT), no TE. Pixel data: 60 MHz requested (`CZ_LCD_SPI_HZ`; the soc picks
-  core clock / even divider, i.e. 41.7 MHz at core_freq 250 MHz; `-DST7789_SPI_HZ=62500000` allows /4).
+  GPIO27 named there is the keyboard INT), no TE. Pixel data: 62.5 MHz requested (`CZ_LCD_SPI_HZ`; the soc picks
+  core clock / even divider, i.e. /4 at core_freq 250 MHz; 60 MHz and 41.7 MHz before run 59).
   Commands and parameters: <= 10 MHz (`ST7789_CMD_HZ`, 9.6 MHz at 250 MHz), as Linux' mipi_dbi does
   (`mipi_dbi_spi_cmd_max_speed()`: transfers <= 64 bytes at min(10 MHz, max)).
 * Init sequence from the vendor panel-mipi-dbi blob `cardputerzero,st7789v_lcd.bin` (format: `"MIPI DBI"` +
@@ -25,7 +25,7 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
   Orientation MADCTL `0xA0` (MY|MV) = landscape 320x170; RAM rows 35..204 (`vback-porch = 35`), columns 0..319.
 * Boot (worker thread "lcd", the init call itself only renders and stages the splash):
   SWRESET → 5 ms → SLPOUT → 5 ms → config → splash (one DMA) → DISPON → backlight. ~35 ms at 60 MHz
-  (≈45 ms at 41.7 MHz) after `CZ_INIT_DRIVER`. A settle pass at SWRESET+125 ms repeats SLPOUT + config
+  (measured ≈45 ms at 41.7 MHz) after `CZ_INIT_DRIVER`. A settle pass at SWRESET+125 ms repeats SLPOUT + config
   (no-op normally; covers a warm reboot where the panel was awake and ignores SLPOUT for 120 ms).
 * Pixels: RGB565 big-endian on the wire. The frame buffer is little-endian, so pixels are byte-swapped
   while staging (RAMCTRL little-endian is documented for the parallel bus only; `-DST7789_RAM_LITTLE_ENDIAN=1`
@@ -38,6 +38,10 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
   the next flush waits for the previous transfer; `wait_idle()` waits for completion.
 * Backlight: `cz_ioe_pwm_set(CZ_LCD_BL_IOE_PWM, permille)` with a CIE 1931 lightness curve
   (1%→4‰, 25%→44‰, 50%→184‰, 60%→281‰, 100%→1000‰; 0% = off). Kept off until DISPON and while asleep.
+* `cz_display_show(px)` sends a whole picture from the caller's `cz_dma_alloc()` memory: no shadow, no staging, no swap on the CPU. The panel swaps
+  instead (RAMCTRL `B0 00 F8`, ENDIAN), switched for each job, so flushes, the panic screen and DMA chains find big-endian as before. The datasheet
+  names ENDIAN for the parallel bus only; on this panel it works over SPI (looked at, run 72). The next flush sends its whole picture. Applications use
+  `cz_gfx_direct()`. `lcd test show` sends the test picture this way and must look like `lcd test`; `lcd` counts the pictures.
 * Power: `set_power(false)` = backlight off → finish transfer → DISPOFF → SLPIN. While off, flushes only update
   the shadow and record dirty rects (no SPI traffic). `set_power(true)` = SLPOUT → write pending rects →
   wait until SLPOUT+120 ms (rects that arrive meanwhile are written too) → DISPON → backlight. The 120 ms
@@ -121,5 +125,6 @@ Verify first on the device (in this order):
    byte order or BGR; all inverted = INVON), red 1-px border fully visible on all four sides (missing/shifted
    rows = row offset 35 wrong; mirrored text = MADCTL), grey ramp smooth, 1-px checker without stripes.
 4. Warm reboot (`reboot`) and `lcd off` / `lcd on`: the picture must come back without garbage.
-5. Only then try faster SCLK (`-DST7789_SPI_HZ=62500000` -> 62.5 MHz at 250 MHz core) if needed.
+5. Specks, shifted lines or wrong colours: `lcd hz 417` until the next boot (41.7 MHz, 20.9 ms a full frame
+   instead of 13.9), `-DST7789_SPI_HZ=60000000` for good. 62.5 MHz is the ST7789V's limit (16 ns a bit). Run 59: colour bars and the DMA-chain cube looked right by eye at this clock on one device (minutes, room temperature).
 

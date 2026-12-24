@@ -12,9 +12,10 @@ file into /apps on the SD card.
 
 app.json (all keys optional):
   { "version": "1.0",
-    "sources": ["../../third_party/x/x.c"],   besides the directory's own .c / .S
+    "sources": ["../../third_party/x/x.c"],   besides the directory's own .c / .cpp / .S
     "include": ["../../third_party/x"],       relative to the app's directory
-    "cflags":  ["-DFOO=1"] }
+    "cflags":  ["-DFOO=1"],                   C and C++
+    "cxxflags": ["-Wno-x"] }                  C++ only
 """
 import argparse
 import os

@@ -23,6 +23,9 @@ SECTIONS
     /* registrations that only work inside the kernel */
     .cz_kernel_only : { KEEP(*(.cz_initcall.*)) KEEP(*(.cz_service.*)) }
     ASSERT(SIZEOF(.cz_kernel_only) == 0, "CZ_INIT() / kernel registries do not work in a user app")
+    /* nothing runs constructors when an app is loaded */
+    .init_array : { KEEP(*(.init_array .init_array.* .ctors .ctors.*)) }
+    ASSERT(SIZEOF(.init_array) == 0, "a C++ global that needs a constructor does not work in a user app")
 
     . = ALIGN(4096);
     .dynsym : { *(.dynsym) }

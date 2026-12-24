@@ -218,6 +218,17 @@ int  cz_gfx_text_box(const cz_rect_t *box, const char *utf8, const cz_font_t *f,
  * the old and new overlay areas.  draw must not block. */
 typedef void (*cz_gfx_overlay_fn)(const cz_rect_t *region);
 void cz_gfx_set_overlay(cz_gfx_overlay_fn draw, const cz_rect_t *bounds);
+/* A whole 320x170 picture to the panel without the frame buffer: no copy, no
+ * comparison (cz_display_show()).  px must stay unchanged until the next
+ * cz_gfx_direct() or cz_gfx_direct_end() and, for the transfer, until then or
+ * cz_display_wait_idle(): draw the next picture into a second buffer.  < 0 when
+ * that is not possible now (display off, a toast or the volume is to be seen,
+ * emulator): then cz_gfx_direct_end(), draw px and present as always.
+ * cz_gfx_direct_end() puts the last such picture into the frame buffer; call
+ * it before drawing anything else.  An overlay that comes up does it itself. */
+int  cz_gfx_direct(const u16 *px);
+void cz_gfx_direct_end(void);
+bool cz_gfx_direct_active(void);
 /* Statistics: number of cz_display_flush() calls and flushed pixels so far. */
 u32  cz_gfx_flush_count(void);
 u64  cz_gfx_flush_pixels(void);

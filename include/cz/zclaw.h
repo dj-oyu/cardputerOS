@@ -23,6 +23,7 @@ typedef struct {
 typedef struct {
     cz_sora_activity_t activity;
     char draft[385], reply[1201], path[CZ_PATH_MAX];
+    char live[241];             /* what Sora says while busy, may be empty */
     char provider[32], model[48], result[32];
     char expression[16];
     u64 expression_end;
@@ -36,6 +37,10 @@ bool cz_sora_enabled(void);
 int cz_sora_timeout(void);
 void cz_sora_clear(void);
 void cz_sora_open_file(void);
+/* Send a request at once and open ZClaw.  tree: the worktree Sora may change freely for it, NULL to talk only. */
+bool cz_sora_ask(const char *tree, const char *text);
+bool cz_sora_play_asked(void);  /* once for each soraPlay() of Sora.js */
+int cz_sora_play(void);     /* the linked sketch, moving, full screen; -1: HOME, leave the event loop */
 int cz_zcode_from_sora(const char *path);
 void cz_sora_review(void);
 bool cz_sora_history(void); /* true if caller must leave its event loop */

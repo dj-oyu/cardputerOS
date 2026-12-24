@@ -47,7 +47,7 @@
 #define CZ_LCD_WIDTH        320
 #define CZ_LCD_HEIGHT       170
 #define CZ_LCD_SPI_CS       0      /* SPI0 CE0 = GPIO8 */
-#define CZ_LCD_SPI_HZ       60000000
+#define CZ_LCD_SPI_HZ       62500000   /* the ST7789V's limit: 16 ns a bit */
 #define CZ_LCD_GPIO_DC      25
 #define CZ_LCD_Y_OFFSET     35     /* panel RAM row offset (vback-porch = 35) */
 #define CZ_LCD_BL_IOE_PWM   3      /* backlight: m5ioe1 PWM channel 3, 50us period */

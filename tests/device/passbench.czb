@@ -1,0 +1,60 @@
+# What a frame with passes costs on the real device (about 25 s): the sketch times itself, `ps` gives the CPU.
+# It asks nothing of the kernel but tglPass(), so the same two files compare a kernel before and after a change:
+#   python3 tools/czterm.py put tests/device/passbench.c /sd/gl/passbench.c
+#   python3 tools/czterm.py batch -f tests/device/passbench.czb --out build/hw/passbench-NAME [--update build/<task>/kernel8.img]
+#   python3 tests/device/passbench.py build/hw/passbench-OLD/log.txt [build/hw/passbench-NEW/log.txt]
+# The runs get longer: each ends with the last frame of a phase (passbench.c), so its bin_us and render_us are
+# that phase's, and the CPU of a phase is what its run took more than the one before it.  The first run is
+# setup() and one frame: compiling.
+# The CPU clock stays up meanwhile (`power boost`), so that times of two runs can be compared.
+version
+power boost 60000
+power
+ps
+tgl run /sd/gl/passbench.c --frames 1
+@expect "renderer":"v3d"
+@expect "machine_code":true
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 100
+@expect bench 0:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 200
+@expect bench 1:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 300
+@expect bench 2:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 400
+@expect bench 3:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 500
+@expect bench 4:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 600
+@expect bench 5:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 700
+@expect bench 6:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 800
+@expect bench 7:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 900
+@expect bench 8:
+@reject "ok":false
+ps
+tgl run /sd/gl/passbench.c --frames 960
+@expect bench 10:
+@reject "ok":false
+ps
+v3d tri
+@expect ok=1

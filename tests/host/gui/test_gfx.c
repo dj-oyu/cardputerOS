@@ -23,6 +23,18 @@ int cz_display_flush(const u16 *fb, const cz_rect_t *r)
             panel[y * CZ_LCD_WIDTH + x] = fb[y * CZ_LCD_WIDTH + x];
     return 0;
 }
+static int shows, show_rc;
+static const u16 *last_show;
+static void (*while_waiting)(void);
+int cz_display_show(const u16 *p)
+{
+    if (show_rc) return show_rc;
+    if (while_waiting) while_waiting();
+    shows++;
+    last_show = p;
+    memcpy(panel, p, sizeof(panel));
+    return 0;
+}
 bool cz_display_is_on(void) { return disp_on; }
 void cz_display_wait_idle(void) {}
 void cz_mutex_lock(cz_mutex_t *m) { (void)m; }
@@ -465,6 +477,52 @@ static void test_blend(void)
     CHECK(px(2, 2) == CZ_WHITE && px(3, 2) == CZ_BLACK && px(2, 3) != CZ_WHITE && px(2, 3) != CZ_BLACK);
 }
 
+static void ov_blue(const cz_rect_t *r) { cz_gfx_fill_rect(10, 10, 20, 20, 0x001F); }
+static const cz_rect_t ov_at = { 10, 10, 30, 30 };
+static void ov_up(void) { cz_gfx_set_overlay(ov_blue, &ov_at); }
+
+static void test_direct(void)
+{
+    static u16 a[CZ_LCD_WIDTH * CZ_LCD_HEIGHT], b[CZ_LCD_WIDTH * CZ_LCD_HEIGHT];
+    for (int i = 0; i < CZ_LCD_WIDTH * CZ_LCD_HEIGHT; i++) { a[i] = (u16)(i * 7); b[i] = (u16)(i * 13); }
+    reset();
+    cz_gfx_fill_rect(0, 0, 5, 5, 0xF800);
+    CHECK(!cz_gfx_direct(a) && last_show == a && cz_gfx_direct_active() && !cz_gfx_pending() && !flushes);
+    CHECK(!cz_gfx_direct(b) && last_show == b);
+    /* an overlay comes up: over the picture, which is refused until it goes */
+    ov_up();
+    cz_gfx_present();
+    CHECK(flushes == 1 && RECT_EQ(last_flush, 0, 0, CZ_LCD_WIDTH, CZ_LCD_HEIGHT) && !cz_gfx_direct_active());
+    CHECK(panel[15 * CZ_LCD_WIDTH + 15] == 0x001F && panel[50 * CZ_LCD_WIDTH + 50] == b[50 * CZ_LCD_WIDTH + 50]);
+    CHECK(cz_gfx_direct(a) < 0 && shows == 2);
+    cz_gfx_set_overlay(NULL, NULL);
+    cz_gfx_present();
+    CHECK(!memcmp(panel, b, sizeof(b)));
+    CHECK(!cz_gfx_direct(a) && shows == 3);
+    /* drawing over it */
+    cz_gfx_direct_end();
+    cz_gfx_fill_rect(0, 0, 5, 5, 0x07E0);
+    cz_gfx_present();
+    CHECK(panel[0] == 0x07E0 && panel[5] == a[5] && panel[CZ_LCD_WIDTH * CZ_LCD_HEIGHT - 1] == a[CZ_LCD_WIDTH * CZ_LCD_HEIGHT - 1]);
+    cz_gfx_direct_end();                /* nothing to do */
+    CHECK(!cz_gfx_pending());
+    /* an overlay that comes up while the last transfer is waited for */
+    while_waiting = ov_up;
+    CHECK(!cz_gfx_direct(b) && cz_gfx_pending());
+    while_waiting = NULL;
+    cz_gfx_present();
+    CHECK(panel[15 * CZ_LCD_WIDTH + 15] == 0x001F && panel[0] == b[0] && !cz_gfx_direct_active());
+    cz_gfx_set_overlay(NULL, NULL);
+    cz_gfx_present();
+    /* refusals leave everything as it was */
+    show_rc = -CZ_ENOSYS;
+    CHECK(cz_gfx_direct(a) == -CZ_ENOSYS && !cz_gfx_direct_active());
+    show_rc = 0;
+    disp_on = false;
+    CHECK(cz_gfx_direct(a) < 0 && cz_gfx_direct(NULL) < 0 && !cz_gfx_direct_active());
+    disp_on = true;
+}
+
 int main(void)
 {
     test_rect_helpers();
@@ -473,6 +531,7 @@ int main(void)
     test_limit();
     test_present();
     test_overlay();
+    test_direct();
     test_lines();
     test_shapes();
     test_antialias();

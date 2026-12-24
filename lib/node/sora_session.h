@@ -14,6 +14,7 @@ static struct {
     unsigned dirty_count;
     size_t dirty_bytes;
     char model[80];
+    char last[256];             /* the response the server keeps of this chat, for the Responses API */
     bool recorded, flushing;
 } chat;
 
@@ -114,7 +115,9 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
     if (argc==3 && chat_string(a) && chat_string(a+1) && chat_string(a+2)) {
         if (a[0].len>=sizeof chat.scope || a[1].len>262144) return "Invalid session input";
         if (strcmp(chat.scope,a[0].data)) {
-            chat_reset();
+            /* Another server or model: the chat goes on, but that server has nothing of it yet. */
+            if (!cz_sora_flush()) cz_printk("sora: chat not saved before the server changed\n");
+            chat.last[0]=0;
             strlcpy(chat.scope,a[0].data,sizeof chat.scope);
             strlcpy(chat.model,a[2].data,sizeof chat.model);
         }
@@ -139,7 +142,13 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
         out->text=chat_chunk();
         return NULL;
     }
-    if (argc!=2 || !chat_string(a) || a[1].kind!=OX_NUM || chat.cursor ||
+    if (argc==1 && a->kind==OX_NUM) {
+        out->text=chat.last;
+        return NULL;
+    }
+    /* With the third argument the server may have known the chat: not all of it was sent. */
+    const bool kept=argc==3 && a[2].kind==OX_STR && a[2].len<sizeof chat.last && a[2].len==strlen(a[2].data);
+    if ((argc!=2 && !kept) || !chat_string(a) || a[1].kind!=OX_NUM || (chat.cursor && !kept) ||
         !(a[1].value>=0 && a[1].value<=2147483647)) return "Invalid session reply";
     chat_turn_t *t=chat.pending;
     size_t bytes=sizeof(*t)+strlen(t->question)+a[0].len+2;
@@ -152,6 +161,8 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
     else chat.head=t;
     chat.tail=t;
     chat.pending=NULL;
+    chat.cursor=NULL;
+    strlcpy(chat.last,kept?a[2].data:"",sizeof chat.last);
     chat.used+=bytes;
     chat.turns++;
     chat.recorded=true;

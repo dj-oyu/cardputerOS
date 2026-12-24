@@ -24,7 +24,6 @@ const ENTRIES: &[(&str, &str, i32)] = &[
     ("Save", "Ctrl+S", -7),
     ("Save as", "Ctrl+Shift+S", -23),
     ("Find", "Ctrl+F", -26),
-    #[cfg(node)]
     ("Run / Preview", "F5", -37),
     #[cfg(all(czc, node))]
     ("Build / CZC", "tsgo + esbuild", BUILD_CZC),

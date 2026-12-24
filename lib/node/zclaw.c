@@ -7,6 +7,7 @@ static bool agent_finished;
 #include <cz/mem.h>
 #include <cz/esbuild.h>
 #include <cz/services.h>
+#include <cz/tgl.h>
 #include <cz/tty.h>
 #include <cz/ui.h>
 #include <cz/vfs.h>
@@ -156,6 +157,38 @@ void cz_sora_open_file(void)
     if (cz_zcode_from_sora(sora.path)) cz_ui_toast("zcodeを開けません", 1200);
 }
 
+static bool play_asked;
+bool cz_sora_play_asked(void)
+{
+    const bool r = play_asked;
+    play_asked = false;
+    return r;
+}
+
+/* Sora sees one still picture of a sketch; this is for the user. */
+int cz_sora_play(void)
+{
+    const size_t n = strlen(sora.path);
+    if (n < 3 || strcmp(sora.path + n - 2, ".c")) { cz_ui_toast("再生できるスケッチがありません", 1500); return 0; }
+    /* One sketch runs at a time, and Sora is trying hers. */
+    if (sora.busy) { cz_ui_toast("ソラの作業が終わったら再生できます", 1500); return 0; }
+    char path[sizeof sora.path];
+    strlcpy(path, sora.path, sizeof path);
+    char *text = NULL;
+    size_t len = 0;
+    if (cz_read_file(path, &text, &len)) { cz_ui_toast("ファイルを開けません", 1500); return 0; }
+    tgl_error_t err = {0};
+    const int rc = tgl_preview(path, text, len, &err);
+    cz_free(text);
+    if (rc == 1) {
+        char line[160];
+        snprintf(line, sizeof line, "%d: %s", err.line, err.msg);
+        cz_ui_toast(line, 3000);
+    }
+    cz_ui_request_redraw();
+    return rc < 0 ? -1 : 0;
+}
+
 void cz_sora_review(void)
 {
     if (strncmp(sora.path,"/wt/",4)) {
@@ -192,6 +225,7 @@ static int request(void *arg)
     chat.recorded=false;
     if (request_kind!=MESSAGE || *prompt=='/') cz_sora_flush();
     u64 start=cz_time_ms();
+    cz_pm_hold(CZ_PM_HOLD_WAIT);
     bool online=cz_setting_get_int("sora.online",1)!=0;
     sora.provider[0]=sora.model[0]=sora.result[0]=0;
     sora.expression_end=0;
@@ -211,7 +245,10 @@ static int request(void *arg)
     agent_finished=false;
     if (dev) {
         char *args[]={"node",AGENT,project,prompt,request_kind==REVIEW?"review":request_kind==ASK?"ask":"auto",NULL};
+        cz_stat_t st;
         if (!online) strlcpy(answer,"外部通信がオフです。",sizeof answer);
+        else if (cz_stat("/sd/zclaw/inference.json",&st))
+            strlcpy(answer,"推論サーバーが未設定だよ。設定の「ホームとZClaw」→「推論サーバー」で、接続先を教えてね。",sizeof answer);
         else rc=cz_sora_run(&tty,5,args);
         if (!agent_finished) {
             rc=1;
@@ -271,10 +308,11 @@ static int request(void *arg)
     }
     if (dev) cz_printk("zclaw agent DONE task=%d result=%s\n",agent_task,sora.result);
     activity_end(true); /* interrupted in the middle of a tool */
+    cz_pm_release(CZ_PM_HOLD_WAIT);
     sora.busy = false;
     const cz_app_t *fg = cz_ui_foreground();
     sora.unread = true;
-    if (fg && !strcmp(fg->id, "launcher")) cz_ui_request_redraw();
+    if (fg && !strcmp(fg->id, "launcher")) cz_ui_request_tick();
     return rc;
 }
 
@@ -296,13 +334,39 @@ static bool start_request(const char *text, enum request_kind kind)
         return false;
     }
     sora.busy=true;
-    sora.draft[0]=0;
+    sora.draft[0]=sora.live[0]=0;
     return true;
+}
+
+bool cz_sora_ask(const char *tree, const char *text)
+{
+    cz_stat_t st;
+    if (!*text || strlen(text) >= sizeof prompt || cz_stat(CZ_SORA_APP, &st) || !cz_sora_enabled() || sora.busy) return false;
+    if (tree) {
+        char dir[32];
+        if (!*tree || strlen(tree) >= sizeof project ||
+            strspn(tree, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(tree)) return false;
+        snprintf(dir, sizeof dir, "/wt/%s", tree);
+        if (cz_stat(dir, &st) || !st.is_dir) return false;
+        strlcpy(project, tree, sizeof project);
+        discard_edit();
+        snprintf(sora.path, sizeof sora.path, "/wt/%s/", tree);        /* Sora.js takes the worktree from here */
+    }
+    return start_request(text, tree ? AUTO : MESSAGE) && !cz_app_launch("zclaw", NULL);
 }
 
 static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
 {
-    if (argc && args[0].kind==OX_BOOL) {out->text=sora.path;return;}
+    if (argc && args[0].kind==OX_BOOL) {
+        if (!args[0].value) out->text=sora.path;
+        else if (argc==2 && owner && owner==cz_proc_self()) {
+            if (args[1].kind!=OX_STR || args[1].len>=sizeof sora.live || !strcmp(sora.live,args[1].data)) return;
+            strlcpy(sora.live,args[1].data,sizeof sora.live);
+            const cz_app_t *fg=cz_ui_foreground();
+            if (fg && !strcmp(fg->id,"launcher")) cz_ui_request_tick();
+        } else if (argc==1 && sora.busy) out->text=sora.live;
+        return;
+    }
     if (argc && args[0].kind==OX_NUM) {
         u64 now=cz_time_ms();
         if (now>=sora.expression_end) return;
@@ -455,7 +519,7 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
         out->value=(sora.activity.editing && !sora.activity.finished) || cz_time_ms()<edit_until;
         return NULL;
     }
-    if (op==18 && role==2 && !argc) {
+    if (op==22 && role==2 && !argc) {
         out->kind=OX_BOOL;
 #ifdef CZ_RIG_JS
         out->kind=OX_NUM;
@@ -472,6 +536,11 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
     if (op==15 && role==2 && !argc) {
         out->kind=OX_BOOL;
         if (!sora.busy && !chat.flushing && cz_sora_flush()) { chat_reset(); out->value=1; }
+        return NULL;
+    }
+    if (op==18 && role==2 && !argc) {
+        play_asked=true;                    /* the preview belongs to the UI thread */
+        cz_ui_request_tick();
         return NULL;
     }
     if (op==13) {
@@ -507,7 +576,7 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
     }
     if (op==6) {out->text=sora.draft;return NULL;}
     if (op==8) {out->kind=OX_BOOL;out->value=cz_setting_get_int("sora.motion",1)!=0;return NULL;}
-    if (op==16 && (role==2 || role==4) && !argc) {out->kind=OX_NUM;out->value=cz_sora_skin();return NULL;}
+    if (op==21 && (role==2 || role==4) && !argc) {out->kind=OX_NUM;out->value=cz_sora_skin();return NULL;}
     if (op==17 && role==2 && !argc) {
         /* Match Home, including the legacy setting, independently of VM TZ. */
         int offset=cz_setting_get_int("time.tz_offset_min",cz_setting_get_int("time.tz_min",0));

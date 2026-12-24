@@ -15,6 +15,7 @@
 #include <cz/services.h>
 #include <cz/tailscale.h>
 #include <cz/v3d.h>
+#include <cz/tgl.h>
 #include <cz/vfs.h>
 #include <cz/video.h>
 #include <cz/wireless.h>
@@ -66,6 +67,7 @@ SIZE(cz_v3d_frame_t, 88);
 SIZE(cz_i420_t, 40);
 SIZE(cz_box_t, 16);
 SIZE(cz_video_stats_t, 40);
+SIZE(tgl_error_t, 128);
 
 /* tools/appsdk.py reads these two out of the linked app. */
 _Static_assert(offsetof(cz_app_t, icon) == 16 && offsetof(cz_app_t, glyph) == 24 && offsetof(cz_app_t, color) == 26 &&
