@@ -71,6 +71,14 @@ static struct module_request {
 static size_t module_result;
 
 /* WAITING publishes the request. WAKE publishes the bytes and length + 1. */
+static bool module_allowed(const char *name)
+{
+    if (strncmp(source_path,"/wt/",4)) return !strncmp(name,"/sd/",4);
+    const char *end=strchr(source_path+4,'/');
+    return end && !strncmp(name,source_path,(size_t)(end-source_path)+1) &&
+        !strstr(name,"/../") && !strchr(name,'\\');
+}
+
 static size_t read_module(struct module_request *m)
 {
     if (!memchr(m->name,0,sizeof(m->name))) return 0;
@@ -78,10 +86,10 @@ static size_t read_module(struct module_request *m)
         const char *name = m->name+1;
         cz_stat_t st;
         if (!strcmp(name,"/sd")) return 2;
-        if (strncmp(name,"/sd/",4) || cz_stat(name,&st)) return 0;
+        if (!module_allowed(name) || cz_stat(name,&st)) return 0;
         return st.is_dir ? 2 : 1;
     }
-    if (strncmp(m->name,"/sd/",4) ||
+    if (!module_allowed(m->name) ||
         !strcasecmp(m->name,destination)) return 0;
     cz_file_t *f;
     if (cz_open(m->name,CZ_O_RDONLY,&f)) return 0;
@@ -634,6 +642,27 @@ static size_t preview_limit(const char *path)
 }
 #endif
 
+static cz_waitq_t idle = CZ_WAITQ_INIT(idle);
+static void unlock_compiler(void)
+{
+    console = NULL;
+    cz_waitq_wake_all(&idle);
+}
+
+#ifdef CZ_SELFTEST_ESBUILD
+/* There is one compiler. An app that opens while an agent starts compiles at the same time: wait for it.
+ * False: stopped, or still busy after a minute. The timeout only looks for a stop request. */
+static bool acquire(cz_tty_t *tty)
+{
+    const u64 end = cz_time_us() + 60000000u;
+    while (console) {
+        if (cz_proc_stopping() || cz_shell_interrupted(tty) || cz_time_us() > end) return false;
+        cz_wait_event(&idle, !console, 200);
+    }
+    return true;
+}
+#endif
+
 static int run_probe(cz_tty_t *tty, int argc, char **argv,
                      const char *draft, size_t length, char **result)
 {
@@ -661,7 +690,7 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
 #ifdef CZ_SELFTEST_ESBUILD
     if (editor) {
         destination[0] = 0;
-        if (length > preview_limit(argv[2]) || strncmp(argv[2],"/sd/",4) ||
+        if (length > preview_limit(argv[2]) || (strncmp(argv[2],"/sd/",4) && strncmp(argv[2],"/wt/",4)) ||
             strlcpy(source_path,argv[2],sizeof(source_path)) >= sizeof(source_path))
             return 1;
         source_cmd = true;
@@ -834,7 +863,7 @@ done:;
 #else
     if (draft) {
 #endif
-        console = NULL;
+        unlock_compiler();
         return rc;
     }
     u64 end = cz_time_us();
@@ -847,7 +876,7 @@ done:;
     else
 #endif
     if (!rc) cz_tty_puts(tty,"G3 heap ok\n");
-    console = NULL;
+    unlock_compiler();
     return rc;
 }
 static int probe(cz_tty_t *tty, int argc, char **argv)
@@ -867,8 +896,11 @@ int cz_czc_build(cz_tty_t *tty, const char *path, const char *draft, size_t leng
     if (cz_czc_cached(path,draft,length,info)) return 0;
     if (cz_proc_stopping()) return 130;
     if (console) {
-        strlcpy(error,"Compiler busy",capacity);
-        return 1;
+        if (!acquire(tty)) {
+            strlcpy(error,"Compiler busy",capacity);
+            return cz_proc_stopping() ? 130 : 1;
+        }
+        if (cz_czc_cached(path,draft,length,info)) return 0;    /* it was this file */
     }
     written = 0;
     building = info;
@@ -916,8 +948,9 @@ int cz_esbuild_preview(cz_tty_t *tty, const char *path, const char *draft,
                        size_t length, char *error, size_t capacity, char **result)
 {
     *result = NULL;
-    if (console || length > preview_limit(path)) {
-        strlcpy(error,console ? "esbuild busy" : "Entry too large",capacity);
+    const bool large = length > preview_limit(path);
+    if (large || !acquire(tty)) {
+        strlcpy(error,large ? "Entry too large" : "esbuild busy",capacity);
         return 1;
     }
     written = 0;

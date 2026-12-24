@@ -577,6 +577,8 @@ static void hold(int what, int delta)
         if (pm.ready)
             gov_kick();
     }
+    if (what & CZ_PM_HOLD_WAIT)
+        pm.sm.wait = CZ_MAX(pm.sm.wait + delta, 0);
     if (what & CZ_PM_HOLD_DISPLAY) {
         if (!pm.ready) {
             pm.sm.hold_display = CZ_MAX(pm.sm.hold_display + delta, 0);

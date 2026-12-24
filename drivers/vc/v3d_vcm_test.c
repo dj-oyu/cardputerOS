@@ -277,3 +277,113 @@ int cz_v3d_store_test(cz_tty_t *tty)
     cz_dma_free(a);
     return 0;
 }
+
+/* `v3d earlyz test`: the same frames without and with early-Z must be equal in
+ * every pixel.  Full-screen layers front to back (what early-Z is for) and
+ * back to front (nothing to drop), triangles that cut through each other, and
+ * the same triangles twice in other colours: there the second one lies at the
+ * same depth and must win.  Prints the render time (best of 5) and how many
+ * quads the V3D dropped before shading. */
+#define EZ_LAYERS 40
+#define EZ_TRIS   60
+
+static u32 ez_scene(cz_v3d_nv_vertex_t *vb, int scene)
+{
+    u32 nv = 0, seed = 4711u;
+    if (scene < 2) {
+        for (int i = 0; i < EZ_LAYERS; i++) {
+            const int depth = scene == 0 ? i : EZ_LAYERS - 1 - i;
+            for (int k = 0; k < 6; k++) {
+                const bool right = k == 1 || k == 3 || k == 4, low = k == 2 || k >= 4;
+                vb[nv++] = (cz_v3d_nv_vertex_t){
+                    .xs = (i16)(right ? CZ_LCD_WIDTH * 16 : 0), .ys = (i16)(low ? CZ_LCD_HEIGHT * 16 : 0),
+                    .zs = (float)(depth + 1) / (float)(EZ_LAYERS + 2), .rhw = 1.0f,
+                    .r = (float)(i % 8) / 7.0f, .g = right ? 1.0f : 0.0f, .b = low ? 1.0f : 0.0f };
+            }
+        }
+        return nv;
+    }
+    for (int i = 0; i < EZ_TRIS * 3; i++) {
+        cz_v3d_nv_vertex_t *v = &vb[nv++];
+        v->xs = (i16)(((int)(vt_rand(&seed) % 480u) - 80) * 16);
+        v->ys = (i16)(((int)(vt_rand(&seed) % 330u) - 80) * 16);
+        v->zs = (float)(vt_rand(&seed) % 1000u) / 1000.0f;
+        v->rhw = 1.0f;
+        v->r = (float)(vt_rand(&seed) % 256u) / 255.0f;
+        v->g = (float)(vt_rand(&seed) % 256u) / 255.0f;
+        v->b = (float)(vt_rand(&seed) % 256u) / 255.0f;
+    }
+    if (scene == 3)
+        for (u32 i = 0; i < EZ_TRIS * 3u; i++) {
+            vb[nv] = vb[i];
+            vb[nv].r = 1.0f - vb[i].r;
+            vb[nv].g = 1.0f - vb[i].g;
+            nv++;
+        }
+    return nv;
+}
+
+static u32 ez_count(u32 event)
+{
+    u32 ev[CZ_V3D_PERF_MAX], n[CZ_V3D_PERF_MAX];
+    const int k = cz_v3d_perf_read(ev, n);
+    for (int i = 0; i < k; i++)
+        if (ev[i] == event)
+            return n[i];
+    return 0;
+}
+
+int cz_v3d_early_z_test(cz_tty_t *tty)
+{
+    static const char *const names[] = { "front to back", "back to front", "crossing", "same depth" };
+    u32 cap = 0;
+    const bool present = cz_v3d_init() == 0;
+    cz_v3d_nv_vertex_t *vb = present ? cz_v3d_vertex_buffer(&cap) : NULL;
+    if (!vb || cap < EZ_TRIS * 6u) {
+        cz_tty_printf(tty, "earlyz test: no V3D here\n");
+        return 1;
+    }
+    const u32 npx = (u32)CZ_LCD_WIDTH * CZ_LCD_HEIGHT;
+    u16 *out[2] = { cz_dma_alloc(npx * 2u, 64), cz_dma_alloc(npx * 2u, 64) };
+    const bool was = cz_v3d_early_z();
+    int rc = out[0] && out[1] ? 0 : -CZ_ENOMEM;
+    u32 total = 0;
+    cz_v3d_perf_enable(true);
+    for (int scene = 0; scene < 4 && !rc; scene++) {
+        cz_v3d_frame_t f = { .verts = vb, .count = ez_scene(vb, scene), .mode = CZ_V3D_PRIM_TRIANGLES,
+                             .w = CZ_LCD_WIDTH, .h = CZ_LCD_HEIGHT, .clear_rgb565 = 0x0861u, .depth_test = true };
+        u32 best[2] = { ~0u, ~0u }, clipped[2] = { 0 }, cycles[2] = { 0 };
+        for (int on = 0; on < 2 && !rc; on++) {
+            cz_v3d_set_early_z(on != 0);
+            f.out_rgb565 = out[on];
+            memset(out[on], on ? 0xaa : 0x55, npx * 2u);
+            for (int i = 0; i < 5 && !rc; i++) {
+                cz_v3d_stats_t st;
+                rc = cz_v3d_submit_frame(&f, &st);
+                if (!rc && st.render_us < best[on])
+                    best[on] = st.render_us;
+            }
+            clipped[on] = ez_count(2);
+            cycles[on] = ez_count(15);
+        }
+        if (rc)
+            break;
+        u32 wrong = 0;
+        for (u32 i = 0; i < npx; i++)
+            wrong += out[0][i] != out[1][i];
+        total += wrong;
+        cz_tty_printf(tty, "earlyz %-13s: render %u -> %u us, fragment cycles %u -> %u, quads clipped %u -> %u, %u wrong\n",
+                      names[scene], best[0], best[1], cycles[0], cycles[1], clipped[0], clipped[1], wrong);
+    }
+    cz_v3d_perf_enable(false);
+    cz_v3d_set_early_z(was);
+    for (int i = 0; i < 2; i++)
+        if (out[i])
+            cz_dma_free(out[i]);
+    if (rc) {
+        cz_tty_printf(tty, "earlyz test: failed (%d)\n", rc);
+        return 1;
+    }
+    cz_tty_printf(tty, "earlyz test: %u wrong in all\n", total);
+    return total != 0;
+}

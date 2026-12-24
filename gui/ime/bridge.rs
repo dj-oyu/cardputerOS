@@ -3,9 +3,18 @@ use alloc::boxed::Box;
 
 #[no_mangle]
 pub extern "C" fn cz_skk_new() -> *mut Ime {
-    let mut state = Ime::default();
-    state.kana = true;
-    Box::into_raw(Box::new(state))
+    Box::into_raw(Box::new(Ime::default()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn cz_ime_mode(state: *const Ime) -> i32 {
+    let Some(ime) = state.as_ref() else { return 0 };
+    if !ime.words.is_empty() { 4 }
+    else if ime.reading.is_some() { 3 }
+    else if ime.pending() { 2 }
+    else if ime.kata && ime.kana { 5 }
+    else if ime.kana { 1 }
+    else { 0 }
 }
 
 #[no_mangle]
@@ -24,11 +33,7 @@ pub unsafe extern "C" fn cz_skk_feed(
     cap: usize,
 ) -> i32 {
     let ime = &mut *state;
-    let action = if key == ENTER && !ime.pending() {
-        Action::Pass
-    } else {
-        ime.feed(key, lookup)
-    };
+    let action = ime.feed(key, lookup);
     let mut result = 0;
     let mut hint = String::new();
     match action {

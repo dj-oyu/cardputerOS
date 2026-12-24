@@ -14,6 +14,8 @@ mod inlay;
 mod layout;
 #[path = "settings.rs"]
 mod settings;
+#[path = "sketch.rs"]
+mod sketch;
 #[path = "storage.rs"]
 mod storage;
 #[path = "widgets.rs"]
@@ -37,6 +39,7 @@ extern "C" {
     fn cz_free(p: *mut u8);
     fn cz_zcode_panic() -> !;
     fn cz_zcode_wait(shift: *mut u8) -> i32;
+    fn cz_zcode_back(from_sora: bool);
     #[cfg(not(atlas))]
     fn cz_zcode_text(x: i32, y: i32, p: *const u8, n: usize, fg: u16, bg: u16, tiny: i32) -> i32;
     fn cz_gfx_fill_rect(x: i32, y: i32, w: i32, h: i32, c: u16);
@@ -131,6 +134,19 @@ fn is_js(path: &str) -> bool {
     })
 }
 
+/// The text, NUL-terminated.
+fn source(e: &Editor) -> Result<String, &'static str> {
+    let snapshot = e.doc.text.clone();
+    let mut src = String::new();
+    src.try_reserve_exact(snapshot.len_bytes()+1).map_err(|_| "Not enough memory")?;
+    for (i, chunk) in snapshot.chunks().enumerate() {
+        src.push_str(chunk);
+        if i % 32 == 31 { unsafe { cz_yield() } }
+    }
+    src.push('\0');
+    Ok(src)
+}
+
 #[cfg(node)]
 fn preview(e: &Editor, path: &str, build: bool) -> Result<bool, &'static str> {
     use alloc::ffi::CString;
@@ -143,17 +159,10 @@ fn preview(e: &Editor, path: &str, build: bool) -> Result<bool, &'static str> {
         return Err("Build requires SD TS, TSX or JSX");
     }
     if !compile && !is_js(path) {
-        return Err("Open a JS, TS, JSX or TSX file");
+        return Err("Open a C, JS, TS, JSX or TSX file");
     }
     let name = CString::new(path).map_err(|_| "Invalid path")?;
-    let snapshot = e.doc.text.clone();
-    let mut src = String::new();
-    src.try_reserve_exact(snapshot.len_bytes()+1).map_err(|_| "Not enough memory")?;
-    for (i, chunk) in snapshot.chunks().enumerate() {
-        src.push_str(chunk);
-        if i % 32 == 31 { unsafe { cz_yield() } }
-    }
-    src.push('\0');
+    let src = source(e)?;
     // Start or refresh the idle owner from the editor. A thread created
     // inside the preview process would keep that process alive on Esc.
     #[cfg(typescript)]
@@ -166,7 +175,7 @@ fn preview(e: &Editor, path: &str, build: bool) -> Result<bool, &'static str> {
     Ok(unsafe { cz_node_preview(name.as_ptr(), src.as_ptr(), src.len()-1, mode) } < 0)
 }
 
-fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
+fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame, from_sora: bool) {
     let d = &e.doc;
     let row = d.text.byte_to_line(d.at);
     let col = d.text.byte_to_char(d.at) - d.text.line_to_char(row);
@@ -212,6 +221,8 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
             }
         } else if is_js(path) {
             "JAVASCRIPT"
+        } else if sketch::is_c(path) {
+            "TINYGL C"
         } else if e.source {
             "SOURCE"
         } else {
@@ -221,8 +232,11 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
         ACTIVE,
     );
     ui.label(212, 3, e.ime.label(), GREEN, ACTIVE);
-    let diagnostic = is_ts(path) && msg.starts_with("TS") && !e.ime.pending();
-    layout::document(e, row, frame, is_ts(path) || is_js(path), diagnostic);
+    let c = sketch::is_c(path);
+    let help = c && msg.starts_with("? ");
+    let diagnostic = (is_ts(path) && msg.starts_with("TS") || c && msg.starts_with("GL ") || help)
+        && !e.ime.pending();
+    layout::document(e, row, frame, is_ts(path) || is_js(path) || c, c, diagnostic);
     if e.ime.pending() {
         fill(0, 141, 320, 16, ACTIVE);
         fill(0, 141, 2, 16, BLUE);
@@ -243,15 +257,21 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
     if diagnostic {
         const PANEL: u16 = 0x2905;
         ui.rect(0, 133, 320, 37, PANEL);
-        ui.rect(0, 133, 3, 37, ERROR);
+        ui.rect(0, 133, 3, 37, if help { BLUE } else { ERROR });
         let mut parts = msg.splitn(3, ' ');
         let code = parts.next().unwrap_or("");
         let location = parts.next().unwrap_or("");
-        let message = parts.next().unwrap_or("");
+        let message = if help { &msg[2..] } else { parts.next().unwrap_or("") };
         let (line, col) = location.split_once(':').unwrap_or(("?", "?"));
         frame.label.clear();
-        let _ = write!(frame.label, "{}   Ln {}  Col {}", code, line, col);
-        ui.label(8, 136, &frame.label, ERROR, PANEL);
+        let _ = if help {
+            write!(frame.label, "TinyGL")
+        } else if col == "1" && c {
+            write!(frame.label, "{}   Ln {}", code, line)
+        } else {
+            write!(frame.label, "{}   Ln {}  Col {}", code, line, col)
+        };
+        ui.label(8, 136, &frame.label, if help { BLUE } else { ERROR }, PANEL);
         if frame.error.is_some() {
             ui.label(242, 136, "^E Jump", 0xffff, PANEL);
         }
@@ -289,12 +309,14 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
             "Space Convert  Enter OK  Esc"
         } else if !e.ime.label().is_empty() {
             "Shift Read  q Kana  l ASCII"
-        } else if cfg!(czgitfs) && path.starts_with("/wt/") {
-            "Esc Menu   ^K czgit   ^S Save"
-        } else if is_ts(path) && cfg!(typescript) {
-            "Esc Menu  ^Enter Check  ^S Save"
+        } else if from_sora && c {
+            "Esc ZClaw   F5 Run   ^S Save"
+        } else if from_sora {
+            "Esc ZClaw   ^M Menu   ^S Save"
+        } else if c {
+            "F5 Run ^Enter Check ^Space List"
         } else {
-            "Esc Menu   ^O Open   ^S Save"
+            "Esc Home    ^M Menu   ^S Save"
         },
         0xffff,
         BAR,
@@ -344,7 +366,12 @@ fn blank() -> Draft {
 }
 
 #[no_mangle]
-pub extern "C" fn cz_zcode_run() {
+pub unsafe extern "C" fn cz_zcode_run(path: *const core::ffi::c_char, from_sora: bool) {
+    let requested = if path.is_null() {
+        None
+    } else {
+        unsafe { core::ffi::CStr::from_ptr(path) }.to_str().ok().map(alloc::string::String::from)
+    };
     #[cfg(atlas)]
     atlas::load_setting();
     #[cfg(heap_profile)]
@@ -355,31 +382,32 @@ pub extern "C" fn cz_zcode_run() {
     if !ptr.is_null() {
         // swap takes exclusive ownership of the Box left by edit().
         let draft = unsafe { Box::from_raw(ptr) };
-        edit(*draft, "Restored draft   Ctrl+S Save");
+        edit(*draft, "Restored draft   Ctrl+S Save", from_sora);
         return;
     }
-    match storage::open("/sd/zcode.md", true) {
-        Ok(draft) => edit(draft, ""),
+    match storage::open(requested.as_deref().unwrap_or("/sd/zcode.md"), requested.is_none()) {
+        Ok(draft) => edit(draft, "", from_sora),
         Err(reason) => {
             let mut msg = reason;
             loop {
                 fill(0, 0, 320, 170, BG);
-                text(8, 54, "Cannot open /sd/zcode.md", CODE, BG, false);
+                text(8, 54, "Cannot open document", CODE, BG, false);
                 text(8, 78, msg, FG, BG, true);
                 text(
                     8,
                     103,
-                    "Ctrl+O Open   Ctrl+N New   Esc Close",
+                    "Ctrl+O Open   Ctrl+N New   Esc Back",
                     BLUE,
                     BG,
                     true,
                 );
                 unsafe { cz_gfx_present() }
                 match unsafe { cz_zcode_wait(&mut 0) } {
-                    -1 | -8 => return,
-                    -24 => return edit(blank(), ""),
+                    -1 => return,
+                    -8 => return unsafe { cz_zcode_back(from_sora) },
+                    -24 => return edit(blank(), "", from_sora),
                     -25 => match storage::pick(false) {
-                        Ok(Some(draft)) => return edit(draft, ""),
+                        Ok(Some(draft)) => return edit(draft, "", from_sora),
                         Err(e) => msg = e,
                         _ => {}
                     },
@@ -390,7 +418,7 @@ pub extern "C" fn cz_zcode_run() {
     }
 }
 
-fn edit(draft: Draft, mut msg: &'static str) {
+fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
     let Draft {
         editor: mut e,
         mut file,
@@ -398,6 +426,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
     let mut frame = layout::Frame::default();
     let mut query = String::new();
     let mut shift = 0u8;
+    let mut report = sketch::Report::default();
     #[cfg(typescript)]
     let mut check = check::Checker::default();
     loop {
@@ -425,7 +454,14 @@ fn edit(draft: Draft, mut msg: &'static str) {
         } else {
             msg
         };
-        draw(&mut e, &file.path, status, &mut frame);
+        let status = match report.show(&e.doc) {
+            Some((text, span)) if msg.is_empty() && sketch::is_c(&file.path) => {
+                frame.error = span;
+                text
+            }
+            _ => status,
+        };
+        draw(&mut e, &file.path, status, &mut frame, from_sora);
         let key = unsafe { cz_zcode_wait(&mut shift) };
         // Redraw wakes a blocked editor. A modal prompt or HOME can consume
         // that event too, so also collect before rendering and on resume.
@@ -433,6 +469,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
         if key == -2 {
             continue;
         }
+        report.key();
         #[cfg(typescript)]
         let completing = frame.popup.completing();
         #[cfg(typescript)]
@@ -460,7 +497,12 @@ fn edit(draft: Draft, mut msg: &'static str) {
             }
             ime::Action::Pass => {}
         }
+        // Only an unconsumed Esc navigates. The menu's Close command
+        // still has its own discard confirmation and save guard below.
         let key = if key == -8 {
+            unsafe { cz_zcode_back(from_sora) };
+            -1
+        } else if key == -40 {
             match settings::menu(!e.doc.text.is_instance(&e.saved), #[cfg(inlays)] &mut frame.hints) {
                 settings::Choice::Back(note) => {
                     msg = note;
@@ -471,14 +513,21 @@ fn edit(draft: Draft, mut msg: &'static str) {
         } else {
             key
         };
+        let key = if key == -37 && sketch::is_c(&file.path) {
+            match report.start(&mut e, &file.path, true) {
+                Ok(true) => -1,
+                Ok(false) => continue,
+                Err(note) => { msg = note; continue; }
+            }
+        } else { key };
         #[cfg(node)]
-        let key = if key == -37 || (cfg!(czc) && key == -39) {
-            let build = key == -39;
+        let key = if key == -37 || (cfg!(czc) && key == settings::BUILD_CZC) {
+            let build = key == settings::BUILD_CZC;
             if build && (file.busy() || !e.doc.text.is_instance(&e.saved)) {
                 msg = "Save before Build (Ctrl+S)";
                 continue;
             }
-            draw(&mut e, &file.path, if build { "Build" } else { "Preview" }, &mut frame);
+            draw(&mut e, &file.path, if build { "Build" } else { "Preview" }, &mut frame, from_sora);
             #[cfg(inlays)]
             if build { frame.hints.clear(); }
             match preview(&e, &file.path, build) {
@@ -487,6 +536,22 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 Err(why) => { msg = why; continue; }
             }
         } else { key };
+        #[cfg(zclaw)]
+        if key == -39 {
+            extern "C" {
+                fn cz_sora_from_editor(path: *const core::ffi::c_char) -> bool;
+            }
+            if file.busy() || e.ime.pending() || !e.doc.text.is_instance(&e.saved) {
+                msg = "Save changes first (Ctrl+S)";
+            } else if let Ok(path) = alloc::ffi::CString::new(file.path.as_str()) {
+                // Only the local path is retained. No buffer is sent to the agent.
+                if unsafe { cz_sora_from_editor(path.as_ptr()) } {
+                    return;
+                }
+                msg = "ZClaw busy or unavailable";
+            }
+            continue;
+        }
         let d = &mut e.doc;
         let at = d.at;
         if (-14..=-9).contains(&key) {
@@ -519,7 +584,16 @@ fn edit(draft: Draft, mut msg: &'static str) {
                     _ => check.next(d, key == -36),
                 }
             }
-            -29 if is_ts(&file.path) => {
+            #[cfg(not(node))]
+            -37 => msg = "Open a .c file (TinyGL)",
+            -30 if sketch::is_c(&file.path) => msg = report.explain(d),
+            -34 if sketch::is_c(&file.path) => msg = report.complete(&mut e),
+            -4 if sketch::is_c(&file.path) => {
+                if let Err(note) = report.start(&mut e, &file.path, false) {
+                    msg = note;
+                }
+            }
+            -29 if is_ts(&file.path) || sketch::is_c(&file.path) => {
                 if let Some(span) = &frame.error {
                     d.at = span.start;
                     d.anchor = None;
@@ -532,10 +606,11 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 }
                 #[cfg(not(typescript))]
                 {
-                    msg = "Build with CZ_TYPESCRIPT";
+                    msg = "Build with --oxide";
                 }
             }
-            -3 | -21 | -22 if is_ts(&file.path) || is_js(&file.path) => msg = "Markdown only",
+            -3 | -21 | -22
+                if is_ts(&file.path) || is_js(&file.path) || sketch::is_c(&file.path) => msg = "Markdown only",
             -3 => e.source = !e.source,
             -4 => e.toggle(),
             -5 | -6 => e.history(key == -6),

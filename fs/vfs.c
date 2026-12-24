@@ -918,6 +918,28 @@ int cz_publish_file(const char *path, const void *data, size_t len, bool append,
     return rc;
 }
 
+int cz_replace_unchanged(const char *path, const void *expected, size_t size,
+                         const void *data, size_t len)
+{
+    if (!path || !expected || (!data && len)) return -CZ_EINVAL;
+    cz_mutex_lock(&vfs_lock);
+    cz_stat_t st;
+    int rc = cz_stat(path, &st);
+    if (!rc && (st.is_dir || st.size != size)) rc = -CZ_EAGAIN;
+    if (!rc) {
+        char *current;
+        size_t n;
+        rc = cz_read_file(path, &current, &n);
+        if (!rc) {
+            if (n != size || memcmp(current, expected, n)) rc = -CZ_EAGAIN;
+            cz_free(current);
+        }
+    }
+    if (!rc) rc = cz_publish_file(path, data, len, false, NULL);
+    cz_mutex_unlock(&vfs_lock);
+    return rc;
+}
+
 /* Callers either own both handles privately or hold the recursive VFS
  * mutex for the entire operation (append and resize snapshots). */
 static int copy_blocks(const cz_fs_ops_t *in, void *src, const cz_fs_ops_t *out, void *dst,

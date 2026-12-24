@@ -1,0 +1,299 @@
+/* A shader's operations as QPU instructions.  Each value gets a register for
+ * as long as it is needed (accumulators r0-r2 for the short-lived ones, else
+ * regfile A or B, whichever its partners in instructions are not in); r3
+ * stays free for constants and operands that need a move, and an SFU result
+ * stays in r4 when it can.  There is nowhere to spill to.  The instructions
+ * come out one operation at a time; the driver's scheduler pairs them. */
+#include "shader.h"
+#include "../../drivers/vc/v3d_rt_heavy_shader.h"
+#include <cz/kernel.h>
+#include <cz/mem.h>
+#include <cz/v3d.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { MAX_WORDS = V3D_QS_MAX_WORDS, NO_REG = -1, FLAGS_ONLY = -2 };
+
+typedef struct { i32 from, to; i16 reg; u8 not_r2, acc; u16 in_a, in_b; } life_t;
+typedef struct { u8 sf, ask; } flag_t;      /* sets the flags for a later one; asks for them itself */
+
+typedef struct {
+    sl_ins_t *s;                            /* a copy, with constants in registers */
+    i32 n, nv;
+    const u32 *k;
+    life_t *v;
+    flag_t *f;
+} qc_t;
+
+#define operands sl_reads
+static bool edge(const sl_ins_t *s) { return s->op >= SL_LOOP && s->op <= SL_ENDSKIP; }
+static bool asks(const sl_ins_t *s) { return s->op == SL_SEL || s->op == SL_ENDLOOP || s->op == SL_SKIP; }
+static bool sfu(const sl_ins_t *s) { return s->op >= SL_RCP && s->op <= SL_LOG2; }
+
+/* Constants a small immediate cannot hold, used often: the `most` best ones
+ * get a register for the whole program. */
+static void hoist(qc_t *q, u32 nk, i32 most)
+{
+    u32 use[1024] = { 0 }, w = 1, d = 0, stack[64];
+    for (i32 i = 0; i < q->n; i++) {
+        const sl_ins_t *s = &q->s[i];
+        i32 r[3];
+        if (s->op == SL_LOOP) { stack[d++] = w; w = CZ_MIN(w * (u32)s->c, 1u << 16); }
+        for (int j = asks(s) ? 1 : 0, m = operands(s, r); j < m; j++) if (r[j] < 0 && s->op != SL_MOV) use[~r[j]] += w;
+        if (s->op == SL_ENDLOOP) w = stack[--d];
+    }
+    i32 reg[1024];
+    memset(reg, 0xff, nk * sizeof(reg[0]));
+    i32 at = 0;
+    while (at < q->n && (q->s[at].op == SL_VARY || q->s[at].op == SL_UNIF)) at++;
+    i32 got = 0;
+    for (; got < most; got++) {
+        i32 best = -1;
+        for (u32 i = 0; i < nk; i++) if (reg[i] < 0 && use[i] > 2 && qs_simm_of(q->k[i]) < 0 && (best < 0 || use[i] > use[best])) best = (i32)i;
+        if (best < 0) break;
+        reg[best] = q->nv++;
+    }
+    memmove(q->s + at + got, q->s + at, (size_t)(q->n - at) * sizeof(*q->s));
+    q->n += got;
+    for (i32 i = at + got; i < q->n; i++) {
+        sl_ins_t *s = &q->s[i];
+        if (edge(s)) { s->b += got; continue; }
+        i32 r[3];
+        const int m = operands(s, r);
+        if (s->op == SL_MOV) continue;
+        if (m > 0 && s->a < 0 && reg[~s->a] >= 0) s->a = reg[~s->a];
+        if (m > 1 && s->b < 0 && reg[~s->b] >= 0) s->b = reg[~s->b];
+        if (m > 2 && s->c < 0 && reg[~s->c] >= 0) s->c = reg[~s->c];
+    }
+    for (u32 i = 0; i < nk; i++) if (reg[i] >= 0) q->s[at++] = (sl_ins_t){ .op = SL_MOV, .d = reg[i], .a = ~(i32)i };
+}
+
+/* Which operation leaves the flags that a later one asks for. */
+static void flags(qc_t *q)
+{
+    memset(q->f, 0, (size_t)q->n * sizeof(*q->f));
+    i32 now = -1, last = -1;                /* the value they are of; the last use */
+    for (i32 i = 0; i < q->n; i++) {
+        const sl_ins_t *s = &q->s[i];
+        if (s->op == SL_LOOP || s->op == SL_ENDSKIP) { now = -1; last = i; }
+        if (asks(s)) {
+            if (s->a < 0 || s->a != now) {
+                i32 j = i - 1;
+                while (s->a >= 0 && j > last && q->s[j].d != s->a) j--;
+                if (s->a >= 0 && j > last && q->s[j].op >= SL_FADD && q->s[j].op <= SL_XOR) q->f[j].sf = 1;
+                else q->f[i].ask = 1;
+                now = s->a;
+            }
+            last = i;
+        }
+        if (s->op == SL_ENDLOOP || s->op == SL_SKIP) { now = -1; last = i; }
+        else if (s->d >= 0 && s->d == now) now = -1;    /* written again        */
+    }
+}
+
+static void lives(qc_t *q)
+{
+    for (i32 i = 0; i < q->nv; i++) q->v[i] = (life_t){ .from = -1, .to = -1, .reg = FLAGS_ONLY };
+    for (i32 i = 0; i < q->n; i++) {
+        const sl_ins_t *s = &q->s[i];
+        i32 r[3];
+        const int m = operands(s, r);
+        for (int j = 0; j < m; j++) {
+            if (r[j] < 0 || (!j && asks(s) && !q->f[i].ask)) continue;
+            life_t *v = &q->v[r[j]];
+            v->to = i;
+            v->reg = NO_REG;
+            if (s->op == SL_COLOR) v->not_r2 = 1;
+        }
+        if (s->d >= 0) {
+            life_t *v = &q->v[s->d];
+            if (v->from < 0) v->from = i;
+            else v->to = i;                 /* a phi's second value            */
+        }
+    }
+    /* what a loop finds from before it stays until its last round */
+    for (i32 i = q->n - 1; i >= 0; i--) if (q->s[i].op == SL_ENDLOOP) {
+        const i32 start = q->s[i].b;
+        for (i32 j = 0; j < q->nv; j++) if (q->v[j].from >= 0 && q->v[j].from < start && q->v[j].to > start && q->v[j].to < i) q->v[j].to = i;
+    }
+}
+
+/* false: too few registers.  *peak: how many values there were. */
+static bool allocate(qc_t *q, i32 *peak)
+{
+    lives(q);
+    i32 held[32 * 2 + 3], now = 0;          /* A, B, r0-r2: who is in it       */
+    memset(held, 0xff, sizeof(held));
+    *peak = 0;
+    for (i32 i = 0; i < q->n; i++) {
+        const sl_ins_t *s = &q->s[i];
+        if (s->d >= 0 && q->v[s->d].from == i && q->v[s->d].reg == NO_REG) {
+            life_t *v = &q->v[s->d];
+            i32 pa = 0, pb = 0;             /* partners in A, in B (or a small immediate) */
+            bool straight = true, sfu_free = true;
+            for (i32 j = i + 1; j <= v->to; j++) {
+                const sl_ins_t *t = &q->s[j];
+                i32 r[3];
+                const int m = operands(t, r);
+                if (edge(t)) straight = false;
+                if (sfu(t) && j < v->to) sfu_free = false;
+                if (m != 2 || (t->a != s->d && t->b != s->d) || t->a == t->b) continue;
+                const i32 o = t->a == s->d ? t->b : t->a;
+                if (o < 0) { if (qs_simm_of(q->k[~o]) >= 0) pb++; }
+                else if (qa_is_ra(q->v[o].reg)) pa++;
+                else if (qa_is_rb(q->v[o].reg)) pb++;
+            }
+            i32 reg = NO_REG;
+            for (int r = 0; r < 67; r++) if (held[r] >= 0 && q->v[held[r]].to <= i) { held[r] = -1; now--; }
+            if (sfu(s) && straight && sfu_free) reg = QR_R4;
+            /* a copy of a value that ends here: the same register */
+            if (reg < 0 && s->op == SL_MOV && s->a >= 0 && q->v[s->a].to == i) {
+                const i32 o = q->v[s->a].reg;
+                const i32 at = qa_is_ra(o) ? o - QR_RA_BASE : qa_is_rb(o) ? 32 + o - QR_RB_BASE : -1;
+                if (at >= 0 && held[at] < 0) { held[at] = s->d; now++; reg = o; }
+            }
+            if (s->op == SL_VARY) straight = false;         /* reading them uses r0 and r1 */
+            if (reg < 0 && straight && v->to - i <= 12)
+                for (int r = 0; r < 3 && reg < 0; r++) if (held[64 + r] < 0 && !(r == 2 && v->not_r2)) { held[64 + r] = s->d; now++; reg = QR_R0 + r; }
+            for (int pass = 0; pass < 2 && reg < 0; pass++) {
+                const bool b = (pa > pb) ^ pass;
+                for (int r = 0; r < 32 && reg < 0; r++) if (r != 15 && held[(b ? 32 : 0) + r] < 0) {
+                    held[(b ? 32 : 0) + r] = s->d;
+                    now++;
+                    reg = b ? QRB(r) : QRA(r);
+                }
+            }
+            if (reg < 0 && straight)        /* the last places                 */
+                for (int r = 0; r < 3 && reg < 0; r++) if (held[64 + r] < 0 && !(r == 2 && v->not_r2)) { held[64 + r] = s->d; now++; reg = QR_R0 + r; }
+            if (reg < 0) return false;
+            v->reg = (i16)reg;
+        }
+        *peak = CZ_MAX(*peak, now);
+    }
+    return true;
+}
+
+static int source(qc_t *q, qpu_asm_t *a, i32 r)     /* r3 holds at most one constant */
+{
+    if (r >= 0) return q->v[r].reg;
+    const int k = qs_simm_of(q->k[~r]);
+    if (k >= 0) return QX_SIMM(k);
+    QX_LDU(QR_R3, q->k[~r]);
+    return QR_R3;
+}
+static void copy(qc_t *q, qpu_asm_t *a, u32 cond, int d, i32 r)
+{
+    if (r < 0) qa_ldi_u32(a, cond, d, q->k[~r]);
+    else if (q->v[r].reg != d) qx_mov(a, cond, d, q->v[r].reg);
+}
+
+static void emit(qc_t *q, qpu_asm_t *a)
+{
+    static const u8 op_of[] = { [SL_FADD] = QPU_OP_ADD_FADD, [SL_FSUB] = QPU_OP_ADD_FSUB, [SL_FMIN] = QPU_OP_ADD_FMIN, [SL_FMAX] = QPU_OP_ADD_FMAX,
+                                [SL_MAXABS] = QPU_OP_ADD_FMAXABS, [SL_FTOI] = QPU_OP_ADD_FTOI, [SL_ITOF] = QPU_OP_ADD_ITOF, [SL_IADD] = QPU_OP_ADD_ADD,
+                                [SL_AND] = QPU_OP_ADD_AND, [SL_OR] = QPU_OP_ADD_OR, [SL_XOR] = QPU_OP_ADD_XOR };
+    static const int sfu_of[] = { QR_SFU_RCP, QR_SFU_RSQ, QX_SFU_EXP, QX_SFU_LOG };
+    u32 mark[64], d = 0;                    /* a loop's start, or a branch to patch */
+    for (i32 i = 0; i < q->n && a->n < a->cap; i++) {
+        const sl_ins_t *s = &q->s[i];
+        if (q->f[i].ask) { const int x = source(q, a, s->a); qx_alu(a, false, QPU_OP_ADD_OR, QPU_COND_ALWAYS, true, QR_NOP, x, x); }
+        int to = s->d >= 0 ? q->v[s->d].reg : QR_NOP;
+        if (to == FLAGS_ONLY) to = QR_NOP;
+        switch (s->op) {
+        case SL_NOP: break;
+        case SL_VARY:                       /* vary * W + C, W in r3           */
+            if (!s->a) qx_mov(a, QPU_COND_ALWAYS, QR_R3, QRA(15));
+            qa_raw(a, v3d_qpu_vary_mul_w(), -1, -1, false);
+            qa_raw(a, v3d_qpu_vary_add_c(), -1, -1, false);
+            if (to != QR_NOP && to != QR_R1) qx_mov(a, QPU_COND_ALWAYS, to, QR_R1);
+            break;
+        case SL_UNIF: qx_unif(a, QPU_COND_ALWAYS, to); break;
+        case SL_MOV: if (to != QR_NOP) copy(q, a, QPU_COND_ALWAYS, to, s->a); break;
+        case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2:
+            qx_mov(a, QPU_COND_ALWAYS, sfu_of[s->op - SL_RCP], source(q, a, s->a));
+            if (to != QR_R4 && to != QR_NOP) qx_mov(a, QPU_COND_ALWAYS, to, QR_R4);
+            break;
+        case SL_FMUL: { const int x = source(q, a, s->a), y = source(q, a, s->b); qx_alu(a, true, QPU_OP_MUL_FMUL, QPU_COND_ALWAYS, false, to, x, y); break; }
+        case SL_SEL:
+            if (to == QR_NOP) break;
+            if (s->b >= 0 && q->v[s->b].reg == to) copy(q, a, s->cc ^ 1u, to, s->c);
+            else { copy(q, a, QPU_COND_ALWAYS, to, s->c); copy(q, a, s->cc, to, s->b); }
+            break;
+        case SL_LOOP: mark[d++] = qx_here(a); break;
+        case SL_ENDLOOP: (void)qx_branch(a, QPU_BR_ANY_ZC, mark[--d]); break;
+        case SL_SKIP: {
+            static const u8 none[] = { [SL_ZS] = QPU_BR_ALL_ZC, [SL_ZC] = QPU_BR_ALL_ZS, [SL_NS] = QPU_BR_ALL_NC, [SL_NC] = QPU_BR_ALL_NS };
+            mark[d++] = qx_branch_fwd(a, none[s->cc]);
+            break;
+        }
+        case SL_ENDSKIP: qx_patch(a, mark[--d], qx_here(a)); break;
+        case SL_COLOR:
+            for (u32 k = 0; k < 3; k++) {   /* the pack also clamps to 0..1    */
+                const int x = source(q, a, k == 0 ? s->a : k == 1 ? s->b : s->c);
+                qx_mov(a, QPU_COND_ALWAYS, QR_R3, x);
+                qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R3, k), -1, -1, false);
+            }
+            qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_B, 3), -1, -1, false);
+            break;
+        default: {
+            const int x = source(q, a, s->a);
+            const bool one = s->op == SL_FTOI || s->op == SL_ITOF;
+            const int y = one ? x : source(q, a, s->b);
+            qx_alu(a, false, op_of[s->op], QPU_COND_ALWAYS, q->f[i].sf, to, x, y);
+        }
+        }
+    }
+    qa_nop(a, QPU_SIG_SB_WAIT);
+    qa_raw(a, v3d_qpu_write_tlb_z(QPU_SIG_NONE), -1, -1, false);
+    qa_raw(a, v3d_qpu_write_tlb_color(QPU_SIG_NONE), -1, -1, false);
+    qa_nop(a, QPU_SIG_PROG_END);
+    qa_nop(a, QPU_SIG_NONE);
+    qa_raw(a, v3d_qpu_sb_unlock(), -1, -1, false);
+}
+
+bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
+{
+    enum { MOST = 24 };
+    /* what is done outside of the pixel needs registers: less and less of it */
+    static const struct { u8 frame, loops, most; } steps[] = { { 48, 1, 8 }, { 32, 1, 8 }, { 20, 1, 4 }, { 20, 0, 4 }, { 10, 0, 0 }, { 0, 0, 0 } };
+    const u32 room = p->nraw + SL_MAX_INPUTS + MOST;
+    qc_t q = { .k = p->k };
+    q.s = cz_malloc(room * sizeof(*q.s));
+    q.f = cz_malloc(room * sizeof(*q.f));
+    q.v = cz_malloc((p->nv + MOST) * sizeof(*q.v));
+    p->code = cz_malloc(MAX_WORDS * sizeof(u64));
+    bool ok = false;
+    i32 peak = 0;
+    err->line = err->col = 0;
+    if (!q.s || !q.f || !q.v || !p->code) strlcpy(err->msg, "out of memory", sizeof(err->msg));
+    else {
+        bool memory = true;
+        for (u32 k = 0; !ok && memory && k < CZ_ARRAY_SIZE(steps); k++) {
+          if (!(memory = sl_tidy(p, steps[k].frame, steps[k].loops))) break;
+          for (i32 most = MOST; !ok && most >= steps[k].most; most -= 4) {
+            memcpy(q.s, p->ins, p->n * sizeof(*q.s));
+            q.n = (i32)p->n;
+            q.nv = (i32)p->nv;
+            hoist(&q, p->nk, most);
+            flags(&q);
+            ok = allocate(&q, &peak);
+          }
+        }
+        if (!memory) strlcpy(err->msg, "out of memory", sizeof(err->msg));
+        else if (ok && p->cost > SL_MAX_COST) {
+            snprintf(err->msg, sizeof(err->msg), "too slow: up to %u instructions for a pixel, %u are allowed; fewer loop rounds", (unsigned)p->cost, SL_MAX_COST);
+            ok = false;
+        } else if (!ok) snprintf(err->msg, sizeof(err->msg), "too many values at the same time (%d registers): fewer variables, or compute them again", 62);
+        else {
+            qpu_asm_t a = { p->code, 0, MAX_WORDS, -1, -1, 0 };
+            emit(&q, &a);
+            ok = a.n <= MAX_WORDS;
+            p->words = ok ? cz_v3d_pack(p->code, a.n) : 0;
+            if (!ok) snprintf(err->msg, sizeof(err->msg), "too long: more than %u instructions; fewer calls, or a loop", (unsigned)MAX_WORDS);
+        }
+    }
+    cz_free(q.s);
+    cz_free(q.f);
+    cz_free(q.v);
+    return ok;
+}

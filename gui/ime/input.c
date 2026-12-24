@@ -1,6 +1,5 @@
 #ifdef CZ_IME_SKK
 #include <cz/ime_skk.h>
-#include <cz/services.h>
 #include <cz/ui.h>
 
 extern cz_ime_t *cz_skk_new(void);
@@ -20,21 +19,13 @@ int cz_ime_filter(cz_ime_t **ctx, const cz_key_event_t *key, char out[CZ_IME_CAP
     if (key->action == CZ_KEY_RELEASED || cz_key_is_modifier(key->code))
         return CZ_IME_PASS;
     unsigned mods = key->mods & (CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_SHIFT | CZ_MOD_FN);
-    if (key->code == CZ_KEY_HENKAN ||
-        (mods == CZ_MOD_CTRL && key->code == CZ_KEY_SPACE && !cz_setting_get_int("ime.alt_j", 0)) ||
-        (mods == CZ_MOD_ALT && key->code == CZ_KEY_J && cz_setting_get_int("ime.alt_j", 0))) {
-        if (key->action == CZ_KEY_PRESSED) {
-            if (*ctx) cz_ime_close(ctx);
-            else {
-                *ctx = cz_skk_new();
-                cz_ime_overlay(*ctx, "HIRA");
-            }
-        }
-        return CZ_IME_PREEDIT;
-    }
-    if (!*ctx) return CZ_IME_PASS;
     int k;
-    if (mods == CZ_MOD_CTRL && key->code == CZ_KEY_G) k = -27;
+    if (key->code == CZ_KEY_HENKAN || (mods == CZ_MOD_CTRL && key->code == CZ_KEY_J)) {
+        if (key->action != CZ_KEY_PRESSED) return CZ_IME_PREEDIT;
+        if (!*ctx) *ctx = cz_skk_new();
+        k = -28; /* CTRL_J in ime.rs, also used by ZCode */
+    } else if (!*ctx) return CZ_IME_PASS;
+    else if (mods == CZ_MOD_CTRL && key->code == CZ_KEY_G) k = -27;
     else if (mods & (CZ_MOD_CTRL | CZ_MOD_ALT | CZ_MOD_FN)) return CZ_IME_PASS;
     else if (key->code == CZ_KEY_ENTER) k = '\n';
     else if (key->code == CZ_KEY_ESC) k = -8;

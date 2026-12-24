@@ -40,7 +40,8 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 |---|---|---|
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, System | ✅ |
-| User apps | Apps that are not part of the OS are single files in `apps/` on the SD card (Bambuddy, V3D 3D Bench). Install, replace and remove them without updating the kernel: copy the file or `czterm.py install` | not checked yet |
+| Optional [ZClaw build](examples/zclaw/README.md) | Two-pane Home, Japanese SKK chat with Sora, zcode and czgit integration. Sora writes, runs and corrects TinyGL sketches on the device | QEMU |
+| User apps | Apps that are not part of the OS are single files in `apps/` on the SD card (Tour: things to try, Bambuddy, V3D 3D Bench, Shader Lab). Install, replace and remove them without updating the kernel: copy the file or `czterm.py install` | not checked yet |
 | Music | MP3 / FLAC / WAV. Playlists, shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV and MP3, no dropouts |
 | H.264 video | `h264 bench|play|info`: Annex-B decodes on the VideoCore to I420, the CPU converts it to RGB565 (BT.601) with letterbox or crop-to-fill. About 26 fps at 320x176 | ✅ 60 frames decoded, ~26 fps bench |
 | Hardware 3D (V3D) | GPU triangle rendering on the VideoCore's V3D: tile binning, 12 QPUs, hardware Z-buffer. `v3d info tri gltest dump`, and a TinyGL front end (`glBegin`/`glEnd`, matrices, lighting) that rasterises on the GPU | ✅ 12-QPU chip renders triangle and cube on hardware |
@@ -49,7 +50,7 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Bluetooth | Power on/off, scan, pairing, audio to A2DP headphones | ✅ scan |
 | SSH | SSH server (ed25519 public key and password login) and SSH client (app and `ssh` command) | ✅ server |
 | [Japanese input](docs/USAGE.md#shared-skk-input) | Optional SKK for Terminal, SSH Client and text dialogs (`-D CZ_IME_SKK`) | QEMU |
-| [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown preview and TypeScript source editing (`-D CZ_ZCODE`) | QEMU |
+| [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown preview and TypeScript source editing (`-D CZ_ZCODE`). Edits [TinyGL sketches](docs/USAGE.md#tinygl-sketches) (OpenGL 1.x and GLUT programs, GLSL fragment shaders on the V3D's QPUs) in C: compile, run and preview on the device, with V3D metrics | QEMU |
 | [TypeScript](docs/USAGE.md#typescript) | Local type checks and JS emission using SD tools (`-D CZ_TYPESCRIPT`) | QEMU |
 | Python | Python 3 (MicroPython 1.29) REPL and scripts, with files on `/sd`, `json`, `re`, `hashlib`, `asyncio` and more | ✅ |
 | Shell | Over 80 commands (`ls cat cp play wifi bt ping top dmesg set/get ...`). The same shell over serial, in the Terminal app, over SSH and over USB. Background jobs (`cmd &`, `jobs`, `kill`, `logs`) that outlive the session | ✅ |

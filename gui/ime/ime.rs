@@ -102,13 +102,13 @@ impl Ime {
     ) -> Action {
         if key == CTRL_J {
             if self.pending() {
-                return self.finish();
+                return Action::Update;
             }
             self.kana = true;
             self.kata = false;
             return Action::Update;
         }
-        if !self.kana || key == -1 || key == -2 {
+        if !self.kana || key == -1 || key == -2 || (key == ENTER && !self.pending()) {
             return Action::Pass;
         }
         if self.pending() {
@@ -264,6 +264,41 @@ mod tests {
         assert_eq!(lookup("わ").unwrap(), ["和"]);
         assert!(lookup("み").unwrap().is_empty());
         assert!(search("x", 1, |_, _| false).is_err());
+    }
+    #[test]
+    fn q_switches_kana_only_in_japanese_input() {
+        let mut ime = Ime::default();
+        assert!(matches!(ime.feed('q' as i32, lookup), Action::Pass));
+        ime.feed(CTRL_J, lookup);
+        for (label, expected) in [("KATA", "カナ"), ("HIRA", "かな")] {
+            assert!(matches!(ime.feed('q' as i32, lookup), Action::Update));
+            assert_eq!(ime.label(), label);
+            let mut text = String::new();
+            for c in "kana".chars() {
+                if let Action::Insert(s) = ime.feed(c as i32, lookup) {
+                    text.push_str(&s);
+                }
+            }
+            assert_eq!(text, expected);
+            assert!(!ime.pending());
+        }
+    }
+    #[test]
+    fn mode_and_submit() {
+        let mut ime = Ime::default();
+        ime.feed(CTRL_J, lookup);
+        ime.feed('q' as i32, lookup);
+        ime.feed(CTRL_J, lookup);
+        assert_eq!(ime.label(), "HIRA");
+        for c in "Nihongo".chars() {
+            ime.feed(c as i32, lookup);
+        }
+        ime.feed(SPACE, lookup);
+        assert!(matches!(ime.feed(CTRL_J, lookup), Action::Update));
+        assert!(matches!(ime.feed(ENTER, lookup), Action::Insert(s) if s == "日本語"));
+        assert!(matches!(ime.feed(ENTER, lookup), Action::Pass));
+        ime.feed('l' as i32, lookup);
+        assert!(matches!(ime.feed('j' as i32, lookup), Action::Pass));
     }
     #[test]
     fn convert() {

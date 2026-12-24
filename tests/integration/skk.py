@@ -39,27 +39,27 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     steps = [
         r"wait boot complete; sleep 1; serial app terminal\n; sleep 0.8",
         "type echo; key SPACE; sleep 0.2; shot @before.png",
-        "key SPACE+ctrl; type Nihongo; sleep 0.2; shot @reading.png; key SPACE; sleep 0.5",
+        "key j+ctrl; type Nihongo; sleep 0.2; shot @reading.png; key SPACE; sleep 0.5",
         "shot @candidate.png; key ESC; key ESC; sleep 0.2; shot @cancel.png",
         "type Nihongo; key SPACE; sleep 0.5; key ENTER; sleep 0.3; shot @commit.png",
-        "type l; key SPACE; type >local.txt; key j+ctrl; sleep 0.5; shot @local.png",
-        "type echo; key SPACE; key SPACE+ctrl; type Nihongo; key SPACE; sleep 0.5; key ENTER",
-        "type l; key LEFT; type a; key SPACE+ctrl; key SPACE+ctrl; key END; key SPACE",
+        "type l; key SPACE; type >local.txt; key ENTER; sleep 0.5; shot @local.png",
+        "type echo; key SPACE; key j+ctrl; type Nihongo; key SPACE; sleep 0.5; key ENTER",
+        "type l; key LEFT; type a; key j+ctrl; type l; key END; key SPACE",
         "type >move.txt; key ENTER; sleep 0.5; shot @move.png; key HOME; sleep 0.5",
     ]
     if args.editor:
         steps += [
             r"serial app zcode\n; sleep 0.8; key n+ctrl; type note; key s+ctrl; sleep 0.3",
-            "key SPACE+ctrl; type Nihongo; key SPACE; sleep 0.5; key ENTER; sleep 0.3",
+            "key j+ctrl; type Nihongo; key SPACE; sleep 0.5; key ENTER; sleep 0.3",
             "shot @filename.png; key ENTER; sleep 0.8; shot @editor.png; key HOME; sleep 0.6",
         ]
     if args.ssh:
         steps += [
             r"serial app ssh\n; sleep 0.5; key ENTER; sleep 0.3; type 127.0.0.1",
-            "key ENTER; key ENTER; key ENTER; sleep 0.3; key SPACE+ctrl; type emutest",
+            "key ENTER; key ENTER; key ENTER; sleep 0.3; key j+ctrl; type emutest",
             "sleep 0.3; shot @secret.png; key ENTER; sleep 0.3; key n; sleep 2",
             "shot @trust.png; key y; sleep 2; shot @remote.png; type echo; key SPACE",
-            "key SPACE+ctrl; type Nihongo; key SPACE; sleep 0.5; shot @remote-ime.png",
+            "key j+ctrl; type Nihongo; key SPACE; sleep 0.5; shot @remote-ime.png",
             "key ENTER; type l; key SPACE; type >remote.txt; key ENTER; sleep 1",
             "shot @remote-done.png; key HOME; sleep 1",
         ]

@@ -3,6 +3,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/proc.h>
+#include <cz/tgl.h>
 #include <string.h>
 #include <cz/vfs.h>
 #include "../node/view.h"
@@ -18,10 +19,17 @@ typedef struct {
     node_view_t *view;
     node_io_t io;
     const char *input;
-    bool literal, stopped, reading, exiting;
+    bool literal, prepare, stopped, reading, exiting;
     int argc, exit_code;
     size_t limit, live, peak, stack_floor;
     u8 allocations;
+#ifdef CZ_OXIDE_METRICS
+    u64 start_us, ready_us;
+    bool cache_hit;
+#endif
+#ifdef CZ_FRAME_STATS
+    size_t frame[4];
+#endif
     char **argv;
     int status;
     cz_sem_t done;
@@ -41,6 +49,10 @@ void *take(size_t n)
     if (++r->allocations == 0 && cz_should_yield()) cz_yield();
     void *p = cz_malloc(n);
     if (p) {
+#ifdef CZ_FRAME_STATS
+        r->frame[0]++;
+        r->frame[1]+=n;
+#endif
         r->live += cz_malloc_usable_size(p) + 32;
         if (r->live > r->peak) r->peak = r->live;
     }
@@ -58,6 +70,10 @@ void *oxide_resize(void *p, size_t size)
     size_t old = cz_malloc_usable_size(p) + 32;
     void *q = cz_realloc(p, size);
     if (!q) return NULL;
+#ifdef CZ_FRAME_STATS
+    r->frame[2]++;
+    r->frame[1]+=size;
+#endif
     size_t next = cz_malloc_usable_size(q) + 32;
     size_t high = r->live + next - ((uintptr_t)q == address ? old : 0);
     if (high > r->peak) r->peak = high;
@@ -128,10 +144,74 @@ static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
     return rc;
 }
 
+/* Both file launchers consume the validated buffer directly. On a GUI
+ * cache miss the caller can still run an in-memory bundle on read-only SD. */
+static int execute_file(launch_t *r, bool *fallback)
+{
+    char error[256] = {0};
+    size_t n;
+#ifdef CZ_OXIDE_METRICS
+    u64 start = cz_time_us(), build_us = 0;
+#endif
+    u8 *data = cz_czc_read(r->input, &n);
+#ifdef CZ_OXIDE_METRICS
+    r->cache_hit = data != NULL;
+#endif
+    if (!data) {
+        /* Installed apps may already be bundled. Keep /sd/apps free of
+         * new sidecars when launched by the GUI. */
+        if (fallback && !strncmp(r->input, "/sd/apps/", 9)) {
+            *fallback = true;
+            return 0;
+        }
+        cz_czc_info_t info;
+#ifdef CZ_OXIDE_METRICS
+        u64 before = cz_time_us();
+#endif
+        int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
+#ifdef CZ_OXIDE_METRICS
+        build_us = cz_time_us() - before;
+#endif
+        if (rc == 130 || cz_proc_stopping()) return 130;
+        if (!rc) data = cz_czc_read(r->input, &n);
+        if (!data) {
+            if (fallback) *fallback = true;
+            else cz_tty_printf(r->tty, "node: %s\n", rc ? error : "CZC validation failed");
+            return rc ? rc : 1;
+        }
+    }
+#ifdef CZ_OXIDE_METRICS
+    r->ready_us = cz_time_us();
+#endif
+    int rc = execute_js(r, data, n, true);
+#ifdef CZ_OXIDE_METRICS
+    if (!r->view)
+        cz_tty_printf(r->tty, "oxide cache=%d build_us=%llu load_us=%llu run_us=%llu peak=%zu live=%zu fs_live=%zu\n",
+                      (int)r->cache_hit, (unsigned long long)build_us,
+                      (unsigned long long)(r->ready_us - start - build_us),
+                      (unsigned long long)(cz_time_us() - r->ready_us),
+                      r->peak, r->live, r->io.used);
+#endif
+    cz_free(data);
+    return rc;
+}
+
 static int execute(launch_t *r)
 {
     char error[256] = {0};
     const char *ext = strrchr(r->input, '.');
+    if (r->prepare) {
+        if (ext && !strcmp(ext, ".cjs")) {
+            cz_tty_puts(r->tty, "node: CommonJS entries use the module loader\n");
+            return 1;
+        }
+        cz_czc_info_t info;
+        int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
+        if (rc) cz_tty_printf(r->tty, "node: %s\n", error);
+        else cz_tty_printf(r->tty, "oxide %s %s.oxc (%zu bytes)\n",
+                           info.cached ? "reused" : "prepared", r->input, (size_t)info.bytes);
+        return rc;
+    }
     if (r->literal || (ext && !strcmp(ext, ".cjs"))) {
         /* Compile eval as an ES module, including top-level await. CommonJS
          * entries use the same loader and cache as module.createRequire. */
@@ -150,38 +230,7 @@ static int execute(launch_t *r)
         cz_free(bundle);
         return rc;
     }
-    cz_czc_info_t info;
-#ifdef CZ_OXIDE_METRICS
-    u64 start = cz_time_us();
-#endif
-    int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
-    if (rc) {
-        cz_tty_printf(r->tty, "node: %s\n", error);
-        return rc;
-    }
-#ifdef CZ_OXIDE_METRICS
-    u64 built = cz_time_us();
-#endif
-    size_t n;
-    u8 *data = cz_czc_read(r->input, &n);
-    if (!data) {
-        cz_tty_puts(r->tty, "node: CZC validation failed\n");
-        return 1;
-    }
-#ifdef CZ_OXIDE_METRICS
-    r->peak = r->live;
-    u64 loaded = cz_time_us();
-#endif
-    rc = execute_js(r, data, n, true);
-#ifdef CZ_OXIDE_METRICS
-    u64 end = cz_time_us();
-    cz_tty_printf(r->tty, "oxide cache=%d build_us=%llu load_us=%llu run_us=%llu peak=%zu live=%zu fs_live=%zu\n",
-                  (int)info.cached, (unsigned long long)(built - start),
-                  (unsigned long long)(loaded - built), (unsigned long long)(end - loaded),
-                  r->peak, r->live, r->io.used);
-#endif
-    cz_free(data);
-    return rc;
+    return execute_file(r, NULL);
 }
 
 static void run(launch_t *r)
@@ -205,14 +254,15 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
     size_t limit;
     if (node_memory_limit(tty, &argc, &argv, &limit)) return 1;
     bool literal = argc > 1 && !strcmp(argv[1], "-e");
-    int first = literal ? 3 : 2;
-    if (argc < first) {
-        cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] /sd/file.ts [args] | node -e 'script'\n");
+    bool prepare = argc > 1 && !strcmp(argv[1], "--prepare");
+    int first = literal || prepare ? 3 : 2;
+    if (argc < first || (prepare && argc != first)) {
+        cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] /sd/file.ts [args] | node -e 'script' | node --prepare /sd/file.ts\n");
         return 1;
     }
     char path[CZ_PATH_MAX];
-    if (!literal && cz_shell_path(tty, argv[1], path, sizeof(path))) return 1;
-    launch_t r = {.tty = tty, .literal = literal, .input = literal ? argv[2] : path,
+    if (!literal && cz_shell_path(tty, argv[first-1], path, sizeof(path))) return 1;
+    launch_t r = {.tty = tty, .literal = literal, .prepare = prepare, .input = literal ? argv[2] : path,
                   .limit = limit, .argc = argc - first, .argv = argv + first, .status = 1};
     if (job) run(&r);
     else {
@@ -226,12 +276,110 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
 static int foreground(cz_tty_t *t, int n, char **v) { return launch(t, n, v, false); }
 static int background(cz_tty_t *t, int n, char **v) { return launch(t, n, v, true); }
 static const cz_shell_job_t node_job = {OXIDE_STACK, background};
-CZ_SHELL_CMD_JOB(node, "node /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
+CZ_SHELL_CMD_JOB(node, "node [--prepare] /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
 
-bool oxide_publish(int n, const int *args, const char *label, bool enabled)
+const char *oxide_entry(void);
+void oxide_frame_done(size_t collections)
 {
-    return oxide_widget(current_vm()->view, n, args, label, enabled);
+    launch_t *vm=current_vm();
+    const size_t *stats=NULL;
+#ifdef CZ_FRAME_STATS
+    vm->frame[3]=collections;
+    stats=vm->frame;
+#endif
+    node_frame_done(vm->view,vm->live,stats);
 }
+
+/* tglRun(source, frames, shot) and tglApi() of bindings.js. The sketch runs
+ * on this VM's thread, in its own checked VM (docs/modules/tgl.md). */
+#define SKETCH_REPORT 16384u
+static int sketch_stop(void *unused) { return native_poll(); }
+static const char *sketch(int n, const oxide_arg_t *args, oxide_result_t *out)
+{
+    if (!n) {
+        const tgl_api_t *a;
+        size_t size = 1, at = 0;
+        for (int i = 0; (a = tgl_api(i)); i++) size += strlen(a->decl) + 1;
+        char *list = cz_malloc(size);
+        if (!list) return "Out of memory";
+        for (int i = 0; (a = tgl_api(i)); i++) {
+            const size_t len = strlen(a->decl);
+            memcpy(list + at, a->decl, len);
+            at += len;
+            list[at++] = '\n';
+        }
+        list[at ? at - 1 : 0] = 0;
+        out->text = out->owned = list;
+        return NULL;
+    }
+    if (n != 3 || args[0].kind != OX_STR || args[1].kind != OX_NUM || args[2].kind != OX_STR)
+        return "tglRun(source, {frames, shot})";
+    const double f = args[1].value;
+    const int frames = f >= 600 ? 600 : f > 0 ? (int)f : 0;      /* NaN: 0 */
+    char *report = cz_malloc(SKETCH_REPORT);
+    if (!report) return "Out of memory";
+    tgl_report(args[0].data, args[0].len, frames, args[2].len ? args[2].data : NULL,
+               sketch_stop, NULL, report, SKETCH_REPORT);
+    out->text = out->owned = report;
+    return NULL;
+}
+
+const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *out) {
+    launch_t *vm=current_vm();
+    if (op==16) return sketch(n,args,out);
+    if (vm->view) {
+        if (!op) {
+            const char *err = oxide_widget(vm->view,n,args);
+#ifdef CZ_OXIDE_METRICS
+            if (!err && n == 1 && vm->start_us) {
+                u64 now = cz_time_us();
+                CZ_LOGI("jsapp", "mount_us=%llu prepare_us=%llu vm_us=%llu cache_hit=%d peak=%zu live=%zu",
+                        (unsigned long long)(now - vm->start_us),
+                        (unsigned long long)(vm->ready_us - vm->start_us),
+                        (unsigned long long)(now - vm->ready_us),
+                        (int)vm->cache_hit, vm->peak, vm->live);
+                vm->start_us = 0;
+            }
+#endif
+            return err;
+        }
+        if (op==1) return oxide_surface(vm->view,n,args);
+        if (op==7) { out->text=node_view_ime(vm->view); return NULL; }
+        if (op==12) { out->text=node_view_commit(vm->view); return NULL; }
+    }
+#ifdef CZ_ZCLAW
+    extern const char *sora_bridge(const char *,bool,int,int,const oxide_arg_t *,oxide_result_t *);
+    return sora_bridge(oxide_entry(),vm->view!=NULL,op,n,args,out);
+#else
+    return op==2?NULL:"Unknown device call";
+#endif
+}
+
+#ifdef CZ_ZCLAW
+int cz_sora_run(cz_tty_t *tty,int argc,char **argv) { return launch(tty,argc,argv,true); }
+static int cmd_zclaw(cz_tty_t *tty, int argc, char **argv)
+{
+    extern int cz_zcode_generated(const char *tree, const char *name, bool jsx);
+    char *args[66] = {"node", "/sd/zclaw/make.mjs"};
+    extern bool cz_sora_ask(const char *tree, const char *text);
+    const bool ask = argc == 4 && !strcmp(argv[1], "--ask");
+    if (ask || (argc == 3 && !strcmp(argv[1], "--say"))) {
+        if (cz_sora_ask(ask ? argv[2] : NULL, argv[argc - 1])) return 0;
+        cz_tty_puts(tty, "zclaw: busy, switched off, or no such worktree\n");
+        return 1;
+    }
+    if (argc < 4 || argc > 64) {
+        cz_tty_puts(tty, "Usage: zclaw --say 'TEXT' | --ask TREE 'TEXT' | TREE NAME [--jsx|--hono] prompt... | --demo | --studio | --motion\n");
+        return 1;
+    }
+    for (int i = 1; i < argc; ++i) args[i+1] = argv[i];
+    int rc = launch(tty, argc+1, args, false);
+    if (!rc && cz_zcode_generated(argv[1], argv[2], !strcmp(argv[3], "--jsx")))
+        cz_tty_puts(tty, "Open the new file manually with Ctrl+O.\n");
+    return rc;
+}
+CZ_SHELL_CMD(zclaw, "zclaw TREE NAME prompt... - create an Oxide app and open zcode", cmd_zclaw);
+#endif
 
 /* Signals are sticky. Check the action before sleeping, then re-evaluate
  * all event sources on wake, including timeout and process cancellation. */
@@ -260,8 +408,19 @@ int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char 
 {
     char *file = NULL;
 
-    launch_t r = {.tty = tty, .view = view};
+    launch_t r = {.tty = tty, .view = view, .input = path};
+#ifdef CZ_OXIDE_METRICS
+    r.start_us = cz_time_us();
+#endif
     void *previous = cz_thread_swap_context(&r);
+    if (!src) {
+        bool fallback = false;
+        int status = execute_file(&r, &fallback);
+        if (!fallback) {
+            cz_thread_swap_context(previous);
+            return status;
+        }
+    }
     if (!src && cz_read_file(path, &file, &len)) {
         cz_thread_swap_context(previous);
         return 1;
@@ -281,7 +440,9 @@ int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char 
         file = compiled;
         len = strlen(file);
     }
-    r.input = path;
+#ifdef CZ_OXIDE_METRICS
+    r.ready_us = cz_time_us();
+#endif
     int rc = execute_js(&r, (const u8 *)(src ? src : file), len, false);
     cz_thread_swap_context(previous);
     cz_free(file);
@@ -350,7 +511,7 @@ static int no_input(cz_tty_t *tty, void *p, size_t n, int ms) { return 0; }
 int cz_ts_query(const char *src, size_t len, char *msg, size_t cap, const char *kind,
                 u32 pos, const char *query, const char *path)
 {
-    if (!path || strncmp(path, "/sd/", 4)) {
+    if (!path || (strncmp(path, "/sd/", 4) && strncmp(path,"/wt/",4))) {
         strlcpy(msg, "Save to SD before checking", cap);
         return 1;
     }

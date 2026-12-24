@@ -653,6 +653,27 @@ static void test_no_dma_fallback(void)
     mock_dma_enosys = 0;
 }
 
+/* A DMA chain has the panel (cz/v3d_chain.h): flushes neither reach the bus
+ * nor wait for it, and the end brings the panel up to date. */
+static void test_raw(void)
+{
+    printf("raw mode: flushes while a DMA chain has the panel\n");
+    CHECK(cz_st7789_raw_begin() == 0, "raw begin");
+    const int mark = mock_nxfers;
+    const double t = mock_now_ms();
+    for (int k = 0; k < 3; k++) {
+        for (int i = 0; i < W * H; i += 97) fb[i] ^= (u16)(0x1111 << k);
+        cz_display_flush(fb, NULL);
+        cz_display_wait_idle();
+    }
+    CHECK(mock_nxfers == mark, "%d transfers on a lent bus", mock_nxfers - mark);
+    CHECK(mock_now_ms() - t < 100, "flushes waited for the chain");
+    cz_st7789_raw_end();
+    cz_display_wait_idle();
+    model_sync();
+    CHECK(visible_mismatch(fb, "raw end") == 0, "the panel after raw mode");
+}
+
 int main(void)
 {
     mock_kernel_init();
@@ -665,6 +686,7 @@ int main(void)
     test_byte_order_and_rects();
     test_diff();
     test_async();
+    test_raw();
     test_backlight();
     test_sleep_wake();
     test_panic_path();

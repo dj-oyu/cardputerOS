@@ -42,7 +42,7 @@ func editorQuery(entry, text, kind string, pos int, query string) int32 {
 	add := func(sf *ast.SourceFile, start, end int, label string) {
 		path := sf.FileName()
 		src, ok := files[path]
-		if !ok || !strings.HasPrefix(path, "/sd/") || start < 0 || end < start || end > len(src) || count >= 64 {
+		if !ok || !(strings.HasPrefix(path, "/sd/") || strings.HasPrefix(path, "/wt/")) || start < 0 || end < start || end > len(src) || count >= 64 {
 			return
 		}
 		if strings.ContainsAny(path, "\t\n\r\x00") {
@@ -163,7 +163,7 @@ func editorQuery(entry, text, kind string, pos int, query string) int32 {
 	case "definition":
 		for _, decl := range target.Declarations {
 			sf := ast.GetSourceFileOfNode(decl)
-			if sf == nil || !strings.HasPrefix(sf.FileName(), "/sd/") {
+			if sf == nil || !(strings.HasPrefix(sf.FileName(), "/sd/") || strings.HasPrefix(sf.FileName(), "/wt/")) {
 				continue
 			}
 			if id := decl.Name(); id != nil && id.Kind == ast.KindIdentifier {
@@ -173,7 +173,7 @@ func editorQuery(entry, text, kind string, pos int, query string) int32 {
 	case "symbols", "references":
 		needle := strings.ToLower(query)
 		for _, sf := range p.SourceFiles() {
-			if !strings.HasPrefix(sf.FileName(), "/sd/") {
+			if !(strings.HasPrefix(sf.FileName(), "/sd/") || strings.HasPrefix(sf.FileName(), "/wt/")) {
 				continue
 			}
 			var visit func(*ast.Node) bool

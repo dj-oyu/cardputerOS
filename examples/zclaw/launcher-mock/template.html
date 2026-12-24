@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CardputerOS · Sora Launcher</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100svh;display:grid;place-items:center;background-color:#e8e9e6;background-image:radial-gradient(#c6c9c6 .7px,transparent 1px);background-size:12px 12px;color:#202532;font:15px system-ui,"Yu Gothic UI",sans-serif}
+button,input{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none;padding:0}button:active{transform:translateY(1px)}button:hover{filter:brightness(1.13)}button:focus-visible{outline:2px solid #ff874c;outline-offset:-2px}
+main{width:min(1020px,96vw);margin:26px auto}
+header,.under,.keys,.group,.right,.brand,.hint,.heading,.foot,.row,.sys,.tab,.appbar,.entry,.meter,.bubbleTop{display:flex;align-items:center}
+header,.under,.heading,.sys,.appbar,.bubbleTop{justify-content:space-between}
+header{padding:0 9px 17px}.brand{gap:11px;font-weight:760;font-size:21px;letter-spacing:-.8px}
+.mark{width:29px;height:25px;display:grid;grid-template-columns:repeat(3,5px);gap:3px;place-content:center;background:#f97132;border-radius:6px}
+.mark i{height:5px;background:#fff;border-radius:1px}.mark i:last-child{grid-column:span 2}
+.tag,.meta{font:600 12px Consolas,monospace;letter-spacing:1px;color:#747980}.tag{border-left:1px solid #b2b7b7;padding-left:13px;margin-left:3px}
+.right{gap:14px}.group{border:1px solid #bac0c2;background:#f0f1ef;border-radius:8px;padding:3px}
+.group button{border-radius:5px;padding:5px 10px;font:bold 13px Consolas,monospace}.group button.active{background:#272d39;color:white}
+.case{padding:clamp(9px,2.8vw,30px);background:linear-gradient(135deg,#333944,#1c212b 65%);border-radius:clamp(13px,3.4vw,34px);box-shadow:inset 0 2px #58606a,inset 0 -4px #11141c,0 4px 0 #090d16,0 18px 25px #292e4230;position:relative}
+.case:before{position:absolute;content:"";width:7%;height:4px;left:8%;top:-3px;background:#fc793a;border-radius:4px 4px 0 0}
+#viewport{width:100%;aspect-ratio:320/170;position:relative;overflow:hidden;background:#0c1124;box-shadow:0 0 0 4px #0c1119;border-radius:5px}
+#lcd{position:absolute;top:0;left:0;width:960px;height:510px;transform-origin:0 0;background:#0d1428;color:#f1f5ff;font-family:Consolas,"Yu Gothic UI",monospace;overflow:hidden;user-select:none}
+[hidden]{display:none!important}
+canvas{image-rendering:pixelated}#sky{position:absolute;inset:0;width:100%;height:100%}
+#home{position:absolute;inset:0 0 54px;display:grid;grid-template-columns:396px 564px}
+.left{background:#10172b;border-right:3px solid #3e4d6e;position:relative;padding:0 15px}
+.heading{height:62px;padding:0 9px;color:#a8b7d6;font-size:23px;letter-spacing:2px;font-weight:bold}
+.heading b{color:#f0f4ff;display:flex;gap:16px;align-items:center}
+.gridicon{width:9px;height:9px;background:#ff9750;box-shadow:12px 0 #ff9750,0 12px #ff9750,12px 12px #ff9750;margin:0 13px 11px 0}
+.row{width:100%;height:49px;gap:19px;font-size:30px;line-height:1;position:relative;text-align:left;padding:0 19px;color:#ced9ee;border-radius:6px}
+.row:not(.chosen):hover{background:#1d2945}.row .point{width:8px;height:8px;background:#526082;margin:0 4px}
+.chosen{height:86px;background:#95edff;color:#0d2340;font-size:34px;font-weight:bold;box-shadow:inset 0 -5px #42bccf;gap:15px;padding-left:12px}
+.row svg,.icon svg{width:63px;height:63px;display:block}.arrow{margin-left:auto;padding-right:5px;font-size:35px}
+.side{position:relative;isolation:isolate}
+.side:before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(#0b1033e8 0%,#0f164282 28%,transparent 55%)}
+.sys{padding:22px 24px 0;align-items:flex-start}
+#clock{display:block;width:231px;height:56px;margin:7px 0 11px}
+#date{font-size:24px;letter-spacing:1px;color:#e2ecff;font-weight:bold}
+.stats{width:214px}.radio{display:flex;align-items:center;justify-content:flex-end;gap:14px;font-size:24px;font-weight:bold;margin-bottom:9px}
+.radio svg{width:33px;height:27px}.battery{height:22px;width:43px;border:3px solid #fff;padding:3px;position:relative;margin-right:5px}.battery:after{content:"";position:absolute;right:-8px;top:3px;width:4px;height:10px;background:#fff}.battery div{width:87%;height:100%;background:#70f6bd}
+.meter{gap:10px;height:30px;font-size:20px;font-weight:bold;justify-content:space-between;color:#e2ecff}.meter span{width:102px;height:13px;background:repeating-linear-gradient(90deg,transparent 0 7px,#121b42 7px 10px),linear-gradient(90deg,var(--col) var(--p),#526386 var(--p))}
+#mini{position:absolute;right:6px;bottom:8px;width:264px;height:234px;cursor:pointer;filter:drop-shadow(0 6px #111b4666)}
+.bubble{position:absolute;background:#fffaf1;border:5px solid #111a39;color:#151e3b;padding:14px 18px 17px;border-radius:21px;text-align:left;box-shadow:0 6px #14163352;font-weight:bold;line-height:1.35;font-size:26px;width:268px;left:24px;bottom:85px}
+.bubble:after,.bubble:before{content:"";position:absolute;right:-27px;bottom:21px;border-width:19px 0 0 29px;border-color:transparent transparent transparent #111a39;border-style:solid}
+.bubble:after{right:-15px;bottom:26px;border-width:14px 0 0 20px;border-left-color:#fffaf1}
+.bubbleTop{font-size:20px;color:#3656af;font-family:Consolas,monospace;letter-spacing:1px;margin-bottom:6px}
+#miniReply{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;white-space:pre-line}
+.dot{width:12px;height:12px;background:#50e7a3;display:inline-block;box-shadow:0 0 9px #53ffc451}.off .dot{background:#8493aa;box-shadow:none}.waiting .dot{background:#ffbb58;animation:pulse .65s infinite alternate}
+@keyframes pulse{to{opacity:.35}}
+.foot{position:absolute;bottom:0;left:0;right:0;height:54px;background:#080e20;border-top:3px solid #394263;gap:22px;padding:0 22px;font-size:22px;color:#cbd7f4}
+.hint,.tab{gap:11px}.foot .tab{color:#8aeaff;margin-left:auto;font-weight:bold}.foot kbd,.entry kbd{border:2px solid #64789a;background:#27324f;border-radius:5px;color:white;padding:1px 7px;font:bold 19px Consolas,monospace}
+#power{display:flex;align-items:center;gap:10px;color:#bccee8;font-size:20px}
+#power svg{height:21px;width:21px}#power:hover,.tab:hover{color:white}
+#unread{background:#ff7244;color:white;min-width:23px;text-align:center;font-size:18px;border-radius:4px}
+#chat{position:absolute;inset:0;pointer-events:none}#chat>*{pointer-events:auto}
+#back{position:absolute;right:15px;top:12px;background:#081330d9;color:white;font-size:21px;border:2px solid #617eb0;padding:5px 11px;border-radius:6px}
+#answer{width:403px;bottom:auto;top:103px;font-size:27px;line-height:1.42;max-height:273px;overflow-wrap:anywhere}
+#reply{max-height:191px;overflow:auto;white-space:pre-line;scrollbar-width:thin}
+.entry{position:absolute;inset:auto 0 0;height:79px;background:#0b1125;padding:10px 15px;gap:13px;border-top:3px solid #78e9ff}
+#prompt{font:26px system-ui,sans-serif;padding:4px 8px;width:100%;border:0;outline:none;min-width:0;background:none}
+#prompt::placeholder{color:#a2b1ca}.entry b{color:#75edff;font-size:33px}
+.entry button{background:#81eaff;color:#101932;display:flex;gap:15px;align-items:center;font-weight:bold;font-size:23px;padding:9px 14px;border-radius:6px;white-space:nowrap}
+.entry button:disabled{opacity:.5;cursor:default}
+#app{position:absolute;inset:0 0 54px;background:#10172b}
+.appbar{height:74px;padding:0 23px;font-size:25px;border-bottom:3px solid #42516b}.appbar b{display:flex;align-items:center;gap:15px}.appbar svg{width:45px;height:45px}
+#appContent{font-size:27px;line-height:1.65;margin:32px;white-space:pre-wrap;color:#daebff}
+#toast{position:absolute;bottom:77px;right:23px;padding:16px 23px;border:3px solid #87eaff;background:#101b3e;color:white;font-size:23px;max-width:610px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.under{margin:30px 7px 0;gap:13px;flex-wrap:wrap}.keys{gap:16px;flex-wrap:wrap;font-size:13px;font-weight:600;color:#4b5059}
+.keys button{font:bold 14px Consolas,monospace;background:#f8f9f5;border:1px solid #b7bbbf;box-shadow:0 2px #b7bbbf;border-radius:6px;padding:5px 10px;margin-right:4px;color:#292e38}
+.keys button:hover{background:#fff}.keys button:active{box-shadow:none}
+.demo{font-size:12px;color:#626872}.demo b{color:#3d4855}
+#note{margin:17px 7px 0;color:#4c5661;font-size:14px;line-height:1.65}
+@media(max-width:670px){.tag,.meta{display:none}.brand{font-size:16px}.keys{gap:8px;font-size:12px}main{width:96vw}.under{margin-top:19px}.group button{padding:5px 7px}#note{font-size:12px}}
+</style>
+<main>
+<header><div class="brand"><span class="mark"><i></i><i></i><i></i><i></i><i></i></span>CardputerOS<span class="tag">LAUNCHER</span></div>
+<div class="right"><span class="meta">320 × 170</span><div class="group" id="zoom"><button>1×</button><button>2×</button><button class="active">3×</button></div></div></header>
+<div class="case"><div id="viewport"><div id="lcd">
+<canvas id="sky" width="320" height="170"></canvas>
+<div id="home">
+<section class="left"><div class="heading"><b><i class="gridicon"></i>APPS</b><span id="count"></span></div><div id="list"></div></section>
+<section class="side">
+<div class="sys"><div><canvas id="clock" width="33" height="8"></canvas><div id="date"></div></div>
+<div class="stats"><div class="radio"><svg viewBox="0 0 32 26" fill="none" stroke="currentColor" stroke-width="4"><path d="M2 8Q16 -3 30 8M7 14Q16 6 25 14M12 20Q16 17 20 20"/><path d="M16 23v2"/></svg>87%<div class="battery"><div></div></div></div>
+<div class="meter">CPU<span id="cpu" style="--col:#62e9ff"></span><b id="cpuVal"></b></div>
+<div class="meter">MEM<span id="mem" style="--col:#ffb66c"></span><b id="memVal"></b></div></div></div>
+<canvas id="mini" width="88" height="78" title="ソラと話す"></canvas>
+<button id="bubble" class="bubble"><span class="bubbleTop">SORA <span id="badge"></span></span><span id="miniReply"></span></button>
+</section></div>
+<div id="chat" hidden><button id="back">Tab ↩ Home</button>
+<div id="answer" class="bubble"><div class="bubbleTop">SORA <span id="status"></span></div><div id="reply" aria-live="polite"></div></div>
+<form class="entry" id="form"><b>›</b><input id="prompt" autocomplete="off" maxlength="200" placeholder="ソラにメッセージを送る…" aria-label="プロンプト"><button id="send">送信 <kbd>Enter</kbd></button></form></div>
+<div id="app" hidden><div class="appbar"><b id="appName"></b><button id="close">Esc ↩ Home</button></div><div id="appContent"></div></div>
+<button id="toast" hidden></button>
+<footer class="foot" id="foot"><button class="hint" id="prev"><kbd>↑</kbd></button><button class="hint" id="next"><kbd>↓</kbd>選択</button><button class="hint" id="open"><kbd>Enter</kbd>開く</button>
+<button class="tab" id="tab"><kbd>Tab</kbd>ZClaw <span id="unread" hidden>1</span></button>
+<button id="power" title="ZClaw を起動・停止"><i class="dot"></i><span id="state"></span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.7"><path d="M12 1v11M6 5a9 9 0 1 0 12 0"/></svg></button></footer>
+</div></div></div>
+<div class="under"><div class="keys"><span><button data-key="ArrowUp">↑</button><button data-key="ArrowDown">↓</button> 選択</span><span><button data-key="Enter">Enter</button> 決定</span><span><button data-key="Tab">Tab</button> ZClaw</span><span><button data-key="Escape">Esc</button> 戻る</span></div>
+<div class="demo"><b>MOCK</b>　ローカル応答・端末情報はサンプル</div></div>
+<div id="note">Tab でソラに質問し、返事を待つ間にもう一度 Tab でホームへ。届いた返事は吹き出しに表示されます。</div>
+</main>
+<script>/*BUNDLE*/</script>
+</html>

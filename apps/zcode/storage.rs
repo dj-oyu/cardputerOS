@@ -277,7 +277,7 @@ impl File {
         }
         let choose = save_as || self.path.is_empty();
         let path = if choose {
-            let label = if cfg!(czgitfs) { c"SD name or /wt/tree/file" } else { c"/sd .md .js .mjs .ts .tsx .jsx" };
+            let label = if cfg!(czgitfs) { c"SD name or /wt/tree/file" } else { c"/sd .md .c .js .mjs .ts .tsx .jsx" };
             let Some(input) = prompt(c"Save As", label) else {
                 return Ok("");
             };

@@ -1,0 +1,22 @@
+# Fragment shaders of sketches on the V3D of the real device, against the CPU's pictures (about 10 s).
+# Needs a kernel of its own; put the usual one back afterwards:
+#   python3 tools/build.py -B build/tgljit -j8 --strict -D CZ_SELFTEST_TGL
+#   python3 tools/czterm.py put examples/tinygl/shader.c /sd/gl/shader.c        (and tests/host/tgl/glsl/*.glsl)
+#   python3 tools/czterm.py batch -f tests/device/shader.czb --out build/hw/shader --update build/tgljit/kernel8.img
+# Random ones: build/tgl-host/test_shader --dump 0 19 > FILE, then tgltest shaders 0 0 FILE.  Some of them may
+# FAIL: they overflow, or blow up the 13 bits of 1/x (docs/modules/tgl.md).
+version
+tgltest shaders 0 0 /sd/gl/march.glsl
+@expect shaders: 1 checks, 0 failures
+tgltest shaders 0 0 /sd/gl/fbm.glsl
+@expect shaders: 1 checks, 0 failures
+tgltest shaders 0 0 /sd/gl/plasma.glsl
+@expect shaders: 1 checks, 0 failures
+tgltest shaders 0 0 /sd/gl/exact.glsl
+@expect shaders: 1 checks, 0 failures
+tgl run /sd/gl/shader.c --frames 60 --shot /sd/gl/shader.png
+@expect "renderer":"v3d"
+@reject "ok":false
+# the V3D is still fine
+v3d tri
+@expect ok=1

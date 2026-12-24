@@ -1,0 +1,161 @@
+# ZClaw Companion を QEMU で試す
+
+## ちびソラのモーション比較
+
+操作画面の Chibi で [6案](characters/Chibi.js) を同時に再生する。上段は手振り、腰に手を当ててウインク、ドックに腰掛けて足を振る動き。下段はタイピング、うたた寝、大小の通知アイコン。ドックとPCはプレビュー用の小物。実際のランチャーには表示しない。
+
+[分解した素材](art/Sora-parts.png) を layers.ps1 で13枚に分け、[createPuppet](shared/puppet.js) で関節ごとに2キー補間する。表情は頭部スプライトの切り替え。17×14の小アイコンは読み込み時にパレットから作る。単体で描く場合は bindRig と beginPose の後に chibis[0]〜chibis[5] を (中心X, 接地Y, 秒) で呼ぶ。
+
+OS ルートで `python3 examples/zclaw/avatar/demo.py -B build/claw --chibi` を実行すると、各区画の動きを確認し、320×170 RGB565、20 fps、8秒の build/avatars/chibi.rgb を保存する。
+
+## ソラ（Sora）の表情をツールから指定する
+
+[表情設定画](art/B1-expressions.png) の左上から順に次のキーを使う。顔全体の差し替えは行わず、待機中の呼吸と首の動きはそのまま続く。発話中は口パクを優先する。
+
+| 1 | 2 | 3 | 4 |
+|---|---|---|---|
+| calm 通常 | curious 興味 | think 思案 | puzzled 困り顔 |
+| happy 喜び | laugh 笑顔・両目閉じ | smug 得意顔 | wink 片目閉じ |
+| focus 集中 | shock 驚き | worry 心配 | deadpan ジト目 |
+
+表情を指定すると、最初の描画から一度だけ首が動く。wink は閉じた目の側に傾き、worry は左右に小さく振る。curious は逆側に傾き、think は左上を向く。happy はうなずき、laugh は二度弾み、smug は顎を上げて横を向き、shock は短くのけぞる。calm、puzzled、focus、deadpan は通常の待機動作を保つ。表情の表示時間と首の動きは独立しており、同じキーを再指定すると動きも再開する。
+
+1. QEMU ホストで `python3 examples/zclaw/avatar/demo.py -B build/claw` を起動する。既定で B1 を表示する。コンパニオンからも外部へ会話を送る場合のみ `--config /path/to/config.json` を加える。[Webhook の設定](../README.md) は一時 SD 内にコピーされる。URL にはゲストから到達できるアドレスを指定する。
+2. 同じホストで動く ZeroClaw の設定に以下を統合する。既存のエージェント名に合わせ、既存のバンドルを維持して companion を追加する。Node.js 23.11.1 で検証。パスは絶対パスに置き換える。
+
+```toml
+[[mcp.servers]]
+name = "avatar"
+command = "node"
+args = ["/absolute/path/cardputerOS-zcode/examples/zclaw/avatar/expression-mcp.mjs"]
+
+[mcp_bundles.companion]
+servers = ["avatar"]
+
+[agents.assistant]
+mcp_bundles = ["companion"]
+```
+
+3. エージェントのツール一覧で `avatar__set_expression` を確認し、例として `{"key":"wink","seconds":1.5}` を渡す。seconds は 0.25〜60 秒、省略時は5秒。次の指定で上書きし、calm で即時解除する。B1 以外のキャラクターには適用しない。
+
+[stdio MCP サーバー](expression-mcp.mjs) は [ツール定義](shared/expression.js) にあるキーと秒数だけをローカルパネルに送る。パネルは 127.0.0.1:18118 で受け付け、起動時のトークンを使ってゲストに転送する。通常の Webhook の返答本文はツールとして解釈しない。パネルがない --offline や実機単独ではこの経路は使えない。
+
+動作確認には OS ルートで `node examples/zclaw/avatar/face-test.mjs` と `python3 examples/zclaw/avatar/expression-test.py -B build/claw` を実行する。後者は独立した QEMU を使うのでパネルと同時に起動しない。MCP の初期化、一覧、12回の呼び出しと自動復帰を検証し、320×170 RGB565 の動画を build/avatars/faces.rgb に保存する。外部 AI は不要。
+
+アプリは CardputerOS の jsapp で動く。画面は 320 × 170。操作画面から起動すると、原画表示の Canvas は 304 × 154、返信時は 304 × 134。キーボード操作用の --offline と --record では入力欄を残して 304 × 104 を使う。描画の目標は 30 fps。
+
+### ファイルの分担
+
+[Companion.js](Companion.js) はアプリの入口。キャラクターの登録順、切り替え、会話、音声レベル、QEMU の操作窓口を扱う。SD には main.js と同じ階層に characters/ と shared/ も配置する。demo.py は両ディレクトリを自動で同梱する。
+
+- [characters/](characters/) は1キャラクターにつき1ファイル。例えば [B1.js](characters/B1.js) に目の寄せ方、ヘッドホン、ボーンの位置、固有の動き、素材一覧をまとめた。
+- [shared/draw.js](shared/draw.js) は描画先の切り替え、図形、文字、色の補間を扱う。
+- [shared/portrait.js](shared/portrait.js) は B1 と A2 の骨格、パーツの重ね順、顔の曲面と輪郭補正を扱う。[設定例](reference/rig.md#共通の顔リグを使う) を参照。
+- [shared/motion.js](shared/motion.js) は素材の読み込み、顔の座標変換、関節、まばたき、口の開閉、ShapoGFX のキー補間を扱う。
+- [shared/city.js](shared/city.js) は時刻別の背景と吹き出し、[shared/clouds.js](shared/clouds.js) は雲の生成・移動・遮蔽、[shared/raster.js](shared/raster.js) は走査線単位の横揺れを扱う。
+
+キャラクターを追加するときは id、label、background、fallback を定義し、Companion.js の scenes とパネル・収録用の codes に同じ順序で登録する。素材を使う場合は parts と draw を追加する。静止背景には ID と同名の .spr を使う。動く背景を使うキャラクターは backdrop と読み込み確認用の asset を指定する。prepare は素材を読み込んだ時、reset は背景を切り替えた時に呼ばれる。
+
+[StripQueue・vg・rig の C++ 作例と計測手順](reference/README.md) も参照できる。
+
+### パーツと視差
+
+B1 の描画をコードから追うには [B1 で読む ShapoGFX 2D](ShapoGFX.md) を参照。
+
+GPT Image で生成した背景と独立した透過素材を art/ に収録した。PowerShell で examples/zclaw/avatar/layers.ps1 を実行すると layers/ の 23 ファイルを再生成できる。実行時には選択中の背景とパーツだけを読む。カーネルと SD の ui.js を一緒に更新する。
+
+shared/motion.js の bindRig が素材を読み、portrait が背景を一度だけ描いて保持する。各フレームで背景を復元してから奥から手前へ合成する。joint は頭を親とするローカル座標と奥行きから支点の画面位置を求める。sprite の ax と ay は画像内の支点を 0〜1 で表す。Live2D SDK や全画面メッシュは使わない。首振りは正面付近に限定している。B1 の吹き出しは表示と文言を変更でき、会話の返答はその下の別行に表示する。
+
+|案|動作の定義|
+|---|---|
+|B1|後ろ髪・服と首・ヘッドバンド・左右のイヤーカップ・顔と表情・横髪・前髪・ゴーグルの順に合成。外板の見える幅はカップの軸と視線の角度で決まる。横髪と前髪は頭の向きに遅れて追従する。|
+|A3|6本の触手の根元を傘の下に固定し、異なる位相で振る。波形と口は発声音量に反応する。|
+|A2|前足と胴体を地面側に固定し、顔と左右の耳を別の支点で回転する。|
+|B3|服・耳・輪郭・表情を別々に描く。左右の耳は時間差で動かす。|
+|C1|眉・白目・瞳・反射光・頬・口・走査線を個別に描く。|
+|C4|石の輪を固定点にして炎を揺らし、顔と火の粉を重ねる。|
+
+顔の輪郭と表情は faceFrame の平行移動・回転・拡縮を共有する。顔の上の支点には独立した奥行きを与えない。B1 の目の中心と口の上側の支点は `node examples/zclaw/avatar/face-test.mjs` で描画前の座標を検査できる。
+
+B1 は Canvas の poseRig を介して [ShapoGFX](../../../third_party/shapo-gfx/CARDPUTER.md) の rig::Instance で15本のボーンの移動・回転を補間する。画像の選択、奥行きと拡縮は characters/B1.js と shared/motion.js が担当する。他の案は従来の JS 制御を使う。
+
+### ソラの時計と空の演出
+
+夕方に「夕日の揺れ」で試作を比較できる。初期値は「なし」。弱めと強めはグラデーション付きの夕日を横一列ずつ描き、下端に向かうほど左右に大きく動かす。行の幅は変えない。
+
+ソラ（内部 ID は B1）の左上には CardputerOS のローカル日時を MM/DD と24時間制の HH:MM で表示する。日付と時刻は空のキャッシュに描き、雲や鳥の描画後にその部分を復元する。背景の自動設定も端末の時計に従い、時間帯のプレビューは時計表示に影響しない。5時から朝、10時から昼、16時から夕方、18時から翌5時まで夜。太陽は朝が左下、昼が中央上、夕方がビルの近くに固定される。朝は屋上と太陽側の壁に、直射光に連動したハレーションを重ねる。B1.spr と phone.spr はデモに同梱しない。空、雲、ビルを別々に保持し、雲の厚さと量を変えたときは雲を作り直す。速度と不透明度はその場で変えられる。
+
+遠景の大きな雲2つ、中景の雲2つ、手前の細長い霧3本を個別に合成する。既定の基準風速は 2 px/s。各層の速度は遠景 0.52〜0.72、中景 1.06〜1.40、霧 2.00〜2.74 px/s。速度0で全層が止まる。初期配置で高さを分散し、雲が右端を抜けると画面外で形、高度、速度、密度を再抽選する。各形状を既存のアトラス内に保持する。
+
+積雲、筋雲、ちぎれ雲、層雲、塔状の雲の5系統に256バイトのノイズ表を異なる縮尺で重ねる。上から積算した濃さで明部から雲底までを5色に分ける。B1 の初回と以後15分経過後の描画で OS の crypto.getRandomValues からシードを得る。通常は xorshift32 の乱数列を 1024 バイトずつ補充する。シード更新時に表示済みの雲は描き直さない。
+
+生成時に2×2画素ごとの密度を、雲は3段階、霧は2段階に分類する。2枚のビットマスクに厚みを記録し、重なった部分の透過率を掛け合わせる。太陽や月との距離と奥の雲の遮蔽で4×4画素ごとに影、通常、光暈、光源付近の4段階のパレットを選ぶ。照明の更新は雲が1px動くか、空や不透明度が変わった時だけ。太陽付近の25点で直射光を推定し、ビル20棟への光路を各24点で調べる。雲の移動または不透明度の変化に応じて光芒と反射の強度を更新する。光の届く窓だけがランダムな間隔で光る。
+
+`node examples/zclaw/avatar/sky-test.mjs` で遮蔽、乱数更新、雲の形を検査する。通常は `python3 examples/zclaw/avatar/demo.py -B build/claw` で起動する。パネルを止めた状態で同じコマンドに `--sky` を付け、続いて `sh examples/zclaw/avatar/encode.sh --sky` を実行すると朝6秒、昼16秒、夕方6秒、夜7秒を収録できる。全時間帯で通常の基準風速を使う。
+
+### RGB565 の透過合成
+
+Canvas の drawIndexed は RGB565 の画素値を1始まりのインデックスとして扱う。0と範囲外は透明。fillRect で番号1〜17を格納する場合は色に `index << 3` を渡す。LUT の ArrayBuffer は1色につき赤32、緑64、青32バイトの順。各チャンネルについて背景の値に対応する合成後の値を格納する。各雲の5色×厚み3段階と霧の2色を、照明4段階で共有する。LUT は 17×4×128 = 8,704 バイト。最後の引数に任意の ArrayBuffer を渡すと、元画像の切り出し位置から4×4画素ごとのインデックス加算値を1バイトずつ行優先で指定できる。7枚の雲の加算値は計1,592バイト。
+
+`python3 examples/zclaw/avatar/blend-test.py -B build/claw --portraits` で固定シード、静止した昼の背景と7枚の雲を使い、照明をテクスチャに焼き込む方法と描画時に加算値を参照する方法を比較する。先頭3フレームを除いて合成時間を測り、各条件で RGB565 画面全体の一致を確認する。色番号が31を超える場合は `((index >> 5) << 10) | ((index & 31) << 3)` を fillRect に渡す。QEMU の不透明度78%で照明焼き込みの中央値355〜357 µs、動的参照374.5〜377 µs。照明マップ更新時間は別で、下記の全体計測に含む。
+
+QEMU の CZ_FRAME_STATS 有効版で昼の定常120フレームを観測した。不透明度 100% と 78% で平均描画時間はそれぞれ 16.66 ms と 16.57 ms、いずれも約30 fps。朝の不透明度55%ではハレーション込みで平均15.55 ms。各区間で QuickJS の確保要求720回、計36,960 B、再確保と GC は0回。切り替えや初期化を含まない。実機の性能は未確認。
+
+CanvasContext.drawSprite は先頭に幅と高さを各 16 ビットのリトルエンディアンで置いた乗算済み BGRA の ArrayBuffer、中心座標、幅、高さ、回転角（ラジアン）を受け取る。負の幅で左右反転する。ネイティブ側でバイリニア補間して RGB565 の描画面に合成する。
+
+```sh
+python3 examples/zclaw/avatar/demo.py -B build/claw --portraits
+sh examples/zclaw/avatar/encode.sh --portraits
+```
+
+build/avatars/portraits.mp4 は B1、A3、A2、B3、C1、C4 を各 6 秒ずつ毎秒 20 枚で収録する。案ごとに固定領域を決め、120 枚すべてでその領域の画素が一致することを検査する。
+
+|番号|画面|
+|---|---|
+|A2|キツネ|
+|A3|クラゲと音声波形|
+|B1|時間帯で変わる街とパイロット|
+|B3|ウサギ|
+|C1|モノクロの CRT フェイス|
+|C4|夜のキャンプ|
+|D3|回転するワイヤーフレームの猫|
+
+D3 は 3D 頂点を回転・投影し、Canvas に線を描く。QEMU では実機の VideoCore IV を使えない。V3D 版の候補は D1 のロボット工房、D2 の折り紙キツネ、D3 の猫、D4 の焚き火。実機では include/cz/gl.h の描画先で三角形の陰影と奥行きを試し、GL が利用できない環境では現在の線画を残す想定。GPU 経路は未実装。
+
+## 起動
+
+WSL または Linux のリポジトリ直下で実行。既存の build/claw と emu/build/czhelper があればビルドを省略できる。
+
+```sh
+python3 tools/build.py -B build/claw -j4 --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_NODE -D CZ_TYPESCRIPT -D CZ_ZCLAW
+python3 examples/zclaw/avatar/models.py
+python3 examples/zclaw/avatar/demo.py -B build/claw
+```
+
+文字だけで試す場合は models.py を省略できる。音声用には Python 3.12 と curl を使い、chibi-runtime 0.4.0、int4 モデル、読み辞書を build/voice に取得し SHA-256 を照合する。SD には入らない。
+
+[操作画面](http://127.0.0.1:18118/) を開く。ホスト名の検証があるので 127.0.0.1 を使う。Ctrl+C で QEMU と操作画面を終了する。起動ごとに専用の一時 SD と鍵を用意する。ゲストへの転送は 127.0.0.1 の 18117 番に限定する。
+
+- アバターの番号を選んで日本語を入力し、送信する。「こんにちは」「時間」を試せる。ゲストのキーボード操作では右キーで Chat に移り、hi を入力し Enter で送信。左右のボタンで切り替える。
+- 音声を試すにはマイクを許可して「録音」を押し、話し終えたら「停止」を押す。8 秒で自動停止する。PC ブラウザの Worker が [chibi-asr](https://nyosegawa.com/posts/chibi-asr/) で 16 kHz モノラル音声を文字にし、ゲストへ送る。[chibi-yomi と chibi-tts](https://nyosegawa.com/posts/chibi-tts-and-chibi-yomi/) で返答を読み上げ、50 ms ごとの音量を口の動きに使う。ゲストへ録音データは送らない。
+- デモではゲスト内の定型応答を使う。別途 [ZClaw の設定](../README.md) を /sd/zclaw/config.json に入れた SD では、入力文と認識結果が指定の Webhook へ送られる。今回の検証では外部 AI に接続していない。
+- ゲストの LISTENING などはデザイン用の表示。実際の録音状態は操作画面で確認する。実マイク、ブラウザ内の音声処理、実機での動作は未検証。
+
+## 収録の再現
+
+ネットワークなしの 7 案を確認するには `python3 examples/zclaw/avatar/demo.py -B build/claw --offline` を使う。音声を含める場合は models.py を実行し、AArch64 Linux 用 Node と QEMU user mode を用意する。以下のパスは今回の検証環境のもの。
+
+```sh
+speech() {
+    build/voice/usr/bin/qemu-aarch64-static -L /usr/aarch64-linux-gnu \
+        build/voice/node-v22.14.0-linux-arm64/bin/node --disable-wasm-trap-handler \
+        examples/zclaw/avatar/speech-test.mjs "$@"
+}
+speech
+python3 examples/zclaw/avatar/demo.py -B build/claw --record
+speech "$(cat build/avatars/answer.txt)"
+python3 examples/zclaw/avatar/demo.py -B build/claw --record
+sh examples/zclaw/avatar/encode.sh
+```
+
+build/avatars/gallery.mp4 は QEMU のフレームバッファを各案 3 秒、毎秒 20 枚取得した映像。chat.mp4 は文字入力と合成音声の往復。入力は yamato、出力は mio。最初の収録でゲストの返答文を取得し、再合成した音量で再収録する。音声は ffmpeg で重ねてあり、推論の待ち時間を含まない。操作画面の録音試験や応答速度の測定には使えない。

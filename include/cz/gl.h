@@ -6,10 +6,12 @@
    drawing stays ShapoGFX's job (docs/modules/v3d-tinygl.md §3). */
 #pragma once
 #include <cz/types.h>
+#include <cz/v3d.h>
 
 /* ---- GL 1.x tokens ------------------------------------------------------- */
 #define GL_MODELVIEW                      0x1700
 #define GL_PROJECTION                     0x1701
+#define GL_TEXTURE                        0x1702   /* a third stack: cz_gl_matrix() */
 #define GL_COLOR_BUFFER_BIT               0x00004000
 #define GL_DEPTH_BUFFER_BIT               0x00000100
 #define GL_DEPTH_TEST                     0x0B71
@@ -51,7 +53,59 @@ bool        cz_gl_hw_transform(cz_gl_ctx_t *ctx);
 /* Triangles accepted by the last cz_gl_end_frame(). */
 u32         cz_gl_triangles_last(cz_gl_ctx_t *ctx);
 
+/* A context without V3D hardware: the calls record vertices and draws as for
+ * the QPU path, and cz_gl_end_frame() counts the triangles but draws nothing
+ * (cz_gl_output() is NULL).  See cz_gl_frame_info(). */
+cz_gl_ctx_t *cz_gl_create_recorder(int w, int h);
+/* The last frame ended with the vertex work on the QPUs: what the GPU got.
+ * Valid until the next cz_gl_begin_frame(). */
+typedef struct {
+    const cz_v3d_gl_vertex_t *verts;
+    const cz_v3d_gl_draw_t   *draws;
+    u32 num_verts, num_draws;
+    u32 dropped;                    /* vertices beyond the buffer or CZ_V3D_GL_MAX_DRAWS */
+} cz_gl_frame_info_t;
+void cz_gl_frame_info(cz_gl_ctx_t *ctx, cz_gl_frame_info_t *out);
+/* Between frames.  On: as cz_gl_create_recorder(), the vertices go to ordinary
+ * memory and end_frame draws nothing; the state is kept.  0 or -CZ_ENOMEM. */
+int  cz_gl_set_recording(cz_gl_ctx_t *ctx, bool on);
+/* Give GL_LIGHT0's direction unit length (after a GL_POSITION with w != 0). */
+void cz_gl_normalize_light(cz_gl_ctx_t *ctx);
+
+/* ---- for a layer with more of OpenGL on top (lib/tgl/gl1.c) --------------- */
+/* The current matrix of a stack: 0 modelview, 1 projection, 2 texture. */
+float *cz_gl_matrix(cz_gl_ctx_t *ctx, int which);
+/* 3x3 for normals, from a modelview matrix. */
+void   cz_gl_normal_matrix(const float *modelview, float *n9);
+/* No vertices yet in this frame / forget those there are. */
+bool   cz_gl_empty(cz_gl_ctx_t *ctx);
+void   cz_gl_restart(cz_gl_ctx_t *ctx);
+/* The state glVertex3f() draws with, all at once.  A new draw starts only when
+ * something is different. */
+typedef struct {
+    bool  lit, depth_test, cull_back, less;
+    float dir[3], amb[3], diff[3];
+} cz_gl_state_t;
+void   cz_gl_set_state(cz_gl_ctx_t *ctx, const cz_gl_state_t *s);
+/* glVertex3f() for a caller that knows the context: between glBegin and glEnd
+ * with the hardware transform on.  cz_gl_current(): the normal (normalized
+ * to about 1/1000) and then the colour (0 to 1) of the next vertex, 6 floats
+ * to write to instead of glNormal3f() and glColor3f(). */
+void   cz_gl_vertex(cz_gl_ctx_t *ctx, float x, float y, float z);
+float *cz_gl_current(cz_gl_ctx_t *ctx);
+/* n vertices (whole triangles) with any state; `first` and `count` of the draw
+ * do not matter, and unused bytes of it must be 0.  join: they may go on in
+ * the draw before (a strip: as its continuation).  false: no room. */
+bool   cz_gl_add(cz_gl_ctx_t *ctx, const cz_v3d_gl_draw_t *state, const cz_v3d_gl_vertex_t *v, u32 n, bool join);
+/* So many of the triangles have no area, they join strips: not counted. */
+void   cz_gl_joints(cz_gl_ctx_t *ctx, u32 n);
+/* Between glBegin and glEnd: the vertices the next triangle still needs.
+ * Those of an unfinished triangle or quad are taken out of the frame.
+ * total: glVertex3f() calls since glBegin. */
+u32    cz_gl_take_open(cz_gl_ctx_t *ctx, cz_v3d_gl_vertex_t out[3], u32 *total);
+
 /* ---- matrices / viewport ------------------------------------------------- */
+#define CZ_GL_MATRIX_DEPTH 32       /* of each stack */
 void glMatrixMode(int mode);
 void glLoadIdentity(void);
 void glPushMatrix(void);
@@ -61,6 +115,8 @@ void glRotatef(float deg, float x, float y, float z);
 void glScalef(float x, float y, float z);
 void glFrustum(float l, float r, float b, float t, float znear, float zfar);
 void glOrtho(float l, float r, float b, float t, float znear, float zfar);
+void glLoadMatrixf(const float *m);     /* 16 values, column by column */
+void glMultMatrixf(const float *m);
 void glViewport(int x, int y, int w, int h);
 
 /* ---- state --------------------------------------------------------------- */

@@ -145,17 +145,14 @@ done:
 
 /* Never reconstruct a path from a clipped menu label. The saved buffer is
  * checked after the service snapshot and that snapshot is checked on write. */
-int czgit_ui_file(const char *path, czgit_match_fn matches, const void *context)
+int czgit_file_status(const char *path, czgit_request_t *request, czgit_reply_t *out)
 {
     if (strncmp(path, CZGIT_ROOT, strlen(CZGIT_ROOT))) return -1;
     const char *tree = path + strlen(CZGIT_ROOT);
     size_t n = strcspn(tree, "/");
     if (!n || !tree[n]) return -1;
     czgit_request_t q = {.op = CZGIT_HISTORY};
-    czgit_reply_t *out = cz_malloc(sizeof(*out));
-    int rc = -1;
-    if (!out) return rc;
-    if (czgit_read(&q, out)) goto done;
+    if (czgit_read(&q, out)) return -1;
     czgit_history_t *h = &out->history;
     for (int i = 0; i < h->branches; i++) {
         czgit_tip_t *t = &h->tips[i];
@@ -165,10 +162,21 @@ int czgit_ui_file(const char *path, czgit_match_fn matches, const void *context)
         strcpy(q.oid, h->items[t->rev].oid);
         break;
     }
-    if (!*q.branch || strlcpy(q.path, path, sizeof q.path) >= sizeof q.path) goto done;
+    if (!*q.branch || strlcpy(q.path, path, sizeof q.path) >= sizeof q.path) return -1;
     q.op = CZGIT_STATUS;
     q.slot = CZ_FILE_PATCH;
-    if (czgit_read(&q, out) || strlen(out->text) < 2) goto done;
+    if (czgit_read(&q, out) || strlen(out->text) < 2) return -1;
+    *request = q;
+    return 0;
+}
+
+int czgit_ui_file(const char *path, czgit_match_fn matches, const void *context)
+{
+    czgit_request_t q;
+    czgit_reply_t *out = cz_malloc(sizeof(*out));
+    int rc = -1;
+    if (!out) return rc;
+    if (czgit_file_status(path, &q, out)) goto done;
     if (matches && !matches(context, path)) { rc = CZ_GIT_STALE; goto done; }
     strlcpy(q.message, out->text, sizeof q.message);
     char title[400];

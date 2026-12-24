@@ -26,7 +26,28 @@ Holding a key repeats it after 0.4 s (settings `input.repeat_delay_ms`, `input.r
 
 ## The launcher and apps
 
-After power-on the launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
+The [ZClaw build](../examples/zclaw/README.md) starts with a Japanese app list and Sora.
+A long message from Sora scrolls by itself; **Fn+L** / **Fn+M** (Page Up / Page Down) scroll it by hand.
+Use **Tab** to switch between Home and chat. **Ctrl+J** starts SKK. Type
+`Nihongo`, press Space for candidates, Enter to accept 日本語, then Enter to send.
+Tab leaves the request running. The latest reply appears on Home. Use left
+and right for longer answers. Type `?` for help. Press **y** or **n** once
+at a confirmation prompt. Enter never confirms a permission request.
+Settings → H changes the layout, ZClaw access, reply visibility and motion.
+The dictionary is spelled `/sd/zcode.skk`.
+
+In zcode, save and press **Ctrl+L** to open Sora with the current file path.
+Use **Ctrl+W** to choose a czgit worktree, or clear the field to leave it.
+**Shift+Tab** cycles through 読取専用 (read-only), 毎回承認 (approve each
+tool call), and すべて許可 (allow all tools for this request). Read-only
+allows the model to see source and diffs but prevents edits and test runs.
+Approval prompts use y to proceed and n to stop the remaining work.
+The next request defaults to read-only.
+In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
+actions. With no linked file these keys open the corresponding app.
+**Enter** with nothing typed plays the TinyGL sketch Sora has just finished, moving and full screen; Esc returns. **F5** (Fn+5) does the same, on Home too.
+
+The classic launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
 return with **Fn + Esc** (HOME). The status bar (top line) shows the time, WiFi/Bluetooth state and
 the battery level.
 
@@ -52,8 +73,8 @@ for the power-off / reboot dialog.
 
 ### User apps
 
-Apps that are not part of the OS are files in `apps/` on the SD card, for example `bambuddy.app` and
-`v3dbench.app`. To install one, use any of these; no OS update or restart is needed:
+Apps that are not part of the OS are files in `apps/` on the SD card, for example `bambuddy.app`,
+`v3dbench.app` and `shaderlab.app`. To install one, use any of these; no OS update or restart is needed:
 
 * copy the `.app` file into `apps/` (USB drive or card reader) and go back to the launcher;
 * from a computer with the USB console: `python3 tools/czterm.py install my.app`;
@@ -64,6 +85,35 @@ deletes one (or delete the file). An OS update leaves the apps alone. If an app 
 another CardputerOS version, install a newer build of the app or of the OS. Apps have full control of the
 device: install only those you trust. Writing one: [modules/appmod.md](modules/appmod.md).
 
+### Shader Lab (optional app)
+
+A torus, sphere or cube drawn with programmable shaders: standard, toon, wood, lava, metal and water.
+The CPU computes every pixel (ShapoGFX 3D, not the V3D). The top right corner shows the time per frame.
+
+| Key | |
+|---|---|
+| Left / Right | shader |
+| Up / Down | model |
+| Enter | one core or four, to compare the time |
+| Space | pause (no drawing at all until a key is pressed) |
+| H | hide or show the text |
+| Esc | back |
+
+`shaderlab bench` in the shell times each shader on one core and on four and checks that both draw the
+same picture; `shaderlab show 6 2` opens the app with shader 6 (water) on model 2 (sphere).
+
+### できること (Tour)
+
+`tour.app` is the place to start: a list of things the device can do, each of which **Enter** really runs. Its texts are Japanese.
+
+* Pictures: a fire drawn by a shader and turning cubes, both compiled from C on the device.
+* Your own: the fire opens in zcode; change a number and press **F5** (Fn+5). The copy is `/sd/tour/fire.c`. Delete it to start again.
+* Sora: requests to pick from a menu and send, for a picture or a chat. For a picture she may write without asking, only in the czgit
+  worktree `/wt/tour`, which is made the first time. When it is ready, **Enter** plays it. These need the network and an inference server.
+* A Python program, a scale of notes, battery and memory, and the most useful keys.
+
+Items for zcode and ZClaw appear only when the kernel has them. Installing works as for the other apps above.
+
 ### czgit (optional app)
 
 Select a destination branch, then open 変更履歴 for the graph or 作業中の変更
@@ -72,6 +122,11 @@ and Left or Esc to return. Open a revision for its message, comparison,
 branch, tag and replay actions. In a worktree, 追加 stages the file and
 外す unstages it. Review 追加済みの差分 before committing. Pending conflicts
 and rebase plans appear first. See [czgit](modules/apps.md#czgit).
+
+The CardputerOS shell registers `git` as an alias for `czgit`. Both use the
+same local database and staging area. Use `git help` to list supported forms
+or `git help diff` for a single command. Unsupported commands return a
+nonzero exit status with a hint. There is no remote transport.
 
 For virtual worktrees, build with `-D CZ_CZGITFS` and install the matching
 czgit.app. Run `czgit init`, then `czgit checkout main perf` and edit files
@@ -85,10 +140,10 @@ for supported fields, amend, and round trips via `tools/czgit_sync.py`.
 ## Shared SKK input
 
 With [CZ_IME_SKK](modules/apps.md#shared-skk-input-optional-qemu), Terminal,
-SSH Client and ordinary text dialogs start in ASCII. Press Ctrl+Space or Henkan
-to switch modes. To keep Ctrl+Space available to a terminal program, run
-`cfg set ime.alt_j 1` to use Alt+J instead. Set it to 0 to restore Ctrl+Space.
-Ctrl+J still passes through in the terminal. In a zcode document use Ctrl+J.
+SSH Client, ordinary text dialogs and JSX Input fields start in ASCII.
+Press Ctrl+J or Henkan to enter hiragana mode, as in a zcode document.
+In Terminal and SSH this reserves Ctrl+J for SKK. Use Enter for a newline.
+Ctrl+Space remains available to terminal programs and zcode completion.
 
 Type `Nihongo` with an uppercase N and press Space to look up 日本語.
 Space advances, `x` goes back, and Enter commits the candidate. Press Enter
@@ -129,7 +184,8 @@ Undoing back to the saved version clears the modified indicator.
 | Alt+B/I | Surround the selection with bold or italic markers |
 | Ctrl+Z/Y | Undo or redo, up to 32 groups |
 | Ctrl+S / Ctrl+Shift+S | Save / save under a new name |
-| Esc | Open the zcode menu. Choose Close editor to exit and confirm discarding unsaved changes |
+| Esc | Cancel the current conversion or dialog, then return from the editor to ZClaw if opened there, otherwise Home. Unsaved edits stay in RAM. |
+| Ctrl+M | Open the zcode menu. Choose Close editor to exit and confirm discarding unsaved changes |
 | HOME | Keep an unsaved draft in RAM until the next launch in this boot |
 
 Ctrl+S captures the current version and saves it in the background. You can
@@ -139,7 +195,7 @@ stops the queue. Check the error and save again. HOME allows the writer to
 finish and keeps the draft in RAM. Wait for completion before opening another
 document, using Save As again, closing the editor, or shutting down.
 
-Open **Esc → Settings** to see the editor font. With the optional font pack,
+Open **Ctrl+M → Settings** to see the editor font. With the optional font pack,
 use Up/Down to compare **Smooth** (default) and **Bitmap** (AA off, one screen
 pixel per font dot). Enter applies and saves the choice for zcode. Esc cancels.
 Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
@@ -147,7 +203,7 @@ Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
 With [czgitfs](modules/apps.md#editing-a-czgitfs-worktree), Save As accepts an
 explicit worktree path like `/wt/radio/app.js` (256 KiB limit). Ctrl+K shows
 the current branch and file. After staging, choose commit to record all staged
-changes on the branch. The same dialog is available in czgit. Use Ctrl+Space
+changes on the branch. The same dialog is available in czgit. Use Ctrl+J
 for [SKK input](#shared-skk-input) in the dialog when enabled.
 
 On SD, names are relative to `/sd`.
@@ -167,6 +223,62 @@ returns to the reading, then cancels it. The bottom strip shows pending text.
 Conversion requires [a local dictionary](modules/apps.md#zcode-optional-qemu)
 on the virtual card. Without it, Enter commits the reading as kana. This
 version supports readings without okurigana and does not learn new words.
+
+## TinyGL sketches
+
+Write C code that draws with OpenGL calls, and run it without a PC. Open a `.c` file in zcode.
+For a new one, press Ctrl+N and save it as `gl/NAME.c` (the folder must exist). The first F5 in an empty file fills
+in a small sketch, the next one runs it. A sketch defines `void draw(float t)`, which runs for every frame, or is a GLUT
+program with `main()`. Copy `examples/tinygl` to `/sd/gl` for samples. Programs for OpenGL 1.x on a PC run mostly unchanged:
+[what there is, and what is missing](modules/tgl.md#opengl-1x).
+
+| Keys in the editor | Action |
+|---|---|
+| F5 | Compile and run the current edits, saved or not |
+| Ctrl+Enter | Compile only |
+| Ctrl+E | Jump to the error |
+| Ctrl+Space | Complete a name and show its declaration. On an empty spot: list everything |
+| Ctrl+H | Show the declaration of the function at the cursor |
+
+| Keys in the preview | Action |
+|---|---|
+| Tab or H | Metrics: panel, one line, off |
+| Space / N | Pause / next frame |
+| R | Start again |
+| Arrows, Enter | For the sketch (`tglKey(KEY_LEFT)`, `glutSpecialFunc()`) |
+| Letters, Space | For the sketch if it has a `glutKeyboardFunc()`. H, Space, N and R then do nothing else: use Tab and Esc |
+| Esc | Back to the editor |
+| HOME | Leave. The draft is kept |
+
+The panel shows the frame rate, how busy the V3D and its 12 QPUs are, the CPU load, the time of the C code and of the
+V3D's two passes, triangles, draws, memory, and the SoC temperature. The emulator has no V3D: it draws the edges
+of the same triangles and shows `--` for the V3D.
+
+A sketch can also bring a fragment shader, a short GLSL text as on Shadertoy, for the whole picture: `tglShader(tglFragmentShader(R"(...)"), uniforms, count)`.
+The V3D computes every pixel, and F5 shows it at once; `examples/tinygl/shader.c` is a sample (about 30 fps). There are no textures:
+[the language and its limits](modules/tgl.md#shaders). The emulator computes such pictures on the CPU, in coarse blocks.
+F5 in an empty `.c` file offers a starter with triangles or with a shader. Inside of the shader's text Ctrl+Space lists the GLSL functions.
+
+In the shell, `tgl run /sd/gl/cube.c --shot /sd/cube.png` runs a sketch without showing it and prints the measurements as
+JSON (`--vm` interprets the C code instead of compiling it to machine code, for comparison), `tgl check FILE.c` compiles it, and `tgl api rotate` looks up functions. These commands need no zcode.
+
+`tgl.direct=1` in `/sd/system/settings.ini` lets the preview without metrics send frames to the LCD by DMA, which saves CPU
+time for sketches that move the same shapes with matrices. It is off by default and has not been tried on the device yet.
+Volume and other notices do not show while such a sketch runs.
+
+To have a ZeroClaw agent write sketches (needs an `--oxide` build), copy `gl.mjs` and `sketch.mjs` from `examples/zclaw/` to `/sd/zclaw/` and put the webhook in
+`/sd/zclaw/config.json` as `{"url": "https://HOST/webhook", "agent": "NAME", "secret": "..."}`:
+
+```
+node /sd/zclaw/gl.mjs /sd/gl/ring.c a spinning ring of coloured cubes
+```
+
+The script compiles and runs each answer on the device and returns errors and measurements to the agent, up
+to three times. If the file exists, the agent changes that sketch and the result goes to `ring-2.c`.
+
+In a ZClaw build, Sora does this in a czgit worktree: choose it with Ctrl+W, allow changes with Shift+Tab and ask for a 3D picture.
+She writes the `.c` file, runs it, looks at the errors and the picture, and corrects it. Ctrl+O then opens it in zcode, F5 runs it.
+See [examples/zclaw/README.md](../examples/zclaw/README.md) (Japanese).
 
 ## JavaScript on SD
 
@@ -1404,7 +1516,7 @@ space evenly. Text accepts a 24-bit RGB color and a small (size up to 10)
 or normal font. Use trusted scripts only. They have normal Node file and
 network access.
 
-In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Esc → Run /
+In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Ctrl+M → Run /
 Preview** (F5). The preview uses your current edits. SD entries ending in .ts, .tsx or .jsx are bundled in memory. Use explicit
 extensions for imports and save edits to dependencies before running.
 Press Ctrl+Enter separately for TypeScript diagnostics. Output and errors appear over the
@@ -1413,7 +1525,7 @@ retains a dirty draft. Run again to start with fresh JS state. Preview code
 can write files and use the network just like a shell script.
 
 With Oxide enabled, save a .ts, .tsx or .jsx entry under `/sd/`
-and choose **Esc → Build / CZC**. This checks or creates a cache alongside
+and choose **Ctrl+M → Build / CZC**. This checks or creates a cache alongside
 the source (for example `Counter.tsx.oxc`) without running the app. It shows
 elapsed time and byte sizes for the bundle, cache, index and type hints.
 Ctrl+H and Ctrl+D use the partial index for type and local definition
@@ -1514,7 +1626,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 |---|---|---|
 | `display.brightness` | 60 | backlight 0–100 |
 | `power.dim_s` | 20 | seconds without input before the display dims |
-| `power.sleep_s` | 60 | seconds before the display turns off (any key wakes it) |
+| `power.sleep_s` | 60 | seconds before the display turns off. Any key wakes it and is not typed. While ZClaw works on a request, this holds for the dimmed display too |
 | `audio.volume` | 50 | speaker / headphone volume 0–100 |
 | `wifi.enabled` | 1 | WiFi radio on at boot (powers down after 120 s idle without a saved network) |
 | `wifi.autoconnect` | 1 | join known networks automatically |
@@ -1654,9 +1766,13 @@ v3dbench run            # the 5-scene benchmark (from the user app "V3D 3D Bench
 v3dbench scene 5 40     # one frame of scene 5 at angle 40 on the screen
 v3dbench heavy 8 2 6 8  # scene 6 load: spheres, samples/pixel, bounces, fog steps
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
+v3d earlyz test           # experiment: drop hidden pixels before shading; compares pictures and times (on|off)
+v3d pack off              # shaders with one operation per instruction, to compare (on, the default: packed)
 v3dbench stress 15000 30  # n lit particles (size/1000): CPU, bin and render time per frame
 v3dbench path cpu         # TinyGL's vertex work on the CPU (qpu, the default: on the QPUs)
 v3d dmaloop 10            # 10 s of a spinning cube drawn and sent to the LCD by DMA alone
+v3d dmaloop 6 time        # where a frame's time goes (empty: without the cube, overlap: draw and send at once)
+tgl show /sd/gl/cube.c 10 # the same for a sketch whose vertices do not change (--fast: no frame limit)
 v3d panelcheck            # the V3D writing the LCD's byte order, checked against plain RGB565
 ```
 

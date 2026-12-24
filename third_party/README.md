@@ -2,7 +2,7 @@
 
 | Name | Version | URL | License | Added by |
 |---|---|---|---|---|
-| QuickJS Oxide (experimental port) | d0bd0da | [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide/tree/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a) | MIT and Unicode-3.0 (see quickjs-oxide/NOTICE and LICENSES) | Oxide diagnostics |
+| QuickJS Oxide | d0bd0da | [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide/tree/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a) | MIT and Unicode-3.0 (see quickjs-oxide/NOTICE and LICENSES) | JavaScript runtime and Oxide diagnostics |
 | esbuild (SD probe) | 0.25.12 | [esbuild](https://github.com/evanw/esbuild/tree/v0.25.12) | MIT (esbuild.LICENSE.md copied alongside probe.bin) | TamaGo bundler |
 | Hono (optional SD fixture) | 4.12.15 | [Hono](https://www.npmjs.com/package/hono/v/4.12.15) | MIT (LICENSE copied by tests/integration/hono_stage.py) | Loopback server benchmark |
 | Rollup browser ES module (optional SD tool) | 2.80.0 | [Rollup](https://www.npmjs.com/package/rollup/v/2.80.0) | MIT and bundled notices (LICENSE.md next to rollup.mjs, packaged by tools/rollup.py) | G7 bundling test |
@@ -32,7 +32,6 @@
 | Node.js CommonJS loader (adapted) | v26.15.1 | https://github.com/nodejs/node/blob/v26.15.1/lib/internal/modules/cjs/loader.js | MIT ([notice](../lib/node/sd/module.js)) | Node.js host |
 | PolarSSL SHA-1 (WebSocket upgrade only, bundled with lwIP) | lwIP 2.2.1 | https://github.com/lwip-tcpip/lwip | BSD-3-Clause ([notice](lwip/src/netif/ppp/polarssl/sha1.c)) | Node.js host |
 | zlib streaming core (optional Node.js host) | 1.4 | https://zlib.net/zlib-1.4.tar.gz | zlib (LICENSE extracted with sources) | Node.js host |
-| QuickJS-NG core (optional, threadless, allocator and cooperative parser hooks in tools/quickjs.py) | rquickjs-sys 0.14.0 | https://crates.io/crates/rquickjs-sys/0.14.0 | MIT (LICENSE extracted with sources) | TypeScript and Node.js hosts |
 | TypeScript compiler and ES5 declarations (SD package only) | 5.9.3 | https://www.npmjs.com/package/typescript/v/5.9.3 | Apache-2.0 (LICENSE.txt and ThirdPartyNoticeText.txt included on card) | TypeScript |
 | Ropey (optional zcode build) | 1.6.1 | https://crates.io/crates/ropey/1.6.1 | MIT (LICENSE.md extracted with sources) | zcode |
 | smallvec | 1.16.5 | https://crates.io/crates/smallvec/1.16.5 | MIT (LICENSE-MIT extracted with sources) | zcode |
@@ -51,9 +50,10 @@
 | X11 misc-fixed 5x7, 6x9, 12x13ja bitmap fonts (converted to gui/gfx/fonts/font_5x7.c, font_6x8.c, font_ja12.c) | xorg/font/misc-misc master | https://gitlab.freedesktop.org/xorg/font/misc-misc | Public domain ("Public domain font. Share and enjoy.") | gui |
 | musl libc: libm (lib/libc/math/, ~150 files, double+float) and the printf/scanf/strtod cores (lib/libc/printf.c, lib/libc/scan.c), adapted to a double-only build; each file names its origin | 1.2.5 | https://musl.libc.org (mirror https://github.com/kraj/musl tag v1.2.5) | MIT (lib/libc/math/COPYRIGHT) | libc |
 | Arm optimized-routines: AArch64 memcpy/memmove, memset, memcmp, strlen, strchr, strcmp (lib/libc/arch/aarch64/) | v24.01 | https://github.com/ARM-software/optimized-routines | MIT OR Apache-2.0 WITH LLVM-exception (lib/libc/arch/aarch64/LICENSE) | libc |
+| freeglut: the control points of the teapot (converted to lib/tgl/teapot.h) | 3.4.0 | https://github.com/freeglut/freeglut | MIT/X (lib/tgl/LICENSE-freeglut.txt) | tgl |
 | FatFs (ff.c, ffunicode.c; configuration in source/ffconf.h) | R0.16 (2025-07) | http://elm-chan.org/fsw/ff/ | FatFs licence (1-clause BSD style, third_party/fatfs/LICENSE.txt) | storage |
 | MicroPython (subset: py/, extmod/, shared/{readline,runtime,timeutils}, lib/{re1.5,uzlib,crypto-algorithms}, oofatfs headers), unmodified; pinned and updated by tools/micropython.py (pin: third_party/micropython/CARDPUTER.json) | v1.29.0 (0fd6c573) | https://github.com/micropython/micropython | MIT (third_party/micropython/LICENSE; lib/ parts carry their own MIT/BSD/zlib notices) | python |
 | cJSON (cJSON.c/cJSON.h only) | v1.7.18 | https://github.com/DaveGamble/cJSON | MIT (third_party/cjson/LICENSE) | tailscale |
 | Mbed TLS subset (config third_party/mbedtls/cz/mbedtls_config_cz.h, TLS 1.2 client and optional CZ_NODE server) | v3.6.2 | https://github.com/Mbed-TLS/mbedtls | Apache-2.0 (dual-licensed with GPL-2.0-or-later, third_party/mbedtls/LICENSE) | tailscale, node |
 | MicroLink Tailscale stack (protocol files + wireguard-lwip only; ESP-IDF cellular/AT/NVS/OTA/httpd files excluded; patches recorded in third_party/microlink/PATCHES.md) | git master (CamM2325/microlink) | https://github.com/CamM2325/microlink | MIT (third_party/microlink/LICENSE); embedded wireguard-lwip is BSD-3-Clause (third_party/microlink/wireguard_lwip/LICENSE); refc x25519 is MIT (tools license file kept) | tailscale |
-| ShapoGFX 2D/3D software graphics library (RGB565-only config, freestanding C++17) | git master (shapoco/shapo-gfx) | https://github.com/shapoco/shapo-gfx | MIT (third_party/shapo-gfx/LICENSE) | gui/shapo |
+| ShapoGFX 2D/3D software graphics and skeletal animation (RGB565-only config, freestanding C++17) | 1.27.0 (0a9fec6c, shapoco/shapo-gfx) | https://github.com/shapoco/shapo-gfx | MIT (third_party/shapo-gfx/LICENSE) | gui/shapo, userapps/shaderlab (3D) |

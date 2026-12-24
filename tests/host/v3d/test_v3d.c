@@ -73,6 +73,8 @@ static u32 pkt_size(u8 code)
 }
 
 #include "gl_vs_test.h"
+#include "qpu_pack_test.h"
+#include "fx_test.h"
 
 typedef struct { u8 code; u32 off; } pkt_t;
 #define MAX_PKT 96
@@ -124,6 +126,7 @@ static void test_ident(void)
     CHECK(i->slices == 3u && i->qpus_per_slice == 4u && i->qpus_total == 12u,
           "slices=%u qpu/slice=%u total=%u -> 12 QPU expected",
           i->slices, i->qpus_per_slice, i->qpus_total);
+    CHECK(i->tmus_per_slice == 2u && i->vpm_kb == 12u, "tmus/slice=%u vpm=%u KB", i->tmus_per_slice, i->vpm_kb);
     CHECK(cz_v3d_available(), "available");
     CHECK(cz_v3d_init() == 0, "init is idempotent");
 
@@ -247,6 +250,7 @@ static void test_frame_lists(void)
     CHECK(icb >= 0, "configuration bits present");
     CHECK((bcl[bp[icb].off + 1] & 1u) != 0u, "front faces on");
     CHECK((bcl[bp[icb].off + 1] & 2u) == 0u, "back faces culled when cull_back");
+    CHECK((bcl[bp[icb].off + 1] & 4u) != 0u, "clockwise with Y down is OpenGL's front");
     CHECK((bcl[bp[icb].off + 2] & (1u << 7)) != 0u, "Z update enabled");
     CHECK(((bcl[bp[icb].off + 2] >> 4) & 7u) == 3u, "depth function LEQUAL");
 
@@ -263,7 +267,7 @@ static void test_frame_lists(void)
     u32 fwords = 0;
     const u64 *fsp = cz_v3d_fs_code_ptr(&fwords);
     CHECK(fsp != NULL, "fs code pointer");
-    CHECK(fsp != NULL && fwords == V3D_FS_GOURAUD_WORDS, "fs words %u", fwords);
+    CHECK(fsp != NULL && fwords > 0u && fwords <= V3D_FS_GOURAUD_WORDS, "fs words %u", fwords);
 
     const int iarr = find_pkt(bp, bn, 33, ish);
     CHECK(iarr >= 0, "vertex array primitive present");
@@ -292,7 +296,8 @@ static void test_frame_lists(void)
     CHECK(cp[12] == 0u, "stencil clear 0");
 
     const int icfg = find_pkt(rp, rn, 113, 0);
-    CHECK(icfg == 0, "tile rendering config comes first in RCL (%d)", icfg);
+    /* the device latches the clear colours at the configuration */
+    CHECK(iclr == 0 && icfg == 1, "clear colours, then the tile rendering config (%d, %d)", iclr, icfg);
     CHECK(rd_u32(rcl + rp[icfg].off + 1, 0) == (u32)CZ_DMA_BUS(g_out), "color buffer bus addr");
     CHECK(rd_u16(rcl + rp[icfg].off + 1, 4) == (u16)w &&
           rd_u16(rcl + rp[icfg].off + 1, 6) == (u16)h, "render surface %dx%d", w, h);
@@ -388,27 +393,55 @@ static void test_timeout(void)
     cz_v3d_mock_reset(0, 0);
 }
 
+/* Early-Z: the bits of the reference guide's packets 96 (16, 17) and 113 (74, 75). */
+static void test_early_z(void)
+{
+    u32 cap = 0, len = 0;
+    cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);
+    fill_triangle(vb, 128, 96);
+    CHECK(!cz_v3d_early_z(), "early-Z is off by default");
+    for (int k = 0; k < 4; k++) {
+        const bool on = k & 1, depth = k & 2;
+        cz_v3d_frame_t f = { .verts = vb, .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .w = 128, .h = 96,
+                             .out_rgb565 = g_out, .depth_test = depth };
+        cz_v3d_set_early_z(on);
+        CHECK(cz_v3d_submit_frame(&f, NULL) == 0, "early-Z frame %d", k);
+        pkt_t p[MAX_PKT];
+        const u8 *cl = cz_v3d_bcl_bytes(&len);
+        int i = find_pkt(p, parse_cl(cl, len, p), 96, 0);
+        CHECK(i >= 0 && cl[p[i].off + 3] == (on && depth ? 3u : 0u), "early-Z %d, depth test %d: config 0x%02x",
+              on, depth, i >= 0 ? cl[p[i].off + 3] : 0u);
+        cl = cz_v3d_rcl_bytes(&len);
+        i = find_pkt(p, parse_cl(cl, len, p), 113, 0);
+        CHECK(i >= 0 && (cl[p[i].off + 10] & 0x0cu) == (on ? 0u : 8u), "early-Z %d: render mode 0x%02x", on,
+              i >= 0 ? cl[p[i].off + 10] : 0u);
+    }
+    cz_v3d_set_early_z(false);
+}
+
 /* ---- QPU microcode ------------------------------------------------------- */
 static void test_shader(void)
 {
     u32 words = 0;
     const u64 *fs = (const u64 *)cz_v3d_fs_code_ptr(&words);
-    CHECK(fs != NULL && words == V3D_FS_GOURAUD_WORDS, "shader word count");
+    CHECK(fs != NULL && words > 0u && words <= V3D_FS_GOURAUD_WORDS, "shader word count");
     /* Tail: word N-3 is PROG_END (thrend), N-2 delay slot 1, N-1 delay slot 2 + SB_UNLOCK. */
     CHECK(((fs[words - 3u] >> 60) & 0xfu) == QPU_SIG_PROG_END, "PROG_END at words-3");
     CHECK(((fs[words - 2u] >> 60) & 0xfu) == QPU_SIG_NONE, "delay slot 1 at words-2");
     CHECK(((fs[words - 1u] >> 60) & 0xfu) == QPU_SIG_SB_UNLOCK, "SB_UNLOCK at words-1");
-    /* Varying reads at words 1, 4, 7 (R, G, B). */
-    const u32 vary_idx[3] = { 1u, 4u, 7u };
-    for (u32 k = 0; k < 3u; k++) {
-        const u32 raddr_a = (u32)((fs[vary_idx[k]] >> V3D_QPU_RADDR_A_SHIFT) & 0x3fu);
-        CHECK(raddr_a == QPU_R_VARY, "word %u reads varyings (%u)", vary_idx[k], raddr_a);
+    /* Three varyings, then depth (waiting for the scoreboard) and colour, last. */
+    u32 varys = 0, wz = 0, wc = 0;
+    for (u32 i = 0; i < words; i++) {
+        varys += ((fs[i] >> V3D_QPU_RADDR_A_SHIFT) & 0x3fu) == QPU_R_VARY;
+        varys += ((fs[i] >> 60) & 0xfu) != QPU_SIG_SMALL_IMM &&
+                 ((fs[i] >> V3D_QPU_RADDR_B_SHIFT) & 0x3fu) == QPU_R_VARY;
+        const u32 wadd = (u32)((fs[i] >> V3D_QPU_WADDR_ADD_SHIFT) & 0x3fu);
+        if (wadd == QPU_W_TLB_Z) wz = i;
+        if (wadd == QPU_W_TLB_COLOR_ALL) wc = i;
     }
-    CHECK(((fs[11] >> 60) & 0xfu) == QPU_SIG_SB_WAIT, "SB_WAIT before TLB writes");
-    const u32 wz = (u32)((fs[12] >> V3D_QPU_WADDR_ADD_SHIFT) & 0x3fu);
-    CHECK(wz == QPU_W_TLB_Z, "depth write goes to tlbz (%u)", wz);
-    const u32 wcolor = (u32)((fs[13] >> V3D_QPU_WADDR_ADD_SHIFT) & 0x3fu);
-    CHECK(wcolor == QPU_W_TLB_COLOR_ALL, "colour write goes to tlbc (%u)", wcolor);
+    CHECK(varys == 3u, "three varyings (%u)", varys);
+    CHECK(((fs[wz] >> 60) & 0xfu) == QPU_SIG_SB_WAIT, "depth write waits for the scoreboard");
+    CHECK(wz == words - 5u && wc == words - 4u, "depth, colour, program end (%u %u of %u)", wz, wc, words);
 }
 
 /* The panel-order Gouraud shader against the plain one: for every RGB565
@@ -433,7 +466,7 @@ static void test_shader_panel_order(void)
     static u64 plain[V3D_FS_GOURAUD_WORDS], panel[V3D_FS_GOURAUD_PANEL_WORDS];
     const u32 np = v3d_fs_gouraud_build(plain);
     const u32 nq = v3d_fs_gouraud_panel_build(panel);
-    CHECK(nq == V3D_FS_GOURAUD_PANEL_WORDS, "panel shader is %u words", nq);
+    CHECK(nq > 0u && nq <= V3D_FS_GOURAUD_PANEL_WORDS, "panel shader is %u words", nq);
     CHECK(((panel[nq - 3u] >> 60) & 0xfu) == QPU_SIG_PROG_END, "panel shader ends with thrend");
     u32 bad_t = 0, bad_r = 0, bad_plain = 0, runs = 0;
     for (u32 c0 = 0; c0 < 65536u; c0 += 16u) {
@@ -464,6 +497,38 @@ static void test_shader_panel_order(void)
     CHECK(runs == 4096u && bad_plain == 0u, "plain shader stores every colour as given (%u off)", bad_plain);
     CHECK(bad_t == 0u, "panel shader, truncating store: %u of 65536 colours wrong", bad_t);
     CHECK(bad_r == 0u, "panel shader, the device's store: %u of 65536 colours wrong", bad_r);
+    /* colours between the steps too, out of range included */
+    u32 bad = 0;
+    for (u32 k = 0; k < 4096u; k++) {
+        qsim_t a, b;
+        memset(&a, 0, sizeof(a));
+        for (int l = 0; l < 16; l++)
+            for (int v = 0; v < 3; v++) {
+                a.vary[v][l] = qpt_f(-0.6f, 0.6f);
+                a.vary_c[v][l] = qpt_f(0.0f, 1.0f);
+            }
+        b = a;
+        a.code = plain; a.words = np;
+        b.code = panel; b.words = nq;
+        bad += qsim_run(&a, 1000) != 0 || qsim_run(&b, 1000) != 0;
+        for (int l = 0; l < 16; l++) {
+            const u16 v = store565_trunc(a.color[l]), want = (u16)((v >> 8) | (v << 8));
+            bad += store565_trunc(b.color[l]) != want || store565_hw(b.color[l]) != want;
+        }
+    }
+    CHECK(bad == 0u, "panel shader, colours between the steps: %u of 65536 wrong", bad);
+}
+
+/* `v3d pack off` runs the programs as emitted. */
+static void test_pack_switch(void)
+{
+    u32 on = 0, off = 0;
+    cz_v3d_fs_code_ptr(&on);
+    CHECK(cz_v3d_packed(), "packed by default");
+    CHECK(cz_v3d_set_packed(false) == 0 && !cz_v3d_packed(), "packing off");
+    cz_v3d_fs_code_ptr(&off);
+    CHECK(off == V3D_FS_GOURAUD_WORDS && on < off, "%u words, %u as emitted", on, off);
+    CHECK(cz_v3d_set_packed(true) == 0, "packing on again");
 }
 
 /* ---- TinyGL Option A ----------------------------------------------------- */
@@ -686,21 +751,22 @@ static u32 qpu_exec_shader(const u64 *code, u32 words, const u32 *unif, u32 n_un
 
         u32 val_a = 0u, val_b = 0u;
         u32 next_r5 = q->r[5];
-        if (uses_a) {
-            if (ra < 32u) val_a = q->ra[ra];
-            else if (ra == QPU_R_UNIF) {
-                val_a = (q->unif_reads < n_unif) ? unif[q->unif_reads] : 0u;
+        for (int port = 0; port < 2; port++) {       /* the streams have both ports */
+            const u32 r = port ? rb : ra;
+            u32 *val = port ? &val_b : &val_a;
+            if (!(port ? uses_b : uses_a))
+                continue;
+            if (port && sig == QPU_SIG_SMALL_IMM) *val = decode_simm(r);
+            else if (r < 32u) *val = port ? q->rb[r] : q->ra[r];
+            else if (r == QPU_R_UNIF) {
+                *val = (q->unif_reads < n_unif) ? unif[q->unif_reads] : 0u;
                 q->unif_reads++;
-            } else if (ra == QPU_R_VARY) {
+            } else if (r == QPU_R_VARY) {
                 const float v = (q->vary_reads < 2u) ? varys[q->vary_reads] : 0.0f;
                 q->vary_reads++;
-                val_a = f32_to_u32(v * 0.5f);
+                *val = f32_to_u32(v * 0.5f);
                 next_r5 = f32_to_u32(v * 0.5f);
-            }
-        }
-        if (uses_b) {
-            if (sig == QPU_SIG_SMALL_IMM) val_b = decode_simm(rb);
-            else if (rb < 32u) val_b = q->rb[rb];
+            } else q->hazards++;
         }
 
         u32 src_vals[8] = { q->r[0], q->r[1], q->r[2], q->r[3], q->r[4], q->r[5], val_a, val_b };
@@ -769,9 +835,11 @@ static u32 qpu_exec_shader(const u64 *code, u32 words, const u32 *unif, u32 n_un
         if (op_mul != QPU_OP_MUL_NOP) {
             const float fa = u32_to_f32(src_vals[mma]);
             const float fb = u32_to_f32(src_vals[mmb]);
-            const float fr = fa * fb;
+            const bool copy = op_mul == QPU_OP_MUL_V8MIN && mma == mmb;     /* min(x, x) */
+            const float fr = copy ? 0.0f : fa * fb;
+            if (!copy && op_mul != QPU_OP_MUL_FMUL) q->hazards++;
             if (isnan(fr) || isinf(fr)) q->nans++;
-            const u32 mul_res = f32_to_u32(fr);
+            const u32 mul_res = copy ? src_vals[mma] : f32_to_u32(fr);
             if (qpu_cond_ok(q, cond_mul)) {
                 if (pm && pack >= QPU_PACK_MUL_8A && pack <= QPU_PACK_MUL_8D &&
                     waddr_mul >= QPU_W_ACC0 && waddr_mul <= QPU_W_ACC3) {
@@ -786,6 +854,15 @@ static u32 qpu_exec_shader(const u64 *code, u32 words, const u32 *unif, u32 n_un
                     if (waddr_mul == 15u) q->hazards++;
                 } else if (waddr_mul >= QPU_W_ACC0 && waddr_mul <= QPU_W_ACC3) {
                     q->r[waddr_mul - QPU_W_ACC0] = mul_res;
+                } else if (waddr_mul == QPU_W_SFU_RECIP || waddr_mul == QPU_W_SFU_RECIPSQRT) {
+                    if (sfu_cd > 0) q->hazards++;
+                    const float fv = u32_to_f32(mul_res);
+                    const bool rcp = waddr_mul == QPU_W_SFU_RECIP;
+                    if (isnan(fv) || (rcp ? fv == 0.0f : fv <= 0.0f)) q->nans++;
+                    next_sfu = f32_to_u32(1.0f / (rcp ? fv : sqrtf(fv)));
+                    starts_sfu = true;
+                } else if (waddr_mul != QPU_W_NOP) {
+                    q->hazards++;
                 }
             }
         }
@@ -918,13 +995,19 @@ int main(int argc, char **argv)
     test_ident();
     test_frame_lists();
     test_timeout();
+    test_early_z();
     test_shader();
+    test_pack_switch();
+    test_pack_shaders();
+    test_pack_random();
     test_shader_panel_order();
     test_semaphore_opt_in();
     test_tinygl();
     test_raytrace_shader();
     test_rt_heavy_sim();
     test_gl_vs();
+    fx_shader_tests();
+    fx_texture_tests();
 
     printf("checks=%d failures=%d\n", g_checks, g_fail);
     if (g_fail)

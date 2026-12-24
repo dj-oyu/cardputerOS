@@ -160,15 +160,110 @@ static int edit_args(czgit_request_t *q, int argc, char **argv)
     return argc>5 ? 0 : -1;
 }
 
+/* One vocabulary for dispatch, per-command help and error recovery.
+ * Reject unknown verbs before opening the DB (even on a fresh SD). */
+typedef struct { const char *name, *args; bool extended; } verb_t;
+static const verb_t verbs[] = {
+    {"init","",false},
+    {"status","[--short|--porcelain|--porcelain=v2]",false},
+    {"diff","[--cached|--staged] [--name-only|--stat] | [--name-only|--stat] REF REF",false},
+    {"add","FILE...",false},
+    {"restore","--staged FILE...",false},
+    {"commit","[--amend] -m MSG | --amend --no-edit | BRANCH FILE MSG",false},
+    {"rm","BRANCH FILE MSG",false},
+    {"log","[--oneline] [-n N] [--grep=TEXT] [--format=FMT] [REF]",true},
+    {"show","REF",false},
+    {"checks","REF",false},
+    {"ls-files","",false},
+    {"rev-parse","[--short|--verify] REF | --show-toplevel | --is-inside-work-tree | --abbrev-ref HEAD",false},
+    {"branch","[NAME REF] | -m OLD NEW | -d NAME | -D NAME",false},
+    {"checkout","BRANCH [NAME]",false},
+    {"switch","BRANCH [NAME]",false},
+    {"worktree","list | add NAME BRANCH | remove NAME",false},
+    {"merge","[--ff-only] REF",false},
+    {"revert","REF",false},
+    {"cherry-pick","REF",false},
+    {"stash","[push [-u] [-m MSG] | list | show [N] | apply [N] | pop [N] | drop [N]]",false},
+    {"reset","[--soft|--mixed|--hard] [REF]",true},
+    {"reflog","[BRANCH]",true},
+    {"clean","-n|-f [-d]",true},
+    {"mv","OLD NEW",true},
+    {"grep","[-n] TEXT [REF]",true},
+    {"blame","[REF] FILE",true},
+    {"tag","[NAME [REF] | -d NAME]",true},
+    {"describe","[--tags] [REF]",true},
+    {"bisect","start BAD GOOD | good|bad|log|reset",true},
+    {"range-diff","A..B C..D",true},
+    {"archive","-o /sd/NAME.tar REF",true},
+    {"bundle","create /sd/NAME.bundle REF|--all",true},
+    {"rebase","[-i] [-r | --rebase-merges] [--onto NEW] UPSTREAM | --continue | --skip | --abort\n    --edit-todo [move N M | pick N | squash N | fixup N | drop N | reword N MSG]",false},
+    {"resolve","[ours | theirs | edit TEXT | undo | --continue | --abort]",false},
+    {"count-objects","",false},
+    {"fsck","",false},
+    {"gc","[--dry-run] [--aggressive] [--prune=now]",false},
+    {"filter-repo","--path PATH --invert-paths [--dry-run | --force]",false}
+};
+
+static void syntax(cz_tty_t *tty, const char *cmd, const verb_t *v)
+{
+    cz_tty_printf(tty,"%s %s%s%s\n",cmd,v->name,*v->args?" ":"",v->args);
+}
+
+static int unsupported(cz_tty_t *tty, const char *cmd, const char *name)
+{
+    cz_tty_printf(tty,"czgit: unsupported command '%.40s' (git = czgit, local only)\n",name);
+    if (!strcmp(name,"push") || !strcmp(name,"pull") || !strcmp(name,"fetch") ||
+        !strcmp(name,"clone") || !strcmp(name,"remote") || !strcmp(name,"ls-remote"))
+        cz_tty_printf(tty,"No remotes. For local export only: %s bundle create /sd/NAME.bundle --all\n",cmd);
+    else if (!strcmp(name,"-C"))
+        cz_tty_printf(tty,"Run cd DIR first, then %s status --short\n",cmd);
+    else if (!strcmp(name,"--no-pager"))
+        cz_tty_puts(tty,"Omit --no-pager; output is already plain text.\n");
+    else if (!strcmp(name,"stage"))
+        cz_tty_printf(tty,"Try: %s add FILE\n",cmd);
+    else if (!strcmp(name,"unstage"))
+        cz_tty_printf(tty,"Try: %s restore --staged FILE\n",cmd);
+    else if (!strcmp(name,"rev-list"))
+        cz_tty_printf(tty,"For local history try: %s log --oneline\n",cmd);
+    else
+        cz_tty_printf(tty,"Supported commands: %s help\n",cmd);
+    return 1;
+}
+
 static int command(cz_tty_t *tty, int argc, char **argv)
 {
+    const char *cmd=argv[0];
+    bool help=argc<2 || !strcmp(argv[1],"help") || !strcmp(argv[1],"--help") || !strcmp(argv[1],"-h");
+    if (help && argc<=2) {
+        cz_tty_puts(tty,"git = czgit (local only). Use help with a command for its syntax.\n");
+        for (size_t i=0;i<sizeof verbs/sizeof verbs[0];i++) syntax(tty,cmd,&verbs[i]);
+        return 0;
+    }
+    const char *name=argv[help?2:1];
+    const verb_t *verb=NULL;
+    for (size_t i=0;i<sizeof verbs/sizeof verbs[0];i++)
+        if (!strcmp(name,verbs[i].name)) { verb=&verbs[i]; break; }
+    if (!verb) return unsupported(tty,cmd,name);
+    if (help || (argc==3 && (!strcmp(argv[2],"--help") || !strcmp(argv[2],"-h")))) {
+        syntax(tty,cmd,verb);
+        return 0;
+    }
+    if (argc==3 && !strcmp(name,"branch") && !strcmp(argv[2],"--show-current")) {
+        cz_tty_printf(tty,"czgit: unsupported branch option. Try: %s rev-parse --abbrev-ref HEAD\n",cmd);
+        return 1;
+    }
+    if (argc>2 && (!strcmp(name,"switch") || !strcmp(name,"checkout")) && argv[2][0]=='-') {
+        cz_tty_printf(tty,"czgit: expected an existing branch. List branches: %s branch\n",cmd);
+        syntax(tty,cmd,verb);
+        return 1;
+    }
     czgit_request_t q = {0};
     czgit_reply_t *out = cz_malloc(sizeof *out);
     if (!out) return 1;
     int status = 1;
-    if (argc<2 || !strcmp(argv[1],"help") || !strcmp(argv[1],"--help")) {
-        status=0;
-        goto usage;
+    if (!strcmp(name,"add") || (!strcmp(name,"restore") && argc>2 && !strcmp(argv[2],"--staged"))) {
+        for (int i=!strcmp(name,"add")?2:3;i<argc;i++)
+            if (argv[i][0]=='-') goto usage;
     }
     /* Bypass history loading so fsck can diagnose broken refs. */
     if (argc==2 && (!strcmp(argv[1],"count-objects") || !strcmp(argv[1],"fsck"))) {
@@ -193,10 +288,7 @@ static int command(cz_tty_t *tty, int argc, char **argv)
     if (czgit_read(&q, out)) goto error;
     const czgit_history_t *h = &out->history;
     bool extended=!strcmp(out->token,"cli-v2");
-    static const char *const extra[]={"reset","reflog","clean","grep","blame","tag","bisect","mv",
-                                     "archive","bundle","range-diff","describe","log"};
-    for (unsigned k=0;k<sizeof extra/sizeof extra[0];k++) if (!strcmp(argv[1],extra[k])) {
-        if (!strcmp(argv[1],"log") && argc==2) break;
+    if (verb->extended && (strcmp(name,"log") || argc!=2)) {
         q.op=CZGIT_COMMAND;
         strcpy(q.other,argv[1]);
         const char *cwd=cz_shell_cwd(tty);
@@ -487,18 +579,8 @@ static int command(cz_tty_t *tty, int argc, char **argv)
         else if (argc == 4 && !strcmp(argv[1], "diff")) q.op = CZGIT_DIFF;
         else {
 usage:
-            cz_tty_puts(tty,"czgit reset [--soft|--mixed|--hard] [REF] | reflog [BRANCH] | clean -n|-f [-d] | mv OLD NEW\n"
-                            "czgit grep [-n] TEXT [REF] | blame [REF] FILE | tag [NAME [REF] | -d NAME] | describe [--tags] [REF]\n"
-                            "czgit bisect start BAD GOOD | bisect good|bad|log|reset | range-diff A..B C..D\n"
-                            "czgit archive -o /sd/NAME.tar REF | bundle create /sd/NAME.bundle REF|--all\n");
-            cz_tty_puts(tty,"czgit rebase [-i] [-r | --rebase-merges] [--onto NEW] UPSTREAM | rebase --continue | rebase --skip | rebase --abort\nczgit rebase --edit-todo [move N M | pick N | squash N | fixup N | drop N | reword N MSG]\n");
-            cz_tty_puts(tty,"czgit resolve [ours | theirs | edit TEXT | undo | --continue | --abort]\n");
-            cz_tty_puts(tty,"czgit revert REF | cherry-pick REF | stash [push [-u] [-m MSG] | list | show [N] | apply [N] | pop [N] | drop [N]]\n");
-            cz_tty_puts(tty,"czgit count-objects | fsck | gc [--dry-run] [--aggressive] [--prune=now]\n");
-            cz_tty_puts(tty,"czgit branch -m OLD NEW | branch -d NAME | branch -D NAME\nczgit filter-repo --path PATH --invert-paths [--dry-run | --force]\n");
-            cz_tty_puts(tty,"czgit rev-parse REF | --show-toplevel | --abbrev-ref HEAD\nczgit status [--short|--porcelain=v2] | ls-files | diff [--cached] [--name-only|--stat] | add FILE... | restore --staged FILE...\nczgit commit [--amend] -m MSG | commit --amend --no-edit | switch BRANCH [NAME] | merge [--ff-only] REF\n");
-            cz_tty_puts(tty,"czgit worktree list | worktree add NAME BRANCH | worktree remove NAME | checkout BRANCH [NAME]\n");
-            cz_tty_puts(tty, "czgit init | branch [NAME REF] | commit BRANCH FILE MSG | rm BRANCH FILE MSG\nczgit log | show REF | checks REF | diff REF REF\n");
+            cz_tty_puts(tty,"czgit: unsupported option or invalid arguments. Usage:\n");
+            syntax(tty,cmd,verb);
             goto done;
         }
         if (resolve(h, argv[2], q.oid) || (argc == 4 && resolve(h, argv[3], q.other))) {
@@ -556,10 +638,16 @@ success:
     goto done;
 error:
     cz_tty_printf(tty, "czgit: %s\n", out->error);
+    if (q.op==CZGIT_COMMAND) syntax(tty,cmd,verb);
 done:
     cz_free(out);
     return status;
 }
+static int git_alias(cz_tty_t *tty, int argc, char **argv)
+{
+    return command(tty,argc,argv);
+}
+CZ_SHELL_CMD(git, "alias for czgit (local only)", git_alias);
 CZ_SHELL_CMD(czgit, "local history in " CZGIT_DB, command);
 #endif
 #endif

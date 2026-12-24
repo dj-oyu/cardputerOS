@@ -48,8 +48,9 @@
 #define X_OFF 0
 #define Y_OFF CZ_LCD_Y_OFFSET
 
-/* SCLK = core clock / even divider, never above this: 60 MHz (panel rating)
- * gives 41.7 MHz at core_freq 250 MHz.  -DST7789_SPI_HZ=62500000 allows /4. */
+/* SCLK = core clock / even divider, never above this. The panel's limit
+ * gives 62.5 MHz (/4) at core_freq 250 MHz.  -DST7789_SPI_HZ=60000000 or
+ * `lcd hz 417`: 41.7 MHz (/6). */
 #ifndef ST7789_SPI_HZ
 #define ST7789_SPI_HZ CZ_LCD_SPI_HZ
 #endif
@@ -127,7 +128,7 @@ typedef struct {
 } band_t;
 
 /* SPI mode 0 (the overlay sets neither spi-cpol nor spi-cpha), CE0 = GPIO8. */
-static const cz_spi_cfg_t spi_cfg = { .hz = ST7789_SPI_HZ, .mode = 0, .cs = CZ_LCD_SPI_CS };
+static cz_spi_cfg_t spi_cfg = { .hz = ST7789_SPI_HZ, .mode = 0, .cs = CZ_LCD_SPI_CS };
 static const cz_spi_cfg_t spi_cmd_cfg = {
     .hz = ST7789_CMD_HZ < ST7789_SPI_HZ ? ST7789_CMD_HZ : ST7789_SPI_HZ, .mode = 0, .cs = CZ_LCD_SPI_CS };
 
@@ -619,6 +620,17 @@ void cz_st7789_raw_end(void)
     wait_not_busy();
 }
 
+u32 cz_st7789_set_hz(u32 hz)
+{
+    if (hz) {
+        cz_mutex_lock(&bus_lock);
+        wait_not_busy();
+        spi_cfg.hz = CZ_CLAMP(hz, ST7789_CMD_HZ, 62500000u);
+        cz_mutex_unlock(&bus_lock);
+    }
+    return cz_spi_actual_hz(spi_cfg.hz);
+}
+
 void cz_st7789_raw_spi(cz_spi_cfg_t *data, u32 *cmd_hz)
 {
     *data = spi_cfg;
@@ -655,6 +667,9 @@ static int st_flush(const u16 *fb, const cz_rect_t *r)
             pending_add(&b[i]);
         return 0;
     }
+    if (raw_on && !atomic_ctx())  /* a DMA chain has the panel: raw_end sends */
+        return 0;                 /* the shadow; waiting here would block the */
+                                  /* UI thread that has to end the chain      */
     if (atomic_ctx()) {          /* panic screen: fully polled, no sleeping */
         wait_idle();
         for (int i = 0; i < n; i++)

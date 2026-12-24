@@ -29,6 +29,8 @@ void pmc_sm_init(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_
     sm->dim_ms = dim_ms;
     sm->sleep_ms = sleep_ms;
     sm->hold_display = 0;
+    sm->wait = 0;
+    sm->blind_until_ms = 0;
     sm->transitions = 0;
     sm->state_since_ms = now_ms;
 }
@@ -44,11 +46,13 @@ void pmc_sm_set_timeouts(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_
 
 bool pmc_sm_activity(pmc_sm_t *sm, uint64_t now_ms)
 {
-    bool was_asleep = sm->state == PMC_SLEEP;
+    bool consume = sm->state == PMC_SLEEP || (sm->state == PMC_DIM && sm->wait > 0) || now_ms < sm->blind_until_ms;
+    if (sm->state == PMC_SLEEP)
+        sm->blind_until_ms = now_ms + PMC_BLIND_MS;
     if (now_ms > sm->last_activity_ms)
         sm->last_activity_ms = now_ms;
     sm_set(sm, PMC_ACTIVE, now_ms);
-    return was_asleep;
+    return consume;
 }
 
 void pmc_sm_touch(pmc_sm_t *sm, uint64_t now_ms)

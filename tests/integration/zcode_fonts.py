@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
                         "--sd", card, "--timeout", "35", "--run",
                         (start + sequence).replace("@", str(shots) + "/")], check=True)
 
-    settings = "key ESC; sleep 0.3; key UP; key UP; sleep 0.3; shot @menu.png; key ENTER; sleep 0.4; "
+    settings = "key m+ctrl; sleep 0.3; key UP; key UP; sleep 0.3; shot @menu.png; key ENTER; sleep 0.4; "
     boot("shot @smooth.png; " + settings + "shot @choices.png; key DOWN; sleep 0.4; shot @choose-sharp.png; "
          "key ENTER; sleep 0.6; shot @sharp.png; sleep 2.5")
     boot("shot @restored.png; " + settings + "key UP; key ESC; key ESC; sleep 0.4; shot @cancel.png; "

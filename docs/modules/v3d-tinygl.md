@@ -5,6 +5,7 @@
 | Subsystem | Engine | Role |
 |---|---|---|
 | **Lightweight 2D/3D UI** | **ShapoGFX** (`gui/shapo/`) | CPU AA lines, rounded rects, HUDs, lightweight wireframes (stays SW) |
+| **CPU shaders** | **ShapoGFX 3D** (`userapps/shaderlab`) | Per-pixel shaders written in C++, on all four cores; a user app, not in the kernel |
 | **HW Video Decode** | **VideoCore IV VCHIQ/MMAL** (`drivers/vc/`) | Fixed-function H.264 (366 fps) & JPEG (74 ms) decode |
 | **HW 3D Graphics** | **VideoCore IV V3D / 12 QPU** (`drivers/vc/v3d.c`) + **TinyGL Option A Frontend** (`gui/tinygl/`) | Full HW 3D rendering: OpenGL 1.x state/matrix/lighting API feeding real V3D Tile Binning + QPU fragment shaders + HW 24-bit Z-buffer + RGB565 direct output |
 
@@ -31,11 +32,16 @@
 ### 2.3 Two-Pass Tile-Based Deferred Rendering (TBDR)
 Target surface: `320×170` (or caller-specified `w×h` up to `320×170`, 64×64 tiles → `tx = (w+63)/64 = 5`, `ty = (h+63)/64 = 3`, **15 tiles total**):
 
+Positions and edges, as measured (run 60): the vertex shader's `FTOI` cuts towards zero, so a corner moves up to 1/16
+pixel towards the centre of the viewport; a pixel whose centre lies exactly on a vertical edge belongs to the triangle on
+its left, the opposite of the usual rule. Clear colours are rounded by `cz_v3d_565()`, the way the tile store rounds a face.
+
 1. **Pass 1 — Binning Control List (BCL → `V3D_CT0CA` / `V3D_CT0EA`)**:
    - `0x70` **Tile Binning Mode Configuration**: tile alloc bus addr, size, tile state data bus addr (48 B × tiles), `tx`, `ty`, flags (`auto_init_tsda | multisample=0 | 64bit=0`).
    - `0x06` **Start Tile Binning**
    - `0x66` **Clip Window**: `(0, 0, w, h)`
-   - `0x60` **Configuration Bits**: enable forward/reverse faces (per GL cull state), early-Z / depth test enable.
+   - `0x60` **Configuration Bits**: enable forward/reverse faces (per GL cull state), early-Z / depth test enable. Bit 2 (clockwise primitives) must be set for
+     OpenGL's counter-clockwise front, because Y points down; Mesa sets it too. Without it culling drops the front faces (run 60).
    - `0x67` **Viewport Offset**: `(w/2 * 16, h/2 * 16)` in 12.4 fixed-point (or `(0, 0)` when TinyGL supplies screen-space 12.4 X/Y directly!).
    - `0x41` **NV Shader State**: points to 16-byte NV Shader Record (`flag_bits`, `shaded_vertex_stride`, `num_varyings`, `fs_code_bus`, `fs_uniforms_bus`, `vertex_data_bus`).
    - `0x21` **Vertex Array Primitives**: `mode = TRIANGLES (4)`, `count`, `first_vertex = 0`.
@@ -70,11 +76,14 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   - Context lifecycle: `cz_gl_create(w, h)`, `cz_gl_destroy(ctx)`, `cz_gl_begin_frame(ctx)`, `cz_gl_end_frame(ctx, dst_rgb565)`
   - Matrix stack: `glMatrixMode(GL_MODELVIEW | GL_PROJECTION)`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`, `glTranslatef`, `glRotatef`, `glScalef`, `glFrustum`, `glOrtho`, `glViewport`
   - State: `glClearColor`, `glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)`, `glEnable/glDisable(GL_DEPTH_TEST | GL_CULL_FACE | GL_LIGHTING | GL_LIGHT0)`, `glLightfv` (directional diffuse + ambient)
+  - Added for [sketches](tgl.md): `glLoadMatrixf`, `glMultMatrixf`, `cz_gl_normalize_light`, `cz_gl_frame_info` (the last
+    frame's vertices, draws and dropped vertices), and `cz_gl_create_recorder`, a context that collects frames without a V3D
+  - The clear colour's green channel was scaled to 31 instead of 63 (half as bright) until these were added
   - Geometry submission: `glBegin(GL_TRIANGLES | GL_QUADS | GL_TRIANGLE_STRIP)`, `glEnd`, `glVertex3f`, `glColor3f`, `glNormal3f`
 - **Vertex work on the QPUs (the default, `cz_gl_set_hw_transform(ctx, true)`)**: `glVertex3f`
   only stores the object-space vertex (position, the current normal and colour: 36 bytes,
   `cz_v3d_gl_vertex_t`) in the DMA vertex buffer. The frontend cuts the frame into draws
-  (`cz_v3d_gl_draw_t`, at most 512): a new draw starts when a matrix, the viewport, the light or an
+  (`cz_v3d_gl_draw_t`, at most 2048): a new draw starts when a matrix, the viewport, the light or an
   enable changes, and at every strip or fan; consecutive `GL_TRIANGLES`/`GL_QUADS` blocks with the
   same state share one (quads become two triangles as they arrive). Each draw carries its MVP, the
   modelview's 3x3 for normals, the light and the viewport, and the driver turns it into a GL shader
@@ -98,6 +107,14 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d info`: enables QPU, prints `V3D_IDENT0/1/2` (magic `'V3D'`, slices, QPUs, TMUs) and V3D status.
 - `v3d tri`: submits a minimal HW-rendered Gouraud triangle via `cz_v3d_submit_frame()`, checks non-zero RGB565 output pixels, prints frame time (us) & pixel count, and optionally displays on LCD.
 - `v3d gltest`: renders a 3D lit rotating cube through **TinyGL Option A (`glMatrixMode` / `glFrustum` / `glRotatef` / `glBegin(GL_TRIANGLES)` / `glEnd`) → V3D HW**, verifies non-zero pixels & frame time, and displays on LCD.
+- `v3d earlyz on|off|test`: early-Z, an experiment that is off by default. On the device it took 18% off a
+  scene drawn front to back and nothing off `v3dbench stress`, without a wrong pixel (run 58). The V3D then drops hidden quads before their pixels are shaded, in draws with a depth test; without
+  it every pixel is shaded and the depth test comes last. It pays when near things are drawn first. `test` draws
+  four scenes both ways (front to back, back to front, crossing triangles, equal depths), compares every
+  pixel and prints render times, fragment cycles and clipped quads. `tests/device/earlyz.czb` runs it.
+- `v3d pack [on|off]`: runs the triangle, vertex and light raytracing shaders packed (the default) or as
+  emitted, and prints their lengths. `tests/device/qpupack.czb` compares the two; on the device
+  packing took 12% off the light raytracer and 1.5% off `v3dbench stress` (run 58).
 - `v3d irq on|off`: pass completion by interrupt or by polling (default off: see section 5).
 - `v3d rtstop <k>`: bring-up. Rebuilds the raytrace shader so that it ends before stage `k` (2..11),
   or after the first `k - 100` instructions when `k >= 100`, with a constant magenta, so you can find
@@ -116,6 +133,9 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   break the pattern up, and behind every sphere that breaks the surface a wake of vortices with foam.
   The bench sets the fog to 0.16 in the air and 3.2 under water, so the floor fades with depth. Its uniforms
   (`CZ_V3D_RTH_U_*`) hold a sphere table that the shader re-reads by writing the uniforms address.
+- **Shaders from outside** (`CZ_V3D_FS_USER`): `cz_v3d_user_shader()` checks and loads a program made at run time, today those of
+  sketches ([tgl.md](tgl.md#shaders)). Two things to know for any new shader (run 63): interpolated varyings are off by
+  more than 1/512 for most pixels, so a pixel coordinate has to be rounded, and `FTOI` keeps the low 32 bits of a number that is too large.
 - **What the driver derives** (`v3d_rth_derive`, before every frame), so any scene written against the
   uniforms gets it without help: the stream's own bus address (word 0); the sun's frame and a
   per-sphere shadow table in it (a sphere blocks the sun from a point when it lies ahead along L and
@@ -128,15 +148,31 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   rebuilt when either count changes: the fog march's shadow test is unrolled for the sphere count
   (it is the hot inner loop), while the loops that run once a bounce (sphere hits, wakes) stay rolled,
   so the program stays small enough for the QPU instruction cache (see the counters below).
-- **Scheduler** (`drivers/vc/v3d_qpu_sched.h`, `v3d_qpu_schedule()`): a generic post-pass for programs
-  built with the `qpu_asm_t` helpers. It splits the one-operation instructions into operations and
-  packs them into both pipes at the earliest instruction their latencies allow (regfile 2,
-  accumulators 1, SFU 3, flags 1, branch flags 2, uniforms 3 after a stream move), drops the NOPs that
-  only waited, keeps branches with their delay slots, signals, varyings and the TLB in place, and
-  relocates branch offsets. A plain copy (add `OR x,x`) goes into the mul pipe as `V8MIN x,x` when
-  only that pipe is free (most copies are the ones the builders insert when both operands sit in the
-  same register file). The host test checks the packed program against the unpacked one bit for
-  bit. On the device, scene 6 went 62 ms -> 36.7 ms (shadow table, forward-differenced fog density,
+- **Scheduler** (`drivers/vc/v3d_qpu_sched.h`, `v3d_qpu_schedule()`): a generic post-pass that packs
+  the one-operation instructions our builders emit. Between branches it builds the dependences (regfile
+  2 instructions, accumulators and flags 1, SFU, uniform seeks and VPM read setups 3, a branch's flags 2;
+  a write may share the instruction with the last read of the old value) and fills instruction after
+  instruction with the operation that has the longest chain behind it; it also tries program order and
+  keeps the shorter. Uniforms, varyings, VPM rows and the TLB keep their order. Copies may use either
+  pipe (`OR x,x` / `V8MIN x,x`), uniforms and varyings either read port, colour packs any order, small
+  constants become small immediates, and what came before a branch goes into its empty delay slots. The
+  rules are the reference guide's "Summary of Instruction Restrictions"; TLB accesses stay at the end,
+  so the scoreboard is held briefly, and depth stays two instructions before the program end.
+  | shader | before | now |
+  |---|---|---|
+  | triangle (Gouraud) | 17 | 12 |
+  | triangle, panel byte order | 51 | 30 |
+  | coordinate | 55 | 38 |
+  | vertex, lit / unlit | 99 / 60 | 68 / 42 |
+  | light raytracer | 435 | 341 |
+  | heavy raytracer, 8 spheres and 5 wakes | 1001 | 943 |
+
+  The vertex shaders also got other registers: a uniform takes a read port, so the sums are in regfile B
+  and their factors in accumulators. The old ones read the VPM two instructions after its setup, one less
+  than the guide asks for. Host tests (`qpu_pack_test.h`) run every shader and 20000 random programs
+  emitted and packed on the QPU model and compare the VPM, colour and depth bit for bit; the model stops
+  on every restriction above. The times below are from before this version (the first scheduler, heavy
+  raytracer only). On the device, scene 6 went 62 ms -> 36.7 ms (shadow table, forward-differenced fog density,
   unrolling) -> 33.0 ms (scheduler), then 40 ms with the rocks, wakes and foam, 37.3 ms
   (26.8 fps) with the per-bounce loops rolled again, 34.9 ms with the opaque and the glass/water
   shading skipped for batches where no live lane needs them (`qx_skip_unless`: neighbouring pixels
@@ -161,9 +197,10 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   whatever the layout. Rolling the surface's shadow test (-23 words) changed nothing (277K misses);
   shifting the whole program by 0..448 words (`v3d rthpad <n>`, an experiment knob) moved the count
   by +-5% with no pattern and the frame time not with it. Only code that fits the cache as a whole
-  (the light raytracer: 435 words, 165 misses a frame) avoids them.
+  (the light raytracer: 435 words then, 165 misses a frame) avoids them.
 - **Performance counters**: `v3d perf on`, draw, `v3d perf` prints the V3D counters of the last
-  render pass (`cz_v3d_perf_enable` / `cz_v3d_perf_read`): QPU idle, fragment and valid-instruction
+  render pass (`cz_v3d_perf_enable` / `cz_v3d_perf_read`): quads clipped by early-Z, shaded and failing the Z test, QPU idle,
+  vertex, fragment and valid-instruction
   cycles, TMU / scoreboard / varying stalls, instruction and uniform cache hits and misses, L2 hits and
   misses. A miss in the QPU instruction cache costs about 46 cycles (served from L2).
 - **QPU model** (`tests/host/v3d/qpu_sim.h`): the host suite runs the heavy raytracer on an interpreter
@@ -178,23 +215,24 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   `build/v3d-host/host/rt_heavy.ppm`.
 - **Panel byte order** (`frame.panel_order`): the ST7789 takes RGB565 high byte first, so a frame
   normally needs a byte swap before SPI. With `panel_order` the Gouraud fragment shader
-  (`v3d_fs_gouraud_panel_build`, 51 words instead of 17, NV and GL paths) writes colours whose 565
-  store, read as little-endian halfwords, is already swapped: from the packed word it forms
-  v = r5<<11 | g6<<5 | b5, swaps it to s, and writes s's fields as the R, G and B channels, each with
-  its top bits repeated below. The tile store then does not dither (format 2), and the clear colour
-  is swapped the same way. The undithered store does not truncate: measured with `v3d storetest`,
+  (`v3d_fs_gouraud_panel_build`, 30 words instead of 12, NV and GL paths) writes colours whose 565
+  store, read as little-endian halfwords, is already swapped: from r5, g6 and b5 it forms the swapped
+  value's three fields, (g6 & 7) << 2 | b5 >> 3, (b5 & 7) << 3 | r5 >> 2 and (r5 & 3) << 3 | g6 >> 3, and
+  packs them as field / 31, / 63 and / 31. The tile store then does not dither (format 2), and the clear
+  colour is swapped the same way. The undithered store does not truncate: measured with `v3d storetest`,
   it rounds as (X - X/32 + 4) / 8 and (X - X/64 + 2) / 4, so a plain `x << 3` came out one step low
-  near the top (248 -> 30), which after the swap is a large error; repeating the top bits gives the
-  value back exactly under both that rule and truncation. The host suite runs both shaders on the QPU
+  near the top (248 -> 30), which after the swap is a large error; field / 31 gives the value back
+  exactly under both that rule and truncation. The host suite runs both shaders on the QPU
   model over all 65536 colours; `v3d panelcheck` draws the same frame both ways on the device:
   no pixel differs by more than the plain store's dither (one step).
-- **Frames with no CPU** (`v3d dmaloop [s] [nocull|dry|dump|bars|one|swap]`, `drivers/vc/v3d_dma_chain.c`):
+- **Frames with no CPU** (`v3d dmaloop [s] [nocull|dry|dump|bars|one|swap|time|empty|overlap]`, `drivers/vc/v3d_dma_chain.c`,
+  on the driver `cz/v3d_chain.h` below):
   after one ordinary frame builds the control lists, a ring of DMA control blocks on one channel
   runs the V3D and the panel by itself. Per frame it clears BFC/RFC, flushes
   the V3D caches, hands over the overflow pool, starts binning, waits for BFC, starts rendering,
   waits for RFC, copies the next pose's uniforms from a 256-row table (row = frame counter), counts
-  the frame, sends RAMWR (DC low) and the frame through SPI (DC high) in two parts, waiting for SPI
-  DONE after each. The V3D writes panel byte order (above), so nothing is copied; a second channel
+  the frame, sends RAMWR (DC low) and the frame through SPI (DC high) in two parts, waiting for
+  SPI TA to go down after each (see the pitfalls). The V3D writes panel byte order (above), so nothing is copied; a second channel
   drains the SPI RX FIFO for ever. `swap` renders plain RGB565 instead and starts a third channel
   (by writing its CONBLK_AD and CS) that swaps the bytes into a staging buffer with 2D DMA in 8
   parts, writing a progress byte after each, each part going to SPI as soon as it is swapped.
@@ -206,14 +244,41 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   (`cz_st7789_raw_begin/end`) and the SPI driver lends the bus (`cz_spi_lease`). On the device a
   spinning lit cube runs at 47.4 fps with the CPU 99.9% idle and the same IRQ and timer counts as
   sleeping (`dry`); 43.8 fps with `swap` (27.8 with the swap before the transfer), every swapped
-  byte checked. Alone the swap takes 15 ms (one byte per DMA beat) and the SPI transfer about 14 ms.
-  Without the swap a frame is binning + rendering (about 7 ms) and then SPI, one after the other;
-  rendering the next frame into a second buffer during SPI would bring it to the SPI rate (about
-  69 fps), which needs two render lists. `bars` sends the `lcd test` colour bars
+  byte checked. Alone the swap takes 15 ms (one byte per DMA beat) and the SPI transfer 20.9 ms at 41.7 MHz.
+  Without the swap a frame is binning + rendering (0.2 ms for the cube) and then SPI, one after the
+  other: SPI is 99% of it, and a second buffer would gain 1% (`overlap`). At 62.5 MHz (the default since run 59)
+  it runs at 70 fps. `bars` sends the `lcd test` colour bars
   through the same chain to compare the panel's colours. Building blocks and their
-  measurements: `v3d dmaprobe 1..6`. Pitfalls found on the way: with `CZ_DMA_TI_TDMODE`, YLENGTH n
+  measurements: `v3d dmaprobe 1..7`. Pitfalls found on the way: with `CZ_DMA_TI_TDMODE`, YLENGTH n
   moves n + 1 rows (it overran a buffer and hung the device); the PWM block takes a register write
-  only after a short pause.
+  only after a short pause; SPI CS.DONE is up from the first byte on in DMA mode (`v3d dmaprobe 7`), so
+  waiting for it moved DC in the middle of RAMWR and the panel stayed black while every counter and
+  pixel check passed: only someone looking at the panel sees that. TA (cleared by ADCS) is the end.
+- **The chain as a driver** (`include/cz/v3d_chain.h`, `drivers/vc/v3d_chain.c`, ring in `v3d_chain_ring.h`):
+  the ring above for any GL frame of up to 409 draws. One table row holds the uniforms of all draws (160 bytes
+  each), so matrices, light and viewport can change; vertices, draw list and clear colour are fixed at `open`.
+  - *Loop*: all rows are written first, up to 256 (`cz_v3d_chain_max_rows()`; the table is 64 KiB), and the CPU does
+    nothing. The owner calls `cz_v3d_chain_check()` once a second to notice a hang.
+  - *Stream*: `cz_v3d_chain_push()` queues a row while the ring runs. A byte per row says 0 "wait", 1 "take it" or 2
+    "end", and the ring branches three ways on it. After copying a row the DMA clears the byte and raises its
+    interrupt, which wakes a CPU waiting for a free row: no polling by the CPU. Waiting for a row, the
+    DMA looks every 50 us.
+  - *Ownership*: the V3D is lent (`cz_v3d_lend()`; submits return `-CZ_EBUSY`), as are SPI0, the panel, two DMA channels
+    and the PWM block. Flushes meanwhile reach only the panel driver's copy, so overlays (volume, notices) are not
+    seen and nothing blocks. A chain that does not stop within 500 ms is cut off and the V3D reset.
+    The owner must stop when the display goes off. A kernel panic does not stop a chain, so its text may not show.
+  - *Times*: with `v3d dmaloop S time` the ring copies the system timer (1 MHz) into memory at each stage of a frame and
+    each frame's set into a log of 256 rows, so measuring costs the CPU nothing and the frame a few us. The command prints
+    minimum, median and maximum of binning, rendering, command, pixels and the gaps, and the V3D, core and SPI
+    clocks while it runs. The end of a wait is seen up to 50 us late (the pacer). `empty` moves the cube out of
+    view: what remains of `render` is clearing and storing the tiles. `overlap` sends the first picture on a third
+    channel while the V3D draws into its own buffer: the frame rate double buffering could reach, and, compared with
+    `time`, what the two cost each other in memory traffic. The panel shows a still picture then.
+  - *Tested* (`tests/host/v3d/test_chain.c`): the control blocks run on a simulated board (V3D lists, SPI, DC pin, pacer)
+    that refuses overlapping passes, uniforms changed under a pass and SPI or DC touched during a transfer. Every
+    picture on the panel must carry the right row. The ring of `v3d dmaloop`, in all its modes, is hashed and equal to
+    the one measured on the device before the split. **Not run on the device yet**: this version of `dmaloop`, the
+    stream and tables of more than one draw (`tests/device/dmachain.czb`).
 - **ERRSTAT**: bit 12 (VCDI, "VCD idle") is always set and is a state, not an error. Bits 13 and 14
   (VCMRE / VCMBE, the vertex cache manager in the render and the binning pass) are set by frames
   whose tiles use more vertices than the vertex cache holds: on the device from about 18
@@ -236,7 +301,7 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 ## 5. What the real chip taught us (first hardware bring-up)
 
 The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc1102431`: 3 slices ×
-4 QPU = 12, TMU 2, rev 1, VPM 12 MB).  Measured behaviour, in the order it was found:
+4 QPU = 12, TMU 2, rev 1, VPM 12 KB).  Measured behaviour, in the order it was found:
 
 * **Binning works as framed** (`vc4_packet.xml` offsets): the binner parses our BCL, fills the tile
   allocation memory, and its frame counter moves immediately.

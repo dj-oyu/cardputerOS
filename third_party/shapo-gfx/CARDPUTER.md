@@ -14,20 +14,20 @@ This tree is vendored from `tools/cache/ref/shapo-gfx` (offline clone).  The
 | `include/shapoco/gfx2d/*.hpp/.h` (minus `fonts.hpp`, `lvfonts.hpp`, `surface_alloc.hpp`) | API + POD surfaces; `surface_alloc.hpp` would pull `std::unique_ptr` / heap allocation, which CardputerOS does not need (apps hand their own static buffers to `makeSurface`). |
 | `include/shapoco/gfx2d/font/ShapoSansMono_s08c07.h`, `ShapoSansP_s12c09a01w02.h`, `ShapoSansP_s21c16a01w03.h` | GFXfont data used by gui/shapo (printable ASCII 0x20..0x7E). |
 | `src/gfx2d/graphics2d.cpp shapes.cpp images.cpp vg.cpp lvfont.cpp internal.hpp arch.hpp` | The 2D renderer: state/target/primitives/text (`graphics2d`), ellipses/arcs/polygons (`shapes`), glyph and image blits (`images`), anti-aliased fills/strokes (`vg`), LVGL-font stub TU (`lvfont`, macro off). |
+| `src/gfx2d/rig.cpp` | Skeletal animation from 0a9fec6c262be51de2ee84691fe43948ddc1cb48. The Canvas bridge supplies storage and reads the posed transforms. |
+| `include/shapoco/gfx3d/{gfx3d,math3d,scalar,shader}.hpp`, `src/gfx3d/{gfx3d,shapes}.cpp`, `src/gfx3d/arch/` | The software 3D renderer with custom shaders. **Not in the kernel** (`exclude` in `module.json`): a user app compiles the two `.cpp` files into itself, see `userapps/shaderlab/app.json`. |
 | `src/common/arch_detect.hpp intmath.hpp pie.hpp` | Portable architecture layer; the only inline asm in the library is ESP32 PIE (auto-off on AArch64). |
 
 Excluded upstream files (nothing here references them while our config macros
 say off - see `cz-shapo-config.h`):
 
-* all of `src/gfx3d/` and `include/shapoco/gfx3d/` (the software 3D renderer;
-  `rig.hpp`/`fixed.hpp` headers are kept so the optional paths still compile
-  if a future build flips `SHAPOGFX2D_RIG`),
-* `src/gfx2d/rig.cpp` (skeletal animation), `inflate.cpp` (compressed
+* `src/gfx3d/scene.cpp` (static scenes) and `stream.cpp` (strip streaming),
+* `inflate.cpp` (compressed
   textures), `text_effect.cpp`, `src/gfx2d/font/*.cpp` (LVGL font data),
 * `include/shapoco/gfx2d/fonts.hpp`, `lvfonts.hpp`, `surface_alloc.hpp`,
 * `bin/` conversion tools, `docs/`, `spec/`, tests, ESP-IDF/LVGL glue.
 
-Build: `third_party/shapo-gfx/module.json` compiles the five `.cpp` files
+Build: `third_party/shapo-gfx/module.json` compiles the six `.cpp` files
 with the C++ path of `tools/build.py` (`$(CROSS)g++ -std=c++17
 -fno-exceptions -fno-rtti ...`, standard headers from `include/cpp`).  All
 ShapoGFX configuration lives in the single `-include`ed `cz-shapo-config.h`

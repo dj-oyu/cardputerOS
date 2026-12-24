@@ -11,6 +11,7 @@ int czgit_ui_commit(czgit_request_t *q, czgit_reply_t *out, int staged, const ch
 int czgit_ui_stage(czgit_request_t *q, czgit_reply_t *out, bool remove);
 #ifdef CZ_CZGITFS
 typedef bool (*czgit_match_fn)(const void *context, const char *path);
+int czgit_file_status(const char *path, czgit_request_t *request, czgit_reply_t *out);
 int czgit_ui_file(const char *path, czgit_match_fn matches, const void *context);
 int czgit_ui_choose_tree(char name[256]);
 #endif
