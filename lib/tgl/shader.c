@@ -8,7 +8,10 @@
  * new and the old value, and `break`, `continue` and `return` take pixels
  * out of the masks of the blocks they leave ("levels").  Only a loop, and an
  * expensive `if` that may be skipped, give a variable a value that is written
- * twice (a "phi"). */
+ * twice (a "phi").
+ *
+ * The QPU cannot address its registers by a value: an element of an array at
+ * an index known only while running is chosen among all of them. */
 #include "shader.h"
 #include <cz/kernel.h>
 #include <cz/mem.h>
@@ -19,21 +22,30 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MAX_TOK = 24000, MAX_INS = 12000, MAX_SLOT = 1024, MAX_VAR = 256, MAX_LEVEL = 64, MAX_K = 1024, MAX_FUNC = 64,
-       MAX_PARAM = 12, MAX_MACRO = 96, MAX_TRIPS = 1024, SAVE_WORDS = 40000, UNROLL = 160, SKIP_FROM = 30 };
+enum { MAX_TOK = 24000, MAX_INS = 12000, MAX_SLOT = 2048, MAX_VAR = 256, MAX_LEVEL = 64, MAX_K = 1024, MAX_FUNC = 64,
+       MAX_PARAM = 12, MAX_MACRO = 96, MAX_TRIPS = 1024, SAVE_WORDS = 40000, UNROLL = 160, SKIP_FROM = 30,
+       MAX_STRUCT = 24, MAX_FIELD = 16, MAX_COMPS = 32, MAX_ELEMS = 64, FREE_TRIPS = 128 };
 enum { T_END, T_ID, T_NUM, T_INT, T_OP };
-enum { B_VOID, B_FLOAT, B_INT, B_BOOL };
+enum { B_VOID, B_FLOAT, B_INT, B_BOOL, B_STRUCT };
 
+#ifdef CZ_SELFTEST_TGL
+int sl_unroll = UNROLL;                         /* the tests want both ways   */
+#else
+enum { sl_unroll = UNROLL };
+#endif
 typedef struct { u8 kind; u16 line, len; const char *s; float f; } tok_t;
-typedef struct { u8 base, cols, rows; } type_t;             /* vecN: 1 x N, matN: N x N */
+typedef struct { u8 base, cols, rows; } type_t;             /* vecN: 1 x N, matN: N x N; a struct: its number, its size */
 typedef struct {
     type_t t;
     u8  cc;                         /* bool: cc(c[0]) is the value            */
-    i16 var;                        /* can be assigned to: v[i] is its slot at[i] */
-    u8  at[16];
-    i32 c[16];
+    bool some;                      /* element `pick` of the array `var`, known only while running */
+    i16 var, base;                  /* can be assigned to: c[i] is slot base + at[i] of the variable */
+    i32 pick;
+    u8  at[MAX_COMPS];
+    i32 c[MAX_COMPS];
 } val_t;
-typedef struct { const char *s; u16 len; bool ro; type_t t; i32 slot, level; } var_t;
+typedef struct { const char *s; u16 len; bool ro; type_t t; i32 slot, level, elems; } var_t;     /* elems: 0, or an array */
+typedef struct { const char *s; u16 len; int n; struct { const char *s; u16 len; type_t t; u8 at; } f[MAX_FIELD]; } struct_t;
 /* The pixels a block works on: cc(x), or all. */
 typedef struct { i32 x; u8 cc; bool all, plain; } level_t;  /* plain: as many as the block around it */
 typedef struct { const char *s; u16 len; bool busy; type_t ret; i32 body; int np; struct { tok_t name; type_t t; u8 io; } p[MAX_PARAM]; } func_t;
@@ -41,6 +53,7 @@ typedef struct { const tok_t *name; const tok_t *body; int n, np; bool func, bus
 
 typedef struct {
     tgl_error_t *err;
+    const char *src;
     jmp_buf jump;
     tok_t *raw, *tok;
     i32 nraw, ntok, pos;
@@ -55,11 +68,12 @@ typedef struct {
     var_t v[MAX_VAR]; i32 nvar, nglobal, fbase;
     level_t lev[MAX_LEVEL]; i32 level;
     func_t f[MAX_FUNC]; i32 nf;
+    struct_t st[MAX_STRUCT]; i32 nst;
     i32 calls, flevel, fret, loop;              /* loop: its level, or -1     */
     type_t rtype;
     i32 *save, nsave;
     u32 user;                                   /* floats of uniforms         */
-    i32 out;                                    /* the variable of the colour */
+    i32 out, dead;                              /* the variables of the colour, of discard */
     val_t args[192]; i32 nargs;                 /* of the calls being read    */
 } sl_t;
 
@@ -73,10 +87,19 @@ CZ_PRINTF(3, 4) CZ_NORETURN static void fail_at(sl_t *c, int line, const char *f
     vsnprintf(c->err->msg, sizeof(c->err->msg), fmt, ap);
     va_end(ap);
     c->err->line = line;
-    c->err->col = 0;
     longjmp(c->jump, 1);
 }
-#define fail(c, ...) fail_at(c, (c)->tok[(c)->pos].line, __VA_ARGS__)
+/* The column too, unless a macro brought the token from another line. */
+static void column(sl_t *c, const tok_t *t)
+{
+    if (t->kind == T_END || !t->s || t->s < c->src) return;
+    int line = 1;
+    const char *from = c->src;
+    for (const char *p = c->src; p < t->s; p++) if (*p == '\n') { line++; from = p + 1; }
+    if (line == t->line) c->err->col = (int)(t->s - from) + 1;
+}
+#define fail_on(c, t, ...) (column(c, t), fail_at(c, (t)->line, __VA_ARGS__))
+#define fail(c, ...) fail_on(c, &(c)->tok[(c)->pos], __VA_ARGS__)
 
 static bool same(const char *s, int n, const char *name) { return (int)strlen(name) == n && !memcmp(s, name, (size_t)n); }
 static bool eq(const tok_t *t, const char *s) { return t->kind != T_END && same(t->s, t->len, s); }
@@ -116,7 +139,7 @@ static void push_tok(sl_t *c, tok_t **list, i32 *n, tok_t t)
 
 static const char *scan(sl_t *c, const char *p, const char *end, int line, tok_t *t)
 {
-    static const char *const multi[] = { "<<=", ">>=", "++", "--", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=", "/=", "%=", "<<", ">>" };
+    static const char *const multi[] = { "<<=", ">>=", "++", "--", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>" };
     *t = (tok_t){ .kind = T_OP, .line = (u16)line, .len = 1, .s = p };
     const char *s = p;
     if (letter(*p)) {
@@ -137,6 +160,7 @@ static const char *scan(sl_t *c, const char *p, const char *end, int line, tok_t
         t->f = hex ? (float)strtoul(buf, &stop, 16) : strtof(buf, &stop);
         if (*stop && !((*stop | 32) == 'f' || (*stop | 32) == 'u') ) fail_at(c, line, "bad number '%s'", buf);
         t->kind = real ? T_NUM : T_INT;
+        if (!real && t->f > 16777216.f) fail_at(c, line, "%s: int is exact up to 16777216; for noise use fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5)", buf);
     } else {
         p++;
         for (u32 i = 0; i < CZ_ARRAY_SIZE(multi); i++) {
@@ -206,10 +230,61 @@ static void expand(sl_t *c, const tok_t *t, const tok_t *end, int line, u32 dept
     }
 }
 
+/* The expression of an #if: numbers, names, defined(), operators. */
+typedef struct { const tok_t *t, *end; int line, depth; } cond_t;
+static long cond(sl_t *c, cond_t *q, int least)
+{
+    static const struct { const char *s; int p; } ops[] = { { "||", 1 }, { "&&", 2 }, { "==", 3 }, { "!=", 3 }, { "<", 4 }, { ">", 4 }, { "<=", 4 }, { ">=", 4 }, { "+", 5 }, { "-", 5 }, { "*", 6 } };
+    if (++q->depth > 200) fail_at(c, q->line, "#if is too long");
+    if (q->t >= q->end) fail_at(c, q->line, "#if needs a value");
+    const tok_t *t = q->t++;
+    long v = 0;
+    if (eq(t, "!")) v = !cond(c, q, 9);
+    else if (eq(t, "-")) v = -cond(c, q, 9);
+    else if (eq(t, "(")) {
+        v = cond(c, q, 1);
+        if (q->t >= q->end || !eq(q->t++, ")")) fail_at(c, q->line, "#if: ')' expected");
+    } else if (eq(t, "defined")) {
+        const bool paren = q->t < q->end && eq(q->t, "(");
+        q->t += paren;
+        v = q->t < q->end && macro(c, q->t);
+        q->t += 1 + paren;
+    } else if (t->kind == T_INT || t->kind == T_NUM) v = (long)t->f;
+    else if (t->kind == T_ID) {
+        macro_t *m = macro(c, t);
+        if (m && !m->func && !m->busy && m->n) {
+            cond_t in = { m->body, m->body + m->n, q->line, q->depth };
+            m->busy = true;
+            v = cond(c, &in, 1);
+            m->busy = false;
+        }
+    } else fail_at(c, q->line, "#if: a number expected before '%.*s'", t->len, t->s);
+    while (q->t < q->end) {
+        int p = 0;
+        t = q->t;
+        for (u32 i = 0; i < CZ_ARRAY_SIZE(ops); i++) if (eq(t, ops[i].s)) p = ops[i].p;
+        if (!p || p < least) break;
+        q->t++;
+        const long w = cond(c, q, p + 1);
+        v = p == 1 ? v || w : p == 2 ? v && w : eq(t, "==") ? v == w : eq(t, "!=") ? v != w : eq(t, "<") ? v < w : eq(t, ">") ? v > w :
+            eq(t, "<=") ? v <= w : eq(t, ">=") ? v >= w : eq(t, "+") ? (long)((unsigned long)v + (unsigned long)w) : eq(t, "-") ? (long)((unsigned long)v - (unsigned long)w) :
+            (long)((unsigned long)v * (unsigned long)w);
+    }
+    return v;
+}
+static bool chosen(sl_t *c, const tok_t *t, const tok_t *end, int line)
+{
+    cond_t q = { t, end, line, 0 };
+    const bool on = cond(c, &q, 1);
+    if (q.t < end) fail_at(c, line, "#if: '%.*s' is not understood", q.t->len, q.t->s);
+    return on;
+}
+
 /* Comments, lines, preprocessor. */
 static void tokenize(sl_t *c, const char *p, const char *end)
 {
     int line = 1, depth = 0, off = 0;           /* off: the #if that excludes  */
+    u8 done[32] = { 0 };                        /* a part of that #if was taken */
     bool fresh = true;                          /* only blanks so far          */
     i32 from = 0;                               /* raw tokens not yet expanded */
 #define FLUSH do { expand(c, c->raw + from, c->raw + c->nraw, 0, 0); from = c->nraw; } while (0)
@@ -256,27 +331,16 @@ static void tokenize(sl_t *c, const char *p, const char *end)
         if (eq(d, "ifdef") || eq(d, "ifndef") || eq(d, "if")) {
             depth++;
             if (off) continue;
-            bool on;
-            if (eq(d, "if")) {
-                int i = 1;
-                const bool inv = i < n && eq(&d[i], "!");
-                i += inv;
-                if (i < n && eq(&d[i], "defined")) {
-                    i += i + 1 < n && eq(&d[i + 1], "(") ? 2 : 1;
-                    on = i < n && macro(c, &d[i]);
-                } else {
-                    const macro_t *m = i < n && d[i].kind == T_ID ? macro(c, &d[i]) : NULL;
-                    const tok_t *v = m && m->n == 1 ? m->body : i < n ? &d[i] : NULL;
-                    if (!v || (v->kind != T_INT && v->kind != T_ID) || i + 1 != n) fail_at(c, at, "#if: only a number, a name or defined()");
-                    on = v->kind == T_INT && v->f != 0;
-                }
-                on ^= inv;
-            } else on = (n > 1 && macro(c, &d[1])) == eq(d, "ifdef");
+            if (depth >= 32) fail_at(c, at, "#if is nested too deep");
+            const bool on = eq(d, "if") ? chosen(c, d + 1, d + n, at) : (n > 1 && macro(c, &d[1])) == eq(d, "ifdef");
+            done[depth] = on;
             if (!on) off = depth;
-        } else if (eq(d, "else")) {
-            if (!depth) fail_at(c, at, "#else without #if");
-            if (off == depth) off = 0;
-            else if (!off) off = depth;
+        } else if (eq(d, "else") || eq(d, "elif")) {
+            if (!depth) fail_at(c, at, "#%.*s without #if", d->len, d->s);
+            if (off && off != depth) continue;
+            const bool on = !done[depth] && (eq(d, "else") || chosen(c, d + 1, d + n, at));
+            off = on ? 0 : depth;
+            done[depth] |= on;
         } else if (eq(d, "endif")) {
             if (!depth) fail_at(c, at, "#endif without #if");
             if (off == depth) off = 0;
@@ -459,15 +523,15 @@ static i32 acos1(sl_t *c, i32 x)
 static i32 log2_1(sl_t *c, i32 x) { return op1(c, SL_LOG2, FMAX(x, KF(TINY))); }
 
 /* ---- types -------------------------------------------------------------------------------- */
-static int comps(type_t t) { return t.cols * t.rows; }
+static int comps(type_t t) { return t.base == B_STRUCT ? t.rows : t.cols * t.rows; }
 static bool type_eq(type_t a, type_t b) { return a.base == b.base && a.cols == b.cols && a.rows == b.rows; }
 static const char *tname(type_t t)
 {
     static const char *const v[3][5] = { { "", "float", "vec2", "vec3", "vec4" }, { "", "int", "ivec2", "ivec3", "ivec4" }, { "", "bool", "bvec2", "bvec3", "bvec4" } };
     static const char *const m[5] = { "", "", "mat2", "mat3", "mat4" };
-    return t.base == B_VOID ? "void" : t.cols > 1 ? m[t.cols] : v[t.base - B_FLOAT][t.rows];
+    return t.base == B_VOID ? "void" : t.base == B_STRUCT ? "a struct" : t.cols > 1 ? m[t.cols] : v[t.base - B_FLOAT][t.rows];
 }
-static bool type_of(const tok_t *t, type_t *out)
+static bool type_of(const sl_t *c, const tok_t *t, type_t *out)
 {
     static const struct { const char *n; type_t t; } names[] = {
         { "void", { B_VOID, 0, 0 } }, { "float", { B_FLOAT, 1, 1 } }, { "int", { B_INT, 1, 1 } }, { "uint", { B_INT, 1, 1 } }, { "bool", { B_BOOL, 1, 1 } },
@@ -477,6 +541,10 @@ static bool type_of(const tok_t *t, type_t *out)
     };
     if (t->kind != T_ID) return false;
     for (u32 i = 0; i < CZ_ARRAY_SIZE(names); i++) if (eq(t, names[i].n)) { *out = names[i].t; return true; }
+    for (i32 i = 0; i < c->nst; i++) if (c->st[i].len == t->len && !memcmp(c->st[i].s, t->s, t->len)) {
+        *out = (type_t){ B_STRUCT, (u8)i, c->st[i].n ? (u8)(c->st[i].f[c->st[i].n - 1].at + comps(c->st[i].f[c->st[i].n - 1].t)) : 0 };
+        return true;
+    }
     return false;
 }
 static val_t val(type_t t) { return (val_t){ .t = t, .cc = SL_ZC, .var = -1 }; }
@@ -491,6 +559,7 @@ static mask_t mask_of(sl_t *c, const val_t *v)
 static val_t to(sl_t *c, val_t v, type_t t)
 {
     if (type_eq(v.t, t)) return v;
+    if (v.t.base == B_FLOAT && t.base == B_FLOAT && comps(v.t) == 1 && t.cols == 1) fail(c, "%s expected, not float: write %s(x)", tname(t), tname(t));
     if (v.t.base == B_INT && t.base == B_FLOAT && v.t.rows == t.rows && v.t.cols == t.cols) { v.t = t; return v; }
     fail(c, "%s expected, not %s", tname(t), tname(v.t));
 }
@@ -544,18 +613,35 @@ static void assign(sl_t *c, const val_t *lv, val_t v)
     if (q->ro) fail(c, "%.*s cannot be changed", q->len, q->s);
     v = to(c, v, lv->t);
     if (v.t.base == B_BOOL) { v.c[0] = whole(c, (mask_t){ v.c[0], v.cc }); }
-    for (int i = 0; i < comps(v.t); i++) {
+    const int n = comps(v.t), size = comps(q->t);
+    for (int i = 0; i < n; i++) {
         for (int k = 0; k < i; k++) if (lv->at[k] == lv->at[i]) fail(c, "a component is assigned to twice");
-        put(c, q->slot + lv->at[i], q->level, v.c[i]);
+        if (!lv->some) { put(c, q->slot + lv->base + lv->at[i], q->level, v.c[i]); continue; }
+        for (i32 e = 0; e < q->elems; e++) {
+            const i32 at = q->slot + e * size + lv->at[i];
+            put(c, at, q->level, sel(c, SL_ZS, SUB(lv->pick, KF(e)), v.c[i], c->slot[at]));
+        }
     }
 }
-static i32 declare(sl_t *c, const tok_t *name, type_t t, i32 level, bool ro)
+static i32 declare_array(sl_t *c, const tok_t *name, type_t t, i32 elems, i32 level, bool ro)
 {
-    if (c->nvar == MAX_VAR || c->nslot + 16 > MAX_SLOT) fail(c, "too many variables");
+    const i32 size = comps(t) * CZ_MAX(elems, 1);
+    if (c->nvar == MAX_VAR || c->nslot + size > MAX_SLOT) fail(c, "too many variables");
     var_t *v = &c->v[c->nvar];
-    *v = (var_t){ name ? name->s : "", name ? name->len : 0, ro, t, c->nslot, level };
-    for (int i = 0; i < comps(t); i++) c->slot[c->nslot++] = kbits(c, 0);
+    *v = (var_t){ name ? name->s : "", name ? name->len : 0, ro, t, c->nslot, level, elems };
+    for (i32 i = 0; i < size; i++) c->slot[c->nslot++] = kbits(c, 0);
     return c->nvar++;
+}
+static i32 declare(sl_t *c, const tok_t *name, type_t t, i32 level, bool ro) { return declare_array(c, name, t, 0, level, ro); }
+/* Element e of an array. */
+static val_t read_elem(const sl_t *c, i32 i, i32 e)
+{
+    const var_t *q = &c->v[i];
+    val_t v = val(q->t);
+    v.var = (i16)i;
+    v.base = (i16)(e * comps(q->t));
+    for (int k = 0; k < comps(q->t); k++) { v.c[k] = c->slot[q->slot + v.base + k]; v.at[k] = (u8)k; }
+    return v;
 }
 static val_t read_var(const sl_t *c, i32 i)
 {
@@ -610,22 +696,6 @@ static void rewind_to(sl_t *c, const mark_t *m)      /* as if the region had not
 static void close_from(sl_t *c, i32 from) { for (i32 i = from; i < c->n; i++) c->ins[i].closed = 1; }
 static i32 level_mask(sl_t *c, level_t l) { return l.all ? kbits(c, ~0u) : whole(c, (mask_t){ l.x, l.cc }); }
 
-static u32 cost_of(const sl_ins_t *s)
-{
-    return s->op == SL_SEL ? 2 : s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_NOP ? 0 : s->op == SL_ENDLOOP || s->op == SL_SKIP ? 5 : s->op >= SL_RCP && s->op <= SL_LOG2 ? 2 : 1;
-}
-static u32 cost(const sl_ins_t *s, i32 n)
-{
-    u64 sum = 0, k = 1, stack[MAX_LEVEL];
-    int d = 0;
-    for (i32 i = 0; i < n; i++) {
-        if (s[i].op == SL_LOOP) { stack[d++] = k; k = CZ_MIN(k * (u64)s[i].c, 1u << 24); }
-        sum += k * cost_of(&s[i]);
-        if (s[i].op == SL_ENDLOOP) k = stack[--d];
-    }
-    return (u32)CZ_MIN(sum, 0xffffffffull);
-}
-
 /* phi = x at the end of the region from `start` on.  When nothing reads phi's
  * old value after the operation that makes x, that writes phi itself, and x is
  * phi in the rest of the region; the answer is then true. */
@@ -637,7 +707,7 @@ static bool settle(sl_t *c, i32 start, i32 phi, i32 x, i32 before)
         const sl_ins_t *s = &c->ins[i];
         if (s->op == SL_ENDLOOP || s->op == SL_ENDSKIP) depth++;
         if (s->op == SL_LOOP || s->op == SL_SKIP) depth--;
-        if (s->d == x && s->op >= SL_MOV && s->op <= SL_SEL) { if (s->op != SL_MOV && !depth) at = i; break; }
+        if (s->d == x && s->op >= SL_MOV && s->op <= SL_SEL) { if (s->op != SL_MOV && !depth && !s->closed) at = i; break; }    /* closed: it writes another phi already */
         if (s->a == phi || s->b == phi || s->c == phi || s->d == phi) break;
     }
     if (at < 0) { add(c, SL_MOV, 0, phi, x, 0, 0); return false; }
@@ -662,7 +732,7 @@ static bool settle(sl_t *c, i32 start, i32 phi, i32 x, i32 before)
  * them, if that is worth a branch. */
 static void skippable(sl_t *c, const mark_t *m, mask_t k)
 {
-    if (k.x < 0 || cost(c->ins + m->n, c->n - m->n) < SKIP_FROM) return;
+    if (k.x < 0 || sl_cost(c->ins + m->n, c->n - m->n) < SKIP_FROM) return;
     enum { MOST = 96 };
     struct { i32 phi, old, *at; level_t *l; level_t was; } ch[MOST];
     int n = 0;
@@ -710,12 +780,13 @@ static void skippable(sl_t *c, const mark_t *m, mask_t k)
 
 /* ---- expressions ----------------------------------------------------------------------------- */
 static val_t expr(sl_t *c);
+static val_t element(sl_t *c, i32 var, const tok_t *name);
 static val_t assignment(sl_t *c);
 static val_t call(sl_t *c, i32 f, val_t *a);
 
 static val_t arith(sl_t *c, char op, val_t a, val_t b)
 {
-    if (a.t.base == B_BOOL || b.t.base == B_BOOL || !a.t.base || !b.t.base) fail(c, "'%c' does not work on %s and %s", op, tname(a.t), tname(b.t));
+    if (a.t.base >= B_BOOL || b.t.base >= B_BOOL || !a.t.base || !b.t.base) fail(c, "'%c' does not work on %s and %s", op, tname(a.t), tname(b.t));
     const int na = comps(a.t), nb = comps(b.t);
     if (op == '*' && (a.t.cols > 1 || b.t.cols > 1) && na > 1 && nb > 1) {
         /* a row vector is a matrix of one row */
@@ -764,7 +835,7 @@ static i32 dot1(sl_t *c, const i32 *a, const i32 *b, int n)
 }
 
 enum { F_SIN, F_COS, F_TAN, F_ASIN, F_ACOS, F_ATAN, F_POW, F_EXP, F_LOG, F_EXP2, F_LOG2, F_SQRT, F_RSQ, F_ABS, F_SIGN, F_FLOOR, F_CEIL,
-       F_TRUNC, F_ROUND, F_FRACT, F_MOD, F_MIN, F_MAX, F_CLAMP, F_MIX, F_STEP, F_SMOOTH, F_RADIANS, F_DEGREES, F_TANH, F_FMA,
+       F_TRUNC, F_ROUND, F_FRACT, F_MOD, F_MIN, F_MAX, F_CLAMP, F_MIX, F_STEP, F_SMOOTH, F_RADIANS, F_DEGREES, F_TANH, F_FMA, F_SINH, F_COSH,
        F_LENGTH, F_DISTANCE, F_DOT, F_CROSS, F_NORMALIZE, F_REFLECT, F_REFRACT, F_FACE };
 static const struct { const char *name; u8 lo, hi; } builtins[] = {
     [F_SIN] = { "sin", 1, 1 }, [F_COS] = { "cos", 1, 1 }, [F_TAN] = { "tan", 1, 1 }, [F_ASIN] = { "asin", 1, 1 }, [F_ACOS] = { "acos", 1, 1 },
@@ -773,10 +844,34 @@ static const struct { const char *name; u8 lo, hi; } builtins[] = {
     [F_FLOOR] = { "floor", 1, 1 }, [F_CEIL] = { "ceil", 1, 1 }, [F_TRUNC] = { "trunc", 1, 1 }, [F_ROUND] = { "round", 1, 1 }, [F_FRACT] = { "fract", 1, 1 },
     [F_MOD] = { "mod", 2, 2 }, [F_MIN] = { "min", 2, 2 }, [F_MAX] = { "max", 2, 2 }, [F_CLAMP] = { "clamp", 3, 3 }, [F_MIX] = { "mix", 3, 3 },
     [F_STEP] = { "step", 2, 2 }, [F_SMOOTH] = { "smoothstep", 3, 3 }, [F_RADIANS] = { "radians", 1, 1 }, [F_DEGREES] = { "degrees", 1, 1 },
-    [F_TANH] = { "tanh", 1, 1 }, [F_FMA] = { "fma", 3, 3 },
+    [F_TANH] = { "tanh", 1, 1 }, [F_FMA] = { "fma", 3, 3 }, [F_SINH] = { "sinh", 1, 1 }, [F_COSH] = { "cosh", 1, 1 },
     [F_LENGTH] = { "length", 1, 1 }, [F_DISTANCE] = { "distance", 2, 2 }, [F_DOT] = { "dot", 2, 2 }, [F_CROSS] = { "cross", 2, 2 },
     [F_NORMALIZE] = { "normalize", 1, 1 }, [F_REFLECT] = { "reflect", 2, 2 }, [F_REFRACT] = { "refract", 3, 3 }, [F_FACE] = { "faceforward", 3, 3 },
 };
+
+/* For completion.  T: float, vec2, vec3 or vec4. */
+const tgl_api_t *tgl_glsl_api(int i)
+{
+    static const tgl_api_t list[] = {
+        { "abs", "T abs(T x)" }, { "acos", "T acos(T x)" }, { "asin", "T asin(T x)" }, { "atan", "T atan(T y, T x)" },
+        { "ceil", "T ceil(T x)" }, { "clamp", "T clamp(T x, T low, T high)" }, { "cos", "T cos(T x)" }, { "cosh", "T cosh(T x)" },
+        { "cross", "vec3 cross(vec3 a, vec3 b)" }, { "degrees", "T degrees(T x)" }, { "discard", "discard" }, { "distance", "float distance(T a, T b)" },
+        { "dot", "float dot(T a, T b)" }, { "exp", "T exp(T x)" }, { "exp2", "T exp2(T x)" }, { "faceforward", "T faceforward(T n, T i, T ref)" },
+        { "floor", "T floor(T x)" }, { "fma", "T fma(T a, T b, T c)" }, { "fract", "T fract(T x)" }, { "gl_FragColor", "vec4 gl_FragColor" },
+        { "gl_FragCoord", "vec4 gl_FragCoord" }, { "iFrame", "int iFrame" }, { "iMouse", "vec4 iMouse" }, { "iResolution", "vec3 iResolution" },
+        { "iTime", "float iTime" }, { "iTimeDelta", "float iTimeDelta" }, { "inversesqrt", "T inversesqrt(T x)" }, { "length", "float length(T v)" },
+        { "log", "T log(T x)" }, { "log2", "T log2(T x)" }, { "mainImage", "void mainImage(out vec4 color, in vec2 at)" },
+        { "mat2", "mat2 mat2(vec2 column0, vec2 column1)" }, { "mat3", "mat3 mat3(vec3 column0, vec3 column1, vec3 column2)" },
+        { "max", "T max(T a, T b)" }, { "min", "T min(T a, T b)" }, { "mix", "T mix(T a, T b, T part)" }, { "mod", "T mod(T x, T y)" },
+        { "normalize", "T normalize(T v)" }, { "pow", "T pow(T x, T y)" }, { "radians", "T radians(T x)" }, { "reflect", "T reflect(T in, T normal)" },
+        { "refract", "T refract(T in, T normal, float eta)" }, { "round", "T round(T x)" }, { "sign", "T sign(T x)" }, { "sin", "T sin(T x)" },
+        { "sinh", "T sinh(T x)" }, { "smoothstep", "T smoothstep(T from, T to, T x)" }, { "sqrt", "T sqrt(T x)" }, { "step", "T step(T edge, T x)" },
+        { "tan", "T tan(T x)" }, { "tanh", "T tanh(T x)" }, { "transpose", "mat transpose(mat m)" }, { "trunc", "T trunc(T x)" },
+        { "uniform", "uniform float name;" }, { "vec2", "vec2 vec2(float x, float y)" }, { "vec3", "vec3 vec3(float x, float y, float z)" },
+        { "vec4", "vec4 vec4(vec3 xyz, float w)" },
+    };
+    return i >= 0 && (u32)i < CZ_ARRAY_SIZE(list) ? &list[i] : NULL;
+}
 
 static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
 {
@@ -813,6 +908,10 @@ static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
     case F_TANH: {              /* 1 - 2 / (e^2x + 1), no further than +-12    */
         const i32 e = op1(c, SL_EXP2, MUL(FMIN(FMAX(x, KF(-12)), KF(12)), KF(2.88539008f)));
         return SUB(KF(1), MUL(KF(2), op1(c, SL_RCP, ADD(e, KF(1)))));
+    }
+    case F_SINH: case F_COSH: {
+        const i32 e = MUL(x, KF(1.44269504f)), up = op1(c, SL_EXP2, e), down = op1(c, SL_EXP2, NEG(e));
+        return MUL(KF(.5f), f == F_SINH ? SUB(up, down) : ADD(up, down));
     }
     default: return ADD(MUL(x, y), z);
     }
@@ -877,14 +976,24 @@ static val_t construct(sl_t *c, type_t t, val_t *a, int n)
 {
     val_t r = val(t);
     if (t.base == B_VOID) fail(c, "void is not a value");
+    if (t.base == B_STRUCT) {
+        const struct_t *q = &c->st[t.cols];
+        if (n != q->n) fail(c, "%.*s() takes %d values", q->len, q->s, q->n);
+        for (int j = 0; j < n; j++) {
+            const val_t v = to(c, a[j], q->f[j].t);
+            for (int i = 0; i < comps(v.t); i++) r.c[q->f[j].at + i] = v.t.base == B_BOOL ? whole(c, (mask_t){ v.c[0], v.cc }) : v.c[i];
+        }
+        return r;
+    }
     if (!n) fail(c, "%s() needs a value", tname(t));
     if (t.base == B_BOOL) {
-        if (n != 1 || comps(a[0].t) != 1) fail(c, "bool() takes one number");
+        if (n != 1 || comps(a[0].t) != 1 || a[0].t.base == B_STRUCT) fail(c, "bool() takes one number");
         if (a[0].t.base == B_BOOL) return a[0];
         const mask_t z = equal(c, a[0].c[0], KF(0));
         return truth(mnot(z));
     }
     const int need = comps(t);
+    if (n == 1 && a[0].t.base == B_STRUCT) fail(c, "a struct is not a number for %s()", tname(t));
     if (n == 1 && comps(a[0].t) == 1 && need > 1) {     /* everywhere, or the diagonal */
         const i32 x = component(c, &a[0], t, 0);
         for (int i = 0; i < need; i++) r.c[i] = t.cols == 1 || i / t.rows == i % t.rows ? x : KF(0);
@@ -897,7 +1006,7 @@ static val_t construct(sl_t *c, type_t t, val_t *a, int n)
     }
     int k = 0;
     for (int j = 0; j < n; j++) {
-        if (a[j].t.base == B_VOID) fail(c, "void is not a value");
+        if (a[j].t.base == B_VOID || a[j].t.base == B_STRUCT) fail(c, "%s is not a number for %s()", tname(a[j].t), tname(t));
         if (k >= need) fail(c, "too many values for %s", tname(t));
         for (int i = 0; i < comps(a[j].t) && k < need; i++) r.c[k++] = component(c, &a[j], t, i);
     }
@@ -919,13 +1028,53 @@ static int arguments(sl_t *c, val_t *a)
     return n;
 }
 
+/* An index: a constant, or a value and *at = -1. */
+static i32 subscript(sl_t *c, i32 *at, int most, const char *of, int len)
+{
+    const tok_t *t = PEEK;
+    const val_t x = expr(c);
+    want(c, "]");
+    if (comps(x.t) != 1 || x.t.base != B_INT) fail_on(c, t, "an index is an int, this is %s", tname(x.t));
+    *at = -1;
+    if (x.c[0] >= 0) return x.c[0];
+    const float f = num(c, x.c[0]);
+    if (!(f >= 0 && f < (float)most)) fail_on(c, t, "the index %d is outside %.*s", (int)f, len, of);
+    *at = (i32)f;
+    return x.c[0];
+}
+static val_t element(sl_t *c, i32 var, const tok_t *name)       /* after the name of an array */
+{
+    const i32 elems = c->v[var].elems, size = comps(c->v[var].t);
+    if (take(c, ".")) {
+        if (!take(c, "length")) fail(c, "%.*s is an array: write %.*s[i]", name->len, name->s, name->len, name->s);
+        want(c, "(");
+        want(c, ")");
+        val_t n = scalar(KF(elems));
+        n.t = t_int;
+        return n;
+    }
+    if (!take(c, "[")) fail(c, "%.*s is an array: only its elements can be used, not all at once", name->len, name->s);
+    i32 at;
+    const bool literal = PEEK->kind == T_INT && eq(PEEK + 1, "]");
+    const i32 pick = subscript(c, &at, elems, name->s, name->len);
+    /* a constant in the first round of a loop, another element in the next */
+    if (!literal && !c->v[var].ro) memset(c->touched + c->v[var].slot, 1, (size_t)(elems * size));
+    if (at >= 0) return read_elem(c, var, at);
+    val_t v = read_elem(c, var, 0);
+    v.some = true;
+    v.pick = pick;
+    for (i32 e = 1; e < elems; e++) for (int k = 0; k < size; k++)
+        v.c[k] = sel(c, SL_ZS, SUB(pick, KF(e)), c->slot[c->v[var].slot + e * size + k], v.c[k]);
+    return v;
+}
+
 static val_t named_with(sl_t *c, val_t *a)
 {
     const tok_t *t = PEEK;
     type_t ty;
-    if (type_of(t, &ty)) {
+    if (type_of(c, t, &ty)) {
         next(c);
-        if (is(c, "[")) fail(c, "arrays are not available");
+        if (is(c, "[")) fail(c, "an array can only be made where it is declared: float a[2] = float[2](1., 2.);");
         const int n = arguments(c, a);
         return construct(c, ty, a, n);
     }
@@ -933,10 +1082,11 @@ static val_t named_with(sl_t *c, val_t *a)
     if (!eq(t + 1, "(")) {
         const i32 i = find_var(c, t);
         if (i < 0) {
-            if (eq(t, "iMouse") || eq(t, "iDate") || eq(t, "iChannel0")) fail(c, "%.*s is not available; there are iTime, iResolution and iFrame", t->len, t->s);
+            if (eq(t, "iDate") || (t->len >= 8 && !memcmp(t->s, "iChannel", 8))) fail(c, "%.*s is not available; there are iTime, iResolution and iFrame", t->len, t->s);
             fail(c, "%.*s is not declared", t->len, t->s);
         }
         next(c);
+        if (c->v[i].elems) return element(c, i, t);
         return read_var(c, i);
     }
     next(c);
@@ -952,14 +1102,24 @@ static val_t named_with(sl_t *c, val_t *a)
                 ok = type_eq(f->p[k].t, a[k].t) || (pass && a[k].t.base == B_INT && f->p[k].t.base == B_FLOAT && a[k].t.rows == f->p[k].t.rows && f->p[k].t.cols == 1);
             if (ok) return call(c, i, a);
         }
-    if (found) fail(c, "%.*s() does not take these arguments", t->len, t->s);
+    if (found) {
+        char had[64] = "";
+        for (int k = 0, at = 0; k < n && k < 6; k++) at += snprintf(had + at, sizeof(had) - (size_t)at, "%s%s", k ? ", " : "", tname(a[k].t));
+        fail_on(c, t, "%.*s() does not take (%s)", t->len, t->s, had);
+    }
     for (u32 i = 0; i < CZ_ARRAY_SIZE(builtins); i++) if (eq(t, builtins[i].name)) {
-        if (n < builtins[i].lo || n > builtins[i].hi) fail(c, "%s() takes %d arguments", builtins[i].name, builtins[i].lo);
+        if (n < builtins[i].lo || n > builtins[i].hi) fail_on(c, t, "%s() takes %d arguments, not %d", builtins[i].name, builtins[i].lo, n);
         return builtin(c, i, a, n);
     }
-    if (t->len >= 7 && !memcmp(t->s, "texture", 7)) fail(c, "a shader has no textures: compute the pattern");
-    if (eq(t, "dFdx") || eq(t, "dFdy") || eq(t, "fwidth")) fail(c, "%.*s is not available: use 1.0 / iResolution.y as the size of a pixel", t->len, t->s);
-    fail(c, "there is no function %.*s", t->len, t->s);
+    if (eq(t, "transpose") && n == 1 && a[0].t.cols > 1) {
+        val_t r = val(a[0].t);
+        for (int j = 0; j < r.t.cols; j++) for (int i = 0; i < r.t.rows; i++) r.c[j * r.t.rows + i] = a[0].c[i * r.t.rows + j];
+        return r;
+    }
+    if (t->len >= 7 && !memcmp(t->s, "texture", 7)) fail_on(c, t, "a shader has no textures: compute the pattern");
+    if (t->len > 11 && !memcmp(t->s, "floatBits", 9)) fail_on(c, t, "numbers have no bits here; for noise use fract(sin(dot(p, vec2(12.9, 78.2))) * 43758.5)");
+    if (eq(t, "dFdx") || eq(t, "dFdy") || eq(t, "fwidth")) fail_on(c, t, "%.*s is not available: use 1.0 / iResolution.y as the size of a pixel", t->len, t->s);
+    fail_on(c, t, "there is no function %.*s", t->len, t->s);
 }
 
 static val_t named(sl_t *c)
@@ -971,6 +1131,20 @@ static val_t named(sl_t *c)
     return v;
 }
 
+/* & | ^ << >> on ints, which are floats without a fraction. */
+static val_t on_bits(sl_t *c, const tok_t *t, val_t a, val_t b)
+{
+    if (a.t.base != B_INT || b.t.base != B_INT || (comps(b.t) != 1 && !type_eq(a.t, b.t))) fail_on(c, t, "'%.*s' does not work on %s and %s", t->len, t->s, tname(a.t), tname(b.t));
+    for (int i = 0; i < comps(a.t); i++) {
+        const i32 x = a.c[i], y = b.c[comps(b.t) > 1 ? i : 0];
+        if (t->len == 1) { a.c[i] = op1(c, SL_ITOF, op2(c, *t->s == '&' ? SL_AND : *t->s == '|' ? SL_OR : SL_XOR, op1(c, SL_FTOI, x), op1(c, SL_FTOI, y))); continue; }
+        if (y >= 0) fail_on(c, t, "'%.*s' only by a constant", t->len, t->s);
+        a.c[i] = *t->s == '<' ? MUL(x, op1(c, SL_EXP2, y)) : floor1(c, MUL(x, op1(c, SL_EXP2, NEG(y))));
+    }
+    a.var = -1;
+    return a;
+}
+
 static val_t binary(sl_t *c, int least);
 static val_t unary(sl_t *c)
 {
@@ -980,11 +1154,16 @@ static val_t unary(sl_t *c)
     if (take(c, "-") || take(c, "+")) {
         v = unary(c);
         v.var = -1;
-        if (v.t.base == B_BOOL || !v.t.base) fail(c, "'-' does not work on %s", tname(v.t));
+        if (v.t.base >= B_BOOL || !v.t.base) fail(c, "'-' does not work on %s", tname(v.t));
         if (*t->s == '-') for (int i = 0; i < comps(v.t); i++) v.c[i] = NEG(v.c[i]);
     } else if (take(c, "!")) {
         v = unary(c);
         v = truth(mnot(mask_of(c, &v)));
+    } else if (take(c, "~")) {
+        v = unary(c);
+        if (v.t.base != B_INT) fail_on(c, t, "'~' does not work on %s", tname(v.t));
+        for (int i = 0; i < comps(v.t); i++) v.c[i] = SUB(KF(-1), v.c[i]);
+        v.var = -1;
     } else if (is(c, "++") || is(c, "--")) {
         next(c);
         val_t lv = unary(c), one = scalar(KF(1));
@@ -1001,8 +1180,20 @@ static val_t unary(sl_t *c)
             if (take(c, ".")) {
                 static const char sets[3][5] = { "xyzw", "rgba", "stpq" };
                 const tok_t *s = PEEK;
+                if (v.t.base == B_STRUCT) {
+                    const struct_t *q = &c->st[v.t.cols];
+                    int k = 0;
+                    while (k < q->n && !(q->f[k].len == s->len && !memcmp(q->f[k].s, s->s, s->len))) k++;
+                    if (k == q->n) fail(c, "%.*s has no .%.*s", q->len, q->s, s->len, s->s);
+                    val_t f = val(q->f[k].t);
+                    f.var = v.var; f.base = v.base; f.some = v.some; f.pick = v.pick;
+                    for (int i = 0; i < comps(f.t); i++) { f.c[i] = v.c[q->f[k].at + i]; f.at[i] = v.at[q->f[k].at + i]; }
+                    next(c);
+                    v = f;
+                    continue;
+                }
                 val_t r = val((type_t){ v.t.base, 1, (u8)s->len });
-                r.var = v.var;
+                r.var = v.var; r.base = v.base; r.some = v.some; r.pick = v.pick;
                 if (s->kind != T_ID || s->len > 4 || v.t.cols != 1 || v.t.rows < 2) fail(c, "%s has no .%.*s", tname(v.t), s->len, s->s);
                 for (int i = 0; i < s->len; i++) {
                     int k = -1;
@@ -1014,16 +1205,19 @@ static val_t unary(sl_t *c)
                 next(c);
                 v = r;
             } else if (take(c, "[")) {
-                const val_t x = expr(c);
-                want(c, "]");
                 const bool mat = v.t.cols > 1;
                 const int most = mat ? v.t.cols : v.t.rows, n = mat ? v.t.rows : 1;
-                if (comps(x.t) != 1 || x.c[0] >= 0) fail(c, "the index must be a constant");
-                const float at = num(c, x.c[0]);
-                if (most < 2 || !(at >= 0 && at < (float)most)) fail(c, "the index is outside %s", tname(v.t));
+                if (most < 2 || v.t.base == B_STRUCT) fail(c, "%s has no elements", tname(v.t));
+                i32 at;
+                const i32 pick = subscript(c, &at, most, tname(v.t), 8);
                 val_t r = val((type_t){ v.t.base, 1, (u8)n });
-                r.var = v.var;
-                for (int i = 0; i < n; i++) { r.c[i] = v.c[(int)at * n + i]; r.at[i] = v.at[(int)at * n + i]; }
+                if (at >= 0) {
+                    r.var = v.var; r.base = v.base; r.some = v.some; r.pick = v.pick;
+                    for (int i = 0; i < n; i++) { r.c[i] = v.c[at * n + i]; r.at[i] = v.at[at * n + i]; }
+                } else for (int i = 0; i < n; i++) {        /* only to be read     */
+                    r.c[i] = v.c[i];
+                    for (int e = 1; e < most; e++) r.c[i] = sel(c, SL_ZS, SUB(pick, KF(e)), v.c[e * n + i], r.c[i]);
+                }
                 v = r;
             } else if (is(c, "++") || is(c, "--")) {
                 val_t one = scalar(KF(1));
@@ -1039,8 +1233,8 @@ static val_t unary(sl_t *c)
 
 static int precedence(const tok_t *t)
 {
-    static const struct { const char *s; int p; } ops[] = { { "||", 1 }, { "^^", 2 }, { "&&", 3 }, { "==", 4 }, { "!=", 4 }, { "<", 5 }, { ">", 5 }, { "<=", 5 }, { ">=", 5 },
-                                                           { "+", 6 }, { "-", 6 }, { "*", 7 }, { "/", 7 }, { "%", 7 } };
+    static const struct { const char *s; int p; } ops[] = { { "||", 1 }, { "^^", 2 }, { "&&", 3 }, { "==", 7 }, { "!=", 7 }, { "<", 8 }, { ">", 8 }, { "<=", 8 }, { ">=", 8 },
+                                                           { "|", 4 }, { "^", 5 }, { "&", 6 }, { "<<", 9 }, { ">>", 9 }, { "+", 10 }, { "-", 10 }, { "*", 11 }, { "/", 11 }, { "%", 11 } };
     if (t->kind == T_OP) for (u32 i = 0; i < CZ_ARRAY_SIZE(ops); i++) if (eq(t, ops[i].s)) return ops[i].p;
     return 0;
 }
@@ -1051,10 +1245,7 @@ static val_t binary(sl_t *c, int least)
     for (;;) {
         const tok_t *t = PEEK;
         const int p = precedence(t);
-        if (!p || p < least) {
-            if (t->kind == T_OP && (eq(t, "&") || eq(t, "|") || eq(t, "^") || eq(t, "<<") || eq(t, ">>"))) fail(c, "there are no operations on bits");
-            return a;
-        }
+        if (!p || p < least) return a;
         next(c);
         if (p == 1 || p == 3) {             /* the right side only where it counts */
             const mask_t x = mask_of(c, &a), on = p == 3 ? x : mnot(x);
@@ -1066,9 +1257,10 @@ static val_t binary(sl_t *c, int least)
         }
         const val_t b = binary(c, p + 1);
         if (p == 2) { a = truth((mask_t){ op2(c, SL_XOR, whole(c, mask_of(c, &a)), whole(c, mask_of(c, &b))), SL_ZC }); continue; }
-        if (p >= 6) { a = arith(c, *t->s, a, b); continue; }
-        if (p == 5) {
-            if (comps(a.t) != 1 || comps(b.t) != 1 || a.t.base == B_BOOL || b.t.base == B_BOOL) fail(c, "'%.*s' compares two numbers, not %s and %s", t->len, t->s, tname(a.t), tname(b.t));
+        if (p >= 10) { a = arith(c, *t->s, a, b); continue; }
+        if (p == 9 || (p >= 4 && p <= 6)) { a = on_bits(c, t, a, b); continue; }
+        if (p == 8) {
+            if (comps(a.t) != 1 || comps(b.t) != 1 || a.t.base >= B_BOOL || b.t.base >= B_BOOL) fail(c, "'%.*s' compares two numbers, not %s and %s", t->len, t->s, tname(a.t), tname(b.t));
             const i32 x = a.c[0], y = b.c[0];
             mask_t m = *t->s == '<' ? (t->len == 1 ? less(c, x, y) : mnot(less(c, y, x))) : t->len == 1 ? less(c, y, x) : mnot(less(c, x, y));
             a = truth(m);
@@ -1077,7 +1269,7 @@ static val_t binary(sl_t *c, int least)
         mask_t m;
         if (a.t.base == B_BOOL && b.t.base == B_BOOL) m = (mask_t){ op2(c, SL_XOR, whole(c, mask_of(c, &a)), whole(c, mask_of(c, &b))), SL_ZS };
         else {
-            if (!a.t.base || a.t.base == B_BOOL || b.t.base == B_BOOL || a.t.cols != b.t.cols || a.t.rows != b.t.rows)
+            if (!a.t.base || a.t.base >= B_BOOL || b.t.base >= B_BOOL || a.t.cols != b.t.cols || a.t.rows != b.t.rows)
                 fail(c, "%s and %s cannot be compared", tname(a.t), tname(b.t));
             i32 far = ABS(SUB(a.c[0], b.c[0]));
             for (int i = 1; i < comps(a.t); i++) far = FMAX(far, ABS(SUB(a.c[i], b.c[i])));
@@ -1112,10 +1304,12 @@ static val_t assignment(sl_t *c)
         assign(c, &a, v);
         a = v;
         a.var = -1;
-    } else if (t->kind == T_OP && t->len == 2 && t->s[1] == '=' && strchr("+-*/%", *t->s)) {
+    } else if (t->kind == T_OP && t->len >= 2 && t->s[t->len - 1] == '=' && (t->len == 3 || strchr("+-*/%&|^", *t->s))) {
         next(c);
         const val_t v = assignment(c);
-        val_t r = arith(c, *t->s, a, v);
+        tok_t o = *t;
+        o.len--;
+        val_t r = strchr("+-*/%", *t->s) ? arith(c, *t->s, a, v) : on_bits(c, &o, a, v);
         assign(c, &a, r);
         r.var = -1;
         a = r;
@@ -1143,7 +1337,7 @@ static val_t call(sl_t *c, i32 at, val_t *a)
     const i32 ret = declare(c, NULL, f->ret, c->level, false), first = c->nvar;
     enter(c, NULL);
     for (int i = 0; i < f->np; i++) {
-        const i32 v = declare(c, &f->p[i].name, f->p[i].t, c->level, false);
+        const i32 v = declare(c, &f->p[i].name, f->p[i].t, c->level - (f->p[i].io != 0), false);   /* after a return, what goes out stays */
         if (f->p[i].io != 2) set_var(c, v, a[i]);       /* in, inout           */
     }
     c->calls++;
@@ -1189,22 +1383,120 @@ static void past(sl_t *c, const char *open, const char *shut)        /* to the b
     }
 }
 
+/* [N], or [] = -1: as many as there are values. */
+static i32 array_size(sl_t *c)
+{
+    want(c, "[");
+    if (take(c, "]")) return -1;
+    const tok_t *t = PEEK;
+    const val_t n = expr(c);
+    want(c, "]");
+    if (n.t.base != B_INT || comps(n.t) != 1 || n.c[0] >= 0) fail_on(c, t, "the size of an array is a constant int");
+    const float f = num(c, n.c[0]);
+    if (!(f >= 1 && f <= MAX_ELEMS)) fail_on(c, t, "an array has 1 to %d elements", MAX_ELEMS);
+    if (is(c, "[")) fail(c, "no arrays of arrays: use one and compute the index");
+    return (i32)f;
+}
+/* name[elems], after its =: type[N](a, b, ...) or { a, b, ... } */
+static void array(sl_t *c, const tok_t *name, type_t t, i32 elems, bool ro, bool set)
+{
+    const char *shut = ")";
+    type_t of;
+    if (!set && elems < 0) fail_on(c, name, "%.*s[] needs its values or a size", name->len, name->s);
+    if (set && take(c, "{")) shut = "}";
+    else if (set) {
+        if (!type_of(c, PEEK, &of) || !eq(PEEK + 1, "[")) fail(c, "the values of an array: %s[](a, b, ...)", t.base == B_STRUCT ? "Name" : tname(t));
+        if (!type_eq(of, t)) fail(c, "an array of %s expected, not of %s", tname(t), tname(of));
+        next(c);
+        const i32 n = array_size(c);
+        if (elems < 0) elems = n;
+        else if (n > 0 && n != elems) fail(c, "%d elements expected, not %d", (int)elems, (int)n);
+        want(c, "(");
+    }
+    /* the size is known only at the end: the elements first go to variables */
+    const i32 nvar = c->nvar, nslot = c->nslot;
+    i32 n = 0;
+    if (set) {
+        do {
+            if (shut[0] == '}' && is(c, shut)) break;               /* { a, b, } */
+            if (n == MAX_ELEMS) fail(c, "an array has 1 to %d elements", MAX_ELEMS);
+            const val_t v = to(c, assignment(c), t);
+            const i32 at = declare(c, NULL, t, c->level, false);
+            set_var(c, at, v);
+            n++;
+        } while (take(c, ","));
+        want(c, shut);
+        if (elems < 0) elems = n;
+        if (n != elems) fail_on(c, name, "%.*s has %d elements, not %d", name->len, name->s, (int)elems, (int)n);
+    }
+    c->nvar = nvar;
+    c->nslot = nslot;
+    i32 *keep = &c->slot[nslot];                    /* declare_array() clears them */
+    i32 *old = set ? cz_malloc((size_t)(elems * comps(t)) * 4) : NULL;
+    if (set) {
+        if (!old) fail(c, "out of memory");
+        memcpy(old, keep, (size_t)(elems * comps(t)) * 4);
+    }
+    if (c->nvar < MAX_VAR && nslot + elems * comps(t) <= MAX_SLOT) {
+        (void)declare_array(c, name, t, elems, c->level, ro);
+        if (set) memcpy(keep, old, (size_t)(elems * comps(t)) * 4);
+        cz_free(old);
+    } else {
+        cz_free(old);
+        fail(c, "too many variables");
+    }
+}
+
 static void declaration(sl_t *c, type_t t, bool ro)
 {
     if (!t.base) fail(c, "a variable cannot be void");
+    const i32 of = is(c, "[") ? array_size(c) : 0;          /* float[3] a     */
     do {
         const tok_t *name = PEEK;
         if (name->kind != T_ID) fail(c, "a name expected before '%.*s'", name->len, name->s);
         next(c);
-        if (is(c, "[")) fail(c, "arrays are not available: use a function with if, or vec4 and mat4");
+        i32 elems = of;
+        if (is(c, "[")) elems = array_size(c);
         val_t v = val(t);
         const bool set = take(c, "=");
+        if (!set && ro) fail_on(c, name, "a const needs a value");
+        if (elems) { array(c, name, t, elems, ro, set); continue; }
         if (set) v = assignment(c);
-        else if (ro) fail(c, "a const needs a value");
         const i32 at = declare(c, name, t, c->level, ro);
         if (set) set_var(c, at, v);
     } while (take(c, ","));
     want(c, ";");
+}
+
+static bool qualifiers(sl_t *c, bool *ro);
+static void structure(sl_t *c)                  /* after struct                */
+{
+    if (c->nst == MAX_STRUCT) fail(c, "too many structs");
+    struct_t q = { .s = PEEK->s, .len = PEEK->len };
+    if (PEEK->kind != T_ID) fail(c, "a struct needs a name");
+    next(c);
+    want(c, "{");
+    int at = 0;
+    while (!take(c, "}")) {
+        type_t t;
+        bool ro = false;
+        qualifiers(c, &ro);
+        if (!type_of(c, PEEK, &t) || !t.base) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
+        next(c);
+        do {
+            if (PEEK->kind != T_ID) fail(c, "a name expected before '%.*s'", PEEK->len, PEEK->s);
+            if (q.n == MAX_FIELD || at + comps(t) > MAX_COMPS) fail(c, "a struct has at most %d fields and %d numbers", MAX_FIELD, MAX_COMPS);
+            q.f[q.n].s = PEEK->s; q.f[q.n].len = PEEK->len; q.f[q.n].t = t; q.f[q.n++].at = (u8)at;
+            at += comps(t);
+            next(c);
+            if (is(c, "[")) fail(c, "no arrays in a struct: use vec4, or an array of structs");
+        } while (take(c, ","));
+        want(c, ";");
+    }
+    if (!q.n) fail(c, "the struct is empty");
+    c->st[c->nst++] = q;
+    if (take(c, ";")) return;
+    declaration(c, (type_t){ B_STRUCT, (u8)(c->nst - 1), (u8)at }, false);
 }
 
 static bool qualifiers(sl_t *c, bool *ro)       /* const, precision            */
@@ -1216,7 +1508,7 @@ static bool qualifiers(sl_t *c, bool *ro)       /* const, precision            *
     }
 }
 
-static void body_of(sl_t *c, i32 pos)           /* one round of a loop         */
+static void body_of(sl_t *c, i32 pos)
 {
     c->pos = pos;
     enter(c, NULL);
@@ -1227,78 +1519,159 @@ static void body_of(sl_t *c, i32 pos)           /* one round of a loop         *
     leave(c);
 }
 
-static void for_loop(sl_t *c)
+/* A loop: its condition before (while, for) or after the body (do), its step.
+ * free: the condition is computed in every round; else only the number of
+ * rounds is known, and the variable at `iv` just counts. */
+typedef struct { i32 cond, step, body, iv; bool free, tail; } head_t;
+
+static void until(sl_t *c, bool brackets)       /* leave the loop unless ...   */
 {
-    static const char *const how = "for needs the form: for (int i = 0; i < 20; i++), with constants";
+    if (brackets) want(c, "(");
+    const val_t v = expr(c);
+    const mask_t m = mnot(mask_of(c, &v));
+    if (brackets) want(c, ")");
+    if (m.x < 0 && !sl_cond(m.cc, bits(c, m.x))) return;
+    enter(c, &m);
+    cut(c, c->loop);
+    leave(c);
+}
+static void round_of(sl_t *c, const head_t *h)
+{
+    if (h->free && !h->tail) { c->pos = h->cond; if (!is(c, ";")) until(c, false); }
+    body_of(c, h->body);
+    if (h->tail) { want(c, "while"); until(c, true); want(c, ";"); }
+    const i32 after = c->pos;
+    if (h->free && h->step >= 0) { c->pos = h->step; if (!is(c, ")")) (void)expr(c); }
+    c->pos = after;
+}
+
+/* The rounds of a for, by doing only its head: h->free when the variable does
+ * not go in equal steps from a constant to a constant.  -1: nobody knows. */
+static i32 count_rounds(sl_t *c, head_t *h, float *first, float *step)
+{
+    const mark_t m = mark(c);
+    i32 rounds = 0;
+    float last = 0;
+    if (h->iv >= 0 && c->slot[h->iv] < 0) *first = last = num(c, c->slot[h->iv]);
+    else h->free = true;
+    for (;; rounds++) {
+        if (rounds > MAX_TRIPS) { rounds = -1; break; }
+        c->pos = h->cond;
+        if (is(c, ";")) { rounds = -1; break; }
+        const val_t v = expr(c);
+        if (!type_eq(v.t, t_bool)) fail_on(c, &c->tok[h->cond], "a condition must be bool, this is %s", tname(v.t));
+        if (v.c[0] >= 0) h->free = true;
+        else if (!sl_cond(v.cc, bits(c, v.c[0]))) break;
+        if (h->iv < 0) { rounds = -1; break; }
+        c->pos = h->step;
+        if (!is(c, ")")) (void)expr(c);
+        const i32 x = c->slot[h->iv];
+        if (x >= 0) { rounds = -1; break; }
+        const float f = num(c, x);
+        if (!rounds) *step = f - last;
+        else if (fabsf(f - (last + *step)) > 1e-3f * fabsf(*step)) h->free = true;
+        if (f == last) { rounds = -1; break; }
+        last = f;
+        rewind_to(c, &m);                       /* the constants of one round at a time */
+        c->slot[h->iv] = K(c, f);
+    }
+    if (rounds < 0) h->free = true;
+    rewind_to(c, &m);
+    c->nsave = m.at;
+    return rounds;
+}
+
+static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after that word */
+{
     const i32 nvar0 = c->nvar, nslot0 = c->nslot, outer = c->loop;
-    want(c, "(");
-    type_t t;
-    if (!type_of(PEEK, &t) || comps(t) != 1 || t.base == B_BOOL) fail(c, "%s", how);
-    next(c);
+    const tok_t *word = PEEK;
+    head_t h = { .step = -1, .iv = -1, .free = true };
+    float first = 0, by = 0;
+    i32 rounds = FREE_TRIPS;
     enter(c, NULL);
     const i32 L = c->level, var = c->nvar;
-    declaration(c, t, false);
-    if (c->nvar != var + 1) fail(c, "%s", how);
-    const i32 iv_at = c->v[var].slot, cond = c->pos;
-    if (c->slot[iv_at] >= 0) fail(c, "%s", how);
-
-    /* its rounds, by doing only the head */
-    float first = num(c, c->slot[iv_at]), second = first, last = first;
-    i32 step = 0, body = 0, rounds = 0;
-    const i32 nk = c->nk;
-    bool even = true;                           /* the same step every time    */
-    past(c, "(", ";");
-    step = c->pos;
-    past(c, "(", ")");
-    body = c->pos;
-    for (;; rounds++) {
-        c->pos = cond;
-        const val_t v = expr(c);
-        if (!type_eq(v.t, t_bool) || v.c[0] >= 0) fail_at(c, c->tok[cond].line, "%s", how);
-        if (!sl_cond(v.cc, bits(c, v.c[0]))) break;
-        if (rounds == MAX_TRIPS) fail_at(c, c->tok[cond].line, "more than %d rounds: an endless loop?", MAX_TRIPS);
-        c->pos = step;
-        if (!is(c, ")")) (void)expr(c);
-        const i32 x = c->slot[iv_at];
-        if (x >= 0) fail_at(c, c->tok[cond].line, "%s", how);
-        const float f = num(c, x);
-        if (!rounds) second = f;
-        else if (fabsf(f - (last + (second - first))) > 1e-3f * fabsf(second - first)) even = false;
-        last = f;
-        c->nk = nk;                             /* the constants of one round at a time */
-        c->slot[iv_at] = K(c, f);
+    if (kind == 'f') {
+        want(c, "(");
+        type_t t;
+        if (!take(c, ";")) {
+            bool ro = false;
+            qualifiers(c, &ro);
+            if (type_of(c, PEEK, &t) && !eq(PEEK + 1, "(")) {
+                next(c);
+                declaration(c, t, false);
+                if (c->nvar == var + 1 && comps(t) == 1 && t.base != B_BOOL && !c->v[var].elems) h.iv = c->v[var].slot;
+            } else { (void)expr(c); want(c, ";"); }
+        }
+        h.cond = c->pos;
+        past(c, "(", ";");
+        h.step = c->pos;
+        past(c, "(", ")");
+        h.body = c->pos;
+        h.free = false;
+        const i32 n = count_rounds(c, &h, &first, &by);
+        if (n >= 0 && n <= MAX_TRIPS) rounds = n;
+        else if (n > MAX_TRIPS) fail_on(c, word, "more than %d rounds: an endless loop?", MAX_TRIPS);
+    } else if (kind == 'w') {
+        want(c, "(");
+        h.cond = c->pos;
+        past(c, "(", ")");
+        h.body = c->pos;
+        /* the condition ends at ")": until() reads an expression, no more */
+    } else {
+        h.body = c->pos;
+        h.tail = true;
     }
-    if (!even) fail_at(c, c->tok[cond].line, "the loop variable must change by the same amount each time");
-    c->nk = nk;
-    c->slot[iv_at] = K(c, first);
-    c->v[var].ro = true;
     c->loop = L;
 
     /* once for nothing: how long is it, and what does it change? */
     const mark_t m = mark(c);
     u8 *was = (u8 *)(c->save + c->nsave);
     const i32 room = (m.nslot + 3) / 4;
-    if (c->nsave + room > SAVE_WORDS) fail(c, "blocks are nested too deep");
+    if (c->nsave + 2 * room > SAVE_WORDS) fail(c, "blocks are nested too deep");
     memcpy(was, c->touched, (size_t)m.nslot);
-    c->nsave += room;
-    memset(c->touched, 0, (size_t)m.nslot);
+    c->nsave += 2 * room;
     u8 cuts[MAX_LEVEL];
     memcpy(cuts, c->cut, sizeof(cuts));
-    memset(c->cut, 0, sizeof(c->cut));
-    body_of(c, body);
-    const i32 after = c->pos, size = c->n - m.n;
-    rewind_to(c, &m);
+    i32 after, size;
+    for (;;) {
+        memset(c->touched, 0, (size_t)m.nslot);
+        memset(c->cut, 0, sizeof(c->cut));
+        if (h.iv >= 0 && !h.free) c->slot[h.iv] = K(c, first);
+        round_of(c, &h);
+        after = c->pos;
+        size = c->n - m.n;
+        rewind_to(c, &m);
+        if (h.free || h.iv < 0 || !c->touched[h.iv]) break;
+        h.free = true;                          /* the body moves the variable too */
+        rounds = CZ_MAX(rounds, FREE_TRIPS);
+    }
+    const i32 iv_at = h.free ? -1 : h.iv;
 
-    if (rounds == 1 || (i64)size * rounds <= UNROLL) {
+    /* one round after the other while it is short: the first values may be
+     * constants that make `size` too small, so stop when it was not */
+    bool flat = rounds == 1 || (i64)size * rounds <= sl_unroll;
+    if (flat && rounds > 0) {
+        u8 *mine = was + room * 4, own[MAX_LEVEL];
+        memcpy(mine, c->touched, (size_t)m.nslot);
+        memcpy(own, c->cut, sizeof(own));
         for (i32 i = 0; i < m.nslot; i++) c->touched[i] |= was[i];
         for (i32 i = 0; i < L; i++) c->cut[i] |= cuts[i];
         float at = first;
         for (i32 i = 0; i < rounds; i++) {
-            c->slot[iv_at] = K(c, at);
-            body_of(c, body);
-            at += second - first;
+            if (iv_at >= 0) c->slot[iv_at] = K(c, at);
+            round_of(c, &h);
+            at += by;
+            if (rounds > 1 && (c->n - m.n > 2 * UNROLL || c->nk - m.nk > UNROLL)) {
+                rewind_to(c, &m);
+                memcpy(c->touched, mine, (size_t)m.nslot);
+                memcpy(c->cut, own, sizeof(own));
+                flat = false;
+                break;
+            }
         }
-    } else if (rounds > 1) {
+    }
+    if (flat && rounds > 0) {}
+    else if (rounds > 1) {
         /* phis: the slots and masks the body changes, the variable, the count */
         i32 (*ph)[3] = (void *)(c->save + c->nsave);        /* slot or ~level, phi, value after */
         i32 np = 0;
@@ -1321,14 +1694,14 @@ static void for_loop(sl_t *c)
             if (s >= 0) c->slot[s] = ph[i][1];
             else c->lev[~s] = (level_t){ ph[i][1], SL_ZC, false, false };
         }
-        const i32 iv = c->nv++, left = c->nv++;
-        add(c, SL_MOV, 0, iv, K(c, first), 0, 0);
+        const i32 iv = iv_at < 0 ? INT32_MIN : c->nv++, left = c->nv++;
+        if (iv_at >= 0) add(c, SL_MOV, 0, iv, K(c, first), 0, 0);
         add(c, SL_MOV, 0, left, kbits(c, (u32)rounds), 0, 0);
-        c->slot[iv_at] = iv;
+        if (iv_at >= 0) c->slot[iv_at] = iv;
         const i32 start = c->n;
         add(c, SL_LOOP, 0, -1, 0, 0, rounds);
-        body_of(c, body);
-        i32 iv2 = value(c, SL_FADD, 0, iv, K(c, second - first), 0), left2 = value(c, SL_IADD, 0, left, kbits(c, ~0u), 0);
+        round_of(c, &h);
+        i32 iv2 = iv_at < 0 ? INT32_MIN : value(c, SL_FADD, 0, iv, K(c, by), 0), left2 = value(c, SL_IADD, 0, left, kbits(c, ~0u), 0);
         i32 again = CUR->all ? left2 : op2(c, SL_AND, level_mask(c, *CUR), left2);
         /* the values for the next round; one that is another phi first gets out of its way */
         for (i32 i = 0; i < np; i++) {
@@ -1339,6 +1712,7 @@ static void for_loop(sl_t *c)
             ph[i][2] = x;
         }
         for (i32 i = 0; i < np + 2; i++) {
+            if (i == np && iv_at < 0) continue;
             const i32 p = i < np ? ph[i][1] : i == np ? iv : left, x = i < np ? ph[i][2] : i == np ? iv2 : left2;
             if (!settle(c, start, p, x, INT32_MIN)) continue;
             for (i32 j = i + 1; j < np; j++) if (ph[j][2] == x) ph[j][2] = p;
@@ -1396,8 +1770,7 @@ static void statement(sl_t *c)
         want(c, ")");
         branch(c, m);
         if (take(c, "else")) branch(c, mnot(m));
-    } else if (take(c, "for")) for_loop(c);
-    else if (is(c, "while") || is(c, "do")) fail(c, "no %.*s: use for (int i = 0; i < 64; i++) with break", t->len, t->s);
+    } else if (take(c, "for") || take(c, "while") || take(c, "do")) loop(c, (u32)*t->s);
     else if (take(c, "return")) {
         if (!is(c, ";")) {
             if (!c->rtype.base) fail(c, "the function returns nothing");
@@ -1410,12 +1783,16 @@ static void statement(sl_t *c)
         next(c);
         cut(c, *t->s == 'b' ? c->loop : c->loop + 1);
         want(c, ";");
-    } else if (is(c, "discard")) fail(c, "no discard: every pixel gets a colour, use that of the background");
-    else if (is(c, "struct")) fail(c, "structs are not available: use separate variables");
+    } else if (take(c, "discard")) {            /* the pixel is black          */
+        want(c, ";");
+        put(c, c->v[c->dead].slot, 0, KF(1));
+        cut(c, 1);
+    }
+    else if (is(c, "struct")) fail(c, "define the struct outside of functions");
     else if (is(c, "switch")) fail(c, "switch is not available: use if");
     else {
         const bool q = qualifiers(c, &ro);
-        if (type_of(PEEK, &ty) && !eq(PEEK + 1, "(")) { next(c); declaration(c, ty, ro); }
+        if (type_of(c, PEEK, &ty) && !eq(PEEK + 1, "(")) { next(c); declaration(c, ty, ro); }
         else if (q) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
         else { (void)expr(c); want(c, ";"); }
     }
@@ -1435,12 +1812,12 @@ static void function(sl_t *c, type_t ret, const tok_t *name)         /* after it
         else if (take(c, "out")) f.p[f.np].io = 2;
         else (void)take(c, "in");
         qualifiers(c, &ro);
-        if (!type_of(PEEK, &f.p[f.np].t) || !f.p[f.np].t.base) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
+        if (!type_of(c, PEEK, &f.p[f.np].t) || !f.p[f.np].t.base) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
         next(c);
         static const tok_t nameless = { .kind = T_ID, .s = "", .len = 0 };
         f.p[f.np].name = PEEK->kind == T_ID ? *PEEK : nameless;
         if (PEEK->kind == T_ID) next(c);
-        if (is(c, "[")) fail(c, "arrays are not available");
+        if (is(c, "[")) fail(c, "an array cannot be a parameter: use a global one, or pass its elements");
         f.np++;
         if (!take(c, ",") && !is(c, ")")) fail(c, "',' or ')' expected before '%.*s'", PEEK->len, PEEK->s);
     }
@@ -1482,13 +1859,17 @@ static void program(sl_t *c)
     builtin_var(c, "iResolution", v);
     builtin_var(c, "iTime", input(c, SL_UNIF, SL_U_TIME, t_float));
     builtin_var(c, "iFrame", input(c, SL_UNIF, SL_U_FRAME, t_int));
+    val_t none = val((type_t){ B_FLOAT, 1, 4 });            /* nobody holds a mouse        */
+    for (int i = 0; i < 4; i++) none.c[i] = KF(0);
+    builtin_var(c, "iMouse", none);
+    builtin_var(c, "iTimeDelta", scalar(KF(1 / 30.)));
     /* the uniforms come first, wherever they are declared */
     for (i32 i = 0; i < c->ntok; i++) if (eq(&c->tok[i], "uniform")) {
         c->pos = i + 1;
         bool ro = true;
         type_t t;
         qualifiers(c, &ro);
-        if (!type_of(PEEK, &t) || !t.base || t.base == B_BOOL) {
+        if (!type_of(c, PEEK, &t) || !t.base || t.base == B_BOOL) {
             if (PEEK->len >= 7 && !memcmp(PEEK->s, "sampler", 7)) fail(c, "a shader has no textures: compute the pattern");
             fail(c, "a uniform is float, int, vec2..4 or mat2..4");
         }
@@ -1497,15 +1878,15 @@ static void program(sl_t *c)
             const tok_t *name = PEEK;
             if (name->kind != T_ID) fail(c, "a name expected before '%.*s'", name->len, name->s);
             next(c);
-            if (is(c, "[")) fail(c, "arrays are not available: use vec4 or mat4");
+            const i32 elems = is(c, "[") ? array_size(c) : 0;
+            if (elems < 0) fail(c, "the size of the array is missing");
             if (find_var(c, name) >= 0) {       /* a built-in one, as on Shadertoy */
-                if (find_var(c, name) > 2) fail(c, "%.*s is declared twice", name->len, name->s);
+                if (find_var(c, name) > 4) fail(c, "%.*s is declared twice", name->len, name->s);
                 continue;
             }
-            if (c->user + (u32)comps(t) > SL_MAX_UNIFORMS) fail(c, "more than %d floats of uniforms", SL_MAX_UNIFORMS);
-            const val_t u = input(c, SL_UNIF, c->user, t);
-            c->user += (u32)comps(t);
-            set_var(c, declare(c, name, t, 0, true), u);
+            if (c->user + (u32)(comps(t) * CZ_MAX(elems, 1)) > SL_MAX_UNIFORMS) fail(c, "more than %d floats of uniforms", SL_MAX_UNIFORMS);
+            const i32 u = declare_array(c, name, t, elems, 0, true);
+            for (i32 i = 0; i < comps(t) * CZ_MAX(elems, 1); i++) c->slot[c->v[u].slot + i] = add(c, SL_UNIF, 0, c->nv++, (i32)c->user++, 0, 0)->d;
         } while (is(c, ","));
         if (!is(c, ";")) fail(c, "';' expected before '%.*s'", PEEK->len, PEEK->s);
     }
@@ -1519,6 +1900,7 @@ static void program(sl_t *c)
     static const tok_t frag = { .kind = T_ID, .s = "gl_FragColor", .len = 12 };
     const type_t vec4 = { B_FLOAT, 1, 4 };
     c->out = declare(c, &frag, vec4, 0, false);
+    c->dead = declare(c, NULL, t_float, 0, false);
     c->nglobal = c->nvar;
     c->pos = 0;
     while (PEEK->kind != T_END) {
@@ -1529,10 +1911,10 @@ static void program(sl_t *c)
         if (take(c, "precision")) { while (PEEK->kind != T_END && !take(c, ";")) next(c); continue; }
         if (take(c, "layout")) { want(c, "("); past(c, "(", ")"); continue; }
         if (is(c, "varying") || is(c, "in") || is(c, "attribute")) fail(c, "nothing comes from a vertex shader: use gl_FragCoord.xy / iResolution.xy");
-        if (is(c, "struct")) fail(c, "structs are not available: use separate variables");
+        if (take(c, "struct")) { structure(c); c->nglobal = c->nvar; continue; }
         const bool out = take(c, "out");
         qualifiers(c, &ro);
-        if (!type_of(PEEK, &t)) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
+        if (!type_of(c, PEEK, &t)) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
         next(c);
         const tok_t *name = PEEK;
         if (name->kind == T_ID && eq(name + 1, "(")) { next(c); next(c); function(c, t, name); continue; }
@@ -1562,75 +1944,27 @@ static void program(sl_t *c)
         a[1].c[0] = xy[0]; a[1].c[1] = xy[1];
     }
     (void)call(c, entry, a);
-    const val_t r = read_var(c, c->out);
+    val_t r = read_var(c, c->out);
+    const i32 dead = c->slot[c->v[c->dead].slot];
+    for (int i = 0; i < 3; i++) r.c[i] = sel(c, SL_ZS, dead, r.c[i], KF(0));
     add(c, SL_COLOR, 0, -1, r.c[0], r.c[1], r.c[2]);
 }
 
 /* ---- what is left at the end ------------------------------------------------------------------------ */
-static int reads(const sl_ins_t *s, i32 r[3])
-{
-    r[0] = s->a; r[1] = s->b; r[2] = s->c;
-    switch (s->op) {
-    case SL_NOP: case SL_UNIF: case SL_VARY: case SL_LOOP: case SL_ENDSKIP: return 0;
-    case SL_MOV: case SL_FTOI: case SL_ITOF: case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2: case SL_ENDLOOP: case SL_SKIP: return 1;
-    case SL_SEL: case SL_COLOR: return 3;
-    default: return 2;
-    }
-}
-
-static void sweep(sl_t *c)                      /* operations nobody needs     */
-{
-    u8 *live = cz_calloc((size_t)c->nv + (size_t)c->n + 1, 1), *keep = live ? live + c->nv : NULL;
-    if (!live) fail(c, "out of memory");
-    for (bool more = true; more;) {
-        more = false;
-        i32 open[MAX_LEVEL], d = 0;             /* the ends of the regions     */
-        bool used[MAX_LEVEL];
-        for (i32 i = c->n - 1; i >= 0; i--) {
-            const sl_ins_t *s = &c->ins[i];
-            bool on = keep[i] || s->op == SL_COLOR || s->op == SL_VARY || (s->d >= 0 && live[s->d]);
-            if (s->op == SL_ENDLOOP || s->op == SL_ENDSKIP) {
-                open[d] = i;
-                used[d++] = keep[i];
-            } else if (s->op == SL_LOOP || s->op == SL_SKIP) {
-                on = used[--d];
-                if (on && !keep[open[d]]) { keep[open[d]] = 1; more = true; }
-                if (on && d) used[d - 1] = true;
-            } else if (on && d) used[d - 1] = true;
-            if (!on || keep[i] == 2) continue;
-            keep[i] = 2;
-            more = true;
-        }
-        for (i32 i = 0; i < c->n; i++) if (keep[i]) {
-            i32 r[3];
-            for (int k = 0, m = reads(&c->ins[i], r); k < m; k++) if (r[k] >= 0 && !live[r[k]]) { live[r[k]] = 1; more = true; }
-        }
-    }
-    i32 n = 0;
-    for (i32 i = 0; i < c->n; i++) if (keep[i]) c->ins[n++] = c->ins[i];
-    c->n = n;
-    cz_free(live);
-}
-
 static void finish(sl_t *c, sl_prog_t *p)
 {
-    sweep(c);
-    i32 open[MAX_LEVEL], d = 0;                 /* the two ends know each other */
-    for (i32 i = 0; i < c->n; i++) {
-        sl_ins_t *s = &c->ins[i];
-        if (s->op == SL_LOOP || s->op == SL_SKIP) open[d++] = i;
-        if (s->op == SL_ENDLOOP || s->op == SL_ENDSKIP) { s->b = open[--d]; c->ins[s->b].b = i; }
-    }
+    if (!sl_sweep(c->ins, &c->n, c->nv)) fail_at(c, 0, "out of memory");
     for (i32 i = 0; i < c->n; i++) if (c->ins[i].op == SL_UNIF) p->input[p->inputs++] = (u8)c->ins[i].a;
-    p->cost = cost(c->ins, c->n);
-    if (p->cost > SL_MAX_COST) fail_at(c, 0, "too slow: up to %u instructions for a pixel, %u are allowed; fewer loop rounds", (unsigned)p->cost, SL_MAX_COST);
-    p->n = (u32)c->n;
+    p->cost = sl_cost(c->ins, c->n);
+    p->n = p->nraw = (u32)c->n;
     p->nv = (u32)c->nv;
     p->nk = (u32)c->nk;
     p->uniforms = c->user;
     p->ins = cz_malloc((size_t)c->n * sizeof(*p->ins));
     p->k = cz_malloc((size_t)CZ_MAX(c->nk, 1) * sizeof(*p->k));
-    if (!p->ins || !p->k) fail_at(c, 0, "out of memory");
+    p->raw = cz_malloc((size_t)c->n * sizeof(*p->raw));
+    if (!p->ins || !p->k || !p->raw) fail_at(c, 0, "out of memory");
+    memcpy(p->raw, c->ins, (size_t)c->n * sizeof(*p->raw));
     memcpy(p->ins, c->ins, (size_t)c->n * sizeof(*p->ins));
     memcpy(p->k, c->k, (size_t)c->nk * sizeof(*p->k));
 }
@@ -1650,6 +1984,7 @@ sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err)
     if (!c || !p || !c->raw || !c->tok || !c->ins || !c->save) strlcpy(err->msg, "out of memory", sizeof(err->msg));
     else {
         c->err = err;
+        c->src = src;
         c->loop = -1;
         c->stack = (uintptr_t)__builtin_frame_address(0);
         c->lev[0] = (level_t){ .all = true, .plain = true };
@@ -1670,6 +2005,8 @@ void sl_free(sl_prog_t *p)
 {
     if (!p) return;
     cz_free(p->ins);
+    cz_free(p->raw);
+    cz_free(p->pre);
     cz_free(p->k);
     cz_free(p->code);
     cz_free(p);

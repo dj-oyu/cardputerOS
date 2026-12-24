@@ -42,10 +42,15 @@ u32 sl_alu(u32 op, u32 x, u32 y)
 
 #ifdef CZ_SELFTEST_TGL
 int sl_like_v3d;
+unsigned long long sl_steps;                    /* operations done, 16 pixels each */
 static u32 alu_v3d(u32 op, u32 x, u32 y)
 {
     const tgl_cell_t a = { .u = x }, b = { .u = y };
     tgl_cell_t r = { .u = sl_alu(op, x, y) };
+    if (sl_like_v3d == 3) {                 /* exact, but x - x and x * 0 are 0 as when folded */
+        if ((op == SL_FSUB && x == y) || (op == SL_FMUL && (a.f == 0 || b.f == 0)) || r.f != r.f) r.u = 0;
+        return r.u;
+    }
     if (op == SL_FADD) r.f = sl_chop((double)a.f + b.f);
     else if (op == SL_FSUB) r.f = sl_chop((double)a.f - b.f);
     else if (op == SL_FMUL) r.f = sl_product(a.f, b.f);
@@ -63,6 +68,7 @@ static void run16(const sl_prog_t *p, lanes_t *v, const lanes_t *k, const u32 *i
         const sl_ins_t *s = &p->ins[pc];
         lanes_t *d = s->d >= 0 ? &v[s->d] : NULL;
 #ifdef CZ_SELFTEST_TGL
+        sl_steps++;
         const bool fn = s->op >= SL_RCP && s->op <= SL_LOG2;
         if (sl_like_v3d && (fn || s->op == SL_FADD || s->op == SL_FSUB || s->op == SL_FMUL)) {
             const lanes_t *a = SRC(s->a), *b = fn ? a : SRC(s->b);
@@ -128,8 +134,8 @@ bool sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, u16 *px, int 
     if (!v) return false;
     memset(v, 0, p->nv * sizeof(*v));
     for (u32 i = 0; i < p->nk; i++) EACH k[i].u[l] = p->k[i];
-    u32 in[SL_MAX_UNIFORMS + 4];
-    for (u32 i = 0; i < p->inputs; i++) in[i] = sl_input(p->input[i], u, t, frame, w, h);
+    u32 in[SL_MAX_INPUTS];
+    sl_inputs(p, u, t, frame, w, h, in);
     for (int y = 0; y < h; y += step) {
         for (int x = 0; x < w; x += 16 * step) {
             float at[16];

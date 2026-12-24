@@ -39,7 +39,7 @@
 #include <string.h>
 #include "v3d_shaders.h"
 
-#define V3D_QS_MAX_WORDS 2048u
+#define V3D_QS_MAX_WORDS 4096u               /* that of CZ_V3D_USER_MAX_WORDS */
 
 /* r2 is four resources, one per byte lane: QS_R2A (= QS_ACC + 2), QS_R2B.. */
 enum { QS_RA = 0, QS_RB = 32, QS_ACC = 64, QS_R4 = 68, QS_R5 = 69, QS_FLAGS = 70,

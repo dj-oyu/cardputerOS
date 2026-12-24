@@ -133,7 +133,7 @@ static void shade_cpu(tgl_run_t *r, const sl_prog_t *p)
 static int shade(tgl_run_t *r)
 {
     const sl_prog_t *p = own_shader(r);
-    u32 in[SL_MAX_UNIFORMS + 4];
+    u32 in[SL_MAX_INPUTS];
     if (p) {
         if (r->loaded != p) {
             r->loaded = NULL;
@@ -141,7 +141,7 @@ static int shade(tgl_run_t *r)
             if (rc) return rc;
             r->loaded = p;
         }
-        for (u32 i = 0; i < p->inputs; i++) in[i] = sl_input(p->input[i], &r->uniforms[0].u, r->t, r->m.frames, r->w, r->h);
+        sl_inputs(p, &r->uniforms[0].u, r->t, r->m.frames, r->w, r->h, in);
     }
     u32 cap = 0;
     cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);

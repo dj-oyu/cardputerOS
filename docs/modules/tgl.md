@@ -147,16 +147,23 @@ tglShader(id, u, 1);            /* the whole picture; u: all uniforms' floats, i
 
 `tglFragmentShader()` compiles the text to QPU instructions, and the V3D's 12 QPUs compute every pixel; the CPU only passes the
 uniforms. The same text gives the same id, so it may be called in every frame; a sketch has up to 8. A mistake stops the
-sketch at the call with `shader line N: ...`. Without a V3D (QEMU) the CPU computes the same operations, in blocks of up to
+sketch at its line in the C file, when the text is one `R"(...)"` (else at the call, with `shader line L:C: ...`). Without a V3D (QEMU) the CPU computes the same operations, in blocks of up to
 8 x 8 pixels when the shader is long.
 
 *Language*: the fragment part of GLSL ES 1.00, or 3.00 with one `out vec4`. `void main()` with `gl_FragColor`, or Shadertoy's `mainImage()`;
-`gl_FragCoord iResolution iTime iFrame`; `float int bool vec* ivec* bvec* mat2..4` with swizzles; the usual built-in functions;
-functions with `in`, `out`, `inout` and overloads; `#define`, `#if`; `if`, `?:`, `break`, `continue`, `return`. A `for` loop needs
-constant bounds and at most 1024 rounds. Missing, each with its own message: textures, arrays, structures, `while`, `switch`,
-`discard`, bit operations, derivatives, input from a vertex shader, `iMouse` (pass a uniform).
+`gl_FragCoord iResolution iTime iTimeDelta iFrame`, `iMouse` (always 0); `float int bool vec* ivec* bvec* mat2..4` with swizzles; the usual
+built-in functions; functions with `in`, `out`, `inout` and overloads; `#define`, `#if` with expressions, `#elif`; `if`, `?:`, `break`,
+`continue`, `return`, `discard` (the pixel is black); `& | ^ ~ << >>` with constant shifts.
 
-*Limits*: 60,000 instructions for a pixel at worst (0.24 s a picture on the device), 2048 instruction words, 64 floats of uniforms, and
+* Loops: `for`, `while` and `do`. With constant bounds and one step a `for` loop has up to 1024 rounds; every other loop is ended after
+  128, which keeps the time of a pixel known.
+* Arrays of one dimension with up to 64 elements: local, global, `const` and uniform, `T[](...)`, `{...}`, `.length()`. An index known
+  only at run time costs a comparison for every element. An array is no parameter and no field.
+* Structures of up to 16 fields and 32 numbers, as variables, parameters and results.
+
+Missing, each with its own message: textures, `switch`, derivatives (`fwidth`), 32-bit integers, input from a vertex shader.
+
+*Limits*: 100,000 instructions for a pixel at worst (0.4 s a picture on the device; the driver gives up after 0.9 s), 4096 instruction words, 64 floats of uniforms, and
 as many values at a time as fit into 62 registers: there is no memory to put more into.
 
 *Numbers* (measured, run 63): sums and products are cut off towards zero; `1/x`, `inversesqrt`, `exp2`, `log2` and what is made of
@@ -164,8 +171,13 @@ them (`/`, `sqrt`, `pow`, `atan`) have about 13 bits. Division and `%` of intege
 undefined (overflow, `sqrt` of a negative number) gives other results on the CPU.
 
 *How*: `shader.c` reads the text once and makes a list of scalar operations; functions are inlined, short loops unrolled, and conditions
-become masks, with a branch where skipping is worth it. `shader_qpu.c` assigns registers and `cz_v3d_pack()` puts two operations into an instruction.
-It runs on a thread of its own with a 128 KiB stack.
+become masks, with a branch where skipping is worth it. `shader_tidy.c` then
+moves work out of the pixel: what depends on the time and the uniforms only is computed once a frame on the CPU and comes in as up to 48
+more uniforms, and what does not change in a loop moves in front of it. `shader_qpu.c` asks it for less when the 62 registers do not
+suffice. Three balls that bounce by `iTime` became 1.7 times as fast. `shader_qpu.c` assigns registers and `cz_v3d_pack()` puts two operations into an instruction.
+It runs on a thread of its own with a 192 KiB stack.
+A loop is compiled once on trial, to see which variables it changes, and then either written out or built as a real loop; an array
+element counts as changed whenever the array is written with an index that is not a literal.
 
 *Safety*: the V3D has no memory protection, and a program can hang it. No operation of the list writes memory or reads any
 but the uniforms, and every loop's rounds are known and counted in the limit above. `cz_v3d_user_shader()` checks the finished
@@ -215,7 +227,7 @@ the API list to the webhook of `/sd/zclaw/config.json`, runs the answer on the d
 empty picture, dropped vertices or a slow frame back, up to three times. It never overwrites a file.
 
 The development agent of ZClaw (`examples/zclaw/agent.mjs`) has the same loop as tools, in a czgit worktree:
-`gl_api`, `edit_file` on a `.c` file, and `run_sketch`. It gets the last frame as a 40x17 character picture and,
+`gl_api`, `edit_file` on a `.c` file, which also runs the sketch, and `run_sketch`. It gets the last frame as a 40x17 character picture and,
 with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the judgement of a run are shared in
 `examples/zclaw/sketch.mjs`. See [examples/zclaw/README.md](../../examples/zclaw/README.md).
 
@@ -234,6 +246,12 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
 * `test_shader.c` (same run): GLSL snippets against the same formulas in C; error messages; what the driver must refuse; random and
   damaged shaders. The QPU instructions run on the simulator and must give the picture of `shader_cpu.c`, with exact arithmetic, with the V3D's
   rounding, and with rough functions; the pixel coordinates come in as badly as the V3D interpolates them.
+  Loops written out, and the operations as `shader_tidy.c` rearranges them, must give the picture of real loops.
+* `glsl_oracle.py OUT FILE...` (same run, with GNU's g++): the same GLSL compiled as C++ through `glsl.hpp`, which shares no code with
+  `shader.c`, and compared pixel by pixel. It takes `test_shader --dump` files and sketches. All other tests compare what `shader.c`
+  made with itself: a `return` that did not protect an `out` parameter passed them all.
+* `tests/host/tgl/sketch.c` is `tglRun` as a PC program (`sketch -n 30 -o OUT.png < FILE.c`), with the time a shader would take on the V3D
+  estimated from the operations that really run. `examples/zclaw/dogfood.mjs` runs ZClaw's agent on it, against any inference server.
 * `tests/device/shader.czb` with `tgltest shaders 0 0 FILE` (a `-D CZ_SELFTEST_TGL` kernel): the same shaders on the real V3D against
   `shader_cpu.c` with the V3D's rounding. `test_shader --dump SET COUNT` writes random ones, with `//---` lines between them. Of 57, 51
   differ in at most 2% of the pixels; the others blow up the 13 bits or overflow (run 63).

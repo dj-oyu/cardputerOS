@@ -625,6 +625,7 @@ again:
     if (*s == 'R' && l->end - s > 2 && s[1] == '"' && s[2] == '(') {      /* R"( ... )": as GNU C has it */
         for (l->p += 3; l->p < l->end && !(*l->p == ')' && l->p + 1 < l->end && l->p[1] == '"'); l->p++) {}
         if (l->p >= l->end) lex_fail(c, s, "string is not closed: )\" is missing");
+        if (!l->depth) for (const char *q = s; q < l->p; q++) if (*q == '\n') { l->line++; l->bol = q + 1; }
         l->p += 2;
         t->kind = K_STR;
         t->len = (int)(l->p - s);
@@ -1280,6 +1281,7 @@ static void take(cc_t *c, val_t *v, type_t *ft, int fi, int native)
 static u32 string(cc_t *c)
 {
     u32 at = 0, n = 0;
+    const token_t first = c->t;
     while (c->t.kind == K_STR) {        /* adjacent strings join              */
         const lexer_t save = c->lx;
         const token_t tok = c->t;
@@ -1294,6 +1296,11 @@ static u32 string(cc_t *c)
         }
         c->lx = save;
         next(c);
+        if (raw && tok.s == first.s && c->t.kind != K_STR && n && c->p->nraw < CZ_ARRAY_SIZE(c->p->raw)) {
+            c->p->raw[c->p->nraw].at = at;              /* a shader's mistakes are shown in it */
+            c->p->raw[c->p->nraw].line = (u16)tok.line;
+            c->p->raw[c->p->nraw++].col = (u16)(tok.col + 3);
+        }
     }
     const u32 q = add_data(c, 1, 1);
     return n ? at : q;

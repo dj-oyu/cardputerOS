@@ -34,8 +34,8 @@ static sl_prog_t *build(const char *src, tgl_error_t *err)
 /* The program on the QPU model: the colours of w x h pixels, r5 g6 b5. */
 static bool on_qpu(const char *name, const sl_prog_t *p, const u32 *u, float t, u16 *px, int w, int h, int step)
 {
-    u32 unif[SL_MAX_UNIFORMS + 4];
-    for (u32 i = 0; i < p->inputs; i++) unif[i] = sl_input(p->input[i], u, t, 7, w, h);
+    u32 unif[SL_MAX_INPUTS];
+    sl_inputs(p, u, t, 7, w, h, unif);
     const u32 bad = v3d_user_check(p->code, p->words, p->inputs);
     CHECK(!bad, "%s: the driver refuses word %u of %u", name, bad - 1, p->words);
     most_words = CZ_MAX(most_words, p->words);
@@ -140,10 +140,68 @@ static void value(const char *body, float (*f)(float, float), float tol)
     X("int i = int(x * 7000.) + 4000000, j = int(y * 2.) + 7; return float(i - i / j * j) * .3 + float(i % 3 - (i / 1000) % 5) * .5;", \
       ({ const int i = (int)(x * 7000.f) + 4000000, j = (int)(y * 2.f) + 7; (float)(i % j) * .3f + (float)(i % 3 - i / 1000 % 5) * .5f; }), .001f) \
     X("int i = int(x), j = 7 / 2; i += 3; return float(i % 3) + float(i / 2) * .25 + float(j) * .1;", (float)(((int)x + 3) % 3) + (float)(((int)x + 3) / 2) * .25f + .3f, .001f) \
-    X("vec2 v = vec2(floor(x), 1.); return v == vec2(1.) ? 1. : v != vec2(2., 1.) ? 2. : 3.;", floorf(x) == 1 ? 1.f : floorf(x) != 2 ? 2.f : 3.f, 0)
+    X("vec2 v = vec2(floor(x), 1.); return v == vec2(1.) ? 1. : v != vec2(2., 1.) ? 2. : 3.;", floorf(x) == 1 ? 1.f : floorf(x) != 2 ? 2.f : 3.f, 0) \
+    X("float s = x; int n = 0; while (s < 9.) { s += .7; n++; } return s + float(n) * .1;", ({ float v = x; int n = 0; while (v < 9.f) { v += .7f; n++; } v + (float)n * .1f; }), .002f) \
+    X("float s = 0.; do { s += 1.; if (s > y) continue; s += .5; } while (s < x); return s;", ({ float v = 0; do { v += 1; if (v > y) continue; v += .5f; } while (v < x); v; }), .002f) \
+    X("float s = 0.; for (float a = .1; a < 3.; a += .1 + a * .2) s += a * x; return s;", ({ float v = 0; for (float a = .1f; a < 3.f; a += .1f + a * .2f) v += a * x; v; }), .01f) \
+    X("float s = 0.; int n = int(x) + 3; for (int i = 0; i < n; i++) { if (i == 2) continue; s += float(i) * y; } return s;", ({ float v = 0; const int n = (int)x + 3; for (int i = 0; i < n; i++) { if (i == 2) continue; v += (float)i * y; } v; }), .01f) \
+    X("float s = 0.; for (int i = 0; i < 40 && s < x; i++) s += .3; return s;", ({ float v = 0; for (int i = 0; i < 40 && v < x; i++) v += .3f; v; }), .002f) \
+    X("float s = 0.; for (int i = 0; i < 20; i++) { s += float(i); if (s > x * 5.) i += 3; } return s;", ({ float v = 0; for (int i = 0; i < 20; i++) { v += (float)i; if (v > x * 5.f) i += 3; } v; }), .002f) \
+    X("float s = 0., t = 0.; for (int i = 0; i < 64; i++) { float q = t * .1; if (q > 1.) { s += q * x; break; } t += .5 + s * y; } return s + t;", \
+      ({ float v = 0, t = 0; for (int i = 0; i < 64; i++) { const float q = t * .1f; if (q > 1.f) { v += q * x; break; } t += .5f + v * y; } v + t; }), .01f) \
+    X("float a[4] = float[4](1., 3., 5., x); int i = int(mod(floor(y * 10.), 4.)); return a[i] + a[3] + float(a.length());", \
+      ({ const float a[4] = { 1, 3, 5, x }; const float w = floorf(y * 10); a[(int)(w - 4 * floorf(w / 4))] + a[3] + 4; }), .001f) \
+    X("vec2 a[3]; for (int i = 0; i < 3; i++) a[i] = vec2(float(i), x); int k = x > 2. ? 1 : 2; a[k].x = 9.; a[k] += vec2(1., y); return a[0].x + a[1].x * 2. + a[2].x * 3. + a[1].y - a[2].y;", \
+      ({ float a[3][2]; for (int i = 0; i < 3; i++) { a[i][0] = (float)i; a[i][1] = x; } const int k = x > 2.f ? 1 : 2; a[k][0] = 9; a[k][0] += 1; a[k][1] += y; a[0][0] + a[1][0] * 2 + a[2][0] * 3 + a[1][1] - a[2][1]; }), .002f) \
+    X("vec3 v = vec3(x, y, 2.); int k = x > 2. ? 0 : x > 1. ? 1 : 2; return v[k] + v[1];", ({ const float v[3] = { x, y, 2 }; v[x > 2.f ? 0 : x > 1.f ? 1 : 2] + v[1]; }), .001f) \
+    X("int i = int(x * 90.), j = int(y * 50.) + 60; return float((i & 63) | 128) + float(i ^ j) * .5 + float((i >> 2) + (j << 3)) + float(~i);", \
+      ({ const int i = (int)(x * 90.f), j = (int)(y * 50.f) + 60; (float)((i & 63) | 128) + (float)(i ^ j) * .5f + (float)((i >> 2) + j * 8) + (float)~i; }), 0) \
+    X("int i = 5; i <<= 2; i |= 1; i ^= 3; i &= 30; i >>= 1; return float(i) + x;", 11 + x, .001f) \
+    X("return sinh(x * .5) + cosh(y);", sinhf(x * .5f) + coshf(y), .02f)
 typedef struct { const char *body; float (*f)(float, float); float tol; } case_t;
 
 static const char *const pre = "void mainImage(out vec4 c, in vec2 p) {\n";
+/* Whole programs that must come out as this colour (0..255). */
+static void wholes(void)
+{
+    static const struct { const char *src; int r, g, b; } w[] = {
+        { "void main() { gl_FragColor = vec4(1.); if (gl_FragCoord.x > 0.) discard; gl_FragColor.r = 1.; }", 0, 0, 0 },
+        { "float f(float x) { if (x > 0.) { for (int i = 0; i < 9; i++) if (x > 0.) discard; } return x; }\nvoid main() { gl_FragColor = vec4(1.); gl_FragColor.g = f(gl_FragCoord.x - 1000.); }", 255, 0, 255 },
+        { "struct Ray { vec3 o, d; }; struct Hit { float t; bool on; Ray r; };\n"
+          "Hit go(Ray r, float t) { Hit h = Hit(t, t > 1., r); h.r.o += r.d * t; return h; }\n"
+          "void turn(inout Hit h) { h.t *= .5; h.r.o.z = 1.; }\n"
+          "void main() { Hit h = go(Ray(vec3(0.), vec3(.1, .2, 0.)), gl_FragCoord.x > 0. ? 2. : 3.); turn(h); gl_FragColor = h.on ? vec4(h.r.o, h.t) : vec4(0.); }", 51, 102, 255 },
+        { "const int N = 3; const vec3 pal[N] = vec3[N](vec3(1., 0., 0.), vec3(0., .2, 0.), vec3(0., 0., .4));\n"
+          "void main() { vec3 s = vec3(0.); for (int i = 0; i < N; i++) s += pal[i]; gl_FragColor = vec4(s, 1.); }", 255, 51, 102 },
+        { "struct S { vec2 p; float r; }; S all[2]; const float w[] = float[](.2, .4);\n"
+          "void main() { all[0] = S(vec2(w[0]), 0.); all[1].r = w[1]; int k = gl_FragCoord.x > 0. ? 1 : 0; all[k].p.y = 1.; gl_FragColor = vec4(all[k].r, all[0].p.y, all[1].p.y, 1.); }", 102, 51, 255 },
+        { "#define AA 2\n#define ON\n#if AA > 1 && defined(ON)\n#define V .2\n#elif 1\n#define V .4\n#else\n#define V 1.\n#endif\n"
+          "#if AA == 1\n#define W 0.\n#elif defined(OFF) || (AA * 2 >= 4 && !defined OFF)\n#define W 1.\n#else\n#define W 0.\n#endif\n"
+          "void main() { gl_FragColor = vec4(V, W, iMouse.x, 1.); }", 51, 255, 0 },
+        /* two variables that end a round with the same value */
+        { "void main() { float a = 0., b = 0., c = 0.; for (int i = 0; i < 100; i++) { a += float(i) * .01 * gl_FragCoord.y; c += b * .001; b = a; } gl_FragColor = vec4(a == b, c > 0., a > 0., 1.); }", 255, 255, 255 },
+        /* what a function gives back stays as it was at its return */
+        { "void half_(inout float x, out float y) { y = .2; if (x > 0.) { x *= .5; return; } x = 9.; y = 1.; }\n"
+          "void mainImage(out vec4 color, in vec2 at) { color = vec4(0.); float a = at.x > 0. ? .8 : 0., b; half_(a, b); if (at.x > 0.) { color.rgb += vec3(a, b, 1.); return; } color.rgb = vec3(.1); color.rgb += vec3(1.); }", 102, 51, 255 },
+        /* an index that is a constant only in the first round */
+        { "void main() { float w[3]; int k = 2; for (int i = 0; i < 50; i++) { w[k] += .02; k = int(gl_FragCoord.x) < 0 ? 1 : 0; } gl_FragColor = vec4(w[0] > .97, w[1], w[2] * 10., 1.); }", 255, 0, 51 },
+        /* the first values are constants: 64 rounds must not be written out */
+        { "void main() { float t = 0., s = 0.; for (int i = 0; i < 64; i++) { float p = t * .1; for (int j = 0; j < 4; j++) s += sin(p * float(j)) * sin(p) * p + cos(p); t += .1 + s * .001; } gl_FragColor = vec4(t > 6., 0., 1., 1.); }", 255, 0, 255 },
+    };
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(w); i++) {
+        tgl_error_t err;
+        sl_prog_t *p = build(w[i].src, &err);
+        CHECK(p, "%s: %s", w[i].src, err.msg);
+        if (!p) continue;
+        static u16 px[32 * 4];
+        CHECK(sl_draw(p, NULL, 0, 0, px, 32, 4, 1), "drawn");
+        const u16 want = cz_v3d_565_of8(w[i].r, w[i].g, w[i].b);
+        CHECK(px[0] == want && px[127] == want, "%s: %04x, not %04x", w[i].src, px[0], want);
+        CHECK(p->words < 1000, "%s: %u words", w[i].src, p->words);
+        sl_free(p);
+    }
+}
+
 static void errors(void)
 {
     static const struct { const char *src, *want; int line; } bad[] = {
@@ -151,20 +209,34 @@ static void errors(void)
         { "void main() {\n  float a = b;\n}", "b is not declared", 2 },
         { "void main() {\n\n  vec3 a = vec2(1.);\n}", "vec3 expected, not vec2", 3 },
         { "void main() { float a = 1; int b = 1.5; }", "int expected, not float", 1 },
-        { "void main() { while (true) {} }", "no while: use for", 1 },
-        { "void main() { for (;;) {} }", "for needs the form", 1 },
-        { "void main() { for (int i = 0; i < 10; i += 0) {} }", "more than 1024 rounds", 1 },
-        { "void main() { for (int i = 0; i < 9; i++) i = 2; }", "i cannot be changed", 1 },
+        { "void main() { while (1.) {} }", "a condition must be bool", 1 },
+        { "void main() { do {} for (;;); }", "'while' expected", 1 },
         { "void main() { float s; for (int i = 0; i < 1000; i++) for (int j = 0; j < 1000; j++) s += sin(s + gl_FragCoord.x); gl_FragColor = vec4(s); }", "too slow", 0 },
         { "float f(float x) { return f(x); } void main() { gl_FragColor = vec4(f(1.)); }", "no recursion", 1 },
         { "void main() { gl_FragColor = texture2D(iChannel0, vec2(0.)); }", "iChannel0 is not available", 1 },
         { "uniform sampler2D s; void main() {}", "no textures", 1 },
-        { "void main() { discard; }", "no discard", 1 },
         { "void main() { gl_FragCoord.x = 1.; }", "gl_FragCoord cannot be changed", 1 },
         { "void main() { vec2 a; a.xx = vec2(1.); }", "assigned to twice", 1 },
         { "void main() { vec2 a; a.z = 1.; }", "vec2 has no .z", 1 },
         { "void main() { vec3 a = vec3(1., 2.); }", "vec3 needs 3 numbers, not 2", 1 },
-        { "void main() { float a[3]; }", "arrays are not available", 1 },
+        { "void main() { float a[3]; a[3] = 1.; }", "the index 3 is outside a", 1 },
+        { "void main() { float a[3]; a = 1.; }", "a is an array", 1 },
+        { "void main() { float a[3]; a[1.] = 1.; }", "an index is an int, this is float", 1 },
+        { "void main() { float a[2] = float[](1., 2., 3.); }", "a has 2 elements, not 3", 1 },
+        { "void main() { float a[1000]; }", "1 to 64 elements", 1 },
+        { "void main() { float a[int(gl_FragCoord.x)]; }", "a constant int", 1 },
+        { "void main() { float a[]; }", "needs its values or a size", 1 },
+        { "struct R { vec3 o; float t; };\nvoid main() { R r; r.d = 1.; }", "R has no .d", 2 },
+        { "struct R { vec3 o; float t; }; void main() { R r = R(vec3(1.)); }", "R() takes 2 values", 1 },
+        { "struct R { vec3 o; float t; }; void main() { R r; vec4 v = vec4(r); }", "a struct is not a number", 1 },
+        { "struct R { vec3 o; float t; }; void main() { R r; r = r + r; }", "does not work on a struct", 1 },
+        { "struct R { mat4 a; mat4 b; float c; }; void main() {}", "at most 16 fields and 32 numbers", 1 },
+        { "void main() { int x = 1 << int(gl_FragCoord.x); }", "only by a constant", 1 },
+        { "void main() { int x = 1103515245; }", "int is exact up to 16777216", 1 },
+        { "void main() { vec3 a = 0.; }", "vec3 expected, not float: write vec3(x)", 1 },
+        { "float f(vec2 p) { return p.x; } void main() { gl_FragColor = vec4(f(1.)); }", "f() does not take (float)", 1 },
+        { "#if 1 +\nvoid main() {}\n#endif", "#if needs a value", 1 },
+        { "#if (1\nvoid main() {}\n#endif", "')' expected", 1 },
         { "void main() { foo(); }", "there is no function foo", 1 },
         { "float x;", "is missing", 1 },
         { "#define A(x) x\nvoid main() { A(1; }", "')' of the macro A is missing", 2 },
@@ -172,7 +244,7 @@ static void errors(void)
         { "void main() { if (1.) {} }", "a condition must be bool, this is float", 1 },
         { "void main() {", "'}' is missing", 1 },
         { "varying vec2 uv; void main() {}", "nothing comes from a vertex shader", 1 },
-        { "void main() { gl_FragColor = vec4(1. & 2.); }", "no operations on bits", 1 },
+        { "void main() { gl_FragColor = vec4(1. & 2.); }", "'&' does not work on float and float", 1 },
     };
     tgl_error_t err;
     for (u32 i = 0; i < CZ_ARRAY_SIZE(bad); i++) {
@@ -255,8 +327,8 @@ static int at;
 CZ_PRINTF(1, 2) static void say(const char *f, ...) { va_list ap; va_start(ap, f); at += vsnprintf(text + at, sizeof(text) - (size_t)at, f, ap); va_end(ap); }
 static void number(int deep)
 {
-    static const char *const names[] = { "a", "b", "c", "v.x", "v.y", "v.z", "p.x", "p.y", "u", "iTime" };
-    if (deep <= 0 || !rnd(4)) { if (rnd(3)) say("%s", names[rnd(10)]); else say("%d.%d", (int)rnd(4), (int)rnd(100)); return; }
+    static const char *const names[] = { "a", "b", "c", "v.x", "v.y", "v.z", "p.x", "p.y", "u", "iTime", "h.w", "h.q.x", "w[2]", "w[at(a)]", "l[at(b)].w", "l[1].q.y" };
+    if (deep <= 0 || !rnd(4)) { if (rnd(3)) say("%s", names[rnd(16)]); else say("%d.%d", (int)rnd(4), (int)rnd(100)); return; }
     static const char *const one[] = { "sin", "cos", "abs", "floor", "fract", "sqrt", "sign", "-", "trunc", "half" };
     static const char *const two[] = { "min", "max", "mod", "step", "atan" };
     switch (rnd(7)) {
@@ -269,11 +341,13 @@ static void number(int deep)
 }
 static void act(int deep, int loops)
 {
-    static const char *const to[] = { "a", "b", "c", "v.x", "v.zy", "v", "g" };
+    static const char *const to[] = { "a", "b", "c", "v.x", "v.zy", "v", "g", "h.w", "h", "w[at(c)]", "l[at(b)]", "l[at(a)].q.y", "w[1]" };
     static int id;
     switch (rnd(deep > 0 ? 9 : 5)) {
     default: {
-        const u32 k = rnd(7);
+        const u32 k = rnd(13);
+        if (k == 8 || k == 10) { say("%s = %s;\n", to[k], rnd(2) ? "S(b, vec2(a, c))" : k == 8 ? "l[at(c)]" : "h"); break; }
+        if (k > 8 && !rnd(12)) { say("if (a > 2.) discard;\n"); break; }
         say("%s %s ", to[k], rnd(3) ? "=" : rnd(2) ? "+=" : "*=");
         if (k == 4) { say("vec2("); number(1); say(", c)"); } else if (k == 5) { say("v.yzx * "); number(1); } else number(2);
         say(";\n");
@@ -293,13 +367,22 @@ static void act(int deep, int loops)
     case 7: case 8:
         if (loops >= 2) { act(0, loops); break; }
         id++;
-        say("for (int i%d = 0; i%d < %u; i%d++) {\n", id, id, rnd(3) ? rnd(5) : 10 + rnd(20), id);
+        const u32 kind = rnd(4);
+        if (kind == 1) say("float i%d = a; while (i%d < 3.) { i%d += .7;\n", id, id, id);
+        else if (kind == 2) say("for (float i%d = 0.; i%d < 3. + b && c < 9.; i%d += .4 + abs(b)) {\n", id, id, id);
+        else say("for (int i%d = 0; i%d < %u; i%d++) {\n", id, id, rnd(3) ? rnd(5) : 10 + rnd(20), id);
         { const int me = id; if (rnd(2)) say("a += float(i%d) * .1;\n", me); }
         for (u32 i = rnd(3) + 1; i; i--) act(deep - 1, loops + 1);
         say("}\n");
     }
 }
+extern int sl_unroll;
+static int compared;
+static bool sl_draw_all(sl_prog_t *p, const u32 *u, u16 *px);
+static u32 tidied;
 static bool dump;               /* the programs, for `tgltest shaders` on the device */
+/* sl_draw() needs the uniform stream, which sl_qpu() leaves alone. */
+static bool sl_draw_all(sl_prog_t *p, const u32 *u, u16 *px) { return sl_draw(p, u, 1.3f, 1, px, 32, 12, 1); }
 static void randoms(int from, int count)
 {
     static u16 px[W * H];
@@ -308,10 +391,10 @@ static void randoms(int from, int count)
         sl_like_v3d = k % 3;
         seed = (u32)k * 7919 + 1;
         at = 0;
-        say("uniform float u;\nfloat g = 1.;\nfloat half(float x) { return x * .5; }\nvoid bump(inout float x, float y) { if (y > x) { g += .1; return; } x = fract(x + y); }\n"
-            "float f(vec2 p) {\nfloat a = p.x, b = p.y, c = .3; vec3 v = vec3(a, b, a * b);\n");
+        say("uniform float u;\nfloat g = 1.;\nstruct S { float w; vec2 q; };\nint at(float x) { return int(mod(x * 7., 3.)); }\nfloat half(float x) { return x * .5; }\nvoid bump(inout float x, float y) { if (y > x) { g += .1; return; } x = fract(x + y); }\n"
+            "float f(vec2 p) {\nfloat a = p.x, b = p.y, c = sin(iTime * .7) * u; vec3 v = vec3(a, b, a * b); S h = S(b, p); float w[3] = float[](a, .5, b); S l[3]; l[1] = h;\n");
         for (u32 i = 3 + rnd(5); i; i--) act(3, 0);
-        say("return a + b * c + v.x - v.y * v.z + g;\n}\nvoid main() { vec2 p = gl_FragCoord.xy / 16. - 1.; gl_FragColor = vec4(fract(f(p)), f(p.yx * .5), fract(f(p + .1) * 3.), 1.); }\n");
+        say("return a + b * c + v.x - v.y * v.z + g;\n}\nvoid main() { vec2 p = gl_FragCoord.xy / 16. - 1.; float r0 = fract(f(p)), r1 = f(p.yx * .5), r2 = fract(f(p + .1) * 3.); gl_FragColor = vec4(r0, r1, r2, 1.); }\n");
         /* against wild numbers: what is not finite may differ */
         tgl_error_t err;
         sl_prog_t *p = build(text, &err);
@@ -319,13 +402,55 @@ static void randoms(int from, int count)
         sl_free(p);
         if (dump) { printf("%s%s", ran++ ? "\n//---\n" : "", text); continue; }
         const tgl_cell_t u = { .f = .7f };
+        if (!sl_like_v3d) {                     /* loops written out, and as loops */
+            static u16 pic[3][32 * 12];
+            const int keep = sl_unroll;
+            bool ok = true;
+            for (int i = 0; i < 2; i++) {
+                sl_unroll = i ? 0 : 1500;
+                p = sl_compile(text, strlen(text), &err);
+                sl_like_v3d = 3;
+                if (!p || !sl_draw_all(p, &u.u, pic[i])) ok = false;
+                if (ok && !i && sl_qpu(p, &err)) {      /* and as shader_tidy.c rearranged them */
+                    CHECK(sl_draw_all(p, &u.u, pic[2]) && !memcmp(pic[0], pic[2], sizeof(pic[0])), "random %d: rearranged differs\n%s", k, text);
+                    tidied += p->nown;
+                }
+                sl_like_v3d = 0;
+                sl_free(p);
+            }
+            sl_unroll = keep;
+            if (ok) { CHECK(!memcmp(pic[0], pic[1], sizeof(pic[0])), "random %d: loops written out differ\n%s", k, text); compared++; }
+        }
         char name[32];
         snprintf(name, sizeof(name), "random %d", k);
         both(name, text, &u.u, 1.3f, px, 32, 12, 1);
         ran++;
         if (failures > 5) return;
     }
-    if (!dump) printf("  %d random shaders the same on the QPU model and the CPU\n", ran);
+    if (!dump) printf("  %d random shaders the same on the QPU model and the CPU, %d with loops written out, %u values once a frame\n", ran, compared, tidied);
+}
+
+/* What shader_tidy.c must find. */
+static void tidy(void)
+{
+    static const struct { const char *src; u32 own, inputs, most; } t[] = {
+        /* a circle's place, in a loop: nothing of it is left for a pixel */
+        { "void main() { float d = 9.; for (int i = 0; i < 40; i++) d = min(d, length(gl_FragCoord.xy + d - vec2(sin(iTime), cos(iTime)) * 80.)); gl_FragColor = vec4(d); }", 2, 2, 900 },
+        { "uniform float a[2]; void main() { gl_FragColor = vec4(a[0] * 2. + a[1] * a[1] + gl_FragCoord.x); }", 1, 1, 20 },
+        { "uniform float a; void main() { gl_FragColor = vec4(a + gl_FragCoord.x); }", 0, 1, 20 },
+        /* the same in both branches, and in every round */
+        { "void main() { float x = gl_FragCoord.x, s = 0.; for (int i = 0; i < 100; i++) { s += sqrt(x) * exp(x * .01) * sin(float(i) + s); if (s > 9.) s = exp(x * .01); } gl_FragColor = vec4(s); }", 0, 0, 3200 },
+    };
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(t); i++) {
+        tgl_error_t err;
+        sl_prog_t *p = build(t[i].src, &err);
+        CHECK(p, "tidy %u: %s", i, err.msg);
+        if (!p) continue;
+        const u32 before = sl_cost(p->raw, (i32)p->nraw);
+        CHECK(p->nown == t[i].own && p->inputs == t[i].inputs, "tidy %u: %u once a frame, %u inputs", i, p->nown, p->inputs);
+        CHECK(p->cost <= t[i].most && p->cost <= before, "tidy %u: %u instructions, %u before", i, p->cost, before);
+        sl_free(p);
+    }
 }
 
 static void damaged(const char *src, int count)
@@ -377,6 +502,8 @@ int main(int argc, char **argv)
         for (u32 i = 0; i < CZ_ARRAY_SIZE(cases); i++) for (sl_like_v3d = 0; sl_like_v3d < 3; sl_like_v3d++) value(cases[i].body, cases[i].f, cases[i].tol);
         sl_like_v3d = 0;
         errors();
+        tidy();
+        wholes();
         refuse();
     }
     for (int i = 1; i < argc; i++) {                /* files: .glsl, whole pictures */

@@ -47,6 +47,7 @@ void tgl_trap(tgl_vm_t *vm, const char *fmt, ...)
 {
     if (vm->trapped) return;            /* the first reason counts            */
     vm->trapped = true;
+    vm->placed = false;
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(vm->err.msg, sizeof(vm->err.msg), fmt, ap);

@@ -26,6 +26,7 @@ typedef struct {
     const char *decl;               /* "void glVertex3f(float x, float y, float z)" */
 } tgl_api_t;
 const tgl_api_t *tgl_api(int index);     /* NULL past the end */
+const tgl_api_t *tgl_glsl_api(int index);        /* the same for the text of tglFragmentShader() */
 
 /* ---- running sketch (lib/tgl/run.c) ---------------------------------------- */
 typedef struct {

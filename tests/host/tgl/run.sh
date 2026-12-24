@@ -11,7 +11,7 @@ SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined
 case $(uname) in Darwin) EXTRA= ;; *) EXTRA="-D_GNU_SOURCE -Dstrlcpy=shim_strlcpy -include tests/host/tgl/shim.h" ;; esac
 FLAGS="-std=gnu11 -g -Wall -Wextra -Werror -Wno-unused-parameter -Iinclude"
 SRC="tests/host/tgl/test_tgl.c tests/host/tgl/shim.c tests/host/tgl/ref.c tests/host/tgl/stackvm.c \
-     lib/tgl/compile.c lib/tgl/lower.c lib/tgl/vm.c lib/tgl/jit.c lib/tgl/api.c lib/tgl/shader.c lib/tgl/shader_cpu.c lib/tgl/shader_qpu.c lib/tgl/clib.c lib/tgl/gl1.c lib/tgl/glut.c gui/gfx/fonts/font_5x7.c gui/gfx/fonts/font_6x8.c gui/gfx/fonts/font_8x16.c lib/tgl/run.c lib/tgl/wire.c lib/tgl/report.c drivers/vc/v3d_tex.c \
+     lib/tgl/compile.c lib/tgl/lower.c lib/tgl/vm.c lib/tgl/jit.c lib/tgl/api.c lib/tgl/shader.c lib/tgl/shader_tidy.c lib/tgl/shader_cpu.c lib/tgl/shader_qpu.c lib/tgl/clib.c lib/tgl/gl1.c lib/tgl/glut.c gui/gfx/fonts/font_5x7.c gui/gfx/fonts/font_6x8.c gui/gfx/fonts/font_8x16.c lib/tgl/run.c lib/tgl/wire.c lib/tgl/report.c drivers/vc/v3d_tex.c \
      gui/tinygl/gl_frontend.c"
 OBJ=
 for s in examples/tinygl/*.c; do        # the sketches as ordinary C, floats only
@@ -39,12 +39,12 @@ $CC -std=gnu11 -O2 -w -ffp-contract=off -Iinclude -Iuserapps/v3d_bench $EXTRA -c
 $CC $FLAGS -O2 -ffp-contract=off $EXTRA $SRC $OBJ -lm -o $OUT/bench_tgl & PIDS="$PIDS $!"
 $CC $FLAGS -O1 $SANITIZE $EXTRA -ffp-contract=off -DCZ_V3D_HOST_TEST -Idrivers/vc -Itests/host/v3d tests/host/tgl/test_gpu.c $OUT/bench_app.o \
     tests/host/v3d/mock_regs.c tests/host/v3d/shim.c drivers/vc/v3d.c drivers/vc/v3d_tex.c gui/tinygl/gl_frontend.c \
-    lib/tgl/compile.c lib/tgl/lower.c lib/tgl/vm.c lib/tgl/jit.c lib/tgl/api.c lib/tgl/shader.c lib/tgl/shader_cpu.c lib/tgl/shader_qpu.c lib/tgl/clib.c lib/tgl/gl1.c lib/tgl/glut.c gui/gfx/fonts/font_5x7.c gui/gfx/fonts/font_6x8.c gui/gfx/fonts/font_8x16.c lib/tgl/run.c lib/tgl/direct.c -lm -o $OUT/test_gpu & PIDS="$PIDS $!"
+    lib/tgl/compile.c lib/tgl/lower.c lib/tgl/vm.c lib/tgl/jit.c lib/tgl/api.c lib/tgl/shader.c lib/tgl/shader_tidy.c lib/tgl/shader_cpu.c lib/tgl/shader_qpu.c lib/tgl/clib.c lib/tgl/gl1.c lib/tgl/glut.c gui/gfx/fonts/font_5x7.c gui/gfx/fonts/font_6x8.c gui/gfx/fonts/font_8x16.c lib/tgl/run.c lib/tgl/direct.c -lm -o $OUT/test_gpu & PIDS="$PIDS $!"
 $CC $FLAGS -O1 $SANITIZE $EXTRA $SRC $OBJ -lm -o $OUT/test_tgl & PIDS="$PIDS $!"
 $CC $FLAGS -O1 $SANITIZE $EXTRA -ffp-contract=off tests/host/tgl/shots.c tests/host/tgl/softgpu.c tests/host/tgl/shim.c \
     $(echo $SRC | tr ' ' '\n' | grep -v '^tests\|wire.c') -lm -o $OUT/shots & PIDS="$PIDS $!"
 $CC $FLAGS -O1 $SANITIZE $EXTRA -ffp-contract=off -DCZ_SELFTEST_TGL -Idrivers/vc tests/host/tgl/test_shader.c tests/host/tgl/shim.c \
-    lib/tgl/shader.c lib/tgl/shader_cpu.c lib/tgl/shader_qpu.c -lm -o $OUT/test_shader & PIDS="$PIDS $!"
+    lib/tgl/shader.c lib/tgl/shader_tidy.c lib/tgl/shader_cpu.c lib/tgl/shader_qpu.c -lm -o $OUT/test_shader & PIDS="$PIDS $!"
 all
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 $OUT/test_tgl & PIDS="$PIDS $!"                 # language, errors, OpenGL's directions
@@ -52,6 +52,10 @@ $OUT/test_shader & PIDS="$PIDS $!"              # GLSL: against C, errors, what 
 for s in tests/host/tgl/glsl/*.glsl "--random 0" "--random 1"; do      # QPU code against the CPU
     $OUT/test_shader $s & PIDS="$PIDS $!"
 done
+# GLSL compiled a second time, by g++: only GNU's has the flags
+if [ "$(g++ -dM -E -x c++ /dev/null 2>/dev/null | grep -c __clang__)" = 0 ] && g++ --version >/dev/null 2>&1; then
+    ($OUT/test_shader --dump 0 100 > $OUT/random.glsl && python3 tests/host/tgl/glsl_oracle.py $OUT/oracle $OUT/random.glsl tests/host/tgl/glsl/*.glsl examples/tinygl/shader*.c) & PIDS="$PIDS $!"
+fi
 $OUT/test_tgl --random & PIDS="$PIDS $!"        # register code against stack code
 for s in examples/tinygl/*.c; do                # against native C; damaged sources
     $OUT/test_tgl $s & PIDS="$PIDS $!"

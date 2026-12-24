@@ -45,7 +45,16 @@ N(tglFragmentShader)
     if (th) cz_thread_join(th);
     sl_prog_t *p = j.p;
     if (!p) {
-        if (j.err.line) tgl_trap(vm, "shader line %d: %s", j.err.line, j.err.msg);
+        for (u32 i = 0; j.err.line && i < vm->p->nraw; i++) {
+            if (vm->p->raw[i].at != a[0].u) continue;
+            tgl_trap(vm, "shader: %s", j.err.msg);      /* at the line of the sketch */
+            vm->placed = true;
+            vm->err.line = vm->p->raw[i].line + j.err.line - 1;
+            vm->err.col = CZ_MAX(j.err.col, 1) + (j.err.line == 1 ? vm->p->raw[i].col - 1 : 0);
+            return;
+        }
+        if (j.err.line && j.err.col) tgl_trap(vm, "shader line %d:%d: %s", j.err.line, j.err.col, j.err.msg);
+        else if (j.err.line) tgl_trap(vm, "shader line %d: %s", j.err.line, j.err.msg);
         else tgl_trap(vm, "shader: %s", j.err.msg);
         return;
     }
@@ -64,7 +73,7 @@ N(tglShader)
     const u32 want = p ? p->uniforms : id == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT;
     if (RUN->in_begin) { tgl_trap(vm, "not allowed between glBegin and glEnd"); return; }
     if (!p && id != CZ_V3D_FS_RAYTRACE && id != CZ_V3D_FS_RAYTRACE_HEAVY) { tgl_trap(vm, "tglShader: there is no shader %d; tglFragmentShader() makes one", (int)id); return; }
-    if (a[2].u != want) { tgl_trap(vm, p ? "tglShader: shader %d declares %d floats of uniforms" : "tglShader: shader %d takes %d uniforms", (int)id, (int)want); return; }
+    if (a[2].u != want) { tgl_trap(vm, p ? "tglShader: shader %d declares %d floats of uniforms, count is %d" : "tglShader: shader %d takes %d uniforms, not %d", (int)id, (int)want, a[2].i); return; }
     if (want) {
         const void *q = tgl_mem(vm, a[1].u, want * 4u);
         if (!q) return;

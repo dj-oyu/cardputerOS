@@ -111,6 +111,7 @@ struct tgl_prog {
     int  setup, draw;                   /* function index or -1              */
     bool draw_t;                        /* draw takes the time               */
     bool glut;                          /* main() and GLUT's callbacks       */
+    struct { u32 at; u16 line, col; } raw[8]; u32 nraw;     /* R"()" literals: address, where the text begins */
 };
 
 #define TGL_CODE_BYTES(p) ((p)->nins * 8u + (p)->nk * 4u)
@@ -127,7 +128,7 @@ struct tgl_vm {
     int  (*poll)(tgl_vm_t *vm);         /* non-zero: stop                    */
     void *user;
     u32  pc;
-    bool trapped;
+    bool trapped, placed;               /* placed: err.line is not that of the call */
     bool native;                        /* runs vm->jit                      */
     bool interpret;                     /* set before tgl_vm_init(): no machine code */
     tgl_error_t err;

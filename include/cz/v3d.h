@@ -351,7 +351,7 @@ const u64 *cz_v3d_fs_code_ptr(u32 *words_out);
  * registers, the SFU, branches and the tile buffer, but nothing that reaches
  * memory: -CZ_EINVAL otherwise (drivers/vc/v3d_user_shader.h). */
 int  cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms);
-#define CZ_V3D_USER_MAX_WORDS 2048u
+#define CZ_V3D_USER_MAX_WORDS 4096u
 /* Pack a program of n words two operations to an instruction, in place: the
  * new length.  Works without a V3D. */
 u32  cz_v3d_pack(u64 *code, u32 n);

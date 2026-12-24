@@ -226,8 +226,11 @@ static void errors(void)
     fails("#if 1\nvoid draw(float t) { }\n", 3, "#endif");
     fails("void draw(float t) {\n glCreateShader(1);\n}\n", 2, "tglFragmentShader(glsl)");
     /* a shader's mistakes show at its call, with the shader's own line */
-    fails("void draw(float t) {\n tglFragmentShader(R\"(\nvoid main() {\n  gl_FragColor = vec4(x);\n})\");\n}\n", 2, "shader line 3: x is not declared");
-    fails("void draw(float t) {\n tglShader(tglFragmentShader(\"uniform vec2 a; void main() {}\"), 0, 0);\n}\n", 2, "shader 4 declares 2 floats of uniforms");
+    fails("void draw(float t) {\n tglFragmentShader(R\"(\nvoid main() {\n  gl_FragColor = vec4(x);\n})\");\n}\n", 4, "shader: x is not declared");
+    fails("void draw(float t) {\n tglFragmentShader(\"void main() {\\n gl_FragColor = vec4(x);\\n}\");\n}\n", 2, "shader line 2:22: x is not declared");
+    fails("void draw(float t) {\n tglShader(tglFragmentShader(\"uniform vec2 a; void main() {}\"), 0, 0);\n}\n", 2, "shader 4 declares 2 floats of uniforms, count is 0");
+    /* the lines of a shader count */
+    fails("void draw(float t) {\n tglShader(tglFragmentShader(R\"(\nuniform vec2 a;\nvoid main() {}\n)\"),\n 0, 0);\n foo();\n}\n", 7, "unknown function 'foo'");
     fails("void draw(float t) {\n tglShader(4, 0, 0);\n}\n", 2, "there is no shader 4");
     fails("void draw(float t) {\n char b[40]; for (int i = 0; i < 9; i++) { sprintf(b, \"void main() {}//%d\", i);\n tglFragmentShader(b); }\n}\n", 3, "at most 8 shaders");
     fails("char *s = R\"(a\n\n;", 1, "string is not closed");

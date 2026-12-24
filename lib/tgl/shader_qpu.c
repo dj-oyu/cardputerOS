@@ -25,16 +25,7 @@ typedef struct {
     flag_t *f;
 } qc_t;
 
-static int operands(const sl_ins_t *s, i32 r[3])
-{
-    r[0] = s->a; r[1] = s->b; r[2] = s->c;
-    switch (s->op) {
-    case SL_NOP: case SL_UNIF: case SL_VARY: case SL_LOOP: case SL_ENDSKIP: return 0;
-    case SL_MOV: case SL_FTOI: case SL_ITOF: case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2: case SL_ENDLOOP: case SL_SKIP: return 1;
-    case SL_SEL: case SL_COLOR: return 3;
-    default: return 2;
-    }
-}
+#define operands sl_reads
 static bool edge(const sl_ins_t *s) { return s->op >= SL_LOOP && s->op <= SL_ENDSKIP; }
 static bool asks(const sl_ins_t *s) { return s->op == SL_SEL || s->op == SL_ENDLOOP || s->op == SL_SKIP; }
 static bool sfu(const sl_ins_t *s) { return s->op >= SL_RCP && s->op <= SL_LOG2; }
@@ -263,9 +254,12 @@ static void emit(qc_t *q, qpu_asm_t *a)
 bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
 {
     enum { MOST = 24 };
+    /* what is done outside of the pixel needs registers: less and less of it */
+    static const struct { u8 frame, loops, most; } steps[] = { { 48, 1, 8 }, { 32, 1, 8 }, { 20, 1, 4 }, { 20, 0, 4 }, { 10, 0, 0 }, { 0, 0, 0 } };
+    const u32 room = p->nraw + SL_MAX_INPUTS + MOST;
     qc_t q = { .k = p->k };
-    q.s = cz_malloc((p->n + MOST) * sizeof(*q.s));
-    q.f = cz_malloc((p->n + MOST) * sizeof(*q.f));
+    q.s = cz_malloc(room * sizeof(*q.s));
+    q.f = cz_malloc(room * sizeof(*q.f));
     q.v = cz_malloc((p->nv + MOST) * sizeof(*q.v));
     p->code = cz_malloc(MAX_WORDS * sizeof(u64));
     bool ok = false;
@@ -273,15 +267,23 @@ bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
     err->line = err->col = 0;
     if (!q.s || !q.f || !q.v || !p->code) strlcpy(err->msg, "out of memory", sizeof(err->msg));
     else {
-        for (i32 most = MOST; !ok && most >= 0; most -= 4) {
+        bool memory = true;
+        for (u32 k = 0; !ok && memory && k < CZ_ARRAY_SIZE(steps); k++) {
+          if (!(memory = sl_tidy(p, steps[k].frame, steps[k].loops))) break;
+          for (i32 most = MOST; !ok && most >= steps[k].most; most -= 4) {
             memcpy(q.s, p->ins, p->n * sizeof(*q.s));
             q.n = (i32)p->n;
             q.nv = (i32)p->nv;
             hoist(&q, p->nk, most);
             flags(&q);
             ok = allocate(&q, &peak);
+          }
         }
-        if (!ok) snprintf(err->msg, sizeof(err->msg), "too many values at the same time (%d registers): fewer variables, or compute them again", 62);
+        if (!memory) strlcpy(err->msg, "out of memory", sizeof(err->msg));
+        else if (ok && p->cost > SL_MAX_COST) {
+            snprintf(err->msg, sizeof(err->msg), "too slow: up to %u instructions for a pixel, %u are allowed; fewer loop rounds", (unsigned)p->cost, SL_MAX_COST);
+            ok = false;
+        } else if (!ok) snprintf(err->msg, sizeof(err->msg), "too many values at the same time (%d registers): fewer variables, or compute them again", 62);
         else {
             qpu_asm_t a = { p->code, 0, MAX_WORDS, -1, -1, 0 };
             emit(&q, &a);

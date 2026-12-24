@@ -81,11 +81,14 @@ int tgl_report(const char *src, size_t len, int frames, const char *shot,
     u64 script = 0, gpu = 0;
     u32 lit = 0, bin = 0, render = 0, drawn = 0;
     int shot_rc = 0;
+    u16 *first = NULL;                                  /* does anything move? */
+    i32 changed = -1;
     /* A fixed 30 Hz clock: the same frames on every run, as fast as they go. */
     for (int i = 0; ok && i < frames; i++) {
         ok = !tgl_run_frame(r, (float)i / 30.f, 0, &err);
         if (!ok && tgl_ended(&err)) { ended = true; break; }
         tgl_run_metrics(r, &m);
+        if (!i && frames > 1 && (first = cz_malloc(REPORT_W * REPORT_H * 2))) memcpy(first, tgl_run_pixels(r), REPORT_W * REPORT_H * 2);
         if (m.drawn != drawn) {                 /* a frame that only waited took no time */
             drawn = m.drawn;
             script += m.script_us;
@@ -100,8 +103,10 @@ int tgl_report(const char *src, size_t len, int frames, const char *shot,
     if (r && ok && frames > 0) {
         const u16 *px = tgl_run_pixels(r);
         for (int i = 1; i < REPORT_W * REPORT_H; i++) lit += px[i] != px[0];
+        if (first) { changed = 0; for (int i = 0; i < REPORT_W * REPORT_H; i++) changed += px[i] != first[i]; }
         if (shot) shot_rc = tgl_write_png(shot, px, REPORT_W, REPORT_H);
     }
+    cz_free(first);
     if (r) tgl_run_close(r);
     add(&t, "{\"ok\":%s", ok ? "true" : "false");
     if (!ok) {
@@ -121,6 +126,7 @@ int tgl_report(const char *src, size_t len, int frames, const char *shot,
         else add(&t, ",\"temp_c\":null");
         add(&t, ",\"machine_code\":%s", m.native ? "true" : "false");
         add(&t, ",\"memory\":%u,\"code\":%u,\"pixels\":%u", m.mem_bytes, m.code_bytes, lit);
+        if (changed >= 0) add(&t, ",\"changed\":%d", (int)changed);
         if (ok && shot && !shot_rc) { add(&t, ",\"shot\":"); quote(&t, shot, strlen(shot), 256); }
         if (shot_rc) add(&t, ",\"shot_error\":%d", shot_rc);
     }

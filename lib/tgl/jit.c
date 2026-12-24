@@ -1140,7 +1140,7 @@ static void on_trap(tgl_vm_t *vm, u32 pc, u32 kind, u32 a, u32 b)
     case TRAP_DIV:   tgl_trap(vm, "division by zero"); break;
     case TRAP_ADDR:  tgl_mem(vm, a, b); break;
     case TRAP_INDEX: tgl_trap(vm, "index %d is outside the array (0..%d)", (int)a, (int)b - 1); break;
-    case TRAP_NATIVE: vm->err.line = vm->p->lines[pc]; break;       /* only now the place is known */
+    case TRAP_NATIVE: if (!vm->placed) vm->err.line = vm->p->lines[pc]; break;       /* only now the place is known */
     case TRAP_DEPTH: tgl_trap(vm, "calls are nested too deep (endless recursion?)"); break;
     default:         tgl_trap(vm, "the stack is full (endless recursion?)"); break;
     }
