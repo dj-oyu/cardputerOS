@@ -38,6 +38,26 @@ ZCode から Ctrl+L で開くと選択中のファイルの作業名を引き継
 
 例えば「今の実装の問題点をレビューして」と入力して Enter を押す。
 作業先のファイルや差分は読取専用でも推論先に送られる。履歴が有効なら端末に記録する。
+
+### エージェントからの Git 操作
+
+モデルには `git` ツールを公開する。例は `{"command":"git status --short"}`。
+先頭の git または czgit は省略可能。ローカルの czgit サービスに直接渡す。
+シェル展開、外部 Git、リモート操作は使わない。Ctrl+L は保存済みファイルを
+zcode からソラへ渡し、メニューの Build / CZC は別の操作として扱う。
+
+| 権限 | 対応する引数 |
+| --- | --- |
+| 全モード | status、status --short、diff、diff --cached（--staged）、ls-files、log --oneline（最新16件）、rev-parse HEAD、rev-parse --abbrev-ref HEAD、branch、worktree list |
+| 毎回承認・すべて許可 | add FILE、restore --staged FILE、commit -m MESSAGE、branch NAME [BASE]、switch BRANCH、worktree add TREE BRANCH、merge --ff-only BRANCH |
+
+毎回承認では読み取りも含め、作業先とコマンドを確認して y / n で判断する。
+ステージ操作は直下の JS / JSX / TS / TSX を1ファイルずつ指定する。
+コミットはステージ済みの全変更を含む。同じ依頼内で先に diff --cached を
+取得する必要があり、ステージ内容・ブランチ・HEAD が変われば再確認が必要。
+コミットメッセージにシェル用の引用符は不要。ブランチの起点は HEAD または
+既存のローカルブランチ。新しい作業ツリーの作成後も依頼の対象は変わらない。
+Ctrl+W で作業先を選び直せる。履歴の書き換えや強制削除は公開しない。
 毎回承認では5分間回答がない場合も中止する。承認済みの変更は取り消さない。
 長い依頼は `/wt/radio/task.txt` に書き、`@task` で読み込める。
 試験の日本語の依頼文は [focus-task.txt](focus-task.txt) にある。

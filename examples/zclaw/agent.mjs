@@ -5,7 +5,7 @@ import {progressGuard} from "./progress.mjs";
 import {keys} from "./shared/expression.js";
 const tree=process.argv[2], prompt=process.argv[3], root="/wt/"+tree+"/";
 const mode=process.argv[4],readonly=mode!=="ask"&&mode!=="auto";
-const readTools=["list_files","read_file","lsp_hover","lsp_definition","ui_types","lsp_diagnostics","show_diff","set_expression"];
+const readTools=["list_files","read_file","lsp_hover","lsp_definition","ui_types","lsp_diagnostics","show_diff","set_expression","git"];
 const allowed=name=>tools.some(t=>t.function.name===name)&&
     (!readonly||readTools.includes(name));
 const read=p=>readFileSync(p,"utf8"), json=p=>JSON.parse(read(p));
@@ -27,6 +27,8 @@ function tool(name,description,...required){
     return {type:"function",function:{name,description,parameters:{type:"object",properties,required,additionalProperties:false}}};
 }
 const tools=[
+    tool("git","One local czgit command in "+tree+", no shell. status --short, diff [--cached], ls-files, log --oneline, rev-parse HEAD, rev-parse --abbrev-ref HEAD, branch, worktree list."+
+        (readonly?" Read only.":" Only when requested: add FILE (one JS/TS source), restore --staged FILE, diff --cached before commit -m MESSAGE (whole index, no quotes), branch NAME [BASE], switch BRANCH, worktree add TREE BRANCH, merge --ff-only BRANCH. New worktrees do not change the active tree."),"command"),
     tool("list_files","List JS, JSX, TS and TSX files"),
     tool("read_file","Read source by filename","path"),
     tool("lsp_hover","Get TypeScript type at first occurrence of symbol","path","symbol"),
@@ -77,6 +79,14 @@ function execute(name,a){
     requireThat(allowed(name),"Tool not available in this mode");
     const p=a.path;
     switch(name){
+    case "git":{
+        requireThat(typeof a.command==="string"&&!/[\0\r\n\t]/.test(a.command),"One git command required");
+        const cmd=a.command.trim().replace(/^(?:git|czgit) +/,"");
+        requireThat(cmd.length>0,"Use git status --short");
+        const result=soraTool("git",tree,cmd,0);
+        if(/^(switch |merge )/.test(cmd))tested=reviewed=false;
+        return result||"(empty)";
+    }
     case "list_files":return JSON.stringify(readdirSync(root).filter(x=>readable.test(x)).sort());
     case "read_file":return source(p);
     case "ui_types":

@@ -28,6 +28,7 @@ static cz_proc_t *owner;
 enum request_kind { MESSAGE, PROPOSE_EDIT, REVIEW, ASK, AUTO, SAVE_EDIT, DROP_EDIT };
 static enum request_kind request_kind;
 static char project[17];
+static char reviewed_index[65], reviewed_head[65], reviewed_branch[128];
 #ifdef CZ_ZCLAW_LONG_TEST
 static char *sample;
 #endif
@@ -168,6 +169,7 @@ static int request(void *arg)
     if (!apply) discard_edit();
     bool dev=request_kind==ASK || request_kind==AUTO || request_kind==REVIEW;
     agent_task=0;
+    reviewed_index[0]=0;
     agent_finished=false;
     if (dev) {
         char *args[]={"node",AGENT,project,prompt,request_kind==REVIEW?"review":request_kind==ASK?"ask":"auto",NULL};
@@ -342,40 +344,7 @@ static const char *git_status(void)
 }
 
 #define RESULT_CAP 32768
-/* Same read operations as git status --short / git diff, independent of
- * the foreground shell's current directory. */
-static int agent_git(const char *tree,const char *command,char *msg) {
-    czgit_request_t req={.op=CZGIT_HISTORY};
-    czgit_reply_t *out=cz_malloc(sizeof *out);
-    if (!out) return -1;
-    int rc=-1;
-    if (czgit_read(&req,out)) goto done;
-    const czgit_history_t *h=&out->history;
-    for (int i=0;i<h->branches;i++) {
-        const czgit_tip_t *tip=&h->tips[i];
-        if (strcmp(tip->tree,tree) || tip->rev>=CZGIT_WINDOW) continue;
-        strcpy(req.branch,tip->name);
-        strcpy(req.other,tip->tree);
-        strcpy(req.oid,h->items[tip->rev].oid);
-        break;
-    }
-    if (!*req.branch) goto done;
-    if (!strcmp(command,"status")) req.op=CZGIT_STATUS;
-    else if (!strcmp(command,"diff")) req.op=CZGIT_PENDING;
-    else goto done;
-    do {
-        if (czgit_read(&req,out)) goto done;
-        size_t n=strlen(out->text);
-        if ((!n && out->more) || req.offset+n>=RESULT_CAP) goto done;
-        memcpy(msg+req.offset,out->text,n+1);
-        req.offset+=n;
-    } while (out->more);
-    rc=0;
-done:
-    if (rc) strlcpy(msg,"czgit: cannot read worktree or diff too large",RESULT_CAP);
-    cz_free(out);
-    return rc;
-}
+#include "sora_git.h"
 
 extern int cz_ts_query(const char *,size_t,char *,size_t,const char *,u32,const char *,const char *);
 
@@ -392,7 +361,9 @@ static const char *agent_tool(const oxide_arg_t *argv,oxide_result_t *out)
     *msg=0;
     if (op && path && q) {
         if (!strcmp(op,"git")) {
-            if (*path) rc=agent_git(path,q,msg);
+            if (!strcmp(path,project) && argv[1].len==strlen(path) && argv[2].len==strlen(q))
+                rc=agent_git(path,q,msg);
+            else strlcpy(msg,"git: use the active worktree",RESULT_CAP);
         } else if (!strcmp(op,"probe")) {
             extern int cz_sora_probe(const char *,const char *,char *,size_t);
             rc=cz_sora_probe(path,q,msg,RESULT_CAP);

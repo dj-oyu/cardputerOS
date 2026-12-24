@@ -32,7 +32,7 @@ function selectTree(value){
     tree=name;choosing=false;mode=0;
     display(tree?"/wt/"+tree:"作業先を解除しました");redraw();
 }
-const operations={list_files:"一覧を取得",read_file:"ファイルを読む",ui_types:"SDKを参照",
+const operations={git:"Git 操作",list_files:"一覧を取得",read_file:"ファイルを読む",ui_types:"SDKを参照",
     lsp_hover:"型を確認",lsp_definition:"定義を検索",edit_file:"ファイルを変更",
     lsp_diagnostics:"型検査",run_tests:"アプリを実行",show_diff:"差分を取得",set_expression:"表情を変更"};
 function checkGate(){
