@@ -32,8 +32,8 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     new.write_text("export const seed = 4;")
     invalid = Path(tmp) / "Wrong.ts"
     invalid.write_text('export const value: number = "bad";')
-    extra = ["examples/node/Counter.tsx=Counter.tsx", f"{invalid}=Wrong.ts",f"{b}/tools/typescript=tools/typescript", "lib/node/sd=tools/node",
-             f"{b}/gen/lib_tamago/probe.bin=probe.bin", f"{entry}=Xcalc.ts",
+    extra = ["examples/node/Counter.tsx=Counter.tsx", f"{invalid}=Wrong.ts",
+             f"{entry}=Xcalc.ts",
              f"{dep}=seed.js", f"{new}=new.js", f"{decl}=kind.d.ts", f"{changed}=next.d.ts"]
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", b, "-o", card, *(x for file in extra for x in ("--extra", file))], check=True)
@@ -46,8 +46,12 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         "key h+ctrl; " + query + "type.png; key ESC; sleep 0.4",
         "key d+ctrl; " + query + "definition.png",
         "key SPACE; sleep 0.3; " + build + "sleep 0.4; shot @dirty.png",
+        # Cached lookups work without the compiler. A dirty draft must
+        # fall back to tsgo, which now lives in that same SD image.
+        r"serial mv /sd/off.bin /sd/probe.bin\n; sleep 0.4",
         "key h+ctrl; " + query + "fallback.png; key ESC; sleep 0.4",
         "key z+ctrl; sleep 0.4",
+        r"serial mv /sd/probe.bin /sd/off.bin\n; sleep 0.4",
         r"serial mv /sd/kind.d.ts /sd/saved.d.ts\n; sleep 0.4; serial mv /sd/next.d.ts /sd/kind.d.ts\n; sleep 0.5",
         build + "waitnew VM exit; sleep 0.4; shot @decl-miss.png", back,
         r"serial mv /sd/kind.d.ts /sd/next.d.ts\n; sleep 0.4; serial mv /sd/saved.d.ts /sd/kind.d.ts\n; sleep 0.5",
@@ -79,11 +83,11 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     def read(name):
         return subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::"+name])
     assert read("Xcalc.ts") == entry.read_bytes()
-    cache = read("Xcalc.ts.czc")
+    cache = read("Xcalc.ts.oxc")
     assert cache.startswith(b"CZC1") and hashlib.sha256(new.read_bytes()).digest() in cache
     assert hashlib.sha256(dep.read_bytes()).digest() not in cache
     assert b"graph-v4" in cache and hashlib.sha256(decl.read_bytes()).digest() in cache
     assert hashlib.sha256(changed.read_bytes()).digest() not in cache
-    assert read("Counter.tsx.czc").startswith(b"CZC1")
-    assert b"Wrong.ts.czc" not in subprocess.check_output(
+    assert read("Counter.tsx.oxc").startswith(b"CZC1")
+    assert b"Wrong.ts.oxc" not in subprocess.check_output(
         ["mdir", "-b", "-i", f"{card}@@1048576", "::/"])

@@ -279,13 +279,10 @@ def main():
     ap.add_argument("--no-apps", action="store_true", help="do not build userapps/ (tools/buildapp.py)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
-    engine = ap.add_mutually_exclusive_group()
-    engine.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
-    engine.add_argument("--legacy-quickjs", action="store_true",
-                        help="use the former engine with -D CZ_NODE or -D CZ_TYPESCRIPT")
+    ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
     args = ap.parse_args()
     js = {"CZ_NODE", "CZ_TYPESCRIPT"}
-    if not args.legacy_quickjs and any(d.split("=")[0] in js for d in args.D):
+    if any(d.split("=")[0] in js for d in args.D):
         args.oxide = True
         args.D = [d for d in args.D if d.split("=")[0] not in js]
     if args.oxide:
@@ -305,6 +302,10 @@ def main():
         for m in mods:
             print(f"{m.rel:40s} {len(m.sources):4d} files")
         return 0
+
+    if args.oxide and not all(os.path.isfile(f"third_party/quickjs-oxide/{part}/Cargo.toml")
+                              for part in ("core", "frontend", "regexp")):
+        ap.error("missing QuickJS Oxide sources. Run git submodule update --init -- third_party/quickjs-oxide")
 
     skip = {s.strip().rstrip("/") for s in args.skip.split(",") if s.strip()}
     only = {s.strip().rstrip("/") for s in args.only.split(",") if s.strip()}

@@ -16,9 +16,10 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
                     "--extra", f"{source}=demo.ts"], check=True)
+    subprocess.run(["mdel", "-i", f"{card}@@1048576", "::probe.bin"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial tsc /sd/demo.ts /sd/demo.js\n",
-        r"wait Check /sd/tools/typescript; serial cat /sd/demo.ts\n; wait const n: number",
+        r"wait esbuild unavailable; serial cat /sd/demo.ts\n; wait const n: number",
     ]
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
                     "--sd", card, "--timeout", "20", "--run", "; ".join(steps)], check=True)

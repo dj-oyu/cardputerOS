@@ -1,5 +1,5 @@
 {
-    "generate": "tools/quickjs.py",
+    "generate": "tools/node_native.py",
     "include": ["third_party/mbedtls/include", "third_party/lwip/src/include", "net/core/port"],
     "cflags": ["-DMBEDTLS_CONFIG_FILE=\"mbedtls_config_cz.h\"", "-Ithird_party/mbedtls/cz"]
 }

@@ -1,4 +1,4 @@
-#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
 #include <cz/jsapp.h>
 #include <cz/kernel.h>
 #include <cz/tty.h>

@@ -20,7 +20,6 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
                    '  </Column>;\n}\n', encoding="utf-8")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'tools/typescript'}=tools/typescript",
                     "--extra", f"{app}=App.tsx"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial tsc /sd/App.tsx /sd/App.js\n; wait JavaScript saved",

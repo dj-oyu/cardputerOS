@@ -253,6 +253,11 @@ until exit, then frees both allocations.
 
 ## G7 single-file JavaScript output
 
+The G7 and standalone esbuild benchmarks below describe the historical
+two-engine setup at CardputerOS c57b637. Use that revision to reproduce
+them. For the current SD payload and test commands see
+[the Oxide build guide](../oxide/SHELL.md).
+
 Use a matching SD image and kernel. Enable the G6 flags plus
 `CZ_SELFTEST_TSGO_EMIT`. The QuickJS execution test also needs `CZ_NODE`.
 

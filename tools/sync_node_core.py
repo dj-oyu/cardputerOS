@@ -13,8 +13,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1] / "lib/node"
     sources = {
-        root / name: (args.llrt / "crates" / crate / "src" / name).read_text(encoding="utf-8")
-        for crate, name in (("cz-net", "ws_wire.rs"), ("cz-json", "json_neon.rs"))
+        root / "ws_wire.rs": (args.llrt / "crates/cz-net/src/ws_wire.rs").read_text(encoding="utf-8")
     }
     # Keep the Linux parser's byte scanner verbatim. Its request objects
     # use std and its LF policy differs from the Node HTTP parser.
