@@ -41,9 +41,11 @@ async function chat(){
         provider="Sync Strata";
         model=cfg.model;
         status="接続失敗";
-        const {infer}=await import("./inference.mjs");
+        const {infer,persona}=await import("./inference.mjs");
         const session=source===undefined && !question.startsWith("/") && typeof soraSession==="function";
-        const system={role:"system",content:"あなたはソラ。日本語で簡潔に答えてください。"};
+        const system={role:"system",content:source===undefined?
+            persona+"返答は小さな吹き出しに出るので80文字以内。Markdown、コード、箇条書き、改行は使わない。":
+            "あなたはソラ。日本語で簡潔に答えてください。"};
         if(session)soraSession(JSON.stringify([cfg.url,model]),message,model);
         const result=await infer(cfg,session?[system]:[system,{role:"user",content:message}],
             undefined,timeout*1000,session);

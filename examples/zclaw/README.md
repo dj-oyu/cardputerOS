@@ -280,6 +280,15 @@ args = ["D:/path/to/examples/zclaw/dev_mcp.py", "-B", "/path/to/build/sora"]
 
 既存コードの修正には上の `args` の末尾に `"--project", "D:/path/to/project"` を追加する。ツール一覧は `git`、`open_worktree`、`list_files`、`read_file`、`edit_file`、`run_tests`、`show_diff`、`czgit_add`、`czgit_status` に切り替わる。読み取り済みのファイルで1か所だけ一致する文字列を置換できる。編集のたびに前の合格結果は失効する。ホスト単体試験は `python examples/zclaw/project_test.py`。
 
+### 作業中の実況
+
+開発タスクでは、ツールを呼ぶたびにモデルが `say` に30文字ほどのひとことを書き、ソラが吹き出しで話す。
+長いときは2.5秒ごとに自動でページを送る。ホームの吹き出しにも出る（返信の表示がオフなら「考え中…」）。
+ホームでは長い文を1行ずつ縦に送り、Fn+L / Fn+M でも上下に動かせる。
+`say` がないときは「コードを読書中…」のような定型文になる。`say` は承認画面、反復検出、ツールの記録には含めず、
+履歴には「会話」として残す。口調は [inference.mjs](inference.mjs) の `persona` で、会話と開発の両方に使う。
+カーネルとスクリプトは同時に更新する。古いカーネルでは実況の代わりに開いているファイルのパスが出ることがある。
+
 ### ソラのタスク履歴
 
 ホームまたはソラで Ctrl+H。上下でタスクを選び、Enter で時系列、左右で全件・会話・変更・検証に切り替える。Enter で詳細、上下でスクロール、Esc で戻る。編集行の K は記録時の差分。Ctrl+K は現在の czgit メニュー、Ctrl+O は ZCode。編集時と内容が違う場合は現在の版への移動を止める。

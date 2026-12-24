@@ -5,6 +5,7 @@ The mock checks what the agent hears: error lines, the text picture and, with
 "images", the PNG itself. QEMU has no V3D, so the picture is a wireframe."""
 import argparse
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -50,6 +51,7 @@ const server = createServer((req, res) => {
     req.on("data", c => parts.push(c));
     req.on("end", () => {
         const {messages, tools} = JSON.parse(Buffer.concat(parts).toString());
+        say(tools.every(t => t.function.parameters.required[0] === "say"), "say");
         say(["gl_api", "run_sketch"].every(n => tools.some(t => t.function.name === n)), "tools");
         const pictures = messages.filter(m => Array.isArray(m.content));
         const last = messages.filter(m => m.role === "tool").at(-1)?.content;
@@ -65,9 +67,10 @@ const server = createServer((req, res) => {
         }
         const step = steps[at++];
         const message = step ? {content: "", tool_calls: [{id: "c" + at, type: "function",
-            function: {name: step[0], arguments: JSON.stringify(step[1])}}]} :
-            {content: at > steps.length ? "赤い三角形を描いたよ。" : "できました。"};
-        res.end(JSON.stringify({choices: [{message}], usage: {total_tokens: 10}}));
+            function: {name: step[0], arguments: JSON.stringify(at === 4 ? {say: "三角形を試し描きするね！うまく出るかな、どきどき", ...step[1]} : step[1])}}]} :
+            {content: at > steps.length ? "できたよ！赤い三角形を画面いっぱいに描いたんだ。綴りの間違いを直して、空っぽだった絵にも形を足したよ。F5で見てみてね！" : "できました。"};
+        // The narrated run_sketch is over: hold the next answer while its line is on screen.
+        setTimeout(() => res.end(JSON.stringify({choices: [{message}], usage: {total_tokens: 10}})), at === 5 ? 12000 : 0);
         if (at > steps.length) { writeFileSync("/tmp/loop", "sketch-loop-ok"); server.close(); }
     });
 });
@@ -108,19 +111,30 @@ console.log("unit-ok");
                             r"serial node --prepare /sd/zclaw/agent.mjs\n; wait prepared /sd/zclaw/agent.mjs; sleep 0.3",
                             r"serial node /sd/server.mjs &\n; sleep 1.5; key TAB; wait UI mounted; sleep 1",
                             r"key w+ctrl; sleep 0.4; type radio\n; sleep 0.4; key TAB+shift; sleep 0.3; key TAB+shift; sleep 0.4",
-                            r"type red triangle\n; wait zclaw agent DONE; sleep 1; shot @reply.png; serial cat /tmp/loop\n; sleep 0.5",
+                            r"type red triangle\n; sleep 4.5; shot @live.png; sleep 2.6; shot @live2.png; key ESC; sleep 1.5; shot @home.png; key TAB",
+                            r"wait zclaw agent DONE; sleep 1; shot @reply.png; serial cat /tmp/loop\n; sleep 0.5",
                             "key o+ctrl; sleep 1.5; shot @editor.png; key F5; sleep 1.5; shot @preview.png",
-                            r"key ESC; sleep 0.5; key ESC; sleep 1; serial czgit fsck\n; sleep 1",
+                            r"key ESC; sleep 0.5; key ESC; sleep 1; key ESC; sleep 1.2; shot @top.png; serial lcd\n; sleep 3; shot @scroll.png; serial lcd\n; sleep 0.3",
+                            r"key PAGEUP; sleep 0.3; key PAGEUP; sleep 0.3; shot @manual.png; serial czgit fsck\n; sleep 1",
                         ]).replace("@", str(shots) + "/")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = r.stdout.decode(errors="replace").replace("\r", "")
     (shots / "log.txt").write_text(log, encoding="utf-8")
     assert r.returncode == 0 and "sketch-loop-ok" in log and "result=完了" in log and "fsck: OK" in log, log[-5000:]
     assert "MOCK FAULT" not in log and "PANIC" not in log, log[-5000:]
+    # A long reply scrolls on Home and sends the text only: a whole panel per frame would be 450,000 pixels.
+    before, after = [int(n) for n in re.findall(r"rects \d+  pixels (\d+)", log)]
+    assert 15000 < after - before < 120000, after - before
+    print("Home scroll:", after - before, "pixels in 3 s")
     db = sqlite3.connect(":memory:")
     db.deserialize(database(f"{card}@@1048576"))
     where = "FROM {} JOIN blobs USING(hash) WHERE tree='radio' AND path='ring.c'"
     source, = db.execute("SELECT data " + where.format("working")).fetchone()
     assert b"glColor3f(1, 0.2, 0.2)" in source and b"glVertx3f" not in source, source
+    history = sqlite3.connect(":memory:")
+    history.deserialize(database(f"{card}@@1048576", "zclaw/history.db"))
+    said = history.execute("SELECT body FROM events WHERE kind=1 AND label='ソラ' ORDER BY id").fetchall()
+    assert ("三角形を試し描きするね！うまく出るかな、どきどき",) in said, said
+    assert not history.execute("SELECT 1 FROM events WHERE kind IN (2,4,5) AND body LIKE '%試し描き%'").fetchall()
     names = ["sketch.png"] if args.no_images else ["sketch.png", "seen9.png"]
     for name in names:
         inside = "::zclaw/" + name if name == "sketch.png" else "::" + name

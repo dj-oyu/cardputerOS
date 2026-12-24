@@ -1,6 +1,6 @@
 // CardputerOS owns the conversation, worktree, language service and test run.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import {endpoint,infer} from "./inference.mjs";
+import {endpoint,infer,persona} from "./inference.mjs";
 import {progressGuard} from "./progress.mjs";
 import {api,rules,trial} from "./sketch.mjs";
 import {keys} from "./shared/expression.js";
@@ -27,9 +27,9 @@ function source(name){
     return s;
 }
 function tool(name,description,...required){
-    const properties={};
+    const properties={say:{type:"string",description:"ソラの実況。今からすることを、わくわくや驚きなど気持ちも添えて30文字以内で。例: むむ、綴りがあやしいぞ。直してみるね！ まだ見ていない結果は言わない"}};
     for(const key of required) properties[key]=key==="symbols"?{type:"array",items:{type:"string"}}:{type:"string"};
-    return {type:"function",function:{name,description,parameters:{type:"object",properties,required,additionalProperties:false}}};
+    return {type:"function",function:{name,description,parameters:{type:"object",properties,required:["say",...required],additionalProperties:false}}};
 }
 const tools=[
     tool("git","One local czgit command in "+tree+", no shell. status --short, diff [--cached], ls-files, log --oneline, rev-parse HEAD, rev-parse --abbrev-ref HEAD, branch, worktree list."+
@@ -152,6 +152,11 @@ function execute(name,a){
     default:throw Error("Unknown tool");
     }
 }
+// Shown when the model leaves out its own line.
+const busyWith={git:"Gitを操作中",list_files:"ファイルを探し中",read_file:"コードを読書中",ui_types:"部品を調べ中",
+    lsp_hover:"型を確認中",lsp_definition:"定義を探し中",edit_file:"コードを書き込み中",lsp_diagnostics:"型を検査中",
+    run_tests:"アプリを試運転中",gl_api:"3Dの描き方を調べ中",run_sketch:"スケッチを試し描き中",show_diff:"変更を見直し中",
+    set_expression:"気分転換中"};
 async function develop(){
     requireThat(/^[A-Za-z0-9_-]{1,16}$/.test(tree)&&prompt,"作業名と依頼を確認してね。");
     const cfg=json(endpoint);
@@ -162,9 +167,10 @@ async function develop(){
     requireThat(task.length>0 && task.length<=4096,"依頼文は1〜4096文字です");
     event(0,readonly?"読取専用":mode==="ask"?"毎回承認":"すべて許可",task);
     const instructions=readonly?
-        "読取専用。必要に応じてソース、型、差分を調べる。レビューはファイル名と根拠を示し、不明点や未検証の点を区別する。変更・実行はできない。":
+        "読取専用。必要に応じてソース、型、差分を調べる。レビューはファイル名と根拠を示し、不明点や未検証の点を区別する。レビューの返答だけは200文字まで。変更・実行はできない。":
         "変更依頼ではファイルを読み、型を確認してedit_fileで編集する。GUIは320x170、Column gap=6、Canvas幅296高さ106、下にRow。ui_typesでSDKを確認。redraw()はグローバル。TSX変更後はlsp_diagnostics、run_tests、show_diffで検証しエラーは修正。3D表示や OpenGL の依頼は TinyGL の C スケッチ(.c)で作る。最初にgl_apiで規則と関数を確認し、edit_fileで保存、run_sketchの行番号・計測・画像を見て直し、最後にshow_diff。質問やレビューだけなら編集不要。";
-    const messages=[{role:"system",content:"あなたはソラ。CardputerOSのQuickJS Oxideで作業する。日本語で簡潔に答える。必要なファイルはlist_filesで調べる。"+instructions},
+    const messages=[{role:"system",content:persona+"QuickJS Oxideで作業する。ツールを使うたび、sayで今していることを相手に実況する。前の結果で分かったことや直す理由も入れ、毎回同じ言い方にしない。必要なファイルはlist_filesで調べる。"+instructions+
+        "最後の返答も小さな吹き出しに出る。80文字以内の話し言葉で、結果と相手に必要なことだけ。頼まれていない変更をしたら必ず伝える。Markdown、バッククォート、箇条書き、改行、数式は使わない。"},
         {role:"user",content:task}];
     const available=tools.filter(t=>allowed(t.function.name));
     const guard=progressGuard();
@@ -182,7 +188,7 @@ async function develop(){
         if(!calls.length){
             if(content&&(!changed||!untested.size&&reviewed))return content;
             guard.finish();
-            messages.push({role:"assistant",content},{role:"user",content:changed?[...missing(),"show_diff"].join("、")+"、最終報告まで続けて。":"調査結果を簡潔に報告して。"});
+            messages.push({role:"assistant",content},{role:"user",content:changed?[...missing(),"show_diff"].join("、")+"、最後の返答まで続けて。":"調査結果を吹き出し向けに短く答えて。"});
             if(content)event(1,"ソラ",content);
             continue;
         }
@@ -191,7 +197,12 @@ async function develop(){
         for(const call of calls){
             const {name,arguments:raw}=call.function;
             let answer,kind=name==="run_tests"||name==="run_sketch"||name==="lsp_diagnostics"?5:2;
-            const args=typeof raw==="string"?JSON.parse(raw):raw;
+            // say is for the person watching: not for approval, repeats or the tool.
+            const {say,...args}=typeof raw==="string"?JSON.parse(raw):raw;
+            const line=typeof say==="string"&&[...say.replace(/\s+/g," ").trim()].slice(0,60).join("")||
+                (busyWith[name]||name)+"…";
+            soraExchange(true,line);
+            if(say)event(1,"ソラ",line);
             if(allowed(name)&&!soraGate(JSON.stringify({tree,name,args})))
                 throw Error(name+" を許可しなかったため中止しました。");
             try{
@@ -199,7 +210,7 @@ async function develop(){
                 if(name==="lsp_diagnostics"&&answer!=="OK"||name==="run_sketch"&&!answer.startsWith("PASS"))kind=4;
             }catch(e){answer=String(e);kind=4}
             guard.tool(name,args,answer);
-            event(kind,name==="run_tests"?"GUI 実行テスト":name==="run_sketch"?"スケッチ実行":name,String(typeof raw==="string"?raw:JSON.stringify(raw))+"\n"+answer);
+            event(kind,name==="run_tests"?"GUI 実行テスト":name==="run_sketch"?"スケッチ実行":name,JSON.stringify(args)+"\n"+answer);
             messages.push({role:"tool",tool_call_id:call.id,content:answer});
         }
         // Tool results are text only. Keep one picture: each is about 220 KB.

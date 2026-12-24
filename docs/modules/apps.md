@@ -409,10 +409,16 @@ zcode requires a saved buffer. Ctrl+K in Sora calls the same foreground
 `czgit_ui_file` dialog for the saved version. A single auto-reaped process
 owns each request and its own Node VM and virtual tty. The Canvas VM and SKK
 context belong to the foreground view and close on Tab. Only a draft, latest
-reply, path and status survive in RAM. Finishing a request requests a redraw
-on Home without switching apps. The other app keeps its display and input.
+reply, path and status survive in RAM. Finishing a request wakes Home
+without switching apps. The other app keeps its display and input.
 Home reads one 188×130 sky and two 88×78 poses from the SD atlas on demand.
 After a short pose change it returns to the existing clock and status deadlines.
+A text longer than the bubble scrolls up line by line, once (repeatedly while Sora
+works), then rests at the top without a timer. Page Up / Page Down scroll it by hand.
+Home sends only the part that changed (`update_panel`): the text area (83×44), the clock,
+the status card or the pose. A change of Sora's state or of the sky sends the whole panel.
+News from Sora arrives as one tick (`cz_ui_request_tick`), not as a redraw of the screen.
+The bubble uses the OS font: the fonts bundled with ShapoGFX are ASCII only.
 See [build and test instructions](../../examples/zclaw/README.md).
 
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.

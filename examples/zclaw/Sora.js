@@ -11,6 +11,7 @@ bindRig(Sora);
 if(!art)throw Error("Missing Sora layers");
 let draft=soraDraft, pages=[], page=0, speaking=0, busy=false, painted=false;
 let file="",lastFace="calm";
+let live="",turned=0;
 let pending=null,review=null,reviewPage=0;
 const modes=["review","ask","auto"],labels=["読取専用","毎回承認","すべて許可"];
 let mode=0,tree="",choosing=false,workspace="",workspaceError=false,approval=null;
@@ -106,10 +107,23 @@ function turnPage(step){
     showPage();
     redraw();
 }
+// While Sora works, each tool call brings a line. Turn its pages by themselves.
+function narrate(){
+    const now=performance.now(),line=soraExchange(true)||"";
+    if(line&&line!==live){
+        display(line);
+        speaking=now+1200;
+    }else if(pages.length>1&&now-turned>2500){
+        page=(page+1)%pages.length;
+        showPage();
+    }else return;
+    live=line;turned=now;
+    return true;
+}
 function update(){
     const text=soraExchange();
     if(text===null&&checkGate()){busy=true;return true}
-    if(busy&&text===null)return;
+    if(busy&&text===null)return narrate();
     if(busy){mode=0;speaking=performance.now()+1900}
     busy=text===null;
     file=soraExchange(false);
@@ -123,7 +137,9 @@ function update(){
     if(busy)expression.call(Sora,{key:"think",seconds:60},performance.now());
     else if(face&&keys.includes(face.key)&&face.seconds>=.25)expression.call(Sora,face,performance.now());
     else expression.reset(Sora);
+    live="";
     display(busy?"考え中…":text||"何を作ろう？");
+    if(busy)narrate();
     return true;
 }
 update();

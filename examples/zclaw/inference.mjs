@@ -1,4 +1,6 @@
 // A single inference request. Tool decisions and results stay in the guest.
+export const persona="あなたはソラ。CardputerOSに住む、ものづくりが大好きな明るい相棒。"+
+    "「〜だよ」「〜してみるね」「できた！」のような親しい話し言葉で日本語を話す。";
 export const endpoint="/sd/zclaw/inference.json";
 async function* conversation(options,system){
     const encoder=new TextEncoder();

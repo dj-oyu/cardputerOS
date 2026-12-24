@@ -27,6 +27,7 @@ Holding a key repeats it after 0.4 s (settings `input.repeat_delay_ms`, `input.r
 ## The launcher and apps
 
 The [ZClaw build](../examples/zclaw/README.md) starts with a Japanese app list and Sora.
+A long message from Sora scrolls by itself; **Fn+L** / **Fn+M** (Page Up / Page Down) scroll it by hand.
 Use **Tab** to switch between Home and chat. **Ctrl+J** starts SKK. Type
 `Nihongo`, press Space for candidates, Enter to accept 日本語, then Enter to send.
 Tab leaves the request running. The latest reply appears on Home. Use left

@@ -538,44 +538,129 @@ static void draw_list(void)
     }
 }
 
-static void bubble(const char *s)
+/* What Sora says: three rows show, longer text scrolls up line by line.
+ * It plays once and rests at the top (no timer on an idle Home); while she
+ * works it repeats. Fn+L / Fn+M (Page Up / Down) scroll by hand. */
+#define PAPER CZ_RGB(255,250,241)
+enum { SAY_X=145, SAY_Y=81, SAY_W=83, SAY_H=44, SAY_LINE=14, SAY_ROWS=3, SAY_MAX=160 };
+static struct {
+    char text[sizeof ((cz_sora_state_t *)0)->reply];
+    struct { u16 at; u8 len; } line[SAY_MAX];
+    int lines, y, goal;         /* pixels scrolled, and where this step ends */
+    u64 next;                   /* time of the next step, 0 = at rest */
+} say;
+
+static void say_set(const char *s)
 {
-    u16 paper = CZ_RGB(255,250,241);
-    cz_gfx_round_rect(138,75,96,52,7,NAVY,true);
-    cz_gfx_round_rect(140,77,92,48,5,paper,true);
-    for (int i=0; i<7; i++) cz_gfx_fill_rect(231,110+i,8-i,1,paper);
-    const cz_font_t *font = &cz_font_8x16;
-    for (int i=0; i<3 && *s; i++) {
-        char row[64];
-        size_t n = CZ_MIN(cz_gfx_text_fit_len(s,80,font),sizeof row-1);
-        size_t stop = strcspn(s,"\n");
+    strlcpy(say.text,s,sizeof say.text);
+    say.lines=say.y=say.goal=0;
+    for (const char *p=say.text; *p && say.lines<SAY_MAX; ) {
+        size_t n = CZ_MIN(cz_gfx_text_fit_len(p,80,&cz_font_8x16),(size_t)80);
+        size_t stop = strcspn(p,"\n");
         n = CZ_MIN(n,stop);
-        if (s[n] && i==2) n= CZ_MIN(n,cz_gfx_text_fit_len(s,65,font));
-        else if (s[n] && s[n]!=' ' && n<stop) {
+        if (p[n] && p[n]!=' ' && n<stop) {
             size_t word=n;
-            while (word && s[word-1]!=' ') word--;
+            while (word && p[word-1]!=' ') word--;
             if (word) n=word;
         }
-        memcpy(row,s,n);
-        row[n]=0;
-        s+=n;
-        if (*s && i==2) strlcat(row,"...",sizeof row);
-        cz_gfx_text(146,81+14*i,row,font,NAVY,paper);
-        while (*s==' ' || *s=='\n') s++;
+        if (!n && *p!='\n') break;
+        say.line[say.lines].at=(u16)(p-say.text);
+        say.line[say.lines++].len=(u8)n;
+        p+=n;
+        while (*p==' ' || *p=='\n') p++;
     }
+    say.next = say.lines>SAY_ROWS ? cz_time_ms()+1800 : 0;
 }
 
-static void draw_panel(void)
+static int say_end(void) { return CZ_MAX(0,say.lines-SAY_ROWS)*SAY_LINE; }
+
+static void say_draw(void)
+{
+    cz_rect_t old, box=cz_rect_xywh(SAY_X,SAY_Y,SAY_W,SAY_H), clip;
+    cz_gfx_get_clip(&old);
+    if (!cz_rect_intersect(&clip,&old,&box)) return;
+    cz_gfx_set_clip(&clip);
+    cz_gfx_fill_rect(SAY_X,SAY_Y,SAY_W,SAY_H,PAPER);
+    for (int i=say.y/SAY_LINE; i<say.lines && i*SAY_LINE-say.y<SAY_ROWS*SAY_LINE; i++)
+        cz_gfx_text_n(SAY_X+1,SAY_Y+i*SAY_LINE-say.y,say.text+say.line[i].at,say.line[i].len,
+                      &cz_font_8x16,NAVY,PAPER);
+    if (say_end()) {
+        int h=CZ_MAX(5,SAY_H*SAY_ROWS/say.lines);
+        cz_gfx_fill_rect(SAY_X+SAY_W-2,SAY_Y+(SAY_H-h)*say.y/say_end(),2,h,SOFT);
+    }
+    cz_gfx_set_clip(&old);
+}
+
+/* One animation step. True when the text moved. */
+static bool say_step(u64 now)
+{
+    if (!say.next || now<say.next) return false;
+    if (say.y==say.goal && say.y==say_end()) {
+        say.y=say.goal=0;
+        say.next = cz_sora_state()->busy ? now+1800 : 0;
+        return true;
+    }
+    if (say.y==say.goal) say.goal+=SAY_LINE;
+    say.y = cz_setting_get_int("sora.motion",1) ? say.y+2 : say.goal;
+    say.next = now+(say.y<say.goal ? 40 : say.y==say_end() ? 2500 : 1300);
+    return true;
+}
+
+static bool say_scroll(int dir)
+{
+    int y=CZ_CLAMP((say.y/SAY_LINE+dir)*SAY_LINE,0,say_end());
+    say.next=0;                 /* the reader has taken over */
+    if (y==say.y) return false;
+    say.y=say.goal=y;
+    return true;
+}
+
+static void bubble(void)
+{
+    cz_gfx_round_rect(138,75,96,52,7,NAVY,true);
+    cz_gfx_round_rect(140,77,92,48,5,PAPER,true);
+    for (int i=0; i<7; i++) cz_gfx_fill_rect(231,110+i,8-i,1,PAPER);
+    say_draw();
+}
+
+static const char *panel_text(void)
 {
     const cz_sora_state_t *s = cz_sora_state();
-    bool on=cz_sora_enabled(), show=cz_setting_get_int("sora.preview",1);
+    bool show=cz_setting_get_int("sora.preview",1);
+    return !cz_sora_enabled()?"お休み中":s->awaiting?"Tabで承認":s->busy?(show&&*s->live?s->live:"考え中…"):
+           !show?(s->unread?"返事が届いたよ":"Tabで会話"):*s->reply?s->reply:"何を作ろう？";
+}
+
+static int panel_light(void)
+{
     int h=21;
     if (ak_time_valid()) {
         ak_tm_t tm;
         ak_time_split(ak_local_time(),&tm);
         h=tm.hour;
     }
-    int light=h<5||h>=18?3:h<10?0:h<16?1:2;
+    return h<5||h>=18?3:h<10?0:h<16?1:2;
+}
+
+/* Everything that changes the picture outside the small parts below. */
+static int panel_state(void)
+{
+    const cz_sora_state_t *s = cz_sora_state();
+    return panel_light()|cz_sora_enabled()<<2|s->awaiting<<3|s->busy<<4|s->unread<<5;
+}
+
+static int drawn_state, drawn_frame;
+static int pose_frame(void)
+{
+    u64 now=cz_time_ms();
+    return now<pose_until ? (int)((pose_until-now)/325)%2 : 0;
+}
+
+static void draw_panel(void)
+{
+    const cz_sora_state_t *s = cz_sora_state();
+    bool on=cz_sora_enabled();
+    int light=panel_light();
     int pose=!on?3:s->busy?1:s->unread?2:0;
     if (light!=cached_light)
         cached_light=read_layer(sky,light*CLOUD,CLOUD)?light:-1;
@@ -586,9 +671,8 @@ static void draw_panel(void)
     cz_gfx_fill_rect(132,0,188,152,SKY);
     if (cached_light>=0) cz_gfx_blit(132,22,188,130,sky);
     if (cached_pose>=0) {
-        u64 now=cz_time_ms();
-        int frame=now<pose_until ? (int)((pose_until-now)/325)%2 : 0;
-        cz_gfx_blit_key(231,73,88,78,poses+frame*MINI,0xf81f);
+        drawn_frame=pose_frame();
+        cz_gfx_blit_key(231,73,88,78,poses+drawn_frame*MINI,0xf81f);
     }
     char buf[64];
     if (ak_time_valid()) {
@@ -619,13 +703,52 @@ static void draw_panel(void)
         snprintf(buf,sizeof buf,"%d%%",val[i]);
         cz_gfx_text_right(311,y,buf,SMALL,CZ_WHITE,SKY);
     }
-    bubble(!on?"お休み中":s->awaiting?"Tabで承認":s->busy?"考え中…":!show?(s->unread?"返事が届いたよ":"Tabで会話"):
-           *s->reply?s->reply:"何を作ろう？");
+    bubble();
     cz_gfx_fill_rect(0,152,320,18,NAVY);
     cz_gfx_text(8,153,"Enter で開く",&cz_font_8x16,SOFT,NAVY);
     cz_gfx_text(139,153,"Tab ソラと会話",&cz_font_8x16,ICE,NAVY);
     cz_gfx_text_right(311,153,!on?"停止":s->awaiting?"承認待ち":s->busy?"実行中":s->unread?"新着":"待機中",
                       &cz_font_8x16,s->unread||s->busy?CZ_RGB(255,202,78):ICE,NAVY);
+}
+/* The only place that takes over Sora's state. Presenting may yield, so a part
+ * must not pick up news that the rest of the panel has not shown yet. */
+static void draw_whole_panel(void)
+{
+    drawn_state=panel_state();
+    const char *text=panel_text();
+    if (strcmp(say.text,text)) say_set(text);
+    draw_panel();
+}
+
+/* Redraw and send one rectangle of the panel. */
+static void panel_part(int x, int y, int w, int h)
+{
+    cz_rect_t part=cz_rect_xywh(x,y,w,h);
+    cz_gfx_set_clip(&part);
+    draw_panel();
+    cz_gfx_set_clip(NULL);
+    cz_gfx_present();
+}
+
+/* Send only what changed. Each part is presented by itself: the bounding box
+ * of two distant parts would cover most of the panel. */
+static void update_panel(int clk, bool status)
+{
+    if (panel_state()!=drawn_state) {
+        draw_whole_panel();
+        cz_gfx_present();
+        return;
+    }
+    if (status || clk==CLK_ALL) panel_part(132,0,188,66);
+    else if (clk) panel_part(145,30,80,16);
+    if (pose_frame()!=drawn_frame) panel_part(231,73,88,78);
+    const char *text=panel_text();
+    bool news=strcmp(say.text,text)!=0;
+    if (news) say_set(text);
+    if (news || say_step(cz_time_ms())) {
+        say_draw();
+        cz_gfx_present();
+    }
 }
 #endif
 
@@ -638,7 +761,7 @@ static void draw_all(void)
 #ifdef CZ_ZCLAW
     if (split) {
         draw_list();
-        draw_panel();
+        draw_whole_panel();
         cz_gfx_present();
         return;
     }
@@ -720,6 +843,7 @@ static int next_timeout(void)
     }
 #ifdef CZ_ZCLAW
     if (split && now<pose_until) to=CZ_MIN(to, (int)((pose_until-now)%325)+1);
+    if (split && say.next) to=CZ_MIN(to, say.next>now?(int)(say.next-now):0);
 #endif
     return to < 20 ? 20 : to;
 }
@@ -761,10 +885,9 @@ static void launcher_main(void *arg)
                 st.next_status_ms=cz_time_ms()+STATUS_POLL_MS;
                 update_status();
             }
-            if ((tick || clk || pose_until) && cz_display_is_on()) {
+            if (cz_display_is_on()) {
+                update_panel(clk,tick);
                 if (cz_time_ms()>=pose_until) pose_until=0;
-                draw_panel();
-                cz_gfx_present();
             }
         } else {
 #endif
@@ -797,6 +920,10 @@ static void launcher_main(void *arg)
             if (k->code==CZ_KEY_H) { if (cz_sora_history()) return; cz_ui_request_redraw(); continue; }
             if (k->code==CZ_KEY_O) { cz_sora_open_file(); continue; }
             if (k->code==CZ_KEY_K) { cz_sora_review(); continue; }
+        }
+        if (split && (k->code==CZ_KEY_PAGEUP || k->code==CZ_KEY_PAGEDOWN)) {
+            if (say_scroll(k->code==CZ_KEY_PAGEUP?-1:1)) { say_draw(); cz_gfx_present(); }
+            continue;
         }
 #endif
         switch (k->code) {

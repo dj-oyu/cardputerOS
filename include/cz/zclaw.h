@@ -7,6 +7,7 @@
 
 typedef struct {
     char draft[385], reply[1201], path[CZ_PATH_MAX];
+    char live[241];             /* what Sora says while busy, may be empty */
     char provider[32], model[48], result[32];
     char expression[16];
     u64 expression_end;

@@ -235,7 +235,7 @@ static int request(void *arg)
     sora.busy = false;
     const cz_app_t *fg = cz_ui_foreground();
     sora.unread = true;
-    if (fg && !strcmp(fg->id, "launcher")) cz_ui_request_redraw();
+    if (fg && !strcmp(fg->id, "launcher")) cz_ui_request_tick();
     return rc;
 }
 
@@ -257,13 +257,22 @@ static bool start_request(const char *text, enum request_kind kind)
         return false;
     }
     sora.busy=true;
-    sora.draft[0]=0;
+    sora.draft[0]=sora.live[0]=0;
     return true;
 }
 
 static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
 {
-    if (argc && args[0].kind==OX_BOOL) {out->text=sora.path;return;}
+    if (argc && args[0].kind==OX_BOOL) {
+        if (!args[0].value) out->text=sora.path;
+        else if (argc==2 && owner && owner==cz_proc_self()) {
+            if (args[1].kind!=OX_STR || args[1].len>=sizeof sora.live || !strcmp(sora.live,args[1].data)) return;
+            strlcpy(sora.live,args[1].data,sizeof sora.live);
+            const cz_app_t *fg=cz_ui_foreground();
+            if (fg && !strcmp(fg->id,"launcher")) cz_ui_request_tick();
+        } else if (argc==1 && sora.busy) out->text=sora.live;
+        return;
+    }
     if (argc && args[0].kind==OX_NUM) {
         u64 now=cz_time_ms();
         if (now>=sora.expression_end) return;
