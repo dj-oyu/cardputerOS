@@ -4,6 +4,14 @@ import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
 import pilot from "./characters/B1.js";
 import fox from "./characters/A2.js";
+import jelly from "./characters/A3.js";
+import bunny from "./characters/B3.js";
+import crt from "./characters/C1.js";
+import fire from "./characters/C4.js";
+import cat from "./characters/D3.js";
+import {configureSky,period} from "./shared/city.js";
+import {initStage} from "./shared/draw.js";
+import {portrait as drawScene} from "./shared/motion.js";
 import chibi,{chibis} from "./characters/Chibi.js";
 import {createPortrait} from "./shared/portrait.js";
 import {keys,createExpressionControl} from "./shared/expression.js";
@@ -45,7 +53,7 @@ c.drawSpriteMesh=(buf,xy,cols,rows,mirror)=>{
     const name=names.get(buf)+(mirror?"-left":"");
     if(grids.has(name))assert.equal(grids.get(name),xy);
     grids.set(name,xy);
-    assert.equal(rows,name==="fox"?4:/^(eye|inward|outward|half|skin)/.test(name)?6:1);
+    assert.equal(rows,name==="forearm"?2:name==="fingers"||name==="fox"?4:/^(eye|inward|outward|half|skin)/.test(name)?6:1);
     const g=new Int16Array(xy).slice(),stride=2*(cols+1);
     for(let r=0;r<rows;r++)for(let i=0;i<cols;i++){
         for(let k=0;k<2;k++){
@@ -138,7 +146,9 @@ const lips=[];
 c.fillRect=(x,y,w,h,color)=>{if(color===0x722f46||color===0xff8889)lips.push([x,y,w,color])};
 for(const args of [{key:"unknown"},{key:"wink",seconds:0},{key:"laugh",extra:true},null])
     assert.throws(()=>ctl.call(pilot,args,0));
-assert.throws(()=>ctl.call(fox,{key:"wink"},0));
+assert.throws(()=>ctl.call({},{key:"wink"},0));
+assert.equal(ctl.call(fox,{key:"wink"},0),"wink");
+ctl.reset(fox);
 for(const key of keys){
     ctl.call(pilot,{key,seconds:1},10);
     assert.equal(ctl.update(pilot,1009),key);
@@ -203,6 +213,17 @@ console.log("B1 head gestures, idle return and interruption passed");
 
 // A differently proportioned muzzle, independent ears and VG expressions.
 bindRig(fox,fileURLToPath(new URL("./layers/",import.meta.url)));
+const armSource=readFileSync(new URL("./layers/forearm.spr",import.meta.url));
+const fingers=Buffer.from(art.fingers);
+const stride=4*armSource.readUInt16LE(0);
+assert.ok(fingers.subarray(4,4+13*stride).equals(armSource.subarray(4,4+13*stride)));
+for(let row=13;row<=29;row++){
+    const pos=4+row*stride;
+    assert.ok(fingers.subarray(pos,pos+30*4).equals(armSource.subarray(pos,pos+30*4)));
+}
+assert.ok(fingers.subarray(-stride).every(x=>x===0));
+for(let i=4;i<fingers.length;i+=4)
+    assert.ok(Math.max(fingers[i],fingers[i+1],fingers[i+2])<=fingers[i+3]);
 for(const [name,buf] of Object.entries(art))names.set(buf,name);
 c.fillOval=()=>{};
 for(let i=0;i<360;i++){
@@ -226,6 +247,45 @@ assert.throws(()=>createPortrait({contour,layers:[{asset:"lock",temple:{anchor:"
 assert.throws(()=>createPortrait({contour,layers:[{kind:"skin",asset:"skin",z:30},
     ...Array(12).fill({pair:true,asset:"ear"})]}),/24 bones/);
 console.log("A2 360 poses and portrait constraints passed");
+function forepaws(t){
+    calls.length=0;
+    beginPose(c,t);
+    fox.draw(t,0,0);
+    if(bones.length===60){
+        for(let i=2;i<=4;i++){
+            const j=i*12;
+            assert.equal(bones[j],i-1);
+            const dz=bones[j+7]-bones[j-5],dy=bones[j+8]-bones[j-4];
+            assert.ok(Math.abs(Math.hypot(dz,dy)-[0,0,29,10,9][i])<.001);
+        }
+    }
+    return calls.filter(row=>row[0]==="paw"||row[0]==="fingers");
+}
+const resting=forepaws(10);
+fox.beckon();
+assert.deepEqual(forepaws(11),resting);
+for(const t of [11.83,12.53]){
+    const [other,raised]=forepaws(t);
+    const elbow=bones.slice(7,9);
+    const raisedPitch=Math.atan2(bones[34],bones[33]);
+    const [planted,folded]=forepaws(t+.35);
+    const pitchDelta=Math.atan2(bones[34],bones[33])-raisedPitch;
+    assert.ok(Math.abs(pitchDelta-(.90-14*Math.PI/180))<.005);
+    // The start of the curl lies between two 60 Hz rig keys.
+    assert.ok(Math.hypot(bones[7]-elbow[0],bones[8]-elbow[1])<.01);
+    assert.deepEqual(other,resting[0]);
+    assert.deepEqual(planted,resting[0]);
+    assert.equal(raised[0],"fingers");
+    assert.equal(folded[0],"fingers");
+    // Bottom edge of the toes moves down and towards the chest.
+    assert.ok(raised[1][45]<folded[1][45]&&folded[1][45]<16*resting[1][2]);
+    assert.ok(folded[1][44]<raised[1][44]);
+}
+assert.deepEqual(forepaws(13.75),resting);
+assert.deepEqual(forepaws(19),resting);
+fox.beckon();
+for(let i=0;i<=165;i++)forepaws(20+i/60);
+console.log("A2 double beckon and planted paw passed");
 
 bindRig(chibi,fileURLToPath(new URL("./layers/",import.meta.url)));
 for(const [name,buf] of Object.entries(art))names.set(buf,name);
@@ -251,3 +311,91 @@ for(let i=0;i<chibis.length;i++){
 }
 assert.equal(armatures.size,6);
 console.log("Six chibi rigs, 480 poses each, stable buffers and anchors passed");
+
+// Exercise the 108px chat layout, including procedural skins without art.
+let drawn=0;
+function check(...args){
+    for(const arg of args)assert.ok(arg!==undefined && (typeof arg!=="number"||Number.isFinite(arg)));
+    drawn++;
+}
+const lcd={width:304,height:108,poseRig,clear:check,drawSprite:check,drawSpriteMesh:check,
+    drawLine:check,drawImage:check,fillRect:check,strokeQuad:check,drawLabel:check,
+    fillTriangle:check,fillCircle:check,fillOval:check};
+globalThis.OffscreenCanvas=class {getContext(){return lcd}};
+initStage();
+for(const scene of [fox,jelly,bunny,crt,fire,cat]){
+    if(scene.chatBackdrop)scene.backdrop=scene.chatBackdrop;
+    bindRig(scene,fileURLToPath(new URL("./layers/",import.meta.url)));
+    if(scene.parts)assert.ok(art,scene.id);
+    for(const [index,daylight] of ["morning","day","evening","night"].entries()){
+        configureSky({daylight});
+        assert.equal(period,index);
+        for(const key of keys){
+            ctl.call(scene,{key},0);
+            for(const t of [0,.33,1.32,2.75]){
+                drawn=0;
+                drawScene(scene,lcd,t,t===.33?3:0);
+                assert.ok(drawn>1,scene.id+" "+daylight+" "+key);
+            }
+        }
+    }
+    ctl.reset(scene);
+}
+console.log("Six chat skins, four lighting periods and twelve expressions passed");
+
+// Each C1 pupil is rasterized from top to bottom. Check the visible
+// midpoint including pixel rounding and the extra roll in puzzled.
+bindRig(crt);
+const spans=[];
+lcd.fillRect=(x,y,w,h,color)=>{
+    if(color!==0x251012)return;
+    const last=spans.at(-1);
+    if(!last||y<=last.bottom)spans.push({top:y,bottom:y});
+    else last.bottom=y;
+};
+for(const key of ["calm","puzzled","shock","focus"]){
+    ctl.call(crt,{key},0);
+    for(let i=0;i<120;i++){
+        const t=i/12;
+        if(Math.abs(t%3.17-1.32)<.18)continue;
+        spans.length=0;
+        drawScene(crt,lcd,t,0);
+        assert.equal(spans.length,2);
+        const [a,b]=spans;
+        const delta=Math.abs(a.top+a.bottom-b.top-b.bottom)/2;
+        assert.ok(delta<=2.5,key+" at "+t+"s: "+delta+" rows");
+    }
+}
+console.log("C1 pupil alignment passed");
+ctl.call(crt,{key:"calm"},0);
+function pupilHeights(t){
+    spans.length=0;
+    drawScene(crt,lcd,t,0);
+    assert.equal(spans.length,2);
+    return spans.map(({top,bottom})=>bottom-top+1);
+}
+const closeEyes=pupilHeights(0),farEyes=pupilHeights(2.4);
+for(let i=0;i<2;i++)assert.ok(closeEyes[i]>farEyes[i]);
+console.log("C1 pupil heights in LCD rows, near / far",closeEyes,farEyes);
+
+// Exercise the fluid motion with uneven frame times, a pause, and a rewind.
+const glassRows=[];
+lcd.fillRect=(x,y,w,h,color)=>{
+    if(color===0xfff4da||color===0x251012)glassRows.push(x,y,w,h);
+};
+function glassFrame(t){
+    glassRows.length=0;
+    drawScene(crt,lcd,t,0);
+    assert.ok(glassRows.length&&glassRows.every(Number.isFinite));
+    return glassRows.slice();
+}
+const still=glassFrame(0);
+for(const t of [.05,.17,.29,.52,.94,1.19,1.57,2.16,2.24,2.51,3.03,3.51,4.23,4.8]){
+    const frame=glassFrame(t);
+    assert.deepEqual(glassFrame(t),frame);
+}
+assert.deepEqual(glassFrame(0),still);
+const resumed=glassFrame(48);
+glassFrame(0);
+assert.deepEqual(glassFrame(48),resumed);
+console.log("C1 fluid redraw and resume passed");

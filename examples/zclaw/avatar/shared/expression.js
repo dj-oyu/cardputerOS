@@ -25,7 +25,7 @@ export function createExpressionControl(){
     }
     function call(scene,args,now){
         validate(args);
-        if(!scene.setExpression)throw Error("Select Sora (B1) first");
+        if(!scene.setExpression)throw Error("This skin has no expression controls");
         current=args.key;
         until=current==="calm"?0:now+1000*(args.seconds??5);
         scene.setExpression(current);

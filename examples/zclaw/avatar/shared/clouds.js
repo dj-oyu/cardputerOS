@@ -47,7 +47,11 @@ function seedSky(now){
     refillTape();
     reseedAt=now+15*60*1000;
 }
+export function refreshTape(now){
+    if(now>=reseedAt)seedSky(now);
+}
 function randomBelow(n){
+    if(!reseedAt)seedSky(performance.now());
     if(tapePos===randomTape.length)refillTape();
     return (randomTape[tapePos++]*n)>>8;
 }
@@ -288,7 +292,7 @@ function covered(x,y){
 // 0: unchanged, 1: lighting or position changed, 2: new cloud shapes.
 export function advanceClouds(height,t){
     const now=performance.now();
-    if(now>=reseedAt)seedSky(now);
+    refreshTape(now);
     const rebuilt=cloudDirty;
     if(cloudDirty){buildClouds(height);cloudTime=t}
     drift(height,max(0,min(.25,t-cloudTime)));

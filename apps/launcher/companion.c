@@ -12,6 +12,7 @@
 #include "home_panel.h"
 #include "companion.h"
 #include "mini_term.h"
+#include "mini_skin.h"
 
 typedef struct { i16 x,y,angle; } mini_bone_t;
 typedef struct { mini_bone_t bone[8]; u8 texture[8]; } mini_key_t;
@@ -29,6 +30,7 @@ static u16 sky[CLOUD];
 static int cached_light;
 static cz_shapo_rig_t *rig;
 static struct {
+    enum cz_sora_skin skin;
     bool loaded, motion, preview, on, busy, awaiting, unread;
     enum mini_mode pose;
     ak_frame_loop_t loop;
@@ -52,8 +54,9 @@ void companion_init(void)
     cached_light=-1;
     memset(&mini,0,sizeof mini);
     u32 tag=0;
-    mini.loaded=read_layer(&tag,4*CLOUD,2) && tag==MINI_TAG &&
-        read_layer(pixels,4*CLOUD+2,sizeof pixels/2);
+    mini.skin=cz_sora_skin();
+    mini.loaded=mini.skin!=SKIN_B1 || (read_layer(&tag,4*CLOUD,2) && tag==MINI_TAG &&
+        read_layer(pixels,4*CLOUD+2,sizeof pixels/2));
 }
 
 int companion_timeout(u64 now, int limit)
@@ -132,6 +135,11 @@ static void draw_mini(u64 now)
     }
     const mini_key_t *key=&clip->keys[frame],*next=&clip->keys[(frame+1)%clip->count];
     if (!mini.loaded) return;
+    if (mini.skin!=SKIN_B1) {
+        mini_skin_draw(&rig,mini.skin,t,pose==MINI_THINK,pose==MINI_TYPE,
+                       pose==MINI_NOD,pose==MINI_WORRY,pose==MINI_SLEEP);
+        return;
+    }
     float rows[8*12];
     for (int i=0;i<clip->bones;i++) {
         float *r=rows+12*i;

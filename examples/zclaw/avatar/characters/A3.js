@@ -1,6 +1,60 @@
-import {c,rect,dot,pill,oval,spark,text,white,smile,badge} from "../shared/draw.js";
-import {scale,offset,headX,headY,roll,setHead,joint,faceFrame,faceSprite,faceOval,arcEye,mouth} from "../shared/motion.js";
-const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
+import {c,rect,dot,pill,oval,spark,text,white,smile,badge,target,bg,cache,mixRGB} from "../shared/draw.js";
+import {scale,offset,faceFrame,faceSprite,faceOval,faceStroke,faceShape,mouth,createRig,sprite} from "../shared/motion.js";
+import {period} from "../shared/city.js";
+import {randomBelow} from "../shared/clouds.js";
+const {sin,cos,round:R,abs,atan2,PI}=Math;
+const ink=0x261347;
+let expression="calm",landscape=0,light=-1;
+const water=[
+    [0x669cc7,0x353875,0xadeaff],
+    [0x298dc1,0x1f2369,0x99fff7],
+    [0xd674a5,0x442160,0xffd2c0],
+    [0x171238,0x231644,0x9dedff]
+];
+const plankton=new Uint16Array(8*3);
+
+function chatBackdrop(ctx,t){
+    if(landscape!==ctx.height||light!==period){
+        landscape=ctx.height;
+        light=period;
+        const palette=water[period];
+        target(bg);
+        for(let y=0;y<ctx.height;y++)
+            rect(0,y,304,1,mixRGB(palette[0],palette[1],y/ctx.height));
+        if(period!==3)for(let i=0;i<5;i++){
+            const x=82+randomBelow(227),w=10+randomBelow(27);
+            const drift=period===2?46:-28;
+            c.fillTriangle(x,0,x+w,0,x+drift,79+randomBelow(30),palette[2],18+randomBelow(30));
+        }
+        for(let i=0;i<plankton.length;i+=3){
+            plankton[i]=120+randomBelow(179);
+            plankton[i+1]=randomBelow(89);
+            plankton[i+2]=12+randomBelow(38);
+        }
+        for(let i=0;i<28;i++){
+            const x=randomBelow(304),y=21+randomBelow(75);
+            rect(x,y,1,1,i%3?0x7b6ebd:palette[2]);
+        }
+        for(let s=0;s<2;s++)for(let i=0;i<5;i++){
+            const x=s?304-i*16:i*16;
+            dot(x,109+i*4,23,0x442777);
+            dot(x-4,117+i*3,21,0x673ca5);
+        }
+        oval(210,105,43,3,0x36236a);
+        oval(210,105,30,1,0x5c4794);
+        target(ctx);
+    }
+    ctx.drawImage(cache,0,0,0,0,ctx.width,ctx.height);
+    for(let i=0;i<plankton.length;i+=3){
+        const f=plankton[i+1]+t*plankton[i+2]*.1;
+        const x=plankton[i]+3*sin(f*.17),y=108-f%89;
+        if(period===3&&sin(f)>0.87)spark(x,y,2,0xf4e4ff);
+        else rect(x,y,1,1,water[period][2]);
+    }
+    spark(140,29,2+sin(t*2),0xe7dbff);
+    spark(261,34,3+sin(t*3),0xfff7ed);
+    spark(169,87,2+cos(t*2),0xa1ecff);
+}
 
 function space(){
     c.clear(0x181338);badge("A3",0xe0b6ff);text(34,8,"ZCLAW",white);
@@ -27,28 +81,91 @@ function jelly(t,m){
     }
     oval(x,y+5,5,2+m,0x392056);oval(x,y+6+m,3,1,0xff97bd);
 }
-function jellyParts(t,m){
-    setHead(152+5*sin(t*1.48),57+4*sin(t*2.35),.05*sin(t*1.48));
+// One parent under the bell and six hanging arms. Each arm rotates at its
+// attachment point and follows the parent's translation and tilt.
+const rig=createRig(7);
+function pulse(t){return .5-.5*cos(t*2.35)}
+function keys(k,t){
+    const x=landscape?232:152,y=landscape?78:57;
+    const angle=expression==="curious"||expression==="wink" ? .17 :
+        expression==="puzzled"?-.18:0;
+    const lift=expression==="worry"?5:expression==="shock"?-5:0;
+    rig.key(k,0,-1,x+4*sin(t*1.48),y+lift+4*sin(t*2.35),angle+.05*sin(t*1.48));
     for(let i=0;i<6;i++){
-        const x=(i-2.5)*13, z=i%2?-7:6;
-        joint("tentacle",x,12,z,i%2?14:-16,41+4*cos(i*2),
-            .19*sin(3.2*t+i*.68)-x*.008,.5,.08);
+        const u=(i-2.5)*13,stretch=expression==="shock" ? .016 : .008;
+        const trailing=pulse(t-.24-i*.023);
+        rig.key(k,i+1,0,u*(1.03-.055*pulse(t)),12,
+            .14*sin(2.35*t+i*.68)-u*stretch*(.6+.75*trailing));
     }
-    faceFrame(headX,headY,roll,1+2*cos(2.35*t)/103);
+}
+// From the high inner corner down to a soft, low outer canthus.
+const iris=[-.98,-.52,-.87,-.84,-.6,-1,-.2,-.98,.42,-.77,.84,-.48,
+    1,-.19,1,.53,.88,.84,.58,1,-.27,.97,-.68,.79,-.94,.49];
+function eye(s,blink,t){
+    const x=s*19,k=expression;
+    if(k==="happy"||k==="laugh"||(k==="wink"&&s===1)){
+        faceStroke(x-6,7,x,-2,x+6,7,4,ink);
+    }else if(k==="deadpan"||blink>.68){
+        faceStroke(x-5,5,x,6,x+5,5,3,ink);
+    }else{
+        const u=k==="think"?x-3:x;
+        const h=(k==="shock"?12:k==="smug"||k==="focus"?5:10)*(1-blink);
+        const a=h*.38;
+        faceShape(iris,u,2,7.6*s,h,ink);
+        faceStroke(u-6*s,2-h*.86,u,2-h*1.15,u+9*s,2-h*.18,2.6,ink);
+        if(h>4){
+            faceShape(iris,u,2+.12*h,5.9*s,h*.78,0x51178e);
+            faceOval(u,2+a,5.3,h*.51,0x9745e4);
+            faceOval(u,2+.62*h,3.8,h*.23,0xde98ff);
+            // Three specks drift on curved tracks inside the violet iris.
+            for(let j=0;j<3;j++){
+                const f=(t*(.31+j*.047)+j*.34+(s+1)*.06)%1;
+                const dx=3.6*sin(6*f+j*2);
+                const r=(j===0?2.1:1.4)*sin(PI*f);
+                if(r>.6)faceOval(u+dx,2+h*(.66-1.32*f),r,r,j===1?0x98ffff:white);
+            }
+            faceOval(u-2,2-a,1.8,1.8,white);
+        }
+        if(k==="worry"||k==="puzzled"&&s===1)
+            faceStroke(x-6*s,-12,x,-8,x+6*s,-9,2,ink);
+        if(k==="focus")faceStroke(x-5*s,0,x,-3,x+5*s,-4,2,ink);
+    }
+    faceOval(s*26,13,5,2,0xffbada);
+}
+function jellyParts(t,m,blink){
+    const rows=rig.pose(t,keys);
+    for(let i=0;i<6;i++){
+        const j=19+i*12;
+        sprite("tentacle",rows[j],rows[j+1],i%2?14:-16,41+4*cos(i*2),
+            atan2(rows[j+3],rows[j+2]),.5,.08);
+    }
+    // As the bell contracts, the roots move inward with its rim. The free
+    // ends swing a little later, while the face never leaves the bell.
+    const squeeze=pulse(t);
+    faceFrame(rows[7],rows[8],atan2(rows[10],rows[9]),1.03-.055*squeeze,.97+.05*squeeze);
     faceSprite("dome",0,0,103,63);
+    const k=expression,think=k==="think";
     for(let s=-1;s<=1;s+=2){
-        arcEye(s*19,4,6,0x231841);
-        faceOval(s*26,13,5,2,0xffbada);
+        eye(s,blink,t);
         for(let i=0;i<10;i++){
-            const h=(4+7*abs(sin(t*5+i*.6))+m*2)*(.25+.75*sin(i*PI/10));
-            const px=offset+scale*(152+s*(62+i*7));
-            pill(px-1,scale*(67-h),3,scale*2*h,1,0xe3baff);
+            const amplitude=abs(sin(t*(think?6:3.5)-i*.62));
+            const h=R(1+scale*((think?4:2)+(think?11:3)*amplitude+m*(1+3*amplitude))*sin(i*PI/10));
+            const x=offset+scale*((landscape?232:152)+s*(66+i*7));
+            const y=scale*(landscape?82:67);
+            const color=(think||m)&&amplitude>.72?0x9dedff:0xe3baff;
+            rect(x-1,y-h,3,h*2+1,color);
         }
     }
-    mouth(0,12,6,m,0x321941);
+    if(k==="shock"||k==="curious")faceOval(0,13,3,4+m,ink);
+    else if(m||k==="laugh")mouth(0,12,6,k==="laugh"?6:m,ink);
+    else if(k==="worry"||k==="puzzled")faceStroke(-5,15,0,8,5,15,2,ink);
+    else if(think||k==="deadpan"||k==="focus")faceStroke(-4,12,0,12,4,12,2,ink);
+    else faceStroke(-5,11,0,17,5,k==="smug"?8:11,2.5,ink);
 }
 
 export default {
-    id:"A3",label:"Listening...",background:space,fallback:jelly,
+    id:"A3",asset:"dome",homeX:8,chatBackdrop,label:"Listening...",background:space,fallback:jelly,
+    reset(){landscape=0;expression="calm"},
+    setExpression(key){expression=key},
     parts:["dome","tentacle"],draw:jellyParts
 };

@@ -1,10 +1,11 @@
 import {createSunset} from "./raster.js";
 import {c,target,cache,bg,rect,dot,line,pill,spark,white,mixRGB} from "./draw.js";
-import {setupClouds,configureWeather,advanceClouds,weather,randomBelow,covered,drawBanks,opacity} from "./clouds.js";
+import {setupClouds,configureWeather,advanceClouds,weather,randomBelow,covered,drawBanks,opacity,refreshTape} from "./clouds.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 let baseSize=0,clockDirty=true;
 const clock=new Date();
 let minute=-1;
+export let period=1; // dawn, day, dusk, night (also used by Home)
 let sunset=null,sunWave=0;
 // B1: the sky occupies the first offscreen surface. The second holds keyed
 // strips for the skyline (0..53), passing clouds (54..95) and speech (96..169).
@@ -34,17 +35,25 @@ export function configureSky(p){
 export function skyStatus(){
     return {daylight,light,balloon,visible:showBalloon,weather,sunWave};
 }
-function updateLight(){
+export function updateLight(){
     const now=performance.now();
-    if(now<nextClock)return;
+    if(now<nextClock)return minute;
+    refreshTape(now);
+    // Oxide may run in UTC while the system clock uses a user-selected zone.
     clock.setTime(Date.now());
-    nextClock=now+min(1000,60000-clock.getSeconds()*1000-clock.getMilliseconds());
-    const stamp=Math.floor(clock.getTime()/60000)-clock.getTimezoneOffset();
+    const east=typeof soraOffsetMinutes==="number"?soraOffsetMinutes:-clock.getTimezoneOffset();
+    clock.setTime(clock.getTime()+east*60000);
+    nextClock=now+min(1000,60000-clock.getUTCSeconds()*1000-clock.getUTCMilliseconds());
+    const stamp=Math.floor(clock.getTime()/60000);
     if(stamp!==minute){minute=stamp;clockDirty=true}
-    const hour=clockDelta===null ? clock.getHours() :
+    const hour=clockDelta===null ? clock.getUTCHours() :
         Math.floor((now+clockDelta)/3600000)%24;
     const next=daylight==="auto"?(hour<5||hour>=18?"night":hour<10?"morning":hour<16?"day":"evening"):daylight;
-    if(next!==light){light=next;baseSize=0}
+    if(next!==light){
+        light=next;baseSize=0;
+        period=next==="morning"?0:next==="day"?1:next==="evening"?2:3;
+    }
+    return minute;
 }
 function citySky(height){
     night=light==="night";morning=light==="morning";evening=light==="evening";lowSun=morning||evening;
@@ -95,9 +104,9 @@ function two(n){return n<10?"0"+n:String(n)}
 function paintClock(){
     pill(6,3,116,19,3,0x68ecff);
     pill(7,4,114,17,2,0x071242);
-    c.drawLabel(two(clock.getMonth()+1)+"/"+two(clock.getDate()),12,5,40,0x9ef9ff,1);
+    c.drawLabel(two(clock.getUTCMonth()+1)+"/"+two(clock.getUTCDate()),12,5,40,0x9ef9ff,1);
     rect(55,7,1,11,0x456aa2);
-    c.drawLabel(two(clock.getHours())+":"+two(clock.getMinutes()),60,6,60,0xffffff,2);
+    c.drawLabel(two(clock.getUTCHours())+":"+two(clock.getUTCMinutes()),60,6,60,0xffffff,2);
 }
 export function fallbackClock(){
     updateLight();

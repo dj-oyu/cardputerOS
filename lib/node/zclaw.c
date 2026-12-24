@@ -22,6 +22,7 @@ static bool agent_finished;
  * cross VM lifetimes. The process outlives Tab/HOME, never steals focus. */
 extern int cz_sora_run(cz_tty_t *, int, char **);
 static cz_sora_state_t sora;
+static bool beckon;
 
 /* Bounded display summaries only. Never copy source, stdout or a raw tool
  * request into the launcher. No filesystem access from the animation loop. */
@@ -117,6 +118,11 @@ static bool proposal(int argc,const oxide_arg_t *args)
 
 const cz_sora_state_t *cz_sora_state(void) { return &sora; }
 bool cz_sora_enabled(void) { return cz_setting_get_int("sora.enabled", 1) != 0; }
+enum cz_sora_skin cz_sora_skin(void)
+{
+    int id=cz_setting_get_int("sora.skin",SKIN_B1);
+    return id>=0 && id<SKIN_COUNT ? id : SKIN_B1;
+}
 int cz_sora_timeout(void)
 {
     return CZ_CLAMP(cz_setting_get_int("sora.timeout",30),10,120);
@@ -181,6 +187,7 @@ static int request(void *arg)
     bool online=cz_setting_get_int("sora.online",1)!=0;
     sora.provider[0]=sora.model[0]=sora.result[0]=0;
     sora.expression_end=0;
+    beckon=false;
     cz_tty_t tty = {.write=quiet, .read=empty, .get_size=dims};
     int rc = 1;
     owner = cz_proc_self();
@@ -291,9 +298,11 @@ static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
         u64 now=cz_time_ms();
         if (now>=sora.expression_end) return;
         static char face[96];
-        snprintf(face,sizeof face,"{\"key\":\"%s\",\"seconds\":%u.%03u}",sora.expression,
+        snprintf(face,sizeof face,"{\"key\":\"%s\",%s\"seconds\":%u.%03u}",sora.expression,
+            beckon?"\"gesture\":\"beckon\",":"",
             (unsigned)((sora.expression_end-now)/1000),(unsigned)((sora.expression_end-now)%1000));
         out->text=face;
+        beckon=false;
         return;
     }
     bool sent=false;
@@ -306,7 +315,8 @@ static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
                 read_label(args[1],sora.result,sizeof sora.result);
                 read_label(args[2],sora.provider,sizeof sora.provider);
                 read_label(args[3],sora.model,sizeof sora.model);
-                if (argc==6) {
+                if (argc==6 || argc==7) {
+                    beckon=argc==7 && args[6].kind==OX_STR && !strcmp(args[6].data,"beckon");
                     double seconds=args[5].value;
                     read_label(args[4],sora.expression,sizeof sora.expression);
                     if (args[5].kind==OX_NUM && seconds>=0.25 && seconds<=60)
@@ -470,6 +480,13 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
     }
     if (op==6) {out->text=sora.draft;return NULL;}
     if (op==8) {out->kind=OX_BOOL;out->value=cz_setting_get_int("sora.motion",1)!=0;return NULL;}
+    if (op==16 && (role==2 || role==4) && !argc) {out->kind=OX_NUM;out->value=cz_sora_skin();return NULL;}
+    if (op==17 && role==2 && !argc) {
+        /* Match Home, including the legacy setting, independently of VM TZ. */
+        int offset=cz_setting_get_int("time.tz_offset_min",cz_setting_get_int("time.tz_min",0));
+        out->kind=OX_NUM; out->value=CZ_CLAMP(offset,-720,840);
+        return NULL;
+    }
     if (op==9 && own) {out->text=git_status();return NULL;}
     if (role!=4) return "Not the development agent";
     if (op==11 && argc==2 && args[0].kind==OX_STR && args[1].kind==OX_BOOL) {

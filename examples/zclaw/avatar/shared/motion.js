@@ -126,6 +126,29 @@ function faceFrame(x,y,angle,sx=1,sy=1){
 }
 function faceX(x,y){return fx+fc*fw*x-fs*fh*y}
 function faceY(x,y){return fy+fs*fw*x+fc*fh*y}
+// Convex eye outlines in face space. Reuse the projected vertices across
+// both eyes and all colour layers. Sample at pixel centres.
+const outline=new Float32Array(32);
+export function faceShape(path,x,y,w,h,color){
+    let top=Infinity,bottom=-Infinity;
+    for(let i=0;i<path.length;i+=2){
+        const u=x+w*path[i],v=y+h*path[i+1];
+        outline[i]=offset+scale*faceX(u,v);
+        const py=outline[i+1]=scale*faceY(u,v);
+        top=min(top,py); bottom=max(bottom,py);
+    }
+    for(let row=R(top);row<R(bottom);row++){
+        const at=row+.5;
+        let l=Infinity,r=-Infinity;
+        for(let i=0,j=path.length-2;i<path.length;j=i,i+=2){
+            const a=outline[j+1],b=outline[i+1];
+            if((a>at)===(b>at))continue;
+            const px=outline[j]+(outline[i]-outline[j])*(at-a)/(b-a);
+            l=min(l,px);r=max(r,px);
+        }
+        if(R(r)>R(l))c.fillRect(R(l),row,R(r)-R(l),1,color);
+    }
+}
 function faceSprite(key,x,y,w,h,ax=.5,ay=.5){
     sprite(key,faceX(x,y),faceY(x,y),fw*w,fh*h,fa,ax,ay);
 }

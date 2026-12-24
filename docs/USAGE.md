@@ -33,6 +33,9 @@ Tab leaves the request running. The latest reply appears on Home. Use left
 and right for longer answers. Type `?` for help. Press **y** or **n** once
 at a confirmation prompt. Enter never confirms a permission request.
 Settings → H changes the layout, ZClaw access, reply visibility and motion.
+In Settings → Home, choose スキン to change the companion on Home and
+in chat. Left/right steps through the list, Enter opens all seven choices.
+This keeps the same agent, permissions and conversation.
 The terminal under Sora automatically follows the two latest tool summaries
 in the current request.
 A red ! indicates failure. Hiding replies also hides these summaries.

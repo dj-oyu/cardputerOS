@@ -26,6 +26,12 @@ function tool(name,description,...required){
     for(const key of required) properties[key]=key==="symbols"?{type:"array",items:{type:"string"}}:{type:"string"};
     return {type:"function",function:{name,description,parameters:{type:"object",properties,required,additionalProperties:false}}};
 }
+const canBeckon=typeof soraSkin==="number"&&soraSkin===1;
+let gesture="";
+const expressionTool=tool("set_expression","Set Sora expression to one of "+keys.join(", "),"key");
+if(canBeckon)expressionTool.function.parameters.properties.gesture={
+    type:"string",enum:["beckon"],description:"任意。ユーザーを誘うときだけ、キツネが前足でおいでおいでをする。"
+};
 const tools=[
     tool("git","One local czgit command in "+tree+", no shell. status --short, diff [--cached], ls-files, log --oneline, rev-parse HEAD, rev-parse --abbrev-ref HEAD, branch, worktree list."+
         (readonly?" Read only.":" Only when requested: add FILE (one JS/TS source), restore --staged FILE, diff --cached before commit -m MESSAGE (whole index, no quotes), branch NAME [BASE], switch BRANCH, worktree add TREE BRANCH, merge --ff-only BRANCH. New worktrees do not change the active tree."),"command"),
@@ -38,7 +44,7 @@ const tools=[
     tool("lsp_diagnostics","Check all TypeScript and TSX files"),
     tool("run_tests","Compile App.tsx and execute GUI on CardputerOS, checking key interactions"),
     tool("show_diff","Review actual git status and git diff without staging"),
-    tool("set_expression","Set Sora expression to one of "+keys.join(", "),"key")
+    expressionTool
 ];
 function test(){
     tested=false;
@@ -137,7 +143,9 @@ function execute(name,a){
     }
     case "set_expression":
         requireThat(keys.includes(a.key),"Invalid key");
-        face=a.key;soraExchange("開発中","開発中","Sync Strata",model,face,4);return face;
+        requireThat(a.gesture===undefined||(canBeckon&&a.gesture==="beckon"),"Invalid gesture");
+        gesture=a.gesture||"";
+        face=a.key;soraExchange("開発中","開発中","Sync Strata",model,face,4,gesture);return face;
     default:throw Error("Unknown tool");
     }
 }
@@ -202,7 +210,7 @@ async function develop(){
 try{
     const reply=await develop();
     event(1,"ソラ",reply,"","",true);
-    soraExchange(reply.slice(0,290),"完了","Sync Strata",model,face||"happy",4);
+    soraExchange(reply.slice(0,290),"完了","Sync Strata",model,face||"happy",4,gesture);
 }catch(e){
     soraExchange(String(e).slice(0,290),"失敗","Sync Strata",model,"worry",4);
     event(4,"開発中断",String(e),"","",true);

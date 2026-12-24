@@ -9,10 +9,13 @@ def extras(build):
     root = Path("examples/zclaw")
     art = root / "avatar"
     files = ["lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
-             f"{art}/shared=zclaw/shared", f"{art}/characters/B1.js=zclaw/characters/B1.js"]
+             f"{art}/shared=zclaw/shared"]
+    for skin in "B1 A2 A3 B3 C1 C4 D3".split():
+        files.append(f"{art}/characters/{skin}.js=zclaw/characters/{skin}.js")
     for name in ["Sora.js", "home.bin", "inference.mjs", "agent.mjs", "progress.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
         files.append(f"{root}/{name}=zclaw/{name}")
-    for part in "skin eye jacket smile goggles temple back bangs lock".split():
+    for part in ("skin eye jacket smile goggles temple back bangs lock "
+                 "ear fox paw forearm dome tentacle floppy shirt C4 flame").split():
         files.append(f"{art}/layers/{part}.spr=layers/{part}.spr")
     if (build / "hono/dist/index.js").is_file():
         files.extend([f"{build}/hono/dist=hono/dist", f"{build}/hono/LICENSE=hono/LICENSE"])

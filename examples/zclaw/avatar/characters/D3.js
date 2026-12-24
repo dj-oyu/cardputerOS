@@ -1,51 +1,127 @@
-import {W,H,c,rect,line,pill,oval,text,cyan,badge} from "../shared/draw.js";
-const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
+import {period} from "../shared/city.js";
+import {W,c,cache,bg,target,rect,line,pill,oval,text,cyan,badge} from "../shared/draw.js";
+const {sin,cos,round:R,max,PI}=Math;
 
-function grid(){
-    c.clear(0x010f10);badge("D3",0x71ffd3);
-    for(let x=0;x<=W;x+=19){
-        line(x,0,152+(x-152)*.6,23,0x10352f);
-        line(x,H,152+(x-152)*.6,81,0x10352f);
+let expression="calm",cachedHeight=0,cachedLight=-1;
+const base=[0x102841,0x09213a,0x23162f,0x010f10];
+const gridInk=[0x23516a,0x174761,0x492644,0x10352f];
+const rim=[0xb6efff,0x84f9ff,0xffb88d,0x66ffd3],keyLight=[7,6,5,2];
+function grid(chat=false){
+    const x=chat?206:152,h=chat?108:104;
+    const color=gridInk[period];
+    c.clear(base[period]);
+    for(let i=0;i<=W;i+=19){
+        line(i,0,x+(i-x)*.55,23,color);
+        line(i,h,x+(i-x)*.55,h-23,color);
     }
-    for(let i=1;i<=5;i++){const u=R(59*i/5);rect(0,5+i*16,u,1,0x10352f);rect(304-u,5+i*16,u,1,0x10352f)}
-    text(239,9,"3D / MESH",cyan);
+    for(let i=1;i<=5;i++){
+        const u=R(59*i/5);
+        rect(0,5+i*16,u,1,color);
+        rect(W-u,5+i*16,u,1,color);
+    }
+    if(!chat){badge("D3",0x71ffd3);text(239,9,"3D / MESH",cyan)}
 }
-function cat(t,m){
-    const yaw=sin(t*1.65)*.75,pitch=.13*cos(t*2),a=cos(yaw),b=sin(yaw),d=cos(pitch),e=sin(pitch);
-    function project(x,y,z){
-        const u=x*a+z*b,v=z*a-x*b,k=153/(200-v*d-y*e);
-        return [152+u*k,56+(y*d-v*e)*k+2*sin(3*t)];
+function backdrop(ctx){
+    if(cachedHeight!==ctx.height||cachedLight!==period){
+        cachedLight=period;
+        cachedHeight=ctx.height;
+        target(bg);grid(ctx.height===108);target(ctx);
     }
-    function edge(p,q,col){line(p[0],p[1],q[0],q[1],col)}
-    let last;
-    for(let i=0;i<=48;i++){
-        const u=i*PI/24,p=project(89*cos(u),7,55*sin(u));
-        if(last)edge(last,p,0x278577);
-        last=p;
+    ctx.drawImage(cache,0,0,0,0,W,ctx.height);
+}
+
+// Reuse the projected vertices. The same camera moves all wire, eyes,
+// whiskers and ear tips. No temporary vectors or trig per edge.
+const shell=new Float32Array(24*3),orbit=new Float32Array(48*3);
+for(let i=0;i<8;i++){
+    const u=cos(i*PI/4),v=sin(i*PI/4);
+    for(let j=0;j<3;j++){
+        const k=(j*8+i)*3;
+        shell[k]=u*(j===1?55:39);
+        shell[k+1]=v*(j===1?41:30);
+        shell[k+2]=j===0?-20:j===1?0:25;
     }
-    const green=0x66ffd3;
-    let prev;
-    for(let j=0;j<=8;j++){
-        const ang=PI*j/4,u=cos(ang),v=sin(ang);
-        const ring=[project(39*u,30*v,-20),project(55*u,41*v,0),project(39*u,30*v,25)];
-        if(prev)for(let i=0;i<3;i++){
-            edge(prev[i],ring[i],i===2?green:0x318a77);
-            if(i<2){edge(prev[i],ring[i+1],0x286654);edge(ring[i],ring[i+1],green)}
+}
+for(let i=0;i<48;i++){
+    orbit[3*i]=89*cos(i*PI/24);
+    orbit[3*i+1]=7;
+    orbit[3*i+2]=55*sin(i*PI/24);
+}
+const px=new Float32Array(48),py=new Float32Array(48);
+let ox,oy,a,b,d,e,cr,sr,lens;
+function project(i,x,y,z){
+    const u=x*a+z*b,v=z*a-x*b,w=y*d-v*e;
+    const k=lens/(200-v*d-y*e);
+    px[i]=ox+(u*cr-w*sr)*k;
+    py[i]=oy+(u*sr+w*cr)*k;
+}
+function vertexBuffer(points){
+    for(let i=0;i<points.length;i+=3)
+        project(i/3,points[i],points[i+1],points[i+2]);
+}
+function edge(i,j,color){line(px[i],py[i],px[j],py[j],color)}
+function cat(t,m,blink=0){
+    const chat=c.height===108,face=expression,thinking=face==="think";
+    const happy=face==="happy"||face==="laugh",shock=face==="shock";
+    const worried=face==="worry"||face==="puzzled",focus=face==="focus";
+    const yaw=sin(t*(thinking?2:1.32))*(focus?.14:thinking?.59:.41);
+    const pitch=.08*cos(t*2)+(thinking?.12:worried?-.075:0);
+    const roll=face==="curious"||face==="wink"?.17:face==="puzzled"?-.15:0;
+    a=cos(yaw);b=sin(yaw);d=cos(pitch);e=sin(pitch);cr=cos(roll);sr=sin(roll);
+    // Reserve the top 22 rows for the live clock and status, even on a tilt.
+    lens=chat?136:153;
+    ox=chat?206:152;oy=(chat?66:56)+1.5*sin(t*3);
+    const accent=worried?0xffac83:shock?0xffdc88:rim[period];
+    // Occlude the orbit against the moving face, even when the head turns.
+    project(0,0,0,35);
+    const faceX=px[0],faceY=py[0];
+    vertexBuffer(orbit);
+    const sweep=Math.floor(t*26)%48;
+    for(let i=0;i<48;i++){
+        const dx=px[i]-faceX,dy=py[i]-faceY;
+        if(dx*dx+dy*dy<28*28)continue;
+        edge(i,(i+1)%48,thinking&&(sweep-i+48)%48<6?0xecffbe:0x278577);
+    }
+    vertexBuffer(shell);
+    for(let j=0;j<3;j++)for(let i=0;i<8;i++){
+        const p=j*8+i,q=j*8+(i+1)%8;
+        // Sun moves from the upper right to overhead to the left.
+        const bright=j===2&&i===keyLight[period]&&!worried;
+        edge(p,q,bright?0xfff7cf:j===2?accent:j===1?0x42bba6:0x1c504b);
+        if(j<2){edge(p,q+8,0x245c52);edge(p,p+8,j?accent:0x318a77)}
+    }
+    for(let s=-1;s<=1;s+=2){
+        const flick=s>0&&(m||face==="curious")?5:0;
+        project(24,(48-flick)*s,(chat?-48:-54)+(worried?10:0)+flick+3*sin(t*4+s),6+flick);
+        project(25,14*s,-35,8);project(26,48*s,-14,7);project(27,32*s,-22,24);
+        edge(24,25,accent);edge(24,26,accent);edge(24,27,accent);
+        for(let i=0;i<3;i++){
+            project(24,s*27,9+i*3,31);project(25,s*60,3+i*12,29);
+            edge(24,25,accent);
         }
-        prev=ring;
+        project(24,16*s,-4,35);
+        const x=px[24],y=py[24];
+        if(happy||(face==="wink"&&s<0)){
+            c.strokeQuad(x-6,y+2,x,y-9,x+6,y+2,2.5,accent);
+        }else{
+            const h=R((shock?15:face==="deadpan"||face==="smug"?4:11)*(1-blink));
+            if(h<5)rect(x-4,y,9,2,accent);
+            else pill(x-3,y-h/2,7,h,2,accent);
+            if(worried||focus){
+                const tilt=focus?2:-2;
+                line(x-5*s,y-10+tilt,x+5*s,y-10-tilt,accent);
+            }
+        }
     }
-    for(const s of [-1,1]){
-        const tip=project(48*s,-54+4*sin(t*4+s),6);
-        for(const p of [[14*s,-35,8],[48*s,-14,7],[32*s,-22,24]]) edge(tip,project(...p),green);
-        const [x,y]=project(16*s,-4,35);
-        pill(x-3,y-6,7,t%3<.15?3:14,2,green);
-        for(let i=0;i<3;i++)edge(project(s*27,9+i*3,31),project(s*60,3+i*12,29),green);
-    }
-    const [x,y]=project(0,10,38);
-    oval(x,y,5,m,green);
+    project(24,0,10,38);
+    const x=px[24],y=py[24];
+    if(shock||face==="laugh"||m)oval(x,y,5,max(1,shock?5:face==="laugh"?4:R(m)),accent);
+    else if(face==="deadpan"||focus)rect(x-4,y,9,2,accent);
+    else c.strokeQuad(x-5,y,x,y+(worried?-6:happy?7:4),x+5,y,2,accent);
 }
-
 
 export default {
-    id:"D3",label:"Wireframe / software preview",background:grid,fallback:cat
+    id:"D3",name:"ワイヤー猫",homeX:8,restMouth:0,label:"Wireframe / software preview",
+    background:grid,fallback:cat,backdrop,draw:cat,
+    setExpression(key){expression=key}
 };

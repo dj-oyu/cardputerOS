@@ -1,14 +1,25 @@
-import Sora from "./characters/B1.js";
-import {initStage} from "./shared/draw.js";
+import B1 from "./characters/B1.js";
+import A2 from "./characters/A2.js";
+import A3 from "./characters/A3.js";
+import B3 from "./characters/B3.js";
+import C1 from "./characters/C1.js";
+import C4 from "./characters/C4.js";
+import D3 from "./characters/D3.js";
+import {initStage,pill,rect,target} from "./shared/draw.js";
 import {art,bindRig,portrait} from "./shared/motion.js";
-import {configureSky} from "./shared/city.js";
+import {configureSky,fallbackClock,updateLight} from "./shared/city.js";
 import {createExpressionControl,keys} from "./shared/expression.js";
 const expression=createExpressionControl();
 
 const h=UI.createElement;
 initStage();
+const scenes=[B1,A2,A3,B3,C1,C4,D3];
+let Sora=scenes[typeof soraSkin==="number"?soraSkin:0]||B1;
+let lastMinute=updateLight();
+if(Sora.chatBackdrop)Sora.backdrop=Sora.chatBackdrop;
 bindRig(Sora);
-if(!art)throw Error("Missing Sora layers");
+if(Sora.parts&&!art){Sora=B1;bindRig(Sora)}
+if(Sora.parts&&!art)throw Error("Missing Sora layers");
 let draft=soraDraft, pages=[], page=0, speaking=0, busy=false, painted=false;
 let file="",lastFace="calm";
 let pending=null,review=null,reviewPage=0;
@@ -93,13 +104,36 @@ function display(text){
     }
     if(line)lines.push(line);
     pages=[];
-    for(let i=0;i<lines.length;i+=3)pages.push(lines.slice(i,i+3).join(" "));
+    for(let i=0;i<lines.length;i+=3)pages.push(lines.slice(i,i+3));
     page=0;
     showPage();
 }
+let caption;
 function showPage(){
-    configureSky({visible:true,balloon:pages[page]||"何を作ろう？"});
+    caption=pages[page]||["何を作ろう？"];
+    if(Sora===B1)configureSky({visible:true,balloon:caption.join(" ")});
     painted=false;
+}
+function overlay(ctx){
+    target(ctx);
+    fallbackClock();
+    const x=Sora.homeX,edge=x<100?x+103:x;
+    const accent=busy?0xffd780:0x90efff;
+    if(Sora!==C4){
+        pill(224,4,74,17,4,0x0b1835);
+        ctx.drawLabel(busy?"考え中":"ZCLAW",231,5,56,accent,1);
+        rect(288,11,4,4,accent);
+    }
+    if(Sora===A3 || Sora===D3 || Sora===C1){
+        const rim=Sora===A3?0xbda6ff:Sora===C1?0xffaa62:0x5eeac2;
+        pill(x-1,28,106,57,8,rim);
+        for(let i=-1;i<=7;i++)rect(edge+(x<100?-1:i-8),63+i,10-i,1,rim);
+    }
+    pill(x,29,104,55,7,0x0b1835);
+    for(let i=0;i<7;i++)rect(edge+(x<100?0:i-7),63+i,8-i,1,0x0b1835);
+    const top=29+Math.round((55-caption.length*16)/2);
+    for(let i=0;i<caption.length;i++)
+        ctx.drawLabel(caption[i],x+5,top+i*16,95,0xf6fbff,1);
 }
 function turnPage(step){
     page=Math.max(0,Math.min(pages.length-1,page+step));
@@ -121,12 +155,16 @@ function update(){
     }
     const face=busy?null:soraExchange(0);
     if(busy)expression.call(Sora,{key:"think",seconds:60},performance.now());
-    else if(face&&keys.includes(face.key)&&face.seconds>=.25)expression.call(Sora,face,performance.now());
+    else if(face&&keys.includes(face.key)&&face.seconds>=.25){
+        expression.call(Sora,{key:face.key,seconds:face.seconds},performance.now());
+        if(soraMotion&&face.gesture==="beckon"&&Sora===A2)A2.beckon();
+    }
     else expression.reset(Sora);
     display(busy?"考え中…":text||"何を作ろう？");
     return true;
 }
 update();
+if(soraMotion&&Sora===A2&&!busy&&!soraDraft)A2.beckon();
 tree=/^\/wt\/([A-Za-z0-9_-]{1,16})\//.exec(file)?.[1]||"";
 function animate(ctx,now){
     if(busy&&update())setTimeout(redraw,0);
@@ -134,8 +172,11 @@ function animate(ctx,now){
         const key=expression.update(Sora,performance.now());
         if(key!==lastFace){painted=false;lastFace=key}
     }
-    if(!soraMotion&&painted)return;
+    const minute=updateLight();
+    if(!soraMotion&&painted&&lastMinute===minute)return;
+    lastMinute=minute;
     portrait(Sora,ctx,soraMotion?now*.001:1,soraMotion&&performance.now()<speaking?3:0);
+    if(Sora!==B1)overlay(ctx);
     painted=true;
 }
 function change(value){

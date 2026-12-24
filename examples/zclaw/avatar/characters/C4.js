@@ -1,6 +1,8 @@
-import {W,c,rect,dot,oval,spark,ink,white,poly,badge} from "../shared/draw.js";
-import {ellipse,faceFrame,faceSprite,faceOval,mouth} from "../shared/motion.js";
-const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
+import {period} from "../shared/city.js";
+import {randomBelow} from "../shared/clouds.js";
+import {W,c,cache,bg,mixRGB,rect,dot,oval,spark,ink,white,poly,badge} from "../shared/draw.js";
+import {art,scale,offset,createRig,ellipse,faceFrame,faceSprite,faceOval,faceStroke,mouth} from "../shared/motion.js";
+const {sin,cos,round:R,abs,max}=Math;
 
 function pine(x,y,s,col){
     rect(x-1,y-s,3,s,col);
@@ -52,20 +54,99 @@ function fire(t,m){
     oval(x,y+7,3,m,0x741e2c);
     for(let i=0;i<4;i++){dot(148+i*19,98,8,0x302943);oval(148+i*19,95,7,4,0x8278a5)}
 }
-function fireParts(t,m){
-    // The root stays in the stone ring even as the upper flame flickers.
-    const a=.064*sin(t*5)+.035*cos(t*8);
-    faceFrame(158,102,a,1+2*sin(t*7)/54,1+3*cos(t*6)/61);
+
+let expression="calm",cachedHeight=0,cachedLight=-1;
+const skyTop=[0x7ab5e6,0x307dd3,0x803b82],skyEdge=[0xf7e8cf,0xb5eaf9,0xff9c61];
+const sunY=[20,9,25],wash=[0xb7e7ff,0x76cbed,0xf97747],strength=[79,57,45];
+const embers=new Uint8Array(18);
+function lightCamp(){
+    for(let i=0;i<embers.length;i++)embers[i]=randomBelow(96);
+    if(period===3)return;
+    // Reuse the mountain silhouettes, replacing only the strip of night sky.
+    const tint=wash[period],alpha=strength[period];
+    bg.fillTriangle(0,0,W,0,W,108,tint,alpha);
+    bg.fillTriangle(0,0,W,108,0,108,tint,alpha);
+    for(let y=0;y<20;y++)bg.fillRect(0,y,W,1,mixRGB(skyTop[period],skyEdge[period],y/19));
+    // The valley under the old crescent extends lower than the other ridges.
+    bg.fillTriangle(196,20,286,20,242,39,skyEdge[period],255);
+    bg.fillCircle(245,sunY[period],period===2?10:7,period===2?0xffeb98:0xfff9cd);
+    if(period===2)bg.fillRect(235,31,20,2,0xffb674);
+    if(period===0){
+        for(let i=0;i<3;i++){
+            const x=134+i*14,y=10+(embers[i]%9);
+            bg.drawLine(x-3,y-2,x,y,0x445474);bg.drawLine(x,y,x+3,y-2,0x445474);
+        }
+    }
+}
+const root=createRig(1);
+function flameKey(k,t){
+    const lean=expression==="curious"||expression==="wink"?.17:
+        expression==="puzzled"?-.16:expression==="think"?.09*sin(t*2.5):0;
+    root.key(k,0,-1,158,102,lean+.048*sin(t*5)+.021*cos(t*8));
+}
+
+// The bottom of the 154px study contains a baked English caption. In chat,
+// retain only the landscape above it, including the hearth and the cabin.
+function backdrop(ctx){
+    if(cachedHeight!==ctx.height||cachedLight!==period){
+        cachedLight=period;
+        cachedHeight=ctx.height;
+        const height=ctx.height===108?142:ctx.height;
+        bg.clear(0x101337);
+        bg.drawSprite(art.C4,W/2,height/2,ctx.height===108?W:W*scale,height,0);
+        if(ctx.height===108){bg.fillRect(4,1,33,19,0x101337);lightCamp()}
+    }
+    ctx.drawImage(cache,0,0,0,0,W,ctx.height);
+}
+function fireParts(t,m,blink){
+    const chat=c.height===108;
+    const size=chat?142/154:scale;
+    const e=expression,happy=e==="happy"||e==="laugh",worry=e==="worry"||e==="puzzled";
+    const shock=e==="shock",thinking=e==="think",focus=e==="focus";
+    const pose=root.pose(t,flameKey);
+    const x=chat?(pose[7]-offset)/scale:pose[7],y=pose[8]*size/scale;
+    const flameScale=size/scale,heat=happy||shock?1.08:worry?.94:1;
+    // The root stays inside the stone ring and the face shares the flame pivot.
+    faceFrame(x,y,Math.atan2(pose[10],pose[9]),flameScale*(1+.035*sin(t*7)),
+        flameScale*(heat+.042*cos(t*6)));
     faceSprite("flame",0,0,54,61,.5,.94);
-    for(let s=-1;s<=1;s+=2)faceOval(8*s,-19,1.6,3,0x25131b);
-    mouth(0,-14,3,m,0x2b1621);
-    for(let i=0;i<5;i++){
-        const p=(i*.2+t*.67)%1;
-        ellipse(158+15*sin(t*2+i*4),56-p*26,1,1,p<.6?0xffed64:0xf87421);
+    const ink=0x361220;
+    for(let s=-1;s<=1;s+=2){
+        const u=8*s;
+        if(happy || (e==="wink"&&s<0)){
+            faceStroke(u-3,-18,u,-24,u+3,-18,2,ink);
+        }else{
+            const r=shock?4:e==="deadpan"||e==="smug"?1:3;
+            faceOval(u+(thinking?1.4:0),thinking?-21:-19,shock?2.5:1.7,max(.7,r*(1-blink)),ink);
+            if(focus||worry||e==="curious"){
+                const slope=focus?2:worry?-2:0;
+                faceStroke(u-3*s,-24+slope,u,-24,u+3*s,-24-slope,1.5,ink);
+            }
+        }
+        if(happy||e==="wink")faceOval(12*s,-15,2,1,0xff8042);
+    }
+    if(worry&&!m)faceStroke(-3,-12,0,-16,3,-12,1.8,ink);
+    else if((happy||e==="smug"||e==="wink")&&!m&&e!=="laugh")
+        faceStroke(-4,-15,0,-10,4,-15,2,ink);
+    else mouth(0,-13,shock?3:e==="laugh"?5:3,max(m,shock?5:e==="laugh"?4:0),ink);
+    // Each ember follows a stable path. Quiet the hearth while pondering.
+    for(let i=0;i<(thinking?2:6);i++){
+        const p=(embers[i]/96+t*(.26+embers[i+6]/300))%1;
+        const drift=(embers[i+12]-48)*.3;
+        ellipse(x+flameScale*(drift+3*sin(t*2+i*4)+p*6),
+            y-flameScale*(42+p*(20+embers[i]/5)),1,1,p<.55?0xffed64:0xff7421);
+    }
+    if(chat&&period===3){
+        const glint=sin(t*5)+.45*cos(t*8);
+        rect(144,98,5,1,glint>0?0xffb453:0xce7a36);
+        rect(170,97,4,1,glint>.55?0xffcd75:0xd98848);
     }
 }
 
 export default {
-    id:"C4",label:"Waiting for input",background:camp,fallback:fire,
-    parts:["flame"],draw:fireParts
+    id:"C4",name:"焚き火",asset:"flame",homeX:192,restMouth:0,
+    label:"Waiting for input",background:camp,fallback:fire,
+    parts:["C4","flame"],backdrop,draw:fireParts,
+    reset(){cachedHeight=0;expression="calm"},
+    setExpression(key){expression=key}
 };
