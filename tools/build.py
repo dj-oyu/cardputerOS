@@ -463,8 +463,13 @@ def main():
         target = "aarch64-unknown-none"
         dest = os.path.abspath(os.path.join(bdir, "oxide"))
         search = os.path.abspath(os.path.join(bdir, "gen", "lib_node", "libmemchr.rlib"))
+        features = ["shell"]
+        if "CZ_ZCLAW" in args.D:
+            features.append("zclaw")
+        if "CZ_OXIDE_SOURCE_BUILTINS" not in args.D:
+            features.append("static-builtins")
         subprocess.run(["cargo", "rustc", "--release", "--locked", "--offline",
-                        "--features", "shell,zclaw" if "CZ_ZCLAW" in args.D else "shell", "--manifest-path", "lib/oxide/Cargo.toml",
+                        "--features", ",".join(features), "--manifest-path", "lib/oxide/Cargo.toml",
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
                        env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
         runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))

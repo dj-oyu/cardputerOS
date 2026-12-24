@@ -11,20 +11,22 @@
 #include "../node/limit.h"
 
 #define OXIDE_STACK (1u << 20)
-extern int oxide_execute(const u8 *data, size_t size, bool cached, bool gui);
+extern int oxide_execute(const u8 *data, size_t size, bool cached, bool gui, bool emit);
 
 typedef struct {
     cz_tty_t *tty;
     node_view_t *view;
     node_io_t io;
     const char *input;
-    bool literal, prepare, stopped, reading, exiting;
+    bool literal, prepare, emit, stopped, reading, exiting;
     int argc, exit_code;
     size_t limit, live, peak, stack_floor;
     u8 allocations;
 #ifdef CZ_OXIDE_METRICS
     u64 start_us, ready_us;
     bool cache_hit;
+    size_t image_bytes;
+    u64 entry_us;
 #endif
 #ifdef CZ_FRAME_STATS
     size_t frame[4];
@@ -124,6 +126,8 @@ const char *oxide_arg(int index)
 
 static void wake(void *sem) { cz_sem_post(sem); }
 
+#include "bytecode.h"
+
 static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
 {
     cz_heap_stats_t heap;
@@ -135,11 +139,14 @@ static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
     cz_sem_init(&r->io.ready, 0);
     cz_proc_set_notify(&r->io.ready);
     cz_shell_watch_input(r->tty, wake, &r->io.ready);
-    int rc = oxide_execute(src, len, cached, r->view != NULL);
+    int rc = oxide_execute(src, len, cached, r->view != NULL, r->emit);
     cz_shell_watch_input(r->tty, NULL, NULL);
     cz_proc_set_notify(NULL);
     node_io_close(&r->io);
     oxide_fs_shutdown(&r->io);
+    /* A stop observed inside a GUI callback can surface as a JS throw.
+     * GUI entries bypass run(), so preserve its cancellation status here. */
+    if (r->view && r->stopped) return 130;
     return rc;
 }
 
@@ -199,11 +206,12 @@ static int execute(launch_t *r)
 {
     char error[256] = {0};
     const char *ext = strrchr(r->input, '.');
-    if (r->prepare) {
+    if (r->prepare || r->emit) {
         if (ext && !strcmp(ext, ".cjs")) {
             cz_tty_puts(r->tty, "node: CommonJS entries use the module loader\n");
             return 1;
         }
+        if (r->emit) return execute_file(r, NULL);
         cz_czc_info_t info;
         int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
         if (rc) cz_tty_printf(r->tty, "node: %s\n", error);
@@ -254,15 +262,16 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
     if (node_memory_limit(tty, &argc, &argv, &limit)) return 1;
     bool literal = argc > 1 && !strcmp(argv[1], "-e");
     bool prepare = argc > 1 && !strcmp(argv[1], "--prepare");
-    int first = literal || prepare ? 3 : 2;
-    if (argc < first || (prepare && argc != first)) {
-        cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] /sd/file.ts [args] | node -e 'script' | node --prepare /sd/file.ts\n");
+    bool emit = argc > 1 && !strcmp(argv[1], "--prepare-bytecode");
+    int first = literal || prepare || emit ? 3 : 2;
+    if (argc < first || ((prepare || emit) && argc != first)) {
+        cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] /sd/file.ts [args] | node -e 'script' | node --prepare|--prepare-bytecode /sd/file.ts\n");
         return 1;
     }
     char path[CZ_PATH_MAX];
     if (!literal && cz_shell_path(tty, argv[first-1], path, sizeof(path))) return 1;
     launch_t r = {.tty = tty, .literal = literal, .prepare = prepare, .input = literal ? argv[2] : path,
-                  .limit = limit, .argc = argc - first, .argv = argv + first, .status = 1};
+                  .emit = emit, .limit = limit, .argc = argc - first, .argv = argv + first, .status = 1};
     if (job) run(&r);
     else {
         cz_sem_init(&r.done, 0);
@@ -275,7 +284,7 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
 static int foreground(cz_tty_t *t, int n, char **v) { return launch(t, n, v, false); }
 static int background(cz_tty_t *t, int n, char **v) { return launch(t, n, v, true); }
 static const cz_shell_job_t node_job = {OXIDE_STACK, background};
-CZ_SHELL_CMD_JOB(node, "node [--prepare] /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
+CZ_SHELL_CMD_JOB(node, "node [--prepare|--prepare-bytecode] /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
 
 const char *oxide_entry(void);
 void oxide_frame_done(size_t collections)
@@ -297,11 +306,12 @@ const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *ou
 #ifdef CZ_OXIDE_METRICS
             if (!err && n == 1 && vm->start_us) {
                 u64 now = cz_time_us();
-                CZ_LOGI("jsapp", "mount_us=%llu prepare_us=%llu vm_us=%llu cache_hit=%d peak=%zu live=%zu",
+                CZ_LOGI("jsapp", "mount_us=%llu prepare_us=%llu vm_us=%llu cache_hit=%d peak=%zu live=%zu image=%zu entry_us=%llu",
                         (unsigned long long)(now - vm->start_us),
                         (unsigned long long)(vm->ready_us - vm->start_us),
                         (unsigned long long)(now - vm->ready_us),
-                        (int)vm->cache_hit, vm->peak, vm->live);
+                        (int)vm->cache_hit, vm->peak, vm->live, vm->image_bytes,
+                        (unsigned long long)vm->entry_us);
                 vm->start_us = 0;
             }
 #endif

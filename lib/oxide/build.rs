@@ -1,0 +1,53 @@
+// The device frontend is no_std. Use its exact parser with std on the
+// host, including the Linux stack guard's ::core::fs and thread_local!.
+#![allow(dead_code, unused_imports, unexpected_cfgs)]
+extern crate alloc;
+extern crate std as core;
+#[path = "../../third_party/quickjs-oxide/frontend/src/engine/mod.rs"]
+mod engine;
+#[path = "../../third_party/quickjs-oxide/frontend/src/source/mod.rs"]
+mod source;
+use std::{env, fs, path::PathBuf};
+use engine::api::image::{compile_script_image_rust, DebugInfoMode};
+
+fn floor() -> usize {
+    usize::MAX // Ask the parser to discover the host thread's stack bounds.
+}
+
+fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../../third_party/quickjs-oxide/frontend/src");
+    if env::var_os("CARGO_FEATURE_SHELL").is_none() {
+        return;
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let precompile = env::var_os("CARGO_FEATURE_STATIC_BUILTINS").is_some();
+    let mut module = String::new();
+    let mut add = |id: &str, name: &str, js: &[u8]| {
+        let expr = if precompile {
+            compile_script_image_rust(js, name, DebugInfoMode::StripSource)
+                .unwrap_or_else(|e| panic!("Oxide builtin {name}: {e}"))
+        } else {
+            fs::write(out.join(name), js).unwrap();
+            format!("(include_bytes!({name:?}), {name:?})")
+        };
+        module.push_str(&format!("static {id}: Builtin = {expr};\n"));
+    };
+    for (id, path) in [
+        ("EVENTS", "events.js"),
+        ("RUNTIME", "../node/sd/runtime.js"),
+        ("QUEUES", "../node/sd/task-queues.js"),
+        ("BYTES", "../node/sd/bytes.js"),
+        ("URL", "../node/sd/web-url.js"),
+        ("WEB_EVENTS", "../node/sd/web-events.js"),
+        ("BINDINGS", "bindings.js"),
+        ("UI", "../node/sd/ui.js"),
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+        let js = fs::read(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        add(id, path.rsplit('/').next().unwrap(), &js);
+    }
+    add("ENTRY", "entry.js", b"globalThis.__czExports?.default");
+    add("EXIT", "exit.js", b"process._emitExit?.() ?? process.exitCode");
+    fs::write(out.join("builtins.rs"), module).unwrap();
+}

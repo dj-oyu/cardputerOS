@@ -8,7 +8,14 @@ crate-type=["staticlib"]
 [dependencies]
 quickjs-oxide-core={path="../../third_party/quickjs-oxide/core"}
 frontend={path="../../third_party/quickjs-oxide/frontend"}
+[build-dependencies]
+# The compiler runs on the build host. Keep A53 intrinsics in the device VM.
+quickjs-oxide-core={path="../../third_party/quickjs-oxide/core",features=["stock","image-encode"]}
+oxide-regexp={package="quickjs-oxide-regexp",path="../../third_party/quickjs-oxide/regexp"}
+num-bigint={version="=0.5.1",default-features=false}
+num-traits={version="=0.2.19",default-features=false}
 [features]
+static-builtins=["quickjs-oxide-core/static-code"]
 zclaw=[]
 shell=["frontend/thread-stack"]
 pmu=['quickjs-oxide-core/pmu']
