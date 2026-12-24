@@ -31,7 +31,7 @@
 ### 2.3 Two-Pass Tile-Based Deferred Rendering (TBDR)
 Target surface: `320×170` (or caller-specified `w×h` up to `320×170`, 64×64 tiles → `tx = (w+63)/64 = 5`, `ty = (h+63)/64 = 3`, **15 tiles total**):
 
-Positions and edges, as measured (run 53): the vertex shader's `FTOI` cuts towards zero, so a corner moves up to 1/16
+Positions and edges, as measured (run 60): the vertex shader's `FTOI` cuts towards zero, so a corner moves up to 1/16
 pixel towards the centre of the viewport; a pixel whose centre lies exactly on a vertical edge belongs to the triangle on
 its left, the opposite of the usual rule. Clear colours are rounded by `cz_v3d_565()`, the way the tile store rounds a face.
 
@@ -40,7 +40,7 @@ its left, the opposite of the usual rule. Clear colours are rounded by `cz_v3d_5
    - `0x06` **Start Tile Binning**
    - `0x66` **Clip Window**: `(0, 0, w, h)`
    - `0x60` **Configuration Bits**: enable forward/reverse faces (per GL cull state), early-Z / depth test enable. Bit 2 (clockwise primitives) must be set for
-     OpenGL's counter-clockwise front, because Y points down; Mesa sets it too. Without it culling drops the front faces (run 53).
+     OpenGL's counter-clockwise front, because Y points down; Mesa sets it too. Without it culling drops the front faces (run 60).
    - `0x67` **Viewport Offset**: `(w/2 * 16, h/2 * 16)` in 12.4 fixed-point (or `(0, 0)` when TinyGL supplies screen-space 12.4 X/Y directly!).
    - `0x41` **NV Shader State**: points to 16-byte NV Shader Record (`flag_bits`, `shaded_vertex_stride`, `num_varyings`, `fs_code_bus`, `fs_uniforms_bus`, `vertex_data_bus`).
    - `0x21` **Vertex Array Primitives**: `mode = TRIANGLES (4)`, `count`, `first_vertex = 0`.
@@ -107,13 +107,13 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d tri`: submits a minimal HW-rendered Gouraud triangle via `cz_v3d_submit_frame()`, checks non-zero RGB565 output pixels, prints frame time (us) & pixel count, and optionally displays on LCD.
 - `v3d gltest`: renders a 3D lit rotating cube through **TinyGL Option A (`glMatrixMode` / `glFrustum` / `glRotatef` / `glBegin(GL_TRIANGLES)` / `glEnd`) → V3D HW**, verifies non-zero pixels & frame time, and displays on LCD.
 - `v3d earlyz on|off|test`: early-Z, an experiment that is off by default. On the device it took 18% off a
-  scene drawn front to back and nothing off `v3dbench stress`, without a wrong pixel (run 51). The V3D then drops hidden quads before their pixels are shaded, in draws with a depth test; without
+  scene drawn front to back and nothing off `v3dbench stress`, without a wrong pixel (run 58). The V3D then drops hidden quads before their pixels are shaded, in draws with a depth test; without
   it every pixel is shaded and the depth test comes last. It pays when near things are drawn first. `test` draws
   four scenes both ways (front to back, back to front, crossing triangles, equal depths), compares every
   pixel and prints render times, fragment cycles and clipped quads. `tests/device/earlyz.czb` runs it.
 - `v3d pack [on|off]`: runs the triangle, vertex and light raytracing shaders packed (the default) or as
   emitted, and prints their lengths. `tests/device/qpupack.czb` compares the two; on the device
-  packing took 12% off the light raytracer and 1.5% off `v3dbench stress` (run 51).
+  packing took 12% off the light raytracer and 1.5% off `v3dbench stress` (run 58).
 - `v3d irq on|off`: pass completion by interrupt or by polling (default off: see section 5).
 - `v3d rtstop <k>`: bring-up. Rebuilds the raytrace shader so that it ends before stage `k` (2..11),
   or after the first `k - 100` instructions when `k >= 100`, with a constant magenta, so you can find
@@ -242,7 +242,7 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   sleeping (`dry`); 43.8 fps with `swap` (27.8 with the swap before the transfer), every swapped
   byte checked. Alone the swap takes 15 ms (one byte per DMA beat) and the SPI transfer 20.9 ms at 41.7 MHz.
   Without the swap a frame is binning + rendering (0.2 ms for the cube) and then SPI, one after the
-  other: SPI is 99% of it, and a second buffer would gain 1% (`overlap`). At 62.5 MHz (the default since run 52)
+  other: SPI is 99% of it, and a second buffer would gain 1% (`overlap`). At 62.5 MHz (the default since run 59)
   it runs at 70 fps. `bars` sends the `lcd test` colour bars
   through the same chain to compare the panel's colours. Building blocks and their
   measurements: `v3d dmaprobe 1..7`. Pitfalls found on the way: with `CZ_DMA_TI_TDMODE`, YLENGTH n

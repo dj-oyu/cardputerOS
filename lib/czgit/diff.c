@@ -431,6 +431,8 @@ int czgit_changes(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         if (strcmp(state,q->message)) return -1;
     }
     if (q->op==CZGIT_STATUS) return virtual_status(db,q,out);
+    /* Bind a complete staged review to the index it actually read. */
+    if (q->op==CZGIT_CACHED && czgit_index_token(db,q->branch,out->token)<0) return -1;
     if (q->op!=CZGIT_LS || czgit_packed(db)) return virtual_changes(db,q,out);
 #endif
     snprintf(root,sizeof root,CZGIT_ROOT "%s",tree);

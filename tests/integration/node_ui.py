@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     loop = Path(tmp) / "loop.js"
     loop.write_text("export default function App(){while(true){}}")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
-                    "-B", b, "-o", card, "--extra", f"{b}/tools/typescript=tools/typescript",
+                    "-B", b, "-o", card,
                     "--extra", "lib/node/sd=tools/node", "--extra", "examples/node/Counter.tsx=Counter.tsx",
                     "--extra", f"{loop}=loop.js"], check=True)
     steps = [

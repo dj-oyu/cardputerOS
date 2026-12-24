@@ -578,6 +578,7 @@ int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen,
         }
 #endif
         bool ctrl = (k.mods & CZ_MOD_CTRL) != 0;
+        if (ctrl && k.code == CZ_KEY_ENTER) continue;
         if (k.code == CZ_KEY_ESC)
             break;
         if (k.code == CZ_KEY_ENTER) {

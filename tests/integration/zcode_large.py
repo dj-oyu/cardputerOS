@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "key END; sleep 0.5; type a; sleep 0.5; shot @limit.png",
         "key f+ctrl; sleep 0.3; type needle; key ENTER; sleep 0.6; shot @tail.png",
         "type target; key z+ctrl; key y+ctrl; key s+ctrl; sleep 3; shot @saved.png",
-        r"key ESC; key UP; key ENTER; sleep 0.6; serial app zcode\n; sleep 2",
+        r"key m+ctrl; key UP; key ENTER; sleep 0.6; serial app zcode\n; sleep 2",
         "key f+ctrl; sleep 0.3; type target; key ENTER; sleep 0.5; shot @reopen.png",
         "type edited; key s+ctrl; sleep 3; key ESC; sleep 0.5",
     ]

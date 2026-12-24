@@ -18,106 +18,8 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     card = Path(tmp) / "node.img"
     files = Path(tmp) / "scripts"
     files.mkdir()
-    pkg = files / "node_modules/example"
-    pkg.mkdir(parents=True)
-    (pkg / "package.json").write_text('{"main":"lib"}')
-    (pkg / "lib").mkdir()
-    (pkg / "lib/index.js").write_text("module.exports = require('../answer').value;")
-    (pkg / "answer.json").write_text('{"value":42}')
-    mapped = files / "node_modules/@scope/mapped"
-    (mapped / "lib").mkdir(parents=True)
-    (mapped / "package.json").write_text("""{
-      "name":"@scope/mapped", "type":"module",
-      "exports":{
-        ".":{"import":"./esm.js","require":"./main.cjs","default":null},
-        "./*":"./lib/*.cjs", "./feature/*":"./lib/*.json",
-        "./hidden":null, "./missing":"./esm", "./esm":"./esm.js",
-        "./fallback":["../outside","./main.cjs"], "./invalid":"./%2e%2e/outside",
-        "./numeric":{"0":"./main.cjs"}, "./first":{"default":"./main.cjs","require":null}
-      },
-      "imports":{"#local/*":"./lib/*.json","#dep":"example","#path":"path"}
-    }""")
-    (mapped / "lib/data.json").write_text('{"value":42}')
-    (mapped / "lib/hidden.cjs").write_text("module.exports = 0")
-    (mapped / "esm.js").write_text('import answer from "#dep"; export default answer + 1')
-    (mapped / "main.cjs").write_text("""
-const data = require("#local/data");
-if (data !== require("@scope/mapped/feature/data") || data.value !== require("#dep") ||
-    require("#path") !== require("node:path")) throw Error("package imports");
-module.exports = data;
-""")
-    (files / "a.cjs").write_text("""
-exports.stage = "starting";
-exports.partial = require("./b").partial;
-exports.stage = "ready";
-""")
-    (files / "b.js").write_text("exports.partial = require('./a.cjs').stage;")
-    (files / "retry.js").write_text("""
-if (!globalThis.first) { globalThis.first = true; throw Error("once"); }
-module.exports = "ok";
-""")
-    (files / "entry.cjs").write_text("""#!/usr/bin/env node
-if (require.main !== module || this !== exports || __dirname !== "/sd/scripts" ||
-    __filename !== process.argv[1]) throw Error("entry");
-if (require("perf_hooks").performance !== performance) throw Error("CJS perf");
-if (!require("fs").readFileSync(__filename,"utf8").startsWith("#!")) throw Error("CJS file read");
-let pending = true;
-Promise.resolve().then(()=>pending=false);
-const tickOrder = [];
-queueMicrotask(()=>tickOrder.push("micro"));
-process.nextTick(()=>{
-    if (!pending) throw Error("CommonJS tick ran after promise");
-    tickOrder.push("tick");
-    Promise.resolve().then(()=>tickOrder.push("promise"));
-    process.nextTick(()=>tickOrder.push("nested"));
-});
-const a = require("./a.cjs");
-if (a.partial !== "starting" || a.stage !== "ready" ||
-    require.cache[require.resolve("./a.cjs")].exports !== a) throw Error("cycle");
-if (require("example") !== 42) throw Error("package");
-const mapped = require("@scope/mapped");
-if (mapped.value !== 42 || mapped !== require("@scope/mapped/fallback") ||
-    mapped !== require("@scope/mapped/first") ||
-    !require.resolve("@scope/mapped").endsWith("/main.cjs")) throw Error("exports");
-for (const [id,code] of [
-    ["@scope/mapped/hidden","ERR_PACKAGE_PATH_NOT_EXPORTED"],
-    ["@scope/mapped/missing","MODULE_NOT_FOUND"],
-    ["@scope/mapped/invalid","ERR_INVALID_PACKAGE_TARGET"],
-    ["@scope/mapped/feature/%2e%2e/data","ERR_INVALID_MODULE_SPECIFIER"],
-    ["@scope/mapped/numeric","ERR_INVALID_PACKAGE_CONFIG"],
-    ["@scope/mapped/esm","ERR_REQUIRE_ESM"],
-    ["#local/data","ERR_PACKAGE_IMPORT_NOT_DEFINED"]
-]) {
-    try { require(id); } catch(e) { if (e.code === code) continue; throw e; }
-    throw Error("unexpected success " + id);
-}
-try { require("./retry"); } catch (e) { if (e.message !== "once") throw e; }
-if (require("./retry") !== "ok") throw Error("failed cache");
-let missing = false;
-try { require("absent"); } catch(e) { missing = e.code === "MODULE_NOT_FOUND"; }
-if (!missing || !pending || require("buffer").Buffer !== Buffer) throw Error("require");
-if (typeof require("stream/consumers").bytes!=="function") throw Error("consumers require");
-if (require("util").parseArgs({args:["--x"],strict:false}).values.x!==true) throw Error("parseArgs require");
-if (require("diagnostics_channel")!==require("node:diagnostics_channel")) throw Error("diagnostics require");
-if (require("readline").promises!==require("node:readline/promises")) throw Error("readline require");
-const modules = require("node:module");
-if (require("node:path/posix") !== require("path").posix) throw Error("path singleton");
-for (const id of modules.builtinModules) {
-    const builtin = require(id);
-    if (!builtin || builtin !== require("node:"+id)) throw Error("alias "+id);
-    if (builtin !== process.getBuiltinModule(id) || builtin !== process.getBuiltinModule("node:"+id))
-        throw Error("builtin cache "+id);
-}
-for (const id of ["example","./retry","node:node:path","fs\\0","__proto__",""]) {
-    if (process.getBuiltinModule(id)!==undefined) throw Error("non-builtin "+id);
-}
-try { process.getBuiltinModule(42); throw Error("invalid id accepted"); }
-catch (e) { if (!(e instanceof TypeError) || e.code!=="ERR_INVALID_ARG_TYPE") throw e; }
-require("fs/promises").readFile(require.resolve("./a.cjs"), "utf8").then(text=>{
-    if (tickOrder.join() !== "tick,nested,micro,promise") throw Error("cjs order " + tickOrder);
-    if (!pending && text.includes("starting")) console.log("commonjs-ok");
-});
-""")
+    from node_packages import packages
+    packages(files)
     if args.ms:
         fixture = files / "node_modules/ms"
         fixture.mkdir()
@@ -137,19 +39,6 @@ if (ms("2 days") !== 172800000 || ms(5400000) !== "2h" ||
     ms !== require("ms/index.js")) throw Error("ms");
 console.log("npm-ms-ok");
 """)
-    (files / "interop.mjs").write_text("""
-import mapped from "@scope/mapped";
-import example from "example";
-import {createRequire, isBuiltin} from "node:module";
-import net from "node:net";
-import a from "./a.cjs";
-const req = createRequire(import.meta.url);
-if (mapped !== 43 || req("@scope/mapped").value !== 42 || example !== req("example"))
-    throw Error("import conditions");
-if (!import.meta.main || req("net") !== net || req("node:net") !== net ||
-    !isBuiltin("net") || req("./a") !== a || req("example") !== 42) throw Error("interop");
-console.log("interop-ok");
-""")
     if args.ms:
         with (files / "interop.mjs").open("a") as extra:
             extra.write("""
@@ -161,6 +50,7 @@ console.log("ms-cache-ok");
     (files / "adapters.mjs").write_bytes(Path("tests/integration/node_adapters.mjs").read_bytes())
     (files / "webpipe.mjs").write_bytes(Path("tests/integration/node_web_pipeline.mjs").read_bytes())
     (files / "codecs.mjs").write_bytes(Path("tests/integration/node_web_codecs.mjs").read_bytes())
+    (files / "iterators.mjs").write_bytes(Path("tests/integration/node_iterators.mjs").read_bytes())
     (files / "response.mjs").write_bytes(Path("tests/integration/node_response.mjs").read_bytes())
     (files / "file-blob.mjs").write_bytes(Path("tests/integration/node_file_blob.mjs").read_bytes())
     (files / "agent-queue.mjs").write_bytes(Path("tests/integration/node_agent_queue.mjs").read_bytes())
@@ -183,25 +73,8 @@ console.log("ms-cache-ok");
     (files / "lines-large.txt").write_bytes((b"x"*1023+b"\n")*2304)
     (files / "file-lines.mjs").write_bytes(Path("tests/integration/node_file_lines.mjs").read_bytes())
     (files / "lines.mjs").write_bytes(Path("tests/integration/node_readline.mjs").read_bytes())
-    (files / "question.mjs").write_text("""
-import {createInterface} from "node:readline/promises";
-import {stdin,stdout} from "node:process";
-const rl=createInterface({input:stdin,output:stdout});
-setTimeout(()=>console.log("input-timer"),20);
-const first=await rl.question("input-first?");
-const second=await rl.question("input-second?");
-rl.close();
-if (!stdin.isPaused() || stdin.listenerCount("data")) throw Error("stdin still active");
-console.log("input-done",first,second);
-""")
-    (files / "stdin.mjs").write_text("""
-import {createInterface} from "node:readline";
-const lines=createInterface({input:process.stdin});
-console.log("read-until",process.argv[2]);
-for await (const line of lines) console.log("line-value",line);
-if (!process.stdin.isPaused() || !process.stdin.readableEnded) throw Error("EOF");
-console.log("stdin-ended");
-""")
+    (files / "question.mjs").write_bytes(Path("tests/integration/node_question.mjs").read_bytes())
+    (files / "stdin.mjs").write_bytes(Path("tests/integration/node_stdin.mjs").read_bytes())
     (files / "fd.mjs").write_bytes(Path("tests/integration/node_fd.mjs").read_bytes())
     (files / "sync.mjs").write_bytes(Path("tests/integration/node_fs_sync.mjs").read_bytes())
     (files / "args.mjs").write_bytes(Path("tests/integration/node_parse_args.mjs").read_bytes())
@@ -808,12 +681,9 @@ if (!src.closed || src.bytesRead !== 2 || await fs.readFile(file+".copy","utf8")
     throw Error("typed file stream");
 console.log('emitted', n);
 """)
-    extra = []
-    if args.typescript:
-        extra = ["--extra", f"{build / 'tools/typescript'}=tools/typescript"]
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", build, "-o", card, "--extra", "lib/node/sd=tools/node",
-                    "--extra", f"{files}=scripts", *extra], check=True)
+                    "--extra", f"{files}=scripts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial node /sd/scripts/demo.js test\n",
         "wait order micro,esm,first,tick,job,inner,later,second 2 42 arm64 test",
@@ -825,6 +695,7 @@ console.log('emitted', n);
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/adapters.mjs\n; wait adapters-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/webpipe.mjs\n; wait web-pipeline-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/codecs.mjs\n; wait web-codecs-ok",
+        r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/iterators.mjs\n; wait iterators-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/response.mjs\n; wait response-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/file-blob.mjs\n; wait file-blob-ok",
         r"sleep 0.2; serial node --memory-limit-mib=2 /sd/scripts/agent-queue.mjs\n; wait agent-queue-ok",

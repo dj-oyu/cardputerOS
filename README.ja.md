@@ -40,6 +40,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 |---|---|---|
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、システム情報 | ✅ |
+| [ZClaw構成](examples/zclaw/README.md) | 2ペインのホーム、SKKでソラと日本語会話、zcode・czgit連携。ソラが端末上でTinyGLのスケッチを書き、実行して直す | QEMU |
 | [日本語入力](docs/USAGE.md#shared-skk-input) | Terminal・SSH Client・テキスト入力欄での SKK 変換（`-D CZ_IME_SKK` で追加） | QEMU |
 | [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown プレビューと TypeScript ソース編集（`-D CZ_ZCODE`）。C の [TinyGL スケッチ](docs/USAGE.md#tinygl-sketches)（OpenGL 1.x・GLUT のプログラム）を本体だけでコンパイル・実行・プレビューし、V3D の使用率も表示 | QEMU |
 | [TypeScript](docs/USAGE.md#typescript) | SD 上のコンパイラで型検査と JS 生成（`-D CZ_TYPESCRIPT`） | QEMU |
@@ -68,6 +69,12 @@ brew install aarch64-elf-gcc qemu mtools ffmpeg
 Linux など他の環境は [docs/BUILD.md](docs/BUILD.md) を参照してください。
 
 ### 2. ビルド
+
+[QuickJS Oxide](lib/oxide/SHELL.md) を使う場合は、初回取得時と参照先が変わったときに次を実行します。
+
+```sh
+git submodule update --init -- third_party/quickjs-oxide
+```
 
 ```sh
 make                 # カーネル → build/default/kernel8.img

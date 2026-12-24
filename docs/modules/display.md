@@ -17,7 +17,7 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
 ## ST7789V backend
 * Panel: SPI0 CE0 (GPIO8), mode 0, DC = GPIO25, no reset GPIO (the overlay's `reset-gpios` is commented out;
   GPIO27 named there is the keyboard INT), no TE. Pixel data: 62.5 MHz requested (`CZ_LCD_SPI_HZ`; the soc picks
-  core clock / even divider, i.e. /4 at core_freq 250 MHz; 60 MHz and 41.7 MHz before run 52).
+  core clock / even divider, i.e. /4 at core_freq 250 MHz; 60 MHz and 41.7 MHz before run 59).
   Commands and parameters: <= 10 MHz (`ST7789_CMD_HZ`, 9.6 MHz at 250 MHz), as Linux' mipi_dbi does
   (`mipi_dbi_spi_cmd_max_speed()`: transfers <= 64 bytes at min(10 MHz, max)).
 * Init sequence from the vendor panel-mipi-dbi blob `cardputerzero,st7789v_lcd.bin` (format: `"MIPI DBI"` +
@@ -122,5 +122,5 @@ Verify first on the device (in this order):
    rows = row offset 35 wrong; mirrored text = MADCTL), grey ramp smooth, 1-px checker without stripes.
 4. Warm reboot (`reboot`) and `lcd off` / `lcd on`: the picture must come back without garbage.
 5. Specks, shifted lines or wrong colours: `lcd hz 417` until the next boot (41.7 MHz, 20.9 ms a full frame
-   instead of 13.9), `-DST7789_SPI_HZ=60000000` for good. 62.5 MHz is the ST7789V's limit (16 ns a bit). Run 52: colour bars and the DMA-chain cube looked right by eye at this clock on one device (minutes, room temperature).
+   instead of 13.9), `-DST7789_SPI_HZ=60000000` for good. 62.5 MHz is the ST7789V's limit (16 ns a bit). Run 59: colour bars and the DMA-chain cube looked right by eye at this clock on one device (minutes, room temperature).
 

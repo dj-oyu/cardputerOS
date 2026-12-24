@@ -361,6 +361,16 @@ python3 tests/integration/czgitfs.py -B build/gitfs-fast --flat-db build/gitfs-c
 
 ## エージェントから使うCLI
 
+CardputerOSのシェルでは `git` と `czgit` は同じコマンドを呼び出す。作業ツリー、ステージ、履歴、終了コードは共通。PC上のGitには影響しない。対応範囲は `git help`、個別の構文は `git help diff` や `git diff --help` で調べる。失敗時は終了コードと案内を確認する。未対応の操作を別の操作へ自動変換しない。
+
+| 入力例 | 対応方法 |
+|---|---|
+| `git branch --show-current` | `git rev-parse --abbrev-ref HEAD` |
+| `git stage app.js` | `git add app.js` |
+| `git unstage app.js` | `git restore --staged app.js` |
+| `git -C DIR status` | 先に `cd DIR` を実行してから `git status` |
+| `git push`、`git fetch`、`git clone` | リモート操作は未対応。ローカル履歴の書き出しには `git bundle create /sd/NAME.bundle --all` が使える。 |
+
 対応するカーネルとアプリをセットで更新する。旧カーネルが拡張に対応していない場合、アプリは拡張オプションの要求を送信する前に停止する。旧版で --amend が通常の commit として扱われるのを防ぐ。
 
 ```sh

@@ -30,3 +30,15 @@ func ReadModule(path string) (string, bool) {
 	}
 	return string(module.Data[:n-1]), true
 }
+
+// esbuild's resolver uses the same serialized mailbox as OnLoad.
+// The SD backend is installed for the duration of one shell bundle.
+var PackageStat func(string) int
+var PackageRead func(string) (string, bool)
+
+func StatModule(name string) int {
+	if len(name)+1 >= len(module.Name) { return 0 }
+	module.Name[0] = '?'
+	module.Name[1+copy(module.Name[1:], name)] = 0
+	return int(invoke(10, uintptr(unsafe.Pointer(&module))))
+}

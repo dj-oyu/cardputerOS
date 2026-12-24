@@ -6,6 +6,7 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 | App id | Title | What it does |
 |---|---|---|
 | `czgit` | czgit | [Local version control and imported Git history](#czgit). |
+| `zclaw` | Sora | Optional Japanese chat and app creation, opened with Tab from the two-pane launcher. |
 | `launcher` | Home | Hidden app, started by the UI manager. Big clock (with *Show seconds* the seconds are small, right of the minutes on the baseline; in 12-hour mode AM/PM sits above them), weekday and date, network line (WiFi bars + SSID + IP; *Wired LAN* + IP with a network icon while the default route is wired, `ak_net_wired`; when the line is too long the label is shortened — the SSID with "..", *Wired LAN* to *Wired* — never the address), battery line, and a carousel of every non-hidden app. The clock is redrawn on the wall-clock minute, or just the seconds on every wall-clock second (`ak_ms_to_next`). |
 | `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. |
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
@@ -13,37 +14,29 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 
 ## JavaScript on SD
 
-Use the pinned `q.crate`, `memchr.crate` and `zlib.tar.gz` described below. Put the contents of `lib/node/sd`
-in `/sd/tools/node/`. The QEMU test creates a disposable card for this.
+The JavaScript and TypeScript profiles (`-D CZ_NODE` or `-D CZ_TYPESCRIPT`)
+select tsgo, esbuild and QuickJS Oxide together. The base OS remains opt-in.
+Use a separate build directory. The SD image builder verifies the bundled
+toolchain against the digest in the kernel. A kernel-only update also needs
+the matching `gen/lib_tamago/probe.bin` at `/sd/oxide/probe.bin` on hardware.
+See [Oxide setup and tests](../../lib/oxide/SHELL.md).
 
-For byte conversion diagnostics, copy `tests/integration/node_text_bench.mjs`
-to the emulated SD card and run `node /sd/node_text_bench.mjs`. It checks
-the results against the previous JS loops, then measures five conversions
-of the same unaligned 32,769-byte window per encoding. The values are
-median guest microseconds. Use them only for comparisons in the same VM.
-The native paths borrow the input view and write directly into QuickJS
-string storage. UTF-16LE uses narrow storage when all high bytes are zero.
-The decoder and validators yield between 32 KiB blocks.
-Install the Rust `aarch64-unknown-none` target for the allocation-free
-WebSocket frame functions. The upgrade handshake uses the bundled SHA-1
-code only for the RFC 6455 challenge. It leaves TLS policy unchanged.
+Use the [TamaGo dependencies](../../lib/tamago/README.md) for tsgo and esbuild.
+The native helpers read memchr and zlib from `build/ts` or `CZ_TS_DEPS`.
+`tools/node_native.py` checks the archive digests before extracting them.
 
 ```sh
-rustup target add aarch64-unknown-none
-python3 tools/build.py -B build/node -j3 --strict -D CZ_NODE -D CZ_NODE_TRACE
-python3 tests/integration/node.py -B build/node --trace
-python3 tests/integration/node_net.py -B build/node --trace
-python3 tests/integration/node_base64.py -B build/node
+git submodule update --init -- third_party/quickjs-oxide
+mkdir -p build/ts
+curl -fL https://zlib.net/zlib-1.4.tar.gz -o build/ts/zlib.tar.gz
+curl -fL https://static.crates.io/crates/memchr/memchr-2.8.3.crate -o build/ts/memchr.crate
+python3 tools/build.py --oxide -B build/ox -j3 -D CZ_ZCODE -D CZ_IME_SKK -D CZ_CZGITFS
 ```
 
-To test package resolution with an unpacked copy of `ms@2.1.3`, append
-`--ms /path/to/ms` to the node.py command. The test checks the hashes of
-package.json and index.js and runs the package only on the QEMU guest.
+The deployed SDK is part of the SD compiler. Rebuild it after changing
+`lib/node/sd` and deploy it with the matching kernel.
 
-For a combined build add `-D CZ_NODE` to the TypeScript build, pass
-`--node` to `lib/typescript/pack.py` for basic runtime declarations, and run
-`python3 tests/integration/node.py -B build/ts --typescript`. Both hosts link
-one engine. Each invocation owns its JS globals, module cache, heap budget
+Each invocation owns its JS globals, module cache, heap budget
 and timer registry. These give independent lifetimes within a shared address
 space. A background process runs the VM directly on its 1 MiB stack. A
 foreground shell with a small stack starts a VM thread and waits for it.
@@ -56,28 +49,33 @@ again on wakeup. It unregisters the semaphore before tearing down the VM.
 This lets `kill %1` stop an idle listener without a polling timer.
 Each turn dispatches at most one ready endpoint or timer before a Promise
 checkpoint. Up to 32 network handles share a VM. There is no thread per socket.
+TCP sockets set a per-VM bit before posting the shared semaphore. On the
+cooperative network core the VM consumes the mask without yielding. The
+dispatcher adds local writes, resume, end and TLS setup completions to the
+same rotation, dropping idle sockets until their next notification. A
+listener blocked by a full handle table retries when a slot is released.
+DNS and UDP retain the shared wakeup path.
 Timer handles live in a binary heap ordered by monotonic deadline and
 insertion order. The dispatcher reads the first deadline and referenced
 handle count without scanning the heap. Numeric cancellation IDs are
 indexed only after conversion. Socket progress refreshes the existing
 unreferenced handle in place. Readiness checks that transfer no bytes
 do not extend it. HTTP detaches each exchange's timeout listeners on release.
+Keep-alive sockets keep their parser listeners across requests. Only the
+active exchange owns the header, body and completion callbacks. Idle data
+invalidates a pooled client connection. The server arms the earlier of the
+header and request deadlines, then uses the remaining request time for a
+body. The VM still passes a single next deadline to the OS.
 The VM counts open and unreferenced endpoints separately. Idle HTTP
 clients use the same unref operation as other sockets and regain a
 reference on checkout. VM teardown closes every endpoint regardless
 of its reference state.
 UDP binds share the TCP and DNS handle table. The lwIP receive callback
 queues a pbuf and signals the VM semaphore. The VM reads one datagram per
-turn into an allocation sized to the packet and transfers it to QuickJS.
+turn into an allocation sized to the packet and transfers it to Oxide.
 The native queue drops arrivals beyond 32 pending datagrams per socket.
 An empty datagram produces a zero-length Buffer. An empty queue lets the
 VM sleep until the next notification.
-Run `python3 tests/integration/node_net.py -B build/node --trace` to test
-multicast delivery, group cleanup and shared binds on loopback. Add
-`--pv` to exercise the default IPv4 route and local delivery on the
-emulated Ethernet interface with the network helper installed. This test
-uses a static guest address and a guest-local UDP responder on 127.0.0.1:53
-to check concurrent DNS completion, caching and negative answers.
 
 Synchronous file calls run inline until the first asynchronous file request.
 That request starts a worker at the VM thread's priority and hands it the
@@ -89,13 +87,10 @@ charges native jobs and buffers to its backing budget, and settles Promises
 on its own thread. File completions share the wake semaphore and alternate
 with ready network endpoints and timers. Shutdown cancels queued work and
 joins the worker before freeing the VM. File operations use the shared VFS.
-The TLS integration test also exercises fetch, interrupted response bodies,
-file replacement on RAM and FAT, and typed HTTPS transfers with `--typescript`.
 For streaming request bodies, HTTP frames each view as a chunk of up to
 16 KiB. Fetch waits for drain or a queued socket callback before asking
 for another view. EOF writes the final chunk. A failed source tears down
-the request without an end marker. The upload test checks all bytes of a
-3 MiB SD file in the loopback server under a 2 MiB VM limit.
+the request without an end marker.
 Fetch pauses socket reads at 32 KiB or 64 queued chunks, allowing the current
 socket read to finish. Draining the queue resumes reads. A streaming write
 coalesces bytes into 16 KiB blocks with one outstanding write per download.
@@ -104,23 +99,13 @@ slots. The worker packs directory entries as type bytes and NUL-terminated
 names. The VM creates Dirent objects without per-entry stat requests.
 Directory reads and close operations are serialized per handle, and the
 worker closes abandoned cursors on shutdown. A file reader
-requests one chunk at a time. The worker transfers the native allocation to
-QuickJS and trims short reads before handing over ownership. Close requests
-share the worker FIFO so they cannot overtake a pending read. Shutdown
-closes remaining readers and discards unpublished files. The node.py suite
-copies a 3 MiB file plus a short tail under a 2 MiB VM limit and checks the
-digest, byte ranges, UTF-8 splits, early close and rollback on failure. The
-loopback test downloads 3 MiB under a 2 MiB VM limit and verifies the result
-in a fresh VM. It also expands a gzip fixture to 3 MiB through a manual
-pipeline, automatic Fetch decoding and a Web DecompressionStream.
-All use the same pull transforms. HTTP framing and checksum validation must both finish
-before a streaming file is published. The limit excludes OS network buffers
-and filesystem caches.
+requests one chunk at a time. The VM copies each result before releasing
+the worker's buffer. Close requests share the worker FIFO so they cannot
+overtake a pending read. Shutdown closes remaining readers and discards
+unpublished files. HTTP framing and checksum validation must both finish
+before a streaming file is published.
 The JS write queue signals backpressure at 16 KiB and retains partial
-writes until send space returns. Module loading is synchronous. Network
-stack buffers live outside VM accounting. Run
-`python3 tests/integration/node_net.py -B build/ts --typescript`
-to compile and run the DNS and TCP sample on a disposable card.
+writes until send space returns. Network buffers live outside VM accounting.
 
 `EventTarget` supports function and object listeners, one-shot delivery and
 cancelable events. There is no DOM tree or capture phase. `AbortSignal` uses
@@ -136,61 +121,26 @@ cluster as a replacement hint and locks out writers during the read.
 RAM files use a revision counter checked again after each block.
 The tag is internal and can repeat. It provides no snapshot guarantee.
 
-Run `python3 tests/integration/node_io_bench.py -B build/node --low-memory`
-with tracing enabled to compare JSON reads in fresh VMs. Each run measures
-the median of five reads after warmup on a 256 KiB quoted ASCII string,
-excluding Response construction. The byte path allocates one trailing zero
-when joining chunks for JS_ParseJSON. This private byte is never returned
-to readers. Invalid UTF-8 takes the replacement-decoding path.
-The same benchmark measures JSON.stringify on ASCII, mixed UTF-16 text
-and 256 short records. Each mode uses a separate VM and checks its output.
-Compare the same mode across builds. Times are guest microseconds and
-peak allocations include the test data.
-
-The allocation-free WebSocket header writer, masking loop and NEON JSON
-scanner are shared with the Linux build. Their canonical files are
-`crates/cz-net/src/ws_wire.rs` and `crates/cz-json/src/json_neon.rs`.
+Oxide scans Latin-1 JSON strings directly in its AArch64 NEON module.
+The allocation-free WebSocket header writer and masking loop are shared
+with the Linux build via its canonical file `crates/cz-net/src/ws_wire.rs`.
+The HTTP scanner also shares `scan_newline` and `peek_line_len` from
+`crates/cz-hal/src/http.rs`. A complete CRLF head with up to 32 fields in
+one read uses bounded byte ranges. Partial heads and larger field counts
+use the incremental parser. Both paths enforce the same cumulative byte
+limit, header names, duplicates and framing rules. Neither retains pointers
+into an incoming view.
 Run `python3 tools/sync_node_core.py /path/to/cardputer-zero-llrt` to check
 the local snapshot, or add `--update` to refresh it. Builds work offline
 from the snapshot. Check both targets after changes. Keep I/O, allocation,
 VM ownership and wakeups in the respective hosts.
 
-When CZ_NODE is enabled, the shared QuickJS engine uses an ARMv8 NEON
-scanner for unescaped runs. UTF-8 input stops at the first high byte for
-the engine's Unicode decoder. Narrow JS strings already contain Latin-1
-code units, so those bytes can be copied directly during serialization.
-Quoted keys and values go into the final StringBuffer. QuickJS retains
-its own escape handling, surrogate logic, traversal, reviver and replacer.
-Parsing still materializes the result eagerly.
-
-TCP, HTTP and file streams use the same StringDecoder. It borrows each
-input view during write and copies only unfinished groups into four bytes
-of scratch space. Buffer, TextDecoder and text file reads use the engine's
-existing UTF-8 scan. For malformed input, core::str::Utf8Chunks supplies
-the replacement boundaries and writes directly into a wide QuickJS string.
-This path reserves at most one UTF-16 unit per input byte. The ordinary
-JS_NewStringLen entry point retains its internal surrogate behavior.
-
-The Base64 test uses a fresh traced VM per path and a 64 KiB compact ASCII
-input. It reports the median of five batches of eight decodes, in guest
-microseconds per decode. Compare paths within one run. The peak includes
-the VM and benchmark input. QEMU timings do not predict hardware throughput.
-QuickJS encodes directly into a JS string. For compact inputs of at most
-64 KiB, Buffer decodes with setFromBase64 into its own destination. Longer
-inputs and permissive Node syntax use the native decoder in lib/node/bytes.c.
-The latter yields every 64 KiB and also implements Base64 byteLength without
-allocating the result. The strict system Base64 codec is unchanged.
-
-The filesystem and DNS modules import `callbacks.js` directly to avoid
-loading the inspection and formatting code. `node:util/types` checks
-QuickJS class IDs from the pinned engine's generated enum. Both the
-standalone and combined builds use the same enum. The synchronous loader
-resolves the comparison module once per VM for `util.isDeepStrictEqual`
-and `assert`.
-
-The first numeric Buffer method lookup loads `buffer-numbers.js` from
-the SD tool directory synchronously. The VM caches the methods and their
-conversion arrays. Keep the file alongside `bytes.js` when updating the SD.
+The private fetch body cursor consumes queued bytes directly, returns
+null at EOF and waits for input or decoding when needed. An exposed Web
+stream keeps its reader, tee and cancellation semantics. The tests/oxide/compat.py
+suite runs `node_iterators.mjs` for queued calls, reentry, async context
+and closing, and `node_response.mjs` for single consumption, file-like
+bodies, cloned responses and errors.
 
 Buffer search uses the no_std memchr crate (Unlicense option). The VM
 borrows both byte views during each native call. String needles are encoded
@@ -199,14 +149,10 @@ whichever is larger. Windows overlap by one less than the needle length
 to retain matches across boundaries. The kernel gets a yield between
 windows. A synchronous search still occupies the calling JS thread.
 
-The provisional launch budget splits free main heap equally between the new
-VM and other workloads. An explicit smaller limit can be set per run.
-QuickJS checks its allocation counter. The backing allocator also checks
-requests against the same budget, counting arena blocks and TLSF headers.
-Rounding, temporary reallocations, the 1 MiB worker stack, file buffers
-and other tasks are outside the guarantee of either check. This snapshot
-does not reserve RAM or isolate programs. `CZ_NODE_TRACE` reports the VM
-counter before teardown, backing peak and remaining bytes after teardown.
+The Oxide heap and native I/O buffers have separate limits. Each defaults
+to half the free heap at launch and is capped by `--memory-limit-mib` when
+specified. Other native allocations are outside these limits.
+Use `CZ_OXIDE_METRICS` for VM and I/O teardown counters.
 
 ### Preparing TLS files
 
@@ -221,13 +167,11 @@ Python `cryptography` is needed on the build host for preparation and tests.
 ```sh
 curl -fL https://curl.se/ca/cacert-2026-12-03.pem -o build/node/cacert-2026-12-03.pem
 python3 lib/node/ca.py build/node/cacert-2026-12-03.pem build/node/tools/node/ca.pem
-python3 tests/integration/node_tls.py -B build/node --public-bundle build/node/tools/node/ca.pem
-python3 tests/integration/node_tls.py -B build/ts --typescript
 ```
 
-Copy the resulting `ca.pem` next to the SD scripts. The test generates
-disposable credentials on a separate virtual card. It checks TLS failures,
-CA and CRL changes, server renewal and simultaneous HTTP and HTTPS I/O.
+Place `ca.pem` in `/sd/tools/node/`. Run the `rotation` case from
+`tests/oxide/compat.py` on a disposable card to verify certificate and CRL
+replacement. The fixture generates its own credentials.
 
 One cooperative loader per running VM services pending credential reads.
 It signals the same semaphore as TCP. The VM performs one handshake step
@@ -243,104 +187,64 @@ outside the JS limit. The SD scripts and the card are trusted.
 
 ## TypeScript on SD
 
-The optional `CZ_TYPESCRIPT` build links the QuickJS-NG execution core and
-a worker that loads trusted tools from `/sd/tools/typescript/` on request.
-The compiler, declaration library, `ui.d.ts`, `service.js` and `driver.js` live entirely on
-the card. Replace them together and restart zcode to update the tool without
-relinking the OS. Scripts use a JS context with no native module loader,
-file APIs or network bindings. Use trusted card images.
-
-Prepare the build inputs on the host. The scripts verify pinned SHA-256
-digests. `CZ_TS_DEPS` can point at another directory containing `q.crate`
-and, for `CZ_NODE`, `zlib.tar.gz` and `memchr.crate`. Only the streaming core of zlib is built.
-The allocator charges workspaces to the owning VM. Each native step borrows
-at most 16 KiB of input and 16 KiB of output and releases both pointers
-before returning. Pipeline consumers control when the codec resumes.
-The editor also needs the Rust dependencies described below.
-
-```sh
-mkdir -p build/ts
-curl -fL https://static.crates.io/crates/rquickjs-sys/rquickjs-sys-0.14.0.crate -o build/ts/q.crate
-# Required only for CZ_NODE
-curl -fL https://zlib.net/zlib-1.4.tar.gz -o build/ts/zlib.tar.gz
-curl -fL https://static.crates.io/crates/memchr/memchr-2.8.3.crate -o build/ts/memchr.crate
-python3 tools/build.py -B build/ts -j3 --strict -D CZ_ZCODE -D CZ_IME_SKK -D CZ_TYPESCRIPT
-curl -fL https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz -o build/ts/ts.tgz
-python3 lib/typescript/pack.py build/ts/ts.tgz build/ts/tools/typescript
-python3 tools/mkimage.py --emu --no-music --no-firmware -B build/ts \
-    --extra build/ts/tools/typescript=tools/typescript -o build/ts/dev.img
-python3 tests/integration/typescript.py -B build/ts --editor
-python3 tests/integration/typescript_sd.py -B build/ts
-node tests/host/zcode/service.cjs build/ts/tools/typescript
-python3 tests/integration/zcode_service.py -B build/ts
-python3 tests/integration/zcode_service_stale.py -B build/ts
-python3 tests/integration/zcode_workspace.py -B build/ts
-python3 tests/integration/zcode_tsx.py -B build/ts
-```
-
-The driver checks one UTF-8 source file up to 1 MiB with strict type checking,
-ES2022 output, ES modules and `lib.es5.d.ts` declarations. The CLI creates a
-fresh context. The editor calls the TypeScript Language Service directly,
-without an LSP transport or Node runtime. It retains a worker and snapshots
-through successive queries, releasing them on exit or after 60 s of inactivity.
-After a cold load, completion reuses the current directory snapshot. Other
-queries refresh it. The scan examines at most 512 entries and loads up to
-32 neighboring `.ts`, `.tsx` or `.jsx` files totaling 2 MiB, with a 1 MiB per-file limit.
-Nested projects, npm packages and tsconfig are outside this scope. The UI
-limits each result list to 64 items. Completion sorting uses a code-unit
-comparator on engines without Intl.Collator. Each worker gets
-a 2 MiB stack, a 128 MiB JS allocation limit and a 90 s cooperative deadline.
-SD reads yield every 32 KiB. TypeScript and Node workers yield at VM
-checkpoints when a higher-priority thread becomes runnable or their
-time slice expires. A background `tsc` checks for stop requests during
-loading, at those checkpoints and before creating the output file.
-The editor sends a shared Rope snapshot and takes the result on redraw only
-if the version still matches. The SD service returns each diagnostic's
-UTF-16 start and length. Ropey maps both boundaries to UTF-8 byte positions
-before the renderer marks the selected diagnostic across wrapped rows.
-The tab, status and diagnostic bars and cursor-adjacent popups share the
-ShapoGFX screen context with the text renderer. The editor keeps its glyph
-metrics and Japanese font fallback. Only the foreground editor presents.
-See [controls](../USAGE.md#typescript).
+`tsc /sd/main.ts` checks a source file. An optional second argument
+selects a new output path for the JavaScript bundle. The editor sends
+unsaved source directly to tsgo. Both paths use the same SD toolchain.
+The entry limit for TypeScript is 128 KiB.
 
 ### Native JSX applications
 
 The SD compiler and editor share the `UI.createElement` and `UI.Fragment`
 factories and component signatures from `ui.d.ts`. JSX emits without a React
-dependency. Run the emitted ES module with `jsapp /sd/App.js` in a CZ_NODE build.
-Install the complete node SD directory, including ui.js. A separate OS
-process owns the VM and its callbacks. The default export renders a bounded
-tree (96 widgets, depth 16, 127 UTF-8 bytes per label). A frame swap publishes
-native data to the foreground thread. Keys wake the same semaphore as sockets.
+dependency. Run the bundle with `jsapp /sd/App.js`.
+A separate OS process owns the VM and its callbacks. The default export
+renders a bounded tree (96 widgets, depth 16, 127 UTF-8 bytes per label).
+A frame swap publishes native data to the foreground thread. Keys wake the same semaphore as sockets.
 Only the foreground app draws, using an RGB565 target shared by the glyph
 renderer and a temporary ShapoGFX wrap. Release the wrap before freeing its
-pixels. The five second cooperative JS deadline resets after event waits.
-Run `python3 tests/integration/node_ui.py -B build/ts` with CZ_NODE and
-CZ_TYPESCRIPT to check TSX emission, focus, activation and teardown.
+pixels.
 
-With CZ_ZCODE, Run / Preview lends a snapshot of the active Rope to a
-modal session. A 2 MiB process stack hosts the single-file TypeScript
-compiler when needed. The checker and preview serialize access to one
-compiler VM and reset QuickJS's stack top on each change of caller. The
-existing checker worker releases the VM after 60 seconds idle or on exit.
-The preview reuses parsed declarations and the last successful output for
-the same input text and language. Only generated JS enters the fresh Node
-VM. Close zcode before replacing tools on SD. CLI invocations remain cold.
+Run / Preview takes a snapshot of the active Rope. Esc stops the current
+VM. Install stores the running bundle. Existing ES module apps are bundled
+in memory when launched, preserving their installed source.
 
-With CZ_NODE, optionally use `python3 lib/typescript/pack.py build/ts/ts.tgz
-build/ts/compact --node --gzip` and deploy the contents of that fresh
-directory to `/sd/tools/typescript`. Plain `typescript.js` takes priority
-over `typescript.js.gz`. The compressed source uses the runtime's zlib
-and is checked before evaluation. Build with `-D CZ_TS_TRACE` for phase
-times in microseconds. Run `python3 tests/integration/zcode_preview.py
--B build/ts --gzip` to exercise compressed loading and warm edits.
+### CZC in the editor (optional, QEMU and hardware)
 
-The entry module uses the in-memory source and the document's real path for
-relative imports. No temporary JavaScript file is written. The editor owns
-the overlay and joins the process on Esc or HOME before resuming edits or
-retaining the draft. This keeps each frame tied to exactly one revision.
-Run `python3 tests/integration/zcode_preview.py -B build/ts` for unsaved
-TSX, JS output, HOME during compilation, reopening and dismissal.
+```sh
+timeout -k 5 300 python3 tests/integration/zcode_czc.py -B build/ox
+timeout -k 5 150 python3 tests/integration/zcode_inlays.py -B build/ox
+```
+
+Build / CZC uses the preview process lifetime, with no JS execution. Its
+worker produces [CZC1](../../lib/oxide/CZC.md) in the Go arena.
+Core 0 verifies the manifest against the entry snapshot and SD before
+staging the cache. Each hover or definition lookup runs on the existing
+checker thread, validates the cache again and releases it before returning.
+The compiler uses the shared Node and UI declarations. Cache files use
+the `.oxc` extension. The SD image builder places the compiler at
+`/sd/probe.bin` on QEMU and `/sd/oxide/probe.bin` on hardware.
+
+Ctrl+M → Settings → Inlay hints saves one of four values in `zcode.inlays`.
+Off (default) skips the index request. Inline adds gray type text to layout
+only. Dotted + card underlines the identifier and shows a card when the
+caret enters it. Line end + card uses available space at the right and opens
+the card only for a type that did not fit. Ctrl+H still works in every mode.
+
+Build / CZC creates the index for a saved SD file. The existing checker reads
+and validates it once per snapshot on open, mode selection or build. Cursor
+movement uses the resulting declaration list. Edits invalidate that list,
+and undo to the saved version allows another lookup. Rebuild after changing
+an imported file externally. There is no file watcher. CZC1 supplies spans
+and types, so automatic hints cover simple unannotated const, let and var
+bindings with initializers. Cache misses do not start the TS service.
+
+Hardware [run 51](../HW_BRINGUP.md) covers a TypeScript entry with a JS
+dependency, cache reuse, hover and local definition lookup. The build panel
+shows the increase in system heap usage at its peak during cz_czc_build.
+The checker logs the equivalent window around cz_zcode_check. Both exclude
+existing allocations and UI latency. Concurrent allocations can affect the
+reading. A fresh build reserves the entire Go arena. The arena_high log
+includes the compiler image and measures the program break, not live objects.
 
 ## Shared SKK input (optional, QEMU)
 
@@ -500,6 +404,23 @@ See [controls and limits](../USAGE.md#zcode-optional-emulator-build).
 
 ### Editing a czgitfs worktree
 
+With `CZ_ZCLAW`, Home and zcode share a local file path with Sora. Ctrl+L in
+zcode requires a saved buffer. Ctrl+K in Sora calls the same foreground
+`czgit_ui_file` dialog for the saved version. A single auto-reaped process
+owns each request and its own Node VM and virtual tty. The Canvas VM and SKK
+context belong to the foreground view and close on Tab. Only a draft, latest
+reply, path and status survive in RAM. Finishing a request wakes Home
+without switching apps. The other app keeps its display and input.
+Home reads one 188×130 sky and two 88×78 poses from the SD atlas on demand.
+After a short pose change it returns to the existing clock and status deadlines.
+A text longer than the bubble scrolls up line by line, once (repeatedly while Sora
+works), then rests at the top without a timer. Page Up / Page Down scroll it by hand.
+Home sends only the part that changed (`update_panel`): the text area (83×44), the clock,
+the status card or the pose. A change of Sora's state or of the sky sends the whole panel.
+News from Sora arrives as one tick (`cz_ui_request_tick`), not as a redraw of the screen.
+The bubble uses the OS font: the fonts bundled with ShapoGFX are ASCII only.
+See [build and test instructions](../../examples/zclaw/README.md).
+
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
 The matching czgit.app provides the shell commands to create or attach worktrees.
 From the shell, run `czgit checkout main radio` on an initialized repository.
@@ -508,7 +429,7 @@ branch. From an SD document Ctrl+K opens the worktree picker directly. In Save A
 use an absolute name like `/wt/radio/src/app.js`. Relative names still go to /sd.
 The parent directory must exist. The czgitfs file limit is 256 KiB.
 
-In a saved worktree file, Ctrl+K or Esc → czgit opens the current file's actions.
+In a saved worktree file, Ctrl+K or Ctrl+M → czgit opens the current file's actions.
 Use diff for working vs staged, diff --cached for staged vs HEAD, add to stage
 the saved version and restore --staged to unstage it. Scroll with Up/Down and
 return with Left or Esc. In czgit, Ctrl+K on a worktree file row opens the
@@ -522,10 +443,9 @@ and the full index again, including staged deletions. A stale request is rejecte
 Saving never stages or commits automatically.
 
 Build with `-D CZ_IME_SKK` and install the packed dictionary at `/sd/zcode.skk`
-for Japanese conversion in the dialog. Use Ctrl+Space or Henkan to switch input
-mode, Space to convert, Enter to accept a candidate, then Enter to review the
-message. Esc cancels the dialog when no composition is pending. The editor's
-document input retains its separate Ctrl+J binding.
+for Japanese conversion in the dialog. Use Ctrl+J or Henkan to start SKK,
+Space to convert, Enter to accept a candidate, then Enter to review the
+message. Esc cancels the dialog when no composition is pending.
 
 The ordinary save worker streams through a private VFS stage on /wt. No .tmp or
 .bak siblings are created there. If a file changes externally, reopen it or

@@ -9,6 +9,8 @@ crate-type=["staticlib"]
 quickjs-oxide-core={path="../../third_party/quickjs-oxide/core"}
 frontend={path="../../third_party/quickjs-oxide/frontend"}
 [features]
+zclaw=[]
+shell=["frontend/thread-stack"]
 pmu=['quickjs-oxide-core/pmu']
 stock=['quickjs-oxide-core/stock']
 oracle=['quickjs-oxide-core/oracle']

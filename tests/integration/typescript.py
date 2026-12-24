@@ -21,7 +21,6 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     bad.write_text('const title: string = "日本語";\nconst count: number = title;\n', encoding="utf-8")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'tools/typescript'}=tools/typescript",
                     "--extra", f"{good}=demo.ts", "--extra", f"{bad}=error.ts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial tsc /sd/demo.ts /sd/demo.js\n",
@@ -41,7 +40,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     def read(name):
         return subprocess.run(["mtype", "-i", f"{card}@@1048576", "::" + name], capture_output=True)
     data = read("demo.js")
-    assert data.returncode == 0 and b"function first(a)" in data.stdout and b"const n = first([42]);" in data.stdout, data
+    assert data.returncode == 0 and b"function first(a)" in data.stdout and b"n = first([42]);" in data.stdout, data
     assert read("error.js").returncode != 0
     if args.editor:
         # Confirm the underline is visible in the code, survives jumping and

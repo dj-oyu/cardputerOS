@@ -279,7 +279,18 @@ def main():
     ap.add_argument("--no-apps", action="store_true", help="do not build userapps/ (tools/buildapp.py)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
+    ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
     args = ap.parse_args()
+    js = {"CZ_NODE", "CZ_TYPESCRIPT"}
+    if 'CZ_ZCLAW' in args.D or any(d.split("=")[0] in js for d in args.D):
+        args.oxide = True
+        args.D = [d for d in args.D if d.split("=")[0] not in js]
+    if "CZ_ZCLAW" in args.D and not {"CZ_ZCODE","CZ_CZGITFS"}.issubset(args.D):
+        ap.error("CZ_ZCLAW requires CZ_ZCODE and CZ_CZGITFS")
+    if args.oxide:
+        args.strict = True
+        args.D.extend(["CZ_SELFTEST_TAMAGO", "CZ_POOL_RESIDENT", "CZ_SELFTEST_ESBUILD",
+                       "CZ_SELFTEST_TSGO", "CZ_SELFTEST_TSGO_CHECK", "CZ_OXIDE_CZC", "CZ_OXIDE_SHELL"])
 
     os.chdir(ROOT)
     bdir = args.build_dir
@@ -293,6 +304,10 @@ def main():
         for m in mods:
             print(f"{m.rel:40s} {len(m.sources):4d} files")
         return 0
+
+    if args.oxide and not all(os.path.isfile(f"third_party/quickjs-oxide/{part}/Cargo.toml")
+                              for part in ("core", "frontend", "regexp")):
+        ap.error("missing QuickJS Oxide sources. Run git submodule update --init -- third_party/quickjs-oxide")
 
     skip = {s.strip().rstrip("/") for s in args.skip.split(",") if s.strip()}
     only = {s.strip().rstrip("/") for s in args.only.split(",") if s.strip()}
@@ -441,8 +456,20 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
+    runtime = []
+    if args.oxide:
+        if "CZ_OXIDE_METRICS" in args.D:
+            ld.append("-Wl,--wrap=tcp_rexmit_rto_commit,--wrap=tcp_rexmit_fast")
+        target = "aarch64-unknown-none"
+        dest = os.path.abspath(os.path.join(bdir, "oxide"))
+        search = os.path.abspath(os.path.join(bdir, "gen", "lib_node", "libmemchr.rlib"))
+        subprocess.run(["cargo", "rustc", "--release", "--locked", "--offline",
+                        "--features", "shell,zclaw" if "CZ_ZCLAW" in args.D else "shell", "--manifest-path", "lib/oxide/Cargo.toml",
+                        "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
+                       env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
+        runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))
     cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ["-Wl,--whole-archive"] + linked + \
-          ["-Wl,--no-whole-archive", libgcc()]
+          ["-Wl,--no-whole-archive", *runtime, libgcc()]
     r = sh(cmd)
     if r.returncode != 0:
         sys.stdout.write(r.stdout)

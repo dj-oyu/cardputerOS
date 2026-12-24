@@ -41,6 +41,8 @@ struct cz_sock {
     cz_list_t       accnode;
     cz_sock_t      *parent;
     cz_sem_t       *notify;
+    u32            *ready;
+    u32             bits;
     u64             rx_bytes, tx_bytes;
 };
 
@@ -82,6 +84,7 @@ static void sk_put(cz_sock_t *s)
 static void sk_wake(cz_sock_t *s)
 {
     cz_waitq_wake_all(&s->wq);
+    if (s->ready) *s->ready |= s->bits;
     if (s->notify)
         cz_sem_post(s->notify);
 }
@@ -597,8 +600,15 @@ int cz_sock_set_keepalive(cz_sock_t *s, int idle_s)
 
 void cz_sock_set_notify(cz_sock_t *s, cz_sem_t *sem)
 {
-    if (s)
-        s->notify = sem;
+    cz_sock_set_notify_bits(s, sem, NULL, 0);
+}
+
+void cz_sock_set_notify_bits(cz_sock_t *s, cz_sem_t *sem, u32 *ready, u32 bits)
+{
+    if (!s) return;
+    s->notify = sem;
+    s->ready = ready;
+    s->bits = bits;
 }
 
 /* ---- netstat ------------------------------------------------------------- */

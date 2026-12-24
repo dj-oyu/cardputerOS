@@ -78,6 +78,9 @@ int  cz_write_file(const char *path, const void *data, size_t len);
 /* Publish a complete replacement under the VFS lock. No power-loss guarantee. */
 int cz_publish_file(const char *path, const void *data, size_t len, bool append,
                     const volatile bool *cancel);
+/* Compare and replace under one VFS lock. -CZ_EAGAIN if contents differ. */
+int cz_replace_unchanged(const char *path, const void *expected, size_t size,
+                         const void *data, size_t len);
 
 /* Path utilities (cwd is per-thread-less: the shell keeps its own cwd). */
 int  cz_path_join(char *out, size_t outlen, const char *cwd, const char *path);  /* normalises . and .. */

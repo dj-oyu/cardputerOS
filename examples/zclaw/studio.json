@@ -1,0 +1,27 @@
+{
+    "title": "RIDGE",
+    "initial": 30,
+    "buttons": [
+        {"label":"Climb", "code":"x 90 < x 10 + 100 ?", "expect":40},
+        {"label":"Reset", "code":"0", "expect":0}
+    ],
+    "view":["Column",{"gap":4},
+        ["Row",{"gap":4},
+            ["Svg",{"width":124,"height":48,"viewBox":"0 0 124 48"},
+                ["Rect",{"width":124,"height":48,"fill":["#203455","#885574"]}],
+                ["Circle",{"cx":91,"cy":20,"r":13,"fill":"#ffc37e"}],
+                ["Path",{"d":"M0 39 L31 12 L58 36 L77 28 L124 45 V48 H0 Z","fill":"#18334b"}],
+                ["SvgText",{"x":5,"y":4,"fill":"#ffd99c"},"RIDGE"]
+            ],
+            ["Canvas",{"width":124,"height":48,"commands":[
+                ["fillStyle","#18334b"],["fillRect",0,0,124,48],
+                ["fillStyle","#7ce7cc"],["fillText","ALTITUDE",8,7],
+                ["fontSize",16],["fillStyle","#ffffff"],["fillText","$value",8,22],
+                ["strokeStyle","#7ce7cc"],["lineWidth",2],["moveTo",50,38],["lineTo",68,29],
+                ["lineTo",79,33],["lineTo",102,13],["lineTo",116,17],["stroke"]
+            ]}]
+        ],
+        ["Progress",{"width":256,"height":6,"max":100}],
+        ["Grid",{"columns":2,"gap":4},["Button",{"action":0}],["Button",{"action":1}]]
+    ]
+}

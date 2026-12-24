@@ -56,6 +56,7 @@ struct cz_thread {
     cz_waitq_t *wq;
     u8        *stack;
     size_t     stack_size;
+    void       *runtime_context;
     cz_waitq_t joiners;
     u64        cpu_us;
     u32        timer_wakes;  /* woken by the timer (sleep / wait timeout end) */
@@ -105,6 +106,13 @@ void cz__irq_enter(void) { irq_depth++; }
 void cz__irq_exit(void) { irq_depth--; }
 
 cz_thread_t *cz_thread_self(void) { return current; }
+void *cz_thread_context(void) { return current->runtime_context; }
+void *cz_thread_swap_context(void *next)
+{
+    void *previous = current->runtime_context;
+    current->runtime_context = next;
+    return previous;
+}
 const char *cz_thread_name(cz_thread_t *t) { return t ? t->name : "?"; }
 void cz_set_idle_hook(cz_idle_hook_t hook) { idle_hook = hook; }
 u64 cz_idle_time_us(void) { return idle_us; }

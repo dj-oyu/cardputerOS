@@ -46,6 +46,8 @@ struct Row {
     deco: Deco,
 }
 struct Letter {
+    #[cfg(inlays)]
+    virtual_text: bool,
     error: bool,
     selected: bool,
     ch: char,
@@ -57,9 +59,21 @@ struct Letter {
     advance: i32,
 }
 
+impl Letter {
+    fn source(&self) -> bool {
+        #[cfg(inlays)]
+        if self.virtual_text {
+            return false;
+        }
+        true
+    }
+}
+
 // The editor owns one scratch area while foregrounded. HOME drops it.
 #[derive(Default)]
 pub(super) struct Frame {
+    #[cfg(inlays)]
+    pub(super) hints: inlay::State,
     #[cfg(typescript)]
     pub(super) popup: check::Popup,
     #[cfg(typescript)]
@@ -72,13 +86,19 @@ pub(super) struct Frame {
 }
 
 #[derive(Default)]
-struct Layout {
+pub(super) struct Layout {
     deadline: u64,
     rows: Vec<Row>,
     letters: Vec<Letter>,
     caret: (i32, usize),
 }
 impl Layout {
+    #[cfg(inlays)]
+    pub(super) fn glyph(&self, i: usize) -> (i32, i32, i32, i32, i32, bool) {
+        let a = &self.letters[i];
+        let r = &self.rows[a.row as usize];
+        (a.x, r.y, a.advance, r.h, r.end, a.error || r.insertion)
+    }
     fn checkpoint(&mut self) {
         let now = unsafe { cz_time_us() };
         if now >= self.deadline {
@@ -119,6 +139,8 @@ impl Layout {
             self.caret = (r.end, row)
         }
         self.letters.push(Letter {
+            #[cfg(inlays)]
+            virtual_text: false,
             error: false,
             selected: false,
             ch,
@@ -132,7 +154,15 @@ impl Layout {
         r.end += w;
     }
 
-    fn typescript(&mut self, s: &str, number: usize, at: Option<usize>, c_source: bool) {
+    fn typescript(
+        &mut self,
+        s: &str,
+        number: usize,
+        at: Option<usize>,
+        c_source: bool,
+        #[cfg(inlays)] hints: &mut inlay::State,
+        #[cfg(inlays)] off: usize,
+    ) {
         self.push(
             number,
             row_height(1),
@@ -177,6 +207,22 @@ impl Layout {
                 self.add(c, 1, color, false, at == Some(i));
                 while let Some((j, ch)) = iter.next_if(|(j, _)| *j < end) {
                     self.add(ch, 1, color, false, at == Some(j));
+                }
+                #[cfg(inlays)]
+                if let Some(ty) = hints.identifier(
+                    off + i,
+                    off + end,
+                    self.letters.len(),
+                    &s[i..end],
+                    at.is_some_and(|pos| (i..end).contains(&pos)),
+                ) {
+                    let first = self.letters.len();
+                    for c in ": ".chars().chain(ty.chars()) {
+                        self.add(c, 1, DIM, false, false);
+                    }
+                    for glyph in &mut self.letters[first..] {
+                        glyph.virtual_text = true;
+                    }
                 }
                 continue;
             } else if c.is_ascii_digit() {
@@ -341,6 +387,8 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, 
         small_frames,
         ..
     } = frame;
+    #[cfg(inlays)]
+    frame.hints.begin(&e.doc.text);
     view.deadline = unsafe { cz_time_us() } + 4000;
     view.rows.clear();
     view.letters.clear();
@@ -376,10 +424,22 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, 
         let first = view.letters.len();
         let cursor = (i == row).then(|| e.doc.at - off);
         if ts {
-            view.typescript(s, i + 1, cursor, c);
+            view.typescript(
+                s,
+                i + 1,
+                cursor,
+                c,
+                #[cfg(inlays)]
+                &mut frame.hints,
+                #[cfg(inlays)]
+                off,
+            );
             if let Some(span) = error.as_ref() {
                 if span.start <= end && span.end >= off {
-                    for ((j, _), a) in s.char_indices().zip(&mut view.letters[first..]) {
+                    for ((j, _), a) in s
+                        .char_indices()
+                        .zip(view.letters[first..].iter_mut().filter(|a| a.source()))
+                    {
                         if span.contains(&(off + j)) || (span.is_empty() && span.start == off + j) {
                             a.error = true;
                             view.rows[a.row as usize].error = true;
@@ -397,7 +457,10 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, 
             fenced ^= marker;
         }
         if selected {
-            for ((j, _), a) in s.char_indices().zip(&mut view.letters[first..]) {
+            for ((j, _), a) in s
+                .char_indices()
+                .zip(view.letters[first..].iter_mut().filter(|a| a.source()))
+            {
                 a.selected = range.contains(&(off + j));
             }
         }
@@ -506,6 +569,16 @@ pub(super) fn document(e: &mut Editor, row: usize, frame: &mut Frame, ts: bool, 
         if matches!(r.deco, Deco::Task(true)) {
             fill(a.x, y + r.h / 2, a.advance, 1, DIM)
         }
+    }
+    #[cfg(inlays)]
+    if ts {
+        frame.hints.paint(
+            view,
+            top,
+            bottom,
+            e.doc.at,
+            !frame.popup.open() && !diagnostic && !e.ime.pending() && range.is_empty(),
+        );
     }
     fill(cx, cursor.y - top + 14, 1, cursor.h - 2, 0xffff);
     #[cfg(typescript)]

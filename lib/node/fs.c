@@ -1,5 +1,18 @@
-#ifdef CZ_NODE
-#include "io.h"
+#ifdef CZ_OXIDE_SHELL
+#include "../oxide/io.h"
+void *node_buffer(node_io_t *io, void *ptr, size_t size)
+{
+    size_t old = ptr ? cz_malloc_usable_size(ptr) : 0;
+    if (!size) {
+        io->used -= old;
+        cz_free(ptr);
+        return NULL;
+    }
+    if (size > io->budget || io->used - old > io->budget - size) return NULL;
+    void *data = ptr ? cz_realloc(ptr, size) : cz_malloc(size);
+    if (data) io->used = io->used - old + cz_malloc_usable_size(data);
+    return data;
+}
 #include <cz/vfs.h>
 #include <string.h>
 
@@ -16,7 +29,7 @@ enum operation { READ, TEXT, WRITE, APPEND, MKDIR, MKDIR_P, LIST, STAT, UNLINK,
 typedef struct { u8 *data; size_t used; } pack_t;
 typedef struct job {
     struct job *next;
-    JSValue settle[2];
+    int token;
     char path[CZ_PATH_MAX], dest[CZ_PATH_MAX];
     enum operation op;
     int32_t slot;
@@ -316,56 +329,11 @@ static void worker(void *arg)
     cz_sem_post(&fs->exited);
 }
 
-static int path(JSContext *ctx, node_io_t *io, JSValueConst value, char *out)
+static int prepare(node_io_t *io, int op, bool sync)
 {
-    if (!JS_IsString(value)) return -CZ_EINVAL;
-    size_t n;
-    const char *s = JS_ToCStringLen(ctx, &n, value);
-    if (!s) return -CZ_ENOMEM;
-    int rc = !n || strlen(s) != n ? -CZ_EINVAL : cz_shell_path(io->tty, s, out, CZ_PATH_MAX);
-    JS_FreeCString(ctx, s);
-    return rc;
-}
-
-/* Stage only the bytes the VM can see now. Never give a JS-owned pointer
- * to the worker: the caller could mutate or detach it while I/O sleeps. */
-JSValue node_fs_pack(JSContext *ctx, node_io_t *io, JSValueConst *args)
-{
-    uint32_t slot, offset;
-    if (JS_ToUint32(ctx, &slot, args[1]) || JS_ToUint32(ctx, &offset, args[3]))
-        return JS_EXCEPTION;
-    if (!io->fs || slot >= STREAMS || !io->fs->streams[slot])
-        return JS_ThrowTypeError(ctx, "No active file stream");
-    size_t size;
-    const u8 *src = JS_GetUint8Array(ctx, &size, args[2]);
-    if (!src) return JS_EXCEPTION;
-    pack_t *p = &io->fs->packs[slot];
-    if (offset >= size || p->used == BLOCK_SIZE)
-        return JS_ThrowRangeError(ctx, "Invalid stream offset");
-    if (!p->data) p->data = node_buffer(io, NULL, BLOCK_SIZE);
-    if (!p->data) return JS_ThrowOutOfMemory(ctx);
-    size_t n = CZ_MIN(size-offset, BLOCK_SIZE-p->used);
-    memcpy(p->data+p->used, src+offset, n);
-    p->used += n;
-    return JS_NewInt32(ctx, p->used);
-}
-
-static void free_job(node_io_t *io, job_t *j)
-{
-    node_buffer(io, j->data, 0);
-    node_buffer(io, j, 0);
-}
-
-static JSValue result(JSContext *ctx, node_io_t *io, job_t *j);
-
-JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args, bool sync)
-{
-    int32_t op;
-    if (argc < 3 || !JS_IsNumber(args[1]) || JS_ToInt32(ctx, &op, args[1]) ||
-        op < 0 || op >= OP_COUNT) return JS_NewInt32(ctx, -CZ_EINVAL);
     if (!io->fs) {
         fs_t *fs = node_buffer(io, NULL, sizeof(*fs));
-        if (!fs) return JS_NewInt32(ctx, -CZ_ENOMEM);
+        if (!fs) return -CZ_ENOMEM;
         memset(fs, 0, sizeof(*fs));
         io->fs = fs;
     }
@@ -375,107 +343,18 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
         cz_sem_init(&fs->exited, 0);
         cz_sem_init(&fs->sync_done, 0);
         if (!cz_thread_create("node-fs", worker, io, 64u << 10, cz_thread_get_prio(cz_thread_self())))
-            return JS_NewInt32(ctx, -CZ_ENOMEM);
+            return -CZ_ENOMEM;
         fs->started = true;
     }
     /* Reserve cleanup requests even when normal submissions are saturated. */
     if (!sync && fs->count >= (op == DISCARD || op == CLOSE_READER || op == CLOSE_DIR ? 64 + 3 * STREAMS : 64))
-        return JS_NewInt32(ctx, -CZ_EAGAIN);
-    job_t *j = node_buffer(io, NULL, sizeof(*j));
-    if (!j) return JS_NewInt32(ctx, -CZ_ENOMEM);
-    memset(j, 0, sizeof(*j));
-    j->op = op;
-    int rc = op <= BEGIN || op == OPEN_READER || op == OPEN_DIR || op == TRUNCATE_PATH || op == COPY_FILE || op == STATFS
-           ? path(ctx, io, args[2], j->path) : 0;
-    if (op >= BEGIN && op != TRUNCATE_PATH && op != COPY_FILE && op != STATFS) {
-        int index = op == BEGIN || op == OPEN_READER || op == OPEN_DIR ? 3 : 2;
-        if (argc <= index || !JS_IsNumber(args[index]) ||
-            JS_ToInt32(ctx, &j->slot, args[index]) || j->slot < 0 || j->slot >= STREAMS)
-            rc = -CZ_EINVAL;
-    }
-    if (!rc && op == READ_DIR && (argc < 4 || !JS_IsNumber(args[3]) ||
-        JS_ToInt64(ctx, &j->offset, args[3]) || j->offset < 1 || j->offset > 128)) rc = -CZ_EINVAL;
-    if (!rc && op == OPEN_READER && (argc < 5 || !JS_IsNumber(args[4]) ||
-        JS_ToInt64(ctx, &j->offset, args[4]) || j->offset < 0)) rc = -CZ_EINVAL;
-    if (!rc && op == BEGIN && argc >= 5 && !JS_IsUndefined(args[4]) &&
-        (!JS_IsNumber(args[4]) || JS_ToInt64(ctx, &j->offset, args[4]) ||
-         j->offset < 1 || j->offset > 0x7ff)) rc = -CZ_EINVAL;
-    if (!rc && (op == TRUNCATE_STAGE || op == TRUNCATE_PATH) && (argc < 4 || !JS_IsNumber(args[3]) ||
-        JS_ToInt64(ctx, &j->offset, args[3]) || j->offset < 0 || j->offset > 0xffffffffLL))
-        rc = -CZ_EINVAL;
-    if (!rc && !sync && (op == READ_CHUNK || op == READ_STAGE)) {
-        int32_t n;
-        if (argc < 4 || !JS_IsNumber(args[3]) || JS_ToInt32(ctx, &n, args[3]) ||
-            n <= 0 || n > 65536) rc = -CZ_EINVAL;
-        else j->size = (size_t)n;
-    }
-    if (!rc && (op == READ_CHUNK || op == READ_STAGE || op == CHUNK)) {
-        j->offset = -1;
-        if (argc >= 5 && !JS_IsUndefined(args[4]) &&
-            (!JS_IsNumber(args[4]) || JS_ToInt64(ctx, &j->offset, args[4]) || j->offset < -1))
-            rc = -CZ_EINVAL;
-    }
-    if (!rc && (op == RENAME || op == APPEND || op == WRITE || op == CHUNK) && argc < 4)
-        rc = -CZ_EINVAL;
-    if (!rc && op == COPY_FILE && (argc < 5 || !JS_IsNumber(args[4]) ||
-        JS_ToInt64(ctx, &j->offset, args[4]) || j->offset < 0 || j->offset > 1)) rc = -CZ_EINVAL;
-    if (!rc && (op == RENAME || op == COPY_FILE)) rc = path(ctx, io, args[3], j->dest);
-    if (!rc && sync && (op == READ_CHUNK || op == READ_STAGE || op == CHUNK)) {
-        /* The calling VM keeps its view rooted and cannot re-enter JS
-         * until return. Never resize, transfer or free these bytes. */
-        if (argc < 4) rc = -CZ_EINVAL;
-        else {
-            j->borrowed = JS_GetUint8Array(ctx, &j->size, args[3]);
-            if (!j->borrowed || !j->size || j->size > 65536) rc = -CZ_EINVAL;
-            else if (op != CHUNK) {
-                JSValue buf = JS_GetTypedArrayBuffer(ctx, args[3], NULL, NULL, NULL);
-                if (JS_IsException(buf) || JS_IsImmutableArrayBuffer(buf) == 1) rc = -CZ_EINVAL;
-                JS_FreeValue(ctx, buf);
-            }
-        }
-    } else if (!rc && op == CHUNK && JS_IsUndefined(args[3])) {
-        if (!fs->packs[j->slot].used) rc = -CZ_EINVAL;
-        else j->packed = true;
-    } else if (!rc && sync && (op == WRITE || op == APPEND)) {
-        /* args[3] remains rooted on the VM stack until the write returns. */
-        if (argc < 5 || !JS_IsNumber(args[4]) || JS_ToInt64(ctx, &j->offset, args[4]) ||
-            j->offset < 1 || j->offset > 0x7ff) rc = -CZ_EINVAL;
-        else {
-            j->borrowed = JS_GetUint8Array(ctx, &j->size, args[3]);
-            if (!j->borrowed && JS_HasException(ctx)) rc = -CZ_EINVAL;
-        }
-    } else if (!rc && (op == WRITE || op == APPEND || op == CHUNK)) {
-        bool string = JS_IsString(args[3]);
-        const u8 *p = string ? (const u8 *)JS_ToCStringLen(ctx, &j->size, args[3])
-                             : JS_GetUint8Array(ctx, &j->size, args[3]);
-        if (!p && JS_HasException(ctx)) rc = -CZ_EINVAL;
-        else if (j->size) {
-            j->data = node_buffer(io, NULL, j->size);
-            if (j->data) memcpy(j->data, p, j->size);
-            else rc = -CZ_ENOMEM;
-        }
-        if (string) JS_FreeCString(ctx, (const char *)p);
-    }
-    if (rc) {
-        free_job(io, j);
-        return JS_HasException(ctx) ? JS_EXCEPTION : JS_NewInt32(ctx, rc);
-    }
-    if (sync) {
-        j->sync = true;
-        if (!fs->started) {
-            j->rc = execute(io, j);
-        } else {
-            /* Preserve ordering with earlier asynchronous requests. */
-            enqueue(&fs->pending, &fs->tail, j);
-            cz_sem_post(&fs->work);
-            cz_sem_wait(&fs->sync_done, -1);
-        }
-        JSValue value = result(ctx, io, j);
-        free_job(io, j);
-        return value;
-    }
-    JSValue promise = JS_NewPromiseCapability(ctx, j->settle);
-    if (JS_IsException(promise)) { free_job(io, j); return promise; }
+        return -CZ_EAGAIN;
+    return 0;
+}
+
+static void submit(node_io_t *io, job_t *j)
+{
+    fs_t *fs = io->fs;
     if (j->packed) {
         pack_t *p = &fs->packs[j->slot];
         j->data = p->data;
@@ -486,53 +365,31 @@ JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *arg
     fs->count++;
     io->active++;
     cz_sem_post(&fs->work);
-    return promise;
 }
 
-static JSValue result(JSContext *ctx, node_io_t *io, job_t *j)
+static void submit_sync(node_io_t *io, job_t *j)
 {
-    if (j->rc) return JS_NewInt32(ctx, j->rc);
-    if (j->sync && (j->op == READ_CHUNK || j->op == READ_STAGE))
-        return JS_NewInt32(ctx, (int32_t)j->size);
-    const char *data = j->data ? (const char *)j->data : "";
-    if (j->op == TEXT) return cz_node_decode(ctx, data, j->size);
-    if (j->op == READ || j->op == READ_CHUNK || j->op == READ_STAGE)
-        return node_take_bytes(ctx, io, &j->data, j->size);
-    bool stat = j->op == STAT || j->op == STAT_READER || j->op == STAT_STAGE;
-    if (j->op != LIST && j->op != READ_DIR && !stat && j->op != STATFS) return JS_UNDEFINED;
-    JSValue a = JS_NewArray(ctx);
-    if (JS_IsException(a)) return a;
-    if (j->op == STATFS) {
-        const cz_fsinfo_t *v = &j->info;
-        if (JS_SetPropertyUint32(ctx, a, 0, JS_NewUint32(ctx, v->type)) < 0 ||
-            JS_SetPropertyUint32(ctx, a, 1, JS_NewUint32(ctx, v->block_size)) < 0 ||
-            JS_SetPropertyUint32(ctx, a, 2, JS_NewInt64(ctx, v->total_bytes / v->block_size)) < 0 ||
-            JS_SetPropertyUint32(ctx, a, 3, JS_NewInt64(ctx, v->free_bytes / v->block_size)) < 0) goto fail;
-    } else if (stat) {
-        if (JS_SetPropertyUint32(ctx, a, 0, JS_NewInt64(ctx, j->stat.size)) < 0 ||
-            JS_SetPropertyUint32(ctx, a, 1, JS_NewBool(ctx, j->stat.is_dir)) < 0 ||
-            JS_SetPropertyUint32(ctx, a, 2, JS_NewInt64(ctx, j->stat.mtime * 1000)) < 0 ||
-            (j->op == STAT_READER && JS_SetPropertyUint32(ctx, a, 3,
-                JS_NewUint32(ctx, j->stat.change_tag)) < 0)) goto fail;
+    fs_t *fs = io->fs;
+    j->sync = true;
+    if (!fs->started) {
+        j->rc = execute(io, j);
     } else {
-        unsigned i = 0;
-        for (size_t off = 0; off < j->size; off += strlen(data + off) + 1) {
-            bool directory = data[off++] != 0;
-            JSValue name = JS_NewString(ctx, data + off);
-            if (JS_IsException(name) || JS_SetPropertyUint32(ctx, a, i++, name) < 0) goto fail;
-            if ((j->op == READ_DIR || j->sync) &&
-                JS_SetPropertyUint32(ctx, a, i++, JS_NewBool(ctx, directory)) < 0)
-                goto fail;
-            if (!(i % 128)) cz_yield();
-        }
+        /* Preserve ordering without draining asynchronous completions. */
+        enqueue(&fs->pending, &fs->tail, j);
+        cz_sem_post(&fs->work);
+        cz_sem_wait(&fs->sync_done, -1);
     }
-    return a;
-fail:
-    JS_FreeValue(ctx, a);
-    return JS_EXCEPTION;
 }
 
-static void dispose(JSContext *ctx, node_io_t *io, job_t *j)
+static void free_job(node_io_t *io, job_t *j)
+{
+    node_buffer(io, j->data, 0);
+    node_buffer(io, j, 0);
+}
+
+#include "../oxide/fs.inc"
+
+static void dispose(node_io_t *io, job_t *j)
 {
     pack_t *p = &io->fs->packs[j->slot];
     if (j->packed && !p->data) {
@@ -543,30 +400,13 @@ static void dispose(JSContext *ctx, node_io_t *io, job_t *j)
         node_buffer(io, p->data, 0);
         *p = (pack_t){0};
     }
-    JS_FreeValue(ctx, j->settle[0]);
-    JS_FreeValue(ctx, j->settle[1]);
+
     free_job(io, j);
     io->active--;
     io->fs->count--;
 }
 
-JSValue node_fs_complete(JSContext *ctx, node_io_t *io)
-{
-    fs_t *fs = io->fs;
-    if (!fs || !fs->done) return JS_FALSE;
-    job_t *j = take(&fs->done, &fs->last);
-    JSValue value = result(ctx, io, j);
-    bool fail = j->rc != 0 || JS_IsException(value);
-    if (JS_IsException(value)) value = JS_GetException(ctx);
-    JSValue v = JS_Call(ctx, j->settle[fail], JS_UNDEFINED, 1, &value);
-    JS_FreeValue(ctx, value);
-    dispose(ctx, io, j);
-    if (JS_IsException(v)) return v;
-    JS_FreeValue(ctx, v);
-    return JS_TRUE;
-}
-
-void node_fs_shutdown(JSContext *ctx, node_io_t *io)
+void oxide_fs_shutdown(node_io_t *io)
 {
     fs_t *fs = io->fs;
     if (!fs) return;
@@ -576,8 +416,9 @@ void node_fs_shutdown(JSContext *ctx, node_io_t *io)
         cz_sem_wait(&fs->exited, -1);
     } else close_handles(fs);
     job_t *j;
-    while ((j = take(&fs->pending, &fs->tail))) dispose(ctx, io, j);
-    while ((j = take(&fs->done, &fs->last))) dispose(ctx, io, j);
+    while ((j = take(&fs->pending, &fs->tail)) || (j = take(&fs->done, &fs->last))) {
+        dispose(io, j);
+    }
     for (unsigned i = 0; i < STREAMS; ++i) node_buffer(io, fs->packs[i].data, 0);
     node_buffer(io, fs, 0);
     io->fs = NULL;

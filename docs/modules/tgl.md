@@ -146,7 +146,7 @@ byte swap) are gone. A frame that differs goes the ordinary way at once, and the
 many equal frames as before. It also ends for a pause, the metrics, `tglShader()`, an empty picture or the display
 going off. If it hangs, the sketch goes on without it.
 
-On the device the cube and `torus.c` ran at 70 fps this way (run 52, 62.5 MHz SPI), the most the SPI clock allows. It is off by default: long runs and the
+On the device the cube and `torus.c` ran at 70 fps this way (run 59, 62.5 MHz SPI), the most the SPI clock allows. It is off by default: long runs and the
 heat have not been checked. A key press shows up to three frames later, and
 volume and other overlays are not visible meanwhile. `tgl show` runs a sketch this way over the current app and prints
 the frame rate and the CPU's idle time; `--fast` ignores `tglFps()`.
@@ -166,12 +166,17 @@ after an error.
 
 `tgl show` needs the real V3D; see above.
 
-With `CZ_NODE`, `tglRun(source, {frames, shot})` returns the same object and `tglApi()` the declarations
-(`lib/node/runtime.d.ts`).
+With `--oxide`, `tglRun(source, {frames, shot})` returns the same object and `tglApi()` the declarations
+(`lib/node/runtime.d.ts`; `op 16` in `lib/oxide/shell.c`).
 
 `examples/zclaw/gl.mjs` lets a ZeroClaw agent write sketches. It sends the task, the language rules and
 the API list to the webhook of `/sd/zclaw/config.json`, runs the answer on the device, and sends compiler errors, an
 empty picture, dropped vertices or a slow frame back, up to three times. It never overwrites a file.
+
+The development agent of ZClaw (`examples/zclaw/agent.mjs`) has the same loop as tools, in a czgit worktree:
+`gl_api`, `edit_file` on a `.c` file, and `run_sketch`. It gets the last frame as a 40x17 character picture and,
+with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the judgement of a run are shared in
+`examples/zclaw/sketch.mjs`. See [examples/zclaw/README.md](../../examples/zclaw/README.md).
 
 ## Tests
 
@@ -185,6 +190,8 @@ empty picture, dropped vertices or a slow frame back, up to three times. It neve
   (gears, teapot, solar system, particles, a textured tunnel ...) and 16 `t_*` with one feature each. `softgpu.c` stands in for the V3D there,
   with the formulas of its shaders and the measured rounding of its tile store. `expected.bin` holds Mesa's pictures,
   4 x 4 smaller; after a change to a program, `gl/mesa/make.sh` draws them again (Linux with EGL).
+* The same run (`test_gpu.c`) lets the examples use a played DMA chain: every frame must reach it or the V3D with the
+  matrices and vertices of the ordinary path, through changes, refusals and a hang.
 * `python3 tests/integration/tgl_jit.py -B build/tgljit` (a `-D CZ_SELFTEST_TGL` kernel): the machine code against the
   interpreter inside QEMU: the language tests, 9000 random programs and 3600 damaged sources must agree on errors, output,
   variables and vertices. It also prints the table above.
@@ -195,15 +202,17 @@ empty picture, dropped vertices or a slow frame back, up to three times. It neve
   1000 turns). gcc folds the empty loop and inlines the call. The last three lines store the same vertices in the uncached
   memory the V3D reads, in cached memory, and in cached memory with a copy. `tgltest scenes` prints the same
   figures for a frame of each benchmark scene. QEMU counts neither misses nor waits: they are 0 there.
-* `tests/device/tglparts.czb`: both on the real device. Run 51 of `docs/HW_BRINGUP.md` has the figures: in CPU cycles
+* `tests/device/tglparts.czb`: both on the real device. Run 58 of `docs/HW_BRINGUP.md` has the figures: in CPU cycles
   machine code takes 1.5 to 2.1 times gcc's, the interpreter 3.2 to 4.9 times the machine code's. The largest
   single wait is for floating-point results; `glNormal3f` + `glColor3f` + `glVertex3f` take 211 cycles, of which the
   store into the V3D's memory is 22. Collecting vertices in cached memory first is slower (31).
 * `python3 tests/integration/zcode_tinygl.py -B build/zcode`: `tgl` and the editor in QEMU (`CZ_ZCODE`).
-* `python3 tests/integration/zclaw_tinygl.py -B build/ts`: `gl.mjs` against a mock webhook (`CZ_NODE`).
-* The same run (`test_gpu.c`) lets the examples use a played DMA chain: every frame must reach it or the V3D with the
-  matrices and vertices of the ordinary path, through changes, refusals and a hang.
-* `tests/device/dmachain.czb`: the chain on the real device (run 51).
-* `tests/device/gl1.czb`: the 32 OpenGL programs on the real device, compared with the same pictures of Mesa. All 32 pass (run 53).
+* `python3 tests/integration/zclaw_tinygl.py -B build/zclaw`: `gl.mjs` against a mock webhook (`--oxide`).
+* `python3 tests/integration/zclaw_sketch.py -B build/zclaw [--no-images]`: the ZClaw agent repairs a compile error
+  and an empty picture against a mock inference server, then the sketch opens in zcode (`CZ_ZCLAW`). A real
+  model on the real device: run 56 in [HW_BRINGUP.md](../HW_BRINGUP.md).
+* `tests/device/dmachain.czb`: the chain on the real device (run 58).
+* `tests/device/gl1.czb`: the 32 OpenGL programs on the real device, compared with the same pictures of Mesa. All 32 pass (run 60).
   15 of them are pixel for pixel what `softgpu.c` draws, the others differ from it in up to 61 pixels of 54,400.
-* `tests/device/tinygl.czb`: the real device (run 51): the three examples and `v3dbench.c` are drawn by the V3D.
+* `tests/device/tinygl.czb`: the three examples and `v3dbench.c` on the V3D of the real device (runs 56 and 58).
+  The V3D and QPU percentages have not been checked against another measurement.

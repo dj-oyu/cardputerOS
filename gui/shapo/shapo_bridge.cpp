@@ -12,6 +12,7 @@ extern "C" {
 #include <new>
 
 #include "shapoco/gfx2d/graphics2d.hpp"
+#include "shapoco/gfx2d/vg.hpp"
 #include "shapoco/gfx2d/pixel.hpp"
 #include "shapoco/gfx2d/surface.hpp"
 
@@ -216,6 +217,26 @@ void cz_shapo_ring_sector(cz_shapo_t *s, int cx, int cy, int r, int thickness,
                               shapo_color(c));
     s->g.setOpacity(255);
     mark_dirty(s, cx - r - 1, cy - r - 1, 2 * r + 3, 2 * r + 3);
+}
+
+void cz_shapo_quad(cz_shapo_t *s, float x, float y, float cx, float cy,
+                   float ex, float ey, float width, cz_color_t color)
+{
+    if (!s || !s->pixels || width <= 0) return;
+    screen_sync(s);
+    uint8_t ops[2];
+    float coords[6];
+    vg::PathBuilder path(ops, 2, coords, 6);
+    path.moveTo(x, y).quadTo(cx, cy, ex, ey);
+    auto &g = s->g;
+    const auto brush = g.strokeBrush();
+    const auto style = g.strokeStyle();
+    g.setStrokeColor(shapo_color(color));
+    g.setStrokeStyle(vg::strokeStyle(width, vg::LineCap::ROUND, vg::LineJoin::ROUND));
+    g.strokePath(path.path());
+    g.setStrokeStyle(style);
+    g.setStrokeBrush(brush);
+    mark_dirty(s, 0, 0, s->w, s->h);
 }
 
 void cz_shapo_line(cz_shapo_t *s, int x0, int y0, int x1, int y1, cz_color_t c)

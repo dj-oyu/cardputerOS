@@ -11,6 +11,9 @@ use core::{
 extern "C" {
     pub(super) fn cz_zcode_check_async(job: *mut c_void) -> i32;
     fn cz_zcode_check_close();
+    #[cfg(czc)]
+    fn cz_czc_query(src: *const u8, len: usize, msg: *mut u8, cap: usize,
+                    kind: *const c_char, pos: u32, path: *const c_char) -> bool;
     fn cz_ts_query(
         src: *const u8,
         len: usize,
@@ -25,6 +28,8 @@ extern "C" {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
+    #[cfg(inlays)]
+    Inlays,
     Check,
     Hover,
     Definition,
@@ -37,6 +42,8 @@ pub(super) enum Action {
 impl Action {
     fn name(self) -> &'static CStr {
         match self {
+            #[cfg(inlays)]
+            Self::Inlays => c"inlays",
             Self::Check => c"check",
             Self::Hover => c"hover",
             Self::Definition => c"definition",
@@ -54,6 +61,9 @@ struct Item {
 }
 
 struct Report {
+    #[cfg(inlays)]
+    hints: Vec<inlay::Hint>,
+    cached: bool,
     action: Action,
     version: Rope,
     at: usize,
@@ -147,6 +157,9 @@ impl Checker {
         self.notice.clear();
         let job = Box::new(Job {
             report: Report {
+                #[cfg(inlays)]
+                hints: Vec::new(),
+                cached: false,
                 action,
                 version: doc.text.clone(),
                 at: doc.at,
@@ -195,7 +208,8 @@ impl Checker {
         ""
     }
 
-    pub fn poll(&mut self, e: &mut Editor, file: &mut storage::File, popup: &mut Popup) {
+    pub fn poll(&mut self, e: &mut Editor, file: &mut storage::File, frame: &mut layout::Frame) {
+        let popup = &mut frame.popup;
         if self
             .diagnostics
             .as_ref()
@@ -211,6 +225,16 @@ impl Checker {
         };
         self.pending = None;
         let action = report.action;
+        #[cfg(inlays)]
+        if action == Action::Inlays {
+            if report.version.is_instance(&e.doc.text) {
+                frame.hints.accept(report.hints);
+            }
+            if core::mem::take(&mut self.retry) && !e.ime.pending() {
+                self.start(&e.doc, Action::Auto);
+            }
+            return;
+        }
         let valid = report.version.is_instance(&e.doc.text)
             && (action == Action::Check || report.at == e.doc.at);
         if !valid {
@@ -241,10 +265,14 @@ impl Checker {
         }
         if action == Action::Definition {
             self.notice = String::from(navigate(e, file, &items[0]));
+            if report.cached && self.notice.is_empty() {
+                self.notice = String::from("Definition / CZC");
+            }
             if self.path != file.path {
                 self.sync(&file.path);
             }
         } else {
+            popup.cached = report.cached;
             popup.action = Some(action);
             popup.items = report.items;
             popup.index = 0;
@@ -273,6 +301,8 @@ impl Checker {
         if !self.notice.is_empty() {
             return &self.notice;
         }
+        #[cfg(inlays)]
+        if self.pending == Some(Action::Inlays) { return ""; }
         if let Some(action) = self.pending {
             return if action == Action::Check {
                 "Checking TypeScript..."
@@ -293,6 +323,7 @@ impl Checker {
 
 #[derive(Default)]
 pub(super) struct Popup {
+    cached: bool,
     action: Option<Action>,
     items: Vec<Item>,
     index: usize,
@@ -366,6 +397,7 @@ impl Popup {
         }
         let hover = self.action == Some(Action::Hover);
         let title = match self.action {
+            Some(Action::Hover) if self.cached => "TYPE INFO / CZC",
             Some(Action::Hover) => "TYPE INFO",
             Some(Action::References) => "REFERENCES",
             Some(Action::Symbols) => "SYMBOLS",
@@ -452,18 +484,33 @@ unsafe extern "C" fn cz_zcode_check(ptr: *mut c_void) {
     let report = &mut job.report;
     let text = &report.version;
     let src = String::from(text.slice(..));
+    #[cfg(inlays)]
+    if report.action == Action::Inlays {
+        report.hints = inlay::read(text, &src, &job.path);
+        job.done.swap(Some(job.report));
+        return;
+    }
     let pos = text.char_to_utf16_cu(text.byte_to_char(report.at));
     let mut buf = vec![0u8; 65536];
-    let rc = cz_ts_query(
-        src.as_ptr(),
-        src.len(),
-        buf.as_mut_ptr(),
-        buf.len(),
-        report.action.name().as_ptr(),
-        pos as u32,
-        job.query.as_ptr(),
-        job.path.as_ptr(),
-    );
+    #[cfg(czc)]
+    if matches!(report.action, Action::Hover | Action::Definition) {
+        report.cached = cz_czc_query(src.as_ptr(), src.len(), buf.as_mut_ptr(), buf.len(),
+                                     report.action.name().as_ptr(), pos as u32, job.path.as_ptr());
+    }
+    let rc = if report.cached {
+        0
+    } else {
+        cz_ts_query(
+            src.as_ptr(),
+            src.len(),
+            buf.as_mut_ptr(),
+            buf.len(),
+            report.action.name().as_ptr(),
+            pos as u32,
+            job.query.as_ptr(),
+            job.path.as_ptr(),
+        )
+    };
     let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
     let data = String::from_utf8_lossy(&buf[..n]);
     if rc != 0 {

@@ -400,10 +400,29 @@ void cz_heap_init(void)
 
 void cz_mem_layout(cz_mem_layout_t *out) { *out = layout; }
 
+#ifdef CZ_FRAME_STATS
+/* Test build only. All users of the main heap, including non-JS tasks. */
+volatile size_t cz_frame_heap_calls;
+cz_thread_t *cz_frame_threads[2];
+volatile size_t cz_frame_thread_calls[2];
+static void count_frame_alloc(void)
+{
+    cz_frame_heap_calls++;
+    if (cz_frame_threads[0]) {
+        cz_thread_t *self=cz_thread_self();
+        for (int i=0; i<2; i++)
+            if (self == cz_frame_threads[i]) cz_frame_thread_calls[i]++;
+    }
+}
+#endif
+
 void *cz_malloc(size_t size)
 {
     cz_irqflags_t f = cz_irq_save();
     void *p = heap_alloc(&main_heap, size);
+#ifdef CZ_FRAME_STATS
+    if (p) count_frame_alloc();
+#endif
     cz_irq_restore(f);
     return p;
 }
@@ -422,6 +441,9 @@ void *cz_memalign(size_t align, size_t size)
 {
     cz_irqflags_t f = cz_irq_save();
     void *p = heap_memalign(&main_heap, align, size);
+#ifdef CZ_FRAME_STATS
+    if (p) count_frame_alloc();
+#endif
     cz_irq_restore(f);
     return p;
 }
@@ -459,6 +481,9 @@ void *cz_realloc(void *p, size_t size)
         return NULL;
     heap_t *h = heap_of(p);
     cz_irqflags_t f = cz_irq_save();
+#ifdef CZ_FRAME_STATS
+    count_frame_alloc();
+#endif
     blk_t *b = checked_block(h, p);
     size_t need = block_need(size);
     size_t cur = bsize(b);

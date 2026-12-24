@@ -3,10 +3,38 @@
 #include <cz/ui.h>
 #include <cz/vfs.h>
 #include <cz/kernel.h>
+#include <cz/mem.h>
 #include <string.h>
 
-extern void cz_zcode_run(void);
-static void editor_main(void *arg) { cz_zcode_run(); }
+extern void cz_zcode_run(const char *path, bool from_sora);
+#ifdef CZ_ZCLAW
+#include <cz/zclaw.h>
+/* The launch argument survives the caller's UI thread. Its identity tags
+ * this invocation only, including Ctrl+O without a selected file. */
+static char sora_path[CZ_PATH_MAX];
+int cz_zcode_from_sora(const char *path)
+{
+    strlcpy(sora_path, path, sizeof sora_path);
+    return cz_app_launch("zcode", sora_path);
+}
+#endif
+static void editor_main(void *arg)
+{
+#ifdef CZ_ZCLAW
+    if (arg == sora_path) {
+        cz_zcode_run(*sora_path ? sora_path : NULL, true);
+        return;
+    }
+#endif
+    cz_zcode_run(arg, false);
+}
+
+void cz_zcode_back(bool from_sora)
+{
+    if (from_sora && cz_app_launch("zclaw", NULL))
+        cz_ui_toast("ZClawを開けません", 1200);
+    /* Normal app exit falls back to the launcher. */
+}
 
 CZ_APP(zcode, .title = "zcode", .glyph = 'Z', .color = CZ_RGB(25, 119, 182),
        .main = editor_main, .order = 35,
@@ -14,9 +42,23 @@ CZ_APP(zcode, .title = "zcode", .glyph = 'Z', .color = CZ_RGB(25, 119, 182),
 
 void cz_zcode_panic(void) { cz_panic("zcode"); }
 
-#ifdef CZ_TYPESCRIPT
+#ifdef CZ_ZCLAW
+#include <stdio.h>
+int cz_zcode_generated(const char *tree, const char *name, bool jsx)
+{
+    // Launch is asynchronous. The editor copies this before yielding.
+    static char path[64];
+    if (cz_ui_foreground() == &__cz_app_zcode) return -1;
+    const char *allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    if (!*tree || !*name || strlen(tree) > 16 || strlen(name) > 16 ||
+        strspn(tree, allowed) != strlen(tree) || strspn(name, allowed) != strlen(name)) return -1;
+    snprintf(path, sizeof(path), "/wt/%s/%s.js%s", tree, name, jsx ? "x" : "");
+    return cz_app_launch("zcode", path);
+}
+#endif
+
+#ifdef CZ_OXIDE_SHELL
 extern void cz_zcode_check(void *request);
-extern void cz_ts_editor_close(void);
 static cz_sem_t wake;
 static void *pending;
 static bool alive, closing, working;
@@ -25,16 +67,24 @@ static void check_worker(void *unused)
 {
     for (;;) {
         if (cz_sem_wait(&wake, 60000) || (closing && !pending)) break;
-        if (!pending) continue; /* A preview refreshed the compiler lease. */
+        if (!pending) continue;
         void *request = pending;
         pending = NULL;
         working = true;
+#ifdef CZ_OXIDE_CZC
+        bool measured = cz_heap_window_begin();
+        u64 start = cz_time_us();
+#endif
         cz_zcode_check(request);
+#ifdef CZ_OXIDE_CZC
+        u64 elapsed = cz_time_us()-start;
+        size_t peak = measured ? cz_heap_window_end() : 0;
+        CZ_LOGI("zcode","Query us=%lu heap=%lu measured=%d",elapsed,peak,measured);
+#endif
         working = false;
         CZ_LOGI("zcode", "TypeScript check complete");
         if (cz_ui_foreground() == &__cz_app_zcode) cz_ui_request_redraw();
     }
-    cz_ts_editor_close();
     alive = closing = false;
 }
 
@@ -106,7 +156,7 @@ int cz_zcode_wait(u8 *shift)
             if (k.code == CZ_KEY_B) return -21;
             if (k.code == CZ_KEY_I) return -22;
         }
-#ifdef CZ_TYPESCRIPT
+#ifdef CZ_OXIDE_SHELL
         if (k.code == CZ_KEY_F8) return *shift ? -36 : -35;
 #endif
         if (k.code == CZ_KEY_F5 && k.action == CZ_KEY_PRESSED) return -37;
@@ -123,6 +173,10 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_S: return *shift ? -23 : -7;
             case CZ_KEY_N: return -24;
             case CZ_KEY_O: return -25;
+            case CZ_KEY_M: return -40;
+#ifdef CZ_ZCLAW
+            case CZ_KEY_L: return -39;
+#endif
 #ifdef CZ_CZGITFS
             case CZ_KEY_K: return -38;
 #endif
@@ -132,7 +186,7 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_E: return -29;
             case CZ_KEY_H: return -30;
             case CZ_KEY_SPACE: return -34;
-#ifdef CZ_TYPESCRIPT
+#ifdef CZ_OXIDE_SHELL
             case CZ_KEY_D: return -31;
             case CZ_KEY_R: return -32;
             case CZ_KEY_T: return -33;
@@ -142,7 +196,8 @@ int cz_zcode_wait(u8 *shift)
             continue;
         }
         switch (k.code) {
-        case CZ_KEY_MENU:
+        case CZ_KEY_HENKAN: if (k.action == CZ_KEY_PRESSED) return -28; break;
+        case CZ_KEY_MENU: if (k.action == CZ_KEY_PRESSED) return -40; break;
         case CZ_KEY_ESC: if (k.action == CZ_KEY_PRESSED) return -8; break;
         case CZ_KEY_UP: return -9;
         case CZ_KEY_DOWN: return -10;

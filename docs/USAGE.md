@@ -26,7 +26,27 @@ Holding a key repeats it after 0.4 s (settings `input.repeat_delay_ms`, `input.r
 
 ## The launcher and apps
 
-After power-on the launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
+The [ZClaw build](../examples/zclaw/README.md) starts with a Japanese app list and Sora.
+A long message from Sora scrolls by itself; **Fn+L** / **Fn+M** (Page Up / Page Down) scroll it by hand.
+Use **Tab** to switch between Home and chat. **Ctrl+J** starts SKK. Type
+`Nihongo`, press Space for candidates, Enter to accept 日本語, then Enter to send.
+Tab leaves the request running. The latest reply appears on Home. Use left
+and right for longer answers. Type `?` for help. Press **y** or **n** once
+at a confirmation prompt. Enter never confirms a permission request.
+Settings → H changes the layout, ZClaw access, reply visibility and motion.
+The dictionary is spelled `/sd/zcode.skk`.
+
+In zcode, save and press **Ctrl+L** to open Sora with the current file path.
+Use **Ctrl+W** to choose a czgit worktree, or clear the field to leave it.
+**Shift+Tab** cycles through 読取専用 (read-only), 毎回承認 (approve each
+tool call), and すべて許可 (allow all tools for this request). Read-only
+allows the model to see source and diffs but prevents edits and test runs.
+Approval prompts use y to proceed and n to stop the remaining work.
+The next request defaults to read-only.
+In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
+actions. With no linked file these keys open the corresponding app.
+
+The classic launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
 return with **Fn + Esc** (HOME). The status bar (top line) shows the time, WiFi/Bluetooth state and
 the battery level.
 
@@ -73,6 +93,11 @@ branch, tag and replay actions. In a worktree, 追加 stages the file and
 外す unstages it. Review 追加済みの差分 before committing. Pending conflicts
 and rebase plans appear first. See [czgit](modules/apps.md#czgit).
 
+The CardputerOS shell registers `git` as an alias for `czgit`. Both use the
+same local database and staging area. Use `git help` to list supported forms
+or `git help diff` for a single command. Unsupported commands return a
+nonzero exit status with a hint. There is no remote transport.
+
 For virtual worktrees, build with `-D CZ_CZGITFS` and install the matching
 czgit.app. Run `czgit init`, then `czgit checkout main perf` and edit files
 under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
@@ -85,10 +110,10 @@ for supported fields, amend, and round trips via `tools/czgit_sync.py`.
 ## Shared SKK input
 
 With [CZ_IME_SKK](modules/apps.md#shared-skk-input-optional-qemu), Terminal,
-SSH Client and ordinary text dialogs start in ASCII. Press Ctrl+Space or Henkan
-to switch modes. To keep Ctrl+Space available to a terminal program, run
-`cfg set ime.alt_j 1` to use Alt+J instead. Set it to 0 to restore Ctrl+Space.
-Ctrl+J still passes through in the terminal. In a zcode document use Ctrl+J.
+SSH Client, ordinary text dialogs and JSX Input fields start in ASCII.
+Press Ctrl+J or Henkan to enter hiragana mode, as in a zcode document.
+In Terminal and SSH this reserves Ctrl+J for SKK. Use Enter for a newline.
+Ctrl+Space remains available to terminal programs and zcode completion.
 
 Type `Nihongo` with an uppercase N and press Space to look up 日本語.
 Space advances, `x` goes back, and Enter commits the candidate. Press Enter
@@ -129,7 +154,8 @@ Undoing back to the saved version clears the modified indicator.
 | Alt+B/I | Surround the selection with bold or italic markers |
 | Ctrl+Z/Y | Undo or redo, up to 32 groups |
 | Ctrl+S / Ctrl+Shift+S | Save / save under a new name |
-| Esc | Open the zcode menu. Choose Close editor to exit and confirm discarding unsaved changes |
+| Esc | Cancel the current conversion or dialog, then return from the editor to ZClaw if opened there, otherwise Home. Unsaved edits stay in RAM. |
+| Ctrl+M | Open the zcode menu. Choose Close editor to exit and confirm discarding unsaved changes |
 | HOME | Keep an unsaved draft in RAM until the next launch in this boot |
 
 Ctrl+S captures the current version and saves it in the background. You can
@@ -139,7 +165,7 @@ stops the queue. Check the error and save again. HOME allows the writer to
 finish and keeps the draft in RAM. Wait for completion before opening another
 document, using Save As again, closing the editor, or shutting down.
 
-Open **Esc → Settings** to see the editor font. With the optional font pack,
+Open **Ctrl+M → Settings** to see the editor font. With the optional font pack,
 use Up/Down to compare **Smooth** (default) and **Bitmap** (AA off, one screen
 pixel per font dot). Enter applies and saves the choice for zcode. Esc cancels.
 Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
@@ -147,7 +173,7 @@ Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
 With [czgitfs](modules/apps.md#editing-a-czgitfs-worktree), Save As accepts an
 explicit worktree path like `/wt/radio/app.js` (256 KiB limit). Ctrl+K shows
 the current branch and file. After staging, choose commit to record all staged
-changes on the branch. The same dialog is available in czgit. Use Ctrl+Space
+changes on the branch. The same dialog is available in czgit. Use Ctrl+J
 for [SKK input](#shared-skk-input) in the dialog when enabled.
 
 On SD, names are relative to `/sd`.
@@ -205,7 +231,7 @@ JSON (`--vm` interprets the C code instead of compiling it to machine code, for 
 time for sketches that move the same shapes with matrices. It is off by default and has not been tried on the device yet.
 Volume and other notices do not show while such a sketch runs.
 
-To have a ZeroClaw agent write sketches (needs CZ_NODE), copy `examples/zclaw/gl.mjs` to `/sd/zclaw/` and put the webhook in
+To have a ZeroClaw agent write sketches (needs an `--oxide` build), copy `gl.mjs` and `sketch.mjs` from `examples/zclaw/` to `/sd/zclaw/` and put the webhook in
 `/sd/zclaw/config.json` as `{"url": "https://HOST/webhook", "agent": "NAME", "secret": "..."}`:
 
 ```
@@ -215,6 +241,10 @@ node /sd/zclaw/gl.mjs /sd/gl/ring.c a spinning ring of coloured cubes
 The script compiles and runs each answer on the device and returns errors and measurements to the agent, up
 to three times. If the file exists, the agent changes that sketch and the result goes to `ring-2.c`.
 
+In a ZClaw build, Sora does this in a czgit worktree: choose it with Ctrl+W, allow changes with Shift+Tab and ask for a 3D picture.
+She writes the `.c` file, runs it, looks at the errors and the picture, and corrects it. Ctrl+O then opens it in zcode, F5 runs it.
+See [examples/zclaw/README.md](../examples/zclaw/README.md) (Japanese).
+
 ## JavaScript on SD
 
 With [CZ_NODE and its SD files](modules/apps.md#javascript-on-sd), run
@@ -223,26 +253,24 @@ interrupts the running program. To test a smaller budget, use
 `node --memory-limit-mib=32 /sd/main.js`. Use trusted scripts only.
 
 `process.memoryUsage.rss()` reads the current VM allocation counter in
-bytes. On bare metal this counts charged allocator blocks, including arena
-slack and charged I/O buffers. It excludes system RAM outside that budget.
+bytes. This counts Oxide allocator blocks, including allocator overhead.
+Native I/O buffers have their own budget.
 `process.memoryUsage()` walks the heap. It reports the same counter as
 `rss`, its high-water mark as `peakRss` and the budget as `memoryLimit`.
 `arrayBuffers` and `external` count live buffer payloads once per backing
 store, including those received from I/O. `heapTotal` is the remaining
 portion of `rss` after subtracting these payloads. `heapUsed` counts
-QuickJS allocations excluding buffer payloads owned by QuickJS.
+live heap data reported by Oxide.
 
-To save RAM, scripts loaded directly from the reserved `/sd/tools/node/`
-directory omit function and class source copies. Their functions stringify
-with `[native code]`. Stack traces retain filenames and line numbers.
-Application scripts outside this directory keep their function source.
+The SD compiler packages the Node SDK with the application. Application functions
+retain their source. SDK functions can omit source copies to conserve RAM.
 
 This early Node.js subset supports ES modules, relative SD imports, top-level
 await, console output, process arguments, microtasks, timers and
 `import {setTimeout as sleep} from "node:timers/promises"`.
 
 Both `node:buffer` and `buffer` select the same built-in module. Replace the
-entire SD runtime when updating the kernel. Supported subsets include
+SD compiler with the matching build when updating the kernel. Supported subsets include
 
 * `node:readline` and `node:readline/promises` support line events, async
   iteration and questions on byte streams. Use `crlfDelay: Infinity` for
@@ -356,7 +384,7 @@ entire SD runtime when updating the kernel. Supported subsets include
   `node -e`. Supply `args` to parse a different list. It supports grouped
   short flags, repeated values, defaults, `allowNegative`, `allowPositionals`,
   `strict` and `tokens`.
-  `util.types` and `node:util/types` use QuickJS object classes to identify
+  `util.types` and `node:util/types` use Oxide object classes to identify
   typed arrays, boxed primitives, collections, generators and proxies.
   The VM exposes no External, KeyObject or CryptoKey values, so their
   predicates always return false.
@@ -597,8 +625,7 @@ Leaving a large response unread pauses the socket and can keep the VM alive.
 For manual processing use `for await (const bytes of response.body)` or
 `response.body.getReader()`. These are single-use byte streams. The convenience
 readers `bytes()`, `text()`, `json()`, `blob()` and `arrayBuffer()` buffer the entire body.
-`bytes()` returns a Uint8Array. For valid UTF-8, `json()` parses the bytes
-directly with QuickJS. The returned object is fully materialized.
+`bytes()` returns a Uint8Array. `json()` uses the Oxide JSON parser. The returned object is fully materialized.
 
 `Response.json(value, init)` serializes a value and defaults to
 `application/json`. `Response.redirect(url, status)` creates a redirect
@@ -1429,10 +1456,10 @@ up to two lines of explanation. Changing the document invalidates the result.
 | Ctrl+E | Jump to the selected diagnostic |
 | F8 / Shift+F8 | Next / previous diagnostic, wrapping around |
 
-The first query loads TypeScript from the SD card. Continue editing while it
+Each query runs tsgo from the SD card. Continue editing while it
 loads. Only results for the matching document version and query position are
 shown. Save before jumping to another file. The editor can see a bounded set
-of neighboring TypeScript and JSX files. The shell compiler handles a single file.
+of neighboring TypeScript and JSX files. The shell compiler takes one entry and resolves its imports.
 
 For JSX, try saving the following as `App.tsx`. Use Ctrl+Enter to check
 component properties or `tsc App.tsx App.js` in the shell to produce JavaScript.
@@ -1447,23 +1474,29 @@ export default function App() {
 ```
 
 The output calls `UI.createElement`. The compiler does not execute the code.
-With CZ_NODE enabled, use `jsapp /sd/App.js` to launch the resulting ES
-module. Export a default function that returns the UI and call `redraw()`
+With CZ_NODE enabled, use `jsapp /sd/App.js` to launch the resulting bundle. Export a default function that returns the UI and call `redraw()`
 after updating state. Arrows and Tab select a button, Enter or Space presses
 it, and Esc closes the app. See `examples/node/Counter.tsx`. Row distributes
 space evenly. Text accepts a 24-bit RGB color and a small (size up to 10)
 or normal font. Use trusted scripts only. They have normal Node file and
 network access.
 
-In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Esc → Run /
-Preview** (F5). The preview uses your current edits. On esbuild firmware,
-SD entries ending in .ts, .tsx or .jsx are bundled in memory. Use explicit
+In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Ctrl+M → Run /
+Preview** (F5). The preview uses your current edits. SD entries ending in .ts, .tsx or .jsx are bundled in memory. Use explicit
 extensions for imports and save edits to dependencies before running.
-Press Ctrl+Enter separately for TypeScript diagnostics. Other builds use
-the SD compiler's single-file checks. Output and errors appear over the
+Press Ctrl+Enter separately for TypeScript diagnostics. Output and errors appear over the
 editor. Esc stops the run and returns to editing. HOME stops the run and
 retains a dirty draft. Run again to start with fresh JS state. Preview code
 can write files and use the network just like a shell script.
+
+With Oxide enabled, save a .ts, .tsx or .jsx entry under `/sd/`
+and choose **Ctrl+M → Build / CZC**. This checks or creates a cache alongside
+the source (for example `Counter.tsx.oxc`) without running the app. It shows
+elapsed time and byte sizes for the bundle, cache, index and type hints.
+Ctrl+H and Ctrl+D use the partial index for type and local definition
+lookups. The CZC label indicates an index hit. A changed draft, changed
+dependency or missing symbol falls back to the TypeScript service.
+F5 previews the current draft in Oxide.
 
 While a GUI is running in Preview, press **I** and confirm the destination
 to install the running code as `/sd/apps/Name/main.js`. The name comes from

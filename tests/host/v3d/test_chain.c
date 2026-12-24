@@ -601,7 +601,7 @@ static u32 ring_hash(bool dump)
 }
 
 /* `v3d dmaloop`, its options, and the ring as it was measured on the device:
- * the hashes come from the code whose picture was seen on the panel (run 52).  A deliberate change of
+ * the hashes come from the code whose picture was seen on the panel (run 59).  A deliberate change of
  * the ring changes them; `test_chain dump` prints the blocks. */
 static void command(const char *name, const char *mode, u32 channels, bool dump, u32 want)
 {
