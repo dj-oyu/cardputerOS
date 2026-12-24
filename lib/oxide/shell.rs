@@ -168,7 +168,8 @@ fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
                 let mut a = [Arg::default(); 11];
                 let mut strings: [alloc::string::String; 11] =
                     core::array::from_fn(|_| Default::default());
-                // The rig is the only in/out buffer. Never alias writable JS storage.
+                // Never alias writable JS storage. Rig writes via a stack
+                // copy, chat copies its native upload slice after the call.
                 let mut pose = [0f32; 24 * 12];
                 let mut write = None;
                 for i in 0..n - 1 {
@@ -214,6 +215,11 @@ fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
                         cx.new_error(ErrorKind::Type, &msg)
                             .unwrap_or(Value::UNDEFINED),
                     ))
+                } else if op == 14 && r.kind == 4 && !r.text.is_null() {
+                    let id = call.arg(cx, 1).as_object().ok_or_else(fail)?;
+                    let bytes = unsafe { core::ffi::CStr::from_ptr(r.text) }.to_bytes();
+                    cx.array_buffer_write(id, 0, bytes)?;
+                    Ok(Value::number(bytes.len() as f64))
                 } else if !r.text.is_null() {
                     let text = unsafe { core::ffi::CStr::from_ptr(r.text) }.to_string_lossy();
                     cx.new_string(&text).map_err(|_| fail())

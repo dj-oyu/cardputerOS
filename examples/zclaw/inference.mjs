@@ -3,7 +3,16 @@ export const endpoint="/sd/zclaw/inference.json";
 async function* conversation(options,system){
     const encoder=new TextEncoder();
     yield encoder.encode(JSON.stringify(options).slice(0,-1)+',"messages":['+JSON.stringify(system));
-    for(;;){
+    // CardputerOS fetch drains each upload view before the next pull.
+    // Keep one ArrayBuffer throughout, without a per-chunk UTF-16 trip.
+    if(soraSession.read){
+        const bytes=new Uint8Array(8192);
+        for(;;){
+            const n=soraSession.read(bytes.buffer);
+            if(!n)break;
+            yield bytes.subarray(0,n);
+        }
+    }else for(;;){
         const part=soraSession();
         if(!part)break;
         yield encoder.encode(part);

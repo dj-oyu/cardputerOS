@@ -130,6 +130,11 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
         return NULL;
     }
     if (!chat.pending) return "No active chat request";
+    if (argc==1 && a->kind==OX_BUF && a->len>=CHAT_CHUNK) {
+        out->kind=OX_BUF;
+        out->text=chat_chunk();
+        return NULL;
+    }
     if (!argc) {
         out->text=chat_chunk();
         return NULL;
