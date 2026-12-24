@@ -29,6 +29,10 @@ for(let i=0;i<3;i++){
     g.tool("run_tests",{},"PASS /sd/zclaw/run"+i+"/App.js {}");
     check(Boolean(g.finish())===(i===2));
 }
+for(let i=0;i<3;i++){
+    g.tool("run_sketch",{path:"a.c"},"FAIL a frame takes 4"+i+".5 ms (C code 1"+i+" us)\n30 frames");
+    check(Boolean(g.finish())===(i===2));
+}
 g.tool("show_diff",{},"new patch");
 check(!g.finish());
 check(!g.finish()&&!g.finish()&&stops(g));

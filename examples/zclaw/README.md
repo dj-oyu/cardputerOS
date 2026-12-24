@@ -52,7 +52,7 @@ zcode からソラへ渡し、メニューの Build / CZC は別の操作とし�
 | 毎回承認・すべて許可 | add FILE、restore --staged FILE、commit -m MESSAGE、branch NAME [BASE]、switch BRANCH、worktree add TREE BRANCH、merge --ff-only BRANCH |
 
 毎回承認では読み取りも含め、作業先とコマンドを確認して y / n で判断する。
-ステージ操作は直下の JS / JSX / TS / TSX を1ファイルずつ指定する。
+ステージ操作は直下の JS / JSX / TS / TSX / C を1ファイルずつ指定する。
 コミットはステージ済みの全変更を含む。同じ依頼内で先に diff --cached を
 取得する必要があり、ステージ内容・ブランチ・HEAD が変われば再確認が必要。
 コミットメッセージにシェル用の引用符は不要。ブランチの起点は HEAD または
@@ -73,7 +73,7 @@ HTTPS 接続用の x-api-key を設定する。このファイルは配布用イ
 ```
 
 会話、ツール定義、推論ループは端末の QuickJS Oxide で管理する。
-開発には `agent.mjs` と同じディレクトリに `progress.mjs` も必要。
+開発には `agent.mjs` と同じディレクトリに `progress.mjs` と `sketch.mjs` も必要。
 直近16件のツール名・引数・結果を参照し、1〜4手の周期が3周したら
 方針転換を促す。警告の次の推論以降も同じ周期が4周以上続けば中断する。
 判定は各推論のツール一式が終わった時点で行う。表情変更は対象外。
@@ -82,6 +82,28 @@ HTTPS 接続用の x-api-key を設定する。このファイルは配布用イ
 PC の MCP サーバー、TypeScript、Git、履歴DBのインポートは不要。
 通常会話と単一ファイル生成もこの接続先を優先する。従来の Webhook と
 `--project` によるPC側の比較試験は別経路。
+
+### 3D のスケッチ（TinyGL）
+
+「回る立方体を描いて」のような依頼では、作業ツリーに TinyGL の C スケッチ（`cube.c` など）を書き、
+端末上で実行して自分で直す。言語と関数は [docs/modules/tgl.md](../../docs/modules/tgl.md)。
+
+| ツール | 動作 | 読取専用 |
+| --- | --- | --- |
+| `gl_api` | 書き方の規則と、使える関数の宣言。`words` で絞り込む | 可 |
+| `run_sketch` | コンパイルし、画面に出さずに30フレーム描く | 不可 |
+
+`run_sketch` は、コンパイルエラーと実行時エラーなら行と列、描けたら三角形の数、C と V3D の時間、
+printf の出力、最後のフレームを返す。空の画像、頂点の欠落、1フレーム33 msを超えるものは FAIL とする。
+変更した `.c` がすべて PASS し、`show_diff` で差分を見るまで完了にしない。
+TS/TSX も変更したときは `run_tests` も必要。
+
+画像は40x17文字の図として必ず返す（`.` が背景、文字が最も強い色）。画像を読めるモデルなら
+`inference.json` に `"images":true` を加えると、320x170 の PNG も送る。1枚で約220 KBになるため、
+会話には最新の1枚だけを残す。画像を受け付けないモデルで有効にすると、推論先がエラーを返す。
+最後の画像は `/sd/zclaw/sketch.png` に残る。
+
+終わったら Ctrl+O で ZCode を開き、F5 で全画面に表示する。QEMU には V3D がなく、同じ三角形の線画になる。
 
 - `App.tsx` と同じ階層の TS/TSX が対象。型照会とコンパイルは ZCode と同じ SDK を使う。
 - `run_tests` は生成した JS を `/sd/zclaw/run<時刻>/App.js` に保存する。

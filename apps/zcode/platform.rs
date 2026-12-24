@@ -309,6 +309,8 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame, from_s
             "Space Convert  Enter OK  Esc"
         } else if !e.ime.label().is_empty() {
             "Shift Read  q Kana  l ASCII"
+        } else if from_sora && c {
+            "Esc ZClaw   F5 Run   ^S Save"
         } else if from_sora {
             "Esc ZClaw   ^M Menu   ^S Save"
         } else if c {

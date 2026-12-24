@@ -17,7 +17,8 @@ export function progressGuard(){
             if(name==="set_expression")return;
             worked=true;
             // The temporary run directory changes even with identical GUI states.
-            const result=name==="run_tests"?answer.replace(/^PASS \/sd\/zclaw\/run\d+\/App\.js /,"PASS "):answer;
+            const result=name==="run_tests"?answer.replace(/^PASS \/sd\/zclaw\/run\d+\/App\.js /,"PASS "):
+                name==="run_sketch"?answer.replace(/\d+(\.\d+)? (?=[um]s\b)/g,""):answer;       // timings
             if(recent.length===16)recent.shift();
             recent.push({name,args,keys:Object.keys(args).sort(),result});
         },

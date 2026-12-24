@@ -224,7 +224,7 @@ of the same triangles and shows `--` for the V3D.
 In the shell, `tgl run /sd/gl/cube.c --shot /sd/cube.png` runs a sketch without showing it and prints the measurements as
 JSON, `tgl check FILE.c` compiles it, and `tgl api rotate` looks up functions. These commands need no zcode.
 
-To have a ZeroClaw agent write sketches (needs CZ_NODE), copy `examples/zclaw/gl.mjs` to `/sd/zclaw/` and put the webhook in
+To have a ZeroClaw agent write sketches (needs an `--oxide` build), copy `gl.mjs` and `sketch.mjs` from `examples/zclaw/` to `/sd/zclaw/` and put the webhook in
 `/sd/zclaw/config.json` as `{"url": "https://HOST/webhook", "agent": "NAME", "secret": "..."}`:
 
 ```
@@ -233,6 +233,10 @@ node /sd/zclaw/gl.mjs /sd/gl/ring.c a spinning ring of coloured cubes
 
 The script compiles and runs each answer on the device and returns errors and measurements to the agent, up
 to three times. If the file exists, the agent changes that sketch and the result goes to `ring-2.c`.
+
+In a ZClaw build, Sora does this in a czgit worktree: choose it with Ctrl+W, allow changes with Shift+Tab and ask for a 3D picture.
+She writes the `.c` file, runs it, looks at the errors and the picture, and corrects it. Ctrl+O then opens it in zcode, F5 runs it.
+See [examples/zclaw/README.md](../examples/zclaw/README.md) (Japanese).
 
 ## JavaScript on SD
 

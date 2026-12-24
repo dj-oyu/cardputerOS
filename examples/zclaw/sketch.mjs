@@ -1,0 +1,78 @@
+// TinyGL sketches for agents: the rules to write one and the judgement of a run.
+// Shared by agent.mjs (tools gl_api and run_sketch) and gl.mjs (webhook).
+import {readFileSync} from "node:fs";
+
+export const rules = `One C file for a 320x170 screen.
+It defines void draw(float t), called every frame with the time in seconds, and optionally
+void setup(void), called once. Clear the colour and depth buffers and call glLoadIdentity first in draw().
+Language: a C subset. int, unsigned, short, char, float, bool, pointers, arrays, structs, typedef, enum,
+if, for, while, do, switch, functions, global and static variables, #define of constants.
+double is float. No unions, bit fields, function pointers, goto, macros with arguments, other #if or #include.
+OpenGL 1.x immediate mode: filled triangles and quads, one directional light GL_LIGHT0, no textures,
+no blending, no display lists, matrix stack depth 8. Triangles are flat or colour-interpolated per vertex.
+Keep it under 4000 triangles and 500 glBegin blocks a frame. printf goes to the preview's log line.
+`;
+
+// Declarations that contain one of the words, or all of them without a word.
+export function api(words = "") {
+    const list = words.toLowerCase().split(/[\s,]+/).filter(Boolean);
+    return tglApi().filter(d => !list.length || list.some(w => d.toLowerCase().includes(w))).join("\n");
+}
+
+// What to change, or "" when the sketch is fine.
+export function review(r) {
+    if (!r.ok) return `line ${r.error.line}, column ${r.error.col}: ${r.error.message}`;
+    if (r.pixels < 50) return "it runs, but the picture is empty: check the camera, the clip planes and the winding";
+    if (r.dropped) return `${r.dropped} vertices were dropped: too many triangles or glBegin blocks`;
+    const ms = (r.script_us + r.gpu_us) / 1000;
+    if (ms > 33) return `a frame takes ${ms.toFixed(1)} ms (C code ${r.script_us} us, V3D ${r.gpu_us} us), 33 ms is the limit`;
+    return "";
+}
+
+// The picture as 40x17 characters, for models that take no images: "." is
+// the top left colour, a letter is the strongest channel (lower case: dark),
+// W/w grey. Reads the uncompressed PNG that tgl_write_png() makes.
+const W = 320, H = 170, HEADER = 43, ROW = 5 + 1 + W * 3;
+export function outline(png) {
+    const v = new DataView(png.buffer, png.byteOffset, png.length);
+    if (png.length !== HEADER + H * ROW + 4 + 4 + 12 || v.getUint32(16) !== W || v.getUint32(20) !== H)
+        throw Error("Unexpected picture");
+    const at = (x, y) => HEADER + y * ROW + 6 + x * 3;
+    const back = at(0, 0), lines = [];
+    for (let row = 0; row < 17; row++) {
+        let line = "";
+        for (let col = 0; col < 40; col++) {
+            let n = 0, sum = [0, 0, 0];
+            for (let y = row * 10; y < row * 10 + 10; y++)
+                for (let x = col * 8; x < col * 8 + 8; x++) {
+                    const p = at(x, y);
+                    if (png[p] === png[back] && png[p + 1] === png[back + 1] && png[p + 2] === png[back + 2]) continue;
+                    n++;
+                    for (let i = 0; i < 3; i++) sum[i] += png[p + i];
+                }
+            if (n < 3) { line += "."; continue; }       // a thin line still counts
+            const [r, g, b] = sum.map(s => s / n), top = Math.max(r, g, b), low = Math.min(r, g, b);
+            const c = top - low < 32 ? "w" : top === r ? (g > 0.7 * r ? "y" : "r") : top === g ? "g" : "b";
+            line += top >= 128 ? c.toUpperCase() : c;
+        }
+        lines.push(line);
+    }
+    return lines.join("\n");
+}
+
+// Run a sketch off screen. The answer has units so progress.mjs can ignore
+// timings that change between equal runs.
+export function trial(source, shot) {
+    const r = tglRun(source, {frames: 30, shot});       // a checked VM: no files, no network
+    const problem = review(r);
+    let text = (problem ? "FAIL " + problem : "PASS") + "\n";
+    if (r.frames) text += `${r.frames} frames, ${r.triangles} triangles, ${r.draws} draws, ${r.pixels} pixels drawn, ` +
+        `C ${r.script_us} us, ` + (r.renderer === "v3d" ? `V3D ${r.gpu_us} us` : "wireframe (no V3D here)") + "\n";
+    if (r.output) text += "printf: " + r.output.slice(0, 1000) + "\n";
+    let png = null;
+    if (r.shot) {
+        png = readFileSync(shot);
+        text += "Last frame (t=0.97 s), 40x17 cells, . background, RGBYW strongest colour, lower case dark:\n" + outline(png);
+    }
+    return {ok: !problem, text, png};
+}

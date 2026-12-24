@@ -91,12 +91,17 @@ tgl api [TEXT]
 `pixels` that differ from the top left one (0: an empty picture), and what the sketch printed. The exit status is 1
 after an error.
 
-With `CZ_NODE`, `tglRun(source, {frames, shot})` returns the same object and `tglApi()` the declarations
-(`lib/node/runtime.d.ts`).
+With `--oxide`, `tglRun(source, {frames, shot})` returns the same object and `tglApi()` the declarations
+(`lib/node/runtime.d.ts`; `op 16` in `lib/oxide/shell.c`).
 
 `examples/zclaw/gl.mjs` lets a ZeroClaw agent write sketches. It sends the task, the language rules and
 the API list to the webhook of `/sd/zclaw/config.json`, runs the answer on the device, and sends compiler errors, an
 empty picture, dropped vertices or a slow frame back, up to three times. It never overwrites a file.
+
+The development agent of ZClaw (`examples/zclaw/agent.mjs`) has the same loop as tools, in a czgit worktree:
+`gl_api`, `edit_file` on a `.c` file, and `run_sketch`. It gets the last frame as a 40x17 character picture and,
+with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the judgement of a run are shared in
+`examples/zclaw/sketch.mjs`. See [examples/zclaw/README.md](../../examples/zclaw/README.md).
 
 ## Tests
 
@@ -107,6 +112,9 @@ empty picture, dropped vertices or a slow frame back, up to three times. It neve
   (the light vector alone differs, by its length); and the examples through `drivers/vc/v3d.c` with mocked registers, with its vertex shaders on the
   QPU simulator.
 * `python3 tests/integration/zcode_tinygl.py -B build/zcode`: `tgl` and the editor in QEMU (`CZ_ZCODE`).
-* `python3 tests/integration/zclaw_tinygl.py -B build/ts`: `gl.mjs` against a mock webhook (`CZ_NODE`).
+* `python3 tests/integration/zclaw_tinygl.py -B build/zclaw`: `gl.mjs` against a mock webhook (`--oxide`).
+* `python3 tests/integration/zclaw_sketch.py -B build/zclaw [--no-images]`: the ZClaw agent repairs a compile error
+  and an empty picture against a mock inference server, then the sketch opens in zcode (`CZ_ZCLAW`). No real
+  model has been tried.
 * `tests/device/tinygl.czb`: the real device. **Not run yet**: no sketch has been drawn by a real V3D, and the
   V3D and QPU figures have not been checked against it.
