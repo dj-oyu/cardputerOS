@@ -401,6 +401,13 @@ static bool update_status(void)
     } else if (have_wifi && ws.state == CZ_WIFI_CONNECTED) {
         on = true;
         bars = ak_rssi_bars(ws.rssi);
+#ifdef CZ_ZCLAW
+        /* The split panel scrolls the complete name. net_text() reserves
+         * space for an IP address on the classic home screen. */
+        if (split && ws.ssid[0])
+            strlcpy(net, ws.ssid, sizeof net);
+        else
+#endif
         if (have_ip)
             net_text(net, sizeof net, ws.ssid, ip);
         else
@@ -464,31 +471,7 @@ static void draw_status(void)
 
 #ifdef CZ_ZCLAW
 #include <cz/zclaw.h>
-#include <cz/mem.h>
-#include <cz/vfs.h>
-
-#define NAVY CZ_RGB(16,23,43)
-#define ICE CZ_RGB(149,237,255)
-#define SOFT CZ_RGB(199,215,241)
-#define SKY CZ_RGB(18,31,75)
-#define SMALL (&cz_font_6x8)
-static u64 pose_until;
-
-/* home.bin: four 188x130 skies then two frames each of four 88x78 poses.
- * Cache only the active layers. Missing SD data still leaves a usable Home. */
-enum { CLOUD = 188*130, MINI = 88*78 };
-static u16 sky[CLOUD], poses[2*MINI];
-static int cached_light, cached_pose;
-
-static bool read_layer(u16 *dest, int offset, int count)
-{
-    cz_file_t *f;
-    if (cz_open("/sd/zclaw/home.bin", CZ_O_RDONLY, &f)) return false;
-    bool ok = cz_seek(f, 2*offset, CZ_SEEK_SET) == 2*offset &&
-              cz_read(f, dest, 2*count) == 2*count;
-    cz_close(f);
-    return ok;
-}
+#include "home_panel.h"
 
 static const char *localized(const cz_app_t *a)
 {
@@ -538,94 +521,14 @@ static void draw_list(void)
     }
 }
 
-static void bubble(const char *s)
+static bool update_panel(bool refresh)
 {
-    u16 paper = CZ_RGB(255,250,241);
-    cz_gfx_round_rect(138,75,96,52,7,NAVY,true);
-    cz_gfx_round_rect(140,77,92,48,5,paper,true);
-    for (int i=0; i<7; i++) cz_gfx_fill_rect(231,110+i,8-i,1,paper);
-    const cz_font_t *font = &cz_font_8x16;
-    for (int i=0; i<3 && *s; i++) {
-        char row[64];
-        size_t n = CZ_MIN(cz_gfx_text_fit_len(s,80,font),sizeof row-1);
-        size_t stop = strcspn(s,"\n");
-        n = CZ_MIN(n,stop);
-        if (s[n] && i==2) n= CZ_MIN(n,cz_gfx_text_fit_len(s,65,font));
-        else if (s[n] && s[n]!=' ' && n<stop) {
-            size_t word=n;
-            while (word && s[word-1]!=' ') word--;
-            if (word) n=word;
-        }
-        memcpy(row,s,n);
-        row[n]=0;
-        s+=n;
-        if (*s && i==2) strlcat(row,"...",sizeof row);
-        cz_gfx_text(146,81+14*i,row,font,NAVY,paper);
-        while (*s==' ' || *s=='\n') s++;
-    }
-}
-
-static void draw_panel(void)
-{
-    const cz_sora_state_t *s = cz_sora_state();
-    bool on=cz_sora_enabled(), show=cz_setting_get_int("sora.preview",1);
-    int h=21;
-    if (ak_time_valid()) {
-        ak_tm_t tm;
-        ak_time_split(ak_local_time(),&tm);
-        h=tm.hour;
-    }
-    int light=h<5||h>=18?3:h<10?0:h<16?1:2;
-    int pose=!on?3:s->busy?1:s->unread?2:0;
-    if (light!=cached_light)
-        cached_light=read_layer(sky,light*CLOUD,CLOUD)?light:-1;
-    if (pose!=cached_pose) {
-        cached_pose=read_layer(poses,4*CLOUD+pose*2*MINI,2*MINI)?pose:-1;
-        if (cached_pose>=0 && cz_setting_get_int("sora.motion",1)) pose_until=cz_time_ms()+1300;
-    }
-    cz_gfx_fill_rect(132,0,188,152,SKY);
-    if (cached_light>=0) cz_gfx_blit(132,22,188,130,sky);
-    if (cached_pose>=0) {
-        u64 now=cz_time_ms();
-        int frame=now<pose_until ? (int)((pose_until-now)/325)%2 : 0;
-        cz_gfx_blit_key(231,73,88,78,poses+frame*MINI,0xf81f);
-    }
-    char buf[64];
-    if (ak_time_valid()) {
-        ak_tm_t tm;
-        ak_time_split(ak_local_time(),&tm);
-        snprintf(buf,sizeof buf,"%02d/%02d  %.3s",tm.mon,tm.mday,st.date1);
-    } else strcpy(buf,"Clock not set");
-    ak_text_fit(139,7,buf,103,SMALL,CZ_WHITE,SKY);
-    ak_draw_bars(248,5,CZ_MAX(0,st.bars),ICE,NAVY);
-    ak_draw_battery(268,5,st.bat_pct,st.bat_chg,CZ_WHITE,NAVY);
-    if (st.bat_pct>=0) {
-        snprintf(buf,sizeof buf,"%d%%",st.bat_pct);
-        cz_gfx_text_right(316,7,buf,SMALL,CZ_WHITE,SKY);
-    }
-    cz_gfx_round_rect(138,27,176,38,5,SKY,true);
-    snprintf(buf,sizeof buf,"%s%s%s%s",st.clock,*st.secs?":":"",st.secs,st.ampm);
-    cz_gfx_text(145,30,buf,&cz_font_8x16,CZ_WHITE,SKY);
-    if (st.net_on) ak_text_fit(145,50,st.net,80,SMALL,ICE,SKY);
-    else cz_gfx_text(145,46,"未接続",&cz_font_8x16,SOFT,SKY);
-    cz_heap_stats_t heap;
-    cz_heap_stats(&heap);
-    int val[]={cz_cpu_load()/10,heap.total?(int)((100ull*heap.used+heap.total-1)/heap.total):0};
-    for (int i=0; i<2; i++) {
-        int y=32+i*15;
-        cz_gfx_text(229,y,i?"MEM":"CPU",SMALL,SOFT,SKY);
-        for(int j=0;j<8;j++)
-            cz_gfx_fill_rect(252+4*j,y+1,3,6,j*100<val[i]*8?ICE:CZ_RGB(65,82,117));
-        snprintf(buf,sizeof buf,"%d%%",val[i]);
-        cz_gfx_text_right(311,y,buf,SMALL,CZ_WHITE,SKY);
-    }
-    bubble(!on?"お休み中":s->awaiting?"Tabで承認":s->busy?"考え中…":!show?(s->unread?"返事が届いたよ":"Tabで会話"):
-           *s->reply?s->reply:"何を作ろう？");
-    cz_gfx_fill_rect(0,152,320,18,NAVY);
-    cz_gfx_text(8,153,"Enter で開く",&cz_font_8x16,SOFT,NAVY);
-    cz_gfx_text(139,153,"Tab ソラと会話",&cz_font_8x16,ICE,NAVY);
-    cz_gfx_text_right(311,153,!on?"停止":s->awaiting?"承認待ち":s->busy?"実行中":s->unread?"新着":"待機中",
-                      &cz_font_8x16,s->unread||s->busy?CZ_RGB(255,202,78):ICE,NAVY);
+    home_status_t status = {
+        .date1=st.date1, .clock=st.clock, .secs=st.secs, .ampm=st.ampm,
+        .net=st.net, .bars=st.bars, .bat_pct=st.bat_pct,
+        .bat_chg=st.bat_chg, .net_on=st.net_on,
+    };
+    return home_panel_update(&status,refresh);
 }
 #endif
 
@@ -638,7 +541,7 @@ static void draw_all(void)
 #ifdef CZ_ZCLAW
     if (split) {
         draw_list();
-        draw_panel();
+        update_panel(true);
         cz_gfx_present();
         return;
     }
@@ -719,7 +622,7 @@ static int next_timeout(void)
         to = 1000;                     /* clock may get set any moment (NTP/RTC) */
     }
 #ifdef CZ_ZCLAW
-    if (split && now<pose_until) to=CZ_MIN(to, (int)((pose_until-now)%325)+1);
+    if (split) to=home_panel_timeout(now,to);
 #endif
     return to < 20 ? 20 : to;
 }
@@ -729,9 +632,10 @@ static void launcher_main(void *arg)
     (void)arg;
 #ifdef CZ_ZCLAW
     split=cz_setting_get_int("home.split",1)!=0;
-    cached_light=cached_pose=-1;
-    pose_until=0;
-    if (split) cz_ui_set_fullscreen(true);
+    if (split) {
+        home_panel_init();
+        cz_ui_set_fullscreen(true);
+    }
 #endif
     collect_apps();
     memset(st.clock, 0, sizeof st.clock);
@@ -761,9 +665,7 @@ static void launcher_main(void *arg)
                 st.next_status_ms=cz_time_ms()+STATUS_POLL_MS;
                 update_status();
             }
-            if ((tick || clk || pose_until) && cz_display_is_on()) {
-                if (cz_time_ms()>=pose_until) pose_until=0;
-                draw_panel();
+            if (cz_display_is_on() && update_panel(tick || clk)) {
                 cz_gfx_present();
             }
         } else {
