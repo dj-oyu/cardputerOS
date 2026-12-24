@@ -163,8 +163,16 @@ wsl -- pgrep -af qemu-system
 - ホームまたは会話画面でCtrl+Oで編集、Ctrl+Kでczgitの確認。zcodeで保存後にCtrl+Lでソラに戻り、`/new Timer --demo` で同じ作業ツリーに追加できる。ファイル名は端末内で保持し、コードを自動送信しない。
 - 下書きと最新の返信はRAMに保持する。未確定の変換は画面を離れると取り消す。ホームの「返信を表示」を切っても会話画面からは読める。
 
-ホームの空4種類とポーズ4種類各2枚は `home.bin` にRGB565で収録した。素材変更時は
-`CHROME=/path/to/chromium bun examples/zclaw/launcher-mock/build.mjs --bake` で再生成する。
+ホームの `home.bin` は空4種類（RGB565）と、ちびソラのパーツ（乗算済みBGRA）を持つ。
+`bun examples/zclaw/launcher-mock/rig.mjs` で空を維持したまま `Chibi.js` からパーツと
+`apps/launcher/mini_data.h` のローカルキーを再生成する。空も作り直す場合は
+`CHROME=/path/to/chromium bun examples/zclaw/launcher-mock/build.mjs --bake` を使う。
+ファームとSDの `home.bin`、`agent.mjs` は一緒に更新する。古いアトラスの場合、空と吹き出しだけ表示する。
+ホームはJS VMを起動せず、ShapoGFX Rigで姿勢を補間する。足元には承認を通ったツールを2行表示する。
+新着は下から上に流れる。文字列は直近2件のリングバッファに保持し、上に消える行は描画済みのビットマップだけを使う。
+各行はプロンプト記号を含む96pxに収まる文字だけを表示する。英数字6px、日本語12pxの字幅を使い、末尾に省略記号を付けない。
+赤い ! は失敗。「返信を表示」をオフにするとファイル名やコマンドも隠す。詳細は Ctrl+H で確認できる。
+[QEMUでの移行前後の計測](launcher-mock/rig-benchmark.md)に更新頻度・処理時間・メモリ使用量を記載した。
 会話画面ではB1のリグと動的な空を使用する。
 
 ### Windows版Sync-Strataで会話を確認する

@@ -411,6 +411,15 @@ Home reads one 188×130 sky and two 88×78 poses from the SD atlas on demand.
 After a short pose change it returns to the existing clock and status deadlines.
 See [build and test instructions](../../examples/zclaw/README.md).
 
+Home uses the native ShapoGFX rig bridge and shared Canvas sprite sampler.
+The launcher loads the matching texture atlas once on entry. Local bone
+keys, attachment pivots and paint order come from the Chibi puppet exporter.
+The agent publishes activity summaries to a two-entry RAM ring after the
+approval gate. Home caches three 96×13 one-bit masks in a separate ring.
+The outgoing line survives only as pixels while the two new rows slide up.
+The launcher never polls history, parses tool JSON or opens a JS VM.
+Update the firmware, home.bin and agent.mjs together.
+
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
 The matching czgit.app provides the shell commands to create or attach worktrees.
 From the shell, run `czgit checkout main radio` on an initialized repository.

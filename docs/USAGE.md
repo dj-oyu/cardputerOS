@@ -33,6 +33,10 @@ Tab leaves the request running. The latest reply appears on Home. Use left
 and right for longer answers. Type `?` for help. Press **y** or **n** once
 at a confirmation prompt. Enter never confirms a permission request.
 Settings → H changes the layout, ZClaw access, reply visibility and motion.
+The terminal under Sora automatically follows the two latest tool summaries
+in the current request.
+A red ! indicates failure. Hiding replies also hides these summaries.
+Use Ctrl+H for the full history.
 The dictionary is spelled `/sd/zcode.skk`.
 
 In zcode, save and press **Ctrl+L** to open Sora with the current file path.

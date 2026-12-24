@@ -51,7 +51,14 @@ int main(void)
         p[5]=(1+(int)(next()%400))*(n&2?-1:1);
         p[6]=n&4?4096:3547;
         p[7]=n&4?0:2048;
+        u16 clipped[23*19];
+        memcpy(clipped,out,sizeof out);
+        cz_sprite_project(clipped,23,3,4,18,15,src,w,h,p,0.f);
         sprite_original(&old,src,w,h,p);
+        for (int y=0;y<19;y++) for (int x=0;x<23;x++) {
+            int at=y*23+x;
+            if (clipped[at]!=(x>=3 && x<18 && y>=4 && y<15?ref[at]:out[at])) return 11;
+        }
         sprite_draw(&cur,src,w,h,p);
         if (memcmp(ref,out,sizeof(ref))) return 2;
     }

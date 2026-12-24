@@ -5,7 +5,18 @@
 #define CZ_SORA_APP "/sd/zclaw/Sora.js"
 #define CZ_SORA_CHAT "/sd/zclaw/chat.mjs"
 
+/* Home needs only the two visible summaries. The outgoing row is a bitmap. */
+enum { CZ_SORA_LINES=2 };
 typedef struct {
+    char line[CZ_SORA_LINES][64];
+    u8 result[CZ_SORA_LINES]; /* 0 running, 1 success, 2 failure */
+    unsigned count;
+    bool editing;
+    u64 started, finished;
+} cz_sora_activity_t;
+
+typedef struct {
+    cz_sora_activity_t activity;
     char draft[385], reply[1201], path[CZ_PATH_MAX];
     char provider[32], model[48], result[32];
     char expression[16];

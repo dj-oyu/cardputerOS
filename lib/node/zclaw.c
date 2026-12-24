@@ -22,6 +22,27 @@ static bool agent_finished;
  * cross VM lifetimes. The process outlives Tab/HOME, never steals focus. */
 extern int cz_sora_run(cz_tty_t *, int, char **);
 static cz_sora_state_t sora;
+
+/* Bounded display summaries only. Never copy source, stdout or a raw tool
+ * request into the launcher. No filesystem access from the animation loop. */
+static void activity_begin(const char *label,bool editing)
+{
+    cz_sora_activity_t *a=&sora.activity;
+    unsigned slot=a->count++%CZ_SORA_LINES;
+    strlcpy(a->line[slot],label,sizeof a->line[slot]);
+    a->result[slot]=0;
+    a->editing=editing;
+    a->started=cz_time_ms();
+    a->finished=0;
+}
+
+static void activity_end(bool failed)
+{
+    cz_sora_activity_t *a=&sora.activity;
+    if (!a->count || a->finished) return;
+    a->result[(a->count-1)%CZ_SORA_LINES]=failed?2:1;
+    a->finished=cz_time_ms();
+}
 static char prompt[sizeof sora.draft], answer[sizeof sora.reply];
 static char original[sizeof sora.draft];
 static cz_proc_t *owner;
@@ -169,6 +190,7 @@ static int request(void *arg)
     if (!apply) discard_edit();
     bool dev=request_kind==ASK || request_kind==AUTO || request_kind==REVIEW;
     agent_task=0;
+    sora.activity=(cz_sora_activity_t){0};
     reviewed_index[0]=0;
     agent_finished=false;
     if (dev) {
@@ -232,6 +254,7 @@ static int request(void *arg)
         cz_sora_record(original,rc!=0);
     }
     if (dev) cz_printk("zclaw agent DONE task=%d result=%s\n",agent_task,sora.result);
+    activity_end(true); /* interrupted in the middle of a tool */
     sora.busy = false;
     const cz_app_t *fg = cz_ui_foreground();
     sora.unread = true;
@@ -449,6 +472,10 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
     if (op==8) {out->kind=OX_BOOL;out->value=cz_setting_get_int("sora.motion",1)!=0;return NULL;}
     if (op==9 && own) {out->text=git_status();return NULL;}
     if (role!=4) return "Not the development agent";
+    if (op==11 && argc==2 && args[0].kind==OX_STR && args[1].kind==OX_BOOL) {
+        activity_begin(args[0].data,args[1].value!=0);
+        return NULL;
+    }
     if (op==10 && argc==4 && args[0].kind==OX_STR && args[1].kind==OX_STR &&
         args[2].kind==OX_STR && args[3].kind==OX_NUM) return agent_tool(args,out);
     if (op!=11 || argc!=8) return "Invalid tool arguments";
@@ -459,6 +486,7 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
         s[i]=args[i+1].data;
     }
     bool finish=args[7].value!=0;
+    if (kind==2 || kind==4 || kind==5) activity_end(kind==4);
     id=cz_sora_event(agent_task,kind,s[0],s[1],s[2],s[3],s[4],tokens,finish);
     if (id>=0) {
         agent_task=id;

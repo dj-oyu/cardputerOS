@@ -17,9 +17,18 @@ export function createPuppet(count,animate,paint){
         sprite(asset,originX+rows[n],originY+rows[n+1],w,h,
             Math.atan2(rows[n+3],rows[n+2]),ax,ay);
     }
-    return function draw(x,y,t){
+    function draw(x,y,t){
         originX=x;originY=y;
         rows=pose(t,keys);
         paint(part,t);
+    }
+    // Export local transforms, not the composed pose. Native Home uses the
+    // same parent indices, pivots and painter's order as the JS preview.
+    draw.sample=t=>{
+        const bones=[],layers=[];
+        animate((id,parent,x,y,a=0)=>{bones[id]={parent,x,y,a}},t);
+        paint((id,asset,w,h,ax=.5,ay=.5)=>layers.push({id,asset,w,h,ax,ay}),t);
+        return {bones,layers};
     };
+    return draw;
 }

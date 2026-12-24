@@ -75,6 +75,19 @@ function uiTypes(names){
     }
     return JSON.stringify(Object.fromEntries(names.map(name=>[name,types[name]||"未定義"])));
 }
+// Keep command arguments, patch bodies and absolute paths off the
+// Home preview. Only announce tools which have passed the approval gate.
+function preview(name,a){
+    const p=typeof a?.path==="string"&&readable.test(a.path)?a.path:"";
+    const verb={edit_file:"edit",read_file:"read",lsp_hover:"type",lsp_definition:"def"}[name];
+    if(verb&&p)return verb+" "+p;
+    if(name==="git"){
+        const cmd=String(a?.command||"").trim().replace(/^(?:git|czgit) +/,"");
+        return "git "+(/^[a-z-]{1,11}(?= |$)/.exec(cmd)?.[0]||"?");
+    }
+    return ({show_diff:"git diff",run_tests:"検証 App.tsx",list_files:"ls",
+        ui_types:"UI 型情報",lsp_diagnostics:"TS 型検査"})[name];
+}
 function execute(name,a){
     requireThat(allowed(name),"Tool not available in this mode");
     const p=a.path;
@@ -170,6 +183,8 @@ async function develop(){
             if(allowed(name)&&!soraGate(JSON.stringify({tree,name,args})))
                 throw Error(name+" を許可しなかったため中止しました。");
             try{
+                const label=allowed(name)&&preview(name,args);
+                if(label)soraLog(label,name==="edit_file");
                 answer=execute(name,args);
                 if(name==="lsp_diagnostics"&&answer!=="OK")kind=4;
             }catch(e){answer=String(e);kind=4}
