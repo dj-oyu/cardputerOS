@@ -22,7 +22,7 @@ ROOT = build.ROOT
 API_HEADERS = ["cz/" + h for h in (
     "appmod.h audio_util.h crypto.h gfx.h gl.h hal.h heavy.h kernel.h keys.h mem.h music_codec.h "
     "music_player.h net.h pool.h port.h power_pm.h proc.h services.h shapo.h shell_keys.h soc.h ssh.h "
-    "tailscale.h term_vt.h tty.h types.h ui.h utf8.h v3d.h vfs.h video.h wifi_manager.h wireless.h").split()]
+    "tailscale.h term_vt.h tgl.h tty.h types.h ui.h utf8.h v3d.h vfs.h video.h wifi_manager.h wireless.h").split()]
 LIBC_DIR = "include/libc"
 
 HDR = struct.Struct("<8s4Ii HcB 24s32s16s 15I 7I")

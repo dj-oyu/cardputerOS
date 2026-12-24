@@ -45,6 +45,7 @@ Approval prompts use y to proceed and n to stop the remaining work.
 The next request defaults to read-only.
 In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
 actions. With no linked file these keys open the corresponding app.
+**Enter** with nothing typed plays the TinyGL sketch Sora has just finished, moving and full screen; Esc returns. **F5** (Fn+5) does the same, on Home too.
 
 The classic launcher shows one tile per app. Move with the arrow keys, open with **Enter**,
 return with **Fn + Esc** (HOME). The status bar (top line) shows the time, WiFi/Bluetooth state and
@@ -100,6 +101,18 @@ The CPU computes every pixel (ShapoGFX 3D, not the V3D). The top right corner sh
 
 `shaderlab bench` in the shell times each shader on one core and on four and checks that both draw the
 same picture; `shaderlab show 6 2` opens the app with shader 6 (water) on model 2 (sphere).
+
+### できること (Tour)
+
+`tour.app` is the place to start: a list of things the device can do, each of which **Enter** really runs. Its texts are Japanese.
+
+* Pictures: a fire drawn by a shader and turning cubes, both compiled from C on the device.
+* Your own: the fire opens in zcode; change a number and press **F5** (Fn+5). The copy is `/sd/tour/fire.c`. Delete it to start again.
+* Sora: requests to pick from a menu and send, for a picture or a chat. For a picture she may write without asking, only in the czgit
+  worktree `/wt/tour`, which is made the first time. When it is ready, **Enter** plays it. These need the network and an inference server.
+* A Python program, a scale of notes, battery and memory, and the most useful keys.
+
+Items for zcode and ZClaw appear only when the kernel has them. Installing works as for the other apps above.
 
 ### czgit (optional app)
 
@@ -242,8 +255,9 @@ V3D's two passes, triangles, draws, memory, and the SoC temperature. The emulato
 of the same triangles and shows `--` for the V3D.
 
 A sketch can also bring a fragment shader, a short GLSL text as on Shadertoy, for the whole picture: `tglShader(tglFragmentShader(R"(...)"), uniforms, count)`.
-The V3D computes every pixel, and F5 shows it at once; `examples/tinygl/shader.c` is a sample (about 30 fps). There are no textures and no arrays:
+The V3D computes every pixel, and F5 shows it at once; `examples/tinygl/shader.c` is a sample (about 30 fps). There are no textures:
 [the language and its limits](modules/tgl.md#shaders). The emulator computes such pictures on the CPU, in coarse blocks.
+F5 in an empty `.c` file offers a starter with triangles or with a shader. Inside of the shader's text Ctrl+Space lists the GLSL functions.
 
 In the shell, `tgl run /sd/gl/cube.c --shot /sd/cube.png` runs a sketch without showing it and prints the measurements as
 JSON (`--vm` interprets the C code instead of compiling it to machine code, for comparison), `tgl check FILE.c` compiles it, and `tgl api rotate` looks up functions. These commands need no zcode.
@@ -1612,7 +1626,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 |---|---|---|
 | `display.brightness` | 60 | backlight 0–100 |
 | `power.dim_s` | 20 | seconds without input before the display dims |
-| `power.sleep_s` | 60 | seconds before the display turns off (any key wakes it) |
+| `power.sleep_s` | 60 | seconds before the display turns off. Any key wakes it and is not typed. While ZClaw works on a request, this holds for the dimmed display too |
 | `audio.volume` | 50 | speaker / headphone volume 0–100 |
 | `wifi.enabled` | 1 | WiFi radio on at boot (powers down after 120 s idle without a saved network) |
 | `wifi.autoconnect` | 1 | join known networks automatically |

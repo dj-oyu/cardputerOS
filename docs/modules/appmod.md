@@ -87,6 +87,7 @@ app's copy.
 * `run_all.py -k userapps`: the shipped apps start from the card; install, replace, remove, refused
   packages, a loader probe (timer, worker pool, pointers in data), the crash report.
 
+* `run_all.py -k tour`: `userapps/tour`, its sketches and its Python page. With ZClaw: `zclaw_tour.py -B build/zclaw`.
 * `run_all.py -k shaderlab`: an app with C++ code, on one core and on all.
 
 * Real device (run 34 in `docs/HW_BRINGUP.md`): `czterm.py install` of bambuddy, v3dbench and hello,

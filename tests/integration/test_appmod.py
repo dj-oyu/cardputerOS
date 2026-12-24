@@ -72,6 +72,53 @@ def userapps_start(ctx):
     return ", ".join(ids)
 
 
+@test("tour", "ui")
+def tour(ctx):
+    """userapps/tour: the list, a sketch, the Python page and the keys, without zcode and ZClaw."""
+    ctx.require_symbols("cz_appmod_rescan", "tgl_preview", what="the tour")
+    g = shell_session(ctx, "tour", sd=ctx.sd_image("tour", no_music=True))
+    try:
+        def shot(name):
+            p = ctx.artifact(f"tour-{name}.png")
+            g.shot(p)
+            return p
+        def differ(a, b, least):
+            d = image_diff(a, b)
+            check(d > least, f"{os.path.basename(b)}: {d:.3f} of the screen changed")
+        m0 = g.mark()
+        g.serial("app tour\n")
+        g.wait(r"appmod: tour \S+ loaded at", 5, start=m0)
+        time.sleep(1.0)
+        home = shot("list")
+        m0 = g.mark()
+        g.key("ENTER")
+        g.wait(r"tgl: running fire.c", 10, start=m0)
+        for _ in range(10):                     # the CPU draws it here: a busy host takes seconds a frame
+            time.sleep(1.0)
+            if image_diff(home, shot("fire")) > 0.4:
+                break
+        differ(home, shot("fire"), 0.4)
+        g.key("ESC")
+        time.sleep(0.7)
+        back = image_diff(home, shot("back"))
+        check(back < 0.02, f"Esc: {back:.3f} of the list differs")
+        g.key("UP")                             # the last item
+        g.key("ENTER")
+        time.sleep(0.5)
+        keys = shot("keys")
+        differ(home, keys, 0.05)
+        g.key("ESC")
+        for k in ("UP", "UP", "UP", "ENTER"):
+            g.key(k)
+            time.sleep(0.2)
+        time.sleep(2.0)
+        differ(keys, shot("python"), 0.05)
+        check("550 points" in g.cmd("python /tmp/mandel.py"), "the program of the Python page")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+
+
 @test("userapps-install", "ui")
 def userapps_install(ctx):
     """Install, start, replace and remove an app; damaged and incompatible packages are refused."""
