@@ -153,7 +153,8 @@ Undoing back to the saved version clears the modified indicator.
 | Alt+B/I | Surround the selection with bold or italic markers |
 | Ctrl+Z/Y | Undo or redo, up to 32 groups |
 | Ctrl+S / Ctrl+Shift+S | Save / save under a new name |
-| Esc | Open the zcode menu. Choose Close editor to exit and confirm discarding unsaved changes |
+| Esc | Cancel the current conversion or dialog, then return from the editor to ZClaw if opened there, otherwise Home. Unsaved edits stay in RAM. |
+| Ctrl+M | Open the zcode menu. Choose Close editor to exit and confirm discarding unsaved changes |
 | HOME | Keep an unsaved draft in RAM until the next launch in this boot |
 
 Ctrl+S captures the current version and saves it in the background. You can
@@ -163,7 +164,7 @@ stops the queue. Check the error and save again. HOME allows the writer to
 finish and keeps the draft in RAM. Wait for completion before opening another
 document, using Save As again, closing the editor, or shutting down.
 
-Open **Esc → Settings** to see the editor font. With the optional font pack,
+Open **Ctrl+M → Settings** to see the editor font. With the optional font pack,
 use Up/Down to compare **Smooth** (default) and **Bitmap** (AA off, one screen
 pixel per font dot). Enter applies and saves the choice for zcode. Esc cancels.
 Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
@@ -1428,7 +1429,7 @@ space evenly. Text accepts a 24-bit RGB color and a small (size up to 10)
 or normal font. Use trusted scripts only. They have normal Node file and
 network access.
 
-In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Esc → Run /
+In zcode, open a .js, .mjs, .ts, .tsx or .jsx file and choose **Ctrl+M → Run /
 Preview** (F5). The preview uses your current edits. SD entries ending in .ts, .tsx or .jsx are bundled in memory. Use explicit
 extensions for imports and save edits to dependencies before running.
 Press Ctrl+Enter separately for TypeScript diagnostics. Output and errors appear over the
@@ -1437,7 +1438,7 @@ retains a dirty draft. Run again to start with fresh JS state. Preview code
 can write files and use the network just like a shell script.
 
 With Oxide enabled, save a .ts, .tsx or .jsx entry under `/sd/`
-and choose **Esc → Build / CZC**. This checks or creates a cache alongside
+and choose **Ctrl+M → Build / CZC**. This checks or creates a cache alongside
 the source (for example `Counter.tsx.oxc`) without running the app. It shows
 elapsed time and byte sizes for the bundle, cache, index and type hints.
 Ctrl+H and Ctrl+D use the partial index for type and local definition

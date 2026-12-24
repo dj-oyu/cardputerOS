@@ -37,6 +37,7 @@ extern "C" {
     fn cz_free(p: *mut u8);
     fn cz_zcode_panic() -> !;
     fn cz_zcode_wait(shift: *mut u8) -> i32;
+    fn cz_zcode_back(from_sora: bool);
     #[cfg(not(atlas))]
     fn cz_zcode_text(x: i32, y: i32, p: *const u8, n: usize, fg: u16, bg: u16, tiny: i32) -> i32;
     fn cz_gfx_fill_rect(x: i32, y: i32, w: i32, h: i32, c: u16);
@@ -166,7 +167,7 @@ fn preview(e: &Editor, path: &str, build: bool) -> Result<bool, &'static str> {
     Ok(unsafe { cz_node_preview(name.as_ptr(), src.as_ptr(), src.len()-1, mode) } < 0)
 }
 
-fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
+fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame, from_sora: bool) {
     let d = &e.doc;
     let row = d.text.byte_to_line(d.at);
     let col = d.text.byte_to_char(d.at) - d.text.line_to_char(row);
@@ -289,12 +290,10 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
             "Space Convert  Enter OK  Esc"
         } else if !e.ime.label().is_empty() {
             "Shift Read  q Kana  l ASCII"
-        } else if cfg!(czgitfs) && path.starts_with("/wt/") {
-            "Esc Menu   ^K czgit   ^S Save"
-        } else if is_ts(path) && cfg!(typescript) {
-            "Esc Menu  ^Enter Check  ^S Save"
+        } else if from_sora {
+            "Esc ZClaw   ^M Menu   ^S Save"
         } else {
-            "Esc Menu   ^O Open   ^S Save"
+            "Esc Home    ^M Menu   ^S Save"
         },
         0xffff,
         BAR,
@@ -344,7 +343,7 @@ fn blank() -> Draft {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn cz_zcode_run(path: *const core::ffi::c_char) {
+pub unsafe extern "C" fn cz_zcode_run(path: *const core::ffi::c_char, from_sora: bool) {
     let requested = if path.is_null() {
         None
     } else {
@@ -360,11 +359,11 @@ pub unsafe extern "C" fn cz_zcode_run(path: *const core::ffi::c_char) {
     if !ptr.is_null() {
         // swap takes exclusive ownership of the Box left by edit().
         let draft = unsafe { Box::from_raw(ptr) };
-        edit(*draft, "Restored draft   Ctrl+S Save");
+        edit(*draft, "Restored draft   Ctrl+S Save", from_sora);
         return;
     }
     match storage::open(requested.as_deref().unwrap_or("/sd/zcode.md"), requested.is_none()) {
-        Ok(draft) => edit(draft, ""),
+        Ok(draft) => edit(draft, "", from_sora),
         Err(reason) => {
             let mut msg = reason;
             loop {
@@ -374,17 +373,18 @@ pub unsafe extern "C" fn cz_zcode_run(path: *const core::ffi::c_char) {
                 text(
                     8,
                     103,
-                    "Ctrl+O Open   Ctrl+N New   Esc Close",
+                    "Ctrl+O Open   Ctrl+N New   Esc Back",
                     BLUE,
                     BG,
                     true,
                 );
                 unsafe { cz_gfx_present() }
                 match unsafe { cz_zcode_wait(&mut 0) } {
-                    -1 | -8 => return,
-                    -24 => return edit(blank(), ""),
+                    -1 => return,
+                    -8 => return unsafe { cz_zcode_back(from_sora) },
+                    -24 => return edit(blank(), "", from_sora),
                     -25 => match storage::pick(false) {
-                        Ok(Some(draft)) => return edit(draft, ""),
+                        Ok(Some(draft)) => return edit(draft, "", from_sora),
                         Err(e) => msg = e,
                         _ => {}
                     },
@@ -395,7 +395,7 @@ pub unsafe extern "C" fn cz_zcode_run(path: *const core::ffi::c_char) {
     }
 }
 
-fn edit(draft: Draft, mut msg: &'static str) {
+fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
     let Draft {
         editor: mut e,
         mut file,
@@ -430,7 +430,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
         } else {
             msg
         };
-        draw(&mut e, &file.path, status, &mut frame);
+        draw(&mut e, &file.path, status, &mut frame, from_sora);
         let key = unsafe { cz_zcode_wait(&mut shift) };
         // Redraw wakes a blocked editor. A modal prompt or HOME can consume
         // that event too, so also collect before rendering and on resume.
@@ -465,7 +465,12 @@ fn edit(draft: Draft, mut msg: &'static str) {
             }
             ime::Action::Pass => {}
         }
+        // Only an unconsumed Esc navigates. The menu's Close command
+        // still has its own discard confirmation and save guard below.
         let key = if key == -8 {
+            unsafe { cz_zcode_back(from_sora) };
+            -1
+        } else if key == -40 {
             match settings::menu(!e.doc.text.is_instance(&e.saved), #[cfg(inlays)] &mut frame.hints) {
                 settings::Choice::Back(note) => {
                     msg = note;
@@ -483,7 +488,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 msg = "Save before Build (Ctrl+S)";
                 continue;
             }
-            draw(&mut e, &file.path, if build { "Build" } else { "Preview" }, &mut frame);
+            draw(&mut e, &file.path, if build { "Build" } else { "Preview" }, &mut frame, from_sora);
             #[cfg(inlays)]
             if build { frame.hints.clear(); }
             match preview(&e, &file.path, build) {

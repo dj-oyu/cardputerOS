@@ -11,7 +11,7 @@ parser.add_argument("-B", type=Path, required=True)
 b = parser.parse_args().B
 shots = b / "czc-shots"
 shots.mkdir(exist_ok=True)
-menu = "key ESC; sleep 0.3; " + "key DOWN; " * 6
+menu = "key m+ctrl; sleep 0.3; " + "key DOWN; " * 6
 build = menu + "key ENTER; "
 back = "key ESC; sleep 0.4"
 query = "waitnew TypeScript check complete; sleep 0.4; shot @"

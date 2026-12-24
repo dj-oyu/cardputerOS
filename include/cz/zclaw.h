@@ -20,6 +20,7 @@ bool cz_sora_enabled(void);
 int cz_sora_timeout(void);
 void cz_sora_clear(void);
 void cz_sora_open_file(void);
+int cz_zcode_from_sora(const char *path);
 void cz_sora_review(void);
 bool cz_sora_history(void); /* true if caller must leave its event loop */
 void cz_sora_record(const char *prompt, bool failed);

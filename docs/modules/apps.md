@@ -224,7 +224,7 @@ The compiler uses the shared Node and UI declarations. Cache files use
 the `.oxc` extension. The SD image builder places the compiler at
 `/sd/probe.bin` on QEMU and `/sd/oxide/probe.bin` on hardware.
 
-Esc → Settings → Inlay hints saves one of four values in `zcode.inlays`.
+Ctrl+M → Settings → Inlay hints saves one of four values in `zcode.inlays`.
 Off (default) skips the index request. Inline adds gray type text to layout
 only. Dotted + card underlines the identifier and shows a card when the
 caret enters it. Line end + card uses available space at the right and opens
@@ -419,7 +419,7 @@ branch. From an SD document Ctrl+K opens the worktree picker directly. In Save A
 use an absolute name like `/wt/radio/src/app.js`. Relative names still go to /sd.
 The parent directory must exist. The czgitfs file limit is 256 KiB.
 
-In a saved worktree file, Ctrl+K or Esc → czgit opens the current file's actions.
+In a saved worktree file, Ctrl+K or Ctrl+M → czgit opens the current file's actions.
 Use diff for working vs staged, diff --cached for staged vs HEAD, add to stage
 the saved version and restore --staged to unstage it. Scroll with Up/Down and
 return with Left or Esc. In czgit, Ctrl+K on a worktree file row opens the

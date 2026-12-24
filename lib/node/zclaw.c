@@ -112,10 +112,7 @@ bool cz_sora_from_editor(const char *path)
 
 void cz_sora_open_file(void)
 {
-    static char opening[sizeof sora.path];
-    if (!*sora.path) { cz_app_launch("zcode",NULL); return; }
-    strlcpy(opening, sora.path, sizeof opening);
-    if (cz_app_launch("zcode", opening)) cz_ui_toast("zcodeを開けません", 1200);
+    if (cz_zcode_from_sora(sora.path)) cz_ui_toast("zcodeを開けません", 1200);
 }
 
 void cz_sora_review(void)

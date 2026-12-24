@@ -10,7 +10,7 @@ parser.add_argument("-B", type=Path, required=True)
 b = parser.parse_args().B
 shots = b / "inlay-shots"
 shots.mkdir(exist_ok=True)
-menu = "key ESC; sleep 0.25; " + "key DOWN; " * 8 + "key ENTER; sleep 0.3; "
+menu = "key m+ctrl; sleep 0.25; " + "key DOWN; " * 8 + "key ENTER; sleep 0.3; "
 prefs = menu + "key DOWN; key ENTER; sleep 0.3; "
 apply = "key ENTER; sleep 0.8; "
 boot = r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8"
@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         result.check_returncode()
         return result.stdout
 
-    log = run([boot, opened, "key ESC; sleep 0.3; " + "key DOWN; "*6 +
+    log = run([boot, opened, "key m+ctrl; sleep 0.3; " + "key DOWN; "*6 +
                "key ENTER; waitnew VM exit; sleep 0.5; key ESC; sleep 0.4; shot @off.png",
                menu + "shot @settings.png; key DOWN; key ENTER; sleep 0.3; shot @choices.png",
                "key DOWN; " + apply + "shot @inline.png",

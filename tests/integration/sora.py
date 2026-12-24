@@ -75,7 +75,7 @@ server.listen(42617,"127.0.0.1",()=>console.log("mock-ready"));
         r"key TAB+shift; sleep 0.3; type /edit rename\n; sleep 0.4; key y; sleep 1.4; shot @proposal.png; key y; sleep 1.2; shot @applied.png",
         r"key TAB+shift; sleep 0.3; type /edit conflict\n; sleep 0.4; key y; sleep 1.4; key y; sleep 1.2; shot @conflict.png",
         r"key TAB+shift; sleep 0.3; key TAB+shift; sleep 0.3; type /new timer --demo\n; sleep 1.6; shot @timer.png; key k+ctrl; sleep 0.4; shot @direct.png",
-        r"key ESC; sleep 0.4; key o+ctrl; sleep 0.8; shot @timer-edit.png; serial czgit fsck\n; sleep 1",
+        r"key ESC; sleep 0.4; key o+ctrl; sleep 0.8; shot @timer-edit.png; key ESC; sleep 1.4; shot @back-sora.png; serial czgit fsck\n; sleep 1",
         r"serial app settings\n; sleep 0.7; key h; sleep 0.3; shot @menu.png; key ENTER; sleep 0.5; shot @settings.png",
         "key DOWN; key DOWN; key ENTER; sleep 0.3; key HOME; sleep 0.7; shot @private.png",
     ]
@@ -87,6 +87,7 @@ server.listen(42617,"127.0.0.1",()=>console.log("mock-ready"));
     print(log[log.find("boot complete"):])
     result.check_returncode()
     assert "sora-git-ok" in log and "sora-skk-ok" in log and "fsck: OK" in log and log.count("app zcode started") >= 2, log
+    assert "app zclaw started" in log.rsplit("app zcode started", 1)[-1].split("fsck: OK")[0], log
     db = sqlite3.connect(":memory:")
     db.deserialize(database(f"{card}@@1048576"))
     paths = {p for p, in db.execute("SELECT path FROM working WHERE tree='radio'")}

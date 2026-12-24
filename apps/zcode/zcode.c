@@ -6,8 +6,35 @@
 #include <cz/mem.h>
 #include <string.h>
 
-extern void cz_zcode_run(const char *path);
-static void editor_main(void *arg) { cz_zcode_run(arg); }
+extern void cz_zcode_run(const char *path, bool from_sora);
+#ifdef CZ_ZCLAW
+#include <cz/zclaw.h>
+/* The launch argument survives the caller's UI thread. Its identity tags
+ * this invocation only, including Ctrl+O without a selected file. */
+static char sora_path[CZ_PATH_MAX];
+int cz_zcode_from_sora(const char *path)
+{
+    strlcpy(sora_path, path, sizeof sora_path);
+    return cz_app_launch("zcode", sora_path);
+}
+#endif
+static void editor_main(void *arg)
+{
+#ifdef CZ_ZCLAW
+    if (arg == sora_path) {
+        cz_zcode_run(*sora_path ? sora_path : NULL, true);
+        return;
+    }
+#endif
+    cz_zcode_run(arg, false);
+}
+
+void cz_zcode_back(bool from_sora)
+{
+    if (from_sora && cz_app_launch("zclaw", NULL))
+        cz_ui_toast("ZClawを開けません", 1200);
+    /* Normal app exit falls back to the launcher. */
+}
 
 CZ_APP(zcode, .title = "zcode", .glyph = 'Z', .color = CZ_RGB(25, 119, 182),
        .main = editor_main, .order = 35,
@@ -146,6 +173,7 @@ int cz_zcode_wait(u8 *shift)
             case CZ_KEY_S: return *shift ? -23 : -7;
             case CZ_KEY_N: return -24;
             case CZ_KEY_O: return -25;
+            case CZ_KEY_M: return -40;
 #ifdef CZ_ZCLAW
             case CZ_KEY_L: return -39;
 #endif
@@ -169,7 +197,7 @@ int cz_zcode_wait(u8 *shift)
         }
         switch (k.code) {
         case CZ_KEY_HENKAN: if (k.action == CZ_KEY_PRESSED) return -28; break;
-        case CZ_KEY_MENU:
+        case CZ_KEY_MENU: if (k.action == CZ_KEY_PRESSED) return -40; break;
         case CZ_KEY_ESC: if (k.action == CZ_KEY_PRESSED) return -8; break;
         case CZ_KEY_UP: return -9;
         case CZ_KEY_DOWN: return -10;

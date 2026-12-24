@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8",
         "key o+ctrl; sleep 0.5; key d; key ENTER; sleep 0.6; key F5; waitnew VM exit 0; sleep 0.5; shot @js.png",
         r"key ESC; sleep 0.4; key o+ctrl; sleep 0.4; key c; key ENTER; sleep 0.6; type let count = 7\x3b //; sleep 0.5",
-        "key ESC; sleep 0.3; key DOWN; key DOWN; key DOWN; key DOWN; key DOWN; sleep 0.2; shot @menu.png",
+        "key m+ctrl; sleep 0.3; key DOWN; key DOWN; key DOWN; key DOWN; key DOWN; sleep 0.2; shot @menu.png",
         "key ENTER; wait UI mounted; sleep 0.5; shot @draft.png; key ENTER; sleep 0.4; shot @clicked.png",
         "key ESC; sleep 0.6; shot @back.png; key F5; waitnew UI mounted; sleep 0.4; shot @same.png",
         "key ESC; sleep 0.4; key ENTER+ctrl; waitnew TypeScript check complete; sleep 0.4",

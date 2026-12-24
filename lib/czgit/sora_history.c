@@ -372,9 +372,7 @@ bool cz_sora_history(void)
                 if (!current(r)) { cz_ui_toast("現在の版が異なります",1200); continue; }
                 if (key==CZ_KEY_K) quit=czgit_ui_file(r->path,NULL,NULL)==CZ_GIT_QUIT;
                 else {
-                    static char opening[CZ_PATH_MAX];
-                    strlcpy(opening,r->path,sizeof opening);
-                    if (cz_app_launch("zcode",opening)) cz_ui_toast("ZCodeを開けません",1200);
+                    if (cz_zcode_from_sora(r->path)) cz_ui_toast("ZCodeを開けません",1200);
                     else quit=true;
                 }
             }
