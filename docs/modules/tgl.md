@@ -11,7 +11,7 @@ void draw(float t) { ... }                          /* every frame, t in seconds
 
 or an ordinary GLUT program, with `main()`, `glutDisplayFunc()` and `glutMainLoop()`.
 
-`examples/tinygl` has `cube.c`, `waves.c`, `torus.c` and `v3dbench.c`. The last one is the V3D benchmark
+`examples/tinygl` has `cube.c`, `waves.c`, `torus.c`, `shader.c` (a fragment shader of its own) and `v3dbench.c`. The last one is the V3D benchmark
 (`userapps/v3d_bench`) in the VM: its scene functions are copied unchanged, and a short prelude supplies the kernel's
 types and calls. Left/Right change the scene, Up/Down zoom, and `#define SCENE` picks the first one for `tgl run`.
 Scene 7 is `v3dbench stress`. After a change to the app's scenes, copy them over: the host suite compares the two files.
@@ -25,7 +25,7 @@ arguments, `#if` and `#ifdef`. `double` is `float` and `long long` is 32 bits. `
 There are no bit fields and no variable-length arrays.
 
 `tgl api` prints every function and constant: `gl*`, `glu*`, `glut*`, the C library, and
-`tglTime tglDelta tglFrame tglWidth tglHeight tglKey tglFps tglShader`.
+`tglTime tglDelta tglFrame tglWidth tglHeight tglKey tglFps tglShader tglFragmentShader`. C++'s raw strings, `R"(...)"`, are accepted for shader texts.
 
 ## OpenGL 1.x
 
@@ -39,8 +39,8 @@ The aim: a program written for a PC with OpenGL 1.x, GLU and GLUT runs unchanged
 * GLU's camera functions, quadrics, `gluProject` and `gluBuild2DMipmaps`;
 * GLUT's callbacks, timers, keys, solid and wire shapes with the teapot, bitmap and stroke text.
 
-What is missing ends the build with a line and what to use instead (`tgl_hint()`): shaders and everything of OpenGL 2 and
-later, buffer objects, the stencil and accumulation buffers, `glReadPixels`, `glDrawPixels`, `glBitmap`, selection,
+What is missing ends the build with a line and what to use instead (`tgl_hint()`): everything of OpenGL 2 and later (for
+shaders see [Shaders](#shaders)), buffer objects, the stencil and accumulation buffers, `glReadPixels`, `glDrawPixels`, `glBitmap`, selection,
 evaluators, NURBS, clip planes, 1D and 3D textures, several textures at a time.
 
 What differs from a PC:
@@ -61,6 +61,10 @@ same state share one.
 `gl1.c` keeps the state of OpenGL and corrects TinyGL's own front end for sketches only, so that existing C code such as
 `v3dbench` keeps its picture: there `glRotatef` turns the other way, `GL_POSITION` is the direction the light travels,
 `glViewport` counts y from the top, and `glColor` always colours lit faces.
+
+What TinyGL draws itself costs the CPU little: between `glBegin` and `glEnd` the normal and the colour are written once,
+where TinyGL reads them (`now`, while `quick`), and a matrix call (`moved`) leaves the rest of the state as it was
+(`known`). Any other state call has `prepare()` work everything out again at the next `glBegin`.
 
 ## How it works
 
@@ -130,7 +134,44 @@ draws, and `wire.c` draws the edges. The metrics of the V3D are then empty (`nul
 
 There is one V3D: only one sketch runs at a time, and a second one is refused as busy.
 
-**Shaders.** `tglShader(shader, uniforms, count)` draws the whole picture with one of the V3D driver's two ray tracers
+## Shaders
+
+```c
+int id = tglFragmentShader(R"(
+uniform float zoom;
+void mainImage(out vec4 color, in vec2 at) { color = vec4(fract(at / iResolution.xy * zoom), .5 + .5 * sin(iTime), 1.); }
+)");
+float u[] = { 3 };
+tglShader(id, u, 1);            /* the whole picture; u: all uniforms' floats, in the order of their declarations */
+```
+
+`tglFragmentShader()` compiles the text to QPU instructions, and the V3D's 12 QPUs compute every pixel; the CPU only passes the
+uniforms. The same text gives the same id, so it may be called in every frame; a sketch has up to 8. A mistake stops the
+sketch at the call with `shader line N: ...`. Without a V3D (QEMU) the CPU computes the same operations, in blocks of up to
+8 x 8 pixels when the shader is long.
+
+*Language*: the fragment part of GLSL ES 1.00, or 3.00 with one `out vec4`. `void main()` with `gl_FragColor`, or Shadertoy's `mainImage()`;
+`gl_FragCoord iResolution iTime iFrame`; `float int bool vec* ivec* bvec* mat2..4` with swizzles; the usual built-in functions;
+functions with `in`, `out`, `inout` and overloads; `#define`, `#if`; `if`, `?:`, `break`, `continue`, `return`. A `for` loop needs
+constant bounds and at most 1024 rounds. Missing, each with its own message: textures, arrays, structures, `while`, `switch`,
+`discard`, bit operations, derivatives, input from a vertex shader, `iMouse` (pass a uniform).
+
+*Limits*: 60,000 instructions for a pixel at worst (0.24 s a picture on the device), 2048 instruction words, 64 floats of uniforms, and
+as many values at a time as fit into 62 registers: there is no memory to put more into.
+
+*Numbers* (measured, run 63): sums and products are cut off towards zero; `1/x`, `inversesqrt`, `exp2`, `log2` and what is made of
+them (`/`, `sqrt`, `pow`, `atan`) have about 13 bits. Division and `%` of integers are exact, integers have 24 bits. What GLSL leaves
+undefined (overflow, `sqrt` of a negative number) gives other results on the CPU.
+
+*How*: `shader.c` reads the text once and makes a list of scalar operations; functions are inlined, short loops unrolled, and conditions
+become masks, with a branch where skipping is worth it. `shader_qpu.c` assigns registers and `cz_v3d_pack()` puts two operations into an instruction.
+It runs on a thread of its own with a 128 KiB stack.
+
+*Safety*: the V3D has no memory protection, and a program can hang it. No operation of the list writes memory or reads any
+but the uniforms, and every loop's rounds are known and counted in the limit above. `cz_v3d_user_shader()` checks the finished
+instructions again (`drivers/vc/v3d_user_shader.h`) and refuses memory addresses, semaphores, branches out of the program and too many uniform reads.
+
+**The driver's own.** `tglShader(shader, uniforms, count)` also takes one of the V3D driver's two ray tracers
 (`CZ_V3D_FS_RAYTRACE` = 2, `CZ_V3D_FS_RAYTRACE_HEAVY` = 3; uniform layouts in `include/cz/v3d.h`) and covers any
 triangles of the frame. Values must be finite, and the heavy tracer's loop counts are checked: 12 spheres, 8 samples,
 12 bounces and 64 fog steps at most. It returns a negative number without a V3D, and the picture is then empty.
@@ -190,6 +231,14 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
   (gears, teapot, solar system, particles, a textured tunnel ...) and 16 `t_*` with one feature each. `softgpu.c` stands in for the V3D there,
   with the formulas of its shaders and the measured rounding of its tile store. `expected.bin` holds Mesa's pictures,
   4 x 4 smaller; after a change to a program, `gl/mesa/make.sh` draws them again (Linux with EGL).
+* `test_shader.c` (same run): GLSL snippets against the same formulas in C; error messages; what the driver must refuse; random and
+  damaged shaders. The QPU instructions run on the simulator and must give the picture of `shader_cpu.c`, with exact arithmetic, with the V3D's
+  rounding, and with rough functions; the pixel coordinates come in as badly as the V3D interpolates them.
+* `tests/device/shader.czb` with `tgltest shaders 0 0 FILE` (a `-D CZ_SELFTEST_TGL` kernel): the same shaders on the real V3D against
+  `shader_cpu.c` with the V3D's rounding. `test_shader --dump SET COUNT` writes random ones, with `//---` lines between them. Of 57, 51
+  differ in at most 2% of the pixels; the others blow up the 13 bits or overflow (run 63).
+* `test_tgl --random` also draws 400 random OpenGL programs in four ways, as they are, with a state call before every
+  `glBegin`, and recorded into a display list and run or called: the triangles must be the same bit for bit.
 * The same run (`test_gpu.c`) lets the examples use a played DMA chain: every frame must reach it or the V3D with the
   matrices and vertices of the ordinary path, through changes, refusals and a hang.
 * `python3 tests/integration/tgl_jit.py -B build/tgljit` (a `-D CZ_SELFTEST_TGL` kernel): the machine code against the
@@ -201,11 +250,14 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
   branch misses, and the cycles in which the pipeline waited, by cause (Cortex-A53 counters; the best of 8 runs of
   1000 turns). gcc folds the empty loop and inlines the call. The last three lines store the same vertices in the uncached
   memory the V3D reads, in cached memory, and in cached memory with a copy. `tgltest scenes` prints the same
-  figures for a frame of each benchmark scene. QEMU counts neither misses nor waits: they are 0 there.
-* `tests/device/tglparts.czb`: both on the real device. Run 58 of `docs/HW_BRINGUP.md` has the figures: in CPU cycles
-  machine code takes 1.5 to 2.1 times gcc's, the interpreter 3.2 to 4.9 times the machine code's. The largest
-  single wait is for floating-point results; `glNormal3f` + `glColor3f` + `glVertex3f` take 211 cycles, of which the
-  store into the V3D's memory is 22. Collecting vertices in cached memory first is slower (31).
+  figures for a frame of each benchmark scene. QEMU counts neither misses nor waits: they are 0 there. With
+  `czrun.py --qemu-arg=-icount --qemu-arg=shift=0,sleep=off` its times are the instructions (1 ns each) and repeat exactly,
+  within 5% of the device's count: enough to see what a change does before it goes there.
+* `tests/device/tglparts.czb`: both on the real device. Run 62 of `docs/HW_BRINGUP.md` has the figures: in CPU cycles
+  machine code takes 1.8 to 2.4 times gcc's (3.3 for the 12 triangles of scene 1, where the state calls outweigh the
+  vertices), the interpreter 2.3 to 4.2 times the machine code's. The largest single wait is for floating-point results;
+  `glNormal3f` + `glColor3f` + `glVertex3f` take 146 cycles (77 from gcc's code), of which the store into the V3D's memory
+  is about 20. Collecting vertices in cached memory first is slower (run 58).
 * `python3 tests/integration/zcode_tinygl.py -B build/zcode`: `tgl` and the editor in QEMU (`CZ_ZCODE`).
 * `python3 tests/integration/zclaw_tinygl.py -B build/zclaw`: `gl.mjs` against a mock webhook (`--oxide`).
 * `python3 tests/integration/zclaw_sketch.py -B build/zclaw [--no-images]`: the ZClaw agent repairs a compile error

@@ -133,6 +133,9 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   break the pattern up, and behind every sphere that breaks the surface a wake of vortices with foam.
   The bench sets the fog to 0.16 in the air and 3.2 under water, so the floor fades with depth. Its uniforms
   (`CZ_V3D_RTH_U_*`) hold a sphere table that the shader re-reads by writing the uniforms address.
+- **Shaders from outside** (`CZ_V3D_FS_USER`): `cz_v3d_user_shader()` checks and loads a program made at run time, today those of
+  sketches ([tgl.md](tgl.md#shaders)). Two things to know for any new shader (run 63): interpolated varyings are off by
+  more than 1/512 for most pixels, so a pixel coordinate has to be rounded, and `FTOI` keeps the low 32 bits of a number that is too large.
 - **What the driver derives** (`v3d_rth_derive`, before every frame), so any scene written against the
   uniforms gets it without help: the stream's own bus address (word 0); the sun's frame and a
   per-sphere shadow table in it (a sphere blocks the sun from a point when it lies ahead along L and

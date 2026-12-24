@@ -113,7 +113,8 @@ float result;                           /* also the first variable of each sketc
     PART(sine, "sinf", float f11;, f11 += sinf(i * 0.01f);, result = f11;) \
     PART(vertex, "glVertex3f", int n12;, if (!i) glBegin(GL_TRIANGLES); glVertex3f(i * 0.01f, 0.5f, 1);, glEnd(); result = 1;) \
     PART(vertex3, "+ normal, color", int n13;, if (!i) glBegin(GL_TRIANGLES); glNormal3f(0, 1, 0); glColor3f(i * 0.001f, 0.5f, 1); glVertex3f(i * 0.01f, 0.5f, 1);, glEnd(); result = 1;) \
-    PART(matrix, "push rotate pop", int n14;, glPushMatrix(); glRotatef(i, 0, 1, 0); glPopMatrix();, result = 1;)
+    PART(matrix, "push rotate pop", int n14;, glPushMatrix(); glRotatef(i, 0, 1, 0); glPopMatrix();, result = 1;) \
+    PART(single, "one triangle", int n15;, glColor3f(i * 0.001f, 0.5f, 1); glBegin(GL_TRIANGLES); glVertex3f(i * 0.01f, 0.5f, 1); glVertex3f(1, 0.5f, 1); glVertex3f(1, 1, 1); glEnd();, result = 1;)
 
 #define NATIVE(id, name, globals, body, after) \
     globals static void id##_native(void) { for (int i = 0; i < 1000; i++) { body } after }

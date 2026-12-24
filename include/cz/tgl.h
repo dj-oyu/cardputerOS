@@ -44,6 +44,7 @@ typedef struct {
     u32 mem_bytes, code_bytes;      /* the sketch's memory and code           */
     bool gpu;                       /* false: no V3D, wireframe picture       */
     bool native;                    /* the sketch runs as machine code        */
+    u32 drawn;                      /* frames not left as they were (GLUT without a redisplay) */
 } tgl_metrics_t;
 
 typedef struct {

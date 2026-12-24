@@ -87,6 +87,12 @@ typedef struct {
     float dir[3], amb[3], diff[3];
 } cz_gl_state_t;
 void   cz_gl_set_state(cz_gl_ctx_t *ctx, const cz_gl_state_t *s);
+/* glVertex3f() for a caller that knows the context: between glBegin and glEnd
+ * with the hardware transform on.  cz_gl_current(): the normal (normalized
+ * to about 1/1000) and then the colour (0 to 1) of the next vertex, 6 floats
+ * to write to instead of glNormal3f() and glColor3f(). */
+void   cz_gl_vertex(cz_gl_ctx_t *ctx, float x, float y, float z);
+float *cz_gl_current(cz_gl_ctx_t *ctx);
 /* n vertices (whole triangles) with any state; `first` and `count` of the draw
  * do not matter, and unused bytes of it must be 0.  join: they may go on in
  * the draw before (a strip: as its continuation).  false: no room. */

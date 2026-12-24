@@ -47,6 +47,7 @@ enum { QPU_BR_ALL_ZS = 0, QPU_BR_ALL_ZC = 1, QPU_BR_ANY_ZS = 2, QPU_BR_ANY_ZC = 
 #define QX_UNIF_ADDR           131      /* destination id: the uniforms address */
 #define QX_SFU_EXP             132      /* destination id: SFU exp2 -> r4       */
 #define QX_USRC                133      /* source id: the next uniform (via A)   */
+#define QX_SFU_LOG             134      /* destination id: SFU log2 -> r4       */
 #define QX_SIMM(k)             (256 + (k))
 #define QX_IS_SIMM(x)          ((x) >= 256)
 
@@ -112,6 +113,9 @@ static inline void qx_alu(qpu_asm_t *a, bool mul, u32 op, u32 cond, bool sf, int
         ws = mul;                        /* the regfile-A map, either pipe   */
     } else if (dst == QX_SFU_EXP) {
         waddr = QPU_W_SFU_EXP;
+        sfu = true;
+    } else if (dst == QX_SFU_LOG) {
+        waddr = QPU_W_SFU_LOG;
         sfu = true;
     } else if (mul) {
         qa_dest_mul(dst, &waddr, &ws, &wr_a, &wr_b, &sfu);

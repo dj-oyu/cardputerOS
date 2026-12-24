@@ -191,6 +191,7 @@ static void language(void)
     prints("for (int i = 0; i < 2; i++) { int a[2] = {i}; printf(\"%d%d\", a[0], a[1]); a[1] = 9; }", "0010");
     prints("vec3 a = {1}, b = {2}; vec3 *p = t > 0 ? &b : &a; a = *p; printf(\"%g %g\", a.x, (*p).x);", "2 2");
     prints("rand(); fabsf(-1); ;", "");
+    prints("float c[4]; glColor3f(1, 1, 1); glBegin(GL_TRIANGLES); glColor4f(.5, .25, 2, .75); glVertex2f(0, 0); glGetFloatv(GL_CURRENT_COLOR, c); glEnd(); printf(\"%g %g %g %g\", c[0], c[1], c[2], c[3]);", "0.5 0.25 1 0.75");
 }
 
 static void errors(void)
@@ -223,7 +224,15 @@ static void errors(void)
     fails("void draw(float t) {\n printf(\"%d\");\n}\n", 2, "more formats");
     fails("void draw(float t) {\n printf(\"%s\", 12345678);\n}\n", 2, "");
     fails("#if 1\nvoid draw(float t) { }\n", 3, "#endif");
-    fails("void draw(float t) {\n glCreateShader(1);\n}\n", 2, "no shaders");
+    fails("void draw(float t) {\n glCreateShader(1);\n}\n", 2, "tglFragmentShader(glsl)");
+    /* a shader's mistakes show at its call, with the shader's own line */
+    fails("void draw(float t) {\n tglFragmentShader(R\"(\nvoid main() {\n  gl_FragColor = vec4(x);\n})\");\n}\n", 2, "shader line 3: x is not declared");
+    fails("void draw(float t) {\n tglShader(tglFragmentShader(\"uniform vec2 a; void main() {}\"), 0, 0);\n}\n", 2, "shader 4 declares 2 floats of uniforms");
+    fails("void draw(float t) {\n tglShader(4, 0, 0);\n}\n", 2, "there is no shader 4");
+    fails("void draw(float t) {\n char b[40]; for (int i = 0; i < 9; i++) { sprintf(b, \"void main() {}//%d\", i);\n tglFragmentShader(b); }\n}\n", 3, "at most 8 shaders");
+    fails("char *s = R\"(a\n\n;", 1, "string is not closed");
+    prints("printf(R\"(a\\n\"b)\" \"|\\n\");", "a\\n\"b|\n");
+    prints("int a = tglFragmentShader(\"void main() { }\"), b = tglFragmentShader(\"void main() { }\"); printf(\"%d %d\", a, b);", "4 4");
     fails("void draw(float t) {\n int n = t; float a[n];\n}\n", 2, "malloc()");
     fails("void draw(float t) {\n glutFoo();\n}\n", 2, "glutFoo");
     fails("void f(int a);\nvoid draw(float t) { f(1); }\n", 1, "not defined");
@@ -546,6 +555,105 @@ static void bench(const char *path, const char *src, size_t n)
     printf("%-28s register %5llu us, stack %5llu us, %.2fx\n", path, (unsigned long long)best[0], (unsigned long long)best[1], (double)best[1] / (double)best[0]);
 }
 
+/* A GLUT program without a redisplay draws once: its other frames took no
+ * time, and the report must not count them. */
+static void still(void)
+{
+    static const char src[] = "void show(void) { glClear(GL_COLOR_BUFFER_BIT); glutSolidCube(1); glutSwapBuffers(); }\n"
+        "int main(int c, char **v) { glutInit(&c, v); glutCreateWindow(\"s\"); glutDisplayFunc(show); glutMainLoop(); }\n";
+    tgl_run_t *r = tgl_run_open(src, strlen(src), 320, 170, &host, &err);
+    CHECK(r, "still: %s", err.msg);
+    tgl_metrics_t m;
+    for (int i = 0; r && i < 5; i++) CHECK(!tgl_run_frame(r, (float)i / 30, 0, &err), "still: %s", err.msg);
+    if (r) { tgl_run_metrics(r, &m); CHECK(m.frames == 5 && m.drawn == 1 && m.triangles == 12, "still: %u frames, %u drawn, %u triangles", m.frames, m.drawn, m.triangles); }
+    tgl_run_close(r);
+}
+
+/* ---- the short ways of gl1.c ------------------------------------------------------ */
+/* The triangles of the frame, one after another, however they were cut into draws. */
+typedef struct { float at[3][4], n[3][3], rgb[3][3]; cz_v3d_gl_draw_t d; } tri_t;
+static u32 triangles(tgl_run_t *r, tri_t *out, u32 most)
+{
+    cz_gl_frame_info_t f;
+    u32 n = 0;
+    cz_gl_frame_info(r->gl, &f);
+    for (u32 i = 0; i < f.num_draws; i++) {
+        const cz_v3d_gl_draw_t *d = &f.draws[i];
+        const u32 step = d->mode == CZ_V3D_PRIM_TRIANGLES ? 3 : 1;
+        for (u32 k = 0; k + 3 <= d->count && n < most; k += step) {
+            const u32 odd = d->mode == CZ_V3D_PRIM_TRIANGLE_STRIP ? k & 1 : 0;
+            const u32 at[3] = { d->mode == CZ_V3D_PRIM_TRIANGLE_FAN ? 0 : k + odd, k + 1 - odd, k + 2 };
+            tri_t *t = &out[n];
+            memset(t, 0, sizeof(*t));
+            for (int j = 0; j < 3; j++) {
+                const cz_v3d_gl_vertex_t *v = &f.verts[d->first + at[j]];
+                for (int c = 0; c < 4; c++) t->at[j][c] = d->mvp[c] * v->x + d->mvp[4 + c] * v->y + d->mvp[8 + c] * v->z + d->mvp[12 + c];
+                if (d->lit) for (int c = 0; c < 3; c++) t->n[j][c] = d->nmat[c] * v->nx + d->nmat[3 + c] * v->ny + d->nmat[6 + c] * v->nz;
+                memcpy(t->rgb[j], &v->r, 12);
+            }
+            if (!memcmp(t->at[0], t->at[1], 16) || !memcmp(t->at[1], t->at[2], 16) || !memcmp(t->at[0], t->at[2], 16)) continue;  /* joins two strips */
+            t->d = *d;
+            t->d.first = t->d.count = t->d.mode = 0;
+            if (!d->lit) { memset(t->d.light, 0, 12); memset(t->d.amb, 0, 12); memset(t->d.diff, 0, 12); memset(t->d.nmat, 0, 36); }
+            n++;
+        }
+    }
+    return n;
+}
+/* Any calls draw the same with every state made anew at glBegin, and through a display list. */
+static void paths(int count)
+{
+    static const char *const outside[] = {
+        "glPushMatrix(); depth++;", "if (depth) { depth--; glPopMatrix(); }", "glTranslatef(.3, -.1, .2);", "glRotatef(40, 1, 2, 3);", "glScalef(1.5, 1, .7);",
+        "glColor3f(.9, .2, .4);", "glColor4f(.1, .8, .5, .5);", "glNormal3f(0, 0, 1);", "glNormal3f(1, 2, 2);", "glEnable(GL_LIGHTING); glEnable(GL_LIGHT0);", "glDisable(GL_LIGHTING);",
+        "glEnable(GL_COLOR_MATERIAL);", "glDisable(GL_COLOR_MATERIAL);", "glColorMaterial(GL_FRONT, GL_DIFFUSE);", "glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);",
+        "glMaterialfv(GL_FRONT, GL_SPECULAR, one);", "glMaterialfv(GL_FRONT, GL_SPECULAR, none);", "glMaterialfv(GL_FRONT, GL_DIFFUSE, some);",
+        "glLightfv(GL_LIGHT0, GL_POSITION, some);", "glLightfv(GL_LIGHT0, GL_POSITION, flat);", "glEnable(GL_LIGHT1);", "glDisable(GL_LIGHT1);", "glEnable(GL_FOG);", "glDisable(GL_FOG);",
+        "glEnable(GL_CULL_FACE);", "glCullFace(GL_FRONT_AND_BACK);", "glCullFace(GL_BACK);", "glDisable(GL_CULL_FACE);", "glEnable(GL_BLEND);", "glDisable(GL_BLEND);", "glEnable(GL_DEPTH_TEST);", "glDisable(GL_DEPTH_TEST);",
+        "glPushAttrib(GL_ALL_ATTRIB_BITS); glColor3f(1, 0, 0); glEnable(GL_LIGHTING); glPopAttrib();", "glShadeModel(GL_FLAT);", "glShadeModel(GL_SMOOTH);",
+        "glMatrixMode(GL_PROJECTION); glLoadIdentity(); gluPerspective(60, 2, 1, 20); glTranslatef(0, 0, -4); glMatrixMode(GL_MODELVIEW);",
+        "glMatrixMode(GL_PROJECTION); glLoadIdentity(); glOrtho(-2, 2, -2, 2, -9, 9); glMatrixMode(GL_MODELVIEW);", "glViewport(10, 20, 200, 100);" };
+    static const char *const inside[] = { "glColor3f(1, .5, 0);", "glColor3f(.2, .3, 2);", "glColor4f(0, .5, 1, .3);", "glNormal3f(0, 1, 0);", "glNormal3f(3, 0, 4);", "glNormal3f(0, 0, 0);",
+        "glMaterialfv(GL_FRONT, GL_DIFFUSE, one);", "glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, some);" };
+    static const char *const mode[] = { "GL_POINTS", "GL_LINES", "GL_LINE_STRIP", "GL_TRIANGLES", "GL_TRIANGLES", "GL_TRIANGLE_STRIP", "GL_TRIANGLE_FAN", "GL_QUADS", "GL_QUAD_STRIP", "GL_POLYGON" };
+    static const char *const how[] = { "#define BEGIN glBegin\n", "#define BEGIN glDepthMask(1); glBegin\n", "#define LIST GL_COMPILE_AND_EXECUTE\n#define BEGIN glBegin\n", "#define LIST GL_COMPILE\n#define BEGIN glBegin\n" };
+    enum { MOST = 600 };
+    static char body[12000], src[16000];
+    static tri_t want[MOST], got[MOST];
+    u32 all = 0;
+    for (int k = 0; k < count; k++) {
+        size_t n = 0;
+        #define ADD(...) n += (size_t)snprintf(body + n, sizeof(body) - n, __VA_ARGS__)
+        for (u32 p = 0; p < 12; p++) {
+            for (u32 i = rnd(4); i; i--) ADD(" %s\n", outside[rnd(CZ_ARRAY_SIZE(outside))]);
+            ADD(" BEGIN(%s);", mode[rnd(CZ_ARRAY_SIZE(mode))]);
+            for (u32 v = rnd(14); v; v--) {
+                if (!rnd(3)) ADD(" %s", inside[rnd(CZ_ARRAY_SIZE(inside) - (rnd(4) ? 2 : 0))]);
+                ADD(" glVertex3f(%d * .1f, %d * .1f, %d * .1f);", (int)rnd(20) - 10, (int)rnd(20) - 10, (int)rnd(20) - 10);
+            }
+            ADD(" glEnd();\n");
+        }
+        #undef ADD
+        u32 nwant = 0;
+        for (int v = 0; v < 4; v++) {
+            const int len = snprintf(src, sizeof(src), "%sint depth; float one[4] = {1, 1, 1, 1}, none[4] = {0, 0, 0, 1}, some[4] = {.3, .6, .2, 1}, flat[4] = {1, 2, 3, 0};\nvoid go(void) {\n%s while (depth) { depth--; glPopMatrix(); } }\n"
+                "void draw(float t) {\n#ifdef LIST\n glNewList(1, LIST);\n#endif\n go();\n#ifdef LIST\n glEndList(); if (LIST == GL_COMPILE) glCallList(1);\n#endif\n}\n", how[v], body);
+            tgl_run_t *r = tgl_run_open(src, (size_t)len, 320, 170, &host, &err);
+            const bool ok = r && !tgl_run_frame(r, 0, 0, &err);
+            CHECK(ok, "paths %d: %d %s\n%s", v, err.line, err.msg, src);
+            if (ok) {
+                const u32 m = triangles(r, v ? got : want, MOST);
+                if (!v) all += nwant = m;
+                u32 bad = 0;
+                while (v && bad < CZ_MIN(m, nwant) && !memcmp(&got[bad], &want[bad], sizeof(tri_t))) bad++;
+                CHECK(!v || (m == nwant && bad == m), "way %d: %u triangles, not %u, or number %u is another\n%s", v, m, nwant, bad, src);
+            }
+            tgl_run_close(r);
+            if (!ok || failures > 3) return;
+        }
+    }
+    printf("  %u triangles were the same in 4 ways\n", all);
+}
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "--bench")) {
@@ -554,6 +662,7 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && !strcmp(argv[1], "--random")) {
         random_programs(3000);
+        paths(400);
         printf("tgl random: %d checks, %d failures\n", checks, failures);
         return failures != 0;
     }
@@ -561,6 +670,7 @@ int main(int argc, char **argv)
         language();
         errors();
         opengl();
+        still();
     }
     for (int i = 1; i < argc; i++) {
         size_t n;

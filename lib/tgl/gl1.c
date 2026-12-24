@@ -105,9 +105,11 @@ static bool outside(tgl_vm_t *vm)
 }
 /* A state change: allowed here, and the draw states are out of date. */
 static bool change(tgl_vm_t *vm) { G->changed = true; return outside(vm); }
+/* The same for a matrix. */
+static bool moves(tgl_vm_t *vm) { G->moved = true; return outside(vm); }
 /* "glFog: use GL_LINEAR, GL_EXP or GL_EXP2 (got 0x1234)" */
 static void wrong(tgl_vm_t *vm, const char *what, int got) { tgl_trap(vm, "%s (got %s)", what, tgl_const_name((u32)got)); }
-static float clamp01(float v) { return v > 0 ? v < 1 ? v : 1 : 0; }
+static float clamp01(float v) { return __builtin_fminf(__builtin_fmaxf(v, 0), 1); }
 
 /* ---- matrices ------------------------------------------------------------------------------ */
 OP(MATRIXMODE)
@@ -117,7 +119,7 @@ OP(MATRIXMODE)
     RUN->matrix = I(0) == GL_PROJECTION ? 1 : I(0) == GL_TEXTURE ? 2 : 0;
     glMatrixMode(I(0));
 }
-OP(IDENTITY) { if (change(vm)) glLoadIdentity(); }
+OP(IDENTITY) { if (moves(vm)) glLoadIdentity(); }
 OP(PUSH)
 {
     if (!outside(vm)) return;
@@ -130,25 +132,25 @@ OP(PUSH)
 }
 OP(POP)
 {
-    if (!change(vm)) return;
+    if (!moves(vm)) return;
     if (!RUN->pushed[RUN->matrix]) { tgl_trap(vm, "glPopMatrix without glPushMatrix"); return; }
     RUN->pushed[RUN->matrix]--;
     glPopMatrix();
 }
-OP(TRANSLATE) { if (change(vm) && tgl_finite(vm, a, 3)) glTranslatef(F(0), F(1), F(2)); }
-OP(SCALE)     { if (change(vm) && tgl_finite(vm, a, 3)) glScalef(F(0), F(1), F(2)); }
-OP(ROTATE)    { if (change(vm) && tgl_finite(vm, a, 4)) glRotatef(-F(0), F(1), F(2), F(3)); }
-OP(MULT)      { if (change(vm) && tgl_finite(vm, a, 16)) glMultMatrixf(&a[0].f); }
-OP(LOAD)      { if (change(vm) && tgl_finite(vm, a, 16)) glLoadMatrixf(&a[0].f); }
+OP(TRANSLATE) { if (moves(vm) && tgl_finite(vm, a, 3)) glTranslatef(F(0), F(1), F(2)); }
+OP(SCALE)     { if (moves(vm) && tgl_finite(vm, a, 3)) glScalef(F(0), F(1), F(2)); }
+OP(ROTATE)    { if (moves(vm) && tgl_finite(vm, a, 4)) glRotatef(-F(0), F(1), F(2), F(3)); }
+OP(MULT)      { if (moves(vm) && tgl_finite(vm, a, 16)) glMultMatrixf(&a[0].f); }
+OP(LOAD)      { if (moves(vm) && tgl_finite(vm, a, 16)) glLoadMatrixf(&a[0].f); }
 OP(FRUSTUM)
 {
-    if (!change(vm) || !tgl_finite(vm, a, 6)) return;
+    if (!moves(vm) || !tgl_finite(vm, a, 6)) return;
     if (F(0) == F(1) || F(2) == F(3) || F(4) <= 0 || F(5) <= F(4)) { tgl_trap(vm, "bad view volume (0 < near < far)"); return; }
     glFrustum(F(0), F(1), F(2), F(3), F(4), F(5));
 }
 OP(ORTHO)
 {
-    if (!change(vm) || !tgl_finite(vm, a, 6)) return;
+    if (!moves(vm) || !tgl_finite(vm, a, 6)) return;
     if (F(0) == F(1) || F(2) == F(3) || F(4) == F(5)) { tgl_trap(vm, "bad view volume (two sides are equal)"); return; }
     glOrtho(F(0), F(1), F(2), F(3), F(4), F(5));
 }
@@ -231,6 +233,13 @@ static bool cap_bit(tgl_vm_t *vm, int c, u32 *bit)
 static void track(gl1_state_t *s)
 {
     if (!(s->on & ON_COLMAT)) return;
+    const float *const c = s->cur.color;
+    if (s->light.track == 3 && s->light.track_face == 3) {      /* as good as always */
+        gl1_mat_t *const m = s->light.m;
+        memcpy(m[0].amb, c, 16); memcpy(m[0].diff, c, 16);
+        memcpy(m[1].amb, c, 16); memcpy(m[1].diff, c, 16);
+        return;
+    }
     for (int k = 0; k < 2; k++) {
         if (!(s->light.track_face & 1 << k)) continue;
         gl1_mat_t *m = &s->light.m[k];
@@ -679,8 +688,9 @@ static void prepare(tgl_vm_t *vm)
     build_draw(r, &g->tri, true);
     build_draw(r, &g->flat, false);
     glViewport((int)g->tri.vp[0], (int)g->tri.vp[1], (int)g->tri.vp[2], (int)g->tri.vp[3]);
-    g->changed = false;
+    g->changed = g->moved = g->known = false;
 }
+static inline void ready(tgl_vm_t *vm) { if (G->changed || G->moved) prepare(vm); }
 
 /* Can the vertex shader do it?  Then `t` is the state for TinyGL. */
 static bool fast_state(const gl1_t *g, cz_gl_state_t *t, bool *color)
@@ -1049,27 +1059,53 @@ static void assemble(tgl_vm_t *vm, const gl1_vert_t *nv)
     }
 }
 
+/* TinyGL has the state. */
+static void begin_fast(tgl_vm_t *vm)
+{
+    gl1_t *g = G;
+    const gl1_state_t *s = &g->s;
+    g->nstrip = 0;
+    float *const now = g->now = cz_gl_current(RUN->gl);
+    for (int i = 0; i < 3; i++) now[3 + i] = g->fast_color ? s->cur.color[i] : 1;
+    if (g->fast_lit) glNormal3f(s->cur.normal[0], s->cur.normal[1], s->cur.normal[2]);
+    glBegin(g->mode == TGL_GL_POLYGON ? GL_TRIANGLE_FAN : g->mode == TGL_GL_QUAD_STRIP ? GL_TRIANGLE_STRIP : g->mode);
+    g->quick = !g->recording;
+}
 /* The state is known: start the primitive one way or the other. */
 static void begin(tgl_vm_t *vm)
 {
     gl1_t *g = G;
-    if (g->changed) prepare(vm);
-    if (vm->trapped) return;
     const gl1_state_t *s = &g->s;
-    cz_gl_state_t t;
     g->n = 0;
+    if (g->known && !g->changed && g->mode >= GL_TRIANGLES) {
+        g->fast = true;
+        g->nothing = g->strip = false;
+        begin_fast(vm);
+        return;
+    }
+    ready(vm);
+    if (vm->trapped) return;
+    cz_gl_state_t t;
     g->nothing = (s->color.mask == 15 && !((s->on & ON_DEPTH) && s->depth.mask)) || ((s->on & ON_ALPHA) && s->color.alpha == 0) ||
                  (g->mode >= GL_TRIANGLES && (s->on & ON_CULL) && s->poly.cull == 3);
     g->fast = !g->nothing && fast_state(g, &t, &g->fast_color);
     g->strip = !g->fast && (g->mode == GL_TRIANGLE_STRIP || g->mode == TGL_GL_QUAD_STRIP) && !s->light.flat && !g->sides &&
                s->poly.mode[0] == 0x1B02 && s->poly.mode[1] == 0x1B02;
     if (!g->fast) return;
-    g->nstrip = 0;
     g->fast_lit = t.lit;
+    g->known = !(s->on & ON_FOG);       /* cpu_fog goes by the projection     */
     cz_gl_set_state(RUN->gl, &t);
-    if (g->fast_color) glColor3f(s->cur.color[0], s->cur.color[1], s->cur.color[2]); else glColor3f(1, 1, 1);
-    if (t.lit) glNormal3f(s->cur.normal[0], s->cur.normal[1], s->cur.normal[2]);
-    glBegin(g->mode == TGL_GL_POLYGON ? GL_TRIANGLE_FAN : g->mode == TGL_GL_QUAD_STRIP ? GL_TRIANGLE_STRIP : g->mode);
+    begin_fast(vm);
+}
+/* The colour that only `now` has. */
+static void catch_up(gl1_t *g)
+{
+    if (!g->quick || !g->fast_color) return;
+    float *const c = g->s.cur.color;
+    const float *const now = g->now + 3;
+    if (now[0] == c[0] && now[1] == c[1] && now[2] == c[2]) return;     /* its alpha is there already */
+    c[0] = now[0]; c[1] = now[1]; c[2] = now[2];
+    track(&g->s);
 }
 /* Inside glBegin: go on here with what TinyGL has not finished. */
 static void leave_fast(tgl_vm_t *vm)
@@ -1077,6 +1113,9 @@ static void leave_fast(tgl_vm_t *vm)
     gl1_t *g = G;
     cz_v3d_gl_vertex_t old[3];
     u32 total;
+    catch_up(g);
+    g->quick = false;
+    ready(vm);
     const u32 k = cz_gl_take_open(RUN->gl, old, &total);
     glEnd();
     g->fast = g->strip = false;
@@ -1112,7 +1151,7 @@ OP(END)
     gl1_t *g = G;
     if (!RUN->in_begin) { tgl_trap(vm, "glEnd without glBegin"); return; }
     RUN->in_begin = false;
-    if (g->fast) { glEnd(); return; }
+    if (g->fast) { catch_up(g); g->quick = false; glEnd(); return; }
     if (g->nothing) return;
     if (g->mode == 2 && g->n > 1) line(vm, &g->v[0], &g->v[2], g->s.light.flat ? g->v[2].c[0] : NULL, 0);
     if (g->mode == TGL_GL_POLYGON && g->n > 2 && (g->s.poly.mode[0] != 0x1B02 || g->s.poly.mode[1] != 0x1B02)) {
@@ -1127,7 +1166,7 @@ static inline void put(tgl_vm_t *vm, float x, float y, float z)
     gl1_t *g = G;
     if (g->fast) { glVertex3f(x, y, z); return; }
     if (g->nothing) return;
-    if (g->changed) prepare(vm);        /* glMaterial since the last vertex   */
+    ready(vm);        /* glMaterial since the last vertex   */
     gl1_vert_t v;
     shade_vertex(g, RUN, x, y, z, &v);
     if (g->strip) strip_vertex(vm, &v); else assemble(vm, &v);
@@ -1136,24 +1175,35 @@ static inline void put(tgl_vm_t *vm, float x, float y, float z)
 void tgl_gl_vertex(tgl_vm_t *vm, float x, float y, float z)
 {
     if ((x + y + z) * 0.f != 0) { tgl_trap(vm, "an argument is not a finite number"); return; }
+    if (G->quick) { cz_gl_vertex(RUN->gl, x, y, z); return; }
     if (G->recording) { CALL_OP(VERTEX, AF(x), AF(y), AF(z)); return; }
     if (!RUN->in_begin) { tgl_trap(vm, "glVertex outside glBegin and glEnd"); return; }
     put(vm, x, y, z);
 }
+void tgl_gl_end(tgl_vm_t *vm) { if (G->recording) CALL_OP(END, AI(0)); else do_END(vm, NULL); }
 void tgl_gl_normal(tgl_vm_t *vm, float x, float y, float z)
 {
     if ((x + y + z) * 0.f != 0) { tgl_trap(vm, "an argument is not a finite number"); return; }
-    if (G->recording) { CALL_OP(NORMAL, AF(x), AF(y), AF(z)); return; }
-    float *n = S.cur.normal;
+    gl1_t *g = G;
+    if (g->recording) { CALL_OP(NORMAL, AF(x), AF(y), AF(z)); return; }
+    float *n = g->s.cur.normal;
     n[0] = x; n[1] = y; n[2] = z;
-    if (G->fast_lit && RUN->in_begin) glNormal3f(x, y, z);
+    if (!g->fast_lit || !RUN->in_begin) return;
+    if (g->quick && fabsf(x * x + y * y + z * z - 1) < 1e-3f) { n = g->now; n[0] = x; n[1] = y; n[2] = z; }
+    else glNormal3f(x, y, z);
 }
 void tgl_gl_color4(tgl_vm_t *vm, float r, float g, float b, float al)
 {
-    if (G->recording) { CALL_OP(COLOR, AF(r), AF(g), AF(b), AF(al)); return; }
     float *c = S.cur.color;
+    if (G->quick && G->fast_color) {
+        float *const now = G->now + 3;
+        now[0] = clamp01(r); now[1] = clamp01(g); now[2] = clamp01(b);
+        c[3] = clamp01(al);
+        return;
+    }
+    if (G->recording) { CALL_OP(COLOR, AF(r), AF(g), AF(b), AF(al)); return; }
     c[0] = clamp01(r); c[1] = clamp01(g); c[2] = clamp01(b); c[3] = clamp01(al);
-    if (RUN->in_begin && G->fast) { if (G->fast_color) glColor3f(c[0], c[1], c[2]); }
+    if (RUN->in_begin && G->fast && G->fast_color) glColor3f(c[0], c[1], c[2]);
     track(&S);
 }
 void tgl_gl_color3(tgl_vm_t *vm, float r, float g, float b) { tgl_gl_color4(vm, r, g, b, 1); }
@@ -1246,7 +1296,7 @@ OP(GLYPH)
     const u32 ch = a[1].u - f->first;
     const int wide = I(0) ? 7 : 6, low = I(0) ? 4 : 1;          /* the baseline's height in the cell */
     if (S.cur.raster_ok && ch <= f->last - f->first) {
-        if (g->changed) prepare(vm);
+        ready(vm);
         if (vm->trapped) return;
         const cz_v3d_gl_draw_t keep = g->flat;
         if (g->textured) {              /* text has no use for one            */
@@ -1288,7 +1338,9 @@ void gl1_raster_move(tgl_vm_t *vm, float dx, float dy) { CALL_OP(MOVE, AF(dx), A
 void gl1_glTexCoord(tgl_vm_t *vm, float s, float t) { tgl_gl_texcoord(vm, s, t); }
 
 #define PASS(name, k, n) N(name) { op(vm, DO_##k, a, n); }
-PASS(glBegin, BEGIN, 1) PASS(glEnd, END, 0) PASS(glMatrixMode, MATRIXMODE, 1) PASS(glLoadIdentity, IDENTITY, 0)
+N(glBegin) { if (G->recording) op(vm, DO_BEGIN, a, 1); else do_BEGIN(vm, a); }
+N(glEnd) { tgl_gl_end(vm); }
+PASS(glMatrixMode, MATRIXMODE, 1) PASS(glLoadIdentity, IDENTITY, 0)
 PASS(glPushMatrix, PUSH, 0) PASS(glPopMatrix, POP, 0) PASS(glTranslatef, TRANSLATE, 3) PASS(glScalef, SCALE, 3) PASS(glRotatef, ROTATE, 4)
 PASS(glTranslated, TRANSLATE, 3) PASS(glScaled, SCALE, 3) PASS(glRotated, ROTATE, 4)
 PASS(glFrustum, FRUSTUM, 6) PASS(glOrtho, ORTHO, 6) PASS(glViewport, VIEWPORT, 4) PASS(glEnable, ENABLE, 1) PASS(glDisable, DISABLE, 1)
@@ -1795,6 +1847,7 @@ N(glTexSubImage2D)
 /* ---- asking ---- */
 static u32 get(tgl_vm_t *vm, int name, float *v)
 {
+    catch_up(G);
     const gl1_state_t *s = &S;
     #define GET(n, ...) do { const float x[] = { __VA_ARGS__ }; memcpy(v, x, sizeof(x)); return n; } while (0)
     switch (name) {
@@ -1947,7 +2000,7 @@ void gl1_close(tgl_run_t *r)
     cz_free(g->stack);
     g->stack = NULL;
 }
-void gl1_begin_frame(tgl_run_t *r) { r->gl1.cleared = false; r->gl1.nbatch = r->gl1.nstrip = 0; r->gl1.changed = true; }
+void gl1_begin_frame(tgl_run_t *r) { r->gl1.cleared = false; r->gl1.nbatch = r->gl1.nstrip = 0; r->gl1.changed = true; r->gl1.quick = false; }
 void gl1_end_frame(tgl_run_t *r)
 {
     if (!r->gl1.cleared) memcpy(r->clear, r->gl1.s.color.clear, sizeof(r->clear));      /* no glClear: as if */

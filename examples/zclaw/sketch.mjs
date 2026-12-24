@@ -7,9 +7,14 @@ void draw(float t), called every frame with the time in seconds, and optionally 
 Language: C99 with function pointers, unions, malloc, printf and macros. double is float.
 No bit fields, variable-length arrays or files. printf goes to the preview's log line.
 OpenGL 1.x with GLU and GLUT: glBegin, vertex arrays, display lists, matrices, 8 lights and materials, textures,
-blending, fog, lines, points, glutSolid* and glu quadrics, glutBitmapCharacter. No shaders, buffer objects, stencil
+blending, fog, lines, points, glutSolid* and glu quadrics, glutBitmapCharacter. No vertex shaders, buffer objects, stencil
 buffer, glReadPixels or glDrawPixels. Follow the standard: glColor needs GL_COLOR_MATERIAL when lighting is on.
 Fastest: triangles with one directional light GL_LIGHT0 and no specular. Keep it under 4000 triangles.
+For effects computed per pixel (ray marching, noise, plasma, fractals) write a GLSL fragment shader instead of triangles:
+int s; void setup(void) { s = tglFragmentShader(R"(uniform float k; void mainImage(out vec4 c, in vec2 at) { ... })"); }
+void draw(float t) { float u[] = {1.5f}; tglShader(s, u, 1); }   // it fills the screen; u: all uniforms in order, or tglShader(s, 0, 0)
+GLSL ES as on Shadertoy with iTime, iResolution, iFrame. No textures, arrays, structs, while or iMouse; for loops need constant
+bounds. At most about 60 ray marching steps through a small scene.
 `;
 
 // Declarations and constants that contain one of the words; all functions without a word.

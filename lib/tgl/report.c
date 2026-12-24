@@ -79,15 +79,20 @@ int tgl_report(const char *src, size_t len, int frames, const char *shot,
     tgl_run_t *r = tgl_run_open(src, len, REPORT_W, REPORT_H, &host, &err);
     bool ok = r != NULL, ended = !r && tgl_ended(&err);     /* exit() is no mistake */
     u64 script = 0, gpu = 0;
-    u32 lit = 0;
+    u32 lit = 0, bin = 0, render = 0, drawn = 0;
     int shot_rc = 0;
     /* A fixed 30 Hz clock: the same frames on every run, as fast as they go. */
     for (int i = 0; ok && i < frames; i++) {
         ok = !tgl_run_frame(r, (float)i / 30.f, 0, &err);
         if (!ok && tgl_ended(&err)) { ended = true; break; }
         tgl_run_metrics(r, &m);
-        script += m.script_us;
-        gpu += m.bin_us + m.render_us;
+        if (m.drawn != drawn) {                 /* a frame that only waited took no time */
+            drawn = m.drawn;
+            script += m.script_us;
+            gpu += m.bin_us + m.render_us;
+            bin = m.bin_us;
+            render = m.render_us;
+        }
         if (ok && poll_link(&l)) { strlcpy(err.msg, "stopped", sizeof(err.msg)); err.line = err.col = 0; ok = false; }
         cz_yield();
     }
@@ -107,8 +112,8 @@ int tgl_report(const char *src, size_t len, int frames, const char *shot,
     if (m.frames) {
         add(&t, ",\"renderer\":\"%s\",\"frames\":%u,\"fps\":%u.%u,\"triangles\":%u,\"vertices\":%u,\"draws\":%u,\"dropped\":%u",
             m.gpu ? "v3d" : "wireframe", m.frames, m.fps_x10 / 10, m.fps_x10 % 10, m.triangles, m.vertices, m.draws, m.dropped);
-        add(&t, ",\"script_us\":%u,\"gpu_us\":%u,\"bin_us\":%u,\"render_us\":%u", (u32)(script / m.frames),
-            (u32)(gpu / m.frames), m.bin_us, m.render_us);
+        add(&t, ",\"script_us\":%u,\"gpu_us\":%u,\"bin_us\":%u,\"render_us\":%u", (u32)(script / CZ_MAX(drawn, 1u)),
+            (u32)(gpu / CZ_MAX(drawn, 1u)), bin, render);
         add(&t, ",\"v3d_percent\":%u.%u", m.v3d_permille / 10, m.v3d_permille % 10);
         if (m.qpu_permille >= 0) add(&t, ",\"qpu_percent\":%d.%d", (int)m.qpu_permille / 10, (int)m.qpu_permille % 10);
         else add(&t, ",\"qpu_percent\":null");

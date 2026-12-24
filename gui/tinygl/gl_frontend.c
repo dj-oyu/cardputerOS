@@ -47,8 +47,8 @@ struct cz_gl_ctx {
     float light_amb[3];
     float light_diff[3];
     float light_dir[3];        /* eye-space direction (w == 0 convention)   */
+    float cur_normal[3];       /* these two: a vertex from nx on, cz_gl_current() */
     float cur_color[3];
-    float cur_normal[3];
     int   matrix;              /* GL_MODELVIEW | GL_PROJECTION              */
     float stack[3][GL_STACK][16];   /* the third: textures, for the caller   */
     int   sp[3];
@@ -65,12 +65,15 @@ struct cz_gl_ctx {
     bool  new_prim;                /* a strip or fan starts a draw      */
     u32   hw_mode;                 /* CZ_V3D_PRIM_* of glBegin's mode   */
     u32   prim_n;                  /* vertices since glBegin            */
+    cz_v3d_gl_draw_t *open;        /* the draw that takes the next vertex as it is, or NULL: ask */
+    u32   quad;                    /* 3: quads, whose 4th vertex is special; else 0 */
     bool  recorder;                /* draws nothing                     */
     cz_v3d_gl_vertex_t *heap_verts;/* gverts of a recorder              */
     u32   dropped, last_verts, last_draws, last_dropped;
 };
 
-#define DIRTY() do { if (g_ctx) g_ctx->dirty = true; } while (0)
+static void stale(struct cz_gl_ctx *c) { c->dirty = true; c->open = NULL; }
+#define DIRTY() do { if (g_ctx) stale(g_ctx); } while (0)
 
 static cz_gl_ctx_t *g_ctx;
 
@@ -191,6 +194,7 @@ int cz_gl_set_recording(cz_gl_ctx_t *c, bool on)
     if (on && !c->heap_verts && !(c->heap_verts = cz_malloc(c->vert_max * sizeof(cz_v3d_gl_vertex_t))))
         return -CZ_ENOMEM;
     c->recorder = on;
+    c->open = NULL;
     c->gverts = on ? c->heap_verts : cz_v3d_gl_vertex_buffer(NULL);
     return 0;
 }
@@ -221,13 +225,14 @@ void cz_gl_begin_frame(cz_gl_ctx_t *ctx)
     c->ndraws = 0;
     c->dropped = 0;
     c->in_begin = false;
-    c->dirty = true;
+    stale(c);
 }
 
 void cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on)
 {
     if (ctx && !ctx->recorder) {
         ctx->hw_vs = on;
+        ctx->open = NULL;
         ctx->nverts = 0;
         ctx->ndraws = ctx->joints = 0;
     }
@@ -417,7 +422,7 @@ void cz_gl_normalize_light(cz_gl_ctx_t *c)
     if (l > 1e-6f)
         for (int i = 0; i < 3; i++)
             d[i] /= l;
-    c->dirty = true;
+    stale(c);
 }
 
 void glColor3f(float r, float g, float b)
@@ -431,7 +436,14 @@ void glColor3f(float r, float g, float b)
 void glNormal3f(float nx, float ny, float nz)
 {
     if (!g_ctx) return;
-    const float l = sqrtf(nx * nx + ny * ny + nz * nz);
+    const float ll = nx * nx + ny * ny + nz * nz;
+    if (fabsf(ll - 1.0f) < 1e-3f) {      /* as good as normalized: the shaders do it again */
+        g_ctx->cur_normal[0] = nx;
+        g_ctx->cur_normal[1] = ny;
+        g_ctx->cur_normal[2] = nz;
+        return;
+    }
+    const float l = sqrtf(ll);
     if (l < 1e-6f)
         return;
     g_ctx->cur_normal[0] = nx / l;
@@ -445,6 +457,8 @@ void glBegin(int mode)
     g_ctx->in_begin = true;
     g_ctx->mode = mode;
     g_ctx->prim_n = 0;
+    g_ctx->open = NULL;
+    g_ctx->quad = mode == GL_QUADS ? 3u : 0u;
     g_ctx->hw_mode = mode == GL_TRIANGLE_STRIP ? CZ_V3D_PRIM_TRIANGLE_STRIP
                    : mode == GL_TRIANGLE_FAN ? CZ_V3D_PRIM_TRIANGLE_FAN
                    : CZ_V3D_PRIM_TRIANGLES;
@@ -491,13 +505,13 @@ bool cz_gl_empty(cz_gl_ctx_t *c) { return c->nverts == 0u; }
 void cz_gl_restart(cz_gl_ctx_t *c)
 {
     c->nverts = c->ndraws = c->joints = 0;
-    c->dirty = true;
+    stale(c);
 }
 
 void cz_gl_set_state(cz_gl_ctx_t *c, const cz_gl_state_t *s)
 {
     if (c->lighting != s->lit || c->light0 != s->lit || c->depth_test != s->depth_test || c->cull_back != s->cull_back || c->less != s->less)
-        c->dirty = true;
+        stale(c);
     c->lighting = c->light0 = s->lit;
     c->depth_test = s->depth_test;
     c->cull_back = s->cull_back;
@@ -508,7 +522,7 @@ void cz_gl_set_state(cz_gl_ctx_t *c, const cz_gl_state_t *s)
     memcpy(c->light_dir, s->dir, sizeof(s->dir));
     memcpy(c->light_amb, s->amb, sizeof(s->amb));
     memcpy(c->light_diff, s->diff, sizeof(s->diff));
-    c->dirty = true;
+    stale(c);
 }
 
 /* ---- the GL path: draws ------------------------------------------------ */
@@ -553,7 +567,23 @@ static bool gl_open_draw(cz_gl_ctx_t *c)
     return true;
 }
 
-static void gl_vertex_hw(cz_gl_ctx_t *c, float x, float y, float z)
+_Static_assert(offsetof(cz_v3d_gl_vertex_t, r) == offsetof(cz_v3d_gl_vertex_t, nx) + 12 &&
+               offsetof(cz_gl_ctx_t, cur_color) == offsetof(cz_gl_ctx_t, cur_normal) + 12, "a vertex takes both at once");
+static void put_vertex(const cz_gl_ctx_t *c, cz_v3d_gl_vertex_t *v, float x, float y, float z)
+{
+    v->x = x;
+    v->y = y;
+    v->z = z;
+    v->nx = c->cur_normal[0];
+    v->ny = c->cur_normal[1];
+    v->nz = c->cur_normal[2];
+    v->r = c->cur_color[0];
+    v->g = c->cur_color[1];
+    v->b = c->cur_color[2];
+}
+
+/* The first vertex of a primitive, a quad's fourth, and after a state change. */
+static __attribute__((noinline)) void gl_vertex_ask(cz_gl_ctx_t *c, float x, float y, float z)
 {
     /* the 4th vertex of a quad brings the 1st and 3rd again: two triangles */
     const u32 need = (c->mode == GL_QUADS && (c->prim_n & 3u) == 3u) ? 3u : 1u;
@@ -591,19 +621,28 @@ static void gl_vertex_hw(cz_gl_ctx_t *c, float x, float y, float z)
         v[1] = c->gverts[c->nverts - 1u];
         v += 2;
     }
-    v->x = x;
-    v->y = y;
-    v->z = z;
-    v->nx = c->cur_normal[0];
-    v->ny = c->cur_normal[1];
-    v->nz = c->cur_normal[2];
-    v->r = c->cur_color[0];
-    v->g = c->cur_color[1];
-    v->b = c->cur_color[2];
+    put_vertex(c, v, x, y, z);
     c->nverts += need;
     d->count += need;
     c->prim_n++;
+    c->open = d;
 }
+
+void cz_gl_vertex(cz_gl_ctx_t *c, float x, float y, float z)
+{
+    cz_v3d_gl_draw_t *d = c->open;
+    const u32 n = c->nverts;
+    if (!d || n >= c->vert_max || (c->prim_n & c->quad) == 3u) {
+        gl_vertex_ask(c, x, y, z);
+        return;
+    }
+    put_vertex(c, &c->gverts[n], x, y, z);
+    c->nverts = n + 1u;
+    c->prim_n++;
+    d->count++;
+}
+
+float *cz_gl_current(cz_gl_ctx_t *c) { return c->cur_normal; }
 
 bool cz_gl_add(cz_gl_ctx_t *c, const cz_v3d_gl_draw_t *s, const cz_v3d_gl_vertex_t *v, u32 n, bool join)
 {
@@ -627,18 +666,19 @@ bool cz_gl_add(cz_gl_ctx_t *c, const cz_v3d_gl_draw_t *s, const cz_v3d_gl_vertex
     memcpy(&c->gverts[c->nverts], v, n * sizeof(*v));
     c->nverts += n;
     d->count += n;
-    c->dirty = true;                     /* glVertex3f() opens its own draw   */
+    stale(c);                     /* glVertex3f() opens its own draw   */
     return true;
 }
 
 u32 cz_gl_take_open(cz_gl_ctx_t *c, cz_v3d_gl_vertex_t out[3], u32 *total)
 {
     const u32 n = c->prim_n;
+    c->prim_n = 0;                       /* glEnd() has nothing left to drop  */
     cz_v3d_gl_draw_t *d = c->ndraws ? &c->draws[c->ndraws - 1u] : NULL;
     *total = n;
     if (!n || !d)
         return 0;
-    c->dirty = true;
+    stale(c);
     if (c->mode == GL_TRIANGLE_FAN || c->mode == GL_TRIANGLE_STRIP) {
         const u32 k = CZ_MIN(n, 2u);
         out[0] = c->mode == GL_TRIANGLE_FAN ? c->gverts[d->first] : c->gverts[c->nverts - k];
@@ -689,7 +729,7 @@ void glVertex3f(float x, float y, float z)
     if (!c || !c->in_begin)
         return;
     if (c->hw_vs) {
-        gl_vertex_hw(c, x, y, z);
+        cz_gl_vertex(c, x, y, z);
         return;
     }
     if (c->nverts >= c->vert_max)
@@ -744,7 +784,16 @@ void glEnd(void)
 {
     if (!g_ctx)
         return;
-    g_ctx->in_begin = false;   /* accumulation ends; submit happens in end_frame */
+    cz_gl_ctx_t *c = g_ctx;
+    /* OpenGL ignores the vertices of an unfinished triangle or quad; left
+     * there, they would begin the next one. */
+    const u32 rest = !c->hw_vs || !c->in_begin ? 0u : c->mode == GL_QUADS ? c->prim_n & 3u : c->mode == GL_TRIANGLES ? c->prim_n % 3u : 0u;
+    if (rest) {
+        c->nverts -= rest;
+        c->draws[c->ndraws - 1u].count -= rest;
+    }
+    c->open = NULL;
+    c->in_begin = false;   /* accumulation ends; submit happens in end_frame */
 }
 
 /* Expand what glBegin() promised into a triangle list.  Returns false when
@@ -819,7 +868,7 @@ int cz_gl_end_frame(cz_gl_ctx_t *ctx, u16 *dst_rgb565)
         c->last_dropped = c->dropped;
         c->ndraws = 0;
         c->nverts = 0;
-        c->dirty = true;
+        stale(c);
         c->tris_last = 0;
         if (nd == 0u)
             return 0;

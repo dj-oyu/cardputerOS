@@ -29,6 +29,12 @@
 #include <stdio.h>
 #include <string.h>
 
+/* exact arithmetic, unless the test has the V3D's (lib/tgl/shader.h) */
+#ifndef QSIM_SUM
+#define QSIM_SUM(exact, f) (f)
+#define QSIM_MUL(a, b) ((a) * (b))
+#define QSIM_FN(f, of) (f)
+#endif
 typedef struct {
     /* inputs */
     const uint64_t *code;
@@ -70,6 +76,9 @@ static inline float qsim_simm_f(uint32_t k, uint32_t *u, int *is_float)
     *u = w.u;
     return w.f;
 }
+
+/* Out of range: undefined in C, saturated here. */
+static inline int32_t qsim_ftoi(float f) { return f < 2147483648.f && f >= -2147483648.f ? (int32_t)f : f < 9e18f && f > -9e18f ? (int32_t)(uint32_t)(int64_t)f : 0; }
 
 static inline int qsim_cond(uint32_t cond, int z, int n)
 {
@@ -295,11 +304,12 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 r.u = 0;
                 switch (op_add) {
                 case 0: break;
-                case 1: r.f = x.f + y.f; break;
-                case 2: r.f = x.f - y.f; break;
+                case 1: r.f = QSIM_SUM((double)x.f + y.f, x.f + y.f); break;
+                case 2: r.f = QSIM_SUM((double)x.f - y.f, x.f - y.f); break;
                 case 3: r.f = fminf(x.f, y.f); break;
                 case 4: r.f = fmaxf(x.f, y.f); break;
-                case 7: r.i = (int32_t)x.f; add_float = 0; break;
+                case 6: r.f = fmaxf(fabsf(x.f), fabsf(y.f)); break;
+                case 7: r.i = qsim_ftoi(x.f); add_float = 0; break;
                 case 8: r.f = (float)x.i; break;
                 case 12: r.u = x.u + y.u; add_float = 0; break;
                 case 13: r.u = x.u - y.u; add_float = 0; break;
@@ -313,7 +323,7 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 res_add[l] = r;
                 qsim_w_t p;
                 p.u = 0;
-                if (op_mul == 1u) p.f = in[2][l].f * in[3][l].f;
+                if (op_mul == 1u) p.f = QSIM_MUL(in[2][l].f, in[3][l].f);
                 else if (op_mul == 2u) p.u = (in[2][l].u & 0xffffffu) * (in[3][l].u & 0xffffffu);
                 else if (op_mul == 4u) {        /* V8MIN: bytewise unsigned min */
                     p.u = 0;
@@ -452,9 +462,9 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                     s->color[l] = v.u;
                     if (!(s->color_mask & 0xffffu)) s->color_writes++;
                     s->color_mask |= 1u << l;
-                } else if (waddr >= 52u && waddr <= 54u) {
+                } else if (waddr >= 52u && waddr <= 55u) {
                     const float x = v.f;
-                    acc[4][l].f = waddr == 52u ? 1.0f / x : (waddr == 53u ? 1.0f / sqrtf(x) : exp2f(x));
+                    acc[4][l].f = QSIM_FN(waddr == 52u ? 1.0f / x : (waddr == 53u ? 1.0f / sqrtf(x) : waddr == 54u ? exp2f(x) : log2f(x)), v.u);
                     if (l == 15) sfu_ready = now + 3u;
                 } else {
                     QSIM_FAIL("pc %u: write address %u (%s) not modelled", pc, waddr, to_a ? "A" : "B");

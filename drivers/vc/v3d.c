@@ -39,6 +39,7 @@
 #include <string.h>
 #include "v3d_shaders.h"
 #include "v3d_raytrace_shader.h"
+#include "v3d_user_shader.h"
 #include "v3d_rt_heavy_shader.h"
 #include "v3d_fx_shader.h"
 #include <cz/v3d_tex.h>
@@ -177,6 +178,8 @@ static u64 *g_fs_rth;      /* heavy raytracer (loops over a sphere table)    */
 static u32  g_fs_rth_words;
 static u32  g_fs_rth_nsph;  /* sphere / wake counts it was built (unrolled) for */
 static u32  g_fs_rth_nwake;
+static u64 *g_fs_user;     /* cz_v3d_user_shader(), allocated by the first     */
+static u32  g_fs_user_words, g_fs_user_unif;
 static u32 *g_uniforms;   /* DMA QPU uniform stream (up to 32 words)        */
 static u32  g_uniforms_count;
 static u8  *g_shader_rec; /* shader record + attribute records              */
@@ -430,6 +433,9 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
         n_vary = 2u;
     } else if (fs_id == CZ_V3D_FS_RAYTRACE_HEAVY) {
         fs_bus = V3D_BUS(g_fs_rth);
+        n_vary = 2u;
+    } else if (fs_id == CZ_V3D_FS_USER) {
+        fs_bus = V3D_BUS(g_fs_user);
         n_vary = 2u;
     }
 
@@ -1272,7 +1278,9 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
         return -CZ_EINVAL;
     if (!f->draws && ((u32)f->count > g_verts_cap || f->verts != g_verts))
         return -CZ_EINVAL;         /* vertices must live in our DMA buffer   */
-    if (f->fs_id > CZ_V3D_FS_RAYTRACE_HEAVY)
+    if (f->fs_id > CZ_V3D_FS_USER)
+        return -CZ_EINVAL;
+    if (f->fs_id == CZ_V3D_FS_USER && (!g_fs_user_words || f->num_uniforms < g_fs_user_unif))
         return -CZ_EINVAL;
     if (f->fs_id == CZ_V3D_FS_RAYTRACE_HEAVY && !f->dummy_fs &&
         f->num_uniforms < CZ_V3D_RTH_UNIF_COUNT)
@@ -1496,8 +1504,34 @@ const u64 *cz_v3d_fs_code_ptr(u32 *words_out)
     return g_fs_code;
 }
 
+int cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms)
+{
+    if (g_lent)
+        return -CZ_EBUSY;
+    if (!code || words > CZ_V3D_USER_MAX_WORDS || uniforms > CZ_V3D_MAX_UNIFORMS)
+        return -CZ_EINVAL;
+    const u32 bad = v3d_user_check(code, words, uniforms);
+    if (bad) {
+        CZ_LOGE("v3d", "shader word %u is not allowed: 0x%016llx", bad - 1u, (unsigned long long)(words ? code[bad - 1u] : 0));
+        return -CZ_EINVAL;
+    }
+    if (!g_fs_user && !(g_fs_user = cz_dma_alloc(CZ_V3D_USER_MAX_WORDS * sizeof(u64), 64)))
+        return -CZ_ENOMEM;
+    memcpy(g_fs_user, code, words * sizeof(u64));
+    cz_dcache_clean_invalidate(g_fs_user, words * sizeof(u64));
+    g_fs_user_words = words;
+    g_fs_user_unif = uniforms;
+    return 0;
+}
+
+u32 cz_v3d_pack(u64 *code, u32 n) { return v3d_qpu_pack_program(code, n); }
+
 const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out)
 {
+    if (fs_id == CZ_V3D_FS_USER) {
+        if (words_out) *words_out = g_fs_user_words;
+        return g_fs_user;
+    }
     if (fs_id == CZ_V3D_FS_DUMMY) {
         if (words_out) *words_out = V3D_FS_DUMMY_WORDS;
         return g_fs_dummy;

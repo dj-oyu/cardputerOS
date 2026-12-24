@@ -12,11 +12,11 @@ version
 v3d info
 tgltest parts
 @expect all counters
-@expect tgltest parts: 14 checks, 0 failures
+@expect tgltest parts: 15 checks, 0 failures
 @reject FAIL
 tgltest scenes 0 0 /sd/gl/v3dbench.c
 @expect scene 7: native
 @expect one frame
 # again: do the figures repeat?
 tgltest parts
-@expect tgltest parts: 14 checks, 0 failures
+@expect tgltest parts: 15 checks, 0 failures

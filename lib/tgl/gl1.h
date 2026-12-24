@@ -44,10 +44,14 @@ typedef struct { float p[3], c[2][4], st[2]; } gl1_vert_t;
 typedef struct {
     gl1_state_t s;
     bool changed;                       /* the draw states below are old      */
+    bool moved;                         /* only their matrices are            */
+    bool known;                         /* filled primitives are TinyGL's own, its state is set: a matrix changes neither */
     bool cleared;                       /* glClear in this frame              */
     /* between glBegin and glEnd */
     int  mode;
     bool fast, fast_lit, fast_color;    /* TinyGL's own glVertex3f() does it  */
+    bool quick;                         /* fast, and no list is recorded: the calls write to `now` */
+    float *now;                         /* cz_gl_current()                    */
     bool nothing;                       /* culled or masked: draws nothing    */
     bool edge;
     u32  n;

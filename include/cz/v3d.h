@@ -111,6 +111,7 @@ typedef enum {
     CZ_V3D_FS_DUMMY    = 1,  /* solid-white diagnostic shader (0 varyings)      */
     CZ_V3D_FS_RAYTRACE = 2,  /* QPU hardware raytracing shader (2 varyings)     */
     CZ_V3D_FS_RAYTRACE_HEAVY = 3, /* heavy raytracer: loops, N spheres, S spp, B bounces */
+    CZ_V3D_FS_USER     = 4,  /* the program of cz_v3d_user_shader() (2 varyings) */
 } cz_v3d_fs_id_t;
 
 /* Maximum 32-bit uniform words accepted per frame by cz_v3d_submit_frame(). */
@@ -345,18 +346,31 @@ const u8 *cz_v3d_shader_record(u32 *len_out);
 const u8 *cz_v3d_bcl_bytes(u32 *len_out);
 const u8 *cz_v3d_rcl_bytes(u32 *len_out);
 const u64 *cz_v3d_fs_code_ptr(u32 *words_out);
+/* A fragment program for CZ_V3D_FS_USER frames, copied; it stays until the
+ * next one.  It reads two varyings, then up to `uniforms` words, and may use
+ * registers, the SFU, branches and the tile buffer, but nothing that reaches
+ * memory: -CZ_EINVAL otherwise (drivers/vc/v3d_user_shader.h). */
+int  cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms);
+#define CZ_V3D_USER_MAX_WORDS 2048u
+/* Pack a program of n words two operations to an instruction, in place: the
+ * new length.  Works without a V3D. */
+u32  cz_v3d_pack(u64 *code, u32 n);
 const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out);
 const u32 *cz_v3d_uniforms_ptr(u32 *count_out);
 
 /* A colour (0 to 1) as RGB565 the way the tile store rounds it without dither
  * (measured with `v3d storetest`): a clear colour made with this is the shade
  * a face of the same colour gets. */
+static inline u16 cz_v3d_565_of8(u32 r, u32 g, u32 b)
+{
+    return (u16)((r - r / 32 + 4) >> 3 << 11 | (g - g / 64 + 2) >> 2 << 5 | (b - b / 32 + 4) >> 3);
+}
 static inline u16 cz_v3d_565(float r, float g, float b)
 {
     const float in[3] = { r, g, b };
     u32 c[3];
     for (int i = 0; i < 3; i++) c[i] = in[i] > 0 ? in[i] < 1 ? (u32)(in[i] * 255.f + .5f) : 255u : 0u;
-    return (u16)((c[0] - c[0] / 32 + 4) >> 3 << 11 | (c[1] - c[1] / 64 + 2) >> 2 << 5 | (c[2] - c[2] / 32 + 4) >> 3);
+    return cz_v3d_565_of8(c[0], c[1], c[2]);
 }
 
 /* Number of pixels in `fb` (w*h RGB565) that differ from bg.  This is how the

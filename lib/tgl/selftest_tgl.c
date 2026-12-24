@@ -56,6 +56,55 @@ static void scenes(cz_tty_t *tty, char *src, size_t n)
     tgl_count_close();
 }
 
+/* Shaders (GLSL, `//---` lines between them) on the V3D and as sl_draw() computes them.
+ * The V3D's 1/x, sin and so on are coarser: some pixels at an edge may differ. */
+static void shaders(cz_tty_t *tty, char *all)
+{
+    static const char head[] = "float u[64]; void setup(void) { for (int i = 0; i < 64; i++) u[i] = 0.7f; }\nvoid draw(float t) { tglShader(tglFragmentShader(R\"(",
+                      tail[] = ")\"), u, %u); }";
+    u16 *want = cz_malloc(320 * 170 * 2);
+    char *src = cz_malloc(strlen(all) + sizeof(head) + sizeof(tail) + 16);
+    enum { STEP = 4 };                          /* one pixel of 16: the CPU is slow */
+    int number = 0;
+    for (char *next; want && src && all; all = next) {
+        next = strstr(all, "\n//---\n");
+        if (next) { *next = 0; next += 7; }
+        number++;
+        sl_prog_t *p = NULL;
+        u32 uniforms = 0;
+        for (const char *q = all; (q = strstr(q, "uniform float ")); q++) uniforms++;       /* all these files have */
+        strcpy(src, head);
+        strcat(src, all);
+        snprintf(src + strlen(src), sizeof(tail) + 16, tail, uniforms);
+        tgl_host_t h = host;
+        h.frame_limit_ms = 60000;
+        tgl_run_t *r = tgl_run_open(src, strlen(src), 320, 170, &h, &err);
+        checks++;
+        const u64 t0 = cz_time_us();
+        if (!r || tgl_run_frame(r, 1.3f, 0, &err)) { failures++; cz_tty_printf(tty, "FAIL shader %d: %s\n", number, err.msg); tgl_run_close(r); continue; }
+        const u64 t1 = cz_time_us();
+        p = r->shaders[0];
+        const u16 *got = tgl_run_pixels(r);
+        u32 off = 0, near = 0, worst = 0;
+        sl_like_v3d = r->gpu;
+        const bool drawn = sl_draw(p, &r->uniforms[0].u, 1.3f, 0, want, 320, 170, STEP);
+        sl_like_v3d = 0;
+        if (!drawn) off = ~0u;
+        else for (int y = 0; y < 170; y += STEP) for (int x = 0; x < 320; x += STEP) {
+            const u32 a = got[y * 320 + x], b = want[y * 320 + x];
+            const u32 d = (u32)CZ_MAX(abs((int)(a >> 11) - (int)(b >> 11)), CZ_MAX(abs((int)(a >> 6 & 31) - (int)(b >> 6 & 31)), abs((int)(a & 31) - (int)(b & 31))));
+            near += d == 1; off += d > 1; worst = CZ_MAX(worst, d);
+        }
+        const bool bad = r->gpu && off > 320 * 170 / (STEP * STEP) / 50;
+        failures += bad;
+        cz_tty_printf(tty, "%sshader %d: %u words, cost %u, frame %u us, render %u us, off by 1/31: %u, more: %u (worst %u)\n", bad ? "FAIL " : "", number,
+                      p->words, p->cost, (u32)(t1 - t0), r->m.render_us, near, off, worst);
+        tgl_run_close(r);
+    }
+    cz_free(want);
+    cz_free(src);
+}
+
 static int cmd(cz_tty_t *tty, int argc, char **argv)
 {
     const char *what = argc > 1 ? argv[1] : "";
@@ -71,13 +120,14 @@ static int cmd(cz_tty_t *tty, int argc, char **argv)
         size_t n;
         if (cz_read_file(argv[4], &src, &n)) { cz_tty_puts(tty, "cannot read the file\n"); return 1; }
         if (!strcmp(what, "scenes")) scenes(tty, src, n);
+        else if (!strcmp(what, "shaders")) shaders(tty, src);
         else {
             both(src, n, &host);
             undefined = 0;
             fuzz(src, n, count);
         }
         cz_free(src);
-    } else { cz_tty_puts(tty, "usage: tgltest language | random COUNT SEED | fuzz COUNT SEED FILE | scenes 0 0 v3dbench.c | parts [NAME]\n"); return 2; }
+    } else { cz_tty_puts(tty, "usage: tgltest language | random COUNT SEED | fuzz COUNT SEED FILE | scenes 0 0 v3dbench.c | shaders 0 0 FILE.glsl | parts [NAME]\n"); return 2; }
     cz_tty_printf(tty, "tgltest %s: %d checks, %d failures, %d compared, %d undefined\n", what, checks, failures, compared, CZ_MAX(undefined, 0));
     return failures != 0;
 }

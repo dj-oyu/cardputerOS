@@ -101,6 +101,7 @@ void tgl_run_close(tgl_run_t *r)
     if (r->perf) cz_v3d_perf_enable(false);
     gl1_close(r);
     tgl_glut_close(r);
+    for (int i = 0; i < TGL_SHADERS; i++) sl_free(r->shaders[i]);
     cz_gl_destroy(r->gl);
     tgl_vm_free(&r->vm);
     tgl_prog_free(r->prog);
@@ -116,9 +117,32 @@ static void fill(tgl_run_t *r)
     r->shown = r->pixels;
 }
 
-/* The whole picture through one of the driver's shaders, as v3dbench draws it. */
+static const sl_prog_t *own_shader(const tgl_run_t *r) { return r->shader >= CZ_V3D_FS_USER ? r->shaders[r->shader - CZ_V3D_FS_USER] : NULL; }
+
+/* The picture of the sketch's shader without a V3D: coarser when it is long. */
+static void shade_cpu(tgl_run_t *r, const sl_prog_t *p)
+{
+    int step = 1;
+    while (step < 8 && (u64)p->cost * (u32)(r->w * r->h) > 60000000ull * (u32)(step * step)) step *= 2;
+    if (!sl_draw(p, &r->uniforms[0].u, r->t, r->m.frames, r->pixels, r->w, r->h, step)) fill(r);
+    r->shown = r->pixels;
+}
+
+/* The whole picture through a shader: one of the driver's, as v3dbench draws
+ * it, or the sketch's own. */
 static int shade(tgl_run_t *r)
 {
+    const sl_prog_t *p = own_shader(r);
+    u32 in[SL_MAX_UNIFORMS + 4];
+    if (p) {
+        if (r->loaded != p) {
+            r->loaded = NULL;
+            const int rc = cz_v3d_user_shader(p->code, p->words, p->inputs);
+            if (rc) return rc;
+            r->loaded = p;
+        }
+        for (u32 i = 0; i < p->inputs; i++) in[i] = sl_input(p->input[i], &r->uniforms[0].u, r->t, r->m.frames, r->w, r->h);
+    }
     u32 cap = 0;
     cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);
     if (!vb || cap < 6) return -CZ_ENOMEM;
@@ -127,12 +151,14 @@ static int shade(tgl_run_t *r)
         const bool right = i == 1 || i == 2 || i == 4, low = i == 2 || i >= 4;
         vb[i] = (cz_v3d_nv_vertex_t){ .xs = (i16)(right ? r->w * 16 : 0), .ys = (i16)(low ? r->h * 16 : 0),
                                       .zs = .5f, .rhw = 1, .r = right ? asp : -asp, .g = low ? -1.f : 1.f };
+        if (p) { vb[i].r = right ? (float)r->w : 0; vb[i].g = low ? 0 : (float)r->h; }     /* gl_FragCoord */
     }
     cz_v3d_frame_t f = {
         .verts = vb, .count = 6, .mode = CZ_V3D_PRIM_TRIANGLES, .w = r->w, .h = r->h,
-        .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl), .clear_rgb565 = tgl_clear565(r), .store_ms = true, .fs_id = r->shader,
-        .uniforms = &r->uniforms[0].u,
-        .num_uniforms = r->shader == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT,
+        .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl), .clear_rgb565 = tgl_clear565(r), .store_ms = true,
+        .fs_id = p ? CZ_V3D_FS_USER : r->shader,
+        .uniforms = p ? in : &r->uniforms[0].u,
+        .num_uniforms = p ? p->inputs : r->shader == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT,
     };
     const int rc = cz_v3d_submit_frame(&f, NULL);
     return rc < 0 ? rc : 2;
@@ -213,6 +239,7 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     cz_gl_frame_info_t f;
     cz_gl_frame_info(r->gl, &f);
     m->frames++;
+    m->drawn++;
     m->script_us = (u32)(drawn - start);
     m->triangles = (u32)tris;
     m->vertices = f.num_verts;
@@ -227,8 +254,10 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     }
     if (r->gpu && tris) { if (!chained) r->shown = cz_gl_output(r->gl); }
     else {
-        fill(r);                        /* nothing drawn: only the clear colour */
-        if (!r->gpu) tgl_wireframe(&f, r->pixels, r->w, r->h);
+        const sl_prog_t *own = r->gpu ? NULL : own_shader(r);
+        if (own) shade_cpu(r, own);
+        else fill(r);                   /* nothing drawn: only the clear colour */
+        if (!r->gpu && !own) tgl_wireframe(&f, r->pixels, r->w, r->h);
     }
     measure(r, done);
     return 0;

@@ -63,6 +63,7 @@ const char *tgl_const_name(u32 value);                          /* "GL_LINE" or 
 
 /* gl1.c: these also as `direct` */
 void tgl_gl_vertex(tgl_vm_t *vm, float x, float y, float z);
+void tgl_gl_end(tgl_vm_t *vm);
 void tgl_gl_normal(tgl_vm_t *vm, float x, float y, float z);
 void tgl_gl_color3(tgl_vm_t *vm, float r, float g, float b);
 void tgl_gl_color4(tgl_vm_t *vm, float r, float g, float b, float a);
@@ -70,7 +71,7 @@ void tgl_gl_texcoord(tgl_vm_t *vm, float s, float t);
 
 #define TGL_GL_API(X) \
     X(glBegin, "vi", "void glBegin(int mode)", NULL, 0, glBegin) \
-    X(glEnd, "v", "void glEnd(void)", NULL, 0, glEnd) \
+    X(glEnd, "v", "void glEnd(void)", tgl_gl_end, 0, glEnd) \
     X(glVertex3f, "vfff", "void glVertex3f(float x, float y, float z)", tgl_gl_vertex, 0, glVertex3f) \
     X(glVertex2f, "vff", "void glVertex2f(float x, float y)", NULL, 0, glVertex2f) \
     X(glVertex2d, "vff", "void glVertex2d(double x, double y)", NULL, 0, glVertex2d) \

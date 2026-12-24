@@ -69,3 +69,13 @@ size_t shim_strlcpy(char *d, const char *s, size_t n)
     return l;
 }
 #endif
+
+/* no V3D: nobody uploads; the scheduler is tested with the shaders (test_shader.c) */
+__attribute__((weak)) int cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms) { (void)code; (void)words; (void)uniforms; return -CZ_ENODEV; }
+__attribute__((weak)) u32 cz_v3d_pack(u64 *code, u32 n) { (void)code; return n; }
+
+/* a thread runs at once, on the caller's stack */
+__attribute__((weak)) cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio) { fn(arg); return (cz_thread_t *)arg; }
+__attribute__((weak)) void cz_thread_join(cz_thread_t *t) { }
+__attribute__((weak)) cz_thread_t *cz_thread_self(void) { return NULL; }
+__attribute__((weak)) int cz_thread_get_prio(cz_thread_t *t) { return CZ_PRIO_NORMAL; }

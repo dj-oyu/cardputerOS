@@ -76,6 +76,13 @@ int main(int argc, char **argv)
 SPIN = "void draw(float t) {\n  while (1) ;\n}\n"
 # The deepest source the compiler allows must fit the 64 KiB stacks.
 DEEP = ["float x; void draw(float t) { x = " + "(" * n + "t" + ")" * n + "; }\n" for n in (30, 5000)]
+# A fragment shader's compiler has a thread of its own: as deep as it goes, and too deep.
+def shader(body):
+    return 'void draw(float t) {\n  tglShader(tglFragmentShader(R"(void main() { float x = iTime;\n' + body + '\ngl_FragColor = vec4(x); })"), 0, 0);\n}\n'
+
+
+SHADERS = {"sh0.c": shader("x = " + "(" * 12 + "x" + ")" * 12 + ";"), "sh1.c": shader("x = " + "sin(" * 3000 + "x" + ")" * 3000 + ";"),
+           "sh2.c": shader("{ if (x > 0.) " * 2000 + "x = 1.;" + "}" * 2000), "sh3.c": shader("y = 1.;")}
 BLOCKS = "void draw(float t) " + "{ if (t > -1) " * 45 + "{ ; }" + "}" * 45 + "\n"
 
 with tempfile.TemporaryDirectory(dir=build) as tmp:
@@ -89,10 +96,10 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
 
     fat("mmd", "::gl")
     for name, text in {"glut.c": GLUT, "broken.c": BROKEN, "spin.c": SPIN, "deep0.c": DEEP[0], "deep1.c": DEEP[1],
-                       "blocks.c": BLOCKS, "typo.c": SPIN.replace("while (1) ;", "glVertx3f(0, 0, 0);")}.items():
+                       "blocks.c": BLOCKS, **SHADERS, "typo.c": SPIN.replace("while (1) ;", "glVertx3f(0, 0, 0);")}.items():
         (tmp / name).write_text(text, newline="\n")
         fat("mcopy", tmp / name, "::gl/" + name)
-    for name in ("cube.c", "waves.c", "v3dbench.c"):
+    for name in ("cube.c", "waves.c", "v3dbench.c", "shader.c"):
         fat("mcopy", Path("examples/tinygl") / name, "::gl/" + name)
 
     def run(name, steps, check):
@@ -158,6 +165,19 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "; ".join(f"shot @bench{i}.png; key RIGHT; sleep 0.8" for i in range(1, 8)) + "; key ESC; sleep 0.5; shot @bench-back.png",
     ]
 
+    shaders = ["wait boot complete", "sleep 0.5", r"serial tgl run /sd/gl/shader.c --frames 2 --shot /sd/shader.png\n; sleep 3"] + [
+        f"serial tgl run /sd/gl/sh{i}.c --frames 1\\n; sleep 1.5" for i in range(4)]
+
+    def check_shaders(log, image):
+        reports = [json.loads(m) for m in re.findall(r'^\{"ok":.*\}', log, re.M)]
+        assert len(reports) == 5, (len(reports), log[-3000:])
+        demo, fine, deep, blocks, typo = reports
+        assert demo["ok"] and demo["pixels"] > 20000 and fine["ok"], (demo, fine)
+        for bad in (deep, blocks):
+            assert re.search(r"shader line \d+: .*too (deep|long)", bad["error"]["message"]), bad
+        assert typo["error"]["line"] == 2 and "shader line 2: y is not declared" in typo["error"]["message"], typo
+        (shots / "shader.png").write_bytes(fat("mtype", "::shader.png", image=image))
+
     def check_editor(log, image):
         assert '"ok":true' in log.rsplit("tgl run", 1)[1], log[-2000:]
         assert '"machine_code":true' in log.rsplit("tgl run", 2)[1] and '"machine_code":false' in log.rsplit("tgl run", 1)[1], log[-2000:]
@@ -177,6 +197,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         assert (shots / "glut-back.png").read_bytes() not in pictures
 
     with ThreadPoolExecutor() as pool:
-        for job in [pool.submit(run, "shell", shell, check_shell), pool.submit(run, "glut", glut, check_glut), pool.submit(run, "editor", editor, check_editor)]:
+        for job in [pool.submit(run, "shell", shell, check_shell), pool.submit(run, "glut", glut, check_glut), pool.submit(run, "editor", editor, check_editor),
+                    pool.submit(run, "shaders", shaders, check_shaders)]:
             job.result()
-    print("zcode_tinygl: shell reports, PNG, editor run, errors, completion and draft verified")
+    print("zcode_tinygl: shell reports, PNG, editor run, errors, completion, draft and shaders verified")

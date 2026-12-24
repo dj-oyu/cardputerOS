@@ -3,6 +3,7 @@
  * instead of names that are missing. */
 #include "natives.h"
 #include "glconst.h"
+#include <cz/kernel.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,16 +19,57 @@ bool tgl_finite(tgl_vm_t *vm, const tgl_cell_t *a, int n)
     tgl_trap(vm, "an argument is not a finite number");
     return false;
 }
-/* The driver's ray tracers: the uniforms are checked and kept until the frame ends. */
+/* On a thread of its own: the caller's stack is an app's, and has the sketch on it. */
+typedef struct { const char *src; size_t len; sl_prog_t *p; tgl_error_t err; } sl_job_t;
+static void sl_job(void *arg)
+{
+    sl_job_t *j = arg;
+    j->p = sl_compile(j->src, j->len, &j->err);
+    if (j->p && !sl_qpu(j->p, &j->err)) { sl_free(j->p); j->p = NULL; }
+}
+
+/* Compiled once for each text: a sketch may say it in every frame. */
+N(tglFragmentShader)
+{
+    const char *src = tgl_text(vm, a[0].u);
+    if (!src) return;
+    const size_t len = strlen(src);
+    u64 hash = 14695981039346656037ull;
+    for (size_t i = 0; i < len; i++) hash = (hash ^ (u8)src[i]) * 1099511628211ull;
+    u32 n = 0;
+    for (; n < TGL_SHADERS && RUN->shaders[n]; n++)
+        if (RUN->shaders[n]->hash == hash && RUN->shaders[n]->len == len) { ret->u = CZ_V3D_FS_USER + n; return; }
+    if (n == TGL_SHADERS) { tgl_trap(vm, "tglFragmentShader: at most %d shaders", TGL_SHADERS); return; }
+    sl_job_t j = { .src = src, .len = len, .err.msg = "out of memory" };
+    cz_thread_t *th = cz_thread_create("shader", sl_job, &j, SL_STACK, cz_thread_get_prio(cz_thread_self()));
+    if (th) cz_thread_join(th);
+    sl_prog_t *p = j.p;
+    if (!p) {
+        if (j.err.line) tgl_trap(vm, "shader line %d: %s", j.err.line, j.err.msg);
+        else tgl_trap(vm, "shader: %s", j.err.msg);
+        return;
+    }
+    p->hash = hash;
+    p->len = len;
+    RUN->shaders[n] = p;
+    ret->u = CZ_V3D_FS_USER + n;
+}
+
+/* The driver's ray tracers, or the sketch's own: the uniforms are checked and
+ * kept until the frame ends. */
 N(tglShader)
 {
-    const u32 id = a[0].u, want = id == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT;
+    const u32 id = a[0].u, own = id - CZ_V3D_FS_USER;
+    const sl_prog_t *p = own < TGL_SHADERS ? RUN->shaders[own] : NULL;
+    const u32 want = p ? p->uniforms : id == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT;
     if (RUN->in_begin) { tgl_trap(vm, "not allowed between glBegin and glEnd"); return; }
-    if (id != CZ_V3D_FS_RAYTRACE && id != CZ_V3D_FS_RAYTRACE_HEAVY) { tgl_trap(vm, "tglShader: the shaders are 2 and 3"); return; }
-    if (a[2].u != want) { tgl_trap(vm, "tglShader: shader %d takes %d uniforms", (int)id, (int)want); return; }
-    const void *q = tgl_mem(vm, a[1].u, want * 4u);
-    if (!q) return;
-    memcpy(RUN->uniforms, q, want * 4u);
+    if (!p && id != CZ_V3D_FS_RAYTRACE && id != CZ_V3D_FS_RAYTRACE_HEAVY) { tgl_trap(vm, "tglShader: there is no shader %d; tglFragmentShader() makes one", (int)id); return; }
+    if (a[2].u != want) { tgl_trap(vm, p ? "tglShader: shader %d declares %d floats of uniforms" : "tglShader: shader %d takes %d uniforms", (int)id, (int)want); return; }
+    if (want) {
+        const void *q = tgl_mem(vm, a[1].u, want * 4u);
+        if (!q) return;
+        memcpy(RUN->uniforms, q, want * 4u);
+    }
     if (!tgl_finite(vm, RUN->uniforms, (int)want)) return;
     if (id == CZ_V3D_FS_RAYTRACE_HEAVY) {   /* loop counts: they decide whether the GPU comes back */
         static const u8 at[4] = { CZ_V3D_RTH_U_NSPH, CZ_V3D_RTH_U_NSAMP, CZ_V3D_RTH_U_NBOUNCE, CZ_V3D_RTH_U_FOG_STEPS };
@@ -41,7 +83,7 @@ N(tglShader)
         }
     }
     RUN->shader = id;
-    ret->i = RUN->gpu ? 0 : -CZ_ENODEV;
+    ret->i = RUN->gpu || p ? 0 : -CZ_ENODEV;
 }
 
 /* ---- the device ------------------------------------------------------------------------------ */
@@ -77,6 +119,7 @@ const tgl_native_t tgl_natives[] = {
     E(tglWidth, "i", "int tglWidth(void)"),
     E(tglHeight, "i", "int tglHeight(void)"),
     E(tglKey, "ii", "int tglKey(int key)"),
+    E(tglFragmentShader, "iw", "int tglFragmentShader(const char *glsl)"),
     E(tglShader, "iiwi", "int tglShader(int shader, const void *uniforms, int count)"),
     E(tglFps, "vi", "void tglFps(int frames_per_second)"),
 };
@@ -113,14 +156,14 @@ const char *tgl_const_name(u32 value)
 /* Well-known names that are missing, by how they begin. */
 const char *tgl_hint(const char *name)
 {
-    #define MODERN "only OpenGL 1.x, no shaders: use glBegin or glVertexPointer/glDrawArrays, and glLight"
+    #define MODERN "only OpenGL 1.x, or tglShader(tglFragmentShader(glsl), uniforms, count)"
     #define BUFFERS "there are no buffer objects: pass the array itself to glVertexPointer and glDrawArrays"
     static const struct { const char *start, *text; } hints[] = {
         { "glCreateShader", MODERN }, { "glShaderSource", MODERN }, { "glCompileShader", MODERN }, { "glCreateProgram", MODERN }, { "glUseProgram", MODERN },
         { "glLinkProgram", MODERN }, { "glAttachShader", MODERN }, { "glUniform", MODERN }, { "glGetUniform", MODERN }, { "glVertexAttrib", MODERN },
         { "glEnableVertexAttrib", MODERN }, { "glGetAttrib", MODERN }, { "glBindAttrib", MODERN }, { "glGenVertexArrays", MODERN }, { "glBindVertexArray", MODERN },
         { "GL_VERTEX_SHADER", MODERN }, { "GL_FRAGMENT_SHADER", MODERN }, { "glGetShader", MODERN }, { "glGetProgram", MODERN }, { "glDeleteShader", MODERN },
-        { "glew", "GLEW is not needed: the functions of OpenGL 1.x are there (no shaders)" }, { "glad", "GLAD is not needed: the functions of OpenGL 1.x are there (no shaders)" },
+        { "glew", "GLEW is not needed: the functions of OpenGL 1.x are there" }, { "glad", "GLAD is not needed: the functions of OpenGL 1.x are there" },
         { "glfw", "GLFW is not available: use GLUT (glutInit, glutDisplayFunc, glutMainLoop), or setup() and draw(float t)" },
         { "GLFW", "GLFW is not available: use GLUT (glutInit, glutDisplayFunc, glutMainLoop), or setup() and draw(float t)" },
         { "SDL_", "SDL is not available: use GLUT, or setup() and draw(float t)" }, { "glX", "there is no X11: use GLUT, or setup() and draw(float t)" },

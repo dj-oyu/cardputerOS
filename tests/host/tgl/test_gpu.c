@@ -4,6 +4,7 @@
  * the driver would start run on tests/host/v3d/qpu_sim.h, and each vertex must
  * land where the wireframe of the emulator draws it, in the same colour. */
 #include "../../../lib/tgl/wire.c"
+#include <cz/kernel.h>
 #include <cz/soc.h>
 #include <cz/ui.h>
 #include <stdio.h>
@@ -255,6 +256,44 @@ static void direct(const char *name, const char *src, size_t len, bool want)
     CHECK(!C.open, "%s: closed", name);
 }
 
+/* a thread runs at once, on the caller's stack */
+__attribute__((weak)) cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio) { fn(arg); return (cz_thread_t *)arg; }
+__attribute__((weak)) void cz_thread_join(cz_thread_t *t) { }
+__attribute__((weak)) cz_thread_t *cz_thread_self(void) { return NULL; }
+__attribute__((weak)) int cz_thread_get_prio(cz_thread_t *t) { return CZ_PRIO_NORMAL; }
+
+/* A sketch's own shader: the program, its inputs and the pixels' places reach the driver. */
+static void own_shader(void)
+{
+    static const char src[] =
+        "int a, b; void setup(void) { a = tglFragmentShader(R\"(uniform vec2 k; void main() { gl_FragColor = vec4(k.y, iTime, gl_FragCoord.x / iResolution.x, 1.); })\");"
+        "b = tglFragmentShader(\"void main() {\\n gl_FragColor = vec4(.5); }\"); if (a != 4 || b != 5) exit(1); }"
+        "void draw(float t) { float k[2]; k[0] = 1; k[1] = 0.25f; if (tglFrame() == 1) tglShader(b, 0, 0); else tglShader(a, k, 2); }";
+    tgl_error_t err;
+    cz_v3d_mock_reset(0, 0);
+    tgl_run_t *r = tgl_run_open(src, sizeof(src) - 1, 320, 170, &host, &err);
+    CHECK(r, "own shader: %s", err.msg);
+    if (!r) return;
+    u32 words[3], n;
+    for (int i = 0; i < 3; i++) {
+        CHECK(!tgl_run_frame(r, 1.5f, 0, &err), "own shader: %s", err.msg);
+        const u64 *code = cz_v3d_fs_code_for(CZ_V3D_FS_USER, &words[i]);
+        CHECK(code && words[i] == r->shaders[i == 1]->words && !memcmp(code, r->shaders[i == 1]->code, words[i] * 8), "own shader: the program of frame %d", i);
+        const u32 *u = cz_v3d_uniforms_ptr(&n);
+        if (i == 1) continue;
+        const sl_prog_t *p = r->shaders[0];
+        CHECK(n == p->inputs && n == 3, "own shader: %u inputs", n);
+        for (u32 k = 0; k < n; k++) {
+            const tgl_cell_t v = { .u = u[k] };
+            CHECK(v.f == (p->input[k] == 1 ? .25f : p->input[k] == SL_U_TIME ? 1.5f : 320.f), "own shader: input %u is %g", k, v.f);
+        }
+        const cz_v3d_nv_vertex_t *q = cz_v3d_vertex_buffer(NULL);
+        for (int k = 0; k < 6; k++) CHECK(q[k].r == (float)q[k].xs / 16 && q[k].g == 170 - (float)q[k].ys / 16, "own shader: gl_FragCoord in corner %d", k);
+        CHECK(tgl_run_pixels(r) == cz_gl_output(r->gl), "own shader: the picture");
+    }
+    tgl_run_close(r);
+}
+
 static const char spin[] =
     "void draw(float t) { int f = tglFrame(); %s"
     "glLoadIdentity(); glRotatef(t * 90, 0, 0, 1); glBegin(GL_TRIANGLES);"
@@ -312,6 +351,7 @@ static void direct_changes(void)
 
 int main(int argc, char **argv)
 {
+    own_shader();
     tgl_error_t err;
     for (int i = 1; i < argc; i++) {
         FILE *in = fopen(argv[i], "rb");

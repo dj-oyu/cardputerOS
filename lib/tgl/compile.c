@@ -622,6 +622,14 @@ again:
     t->s = s;
     t->uns = false;
     t->u = 0;
+    if (*s == 'R' && l->end - s > 2 && s[1] == '"' && s[2] == '(') {      /* R"( ... )": as GNU C has it */
+        for (l->p += 3; l->p < l->end && !(*l->p == ')' && l->p + 1 < l->end && l->p[1] == '"'); l->p++) {}
+        if (l->p >= l->end) lex_fail(c, s, "string is not closed: )\" is missing");
+        l->p += 2;
+        t->kind = K_STR;
+        t->len = (int)(l->p - s);
+        return;
+    }
     if (id0(*s)) {
         while (l->p < l->end && (id0(*l->p) || digit(*l->p))) l->p++;
         t->len = (int)(l->p - s);
@@ -1275,10 +1283,11 @@ static u32 string(cc_t *c)
     while (c->t.kind == K_STR) {        /* adjacent strings join              */
         const lexer_t save = c->lx;
         const token_t tok = c->t;
-        c->lx.p = tok.s + 1;
-        c->lx.end = tok.s + tok.len - 1;
+        const bool raw = *tok.s == 'R';
+        c->lx.p = tok.s + (raw ? 3 : 1);
+        c->lx.end = tok.s + tok.len - (raw ? 2 : 1);
         while (c->lx.p < c->lx.end) {
-            const u8 ch = (u8)escape(c);
+            const u8 ch = raw ? (u8)*c->lx.p++ : (u8)escape(c);
             const u32 q = add_data(c, 1, 1);
             if (!n++) at = q;
             c->p->data[q - TGL_NULL] = ch;

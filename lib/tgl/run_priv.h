@@ -4,6 +4,9 @@
 #include <cz/v3d.h>
 
 #include "gl1.h"
+#include "shader.h"
+
+enum { TGL_SHADERS = 8 };
 
 /* Tokens the frontend does not know. */
 enum { TGL_GL_QUAD_STRIP = 8, TGL_GL_POLYGON = 9 };
@@ -39,6 +42,8 @@ struct tgl_run {
     const u16 *shown;
     u32  shader;                        /* tglShader() in this frame, or 0    */
     tgl_cell_t uniforms[CZ_V3D_RTH_UNIF_COUNT];
+    sl_prog_t *shaders[TGL_SHADERS];    /* tglFragmentShader(): CZ_V3D_FS_USER + i */
+    const sl_prog_t *loaded;            /* the one the driver has             */
     u64  opened, call_start, polled, yielded;
     gl1_t gl1;
     tgl_glut_t glut;

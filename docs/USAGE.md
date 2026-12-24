@@ -241,6 +241,10 @@ The panel shows the frame rate, how busy the V3D and its 12 QPUs are, the CPU lo
 V3D's two passes, triangles, draws, memory, and the SoC temperature. The emulator has no V3D: it draws the edges
 of the same triangles and shows `--` for the V3D.
 
+A sketch can also bring a fragment shader, a short GLSL text as on Shadertoy, for the whole picture: `tglShader(tglFragmentShader(R"(...)"), uniforms, count)`.
+The V3D computes every pixel, and F5 shows it at once; `examples/tinygl/shader.c` is a sample (about 30 fps). There are no textures and no arrays:
+[the language and its limits](modules/tgl.md#shaders). The emulator computes such pictures on the CPU, in coarse blocks.
+
 In the shell, `tgl run /sd/gl/cube.c --shot /sd/cube.png` runs a sketch without showing it and prints the measurements as
 JSON (`--vm` interprets the C code instead of compiling it to machine code, for comparison), `tgl check FILE.c` compiles it, and `tgl api rotate` looks up functions. These commands need no zcode.
 
