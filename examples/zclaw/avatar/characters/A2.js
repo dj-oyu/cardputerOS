@@ -1,72 +1,21 @@
-import {c,rect,dot,line,pill,oval,spark,text,white,poly,smile,badge,bg,cache,target} from "../shared/draw.js";
+import {c,rect,dot,line,pill,oval,spark,text,white,poly,smile,badge} from "../shared/draw.js";
 import {art,offset,scale,sprite,ellipse,faceOval,faceStroke,faceShape,mouth,createRig} from "../shared/motion.js";
 import {createPortrait} from "../shared/portrait.js";
-import {period} from "../shared/city.js";
+import {createScroll} from "../shared/ink-scroll.js";
 import {randomBelow} from "../shared/clouds.js";
 const {sin,cos,abs,max}=Math;
 const ink=0x361613;
 const obsidian=0x100911;
 let glint=0;
-let expression="calm",landscape=0,season=-1;
-// Sky, distant hedge, near hedge and glints, from sunrise to night.
-const meadow=[
-    [0xd1ecff,0x94ccad,0x4d9c80,0xfffeec],
-    [0xfff1d3,0xffb04a,0xff7020,0xfffbcb],
-    [0xffcfab,0xec8466,0x9a4961,0xd6501b],
-    [0x293056,0x334d74,0x193855,0xffed94]
-];
-const motes=new Uint16Array(6*4);
-function meadowLights(t){
-    const tint=meadow[period][3];
-    for(let i=0;i<motes.length;i+=4){
-        const f=motes[i+2]+t*motes[i+3]*.01;
-        const x=motes[i],y=motes[i+1];
-        if(period===2){
-            const u=x+8*sin(f),v=23+(y+f*5)%87;
-            line(u-2,v,u+2,v+2*cos(f),tint);
-            dot(u,v,1,tint);
-        }else if(period===3){
-            const u=x+6*cos(f*.43),v=y+5*sin(f*.6);
-            dot(u,v,1,sin(f)>.25?tint:0xb58758);
-            if(sin(f)>.85)spark(u,v,2,0xfffadb);
-        }else if(sin(f)>.6)spark(x,y,2,tint);
-    }
-}
-
-// The full-height gallery uses A2.spr. The chat view reserves the top
-// band for live status and the left side for the actual conversation.
+let expression="calm",landscape=0,scroll;
 function chatBackdrop(ctx,t){
-    if(landscape!==ctx.height||season!==period){
-        landscape=ctx.height;
-        season=period;
-        const palette=meadow[period];
-        for(let i=0;i<motes.length;i+=4){
-            motes[i]=i%8?125+randomBelow(43):period<2?randomBelow(110):263+randomBelow(32);
-            motes[i+1]=period<2?94+randomBelow(13):30+randomBelow(68);
-            motes[i+2]=randomBelow(233);
-            motes[i+3]=71+randomBelow(126);
-        }
-        target(bg);
-        c.clear(palette[0]);
-        for(let j=0;j<3;j++){
-            const x=j*69;
-            dot(x,119,36-j*4+randomBelow(6),palette[1]);
-            dot(x+37,115,24-j*2+randomBelow(4),palette[1]);
-        }
-        dot(15,124,31,palette[2]);
-        dot(82,124,22,palette[2]);
-        dot(310,128,65,palette[1]);
-        dot(303,133,50,palette[2]);
-        oval(213,121,82,27,palette[2]);
-        chest();
-        for(let i=0;i<3;i++){
-            const x=124+7*i;
-            for(let r=0;r<4;r++)rect(x-r,22+r,4,1,0xff8a26);
-        }
-        target(ctx);
+    if(!scroll){
+        const seed=(randomBelow(256)<<24)|(randomBelow(256)<<16)|(randomBelow(256)<<8)|randomBelow(256);
+        scroll=createScroll(seed,randomBelow(180)*10+randomBelow(10));
     }
-    ctx.drawImage(cache,0,0,0,0,ctx.width,ctx.height);
-    meadowLights(t);
+    landscape=ctx.height;
+    scroll(ctx,t);
+    chest();
     const k=expression;
     if(k==="think"){
         for(let i=0;i<3;i++)dot(131+i*9,51+2*sin(t*5-i),2,0xeb581c);
@@ -74,9 +23,6 @@ function chatBackdrop(ctx,t){
         text(143,34+2*sin(t*3),"?",0xdc5018,2);
     }else if(k==="shock"||k==="worry"){
         text(145,33,"!",0xc13c20,2);
-    }else{
-        spark(144,52,4+sin(t*3),0xf5791e);
-        spark(277,36,3+cos(t*3),0xff9427);
     }
 }
 
@@ -304,7 +250,7 @@ function foxParts(t,m,blink){
 
 export default {
     id:"A2",asset:"fox",homeX:8,chatBackdrop,label:"Build passed!",background:foxBack,fallback:fox,
-    reset(){landscape=0;expression="calm";start=-1},
+    reset(){scroll=null;landscape=0;expression="calm";start=-1},
     beckon(){start=-2},
     setExpression(key){expression=key},
     prepare:splitArm,parts:[...foxRig.parts,"paw","forearm"],draw:foxParts
