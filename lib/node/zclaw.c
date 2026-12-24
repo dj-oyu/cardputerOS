@@ -99,7 +99,7 @@ int cz_sora_timeout(void)
 
 void cz_sora_clear(void)
 {
-    if (!sora.busy) { chat_reset(); discard_edit(); memset(&sora,0,sizeof sora); }
+    if (!sora.busy && !chat.flushing) { chat_reset(); discard_edit(); memset(&sora,0,sizeof sora); }
 }
 
 bool cz_sora_from_editor(const char *path)
@@ -150,6 +150,8 @@ static char *word(char **p)
 static int request(void *arg)
 {
     strlcpy(original,prompt,sizeof original);
+    chat.recorded=false;
+    if (request_kind!=MESSAGE || *prompt=='/') cz_sora_flush();
     u64 start=cz_time_ms();
     bool online=cz_setting_get_int("sora.online",1)!=0;
     sora.provider[0]=sora.model[0]=sora.result[0]=0;
@@ -217,7 +219,10 @@ static int request(void *arg)
         sora.expression_end=cz_time_ms()+3000;
     }
     sora.elapsed_ms=cz_time_ms()-start;
-    if (!agent_task) cz_sora_record(original,rc!=0);
+    if (!agent_task && !chat.recorded) {
+        cz_sora_flush();
+        cz_sora_record(original,rc!=0);
+    }
     if (dev) cz_printk("zclaw agent DONE task=%d result=%s\n",agent_task,sora.result);
     sora.busy = false;
     const cz_app_t *fg = cz_ui_foreground();
@@ -234,7 +239,7 @@ static void read_label(oxide_arg_t arg,char *out,size_t cap)
 
 static bool start_request(const char *text, enum request_kind kind)
 {
-    if (sora.busy || !cz_sora_enabled()) return false;
+    if (sora.busy || chat.flushing || !cz_sora_enabled()) return false;
     strlcpy(prompt,text,sizeof prompt);
     request_kind=kind;
     cz_proc_spec_t spec = {.name="zclaw", .main=request, .prio=CZ_PRIO_NORMAL,
@@ -425,7 +430,7 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
         return chat_bridge(argc,args,out);
     if (op==15 && role==2 && !argc) {
         out->kind=OX_BOOL;
-        if (!sora.busy) { chat_reset(); out->value=1; }
+        if (!sora.busy && !chat.flushing && cz_sora_flush()) { chat_reset(); out->value=1; }
         return NULL;
     }
     if (op==13) {

@@ -40,42 +40,63 @@ static const char *safe(const char *s)
     return s;
 }
 
-void cz_sora_record(const char *prompt, bool failed)
+/* A successful chat already owns both UTF-8 strings. Bind them in place.
+ * Failed requests, demo and legacy commands still use a single row pair. */
+static bool save_chat(const chat_turn_t *t,const char *model,const char *prompt,bool failed)
 {
-    if (!cz_setting_get_int("sora.history",1)) return;
     const cz_sora_state_t *s=cz_sora_state();
     sqlite3 *db=NULL;
-    sqlite3_stmt *q=NULL;
+    sqlite3_stmt *task=NULL,*event=NULL;
     bool saved=false;
-    i64 now=cz_wallclock();
     cz__vfs_lock();
     if (sqlite3_open_v2(HISTORY,&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,NULL) ||
         sqlite3_exec(db,schema,NULL,NULL,NULL) || sqlite3_exec(db,"BEGIN",NULL,NULL,NULL)) goto done;
-    if (sqlite3_prepare_v2(db,"INSERT INTO tasks(title,status,started,model) VALUES(?,?,?,?)",-1,&q,NULL)) goto done;
-    sqlite3_bind_text(q,1,safe(prompt),-1,SQLITE_STATIC);
-    sqlite3_bind_int(q,2,failed?2:1);
-    sqlite3_bind_int64(q,3,now);
-    sqlite3_bind_text(q,4,s->model,-1,SQLITE_STATIC);
-    if (sqlite3_step(q)!=SQLITE_DONE) goto done;
-    sqlite3_int64 id=sqlite3_last_insert_rowid(db);
-    sqlite3_finalize(q);
-    q=NULL;
-    if (sqlite3_prepare_v2(db,"INSERT INTO events(task,kind,label,body,path,stamp) VALUES(?,?,?,?,?,?)",-1,&q,NULL)) goto done;
-    for (int i=0;i<2;i++) {
-        sqlite3_bind_int64(q,1,id);
-        sqlite3_bind_int(q,2,i?(failed?4:1):0);
-        sqlite3_bind_text(q,3,i?"ソラ":"依頼",-1,SQLITE_STATIC);
-        sqlite3_bind_text(q,4,safe(i?s->reply:prompt),-1,SQLITE_STATIC);
-        sqlite3_bind_text(q,5,!strncmp(s->path,"/wt/",4)?s->path:"",-1,SQLITE_STATIC);
-        sqlite3_bind_int64(q,6,now);
-        if (sqlite3_step(q)!=SQLITE_DONE || sqlite3_reset(q)) goto done;
-    }
+    if (sqlite3_prepare_v2(db,"INSERT INTO tasks(title,status,started,model,tokens)"
+        " VALUES(substr(?,1,96),?,?,?,?)",-1,&task,NULL) ||
+        sqlite3_prepare_v2(db,"INSERT INTO events(task,kind,label,body,path,stamp)"
+        " VALUES(?,?,?,?,?,?)",-1,&event,NULL)) goto done;
+    do {
+        if (t && !t->save) { t=t->next; continue; }
+        const char *question=safe(t?t->question:prompt);
+        const char *reply=safe(t?t->reply:s->reply);
+        i64 stamp=t?t->stamp:cz_wallclock();
+        sqlite3_bind_text(task,1,question,-1,SQLITE_STATIC);
+        sqlite3_bind_int(task,2,failed?2:1);
+        sqlite3_bind_int64(task,3,stamp);
+        sqlite3_bind_text(task,4,model,-1,SQLITE_STATIC);
+        sqlite3_bind_int(task,5,t?t->tokens:0);
+        if (sqlite3_step(task)!=SQLITE_DONE || sqlite3_reset(task)) goto done;
+        sqlite3_int64 id=sqlite3_last_insert_rowid(db);
+        for (int i=0;i<2;i++) {
+            sqlite3_bind_int64(event,1,id);
+            sqlite3_bind_int(event,2,i?(failed?4:1):0);
+            sqlite3_bind_text(event,3,i?"ソラ":"依頼",-1,SQLITE_STATIC);
+            sqlite3_bind_text(event,4,i?reply:question,-1,SQLITE_STATIC);
+            sqlite3_bind_text(event,5,!t&&!strncmp(s->path,"/wt/",4)?s->path:"",-1,SQLITE_STATIC);
+            sqlite3_bind_int64(event,6,stamp);
+            if (sqlite3_step(event)!=SQLITE_DONE || sqlite3_reset(event)) goto done;
+        }
+        if (t) t=t->next;
+    } while (t);
     saved=!sqlite3_exec(db,"COMMIT",NULL,NULL,NULL);
 done:
-    sqlite3_finalize(q);
+    sqlite3_finalize(task);
+    sqlite3_finalize(event);
     sqlite3_close(db);
     cz__vfs_unlock();
     if (!saved) cz_printk("sora: cannot save history\n");
+    return saved;
+}
+
+bool cz_sora_save_turns(const chat_turn_t *first,const char *model)
+{
+    return first && save_chat(first,model,NULL,false);
+}
+
+void cz_sora_record(const char *prompt,bool failed)
+{
+    if (cz_setting_get_int("sora.history",1))
+        save_chat(NULL,cz_sora_state()->model,prompt,failed);
 }
 
 /* The agent commits each public tool result before the next inference.
@@ -327,6 +348,8 @@ static bool current(row_t *r)
 
 bool cz_sora_history(void)
 {
+    if (!cz_sora_state()->busy && !cz_sora_flush())
+        cz_ui_toast("履歴の保存に失敗しました",1200);
     list_t *l=cz_malloc(sizeof *l);
     if (!l) return false;
     memset(l,0,sizeof *l);

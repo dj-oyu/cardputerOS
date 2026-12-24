@@ -24,6 +24,16 @@ int cz_zcode_from_sora(const char *path);
 void cz_sora_review(void);
 bool cz_sora_history(void); /* true if caller must leave its event loop */
 void cz_sora_record(const char *prompt, bool failed);
+typedef struct chat_turn {
+    struct chat_turn *next;
+    char *reply;
+    i64 stamp;
+    int tokens;
+    bool save;
+    char question[];
+} chat_turn_t;
+bool cz_sora_save_turns(const chat_turn_t *first, const char *model);
+bool cz_sora_flush(void);
 int cz_sora_event(int task,int kind,const char *label,const char *body,const char *path,
                   const char *patch,const char *model,int tokens,bool finish);
 bool cz_sora_from_editor(const char *path);

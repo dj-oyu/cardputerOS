@@ -44,7 +44,7 @@ async function chat(){
         const {infer}=await import("./inference.mjs");
         const session=source===undefined && !question.startsWith("/") && typeof soraSession==="function";
         const system={role:"system",content:"あなたはソラ。日本語で簡潔に答えてください。"};
-        if(session)soraSession(JSON.stringify([cfg.url,model]),message);
+        if(session)soraSession(JSON.stringify([cfg.url,model]),message,model);
         const result=await infer(cfg,session?[system]:[system,{role:"user",content:message}],
             undefined,timeout*1000,session);
         data={provider,model,response:result.choices[0].message.content};
