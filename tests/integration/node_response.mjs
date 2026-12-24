@@ -50,6 +50,14 @@ check((await Promise.all(reads)).every(e=>e===failure),"both branches fail");
 const empty=new Response("");
 check(empty.body!==null && await empty.text()==="" && empty.bodyUsed,"zero-length stream");
 check(await empty.text().catch(e=>e) instanceof TypeError,"single use");
+const buffered=new Response("ready");
+const read=buffered.text();
+check(buffered.bodyUsed,"synchronous claim");
+throws(TypeError,()=>buffered.clone());
+check(await buffered.bytes().catch(e=>e) instanceof TypeError && await read==="ready","exclusive read");
+const large="ab".repeat(17000);
+const blob=new Blob([large]);
+check(await new Response(blob).text()===large && await blob.text()===large,"multi-block cursor");
 console.log("response-static-ok");
 const server=http.createServer((req,res)=>{
     if(req.url==="/empty"){res.writeHead(204);res.end();return;}

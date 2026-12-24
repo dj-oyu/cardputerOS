@@ -1,0 +1,362 @@
+#include <cz/czc.h>
+#include <cz/esbuild.h>
+#include <cz/kernel.h>
+#include <cz/mem.h>
+#include <cz/proc.h>
+#include <string.h>
+#include <cz/vfs.h>
+#include "../node/view.h"
+#include "io.h"
+#include "../node/stdin.h"
+#include "../node/limit.h"
+
+#define OXIDE_STACK (1u << 20)
+extern int oxide_execute(const u8 *data, size_t size, bool cached, bool gui);
+
+typedef struct {
+    cz_tty_t *tty;
+    node_view_t *view;
+    node_io_t io;
+    const char *input;
+    bool literal, stopped, reading, exiting;
+    int argc, exit_code;
+    size_t limit, live, peak, stack_floor;
+    u8 allocations;
+    char **argv;
+    int status;
+    cz_sem_t done;
+} launch_t;
+
+/* Jobs, allocator callbacks and the frontend run on the VM thread.
+ * The scheduler restores its context on every wake, including nested I/O. */
+static launch_t *current_vm(void) { return cz_thread_context(); }
+size_t *oxide_stack_floor(void) { return &current_vm()->stack_floor; }
+
+/* Match the Hono benchmark accounting, including the heap block header. */
+void *take(size_t n)
+{
+    launch_t *r = current_vm();
+    // Bytecode compilation and teardown can allocate for hundreds of ms
+    // without entering the interpreter. Never run JS jobs from this path.
+    if (++r->allocations == 0 && cz_should_yield()) cz_yield();
+    void *p = cz_malloc(n);
+    if (p) {
+        r->live += cz_malloc_usable_size(p) + 32;
+        if (r->live > r->peak) r->peak = r->live;
+    }
+    return p;
+}
+void give(void *p)
+{
+    if (p) current_vm()->live -= cz_malloc_usable_size(p) + 32;
+    cz_free(p);
+}
+void *oxide_resize(void *p, size_t size)
+{
+    launch_t *r = current_vm();
+    uintptr_t address = (uintptr_t)p;
+    size_t old = cz_malloc_usable_size(p) + 32;
+    void *q = cz_realloc(p, size);
+    if (!q) return NULL;
+    size_t next = cz_malloc_usable_size(q) + 32;
+    size_t high = r->live + next - ((uintptr_t)q == address ? old : 0);
+    if (high > r->peak) r->peak = high;
+    r->live = r->live - old + next;
+    return q;
+}
+size_t oxide_memory(int field)
+{
+    launch_t *r = current_vm();
+    if (field == 0) return r->live;
+    if (field == 1) return r->peak;
+    if (field == 2) return r->io.budget;
+    return r->io.used;
+}
+void report(const char *msg) { CZ_LOGD("oxide", "%s", msg); }
+void panic_report(void) { cz_panic("Oxide panic"); }
+void oxide_write(const u8 *p, size_t n) { cz_tty_write(current_vm()->tty, p, n); }
+
+void publish_code(const void *p, size_t size)
+{
+    cz_dcache_clean(p, size);
+    __asm__ volatile("ic iallu\n dsb sy\n isb" ::: "memory");
+}
+
+int native_poll(void)
+{
+    if (cz_should_yield()) cz_yield();
+    if (current_vm()->exiting) return 1;
+    if (cz_proc_stopping() || (!current_vm()->view && !current_vm()->reading && cz_shell_check_input(current_vm()->tty))) current_vm()->stopped = true;
+    return current_vm()->stopped;
+}
+
+void oxide_buffer_free(const u8 *p) { node_buffer(&current_vm()->io, (void *)p, 0); }
+node_io_t *oxide_io(void) { return &current_vm()->io; }
+bool oxide_active(void) { return current_vm()->reading || current_vm()->io.active > current_vm()->io.unreferenced; }
+void oxide_reading(bool state) { current_vm()->reading = state; }
+int oxide_stdin(u8 *buf)
+{
+    if (!current_vm()->reading) return 0;
+    int n = node_read_line(current_vm()->tty, buf);
+    if (n < 0) current_vm()->stopped = true;
+    return n;
+}
+void oxide_exit(int code) { current_vm()->exiting = true; current_vm()->exit_code = code; }
+const char *oxide_arg(int index)
+{
+    return index >= 0 && index < current_vm()->argc ? current_vm()->argv[index] : NULL;
+}
+
+static void wake(void *sem) { cz_sem_post(sem); }
+
+static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
+{
+    cz_heap_stats_t heap;
+    cz_heap_stats(&heap);
+    r->peak = r->live;
+    r->io.budget = r->limit ? CZ_MIN(r->limit, heap.free / 2) : heap.free / 2;
+    if (!r->io.budget) return 1;
+    r->io.tty = r->tty;
+    cz_sem_init(&r->io.ready, 0);
+    cz_proc_set_notify(&r->io.ready);
+    cz_shell_watch_input(r->tty, wake, &r->io.ready);
+    int rc = oxide_execute(src, len, cached, r->view != NULL);
+    cz_shell_watch_input(r->tty, NULL, NULL);
+    cz_proc_set_notify(NULL);
+    node_io_close(&r->io);
+    oxide_fs_shutdown(&r->io);
+    return rc;
+}
+
+static int execute(launch_t *r)
+{
+    char error[256] = {0};
+    const char *ext = strrchr(r->input, '.');
+    if (r->literal || (ext && !strcmp(ext, ".cjs"))) {
+        /* Compile eval as an ES module, including top-level await. CommonJS
+         * entries use the same loader and cache as module.createRequire. */
+        char path[CZ_PATH_MAX];
+        if (cz_shell_path(r->tty, "[eval].mjs", path, sizeof(path))) return 1;
+        if (strncmp(path, "/sd/", 4)) strlcpy(path, "/sd/[eval].mjs", sizeof(path));
+        const char *src = r->literal ? r->input :
+            "import {loadCommonJS} from 'node:module';loadCommonJS(process.argv[1],true);";
+        char *bundle = NULL;
+        int rc = cz_esbuild_preview(r->tty, path, src, strlen(src), error, sizeof(error), &bundle);
+        if (rc) {
+            cz_tty_printf(r->tty, "node: %s\n", error);
+            return rc;
+        }
+        rc = execute_js(r, (const u8 *)bundle, strlen(bundle), false);
+        cz_free(bundle);
+        return rc;
+    }
+    cz_czc_info_t info;
+#ifdef CZ_OXIDE_METRICS
+    u64 start = cz_time_us();
+#endif
+    int rc = cz_czc_build(r->tty, r->input, NULL, 0, error, sizeof(error), &info);
+    if (rc) {
+        cz_tty_printf(r->tty, "node: %s\n", error);
+        return rc;
+    }
+#ifdef CZ_OXIDE_METRICS
+    u64 built = cz_time_us();
+#endif
+    size_t n;
+    u8 *data = cz_czc_read(r->input, &n);
+    if (!data) {
+        cz_tty_puts(r->tty, "node: CZC validation failed\n");
+        return 1;
+    }
+#ifdef CZ_OXIDE_METRICS
+    r->peak = r->live;
+    u64 loaded = cz_time_us();
+#endif
+    rc = execute_js(r, data, n, true);
+#ifdef CZ_OXIDE_METRICS
+    u64 end = cz_time_us();
+    cz_tty_printf(r->tty, "oxide cache=%d build_us=%llu load_us=%llu run_us=%llu peak=%zu live=%zu fs_live=%zu\n",
+                  (int)info.cached, (unsigned long long)(built - start),
+                  (unsigned long long)(loaded - built), (unsigned long long)(end - loaded),
+                  r->peak, r->live, r->io.used);
+#endif
+    cz_free(data);
+    return rc;
+}
+
+static void run(launch_t *r)
+{
+    void *previous = cz_thread_swap_context(r);
+    r->status = execute(r);
+    if (r->exiting) r->status = r->exit_code;
+    if (r->stopped) r->status = 130;
+    cz_thread_swap_context(previous);
+}
+
+static void worker(void *arg)
+{
+    launch_t *r = arg;
+    run(r);
+    cz_sem_post(&r->done);
+}
+
+static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
+{
+    size_t limit;
+    if (node_memory_limit(tty, &argc, &argv, &limit)) return 1;
+    bool literal = argc > 1 && !strcmp(argv[1], "-e");
+    int first = literal ? 3 : 2;
+    if (argc < first) {
+        cz_tty_puts(tty, "Usage: node [--memory-limit-mib=N] /sd/file.ts [args] | node -e 'script'\n");
+        return 1;
+    }
+    char path[CZ_PATH_MAX];
+    if (!literal && cz_shell_path(tty, argv[1], path, sizeof(path))) return 1;
+    launch_t r = {.tty = tty, .literal = literal, .input = literal ? argv[2] : path,
+                  .limit = limit, .argc = argc - first, .argv = argv + first, .status = 1};
+    if (job) run(&r);
+    else {
+        cz_sem_init(&r.done, 0);
+        if (!cz_thread_create("oxide", worker, &r, OXIDE_STACK, CZ_PRIO_NORMAL)) return 1;
+        cz_sem_wait(&r.done, -1);
+    }
+    return r.status;
+}
+
+static int foreground(cz_tty_t *t, int n, char **v) { return launch(t, n, v, false); }
+static int background(cz_tty_t *t, int n, char **v) { return launch(t, n, v, true); }
+static const cz_shell_job_t node_job = {OXIDE_STACK, background};
+CZ_SHELL_CMD_JOB(node, "node /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
+
+bool oxide_publish(int n, const int *args, const char *label, bool enabled)
+{
+    return oxide_widget(current_vm()->view, n, args, label, enabled);
+}
+
+/* Signals are sticky. Check the action before sleeping, then re-evaluate
+ * all event sources on wake, including timeout and process cancellation. */
+int oxide_wait(int ms)
+{
+    if (native_poll()) return -1;
+    if (current_vm()->view) {
+        int action = node_view_action(current_vm()->view);
+        if (action >= 0) return action;
+    }
+    if (ms) cz_sem_wait(&current_vm()->io.ready, ms);
+    return -1;
+}
+
+size_t oxide_heap(bool total)
+{
+    cz_heap_stats_t stats;
+    cz_heap_stats(&stats);
+    return total ? stats.total : stats.free;
+}
+
+const char *oxide_cwd(void) { return cz_shell_cwd(current_vm()->tty); }
+const char *oxide_entry(void) { return current_vm()->literal ? NULL : current_vm()->input; }
+
+int node_view_vm(node_view_t *view, cz_tty_t *tty, const char *path, const char *src, size_t len)
+{
+    char *file = NULL;
+
+    launch_t r = {.tty = tty, .view = view};
+    void *previous = cz_thread_swap_context(&r);
+    if (!src && cz_read_file(path, &file, &len)) {
+        cz_thread_swap_context(previous);
+        return 1;
+    }
+    /* Previously installed apps are ESM. Bundle in memory without
+     * replacing the user's source or writing a cache in /sd/apps. */
+    static const char banner[] = "(async () => {\"use strict\"; let __czNamespaces;";
+    if (file && strncmp(file, banner, sizeof(banner)-1)) {
+        char *compiled = NULL, error[256] = {0};
+        int status = cz_esbuild_preview(tty, path, file, len, error, sizeof(error), &compiled);
+        cz_free(file);
+        if (status) {
+            cz_tty_puts(tty, error);
+            cz_thread_swap_context(previous);
+            return status;
+        }
+        file = compiled;
+        len = strlen(file);
+    }
+    r.input = path;
+    int rc = execute_js(&r, (const u8 *)(src ? src : file), len, false);
+    cz_thread_swap_context(previous);
+    cz_free(file);
+    return rc;
+}
+
+/* Keep the same immutable entry for diagnostics and emit. An existing
+ * destination must survive both compile errors and cancellation. */
+static int cmd_tsc(cz_tty_t *tty, int argc, char **argv)
+{
+    char path[CZ_PATH_MAX], out[CZ_PATH_MAX];
+    cz_stat_t st;
+    if ((argc != 2 && argc != 3) || cz_shell_path(tty, argv[1], path, sizeof(path)) ||
+        strncmp(path, "/sd/", 4) || cz_stat(path, &st) || st.is_dir || st.size > 128*1024 ||
+        (argc == 3 && cz_shell_path(tty, argv[2], out, sizeof(out)))) {
+        cz_tty_puts(tty, "Usage: tsc /sd/input.ts[x] [new.js] (max 128 KiB)\n");
+        return 1;
+    }
+    char *src = NULL, *js = NULL;
+    size_t n;
+    if (cz_read_file(path, &src, &n)) return 1;
+    char *msg = cz_malloc(65536);
+    int rc = 1;
+    if (!msg) goto done;
+    *msg = 0;
+    rc = cz_oxide_query(tty, src, n, msg, 65536, "check", 0, NULL, path);
+    if (rc || *msg != '\n') {
+        cz_tty_printf(tty, "%s\n", msg);
+        rc = 1;
+        goto done;
+    }
+    if (argc == 2) {
+        cz_tty_puts(tty, "TypeScript OK\n");
+        goto done;
+    }
+    if (cz_proc_stopping()) goto done;
+    *msg = 0;
+    rc = cz_esbuild_preview(tty, path, src, n, msg, 65536, &js);
+    if (rc) {
+        cz_tty_printf(tty, "%s\n", msg);
+        goto done;
+    }
+    cz_stage_t *stage;
+    rc = cz_stage_open(out, &stage, CZ_O_WRONLY | CZ_O_CREAT | CZ_O_TRUNC | CZ_O_EXCL, NULL);
+    if (!rc) {
+        size_t size = strlen(js);
+        for (size_t pos = 0; pos < size && !rc && !cz_proc_stopping(); pos += 16384)
+            rc = cz_stage_write(stage, js + pos, CZ_MIN(16384u, size - pos));
+        int end = cz_stage_finish(stage, !rc && !cz_proc_stopping(), NULL);
+        if (!rc) rc = end;
+    }
+    if (!cz_proc_stopping()) cz_tty_puts(tty, rc ? "Cannot create output\n" : "JavaScript saved\n");
+done:
+    cz_free(js);
+    cz_free(msg);
+    cz_free(src);
+    return cz_proc_stopping() ? 130 : rc != 0;
+}
+CZ_SHELL_CMD(tsc, "tsc input.ts|tsx|jsx [new.js] - check and optionally bundle JS", cmd_tsc);
+
+#ifdef CZ_ZCODE
+/* Compiler output goes into the query buffer. No shell or VM is needed. */
+static int discard(cz_tty_t *tty, const void *p, size_t n) { return (int)n; }
+static int no_input(cz_tty_t *tty, void *p, size_t n, int ms) { return 0; }
+
+int cz_ts_query(const char *src, size_t len, char *msg, size_t cap, const char *kind,
+                u32 pos, const char *query, const char *path)
+{
+    if (!path || strncmp(path, "/sd/", 4)) {
+        strlcpy(msg, "Save to SD before checking", cap);
+        return 1;
+    }
+    cz_tty_t tty = {.read = no_input, .write = discard};
+    int rc = cz_oxide_query(&tty,src,len,msg,cap,kind,pos,query,path);
+    cz_tty_release(&tty);
+    return rc;
+}
+#endif

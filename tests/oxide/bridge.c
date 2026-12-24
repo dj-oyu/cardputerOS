@@ -17,6 +17,19 @@ void *take(size_t n){
  return p;
 }
 void give(void *p){if(p)live-=cz_malloc_usable_size(p)+32;cz_free(p);}
+// GlobalAlloc::realloc supplies a live block and a nonzero new size.
+void *oxide_resize(void *p, size_t size) {
+    uintptr_t address = (uintptr_t)p;
+    size_t old = cz_malloc_usable_size(p) + 32;
+    void *q = cz_realloc(p, size);
+    if (!q) return NULL;
+    size_t next = cz_malloc_usable_size(q) + 32;
+    // A moving cz_realloc allocates before freeing the old block.
+    size_t high = live + next - ((uintptr_t)q == address ? old : 0);
+    if (high > peak) peak = high;
+    live = live - old + next;
+    return q;
+}
 extern void native_probe(void);
 void publish_code(const void *p,size_t size){
  cz_dcache_clean(p,size);

@@ -57,6 +57,9 @@ Existing contract + additive functions; semantics are documented in the header.
   `cz_sock_abort` (RST), `cz_sock_shutdown` (half close), `cz_sock_avail`,
   `cz_sock_set_nodelay` (default nodelay), `cz_sock_set_keepalive`,
   `cz_sock_set_notify` (semaphore for multi-source waits), `cz_sock_local`.
+  `cz_sock_set_notify_bits` also ORs a caller-selected mask into a shared
+  32-bit word before posting. The owner must keep the word alive until
+  detaching and read/clear it without yielding on the cooperative core.
   For event-driven clients, start IPv4 resolution with `cz_dns_start`.
   On -CZ_EAGAIN keep the ticket until `cz_dns_finish` returns a result
   or cancel with a NULL output. Then use `cz_tcp_start`, attach the

@@ -7,7 +7,9 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-build = parser.parse_args().B
+parser.add_argument("--oxide",action="store_true")
+args = parser.parse_args()
+build = args.B
 shots = build / "service-shots"
 shots.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=build) as tmp:
@@ -21,7 +23,8 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     seed.write_text(source, encoding="utf-8")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'tools/typescript'}=tools/typescript",
+                    "--extra", (f"{build}/gen/lib_tamago/probe.bin=probe.bin" if args.oxide
+                                else f"{build / 'tools/typescript'}=tools/typescript"),
                     "--extra", f"{seed}=point.ts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8; key o+ctrl; sleep 0.4",
@@ -38,8 +41,16 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "key ENTER; sleep 0.4; shot @accepted.png; key z+ctrl; sleep 0.3; shot @undo.png",
         "key y+ctrl; key s+ctrl; sleep 1; key HOME; sleep 1",
     ]
+    if args.oxide:
+        # Each zcode request launches a fresh worker. Wait for its completion
+        # rather than assuming it finishes within the legacy one-second delay.
+        for idx, step in enumerate(steps):
+            for key in ("key h+ctrl", "key d+ctrl", "key r+ctrl", "key ENTER",
+                        "type .", "type ri", "key SPACE+ctrl"):
+                step = step.replace(key + "; sleep 1; ", key + "; waitnew TypeScript check complete; sleep 0.5; ")
+            steps[idx] = step.replace("type ri;", "type r; waitnew TypeScript check complete; sleep 0.5; type i;")
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
-                    "--sd", card, "--timeout", "100", "--run",
+                    "--sd", card, "--timeout", "140" if args.oxide else "100", "--run",
                     "; ".join(steps).replace("@", str(shots) + "/")], check=True)
     actual = subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::point.ts"])
     assert actual == (source + ".right").encode(), actual

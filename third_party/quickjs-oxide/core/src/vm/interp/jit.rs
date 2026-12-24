@@ -15,6 +15,7 @@ use alloc::rc::Weak;
 use core::cell::RefCell;
 mod batch;
 pub(super) mod ctor;
+pub(crate) use ctor::{inline_fields, resolve_field};
 mod flow;
 mod integer;
 mod ipa;
@@ -59,37 +60,35 @@ fn fault(cx: &mut Cx, unit: &CodeUnit, pc: usize, thrown: Value) -> Flow {
     }
 }
 
-// Fuse three array destructuring steps. Keep all original labels
-// for other control-flow entries. Never partially consume a failed group.
+// Fuse a complete three-element binding. Until all guards pass, leave the
+// iterator record untouched so the original IterStart can run exactly once.
 extern "C" fn unpack3(st: &mut State, pc: usize, _: u64) -> u32 {
-    let code = &st.unit.code[pc..pc + 6];
+    let code = &st.unit.code[pc + 1..pc + 7];
     let base = top_frame(&st.cx.heap.vm.frames).base as usize;
+    let value = st.cx.heap.vm.registers[base + st.unit.code[pc].b as usize];
+    if !super::super::iter::is_pristine_array(st.cx, value) {
+        return 0;
+    }
     let h = &mut *st.cx.heap;
-    let r = base + code[0].b as usize;
-    let regs = &h.vm.registers;
-    if !regs[r + 1].is_empty() {
+    let header = h.header(value.as_object().unwrap());
+    if header.payload < 3 {
         return 0;
     }
-    let Some(array) = regs[r].as_object() else {
+    let Some(values) = h.values.slice(header.elements()).get(..3) else {
         return 0;
     };
-    let Some(start) = regs[r + 2].as_int32() else {
-        return 0;
-    };
-    if !(0..=i32::MAX - 3).contains(&start) {
-        return 0;
-    }
-    let values = [0, 1, 2].map(|j| h.get_element(array, start as u32 + j));
     if values.iter().any(|x| x.is_empty()) {
         return 0;
     }
+    h.ics.count_iteration(true);
     let regs = &mut h.vm.registers;
+    let r = base + code[0].b as usize;
+    regs[r..r + 3].copy_from_slice(&[value, Value::EMPTY, Value::int32(3)]);
     for j in 0..3 {
         regs[base + code[j * 2].a as usize] = values[j];
         regs[base + code[j * 2].c as usize] = Value::FALSE;
         regs[base + code[j * 2 + 1].a as usize] = values[j];
     }
-    regs[r + 2] = Value::int32(start + 3);
     st.refresh();
     1
 }
@@ -264,6 +263,7 @@ impl State<'_, '_> {
     }
 }
 impl Asm {
+    #[inline(never)]
     fn helper(&mut self, f: usize) {
         self.words.push(0xaa1303e0);
         self.imm(16, f as u64);
@@ -342,7 +342,8 @@ impl Asm {
     }
 }
 
-use crate::heap::buffer::{ABI_EPOCH, ElementKind, Store};
+use crate::heap::buffer::{ElementKind, Store};
+use crate::heap::epoch::{BUFFER_EPOCH, FIELD_EPOCH, ID_EPOCH};
 use alloc::boxed::Box;
 use core::cell::Cell;
 
@@ -505,7 +506,7 @@ fn bind(st: &mut State, saved: &Saved, frame: &Frame) {
         return;
     };
     let data = [dest, lhs.as_ptr() as usize, rhs.as_ptr() as usize];
-    let epoch = ABI_EPOCH.load(core::sync::atomic::Ordering::Relaxed);
+    let epoch = BUFFER_EPOCH.load(core::sync::atomic::Ordering::Relaxed);
     b.slot.set(Site {
         epoch,
         keys,
@@ -532,7 +533,7 @@ impl Asm {
         self.imm(9, site.as_ptr() as usize as u64);
         self.words
             .extend([0xf940026a, 0x9100014a | ((i.b as u32 * 8) << 10)]);
-        self.imm(11, core::ptr::addr_of!(ABI_EPOCH) as u64);
+        self.imm(11, core::ptr::addr_of!(BUFFER_EPOCH) as u64);
         self.imm(4, native_poll as *const () as usize as u64);
         let fragment = self.words.len();
         for bytes in include_bytes!(concat!(env!("OUT_DIR"), "/abi.bin")).chunks_exact(4) {
@@ -566,15 +567,6 @@ impl Facts {
     fn note(&mut self, s: &str) {
         if s.starts_with("field.") {
             self.fields = self.fields.saturating_add(1)
-        }
-        if s.starts_with("method.") {
-            let loc = s
-                .split('.')
-                .rev()
-                .nth(1)
-                .and_then(|x| x.parse().ok())
-                .unwrap_or(0);
-            self.method = if self.method == 0 { loc } else { u32::MAX };
         }
         self.ops |= match s {
             "op.add.number" => 1,
@@ -615,7 +607,7 @@ impl Asm {
         self.imm(11, Value::object(crate::ObjectId(0)).bits() >> 48);
         self.int_guard(9, fail);
         self.imm(13, w.access[i.c as usize].data.as_ptr() as u64);
-        self.imm(10, core::ptr::addr_of!(ABI_EPOCH) as u64);
+        self.imm(10, core::ptr::addr_of!(FIELD_EPOCH) as u64);
         self.words
             .extend([0xf940014a, 0xa94035ac & !0x7c00 | (14 << 10), 0xeb0a019f]); // ldp x12,x14,[x13]
         self.cond(fail, 1);
@@ -799,7 +791,7 @@ impl Wide {
         }
         let Some(w) = &callee.wide else { return };
         let key = [
-            ABI_EPOCH.load(core::sync::atomic::Ordering::Relaxed),
+            ID_EPOCH.load(core::sync::atomic::Ordering::Relaxed),
             Value::object(frame.function).bits(),
         ];
         if m.key.get() == key {
@@ -976,7 +968,7 @@ impl Asm {
         }
         let mut fail = vec![];
         self.imm(9, m.key.as_ptr() as usize as u64);
-        self.imm(10, core::ptr::addr_of!(ABI_EPOCH) as u64);
+        self.imm(10, core::ptr::addr_of!(ID_EPOCH) as u64);
         self.words.extend([0xa940352c, 0xf940014a, 0xeb0a019f]); // ldp x12,x13,[x9]; cmp epoch
         self.cond(&mut fail, 1);
         self.words.push(0xf940026e); // ldr x14,[x19]
@@ -1006,6 +998,8 @@ impl Asm {
 }
 
 struct Image {
+    // At most one terminal field group. Cache only immutable bytecode facts.
+    lazy_tail: Cell<Option<bool>>,
     wide: Option<Box<Wide>>,
     family: u8,
     bindings: Vec<Binding>,
@@ -1051,15 +1045,19 @@ impl Asm {
         self.words.push(0xf9000009 | a);
         true
     }
+    #[inline(never)]
     fn imm(&mut self, r: u32, n: u64) {
-        self.words.push(0xd2800000 | ((n as u32 & 65535) << 5) | r);
-        for i in 1..4 {
+        // MOVZ clears every other halfword. Start at the first nonzero one.
+        let mut op = 0xd2800000 | r;
+        for i in 0..4 {
             let part = (n >> (16 * i)) as u32 & 65535;
-            if part != 0 {
-                self.words.push(0xf2800000 | i << 21 | part << 5 | r)
+            if part != 0 || (i == 0 && n == 0) {
+                self.words.push(op | i << 21 | part << 5);
+                op = 0xf2800000 | r; // MOVK
             }
         }
     }
+    #[inline(never)]
     fn branch(&mut self, pc: usize) {
         self.patches.push((self.words.len(), pc));
         self.words.push(0);
@@ -1067,17 +1065,24 @@ impl Asm {
     // x19 holds State, w0 returns fall-through / taken / frame transfer.
     // Long jumps use B, keeping conditional offsets local.
     fn call(&mut self, helper: Helper, pc: usize, args: u64, target: Option<usize>) {
-        self.words.push(0xaa1303e0); // mov x0,x19
         self.imm(1, pc as u64);
         self.imm(2, args);
-        self.imm(16, helper as usize as u64);
-        self.words.push(0xd63f0200); // blr x16
+        self.helper(helper as usize);
         if let Some(to) = target {
             self.words.extend([0x7100041f, 0x54000041]); // cmp w0,1; b.ne +8
             self.branch(to);
         }
-        self.words.push(0x34000040); // cbz w0,+8
-        self.branch(self.exit);
+        // Reuse a nearby B exit. CBNZ reaches back at most 2^18 words.
+        if let Some(&(at, target)) = self.patches.last()
+            && target == self.exit
+            && self.words.len() - at <= 1 << 18
+        {
+            let offset = at.wrapping_sub(self.words.len()) as u32 & 0x7ffff;
+            self.words.push(0x35000000 | offset << 5);
+        } else {
+            self.words.push(0x34000040); // cbz w0,+8
+            self.branch(self.exit);
+        }
     }
 }
 impl Image {
@@ -1088,7 +1093,16 @@ impl Image {
         mode: u8,
         shared: Option<&Rc<Vec<u32>>>,
         facts: Facts,
+        sites: &[(u32, u32, u32)],
+        trim_code: bool,
     ) -> Self {
+        // No hint lookup on the execution path. Both native consumers
+        // must agree on the very same GetField, even for repeated keys.
+        let hinted = |pc: usize| {
+            unit.position(pc as u32).is_some_and(|(row, col)| {
+                sites.binary_search(&(facts.original, row, col)).is_ok()
+            })
+        };
         let wide = Wide::new(unit, facts, mode);
         let inline = matches!(mode, 4 | 6 | 7..=15);
         let direct = matches!(mode, 5 | 6 | 7..=15);
@@ -1170,21 +1184,22 @@ impl Image {
                 continue;
             }
             if inline
-                && i.op == Opcode::IterNext
-                && let Some(group) = unit.code.get(pc..pc + 6)
-                && group.chunks_exact(2).all(|pair| {
+                && i.op == Opcode::IterStart && i.imm == 0
+                && let Some(close) = unit.code.get(pc + 7)
+                && close.op == Opcode::IterClose && close.a == i.a
+                && unit.code[pc + 1..pc + 7].chunks_exact(2).all(|pair| {
                     let (step, mv) = (pair[0], pair[1]);
                     step.op == Opcode::IterNext
-                        && step.b == i.b
+                        && step.b == i.a
                         && step.a != step.c
                         && mv.op == Opcode::Mov
                         && mv.b == step.a
                         && [step.a, step.c, mv.a]
                             .iter()
-                            .all(|&x| x < i.b || x - i.b > 2)
+                            .all(|&x| x < i.a || x - i.a > 2)
                 })
             {
-                a.call(unpack3, pc, 0, Some(pc + 6));
+                a.call(unpack3, pc, 0, Some(pc + 8));
             }
             for (id, plan) in plans.iter().enumerate() {
                 if pc == plan.start {
@@ -1197,7 +1212,10 @@ impl Image {
                 }
             }
             if let Some(w) = &wide {
-                if scalar.is_none() && mode >= 14 && !w.access.is_empty() {
+                if scalar.is_none() && mode >= 14 && !w.access.is_empty()
+                    && unit.code.get(pc + 3).is_some_and(|i| i.op == Opcode::GetField)
+                    && hinted(pc + 3)
+                {
                     a.invariant(unit, pc, w)
                 }
                 a.specialize(pc, unit, w);
@@ -1225,24 +1243,16 @@ impl Image {
                         .iter()
                         .find(|k| k.op == Opcode::CallMethod)
                         .is_some_and(|k| k.b.checked_add(1) == Some(i.a));
-                let fixed = !callee && wide.as_ref().is_some_and(|w| !w.access.is_empty());
+                let fixed = !callee && wide.as_ref().is_some_and(|w| !w.access.is_empty()) && hinted(pc);
                 if fixed {
                     a.slot_fast(i, pc, wide.as_ref().unwrap());
+                    // Only fixed sites need a second helper to populate the guard.
+                    // Other loads go straight to GetField's existing inline cache.
+                    a.imm(1, operands);
+                    a.helper(opt::fixed as *const () as usize);
+                    a.words.extend([0xb4000080, 0xf9400009, 0xf9000029]);
+                    a.branch(pc + 1);
                 }
-                // AAPCS64 returns the guarded source and destination in x0,x1.
-                a.words.push(0xaa1303e0);
-                a.imm(1, operands);
-                a.imm(
-                    16,
-                    if fixed {
-                        opt::fixed as *const ()
-                    } else {
-                        opt::own as *const ()
-                    } as usize as u64,
-                );
-                a.words
-                    .extend([0xd63f0200, 0xb4000080, 0xf9400009, 0xf9000029]);
-                a.branch(pc + 1);
             }
             if direct && hints.iter().any(|&k| k != 0) && i.op == Opcode::Return {
                 // Return the register index to the suspended generated caller.
@@ -1275,6 +1285,10 @@ impl Image {
             assert!((-(1 << 25)..1 << 25).contains(&diff));
             a.words[at] = 0x14000000 | (diff as u32 & 0x03ffffff);
         }
+        // Release assembler growth slack before computing relative addresses.
+        if trim_code {
+            a.words.shrink_to_fit();
+        }
         if let Some(w) = &wide {
             w.relocate(&mut a.words);
         }
@@ -1283,6 +1297,7 @@ impl Image {
         }
         unsafe { publish_code(a.words.as_ptr(), a.words.len() * 4) }
         Image {
+            lazy_tail: Cell::new(None),
             wide,
             family: if mode >= 7 { eligible(unit, hints) } else { 0 },
             bindings,
@@ -1331,11 +1346,43 @@ impl Image {
     }
 }
 
+// Keep only the compact fields used by this JIT. Argument and result
+// descriptions remain in CZC, and never serve as proof of object identity.
+#[derive(Clone, Copy)]
+struct CallHint {
+    site: (u32, u32, u32),
+    target: u32,
+    property: bool,
+    number: bool,
+}
+
+impl CallHint {
+    fn parse(owner: u32, rest: &str) -> Option<Self> {
+        let mut parts = rest.splitn(4, '.');
+        let (row, col) = parts.next()?.split_once(':')?;
+        let site = (owner, row.parse().ok()?, col.parse().ok()?);
+        let form = parts.next()?;
+        let target = parts.next()?.parse().ok()?;
+        let (result, args) = parts.next()?.split_once('\t')?;
+        let number = result == "number";
+        if site.1 == 0 || site.2 == 0 || !args.starts_with('[')
+            || !matches!(form, "new" | "property" | "function" | "element")
+        {
+            return None;
+        }
+        Some(Self { site, target, property: form == "property", number })
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
     summaries: Vec<Option<Rc<ipa::Summary>>>,
     coords: Vec<((u32, u32), u32)>,
+    origins: Vec<(u32, bool)>,
 
+    // (function row in the bundle, line and column in executable JS).
+    field_sites: Vec<(u32, u32, u32)>,
+    call_sites: Vec<CallHint>,
     facts: Vec<(u32, String, Facts)>,
     hints: Vec<(u32, String, [u8; 8])>,
     shared: Option<Rc<Vec<u32>>>,
@@ -1346,7 +1393,7 @@ pub(crate) struct Cache {
     pub(crate) proof: [usize; 4],
     pub(crate) mask: u8,
     pub(crate) count: [usize; 5],
-    images: alloc::collections::BTreeMap<(u32, u8), (Option<Weak<CodeUnit>>, Rc<Image>)>,
+    images: crate::heap::hash::FxHashMap<(u32, u8), (Option<Weak<CodeUnit>>, Rc<Image>)>,
     pub(crate) fast: bool,
     #[cfg(feature = "oracle")]
     pub(crate) oracle: bool,
@@ -1374,9 +1421,26 @@ fn text<'a>(s: &mut &'a [u8]) -> Option<&'a str> {
 impl Cache {
     fn record_hint(&mut self, line: u32, name: &str, slot: usize, kind: &str) {
         if kind.starts_with("source.") {
+            if slot == 255 && name == "origin" {
+                self.origins.push((line, kind == "source.sdk"));
+            }
             return;
         }
         if slot == 0 && self.mode >= 8 {
+            if let Some(rest) = kind.strip_prefix("call.") {
+                if let Some(site) = CallHint::parse(line, rest) {
+                    self.call_sites.push(site);
+                }
+                return;
+            }
+            if let Some(rest) = kind.strip_prefix("field.") {
+                // Older function-wide hints have no site. Use the ordinary IC.
+                let Some((pos, _)) = rest.split_once('.') else { return };
+                let Some((row, col)) = pos.split_once(':') else { return };
+                let (Ok(row), Ok(col)) = (row.parse::<u32>(), col.parse::<u32>()) else { return };
+                if row == 0 || col == 0 { return; }
+                self.field_sites.push((line, row, col));
+            }
             if let Some(e) = self.facts.iter_mut().find(|e| e.0 == line && e.1 == name) {
                 e.2.note(kind);
             } else {
@@ -1418,6 +1482,9 @@ impl Cache {
         take(&mut bytes, lengths[0])?;
         let js = core::str::from_utf8(take(&mut bytes, lengths[1])?).ok()?;
         let mut hints = take(&mut bytes, lengths[2])?;
+        // Embedded diagnostics bypass the SD cache reader. Require the same
+        // final policy marker before accepting any coordinates or hints.
+        hints = hints.strip_suffix(b"\x01\0\0\0\xff\x03\0czc\x08\0graph-v4")?;
         take(&mut bytes, lengths[3])?;
         let mut coords = take(&mut bytes, lengths[4])?;
         if !bytes.is_empty() || js.is_empty() {
@@ -1444,8 +1511,28 @@ impl Cache {
             }
             self.record_hint(line, name, slot, kind);
         }
+        self.field_sites.sort_unstable();
+        self.call_sites.sort_unstable_by_key(|h| h.site);
         Some(js)
     }
+    fn call_hint(&self, owner: u32, u: &CodeUnit, pc: usize) -> Option<CallHint> {
+        let (row, col) = u.position(pc as u32)?;
+        let key = (owner, row, col);
+        let i = self.call_sites.partition_point(|h| h.site < key);
+        let h = *self.call_sites.get(i)?;
+        if h.site != key || self.call_sites.get(i + 1).is_some_and(|next| next.site == key) {
+            return None;
+        }
+        Some(h)
+    }
+
+    pub(crate) fn sdk_function(&self, pos: Option<(u32, u32)>) -> bool {
+        if self.origins.is_empty() { return false; }
+        let row = self.mapped_row(pos);
+        let n = self.origins.partition_point(|&(start, _)| start <= row);
+        n > 0 && self.origins[n-1].1
+    }
+
     fn mapped_row(&self, pos: Option<(u32, u32)>) -> u32 {
         let Some(p) = pos else { return 0 };
         if self.coords.is_empty() {
@@ -1461,6 +1548,7 @@ impl Cache {
 }
 
 impl Cache {
+    #[inline]
     fn get(&mut self, id: CodeUnitId, u: &UnitRef) -> Rc<Image> {
         let key = (id.index(), self.mask);
         if let Some((weak, img)) = self.images.get(&key)
@@ -1471,6 +1559,11 @@ impl Cache {
             self.hits += 1;
             return img.clone();
         }
+        self.build_image(key, u)
+    }
+
+    #[cold]
+    fn build_image(&mut self, key: (u32, u8), u: &UnitRef) -> Rc<Image> {
         let guard = match u {
             UnitRef::Dynamic(rc) => Some(Rc::downgrade(rc)),
             UnitRef::Static(_) => None,
@@ -1500,6 +1593,18 @@ impl Cache {
             .find(|e| e.0 == line && (u.debug_name.is_empty() || e.1.as_str() == &*u.debug_name))
             .map(|e| e.2)
             .unwrap_or_default();
+        // The arithmetic stub still has a single patch slot per function.
+        // Choose by exact PC, then keep all runtime guards in Wide::learn.
+        if self.mode >= 10 && !self.call_sites.is_empty() {
+            let mut sites = u.code.iter().enumerate().filter(|(_, i)| i.op == Opcode::CallMethod);
+            if let Some((pc, _)) = sites.next()
+                && sites.next().is_none()
+                && let Some(h) = self.call_hint(line, u, pc)
+                && h.property && h.number && h.target != 0
+            {
+                facts.method = h.target;
+            }
+        }
         facts.original = line;
         let img = Rc::new(Image::build(
             u,
@@ -1508,6 +1613,8 @@ impl Cache {
             self.mode,
             self.shared.as_ref(),
             facts,
+            &self.field_sites,
+            self.mode == 15 && !self.call_sites.is_empty(),
         ));
         if img.wide.as_ref().is_some_and(|w| w.method.is_some()) {
             self.bytes += 512;

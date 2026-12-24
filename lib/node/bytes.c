@@ -1,4 +1,4 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include "io.h"
 #include <string.h>
 
@@ -16,6 +16,64 @@ static const signed char symbols[256] = {
     [128 ... 255] = -1,
 };
 
+/* Both runtimes share Buffer's forgiving decoder. The caller must provide
+ * at least floor(count * 3 / 4) bytes from the matching scan. */
+static size_t scan64(const u8 *src, size_t len, size_t *consumed)
+{
+    size_t count = 0, end = 0;
+    /* Validate complete quartets together on the common compact path. */
+    while (end + 4 <= len) {
+        const u8 *p = src + end;
+        if ((symbols[p[0]] | symbols[p[1]] | symbols[p[2]] | symbols[p[3]]) < 0) break;
+        end += 4;
+        if (!(end & 65535)) cz_yield();
+    }
+    count = end;
+    while (end < len && src[end] != '=') {
+        unsigned c = src[end++];
+        count += symbols[c] >= 0;
+        if (!(end & 65535)) cz_yield();
+    }
+    *consumed = end;
+    return count;
+}
+
+static void decode64(const u8 *src, size_t end, size_t count, u8 *dst)
+{
+    size_t i = 0;
+    if (end == count) {
+        for (; i + 4 <= end; i += 4) {
+            unsigned v = (symbols[src[i]] << 18) | (symbols[src[i+1]] << 12) |
+                         (symbols[src[i+2]] << 6) | symbols[src[i+3]];
+            *dst++ = v >> 16;
+            *dst++ = v >> 8;
+            *dst++ = v;
+            if (i && !(i & 65535)) cz_yield();
+        }
+    }
+    unsigned acc = 0, bits = 0;
+    for (; i < end; i++) {
+        unsigned c = src[i];
+        if (i && !(i & 65535)) cz_yield();
+        if (symbols[c] < 0) continue;
+        acc = (acc << 6) | symbols[c];
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            *dst++ = acc >> bits;
+        }
+    }
+}
+
+#ifdef CZ_OXIDE_SHELL
+size_t oxide_base64(const u8 *src, size_t len, u8 *dst)
+{
+    size_t end;
+    size_t count = scan64(src, len, &end);
+    if (count >= 2) decode64(src, end, count, dst);
+    return count * 3 / 4;
+}
+#else
 extern size_t cz_node_write_text(JSValueConst input, u8 *dst, size_t capacity,
                                  int mode, const signed char *alphabet, int *read, bool partial);
 
@@ -161,20 +219,8 @@ JSValue node_base64(JSContext *ctx, JSValueConst input)
     size_t len;
     const u8 *src = (const u8 *)JS_ToCStringLen(ctx, &len, input);
     if (!src) return JS_EXCEPTION;
-    size_t count = 0, end = 0;
-    /* Validate complete quartets together on the common compact path. */
-    while (end + 4 <= len) {
-        const u8 *p = src + end;
-        if ((symbols[p[0]] | symbols[p[1]] | symbols[p[2]] | symbols[p[3]]) < 0) break;
-        end += 4;
-        if (!(end & 65535)) cz_yield();
-    }
-    count = end;
-    while (end < len && src[end] != '=') {
-        unsigned c = src[end++];
-        count += symbols[c] >= 0;
-        if (!(end & 65535)) cz_yield();
-    }
+    size_t end;
+    size_t count = scan64(src, len, &end);
     size_t n = count * 3 / 4;
     /* QuickJS-NG's copy constructor with a null source allocates zeroed,
      * VM-owned storage. Decode into it, without a second output buffer. */
@@ -186,32 +232,11 @@ JSValue node_base64(JSContext *ctx, JSValueConst input)
             JS_FreeValue(ctx, result);
             result = JS_ThrowInternalError(ctx, "invalid Base64 destination");
         } else {
-            size_t i = 0;
-            if (end == count) {
-                for (; i + 4 <= end; i += 4) {
-                    unsigned v = (symbols[src[i]] << 18) | (symbols[src[i+1]] << 12) |
-                                 (symbols[src[i+2]] << 6) | symbols[src[i+3]];
-                    *dst++ = v >> 16;
-                    *dst++ = v >> 8;
-                    *dst++ = v;
-                    if (i && !(i & 65535)) cz_yield();
-                }
-            }
-            unsigned acc = 0, bits = 0;
-            for (; i < end; i++) {
-                unsigned c = src[i];
-                if (i && !(i & 65535)) cz_yield();
-                if (symbols[c] < 0) continue;
-                acc = (acc << 6) | symbols[c];
-                bits += 6;
-                if (bits >= 8) {
-                    bits -= 8;
-                    *dst++ = acc >> bits;
-                }
-            }
+            decode64(src, end, count, dst);
         }
     }
     JS_FreeCString(ctx, (const char *)src);
     return result;
 }
+#endif
 #endif

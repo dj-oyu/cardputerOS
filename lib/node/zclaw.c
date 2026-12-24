@@ -198,6 +198,7 @@ CZ_APP(zclaw, .title="ZClaw", .main=chat_main,
 
 extern bool oxide_step(const char *, size_t, int, int *);
 void *take(size_t n) { return cz_malloc(n); }
+void *oxide_resize(void *p, size_t size) { return cz_realloc(p, size); }
 void give(void *p) { cz_free(p); }
 void report(const char *s) { cz_printk("oxide %s\n", s); }
 void panic_report(void) { cz_printk("oxide panic\n"); }

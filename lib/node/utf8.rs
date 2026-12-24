@@ -9,6 +9,7 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 }
 
 mod search;
+mod http_head;
 
 // The caller pins the view, including across scheduler yields. Revisit
 // an incomplete trailing sequence with the next block (at most 3 bytes).

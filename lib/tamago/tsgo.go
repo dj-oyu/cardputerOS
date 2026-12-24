@@ -5,15 +5,12 @@ package main
 import (
 	"runtime"
 	"runtime/goos"
-	"strconv"
 	"unicode/utf8"
 
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/binder"
 	"github.com/microsoft/typescript-go/internal/core"
-	"github.com/microsoft/typescript-go/internal/locale"
 	"github.com/microsoft/typescript-go/internal/parser"
-	"github.com/microsoft/typescript-go/internal/scanner"
 	"github.com/microsoft/typescript-go/internal/tspath"
 )
 
@@ -55,22 +52,4 @@ func parseSource(path, text string) int32 {
 		println("G5 bind_us", us, "allocated", after.TotalAlloc-before.TotalAlloc, "heap", after.HeapAlloc, "gc", after.NumGC-before.NumGC)
 	}
 	return report(file, diags)
-}
-
-func report(file *ast.SourceFile, diags []*ast.Diagnostic) int32 {
-	for i, d := range diags {
-		if i == 3 {
-			break
-		}
-		if d.File() == nil || d.Pos() < 0 {
-			println("TS"+strconv.Itoa(int(d.Code())), d.Localize(locale.Default))
-			continue
-		}
-		line, col := scanner.GetECMALineAndUTF16CharacterOfPosition(file, d.Pos())
-		println("TS"+strconv.Itoa(int(d.Code())), strconv.Itoa(line+1)+":"+strconv.Itoa(int(col)+1), "byte", d.Pos(), "length", d.Len(), d.Localize(locale.Default))
-	}
-	if len(diags) > 0 {
-		return 1
-	}
-	return 0
 }

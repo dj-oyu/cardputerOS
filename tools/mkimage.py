@@ -163,6 +163,20 @@ def built_apps(build_dir):
     return [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".app")] if os.path.isdir(d) else []
 
 
+def oxide_tool(kernel, build_dir):
+    """The kernel pins the exact compiler including its built-in JS modules."""
+    with open(kernel, "rb") as f:
+        data = f.read()
+    tag = b"CZTOOL1\0"
+    _, sep, tail = data.partition(tag)
+    if not sep:
+        return None
+    tool = os.path.join(build_dir, "gen", "lib_tamago", "probe.bin")
+    if tag in tail or not os.path.isfile(tool) or bytes.fromhex(sha256(tool)) != tail[:32]:
+        die(f"missing or mismatched Oxide compiler: {tool}")
+    return tool
+
+
 def stage(root, kernel, args, firmware_required):
     """Assemble the card contents in directory `root`. Returns a list of warnings."""
     warnings = []
@@ -230,6 +244,19 @@ def stage(root, kernel, args, firmware_required):
             shutil.copytree(src, dst, dirs_exist_ok=True)
         else:
             copy(src, dst)
+    if args.oxide_tool:
+        dest = "probe.bin" if args.emu else "oxide/probe.bin"
+        target = os.path.join(root, dest)
+        if os.path.exists(target):
+            if sha256(target) != sha256(args.oxide_tool):
+                die(f"conflicting compiler at {dest}")
+        else:
+            copy(args.oxide_tool, target)
+        if not args.emu:
+            gen = os.path.dirname(args.oxide_tool)
+            notices = os.path.join(root, "oxide", "licenses")
+            shutil.copytree(os.path.join(gen, "licenses"), notices, dirs_exist_ok=True)
+            copy(os.path.join(gen, "esbuild.LICENSE.md"), os.path.join(notices, "esbuild.LICENSE.md"))
     return warnings
 
 
@@ -327,6 +354,7 @@ def main():
     kernel = args.kernel or os.path.join(args.build_dir, "kernel8.img")
     if not os.path.exists(kernel):
         die(f"{kernel} not found - build first: python3 tools/build.py -B {args.build_dir}")
+    args.oxide_tool = oxide_tool(kernel, args.build_dir)
     ver = version()
 
     if args.emu:
@@ -334,6 +362,8 @@ def main():
             die("--emu image size must be a power of two (QEMU SD card model requirement)")
         out = args.output or os.path.join(args.build_dir, "sd.img")
         if args.keep and os.path.exists(out):
+            if args.oxide_tool:
+                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", args.oxide_tool, "::/probe.bin"])
             run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", kernel, "::/kernel8.img"])
             for app in built_apps(args.build_dir):
                 if sd_list(out, "/apps") is None:

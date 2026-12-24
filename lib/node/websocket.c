@@ -1,4 +1,4 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include "io.h"
 #include <cz/crypto.h>
 #include <string.h>
@@ -12,23 +12,30 @@ extern size_t node_ws_header(u8 *header, u8 opcode, size_t len, u32 key);
 extern void node_ws_mask(u8 *data, size_t len, u32 key);
 extern int node_ws_decode(const u8 *header, size_t got);
 
+void node_ws_accept(const char *key, char *result)
+{
+    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    u8 challenge[24 + sizeof(guid)-1], digest[20];
+    memcpy(challenge, key, 24);
+    memcpy(challenge + 24, guid, sizeof(guid)-1);
+    sha1(challenge, sizeof(challenge), digest);
+    cz_base64_encode(result, 29, digest, sizeof(digest));
+}
+
+#ifdef CZ_NODE
 JSValue node_ws(JSContext *ctx, JSValueConst input, JSValueConst mode)
 {
     int32_t op;
     size_t n;
     if (JS_ToInt32(ctx, &op, mode)) return JS_EXCEPTION;
     if (op == 0 && JS_IsString(input)) {
-        static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
         const char *key = JS_ToCStringLen(ctx, &n, input);
         if (!key) return JS_EXCEPTION;
-        u8 challenge[24 + sizeof(guid)-1], digest[20];
         char result[29];
-        if (n == 24) memcpy(challenge, key, 24);
+        if (n == 24) node_ws_accept(key, result);
         JS_FreeCString(ctx, key);
         if (n != 24) return JS_ThrowTypeError(ctx, "Invalid WebSocket key");
-        memcpy(challenge + 24, guid, sizeof(guid)-1);
-        sha1(challenge, sizeof(challenge), digest);
-        size_t len = cz_base64_encode(result, sizeof(result), digest, sizeof(digest));
+        size_t len = 28;
         return JS_NewStringLen(ctx, result, len);
     }
     const u8 *p = JS_GetUint8Array(ctx, &n, input);
@@ -53,4 +60,5 @@ JSValue node_ws(JSContext *ctx, JSValueConst input, JSValueConst mode)
     }
     return frame;
 }
+#endif
 #endif

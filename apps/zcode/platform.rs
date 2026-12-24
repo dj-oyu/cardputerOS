@@ -7,6 +7,9 @@ mod check;
 #[cfg(heap_profile)]
 #[path = "heap_profile.rs"]
 mod heap_profile;
+#[cfg(inlays)]
+#[path = "inlay.rs"]
+mod inlay;
 #[path = "layout.rs"]
 mod layout;
 #[path = "settings.rs"]
@@ -129,12 +132,16 @@ fn is_js(path: &str) -> bool {
 }
 
 #[cfg(node)]
-fn preview(e: &Editor, path: &str) -> Result<bool, &'static str> {
+fn preview(e: &Editor, path: &str, build: bool) -> Result<bool, &'static str> {
     use alloc::ffi::CString;
     extern "C" {
         fn cz_node_preview(path: *const core::ffi::c_char, src: *const u8, len: usize, compile: i32) -> i32;
     }
     let compile = is_ts(path);
+    if build && !(path.starts_with("/sd/")
+        && matches!(path.rsplit_once('.'), Some((_, "ts" | "tsx" | "jsx")))) {
+        return Err("Build requires SD TS, TSX or JSX");
+    }
     if !compile && !is_js(path) {
         return Err("Open a JS, TS, JSX or TSX file");
     }
@@ -155,7 +162,8 @@ fn preview(e: &Editor, path: &str) -> Result<bool, &'static str> {
         return Err("Compiler busy");
     }
     // Modal lifetime. The native side joins the process before either borrow ends.
-    Ok(unsafe { cz_node_preview(name.as_ptr(),src.as_ptr(),src.len()-1,compile as i32) } < 0)
+    let mode = if build { 2 } else { compile as i32 };
+    Ok(unsafe { cz_node_preview(name.as_ptr(), src.as_ptr(), src.len()-1, mode) } < 0)
 }
 
 fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame) {
@@ -407,11 +415,13 @@ fn edit(draft: Draft, mut msg: &'static str) {
         #[cfg(typescript)]
         check.sync(&file.path);
         frame.error = None;
+        #[cfg(inlays)]
+        frame.hints.sync(&e, &file.path, &mut check);
         #[cfg(not(typescript))]
         let status = msg;
         #[cfg(typescript)]
         let status = if msg.is_empty() && is_ts(&file.path) && !e.ime.pending() {
-            check.poll(&mut e, &mut file, &mut frame.popup);
+            check.poll(&mut e, &mut file, &mut frame);
             if frame.popup.open() {
                 frame.popup.hint()
             } else {
@@ -456,7 +466,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
             ime::Action::Pass => {}
         }
         let key = if key == -8 {
-            match settings::menu(!e.doc.text.is_instance(&e.saved)) {
+            match settings::menu(!e.doc.text.is_instance(&e.saved), #[cfg(inlays)] &mut frame.hints) {
                 settings::Choice::Back(note) => {
                     msg = note;
                     continue;
@@ -467,9 +477,16 @@ fn edit(draft: Draft, mut msg: &'static str) {
             key
         };
         #[cfg(node)]
-        let key = if key == -37 {
-            draw(&mut e, &file.path, "Preview", &mut frame);
-            match preview(&e, &file.path) {
+        let key = if key == -37 || (cfg!(czc) && key == -39) {
+            let build = key == -39;
+            if build && (file.busy() || !e.doc.text.is_instance(&e.saved)) {
+                msg = "Save before Build (Ctrl+S)";
+                continue;
+            }
+            draw(&mut e, &file.path, if build { "Build" } else { "Preview" }, &mut frame);
+            #[cfg(inlays)]
+            if build { frame.hints.clear(); }
+            match preview(&e, &file.path, build) {
                 Ok(true) => -1,
                 Ok(false) => continue,
                 Err(why) => { msg = why; continue; }

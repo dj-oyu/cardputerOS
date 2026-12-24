@@ -1,6 +1,7 @@
 #pragma once
 #include <cz/net.h>
 #include <cz/tty.h>
+#ifdef CZ_NODE
 #include "quickjs.h"
 
 JSValue cz_node_decode(JSContext *ctx, const char *buf, size_t len);
@@ -12,6 +13,7 @@ JSValue node_web_streams(JSContext *ctx);
 JSValue node_perf_hooks(JSContext *ctx);
 JSValue node_util_types(JSContext *ctx);
 
+#endif
 #define NODE_HANDLES 32
 typedef struct node_tls node_tls_t;
 typedef struct {
@@ -25,8 +27,13 @@ typedef struct {
 
 typedef struct {
     cz_sem_t ready;
+    u32 pending, resolving_tcp, stalled_accept;
+#ifdef CZ_OXIDE_SHELL
+    size_t budget, used;
+#else
     JSClassID hash_class;
     JSClassID codec_class;
+#endif
     cz_tty_t *tty;
     struct node_fs *fs;
     u8 *rx;
@@ -39,12 +46,14 @@ typedef struct {
 } node_io_t;
 
 void *node_buffer(node_io_t *io, void *ptr, size_t size);
+#ifdef CZ_NODE
 JSValue node_take_bytes(JSContext *ctx, node_io_t *io, u8 **data, size_t size);
 JSValue node_fs_pack(JSContext *ctx, node_io_t *io, JSValueConst *args);
 JSValue node_fs_start(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args, bool sync);
 JSValue node_fs_complete(JSContext *ctx, node_io_t *io);
 void node_fs_shutdown(JSContext *ctx, node_io_t *io);
 
+#endif
 int node_tls_start(node_io_t *io, endpoint_t *e, bool server, const char *name_or_cert,
                    const char *ca_or_key);
 int node_tls_step(endpoint_t *e);
@@ -57,6 +66,7 @@ int node_tls_end(node_tls_t *tls);
 void node_tls_free(node_tls_t *tls);
 void node_tls_roots_free(node_io_t *io);
 
+#ifdef CZ_NODE
 JSValue node_binding(JSContext *ctx, node_io_t *io);
 JSValue node_crypto(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args);
 JSValue node_codec(JSContext *ctx, node_io_t *io, int argc, JSValueConst *args);
@@ -65,5 +75,6 @@ JSValue node_base64(JSContext *ctx, JSValueConst input);
 JSValue node_utf8(JSContext *ctx, JSValueConst input, bool measure);
 JSValue node_write_text(JSContext *ctx, JSValueConst *args, bool fill);
 JSValue node_swap(JSContext *ctx, JSValueConst view, JSValueConst width);
-JSValue node_http_scan(JSContext *ctx, JSValueConst bytes, JSValueConst offset, bool chunks);
+JSValue node_http_scan(JSContext *ctx, JSValueConst bytes, JSValueConst offset, bool chunks, bool head);
+#endif
 void node_io_close(node_io_t *io);

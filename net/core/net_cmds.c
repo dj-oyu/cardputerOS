@@ -354,3 +354,57 @@ static int cmd_tcpecho(cz_tty_t *tty, int argc, char **argv)
 }
 CZ_SHELL_CMD(tcpecho, "tcpecho [port [echo|discard|source]] | stop - TCP test server (echo, receive, send)",
              cmd_tcpecho);
+
+#if defined(CZ_OXIDE_SHELL) && defined(CZ_OXIDE_METRICS)
+#include "lwip/tcp.h"
+
+/* Diagnostic image only. Record the connection and oldest unacknowledged
+ * sequence without printing or changing timers in the network thread. */
+typedef struct {
+    u64 us;
+    u32 ack, pending;
+    u16 local, remote;
+    bool fast;
+} retry_t;
+static retry_t retries[64];
+static u32 retry_count;
+
+static void note_retry(const struct tcp_pcb *pcb, bool fast)
+{
+    retries[retry_count++ % 64] = (retry_t){
+        cz_time_us(), pcb->lastack, pcb->snd_nxt - pcb->lastack,
+        pcb->local_port, pcb->remote_port, fast
+    };
+}
+
+extern void __real_tcp_rexmit_rto_commit(struct tcp_pcb *);
+extern void __real_tcp_rexmit_fast(struct tcp_pcb *);
+void __wrap_tcp_rexmit_rto_commit(struct tcp_pcb *pcb)
+{
+    note_retry(pcb, false);
+    __real_tcp_rexmit_rto_commit(pcb);
+}
+void __wrap_tcp_rexmit_fast(struct tcp_pcb *pcb)
+{
+    note_retry(pcb, true);
+    __real_tcp_rexmit_fast(pcb);
+}
+
+static int cmd_tcpretry(cz_tty_t *tty, int argc, char **argv)
+{
+    retry_t snapshot[64];
+    u64 ready[4];
+    u32 count = retry_count;
+    memcpy(snapshot, retries, sizeof(snapshot));
+    cz_sched_ready_max(ready);
+    cz_tty_printf(tty, "retry %u now_us %lu ready_us %lu %lu %lu %lu\n",
+                  count, cz_time_us(), ready[0], ready[1], ready[2], ready[3]);
+    for (u32 i = count > 64 ? count - 64 : 0; i < count; i++) {
+        retry_t v = snapshot[i % 64];
+        cz_tty_printf(tty, "%u %s %lu %u %u %u %u\n", i, v.fast ? "fast" : "rto",
+                      v.us, v.local, v.remote, v.ack, v.pending);
+    }
+    return 0;
+}
+CZ_SHELL_CMD(tcpretry, "tcpretry - recent TCP retransmissions", cmd_tcpretry);
+#endif

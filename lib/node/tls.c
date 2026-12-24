@@ -1,4 +1,4 @@
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include "io.h"
 #include <cz/crypto.h>
 #include <cz/mem.h>
@@ -28,6 +28,7 @@ struct node_tls {
     node_tls_t *next;
     char *name, *pem;
     int setup;
+    u32 ready_bit;
     unsigned refs;
     bool server, checking, has_crl;
     u8 crl_digest[32];
@@ -222,6 +223,9 @@ static void load_queue(void *arg)
         t->next = NULL;
         if (!io->first) io->last = NULL;
         t->setup = rc;
+        /* A cancelled loader holds the last reference. Its slot can already
+         * belong to another socket. */
+        if (t->refs > 1) io->pending |= t->ready_bit;
         node_tls_free(t);
         cz_sem_post(&io->ready);
         cz_yield();
@@ -293,6 +297,7 @@ int node_tls_start(node_io_t *io, endpoint_t *e, bool server, const char *name, 
     node_tls_t *t = cz_calloc(1, sizeof(*t));
     if (!t) return -CZ_ENOMEM;
     t->refs = 1;
+    t->ready_bit = 1u << (e - io->slots);
     t->server = server;
     t->name = strdup(name);
     t->pem = pem ? strdup(pem) : NULL;

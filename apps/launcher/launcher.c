@@ -12,7 +12,7 @@
 #include <cz/appmod.h>
 #include <cz/kernel.h>
 #include <cz/ui.h>
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
 #include <cz/jsapp.h>
 #endif
 #include <cz/gfx.h>
@@ -98,7 +98,7 @@ static void collect_apps(void)
         }
         apps[j] = a;
     }
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
     /* Only scan names and stat main.js. Never run scripts at boot. */
     napps += cz_jsapp_scan(apps+napps,MAX_APPS-napps);
 #endif
@@ -687,7 +687,7 @@ static void launch_selected(void)
     const cz_app_t *a = apps[st.sel];
     last_sel = a;
     int rc;
-#ifdef CZ_NODE
+#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
     if (a->id[0] == '/') rc = cz_jsapp_launch(a->id);
     else
 #endif
