@@ -19,7 +19,7 @@ int sl_reads(const sl_ins_t *s, i32 r[3])
     r[0] = s->a; r[1] = s->b; r[2] = s->c;
     switch (s->op) {
     case SL_NOP: case SL_UNIF: case SL_VARY: case SL_LOOP: case SL_ENDSKIP: return 0;
-    case SL_MOV: case SL_FTOI: case SL_ITOF: case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2: case SL_ENDLOOP: case SL_SKIP: return 1;
+    case SL_MOV: case SL_FTOI: case SL_ITOF: case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2: case SL_BYTE: case SL_ALPHA: case SL_ENDLOOP: case SL_SKIP: return 1;
     case SL_SEL: case SL_COLOR: return 3;
     default: return 2;
     }
@@ -29,7 +29,7 @@ static bool pure(const sl_ins_t *s) { return s->op >= SL_FADD && s->op <= SL_SEL
 
 static u32 cost_of(const sl_ins_t *s)
 {
-    return s->op == SL_SEL ? 2 : s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_NOP ? 0 : s->op == SL_ENDLOOP || s->op == SL_SKIP ? 5 : s->op >= SL_RCP && s->op <= SL_LOG2 ? 2 : 1;
+    return s->op == SL_SEL ? 2 : s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_NOP ? 0 : s->op == SL_ENDLOOP || s->op == SL_SKIP ? 5 : s->op == SL_TEX ? 8 : s->op >= SL_RCP && s->op <= SL_LOG2 ? 2 : 1;
 }
 
 u32 sl_cost(const sl_ins_t *s, i32 n)
@@ -55,7 +55,7 @@ bool sl_sweep(sl_ins_t *ins, i32 *count, i32 nv)
         bool used[DEEP];
         for (i32 i = all - 1; i >= 0; i--) {
             const sl_ins_t *s = &ins[i];
-            bool on = keep[i] || s->op == SL_COLOR || s->op == SL_VARY || (s->d >= 0 && live[s->d]);
+            bool on = keep[i] || s->op == SL_COLOR || s->op == SL_ALPHA || s->op == SL_VARY || (s->d >= 0 && live[s->d]);
             if (s->op == SL_ENDLOOP || s->op == SL_ENDSKIP) {
                 open[d] = i;
                 used[d++] = keep[i];
@@ -238,6 +238,15 @@ static i32 out_of_loops(const sl_ins_t *s, i32 n, i32 nv, val_t *v, sl_ins_t *to
     return out;
 }
 
+void sl_lists(sl_prog_t *p)
+{
+    p->inputs = p->lookups = 0;
+    for (u32 i = 0; i < p->n; i++) {
+        if (p->ins[i].op == SL_UNIF) p->input[p->inputs++] = (u8)p->ins[i].a;
+        if (p->ins[i].op == SL_TEX) p->lookup[p->lookups++] = p->ins[i].cc;
+    }
+}
+
 bool sl_tidy(sl_prog_t *p, i32 frame, bool loops)
 {
     const size_t room = p->nraw + MAX_OWN + 1;
@@ -260,25 +269,24 @@ bool sl_tidy(sl_prog_t *p, i32 frame, bool loops)
         p->ins = a;
         a = NULL;
         p->n = (u32)n;
-        p->inputs = 0;
-        for (i32 i = 0; i < n; i++) if (p->ins[i].op == SL_UNIF) p->input[p->inputs++] = (u8)p->ins[i].a;
+        sl_lists(p);
         p->cost = sl_cost(p->ins, n);
     }
     cz_free(v); cz_free(at); cz_free(a); cz_free(b);
     return n >= 0;
 }
 
-void sl_inputs(const sl_prog_t *p, const u32 *u, float t, u32 frame, int w, int h, u32 *in)
+void sl_inputs(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int w, int h, u32 *in)
 {
     u32 x[MAX_PRE];
-    #define GET(r) ((r) < 0 ? p->k[~(r)] : (r) >= SL_PRE_INPUT ? sl_input((u32)((r) - SL_PRE_INPUT), u, t, frame, w, h) : x[r])
+    #define GET(r) ((r) < 0 ? p->k[~(r)] : (r) >= SL_PRE_INPUT ? sl_input((u32)((r) - SL_PRE_INPUT), u, t, frame, bind, w, h) : x[r])
     for (u32 i = 0; i < p->npre; i++) {
         const sl_ins_t *s = &p->pre[i];
         x[i] = s->op == SL_SEL ? sl_cond(s->cc, GET(s->a)) ? GET(s->b) : GET(s->c) : sl_alu(s->op, GET(s->a), GET(s->b));
     }
     for (u32 i = 0; i < p->inputs; i++) {
         const u32 id = p->input[i];
-        in[i] = id >= SL_U_OWN && id < SL_U_TIME ? x[p->own[id - SL_U_OWN]] : sl_input(id, u, t, frame, w, h);
+        in[i] = id >= SL_U_OWN && id < SL_U_TIME ? x[p->own[id - SL_U_OWN]] : sl_input(id, u, t, frame, bind, w, h);
     }
     #undef GET
 }

@@ -5,6 +5,7 @@
  * land where the wireframe of the emulator draws it, in the same colour. */
 #include "../../../lib/tgl/wire.c"
 #include <cz/kernel.h>
+#include <cz/mem.h>
 #include <cz/soc.h>
 #include <cz/ui.h>
 #include <stdio.h>
@@ -294,6 +295,178 @@ static void own_shader(void)
     tgl_run_close(r);
 }
 
+/* A pass into a target: its tiles, its textures, its corners; the GL frame
+ * around it is not disturbed. */
+static void passes(void)
+{
+    static const char src[] =
+        "int s, a[2]; void setup(void) { s = tglFragmentShader(\"uniform float k; uniform sampler2D p; void main() { gl_FragColor = texture(p, gl_FragCoord.xy / iResolution.xy) * k; }\");"
+        "a[0] = tglTarget(96, 64); a[1] = tglTarget(96, 64); }"
+        "void draw(float t) { float k = .5; glBegin(GL_TRIANGLES); glVertex3f(0, 0, 0); glVertex3f(1, 0, 0); glVertex3f(0, 1, 0); glEnd();"
+        "tglTexture(0, a[0], GL_LINEAR); tglPass(a[1], s, &k, 1); if (tglFrame() == 1) tglShader(s, &k, 1); }";
+    tgl_error_t err;
+    cz_v3d_mock_reset(0, 0);
+    tgl_run_t *r = tgl_run_open(src, sizeof(src) - 1, 320, 170, &host, &err);
+    CHECK(r, "passes: %s", err.msg);
+    if (!r) return;
+    const sl_prog_t *p = r->shaders[0];
+    CHECK(p->lookups == 1 && p->inputs == 3, "passes: %u inputs", p->inputs);
+    u32 len, n, w, h;
+    CHECK(!tgl_run_frame(r, 0, 0, &err) && r->m.triangles == 1 && r->m.vertices == 3, "passes: the GL frame, %s", err.msg);
+    CHECK(!tgl_run_frame(r, 0, 0, &err), "passes: %s", err.msg);     /* the last pass is the picture's */
+    const u8 *rcl = cz_v3d_rcl_bytes(&len);
+    CHECK(rcl[14] == 113 && (rcl[23] & 0xcf) == (2 << 2) && rcl[19] == (320 & 255) && rcl[20] == 320 >> 8, "passes: the picture is RGB565 in rows: %02x", rcl[23]);
+    /* now the driver by itself */
+    const float in[3] = { .5f, 96, 64 };
+    cz_v3d_pass_t q = { .target = r->target[1], .uniforms = (const u32 *)(const void *)in, .num_uniforms = 3, .tex = { r->target[0] }, .linear = { true } };
+    cz_v3d_stats_t st;
+    CHECK(!cz_v3d_user_pass(&q, &st) && st.tile_count == 2, "a pass of %u tiles", st.tile_count);
+    rcl = cz_v3d_rcl_bytes(&len);
+    const u8 *mem = cz_v3d_target_memory(r->target[1], &w, &h);
+    u32 bus;
+    memcpy(&bus, rcl + 15, 4);
+    CHECK(rcl[14] == 113 && bus == CZ_DMA_BUS(mem) && !(bus & 4095) && rcl[19] == 96 && rcl[21] == 64 && (rcl[23] & 0xcf) == (1 << 2 | 1 << 6), "a target is RGBA8888 in tiles: %02x", rcl[23]);
+    CHECK(rcl[len - 3] == 25 && rcl[len - 2] == 1 && rcl[len - 1] == 0, "the last store ends the frame");
+    const u32 *u = cz_v3d_uniforms_ptr(&n);
+    u32 want[2];
+    cz_v3d_tex_config(r->target[0], CZ_V3D_TEX_MODE(CZ_V3D_TEX_CLAMP, CZ_V3D_TEX_CLAMP, CZ_V3D_TEX_LINEAR, false), want);
+    CHECK(n == 5 && !memcmp(u, in, 12) && !memcmp(u + 3, want, 8), "the driver adds where the texture is: %u words", n);
+    /* what it refuses; nothing is started */
+    q.tex[0] = q.target; CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EINVAL, "reading the target it draws into");
+    q.tex[0] = 0; CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EINVAL, "no texture");
+    q.tex[0] = 99; CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EINVAL, "a texture that is not there");
+    q.tex[0] = r->target[0]; q.num_uniforms = 2; CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EINVAL, "too few uniforms");
+    q.num_uniforms = 3; q.target = 99; CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EINVAL, "a target that is not there");
+    const int tex = cz_v3d_tex_create(64, 64);
+    q.target = tex; CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EINVAL, "a texture is not a target");
+    cz_v3d_tex_free(tex);
+    q.target = 0; CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EINVAL, "nowhere to draw");
+    cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(NULL);
+    cz_v3d_frame_t f = { .verts = vb, .count = 6, .mode = CZ_V3D_PRIM_TRIANGLES, .w = 320, .h = 170, .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl),
+                         .store_ms = true, .fs_id = CZ_V3D_FS_USER, .uniforms = q.uniforms, .num_uniforms = 3 };
+    CHECK(cz_v3d_submit_frame(&f, NULL) == -CZ_EINVAL, "a program with lookups the old way");
+    static const u8 unit = 4;
+    CHECK(cz_v3d_user_shader_tex(p->code, p->words, 3, &unit, 1) == -CZ_EINVAL, "a unit that is not there");
+    CHECK(cz_v3d_user_shader(p->code, p->words, 3) == -CZ_EINVAL, "lookups that are not declared");
+    q.target = r->target[1];
+    cz_v3d_lend(true);
+    CHECK(cz_v3d_user_pass(&q, NULL) == -CZ_EBUSY, "the V3D is lent");
+    cz_v3d_lend(false);
+    /* a hang: an error, and everything can be freed and used again */
+    cz_v3d_mock_reset(1, 0);
+    CHECK(tgl_run_frame(r, 0, 0, &err) && strstr(err.msg, "tglPass: the V3D did not finish"), "a hang: %s", err.msg);
+    cz_v3d_mock_reset(0, 0);
+    tgl_run_close(r);
+    CHECK(!cz_v3d_target_memory(1, &w, &h) && !cz_v3d_target_memory(2, &w, &h), "closing after a hang frees the targets");
+    r = tgl_run_open(src, sizeof(src) - 1, 320, 170, &host, &err);
+    CHECK(r && !tgl_run_frame(r, 0, 0, &err), "after a hang: %s", err.msg);
+    if (!r) return;
+    /* with the DMA chain on: passes take the V3D back */
+    memset(&C, 0, sizeof(C));
+    tgl_run_direct(r, true);
+    for (int i = 0; i < 12; i++) CHECK(!tgl_run_frame(r, 0, 0, &err) && !tgl_run_direct_active(r) && r->m.triangles == (i ? 1 : 2), "direct: %s, %u triangles", err.msg, r->m.triangles);
+    tgl_run_close(r);
+    CHECK(!cz_v3d_target_memory(1, &w, &h) && !cz_v3d_target_memory(2, &w, &h), "closing frees the targets");
+}
+
+/* Programs that take turns, as a step into a target and the picture of it do
+ * in every frame: the driver checks and copies each once, and every pass runs
+ * its own; a program that reads textures has one for targets, which rounds to
+ * bytes, and a shorter one for the screen. */
+static bool chosen(const sl_prog_t *p, bool target)        /* the next pass's */
+{
+    u32 words, n;
+    const u64 *want = sl_code(p, target, &n), *code = cz_v3d_fs_code_for(CZ_V3D_FS_USER, &words);
+    return code && words == n && !memcmp(code, want, n * 8);
+}
+static bool runs(const sl_prog_t *p, bool target)          /* the last pass ran it */
+{
+    u32 words, len, bus;
+    const u8 *rec = cz_v3d_shader_record(&len);
+    memcpy(&bus, rec + 4, 4);
+    return chosen(p, target) && bus == CZ_DMA_BUS(cz_v3d_fs_code_for(CZ_V3D_FS_USER, &words));
+}
+static void turns(void)
+{
+    static const char src[] =
+        "int s[6], show, a[2], now; void setup(void) { char t[200]; for (int i = 0; i < 6; i++) {"
+        "sprintf(t, \"uniform sampler2D p; void main() { gl_FragColor = texelFetch(p, ivec2(gl_FragCoord.xy), 0) + %d. / 255.; }\", i); s[i] = tglFragmentShader(t); }"
+        "show = tglFragmentShader(\"uniform sampler2D p; void main() { gl_FragColor = texture(p, gl_FragCoord.xy / iResolution.xy); }\");"
+        "a[0] = tglTarget(64, 64); a[1] = tglTarget(64, 64); }"
+        "void draw(float t) { int f = tglFrame(), many = f < 20 ? 2 : 6; for (int i = 0; i < 4; i++) {"
+        "tglTexture(0, a[now], GL_NEAREST); tglPass(a[!now], s[(f + i) % many], 0, 0); now = !now; }"
+        "tglTexture(0, a[now], GL_LINEAR); tglShader(f % 5 == 4 ? s[0] : show, 0, 0); }";
+    tgl_error_t err;
+    cz_v3d_mock_reset(0, 0);
+    tgl_run_t *r = tgl_run_open(src, sizeof(src) - 1, 320, 170, &host, &err);
+    CHECK(r, "turns: %s", err.msg);
+    if (!r) return;
+    const sl_prog_t *show = r->shaders[6];
+    CHECK(show && show->plain && show->plain_words < show->words && r->shaders[0]->plain, "turns: a program for the screen");
+    u32 loads = cz_v3d_user_loads();
+    for (int i = 0; i < 20; i++) {              /* s[0], s[1], show; in frame 4 also s[0] for the screen */
+        CHECK(!tgl_run_frame(r, 0, 0, &err), "turns: %s", err.msg);
+        CHECK(runs(i % 5 == 4 ? r->shaders[0] : show, false), "turns: the picture's program in frame %d", i);
+        if (i == 0) CHECK(cz_v3d_user_loads() == loads + 3, "turns: 3 programs came, %u", cz_v3d_user_loads() - loads);
+        if (i == 4) CHECK(cz_v3d_user_loads() == loads + 4, "turns: the screen's s[0] is another, %u", cz_v3d_user_loads() - loads);
+    }
+    CHECK(cz_v3d_user_loads() == loads + 4, "turns: 100 passes with 4 programs, %u checked and copied", cz_v3d_user_loads() - loads);
+    /* the driver by itself: the one asked for last runs, whichever was there */
+    for (int i = 0; i < 12; i++) {
+        const sl_prog_t *p = r->shaders[i % 3];
+        CHECK(!tgl_load_shader(p, true) && chosen(p, true), "turns: program %d is found again", i % 3);
+        const float in[4] = { 64, 64, 0, 0 };
+        cz_v3d_pass_t q = { .target = r->target[1], .uniforms = (const u32 *)(const void *)in, .num_uniforms = p->inputs, .tex = { r->target[0] } };
+        CHECK(!cz_v3d_user_pass(&q, NULL) && runs(p, true), "turns: its pass");
+    }
+    /* more programs than the driver keeps: the oldest go, and come again */
+    loads = cz_v3d_user_loads();
+    for (int i = 20; i < 40; i++) CHECK(!tgl_run_frame(r, 0, 0, &err) && runs(i % 5 == 4 ? r->shaders[0] : show, false), "turns: 7 programs, frame %d: %s", i, err.msg);
+    CHECK(cz_v3d_user_loads() > loads + 20, "turns: programs made room for each other, %u", cz_v3d_user_loads() - loads);
+    /* a program that is not allowed is not found either, and the one before it stays */
+    const sl_prog_t *p = r->shaders[1];
+    CHECK(!tgl_load_shader(p, true) && chosen(p, true), "turns: a good one");
+    u64 *bad = malloc(p->words * 8);
+    memcpy(bad, p->code, p->words * 8);
+    bad[4] = (bad[4] & ~(63ull << 38)) | 50ull << 38;      /* a write to the VPM's address */
+    loads = cz_v3d_user_loads();
+    CHECK(cz_v3d_user_shader_tex(bad, p->words, p->inputs, p->lookup, p->lookups) == -CZ_EINVAL && chosen(p, true) && cz_v3d_user_loads() == loads, "turns: a bad program");
+    CHECK(cz_v3d_user_shader_tex(p->code, p->words, p->inputs + 1, p->lookup, p->lookups) == -CZ_EINVAL, "turns: the same words with another number of uniforms");
+    free(bad);
+    tgl_run_close(r);
+}
+
+/* tests/device/passbench.c from its first frame to its last: a line for each
+ * phase, and in none of them a program is checked and copied frame by frame. */
+static char said[4096];
+static void say(void *user, const char *t, size_t n)
+{
+    const size_t have = strlen(said);
+    memcpy(said + have, t, CZ_MIN(n, sizeof(said) - 1 - have));
+}
+static void passbench(const char *src, size_t n)
+{
+    const tgl_host_t talk = { .print = say, .frame_limit_ms = 60000 };
+    tgl_error_t err;
+    cz_v3d_mock_reset(0, 0);
+    memset(said, 0, sizeof(said));
+    tgl_run_t *r = tgl_run_open(src, n, 320, 170, &talk, &err);
+    CHECK(r, "passbench: %d: %s", err.line, err.msg);
+    if (!r) return;
+    const u32 loads = cz_v3d_user_loads();
+    u32 passes = 0;
+    for (int i = 0; i < 960; i++) {
+        CHECK(!tgl_run_frame(r, (float)i / 30, 0, &err), "passbench: frame %d: %s", i, err.msg);
+        passes += r->passes + 1;
+    }
+    int lines = 0, phase, frame, many, each, rest;
+    for (const char *at = said; (at = strstr(at, "bench ")); at += 6)
+        if (sscanf(at, "bench %d: frame %d us, %d passes of %d us, rest %d us;", &phase, &frame, &many, &each, &rest) == 5 && phase == lines) lines++;
+    CHECK(lines == 11 && strlen(said) < 2048, "passbench: %d lines, %zu characters (tgl run keeps 2048)\n%s", lines, strlen(said), said);
+    CHECK(passes > 4000 && cz_v3d_user_loads() - loads < 24, "passbench: %u passes, %u programs checked and copied", passes, cz_v3d_user_loads() - loads);
+    tgl_run_close(r);
+}
+
 static const char spin[] =
     "void draw(float t) { int f = tglFrame(); %s"
     "glLoadIdentity(); glRotatef(t * 90, 0, 0, 1); glBegin(GL_TRIANGLES);"
@@ -352,6 +525,8 @@ static void direct_changes(void)
 int main(int argc, char **argv)
 {
     own_shader();
+    passes();
+    turns();
     tgl_error_t err;
     for (int i = 1; i < argc; i++) {
         FILE *in = fopen(argv[i], "rb");
@@ -361,6 +536,7 @@ int main(int argc, char **argv)
         const char *name = strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1 : argv[i];
         const bool gl = strstr(argv[i], "/gl/");            /* as people write them */
         if (!strcmp(name, "v3dbench.c")) bench(src, n);
+        if (!strcmp(name, "passbench.c")) passbench(src, n);
         cz_v3d_mock_reset(0, 0);
         tgl_run_t *r = tgl_run_open(src, n, 320, 170, &host, &err);
         CHECK(r && r->gpu, "%s: %s", name, err.msg);
@@ -375,7 +551,7 @@ int main(int argc, char **argv)
         CHECK(m.v3d_permille <= 1000 && m.qpu_permille >= -1 && m.qpu_permille <= 1000, "%s: %u %d", name, m.v3d_permille, m.qpu_permille);
         CHECK(tgl_run_pixels(r) == cz_gl_output(r->gl), "%s: the picture is the GPU's buffer", name);
         tgl_run_close(r);
-        if (!gl) direct(name, src, n, !strcmp(name, "cube.c") || !strcmp(name, "torus.c") || !strcmp(name, "v3dbench.c"));
+        if (!gl && strcmp(name, "passbench.c")) direct(name, src, n, !strcmp(name, "cube.c") || !strcmp(name, "torus.c") || !strcmp(name, "v3dbench.c"));
     }
     direct_changes();
     /* a GPU that hangs: an error, not a frozen editor; the next run is fine */

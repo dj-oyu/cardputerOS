@@ -1,5 +1,5 @@
 // A fragment shader of your own: the V3D's 12 QPUs compute every pixel, the C
-// code only passes numbers.  GLSL as on Shadertoy, without textures.
+// code only passes numbers.  GLSL as on Shadertoy.
 static const char *glsl = R"(
 uniform vec2 look;
 uniform float melt;

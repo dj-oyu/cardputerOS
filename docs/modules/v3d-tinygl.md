@@ -136,6 +136,13 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - **Shaders from outside** (`CZ_V3D_FS_USER`): `cz_v3d_user_shader()` checks and loads a program made at run time, today those of
   sketches ([tgl.md](tgl.md#shaders)). Two things to know for any new shader (run 63): interpolated varyings are off by
   more than 1/512 for most pixels, so a pixel coordinate has to be rounded, and `FTOI` keeps the low 32 bits of a number that is too large.
+  A third one (run 70): the 8-bit colour pack is `floor(256 v + .5 - floor(4 v) / 4)`, not the nearest byte.
+- **Render to texture**: `cz_v3d_target_create()` (`cz/v3d_tex.h`) makes a texture the V3D can draw into (RGBA8888, T format, one level, sizes in steps of
+  32 up to 320 x 192, cleared to 0). `cz_v3d_user_pass()` runs the loaded program over it, or over an RGB565 buffer, and returns when the V3D has
+  finished. Programs with lookups are loaded with `cz_v3d_user_shader_tex()`, which names the texture of each lookup; the driver appends the TMU's
+  parameter words to the uniforms, so a program never holds an address, and refuses a pass that reads its own target. Such a program
+  cannot be used with `cz_v3d_submit_frame()`. The last 4 programs stay loaded: one that comes again (same words, uniforms and lookups, by a
+  64-bit hash) is neither checked nor copied again. Sketches use this as [targets](tgl.md#targets-a-shader-reads-what-another-one-drew).
 - **What the driver derives** (`v3d_rth_derive`, before every frame), so any scene written against the
   uniforms gets it without help: the stream's own bus address (word 0); the sun's frame and a
   per-sphere shadow table in it (a sphere blocks the sun from a point when it lies ahead along L and

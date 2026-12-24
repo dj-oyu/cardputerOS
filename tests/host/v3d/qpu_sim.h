@@ -407,7 +407,8 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 if (pipe == 1 && pm && pack >= 4u && pack <= 7u) {
                     float f = v.f;
                     f = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
-                    const uint32_t byte = (uint32_t)lrintf(f * 255.0f);
+                    /* as measured on the device to 1/32 (docs/modules/tgl.md); a tie goes down there */
+                    const uint32_t byte = (uint32_t)floorf(f * 256.0f + 0.5f - floorf(f * 4.0f) / 4.0f - 1.0f / 64);
                     const uint32_t sh = (pack - 4u) * 8u;
                     if (waddr != 34u)
                         QSIM_FAIL("pc %u: colour pack only into r2", pc);
@@ -416,7 +417,7 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
                 }
                 if (pipe == 1 && pm && pack == 3u) {
                     const float f = v.f < 0.0f ? 0.0f : (v.f > 1.0f ? 1.0f : v.f);
-                    v.u = (uint32_t)lrintf(f * 255.0f) * 0x01010101u;
+                    v.u = (uint32_t)floorf(f * 256.0f + 0.5f - floorf(f * 4.0f) / 4.0f - 1.0f / 64) * 0x01010101u;
                 } else if (pipe == 1 && pm)
                     QSIM_FAIL("pc %u: pack %u not modelled", pc, pack);
                 if (waddr < 32u) {

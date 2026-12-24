@@ -262,8 +262,9 @@ V3D's two passes, triangles, draws, memory, and the SoC temperature. The emulato
 of the same triangles and shows `--` for the V3D.
 
 A sketch can also bring a fragment shader, a short GLSL text as on Shadertoy, for the whole picture: `tglShader(tglFragmentShader(R"(...)"), uniforms, count)`.
-The V3D computes every pixel, and F5 shows it at once; `examples/tinygl/shader.c` is a sample (about 30 fps). There are no textures:
-[the language and its limits](modules/tgl.md#shaders). The emulator computes such pictures on the CPU, in coarse blocks.
+The V3D computes every pixel, and F5 shows it at once; `examples/tinygl/shader.c` is a sample (about 30 fps), `moon.c` another one.
+A shader can also draw into a picture that the next one reads, for things that flow or grow: `ink.c`, with `tglTarget()`, `tglPass()` and `tglTexture()`.
+Picture files cannot be loaded. [The language and its limits](modules/tgl.md#shaders). The emulator computes such pictures on the CPU, in coarse blocks.
 F5 in an empty `.c` file offers a starter with triangles or with a shader. Inside of the shader's text Ctrl+Space lists the GLSL functions.
 
 In the shell, `tgl run /sd/gl/cube.c --shot /sd/cube.png` runs a sketch without showing it and prints the measurements as
@@ -1780,6 +1781,7 @@ v3dbench path cpu         # TinyGL's vertex work on the CPU (qpu, the default: o
 v3d dmaloop 10            # 10 s of a spinning cube drawn and sent to the LCD by DMA alone
 v3d dmaloop 6 time        # where a frame's time goes (empty: without the cube, overlap: draw and send at once)
 tgl show /sd/gl/cube.c 10 # the same for a sketch whose vertices do not change (--fast: no frame limit)
+tgl show /sd/gl/ink.c 5 --live  # any sketch frame by frame, as the preview shows it: frames a second and the CPU's time for one
 v3d panelcheck            # the V3D writing the LCD's byte order, checked against plain RGB565
 ```
 

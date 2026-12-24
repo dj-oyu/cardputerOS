@@ -100,6 +100,7 @@ void tgl_run_close(tgl_run_t *r)
     tgl_run_direct(r, false);
     if (r->perf) cz_v3d_perf_enable(false);
     gl1_close(r);
+    tgl_targets_close(r);
     tgl_glut_close(r);
     for (int i = 0; i < TGL_SHADERS; i++) sl_free(r->shaders[i]);
     cz_gl_destroy(r->gl);
@@ -124,7 +125,7 @@ static void shade_cpu(tgl_run_t *r, const sl_prog_t *p)
 {
     int step = 1;
     while (step < 8 && (u64)p->cost * (u32)(r->w * r->h) > 60000000ull * (u32)(step * step)) step *= 2;
-    if (!sl_draw(p, &r->uniforms[0].u, r->t, r->m.frames, r->pixels, r->w, r->h, step)) fill(r);
+    if (!sl_draw(p, &r->uniforms[0].u, r->t, r->m.frames, &r->shown_bind, r->pixels, r->w, r->h, step)) fill(r);
     r->shown = r->pixels;
 }
 
@@ -134,14 +135,14 @@ static int shade(tgl_run_t *r)
 {
     const sl_prog_t *p = own_shader(r);
     u32 in[SL_MAX_INPUTS];
+    if (p && p->lookups) {
+        const int rc = tgl_shader_pass(r, p, &r->uniforms[0].u, &r->shown_bind, 0);
+        return rc < 0 ? rc : 2;
+    }
     if (p) {
-        if (r->loaded != p) {
-            r->loaded = NULL;
-            const int rc = cz_v3d_user_shader(p->code, p->words, p->inputs);
-            if (rc) return rc;
-            r->loaded = p;
-        }
-        sl_inputs(p, &r->uniforms[0].u, r->t, r->m.frames, r->w, r->h, in);
+        const int rc = tgl_load_shader(p, false);
+        if (rc) return rc;
+        sl_inputs(p, &r->uniforms[0].u, r->t, r->m.frames, &r->shown_bind, r->w, r->h, in);
     }
     u32 cap = 0;
     cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);
@@ -167,12 +168,13 @@ static int shade(tgl_run_t *r)
 static void measure(tgl_run_t *r, u64 now)
 {
     tgl_metrics_t *m = &r->m;
-    if (r->gpu && m->bin_us) {
+    cz_v3d_stats_t st;
+    if (r->gpu && m->bin_us && cz_v3d_last_stats(&st)) {        /* of the last pass */
         u32 ev[CZ_V3D_PERF_MAX], n[CZ_V3D_PERF_MAX];
         const int k = cz_v3d_perf_read(ev, n);
         /* event 13: idle cycles, summed over all QPUs */
         const cz_v3d_info_t *info = cz_v3d_get_info();
-        const u64 all = (u64)m->render_us * (r->v3d_hz / 1000000u) * (info ? info->qpus_total : 0);
+        const u64 all = (u64)st.render_us * (r->v3d_hz / 1000000u) * (info ? info->qpus_total : 0);
         for (int i = 0; i < k; i++)
             if (ev[i] == 13 && all) m->qpu_permille = n[i] >= all ? 0 : (i32)(1000 - (u64)n[i] * 1000 / all);
     }
@@ -208,6 +210,7 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     r->t = t;
     r->keys = keys;
     r->shader = 0;
+    r->passes = r->pass_us = r->pass_bin = r->pass_render = 0;
     cz_gl_begin_frame(r->gl);
     gl1_begin_frame(r);
     tgl_glut_frame(r);
@@ -216,15 +219,18 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     const u64 drawn = cz_time_us();
     if (r->prog->glut && r->m.frames && !r->shader && !r->gl1.cleared && cz_gl_empty(r->gl)) {
         r->m.frames++;                  /* no callback drew: the picture stays */
-        r->m.script_us = (u32)(drawn - start);
-        r->m.bin_us = r->m.render_us = r->m.gpu_us = 0;
+        r->m.script_us = (u32)(drawn - start) - r->pass_us;
+        r->m.bin_us = r->pass_bin;
+        r->m.render_us = r->pass_render;
+        r->m.gpu_us = r->pass_us;
         gl1_drawn(r);
         measure(r, drawn);
         return 0;
     }
     gl1_end_frame(r);
     int tris = cz_gl_end_frame(r->gl, NULL);
-    if (r->direct && (r->shader || tris <= 0)) tgl_direct_pause(r);
+    if (r->direct && r->passes && !r->shader && tris > 0) tris = tgl_direct_plain(r, tris);     /* the next frame wants the V3D too */
+    else if (r->direct && (r->shader || tris <= 0)) tgl_direct_pause(r);
     else if (r->direct) tris = tgl_direct_frame(r, tris);
     if (r->shader && r->gpu && tris >= 0) tris = shade(r);
     gl1_drawn(r);
@@ -240,17 +246,19 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
     cz_gl_frame_info(r->gl, &f);
     m->frames++;
     m->drawn++;
-    m->script_us = (u32)(drawn - start);
+    m->script_us = (u32)(drawn - start) - r->pass_us;
     m->triangles = (u32)tris;
     m->vertices = f.num_verts;
     m->draws = f.num_draws;
     m->dropped = f.dropped;
-    m->bin_us = m->render_us = m->gpu_us = 0;
+    m->bin_us = r->pass_bin;
+    m->render_us = r->pass_render;
+    m->gpu_us = r->pass_us;
     cz_v3d_stats_t st;
     if (r->gpu && tris && !chained && cz_v3d_last_stats(&st)) {
-        m->bin_us = st.bin_us;
-        m->render_us = st.render_us;
-        m->gpu_us = (u32)(done - drawn);
+        m->bin_us += st.bin_us;
+        m->render_us += st.render_us;
+        m->gpu_us += (u32)(done - drawn);
     }
     if (r->gpu && tris) { if (!chained) r->shown = cz_gl_output(r->gl); }
     else {

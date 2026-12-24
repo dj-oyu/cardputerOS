@@ -1,0 +1,32 @@
+# Targets of shaders on the V3D of the real device (about 30 s): tests/device/target.c checks every pixel itself.
+# Needs a kernel with tgltest for the first part:
+#   python3 tools/build.py -B build/tgljit -j8 --strict -D CZ_SELFTEST_TGL
+#   python3 tools/czterm.py put FILE /sd/gl/NAME       for tests/device/target.c, examples/tinygl/{ink,moon,shader}.c, tests/host/tgl/glsl/*.glsl
+#   python3 tools/czterm.py batch -f tests/device/target.czb --out build/hw/target --update build/tgljit/kernel8.img
+version
+# shaders without textures go the old way
+tgltest shaders 0 0 /sd/gl/march.glsl
+@expect shaders: 1 checks, 0 failures
+tgltest shaders 0 0 /sd/gl/exact.glsl
+@expect shaders: 1 checks, 0 failures
+tgl run /sd/gl/target.c --frames 6
+@expect "renderer":"v3d"
+@expect targets: 18 checks, 0 failures
+tgl run /sd/gl/ink.c --frames 70 --shot /sd/gl/ink.png
+@expect "renderer":"v3d"
+@expect step 64 fixed
+@reject "ok":false
+tgl run /sd/gl/moon.c --frames 60 --shot /sd/gl/moon.png
+@expect "renderer":"v3d"
+@reject "ok":false
+tgl run /sd/gl/shader.c --frames 60 --shot /sd/gl/shader.png
+@expect "renderer":"v3d"
+@reject "ok":false
+# opened and closed again and again: the memory stays the same
+free
+tgl run /sd/gl/ink.c --frames 2
+tgl run /sd/gl/ink.c --frames 2
+tgl run /sd/gl/ink.c --frames 2
+free
+v3d tri
+@expect ok=1

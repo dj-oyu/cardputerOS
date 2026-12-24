@@ -393,6 +393,50 @@ static void test_timeout(void)
     cz_v3d_mock_reset(0, 0);
 }
 
+/* What a pass costs the CPU besides its lists: a short list after a long one
+ * leaves nothing of the long one behind it, though the buffer is not cleared
+ * each time; and memory that is not cached is not walked line by line. */
+extern int shim_dma_uncached;
+extern const void *shim_cached;
+extern size_t shim_cache_bytes;
+static void test_pass_overhead(void)
+{
+    cz_v3d_mock_reset(0, 0);
+    u32 cap = 0, len = 0;
+    cz_v3d_nv_vertex_t *vb = cz_v3d_vertex_buffer(&cap);
+    cz_v3d_frame_t f;
+    memset(&f, 0, sizeof(f));
+    f.verts = vb; f.mode = CZ_V3D_PRIM_TRIANGLES; f.out_rgb565 = g_out; f.store_ms = true;
+    static const int size[][2] = { { 320, 170 }, { 64, 64 }, { 128, 96 }, { 64, 64 } };
+    u32 rcl_len[4];
+    for (u32 i = 0; i < 4; i++) {
+        f.w = size[i][0]; f.h = size[i][1]; f.count = 3; f.no_prims = i == 3;
+        fill_triangle(vb, f.w, f.h);
+        CHECK(cz_v3d_submit_frame(&f, NULL) == 0, "frame %u", i);
+        const u8 *rcl = cz_v3d_rcl_bytes(&len);
+        rcl_len[i] = len;
+        u32 nonzero = 0;
+        for (u32 k = len; k < 4096u; k++) nonzero += rcl[k] != 0;
+        CHECK(nonzero == 0, "frame %u: %u bytes of an older render list behind %u", i, nonzero, len);
+        const u8 *bcl = cz_v3d_bcl_bytes(&len);
+        nonzero = 0;
+        for (u32 k = len; k < 4096u; k++) nonzero += bcl[k] != 0;
+        CHECK(nonzero == 0, "frame %u: %u bytes of an older binning list behind %u", i, nonzero, len);
+    }
+    CHECK(rcl_len[0] > rcl_len[2] && rcl_len[2] > rcl_len[1] && rcl_len[1] == rcl_len[3], "the lists were of different lengths");
+
+    f.w = 64; f.h = 64; f.no_prims = false;
+    shim_cache_bytes = 0;
+    CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes > 64u * 1024u, "cached memory is walked as before: %zu bytes", shim_cache_bytes);
+    shim_dma_uncached = 1;
+    shim_cache_bytes = 0;
+    CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 0, "the DMA pool is not: %zu bytes", shim_cache_bytes);
+    shim_cached = g_out;                /* a picture in cached memory must be read from memory again */
+    CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 64u * 64u * 2u, "a cached picture is dropped from the cache: %zu bytes", shim_cache_bytes);
+    shim_cached = NULL;
+    shim_dma_uncached = 0;
+}
+
 /* Early-Z: the bits of the reference guide's packets 96 (16, 17) and 113 (74, 75). */
 static void test_early_z(void)
 {
@@ -995,6 +1039,7 @@ int main(int argc, char **argv)
     test_ident();
     test_frame_lists();
     test_timeout();
+    test_pass_overhead();
     test_early_z();
     test_shader();
     test_pack_switch();

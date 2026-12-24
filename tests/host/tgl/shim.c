@@ -46,10 +46,15 @@ const cz_v3d_info_t *cz_v3d_get_info(void) { return NULL; }
 void cz_sched_stats(cz_sched_stats_t *s) { memset(s, 0, sizeof(*s)); }
 void cz_sleep_ms(u32 ms) { }
 bool cz_display_is_on(void) { return true; }
+void cz_display_wait_idle(void) {}
+void cz_gfx_blit(int x, int y, int w, int h, const u16 *px) {}
+void cz_gfx_present(void) {}
+void cz_ui_request_redraw(void) {}
 bool tgl_run_direct_active(const tgl_run_t *r) { return false; }
 void tgl_run_direct(tgl_run_t *r, bool on) { }
 void tgl_direct_pause(tgl_run_t *r) { }
 int tgl_direct_frame(tgl_run_t *r, int tris) { return tris; }
+int tgl_direct_plain(tgl_run_t *r, int tris) { return tris; }
 /* report.c: only tgl_report() and the PNG writer are run here */
 int cz_open(const char *path, int flags, cz_file_t **out) { FILE *f = fopen(path, "wb"); *out = (cz_file_t *)f; return f ? 0 : -CZ_ENOENT; }
 ssize_t cz_write(cz_file_t *f, const void *p, size_t n) { return (ssize_t)fwrite(p, 1, n, (FILE *)f); }
@@ -72,6 +77,8 @@ size_t shim_strlcpy(char *d, const char *s, size_t n)
 
 /* no V3D: nobody uploads; the scheduler is tested with the shaders (test_shader.c) */
 __attribute__((weak)) int cz_v3d_user_shader(const u64 *code, u32 words, u32 uniforms) { (void)code; (void)words; (void)uniforms; return -CZ_ENODEV; }
+__attribute__((weak)) int cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *units, u32 lookups) { return -CZ_ENODEV; }
+__attribute__((weak)) int cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *s) { return -CZ_ENODEV; }
 __attribute__((weak)) u32 cz_v3d_pack(u64 *code, u32 n) { (void)code; return n; }
 
 /* a thread runs at once, on the caller's stack */

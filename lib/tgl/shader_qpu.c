@@ -5,7 +5,7 @@
  * stays in r4 when it can.  There is nowhere to spill to.  The instructions
  * come out one operation at a time; the driver's scheduler pairs them. */
 #include "shader.h"
-#include "../../drivers/vc/v3d_rt_heavy_shader.h"
+#include "../../drivers/vc/v3d_fx_shader.h"
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/v3d.h>
@@ -66,6 +66,40 @@ static void hoist(qc_t *q, u32 nk, i32 most)
         if (m > 2 && s->c < 0 && reg[~s->c] >= 0) s->c = reg[~s->c];
     }
     for (u32 i = 0; i < nk; i++) if (reg[i] >= 0) q->s[at++] = (sl_ins_t){ .op = SL_MOV, .d = reg[i], .a = ~(i32)i };
+}
+
+/* The pack of a colour gives floor(256 v + .5 - floor(4 v) / 4), measured on
+ * the device: up to 1/4 of a step too much.  Nobody sees that once, but a
+ * picture that is made from the one before it grows.  So a shader that reads
+ * textures rounds by itself: n = trunc(255 v + .5), and (n + 3/8) / 256 gives n,
+ * 1/8 from either edge. */
+enum { ROUND = 4 * 7 };
+const float sl_round_k[SL_ROUND_K] = { 1.f, 255.f, .5f, .375f, 1.f / 256 };
+static void round_bytes(qc_t *q, u32 nk)
+{
+    i32 k[SL_ROUND_K], at = q->n;
+    for (u32 j = 0; j < SL_ROUND_K; j++) {
+        u32 u, i = 0;
+        memcpy(&u, &sl_round_k[j], 4);
+        while (i < nk && q->k[i] != u) i++;
+        k[j] = ~(i32)i;                         /* shader.c has put them there */
+    }
+    for (i32 i = 0; i < q->n; i++) if (q->s[i].op == SL_ALPHA || q->s[i].op == SL_COLOR) at = CZ_MIN(at, i);
+    if (at == q->n) return;
+    const bool alpha = q->s[at].op == SL_ALPHA;
+    i32 *const c[4] = { &q->s[at + alpha].a, &q->s[at + alpha].b, &q->s[at + alpha].c, &q->s[at].a };
+    sl_ins_t add[ROUND];
+    i32 n = 0;
+    for (int j = 0; j < 3 + alpha; j++) {
+        static const u8 op[] = { SL_FMIN, SL_FMUL, SL_FADD, SL_FTOI, SL_ITOF, SL_FADD, SL_FMUL };
+        static const i8 with[] = { 0, 1, 2, -1, -1, 3, 4 };
+        i32 v = *c[j];
+        for (u32 i = 0; i < sizeof(op); i++, v = q->nv++) add[n++] = (sl_ins_t){ .op = op[i], .d = q->nv, .a = v, .b = with[i] < 0 ? 0 : k[with[i]] };
+        *c[j] = v;
+    }
+    memmove(q->s + at + n, q->s + at, (size_t)(q->n - at) * sizeof(*q->s));
+    memcpy(q->s + at, add, (size_t)n * sizeof(*add));
+    q->n += n;
 }
 
 /* Which operation leaves the flags that a later one asks for. */
@@ -136,7 +170,7 @@ static bool allocate(qc_t *q, i32 *peak)
                 i32 r[3];
                 const int m = operands(t, r);
                 if (edge(t)) straight = false;
-                if (sfu(t) && j < v->to) sfu_free = false;
+                if ((sfu(t) || t->op == SL_TEX) && j < v->to) sfu_free = false;
                 if (m != 2 || (t->a != s->d && t->b != s->d) || t->a == t->b) continue;
                 const i32 o = t->a == s->d ? t->b : t->a;
                 if (o < 0) { if (qs_simm_of(q->k[~o]) >= 0) pb++; }
@@ -145,7 +179,8 @@ static bool allocate(qc_t *q, i32 *peak)
             }
             i32 reg = NO_REG;
             for (int r = 0; r < 67; r++) if (held[r] >= 0 && q->v[held[r]].to <= i) { held[r] = -1; now--; }
-            if (sfu(s) && straight && sfu_free) reg = QR_R4;
+            if (s->op == SL_TEX && !(straight && sfu_free)) return false;       /* SL_BYTE reads r4: it never happens */
+            if ((sfu(s) || s->op == SL_TEX) && straight && sfu_free) reg = QR_R4;
             /* a copy of a value that ends here: the same register */
             if (reg < 0 && s->op == SL_MOV && s->a >= 0 && q->v[s->a].to == i) {
                 const i32 o = q->v[s->a].reg;
@@ -187,8 +222,30 @@ static void copy(qc_t *q, qpu_asm_t *a, u32 cond, int d, i32 r)
     else if (q->v[r].reg != d) qx_mov(a, cond, d, q->v[r].reg);
 }
 
+/* A texture coordinate: the TMU also takes the next word of the uniforms. */
+static void coordinate(qc_t *q, qpu_asm_t *a, u32 waddr, i32 r)
+{
+    int x = source(q, a, r);
+    if (QX_IS_SIMM(x)) { qx_mov(a, QPU_COND_ALWAYS, QR_R3, x); x = QR_R3; }
+    v3d_fx_out(a, waddr, x, QPU_COND_ALWAYS);
+}
+static void byte_of_r4(qpu_asm_t *a, u32 k, int to)
+{
+    v3d_qpu_msf_t i = v3d_qpu_idle_pair(QPU_SIG_NONE);
+    int wr_a, wr_b;
+    bool starts;
+    i.pm = true;                            /* unpack r4, not a regfile A read */
+    i.unpack = QPU_UNPACK_R4_8A + k;
+    i.cond_add = QPU_COND_ALWAYS;
+    i.op_add = QPU_OP_ADD_FMAX;
+    i.mux_add_a = i.mux_add_b = QPU_MUX_R4;
+    qa_dest_add(to, &i.waddr_add, &i.ws, &wr_a, &wr_b, &starts);
+    qa_raw(a, v3d_qpu_msf(&i), wr_a, wr_b, false);
+}
+
 static void emit(qc_t *q, qpu_asm_t *a)
 {
+    bool alpha = false;
     static const u8 op_of[] = { [SL_FADD] = QPU_OP_ADD_FADD, [SL_FSUB] = QPU_OP_ADD_FSUB, [SL_FMIN] = QPU_OP_ADD_FMIN, [SL_FMAX] = QPU_OP_ADD_FMAX,
                                 [SL_MAXABS] = QPU_OP_ADD_FMAXABS, [SL_FTOI] = QPU_OP_ADD_FTOI, [SL_ITOF] = QPU_OP_ADD_ITOF, [SL_IADD] = QPU_OP_ADD_ADD,
                                 [SL_AND] = QPU_OP_ADD_AND, [SL_OR] = QPU_OP_ADD_OR, [SL_XOR] = QPU_OP_ADD_XOR };
@@ -213,6 +270,18 @@ static void emit(qc_t *q, qpu_asm_t *a)
             qx_mov(a, QPU_COND_ALWAYS, sfu_of[s->op - SL_RCP], source(q, a, s->a));
             if (to != QR_R4 && to != QR_NOP) qx_mov(a, QPU_COND_ALWAYS, to, QR_R4);
             break;
+        case SL_TEX:                        /* one at a time: the result is in r4 */
+            coordinate(q, a, QPU_W_TMU0_T, s->b);
+            coordinate(q, a, QPU_W_TMU0_S, s->a);
+            qa_nop(a, QPU_SIG_LOAD_TMU0);
+            qa_nop(a, QPU_SIG_NONE);
+            break;
+        case SL_BYTE: byte_of_r4(a, s->cc, to); break;
+        case SL_ALPHA:
+            qx_mov(a, QPU_COND_ALWAYS, QR_R3, source(q, a, s->a));
+            qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R3, 3), -1, -1, false);
+            alpha = true;
+            break;
         case SL_FMUL: { const int x = source(q, a, s->a), y = source(q, a, s->b); qx_alu(a, true, QPU_OP_MUL_FMUL, QPU_COND_ALWAYS, false, to, x, y); break; }
         case SL_SEL:
             if (to == QR_NOP) break;
@@ -233,7 +302,7 @@ static void emit(qc_t *q, qpu_asm_t *a)
                 qx_mov(a, QPU_COND_ALWAYS, QR_R3, x);
                 qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R3, k), -1, -1, false);
             }
-            qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_B, 3), -1, -1, false);
+            if (!alpha) qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_B, 3), -1, -1, false);
             break;
         default: {
             const int x = source(q, a, s->a);
@@ -251,33 +320,43 @@ static void emit(qc_t *q, qpu_asm_t *a)
     qa_raw(a, v3d_qpu_sb_unlock(), -1, -1, false);
 }
 
+/* p->ins as instructions with room for `cap` words: the words, or 0 without registers enough. */
+static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u32 cap, i32 *peak)
+{
+    memcpy(q->s, p->ins, p->n * sizeof(*q->s));
+    q->n = (i32)p->n;
+    q->nv = (i32)p->nv;
+    if (round) round_bytes(q, p->nk);
+    hoist(q, p->nk, most);
+    flags(q);
+    if (!allocate(q, peak)) return 0;
+    qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
+    emit(q, &a);
+    return a.n;
+}
+
 bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
 {
     enum { MOST = 24 };
     /* what is done outside of the pixel needs registers: less and less of it */
     static const struct { u8 frame, loops, most; } steps[] = { { 48, 1, 8 }, { 32, 1, 8 }, { 20, 1, 4 }, { 20, 0, 4 }, { 10, 0, 0 }, { 0, 0, 0 } };
-    const u32 room = p->nraw + SL_MAX_INPUTS + MOST;
+    const u32 room = p->nraw + SL_MAX_INPUTS + MOST + ROUND;
     qc_t q = { .k = p->k };
     q.s = cz_malloc(room * sizeof(*q.s));
     q.f = cz_malloc(room * sizeof(*q.f));
-    q.v = cz_malloc((p->nv + MOST) * sizeof(*q.v));
+    q.v = cz_malloc((p->nv + MOST + ROUND) * sizeof(*q.v));
     p->code = cz_malloc(MAX_WORDS * sizeof(u64));
     bool ok = false;
     i32 peak = 0;
+    u32 n = 0, at = 0;
     err->line = err->col = 0;
     if (!q.s || !q.f || !q.v || !p->code) strlcpy(err->msg, "out of memory", sizeof(err->msg));
     else {
         bool memory = true;
         for (u32 k = 0; !ok && memory && k < CZ_ARRAY_SIZE(steps); k++) {
           if (!(memory = sl_tidy(p, steps[k].frame, steps[k].loops))) break;
-          for (i32 most = MOST; !ok && most >= steps[k].most; most -= 4) {
-            memcpy(q.s, p->ins, p->n * sizeof(*q.s));
-            q.n = (i32)p->n;
-            q.nv = (i32)p->nv;
-            hoist(&q, p->nk, most);
-            flags(&q);
-            ok = allocate(&q, &peak);
-          }
+          at = k;
+          for (i32 most = MOST; !ok && most >= steps[k].most; most -= 4) ok = (n = build(&q, p, p->lookups != 0, most, p->code, MAX_WORDS, &peak)) != 0;
         }
         if (!memory) strlcpy(err->msg, "out of memory", sizeof(err->msg));
         else if (ok && p->cost > SL_MAX_COST) {
@@ -285,11 +364,22 @@ bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
             ok = false;
         } else if (!ok) snprintf(err->msg, sizeof(err->msg), "too many values at the same time (%d registers): fewer variables, or compute them again", 62);
         else {
-            qpu_asm_t a = { p->code, 0, MAX_WORDS, -1, -1, 0 };
-            emit(&q, &a);
-            ok = a.n <= MAX_WORDS;
-            p->words = ok ? cz_v3d_pack(p->code, a.n) : 0;
+            ok = n <= MAX_WORDS;
+            p->words = ok ? cz_v3d_pack(p->code, n) : 0;
             if (!ok) snprintf(err->msg, sizeof(err->msg), "too long: more than %u instructions; fewer calls, or a loop", (unsigned)MAX_WORDS);
+        }
+        /* The same for the screen, which keeps 5 or 6 bits of a colour: no
+         * rounding to bytes.  Same inputs and lookups; without it the other
+         * program draws the screen too. */
+        u64 *plain = ok && p->lookups ? cz_malloc(MAX_WORDS * sizeof(u64)) : NULL;
+        if (plain) {
+            n = 0;
+            for (i32 most = MOST; !n && most >= steps[at].most; most -= 4) n = build(&q, p, false, most, plain, MAX_WORDS, &peak);
+            if (n && n <= MAX_WORDS && (p->plain = cz_malloc((n = cz_v3d_pack(plain, n)) * sizeof(u64)))) {
+                memcpy(p->plain, plain, n * sizeof(u64));
+                p->plain_words = n;
+            }
+            cz_free(plain);
         }
     }
     cz_free(q.s);

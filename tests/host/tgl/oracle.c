@@ -20,7 +20,7 @@ int main(void)
     sl_prog_t *p = sl_compile(text, strlen(text), &err);
     if (!p || !sl_qpu(p, &err)) { printf("-1 %d: %s\n", err.line, err.msg); return 0; }
     /* a wide shader's 16 lanes must not touch each other: every pixel, some rows */
-    if (!sl_draw(p, u, 1.3f, 7, px, W, H, 1)) return 1;
+    if (!sl_draw(p, u, 1.3f, 7, NULL, px, W, H, 1)) return 1;
     int off = 0, all = 0, fx = 0, fy = 0;
     for (int y = 2; y < H; y += STEP) for (int x = 0; x < W; x += small ? 1 : 3) {
         float c[3];

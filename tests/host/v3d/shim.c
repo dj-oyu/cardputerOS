@@ -67,9 +67,16 @@ size_t cz_malloc_usable_size(void *p) { (void)p; return 0; }
 void cz_heap_stats(cz_heap_stats_t *st) { memset(st, 0, sizeof(*st)); }
 void cz_dma_stats(cz_heap_stats_t *st) { memset(st, 0, sizeof(*st)); }
 
-void cz_dcache_clean(const void *a, size_t n) { (void)a; (void)n; }
-void cz_dcache_invalidate(void *a, size_t n) { (void)a; (void)n; }
-void cz_dcache_clean_invalidate(const void *a, size_t n) { (void)a; (void)n; }
+/* How much of the cache the driver walks.  On the device the memory of
+ * cz_dma_alloc() is not cached; here a test says so (shim_dma_uncached), and
+ * names the one buffer that is from somewhere else (shim_cached). */
+int shim_dma_uncached;
+const void *shim_cached;
+size_t shim_cache_bytes;
+bool cz_v3d_mock_cached(const void *p) { return !shim_dma_uncached || p == shim_cached; }
+void cz_dcache_clean(const void *a, size_t n) { (void)a; shim_cache_bytes += n; }
+void cz_dcache_invalidate(void *a, size_t n) { (void)a; shim_cache_bytes += n; }
+void cz_dcache_clean_invalidate(const void *a, size_t n) { (void)a; shim_cache_bytes += n; }
 
 /* Mailbox: the QPU enable tag succeeds, everything else is unsupported. */
 int mock_mbox_qpu_enable_ok = 1;

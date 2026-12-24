@@ -11,7 +11,8 @@ void draw(float t) { ... }                          /* every frame, t in seconds
 
 or an ordinary GLUT program, with `main()`, `glutDisplayFunc()` and `glutMainLoop()`.
 
-`examples/tinygl` has `cube.c`, `waves.c`, `torus.c`, `shader.c` (a fragment shader of its own) and `v3dbench.c`. The last one is the V3D benchmark
+`examples/tinygl` has `cube.c`, `waves.c`, `torus.c`, `shader.c` (a fragment shader of its own), `ink.c` (shaders
+that read what the one before drew), `moon.c` (a moon and its picture on water, from eleven numbers) and `v3dbench.c`. The last one is the V3D benchmark
 (`userapps/v3d_bench`) in the VM: its scene functions are copied unchanged, and a short prelude supplies the kernel's
 types and calls. Left/Right change the scene, Up/Down zoom, and `#define SCENE` picks the first one for `tgl run`.
 Scene 7 is `v3dbench stress`. After a change to the app's scenes, copy them over: the host suite compares the two files.
@@ -25,7 +26,7 @@ arguments, `#if` and `#ifdef`. `double` is `float` and `long long` is 32 bits. `
 There are no bit fields and no variable-length arrays.
 
 `tgl api` prints every function and constant: `gl*`, `glu*`, `glut*`, the C library, and
-`tglTime tglDelta tglFrame tglWidth tglHeight tglKey tglFps tglShader tglFragmentShader`. C++'s raw strings, `R"(...)"`, are accepted for shader texts.
+`tglTime tglDelta tglFrame tglWidth tglHeight tglKey tglFps tglShader tglFragmentShader tglTarget tglTexture tglPass tglTargetPixel`. C++'s raw strings, `R"(...)"`, are accepted for shader texts.
 
 ## OpenGL 1.x
 
@@ -77,6 +78,7 @@ where TinyGL reads them (`now`, while `quick`), and a matrix call (`moved`) leav
 | `api.c`, `natives.h`, `glconst.h` | the lists of functions and constants, and the hints for missing ones |
 | `gl1.c` | OpenGL 1.x: state, lights, lines, display lists, vertex arrays, textures |
 | `glut.c`, `teapot.h` | GLUT and GLU's shapes; the teapot's data are freeglut's (`LICENSE-freeglut.txt`) |
+| `target.c` | targets of shaders: `tglTarget`, `tglTexture`, `tglPass`, `tglTargetPixel` |
 | `clib.c` | the C library's functions |
 | `run.c` | one running sketch: GL context, frames, metrics |
 | `wire.c` | the picture where there is no V3D |
@@ -153,7 +155,7 @@ sketch at its line in the C file, when the text is one `R"(...)"` (else at the c
 *Language*: the fragment part of GLSL ES 1.00, or 3.00 with one `out vec4`. `void main()` with `gl_FragColor`, or Shadertoy's `mainImage()`;
 `gl_FragCoord iResolution iTime iTimeDelta iFrame`, `iMouse` (always 0); `float int bool vec* ivec* bvec* mat2..4` with swizzles; the usual
 built-in functions; functions with `in`, `out`, `inout` and overloads; `#define`, `#if` with expressions, `#elif`; `if`, `?:`, `break`,
-`continue`, `return`, `discard` (the pixel is black); `& | ^ ~ << >>` with constant shifts.
+`continue`, `return`, `discard` (the pixel is black, in a target 0 0 0 0); `& | ^ ~ << >>` with constant shifts.
 
 * Loops: `for`, `while` and `do`. With constant bounds and one step a `for` loop has up to 1024 rounds; every other loop is ended after
   128, which keeps the time of a pixel known.
@@ -161,7 +163,7 @@ built-in functions; functions with `in`, `out`, `inout` and overloads; `#define`
   only at run time costs a comparison for every element. An array is no parameter and no field.
 * Structures of up to 16 fields and 32 numbers, as variables, parameters and results.
 
-Missing, each with its own message: textures, `switch`, derivatives (`fwidth`), 32-bit integers, input from a vertex shader.
+Missing, each with its own message: `switch`, derivatives (`fwidth`), 32-bit integers, input from a vertex shader.
 
 *Limits*: 100,000 instructions for a pixel at worst (0.4 s a picture on the device; the driver gives up after 0.9 s), 4096 instruction words, 64 floats of uniforms, and
 as many values at a time as fit into 62 registers: there is no memory to put more into.
@@ -183,6 +185,79 @@ element counts as changed whenever the array is written with an index that is no
 but the uniforms, and every loop's rounds are known and counted in the limit above. `cz_v3d_user_shader()` checks the finished
 instructions again (`drivers/vc/v3d_user_shader.h`) and refuses memory addresses, semaphores, branches out of the program and too many uniform reads.
 
+### Targets: a shader reads what another one drew
+
+```c
+int a = tglTarget(64, 64), b = tglTarget(64, 64);       /* once, in setup(); empty: every byte is 0 */
+tglTexture(0, a, GL_NEAREST);           /* the first sampler2D of a shader, or iChannel0, is a */
+tglPass(b, id, u, 1);                   /* draws the shader into b; b is ready when it returns  */
+tglTexture(0, b, GL_LINEAR);
+tglShader(show, 0, 0);                  /* the picture of the frame reads b                     */
+```
+
+| | |
+|---|---|
+| Format | RGBA, 8 bits each, 0..1. The bytes are plain numbers: no gamma, no dither, alpha is a fourth number and multiplies nothing |
+| Size | width and height are multiples of 32, up to 320 x 192. 64 x 64 takes 16 KB |
+| Number | 8 for a sketch; the driver has 128 for everything, `glTexImage2D` included |
+| Reading | `texture(s, uv)` (`texture2D`), `texelFetch(s, p, 0)`, `textureSize(s, 0)`; `GL_NEAREST` or `GL_LINEAR`; outside is the edge. 4 textures, 64 reads in a program |
+| Place | `gl_FragCoord` is (.5, .5) in the first pixel of row 0, and `texelFetch(s, ivec2(gl_FragCoord.xy), 0)` in another target is the same pixel. On the screen `gl_FragCoord.y` goes up, so a shader that shows a target turns y once: `1. - y` |
+| Rounding | a shader that reads a texture stores the nearest byte in a target; one that does not, and every picture for the screen, may store one step more (see below) |
+
+`sampler2D` is a uniform or a parameter. The uniforms take the units 0 to 3 in the order of their declarations; without a declaration there are
+`iChannel0` to `iChannel3`. A texture stays bound until the next `tglTexture()` of its unit (0: none), and `tglShader()` uses what is
+bound when it is called. A loop with a read in it is always written out, so its rounds must be known. Lookups of a branch
+happen for every pixel. `tglTargetPixel(target, x, y)` gives one pixel as `0xAABBGGRR`, for tests: the CPU reads slowly there, and no frame needs it.
+
+An error at its line stops the sketch: a shader that reads the target it draws into, a unit without a texture, a size that does not fit, a
+ninth target, a number that is no target of this sketch, a pass between `glBegin` and `glEnd`, or a V3D that did not finish.
+
+*Who owns what*: a target belongs to its sketch. The sketch has a number of its own (1 to 8), `target.c` the driver's id, and only the
+driver knows the address: it checks that the program reads the coordinates and the two words of each lookup in step, and adds
+those words itself, behind the program's uniforms. A pass is over when `tglPass()` returns; after 0.9 s the driver resets the V3D first. So nothing runs any more
+when the sketch ends and its targets are freed.
+
+*Cost*: every pass is a job of its own: two lists, two starts of the V3D (binning, rendering) and a wait for each. A frame with passes does not go
+through the DMA chain (`tgl.direct`): its picture goes to the panel the ordinary way, four times through its 108 KB on the CPU (copy, compare, keep,
+byte order). That is most of a frame's work for the CPU: 1.3 ms, 4% of the time at 30 frames a second (run 71, `tests/device/passlive.czb`). A pass over 64 x 64 takes about 0.1 ms, a picture of the screen from it 0.43 ms.
+Sketches without targets run the same instructions as before.
+
+* The driver keeps the last 4 programs in the V3D's memory and knows them again by 64 bits of hash over their words, so a step and a picture that take
+  turns in every frame are checked and copied once (`cz_v3d_user_loads()` counts). A program that is found runs as it was checked then; the V3D drops
+  its instruction cache before every job, so a program that takes another one's place is read anew.
+* What is not done for a pass any more: clearing both 4 KiB lists (only what an older, longer list left behind is cleared), and walking 69 KiB of tile
+  memory and the picture line by line through the CPU's cache, which does not hold memory of `cz_dma_alloc()`.
+* Nothing of a frame runs in the interpreter (`"machine_code":true` in `tgl run`): `setup()` and `draw()` are entered as machine code, GLUT's
+  callbacks are called from there, and `tglPass()` is called like any other native function, through one checked call. One call for several steps
+  would save that call and nothing of the job, so there is none.
+
+`tests/device/passbench.c` measures all of this on the device, and runs on a kernel before and after a change (see Tests).
+
+*Rounding* (measured, run 70): the QPU makes a byte of `v` as `floor(256 v + .5 - floor(4 v) / 4)`, up to a quarter of a step too
+much. In a picture made from the one before it that adds up: the ink of `ink.c` had gained 6 to 17% after 64 steps and was off by up to 34 of 255. So
+a shader that reads a texture rounds by itself, 7 operations for each channel. Then 65 copies change no byte, and
+the ink is within 1 of 255 of the same steps in C, after 1, 8 and 64 steps. The screen keeps 5 or 6 bits of a channel and nothing reads it again, so such
+a shader has a second program without the rounding for `tglShader()` (`sl_code()`): the picture of `ink.c` takes 75 instructions for 16 pixels instead of 94.
+
+### From JavaScript (a proposal; nothing of this exists)
+
+For a scene in JS that keeps drawing its text and figures in 2D over a shader's background (304 x 108 in a chat, for example):
+
+```ts
+const fx = gpu.open();                                  // throws where there is no V3D: keep the 2D way
+const step = fx.shader(glsl);                           // compiled once; an error has line and message
+const a = fx.target(64, 64), b = fx.target(64, 64);
+fx.pass(b, step, { uniforms: f32, textures: [a], filter: "nearest" });
+fx.draw(canvas, show, { x, y, w, h, uniforms: f32, textures: [b] });    // RGB565 into an OffscreenCanvas; 2D goes on top
+fx.close();                                             // also when the VM ends
+```
+
+* The handles are objects of one VM, checked there; no numbers, no addresses. Targets count towards the VM's memory.
+* `draw()` writes only its rectangle, before the 2D of the frame, so nothing overwrites text or figures. The driver can do that today
+  (`cz_v3d_pass_t` with `target` 0 takes any `out_rgb565` and size up to the screen's; only 320 x 170 has been tried); the way into the canvas is missing.
+* The V3D is one: while a sketch or an app has it, `open()` fails with "busy". Passes should wait on the pool's side, not in the VM's thread.
+* Fixed steps are the caller's: count them from the time, as `ink.c` does, and draw once.
+
 **The driver's own.** `tglShader(shader, uniforms, count)` also takes one of the V3D driver's two ray tracers
 (`CZ_V3D_FS_RAYTRACE` = 2, `CZ_V3D_FS_RAYTRACE_HEAVY` = 3; uniform layouts in `include/cz/v3d.h`) and covers any
 triangles of the frame. Values must be finite, and the heavy tracer's loop counts are checked: 12 spheres, 8 samples,
@@ -202,20 +277,23 @@ going off. If it hangs, the sketch goes on without it.
 On the device the cube and `torus.c` ran at 70 fps this way (run 59, 62.5 MHz SPI), the most the SPI clock allows. It is off by default: long runs and the
 heat have not been checked. A key press shows up to three frames later, and
 volume and other overlays are not visible meanwhile. `tgl show` runs a sketch this way over the current app and prints
-the frame rate and the CPU's idle time; `--fast` ignores `tglFps()`.
+the frame rate and the CPU's idle time; `--fast` ignores `tglFps()`. `tgl show --live` shows any sketch the ordinary way instead, as the
+preview does without its metrics, and prints what a frame cost the CPU: the way to compare the two, and to see a frame with passes or a shader.
 
 ## Shell and scripts
 
 ```
 tgl check FILE.c
 tgl run FILE.c [--frames 1..3600] [--shot FILE.png]
-tgl show FILE.c [SECONDS] [--fast]
+tgl show FILE.c [SECONDS] [--fast] [--live]
 tgl api [TEXT]
 ```
 
 `tgl run` prints one line of JSON: `ok`, the `error` with line and message, the metrics, the number of
 `pixels` that differ from the top left one (0: an empty picture), and what the sketch printed. The exit status is 1
-after an error.
+after an error. Of the times, `script_us` is `draw()` without its passes and `gpu_us` the V3D's binning and rendering, both as the mean of all
+frames; `bin_us` and `render_us` are the last frame's, all its passes together. Reading a target back (`tglTargetPixel()`) and C code that
+computes the same as a shader, as in `ink.c`, count as script.
 
 `tgl show` needs the real V3D; see above.
 
@@ -233,6 +311,10 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
 
 ## Tests
 
+* On the device, `tests/device/passbench.czb` (with `passbench.c`, and `passbench.py` for the table) times frames with passes: one program
+  again and again against two in turn, 1, 4 and 16 steps, 64 x 64 and 320 x 192, and the picture of the screen; for each the frame, a pass, the V3D's
+  own time and the CPU's. The sketch times itself with `clock()`, so the same files compare two kernels. `tests/device/passlive.czb` plays `ink.c`,
+  `moon.c` and `cube.c` to the panel with `tgl show --live`.
 * `sh tests/host/tgl/run.sh`: the language and its errors; OpenGL's directions; 3000 random programs and 9000
   damaged sources in the register code and in the stack interpreter it replaced (`stackvm.c`), which must agree on
   errors, output, variables and vertices; the examples against the same source compiled by the host compiler, bit
@@ -255,6 +337,10 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
 * `tests/device/shader.czb` with `tgltest shaders 0 0 FILE` (a `-D CZ_SELFTEST_TGL` kernel): the same shaders on the real V3D against
   `shader_cpu.c` with the V3D's rounding. `test_shader --dump SET COUNT` writes random ones, with `//---` lines between them. Of 57, 51
   differ in at most 2% of the pixels; the others blow up the 13 bits or overflow (run 63).
+* Targets (same run): `test_shader.c` draws constants, the four corners, 96 x 32, clamped and summed reads and 64 steps of `ink.c` on the QPU
+  simulator and on the CPU, and changes a good program until the driver must refuse it; `test_tgl.c` has the errors and opens and closes 20
+  times; `test_gpu.c` checks the lists of a pass, what `cz_v3d_user_pass()` refuses, and a hang.
+* `tests/device/target.czb`: the same on the V3D. `target.c` there checks every pixel by itself, in QEMU too.
 * `test_tgl --random` also draws 400 random OpenGL programs in four ways, as they are, with a state call before every
   `glBegin`, and recorded into a display list and run or called: the triangles must be the same bit for bit.
 * The same run (`test_gpu.c`) lets the examples use a played DMA chain: every frame must reach it or the V3D with the

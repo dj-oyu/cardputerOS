@@ -84,6 +84,22 @@ static bool begin_chain(direct_t *d, const cz_gl_frame_info_t *f, u16 clear)
     return false;
 }
 
+static bool to_v3d(const cz_gl_frame_info_t *f)
+{
+    cz_v3d_gl_vertex_t *vb = cz_v3d_gl_vertex_buffer(NULL);
+    if (vb) memcpy(vb, f->verts, f->num_verts * sizeof(*vb));
+    return vb != NULL;
+}
+static int submit(tgl_run_t *r, const cz_gl_frame_info_t *f, u16 clear, int tris)
+{
+    cz_v3d_frame_t fr = {
+        .w = r->w, .h = r->h, .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl), .clear_rgb565 = clear,
+        .store_ms = true, .draws = f->draws, .num_draws = f->num_draws,
+    };
+    const int rc = cz_v3d_submit_frame(&fr, NULL);
+    return rc < 0 ? rc : tris;
+}
+
 int tgl_direct_frame(tgl_run_t *r, int tris)
 {
     direct_t *d = r->direct;
@@ -101,16 +117,17 @@ int tgl_direct_frame(tgl_run_t *r, int tris)
     if (same) d->same++;
     else { d->same = 0; if (!d->failed) keep_shape(d, &f, clear); }
 
-    cz_v3d_gl_vertex_t *vb = cz_v3d_gl_vertex_buffer(NULL);
-    if (!vb) return -CZ_ENOMEM;
-    memcpy(vb, f.verts, f.num_verts * sizeof(*vb));
+    if (!to_v3d(&f)) return -CZ_ENOMEM;
     if (!d->failed && d->same >= d->need && begin_chain(d, &f, clear)) return tris;
-    cz_v3d_frame_t fr = {
-        .w = r->w, .h = r->h, .out_rgb565 = (u16 *)(uintptr_t)cz_gl_output(r->gl), .clear_rgb565 = clear,
-        .store_ms = true, .draws = f.draws, .num_draws = f.num_draws,
-    };
-    const int rc = cz_v3d_submit_frame(&fr, NULL);
-    return rc < 0 ? rc : tris;
+    return submit(r, &f, clear, tris);
+}
+
+int tgl_direct_plain(tgl_run_t *r, int tris)
+{
+    cz_gl_frame_info_t f;
+    cz_gl_frame_info(r->gl, &f);
+    tgl_direct_pause(r);
+    return to_v3d(&f) ? submit(r, &f, tgl_clear565(r), tris) : -CZ_ENOMEM;
 }
 
 void tgl_direct_pause(tgl_run_t *r)
