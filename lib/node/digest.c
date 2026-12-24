@@ -4,7 +4,7 @@
 #include <mbedtls/md.h>
 #include <string.h>
 
-/* Each QuickJS runtime owns its class ID. No digest state crosses VMs. */
+/* Digest state belongs to the calling VM. */
 typedef struct {
     mbedtls_md_context_t md;
     size_t length;

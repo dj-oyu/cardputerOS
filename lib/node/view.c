@@ -1,8 +1,8 @@
 #ifdef CZ_OXIDE_SHELL
 #ifdef CZ_ZCLAW
 #include <cz/zclaw.h>
-#include <cz/ime_skk.h>
 #endif
+#include <cz/ime_skk.h>
 #include <cz/ui.h>
 #include <cz/jsapp.h>
 #include <cz/shapo.h>
@@ -20,10 +20,8 @@
 #include <cz/esbuild.h>
 #endif
 
-#ifdef CZ_NODE
 #include "vector.h"
 #include "animation.h"
-#endif
 
 #define MAX_NODES 96
 #define PAPER CZ_RGB(14, 21, 34)
@@ -35,22 +33,18 @@ typedef struct {
     int start, words;
     bool painted;
     u16 color;
-    bool enabled;
+    bool enabled, confirm, paging, modes;
     char label[128];
 } widget_t;
 
 typedef struct {
     widget_t nodes[MAX_NODES];
-#ifdef CZ_NODE
     int vectors[VECTOR_WORDS], used;
-#endif
     int count;
 } tree_t;
 
 struct node_view {
-#ifdef CZ_NODE
     animation_t anim;
-#endif
     cz_tty_t tty;
     const char *path;
     const char *source;
@@ -67,29 +61,51 @@ struct node_view {
     tree_t trees[2];
     int front, focus, action, status;
     unsigned revision, pressed;
+#ifdef CZ_ZCLAW
+    bool probe_wait;
+#endif
     bool done;
     char log[512];
-#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
+#ifdef CZ_IME_SKK
     cz_ime_t *ime;
+    bool ime_observed, ime_changed;
     char commit[CZ_IME_CAP];
 #endif
 };
 
-#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
-JSValue node_view_commit(JSContext *ctx, node_view_t *v)
+const char *node_view_commit(node_view_t *v)
 {
-    return JS_NewString(ctx,v->commit);
-}
+#ifdef CZ_IME_SKK
+    return v->commit;
+#else
+    return "";
 #endif
-
-#ifdef CZ_NODE
-static animation_t *animation_owner(JSContext *ctx)
-{
-    node_view_t *v = node_view_owner(ctx);
-    return v ? &v->anim : NULL;
 }
 
-void node_frame_done(node_view_t *v, JSRuntime *rt, size_t backing)
+const char *node_view_ime(node_view_t *v)
+{
+#ifdef CZ_IME_SKK
+    v->ime_observed = true;
+    v->ime_changed = false;
+    switch (cz_ime_mode(v->ime)) {
+    case CZ_IME_HIRA: return "hiragana";
+    case CZ_IME_KATA: return "katakana";
+    case CZ_IME_ROMAJI: return "romaji";
+    case CZ_IME_READING: return "reading";
+    case CZ_IME_CANDIDATE: return "candidate";
+    default: return "ascii";
+    }
+#else
+    return "";
+#endif
+}
+
+const char *oxide_surface(node_view_t *v,int n,const oxide_arg_t *args)
+{
+    return surface(&v->anim,n,args);
+}
+
+void node_frame_done(node_view_t *v, size_t backing, const size_t *stats)
 {
     animation_t *a=&v->anim;
     layer_t *l=&a->layer[0];
@@ -101,7 +117,8 @@ void node_frame_done(node_view_t *v, JSRuntime *rt, size_t backing)
         }
     }
 #ifdef CZ_FRAME_STATS
-    cz_frame_stats(rt,a->stats);
+
+    memcpy(a->stats,stats,4*sizeof(size_t));
     a->paint_us+=cz_time_us()-a->paint_start;
     cz_frame_threads[0]=cz_thread_self();
     a->backing=backing;
@@ -111,60 +128,75 @@ void node_frame_done(node_view_t *v, JSRuntime *rt, size_t backing)
     cz_ui_request_redraw();
 }
 
-#endif
 static void focus(node_view_t *v, int step)
 {
+#ifdef CZ_IME_SKK
+    int previous = v->focus;
+#endif
     tree_t *tree = &v->trees[v->front];
     int n = tree->count;
     for (int i = 0; i < n; i++) {
         v->focus = (v->focus + n + step) % n;
-        if (tree->nodes[v->focus].enabled) return;
+        if (tree->nodes[v->focus].enabled) goto selected;
     }
     v->focus = -1;
+selected:
+#ifdef CZ_IME_SKK
+    if (v->ime && previous != v->focus) {
+        cz_ime_close(&v->ime);
+        v->ime_changed = true;
+        cz_tty_signal_input(&v->tty);
+    }
+#endif
+    return;
 }
 
-#ifdef CZ_NODE
 /* The producer yields only on core 0. Publish the entire tree at once,
  * keeping JS values and event handlers exclusively in the owning VM. */
-JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+const char *oxide_widget(node_view_t *v,int argc,const oxide_arg_t *argv)
 {
-    node_view_t *v = node_view_owner(ctx);
-    int32_t a[7];
-    if (!v || (argc != 1 && argc != 9 && argc != 10)) return JS_ThrowTypeError(ctx, "Bad widget");
-    for (int i = 0; i < (argc == 1 ? 1 : 7); i++)
-        if (JS_ToInt32(ctx, &a[i], argv[i])) return JS_EXCEPTION;
+    int a[7]={0};
+    if (!v || (argc!=1 && argc!=9 && argc!=10)) return "Bad widget";
+    for (int j=0;j<(argc==1?1:7);j++) a[j]=(int)argv[j].value;
     int i = a[0];
     tree_t *t = &v->trees[1-v->front];
     if (argc == 1) {
-        if (i < 0 || i > MAX_NODES) return JS_ThrowRangeError(ctx, "Widget limit");
+        if (i < 0 || i > MAX_NODES) return "Widget limit";
         t->count = i;
         v->front ^= 1;
         v->anim.full=true;
         v->revision++;
         if (v->revision == 1) CZ_LOGI("jsapp", "UI mounted");
+#ifdef CZ_IME_SKK
+        if (v->ime && (v->focus < 0 || v->focus >= i ||
+                       !t->nodes[v->focus].enabled || t->nodes[v->focus].kind != 6)) {
+            cz_ime_close(&v->ime);
+            v->ime_changed = true;
+        }
+#endif
         if (v->focus < 0 || v->focus >= i || !t->nodes[v->focus].enabled) {
             v->focus = -1;
             focus(v, 1);
         }
         cz_ui_request_redraw();
-        return JS_UNDEFINED;
+        return NULL;
     }
     if (i < 0 || i >= MAX_NODES || a[1] < -1 || a[1] >= i || a[2] < 0 || a[2] > 8)
-        return JS_ThrowRangeError(ctx, "Invalid tree or more than 96 widgets");
+        return "Invalid tree or more than 96 widgets";
     widget_t *w = &t->nodes[i];
     if (!i) t->used = 0;
     if (a[2] == 4) {
-        if (argc != 10) return JS_ThrowTypeError(ctx, "Missing drawing");
+        if (argc != 10) return "Missing drawing";
         size_t bytes;
-        const u8 *data = JS_GetArrayBuffer(ctx,&bytes,argv[9]);
-        if (!data && JS_HasException(ctx)) return JS_EXCEPTION;
+        const u8 *data = buffer(&argv[9],&bytes);
+        if (!data && bytes) return "Invalid buffer";
         if (bytes % sizeof(int) || bytes > (VECTOR_WORDS-t->used)*sizeof(int))
-            return JS_ThrowRangeError(ctx,"Drawing limit");
+            return "Drawing limit";
         w->start = t->used;
         w->words = bytes/sizeof(int);
         if (bytes) memcpy(t->vectors+t->used,data,bytes);
         if (!vector_valid(t->vectors+t->used,w->words))
-            return JS_ThrowRangeError(ctx,"Invalid drawing");
+            return "Invalid drawing";
         t->used += w->words;
     }
     w->parent = a[1];
@@ -175,16 +207,30 @@ JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueCo
     u32 rgb = a[6];
     w->color = CZ_RGB(rgb >> 16, rgb >> 8, rgb & 255);
     w->painted = argc == 10 && a[6] != -1;
-    w->enabled = (w->kind == 3 || w->kind == 6 || w->kind == 7) && JS_ToBool(ctx, argv[8]);
-    const char *text = JS_ToCString(ctx, argv[7]);
-    if (!text) return JS_EXCEPTION;
+    w->enabled = (w->kind == 3 || w->kind == 6 || w->kind == 7) && argv[8].value!=0;
+    int options = argc == 10 && argv[9].kind == OX_NUM ? (int)argv[9].value : 0;
+    w->confirm = w->kind == 3 && (options & 1);
+    w->paging = w->kind == 6 && (options & 1);
+    w->modes = w->kind == 6 && (options & 2);
+    const char *text = argv[7].kind==OX_STR ? argv[7].data : "";
+    if (!text) return "Invalid buffer";
     strlcpy(w->label, text, sizeof(w->label));
-    JS_FreeCString(ctx, text);
-    return JS_UNDEFINED;
+    return NULL;
 }
 
 int node_view_action(node_view_t *v)
 {
+#ifdef CZ_IME_SKK
+    if (v->ime_observed && v->ime_changed && v->action < 0) {
+        v->ime_changed = false;
+        return NODE_IME;
+    }
+#endif
+#ifdef CZ_ZCLAW
+    /* A synchronous button callback can return without calling redraw().
+     * The event loop polls again after the callback, even for an unchanged UI. */
+    if (v->action<0) v->probe_wait=false;
+#endif
     if (v->anim.requested && v->action < 0) {
         v->anim.requested=false;
         if (v->anim.fps && cz_display_is_on()) {
@@ -277,109 +323,6 @@ static void render(node_view_t *v, cz_shapo_t *s, int width)
     }
 }
 
-#else
-/* The producer yields only on core 0. Publish the entire tree at once,
- * keeping JS values and event handlers exclusively in the owning VM. */
-bool oxide_widget(node_view_t *v, int count, const int *a, const char *text, bool enabled)
-{
-    if (!v || (count != 1 && count != 9)) return false;
-    int i = a[0];
-    tree_t *t = &v->trees[1-v->front];
-    if (count == 1) {
-        if (i < 0 || i > MAX_NODES) return false;
-        t->count = i;
-        v->front ^= 1;
-        v->revision++;
-        if (v->revision == 1) CZ_LOGI("jsapp", "UI mounted");
-        if (v->focus < 0 || v->focus >= i || !t->nodes[v->focus].enabled) {
-            v->focus = -1;
-            focus(v, 1);
-        }
-        cz_ui_request_redraw();
-        return true;
-    }
-    if (i < 0 || i >= MAX_NODES || a[1] < -1 || a[1] >= i || a[2] < 0 || a[2] > 3)
-        return false;
-    widget_t *w = &t->nodes[i];
-    w->parent = a[1];
-    w->kind = a[2];
-    w->pad = CZ_CLAMP(a[3], 0, 32);
-    w->gap = CZ_CLAMP(a[4], 0, 32);
-    w->size = a[5];
-    u32 rgb = a[6];
-    w->color = CZ_RGB(rgb >> 16, rgb >> 8, rgb & 255);
-    w->enabled = w->kind == 3 && enabled;
-    strlcpy(w->label, text, sizeof(w->label));
-    return true;
-}
-
-int node_view_action(node_view_t *v)
-{
-    int action = v->action;
-    v->action = -1;
-    return v->pressed == v->revision ? action : -1;
-}
-
-static int measure(tree_t *tree, int i)
-{
-    widget_t *w = &tree->nodes[i];
-    if (w->kind == 3) return 26;
-    if (w->kind == 2) return w->size <= 10 ? 12 : 18;
-    int h = 0;
-    for (int j = i+1; j < tree->count; j++) {
-        widget_t *child = &tree->nodes[j];
-        if (child->parent != i) continue;
-        h = w->kind ? CZ_MAX(h, child->height) : h + (h ? w->gap : 0) + child->height;
-    }
-    return h + 2*w->pad;
-}
-
-/* Preorder indices make the layout iterative, independent of the UI stack. */
-static void render(node_view_t *v, cz_shapo_t *s, int width)
-{
-    tree_t *tree = &v->trees[v->front];
-    struct box { int x, y, width, offset; } boxes[MAX_NODES];
-    for (int i = tree->count-1; i >= 0; i--) tree->nodes[i].height = measure(tree,i);
-    int top = 8;
-    for (int i = 0; i < tree->count; i++) {
-        widget_t *w = &tree->nodes[i];
-        int x = 8, y = top, span = width-16;
-        if (w->parent < 0) top += w->height;
-        else {
-            widget_t *p = &tree->nodes[w->parent];
-            struct box *b = &boxes[w->parent];
-            x = b->x + p->pad;
-            y = b->y + p->pad;
-            span = b->width - 2*p->pad;
-            if (p->kind == 1) {
-                int n = 0;
-                for (int j = w->parent+1; j < tree->count; j++)
-                    if (tree->nodes[j].parent == w->parent) n++;
-                span = (span - (n-1)*p->gap)/n;
-                x += b->offset;
-                b->offset += CZ_MAX(0, span) + p->gap;
-            } else {
-                y += b->offset;
-                b->offset += w->height + p->gap;
-            }
-        }
-        boxes[i] = (struct box){x,y,span,0};
-        if (span <= 0) continue;
-        if (w->kind == 2) {
-            const cz_font_t *font = w->size <= 10 ? &cz_font_6x8 : &cz_font_8x16;
-            cz_gfx_text_fit(x,y+1,w->label,span,font,w->color,PAPER);
-        } else if (w->kind == 3 && span >= 12) {
-            bool active = i == v->focus;
-            u16 bg = active ? MINT : CZ_RGB(38,52,74);
-            u16 fg = active ? PAPER : w->enabled ? CZ_WHITE : MUTED;
-            cz_shapo_fill_round_rect(s,x,y,span,26,6,bg,255);
-            int tw = cz_gfx_text_width(w->label,&cz_font_8x16);
-            cz_gfx_text_fit(x+CZ_MAX(4,(span-tw)/2),y+5,w->label,span-8,&cz_font_8x16,fg,bg);
-        }
-    }
-}
-
-#endif
 static int output(cz_tty_t *t, const void *buf, size_t len)
 {
     node_view_t *v = t->priv;
@@ -413,16 +356,13 @@ static int evaluate(node_view_t *v)
     }
 #endif
     char *js = NULL;
-#ifdef CZ_SELFTEST_ESBUILD
-    if (v->source && !strncmp(v->path,"/sd/",4)) {
+    if (v->source && (!strncmp(v->path,"/sd/",4) || !strncmp(v->path,"/wt/",4))) {
         int rc = cz_esbuild_preview(&v->tty,v->path,v->source,v->length,
                                      v->log,sizeof(v->log),&js);
         if (rc) return cz_proc_stopping() ? 130 : rc;
         v->log[0] = 0;
-    } else
-#endif
-    if (v->compile) {
-        strlcpy(v->log,"TypeScript is unavailable",sizeof(v->log));
+    } else if (v->compile) {
+        strlcpy(v->log,"Save to SD or a worktree before compiling",sizeof(v->log));
         return 1;
     }
     v->emitted = js;
@@ -508,7 +448,6 @@ static void draw(node_view_t *v, u16 *pixels)
     cz_gfx_present();
 }
 
-#ifdef CZ_NODE
 static void present_frame(node_view_t *v, u16 *pixels)
 {
     animation_t *a=&v->anim;
@@ -529,7 +468,6 @@ static void present_frame(node_view_t *v, u16 *pixels)
 #endif
 }
 
-#endif
 /* The editor lends one immutable snapshot through the modal call. Joining
  * before returning also prevents stale redraws and callbacks on a later run. */
 int cz_node_preview(const char *path, const char *source, size_t len, int compile)
@@ -551,7 +489,6 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
                            .prio=CZ_PRIO_NORMAL};
     int pid = cz_proc_spawn(&spec);
     if (pid < 0) goto fail;
-#ifdef CZ_NODE
     animation_t *a=&v->anim;
     a->full=true;
     for (;;) {
@@ -576,50 +513,80 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
         if (type == CZ_UI_EV_REDRAW && !a->ready) a->full=true;
         if (!cz_ui_key_down(&e)) continue;
         a->full=true;
-#else
-    for (;;) {
-        draw(v,pixels);
-        cz_ui_event_t e;
-        int type = cz_ui_get_event(&e,-1);
-        if (type == CZ_UI_EV_QUIT) { rc = -1; break; }
-        if (!cz_ui_key_down(&e)) continue;
-#endif
         int key = e.key.code;
+        /* A confirmation owns its keys. Never turn Enter, an IME commit,
+         * a shortcut or auto-repeat into approval. */
+        if (!v->done && v->focus >= 0 && v->trees[v->front].nodes[v->focus].confirm) {
+            if (key == CZ_KEY_TAB && !(e.key.mods & CZ_MOD_SHIFT)) break;
+            if (e.key.action != CZ_KEY_PRESSED || v->action >= 0 ||
+                (e.key.mods & (CZ_MOD_CTRL | CZ_MOD_ALT))) continue;
+            int ch = key == CZ_KEY_LEFT ? 1 : key == CZ_KEY_RIGHT ? 2 :
+                     key == CZ_KEY_Y ? 'y' : key == CZ_KEY_N ? 'n' : 0;
+            if (ch) {
+                v->pressed = v->revision;
+                v->action = v->focus + (ch << 8);
+                cz_tty_signal_input(&v->tty);
+            }
+            continue;
+        }
+        int shortcut = key == CZ_KEY_TAB && (e.key.mods & CZ_MOD_SHIFT) ? 3 :
+                       key == CZ_KEY_W && (e.key.mods & CZ_MOD_CTRL) ? 4 : 0;
+        if (shortcut && !v->done && v->focus >= 0 && v->trees[v->front].nodes[v->focus].modes) {
+            if (e.key.action == CZ_KEY_PRESSED && v->action < 0) {
+                v->pressed = v->revision;
+                v->action = v->focus + (shortcut << 8);
+                cz_tty_signal_input(&v->tty);
+            }
+            continue;
+        }
 #ifdef CZ_ZCLAW
         if (!source && !strcmp(path, CZ_SORA_APP)) {
             if (key == CZ_KEY_TAB) break;
-#ifdef CZ_IME_SKK
-            if (!v->done && v->focus>=0 && v->trees[v->front].nodes[v->focus].kind==6) {
-                char text[CZ_IME_CAP];
-                int n=cz_ime_filter(&v->ime,&e.key,text);
-                if (n==CZ_IME_PREEDIT) continue;
-                if (n>0) {
-                    if (v->action<0) {
-                        memcpy(v->commit,text,n);
-                        v->commit[n]=0;
-                        v->pressed=v->revision;
-                        v->action=NODE_COMMIT+v->focus;
-                        cz_tty_signal_input(&v->tty);
-                    } else cz_ui_toast("入力待ち",600);
-                    continue;
-                }
+            if (key==CZ_KEY_H && (e.key.mods & CZ_MOD_CTRL)) {
+                if (e.key.action==CZ_KEY_PRESSED && cz_sora_history()) { rc=-1; break; }
+                continue;
             }
-#endif
             if (e.key.mods & CZ_MOD_CTRL) {
                 if (key == CZ_KEY_O) { cz_sora_open_file(); continue; }
                 if (key == CZ_KEY_K) { cz_sora_review(); continue; }
             }
         }
 #endif
+        int kind = v->focus >= 0 ? v->trees[v->front].nodes[v->focus].kind : -1;
+        if (!v->done && kind == 6) {
+            if ((key == CZ_KEY_ENTER || key == CZ_KEY_SPACE) &&
+                (e.key.mods & (CZ_MOD_CTRL | CZ_MOD_ALT))) continue;
+            if (key == CZ_KEY_ENTER && e.key.action != CZ_KEY_PRESSED) continue;
+#ifdef CZ_IME_SKK
+            char text[CZ_IME_CAP];
+            int before = cz_ime_mode(v->ime);
+            int n = cz_ime_filter(&v->ime, &e.key, text);
+            if (before != cz_ime_mode(v->ime)) {
+                v->ime_changed = true;
+                cz_tty_signal_input(&v->tty);
+            }
+            if (n == CZ_IME_PREEDIT) continue;
+            if (n > 0) {
+                if (v->action < 0) {
+                    memcpy(v->commit, text, n);
+                    v->commit[n] = 0;
+                    v->pressed = v->revision;
+                    v->action = NODE_COMMIT + v->focus;
+                    cz_tty_signal_input(&v->tty);
+                } else cz_ui_toast("入力待ち",600);
+                continue;
+            }
+#endif
+        }
         if (key == CZ_KEY_ESC) break;
         if (v->done) continue;
-        int kind = v->focus >= 0 ? v->trees[v->front].nodes[v->focus].kind : -1;
         int ch = 0;
         if (kind == 6 && !(e.key.mods & CZ_MOD_CTRL)) {
             if (key == CZ_KEY_BACKSPACE) ch = 8;
             else if (e.key.ch >= 32 && e.key.ch < 127) ch = e.key.ch;
         }
-        if (kind == 7 && (key == CZ_KEY_LEFT || key == CZ_KEY_RIGHT))
+        if ((kind == 7 || (kind == 6 && v->trees[v->front].nodes[v->focus].paging))
+            && (key == CZ_KEY_LEFT || key == CZ_KEY_RIGHT))
             ch = key == CZ_KEY_LEFT ? 1 : 2;
         if (ch) {
             if (v->action < 0) {
@@ -638,13 +605,13 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
         }
         if (key == CZ_KEY_UP || key == CZ_KEY_LEFT) focus(v,-1);
         if (key == CZ_KEY_DOWN || key == CZ_KEY_RIGHT || key == CZ_KEY_TAB) focus(v,1);
-        if ((key == CZ_KEY_ENTER || key == CZ_KEY_SPACE) && v->focus >= 0 && v->action < 0) {
+        if ((key == CZ_KEY_ENTER || (key == CZ_KEY_SPACE && kind != 6)) && v->focus >= 0 && v->action < 0) {
             v->action = v->focus;
             v->pressed = v->revision;
             cz_tty_signal_input(&v->tty);
         }
     }
-#if defined(CZ_ZCLAW) && defined(CZ_IME_SKK)
+#ifdef CZ_IME_SKK
     cz_ime_close(&v->ime);
 #endif
     if (!v->done) cz_proc_kill(pid,CZ_SIGTERM);
@@ -657,15 +624,72 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
 fail:
     cz_ui_toast("Cannot start JS app",1500);
 out:
-#ifdef CZ_NODE
     if (v) animation_free(&v->anim);
-#endif
     cz_free(pixels);
     cz_free(v);
     return rc;
 }
 
 int node_view_show(const char *path) { return cz_node_preview(path,NULL,0,0); }
+
+#ifdef CZ_ZCLAW
+#include <cz/crypto.h>
+/* Exercise the real VM, widget callbacks and Canvas command buffers without
+ * changing the foreground app's global graphics target. */
+int cz_sora_probe(const char *path,const char *keys,char *out,size_t cap)
+{
+    size_t count=strlen(keys);
+    if (count>10 || strspn(keys,"ELRUD")!=count) return -1;
+    node_view_t *v=cz_calloc(1,sizeof *v);
+    if (!v) return -1;
+    v->path=path;
+    v->action=v->focus=-1;
+    v->tty=(cz_tty_t){.priv=v,.read=no_input,.write=output,.get_size=dimensions};
+    cz_proc_spec_t spec={.name="sora-probe",.main=execute,.arg=v,.stack_size=1u<<20,.prio=CZ_PRIO_NORMAL};
+    int pid=cz_proc_spawn(&spec), rc=-1;
+    if (pid<0) { cz_free(v); return -1; }
+    u8 hashes[11][32];
+    u64 until=cz_time_ms()+10000;
+    size_t used=0;
+    for (size_t i=0;i<=count;i++) {
+        while ((!v->revision || v->probe_wait) && !v->done && !cz_proc_stopping() && cz_time_ms()<until)
+            cz_proc_sleep_ms(10);
+        if (v->done || !v->revision || v->probe_wait || cz_proc_stopping() || v->anim.fps) goto done;
+        tree_t *t=&v->trees[v->front];
+        cz_sha256_ctx hash;
+        cz_sha256_init(&hash);
+        cz_sha256_update(&hash,&v->focus,sizeof v->focus);
+        for (int j=0;j<t->count;j++) {
+            const widget_t *w=&t->nodes[j];
+            cz_sha256_update(&hash,w,offsetof(widget_t,label));
+            cz_sha256_update(&hash,w->label,strlen(w->label)+1);
+        }
+        cz_sha256_update(&hash,t->vectors,t->used*sizeof(int));
+        cz_sha256_final(&hash,hashes[i]);
+        size_t first=0;
+        while (first<i && memcmp(hashes[first],hashes[i],32)) first++;
+        used+=snprintf(out+used,cap-used,"%s%u%s",i?",":"[",(unsigned)first,i==count?"]":"");
+        if (used>=cap) goto done;
+        if (i==count) { rc=0; break; }
+        if (keys[i]=='E') {
+            if (v->focus<0 || v->action>=0) goto done;
+            v->probe_wait=true;
+            v->pressed=v->revision;
+            v->action=v->focus;
+            cz_tty_signal_input(&v->tty);
+        } else {
+            focus(v,(keys[i]=='L'||keys[i]=='U')?-1:1);
+        }
+    }
+done:
+    if (!v->done) cz_proc_kill(pid,CZ_SIGTERM);
+    cz_proc_wait(pid,NULL,-1);
+    if (rc) strlcpy(out,*v->log?v->log:"UI did not publish a static frame",cap);
+    animation_free(&v->anim);
+    cz_free(v);
+    return rc;
+}
+#endif
 
 static char selected[CZ_PATH_MAX];
 static void ui_main(void *unused)

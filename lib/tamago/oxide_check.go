@@ -38,7 +38,7 @@ func (s *snapshotFS) ReadFile(name string) (string, bool) {
 			allowed = true
 		}
 	}
-	if !strings.HasPrefix(name, "/sd/") || !allowed ||
+	if !(strings.HasPrefix(name, "/sd/") || strings.HasPrefix(name, "/wt/")) || !allowed ||
 		strings.ContainsAny(name, "\\\x00") || path.Clean(name) != name ||
 		s.missing[name] || s.overflow {
 		return "", false
@@ -66,5 +66,5 @@ func (s *snapshotFS) FileExists(path string) bool {
 }
 
 func (s *snapshotFS) DirectoryExists(path string) bool {
-	return path == "/" || path == "/lib" || strings.HasPrefix(path, "/sd")
+	return path == "/" || path == "/lib" || strings.HasPrefix(path, "/sd") || strings.HasPrefix(path, "/wt")
 }

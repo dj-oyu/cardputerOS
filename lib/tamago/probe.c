@@ -71,6 +71,14 @@ static struct module_request {
 static size_t module_result;
 
 /* WAITING publishes the request. WAKE publishes the bytes and length + 1. */
+static bool module_allowed(const char *name)
+{
+    if (strncmp(source_path,"/wt/",4)) return !strncmp(name,"/sd/",4);
+    const char *end=strchr(source_path+4,'/');
+    return end && !strncmp(name,source_path,(size_t)(end-source_path)+1) &&
+        !strstr(name,"/../") && !strchr(name,'\\');
+}
+
 static size_t read_module(struct module_request *m)
 {
     if (!memchr(m->name,0,sizeof(m->name))) return 0;
@@ -78,10 +86,10 @@ static size_t read_module(struct module_request *m)
         const char *name = m->name+1;
         cz_stat_t st;
         if (!strcmp(name,"/sd")) return 2;
-        if (strncmp(name,"/sd/",4) || cz_stat(name,&st)) return 0;
+        if (!module_allowed(name) || cz_stat(name,&st)) return 0;
         return st.is_dir ? 2 : 1;
     }
-    if (strncmp(m->name,"/sd/",4) ||
+    if (!module_allowed(m->name) ||
         !strcasecmp(m->name,destination)) return 0;
     cz_file_t *f;
     if (cz_open(m->name,CZ_O_RDONLY,&f)) return 0;
@@ -661,7 +669,7 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
 #ifdef CZ_SELFTEST_ESBUILD
     if (editor) {
         destination[0] = 0;
-        if (length > preview_limit(argv[2]) || strncmp(argv[2],"/sd/",4) ||
+        if (length > preview_limit(argv[2]) || (strncmp(argv[2],"/sd/",4) && strncmp(argv[2],"/wt/",4)) ||
             strlcpy(source_path,argv[2],sizeof(source_path)) >= sizeof(source_path))
             return 1;
         source_cmd = true;

@@ -1,5 +1,9 @@
 /** Cardputer UI contract shared by the TSX compiler and editor. */
 declare namespace UI {
+    /** Current input state, or an empty string on builds without SKK. */
+    function inputMode(): "" | "ascii" | "hiragana" | "katakana" | "romaji" | "reading" | "candidate";
+    /** Single-key y/n prompt. Optional left and right arrows page through the details. */
+    function Confirm(props:{label:string;onAnswer:(yes:boolean)=>void;onPage?:(step:-1|1)=>void}): JSX.Element;
     namespace JSX {
         interface Element { readonly __widget: unique symbol }
         interface ElementChildrenAttribute { children: {} }
@@ -47,7 +51,7 @@ declare function Stack(props:UI.StackProps): UI.JSX.Element;
 declare function Grid(props:{columns?:number;gap?:number;children?:UI.Child}): UI.JSX.Element;
 declare function ScrollView(props:UI.Page & {children?:UI.Child}): UI.JSX.Element;
 declare function List<T>(props:UI.Page & {items:readonly T[];renderItem:(item:T,index:number)=>UI.Child}): UI.JSX.Element;
-declare function Input(props:{value:string;placeholder?:string;maxLength?:number;onChange:(v:string)=>void;onSubmit?:(v:string)=>void}): UI.JSX.Element;
+declare function Input(props:{value:string;placeholder?:string;maxLength?:number;onChange:(v:string)=>void;onSubmit?:(v:string)=>void;onPage?:(step:-1|1)=>void;onMode?:(key:"approval"|"workspace")=>void}): UI.JSX.Element;
 declare function Toggle(props:{value:boolean;label?:string;onChange:(v:boolean)=>void}): UI.JSX.Element;
 declare function Slider(props:{value:number;min?:number;max?:number;step?:number;label?:string;onChange:(v:number)=>void}): UI.JSX.Element;
 declare function Tabs(props:{labels:readonly string[];index:number;onChange:(i:number)=>void;children:UI.Child}): UI.JSX.Element;

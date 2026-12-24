@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory() as tmp:
         steps.extend([f"serial {line}\\n", "sleep 1"])
 
     def message(name):
-        steps.extend([f"shot @{name}-input.png", "key SPACE+ctrl; type Nihongo; key SPACE; sleep 0.6",
+        steps.extend([f"shot @{name}-input.png", "key j+ctrl; type Nihongo; key SPACE; sleep 0.6",
                       f"shot @{name}-skk.png", "key ENTER; sleep 0.4; key ENTER; sleep 0.5",
                       f"shot @{name}-confirm.png", "key ENTER; sleep 1"])
 

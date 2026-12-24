@@ -15,7 +15,10 @@ unsafe extern "C" {
     fn oxide_heap(total: bool) -> usize;
     fn oxide_cwd() -> *const core::ffi::c_char;
     fn oxide_entry() -> *const core::ffi::c_char;
-    fn oxide_publish(n: i32, args: *const i32, label: *const u8, enabled: bool) -> bool;
+    fn oxide_bridge(op: i32, n: i32, args: *const Arg, out: *mut Reply)
+    -> *const core::ffi::c_char;
+    fn cz_free(p: *mut u8);
+    fn oxide_frame_done(collections:usize);
     fn native_poll() -> i32;
     fn oxide_write(p: *const u8, n: usize);
     fn cz_time_us() -> u64;
@@ -128,40 +131,129 @@ fn init_events(rt: &mut Runtime) -> Result<Handle, i32> {
     Ok(dispatch)
 }
 
-fn ui_init(rt: &mut Runtime) -> Result<Handle, i32> {
-    let init = eval(rt, include_bytes!("../node/sd/ui.js"), "ui.js")?;
+#[repr(C)]
+#[derive(Default, Copy, Clone)]
+struct Arg {
+    data: *const u8,
+    len: usize,
+    value: f64,
+    kind: i32,
+}
+#[repr(C)]
+#[derive(Default)]
+struct Reply {
+    text: *const core::ffi::c_char,
+    value: f64,
+    kind: i32,
+    owned: *mut u8,
+}
+
+fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
+    let init = eval(rt, include_bytes!("bindings.js"), "bindings.js")?;
     let init = rt.hold(init);
-    let publish = rt
+    let f = rt
         .native_cx()
         .new_host_function(
-            "publish",
-            9,
+            "device",
+            1,
             false,
             &[],
             Rc::new(|cx, call| {
-                let mut a = [0; 7];
-                for (i, slot) in a.iter_mut().enumerate().take(call.argc()) {
-                    *slot = cx.to_number(call.arg(cx, i))? as i32;
+                let fail = || Throw(Value::UNDEFINED);
+                let n = call.argc();
+                if n == 0 || n > 12 {
+                    return Err(fail());
                 }
-                let mut text = cx.string_lossy(call.arg(cx, 7)).unwrap_or_default();
-                text.push('\0');
-                let enabled = call.arg(cx, 8).as_bool().unwrap_or(false);
-                if !unsafe { oxide_publish(call.argc() as i32, a.as_ptr(), text.as_ptr(), enabled) }
-                {
-                    return Err(Throw(
-                        cx.new_error(ErrorKind::Range, "Invalid widget")
+                let op = call.arg(cx, 0).as_int32().ok_or_else(fail)?;
+                let mut a = [Arg::default(); 11];
+                let mut strings: [alloc::string::String; 11] =
+                    core::array::from_fn(|_| Default::default());
+                // The rig is the only in/out buffer. Never alias writable JS storage.
+                let mut pose = [0f32; 24 * 12];
+                let mut write = None;
+                for i in 0..n - 1 {
+                    let v = call.arg(cx, i + 1);
+                    if let Some(x) = v.as_f64() {
+                        a[i].kind = 1;
+                        a[i].value = if op <= 1 { (x as i64 as i32) as f64 } else { x };
+                    } else if let Some(b) = v.as_bool() {
+                        a[i].kind = 2;
+                        a[i].value = if b { 1.0 } else { 0.0 };
+                    } else if v.as_string().is_some() {
+                        strings[i] = cx.string_lossy(v).ok_or_else(fail)?;
+                        a[i].len = strings[i].len();
+                        strings[i].push('\0');
+                        a[i].kind = 3;
+                        a[i].data = strings[i].as_ptr();
+                    } else if let Some(id) = v.as_object() {
+                        let bytes = cx.array_buffer_bytes(id).ok_or_else(fail)?;
+                        a[i].kind = 4;
+                        a[i].len = bytes.len();
+                        a[i].data = bytes.as_ptr();
+                        if op == 1 && i == 3 && a[0].value == 10.0 {
+                            if bytes.len() > core::mem::size_of_val(&pose) {
+                                return Err(fail());
+                            }
+                            unsafe {
+                                core::ptr::copy_nonoverlapping(
+                                    bytes.as_ptr(),
+                                    pose.as_mut_ptr().cast(),
+                                    bytes.len(),
+                                )
+                            };
+                            a[i].data = pose.as_mut_ptr().cast();
+                            write = Some((id, bytes.len()));
+                        }
+                    }
+                }
+                let mut r = Reply::default();
+                let err = unsafe { oxide_bridge(op, (n - 1) as i32, a.as_ptr(), &mut r) };
+                let answer = if !err.is_null() {
+                    let msg = unsafe { core::ffi::CStr::from_ptr(err) }.to_string_lossy();
+                    Err(Throw(
+                        cx.new_error(ErrorKind::Type, &msg)
                             .unwrap_or(Value::UNDEFINED),
-                    ));
+                    ))
+                } else if !r.text.is_null() {
+                    let text = unsafe { core::ffi::CStr::from_ptr(r.text) }.to_string_lossy();
+                    cx.new_string(&text).map_err(|_| fail())
+                } else {
+                    Ok(match r.kind {
+                        1 => Value::number(r.value),
+                        2 => Value::bool(r.value != 0.),
+                        _ => Value::NULL,
+                    })
+                };
+                if !r.owned.is_null() {
+                    unsafe { cz_free(r.owned) }
                 }
-                Ok(Value::UNDEFINED)
+                if let Some((id, len)) = write.filter(|_| answer.is_ok()) {
+                    cx.array_buffer_write(id, 0, unsafe {
+                        core::slice::from_raw_parts(pose.as_ptr().cast(), len)
+                    })?;
+                }
+                answer
             }),
         )
-        .map_err(|_| error("Cannot initialize UI"))?;
-    let dispatch = rt
-        .call(rt.held(init), Value::UNDEFINED, &[Value::object(publish)])
+        .map_err(|_| error("Cannot bind device"))?;
+    let pair = rt
+        .call(
+            rt.held(init),
+            Value::UNDEFINED,
+            &[Value::object(f), Value::bool(gui)],
+        )
         .map_err(|e| error(&rt.print_value(e.0)))?;
     rt.release(init);
-    Ok(rt.hold(dispatch))
+    if !gui {
+        return Ok(None);
+    }
+    let pair = rt.hold(pair);
+    let ui = eval(rt, include_bytes!("../node/sd/ui.js"), "ui.js")?;
+    let dispatch = rt
+        .call(rt.held(pair), Value::UNDEFINED, &[ui])
+        .map_err(|e| error(&rt.print_value(e.0)))?;
+    rt.release(pair);
+    Ok(Some(rt.hold(dispatch)))
 }
 
 // The caller holds the validated cache or literal until the last job finishes.
@@ -187,13 +279,9 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
         Ok(h) => h,
         Err(rc) => return rc,
     };
-    let ui = if gui {
-        match ui_init(&mut rt) {
-            Ok(v) => Some(v),
-            Err(rc) => return rc,
-        }
-    } else {
-        None
+    let ui = match bindings(&mut rt, gui) {
+        Ok(v) => v,
+        Err(rc) => return rc,
     };
     let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
     let source = if cached {
@@ -269,6 +357,9 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
             ) {
                 Err(e) => return error(&rt.print_value(e.0)),
                 Ok(v) => mounted = v.as_bool() == Some(true),
+            }
+            if action == 65536 {
+                unsafe { oxide_frame_done(rt.heap().gc().stats.collections as usize) }
             }
             action = -1;
             continue;

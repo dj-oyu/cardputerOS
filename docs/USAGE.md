@@ -27,13 +27,21 @@ Holding a key repeats it after 0.4 s (settings `input.repeat_delay_ms`, `input.r
 ## The launcher and apps
 
 The [ZClaw build](../examples/zclaw/README.md) starts with a Japanese app list and Sora.
-Use **Tab** to switch between Home and chat. **Ctrl+Space** starts SKK. Type
+Use **Tab** to switch between Home and chat. **Ctrl+J** starts SKK. Type
 `Nihongo`, press Space for candidates, Enter to accept 日本語, then Enter to send.
-Tab leaves the request running. The latest reply appears on Home. Use `/next` and
-`/prev` in chat for longer answers. Settings → H changes the layout, ZClaw access,
-reply visibility, motion and SKK shortcut. The dictionary is spelled `/sd/zcode.skk`.
+Tab leaves the request running. The latest reply appears on Home. Use left
+and right for longer answers. Type `?` for help. Press **y** or **n** once
+at a confirmation prompt. Enter never confirms a permission request.
+Settings → H changes the layout, ZClaw access, reply visibility and motion.
+The dictionary is spelled `/sd/zcode.skk`.
 
 In zcode, save and press **Ctrl+L** to open Sora with the current file path.
+Use **Ctrl+W** to choose a czgit worktree, or clear the field to leave it.
+**Shift+Tab** cycles through 読取専用 (read-only), 毎回承認 (approve each
+tool call), and すべて許可 (allow all tools for this request). Read-only
+allows the model to see source and diffs but prevents edits and test runs.
+Approval prompts use y to proceed and n to stop the remaining work.
+The next request defaults to read-only.
 In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
 actions. With no linked file these keys open the corresponding app.
 
@@ -84,6 +92,11 @@ branch, tag and replay actions. In a worktree, 追加 stages the file and
 外す unstages it. Review 追加済みの差分 before committing. Pending conflicts
 and rebase plans appear first. See [czgit](modules/apps.md#czgit).
 
+The CardputerOS shell registers `git` as an alias for `czgit`. Both use the
+same local database and staging area. Use `git help` to list supported forms
+or `git help diff` for a single command. Unsupported commands return a
+nonzero exit status with a hint. There is no remote transport.
+
 For virtual worktrees, build with `-D CZ_CZGITFS` and install the matching
 czgit.app. Run `czgit init`, then `czgit checkout main perf` and edit files
 under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
@@ -96,10 +109,10 @@ for supported fields, amend, and round trips via `tools/czgit_sync.py`.
 ## Shared SKK input
 
 With [CZ_IME_SKK](modules/apps.md#shared-skk-input-optional-qemu), Terminal,
-SSH Client and ordinary text dialogs start in ASCII. Press Ctrl+Space or Henkan
-to switch modes. To keep Ctrl+Space available to a terminal program, run
-`cfg set ime.alt_j 1` to use Alt+J instead. Set it to 0 to restore Ctrl+Space.
-Ctrl+J still passes through in the terminal. In a zcode document use Ctrl+J.
+SSH Client, ordinary text dialogs and JSX Input fields start in ASCII.
+Press Ctrl+J or Henkan to enter hiragana mode, as in a zcode document.
+In Terminal and SSH this reserves Ctrl+J for SKK. Use Enter for a newline.
+Ctrl+Space remains available to terminal programs and zcode completion.
 
 Type `Nihongo` with an uppercase N and press Space to look up 日本語.
 Space advances, `x` goes back, and Enter commits the candidate. Press Enter
@@ -158,7 +171,7 @@ Bitmap uses 6×8 Latin and 12×13 Japanese glyphs, so line breaks can change.
 With [czgitfs](modules/apps.md#editing-a-czgitfs-worktree), Save As accepts an
 explicit worktree path like `/wt/radio/app.js` (256 KiB limit). Ctrl+K shows
 the current branch and file. After staging, choose commit to record all staged
-changes on the branch. The same dialog is available in czgit. Use Ctrl+Space
+changes on the branch. The same dialog is available in czgit. Use Ctrl+J
 for [SKK input](#shared-skk-input) in the dialog when enabled.
 
 On SD, names are relative to `/sd`.

@@ -433,10 +433,9 @@ and the full index again, including staged deletions. A stale request is rejecte
 Saving never stages or commits automatically.
 
 Build with `-D CZ_IME_SKK` and install the packed dictionary at `/sd/zcode.skk`
-for Japanese conversion in the dialog. Use Ctrl+Space or Henkan to switch input
-mode, Space to convert, Enter to accept a candidate, then Enter to review the
-message. Esc cancels the dialog when no composition is pending. The editor's
-document input retains its separate Ctrl+J binding.
+for Japanese conversion in the dialog. Use Ctrl+J or Henkan to start SKK,
+Space to convert, Enter to accept a candidate, then Enter to review the
+message. Esc cancels the dialog when no composition is pending.
 
 The ordinary save worker streams through a private VFS stage on /wt. No .tmp or
 .bak siblings are created there. If a file changes externally, reopen it or

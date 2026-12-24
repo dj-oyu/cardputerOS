@@ -57,4 +57,20 @@ assert.match(emit("a.tsx", view.replace("{redraw}", "{3}")).error, /TS2322/);
 assert.match(emit("a.ts", view).error, /TS/);
 assert.match(emit("a.ts", "const x = Column;").error, /TS2304/);
 assert.equal(emit("a.tsx", view).output, first.output);
+const app = 'import {Meter} from "./Meter.js"; export default function App(){return <Meter/>}';
+global.projectFiles = {
+    "Meter.tsx": 'import {value} from "./logic.js"; export function Meter(){return <Text>{value}</Text>}',
+    "logic.ts": "export const value: number = 10;",
+    "unrelated.ts": "export const unused = 1;",
+};
+const modules = JSON.parse(emit("/wt/radio/App.tsx", app).output);
+assert.deepEqual(Object.keys(modules).sort(), ["App.js","Meter.js","logic.js"]);
+assert.match(modules["App.js"], /UI\.createElement\(Meter/);
+assert.match(modules["Meter.js"], /from "\.\/logic.js"/);
+global.projectFiles["logic.ts"] = 'export const value: number = "bad";';
+assert.match(emit("/wt/radio/App.tsx",app).error, /logic.ts: TS2322/);
+delete global.projectFiles["Meter.tsx"];
+assert.match(emit("/wt/radio/App.tsx",app).error, /App.tsx: TS2307/);
+delete global.projectFiles;
+assert.equal(emit("a.tsx", view).output, first.output);
 console.log("TypeScript language service passed");

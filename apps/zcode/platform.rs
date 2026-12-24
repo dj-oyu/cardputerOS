@@ -553,7 +553,7 @@ fn edit(draft: Draft, mut msg: &'static str) {
                 }
                 #[cfg(not(typescript))]
                 {
-                    msg = "Build with CZ_TYPESCRIPT";
+                    msg = "Build with --oxide";
                 }
             }
             -3 | -21 | -22 if is_ts(&file.path) || is_js(&file.path) => msg = "Markdown only",

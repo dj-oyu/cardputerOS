@@ -168,6 +168,7 @@ int cz_zcode_wait(u8 *shift)
             continue;
         }
         switch (k.code) {
+        case CZ_KEY_HENKAN: if (k.action == CZ_KEY_PRESSED) return -28; break;
         case CZ_KEY_MENU:
         case CZ_KEY_ESC: if (k.action == CZ_KEY_PRESSED) return -8; break;
         case CZ_KEY_UP: return -9;

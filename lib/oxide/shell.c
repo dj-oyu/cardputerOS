@@ -22,6 +22,9 @@ typedef struct {
     int argc, exit_code;
     size_t limit, live, peak, stack_floor;
     u8 allocations;
+#ifdef CZ_FRAME_STATS
+    size_t frame[4];
+#endif
     char **argv;
     int status;
     cz_sem_t done;
@@ -41,6 +44,10 @@ void *take(size_t n)
     if (++r->allocations == 0 && cz_should_yield()) cz_yield();
     void *p = cz_malloc(n);
     if (p) {
+#ifdef CZ_FRAME_STATS
+        r->frame[0]++;
+        r->frame[1]+=n;
+#endif
         r->live += cz_malloc_usable_size(p) + 32;
         if (r->live > r->peak) r->peak = r->live;
     }
@@ -58,6 +65,10 @@ void *oxide_resize(void *p, size_t size)
     size_t old = cz_malloc_usable_size(p) + 32;
     void *q = cz_realloc(p, size);
     if (!q) return NULL;
+#ifdef CZ_FRAME_STATS
+    r->frame[2]++;
+    r->frame[1]+=size;
+#endif
     size_t next = cz_malloc_usable_size(q) + 32;
     size_t high = r->live + next - ((uintptr_t)q == address ? old : 0);
     if (high > r->peak) r->peak = high;
@@ -228,10 +239,52 @@ static int background(cz_tty_t *t, int n, char **v) { return launch(t, n, v, tru
 static const cz_shell_job_t node_job = {OXIDE_STACK, background};
 CZ_SHELL_CMD_JOB(node, "node /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
 
-bool oxide_publish(int n, const int *args, const char *label, bool enabled)
+const char *oxide_entry(void);
+void oxide_frame_done(size_t collections)
 {
-    return oxide_widget(current_vm()->view, n, args, label, enabled);
+    launch_t *vm=current_vm();
+    const size_t *stats=NULL;
+#ifdef CZ_FRAME_STATS
+    vm->frame[3]=collections;
+    stats=vm->frame;
+#endif
+    node_frame_done(vm->view,vm->live,stats);
 }
+
+const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *out) {
+    launch_t *vm=current_vm();
+    if (vm->view) {
+        if (!op) return oxide_widget(vm->view,n,args);
+        if (op==1) return oxide_surface(vm->view,n,args);
+        if (op==7) { out->text=node_view_ime(vm->view); return NULL; }
+        if (op==12) { out->text=node_view_commit(vm->view); return NULL; }
+    }
+#ifdef CZ_ZCLAW
+    extern const char *sora_bridge(const char *,bool,int,int,const oxide_arg_t *,oxide_result_t *);
+    return sora_bridge(oxide_entry(),vm->view!=NULL,op,n,args,out);
+#else
+    return op==2?NULL:"Unknown device call";
+#endif
+}
+
+#ifdef CZ_ZCLAW
+int cz_sora_run(cz_tty_t *tty,int argc,char **argv) { return launch(tty,argc,argv,true); }
+static int cmd_zclaw(cz_tty_t *tty, int argc, char **argv)
+{
+    extern int cz_zcode_generated(const char *tree, const char *name, bool jsx);
+    char *args[66] = {"node", "/sd/zclaw/make.mjs"};
+    if (argc < 4 || argc > 64) {
+        cz_tty_puts(tty, "Usage: zclaw TREE NAME [--jsx|--hono] prompt... | --demo | --studio | --motion\n");
+        return 1;
+    }
+    for (int i = 1; i < argc; ++i) args[i+1] = argv[i];
+    int rc = launch(tty, argc+1, args, false);
+    if (!rc && cz_zcode_generated(argv[1], argv[2], !strcmp(argv[3], "--jsx")))
+        cz_tty_puts(tty, "Open the new file manually with Ctrl+O.\n");
+    return rc;
+}
+CZ_SHELL_CMD(zclaw, "zclaw TREE NAME prompt... - create an Oxide app and open zcode", cmd_zclaw);
+#endif
 
 /* Signals are sticky. Check the action before sleeping, then re-evaluate
  * all event sources on wake, including timeout and process cancellation. */
@@ -350,7 +403,7 @@ static int no_input(cz_tty_t *tty, void *p, size_t n, int ms) { return 0; }
 int cz_ts_query(const char *src, size_t len, char *msg, size_t cap, const char *kind,
                 u32 pos, const char *query, const char *path)
 {
-    if (!path || strncmp(path, "/sd/", 4)) {
+    if (!path || (strncmp(path, "/sd/", 4) && strncmp(path,"/wt/",4))) {
         strlcpy(msg, "Save to SD before checking", cap);
         return 1;
     }

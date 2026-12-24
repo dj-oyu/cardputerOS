@@ -8,14 +8,12 @@ import sys
 def extras(build):
     root = Path("examples/zclaw")
     art = root / "avatar"
-    files = ["lib/node/sd=tools/node", f"{build}/apps/czgit.app=apps/czgit.app",
+    files = ["lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
              f"{art}/shared=zclaw/shared", f"{art}/characters/B1.js=zclaw/characters/B1.js"]
-    for name in ["Sora.js", "home.bin", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
+    for name in ["Sora.js", "home.bin", "inference.mjs", "agent.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
         files.append(f"{root}/{name}=zclaw/{name}")
     for part in "skin eye jacket smile goggles temple back bangs lock".split():
         files.append(f"{art}/layers/{part}.spr=layers/{part}.spr")
-    if (build / "tools/typescript").is_dir():
-        files.append(f"{build}/tools/typescript=tools/typescript")
     if (build / "hono/dist/index.js").is_file():
         files.extend([f"{build}/hono/dist=hono/dist", f"{build}/hono/LICENSE=hono/LICENSE"])
     return [arg for item in files for arg in ("--extra", item)]

@@ -2,7 +2,7 @@
 
 | Name | Version | URL | License | Added by |
 |---|---|---|---|---|
-| QuickJS Oxide (experimental port) | d0bd0da | [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide/tree/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a) | MIT and Unicode-3.0 (see quickjs-oxide/NOTICE and LICENSES) | Oxide diagnostics |
+| QuickJS Oxide | d0bd0da | [quickjs-oxide](https://github.com/pocket-nexus/quickjs-oxide/tree/d0bd0da8af07c2dc9c6bb115c8a27ae335add65a) | MIT and Unicode-3.0 (see quickjs-oxide/NOTICE and LICENSES) | JavaScript runtime and Oxide diagnostics |
 | esbuild (SD probe) | 0.25.12 | [esbuild](https://github.com/evanw/esbuild/tree/v0.25.12) | MIT (esbuild.LICENSE.md copied alongside probe.bin) | TamaGo bundler |
 | Hono (optional SD fixture) | 4.12.15 | [Hono](https://www.npmjs.com/package/hono/v/4.12.15) | MIT (LICENSE copied by tests/integration/hono_stage.py) | Loopback server benchmark |
 | Rollup browser ES module (optional SD tool) | 2.80.0 | [Rollup](https://www.npmjs.com/package/rollup/v/2.80.0) | MIT and bundled notices (LICENSE.md next to rollup.mjs, packaged by tools/rollup.py) | G7 bundling test |
@@ -32,7 +32,6 @@
 | Node.js CommonJS loader (adapted) | v26.15.1 | https://github.com/nodejs/node/blob/v26.15.1/lib/internal/modules/cjs/loader.js | MIT ([notice](../lib/node/sd/module.js)) | Node.js host |
 | PolarSSL SHA-1 (WebSocket upgrade only, bundled with lwIP) | lwIP 2.2.1 | https://github.com/lwip-tcpip/lwip | BSD-3-Clause ([notice](lwip/src/netif/ppp/polarssl/sha1.c)) | Node.js host |
 | zlib streaming core (optional Node.js host) | 1.4 | https://zlib.net/zlib-1.4.tar.gz | zlib (LICENSE extracted with sources) | Node.js host |
-| QuickJS-NG core (optional, threadless, allocator and cooperative parser hooks in tools/quickjs.py) | rquickjs-sys 0.14.0 | https://crates.io/crates/rquickjs-sys/0.14.0 | MIT (LICENSE extracted with sources) | TypeScript and Node.js hosts |
 | TypeScript compiler and ES5 declarations (SD package only) | 5.9.3 | https://www.npmjs.com/package/typescript/v/5.9.3 | Apache-2.0 (LICENSE.txt and ThirdPartyNoticeText.txt included on card) | TypeScript |
 | Ropey (optional zcode build) | 1.6.1 | https://crates.io/crates/ropey/1.6.1 | MIT (LICENSE.md extracted with sources) | zcode |
 | smallvec | 1.16.5 | https://crates.io/crates/smallvec/1.16.5 | MIT (LICENSE-MIT extracted with sources) | zcode |

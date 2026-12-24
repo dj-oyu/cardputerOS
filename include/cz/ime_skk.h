@@ -9,6 +9,8 @@
 #define CZ_IME_PREEDIT 0
 typedef struct cz_ime cz_ime_t;
 #ifdef CZ_IME_SKK
+enum { CZ_IME_ASCII, CZ_IME_HIRA, CZ_IME_ROMAJI, CZ_IME_READING, CZ_IME_CANDIDATE, CZ_IME_KATA };
+int cz_ime_mode(const cz_ime_t *context);
 int cz_ime_filter(cz_ime_t **context, const cz_key_event_t *key, char out[CZ_IME_CAP]);
 void cz_ime_close(cz_ime_t **context);
 void cz_ime_overlay(const cz_ime_t *owner, const char *text);

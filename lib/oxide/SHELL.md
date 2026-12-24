@@ -10,7 +10,7 @@ python3 tools/build.py --oxide -B build/ox -j2 -D CZ_ZCODE -D CZ_CZGITFS -D CZ_I
 
 この構成では node コマンド、zcode のプレビュー、インストールしたアプリを
 Oxide だけで実行する。-D CZ_NODE と -D CZ_TYPESCRIPT も同じ構成を選ぶ。
-JS を指定しない基本構成は変更しない。
+JS を指定しない基本構成は変更しない。CZ_ZCLAW も同じエンジンを使用する。QuickJS-NG の切替オプションは廃止した。
 tools/mkimage.py はカーネル内のハッシュを照合し、一致したコンパイラを自動配置する。
 SD に配置するコンパイラは同じビルドの gen/lib_tamago/probe.bin。
 実機は /sd/oxide/probe.bin、QEMU は /sd/probe.bin を使う。

@@ -11,7 +11,7 @@ typedef struct {
     char expression[16];
     u64 expression_end;
     u64 elapsed_ms;
-    bool busy, unread;
+    bool busy, unread, awaiting;
 } cz_sora_state_t;
 
 /* Borrowed on the UI core until the next yield. */
@@ -21,4 +21,8 @@ int cz_sora_timeout(void);
 void cz_sora_clear(void);
 void cz_sora_open_file(void);
 void cz_sora_review(void);
+bool cz_sora_history(void); /* true if caller must leave its event loop */
+void cz_sora_record(const char *prompt, bool failed);
+int cz_sora_event(int task,int kind,const char *label,const char *body,const char *path,
+                  const char *patch,const char *model,int tokens,bool finish);
 bool cz_sora_from_editor(const char *path);

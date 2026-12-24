@@ -282,9 +282,11 @@ def main():
     ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
     args = ap.parse_args()
     js = {"CZ_NODE", "CZ_TYPESCRIPT"}
-    if any(d.split("=")[0] in js for d in args.D):
+    if 'CZ_ZCLAW' in args.D or any(d.split("=")[0] in js for d in args.D):
         args.oxide = True
         args.D = [d for d in args.D if d.split("=")[0] not in js]
+    if "CZ_ZCLAW" in args.D and not {"CZ_ZCODE","CZ_CZGITFS"}.issubset(args.D):
+        ap.error("CZ_ZCLAW requires CZ_ZCODE and CZ_CZGITFS")
     if args.oxide:
         args.strict = True
         args.D.extend(["CZ_SELFTEST_TAMAGO", "CZ_POOL_RESIDENT", "CZ_SELFTEST_ESBUILD",
@@ -462,7 +464,7 @@ def main():
         dest = os.path.abspath(os.path.join(bdir, "oxide"))
         search = os.path.abspath(os.path.join(bdir, "gen", "lib_node", "libmemchr.rlib"))
         subprocess.run(["cargo", "rustc", "--release", "--locked", "--offline",
-                        "--features", "shell", "--manifest-path", "lib/oxide/Cargo.toml",
+                        "--features", "shell,zclaw" if "CZ_ZCLAW" in args.D else "shell", "--manifest-path", "lib/oxide/Cargo.toml",
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
                        env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
         runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))

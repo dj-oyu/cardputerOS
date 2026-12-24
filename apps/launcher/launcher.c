@@ -619,12 +619,12 @@ static void draw_panel(void)
         snprintf(buf,sizeof buf,"%d%%",val[i]);
         cz_gfx_text_right(311,y,buf,SMALL,CZ_WHITE,SKY);
     }
-    bubble(!on?"お休み中":s->busy?"考え中…":!show?(s->unread?"返事が届いたよ":"Tabで会話"):
+    bubble(!on?"お休み中":s->awaiting?"Tabで承認":s->busy?"考え中…":!show?(s->unread?"返事が届いたよ":"Tabで会話"):
            *s->reply?s->reply:"何を作ろう？");
     cz_gfx_fill_rect(0,152,320,18,NAVY);
     cz_gfx_text(8,153,"Enter で開く",&cz_font_8x16,SOFT,NAVY);
     cz_gfx_text(139,153,"Tab ソラと会話",&cz_font_8x16,ICE,NAVY);
-    cz_gfx_text_right(311,153,!on?"停止":s->busy?"実行中":s->unread?"新着":"待機中",
+    cz_gfx_text_right(311,153,!on?"停止":s->awaiting?"承認待ち":s->busy?"実行中":s->unread?"新着":"待機中",
                       &cz_font_8x16,s->unread||s->busy?CZ_RGB(255,202,78):ICE,NAVY);
 }
 #endif
@@ -794,6 +794,7 @@ static void launcher_main(void *arg)
             continue;
         }
         if ((k->mods & CZ_MOD_CTRL) && k->action==CZ_KEY_PRESSED) {
+            if (k->code==CZ_KEY_H) { if (cz_sora_history()) return; cz_ui_request_redraw(); continue; }
             if (k->code==CZ_KEY_O) { cz_sora_open_file(); continue; }
             if (k->code==CZ_KEY_K) { cz_sora_review(); continue; }
         }

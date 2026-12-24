@@ -1,7 +1,11 @@
 #ifdef CZ_ZCLAW
 #include <cz/proc.h>
+#include <cz/kernel.h>
+#define AGENT "/sd/zclaw/agent.mjs"
+static int agent_task;
+static bool agent_finished;
 #include <cz/mem.h>
-#include "quickjs.h"
+#include <cz/esbuild.h>
 #include <cz/services.h>
 #include <cz/tty.h>
 #include <cz/ui.h>
@@ -17,7 +21,72 @@
 extern int cz_sora_run(cz_tty_t *, int, char **);
 static cz_sora_state_t sora;
 static char prompt[sizeof sora.draft], answer[sizeof sora.reply];
+static char original[sizeof sora.draft];
 static cz_proc_t *owner;
+enum request_kind { MESSAGE, PROPOSE_EDIT, REVIEW, ASK, AUTO, SAVE_EDIT, DROP_EDIT };
+static enum request_kind request_kind;
+static char project[17];
+static cz_sem_t decision;
+static unsigned ticket;
+static char *details;
+static bool granted;
+
+/* Only the agent thread waits. The view may be closed and reopened while
+ * waiting. A response to an older prompt must never approve the next tool. */
+static bool approve_tool(const oxide_arg_t *arg)
+{
+    if (!cz_sora_enabled() || cz_proc_stopping()) return false;
+    if (request_kind==REVIEW || request_kind==AUTO) return true;
+    if (request_kind!=ASK) return false;
+    if (!arg->len || arg->len>65536 || memchr(arg->data,0,arg->len)) return false;
+    details=cz_malloc(arg->len+1);
+    if (!details) return false;
+    memcpy(details,arg->data,arg->len+1);
+    cz_sem_init(&decision,0);
+    if (!++ticket) ++ticket;
+    granted=false;
+    sora.awaiting=true;
+    cz_ui_request_redraw();
+    u64 until=cz_time_ms()+300000;
+    while (sora.awaiting && !cz_proc_stopping() && cz_time_ms()<until)
+        cz_sem_wait(&decision,1000);
+    sora.awaiting=false;
+    cz_free(details);
+    details=NULL;
+    cz_ui_request_redraw();
+    return granted && !cz_proc_stopping() && cz_sora_enabled();
+}
+/* A proposal lives across chat VM teardown, only for the selected file. */
+static struct {
+    char *before, *after, *preview;
+    size_t size, length;
+} edit;
+
+static void discard_edit(void)
+{
+    cz_free(edit.before);
+    cz_free(edit.after);
+    cz_free(edit.preview);
+    memset(&edit,0,sizeof edit);
+}
+
+static bool proposal(int argc,const oxide_arg_t *args)
+{
+    if (argc!=3 || strncmp(sora.path,"/wt/",4) || request_kind!=PROPOSE_EDIT) return false;
+    char **fields[]={&edit.before,&edit.after,&edit.preview};
+    discard_edit();
+    for (int i=0;i<3;i++) {
+        size_t n=args[i].len;
+        const char *s=args[i].data;
+        if (args[i].kind==OX_STR && n && n<=(i==2?2048:16384) && !memchr(s,0,n))
+            *fields[i]=cz_malloc(n+1);
+        if (!*fields[i]) { discard_edit(); return false; }
+        memcpy(*fields[i],s,n+1);
+        if (i==0) edit.size=n;
+        if (i==1) edit.length=n;
+    }
+    return true;
+}
 
 const cz_sora_state_t *cz_sora_state(void) { return &sora; }
 bool cz_sora_enabled(void) { return cz_setting_get_int("sora.enabled", 1) != 0; }
@@ -28,7 +97,7 @@ int cz_sora_timeout(void)
 
 void cz_sora_clear(void)
 {
-    if (!sora.busy) memset(&sora,0,sizeof sora);
+    if (!sora.busy) { discard_edit(); memset(&sora,0,sizeof sora); }
 }
 
 bool cz_sora_from_editor(const char *path)
@@ -36,6 +105,7 @@ bool cz_sora_from_editor(const char *path)
     cz_stat_t st;
     if (!cz_sora_enabled() || cz_stat(CZ_SORA_APP,&st) || sora.busy ||
         strlen(path)>=sizeof sora.path || cz_app_launch("zclaw",NULL)) return false;
+    discard_edit();
     strlcpy(sora.path,path,sizeof sora.path);
     return true;
 }
@@ -80,6 +150,7 @@ static char *word(char **p)
 
 static int request(void *arg)
 {
+    strlcpy(original,prompt,sizeof original);
     u64 start=cz_time_ms();
     bool online=cz_setting_get_int("sora.online",1)!=0;
     sora.provider[0]=sora.model[0]=sora.result[0]=0;
@@ -89,7 +160,32 @@ static int request(void *arg)
     owner = cz_proc_self();
     answer[0] = 0;
     bool jsx=!strncmp(prompt,"/jsx ",5), hono=!strncmp(prompt,"/hono ",6);
-    if (jsx || hono || !strncmp(prompt, "/make ", 6)) {
+    bool apply=request_kind==SAVE_EDIT;
+    if (!apply) discard_edit();
+    bool dev=request_kind==ASK || request_kind==AUTO || request_kind==REVIEW;
+    agent_task=0;
+    agent_finished=false;
+    if (dev) {
+        char *args[]={"node",AGENT,project,prompt,request_kind==REVIEW?"review":request_kind==ASK?"ask":"auto",NULL};
+        if (!online) strlcpy(answer,"外部通信がオフです。",sizeof answer);
+        else rc=cz_sora_run(&tty,5,args);
+        if (!agent_finished) {
+            rc=1;
+            if (!*answer) strlcpy(answer,"開発処理が中断されました。",sizeof answer);
+            if (agent_task) cz_sora_event(agent_task,4,"中断",answer,"","","",0,true);
+        }
+    } else if (apply) {
+        if (!edit.before) strlcpy(answer,"修正案がありません。",sizeof answer);
+        else {
+            rc=cz_replace_unchanged(sora.path,edit.before,edit.size,edit.after,edit.length);
+            strlcpy(answer,!rc?"保存したよ。Ctrl+Oで確認してね。":
+                    rc==-CZ_EAGAIN?"元の内容が変わったので中止しました。":"保存できませんでした。",sizeof answer);
+        }
+        discard_edit();
+    } else if (request_kind==DROP_EDIT) {
+        rc=0;
+        strlcpy(answer,"修正案を破棄しました。",sizeof answer);
+    } else if (request_kind==MESSAGE && (jsx || hono || !strncmp(prompt, "/make ", 6))) {
         char *goal = prompt + (jsx?5:6);
         char *tree = word(&goal);
         char *name = word(&goal);
@@ -108,8 +204,9 @@ static int request(void *arg)
     } else {
         char timeout[8];
         snprintf(timeout,sizeof timeout,"%d",online?cz_sora_timeout():0);
-        char *args[] = {"node", CZ_SORA_CHAT, prompt, timeout, NULL};
-        rc = cz_sora_run(&tty, 4, args);
+        char *args[] = {"node", CZ_SORA_CHAT, prompt, timeout,
+                        request_kind==PROPOSE_EDIT?"propose":NULL, NULL};
+        rc = cz_sora_run(&tty, args[4]?5:4, args);
     }
     cz_tty_release(&tty);
     owner = NULL;
@@ -120,6 +217,8 @@ static int request(void *arg)
         sora.expression_end=cz_time_ms()+3000;
     }
     sora.elapsed_ms=cz_time_ms()-start;
+    if (!agent_task) cz_sora_record(original,rc!=0);
+    if (dev) cz_printk("zclaw agent DONE task=%d result=%s\n",agent_task,sora.result);
     sora.busy = false;
     const cz_app_t *fg = cz_ui_foreground();
     sora.unread = true;
@@ -127,63 +226,76 @@ static int request(void *arg)
     return rc;
 }
 
-static void read_label(JSContext *ctx, JSValueConst value, char *out, size_t capacity)
+static void read_label(oxide_arg_t arg,char *out,size_t cap)
 {
-    if (!JS_IsString(value)) return;
-    size_t n;
-    const char *s=JS_ToCStringLen(ctx,&n,value);
-    if (!s) return;
-    if (n<capacity && strcspn(s,"\r\n\t")==n) strlcpy(out,s,capacity);
-    JS_FreeCString(ctx,s);
+    if (arg.kind==OX_STR && arg.len<cap && strcspn(arg.data,"\r\n\t")==arg.len)
+        strlcpy(out,arg.data,cap);
 }
 
-static JSValue exchange(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args)
+static bool start_request(const char *text, enum request_kind kind)
 {
-    if (argc && JS_IsBool(args[0])) return JS_NewString(ctx,sora.path);
-    if (argc && JS_IsNumber(args[0])) {
+    if (sora.busy || !cz_sora_enabled()) return false;
+    strlcpy(prompt,text,sizeof prompt);
+    request_kind=kind;
+    cz_proc_spec_t spec = {.name="zclaw", .main=request, .prio=CZ_PRIO_NORMAL,
+                           .stack_size=3u<<20, .flags=CZ_PROC_F_AUTOREAP};
+    if (cz_proc_spawn(&spec) <= 0) {
+        strlcpy(sora.reply,"起動できません",sizeof sora.reply);
+        return false;
+    }
+    sora.busy=true;
+    sora.draft[0]=0;
+    return true;
+}
+
+static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
+{
+    if (argc && args[0].kind==OX_BOOL) {out->text=sora.path;return;}
+    if (argc && args[0].kind==OX_NUM) {
         u64 now=cz_time_ms();
-        if (now>=sora.expression_end) return JS_NULL;
-        JSValue face=JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx,face,"key",JS_NewString(ctx,sora.expression));
-        JS_SetPropertyStr(ctx,face,"seconds",JS_NewFloat64(ctx,(sora.expression_end-now)/1000.0));
-        return face;
+        if (now>=sora.expression_end) return;
+        static char face[96];
+        snprintf(face,sizeof face,"{\"key\":\"%s\",\"seconds\":%u.%03u}",sora.expression,
+            (unsigned)((sora.expression_end-now)/1000),(unsigned)((sora.expression_end-now)%1000));
+        out->text=face;
+        return;
     }
     bool sent=false;
-    if (argc && JS_IsString(args[0])) {
-        size_t n;
-        const char *s = JS_ToCStringLen(ctx, &n, args[0]);
-        if (!s) return JS_EXCEPTION;
+    if (argc && args[0].kind==OX_STR) {
+        size_t n=args[0].len;
+        const char *s=args[0].data;
         if (owner && owner == cz_proc_self()) {
             if (n < sizeof answer) strlcpy(answer, s, sizeof answer);
             if (argc>=4) {
-                read_label(ctx,args[1],sora.result,sizeof sora.result);
-                read_label(ctx,args[2],sora.provider,sizeof sora.provider);
-                read_label(ctx,args[3],sora.model,sizeof sora.model);
+                read_label(args[1],sora.result,sizeof sora.result);
+                read_label(args[2],sora.provider,sizeof sora.provider);
+                read_label(args[3],sora.model,sizeof sora.model);
                 if (argc==6) {
-                    double seconds;
-                    read_label(ctx,args[4],sora.expression,sizeof sora.expression);
-                    if (!JS_ToFloat64(ctx,&seconds,args[5]) && seconds>=0.25 && seconds<=60)
+                    double seconds=args[5].value;
+                    read_label(args[4],sora.expression,sizeof sora.expression);
+                    if (args[5].kind==OX_NUM && seconds>=0.25 && seconds<=60)
                         sora.expression_end=cz_time_ms()+(u64)(seconds*1000);
                 }
             }
         } else if (n < sizeof sora.draft) {
             strlcpy(sora.draft, s, sizeof sora.draft);
-            if (argc > 1 && n && !sora.busy && cz_sora_enabled()) {
-                strlcpy(prompt, s, sizeof prompt);
-                cz_proc_spec_t spec = {.name="zclaw", .main=request, .prio=CZ_PRIO_NORMAL,
-                                       .stack_size=1u<<20, .flags=CZ_PROC_F_AUTOREAP};
-                if (cz_proc_spawn(&spec) > 0) {
-                    sora.busy = true;
-                    sent=true;
-                    sora.draft[0] = 0;
-                } else strlcpy(sora.reply, "起動できません", sizeof sora.reply);
+            if (argc==2 && n) sent=start_request(s,MESSAGE);
+            if (argc==4 && n && !sora.busy && args[2].kind==OX_STR && args[3].kind==OX_STR) {
+                const char *mode=args[2].data, *target=args[3].data;
+                if (!strcmp(mode,"propose") && !strncmp(target,"/wt/",4) && !strcmp(target,sora.path))
+                    sent=start_request(s,PROPOSE_EDIT);
+                if ((!strcmp(mode,"ask") || !strcmp(mode,"review") || !strcmp(mode,"auto")) &&
+                    args[3].len && args[3].len<sizeof project &&
+                    strspn(target,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==args[3].len) {
+                    strlcpy(project,target,sizeof project);
+                    sent=start_request(s,!strcmp(mode,"review")?REVIEW:!strcmp(mode,"ask")?ASK:AUTO);
+                }
             }
         }
-        JS_FreeCString(ctx, s);
-        return JS_NewBool(ctx,sent);
+        out->kind=OX_BOOL; out->value=sent; return;
     }
     if (cz_proc_self()!=owner) sora.unread = false;
-    return sora.busy ? JS_NULL : JS_NewString(ctx,sora.reply);
+    if (!sora.busy) out->text=sora.reply;
 }
 
 static void chat_main(void *unused)
@@ -197,75 +309,172 @@ CZ_APP(zclaw, .title="ZClaw", .main=chat_main,
        .flags=CZ_APP_F_HIDDEN|CZ_APP_F_FULLSCREEN|CZ_APP_F_TEXT_INPUT);
 
 extern bool oxide_step(const char *, size_t, int, int *);
-void *take(size_t n) { return cz_malloc(n); }
-void *oxide_resize(void *p, size_t size) { return cz_realloc(p, size); }
-void give(void *p) { cz_free(p); }
-void report(const char *s) { cz_printk("oxide %s\n", s); }
-void panic_report(void) { cz_printk("oxide panic\n"); }
-void publish_code(const void *p, size_t size) {
-    cz_dcache_clean(p, size);
-    __asm__ volatile("ic iallu\n dsb sy\n isb" ::: "memory");
-}
-int native_poll(void) {
-    if (cz_should_yield() && !cz_proc_stopping()) cz_yield();
-    return cz_proc_stopping();
-}
-
-// Oxide has process-global compiler state. Never retain it across JS calls.
-static JSValue step(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args) {
-    static bool busy;
-    (void)self;
-    int x, result;
-    if (argc != 2 || !JS_IsString(args[0]) || !JS_IsNumber(args[1]))
-        return JS_ThrowTypeError(ctx, "oxideStep(program, state)");
-    if (JS_ToInt32(ctx, &x, args[1])) return JS_EXCEPTION;
-    size_t n;
-    const char *s = JS_ToCStringLen(ctx, &n, args[0]);
-    if (!s) return JS_EXCEPTION;
-    bool ok = false;
-    if (n <= 192 && !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE)) {
-        ok = oxide_step(s, n, x, &result);
-        __atomic_clear(&busy, __ATOMIC_RELEASE);
-    }
-    JS_FreeCString(ctx, s);
-    if (!ok) return JS_ThrowInternalError(ctx, "invalid or unavailable Oxide action");
-    return JS_NewInt32(ctx, result);
-}
-
-static JSValue git_status(JSContext *ctx, JSValueConst self, int argc, JSValueConst *args)
+static const char *git_status(void)
 {
     czgit_request_t q;
     czgit_reply_t *out = cz_malloc(sizeof(*out));
-    if (!out) return JS_ThrowOutOfMemory(ctx);
-    JSValue value = JS_NULL;
+    if (!out) return NULL;
+    const char *value=NULL;
     if (!czgit_file_status(sora.path, &q, out)) {
-        char status[128];
+        static char status[128];
         snprintf(status, sizeof status, "%s%s",
                  out->text[0]=='S' ? "ステージ済み" : "未ステージ",
                  out->text[1]=='?' ? "・未追跡" : out->text[1]=='-' ? "・作業差分なし" : "・作業差分あり");
-        value = JS_NewString(ctx,status);
+        value=status;
     }
     cz_free(out);
     return value;
 }
 
-void zclaw_bind(JSContext *ctx, const char *path, bool view) {
-    JSValue g = JS_GetGlobalObject(ctx);
-    if ((view && !strcmp(path, CZ_SORA_APP)) || (owner && owner == cz_proc_self())) {
-        JS_SetPropertyStr(ctx, g, "soraExchange", JS_NewCFunction(ctx, exchange, "soraExchange", 2));
-        if (!view && !strcmp(path,CZ_SORA_CHAT))
-            JS_SetPropertyStr(ctx, g, "soraGitStatus", JS_NewCFunction(ctx, git_status, "soraGitStatus", 0));
-        if (view) {
-            JS_SetPropertyStr(ctx, g, "soraDraft", JS_NewString(ctx, sora.draft));
-#ifdef CZ_IME_SKK
-            JS_SetPropertyStr(ctx, g, "soraIme", JS_NewString(ctx,cz_setting_get_int("ime.alt_j",0)?"Alt+J":"Ctrl+Space"));
-#else
-            JS_SetPropertyStr(ctx, g, "soraIme", JS_NewString(ctx,""));
-#endif
-            JS_SetPropertyStr(ctx, g, "soraMotion", JS_NewBool(ctx, cz_setting_get_int("sora.motion", 1)));
+#define RESULT_CAP 32768
+/* Same read operations as git status --short / git diff, independent of
+ * the foreground shell's current directory. */
+static int agent_git(const char *tree,const char *command,char *msg) {
+    czgit_request_t req={.op=CZGIT_HISTORY};
+    czgit_reply_t *out=cz_malloc(sizeof *out);
+    if (!out) return -1;
+    int rc=-1;
+    if (czgit_read(&req,out)) goto done;
+    const czgit_history_t *h=&out->history;
+    for (int i=0;i<h->branches;i++) {
+        const czgit_tip_t *tip=&h->tips[i];
+        if (strcmp(tip->tree,tree) || tip->rev>=CZGIT_WINDOW) continue;
+        strcpy(req.branch,tip->name);
+        strcpy(req.other,tip->tree);
+        strcpy(req.oid,h->items[tip->rev].oid);
+        break;
+    }
+    if (!*req.branch) goto done;
+    if (!strcmp(command,"status")) req.op=CZGIT_STATUS;
+    else if (!strcmp(command,"diff")) req.op=CZGIT_PENDING;
+    else goto done;
+    do {
+        if (czgit_read(&req,out)) goto done;
+        size_t n=strlen(out->text);
+        if ((!n && out->more) || req.offset+n>=RESULT_CAP) goto done;
+        memcpy(msg+req.offset,out->text,n+1);
+        req.offset+=n;
+    } while (out->more);
+    rc=0;
+done:
+    if (rc) strlcpy(msg,"czgit: cannot read worktree or diff too large",RESULT_CAP);
+    cz_free(out);
+    return rc;
+}
+
+extern int cz_ts_query(const char *,size_t,char *,size_t,const char *,u32,const char *,const char *);
+
+static const char *agent_tool(const oxide_arg_t *argv,oxide_result_t *out)
+{
+    const char *op=argv[0].data,*path=argv[1].data,*q=argv[2].data;
+    if (request_kind!=ASK && request_kind!=AUTO && request_kind!=REVIEW) return "No active worktree";
+    if (request_kind==REVIEW && strcmp(op,"git") && strcmp(op,"check") &&
+        strcmp(op,"hover") && strcmp(op,"definition")) return "Read-only worktree";
+    char *msg=cz_malloc(RESULT_CAP),*js=NULL;
+    int rc=-1;
+    u32 pos=(u32)argv[3].value;
+    if (!msg) return "Out of memory";
+    *msg=0;
+    if (op && path && q) {
+        if (!strcmp(op,"git")) {
+            if (*path) rc=agent_git(path,q,msg);
+        } else if (!strcmp(op,"probe")) {
+            extern int cz_sora_probe(const char *,const char *,char *,size_t);
+            rc=cz_sora_probe(path,q,msg,RESULT_CAP);
+        } else if (!strcmp(op,"replace")) {
+            size_t n=strlen(q);
+            if (pos<=n) rc=cz_replace_unchanged(path,q,pos,q+pos,n-pos);
+            if (rc) strlcpy(msg,"更新競合または保存エラー",RESULT_CAP);
+        }
+        else {
+            char *source=NULL;
+            size_t len=0;
+            if (!cz_read_file(path,&source,&len)) {
+                if (!strcmp(op,"build")) {
+                    cz_tty_t tty={.write=quiet,.read=empty,.get_size=dims};
+                    rc=cz_esbuild_preview(&tty,path,source,len,msg,RESULT_CAP,&js);
+                    cz_tty_release(&tty);
+                } else {
+                    rc=cz_ts_query(source,len,msg,RESULT_CAP,op,pos,q,path);
+                    if (!strcmp(msg,"\n")) *msg=0;
+                }
+                cz_free(source);
+            }
         }
     }
-    JS_SetPropertyStr(ctx, g, "oxideStep", JS_NewCFunction(ctx, step, "oxideStep", 2));
-    JS_FreeValue(ctx, g);
+    if (!rc && js) {cz_free(msg);msg=js;} else cz_free(js);
+    out->owned=msg;
+    if (rc) return *msg?msg:"tool failed";
+    out->text=msg;
+    return NULL;
+}
+
+const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_arg_t *args,oxide_result_t *out)
+{
+    bool own=owner && owner==cz_proc_self() && !view;
+    int role=view && path && !strcmp(path,CZ_SORA_APP)?2:
+        own && path && !strcmp(path,AGENT)?4:own?3:1;
+    if (op==2) {out->kind=OX_NUM;out->value=role;return NULL;}
+    if (op==3 && argc==2 && args[0].kind==OX_STR && args[0].len<=192 && args[1].kind==OX_NUM) {
+        int result;
+        if (!oxide_step(args[0].data,args[0].len,(int)args[1].value,&result)) return "Invalid Oxide action";
+        out->kind=OX_NUM;out->value=result;return NULL;
+    }
+    if (role==1) return "Not a Sora session";
+    if (op==13) {
+        if (role==4 && argc==1 && args[0].kind==OX_STR) {
+            out->kind=OX_BOOL;
+            out->value=approve_tool(args);
+        } else if (role==2 && !argc) {
+            out->kind=OX_NUM;
+            out->value=sora.awaiting?(double)ticket:!sora.busy?0:request_kind==REVIEW?-1:request_kind==ASK?-2:request_kind==AUTO?-3:0;
+        } else if (role==2 && argc && args[0].kind==OX_NUM && sora.awaiting && args[0].value==ticket) {
+            if (argc==1) out->text=details;
+            else if (argc==2 && args[1].kind==OX_BOOL) {
+                granted=args[1].value!=0;
+                sora.awaiting=false;
+                cz_sem_post(&decision);
+                out->kind=OX_BOOL;
+                out->value=1;
+            }
+        }
+        return NULL;
+    }
+    if (op==4) {exchange(argc,args,out);return NULL;}
+    if (op==5) {
+        if (own) {out->kind=OX_BOOL;out->value=proposal(argc,args);}
+        else if (role==2 && argc==1 && args[0].kind==OX_BOOL) {
+            bool save=args[0].value!=0;
+            out->kind=OX_BOOL;
+            out->value=edit.before && start_request(save?"修正案を保存":"修正案を破棄",
+                                                     save?SAVE_EDIT:DROP_EDIT);
+        }
+        else if (!sora.busy) out->text=edit.preview;
+        return NULL;
+    }
+    if (op==6) {out->text=sora.draft;return NULL;}
+    if (op==8) {out->kind=OX_BOOL;out->value=cz_setting_get_int("sora.motion",1)!=0;return NULL;}
+    if (op==9 && own) {out->text=git_status();return NULL;}
+    if (role!=4) return "Not the development agent";
+    if (op==10 && argc==4 && args[0].kind==OX_STR && args[1].kind==OX_STR &&
+        args[2].kind==OX_STR && args[3].kind==OX_NUM) return agent_tool(args,out);
+    if (op!=11 || argc!=8) return "Invalid tool arguments";
+    int kind=(int)args[0].value,tokens=(int)args[6].value,id;
+    const char *s[5];
+    for (int i=0;i<5;i++) {
+        if (args[i+1].kind!=OX_STR) return "Invalid log record";
+        s[i]=args[i+1].data;
+    }
+    bool finish=args[7].value!=0;
+    id=cz_sora_event(agent_task,kind,s[0],s[1],s[2],s[3],s[4],tokens,finish);
+    if (id>=0) {
+        agent_task=id;
+        agent_finished=finish;
+        if (kind==3) strlcpy(sora.path,s[2],sizeof sora.path);
+    }
+    cz_printk("zclaw task=%d kind=%d %s tokens=%d\n",id,kind,s[0],tokens);
+    if (id<0) return "history write failed";
+    out->kind=OX_NUM;out->value=id;
+    return NULL;
 }
 #endif

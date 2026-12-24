@@ -29,7 +29,7 @@ typedef struct {
 #endif
 } animation_t;
 
-static animation_t *animation_owner(JSContext *ctx);
+
 
 static void layer_free(layer_t *l)
 {
@@ -66,45 +66,50 @@ static bool layer_init(animation_t *a, int i, int w, int h)
     return false;
 }
 
-/* Fixed arity integer operations. No JS property lookup or heap buffers. */
-JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
+static const void *buffer(const oxide_arg_t *arg,size_t *len)
 {
-    animation_t *a = animation_owner(ctx);
+    *len=arg->len;
+    return arg->kind==OX_BUF ? arg->data : NULL;
+}
+
+/* Fixed arity integer operations. No JS property lookup or heap buffers. */
+static const char *surface(animation_t *a, int argc, const oxide_arg_t *argv)
+{
     int p[9] = {0};
-    if (!a || argc < 2 || argc > 11) return JS_ThrowTypeError(ctx,"Canvas arguments");
+    if (!a || argc < 2 || argc > 11) return "Canvas arguments";
     for (int j=0; j<argc; ++j) {
         if (j==9) {
             if (p[0]==9 && argc==10) break;
-            if (p[0]!=15) return JS_ThrowTypeError(ctx,"Canvas arguments");
+            if (p[0]!=15) return "Canvas arguments";
             break;
         }
         if (((p[0]==8 || p[0]==17) && j>=6) || (p[0]==9 && j==8 && argc==9) || (p[0]==10 && j==3) ||
             (p[0]==12 && j==7)) break;
-        if (!JS_IsNumber(argv[j])) return JS_ThrowTypeError(ctx,"Canvas number");
-        if (JS_ToInt32(ctx,&p[j],argv[j])) return JS_EXCEPTION;
+        if (argv[j].kind!=OX_NUM) return "Canvas number";
+        p[j]=(int)argv[j].value;
     }
     int op=p[0], i=p[1];
-    if (i < 0 || i > 2) return JS_ThrowRangeError(ctx,"Canvas slot");
+    if (i < 0 || i > 2) return "Canvas slot";
     layer_t *l=&a->layer[i];
     if (op == 0) {
-        if (!layer_init(a,i,p[2],p[3])) return JS_ThrowRangeError(ctx,"Canvas size or wrap limit");
-        return JS_UNDEFINED;
+        if (!layer_init(a,i,p[2],p[3])) return "Canvas size or wrap limit";
+        return NULL;
     }
     if (op == 1) {
         int fps = p[2];
-        if (fps!=0 && fps!=15 && fps!=30 && fps!=60) return JS_ThrowRangeError(ctx,"Canvas fps");
+        if (fps!=0 && fps!=15 && fps!=30 && fps!=60) return "Canvas fps";
         if (fps != a->fps) {
             a->fps = fps;
             a->due = 0;
             cz_ui_request_redraw();
         }
-        return JS_UNDEFINED;
+        return NULL;
     }
     if (op == 2 && i) {
         layer_free(l);
-        return JS_UNDEFINED;
+        return NULL;
     }
-    if (!l->ctx || (!i && !a->painting)) return JS_ThrowTypeError(ctx,"Canvas inactive");
+    if (!l->ctx || (!i && !a->painting)) return "Canvas inactive";
     int x=CZ_CLAMP(p[2],-1024,1024), y=CZ_CLAMP(p[3],-1024,1024);
     int u=CZ_CLAMP(p[4],-1024,1024), v=CZ_CLAMP(p[5],-1024,1024);
     cz_rect_t bounds=cz_rect_xywh(0,0,l->w,l->h), r=bounds;
@@ -131,7 +136,7 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
          * centres and shear without JS calls for individual scanlines. */
         if (argc!=8 || p[4]<0 || p[4]>320*4096 || p[5]<1 || p[5]>320 ||
             p[6]<-320*4096 || p[6]>320*4096)
-            return JS_ThrowRangeError(ctx,"Oval dimensions");
+            return "Oval dimensions";
         int half=p[5], cy=(int)__builtin_floorf(p[3]/4096.f+.5f);
         for (int j=CZ_MAX(-half,-cy); j<=CZ_MIN(half,l->h-1-cy); ++j) {
             int cx=(int)__builtin_floorf(p[2]/4096.f+j*(p[6]/4096.f)+.5f);
@@ -142,10 +147,10 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
         break;
     }
     case 12: {
-        if (argc!=8 || u<=0 || p[6]<1 || p[6]>2 || !JS_IsString(argv[7]))
-            return JS_ThrowTypeError(ctx,"Canvas text");
-        const char *str=JS_ToCString(ctx,argv[7]);
-        if (!str) return JS_EXCEPTION;
+        if (argc!=8 || u<=0 || p[6]<1 || p[6]>2 || argv[7].kind!=OX_STR)
+            return "Canvas text";
+        const char *str=argv[7].data;
+        if (!str) return "Canvas buffer";
         const char *cursor=str;
         int zoom=p[6], end=x+u;
         const cz_font_t *font=zoom==2 ? &cz_font_6x8 : &cz_font_8x16;
@@ -163,32 +168,31 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
             }
             x+=g.adv*zoom;
         }
-        JS_FreeCString(ctx,str);
         break;
     }
     case 10: {
-        if (argc!=4 || JS_IsImmutableArrayBuffer(argv[3])==1)
-            return JS_ThrowTypeError(ctx,"Writable rig buffer required");
+        if (argc!=4 || argv[3].kind!=OX_BUF)
+            return "Writable rig buffer required";
         size_t len;
-        float *rows=(float *)JS_GetArrayBuffer(ctx,&len,argv[3]);
-        if (!rows) return JS_EXCEPTION;
+        float *rows=(float *)buffer(&argv[3],&len);
+        if (!rows) return "Canvas buffer";
         if (len%48 || len>24*48 || !cz_shapo_rig_pose(&a->rig,rows,(int)(len/48),p[2]/65536.f))
-            return JS_ThrowRangeError(ctx,"Rig pose");
-        return JS_UNDEFINED;
+            return "Rig pose";
+        return NULL;
     }
     case 9: {
         if ((argc!=9 && argc!=10) || p[8]<-2048 || p[8]>2048 ||
             p[2]<-16384 || p[2]>16384 || p[3]<-16384 || p[3]>16384 ||
             !p[4] || !p[5] || p[4]<-16384 || p[4]>16384 || p[5]<-16384 || p[5]>16384 ||
             p[6]<-4096 || p[6]>4096 || p[7]<-4096 || p[7]>4096)
-            return JS_ThrowRangeError(ctx,"Sprite transform");
+            return "Sprite transform";
         size_t len;
-        const u32 *src=(const u32 *)JS_GetArrayBuffer(ctx,&len,argv[argc-1]);
-        if (!src) return JS_EXCEPTION;
-        if (len<4) return JS_ThrowRangeError(ctx,"Sprite header");
+        const u32 *src=(const u32 *)buffer(&argv[argc-1],&len);
+        if (!src) return "Canvas buffer";
+        if (len<4) return "Sprite header";
         int w=src[0]&65535, h=src[0]>>16;
         if (!w || !h || w>1024 || h>1024 || len!=4+(size_t)w*h*4)
-            return JS_ThrowRangeError(ctx,"Sprite size");
+            return "Sprite size";
         sprite_draw(l,src+1,w,h,p);
         break;
     }
@@ -196,36 +200,36 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
     case 8: {
         int w=p[2], h=p[3], cols=p[4], rows=p[5];
         if (argc!=8 || cols<1 || rows<1 || cols>96 || rows>64)
-            return JS_ThrowRangeError(ctx,"Mesh dimensions");
+            return "Mesh dimensions";
         size_t len;
-        const void *tex=JS_GetArrayBuffer(ctx,&len,argv[6]);
-        if (!tex) return JS_EXCEPTION;
+        const void *tex=buffer(&argv[6],&len);
+        if (!tex) return "Canvas buffer";
         if (op==17) {
-            if (len<4) return JS_ThrowRangeError(ctx,"Sprite header");
+            if (len<4) return "Sprite header";
             u32 size=*(const u32 *)tex;
             w=size&65535; h=size>>16;
         }
         if (w<1 || h<1 || w>1024 || h>1024 || len!=(op==17?4+(size_t)w*h*4:(size_t)w*h*2))
-            return JS_ThrowRangeError(ctx,"Texture length");
-        const int16_t *xy=(const int16_t *)JS_GetArrayBuffer(ctx,&len,argv[7]);
-        if (!xy) return JS_EXCEPTION;
-        if (len!=(size_t)(cols+1)*(rows+1)*4) return JS_ThrowRangeError(ctx,"Mesh length");
+            return "Texture length";
+        const int16_t *xy=(const int16_t *)buffer(&argv[7],&len);
+        if (!xy) return "Canvas buffer";
+        if (len!=(size_t)(cols+1)*(rows+1)*4) return "Mesh length";
         for (size_t n=0; n<len/2; ++n)
-            if (xy[n]<-8192 || xy[n]>8192) return JS_ThrowRangeError(ctx,"Mesh coordinate");
+            if (xy[n]<-8192 || xy[n]>8192) return "Mesh coordinate";
         if (!mesh_draw(l,tex,w,h,xy,cols,rows,op==17,op==17 && p[2],0))
-            return JS_ThrowRangeError(ctx,"Mesh overdraw");
+            return "Mesh overdraw";
         break;
     }
     case 3:
         cz_shapo_clear(l->ctx,vector_color(p[2]));
         break;
     case 4:
-        if (u<=0 || v<=0) return JS_UNDEFINED;
+        if (u<=0 || v<=0) return NULL;
         cz_shapo_fill_rect(l->ctx,x,y,u,v,vector_color(p[6]),255);
         r=cz_rect_xywh(x,y,u,v);
         break;
     case 5:
-        if (u<0 || u>320) return JS_ThrowRangeError(ctx,"Circle radius");
+        if (u<0 || u>320) return "Circle radius";
         cz_shapo_fill_circle(l->ctx,x,y,u,vector_color(p[5]),255);
         r=cz_rect_xywh(x-u-1,y-u-1,2*u+3,2*u+3);
         break;
@@ -239,28 +243,28 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
         int src=op==11 ? p[6]&3 : p[6];
         u8 alpha=(u8)((unsigned)p[6]>>2);
         if (src<1 || src>2 || src==i || !a->layer[src].ctx)
-            return JS_ThrowTypeError(ctx,"Invalid image source");
+            return "Invalid image source";
         layer_t *s=&a->layer[src];
         int sx=CZ_CLAMP(p[7],0,s->w), sy=CZ_CLAMP(p[8],0,s->h);
         u=CZ_MIN(u,s->w-sx); v=CZ_MIN(v,s->h-sy);
-        if (u<=0 || v<=0) return JS_UNDEFINED;
+        if (u<=0 || v<=0) return NULL;
         r=cz_rect_xywh(x,y,u,v);
         if (op==15) {
-            if (argc<10) return JS_ThrowTypeError(ctx,"Blend palette required");
+            if (argc<10) return "Blend palette required";
             size_t len;
-            const u8 *lut=JS_GetArrayBuffer(ctx,&len,argv[9]);
-            if (!lut) return JS_EXCEPTION;
-            if (!len || len%128 || len>256*128) return JS_ThrowRangeError(ctx,"Blend palette size");
+            const u8 *lut=buffer(&argv[9],&len);
+            if (!lut) return "Canvas buffer";
+            if (!len || len%128 || len>256*128) return "Blend palette size";
             unsigned count=len/128;
             // Optional palette offsets per 4x4 source tile. Keep the stride
             // of the requested rectangle even if its right edge clips.
             const u8 *offsets=NULL;
             int stride=(CZ_CLAMP(p[4],0,1024)+3)/4;
             if (argc==11) {
-                offsets=JS_GetArrayBuffer(ctx,&len,argv[10]);
-                if (!offsets) return JS_EXCEPTION;
+                offsets=buffer(&argv[10],&len);
+                if (!offsets) return "Canvas buffer";
                 if (len<(size_t)stride*((v+3)/4))
-                    return JS_ThrowRangeError(ctx,"Palette tile offsets");
+                    return "Palette tile offsets";
             }
             int begin=CZ_MAX(0,-x), end=CZ_MIN(u,l->w-x);
             for (int j=CZ_MAX(0,-y);j<CZ_MIN(v,l->h-y);++j) {
@@ -293,17 +297,17 @@ JSValue node_surface(JSContext *ctx, JSValueConst self, int argc, JSValueConst *
         }
         break;
     }
-    default: return JS_ThrowTypeError(ctx,"Canvas operation");
+    default: return "Canvas operation";
     }
     if (!i && cz_rect_intersect(&r,&r,&bounds)) cz_rect_union(&a->dirty,&r);
-    return JS_UNDEFINED;
+    return NULL;
 }
 
 #ifdef CZ_FRAME_STATS
 extern volatile size_t cz_frame_heap_calls;
 extern cz_thread_t *cz_frame_threads[2];
 extern volatile size_t cz_frame_thread_calls[2];
-extern void cz_frame_stats(JSRuntime *,size_t *);
+
 static void frame_report(animation_t *a, int area)
 {
     cz_frame_threads[1]=cz_thread_self();

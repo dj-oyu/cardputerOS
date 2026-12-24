@@ -16,7 +16,23 @@ def tool(name, description, **params):
         type="object", properties=params, required=list(params), additionalProperties=False))
 
 
+GIT = tool("git", "CardputerOSのgit（czgitと同じローカル履歴）。/wt/radio内で1コマンド実行。"
+           "ブランチ、状態、履歴、差分の確認とテスト済みhello.jsのステージ専用。"
+           "終了コードが0以外なら出力の案内を読んで修正。シェル構文やリモート操作は不可。",
+           args={"type":"string","description":"git の後の引数のみ。例 status --short"})
+
+# Only these literals can reach the emulator. Never interpolate model text into a shell.
+GIT_ARGS = (
+    "status", "status --short", "status --porcelain", "status --porcelain=v2",
+    "branch", "branch --show-current", "rev-parse --abbrev-ref HEAD", "rev-parse --short HEAD",
+    "rev-parse --show-toplevel", "ls-files", "log --oneline", "log --oneline -n 3",
+    "diff", "diff --cached", "diff --staged", "diff --cached --name-only",
+    "diff --staged --name-only", "diff --cached --stat", "stage hello.js", "add hello.js",
+    "help", "help branch", "help status", "help diff", "help add", "fsck",
+)
+
 TOOLS = [
+    GIT,
     tool("czgit_status", "確認専用。隔離SDのradio作業ツリーの状態を読み取る。作成前とステージ後の確認に使う。A は追加済み、?? は未追跡。"),
     tool("create_hono", "radioにhello.jsを新規作成。Node互換QuickJSとHonoでGET /hello/:name に {name,greeting} を返す。作成後はtest_honoで動作確認。上書き不可。",
          path={"type":"string","enum":["/hello/:name"],"description":"ルート。:name はそのまま渡す。"},
@@ -37,6 +53,7 @@ class Worktree:
         self.folder, self.build, self.scratch = folder, build, scratch
         self.created = self.tested = self.staged = self.checked = False
         self.ready = False
+        self.git_calls = []
 
     def boot(self, step):
         try:
@@ -51,11 +68,30 @@ class Worktree:
     def call(self, name, args):
         if name not in {t["name"] for t in TOOLS}:
             raise ValueError("Unknown tool")
-        if not isinstance(args,dict) or (name != "create_hono" and args):
+        if not isinstance(args,dict) or (name not in ("create_hono","git") and args):
             raise ValueError("不要な引数を取り除いてください")
+        if name=="git":
+            if set(args)!={"args"} or not isinstance(args["args"],str):
+                raise ValueError("args に git の後の引数を指定してください")
+            line=" ".join(args["args"].split()).removeprefix("git ")
+            if line not in GIT_ARGS:
+                raise ValueError("MCPの許可範囲外。状態確認は status --short、ステージは add hello.js")
+            if line in ("stage hello.js","add hello.js") and not self.tested:
+                raise ValueError("ステージを保留。test_honoの成功が必要です")
         if not self.ready:
             self.boot(0)
             self.ready = True
+        if name=="git":
+            write(self.folder/"git-request.json",dict(index=GIT_ARGS.index(line),seq=len(self.git_calls)))
+            self.boot(5)
+            result=json.loads((self.folder/"git-result.json").read_text(encoding="utf8"))
+            self.git_calls.append((line,result["exit"]))
+            self.staged=result["staged"]
+            if self.staged and not result["exit"] and line.startswith(("status","diff --cached","diff --staged")):
+                self.checked=True
+            if result["exit"]:
+                raise ValueError(f"git exited {result['exit']}: {result['output']}")
+            return json.dumps(result,ensure_ascii=False)
         if name == "czgit_status":
             self.boot(4)
             self.checked = self.staged
@@ -90,7 +126,7 @@ class Worktree:
         raise ValueError("Unknown tool")
 
 
-def serve(tree, definitions=TOOLS):
+def serve(tree, definitions=TOOLS, instructions=SYSTEM):
     for line in sys.stdin:
         rid = None
         try:
@@ -104,7 +140,7 @@ def serve(tree, definitions=TOOLS):
                     version="2025-06-18"
                 result = dict(protocolVersion=version, capabilities={"tools":{}},
                               serverInfo=dict(name="sora-dev",version="1.0.0"),
-                              instructions=SYSTEM+" この接続専用の一時SDを使用。終了時にSDは破棄されます。")
+                              instructions=instructions+" この接続専用の一時SDを使用。終了時にSDは破棄されます。")
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
@@ -137,6 +173,9 @@ if __name__ == "__main__":
         scratch=folder/Path(tmp).name
         if args.project:
             import project
-            serve(project.Project(folder,args.B,scratch,args.project),project.tools(tool))
+            tree=project.Project(folder,args.B,scratch,args.project)
+            serve(tree,project.tools(tool,bool(tree.typed),tree.gui),SYSTEM+
+                  (project.lsp.INSTRUCTIONS if tree.typed else "")+(project.lsp.GUI_INSTRUCTIONS if tree.gui else "")+
+                  (project.lsp.MULTI_INSTRUCTIONS if tree.multi else ""))
         else:
             serve(Worktree(folder,args.B,scratch))

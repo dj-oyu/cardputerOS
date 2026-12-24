@@ -285,13 +285,16 @@ async function generate() {
         JSON.parse(readFileSync("/sd/zclaw/hono.json","utf8")) : {path:"/hello/:name",greeting:"こんにちは"});
     if (goal === "--demo" || goal === "--studio" || goal === "--motion")
         return render(JSON.parse(readFileSync("/sd/zclaw/"+goal.slice(2)+".json","utf8")));
-    const config = JSON.parse(readFileSync("/sd/zclaw/config.json","utf8"));
+    const direct=existsSync("/sd/zclaw/inference.json");
+    const config = JSON.parse(readFileSync(direct?"/sd/zclaw/inference.json":"/sd/zclaw/config.json","utf8"));
     let feedback = "";
     for (let attempt = 0; attempt < 3; attempt++) {
         const task=hono?'Return only JSON {"path":"/hello/:name","greeting":"こんにちは"}. One short ASCII route segment followed by /:name. User request: ':
             jsx&&/animat|bounc|motion|アニメ|動か|跳ね|揺れ|弾[むま]|回転/i.test(goal)?motionInstructions:
             (jsx?"Build an editable JSX UI for ShapoGFX. Include view. ":"")+instructions;
-        const reply = await request(config, task + goal + feedback);
+        const message=task+goal+feedback;
+        const reply = direct?(await (await import("./inference.mjs")).infer(config,[{role:"user",content:message}])).choices[0].message.content
+                            :await request(config,message);
         try {
             return render(JSON.parse(reply));
         } catch (err) {

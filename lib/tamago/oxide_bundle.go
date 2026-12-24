@@ -44,7 +44,7 @@ func bundle(entry, text string) int32 {
 	}
 	if shellBundle == "1" {
 		valid := func(name string) bool {
-			return strings.HasPrefix(name, "/sd/") && path.Clean(name) == name && !strings.ContainsAny(name, "\\\x00")
+			return (strings.HasPrefix(name, "/sd/") || strings.HasPrefix(name, "/wt/")) && path.Clean(name) == name && !strings.ContainsAny(name, "\\\x00")
 		}
 		stats := map[string]int{}
 		goos.PackageStat = func(name string) int {
@@ -114,11 +114,11 @@ func bundle(entry, text string) int32 {
 			}
 			if strings.HasPrefix(id, "./") || strings.HasPrefix(id, "../") {
 				id = path.Join(path.Dir(a.Importer), id)
-			} else if !strings.HasPrefix(id, "/sd/") {
+			} else if !(strings.HasPrefix(id, "/sd/") || strings.HasPrefix(id, "/wt/")) {
 				return api.OnResolveResult{}, errors.New("unsupported import: " + id)
 			}
 			id = path.Clean(id)
-			if !strings.HasPrefix(id, "/sd/") || strings.ContainsAny(id, "\\\x00") {
+			if !(strings.HasPrefix(id, "/sd/") || strings.HasPrefix(id, "/wt/")) || strings.ContainsAny(id, "\\\x00") {
 				return api.OnResolveResult{}, errors.New("unsupported import: " + id)
 			}
 			if enabled && path.Ext(id) == "" {
@@ -136,13 +136,23 @@ func bundle(entry, text string) int32 {
 					return api.OnResolveResult{Path: name, Namespace: "sd"}, nil
 				}
 			}
+			if strings.HasPrefix(entry, "/wt/") && id != entry && path.Ext(id) == ".js" && goos.StatModule(id) == 0 {
+				// TS projects retain .js import specifiers in their sources.
+				for _, suffix := range []string{".ts", ".tsx"} {
+					candidate := strings.TrimSuffix(id, ".js") + suffix
+					if goos.StatModule(candidate) == 1 {
+						id = candidate
+						break
+					}
+				}
+			}
 			if shellBundle == "1" && id != entry {
 				// Keep CommonJS execution, cycles and singleton identity in
 				// node:module, including the require() side of dual packages.
 				cjs := path.Ext(id) == ".cjs"
 				if path.Ext(id) == ".js" && strings.Contains(id, "/node_modules/") {
 					cjs = true
-					for dir := path.Dir(id); dir != "/sd" && path.Base(dir) != "node_modules"; dir = path.Dir(dir) {
+					for dir := path.Dir(id); dir != "/" && dir != "/wt" && dir != "/sd" && path.Base(dir) != "node_modules"; dir = path.Dir(dir) {
 						if raw, ok := goos.PackageRead(path.Join(dir, "package.json")); ok {
 							var pkg struct{ Type string }
 							if err := json.Unmarshal([]byte(raw), &pkg); err != nil {

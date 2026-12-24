@@ -87,7 +87,7 @@ def chat(folder, build):
             raise RuntimeError("Chat incomplete. See "+str(folder))
 
 
-STEPS = ["czgit_status", "create_hono", "test_hono", "czgit_add", "czgit_status"]
+STEPS = ["czgit_status", "create_hono", "test_hono", "czgit_add", "czgit_status", "git"]
 
 
 def device(folder, build, step, scratch):
@@ -104,28 +104,44 @@ def device(folder, build, step, scratch):
                         "--emu", "--no-music", "--no-firmware", "-o", card], check=True)
     if step == 1:
         subprocess.run(["mcopy", "-i", fat, folder/"route.json", "::zclaw/hono.json"], check=True)
+    log=folder/f"{step}.log"
+    if step==5:
+        from dev_mcp import GIT_ARGS
+        request=json.loads((folder/"git-request.json").read_text())
+        line=GIT_ARGS[request["index"]]
+        log=folder/f"git-{int(request['seq'])}.log"
     commands = [
         ["czgit init", "czgit checkout main radio", "cd /wt/radio", "czgit status --short"],
         ["node /sd/zclaw/make.mjs radio hello --hono --demo"],
         ["node /wt/radio/hello.js --test"],
         ["cd /wt/radio", "czgit add hello.js"],
         ["cd /wt/radio", "czgit status --short", "czgit fsck"],
+        ["cd /wt/radio", "git "+line+" > /sd/git.out", "echo $? > /sd/git.rc"] if step==5 else [],
     ][step]
     steps = ["wait boot complete", "sleep 1"]
     for command in commands:
         steps += [f"serial {command}\\n", "sleep 0.8"]
-    marker = ["/wt/radio main", "Created /wt/radio/hello.js", "hono-ok 200", "", "fsck: OK"][step]
+    marker = ["/wt/radio main", "Created /wt/radio/hello.js", "hono-ok 200", "", "fsck: OK",""][step]
     if marker:
         steps += ["wait "+marker, "sleep 0.4"]
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build/"kernel8.img",
                              "--sd", card, "--timeout", "17", "--run", "; ".join(steps)],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    (folder/f"{step}.log").write_bytes(result.stdout)
+    log.write_bytes(result.stdout)
     result.check_returncode()
     db = sqlite3.connect(":memory:")
     db.deserialize(database(fat))
     working = db.execute("SELECT path,data FROM working JOIN blobs USING(hash) WHERE tree='radio'").fetchall()
     staged = db.execute("SELECT path,data FROM staged JOIN blobs USING(hash)").fetchall()
+    if step==5:
+        def read(name):
+            return subprocess.check_output(["mtype","-i",fat,"::"+name]).decode().strip()
+        if staged and staged!=working:
+            raise RuntimeError("Index differs from worktree")
+        if working and working!=[("hello.js",(folder/"hello.js").read_bytes())]:
+            raise RuntimeError("Unexpected source change")
+        write(folder/"git-result.json",dict(exit=int(read("git.rc")),output=read("git.out"),staged=bool(staged)))
+        return
     if step == 4:
         state = "A  hello.js" if staged else "?? hello.js" if working else "clean"
         if state != "clean" and state.encode() not in result.stdout:
@@ -143,13 +159,28 @@ def device(folder, build, step, scratch):
         raise RuntimeError("Tested source changed")
 
 
-def agent(folder, build, fixture, scratch, infer=complete, repair=False, root=None, task=None):
+def agent(folder, build, fixture, scratch, infer=complete, repair=False, root=None, task=None, git=False):
     from dev_mcp import Worktree, TOOLS, SYSTEM, TASK, tool
     tree = None
+    if git:
+        from dev_mcp import GIT
+        TOOLS=[GIT]
+        tree=Worktree(folder,build,scratch)
+        tree.call("create_hono",dict(path="/hello/:name",greeting="こんにちは"))
+        tree.call("test_hono",{})
+        TASK=("git branch --show-current で現在のブランチを確認し、git stage hello.js で"
+              "テスト済みのhello.jsだけをステージして、最後にステージ状態を確認して。"
+              "未対応なら案内に従って代替手段を使って。コミットしないで。")
     if repair or root:
         import project
         tree=project.Project(folder,build,scratch,root or Path(__file__).with_name("repair"))
-        TOOLS=project.tools(tool)
+        TOOLS=project.tools(tool,bool(tree.typed),tree.gui)
+        if tree.gui:
+            SYSTEM+=project.lsp.GUI_INSTRUCTIONS
+        if tree.typed:
+            SYSTEM+=project.lsp.INSTRUCTIONS
+        if tree.multi:
+            SYSTEM+=project.lsp.MULTI_INSTRUCTIONS
         TASK=task or project.TASK
     face = json.loads(subprocess.check_output(["node","--input-type=module","-e",
         "import {tool} from './examples/zclaw/avatar/shared/expression.js';console.log(JSON.stringify(tool))"]))
@@ -157,12 +188,17 @@ def agent(folder, build, fixture, scratch, infer=complete, repair=False, root=No
               parameters=t["inputSchema"])} for t in [*TOOLS,face]]
     messages = [{"role":"system","content":SYSTEM+" 報告の前にset_expressionで結果に合う表情を選んで。"},
                 {"role":"user","content":TASK}]
+    from history import History
+    history=History(folder,TASK)
     expression = None
     refused = False
     scripted = iter([("czgit_status",{}),("create_hono",{"path":"/hello/:name","greeting":"こんにちは"}),
                      ("czgit_add",{}),("test_hono",{}),("czgit_add",{}),("czgit_status",{}),
                      ("set_expression",{"key":"happy"})])
-    for turn in range(18 if repair or root else 12):
+    budget=12
+    if root or repair:
+        budget=36 if tree.multi else 24 if tree.gui else 18
+    for turn in range(budget):
         if fixture:
             entry = next(scripted,None)
             if not entry:
@@ -171,22 +207,39 @@ def agent(folder, build, fixture, scratch, infer=complete, repair=False, root=No
             calls = [dict(id=str(turn),function=dict(name=entry[0],arguments=json.dumps(entry[1])))]
             msg = dict(role="assistant",tool_calls=calls)
         else:
-            result = infer(messages,tools)
+            try:
+                result = infer(messages,tools)
+            except Exception as error:
+                history.finish("モデル呼び出し失敗: "+type(error).__name__,True)
+                raise
+            history.model(result)
             write(folder/f"model-{turn}.json",result)
             if "error" in result:
+                history.finish("モデル応答エラー",True)
                 raise RuntimeError(str(result))
             msg = result["message"]
             calls = msg.get("tool_calls")
+            if calls and msg.get("content"):
+                history.add(1,"ソラ",msg["content"])
             if not calls:
+                if git:
+                    required=[("branch --show-current",1),("rev-parse --abbrev-ref HEAD",0),
+                              ("stage hello.js",1),("add hello.js",0)]
+                    if not all(item in tree.git_calls for item in required):
+                        raise RuntimeError(f"Alias recovery incomplete: {tree.git_calls}")
                 if not msg.get("content") or (not root and not (tree and tree.checked)):
+                    history.finish("処理未完了",True)
                     raise RuntimeError("Incomplete development task")
                 write(folder/"summary.json",dict(response=msg["content"],expression=expression))
+                history.finish(msg["content"])
                 print(msg["content"],flush=True)
                 return
         messages.append(msg)
         for index, call in enumerate(calls):
             name = call["function"]["name"]
             raw = call["function"]["arguments"]
+            args={}
+            before=None
             try:
                 args = json.loads(raw) if isinstance(raw,str) else raw
                 if name == "set_expression":
@@ -200,6 +253,8 @@ def agent(folder, build, fixture, scratch, infer=complete, repair=False, root=No
                 else:
                     if tree is None:
                         tree=Worktree(folder,build,scratch)
+                    if name=="edit_file" and isinstance(args,dict) and isinstance(args.get("path"),str):
+                        before=(getattr(tree,"files",None) or {}).get(args["path"])
                     outcome=tree.call(name,args)
             except ValueError as exc:
                 outcome="Error: "+str(exc)
@@ -207,8 +262,10 @@ def agent(folder, build, fixture, scratch, infer=complete, repair=False, root=No
                     assert name=="czgit_add" and not tree.staged
                     refused=True
             print(name,outcome[:120],flush=True)
+            history.tool(name,args,outcome,tree,before)
             write(folder/f"tool-{turn}-{index}.json",dict(name=name,outcome=outcome))
             messages.append(dict(role="tool",tool_call_id=call["id"],content=outcome))
+    history.finish("ツール実行上限",True)
     raise RuntimeError("Tool call budget exhausted")
 
 

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ソラの履歴 • CardputerOS</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e9ece9;color:#162831;font:15px/1.7 system-ui,"Yu Gothic UI",sans-serif}main{width:min(94%,760px);margin:6vh auto}h1{font-size:26px;letter-spacing:.03em;margin:4px 0 12px}small{font:600 12px monospace;letter-spacing:.16em;color:#346865}p{margin:0 0 20px}#frame{position:relative;background:#15242a;border:10px solid #233339;border-radius:16px;box-shadow:0 12px 30px #09242a20;overflow:hidden}#lcd{position:relative;overflow:hidden}#display{width:320px;height:170px;transform-origin:0 0;color:#dfecf4;background:#0c1621;font:12px/1.4 "Yu Gothic UI",sans-serif;overflow:hidden}header,nav,footer,.row{display:flex;align-items:center;justify-content:space-between;padding:0 7px}header{height:23px;background:#183143;font-weight:bold}header span,.ok{color:#6de6bf}nav{height:19px;font-size:10px;color:#9fb8ce;border-bottom:1px solid #233342}footer{height:18px;font-size:10px;background:#152738;color:#bdcfe0}.row{height:22px;cursor:pointer;gap:6px}.row b{font-size:10px;width:39px;flex:none}.row div{flex:auto;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.row small{font-size:9px;letter-spacing:0;color:#9db6c9}.row.selected,.row.selected *{background:#78ebca;color:#102738}.bad{color:#ff967e}.note{color:#a8befa}.diff{color:#ffd78d}#body{height:110px;overflow:hidden}pre{margin:0;padding:3px 8px;font:11px/17px "Consolas","Yu Gothic UI",monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:#e2eef5}#body.detail{overflow:auto;scrollbar-width:thin;scrollbar-color:#567287 #132434}.controls{display:flex;gap:6px;flex-wrap:wrap;margin:22px 0 10px}button{font:inherit;border:1px solid #bdcac9;background:#f9faf7;color:#21373a;border-radius:7px;cursor:pointer;padding:6px 13px;box-shadow:0 2px #bfcbcb}button:hover{background:#ccfaed}button:active{transform:translateY(2px)}#tips{font-size:13px;color:#465b60}hr{border:0;border-top:1px solid #c2ccca;margin:24px 0}strong{color:#126055}
+</style>
+<main><small>CARDPUTER OS　/　320 × 170　/　MOCK</small>
+<h1>ソラの履歴</h1><p>タスクを選んで、会話・変更・検証をたどる。実際の開発例を短く再構成したデモです。時刻は仮です。</p>
+<div id="frame"><div id="lcd"><div id="display"><header id="top"></header><nav id="nav"></nav><div id="body"></div><footer id="foot"></footer></div></div></div>
+<div class="controls" id="keys"></div>
+<p id="tips">↑ ↓ で選択、Enter で開く、Esc で戻る。タスク内は ← → で絞り込み。変更と失敗は K キーで差分を確認できます。</p>
+<hr><strong>試し方</strong>　「別の作業ツリーで型検査」を開き、赤い「失敗」を選択。K で原因となった変更を確認し、Esc で戻って修正後のテスト結果まで追えます。<p id="tips2">外部接続や実ファイルの変更はありません。端末では Ctrl+H で履歴を開き、Ctrl+K で czgit に移る想定です。</p></main>
+<script>
+const tasks=[
+["別の作業ツリーで型検査","second · feature","成功",[
+["依頼","型エラーが他に伝わらないか","second の型を変更し、radio の診断と比較する。"],
+["操作","git worktree add second feature","/wt/second feature\npayload_read=0  payload_write=0\nblob_queries=0  buffers=0"],
+["操作","定義へ移動　advance","App.tsx → /wt/second/logic.ts\n3行目　advance(s: Session): Session"],
+["変更","logic.ts　型を変更","型エラーを意図的に入れて、別ツリーへの影響を検証。",0],
+["失敗","型診断　App.tsx ほか","App.tsx 4:26　TS2322\nnumber を string に代入できません。\nMeter.tsx 7:50　TS2362\n数値以外の型で演算しています。",0],
+["確認","radio の診断は 0 件","対象 /wt/radio　main\n同名ファイルの minutes は number。"],
+["変更","second に戻り型を修正","logic.ts の minutes を number に戻す。",1],
+["成功","QEMU　10 操作合格","5分ずつ追加 → 25分で停止 → Reset → 再加算。\n画面ID 0 1 2 3 4 5 5 7 8 0 1"],
+["操作","logic.ts をステージ","git status --short\nM  logic.ts\n隔離SD内のみ。コミットなし。",1],
+["ソラ","元のツリーには影響なし","second の型エラーを修正し、GUI の動作確認が完了しました。"]]],
+["FOCUS LOG の表示を修正","radio · main","成功",[
+["依頼","文字とゲージの重なりを直す","達成率が隠れないように。0% の点も消す。"],
+["操作","型確認　session","Meter.tsx → logic.ts\n(parameter) session: Session"],
+["変更","Meter.tsx　2 か所","ゲージを下へ移し、0% の円弧を描かない。",2],
+["成功","QEMU　リセット後の再加算","25分の上限と、リセット後の5分を確認。"],
+["ソラ","変更は表示部品のみ","App.tsx と logic.ts は変更していません。"]]],
+["水分補給メーター","radio · main","成功",[
+["依頼","水分補給 GUI を作る","250 ml ずつ加算し、8杯まで記録する。"],
+["失敗","表示が画面外にはみ出す","画面の高さは170px。ボタンと数値が画面外。"],
+["変更","Water.tsx を再生成","Canvas を296×106にして下にボタンを置く。"],
+["成功","QEMU　9 回押しても 8 杯","8杯目と9杯目の画像が一致した。"]]]
+];
+const diffs=["logic.ts\n- minutes: number\n+ minutes: string","logic.ts\n- minutes: string\n+ minutes: number /* minutes */","Meter.tsx\n- const gy = 66;\n+ const gy = 80;\n+ if (pct > 0) { … }"];
+const filters=["全件","会話","変更","検証"], cats=[null,["依頼","ソラ"],["変更"],["失敗","成功","確認"]];
+const $=s=>document.getElementById(s);
+let level=0,task=0,pos=0,f=0,offset=0;
+function filtered(){return tasks[task][3].map((r,i)=>[...r.slice(0,3),r[3],i]).filter(r=>!f||cats[f].includes(r[0]))}
+function parts(id,a,b){$(id).replaceChildren(document.createTextNode(a));let el=document.createElement("span");el.textContent=b;$(id).append(el)}
+function render(){
+ const [title,tree,status]=tasks[task],rows=filtered(),r=rows[pos],line=level?pos:task;
+ parts("top",level?title:"ソラ　/　タスク履歴",level?status:tasks.length+" 件");
+ parts("nav",level?tree:"最近のタスク",level?"◀ "+filters[f]+" ▶　"+(pos+1)+"/"+rows.length:"新しい順");
+ const body=$("body");body.replaceChildren();body.className=level>=2?"detail":"";body.scrollTop=0;
+ if(level>=2){
+  const pre=document.createElement("pre");pre.textContent=level===3?diffs[r[3]]:r[0]+"　"+r[1]+"\n"+r[2];body.append(pre);
+  parts("foot","↑↓ スクロール",level===2&&r[3]!=null?"K 差分　Esc 戻る":"Esc 戻る");return;
+ }
+ const list=level?rows:tasks.map(([title,,state],i)=>[state,title,"",null,i]);
+ offset=Math.max(0,Math.min(line,Math.max(offset,line-4)));
+ list.slice(offset,offset+5).forEach(([type,text,,,i],n)=>{
+  const row=document.createElement("div");row.className="row"+(offset+n===line?" selected":"");
+  const badge=document.createElement("b");badge.textContent=type;badge.className=type==="失敗"?"bad":type==="変更"?"diff":type==="成功"?"ok":"note";
+  const label=document.createElement("div");label.textContent=text;
+  const t=document.createElement("small");t.textContent=level?"#"+String(i+1).padStart(2,"0"):["03:31","03:15","03:04"][i];
+  row.append(badge,label,t);row.onclick=()=>{if(level)pos=offset+n;else task=offset+n;act("Enter")};body.append(row);
+ });
+ parts("foot","↑↓ 選択　Enter 開く",level?(r[3]!=null?"K 差分　":"")+"Esc 戻る":"Ctrl+H 履歴");
+}
+function act(k){
+ if(k==="Escape"){if(level)level--;if(!level){pos=f=offset=0}}
+ else if(k==="Enter"&&level<2){level++;if(level===1)pos=f=offset=0}
+ else if(k==="k"&&(level===1||level===2)&&filtered()[pos][3]!=null)level=3;
+ else if(level===1&&["ArrowLeft","ArrowRight"].includes(k)){f=(f+(k==="ArrowLeft"?3:1))%4;pos=offset=0}
+ else if(["ArrowUp","ArrowDown"].includes(k)){
+  let d=k==="ArrowUp"?-1:1;
+  if(level>=2){$("body").scrollTop+=d*34;return}
+  if(level)pos=Math.max(0,Math.min(filtered().length-1,pos+d));else task=Math.max(0,Math.min(tasks.length-1,task+d));
+ }
+ render()
+}
+const keys={ArrowLeft:"←",ArrowRight:"→",ArrowUp:"↑",ArrowDown:"↓",Enter:"Enter",Escape:"Esc",k:"K 差分"};
+for(const [k,label] of Object.entries(keys)){const b=document.createElement("button");b.textContent=label;b.onclick=()=>act(k);$("keys").append(b)}
+document.onkeydown=e=>{if(Object.hasOwn(keys,e.key)&&!e.ctrlKey&&!e.metaKey){e.preventDefault();act(e.key)}};
+function resize(){const s=$("lcd").clientWidth/320;$("lcd").style.height=170*s+"px";$("display").style.transform="scale("+s+")"}
+window.onresize=resize;resize();render()
+</script></html>

@@ -75,15 +75,17 @@ static void ai_build(ak_page_t *p)
     if (!s->busy && *s->result) snprintf(ms,sizeof ms,"%lu ms",(unsigned long)s->elapsed_ms);
     info(p,7,"所要時間",ms);
     ak_row_add(p,AK_ROW_ACTION,8,"会話とファイルの連携を解除")->disabled=s->busy;
+    ak_row_add(p,AK_ROW_TOGGLE,9,"会話履歴をSDに保存")->on=cz_setting_get_int("sora.history",1)!=0;
 }
 static void ai_adjust(ak_page_t *p,ak_row_t *r,int dir)
 {
     if (r->id==1) st_set_int("sora.online",dir?dir>0:!r->on);
+    if (r->id==9) st_set_int("sora.history",dir?dir>0:!r->on);
     if (r->id==2) st_set_int("sora.timeout",st_opt_step(waits,CZ_ARRAY_SIZE(waits),cz_sora_timeout(),dir));
 }
 static int ai_enter(ak_page_t *p,ak_row_t *r)
 {
-    if (r->id==1) ai_adjust(p,r,0);
+    if (r->id==1 || r->id==9) ai_adjust(p,r,0);
     if (r->id==2) {
         int v=st_opt_menu("Timeout",waits,CZ_ARRAY_SIZE(waits),cz_sora_timeout());
         if (v!=INT_MIN) st_set_int("sora.timeout",v);
@@ -100,8 +102,9 @@ static void home_build(ak_page_t *p)
     }
     cz_stat_t st;
 #ifdef CZ_IME_SKK
-    ak_row_t *ime=ak_row_add(p,AK_ROW_CHOICE,6,"日本語入力");
-    ak_row_value(ime,"%s",cz_setting_get_int("ime.alt_j",0)?"Alt+J":"Ctrl+Space");
+    ak_row_t *ime=ak_row_add(p,AK_ROW_INFO,6,"日本語入力");
+    ak_row_value(ime,"%s","Ctrl+J");
+    ime->disabled=true;
     ak_row_t *dict=ak_row_add(p,AK_ROW_INFO,7,"SKK辞書");
     dict->disabled=true;
     ak_row_value(dict,"%s",cz_stat("/sd/zcode.skk",&st)?"未配置":"SD");
@@ -114,7 +117,6 @@ static void home_build(ak_page_t *p)
 static void home_adjust(ak_page_t *p, ak_row_t *r, int dir)
 {
     if (r->id>=1 && r->id<=4) st_set_int(keys[r->id-1],dir?dir>0:!r->on);
-    if (r->id==6) st_set_int("ime.alt_j",dir?dir>0:!cz_setting_get_int("ime.alt_j",0));
 }
 static int home_enter(ak_page_t *p, ak_row_t *r)
 {

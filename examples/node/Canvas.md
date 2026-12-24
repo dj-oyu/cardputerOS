@@ -33,7 +33,7 @@ export default function App() {
   後者は一度だけ呼び、同時に16件まで。cancelAnimationFrame で取り消す。フレーム内の予約は次回に回る。
   消灯時の経過時間も時計に含む。復帰時に未処理フレームをまとめて再生しない。
 - [UI](../../lib/node/view.c) が次の期限まで入力を待ち、既存の通知で VM を起こす。
-  [VM](../../lib/node/node.c) が同期コールバックを実行し、[変更領域](../../lib/node/animation.h) の外接矩形だけを公開面にコピーする。
+  [VM](../../lib/oxide/shell.rs) が同期コールバックを実行し、[変更領域](../../lib/node/animation.h) の外接矩形だけを公開面にコピーする。
   UI が転送を終えるまで次の依頼を出さない。Stack 内や画面全体の更新では再合成する。
   HOME、Esc はプロセスを停止して終了を待ち、ラップを解除して画素を解放する。
   この経路は Node 互換 QuickJS と ShapoGFX を使用する。Oxide は Orbit のボタン処理を担当する。

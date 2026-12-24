@@ -11,6 +11,69 @@ bindRig(Sora);
 if(!art)throw Error("Missing Sora layers");
 let draft=soraDraft, pages=[], page=0, speaking=0, busy=false, painted=false;
 let file="",lastFace="calm";
+let pending=null,review=null,reviewPage=0;
+const modes=["review","ask","auto"],labels=["読取専用","毎回承認","すべて許可"];
+let mode=0,tree="",choosing=false,workspace="",workspaceError=false,approval=null;
+function switchMode(key){
+    if(busy||pending||review||approval)return;
+    if(key==="workspace"){
+        choosing=!choosing;workspace=tree;workspaceError=false;
+    }else if(!choosing){
+        mode=(mode+1)%3;
+        display(["読取専用。変更と実行はしません。","操作ごとに y / n で確認します。","編集・実行も自動で進めます。"][mode]);
+    }
+    redraw();
+}
+function selectTree(value){
+    const name=value.trim();
+    if(name&&!/^[A-Za-z0-9_-]{1,16}$/.test(name)){
+        workspaceError=true;redraw();return;
+    }
+    tree=name;choosing=false;mode=0;
+    display(tree?"/wt/"+tree:"作業先を解除しました");redraw();
+}
+const operations={list_files:"一覧を取得",read_file:"ファイルを読む",ui_types:"SDKを参照",
+    lsp_hover:"型を確認",lsp_definition:"定義を検索",edit_file:"ファイルを変更",
+    lsp_diagnostics:"型検査",run_tests:"アプリを実行",show_diff:"差分を取得",set_expression:"表情を変更"};
+function checkGate(){
+    const id=soraGate();
+    if(id<=0){
+        if(id<0)mode=-id-1;
+        return false;
+    }
+    const raw=soraGate(id);
+    if(!raw)return false;
+    const ask=JSON.parse(raw);
+    mode=1;
+    const content=JSON.stringify(ask.args).replace(/[\u202a-\u202e\u2066-\u2069]/g,"?");
+    const rows=[];let row="",width=0;
+    for(const c of content){
+        const w=c.charCodeAt(0)>127?2:1;
+        if(width+w>36){rows.push(row);row="";width=0}
+        row+=c;width+=w;
+    }
+    rows.push(row);
+    approval={id,title:operations[ask.name]||ask.name,tree:ask.tree,rows,page:0};
+    function watch(){
+        if(approval?.id!==id)return;
+        if(soraGate()===id)setTimeout(watch,1000);
+        else{approval=null;update();redraw()}
+    }
+    setTimeout(watch,1000);
+    return true;
+}
+function diffRows(sign,value){
+    const rows=[];
+    let line=sign+" ",width=2;
+    const visible=JSON.stringify(value).slice(1,-1).replace(/\\"/g,'"');
+    for(const ch of visible||"(削除)"){
+        const n=ch.charCodeAt(0)>127?2:1;
+        if(width+n>36){rows.push(line);line="  ";width=2}
+        line+=ch;width+=n;
+    }
+    rows.push(line);
+    return rows;
+}
 
 // Match the city balloon's three rows of 12 half-width cells.
 function display(text){
@@ -38,12 +101,24 @@ function showPage(){
     configureSky({visible:true,balloon:pages[page]||"何を作ろう？"});
     painted=false;
 }
+function turnPage(step){
+    page=Math.max(0,Math.min(pages.length-1,page+step));
+    showPage();
+    redraw();
+}
 function update(){
     const text=soraExchange();
+    if(text===null&&checkGate()){busy=true;return true}
     if(busy&&text===null)return;
-    if(busy)speaking=performance.now()+1900;
+    if(busy){mode=0;speaking=performance.now()+1900}
     busy=text===null;
     file=soraExchange(false);
+    const raw=busy?null:soraProposal();
+    review=null;reviewPage=0;
+    if(raw){
+        const {line,before,after}=JSON.parse(raw);
+        review={line,rows:[...diffRows("-",before),...diffRows("+",after)]};
+    }
     const face=busy?null:soraExchange(0);
     if(busy)expression.call(Sora,{key:"think",seconds:60},performance.now());
     else if(face&&keys.includes(face.key)&&face.seconds>=.25)expression.call(Sora,face,performance.now());
@@ -52,6 +127,7 @@ function update(){
     return true;
 }
 update();
+tree=/^\/wt\/([A-Za-z0-9_-]{1,16})\//.exec(file)?.[1]||"";
 function animate(ctx,now){
     if(busy&&update())setTimeout(redraw,0);
     if(!busy){
@@ -67,30 +143,120 @@ function change(value){
     draft=value;
     redraw();
 }
-function submit(value){
-    let q=value.trim();
-    if(!q||busy)return;
-    if(q==="/make"||q==="/help"){
-        display("/jsx 作業名 アプリ名 指示 /hono 作業名 アプリ名 指示 /git 状態確認 /make 作業名 アプリ名 指示 /new アプリ名 指示");
-    }else if(q==="/next"||q==="/prev"){
-        page=(page+(q==="/next"?1:-1)+pages.length)%pages.length;
-        showPage();
-    }else{
-        if(q.startsWith("/new ")){
-            const tree=/^\/wt\/([A-Za-z][A-Za-z0-9_-]{0,15})\//.exec(file);
-            if(!tree){display("先に作業用のファイルを開いてね");redraw();return}
-            q="/make "+tree[1]+" "+q.slice(5);
-        }
-        if(!soraExchange(q,true)){display("送信できません");redraw();return}
-        update();
+function answer(yes){
+    if(approval){
+        const id=approval.id;
+        approval=null;
+        soraGate(id,yes);
+        update();redraw();return;
     }
+    if(busy)return;
+    if(review){
+        if(yes&&(reviewPage+1)*4<review.rows.length)return;
+        if(!soraProposal(yes)){review.error=true;redraw();return}
+    }else if(pending){
+        const request=pending;
+        pending=null;
+        if(!yes){
+            display("送信を取り消したよ。");
+            change("");return;
+        }
+        if(!send(request))return;
+    }else return;
+    update();
     change("");
 }
+function send(request){
+    const ok=request.kind==="create"?soraExchange(request.text,true):
+        soraExchange(request.text,true,request.kind,request.target);
+    if(!ok){display("送信できません");redraw()}
+    return ok;
+}
+function submit(value){
+    let q=value.trim();
+    if(!q||busy||pending||review||approval)return;
+    if(q==="?"||q==="/help"||q==="/"){
+        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集");
+        change("");return;
+    }
+    // Old single-file examples still require the selected permission.
+    if(q.startsWith("/new ")){
+        if(!tree){display("Ctrl+W で作業先を選んでね。");redraw();return}
+        q="/make "+tree+" "+q.slice(5);
+    }
+    const create=/^\/(?:make|jsx|hono) +/.test(q);
+    const propose=q.startsWith("/edit ");
+    if(create||propose){
+        if(mode===0){display("読取専用です。Shift+Tab で変更");redraw();return}
+        if(propose&&!file.startsWith("/wt/")){display("先にファイルを開いてね。");redraw();return}
+        const request=propose?{kind:"propose",text:q.slice(6),target:file}:
+            {kind:"create",text:q,target:"/wt/"+q.split(/\s+/)[1]};
+        if(mode===1){
+            pending=request;
+            display(propose?"全文をAIに送信しますか？":"作業先にファイルを作りますか？");
+            redraw();return;
+        }
+        if(!send(request))return;
+    }else if(q.startsWith("/")&&!/^\/git(?: |$)/.test(q)){
+        display("使い方は ? で確認してね。");redraw();return;
+    }else if(tree&&!q.startsWith("/")){
+        if(!send({kind:modes[mode],target:tree,text:q}))return;
+    }else if(!soraExchange(q,true)){
+        display("送信できません");redraw();return;
+    }
+    update();
+    change("");
+}
+function inputGuide(){
+    switch (UI.inputMode?.()) {
+        case "candidate": return "Space 次候補  x 前候補  Enter 確定";
+        case "reading": return "Space 変換  Enter 確定  Esc 取消";
+        case "romaji": return "Enter 確定  Esc 取消";
+        case "hiragana": return "q カナ  l 英数  Shift 変換  Enter 送信";
+        case "katakana": return "q かな  l 英数  Shift 変換  Enter 送信";
+        default: return labels[mode]+" "+(tree||"Ctrl+W 作業先")+" Shift+Tab";
+    }
+}
 export default function App(){
-    const hint=pages.length>1?(page+1)+"/"+pages.length+"  /next /prev":
-        file?"Ctrl+O 編集  Ctrl+K 差分  Tab 戻る":"ソラに質問   /help   Tab 戻る";
+    if(approval){
+        const a=approval,total=Math.ceil(a.rows.length/4);
+        return h(Column,{gap:2},
+            h(Text,{size:16,color:0x65eed0},"毎回承認  "+a.title),
+            h(Text,{size:16},"/wt/"+a.tree+"  "+(a.page+1)+"/"+total),
+            ...a.rows.slice(a.page*4,a.page*4+4).map(row=>h(Text,{size:16},row)),
+            h(Text,{size:16,color:0xfff0bd},"結果をAIに送ります。許可しますか？"),
+            h(UI.Confirm,{label:(total>1?"← → 詳細  ":"")+"y 許可  n 中止",onAnswer:answer,
+                onPage:step=>{a.page=Math.max(0,Math.min(total-1,a.page+step));redraw()}}));
+    }
+    if(review){
+        const total=Math.ceil(review.rows.length/4);
+        const last=reviewPage+1===total;
+        const label=last?(total>1?"← 前  ":"")+"y 保存  n 破棄":"← → ページ  n 破棄";
+        return h(Column,{gap:2},
+            h(Text,{size:16,color:0x65eed0},"修正案 L"+review.line+"  "+(reviewPage+1)+"/"+total),
+            h(Text,{size:16},file),
+            ...review.rows.slice(reviewPage*4,reviewPage*4+4).map(row=>
+                h(Text,{size:16,color:row.startsWith("-")?0xff948e:0x65eed0},row)),
+            h(Text,{size:16,color:0xfff0bd},review.error?"処理失敗。もう一度選択":last?"この変更を保存しますか？":"最後まで確認してね。"),
+            h(UI.Confirm,{label,onAnswer:answer,onPage:step=>{
+                reviewPage=Math.max(0,Math.min(total-1,reviewPage+step));
+                redraw();
+            }}));
+    }
+    const hint=pages.length>1?"← →  "+(page+1)+"/"+pages.length+"  続きを読む":
+        file?"Ctrl+O 編集  Ctrl+K 差分  Ctrl+H 履歴":
+            (soraIme?soraIme+" 日本語  ":"")+"Enter 送信  ? 使い方";
+    if(choosing)return h(Column,{gap:2},
+        h(Text,{size:16,color:0x65eed0},"作業先  /wt/"),
+        h(Text,{size:16},workspaceError?"英数字と _ - で16文字まで":"既存の作業名を英数字等で入力"),
+        h(Text,{size:16},"ソースや差分をAIに送信します"),
+        h(Text,{size:16},"空欄で解除  Ctrl+W で戻る"),
+        h(Input,{value:workspace,placeholder:"例 radio",maxLength:16,
+            onChange:v=>{workspace=v;redraw()},onMode:switchMode,onSubmit:selectTree}));
     return h(Column,{gap:1},
         h(Canvas,{width:304,height:108,onFrame:animate,fps:15}),
-        h(Text,{color:0xfff0bd,size:16},file||((soraIme?soraIme+" 日本語    ":"")+"Enter 送信")),
-        h(Input,{value:draft,placeholder:hint,maxLength:96,onChange:change,onSubmit:submit}));
+        h(Text,{color:0xfff0bd,size:16},pending?pending.target:inputGuide()),
+        pending?h(UI.Confirm,{label:pending.kind==="create"?"y 作成  n 取消":"y 全文を送信  n 取消",onAnswer:answer}):
+            h(Input,{value:draft,placeholder:hint,maxLength:96,onChange:change,onSubmit:submit,
+                onMode:switchMode,onPage:pages.length>1?turnPage:undefined}));
 }
