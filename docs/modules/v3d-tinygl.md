@@ -5,6 +5,7 @@
 | Subsystem | Engine | Role |
 |---|---|---|
 | **Lightweight 2D/3D UI** | **ShapoGFX** (`gui/shapo/`) | CPU AA lines, rounded rects, HUDs, lightweight wireframes (stays SW) |
+| **CPU shaders** | **ShapoGFX 3D** (`userapps/shaderlab`) | Per-pixel shaders written in C++, on all four cores; a user app, not in the kernel |
 | **HW Video Decode** | **VideoCore IV VCHIQ/MMAL** (`drivers/vc/`) | Fixed-function H.264 (366 fps) & JPEG (74 ms) decode |
 | **HW 3D Graphics** | **VideoCore IV V3D / 12 QPU** (`drivers/vc/v3d.c`) + **TinyGL Option A Frontend** (`gui/tinygl/`) | Full HW 3D rendering: OpenGL 1.x state/matrix/lighting API feeding real V3D Tile Binning + QPU fragment shaders + HW 24-bit Z-buffer + RGB565 direct output |
 

@@ -8,7 +8,7 @@ Goals: instant boot, small, long battery life, WiFi + Bluetooth, SSH (server and
 
 ```
  apps/        launcher, terminal, ssh client, music, files, settings, about          (UI apps, threads)
- userapps/    bambuddy, v3d_bench: apps on the SD card, not in the kernel (services/appmod loads them)
+ userapps/    bambuddy, v3d_bench, shaderlab, ...: apps on the SD card, not in the kernel (services/appmod loads them)
  services/    shell, player (playback engine), power manager, sshd glue
  gui/         gfx (frame buffer, fonts) · ui (app framework, status bar, widgets) · term (VT100)
  net/         core (lwIP NO_SYS, sockets API, DHCP/DNS/SNTP) · ssh (SSH-2 client+server)

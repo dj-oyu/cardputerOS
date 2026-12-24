@@ -142,3 +142,42 @@ def userapps_install(ctx):
     check(mkimage.sd_read(sd, "/apps/hello.app") is None, "hello.app still on the card")
     check(mkimage.sd_read(sd, "/apps/probe.app") == pkgs["probe"], "installed file differs")
     return "6 bad packages refused; install, replace, remove, crash report ok"
+
+
+@test("shaderlab", "ui")
+def shaderlab(ctx):
+    """Shader Lab: each shader draws its own picture, equal on 1 and 4 cores; pause stops the drawing."""
+    ctx.require_symbols("cz_appmod_rescan", "cz_pool_run", what="user apps")
+    g = shell_session(ctx, "shaderlab", sd=ctx.sd_image("shaderlab", no_music=True))
+    try:
+        out = g.cmd("shaderlab bench 3", timeout=40, expect=r"Water .*\n")
+        check(out.count("same picture") == 6, f"bench: {out!r}")
+        m0 = g.mark()
+        g.serial("shaderlab show 1 1\n")
+        g.wait("app shaderlab started", 5, start=m0)
+        shots = []
+        for i in range(6):
+            time.sleep(0.6)
+            shots.append(ctx.artifact(f"shaderlab-{i + 1}.png"))
+            g.shot(shots[-1])
+            check(image_stats(shots[-1])[0] > 50, f"shader {i + 1}: too few colours")
+            check(not i or image_diff(shots[-2], shots[-1]) > 0.05, f"shader {i + 1} looks like the one before")
+            g.key("RIGHT")
+        g.key("SPACE")
+        time.sleep(0.6)
+        a, b = ctx.artifact("shaderlab-pause1.png"), ctx.artifact("shaderlab-pause2.png")
+        g.shot(a)
+        time.sleep(0.6)
+        g.shot(b)
+        check(image_diff(a, b) < 0.002, "the picture moves while paused")
+        g.key("DOWN")
+        time.sleep(0.6)
+        g.shot(b)
+        check(image_diff(a, b) > 0.02, "keys do not work while paused")
+        m0 = g.mark()
+        g.key("ESC")
+        g.wait("app launcher started", 5, start=m0)
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "6 shaders, same pictures on 1 and 4 cores"

@@ -267,12 +267,12 @@ def package_id(data):
 
 
 # ------------------------------------------------------------------- building
-def app_cflags(cfg, appdir):
-    flags = [f for f in build.BASE_CFLAGS if f not in ("-fno-pic", "-fno-pie")]
+def app_cflags(cfg, appdir, cxx=False):
+    flags = [f for f in (build.BASE_CXXFLAGS if cxx else build.BASE_CFLAGS) if f not in ("-fno-pic", "-fno-pie")]
     flags += ["-fPIC", "-DCZ_USER_APP=1", "-Iinclude", "-Iinclude/libc", "-isystem", build.gcc_include(),
               "-I" + appdir]
     flags += ["-I" + os.path.normpath(os.path.join(appdir, p)) for p in cfg.get("include", [])]
-    return flags + list(cfg.get("cflags", []))
+    return flags + list(cfg.get("cflags", [])) + (list(cfg.get("cxxflags", [])) if cxx else [])
 
 
 def build_app(appdir, bdir, jobs=4, outdir=None):
@@ -289,16 +289,17 @@ def build_app(appdir, bdir, jobs=4, outdir=None):
     except (OSError, ValueError) as e:
         raise AppError(f"{e}" + ("\n(build the kernel first: tools/build.py -B %s)" % bdir
                                  if "app_exports" in str(e) else ""))
-    srcs = [os.path.join(appdir, f) for f in sorted(os.listdir(appdir)) if f.endswith((".c", ".S"))]
+    srcs = [os.path.join(appdir, f) for f in sorted(os.listdir(appdir)) if f.endswith((".c", ".cpp", ".S"))]
     srcs += [os.path.normpath(os.path.join(appdir, s)) for s in cfg.get("sources", [])]
     objdir = os.path.join(outdir, "obj", os.path.basename(os.path.normpath(appdir)))
     os.makedirs(objdir, exist_ok=True)
-    cflags = app_cflags(cfg, appdir)
+    cflags, cxxflags = app_cflags(cfg, appdir), app_cflags(cfg, appdir, cxx=True)
 
     def compile_one(src):
         obj = os.path.join(objdir, os.path.basename(src) + ".o")
-        flags = (build.BASE_ASFLAGS + ["-Iinclude"]) if src.endswith(".S") else cflags
-        cmd = [build.CC] + flags + ["-MMD", "-MP", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj]
+        cxx = src.endswith(".cpp")
+        flags = (build.BASE_ASFLAGS + ["-Iinclude"]) if src.endswith(".S") else cxxflags if cxx else cflags
+        cmd = [build.CXX if cxx else build.CC] + flags + ["-MMD", "-MP", "-MF", obj[:-2] + ".d", "-c", src, "-o", obj]
         if not build.needs_rebuild(obj, obj[:-2] + ".d", src, cmd):
             return obj, ""
         out = _run(cmd, src)

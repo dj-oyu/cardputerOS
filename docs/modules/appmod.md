@@ -19,7 +19,7 @@ python3 tools/czterm.py install build/me/apps/myapp.app    # over USB, while the
 ```
 
 `app.json` (all optional): `version` (shown by `app list`), `sources` (more files, e.g. a vendored
-library), `include`, `cflags`. Paths are relative to the app's directory.
+library), `include`, `cflags` (C and C++), `cxxflags` (C++ only). Paths are relative to the app's directory.
 
 Other ways to install: copy the file into `/apps` on the card (USB drive, card reader; the launcher
 looks every time it opens), or `app install FILE` in the shell. `mkimage.py` puts `build/<dir>/apps/*.app`
@@ -29,7 +29,12 @@ on the cards it makes.
 `API_HEADERS` (`tools/appsdk.py`) and `include/libc` declare. `tools/buildapp.py --list` prints them,
 and the build fails if the app needs anything else. To add an API, declare it in one of those headers.
 
-**What does not work**: C++, `CZ_INIT()`, more than one `CZ_APP()` per app.
+**C++** (`.cpp`, C++17) builds with the flags and the small `include/cpp` headers of the kernel's C++
+modules: no exceptions, RTTI or libstdc++. The kernel headers and `CZ_APP()` are C, so keep those in a
+`.c` file and call the C++ code through an `extern "C"` header, as `userapps/shaderlab` does.
+
+**What does not work**: C++ globals that need a constructor and `new` / `delete` (use placement new in
+`cz_malloc()` memory), `CZ_INIT()`, more than one `CZ_APP()` per app. The build stops on each of them.
 
 **Rules**
 * A user app runs in the kernel's address space with all rights, like a built-in one: a bad pointer
@@ -81,6 +86,8 @@ app's copy.
 * `sh tests/host/appmod/run.sh`: checking and linking packages, damaged ones included (ASan/UBSan).
 * `run_all.py -k userapps`: the shipped apps start from the card; install, replace, remove, refused
   packages, a loader probe (timer, worker pool, pointers in data), the crash report.
+
+* `run_all.py -k shaderlab`: an app with C++ code, on one core and on all.
 
 * Real device (run 34 in `docs/HW_BRINGUP.md`): `czterm.py install` of bambuddy, v3dbench and hello,
   first start, shell commands, `tests/device/v3d.czb`, remove. Not run there yet: replacing an app
