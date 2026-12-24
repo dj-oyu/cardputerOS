@@ -4,12 +4,13 @@ TamaGo、tsgo、esbuild の依存アーカイブと Rust の aarch64-unknown-non
 ターゲットを用意した環境で専用のビルドディレクトリを使う。
 
 ```sh
+git submodule update --init -- third_party/quickjs-oxide
 python3 tools/build.py --oxide -B build/ox -j2 -D CZ_ZCODE -D CZ_CZGITFS -D CZ_IME_SKK --no-apps
 ```
 
 この構成では node コマンド、zcode のプレビュー、インストールしたアプリを
 Oxide だけで実行する。-D CZ_NODE と -D CZ_TYPESCRIPT も同じ構成を選ぶ。
-JS を指定しない基本構成は変更しない。従来版の比較には --legacy-quickjs を追加する。
+JS を指定しない基本構成は変更しない。
 tools/mkimage.py はカーネル内のハッシュを照合し、一致したコンパイラを自動配置する。
 SD に配置するコンパイラは同じビルドの gen/lib_tamago/probe.bin。
 実機は /sd/oxide/probe.bin、QEMU は /sd/probe.bin を使う。
@@ -47,6 +48,24 @@ SD に配置するコンパイラは同じビルドの gen/lib_tamago/probe.bin�
   静的 import と挙動が異なる。メモリ上限は Rust の全確保を対象にしておらず、
   システムのヒープ枯渇時にはカーネルが停止し得る。
 
+## Oxide の更新
+
+正本は [dj-oyu/quickjs-oxide の aarch64-jit](https://github.com/dj-oyu/quickjs-oxide/tree/aarch64-jit)。
+CardputerOS は third_party/quickjs-oxide のコミット ID を固定する。
+通常の取得・ブランチ切り替え後は上記の submodule update を実行する。
+ビルド中の自動取得やブランチ先頭への追従は行わない。
+
+エンジンの変更は先に fork でコミットして公開する。CardputerOS では
+サブモジュール内に未保存の変更がないことを確認し、以下の手順で更新する。
+REV は公開済みのコミット ID を指定する。検証後に親の変更をコミットする。
+
+```sh
+git -C third_party/quickjs-oxide fetch origin aarch64-jit
+git -C third_party/quickjs-oxide switch --detach "$REV"
+git add third_party/quickjs-oxide
+git diff --cached --submodule=short
+```
+
 ## 検証
 
 ```sh
@@ -55,9 +74,9 @@ python3 tests/oxide/compat.py build/ox path/to/test-sd.img
 python3 tests/oxide/shell.py build/ox path/to/test-sd.img
 # Python cryptography を使用。証明書はテスト用の SD コピーだけに配置する。
 python3 tests/oxide/network.py build/ox path/to/test-sd.img
-timeout -k 5 180 python3 tests/integration/zcode_install.py -B build/ox --esbuild --oxide
-timeout -k 5 300 python3 tests/integration/zcode_service.py -B build/ox --oxide
-timeout -k 5 210 python3 tests/integration/typescript.py -B build/ox --oxide --editor
+timeout -k 5 180 python3 tests/integration/zcode_install.py -B build/ox
+timeout -k 5 300 python3 tests/integration/zcode_service.py -B build/ox
+timeout -k 5 210 python3 tests/integration/typescript.py -B build/ox --editor
 timeout -k 5 150 python3 tests/integration/zcode_inlays.py -B build/ox
 ```
 

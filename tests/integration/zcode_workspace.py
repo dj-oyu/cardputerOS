@@ -18,7 +18,6 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     lib.write_bytes('\ufeff// 日本😀\r\nexport function add(n: number) {\r\n  return n + 1;\r\n}\r\n'.encode())
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'tools/typescript'}=tools/typescript",
                     "--extra", f"{main}=app.ts", "--extra", f"{lib}=math.ts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial app zcode\n; sleep 0.8; key o+ctrl; sleep 0.4",

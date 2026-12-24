@@ -1,4 +1,4 @@
-#if defined(CZ_NODE) || defined(CZ_OXIDE_SHELL)
+#ifdef CZ_OXIDE_SHELL
 #include <cz/ui.h>
 #include <cz/jsapp.h>
 #include <cz/shapo.h>
@@ -100,21 +100,6 @@ bool oxide_widget(node_view_t *v, int count, const int *a, const char *text, boo
     return true;
 }
 
-#ifdef CZ_NODE
-JSValue node_view_publish(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv)
-{
-    node_view_t *v = node_view_owner(ctx);
-    int32_t a[7];
-    if (!v || (argc != 1 && argc != 9)) return JS_ThrowTypeError(ctx, "Bad widget");
-    for (int i = 0; i < (argc == 1 ? 1 : 7); i++)
-        if (JS_ToInt32(ctx, &a[i], argv[i])) return JS_EXCEPTION;
-    const char *text = argc == 9 ? JS_ToCString(ctx, argv[7]) : NULL;
-    if (argc == 9 && !text) return JS_EXCEPTION;
-    bool ok = oxide_widget(v, argc, a, text, argc == 9 && JS_ToBool(ctx, argv[8]));
-    if (text) JS_FreeCString(ctx, text);
-    return ok ? JS_UNDEFINED : JS_ThrowRangeError(ctx, "Invalid tree or more than 96 widgets");
-}
-#endif
 
 int node_view_action(node_view_t *v)
 {
@@ -216,11 +201,7 @@ static int evaluate(node_view_t *v)
 #endif
     char *js = NULL;
 #ifdef CZ_SELFTEST_ESBUILD
-#ifdef CZ_OXIDE_SHELL
     if (v->source && !strncmp(v->path,"/sd/",4)) {
-#else
-    if (v->compile && !strncmp(v->path,"/sd/",4)) {
-#endif
         int rc = cz_esbuild_preview(&v->tty,v->path,v->source,v->length,
                                      v->log,sizeof(v->log),&js);
         if (rc) return cz_proc_stopping() ? 130 : rc;
@@ -228,14 +209,8 @@ static int evaluate(node_view_t *v)
     } else
 #endif
     if (v->compile) {
-#ifdef CZ_TYPESCRIPT
-        extern int cz_ts_emit(const char *, const char *, size_t, char *, size_t, char **);
-        if (cz_ts_emit(v->path,v->source,v->length,v->log,sizeof(v->log),&js)) return 1;
-        v->log[0] = 0;
-#else
         strlcpy(v->log,"TypeScript is unavailable",sizeof(v->log));
         return 1;
-#endif
     }
     v->emitted = js;
     return cz_proc_stopping() ? 130 : node_view_vm(v,&v->tty,v->path,

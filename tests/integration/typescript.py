@@ -9,7 +9,6 @@ from czlib import read_png
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
 parser.add_argument("--editor", action="store_true")
-parser.add_argument("--oxide", action="store_true")
 args = parser.parse_args()
 build = args.B
 shots = build / "ts-shots"
@@ -22,7 +21,6 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     bad.write_text('const title: string = "日本語";\nconst count: number = title;\n', encoding="utf-8")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    *([] if args.oxide else ["--extra", f"{build / 'tools/typescript'}=tools/typescript"]),
                     "--extra", f"{good}=demo.ts", "--extra", f"{bad}=error.ts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial tsc /sd/demo.ts /sd/demo.js\n",

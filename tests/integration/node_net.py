@@ -255,12 +255,11 @@ server.unref().ref().listen({port:0,host:address,signal:stop.signal}, () => {
 """
     (files / "demo.ts").write_text(demo.replace("lookup-ok", "compiled-ok"))
     (files / "demo.js").write_text(demo.replace("!.port", ".port"))
-    extra = ["--extra", f"{build / 'tools/typescript'}=tools/typescript"] if args.typescript else []
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     *(["--set","ssh.enabled=0","--set","net.ntp_auto=0",
                        "--set","net.ip=10.0.2.15","--set","net.dns=127.0.0.1"] if args.pv else []),
                     "-B", build, "-o", card, "--extra", "lib/node/sd=tools/node",
-                    "--extra", f"{files}=scripts", *extra], check=True)
+                    "--extra", f"{files}=scripts"], check=True)
     steps = [
         r"wait boot complete; sleep 1; serial node /sd/scripts/echo.js\n; wait echo-ok 3",
         r"sleep 0.2; serial node /sd/scripts/ready.mjs\n; wait tcp-ready-ok",
