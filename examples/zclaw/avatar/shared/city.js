@@ -1,5 +1,5 @@
 import {createSunset} from "./raster.js";
-import {c,target,cache,bg,rect,dot,line,pill,spark,white,mixRGB} from "./draw.js";
+import {c,target,cache,bg,rect,dot,line,pill,spark,white,mixRGB,stageAtlas} from "./draw.js";
 import {setupClouds,configureWeather,advanceClouds,weather,randomBelow,covered,drawBanks,opacity,refreshTape} from "./clouds.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 let baseSize=0,clockDirty=true;
@@ -113,7 +113,7 @@ export function fallbackClock(){
     paintClock();
 }
 function cityStrips(height){
-    if(!atlas){atlas=new OffscreenCanvas(304,170);sheet=atlas.getContext("2d")}
+    if(!atlas){atlas=stageAtlas();sheet=atlas.getContext("2d")}
     target(sheet);c.clear(0);
     const far=night?0x433fb2:morning?0x93bbd5:evening?0xca7797:0x76bbd7;
     const shadow=night?0x060b38:morning?0x365784:evening?0x3a3e73:0x16528d;

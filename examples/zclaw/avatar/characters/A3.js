@@ -1,4 +1,4 @@
-import {c,rect,dot,pill,oval,spark,text,white,smile,badge,target,bg,cache,mixRGB} from "../shared/draw.js";
+import {c,rect,dot,oval,spark,text,white,smile,badge,target,bg,cache,mixRGB} from "../shared/draw.js";
 import {art,scale,offset,faceFrame,faceOval,faceStroke,faceShape,mouth,createRig,createFlow,createSkinGrid,residentPose} from "../shared/motion.js";
 import {period} from "../shared/city.js";
 import {randomBelow} from "../shared/clouds.js";
@@ -12,6 +12,157 @@ const water=[
     [0x171238,0x231644,0x9dedff]
 ];
 const plankton=new Uint16Array(8*3);
+const rays=new Uint16Array(3*3),bubbles=new Uint16Array(16*4);
+const beams=[],spots=[];
+
+// Small premultiplied masks. Native bilinear sampling softens the edges
+// without per-pixel JS or another offscreen canvas.
+function mask(bank,index,w,h,color,peak,beam){
+    let pixels=bank[index];
+    if(!pixels){
+        pixels=bank[index]=new Uint8Array(4+w*h*4);
+        pixels[0]=w;pixels[2]=h;
+    }
+    for(let y=0,p=4;y<h;y++){
+        const v=y/(h-1),width=.62+.38*v;
+        for(let x=0;x<w;x++){
+            const u=2*x/(w-1)-1;
+            let opacity;
+            if(beam){
+                // Broad, slightly folded sheet with feathered side edges.
+                const q=u/width,edge=Math.min(1,Math.max(0,(1-abs(q))*2.4));
+                const fold=.8+.14*sin(6*q+v)+.06*cos(12*q-2*v);
+                opacity=edge*edge*(3-2*edge)*fold*(1-v)*(1-v)*(1+1.4*v);
+            }else{
+                const f=Math.max(0,1-u*u-(2*v-1)*(2*v-1));
+                opacity=f*f;
+            }
+            const a=R(peak*opacity);
+            pixels[p++]=R((color&255)*a/255);
+            pixels[p++]=R(((color>>8)&255)*a/255);
+            pixels[p++]=R((color>>16)*a/255);
+            pixels[p++]=a;
+        }
+    }
+}
+function surfaceHeight(x,t){
+    return .58*sin(x*.064-t*1.43)+.24*sin(x*.139+t*1.91)+.37*current(x*.029-t*.55,23);
+}
+function shafts(ctx,t){
+    const swell=current(t*.38,8);
+    for(let i=0;i<rays.length;i+=3){
+        const x=rays[i]+5*swell+3*current(t*.67,9+i);
+        const h=surfaceHeight(x,t);
+        // A crest on the sunward side shades the entry point. The same
+        // travelling wave successively dims neighbouring shafts.
+        const ridge=surfaceHeight(x+(period===2?-10:10),t);
+        const shade=Math.min(1,Math.max(0,(ridge-h)*.89+.13));
+        const level=R((1-.81*shade)*(16+3*current(t*.62,10+i)));
+        const angle=(period===2?-.38:.36)+.073*swell+.055*(ridge-h);
+        const length=rays[i+2],width=rays[i+1]*(1+.12*h);
+        // Keep the tilted top edge above the visible waterline.
+        ctx.drawSprite(beams[level].buffer,x-.5*length*sin(angle),
+            -24+.5*length*cos(angle),width,length,angle);
+    }
+}
+
+// x, y, vx, vy in pixels and pixels/s. Integrate at 10 Hz, interpolate
+// for display. All neighbours see the same state during a step.
+const speciesSize=8,split=speciesSize*4,cohesion=.32;
+let school=new Float32Array(2*split),nextFish=new Float32Array(school.length);
+let fishTick=-1;
+function seedFish(){
+    for(let i=0;i<school.length;i+=4){
+        const side=i<split?1:-1;
+        school[i]=(side>0?77:245)+current(i,25)*37;
+        school[i+1]=(side>0?36:70)+current(i,26)*15;
+        school[i+2]=side*(12+current(i,27)*5);
+        school[i+3]=current(i,28)*6;
+    }
+}
+function stepFish(t,group){
+    for(let i=group*4;i<school.length;i+=12){
+        const x=school[i],y=school[i+1],vx=school[i+2],vy=school[i+3];
+        const first=i<split;
+        let ax=0,ay=0,n=0,avoidX=0,avoidY=0,others=0;
+        for(let j=0;j<school.length;j+=4){
+            if(i===j)continue;
+            const dx=school[j]-x,dy=school[j+1]-y,d2=dx*dx+dy*dy;
+            if(d2>36*36)continue;
+            if(first!==(j<split)){
+                // Avoid the other species' predicted position. A lateral
+                // bias lets head-on schools pass without a standstill.
+                const u=dx+.45*(school[j+2]-vx),v=dy+.45*(school[j+3]-vy);
+                const pressure=1-Math.min(d2,u*u+v*v)/(30*30);
+                if(pressure>0){
+                    avoidX-=pressure*dx;
+                    const pass=dy===0?(first?-1:1):dy>0?-1:1;
+                    avoidY+=pressure*(pass*9-dy);
+                    others++;
+                }
+                continue;
+            }
+            const pull=cohesion-(d2<121?11*(1-d2/121):0);
+            ax+=dx*pull+(school[j+2]-vx)*1.6;
+            ay+=dy*pull+(school[j+3]-vy)*1.6;
+            n++;
+        }
+        if(n){ax/=n;ay/=n}
+        if(others){
+            ax+=3*avoidX/others;
+            ay+=3*avoidY/others;
+        }
+        // Bank before reaching the edge rather than wrapping the school.
+        const px=x+vx,py=y+vy;
+        ax+=2*(Math.max(0,32-px)-Math.max(0,px-272))+5*current(t*.8+i,29);
+        ay+=3*(Math.max(0,22-py)-Math.max(0,py-85))+9*current(t*.76+x*.022,30);
+        let u=vx+.1*ax,v=vy+.1*ay;
+        const speed=Math.sqrt(u*u+v*v);
+        const gain=Math.min(1.12,Math.max(10,Math.min(19,speed))/Math.max(.01,speed));
+        u*=gain;v*=gain;
+        nextFish[i]=x+.1*vx;nextFish[i+1]=y+.1*vy;
+        nextFish[i+2]=u;nextFish[i+3]=v;
+    }
+    if(group===2){
+        const old=school;
+        school=nextFish;
+        nextFish=old;
+    }
+}
+function fish(ctx,t){
+    const tick=Math.floor(t*30),dt=t-Math.floor(tick/3)*.1;
+    if(fishTick<0||tick<fishTick){
+        seedFish();
+        fishTick=tick-tick%3;
+    }
+    // Each third reads the same snapshot. Restart partial work after a pause.
+    if(tick-fishTick>3)fishTick=tick-tick%3;
+    while(fishTick<tick){
+        stepFish(Math.floor(fishTick/3)*.1,fishTick%3);
+        fishTick++;
+    }
+    for(let i=0;i<school.length;i+=4){
+        const x=school[i]+dt*school[i+2],y=school[i+1]+dt*school[i+3];
+        const size=7+i%3*1.4;
+        ctx.drawSprite(spots[i%3].buffer,x,y,size,size*.84,0);
+    }
+}
+function underwater(ctx,t){
+    const tint=water[period][2];
+    shafts(ctx,t);
+    fish(ctx,t);
+    for(let i=0;i<bubbles.length;i+=4){
+        const f=t*bubbles[i+2]+bubbles[i+1],y=114-f%122;
+        const x=bubbles[i]+4*sin(f*.095+i)+5*current(t*.62+i,21);
+        const r=bubbles[i+3];
+        if(r===1)rect(x,y,1,2,tint);
+        else{
+            ctx.strokeQuad(x-r,y,x-r,y-r*1.45,x+1,y-r,1,tint);
+            ctx.strokeQuad(x+r,y-1,x+r,y+r,x-1,y+r,1,0x78b5da);
+            rect(x-1,y-r,1,1,white);
+        }
+    }
+}
 
 function chatBackdrop(ctx,t){
     if(landscape!==ctx.height||light!==period){
@@ -21,10 +172,19 @@ function chatBackdrop(ctx,t){
         target(bg);
         for(let y=0;y<ctx.height;y++)
             rect(0,y,304,1,mixRGB(palette[0],palette[1],y/ctx.height));
-        if(period!==3)for(let i=0;i<5;i++){
-            const x=82+randomBelow(227),w=10+randomBelow(27);
-            const drift=period===2?46:-28;
-            c.fillTriangle(x,0,x+w,0,x+drift,79+randomBelow(30),palette[2],18+randomBelow(30));
+        for(let i=0;i<rays.length;i+=3){
+            rays[i]=60+30*i+randomBelow(30);
+            rays[i+1]=92+randomBelow(37);
+            rays[i+2]=124+randomBelow(27);
+        }
+        for(let i=0;i<20;i++)mask(beams,i,16,16,palette[2],i*(period===3?1.5:4.6),true);
+        for(let i=0;i<3;i++)mask(spots,i,8,8,period===3?0x080e28:0x061a43,87+i*38,false);
+        fishTick=-1;
+        for(let i=0;i<bubbles.length;i+=4){
+            bubbles[i]=18+randomBelow(229);
+            bubbles[i+1]=randomBelow(122);
+            bubbles[i+2]=6+randomBelow(13);
+            bubbles[i+3]=1+randomBelow(3);
         }
         for(let i=0;i<plankton.length;i+=3){
             plankton[i]=120+randomBelow(179);
@@ -45,6 +205,7 @@ function chatBackdrop(ctx,t){
         target(ctx);
     }
     ctx.drawImage(cache,0,0,0,0,ctx.width,ctx.height);
+    underwater(ctx,t);
     for(let i=0;i<plankton.length;i+=3){
         const f=plankton[i+1]+t*plankton[i+2]*.1;
         const x=plankton[i]+3*sin(f*.17),y=108-f%89;
@@ -65,10 +226,6 @@ function space(){
 }
 function jelly(t,m){
     const x=152+3*sin(t*2),y=40+4*sin(t*3);
-    for(let s of [-1,1])for(let i=0;i<10;i++){
-        const h=R(3+(8+8*sin(i*.91+t*5))*abs(cos(i*.45+t*2)));
-        pill(150+s*(58+9*i),50-h,5,2*h,2,i%3?0xd19bff:0xffdaff);
-    }
     for(let i=-3;i<=3;i++)for(let j=0;j<15;j++)
         dot(x+i*9+(3+j*.18)*sin(t*4+i+j*.37),y+10+j*2,3,i%2?0xa983ed:0x99e8ff);
     oval(x,y,39,27,0xf3dfff);oval(x,y,37,25,0xbb92ef);
@@ -191,17 +348,7 @@ function jellyBody(t){
 function jellyParts(t,m,blink){
     if(!residentPose(t,current,true,expression))jellyBody(t);
     const k=expression,think=k==="think";
-    for(let s=-1;s<=1;s+=2){
-        eye(s,blink,t);
-        for(let i=0;i<10;i++){
-            const amplitude=abs(sin(t*(think?6:3.5)-i*.62));
-            const h=R(1+scale*((think?4:2)+(think?11:3)*amplitude+m*(1+3*amplitude))*sin(i*PI/10));
-            const x=offset+scale*((landscape?232:152)+s*(66+i*7));
-            const y=scale*(landscape?82:67);
-            const color=(think||m)&&amplitude>.72?0x9dedff:0xe3baff;
-            rect(x-1,y-h,3,h*2+1,color);
-        }
-    }
+    for(let s=-1;s<=1;s+=2)eye(s,blink,t);
     if(k==="shock")faceOval(0,13,3,5+m,ink);
     else if(k==="curious")mouth(0,12,4,2+m,ink);
     else if(k==="puzzled")mouth(0,13,5,4+m,ink);

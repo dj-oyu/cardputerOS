@@ -1,6 +1,6 @@
 import {period} from "../shared/city.js";
 import {randomBelow} from "../shared/clouds.js";
-import {W,c,cache,bg,mixRGB,rect,dot,oval,spark,ink,white,poly,badge} from "../shared/draw.js";
+import {W,c,cache,bg,mixRGB,rect,dot,oval,spark,ink,white,poly,badge,stageAtlas} from "../shared/draw.js";
 import {art,scale,offset,createRig,createFlow,createSkinGrid,ellipse,faceFrame,faceOval,faceShape,faceStroke,mouth} from "../shared/motion.js";
 import {field,cells} from "../shared/fire-field.js";
 const {sin,cos,round:R,abs,max}=Math;
@@ -147,7 +147,7 @@ function tongues(r,t,power){
     const ca=r[9],sa=r[10];
     for(let j=0;j<=10;j++){
         const y=8*j-76,rise=max(0,(-y-20)/56);
-        const wave=wind(t*3.7+j*.21,5)*(3+2*power)*rise;
+        const wave=(wind(t*3.7+j*.21,5)*(3+2*power)+5*breeze*rise)*rise;
         // Stretch above the eyes. Limit the reach near the top of the LCD.
         const lift=power*Math.min(23,max(0,-y-21)*.86);
         const widen=1+power*.27*Math.min(1,rise*3);
@@ -164,17 +164,73 @@ function tongues(r,t,power){
     fireSkin.draw();
 }
 
+let soft,pan=0,tilt=0,breeze=0;
+const grass=new Uint16Array(28*3);
+function prepareLandscape(){
+    soft=stageAtlas();
+    const layer=soft.getContext("2d");
+    // Accumulate a disc of shifted exposures only when the light changes.
+    layer.drawImage(cache,0,0,0,0,W,108);
+    let count=1;
+    for(let y=-2;y<=2;y++)for(let x=-2;x<=2;x++){
+        if(x*x+y*y>5||(!x&&!y))continue;
+        layer.drawKeyed(cache,x,y,0,0,W,108,R(255/++count));
+    }
+    for(let i=0;i<grass.length;i+=3){
+        const x=randomBelow(229);
+        grass[i]=x<120?x:x+75;
+        grass[i+1]=86+randomBelow(22);
+        grass[i+2]=3+randomBelow(6);
+    }
+}
+function camera(ctx,t){
+    breeze=.4+.82*wind(t*.52,12)+.28*wind(t*1.4,13);
+    pan=R(1.35*wind(t*.73,14)+.42*wind(t*3,15));
+    tilt=R(.92*wind(t*.86,16)+.29*wind(t*2.3,17));
+    // Fill the narrow margins exposed by the camera.
+    if(pan)ctx.drawImage(cache,pan>0?0:W+pan,0,pan>0?0:W+pan,0,abs(pan),108);
+    if(tilt)ctx.drawImage(cache,0,tilt>0?0:107,0,tilt>0?0:107,W,1);
+    ctx.drawImage(cache,pan,tilt,0,0,W,108);
+    // Briefly pick up the distant ridge, then settle back on the hearth.
+    const phase=t*.82+.52*wind(t*.35,18);
+    const far=max(0,1-abs(phase%6.28-2.1)*1.12);
+    const focus=far*far*(3-2*far);
+    const blur=R((173+29*wind(t*.94,19))*(1-focus));
+    if(blur)ctx.drawKeyed(soft,pan,tilt,0,0,W,70,blur);
+    for(let i=0;i<4;i++){
+        const y=70+i*5;
+        ctx.drawKeyed(soft,pan,tilt+y,0,y,W,5,R(blur*(4-i)*.2+focus*(i+1)*23));
+    }
+    if(focus>0)ctx.drawKeyed(soft,pan,tilt+90,0,90,W,18,R(focus*115));
+    // Gusts travel through the grass and carry leaves across the clearing.
+    for(let i=0;i<grass.length;i+=3){
+        const x=grass[i]+pan,y=grass[i+1]+tilt,h=grass[i+2];
+        const bend=R(h*(.5*breeze+.34*wind(t*1.8-x*.016,20)));
+        const col=period===3?0x386268:period===2?0xb48a43:0x76ab54;
+        ctx.fillTriangle(x-1,y,x+2,y,x+bend,y-h,col,185);
+        ctx.drawLine(x,y,x+bend-2,y-R(h*.6),0x235246);
+    }
+    for(let i=0;i<6;i++){
+        const a=t*(11+embers[i]*.1)+embers[i+6]*4;
+        const x=R((a+12*wind(t*.52,12))%340)-16+pan;
+        const y=R(38+embers[i+12]*.53+8*sin(a*.062+i)+6*wind(t*.8,i))+tilt;
+        ctx.drawLine(x,y,x+R(3*sin(a*.22)),y+1,period===3?0x597069:0xe5be62);
+    }
+}
+
 // The bottom of the 154px study contains a baked English caption. In chat,
 // retain only the landscape above it, including the hearth and the cabin.
-function backdrop(ctx){
+function backdrop(ctx,t){
     if(cachedHeight!==ctx.height||cachedLight!==period){
         cachedLight=period;
         cachedHeight=ctx.height;
         const height=ctx.height===108?142:ctx.height;
         bg.clear(0x101337);
         bg.drawSprite(art.C4,W/2,height/2,ctx.height===108?W:W*scale,height,0);
-        if(ctx.height===108){bg.fillRect(4,1,33,19,0x101337);lightCamp()}
+        if(ctx.height===108){bg.fillRect(4,1,33,19,0x101337);lightCamp();prepareLandscape()}
     }
+    if(ctx.height===108){camera(ctx,t);return}
+    pan=tilt=breeze=0;
     ctx.drawImage(cache,0,0,0,0,W,ctx.height);
 }
 
@@ -230,7 +286,7 @@ function fireParts(t,m,blink){
     const e=expression,happy=e==="happy"||e==="laugh",worry=e==="worry"||e==="puzzled";
     const shock=e==="shock",thinking=e==="think";
     const pose=root.pose(t,flameKey);
-    const x=chat?(pose[7]-offset)/scale:pose[7],y=pose[8]*size/scale;
+    const x=chat?(pose[7]+pan-offset)/scale:pose[7],y=(pose[8]*size+tilt)/scale;
     const flameScale=size/scale,heat=happy||shock?1.08:worry?.94:1;
     const glow=wind(t*3.4,6);
     faceFrame(x,y,Math.atan2(pose[10],pose[9]),flameScale*(1-.055*glow),
@@ -242,13 +298,13 @@ function fireParts(t,m,blink){
     for(let i=0;i<(power>.5?6:thinking?2:6);i++){
         const p=(embers[i]/96+t*(.26+embers[i+6]/300))%1;
         const drift=(embers[i+12]-48)*.3;
-        ellipse(x+flameScale*(drift+3*sin(t*2+i*4)+p*6),
+        ellipse(x+flameScale*(drift+3*sin(t*2+i*4)+p*(6+13*breeze)),
             y-flameScale*(42+18*power+p*(20+embers[i]/5)),1,1,p<.55?0xffed64:0xff7421);
     }
     if(chat&&period===3){
         const glint=glow+.45*wind(t*4,2);
-        rect(144,98,5,1,glint>0?0xffb453:0xce7a36);
-        rect(170,97,4,1,glint>.55?0xffcd75:0xd98848);
+        rect(144+pan,98+tilt,5,1,glint>0?0xffb453:0xce7a36);
+        rect(170+pan,97+tilt,4,1,glint>.55?0xffcd75:0xd98848);
     }
 }
 

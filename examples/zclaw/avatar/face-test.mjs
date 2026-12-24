@@ -320,7 +320,7 @@ function check(...args){
     drawn++;
 }
 const lcd={width:304,height:108,poseRig,clear:check,drawSprite:check,drawSpriteMesh:check,
-    drawLine:check,drawImage:check,fillRect:check,strokeQuad:check,drawLabel:check,
+    drawLine:check,drawImage:check,drawKeyed:check,fillRect:check,strokeQuad:check,drawLabel:check,
     fillTriangle:check,fillCircle:check,fillOval:check};
 globalThis.OffscreenCanvas=class {getContext(){return lcd}};
 initStage();
@@ -343,6 +343,51 @@ for(const scene of [fox,jelly,bunny,crt,fire,cat]){
     ctl.reset(scene);
 }
 console.log("Six chat skins, four lighting periods and twelve expressions passed");
+
+// A paused scene must not jitter or rebuild its random layout. Record only
+// background commands, so movement of the character cannot mask a static sky.
+for(const scene of [jelly,fire]){
+    bindRig(scene,fileURLToPath(new URL("./layers/",import.meta.url)));
+    const trace=[],ctx={...lcd};
+    for(const name of ["drawImage","drawKeyed","drawSprite","fillTriangle","fillOval","strokeQuad","drawLine","fillRect"]){
+        ctx[name]=(...args)=>trace.push([name,...args]);
+    }
+    function capture(t){
+        trace.length=0;
+        beginPose(ctx,t);
+        scene.backdrop(ctx,t);
+        return trace.slice();
+    }
+    for(const daylight of ["morning","day","evening","night"]){
+        configureSky({daylight});
+        const first=capture(1);
+        assert.deepEqual(capture(1),first);
+        assert.notDeepEqual(capture(3),first);
+        assert.deepEqual(capture(1),first);
+        assert.ok(first.some(([name])=>name===(scene===jelly?"strokeQuad":"drawKeyed")));
+        if(scene===jelly){
+            const sprites=first.filter(call=>call[0]==="drawSprite");
+            assert.equal(sprites.length,3+16);
+            const mask=new Uint8Array(sprites[0][1],4);
+            const alpha=(x,y)=>mask[(y*16+x)*4+3];
+            assert.ok(alpha(8,0)>alpha(8,8)&&alpha(8,8)>alpha(8,15));
+            assert.ok(alpha(4,0)>0&&alpha(11,0)>0);
+            assert.ok(alpha(3,0)<alpha(3,6));
+            const later=capture(1.1).filter(call=>call[0]==="drawSprite");
+            for(let i=3;i<sprites.length;i++){
+                const d=Math.hypot(later[i][2]-sprites[i][2],later[i][3]-sprites[i][3]);
+                assert.ok(d>0&&d<=1.91);
+            }
+            // Simulation steps must agree at both selectable display rates.
+            function runSchool(fps){
+                for(let i=0;i<fps;i++)capture(i/fps);
+                return capture(1).filter(call=>call[0]==="drawSprite").slice(3);
+            }
+            assert.deepEqual(runSchool(15),runSchool(30));
+        }
+    }
+}
+console.log("A3 and C4 background motion, pause and rewind passed");
 
 // Validate every projected triangle, including the small joints at the
 // ends of the jellyfish's arms and the flame's fastest rising edge.

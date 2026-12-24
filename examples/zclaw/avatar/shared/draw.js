@@ -1,6 +1,11 @@
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 const W=304,H=104;
 let c,cache,bg;
+// Only two offscreen slots. City and camp rebuild this texture on bind.
+let auxiliary;
+export function stageAtlas(){
+    return auxiliary??(auxiliary=new OffscreenCanvas(W,170));
+}
 export function initStage(){
     cache=new OffscreenCanvas(W,154);
     bg=cache.getContext("2d");
