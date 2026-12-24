@@ -137,7 +137,15 @@ new kernel gives up and reverts `os.txt` itself after 3 boots that did not commi
 | new kernel hangs **before** the watchdog is armed (before `CZ_INIT_FS`) | stays hung until the user power-cycles (hold power / unplug); then A boots (flag was one-shot) and reports the failure |
 | firmware ignores tryboot, or the new kernel dies before `CZ_INIT_FS` | config.txt → A → *failed: the new kernel did not start (early crash or no tryboot)* |
 | power cut during the commit | `os.txt` is rewritten in place (one sector); before → A boots and marks failed; after → B |
+| `state.ini` or `os.txt` open in another program during the commit | the write is retried for 2 s, the whole commit every 5 s (12 times); nothing is reported as committed before `state.ini` is written; after the last attempt a notification asks for a restart, and the next start commits |
 | same build already running / trial running | refused |
+
+FAT refuses to open a file for writing while anything has it open (`-CZ_EBUSY`, -16), and it refuses
+any open while a writer has it. `update status` reads `state.ini` and `os.txt`, and `czterm.py update`
+runs it in a loop while it waits for the commit. The module therefore opens both files only under one
+mutex (`file_lock` in `update.c`; lock order: `upd_lock`, then `file_lock`). The retries cover readers
+outside the module (`cat`, a file copy, an app). `update rollback` during a trial also puts `os.txt`
+back to the old slot if an unfinished commit has already switched it.
 
 ## Emulator: boot firmware emulation (`czrun --fw`)
 
@@ -166,7 +174,9 @@ drive as the PC: see docs/modules/emu.md.
   config interpreter.
 * `tests/integration/test_update.py` (area `update`, kernel B = `<artifacts>/update-kernel-b` built with
   `-D CZ_TEST_PANIC_ON_BOOT`): commit (+ reboot stays on B), rollback, crash in the trial →
-  back on A and `failed`, firmware ignoring tryboot, the USB app, and the real USB path
+  back on A and `failed`, firmware ignoring tryboot, a commit while a Python script holds `state.ini`
+  or `os.txt` open (`update_commit_state_busy`, `_state_held`, `_ostxt_busy`), a rollback of such an
+  unfinished commit, the USB app, and the real USB path
   (`czrun usb connect/copy/eject`, skipped until czrun has those verbs).
 
 ## Hardware bring-up checklist

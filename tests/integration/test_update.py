@@ -98,10 +98,16 @@ def state(img):
     return dict(ln.split("=", 1) for ln in raw.decode(errors="replace").splitlines() if "=" in ln)
 
 
+def status(g):
+    """`update status` hashes both slots: wait for its last line, not for a quiet console."""
+    return g.cmd("update status", timeout=20, expect=r"\ntryboot: [^\n]+\n")
+
+
 def apply_update(g, b):
     """update apply -> reboot for the trial boot of B; returns the log mark before the command."""
     m = g.mark()
-    out = g.cmd("update apply", timeout=40, expect=r"installed\. Rebooting|Error|error|failed|cannot")
+    # "\nupdate: " is the command's own error line (other threads log "errors 0" and the like meanwhile)
+    out = g.cmd("update apply", timeout=40, expect=r"installed\. Rebooting|\nupdate: [^\n]+\n")
     check("installed" in out, f"update apply: {out[-400:]!r}")
     return m
 
@@ -114,7 +120,7 @@ def t_commit(ctx):
     with FwGuest(ctx, "update-commit", img) as g:
         g.need(r"\[czfw\] boot 1: config\.txt \+ os\.txt -> kernel8\.img", 15, 0, "first boot (slot A)")
         g.boot(20)
-        st = g.cmd("update status")
+        st = status(g)
         check(f"build {a}, slot A" in st, f"status before: {st!r}")
         check("tryboot: available" in st, f"tryboot available with --fw: {st!r}")
         chk = g.cmd("update check")
@@ -123,7 +129,7 @@ def t_commit(ctx):
         g.need(r"\[czfw\] boot 2: tryboot\.txt -> kernel8b\.img \(tryboot\)", 20, m, "trial boot via tryboot.txt")
         g.need(rf"update: trial boot of build {b}", 20, m, "B sees its trial")
         g.need(rf"update: committed build {b}", 20 + COMMIT_S, m, "commit")
-        st = g.cmd("update status")
+        st = status(g)
         check(f"build {b}, slot B" in st and "os.txt:  slot B" in st, f"status after commit: {st!r}")
         check("state:   committed" in st, f"state committed: {st!r}")
         m = g.mark()
@@ -143,6 +149,105 @@ def t_commit(ctx):
     return f"A {a[:8]} -> B {b[:8]} committed, {boots} boots"
 
 
+HOLD = """import os, time
+f = open({path!r})
+print('HOLD' + 'ING')
+{until}
+time.sleep({secs})
+f.close()
+print('RELEA' + 'SED')
+"""
+# do_commit deletes tryboot.txt between os.txt and state.ini
+UNTIL_STATE = """while 'tryboot.txt' in os.listdir('/sd'):
+    time.sleep(0.02)"""
+
+
+def commit_while_held(ctx, name, path, until, secs):
+    """Trial boot of B in which another program holds `path` open across the commit (FAT then refuses
+    to open it for writing: -CZ_EBUSY).  Returns the trial boot's log from HOLDING on."""
+    a, b, pkg = kernels(ctx)
+    img = card(ctx, name, pkg)
+    mkimage.sd_write(img, "/hold.py", HOLD.format(path=path, until=until, secs=secs).encode())
+    with FwGuest(ctx, name, img) as g:
+        g.boot(20)
+        g.need(r"update package .* found", 10, 0, "package seen")
+        m = apply_update(g, b)
+        g.need(r"\[czfw\] boot 2: tryboot\.txt", 20, m, "trial boot")
+        g.need(rf"update: trial boot of build {b}", 20, m, "B sees its trial")
+        g.need(r"boot complete in", 20, g.log.index("trial boot of build", m), "B is up")
+        time.sleep(0.3)
+        h = g.mark()
+        g.serial("python /sd/hold.py\n")
+        g.need(r"HOLDING", COMMIT_S, h, f"{path} held open before the commit")
+        g.need(r"RELEASED", 20, h, f"{path} released")
+        g.need(rf"update: committed build {b}", 15, h, "commit")
+        time.sleep(1.0)
+        log = strip_ansi(g.log[h:])
+        st = status(g)
+        check("state:   committed" in st and "(TRIAL" not in st and "os.txt:  slot B" in st,
+              f"status after the commit: {st!r}")
+    s = state(img)
+    check(s.get("state") == "committed" and s.get("build") == b, f"state.ini: {s}")
+    check(mkimage.sd_read(img, "/os.txt") == mkimage.os_txt("B"), "os.txt -> slot B")
+    check(log.count("committed build") == 1, "committed once")
+    return log
+
+
+@test("update_commit_state_busy", "update", slow=True)
+def t_commit_state_busy(ctx):
+    """state.ini is open in another program for a moment during the commit: the commit waits for it."""
+    log = commit_while_held(ctx, "update-state-busy", "/sd/system/update/state.ini", UNTIL_STATE, 1)
+    check(log.index("RELEASED") < log.index("committed build"), "committed after the reader closed the file")
+    check("cannot write" not in log, f"no failed write: {log[-600:]!r}")
+    return "waited for the reader, committed"
+
+
+@test("update_commit_state_held", "update", slow=True)
+def t_commit_state_held(ctx):
+    """state.ini stays open longer than one commit attempt waits: no success is reported meanwhile and
+    the commit is repeated until it is on the card."""
+    log = commit_while_held(ctx, "update-state-held", "/sd/system/update/state.ini", UNTIL_STATE, 4)
+    check("cannot write /sd/system/update/state.ini: -16" in log, f"the first attempt fails: {log[-600:]!r}")
+    check(log.index("RELEASED") < log.index("committed build"), "not reported as committed while it was not")
+    return "failed attempt repeated, committed"
+
+
+@test("update_commit_ostxt_busy", "update", slow=True)
+def t_commit_ostxt_busy(ctx):
+    """os.txt is open during the commit: the healthy trial is not given up."""
+    until = f"while time.ticks_ms() < {COMMIT_S * 1000 + 1000}:\n    time.sleep(0.02)"
+    log = commit_while_held(ctx, "update-ostxt-busy", "/sd/os.txt", until, 0.2)
+    check(log.index("RELEASED") < log.index("os.txt -> slot B"), "os.txt written after the reader closed it")
+    return "waited for the reader, committed"
+
+
+@test("update_rollback_unfinished", "update", slow=True)
+def t_rollback_unfinished(ctx):
+    """Rollback while the commit has switched os.txt but cannot write state.ini: os.txt goes back to A."""
+    a, b, pkg = kernels(ctx)
+    img = card(ctx, "update-rb-unfinished", pkg)
+    mkimage.sd_write(img, "/hold.py",
+                     HOLD.format(path="/sd/system/update/state.ini", until=UNTIL_STATE, secs=60).encode())
+    with FwGuest(ctx, "update-rb-unfinished", img) as g:
+        g.boot(20)
+        g.need(r"update package .* found", 10, 0, "package seen")
+        m = apply_update(g, b)
+        g.need(r"boot complete in", 20, g.need(rf"update: trial boot of build {b}", 30, m, "trial").end(), "B is up")
+        time.sleep(0.3)
+        g.serial("python /sd/hold.py &\n")
+        g.need(r"cannot write /sd/system/update/state\.ini: -16", 15, m, "the commit cannot finish")
+        check(f"committed build {b}" not in g.log[m:], "no success reported")
+        m = g.mark()
+        out = g.cmd("update rollback", timeout=20, expect=r"rolled back|cannot roll back")
+        check("rolled back" in out, f"rollback: {out!r}")
+        g.need(r"\[czfw\] boot 3: config\.txt \+ os\.txt -> kernel8\.img\n", 20, m, "boots A again")
+        g.need(r"boot complete in", 20, m, "A is up")
+        st = status(g)
+        check(f"build {a}, slot A" in st and "state:   failed" in st, f"status: {st!r}")
+    check(mkimage.sd_read(img, "/os.txt") == mkimage.os_txt("A"), "os.txt -> slot A")
+    return "unfinished commit -> back on A"
+
+
 @test("update_rollback", "update", slow=True)
 def t_rollback(ctx):
     """update rollback after a commit -> back to slot A (os.txt), state rolledback."""
@@ -153,7 +258,7 @@ def t_rollback(ctx):
     with FwGuest(ctx, "update-rollback", img) as g:
         g.need(r"\[czfw\] boot 1: config\.txt \+ os\.txt -> kernel8b\.img", 15, 0, "boots B")
         g.boot(20)
-        st = g.cmd("update status")
+        st = status(g)
         check(f"other:   slot A = CardputerOS" in st and a in st, f"other slot A listed: {st!r}")
         m = g.mark()
         out = g.cmd("update rollback", timeout=20, expect=r"rolled back|rollback:|cannot|error")
@@ -181,7 +286,7 @@ def t_crash(ctx):
         g.need(rf"update: update to build {b} failed: the new kernel failed during its trial boot", 20, m,
                "A reports the failed update")
         g.boot(20)
-        st = g.cmd("update status")
+        st = status(g)
         check(f"build {a}, slot A" in st and "state:   failed" in st, f"status: {st!r}")
         chk = g.cmd("update check")
         check("not offered again" in chk and "update available" not in chk, f"failed build not offered: {chk!r}")
@@ -205,7 +310,7 @@ def t_no_tryboot(ctx):
         g.need(r"\[czfw\] boot 2: config\.txt \+ os\.txt -> kernel8\.img\n", 20, m, "boots A")
         g.need(rf"update: update to build {b} failed: the new kernel did not start", 20, m, "failure noticed")
         g.boot(20)
-        st = g.cmd("update status")
+        st = status(g)
         check("state:   failed" in st and f"build {a}" in st, f"status: {st!r}")
     check(mkimage.sd_read(img, "/os.txt") == mkimage.os_txt("A"), "os.txt still slot A")
     return "tryboot ignored -> A, failed"
