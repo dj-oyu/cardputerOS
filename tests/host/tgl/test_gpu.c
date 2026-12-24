@@ -1,0 +1,217 @@
+/* A sketch on the path of the real device: lib/tgl, the TinyGL front end and
+ * drivers/vc/v3d.c as they are in the kernel.  Only the registers are mocked
+ * (tests/host/v3d/mock_regs.c), so no pixel is painted; the vertex shaders
+ * the driver would start run on tests/host/v3d/qpu_sim.h, and each vertex must
+ * land where the wireframe of the emulator draws it, in the same colour. */
+#include "../../../lib/tgl/wire.c"
+#include <cz/soc.h>
+#include <cz/ui.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "../v3d/qpu_sim.h"
+#include "v3d_vs_shader.h"
+
+static int checks, failures;
+#define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
+
+void cz_v3d_mock_reset(int wedged, int no_block);
+bool cz_should_yield(void) { return false; }
+int cz_cpu_load(void) { return 120; }
+int cz_mbox_get_clock_rate(u32 clk, u32 *hz) { *hz = clk == CZ_CLK_V3D ? 300000000u : 0; return 0; }
+int cz_mbox_get_temperature(u32 *t) { *t = 51500; return 0; }
+#ifndef __APPLE__
+size_t shim_strlcpy(char *d, const char *s, size_t n)
+{
+    const size_t l = strlen(s);
+    if (n) { const size_t k = l < n - 1 ? l : n - 1; memcpy(d, s, k); d[k] = 0; }
+    return l;
+}
+#endif
+static void quiet(void *u, const char *s, size_t n) { }
+static const tgl_host_t host = { .print = quiet, .frame_limit_ms = 60000 };
+
+static float real(u32 u) { float f; memcpy(&f, &u, 4); return f; }
+
+/* The driver's shader `which` on up to 16 vertices of a draw. */
+static int shade(u32 which, u32 draw, const cz_v3d_gl_vertex_t *v, u32 n, qsim_t *s)
+{
+    u32 words = 0, nu = 0;
+    memset(s, 0, sizeof(*s));
+    s->code = cz_v3d_gl_code(which, &words);
+    s->words = words;
+    s->unif = cz_v3d_gl_draw_uniforms(draw, &nu);
+    s->unif_words = which ? nu : V3D_GLU_POS_WORDS;
+    for (u32 l = 0; l < 16; l++) {
+        const cz_v3d_gl_vertex_t *p = &v[l < n ? l : 0];
+        const float a[9] = { p->x, p->y, p->z, p->nx, p->ny, p->nz, p->r, p->g, p->b };
+        for (u32 k = 0; k < 9; k++) memcpy(&s->vpm[k][l], &a[k], 4);
+    }
+    return qsim_run(s, 10000);
+}
+
+static void frame(const char *name, tgl_run_t *r)
+{
+    cz_gl_frame_info_t f;
+    cz_gl_frame_info(r->gl, &f);
+    static qsim_t vs, cs;
+    u32 compared = 0, wrong = 0;
+    float worst = 0;
+    CHECK(f.verts == cz_v3d_gl_vertex_buffer(NULL), "%s: the sketch writes the GPU's vertex buffer", name);
+    for (u32 i = 0; i < f.num_draws; i++) {
+        const cz_v3d_gl_draw_t *d = &f.draws[i];
+        CHECK(cz_v3d_gl_record(i, NULL), "%s: shader record %u", name, i);
+        for (u32 at = 0; at < d->count; at += 16) {
+            const u32 n = CZ_MIN(d->count - at, 16u);
+            const cz_v3d_gl_vertex_t *v = &f.verts[d->first + at];
+            const bool ok = !shade(d->lit ? 1 : 2, i, v, n, &vs) && !shade(0, i, v, n, &cs);
+            CHECK(ok, "%s: shaders: %s %s", name, vs.err, cs.err);
+            if (!ok) return;
+            for (u32 l = 0; l < n; l++) {
+                const v4_t p = project(d->mvp, &v[l]);
+                if (!in_front(p)) continue;             /* the binner clips it */
+                const pt_t s = screen(d, p);
+                if (fabsf(s.x) > 1500 || fabsf(s.y) > 1500) continue;
+                const u32 xy = vs.vpm[0][l];
+                const float x = (float)(i16)xy / 16 + d->vp[0] + d->vp[2] / 2, y = (float)(i16)(xy >> 16) / 16 + d->vp[1] + d->vp[3] / 2;
+                const float off = fmaxf(fabsf(x - s.x), fabsf(y - s.y));
+                worst = fmaxf(worst, off);
+                const u16 c = colour(d, &v[l]);
+                const float rgb[3] = { (float)(c >> 11) / 31, (float)(c >> 5 & 63) / 63, (float)(c & 31) / 31 };
+                bool same = off < .13f && cs.vpm[4][l] == xy && fabsf(real(vs.vpm[2][l]) * p.w - 1) < 1e-3f;
+                for (int k = 0; k < 3; k++) same &= fabsf(clamp01(real(vs.vpm[3 + k][l])) - rgb[k]) < .04f;
+                wrong += !same;
+                compared++;
+            }
+        }
+    }
+    CHECK(compared > f.num_verts / 2 && !wrong, "%s: %u of %u vertices differ (up to %.3f px)", name, wrong, compared, worst);
+    u32 bcl = 0, rcl = 0;
+    cz_v3d_bcl_bytes(&bcl);
+    cz_v3d_rcl_bytes(&rcl);
+    CHECK(bcl > 0 && rcl > 0, "%s: control lists", name);
+    if (r->m.frames == 1)
+        printf("  %-10s %4u triangles, %4u vertices, %2u draws: bin list %u bytes, render list %u; QPU vertices within %.3f px\n",
+               name, r->m.triangles, f.num_verts, f.num_draws, bcl, rcl, worst);
+}
+
+int bench_app_frame(int scene, int n, float angle, cz_gl_ctx_t **out);
+#define BENCH_H CZ_UI_APP_H
+
+/* examples/tinygl/v3dbench.c in the VM against the app compiled to native code:
+ * the same vertices, matrices, lights and shader inputs reach the driver. */
+static void bench(const char *src, size_t len)
+{
+    static cz_v3d_gl_vertex_t verts[16384];
+    static cz_v3d_gl_draw_t draws[CZ_V3D_GL_MAX_DRAWS];
+    static u32 unif[CZ_V3D_MAX_UNIFORMS];
+    char *text = malloc(len + 1);
+    tgl_error_t err;
+    memcpy(text, src, len);
+    text[len] = 0;
+    char *first = strstr(text, "#define SCENE 1");
+    CHECK(first, "the sketch has a first scene");
+    for (int scene = 0; first && scene < 7; scene++) {
+        u32 words = 0, off = 0;
+        float angle = 25.0f;
+        first[14] = (char)('1' + scene);
+        for (int k = 0; k < 4; k++, angle += 2.8f) {
+            cz_v3d_mock_reset(0, 0);
+            cz_gl_ctx_t *ctx;
+            const int want = bench_app_frame(scene, 3000, angle, &ctx);
+            cz_gl_frame_info_t a, b;
+            cz_gl_frame_info(ctx, &a);
+            CHECK(want >= 0, "scene %d: the app: %d", scene + 1, want);
+            const bool rt = scene == 4 || scene == 5;
+            if (rt) {
+                const u32 *u = cz_v3d_uniforms_ptr(&words);
+                memcpy(unif, u, words * 4);
+                memcpy(verts, cz_v3d_vertex_buffer(NULL), 6 * sizeof(cz_v3d_nv_vertex_t));
+            } else {
+                memcpy(verts, a.verts, a.num_verts * sizeof(*verts));
+                memcpy(draws, a.draws, a.num_draws * sizeof(*draws));
+            }
+            const u32 nv = a.num_verts, nd = a.num_draws;
+            cz_gl_destroy(ctx);
+
+            tgl_run_t *r = tgl_run_open(text, len, 320, BENCH_H, &host, &err);
+            CHECK(r, "scene %d: %d:%d %s", scene + 1, err.line, err.col, err.msg);
+            if (!r) break;
+            for (int i = 0; i <= k; i++) CHECK(!tgl_run_frame(r, (float)i / 60, 0, &err), "scene %d: %d %s", scene + 1, err.line, err.msg);
+            if (rt) {
+                u32 n = 0;
+                const u32 *u = cz_v3d_uniforms_ptr(&n);
+                CHECK(n == words && !memcmp(u, unif, n * 4), "scene %d: shader inputs", scene + 1);
+                CHECK(!memcmp(verts, cz_v3d_vertex_buffer(NULL), 6 * sizeof(cz_v3d_nv_vertex_t)), "scene %d: quad", scene + 1);
+                CHECK(r->m.triangles == 2 && tgl_run_pixels(r) == cz_gl_output(r->gl), "scene %d: picture", scene + 1);
+            } else {
+                cz_gl_frame_info(r->gl, &b);
+                CHECK(nv && b.num_verts == nv && b.num_draws == nd, "scene %d: %u/%u vertices, %u/%u draws", scene + 1, b.num_verts, nv, b.num_draws, nd);
+                CHECK((int)r->m.triangles == want, "scene %d: triangles", scene + 1);
+                if (b.num_verts == nv && b.num_draws == nd) {
+                    CHECK(!memcmp(b.verts, verts, nv * sizeof(*verts)), "scene %d: vertices", scene + 1);
+                    for (u32 i = 0; i < nd; i++) {
+                        const cz_v3d_gl_draw_t *x = &b.draws[i], *y = &draws[i];
+                        CHECK(x->first == y->first && x->count == y->count && x->mode == y->mode && x->lit == y->lit &&
+                              x->depth_test == y->depth_test && x->cull_back == y->cull_back, "scene %d: draw %u", scene + 1, i);
+                        /* the app's light direction is 1.005 long, sketches get unit length */
+                        const float *q = draws[i].light, len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+                        for (int j = 0; j < 3; j++) {
+                            CHECK(fabsf(x->light[j] - q[j] / len) < 1e-6f, "scene %d: light", scene + 1);
+                            draws[i].light[j] = x->light[j];
+                        }
+                        const float *m = x->mvp, *n = y->mvp;       /* mvp .. vp: floats only */
+                        for (u32 j = 0; j < (sizeof(*x) - offsetof(cz_v3d_gl_draw_t, mvp)) / 4; j++)
+                            if (m[j] != n[j]) { off++; if (off < 4) printf("  scene %d field %u: %.9g %.9g\n", scene + 1, j, m[j], n[j]); }
+                    }
+                }
+            }
+            tgl_run_close(r);
+        }
+        CHECK(!off, "scene %d: matrices or lights differ: %u values", scene + 1, off);
+    }
+    free(text);
+}
+
+int main(int argc, char **argv)
+{
+    tgl_error_t err;
+    for (int i = 1; i < argc; i++) {
+        FILE *in = fopen(argv[i], "rb");
+        static char src[65536];
+        const size_t n = in ? fread(src, 1, sizeof(src), in) : 0;
+        if (in) fclose(in);
+        const char *name = strrchr(argv[i], '/') ? strrchr(argv[i], '/') + 1 : argv[i];
+        if (!strcmp(name, "v3dbench.c")) bench(src, n);
+        cz_v3d_mock_reset(0, 0);
+        tgl_run_t *r = tgl_run_open(src, n, 320, 170, &host, &err);
+        CHECK(r && r->gpu, "%s: %s", name, err.msg);
+        if (!r) continue;
+        for (int k = 0; k < 6; k++) {
+            CHECK(!tgl_run_frame(r, (float)k * .31f, 0, &err), "%s: %s", name, err.msg);
+            frame(name, r);
+        }
+        tgl_metrics_t m;
+        tgl_run_metrics(r, &m);
+        CHECK(m.gpu && m.frames == 6 && m.triangles && m.temp_mc == 51500, "%s: metrics", name);
+        CHECK(m.v3d_permille <= 1000 && m.qpu_permille >= -1 && m.qpu_permille <= 1000, "%s: %u %d", name, m.v3d_permille, m.qpu_permille);
+        CHECK(tgl_run_pixels(r) == cz_gl_output(r->gl), "%s: the picture is the GPU's buffer", name);
+        tgl_run_close(r);
+    }
+    /* a GPU that hangs: an error, not a frozen editor; the next run is fine */
+    static const char tri[] = "void draw(float t) { glBegin(GL_TRIANGLES); glVertex3f(0,0,0); glVertex3f(1,0,0); glVertex3f(0,1,0); glEnd(); }";
+    for (int hang = 1; hang >= 0; hang--) {
+        cz_v3d_mock_reset(hang, 0);
+        tgl_run_t *r = tgl_run_open(tri, sizeof(tri) - 1, 320, 170, &host, &err);
+        CHECK(r, "%s", err.msg);
+        const int rc = r ? tgl_run_frame(r, 0, 0, &err) : -1;
+        CHECK(hang ? rc && strstr(err.msg, "V3D did not finish") : !rc, "hang %d: %d %s", hang, rc, err.msg);
+        tgl_run_close(r);
+    }
+    /* nothing to draw: the clear colour comes from the CPU */
+    static const char empty[] = "void draw(float t) { glClearColor(1, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT); }";
+    tgl_run_t *r = tgl_run_open(empty, sizeof(empty) - 1, 320, 170, &host, &err);
+    CHECK(r && !tgl_run_frame(r, 0, 0, &err) && tgl_run_pixels(r)[0] == 0xf800, "clear only");
+    tgl_run_close(r);
+    printf("tgl on v3d.c: %d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}

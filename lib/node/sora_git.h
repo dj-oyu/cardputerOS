@@ -82,7 +82,7 @@ static int git_dispatch(const char *tree,const char *cmd,char *msg,czgit_reply_t
         const char *p=cmd+(*cmd=='a'?4:17);
         const char *ext=strrchr(p,'.');
         if (!ext || *p=='.' || *p=='-' || strspn(p,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")!=strlen(p) ||
-            (strcmp(ext,".js") && strcmp(ext,".jsx") && strcmp(ext,".ts") && strcmp(ext,".tsx")))
+            (strcmp(ext,".c") && strcmp(ext,".js") && strcmp(ext,".jsx") && strcmp(ext,".ts") && strcmp(ext,".tsx")))
             return git_error(msg,"Specify one root source file, e.g. add App.tsx or restore --staged App.tsx");
         q.op=*cmd=='a'?CZGIT_STAGE:CZGIT_UNSTAGE;
         if (snprintf(q.path,sizeof q.path,CZGIT_ROOT "%s/%s",tree,p)>=(int)sizeof q.path)

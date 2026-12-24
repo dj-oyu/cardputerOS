@@ -14,6 +14,8 @@ mod inlay;
 mod layout;
 #[path = "settings.rs"]
 mod settings;
+#[path = "sketch.rs"]
+mod sketch;
 #[path = "storage.rs"]
 mod storage;
 #[path = "widgets.rs"]
@@ -132,6 +134,19 @@ fn is_js(path: &str) -> bool {
     })
 }
 
+/// The text, NUL-terminated.
+fn source(e: &Editor) -> Result<String, &'static str> {
+    let snapshot = e.doc.text.clone();
+    let mut src = String::new();
+    src.try_reserve_exact(snapshot.len_bytes()+1).map_err(|_| "Not enough memory")?;
+    for (i, chunk) in snapshot.chunks().enumerate() {
+        src.push_str(chunk);
+        if i % 32 == 31 { unsafe { cz_yield() } }
+    }
+    src.push('\0');
+    Ok(src)
+}
+
 #[cfg(node)]
 fn preview(e: &Editor, path: &str, build: bool) -> Result<bool, &'static str> {
     use alloc::ffi::CString;
@@ -144,17 +159,10 @@ fn preview(e: &Editor, path: &str, build: bool) -> Result<bool, &'static str> {
         return Err("Build requires SD TS, TSX or JSX");
     }
     if !compile && !is_js(path) {
-        return Err("Open a JS, TS, JSX or TSX file");
+        return Err("Open a C, JS, TS, JSX or TSX file");
     }
     let name = CString::new(path).map_err(|_| "Invalid path")?;
-    let snapshot = e.doc.text.clone();
-    let mut src = String::new();
-    src.try_reserve_exact(snapshot.len_bytes()+1).map_err(|_| "Not enough memory")?;
-    for (i, chunk) in snapshot.chunks().enumerate() {
-        src.push_str(chunk);
-        if i % 32 == 31 { unsafe { cz_yield() } }
-    }
-    src.push('\0');
+    let src = source(e)?;
     // Start or refresh the idle owner from the editor. A thread created
     // inside the preview process would keep that process alive on Esc.
     #[cfg(typescript)]
@@ -213,6 +221,8 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame, from_s
             }
         } else if is_js(path) {
             "JAVASCRIPT"
+        } else if sketch::is_c(path) {
+            "TINYGL C"
         } else if e.source {
             "SOURCE"
         } else {
@@ -222,8 +232,11 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame, from_s
         ACTIVE,
     );
     ui.label(212, 3, e.ime.label(), GREEN, ACTIVE);
-    let diagnostic = is_ts(path) && msg.starts_with("TS") && !e.ime.pending();
-    layout::document(e, row, frame, is_ts(path) || is_js(path), diagnostic);
+    let c = sketch::is_c(path);
+    let help = c && msg.starts_with("? ");
+    let diagnostic = (is_ts(path) && msg.starts_with("TS") || c && msg.starts_with("GL ") || help)
+        && !e.ime.pending();
+    layout::document(e, row, frame, is_ts(path) || is_js(path) || c, c, diagnostic);
     if e.ime.pending() {
         fill(0, 141, 320, 16, ACTIVE);
         fill(0, 141, 2, 16, BLUE);
@@ -244,15 +257,21 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame, from_s
     if diagnostic {
         const PANEL: u16 = 0x2905;
         ui.rect(0, 133, 320, 37, PANEL);
-        ui.rect(0, 133, 3, 37, ERROR);
+        ui.rect(0, 133, 3, 37, if help { BLUE } else { ERROR });
         let mut parts = msg.splitn(3, ' ');
         let code = parts.next().unwrap_or("");
         let location = parts.next().unwrap_or("");
-        let message = parts.next().unwrap_or("");
+        let message = if help { &msg[2..] } else { parts.next().unwrap_or("") };
         let (line, col) = location.split_once(':').unwrap_or(("?", "?"));
         frame.label.clear();
-        let _ = write!(frame.label, "{}   Ln {}  Col {}", code, line, col);
-        ui.label(8, 136, &frame.label, ERROR, PANEL);
+        let _ = if help {
+            write!(frame.label, "TinyGL")
+        } else if col == "1" && c {
+            write!(frame.label, "{}   Ln {}", code, line)
+        } else {
+            write!(frame.label, "{}   Ln {}  Col {}", code, line, col)
+        };
+        ui.label(8, 136, &frame.label, if help { BLUE } else { ERROR }, PANEL);
         if frame.error.is_some() {
             ui.label(242, 136, "^E Jump", 0xffff, PANEL);
         }
@@ -292,6 +311,8 @@ fn draw(e: &mut Editor, path: &str, msg: &str, frame: &mut layout::Frame, from_s
             "Shift Read  q Kana  l ASCII"
         } else if from_sora {
             "Esc ZClaw   ^M Menu   ^S Save"
+        } else if c {
+            "F5 Run ^Enter Check ^Space List"
         } else {
             "Esc Home    ^M Menu   ^S Save"
         },
@@ -403,6 +424,7 @@ fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
     let mut frame = layout::Frame::default();
     let mut query = String::new();
     let mut shift = 0u8;
+    let mut report = sketch::Report::default();
     #[cfg(typescript)]
     let mut check = check::Checker::default();
     loop {
@@ -430,6 +452,13 @@ fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
         } else {
             msg
         };
+        let status = match report.show(&e.doc) {
+            Some((text, span)) if msg.is_empty() && sketch::is_c(&file.path) => {
+                frame.error = span;
+                text
+            }
+            _ => status,
+        };
         draw(&mut e, &file.path, status, &mut frame, from_sora);
         let key = unsafe { cz_zcode_wait(&mut shift) };
         // Redraw wakes a blocked editor. A modal prompt or HOME can consume
@@ -438,6 +467,7 @@ fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
         if key == -2 {
             continue;
         }
+        report.key();
         #[cfg(typescript)]
         let completing = frame.popup.completing();
         #[cfg(typescript)]
@@ -481,6 +511,13 @@ fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
         } else {
             key
         };
+        let key = if key == -37 && sketch::is_c(&file.path) {
+            match report.start(&mut e, &file.path, true) {
+                Ok(true) => -1,
+                Ok(false) => continue,
+                Err(note) => { msg = note; continue; }
+            }
+        } else { key };
         #[cfg(node)]
         let key = if key == -37 || (cfg!(czc) && key == settings::BUILD_CZC) {
             let build = key == settings::BUILD_CZC;
@@ -545,7 +582,16 @@ fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
                     _ => check.next(d, key == -36),
                 }
             }
-            -29 if is_ts(&file.path) => {
+            #[cfg(not(node))]
+            -37 => msg = "Open a .c file (TinyGL)",
+            -30 if sketch::is_c(&file.path) => msg = report.explain(d),
+            -34 if sketch::is_c(&file.path) => msg = report.complete(&mut e),
+            -4 if sketch::is_c(&file.path) => {
+                if let Err(note) = report.start(&mut e, &file.path, false) {
+                    msg = note;
+                }
+            }
+            -29 if is_ts(&file.path) || sketch::is_c(&file.path) => {
                 if let Some(span) = &frame.error {
                     d.at = span.start;
                     d.anchor = None;
@@ -561,7 +607,8 @@ fn edit(draft: Draft, mut msg: &'static str, from_sora: bool) {
                     msg = "Build with --oxide";
                 }
             }
-            -3 | -21 | -22 if is_ts(&file.path) || is_js(&file.path) => msg = "Markdown only",
+            -3 | -21 | -22
+                if is_ts(&file.path) || is_js(&file.path) || sketch::is_c(&file.path) => msg = "Markdown only",
             -3 => e.source = !e.source,
             -4 => e.toggle(),
             -5 | -6 => e.history(key == -6),

@@ -3,6 +3,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/proc.h>
+#include <cz/tgl.h>
 #include <string.h>
 #include <cz/vfs.h>
 #include "../node/view.h"
@@ -289,8 +290,43 @@ void oxide_frame_done(size_t collections)
     node_frame_done(vm->view,vm->live,stats);
 }
 
+/* tglRun(source, frames, shot) and tglApi() of bindings.js. The sketch runs
+ * on this VM's thread, in its own checked VM (docs/modules/tgl.md). */
+#define SKETCH_REPORT 16384u
+static int sketch_stop(void *unused) { return native_poll(); }
+static const char *sketch(int n, const oxide_arg_t *args, oxide_result_t *out)
+{
+    if (!n) {
+        const tgl_api_t *a;
+        size_t size = 1, at = 0;
+        for (int i = 0; (a = tgl_api(i)); i++) size += strlen(a->decl) + 1;
+        char *list = cz_malloc(size);
+        if (!list) return "Out of memory";
+        for (int i = 0; (a = tgl_api(i)); i++) {
+            const size_t len = strlen(a->decl);
+            memcpy(list + at, a->decl, len);
+            at += len;
+            list[at++] = '\n';
+        }
+        list[at ? at - 1 : 0] = 0;
+        out->text = out->owned = list;
+        return NULL;
+    }
+    if (n != 3 || args[0].kind != OX_STR || args[1].kind != OX_NUM || args[2].kind != OX_STR)
+        return "tglRun(source, {frames, shot})";
+    const double f = args[1].value;
+    const int frames = f >= 600 ? 600 : f > 0 ? (int)f : 0;      /* NaN: 0 */
+    char *report = cz_malloc(SKETCH_REPORT);
+    if (!report) return "Out of memory";
+    tgl_report(args[0].data, args[0].len, frames, args[2].len ? args[2].data : NULL,
+               sketch_stop, NULL, report, SKETCH_REPORT);
+    out->text = out->owned = report;
+    return NULL;
+}
+
 const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *out) {
     launch_t *vm=current_vm();
+    if (op==16) return sketch(n,args,out);
     if (vm->view) {
         if (!op) {
             const char *err = oxide_widget(vm->view,n,args);

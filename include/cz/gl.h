@@ -6,6 +6,7 @@
    drawing stays ShapoGFX's job (docs/modules/v3d-tinygl.md §3). */
 #pragma once
 #include <cz/types.h>
+#include <cz/v3d.h>
 
 /* ---- GL 1.x tokens ------------------------------------------------------- */
 #define GL_MODELVIEW                      0x1700
@@ -51,7 +52,24 @@ bool        cz_gl_hw_transform(cz_gl_ctx_t *ctx);
 /* Triangles accepted by the last cz_gl_end_frame(). */
 u32         cz_gl_triangles_last(cz_gl_ctx_t *ctx);
 
+/* A context without V3D hardware: the calls record vertices and draws as for
+ * the QPU path, and cz_gl_end_frame() counts the triangles but draws nothing
+ * (cz_gl_output() is NULL).  See cz_gl_frame_info(). */
+cz_gl_ctx_t *cz_gl_create_recorder(int w, int h);
+/* The last frame ended with the vertex work on the QPUs: what the GPU got.
+ * Valid until the next cz_gl_begin_frame(). */
+typedef struct {
+    const cz_v3d_gl_vertex_t *verts;
+    const cz_v3d_gl_draw_t   *draws;
+    u32 num_verts, num_draws;
+    u32 dropped;                    /* vertices beyond the buffer or CZ_V3D_GL_MAX_DRAWS */
+} cz_gl_frame_info_t;
+void cz_gl_frame_info(cz_gl_ctx_t *ctx, cz_gl_frame_info_t *out);
+/* Give GL_LIGHT0's direction unit length (after a GL_POSITION with w != 0). */
+void cz_gl_normalize_light(cz_gl_ctx_t *ctx);
+
 /* ---- matrices / viewport ------------------------------------------------- */
+#define CZ_GL_MATRIX_DEPTH 8        /* of each stack */
 void glMatrixMode(int mode);
 void glLoadIdentity(void);
 void glPushMatrix(void);
@@ -61,6 +79,8 @@ void glRotatef(float deg, float x, float y, float z);
 void glScalef(float x, float y, float z);
 void glFrustum(float l, float r, float b, float t, float znear, float zfar);
 void glOrtho(float l, float r, float b, float t, float znear, float zfar);
+void glLoadMatrixf(const float *m);     /* 16 values, column by column */
+void glMultMatrixf(const float *m);
 void glViewport(int x, int y, int w, int h);
 
 /* ---- state --------------------------------------------------------------- */
