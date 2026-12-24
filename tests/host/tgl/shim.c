@@ -47,6 +47,9 @@ void cz_sched_stats(cz_sched_stats_t *s) { memset(s, 0, sizeof(*s)); }
 void cz_sleep_ms(u32 ms) { }
 bool cz_display_is_on(void) { return true; }
 void cz_display_wait_idle(void) {}
+int cz_gfx_direct(const u16 *px) { return -CZ_ENOSYS; }
+void cz_gfx_direct_end(void) {}
+bool cz_gfx_direct_active(void) { return false; }
 void cz_gfx_blit(int x, int y, int w, int h, const u16 *px) {}
 void cz_gfx_present(void) {}
 void cz_ui_request_redraw(void) {}

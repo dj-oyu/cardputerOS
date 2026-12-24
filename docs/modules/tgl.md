@@ -218,8 +218,7 @@ those words itself, behind the program's uniforms. A pass is over when `tglPass(
 when the sketch ends and its targets are freed.
 
 *Cost*: every pass is a job of its own: two lists, two starts of the V3D (binning, rendering) and a wait for each. A frame with passes does not go
-through the DMA chain (`tgl.direct`): its picture goes to the panel the ordinary way, four times through its 108 KB on the CPU (copy, compare, keep,
-byte order). That is most of a frame's work for the CPU: 1.3 ms, 4% of the time at 30 frames a second (run 71, `tests/device/passlive.czb`). A pass over 64 x 64 takes about 0.1 ms, a picture of the screen from it 0.43 ms.
+through the DMA chain (`tgl.direct`); its picture is sent without a copy like that of any other sketch (below). A pass over 64 x 64 takes about 0.1 ms, a picture of the screen from it 0.43 ms (run 71).
 Sketches without targets run the same instructions as before.
 
 * The driver keeps the last 4 programs in the V3D's memory and knows them again by 64 bits of hash over their words, so a step and a picture that take
@@ -263,6 +262,20 @@ fx.close();                                             // also when the VM ends
 triangles of the frame. Values must be finite, and the heavy tracer's loop counts are checked: 12 spheres, 8 samples,
 12 bounces and 64 fog steps at most. It returns a negative number without a V3D, and the picture is then empty.
 
+## Pictures without a copy (`tgl_run_show()`)
+
+The V3D leaves a finished RGB565 picture in DMA memory. Through the frame buffer it went four times over the CPU: copied, compared with the last one,
+kept, its bytes swapped. The preview without metrics (Tab) and `tgl show --live` send it from where it is (`cz_gfx_direct()`; the panel swaps the
+bytes, [display](display.md)). It works for every sketch the V3D draws, with shaders and passes too, and needs no setting.
+
+* There are two pictures, 109 KB each: the V3D draws one while SPI sends the other (14 ms). The second is allocated when it is first needed; without memory
+  for it, frames are copied as before. `tgl_run_pixels()` stays the last picture.
+* A frame in which a GLUT sketch drew nothing is not sent again. Otherwise the whole picture is sent, also when little of it changed: SPI is busy for 14 ms
+  of every frame, and no sketch gets above 71 frames a second.
+* With metrics, paused, or while a toast or the volume is on the screen, frames are copied.
+* On the device (run 72, 30 frames a second) a frame of `moon.c` costs the CPU 0.07 ms instead of 1.36 ms, `cube.c` 0.07 instead of 1.38 and `ink.c` 1.59 instead
+  of 2.75, of which 1.52 are its `draw()`. `tests/device/passlive.czb` measures it. `tests/device/bars.c` is for the eye: `--live` and `--copy` must look the same.
+
 ## Frames without the CPU (`tgl.direct`)
 
 Most sketches send the same vertices every frame and move them with matrices. With `tgl.direct=1` in the settings, the
@@ -277,15 +290,15 @@ going off. If it hangs, the sketch goes on without it.
 On the device the cube and `torus.c` ran at 70 fps this way (run 59, 62.5 MHz SPI), the most the SPI clock allows. It is off by default: long runs and the
 heat have not been checked. A key press shows up to three frames later, and
 volume and other overlays are not visible meanwhile. `tgl show` runs a sketch this way over the current app and prints
-the frame rate and the CPU's idle time; `--fast` ignores `tglFps()`. `tgl show --live` shows any sketch the ordinary way instead, as the
-preview does without its metrics, and prints what a frame cost the CPU: the way to compare the two, and to see a frame with passes or a shader.
+the frame rate and the CPU's idle time; `--fast` ignores `tglFps()`. `tgl show --live` shows any sketch frame by frame instead, as the
+preview does without its metrics, and prints what a frame cost the CPU; `--copy` does so through the frame buffer, as with metrics.
 
 ## Shell and scripts
 
 ```
 tgl check FILE.c
 tgl run FILE.c [--frames 1..3600] [--shot FILE.png]
-tgl show FILE.c [SECONDS] [--fast] [--live]
+tgl show FILE.c [SECONDS] [--fast] [--live|--copy]
 tgl api [TEXT]
 ```
 

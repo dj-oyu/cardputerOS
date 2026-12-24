@@ -29,6 +29,7 @@ static cz_rect_t limit = { 0, 0, W, H };
 static cz_mutex_t present_mx = CZ_MUTEX_INIT(present_mx);
 static cz_gfx_overlay_fn ov_fn;
 static cz_rect_t ov_bounds;
+static const u16 *direct_px;        /* cz_gfx_direct(): on the panel, not in fb_main */
 static u32 n_flush;
 static u64 n_pixels;
 
@@ -504,6 +505,35 @@ void cz_gfx_set_overlay(cz_gfx_overlay_fn draw, const cz_rect_t *bounds)
     ov_bounds = nb;
 }
 
+int cz_gfx_direct(const u16 *px)
+{
+    if (!px)
+        return -CZ_EINVAL;
+    if (ov_fn || !cz_display_is_on())
+        return -CZ_EAGAIN;
+    cz_mutex_lock(&present_mx);
+    int rc = ov_fn ? -CZ_EAGAIN : cz_display_show(px);
+    if (!rc) {
+        direct_px = px;
+        screen.dirty = cz_rect_xywh(0, 0, 0, 0);
+        if (ov_fn)                    /* came up while we waited: shown at the next present */
+            cz_gfx_invalidate(&ov_bounds);
+    }
+    cz_mutex_unlock(&present_mx);
+    return rc;
+}
+
+void cz_gfx_direct_end(void)
+{
+    if (!direct_px)
+        return;
+    memcpy(fb_main, direct_px, sizeof(fb_main));
+    direct_px = NULL;
+    cz_gfx_invalidate(NULL);
+}
+
+bool cz_gfx_direct_active(void) { return direct_px != NULL; }
+
 void cz_gfx_present(void)
 {
     if (cz_rect_empty(&screen.dirty))
@@ -511,6 +541,7 @@ void cz_gfx_present(void)
     if (!cz_display_is_on())
         return;                       /* keep the damage until the panel is back on */
     cz_mutex_lock(&present_mx);
+    cz_gfx_direct_end();              /* an overlay over a direct picture */
     cz_rect_t r = screen.dirty, b = bounds_of(&screen);
     screen.dirty = cz_rect_xywh(0, 0, 0, 0);
     if (!cz_rect_intersect(&r, &r, &b)) {

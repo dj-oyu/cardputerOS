@@ -16,6 +16,7 @@ static tgl_prog_t *ref_compile(const char *src, size_t len, tgl_error_t *err)
 #define tgl_run_close   ref_run_close
 #define tgl_run_frame   ref_run_frame
 #define tgl_run_pixels  ref_run_pixels
+#define tgl_run_show    ref_run_show
 #define tgl_run_metrics ref_run_metrics
 #define tgl_run_fps     ref_run_fps
 void ref_run_close(tgl_run_t *r);

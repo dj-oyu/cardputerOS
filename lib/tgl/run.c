@@ -1,5 +1,8 @@
 /* One running sketch: program, GL context, frame timing and metrics. */
 #include "run_priv.h"
+#include <cz/board.h>
+#include <cz/gfx.h>
+#include <cz/hal.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/soc.h>
@@ -98,6 +101,11 @@ void tgl_run_close(tgl_run_t *r)
 {
     if (!r) return;
     tgl_run_direct(r, false);
+    if (r->spare) {
+        cz_gfx_direct_end();
+        cz_display_wait_idle();
+        cz_dma_free(r->spare);
+    }
     if (r->perf) cz_v3d_perf_enable(false);
     gl1_close(r);
     tgl_targets_close(r);
@@ -272,5 +280,22 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
 }
 
 const u16 *tgl_run_pixels(tgl_run_t *r) { return r->shown; }
+
+/* Two buffers: one goes to the panel (14 ms) while the V3D draws the other. */
+bool tgl_run_show(tgl_run_t *r)
+{
+    const bool again = r->sent && r->shown == r->spare, chained = tgl_run_direct_active(r);
+    if (again && r->sent == r->m.drawn && cz_gfx_direct_active()) return true;
+    if (r->gpu && !chained && !r->no_spare && r->w == CZ_LCD_WIDTH && r->h == CZ_LCD_HEIGHT && (again || r->shown == cz_gl_output(r->gl))) {
+        if (!r->spare) r->no_spare = !(r->spare = cz_dma_alloc((size_t)r->w * (size_t)r->h * 2, 64));
+        if (r->spare && !cz_gfx_direct(r->shown)) {
+            if (!again) r->spare = cz_gl_swap_output(r->gl, r->spare);
+            r->sent = r->m.drawn;
+            return true;
+        }
+    }
+    cz_gfx_direct_end();
+    return false;
+}
 void tgl_run_metrics(tgl_run_t *r, tgl_metrics_t *m) { *m = r->m; }
 int tgl_run_fps(tgl_run_t *r) { return r->fps ? r->fps : r->glut.idle || r->glut.quick ? 60 : 30; }

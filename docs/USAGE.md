@@ -1781,7 +1781,7 @@ v3dbench path cpu         # TinyGL's vertex work on the CPU (qpu, the default: o
 v3d dmaloop 10            # 10 s of a spinning cube drawn and sent to the LCD by DMA alone
 v3d dmaloop 6 time        # where a frame's time goes (empty: without the cube, overlap: draw and send at once)
 tgl show /sd/gl/cube.c 10 # the same for a sketch whose vertices do not change (--fast: no frame limit)
-tgl show /sd/gl/ink.c 5 --live  # any sketch frame by frame, as the preview shows it: frames a second and the CPU's time for one
+tgl show /sd/gl/ink.c 5 --live  # any sketch frame by frame, as the preview shows it: frames a second and the CPU's time for one (--copy: through the frame buffer)
 v3d panelcheck            # the V3D writing the LCD's byte order, checked against plain RGB565
 ```
 

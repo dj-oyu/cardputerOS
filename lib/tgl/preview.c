@@ -184,6 +184,7 @@ static void paint(state_t *s, tgl_run_t *r)
 {
     tgl_metrics_t m;
     tgl_run_metrics(r, &m);
+    cz_gfx_direct_end();
     /* beside the full panel, show the middle of the picture: both edges are cut */
     cz_gfx_blit(s->hud == HUD_FULL ? -(W - PANEL) / 2 : 0, 0, W, H, tgl_run_pixels(r));
     if (s->hud != HUD_OFF) hud(s, &m, tgl_run_fps(r));
@@ -238,7 +239,8 @@ int tgl_preview(const char *path, const char *src, size_t len, tgl_error_t *err)
             s->script[s->at] = (u16)CZ_MIN(m.script_us / 100, 65535u);
             s->gpu[s->at] = (u16)CZ_MIN((m.bin_us + m.render_us) / 100, 65535u);
             s->at = (s->at + 1) % GRAPH;
-            if (!tgl_run_direct_active(r)) paint(s, r);
+            /* without metrics nothing is painted over it: no copy either */
+            if (!tgl_run_direct_active(r) && (s->hud != HUD_OFF || s->pause || !tgl_run_show(r))) paint(s, r);
             const u32 frame = 1000000u / (u32)tgl_run_fps(r);
             const u64 used = cz_time_us() - start;
             /* the sketch's time stands still while it is paused */

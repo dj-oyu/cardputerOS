@@ -41,6 +41,9 @@ int          cz_gl_end_frame(cz_gl_ctx_t *ctx, u16 *dst_rgb565);   /* NULL = ctx
 
 /* The hardware output buffer (w*h RGB565, DMA) for cz_gfx_blit(). */
 const u16 *cz_gl_output(cz_gl_ctx_t *ctx);
+/* Between frames: draw into another buffer of cz_dma_alloc(w * h * 2, 64) from
+ * now on.  The context frees it at its end; the one it had is the caller's. */
+u16        *cz_gl_swap_output(cz_gl_ctx_t *ctx, u16 *px);
 int         cz_gl_width(cz_gl_ctx_t *ctx);
 int         cz_gl_height(cz_gl_ctx_t *ctx);
 /* Where the vertex work runs: on the QPUs (true, the default: the frontend

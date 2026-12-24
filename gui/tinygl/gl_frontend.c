@@ -241,6 +241,12 @@ void cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on)
 bool cz_gl_hw_transform(cz_gl_ctx_t *ctx) { return ctx && ctx->hw_vs; }
 
 const u16 *cz_gl_output(cz_gl_ctx_t *ctx) { return ctx ? ctx->out : NULL; }
+u16 *cz_gl_swap_output(cz_gl_ctx_t *ctx, u16 *px)
+{
+    u16 *old = ctx->out;
+    ctx->out = px;
+    return old;
+}
 int cz_gl_width(cz_gl_ctx_t *ctx)  { return ctx ? ctx->w : 0; }
 int cz_gl_height(cz_gl_ctx_t *ctx) { return ctx ? ctx->h : 0; }
 u32 cz_gl_triangles_last(cz_gl_ctx_t *ctx) { return ctx ? ctx->tris_last : 0; }

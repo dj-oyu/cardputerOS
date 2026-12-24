@@ -1,24 +1,34 @@
-# The same sketches as the preview plays them, frame by frame to the LCD (about 25 s; the display must be on).
-# Needs a kernel with `tgl show --live`; an older one prints the usage.  Each line gives the CPU of a whole frame:
-# draw(), the passes, and the way of the picture to the panel (copy, compare, byte order, SPI).
-#   python3 tools/czterm.py put examples/tinygl/ink.c /sd/gl/ink.c       (and moon.c, cube.c, tests/device/passbench.c)
+# The same sketches as the preview plays them, frame by frame to the LCD (about 40 s; the display must be on).
+# Each line gives the CPU of a whole frame: draw(), the passes, and the way of the picture to the panel.  First as the
+# V3D left it (cz_gfx_direct()), then with --copy through the frame buffer (copy, compare, byte order), as with metrics.
+#   python3 tools/czterm.py put examples/tinygl/ink.c /sd/gl/ink.c       (and moon.c, cube.c)
 #   python3 tools/czterm.py batch -f tests/device/passlive.czb --out build/hw/passlive
+# Numbers do not show whether the colours are right: someone has to look at the panel.  `lcd test` and `lcd test show`
+# must look the same.
 version
 lcd on
 power boost 60000
 power
 # 30 frames a second, as the preview shows them
 tgl show /sd/gl/ink.c 4 --live
-@expect frames live
+@expect without a copy
+@reject \(0 without
+tgl show /sd/gl/ink.c 4 --copy
+@expect \(0 without a copy
 tgl show /sd/gl/moon.c 4 --live
-@expect frames live
-# a cube of OpenGL the same way, and through the DMA chain: what the way to the panel costs by itself
+@reject \(0 without
+tgl show /sd/gl/moon.c 4 --copy
+@expect \(0 without a copy
 tgl show /sd/gl/cube.c 4 --live
-@expect frames live
+@reject \(0 without
+tgl show /sd/gl/cube.c 4 --copy
+@expect \(0 without a copy
+# and through the DMA chain
 tgl show /sd/gl/cube.c 4
 @expect through the DMA chain
 # as many frames as go
 tgl show /sd/gl/ink.c 3 --live --fast
-@expect frames live
 tgl show /sd/gl/moon.c 3 --live --fast
-@expect frames live
+tgl show /sd/gl/moon.c 3 --copy --fast
+lcd
+@expect errors 0

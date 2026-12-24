@@ -30,6 +30,12 @@ size_t shim_strlcpy(char *d, const char *s, size_t n)
     return l;
 }
 #endif
+/* the panel, for tgl_run_show() */
+static struct { const u16 *px; int sent, waits, rc; } G;
+int cz_gfx_direct(const u16 *px) { if (G.rc) return G.rc; G.px = px; G.sent++; return 0; }
+void cz_gfx_direct_end(void) { G.px = NULL; }
+bool cz_gfx_direct_active(void) { return G.px != NULL; }
+void cz_display_wait_idle(void) { G.waits++; }
 static void quiet(void *u, const char *s, size_t n) { }
 static const tgl_host_t host = { .print = quiet, .frame_limit_ms = 60000 };
 
@@ -522,11 +528,51 @@ static void direct_changes(void)
     CHECK(!C.open, "closed");
 }
 
+/* Pictures without a copy: the V3D never draws into the one that is being sent. */
+static void shown(void)
+{
+    static const char src[] =
+        "int s; void setup(void) { s = tglFragmentShader(\"void main() { gl_FragColor = vec4(iTime); }\"); }"
+        "void draw(float t) { int f = tglFrame(); if (f % 10 == 9) return; if (f % 10 < 5) tglShader(s, 0, 0);"
+        "else { glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT); glBegin(GL_TRIANGLES); glVertex3f(0, 0, 0); glVertex3f(1, 0, 0); glVertex3f(0, 1, 0); glEnd(); } }";
+    tgl_error_t err;
+    cz_v3d_mock_reset(0, 0);
+    memset(&G, 0, sizeof(G));
+    tgl_run_t *r = tgl_run_open(src, sizeof(src) - 1, 320, 170, &host, &err);
+    CHECK(r, "show: %s", err.msg);
+    if (!r) return;
+    int want = 0;
+    for (int i = 0; i < 40; i++) {
+        const u16 *busy = G.px;
+        CHECK(!tgl_run_frame(r, (float)i, 0, &err), "show: %s", err.msg);
+        const u16 *px = tgl_run_pixels(r);
+        CHECK(!busy || px != busy, "show: frame %d is drawn over the one on its way", i);
+        G.rc = i % 7 == 6 ? -CZ_EAGAIN : 0;         /* a toast */
+        const bool ok = tgl_run_show(r), can = i % 7 != 6 && px != r->pixels;
+        want += can;
+        CHECK(ok == can && G.sent == want && (ok ? G.px == px : !G.px), "show: frame %d: %d, %d sent", i, ok, G.sent);
+        CHECK(tgl_run_pixels(r) == px, "show: the picture stays readable");
+        if (ok) CHECK(cz_gl_output(r->gl) != px && tgl_run_show(r) && G.sent == want, "show: the same one is sent once");
+        if (ok && i % 10 == 3) {                    /* an overlay took it into the frame buffer */
+            cz_gfx_direct_end();
+            CHECK(tgl_run_show(r) && G.sent == ++want && G.px == px, "show: again after an overlay");
+        }
+    }
+    G.waits = 0;
+    tgl_run_close(r);
+    CHECK(!G.px && G.waits == 1, "show: the end waits for the transfer");
+    r = tgl_run_open(src, sizeof(src) - 1, 160, 96, &host, &err);
+    CHECK(r && !tgl_run_frame(r, 0, 0, &err) && !tgl_run_show(r), "show: a small picture is not the panel's");
+    tgl_run_close(r);
+    memset(&G, 0, sizeof(G));
+}
+
 int main(int argc, char **argv)
 {
     own_shader();
     passes();
     turns();
+    shown();
     tgl_error_t err;
     for (int i = 1; i < argc; i++) {
         FILE *in = fopen(argv[i], "rb");

@@ -70,6 +70,10 @@ tgl_run_t *tgl_run_open(const char *src, size_t len, int w, int h,
 /* One frame at time t (seconds).  0, or -1 and *err. */
 int        tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err);
 const u16 *tgl_run_pixels(tgl_run_t *r);           /* w * h RGB565            */
+/* The last frame full screen, sent from the V3D's memory without a copy
+ * (cz_gfx_direct()).  Nothing is sent when no new one was drawn.  False: not
+ * possible now, blit tgl_run_pixels() and present. */
+bool       tgl_run_show(tgl_run_t *r);
 void       tgl_run_metrics(tgl_run_t *r, tgl_metrics_t *m);
 int        tgl_run_fps(tgl_run_t *r);              /* what the sketch asked for */
 /* Call before a frame.  On: once some frames in a row had the same vertices,

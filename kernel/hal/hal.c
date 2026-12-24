@@ -24,6 +24,7 @@ int cz_display_flush(const u16 *fb, const cz_rect_t *r)
     cz_rect_t full = { 0, 0, CZ_LCD_WIDTH, CZ_LCD_HEIGHT };
     return disp->flush(fb, r ? r : &full);
 }
+int cz_display_show(const u16 *px) { return disp && disp->show ? disp->show(px) : -CZ_ENOSYS; }
 void cz_display_wait_idle(void) { if (disp && disp->wait_idle) disp->wait_idle(); }
 
 /* Panic screen (IRQs masked, scheduler stopped).  Only uses ops that are

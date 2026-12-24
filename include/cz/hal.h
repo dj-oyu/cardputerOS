@@ -29,9 +29,18 @@ typedef struct cz_display_ops {
      * turn the backlight on if needed.  If NULL the panic screen is only
      * drawn on the emulator (PV flush is a plain memory copy). */
     int  (*flush_polled)(const u16 *fb, const cz_rect_t *r);
+    /* Optional: cz_display_show(). */
+    int  (*show)(const u16 *px);
 } cz_display_ops_t;
 void cz_display_register_backend(const cz_display_ops_t *ops);
 int  cz_display_flush(const u16 *fb, const cz_rect_t *r);
+/* A whole picture, sent from where it is: no copy and no comparison with the
+ * last one.  px is from cz_dma_alloc() and stays as it is until the next show or flush has returned, or
+ * cz_display_wait_idle().  Waits for the transfer before it.  -CZ_ENOSYS when
+ * the backend cannot, -CZ_EAGAIN when the panel is off or lent: use flush.
+ * The next flush sends the whole of its picture, whatever rectangle it names:
+ * it must be a complete one.  Applications use cz_gfx_direct(). */
+int  cz_display_show(const u16 *px);
 void cz_display_wait_idle(void);
 void cz_display_set_backlight(int percent);
 int  cz_display_get_backlight(void);

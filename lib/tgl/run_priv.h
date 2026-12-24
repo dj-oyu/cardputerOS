@@ -40,6 +40,9 @@ struct tgl_run {
     u32  keys, seed;
     u16 *pixels;                        /* wireframe, or an empty GPU frame   */
     const u16 *shown;
+    u16 *spare;                         /* tgl_run_show(): the picture that was sent last */
+    u32  sent;                          /* m.drawn then                        */
+    bool no_spare;
     u32  shader;                        /* tglShader() in this frame, or 0    */
     tgl_cell_t uniforms[CZ_V3D_RTH_UNIF_COUNT];
     sl_prog_t *shaders[TGL_SHADERS];    /* tglFragmentShader(): CZ_V3D_FS_USER + i */
