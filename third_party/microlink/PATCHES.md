@@ -82,7 +82,6 @@ Before the removal both versions were run side by side on random input (20,000 m
 3,000 X25519 products, 2,000 boxes): identical, except that upstream's X25519 did not ignore the top bit of a
 public key as RFC 7748 section 5 asks. `tests/host/tailscale` keeps answers of the removed code.
 
-`tailscale bench` under QEMU's instruction count (`-icount shift=0`, 1 us = 1000 instructions; not yet on the
-device): X25519 2,915 -> 707 us, a 1420-byte packet 47 -> 20 us each way.
+`tailscale bench` on the device at 1 GHz: X25519 2,987 -> 586 us, a 1420-byte packet 34 -> 20 us each way.
 
 When re-vendoring, leave these files out and keep the two include lines.

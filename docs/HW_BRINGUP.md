@@ -2447,3 +2447,34 @@ A は 044ca6edf29a3d55 のまま。置いた試験用のファイルは消した
 （古い `config.txt` の `hdmi_ignore_hotplug=1`）。
 
 **未確認** HDMI、カメラ、赤外線、USB ホスト、ELF アプリ、Bluetooth、音の再生、WiFi の速さ、消費電流、長時間の動作（すべてこの統合版で）。
+
+### run 74（2026-12-25）重複の整理後：暗号の集約、GPU を使う ELF アプリ、Node の証明書
+
+カーネルは b4b1d966d9111494（コミット 1a9b8da、run 73 と同じ `-D`）。スロット B に tryboot で入れて committed。A には 95b3c30f7106c49e が残る。
+`/sd/system/certs/ca-bundle.pem`、`/sd/apps/{bambuddy,v3dbench}.elf` を置き、`/sd/oxide/probe.bin` を同じビルドのものに替えた
+（前のものは `probe-95b3c30f.bin`）。古い `.app` 4 つは残してあるが、もう読まれない。
+
+**暗号** `crypto test` は合格（RFC 8439 と XChaCha20 の答えを含む）。`tailscale bench`、CPU 1000 MHz、変更前の値は `PATCHES.md` の記録:
+
+| 項目 | MicroLink の実装 | `lib/crypto` |
+|---|---|---|
+| X25519 | 2,987 µs | 586 µs |
+| ChaCha20-Poly1305、1420 B の暗号化 / 復号 | 34 / 34 µs | 20 / 20 µs |
+
+**GPU を使う ELF アプリ** `v3dbench.elf`（EL0、`gpu` の許可あり）を `power boost` 中に測った。カーネル内で動いていた run 73 と差はない:
+
+| 項目 | run 73 | 今回 |
+|---|---|---|
+| 21845 三角形 | 1074 K/s | 1085 K/s |
+| 場面 4 / 5 / 6 | 232 / 1300 / 25828 µs | 251 / 1295〜1340 / 25608〜26801 µs |
+
+`power boost` なしでは CPU のクロックが下がり、場面 6 が約 31 ms、三角形が 754 K/s になる。画面（場面 4〜6、Bambuddy、Shader Lab、できること、
+czgit、ホーム）はスクリーンショットで確認。
+
+**TLS** `curl` と Node の `fetch` は example.com で 200。どちらも `/sd/system/certs` の 113 件を使う（`ca.pem` なし）。期限切れの証明書は両方が拒否し、
+自己署名の証明書は `curl` が拒否した。Node は自己署名の相手（badssl.com）で時間切れになり、拒否までは見ていない。この相手への経路は
+パケットの損失が多く、PC からも接続に 1〜3 秒かかることがあった。
+
+**その他** TypeScript の実行は最初 2.4 秒、2 回目 0.3 秒。待機中のタイマー割り込みは約 6 回/s（run 73 と同じ）。パニックとアプリの異常終了はない。
+
+**未確認** 実際の tailnet への接続（DERP、WireGuard のハンドシェイク）、プリンターにつないだ Bambuddy、CRL、消費電流、長時間の動作。
