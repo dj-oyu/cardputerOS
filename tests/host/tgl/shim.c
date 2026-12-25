@@ -84,8 +84,22 @@ __attribute__((weak)) int cz_v3d_user_shader_tex(const u64 *code, u32 words, u32
 __attribute__((weak)) int cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *s) { return -CZ_ENODEV; }
 __attribute__((weak)) u32 cz_v3d_pack(u64 *code, u32 n) { (void)code; return n; }
 
-/* a thread runs at once, on the caller's stack */
-__attribute__((weak)) cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio) { fn(arg); return (cz_thread_t *)arg; }
-__attribute__((weak)) void cz_thread_join(cz_thread_t *t) { }
+/* Let tests hold the compiler until the sketch waits or closes. */
+bool shim_defer_shader;
+static cz_thread_fn pending;
+__attribute__((weak)) cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio)
+{
+    if (shim_defer_shader && !strcmp(name, "shader")) pending = fn;
+    else fn(arg);
+    return (cz_thread_t *)arg;
+}
+__attribute__((weak)) void cz_thread_join(cz_thread_t *t)
+{
+    if (pending) {
+        cz_thread_fn fn = pending;
+        pending = NULL;
+        fn(t);
+    }
+}
 __attribute__((weak)) cz_thread_t *cz_thread_self(void) { return NULL; }
 __attribute__((weak)) int cz_thread_get_prio(cz_thread_t *t) { return CZ_PRIO_NORMAL; }

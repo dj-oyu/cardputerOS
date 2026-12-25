@@ -8,6 +8,7 @@
  * Both make values live longer, and there are 62 registers: sl_qpu() asks for
  * less when they do not fit.  No operation can fail, so doing one that a
  * branch would have skipped is harmless. */
+#include <cz/kernel.h>
 #include <cz/mem.h>
 #include <string.h>
 #include "shader.h"
@@ -37,6 +38,7 @@ u32 sl_cost(const sl_ins_t *s, i32 n)
     u64 sum = 0, k = 1, stack[DEEP];
     int d = 0;
     for (i32 i = 0; i < n; i++) {
+        if (!(i & 127)) cz_yield();
         if (s[i].op == SL_LOOP) { stack[d++] = k; k = CZ_MIN(k * (u64)s[i].c, 1u << 24); }
         sum += k * cost_of(&s[i]);
         if (s[i].op == SL_ENDLOOP) k = stack[--d];
@@ -54,6 +56,7 @@ bool sl_sweep(sl_ins_t *ins, i32 *count, i32 nv)
         i32 open[DEEP], d = 0;                  /* the ends of the regions     */
         bool used[DEEP];
         for (i32 i = all - 1; i >= 0; i--) {
+            if (!(i & 127)) cz_yield();
             const sl_ins_t *s = &ins[i];
             bool on = keep[i] || s->op == SL_COLOR || s->op == SL_ALPHA || s->op == SL_VARY || (s->d >= 0 && live[s->d]);
             if (s->op == SL_ENDLOOP || s->op == SL_ENDSKIP) {
@@ -121,6 +124,7 @@ static i32 frame_values(sl_prog_t *p, val_t *v, i32 *at, i32 most, sl_ins_t *to)
     if (!f) return NONE;
     for (i32 i = 0; i < n; i++) if (p->raw[i].d >= 0) { v[p->raw[i].d].defs++; at[p->raw[i].d] = i; }
     for (i32 i = 0; i < n; i++) {
+        if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &p->raw[i];
         i32 r[3];
         const int m = sl_reads(s, r);
@@ -148,6 +152,7 @@ static i32 frame_values(sl_prog_t *p, val_t *v, i32 *at, i32 most, sl_ins_t *to)
         if (q->rep == s->d) f[nf++] = i;
     }
     for (i32 i = 0; i < n; i++) {               /* read by one that is not the frame's */
+        if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &p->raw[i];
         i32 r[3];
         const int m = sl_reads(s, r);
@@ -199,6 +204,7 @@ static i32 out_of_loops(const sl_ins_t *s, i32 n, i32 nv, val_t *v, sl_ins_t *to
     sl_ins_t *q = cz_malloc((size_t)n * sizeof(*q));
     if (!q) { cz_free(goal); return NONE; }
     for (i32 i = 0; i < n; i++) {
+        if (!(i & 127)) cz_yield();
         i32 r[3];
         q[i] = s[i];
         goal[i] = NONE;
@@ -230,6 +236,7 @@ static i32 out_of_loops(const sl_ins_t *s, i32 n, i32 nv, val_t *v, sl_ins_t *to
     }
     /* a value read before its equal one was found (by a phi's second round) keeps its name: only later reads were renamed */
     for (i32 i = 0; i < n; i++) {
+        if (!(i & 127)) cz_yield();
         if (q[i].op == SL_LOOP) for (i32 j = i + 1; j < n; j++) if (goal[j] == i) to[out++] = q[j];
         if (goal[i] == NONE && q[i].op != SL_NOP) to[out++] = q[i];
     }

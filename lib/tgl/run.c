@@ -100,6 +100,7 @@ memory:
 void tgl_run_close(tgl_run_t *r)
 {
     if (!r) return;
+    tgl_compiler_close(r);
     tgl_run_direct(r, false);
     if (r->spare) {
         cz_gfx_direct_end();

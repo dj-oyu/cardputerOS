@@ -72,7 +72,8 @@ void sl_free(sl_prog_t *p);
 /* false and err: too long, or more values at a time than there are registers. */
 enum { SL_ROUND_K = 5 };
 extern const float sl_round_k[SL_ROUND_K];     /* constants sl_qpu() needs in k[] when there are lookups */
-bool sl_qpu(sl_prog_t *p, tgl_error_t *err);
+bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background);
+static inline bool sl_qpu(sl_prog_t *p, tgl_error_t *err) { return sl_qpu_build(p, err, false); }
 /* The program for a target (it rounds to bytes when it reads textures: what
  * it stores is read again) or for the screen. */
 static inline const u64 *sl_code(const sl_prog_t *p, bool target, u32 *words)
