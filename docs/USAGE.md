@@ -1839,7 +1839,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `tailscale.enabled` | 0 | start the Tailscale client at boot; with 0 nothing runs at all - no thread, no socket, **zero idle wakeups/s** |
 | `tailscale.authkey` | (empty) | authentication key for the tailnet. Its value is never printed or logged; `tailscale status` shows only `<set>` or `<empty>` |
 | `tailscale.hostname` | cardputer-zero | name this device advertises inside the tailnet |
-| `tailscale.derp_region` | 20 | preferred DERP relay region: 20 = Tokyo, 14 = US East, 6 = Europe |
+| `tailscale.derp_region` | 0 | DERP relay region: 0 = the nearest, or an id of `tailscale regions` (7 = Tokyo) |
 
 ## WiFi
 
@@ -1972,9 +1972,11 @@ guest's port 22 is forwarded to `127.0.0.1:2222`.
 address in the tailnet if there is one, the peer count and the hostname. It never prints the auth
 key - it shows `authkey=<set>` or `authkey=<empty>`. `tailscale up` starts an attempt for this boot,
 `tailscale down` stops it, `tailscale peers` lists known peers and `tailscale ping <name>` measures a
-round trip to one of them. The transport is the vendored WireGuard + Noise code in
-`third_party/microlink`; docs/modules/tailscale.md states which stages are proven and which are not yet
-verified against a real tailnet.
+round trip to one of them. A peer that cannot be reached directly within 5 seconds is reached through a DERP relay of
+Tailscale: `tailscale regions` lists them with their response times and marks ours (the nearest one), and `tailscale relay on`
+sends everything that way, to test it (`off` goes back). The transport is the vendored WireGuard + Noise code in
+`third_party/microlink`; docs/modules/tailscale.md states what has been
+proven on the device and what has not.
 
 ## Music
 

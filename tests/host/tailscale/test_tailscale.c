@@ -622,6 +622,40 @@ static void test_map_and_resolve(void)
     CHECK(ts_map_apply_json(&e, gone, strlen(gone)) >= 0, "removal map parsed");
 }
 
+static void test_derp_map(void)
+{
+    static const char *json = "{\"Node\":{\"Addresses\":[\"100.64.9.9/32\"]},\"DERPMap\":{\"Regions\":{"
+        "\"1\":{\"RegionID\":1,\"RegionCode\":\"nyc\",\"Nodes\":[{\"HostName\":\"derp1f.example.com\",\"IPv4\":\"192.0.2.1\"}]},"
+        "\"7\":{\"RegionID\":7,\"RegionCode\":\"tok\",\"Nodes\":["
+        "{\"HostName\":\"stun.example.com\",\"STUNOnly\":true},"
+        "{\"HostName\":\"derp7e.example.com\",\"IPv4\":\"192.0.2.7\",\"DERPPort\":8443,\"STUNPort\":-1},"
+        "{\"HostName\":\"derp7f.example.com\",\"STUNPort\":3479},{\"HostName\":\"c.example.com\"},{\"HostName\":\"d.example.com\"}]},"
+        "\"8\":{\"RegionID\":8,\"Nodes\":[]},"
+        "\"9\":{\"RegionID\":9,\"RegionCode\":\"toolongname\",\"Avoid\":true,\"Nodes\":[{\"HostName\":\"derp9.example.com\"}]}}},"
+        "\"Peers\":[{\"Name\":\"a.example.ts.net\",\"Key\":\"nodekey:6666666666666666666666666666666666666666666666666666666666666666\","
+        "\"DERP\":\"127.3.3.40:7\"},{\"Name\":\"b.example.ts.net\",\"HomeDERP\":9,"
+        "\"Key\":\"nodekey:7777777777777777777777777777777777777777777777777777777777777777\"}]}";
+    static ts_ctx_t t;
+    memset(&t, 0, sizeof(t));
+    u32 us[TS_MAX_REGIONS] = { 0 };
+    CHECK(ts_derp_nearest(&t, us) == 0, "no list, no region");
+    CHECK(ts_map_apply_json(&t, json, strlen(json)) == 2, "map with relays applied");
+    CHECK(t.n_regions == 3, "a region without a server is left out (%d)", t.n_regions);
+    const ts_derp_region_t *r = ts_derp_find(&t, 7);
+    CHECK(r && !strcmp(r->code, "tok") && r->n_nodes == TS_MAX_NODES, "Tokyo is 7");
+    CHECK(r && !strcmp(r->node[0].host, "derp7e.example.com") && r->node[0].port == 8443 && !r->node[0].stun_port &&
+          r->node[0].ip == (192u | 0u << 8 | 2u << 16 | 7u << 24), "server names come from the list, STUN-only ones are skipped");
+    CHECK(r && r->node[1].port == 443 && r->node[1].stun_port == 3479 && !r->node[1].ip, "ports by default");
+    CHECK(!ts_derp_find(&t, 20) && !ts_derp_find(&t, 8), "unknown regions");
+    CHECK(t.peers[0].home_derp == 7 && t.peers[1].home_derp == 9, "the peers' homes, old and new form");
+    CHECK(ts_derp_nearest(&t, us) == 1, "nobody answers: the first");
+    us[0] = 150000; us[1] = 5000; us[2] = 1000;
+    CHECK(ts_derp_nearest(&t, us) == 7, "the nearest that may be a home");
+    us[1] = 0;
+    CHECK(ts_derp_nearest(&t, us) == 1, "no answer is not near");
+    CHECK(ts_map_apply_json(&t, "{\"Peers\":[]}", 12) == 0 && t.n_regions == 3, "a map without a list keeps it");
+}
+
 /* --------------------------------------------------- 6. state + redaction */
 
 static void test_state(void)
@@ -650,6 +684,33 @@ static void test_state(void)
           strcmp(cz_ts_state_name(CZ_TS_CONNECTING), "connecting") == 0 &&
           strcmp(cz_ts_state_name(CZ_TS_DISCONNECTED), "disconnected") == 0,
           "state names are the documented strings");
+}
+
+static void test_stamp(void)
+{
+    const i64 now = 1798170572LL * 1000000;
+    u64 last = 0;
+    CHECK(ts_stamp_us(now, 5, &last) == (u64)now, "the wall clock");
+    for (int i = 0; i < 1000; i++)              /* a burst at one moment */
+        ts_stamp_us(now, 5, &last);
+    CHECK(last == (u64)now + 1000, "a burst stays close to the clock");
+    u64 rebooted = 0;
+    CHECK(ts_stamp_us(now + 3000000, 1, &rebooted) > last, "3 s later, after a reboot, is newer");
+    CHECK(ts_stamp_us(now - 5000000, 6, &last) == (u64)now + 1001, "the clock was set back: still newer");
+    u64 none = 0;
+    const u64 a = ts_stamp_us(0, 7, &none);
+    CHECK(a > (u64)now && ts_stamp_us(1000000, 8, &none) == a + 1, "no valid clock");
+
+    u8 x[12], y[12];
+    static const u8 want[12] = { 0x40, 0, 0, 0, 0x6b, 0x2d, 0xe3, 0xd6, 0x00, 0x00, 0x03, 0xe8 };
+    ts_stamp_bytes(1798169548000001ull, x);     /* 0x6b2de3cc + 10 s, 1000 ns */
+    CHECK(memcmp(x, want, 12) == 0, "big endian, TAI64N label");
+    bool rising = true;                         /* peers compare the bytes */
+    for (u64 us = (u64)now; us < (u64)now + 1000000000u; us += 700001u, memcpy(x, y, 12)) {
+        ts_stamp_bytes(us, y);
+        rising = rising && memcmp(y, x, 12) > 0;
+    }
+    CHECK(rising, "later is greater for 1000 s");
 }
 
 static void test_redaction(void)
@@ -709,7 +770,9 @@ int main(int argc, char **argv)
     test_stun();
     test_disco();
     test_map_and_resolve();
+    test_derp_map();
     test_state();
+    test_stamp();
     test_redaction();
 
     printf("%s checks=%d fails=%d\n", fails ? "TAILSCALE_HOST_FAIL" : "TAILSCALE_HOST_OK",

@@ -19,6 +19,7 @@
         "ts_stun.c",
         "ts_ctrl.c",
         "ts_wg.c",
+        "ts_derp.c",
         "tailscale.c",
         "../../third_party/microlink/wireguard_lwip/src/crypto/refc/blake2s.c",
         "../../third_party/microlink/wireguard_lwip/src/wireguard.c",

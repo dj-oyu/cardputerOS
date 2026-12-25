@@ -14,6 +14,7 @@
 #include "ts_priv.h"
 #include "cJSON.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static u32 ip4_be(unsigned a, unsigned b, unsigned c, unsigned d)
@@ -250,8 +251,11 @@ static int apply_peer_json(ts_ctx_t *t, const cJSON *j)
     const cJSON *on = cJSON_GetObjectItemCaseSensitive(j, "Online");
     p.online = cJSON_IsTrue(on);
     const cJSON *hd = cJSON_GetObjectItemCaseSensitive(j, "HomeDERP");
+    const char *old = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(j, "DERP"));
     if (cJSON_IsNumber(hd))
         p.home_derp = hd->valueint;
+    else if (old && !strncmp(old, "127.3.3.40:", 11))   /* the older form */
+        p.home_derp = atoi(old + 11);
     const cJSON *eps = cJSON_GetObjectItemCaseSensitive(j, "Endpoints");
     if (cJSON_IsArray(eps)) {
         const cJSON *e = NULL;
@@ -276,6 +280,69 @@ static int apply_peer_json(ts_ctx_t *t, const cJSON *j)
     return ts_peer_apply(t, &p) >= 0 ? 1 : 0;
 }
 
+/* ---- relay regions ----------------------------------------------------------- */
+const ts_derp_region_t *ts_derp_find(const ts_ctx_t *t, int id)
+{
+    for (int i = 0; i < t->n_regions; i++)
+        if (t->regions[i].id == id)
+            return &t->regions[i];
+    return NULL;
+}
+
+int ts_derp_nearest(const ts_ctx_t *t, const u32 rtt_us[])
+{
+    int best = -1;
+    for (int i = 0; i < t->n_regions; i++) {
+        if (t->regions[i].avoid)
+            continue;
+        if (best < 0 || (rtt_us[i] && (!rtt_us[best] || rtt_us[i] < rtt_us[best])))
+            best = i;
+    }
+    return best < 0 ? 0 : t->regions[best].id;
+}
+
+static int json_int(const cJSON *o, const char *name, int def)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, name);
+    return cJSON_IsNumber(v) ? v->valueint : def;
+}
+
+static void apply_derp_map(ts_ctx_t *t, const cJSON *map)
+{
+    const cJSON *regions = cJSON_GetObjectItemCaseSensitive(map, "Regions"), *r;
+    if (!cJSON_IsObject(regions))
+        return;                                 /* no change */
+    t->n_regions = 0;
+    cJSON_ArrayForEach(r, regions) {
+        if (t->n_regions == TS_MAX_REGIONS)
+            break;
+        ts_derp_region_t *d = &t->regions[t->n_regions];
+        memset(d, 0, sizeof(*d));
+        d->id = json_int(r, "RegionID", 0);
+        const char *code = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(r, "RegionCode"));
+        snprintf(d->code, sizeof(d->code), "%.7s", code ? code : "");
+        d->avoid = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "Avoid")) ||
+                   cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "NoMeasureNoHome"));
+        const cJSON *n;
+        cJSON_ArrayForEach(n, cJSON_GetObjectItemCaseSensitive(r, "Nodes")) {
+            const char *host = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(n, "HostName"));
+            const char *ip = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(n, "IPv4"));
+            const int port = json_int(n, "DERPPort", 0), stun = json_int(n, "STUNPort", 0);
+            if (d->n_nodes == TS_MAX_NODES || !host || !*host || strlen(host) >= sizeof(d->node[0].host) ||
+                port < 0 || port > 65535 || stun > 65535 ||
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(n, "STUNOnly")))
+                continue;
+            ts_derp_node_t *o = &d->node[d->n_nodes++];
+            snprintf(o->host, sizeof(o->host), "%s", host);
+            o->ip = ip ? parse_v4(ip) : 0;
+            o->port = port ? (u16)port : 443u;
+            o->stun_port = stun < 0 ? 0 : stun ? (u16)stun : 3478u;
+        }
+        if (d->id > 0 && d->n_nodes)
+            t->n_regions++;
+    }
+}
+
 int ts_map_apply_json(ts_ctx_t *t, const char *json, size_t len)
 {
     if (!json || len == 0 || len > (256u * 1024u))
@@ -293,6 +360,8 @@ int ts_map_apply_json(ts_ctx_t *t, const char *json, size_t len)
                                 &ip, NULL, NULL);
         t->vpn_ip = ip;
     }
+
+    apply_derp_map(t, cJSON_GetObjectItemCaseSensitive(root, "DERPMap"));
 
     int applied = 0;
     const char *lists[] = { "Peers", "PeersChanged", "peers" };

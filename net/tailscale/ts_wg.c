@@ -1,11 +1,10 @@
-/* Live WireGuard (wg0) lwIP netif + Direct UDP + DERP TLS relay (ts_wg.c).
+/* Live WireGuard (wg0) lwIP netif + Direct UDP (ts_wg.c); the relays are in ts_derp.c.
  *
  * Uses vendored wireguardif.c (native lwIP UDP PCB for Direct UDP + DERP
- * fallback callback), the TLS client of net/tls, and nacl_box.c.
+ * fallback callback) and ts_disco.c.
  * Tracks Direct UDP and DERP relay counters separately in t->perf. */
 #include "ts_priv.h"
 #include "wireguardif.h"
-#include "nacl_box.h"
 #include "lwip/ip.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
@@ -14,31 +13,20 @@
 #include <cz/crypto.h>
 #include <cz/mem.h>
 #include <cz/net.h>
-#include <cz/tls.h>
 #include <stdio.h>
 #include <string.h>
 
 #define TS_WG_TAG          "ts_wg"
-#define DERP_FRAME_SRV_KEY 0x01
-#define DERP_FRAME_CLI_INF 0x02
-#define DERP_FRAME_SEND    0x04
-#define DERP_FRAME_RECV    0x05
-#define DERP_FRAME_KEEPALV 0x06
-#define DERP_FRAME_PING    0x12
-#define DERP_FRAME_PONG    0x13
+#define TS_PERIOD_MS       400u
+#define TS_RELAY_AFTER_MS  5000u    /* no direct session by then: through the relay */
 
 extern void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                                    const ip_addr_t *addr, u16_t port);
 
-typedef struct {
-    cz_tls_t *tls;
-    bool connected;
-    u8 server_key[32];
-} derp_conn_t;
-
 static struct netif g_wg_netif;
 static bool g_wg_up;
-static derp_conn_t g_derp;
+static bool g_force_relay;
+static u64 g_down_ms[TS_MAX_PEERS];      /* since when a peer that is wanted has no session, 0 = it has, or gave up */
 static cz_udp_t *g_udp;
 static u8 g_peer_idx[TS_MAX_PEERS];
 static int g_peer_map[TS_MAX_PEERS]; /* g_peer_idx slot -> t->peers[] index */
@@ -47,118 +35,13 @@ static u64 g_last_periodic_ms;
 
 static const u8 k_disco_magic[6] = { 0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac };
 
-static int derp_tls_read_exact(derp_conn_t *d, u8 *buf, size_t len, int timeout_ms)
-{
-    size_t got = 0;
-    u64 deadline = cz_time_ms() + (u64)timeout_ms;
-    while (got < len) {
-        u64 now = cz_time_ms();
-        ssize_t r = cz_tls_read(d->tls, buf + got, len - got, now < deadline ? (int)(deadline - now) : 0);
-        if (r == -CZ_ETIMEDOUT)
-            return -CZ_ETIMEDOUT;
-        if (r <= 0)
-            return -CZ_EIO;
-        got += (size_t)r;
-    }
-    return 0;
-}
-
-static int derp_write_frame(derp_conn_t *d, u8 type, const u8 *payload, u32 len)
-{
-    u8 hdr[5] = { type, (u8)(len >> 24), (u8)(len >> 16), (u8)(len >> 8), (u8)len };
-    if (cz_tls_write(d->tls, hdr, 5) < 0 || (len && payload && cz_tls_write(d->tls, payload, len) < 0) ||
-        cz_tls_flush(d->tls) < 0)
-        return -CZ_EIO;
-    return 0;
-}
-
-static void derp_close(void)
-{
-    cz_tls_close(g_derp.tls);
-    g_derp.tls = NULL;
-    g_derp.connected = false;
-}
-
-static int derp_handshake(const ts_ctx_t *t, const char *host)
-{
-    char req[256];
-    int rl = snprintf(req, sizeof(req),
-        "GET /derp HTTP/1.1\r\nHost: %s\r\nUpgrade: DERP\r\n"
-        "Connection: Upgrade\r\n\r\n", host);
-    if (cz_tls_write(g_derp.tls, req, (size_t)rl) < 0 || cz_tls_flush(g_derp.tls) < 0)
-        return -CZ_EIO;
-
-    u8 rbuf[512];
-    size_t rpos = 0;
-    while (rpos + 1 < sizeof(rbuf)) {
-        if (derp_tls_read_exact(&g_derp, rbuf + rpos, 1, 5000) < 0)
-            return -CZ_EIO;
-        rpos++;
-        if (rpos >= 4 && memcmp(rbuf + rpos - 4, "\r\n\r\n", 4) == 0)
-            break;
-    }
-    if (rpos < 12 || strncmp((char *)rbuf, "HTTP/1.1 101", 12) != 0)
-        return -CZ_EPROTO;
-
-    u8 hdr[5], skbuf[40];
-    if (derp_tls_read_exact(&g_derp, hdr, 5, 5000) < 0 || hdr[0] != DERP_FRAME_SRV_KEY)
-        return -CZ_EPROTO;
-    u32 slen = ((u32)hdr[1] << 24) | ((u32)hdr[2] << 16) | ((u32)hdr[3] << 8) | hdr[4];
-    if (slen != 40u || derp_tls_read_exact(&g_derp, skbuf, 40, 5000) < 0)
-        return -CZ_EPROTO;
-    memcpy(g_derp.server_key, skbuf + 8, 32);
-
-    static const char info_json[] = "{\"version\":2}";
-    u8 nonce[24], cli[32 + 24 + sizeof(info_json) - 1 + 16];
-    cz_random_bytes(nonce, 24);
-    memcpy(cli, t->wg_pub, 32);
-    memcpy(cli + 32, nonce, 24);
-    if (nacl_box(cli + 56, (const u8 *)info_json, sizeof(info_json) - 1,
-                 nonce, g_derp.server_key, t->wg_priv) != 0)
-        return -CZ_EIO;
-    return derp_write_frame(&g_derp, DERP_FRAME_CLI_INF, cli, (u32)sizeof(cli));
-}
-
-static int derp_connect(const ts_ctx_t *t)
-{
-    derp_close();
-    char host[64];
-    int region = t->derp_region > 0 ? t->derp_region : 20;
-    snprintf(host, sizeof(host), "derp%d.tailscale.com", region);
-    /* The relay's certificate is not checked: it only carries WireGuard packets, which are
-     * encrypted and authenticated end to end. */
-    if (cz_tls_connect(host, 443, CZ_TLS_INSECURE, 10000, &g_derp.tls) < 0)
-        return -CZ_EIO;
-    if (derp_handshake(t, host) < 0) {
-        derp_close();
-        return -CZ_EIO;
-    }
-    g_derp.connected = true;
-    CZ_LOGI(TS_WG_TAG, "DERP connected (%s)", host);
-    return 0;
-}
-
 static err_t ts_derp_wg_tx(const uint8_t *peer_pubkey, const uint8_t *data, size_t len, void *ctx)
 {
     ts_ctx_t *t = ctx;
-    if (!g_derp.connected || !peer_pubkey || !data || len == 0 || len > 2048u)
+    if (!peer_pubkey || !data || ts_derp_send(peer_pubkey, data, len) < 0)
         return ERR_CONN;
-    u8 *frame = cz_malloc(32u + len);
-    if (!frame)
-        return ERR_MEM;
-    memcpy(frame, peer_pubkey, 32);
-    memcpy(frame + 32, data, len);
-    int r = derp_write_frame(&g_derp, DERP_FRAME_SEND, frame, (u32)(32u + len));
-    cz_free(frame);
-    if (r < 0) {
-        g_derp.connected = false;
-        return ERR_CONN;
-    }
-    if (t) {
-        t->perf.derp_tx_pkts++;
-        if (t->perf.path == CZ_TS_PATH_NONE)
-            t->perf.path = CZ_TS_PATH_DERP_RELAY;
-    }
+    if (t && t->perf.path == CZ_TS_PATH_NONE)
+        t->perf.path = CZ_TS_PATH_DERP_RELAY;
     return ERR_OK;
 }
 
@@ -228,11 +111,12 @@ static void wg_add_peers(const ts_ctx_t *t)
             idx != WIREGUARDIF_INVALID_INDEX) {
             g_peer_idx[g_peer_cnt] = idx;
             g_peer_map[g_peer_cnt] = i;
+            g_down_ms[g_peer_cnt] = best && p->online ? cz_time_ms() : 0;
             g_peer_cnt++;
             if (best && p->online) {
                 (void)wireguardif_connect(&g_wg_netif, idx);
                 cz_sleep_ms(15); /* pace handshakes so CYW43 TX queue never drops */
-            } else if (!best && p->online && g_derp.connected) {
+            } else if (!best && p->online && ts_derp_up()) {
                 (void)wireguardif_connect_derp(&g_wg_netif, idx);
             }
         }
@@ -242,10 +126,10 @@ static void wg_add_peers(const ts_ctx_t *t)
 int ts_wg_start(ts_ctx_t *t)
 {
     ts_wg_stop(t);
-    (void)derp_connect(t);
-    if (cz_udp_open(WIREGUARDIF_DEFAULT_PORT, &g_udp) < 0) {
+    ts_derp_start(t);
+    if (cz_udp_bind(0, WIREGUARDIF_DEFAULT_PORT, ts_work(), &g_udp) < 0) {
         snprintf(t->last_error, sizeof(t->last_error), "udp:51820 open failed");
-        derp_close();
+        ts_derp_stop();
         return -CZ_EIO;
     }
     wireguardif_disable_socket_bind();
@@ -267,7 +151,7 @@ int ts_wg_start(ts_ctx_t *t)
         snprintf(t->last_error, sizeof(t->last_error), "wg0 netif_add failed");
         cz_udp_close(g_udp);
         g_udp = NULL;
-        derp_close();
+        ts_derp_stop();
         return -CZ_ENOMEM;
     }
     g_wg_netif.name[0] = 'w';
@@ -277,11 +161,13 @@ int ts_wg_start(ts_ctx_t *t)
     wireguardif_set_udp_output(&g_wg_netif, ts_udp_wg_tx, t);
     wireguardif_set_derp_output(&g_wg_netif, ts_derp_wg_tx, t);
 
+    wireguardif_force_derp_output(&g_wg_netif, g_force_relay);
+
     wg_add_peers(t);
     netif_set_link_up(&g_wg_netif);
     g_wg_up = true;
     g_last_periodic_ms = cz_time_ms();
-    CZ_LOGI(TS_WG_TAG, "wg0 up (%d peers, derp=%s)", g_peer_cnt, g_derp.connected ? "up" : "down");
+    CZ_LOGI(TS_WG_TAG, "wg0 up (%d peers, derp=%s)", g_peer_cnt, ts_derp_up() ? "up" : "down");
     return 0;
 }
 
@@ -301,10 +187,11 @@ void ts_wg_stop(ts_ctx_t *t)
         cz_udp_close(g_udp);
         g_udp = NULL;
     }
-    derp_close();
+    ts_derp_stop();
 }
 
-static void handle_disco_rx(ts_ctx_t *t, const u8 *pkt, size_t len, u32 src_ip, u16 src_port)
+/* via: the node key of the sender when a relay brought the packet, else NULL. */
+static void handle_disco_rx(ts_ctx_t *t, const u8 *pkt, size_t len, u32 src_ip, u16 src_port, const u8 *via)
 {
     if (len < 62u)
         return;
@@ -322,6 +209,11 @@ static void handle_disco_rx(ts_ctx_t *t, const u8 *pkt, size_t len, u32 src_ip, 
             size_t n = ts_disco_build_pong(pong, sizeof(pong), t->disco_pub,
                                            p->disco_key, t->disco_priv, nonce,
                                            plain + 2, src_ip, src_port);
+            if (via) {              /* answers the way it came, and says nothing about a direct path */
+                if (n > 0)
+                    (void)ts_derp_send(via, pong, n);
+                return;
+            }
             if (n > 0 && g_udp) {
                 (void)cz_udp_sendto(g_udp, src_ip, src_port, pong, n);
                 CZ_LOGI(TS_WG_TAG, "DISCO pong -> %s (port %u)", p->hostname, src_port);
@@ -331,7 +223,7 @@ static void handle_disco_rx(ts_ctx_t *t, const u8 *pkt, size_t len, u32 src_ip, 
             (void)wireguardif_set_endpoint(&g_wg_netif, g_peer_idx[i], &ep, src_port);
             if (wireguardif_peer_is_up(&g_wg_netif, g_peer_idx[i], NULL, NULL) != ERR_OK)
                 (void)wireguardif_connect(&g_wg_netif, g_peer_idx[i]);
-        } else if (dt == TS_DISCO_PONG) {
+        } else if (dt == TS_DISCO_PONG && !via) {
             ip_addr_t ep;
             ip_addr_set_ip4_u32_val(ep, src_ip);
             (void)wireguardif_set_endpoint(&g_wg_netif, g_peer_idx[i], &ep, src_port);
@@ -340,21 +232,25 @@ static void handle_disco_rx(ts_ctx_t *t, const u8 *pkt, size_t len, u32 src_ip, 
     }
 }
 
-static void udp_poll_once(ts_ctx_t *t, int wait_ms)
+static void udp_poll_once(ts_ctx_t *t)
 {
     if (!g_udp || !g_wg_up)
         return;
     static u8 buf[2048];
-    int w = wait_ms;
-    for (int n = 0; n < 16; n++) {
+    for (int n = 0;; n++) {
+        if (n == 16) {              /* the relays first */
+            cz_sem_post(ts_work());
+            break;
+        }
         u32 sip = 0;
         u16 sport = 0;
-        ssize_t r = cz_udp_recvfrom(g_udp, buf, sizeof(buf), &sip, &sport, w);
+        ssize_t r = cz_udp_recvfrom(g_udp, buf, sizeof(buf), &sip, &sport, 0);
         if (r <= 0)
             break;
-        w = 0;
+        if (g_force_relay)
+            continue;               /* as if nothing got through directly */
         if ((size_t)r >= 62u && memcmp(buf, k_disco_magic, 6) == 0) {
-            handle_disco_rx(t, buf, (size_t)r, sip, sport);
+            handle_disco_rx(t, buf, (size_t)r, sip, sport, NULL);
         } else if (g_wg_netif.state) {
             struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)r, PBUF_RAM);
             if (p) {
@@ -368,56 +264,44 @@ static void udp_poll_once(ts_ctx_t *t, int wait_ms)
     }
 }
 
-static void derp_poll_once(ts_ctx_t *t, int wait_ms)
+/* A packet that a relay delivered from the node with this key. */
+void ts_wg_from_derp(ts_ctx_t *t, const u8 key[32], const u8 *pkt, size_t len)
 {
-    if (!g_derp.connected)
+    if (!g_wg_up || !g_wg_netif.state)
         return;
-    u8 hdr[5];
-    ssize_t r = cz_tls_read(g_derp.tls, hdr, 5, wait_ms);
-    if (r == -CZ_ETIMEDOUT)
-        return;
-    if (r <= 0) {
-        g_derp.connected = false;
+    if (len >= 62u && memcmp(pkt, k_disco_magic, 6) == 0) {
+        /* a pong names where the ping came from: Tailscale's address for "a relay", and the region */
+        handle_disco_rx(t, pkt, len, PP_HTONL(0x7F030328u), (u16)t->derp_home, key);
         return;
     }
-    if (r < 5 && derp_tls_read_exact(&g_derp, hdr + r, (size_t)(5 - r), 2000) < 0) {
-        g_derp.connected = false;
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)len, PBUF_RAM);
+    if (!p)
         return;
-    }
-    u32 flen = ((u32)hdr[1] << 24) | ((u32)hdr[2] << 16) | ((u32)hdr[3] << 8) | hdr[4];
-    if (flen > 4096u) {
-        g_derp.connected = false;
-        return;
-    }
-    u8 *buf = flen ? cz_malloc(flen) : NULL;
-    if (flen && (!buf || derp_tls_read_exact(&g_derp, buf, flen, 3000) < 0)) {
-        cz_free(buf);
-        g_derp.connected = false;
-        return;
-    }
-    if (hdr[0] == DERP_FRAME_RECV && flen > 32u && g_wg_up && g_wg_netif.state) {
-        u32 plen = flen - 32u;
-        struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, (u16_t)plen, PBUF_RAM);
-        if (p) {
-            memcpy(p->payload, buf + 32, plen);
-            ip_addr_t zero;
-            ip_addr_set_zero(&zero);
-            wireguardif_network_rx(g_wg_netif.state, NULL, p, &zero, 0);
-            t->perf.derp_rx_pkts++;
-        }
-    } else if (hdr[0] == DERP_FRAME_PING && flen == 8u) {
-        (void)derp_write_frame(&g_derp, DERP_FRAME_PONG, buf, 8);
-    }
-    cz_free(buf);
+    memcpy(p->payload, pkt, len);
+    ip_addr_t zero;
+    ip_addr_set_zero(&zero);
+    wireguardif_network_rx(g_wg_netif.state, NULL, p, &zero, 0);
 }
 
-void ts_wg_tick(ts_ctx_t *t, int wait_ms)
+void ts_wg_force_relay(bool on)
 {
-    udp_poll_once(t, wait_ms > 0 ? wait_ms : 20);
-    if (g_derp.connected)
-        derp_poll_once(t, 0);
+    g_force_relay = on;
+    if (g_wg_up)
+        wireguardif_force_derp_output(&g_wg_netif, on);
+}
+
+bool ts_wg_relay_forced(void) { return g_force_relay; }
+
+/* Sleeps until something comes or the 400 ms period of wireguardif is over. */
+void ts_wg_tick(ts_ctx_t *t)
+{
+    const u64 due = g_last_periodic_ms + TS_PERIOD_MS, at = cz_time_ms();
+    (void)cz_sem_wait(ts_work(), at < due ? (int)(due - at) : 0);
+    while (cz_sem_wait(ts_work(), 0) == 0) { }      /* one round for all of it */
+    udp_poll_once(t);
+    ts_derp_tick(t);
     u64 now = cz_time_ms();
-    if (g_wg_up && now - g_last_periodic_ms >= 400u) {
+    if (g_wg_up && now - g_last_periodic_ms >= TS_PERIOD_MS) {
         g_last_periodic_ms = now;
         wireguardif_periodic(&g_wg_netif);
         /* Keep wg0 link up so lwIP routes 100.64.0.0/10 into WireGuard to
@@ -427,10 +311,15 @@ void ts_wg_tick(ts_ctx_t *t, int wait_ms)
             ip_addr_t ep;
             u16_t port = 0;
             if (wireguardif_peer_is_up(&g_wg_netif, g_peer_idx[i], &ep, &port) == ERR_OK) {
-                if (!ip_addr_isany(&ep) && port != 0)
+                g_down_ms[i] = 0;
+                if (!ip_addr_isany(&ep) && port != 0 && !g_force_relay)
                     t->perf.path = CZ_TS_PATH_DIRECT_UDP;
-                else if (t->perf.path == CZ_TS_PATH_NONE)
+                else if (t->perf.path == CZ_TS_PATH_NONE || g_force_relay)
                     t->perf.path = CZ_TS_PATH_DERP_RELAY;
+            } else if (g_down_ms[i] && now > g_down_ms[i] + TS_RELAY_AFTER_MS && ts_derp_up()) {
+                g_down_ms[i] = 0;                       /* once each time it is wanted */
+                CZ_LOGI(TS_WG_TAG, "%s: no direct answer, through the relay", t->peers[g_peer_map[i]].hostname);
+                (void)wireguardif_connect_derp(&g_wg_netif, g_peer_idx[i]);
             }
         }
     }
@@ -462,7 +351,13 @@ void ts_wg_wake_peer(const ts_ctx_t *t, u32 vpn_ip)
                     (void)cz_udp_sendto(g_udp, ep->ip, ep->port, dp, dn);
             }
         }
-        (void)wireguardif_connect(&g_wg_netif, g_peer_idx[i]);
+        if (p->n_endpoints == 0) {
+            (void)wireguardif_connect_derp(&g_wg_netif, g_peer_idx[i]);
+        } else {
+            (void)wireguardif_connect(&g_wg_netif, g_peer_idx[i]);
+            if (!g_down_ms[i])
+                g_down_ms[i] = cz_time_ms();
+        }
         return;
     }
 }

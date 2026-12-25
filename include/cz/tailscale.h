@@ -13,7 +13,7 @@
  *   tailscale.authkey      "" by default. NEVER printed or logged anywhere by
  *                          this module - status shows only <set>/<empty>.
  *   tailscale.hostname     "cardputer-zero"
- *   tailscale.derp_region  20 (Tokyo); any DERP region id is accepted.
+ *   tailscale.derp_region  0: the nearest DERP region; else its id (7 = Tokyo).
  *
  * What is verified end-to-end and what is not is stated in
  * docs/modules/tailscale.md; nothing here claims a connected tailnet unless
@@ -55,7 +55,9 @@ typedef struct {
     bool     authkey_set;        /* only: a key exists; never its value */
     bool     enabled;            /* settings tailscale.enabled */
     char     hostname[64];       /* tailscale.hostname */
-    int      derp_region;        /* tailscale.derp_region */
+    int      derp_region;        /* the DERP region where peers reach us, 0 = none yet */
+    char     derp_code[8];       /* "tok" */
+    bool     derp_up;            /* connected to it */
     u32      vpn_ip;             /* own 100.x.y.z, network byte order; 0 = none */
     int      peer_count;         /* online peers known from the last map */
     char     last_error[48];     /* human summary, no secrets; empty if none */

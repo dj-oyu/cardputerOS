@@ -340,7 +340,7 @@ static int h2_post_json(ctrl_conn_t *c, u32 stream_id, const char *path,
         }
     }
     cz_free(rxbuf);
-    if (!done || blen == 0) {
+    if (!done) {
         cz_free(body);
         return r < 0 ? r : -CZ_EPROTO;
     }
@@ -385,7 +385,8 @@ static char *build_register_json(const ts_ctx_t *t, const ctrl_conn_t *c)
     return s;
 }
 
-static char *build_map_json(const ts_ctx_t *t)
+/* update: only tells the server about us, the answer has no peers. */
+static char *build_map_json(const ts_ctx_t *t, bool update)
 {
     cJSON *root = cJSON_CreateObject();
     if (!root) return NULL;
@@ -398,13 +399,15 @@ static char *build_map_json(const ts_ctx_t *t)
     snprintf(kstr, sizeof(kstr), "discokey:%s", hx);
     cJSON_AddStringToObject(root, "DiscoKey", kstr);
     cJSON_AddBoolToObject(root, "Stream", false);
+    if (update)
+        cJSON_AddBoolToObject(root, "OmitPeers", true);
     cJSON_AddBoolToObject(root, "KeepAlive", true);
     cJSON_AddStringToObject(root, "Compress", "");
     cJSON *hi = cJSON_CreateObject();
     cJSON_AddStringToObject(hi, "Hostname", t->hostname);
     cJSON_AddStringToObject(hi, "OS", "cardputeros");
     cJSON *ni = cJSON_CreateObject();
-    cJSON_AddNumberToObject(ni, "PreferredDERP", t->derp_region > 0 ? t->derp_region : 20);
+    cJSON_AddNumberToObject(ni, "PreferredDERP", t->derp_home);        /* 0 = not known yet */
     cJSON_AddItemToObject(hi, "NetInfo", ni);
     cJSON_AddItemToObject(root, "Hostinfo", hi);
 
@@ -462,7 +465,8 @@ int ts_ctrl_sync(ts_ctx_t *t, volatile bool *stop)
         goto out;
     }
     if (*stop) { r = -CZ_ECANCELED; goto out; }
-    char *map_json = build_map_json(t);
+    char *map_json = build_map_json(t, false);
+    const int told = t->derp_home;
     u8 *map_resp = NULL;
     size_t map_len = 0;
     r = map_json ? h2_post_json(&c, 3, "/machine/map", map_json, &map_resp, &map_len) : -CZ_ENOMEM;
@@ -489,8 +493,19 @@ int ts_ctrl_sync(ts_ctx_t *t, volatile bool *stop)
         r = applied < 0 ? applied : -CZ_EPROTO;
         goto out;
     }
-    CZ_LOGI(TS_CTRL_TAG, "registered + map applied (%d peers)", t->n_peers);
+    CZ_LOGI(TS_CTRL_TAG, "registered + map applied (%d peers, %d relay regions)", t->n_peers, t->n_regions);
     r = 0;
+    /* Where peers can reach us through a relay: known only now, from the list. */
+    t->derp_home = ts_derp_choose(t, stop);
+    if (t->derp_home != told && !*stop) {
+        map_json = build_map_json(t, true);
+        map_resp = NULL;
+        const int u = map_json ? h2_post_json(&c, 5, "/machine/map", map_json, &map_resp, &map_len) : -CZ_ENOMEM;
+        cz_free(map_json);
+        cz_free(map_resp);
+        if (u < 0)
+            CZ_LOGW(TS_CTRL_TAG, "home region not reported (%d)", u);
+    }
 out:
     cz_free(c.extra);
     if (c.sk) cz_sock_close(c.sk);
