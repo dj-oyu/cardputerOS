@@ -165,7 +165,6 @@ function update(){
     if(busy)expression.call(Sora,{key:"think",seconds:60},performance.now());
     else if(face&&keys.includes(face.key)&&face.seconds>=.25){
         expression.call(Sora,{key:face.key,seconds:face.seconds},performance.now());
-        if(soraMotion&&face.gesture==="beckon"&&Sora===A2)A2.beckon();
     }
     else expression.reset(Sora);
     live="";
@@ -174,7 +173,6 @@ function update(){
     return true;
 }
 update();
-if(soraMotion&&Sora===A2&&!busy&&!soraDraft)A2.beckon();
 tree=/^\/wt\/([A-Za-z0-9_-]{1,16})\//.exec(file)?.[1]||"";
 function animate(ctx,now){
     if(busy&&update())setTimeout(redraw,0);

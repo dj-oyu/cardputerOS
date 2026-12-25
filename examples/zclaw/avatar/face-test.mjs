@@ -214,6 +214,10 @@ console.log("B1 head gestures, idle return and interruption passed");
 
 // A differently proportioned muzzle, independent ears and VG expressions.
 bindRig(fox,fileURLToPath(new URL("./layers/",import.meta.url)));
+const pawPixels=Buffer.from(art.paw);
+const pawWidth=pawPixels.readUInt16LE(0);
+for(let y=0;y<9;y++)for(let x=0;x<2;x++)
+    assert.equal(pawPixels[7+4*(y*pawWidth+x)],0,"stray ink above paw");
 const armSource=readFileSync(new URL("./layers/forearm.spr",import.meta.url));
 const fingers=Buffer.from(art.fingers);
 const stride=4*armSource.readUInt16LE(0);
@@ -248,10 +252,18 @@ assert.throws(()=>createPortrait({contour,layers:[{asset:"lock",temple:{anchor:"
 assert.throws(()=>createPortrait({contour,layers:[{kind:"skin",asset:"skin",z:30},
     ...Array(12).fill({pair:true,asset:"ear"})]}),/24 bones/);
 console.log("A2 360 poses and portrait constraints passed");
+let deskAt;
+c.fillRect=(x,y,w,h,color)=>{if(color===0x52251a)deskAt=calls.length};
 function forepaws(t){
+    deskAt=-1;
     calls.length=0;
     beginPose(c,t);
     fox.draw(t,0,0);
+    const shaft=calls.findIndex(row=>row[0]==="forearm");
+    if(shaft>=0){
+        assert.ok(shaft<deskAt&&deskAt<=calls.findIndex(row=>row[0]==="fingers"));
+        assert.ok(Math.abs(bones[7]-271)<=1.01,"elbow left the shoulder");
+    }
     if(bones.length===60){
         for(let i=2;i<=4;i++){
             const j=i*12;
@@ -263,7 +275,7 @@ function forepaws(t){
     return calls.filter(row=>row[0]==="paw"||row[0]==="fingers");
 }
 const resting=forepaws(10);
-fox.beckon();
+fox.setExpression("wink");
 assert.deepEqual(forepaws(11),resting);
 for(const t of [11.83,12.53]){
     const [other,raised]=forepaws(t);
@@ -284,9 +296,78 @@ for(const t of [11.83,12.53]){
 }
 assert.deepEqual(forepaws(13.75),resting);
 assert.deepEqual(forepaws(19),resting);
-fox.beckon();
+fox.setExpression("wink");
 for(let i=0;i<=165;i++)forepaws(20+i/60);
 console.log("A2 double beckon and planted paw passed");
+
+// The left paw stays planted. Count distinct strikes, including at the
+// battery-saving cadence, rather than assuming every key is displayed.
+for(const fps of [15,30,60]){
+    fox.setExpression("laugh");
+    let strikes=0,airborne=false;
+    for(let i=0;i<=fps;i++){
+        const [left,right]=forepaws(30+i/fps);
+        assert.deepEqual(left,resting[0]);
+        assert.equal(right[0],"paw");
+        if(right[2]<resting[1][2]-4)airborne=true;
+        if(airborne&&right[3]>resting[1][3]+.5){
+            assert.ok(Math.abs(right[2]+right[4]/2-resting[1][2]-resting[1][4]/2)<1);
+            strikes++;
+            airborne=false;
+        }
+    }
+    assert.equal(strikes,2);
+    fox.setExpression("calm");
+    assert.deepEqual(forepaws(31),resting);
+}
+fox.setExpression("laugh");
+forepaws(32);
+fox.setExpression("wink");
+forepaws(33);
+assert.equal(forepaws(34)[1][0],"fingers");
+fox.setExpression("calm");
+assert.deepEqual(forepaws(34.1),resting);
+fox.reset();
+assert.deepEqual(forepaws(35),resting);
+for(const [key,count] of [["think",4],["focus",6],["shock",1]]){
+    fox.setExpression(key);
+    const hands=[];
+    let prev=0;
+    for(let i=0;i<24;i++){
+        const paws=forepaws(40+i/15);
+        const mask=(paws[0][2]<resting[0][2]-2?1:0)+(paws[1][2]<resting[1][2]-2?2:0);
+        if(mask && mask!==prev)hands.push(mask);
+        prev=mask;
+    }
+    assert.deepEqual(hands,key==="shock"?[3]:Array.from({length:count},(_,i)=>1+i%2));
+    fox.setExpression("calm");
+    assert.deepEqual(forepaws(42),resting);
+}
+globalThis.soraMotion=false;
+fox.setExpression("wink");
+assert.deepEqual(forepaws(42),resting);
+assert.deepEqual(forepaws(42.9),resting);
+fox.setExpression("think");
+assert.deepEqual(forepaws(43),resting);
+assert.deepEqual(forepaws(43.15),resting);
+delete globalThis.soraMotion;
+fox.reset();
+console.log("A2 desk strikes at 15/30/60 Hz and gesture replacement passed");
+// Local ear keys exclude the head's changing roll. Even the longest
+// random intervals must give at least two independent flicks in 15 s.
+let flicks=0,lastFlick=-15;
+for(let i=0;i<225;i++){
+    forepaws(45+i/15);
+    const delta=Math.max(Math.abs(bones[15]-.10),Math.abs(bones[27]+.10));
+    if(delta>.08 && i-lastFlick>=15){flicks++;lastFlick=i}
+}
+assert.ok(flicks>=2 && flicks<=6);
+globalThis.soraMotion=false;
+forepaws(60);
+assert.ok(Math.abs(bones[15]-.10)<.001&&Math.abs(bones[27]+.10)<.001);
+delete globalThis.soraMotion;
+fox.reset();
+console.log("A2 intermittent ear motion and pause passed");
 
 bindRig(chibi,fileURLToPath(new URL("./layers/",import.meta.url)));
 for(const [name,buf] of Object.entries(art))names.set(buf,name);

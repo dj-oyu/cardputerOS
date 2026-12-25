@@ -1,5 +1,6 @@
 import {c,rect,dot,line,pill,oval,spark,text,white,poly,smile,badge} from "../shared/draw.js";
 import {art,offset,scale,sprite,ellipse,faceOval,faceStroke,faceShape,mouth,createRig} from "../shared/motion.js";
+import {randomBelow} from "../shared/clouds.js";
 import {createPortrait} from "../shared/portrait.js";
 const {sin,cos,abs,max}=Math;
 const ink=0x361613;
@@ -103,9 +104,26 @@ function muzzle(s,yaw,pitch,m){
     else if(k==="deadpan")faceStroke(-5,0,0,0,5,0,2,ink);
     else faceStroke(-8,-2,0,6,8,k==="smug"?-5:-2,2.5,ink);
 }
+// Schedule once per frame, never in the two interpolated rig key samples.
+let earDue=-1,earStart=-1,earSide=1,earGain=0,earEcho=0,earLast=-1;
+function moveEars(t){
+    if(globalThis.soraMotion===false||t<earLast||earDue<0){
+        earStart=-1;
+        earDue=globalThis.soraMotion===false?-1:t+1.4+randomBelow(35)*.1;
+    }else if(t>=earDue){
+        earStart=t;
+        earSide=randomBelow(2)?1:-1;
+        earGain=.17+randomBelow(13)*.01;
+        earEcho=randomBelow(3)===0?.16+randomBelow(10)*.01:0;
+        earDue=t+2.6+randomBelow(58)*.1;
+    }
+    earLast=t;
+}
 function ear(state,t,s){
-    // A short alert flick, then a quieter answer from the other ear.
-    const flick=(s===1 ? .23 : .15)*max(0,cos(1.72*t+(s===1?0:-.44)))**32;
+    const first=s===earSide;
+    const u=t-earStart-(first?0:earEcho);
+    const flick=earStart<0||(!first&&!earEcho)||u<0||u>.38?0:
+        earGain*(first?1:.65)*sin(u*17)*ease((.38-u)/.30);
     const tilt=expression==="worry" ? .45 : expression==="think"&&s===1 ? .30 :
         expression==="wink"&&s===1 ? -.14 : 0;
     return s*(tilt+flick);
@@ -113,7 +131,7 @@ function ear(state,t,s){
 const foxRig=createPortrait({
     motion(p,t){
         p.x=240+2*sin(1.48*t);
-        p.y=100+2*cos(t*2.55)+(expression==="laugh"?-3*abs(sin(t*6)):0);
+        p.y=88+2*cos(t*2.55)+(expression==="laugh"?-3*abs(sin(t*6)):0);
         p.roll=(expression==="curious"||expression==="wink" ? .16 :
             expression==="puzzled"?-.22:-.085)+.08*sin(1.48*t);
         p.yaw=expression==="think"?-.24+.05*sin(t):.23*sin(1.48*t);
@@ -132,14 +150,25 @@ const foxRig=createPortrait({
     ]
 });
 function chest(){
-    ellipse(240,144,39,19,0x47200b);
-    ellipse(240,144,36,17,0xff8023);
-    ellipse(240,144,24,14,0xffefcf);
+    ellipse(240,148,47,32,0x47200b);
+    ellipse(240,148,45,30,0xff7823);
+    for(let side=-1;side<=1;side+=2){
+        ellipse(240+side*34,145,11,13,0xd64c1d);
+        ellipse(240+side*33,144,11,12,0xff9237);
+    }
+    ellipse(240,142,24,21,0xffe2ba);
+    ellipse(240,139,21,19,0xffefcf);
+}
+function desk(){
+    const left=offset+168*scale,width=144*scale;
+    rect(left,144*scale,width,10*scale,0x52251a);
+    rect(left,146*scale,width,3*scale,0xe79c67);
+    rect(left,149*scale,width,6*scale,0x9e5034);
 }
 // A2-beckon.png: the elbow stays against the chest during both curls.
 // The projected length changes as the forearm rotates towards the viewer.
 const arm=createRig(5);
-let start=-1;
+let beatStart=-1;
 function ease(x){
     x=Math.min(1,max(0,x));
     return x*x*(3-2*x);
@@ -156,7 +185,7 @@ function armKeys(k,u){
     const fore=.96-.78*lift+.22*fold;
     // B7 relative to the neutral invitation, at maximum flexion.
     const wrist=.10+(.90-14*Math.PI/180)*fold-.18*(1-lift);
-    arm.key(k,0,-1,270+7*lift,159-13*lift,-.20+.16*lift-.25*fold);
+    arm.key(k,0,-1,272,165-19*lift,-.045+.005*lift-.25*fold);
     arm.key(k,1,-1,0,0,fore);
     arm.key(k,2,1,0,-29,wrist-fore);
     arm.key(k,3,2,10,0,.91-.24*fold+.28*curl);
@@ -206,15 +235,18 @@ function section(r,grid,row,y,z,half,roundness){
         grid[j+1]=Math.round(16*scale*(r[8]+r[10]*x+r[9]*dy));
     }
 }
-function drawArm(r,fold){
-    const rad=fold*Math.PI/180;
-    cr=cos(16*rad);sr=sin(16*rad);
-    cy=cos(-14*rad);sy=sin(-14*rad);
-    const wz=r[31],wy=r[32],kz=r[43],ky=r[44],tz=r[55],ty=r[56];
+function drawForearm(r){
+    const wz=r[31],wy=r[32];
     section(r,shaft,0,wy+1,wz,14,3);
     section(r,shaft,1,wy*.43,wz*.5,16,4);
     section(r,shaft,2,10,0,16,4);
     c.drawSpriteMesh(art.forearm,shaft.buffer,4,2,false);
+}
+function drawDigits(r,fold){
+    const rad=fold*Math.PI/180;
+    cr=cos(16*rad);sr=sin(16*rad);
+    cy=cos(-14*rad);sy=sin(-14*rad);
+    const wz=r[31],wy=r[32],kz=r[43],ky=r[44],tz=r[55],ty=r[56];
     // Rotate the dorsal surface with the metacarpal. The two lower
     // rings follow the toe bone and project in front of the wrist.
     section(r,digits,0,wy-9*r[33],wz+9*r[34],14,3);
@@ -224,19 +256,79 @@ function drawArm(r,fold){
     section(r,digits,4,ty+3,tz,14,4);
     c.drawSpriteMesh(art.fingers,digits.buffer,4,4,false);
 }
+// Sample the same arm in lift space. Both sides consume the pose
+// immediately, so alternating taps can share the original rig buffer.
+function tapKeys(k,lift){
+    const fore=.96-.59*lift;
+    arm.key(k,0,-1,31+2*lift,141+29*cos(.96),-.045+.17*lift);
+    arm.key(k,1,-1,0,0,fore);
+    arm.key(k,2,1,0,-29,-.18*lift-fore);
+    arm.key(k,3,2,10,0,.72+.2*lift);
+    arm.key(k,4,3,9,0);
+}
+function restingPaw(side){
+    const x=240+31*side;
+    ellipse(x,150,15,2,0x6e2f1f);
+    sprite("paw",x,141,side*35,22,-side*.045,.5,.39);
+}
+function tap(side,t,rise,fall,power){
+    const hit=t-rise-fall;
+    if(t<=0||hit>=.12)return restingPaw(side);
+    const drop=max(0,(t-rise)/fall);
+    const lift=power*ease(t/rise)*max(0,1-drop*drop);
+    const press=power*ease(hit/.018)*ease((.12-hit)/.085);
+    const r=arm.pose(lift,tapKeys);
+    const x=240+side*r[7],y=r[8]+r[32];
+    const h=22-5*press+5*r[34];
+    // The fur yields at contact, keeping the lower edge on the desk.
+    if(lift>.4)rect(offset+scale*(240+31*side-9),150*scale,18*scale,1,0x814128);
+    else ellipse(240+31*side,150,15-lift*7,2,0x6e2f1f);
+    sprite("paw",x,y+(22-h)*.61,side*(35+3*press),h,side*Math.atan2(r[10],r[9]),.5,.39);
+}
 function paws(t,m,blink){
-    if(start===-2)start=t;
-    const u=t-start;
-    if(u>=2.75||u<0)start=-1;
     foxRig.draw(t,m,blink);
-    sprite("paw",210,144,-32,19,.08,.5,.39);
-    if(start<0||u<=.35){
-        sprite("paw",266,143,32,19,-.07,.5,.39);
-        return;
+    if(beatStart===-2)beatStart=t;
+    const beat=t-beatStart;
+    // Keep the elbow behind the desk. Only the toes pass over its edge.
+    const raised=beatStart>=0&&expression==="wink"&&beat>.35&&beat<2.75;
+    const pose=raised?arm.pose(beat,armKeys):null;
+    if(pose)drawForearm(pose);
+    desk();
+    if(beatStart>=0&&beat>=0){
+        if(expression==="wink"&&beat<2.75){
+            restingPaw(-1);
+            if(pose)drawDigits(pose,foldAt(beat));
+            else restingPaw(1);
+            return;
+        }
+        if(expression==="think"||expression==="focus"){
+            const fast=expression==="focus",step=fast?.20:.31;
+            const phase=beat%(fast?1.85:2.52);
+            const n=Math.floor(phase/step);
+            if(n<(fast?6:4)){
+                const side=n%2?1:-1;
+                if(side===1)restingPaw(-1);
+                tap(side,phase-n*step,fast?.08:.15,fast?.07:.09,fast?.38:.55);
+                if(side===-1)restingPaw(1);
+                return;
+            }
+        }else if(expression==="laugh"&&beat<.9){
+            restingPaw(-1);
+            if(beat<.47)tap(1,beat,.24,.10,1);
+            else tap(1,beat-.47,.18,.09,.78);
+            return;
+        }else if(expression==="shock"&&beat<.47){
+            tap(-1,beat,.12,.19,.75);
+            tap(1,beat,.12,.19,.75);
+            return;
+        }
     }
-    drawArm(arm.pose(u,armKeys),foldAt(u));
+    if(expression==="wink"||expression==="laugh"||expression==="shock")beatStart=-1;
+    restingPaw(-1);
+    restingPaw(1);
 }
 function foxParts(t,m,blink){
+    moveEars(t);
     glint=2.7*sin(2.35*t);
     if(!landscape)chest();
     paws(t,m,blink);
@@ -244,8 +336,12 @@ function foxParts(t,m,blink){
 
 export default {
     id:"A2",asset:"fox",homeX:8,chatBackdrop,label:"Build passed!",background:foxBack,fallback:fox,
-    reset(){landscape=0;expression="calm";start=-1},
-    beckon(){start=-2},
-    setExpression(key){expression=key},
+    reset(){landscape=0;expression="calm";beatStart=earDue=-1},
+    setExpression(key){
+        const active=globalThis.soraMotion!==false &&
+            (key==="wink"||key==="laugh"||key==="think"||key==="focus"||key==="shock");
+        beatStart=active?-2:-1;
+        expression=key;
+    },
     prepare:splitArm,parts:[...foxRig.parts,"paw","forearm"],draw:foxParts
 };

@@ -23,7 +23,6 @@ static bool agent_finished;
  * cross VM lifetimes. The process outlives Tab/HOME, never steals focus. */
 extern int cz_sora_run(cz_tty_t *, int, char **);
 static cz_sora_state_t sora;
-static bool beckon;
 
 /* Bounded display summaries only. Never copy source, stdout or a raw tool
  * request into the launcher. No filesystem access from the animation loop. */
@@ -231,7 +230,6 @@ static int request(void *arg)
     bool online=cz_setting_get_int("sora.online",1)!=0;
     sora.provider[0]=sora.model[0]=sora.result[0]=0;
     sora.expression_end=0;
-    beckon=false;
     cz_tty_t tty = {.write=quiet, .read=empty, .get_size=dims};
     int rc = 1;
     owner = cz_proc_self();
@@ -373,11 +371,9 @@ static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
         u64 now=cz_time_ms();
         if (now>=sora.expression_end) return;
         static char face[96];
-        snprintf(face,sizeof face,"{\"key\":\"%s\",%s\"seconds\":%u.%03u}",sora.expression,
-            beckon?"\"gesture\":\"beckon\",":"",
+        snprintf(face,sizeof face,"{\"key\":\"%s\",\"seconds\":%u.%03u}",sora.expression,
             (unsigned)((sora.expression_end-now)/1000),(unsigned)((sora.expression_end-now)%1000));
         out->text=face;
-        beckon=false;
         return;
     }
     bool sent=false;
@@ -390,8 +386,7 @@ static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
                 read_label(args[1],sora.result,sizeof sora.result);
                 read_label(args[2],sora.provider,sizeof sora.provider);
                 read_label(args[3],sora.model,sizeof sora.model);
-                if (argc==6 || argc==7) {
-                    beckon=argc==7 && args[6].kind==OX_STR && !strcmp(args[6].data,"beckon");
+                if (argc==6) {
                     double seconds=args[5].value;
                     read_label(args[4],sora.expression,sizeof sora.expression);
                     if (args[5].kind==OX_NUM && seconds>=0.25 && seconds<=60)

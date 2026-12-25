@@ -15,7 +15,8 @@ if(rgba.length!==1536*1024*4)throw Error("Expected a 1536x1024 A2 atlas");
 
 // The ear base and the cheek overlap in X. Split in the transparent gutters.
 function piece(x,y){
-    if(y>=608&&x>=1074)return "paw";
+    // Exclude the cheek tuft in the top left corner of the paw crop.
+    if(y>=608&&x>=1074)return x<1090&&y<700?null:"paw";
     if(y<590&&x>=(y<478?1060:1120))return "ear";
     return "fox";
 }
