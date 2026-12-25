@@ -5,96 +5,101 @@
 #include "home_panel.h"
 #include <cz/crypto.h>
 #define RGB CZ_RGB
-#define bar cz_gfx_fill_rect
-#define line cz_gfx_line
-#define stroke cz_gfx_line_w
-static void dot(int x,int y,int r,u16 color){cz_gfx_circle(x,y,r,color,true);}
-static void box(int x,int y,int w,int h,int r,u16 color)
+static void bar(cz_shapo_t *g,int x,int y,int w,int h,u16 c)
 {
-    cz_gfx_round_rect(x,y,w,h,r,color,true);
+    cz_shapo_fill_rect(g,x,y,w,h,c,255);
 }
-static void triangle(int x,int y,int radius,int height,int skew,u16 color)
+static void stroke(cz_shapo_t *g,int x,int y,int ex,int ey,int width,u16 c)
 {
-    for (int j=0;j<height;j++) {
-        int w=(j+1)*radius/height;
-        bar(x-w+skew*(height-j)/height,y+j,2*w+1,1,color);
-    }
+    cz_shapo_quad(g,x,y,(x+ex)*.5f,(y+ey)*.5f,ex,ey,width,c);
 }
-static void head(enum cz_sora_skin skin,int x,int y,int wave,int sway,u16 accent)
+static void dot(cz_shapo_t *g,int x,int y,int r,u16 c)
+{
+    cz_shapo_fill_circle(g,x,y,r,c,255);
+}
+static void box(cz_shapo_t *g,int x,int y,int w,int h,int r,u16 c)
+{
+    cz_shapo_fill_round_rect(g,x,y,w,h,r,c,255);
+}
+static void triangle(cz_shapo_t *g,int x,int y,int radius,int height,int skew,u16 c)
+{
+    cz_shapo_fill_triangle_f(g,x+skew,y,x-radius,y+height,x+radius,y+height,c,255);
+}
+static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int sway,u16 accent)
 {
     const u16 cream=RGB(255,244,210), white=RGB(255,253,248);
     if (skin==SKIN_C1) {
-        box(x-30,y-21,60,41,7,NAVY);
-        box(x-28,y-19,56,37,6,RGB(156,82,55));
-        box(x-25,y-16,50,30,5,RGB(44,18,26));
-        for (int j=-13;j<13;j+=3) bar(x-22,y+j,44,1,RGB(83,36,28));
-        bar(x+15,y+15,6,2,accent);
+        box(g,x-30,y-21,60,41,7,NAVY);
+        box(g,x-28,y-19,56,37,6,RGB(156,82,55));
+        box(g,x-25,y-16,50,30,5,RGB(44,18,26));
+        for (int j=-13;j<13;j+=3) bar(g,x-22,y+j,44,1,RGB(83,36,28));
+        bar(g,x+15,y+15,6,2,accent);
     } else if (skin==SKIN_D3) {
-        box(x-24,y-17,48,33,13,RGB(8,35,48));
+        box(g,x-24,y-17,48,33,13,RGB(8,35,48));
         for (int s=-1;s<=1;s+=2) {
             int tip=x+s*(25+wave);
-            line(tip,y-28,x+s*8,y-15,accent);
-            line(tip,y-28,x+s*23,y,accent);
-            line(tip,y-28,x+s*16,y-12,accent);
-            line(x+s*8,y-15,x+s*23,y,accent);
-            line(x+s*23,y,x+s*14,y+12,accent);
-            line(x+s*14,y+12,x,y+16,accent);
-            line(x+s*14,y+12,x,y+3,RGB(24,132,129));
-            line(x+s*8,y-15,x,y+3,RGB(24,132,129));
-            for(int j=-1;j<=1;j++)line(x+s*15,y+4+j*2,x+s*31,y+4+j*5,accent);
+            cz_shapo_line(g,tip,y-28,x+s*8,y-15,accent);
+            cz_shapo_line(g,tip,y-28,x+s*23,y,accent);
+            cz_shapo_line(g,tip,y-28,x+s*16,y-12,accent);
+            cz_shapo_line(g,x+s*8,y-15,x+s*23,y,accent);
+            cz_shapo_line(g,x+s*23,y,x+s*14,y+12,accent);
+            cz_shapo_line(g,x+s*14,y+12,x,y+16,accent);
+            cz_shapo_line(g,x+s*14,y+12,x,y+3,RGB(24,132,129));
+            cz_shapo_line(g,x+s*8,y-15,x,y+3,RGB(24,132,129));
+            for(int j=-1;j<=1;j++)cz_shapo_line(g,x+s*15,y+4+j*2,x+s*31,y+4+j*5,accent);
         }
-        line(x-8,y-15,x+8,y-15,accent);
+        cz_shapo_line(g,x-8,y-15,x+8,y-15,accent);
     } else if (skin==SKIN_A3) {
         for(int i=-2;i<=2;i++) {
             int dx=i*8;
             int d=(i%2?wave:-wave)+sway;
             u16 color=i%2?ICE:RGB(189,140,255);
-            stroke(x+dx,y+7,x+dx+d,y+17,4,color);
-            stroke(x+dx+d,y+17,x+dx-d,y+24-i%2*2,4,color);
+            stroke(g,x+dx,y+7,x+dx+d,y+17,4,color);
+            stroke(g,x+dx+d,y+17,x+dx-d,y+24-i%2*2,4,color);
         }
-        box(x-26,y-21,52,35,16,NAVY);
-        box(x-24,y-19,48,31,15,accent);
-        box(x-21,y+6,42,7,3,RGB(148,106,220));
-        stroke(x-15,y-10,x-9,y-14,3,white);
-        dot(x-5,y-15,1,white);
+        box(g,x-26,y-21,52,35,16,NAVY);
+        box(g,x-24,y-19,48,31,15,accent);
+        box(g,x-21,y+6,42,7,3,RGB(148,106,220));
+        stroke(g,x-15,y-10,x-9,y-14,3,white);
+        dot(g,x-5,y-15,1,white);
     } else if (skin==SKIN_C4) {
         for (int i=-1;i<=1;i++) {
             int h=29-(i?10:0)+wave*i;
-            triangle(x+i*11,y-h,10,h+4,2*sway+i*3,accent);
+            triangle(g,x+i*11,y-h,10,h+4,2*sway+i*3,accent);
         }
-        dot(x,y,19,accent);
-        triangle(x,y-19,13,22,-sway,RGB(255,193,34));
-        dot(x,y+2,15,RGB(255,218,66));
-        dot(x,y+5,12,RGB(255,243,119));
-        dot(x-19+sway,y-22+wave,1,cream);
-        dot(x+17,y-27-wave,2,RGB(255,182,53));
+        dot(g,x,y,19,accent);
+        triangle(g,x,y-19,13,22,-sway,RGB(255,193,34));
+        dot(g,x,y+2,15,RGB(255,218,66));
+        dot(g,x,y+5,12,RGB(255,243,119));
+        dot(g,x-19+sway,y-22+wave,1,cream);
+        dot(g,x+17,y-27-wave,2,RGB(255,182,53));
     } else {
         for(int s=-1;s<=1;s+=2) {
             int e=x+s*15;
             if (skin==SKIN_A2) {
-                triangle(e,y-31,11,24,s*6+wave,RGB(74,32,22));
-                triangle(e,y-24,9,17,s*5+wave,accent);
-                triangle(e,y-21,5,12,s*4+wave,RGB(255,180,139));
-                triangle(e,y-17,4,9,s*3+wave,cream);
+                triangle(g,e,y-31,11,24,s*6+wave,RGB(74,32,22));
+                triangle(g,e,y-24,9,17,s*5+wave,accent);
+                triangle(g,e,y-21,5,12,s*4+wave,RGB(255,180,139));
+                triangle(g,e,y-17,4,9,s*3+wave,cream);
             } else {
                 int tx=x+s*(24+wave);
-                stroke(x+s*9,y-10,tx,y-32+s*sway,11,accent);
-                dot(tx,y-32+s*sway,6,accent);
-                stroke(x+s*10,y-14,tx,y-32+s*sway,4,RGB(175,212,255));
+                stroke(g,x+s*9,y-10,tx,y-32+s*sway,11,accent);
+                dot(g,tx,y-32+s*sway,6,accent);
+                stroke(g,x+s*10,y-14,tx,y-32+s*sway,4,RGB(175,212,255));
             }
         }
-        box(x-24,y-17,48,35,16,skin==SKIN_A2?NAVY:accent);
-        box(x-22,y-15,44,31,15,skin==SKIN_A2?accent:white);
+        box(g,x-24,y-17,48,35,16,skin==SKIN_A2?NAVY:accent);
+        box(g,x-22,y-15,44,31,15,skin==SKIN_A2?accent:white);
         if(skin==SKIN_A2) {
-            triangle(x,y-22,6,9,5,RGB(89,34,19));
-            triangle(x,y-20,5,8,4,accent);
-            line(x-3,y-16,x+2,y-19,RGB(255,190,99));
+            triangle(g,x,y-22,6,9,5,RGB(89,34,19));
+            triangle(g,x,y-20,5,8,4,accent);
+            cz_shapo_line(g,x-3,y-16,x+2,y-19,RGB(255,190,99));
             for(int s=-1;s<=1;s+=2) {
-                triangle(x+s*19,y-4,7,8,s*9,accent);
-                triangle(x+s*18,y+4,7,7,s*9,cream);
-                dot(x+s*11,y+7,10,cream);
+                triangle(g,x+s*19,y-4,7,8,s*9,accent);
+                triangle(g,x+s*18,y+4,7,7,s*9,cream);
+                dot(g,x+s*11,y+7,10,cream);
             }
-            dot(x,y+9,8,cream);
+            dot(g,x,y+9,8,cream);
         }
     }
 }
@@ -137,6 +142,8 @@ static int glass_motion(u64 t,int *spacing,int *gaze)
 void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
                     bool think,bool type,bool nod,bool worry,bool sleep)
 {
+    cz_shapo_t *g=cz_shapo_screen();
+    if (!g) return;
     static const u16 colors[SKIN_COUNT]={0,RGB(255,97,26),RGB(208,171,255),
         RGB(41,76,242),RGB(255,171,86),RGB(255,106,23),RGB(86,255,205)};
     const u16 accent=colors[skin];
@@ -156,66 +163,69 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
     };
     if (!cz_shapo_rig_pose(rig,&r[0][0],4,f)) return;
     int x=r[0][7],y=r[0][8],wave=(int)(6*f)-3,sway=(int)(4*f)-2;
-    head(skin,x,y,wave,sway,accent);
+    // Smooth the silhouette, keeping one-pixel highlights sharp.
+    bool aa=cz_shapo_set_antialias(g,true);
+    head(g,skin,x,y,wave,sway,accent);
+    cz_shapo_set_antialias(g,aa);
     int cx=r[1][7],cy=r[1][8];
     bool closed=sleep || t%3470>3290;
     int spacing=6,gaze=0;
     int neck=skin==SKIN_C1?glass_motion(t,&spacing,&gaze):0;
     if(skin==SKIN_C1 && !closed && !nod) {
         const u16 glass=RGB(255,238,192);
-        dot(cx-spacing,cy-2,8,glass);
-        dot(cx-spacing-2,cy-1,7,glass);
-        dot(cx+spacing,cy-2,6,glass);
-        dot(cx+spacing+2,cy-1,5,glass);
+        dot(g,cx-spacing,cy-2,8,glass);
+        dot(g,cx-spacing-2,cy-1,7,glass);
+        dot(g,cx+spacing,cy-2,6,glass);
+        dot(g,cx+spacing+2,cy-1,5,glass);
         for(int i=-spacing;i<=spacing;i++) {
             int h=neck+((i<0?8:6)-neck)*i*i/(spacing*spacing);
-            bar(cx+i,cy-2-h,1,2*h+1,glass);
+            bar(g,cx+i,cy-2-h,1,2*h+1,glass);
         }
     }
     for(int s=-1;s<=1;s+=2) {
         int ex=cx+s*9,ey=cy-2+(int)(s*9*r[1][10]);
-        if(closed)bar(ex-3,ey,7,2,ink);
+        if(closed)bar(g,ex-3,ey,7,2,ink);
         else if(nod) {
-            stroke(ex-3,ey,ex,ey-3,2,ink);
-            stroke(ex,ey-3,ex+3,ey,2,ink);
+            stroke(g,ex-3,ey,ex,ey-3,2,ink);
+            stroke(g,ex,ey-3,ex+3,ey,2,ink);
         } else if(skin==SKIN_A2) {
-            stroke(ex-4*s,ey+1,ex+4*s,ey-1,4,CZ_WHITE);
-            box(ex-3,ey-2,6,5,2,RGB(16,8,14));
-            line(ex-5*s,ey,ex+s,ey-2,RGB(16,8,14));
-            line(ex,ey-1,ex+6*s,ey-3,RGB(16,8,14));
-            line(ex,ey+2,ex+4*s,ey+1,RGB(16,8,14));
-            line(ex+4*s,ey+1,ex+6*s,ey-1,RGB(16,8,14));
-            bar(ex+sway,ey,1,1,CZ_WHITE);
+            stroke(g,ex-4*s,ey+1,ex+4*s,ey-1,4,CZ_WHITE);
+            box(g,ex-3,ey-2,6,5,2,RGB(16,8,14));
+            cz_shapo_line(g,ex-5*s,ey,ex+s,ey-2,RGB(16,8,14));
+            cz_shapo_line(g,ex,ey-1,ex+6*s,ey-3,RGB(16,8,14));
+            cz_shapo_line(g,ex,ey+2,ex+4*s,ey+1,RGB(16,8,14));
+            cz_shapo_line(g,ex+4*s,ey+1,ex+6*s,ey-1,RGB(16,8,14));
+            bar(g,ex+sway,ey,1,1,CZ_WHITE);
         } else if(skin==SKIN_A3) {
-            box(ex-3,ey-4,7,9,3,RGB(50,17,92));
-            bar(ex-2,ey+1,5,2,RGB(154,79,233));
-            line(ex-2*s,ey-4,ex+4*s,ey-2,RGB(50,17,92));
-            bar(ex-1,ey-2,2,2,CZ_WHITE);
-            bar(ex+sway,ey+2,1,1,ICE);
+            box(g,ex-3,ey-4,7,9,3,RGB(50,17,92));
+            bar(g,ex-2,ey+1,5,2,RGB(154,79,233));
+            cz_shapo_line(g,ex-2*s,ey-4,ex+4*s,ey-2,RGB(50,17,92));
+            bar(g,ex-1,ey-2,2,2,CZ_WHITE);
+            bar(g,ex+sway,ey+2,1,1,ICE);
         } else if(skin==SKIN_C1) {
             ex=cx+s*(spacing-1)+gaze;
             ey=cy-2;
             int radius=s<0?4:3;
             int half=radius-(spacing-5)/2;
-            box(ex-radius,ey-half,2*radius+1,2*half+1,half>1?2:1,RGB(38,12,10));
-            bar(ex-1,ey-half/2,1,1,CZ_WHITE);
+            box(g,ex-radius,ey-half,2*radius+1,2*half+1,half>1?2:1,RGB(38,12,10));
+            bar(g,ex-1,ey-half/2,1,1,CZ_WHITE);
         } else {
-            box(ex-2,ey-3,5,7,2,ink);
-            dot(ex-1,ey-2,1,CZ_WHITE);
+            box(g,ex-2,ey-3,5,7,2,ink);
+            dot(g,ex-1,ey-2,1,CZ_WHITE);
         }
-        if(worry)stroke(ex-3*s,ey-7,ex+3*s,ey-5,2,ink);
-        if(!dark)bar(ex-3,ey+5,6,2,RGB(255,136,137));
+        if(worry)stroke(g,ex-3*s,ey-7,ex+3*s,ey-5,2,ink);
+        if(!dark)bar(g,ex-3,ey+5,6,2,RGB(255,136,137));
     }
-    if(think)dot(cx,cy+5,2,ink);
+    if(think)dot(g,cx,cy+5,2,ink);
     else {
         int dip=worry?-2:2;
-        line(cx-3,cy+5,cx,cy+5+dip,ink);
-        line(cx,cy+5+dip,cx+3,cy+5,ink);
+        cz_shapo_line(g,cx-3,cy+5,cx,cy+5+dip,ink);
+        cz_shapo_line(g,cx,cy+5+dip,cx+3,cy+5,ink);
     }
     if (type) {
-        box(256,111,42,18,3,NAVY);
-        box(258,113,38,13,2,RGB(36,57,99));
-        cz_gfx_text(269,115,">_",SMALL,ICE,RGB(36,57,99));
+        box(g,256,111,42,18,3,NAVY);
+        box(g,258,113,38,13,2,RGB(36,57,99));
+        cz_shapo_text(g,269,115,">_",CZ_SHAPO_FONT_SMALL,ICE,NULL);
     }
     if (skin==SKIN_A2 || skin==SKIN_B3 || type)
         for(int i=2;i<=3;i++){
@@ -230,21 +240,21 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
                     int elbow=px+lift/80;
                     px=elbow-curl/60;
                     py-=lift/29-curl/64;
-                    stroke(elbow,120,px,py,11,NAVY);
-                    stroke(elbow,120,px,py,9,accent);
-                    stroke(elbow-1,119,px-1,py,6,RGB(255,225,195));
+                    stroke(g,elbow,120,px,py,11,NAVY);
+                    stroke(g,elbow,120,px,py,9,accent);
+                    stroke(g,elbow-1,119,px-1,py,6,RGB(255,225,195));
                 }
                 int h=py<115?5:3;
-                box(px-6,py-h,13,2*h+2,h,NAVY);
-                box(px-5,py-h+1,11,2*h,h-1,CZ_WHITE);
-                bar(px-2,py+h-2,1,3,RGB(185,105,71));
-                bar(px+2,py+h-2,1,3,RGB(185,105,71));
+                box(g,px-6,py-h,13,2*h+2,h,NAVY);
+                box(g,px-5,py-h+1,11,2*h,h-1,CZ_WHITE);
+                bar(g,px-2,py+h-2,1,3,RGB(185,105,71));
+                bar(g,px+2,py+h-2,1,3,RGB(185,105,71));
                 continue;
             }
-            dot(r[i][7],py,5,NAVY);dot(r[i][7],py,4,CZ_WHITE);
+            dot(g,r[i][7],py,5,NAVY);dot(g,r[i][7],py,4,CZ_WHITE);
             if(skin==SKIN_A2) {
-                bar((int)r[i][7]-2,py+1,1,3,RGB(185,105,71));
-                bar((int)r[i][7]+1,py+1,1,3,RGB(185,105,71));
+                bar(g,(int)r[i][7]-2,py+1,1,3,RGB(185,105,71));
+                bar(g,(int)r[i][7]+1,py+1,1,3,RGB(185,105,71));
             }
         }
 }

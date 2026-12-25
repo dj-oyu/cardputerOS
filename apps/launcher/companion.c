@@ -24,10 +24,21 @@ typedef struct {
 } mini_clip_t;
 typedef struct { int offset,w,h; } mini_texture_t;
 #include "mini_data.h"
+/* Smooth, periodic displacement in sixteenths. */
+static int swell(unsigned phase)
+{
+    static const i8 wave[32]={0,3,6,9,11,13,15,16,16,16,15,13,11,9,6,3,
+                              0,-3,-6,-9,-11,-13,-15,-16,-16,-16,-15,-13,-11,-9,-6,-3};
+    return wave[phase&31];
+}
 
-enum { CLOUD = 188*130 };
-static u16 sky[CLOUD];
-static int cached_light;
+enum { SKY_W=188, SKY_H=130, SKY_TOP=27, SKY_BOTTOM=99, CLOUD=SKY_W*SKY_H };
+static u16 sky[CLOUD], sky_palette[256];
+#include "mini_river.h"
+#include "mini_sea.h"
+#include "mini_camp.h"
+
+static int cached_light, camp_period;
 static cz_shapo_rig_t *rig;
 static struct {
     enum cz_sora_skin skin;
@@ -84,13 +95,24 @@ static void say_set(const char *s)
 
 static int say_end(void) { return CZ_MAX(0,say.lines-SAY_ROWS)*SAY_LINE; }
 
+static bool animated_sky(void)
+{
+    return mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C4;
+}
+
+static bool short_bubble(void)
+{
+    return animated_sky() && !mini.busy && say.lines==1;
+}
+
 static void say_draw(void)
 {
-    cz_rect_t old, box=cz_rect_xywh(SAY_X,SAY_Y,SAY_W,SAY_H), clip;
+    int height=short_bubble()?16:SAY_H;
+    cz_rect_t old, box=cz_rect_xywh(SAY_X,SAY_Y,SAY_W,height), clip;
     cz_gfx_get_clip(&old);
     if (!cz_rect_intersect(&clip,&old,&box)) return;
     cz_gfx_set_clip(&clip);
-    cz_gfx_fill_rect(SAY_X,SAY_Y,SAY_W,SAY_H,PAPER);
+    cz_gfx_fill_rect(SAY_X,SAY_Y,SAY_W,height,PAPER);
     for (int i=say.y/SAY_LINE; i<say.lines && i*SAY_LINE-say.y<SAY_ROWS*SAY_LINE; i++)
         cz_gfx_text_n(SAY_X+1,SAY_Y+i*SAY_LINE-say.y,say.text+say.line[i].at,say.line[i].len,
                       &cz_font_8x16,NAVY,PAPER);
@@ -150,12 +172,13 @@ int companion_timeout(u64 now, int limit)
 static void bubble(const char *s)
 {
     u16 paper = CZ_RGB(255,250,241);
-    cz_gfx_round_rect(138,68,96,52,7,NAVY,true);
-    cz_gfx_round_rect(140,70,92,48,5,paper,true);
-    for (int i=0; i<7; i++) cz_gfx_fill_rect(231,103+i,8-i,1,paper);
+    if (s && strcmp(say.text,s)) say_set(s);
+    int trim=short_bubble()?28:0;
+    cz_gfx_round_rect(138,68,96,52-trim,7,NAVY,true);
+    cz_gfx_round_rect(140,70,92,48-trim,5,paper,true);
+    for (int i=0; i<7; i++) cz_gfx_fill_rect(231,103-trim+i,8-i,1,paper);
     if (s) {
-        if (strcmp(say.text,s)) say_set(s);
-        else say_step(cz_time_ms());
+        say_step(cz_time_ms());
         say_draw();
     }
 }
@@ -178,6 +201,32 @@ static void cursor(u64 now)
 {
     if (mini.on && !(mini.preview && mini.count))
         cz_gfx_fill_rect(150,133,5,1,!mini.motion || (now/540)%2==0?ICE:CZ_RGB(10,18,42));
+}
+
+typedef struct {
+    const mini_clip_t *clip;
+    const mini_key_t *key;
+    const float *rows;
+} mini_pose_t;
+
+static void draw_parts(const cz_shapo_surface_t *fb,void *user)
+{
+    const mini_pose_t *pose=user;
+    const mini_clip_t *clip=pose->clip;
+    const mini_key_t *key=pose->key;
+    const float *rows=pose->rows;
+    cz_rect_t clip_rect=fb->clip;
+    for (int i=0;i<clip->parts;i++) {
+        const mini_part_t *p=&clip->part[i];
+        const mini_texture_t *tex=&textures[key->texture[i]];
+        const float *r=rows+12*p->bone+7;
+        float a=r[2],b=r[3];
+        int transform[]={0,0,(int)((clip->x+r[0])*16+a*p->dx-b*p->dy),
+            (int)((clip->y-7+r[1])*16+b*p->dx+a*p->dy),p->w*16,p->h*16,
+            CZ_CLAMP((int)(a*4096),-4096,4096),CZ_CLAMP((int)(b*4096),-4096,4096),0};
+        cz_sprite_project(fb->pixels,fb->stride,clip_rect.x0,clip_rect.y0,clip_rect.x1,clip_rect.y1,
+                          pixels+tex->offset,tex->w,tex->h,transform,0.f);
+    }
 }
 
 static void draw_mini(u64 now)
@@ -218,34 +267,86 @@ static void draw_mini(u64 now)
         }
     }
     if (!cz_shapo_rig_pose(&rig,rows,clip->bones,(float)(t%step)/step)) return;
-    cz_gfx_t *fb=cz_gfx();
-    cz_rect_t area=cz_rect_xywh(238,64,82,88),clip_rect;
-    if (!cz_rect_intersect(&clip_rect,&area,&fb->clip)) return;
-    for (int i=0;i<clip->parts;i++) {
-        const mini_part_t *p=&clip->part[i];
-        const mini_texture_t *tex=&textures[key->texture[i]];
-        const float *r=rows+12*p->bone+7;
-        float a=r[2],b=r[3];
-        int transform[]={0,0,(int)((clip->x+r[0])*16+a*p->dx-b*p->dy),
-            (int)((clip->y-7+r[1])*16+b*p->dx+a*p->dy),p->w*16,p->h*16,
-            CZ_CLAMP((int)(a*4096),-4096,4096),CZ_CLAMP((int)(b*4096),-4096,4096),0};
-        cz_sprite_project(fb->fb,fb->width,clip_rect.x0,clip_rect.y0,clip_rect.x1,clip_rect.y1,
-                          pixels+tex->offset,tex->w,tex->h,transform,0.f);
+    mini_pose_t data={clip,key,rows};
+    cz_rect_t area=cz_rect_xywh(238,64,82,88);
+    cz_shapo_raster(cz_shapo_screen(),&area,draw_parts,&data);
+}
+
+typedef struct { unsigned tick; bool initial; } sky_frame_t;
+
+static void paint_sky(const cz_shapo_surface_t *dst,void *user)
+{
+    const sky_frame_t *frame=user;
+    if (mini.skin==SKIN_A2) {
+        if (frame->initial) river_paint(dst);
+        river_light(dst,frame->tick);
+    } else if (mini.skin==SKIN_C4)
+        camp_scene(dst,frame->tick,camp_period,frame->initial);
+    else sea_frame(dst,frame->tick,frame->initial);
+}
+
+/* Only the launcher owns sky. Return the wrap slot before switching apps. */
+static bool update_sky(u64 now)
+{
+    static unsigned last;
+    sky_frame_t frame={mini.motion?(unsigned)(now/160):0,cached_light<0};
+    if (!frame.initial && (frame.tick==last || !mini.motion || cz_pm_state()!=CZ_PM_ACTIVE))
+        return false;
+    cz_shapo_t *surface=cz_shapo_wrap(sky,SKY_W,SKY_H);
+    if (!surface) return false;
+    cz_rect_t rect=mini.skin==SKIN_A2?
+        cz_rect_xywh(MOON_X-HALF_STRIP,RIVER_Y,2*HALF_STRIP+1,RIVER_END-RIVER_Y):
+        cz_rect_xywh(0,SKY_TOP,SKY_W,SKY_BOTTOM-SKY_TOP);
+    bool painted=cz_shapo_raster(surface,frame.initial?NULL:&rect,paint_sky,&frame);
+    cz_shapo_unwrap(surface);
+    if (painted) {
+        last=frame.tick;
+        cached_light=4;
     }
-    cz_gfx_invalidate(&clip_rect);
+    return painted;
+}
+
+static void blit_sky(void)
+{
+    cz_shapo_blit(cz_shapo_screen(),132,22,sky,SKY_W,SKY_H,NULL);
+}
+
+static void sky_strip(int x,int y,int w,int h)
+{
+    cz_rect_t strip=cz_rect_xywh(x,y,w,h);
+    cz_gfx_set_clip(&strip);
+    blit_sky();
 }
 
 static void redraw_mini(void)
 {
     cz_gfx_state_t saved;
     cz_gfx_save(&saved);
+    u64 now=cz_time_ms();
+    if (mini.skin==SKIN_A2 && update_sky(now)) {
+        // The rest of the reflection is restored by the character blit below.
+        int left=short_bubble()?132+MOON_X-HALF_STRIP:234;
+        sky_strip(left,22+RIVER_Y,238-left,RIVER_END-RIVER_Y);
+    }
+    if ((mini.skin==SKIN_A3 || mini.skin==SKIN_C4) && update_sky(now)) {
+        // Leave the message text intact. The character pass restores its tail.
+        sky_strip(132,49,188,15);
+        sky_strip(132,64,106,4);
+        sky_strip(132,68,6,53);
+        sky_strip(234,68,4,53);
+        if (short_bubble()) sky_strip(138,92,96,29);
+    }
     cz_rect_t area=cz_rect_xywh(238,64,82,88);
     cz_gfx_set_clip(&area);
-    if (cached_light>=0) cz_gfx_blit(132,22,188,130,sky);
+    if (cached_light>=0) blit_sky();
     else cz_gfx_fill_rect(238,64,82,88,SKY);
-    u64 now=cz_time_ms();
     mini_term_frame();
     draw_mini(now);
+    // Animated backgrounds also restore the four columns under the tail.
+    if (animated_sky()) {
+        cz_rect_t tail=cz_rect_xywh(234,68,5,52);
+        cz_gfx_set_clip(&tail);
+    }
     bubble(NULL);
     cz_gfx_restore(&saved);
     cursor(now);
@@ -261,6 +362,7 @@ void companion_draw(void)
         ak_time_split(ak_local_time(),&tm);
         h=tm.hour;
     }
+    u64 now=cz_time_ms();
     int light=h<5||h>=18?3:h<10?0:h<16?1:2;
     mini.on=on;
     mini.busy=s->busy;
@@ -268,15 +370,20 @@ void companion_draw(void)
     mini.awaiting=s->awaiting;
     mini.preview=show && on;
     mini.motion=cz_setting_get_int("sora.motion",1);
-    if (light!=cached_light)
+    if (animated_sky()) {
+        if (mini.skin==SKIN_C4 && camp_period!=light) {
+            camp_period=light;
+            cached_light=-1;
+        }
+        update_sky(now);
+    } else if (light!=cached_light)
         cached_light=read_layer(sky,light*CLOUD,CLOUD)?light:-1;
     cz_gfx_fill_rect(132,0,188,152,SKY);
-    if (cached_light>=0) cz_gfx_blit(132,22,188,130,sky);
+    if (cached_light>=0) blit_sky();
     mini.count=s->activity.count;
     mini.started=s->activity.started;
     mini.finished=s->activity.finished;
     mini_term_sync(&s->activity,mini.preview,mini.motion);
-    u64 now=cz_time_ms();
     mini_term_draw(now);
     cursor(now);
     draw_mini(now);
