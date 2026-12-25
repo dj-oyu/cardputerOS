@@ -16,11 +16,11 @@ SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined
 build() {
     $CC -std=gnu11 -O1 -g $1 -Wall -Wextra -Werror -Wno-unused-parameter \
         -DCZ_VC_HOST_TEST \
-        -Iinclude -Idrivers/vc -Iservices/video -Itests/host/vc \
+        -Iinclude -Idrivers/vc -Itests/host/vc \
         tests/host/vc/test_vc.c tests/host/vc/test_mmal.c \
         tests/host/vc/mock_vpu.c tests/host/vc/mock_mmal.c tests/host/vc/shim.c \
         drivers/vc/vchiq.c drivers/vc/mmal.c \
-        services/video/jpeg.c services/video/csc.c -lpthread \
+        -lpthread \
         -o $OUT/$2
 }
 build "$SANITIZE" test_vc 2> $OUT/cc.log || { cat $OUT/cc.log >&2; echo "(building without sanitizers)"; build "" test_vc; }

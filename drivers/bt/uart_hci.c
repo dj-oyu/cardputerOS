@@ -139,7 +139,7 @@ static int set_baud(u32 baud)
  * A patch for another chip can wedge the controller, so an unknown subversion
  * runs the ROM firmware (bt.firmware forces a file). */
 static const struct { u16 subver; const char *names[2]; } fw_table[] = {
-    { 0x2310, { "BCM4343A2", NULL } },               /* 001.003.016 CYW43439 (CM0 variant) */
+    { 0x2310, { "BCM4343A2-0071", "BCM4343A2" } },   /* 001.003.016 CYW43439 (CM0 variant); hfp.c needs 0071 */
     { 0x410C, { "BCM43430B0", "SYN43430B0" } },      /* 002.001.012 CYW43436 */
     { 0x2209, { "BCM43430A1", "SYN43430A1" } },      /* 001.002.009 CYW43436s (CM0) / CYW43438 */
     { 0x2122, { "BCM4343A0", NULL } },

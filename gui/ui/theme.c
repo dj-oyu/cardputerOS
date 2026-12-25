@@ -65,6 +65,7 @@ void ui_theme_load(void)
 static void changed(void)
 {
     build();
+    wm_theme_changed();
     ui_status_refresh(true);
     cz_ui_request_redraw();
     ui_post(UI_MF_PRESENT);

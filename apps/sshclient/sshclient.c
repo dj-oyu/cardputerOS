@@ -5,9 +5,11 @@
  * Passwords are never stored: an empty password means "try the key
  * (/sd/system/ssh/id_ed25519), then ask".
  * Other settings: ssh.client.fullscreen (default 1: 53x21, hides the status
- * bar), ssh.client.last_user, term.cursor_blink.                          */
+ * bar), ssh.client.last_user, term.cursor_blink, term.reflow (default 1: a
+ * larger desktop window has more columns and rows; the host is told).      */
 #include <cz/kernel.h>
 #include <cz/ui.h>
+#include <cz/gfx.h>
 #include <cz/ssh.h>
 #include <cz/term_vt.h>
 #include <cz/services.h>
@@ -201,6 +203,17 @@ static void bridge_reply(void *ctx, const char *data, size_t n)
     b->tty->write(b->tty, data, n);
 }
 
+/* Pasted text: a write waits for the host's window, so in pieces */
+static void bridge_input(void *ctx, const char *data, size_t n)
+{
+    bridge_t *b = ctx;
+    for (size_t k; n; data += k, n -= k) {
+        k = CZ_MIN(n, (size_t)1024);
+        if (b->stop || b->done || b->tty->write(b->tty, data, k) < 0)
+            return;
+    }
+}
+
 /* Returns true if the user quit the app (HOME) during the session. */
 static bool run_session(const host_t *h, const char *password)
 {
@@ -238,12 +251,14 @@ static bool run_session(const host_t *h, const char *password)
     if (fullscreen)
         cz_ui_set_fullscreen(true);
     cz_ui_set_title(cc.label);
+    cz_ui_set_reflow(cz_setting_get_int("term.reflow", 1) != 0);    /* the dialogs before kept 320x170 */
     bridge_t b = { 0 };
-    b.term = cz_term_create_text(0, y, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - y);
+    b.term = cz_term_create_text(0, y, cz_gfx()->width, cz_gfx()->height - y);
     b.tty = cz_ssh_client_tty(c);
     if (!b.term || !b.tty) {
         cz_ssh_client_close(c);
         cz_term_destroy(b.term);
+        cz_ui_set_reflow(false);
         if (fullscreen)
             cz_ui_set_fullscreen(false);
         cz_ui_message("SSH", "Not enough memory");
@@ -253,6 +268,8 @@ static bool run_session(const host_t *h, const char *password)
     cz_term_size(b.term, &tc, &tr);
     cz_ssh_client_resize(c, tc, tr);
     cz_term_set_reply_cb(b.term, bridge_reply, &b);
+    cz_term_set_input_cb(b.term, bridge_input, &b);
+    bool was_ptr = cz_ui_set_pointer(true);
     bool blink = cz_setting_get_int("term.cursor_blink", 0);
     cz_term_set_cursor_blink(b.term, blink);
     if (blink)
@@ -281,10 +298,18 @@ static bool run_session(const host_t *h, const char *password)
                 b.done = true;
             break;
         }
+        case CZ_UI_EV_POINTER:
+            cz_term_pointer(b.term, ev.ptr.x, ev.ptr.y, ev.ptr.buttons, ev.ptr.pressed, ev.ptr.released,
+                            ev.ptr.clicks, ev.ptr.wheel);
+            break;
         case CZ_UI_EV_TICK:
             cz_term_blink_tick(b.term);
             break;
         case CZ_UI_EV_REDRAW:
+            if (cz_term_resize(b.term, 0, y, cz_gfx()->width, cz_gfx()->height - y) > 0) {
+                cz_term_size(b.term, &tc, &tr);
+                cz_ssh_client_resize(c, tc, tr);
+            }
             cz_term_invalidate(b.term);
             cz_term_render(b.term);
             break;
@@ -293,6 +318,7 @@ static bool run_session(const host_t *h, const char *password)
         }
     }
     cz_ui_set_tick(0);
+    cz_ui_set_pointer(was_ptr);
     cz_ui_set_text_input(was_text);
     b.stop = true;
     if (thr)
@@ -307,6 +333,7 @@ static bool run_session(const host_t *h, const char *password)
     cz_term_set_active(b.term, false);
     cz_ssh_client_close(c);
     cz_term_destroy(b.term);
+    cz_ui_set_reflow(false);
     if (fullscreen)
         cz_ui_set_fullscreen(false);
     cz_ui_set_title("SSH");

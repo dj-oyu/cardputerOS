@@ -72,8 +72,6 @@ void cz_gl_frame_info(cz_gl_ctx_t *ctx, cz_gl_frame_info_t *out);
 /* Between frames.  On: as cz_gl_create_recorder(), the vertices go to ordinary
  * memory and end_frame draws nothing; the state is kept.  0 or -CZ_ENOMEM. */
 int  cz_gl_set_recording(cz_gl_ctx_t *ctx, bool on);
-/* Give GL_LIGHT0's direction unit length (after a GL_POSITION with w != 0). */
-void cz_gl_normalize_light(cz_gl_ctx_t *ctx);
 
 /* ---- for a layer with more of OpenGL on top (lib/tgl/gl1.c) --------------- */
 /* The current matrix of a stack: 0 modelview, 1 projection, 2 texture. */

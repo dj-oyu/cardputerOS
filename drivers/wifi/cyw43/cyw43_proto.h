@@ -164,11 +164,14 @@ size_t cyw_sae_password_param(u8 *buf, const char *pass);
 typedef struct {
     bool secure;        /* expecting a 4-way handshake */
     bool ssid_ok, link, keyed, auth_fail;
+    bool sae;           /* WPA3: the 802.11 authentication is SAE, it checks the password */
+    bool auth_noreply;  /* the AP did not answer the 802.11 authentication */
     int  result;        /* 0 pending, 1 done, <0 -CZ_E* */
 } cyw_join_t;
 void cyw_join_start(cyw_join_t *j, bool secure);
 /* Returns 0 still pending, 1 joined, <0 failed (-CZ_ENOENT no network,
- * -CZ_EAUTH auth/handshake failed, -CZ_EIO other). */
+ * -CZ_EAUTH auth/handshake failed, -CZ_EHOSTUNREACH the AP did not answer
+ * the 802.11 authentication: not a password problem, -CZ_EIO other). */
 int  cyw_join_event(cyw_join_t *j, const cyw_event_t *ev);
 
 /* ---- NVRAM / firmware ---------------------------------------------------- */

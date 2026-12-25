@@ -1,14 +1,22 @@
-name: CardputerOS CI (Build, Host Tests, QEMU, Formal)
+name: verify
 
+# The checks after the build: host unit tests, a boot in QEMU, the formal models.  build.yml
+# calls this with the kernel it has just built, so nothing is built twice.
 on:
-  push:
-    branches: [main, "feat/**"]
-  pull_request:
-    branches: [main]
+  workflow_call:
+    inputs:
+      artifact:
+        description: "build.yml's artifact: kernel8.img, kernel8.elf and the ELF apps"
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
-  build-and-verify:
+  verify:
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,13 +28,22 @@ jobs:
           sudo apt-get install -y \
             gcc-aarch64-linux-gnu g++-aarch64-linux-gnu \
             qemu-system-arm qemu-user libsdl2-dev libslirp-dev \
-            ffmpeg lame vorbis-tools mtools cbmc clang
+            ffmpeg lame flac vorbis-tools python3-pil zlib1g-dev mtools cbmc clang
 
       - name: Install Quint
         run: npm install -g @informalsystems/quint@0.35.0
 
-      - name: Strict kernel build (AArch64)
-        run: CROSS=aarch64-linux-gnu- python3 tools/build.py -B build/ci -j4 --strict
+      - name: The kernel of this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: dist
+
+      - name: Lay it out like a build directory
+        run: |
+          mkdir -p build/ci/elfapps
+          mv dist/kernel8.img dist/kernel8.elf build/ci/
+          mv dist/*.elf build/ci/elfapps/
 
       - name: Cache verified zcode sources for offline tests
         run: |

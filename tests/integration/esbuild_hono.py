@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         ts, done, serve,
         r"serial mv /sd/h/dist/index.js /sd/missing.js\n; sleep 0.4",
         js, done, serve,
-        r"serial cores\n; waitnew jobs running: 0; sleep 0.3",
+        r"serial cores\n; waitnew limit 4 of 4 cores; sleep 0.3",
     ]
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
                              "--sd", card, "--timeout", "30", "--run", "; ".join(steps)],

@@ -3,6 +3,7 @@
  * instead of names that are missing. */
 #include "natives.h"
 #include "glconst.h"
+#include <cz/proc.h>
 #include <cz/kernel.h>
 #include <math.h>
 #include <stdio.h>
@@ -41,7 +42,7 @@ N(tglFragmentShader)
         if (RUN->shaders[n]->hash == hash && RUN->shaders[n]->len == len) { ret->u = CZ_V3D_FS_USER + n; return; }
     if (n == TGL_SHADERS) { tgl_trap(vm, "tglFragmentShader: at most %d shaders", TGL_SHADERS); return; }
     sl_job_t j = { .src = src, .len = len, .err.msg = "out of memory" };
-    cz_thread_t *th = cz_thread_create("shader", sl_job, &j, SL_STACK, cz_thread_get_prio(cz_thread_self()));
+    cz_thread_t *th = cz_proc_thread_create("shader", sl_job, &j, SL_STACK, cz_thread_get_prio(cz_thread_self()));
     if (th) cz_thread_join(th);
     sl_prog_t *p = j.p;
     if (!p) {

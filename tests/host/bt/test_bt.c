@@ -157,7 +157,7 @@ static void test_scan(void)
 {
     cz_bt_device_t d[16];
     int n = cz_bt_scan(d, 16, 5000);
-    CHECK_EQ(n, 3);
+    CHECK_EQ(n, 4);
     bool hp = false, kb = false, ph = false;
     for (int i = 0; i < n; i++) {
         if (!strcmp(d[i].name, "CZ Headphones")) {
@@ -191,7 +191,7 @@ static void test_scan(void)
     CHECK(cz_bt_find("nothing", a) < 0);
     /* a short scan again still finds everyone, inquiry was cancelled cleanly */
     n = cz_bt_scan(d, 16, 2000);
-    CHECK_EQ(n, 3);
+    CHECK_EQ(n, 4);
     CHECK_EQ(sim().unknown_cmds, 0);
 }
 
@@ -384,7 +384,7 @@ static void test_l2cap(void)
     u16 h = bt_handle_of_addr(HP);
     CHECK(h != 0xFFFF);
     bt_l2cap_chan_t *c = NULL;
-    CHECK(bt_l2cap_connect(h, L2CAP_PSM_SDP, &c, 3000) == -CZ_ECONNREFUSED);
+    CHECK(bt_l2cap_connect(h, 0x1001, &c, 3000) == -CZ_ECONNREFUSED);
     CHECK_EQ(bt_l2cap_connect(h, L2CAP_PSM_AVDTP, &c, 3000), 0);
     CHECK(c && c->state == L2CAP_ST_OPEN);
     CHECK_EQ(c->rmtu, 895);
@@ -393,6 +393,7 @@ static void test_l2cap(void)
 }
 
 void test_a2dp(void);   /* test_a2dp.c */
+void test_hid(void);    /* test_hid.c */
 
 int main(void)
 {
@@ -411,6 +412,7 @@ int main(void)
     test_name_and_power();
     test_l2cap();
     test_a2dp();
+    test_hid();
     bt_sim_stats_t s = sim();
     printf("sim: %u commands, %u events, %u unknown commands\n", s.cmds, s.events, s.unknown_cmds);
     printf("%s: %d checks, %d failures\n", fails ? "FAILED" : "PASSED", checks, fails);

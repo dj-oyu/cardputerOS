@@ -5,7 +5,7 @@
  * (third_party/microlink/wireguard_lwip), the Noise ts2021 control handshake
  * from the vendored ml_noise.c, DISCO endpoint discovery from the same packet
  * format as upstream ml_wg_mgr.c, and TLS for the control plane from the
- * minimal Mbed TLS client in third_party/mbedtls.
+ * TLS client of net/tls.
  *
  * Settings (documented in docs/USAGE.md and config/settings.ini):
  *   tailscale.enabled      0 by default. Disabled means: no thread, no timer,
@@ -13,7 +13,7 @@
  *   tailscale.authkey      "" by default. NEVER printed or logged anywhere by
  *                          this module - status shows only <set>/<empty>.
  *   tailscale.hostname     "cardputer-zero"
- *   tailscale.derp_region  20 (Tokyo); any DERP region id is accepted.
+ *   tailscale.derp_region  0: the nearest DERP region; else its id (7 = Tokyo).
  *
  * What is verified end-to-end and what is not is stated in
  * docs/modules/tailscale.md; nothing here claims a connected tailnet unless
@@ -55,7 +55,9 @@ typedef struct {
     bool     authkey_set;        /* only: a key exists; never its value */
     bool     enabled;            /* settings tailscale.enabled */
     char     hostname[64];       /* tailscale.hostname */
-    int      derp_region;        /* tailscale.derp_region */
+    int      derp_region;        /* the DERP region where peers reach us, 0 = none yet */
+    char     derp_code[8];       /* "tok" */
+    bool     derp_up;            /* connected to it */
     u32      vpn_ip;             /* own 100.x.y.z, network byte order; 0 = none */
     int      peer_count;         /* online peers known from the last map */
     char     last_error[48];     /* human summary, no secrets; empty if none */
@@ -81,9 +83,6 @@ int cz_tailscale_status(cz_tailscale_status_t *out);
  * "npc.example.ts.net" but "npcx" and "example.ts.net" do not.
  * Returns 0 and *ip_out, or -CZ_ENOENT when no peer answers to the name. */
 int cz_tailscale_resolve(const char *name, u32 *ip_out);
-
-/* Number of online peers (0 when disabled or disconnected). */
-int cz_tailscale_peer_count(void);
 
 /* Redact anything that looks like a credential out of a log line, so a
  * captured console can never carry the auth key: keys named authkey /

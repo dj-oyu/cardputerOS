@@ -34,7 +34,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     ]
     modes = ("worker", "cancel", "parked", "worker") if args.resident else ()
     if args.resident:
-        steps.insert(-1, r"serial schedprobe\n; waitnew resident scheduler passed; sleep 0.3; serial cores\n; waitnew jobs running: 0; sleep 0.3")
+        steps.insert(-1, r"serial schedprobe\n; waitnew resident scheduler passed; sleep 0.3; serial cores\n; waitnew limit 4 of 4 cores; sleep 0.3")
         steps.insert(-1, r"serial goprobe worker\n; waitnew G3 heap ok; sleep 0.3")
     steps[3:3] = [rf"serial goprobe {mode}\n; waitnew G3 heap ok; sleep 0.3" for mode in modes]
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
@@ -46,27 +46,25 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     if args.resident:
         assert re.search(r'hash_core [123]', log.rsplit("TamaGo image mismatch", 1)[-1])
         assert re.search(r"low ready us [1-9]\d*", log)
-        assert re.search(r"resident [123] run [1-9]\d* wait [1-9]\d* paused [1-9]\d* us", log)
         modes += ("worker",)
     assert log.count("G1 starting TamaGo") == 2
     assert len(re.findall(r"G2 hello from TamaGo go\S+ 1\b", log)) == 2 + len(modes)
     stats = re.findall(r"G3 messages 2048 gc (\d+) allocated (\d+) live (\d+)", log)
-    assert len(stats) == 2 + modes.count("worker")
+    assert len(stats) == 2 + modes.count("worker") + modes.count("parked")
     for gc, allocated, live in stats:
         assert int(gc) > 0 and int(allocated) >= 16 << 20 and 0 < int(live) < 1 << 20
-    assert log.count("G3 timer ok") == len(stats)
+    assert log.count("G3 timer ok") == 2 + modes.count("worker")
     assert len(re.findall(r"G3 exit=0 yields=32 switches=32 rounds=32 sleeps=[1-9]\d*", log)) == 2
     assert log.count("G3 heap ok") == 2 + len(modes)
-    rows = re.findall(r"G35 core=([123]) irq=([1-9]\d*) paused=1 resumed=(\d) compute=([a-f0-9]+) "
+    rows = re.findall(r"G35 core=([123]) compute=([a-f0-9]+) "
                       r"requests=[1-9]\d* yields=(\d+) sleeps=(\d+) exit=(\d+)", log)
     assert len(rows) == len(modes)
-    for mode, (core, irq, resumed, mask, points, sleeps, code) in zip(modes, rows):
-        assert int(mask, 16) and not int(mask, 16) & (1 | 1 << int(core))
-        assert int(resumed) == (mode != "parked")
+    for mode, (core, mask, points, sleeps, code) in zip(modes, rows):
+        assert int(mask, 16) & ~1 and not int(mask, 16) & 1 << int(core)
         if mode == "worker":
             assert code == "0" and points == "32" and int(sleeps) > 0
         else:
-            assert code == "130" and 0 < int(points) < 32
+            assert code == "130" and 0 < int(points) < (33 if mode == "parked" else 32)
     assert "TamaGo image mismatch" in log
     assert "PPID" in log and "goprobe" not in log.rsplit("PPID", 1)[-1]
     print("TamaGo G1-G3.5 passed" if modes else "TamaGo G1-G3 passed")

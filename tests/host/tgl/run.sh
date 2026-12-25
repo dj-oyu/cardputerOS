@@ -25,8 +25,8 @@ done
 # v3dbench.c carries the app's code unchanged, comments too
 python3 - <<'PY'
 sketch = open("examples/tinygl/v3dbench.c", encoding="utf-8").read()
-mark = "// ---- userapps/v3d_bench/v3d_bench.c, unchanged ----\n"
-app = open("userapps/v3d_bench/v3d_bench.c", encoding="utf-8").read()
+mark = "// ---- apps/v3dbench/v3d_bench.c, unchanged ----\n"
+app = open("apps/v3dbench/v3d_bench.c", encoding="utf-8").read()
 copy = sketch.split(mark)[1].split("// ---- end ----")[0]
 lines = [l for l in copy.split("\n") if l]
 have = iter([l for l in app.split("\n") if l])
@@ -35,7 +35,7 @@ assert len(lines) > 300 and not missing, missing[:3]
 PY
 all() { for p in $PIDS; do wait $p; done; PIDS=; }      # one failure fails the suite
 PIDS=
-$CC -std=gnu11 -O2 -w -ffp-contract=off -Iinclude -Iuserapps/v3d_bench $EXTRA -c tests/host/tgl/bench_app.c -o $OUT/bench_app.o
+$CC -std=gnu11 -O2 -w -ffp-contract=off -Iinclude -Iapps/v3dbench $EXTRA -c tests/host/tgl/bench_app.c -o $OUT/bench_app.o
 $CC $FLAGS -O2 -ffp-contract=off $EXTRA $SRC $OBJ -lm -o $OUT/bench_tgl & PIDS="$PIDS $!"
 $CC $FLAGS -O1 $SANITIZE $EXTRA -ffp-contract=off -DCZ_V3D_HOST_TEST -Idrivers/vc -Itests/host/v3d tests/host/tgl/test_gpu.c $OUT/bench_app.o \
     tests/host/v3d/mock_regs.c tests/host/v3d/shim.c drivers/vc/v3d.c drivers/vc/v3d_tex.c gui/tinygl/gl_frontend.c \

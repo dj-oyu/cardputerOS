@@ -26,14 +26,16 @@ int tgl_shader_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_bin
     cz_v3d_pass_t pass = { .target = target, .out_rgb565 = target ? NULL : (u16 *)(uintptr_t)cz_gl_output(r->gl), .w = r->w, .h = r->h };
     u32 w = (u32)r->w, h = (u32)r->h, in[SL_MAX_INPUTS];
     if (target) cz_v3d_tex_size(target, 0, &w, &h);
-    const int rc = tgl_load_shader(p, target != 0);
-    if (rc) return rc;
     sl_inputs(p, u, r->t, r->m.frames, bind, (int)w, (int)h, in);
     pass.uniforms = in;
     pass.num_uniforms = p->inputs;
     memcpy(pass.tex, bind->tex, sizeof(pass.tex));
     memcpy(pass.linear, bind->linear, sizeof(pass.linear));
-    return cz_v3d_user_pass(&pass, NULL);
+    cz_v3d_lock();              /* an app may use the V3D too: this program with this pass */
+    int rc = tgl_load_shader(p, target != 0);
+    if (!rc) rc = cz_v3d_user_pass(&pass, NULL);
+    cz_v3d_unlock();
+    return rc;
 }
 
 bool tgl_textures_there(tgl_vm_t *vm, const char *name, const sl_prog_t *p, int target)

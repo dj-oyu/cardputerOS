@@ -8,10 +8,9 @@ python3 tools/build.py -B build/gitfs-check --strict -D CZ_CZGITFS
 python3 tests/integration/czgitfs.py -B build/gitfs-check
 ```
 
-対応カーネルと同じビルド先の apps/czgit.app を組で使う。通常ビルドは変更なし。
+通常ビルドは変更なし。
 CZ_CZGITFS は CZ_CZGIT も有効にし、カーネル側の SQLite と /wt を
-examples/czgitfs の軽量な SD アプリがポート経由で使用する。
-従来アプリとは同じアプリ名なので同時にインストールしない。
+カーネル内のアプリ czgit とシェルコマンドがポート経由で使用する。
 空の試験環境では `czgit init` で /sd/czvfs.db を作り、`czgit checkout main perf`
 の後に `cd /wt/perf`。従来の /sd/czgit.db と /sd/wt は移行しない。
 
@@ -511,7 +510,7 @@ czgit commit -m "Reject frames with a bad CRC"
 
 ~~~text
 エディタ・シェル・コンパイラ → OS VFS → /wt バックエンド ─┐
-czgit.app の CLI・GUI ──────────────────────────────────┤
+czgit の CLI・GUI ────────────────────────────────────┤
                                                        ↓
                               共通ストア → SQLite → /sd
 ~~~

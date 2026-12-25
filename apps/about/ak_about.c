@@ -102,7 +102,7 @@ void ak_about_build(ak_page_t *p)
     }
 
     ak_row_add(p, AK_ROW_HEADER, R_H_NET, "NETWORK");
-    char ip[20];
+    char ip[AK_IP_STR];
     r = ak_row_add(p, AK_ROW_INFO, R_IP, "IP address");
     if (ak_ip_string(ip, sizeof ip))
         ak_row_value(r, "%s", ip);

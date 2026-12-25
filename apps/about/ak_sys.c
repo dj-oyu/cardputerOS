@@ -74,8 +74,16 @@ bool ak_ip_string(char *out, size_t n)
     if (!AK_HAVE(cz_net_info))
         return false;
     cz_netinfo_t ni = { 0 };
-    if (cz_net_info(&ni) < 0 || !ni.has_ip || !ni.up)   /* lwIP keeps the address after link down */
+    if (cz_net_info(&ni) < 0 || !ni.up)   /* lwIP keeps the address after link down */
         return false;
+    if (!ni.has_ip) {                     /* an IPv6-only network */
+        cz_netinfo6_t n6;
+        char s[CZ_IPADDR_STRLEN];
+        if (n < AK_IP_STR || !AK_HAVE(cz_net_info6) || cz_net_info6(&n6) < 0 || !n6.has_ip6 || n6.naddr < 1)
+            return false;
+        snprintf(out, n, "%s", cz_ipaddr_to_str(&n6.addr[0], s));
+        return true;
+    }
     const u8 *b = (const u8 *)&ni.ip;     /* network byte order = memory order */
     snprintf(out, n, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
     return true;

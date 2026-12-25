@@ -2,7 +2,18 @@
  *
  * Guest network 10.0.2.0/24: guest 10.0.2.15 (DHCP), gateway/host 10.0.2.2,
  * DNS 10.0.2.3.  Host forwards: 127.0.0.1:2222 -> guest:22 (sshd) plus
- * configurable extras.  Frames only pass while czpv_net.link_up is set (the
+ * configurable extras.
+ *
+ * IPv6 (libslirp answers router solicitations): prefix fd43:5a::/64, router and
+ * host ::2, DNS ::3.  The prefix is a unique local one, so the guest prefers
+ * IPv4 for the internet.  For tests, from the environment of the helper:
+ *   CZEMU_NET6=off|PREFIX::     no IPv6, or another /64 (2001:db8:43:5a::)
+ *   CZEMU_NET4=off              an IPv6-only network
+ *   CZEMU_DNS=NAME=ADDR,...     answered here instead of by the host's DNS
+ *                               (NAME alone: exists, without addresses)
+ *   CZEMU_BLACKHOLE=ADDR,...    frames of the guest to these are dropped
+ *
+ * Frames only pass while czpv_net.link_up is set (the
  * WiFi simulator raises it on association, or the config forces it). */
 #define _DARWIN_C_SOURCE 1
 #include "internal.h"
@@ -14,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -23,6 +35,7 @@
 
 #define GUEST_IP "10.0.2.15"
 #define MAX_FWD 32
+#define PREFIX6 "fd43:5a::"
 
 struct ntimer {
     struct ntimer *next;
@@ -46,6 +59,7 @@ struct czemu_net {
     int ssh_port;
     uint32_t last_link;
     uint64_t frames_in, frames_out;
+    const char *dns, *blackhole;         /* environment, see above */
 };
 
 const char *czemu_net_forwards(czemu_net_t *n) { return n->fwd_text; }
@@ -72,6 +86,35 @@ static const char *dhcp_type(const uint8_t *opt, size_t len)
         i += 2u + l;
     }
     return "BOOTP";
+}
+
+static void trace_ip6(char *buf, size_t cap, const uint8_t *p, size_t pl)
+{
+    char s[INET6_ADDRSTRLEN], d[INET6_ADDRSTRLEN], t[INET6_ADDRSTRLEN] = "";
+    inet_ntop(AF_INET6, p + 8, s, sizeof(s));
+    inet_ntop(AF_INET6, p + 24, d, sizeof(d));
+    const uint8_t *l4 = p + 40;
+    size_t l4len = pl - 40;
+    if (p[6] == 58 && l4len >= 4) {
+        const char *k = l4[0] == 128 ? "echo-request" : l4[0] == 129 ? "echo-reply" : l4[0] == 133 ? "RS" :
+                        l4[0] == 134 ? "RA" : l4[0] == 135 ? "NS" : l4[0] == 136 ? "NA" : l4[0] == 2 ? "too-big" :
+                        l4[0] == 1 ? "unreachable" : "type";
+        if ((l4[0] == 135 || l4[0] == 136) && l4len >= 24)
+            inet_ntop(AF_INET6, l4 + 8, t, sizeof(t));
+        snprintf(buf, cap, "ICMP6 %s %s%s%s -> %s", k, t, *t ? " " : "", s, d);
+    } else if ((p[6] == 6 && l4len >= 20) || (p[6] == 17 && l4len >= 8)) {
+        int sp = l4[0] << 8 | l4[1], dp = l4[2] << 8 | l4[3];
+        if (p[6] == 6)
+            snprintf(buf, cap, "TCP6 [%s]:%d -> [%s]:%d [%s%s%s%s%s] len %zu", s, sp, d, dp, l4[13] & 2 ? "S" : "",
+                     l4[13] & 16 ? "." : "", l4[13] & 8 ? "P" : "", l4[13] & 1 ? "F" : "", l4[13] & 4 ? "R" : "",
+                     l4len - (size_t)((l4[12] >> 4) * 4));
+        else
+            snprintf(buf, cap, "%s [%s]:%d -> [%s]:%d len %zu",
+                     sp == 53 || dp == 53 ? "DNS6" : sp == 547 || dp == 547 ? "DHCP6" : "UDP6", s, sp, d, dp,
+                     l4len - 8);
+    } else {
+        snprintf(buf, cap, "IPv6 next %d %s -> %s", p[6], s, d);       /* 0 = hop-by-hop: MLD */
+    }
 }
 
 static void trace_frame(czemu_net_t *n, const char *dir, const uint8_t *f, size_t len)
@@ -123,8 +166,9 @@ static void trace_frame(czemu_net_t *n, const char *dir, const uint8_t *f, size_
         } else {
             snprintf(buf, sizeof(buf), "IPv4 proto %d %s -> %s", p[9], s, d);
         }
-    } else if (et == 0x86dd) {
-        snprintf(buf, sizeof(buf), "IPv6 (%zu bytes)", len);
+    } else if (et == 0x86dd && pl >= 40) {
+        size_t tot = 40 + (size_t)(p[4] << 8 | p[5]);
+        trace_ip6(buf, sizeof(buf), p, tot < pl ? tot : pl);
     } else {
         snprintf(buf, sizeof(buf), "ethertype 0x%04x (%zu bytes)", et, len);
     }
@@ -173,6 +217,150 @@ static int rx_put(czemu_net_t *n, const uint8_t *frame, size_t len)
     return 0;
 }
 
+/* ------------------------------------------------------------------------ */
+/* test hooks: names and unreachable addresses                               */
+
+/* Is addr (family, bytes) in the comma-separated list? */
+static int listed(const char *list, int af, const uint8_t *addr)
+{
+    char item[64];
+    while (list && *list) {
+        size_t l = strcspn(list, ",");
+        uint8_t a[16];
+        if (l < sizeof(item)) {
+            memcpy(item, list, l);
+            item[l] = 0;
+            if (inet_pton(af, item, a) == 1 && !memcmp(a, addr, af == AF_INET ? 4 : 16))
+                return 1;
+        }
+        list += l + (list[l] == ',');
+    }
+    return 0;
+}
+
+static uint32_t sum16(const uint8_t *p, size_t n, uint32_t s)
+{
+    for (size_t i = 0; i < n; i++)
+        s += i & 1 ? p[i] : (uint32_t)p[i] << 8;
+    return s;
+}
+
+static uint16_t fold(uint32_t s)
+{
+    while (s >> 16)
+        s = (s & 0xffff) + (s >> 16);
+    return (uint16_t)~s;
+}
+
+/* Answer a DNS query for a name of CZEMU_DNS.  Returns 1 when done. */
+static int dns_answer(czemu_net_t *n, const uint8_t *f, size_t len)
+{
+    int v6 = f[12] == 0x86;
+    const uint8_t *ip = f + 14;
+    size_t ihl = v6 ? 40 : (size_t)(ip[0] & 15) * 4, off = 14 + ihl;
+    if (len < off + 8 + 12 + 5 || ip[v6 ? 6 : 9] != 17 || f[off + 2] || f[off + 3] != 53)
+        return 0;
+    const uint8_t *q = f + off + 8;
+    size_t ql = (size_t)(f[off + 4] << 8 | f[off + 5]);
+    if (ql < 8 + 12 + 5 || off + ql > len || q[4] || q[5] != 1)
+        return 0;
+    ql -= 8;
+    char name[256];
+    size_t i = 12, o = 0;
+    while (i < ql && q[i]) {
+        size_t l = q[i++];
+        if (l > 63 || i + l >= ql || o + l + 2 > sizeof(name))
+            return 0;
+        if (o)
+            name[o++] = '.';
+        memcpy(name + o, q + i, l);
+        o += l;
+        i += l;
+    }
+    name[o] = 0;
+    if (i + 5 > ql)
+        return 0;
+    size_t qend = i + 5;
+    int type = q[i + 1] << 8 | q[i + 2];
+
+    uint8_t r[1024];
+    if (off + 8 + qend + 28 > sizeof(r))
+        return 0;
+    memcpy(r, f, off + 8 + qend);
+    uint8_t *a = r + off + 8 + qend;
+    int known = 0, count = 0;
+    for (const char *t = n->dns; t && *t;) {
+        char item[256];
+        size_t l = strcspn(t, ",");
+        if (l < sizeof(item)) {
+            memcpy(item, t, l);
+            item[l] = 0;
+            char *eq = strchr(item, '=');
+            if (eq)
+                *eq++ = 0;
+            uint8_t b[16];
+            if (!strcasecmp(item, name)) {
+                known = 1;
+                int af = type == 1 ? AF_INET : type == 28 ? AF_INET6 : 0;
+                size_t al = type == 1 ? 4 : 16;
+                if (eq && af && !count && inet_pton(af, eq, b) == 1) {
+                    const uint8_t h[12] = {0xc0, 12, 0, (uint8_t)type, 0, 1, 0, 0, 0, 5, 0, (uint8_t)al};
+                    memcpy(a, h, 12);
+                    memcpy(a + 12, b, al);
+                    a += 12 + al;
+                    count++;
+                }
+            }
+        }
+        t += l + (t[l] == ',');
+    }
+    if (!known)
+        return 0;
+    uint8_t *d = r + off + 8;
+    d[2] = 0x81;                                 /* response, recursion */
+    d[3] = 0x80;
+    d[7] = (uint8_t)count;
+    d[9] = d[11] = 0;
+    memcpy(r, f + 6, 6);
+    memcpy(r + 6, f, 6);
+    size_t al = v6 ? 16 : 4, sa = 14 + (v6 ? 8u : 12u), rl = (size_t)(a - r), ul = rl - off;
+    memcpy(r + sa, f + sa + al, al);
+    memcpy(r + sa + al, f + sa, al);
+    memcpy(r + off, f + off + 2, 2);
+    memcpy(r + off + 2, f + off, 2);
+    r[off + 4] = (uint8_t)(ul >> 8);
+    r[off + 5] = (uint8_t)ul;
+    r[off + 6] = r[off + 7] = 0;
+    if (v6) {
+        r[18] = (uint8_t)(ul >> 8);
+        r[19] = (uint8_t)ul;
+        uint16_t c = fold(sum16(r + off, ul, sum16(r + sa, 32, (uint32_t)ul + 17)));
+        c = c ? c : 0xffff;
+        r[off + 6] = (uint8_t)(c >> 8);
+        r[off + 7] = (uint8_t)c;
+    } else {
+        r[16] = (uint8_t)((rl - 14) >> 8);
+        r[17] = (uint8_t)(rl - 14);
+        r[24] = r[25] = 0;
+        uint16_t c = fold(sum16(r + 14, ihl, 0));
+        r[24] = (uint8_t)(c >> 8);
+        r[25] = (uint8_t)c;
+    }
+    rx_put(n, r, rl);
+    return 1;
+}
+
+/* Returns 1 when the frame does not go to libslirp. */
+static int test_hook(czemu_net_t *n, const uint8_t *f, size_t len)
+{
+    int v6 = f[12] == 0x86 && f[13] == 0xdd, v4 = f[12] == 8 && f[13] == 0;
+    if ((!v4 && !v6) || len < 14u + (v6 ? 40u : 20u))
+        return 0;
+    if (listed(n->blackhole, v6 ? AF_INET6 : AF_INET, f + (v6 ? 38 : 30)))
+        return 1;
+    return n->dns && dns_answer(n, f, len);
+}
+
 static void tx_drain(czemu_net_t *n)
 {
     uint32_t slots, ssize;
@@ -195,7 +383,7 @@ static void tx_drain(czemu_net_t *n)
             if (n->e->cfg.trace_net)
                 trace_frame(n, "g->h", frame, len);
 #ifdef CZEMU_HAVE_SLIRP
-            if (n->slirp)
+            if (n->slirp && !test_hook(n, frame, len))
                 slirp_input(n->slirp, frame, (int)len);
 #endif
         } else {
@@ -387,6 +575,25 @@ static int add_fwd(czemu_net_t *n, int udp, const char *haddr, int hport, const 
                    int fallback)
 {
     struct in_addr h, g;
+#if SLIRP_CHECK_VERSION(4, 7, 0)
+    if (gaddr && *gaddr == '[') {               /* the guest's IPv6 address: from [::1] */
+        struct sockaddr_in6 h6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)hport)};
+        struct sockaddr_in6 g6 = {.sin6_family = AF_INET6, .sin6_port = htons((uint16_t)gport)};
+        char a[64];
+        snprintf(a, sizeof(a), "%.*s", (int)strcspn(gaddr + 1, "]"), gaddr + 1);
+        h6.sin6_addr = in6addr_loopback;
+        if (inet_pton(AF_INET6, a, &g6.sin6_addr) != 1 ||
+            slirp_add_hostxfwd(n->slirp, (struct sockaddr *)&h6, sizeof(h6), (struct sockaddr *)&g6, sizeof(g6),
+                               SLIRP_HOSTFWD_V6ONLY | (udp ? SLIRP_HOSTFWD_UDP : 0))) {
+            czemu_logf(n->e, "hostfwd: cannot forward [::1]:%d to %s:%d", hport, gaddr, gport);
+            return -1;
+        }
+        size_t l = strlen(n->fwd_text);
+        snprintf(n->fwd_text + l, sizeof(n->fwd_text) - l, "%s [::1]:%d -> %s:%d\n", udp ? "udp" : "tcp", hport,
+                 gaddr, gport);
+        return hport;
+    }
+#endif
     if (!haddr || !*haddr)
         haddr = "127.0.0.1";
     if (!gaddr || !*gaddr)
@@ -414,7 +621,8 @@ static int add_fwd(czemu_net_t *n, int udp, const char *haddr, int hport, const 
     return port;
 }
 
-/* "[tcp|udp:][haddr]:hport-[gaddr]:gport" or "hport:gport" or "hport-gport" */
+/* "[tcp|udp:][haddr]:hport-[gaddr]:gport" or "hport:gport" or "hport-gport";
+ * an IPv6 gaddr is written in brackets ("tcp:8022-[fd43:5a::1]:22") */
 static void parse_fwd(czemu_net_t *n, const char *spec)
 {
     char s[256];
@@ -479,11 +687,26 @@ czemu_net_t *czemu_net_new(czemu_t *e)
     memset(&cfg, 0, sizeof(cfg));
     cfg.version = SLIRP_CONFIG_VERSION_MAX >= 6 ? 6 : 4;
     cfg.restricted = 0;
-    cfg.in_enabled = true;
+    const char *p4 = getenv("CZEMU_NET4");
+    cfg.in_enabled = !p4 || strcmp(p4, "off");
     inet_pton(AF_INET, "10.0.2.0", &cfg.vnetwork);
     inet_pton(AF_INET, "255.255.255.0", &cfg.vnetmask);
     inet_pton(AF_INET, "10.0.2.2", &cfg.vhost);
-    cfg.in6_enabled = false;
+    n->dns = getenv("CZEMU_DNS");
+    n->blackhole = getenv("CZEMU_BLACKHOLE");
+    const char *p6 = getenv("CZEMU_NET6");
+    if (!p6 || !*p6)
+        p6 = PREFIX6;
+    cfg.in6_enabled = inet_pton(AF_INET6, p6, &cfg.vprefix_addr6) == 1;
+    if (cfg.in6_enabled) {
+        cfg.vprefix_len = 64;
+        memset(&cfg.vprefix_addr6.s6_addr[8], 0, 8);
+        cfg.vhost6 = cfg.vnameserver6 = cfg.vprefix_addr6;
+        cfg.vhost6.s6_addr[15] = 2;
+        cfg.vnameserver6.s6_addr[15] = 3;
+    } else if (strcmp(p6, "off")) {
+        czemu_logf(e, "CZEMU_NET6: bad prefix '%s', no IPv6", p6);
+    }
     cfg.vhostname = "cardputer";
     inet_pton(AF_INET, GUEST_IP, &cfg.vdhcp_start);
     inet_pton(AF_INET, "10.0.2.3", &cfg.vnameserver);

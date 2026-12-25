@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <setjmp.h>
+#include <cz/proc.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/tty.h>
@@ -373,7 +374,7 @@ static int cmd_python(cz_tty_t *t, int argc, char **argv)
         s->stack_size = 64 * 1024;
 
     busy = s;
-    cz_thread_t *th = cz_thread_create("python", python_thread, s, s->stack_size, CZ_PRIO_NORMAL);
+    cz_thread_t *th = cz_proc_thread_create("python", python_thread, s, s->stack_size, CZ_PRIO_NORMAL);
     int rc;
     if (!th) {
         cz_tty_puts(t, "python: cannot start the interpreter thread (out of memory)\n");

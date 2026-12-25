@@ -1,6 +1,6 @@
 /* Cooperative scheduler, wait queues, mutexes, semaphores, sleep.
  *
- * Core 0 only (cores 1-3 run pool units, see pool.c), no preemption.  The scheduler state is protected by
+ * Core 0 only (cores 1-3 just compute: smp.c), no preemption.  The scheduler state is protected by
  * masking IRQs, because IRQ handlers may wake threads.  When nothing is
  * runnable the scheduler idles in place with WFI (tickless: the generic timer
  * is programmed for the earliest sleeper, or switched off if there is none).
@@ -60,10 +60,27 @@ struct cz_thread {
     cz_waitq_t joiners;
     u64        cpu_us;
     u32        timer_wakes;  /* woken by the timer (sleep / wait timeout end) */
+    uintptr_t  wait_pc;      /* caller of the sleep / timed wait it is in */
+    uintptr_t  timer_pc;     /* wait_pc of the last timer wakeup (`wakeups`) */
     u64        run_start;
+    void      *local[CZ_TLS_SLOTS];  /* cz_thread_local(); inherited at create */
     char       name[24];
+    /* a thread that runs an ELF app at EL0 (services/elf) */
+    void      *user;         /* cz_thread_set_user(); not inherited */
+    bool       hog;          /* did not yield: preempted, at the lowest priority */
+    bool       abort;        /* to end instead of going back to EL0 */
+    bool       intr;         /* in a wait that abort may cut short */
+    u64        gave_us;      /* when it last gave the CPU away by itself */
 };
 
+/* the guard's check (guard.c): how long a thread may run without yielding
+ * before it is looked at, and the time slice of one that was stopped */
+#define GUARD_MS      100
+#define GUARD_HOG_MS  10
+
+static bool guard_armed;
+static bool wake_aborted(cz_thread_t *t);
+static bool thread_alive(cz_thread_t *t);
 static cz_list_t ready_q[NPRIO];
 static cz_list_t sleepers;
 static cz_list_t all_threads;
@@ -76,7 +93,9 @@ static u64 idle_us;
 static cz_idle_hook_t idle_hook;
 static int irq_depth;
 static u64 ctx_switches;
+#ifdef CZ_OXIDE_METRICS
 static u64 max_ready_us[NPRIO];
+#endif
 static u64 timer_irqs;
 static u32 nthreads;
 /* CPU load window */
@@ -87,12 +106,10 @@ static u64 *exc_stack_canary;
 /* ------------------------------------------------------------------------ */
 cz_irqflags_t cz_irq_save(void)
 {
-    /* Nearly every kernel service masks IRQs, and that protects it only on core
-     * 0: a unit that calls one on a worker core stops here (smp.c panics). */
-    if (CZ_UNLIKELY(cz_core_id()))
-        __asm__ volatile("brk #0");
     u64 f;
-    __asm__ volatile("mrs %0, daif\n msr daifset, #3" : "=r"(f) :: "memory");
+    /* leave FIQs on: the guard (or the stall check) must see masked sections
+     * that hang too.  Its handler only reads there. */
+    __asm__ volatile("mrs %0, daif\n msr daifset, #2" : "=r"(f) :: "memory");
     return f;
 }
 
@@ -114,6 +131,39 @@ void *cz_thread_swap_context(void *next)
     return previous;
 }
 const char *cz_thread_name(cz_thread_t *t) { return t ? t->name : "?"; }
+
+void *cz_thread_local(int slot)
+{
+    if (slot < 0 || slot >= CZ_TLS_SLOTS || !current)
+        return NULL;
+    return current->local[slot];
+}
+
+void cz_thread_set_local(cz_thread_t *t, int slot, void *v)
+{
+    if (!t)
+        t = current;
+    if (t && slot >= 0 && slot < CZ_TLS_SLOTS)
+        t->local[slot] = v;
+}
+int cz_thread_local_replace(int slot, void *old, void *v)
+{
+    if (slot < 0 || slot >= CZ_TLS_SLOTS)
+        return 0;
+    int n = 0;
+    cz_irqflags_t f = cz_irq_save();
+    cz_list_t *pos;
+    cz_list_for_each(pos, &all_threads) {
+        cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
+        if (t->local[slot] == old) {
+            t->local[slot] = v;
+            n++;
+        }
+    }
+    cz_irq_restore(f);
+    return n;
+}
+
 void cz_set_idle_hook(cz_idle_hook_t hook) { idle_hook = hook; }
 u64 cz_idle_time_us(void) { return idle_us; }
 u64 cz_ctx_switches(void) { return ctx_switches; }
@@ -210,9 +260,13 @@ static void set_effective(cz_thread_t *t, int prio)
     }
 }
 
-/* base priority, raised to the highest waiter of any mutex t holds */
+/* Base priority, raised to the highest waiter of any mutex t holds.  A hog stays at the lowest: it was
+ * stopped at EL0, where the only mutex it holds is the one its app's other threads wait for (services/elf,
+ * p->run), and those must not lend it their priority over the rest of the system. */
 static int pi_compute(cz_thread_t *t)
 {
+    if (t->hog)
+        return CZ_PRIO_LOW;
     int p = t->base_prio;
     cz_list_t *mp, *wp;
     if (!t->owned.next)
@@ -282,6 +336,7 @@ static bool expire_sleepers(void)
         t->in_sleep_list = false;
         changed = true;
         t->timer_wakes++;
+        t->timer_pc = t->wait_pc;
 #ifdef CZ_WAKE_TRACE
         if (now > CZ_WAKE_TRACE_FROM && now < CZ_WAKE_TRACE_FROM + 10000000)
             cz_printk("[wake] thread %s\n", t->name);
@@ -309,38 +364,42 @@ void cz_sched_timer_irq(void)
         sleep_list_reprogram();
 }
 
-/* At a cooperative boundary, give the oldest overdue queue head a
- * turn. Never bypass realtime. IRQ handlers only append to ready queues. */
+/* The next thread is the head of the highest queue, except that the thread of
+ * a lower queue that waits the longest gets one turn once it is overdue.  Never
+ * before realtime, and never a hog (cz_thread_user_resched): those only run when nobody
+ * else wants to.  That thread, ready before `since` at a priority below `top`,
+ * or NULL.  IRQ handlers only append to the queues: volatile loads suffice. */
 #define READY_AGE_US 16000u
-static int aged_priority(int top)
+static cz_thread_t *overdue(int top, u64 since)
 {
-    if (top == CZ_PRIO_REALTIME) return top;
-    int chosen = top;
-    u64 oldest = 0;
+    cz_thread_t *old = NULL;
+    if (top == CZ_PRIO_REALTIME)
+        return NULL;
     for (int p = top - 1; p >= 0; p--) {
-        cz_list_t *head = *(cz_list_t *volatile *)&ready_q[p].next;
-        if (head == &ready_q[p]) continue;
-        u64 since = CZ_CONTAINER_OF(head, cz_thread_t, node)->ready_since;
-        if (chosen == top || since < oldest) {
-            chosen = p;
-            oldest = since;
+        cz_list_t *n = *(cz_list_t *volatile *)&ready_q[p].next;
+        while (n != &ready_q[p] && CZ_CONTAINER_OF(n, cz_thread_t, node)->hog)
+            n = *(cz_list_t *volatile *)&n->next;
+        if (n == &ready_q[p])
+            continue;
+        cz_thread_t *t = CZ_CONTAINER_OF(n, cz_thread_t, node);
+        if (t->ready_since < since) {
+            old = t;
+            since = t->ready_since;
         }
     }
-    if (chosen == top || cz_time_us() - oldest < READY_AGE_US) return top;
-    return chosen;
+    return old && cz_time_us() - since >= READY_AGE_US ? old : NULL;
 }
 
 static cz_thread_t *pick_ready(void)
 {
     for (int p = NPRIO - 1; p >= 0; p--) {
         if (!cz_list_empty(&ready_q[p])) {
-            int aged = aged_priority(p);
-            cz_list_t *n = ready_q[p].next;
-            if (aged != p && CZ_CONTAINER_OF(ready_q[aged].next, cz_thread_t, node)->ready_since <
-                             CZ_CONTAINER_OF(n, cz_thread_t, node)->ready_since)
-                n = ready_q[aged].next;
-            cz_list_del(n);
-            return CZ_CONTAINER_OF(n, cz_thread_t, node);
+            cz_thread_t *t = CZ_CONTAINER_OF(ready_q[p].next, cz_thread_t, node);
+            cz_thread_t *old = overdue(p, t->ready_since);
+            if (old)
+                t = old;
+            cz_list_del(&t->node);
+            return t;
         }
     }
     return NULL;
@@ -395,6 +454,10 @@ static void idle_wait(void)
     u64 t0 = cz_time_us();
     if (current)
         current->cpu_us += t0 - current->run_start;
+    if (guard_armed) {
+        cz__guard_off();
+        guard_armed = false;
+    }
     if (idle_hook)
         idle_hook(cz_list_empty(&sleepers) ? NO_DEADLINE
                   : CZ_CONTAINER_OF(sleepers.next, cz_thread_t, sleep_node)->wake_us);
@@ -411,19 +474,47 @@ static void idle_wait(void)
 
 /* IRQs must be masked. The current thread's state must already be set
  * (and it must already be queued if it is T_READY). */
+#ifdef CZ_STALLCHECK
+volatile u64 cz__sched_entries;   /* read by the stall check's FIQ */
+#endif
+
+volatile u32 cz__progress;
+
+/* The current thread gives the CPU away by itself: no hog any more. */
+static inline void hog_end(void)
+{
+    if (CZ_UNLIKELY(current->hog)) {
+        current->hog = false;
+        current->prio = pi_compute(current);
+    }
+    if (current->user)
+        current->gave_us = ~0ull;             /* counts from when it is back in EL0 */
+}
+
 static void schedule(void)
 {
+    cz__core0_only("scheduler (a blocking call)");
+    cz__progress++;
+#ifdef CZ_STALLCHECK
+    cz__sched_entries++;
+#endif
     if (CZ_UNLIKELY(irq_depth))
         cz_panic("scheduler called from IRQ context (blocking call in an IRQ handler?)");
     for (;;) {
         expire_sleepers();
         cz_thread_t *next = pick_ready();
         if (next) {
+            if (CZ_UNLIKELY(next->hog) || !guard_armed) {
+                cz__guard_arm(next->hog ? GUARD_HOG_MS : GUARD_MS);
+                guard_armed = true;
+            }
             if (next != current) {
                 cz_thread_t *prev = current;
                 u64 now = cz_time_us();
+#ifdef CZ_OXIDE_METRICS
                 u64 wait = now - next->ready_since;
                 if (wait > max_ready_us[next->prio]) max_ready_us[next->prio] = wait;
+#endif
                 check_thread_stack(prev);
                 prev->cpu_us += now - prev->run_start;
                 next->run_start = now;
@@ -441,13 +532,83 @@ static void schedule(void)
     }
 }
 
-void cz_yield(void)
+/* ---- threads that run at EL0 (ELF apps) ------------------------------------ */
+bool cz__thread_is_hog(void) { return current && current->hog; }
+
+void cz_thread_set_user(void *user)
 {
     cz_irqflags_t f = cz_irq_save();
+    current->user = user;
+    current->gave_us = ~0ull;
+    current->abort = false;
+    cz_irq_restore(f);
+}
+
+void *cz_thread_user(void) { return current ? current->user : NULL; }
+
+bool cz_thread_set_intr(bool on)
+{
+    current->intr = on;
+    return !current->abort;
+}
+
+/* Before a thread goes (back) to EL0.  It can be stopped anywhere there, no
+ * kernel state is half changed: let a thread of a higher priority go first,
+ * and one that has not given the CPU away for GUARD_MS shares it from then
+ * on, at the lowest priority. */
+bool cz_thread_user_resched(void)
+{
+    cz_irqflags_t f = cz_irq_save();
+    u64 now = cz_time_us();
+    expire_sleepers();
+    if (current->gave_us == ~0ull)
+        current->gave_us = now;
+    bool sw = false;
+    if (!current->hog && now - current->gave_us >= GUARD_MS * 1000u) {
+        current->hog = true;
+        current->prio = pi_compute(current);
+        sw = true;
+    }
+    if (current->hog && now - current->run_start >= GUARD_HOG_MS * 1000u)
+        sw = true;
+    for (int p = NPRIO - 1; p > current->prio && !sw; p--)
+        sw = !cz_list_empty(&ready_q[p]);
+    if (sw && !current->abort) {
+        make_ready(current);
+        schedule();
+        now = cz_time_us();
+        if (current->hog && now > current->run_start) {   /* nobody else ran: a new slice */
+            current->cpu_us += now - current->run_start;
+            current->run_start = now;
+        }
+    }
+    cz_irq_restore(f);
+    return !current->abort;
+}
+
+bool cz_thread_abort(cz_thread_t *t, bool hogs_only)
+{
+    cz_irqflags_t f = cz_irq_save();
+    bool ok = thread_alive(t) && t->user && (t->hog || !hogs_only);
+    if (ok) {
+        t->abort = true;
+        if (t->intr)
+            wake_aborted(t);
+    }
+    cz_irq_restore(f);
+    return ok;
+}
+
+void cz_yield(void)
+{
+    cz__core0_only("cz_yield()");
+    cz_irqflags_t f = cz_irq_save();
+    hog_end();
+    cz__progress++;
     check_thread_stack(current);   /* long computations yield: good checkpoint */
     expire_sleepers();
     /* Avoid rescheduling when no equal, higher or overdue peer is ready. */
-    bool other = aged_priority(current->prio) != current->prio;
+    bool other = overdue(current->prio, ~0ull) != NULL;
     for (int p = NPRIO - 1; p >= current->prio && !other; p--)
         other = !cz_list_empty(&ready_q[p]);
     if (other) {
@@ -463,19 +624,26 @@ bool cz_should_yield(void)
     for (int p = NPRIO - 1; p > current->prio; p--)
         if (*(cz_list_t *volatile *)&ready_q[p].next != &ready_q[p])
             return true;
-    return aged_priority(current->prio) != current->prio;
+    return overdue(current->prio, ~0ull) != NULL;
 }
 
-void cz_sleep_us(u64 us)
+/* The caller of every sleep / timed wait is kept, so that `wakeups` can say
+ * where a thread the timer keeps waking waits (resolve with symbolize.py). */
+#define WAIT_PC ((uintptr_t)__builtin_return_address(0))
+
+static void sleep_us_from(u64 us, uintptr_t pc)
 {
     cz_irqflags_t f = cz_irq_save();
+    hog_end();
     current->state = T_SLEEPING;
+    current->wait_pc = pc;
     sleep_list_add(current, cz_deadline_add(cz_time_us(), us));
     schedule();
     cz_irq_restore(f);
 }
 
-void cz_sleep_ms(u32 ms) { cz_sleep_us((u64)ms * 1000); }
+void cz_sleep_us(u64 us) { sleep_us_from(us, WAIT_PC); }
+void cz_sleep_ms(u32 ms) { sleep_us_from((u64)ms * 1000, WAIT_PC); }
 
 /* ---- wait queues ----------------------------------------------------------- */
 void cz_waitq_init(cz_waitq_t *wq) { cz_list_init(&wq->waiters); }
@@ -490,6 +658,7 @@ static inline void waitq_lazy_init(cz_waitq_t *wq)
 static int waitq_block(cz_waitq_t *wq, u64 deadline_us)
 {
     waitq_lazy_init(wq);
+    hog_end();
     current->state = T_BLOCKED;
     current->timed_out = false;
     current->wq = wq;
@@ -504,10 +673,12 @@ int cz_waitq_wait_until(cz_waitq_t *wq, u64 deadline_us)
 {
     cz_irqflags_t f = cz_irq_save();
     int r;
-    if (deadline_us != NO_DEADLINE && cz_time_us() >= deadline_us)
+    if (deadline_us != NO_DEADLINE && cz_time_us() >= deadline_us) {
         r = -CZ_ETIMEDOUT;
-    else
+    } else {
+        current->wait_pc = WAIT_PC;
         r = waitq_block(wq, deadline_us);
+    }
     cz_irq_restore(f);
     return r;
 }
@@ -518,6 +689,7 @@ int cz_waitq_wait(cz_waitq_t *wq, int timeout_ms)
         return -CZ_ETIMEDOUT;
     cz_irqflags_t f = cz_irq_save();
     u64 dl = timeout_ms < 0 ? NO_DEADLINE : cz_time_us() + (u64)timeout_ms * 1000;
+    current->wait_pc = WAIT_PC;
     int r = waitq_block(wq, dl);
     cz_irq_restore(f);
     return r;
@@ -530,6 +702,21 @@ static void wake_thread(cz_thread_t *t)
     t->wq = NULL;
     sleep_list_del(t);
     make_ready(t);
+}
+
+/* IRQs masked: end the sleep or wait of a thread, as if it had timed out */
+static bool wake_aborted(cz_thread_t *t)
+{
+    if (t->state == T_BLOCKED) {
+        t->timed_out = true;
+        wake_thread(t);
+    } else if (t->state == T_SLEEPING) {
+        sleep_list_del(t);
+        make_ready(t);
+    } else {
+        return false;
+    }
+    return true;
 }
 
 void cz_waitq_wake_one(cz_waitq_t *wq)
@@ -563,6 +750,7 @@ void cz_mutex_lock(cz_mutex_t *m)
          * owner inherits our priority if it is lower */
         while (m->owner != current) {
             waitq_lazy_init(&m->wq);
+            hog_end();
             current->state = T_BLOCKED;
             current->timed_out = false;
             current->wq = &m->wq;
@@ -626,6 +814,7 @@ int cz_sem_wait(cz_sem_t *s, int timeout_ms)
             r = -CZ_ETIMEDOUT;
             break;
         }
+        current->wait_pc = WAIT_PC;
         waitq_block(&s->wq, dl);   /* re-check count even after a timeout */
     }
     if (r == 0)
@@ -645,7 +834,8 @@ void cz_sem_post(cz_sem_t *s)
 }
 
 /* ---- threads ------------------------------------------------------------------ */
-cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio)
+static cz_thread_t *create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio,
+                           struct cz_proc *proc)
 {
     if (!stack_size)
         stack_size = CZ_STACK_DEFAULT;
@@ -667,6 +857,8 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
     t->prio = t->base_prio = CZ_CLAMP(prio, 0, NPRIO - 1);
     cz_list_init(&t->owned);
     strncpy(t->name, name ? name : "thread", sizeof(t->name) - 1);
+    if (current)
+        memcpy(t->local, current->local, sizeof(t->local));
     cz_waitq_init(&t->joiners);
     cz_list_init(&t->sleep_node);
     t->ctx.x19_x30[0] = (u64)(uintptr_t)fn;          /* x19 */
@@ -676,18 +868,27 @@ cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size
     t->ctx.sp = (u64)(uintptr_t)(t->stack + stack_size);
 
     cz_irqflags_t f = cz_irq_save();
-    t->proc = current ? current->proc : NULL;   /* threads join their creator's process */
-    /* ... and never outrank it: a LOW background job whose command starts a
-     * NORMAL worker (python, top) must not compete with the foreground */
-    if (t->proc && t->base_prio > current->base_prio)
-        t->prio = t->base_prio = current->base_prio;
-    if (t->proc)
-        cz__proc_thread_added(t->proc);
+    t->proc = proc;
+    if (proc)
+        cz__proc_thread_added(proc);
     cz_list_add_tail(&all_threads, &t->all_node);
     nthreads++;
     make_ready(t);
     cz_irq_restore(f);
     return t;
+}
+
+cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio)
+{
+    return create(name, fn, arg, stack_size, prio, NULL);
+}
+
+/* A helper never outranks its creator: a LOW background job whose command
+ * starts a NORMAL worker (python) must not compete with the foreground. */
+cz_thread_t *cz_proc_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio)
+{
+    struct cz_proc *p = current ? current->proc : NULL;
+    return create(name, fn, arg, stack_size, p ? CZ_MIN(prio, current->base_prio) : prio, p);
 }
 
 void cz_thread_exit(void)
@@ -769,6 +970,7 @@ int cz_thread_list(cz_thread_info_t *out, int max)
         i->cpu_us = t->cpu_us + (t == current ? cz_time_us() - t->run_start : 0);
         i->stack_size = t->stack_size;
         i->timer_wakes = t->timer_wakes;
+        i->timer_wake_pc = t->timer_pc;
         if (n < (int)CZ_ARRAY_SIZE(st)) {
             st[n].stack = t->stack;
             st[n].size = t->stack_size;
@@ -839,12 +1041,14 @@ int cz_cpu_load(void)
     return (int)r;
 }
 
+#ifdef CZ_OXIDE_METRICS
 void cz_sched_ready_max(u64 out[4])
 {
     cz_irqflags_t f = cz_irq_save();
     for (int i = 0; i < NPRIO; i++) out[i] = max_ready_us[i];
     cz_irq_restore(f);
 }
+#endif
 
 void cz_sched_stats(cz_sched_stats_t *st)
 {

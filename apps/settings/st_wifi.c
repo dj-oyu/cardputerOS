@@ -7,7 +7,7 @@
 #include <string.h>
 #include <stdio.h>
 
-enum { R_POWER = 1, R_STATUS, R_IP, R_SCAN, R_SAVED, R_HIDDEN, R_DISCONNECT, R_AUTO, R_PSAVE, R_MAC, R_NA,
+enum { R_POWER = 1, R_STATUS, R_IP, R_SCAN, R_SAVED, R_HIDDEN, R_DISCONNECT, R_AUTO, R_PSAVE, R_MAC, R_IP6, R_NA,
        R_AP = 100 };
 
 #define MAX_APS   32
@@ -66,6 +66,7 @@ static const char *wifi_err(int r)
     if (AK_HAVE(cz_wifi_strerror))
         return cz_wifi_strerror(r);
     return r == -CZ_EAUTH ? "wrong password?" : r == -CZ_ETIMEDOUT ? "no answer (timeout)"
+         : r == -CZ_EHOSTUNREACH ? "the access point did not answer"
          : r == -CZ_ENOENT ? "network not found" : "connection failed";
 }
 
@@ -110,7 +111,7 @@ static int connect_job(void *arg)
     if (r < 0)
         return r;
     /* wait for DHCP so we can show the address */
-    char ip[20];
+    char ip[AK_IP_STR];
     for (int i = 0; i < 50 && !ak_ip_string(ip, sizeof ip); i++)
         cz_sleep_ms(200);
     return 0;
@@ -149,7 +150,7 @@ static void connect_to(const char *ssid, int security, bool known)
     if (r >= 0) {
         if (!conn.use_saved && AK_HAVE(cz_wifi_save_network))
             cz_wifi_save_network(ssid, security == CZ_WIFI_SEC_OPEN ? "" : conn.pass);
-        char ip[20];
+        char ip[AK_IP_STR];
         if (ak_ip_string(ip, sizeof ip))
             snprintf(msg, sizeof msg, "Connected: %s", ip);
         else
@@ -349,15 +350,17 @@ static void build(ak_page_t *p)
     ak_row_t *r = ak_row_add(p, AK_ROW_TOGGLE, R_POWER, "WiFi");
     r->on = on;
     if (on) {
-        char ip[20];
+        char ip[AK_IP_STR];
         bool has_ip = ak_ip_string(ip, sizeof ip);
+        cz_netinfo6_t v6;
+        bool has_ip6 = AK_HAVE(cz_net_info6) && cz_net_info6(&v6) == 0 && v6.has_ip6;
         r = ak_row_add(p, AK_ROW_INFO, R_STATUS, "Status");
         switch (s.state) {
         case CZ_WIFI_CONNECTED:
             snprintf(r->label, sizeof r->label, "%s", s.ssid);
             r->icon = AK_IC_WIFI;
             r->bars = (i8)ak_rssi_bars(s.rssi);
-            ak_row_value(r, "%s", has_ip ? "connected" : "getting IP...");
+            ak_row_value(r, "%s", has_ip || has_ip6 ? "connected" : "getting IP...");
             break;
         case CZ_WIFI_CONNECTING:
             ak_row_value(r, "connecting %s", s.ssid);
@@ -375,6 +378,11 @@ static void build(ak_page_t *p)
         if (has_ip && s.state == CZ_WIFI_CONNECTED) {
             r = ak_row_add(p, AK_ROW_INFO, R_IP, "IP address");
             ak_row_value(r, "%s", ip);
+        }
+        if (has_ip6 && s.state == CZ_WIFI_CONNECTED) {
+            char a[CZ_IPADDR_STRLEN];
+            r = ak_row_add(p, AK_ROW_INFO, R_IP6, "IPv6");
+            ak_row_value(r, "%s", cz_ipaddr_to_str(&v6.addr[0], a));
         }
         ak_row_add(p, AK_ROW_NAV, R_SCAN, "Available networks");
         saved_load();

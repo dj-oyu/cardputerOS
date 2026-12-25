@@ -39,7 +39,7 @@ cases = [
 with tempfile.TemporaryDirectory() as tmp:
     card = Path(tmp)/"alias.img"
     subprocess.run([sys.executable,"tools/mkimage.py","-B",build,"--emu","--no-music",
-                    "--no-firmware","-o",card,"--extra",f"{build}/apps/czgit.app=apps/czgit.app"],check=True)
+                    "--no-firmware","-o",card], check=True)
     steps = ["wait boot complete", "sleep 1"]
     for i, command in enumerate(checkout.commands([c[0] for c in cases])):
         steps += [f"serial {command}\\n","sleep 0.75",r"serial echo RC$?\n","sleep 0.3"]

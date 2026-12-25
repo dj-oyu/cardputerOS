@@ -1,6 +1,5 @@
 /* Fatal exception reporting. */
 #include <cz/kernel.h>
-#include <cz/appmod.h>
 #include "arch.h"
 
 static const char *const kind_names[] = {
@@ -27,8 +26,8 @@ static const char *ec_name(u32 ec)
     }
 }
 
-/* Registers and backtrace on the console.  Returns what happened. */
-static const char *dump(const struct cz_regs *r)
+/* registers and backtrace to the console */
+void cz_dump_regs(const struct cz_regs *r)
 {
     u32 ec = (u32)(r->esr >> 26) & 0x3f;
     cz_printk("ESR=%016llx (%s)  FAR=%016llx\n", (unsigned long long)r->esr, ec_name(ec),
@@ -44,40 +43,24 @@ static const char *dump(const struct cz_regs *r)
     }
     /* frame-pointer backtrace (threads are compiled with frame pointers) */
     cz_printk("backtrace: %016llx", (unsigned long long)r->elr);
-    u64 *fp = (u64 *)r->x[29];
+    const u64 *fp = (const u64 *)r->x[29];
     for (int i = 0; i < 16 && ((u64)fp & 7) == 0 && (u64)fp >= 0x1000 && (u64)fp < 0x1FFFFFF0ULL; i++) {
         cz_printk(" %016llx", (unsigned long long)fp[1]);
-        fp = (u64 *)fp[0];
+        fp = (const u64 *)fp[0];
     }
     cz_printk("\n");
-    u32 off;
-    const char *app = cz_appmod_at((uintptr_t)r->elr, &off);
-    if (app)
-        cz_printk("PC is in user app %s at offset 0x%x (apps/%s.elf)\n", app, off, app);
-    app = cz_appmod_at((uintptr_t)r->x[30], &off);
-    if (app)
-        cz_printk("LR is in user app %s at offset 0x%x\n", app, off);
-    const char *what = ec_name(ec);
-    if ((ec == 0x24 || ec == 0x25 || ec == 0x20 || ec == 0x21) && r->far < 0x1000)
-        what = ec >= 0x24 ? "NULL pointer access" : "call through NULL / unresolved symbol";
-    return what;
-}
-
-void cz_exception_fatal_core(struct cz_regs *r, int core)
-{
-    cz_printk("\n\n*** CPU EXCEPTION on worker core %d ***\n", core);
-    const char *what = dump(r);
-    if ((u32)(r->esr >> 26) == 0x3c && (r->esr & 0xffff) <= 1)      /* our own checks */
-        what = (r->esr & 0xffff) ? "stack overflow in a pool unit" : "kernel call from a pool unit";
-    cz_panic("worker core %d: %s at PC=%llx LR=%llx FAR=%llx", core, what, (unsigned long long)r->elr,
-             (unsigned long long)r->x[30], (unsigned long long)r->far);
 }
 
 void cz_exception_fatal(struct cz_regs *r, int kind)
 {
+    u32 ec = (u32)(r->esr >> 26) & 0x3f;
+    cz__smp_fault(r, ec_name(ec));      /* on a worker core: does not return */
     cz_printk("\n\n*** CPU EXCEPTION: %s ***\n", kind < 9 ? kind_names[kind] : "?");
-    const char *what = dump(r);
+    cz_dump_regs(r);
     cz_thread_t *t = cz_thread_self();
+    const char *what = ec_name(ec);
+    if ((ec == 0x24 || ec == 0x25 || ec == 0x20 || ec == 0x21) && r->far < 0x1000)
+        what = ec >= 0x24 ? "NULL pointer access" : "call through NULL / unresolved symbol";
     cz_panic("CPU exception %s: %s at PC=%llx FAR=%llx in thread '%s'",
              kind < 9 ? kind_names[kind] : "?", what, (unsigned long long)r->elr,
              (unsigned long long)r->far, t ? cz_thread_name(t) : "?");

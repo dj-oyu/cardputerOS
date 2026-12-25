@@ -1,16 +1,20 @@
-# apps: Launcher, Settings, Files, System (apps/launcher, settings, files, about)
+# apps: Launcher, Settings, Files, System, Camera, Level (apps/launcher, settings, files, about, camera, level)
 
 Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**`, `apps/about/**`,
 `tests/host/apps/**`.
 
 | App id | Title | What it does |
 |---|---|---|
+| `launcher` | Home | Hidden app, started by the UI manager. Big clock (with *Show seconds* the seconds are small, right of the minutes on the baseline; in 12-hour mode AM/PM sits above them), weekday and date, network line (WiFi bars + SSID + IP; *Wired LAN* + IP with a network icon while the default route is wired, `ak_net_wired`; when the line is too long the label is shortened — the SSID with "..", *Wired LAN* to *Wired* — never the address), battery line, and a carousel of every non-hidden app, the ELF apps of `/sd/apps` included (it calls `cz_elfapp_scan()` each time it starts and rebuilds the carousel when `cz_app_generation()` changes; see [elf.md](elf.md)). The clock is redrawn on the wall-clock minute, or just the seconds on every wall-clock second (`ak_ms_to_next`). |
+| `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, Software update, App permissions, About. ZClaw kernels add Home / ZClaw with the inference servers (`st_infer.c`: one file each in `/sd/zclaw/servers`; their format, addresses and the known services: `infer_cfg.c`). |
 | `czgit` | czgit | [Local version control and imported Git history](#czgit). |
 | `zclaw` | Sora | Optional Japanese chat and app creation, opened with Tab from the two-pane launcher. |
-| `launcher` | Home | Hidden app, started by the UI manager. Big clock (with *Show seconds* the seconds are small, right of the minutes on the baseline; in 12-hour mode AM/PM sits above them), weekday and date, network line (WiFi bars + SSID + IP; *Wired LAN* + IP with a network icon while the default route is wired, `ak_net_wired`; when the line is too long the label is shortened — the SSID with "..", *Wired LAN* to *Wired* — never the address), battery line, and a carousel of every non-hidden app. The clock is redrawn on the wall-clock minute, or just the seconds on every wall-clock second (`ak_ms_to_next`). |
-| `settings` | Settings | Display, WiFi, Bluetooth, Sound, Keyboard, Terminal, SSH server, Power & battery, Date & time, Storage, About. ZClaw kernels add Home / ZClaw with the inference servers (`st_infer.c`: one file each in `/sd/zclaw/servers`; their format, addresses and the known services: `infer_cfg.c`). |
 | `files` | Files | `/sd` browser: text and hex viewer, play audio, copy, cut, paste, rename, delete, new folder, info. |
 | `about` | System | Live monitor: CPU load (idle-time delta), clock and temperature, memory, battery, uptime, threads (CPU %, stack). |
+| `camera` | Camera | `apps/camera`. Full screen, black, laid out like a camera's display. On the left, the viewfinder: the 320x240 preview scaled to 212x159 at 15 fps, with an fps label, focus marks, an optional rule-of-thirds grid and an exposure band (shutter speed, ISO, AUTO). The fps label briefly shows "Saved IMG_0001.bmp", "No photos yet" or a save error instead. The right column has the clock and battery, the photo size (WxH, megapixels, three dots), a shutter button (red while saving), and the last photo's thumbnail with the photo count and file name. Enter or Space takes a photo (`cz_camera_capture` at the chosen size, `/sd/DCIM/IMG_NNNN.bmp`); Tab cycles full / half / quarter size (`camera.photo_size`); G toggles the grid; V opens the photo viewer: full screen, with the name and position on top and the size and file size below (24-bit and RGB565 BMP, scaled; Left/Right, D or Delete with confirmation). In the viewfinder every key acts once per press (a held V must not toggle the viewer, which closes and opens the camera each time); in the viewer only the browse keys repeat. V with no photos shows "No photos yet" and leaves the camera running. The camera is closed while the viewer is open, while the display sleeps and on exit. `.available = cz_camera_present`: hidden on the Cardputer Zero Lite, and `app camera` shows "No camera" there. |
+| `level` | Level | `apps/level`. Reads the IMU at 20 Hz (`cz_imu_*`, no other timer). Three views, Tab / Left / Right: **Level** (a bubble in a ring; 30° tilt reaches the rim; "Level" within 1°; Enter stores the current position as zero, R resets), **Compass** (rotating dial, heading and cardinal, field strength, calibration state; Enter calibrates (not C, which is the right arrow there): up to 20 s of turning, the centre of a sphere fitted to the readings becomes `imu.mag_offset`), **Data** (accel / gyro / field / temperature and a 150-sample accelerometer graph). Movement counts as activity, so the display does not dim while the device is handled. `.available = cz_imu_present`: hidden on the Lite, "No motion sensor" there, and a clear message when the BMI270 configuration file is missing. |
+| `recorder` | Recorder | `apps/recorder`. A list: *New recording*, the microphone (`recorder.source`) and its gain, then the files of `/sd/recordings`, newest first (at most 40). Enter records with the time and a level graph, Enter again saves; Enter on a file plays it with the player, D deletes it. Esc, HOME or leaving the app finishes the file, so the microphone never stays on unseen. |
+| `remote` | Remote | `apps/remote`. An infrared remote control: presets for air conditioners (one screen, [ir.md](ir.md#air-conditioners)) and learned remotes: the list of `/sd/remotes/*.ir`, then the key pad of one: the 7 x 4 keys in the middle of the keyboard, where its rows are in line (by key code, so with text input on: F/Z/X/C are not arrows), a press sends (held: repeats, `cz_ir_send` with a callback that waits for the key's release; another key pressed meanwhile is sent next), a free key learns. Tab opens the button list: Enter sends, N / R learn, E renames, K changes the key, D deletes; every change is saved at once. The learning screen has the receiver on (30 s at most), shows the waveform and the protocol, and T sends the signal before it is kept. See [ir.md](ir.md). |
 
 ## JavaScript on SD
 
@@ -156,21 +160,11 @@ Use `CZ_OXIDE_METRICS` for VM and I/O teardown counters.
 
 ### Preparing TLS files
 
-Public roots are optional SD data. Download a dated bundle from
-[curl CA Extract](https://curl.se/docs/caextract.html) and verify its digest.
-The helper pins the example below, filters unsupported signature hashes and
-stages the result outside the source tree. For a newer release supply its
-published hash with `--sha256`. The bundle uses MPL 2.0 and does not include
-all browser trust constraints. Keep the bundle and private keys out of Git.
-Python `cryptography` is needed on the build host for preparation and tests.
+Clients trust the system's list, `/sd/system/certs` ([tls.md](tls.md)), which `tools/mkimage.py` puts on the card. A
+`/sd/tools/node/ca.pem` replaces it for `node`: PEM certificates, every one of which must be a usable root. If that file is
+damaged, nothing is trusted. Kept connections notice a changed `ca.pem`, but not a changed system list. Keep private keys out of Git. The tests need Python `cryptography` on the build host.
 
-```sh
-curl -fL https://curl.se/ca/cacert-2026-12-03.pem -o build/node/cacert-2026-12-03.pem
-python3 lib/node/ca.py build/node/cacert-2026-12-03.pem build/node/tools/node/ca.pem
-```
-
-Place `ca.pem` in `/sd/tools/node/`. Run the `rotation` case from
-`tests/oxide/compat.py` on a disposable card to verify certificate and CRL
+Run the `rotation` case from `tests/oxide/compat.py` on a disposable card to verify certificate and CRL
 replacement. The fixture generates its own credentials.
 
 One cooperative loader per running VM services pending credential reads.
@@ -422,7 +416,7 @@ The bubble uses the OS font: the fonts bundled with ShapoGFX are ASCII only.
 See [build and test instructions](../../examples/zclaw/README.md).
 
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
-The matching czgit.app provides the shell commands to create or attach worktrees.
+The app czgit provides the shell commands to create or attach worktrees.
 From the shell, run `czgit checkout main radio` on an initialized repository.
 Ctrl+O offers /wt/ alongside the SD folders. Each worktree appears with its
 branch. From an SD document Ctrl+K opens the worktree picker directly. In Save As,
@@ -475,9 +469,16 @@ The other three apps add `apps/about` through `module.json` `include`. The kit h
   and below, and `AK_METER_CHARGING` is the "ok" colour, as the status bar's battery.
   Only the rows that changed are redrawn (row hash). Keys: Up/Down, PgUp/PgDn,
   Left/Right adjust (or back/enter), Enter/Space, Esc/Backspace, and letters jump to a row.
+  Mouse (`ak_page_run` turns pointer events on while it runs): a click (press and release on the
+  same row) selects the row and goes through the key path as Enter, so `on_key` still sees it. On
+  a range or choice row, a click on the right 36 px of the value is Right, elsewhere in the
+  value's half is Left. The wheel moves the selection; the right button and the "back" button are
+  Esc.
   The page ticks for live values.
 * `ak_job_run()` runs blocking calls (connect, scan, pair) in a worker thread. A progress box
   is shown meanwhile, and its message buffer is re-read every 80 ms, so it can be updated live.
+  `ak_job_run_pct()` is the same with a real meter: the worker writes 0..100 into an `int` it is
+  given (-1: the sliding block), for downloads and installs.
 * Wrappers for `cz_ui_menu/confirm/message/input/toast`. Each has a fallback when gui is
   missing.
 * `ak_about_build()`: the About rows, shared by Settings > About.
@@ -499,7 +500,13 @@ Each key goes through the API of the module that owns it, and the change applies
   `power.sleep_s`, plus `cz_pm_set_timeouts`; dim is kept at or below sleep. Theme and accent
   go through `cz_theme_select` and `cz_theme_set_accent`, which save `ui.theme` / `ui.accent`.
   STATUS BAR: `ui.status_rssi` (WiFi signal in dBm) and `ui.status_volts` (battery voltage),
-  then `cz_ui_statusbar_draw()` so the change shows at once.
+  then `cz_ui_statusbar_draw()` so the change shows at once. HDMI DESKTOP: `wm.enable`,
+  `wm.scale` (Auto, 1x, 1.25x, 1.5x, 1.75x, 2x, 2.5x, 3x, 4x up to `cz_ui_desktop_info().max_pct`;
+  the Enter menu lists the desktop size of each; saved with `cz_ui_desktop_set_scale`, which writes
+  "1.5" and applies it), `wm.lowres` (disabled unless the scale is 2x or 4x and the firmware planes
+  can scale up), `wm.lcd` and `wm.workspaces` (*Workspaces*, 1 (none) to 9), each followed by
+  `cz_ui_desktop_apply()`. *Desktop size* is computed
+  from the mode and the chosen scale, so it is right before the asynchronous rebuild has run.
 * WiFi: uses the wifi manager only. That is `cz_wifi_set_enabled` (saves `wifi.enabled` and
   autoconnects), `cz_wifi_status` (never blocks), `cz_wifi_scan`, and `cz_wifi_connect`, which
   is followed by waiting for DHCP. `cz_wifi_save_network` stores the network as
@@ -511,14 +518,24 @@ Each key goes through the API of the module that owns it, and the change applies
   `cz_bt_unpair`, and `bt.paired` is owned by bt. Power is `cz_bt_power` (saves `bt.enabled`)
   and the name is `cz_bt_set_name` (saves `bt.name`). Visibility is
   `cz_bt_set_discoverable`, which times out after `bt.discoverable_s`. Device actions are
-  pair, connect, use as audio output (A2DP), disconnect and forget. While Settings is pairing,
+  use as audio output (A2DP; first in the menu of an audio device), pair, connect, disconnect and
+  forget. A scan lists audio devices first, then by signal; LE devices without a name are only counted.
+  I on a device of either list opens *Device info*: dBm of the last scan (R scans again), and for a
+  connected device the link's signal and quality (`cz_bt_link_info`, asked once a second while the page
+  is open), audio format, where the volume is applied, dropouts, type, address.
+  *Reconnect headphones* is `bt.audio_auto` (docs/modules/bt.md).
+  *Audio output* (`st_audio_output_pick`, shared with Sound > *Output*) offers the local output, the
+  paired audio devices and *Find Bluetooth audio...*, and turns Bluetooth on when needed. While Settings is pairing,
   the passkey or comparison code appears in the progress box (pairing handler). Device icons
   come from the class of device, or from the LE appearance.
-* Sound: `audio.volume`, plus `cz_audio_set_volume`. `audio.keyclick` (see requests). The output
-  row reads headphones, speaker or Bluetooth. The test chime is synthesised (48 kHz).
+* Sound: `audio.volume`, plus `cz_audio_set_volume`. *Output* names the current one (speaker,
+  headphones or the Bluetooth device) and opens the audio output menu above. The test chime is synthesised (48 kHz).
 * Keyboard: `input.repeat_delay_ms` (0 = off) and `input.repeat_rate_ms`. The keyboard driver
-  reads them within 2 s. "Arrows without Fn" is `input.nav_keys` (default 1, see
+  reads them within 2 s. "Key click" is `audio.keyclick`, played by the UI on every key press
+  (`gui/ui/ui.c`, docs/modules/audio.md). "Arrows without Fn" is `input.nav_keys` (default 1, see
   `cz_ui_set_text_input` in docs/modules/gui.md), read by the UI at every key press.
+  "USB keyboard layout" is `input.ext_layout` (0 Auto, 1 US, 2 Japanese; drivers/input reads it
+  with the repeat settings, docs/modules/input.md "External keyboards").
 * Terminal: `term.cursor_blink`, `term.bold`, `term.scrollback`, `term.fullscreen`,
   `ssh.client.fullscreen`. They apply to new sessions.
 * SSH server: `ssh.enabled` (`cz_sshd_start/stop`), `ssh.password` (unset = "cardputer", empty =
@@ -532,10 +549,23 @@ Each key goes through the API of the module that owns it, and the change applies
   status bar), always written together. Also `time.24h`, `time.seconds` (*Show seconds*: home
   screen and status bar), `net.ntp_auto` and `net.ntp_server`. The page rebuilds right after
   every wall-clock second (`ak_page_t.tick_on_second`), so its Time row changes together with the
-  status bar.
+  status bar. While the display is off, `ak_page_run` waits without a timeout (no rebuilds) and
+  rebuilds once on the REDRAW of the wake: on the HDMI desktop every open Settings or System window
+  would otherwise keep polling the battery gauge in sleep.
   "Sync now" calls `cz_sntp_sync`. Manual set calls `cz_wallclock_set` and `cz_rtc_set`.
 * Storage: `cz_statfs("/sd")`. Shows a no-card state, and offers "Browse files", which launches
   `files`.
+* App permissions (`st_perms.c`): the ELF apps with what each asks for as switches (`cz_elfapp_get`,
+  `cz_elfapp_perms`, `cz_elfapp_set_perms`); a change counts from the app's next start.
+* Software update (`st_update.c`): nothing is fetched until *Check for updates* (an `ak_job_run`
+  around `cz_ota_check`; "Not connected to a network" without an address). Then: *Online* (version and
+  build, or "up to date"), *Download and install* with the size when the build differs (the USB app's
+  flow: tryboot check, confirm, `ak_job_run_pct` with the real download and install percentage,
+  `cz_update_reboot`), *Source* (the index URL's host only, "(http)" when unauthenticated, so screenshots
+  never show a repository name), and APPS: one row per app of the index, *Get SIZE*, *Installed* (tick),
+  *Update SIZE* or *Needs newer OS* (disabled). Enter installs (confirm, download meter, toast), or offers
+  Update / Open / Remove. The main menu's summary says "0.2 available" after a check found one. No
+  setting is written; the source is `update.url` (docs/modules/update.md).
 
 ## Files
 * Folders are listed first, sorted naturally. Each row shows a type icon and a size; hidden
@@ -548,11 +578,18 @@ Each key goes through the API of the module that owns it, and the change applies
   "copied: NAME"). Both are fitted by their drawn width, so full-width (CJK) names, which are
   twice as wide as ASCII, no longer run over the count.
 * Enter opens a folder or file. Text files open in the viewer (6x8 font with wrapping; S
-  switches to 8x16; H switches to hex; ≤512 KB). Audio files play with `cz_player_play_file`.
+  switches to 8x16; H switches to hex). Files of any size, with bounded memory (`pager.c`):
+  a place is a byte offset, and a 128 KiB window around the screen is read, so End is as quick as
+  Home. G goes to a line or a percentage (hex: an offset). Line numbers need the newlines counted from
+  the start; that happens by itself for small files, else on "go to line" with a progress box (Esc stops it).
+  Lines wrap by their drawn width, so Japanese text is not cut off. The file is open only while something is
+  read: a changed file is read again at the same place, and a missing one is reported in the header. Audio files play with `cz_player_play_file`.
 * Tab opens the action menu. "Play folder" uses `cz_player_play_dir(dir, recursive, start)`.
 * Shortcuts: Ctrl+C/X/V copy, cut and paste (into the same folder makes "name copy.ext").
   Ctrl+R renames and Ctrl+N makes a new folder. Ctrl+D or Delete deletes (with a confirm).
   Ctrl+I shows info.
+* *Eject SD card* in the action menu unmounts the card (after a question if files are open). Without a card the app
+  waits for the redraw that `fs/media.c` requests when one is mounted (no polling); Enter looks for one.
 * Copy and delete work on whole trees (`fops.c`). They report progress, Esc cancels, and a
   failed copy cleans up after itself. Copying a folder into itself is refused, and so is
   deleting `/` or `/sd`.
@@ -560,6 +597,10 @@ Each key goes through the API of the module that owns it, and the change applies
 ## Tests
 * `sh tests/host/apps/run.sh`: host cc with ASan/UBSan. `test_appkit` passes 110 checks and
   `test_fops` passes 27 (POSIX shim).
+* `sh tests/host/files/run.sh`: the viewer's pager against a plain wrap of the whole text, files that shrink
+  or fail, and a made-up 4 GiB file.
+* `run_all.py -k bt`: `bt.audio_output` drives Sound > Output from Bluetooth off to the simulated
+  headphones, back to the speaker and to the headphones again.
 * `test_infer` (same script): the parser, writer and address rules of `infer_cfg.c`.
 * `node tests/integration/zclaw_inference.mjs`: `examples/zclaw/inference.mjs` on a PC: OpenAI Responses against servers with and without a memory, Anthropic message threads, Gemini interactions, Chat Completions.
 * `python3 tests/integration/zclaw_infer.py -B build/zclaw`: the settings pages (add, test, switch, delete, 45 servers, the file of older versions) and chats over Responses, Messages, Interactions and the webhook in QEMU.
@@ -579,23 +620,19 @@ Each key goes through the API of the module that owns it, and the change applies
   unresolved symbol.
 
 ## Limitations
-* Key click is stored (`audio.keyclick`), but nothing plays it yet (see `docs/requests/apps.md`).
 * Pairing auto-accepts numeric comparison, because the remote IO capability is not exposed. The
   code is shown so the user can compare it on the other device.
-* The Files viewer loads at most 512 KB. Copy has no overwrite prompt: pasting onto an
+* Copy has no overwrite prompt: pasting onto an
   existing name gives it a unique name.
 
 ## czgit
 
-The SD user app packages the UI, shell commands, SQLite and VFS in one
-`/sd/apps/czgit.app`. Use a copy of the appmod SDK with the matching kernel
-image and app_exports.txt in its build directory. Run from this repository,
-with SDK set to the absolute path of that copy and CROSS set for the target:
+Part of the kernel (`apps/czgit`, `services/czgit`; `tools/build.py` adds `-D CZ_CZGIT`). Its tests:
 
 ~~~sh
-OUT="$SDK/build/preview"
-python3 "$SDK/tools/buildapp.py" -B "$OUT" userapps/czgit
-python3 tests/integration/czgit.py -B "$OUT" --user-app
+OUT=build/czgit
+python3 tools/build.py -B "$OUT" --strict
+python3 tests/integration/czgit.py -B "$OUT"
 python3 tests/integration/czgit_write.py -B "$OUT"
 python3 tests/integration/czgit_index.py -B "$OUT"
 python3 tests/integration/czgit_context.py -B "$OUT"
@@ -611,10 +648,7 @@ python3 tests/integration/czgit_edit_merges.py -B "$OUT"
 python3 tests/integration/czgit_commands.py -B "$OUT"
 ~~~
 
-The user app serializes SQLite calls with a mutex shared by shell and UI.
-The older built-in configuration (`-D CZ_CZGIT`) uses the czgit port and
-a dedicated worker. Use a kernel without the built-in czgit for SD loading,
-as built-in IDs take priority.
+Shell and UI reach SQLite through the port `czgit` and its one worker thread.
 
 ### Local history
 
@@ -1234,7 +1268,7 @@ From the workspace root on a PC with Git and Python, for example:
 
 ~~~sh
 python3 tools/czgit.py . "$OUT/project.db" feat/zcode-markdown --limit 5
-python3 tools/mkimage.py --emu --no-firmware --no-music -B "$OUT" -o "$OUT/project.img" --extra "$OUT/project.db=czgit.db" --extra "$OUT/apps/czgit.app=apps/czgit.app"
+python3 tools/mkimage.py --emu --no-firmware --no-music -B "$OUT" -o "$OUT/project.img" --extra "$OUT/project.db=czgit.db"
 ~~~
 
 Choose a fresh output filename. Select up to three local branches. The newest

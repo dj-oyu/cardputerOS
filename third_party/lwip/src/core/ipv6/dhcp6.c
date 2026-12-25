@@ -546,8 +546,12 @@ dhcp6_handle_config_reply(struct netif *netif, struct pbuf *p_msg_in)
         return;
       }
       ip6_addr_assign_zone(dns_addr6, IP6_UNKNOWN, netif);
+#ifdef LWIP_HOOK_DHCP6_DNS /* CardputerOS patch: the port keeps the IPv6 servers */
+      LWIP_HOOK_DHCP6_DNS(netif, dns_addr6);
+#else
       /* @todo: do we need a different offset than DHCP(v4)? */
       dns_setserver(n, &dns_addr);
+#endif
     }
   }
   /* @ todo: parse and set Domain Search List */

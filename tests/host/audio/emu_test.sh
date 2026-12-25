@@ -34,15 +34,16 @@ selftest() {
 }
 
 check() {
-    python3 tests/host/audio/check_wav.py "$@" | sed 's/^/  /' || FAILS=$((FAILS+1))
+    if python3 tests/host/audio/check_wav.py "$@" > "$B/check.txt"; then :; else FAILS=$((FAILS+1)); fi
+    sed 's/^/  /' "$B/check.txt"
 }
 
 # 1. PV passthrough, 48 kHz stereo
 selftest pass48 -D CZ_AUDIOTEST_RATE=48000
 check "$B/pass48.wav" --freq 1000 --seconds 1 --rate 48000 --channels 2 --min-snr 80
-# 2. PV passthrough, 44.1 kHz mono
+# 2. 44.1 kHz mono: the output is stereo at the same rate
 selftest pass441m -D CZ_AUDIOTEST_RATE=44100 -D CZ_AUDIOTEST_CH=1
-check "$B/pass441m.wav" --freq 1000 --seconds 1 --rate 44100 --channels 1 --min-snr 80
+check "$B/pass441m.wav" --freq 1000 --seconds 1 --rate 44100 --channels 2 --min-snr 80
 # 3. core conversion as on hardware: 44.1 kHz mono -> 48 kHz stereo (sinc resampler)
 selftest rs441m -D CZ_AUDIOTEST_RATE=44100 -D CZ_AUDIOTEST_CH=1 -D CZ_AUDIO_FORCE_RATE=48000
 check "$B/rs441m.wav" --freq 1000 --seconds 1 --rate 48000 --channels 2 --min-snr 75
@@ -53,6 +54,20 @@ check "$B/rs22.wav" --freq 440 --seconds 1 --rate 48000 --channels 2 --min-snr 7
 # 5. UI beep mixed into a running (silent) stream
 selftest beepmix -D CZ_AUDIOTEST_BEEPMIX
 check "$B/beepmix.wav" --freq 1500 --seconds 0.15 --rate 48000 --channels 2 --min-snr 60
+
+# 5b. several streams: another program, a stalled and a paused client; the 440 Hz goes on
+selftest streams -D CZ_AUDIOTEST_STREAMS
+python3 - "$B/streams.wav" <<'PY' || { echo "  FAIL: streams"; FAILS=$((FAILS+1)); }
+import array, math, sys, wave
+w = wave.open(sys.argv[1])
+x = array.array("h", w.readframes(w.getnframes()))[::2]
+d = [v - 16384 * math.sin(2 * math.pi * 440 * i / 48000) for i, v in enumerate(x)]    # leaves the other program
+on = [i for i, v in enumerate(d) if abs(v) > 20]
+jump = max(abs(d[i + 1] - 2 * d[i] + d[i - 1]) for i in range(1, len(d) - 1))
+print(f"  440 Hz: {len(x)} frames of 144000; the other: {(on[-1] - on[0]) / 48:.0f} ms from {on[0] / 48:.0f} ms, "
+      f"peak {max(map(abs, d)):.0f}, largest second difference {jump:.0f}")
+sys.exit(0 if abs(len(x) - 144000) < 3 and 495 < (on[-1] - on[0]) / 48 < 502 and max(map(abs, d)) < 4010 and jump < 80 else 1)
+PY
 
 # 6. pause / resume (bit-exact continuity) and flush
 selftest pause -D CZ_AUDIOTEST_PAUSE

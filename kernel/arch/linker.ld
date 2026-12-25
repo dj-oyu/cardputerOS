@@ -6,13 +6,17 @@ SECTIONS
     . = 0x80000;
     __image_start = .;
 
+    __text_start = .;
     .text : {
         KEEP(*(.text.boot))
         *(.text.vectors)
         *(.text .text.*)
     }
 
+    /* mmu.c maps [text_start, text_end) read-only + executable, up to
+     * rodata_end read-only, the rest writable and not executable */
     . = ALIGN(4096);
+    __text_end = .;
     .rodata : {
         *(.rodata .rodata.*)
 
@@ -45,6 +49,7 @@ SECTIONS
     }
 
     . = ALIGN(4096);
+    __rodata_end = .;
     .data : {
         *(.data .data.*)
     }
@@ -72,9 +77,17 @@ SECTIONS
         *(.pagetables)
     }
 
+    /* not loaded and not cleared: survives a watchdog reset (stall check) */
+    . = ALIGN(4096);
+    .noinit (NOLOAD) : {
+        *(.noinit .noinit.*)
+    }
+
     . = ALIGN(4096);
     __image_end = .;
     __heap_start = .;
+
+    ASSERT(__rodata_end <= 0x1000000, "code and constants beyond 16 MiB: raise IMG_L3 in kernel/arch/mmu.c")
 
     /DISCARD/ : { *(.comment) *(.note*) *(.eh_frame*) }
 }

@@ -46,16 +46,22 @@ files are closed when `python` exits.
 FAT refuses to open a file for writing while it is open for reading.
 
 **Imports:** `sys.path` is `['', '.frozen', '/sd/lib']`. `''` is the script's directory (the
-current directory for the REPL). Put your modules in `/sd/lib`. `.mpy` files (compiled with a
-matching `mpy-cross`) can be imported too.
+current directory for the REPL). Put your modules in `/sd/lib`. `.mpy` files
+cannot be imported: MicroPython does not check bytecode, and a damaged or hostile file could
+write anywhere in the kernel's memory.
+
+**Trust:** Python runs inside the kernel, not at EL0 like ELF apps. It has no way to raw memory, but
+it has the shell (`os.system`) and every file. Run only scripts you trust; ELF apps cannot put a
+`.py` file outside their own folder.
 
 **Modules:** builtins and `sys`, `os` (with `os.system(cmd)` running a CardputerOS shell command
 and `os.getenv/putenv` on the shell variables), `time` (`time()`, `sleep*`, `ticks_*`,
 `localtime()` with the time zone from Settings, `gmtime`, `mktime`), `math`, `cmath`, `random`,
 `json`, `re`, `struct`, `binascii`, `hashlib` (sha256 only: sha1/md5 need an SSL backend),
 `collections`, `heapq`, `io`,
-`array`, `errno`, `select`, `asyncio`, `deflate`, `framebuf`, `uctypes`, `gc`, `micropython`,
+`array`, `errno`, `select`, `asyncio`, `deflate`, `framebuf`, `gc`, `micropython`,
 `platform`, `vfs`. `help('modules')` lists them.
+Left out on purpose: `uctypes` (raw access to all memory) and `marshal` (it loads bytecode).
 Not available yet: `machine`, `socket`/`ssl`, threads, and a module for the screen and keyboard.
 
 **Memory:** each session gets its own GC heap (setting `python.heap_kb`, default 8192), at most
@@ -75,12 +81,22 @@ and copy files. Start `python --raw` (or press Ctrl+A in the REPL) first.
 | `third_party/micropython/` | Upstream release subset (py/, extmod/, shared/{readline,runtime,timeutils}, lib/{re1.5,uzlib,crypto-algorithms}, oofatfs headers), **unmodified**; pin in `CARDPUTER.json` (version, commit, archive sha256, tree hash) |
 | `lib/python/module.json` | Upstream sources compiled besides `py/*` (`micropython.sources`), frozen Python (`micropython.frozen`: upstream asyncio + `lib/python/frozen/*.py`; that folder is optional, as git keeps no empty folders), `generate` hook |
 | `lib/python/mpconfigport.h` | Feature set: `MICROPY_CONFIG_ROM_LEVEL_EVERYTHING` minus hardware/network modules; double floats, MPZ long ints, setjmp NLR, VM hook (Ctrl+C + cooperative yield every 5 ms) |
-| `lib/python/mphal.c` | HAL: terminal I/O (`cz_tty_*`), input ring with Ctrl+C → KeyboardInterrupt, ticks/delays (wake on Ctrl+C), `time_ns`, random, `gc_collect`, `MICROPY_INTERNAL_WFE` |
+| `lib/python/mphal.c` | HAL: terminal I/O (`cz_tty_*`), input ring with Ctrl+C → KeyboardInterrupt, ticks/delays (wake on Ctrl+C), `time_ns`, random, `gc_collect`, `MICROPY_INTERNAL_WFE`. Waiting for input never polls (next paragraph) |
 | `lib/python/vfs_cz.c` | `VfsCardputer`: MicroPython VFS on the CardputerOS VFS (`cz_open`…), `FileIO`/`TextIOWrapper`; registry of open handles closed at session end |
 | `lib/python/sys_stdio.c` | `sys.stdin/stdout/stderr` (+ `.buffer`, `fileno()`, `flush()`, Ctrl+D = EOF) |
 | `lib/python/inc/cz_modos.c`, `cz_modtime.c` | Port parts of `os` and `time` (`MICROPY_PY_*_INCLUDEFILE`) |
 | `lib/python/cz_python.c` | `python`/`python3` shell commands, sessions (thread, heap, REPL/raw REPL, soft reset, `sys.atexit`) |
 | `tools/mpy_genhdr.py` | Build-time generator (module.json `"generate"`). It writes `genhdr/mpversion.h`, `qstrdefs.generated.h`, `moduledefs.h`, `root_pointers.h` and `frozen_content.c`. It reads the core source list from `py/py.mk` and the static qstr tables from `py/makeqstrdata.py` with `ast`, but **executes nothing** from the vendored tree. Per-source scan cache in `build/<v>/gen/lib_python/scan/` |
+
+**Waiting without polling.** Only terminal input wakes Python code that waits: Ctrl+C, and HOME
+closing the tty. The port has no sockets, threads or IRQ callbacks that could schedule work. So:
+* the REPL prompt, `input()`, `sys.stdin` and `select.poll`/`asyncio` with no timeout sleep in
+  the tty's read until input arrives or the tty closes;
+* `time.sleep` waits on the tty until its deadline.
+
+On the device a 200 ms poll used to wake the Python thread 5-8 times a second while it waited
+(HW_BRINGUP run 23). In a sleep, keys typed ahead are now read at once, so a Ctrl+C typed after
+them still interrupts.
 
 The generated files live in `build/<variant>/gen/lib_python/`. They are rewritten only when their
 content changes, so a no-op build does not recompile the interpreter.
@@ -148,12 +164,14 @@ unicode, import, io, stress):
 * QEMU, the Terminal app: typing on the PV keyboard renders the REPL output on screen.
 * `tests/integration/test_python.py` (`run_all.py -k python`) has these tests:
   * `python.command`: `-c`, exit status, tracebacks, `-h`;
-  * `python.repl`: blocks, Ctrl+C in loops and `sleep`, recursion limit, Ctrl+D;
+  * `python.repl`: blocks, Ctrl+C in loops, `sleep` (also after keys typed ahead) and `input()`,
+    recursion limit, Ctrl+D;
   * `python.files`: scripts with argv, imports beside the script, `-m`, `/sd` and `/tmp` I/O,
     `os.*`, `os.system`;
   * `python.stdlib`: json, re, hashlib, asyncio, …;
   * `python.rawrepl`: the board protocol and soft reboot;
-  * `python.app`: the launcher app on screen, Ctrl+D, HOME during a loop, the interpreter
+  * `python.app`: the launcher app on screen, no timer wakeups of the Python thread while the
+    REPL waits (`wakeups`), Ctrl+D, HOME during a loop and in `input()`, the interpreter
     released afterwards (`ui.apps` also opens it);
   * `python.music`: music keeps playing while a CPU-bound Python program runs (3.0 s of audio in
     3.0 s).
@@ -163,4 +181,4 @@ unicode, import, io, stress):
 * A `cardputer` module (screen through `framebuf`, keyboard events, battery, audio).
 * `socket`/`ssl` on lwIP (the interfaces exist in `extmod/modsocket` / `modlwip`; needs a
   CardputerOS socket bridge), `_thread` (needs preemption or a GIL on cooperative threads).
-* `mpy-cross` is not built here; `.mpy` files from a matching release import fine.
+* A process of its own at EL0, like ELF apps have (elf.md).

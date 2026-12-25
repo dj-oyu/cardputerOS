@@ -64,12 +64,15 @@ int net_parse_url(const char *url, net_url_t *out)
     if (prefix_ci(url, "http://"))
         url += 7;
     const char *h = url;
-    size_t hl = strcspn(h, ":/?#");
-    if (hl == 0 || hl >= sizeof(out->host))
+    bool v6 = *h == '[';                /* [2001:db8::1] */
+    if (v6)
+        h++;
+    size_t hl = strcspn(h, v6 ? "]/?#" : ":/?#");
+    if (hl == 0 || hl >= sizeof(out->host) || (v6 && h[hl] != ']'))
         return -CZ_EINVAL;
     memcpy(out->host, h, hl);
     out->host[hl] = 0;
-    const char *p = h + hl;
+    const char *p = h + hl + v6;
     if (*p == ':') {
         p++;
         unsigned v = 0;

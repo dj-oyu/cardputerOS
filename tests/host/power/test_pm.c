@@ -195,6 +195,36 @@ static void test_gov_ondemand(void)
     CHECK(pmc_gov_needs_sampling(&g, c.now_us));
 }
 
+/* time spent waiting for the V3D is load */
+static void test_gov_gpu(void)
+{
+    pmc_gov_t g;
+    fake_cpu_t c = { 1000000, 5000 };
+    uint64_t gpu = 0;
+    pmc_gov_init(&g, PMC_POL_ONDEMAND, 600, 1000, c.now_us, c.idle_us);
+#define SAMPLE() pmc_gov_sample(&g, c.now_us, pmc_gov_idle(&g, c.idle_us, gpu), false)
+    run(&c, 250, 0);
+    CHECK_EQ(SAMPLE(), 600);                    /* nothing runs */
+    run(&c, 250, 20); gpu += 240000;            /* the CPU only waits for frames */
+    CHECK_EQ(SAMPLE(), 1000);
+    CHECK_EQ(g.load_permille, 980);
+    run(&c, 250, 100); gpu += 25000;            /* a light picture: 20 % in all */
+    CHECK_EQ(SAMPLE(), 600);
+    CHECK_EQ(g.load_permille, 200);
+    run(&c, 250, 900); gpu += 240000;           /* both at once: no more than all of it */
+    CHECK_EQ(SAMPLE(), 1000);
+    CHECK_EQ(g.load_permille, 1000);
+    run(&c, 4000, 0);                           /* work after a rest counts from its start */
+    pmc_gov_start(&g, c.now_us, c.idle_us, gpu);
+    run(&c, 50, 0); gpu += 45000;
+    CHECK_EQ(SAMPLE(), 1000);
+    CHECK_EQ(g.load_permille, 900);
+    run(&c, 250, 0);                            /* and that is not carried over */
+    CHECK_EQ(SAMPLE(), 600);
+    CHECK_EQ(g.load_permille, 0);
+#undef SAMPLE
+}
+
 static void test_gov_backoff(void)
 {
     pmc_gov_t g;
@@ -365,6 +395,7 @@ int main(void)
     test_sm_holds();
     test_dim_level();
     test_gov_ondemand();
+    test_gov_gpu();
     test_gov_backoff();
     test_gov_boost_and_policies();
     test_gov_simulation();

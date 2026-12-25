@@ -13,6 +13,7 @@ void *node_buffer(node_io_t *io, void *ptr, size_t size)
     if (data) io->used = io->used - old + cz_malloc_usable_size(data);
     return data;
 }
+#include <cz/proc.h>
 #include <cz/vfs.h>
 #include <string.h>
 
@@ -342,7 +343,7 @@ static int prepare(node_io_t *io, int op, bool sync)
         cz_sem_init(&fs->work, 0);
         cz_sem_init(&fs->exited, 0);
         cz_sem_init(&fs->sync_done, 0);
-        if (!cz_thread_create("node-fs", worker, io, 64u << 10, cz_thread_get_prio(cz_thread_self())))
+        if (!cz_proc_thread_create("node-fs", worker, io, 64u << 10, cz_thread_get_prio(cz_thread_self())))
             return -CZ_ENOMEM;
         fs->started = true;
     }

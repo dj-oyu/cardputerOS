@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (folder/"anchors.json").read_bytes() == (root/"direct"/"anchors.json").read_bytes()
     card = root/"sync.img"
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
-                    "-B", build, "-o", card, "--extra", f"{build}/apps/czgit.app=apps/czgit.app",
+                    "-B", build, "-o", card,
                     "--extra", f"{folder}/czvfs.db=czvfs.db"], check=True)
     steps = ["wait boot complete", "sleep 1"]
     for cmd in ["czgit checkout main agent", "cd /wt/agent", "czgit rev-parse --abbrev-ref HEAD",

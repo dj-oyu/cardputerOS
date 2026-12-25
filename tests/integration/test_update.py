@@ -112,6 +112,12 @@ def apply_update(g, b):
     return m
 
 
+# `update status` and `update check` hash the kernels / packages for about a second before they print
+# their last line: wait for it, not for a quiet console (a log line right after the command would end
+# that wait too early)
+CHECK_END = r"update available[^\n]*\n|no new update to offer|no update package"
+
+
 @test("update_commit", "update", slow=True)
 def t_commit(ctx):
     """update apply -> tryboot boot of slot B -> commit; os.txt -> B, package moved, reboot stays on B."""
@@ -123,7 +129,7 @@ def t_commit(ctx):
         st = status(g)
         check(f"build {a}, slot A" in st, f"status before: {st!r}")
         check("tryboot: available" in st, f"tryboot available with --fw: {st!r}")
-        chk = g.cmd("update check")
+        chk = g.cmd("update check", expect=CHECK_END)
         check(b in chk, f"update check lists the package: {chk!r}")
         m = apply_update(g, b)
         g.need(r"\[czfw\] boot 2: tryboot\.txt -> kernel8b\.img \(tryboot\)", 20, m, "trial boot via tryboot.txt")
@@ -288,7 +294,7 @@ def t_crash(ctx):
         g.boot(20)
         st = status(g)
         check(f"build {a}, slot A" in st and "state:   failed" in st, f"status: {st!r}")
-        chk = g.cmd("update check")
+        chk = g.cmd("update check", expect=CHECK_END)
         check("not offered again" in chk and "update available" not in chk, f"failed build not offered: {chk!r}")
         time.sleep(1.0)
         check(g.fw.boots == 3, f"no boot loop ({g.fw.boots} boots)")

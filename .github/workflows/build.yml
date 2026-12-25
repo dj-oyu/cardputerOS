@@ -1,0 +1,152 @@
+# Builds the kernel (--strict), the release SD card and the SDK for ELF apps on every push to
+# main, every pull request and on demand; the files are an artifact of the run. A tag v* also
+# publishes them as a GitHub release, with the release index (cardputeros-index.txt, made by
+# tools/mkupdate.py --index) that devices read for online updates: the latest release's index,
+# OS package and apps (the kernel is stamped with $GITHUB_REPOSITORY, so a fork's devices
+# look at the fork's releases).  ci.yml then tests what was built.
+#
+# Toolchain: the Arm GNU Toolchain for bare-metal AArch64 (aarch64-none-elf), pinned by version
+# and SHA-256. Firmware blobs: tools/fetch_firmware.py (pinned, SHA-256 checked).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ARM_GNU: "15.2.rel1"
+  ARM_GNU_SHA256: "66f7ce7c1bf662f589a4caf440812375f3cd8000a033ccf0971127a0726d6921"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      artifact: ${{ steps.pack.outputs.name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Packages (mtools for the image, flac + lame for the sample tracks)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mtools flac lame
+
+      - name: Toolchain download cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/arm-gnu-dl
+          key: arm-gnu-${{ env.ARM_GNU }}-x86_64-aarch64-none-elf
+
+      - name: Toolchain
+        run: |
+          set -eu
+          f="arm-gnu-toolchain-$ARM_GNU-x86_64-aarch64-none-elf.tar.xz"
+          dl="$HOME/arm-gnu-dl"
+          mkdir -p "$dl" "$RUNNER_TEMP/arm-gnu"
+          if [ ! -f "$dl/$f" ]; then
+            curl -fsSL --retry 3 -o "$dl/$f" "https://developer.arm.com/-/media/Files/downloads/gnu/$ARM_GNU/binrel/$f"
+          fi
+          echo "$ARM_GNU_SHA256  $dl/$f" | sha256sum -c -
+          tar -xJf "$dl/$f" -C "$RUNNER_TEMP/arm-gnu" --strip-components=1
+          echo "$RUNNER_TEMP/arm-gnu/bin" >> "$GITHUB_PATH"
+          echo "CROSS=aarch64-none-elf-" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/arm-gnu/bin/aarch64-none-elf-gcc" --version | head -1
+
+      - name: Firmware cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: tools/cache/firmware
+          key: firmware-${{ hashFiles('tools/fetch_firmware.py') }}
+
+      - name: Firmware
+        run: python3 tools/fetch_firmware.py
+
+      - name: Kernel (--strict, and no compiler warnings)
+        shell: bash
+        run: |
+          python3 tools/build.py -B build/ci -j"$(nproc)" --strict 2>&1 | tee build-ci.log
+          if grep -q "warning:" build-ci.log; then
+            echo "::error::the build printed compiler warnings (see above)"
+            exit 1
+          fi
+
+      - name: SD card
+        run: python3 tools/mkimage.py --release -B build/ci -o build/release
+
+      - name: SDK, and apps built with it the way an app's author would
+        shell: bash
+        run: |
+          set -eu
+          python3 tools/mksdk.py -B build/ci -o build/release
+          rm -rf build/release/cardputeros-*-sdk                  # the zip is the product
+          unzip -q build/release/cardputeros-*-sdk.zip -d "$RUNNER_TEMP/sdk"
+          sdk=$(ls -d "$RUNNER_TEMP"/sdk/cardputeros-*-sdk)
+          env -u CROSS make -C "$sdk/examples/hello"                # finds aarch64-none-elf-gcc by itself
+          cmp "$sdk/examples/hello/hello.elf" build/ci/elfapps/hello.elf   # the same flags as tools/build.py
+          python3 "$sdk/tools/czapp.py" new ci-app "$RUNNER_TEMP/ci-app"
+          env -u CROSS make -C "$RUNNER_TEMP/ci-app"
+
+      - name: Pack
+        id: pack
+        run: |
+          set -eu
+          cd build/release
+          img=$(ls cardputeros-*-sd.img)
+          xz -T0 -6 "$img"
+          cp ../ci/kernel8.img ../ci/kernel8.elf .
+          apps=$(ls ../ci/elfapps/*.elf | grep -v '\.debug\.elf$')
+          cp $apps .
+          python3 ../../tools/mkupdate.py --index cardputeros-index.txt --czu cardputeros-*-update.czu \
+            --app $(for a in $apps; do basename "$a"; done)
+          cat cardputeros-index.txt
+          sha256sum "$img.xz" cardputeros-*-sdk.zip kernel8.img kernel8.elf cardputeros-index.txt \
+            $(for a in $apps; do basename "$a"; done) >> SHA256SUMS
+          cat SHA256SUMS
+          echo "name=cardputeros-$(date -u +%Y%m%d)-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: |
+            build/release/cardputeros-*
+            build/release/kernel8.*
+            build/release/*.elf
+            build/release/SHA256SUMS
+          if-no-files-found: error
+
+  verify:                      # host tests, QEMU, formal models, with this kernel
+    needs: build
+    uses: ./.github/workflows/ci.yml
+    with:
+      artifact: ${{ needs.build.outputs.artifact }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: dist
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "CardputerOS $TAG" --generate-notes

@@ -1,7 +1,8 @@
 # V3D + 3D Bench on the real device, one connection (about a minute):
 #   python3 tools/czterm.py batch -f tests/device/v3d.czb --out build/hw/v3d [--update build/<task>/kernel8.img]
 # Each command must exit 0; @expect / @reject look at the command just before.
-# v3dbench is a user app: `python3 tools/czterm.py install build/<task>/apps/v3dbench.app` first.
+# v3dbench is an ELF app that runs the lines of run.txt: put build/<task>/elfapps/v3dbench.elf into /sd/apps,
+# start it once and allow the 3D graphics chip first (docs/modules/v3d-tinygl.md).
 version
 update status
 @expect tryboot: available
@@ -9,29 +10,55 @@ v3d info
 @expect V3D completion: polling
 v3d tri
 @expect ok=1 .* poll
-v3dbench run
-v3dbench run
-v3dbench run
+mkdir -p /sd/apps/data/v3dbench
+echo run > /sd/apps/data/v3dbench/run.txt
+echo run >> /sd/apps/data/v3dbench/run.txt
+echo run >> /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 60
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect Stress Torus +tris=672 +fps= *\d
 @expect QPU Raytrace +RT +fps= *\d
 @expect Glass\+Water\+Fog +RT +fps= *\d
 @reject FAILED
-v3dbench scene 5 40
+app home
+echo scene 5 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
 @shot raytrace.png
-v3dbench scene 4 40
+app home
+echo scene 4 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
 @shot torus.png
-v3dbench scene 6 40
+app home
+echo scene 6 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
 @shot heavy.png
+app home
 # the firmware mailbox still answers after heavy V3D use (it did not with
 # the V3D interrupt enabled: `v3d irq on`)
 update status
 @expect tryboot: available
 # hardware counters over one heavy frame
 v3d perf on
-v3dbench scene 6 40
+echo scene 6 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
+app home
 v3d perf
 @expect icache misses +\d
 v3d perf off

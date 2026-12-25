@@ -26,6 +26,16 @@ size_t pcm_flush(i16 *save, size_t cap);   /* drop the queue, see bcm_pcm.c */
 void   pcm_drain(void);              /* pad the partial period, wait played    */
 void   pcm_set_streaming(bool on);   /* underrun accounting only while on      */
 u32    pcm_underruns(void);
+/* Capture (stereo S16 frames as the codec sends them).  RX has its own DMA ring and runs
+ * only between pcm_rx_start() and pcm_rx_stop(); it survives a pcm_stop() / pcm_start()
+ * (rate change) with a gap.  The channel is allocated on the first start. */
+#define PCM_RX_PERIODS       8
+#define PCM_RX_PERIOD_FRAMES 1024
+int    pcm_rx_start(void);
+void   pcm_rx_stop(void);
+int    pcm_rx_read(i16 *left, size_t n, int timeout_ms);   /* the left channel; 0 on timeout */
+u32    pcm_rx_overruns(void);
+void pcm_rx_quiet(bool on);        /* read silence while the codec restarts */
 /* debug snapshot (shell `audio codec`) */
 typedef struct { u32 cs, mode, txc, dreq, clk_hz, fs; int dma_ch; bool irq; } pcm_regs_t;
 void   pcm_get_regs(pcm_regs_t *r);

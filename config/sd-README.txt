@@ -6,16 +6,16 @@ Zero (Raspberry Pi CM0). No Linux: the Raspberry Pi boot firmware on this card
 loads kernel8.img and CardputerOS takes over the machine.
 
 Files on this card
-  bootcode.bin, start_cd.elf, fixup_cd.dat   Raspberry Pi boot firmware (Broadcom
-  start.elf, fixup.dat, LICENCE.broadcom     licence, see LICENCE.broadcom)
-  config.txt              firmware settings (64-bit, 16 MB GPU memory, power saving)
+  bootcode.bin, start_x.elf, fixup_x.dat     Raspberry Pi boot firmware (Broadcom
+  start*.elf, fixup*.dat, LICENCE.broadcom   licence, see LICENCE.broadcom)
+  config.txt              firmware settings (64-bit, 64 MB GPU memory, power saving)
   kernel8.img             CardputerOS (kernel slot A)
   kernel8b.img            kernel slot B (after the first update)
   os.txt                  selects the slot; tryboot.txt = one-time trial boot
   firmware/brcm/          WiFi (CYW43436) and Bluetooth firmware, firmware/licenses/
   system/settings.ini     settings (brightness, sleep timers, volume, WiFi, SSH ...)
   system/ssh/             SSH host key (created on first boot) and authorized_keys
-  apps/                   apps that are not part of the OS (*.app): add or delete
+  apps/                   apps that are not part of the OS (*.elf): add or delete
   music/                  put .mp3 / .flac / .wav files here (sample tracks are CC0)
 
 First steps
@@ -48,6 +48,6 @@ Linux は使いません。電源を入れると約 2〜3 秒でランチャー�
   * 矢印キー = Fn + F (上) / Z X C (左・下・右)。Enter で起動、Esc で戻る
   * SSH は有効 (ユーザー名は任意 / パスワード cardputer)。必ず設定アプリか
     system/settings.ini の ssh.password を変更してください。
-  * OS に含まれないアプリ (*.app) は apps/ フォルダへ。追加・削除に OS の更新は不要です。
+  * OS に含まれないアプリ (*.elf) は apps/ フォルダへ。追加・削除に OS の更新は不要です。
   * 音楽ファイル (.mp3 .flac .wav) は music/ フォルダへ。
   * 設定は system/settings.ini に保存されます。更新時は kernel8.img だけ差し替えます。

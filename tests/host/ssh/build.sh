@@ -7,8 +7,9 @@ OUT=${CZ_TEST_OUT:-$ROOT/build/ssh/host}
 mkdir -p "$OUT"
 CC=${CC:-cc}
 CRYPTO="sha256.c sha512.c hmac.c chacha20.c poly1305.c chachapoly.c aes.c curve25519.c util.c"
-SSH="buf.c key.c transport.c chan.c server.c client.c"
+SSH="buf.c key.c transport.c chan.c server.c client.c sftp.c"
 CFLAGS="-std=gnu11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -DCZ_SSH_HOST=1 -I$ROOT/include -I$ROOT/net/ssh -I$ROOT/lib/crypto -I$ROOT/third_party/monocypher -I$HERE"
+[ "$(uname)" = Darwin ] || CFLAGS="$CFLAGS -Wno-restrict -Wno-unknown-warning-option"   # gcc, wrong about snprintf
 [ -n "$SANITIZE" ] && CFLAGS="$CFLAGS -fsanitize=address,undefined -fno-omit-frame-pointer"
 # third-party / other agents' code: no -Werror, built once per run
 for f in $CRYPTO; do $CC $CFLAGS -w -c "$ROOT/lib/crypto/$f" -o "$OUT/crypto_${f%.c}.o"; done

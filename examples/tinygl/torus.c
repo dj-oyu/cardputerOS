@@ -1,4 +1,4 @@
-// The lit torus of the V3D benchmark (userapps/v3d_bench, scene 4) as a sketch:
+// The lit torus of the V3D benchmark (apps/v3dbench, scene 4) as a sketch:
 // 672 triangles, every vertex computed in each frame.  F5 shows the cost.
 #define PI 3.14159265f
 #define SEG_U 24

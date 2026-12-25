@@ -11,16 +11,30 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 OUT=${CZ_TEST_OUT:-$ROOT/build/crypto/host}
 mkdir -p "$OUT"
 CC=${CC:-cc}
-SRCS="sha256.c sha512.c hmac.c chacha20.c poly1305.c chachapoly.c aes.c curve25519.c util.c drbg.c kat.c"
-CFLAGS="-std=c11 -O2 -g -Wall -Wextra -Werror -Wno-unused-function -I$ROOT/include -I$ROOT/lib/crypto -I$ROOT/third_party/monocypher -I$HERE"
+SRCS="sha256.c sha512.c hmac.c chacha20.c poly1305.c chachapoly.c aead.c aes.c curve25519.c util.c drbg.c kat.c legacy.c"
+CFLAGS="-std=c11 -O2 -g -Wall -Wextra -Werror -Wno-unused-function -I$ROOT/include -I$ROOT/lib/crypto -I$ROOT/third_party/monocypher -I$ROOT/third_party/bearssl/inc -I$HERE"
+# BearSSL (third-party, the sources lib/bearssl/module.json builds): compiled without -Werror into one archive.
+BR="$OUT/bearssl"
+mkdir -p "$BR"
+BRSRCS=$(python3 -c "import json,sys; print(' '.join(s.split('third_party/bearssl/src/')[1] for s in json.load(open(sys.argv[1]))['sources']))" "$ROOT/lib/bearssl/module.json")
+BROBJS=""
+for f in $BRSRCS; do
+    o="$BR/$(echo "$f" | tr / _).o"
+    if [ ! -f "$o" ] || [ "$ROOT/third_party/bearssl/src/$f" -nt "$o" ]; then
+        $CC -std=c11 -O2 -g -w -I"$ROOT/third_party/bearssl/inc" -I"$ROOT/third_party/bearssl/src" -c "$ROOT/third_party/bearssl/src/$f" -o "$o"
+    fi
+    BROBJS="$BROBJS $o"
+done
+rm -f "$OUT/libbearssl.a"
+ar rcs "$OUT/libbearssl.a" $BROBJS
 FILES=""
 for f in $SRCS; do FILES="$FILES $ROOT/lib/crypto/$f"; done
 # Monocypher is third-party code: compile it without -Werror.
 $CC -std=c11 -O2 -g -c "$ROOT/third_party/monocypher/monocypher.c" -o "$OUT/monocypher.o"
 $CC -std=c11 -O2 -g -I"$ROOT/third_party/monocypher" -c "$ROOT/third_party/monocypher/optional/monocypher-ed25519.c" -o "$OUT/monocypher-ed25519.o"
-$CC $CFLAGS $FILES "$HERE/host_random.c" "$HERE/test_crypto.c" "$OUT/monocypher.o" "$OUT/monocypher-ed25519.o" -o "$OUT/test_crypto"
+$CC $CFLAGS $FILES "$HERE/host_random.c" "$HERE/test_crypto.c" "$OUT/monocypher.o" "$OUT/monocypher-ed25519.o" "$OUT/libbearssl.a" -o "$OUT/test_crypto"
 # Same code without the SIMD ChaCha20 path (scalar fallback must agree too).
-$CC $CFLAGS -DCZ_CRYPTO_NO_VECTOR $FILES "$HERE/host_random.c" "$HERE/test_crypto.c" "$OUT/monocypher.o" "$OUT/monocypher-ed25519.o" -o "$OUT/test_crypto_scalar"
+$CC $CFLAGS -DCZ_CRYPTO_NO_VECTOR $FILES "$HERE/host_random.c" "$HERE/test_crypto.c" "$OUT/monocypher.o" "$OUT/monocypher-ed25519.o" "$OUT/libbearssl.a" -o "$OUT/test_crypto_scalar"
 if [ "$1" = "--openssh" ]; then
     # Interop check against OpenSSH's own cipher-chachapoly.c (fetched, not vendored).
     OSSH="$ROOT/build/crypto/openssh"

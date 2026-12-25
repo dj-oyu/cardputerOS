@@ -88,7 +88,25 @@ static int crypto_bench(emit_fn emit, void *ctx)
     cz_aes_init(&aes, key, 16);
     TIMED(300000, 4, it, us, { cz_aes_ctr(&aes, ctr, buf, buf, blen); });
     fmt_rate(line, sizeof(line), "aes128-ctr (const-time)", (u64)it * blen, us); emit(ctx, line);
+    TIMED(300000, 4, it, us, { cz_aes_cbc_decrypt(&aes, ctr, buf, buf, blen); });
+    fmt_rate(line, sizeof(line), "aes128-cbc decrypt", (u64)it * blen, us); emit(ctx, line);
+    TIMED(300000, 4, it, us, { cz_aes_gcm_encrypt(key, 16, key + 16, 12, NULL, 0, buf, blen, out); });
+    fmt_rate(line, sizeof(line), "aes128-gcm", (u64)it * blen, us); emit(ctx, line);
     cz_secure_zero(&aes, sizeof(aes));
+    TIMED(300000, 8, it, us, { cz_sha1(buf, blen, out); });
+    fmt_rate(line, sizeof(line), "sha1", (u64)it * blen, us); emit(ctx, line);
+    {
+        u8 ep[CZ_EC_MAX_PUB], ek[CZ_EC_MAX_PRIV], es[CZ_EC_MAX_SIG];
+        size_t epl = 0, ekl = 0;
+        int sl = 0;
+        if (cz_ec_keygen(CZ_EC_P256, ek, &ekl, ep, &epl) == 0) {
+            TIMED(300000, 2, it, us, { sl = cz_ecdsa_sign(CZ_EC_P256, ek, ekl, CZ_HASH_SHA256, key, es, true); });
+            fmt_op(line, sizeof(line), "ecdsa p256 sign", us, it); emit(ctx, line);
+            TIMED(300000, 2, it, us, { cz_ecdsa_verify(CZ_EC_P256, ep, epl, key, 32, es, (size_t)sl, true); });
+            fmt_op(line, sizeof(line), "ecdsa p256 verify", us, it); emit(ctx, line);
+        }
+        cz_secure_zero(ek, sizeof(ek));
+    }
     TIMED(300000, 8, it, us, { cz_random_bytes(buf, blen); });
     fmt_rate(line, sizeof(line), "cz_random_bytes", (u64)it * blen, us); emit(ctx, line);
     TIMED(100000, 64, it, us, { (void)cz_random_u32(); });

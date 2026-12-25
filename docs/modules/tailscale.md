@@ -12,18 +12,20 @@ Settings keys are documented in `docs/USAGE.md` and `config/settings.ini`.
 | WireGuard protocol core | `third_party/microlink/wireguard_lwip/src/wireguard.c` | no platform calls beyond the four-symbol contract below |
 | lwIP netif wrapper | `.../src/wireguardif.c` | needs FreeRTOS + ESP-IDF core-lock stand-ins (`net/tailscale/shim/`) |
 | Peer routing filter | `.../src/wireguard-filter.c` | pure longest-prefix logic |
-| Reference crypto | `.../src/crypto/refc/{blake2s,chacha20,chacha20poly1305,poly1305-donna,x25519}.c` + `crypto.c` | plain C, little-endian limb code, fine on Cortex-A53 |
+| BLAKE2s | `.../src/crypto/refc/blake2s.c` | plain C |
+| X25519, ChaCha20-Poly1305, XChaCha20-Poly1305 | `lib/crypto`, behind `net/tailscale/shim/{x25519,chacha20poly1305}.h` | the system's own ([crypto.md](crypto.md)) |
 | Noise ts2021 handshake | `third_party/microlink/src/ml_noise.c` | only `esp_log`, `esp_random` and a trimmed internal header are shimmed |
-| crypto_box for DISCO | `third_party/microlink/src/nacl_box.c` | portMUX → `cz_irq_save()/cz_irq_restore()` |
+| crypto_box for DISCO | `third_party/microlink/src/nacl_box.c` | its Salsa20 with `lib/crypto`'s X25519 and Poly1305; portMUX → `cz_irq_save()/cz_irq_restore()` |
 | JSON | `third_party/cjson/cJSON.c` | libc-only |
-| TLS client (Mbed TLS) | `third_party/mbedtls/library/*` (34 files) | see the configuration section |
+| TLS client (BearSSL) | `third_party/bearssl`, through `cz_tls_connect()` of `net/tls` | the system's TLS |
 
 CardputerOS-side units in `net/tailscale/`:
 `tailscale.c` (settings, lazy worker thread, shell command),
 `ts_state.c` (state machine + credential redaction),
 `ts_map.c` (MapResponse JSON → peer table and hostname resolution),
 `ts_disco.c` (DISCO ping/pong/call-me-maybe), `ts_stun.c` (STUN binding
-request/response), `wg_platform_cz.c` (the WireGuard platform contract),
+request/response), `ts_ctrl.c` (registration and map requests), `ts_wg.c` (wg0 and direct UDP),
+`ts_derp.c` (the relays), `wg_platform_cz.c` (the WireGuard platform contract),
 `ml_log.c` (runtime log level for the ESP-style macros).
 
 ## Platform shims (`net/tailscale/shim/`)
@@ -38,6 +40,8 @@ request/response), `wg_platform_cz.c` (the WireGuard platform contract),
   caller holds the stack" outside IRQ context and `tcpip_try_callback()` runs the
   function there. That matches `LWIP_ASSERT_CORE_LOCKED()` in
   `net/core/port/lwipopts.h`. Keep WireGuard work on the net thread.
+* `x25519.h`, `chacha20poly1305.h` — the names that WireGuard and Noise call, on `lib/crypto`
+  (PATCHES.md, section 6).
 * `microlink_internal.h` — the upstream header describes a five-task ESP-IDF
   architecture (queues, event groups, esp_netif, NVS) which cannot transfer. The
   shim carries only what `ml_noise.c` reads, with identical field names and
@@ -61,26 +65,10 @@ Both were found by `tests/host/tailscale/run.sh`, not by reading:
    after it: `client tx == responder out1` and `client rx == responder out2`
    byte for byte (the suite prints both hexes).
 
-## Configuration of the vendored Mbed TLS
+## TLS
 
-Without CZ_NODE, `third_party/mbedtls/cz/mbedtls_config_cz.h` is a PSA-free **TLS 1.2 client**:
-ECDHE (X25519 and P-256/P-384), ChaCha20-Poly1305, AES-GCM/CBC+HMAC, SHA-256/384/512,
-X.509 with PEM CA bundles, SNI, no server code, no entropy module — randomness
-arrives through `mbedtls_ssl_conf_rng()`/`mbedtls_ctr_drbg_seed()` bound to
-`cz_random_bytes()`.
-
-CZ_NODE builds extend the shared configuration with TLS 1.2 server
-support, RSA signatures, X.509 date checks using the wall clock and CRLs.
-The JS runtime owns its own credentials, callbacks and connections.
-
-TLS 1.3 was measured as unavailable without the PSA core: `ssl_tls13_keys.c` calls
-`psa_key_derivation_*`/`psa_import_key()` unconditionally, which would drag in
-`psa_crypto.c` (+14 files) and an `MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG` hook. The
-vendor copy therefore ships the TLS 1.2 closure only. Tailscale's control plane
-negotiates TLS 1.2 today; docs state this plainly rather than pretending 1.3 support.
-
-Mbed TLS is dual-licensed Apache-2.0 OR GPL-2.0-or-later; this project takes the
-Apache-2.0 side (AGENTS.md permits permissive licences only).
+The control connection, the map stream and DERP use `cz_tls_*` ([tls.md](tls.md)): BearSSL for TLS 1.2 and `net/tls`'s own
+TLS 1.3, the certificates on the card, the hardware's entropy. Until 2026-12 this module carried a copy of Mbed TLS.
 
 ## Power behaviour (the important part)
 
@@ -88,16 +76,14 @@ With `tailscale.enabled=0` — the shipped default — nothing is allocated, no
 thread is created, no socket is opened and no timer is registered, so the idle
 path is untouched: **0 added wakeups/s**. `tailscale up` opts in for one boot;
 `tailscale down` removes the worker (it parks on a wait queue, never polls).
-The vendored `wireguardif` 400 ms `sys_timeout` is not armed because this module
-does not attach a tunnel netif yet; when it does, drive keepalive/rekey through
-`wireguardif_periodic()` instead of the timer, and check `power` before/after.
+Connected, the worker calls `wireguardif_periodic()` every 400 ms (its keepalive and rekey clock) and otherwise
+sleeps until a packet comes.
 
 ## Status of each stage (honest ledger)
 
 * Proven offline, host suite (`sh tests/host/tailscale/run.sh`, ASan + UBSan):
-  BLAKE2s answer tests, X25519 cross-checked against lib/crypto's monocypher
-  path, ChaCha20-Poly1305 cross-checked against an independent lib/crypto AEAD
-  build, Noise ts2021 framing + key agreement against a spec-order responder,
+  BLAKE2s answer tests, X25519 (RFC 7748), and the AEADs and crypto_box against
+  the answers of the code that MicroLink brought, Noise ts2021 framing + key agreement against a spec-order responder,
   transport round-trip and tamper rejection, DISCO ping/pong/call-me-maybe build
   and parse (wrong sender key and tampered MAC refused), STUN request/response
   including FINGERPRINT recomputed independently and transaction-id
@@ -107,16 +93,41 @@ does not attach a tunnel netif yet; when it does, drive keepalive/rekey through
   in every assignment on a line.
 * Proven in QEMU: boot with the module linked, `tailscale status` printing
   `state=disabled ... authkey=<empty>` without a panic (integration check).
-* Not yet verified: registration against a real tailnet. The control-plane
-  request builder, HTTP/2 framing (`ml_h2.c`) and DERP (`ml_derp.c`) are vendored
-  but not compiled here; `cz_tailscale_up()` therefore reports
-  `connecting`/`disconnected` honestly and says the bring-up is pending instead
-  of claiming a session. `wg0` (wireguardif) is compiled but no tunnel netif is
-  attached yet, which also keeps the 400 ms timer out of the idle path.
+* Proven on the device against a real tailnet (HW_BRINGUP run 76): registration with a stored auth key, the
+  peer table, direct WireGuard sessions with DISCO on the LAN, pings to five peers and incoming TCP (SSH).
+* Proven on the device through DERP alone (run 77, `tailscale relay on`): the same pings and SSH, with our home in the
+  peers' region and in another one.
+* Not yet verified: direct connections through NAT (we announce our LAN address only, not the one STUN sees, and ignore
+  call-me-maybe), an expired auth key.
+* Connected, the idle system takes about 20 timer interrupts a second instead of about 6.
+
+## Handshake timestamps
+
+A peer accepts a handshake only when its TAI64N stamp is greater, byte by byte, than the last one it saw from us
+(`ts_stamp_us`, `ts_stamp_bytes`). Until run 77 the stamp was little endian: to the peers our clock went back every 256 s, so a
+new connection was refused for up to four minutes, most often after a reboot. **After updating from such a build** peers still
+remember an old stamp, whose first byte is usually greater than the right one, and refuse us until they forget it: a PC did 5 minutes
+after the device disconnected.
+
+## Relays (`ts_derp.c`)
+
+* The regions, their servers' names and ports come from the control server (`DERPMap`). Names like `derp20.tailscale.com` made
+  from the number do not exist for every region.
+* **Our home** is the region that answers a STUN request first (all are asked at once, at most 0.7 s at each `up`), or
+  `tailscale.derp_region`. When nobody answers it is the first of the list. It is reported in a second map request, because
+  peers send to us there.
+* **A peer's home** is `HomeDERP`, in older answers `DERP` = `127.3.3.40:<region>`. A packet goes to the peer's home; when that is
+  not ours, over a second connection (up to three, closed after 60 s without traffic).
+* **When**: a peer without an endpoint at once, one without a session 5 s after it was wanted. A DISCO ping that arrives directly
+  brings the direct path back.
+* **Threads**: a TLS connection belongs to the worker; WireGuard sends from any thread, so `ts_derp_send()` queues up to 32
+  packets. The worker sleeps on one semaphore that UDP, the relays' sockets and this queue post, at most 400 ms (the period of
+  `wireguardif`).
+* The home connection is made again when it breaks or is silent for 150 s, 5 s to 5 min apart. Connecting blocks the worker.
 
 ## Tests
 
-* Host: `sh tests/host/tailscale/run.sh` — 85 assertions, both sanitizer passes.
+* Host: `sh tests/host/tailscale/run.sh` — 119 assertions, both sanitizer passes.
 * Integration: `python3 tests/integration/run_all.py -B build/<task> --artifacts build/<task>/artifacts -k net`
   plus the QEMU script check used by the verifier (`mkimage` + `tailscale status`).
 * Real hardware: see `docs/HW_BRINGUP.md` for the measured run.

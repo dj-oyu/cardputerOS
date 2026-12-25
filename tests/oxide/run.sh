@@ -30,7 +30,7 @@ if [[ $mode == pmu ]]; then flags+=(-DCZ_OXIDE_PMU); fi
 $cc "${flags[@]}" -c "$d/probe.c" -o "$w/probe.o"
 $cc "${flags[@]}" -c "$d/bridge.c" -o "$w/bridge.o"
 $cc "${flags[@]}" -Wall -Werror -c lib/oxide/czc.c -o "$w/czc.o"
-$cc -T "$layout" -nostdlib -static -Wl,--gc-sections,--wrap=cz_ts_query,--wrap=JS_NewContext,--wrap=JS_FreeContext,--no-warn-rwx-segments,-z,max-page-size=4096 -o "$w/kernel8.elf" "$w/probe.o" "$w/bridge.o" "$w/czc.o" build/go-es/obj/lib/tamago/entry.S.o build/go-es/gen/app_exports/table.o -Wl,--whole-archive $(awk '/^LOAD build\/go-es\/lib\// && !/liblib_tamago.a/{print $2}' build/go-es/kernel8.map) -Wl,--no-whole-archive "$w/target/aarch64-unknown-none/release/libcz_source.a" -lgcc
+$cc -T "$layout" -nostdlib -static -Wl,--gc-sections,--wrap=cz_ts_query,--wrap=JS_NewContext,--wrap=JS_FreeContext,--no-warn-rwx-segments,-z,max-page-size=4096 -o "$w/kernel8.elf" "$w/probe.o" "$w/bridge.o" "$w/czc.o" build/go-es/obj/lib/tamago/entry.S.o -Wl,--whole-archive $(awk '/^LOAD build\/go-es\/lib\// && !/liblib_tamago.a/{print $2}' build/go-es/kernel8.map) -Wl,--no-whole-archive "$w/target/aarch64-unknown-none/release/libcz_source.a" -lgcc
 aarch64-linux-gnu-objcopy -O binary "$w/kernel8.elf" "$w/kernel8.img"
 if [[ $mode == pmu ]]; then
     python3 -c 'import sys; sys.path.insert(0,"tools"); import build; print(build.stamp_build_id("build/oxide/kernel8.elf","build/oxide/kernel8.img"))' >/dev/null

@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include <cz/kernel.h>
 #include <cz/board.h>
+#include <cz/mem.h>
 #include <cz/mmal.h>
 #include <cz/video.h>
 #include "vc_priv.h"          /* VC_SVC_MSG_MAX: received frames must not truncate */
@@ -885,34 +886,68 @@ static void mm_concurrent_sessions(void)
     CHECK(!cz_mmal_is_open(), "service closed after all concurrent sessions exit");
 }
 
-static void mm_jpeg_decode_e2e(void)
+/* One frame through a decoder, as services/video streams H.264: three input buffers, one in flight, which
+ * come back while the output is waited for; a format change; then the picture, or the VPU's error. */
+#define MM_CHUNK 1024u
+static int mm_stream_once(unsigned *returned, unsigned *changes)
 {
-    /* 3-chunk JPEG payload (~200 KiB > 2 * 80 KiB) exercises multi-chunk
-     * CZ_MM_IN_OTHER_PORT flow control, FORMAT_CHANGED output reconfig,
-     * I420->RGB565 letterbox, and strict DMA vs heap free separation. */
-    static u8 fake_jpg[200u * 1024u];
-    fake_jpg[0] = 0xFF; fake_jpg[1] = 0xD8;
-    fake_jpg[sizeof(fake_jpg) - 2] = 0xFF; fake_jpg[sizeof(fake_jpg) - 1] = 0xD9;
-    static u16 rgb[64 * 48];
-    memset(rgb, 0xA5, sizeof rgb);
+    *returned = *changes = 0;
+    CHECK(cz_mmal_session_acquire() == 0, "stream: session");
+    cz_mmal_drain();
+    cz_mmal_component_t *c = NULL;
+    CHECK(cz_mmal_component_create("ril.image_decode", &c) == 0, "stream: component");
+    cz_mmal_port_t *in = cz_mmal_port(c, CZ_MMAL_PORT_INPUT, 0), *out = cz_mmal_port(c, CZ_MMAL_PORT_OUTPUT, 0);
+    CHECK(in && out && cz_mmal_component_enable(c) == 0, "stream: ports");
+    CHECK(cz_mmal_port_enable(in) == 0 && cz_mmal_port_enable(out) == 0, "stream: enable");
+    u8 *tx = cz_dma_alloc(MM_CHUNK, 32), *rx = cz_dma_alloc(4096, 64);
+    memset(tx, 0x5A, MM_CHUNK);
+    cz_mmal_buffer_t b, hdr;
+    memset(&b, 0, sizeof b);
+    b.data_bus = CZ_PHYS_TO_BUS(rx);
+    b.alloc_size = 4096;
+    CHECK(cz_mmal_buf_send(out, &b, NULL, 0) == 0, "stream: output buffer queued");
+    unsigned fed = 0;
+    int r = CZ_MM_IN_OTHER_PORT;
+    for (int i = 0; i < 16 && (r == CZ_MM_IN_OTHER_PORT || r == CZ_MM_IN_FORMAT_CHANGED); i++) {
+        if (fed == *returned && fed < 3) {
+            memset(&b, 0, sizeof b);
+            b.data_bus = CZ_PHYS_TO_BUS(tx);
+            b.alloc_size = b.length = MM_CHUNK;
+            b.flags = ++fed == 3 ? CZ_MMAL_BH_FLAG_EOS : 0;
+            CHECK(cz_mmal_buf_send(in, &b, tx, 0) == 0, "stream: input %u sent", fed);
+        }
+        cz_mm_fmt_changed_t fc;
+        memset(&hdr, 0, sizeof hdr);
+        r = cz_mmal_port_wait(out, &hdr, rx, 4096, &fc, 500);
+        *returned += r == CZ_MM_IN_OTHER_PORT;
+        if (r == CZ_MM_IN_FORMAT_CHANGED) {
+            ++*changes;
+            CHECK(fc.es.video.width == 32 && out->es.video.width == 32, "stream: new geometry in the port");
+        }
+    }
+    if (r == CZ_MM_IN_FRAME)
+        CHECK(hdr.length == 32u * 32u * 3u / 2u, "stream: picture of %u bytes", (unsigned)hdr.length);
+    cz_mmal_port_disable(out);
+    cz_mmal_port_disable(in);
+    cz_dma_free(tx);
+    cz_dma_free(rx);
+    cz_mmal_component_destroy(c);
+    cz_mmal_session_release();
+    CHECK(!cz_mmal_is_open(), "stream: session closed");
+    return r;
+}
 
-    mmock_jpeg_sim(true, false);
-    int r = cz_video_decode_jpeg(fake_jpg, sizeof fake_jpg, rgb, 64, 48, 64);
-    CHECK(r == 0, "jpeg 3-chunk decode succeeds (%d)", r);
-    CHECK(mmock_jpeg_chunks_seen() == 3u, "jpeg sent all 3 chunks (%u)", mmock_jpeg_chunks_seen());
-    CHECK(!cz_mmal_is_open(), "jpeg decode closes MMAL session cleanly");
-
-    /* Error path: VPU returns EIO on output frame; must clean up without hang
-     * or DMA/heap free mismatch, and a subsequent decode must still succeed. */
-    mmock_jpeg_sim(true, true);
-    r = cz_video_decode_jpeg(fake_jpg, sizeof fake_jpg, rgb, 64, 48, 64);
-    CHECK(r < 0, "jpeg VPU EIO fails cleanly (%d)", r);
-    CHECK(!cz_mmal_is_open(), "jpeg error teardown closes MMAL session cleanly");
-
-    mmock_jpeg_sim(true, false);
-    r = cz_video_decode_jpeg(fake_jpg, sizeof fake_jpg, rgb, 64, 48, 64);
-    CHECK(r == 0, "jpeg recovery decode after error succeeds (%d)", r);
-    mmock_jpeg_sim(false, false);
+static void mm_stream_e2e(void)
+{
+    unsigned back, changes;
+    for (int fail = 0; fail < 3; fail++) {                 /* well, an error, well again */
+        mmock_decode_sim(true, fail == 1);
+        int r = mm_stream_once(&back, &changes);
+        CHECK(fail == 1 ? r < 0 : r == CZ_MM_IN_FRAME, "stream %d ends with %d", fail, r);
+        CHECK(mmock_decode_chunks_seen() == 3 && back == 3 && changes == 1, "stream %d: %u inputs, %u back, %u changes",
+              fail, mmock_decode_chunks_seen(), back, changes);
+    }
+    mmock_decode_sim(false, false);
 }
 
 void test_mmal(void)
@@ -932,7 +967,7 @@ void test_mmal(void)
     MMSEC(timeout);        mm_timeout();
     MMSEC(teardown_repeat); mm_teardown_repeat();
     MMSEC(concurrent);     mm_concurrent_sessions();
-    MMSEC(jpeg_e2e);       mm_jpeg_decode_e2e();
+    MMSEC(stream_e2e);     mm_stream_e2e();
     shim_idle_hook = NULL;                    /* leave nothing armed         */
     mmock_detach();
 }

@@ -4,8 +4,8 @@
 #   SANITIZE= CC=gcc sh tests/host/tailscale/run.sh
 #
 # What is proven here, with no network and no secrets in any fixture:
-#   * WireGuard reference crypto against published KATs (BLAKE2s RFC 7693,
-#     ChaCha20-Poly1305 RFC 8439, X25519 RFC 7745);
+#   * the crypto as WireGuard and Noise call it (lib/crypto behind net/tailscale/shim,
+#     the vendored BLAKE2s) against published answers and those of wireguard-lwip's own code;
 #   * Noise ts2021 (Noise_IK_25519_ChaChaPoly_BLAKE2s) handshake framing and
 #     key derivation through the vendored upstream ml_noise.c, checked against
 #     an independent responder written in this suite;
@@ -34,10 +34,8 @@ INC="-Iinclude -Inet/tailscale -Inet/tailscale/shim -I$WG -I$WG/crypto/refc -I$M
 build() {
     san="$1"
     objs=""
-    for f in "$WG/crypto/refc/blake2s.c" "$WG/crypto/refc/chacha20.c" \
-             "$WG/crypto/refc/chacha20poly1305.c" "$WG/crypto/refc/poly1305-donna.c" \
-             "$WG/crypto/refc/x25519.c" "$WG/crypto.c" "$ML/ml_noise.c" "$ML/nacl_box.c" \
-             lib/crypto/chacha20.c lib/crypto/poly1305.c lib/crypto/util.c \
+    for f in "$WG/crypto/refc/blake2s.c" "$ML/ml_noise.c" "$ML/nacl_box.c" \
+             lib/crypto/chacha20.c lib/crypto/poly1305.c lib/crypto/aead.c lib/crypto/util.c \
              lib/crypto/curve25519.c \
              third_party/monocypher/monocypher.c \
              third_party/monocypher/optional/monocypher-ed25519.c \

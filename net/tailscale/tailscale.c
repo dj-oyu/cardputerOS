@@ -1,9 +1,9 @@
 /* Tailscale client glue for CardputerOS (net/tailscale).
  *
  * Owns: the settings keys, one lazily created worker thread, and the shell
- * command. The protocol work lives in ts_state.c / ts_map.c / ts_disco.c /
- * ts_stun.c and in the vendored trees; nothing here talks to the control plane
- * yet (docs/modules/tailscale.md says exactly how far this goes).
+ * command. The worker registers and gets the peers (ts_ctrl.c, ts_map.c), then
+ * runs WireGuard (ts_wg.c) and the relays (ts_derp.c) until it is stopped.
+ * docs/modules/tailscale.md says exactly how far this goes.
  *
  * Power rule: with tailscale.enabled=0 - the default - no context, no thread,
  * no socket and no timer exist, so the idle path is untouched and wakeups per
@@ -37,13 +37,11 @@ static void settings_snapshot(ts_ctx_t *t)
     const char *key = cz_setting_get("tailscale.authkey", "");
     t->authkey_set = key && *key;
     snprintf(t->hostname, sizeof(t->hostname), "%.63s", setting_hostname());
-    t->derp_region = cz_setting_get_int("tailscale.derp_region", 20);
+    t->derp_region = cz_setting_get_int("tailscale.derp_region", 0);
 }
 
-/* One wait queue, no timer: the worker parks until it is asked to stop, so an
- * enabled-but-idle client produces zero wakeups per second (the power rule).
- * The control plane itself (Noise over TLS, the map long-poll, DERP) is not
- * wired yet, which is reported honestly rather than pretended away. */
+/* Between two attempts to connect the worker sleeps here; connected it sleeps in
+ * ts_wg_tick(), on ts_work(). */
 static cz_waitq_t g_wake;
 static bool g_wake_init;
 
@@ -59,7 +57,7 @@ static void ts_worker_fn(void *arg)
             if (ts_wg_start(t) == 0) {
                 ts_apply_transition(t, CZ_TS_CONNECTED, "");
                 while (!g_stop)
-                    ts_wg_tick(t, 100);
+                    ts_wg_tick(t);
                 ts_wg_stop(t);
                 break;
             }
@@ -134,6 +132,7 @@ int cz_tailscale_down(void)
         return -CZ_ENOMEM;
     g_stop = true;
     if (g_worker) {
+        cz_sem_post(ts_work());
         cz_waitq_wake_all(&g_wake);         /* cooperative: it exits promptly */
         cz_thread_join(g_worker);
         g_worker = NULL;
@@ -158,7 +157,10 @@ int cz_tailscale_status(cz_tailscale_status_t *out)
     out->enabled = want_running(t);
     out->authkey_set = t->authkey_set;
     snprintf(out->hostname, sizeof(out->hostname), "%.63s", t->hostname);
-    out->derp_region = t->derp_region;
+    out->derp_region = t->derp_home;
+    const ts_derp_region_t *home = ts_derp_find(t, t->derp_home);
+    snprintf(out->derp_code, sizeof(out->derp_code), "%s", home ? home->code : "");
+    out->derp_up = ts_derp_up();
     out->vpn_ip = t->vpn_ip;
     out->peer_count = ts_peer_count_online(t);
     snprintf(out->last_error, sizeof(out->last_error), "%.47s", t->last_error);
@@ -187,11 +189,6 @@ int cz_tailscale_resolve(const char *name, u32 *ip_out)
     return 0;
 }
 
-int cz_tailscale_peer_count(void)
-{
-    return g_ts ? ts_peer_count_online(g_ts) : 0;
-}
-
 /* ---- shell --------------------------------------------------------------- */
 
 static void print_status(cz_tty_t *tty, const cz_tailscale_status_t *s)
@@ -199,8 +196,9 @@ static void print_status(cz_tty_t *tty, const cz_tailscale_status_t *s)
     char ip[16] = "none";
     if (s->vpn_ip)
         cz_ip_to_str(s->vpn_ip, ip);
-    cz_tty_printf(tty, "state=%s hostname=%s derp_region=%d peers=%d addr=%s authkey=%s\n",
-                  cz_ts_state_name(s->state), s->hostname, s->derp_region,
+    cz_tty_printf(tty, "state=%s hostname=%s derp=%d%s%s%s peers=%d addr=%s authkey=%s\n",
+                  cz_ts_state_name(s->state), s->hostname, s->derp_region, s->derp_code[0] ? "/" : "",
+                  s->derp_code, s->derp_up ? "/up" : "/down",
                   s->peer_count, ip, s->authkey_set ? "<set>" : "<empty>");
     const char *pm = s->perf.path == CZ_TS_PATH_DIRECT_UDP ? "direct-udp"
                    : s->perf.path == CZ_TS_PATH_DERP_RELAY ? "derp-relay" : "none";
@@ -308,6 +306,32 @@ static int cmd_ping(cz_tty_t *tty, int argc, char **argv)
     return r;
 }
 
+static int cmd_regions(cz_tty_t *tty)
+{
+    const ts_ctx_t *t = g_ts;
+    if (!t || !t->n_regions) {
+        cz_tty_printf(tty, "no list yet (it comes from the control server: tailscale up)\n");
+        return 1;
+    }
+    for (int i = 0; i < t->n_regions; i++) {
+        const ts_derp_region_t *r = &t->regions[i];
+        cz_tty_printf(tty, "%c%3d %-7s %-28s", r->id == t->derp_home ? '*' : ' ', r->id, r->code, r->node[0].host);
+        if (t->region_us[i])
+            cz_tty_printf(tty, " %u.%u ms", t->region_us[i] / 1000u, t->region_us[i] / 100u % 10u);
+        cz_tty_printf(tty, "\n");
+    }
+    return 0;
+}
+
+static int cmd_relay(cz_tty_t *tty, int argc, char **argv)
+{
+    if (argc > 2)
+        ts_wg_force_relay(!strcmp(argv[2], "on"));
+    cz_tty_printf(tty, "%s\n", ts_wg_relay_forced() ? "everything goes through the relay, direct packets are dropped"
+                                                    : "direct where possible, else through the relay");
+    return 0;
+}
+
 static int cmd_bench(cz_tty_t *tty, int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -364,12 +388,16 @@ static int cmd_tailscale(cz_tty_t *tty, int argc, char **argv)
         return cmd_peers(tty, argc, argv);
     if (strcmp(sub, "ping") == 0)
         return cmd_ping(tty, argc, argv);
+    if (strcmp(sub, "regions") == 0)
+        return cmd_regions(tty);
+    if (strcmp(sub, "relay") == 0)
+        return cmd_relay(tty, argc, argv);
     if (strcmp(sub, "bench") == 0)
         return cmd_bench(tty, argc, argv);
-    cz_tty_printf(tty, "usage: tailscale status | up | down | peers | ping <peer> | bench\n");
+    cz_tty_printf(tty, "usage: tailscale status | up | down | peers | ping <peer> | regions | relay [on|off] | bench\n");
     return -CZ_EINVAL;
 }
 
 CZ_SHELL_CMD(tailscale,
-             "status | up | down | peers | ping <peer> | bench - Tailscale tailnet client",
+             "status | up | down | peers | ping <peer> | regions | relay [on|off] | bench - Tailscale tailnet client",
              cmd_tailscale);

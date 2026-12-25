@@ -67,8 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
     card = root / "merge.img"
     fat = f"{card}@@1048576"
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-firmware", "--no-music",
-                    "-B", build, "-o", card,
-                    "--extra", f"{build / 'apps' / 'czgit.app'}=apps/czgit.app"], check=True)
+                    "-B", build, "-o", card], check=True)
     def put(name, data):
         src = root / "input"
         src.write_bytes(data)

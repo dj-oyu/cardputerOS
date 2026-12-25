@@ -34,7 +34,7 @@ wait (?ms)^T31:q$.*^T31:q$.*^T31:p$
 serial ech\t T33:tab\n
 wait (?m)^T33:tab$
 serial e\t\t{C-u}\n
-wait echo +edit +env +exit +export
+wait echo +edit +elf +env +exit +export
 serial abc{C-c}
 wait abc\^C
 serial echo T34:$?\n

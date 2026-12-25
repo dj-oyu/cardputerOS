@@ -33,6 +33,9 @@ typedef struct {
     char **argv;
     int status;
     cz_sem_t done;
+    /* machine code of this VM; all of it is freed when oxide_execute() returns */
+    struct { const void *p; size_t n; } *code;
+    size_t ncode, code_cap;
 } launch_t;
 
 /* Jobs, allocator callbacks and the frontend run on the VM thread.
@@ -94,8 +97,29 @@ void oxide_write(const u8 *p, size_t n) { cz_tty_write(current_vm()->tty, p, n);
 
 void publish_code(const void *p, size_t size)
 {
-    cz_dcache_clean(p, size);
-    __asm__ volatile("ic iallu\n dsb sy\n isb" ::: "memory");
+    launch_t *r = current_vm();
+    if (r->ncode == r->code_cap) {
+        size_t cap = r->code_cap ? 2 * r->code_cap : 32;
+        void *list = cz_realloc(r->code, cap * sizeof(*r->code));
+        if (!list) cz_panic("Oxide: out of memory for machine code");
+        r->code = list;
+        r->code_cap = cap;
+    }
+    r->code[r->ncode].p = p;
+    r->code[r->ncode++].n = size;
+    cz_icache_sync(p, size);
+    cz_exec_add(p, size);
+}
+
+static void retire_code(launch_t *r)
+{
+    while (r->ncode) {
+        r->ncode--;
+        cz_exec_remove(r->code[r->ncode].p, r->code[r->ncode].n);
+    }
+    cz_free(r->code);
+    r->code = NULL;
+    r->code_cap = 0;
 }
 
 int native_poll(void)
@@ -137,6 +161,7 @@ static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
     cz_proc_set_notify(&r->io.ready);
     cz_shell_watch_input(r->tty, wake, &r->io.ready);
     int rc = oxide_execute(src, len, cached, r->view != NULL);
+    retire_code(r);
     cz_shell_watch_input(r->tty, NULL, NULL);
     cz_proc_set_notify(NULL);
     node_io_close(&r->io);
@@ -267,7 +292,7 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
     if (job) run(&r);
     else {
         cz_sem_init(&r.done, 0);
-        if (!cz_thread_create("oxide", worker, &r, OXIDE_STACK, CZ_PRIO_NORMAL)) return 1;
+        if (!cz_proc_thread_create("oxide", worker, &r, OXIDE_STACK, CZ_PRIO_NORMAL)) return 1;
         cz_sem_wait(&r.done, -1);
     }
     return r.status;

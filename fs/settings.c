@@ -10,6 +10,7 @@
 #include <cz/vfs.h>
 #include <cz/services.h>
 #include <cz/fs_settings.h>
+#include <cz/fs_sd.h>
 #include <cz/tty.h>
 #include <string.h>
 #include <stdio.h>
@@ -33,6 +34,18 @@ static cz_timer_t save_timer;
 static cz_sem_t save_sem;
 static bool started;
 static cz_mutex_t save_lock = CZ_MUTEX_INIT(save_lock);
+
+/* The card the settings came from.  Another one is left alone. */
+typedef struct {
+    u32 cid[4];
+    u64 blocks;
+    u32 serial;                 /* of the FAT volume */
+} card_id_t;
+static struct {
+    bool known, foreign;
+    card_id_t id;
+    u32 insertion;              /* cz_sd_info(): the card that was looked at last */
+} home;
 
 static setting_t *find(const char *key)
 {
@@ -212,11 +225,91 @@ int cz_setting_at(int idx, const char **key, const char **value)
 
 bool cz_settings_dirty(void) { return gen != saved_gen; }
 
+static int load_file(bool file_wins);
+
+static u32 card_id(card_id_t *id)
+{
+    cz_sd_info_t i;
+    memset(id, 0, sizeof(*id));
+    if (cz_sd_info(&i) == 0) {
+        memcpy(id->cid, i.cid, sizeof(id->cid));
+        id->blocks = i.blocks;
+    }
+    id->serial = cz__fat_serial("/sd");
+    return i.insertion;
+}
+
+/* /sd is mounted and the VFS locked: is it the settings' own card?  Looks once
+ * per insertion.  As long as the card stays in the slot it remains the same
+ * one, even if a PC formatted it over USB. */
+static bool at_home(void)
+{
+    card_id_t id;
+    u32 ins = card_id(&id);
+    if (home.known && ins == home.insertion) {
+        if (!home.foreign)
+            home.id = id;
+        return !home.foreign;
+    }
+    home.insertion = ins;
+    if (home.known) {
+        home.foreign = memcmp(&id, &home.id, sizeof(id)) != 0;
+        if (home.foreign)
+            CZ_LOGW(TAG, "another SD card: the settings stay in memory (cfg adopt saves them there)");
+        else
+            load_file(false);                 /* it may have been edited elsewhere */
+    } else {
+        /* the first card since boot: what it says goes before what was changed
+         * without a card */
+        home.known = true;
+        home.id = id;
+        load_file(true);
+    }
+    return !home.foreign;
+}
+
+bool cz_sd_is_home(void)
+{
+    cz__vfs_lock();
+    bool r = cz_is_mounted("/sd") && at_home();
+    cz__vfs_unlock();
+    return r;
+}
+
+bool cz__settings_mounted(void)
+{
+    bool r = cz_sd_is_home();
+    if (r && cz_settings_dirty())
+        cz_settings_save();
+    return r;
+}
+
+int cz_settings_adopt(void)
+{
+    cz__vfs_lock();
+    int r = cz_is_mounted("/sd") ? 0 : -CZ_ENODEV;
+    if (r == 0) {
+        home.insertion = card_id(&home.id);
+        home.known = true;
+        home.foreign = false;
+        gen++;                                /* all of it is unsaved here */
+    }
+    cz__vfs_unlock();
+    return r ? r : cz_settings_save();
+}
+
 int cz_settings_save(void)
 {
     if (!cz_is_mounted("/sd"))
         return -CZ_ENODEV;
     cz_mutex_lock(&save_lock);
+    cz__vfs_lock();                           /* the card cannot change in between */
+    if (!cz_is_mounted("/sd") || !at_home()) {
+        int e = cz_is_mounted("/sd") ? -CZ_EPERM : -CZ_ENODEV;
+        cz__vfs_unlock();
+        cz_mutex_unlock(&save_lock);
+        return e;
+    }
     u32 g = gen;
     size_t cap = 128;
     for (int i = 0; i < ntab; i++)
@@ -242,6 +335,7 @@ int cz_settings_save(void)
     }
     if (r == 0)
         saved_gen = g;
+    cz__vfs_unlock();
     cz_mutex_unlock(&save_lock);
     if (r)
         CZ_LOGW(TAG, "save failed: %d", r);
@@ -261,7 +355,7 @@ static char *trim(char *s)
     return s;
 }
 
-static int parse_ini(char *data)
+static int parse_ini(char *data, bool file_wins)
 {
     char section[CZ_SETTING_KEY_MAX] = "";
     int count = 0;
@@ -299,7 +393,7 @@ static int parse_ini(char *data)
         if (!valid_key(full) || !valid_value(v))
             continue;
         setting_t *e = find(full);
-        if (e && e->mgen > saved_gen)
+        if (e && e->mgen > saved_gen && !file_wins)
             continue;                 /* changed in RAM since the last save: RAM wins */
         if (!e)
             e = insert(full);
@@ -312,7 +406,7 @@ static int parse_ini(char *data)
     return count;
 }
 
-int cz__settings_load(void)
+static int load_file(bool file_wins)
 {
     char *data = NULL;
     size_t len;
@@ -324,7 +418,7 @@ int cz__settings_load(void)
         return r;
     }
     bool was_clean = gen == saved_gen;
-    r = parse_ini(data);
+    r = parse_ini(data, file_wins);
     cz_free(data);
     if (was_clean)
         saved_gen = gen;
@@ -333,14 +427,32 @@ int cz__settings_load(void)
     return r < 0 ? r : 0;
 }
 
-int cz_settings_reload(void) { return cz__settings_load(); }
+/* At boot: the card in the slot is the settings' own. */
+int cz__settings_load(void)
+{
+    cz__vfs_lock();
+    home.insertion = card_id(&home.id);
+    home.known = true;
+    home.foreign = false;
+    int r = load_file(false);
+    cz__vfs_unlock();
+    return r;
+}
+
+int cz_settings_reload(void)
+{
+    cz__vfs_lock();
+    int r = !cz_is_mounted("/sd") ? -CZ_ENODEV : at_home() ? load_file(false) : -CZ_EPERM;
+    cz__vfs_unlock();
+    return r;
+}
 
 static void settings_thread(void *arg)
 {
     (void)arg;
     for (;;) {
         cz_sem_wait(&save_sem, -1);
-        if (cz_settings_dirty() && cz_is_mounted("/sd"))
+        if (cz_settings_dirty() && cz_sd_is_home())
             cz_settings_save();
     }
 }
@@ -391,13 +503,20 @@ static int cmd_cfg(cz_tty_t *t, int argc, char **argv)
         return cz_setting_unset(argv[2]) ? 1 : 0;
     if (!strcmp(argv[1], "save")) {
         int r = cz_settings_save();
-        if (r)
+        if (r == -CZ_EPERM)
+            cz_tty_printf(t, "cfg: this is another SD card; `cfg adopt` writes the settings to it\n");
+        else if (r)
             cz_tty_printf(t, "cfg: save failed (%d)\n", r);
+        return r ? 1 : 0;
+    }
+    if (!strcmp(argv[1], "adopt")) {
+        int r = cz_settings_adopt();
+        cz_tty_printf(t, r ? "cfg: cannot save (%d)\n" : "cfg: the settings are saved on this card now\n", r);
         return r ? 1 : 0;
     }
     if (!strcmp(argv[1], "reload"))
         return cz_settings_reload() ? 1 : 0;
-    cz_tty_printf(t, "usage: cfg [list] | get KEY | set KEY VALUE | unset KEY | save | reload\n");
+    cz_tty_printf(t, "usage: cfg [list] | get KEY | set KEY VALUE | unset KEY | save | reload | adopt\n");
     return 2;
 }
-CZ_SHELL_CMD(cfg, "cfg [list|get|set|unset|save|reload] - system settings (settings.ini)", cmd_cfg);
+CZ_SHELL_CMD(cfg, "cfg [list|get|set|unset|save|reload|adopt] - system settings (settings.ini)", cmd_cfg);

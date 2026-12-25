@@ -10,31 +10,34 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
 | `drivers/storage/sdhci.c` | Arasan SDHCI (0x3F300000) driver (polled; in QEMU when GPIO48-53 are inputs) |
 | `drivers/storage/sd_card.c` | Card protocol (CMD0/8/ACMD41/2/3/9/7/ACMD51/ACMD6/CMD6/CMD16), retries, recovery, read cache, HAL `sd0`, `sdinfo` command |
 | `drivers/storage/sd_util.c` | Sleeping and interrupt-driven waits with statistics, DMA (weak refs to drivers/soc), mailbox clock queries, GPIO fallback |
-| `drivers/storage/blk.c` | MBR parser: registers `sd0p1`..`sd0p3` (superfloppy cards: only `sd0`) |
+| `drivers/storage/sd_part.c`, `sd_part.h` | Partition tables: MBR with logical partitions, GPT with its backup (portable, reads only) |
+| `drivers/storage/blk.c` | Registers up to five partitions as `sd0p1`.. (superfloppy cards: only `sd0`), takes them away with the card |
 | `drivers/storage/sd_priv.h` | Host controller interface shared by the two drivers |
 | `fs/vfs.c` | Mount table, path normalisation, every function of `cz/vfs.h` |
 | `fs/fs_fat.c` | FatFs backend: diskio on `cz_blockdev`, `get_fattime` from `cz_wallclock`, error mapping, mkfs |
+| `fs/media.c` | The removable card: which partition becomes `/sd`, removal, insertion, eject, `sd` command |
 | `fs/ramfs.c` | RAM filesystem at `/tmp` (32 MiB cap, data lost at power off) |
 | `fs/settings.c` | Settings store (`settings.ini`), `cfg` command |
 | `fs/fs_init.c` | `CZ_INIT_FS`: mount `/tmp`, mount `/sd`, load settings |
 | `fs/selftest_fs.c` | QEMU self test, only with `-D CZ_SELFTEST_FS` |
 | `third_party/fatfs/` | FatFs R0.16 with local direct-read coalescing in `source/ff.c` and configuration in `source/ffconf.h` |
-| `include/cz/fs_sd.h` | `cz_sd_info()`, `cz_sd_reinit()`, `cz_sd_set_dma()`, `cz_sd_cache_flush()` |
+| `include/cz/fs_sd.h` | `cz_sd_info()`, `cz_sd_reinit()`, `cz_sd_set_dma()`, `cz_sd_cache_flush()`; partitions; `cz_sd_mount()`, `cz_sd_eject()`, `cz_sd_state()`, `cz_sd_media_gen()`, `cz_sd_is_home()` |
 | `include/cz/fs_backend.h` | `cz_fs_ops_t` + `cz_mount_fs()` for other filesystem implementations |
-| `include/cz/fs_settings.h` | Extra settings API (unset, enumerate, dirty, reload) |
+| `include/cz/fs_settings.h` | Extra settings API (unset, enumerate, dirty, reload, adopt) |
 | `tests/host/storage/` | `mkimg.sh` (test image), `run.sh` (host unit tests), `qemu_test.sh` (QEMU integration) |
 
 ## Using files (apps)
 * `#include <cz/vfs.h>`. Paths are absolute UTF-8 (`cz_path_join(out, len, cwd, rel)` normalises
   `.`, `..` and `//`; the result is at most `CZ_PATH_MAX` = 512 bytes). Long names and Japanese names work.
-* Mounts: `/sd` (first FAT/exFAT partition of the card, FAT12/16/32/exFAT), `/tmp` (RAM). `/` is a
+* Mounts: `/sd` (a FAT12/16/32 or exFAT partition of the card, see "Partitions"), `/tmp` (RAM). `/` is a
   virtual directory that lists the mount points. `cz_is_mounted("/sd")` is false without a card.
 * `cz_open` flags: `CZ_O_RDONLY/WRONLY/RDWR | CREAT | TRUNC | APPEND | EXCL`. `cz_read/cz_write` return the
   number of bytes or `-CZ_E*`. `cz_seek` returns the new position. `cz_fsize`, `cz_fsync`, `cz_ftruncate`
   (shrink or extend; the position is clamped to the new size).
 * Errors: `-CZ_ENOENT` (no file or path), `-CZ_EEXIST`, `-CZ_EISDIR`, `-CZ_ENOTDIR`, `-CZ_EPERM`
   (read-only file or handle, or mkdir outside a mount), `-CZ_EBUSY` (directory not empty, file open
-  twice for writing, unmount with open files), `-CZ_ENOSPC`, `-CZ_ENODEV` (no filesystem / no card),
+  twice for writing, unmount with open files), `-CZ_ENOSPC`, `-CZ_ENODEV` (no filesystem, no card, or a
+  handle from a card that was pulled out),
   `-CZ_EIO`.
 * `cz_rename` replaces an existing target file. Moving between mounts gives `-CZ_EINVAL` (copy, then unlink).
 * `cz_publish_file` stages a replacement in the same mount under the VFS mutex,
@@ -98,6 +101,50 @@ additions at the end of `include/cz/vfs.h`, `tests/host/storage/**`.
   following keys with `section.`, and quotes around values are stripped. Saving rewrites the file
   flat (`section.key=value`). Comments are not kept: the first line is always a fixed header comment.
 * Shell: `cfg` (list), `cfg get K`, `cfg set K V`, `cfg unset K`, `cfg save`, `cfg reload`.
+
+* The settings belong to the card they were loaded from (CID, size and volume serial number). On another
+  card nothing is saved by itself and `cz_settings_save` / `cz_settings_reload` return `-CZ_EPERM`: the
+  settings stay in memory until the first card is back. `cfg adopt` (`cz_settings_adopt()`) makes the
+  card in the slot the new home and writes them there. If the system booted without a card, the first card
+  is the home: its file wins, and only keys it does not have are added.
+
+## Partitions
+* `sd_part_scan()` reads the table when a card is identified, and again after a PC wrote to the raw card.
+  It never writes, and it never guesses: a table that does not add up gives no partitions.
+* **GPT** (behind a protective MBR): header and entry array are checked with their CRC32. If the primary
+  is bad, the backup is used: where the primary says it is, else in the last sector. Entries must lie
+  inside the usable area and must not overlap. The entry size comes from the header. Microsoft basic data and
+  EFI system partitions are registered; other types are ignored. Sectors are 512 bytes. `sd` shows
+  `GPT (backup copy)` when the primary is damaged; the OS does not repair it.
+* **MBR**: the four primary entries and up to 16 logical partitions. Bounds are checked and link loops end the chain.
+* `/sd` is the partition with CardputerOS on it (a `system` folder, `kernel8.img`), else a data partition,
+  else an EFI system partition. With one partition nothing is compared. `sd mount sd0p2` picks another one.
+* exFAT is compiled into FatFs (`FF_FS_EXFAT=1`), as before this change.
+* The Raspberry Pi firmware reads the card by its own rules before our kernel runs. Booting from a GPT card has not been
+  tried on the device, and the SD cards we build (`tools/mkimage.py`) keep an MBR.
+
+## Pulling and exchanging the card
+* **There is no card detect line.** In the CardputerZero schematic V0.6.1 (page 6) the switch contact of the
+  microSD socket (U17, pin 9, `SW`) is not connected, no pin of the IO expander carries an SD signal, and the vendor's device tree
+  overlay names no `cd-gpios`. The socket has permanent power (SD_3V3 through a ferrite bead).
+* So nothing polls. A card that was pulled is noticed when a command stays unanswered (CMD13, four tries,
+  before any retry of the data): the request returns `-CZ_ENODEV` and later ones fail at once.
+  Data in the driver's or FatFs' buffers is trusted for 1 s; then the card is asked first (`CZ_SD_TRUST_MS`).
+* `/sd` then counts as unmounted. Handles that were open stay invalid (`-CZ_ENODEV`) until they are closed,
+  whichever card comes next: a generation number (`cz_sd_media_gen()`) keeps anything cached for the
+  old card away from the new one. A file that was being written is lost from its last sync on.
+* The `sdmedia` thread (it waits on a semaphore) then stops the player if it played from the card, rescans the ELF apps,
+  looks once more after 500 ms and shows a notification.
+* A card is looked for when something opens a path below `/sd` (at most every 2 s, and less and less
+  often, down to once a minute, while nobody touches the device), when the display wakes, and on
+  `sd mount` or Enter in the Files app. Waking also asks a mounted card whether it is still there.
+* The same card is recognised by its CID. After an I/O error the driver identifies the card again; another
+  CID is a removal, not a retry.
+* `sd eject` (or Files > Tab > *Eject SD card*) saves the settings, flushes and unmounts; `-f` also closes
+  open files. The card is then not mounted by itself until it was out, or until `sd mount`.
+* While a PC has the card (USB drive), nothing is mounted. If it is pulled meanwhile, the PC gets errors,
+  and nothing the PC writes reaches a card put in afterwards.
+* Pull the card only after ejecting it. Without that, FAT has no journal: a write that was cut off can lose that file.
 
 ## SD driver
 * Boot: `CZ_INIT_DRIVER` identifies the card (SDSC byte addressing / SDHC / SDXC). The clock goes
@@ -167,7 +214,10 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
 
 ## Tests
 * `tests/host/storage/run.sh`: native build (ASan + UBSan) of vfs, ramfs, the FatFs glue, settings and
-  FatFs against a file-backed image, 250 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
+  FatFs. `test_part`: partition tables, also 100 000 randomly damaged ones. `test_media`: the real
+  `sd_card.c`, `blk.c`, VFS, settings and `media.c` on a fake host controller (`fake_sd.c`): the card is pulled during reads and
+  writes, exchanged, ejected, lent to a PC, and 20 000 random steps check that no sector of the other card changes.
+  `test_fs`: a file-backed image, 250 checks. Afterwards mtools and `fsck_msdos`/`fsck.fat`
   check the result (UTF-8 names, rename, delete, nested 200 KB file, settings.ini, a mkfs'd RAM disk).
 * `tests/host/storage/qemu_test.sh` (env `SKIP=` passes `--skip` to build.py): builds with
   `-D CZ_SELFTEST_FS` and boots a 64 MiB SDSC image twice. Each boot must PASS 823 checks, the
@@ -178,8 +228,11 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
   reads and seeks, raw `sd0` multi-block and unaligned I/O, a multi-block read across the last 80 sectors
   (hazardous-sector path) followed at once by another read, throughput with DMA and with PIO,
   two writer threads plus a lister, settings persistence, and the same card through SDHCI and back.
-* Throughput in QEMU (only an indication, QEMU's emulation dominates): SDHOST DMA ~5 MB/s (64 MiB,
-  512 B clusters) to ~7.7 MB/s (4 GiB, 32 KiB clusters), PIO ~5 MB/s, SDHCI ~9-10 MB/s.
+* `tests/integration/test_storage2.py` (`run_all.py -k sd.,files-`): GPT, hot plug through QMP (`sd eject` /
+  `sd insert [IMAGE]` in a czrun script), pulling during playback and copying, no extra wakeups without a card.
+  `tests/host/storage/mkgpt.py` makes GPT images.
+* Throughput in QEMU (only an indication, QEMU's emulation dominates): SDHOST DMA ~5 MiB/s (64 MiB,
+  512 B clusters) to ~7.7 MiB/s (4 GiB, 32 KiB clusters), PIO ~5 MiB/s, SDHCI ~9-10 MiB/s.
 
 ## Hardware only / not verified
 * SDHOST on real silicon: firmware clock tag `SET_SDHOST_CLOCK` (0x00038042) and the VDD power cycle
@@ -187,15 +240,15 @@ tests/host/storage/mkimg.sh OUT.img [SIZE_MiB=64] [CONTENT_DIR]
   multi-block reads (DMA all blocks except the last, then PIO for the last one, as in Linux) is not
   verified. The same goes for 50 MHz high-speed signal integrity and the error-recovery paths
   (CRC/timeout retries).
+* Pulling the card and putting it back works on the device (tried by the user, run 51). Pulling it during a write and
+  exchanging it for another card were tested in QEMU and with the fake controller only.
 * SDHCI on the board (ALT3 on GPIO48-53) is unused: the controller drives WiFi.
 * UHS-I (1.8 V, SDR50/104) is not supported: the board has no 1.8 V switch on the SD slot.
 
 ## Limitations
-* MBR only: GPT and extended partitions are not supported (a warning is logged). The HAL block device table
-  holds 4 devices (`sd0` + 3 partitions, see docs/requests/storage.md). Partitions cannot be removed
-  (`cz_sd_reinit` updates them in place).
-* `/sd` is the first partition with a valid FAT/exFAT filesystem (sd0p1, p2, p3, or the whole card).
-* No hot plug: a card inserted after boot needs `cz_sd_reinit(0)` + `cz_mount("/sd", "sd0p1")`.
+* The HAL block device table holds 8 devices; the card uses up to 6 (`sd0` + 5 partitions).
+* Cards of more than 2 TiB are not supported (FatFs without `FF_LBA64`).
+* A card changed on a PC and put back within 1 s of the last access is noticed only at the access after that.
 
 ## Hardware bring-up checklist
 
@@ -214,7 +267,7 @@ powered at 3.3 V permanently: no S18R in ACMD41, no UHS. Check in this order:
    leave the last 3 FIFO words to PIO (`bcm2835-sdhost.c` FIFO_READ_THRESHOLD). Corruption at block ends
    points there. Request: DMA CS DISDEBUG (bit 29) for the SDHOST channel, see docs/requests/review-power.md.
 4. **Hazardous sectors**: reading the whole raw card (`sd0`) to its end must give no errors or retries.
-5. **Several cards**: one SDSC (<= 2 GB) and one SDHC/SDXC; the card has no detect switch, so a card inserted
-   after boot needs `cz_sd_reinit(0)` + mount (no hot plug).
+5. **Several cards**: one SDSC (<= 2 GB) and one SDHC/SDXC; pull and
+   exchange them while the Files app shows a folder, while music plays and after `sd eject` (`sd` shows the state).
 6. **Power fail**: slide the power switch off while writing: the next boot must mount `/sd` cleanly (fsck on a
    PC shows at most lost chains from the file being written, never a dirty FAT from settings.ini).

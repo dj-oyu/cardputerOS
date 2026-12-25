@@ -67,8 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
     card = root / "replay.img"
     fat = f"{card}@@1048576"
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-firmware", "--no-music",
-                    "-B", build, "-o", card,
-                    "--extra", f"{build / 'apps' / 'czgit.app'}=apps/czgit.app"], check=True)
+                    "-B", build, "-o", card], check=True)
     log = boot("czgit init", "czgit checkout main stable", "cd wt/stable", "echo base > a",
                "echo old > b", "czgit add a b", "czgit commit -m base", "czgit branch rx main",
                "czgit worktree add agent rx", "cd /sd/wt/agent", "echo radio > a", "rm b",

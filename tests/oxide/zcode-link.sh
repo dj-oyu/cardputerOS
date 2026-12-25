@@ -48,7 +48,7 @@ fi
 $cc -T kernel/arch/linker.ld -nostdlib -static \
     -Wl,--gc-sections,--wrap=JS_NewContext,--wrap=JS_FreeContext,--no-warn-rwx-segments,-z,max-page-size=4096 \
     -o "$w/kernel8.elf" "${objects[@]}" "$w/bridge.o" "$w/czc.o" \
-    build/czc/obj/lib/tamago/{entry.S,probe.c}.o build/czc/gen/app_exports/table.o \
+    build/czc/obj/lib/tamago/{entry.S,probe.c}.o \
     -Wl,--whole-archive $(awk '/^LOAD build\/czc\/lib\// && !/liblib_tamago.a/{print $2}' build/czc/kernel8.map) \
     -Wl,--no-whole-archive "$w/target/aarch64-unknown-none/release/libcz_source.a" -lgcc
 aarch64-linux-gnu-objcopy -O binary "$w/kernel8.elf" "$w/kernel8.img"

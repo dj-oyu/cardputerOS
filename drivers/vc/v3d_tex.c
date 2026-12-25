@@ -19,6 +19,7 @@ typedef struct {
     u32  at[LEVELS], row[LEVELS];       /* offset and bytes of a pixel row, whole tiles */
     bool lt[LEVELS];
     bool target;                        /* cz_v3d_target_create()              */
+    u32  bytes;
 } tex_t;
 static tex_t g_tex[CZ_V3D_TEX_MAX];
 
@@ -29,6 +30,12 @@ static void level_size(const tex_t *t, u32 l, u32 *w, u32 *h)
 {
     *w = l ? CZ_MAX(pot(t->w) >> l, 1u) : t->w;
     *h = l ? CZ_MAX(pot(t->h) >> l, 1u) : t->h;
+}
+
+void cz_v3d_tex_clear(int id)
+{
+    const tex_t *t = get(id);
+    if (t) memset(t->mem, 0, t->bytes);
 }
 
 static int create(u32 w, u32 h, bool target)
@@ -53,7 +60,8 @@ static int create(u32 w, u32 h, bool target)
     }
     for (u32 l = 1; l < t->levels; l++) t->at[l] += first;     /* right below level 0 */
     t->mem = cz_dma_alloc(off, 4096);
-    if (t->mem && target) memset(t->mem, 0, off);
+    t->bytes = off;
+    if (target) cz_v3d_tex_clear(id + 1);
     return t->mem ? id + 1 : -CZ_ENOMEM;
 }
 

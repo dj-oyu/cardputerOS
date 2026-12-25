@@ -39,6 +39,16 @@
 #define CZPV_F_FIRMWARE  (1u << 9)   /* host emulates the boot firmware: picks the
                                         kernel from the SD card per config.txt /
                                         tryboot.txt on every (re)boot          */
+#define CZPV_F_IMU       (1u << 10)  /* the emulated device has the IMU and
+                                        CZPV_F_CAMERA the camera.  The
+                                        Cardputer Zero Lite has neither: the
+                                        host leaves both bits clear.            */
+#define CZPV_F_CAMERA    (1u << 11)
+#define CZPV_F_MIC       (1u << 13)  /* the host feeds czpv_audio's microphone      */
+#define CZPV_F_IR        (1u << 14)  /* struct czpv_ir: infrared LED and receiver   */
+#define CZPV_F_HDMI      (1u << 12)  /* the host shows QEMU's bcm2835 frame
+                                        buffer as an HDMI screen; hdmi_hpd
+                                        says whether a sink is plugged in   */
 
 /* offsets inside the window */
 #define CZPV_OFF_HEADER   0x000000u
@@ -51,6 +61,9 @@
 #define CZPV_OFF_POWER    0x007000u
 #define CZPV_OFF_CONSOLE  0x008000u
 #define CZPV_OFF_USB      0x009000u   /* struct czpv_usb (owner: services/usb)  */
+#define CZPV_OFF_IMU      0x00A000u   /* struct czpv_imu (owner: drivers/imu)   */
+#define CZPV_OFF_CAMERA   0x00B000u   /* struct czpv_camera (owner: drivers/camera) */
+#define CZPV_OFF_IR       0x00C000u   /* struct czpv_ir (owner: drivers/ir)     */
 #define CZPV_OFF_FB       0x010000u   /* 320*170*2 = 108800 bytes        */
 #define CZPV_OFF_AUDIO_RING 0x100000u /* 1 MiB PCM ring                  */
 #define CZPV_AUDIO_RING_BYTES 0x100000u
@@ -65,6 +78,12 @@
 #define CZPV_OFF_USB_H2G  0x280000u   /* host -> guest USB message ring       */
 #define CZPV_OFF_USB_G2H  0x2A0000u   /* guest -> host USB message ring       */
 #define CZPV_USB_RING_BYTES 0x20000u
+#define CZPV_OFF_CAM_BUF  0x300000u   /* camera frames: CZPV_CAM_BUFS x CZPV_CAM_BUF_BYTES */
+#define CZPV_CAM_BUFS     3u
+#define CZPV_CAM_BUF_BYTES 0x50000u   /* 320 KiB >= 640 x 480 RAW8            */
+
+#define CZPV_OFF_MIC_RING 0x3F0000u   /* host -> guest S16LE mono microphone ring */
+#define CZPV_MIC_RING_BYTES 0x10000u
 
 struct czpv_header {
     uint32_t magic;            /* host: CZPV_MAGIC */
@@ -79,7 +98,17 @@ struct czpv_header {
     uint32_t reboot_flags;     /* guest: CZPV_REBOOT_F_* written just before a
                                   reboot (the mailbox SET_REBOOT_FLAGS of real
                                   firmware); host clears it after the reboot   */
-    uint32_t reserved[53];
+    uint32_t hdmi_hpd;         /* host: 1 = an HDMI sink is plugged in (with
+                                  CZPV_F_HDMI); the guest polls it every 10 ms */
+    uint32_t hdmi_mode;        /* host: (width << 16) | height of the emulated
+                                  sink; 0 = 1920x1080                          */
+    uint32_t hdmi_fb;          /* guest: physical address of the frame buffer
+                                  QEMU scans out, 0 = none / output off        */
+    uint32_t hdmi_fb_wh;       /* guest: (width << 16) | height                */
+    uint32_t hdmi_fb_pitch;    /* guest: bytes per row                         */
+    uint32_t hdmi_fb_format;   /* guest: CZ_HDMI_RGB565 (16) / XRGB8888 (32)   */
+    uint32_t hdmi_seq;         /* guest: ++ after each cz_hdmi_flush()         */
+    uint32_t reserved[46];
 };
 #define CZPV_REBOOT_F_TRYBOOT 1u      /* next boot uses tryboot.txt (once)    */
 enum { CZPV_STATE_BOOT = 0, CZPV_STATE_RUNNING = 1, CZPV_STATE_IDLE = 2,
@@ -134,6 +163,11 @@ struct czpv_audio {
     uint32_t volume;       /* guest: 0..100 (host applies it) */
     uint32_t underruns;    /* host */
     uint32_t headphones;   /* host: 1 = headphones plugged */
+    /* microphone (with CZPV_F_MIC): S16LE mono at CZPV_OFF_MIC_RING */
+    uint32_t mic_source;   /* guest: 0 off, 1 built in, 2 headset */
+    uint32_t mic_rate;     /* guest */
+    uint32_t mic_write;    /* host: free-running byte counter */
+    uint32_t mic_read;     /* guest: free-running byte counter */
 };
 
 /* ---- net: Ethernet frames (behind the virtual WiFi link) ---------------- */
@@ -203,6 +237,70 @@ struct czpv_power {
     uint32_t cpu_mhz;         /* guest: current ARM clock */
     uint32_t led;             /* guest */
     uint32_t idle_permille;   /* guest: idle ratio over the last second */
+};
+
+/* ---- IMU (owner: drivers/imu): host-simulated motion sensor ---------------
+ * Present only with CZPV_F_IMU.  Values are in DEVICE axes (docs/modules/
+ * imu.md: x to the right, y towards the top edge of the screen, z out of the
+ * keyboard); a device lying flat reads accel (0, 0, +1000 mg).  The host
+ * writes the values, then increments seq.                                 */
+struct czpv_imu {
+    uint32_t active;          /* guest: 1 while sampling (open)                 */
+    uint32_t seq;             /* host: ++ after each update                     */
+    int32_t  accel_mg[3];     /* host: milli-g                                  */
+    int32_t  gyro_mdps[3];    /* host: milli-degrees per second                 */
+    int32_t  mag_nt[3];       /* host: nanotesla (only with has_mag)            */
+    int32_t  temp_mc;         /* host: milli-degrees Celsius                    */
+    uint32_t has_mag;         /* host: 1 = magnetometer present                 */
+    uint32_t reads;           /* guest: samples read (info)                     */
+    uint32_t pad[2];
+};
+
+/* ---- camera (owner: drivers/camera): host-simulated image sensor ----------
+ * Present only with CZPV_F_CAMERA.  Like the real sensor the host delivers
+ * RAW8 Bayer frames; the guest's ISP (demosaic, white balance, exposure) runs
+ * on them exactly as on hardware.  Buffers: nbufs frames at buf_offset, frame
+ * n (n = frame_seq) in buffer n % nbufs.  The guest names the buffer it is
+ * reading in guest_buf (0xFFFFFFFF = none) and the host never writes that
+ * one: it skips to the next buffer.  The host simulates exposure: brightness
+ * scales with exposure_us * gain_x256 (nominal at 10000 us x 256).          */
+enum { CZPV_CAM_RAW8_RGGB = 1 };
+#define CZPV_CAM_NONE 0xFFFFFFFFu
+struct czpv_camera {
+    uint32_t width, height;   /* host: frame size (640 x 480)                    */
+    uint32_t format;          /* host: CZPV_CAM_*                                */
+    uint32_t stride;          /* host: bytes per line                            */
+    uint32_t buf_offset;      /* host: CZPV_OFF_CAM_BUF                          */
+    uint32_t buf_bytes;       /* host: CZPV_CAM_BUF_BYTES                        */
+    uint32_t nbufs;           /* host: CZPV_CAM_BUFS                             */
+    uint32_t streaming;       /* guest: 1 = produce frames                       */
+    uint32_t fps;             /* guest: requested frame rate (1..30)             */
+    uint32_t exposure_us;     /* guest: simulated exposure time                  */
+    uint32_t gain_x256;       /* guest: simulated gain (256 = 1x)                */
+    uint32_t frame_seq;       /* host: number of the newest complete frame       */
+    uint32_t guest_buf;       /* guest: buffer being read, CZPV_CAM_NONE = none  */
+    uint32_t hflip, vflip;    /* guest: sensor readout mirror / flip (info)      */
+    uint32_t pad[3];
+};
+
+/* ---- infrared (owner: drivers/ir) -------------------------------------------
+ * Present only with CZPV_F_IR.  A signal is a list of durations in
+ * microseconds: mark (carrier on), space, mark ...  The writer fills the
+ * list, then increments the sequence number.  The host sends only while
+ * rx_on; it should not overwrite a signal within 20 ms (the guest polls
+ * every 10 ms).                                                          */
+#define CZPV_IR_MAX 1024u
+struct czpv_ir {
+    uint32_t rx_on;           /* guest: 1 while the receiver is open            */
+    uint32_t rx_seq;          /* host: ++ after rx[] was written                */
+    uint32_t rx_count;        /* host: durations in rx[]                        */
+    uint32_t tx_seq;          /* guest: ++ after tx[] was written               */
+    uint32_t tx_count;        /* guest: durations in tx[]                       */
+    uint32_t tx_hz;           /* guest: carrier                                 */
+    uint32_t tx_duty;         /* guest: percent                                 */
+    uint32_t pad;
+    uint32_t rx[CZPV_IR_MAX];
+    uint32_t tx[CZPV_IR_MAX];
 };
 
 /* ---- console: extra byte channel (e.g. bridge terminal / test harness) -- */

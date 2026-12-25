@@ -1,5 +1,5 @@
 #!/bin/sh
-# Host unit tests for userapps/bambuddy (Bambuddy model) + the gui/shapo ShapoGFX
+# Host unit tests for apps/bambuddy (Bambuddy model) + the gui/shapo ShapoGFX
 # C bridge.
 #   sh tests/host/bambuddy/run.sh              (ASan + UBSan passes)
 #   SANITIZE= CC=gcc CXX=g++ sh tests/host/bambuddy/run.sh
@@ -17,7 +17,7 @@
 #     cached-surface wrap + byte-exact blits, UTF-8 text pixels, and
 #     determinism (identical op sequences produce identical bytes).
 # The app thread, UI event loop and live HTTP are exercised in QEMU by the
-# integration checks and on hardware; see docs/modules/bambuddy.md.
+# integration checks and on hardware; see docs/USAGE.md.
 set -e
 cd "$(dirname "$0")/../../.."
 OUT=${OUT:-build/bambuddy-core/host}
@@ -28,7 +28,7 @@ SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined
 OUR="-Wall -Wextra -Werror -Wno-unused-parameter"
 VENDOR="-Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers"
 CFG="-include third_party/shapo-gfx/cz-shapo-config.h"
-INC="-Iinclude -Ithird_party/shapo-gfx/include -Ithird_party/cjson -Iuserapps/bambuddy -Itests/host/bambuddy"
+INC="-Iinclude -Ithird_party/shapo-gfx/include -Ithird_party/cjson -Iapps/bambuddy -Itests/host/bambuddy"
 SHAPO_SRC="third_party/shapo-gfx/src/gfx2d/graphics2d.cpp
 third_party/shapo-gfx/src/gfx2d/shapes.cpp
 third_party/shapo-gfx/src/gfx2d/images.cpp
@@ -44,7 +44,7 @@ compile() { # compile <out-obj> <compiler> <std-flag> <extra> <source>
 build_all() {
     san="$1"
     objs=""
-    for f in userapps/bambuddy/bb_data.c userapps/bambuddy/bb_3d.c third_party/cjson/cJSON.c tests/host/bambuddy/test_bambuddy.c; do
+    for f in apps/bambuddy/bb_data.c apps/bambuddy/bb_3d.c third_party/cjson/cJSON.c tests/host/bambuddy/test_bambuddy.c; do
         o="$OUT/$(basename "$f" .c).o"
         $CC -std=gnu11 -O1 -g $OUR $san $INC -c "$f" -o "$o" || return 1
         objs="$objs $o"

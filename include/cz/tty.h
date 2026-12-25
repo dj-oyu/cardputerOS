@@ -87,8 +87,7 @@ typedef struct {
     const char *help;       /* one line: "usage - description" */
     cz_shell_fn fn;
 } cz_shell_cmd_t;
-/* Keep the three-word SD command table stable. Only built-in commands
- * with a separate background entry need an additional registration. */
+/* Only commands with a separate background entry need this additional registration. */
 typedef struct {
     const cz_shell_cmd_t *cmd;
     const cz_shell_job_t *job;
@@ -114,9 +113,29 @@ const char *cz_shell_cwd(cz_tty_t *tty);
  * ~20 ms) and return 130 when it becomes true.  Other typed bytes are kept as
  * type-ahead for the next prompt.                                          */
 bool cz_shell_interrupted(cz_tty_t *t);
+/* Standard input of a command: true when it comes from a pipe ("a | cmd")
+ * or a file ("cmd < FILE") instead of the terminal.  cz_shell_read_stdin
+ * reads it: >0 bytes, 0 at the end (on a terminal: Ctrl+D), <0 error.
+ * Filters (cat, grep, wc, ...) read stdin when they get no FILE argument
+ * and stdin is redirected.                                                 */
+bool cz_shell_stdin_redirected(cz_tty_t *t);
+/* The output of t goes to a terminal (not a file, a pipe or a raw SSH exec):
+ * only then show progress lines, colours or full-screen output.            */
+bool cz_shell_is_terminal(cz_tty_t *t);
+int  cz_shell_read_stdin(cz_tty_t *t, void *buf, size_t n);
 /* Sleep ms milliseconds (blocking on tty input, no polling); returns true
  * early if Ctrl+C was pressed or the tty closed.                           */
 bool cz_shell_sleep(cz_tty_t *t, int ms);
+/* Job control (docs/modules/shell.md).  In an interactive session a command runs
+ * as a job; it stops (Ctrl+Z) or ends (`kill`) at its next
+ * cz_shell_interrupted(), cz_shell_sleep() or read from tty, so there is
+ * nothing to do for most commands.  A full-screen command that gets Ctrl+Z
+ * (0x1a) as a key restores the screen, calls cz_shell_suspend() and redraws
+ * when it returns: true = the job was stopped and continued, false = there is
+ * no job control here.
+ * cz_shell_background: the job does not own the terminal now.                */
+bool cz_shell_suspend(cz_tty_t *t);
+bool cz_shell_background(cz_tty_t *t);
 /* Resolve path against the session's cwd ("." / ".." normalised). 0 or -CZ_E*. */
 int  cz_shell_path(cz_tty_t *tty, const char *path, char *out, size_t outlen);
 /* Shell variables of the session running on tty (NULL if unset).           */

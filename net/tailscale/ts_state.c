@@ -236,3 +236,26 @@ int cz_ts_redact(char *line, size_t len)
     }
     return hits;
 }
+
+#define VALID_US  (1704067200ull * 1000000u)            /* 2024 */
+
+/* The handshake time in microseconds: wall_us, or later when that is not after *last. */
+u64 ts_stamp_us(i64 wall_us, u64 boot_us, u64 *last)
+{
+    u64 us = wall_us > 0 && (u64)wall_us >= VALID_US ? (u64)wall_us : 1000000000000ull * 1000000u + boot_us;
+    if (us <= *last)
+        us = *last + 1u;
+    return *last = us;
+}
+
+/* TAI64N as other WireGuards write it: 2^62 + 10 + seconds, then nanoseconds.  Big endian,
+ * because peers compare the bytes: the other way round every 256 s went back in time. */
+void ts_stamp_bytes(u64 us, u8 out[12])
+{
+    const u64 secs = 0x400000000000000aull + us / 1000000u;
+    const u32 nanos = (u32)(us % 1000000u) * 1000u;
+    for (int i = 0; i < 8; i++)
+        out[i] = (u8)(secs >> (56 - 8 * i));
+    for (int i = 0; i < 4; i++)
+        out[8 + i] = (u8)(nanos >> (24 - 8 * i));
+}

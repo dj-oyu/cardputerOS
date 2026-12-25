@@ -241,15 +241,16 @@ class Guest:
     def alive(self):
         return self.emu.proc is not None and self.emu.proc.poll() is None
 
-    def wait(self, regex, timeout=10, start=0, flags=0):
-        """Wait until regex matches the log after offset `start`. Returns the match or None."""
+    def wait(self, regex, timeout=10, start=0, flags=0, allow_fault=False):
+        """Wait until regex matches the log after offset `start`. Returns the match or None
+        (also at once when the guest faulted, unless allow_fault: tests that panic on purpose)."""
         rx = re.compile(regex, flags)
         t0 = time.time()
         while True:
             m = rx.search(self.log, start)
             if m:
                 return m
-            if time.time() - t0 > timeout or not self.alive() or self.faulted():
+            if time.time() - t0 > timeout or not self.alive() or (not allow_fault and self.faulted()):
                 return None
             time.sleep(0.05)
 
@@ -322,6 +323,31 @@ class Guest:
     def shot(self, path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         return self.emu.screenshot(path)
+
+    def hshot(self, path, scale=0.5):
+        """Screenshot of the emulated HDMI monitor (czrun --hdmi); None when its output is off."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return self.emu.hdmi_screenshot(path, scale)
+
+    def mouse(self, rest):
+        """czrun's `mouse` verb (needs extra={"mouse": ...}): move / at / click / wheel."""
+        err = self.emu.mouse(rest)
+        if err:
+            raise Fail(f"mouse {rest}: {err}")
+
+    def usbkey(self, rest, verb="usbkey"):
+        """czrun's USB keyboard verbs (needs extra={"usbkbd": "1"}): usbkey, usbkey_down, usbkey_up,
+        usbtype."""
+        err = self.emu.usbkey(verb, rest)
+        if err:
+            raise Fail(f"{verb} {rest}: {err}")
+
+    def qmp(self, cmd, args=None):
+        """A QMP command to QEMU (with --mouse / --usbkbd), e.g. device_del."""
+        return self.emu.qmp_cmd(cmd, args)
+
+    def hdmi_plug(self, plugged):
+        self.emu.u32(self.czrun.OFF_HEADER + self.czrun.HDR_HDMI_HPD, 1 if plugged else 0)
 
     def frame_seq(self):
         return self.emu.u32(self.czrun.OFF_DISPLAY + 16)

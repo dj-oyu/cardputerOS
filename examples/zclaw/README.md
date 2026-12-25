@@ -83,8 +83,8 @@ Ctrl+W で作業先を選び直せる。履歴の書き換えや強制削除は�
 一覧でサーバーを選んで Enter、「このサーバーを使う」で Enter を押すと切り替わる。
 「接続テスト」は短い質問を1回（差分を送れる方式では2回）送り、返事と時間か、失敗の理由を出す。初回は `connect.mjs` のコンパイルを待つ。
 
-HTTPS のサーバー（上の4社はすべて）には、信頼する認証局の一覧 `ca.pem` が SD の `/tools/node/` に必要。
-[用意の仕方](../../docs/modules/apps.md#preparing-tls-files)。イメージを作るときは `image.py --ca build/node/tools/node/ca.pem` で入る。
+HTTPS のサーバー（上の4社はすべて）は、SD の `/system/certs/ca-bundle.pem`（`mkimage.py` が入れる）で確かめる。
+別の認証局だけを信頼させるときは `/tools/node/ca.pem` を置く（`image.py --ca ファイル`）。
 
 設定は1件が SD の `/zclaw/servers/名前.json` の1ファイルで、`/zclaw/inference.json` が使用中のものを指す（`{"server":"openai"}`）。
 PC で書いてもよい。名前に使えるのは英数字と `.` `_` `-`。以前のように `inference.json` へ直接書いた設定も使え、設定画面を開くと一覧に移る。
@@ -265,7 +265,7 @@ SKK入力の「日本語であいさつして」だけを受け付ける。API�
 ### 他のアプリから頼む
 
 `zclaw --say '文'` は会話を送り、`zclaw --ask TREE '文'` は `/wt/TREE` での作業を確認なしの権限で送る。どちらも ZClaw を開く。
-ユーザーアプリ「できること」（`userapps/tour`）の定型文が使う。カーネル内からは `cz_sora_ask()`。
+アプリ「できること」（`apps/tour`）の定型文が使う。カーネル内からは `cz_sora_ask()`。
 
 ### 既存のJSをローカルモデルで修正する
 
@@ -483,7 +483,7 @@ python3 tools/build.py -B "$b" -j4 --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLA
 python3 tests/integration/zclaw.py -B "$b"
 python3 tests/integration/vector_ui.py -B "$b"
 python3 tools/mkimage.py --emu --no-music --no-firmware -B "$b" -o "$b/fresh.img" \
-    --extra lib/node/sd=tools/node --extra "$b/apps/czgit.app=apps/czgit.app" \
+    --extra lib/node/sd=tools/node \
     --extra examples/zclaw/make.mjs=zclaw/make.mjs --extra examples/zclaw/demo.json=zclaw/demo.json \
     --extra examples/zclaw/studio.json=zclaw/studio.json --extra examples/node/Studio.tsx=Studio.tsx \
     --extra examples/zclaw/motion.json=zclaw/motion.json --extra examples/node/Gauge.tsx=Gauge.tsx \

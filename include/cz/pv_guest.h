@@ -15,6 +15,13 @@ static inline volatile void *cz_pv(u32 off) { return (volatile void *)(uintptr_t
 #define CZ_PV_BT      ((volatile struct czpv_bt *)cz_pv(CZPV_OFF_BT))
 #define CZ_PV_POWER   ((volatile struct czpv_power *)cz_pv(CZPV_OFF_POWER))
 #define CZ_PV_CONSOLE ((volatile struct czpv_console *)cz_pv(CZPV_OFF_CONSOLE))
+#define CZ_PV_IMU     ((volatile struct czpv_imu *)cz_pv(CZPV_OFF_IMU))
+#define CZ_PV_CAMERA  ((volatile struct czpv_camera *)cz_pv(CZPV_OFF_CAMERA))
+/* Host feature bits (czpv_header.host_features), 0 without the bridge. */
+static inline u32 cz_pv_host_features(void)
+{
+    return cz_pv_present() ? CZ_PV_HDR->host_features : 0;
+}
 
 /* Register a function called every 10 ms from the timer thread (PV only). */
 typedef void (*cz_pv_poll_fn)(void);

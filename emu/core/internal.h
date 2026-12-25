@@ -15,6 +15,17 @@ int64_t  czemu_now_ns(void);
 
 typedef struct czemu_net czemu_net_t;
 typedef struct czemu_bt czemu_bt_t;
+typedef struct czemu_sensors czemu_sensors_t;
+
+/* simulated infrared (ir.c) */
+typedef struct {
+    uint64_t next_ms;        /* the demo remote's next key press, 0: not listening */
+    int next;                /* its next code */
+    uint32_t tx_seq;         /* last signal of the guest seen */
+} czemu_ir_t;
+/* Returns true when the guest sent a signal (in the PV window). */
+int czemu_ir_poll(czemu_ir_t *ir, volatile uint8_t *pv, uint64_t now_ms);
+
 
 struct czemu {
     czemu_config_t cfg;
@@ -69,6 +80,8 @@ struct czemu {
     czemu_net_t *net;
     czemu_wifi_t *wifi;
     czemu_bt_t *bt;
+    czemu_sensors_t *sensors;
+    czemu_ir_t ir;
     char con_line[512];
     size_t con_len;
 };
@@ -83,10 +96,20 @@ void czemu_net_free(czemu_net_t *n);
 const char *czemu_net_forwards(czemu_net_t *n);
 int czemu_net_ssh_port(czemu_net_t *n);
 
+/* simulated IMU + camera (sensors.c) */
+czemu_sensors_t *czemu_sensors_new(volatile uint8_t *pv);
+void czemu_sensors_reset(czemu_sensors_t *s);       /* after the control area was cleared */
+void czemu_sensors_poll(czemu_sensors_t *s, uint64_t now_ms);
+void czemu_sensors_set_tilt(czemu_sensors_t *s, double pitch, double roll, double heading);
+void czemu_sensors_set_gyro(czemu_sensors_t *s, double gx, double gy, double gz);
+void czemu_sensors_set_light(czemu_sensors_t *s, double light);
+void czemu_sensors_free(czemu_sensors_t *s);
+
 /* bt (bt_service.c) */
 czemu_bt_t *czemu_bt_new(czemu_t *e);
 void czemu_bt_reset(czemu_bt_t *b);
 void czemu_bt_poll(czemu_bt_t *b, uint64_t now_ms);
 void czemu_bt_free(czemu_bt_t *b);
+int  czemu_bt_run(czemu_bt_t *b, const char *cmd);
 size_t czemu_bt_audio_read_frames(czemu_bt_t *b, int16_t *dst, size_t max_frames, int *rate);
 size_t czemu_bt_audio_avail_frames(czemu_bt_t *b, int *rate);

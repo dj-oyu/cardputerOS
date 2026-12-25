@@ -6,9 +6,9 @@
  * groups the threads of one program so that the program can be listed,
  * stopped and cleaned up as a whole.
  *
- *   - Threads belong to a process.  cz_thread_create() puts the new thread in
- *     its creator's process; threads created outside any process (boot,
- *     drivers, services) belong to PID 0, the kernel.
+ *   - A program's helper threads join its process with cz_proc_thread_create().
+ *     Threads of cz_thread_create() belong to PID 0, the kernel, whoever makes
+ *     them: a driver or service may start its worker on its first use.
  *   - A process ends when its main function returns (or calls cz_proc_exit).
  *     Its other threads are asked to stop (CZ_SIGKILL) and waited for; then,
  *     on the main thread, the atexit functions run (last first), every open
@@ -70,15 +70,16 @@ int  cz_proc_wait(cz_pid_t pid, int *status, int timeout_ms);
 /* The calling process was asked to stop (INT, TERM or KILL pending, or it
  * is exiting).  Always false in the kernel. */
 bool cz_proc_stopping(void);
-u32  cz_proc_signals(void);                    /* pending: bit (1u << sig)   */
-void cz_proc_clear_signal(int sig);            /* e.g. after handling SIGINT */
 /* Sleep up to ms; returns true at once / early if the process is asked to
  * stop.  In the kernel it is cz_sleep_ms() and returns false. */
 bool cz_proc_sleep_ms(u32 ms);
 /* An event loop's semaphore, posted on every signal (NULL to clear). */
 void cz_proc_set_notify(cz_sem_t *sem);
-/* Move thread t into process pid (for accounting; 0 = the kernel). */
-int  cz_proc_adopt_thread(cz_pid_t pid, cz_thread_t *t);
+/* cz_thread_create() for a helper of the calling process: a thread of that
+ * process, at most at the caller's priority.  The process ends only after it,
+ * so it must watch cz_proc_stopping() or end by itself.  In the kernel it is
+ * cz_thread_create(). */
+cz_thread_t *cz_proc_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio);
 
 typedef struct {
     cz_pid_t pid, ppid;
@@ -108,7 +109,6 @@ typedef struct {
 int   cz_handle_add(const cz_handle_ops_t *ops, void *obj);  /* >= 0, -CZ_ENOMEM, -CZ_ENOSYS (kernel) */
 void *cz_handle_get(int h, const cz_handle_ops_t *ops);      /* NULL: no such handle of that kind */
 void *cz_handle_take(int h, const cz_handle_ops_t *ops);     /* remove without closing */
-int   cz_handle_close(int h);                                 /* 0 or -CZ_ENOENT */
 
 /* Run fn(arg) during the cleanup (last registered first).  -CZ_ENOSYS in
  * the kernel. */
@@ -119,7 +119,6 @@ int   cz_proc_atexit(void (*fn)(void *arg), void *arg);
  * Free a block only from the process that allocated it, and not after it has
  * ended.  In the kernel these behave like cz_malloc() (16-byte aligned). */
 void  *cz_proc_malloc(size_t n);
-void  *cz_proc_calloc(size_t n, size_t size);
 void  *cz_proc_realloc(void *p, size_t n);
 void   cz_proc_free(void *p);
 size_t cz_proc_usable_size(void *p);

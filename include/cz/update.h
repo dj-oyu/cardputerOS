@@ -87,6 +87,57 @@ int  cz_update_commit(char *errbuf, size_t errlen);
  * then reboots (cz_reboot). */
 int  cz_update_rollback(char *errbuf, size_t errlen);
 
+/* ---- online updates and apps (services/update/ota.c) --------------------------------
+ * A release publishes an index (CZ_OTA_INDEX_NAME, "key = value" lines, made by
+ * tools/mkupdate.py --index): the .czu package of the OS and the ELF apps, each
+ * with its size and SHA-256.  The index comes over HTTPS (certificate checked);
+ * every download must match its size and SHA-256 before it is used.  Source:
+ * the setting update.url, else the GitHub releases of the repository the build
+ * came from (stamped by tools/build.py, cz_update_repo()). */
+#define CZ_OTA_INDEX_NAME "cardputeros-index.txt"
+#define CZ_OTA_MAX_APPS   32
+enum { CZ_OTA_APP_NEW = 0, CZ_OTA_APP_INSTALLED, CZ_OTA_APP_UPDATE, CZ_OTA_APP_INCOMPATIBLE };
+typedef struct {
+    char id[24];               /* "hello"                                             */
+    char title[32];
+    char file[96];             /* name next to the index, or an http(s) URL          */
+    u64  size;
+    u8   sha256[32];
+    int  abi;                  /* CZ_ELF_ABI the app was built for                    */
+    int  state;                /* CZ_OTA_APP_* (filled by cz_ota_check)              */
+} cz_ota_app_t;
+typedef struct {
+    char url[256];             /* where the index came from                          */
+    bool os_valid;             /* the index offers an OS package                     */
+    bool os_new;               /* ... and its build is not the running one           */
+    char version[33], build[17], file[96];
+    u64  size, time;           /* time: unix seconds the package was made            */
+    u8   sha256[32];
+    int  napps;
+    cz_ota_app_t apps[CZ_OTA_MAX_APPS];
+} cz_ota_index_t;
+/* "owner/repo" of the GitHub repository the build came from, "" if unknown. */
+const char *cz_update_repo(void);
+/* The index URL (setting update.url, else from cz_update_repo()), "" if none. */
+const char *cz_ota_url(char *buf, size_t n);
+/* Fetch and parse the index, and compare it with the running build and the
+ * apps in /sd/apps.  0 or <0 (text in errbuf). */
+int  cz_ota_check(cz_ota_index_t *ix, char *errbuf, size_t errlen);
+/* Download the OS package into /sd/update (checked); its path into path. */
+int  cz_ota_fetch_os(const cz_ota_index_t *ix, char *path, size_t pathlen, cz_update_progress_fn cb,
+                     void *ctx, char *errbuf, size_t errlen);
+/* Download app i into /sd/apps (checked) and rescan the apps. */
+int  cz_ota_install_app(cz_ota_index_t *ix, int i, cz_update_progress_fn cb, void *ctx,
+                        char *errbuf, size_t errlen);
+/* Delete app i's file from /sd/apps and rescan. */
+int  cz_ota_remove_app(cz_ota_index_t *ix, int i, char *errbuf, size_t errlen);
+/* Parse index text (portable; the host tests use it).  0 or <0 (text in errbuf). */
+int  cz_ota_parse(const char *text, size_t len, cz_ota_index_t *ix, char *errbuf, size_t errlen);
+/* The URL of a file named in the index (relative to the index URL). */
+int  cz_ota_file_url(const char *index_url, const char *file, char *out, size_t n);
+/* The local file name of an index entry (its last path component); false if unsafe. */
+bool cz_ota_local_name(const char *file, char *out, size_t n);
+
 /* ---- USB drive session (SD card -> PC) ------------------------------------------- */
 enum { CZ_USBDRIVE_END_NONE = 0, CZ_USBDRIVE_END_EJECTED, CZ_USBDRIVE_END_DISCONNECTED,
        CZ_USBDRIVE_END_STOPPED, CZ_USBDRIVE_END_ERROR };

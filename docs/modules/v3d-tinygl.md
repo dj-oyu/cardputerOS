@@ -5,11 +5,19 @@
 | Subsystem | Engine | Role |
 |---|---|---|
 | **Lightweight 2D/3D UI** | **ShapoGFX** (`gui/shapo/`) | CPU AA lines, rounded rects, HUDs, lightweight wireframes (stays SW) |
-| **CPU shaders** | **ShapoGFX 3D** (`userapps/shaderlab`) | Per-pixel shaders written in C++, on all four cores; a user app, not in the kernel |
-| **HW Video Decode** | **VideoCore IV VCHIQ/MMAL** (`drivers/vc/`) | Fixed-function H.264 (366 fps) & JPEG (74 ms) decode |
+| **CPU shaders** | **ShapoGFX 3D** (`apps/shaderlab`) | Per-pixel shaders written in C++, on all four cores |
+| **HW Video Decode** | **VideoCore IV VCHIQ/MMAL** (`drivers/vc/`) | Fixed-function H.264 decode (366 fps) |
 | **HW 3D Graphics** | **VideoCore IV V3D / 12 QPU** (`drivers/vc/v3d.c`) + **TinyGL Option A Frontend** (`gui/tinygl/`) | Full HW 3D rendering: OpenGL 1.x state/matrix/lighting API feeding real V3D Tile Binning + QPU fragment shaders + HW 24-bit Z-buffer + RGB565 direct output |
 
 **Non-negotiable rule**: TinyGL MUST NOT use a software triangle rasterizer (`ZB_fillTriangle*`). All triangle rasterization, Z-buffering, color interpolation, and RGB565 tile store MUST execute on the real BCM2710A1 VideoCore IV V3D hardware (12 QPUs).
+
+### 1.1 Who may use it
+
+One V3D serves the kernel's users (sketches, `v3d`) and ELF apps with `CZ_PERM_GPU`
+([elf.md](elf.md), "The V3D"). A frame waits for its end under the driver's lock (`cz_v3d_lock()`, recursive); whoever
+comes meanwhile waits. Take it around calls that belong together, as `lib/tgl/target.c` does with a program and its pass.
+Core 0 only: a computation on a worker core (Oxide, `cz_parallel_for`) that calls the driver panics at once instead of
+sharing it unnoticed.
 
 ---
 
@@ -76,7 +84,7 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   - Context lifecycle: `cz_gl_create(w, h)`, `cz_gl_destroy(ctx)`, `cz_gl_begin_frame(ctx)`, `cz_gl_end_frame(ctx, dst_rgb565)`
   - Matrix stack: `glMatrixMode(GL_MODELVIEW | GL_PROJECTION)`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`, `glTranslatef`, `glRotatef`, `glScalef`, `glFrustum`, `glOrtho`, `glViewport`
   - State: `glClearColor`, `glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)`, `glEnable/glDisable(GL_DEPTH_TEST | GL_CULL_FACE | GL_LIGHTING | GL_LIGHT0)`, `glLightfv` (directional diffuse + ambient)
-  - Added for [sketches](tgl.md): `glLoadMatrixf`, `glMultMatrixf`, `cz_gl_normalize_light`, `cz_gl_frame_info` (the last
+  - Added for [sketches](tgl.md): `glLoadMatrixf`, `glMultMatrixf`, `cz_gl_frame_info` (the last
     frame's vertices, draws and dropped vertices), and `cz_gl_create_recorder`, a context that collects frames without a V3D
   - The clear colour's green channel was scaled to 31 instead of 63 (half as bright) until these were added
   - Geometry submission: `glBegin(GL_TRIANGLES | GL_QUADS | GL_TRIANGLE_STRIP)`, `glEnd`, `glVertex3f`, `glColor3f`, `glNormal3f`
@@ -107,6 +115,9 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d info`: enables QPU, prints `V3D_IDENT0/1/2` (magic `'V3D'`, slices, QPUs, TMUs) and V3D status.
 - `v3d tri`: submits a minimal HW-rendered Gouraud triangle via `cz_v3d_submit_frame()`, checks non-zero RGB565 output pixels, prints frame time (us) & pixel count, and optionally displays on LCD.
 - `v3d gltest`: renders a 3D lit rotating cube through **TinyGL Option A (`glMatrixMode` / `glFrustum` / `glRotatef` / `glBegin(GL_TRIANGLES)` / `glEnd`) → V3D HW**, verifies non-zero pixels & frame time, and displays on LCD.
+- `v3d clock [MHz]`: the measured clocks of the V3D, the CPU and the VPU core, and sets the V3D's within what the firmware allows
+  (250 to 300 MHz) until the CPU's clock changes. It is 300 MHz while the CPU is at 1 GHz and 250 MHz otherwise; the governor counts
+  the V3D's time as load ([power.md](power.md)). Times of two builds compare only at the same clock.
 - `v3d earlyz on|off|test`: early-Z, an experiment that is off by default. On the device it took 18% off a
   scene drawn front to back and nothing off `v3dbench stress`, without a wrong pixel (run 58). The V3D then drops hidden quads before their pixels are shaded, in draws with a depth test; without
   it every pixel is shaded and the depth test comes last. It pays when near things are drawn first. `test` draws
@@ -119,6 +130,9 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d rtstop <k>`: bring-up. Rebuilds the raytrace shader so that it ends before stage `k` (2..11),
   or after the first `k - 100` instructions when `k >= 100`, with a constant magenta, so you can find
   where its TLB writes stop landing. `v3d rtstop 99` restores the full shader.
+- The ELF app `apps/v3dbench` runs the lines of `/sd/apps/data/v3dbench/run.txt` when it starts and answers in
+  `result.txt` (`tests/device/v3d.czb` shows how; allow it the chip once: `elf allow v3dbench gpu`). Below,
+  `v3dbench X` means the line `X`.
 - `v3dbench scene <1-6> [angle]`: draws one frame of a bench scene on the screen and prints `px=`
   (pixels that differ from the clear colour), the submit time and each pass's time.
 - `v3dbench heavy [spheres spp bounces fog]`: the load of scene 6 (default 8 spheres, 2 samples per
@@ -196,7 +210,7 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   frame's vertex count against the frame it measured (a 100-triangle frame after a 21K one slept
   98 ms, now 0.45 ms). On the CPU path the frame is CPU-bound: TinyGL's transform and lighting take
   834 ns a vertex on the ARM (21845 triangles: 66 ms CPU, 2.0 ms binning, 2.3 ms rendering). With the
-  vertex work on the QPUs (`v3dbench path qpu`, the default) `glVertex3f` takes 121 ns, the frame
+  vertex work on the QPUs (the default) `glVertex3f` takes 121 ns, the frame
   19.6 ms of CPU (of which about 12 ms is the bench making its particles) and 6.4 ms on the GPU
   (binning 2.0, rendering 4.4: the vertex shader runs again for every tile a triangle touches):
   14 -> 38 fps. 21845 large triangles take 112 ms to render (overdraw).

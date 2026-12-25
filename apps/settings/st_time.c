@@ -91,7 +91,7 @@ static void adjust(ak_page_t *p, ak_row_t *r, int dir)
 
 static int sync_job(void *arg)
 {
-    char ip[20];
+    char ip[AK_IP_STR];
     if (!ak_ip_string(ip, sizeof ip))
         return -CZ_ENOTCONN;
     return cz_sntp_sync(ntp_server(), 8000);

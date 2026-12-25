@@ -54,9 +54,6 @@ const char *cz_vchiq_state_str(cz_vchiq_state_t st);
 void cz_vchiq_get_status(cz_vchiq_status_t *out);   /* [thread] */
 bool cz_vchiq_connected(void);
 
-/* Slot-zero bus address (0 before init), handy for diagnostics. */
-u32 cz_vchiq_slot_bus(void);
-
 /* Full bring-up, idempotent: allocate the slot ring + fragment pool from
  * cz_dma_alloc(), tell the firmware via the VCHIQ_INIT mailbox tag, attach
  * the doorbell IRQs, start the receive thread, send VCHIQ_MSG_CONNECT and

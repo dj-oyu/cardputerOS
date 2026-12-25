@@ -129,7 +129,9 @@ static void build(ak_page_t *p)
         r = ak_row_add(p, AK_ROW_INFO, R_THREAD + i, thr[i].name);
         unsigned used = (unsigned)((thr[i].stack_used_max + 1023) / 1024);
         unsigned size = (unsigned)(thr[i].stack_size / 1024);
-        ak_row_value(r, "%2u.%u%%  %u/%uK", thr_pct10[i] / 10, thr_pct10[i] % 10, used, size);
+        char st[24];
+        snprintf(st, sizeof st, "%u/%u KiB", used, size);
+        ak_row_value(r, "%2u.%u%%  %10s", thr_pct10[i] / 10, thr_pct10[i] % 10, st); /* columns line up */
         if (thr[i].state == 3)
             r->disabled = true;
     }

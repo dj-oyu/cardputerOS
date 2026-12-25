@@ -4,9 +4,9 @@ wait CardputerOS shell - type 'help'
 serial free\n
 wait (?m)^heap:\s+\d+\s+\d+
 serial ps\n
-wait (?m)^\s+\d+ shell\s+run\s+1
+wait (?m)^\s+\d+ sh:ps\s+run\s+1
 serial top -b -n 2 -d 0.2\n
-wait (?s)top - up.*idle.*top - up.*\nshell\s+run
+wait (?s)top - up.*idle.*top - up.*\nsh:top\s+run
 serial top -d 0.3\n
 wait \(q to quit\)
 serial q

@@ -78,3 +78,6 @@ typedef struct {
     bool done;
 } cz_pm_trim_info_t;
 void cz_pm_trim_info(cz_pm_trim_info_t *out);
+/* A device begins to work after a rest: the governor looks after 50 ms, then every 250 ms,
+ * without a boost and without counting as activity of the user. */
+void cz_pm_work_starts(void);

@@ -66,7 +66,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         "key o+ctrl; sleep 0.4; key c; key ENTER; sleep 0.5",
         build + "waitnew VM exit; sleep 0.4; shot @tsx.png", back,
         "key F5; waitnew UI mounted; sleep 0.4; shot @preview.png",
-        r"key HOME; sleep 1; serial ps -p\n; sleep 0.4; serial cores\n; wait jobs running: 0; sleep 0.3",
+        r"key HOME; sleep 1; serial ps -p\n; sleep 0.4; serial cores\n; wait core 3; sleep 0.3",
     ]
     run = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
                           "--sd", card, "--timeout", "160", "--run",
