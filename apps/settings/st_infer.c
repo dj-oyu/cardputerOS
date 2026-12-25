@@ -108,7 +108,7 @@ static void find_active(void)
 static bool busy(void)
 {
     if (!cz_sora_state()->busy) return false;
-    ak_message(TITLE, "ソラが作業中です。終わってから変更してください");
+    ak_message(TITLE, "ZClawが作業中です。終わってから変更してください");
     return true;
 }
 

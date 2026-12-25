@@ -119,12 +119,6 @@ function overlay(ctx){
     target(ctx);
     fallbackClock();
     const x=Sora.homeX,edge=x<100?x+103:x;
-    const accent=busy?0xffd780:0x90efff;
-    if(Sora!==C4){
-        pill(224,4,74,17,4,0x0b1835);
-        ctx.drawLabel(busy?"考え中":"ZCLAW",231,5,56,accent,1);
-        rect(288,11,4,4,accent);
-    }
     if(Sora===A3 || Sora===D3 || Sora===C1){
         const rim=Sora===A3?0xbda6ff:Sora===C1?0xffaa62:0x5eeac2;
         pill(x-1,28,106,57,8,rim);

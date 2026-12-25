@@ -1,6 +1,9 @@
 #ifdef CZ_OXIDE_SHELL
 #ifdef CZ_ZCLAW
 #include <cz/zclaw.h>
+#include <cz/kernel.h>
+#include <cz/services.h>
+#include <cz/tgl.h>
 #endif
 #include <cz/ime_skk.h>
 #include <cz/ui.h>
@@ -80,6 +83,8 @@ struct node_view {
     unsigned revision, pressed;
 #ifdef CZ_ZCLAW
     bool probe_wait;
+    bool river_failed, river_static;
+    u64 river_start;
 #endif
     bool done;
     char log[512];
@@ -89,6 +94,83 @@ struct node_view {
     char commit[CZ_IME_CAP];
 #endif
 };
+
+#ifdef CZ_ZCLAW
+/* TinyGL owns one V3D context. Give foreground sketches priority, including
+ * agent reports from a different process. Never queue a missed Canvas tick. */
+static cz_mutex_t river_lock;
+static tgl_run_t *river;
+static node_view_t *river_owner;
+static unsigned river_pauses;
+
+static void river_close(void)
+{
+    tgl_run_close(river);
+    river = NULL;
+    river_owner = NULL;
+}
+
+void node_river_pause(void)
+{
+    cz_mutex_lock(&river_lock);
+    river_pauses++;
+    river_close();
+    cz_mutex_unlock(&river_lock);
+}
+
+void node_river_resume(void)
+{
+    cz_mutex_lock(&river_lock);
+    river_pauses--;
+    cz_mutex_unlock(&river_lock);
+}
+
+static int river_stop(void *unused)
+{
+    (void)unused;
+    return cz_proc_stopping();
+}
+
+bool node_river_frame(node_view_t *v)
+{
+    animation_t *a = &v->anim;
+    layer_t *l = &a->layer[0];
+    if (v->river_failed || !a->painting || !l->pixels || l->w != 304 || l->h != 108 ||
+        v->source || !v->path || strcmp(v->path, CZ_SORA_APP) || !cz_mutex_trylock(&river_lock))
+        return false;
+    bool ok = false;
+    tgl_error_t err = {0};
+    if (river_pauses || (river_owner && river_owner != v)) goto done;
+    if (!river) {
+        char *src = NULL;
+        size_t len = 0;
+        if (cz_read_file("/sd/zclaw/spring.c", &src, &len)) goto fail;
+        const tgl_host_t host = { .poll = river_stop };
+        river = tgl_run_open(src, len, l->w, l->h, &host, &err);
+        cz_free(src);
+        if (!river) goto fail;
+        river_owner = v;
+        v->river_static = !cz_setting_get_int("sora.motion", 1);
+        v->river_start = cz_time_us();
+    } else if (v->river_static) goto copy;
+    /* Canvas already schedules the selected 15/30 Hz. Use elapsed time so
+     * the scroll lasts 30 minutes even when the renderer drops a frame. */
+    if (tgl_run_frame(river, (float)(cz_time_us() - v->river_start) * 1e-6f, 0, &err))
+        goto fail;
+copy:
+    memcpy(l->pixels, tgl_run_pixels(river), (size_t)l->w * l->h * sizeof(u16));
+    a->dirty = cz_rect_xywh(0, 0, l->w, l->h);
+    ok = true;
+    goto done;
+fail:
+    CZ_LOGI("zclaw", "spring.c unavailable: %s", err.msg);
+    v->river_failed = true;
+    river_close();
+done:
+    cz_mutex_unlock(&river_lock);
+    return ok;
+}
+#endif
 
 const char *node_view_commit(node_view_t *v)
 {
@@ -471,6 +553,11 @@ static int execute(void *arg)
 {
     node_view_t *v = arg;
     int status = evaluate(v);
+#ifdef CZ_ZCLAW
+    cz_mutex_lock(&river_lock);
+    if (river_owner == v) river_close();
+    cz_mutex_unlock(&river_lock);
+#endif
 #ifdef CZ_RIG_JS
     if (v->anim.js_frames)
         CZ_LOGI("jsrig","frames=%d repeats=%d skipped=%d elapsed=%lu",v->anim.js_frames,v->anim.js_repeat,

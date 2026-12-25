@@ -1,20 +1,14 @@
 import {c,rect,dot,line,pill,oval,spark,text,white,poly,smile,badge} from "../shared/draw.js";
 import {art,offset,scale,sprite,ellipse,faceOval,faceStroke,faceShape,mouth,createRig} from "../shared/motion.js";
 import {createPortrait} from "../shared/portrait.js";
-import {createScroll} from "../shared/ink-scroll.js";
-import {randomBelow} from "../shared/clouds.js";
 const {sin,cos,abs,max}=Math;
 const ink=0x361613;
 const obsidian=0x100911;
 let glint=0;
-let expression="calm",landscape=0,scroll;
+let expression="calm",landscape=0;
 function chatBackdrop(ctx,t){
-    if(!scroll){
-        const seed=(randomBelow(256)<<24)|(randomBelow(256)<<16)|(randomBelow(256)<<8)|randomBelow(256);
-        scroll=createScroll(seed,randomBelow(180)*10+randomBelow(10));
-    }
     landscape=ctx.height;
-    scroll(ctx,t);
+    if(!globalThis.soraRiverFrame?.())ctx.clear(0xf9f2df);
     chest();
     const k=expression;
     if(k==="think"){
@@ -250,7 +244,7 @@ function foxParts(t,m,blink){
 
 export default {
     id:"A2",asset:"fox",homeX:8,chatBackdrop,label:"Build passed!",background:foxBack,fallback:fox,
-    reset(){scroll=null;landscape=0;expression="calm";start=-1},
+    reset(){landscape=0;expression="calm";start=-1},
     beckon(){start=-2},
     setExpression(key){expression=key},
     prepare:splitArm,parts:[...foxRig.parts,"paw","forearm"],draw:foxParts

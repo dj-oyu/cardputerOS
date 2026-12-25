@@ -52,7 +52,7 @@ void st_set_str(const char *key, const char *v)
 #include <cz/vfs.h>
 #include <cz/zclaw.h>
 static const char *const keys[]={"home.split","sora.enabled","sora.preview","sora.motion"};
-static const char *const labels[]={"ホームを2画面に分割","ZClawを使う","ホームに返信を表示","ソラの動き"};
+static const char *const labels[]={"ホームを2画面に分割","ZClawを使う","ホームに返信を表示","アバターの動き"};
 static const st_opt_t waits[]={{10,"10 s"},{30,"30 s"},{60,"60 s"},{120,"120 s"}};
 static const st_opt_t rates[]={{15,"15 fps"},{30,"30 fps"}};
 static const st_opt_t skins[]={

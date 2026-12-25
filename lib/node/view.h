@@ -26,3 +26,9 @@ int node_view_vm(node_view_t *, cz_tty_t *, const char *, const char *, size_t);
 int node_view_show(const char *);
 const char *node_view_commit(node_view_t *);
 const char *node_view_ime(node_view_t *);
+
+#ifdef CZ_ZCLAW
+bool node_river_frame(node_view_t *);
+void node_river_pause(void);
+void node_river_resume(void);
+#endif

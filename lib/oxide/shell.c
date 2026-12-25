@@ -365,8 +365,14 @@ static const char *sketch(int n, const oxide_arg_t *args, oxide_result_t *out)
     const int frames = f >= 600 ? 600 : f > 0 ? (int)f : 0;      /* NaN: 0 */
     char *report = cz_malloc(SKETCH_REPORT);
     if (!report) return "Out of memory";
+#ifdef CZ_ZCLAW
+    node_river_pause();
+#endif
     tgl_report(args[0].data, args[0].len, frames, args[2].len ? args[2].data : NULL,
                sketch_stop, NULL, report, SKETCH_REPORT);
+#ifdef CZ_ZCLAW
+    node_river_resume();
+#endif
     out->text = out->owned = report;
     return NULL;
 }
@@ -391,6 +397,13 @@ const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *ou
 #endif
             return err;
         }
+#ifdef CZ_ZCLAW
+        if (op==23 && !n) {
+            out->kind=OX_BOOL;
+            out->value=node_river_frame(vm->view);
+            return NULL;
+        }
+#endif
         if (op==1) return oxide_surface(vm->view,n,args);
         if (op==7) { out->text=node_view_ime(vm->view); return NULL; }
         if (op==12) { out->text=node_view_commit(vm->view); return NULL; }

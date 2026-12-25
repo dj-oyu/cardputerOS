@@ -171,14 +171,16 @@ int cz_sora_play(void)
     const size_t n = strlen(sora.path);
     if (n < 3 || strcmp(sora.path + n - 2, ".c")) { cz_ui_toast("再生できるスケッチがありません", 1500); return 0; }
     /* One sketch runs at a time, and Sora is trying hers. */
-    if (sora.busy) { cz_ui_toast("ソラの作業が終わったら再生できます", 1500); return 0; }
+    if (sora.busy) { cz_ui_toast("ZClawの作業が終わったら再生できます", 1500); return 0; }
     char path[sizeof sora.path];
     strlcpy(path, sora.path, sizeof path);
     char *text = NULL;
     size_t len = 0;
     if (cz_read_file(path, &text, &len)) { cz_ui_toast("ファイルを開けません", 1500); return 0; }
     tgl_error_t err = {0};
+    node_river_pause();
     const int rc = tgl_preview(path, text, len, &err);
+    node_river_resume();
     cz_free(text);
     if (rc == 1) {
         char line[160];

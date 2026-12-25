@@ -4,6 +4,8 @@
 #define START -1
 #define SEED 0
 #define RATE 1
+#define CHAT 0  // 1 forces the chat framing in standalone previews
+static int chat;
 static const char *preamble = R"(
 uniform vec4 cue;     // scene, local seconds, random phase, grain phase
 uniform vec4 moon;    // centre xy, radius, water level
@@ -740,6 +742,13 @@ static unsigned scramble(unsigned x){
 static float pick(unsigned i){
     return (scramble(seed+i*0x9e3779b1U)>>8)*(1.f/16777216.f);
 }
+// The speech tail ends at x=119 and the cheek starts near x=170.
+// Leave the river, reflections and final drop on the same seeded axis.
+static float moonX(void){
+    if(!chat)return 103+pick(1)*69;
+    float radius=14+pick(3)*10;
+    return 144+(2*pick(1)-1)*(25-radius);
+}
 // A cross-section of the JS wet brush. Exchange mass between neighbouring
 // bands, letting the water evaporate. Compute only once per composition.
 static void wetBrush(void){
@@ -895,7 +904,8 @@ void setup(void){
     if(elapsed<0)elapsed=pick(81)*1800;
     fieldPass=tglFragmentShader(sheetSrc);
     picture=tglTarget(320,128);
-    tglFps(30);
+    chat=CHAT||(tglWidth()==304 && tglHeight()==108);
+    tglFps(30); // standalone playback. In ZClaw the Canvas drives draw().
 }
 void draw(float t){
     int keys=tglKey(KEY_LEFT)+2*tglKey(KEY_RIGHT)+4*tglKey(KEY_UP)+8*tglKey(KEY_ENTER);
@@ -910,7 +920,7 @@ void draw(float t){
     int i=scene(),g=group[i];
     if(!programs[g]||!tglShaderReady(programs[g]))programs[g]=compileScene(g,0);
     float s=elapsed-edge[i];
-    float x=103+pick(1)*69,y=28+pick(2)*18;
+    float x=moonX(),y=28+pick(2)*18;
     float r=14+pick(3)*10,h=60+pick(4)*11;
     float u[]={i,s,pick(5)*21,pick(6)*34, x,y,r,h,
                x,y,0,0, -.11f-.13f*pick(7),5+pick(8)*9,pick(9),s*.75f,
@@ -933,7 +943,7 @@ void draw(float t){
             u[10]=40+15*fall;
             u[11]=10-7*fall;
 
-            seed++;float next=103+pick(1)*69;seed--;
+            seed++;float next=moonX();seed--;
             u[4]+=(next-x)*fall;
         }
     }
@@ -969,6 +979,8 @@ void draw(float t){
             u[12]=j==0?91.55f:j==1?102.3f:113.1f;
             u[13]=(j==0?1.54f:j==1?1.26f:1.7f)+pick(n+4)*.13f;
             u[14]=j==1?-1:1;
+            // Centre the apex, not the endpoints. Preserve the full jump.
+            if(chat)u[8]=144+16*(pick(n+1)-.5f)-.5f*u[10]*u[14];
             u[15]=6*pick(n+7);
         }else{
             u[12]=200;u[13]=1;u[14]=1;u[15]=0;
