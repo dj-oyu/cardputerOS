@@ -31,6 +31,7 @@
 #include <cz/v3d.h>
 #include <cz/board.h>
 #include <cz/mem.h>
+#include <cz/power_pm.h>
 #ifndef CZ_V3D_HOST_TEST
 #include <cz/mmio.h>
 #endif
@@ -816,8 +817,16 @@ static void v3d_recover(void)
 #endif
 }
 
+/* Time the V3D has worked, with the pass that runs now (g_busy_from != 0). */
+static u64 g_busy_us, g_busy_from, g_busy_end_us;
+u64 cz_v3d_busy_us(void)
+{
+    const u64 from = g_busy_from;
+    return g_busy_us + (from ? cz_time_us() - from : 0u);
+}
+
 /* Waits for one pass; *pass_us gets the time from t_start to its completion. */
-static int v3d_wait_pass(bool binning, u32 before, u64 t_start, u32 *pass_us)
+static int v3d_wait_end(bool binning, u32 before, u64 t_start, u32 *pass_us)
 {
     const u64 dl = cz_time_ms() + V3D_WAIT_MS;
 #ifndef CZ_V3D_HOST_TEST
@@ -893,6 +902,16 @@ timeout:
     v3d_dsb();
     v3d_recover();
     return -CZ_ETIMEDOUT;
+}
+
+static int v3d_wait_pass(bool binning, u32 before, u64 t_start, u32 *pass_us)
+{
+    g_busy_from = t_start;
+    const int rc = v3d_wait_end(binning, before, t_start, pass_us);
+    g_busy_end_us = cz_time_us();
+    g_busy_from = 0;
+    g_busy_us += g_busy_end_us - t_start;
+    return rc;
 }
 
 static void v3d_start_pass(bool binning, u32 bus_start, u32 bus_end)
@@ -1432,6 +1451,10 @@ static int v3d_submit(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
 
     g_stats.irq = false;
     const u64 t0 = cz_time_us();
+#ifndef CZ_V3D_HOST_TEST
+    if (t0 - g_busy_end_us > 1000000u)
+        cz_pm_work_starts();        /* the governor may look every 4 s only */
+#endif
     const u32 bfc0 = pass_counter(true);
     v3d_flush_caches();
     v3d_arm_pass(true);

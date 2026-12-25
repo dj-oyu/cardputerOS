@@ -190,6 +190,8 @@ void pmc_gov_init(pmc_gov_t *g, int policy, uint32_t min_mhz, uint32_t max_mhz,
     g->max_mhz = max_mhz;
     g->last_us = now_us;
     g->last_idle_us = idle_us;
+    g->raw_idle_us = g->net_idle_us = idle_us;
+    g->gpu_us = 0;
     g->boost_until_us = 0;
     g->period_ms = PMC_GOV_PERIOD_MS;
     g->load_permille = 1000;        /* boot is busy: ondemand starts at max */
@@ -198,6 +200,23 @@ void pmc_gov_init(pmc_gov_t *g, int policy, uint32_t min_mhz, uint32_t max_mhz,
     g->changes = 0;
     g->cur_mhz = 0;
     g->cur_mhz = gov_decide(g, now_us);
+}
+
+uint64_t pmc_gov_idle(pmc_gov_t *g, uint64_t idle_us, uint64_t gpu_us)
+{
+    const uint64_t di = idle_us > g->raw_idle_us ? idle_us - g->raw_idle_us : 0;
+    const uint64_t dg = gpu_us > g->gpu_us ? gpu_us - g->gpu_us : 0;
+    g->raw_idle_us = idle_us;
+    g->gpu_us = gpu_us;
+    g->net_idle_us += di > dg ? di - dg : 0;
+    return g->net_idle_us;
+}
+
+void pmc_gov_start(pmc_gov_t *g, uint64_t now_us, uint64_t idle_us, uint64_t gpu_us)
+{
+    g->last_idle_us = pmc_gov_idle(g, idle_us, gpu_us);
+    g->last_us = now_us;
+    pmc_gov_kick(g);
 }
 
 uint32_t pmc_gov_sample(pmc_gov_t *g, uint64_t now_us, uint64_t idle_us, bool relaxed)

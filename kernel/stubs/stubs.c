@@ -22,6 +22,7 @@ CZ_WEAK int  cz_pm_state(void) { return CZ_PM_ACTIVE; }
 CZ_WEAK void cz_pm_hold(int what) {}
 CZ_WEAK void cz_pm_release(int what) {}
 CZ_WEAK void cz_pm_request_boost(int ms) {}
+CZ_WEAK void cz_pm_work_starts(void) {}
 CZ_WEAK int  cz_pm_cpu_mhz(void) { return 0; }
 CZ_WEAK void cz_ui_toast(const char *msg, int ms) { CZ_LOGI("toast", "%s", msg); }
 CZ_WEAK void cz_ui_notify(const char *title, const char *msg) { CZ_LOGI("notify", "%s: %s", title, msg); }

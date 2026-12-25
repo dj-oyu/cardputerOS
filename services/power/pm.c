@@ -33,6 +33,8 @@
 #define WAKE_BOOST_MS       300
 #define MAX_LISTENERS       8
 
+u64 cz_v3d_busy_us(void) __attribute__((weak));     /* drivers/vc/v3d.c */
+
 static struct {
     bool ready;
     pmc_sm_t  sm;
@@ -116,11 +118,13 @@ static void gov_rearm(void)
     }
 }
 
+static u64 gpu_time_us(void) { return PM_HAVE(cz_v3d_busy_us) ? cz_v3d_busy_us() : 0; }
+
 static void gov_timer_cb(cz_timer_t *t, void *arg)
 {
     u64 now = cz_time_us();
     bool relaxed = pm.sm.state == PMC_SLEEP && pm.hold_cpu == 0;
-    u32 want = pmc_gov_sample(&pm.gov, now, cz_idle_time_us(), relaxed);
+    u32 want = pmc_gov_sample(&pm.gov, now, pmc_gov_idle(&pm.gov, cz_idle_time_us(), gpu_time_us()), relaxed);
     stats_update(now);
     if (want != pm.applied_mhz)
         pm_post(PM_EV_CLOCK);
@@ -134,6 +138,17 @@ static void gov_kick(void)
     if (pmc_gov_needs_sampling(&pm.gov, cz_time_us()) &&
         (pm.gov_armed_ms == 0 || pm.gov_armed_ms > PMC_GOV_PERIOD_MS))
         gov_arm(PMC_GOV_PERIOD_MS);
+}
+
+void cz_pm_work_starts(void)
+{
+    /* at the high clock already: the running period decides */
+    if (!pm.ready || !pmc_gov_needs_sampling(&pm.gov, cz_time_us()) || pm.gov.cur_mhz == pm.gov.max_mhz)
+        return;
+    const cz_irqflags_t f = cz_irq_save();        /* the sampling timer */
+    pmc_gov_start(&pm.gov, cz_time_us(), cz_idle_time_us(), gpu_time_us());
+    cz_irq_restore(f);
+    gov_arm(PMC_GOV_START_MS);
 }
 
 /* ---- display state ----------------------------------------------------------- */

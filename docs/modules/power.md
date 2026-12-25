@@ -56,6 +56,12 @@ Everything is timer driven (one-shot `cz_timer` re-armed to the next deadline); 
 | `ondemand` (1, default) | 250 ms samples of `cz_idle_time_us`: load >70 % → max, <30 % → min. After 8 quiet samples at min it samples every 1 s (4 s in SLEEP). Any activity, boost or wake goes back to 250 ms |
 | `performance` (2) | max clock (`arm_freq`, 1000 MHz) |
 
+**Time the V3D works is load** (`cz_v3d_busy_us()`, `pmc_gov_idle()`): the CPU sleeps while it waits for a frame, and the
+firmware's turbo raises the V3D from 250 to 300 MHz together with the CPU, so a program that only kept the V3D busy used to stay
+at the low clocks of both. `cz_pm_work_starts()` (the driver calls it for the first frame after 1 s without one) makes the governor
+count from there and look after 50 ms, instead of up to 4 s later. A light picture (under 30 % in all) still runs at 600/250 MHz.
+Passes of a DMA chain (`cz_v3d_lend`) are not counted.
+
 `cz_pm_request_boost(ms)` gives max clock for `ms`. The min/max come from the firmware on hardware. In QEMU the
 firmware model reports 700 MHz and ignores SET_CLOCK_RATE, so the clock is simulated (600–1000 MHz) and
 reported through `czpv_power.cpu_mhz`. The emulator also gets `czpv_power.idle_permille` (idle ratio over ≥1 s).

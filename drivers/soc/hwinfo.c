@@ -71,6 +71,7 @@ static int cmd_hwinfo(cz_tty_t *t, int argc, char **argv)
     cz_tty_printf(t, "clocks\n");
     print_mhz(t, "arm", CZ_CLK_ARM);
     print_mhz(t, "core", CZ_CLK_CORE);
+    print_mhz(t, "v3d", CZ_CLK_V3D);
     print_mhz(t, "sdram", CZ_CLK_SDRAM);
     print_mhz(t, "emmc", CZ_CLK_EMMC);
     print_mhz(t, "uart", CZ_CLK_UART);

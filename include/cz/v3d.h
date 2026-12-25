@@ -370,6 +370,7 @@ int  cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *
 /* The driver keeps the last 4 programs: one of them is not checked and copied
  * again, so taking turns with a few costs little.  How many were, since boot. */
 u32  cz_v3d_user_loads(void);
+u64  cz_v3d_busy_us(void);  /* total time of all passes: the CPU governor counts it as load */
 
 /* One rectangle drawn with that program, into a target or as RGB565.  The
  * varyings are the pixel's place: x from the left; y from row 0 of a target

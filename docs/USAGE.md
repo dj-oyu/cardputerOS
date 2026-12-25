@@ -2192,6 +2192,7 @@ v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
+v3d clock                 # the clocks now: V3D 250 MHz at rest, 300 MHz (and the CPU 1 GHz) while it has much to draw
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
 v3d earlyz test           # experiment: drop hidden pixels before shading; compares pictures and times (on|off)
 v3d pack off              # shaders with one operation per instruction, to compare (on, the default: packed)

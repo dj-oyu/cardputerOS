@@ -115,6 +115,9 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 - `v3d info`: enables QPU, prints `V3D_IDENT0/1/2` (magic `'V3D'`, slices, QPUs, TMUs) and V3D status.
 - `v3d tri`: submits a minimal HW-rendered Gouraud triangle via `cz_v3d_submit_frame()`, checks non-zero RGB565 output pixels, prints frame time (us) & pixel count, and optionally displays on LCD.
 - `v3d gltest`: renders a 3D lit rotating cube through **TinyGL Option A (`glMatrixMode` / `glFrustum` / `glRotatef` / `glBegin(GL_TRIANGLES)` / `glEnd`) → V3D HW**, verifies non-zero pixels & frame time, and displays on LCD.
+- `v3d clock [MHz]`: the measured clocks of the V3D, the CPU and the VPU core, and sets the V3D's within what the firmware allows
+  (250 to 300 MHz) until the CPU's clock changes. It is 300 MHz while the CPU is at 1 GHz and 250 MHz otherwise; the governor counts
+  the V3D's time as load ([power.md](power.md)). Times of two builds compare only at the same clock.
 - `v3d earlyz on|off|test`: early-Z, an experiment that is off by default. On the device it took 18% off a
   scene drawn front to back and nothing off `v3dbench stress`, without a wrong pixel (run 58). The V3D then drops hidden quads before their pixels are shaded, in draws with a depth test; without
   it every pixel is shaded and the depth test comes last. It pays when near things are drawn first. `test` draws
