@@ -10,7 +10,8 @@ import crt from "./characters/C1.js";
 import fire from "./characters/C4.js";
 import {cells,field} from "./shared/fire-field.js";
 import cat from "./characters/D3.js";
-import {configureSky,period} from "./shared/city.js";
+import {broadcast,tune} from "./shared/cztv.js";
+import {configureSky,period,localSeconds} from "./shared/city.js";
 import {initStage} from "./shared/draw.js";
 import {portrait as drawScene} from "./shared/motion.js";
 import chibi,{chibis} from "./characters/Chibi.js";
@@ -401,7 +402,7 @@ function check(...args){
     drawn++;
 }
 const lcd={width:304,height:108,poseRig,clear:check,drawSprite:check,drawSpriteMesh:check,
-    drawLine:check,drawImage:check,drawKeyed:check,fillRect:check,strokeQuad:check,drawLabel:check,
+    drawLine:check,drawImage:check,drawKeyed:check,drawIndexed:check,fillRect:check,strokeQuad:check,drawLabel:check,
     fillTriangle:check,fillCircle:check,fillOval:check};
 globalThis.OffscreenCanvas=class {getContext(){return lcd}};
 initStage();
@@ -644,3 +645,148 @@ const resumed=glassFrame(48);
 glassFrame(0);
 assert.deepEqual(glassFrame(48),resumed);
 console.log("C1 fluid redraw and resume passed");
+
+// Check the halo behind the face, including closed eyes and a held expression.
+const bands=new Set();
+lcd.fillRect=lcd.strokeQuad=lcd.fillOval=(...args)=>bands.add(args.at(-1));
+function checkGlow(t,expected){
+    bands.clear();
+    drawScene(crt,lcd,t,0);
+    assert.ok(bands.has(expected),"missing CRT glow at "+t);
+    assert.ok(bands.has(0xd34c26)&&bands.has(0x786ac2),"missing CRT fringes");
+    const peak=expected===0xc8451c;
+    assert.equal(bands.has(0x165063),peak,"spectral rim");
+    assert.equal(bands.has(0x70e6bf),peak,"diffraction rays");
+}
+for(const key of ["shock","laugh","wink"]){
+    crt.setExpression("calm");
+    crt.setExpression(key);
+    checkGlow(1,0x9c3a0b);
+    checkGlow(1.13,0xc8451c);
+    crt.setExpression(key);
+    checkGlow(1.81,0x9c3a0b);
+    checkGlow(1.94,0x9c3a0b);
+}
+globalThis.soraMotion=false;
+crt.setExpression("shock");
+checkGlow(2,0x9c3a0b);
+checkGlow(2.13,0x9c3a0b);
+delete globalThis.soraMotion;
+console.log("C1 glow peak, decay, hold and pause passed");
+
+// The single reflection stays fixed while the face moves.
+const tubeLayers=[];
+lcd.drawSprite=(buf,x,y,w,h)=>tubeLayers.push({buf,x,y,w,h,pixels:Buffer.from(new Uint8Array(buf))});
+function tubeFrame(t){
+    tubeLayers.length=0;
+    drawScene(crt,lcd,t,0);
+    return tubeLayers.slice();
+}
+crt.setExpression("calm");
+const windows=new Set();
+const sweep=tubeFrame(0)[0].pixels;
+const strength=y=>sweep[7+8*y];
+assert.equal(strength(0),0);
+assert.equal(strength(1),86);
+assert.equal(strength(18),23);
+assert.equal(strength(36),0);
+for(let y=2;y<=36;y++)assert.ok(strength(y)<=strength(y-1));
+for(const time of ["morning","day","evening","night"]){
+    configureSky({daylight:time});
+    const [bar,mask,pane]=tubeFrame(1);
+    const [moved,shade,fixed]=tubeFrame(3);
+    assert.equal(mask.buf,shade.buf);
+    assert.deepEqual(mask,shade);
+    const opacity=(x,y)=>mask.pixels[7+4*(44*y+x)];
+    assert.equal(opacity(21,7),0);
+    assert.equal(opacity(0,0),opacity(43,15));
+    assert.ok(opacity(0,0)>opacity(0,7)&&opacity(0,7)>0);
+    assert.equal(pane.buf,fixed.buf);
+    assert.deepEqual(pane,fixed);
+    assert.equal(bar.buf,moved.buf);
+    const peak=b=>{
+        const a=Array.from({length:79},(_,i)=>b.pixels[7+8*i]);
+        return a.indexOf(Math.max(...a));
+    };
+    assert.ok(peak(bar)-peak(moved)>=9);
+    assert.deepEqual(tubeFrame(1+50/3)[0].pixels,bar.pixels);
+    windows.add(pane.pixels.toString("hex"));
+    const {pixels}=pane;
+    for(let i=4;i<pixels.length;i+=4)
+        assert.ok(Math.max(pixels[i],pixels[i+1],pixels[i+2])<=pixels[i+3]);
+    globalThis.soraMotion=false;
+    assert.deepEqual(tubeFrame(10),[mask,pane]);
+    delete globalThis.soraMotion;
+}
+assert.equal(windows.size,4);
+console.log("C1 rolling band, vignette, fixed glass, four periods and pause passed");
+
+// One mask row is reused for every fourth LCD row, including the mouth.
+let scanY=22,scanTable;
+lcd.drawIndexed=(src,x,y,sx,sy,w,h,lut)=>{
+    assert.deepEqual([x,y,sx,sy,w,h],[6,scanY,0,0,292,1]);
+    scanY+=4;
+    if(scanTable)assert.equal(scanTable,lut);
+    scanTable=lut;
+};
+function checkScan(t,peak){
+    scanY=22;
+    drawScene(crt,lcd,t,0);
+    assert.equal(scanY,106);
+    const lut=new Uint8Array(scanTable);
+    assert.equal(lut.length,128);
+    for(const [start,n] of [[0,32],[32,64],[96,32]]){
+        for(let i=0;i<n;i++){
+            const value=lut[start+i];
+            assert.ok(value<n&&(!i||value>=lut[start+i-1]));
+            if(peak)assert.equal(value,i);
+        }
+        if(!peak){
+            assert.equal(lut[start+n/2],Math.round(n*.32));
+            assert.equal(lut[start+n-1],Math.round((n-1)*.85));
+        }
+    }
+}
+crt.setExpression("shock");
+checkScan(20,false);
+checkScan(20.13,true);
+checkScan(21,false);
+console.log("C1 RGB565 scanline curves, peak and recovery passed");
+
+// All local schedule boundaries, including the midnight continuation.
+const selected=[2,4,7,9,11,12,13,14,15,16,17,19,20,24,25,26,27,30];
+const adIds=selected.slice(11),seen=new Set();
+for(let sec=0;sec<86400;sec++){
+    const id=tune(sec,true);
+    seen.add(id);
+    const quiet=tune(sec,false);
+    assert.ok(!adIds.includes(quiet));
+    assert.equal(id,sec%300>=285?adIds[Math.floor(sec/300)%7]:quiet);
+}
+assert.deepEqual([...seen].sort((a,b)=>a-b),selected);
+assert.equal(tune(0,true),15);
+assert.equal(tune(30*60,true),16);
+assert.equal(tune(12*3600-1,false),4);
+assert.equal(tune(12*3600,true),7);
+configureSky({daylight:"auto",localMs:17*3600000});
+assert.equal(tune(localSeconds(),true),11);
+let painted=0,blits=0;
+function paintCall(...args){
+    assert.ok(args.every(Number.isFinite));
+    painted++;
+}
+const tvStage={fillOval:paintCall,fillTriangle:paintCall,strokeQuad:paintCall,
+    drawLine:paintCall,fillRect:paintCall};
+const tvCtx={drawKeyed(src){assert.equal(src,tvStage);blits++}};
+for(const id of selected){
+    painted=blits=0;
+    broadcast(tvCtx,tvStage,id,0);
+    assert.ok(painted>0);
+    const cost=painted;
+    broadcast(tvCtx,tvStage,id,.1);
+    assert.equal(painted,cost);
+    broadcast(tvCtx,tvStage,id,.125);
+    assert.ok(painted>cost);
+    assert.equal(blits,24);
+}
+console.log("CZ-TV 24h schedule, 18 shots, ad breaks and 8 Hz cache passed");

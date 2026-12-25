@@ -27,9 +27,9 @@ const glints=new Int16Array(40);
 for(let i=0;i<20;i++)glints[2*i]=6+15*i;
 function spark(){flashes++}
 function rect(){}
-${section("const forecast=","export function advanceClouds")}
+${section("const forecast=","export function advanceClouds").replace("export function refreshTape","function refreshTape")}
 ${section("const sunlight=","function dawnBloom(")}
-function tick(now){${section("if(now>=reseedAt)","const rebuilt=")}}
+const tick=refreshTape;
 tick(0);
 buildClouds(154);
 function checkAtlas(){

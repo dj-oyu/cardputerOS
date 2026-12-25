@@ -35,6 +35,11 @@ export function configureSky(p){
 export function skyStatus(){
     return {daylight,light,balloon,visible:showBalloon,weather,sunWave};
 }
+let secondsOfDay=0;
+export function localSeconds(){
+    updateLight();
+    return secondsOfDay;
+}
 export function updateLight(){
     const now=performance.now();
     if(now<nextClock)return minute;
@@ -46,8 +51,10 @@ export function updateLight(){
     nextClock=now+min(1000,60000-clock.getUTCSeconds()*1000-clock.getUTCMilliseconds());
     const stamp=Math.floor(clock.getTime()/60000);
     if(stamp!==minute){minute=stamp;clockDirty=true}
-    const hour=clockDelta===null ? clock.getUTCHours() :
-        Math.floor((now+clockDelta)/3600000)%24;
+    secondsOfDay=clockDelta===null?
+        clock.getUTCHours()*3600+clock.getUTCMinutes()*60+clock.getUTCSeconds():
+        Math.floor((now+clockDelta)/1000)%86400;
+    const hour=Math.floor(secondsOfDay/3600);
     const next=daylight==="auto"?(hour<5||hour>=18?"night":hour<10?"morning":hour<16?"day":"evening"):daylight;
     if(next!==light){
         light=next;baseSize=0;
