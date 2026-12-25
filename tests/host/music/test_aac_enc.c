@@ -92,6 +92,8 @@ static int encode_file(const char *in, const char *out, int max)
         bytes += n;
     }
     fclose(o);
+    fclose(f);
+    cz_aac_enc_free(e);
     printf("%d frames, %.0f kbit/s, %.0fx real time\n", nf, bytes * 8.0 * rate / 1024 / nf / 1000,
            nf * 1024.0 / rate / ((double)t / CLOCKS_PER_SEC));
     return 0;
