@@ -58,7 +58,7 @@ void cz_dcache_invalidate(void *addr, size_t len);        /* discard         */
 void cz_dcache_clean_invalidate(const void *addr, size_t len);
 /* Make code just written to [addr, addr+len) executable: cleans the data
  * cache to the point of unification and invalidates the instruction cache
- * for the range, on every core (loaders: services/elf, services/appmod). */
+ * for the range, on every core (loaders: services/elf). */
 void cz_icache_sync(const void *addr, size_t len);
 /* Heap memory is not executable.  A loader or compiler of the kernel allows it
  * for its code with cz_exec_add(), and takes that back with the same range

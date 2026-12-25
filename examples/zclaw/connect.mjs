@@ -13,7 +13,7 @@ const why=e=>{
     if(/ENOTFOUND|EAI_/.test(s))return "サーバー名が見つかりません。Wi-Fi と接続先を確認してください。";
     if(/ECONNREFUSED/.test(s))return "接続を断られました。ポート番号とサーバーの起動を確認してください。";
     if(/EHOSTUNREACH|ENETUNREACH/.test(s))return "ネットワークに届きません。Wi-Fi を確認してください。";
-    if(/TRUST_STORE/.test(s))return "HTTPS に使う証明書の一覧が SD にありません (/tools/node/ca.pem)。ZClaw の README を見てください。";
+    if(/TRUST_STORE/.test(s))return "HTTPS に使う証明書の一覧が SD にないか、壊れています (/system/certs、/tools/node/ca.pem)。";
     if(/cert|tls|x509|ssl/i.test(s))return "HTTPS の証明書を確認できません。時計と接続先を確認してください。";
     if(/Use HTTPS/.test(s))return "鍵を HTTP で送る許可がありません。鍵を設定し直してください。";
     return s.replace(/[\r\n]+/g," ").slice(0,120);

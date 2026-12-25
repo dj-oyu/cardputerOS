@@ -1,5 +1,5 @@
 {
-    "cflags": ["-Wno-stringop-overread", "-DMBEDTLS_CONFIG_FILE=\"mbedtls_config_cz.h\"", "-Ithird_party/mbedtls/cz"],
+    "cflags": ["-Wno-stringop-overread"],
     "include": [
         "net/tailscale/shim",
         "third_party/microlink/wireguard_lwip/src",
@@ -7,7 +7,6 @@
         "third_party/microlink/src",
         "third_party/microlink/include",
         "third_party/cjson",
-        "third_party/mbedtls/include",
         "third_party/lwip/src/include",
         "net/core/port"
     ],
@@ -22,11 +21,6 @@
         "ts_wg.c",
         "tailscale.c",
         "../../third_party/microlink/wireguard_lwip/src/crypto/refc/blake2s.c",
-        "../../third_party/microlink/wireguard_lwip/src/crypto/refc/chacha20.c",
-        "../../third_party/microlink/wireguard_lwip/src/crypto/refc/chacha20poly1305.c",
-        "../../third_party/microlink/wireguard_lwip/src/crypto/refc/poly1305-donna.c",
-        "../../third_party/microlink/wireguard_lwip/src/crypto/refc/x25519.c",
-        "../../third_party/microlink/wireguard_lwip/src/crypto.c",
         "../../third_party/microlink/wireguard_lwip/src/wireguard.c",
         "../../third_party/microlink/wireguard_lwip/src/wireguard-filter.c",
         "../../third_party/microlink/wireguard_lwip/src/wireguardif.c",

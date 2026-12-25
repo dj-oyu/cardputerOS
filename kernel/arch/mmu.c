@@ -23,7 +23,7 @@
  * of their own (uspace.c) that share this part and cannot touch it.  For the
  * kernel itself: its code is read only, its constants are read only and not
  * executable, and all other memory is not executable, except where a loader or
- * compiler of the kernel asked for it with cz_exec_add() (user apps, the shader
+ * compiler of the kernel asked for it with cz_exec_add() (the shader
  * and JavaScript JITs).  That memory is only ever executable for the kernel,
  * never for EL0.  The image is mapped with 4 KiB pages for that (IMG_L3
  * tables), in groups of 16 with the contiguous hint so they cost few TLB

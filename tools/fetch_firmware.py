@@ -7,7 +7,8 @@ form but not under our licence.  Every file is pinned to an upstream commit
 and checked against a known size + SHA-256.
 
   boot/      Raspberry Pi GPU boot firmware (raspberrypi/firmware)
-             bootcode.bin, start_cd.elf + fixup_cd.dat (cut-down, gpu_mem=16),
+             bootcode.bin, start_x.elf + fixup_x.dat (what config.txt selects: start_x=1,
+             gpu_mem=64), start_cd.elf + fixup_cd.dat (cut-down, for gpu_mem=16),
              start.elf + fixup.dat (full, fallback), LICENCE.broadcom
   brcm/      CYW43436 / CYW43436s / CYW43430 / CYW43439 WiFi NVRAM + firmware + CLM blobs
              (RPi-Distro/firmware-nonfree; the CYW43439 firmware + CLM from Infineon's

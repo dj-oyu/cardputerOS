@@ -1,13 +1,12 @@
 /* Live Tailscale ts2021 control-plane client (Noise IK over TCP:80 + HTTP/2).
  *
  * Reuses vendored ml_noise.c (patched Noise IK), ml_h2.c (HTTP/2 framing),
- * cJSON, mbedTLS base64, and ts_map.c (MapResponse -> peer table).
+ * cJSON, base64 (lib/crypto), and ts_map.c (MapResponse -> peer table).
  * Auth keys and private keys are never printed or logged. */
 #include "ts_priv.h"
 #include "microlink_internal.h"
 #include "crypto.h"
 #include "cJSON.h"
-#include "mbedtls/base64.h"
 
 #include <cz/kernel.h>
 #include <cz/crypto.h>
@@ -196,10 +195,8 @@ static int ts_noise_upgrade(ctrl_conn_t *c, const ts_ctx_t *t)
     if (ml_noise_write_msg1(&c->noise, msg1, &msg1_len) != ESP_OK)
         return -CZ_EIO;
     char b64[256];
-    size_t b64_len = 0;
-    if (mbedtls_base64_encode((u8 *)b64, sizeof(b64), &b64_len, msg1, msg1_len) != 0)
+    if (!cz_base64_encode(b64, sizeof(b64), msg1, msg1_len))
         return -CZ_EIO;
-    b64[b64_len] = '\0';
 
     char req[512];
     int rl = snprintf(req, sizeof(req),

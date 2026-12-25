@@ -57,11 +57,8 @@ Its README is [sdk/README.md](../sdk/README.md); how the apps are loaded is in
 [docs/modules/elf.md](modules/elf.md). Inside the tree, `python3 tools/mkelfapp.py -o app.elf app.c`
 builds an app without an SDK.
 
-## User apps
-
-`tools/build.py` also builds the apps in `userapps/` into `build/<dir>/apps/*.app` (`--no-apps` skips
-them, and so does `--skip`, whose kernel lacks API they need). They are not in the kernel but on the SD card. `python3 tools/buildapp.py -B build/<dir> DIR` builds
-a single one: see [modules/appmod.md](modules/appmod.md).
+Apps in the tree are modules with `"elfapp": true` in their `module.json` (`sdk/examples/hello`, `apps/bambuddy`,
+`apps/v3dbench`): `tools/build.py` puts them into `build/<dir>/elfapps/`, `mkimage.py` onto the card.
 
 ## SD card images
 
@@ -74,7 +71,7 @@ python3 tools/mkimage.py --release -B build/me --size 512M
 ```
 
 `make run`, `make console` and `make emu` create `sd.img` when it is missing and otherwise only
-replace its `kernel8.img` and the built user apps (`mkimage.py --emu --keep`), so files and settings you changed on the
+replace its `kernel8.img` and the ELF apps (`mkimage.py --emu --keep`), so files and settings you changed on the
 emulated card survive rebuilds. `make image` always writes a fresh card.
 
 Card contents and layout: see [docs/modules/image.md](modules/image.md). Firmware settings:
@@ -117,7 +114,9 @@ Test artifacts (screenshots of the launcher and every app, captured audio, guest
 3. `tools/build.py --strict`; the job also fails on any `warning:` in the build output;
 4. `tools/mkimage.py --release`, then the image is compressed with xz;
 5. `tools/mksdk.py`, then `examples/hello` (compared with the kernel build's) and a new `czapp.py new`
-   project are built with the unpacked SDK, as an app's author would.
+   project are built with the unpacked SDK, as an app's author would;
+6. `.github/workflows/ci.yml` with that kernel (nothing is built twice): the host unit tests, a boot in QEMU and
+   the models of `formal/`. A release waits for them.
 
 The artifact `cardputeros-<date>-<commit>` holds `cardputeros-<ver>-<date>-sdcard.zip`,
 `cardputeros-<ver>-<date>-sd.img.xz`, `cardputeros-<ver>-update.czu`,
@@ -125,8 +124,8 @@ The artifact `cardputeros-<date>-<commit>` holds `cardputeros-<ver>-<date>-sdcar
 also makes a GitHub release with these files and generated notes.
 
 To move to a newer toolchain, change `ARM_GNU` and `ARM_GNU_SHA256` (the `.sha256asc` file next to
-the tarball on developer.arm.com) and check that the build still has no warnings. CI runs no tests:
-QEMU and the host suites stay local (see Tests).
+the tarball on developer.arm.com) and check that the build still has no warnings. CI does not run
+the integration tests (`run_all.py`): they stay local (see Tests).
 
 ## Clean
 

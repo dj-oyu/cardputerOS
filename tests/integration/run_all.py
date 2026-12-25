@@ -73,7 +73,7 @@ class Ctx:
         return c
 
     # -- resources ------------------------------------------------------------------
-    def sd_image(self, name, settings=(), authorized_keys=None, no_music=False, size="256M", extra=()):
+    def sd_image(self, name, settings=(), authorized_keys=None, no_music=False, size="256M", extra=(), no_apps=False):
         """Fresh SD image for a test (FAT32, same layout as a release); extra: (host path, card path) pairs."""
         out = os.path.join(self.art, "sd", name + ".img")
         cmd = [sys.executable, os.path.join(ROOT, "tools", "mkimage.py"), "--emu", "-B", self.build_dir,
@@ -84,6 +84,8 @@ class Ctx:
             cmd += ["--authorized-keys", authorized_keys]
         if no_music:
             cmd += ["--no-music"]
+        if no_apps:
+            cmd += ["--no-apps"]
         for src, dst in extra:
             cmd += ["--extra", f"{src}={dst}"]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)

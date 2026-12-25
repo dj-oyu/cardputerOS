@@ -148,8 +148,6 @@ static int shade(tgl_run_t *r)
         return rc < 0 ? rc : 2;
     }
     if (p) {
-        const int rc = tgl_load_shader(p, false);
-        if (rc) return rc;
         sl_inputs(p, &r->uniforms[0].u, r->t, r->m.frames, &r->shown_bind, r->w, r->h, in);
     }
     u32 cap = 0;
@@ -169,7 +167,10 @@ static int shade(tgl_run_t *r)
         .uniforms = p ? in : &r->uniforms[0].u,
         .num_uniforms = p ? p->inputs : r->shader == CZ_V3D_FS_RAYTRACE ? CZ_V3D_RT_UNIF_COUNT : CZ_V3D_RTH_UNIF_COUNT,
     };
-    const int rc = cz_v3d_submit_frame(&f, NULL);
+    cz_v3d_lock();              /* the sketch's program with its frame, whoever else draws */
+    int rc = p ? tgl_load_shader(p, false) : 0;
+    if (!rc) rc = cz_v3d_submit_frame(&f, NULL);
+    cz_v3d_unlock();
     return rc < 0 ? rc : 2;
 }
 

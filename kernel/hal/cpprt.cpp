@@ -13,8 +13,10 @@
  */
 #include <new>
 #include <stddef.h>
+extern "C" {
 #include <cz/kernel.h>
 #include <cz/mem.h>
+}
 
 void *operator new(std::size_t count) { return cz_malloc(count ? count : 1); }
 void *operator new[](std::size_t count) { return cz_malloc(count ? count : 1); }

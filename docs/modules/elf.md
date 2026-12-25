@@ -20,8 +20,9 @@ line becomes `CZ_ELF_APP`.
 | `CZ_PERM_NET` | TCP, UDP, TLS, HTTP, DNS, ping, listening on ports from 1024. Never this device's own addresses (its SSH server), whatever name or spelling leads there |
 | `CZ_PERM_FILES_READ`, `CZ_PERM_FILES` | the card and `/tmp`, read or read and write |
 | `CZ_PERM_MIC`, `CZ_PERM_CAMERA`, `CZ_PERM_CLIPBOARD` | those |
-| Never | `/sd/system` (settings with the WiFi passwords, SSH keys, logs, certificates), `/sd/apps` except its own folder; writing the card's top folder, `firmware`, `overlays`, `update`, `lib`, or files that others run (`.py .mpy .sh .elf .czu .img`, JavaScript and TypeScript, `.app`) outside its folder; the shell, starting apps, key injection, the player, WiFi/Bluetooth/power control |
-| Limits | 16 threads, 64 open handles, 64 MiB of memory (32 MiB stay free for the kernel) |
+| `CZ_PERM_GPU` | the V3D: TinyGL, textures, shader programs, the raytracers (see "The V3D") |
+| Never | `/sd/system` (settings with the WiFi passwords, SSH keys, logs, certificates), `/sd/apps` except its own folder; writing the card's top folder, `firmware`, `overlays`, `update`, `lib`, or files that others run (`.py .mpy .sh .elf .czu .img`, JavaScript and TypeScript) outside its folder; the shell, starting apps, key injection, the player, WiFi/Bluetooth/power control |
+| Limits | 16 threads, 64 open handles, 64 MiB of memory (32 MiB stay free for the kernel); 8 MiB for the V3D (3 MiB of its pool stay free) |
 
 The descriptor's `.perms` lists what the app asks for. At the first start `elf_apps.c` shows the question
 (`cz_ui_confirm_no`: No is preselected) and stores the answer as `perm.ID = asked,granted`; an update that asks for
@@ -58,7 +59,8 @@ There are three ways to build one:
   `{ "elfapp": true, "include": ["apps/about"] }`. `tools/build.py` compiles it with `-fPIC
   -fvisibility=hidden`, links it `-shared` into `build/<v>/elfapps/<dir>.elf` (stripped; the
   `.debug.elf` next to it keeps the symbols) and checks its undefined symbols against libcz's; `"elfapp": "name"` names the file. `tools/mkimage.py` copies the apps to `/apps` on the card
-  (also with `--keep`; `--no-apps` leaves them out). `--keep --extra FILE=apps/FILE` adds an app built
+  (also with `--keep`; `--no-apps` leaves them out). C++ sources work here (`kernel/hal/cpprt.cpp` among
+  the `sources` is the runtime; `"sources"` may name files of other modules: `apps/bambuddy`). `--keep --extra FILE=apps/FILE` adds an app built
   elsewhere to the emulator's card.
 * **`tools/mkelfapp.py`**: sources against the tree and a kernel build's `exports.txt`, without an SDK
   (`-B DIR`, `-I`, `-D`, `--no-check`); the host and integration tests build their fixtures with it.
@@ -109,7 +111,8 @@ runs the constructors, `main(arg)` and the destructors. A failure is logged, kep
 
 **libcz** (`lib/libcz`) is what the app is bound to: the public API as a shared object, embedded in the kernel image
 (`tools/build.py`, `"userlib"`) and loaded afresh for every app. Most of it is the tree's own code compiled a second time
-with `-DCZ_USER_LIB`: the C library, the heap, `gfx`, the appkit, image decoders, crypto, HTTP. `lib/libcz/ucz_*.c`
+with `-DCZ_USER_LIB`: the C library, the heap, `gfx`, ShapoGFX (`cz/shapo.h`), the appkit,
+image decoders, crypto, HTTP, cJSON. All apps share this one copy: they do not link the sources themselves. `lib/libcz/ucz_*.c`
 replaces the rest by system calls: threads and locks (`ucz_core.c`), the window (`ucz_gfx.c`: the app draws into its own
 surface, `cz_gfx_present` hands the changed rectangle over), files, sound, network and TLS (`ucz_io.c`).
 
@@ -118,6 +121,25 @@ surface, `cz_gfx_present` hands the changed rectangle over), files, sound, netwo
 checks everything it gets: addresses against the process's regions (`uptr`, `copy_in`, `copy_out`, `copy_str`), handles
 against its table, numbers against their range, paths and settings against `policy.c`. TLS runs in the kernel, so
 that certificate checks and the trust store are the system's.
+
+**The V3D** (`gpu.c`, `lib/libcz/ucz_gpu.c`). The chip has no memory protection: it reads and writes any address it is
+given. So an app never gives it one. The rest is as direct as in the kernel, one system call for a frame:
+
+* *Vertices and pictures* are pages of the DMA pool that the app and the V3D both see (`gpu_mem`, `CZ_PROT_NC`: mapped
+  uncached like the kernel's mapping). Nothing is copied and nobody looks at the values: odd coordinates make an odd
+  picture. The pages stay the app's until it ends; `cz_dma_free()` keeps them for the next `cz_dma_alloc()`.
+* *A frame* (`gpu_draw`) is a list of draws. Checked is only what turns into an address: the ranges lie in the app's
+  vertex buffer, the picture in its memory, texture numbers are its own, booleans are 0 or 1 (the driver indexes with them).
+  The driver writes control lists, shader records and addresses.
+* *Shader programs* can compute addresses, so the driver goes through one when it is new (`v3d_user_shader.h`) and knows
+  the last four again. A pass runs the kernel's copy.
+* *Raytracers* (`cz_v3d_rt_pass`): the driver makes the rectangle, as those vertices carry no clipping, and refuses loop counts
+  beyond its tables.
+* `cz_gfx_direct()` sends such a picture to the LCD without a copy. It says no in a window, or while a toast is shown;
+  draw it with `cz_gfx_blit()` then.
+* Not there: registers, bus addresses, DMA, `cz_v3d_lend()` and the chain, untransformed (NV) vertices. A width that is no
+  multiple of 16 needs a buffer as if it were.
+* An app can keep the chip busy or hang it; the driver's time limit then resets it, and other users wait that long.
 
 **Paths** (`policy.c`) are made absolute and normalised, then compared without regard to case. FAT knows more spellings of
 a name (8.3 aliases, trailing dots and spaces, letters that fold to ASCII); those are refused.
@@ -200,10 +222,14 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   crypto, dialogs, full screen; then `hello` on the HDMI desktop.
 * `run_all.py -k elf_window_full` (`elf_full.c`): an app that covers the monitor (`cz_ui_set_window_full`) with a screen of
   its proportions (`cz_ui_set_reflow`), unplugged and plugged in again.
+* `tests/host/elf/test_gpu.c`: every check of `gpu.c` over a pretended driver, as QEMU has no V3D: there the calls end at
+  "no such device". `run_all.py -k more-apps` starts Bambuddy and the V3D bench.
 * CI builds the SDK of every run and builds `examples/hello` (compared with `tools/build.py`'s) and a
   `czapp.py new` project with it, with GCC 15.2 found by the make rules.
 
 ## Limitations
+
+* **The V3D from an app has not run on the device yet**: neither its speed nor what odd coordinates do there.
 
 * **On the device** (run 35 in [HW_BRINGUP.md](../HW_BRINGUP.md)): `hello` ran on the HDMI desktop
   (drawing, keys, the mouse, a dialog), six loads and unloads left the heap where it was, and two apps

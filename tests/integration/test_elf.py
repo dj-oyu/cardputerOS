@@ -99,16 +99,20 @@ def elf_app(ctx):
         used1 = _heap_used(g.cmd("free"))
         check(used1 <= used0 + 4, f"heap grew from {used0} to {used1} KiB after two runs")
 
+        out = g.cmd("elf scan")
+        good = re.search(r"^\d+ apps? in /sd/apps", out, re.M)       # hello and the apps of the build
+        check(good, f"count: {out!r}")
+        good = "^" + good.group(0)
         g.cmd("echo garbage > /sd/apps/bad.elf")
         g.cmd("cp /sd/apps/hello.elf /sd/apps/hello2.elf")
         out = g.cmd("elf scan")
         check(re.search(r"/sd/apps/bad\.elf: not an AArch64 ELF app", out), f"bad.elf: {out!r}")
         check(re.search(r"/sd/apps/hello2\.elf: the id \"hello\" is taken", out), f"hello2.elf: {out!r}")
-        check(re.search(r"^2 apps in /sd/apps", out, re.M), f"count: {out!r}")
+        check(re.search(good, out, re.M), f"count: {out!r}")
         g.cmd("rm /sd/apps/bad.elf")
         g.cmd("rm /sd/apps/hello2.elf")
         out = g.cmd("elf scan")
-        check("bad.elf" not in out and "hello2.elf" not in out and re.search(r"^2 apps in /sd/apps", out, re.M),
+        check("bad.elf" not in out and "hello2.elf" not in out and re.search(good, out, re.M),
               f"after removing them: {out!r}")
 
         m0 = g.mark()
@@ -349,6 +353,10 @@ def elf_misbehave(ctx):
             out = g.cmd("ps")
             dt = time.time() - t0
             check("app:hang" in out and dt < 2, f"shell while it hangs: {dt:.1f} s, {out!r}")
+            # its other thread waits for its turn: that must not lift the one that spins out of the lowest priority
+            out = g.cmd("top -b -n 1 -d 1", timeout=8)
+            prio = re.search(r"^app:hang +\S+ +(\d+) ", out, re.M)
+            check(prio and prio.group(1) == "0", f"the app that hangs does not run at the lowest priority: {out!r}")
             if how == "home":
                 g.key("HOME")
             else:
@@ -645,7 +653,7 @@ def elf_api(ctx):
         g.key("ENTER")
         time.sleep(0.6)
         g.shot(ctx.artifact("elf-settings.png"))
-        g.key("DOWN")                                       # below Hello, which asks for nothing
+        g.key("a")                                          # API
         g.key("ENTER")
         time.sleep(0.6)
         g.key("ENTER")                                      # the first switch: network

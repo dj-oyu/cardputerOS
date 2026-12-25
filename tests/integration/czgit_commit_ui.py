@@ -18,8 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     dictionary = Path(tmp) / "zcode.skk"
     dictionary.write_bytes("にほんご\t日本語\n".encode().ljust(4096, b"\0"))
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
-                    "-B", build, "-o", card, "--extra", f"{dictionary}=zcode.skk",
-                    "--extra", f"{build}/apps/czgit.app=apps/czgit.app"], check=True)
+                    "-B", build, "-o", card, "--extra", f"{dictionary}=zcode.skk"], check=True)
     steps = ["wait boot complete", "sleep 1"]
 
     def cmd(line):

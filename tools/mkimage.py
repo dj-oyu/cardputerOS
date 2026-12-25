@@ -24,7 +24,7 @@ Card layout (identical for both):
   /firmware/bosch/     BMI270 IMU configuration (bmi270-config.bin)
   /system/settings.ini (config/settings.ini + --set overrides)
   /system/version.txt  /system/ssh/authorized_keys (only with --authorized-keys)
-  /apps/               user apps: <build-dir>/apps/*.app (tools/buildapp.py) and ELF apps: <build-dir>/elfapps
+  /apps/               ELF apps: <build-dir>/elfapps
   /system/fonts/       DejaVu Sans / Sans Bold / Sans Mono TTF + licence (vector text, gui/font)
   /system/certs/       ca-bundle.pem (Mozilla CA list via curl, MPL-2.0) + licence: TLS trust anchors
   /music/              CC0 test tracks (tools/gen_music.py)
@@ -40,7 +40,7 @@ Other options:
   --no-music / --no-apps / --no-firmware / --extra SRC=DEST (copy a host file or dir to the card)
   -o FILE              output image path (--emu)
   --keep               --emu: if the image exists only replace /kernel8.img (slot A) and reset
-                       /os.txt to slot A, and copy the apps (.app and ELF) and --extra files
+                       /os.txt to slot A, and copy the ELF apps and --extra files
                        again (keeps files and settings stored on the emulated card); create it
                        otherwise.  An app built with the SDK, into the emulator's card:
                        --keep --extra snake/snake.elf=apps/snake.elf
@@ -214,11 +214,6 @@ def copy(src, dst):
     shutil.copy2(src, dst)
 
 
-def built_apps(build_dir):
-    d = os.path.join(build_dir, "apps")
-    return [os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith(".app")] if os.path.isdir(d) else []
-
-
 def oxide_tool(kernel, build_dir):
     """The kernel pins the exact compiler including its built-in JS modules."""
     with open(kernel, "rb") as f:
@@ -288,9 +283,6 @@ def stage(root, kernel, args, firmware_required):
                 f"kernel8.img build id: {kernel_build_id(kernel) or 'none'}\n")
     if args.authorized_keys:
         copy(args.authorized_keys, os.path.join(root, "system", "ssh", "authorized_keys"))
-
-    for app in built_apps(args.build_dir):
-        copy(app, os.path.join(root, "apps", os.path.basename(app)))
 
     if not args.no_music:
         tracks = gen_music.generate(quiet=not args.verbose)
@@ -466,10 +458,6 @@ def main():
             if args.oxide_tool:
                 run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", args.oxide_tool, "::/probe.bin"])
             run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", kernel, "::/kernel8.img"])
-            for app in built_apps(args.build_dir):
-                if sd_list(out, "/apps") is None:
-                    run(["mmd", "-i", _spec(out), "::/apps"])
-                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", app, "::/apps/" + os.path.basename(app)])
             sd_write(out, "/os.txt", os_txt("A"))      # boot the new kernel (slot A)
             apps = [] if args.no_apps else elf_apps(kernel)
             if apps:

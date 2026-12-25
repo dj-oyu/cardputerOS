@@ -131,7 +131,7 @@ raspberrypi/documentation (revision codes, legacy config: `init_uart_clock`, `di
 
 **Fixed in this review**
 * `soc_is_cacheable()` (soc_priv.h) returned false for every address >= 0x1A000000, so SPI DMA
-  sources and `cz_dma_memcpy` buffers in heap pool 2 (cacheable, 0x1B000000-0x1F000000 on
+  sources and `cz_dma_memcpy` buffers in heap pool 2 (cacheable, 0x1B000000-0x1C000000 on
   hardware, where TLSF puts large blocks first) got no cache clean/invalidate. Now: cacheable =
   not in the DMA pool.
 * Revision decoding knows type 0x1b = CM0 (and 0x19 = 500/500+).

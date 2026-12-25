@@ -5,7 +5,7 @@
  * (third_party/microlink/wireguard_lwip), the Noise ts2021 control handshake
  * from the vendored ml_noise.c, DISCO endpoint discovery from the same packet
  * format as upstream ml_wg_mgr.c, and TLS for the control plane from the
- * minimal Mbed TLS client in third_party/mbedtls.
+ * TLS client of net/tls.
  *
  * Settings (documented in docs/USAGE.md and config/settings.ini):
  *   tailscale.enabled      0 by default. Disabled means: no thread, no timer,
@@ -81,9 +81,6 @@ int cz_tailscale_status(cz_tailscale_status_t *out);
  * "npc.example.ts.net" but "npcx" and "example.ts.net" do not.
  * Returns 0 and *ip_out, or -CZ_ENOENT when no peer answers to the name. */
 int cz_tailscale_resolve(const char *name, u32 *ip_out);
-
-/* Number of online peers (0 when disabled or disconnected). */
-int cz_tailscale_peer_count(void);
 
 /* Redact anything that looks like a credential out of a log line, so a
  * captured console can never carry the auth key: keys named authkey /

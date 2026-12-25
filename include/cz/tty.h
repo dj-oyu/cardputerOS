@@ -87,8 +87,7 @@ typedef struct {
     const char *help;       /* one line: "usage - description" */
     cz_shell_fn fn;
 } cz_shell_cmd_t;
-/* Keep the three-word SD command table stable. Only built-in commands
- * with a separate background entry need an additional registration. */
+/* Only commands with a separate background entry need this additional registration. */
 typedef struct {
     const cz_shell_cmd_t *cmd;
     const cz_shell_job_t *job;

@@ -27,6 +27,10 @@ typedef void (*cz_par_fn)(void *arg, int i, int core);
  * computation, limited or missing, the caller does the items itself. */
 void cz_parallel_for(int n, cz_par_fn fn, void *arg);
 
+/* Panics on cores 1-3: for the entry of something only core 0 may call and
+ * that would not notice by itself. */
+void cz__core0_only(const char *what);
+
 /* How many cores cz_parallel_for() may use now, core 0 included. */
 int  cz_smp_cores(void);
 /* Limit them (1..CZ_MAX_CORES).  The power manager owns this: setting power.cores,

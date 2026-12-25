@@ -41,7 +41,7 @@ static void list(cz_tty_t *t)
 static void perm_names(cz_tty_t *t, u32 p)
 {
     for (u32 b = 1; b <= CZ_PERM_ALL; b <<= 1)
-        if (p & b)
+        if (p & b && cz_elfapp_perm_name(b))
             cz_tty_printf(t, " %s", cz_elfapp_perm_name(b));
     cz_tty_printf(t, p ? "\n" : " nothing\n");
 }
@@ -148,7 +148,7 @@ static int allow(cz_tty_t *t, int argc, char **argv)
     for (int i = 1; i < argc; i++) {
         u32 bit = 0;
         for (u32 b = 1; b <= CZ_PERM_ALL; b <<= 1)
-            if (!strcmp(argv[i], cz_elfapp_perm_name(b)))
+            if (cz_elfapp_perm_name(b) && !strcmp(argv[i], cz_elfapp_perm_name(b)))
                 bit = b;
         if (!strcmp(argv[i], "ask") && argc == 2) {
             char k[CZ_SETTING_KEY_MAX];
@@ -159,7 +159,7 @@ static int allow(cz_tty_t *t, int argc, char **argv)
         if (!strcmp(argv[i], "all"))
             bit = CZ_PERM_ALL;
         else if (!bit && strcmp(argv[i], "none")) {
-            cz_tty_printf(t, "elf: no permission \"%s\" (net files-read files mic camera clipboard, all, none, ask)\n",
+            cz_tty_printf(t, "elf: no permission \"%s\" (net files-read files mic camera clipboard gpu, all, none, ask)\n",
                           argv[i]);
             return 2;
         }

@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -99,6 +100,8 @@ int cz_tcp_connect_ip(const cz_ipaddr_t *addr, u16 port, int timeout_ms, cz_sock
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 #ifdef SO_NOSIGPIPE
     setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#else
+    signal(SIGPIPE, SIG_IGN);
 #endif
     shim_connects++;
     *out = malloc(sizeof(**out));

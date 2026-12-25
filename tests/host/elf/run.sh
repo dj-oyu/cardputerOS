@@ -16,4 +16,6 @@ $CC $CFLAGS -I"$ROOT/include" -I"$ROOT/services/elf" \
 $CC $CFLAGS -DCZ_HOST -I"$ROOT/include" -I"$ROOT/services/elf" -include "$ROOT/tests/host/elf/shim.h" \
     "$ROOT/tests/host/elf/test_policy.c" "$ROOT/services/elf/policy.c" "$ROOT/fs/path.c" -o "$OUT/test_policy"
 "$OUT/test_policy"
+$CC $CFLAGS -DCZ_HOST -I"$ROOT/include" -I"$ROOT/services/elf" "$ROOT/tests/host/elf/test_gpu.c" -o "$OUT/test_gpu"
+"$OUT/test_gpu"
 echo "elf host tests: OK"

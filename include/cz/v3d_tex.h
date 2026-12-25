@@ -28,6 +28,8 @@ int  cz_v3d_tex_create(u32 w, u32 h);
 #define CZ_V3D_TARGET_MAX_W 320u
 #define CZ_V3D_TARGET_MAX_H 192u
 int  cz_v3d_target_create(u32 w, u32 h);
+/* All levels black and transparent (all bits 0). */
+void cz_v3d_tex_clear(int tex);
 /* Nothing of the V3D may still run with it.  A pass is over when its function
  * returns, also with an error: a V3D that hangs is reset first. */
 void cz_v3d_tex_free(int tex);

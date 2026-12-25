@@ -41,11 +41,11 @@ on a real Cardputer Zero; the notes are under "実機の記録" in [docs/HW_BRIN
 | Fast boot | The kernel is up in about 20 ms in QEMU and about 190 ms on the device. On the device, the GPU firmware takes about 2 s before that | ✅ |
 | Crash recovery | After a kernel panic the watchdog restarts the device by itself (after 10 s; `kernel.panic_reboot_s`), and the next boot logs what happened (`panic`). After three panics in a row, each within two minutes of booting, it stays on the panic screen. Code that hangs for 10 s counts as a crash; an app from the SD card that hangs or crashes is ended alone and the rest keeps running | ✅ |
 | Launcher and apps | Home screen (clock, date, WiFi, battery). Apps: Settings, Files, Music, Terminal, Python, SSH client, USB, Camera, Level, Recorder, Remote, System | ✅ |
-| Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the API of the built-in apps. They run isolated from the system (EL0, an address space of their own, system calls) and ask for permission to use the network, your files, the microphone, the camera or the clipboard. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`). The apps of a release install from Settings > Software update or with `pkg` | ✅ the example app; an SDK project with `make run` over SSH; `pkg` from a test index (USB console path not checked yet) |
+| Apps from the SD card | ELF apps in `/sd/apps` appear in the launcher and are loaded when started: written in C against the API of the built-in apps. They run isolated from the system (EL0, an address space of their own, system calls) and ask for permission to use the network, your files, the microphone, the camera, the clipboard or the 3D graphics chip. The SDK (with every release, or `make sdk`) builds them with `make`, and `make run` copies an app to the device and starts it (example: `sdk/examples/hello`). The apps of a release install from Settings > Software update or with `pkg` | ✅ the example app; an SDK project with `make run` over SSH; `pkg` from a test index (USB console path not checked yet) |
 | Music | MP3 / FLAC / ALAC / WAV / Ogg Vorbis / Opus / AAC (M4A), gapless also between sample rates; the sound of other apps is mixed in. `.m3u` playlists, cover art (embedded or `cover.jpg` in the folder), shuffle, repeat and a spectrum view. Keeps playing with the display off | ✅ WAV, MP3, Opus and AAC with cover art, no dropouts (1–4 % of the CPU at 600 MHz); ALAC, gapless between sample rates and mixing only in the emulator so far |
 | WiFi | Scan, WPA2 / WPA3, DHCP, DNS, NTP, ping, IPv4 and IPv6 (SLAAC, RDNSS; incoming IPv6 only from the local network). Joins a saved network about 7–8 s after power-on. Answers as `cardputer.local` (mDNS) | ✅ (IPv6: address, DNS, ping, HTTPS) |
 | HTTPS | TLS 1.3 and 1.2 with certificate checks against the Mozilla root list on the card: `wget`, `curl` (any method, bodies, gzip/deflate, kept connections), `tls` | ✅ TLS 1.2, about 700 KiB/s over WiFi; TLS 1.3 handshakes with public servers |
-| User apps | Apps that are not part of the OS are single files in `apps/` on the SD card (Tour: things to try, Bambuddy, V3D 3D Bench, Shader Lab). Install, replace and remove them without updating the kernel: copy the file or `czterm.py install` | not checked yet |
+| More apps | Tour (things to try), czgit (Git on the card) and Shader Lab are built in; Bambuddy (3D printers) and V3D 3D Bench are ELF apps on the card | V3D 3D Bench and Bambuddy not checked as ELF apps yet |
 | H.264 video | `h264 bench|play|info`: Annex-B decodes on the VideoCore to I420, the CPU converts it to RGB565 (BT.601) with letterbox or crop-to-fill. About 26 fps at 320x176 | ✅ 60 frames decoded, ~26 fps bench |
 | Hardware 3D (V3D) | GPU triangle rendering on the VideoCore's V3D: tile binning, 12 QPUs, hardware Z-buffer. `v3d info tri gltest dump`, and a TinyGL front end (`glBegin`/`glEnd`, matrices, lighting) that rasterises on the GPU | ✅ 12-QPU chip renders triangle and cube on hardware |
 | Optional [ZClaw build](examples/zclaw/README.md) | Two-pane Home, Japanese SKK chat with Sora, zcode and czgit integration. Sora writes, runs and corrects TinyGL sketches on the device | QEMU |
@@ -164,7 +164,7 @@ python3 tools/czterm.py ports                          # find the Cardputer Zero
 python3 tools/czterm.py run 'version'                  # a command's output and exit status
 python3 tools/czterm.py shell                          # interactive shell (Ctrl+] quits)
 python3 tools/czterm.py update build/default/kernel8.img   # update with a trial boot and wait until it is final
-python3 tools/czterm.py install build/default/apps/*.app   # install user apps, no kernel update
+python3 tools/czterm.py put build/default/elfapps/bambuddy.elf /sd/apps/bambuddy.elf   # copy an app, no kernel update
 python3 tools/czterm.py logs build/hwlogs/run1         # copy /sd/system/logs to the PC
 ```
 
@@ -234,7 +234,6 @@ typing. Details: [docs/USAGE.md](docs/USAGE.md) and [docs/modules/input.md](docs
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Design (threads, memory, HAL, emulator) |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | Hardware (pins, devices) |
 | [docs/modules/](docs/modules/) | One document per module (API, tests, hardware notes) |
-| [docs/modules/appmod.md](docs/modules/appmod.md) | Writing and installing user apps |
 | [AGENTS.md](AGENTS.md) | Guide for AI agents (rules, build, tests, working on the device) |
 
 ## Tests

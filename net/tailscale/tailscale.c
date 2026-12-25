@@ -187,11 +187,6 @@ int cz_tailscale_resolve(const char *name, u32 *ip_out)
     return 0;
 }
 
-int cz_tailscale_peer_count(void)
-{
-    return g_ts ? ts_peer_count_online(g_ts) : 0;
-}
-
 /* ---- shell --------------------------------------------------------------- */
 
 static void print_status(cz_tty_t *tty, const cz_tailscale_status_t *s)

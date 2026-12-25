@@ -1,4 +1,4 @@
-#if defined(CZ_CZGIT) && (!defined(CZ_CZGITFS) || defined(CZ_USER_APP))
+#ifdef CZ_CZGIT
 #include <cz/czgit_ui.h>
 #include <cz/mem.h>
 #include <cz/ui.h>

@@ -42,7 +42,7 @@ static void check(kat_t *k, int ok, const char *name)
 
 static int eqhex(const uint8_t *got, const char *hex)
 {
-    uint8_t want[96];
+    uint8_t want[160];
     size_t n = unhex(want, hex);
     return memcmp(got, want, n) == 0;
 }
@@ -117,6 +117,35 @@ static void kat_chachapoly(kat_t *k)
     buf[40] ^= 1;
     check(k, cz_chachapoly_decrypt(&c, 7, buf, buf, 32) == -1, "chachapoly tamper");
     cz_secure_zero(&c, sizeof(c));
+}
+
+static void kat_aead(kat_t *k)
+{
+    /* RFC 8439 2.8.2, and the same message in draft-irtf-cfrg-xchacha A.3.1 */
+    static const char pt[] = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    enum { PT = sizeof(pt) - 1 };
+    uint8_t key[32], ad[12], n[24], buf[PT + 16];
+    for (int i = 0; i < 32; i++)
+        key[i] = (uint8_t)(0x80 + i);
+    unhex(ad, "50515253c0c1c2c3c4c5c6c7");
+    unhex(n, "070000004041424344454647");
+    cz_chacha20poly1305_encrypt(buf, (const uint8_t *)pt, PT, ad, 12, n, key);
+    check(k, eqhex(buf, "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e"
+                         "8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c"
+                         "9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d265"
+                         "86cec64b61161ae10b594f09e26a7e902ecbd0600691"), "aead encrypt");
+    check(k, cz_chacha20poly1305_decrypt(buf, buf, PT, ad, 12, n, key) == 0 && !memcmp(buf, pt, PT), "aead decrypt");
+    for (int i = 0; i < 24; i++)
+        n[i] = (uint8_t)(0x40 + i);
+    cz_xchacha20poly1305_encrypt(buf, (const uint8_t *)pt, PT, ad, 12, n, key);
+    check(k, eqhex(buf, "bd6d179d3e83d43b9576579493c0e939572a1700252bfaccbed2902c21396cbb731c7f1b"
+                         "0b4aa6440bf3a82f4eda7e39ae64c6708c54c216cb96b72e1213b4522f8c9ba40db5d945"
+                         "b11b69b982c1bb9e3f3fac2bc369488f76b2383565d3fff921f9664c97637da9768812f6"
+                         "15c68b13b52ec0875924c1c7987947deafd8780acf49"), "xaead encrypt");
+    buf[PT] ^= 1;
+    check(k, cz_xchacha20poly1305_decrypt(buf, buf, PT, ad, 12, n, key) == -1, "xaead tamper");
+    buf[PT] ^= 1;
+    check(k, cz_xchacha20poly1305_decrypt(buf, buf, PT, ad, 12, n, key) == 0 && !memcmp(buf, pt, PT), "xaead decrypt");
 }
 
 static void kat_curve(kat_t *k)
@@ -219,6 +248,7 @@ int cz_crypto_selftest(char *err, size_t errlen)
     kat_hash(&k);
     kat_chacha(&k);
     kat_chachapoly(&k);
+    kat_aead(&k);
     kat_curve(&k);
     kat_aes(&k);
     kat_legacy(&k);

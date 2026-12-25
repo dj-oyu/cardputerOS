@@ -118,7 +118,7 @@ This also works while the display sleeps.
   * no suspend-to-RAM.
 
   So the levers are: WFI idle (sched), the lowest clock, display off, the radios' own power-save modes,
-  and the firmware `config.txt` (see docs/requests/image.md: `gpu_mem=16`, `core_freq=250`, HDMI blanking, no splash).
+  and the firmware `config.txt` (`core_freq=250`, HDMI blanking, no splash).
 * Idle wakeups measured in plain QEMU (`power` → `wakeups`): about 1.8 timer IRQs/s with the display on, mostly
   the 1 s governor sample. In SLEEP the governor samples every 4 s. The emulator bridge adds a 10 ms PV poll that
   hardware does not have.

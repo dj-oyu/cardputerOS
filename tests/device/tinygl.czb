@@ -36,6 +36,12 @@ tgl run /sd/gl/torus.c --frames 120 --vm
 v3d tri
 @expect ok=1
 # the same scene as native code, to compare script time and fps with torus.c
-# (user app: python3 tools/czterm.py install build/<task>/apps/v3dbench.app)
-v3dbench scene 4 40
+# (the ELF app v3dbench: see v3d.czb)
+mkdir -p /sd/apps/data/v3dbench
+echo scene 4 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
+app home

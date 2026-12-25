@@ -36,6 +36,7 @@
 #endif
 #include <cz/soc.h>
 #include <cz/kernel.h>
+#include <cz/smp.h>
 #include <string.h>
 #include "v3d_shaders.h"
 #include "v3d_raytrace_shader.h"
@@ -153,6 +154,9 @@ typedef struct {
     u32 cap;
 } v3d_cl_t;
 
+#ifndef CZ_V3D_HOST_TEST
+static cz_mutex_t g_mx = CZ_MUTEX_INIT(g_mx);     /* cz_v3d_lock() */
+#endif
 static cz_v3d_info_t g_info;
 static bool g_inited;
 static cz_v3d_stats_t g_stats;
@@ -280,8 +284,19 @@ static void v3d_wr(u32 off, u32 v) { mmio_write32(V3D_BASE + off, v); }
 
 #ifdef CZ_V3D_HOST_TEST
 static void v3d_dsb(void) {}
+void cz_v3d_lock(void) {}
+void cz_v3d_unlock(void) {}
 #else
 static void v3d_dsb(void) { CZ_DSB(); }
+
+/* Threads of core 0 take turns with the V3D.  A computation on a worker core
+ * must not come here at all, and would not notice while the lock is free. */
+void cz_v3d_lock(void)
+{
+    cz__core0_only("the V3D driver");
+    cz_mutex_lock(&g_mx);
+}
+void cz_v3d_unlock(void) { cz_mutex_unlock(&g_mx); }
 #endif
 
 /* Bus addresses for everything the GPU reads come from cz_dma_alloc(). */
@@ -444,7 +459,14 @@ static int v3d_ensure_memory(void)
         !g_fs_raytrace || !g_fs_rth || !g_uniforms || !g_shader_rec || !g_verts ||
         !g_gl_recs || !g_gl_unif || !codes) {
         CZ_LOGE("v3d", "DMA allocation failed");
-        return -CZ_ENOMEM;
+#define DROP(p) do { cz_dma_free(p); (p) = NULL; } while (0)
+        DROP(g_bcl); DROP(g_rcl); DROP(g_tiles); DROP(g_fs_code); DROP(g_fs_panel); DROP(g_fs_dummy);
+        DROP(g_fs_raytrace); DROP(g_fs_rth); DROP(g_uniforms); DROP(g_shader_rec); DROP(g_verts);
+        DROP(g_gl_recs); DROP(g_gl_unif);
+        for (u32 k = 0; k < V3D_GL_CODES; k++)
+            DROP(g_gl_code[k]);
+#undef DROP
+        return -CZ_ENOMEM;          /* the next frame tries again */
     }
 
     const int rc = v3d_build_shaders();
@@ -626,7 +648,7 @@ static int v3d_fill_gl_records(const cz_v3d_frame_t *f)
 {
     const u32 frame = ++g_fx_clock;
     g_gl_draws = 0;
-    const u32 vbus = V3D_BUS(g_verts);
+    const u32 vbus = f->gl_verts ? V3D_BUS(f->gl_verts) : V3D_BUS(g_verts);
     const u32 stride = (u32)sizeof(cz_v3d_gl_vertex_t);
     for (u32 i = 0; i < f->num_draws; i++) {
         const cz_v3d_gl_draw_t *d = &f->draws[i];
@@ -1160,7 +1182,7 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
 }
 
 /* ---- public API ---------------------------------------------------------- */
-int cz_v3d_init(void)
+static int v3d_init(void)
 {
     if (g_inited)
         return g_info.present ? 0 : -CZ_ENODEV;
@@ -1207,6 +1229,16 @@ int cz_v3d_init(void)
     return rc ? rc : 0;
 }
 
+int cz_v3d_init(void)
+{
+    if (g_inited && (!g_info.present || g_gl_words[0]))
+        return g_info.present ? 0 : -CZ_ENODEV;
+    cz_v3d_lock();              /* the first one waits for the firmware */
+    const int rc = v3d_init();
+    cz_v3d_unlock();
+    return rc;
+}
+
 int cz_v3d_set_irq(bool on)
 {
     int rc = cz_v3d_init();
@@ -1233,20 +1265,24 @@ bool cz_v3d_packed(void) { return g_packed; }
 static bool g_lent;                  /* a DMA chain runs the V3D               */
 int cz_v3d_lend(bool on)
 {
-    if (on && g_lent)
-        return -CZ_EBUSY;
-    g_lent = on;
-    return 0;
+    cz_v3d_lock();              /* not in the middle of somebody's frame */
+    const int rc = on && g_lent ? -CZ_EBUSY : 0;
+    if (!rc)
+        g_lent = on;
+    cz_v3d_unlock();
+    return rc;
 }
 
 int cz_v3d_set_packed(bool on)
 {
     if (g_lent)
         return -CZ_EBUSY;
+    cz_v3d_lock();
     g_packed = on;
-    if (!g_bcl)
-        return 0;                    /* built with the memory, on first use    */
-    return v3d_build_shaders();      /* every job flushes the QPU's caches     */
+    /* without memory yet: built with it, on first use.  Every job flushes the QPU's caches. */
+    const int rc = g_bcl ? v3d_build_shaders() : 0;
+    cz_v3d_unlock();
+    return rc;
 }
 
 int cz_v3d_raytrace_debug_stop(u32 stop)
@@ -1302,10 +1338,11 @@ static int v3d_check_gl_draws(cz_v3d_frame_t *f)
 {
     if (f->num_draws == 0u || f->num_draws > CZ_V3D_GL_MAX_DRAWS)
         return -CZ_EINVAL;
+    const u32 cap = f->gl_verts ? f->gl_verts_cap : g_verts_cap;
     u32 total = 0;
     for (u32 i = 0; i < f->num_draws; i++) {
         const cz_v3d_gl_draw_t *d = &f->draws[i];
-        if (d->count == 0u || d->first > g_verts_cap || d->count > g_verts_cap - d->first)
+        if (d->count == 0u || d->first > cap || d->count > cap - d->first)
             return -CZ_EINVAL;
         if (d->mode == CZ_V3D_PRIM_TRIANGLES ? (d->count % 3u) != 0u
             : (d->mode != CZ_V3D_PRIM_TRIANGLE_STRIP && d->mode != CZ_V3D_PRIM_TRIANGLE_FAN) ||
@@ -1320,6 +1357,23 @@ static int v3d_check_gl_draws(cz_v3d_frame_t *f)
     }
     f->count = total;
     return 0;
+}
+
+/* The heavy raytracer counts with these and steps through its tables by them:
+ * a count beyond a table would read what is behind it. */
+static bool v3d_rth_counts_ok(const u32 *u)
+{
+    static const struct { u8 at, max; } n[] = {
+        { CZ_V3D_RTH_U_NSPH, CZ_V3D_RTH_MAX_SPHERES }, { CZ_V3D_RTH_U_NSAMP, CZ_V3D_RTH_MAX_SAMPLES },
+        { CZ_V3D_RTH_U_NBOUNCE, CZ_V3D_RTH_MAX_BOUNCES }, { CZ_V3D_RTH_U_FOG_STEPS, 64 },
+    };
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(n); i++) {
+        float v;
+        memcpy(&v, &u[n[i].at], 4);
+        if (!(v >= 1.0f && v <= (float)n[i].max))       /* also not a number */
+            return false;
+    }
+    return true;
 }
 
 static int v3d_submit(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
@@ -1346,6 +1400,8 @@ static int v3d_submit(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
         f->num_uniforms < CZ_V3D_RTH_UNIF_COUNT)
         return -CZ_EINVAL;
     if (f->num_uniforms > CZ_V3D_MAX_UNIFORMS || (f->num_uniforms > 0u && !f->uniforms))
+        return -CZ_EINVAL;
+    if (f->fs_id == CZ_V3D_FS_RAYTRACE_HEAVY && !f->dummy_fs && !v3d_rth_counts_ok(f->uniforms))
         return -CZ_EINVAL;
     int rc = cz_v3d_init();
     if (rc < 0)
@@ -1467,12 +1523,48 @@ static int v3d_submit(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
 int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
 {
     /* these have no way to say which textures */
-    if (f && f->fs_id == CZ_V3D_FS_USER && g_fs_user_lookups)
-        return -CZ_EINVAL;
-    return v3d_submit(f, stats_out);
+    cz_v3d_lock();
+    const int rc = f && f->fs_id == CZ_V3D_FS_USER && g_fs_user_lookups ? -CZ_EINVAL : v3d_submit(f, stats_out);
+    cz_v3d_unlock();
+    return rc;
 }
 
-int cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
+/* A rectangle over all of the picture, in vertices of its own: a GL frame may
+ * be in the making in the big buffer.  edge: the varyings at the left, top,
+ * right, bottom. */
+static int v3d_quad(u32 w, u32 h, const float edge[4])
+{
+    if (!g_quad && !(g_quad = cz_dma_alloc(6u * sizeof(*g_quad), 32)))
+        return -CZ_ENOMEM;
+    for (u32 i = 0; i < 6u; i++) {
+        const bool right = i == 1u || i == 2u || i == 4u, low = i == 2u || i >= 4u;
+        g_quad[i] = (cz_v3d_nv_vertex_t){ .xs = (i16)(right ? w * 16u : 0u), .ys = (i16)(low ? h * 16u : 0u), .zs = .5f, .rhw = 1.f,
+                                          .r = edge[right ? 2 : 0], .g = edge[low ? 3 : 1] };
+    }
+    return 0;
+}
+
+int cz_v3d_rt_pass(u32 fs_id, u16 *out_rgb565, int w, int h, u16 clear, const float edge[4],
+                   const u32 *uniforms, u32 num_uniforms, cz_v3d_stats_t *stats_out)
+{
+    const u32 need = fs_id == CZ_V3D_FS_RAYTRACE ? (u32)CZ_V3D_RT_UNIF_COUNT : (u32)CZ_V3D_RTH_UNIF_COUNT;
+    if ((fs_id != CZ_V3D_FS_RAYTRACE && fs_id != CZ_V3D_FS_RAYTRACE_HEAVY) || !out_rgb565 || !uniforms ||
+        num_uniforms < need || w <= 0 || h <= 0 || w > CZ_LCD_WIDTH || h > CZ_LCD_HEIGHT)
+        return -CZ_EINVAL;
+    cz_v3d_lock();
+    int rc = v3d_quad((u32)w, (u32)h, edge);
+    if (!rc) {
+        cz_v3d_frame_t f = {
+            .verts = g_quad, .count = 6u, .mode = CZ_V3D_PRIM_TRIANGLES, .w = w, .h = h, .out_rgb565 = out_rgb565,
+            .clear_rgb565 = clear, .store_ms = true, .fs_id = fs_id, .uniforms = uniforms, .num_uniforms = num_uniforms,
+        };
+        rc = v3d_submit(&f, stats_out);
+    }
+    cz_v3d_unlock();
+    return rc;
+}
+
+static int v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
 {
     if (!p || !g_fs_user_words || p->num_uniforms != g_fs_user_unif || (p->num_uniforms && !p->uniforms))
         return -CZ_EINVAL;
@@ -1493,14 +1585,9 @@ int cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
         if ((p->target && p->tex[k] == p->target) || !cz_v3d_tex_config(p->tex[k], mode, &in[n]))
             return -CZ_EINVAL;
     }
-    /* vertices of its own: a GL frame may be in the making in the big buffer */
-    if (!g_quad && !(g_quad = cz_dma_alloc(6u * sizeof(*g_quad), 32)))
+    const float edge[4] = { 0.f, target ? 0.f : (float)h, (float)w, target ? (float)h : 0.f };
+    if (v3d_quad(w, h, edge))
         return -CZ_ENOMEM;
-    for (u32 i = 0; i < 6u; i++) {
-        const bool right = i == 1u || i == 2u || i == 4u, low = i == 2u || i >= 4u;
-        g_quad[i] = (cz_v3d_nv_vertex_t){ .xs = (i16)(right ? w * 16u : 0u), .ys = (i16)(low ? h * 16u : 0u), .zs = .5f, .rhw = 1.f,
-                                          .r = right ? (float)w : 0.f, .g = low == (target != NULL) ? (float)h : 0.f };
-    }
     cz_v3d_frame_t f = {
         .verts = g_quad, .count = 6u, .mode = CZ_V3D_PRIM_TRIANGLES, .w = (int)w, .h = (int)h, .out_rgb565 = p->out_rgb565,
         .store_ms = true, .fs_id = CZ_V3D_FS_USER, .uniforms = in, .num_uniforms = n,
@@ -1508,6 +1595,14 @@ int cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
     g_target = target;
     const int rc = v3d_submit(&f, stats_out);
     g_target = NULL;
+    return rc;
+}
+
+int cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
+{
+    cz_v3d_lock();
+    const int rc = v3d_user_pass(p, stats_out);
+    cz_v3d_unlock();
     return rc;
 }
 
@@ -1554,21 +1649,6 @@ const u64 *cz_v3d_gl_code(u32 which, u32 *words_out)
     return g_gl_code[which];
 }
 
-const u64 *cz_v3d_gl_fx_code(u32 i, u32 *words_out, const u32 **unif_out)
-{
-    const u8 *r = cz_v3d_gl_record(i, NULL);
-    u32 fs = 0;
-    if (r)
-        memcpy(&fs, r + 4, 4);
-    for (u32 k = 0; r && k < V3D_FX_CODES; k++)
-        if (g_fx[k].words && V3D_BUS(g_fx[k].code) == fs) {
-            *words_out = g_fx[k].words;
-            *unif_out = &g_gl_unif[i * V3D_GL_UNIF_WORDS + V3D_FX_UNIF_AT];
-            return g_fx[k].code;
-        }
-    return NULL;
-}
-
 u32 cz_v3d_hw_read(u32 off)
 {
     return v3d_rd(off);
@@ -1578,7 +1658,9 @@ int cz_v3d_reset(void)
 {
     if (!g_inited)
         return -CZ_ENODEV;
+    cz_v3d_lock();
     v3d_recover();
+    cz_v3d_unlock();
     return 0;
 }
 
@@ -1627,7 +1709,7 @@ static void v3d_user_select(v3d_user_t *u)
     g_fs_user_hash = (u32)(u->hash ^ u->hash >> 32);
 }
 
-int cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *units, u32 lookups)
+static int v3d_user_shader(const u64 *code, u32 words, u32 uniforms, const u8 *units, u32 lookups)
 {
     if (g_lent)
         return -CZ_EBUSY;
@@ -1687,6 +1769,14 @@ int cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *u
     g_user_loads++;
     v3d_user_select(u);
     return 0;
+}
+
+int cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *units, u32 lookups)
+{
+    cz_v3d_lock();              /* the oldest program goes: not one that runs */
+    const int rc = v3d_user_shader(code, words, uniforms, units, lookups);
+    cz_v3d_unlock();
+    return rc;
 }
 
 u32 cz_v3d_user_loads(void) { return g_user_loads; }

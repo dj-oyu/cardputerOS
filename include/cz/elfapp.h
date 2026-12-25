@@ -51,7 +51,13 @@ enum {
     CZ_PERM_MIC        = 1 << 3,
     CZ_PERM_CAMERA     = 1 << 4,
     CZ_PERM_CLIPBOARD  = 1 << 5,
-    CZ_PERM_ALL        = (1 << 6) - 1,
+    /* The 3D graphics chip (cz/v3d.h, cz/v3d_tex.h, cz/gl.h).  It has no memory
+     * protection of its own: the kernel gives it every address, and looks through
+     * a shader program once, when it comes.  What the app computes there (vertices,
+     * pictures) is its own memory and nobody's business. */
+    CZ_PERM_GPU        = 1 << 16,
+    CZ_PERM_ALL        = CZ_PERM_NET | CZ_PERM_FILES_READ | CZ_PERM_FILES | CZ_PERM_MIC | CZ_PERM_CAMERA |
+                         CZ_PERM_CLIPBOARD | CZ_PERM_GPU,
 };
 
 /* The descriptor.  Strings are inline (not pointers) so that the launcher
@@ -96,7 +102,7 @@ int  cz_elfapp_set_perms(const char *id, u32 perms);
 /* Forget the permissions and the settings of an app (also one that is gone); its folder stays.
  * Returns how many there were. */
 int  cz_elfapp_forget(const char *id);
-/* "network", "read files", ... of one CZ_PERM_ bit */
+/* "net", "files-read", ... of one CZ_PERM_ bit; NULL: no such permission */
 const char *cz_elfapp_perm_name(u32 bit);
 /* The i-th app of /sd/apps: id, title, the permissions it asks for.  false: none. */
 bool cz_elfapp_get(int i, char id[24], char title[32], u32 *wants);

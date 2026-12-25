@@ -41,7 +41,7 @@ their address (`192.168.0.10:8080` is enough). Enter on a server opens its page:
 The chat goes on when you change the server, which then gets all of it once; `/clear` in the chat starts a new one.
 OpenAI, Anthropic and Gemini can keep the conversation for a while (you are asked), so the device sends only what is new.
 Keys are stored unencrypted on the SD card and are masked while you type (Tab shows them), so use ones with few rights and a
-spending limit. HTTPS servers need `/sd/tools/node/ca.pem` ([preparation](modules/apps.md#preparing-tls-files)). Details: [examples/zclaw/README.md](../examples/zclaw/README.md).
+spending limit. HTTPS servers are checked against the certificates in `/sd/system/certs`, which the card has. Details: [examples/zclaw/README.md](../examples/zclaw/README.md).
 The dictionary is spelled `/sd/zcode.skk`.
 
 In zcode, save and press **Ctrl+L** to open Sora with the current file path.
@@ -99,7 +99,7 @@ dialog).
 An app from the card runs apart from the system: it cannot reach the memory of the kernel or of other
 apps, nor the hardware, and when it crashes or hangs, it ends alone. By itself an app has its window,
 sound, the motion sensor, its own settings and a folder of its own (`/sd/apps/data/ID`). For the network,
-your files, the microphone, the camera and the clipboard it needs your permission. It asks at its first
+your files, the microphone, the camera, the clipboard and the 3D graphics chip it needs your permission. It asks at its first
 start (**No** is preselected; with No it starts without them), and Settings > *App permissions* changes the
 answer later, from the app's next start. Even with permission for your files, an app never gets to
 `/sd/system` (passwords, keys), other apps or their data, and cannot change what the device boots from, nor
@@ -109,7 +109,7 @@ type passwords into an app you do not trust.
 Apps must be built for the app version this system has (apps made before permissions need a rebuild) and for
 functions it knows; otherwise starting one shows a message, and `elf` lists the error. Shell: `elf perms [ID]`
 shows permissions, `elf allow ID all|none|ask|PERMISSION...` sets them (`net`, `files-read`, `files`, `mic`,
-`camera`, `clipboard`; `ask`: ask again at the next start), `elf reset ID` forgets an app's permissions and settings. `elf` lists the
+`camera`, `clipboard`, `gpu`; `ask`: ask again at the next start), `elf reset ID` forgets an app's permissions and settings. `elf` lists the
 apps and refused files, `elf info FILE` checks a file without running it, `elf scan` reads the folder
 again, `elf run ID|FILE` starts an app (a copy that is running is quit first, so a file just replaced
 starts anew), `app quit ID` ends a running app.
@@ -122,21 +122,35 @@ Writing apps: the SDK (`cardputeros-<ver>-<date>-sdk.zip` next to each release, 
 the headers, make rules, a template and the example; `make run` in an app's project copies it to the
 device over the USB console or SSH and starts it. Its guide: [sdk/README.md](../sdk/README.md).
 
-### User apps
+### Bambuddy
 
-Apps that are not part of the OS are files in `apps/` on the SD card, for example `bambuddy.app`,
-`v3dbench.app` and `shaderlab.app`. To install one, use any of these; no OS update or restart is needed:
+A dashboard for 3D printers behind a Bambuddy server: progress, temperatures, AMS, the camera, the print history and a 3D
+view of the G-code. An app from the card that asks for the network. Set the server once in the shell:
 
-* copy the `.app` file into `apps/` (USB drive or card reader) and go back to the launcher;
-* from a computer with the USB console: `python3 tools/czterm.py install my.app`;
-* in the shell: `app install /sd/my.app`.
+```sh
+cfg set app.bambuddy/url http://HOST:PORT
+cfg set app.bambuddy/api_key KEY        # or app.bambuddy/token TOKEN
+cfg set app.bambuddy/poll_s 5           # seconds between requests
+```
 
-`app list` shows the installed apps and their versions, `app info ID` the details, and `app remove ID`
-deletes one (or delete the file). An OS update leaves the apps alone. If an app says that it needs
-another CardputerOS version, install a newer build of the app or of the OS. Apps have full control of the
-device: install only those you trust. Writing one: [modules/appmod.md](modules/appmod.md).
+Settings of the older version (`bambuddy.url` and so on) are not taken over: set them again under these names and
+remove the old ones (`cfg unset`). For a server in a tailnet, connect first with `tailscale up`.
 
-### Shader Lab (optional app)
+### V3D 3D Bench
+
+Six scenes drawn by the 3D graphics chip: an app from the card that asks for that chip. Left/Right change the scene, Up/Down
+zoom, **B** measures all, Space hides the text. From the shell it runs the lines of a file at its next start:
+
+```sh
+mkdir -p /sd/apps/data/v3dbench
+echo scene 5 40 > /sd/apps/data/v3dbench/run.txt    # see "Hardware 3D (V3D)" for the commands
+app v3dbench
+cat /sd/apps/data/v3dbench/result.txt
+```
+
+Files `*.app` in `/sd/apps` belong to an older app format that is gone; delete them.
+
+### Shader Lab
 
 A torus, sphere or cube drawn with programmable shaders: standard, toon, wood, lava, metal and water.
 The CPU computes every pixel (ShapoGFX 3D, not the V3D). The top right corner shows the time per frame.
@@ -155,7 +169,7 @@ same picture; `shaderlab show 6 2` opens the app with shader 6 (water) on model 
 
 ### できること (Tour)
 
-`tour.app` is the place to start: a list of things the device can do, each of which **Enter** really runs. Its texts are Japanese.
+The app **Tour** is the place to start: a list of things the device can do, each of which **Enter** really runs. Its texts are Japanese.
 
 * Pictures: a fire drawn by a shader and turning cubes, both compiled from C on the device.
 * Your own: the fire opens in zcode; change a number and press **F5** (Fn+5). The copy is `/sd/tour/fire.c`. Delete it to start again.
@@ -163,9 +177,9 @@ same picture; `shaderlab show 6 2` opens the app with shader 6 (water) on model 
   worktree `/wt/tour`, which is made the first time. When it is ready, **Enter** plays it. These need the network and an inference server.
 * A Python program, a scale of notes, battery and memory, and the most useful keys.
 
-Items for zcode and ZClaw appear only when the kernel has them. Installing works as for the other apps above.
+Items for zcode and ZClaw appear only when the kernel has them.
 
-### czgit (optional app)
+### czgit
 
 Select a destination branch, then open 変更履歴 for the graph or 作業中の変更
 for the attached worktree. Use Up/Down to move, Right or Enter to open,
@@ -179,8 +193,7 @@ same local database and staging area. Use `git help` to list supported forms
 or `git help diff` for a single command. Unsupported commands return a
 nonzero exit status with a hint. There is no remote transport.
 
-For virtual worktrees, build with `-D CZ_CZGITFS` and install the matching
-czgit.app. Run `czgit init`, then `czgit checkout main perf` and edit files
+For virtual worktrees, build with `-D CZ_CZGITFS`. Run `czgit init`, then `czgit checkout main perf` and edit files
 under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
 uses a separate database. It supports replay, stash, history filtering and GC.
 Filtering preserves checked-out files as untracked content in the database.
@@ -1500,7 +1513,7 @@ Keep these files under `/sd/tools/node/` on a trusted SD card.
 
 | File | Use |
 |---|---|
-| `ca.pem` | Client roots. See [preparation](modules/apps.md#preparing-tls-files). |
+| `ca.pem` | Optional: roots for clients in place of the system's (`/sd/system/certs`). See [TLS files](modules/apps.md#preparing-tls-files). |
 | `ca.crl` | Optional PEM certificate revocation list for the relevant issuer. |
 | `server.pem` | Server certificate followed by intermediates. |
 | `server.key` | Matching unencrypted PEM private key. Keep it private. |
@@ -1628,7 +1641,7 @@ Most useful commands (all of them: `help`):
 | Camera, motion sensor | `camera` (info), `camera snap [FILE] [WxH] [gray] [Nfps]`, `camera stream [N] [WxH] [gray] [Nfps]`; `imu` (info), `imu read`, `imu watch [ms]` (Ctrl+C stops) |
 | Infrared | `ir` (state), `ir recv [-r] [SECONDS]` (show what a remote control sends; `-r`: the durations), `ir send PROTOCOL ADDR CMD [N]`, `ir send FILE.ir [BUTTON [N]]` (no button: list them), `ir ac BRAND on\|off MODE TEMP FAN` (air conditioner, `ir ac daikin on cool 26 auto`), `ir test` (send and receive the reflection) |
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &`, `logs %n\|PID` (what a background job printed, last 16 KiB) |
-| Apps | `app list`, `app <id>`, `app home`, `app install FILE`, `app remove ID`, `app info ID`, `app rescan` |
+| Apps | `app list`, `app <id>`, `app home`, `app quit ID`; apps on the card: `elf`, `elf perms`, `elf allow`, `elf scan` |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, pipes `cmd | cmd`, `> file`, `>> file`, `< file`, `NAME=value`,
@@ -2179,19 +2192,23 @@ v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
-v3dbench run            # the 5-scene benchmark (from the user app "V3D 3D Bench", as all v3dbench commands)
-v3dbench scene 5 40     # one frame of scene 5 at angle 40 on the screen
-v3dbench heavy 8 2 6 8  # scene 6 load: spheres, samples/pixel, bounces, fog steps
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
 v3d earlyz test           # experiment: drop hidden pixels before shading; compares pictures and times (on|off)
 v3d pack off              # shaders with one operation per instruction, to compare (on, the default: packed)
-v3dbench stress 15000 30  # n lit particles (size/1000): CPU, bin and render time per frame
-v3dbench path cpu         # TinyGL's vertex work on the CPU (qpu, the default: on the QPUs)
 v3d dmaloop 10            # 10 s of a spinning cube drawn and sent to the LCD by DMA alone
 v3d dmaloop 6 time        # where a frame's time goes (empty: without the cube, overlap: draw and send at once)
 tgl show /sd/gl/cube.c 10 # the same for a sketch whose vertices do not change (--fast: no frame limit)
 tgl show /sd/gl/ink.c 5 --live  # any sketch frame by frame, as the preview shows it: frames a second and the CPU's time for one (--copy: through the frame buffer)
 v3d panelcheck            # the V3D writing the LCD's byte order, checked against plain RGB565
+```
+
+Lines for `run.txt` of the app [V3D 3D Bench](#v3d-3d-bench):
+
+```
+run                # the benchmark, all six scenes
+scene 5 40         # one frame of scene 5 at angle 40 on the screen
+heavy 8 2 6 8      # scene 6 load, for the lines after it: spheres, samples/pixel, bounces, fog steps
+stress 15000 30    # n lit particles (size/1000): CPU, bin and render time per frame
 ```
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use

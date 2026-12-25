@@ -127,9 +127,3 @@ int cz_video_run_mem(cz_video_session_t *s, const u8 *annexb, size_t size,
                      cz_video_present_t present, cz_video_frame_fn cb, void *arg,
                      cz_video_cancel_fn cancel, void *cancel_arg,
                      cz_video_stats_t *stats);
-
-/* Decode a JPEG image on the VideoCore IV hardware (`ril.image_decode`) and
- * letterbox-render it into an RGB565 surface (dst_w x dst_h, stride in px).
- * Returns 0 on success or <0 (-CZ_ENODEV when no VideoCore is present). */
-int cz_video_decode_jpeg(const u8 *jpeg, size_t len, u16 *dst_rgb565,
-                         int dst_w, int dst_h, int dst_stride);

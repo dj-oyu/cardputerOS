@@ -1,14 +1,13 @@
-/* userapps/v3d_bench itself, compiled for the host: its frames are what the
+/* apps/v3dbench itself, compiled for the host: its frames are what the
  * sketch examples/tinygl/v3dbench.c must send to the GPU. */
 #include <cz/ui.h>
-#include <cz/tty.h>
+#include <cz/elfapp.h>
+#include <cz/vfs.h>
 #include <cz/shapo.h>
 #include <cz/gfx.h>
-#undef CZ_APP
-#undef CZ_SHELL_CMD
-#define CZ_APP(...) struct unused_app
-#define CZ_SHELL_CMD(...) struct unused_cmd
-#include "../../../userapps/v3d_bench/v3d_bench.c"
+#undef CZ_ELF_APP
+#define CZ_ELF_APP(...) struct unused_app
+#include "../../../apps/v3dbench/v3d_bench.c"
 
 /* scene 0..5, or 6 for `v3dbench stress` with n triangles; leaves the frame in the driver */
 int bench_app_frame(int scene, int n, float angle, cz_gl_ctx_t **out)

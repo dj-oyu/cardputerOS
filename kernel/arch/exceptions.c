@@ -1,5 +1,4 @@
 /* Fatal exception reporting. */
-#include <cz/appmod.h>
 #include <cz/kernel.h>
 #include "arch.h"
 
@@ -50,13 +49,6 @@ void cz_dump_regs(const struct cz_regs *r)
         fp = (const u64 *)fp[0];
     }
     cz_printk("\n");
-    u32 off;
-    const char *app = cz_appmod_at((uintptr_t)r->elr, &off);
-    if (app)
-        cz_printk("PC is in user app %s at offset 0x%x (apps/%s.elf)\n", app, off, app);
-    app = cz_appmod_at((uintptr_t)r->x[30], &off);
-    if (app)
-        cz_printk("LR is in user app %s at offset 0x%x\n", app, off);
 }
 
 void cz_exception_fatal(struct cz_regs *r, int kind)

@@ -1,7 +1,6 @@
 /* CardputerOS shell: tty helpers, readline glue, sessions, command execution
  * and the session builtins (help, cd, pwd, history, env, unset, exit, source,
  * stty, true, false).                                                       */
-#include <cz/appmod.h>
 #include "sh_state.h"
 #include <cz/services.h>
 #include <cz/proc.h>
@@ -769,26 +768,12 @@ static void le_write(void *ctx, const char *s, size_t n)
     t->write(t, s, n);
 }
 
-/* All commands: the built-in ones by name, then those of the user apps. */
-static const cz_shell_cmd_t *sh_cmd_next(const cz_shell_cmd_t *c)
-{
-    if (!c)
-        return __shell_cmd_start;               /* never empty: this file has some */
-    if (c >= __shell_cmd_start && c < __shell_cmd_end)
-        return c + 1 < __shell_cmd_end ? c + 1 : cz_appmod_cmd(0);
-    for (int i = 0;; i++) {
-        const cz_shell_cmd_t *a = cz_appmod_cmd(i);
-        if (!a || a == c)
-            return a ? cz_appmod_cmd(i + 1) : NULL;
-    }
-}
-
 static void shell_complete(void *ctx, const char *word, bool cmdpos, sh_compl_t *out)
 {
     cz_tty_t *t = ctx;
     size_t wl = strlen(word);
     if (cmdpos && !strchr(word, '/')) {
-        for (const cz_shell_cmd_t *c = sh_cmd_next(NULL); c; c = sh_cmd_next(c))
+        for (const cz_shell_cmd_t *c = __shell_cmd_start; c < __shell_cmd_end; c++)
             if (c->name && strncmp(c->name, word, wl) == 0)
                 sh_compl_add(out, c->name);
         return;
@@ -1077,7 +1062,7 @@ const cz_shell_cmd_t *cz_shell_find(const char *name)
 {
     if (!name)
         return NULL;
-    for (const cz_shell_cmd_t *c = sh_cmd_next(NULL); c; c = sh_cmd_next(c))
+    for (const cz_shell_cmd_t *c = __shell_cmd_start; c < __shell_cmd_end; c++)
         if (c->name && c->fn && strcmp(c->name, name) == 0)
             return c;
     return NULL;
@@ -1752,7 +1737,7 @@ static int cmd_help(cz_tty_t *t, int argc, char **argv)
     }
     cz_tty_puts(t, "Commands:\n");
     const char *prev = NULL;
-    for (const cz_shell_cmd_t *c = sh_cmd_next(NULL); c; c = sh_cmd_next(c)) {
+    for (const cz_shell_cmd_t *c = __shell_cmd_start; c < __shell_cmd_end; c++) {
         if (!c->name || !c->fn || (prev && strcmp(prev, c->name) == 0))
             continue;
         prev = c->name;

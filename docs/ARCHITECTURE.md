@@ -7,8 +7,8 @@ Goals: instant boot, small, long battery life, WiFi + Bluetooth, SSH (server and
 ## Layers
 
 ```
- apps/        launcher, terminal, ssh client, music, files, settings, about          (UI apps, threads)
- userapps/    bambuddy, v3d_bench, shaderlab, ...: apps on the SD card, not in the kernel (services/appmod loads them)
+ apps/        launcher, terminal, ssh client, music, files, settings, about, ...              (UI apps, threads)
+              bambuddy, v3dbench: ELF apps on the SD card, not in the kernel (services/elf loads them)
  services/    shell, player (playback engine), power manager, sshd glue
  gui/         gfx (frame buffer, fonts) · ui (app framework, status bar, widgets) · term (VT100)
  net/         core (lwIP NO_SYS, sockets API, DHCP/DNS/SNTP) · ssh (SSH-2 client+server)
@@ -37,11 +37,6 @@ Public APIs are in `include/cz/*.h` — that is the contract between modules.
 * Software timers (`cz_timer_start`) run in the high-priority "timer" thread.
 * Boot: `CZ_INIT(fn, level)` registers init functions (levels EARLY..APP) collected by the linker.
   `CZ_APP(...)` registers apps, `CZ_SHELL_CMD(...)` shell commands — no central lists to edit.
-
-## User apps
-`/sd/apps/<id>.app` files are position-independent images that `services/appmod` loads into the heap at
-the first start and binds to the kernel's public API by symbol name. They run like built-in apps: same
-address space, same `CZ_APP()` / `CZ_SHELL_CMD()` registration. See [modules/appmod.md](modules/appmod.md).
 
 ## Memory
 Identity mapped, 2 MiB blocks (first 2 MiB with 4 KiB pages; page 0 unmapped to trap NULL). The kernel image

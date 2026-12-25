@@ -5,10 +5,9 @@
  *   1. Crypto known answers and cross-implementation checks:
  *      - BLAKE2s against OpenSSL-measured digests (calibrated in this round:
  *        "abc" -> 508c5e8c... and empty -> 69217a30...),
- *      - X25519 vendored refc vs lib/crypto's monocypher-backed cz_x25519,
- *      - a ChaCha20-Poly1305 built independently from lib/crypto (DJB
- *        ChaCha20 + Poly1305) compared byte for byte against vendored refc,
- *        which pins down refc's nonce/counter convention objectively.
+ *      - X25519 (RFC 7748), the AEADs and crypto_box as the vendored code calls
+ *        them (net/tailscale/shim on lib/crypto), against the answers of the
+ *        code that wireguard-lwip and MicroLink brought.
  *   2. Noise ts2021 handshake framing through the vendored ml_noise.c plus a
  *      responder written here; agreement between the vendored key schedule and
  *      the Noise spec order is measured and reported, not assumed.
@@ -94,123 +93,91 @@ static void test_blake2s(void)
     CHECK(d[0] != 0, "keyed BLAKE2s produced output");
 }
 
-static void test_x25519_cross(void)
+/* RFC 7748 6.1, through the names that wireguard.c and ml_noise.c call. */
+static void test_x25519(void)
 {
-    u8 priv[32], pub_a[32], pub_b[32], shared_ref[32], shared_mc[32];
-    char ha[65], hb[65];
+    u8 a[32], b[32], pa[32], pb[32], s1[32], s2[32];
+    char got[65];
+    unhex(a, "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", 32);
+    unhex(b, "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb", 32);
+    CHECK(x25519_base(pa, a, 1) == 0 && x25519_base(pb, b, 1) == 0, "x25519_base");
+    tohex(pa, 32, got);
+    CHECK(strcmp(got, "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a") == 0, "x25519 public %s", got);
+    CHECK(x25519(s1, a, pb, 1) == 0 && x25519(s2, b, pa, 1) == 0 && !memcmp(s1, s2, 32), "x25519 both sides agree");
+    tohex(s1, 32, got);
+    CHECK(strcmp(got, "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742") == 0, "x25519 shared %s", got);
 
-    host_random_reseed(0x1234567890abcdefULL);
-    cz_random_bytes(priv, 32);
-    priv[0] &= 248;
-    priv[31] &= 127;
-    priv[31] |= 64;
-
-    x25519_base(pub_a, priv, 1);                    /* vendored refc */
-    cz_x25519_public(pub_b, priv);                  /* monocypher path */
-    tohex(pub_a, 32, ha);
-    tohex(pub_b, 32, hb);
-    CHECK(memcmp(pub_a, pub_b, 32) == 0, "x25519 pub refc=%.8s monocypher=%.8s", ha, hb);
-
-    /* The peer side uses another keypair; both directions must agree. */
-    u8 qpriv[32], qpub[32];
-    host_random_reseed(0xfedcba0987654321ULL);
-    cz_random_bytes(qpriv, 32);
-    qpriv[0] &= 248;
-    qpriv[31] &= 127;
-    qpriv[31] |= 64;
-    x25519_base(qpub, qpriv, 1);
-
-    x25519(shared_ref, priv, qpub, 1);
-    cz_x25519(shared_mc, priv, qpub);
-    CHECK(memcmp(shared_ref, shared_mc, 32) == 0, "x25519 scalar agrees with monocypher");
-
-    u8 rev[32];
-    x25519(rev, qpriv, pub_a, 1);
-    CHECK(memcmp(rev, shared_ref, 32) == 0, "x25519 is symmetric (DH both sides)");
+    /* The top bit of a public key is ignored (wireguard-lwip's own code took it for a digit). */
+    pb[31] |= 0x80;
+    CHECK(x25519(s2, a, pb, 1) == 0 && !memcmp(s1, s2, 32), "x25519 ignores the top bit");
+    /* A low-order point: an error and an all-zero secret, which wireguard.c looks for. */
+    static const u8 zero[32];
+    memset(s1, 1, 32);
+    CHECK(x25519(s1, a, zero, 1) != 0 && !memcmp(s1, zero, 32), "x25519 low-order point");
 }
 
-/* ChaCha20-Poly1305 in the form vendored refc documents (RFC 7539 core with
- * WireGuard's nonce shape: four zero bytes then a 64-bit little-endian
- * counter). Built here from lib/crypto primitives only, so refc is compared
- * with a second implementation instead of with our own belief about it.
- * Output layout matches refc: MAC (16) followed by ciphertext. */
-#define AEAD_MAX 4096
-static int aead_ref(const uint8_t *key, uint64_t nonce_le, const uint8_t *ad,
-                    size_t ad_len, const uint8_t *pt, size_t pt_len,
-                    uint8_t *out /* MAC || ciphertext */)
+/* What wireguard-lwip's and MicroLink's own ChaCha20-Poly1305, XChaCha20-Poly1305
+ * and crypto_box returned for these inputs before lib/crypto took their place:
+ * the order of the arguments, the nonce's form and the layout must stay. */
+static void test_aead(void)
 {
-    if (ad_len + pt_len > AEAD_MAX)
-        return -1;
-    uint8_t z[8], poly_key[32], first[64];
-    for (int i = 0; i < 8; i++)
-        z[i] = (uint8_t)(nonce_le >> (8 * i));
-    cz_chacha20_djb(first, NULL, 64, key, z, 0);      /* block 0: Poly1305 key */
-    memcpy(poly_key, first, 32);
-    if (pt_len)
-        cz_chacha20_djb(out + 16, pt, pt_len, key, z, 1);
-
-    /* Tag input: ad || zeros to 16 || ct || zeros to 16 || len(ad) || len(ct). */
-    static uint8_t buf[AEAD_MAX + 64];
-    size_t n = 0;
-    memcpy(buf + n, ad, ad_len);
-    n += ad_len;
-    while (n % 16) {
-        buf[n] = 0;
-        n++;
+    uint8_t key[32], ad[32], n[24], pt[100], out[128], back[100];
+    char got[257];
+    for (int i = 0; i < 32; i++) {
+        key[i] = (uint8_t)i;
+        ad[i] = (uint8_t)(0xc0 + i);
     }
-    memcpy(buf + n, out + 16, pt_len);
-    n += pt_len;
-    while (n % 16) {
-        buf[n] = 0;
-        n++;
-    }
-    for (int i = 0; i < 8; i++) {
-        buf[n + i] = (uint8_t)(ad_len >> (8 * i));
-        buf[n + 8 + i] = (uint8_t)(pt_len >> (8 * i));
-    }
-    n += 16;
-    cz_poly1305(out, buf, n, poly_key);
-    return 0;
-}
-
-static void test_chachapoly_cross(void)
-{
-    uint8_t key[32], ad[12], pt[40], want[56], got[56];
-    host_random_reseed(0xa5a5a5a5a5a5a5a5ULL);
-    cz_random_bytes(key, 32);
-    memset(ad, 'A', sizeof(ad));
-    for (int i = 0; i < 40; i++)
+    for (int i = 0; i < 24; i++)
+        n[i] = (uint8_t)(0x10 + i);
+    for (int i = 0; i < 100; i++)
         pt[i] = (uint8_t)(i + 1);
 
-    /* refc writes MAC after ciphertext? Its API: dst = ct || tag. Compare our
-     * reference against it both ways so the byte order question is settled by
-     * measurement, not by assumption. */
-    chacha20poly1305_encrypt(got, pt, sizeof(pt), ad, sizeof(ad), 7, key);
-    aead_ref(key, 7, ad, sizeof(ad), pt, sizeof(pt), want);      /* tag||ct */
-    bool tag_first = memcmp(want, got, 16) == 0;
-    bool ct_first = memcmp(want + 16, got, sizeof(pt)) == 0 &&
-                    memcmp(want, got + sizeof(pt), 16) == 0;
-    CHECK(tag_first || ct_first, "refc AEAD byte layout matches lib/crypto build (%s)",
-          tag_first ? "tag-first" : (ct_first ? "ct-first" : "NEITHER"));
+    const u64 ctr = 0x0123456789abcdefULL;
+    chacha20poly1305_encrypt(out, pt, 100, ad, 32, ctr, key);
+    tohex(out, 116, got);
+    CHECK(strcmp(got, "6ba36003ec18669e16474d6ef85df8b4267fdeec7f22d737824ac2efe8c0344163d346fd86c96bc2"
+                      "792677c55050537ad59b5221affe2e048a978d60b29c34852e7b0a7a35822d5c3731a0a0c6d1c79a"
+                      "8f77f55b5d7cbe275b80e3121b3765ceea83cb3e7ea440c362e088a7f9f99c3c19b6304a") == 0,
+          "transport packet %s", got);
+    CHECK(chacha20poly1305_decrypt(back, out, 116, ad, 32, ctr, key) && !memcmp(back, pt, 100), "transport decrypt");
+    CHECK(!chacha20poly1305_decrypt(back, out, 116, ad, 32, ctr + 1, key), "wrong counter refused");
+    out[99] ^= 1;
+    CHECK(!chacha20poly1305_decrypt(back, out, 116, ad, 32, ctr, key), "tampered packet refused");
+    CHECK(!chacha20poly1305_decrypt(back, out, 15, ad, 32, ctr, key), "a packet shorter than its tag refused");
 
-    /* Decrypt path must round-trip and reject a flipped bit. */
-    uint8_t back[40];
-    int ok = chacha20poly1305_decrypt(back, got, sizeof(pt) + 16, ad, sizeof(ad), 7, key);
-    CHECK(ok == 1 && memcmp(back, pt, sizeof(pt)) == 0, "refc AEAD decrypts its own packet");
-    got[sizeof(pt)] ^= 1;
-    int bad = chacha20poly1305_decrypt(back, got, sizeof(pt) + 16, ad, sizeof(ad), 7, key);
-    CHECK(bad == 0, "refc AEAD rejects a tampered tag");
-}
+    /* The Noise channel: the same cipher with the counter in big endian. */
+    chacha20poly1305_encrypt(out, pt, 20, ad, 8, 0x0700000000000000ULL, key);
+    noise_aead_encrypt(key, 7, ad, 8, pt, 20, (uint8_t *)got);
+    CHECK(!memcmp(out, got, 36), "Noise nonce is big endian");
 
-static void print_aead_layout_fact(void)
-{
-    /* One line the report can quote: which layout refc actually uses. */
-    uint8_t key[32] = {0}, ct[32];
-    memset(key, 3, sizeof(key));
-    chacha20poly1305_encrypt(ct, NULL, 0, NULL, 0, 0, key);
-    char hex[33];
-    tohex(ct, 16, hex);
-    printf("[fact] refc empty-packet tag (nonce 0, key=3*32): %s\n", hex);
+    /* A keepalive: no data, no pointers. */
+    chacha20poly1305_encrypt(out, NULL, 0, NULL, 0, 0, key);
+    tohex(out, 16, got);
+    CHECK(strcmp(got, "10324f800a160bd9a1794255be7ec29d") == 0, "empty packet %s", got);
+    CHECK(chacha20poly1305_decrypt(NULL, out, 16, NULL, 0, 0, key), "empty packet accepted");
+
+    /* The cookie reply. */
+    xchacha20poly1305_encrypt(out, pt, 16, ad, 16, n, key);
+    tohex(out, 32, got);
+    CHECK(strcmp(got, "25fe00f2518e26db9f8829c1f09e2c1c096e968e1a7882303eb53b238dfb0a62") == 0, "cookie %s", got);
+    CHECK(xchacha20poly1305_decrypt(back, out, 32, ad, 16, n, key) && !memcmp(back, pt, 16), "cookie decrypt");
+    out[31] ^= 0x80;
+    CHECK(!xchacha20poly1305_decrypt(back, out, 32, ad, 16, n, key), "tampered cookie refused");
+    CHECK(!xchacha20poly1305_decrypt(back, out, 15, ad, 16, n, key), "short cookie refused");
+
+    /* DISCO's crypto_box. */
+    uint8_t sk2[32], pk[32], pk2[32];
+    for (int i = 0; i < 32; i++)
+        sk2[i] = (uint8_t)(0x40 + i);
+    x25519_base(pk, key, 1);
+    x25519_base(pk2, sk2, 1);
+    nacl_box(out, pt, 60, n, pk2, key);
+    tohex(out, 76, got);
+    CHECK(strcmp(got, "2381996232ea405671961550b7ada04fea747baa7f182f5ea1348c670ce17e7c2246b5b76e8050e0"
+                      "26973de9e731f21107ccf513a4979f5f0b60169e31fc8949fd0d1a40cf331be3c1efff94") == 0, "crypto_box %s", got);
+    CHECK(nacl_box_open(back, out, 76, n, pk, sk2) == 0 && !memcmp(back, pt, 60), "crypto_box opens");
+    out[5] ^= 1;
+    CHECK(nacl_box_open(back, out, 76, n, pk, sk2) != 0, "tampered crypto_box refused");
 }
 
 /* ------------------------------------------------------------- 2. Noise */
@@ -736,9 +703,8 @@ int main(int argc, char **argv)
 
     test_unhex_helper();
     test_blake2s();
-    test_x25519_cross();
-    test_chachapoly_cross();
-    print_aead_layout_fact();
+    test_x25519();
+    test_aead();
     test_noise_handshake();
     test_stun();
     test_disco();

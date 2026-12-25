@@ -18,7 +18,6 @@
  * asked to quit.
  */
 #include "ui_priv.h"
-#include <cz/appmod.h>
 #include <cz/gfx.h>
 #include <cz/hal.h>
 #include <cz/hdmi.h>
@@ -26,12 +25,11 @@
 #include <string.h>
 
 /* ======================================================================
- * app registry (linker section .cz_app.*, then the user apps on the card)
+ * app registry (linker section .cz_app.*)
  * ====================================================================== */
 extern const cz_app_t __app_start[], __app_end[];
 
-/* apps registered at run time (cz_app_register: ELF apps) follow the built-in
- * ones, then the user apps on the card (cz/appmod.h) */
+/* apps registered at run time (cz_app_register: ELF apps) follow the built-in ones */
 #define MAX_DYN_APPS 32
 static const cz_app_t *dyn_apps[MAX_DYN_APPS];
 static int ndyn;
@@ -39,7 +37,7 @@ static u32 app_gen;
 
 static int nstatic(void) { return (int)(__app_end - __app_start); }
 
-int cz_app_count(void) { return nstatic() + ndyn + cz_appmod_count(); }
+int cz_app_count(void) { return nstatic() + ndyn; }
 
 const cz_app_t *cz_app_get(int index)
 {
@@ -48,13 +46,12 @@ const cz_app_t *cz_app_get(int index)
     if (index < nstatic())
         return &__app_start[index];
     index -= nstatic();
-    return index < ndyn ? dyn_apps[index] : cz_appmod_get(index - ndyn);
+    return index < ndyn ? dyn_apps[index] : NULL;
 }
 
 bool cz_app_listed(const cz_app_t *a)
 {
-    return a && (a->main || a->run || (a->flags & CZ_APP_F_EXTERNAL)) && !(a->flags & CZ_APP_F_HIDDEN) &&
-           (!a->available || a->available());
+    return a && (a->main || a->run) && !(a->flags & CZ_APP_F_HIDDEN) && (!a->available || a->available());
 }
 
 const cz_app_t *cz_app_find(const char *id)
@@ -69,7 +66,7 @@ const cz_app_t *cz_app_find(const char *id)
     return NULL;
 }
 
-u32 cz_app_generation(void) { return app_gen + cz_appmod_generation(); }
+u32 cz_app_generation(void) { return app_gen; }
 
 static void apps_changed(void);
 
@@ -486,17 +483,10 @@ static void app_entry(void *arg)
     app_ctx_t *c = arg;
     c->thread = cz_thread_self();
     CZ_LOGI(UI_TAG, "app %s started", c->app->id);
-    if (c->app->flags & CZ_APP_F_EXTERNAL) {
-        char err[96] = "";
-        if (cz_appmod_run(c->app, c->arg, err, sizeof(err)) < 0) {
-            CZ_LOGE(UI_TAG, "app %s: %s", c->app->id, err);
-            cz_ui_message("Cannot start the app", err);
-        }
-    } else if (c->app->run) {
+    if (c->app->run)
         c->app->run(c->app, c->arg);
-    } else {
+    else
         c->app->main(c->arg);
-    }
     cz_timer_stop(&c->tick_timer);
     c->running = false;
     CZ_LOGI(UI_TAG, "app %s exited", c->app->id);

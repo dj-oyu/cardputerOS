@@ -346,6 +346,7 @@ SYS(gfx_present)
     if (u.w != c->screen.width || u.h != c->screen.height || u.scale != cz_gfx_scale_of(&c->screen) ||
         !u.sfb != !c->shadow)
         return -CZ_EAGAIN;                 /* the window changed: libcz makes new surfaces */
+    gpu_picture_end(p);
     int r = present(p, &c->screen, u.fb, &u.dirty, &c->limit);
     if (r == 0 && c->shadow)
         r = present(p, &c->shadow->screen, u.sfb, &u.sdirty, &c->limit);
@@ -823,6 +824,7 @@ SYS(pm_op)
 
 void sys_close_devices(uproc_t *p)
 {
+    gpu_close(p);
     if (p->mic)
         cz_mic_close();
     if (p->cam)
@@ -1127,6 +1129,10 @@ SYS(tls_info)
     return r < 0 ? r : OUT(a[1], o);
 }
 
+
+/* ----------------------------------------------------------------- the V3D -- */
+#define GPU(name) SYS(name) { NEED(CZ_PERM_GPU); return sys_gpu(p, USYS_##name, a); }
+GPU(gpu_open) GPU(gpu_mem) GPU(gpu_draw) GPU(gpu_rt) GPU(gpu_shader) GPU(gpu_pass) GPU(gpu_tex) GPU(gpu_tex_write) GPU(gpu_show)
 
 /* ---------------------------------------------------------------- dispatch -- */
 #define ROW_N(n) [USYS_##n] = { sys_##n, false },

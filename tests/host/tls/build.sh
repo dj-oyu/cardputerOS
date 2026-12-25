@@ -8,13 +8,14 @@ CC=${CC:-cc}
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 INC="-I$ROOT/include -I$ROOT/net/tls -I$ROOT/lib/crypto -I$ROOT/third_party/bearssl/inc -I$ROOT/third_party/monocypher -I$HERE"
 CFLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror $SAN $INC"
+$CC --version | grep -q clang || CFLAGS="$CFLAGS -Wno-format-truncation"      # gcc: cutting off is what snprintf is for here
 mkdir -p "$OUT/br"
 # third-party and lib/crypto: optimised, no -Werror, no sanitizer (their own suites test them)
 BRSRCS=$(python3 -c "import json,sys; print(' '.join(s.split('third_party/bearssl/src/')[1] for s in json.load(open(sys.argv[1]))['sources']))" "$ROOT/lib/bearssl/module.json")
 for f in $BRSRCS; do
     o="$OUT/br/$(echo "$f" | tr / _).o"
     [ -f "$o" ] && [ ! "$ROOT/third_party/bearssl/src/$f" -nt "$o" ] ||
-        $CC -std=c11 -O2 -g -w -I"$ROOT/third_party/bearssl/inc" -I"$ROOT/third_party/bearssl/src" -c "$ROOT/third_party/bearssl/src/$f" -o "$o"
+        $CC -std=gnu11 -O2 -g -w -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 -I"$ROOT/third_party/bearssl/inc" -I"$ROOT/third_party/bearssl/src" -c "$ROOT/third_party/bearssl/src/$f" -o "$o"
 done
 for f in sha256 sha512 hmac chacha20 poly1305 aes curve25519 util legacy; do
     $CC -std=gnu11 -O2 -g -w $INC -c "$ROOT/lib/crypto/$f.c" -o "$OUT/br/cz_$f.o"

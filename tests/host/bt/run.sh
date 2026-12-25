@@ -21,14 +21,14 @@ BT_SRC="$BT_SRC drivers/bt/sbc_enc.c drivers/audio/util.c"   # util.c: volume cu
 BT_SRC="$BT_SRC drivers/usb/usbh/usbh_hidparse.c"            # HID reports, shared with USB
 # LE pairing uses lib/crypto (AES, P-256 from BearSSL)
 CR=""
-for f in sha256 sha512 hmac chacha20 poly1305 chachapoly aes curve25519 util drbg kat legacy; do CR="$CR lib/crypto/$f.c"; done
-BR="$OUT/bearssl"
+for f in sha256 sha512 hmac chacha20 poly1305 chachapoly aead aes curve25519 util drbg kat legacy; do CR="$CR lib/crypto/$f.c"; done
+BR="$OUT/bearssl"                      # only the files of the kernel: without the x86 variants
 mkdir -p "$BR"
 BROBJS=""
 for f in $(python3 -c "import json; print(' '.join(s.split('third_party/bearssl/src/')[1] for s in json.load(open('lib/bearssl/module.json'))['sources']))"); do
     o="$BR/$(echo "$f" | tr / _).o"
     [ -f "$o" ] && [ "$o" -nt "third_party/bearssl/src/$f" ] ||
-        $CC -std=c11 -O2 -w -Ithird_party/bearssl/inc -Ithird_party/bearssl/src -c "third_party/bearssl/src/$f" -o "$o"
+        $CC -std=gnu11 -O2 -w -DBR_AES_X86NI=0 -DBR_SSE2=0 -DBR_RDRAND=0 -Ithird_party/bearssl/inc -Ithird_party/bearssl/src -c "third_party/bearssl/src/$f" -o "$o"
     BROBJS="$BROBJS $o"
 done
 MC="$OUT/monocypher.o $OUT/monocypher-ed25519.o"

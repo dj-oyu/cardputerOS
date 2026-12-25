@@ -41,7 +41,7 @@ modules ("uses"), compiled a second time with -fPIC and -DCZ_USER_LIB into
 build/<v>/uobj/, and the result (build/<v>/libcz.so) is embedded in the kernel.
   "uses": [{"module": "gui/gfx", "only": [...], "exclude": [...], "archive": true}]
 only / exclude: fnmatch on the module-relative path; archive: take only what the
-rest refers to.  It exports its cz_* and ak_* functions and the C library; the
+rest refers to.  It exports its cz_*, ak_*, gl* and cJSON_* functions and the C library; the
 names are in build/<v>/exports.txt.  An ELF app that needs a symbol missing
 from it fails its module.
 
@@ -55,10 +55,6 @@ rebuilt needlessly) and prints, as the LAST line of stdout, a JSON object
  "include": [extra -I directories]}.  A non-zero exit fails the module.
 lib/python uses it for MicroPython's generated headers (tools/mpy_genhdr.py).
 
-After the kernel, the user apps (userapps/*/app.json) are built into
-build/<variant>/apps/*.app (tools/buildapp.py).  They are not part of the kernel.
-A build with --skip leaves them out: such a kernel lacks API they need.
-
 Usage:
   python3 tools/build.py                 # build default variant (build/default)
   python3 tools/build.py -B build/me     # private build dir (use one per agent!)
@@ -71,6 +67,7 @@ import argparse
 import fnmatch
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -130,6 +127,9 @@ BASE_CXXFLAGS = [
     "-D__CARDPUTER_OS__=1",
     "-Iinclude/cpp",
 ]
+
+APP_CXXFLAGS = [f for f in BASE_CXXFLAGS if f not in ("-fno-pic", "-fno-pie")] + ["-fPIC", "-fvisibility=hidden"]
+ULIB_CXXFLAGS = [f for f in APP_CXXFLAGS if f != "-fvisibility=hidden"]
 
 
 def sh(cmd, **kw):
@@ -297,7 +297,6 @@ def main():
     ap.add_argument("--skip", default="", help="comma separated module dirs to leave out of the link")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--list", action="store_true")
-    ap.add_argument("--no-apps", action="store_true", help="do not build userapps/ (tools/buildapp.py)")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
     ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
@@ -338,8 +337,8 @@ def main():
     for m in mods:
         for p in m.cfg.get("public_include", []):
             incs.append("-I" + os.path.normpath(os.path.join(m.rel, p)))
-    virtual_git = "CZ_CZGITFS" in {d.split("=")[0] for d in args.D}
-    if virtual_git and not any(d.split("=")[0] == "CZ_CZGIT" for d in args.D):
+    # czgit is part of the system; -D CZ_CZGITFS changes where it keeps its files (/wt)
+    if not any(d.split("=")[0] == "CZ_CZGIT" for d in args.D):
         args.D.append("CZ_CZGIT")
     extra_d = ["-D" + d for d in args.D]
 
@@ -361,13 +360,14 @@ def main():
         if m.cfg.get("generate") and not run_generator(m, bdir, args, BASE_CFLAGS + incs + minc + mflags + extra_d, minc):
             continue
         for src in m.sources:
-            obj = os.path.join(objdir, src + ".o")
-            dep = os.path.join(objdir, src + ".d")
+            obj = obj_path(objdir, m, src)
+            dep = obj[:-2] + ".d"
             os.makedirs(os.path.dirname(obj), exist_ok=True)
             if src.endswith(".S"):
                 compiler, flags = CC, BASE_ASFLAGS + incs + minc + mflags + extra_d
             elif src.endswith(".cpp"):
-                compiler, flags = CXX, (BASE_CXXFLAGS + incs + minc + mflags +
+                xbase = APP_CXXFLAGS if m.cfg.get("elfapp") else BASE_CXXFLAGS
+                compiler, flags = CXX, (xbase + incs + minc + mflags +
                                         list(m.cfg.get("cxxflags", [])) + extra_d)
             else:
                 cbase = APP_CFLAGS if m.cfg.get("elfapp") else BASE_CFLAGS
@@ -478,15 +478,6 @@ def main():
         print("\nFAILED MODULES: " + ", ".join(m.rel for m in failed_mods)
               + "  (previous archives, if any, were linked instead)")
 
-    # the symbols user apps on the SD card may use (tools/appsdk.py)
-    import appsdk
-    import buildapp
-    try:
-        linked_objs = [appsdk.kernel_exports(bdir, incs + extra_d, linked)]
-    except appsdk.AppError as e:
-        print(f"APP EXPORTS FAILED: {e}")
-        return 2
-
     # link
     elf = os.path.join(bdir, "kernel8.elf")
     img = os.path.join(bdir, "kernel8.img")
@@ -509,7 +500,7 @@ def main():
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
                        env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
         runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))
-    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + linked_objs + ([ulib_obj] if ulib_obj else []) + \
+    cmd = [CC] + ARCH_FLAGS + ld + ["-o", elf] + ([ulib_obj] if ulib_obj else []) + \
           ["-Wl,--whole-archive"] + linked + \
           ["-Wl,--no-whole-archive", *runtime, libgcc()]
     r = sh(cmd)
@@ -534,25 +525,13 @@ def main():
     sz = sh([SIZE, elf]).stdout.strip().splitlines()
     print(f"OK {img} ({os.path.getsize(img)} bytes) modules={len(linked)}  " + (sz[-1] if sz else "")
           + (f"  build-id {bid}" if bid else ""))
-    if skip and not args.no_apps:
-        # a kernel without some modules (the isolated test builds) lacks API the apps need
-        print("user apps not built (--skip leaves modules out of the kernel)")
-    elif not args.no_apps:
-        apps = appsdk.user_apps()
-        if virtual_git:
-            # The normal czgit app embeds a private SQLite engine and uses /sd/wt.
-            apps = [os.path.join("examples", "czgitfs") if os.path.basename(p) == "czgit" else p
-                    for p in apps]
-        if buildapp.build_all(apps, bdir, args.jobs):
-            print("USER APPS FAILED (the kernel itself is built)")
-            return 1 if args.strict else 0
     app_failed = False
     for m in mods:
         if not m.cfg.get("elfapp") or m.failed or (only and m.rel not in only):
             continue
         name = m.cfg["elfapp"] if isinstance(m.cfg["elfapp"], str) else os.path.basename(m.rel)
         out = os.path.join(bdir, "elfapps", name + ".elf")
-        msg = link_elfapp([os.path.join(objdir, s + ".o") for s in m.sources], out, exported)
+        msg = link_elfapp([obj_path(objdir, m, s) for s in m.sources], out, exported)
         if msg and skip and msg.startswith(UNEXPORTED):
             print(f"note: ELF app {m.rel} not linked: it needs modules left out with --skip")
         elif msg:
@@ -563,6 +542,13 @@ def main():
     if (failed_mods or app_failed) and args.strict:
         return 1
     return 0
+
+
+def obj_path(objdir, m, src):
+    """An ELF app may share sources with the kernel (its "sources" can name
+    files of other modules), compiled with other flags: a directory of its own."""
+    return os.path.join(objdir, "elfapp", os.path.basename(m.rel), src + ".o") if m.cfg.get("elfapp") \
+        else os.path.join(objdir, src + ".o")
 
 
 def userlib_jobs(ulib, mods, bdir, incs, extra_d, jobs):
@@ -588,8 +574,11 @@ def userlib_jobs(ulib, mods, bdir, incs, extra_d, jobs):
             obj = os.path.join(bdir, "uobj", src + ".o")
             dep = os.path.join(bdir, "uobj", src + ".d")
             os.makedirs(os.path.dirname(obj), exist_ok=True)
-            cmd = [CC] + (BASE_ASFLAGS if src.endswith(".S") else ULIB_CFLAGS) + flags + \
-                  ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
+            if src.endswith(".cpp"):
+                cmd = [CXX] + ULIB_CXXFLAGS + flags + list(m.cfg.get("cxxflags", []))
+            else:
+                cmd = [CC] + (BASE_ASFLAGS if src.endswith(".S") else ULIB_CFLAGS) + flags
+            cmd += ["-MMD", "-MP", "-MF", dep, "-c", src, "-o", obj]
             jobs.append((ulib, src, obj, dep, cmd))
             out.append((obj, m, not use.get("archive")))
     return out
@@ -611,6 +600,9 @@ def link_userlib(objs, bdir):
     names = {n for n in defined_symbols(whole)
              if n.startswith(("cz_", "ak_")) and not n.startswith(("cz__", "cz_mbox_"))}
     names |= defined_symbols(libc) | {"cz__ustart", "cz__uthread"}
+    gl = [o for o, m, w in objs if w and m.rel == "gui/tinygl"]      # glBegin(), ... (cz/gl.h)
+    names |= {n for n in defined_symbols(gl) if re.match(r"gl[A-Z]", n)} if gl else set()
+    names |= {n for n in defined_symbols(whole) if n.startswith("cJSON_")}
     ver = os.path.join(bdir, "libcz.ver")
     with open(ver, "w") as f:
         f.write("{ global:\n" + "".join(f"  {n};\n" for n in sorted(names)) + "local: *; };\n")

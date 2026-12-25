@@ -64,9 +64,8 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
 | `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port), `tgl` (TinyGL sketches: C compiler, register VM, preview) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
-| `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions), `appmod` (loads `.app` user apps from `/sd/apps`), `video` (H.264: MMAL decode, `h264` command) |
-| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers) |
-| `userapps/` | apps on the SD card, not in the kernel: bambuddy, czgit, tour (the introduction: things to try), v3d_bench, shaderlab (C++) (`app.json` instead of `module.json`); `examples/hello` is the template |
+| `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions), `video` (H.264: MMAL decode, `h264` command) |
+| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers). Also czgit, tour (the introduction: things to try) and shaderlab (C++), and as ELF apps on the card bambuddy and v3dbench |
 | `include/cz/` | public headers: the contracts between modules |
 | `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU, camera and infrared |
@@ -150,12 +149,10 @@ python3 tools/mkimage.py --emu -B build/<task> --keep # replace only kernel8.img
 * **CI.** GitHub Actions builds with the Arm GNU Toolchain (`aarch64-none-elf`, GCC 15.2, see
   docs/BUILD.md) and fails on any compiler warning, so code must also be warning-free there.
 
-* **User apps.** A new app that is not part of the system is an ELF app made with the SDK (`sdk/`,
-  [docs/modules/elf.md](docs/modules/elf.md)). Only an app that needs what the SDK does not offer (the V3D, ShapoGFX, message
-  ports) goes into `userapps/`: it ships as `/sd/apps/<id>.app`, runs with the rights of the kernel and needs no
-  kernel update ([docs/modules/appmod.md](docs/modules/appmod.md)).
-  `build.py` builds them too; `tools/buildapp.py -B build/<task> DIR` builds one.
-  `tools/czterm.py install FILE.app` puts it on the device.
+* **Apps outside the kernel** are ELF apps made with the SDK (`sdk/`, [docs/modules/elf.md](docs/modules/elf.md)); in the
+  tree, a module with `"elfapp": true` (`apps/bambuddy`, `apps/v3dbench`). What an app may do beyond its window needs a
+  permission (`CZ_PERM_*`). An app that needs what ELF apps cannot have (the shell, message ports, worker cores) is
+  built into the kernel, like shaderlab, czgit and tour.
 
 ## Test
 
@@ -250,8 +247,8 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
 * **Style.** C11 (gnu11), 4-space indent. Public symbols take the `cz_` prefix; everything else is
   `static`.
 * **Headers.** Public APIs live in `include/cz/<module>*.h`. Change existing headers additively; never
-  break a signature other modules use. Installed user apps are bound to these headers: an incompatible
-  change (also a struct that grows) needs a new `CZ_APP_ABI`; `services/appmod/abi.c` catches the usual ones.
+  break a signature other modules use. Installed ELF apps are bound to these headers: an incompatible
+  change (also a struct that grows) needs a new `CZ_ELF_ABI` (`include/cz/elfapp.h`).
 * **Errors and logs.** Return `-CZ_E*` (`include/cz/types.h`). Log with `CZ_LOGI/W/E/D("tag", ...)`.
 * **Cooperative threads.** A thread runs until it blocks or calls `cz_yield()`.
   * Wait with `cz_sleep_ms`, wait queues, semaphores or `cz_timer_*`.

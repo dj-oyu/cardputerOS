@@ -12,11 +12,12 @@ Settings keys are documented in `docs/USAGE.md` and `config/settings.ini`.
 | WireGuard protocol core | `third_party/microlink/wireguard_lwip/src/wireguard.c` | no platform calls beyond the four-symbol contract below |
 | lwIP netif wrapper | `.../src/wireguardif.c` | needs FreeRTOS + ESP-IDF core-lock stand-ins (`net/tailscale/shim/`) |
 | Peer routing filter | `.../src/wireguard-filter.c` | pure longest-prefix logic |
-| Reference crypto | `.../src/crypto/refc/{blake2s,chacha20,chacha20poly1305,poly1305-donna,x25519}.c` + `crypto.c` | plain C, little-endian limb code, fine on Cortex-A53 |
+| BLAKE2s | `.../src/crypto/refc/blake2s.c` | plain C |
+| X25519, ChaCha20-Poly1305, XChaCha20-Poly1305 | `lib/crypto`, behind `net/tailscale/shim/{x25519,chacha20poly1305}.h` | the system's own ([crypto.md](crypto.md)) |
 | Noise ts2021 handshake | `third_party/microlink/src/ml_noise.c` | only `esp_log`, `esp_random` and a trimmed internal header are shimmed |
-| crypto_box for DISCO | `third_party/microlink/src/nacl_box.c` | portMUX → `cz_irq_save()/cz_irq_restore()` |
+| crypto_box for DISCO | `third_party/microlink/src/nacl_box.c` | its Salsa20 with `lib/crypto`'s X25519 and Poly1305; portMUX → `cz_irq_save()/cz_irq_restore()` |
 | JSON | `third_party/cjson/cJSON.c` | libc-only |
-| TLS client (Mbed TLS) | `third_party/mbedtls/library/*` (34 files) | see the configuration section |
+| TLS client (BearSSL) | `third_party/bearssl`, through `cz_tls_connect()` of `net/tls` | the system's TLS |
 
 CardputerOS-side units in `net/tailscale/`:
 `tailscale.c` (settings, lazy worker thread, shell command),
@@ -38,6 +39,8 @@ request/response), `wg_platform_cz.c` (the WireGuard platform contract),
   caller holds the stack" outside IRQ context and `tcpip_try_callback()` runs the
   function there. That matches `LWIP_ASSERT_CORE_LOCKED()` in
   `net/core/port/lwipopts.h`. Keep WireGuard work on the net thread.
+* `x25519.h`, `chacha20poly1305.h` — the names that WireGuard and Noise call, on `lib/crypto`
+  (PATCHES.md, section 6).
 * `microlink_internal.h` — the upstream header describes a five-task ESP-IDF
   architecture (queues, event groups, esp_netif, NVS) which cannot transfer. The
   shim carries only what `ml_noise.c` reads, with identical field names and
@@ -61,26 +64,11 @@ Both were found by `tests/host/tailscale/run.sh`, not by reading:
    after it: `client tx == responder out1` and `client rx == responder out2`
    byte for byte (the suite prints both hexes).
 
-## Configuration of the vendored Mbed TLS
+## TLS
 
-Without CZ_NODE, `third_party/mbedtls/cz/mbedtls_config_cz.h` is a PSA-free **TLS 1.2 client**:
-ECDHE (X25519 and P-256/P-384), ChaCha20-Poly1305, AES-GCM/CBC+HMAC, SHA-256/384/512,
-X.509 with PEM CA bundles, SNI, no server code, no entropy module — randomness
-arrives through `mbedtls_ssl_conf_rng()`/`mbedtls_ctr_drbg_seed()` bound to
-`cz_random_bytes()`.
-
-CZ_NODE builds extend the shared configuration with TLS 1.2 server
-support, RSA signatures, X.509 date checks using the wall clock and CRLs.
-The JS runtime owns its own credentials, callbacks and connections.
-
-TLS 1.3 was measured as unavailable without the PSA core: `ssl_tls13_keys.c` calls
-`psa_key_derivation_*`/`psa_import_key()` unconditionally, which would drag in
-`psa_crypto.c` (+14 files) and an `MBEDTLS_PSA_CRYPTO_EXTERNAL_RNG` hook. The
-vendor copy therefore ships the TLS 1.2 closure only. Tailscale's control plane
-negotiates TLS 1.2 today; docs state this plainly rather than pretending 1.3 support.
-
-Mbed TLS is dual-licensed Apache-2.0 OR GPL-2.0-or-later; this project takes the
-Apache-2.0 side (AGENTS.md permits permissive licences only).
+The control connection, the map stream and DERP use `cz_tls_*` ([tls.md](tls.md)): BearSSL for TLS 1.2 and `net/tls`'s own
+TLS 1.3, the certificates on the card, the hardware's entropy. Until 2026-12 this module carried a copy of Mbed TLS.
+DERP over it has not been tried against the real service yet.
 
 ## Power behaviour (the important part)
 
@@ -95,9 +83,8 @@ does not attach a tunnel netif yet; when it does, drive keepalive/rekey through
 ## Status of each stage (honest ledger)
 
 * Proven offline, host suite (`sh tests/host/tailscale/run.sh`, ASan + UBSan):
-  BLAKE2s answer tests, X25519 cross-checked against lib/crypto's monocypher
-  path, ChaCha20-Poly1305 cross-checked against an independent lib/crypto AEAD
-  build, Noise ts2021 framing + key agreement against a spec-order responder,
+  BLAKE2s answer tests, X25519 (RFC 7748), and the AEADs and crypto_box against
+  the answers of the code that MicroLink brought, Noise ts2021 framing + key agreement against a spec-order responder,
   transport round-trip and tamper rejection, DISCO ping/pong/call-me-maybe build
   and parse (wrong sender key and tampered MAC refused), STUN request/response
   including FINGERPRINT recomputed independently and transaction-id

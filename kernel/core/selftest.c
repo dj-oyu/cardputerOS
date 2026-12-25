@@ -543,6 +543,19 @@ static void po_watcher(void *arg)
     po_result = r;
 }
 
+/* The test's port among those of the kernel's services: 1, or 0 if there is none. */
+static int po_info(cz_port_info_t *out)
+{
+    static cz_port_info_t all[16];
+    int n = CZ_MIN(cz_port_list(all, CZ_ARRAY_SIZE(all)), (int)CZ_ARRAY_SIZE(all));
+    for (int i = 0; i < n; i++)
+        if (!strcmp(all[i].name, "st")) {
+            *out = all[i];
+            return 1;
+        }
+    return 0;
+}
+
 static void test_port(void)
 {
     cz_heap_stats_t h0 = { 0 }, h1;
@@ -568,22 +581,22 @@ static void test_port(void)
         BAD(cz_port_send("st", v, 8) != 0 || cz_port_send("st", v, 8) != 0);
         BAD(cz_port_send("st", v, 8) != -CZ_EAGAIN);
         cz_port_info_t pi;
-        WAIT_UNTIL(cz_port_list(&pi, 1) == 1 && !pi.queued && !pi.pending, 1000);   /* both read */
+        WAIT_UNTIL(po_info(&pi) == 1 && !pi.queued && !pi.pending, 1000);   /* both read */
         /* give up while queued, and while the service has the call */
         u32 zero[2] = { 0, 0 };
         BAD(cz_port_call("st", zero, 8, &res, 4, 0) != -CZ_ETIMEDOUT);
         BAD(cz_port_call("st", zero, 8, &res, 4, 2) != -CZ_ETIMEDOUT);
-        BAD(cz_port_list(&pi, 1) != 1 || pi.queued || pi.pending || pi.pid != pid);
+        BAD(po_info(&pi) != 1 || pi.queued || pi.pending || pi.pid != pid);
         /* a caller that is killed */
         cz_pid_t c = cz_proc_spawn(&cl);
-        WAIT_UNTIL(cz_port_list(&pi, 1) == 1 && pi.pending == 1, 1000);
-        BAD(cz_port_list(&pi, 1) != 1 || pi.pending != 1);
+        WAIT_UNTIL(po_info(&pi) == 1 && pi.pending == 1, 1000);
+        BAD(po_info(&pi) != 1 || pi.pending != 1);
         cz_proc_kill(c, CZ_SIGTERM);
         BAD(cz_proc_wait(c, &st, 1000) != 0 || po_result != -CZ_ECANCELED);
-        BAD(cz_port_list(&pi, 1) != 1 || pi.pending);
+        BAD(po_info(&pi) != 1 || pi.pending);
         /* a service that is killed under a caller and a watcher */
         cz_thread_t *a = cz_thread_create("po-call", po_caller, NULL, 8192, CZ_PRIO_NORMAL);
-        WAIT_UNTIL(cz_port_list(&pi, 1) == 1 && pi.pending == 1, 1000);
+        WAIT_UNTIL(po_info(&pi) == 1 && pi.pending == 1, 1000);
         BAD(pi.pending != 1);
         po_seen = 0;
         cz_thread_t *w = cz_thread_create("po-watch", po_watcher, NULL, 8192, CZ_PRIO_NORMAL);
@@ -597,7 +610,7 @@ static void test_port(void)
         BAD(po_result != -CZ_ECLOSED);
         cz_thread_join(w);
         BAD(po_result != -CZ_ECLOSED);
-        BAD(cz_port_list(&pi, 1) != 0);
+        BAD(po_info(&pi) != 0);
     }
     cz_heap_stats(&h1);
     CHECK(bad == 0);

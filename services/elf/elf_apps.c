@@ -224,6 +224,7 @@ static const struct { u32 bit; const char *name, *what; } perm_tab[] = {
     { CZ_PERM_MIC, "mic", "the microphone" },
     { CZ_PERM_CAMERA, "camera", "the camera" },
     { CZ_PERM_CLIPBOARD, "clipboard", "the clipboard" },
+    { CZ_PERM_GPU, "gpu", "the 3D graphics chip" },
 };
 
 const char *cz_elfapp_perm_name(u32 bit)

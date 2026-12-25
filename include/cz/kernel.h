@@ -308,7 +308,7 @@ typedef struct {
     u32 console_rx_overruns, console_tx_dropped;
 } cz_sched_stats_t;
 void cz_sched_stats(cz_sched_stats_t *st);
-void cz_sched_ready_max(u64 out[4]); /* longest completed wait per effective priority, us */
+void cz_sched_ready_max(u64 out[4]); /* longest completed wait per effective priority, us; CZ_OXIDE_METRICS builds only */
 int  cz_cpu_load(void);              /* busy permille over the last ~1 s     */
 u64  cz_ctx_switches(void);
 /* Software timer callbacks that fired most often (for `wakeups`).

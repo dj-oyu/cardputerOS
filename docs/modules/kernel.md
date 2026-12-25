@@ -73,7 +73,9 @@ remapped cacheable and added to the heap (2 MiB granularity).
 * At a scheduling point the oldest ready queue head waiting at least 16 ms can run
   ahead of NORMAL or HIGH, but no hog (see the guard). REALTIME retains strict priority. Both `cz_should_yield()`
   and `cz_yield()` consider overdue work. This is cooperative, so a long operation
-  without a yield can exceed 16 ms. `cores` shows maximum completed ready waits.
+  without a yield can exceed 16 ms. With `-D CZ_OXIDE_METRICS`, `tcpretry` shows the longest ready waits.
+* A hog inherits nothing: the other threads of its app wait for the mutex it holds at EL0 (`p->run`), and would lend it
+  their priority over the rest of the system.
 
 ## Worker cores (`kernel/core/smp.c`)
 The kernel locks by masking the IRQs of core 0, so all of it stays there. Cores 1-3 only run the items of a
@@ -111,7 +113,7 @@ empty without the flag.
 
 ## Code outside the image
 Nothing outside the kernel's code is executable, except ranges given to `cz_exec_add()` (`include/cz/mem.h`), which stay
-writable: user apps (`.app`), the TinyGL JIT, the Go image of the compiler and compiled JavaScript. `cz_exec_remove()` takes the
+writable: the TinyGL JIT, the Go image of the compiler and compiled JavaScript. `cz_exec_remove()` takes the
 permission back. For this, `SCTLR_EL1.WXN` is off; the kernel's own code is read-only all the same.
 
 ## Message ports
@@ -208,6 +210,8 @@ A user address space (`cz_uspace_t`) is a translation table with its own ASID. I
 which EL0 can neither read, write nor execute, and maps pages from `CZ_USER_BASE` (4 GiB) to `CZ_USER_END` (5 GiB)
 for EL0. Nothing is mapped writable and executable, and the kernel never executes a user page (PXN). The kernel's own
 table does not have the user range, so an unchecked pointer from an app faults in the kernel instead of being followed.
+Memory of `cz_dma_alloc()` that an app shares with a device is mapped with `CZ_PROT_NC`, uncached like the kernel's own
+mapping of it: two mappings of a page must agree on that.
 
 `cz_user_run(ctx)` loads the thread's EL0 registers (FP included) and its table, enters EL0, and returns like a
 function at the next exception, on the thread's own kernel stack, with the kernel's table back. An interrupt is handled
@@ -292,9 +296,8 @@ restart, the record in the next boot's log and in `panic`; with `panic reboot 0`
 Note: `tools/build.py` only rebuilds on mtime, so use one build directory per `-D` set.
 
 ## Hardware-only / untested
-Worker cores: run on the device (`tests/device/cores.czb`, HW_BRINGUP run 30): start, digests, job
-limits, competing jobs, kill, sleep. Open: the current draw of four busy cores, long full load, and
-panics from a worker on the device.
+Worker cores: speed, current and a fault were checked on the device (HW_BRINGUP run 47). Open: the limits by
+temperature and battery, a hang on a worker, and the resident worker (`cz_res_*`) with other computations.
 Mini UART IRQ path (AUX IER bits, TX interrupt), core-clock baud computation, heap pool 2 above
 the DMA pool and its cacheable remap, the RAM-size sanity panic, `flush_polled` on the ST7789
 (display agent), DTB entropy with the real firmware (since checked: run 38 in docs/HW_BRINGUP.md).
@@ -320,7 +323,7 @@ Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
   `start_file=start_cd.elf` / `fixup_file=fixup_cd.dat`: the firmware docs state that selecting the
   cut-down firmware that way makes the board fail to boot. `kernel_address=0x80000` is documented as
   required (the firmware default for 64-bit kernels is 0x200000; our image is position dependent).
-* DMA cache coherency (drivers/soc `soc_is_cacheable`): on hardware heap pool 2 (0x1B000000-0x1F000000)
+* DMA cache coherency (drivers/soc `soc_is_cacheable`): on hardware heap pool 2 (0x1B000000-0x1C000000)
   is cacheable and TLSF serves large blocks from it first, but SPI DMA and `cz_dma_memcpy` treated
   every address >= 0x1A000000 as uncached and skipped the clean/invalidate (LCD garbage / corrupted
   copies on hardware only). Now only the DMA pool counts as uncached.
@@ -357,7 +360,7 @@ Peripherals + errata, the Cortex-A53 TRM and the ARM ARM.
    and `RAM 448 MiB, heap ~429 MiB, DMA pool 16 MiB` (pool 1 ~413 + pool 2 16). No output at all: check
    the SD card has `start_x.elf` + `fixup_x.dat`, and that `config.txt` has `kernel_address=0x80000`
    and `start_x=1`.
-2. `hwinfo`: board `Pi CM0 (type 0x1b)`, `memory ARM 0x00000000-0x1f000000`, `core 250.0 MHz`.
+2. `hwinfo`: board `Pi CM0 (type 0x1b)`, `memory ARM 0x00000000-0x1c000000`, `core 250.0 MHz`.
    A different core clock means the console baud is still right (computed at boot) but SPI/I2C
    rates shift; fix config.txt.
 3. `dmesg | grep "boot entropy"`: only appears if a DTB is ever added (none is shipped).

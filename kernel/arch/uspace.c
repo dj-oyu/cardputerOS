@@ -15,6 +15,7 @@
 #define PTE_TABLE    (3UL << 0)
 #define PTE_PAGE     (3UL << 0)
 #define PTE_NORMAL   (1UL << 2)            /* MAIR index 1 (mmu.c) */
+#define PTE_NC       (2UL << 2)            /* MAIR index 2 */
 #define PTE_EL0      (1UL << 6)
 #define PTE_RO       (1UL << 7)
 #define PTE_SH_INNER (3UL << 8)
@@ -110,7 +111,7 @@ int cz_uspace_map(cz_uspace_t *us, uintptr_t va, const void *mem, size_t size, i
     if (!range_ok(va, size) || ((uintptr_t)mem & (CZ_PAGE - 1)) || !(prot & CZ_PROT_R) ||
         (prot & (CZ_PROT_W | CZ_PROT_X)) == (CZ_PROT_W | CZ_PROT_X))
         return -CZ_EINVAL;
-    u64 attr = PTE_PAGE | PTE_NORMAL | PTE_EL0 | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN;
+    u64 attr = PTE_PAGE | (prot & CZ_PROT_NC ? PTE_NC : PTE_NORMAL) | PTE_EL0 | PTE_SH_INNER | PTE_AF | PTE_NG | PTE_PXN;
     if (!(prot & CZ_PROT_W))
         attr |= PTE_RO;
     if (!(prot & CZ_PROT_X))

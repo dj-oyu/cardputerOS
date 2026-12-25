@@ -62,7 +62,7 @@ bool policy_own(const char *id, const char *path)
 static bool runs(const char *path)
 {
     static const char *const ext[] = { ".py", ".mpy", ".sh", ".elf", ".czu", ".img",
-                                       ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".app" };
+                                       ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx" };
     size_t n = strlen(path);
     for (size_t i = 0; i < CZ_ARRAY_SIZE(ext); i++)
         if (n > strlen(ext[i]) && !strcasecmp(path + n - strlen(ext[i]), ext[i]))

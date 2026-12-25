@@ -11,7 +11,7 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 OUT=${CZ_TEST_OUT:-$ROOT/build/crypto/host}
 mkdir -p "$OUT"
 CC=${CC:-cc}
-SRCS="sha256.c sha512.c hmac.c chacha20.c poly1305.c chachapoly.c aes.c curve25519.c util.c drbg.c kat.c legacy.c"
+SRCS="sha256.c sha512.c hmac.c chacha20.c poly1305.c chachapoly.c aead.c aes.c curve25519.c util.c drbg.c kat.c legacy.c"
 CFLAGS="-std=c11 -O2 -g -Wall -Wextra -Werror -Wno-unused-function -I$ROOT/include -I$ROOT/lib/crypto -I$ROOT/third_party/monocypher -I$ROOT/third_party/bearssl/inc -I$HERE"
 # BearSSL (third-party, the sources lib/bearssl/module.json builds): compiled without -Werror into one archive.
 BR="$OUT/bearssl"

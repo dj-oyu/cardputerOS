@@ -179,19 +179,6 @@ bool cz_proc_stopping(void)
     return p && ((p->sig & STOP_SIGS) || p->state >= CZ_PROC_EXITING);
 }
 
-u32 cz_proc_signals(void)
-{
-    cz_proc_t *p = cz_proc_self();
-    return p ? p->sig : 0;
-}
-
-void cz_proc_clear_signal(int sig)
-{
-    cz_proc_t *p = cz_proc_self();
-    if (p && sig > 0 && sig < 32)
-        p->sig &= ~SIGBIT(sig);
-}
-
 bool cz_proc_sleep_ms(u32 ms)
 {
     cz_proc_t *p = cz_proc_self();
@@ -212,18 +199,6 @@ void cz_proc_set_notify(cz_sem_t *sem)
     cz_proc_t *p = cz_proc_self();
     if (p)
         p->notify = sem;
-}
-
-int cz_proc_adopt_thread(cz_pid_t pid, cz_thread_t *t)
-{
-    cz_proc_t *p = NULL;
-    if (pid) {
-        p = find(pid);
-        if (!p || p->state >= CZ_PROC_EXITING)
-            return -CZ_ENOENT;
-    }
-    cz__thread_set_proc(t, p);
-    return 0;
 }
 
 /* ---- life cycle ---------------------------------------------------------------------- */
@@ -470,18 +445,6 @@ void *cz_handle_take(int h, const cz_handle_ops_t *ops)
     return obj;
 }
 
-int cz_handle_close(int h)
-{
-    cz_proc_t *p = cz_proc_self();
-    if (!handle_ok(p, h, NULL))
-        return -CZ_ENOENT;
-    const cz_handle_ops_t *ops = p->h[h].ops;
-    void *obj = cz_handle_take(h, NULL);
-    if (ops->close)
-        ops->close(obj);
-    return 0;
-}
-
 int cz_proc_atexit(void (*fn)(void *arg), void *arg)
 {
     cz_proc_t *p = cz_proc_self();
@@ -535,16 +498,6 @@ void *cz_proc_malloc(size_t n)
         cz_list_init(&h->node);
     }
     return h + 1;
-}
-
-void *cz_proc_calloc(size_t n, size_t size)
-{
-    if (size && n > ((size_t)1 << 40) / size)
-        return NULL;
-    void *ptr = cz_proc_malloc(n * size);
-    if (ptr)
-        memset(ptr, 0, n * size);
-    return ptr;
 }
 
 void cz_proc_free(void *ptr)

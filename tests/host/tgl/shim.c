@@ -35,6 +35,8 @@ void *cz_memalign(size_t a, size_t n) { return cz_malloc(n); }
 int cz_mbox_get_clock_rate(u32 clk, u32 *hz) { return -CZ_ENODEV; }
 int cz_mbox_get_temperature(u32 *t) { return -CZ_ENODEV; }
 int cz_v3d_init(void) { return -CZ_ENODEV; }
+__attribute__((weak)) void cz_v3d_lock(void) {}
+__attribute__((weak)) void cz_v3d_unlock(void) {}
 cz_v3d_nv_vertex_t *cz_v3d_vertex_buffer(u32 *n) { return NULL; }
 cz_v3d_gl_vertex_t *cz_v3d_gl_vertex_buffer(u32 *n) { return NULL; }
 int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *s) { return -CZ_ENODEV; }
@@ -86,6 +88,7 @@ __attribute__((weak)) u32 cz_v3d_pack(u64 *code, u32 n) { (void)code; return n; 
 
 /* a thread runs at once, on the caller's stack */
 __attribute__((weak)) cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio) { fn(arg); return (cz_thread_t *)arg; }
+__attribute__((weak)) cz_thread_t *cz_proc_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio) { fn(arg); return (cz_thread_t *)arg; }
 __attribute__((weak)) void cz_thread_join(cz_thread_t *t) { }
 __attribute__((weak)) cz_thread_t *cz_thread_self(void) { return NULL; }
 __attribute__((weak)) int cz_thread_get_prio(cz_thread_t *t) { return CZ_PRIO_NORMAL; }

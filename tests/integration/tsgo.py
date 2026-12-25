@@ -51,12 +51,12 @@ with tempfile.TemporaryDirectory(dir=b) as temp:
     subprocess.run(cmd, check=True)
     steps = ["wait boot complete; sleep 1",
              r"serial goprobe parse /sd/Dense.ts\n; waitnew G4 parser checkpoint; serialhex 03; waitnew status=130; sleep 0.3",
-             r"serial cores\n; waitnew jobs running: 0; sleep 0.3"]
+             r"serial cores\n; waitnew core 3; sleep 0.3"]
     for name in names:
         steps.append(rf"serial goprobe parse /sd/{name}\n; waitnew G4 total_us=; sleep 0.3")
     for name in bind_names:
         steps.append(rf"serial goprobe bind /sd/{name}\n; waitnew G5 total_us=; sleep 0.3")
-    steps.append(r"serial cores\n; waitnew jobs running: 0; sleep 0.3")
+    steps.append(r"serial cores\n; waitnew core 3; sleep 0.3")
     steps.append(r"serial ps -p\n; sleep 0.5")
     result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
                              "--sd", card, "--timeout", "35", "--run", "; ".join(steps)],

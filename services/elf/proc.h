@@ -6,6 +6,7 @@
 #include <cz/uspace.h>
 #include <cz/elfapp.h>
 #include <cz/vfs.h>
+#include <cz/v3d_tex.h>
 #include "elf_load.h"
 #include "usys.h"
 
@@ -15,6 +16,8 @@
 #define PROC_MEM_MAX  (64u << 20)
 #define PROC_RESERVE  (32u << 20)      /* free kernel heap an app cannot take */
 #define PROC_IMAGES   2                /* the app and libcz */
+#define PROC_GPU_MAX  (8u << 20)       /* pictures, vertices and textures: the DMA pool has 16 MiB for everybody */
+#define PROC_GPU_KEEP (3u << 20)       /* of it that an app cannot take */
 
 typedef struct { uintptr_t va; size_t size; u8 *mem; int prot; } region_t;
 
@@ -60,6 +63,18 @@ struct uproc {
     bool         mic, cam;
     cz_mutex_t   mic_mx, cam_mx, imu_mx;   /* its threads take turns with a device */
     int          imu, hold[2];
+    /* the V3D, under cz_v3d_lock() (gpu.c) */
+    struct {
+        u64     *code;                 /* its program, as it came: checked, but not what runs */
+        u32      words, inputs, lookups;
+        u8       units[CZ_V3D_USER_MAX_LOOKUPS];
+        u32      tex[CZ_V3D_TEX_MAX / 32];     /* bit i: texture i + 1 is the app's */
+        size_t   mem;                  /* bytes of the DMA pool */
+        cz_v3d_gl_vertex_t *verts;
+        uintptr_t verts_va;
+        u32      nverts;
+        bool     shown;                /* a picture of its memory went to the display */
+    } gpu;
     uintptr_t    entry, thread_entry;  /* in libcz */
     uintptr_t    start;                /* ustart_t for the main thread */
 };
@@ -95,6 +110,11 @@ int       h_close(uproc_t *p, u64 h);
 /* system calls */
 void sys_call(uthr_t *t);
 void sys_close_devices(uproc_t *p);                      /* mic, camera, IMU, power holds */
+
+/* gpu.c */
+i64  sys_gpu(uproc_t *p, int nr, const u64 *a);
+void gpu_close(uproc_t *p);                              /* before its memory goes */
+void gpu_picture_end(uproc_t *p);                        /* before the app draws as usual */
 
 /* policy.c (portable part: tests/host/elf) */
 /* The path an app means, made absolute, and whether it may go there. */

@@ -9,7 +9,6 @@
  * minute (just the seconds once a second when Settings > Date & time > Show
  * seconds is on), the status line when its text changes (polled every 5 s).
  * Clock updates are timed to the wall-clock second, not to the poll.      */
-#include <cz/appmod.h>
 #include <cz/kernel.h>
 #include <cz/ui.h>
 #ifdef CZ_OXIDE_SHELL
@@ -27,7 +26,7 @@
 #include "appkit.h"
 #include "assets.h"
 
-#define MAX_APPS   80             /* built-in + ELF apps (cz_app_register allows 32) + user apps */
+#define MAX_APPS   80             /* built-in + ELF apps (cz_app_register allows 32) */
 #define SLOT_W     64
 #define TILE       44
 #define TILE_SEL   52
@@ -908,12 +907,8 @@ static void launcher_main(void *arg)
     cz_ui_set_pointer(true);
     draw_all();
     /* apps copied to /sd/apps since the last time show up now: a changed list
-     * comes back as CZ_UI_EV_REDRAW.  After drawing: it takes a few ms. */
+     * comes back as CZ_UI_EV_REDRAW. */
     cz_elfapp_scan();
-    if (cz_appmod_rescan() > 0) {
-        collect_apps();
-        draw_all();
-    }
     st.next_status_ms = cz_time_ms() + STATUS_POLL_MS;
     for (;;) {
         cz_ui_event_t ev;

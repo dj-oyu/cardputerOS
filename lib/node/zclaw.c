@@ -157,7 +157,7 @@ int cz_sora_play(void)
 void cz_sora_review(void)
 {
     if (strncmp(sora.path,"/wt/",4)) {
-        if (cz_app_launch("czgit",NULL)) cz_ui_toast("czgit.appが必要です",1200);
+        if (cz_app_launch("czgit",NULL)) cz_ui_toast("czgitを開けません",1200);
         return;
     }
     char path[sizeof sora.path];

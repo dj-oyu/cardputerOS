@@ -3,7 +3,6 @@
  * their owner modules override these automatically.
  * Missing symbols without a stub resolve to address 0 in non-strict builds
  * and fault with a clear "unresolved" exception (page 0 is unmapped). */
-#include <cz/appmod.h>
 #include <cz/kernel.h>
 #include <cz/hal.h>
 #include <cz/services.h>
@@ -38,9 +37,3 @@ CZ_WEAK int cz_elfapp_set_perms(const char *id, u32 perms) { return -CZ_ENOSYS; 
 CZ_WEAK bool cz_elfapp_get(int i, char id[24], char title[32], u32 *wants) { return false; }
 CZ_WEAK void cz_reboot(void) { cz_panic("reboot not implemented"); }
 CZ_WEAK void cz_poweroff(void) { cz_panic("poweroff not implemented"); }
-CZ_WEAK int cz_appmod_rescan(void) { return 0; }
-CZ_WEAK u32 cz_appmod_generation(void) { return 0; }
-CZ_WEAK int cz_appmod_count(void) { return 0; }
-CZ_WEAK const cz_app_t *cz_appmod_get(int index) { return NULL; }
-CZ_WEAK const cz_shell_cmd_t *cz_appmod_cmd(int index) { return NULL; }
-CZ_WEAK const char *cz_appmod_at(uintptr_t addr, u32 *off) { return NULL; }

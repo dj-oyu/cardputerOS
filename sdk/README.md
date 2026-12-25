@@ -91,7 +91,7 @@ comments are the API's documentation.
 | `.flags` | `CZ_APP_F_*` (`CZ_APP_F_TEXT_INPUT` for an app that reads text all the time, `CZ_APP_F_FULLSCREEN`, …) |
 | `.order` | the launcher's position (built-in apps go up to 90; the default, 100, puts it after them) |
 | `.main` | `void main(void *arg)` |
-| `.perms` | what the app needs beyond its window, sound and own folder: `CZ_PERM_NET`, `CZ_PERM_FILES_READ`, `CZ_PERM_FILES`, `CZ_PERM_MIC`, `CZ_PERM_CAMERA`, `CZ_PERM_CLIPBOARD`, joined with \| (see "Permissions") |
+| `.perms` | what the app needs beyond its window, sound and own folder: `CZ_PERM_NET`, `CZ_PERM_FILES_READ`, `CZ_PERM_FILES`, `CZ_PERM_MIC`, `CZ_PERM_CAMERA`, `CZ_PERM_CLIPBOARD`, `CZ_PERM_GPU`, joined with \| (see "Permissions") |
 | `CZ_ELF_APP_ICON = { … };` | optional: a 32x32 RGB565 icon, 0xF81F transparent (white on the tile colour looks like the built-in icons; see hello.c) |
 
 Keys: Esc goes back (`ak_key_is_back`), Fn + Esc goes HOME (the app gets `CZ_UI_EV_QUIT`). F, Z, X and
@@ -113,11 +113,32 @@ the shell). Without a permission the calls return `-CZ_EPERM`: say so in the app
 closed with every permission: `/sd/system`, other apps, writing what the device boots from or scripts
 outside the app's folder, and connections to the device itself.
 
+### 3D graphics
+
+With `CZ_PERM_GPU` an app draws with the V3D: OpenGL 1.x calls (`cz/gl.h`), textures (`cz/v3d_tex.h`), its own
+QPU programs and passes (`cz/v3d.h`).
+
+```c
+cz_gl_ctx_t *gl = cz_gl_create(320, 170);     /* NULL: no permission, or no V3D (the emulator) */
+/* every frame: */
+cz_gl_begin_frame(gl);                        /* glBegin(GL_TRIANGLES); glVertex3f(...); ... glEnd(); */
+cz_gl_end_frame(gl, NULL);
+if (cz_gfx_direct(cz_gl_output(gl)) < 0) {    /* straight to the LCD; not now: the usual way */
+    cz_gfx_direct_end();
+    cz_gfx_blit(0, 0, 320, 170, cz_gl_output(gl));
+    cz_gfx_present();
+}
+```
+
+Vertices go into memory the chip reads, and a frame is one system call. With `cz_gfx_direct()` a picture must not change while
+it is on its way to the LCD (`cz/gfx.h`): draw into two in turn. Memory for pictures comes from `cz_dma_alloc()`, together with textures and
+vertices at most 8 MiB.
+
 ### What an app can use
 
-What `lib/exports.txt` lists, about 800 functions (`elf exports TEXT` on the device shows those containing
+What `lib/exports.txt` lists, about 950 functions (`elf exports TEXT` on the device shows those containing
 TEXT): the C library (`include/libc`: `snprintf`, `malloc`, `fopen`, `sinf`, …), drawing and widgets (`cz_gfx_*`,
-`cz_ui_*`, `ak_*`), threads, timers and locks, files, settings, sound (`cz/audio_stream.h`), microphone, camera,
+`cz_ui_*`, `ak_*`, anti-aliased shapes and text in `cz/shapo.h` but for its `rig` calls), JSON (`cJSON.h`), threads, timers and locks, files, settings, sound (`cz/audio_stream.h`), microphone, camera,
 IMU, images, sockets, TLS, HTTP and crypto. The headers also declare functions of the system that apps do not have (the
 player, the shell, other apps, WiFi and Bluetooth control, drivers). `make` refuses an app that uses one ("uses symbols
 libcz does not have"). A weak reference (`__attribute__((weak))`) to a missing symbol is allowed and becomes NULL.
@@ -136,7 +157,7 @@ libcz does not have"). A weak reference (`__attribute__((weak))`) to a missing s
   tick only while something moves.
 * **No registration sections.** `CZ_APP`, `CZ_SHELL_CMD` and `CZ_INIT` do not work in an app. Constructors
   and destructors (`__attribute__((constructor))`) do, around `main()`.
-* **C.** C++ is untested (there is no C++ runtime in the kernel).
+* **C.** The make rules here are for C. (Apps inside the system's source tree can have C++ sources.)
 * **Limits.** 16 threads, 64 open files, sockets and streams, 64 MiB of memory. `cz_irq_save()` does nothing in an app.
 
 ## The project's Makefile
@@ -190,7 +211,7 @@ built for another one.
 
 | SDK file | |
 |---|---|
-| `include/cz/`, `include/libc/`, `include/appkit.h` | the headers |
+| `include/cz/`, `include/libc/`, `include/appkit.h`, `include/cJSON.h` | the headers |
 | `lib/exports.txt` | the functions apps have |
 | `mk/app.mk`, `mk/config.mk` | the make rules; the flags and the version of this build |
 | `template/`, `examples/` | the template of `czapp.py new`; the example apps |

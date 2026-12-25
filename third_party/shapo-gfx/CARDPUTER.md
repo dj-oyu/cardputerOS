@@ -15,7 +15,7 @@ This tree is vendored from `tools/cache/ref/shapo-gfx` (offline clone).  The
 | `include/shapoco/gfx2d/font/ShapoSansMono_s08c07.h`, `ShapoSansP_s12c09a01w02.h`, `ShapoSansP_s21c16a01w03.h` | GFXfont data used by gui/shapo (printable ASCII 0x20..0x7E). |
 | `src/gfx2d/graphics2d.cpp shapes.cpp images.cpp vg.cpp lvfont.cpp internal.hpp arch.hpp` | The 2D renderer: state/target/primitives/text (`graphics2d`), ellipses/arcs/polygons (`shapes`), glyph and image blits (`images`), anti-aliased fills/strokes (`vg`), LVGL-font stub TU (`lvfont`, macro off). |
 | `src/gfx2d/rig.cpp` | Skeletal animation from 0a9fec6c262be51de2ee84691fe43948ddc1cb48. The Canvas bridge supplies storage and reads the posed transforms. |
-| `include/shapoco/gfx3d/{gfx3d,math3d,scalar,shader}.hpp`, `src/gfx3d/{gfx3d,shapes}.cpp`, `src/gfx3d/arch/` | The software 3D renderer with custom shaders. **Not in the kernel** (`exclude` in `module.json`): a user app compiles the two `.cpp` files into itself, see `userapps/shaderlab/app.json`. |
+| `include/shapoco/gfx3d/{gfx3d,math3d,scalar,shader}.hpp`, `src/gfx3d/{gfx3d,shapes}.cpp`, `src/gfx3d/arch/` | The software 3D renderer with custom shaders. **Not in the kernel** (`exclude` in `module.json`): `apps/shaderlab/module.json` compiles the two `.cpp` files for itself. |
 | `src/common/arch_detect.hpp intmath.hpp pie.hpp` | Portable architecture layer; the only inline asm in the library is ESP32 PIE (auto-off on AArch64). |
 
 Excluded upstream files (nothing here references them while our config macros

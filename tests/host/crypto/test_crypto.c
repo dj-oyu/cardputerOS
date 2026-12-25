@@ -308,6 +308,59 @@ static void test_chachapoly(void)
 }
 
 /* ---- curve25519 ------------------------------------------------------------ */
+/* RFC 8439's AEAD and XChaCha: the known answers are in kat.c, random ones in xcheck.py. */
+static void test_aead(void)
+{
+    typedef void (*enc_fn)(uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, const uint8_t *);
+    typedef int (*dec_fn)(uint8_t *, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, const uint8_t *);
+    static const enc_fn E[2] = { cz_chacha20poly1305_encrypt, cz_xchacha20poly1305_encrypt };
+    static const dec_fn D[2] = { cz_chacha20poly1305_decrypt, cz_xchacha20poly1305_decrypt };
+    static uint8_t pt[1500], ct[1516], out[1516];
+    for (int x = 0; x < 2; x++) {
+        uint8_t key[32], n[24], ad[40];
+        for (int t = 0; t < 200; t++) {
+            size_t len = t < 80 ? (size_t)t : rndn(sizeof(pt)), adl = t < 40 ? (size_t)t : rndn(sizeof(ad));
+            rndb(key, 32);
+            rndb(n, 24);
+            rndb(ad, adl);
+            rndb(pt, len);
+            E[x](ct, pt, len, ad, adl, n, key);
+            CHECK(D[x](out, ct, len, ad, adl, n, key) == 0 && !memcmp(out, pt, len), "aead %d roundtrip %zu", x, len);
+            memcpy(out, pt, len);
+            E[x](out, out, len, ad, adl, n, key);
+            CHECK(!memcmp(out, ct, len + 16), "aead %d in-place enc %zu", x, len);
+            CHECK(D[x](out, out, len, ad, adl, n, key) == 0 && !memcmp(out, pt, len), "aead %d in-place dec %zu", x, len);
+        }
+        /* one flipped bit anywhere is refused, and nothing is written */
+        size_t len = 37, adl = 11;
+        E[x](ct, pt, len, ad, adl, n, key);
+        int bad = 0;
+        memset(out, 0xa5, sizeof(out));
+        for (size_t b = 0; b < (len + 16) * 8; b++) {
+            ct[b / 8] ^= (uint8_t)(1 << (b % 8));
+            bad += D[x](out, ct, len, ad, adl, n, key) != -1;
+            ct[b / 8] ^= (uint8_t)(1 << (b % 8));
+        }
+        for (size_t b = 0; b < adl * 8; b++) {
+            ad[b / 8] ^= (uint8_t)(1 << (b % 8));
+            bad += D[x](out, ct, len, ad, adl, n, key) != -1;
+            ad[b / 8] ^= (uint8_t)(1 << (b % 8));
+        }
+        for (size_t b = 0; b < (x ? 24u : 12u) * 8; b++) {
+            n[b / 8] ^= (uint8_t)(1 << (b % 8));
+            bad += D[x](out, ct, len, ad, adl, n, key) != -1;
+            n[b / 8] ^= (uint8_t)(1 << (b % 8));
+        }
+        bad += D[x](out, ct, len, ad, adl - 1, n, key) != -1;       /* the lengths count too */
+        for (size_t i = 0; i < len; i++)
+            bad += out[i] != 0xa5;
+        CHECK(!bad, "aead %d tamper (%d)", x, bad);
+        /* nothing to encrypt: no pointer needed */
+        E[x](ct, NULL, 0, NULL, 0, n, key);
+        CHECK(D[x](NULL, ct, 0, NULL, 0, n, key) == 0, "aead %d empty", x);
+    }
+}
+
 static void test_x25519(void)
 {
     uint8_t s[32], u[32], out[32], want[32];
@@ -655,6 +708,22 @@ static void emit(int n)
         cz_chachapoly_encrypt(&cc, seq, b, a, pl);
         printf("ssh "); phex(key, 64); printf(" %u ", seq); phex(a, pl); printf(" "); phex(b, pl + 16); printf("\n");
 
+        uint8_t n24[24], ad[80];
+        size_t adl = t < 40 ? (size_t)t : rndn(sizeof(ad));
+        rndb(key, 32);
+        rndb(n24, 24);
+        rndb(ad, adl);
+        pl = t < 100 ? (size_t)t * 5 : rndn(2000);
+        rndb(a, pl);
+        for (int x = 0; x < 2; x++) {
+            if (x)
+                cz_xchacha20poly1305_encrypt(b, a, pl, ad, adl, n24, key);
+            else
+                cz_chacha20poly1305_encrypt(b, a, pl, ad, adl, n24, key);
+            printf(x ? "xaead " : "aead "); phex(key, 32); printf(" "); phex(n24, x ? 24 : 12);
+            printf(" "); phex(ad, adl); printf(" "); phex(a, pl); printf(" "); phex(b, pl + 16); printf("\n");
+        }
+
         if (t % 4 == 0) {
             uint8_t s[32], u[32], r[32];
             rndb(s, 32);
@@ -903,7 +972,7 @@ int main(int argc, char **argv)
     printf("lib/crypto host tests (seed %llu)\n", (unsigned long long)rs);
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "sha", test_sha }, { "hmac", test_hmac }, { "chacha20", test_chacha }, { "poly1305", test_poly },
-        { "chachapoly", test_chachapoly }, { "x25519", test_x25519 }, { "ed25519", test_ed25519 },
+        { "chachapoly", test_chachapoly }, { "aead", test_aead }, { "x25519", test_x25519 }, { "ed25519", test_ed25519 },
         { "aes", test_aes }, { "base64", test_base64 }, { "misc", test_misc }, { "drbg", test_drbg },
         { "sha1/sha384", test_legacy_hash }, { "aes modes", test_legacy_aes }, { "rsa", test_legacy_rsa },
         { "ecdsa/ecdh", test_legacy_ecdsa },

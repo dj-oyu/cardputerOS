@@ -43,6 +43,10 @@ Not in scope:
 
 ## What the kernel already has
 
+> As it was before Phase 1, when this design was written. Since then: `cz_thread_set_prio` and priority inheritance,
+> processes, shell job control, ageing in the ready queues, and from upstream ELF apps with permissions in address
+> spaces of their own, whose code is preempted. [modules/kernel.md](modules/kernel.md) describes the kernel of today.
+
 These facts constrain the design (see `include/cz/kernel.h`, `kernel/core/sched.c`):
 
 * **Scheduling.** One core, cooperative threads, four priorities (`CZ_PRIO_LOW`, `NORMAL`, `HIGH`,
@@ -142,18 +146,16 @@ cz_proc_t *cz_proc_self(void);                 cz_pid_t cz_proc_getpid(void);
 void       cz_proc_exit(int code);             /* noreturn */
 int        cz_proc_kill(cz_pid_t pid, int sig);                  /* CZ_SIGINT / TERM / KILL  */
 int        cz_proc_wait(cz_pid_t pid, int *status, int timeout_ms);  /* reaps                */
-bool       cz_proc_stopping(void);             u32 cz_proc_signals(void);
+bool       cz_proc_stopping(void);
 bool       cz_proc_sleep_ms(u32 ms);           /* true: woken because asked to stop          */
 void       cz_proc_set_notify(cz_sem_t *sem);  /* posted on every signal (event loops)       */
-int        cz_proc_adopt_thread(cz_pid_t pid, cz_thread_t *t);
 int        cz_proc_list(cz_proc_info_t *out, int max);  int cz_proc_info(cz_pid_t, cz_proc_info_t *);
 
 int   cz_handle_add(const cz_handle_ops_t *ops, void *obj);   /* small int >= 0               */
 void *cz_handle_get(int h, const cz_handle_ops_t *ops);
 void *cz_handle_take(int h, const cz_handle_ops_t *ops);      /* remove without closing       */
-int   cz_handle_close(int h);
 int   cz_proc_atexit(void (*fn)(void *arg), void *arg);
-void *cz_proc_malloc(size_t n);  /* + calloc, realloc, free, usable_size                      */
+void *cz_proc_malloc(size_t n);  /* + realloc, free, usable_size                      */
 ```
 
 As built: the spec has no argv, tty or cwd. Those belong to the shell (its job copies them into the
@@ -163,8 +165,7 @@ shell. Exiting is `cz_proc_exit` or returning from `main`.
 **Threads belong to processes.** `struct cz_thread` gets a `proc` pointer. `cz_proc_thread_create`
 makes a helper thread in the caller's process, at most at the caller's priority. Threads of
 `cz_thread_create` belong to PID 0 (`kernel`), whoever makes them: drivers and services start their
-workers on the first use, and such a worker must not stay in the background job that happened to be first. A built-in service can move its threads under its own
-PID with `cz_proc_adopt_thread(pid, t)`; this is only for accounting.
+workers on the first use, and such a worker must not stay in the background job that happened to be first.
 
 **Life cycle.**
 

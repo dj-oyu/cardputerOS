@@ -42,6 +42,8 @@ on real Cardputer Zero hardware (`tests/host/tailscale` matches the same spec).
 Measured on real Cardputer Zero hardware (RP3A0 / BCM2710A1, Cortex-A53 @ 1 GHz,
 no ARMv8 AES/SHA instructions) via `tailscale bench` (`build e6354f578a17c828`):
 
+These are the numbers of the code that the port brought, before section 6 replaced it:
+
 | Primitive | Measured on CM0 | Notes |
 |---|---:|---|
 | `x25519` (32-bit `refc/x25519.c`) | 2,987 us/op | 3–4 ops/handshake (~10–12 ms total) |
@@ -53,16 +55,34 @@ no ARMv8 AES/SHA instructions) via `tailscale bench` (`build e6354f578a17c828`):
 - **Direct WireGuard UDP**: Data-plane AEAD (`41.8 MB/s`) is ~10× faster than
   CM0's 2.4 GHz Wi-Fi link, so crypto is not the throughput ceiling on direct
   peer-to-peer paths.
-- **DERP TLS Relay**: Adds mbedTLS TLS 1.2 record framing/encryption, TCP
+- **DERP TLS Relay**: Adds TLS record framing/encryption, TCP
   framing, and relay round-trip latency; always measure Direct UDP and DERP
   separately (`tailscale status` reports `direct(...)` and `derp(...)` counters
   independently).
 
 ### Candidate Upstream / Future Patches (not applied yet; kept upstream-clean)
-1. **64-bit X25519 (`__uint128_t` 5×51-bit limbs on AArch64)**: Cuts handshake
-   CPU time from ~12 ms to <1 ms.
-2. **`poly1305-donna-64.h` + NEON 4-block ChaCha20**: Cuts per-packet CPU time
-   from 34 us to ~10 us, freeing Cortex-A53 cycles when streaming H.264 + UI
-   concurrently over Tailscale.
-3. **Zero-copy DERP/WireGuard buffer reuse**: Avoid per-packet heap allocations
+1. **Zero-copy DERP/WireGuard buffer reuse**: Avoid per-packet heap allocations
    in `ml_derp.c` / `ml_wg_mgr.c` once the live control-plane loop is wired.
+
+## 6. X25519, ChaCha20-Poly1305 and Poly1305 come from `lib/crypto`
+
+Upstream carries its own `crypto/refc/{x25519,chacha20,chacha20poly1305,poly1305-donna}`, a second
+Poly1305 and a tag comparison inside `src/nacl_box.c`, and `crypto_zero` / `crypto_equal` in
+`wireguard_lwip/src/crypto.c`. The system already has each of them, so a defect in one had to be looked
+for in several places. They are not vendored any more:
+
+* `wireguard_lwip/src/crypto.h` includes `x25519.h` and `chacha20poly1305.h` from `net/tailscale/shim/`,
+  thin wrappers that keep upstream's names, argument order and nonce form on `cz_x25519`,
+  `cz_chacha20poly1305_*` and `cz_xchacha20poly1305_*`; `crypto_zero` and `crypto_equal` are macros on
+  `cz_secure_zero` and `cz_ct_memeq`.
+* `src/nacl_box.c` calls `cz_poly1305` and `cz_ct_memeq`. Its Salsa20 / HSalsa20 and
+  `crypto/refc/blake2s.c` stay: nothing else in the system has them.
+
+Before the removal both versions were run side by side on random input (20,000 messages for each AEAD,
+3,000 X25519 products, 2,000 boxes): identical, except that upstream's X25519 did not ignore the top bit of a
+public key as RFC 7748 section 5 asks. `tests/host/tailscale` keeps answers of the removed code.
+
+`tailscale bench` under QEMU's instruction count (`-icount shift=0`, 1 us = 1000 instructions; not yet on the
+device): X25519 2,915 -> 707 us, a 1420-byte packet 47 -> 20 us each way.
+
+When re-vendoring, leave these files out and keep the two include lines.

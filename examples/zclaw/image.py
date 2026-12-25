@@ -8,7 +8,7 @@ import sys
 def extras(build):
     root = Path("examples/zclaw")
     art = root / "avatar"
-    files = ["lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
+    files = ["lib/typescript/ui.d.ts=zclaw/ui.d.ts",
              f"{art}/shared=zclaw/shared", f"{art}/characters/B1.js=zclaw/characters/B1.js"]
     for name in ["Sora.js", "home.bin", "inference.mjs", "connect.mjs", "agent.mjs", "progress.mjs", "sketch.mjs", "gl.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
         files.append(f"{root}/{name}=zclaw/{name}")
@@ -22,7 +22,7 @@ def extras(build):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("-B", type=Path, required=True)
-    parser.add_argument("--ca", type=Path, help="CA roots from lib/node/ca.py: without them no HTTPS server can be reached")
+    parser.add_argument("--ca", type=Path, help="PEM roots for node in place of the system's list")
     parser.add_argument("--dictionary", type=Path, help="local SKK pack, not for redistribution")
     args, flags = parser.parse_known_args()
     if args.dictionary:

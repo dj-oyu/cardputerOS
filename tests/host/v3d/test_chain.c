@@ -17,6 +17,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include "v3d_chain_priv.h"
+void cz_v3d_lock(void) {}
+void cz_v3d_unlock(void) {}
 
 static int checks, failures, verbose;
 #define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)

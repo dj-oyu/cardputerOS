@@ -8,6 +8,7 @@
 static const struct { u32 bit; const char *label; } perms[] = {
     { CZ_PERM_NET, "Network" }, { CZ_PERM_FILES_READ, "Read your files" }, { CZ_PERM_FILES, "Read and change your files" },
     { CZ_PERM_MIC, "Microphone" }, { CZ_PERM_CAMERA, "Camera" }, { CZ_PERM_CLIPBOARD, "Clipboard" },
+    { CZ_PERM_GPU, "3D graphics chip" },
 };
 
 static struct { char id[24], title[32]; u32 wants; } A;

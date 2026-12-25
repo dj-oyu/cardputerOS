@@ -67,8 +67,7 @@ with tempfile.TemporaryDirectory() as tmp:
     fixture.write_bytes(random.Random(42).randbytes(245760))
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{fixture}=large.bin",
-                    "--extra", f"{build / 'apps' / 'czgit.app'}=apps/czgit.app"], check=True)
+                    "--extra", f"{fixture}=large.bin"], check=True)
     log = boot("czgit init", "czgit fsck", "echo common > a", "czgit commit main a base",
                "czgit branch temp main", "czgit commit temp large.bin lost",
                "echo staged > b", "czgit commit temp b shared", "czgit branch -D temp",

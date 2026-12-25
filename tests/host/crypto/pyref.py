@@ -76,6 +76,35 @@ def ssh_chachapoly_length(key64, seqnr, enc_len4):
     return struct.unpack('>I', chacha20_djb(key64[32:64], nonce, 0, enc_len4))[0]
 
 
+# ------------------------- ChaCha20-Poly1305 (RFC 8439 2.8), XChaCha20-Poly1305
+def aead_encrypt(key, nonce12, ad, data):
+    n8, c0 = ietf_to_djb(nonce12, 0)
+    ct = chacha20_djb(key, n8, c0 + 1, data)
+    pad = lambda b: b + bytes(-len(b) % 16)
+    msg = pad(ad) + pad(ct) + struct.pack('<QQ', len(ad), len(ct))
+    return ct + poly1305(chacha_block(key, c0, n8)[:32], msg)
+
+
+def hchacha20(key, nonce16):
+    """The rounds alone: words 0-3 and 12-15 before the state is added."""
+    s = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574] + \
+        list(struct.unpack('<8I', key)) + list(struct.unpack('<4I', nonce16))
+
+    def qr(a, b, c, d):
+        for x, y, z, r in ((a, b, d, 16), (c, d, b, 12), (a, b, d, 8), (c, d, b, 7)):
+            s[x] = (s[x] + s[y]) & 0xFFFFFFFF
+            s[z] = _rotl(s[z] ^ s[x], r)
+    for _ in range(10):
+        for q in ((0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15),
+                  (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)):
+            qr(*q)
+    return struct.pack('<8I', *s[:4], *s[12:])
+
+
+def xaead_encrypt(key, nonce24, ad, data):
+    return aead_encrypt(hchacha20(key, nonce24[:16]), bytes(4) + nonce24[16:], ad, data)
+
+
 # ---------------------------------------------------------------- X25519
 P25519 = 2 ** 255 - 19
 

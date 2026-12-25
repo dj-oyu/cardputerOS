@@ -17,12 +17,14 @@
 #define CZ_USER_END   0x140000000UL
 #define CZ_PAGE       4096u
 
-enum { CZ_PROT_R = 1, CZ_PROT_W = 2, CZ_PROT_X = 4 };   /* never W and X together */
+enum { CZ_PROT_R = 1, CZ_PROT_W = 2, CZ_PROT_X = 4,      /* never W and X together */
+       CZ_PROT_NC = 8 };          /* memory of cz_dma_alloc(): not cached, as the kernel maps it */
 
 typedef struct cz_uspace cz_uspace_t;
 cz_uspace_t *cz_uspace_create(void);      /* NULL: no memory, or too many (255) */
 void cz_uspace_destroy(cz_uspace_t *us);  /* not while a thread is in cz_user_run() with it */
-/* Map [va, va + size) to the kernel memory at mem (cacheable RAM), whole pages.
+/* Map [va, va + size) to the kernel memory at mem (cacheable RAM, or the
+ * DMA pool with CZ_PROT_NC and never without), whole pages.
  * -CZ_EINVAL: not aligned, outside the user range, W + X, or already mapped. */
 int  cz_uspace_map(cz_uspace_t *us, uintptr_t va, const void *mem, size_t size, int prot);
 void cz_uspace_unmap(cz_uspace_t *us, uintptr_t va, size_t size);

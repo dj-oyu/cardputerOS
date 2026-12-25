@@ -93,7 +93,9 @@ static u64 idle_us;
 static cz_idle_hook_t idle_hook;
 static int irq_depth;
 static u64 ctx_switches;
+#ifdef CZ_OXIDE_METRICS
 static u64 max_ready_us[NPRIO];
+#endif
 static u64 timer_irqs;
 static u32 nthreads;
 /* CPU load window */
@@ -258,10 +260,14 @@ static void set_effective(cz_thread_t *t, int prio)
     }
 }
 
-/* base priority (the lowest for a hog), raised to the highest waiter of any mutex t holds */
+/* Base priority, raised to the highest waiter of any mutex t holds.  A hog stays at the lowest: it was
+ * stopped at EL0, where the only mutex it holds is the one its app's other threads wait for (services/elf,
+ * p->run), and those must not lend it their priority over the rest of the system. */
 static int pi_compute(cz_thread_t *t)
 {
-    int p = t->hog ? CZ_PRIO_LOW : t->base_prio;
+    if (t->hog)
+        return CZ_PRIO_LOW;
+    int p = t->base_prio;
     cz_list_t *mp, *wp;
     if (!t->owned.next)
         return p;
@@ -505,8 +511,10 @@ static void schedule(void)
             if (next != current) {
                 cz_thread_t *prev = current;
                 u64 now = cz_time_us();
+#ifdef CZ_OXIDE_METRICS
                 u64 wait = now - next->ready_since;
                 if (wait > max_ready_us[next->prio]) max_ready_us[next->prio] = wait;
+#endif
                 check_thread_stack(prev);
                 prev->cpu_us += now - prev->run_start;
                 next->run_start = now;
@@ -1033,12 +1041,14 @@ int cz_cpu_load(void)
     return (int)r;
 }
 
+#ifdef CZ_OXIDE_METRICS
 void cz_sched_ready_max(u64 out[4])
 {
     cz_irqflags_t f = cz_irq_save();
     for (int i = 0; i < NPRIO; i++) out[i] = max_ready_us[i];
     cz_irq_restore(f);
 }
+#endif
 
 void cz_sched_stats(cz_sched_stats_t *st)
 {

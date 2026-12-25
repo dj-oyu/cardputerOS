@@ -13,6 +13,7 @@
 #include <cz/gfx.h>
 #include <cz/ui.h>
 #include <cz/net.h>
+#include <cz/v3d.h>
 
 #define USYS_LIST(N, B)                                                                 \
     /* process, time, memory */                                                         \
@@ -34,7 +35,10 @@
     N(net_info) B(net_wait) B(dns) B(ping) B(tcp_connect) N(tcp_listen)                 \
     B(tcp_accept) B(sock_read) B(sock_write) N(sock_op) N(sock_addr)                    \
     N(udp_open) N(udp_send) B(udp_recv)                                                 \
-    B(tls_connect) B(tls_read) B(tls_write) B(tls_flush) N(tls_info)
+    B(tls_connect) B(tls_read) B(tls_write) B(tls_flush) N(tls_info)                    \
+    /* the V3D */                                                                       \
+    B(gpu_open) B(gpu_mem) B(gpu_draw) B(gpu_rt) B(gpu_shader) B(gpu_pass)              \
+    B(gpu_tex) B(gpu_tex_write) N(gpu_show)
 
 #define USYS_ENUM(n) USYS_##n,
 enum { USYS_LIST(USYS_ENUM, USYS_ENUM) USYS_COUNT };
@@ -88,5 +92,33 @@ typedef struct {
 } us_frame_t;
 typedef struct { bool present, streaming; char sensor[16]; u16 raw_w, raw_h, width, height; u8 format, fps; } us_cam_t;
 typedef struct { bool present; char name[16], mag[16]; int accel_g, gyro_dps, odr_hz; } us_imu_t;
+/* Pictures and vertices are in memory the app and the V3D both see (gpu_mem): a frame says where, nothing is copied. */
+enum { GPU_MEM_PICTURE, GPU_MEM_VERTS };
+enum { GPU_TEX_NEW, GPU_TEX_TARGET, GPU_TEX_FREE, GPU_TEX_LEVELS, GPU_TEX_PIXEL, GPU_TEX_BUILD };
+typedef struct {
+    u64 draws, out;                   /* cz_v3d_gl_draw_t[num_draws], the picture */
+    u32 num_draws;
+    int w, h;
+    u16 clear;
+    u8  panel_order, no_dither;
+    cz_v3d_stats_t stats;             /* out */
+} us_gpu_draw_t;
+typedef struct {
+    u64 uniforms, out;
+    u32 fs_id, num_uniforms;
+    int w, h;
+    float edge[4];
+    u16 clear;
+    cz_v3d_stats_t stats;             /* out */
+} us_gpu_rt_t;
+typedef struct {
+    u64 uniforms, out;                /* the picture, unless there is a target */
+    u32 num_uniforms;
+    int target, w, h;
+    int tex[CZ_V3D_USER_UNITS];
+    u8  linear[CZ_V3D_USER_UNITS];
+    cz_v3d_stats_t stats;             /* out */
+} us_gpu_pass_t;
+typedef struct { u64 px; int tex; u32 level, x, y, w, h, stride; } us_gpu_tex_t;
 /* Longest single wait of the calls that cannot be cut short; libcz goes on until its own time is up. */
 #define US_SLICE_MS 1000

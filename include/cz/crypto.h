@@ -50,6 +50,24 @@ void cz_chacha20_djb(uint8_t *out, const uint8_t *in, size_t len,
                      const uint8_t key[32], const uint8_t nonce[8], uint64_t counter);
 void cz_poly1305(uint8_t tag[16], const void *msg, size_t len, const uint8_t key[32]);
 
+/* ChaCha20-Poly1305 of RFC 8439 (12-byte nonce) and XChaCha20-Poly1305 (24-byte
+ * nonce).  encrypt: out gets len bytes and the 16-byte tag.  decrypt: in holds
+ * len + 16 bytes, out gets len bytes, written only if the tag is right; returns
+ * 0, or -1 for a wrong tag.  out == in is allowed; in, out and ad may be NULL
+ * when there is nothing to read or write. */
+void cz_chacha20poly1305_encrypt(uint8_t *out, const uint8_t *in, size_t len,
+                                 const uint8_t *ad, size_t adlen,
+                                 const uint8_t nonce[12], const uint8_t key[32]);
+int  cz_chacha20poly1305_decrypt(uint8_t *out, const uint8_t *in, size_t len,
+                                 const uint8_t *ad, size_t adlen,
+                                 const uint8_t nonce[12], const uint8_t key[32]);
+void cz_xchacha20poly1305_encrypt(uint8_t *out, const uint8_t *in, size_t len,
+                                  const uint8_t *ad, size_t adlen,
+                                  const uint8_t nonce[24], const uint8_t key[32]);
+int  cz_xchacha20poly1305_decrypt(uint8_t *out, const uint8_t *in, size_t len,
+                                  const uint8_t *ad, size_t adlen,
+                                  const uint8_t nonce[24], const uint8_t key[32]);
+
 /* chacha20-poly1305@openssh.com (OpenSSH PROTOCOL.chacha20poly1305).
  * key = the 64 bytes of SSH key material for this direction, in order:
  *   key[0..31]  = K_2 "main" key   (payload + Poly1305 key)

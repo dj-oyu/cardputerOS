@@ -11,7 +11,7 @@ Build the kernel first (tools/build.py): the SDK takes its export list
 (<build>/exports.txt) and its build id.  Contents:
 
   README.md              the guide for writing, building and installing apps (sdk/README.md)
-  include/cz/ include/libc/ include/appkit.h      the kernel's headers
+  include/cz/ include/libc/ include/appkit.h include/cJSON.h      the kernel's headers
   lib/exports.txt        libcz's symbols: what an app may use
   mk/app.mk              the make rules (sdk/mk/app.mk)
   mk/config.mk           generated: the compiler and linker flags of tools/build.py, the version
@@ -114,6 +114,7 @@ def make_sdk(bdir, outdir):
 
     copytree(os.path.join(ROOT, "include"), os.path.join(sdk, "include"))
     shutil.copy2(os.path.join(ROOT, "apps", "about", "appkit.h"), os.path.join(sdk, "include", "appkit.h"))
+    shutil.copy2(os.path.join(ROOT, "third_party", "cjson", "cJSON.h"), os.path.join(sdk, "include", "cJSON.h"))
     os.makedirs(os.path.join(sdk, "lib"))
     shutil.copy2(exports, os.path.join(sdk, "lib", "exports.txt"))
     copytree(os.path.join(SDK_SRC, "mk"), os.path.join(sdk, "mk"))

@@ -41,11 +41,11 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | 高速起動 | カーネルの初期化は QEMU で約 20 ms、実機で約 190 ms。実機ではこの前に GPU ファームウェアの約 2 秒がかかります | ✅ |
 | 異常からの復帰 | カーネルが panic すると、ウォッチドッグが自動で再起動し（10 秒後。`kernel.panic_reboot_s`）、次の起動で何が起きたかをログに残します（`panic`）。起動から 2 分以内の panic が 3 回続いたら、panic の画面のまま止まります。10 秒固まったコードも panic と同じ扱いです。SD カードのアプリが固まったり異常終了したりした時は、そのアプリだけを終わらせ、ほかは動き続けます | ✅ |
 | ランチャーとアプリ | ホーム画面（時計・日付・WiFi・電池）、設定、ファイル、ミュージック、ターミナル、Python、SSH クライアント、USB、カメラ、水準器、録音、リモコン、システム情報 | ✅ |
-| SD カードのアプリ | `/sd/apps` の ELF アプリがランチャーに並び、起動した時に読み込まれます。内蔵アプリの API を使って C で書きます。システムから隔離して動き（EL0、専用のアドレス空間、システムコール）、ネットワーク、ファイル、マイク、カメラ、クリップボードを使うには許可が要ります。SDK（リリースごとに付属、または `make sdk`）があれば `make` でビルドでき、`make run` で本体にコピーして起動します（例：`sdk/examples/hello`）。リリースのアプリは設定 > Software update か `pkg` で入れられます | ✅ 例のアプリ、SDK のプロジェクトを SSH 経由の `make run` で、試験用の一覧から `pkg` で（USB コンソール経由は未確認） |
+| SD カードのアプリ | `/sd/apps` の ELF アプリがランチャーに並び、起動した時に読み込まれます。内蔵アプリの API を使って C で書きます。システムから隔離して動き（EL0、専用のアドレス空間、システムコール）、ネットワーク、ファイル、マイク、カメラ、クリップボード、3D 描画チップを使うには許可が要ります。SDK（リリースごとに付属、または `make sdk`）があれば `make` でビルドでき、`make run` で本体にコピーして起動します（例：`sdk/examples/hello`）。リリースのアプリは設定 > Software update か `pkg` で入れられます | ✅ 例のアプリ、SDK のプロジェクトを SSH 経由の `make run` で、試験用の一覧から `pkg` で（USB コンソール経由は未確認） |
 | 音楽再生 | MP3 / FLAC / ALAC / WAV / Ogg Vorbis / Opus / AAC（M4A）。サンプリング周波数が違う曲の間もギャップレスで、ほかのアプリの音も混ぜて鳴らします。`.m3u` プレイリスト、カバーアート（ファイルに埋め込んだもの、またはフォルダーの `cover.jpg`）、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3・Opus・AAC とカバーアート（音切れなし、600 MHz で CPU の 1〜4%）。ALAC、周波数をまたぐギャップレス、ミキサーはまだエミュレータのみ |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping、IPv4 と IPv6（SLAAC・RDNSS。IPv6 の着信はローカルネットワークからのみ）。保存したネットワークには起動から約 7〜8 秒で自動接続。`cardputer.local` の名前で見つかります（mDNS） | ✅（IPv6 はアドレス取得、DNS、ping、HTTPS） |
 | HTTPS | TLS 1.3 と 1.2。カードにある Mozilla のルート証明書の一覧で証明書を確かめます。`wget`・`curl`（各種メソッド、送信データ、gzip/deflate、接続の使い回し）・`tls` | ✅ TLS 1.2、WiFi で約 700 KiB/s、TLS 1.3 は外部サーバーとの接続を確認 |
-| ユーザーアプリ | OS 本体に含まれないアプリは SD カードの `apps/` に置く 1 個のファイルです（できることを試せる入門の Tour、Bambuddy、V3D 3D Bench、Shader Lab）。カーネルを更新せずに追加・差し替え・削除できます（ファイルをコピーするか `czterm.py install`） | 未確認 |
+| そのほかのアプリ | できることを試せる Tour、czgit（カード上の Git）、Shader Lab は内蔵、Bambuddy（3D プリンター）と V3D 3D Bench はカードの ELF アプリです | V3D 3D Bench と Bambuddy は ELF アプリとしては未確認 |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
 | [ZClaw構成](examples/zclaw/README.md) | 2ペインのホーム、SKKでソラと日本語会話、zcode・czgit連携。ソラが端末上でTinyGLのスケッチを書き、実行して直す | QEMU |
@@ -160,7 +160,7 @@ python3 tools/czterm.py ports                          # Cardputer Zero のポ�
 python3 tools/czterm.py run 'version'                  # コマンドの出力と終了コード
 python3 tools/czterm.py shell                          # 対話シェル（Ctrl+] で終了）
 python3 tools/czterm.py update build/default/kernel8.img   # 試し起動つきで更新し、確定まで待つ
-python3 tools/czterm.py install build/default/apps/*.app   # ユーザーアプリを入れる（カーネルの更新は不要）
+python3 tools/czterm.py put build/default/elfapps/bambuddy.elf /sd/apps/bambuddy.elf   # アプリをコピーする（カーネルの更新は不要）
 python3 tools/czterm.py logs build/hwlogs/run1         # /sd/system/logs を PC にコピー
 ```
 
@@ -221,7 +221,6 @@ Aa・Sym・Fn には 3 通りの使い方があります。1 回タップする�
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 設計（スレッド、メモリ、HAL、エミュレータ） |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | ハードウェア（ピン、デバイス） |
 | [docs/modules/](docs/modules/) | 各モジュールの詳細（API、テスト、実機の注意点） |
-| [docs/modules/appmod.md](docs/modules/appmod.md) | ユーザーアプリの作り方と入れ方（英語） |
 | [AGENTS.md](AGENTS.md) | AI エージェント向けのガイド（ルール、ビルド、テスト、実機での作業） |
 
 ## テスト

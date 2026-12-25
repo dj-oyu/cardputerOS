@@ -85,8 +85,8 @@ Ticks and flushes stop while the display is off (the tick timers themselves are 
 display sleep and restarted on wake, unless the app has `CZ_APP_F_BACKGROUND_TICK`). You get REDRAW on wake. Widgets ignore
 RELEASE events and modifier keys.
 
-An app does not have to be in the kernel: the same code can be a user app on the SD card, see
-[appmod.md](appmod.md).
+An app does not have to be in the kernel: the same code can be an ELF app on the SD card, see
+[elf.md](elf.md).
 
 ## Drawing contexts and HiDPI
 

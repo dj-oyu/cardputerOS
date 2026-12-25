@@ -41,7 +41,7 @@ volume label `CARDPUTER`, 2 KiB clusters at 256 MiB. Mounted by the storage modu
                           scalable fonts for the HDMI desktop (tools/fetch_firmware.py group `fonts`)
 /system/ssh/              (empty; authorized_keys when mkimage --authorized-keys is used)
 /music/01-arpeggio.wav 02-chords.flac 03-chiptune.mp3 04-tone440.wav LICENSE.txt
-/apps/<id>.app            user apps from build/<dir>/apps (docs/modules/appmod.md)
+/apps/<id>.elf            ELF apps from build/<dir>/elfapps (docs/modules/elf.md)
 ```
 
 **WiFi firmware choice** (what Raspberry Pi OS does): the CM0 board (`raspberrypi,0-compute-module`)

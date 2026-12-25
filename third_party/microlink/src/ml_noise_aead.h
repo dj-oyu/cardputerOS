@@ -2,10 +2,8 @@
  * @file ml_noise_aead.h
  * @brief ChaCha20-Poly1305 for the Noise control channel
  *
- * Uses the RFC 8439 reference implementation bundled with wireguard-lwip
- * (crypto/refc/chacha20poly1305.c) instead of mbedTLS, whose ChaCha20-Poly1305
- * API became private in mbedTLS 4 (ESP-IDF 6). The same code is used on every
- * ESP-IDF version. Header-only so test/host can check it against RFC 8439.
+ * CardputerOS: chacha20poly1305.h is net/tailscale/shim's, on lib/crypto
+ * (PATCHES.md, 6).
  *
  * Nonce layout: Tailscale uses 4 zero bytes followed by the 64-bit counter in
  * BIG-endian (Go: binary.BigEndian.PutUint64(n[4:], counter)). wireguard-lwip

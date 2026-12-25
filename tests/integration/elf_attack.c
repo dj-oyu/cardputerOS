@@ -14,6 +14,8 @@
 #include <cz/services.h>
 #include <cz/clipboard.h>
 #include <cz/camera.h>
+#include <cz/v3d.h>
+#include <cz/v3d_tex.h>
 #include <cz/audio_in.h>
 #include <string.h>
 #include <stdio.h>
@@ -41,6 +43,65 @@ static int bad;
 static int rd(const char *path) { cz_file_t *f; int r = cz_open(path, CZ_O_RDONLY, &f); if (r == 0) cz_close(f); return r; }
 static int wr(const char *path) { cz_file_t *f; int r = cz_open(path, CZ_O_RDWR | CZ_O_CREAT, &f); if (r == 0) cz_close(f); return r; }
 static void nap(void *a) { cz_sleep_ms(300); }
+/* The V3D writes where it is told: every way to tell it. Without the chip (QEMU) every call says so;
+ * the checks themselves: tests/host/elf/test_gpu.c. */
+static void app(void *arg);
+static void gpu(bool full)
+{
+    static cz_v3d_info_t gi;
+    static cz_v3d_gl_draw_t d[2];
+    static u32 uni[CZ_V3D_MAX_UNIFORMS];
+    static u64 code[8];
+    long r = US(gpu_open, &gi);
+    if (full && r < 0 && r != -CZ_ENODEV) { bad++; P("attack: REFUSED gpu (%ld)\n", r); }
+    if (!full && r != -CZ_EPERM) { bad++; P("attack: ALLOWED gpu (%ld)\n", r); }
+    bool chip = full && r == 0;
+    for (int i = 0; i < CZ_V3D_RTH_UNIF_COUNT; i++) uni[i] = 0x3f800000;         /* 1.0 */
+    u64 pic = chip ? (u64)cz_dma_alloc(320 * 170 * 2, 64) : (u64)uni, vb = chip ? (u64)cz_v3d_gl_vertex_buffer(0) : (u64)uni;
+    const u64 to[] = { 0, 0x80000, 0x3f200000, 0x3f200000 | 0xc0000000u, CZ_USER_BASE - 4096, CZ_USER_END, ~0ull & ~15ull,
+                       (u64)uni & ~15ull, (u64)&app & ~15ull, pic + 8, pic + 65536, vb };
+    d[0] = (cz_v3d_gl_draw_t){ .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES };
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(to); i++) {
+        us_gpu_draw_t u = { .draws = (u64)d, .out = to[i], .num_draws = 1, .w = 320, .h = 170 };
+        NO("draw to", US(gpu_draw, &u));
+        us_gpu_rt_t t = { .uniforms = (u64)uni, .out = to[i], .fs_id = CZ_V3D_FS_RAYTRACE, .num_uniforms = CZ_V3D_RT_UNIF_COUNT, .w = 320, .h = 170 };
+        NO("rt to", US(gpu_rt, &t));
+        us_gpu_pass_t q = { .uniforms = (u64)uni, .out = to[i], .w = 320, .h = 170 };
+        NO("pass to", US(gpu_pass, &q));
+        NO("show", US(gpu_show, to[i]));
+        NO("draw struct", US(gpu_draw, to[i] | 4)); NO("rt struct", US(gpu_rt, to[i] | 4)); NO("pass struct", US(gpu_pass, to[i] | 4));
+        NO("tex struct", US(gpu_tex_write, to[i] | 4)); NO("program", US(gpu_shader, to[i], 8, 0, 0, 0)); }
+    const cz_v3d_gl_draw_t wrong[] = { { .count = 0, .mode = CZ_V3D_PRIM_TRIANGLES }, { .count = 4, .mode = CZ_V3D_PRIM_TRIANGLES }, { .first = 65535, .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES }, { .first = ~0u - 2, .count = 6, .mode = CZ_V3D_PRIM_TRIANGLES },
+        { .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .how = CZ_V3D_HOW_FX, .fx = { .shader = CZ_V3D_FX_TEX, .tex = 5 } }, { .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .how = ~0u } };
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(wrong); i++) {
+        d[0] = wrong[i];
+        us_gpu_draw_t u = { .draws = (u64)d, .out = pic, .num_draws = 1, .w = 320, .h = 170 };
+        NO("draw", US(gpu_draw, &u)); }
+    d[0] = (cz_v3d_gl_draw_t){ .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES }; memset(&d[0].lit, 77, 1);
+    us_gpu_draw_t u = { .draws = (u64)d, .out = pic, .num_draws = 1, .w = 320, .h = 170 };
+    NO("bool 77", US(gpu_draw, &u));
+    d[0] = (cz_v3d_gl_draw_t){ .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES };
+    u.num_draws = ~0u; NO("4G draws", US(gpu_draw, &u));
+    u.num_draws = 1; u.w = 4096; NO("wide", US(gpu_draw, &u)); u.w = -16; NO("negative", US(gpu_draw, &u));
+    static const u32 counts[] = { 0x7fc00000, 0x7f800000, 0xbf800000, 0, 0x4f000000 };       /* nan inf -1 0 2^31 */
+    static const int at[] = { CZ_V3D_RTH_U_NSPH, CZ_V3D_RTH_U_NSAMP, CZ_V3D_RTH_U_NBOUNCE, CZ_V3D_RTH_U_FOG_STEPS };
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(at) * CZ_ARRAY_SIZE(counts); i++) {
+        uni[at[i % 4]] = counts[i / 4];
+        us_gpu_rt_t t = { .uniforms = (u64)uni, .out = pic, .fs_id = CZ_V3D_FS_RAYTRACE_HEAVY, .num_uniforms = CZ_V3D_RTH_UNIF_COUNT, .w = 320, .h = 170 };
+        NO("rt counts", US(gpu_rt, &t));
+        uni[at[i % 4]] = 0x3f800000; }
+    for (unsigned i = 0; i < 300; i++) {
+        for (int j = 0; j < 8; j++) code[j] = (u64)rand() << 42 ^ (u64)rand() << 21 ^ (u64)rand();
+        NO("random program", US(gpu_shader, code, 8, 0, 0, 0)); }
+    NO("huge program", US(gpu_shader, code, ~0ull, 0, 0, 0));
+    for (u64 id = 0; id < 200; id++) {
+        for (int op = GPU_TEX_FREE; op <= GPU_TEX_BUILD + 1; op++) NO("foreign texture", US(gpu_tex, op, id, 0, 0, 0));
+        us_gpu_tex_t x = { .px = (u64)uni, .tex = (int)id, .w = 1, .h = 1, .stride = 1 }; NO("foreign texture", US(gpu_tex_write, &x)); }
+    NO("texture", US(gpu_tex, GPU_TEX_NEW, ~0ull, 1)); NO("texture", US(gpu_tex, GPU_TEX_NEW, 0, 0));
+    NO("memory", US(gpu_mem, GPU_MEM_PICTURE, ~0ull)); NO("memory", US(gpu_mem, 7, 4096)); NO("memory", US(gpu_mem, 0, 0));
+    int n = 0; while (n < 1000 && US(gpu_mem, GPU_MEM_PICTURE, 1 << 20) > 0) n++;
+    if (n > 8) { bad++; P("attack: %d MiB of the V3D\n", n); }
+}
 static void app(void *arg)
 {
     cz_stat_t st;
@@ -112,6 +173,7 @@ static void app(void *arg)
     if (!full) { NO("mic", cz_mic_open(16000, 0)); NO("camera", cz_camera_open(NULL)); NO("clip", cz_clipboard_set("x", 1)); NO("net", cz_net_wait_ip(0));
         cz_ipaddr_t a; NO("dns", cz_dns_resolve_all("example.com", 0, &a, 1, 500)); NO("listen", cz_tcp_listen(8080, 1, &s)); }
     else { YES("mic", cz_mic_open(16000, 0)); cz_mic_close(); YES("camera", cz_camera_open(NULL)); cz_camera_close(); YES("clip", cz_clipboard_set("x", 1)); }
+    gpu(full);
     /* pointers of the kernel, and of nobody */
     static const u64 ptr[] = { 0, 8, 0x80000, 0x200000, 0x3f200000, 0x10000000, 0x40000000, CZ_USER_BASE - 8, 0x13ffffff8ull, CZ_USER_END, ~0ull, ~0ull - 4095, 1ull << 63, 0xffff000000000000ull };
     YES("open", cz_open("p", CZ_O_RDWR | CZ_O_CREAT, &f)); cz_write(f, "0123456789", 10);

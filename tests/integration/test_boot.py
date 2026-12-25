@@ -85,7 +85,8 @@ def selftest(ctx):
     r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT)
     check(os.path.exists(os.path.join(bdir, "kernel8.img")) and "OK " in r.stdout,
           "selftest build failed: " + r.stdout[-800:])
-    sd = ctx.sd_image("selftest")
+    # no apps: QEMU has no DMA for the card, so reading them keeps the CPU while the test times its sleeps
+    sd = ctx.sd_image("selftest", no_apps=True)
     g = Guest(os.path.join(bdir, "kernel8.img"), sd=sd, log_path=ctx.artifact("logs/selftest.log"))
     with g:
         m = g.wait(r"SELFTEST (PASSED|FAILED)", 90)

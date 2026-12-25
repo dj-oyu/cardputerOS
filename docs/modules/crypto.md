@@ -1,6 +1,6 @@
 # crypto (lib/crypto)
 
-Cryptographic primitives for SSH and key files, plus the system CSPRNG. Contract:
+Cryptographic primitives for SSH, key files and Tailscale, plus the system CSPRNG. Contract:
 `include/cz/crypto.h`. Everything except `random.c` / `cmd.c` is portable C (no kernel
 headers) and is built for both the target and the host test suite.
 
@@ -11,6 +11,7 @@ headers) and is built for both the target and the host test suite.
 | `chacha20.c` | ChaCha20, DJB variant (64-bit nonce + 64-bit counter). 4-way SIMD path (GCC/clang generic vectors -> NEON) for >= 256 bytes, scalar for the rest |
 | `poly1305.c` | Poly1305, 44-bit limbs with `unsigned __int128` (mul/umulh) |
 | `chachapoly.c` | `chacha20-poly1305@openssh.com` exactly as OpenSSH `cipher-chachapoly.c` |
+| `aead.c` | ChaCha20-Poly1305 of RFC 8439 and XChaCha20-Poly1305 (WireGuard, Noise and the cookie reply of `net/tailscale`) |
 | `aes.c` | AES-128/192/256 encrypt + CTR, constant-time bitsliced (BearSSL `aes_ct64` core, MIT) |
 | `legacy.c` | SHA-1, SHA-384, AES decryption + CBC + GCM, RSA (PKCS#1 v1.5 and PSS signatures, OAEP, key generation; 512–4096 bits), ECDSA / ECDH / key generation on P-256, P-384, P-521 (raw or DER signatures, RFC 6979 nonces): thin wrappers around BearSSL's constant-time code (`third_party/bearssl`, MIT; the 64-bit "i62"/"m64" implementations where `__int128` exists). Context sizes are checked against BearSSL at build time |
 | `curve25519.c` | X25519 / Ed25519 wrappers over Monocypher 4.0.2 (`third_party/monocypher`, own module) |
@@ -67,9 +68,10 @@ every 4 ms; the host build defines it as a no-op.
     RFC 7748 (5.2, 6.1, 1 and 1000 iterations; `CZ_CRYPTO_SLOW=1` adds 1,000,000), RFC 8032 7.1
     (including TEST 1024 with the 1023-byte message), FIPS-197 C.1-C.3, SP 800-38A F.5.1/3/5;
   * differential tests against Monocypher (ChaCha20 across 32-bit and 64-bit counter wrap, Poly1305, SHA-512);
+  * the RFC 8439 2.8.2 and XChaCha (draft A.3.1) messages, in-place use, every flipped bit refused with nothing written;
   * edge cases: tamper bit-flips, in-place operation, low-order X25519 points, S+L signatures, base64 errors, DRBG construction.
   * `xcheck.py` checks 1280 random cases against independent pure-Python references (`pyref.py`:
-    ChaCha20, Poly1305, OpenSSH chachapoly, X25519, Ed25519 from RFC 8032 section 6, AES) plus
+    ChaCha20, Poly1305, OpenSSH chachapoly, both AEADs, X25519, Ed25519 from RFC 8032 section 6, AES) plus
     hashlib/hmac/base64. It also uses OpenSSL when the `cryptography` package is installed
     (tried in a venv: passes).
   * `run.sh --openssh` fetches OpenSSH V_9_9_P1 `cipher-chachapoly.c`/`chacha.c`/`poly1305.c`

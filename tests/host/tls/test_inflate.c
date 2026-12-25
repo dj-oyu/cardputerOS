@@ -90,7 +90,7 @@ int main(void)
                     io_t io = run(w ? INFLATE_DEFLATE : INFLATE_GZIP, z, zl, 1 + rnd(3000), 1 << 30, &r);
                     if (r || io.outlen != sizes[s])
                         printf("kind %d size %zu st %d w %d: %d, %zu\n", kind, sizes[s], st, w, r, io.outlen);
-                    CHECK(r == 0 && io.outlen == sizes[s] && !memcmp(io.out, src, io.outlen));
+                    CHECK(r == 0 && io.outlen == sizes[s] && (!sizes[s] || !memcmp(io.out, src, io.outlen)));
                     free(io.out);
                     n++;
                 }

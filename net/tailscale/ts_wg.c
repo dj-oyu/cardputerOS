@@ -1,13 +1,11 @@
-/* Live WireGuard (wg0) lwIP netif + Direct UDP + DERP TLS 1.2 relay (ts_wg.c).
+/* Live WireGuard (wg0) lwIP netif + Direct UDP + DERP TLS relay (ts_wg.c).
  *
  * Uses vendored wireguardif.c (native lwIP UDP PCB for Direct UDP + DERP
- * fallback callback), mbedTLS 3.6.2 TLS 1.2 client, and nacl_box.c.
+ * fallback callback), the TLS client of net/tls, and nacl_box.c.
  * Tracks Direct UDP and DERP relay counters separately in t->perf. */
 #include "ts_priv.h"
 #include "wireguardif.h"
 #include "nacl_box.h"
-#include "mbedtls/base64.h"
-#include "mbedtls/ssl.h"
 #include "lwip/ip.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
@@ -16,6 +14,7 @@
 #include <cz/crypto.h>
 #include <cz/mem.h>
 #include <cz/net.h>
+#include <cz/tls.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -32,12 +31,8 @@ extern void wireguardif_network_rx(void *arg, struct udp_pcb *pcb, struct pbuf *
                                    const ip_addr_t *addr, u16_t port);
 
 typedef struct {
-    cz_sock_t *sk;
-    mbedtls_ssl_context ssl;
-    mbedtls_ssl_config conf;
-    bool tls_init;
+    cz_tls_t *tls;
     bool connected;
-    int read_timeout_ms;
     u8 server_key[32];
 } derp_conn_t;
 
@@ -52,61 +47,15 @@ static u64 g_last_periodic_ms;
 
 static const u8 k_disco_magic[6] = { 0x54, 0x53, 0xf0, 0x9f, 0x92, 0xac };
 
-static int cz_tls_rng(void *ctx, unsigned char *buf, size_t len)
-{
-    (void)ctx;
-    cz_random_bytes(buf, len);
-    return 0;
-}
-
-static int derp_bio_send(void *ctx, const unsigned char *buf, size_t len)
-{
-    derp_conn_t *d = ctx;
-    if (!d || !d->sk)
-        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
-    ssize_t n = cz_sock_write(d->sk, buf, len);
-    return n < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : (int)n;
-}
-
-static int derp_bio_recv(void *ctx, unsigned char *buf, size_t len)
-{
-    derp_conn_t *d = ctx;
-    if (!d || !d->sk)
-        return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
-    ssize_t n = cz_sock_read(d->sk, buf, len, d->read_timeout_ms);
-    if (n == 0)
-        return MBEDTLS_ERR_SSL_WANT_READ;
-    if (n < 0)
-        return MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
-    return (int)n;
-}
-
-static int derp_tls_write_all(derp_conn_t *d, const u8 *buf, size_t len)
-{
-    size_t off = 0;
-    while (off < len) {
-        int r = mbedtls_ssl_write(&d->ssl, buf + off, len - off);
-        if (r == MBEDTLS_ERR_SSL_WANT_WRITE || r == MBEDTLS_ERR_SSL_WANT_READ)
-            continue;
-        if (r <= 0)
-            return -CZ_EIO;
-        off += (size_t)r;
-    }
-    return 0;
-}
-
 static int derp_tls_read_exact(derp_conn_t *d, u8 *buf, size_t len, int timeout_ms)
 {
-    d->read_timeout_ms = timeout_ms;
     size_t got = 0;
     u64 deadline = cz_time_ms() + (u64)timeout_ms;
     while (got < len) {
-        int r = mbedtls_ssl_read(&d->ssl, buf + got, len - got);
-        if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
-            if (cz_time_ms() >= deadline)
-                return -CZ_ETIMEDOUT;
-            continue;
-        }
+        u64 now = cz_time_ms();
+        ssize_t r = cz_tls_read(d->tls, buf + got, len - got, now < deadline ? (int)(deadline - now) : 0);
+        if (r == -CZ_ETIMEDOUT)
+            return -CZ_ETIMEDOUT;
         if (r <= 0)
             return -CZ_EIO;
         got += (size_t)r;
@@ -117,22 +66,16 @@ static int derp_tls_read_exact(derp_conn_t *d, u8 *buf, size_t len, int timeout_
 static int derp_write_frame(derp_conn_t *d, u8 type, const u8 *payload, u32 len)
 {
     u8 hdr[5] = { type, (u8)(len >> 24), (u8)(len >> 16), (u8)(len >> 8), (u8)len };
-    if (derp_tls_write_all(d, hdr, 5) < 0)
+    if (cz_tls_write(d->tls, hdr, 5) < 0 || (len && payload && cz_tls_write(d->tls, payload, len) < 0) ||
+        cz_tls_flush(d->tls) < 0)
         return -CZ_EIO;
-    return (len && payload) ? derp_tls_write_all(d, payload, len) : 0;
+    return 0;
 }
 
 static void derp_close(void)
 {
-    if (g_derp.tls_init) {
-        mbedtls_ssl_free(&g_derp.ssl);
-        mbedtls_ssl_config_free(&g_derp.conf);
-        g_derp.tls_init = false;
-    }
-    if (g_derp.sk) {
-        cz_sock_close(g_derp.sk);
-        g_derp.sk = NULL;
-    }
+    cz_tls_close(g_derp.tls);
+    g_derp.tls = NULL;
     g_derp.connected = false;
 }
 
@@ -142,7 +85,7 @@ static int derp_handshake(const ts_ctx_t *t, const char *host)
     int rl = snprintf(req, sizeof(req),
         "GET /derp HTTP/1.1\r\nHost: %s\r\nUpgrade: DERP\r\n"
         "Connection: Upgrade\r\n\r\n", host);
-    if (derp_tls_write_all(&g_derp, (const u8 *)req, (size_t)rl) < 0)
+    if (cz_tls_write(g_derp.tls, req, (size_t)rl) < 0 || cz_tls_flush(g_derp.tls) < 0)
         return -CZ_EIO;
 
     u8 rbuf[512];
@@ -182,38 +125,17 @@ static int derp_connect(const ts_ctx_t *t)
     char host[64];
     int region = t->derp_region > 0 ? t->derp_region : 20;
     snprintf(host, sizeof(host), "derp%d.tailscale.com", region);
-    if (cz_tcp_connect(host, 443, 10000, &g_derp.sk) < 0)
+    /* The relay's certificate is not checked: it only carries WireGuard packets, which are
+     * encrypted and authenticated end to end. */
+    if (cz_tls_connect(host, 443, CZ_TLS_INSECURE, 10000, &g_derp.tls) < 0)
         return -CZ_EIO;
-
-    mbedtls_ssl_init(&g_derp.ssl);
-    mbedtls_ssl_config_init(&g_derp.conf);
-    g_derp.tls_init = true;
-    g_derp.read_timeout_ms = 10000;
-    if (mbedtls_ssl_config_defaults(&g_derp.conf, MBEDTLS_SSL_IS_CLIENT,
-                                    MBEDTLS_SSL_TRANSPORT_STREAM,
-                                    MBEDTLS_SSL_PRESET_DEFAULT) != 0)
-        goto fail;
-    mbedtls_ssl_conf_authmode(&g_derp.conf, MBEDTLS_SSL_VERIFY_NONE);
-    mbedtls_ssl_conf_rng(&g_derp.conf, cz_tls_rng, NULL);
-    if (mbedtls_ssl_setup(&g_derp.ssl, &g_derp.conf) != 0 ||
-        mbedtls_ssl_set_hostname(&g_derp.ssl, host) != 0)
-        goto fail;
-    mbedtls_ssl_set_bio(&g_derp.ssl, &g_derp, derp_bio_send, derp_bio_recv, NULL);
-
-    int hr;
-    while ((hr = mbedtls_ssl_handshake(&g_derp.ssl)) != 0) {
-        if (hr != MBEDTLS_ERR_SSL_WANT_READ && hr != MBEDTLS_ERR_SSL_WANT_WRITE)
-            goto fail;
+    if (derp_handshake(t, host) < 0) {
+        derp_close();
+        return -CZ_EIO;
     }
-    if (derp_handshake(t, host) < 0)
-        goto fail;
-
     g_derp.connected = true;
     CZ_LOGI(TS_WG_TAG, "DERP connected (%s)", host);
     return 0;
-fail:
-    derp_close();
-    return -CZ_EIO;
 }
 
 static err_t ts_derp_wg_tx(const uint8_t *peer_pubkey, const uint8_t *data, size_t len, void *ctx)
@@ -256,9 +178,7 @@ static err_t ts_udp_wg_tx(uint32_t dest_ip, uint16_t port, const uint8_t *data,
 
 static void key_to_b64(const u8 key[32], char out[48])
 {
-    size_t n = 0;
-    mbedtls_base64_encode((u8 *)out, 48, &n, key, 32);
-    out[n] = '\0';
+    cz_base64_encode(out, 48, key, 32);
 }
 
 static const ts_endpoint_t *pick_best_endpoint(const ts_peer_t *p, u32 local_ip)
@@ -452,10 +372,9 @@ static void derp_poll_once(ts_ctx_t *t, int wait_ms)
 {
     if (!g_derp.connected)
         return;
-    g_derp.read_timeout_ms = wait_ms;
     u8 hdr[5];
-    int r = mbedtls_ssl_read(&g_derp.ssl, hdr, 5);
-    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE)
+    ssize_t r = cz_tls_read(g_derp.tls, hdr, 5, wait_ms);
+    if (r == -CZ_ETIMEDOUT)
         return;
     if (r <= 0) {
         g_derp.connected = false;

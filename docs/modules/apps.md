@@ -160,21 +160,11 @@ Use `CZ_OXIDE_METRICS` for VM and I/O teardown counters.
 
 ### Preparing TLS files
 
-Public roots are optional SD data. Download a dated bundle from
-[curl CA Extract](https://curl.se/docs/caextract.html) and verify its digest.
-The helper pins the example below, filters unsupported signature hashes and
-stages the result outside the source tree. For a newer release supply its
-published hash with `--sha256`. The bundle uses MPL 2.0 and does not include
-all browser trust constraints. Keep the bundle and private keys out of Git.
-Python `cryptography` is needed on the build host for preparation and tests.
+Clients trust the system's list, `/sd/system/certs` ([tls.md](tls.md)), which `tools/mkimage.py` puts on the card. A
+`/sd/tools/node/ca.pem` replaces it for `node`: PEM certificates, every one of which must be a usable root. If that file is
+damaged, nothing is trusted. Kept connections notice a changed `ca.pem`, but not a changed system list. Keep private keys out of Git. The tests need Python `cryptography` on the build host.
 
-```sh
-curl -fL https://curl.se/ca/cacert-2026-12-03.pem -o build/node/cacert-2026-12-03.pem
-python3 lib/node/ca.py build/node/cacert-2026-12-03.pem build/node/tools/node/ca.pem
-```
-
-Place `ca.pem` in `/sd/tools/node/`. Run the `rotation` case from
-`tests/oxide/compat.py` on a disposable card to verify certificate and CRL
+Run the `rotation` case from `tests/oxide/compat.py` on a disposable card to verify certificate and CRL
 replacement. The fixture generates its own credentials.
 
 One cooperative loader per running VM services pending credential reads.
@@ -426,7 +416,7 @@ The bubble uses the OS font: the fonts bundled with ShapoGFX are ASCII only.
 See [build and test instructions](../../examples/zclaw/README.md).
 
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
-The matching czgit.app provides the shell commands to create or attach worktrees.
+The app czgit provides the shell commands to create or attach worktrees.
 From the shell, run `czgit checkout main radio` on an initialized repository.
 Ctrl+O offers /wt/ alongside the SD folders. Each worktree appears with its
 branch. From an SD document Ctrl+K opens the worktree picker directly. In Save As,
@@ -637,15 +627,12 @@ Each key goes through the API of the module that owns it, and the change applies
 
 ## czgit
 
-The SD user app packages the UI, shell commands, SQLite and VFS in one
-`/sd/apps/czgit.app`. Use a copy of the appmod SDK with the matching kernel
-image and app_exports.txt in its build directory. Run from this repository,
-with SDK set to the absolute path of that copy and CROSS set for the target:
+Part of the kernel (`apps/czgit`, `services/czgit`; `tools/build.py` adds `-D CZ_CZGIT`). Its tests:
 
 ~~~sh
-OUT="$SDK/build/preview"
-python3 "$SDK/tools/buildapp.py" -B "$OUT" userapps/czgit
-python3 tests/integration/czgit.py -B "$OUT" --user-app
+OUT=build/czgit
+python3 tools/build.py -B "$OUT" --strict
+python3 tests/integration/czgit.py -B "$OUT"
 python3 tests/integration/czgit_write.py -B "$OUT"
 python3 tests/integration/czgit_index.py -B "$OUT"
 python3 tests/integration/czgit_context.py -B "$OUT"
@@ -661,10 +648,7 @@ python3 tests/integration/czgit_edit_merges.py -B "$OUT"
 python3 tests/integration/czgit_commands.py -B "$OUT"
 ~~~
 
-The user app serializes SQLite calls with a mutex shared by shell and UI.
-The older built-in configuration (`-D CZ_CZGIT`) uses the czgit port and
-a dedicated worker. Use a kernel without the built-in czgit for SD loading,
-as built-in IDs take priority.
+Shell and UI reach SQLite through the port `czgit` and its one worker thread.
 
 ### Local history
 
@@ -1284,7 +1268,7 @@ From the workspace root on a PC with Git and Python, for example:
 
 ~~~sh
 python3 tools/czgit.py . "$OUT/project.db" feat/zcode-markdown --limit 5
-python3 tools/mkimage.py --emu --no-firmware --no-music -B "$OUT" -o "$OUT/project.img" --extra "$OUT/project.db=czgit.db" --extra "$OUT/apps/czgit.app=apps/czgit.app"
+python3 tools/mkimage.py --emu --no-firmware --no-music -B "$OUT" -o "$OUT/project.img" --extra "$OUT/project.db=czgit.db"
 ~~~
 
 Choose a fresh output filename. Select up to three local branches. The newest

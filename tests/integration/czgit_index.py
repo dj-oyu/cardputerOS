@@ -49,8 +49,7 @@ def read(path):
 with tempfile.TemporaryDirectory() as tmp:
     card = Path(tmp) / "index.img"
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
-                    "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'apps' / 'czgit.app'}=apps/czgit.app"], check=True)
+                    "--no-firmware", "-B", build, "-o", card], check=True)
     log = boot("czgit init", "czgit checkout main stable", "czgit branch rx main",
                "czgit worktree add agent rx", "cd wt/agent", "echo first > a", "echo two > b",
                "czgit add a missing", "czgit status --short", "echo temp > c",
