@@ -37,6 +37,7 @@ static u16 sky[CLOUD], sky_palette[256];
 #include "mini_river.h"
 #include "mini_sea.h"
 #include "mini_camp.h"
+#include "mini_tv.h"
 
 static int cached_light, camp_period;
 static cz_shapo_rig_t *rig;
@@ -97,7 +98,7 @@ static int say_end(void) { return CZ_MAX(0,say.lines-SAY_ROWS)*SAY_LINE; }
 
 static bool animated_sky(void)
 {
-    return mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C4;
+    return mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4;
 }
 
 static bool short_bubble(void)
@@ -282,6 +283,8 @@ static void paint_sky(const cz_shapo_surface_t *dst,void *user)
         river_light(dst,frame->tick);
     } else if (mini.skin==SKIN_C4)
         camp_scene(dst,frame->tick,camp_period,frame->initial);
+    else if (mini.skin==SKIN_C1)
+        tv_frame(dst,frame->tick,frame->initial);
     else sea_frame(dst,frame->tick,frame->initial);
 }
 
@@ -328,7 +331,7 @@ static void redraw_mini(void)
         int left=short_bubble()?132+MOON_X-HALF_STRIP:234;
         sky_strip(left,22+RIVER_Y,238-left,RIVER_END-RIVER_Y);
     }
-    if ((mini.skin==SKIN_A3 || mini.skin==SKIN_C4) && update_sky(now)) {
+    if ((mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4) && update_sky(now)) {
         // Leave the message text intact. The character pass restores its tail.
         sky_strip(132,49,188,15);
         sky_strip(132,64,106,4);

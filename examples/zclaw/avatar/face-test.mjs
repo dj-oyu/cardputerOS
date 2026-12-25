@@ -754,8 +754,8 @@ checkScan(21,false);
 console.log("C1 RGB565 scanline curves, peak and recovery passed");
 
 // All local schedule boundaries, including the midnight continuation.
-const selected=[2,4,7,9,11,12,13,14,15,16,17,19,20,24,25,26,27,30];
-const adIds=selected.slice(11),seen=new Set();
+const selected=[2,4,7,9,10,11,12,13,14,15,16,17,19,20,24,25,26,27,30];
+const adIds=selected.slice(12),seen=new Set();
 for(let sec=0;sec<86400;sec++){
     const id=tune(sec,true);
     seen.add(id);
@@ -768,6 +768,9 @@ assert.equal(tune(0,true),15);
 assert.equal(tune(30*60,true),16);
 assert.equal(tune(12*3600-1,false),4);
 assert.equal(tune(12*3600,true),7);
+assert.equal(tune(16*3600-1,false),9);
+assert.equal(tune(16*3600,true),10);
+assert.equal(tune(17*3600-1,false),10);
 configureSky({daylight:"auto",localMs:17*3600000});
 assert.equal(tune(localSeconds(),true),11);
 let painted=0,blits=0;
@@ -789,4 +792,23 @@ for(const id of selected){
     assert.ok(painted>cost);
     assert.equal(blits,24);
 }
-console.log("CZ-TV 24h schedule, 18 shots, ad breaks and 8 Hz cache passed");
+// A full BASIC 101 cycle, including the handoff to the drawing lesson.
+let screen=[];
+const lessonStage={...tvStage,fillRect(...args){
+    paintCall(...args);
+    assert.ok(args[2]>0 && args[3]>0);
+    screen.push(args);
+}};
+const lessonCtx={drawKeyed(src){assert.equal(src,lessonStage)}};
+function lessonFrame(tick){
+    screen=[];
+    broadcast(lessonCtx,lessonStage,10,tick/8);
+    return screen;
+}
+const firstLesson=lessonFrame(0);
+for(let tick=1;tick<192;tick++){
+    const frame=lessonFrame(tick);
+    if(tick===96)assert.notDeepEqual(frame,firstLesson);
+}
+assert.deepEqual(lessonFrame(192),firstLesson);
+console.log("CZ-TV 24h schedule, 19 shots, ad breaks and 8 Hz cache passed");

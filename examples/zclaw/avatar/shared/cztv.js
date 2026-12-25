@@ -148,6 +148,68 @@ function quiz(){
     q(139,53,140,36,157,44,7,W);q(157,44,172,51,151,63,7,W);
     box(147,62,7,8,W);dot(151,78,4,Y);
 }
+// 10: a prerecorded BASIC lesson. The listing and its output are graphics;
+// no interpreter or user terminal is involved. Keep it within 16 columns.
+const typeBits=[
+        0x7b6f,0x2c97,0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7249,0x7bef,0x7bcf,
+        0x2bed,0x6bae,0x7927,0x6b6e,0x79a7,0x79a4,0x796f,0x5bed,0x7497,
+        0x126f,0x5bad,0x4927,0x5fed,0x5ffd,0x7b6f,0x7be4,0x7b7b,0x7bad,
+        0x79cf,0x7492,0x5b6f,0x5b6a,0x5bfd,0x5aad,0x5a92,0x72a7,
+        0x5a00,0x0e38,0x2922,0x4494,0x000a
+];
+const typeKeys='0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"=(),';
+function typeLine(x,y,s,n,c,size=1){
+    for(let i=0;i<n && i<s.length;i++){
+        const k=typeKeys.indexOf(s[i]);
+        if(k<0)continue;
+        const bits=typeBits[k];
+        for(let j=0;j<5;j++){
+            const row=(bits>>(12-3*j))&7;
+            if(!row)continue;
+            const u=x+4*i*size,v=y+j*size;
+            if(row===5){box(u,v,size,size,c);box(u+2*size,v,size,size,c)}
+            else box(u+(row>=4?0:row>=2?size:2*size),v,(row===7?3:row===6||row===3?2:1)*size,size,c);
+        }
+    }
+}
+const lessons=[['10 PRINT "HELLO"','20 GOTO 10','RUN'],
+    ['10 FOR R=2 TO 8','20 CIRCLE(9,9),R','30 NEXT R','RUN']];
+const chalk=[M,Y,0xff9f87,W];
+function basic(){
+    const tick=Math.floor(t*8)%192,lesson=tick>=96?1:0,p=tick%96;
+    const lines=lessons[lesson],blue=0x4844a1;
+    sky(0x172254,0x28173d);
+    for(let x=10;x<294;x+=8)l(x,23,x,100,0x2c3060);
+    for(let y=26;y<101;y+=8)l(9,y,294,y,0x2c3060);
+    box(115,24,75,76,blue);
+    box(117,39,71,59,N);
+    typeLine(121,27,"BASIC",5,W,2);
+    box(162,27,18,10,Y);typeLine(165,29,"101",3,N);
+    // The opening holds the completed listing, also used with motion off.
+    let left=p<6?64:p-6;
+    for(let i=0;i<lines.length;i++){
+        const s=lines[i],y=42+i*7;
+        if(left<0)break;
+        typeLine(119,y,s,left,i===lines.length-1?W:chalk[i]);
+        if(left<=s.length && p%6<4)box(119+left*4,y,3,5,W);
+        left-=s.length+1;
+    }
+    box(117,70,71,2,blue);
+    const run=p<6?35:left;
+    if(run<0){
+        typeLine(121,80,"READY",5,0xabbbea);
+        box(121,90,Math.min(58,p),2,M);
+    }else if(!lesson){
+        for(let i=0;i<3 && i<=run/3;i++)
+            typeLine(122,74+i*8,"HELLO",5,chalk[(i+Math.floor(run/3))%4]);
+        typeLine(153,81,"RUN",3,W,2);
+    }else{
+        const radius=2+Math.min(6,Math.floor(run/4));
+        for(let r=radius;r>=2;r--)dot(136,85,r, r%2?M:blue);
+        dot(136,85,1,N);
+        typeLine(153,81,"R="+radius,3,Y,2);
+    }
+}
 function hero(){
     sky(0x492761,0xf27d51);dot(173,75,16,Y);city(91,N,0xe28d65);
     const y=54+4*sin(3*t);
@@ -416,12 +478,12 @@ function motel(){
 }
 // Keep IDs stable across the selection sheet, the schedule and replays.
 const shows={
-    2:forecast,4:forest,7:hosts,9:quiz,11:hero,12:rally,13:port,14:news,
+    2:forecast,4:forest,7:hosts,9:quiz,10:basic,11:hero,12:rally,13:port,14:news,
     15:orbit,16:noir,17:record,19:soda,20:flan,24:shoe,25:tape,26:noodles,27:laundry,30:motel
 };
 const ads=[19,20,24,25,26,27,30];
 // Local minute of day, programme ID. The last programme crosses midnight.
-const slots=[30,16,120,17,300,2,510,4,720,7,870,9,1020,11,1080,12,1170,13,1260,14,1350,15];
+const slots=[30,16,120,17,300,2,510,4,720,7,870,9,960,10,1020,11,1080,12,1170,13,1260,14,1350,15];
 export function tune(seconds,moving){
     if(moving&&seconds%300>=285)return ads[Math.floor(seconds/300)%ads.length];
     const minute=Math.floor(seconds/60);

@@ -270,7 +270,11 @@ function inputGuide(){
         case "romaji": return "Enter 確定  Esc 取消";
         case "hiragana": return "q カナ  l 英数  Shift 変換  Enter 送信";
         case "katakana": return "q かな  l 英数  Shift 変換  Enter 送信";
-        default: return labels[mode]+" "+(tree||"Ctrl+W 作業先")+" Shift+Tab";
+        default: {
+            // 38 columns at 8 px. Keep both shortcuts and the worktree suffix.
+            const name=tree.length>11?tree.slice(0,5)+"..."+tree.slice(-3):tree;
+            return "Shift+Tab "+labels[mode]+"  Ctrl+W "+(name||"作業先");
+        }
     }
 }
 export default function App(){
