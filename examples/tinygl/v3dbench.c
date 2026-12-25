@@ -140,7 +140,7 @@ static void emit_torus(int seg_u, int seg_v, float R, float r)
             torus_pt(u1, v0, R, r, p[1], n[1], c[1]);
             torus_pt(u1, v1, R, r, p[2], n[2], c[2]);
             torus_pt(u0, v1, R, r, p[3], n[3], c[3]);
-            static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+            static const int idx[6] = { 0, 2, 1, 0, 3, 2 };    /* counter-clockwise from outside */
             glBegin(GL_TRIANGLES);
             for (int k = 0; k < 6; k++) {
                 int j = idx[k];
