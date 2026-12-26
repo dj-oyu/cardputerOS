@@ -132,7 +132,7 @@ export function bindRig(scene,root="/sd/layers/"){
     baseSize=0;
     if(!scene.parts)return;
     const plate=scene.backdrop?null:scene.id;
-    if(!existsSync(root+(plate||scene.asset)+".spr"))return;
+    if((plate||scene.asset)&&!existsSync(root+(plate||scene.asset)+".spr"))return;
     const set=plate?{plate:readLayer(root+plate+".spr")}:{};
     for(const key of scene.parts)set[key]=readLayer(root+key+".spr");
     if(scene.prepare)scene.prepare(set);

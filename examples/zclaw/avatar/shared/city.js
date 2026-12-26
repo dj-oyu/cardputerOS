@@ -108,16 +108,16 @@ function citySky(height){
     clockDirty=true;
 }
 function two(n){return n<10?"0"+n:String(n)}
-function paintClock(){
-    pill(6,3,116,19,3,0x68ecff);
-    pill(7,4,114,17,2,0x071242);
-    c.drawLabel(two(clock.getUTCMonth()+1)+"/"+two(clock.getUTCDate()),12,5,40,0x9ef9ff,1);
-    rect(55,7,1,11,0x456aa2);
-    c.drawLabel(two(clock.getUTCHours())+":"+two(clock.getUTCMinutes()),60,6,60,0xffffff,2);
+function paintClock(x=6){
+    pill(x,3,116,19,3,0x68ecff);
+    pill(x+1,4,114,17,2,0x071242);
+    c.drawLabel(two(clock.getUTCMonth()+1)+"/"+two(clock.getUTCDate()),x+6,5,40,0x9ef9ff,1);
+    rect(x+49,7,1,11,0x456aa2);
+    c.drawLabel(two(clock.getUTCHours())+":"+two(clock.getUTCMinutes()),x+54,6,60,0xffffff,2);
 }
-export function fallbackClock(){
+export function fallbackClock(x){
     updateLight();
-    paintClock();
+    paintClock(x);
 }
 function cityStrips(height){
     if(!atlas){atlas=stageAtlas();sheet=atlas.getContext("2d")}

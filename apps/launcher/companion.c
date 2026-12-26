@@ -98,7 +98,7 @@ static int say_end(void) { return CZ_MAX(0,say.lines-SAY_ROWS)*SAY_LINE; }
 
 static bool animated_sky(void)
 {
-    return mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4;
+    return mini.skin==SKIN_B3 || mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4;
 }
 
 static bool short_bubble(void)
@@ -278,7 +278,15 @@ typedef struct { unsigned tick; bool initial; } sky_frame_t;
 static void paint_sky(const cz_shapo_surface_t *dst,void *user)
 {
     const sky_frame_t *frame=user;
-    if (mini.skin==SKIN_A2) {
+    if (mini.skin==SKIN_B3) {
+        for (int y=0;y<SKY_H;y++) {
+            u16 *row=cz_shapo_row(dst,y);
+            for (int x=0;x<SKY_W;x++) {
+                bool dot=y%4==0 && (x+y)%8==0;
+                row[x]=dot?CZ_RGB(52,98,233):CZ_RGB(218,244,255);
+            }
+        }
+    } else if (mini.skin==SKIN_A2) {
         if (frame->initial) river_paint(dst);
         river_light(dst,frame->tick);
     } else if (mini.skin==SKIN_C4)
@@ -293,7 +301,7 @@ static bool update_sky(u64 now)
 {
     static unsigned last;
     sky_frame_t frame={mini.motion?(unsigned)(now/160):0,cached_light<0};
-    if (!frame.initial && (frame.tick==last || !mini.motion || cz_pm_state()!=CZ_PM_ACTIVE))
+    if (!frame.initial && (mini.skin==SKIN_B3 || frame.tick==last || !mini.motion || cz_pm_state()!=CZ_PM_ACTIVE))
         return false;
     cz_shapo_t *surface=cz_shapo_wrap(sky,SKY_W,SKY_H);
     if (!surface) return false;

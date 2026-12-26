@@ -117,7 +117,7 @@ function showPage(){
 }
 function overlay(ctx){
     target(ctx);
-    fallbackClock();
+    fallbackClock(Sora.clockX);
     const x=Sora.homeX,edge=x<100?x+103:x;
     if(Sora===A3 || Sora===D3 || Sora===C1){
         const rim=Sora===A3?0xbda6ff:Sora===C1?0xffaa62:0x5eeac2;

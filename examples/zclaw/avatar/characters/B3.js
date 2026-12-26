@@ -1,12 +1,10 @@
-import {c,rect,dot,line,pill,oval,text,white,smile,badge} from "../shared/draw.js";
-import {faceOval,faceStroke,faceSprite} from "../shared/motion.js";
+import {c,bg,cache,rect,dot,line,pill,oval,text,smile,badge} from "../shared/draw.js";
+import {faceOval,faceStroke} from "../shared/motion.js";
 import {createPortrait} from "../shared/portrait.js";
 import {period} from "../shared/city.js";
 const {sin,cos,min,max,PI}=Math;
 const blue=0x0923e5;
-const page=[0xf0fbff,0xfffefc,0xfff3dc,0xc4d2fd];
-const shadow=[0xc9e7f9,0xf0f2ff,0xffc991,0x94a7e2];
-const reach=[94,47,151,83];
+const white=0xffffff;
 let expression="calm",listen=-1;
 function paper(){
     c.clear(0xfffdf8);
@@ -32,101 +30,133 @@ function bunny(t,m){
     badge("B3",blue,white);
 }
 
-// A window casts a longer diagonal shadow on the paper in the evening.
-function chatBackdrop(ctx){
-    const edge=reach[period];
-    ctx.clear(page[period]);
-    ctx.fillTriangle(0,0,edge,0,0,95,shadow[period]);
-    line(0,101,edge+10,0,shadow[period]);
-    ctx.fillTriangle(304,108,304-edge,108,304,69,shadow[period]);
-    ctx.fillTriangle(0,75,33,108,0,108,blue);
-    ctx.fillTriangle(304,108,304,84,280,108,blue);
-    line(0,68,39,107,blue);
-    line(275,107,303,79,blue);
+// Two spot inks on tinted paper. Leave the clock and caption clear.
+const paperTints=[0xe3f6ff,0xdaf4ff,0xffebd4,0xc6d4fc];
+const coral=0xff5052;
+let printed=-1;
+function printDots(ctx){
+    ctx.clear(paperTints[period]);
+    for(let y=0;y<108;y+=5){
+        const left=54-y*.55,right=158+y*.6;
+        for(let x=(y%2)*5;x<304;x+=10){
+            if(x<left || x>right && (x<190 || y<26 || y>86))
+                ctx.fillOval(x,y,0.8,0.8,blue);
+        }
+    }
 }
+function chatBackdrop(ctx){
+    if(printed!==period){printDots(bg);printed=period}
+    ctx.drawImage(cache,0,0,0,0,ctx.width,ctx.height);
+}
+let time=0,adjust=0;
 function motion(p,t){
     const joy=expression==="laugh"||expression==="happy";
-    p.x=(c.height===108?70:94)+2*sin(t*1.48);
-    p.y=(c.height===108?100:94)+2*sin(t*2.5)-(joy?2+2*cos(t*8):0);
-    p.yaw=.15*sin(t*1.48);
+    p.x=(c.height===108?102:94)+1.8*sin(t*1.48);
+    p.y=(c.height===108?98:94)+1.5*sin(t*2.5)-(joy?2+2*cos(t*8):0);
+    p.yaw=.1*sin(t*1.48);
     p.pitch=.05*cos(t*2.13);
-    p.roll=.04*sin(t*1.57)+(expression==="wink"||expression==="curious"?-.14:
-        expression==="puzzled"||expression==="think"?.13:0);
+    p.roll=.035*sin(t*1.57)+(expression==="wink"||expression==="curious"?-.1:
+        expression==="puzzled"||expression==="think"?.105:0);
 }
 function ear(p,t,s){
-    const droop=expression==="worry"?.24:expression==="shock"?-.1:0;
-    // The right ear pricks up first; the heavier left tip follows later.
     const age=t-listen-(s<0?.16:0);
-    const lift=listen>=0 && age>0 && age<.62 ? .19*sin(PI*age/.62)**2 : 0;
-    return s*(droop+(c.height===108?.2:0)+(s<0?.1:-.035)-lift+.045*sin(t*2.8+s));
+    const lift=listen>=0 && age>0 && age<.62 ? .24*sin(PI*age/.62)**2 : 0;
+    return s*((expression==="worry"?.18:expression==="shock"?-.12:0)-lift+.06*sin(t*2.8+s));
 }
 function drawEar(s){
-    // Leave the clock clear even when both the head and ear tilt.
-    const chat=c.height===108;
-    faceSprite("floppy",0,0,-s*(chat?70:82),chat?48:67,.86,.56);
+    // Double strokes join at the fold. The upright ear has a short forward fold.
+    for(let i=0;i<2;i++){
+        const ink=i?white:blue,w=i?23:30;
+        if(s<0){
+            faceStroke(-5,3,-13,-17,5,-44,w,ink);
+            faceStroke(5,-44,14,-38,23,-30,w-4,ink);
+        }else{
+            faceStroke(0,0,16,-25,33,2,w,ink);
+            faceStroke(33,2,45,21,45,37,w+4,ink);
+        }
+    }
+    if(s<0)faceStroke(7,-24,6,-28,7,-33,2,blue);
+}
+function shirt(){
+    faceOval(0,63,37,28,blue);
+    faceStroke(-16,33,-14,60,0,42,10,white);
+    faceStroke(16,33,14,60,0,42,10,white);
+    faceOval(0,58,2,2,white);
+}
+function glasses(side,yaw,pitch,m,blink){
+    const k=expression,y=-3-adjust*3;
+    faceStroke(-7,y,-1,y-4,7,y,4,blue);
+    const gaze=k==="puzzled"?-5:k==="focus"?0:4+2.8*sin(time*1.7)+yaw*13;
+    for(let s=-1;s<=1;s+=2){
+        const x=s*20;
+        faceOval(x,y,19,19,blue);
+        faceOval(x,y,15.8,15.8,white);
+        if(k==="deadpan" || blink>.82)
+            faceStroke(x-6,-3,x,-3,x+6,-3,3,blue);
+        else if(k==="laugh"||k==="happy"||k==="wink"&&s<0)
+            faceStroke(x-7,-1,x,-14,x+7,-1,3,blue);
+        else if(k==="smug")
+            faceStroke(x-6,-6,x,-4,x+6,-7,3,blue);
+        else{
+            const h=k==="shock"?8:k==="focus"?4:6;
+            faceOval(x+gaze,k==="think"?-10:-6,k==="shock"?6:4.5,max(1,h*(1-blink)),blue);
+        }
+        const slope=k==="worry"?4:k==="focus"?-4:k==="puzzled"?3*s:0;
+        const brow=(k==="curious"||k==="shock"?-28:-24)+s*1.5;
+        faceStroke(x-6*s,brow-slope,x,brow-5,x+5*s,brow+slope,2.5,blue);
+    }
+    faceOval(0,6,3.8,3.2,coral);
+}
+function paw(){
+    // The fingertip follows the outside of the left lens through contact.
+    const x=-48,y=29-33*adjust;
+    faceStroke(-52,62,-54,44,x,y+9,23,blue);
+    faceStroke(-52,62,-54,44,x,y+9,16,white);
+    for(let i=0;i<2;i++){
+        const ink=i?white:blue;
+        faceOval(x,y+10,i?10:13,i?11:14,ink);
+        if(i)faceStroke(x-2,y+13,-51,y+20,-51,y+22,11,white);
+        faceStroke(x-5,y+7,x-2,y-1,x+12,y-3,i?7:13,ink);
+    }
+    faceStroke(x-3,y+6,x+4,y+6,x+6,y+11,2,blue);
+    faceStroke(x-4,y+11,x,y+10,x+2,y+15,2,blue);
 }
 function face(side,yaw,pitch,m,blink){
     const k=expression;
-    faceOval(0,0,54,44,blue);
-    faceOval(0,0,49,39,0xffffff);
-    for(let s=-1;s<=1;s+=2){
-        const x=s*19;
-        if(k==="deadpan"||blink>.8)
-            faceStroke(x-6,-5,x,-5,x+6,-5,4,blue);
-        else if(k==="laugh"){
-            faceStroke(x+6*s,-11,x,-8,x-5*s,-5,4,blue);
-            faceStroke(x-5*s,-5,x,-2,x+6*s,0,4,blue);
-        }else if(k==="calm"||k==="wink"&&s<0)
-            faceStroke(x-7,-3,x,-16+10*blink,x+7,-3,4,blue);
-        else if(k==="smug")
-            faceStroke(x-6,-6,x,-4,x+6,-7,4,blue);
-        else{
-            const h=k==="shock"?9:k==="focus"?4:k==="happy"?8:6;
-            const gaze=k==="think"?3:k==="puzzled"?-2:0;
-            faceOval(x+gaze,k==="think"?-9:-5,k==="shock"?6:k==="happy"?5:4,max(1,h*(1-blink)),blue);
-            if(k==="happy"&&blink<.4)faceOval(x-1,-8,2,2,0xffffff);
-            if(k==="puzzled"||k==="curious"){
-                const y=k==="puzzled"?-17+4*s:-18;
-                faceStroke(x-6,y,x,y-6,x+6,y,3,blue);
-            }else if(k==="worry"||k==="focus"){
-                const slope=k==="focus"?-3:3;
-                faceStroke(x-6*s,-16-slope,x,-16,x+6*s,-16+slope,3,blue);
-            }
-        }
-        if(k!=="deadpan"&&k!=="focus")
-            for(let j=0;j<2;j++){
-                const u=s*(27+6*j);
-                faceStroke(u-2,9,u,5,u+2,1,3,blue);
-            }
-    }
-    if(k==="shock")faceOval(0,12,7,8+m*.6,blue);
-    else if(k==="curious")faceOval(0,12,4,4+m,blue);
-    else if(k==="think")faceOval(5,10,5,2+m,blue);
-    else if(k==="puzzled")faceStroke(-9,14,-3,6-m,6,10,4,blue);
-    else if(k==="worry")faceStroke(-9,16,0,3-m,9,16,4,blue);
-    else if(m||k==="laugh"||k==="happy"||k==="calm"){
-        const h=5+min(5,m)+(k==="laugh"?4:0);
-        // Flat upper lip and rounded chin-side arc share an opaque overlap.
-        faceOval(0,10,10,h,blue);
-        faceStroke(-8,10-h*.43,0,10-h*.43,8,10-h*.43,h*.77,blue);
-        if(h>8)faceOval(0,14,5,2,0x7fafff);
-    }else faceStroke(-7,9,0,k==="wink"||k==="smug"?18:9,7,k==="smug"?6:9,4,blue);
+    faceOval(0,0,52,42,blue);
+    faceOval(0,0,48.5,38.5,white);
+    // Hide the seams where the white ears meet the head.
+    faceOval(-23,-30,10,7,white);
+    faceOval(24,-30,9,7,white);
+    glasses(side,yaw,pitch,m,blink);
+    if(k==="calm"||k==="curious")faceOval(0,20,3,4+m,blue);
+    else if(k==="shock")faceOval(0,21,6,8+m*.6,blue);
+    else if(k==="think")faceOval(5,20,5,2+m,blue);
+    else if(k==="puzzled")faceStroke(-9,23,-3,15-m,6,19,3,blue);
+    else if(k==="worry")faceStroke(-9,25,0,12-m,9,25,3,blue);
+    else if(m||k==="laugh"||k==="happy"){
+        const h=4+min(4,m)+(k==="laugh"?3:0);
+        faceOval(0,21,9,h,blue);
+        if(h>6)faceOval(0,25,5,2,coral);
+    }else faceStroke(-7,19,0,k==="wink"||k==="smug"?28:19,7,k==="smug"?16:19,3,blue);
 }
 const portrait=createPortrait({
-    motion,contour:{radius:54,depth:14},
+    motion,contour:{radius:52,depth:14},
     layers:[
-        {asset:"shirt",parent:"world",x:94,y:147,
-            paint:()=>faceSprite("shirt",c.height===108?-24:0,0,78,50)},
-        {asset:"floppy",pair:true,x:13,y:-33,z:-9,angle:-.49,
-            rotate:ear,lift:()=>c.height===108?8:0,paint:drawEar},
-        {kind:"skin",z:6,paint:face}
+        {paint:shirt},
+        {pair:true,x:24,y:-30,z:-6,rotate:ear,paint:drawEar},
+        {kind:"skin",z:6,paint:face},
+        {parent:"face",paint:paw}
     ]
 });
 export default {
     id:"B3",label:"Hello!",background:paper,fallback:bunny,
-    homeX:192,asset:"floppy",chatBackdrop,parts:portrait.parts,
+    homeX:192,clockX:180,reset(){printed=-1},chatBackdrop,parts:portrait.parts,
     draw(t,m,blink){
         if(listen===-2)listen=t;
+        time=t;
+        const beat=listen>=0?t-listen:t%5.6-1;
+        adjust=beat<0||beat>1.45?0:sin(PI*min(1,beat/.5,(1.45-beat)/.5)/2)**2;
         portrait.draw(t,m*(.75+.45*sin(21*t)),blink);
     },
     setExpression(key){

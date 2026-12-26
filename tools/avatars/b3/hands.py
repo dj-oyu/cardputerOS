@@ -1,0 +1,55 @@
+"""Screen-space hand keys in the wrist frame. Each row is one continuous
+outer contour plus open crease lines ending at the valleys between digits."""
+from a12 import ease
+
+# Wrist, dorsal arch, index, middle, curled fingers, thenar pad, wrist.
+rest=[(13,-15),(37,-35,58,-24),(76,-17,77,-3),(77,6,70,6),
+      (82,22,70,27),(67,30,61,26),(63,40,54,40),(48,40,44,33),
+      (38,25,26,23),(2,32,-11,15)]
+reach=[(-17,-10),(-5,-48,6,-65),(28,-96,62,-93),(76,-89,62,-75),
+       (77,-75,72,-56),(70,-50,61,-51),(76,-34,64,-30),(58,-28,53,-34),
+       (47,-41,38,-40),(31,-14,17,10)]
+press=[(-18,1),(-39,-38,-30,-63),(-24,-84,1,-99),(18,-107,18,-91),
+       (18,-82,0,-72),(-4,-69,-7,-63),(23,-71,31,-47),(36,-27,17,-20),
+       (19,-13,17,-5),(18,-3,18,0)]
+# A second silhouette for the palm turning toward the viewer.
+face=[(-18,1),(-31,-40,-24,-64),(-17,-87,10,-99),(27,-106,28,-91),
+      (28,-83,10,-73),(5,-70,2,-64),(30,-66,35,-44),(37,-30,21,-24),
+      (22,-15,19,-6),(18,-3,18,0)]
+def mix(a,b,t):return [[x+(y-x)*t for x,y in zip(p,q)] for p,q in zip(a,b)]
+def pose(i,v):
+ rise=ease((i-8)/6)
+ contact=ease((i-14)/8)
+ a=mix(rest,reach,rise)
+ b=mix(face,press,v)
+ return mix(a,b,contact),rise,contact
+def right(i,v):
+ path,r,c=pose(i,v)
+ # The valley between index and middle moves up the palm during extension.
+ x,y=path[3][-2:]
+ first=[(x-26,y-13),(x-11,y-10,x,y)]
+ u,w=path[5][-2:]
+ second=[(u-24,w-16),(u-6,w-12,u,w)]
+ tip=path[7][-2:]
+ edge=path[5][-2:]
+ first=mix(first,[(edge[0]-6,edge[1]+6),(edge[0]-3,edge[1]+2,*edge)],c)
+ second=mix(second,[(-1,-49),(14,-59,28,-50)],c)
+ third=[(tip[0]-7,tip[1]-22),(tip[0]+3,tip[1]-16,*tip)]
+ return path,first,second,third,c
+left=[(-12,-15),(-35,-22,-47,-3),(-57,16,-44,16),(-41,16,-36,11),
+      (-54,34,-39,35),(-33,36,-26,29),(-38,47,-23,47),
+      (-3,42,5,30),(13,20,12,14)]
+def draw(j,i,v,body,line,oval,white):
+ if j:
+  body(*left,(-1,-1,-12,-15))
+  oval(0,0,18,18,white)
+  line(5,(-38,13),(-27,0,-25,-1))
+  line(5,(-28,31),(-19,23,-17,18))
+  line(4,(-19,-15),(-15,-14,-11,-10))
+ else:
+  path,a,b,d,c=right(i,v)
+  body(*path)
+  oval(0,0,18,18,white)
+  line(5,*a)
+  line(5,*b)
+  if c>.08:line(5*c,*d)
