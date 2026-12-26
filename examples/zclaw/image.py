@@ -8,7 +8,7 @@ import sys
 def extras(build):
     root = Path("examples/zclaw")
     art = root / "avatar"
-    files = ["lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
+    files = [f"{art}/layers/b3.rig=layers/b3.rig", f"{art}/layers/b3.parts=layers/b3.parts", "lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
              f"{art}/shared=zclaw/shared", f"{art}/sketch/spring.c=zclaw/spring.c"]
     for skin in "B1 A2 A3 B3 C1 C4 D3".split():
         files.append(f"{art}/characters/{skin}.js=zclaw/characters/{skin}.js")

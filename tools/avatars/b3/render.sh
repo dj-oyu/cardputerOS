@@ -41,6 +41,10 @@ if [[ $clip == A12 ]]; then
   fi
  done
 fi
-python3 -B "$src/dual.py" orbit "${extra[@]}" input | ./dual orbit > orbit.dat
+if [[ " $* " == *" --head-parts "* ]]; then
+ extra+=(--head-parts)
+else
+ python3 -B "$src/dual.py" orbit "${extra[@]}" input | ./dual orbit > orbit.dat
+fi
 python3 -B "$src/dual.py" orbit "${extra[@]}" --gaze "$mode"
 for f in gaze"$mode"-??.vg; do ./ink < "$f";done > "$clip-$mode.ppm"

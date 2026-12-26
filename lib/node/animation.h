@@ -182,7 +182,8 @@ static const char *surface(animation_t *a, int argc, const oxide_arg_t *argv)
         for (int j=CZ_MAX(-half,-cy); j<=CZ_MIN(half,l->h-1-cy); ++j) {
             int cx=(int)__builtin_floorf(p[2]/4096.f+j*(p[6]/4096.f)+.5f);
             int span=(int)(.5f+p[4]/4096.f*__builtin_sqrtf(1.f-(float)(j*j)/(half*half)));
-            if (cx+span<0 || cx-span>=l->w) continue;
+            /* A rounded zero half-span has no coverage, including both poles. */
+            if (!span || cx+span<0 || cx-span>=l->w) continue;
             cz_shapo_fill_rect(l->ctx,cx-span,cy+j,2*span+1,1,vector_color(p[7]),255);
         }
         break;

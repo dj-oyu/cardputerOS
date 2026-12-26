@@ -1,11 +1,11 @@
 import {c,bg,cache,rect,dot,line,pill,oval,text,smile,badge} from "../shared/draw.js";
-import {faceOval,faceStroke} from "../shared/motion.js";
-import {createPortrait} from "../shared/portrait.js";
+import {decodeMotion} from "../shared/b3-motion.js";
+import {readFileSync} from "node:fs";
 import {period} from "../shared/city.js";
 const {sin,cos,min,max,PI}=Math;
-const blue=0x0923e5;
+const blue=0x0825bd;
 const white=0xffffff;
-let expression="calm",listen=-1;
+let expression="calm";
 function paper(){
     c.clear(0xfffdf8);
     text(159,25,"HELLO!",0x143afa,3);
@@ -32,7 +32,6 @@ function bunny(t,m){
 
 // Two spot inks on tinted paper. Leave the clock and caption clear.
 const paperTints=[0xe3f6ff,0xdaf4ff,0xffebd4,0xc6d4fc];
-const coral=0xff5052;
 let printed=-1;
 function printDots(ctx){
     ctx.clear(paperTints[period]);
@@ -48,119 +47,249 @@ function chatBackdrop(ctx){
     if(printed!==period){printDots(bg);printed=period}
     ctx.drawImage(cache,0,0,0,0,ctx.width,ctx.height);
 }
-let time=0,adjust=0;
-function motion(p,t){
-    const joy=expression==="laugh"||expression==="happy";
-    p.x=(c.height===108?102:94)+1.8*sin(t*1.48);
-    p.y=(c.height===108?98:94)+1.5*sin(t*2.5)-(joy?2+2*cos(t*8):0);
-    p.yaw=.1*sin(t*1.48);
-    p.pitch=.05*cos(t*2.13);
-    p.roll=.035*sin(t*1.57)+(expression==="wink"||expression==="curious"?-.1:
-        expression==="puzzled"||expression==="think"?.105:0);
+
+// Pack order follows portrait.py. The expression is the only user-facing cue.
+const ids=["A12","A09","A03","A11","A02","A02B","A05","A06","A07"];
+const cues={calm:1,curious:4,think:0,puzzled:7,happy:8,laugh:2,smug:3,
+    wink:5,focus:6,shock:1,worry:1,deadpan:1};
+let clips,epoch=-1,action=1;
+function load(){
+    const bytes=readFileSync("/sd/layers/b3.rig"),list=[];
+    let i=0;
+    for(let n=0;n<ids.length;n++){
+        const len=bytes[i]+256*bytes[i+1];
+        i+=2;
+        const clip=decodeMotion(bytes.subarray(i,i+len));
+        if(!clip.headParts)throw Error("Expected B3R5");
+        list.push(clip);
+        i+=len;
+    }
+    if(i!==bytes.length)throw Error("Bad B3 motion pack");
+    return list;
 }
-function ear(p,t,s){
-    const age=t-listen-(s<0?.16:0);
-    const lift=listen>=0 && age>0 && age<.62 ? .24*sin(PI*age/.62)**2 : 0;
-    return s*((expression==="worry"?.18:expression==="shock"?-.12:0)-lift+.06*sin(t*2.8+s));
+let rows,s,ox,oy,x,y,u,v;
+function X(j){return ox+s*rows[12*j+7]}
+function Y(j){return oy+s*rows[12*j+8]}
+function bind(j){
+    x=X(j);y=Y(j);u=s*rows[j*12+9];v=s*rows[j*12+10];
 }
-function drawEar(s){
-    // Double strokes join at the fold. The upright ear has a short forward fold.
-    for(let i=0;i<2;i++){
-        const ink=i?white:blue,w=i?23:30;
-        if(s<0){
-            faceStroke(-5,3,-13,-17,5,-44,w,ink);
-            faceStroke(5,-44,14,-38,23,-30,w-4,ink);
-        }else{
-            faceStroke(0,0,16,-25,33,2,w,ink);
-            faceStroke(33,2,45,21,45,37,w+4,ink);
+// Keep the open mouth rounded even at a projected radius of two pixels.
+function openMouth(a,b,m){
+    const p=layers[100],stretch=1+.4*m;
+    c.drawSprite(p.data,x+u*(a+p.a)-v*(b+p.b*stretch),y+v*(a+p.a)+u*(b+p.b*stretch),
+        p.w*s,p.h*s*stretch,Math.atan2(v,u));
+}
+function curve(a,b,d,e,f,g,w,color){
+    c.strokeQuad(x+u*a-v*b,y+v*a+u*b,x+u*d-v*e,y+v*d+u*e,x+u*f-v*g,y+v*f+u*g,s*w,color);
+}
+function bar(a,b,d,e,w,color){
+    c.strokeQuad(a,b,(a+d)*.5,(b+e)*.5,d,e,w*s,color);
+}
+
+const views=[0,10,13,15,17,19,21,23,26,32];
+let layers,gaze,handCues;
+function loadParts(){
+    const bytes=readFileSync("/sd/layers/b3.parts");
+    const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    let at=0;
+    const list=[],eyes=[];
+    for(let i=0;i<58+2*(views.length-1)+24+1;i++){
+        const a=data.getInt16(at,true)/2,b=data.getInt16(at+2,true)/2;
+        const w=data.getUint16(at+4,true),h=data.getUint16(at+6,true);
+        const end=at+8+4*w*h;
+        if(!w||!h||end>bytes.length)throw Error("Bad B3 part");
+        list.push({a,b,w:w*3,h:h*3,data:bytes.buffer.slice(bytes.byteOffset+at+4,bytes.byteOffset+end)});
+        at=end;
+        if(i>=3&&i<=21&&i%2){
+            for(let j=0;j<4;j++,at+=2)eyes.push(data.getInt16(at,true)/16);
         }
     }
-    if(s<0)faceStroke(7,-24,6,-28,7,-33,2,blue);
+    if(at+2*96*(ids.length-4)!==bytes.length)throw Error("Invalid B3 art");
+    handCues=new Uint8Array(bytes.buffer.slice(bytes.byteOffset+at,bytes.byteOffset+bytes.length));
+    layers=list;gaze=eyes;
 }
-function shirt(){
-    faceOval(0,63,37,28,blue);
-    faceStroke(-16,33,-14,60,0,42,10,white);
-    faceStroke(16,33,14,60,0,42,10,white);
-    faceOval(0,58,2,2,white);
+function stamp(index,scale=1){
+    const p=layers[index];
+    c.drawSprite(p.data,x+scale*(u*p.a-v*p.b),y+scale*(v*p.a+u*p.b),
+        p.w*s*scale,p.h*s*scale,Math.atan2(v,u));
 }
-function glasses(side,yaw,pitch,m,blink){
-    const k=expression,y=-3-adjust*3;
-    faceStroke(-7,y,-1,y-4,7,y,4,blue);
-    const gaze=k==="puzzled"?-5:k==="focus"?0:4+2.8*sin(time*1.7)+yaw*13;
-    for(let s=-1;s<=1;s+=2){
-        const x=s*20;
-        faceOval(x,y,19,19,blue);
-        faceOval(x,y,15.8,15.8,white);
-        if(k==="deadpan" || blink>.82)
-            faceStroke(x-6,-3,x,-3,x+6,-3,3,blue);
-        else if(k==="laugh"||k==="happy"||k==="wink"&&s<0)
-            faceStroke(x-7,-1,x,-14,x+7,-1,3,blue);
-        else if(k==="smug")
-            faceStroke(x-6,-6,x,-4,x+6,-7,3,blue);
-        else{
-            const h=k==="shock"?8:k==="focus"?4:6;
-            faceOval(x+gaze,k==="think"?-10:-6,k==="shock"?6:4.5,max(1,h*(1-blink)),blue);
-        }
-        const slope=k==="worry"?4:k==="focus"?-4:k==="puzzled"?3*s:0;
-        const brow=(k==="curious"||k==="shock"?-28:-24)+s*1.5;
-        faceStroke(x-6*s,brow-slope,x,brow-5,x+5*s,brow+slope,2.5,blue);
+function feature(index,a,b,scale=1){
+    const cx=x,cy=y;
+    x+=a*u-b*v;y+=a*v+b*u;
+    stamp(index,scale);
+    x=cx;y=cy;
+}
+function viewIndex(frame){
+    let n=0;
+    while(n+1<views.length && frame*2>=views[n]+views[n+1])n++;
+    return n;
+}
+function face(head,yaw,m,blink,t,n){
+    for(let j=0;j<2;j++){
+        bind(8);
+        const a=(j?37:-86)+yaw*14,b=j?-190:-163;
+        x+=u*a-v*b;y+=v*a+u*b;
+        u=s*(j?head.rightU:head.leftU);v=s*(j?head.rightV:head.leftV);
+        x+=yaw*(24*u-8*v);y+=yaw*(24*v+8*u);
+        stamp(j);
     }
-    faceOval(0,6,3.8,3.2,coral);
-}
-function paw(){
-    // The fingertip follows the outside of the left lens through contact.
-    const x=-48,y=29-33*adjust;
-    faceStroke(-52,62,-54,44,x,y+9,23,blue);
-    faceStroke(-52,62,-54,44,x,y+9,16,white);
-    for(let i=0;i<2;i++){
-        const ink=i?white:blue;
-        faceOval(x,y+10,i?10:13,i?11:14,ink);
-        if(i)faceStroke(x-2,y+13,-51,y+20,-51,y+22,11,white);
-        faceStroke(x-5,y+7,x-2,y-1,x+12,y-3,i?7:13,ink);
-    }
-    faceStroke(x-3,y+6,x+4,y+6,x+6,y+11,2,blue);
-    faceStroke(x-4,y+11,x,y+10,x+2,y+15,2,blue);
-}
-function face(side,yaw,pitch,m,blink){
+    bind(8);
+    stamp(2+2*n);
+    x=ox+head.glassesX*s;y=oy+head.glassesY*s;
+    stamp(3+2*n);
+    bind(8);
     const k=expression;
-    faceOval(0,0,52,42,blue);
-    faceOval(0,0,48.5,38.5,white);
-    // Hide the seams where the white ears meet the head.
-    faceOval(-23,-30,10,7,white);
-    faceOval(24,-30,9,7,white);
-    glasses(side,yaw,pitch,m,blink);
-    if(k==="calm"||k==="curious")faceOval(0,20,3,4+m,blue);
-    else if(k==="shock")faceOval(0,21,6,8+m*.6,blue);
-    else if(k==="think")faceOval(5,20,5,2+m,blue);
-    else if(k==="puzzled")faceStroke(-9,23,-3,15-m,6,19,3,blue);
-    else if(k==="worry")faceStroke(-9,25,0,12-m,9,25,3,blue);
-    else if(m||k==="laugh"||k==="happy"){
-        const h=4+min(4,m)+(k==="laugh"?3:0);
-        faceOval(0,21,9,h,blue);
-        if(h>6)faceOval(0,25,5,2,coral);
-    }else faceStroke(-7,19,0,k==="wink"||k==="smug"?28:19,7,k==="smug"?16:19,3,blue);
+    for(let j=0;j<2;j++){
+        const idx=4*n+2*j;
+        const neutral=action!==0&&action!==3;
+        const q=neutral?(j?55:-54)+2*sin(t*1.7):gaze[idx];
+        const z=neutral?(j?-101:-85):gaze[idx+1];
+        if(blink>.8||k==="deadpan")curve(q-14,z,q,z,q+14,z,7,blue);
+        else if(k==="happy"||k==="laugh"||(!j&&k==="wink"))curve(q-16,z+6,q,z-18,q+16,z+6,7,blue);
+        else feature(54,q,z,k==="shock"?.65:1-.14*yaw);
+    }
+    const a=9+90*yaw,b=-62-25*yaw;
+    feature(55,a,b);
+    if(k==="worry"||k==="puzzled")curve(a-12,b+47,a,b+28,a+12,b+47,6,blue);
+    else if(k==="smug"||k==="wink"||k==="happy")curve(a-13,b+36,a,b+54,a+13,b+34,6,blue);
+    else if(m||k==="shock"||k==="laugh")openMouth(a+4,b+41,m);
+    else feature(56,a+4,b+41);
+    curve(-94+53*yaw,-158-1*yaw,-83+52*yaw,-176-8*yaw,-61+51*yaw,-175-10*yaw,6,blue);
+    curve(6+21*yaw,-175-17*yaw,19+15*yaw,-187-21*yaw,33+19*yaw,-177-29*yaw,6,blue);
 }
-const portrait=createPortrait({
-    motion,contour:{radius:52,depth:14},
-    layers:[
-        {paint:shirt},
-        {pair:true,x:24,y:-30,z:-6,rotate:ear,paint:drawEar},
-        {kind:"skin",z:6,paint:face},
-        {parent:"face",paint:paw}
-    ]
-});
+// Mesh columns 1 and 4 are pinned to the shoulder and elbow. Keep the
+// rounded ends at their rest width even as the arm points at the camera.
+const armGrid=new Int16Array(6*2*2);
+function upper(j){
+    const p=layers[57],ax=X(j),ay=Y(j),dx=X(j+2)-ax,dy=Y(j+2)-ay;
+    const length=Math.sqrt(dx*dx+dy*dy);
+    const ux=length>0?dx/length:0,uy=length>0?dy/length:1;
+    const cap=s*p.w/5,half=s*p.h/2;
+    for(let i=0;i<=5;i++){
+        const along=i===0?-cap:i===5?length+cap:(i-1)*length/3;
+        const cx=ax+ux*along,cy=ay+uy*along;
+        armGrid[2*i]=Math.round(16*(cx+uy*half));
+        armGrid[2*i+1]=Math.round(16*(cy-ux*half));
+        armGrid[12+2*i]=Math.round(16*(cx-uy*half));
+        armGrid[13+2*i]=Math.round(16*(cy+ux*half));
+    }
+    c.drawSpriteMesh(p.data,armGrid.buffer,5,1);
+}
+function lower(j,frame,yaw,grip=0){
+    const a=X(2+j),b=Y(2+j);
+    bind(4+j);
+    bar(a,b,x,y,54,blue);
+    if(action===0||action>=4){
+        // Rejoin the exposed upper arm and forearm after the outer ink.
+        // The blue sleeve and its trim stay underneath the collar.
+        const dx=X(j)-a,dy=Y(j)-b;
+        const length=Math.sqrt(dx*dx+dy*dy)/s;
+        const radius=min(20,(length-60)*.85);
+        if(radius>0){
+            const reach=max(0,.48-radius/length);
+            bar(a,b,a+dx*reach,b+dy*reach,2*radius,white);
+        }
+    }
+    let index=22+j+(yaw>.7?2:0);
+    if(action===2){index=34+2*(Math.round(frame/3)%8)+j;u=s;v=0}
+    if(!j&&action===0&&frame>=7)index=26+min(7,Math.round((frame-8)/2));
+    if(grip)index=grip&127;
+    stamp(index,action===2||index>=76?1:.96);
+    bar(a,b,x,y,36,white);
+}
+// Project the editable shirt across ribs, lumbar joint and pelvis.
+const grid=new Int16Array(9*3*2);
+function torso(yaw){
+    const p=layers[50];
+    for(let i=0;i<=8;i++){
+        const dy=p.b+(i/8-.5)*p.h;
+        const f=dy<592?max(0,(dy-478)/114):min(2,1+(dy-592)/72);
+        const lo=f<1?11:10,hi=lo-1,t=f<1?f:f-1;
+        const cy=lo===11?478+t*114:592+t*72;
+        const cx=lo===11?196+7*t:203;
+        const k=lo*12+9;
+        const r=s*(rows[k]*(1-t)+rows[k-12]*t),q=s*(rows[k+1]*(1-t)+rows[k-11]*t);
+        // A12: the placket turns farther than the silhouette. The far
+        // sleeve stays behind the chest as the side seam rolls across it.
+        const turn=action===0?yaw:0;
+        const chest=max(0,1-Math.abs(dy-500)/170);
+        for(let j=0;j<3;j++){
+            const shift=j===1?35+7*chest:j===2?25*chest:12;
+            const a=(p.a+(j-1)*p.w*.5-cx)*(1-.15*yaw)+turn*shift;
+            // The art study extends the skirt past the portrait crop.
+            const b=dy-cy+max(0,dy-690)*1.8;
+            grid[6*i+2*j]=Math.round(16*(X(lo)*(1-t)+X(hi)*t+r*a-q*b));
+            grid[6*i+2*j+1]=Math.round(16*(Y(lo)*(1-t)+Y(hi)*t+q*a+r*b));
+        }
+    }
+    c.drawSpriteMesh(p.data,grid.buffer,2,8);
+}
+function collar(yaw,n){
+    if(action===0&&n){
+        const far=58+2*(n-1);
+        bind(7);stamp(far);
+        bind(6);stamp(far+1);
+        return;
+    }
+    bind(6);
+    x=(x+X(7))*.5;y=(y+Y(7))*.5;
+    stamp(53);
+    bind(7);stamp(52,1-yaw*.23);
+    bind(6);stamp(51);
+}
+function prepare(){
+    if(!clips)clips=load();
+    if(!layers)loadParts();
+}
+function draw(t,m,blink){
+    if(epoch<0)epoch=t;
+    const elapsed=max(0,t-epoch),clip=clips[action],duration=clip.frames/clip.fps;
+    const time=action===0?min(elapsed,max(0,2*duration-elapsed)):elapsed%duration;
+    const turn=action===0?min(1,max(0,(time*24-4)/26)):0;
+    const yaw=action===3?1:turn*turn*turn*(10-15*turn+6*turn*turn);
+    rows=clip.pose(c,time);
+    const frame=time*24,large=c.height>108;
+    // Frame the longer takes to include the wrist and hip extrema.
+    const scale=action<2?.8:action===3||action===6||action===8?.704:.76;
+    const zoom=(large?1.39:1)*108/(action===0?365:action===1?475:action===2?428:action===3?504:action===7?552:510);
+    s=scale*zoom;
+    ox=98+zoom*((action===3?-44:0)+240-195*scale-(action===0||action===1?247:242));
+    oy=zoom*((action<2?49:action===8?81:51)-(action===0?125:action===1?48:action===2?95:action===3?118:66));
+    bar(X(8),Y(8)-4*s,(X(6)+X(7))*.5,(Y(6)+Y(7))*.5,54,blue);
+    const view=viewIndex(action===0?frame:action===3?32:0);
+    if(action>=4){
+        const at=2*((action-4)*96+Math.floor(frame));
+        const near=handCues[at],far=handCues[at+1];
+        upper(1);
+        if(far&128)lower(1,frame,yaw,far);
+        if(near&128){upper(0);lower(0,frame,yaw,near)}
+        torso(yaw);
+        if(!(near&128))upper(0);
+        collar(yaw,view);
+        if(action===5)lower(1,frame,yaw,far); // A02B rests this hand on the hip
+        face(clip.headParts(),yaw,m,blink,t,view);
+        if(!(far&128)&&action!==5)lower(1,frame,yaw,far);
+        if(!(near&128))lower(0,frame,yaw,near);
+        return;
+    }
+    upper(1);
+    if(action===3||action===0)lower(1,frame,yaw);
+    if(action===3)upper(0);
+    torso(yaw);
+    if(action!==3)upper(0);
+    collar(yaw,view);
+    if(action===1)lower(1,frame,yaw);
+    face(clip.headParts(),yaw,m,blink,t,view);
+    if(action===2)lower(1,frame,yaw);
+    lower(0,frame,yaw);
+}
 export default {
     id:"B3",label:"Hello!",background:paper,fallback:bunny,
-    homeX:192,clockX:180,reset(){printed=-1},chatBackdrop,parts:portrait.parts,
-    draw(t,m,blink){
-        if(listen===-2)listen=t;
-        time=t;
-        const beat=listen>=0?t-listen:t%5.6-1;
-        adjust=beat<0||beat>1.45?0:sin(PI*min(1,beat/.5,(1.45-beat)/.5)/2)**2;
-        portrait.draw(t,m*(.75+.45*sin(21*t)),blink);
-    },
+    homeX:192,clockX:180,reset(){printed=-1;epoch=-1},parts:[],prepare,backdrop:chatBackdrop,chatBackdrop,draw,
     setExpression(key){
-        listen=key==="curious"||key==="think"?-2:-1;
         expression=key;
-    }
+        const next=cues[key]??1;
+        if(next!==action){action=next;epoch=-1}
+    },
+    get motionId(){return ids[action]}
 };

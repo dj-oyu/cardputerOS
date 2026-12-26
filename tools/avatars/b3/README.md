@@ -87,7 +87,7 @@ Edit parts individually in make_parts.py and constraints in dual.py and
 reel.py. The clip compiler folds static children into the local vector
 paths of their parents. Sleeve vertices use a rest point, a length term
 and a curvature term. Keep those shapes affine in length and depth.
-The player uses 18 poseRig rows. Each frame contains 108 bytes of keys,
+The legacy player mode uses 18 poseRig rows. Each frame contains 108 bytes of keys,
 6 bytes of pocket correction and two bytes of sleeve depth. A 26-byte
 header includes the parent table. Clips with a sliding buckle (A07)
 use B3R3 with one extra signed byte per frame in half-pixel units
@@ -95,6 +95,51 @@ relative to the initial buckle. Other clips remain B3R2. The full host
 drawing projects the placket and button centers using world yaw at the
 rib cage, lumbar joint and pelvis. Test with
 `python3 -B tools/avatars/b3/test_bake.py`.
+
+### Head attachments (B3R5, default CLI export)
+
+    python3 -B tools/avatars/b3/bake.py A11 build/b3/parts
+    bash tools/avatars/b3/render.sh dance A11 --d2 --contacts --head-parts
+    bash tools/avatars/b3/render.sh B --contacts --head-parts
+
+The editable sources retain all controls. In the 12-row playback rig the
+glasses and ears are rigid attachments on head row 8. The 21-byte header
+contains 12 parent indices and a buckle flag after the common eight bytes.
+Each frame is 32 signed shorts, a little-endian attachment word, and the
+same eight bytes for clothes plus an optional sliding-buckle byte. The word
+holds signed glasses Y (low 10 bits, 1/16 unit), left ear and right ear
+(11 bits each, 1/4096 radian). Out-of-range motion fails at bake time.
+A normal 96-frame clip occupies 7,317 bytes. The 12-row buffer is 576 bytes.
+
+After pose(), headParts() returns a reused object with the projected
+glasses origin and both ear direction vectors. Rotate each ear about its
+own illustrated hinge. The on-device outfit study draws no face and skips
+this calculation. The full host review (--head-parts) uses Node, the same
+JS decoder, and the native dual executable. It projects these attachments
+before drawing the full illustration. The 22-row host editing file stays
+separate. Use --legacy with bake.py for 18 bones.
+
+### Experimental 15-bone export
+
+    python3 -B tools/avatars/b3/bake.py A11 build/b3/compact-a11 --compact
+
+B3R4 keeps the editable hierarchy intact. It drops the identity root and
+adds each quantized clavicle translation to its shoulder and collar leaf.
+The remaining 15 joints retain their order. The 24-byte header contains the
+usual eight bytes, 15 parent indices and a sliding-buckle flag. Each frame
+has 35 signed shorts in joint order (four XY pairs, five XYZ triples,
+glasses Y, three XYZ triples and two ear angles), the same eight bytes of
+pocket and cuff data, and the optional signed slide byte. Z denotes angle.
+Fixed zero fields and nonrotating parents are checked at export. Use the
+generated player with this clip. B3R2 and B3R3 remain readable.
+
+For 96 frames the file shrinks from 11,162 to 7,512 bytes (11,258 to
+7,608 with slide). The JS pose buffer drops from 864 to 720 bytes.
+The native bridge still allocates a fixed 24-bone arena. The preview
+only draws the outfit study. These are not whole-avatar RAM or FPS figures.
+Run test_bake.py with Node available to compare both players' input keys
+and outfit commands. The JS test supplies matching transforms as a fixture,
+so native pose interpolation needs a separate bridge check.
 
 ## A03 arm dynamics comparison
 
@@ -205,3 +250,34 @@ fixed relief model (joint depth scaled to 0.5 in frontal space, with
 unchanged pad radii). Mirror once and orbit both by the torso camera yaw
 of 1.04 radians. No view-dependent scaling or per-side yaw is applied.
 The relief is an illustration adjustment after the MuJoCo contact solve.
+
+### Live B3 portrait
+
+Run `python -B tools/avatars/b3/portrait.py` from the repository root after
+editing the motion sources. The checked-in `avatar/layers/b3.rig` contains
+nine length-prefixed B3R5 tracks in A12, A09, A03-physics, A11, A02,
+A02B, A05, A06, A07 order.
+Both image.py and avatar/demo.py install it as /sd/layers/b3.rig.
+The B3 character lazily loads the tracks and calls Canvas.poseRig every
+frame. The accompanying b3.parts stores premultiplied BGRA attachments.
+Regenerate from build/b3 after the contacts and D2 studies with
+`python -B ../../tools/avatars/b3/portrait_parts.py` (Pillow), then run
+portrait.py again to incorporate the matching wrist anchors.
+The pack holds two ears, ten pairs of head and spectacle contours with
+gaze points, 28 hand shapes, a shirt, three collar pieces, three facial details and one shared upper arm.
+Nine additional pairs of A12 collar folds follow the two clavicle pins.
+The remaining parts are 24 representative D2 fists and a rounded mouth.
+The last 960 bytes select the hand shapes for the five additional dances
+per frame and side. Bit 7 puts the arm behind the chest.
+The shirt spans the ribs, lumbar and hip joints on a 2 by 8 mesh.
+During A12 the centre column turns farther than the seam. Draw the far arm
+before the chest, the near shoulder before both collar folds, and the
+exposed elbow, forearm and fingers in front of the face. Preserve this
+order through both the approach and the return.
+portrait_parts.py composites the pen, pocket, belt and buckle into this
+texture in the rest pose. The upper arm includes the sleeve and piping.
+Its 5 by 1 mesh pins the first and last internal columns to the shoulder
+and elbow. The two 42-unit caps retain their shape while the middle stretches.
+Regenerate the SD with the matching JS and b3.parts together.
+The head and hand samples switch at discrete angles. A12 reverses after
+the lift to return to rest. The live expression controls the eyes and mouth.

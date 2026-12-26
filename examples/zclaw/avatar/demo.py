@@ -28,6 +28,7 @@ def card(b,sd,key=None,stage=False,config=None):
         extras += ["--extra",f"{key}=avatar.key"]
     if config:
         extras += ["--extra",f"{config}=zclaw/config.json"]
+    extras += ["--extra",f"{here}/layers/b3.rig=layers/b3.rig","--extra",f"{here}/layers/b3.parts=layers/b3.parts"]
     for sprite in sorted((here/"layers").glob("*.spr")):
         if sprite.name not in ("B1.spr","C4.spr","phone.spr"):
             extras += ["--extra",f"{sprite}=layers/{sprite.name}"]

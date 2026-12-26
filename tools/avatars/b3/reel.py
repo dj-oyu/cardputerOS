@@ -381,8 +381,12 @@ def render(clip,v,step,review=False):
    dest.write(struct.pack('<4sBBBB',b'B3R1',len(rig.parents),len(poses),24,v))
    dest.write(struct.pack('<22b',*rig.parents))
    for pose in poses:dest.write(struct.pack('<66h',*rig.quantize(pose.keys)))
- text=rig.header+''.join(rig.pose_text(p.keys) for p in poses)
- rows=subprocess.check_output(['./dual'],input=text,text=True).splitlines()
+ if '--head-parts' in sys.argv:
+  from bake import preview_rows
+  rows=preview_rows([p.keys for p in poses],v)
+ else:
+  text=rig.header+''.join(rig.pose_text(p.keys) for p in poses)
+  rows=[list(map(float,line.split())) for line in subprocess.check_output(['./dual'],input=text,text=True).splitlines()]
  assert len(rows)==96
  rig.gaze_mode='C'
  rig.scale=.704 if poses[0].clip in ('A05','A07','A11') else .76
@@ -393,11 +397,11 @@ def render(clip,v,step,review=False):
    for i in range(step//2,96,step):
     rig.out=io.StringIO()
     print(480,660,rig.pen.paper,file=rig.out)
-    rig.figure(v,i,list(map(float,rows[i].split())),poses[i])
+    rig.figure(v,i,rows[i],poses[i])
     proc.stdin.write(rig.out.getvalue()+'-1 -1 0 0\n')
   if proc.returncode:raise RuntimeError(clip)
 if __name__=='__main__':
- names=[x for x in sys.argv[1:] if not x.startswith('--round=') and x not in ('--sample','--depth','--hands','--d2','--contacts')]
+ names=[x for x in sys.argv[1:] if not x.startswith('--round=') and x not in ('--head-parts','--sample','--depth','--hands','--d2','--contacts')]
  if "--hands" in sys.argv and "--depth" not in sys.argv:raise SystemExit("--hands requires --depth")
  if "--depth" in sys.argv and names!=["A03-physics"]:raise SystemExit("--depth requires A03-physics")
  for name in names:

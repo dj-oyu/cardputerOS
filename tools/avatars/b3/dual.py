@@ -289,7 +289,7 @@ def contour(path,origin):
   k=max(1,bisect_left(lengths,d))
   result.append(mix(pts[k-1],pts[k],(d-lengths[k-1])/(lengths[k]-lengths[k-1])))
  return result
-def figure(v,i,mat,dance=None):
+def figure(v,i,mat,dance=None,split=None):
  global deform
  deform=None
  f=face_frame(i) if dance is None else dance.face
@@ -469,6 +469,7 @@ def figure(v,i,mat,dance=None):
  if dance is None:arm(0)
  else:dance.arms("shirt",P,A,flush)
  if v:
+  if split:split("farFold")
   L,R=P[9],P[10]
   # Turn the placket around the ribcage. Narrow the far collar and
   # keep the fold edges attached to the same neckline.
@@ -490,7 +491,13 @@ def figure(v,i,mat,dance=None):
     body(*[xy(M(z+b*complex(*a),x)) if len(a)==2 else quad(M(z+b*complex(*a[:2]),x[0]),M(z+b*complex(*a[2:]),x[1])) for a,x in zip(p,target)])
    corner=R+far*(52+43j)
    leaf('collar-left',[knot-7j*seam,((knot+farEdge)/2-5j,farEdge),R+far*(39+13j),(R+far*(46+28j),corner),(corner,mix(corner,knot+3j,.12)),knot+3j],R,A[10])
+   if split:
+    flush()
+    split('nearFold')
    leaf('collar-right',[outer,(L+near*(-31+6j),knot),knot+near*(-11+32j),L+near*(-10+38j),(L+near*(-12+41j),L+near*(-15+37j)),(L+near*(-58+13j),L+near*(-58+13j))],L,A[9])
+  if v==1 and split:
+   flush()
+   split("nearFold")
   if v==1:body(xy(outer),quad(L+near*(-31+6j),knot),xy(knot+near*(-11+32j)),
        quad(L+near*(-6+46j),L+near*(-15+37j)),xy(L+near*(-58+13j)),quad(L+near*(-60+4j),outer))
   flush()
@@ -500,6 +507,7 @@ def figure(v,i,mat,dance=None):
   deform=None
   for j,n in enumerate(('collar-right','collar-left')):
    emit(pieces[n]['paths'],P[9+j],A[9+j])
+ if split:split("chest")
  if dance is None:
   if not far_behind and not turning:hand(1)
  else:dance.arms("chest",P,A,flush)
@@ -548,11 +556,15 @@ def figure(v,i,mat,dance=None):
         (260,139,245,223))
    line(6,(265,98),(282,103,298,138))
   flush(P[11]+a*(root-head)-b*root+b*v*(24+8j),b)
+ if split:split('ear0')
  ear(0)
+ if split:split('ear1')
  ear(1)
+ if split:split('head')
  if not v:
   for n in ['head','eyes','glasses','nose','mouth','brows']:
    if n=='eyes' and gaze_mode:continue
+   if split:split(n)
    x,y=pieces[n]['pivot']
    pt=P[11]+complex(*f.face(x,y,n))-head
    if n=='glasses':pt=P[12]+a*(complex(x,y)-head)
@@ -602,17 +614,20 @@ def figure(v,i,mat,dance=None):
     curve.append(curve[0])
     flat(color,xy(curve[0]),*[(*xy(2*curve[k+4]-.5*(curve[k]+curve[k+8])),*xy(curve[k+8])) for k in range(0,112,8)])
   face()
+  if split:split('brows')
   if pitch:deform=pitch_surface(139)
   line(5.8,*interpolate([(101,223),(112,205,134,206)],[(154,222),(164,197,185,196)],v))
   line(5.6,*interpolate([(201,206),(214,194,228,204)],[(222,189),(229,173,247,175)],v))
   oval(M(208,304),M(360,330),5.7-.7*v,9.8+.2*v,ink)
   face(-1j*lift)
+  if split:split('glasses')
   if pitch:deform=pitch_surface(192)
   line(7,*interpolate([(56,301),(81,297)],[(148,326),(191,301)],v));line(7,*interpolate([(185,289),(205,286)],[(272,265),(281,261)],v))
   for x,y,rx,ry,r in [(M(139,233),M(294,285),48-6*v,47+2*v,-.34*v),(M(253,305),M(278,251),48-21*v,47-v,-.41*v)]:
    points=[complex(x,y)+unit(r)*complex(rx*cos(t),ry*sin(t)) for t in (k*pi/32 for k in range(64))]
    send(white,ink,14,[xy(p) for p in points])
   flush(P[12]-a*head,a)
+  if split:split('nose')
   if pitch:deform=pitch_surface(209)
   oval(M(204,294),M(319,294+.29*f.slide),8.3-1.3*v,7,red)
   face(-1j*lift)
@@ -621,6 +636,7 @@ def figure(v,i,mat,dance=None):
     flat(ink,*[xy(complex(x,y)+unit(-.52*v)*complex(M(12.2,8)*cos(t),M(15,14)*sin(t))) for t in (k*pi/16 for k in range(32))])
    face(1j*((.54+.11*v)*f.slide-lift))
  if gaze_mode:
+  if split:split('eyes')
   axis=gaze.target(gaze_mode,i,v*1.04,phase(a),.14*f.chin/7)
   if akimbo and 'lead' in sys.argv:
    axis=tuple(mix(x,y,ease((i-42)/5)) for x,y in zip(axis,gaze.target('B',0,v*1.04,phase(a),0)))
@@ -630,6 +646,7 @@ def figure(v,i,mat,dance=None):
    flat(ink,*[xy(pt+unit(-.52*v)*complex(M(12.2,9)*cos(t),M(15,14)*sin(t))) for t in (k*pi/16 for k in range(32))])
   if pitch:deform=pitch_surface(192)
   flush(P[11]-a*head,a)
+ if split:split(None)
  if dance is not None:
   deform=None
   dance.arms("front",P,A,flush)
@@ -653,7 +670,11 @@ def figure(v,i,mat,dance=None):
  flush()
  hand(0)
 if __name__=='__main__':
- rows=Path('orbit.dat' if orbit else 'dual.dat').read_text().splitlines()
+ if '--head-parts' in sys.argv and orbit:
+  from bake import preview_rows
+  rows=preview_rows([clothing(projection(i,camera(i)),camera(i)) for i in range(48)],int(camera(0)))
+ else:
+  rows=[list(map(float,line.split())) for line in Path('orbit.dat' if orbit else 'dual.dat').read_text().splitlines()]
  assert len(rows)==(48 if orbit else 96)
  for n,row in enumerate(rows):
   v,i=divmod(n,48)
@@ -661,4 +682,4 @@ if __name__=='__main__':
   if 'test' in sys.argv and i not in (0,14,30):continue
   with open(('gaze%s-%02d.vg'%(gaze_mode,i) if gaze_mode else 'orbit-%02d.vg'%i) if orbit else 'view%d-%02d.vg'%(v,i),'w') as out:
    print(480,660,pen.paper,file=out)
-   figure(camera(i) if orbit else v,i,list(map(float,row.split())))
+   figure(camera(i) if orbit else v,i,row)

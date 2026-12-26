@@ -1,33 +1,9 @@
-// bake.py supplies the local vector paths, already grouped by attachment.
+// bake.py prepends the shared decoder and local vector paths.
 export function createB3Rig(bytes) {
-    const count=18,start=26,slide=bytes[3]===51,stride=slide?117:116,frames=bytes[5],fps=bytes[6];
-    if(bytes[0]!==66||bytes[1]!==51||bytes[2]!==82||(bytes[3]!==50&&!slide)||
-       bytes[4]!==count||!frames||!fps||bytes.length!==start+frames*stride)
-        throw Error("Invalid B3 clip");
-    const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
-    const rows=new Float32Array(count*12),depth=new Float32Array(2);
-    for(let i=0;i<count;i++)rows[12*i]=data.getInt8(8+i);
-    let dx,dy,angle,buckle=0;
-    function sample(a,b,t){return data.getInt16(a,true)*(1-t)+data.getInt16(b,true)*t}
-    function pose(ctx,time) {
-        const f=Math.max(0,Math.min(time*fps,frames-1)),i=Math.floor(f),t=f-i;
-        const a=start+stride*i,b=start+stride*Math.min(i+1,frames-1);
-        for(let k=0;k<2;k++){
-            let at=k?b:a;
-            for(let j=1+3*k;j<rows.length;j+=12,at+=6){
-                rows[j]=data.getInt16(at,true)/16;
-                rows[j+1]=data.getInt16(at+2,true)/16;
-                rows[j+2]=data.getInt16(at+4,true)/4096;
-            }
-        }
-        ctx.poseRig(rows.buffer,t);
-        if(slide)buckle=(data.getInt8(a+116)*(1-t)+data.getInt8(b+116)*t)/2;
-        dx=sample(a+108,b+108,t)/16;
-        dy=sample(a+110,b+110,t)/16;
-        angle=sample(a+112,b+112,t)/4096;
-        for(let j=0;j<2;j++)depth[j]=(bytes[a+114+j]*(1-t)+bytes[b+114+j]*t)/255;
-        return rows;
-    }
+    let dx,dy,angle,buckle,depth;
+    const {pose,frames,fps,headParts,rows,first,parts}=decodeMotion(bytes,(x,y,a,b,d)=>{
+        dx=x;dy=y;angle=a;buckle=b;depth=d;
+    });
     let size=0;
     for(const group of paths)for(const path of group)size=Math.max(size,path[5].length);
     const xy=new Float32Array(size);
@@ -69,14 +45,14 @@ export function createB3Rig(bytes) {
         }
     }
     function draw(ctx,ox,oy,s){
-        const p=15*12+7,h=13*12+7;
+        const hip=parts?9:13-first,p=(hip+2)*12+7,h=hip*12+7;
         const u=rows[p+2]*s,v=rows[p+3]*s,c=Math.cos(angle),d=Math.sin(angle);
         paint(ctx,paths[0],ox+rows[p]*s+u*dx-v*dy,oy+rows[p+1]*s+v*dx+u*dy,
               u*c-v*d,u*d+v*c,s);
         paint(ctx,paths[1],ox+rows[h]*s,oy+rows[h+1]*s,rows[h+2]*s,rows[h+3]*s,s);
     }
     function arm(ctx,ox,oy,s,j){
-        const k=(3+j)*12+7,m=k+24,a=rows[m]-rows[k],b=rows[m+1]-rows[k+1];
+        const k=(3-first+j)*12+7,m=k+24,a=rows[m]-rows[k],b=rows[m+1]-rows[k+1];
         const length=Math.sqrt(a*a+b*b);
         if(length<.001)return;
         const x=ox+rows[k]*s,y=oy+rows[k+1]*s;
@@ -84,5 +60,5 @@ export function createB3Rig(bytes) {
         paint(ctx,paths[2],x,y,s*a/length,s*b/length,s,length,depth[j]);
         ctx.fillOval(x+a*s,y+b*s,20*s,20*s,0xfffefa);
     }
-    return {pose,draw,arm,frames,fps};
+    return {pose,draw,arm,frames,fps,headParts:parts?headParts:null};
 }
