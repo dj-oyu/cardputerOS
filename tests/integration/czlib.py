@@ -317,6 +317,11 @@ class Guest:
             code, sm = cz.char_to_code(name)
             self.emu.key(code, m | sm, ord(name) if len(name) == 1 else 0)
 
+    def hold(self, name, down):
+        """Press a key and keep it down, or let it go."""
+        code, _ = self.czrun.char_to_code(name)
+        self.emu.push_event(2, 1 if down else 0, code=code, mods=0, ch=ord(name) if down else 0)
+
     def type(self, text):
         self.emu.type_text(text)
 

@@ -26,6 +26,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
     `pkg` from a test index, and Python;
   * ELF apps from the SD card, and the SDK's `make run` over SSH;
+  * CHIMERA speaking Japanese sentences prepared on a PC (understood by the user, run 79);
   * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44), the permission question and Settings > App permissions (tried by the user);
   * resizing windows and full screen on the HDMI desktop, and pulling the SD card and putting it back (tried by the user, run 51);
   * infrared: the receiver decodes what the LED sends, in every protocol, a light with its remote (run 45), and learning and
@@ -65,7 +66,7 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port), `tgl` (TinyGL sketches: C compiler, register VM, preview) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
 | `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions), `video` (H.264: MMAL decode, `h264` command) |
-| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers). Also czgit, tour (the introduction: things to try) and shaderlab (C++), and as ELF apps on the card bambuddy and v3dbench |
+| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers). Also czgit, tour (the introduction: things to try) and shaderlab (C++), and as ELF apps on the card bambuddy, chimera and v3dbench |
 | `include/cz/` | public headers: the contracts between modules |
 | `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
 | `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU, camera and infrared |
@@ -108,6 +109,7 @@ It runs in two places, and `cz_platform()` tells them apart:
    | `gui/gfx/fonts/*.c` | `gui/gfx/tools/genfonts.py` |
    | `apps/launcher/assets.c` and `apps/about/ak_icons.c` | `apps/launcher/tools/gen_assets.py` (PIL; downloads DejaVu into `build/fontsrc/`). It rewrites both files, so `cmp` the one you did not mean to change. |
    | `apps/usb/usb_icon.c` | `apps/usb/tools/gen_icon.py` |
+   | `apps/chimera/ch_tables.c`, `apps/chimera/chimera_icon.h` | `apps/chimera/tools/gen_tables.py` (needs a checkout of the original), `gen_icon.py` |
    | `docs/STATUS.md` | `tools/qa.py`. Only the `<!-- notes -->` block is hand-written. |
    | `third_party/micropython/**` | `tools/micropython.py update` only |
    | `third_party/freetype/**` | `tools/freetype.py update` only |
@@ -150,7 +152,7 @@ python3 tools/mkimage.py --emu -B build/<task> --keep # replace only kernel8.img
   docs/BUILD.md) and fails on any compiler warning, so code must also be warning-free there.
 
 * **Apps outside the kernel** are ELF apps made with the SDK (`sdk/`, [docs/modules/elf.md](docs/modules/elf.md)); in the
-  tree, a module with `"elfapp": true` (`apps/bambuddy`, `apps/v3dbench`). What an app may do beyond its window needs a
+  tree, a module with `"elfapp": true` (`apps/bambuddy`, `apps/chimera`, `apps/v3dbench`). What an app may do beyond its window needs a
   permission (`CZ_PERM_*`). An app that needs what ELF apps cannot have (the shell, message ports, worker cores) is
   built into the kernel, like shaderlab, czgit and tour.
 

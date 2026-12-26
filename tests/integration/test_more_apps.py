@@ -1,11 +1,12 @@
 """The apps on top of the basic set: czgit, Bambuddy, the tour, the V3D benchmark, Shader Lab."""
 import os
+import re
 import time
 
-from czlib import test, check, image_diff, image_stats
+from czlib import test, check, image_diff, image_stats, wav_analysis
 from test_shell import shell_session
 
-ELF = ["bambuddy", "v3dbench"]
+ELF = ["bambuddy", "chimera", "v3dbench"]
 IDS = ELF + ["czgit", "shaderlab", "tour"]
 
 
@@ -49,6 +50,146 @@ def more_apps(ctx):
     finally:
         g.stop()
     return ", ".join(IDS)
+
+
+def voice_quiet(ctx, g, what):
+    """Wait until CHIMERA's voice thread sleeps: the sound has died away."""
+    def busy():                     # its CPU time (ms)
+        m = re.search(r"chimera voic\S*\s+\S+\s+\d+\s+\d+\s+(\d+)", g.cmd("ps"))
+        check(m, "no voice thread in `ps`")
+        return int(m.group(1))
+    for _ in range(40):
+        a = busy()
+        time.sleep(0.5)
+        if busy() == a:
+            return
+    g.shot(ctx.artifact("chimera-loud.png"))
+    check(False, f"{what}: the voice goes on (chimera-loud.png)")
+
+
+@test("chimera", "ui")
+def chimera(ctx):
+    """The voice app: a note, a sentence, romaji, a song, a beat and every picture; silent and asleep afterwards."""
+    wav = ctx.artifact("chimera.wav")
+    g = shell_session(ctx, "chimera", sd=ctx.sd_image("chimera", no_music=True), audio=wav)
+    try:
+        def shot(name):
+            p = ctx.artifact(f"chimera-{name}.png")
+            g.shot(p)
+            return p
+
+        def quiet(what):
+            voice_quiet(ctx, g, what)
+        m0 = g.mark()
+        g.serial("app chimera\n")
+        g.wait("app chimera started", 5, start=m0)
+        time.sleep(1.0)
+        last = rest = shot("play")
+        quiet("at the start")
+        g.hold("d", True)
+        time.sleep(1.5)
+        note = shot("note")
+        check(image_diff(rest, note) > 0.02, "a held key changes nothing on the screen")
+        for i in range(5):
+            g.key("v")
+            time.sleep(0.5)
+            p = shot(f"view{i}")
+            check(image_diff(last, p) > 0.02, f"picture {i} looks like the one before")
+            last = p
+        g.hold("d", False)
+        quiet("after the key")
+        g.key("/")
+        time.sleep(0.3)
+        shot("keys")
+        g.key("ESC")
+        g.key("TAB")
+        g.key("j")
+        time.sleep(0.4)
+        g.type("konnichiwa, matcha.\n")
+        time.sleep(1.5)
+        shot("romaji")
+        quiet("after the sentence")
+        for name in ("sing", "beat"):
+            g.key("TAB")
+            time.sleep(0.2)
+            g.key("ENTER")
+            time.sleep(2.0)
+            shot(name)
+            g.key("ENTER")
+            quiet(name)
+        m0 = g.mark()
+        g.key("ESC")
+        g.wait("app launcher started", 5, start=m0)
+        time.sleep(0.5)
+        check("chimera voic" not in g.cmd("ps"), "the voice's thread is left")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    a = wav_analysis(wav)
+    check(a["peak"] > 3000 and a["active_s"] > 2, f"too little sound: {a}")
+    return f"{a['active_s']:.1f} s of sound, peak {a['peak']}"
+
+
+@test("chimera-own", "ui")
+def chimera_own(ctx):
+    """A voice and sentences with given times and pitches from the card; a broken line and a broken voice are left out."""
+    # numbers made up for this test
+    voice = ("name test\npitch 300\nbase child\nbody 0.65 1 2 4 0.2 0.1\nsource 8 0.1 0.6 0.02 0.4\n"
+             "a 2 5.8 1.8 1.8 0.1 0.8 -0.2 0\ni 3.8 7.8 0.8 1.2 0 0.8 0.5 0\nu 2.6 7 0.8 0.5 0.4 0.2 0.3 0\n"
+             "e 3.3 7 1.2 1.5 0 0.7 0.1 0\no 1.8 6.6 1.2 0.6 0.8 0.1 0 0\n"
+             "open 0.5 0.1 0.31 0.4 0.3 0.35 0.2 0.03 0.7 0.5\nair 0.5 1 -0.5 0.2 0.1 -1 0.3 -1 0.1\nsound n,t ttX 6.3 ttY 9.7\n")
+    said = ("日本の声\t300 ɲ,100,160,300,-1,- i,160,260,300,-1,n h,260,320,360,-1,- o,320,420,360,-1,n,0.9 n,420,500,350,-1,n "
+            "n,500,560,320,-1,- o,560,680,320,-1,n | k,900,960,330,60,- o,960,1100,330,-1,n e,1100,1400,270,-1,n\n"
+            "壊れた行\t300 k,1,2\n")
+    files = {"voice.txt": voice, "readings.txt": said}
+
+    def card(name, files):
+        extra = []
+        for f, text in files.items():
+            p = ctx.artifact(f"{name}-{f}")
+            with open(p, "w", encoding="utf8", newline="\n") as h:
+                h.write(text)
+            extra.append((p, f"apps/data/chimera/{f}"))
+        return ctx.sd_image(name, settings=["app.chimera/voice=3"], no_music=True, extra=extra)
+    wav = ctx.artifact("chimera-own.wav")
+    g = shell_session(ctx, "chimera-own", sd=card("chimera-own", files), audio=wav)
+    try:
+        g.serial("app chimera\n")
+        g.wait("readings.txt: not a reading: 壊れた行", 5)
+        g.wait("app chimera started", 5, start=0)
+        time.sleep(0.5)
+        g.key("TAB")
+        time.sleep(0.5)
+        rest = ctx.artifact("chimera-own-rest.png")
+        g.shot(rest)
+        g.key("ENTER")
+        time.sleep(0.8)
+        said = ctx.artifact("chimera-own-said.png")
+        g.shot(said)
+        check(image_diff(rest, said) > 0.02, "nothing is said")
+        voice_quiet(ctx, g, "after the sentence")
+        for _ in range(4):          # the other three voices, and this one again
+            g.key("n")
+            time.sleep(0.4)
+        again = ctx.artifact("chimera-own-again.png")
+        g.shot(again)
+        check("cannot be spoken" not in g.log, "a good line was refused")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    a = wav_analysis(wav)
+    check(a["peak"] > 1000 and a["active_s"] > 0.7, f"too little sound: {a}")
+    bad = {"voice.txt": voice.replace("0.65", "65")}
+    g = shell_session(ctx, "chimera-bad", sd=card("chimera-bad", bad))
+    try:
+        g.serial("app chimera\n")
+        g.wait("voice.txt: a line is missing or a number out of range", 5)
+        time.sleep(1.0)
+        g.shot(ctx.artifact("chimera-bad.png"))
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return f"{a['active_s']:.1f} s of sound, peak {a['peak']}"
 
 
 @test("tour", "ui")

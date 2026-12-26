@@ -136,6 +136,28 @@ cfg set app.bambuddy/poll_s 5           # seconds between requests
 Settings of the older version (`bambuddy.url` and so on) are not taken over: set them again under these names and
 remove the old ones (`cfg unset`). For a server in a tailnet, connect first with `tailscale up`.
 
+### CHIMERA
+
+A voice that is not recorded but simulated: air from the lungs, vocal folds, throat, tongue, lips and nose. An app from the
+card; it needs no permission. The left half shows the head cut open while it sounds (blue: body, green: tongue, red: jaw, pink:
+lips, white: soft palate; amber: sound pressure and air). **Tab** changes the screen, **/** lists its keys:
+
+| Screen | Keys |
+|---|---|
+| PLAY | **A**..**L** white keys and **W E T Y U O** black keys sing while held; **Z X** octave, **0**-**9** vowels, Fn + arrows between the vowels, **Q** whisper, **R** creak, **C** vibrato, **-** **=** breath, **M** words to sing (**I**: in romaji) |
+| SPEAK | Enter speaks the line, Up/Down choose one, **T** own English text, **J** Japanese typed in romaji, Left/Right pitch, **-** **=** speed |
+| SING | Enter sings, Up/Down choose the song, **T** / **J** own words to its melody |
+| BEAT | Enter plays, Up/Down choose the beat, Left/Right tempo, **0**-**9** single sounds |
+| all | **N** man, woman, child, or the voice of `voice.txt`; **V** the picture at the right (vocal folds, spectrum, spectrogram, tube, vowel map); **B** whole head or mouth and throat; Esc leaves |
+
+It reads English and kana (katakana too), not kanji. Optional files in `/sd/apps/data/chimera`: `phrases.txt` (UTF-8, a phrase
+in each line, added to SPEAK), `readings.txt` (sentences prepared on a PC, kanji too, with the time and the pitch of every sound;
+SPEAK lists them first), `voice.txt` (a voice of your own; both are made by `apps/chimera/tools/fit/say.py`, see its README) and `cmudict.txt` (word, tab, ARPAbet phones: the whole
+[CMU dictionary](https://github.com/cmusphinx/cmudict) instead of the 570 built-in words).
+
+If the processor does not keep up, the app changes to a lower sampling rate and remembers that; `cfg set app.chimera/rate 32000`
+undoes it.
+
 ### V3D 3D Bench
 
 Six scenes drawn by the 3D graphics chip: an app from the card that asks for that chip. Left/Right change the scene, Up/Down
