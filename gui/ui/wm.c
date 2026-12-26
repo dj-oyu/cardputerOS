@@ -773,9 +773,16 @@ void wm_overlay(const char *toast, const char *osd_label, int osd_pct)
 }
 
 #define MENU_EXTRA 3         /* rows after the apps */
+/* a row's height: less than MENU_ROW where so many apps would not fit above the taskbar */
+static int menu_row(void)
+{
+    int fit = (wm.lh - BAR_H - 8 - 44) / (wm.menu_n + MENU_EXTRA);
+    return CZ_CLAMP(fit, 16, MENU_ROW);
+}
+
 static cz_rect_t menu_rect(void)
 {
-    int h = 30 + wm.menu_n * MENU_ROW + 8 + MENU_EXTRA * MENU_ROW + 6;
+    int h = 30 + wm.menu_n * menu_row() + 8 + MENU_EXTRA * menu_row() + 6;
     int y = wm.lh - BAR_H - 4 - h;
     return cz_rect_xywh(4, CZ_MAX(4, y), MENU_W, h);
 }
@@ -803,18 +810,18 @@ static void draw_menu(void)
         }
         bool sel = i == wm.menu_sel;
         if (sel)
-            cz_gfx_round_rect(x + 5, ry, w - 10, MENU_ROW, 5, t->sel_bg, true);
+            cz_gfx_round_rect(x + 5, ry, w - 10, menu_row(), 5, t->sel_bg, true);
         cz_color_t fg = sel ? t->sel_fg : t->fg;
         if (i < wm.menu_n) {
             const cz_app_t *a = wm.menu_apps[i];
-            icon(x + 10, ry + 3, 16, a, CZ_WHITE);
-            cz_gfx_vtext_fit(x + 34, ry + (MENU_ROW - th) / 2, a->title ? a->title : a->id, w - 44,
+            icon(x + 10, ry + (menu_row() - 16) / 2, 16, a, CZ_WHITE);
+            cz_gfx_vtext_fit(x + 34, ry + (menu_row() - th) / 2, a->title ? a->title : a->id, w - 44,
                              CZ_VFONT_SANS, 13, fg);
         } else {
-            cz_gfx_vtext(x + 34, ry + (MENU_ROW - th) / 2, menu_extra(i - wm.menu_n), CZ_VFONT_SANS, 13,
+            cz_gfx_vtext(x + 34, ry + (menu_row() - th) / 2, menu_extra(i - wm.menu_n), CZ_VFONT_SANS, 13,
                          i == wm.menu_n && !(wm.focus && visible(wm.focus)) ? t->dim : fg);
         }
-        ry += MENU_ROW;
+        ry += menu_row();
     }
 }
 
@@ -2032,9 +2039,9 @@ static int menu_row_at(int ly)
     for (int i = 0; i < wm.menu_n + MENU_EXTRA; i++) {
         if (i == wm.menu_n)
             ry += 8;
-        if (ly >= ry && ly < ry + MENU_ROW)
+        if (ly >= ry && ly < ry + menu_row())
             return i;
-        ry += MENU_ROW;
+        ry += menu_row();
     }
     return -1;
 }
