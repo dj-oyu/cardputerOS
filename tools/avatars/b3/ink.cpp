@@ -5,9 +5,11 @@
 #include "shapoco/gfx2d/vg.hpp"
 using namespace shapoco::gfx2d;
 Color rgb(int v){return makeColor(v>>16,(v>>8)&255,v&255);}
-int main(){
+int frame(){
  int w,h,bg;
- if(scanf("%d%d%d",&w,&h,&bg)!=3)return 2;
+ int header=scanf("%d%d%d",&w,&h,&bg);
+ if(header==EOF)return -1;
+ if(header!=3 || w!=480 || h!=660)return 2;
  std::vector<unsigned short> pixels(w*h);
  static unsigned char arena[262144] __attribute__((aligned(16)));
  Graphics2D g;
@@ -16,6 +18,7 @@ int main(){
  g.setAntialias(true);g.clear(rgb(bg));
  int f,s,n;float weight;
  while(scanf("%d%d%f%d",&f,&s,&weight,&n)==4){
+  if(n==0)break;
   static uint8_t ops[8192];static float xy[32768];
   vg::PathBuilder p(ops,8192,xy,32768);
   for(int i=0;i<n;i++){
@@ -32,4 +35,12 @@ int main(){
  }
  printf("P6\n%d %d\n255\n",w,h);
  for(auto v:pixels){putchar((v>>11)*255/31);putchar(((v>>5)&63)*255/63);putchar((v&31)*255/31);}
+ return 0;
+}
+int main(){
+ for(;;){
+  int rc=frame();
+  if(rc<0)return 0;
+  if(rc)return rc;
+ }
 }

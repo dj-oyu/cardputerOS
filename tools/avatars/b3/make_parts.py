@@ -6,7 +6,7 @@ white=0xfffefa
 paper=0xe2f6ff
 red=0xff535b
 root=Path('pieces')
-root.mkdir(exist_ok=True)
+
 parts=[]
 def part(name,x,y,bone='fixed'):
  global layer
@@ -26,7 +26,32 @@ def cap(a,b,r,t,col):
  nx=(v-y)/l;ny=(x-u)/l
  oval(x,y,r,r,col);oval(u,v,t,t,col)
  flat(col,(x-r*nx,y-r*ny),(u-t*nx,v-t*ny),(u+t*nx,v+t*ny),(x+r*nx,y+r*ny))
+def pen_shape(sx):
+ flat(white,(-5*sx,-28),(6*sx,-27),(2*sx,11),(-9*sx,10))
+ flat(red,(-5*sx,-28),(-3*sx,-41),(8*sx,-40),(6*sx,-27))
+
+def pocket_shape(sx):
+ send(ink,white,4,[(x*sx,y) for x,y in
+                   [(-23,-2),(23,2),(19,38),(-3,48),(-26,35)]])
+
+def belt_shape(v):
+ send(-1,white,4,[(-93+33*v,1-15*v),(-11+43*v,15-2*v,101-16*v,-10+3*v)],False)
+
+def buckle_shape(v):
+ oval(0,0,15-3*v,15,ink)
+ oval(0,0,10-2*v,10,red)
+
+def sleeve_shape(band):
+ flat(ink,(-19,-29),(band.reach,-27),(band.reach,27),(-19,29))
+
+def piping_shape(band):
+ send(-1,white,4,band.rim(-10,5,.55),False)
+
+def upper_arm_shape(band):
+ flat(white,*band.rim(0,9,.55),(band.reach,20),(band.reach,-20))
+
 def make():
+ root.mkdir(exist_ok=True)
  part('neck',192,422)
  body((154,364),(225,364),(232,478),(151,478))
  part('waist',204,666)
@@ -43,13 +68,6 @@ def make():
  body((137,414),(158,429,193,430),(192,447),(163,480),(157,486,151,477),(132,457,129,433))
  part('collar-left',206,418,'collar1')
  body((199,430),(228,429,252,412),(262,429),(259,455,238,478),(234,483,228,478),(200,448))
- part('pocket',203,646,'chest')
- flat(white,(252,523),(263,524),(259,562),(248,561))
- flat(red,(252,523),(254,510),(265,511),(263,524))
- send(ink,white,4,[(229,550),(275,554),(271,590),(249,600),(226,587)])
- part('belt',213,664)
- send(-1,white,4,[(110,665),(192,679,304,654)],False)
- oval(214,668,15,15,ink);oval(214,668,10,10,red)
  part('ear-right',98,225)
  body((83,247),(36,187,61,110),(86,34,126,-23),(135,-36,148,-26),(205,23),(213,31,202,37),(164,56),(151,62,151,44),(151,29),(147,85,133,136),(122,174,132,207))
  line(6,(151,54),(153,36,150,19))

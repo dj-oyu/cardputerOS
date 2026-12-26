@@ -53,3 +53,21 @@ def draw(j,i,v,body,line,oval,white):
   line(5,*a)
   line(5,*b)
   if c>.08:line(5*c,*d)
+
+
+def monkey_fist(view,toward,body,line):
+ # Rounded heel stays inside the forearm fill at full extension.
+ # As the wrist points at the lens, expose the curled fingertips.
+ side=[(-7,0),(-7,-15,6,-18),(16,-27,28,-25),
+       (38,-25,40,-17),(50,-15,49,-5),(56,2,49,11),
+       (47,19,38,20),(28,32,13,26),(4,23,2,16),(-7,13,-7,0)]
+ end=[(-6,0),(-6,-20,10,-23),(18,-30,31,-26),
+      (41,-25,41,-17),(51,-14,49,-5),(55,5,47,13),
+      (45,20,36,22),(27,33,10,26),(1,23,0,16),(-6,13,-6,0)]
+ body(*mix(side,end,toward))
+ # The thumb starts at the radial edge and folds over the index.
+ t=3*view-3*toward
+ line(5,(39,20),(36,13,29,6+t),(22,-2+t,16,4+t),
+      (11,9+t,19,18))
+ line(4,(40,-17),(35,-17,30,-12))
+ line(4,(49,-5),(44,-7,38,-3))

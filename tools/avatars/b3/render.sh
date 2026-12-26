@@ -8,13 +8,30 @@ cd "$root/build/b3"
 cp "$src"/*.json .
 common=(-std=c++17 -O2 -include "$S/cz-shapo-config.h" -I"$S/include" "$S"/src/gfx2d/{graphics2d,vg,images,shapes,lvfont,text_effect}.cpp)
 for tool in dual ink; do
- if [[ ! -x $tool || $src/$tool.cpp -nt $tool || $src/render.sh -nt $tool ]]; then
-  g++ "${common[@]}" "$S/src/gfx2d/rig.cpp" "$src/$tool.cpp" -o "$tool"
+ extra=()
+ if [[ $tool == dual ]]; then extra=(-I"$root/include" "$root/gui/shapo/rig_bridge.cpp");fi
+ if [[ "$root/gui/shapo/rig_bridge.cpp" -nt $tool || ! -x $tool || $src/$tool.cpp -nt $tool || $src/render.sh -nt $tool ]]; then
+  g++ "${common[@]}" "${extra[@]}" "$S/src/gfx2d/rig.cpp" "$src/$tool.cpp" -o "$tool"
  fi
 done
 python3 -B "$src/make_parts.py"
-mode=${1:-B}
+if [[ ${1:-} == dance ]]; then
+ shift
+ python3 -B "$src/reel.py" "$@"
+ exit
+fi
+clip=A12
+extra=()
+if [[ ${1:-} == A09 ]]; then
+ clip=A09
+ extra=(A09)
+ if [[ ${2:-} == angle ]]; then extra+=(angle);clip=A09-angle;fi
+ if [[ ${2:-} == lead ]]; then extra+=(lead);clip=A09-lead;fi
+ mode=C
+else
+ mode=${1:-B}
+fi
 case $mode in A|B|C) ;; *) exit 2 ;; esac
-python3 -B "$src/dual.py" orbit input | ./dual orbit > orbit.dat
-python3 -B "$src/dual.py" orbit --gaze "$mode"
-for f in gaze"$mode"-??.vg; do ./ink < "$f";done > "A12-$mode.ppm"
+python3 -B "$src/dual.py" orbit "${extra[@]}" input | ./dual orbit > orbit.dat
+python3 -B "$src/dual.py" orbit "${extra[@]}" --gaze "$mode"
+for f in gaze"$mode"-??.vg; do ./ink < "$f";done > "$clip-$mode.ppm"
