@@ -58,9 +58,13 @@ def apply(paths,style):
 hybrids={'D1':0.,'D2':.65,'D3':1.,'D4':1.35,'D5':1.,'D6':1.35}
 
 
-def hybrid(chains,r,name):
+# Two contour directions per frame, in the approved hand study's L/R order.
+windings=json.loads(Path(__file__).with_name('winding.json').read_text())
+
+
+def hybrid(chains,r,name,winding=None):
     tuck=hybrids[name]
-    contour,thumb,digits=project(chains,r,4,tuck,split=True)
+    contour,thumb,digits=project(chains,r,4,tuck,split=True,winding=winding)
     p=sample(contour)
     # The silhouette can cross the thumb tip even from behind the hand.
     # Localize the change to the projected thumb, not one screen side.
@@ -128,10 +132,11 @@ def export(root,name):
     out.mkdir(exist_ok=True)
     for view in (0,1):
         axes=np.load(root/f'axes{view}.npy')
-        def render(r):
-            if name in hybrids:return hybrid(chains,r,name)
+        order=windings.get(f'{name}-{view}')
+        def render(r,i):
+            if name in hybrids:return hybrid(chains,r,name,order[i] if order else None)
             return apply(project(chains,r,style[0]),style)
-        paths=[[render(r) for r in pair] for pair in axes]
+        paths=[[render(r,2*i+j) for j,r in enumerate(pair)] for i,pair in enumerate(axes)]
         (out/f'{name}-{view}.json').write_text(json.dumps(paths,separators=(',',':')))
 
 
@@ -196,6 +201,7 @@ def dance_export(folder,root,name='D2'):
             c,s=np.cos(v*1.04),np.sin(v*1.04)
             camera=np.array([[c,-s,0],[0,0,-1],[-s,-c,0]])
             paths=[]
+            order=windings.get(f'{name}-{clip}-{v}')
             for i,(frame,key) in enumerate(zip(frames,keys,strict=True)):
                 pair=[]
                 for j,side in enumerate('LR'):
@@ -206,7 +212,7 @@ def dance_export(folder,root,name='D2'):
                     if not np.allclose(hand[:3],key['palm'+side][:3],atol=6e-6,rtol=0):
                         raise ValueError(f'{clip} palm data mismatch')
                     r=camera@wrists[j][i]
-                    pair.append(hybrid(chains,r,name))
+                    pair.append(hybrid(chains,r,name,order[2*i+j] if order else None))
                 paths.append(pair)
             (root/'round'/f'{name}-{clip}-{v}.json').write_text(json.dumps(paths,separators=(',',':')))
 

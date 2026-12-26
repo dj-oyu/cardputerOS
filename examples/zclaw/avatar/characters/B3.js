@@ -179,16 +179,16 @@ function lower(j,frame,yaw,grip=0){
     const a=X(2+j),b=Y(2+j);
     bind(4+j);
     bar(a,b,x,y,54,blue);
-    if(action===0||action>=4){
-        // Rejoin the exposed upper arm and forearm after the outer ink.
-        // The blue sleeve and its trim stay underneath the collar.
-        const dx=X(j)-a,dy=Y(j)-b;
-        const length=Math.sqrt(dx*dx+dy*dy)/s;
-        const radius=min(20,(length-60)*.85);
-        if(radius>0){
-            const reach=max(0,.48-radius/length);
-            bar(a,b,a+dx*reach,b+dy*reach,2*radius,white);
-        }
+    // The forearm outline covers the upper arm at the elbow in every
+    // clip. Bridge its 27-unit cap into the exposed 48% of the mesh,
+    // stopping at the cuff even when perspective shortens the bone.
+    const dx=X(j)-a,dy=Y(j)-b;
+    const length=Math.sqrt(dx*dx+dy*dy)/s;
+    const exposed=.48*length;
+    if(exposed>27){
+        const radius=min(20,exposed-9);
+        const reach=(exposed-radius)/length;
+        bar(a,b,a+dx*reach,b+dy*reach,2*radius,white);
     }
     let index=22+j+(yaw>.7?2:0);
     if(action===2){index=34+2*(Math.round(frame/3)%8)+j;u=s;v=0}

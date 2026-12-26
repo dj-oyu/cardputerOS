@@ -1,5 +1,9 @@
 # B3 motion study
 
+For the complete production workflow, see [B3.md](../../../examples/zclaw/avatar/characters/B3.md).
+Run `uv run --managed-python --python 3.11.7 --locked --script tools/avatars/b3/rebuild.py`
+from the repository root. The following sections describe individual studies.
+
 ShapoGFX motion study, separate from the B3.js firmware portrait.
 Run from the repository root with Bash, g++, Python 3 and ffmpeg.
 
@@ -151,7 +155,7 @@ manual swing retiming. Its JSON is sufficient for rendering and packing.
 
 To regenerate the take from the original Blender export, use Python with
 NumPy and MuJoCo 4.2.0. Pass the B3-Final directory containing b3.xml,
-meshes/, targets.json and level3.json (external authoring assets).
+meshes/, targets.json and level3.json (generated in build/b3-repro-*/studio/B3-Final by rebuild.py).
 
     python simulate_arms.py /path/to/B3-Final takes/A03-physics.json
 

@@ -73,7 +73,7 @@ def trace(mask):
         yield np.array(pts,dtype=float)
 
 
-def project(chains,rotation,pad=0,tuck=0,split=False,articulated=False,holes=None):
+def project(chains,rotation,pad=0,tuck=0,split=False,articulated=False,holes=None,winding=None):
     # Orthographic depth in the same view as the rest of the Shapo rig.
     half=116
     depth=np.full((2*half,2*half),-np.inf)
@@ -134,6 +134,13 @@ def project(chains,rotation,pad=0,tuck=0,split=False,articulated=False,holes=Non
         for path in sorted(trace(edges),key=len,reverse=True):
             if len(path)<(12 if kind else 30 if holes is not None else 90):continue
             loop=np.array_equal(path[0],path[-1])
+            if loop and kind==0 and winding is not None:
+                # Keep the first point fixed. Reversing after decimation shifts
+                # the five-pixel sample phase and changes the D2 atlas.
+                x,y=path.T
+                positive=(x[1:]*y[:-1]-y[1:]*x[:-1]).sum()>0
+                if positive != (winding=="+"):
+                    path=path[::-1]
             if loop:path=path[:-1]
             pad=np.pad(path,((4,4),(0,0)),mode='wrap' if loop else 'edge')
             smooth=sum(pad[i:i+len(path)] for i in range(9))/9-half-.5
