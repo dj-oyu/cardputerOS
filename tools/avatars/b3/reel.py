@@ -27,6 +27,10 @@ def swing(frames,i,side,part,parent,lag):
  length=hypot(*a)/hypot(*d)
  return [x*length for x in d]
 
+def pitch_body(row):
+ w,x,y,z=row['body'][3:]
+ return max(0,2*(w*x+y*z))
+
 class Pose:
  def __init__(self,clip,frames,i,v,depth_review=False):
   self.clip,self.v=clip,v
@@ -52,23 +56,31 @@ class Pose:
    # Project the lumbar and rib joints about the pelvis. Preserve the
    # oblique silhouette, where depth is already visible along screen X.
    front=bow*(1-v)
+   pitch=pitch_body(r)
    chest=hip+(rib-hip).real-1j*186*(r['body'][2]-r['pelvis'][2])/.72
    lumbar=hip+(low-hip).real-1j*72*(r['lumbar'][2]-r['pelvis'][2])/.225
    rib-=complex(0,24*bow)
-   head-=complex(21*v,60)*bow
+   # Camera yaw only changes X. Keep the neck base on the thorax,
+   # independent of the skull's forward travel over the shirt.
+   head-=21*v*bow
+   neck_base=head-60j*bow
    rr-=.34*v*bow
    lr-=.19*v*bow
-   rib+=bow*(mix(hip,head,.64)-rib)
-   low+=bow*(mix(hip,head,.34)-low)
+   rib+=bow*(mix(hip,neck_base,.64)-rib)
+   low+=bow*(mix(hip,neck_base,.34)-low)
    rib=mix(rib,chest,front)
    low=mix(low,lumbar,front)
-   head+=60j*front
+   head+=24j*bow*pitch
   self.bow=bow
   self.twist=rig.ShirtTwist(r,v) if clip=='A07' else None
   self.turn=2*r['body'][6]
   self.face=rig.Frame(0,rig.src[0])
   self.face.slide=1
   self.face.chin=3+5*bow
+  if bow:
+   # The neck counter-rotates, leaving a small residual downward pitch.
+   self.face.pitch=.18*pitch
+   self.face.ear_pitch=.18*pitch_body(frames[(i-2)%len(frames)])
   tilt=-.08+roll('neck')+.43*hr
   if clip=='A07':
    # The neck quaternion is already world-space. Project its up vector
@@ -116,8 +128,8 @@ class Pose:
     projected=hip+complex(118*(x-r['pelvis'][0]),-145*(z-r['pelvis'][2]))
     # The shoulder sits on the back of the pitching rib cage. Its
     # posterior offset rotates up while the breastbone turns down.
-    pitch=2*r['body'][4]*r['body'][3]
     sh=mix(sh,projected-48j*pitch,front)
+    sh+=front*pitch*(sign*22-72j)
    def joint(key):
     x,y,z=r[key+side][:3]
     return sh+complex(((x-r[k][0])*c-(y-r[k][1])*s)*157,(r[k][2]-z)*151)
@@ -173,7 +185,7 @@ class Pose:
      fore=r['fore'+side]
      projected=hip+complex(sign*193+40*(fore[0]-r['pelvis'][0]-sign*1.2),
                            -142*(fore[2]-r['pelvis'][2])-42*pitch)
-     e=mix(e,projected,front)
+     e=mix(e,projected,front)-front*pitch*70j
     grip.append(hr+(-.04 if not j else 0))
    else:
     # Avoid a half turn of the fist when a foreshortened forearm points at us.
@@ -196,12 +208,12 @@ class Pose:
   clav=[rib+t*16*unit(rr) for t in (-1,1)]
   if bow:
    for j in range(2):
-    target=mix(head,rib,.45)+((2*j-1)*71+4j)*unit(rr)
+    target=mix(neck_base,rib,.45)+((2*j-1)*71+4j)*unit(rr)
     shoulder[j]=mix(shoulder[j],target,bow*.62*v)
   # Fit the shirt opening between the shoulders before placing the head.
   socket=head
   if bow:
-   socket=mix(head,sum(shoulder)/2-104j*unit(rr*.4),front)
+   socket=mix(neck_base if v else head,sum(shoulder)/2-104j*unit(rr*.4)+72j*pitch*front,front)
   if clip=='A07':socket=girdle-86j*unit(rr*.45)
   if self.review:
    # The collar rides on the thorax. The lower cervical arc initiates

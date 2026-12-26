@@ -395,6 +395,16 @@ def figure(v,i,mat,dance=None):
  twist=dance.twist if dance else None
  def front(pt):
   return shirt(pt+twist(pt.imag))
+ # Front view of the shoulder plane behind the chin. Tie the visible
+ # upper back to both sleeve roots and the lower rib cage.
+ if dance and dance.bow and not v:
+  for j,sign in enumerate((-1,1)):
+   sh=P[3+j]
+   centre=P[15]
+   side=sign*A[15]
+   flat(ink,xy(sh-24j*A[15]),xy(sh+21j*A[15]),
+        xy(centre+side*77+13j),xy(centre),xy(socket+40j))
+  flush()
  deform=shirt
  M=lambda x,y:mix(x,y,v)
  if 0<v<1:
@@ -445,10 +455,11 @@ def figure(v,i,mat,dance=None):
  deform=None
  # Parent-space details never cross the waist skinning boundary.
  sx=1-.28*v
+ depth_scale=1-.47*dance.bow if dance and not v else 1
  pen.pen_shape(sx)
- flush(P[19],A[19])
+ flush(P[19],A[19],1j*A[19]*depth_scale)
  pen.pocket_shape(sx)
- flush(P[18],A[18])
+ flush(P[18],A[18],1j*A[18]*depth_scale)
  pen.belt_shape(v)
  flush(P[20],A[20])
  pen.buckle_shape(v)
@@ -561,6 +572,9 @@ def figure(v,i,mat,dance=None):
      deform=pitch_surface({'brows':48+83*ease((pitch+.06)/.21),'nose':209,'mouth':139}[n])
    emit(pieces[n]['paths'][:1] if n=='head' else pieces[n]['paths'],pt,a)
  else:
+  # Leave the ear plane before projecting the oblique skull. Pitch
+  # and feature depths are shared with the frontal bow.
+  if pitch:deform=pitch_surface(54)
   def face(off=0):flush(P[11]+a*(off-head),a)
   # Three-quarter model: high brow over a narrow temple, broad rear
   # cheek and a short chin. Keep the far lens inside the cheek tangent.
@@ -588,15 +602,18 @@ def figure(v,i,mat,dance=None):
     curve.append(curve[0])
     flat(color,xy(curve[0]),*[(*xy(2*curve[k+4]-.5*(curve[k]+curve[k+8])),*xy(curve[k+8])) for k in range(0,112,8)])
   face()
+  if pitch:deform=pitch_surface(139)
   line(5.8,*interpolate([(101,223),(112,205,134,206)],[(154,222),(164,197,185,196)],v))
   line(5.6,*interpolate([(201,206),(214,194,228,204)],[(222,189),(229,173,247,175)],v))
   oval(M(208,304),M(360,330),5.7-.7*v,9.8+.2*v,ink)
   face(-1j*lift)
+  if pitch:deform=pitch_surface(192)
   line(7,*interpolate([(56,301),(81,297)],[(148,326),(191,301)],v));line(7,*interpolate([(185,289),(205,286)],[(272,265),(281,261)],v))
   for x,y,rx,ry,r in [(M(139,233),M(294,285),48-6*v,47+2*v,-.34*v),(M(253,305),M(278,251),48-21*v,47-v,-.41*v)]:
    points=[complex(x,y)+unit(r)*complex(rx*cos(t),ry*sin(t)) for t in (k*pi/32 for k in range(64))]
    send(white,ink,14,[xy(p) for p in points])
   flush(P[12]-a*head,a)
+  if pitch:deform=pitch_surface(209)
   oval(M(204,294),M(319,294+.29*f.slide),8.3-1.3*v,7,red)
   face(-1j*lift)
   if not gaze_mode:
@@ -609,6 +626,7 @@ def figure(v,i,mat,dance=None):
    axis=tuple(mix(x,y,ease((i-42)/5)) for x,y in zip(axis,gaze.target('B',0,v*1.04,phase(a),0)))
   for j,center in enumerate([M(139+294j,233+285j),M(253+278j,305+251j)]):
    pt=center+gaze.project(axis,v,j)-1j*f.chin
+   if dance and dance.bow:pt-=62j*pitch
    flat(ink,*[xy(pt+unit(-.52*v)*complex(M(12.2,9)*cos(t),M(15,14)*sin(t))) for t in (k*pi/16 for k in range(32))])
   if pitch:deform=pitch_surface(192)
   flush(P[11]-a*head,a)

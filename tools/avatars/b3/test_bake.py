@@ -9,6 +9,13 @@ from bake import bake, HERE, Pose, clips, rig
 
 
 class BakeTest(unittest.TestCase):
+    def test_bow_head_height(self):
+        frames = json.loads((HERE/'takes/A11.json').read_text())
+        for i in range(len(frames)):
+            front, side = (Pose('A11', frames, i, v) for v in (0, 1))
+            self.assertAlmostEqual(front.keys[11][0].imag, side.keys[11][0].imag,
+                                   msg=f'A11 head height at frame {i}')
+
     def test_views(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
