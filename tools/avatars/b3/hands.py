@@ -71,3 +71,27 @@ def monkey_fist(view,toward,body,line):
       (11,9+t,19,18))
  line(4,(40,-17),(35,-17,30,-12))
  line(4,(49,-5),(44,-7,38,-3))
+
+
+def soft_outline(points,flat,ink,white,hole=None):
+ # Avoid stacking round stroke joins at every sample of a smooth loop.
+ ring=[complex(x,y) for x,y in points]
+ sign=1 if sum((a.conjugate()*b).imag for a,b in zip(ring,ring[1:]+ring[:1]))>0 else -1
+ outer=[]
+ for a,b,c in zip(ring[-1:]+ring[:-1],ring,ring[1:]+ring[:1]):
+  tangent=c-a
+  point=b-7j*sign*tangent/max(abs(tangent),1e-6)
+  outer.append((point.real,point.imag))
+ if hole:
+  # Retrace the bridge so the aperture has opposite winding in one VG path.
+  loop=[complex(x,y) for x,y in hole]
+  if sign*sum((a.conjugate()*b).imag for a,b in zip(loop,loop[1:]+loop[:1]))>0:
+   loop.reverse()
+  center=sum(loop)/len(loop)
+  def cut(poly,scale):
+   rim=[center+(p-center)*scale for p in loop]
+   return [*poly,poly[0],*((z.real,z.imag) for z in rim+rim[:1]),poly[0]]
+  outer=cut(outer,.77)
+  points=cut(points,1.13)
+ flat(ink,*outer)
+ flat(white,*points)

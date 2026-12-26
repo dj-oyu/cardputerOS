@@ -15,6 +15,19 @@ akimbo='A09' in sys.argv
 if akimbo:weight=json.loads((here/'akimbo.json').read_text())
 origin,scale=84+49j,.8
 orbit='orbit' in sys.argv
+contacts=json.loads(Path('anatomy/contacts.json').read_text()) if '--contacts' in sys.argv else None
+
+wrist_degrees=float(sys.argv[sys.argv.index("--wrist")+1]) if "--wrist" in sys.argv else -18
+
+def draw_contact(hand,e,w,a,flush):
+ contour,*creases=hand['paths']
+ hands.soft_outline(contour,flat,ink,white,hand.get("hole"))
+ flush(w,a)
+ cap(xy(e),xy(w),20,17,white)
+ flush()
+ for crease in creases:line(4.3,*crease)
+ flush(w,a)
+
 gaze_mode=sys.argv[sys.argv.index('--gaze')+1] if '--gaze' in sys.argv else "B"
 if gaze_mode:import gaze
 def camera(i):
@@ -163,11 +176,19 @@ def projection(i,v):
  handScale=.96
  hit=g-((mix(20,10,v))-94j)*unit(wrist)*handScale
 
+ if contacts and not akimbo:
+  # Solve backwards from the moving glasses rim to the wrist.
+  wrist+=wrist_degrees*pi/180*ease((i-7)/13)
+  fingertip=complex(*contacts['orbit'][i][0]['tip'])
+  # The near temple is a segment between the hinge and the lens.
+  contact=mix(mix(56+301j,148+326j,v),mix(81+297j,191+301j,v),.47)+1j*(f.slide-chin)
+  g=head+(contact-(195+381j))*unit(tilt)
+  hit=g-fingertip*unit(wrist)*handScale
  elbow=shoulder+delta('foreL','armL')+v*ease((i-12)/9)*(17+35j)
  # Offset retargeting for the mascot's large head and shortened torso.
  start=hip+((mix(104+609j,151+607j,v))-(203+664j))*unit(hr)
  palm=start+delta('palmL','armL')-base('palmL','armL',v)
- t=ease((i-10)/13)
+ t=ease((i-10)/(10 if contacts and not akimbo else 13))
  palm=palm*(1-t)+hit*t+complex(10-17*v,14)*ease((i-7)/6)*(1-ease((i-14)/6))
 
  far-=v*(13+3j)
@@ -189,7 +210,11 @@ def projection(i,v):
   offset=mix(316+613j,306+608j,v)-(203+664j)
   farE+=.43*(anchor[0]-203-664j+offset*(unit(anchor[1])-1))
   palm=start
-  wrist=.13*v-.04+hr-anchor[1]
+  wrist=(0 if contacts else .13*v)-.04+hr-anchor[1]
+ if contacts:
+  pair=contacts['waist'][int(v)] if akimbo else contacts['orbit'][i]
+  palm+=complex(*pair[0]['offset'])*unit(wrist)*handScale
+  farW+=complex(*pair[1]['offset'])*unit(hr)*handScale
  clav=rib-16*unit(rr);other=rib+16*unit(rr)
  (L,la),(R,ra)=neckline(head,rib,(shoulder,far),rr,v)
  ears=[]
@@ -293,6 +318,10 @@ def figure(v,i,mat,dance=None):
   flush()
  def hand(j):
   w=P[7+j];e=P[5+j]
+  if contacts:
+   hand=contacts['waist'][int(v)][j] if akimbo else contacts['orbit'][i][j]
+   draw_contact(hand,mix(e,w,.65*v*j),w,A[7+j]*.96,flush)
+   return
   hands.draw(j,0 if akimbo else i,v,body,line,oval,white)
   paths=pen.layer['paths'];begin()
   a=A[7+j]*.96
@@ -300,7 +329,11 @@ def figure(v,i,mat,dance=None):
   cap(xy(e),xy(w),mix(24,21,v),18.6,white)
   flush()
   emit(paths[2:],w,a)
- if dance is None:arm(1)
+ far_behind=contacts and v==1
+ turning=contacts and dance is None and 0<v<1
+ if dance is None:
+  arm(1)
+  if far_behind:hand(1)
  else:dance.arms("back",P,A,flush)
  # The collar pins belong to the shirt, even as the face passes over it.
  socket=dance.socket if dance is not None and (dance.bow or dance.clip=='A07' or dance.review) else P[11]
@@ -366,8 +399,20 @@ def figure(v,i,mat,dance=None):
  M=lambda x,y:mix(x,y,v)
  if 0<v<1:
   # The shirt front turns over the ribcage while the waist stays on the pelvis.
-  flat(ink,*interpolate([(91,765),(94,712,111,657),(121,549,103,494),(111,433,194,420),(282,427,296,485),(286,519,291,571),(295,625,307,655),(325,707,330,766)],
-    [(109,765),(119,697,146,653),(158,621,131,544),(99,442,170,422),(235,394,282,465),(338,511,292,569),(268,614,287,659),(307,710,307,766)],v))
+  silhouette=interpolate([(91,765),(94,712,111,657),(121,549,103,494),(111,433,194,420),(282,427,296,485),(286,519,291,571),(295,625,307,655),(325,707,330,766)],
+    [(109,765),(119,697,146,653),(158,621,131,544),(99,442,170,422),(235,394,282,465),(338,511,292,569),(268,614,287,659),(307,710,307,766)],v)
+  flat(ink,*silhouette)
+  if turning:
+   # Move the occluding edge out to the actual side seam during the
+   # orbit. Keep the hand geometry fixed and paint shirt details last.
+   flush()
+   deform=None
+   hand(1)
+   deform=shirt
+   inset=68*(1-ease((v-.14)/.76))
+   front_edge=[tuple(x-inset if k%2==0 else x for k,x in enumerate(segment))
+               for segment in silhouette[4:]]
+   flat(ink,*silhouette[:4],*front_edge)
   for j,(x,y) in enumerate([(207,553),(209,598),(214,642)]):
    oval(M(x,240),M(y,[537,581,617][j]),6-v,6-v,white)
   flat(white,*interpolate([(150,441),(236,438),(204,535)],[(205,430),(249,426),(254,506)],v))
@@ -444,7 +489,8 @@ def figure(v,i,mat,dance=None):
   deform=None
   for j,n in enumerate(('collar-right','collar-left')):
    emit(pieces[n]['paths'],P[9+j],A[9+j])
- if dance is None:hand(1)
+ if dance is None:
+  if not far_behind and not turning:hand(1)
  else:dance.arms("chest",P,A,flush)
  head=195+381j;a=A[11]
  # Front view: rotate each surface about a horizontal neck hinge.

@@ -135,3 +135,73 @@ in A03-hands.ppm and A03-hands-side.ppm. Omit --hands for the prior fist.
 Regenerate after changing the simulated motion or camera. Finger joints
 are kinematic with fixed grip. The rounded volumes overlap at soft tissue.
 This preview does not add finger tracks to the device clip.
+
+### Fist silhouette sweep
+
+After hand_study.py, run these from the repository root:
+
+    python tools/avatars/b3/round_study.py build/b3/anatomy
+    python tools/avatars/b3/round_study.py build/b3/anatomy A2
+    bash tools/avatars/b3/render.sh dance A03-physics --depth --hands --round=A2
+
+The sweep measures 427 surface settings over 24 frames, two hands and
+two views. metrics.csv reports the 95th percentile of absolute turning
+angles on a 64-sample contour, area relative to the original, and RMS
+coordinate displacement within the current padding level. It excludes
+ink width, the forearm and internal strokes. The ten styles also vary
+crease length. The second command exports all 96 frames for one style.
+Omit --round=A2 to keep the original outline and stroke renderer.
+
+D1..D4 keep B2's knuckles and use A1 filtering near the thumb with
+increasing soft-tissue compression. D5 and D6 transfer the visible A1
+creases to the D3 and D4 outlines. Export with the same commands,
+substituting D5 for A2. All variants reuse the original palm rotations.
+
+### D2 across the motion library (host)
+
+    python tools/avatars/b3/round_study.py build/b3/anatomy --dance /path/to/B3-Final
+    bash tools/avatars/b3/render.sh dance --d2
+
+First run hand_study.py as above. The dance export reads the original
+*-baked.json link positions for A02, A02B, A05, A06 and A07, checking
+their wrist positions against the extracted takes. A03 uses the simulated
+relaxed take. Other fists use a damped roll and bend model based on arm
+extension and elevation. A05 compensates for the projected height constraint. Only the closed hand of A02B uses D2. A11, A09 and A12
+retain their contact poses. The A03 output stem is A03-hands-D2. Other
+affected stems use the take ID followed by -D2. The existing device clip
+format does not store the per-view finger paths.
+
+
+### Contact hand study
+
+    python tools/avatars/b3/hip_contact.py
+    python tools/avatars/b3/contacts.py build/b3/anatomy --hooks 2
+    bash tools/avatars/b3/render.sh dance A02B A11 --d2 --contacts
+    bash tools/avatars/b3/render.sh A09 --contacts
+    bash tools/avatars/b3/render.sh A09 angle --contacts
+    bash tools/avatars/b3/render.sh B --contacts
+
+Run after the D2 export. Set --hooks to 0..4, counted from the index
+finger. This is a hand-local MuJoCo solve against a rounded crest proxy,
+using two wrist translations and three hinges per finger. The four fingers
+all collide with the crest. The thumb is posed separately. The mean normal
+force over the final 100 ms of an 800 ms solve must exceed 0.01 N for
+each selected finger only. Units, loads and the crest are stylized.
+The resulting pose is attached to the moving pelvis. A12 interpolates
+the link directions toward a pinch. The thumb closes against the index
+across the near temple from frames 18 to 23 (zero-based), before the lift.
+The wrist tracks the pad midpoint on the animated temple segment.
+This is geometric IK, with no force solve against the glasses. Contact hands use longer depth boundaries
+than the closed D2 fists to show finger flexion. No per-frame hand dynamics run on the device.
+
+For A12 use `bash tools/avatars/b3/render.sh B --contacts --wrist -18`.
+This angle in degrees is added during the lift, about the pad contact
+on the temple. Zero follows the head tilt. The selected A12 pinch pose (X3, Y2, Z1)
+uses local offsets X 0°, Y −20°, Z −40°. They ramp in from frames 10 to 20.
+Use `contacts.py` options `--pinch-x`
+and `--pinch-y` in degrees to vary either local axis with this twist fixed.
+Both waist hands share a
+fixed relief model (joint depth scaled to 0.5 in frontal space, with
+unchanged pad radii). Mirror once and orbit both by the torso camera yaw
+of 1.04 radians. No view-dependent scaling or per-side yaw is applied.
+The relief is an illustration adjustment after the MuJoCo contact solve.

@@ -28,7 +28,17 @@ if __name__ == "__main__":
     parser.add_argument("-B", type=Path, required=True)
     parser.add_argument("--ca", type=Path, help="CA roots from lib/node/ca.py: without them no HTTPS server can be reached")
     parser.add_argument("--dictionary", type=Path, help="local SKK pack, not for redistribution")
+    parser.add_argument("--b3-study", metavar="CLIP", help="include a baked B3 motion study")
+    parser.add_argument("--b3-side", action="store_true", help="use the oblique B3 projection")
     args, flags = parser.parse_known_args()
+    if args.b3_side and not args.b3_study:
+        parser.error("--b3-side requires --b3-study")
+    if args.b3_study:
+        stage = args.B / "b3-study" / ("side" if args.b3_side else "front")
+        subprocess.run([sys.executable, "-B", "tools/avatars/b3/bake.py",
+                        args.b3_study, stage, *(["--side"] if args.b3_side else [])], check=True)
+        for name in ("motion.rig", "outfit.js", "preview.js"):
+            flags.extend(["--extra", f"{stage}/{name}=zclaw/b3/{name}"])
     if args.dictionary:
         flags.extend(["--extra", f"{args.dictionary}=zcode.skk"])
     if args.ca:

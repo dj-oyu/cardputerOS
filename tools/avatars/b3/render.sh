@@ -32,6 +32,15 @@ else
  mode=${1:-B}
 fi
 case $mode in A|B|C) ;; *) exit 2 ;; esac
+if [[ " $* " == *" --contacts "* ]];then extra+=(--contacts);fi
+if [[ $clip == A12 ]]; then
+ for ((arg=1;arg<=$#;arg++)); do
+  if [[ ${!arg} == --wrist ]]; then
+   next=$((arg+1))
+   extra+=(--wrist "${!next:?missing wrist angle in degrees}")
+  fi
+ done
+fi
 python3 -B "$src/dual.py" orbit "${extra[@]}" input | ./dual orbit > orbit.dat
 python3 -B "$src/dual.py" orbit "${extra[@]}" --gaze "$mode"
 for f in gaze"$mode"-??.vg; do ./ink < "$f";done > "$clip-$mode.ppm"

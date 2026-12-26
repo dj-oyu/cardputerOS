@@ -6,18 +6,19 @@ import numpy as np
 from simulate_arms import simulate
 
 
-def fingers(grip=1.):
+def fingers(grip=1.,curl=None):
     # Local axes: radial, palmar, distal. Lengths are illustration units.
     # CMC, MCP, PIP, DIP, fingertip. Cup the ulnar metacarpals; each
     # ray flexes toward the radial carpus rather than parallel to its peers.
     chains = []
     for x,z,cup,lengths in [(21,38,0,(23,14,11)),(7,40,0,(25,16,11)),
                             (-7,37,2,(23,15,11)),(-21,32,5,(19,12,10))]:
-        chain = [np.array([x*.55,0.,4.]), np.array([x,cup*grip,z])]
+        flex=grip if curl is None else curl[len(chains)]
+        chain = [np.array([x*.55,0.,4.]), np.array([x,cup*flex,z])]
         direction = np.array([(x-9)*.17,0.,z])
         direction /= np.linalg.norm(direction)
         for length,angle in zip(lengths,(77,174,237)):
-            t = np.deg2rad(angle*grip)
+            t = np.deg2rad(angle*flex)
             chain.append(chain[-1]+length*(np.cos(t)*direction+[0,np.sin(t),0]))
         chains.append(chain)
     # Thumb: CMC opposition carries the MCP across the radial edge, then
@@ -31,7 +32,7 @@ def fingers(grip=1.):
     return [np.array(c) for c in chains+[thumb]]
 
 
-def segments(chains):
+def segments(chains,pad=0):
     # Label 0 is palm, 1..4 fingers, 5/6 thumb phalanges. Taper each bone separately.
     yield 0,np.zeros(3),np.array([0,0,20]),17,15
     # The thenar pad spans the carpus and the thumb metacarpal.
@@ -41,6 +42,10 @@ def segments(chains):
     yield 0,np.array([9.,10.,14.]),thumb[1]+[-6,1,3],14,11
     for j,chain in enumerate(chains):
         radii = (11,10,9,8) if j==4 else (13,10,8,7.5,7)
+        if j<4:
+            # A fuller central knuckle row rounds the back of a closed hand.
+            lift=pad*(1 if j in (1,2) else .28)
+            radii=(13,10+lift,8+.68*lift,7.5,7)
         for k,(a,b) in enumerate(zip(chain,chain[1:])):
             label = (4+k if j==4 else j+1) if k else 0
             yield label,a,b,radii[k],radii[k+1]
@@ -68,12 +73,23 @@ def trace(mask):
         yield np.array(pts,dtype=float)
 
 
-def project(chains,rotation):
+def project(chains,rotation,pad=0,tuck=0,split=False,articulated=False,holes=None):
     # Orthographic depth in the same view as the rest of the Shapo rig.
-    half=88
+    half=116
     depth=np.full((2*half,2*half),-np.inf)
     labels=np.full(depth.shape,-1)
-    for tag,a,b,r,s in segments(chains):
+    # Compress the illustrated thenar volume toward the finger row.
+    # The skeleton stays unchanged. Most compression is on the dorsal view.
+    back=np.clip(-rotation[2,1],0.,1.)
+    amount=tuck*(.48+.52*back)
+    for tag,a,b,r,s in segments(chains,pad):
+        if amount and tag in (0,5,6):
+            def tuck_point(p):
+                x,y,z=p
+                return np.array([x-amount*max(x-13,0)*.42,
+                                 y-amount*max(y-13,0)*.34,z])
+            a,b=tuck_point(a),tuck_point(b)
+            if tag>=5:r,s=r*(1-.13*amount),s*(1-.13*amount)
         a,b=rotation@a,rotation@b
         n=int(np.linalg.norm(b-a)/1.5)+1
         for t in np.linspace(0,1,n+1):
@@ -94,7 +110,7 @@ def project(chains,rotation):
     # Suppress narrow slivers between fingers in profile. A visible
     # depth discontinuity may still be too narrow for a pen stroke.
     clear=np.ones_like(labels,dtype=bool)
-    for offset in (-6,6):
+    for offset in ((-3,3) if articulated else (-6,6)):
         for axis in (0,1):
             neighbour=np.roll(labels,offset,axis)
             clear &= (neighbour>=0)&(neighbour<5)
@@ -116,7 +132,7 @@ def project(chains,rotation):
             p=np.column_stack((x+axis,y+1-axis))
             return p,p+[1-axis,axis]
         for path in sorted(trace(edges),key=len,reverse=True):
-            if len(path)<(12 if kind else 90):continue
+            if len(path)<(12 if kind else 30 if holes is not None else 90):continue
             loop=np.array_equal(path[0],path[-1])
             if loop:path=path[:-1]
             pad=np.pad(path,((4,4),(0,0)),mode='wrap' if loop else 'edge')
@@ -126,11 +142,17 @@ def project(chains,rotation):
                 # runs down the whole side of a curled finger.
                 if smooth[0]@smooth[0]<smooth[-1]@smooth[-1]:
                     smooth=smooth[::-1]
-                smooth=smooth[:22]
+                smooth=smooth[:38 if articulated else 22]
             pts=smooth[::5]
             if not loop:pts=np.vstack((pts,smooth[-1]))
             yield np.round(pts,2).tolist()
-    return [next(paths(0)),*list(paths(5))[:1],*list(paths(1))[:3]]
+    loops=paths(0)
+    outline=next(loops)
+    if holes is not None:holes.extend(loops)
+    thumb=list(paths(5))[:1]
+    digits=list(paths(1))[:3]
+    if split:return outline,thumb,digits
+    return [outline,*thumb,*digits]
 
 
 def bake(folder,out):

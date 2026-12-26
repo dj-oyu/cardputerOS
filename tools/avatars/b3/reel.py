@@ -97,6 +97,7 @@ class Pose:
     self.face.ear_pitch=.16*cos(beat-.65)
   self.face.r=tilt
   shoulder=[];elbow=[];wrist=[];grip=[];ears=[]
+  self.hand_offset=[]
   self.depth=[]
   self.cuff_front=[]
   for j,side in enumerate('LR'):
@@ -156,12 +157,16 @@ class Pose:
     else:
      w+=mix(sign*70,101,v)*up
      e+=v*up*33
+   projected=w-e
    if clip=='A05':
     # Lock the knuckles, not the wrist, to the horizontal beat line.
     y0=585+(2.61-r['palm'+side][2])*145
     w=complex(w.real,y0-22*sin(atan2(y0-e.imag,abs(w.real-e.real)+45)))
+   self.hand_offset.append(unit(phase((w-e)/projected)) if clip=="A05" and abs(projected)>1 else 1)
    if self.lock[j]:
     w=hip+(complex(sign*(105-15*v)+20*v,-54))*unit(hr)
+    if rig.contacts:
+     w+=complex(*rig.contacts['waist'][v][j]['offset'])*unit(hr)*.96
     e=.5*(sh+w)+complex(sign*(94-19*v),-13+(r[k][2]-r['fore'+side][2]-.5)*73)
     if bow:
      # Keep the waist contact, but carry the elbow with the scapula.
@@ -229,6 +234,8 @@ class Pose:
   for j in (1,0):
    sh,e,w=P[3+j],P[5+j],P[7+j]
    behind=self.depth[j]>.12 and not self.lock[j]
+   # In profile, let the shirt occlude the entire far arm including the hand.
+   if rig.contacts and self.v and j and self.lock[j]:behind=True
    if self.review:
     # Keep the far arm behind the face through the reversal.
     behind=self.v and j==1
@@ -271,14 +278,17 @@ class Pose:
      if join>.01:
       cap((-min(24,band.reach*.7),0),(0,0),19*join,19*join,white)
       flush(e,ax)
-   if self.review and hasattr(self,'hand_paths'):
+   if not self.lock[j] and hasattr(self,'hand_paths'):
     contour,*creases=self.hand_paths[j]
-    body(*contour)
-    flush(w)
+    if self.soft:
+     hands.soft_outline(contour,flat,ink,white)
+    else:
+     body(*contour)
+    flush(w,self.hand_offset[j])
     cap(xy(e),xy(w),20,17,white)
     flush()
     for crease in creases:line(4.3,*crease)
-    flush(w)
+    flush(w,self.hand_offset[j])
     continue
    if self.review:
     sign=1-2*j
@@ -298,6 +308,9 @@ class Pose:
     rig.emit(paths[1:],center,axis,normal)
     continue
    if self.lock[j]:
+    if rig.contacts:
+     rig.draw_contact(rig.contacts['waist'][self.v][j],e,w,A[7+j]*.96,flush)
+     continue
     hands.draw(j,0,self.v,body,line,oval,white)
     parts=rig.pen.layer['paths'];rig.begin()
     rig.emit(parts[:1],w,A[7+j]*.96)
@@ -331,11 +344,26 @@ class Pose:
 def render(clip,v,step,review=False):
  frames=json.loads((Path(__file__).parent/'takes'/(clip+'.json')).read_text())
  poses=[Pose(clip,frames,i,v,review) for i in range(96)]
+ if '--d2' in sys.argv and not review and clip!='A11':
+  study=json.loads(Path(f'anatomy/round/D2-{clip}-{v}.json').read_text())
+  clip+='-D2'
+  for pose,paths in zip(poses,study,strict=True):
+   pose.hand_paths=paths
+   pose.soft=True
  if review:clip="A03-depth"
- if review and '--hands' in sys.argv:
+ if review and ('--hands' in sys.argv or '--d2' in sys.argv):
   clip='A03-hands'
-  study=json.loads(Path(f'anatomy/hands{v}.json').read_text())
-  for pose,paths in zip(poses,study,strict=True):pose.hand_paths=paths
+  style=next((arg[8:] for arg in sys.argv if arg.startswith('--round=')),None)
+  if '--d2' in sys.argv:style='D2'
+  path=Path(f'anatomy/hands{v}.json')
+  if style:
+   if not style.isalnum():raise ValueError(style)
+   clip+='-'+style
+   path=Path(f'anatomy/round/{style}-{v}.json')
+  study=json.loads(path.read_text())
+  for pose,paths in zip(poses,study,strict=True):
+   pose.hand_paths=paths
+   pose.soft=bool(style)
  if step==1:
   with open(clip+('-side' if v else '')+'.rig','wb') as dest:
    dest.write(struct.pack('<4sBBBB',b'B3R1',len(rig.parents),len(poses),24,v))
@@ -345,8 +373,8 @@ def render(clip,v,step,review=False):
  rows=subprocess.check_output(['./dual'],input=text,text=True).splitlines()
  assert len(rows)==96
  rig.gaze_mode='C'
- rig.scale=.704 if clip in ('A05','A07','A11') else .76
- rig.origin=240-195*rig.scale+1j*(81 if clip=='A07' else 51)
+ rig.scale=.704 if poses[0].clip in ('A05','A07','A11') else .76
+ rig.origin=240-195*rig.scale+1j*(81 if poses[0].clip=='A07' else 51)
  if clip=='A11':rig.origin-=v*44
  with open(clip+('-side' if v else '')+('-sample' if step>1 else '')+'.ppm','wb') as dest:
   with subprocess.Popen(['./ink'],stdin=subprocess.PIPE,stdout=dest,text=True) as proc:
@@ -357,10 +385,11 @@ def render(clip,v,step,review=False):
     proc.stdin.write(rig.out.getvalue()+'-1 -1 0 0\n')
   if proc.returncode:raise RuntimeError(clip)
 if __name__=='__main__':
- names=[x for x in sys.argv[1:] if x not in ('--sample','--depth','--hands')]
+ names=[x for x in sys.argv[1:] if not x.startswith('--round=') and x not in ('--sample','--depth','--hands','--d2','--contacts')]
  if "--hands" in sys.argv and "--depth" not in sys.argv:raise SystemExit("--hands requires --depth")
  if "--depth" in sys.argv and names!=["A03-physics"]:raise SystemExit("--depth requires A03-physics")
  for name in names:
   if name not in clips:raise SystemExit('Unknown dance '+name)
  for clip in names or takes:
-  for view in (0,1):render(clip,view,12 if '--sample' in sys.argv else 1,'--depth' in sys.argv)
+  if '--d2' in sys.argv and clip=='A03':clip='A03-physics'
+  for view in (0,1):render(clip,view,12 if '--sample' in sys.argv else 1,'--depth' in sys.argv or ('--d2' in sys.argv and clip=='A03-physics'))
