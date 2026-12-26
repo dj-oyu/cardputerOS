@@ -14,27 +14,30 @@ import czrun
 import image
 
 KEYS = "curious wink laugh focus puzzled happy calm smug think shock worry deadpan".split()
-IDS = "A02 A02B A03 A05 A06 A07 A09 A11 A12 A09 A09 A09".split()
+IDS = "A02 A02B A03 A05 A06 A07 A09 A11 A12 A13 A14 A15".split()
 FPS = 30
 SIZE = 320 * 170 * 2
 
 
-def card(build, folder, layers):
+def card(build, folder, layers, pop, transfer=False, loop=False):
     # Only the SD copy drives scripted cues. Keep the original portrait and UI.
     app = Path("examples/zclaw/Sora.js").read_text()
     for marker, insert in [
         ("let lastMinute=", "Sora=B3;let debut,shot=-1;"),
         ("    portrait(Sora,ctx,", """
     if(debut===undefined)debut=now;
-    const n=Math.min(11,Math.floor((now-debut)/4000));
+    const n=Math.min(KEYS.length-1,Math.floor((now-debut)/4000));
     if(n!==shot){
         shot=n;
         const key=KEYS[n];
-        expression.call(Sora,{key,seconds:6},performance.now());
+        if(TRANSFER)B3.study(n,key);
+        if(!LOOP||!n||key!==KEYS[n-1])
+            expression.call(Sora,{key,seconds:LOOP?22:6},performance.now());
         if(B3.motionId!==IDS[n])throw Error("Unexpected B3 cue "+key);
-        caption=[(n<9?"0":"")+(n+1)+"/12",key,B3.motionId];
+        caption=[(n<9?"0":"")+(n+1)+"/"+KEYS.length,key,B3.motionId];
     }
-""".replace("KEYS", json.dumps(KEYS)).replace("IDS", json.dumps(IDS))),
+""".replace("KEYS", json.dumps(KEYS)).replace("IDS", json.dumps(IDS))
+    .replace("TRANSFER",json.dumps(transfer)).replace("LOOP",json.dumps(loop))),
     ]:
         if app.count(marker) != 1:
             raise ValueError("Update recording hook for " + marker)
@@ -43,6 +46,19 @@ def card(build, folder, layers):
     script.write_text(app)
     replacements = {"zclaw/Sora.js": script, "layers/b3.rig": layers / "b3.rig",
                     "layers/b3.parts": layers / "b3.parts"}
+    if pop:
+        # Route existing expression calls to the staged tracks only on this SD.
+        character = Path("examples/zclaw/avatar/characters/B3.js").read_text()
+        marker = "let clips,epoch="
+        if character.count(marker) != 1:
+            raise ValueError("Update study hook in B3.js")
+        hook = "ids.length=9;ids.push(..."+json.dumps(IDS)+");Object.assign(cues,"+json.dumps(
+            {key:9+i for i,key in enumerate(KEYS)})+");\n"
+        if transfer:
+            character = character.replace("get motionId()", "study(n,key){cues[key]=9+n;this.setExpression(key)},get motionId()")
+        path = folder / "B3.js"
+        path.write_text(character.replace(marker, hook+marker))
+        replacements["zclaw/characters/B3.js"] = path
     extras = image.extras(build)
     for i, arg in enumerate(extras):
         dest = arg.partition("=")[2]
@@ -76,7 +92,7 @@ def capture(build, sd, raw):
             raise RuntimeError(emu.log[-1500:])
         start = time.monotonic()
         with raw.open("wb") as out:
-            for i in range(50 * FPS):
+            for i in range((4*len(KEYS)+2) * FPS):
                 time.sleep(max(0, start + i / FPS - time.monotonic()))
                 if emu.proc.poll() is not None:
                     raise RuntimeError(emu.log[-1500:])
@@ -99,7 +115,7 @@ def encode(raw, output):
 
         samples = [panel(120*i+60) for i in range(len(KEYS))]
         if len(set(samples)) != len(KEYS):
-            raise RuntimeError("Expected 12 different captions")
+            raise RuntimeError("Missing distinct captions")
         starts = []
         for i, sample in enumerate(samples):
             start = next((j for j in range(max(0, 120*i-30), 120*i+60)
@@ -128,10 +144,65 @@ if __name__ == "__main__":
     parser.add_argument("-B", type=Path, default=Path("build/zclaw"))
     parser.add_argument("--layers", type=Path, default=Path("examples/zclaw/avatar/layers"))
     parser.add_argument("-o", type=Path, default=Path("build/b3/B3-all.mp4"))
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--fresno", action="store_true", help="A13 Single Fresno study")
+    group.add_argument("--wave", action="store_true", help="A14 round trip and rest across the loop")
+    group.add_argument("--loop", action="store_true", help="stock A13, A14, then 20 s of A15 and reset")
+    group.add_argument("--parallel", action="store_true", help="P8 parallel hip and shoulder travel")
+    group.add_argument("--long", action="store_true", help="4, 8 and 12 second isolation takes")
+    group.add_argument("--machine", action="store_true", help="W3a joint drives")
+    group.add_argument("--clockwork", action="store_true", help="W3 clockwork timing")
+    group.add_argument("--wall", action="store_true", help="F2 clockwork wall studies")
+    group.add_argument("--puppet", action="store_true", help="F2 puppet studies")
+    group.add_argument("--arm-hit", action="store_true", help="E5 arm hit comparison")
+    group.add_argument("--twist", action="store_true", help="A15 weighted twist")
+    group.add_argument("--transfer", action="store_true", help="A15 hand transfer matrix")
+    group.add_argument("--pop", action="store_true", help="preview A13-A15 from --layers STUDY/pop")
     args = parser.parse_args()
+    if args.wave:
+        KEYS = ["worry"]*3
+        IDS = ["A14"]*3
+    elif args.loop:
+        KEYS = ["shock","worry"]+["deadpan"]*5+["calm"]
+        IDS = ["A13","A14"]+["A15"]*5+["A09"]
+    elif args.parallel:
+        IDS = ["P8a","P8b"]
+        KEYS = ["focus"]*len(IDS)
+    elif args.long:
+        IDS = ["M1","L8a","L8b","L12a","L12b","L12c"]
+        KEYS = ["focus"]*len(IDS)
+    elif args.machine:
+        IDS = ["W3a","M1","M2","M3"]
+        KEYS = ["focus"]*len(IDS)
+    elif args.clockwork:
+        IDS = ["W3","W3a","W3b"]
+        KEYS = ["focus"]*len(IDS)
+    elif args.wall:
+        IDS = ["W1","W2","W3"]
+        KEYS = ["focus"]*len(IDS)
+    elif args.puppet:
+        IDS = ["F2"+suffix for suffix in "abcde"]
+        KEYS = ["focus"]*len(IDS)
+    elif args.arm_hit:
+        KEYS = ["focus"]*4
+        IDS = ["E5","E5a","E5b","E5c"]
+    elif args.twist:
+        KEYS = ["focus"]*6
+        IDS = ["E"+str(i) for i in range(1,7)]
+    elif args.transfer:
+        KEYS = ["focus"]*24
+        IDS = [s+str(i) for s in "ABCD" for i in range(1,7)]
+    elif args.fresno:
+        KEYS = ["focus"]
+        IDS = ["A13"]
+    elif args.pop:
+        KEYS = ["focus","curious","wink"]
+        IDS = ["A13","A14","A15"]
     args.o.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="b3-record-") as tmp:
         folder = Path(tmp)
-        capture(args.B, card(args.B, folder, args.layers), folder / "take.rgb")
+        transfer = args.transfer or args.twist or args.arm_hit or args.puppet or args.wall or args.clockwork or args.machine or args.long or args.parallel
+        sd = card(args.B, folder, args.layers, args.pop or args.fresno or transfer, transfer, args.loop or args.wave)
+        capture(args.B, sd, folder / "take.rgb")
         encode(folder / "take.rgb", args.o)
     print(args.o)

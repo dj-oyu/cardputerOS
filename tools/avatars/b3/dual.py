@@ -371,7 +371,7 @@ def figure(v,i,mat,dance=None,split=None):
  width=mix(30,22,v)
  if dance is not None and dance.review:
   # Upper insertion follows the skull. The throat and nape taper
-  # separately into the collar, with their lower ends hidden by the stand.
+  # separately into the collar, with their lower ends hidden by the collar leaves.
   top=P[11]-24j*A[11]
   left=top-24*A[11]
   right=top+24*A[11]
@@ -479,10 +479,6 @@ def figure(v,i,mat,dance=None,split=None):
   outer=L+A[9]*(-52-13j)
   farEdge=R+A[10]*(23-7j)
   def quad(c,p):return (*xy(c),*xy(p))
-  if v<1:
-   deform=lambda pt:base+(pt-(195+423j))*seam
-   part('stand')
-   deform=None
   flat(white,xy(outer),xy(base-14*seam),xy(base+16*seam),xy(farEdge),xy(knot+5j))
   if v==1:body(xy(farEdge),quad(R+far*(39+13j),R+far*(52+43j)),xy(knot+3j),xy(knot-7j*seam))
   else:
@@ -502,9 +498,6 @@ def figure(v,i,mat,dance=None,split=None):
        quad(L+near*(-6+46j),L+near*(-15+37j)),xy(L+near*(-58+13j)),quad(L+near*(-60+4j),outer))
   flush()
  else:
-  deform=lambda pt:base+(pt-(195+423j))*seam
-  part('stand')
-  deform=None
   for j,n in enumerate(('collar-right','collar-left')):
    emit(pieces[n]['paths'],P[9+j],A[9+j])
  if split:split("chest")

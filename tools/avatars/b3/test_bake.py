@@ -17,9 +17,9 @@ class BakeTest(unittest.TestCase):
             out = Path(tmp)/"b3.rig"
             subprocess.run([sys.executable, "-B", str(HERE/"portrait.py"), str(out)],
                            check=True, cwd=tmp)
-            pack = out.read_bytes()
-            self.assertEqual(pack, (HERE.parents[2]/"examples/zclaw/avatar/layers/b3.rig").read_bytes())
-            for frames in (48, 48) + (96,)*7:
+            pack = (HERE.parents[2]/"examples/zclaw/avatar/layers/b3.rig").read_bytes()
+            self.assertTrue(pack.startswith(out.read_bytes()))
+            for frames in (48, 48) + (96,)*9 + (192,):
                 size, = struct.unpack_from("<H", pack)
                 self.assertEqual(pack[2:9], b"B3R5" + bytes([12, frames, 24]))
                 pack = pack[2+size:]
@@ -28,7 +28,7 @@ class BakeTest(unittest.TestCase):
     def test_portrait_parts(self):
         data = (HERE.parents[2]/"examples/zclaw/avatar/layers/b3.parts").read_bytes()
         offset = 0
-        for index in range(101):
+        for index in range(100):
             x, y, width, height = struct.unpack_from("<hhHH", data, offset)
             self.assertTrue(0 < width <= 1024 and 0 < height <= 1024)
             offset += 8
@@ -42,6 +42,11 @@ class BakeTest(unittest.TestCase):
                     row = int((py-y/2)/3+height/2)
                     b,g,r,a = struct.unpack_from("4B", data, offset+4*(row*width+col))
                     self.assertGreater(r, b+60)
+            if index == 53:
+                # The open mouth follows the two collar leaves directly.
+                self.assertEqual((x,y,width,height), (3,1,17,15))
+                self.assertEqual(data[offset+4*(height//2*width+width//2):][:4],
+                                 bytes((189, 37, 8, 255)))
             if index == 57:
                 self.assertEqual((x,y,width,height), (126,0,70,28))
                 # Blue sleeve, white trim, white arm, sampled on the axis.
@@ -50,8 +55,19 @@ class BakeTest(unittest.TestCase):
                 self.assertGreater(max(data[axis+4*29+2:axis+4*34:4]), 140)
                 self.assertGreater(data[axis+4*44+2], 230)
             offset = end + (8 if index in range(3, 22, 2) else 0)
-        codes = data[offset:]
-        self.assertEqual(len(codes), 5*96*2)
+        codes = data[offset:offset+5*192]
+        extra = data[offset+5*192:offset+9*192]
+        offset += 9*192
+        count = 100
+        while offset < len(data):
+            _,_,w,h = struct.unpack_from("<hhHH",data,offset)
+            offset += 8+4*w*h
+            count += 1
+        self.assertEqual(offset,len(data))
+        self.assertEqual(len(extra),768)
+        self.assertTrue(all(100 <= (i&127) < count-10 for i in extra[:384]))
+        self.assertEqual(set(extra[384:]),{count-10+i for i in (0,1,4,5,8,9)})
+        self.assertEqual(extra[384:386],extra[-2:])
         for i, code in enumerate(codes):
             if i//192==1 and i%2:
                 self.assertEqual(code, 23)

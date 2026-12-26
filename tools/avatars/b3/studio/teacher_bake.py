@@ -1,3 +1,4 @@
+from labels import take_label
 exec(open('teacher.py',encoding='utf8').read().split('# Export evaluated')[0])
 from mathutils import Quaternion
 P['specs']='neck';rest['specs']=rest['neck'].copy()
@@ -86,15 +87,18 @@ b.context.view_layer.update()
 for ob,k in items:ob.matrix_world=mats[ob]
 actor.animation_data_create()
 B={k:arm.bones[k].matrix_local.copy() for k in P}
-names=['Juke','Twist','Monkey','Left circle','Box step','Pony','Go-Go','Walk and Monkey','Hands on hips','Strut','Forward bow','Signature pose','Twist - left hand on hip']
 sc.timeline_markers.clear()
 selection=json.load(open(out/'selection.json'))
-for i,name in enumerate(names):
-    code='A02B' if i==12 else 'A%02d'%(i+1)
-    if code not in selection['active']:continue
-    label=['walk','akimbo','strut','bow','finish','twistHip'][i-7] if i>=7 else f'level{i+1}'
+names = {
+    'A02':'Twist', 'A02B':'Twist - left hand on hip', 'A03':'Monkey', 'A05':'Box step',
+    'A06':'Pony', 'A07':'Go-Go', 'A09':'Hands on hips', 'A11':'Forward bow',
+    'A12':'Signature pose', 'A13':'Single Fresno', 'A14':'Travelling wave', 'A15':'Invisible Wall',
+}
+for code in selection['active']:
+    name=names[code]
+    label=take_label(code)
     clip=json.load(open(out/(label+'-baked.json')))
-    act=b.data.actions.new(('A02B • ' if i==12 else 'A%02d • '%(i+1))+name)
+    act=b.data.actions.new(code+' • '+name)
     act.use_fake_user=True
     actor.animation_data.action=act
     prev={}
@@ -123,7 +127,7 @@ for i,name in enumerate(names):
             pb.keyframe_insert('rotation_quaternion',frame=frame,group=k)
             pb.keyframe_insert('location',frame=frame,group=k)
     act.use_frame_range=True;act.frame_start=1;act.frame_end=len(clip)
-    if i==11:primary=act
+    if code=='A12':primary=act
 actor.animation_data.action=primary
 sc.render.fps=24;sc.render.fps_base=1.0
 sc.frame_start=1;sc.frame_end=48

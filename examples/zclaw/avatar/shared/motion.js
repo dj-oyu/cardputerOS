@@ -135,7 +135,7 @@ export function bindRig(scene,root="/sd/layers/"){
     if((plate||scene.asset)&&!existsSync(root+(plate||scene.asset)+".spr"))return;
     const set=plate?{plate:readLayer(root+plate+".spr")}:{};
     for(const key of scene.parts)set[key]=readLayer(root+key+".spr");
-    if(scene.prepare)scene.prepare(set);
+    if(scene.prepare)scene.prepare(set,root);
     if(scene.reset)scene.reset(scene);
     art=set;
 }

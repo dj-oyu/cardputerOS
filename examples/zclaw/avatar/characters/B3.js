@@ -49,21 +49,27 @@ function chatBackdrop(ctx){
 }
 
 // Pack order follows portrait.py. The expression is the only user-facing cue.
-const ids=["A12","A09","A03","A11","A02","A02B","A05","A06","A07"];
+const ids=["A12","A09","A03","A11","A02","A02B","A05","A06","A07","A13","A14","A15"];
 const cues={calm:1,curious:4,think:0,puzzled:7,happy:8,laugh:2,smug:3,
-    wink:5,focus:6,shock:1,worry:1,deadpan:1};
+    wink:5,focus:6,shock:9,worry:10,deadpan:11};
 let clips,epoch=-1,action=1;
-function load(){
-    const bytes=readFileSync("/sd/layers/b3.rig"),list=[];
-    let i=0;
+const handStart=[];
+function load(root){
+    const bytes=readFileSync(root+"b3.rig"),list=[];
+    let i=0,offset=0;
     for(let n=0;n<ids.length;n++){
         const len=bytes[i]+256*bytes[i+1];
         i+=2;
         const clip=decodeMotion(bytes.subarray(i,i+len));
         if(!clip.headParts)throw Error("Expected B3R5");
+        if(n>=4){
+            handStart[n]=offset;
+            offset+=2*clip.frames;
+        }
         list.push(clip);
         i+=len;
     }
+    handStart[ids.length]=offset;
     if(i!==bytes.length)throw Error("Bad B3 motion pack");
     return list;
 }
@@ -75,7 +81,7 @@ function bind(j){
 }
 // Keep the open mouth rounded even at a projected radius of two pixels.
 function openMouth(a,b,m){
-    const p=layers[100],stretch=1+.4*m;
+    const p=layers[53],stretch=1+.4*m;
     c.drawSprite(p.data,x+u*(a+p.a)-v*(b+p.b*stretch),y+v*(a+p.a)+u*(b+p.b*stretch),
         p.w*s,p.h*s*stretch,Math.atan2(v,u));
 }
@@ -88,12 +94,21 @@ function bar(a,b,d,e,w,color){
 
 const views=[0,10,13,15,17,19,21,23,26,32];
 let layers,gaze,handCues;
-function loadParts(){
-    const bytes=readFileSync("/sd/layers/b3.parts");
+function loadParts(root){
+    const bytes=readFileSync(root+"b3.parts");
     const data=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     let at=0;
     const list=[],eyes=[];
-    for(let i=0;i<58+2*(views.length-1)+24+1;i++){
+    const base=58+2*(views.length-1)+24;
+    for(let i=0;i<=base||at<bytes.length;i++){
+        if(i===base){
+            const end=at+handStart[ids.length];
+            if(end>bytes.length)throw Error("Invalid B3 hand cues");
+            handCues=new Uint8Array(bytes.buffer.slice(bytes.byteOffset+at,bytes.byteOffset+end));
+            at=end;
+            if(at===bytes.length)break;
+        }
+        if(i>=256||at+8>bytes.length)throw Error("Invalid B3 art");
         const a=data.getInt16(at,true)/2,b=data.getInt16(at+2,true)/2;
         const w=data.getUint16(at+4,true),h=data.getUint16(at+6,true);
         const end=at+8+4*w*h;
@@ -104,8 +119,11 @@ function loadParts(){
             for(let j=0;j<4;j++,at+=2)eyes.push(data.getInt16(at,true)/16);
         }
     }
-    if(at+2*96*(ids.length-4)!==bytes.length)throw Error("Invalid B3 art");
-    handCues=new Uint8Array(bytes.buffer.slice(bytes.byteOffset+at,bytes.byteOffset+bytes.length));
+    for(let n=4;n<ids.length;n++){
+        const mask=ids[n]==="A15"&&clips[n].frames===192?255:127;
+        for(let i=handStart[n];i<handStart[n+1];i++)
+            if((handCues[i]&mask)>=list.length)throw Error("Invalid B3 hand");
+    }
     layers=list;gaze=eyes;
 }
 function stamp(index,scale=1){
@@ -175,6 +193,35 @@ function upper(j){
     }
     c.drawSpriteMesh(p.data,armGrid.buffer,5,1);
 }
+// A14: extend the fingers before the wrist rolls. The palm and thumb
+// stay on the wrist transform. Reuse the sleeve mesh for the finger row.
+function waveHand(index,j,frame){
+    const f=frame%24;
+    if(j!==Math.floor(frame/24)%2 || f<=0 || f>=4.5){
+        stamp(index);
+        return;
+    }
+    const sign=j?1:-1,p=layers[index];
+    const lift=.62*recoil((f-1.65)/(f<1.65?1.65:2.85));
+    const tip=.13*recoil((f-1.35)/(f<1.35?1.35:2.6));
+    const a=cos(lift),b=sin(lift),d=cos(lift+tip),e=sin(lift+tip);
+    for(let i=0;i<=5;i++){
+        const t=sign*(p.a+p.w*(i/5-.5));
+        // The knuckle and middle joint are 36 and 62 art units from the wrist.
+        const proximal=min(26,max(0,t-36)),distal=max(0,t-62);
+        const along=t+proximal*(a-1)+distal*(d-1);
+        const up=proximal*b+distal*e;
+        const angle=lift*min(1,max(0,(t-25)/28))+tip*min(1,max(0,(t-53)/24));
+        const sa=sin(angle),ca=cos(angle);
+        for(let k=0;k<2;k++){
+            const h=p.b+(k-.5)*p.h,dx=sign*(along+h*sa),dy=h*ca-up;
+            const at=12*k+2*i;
+            armGrid[at]=Math.round(16*(x+u*dx-v*dy));
+            armGrid[at+1]=Math.round(16*(y+v*dx+u*dy));
+        }
+    }
+    c.drawSpriteMesh(p.data,armGrid.buffer,5,1);
+}
 function lower(j,frame,yaw,grip=0){
     const a=X(2+j),b=Y(2+j);
     bind(4+j);
@@ -193,14 +240,19 @@ function lower(j,frame,yaw,grip=0){
     let index=22+j+(yaw>.7?2:0);
     if(action===2){index=34+2*(Math.round(frame/3)%8)+j;u=s;v=0}
     if(!j&&action===0&&frame>=7)index=26+min(7,Math.round((frame-8)/2));
-    if(grip)index=grip&127;
-    stamp(index,action===2||index>=76?1:.96);
+    if(grip)index=grip;
+    if(ids[action]==="A14")waveHand(index,j,frame);
+    else stamp(index,action===2||index>=76?1:.96);
     bar(a,b,x,y,36,white);
 }
 // Project the editable shirt across ribs, lumbar joint and pelvis.
 const grid=new Int16Array(9*3*2);
 function torso(yaw){
     const p=layers[50];
+    // The collar seam follows the chest longitude. Project it relative
+    // to the neck and ribs so lateral travel does not turn the shirt.
+    const twist=ids[action][0]==="E"
+        ?max(-1,min(1,((X(6)+X(7)-X(8)-X(11))*.5/s+6.5)/42)):0;
     for(let i=0;i<=8;i++){
         const dy=p.b+(i/8-.5)*p.h;
         const f=dy<592?max(0,(dy-478)/114):min(2,1+(dy-592)/72);
@@ -215,7 +267,8 @@ function torso(yaw){
         const chest=max(0,1-Math.abs(dy-500)/170);
         for(let j=0;j<3;j++){
             const shift=j===1?35+7*chest:j===2?25*chest:12;
-            const a=(p.a+(j-1)*p.w*.5-cx)*(1-.15*yaw)+turn*shift;
+            const wrap=twist*chest*(j===1?50:10);
+            const a=(p.a+(j-1)*p.w*.5-cx)*(1-.15*yaw)+turn*shift+wrap;
             // The art study extends the skirt past the portrait crop.
             const b=dy-cy+max(0,dy-690)*1.8;
             grid[6*i+2*j]=Math.round(16*(X(lo)*(1-t)+X(hi)*t+r*a-q*b));
@@ -224,6 +277,14 @@ function torso(yaw){
     }
     c.drawSpriteMesh(p.data,grid.buffer,2,8);
 }
+// One neck from the moving jaw to the shirt opening. The leaves
+// cover the lower cap directly, without a second white insert.
+function drawNeck(){
+    const ax=X(8),ay=Y(8)+20*s;
+    const bx=(X(6)+X(7))*.5+5*s,by=(Y(6)+Y(7))*.5+10*s;
+    bar(ax,ay,bx,by,50,blue);
+    bar(ax,ay,bx,by,36,white);
+}
 function collar(yaw,n){
     if(action===0&&n){
         const far=58+2*(n-1);
@@ -231,45 +292,89 @@ function collar(yaw,n){
         bind(6);stamp(far+1);
         return;
     }
-    bind(6);
-    x=(x+X(7))*.5;y=(y+Y(7))*.5;
-    stamp(53);
     bind(7);stamp(52,1-yaw*.23);
     bind(6);stamp(51);
 }
-function prepare(){
-    if(!clips)clips=load();
-    if(!layers)loadParts();
+function prepare(set,root="/sd/layers/"){
+    if(!clips)clips=load(root);
+    if(!layers)loadParts(root);
+}
+// A14 only. Sample gains once per crossing, even when frames are skipped.
+// The compact pulse has zero slope at both ends, including the loop seam.
+let wavePass=-1,waveGain;
+function recoil(t){
+    if(Math.abs(t)>=1)return 0;
+    const k=1-t*t;
+    return k*k;
+}
+function wavePlay(elapsed){
+    const pass=Math.floor(elapsed),f=(elapsed-pass)*24;
+    if(pass!==wavePass){
+        if(!waveGain)waveGain=new Float32Array(6);
+        for(let i=0;i<6;i++)waveGain[i]=.45+.55*Math.random();
+        wavePass=pass;
+    }
+    for(let j=0;j<2;j++){
+        const sign=j?1:-1,dir=pass%2?-sign:sign;
+        const a=12*j+7,b=a+24,d=b+24;
+        const dx=rows[b]-rows[a],dy=rows[b+1]-rows[a+1];
+        const ex=rows[d]-rows[b],ey=rows[d+1]-rows[b+1];
+        const elbow=recoil((f-12-dir*4.45-1.6)/4);
+        const wrist=recoil((f-12-dir*6.4-1.4)/3.8);
+        const hand=recoil((f-12-dir*9-.6)/2.4);
+        // Rotate each link about its updated parent. The forearm absorbs
+        // part of the elbow release so it cannot swing the entire hand.
+        const p=sign*.067*waveGain[j]*elbow;
+        const q=sign*.078*waveGain[2+j]*wrist-.65*p;
+        const r=sign*.095*waveGain[4+j]*hand-.45*q;
+        const cp=cos(p),sp=sin(p),cq=cos(q),sq=sin(q),cr=cos(r),sr=sin(r);
+        rows[b]=rows[a]+dx*cp-dy*sp;
+        rows[b+1]=rows[a+1]+dx*sp+dy*cp;
+        rows[d]=rows[b]+ex*cq-ey*sq;
+        rows[d+1]=rows[b+1]+ex*sq+ey*cq;
+        const u=rows[d+2],v=rows[d+3];
+        rows[d+2]=u*cr-v*sr;
+        rows[d+3]=u*sr+v*cr;
+    }
 }
 function draw(t,m,blink){
-    if(epoch<0)epoch=t;
+    if(epoch<0){epoch=t;wavePass=-1}
     const elapsed=max(0,t-epoch),clip=clips[action],duration=clip.frames/clip.fps;
-    const time=action===0?min(elapsed,max(0,2*duration-elapsed)):elapsed%duration;
+    // A14: one second each way, then hold the neutral hand pose for a beat.
+    // Share the clock across rig, recoil and fingers, including the wrap to 0.
+    const wave=ids[action]==="A14";
+    const clock=wave?2*Math.floor(elapsed/2.5)+min(2,elapsed%2.5):elapsed;
+    const time=action===0?min(elapsed,max(0,2*duration-elapsed)):clock%duration;
     const turn=action===0?min(1,max(0,(time*24-4)/26)):0;
     const yaw=action===3?1:turn*turn*turn*(10-15*turn+6*turn*turn);
     rows=clip.pose(c,time);
+    if(wave&&elapsed%2.5<2)wavePlay(clock);
     const frame=time*24,large=c.height>108;
     // Frame the longer takes to include the wrist and hip extrema.
     const scale=action<2?.8:action===3||action===6||action===8?.704:.76;
-    const zoom=(large?1.39:1)*108/(action===0?365:action===1?475:action===2?428:action===3?504:action===7?552:510);
+    const zoom=(large?1.39:1)*108/(action===0?365:action===1?475:action===2?428:action===3?504:action===7?552:ids[action]==="F2e"?578:510);
     s=scale*zoom;
     ox=98+zoom*((action===3?-44:0)+240-195*scale-(action===0||action===1?247:242));
     oy=zoom*((action<2?49:action===8?81:51)-(action===0?125:action===1?48:action===2?95:action===3?118:66));
-    bar(X(8),Y(8)-4*s,(X(6)+X(7))*.5,(Y(6)+Y(7))*.5,54,blue);
+    if(ids[action]!=="A14")drawNeck();
     const view=viewIndex(action===0?frame:action===3?32:0);
     if(action>=4){
-        const at=2*((action-4)*96+Math.floor(frame));
+        const at=handStart[action]+2*Math.floor(frame);
+        // A15 uses the entire byte for open hands, always in front.
+        const back=ids[action]==="A15"&&clip.frames===192?0:128;
+        const mask=255-back;
         const near=handCues[at],far=handCues[at+1];
         upper(1);
-        if(far&128)lower(1,frame,yaw,far);
-        if(near&128){upper(0);lower(0,frame,yaw,near)}
+        if(far&back)lower(1,frame,yaw,far&mask);
+        if(near&back){upper(0);lower(0,frame,yaw,near&mask)}
         torso(yaw);
-        if(!(near&128))upper(0);
+        if(!(near&back))upper(0);
+        if(ids[action]==="A14")drawNeck();
         collar(yaw,view);
         if(action===5)lower(1,frame,yaw,far); // A02B rests this hand on the hip
         face(clip.headParts(),yaw,m,blink,t,view);
-        if(!(far&128)&&action!==5)lower(1,frame,yaw,far);
-        if(!(near&128))lower(0,frame,yaw,near);
+        if(!(far&back)&&action!==5)lower(1,frame,yaw,far);
+        if(!(near&back))lower(0,frame,yaw,near);
         return;
     }
     upper(1);

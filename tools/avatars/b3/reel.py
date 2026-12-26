@@ -34,6 +34,9 @@ def pitch_body(row):
 class Pose:
  def __init__(self,clip,frames,i,v,depth_review=False):
   self.clip,self.v=clip,v
+  # Freeze the history-dependent ear lag with the pose.
+  if clip=='A13' and 6 <= i%24 <= 9:
+   i=i-i%24+6
   r=frames[i]
   self.row=r
   yaw=1.04*v
@@ -82,6 +85,7 @@ class Pose:
    self.face.pitch=.18*pitch
    self.face.ear_pitch=.18*pitch_body(frames[(i-2)%len(frames)])
   tilt=-.08+roll('neck')+.43*hr
+  if clip=='A14':tilt=roll('neck')  # Equal clearance on either shrug.
   if clip=='A07':
    # The neck quaternion is already world-space. Project its up vector
    # without adding pelvic roll a second time.
@@ -118,6 +122,15 @@ class Pose:
    x,y,z=r[k][:3]
    dx=x-r['body'][0];dy=y-r['body'][1]
    sh=rib+complex(dx*(118-37*v)-dy*116*s,(3.43-z-(2.84-r['body'][2]))*125)
+   if clip=='P8' and not v:
+    # Uniform scale for the shoulder line keeps it parallel to the belt.
+    midx=.5*(r['armL'][0]+r['armR'][0])
+    midz=.5*(r['armL'][2]+r['armR'][2])
+    sh+=complex((midx-r['body'][0])*(145-118),(z-midz)*(125-118))
+   if clip=='A14' and not v:
+    # Keep the shirt's shoulder width at rest. Project changes in the
+    # clavicle's span at the same scale as the two arm segments.
+    sh+=complex((dx-sign*.716)*(157-118),0)
    if clip=='A07':
     # Rotate both shoulders with the actual 3D shoulder line.
     sh=girdle+complex((x-center[0])*(118*c)-(y-center[1])*118*s,
@@ -169,6 +182,13 @@ class Pose:
     else:
      w+=mix(sign*70,101,v)*up
      e+=v*up*33
+   if clip=='A15' and j==0:
+    # Project the anchored wrist in world space. Remove the difference
+    # between shirt and arm scales progressively along the arm.
+    pin=frames[0]['palmL']
+    fixed=complex(195+157*(pin[0]*c-pin[1]*s),381+151*(3.89-pin[2]))
+    e+=.5*(fixed-w)
+    w=fixed
    projected=w-e
    if clip=='A05':
     # Lock the knuckles, not the wrist, to the horizontal beat line.
@@ -214,6 +234,7 @@ class Pose:
   socket=head
   if bow:
    socket=mix(neck_base if v else head,sum(shoulder)/2-104j*unit(rr*.4)+72j*pitch*front,front)
+  if clip=='A14':socket=rib+complex(-1,-97)*unit(rr)
   if clip=='A07':socket=girdle-86j*unit(rr*.45)
   if self.review:
    # The collar rides on the thorax. The lower cervical arc initiates
@@ -240,7 +261,7 @@ class Pose:
   self.keys=rig.clothing(self.keys,v,self.turn,bow,self.twist)
   # The shirt follows the base of the neck. The skull in front of it
   # retains the vertical travel of the original MuJoCo neck joint.
-  if bow or clip=='A07' or self.review:self.keys[11]=(head,tilt)
+  if bow or clip in ('A07','A13','A14') or self.review:self.keys[11]=(head,tilt)
 
  def arms(self,layer,P,A,flush):
   for j in (1,0):

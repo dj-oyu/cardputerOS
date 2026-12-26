@@ -101,11 +101,14 @@ def hand(paths,hole=None):
     rig.flush()
     part(rig.out.getvalue())
 
-def dance_hands():
+def dance_hands(dances, extra):
     # Reuse the closest D2 contours across the five dances. Sample both
     # sides separately to preserve thumb handedness. No per-frame SD reads.
     takes=[]
-    for name in DANCES:
+    for name in dances:
+        if name=="A14":
+            takes.extend([(None,None)]*96)
+            continue
         frames=json.loads((HERE/"takes"/(name+".json")).read_text())
         paths=json.loads(Path(f"anatomy/round/D2-{name}-0.json").read_text())
         for i,pair in enumerate(paths):
@@ -115,15 +118,21 @@ def dance_hands():
     for j in range(2):
         shapes=[]
         for i,(pair,pose) in enumerate(takes):
+            if dances[i//96]=='A15' and j==0:
+                continue
+            if dances[i//96] in ('A13','A14'):
+                continue
             if pose.lock[j]:
                 codes[2*i+j]=22+j
                 continue
             # Evenly sampled D2 outlines, including thumb projection.
             outline=tuple(v for point in pair[j][0][::4] for v in point)
             shapes.append((i,outline,pair[j],pose.depth[j]>.12))
+        # Keep released D2 exemplars stable when appending study clips.
+        training=sum(i < len(DANCES)*96 for i,_,_,_ in shapes)
         best=[float("inf")]*len(shapes)
         for k in range(12):
-            seed=max(range(len(shapes)),key=best.__getitem__)
+            seed=max(range(training),key=best.__getitem__)
             _,reference,paths,_=shapes[seed]
             hand(paths)
             for n,(i,points,_,behind) in enumerate(shapes):
@@ -131,6 +140,53 @@ def dance_hands():
                 if error<best[n]:
                     best[n]=error
                     codes[2*i+j]=(76+12*j+k) | (128 if behind else 0)
+        if "A13" in dances:
+            # Select representative open hands without replacing the shared
+            # fists. A fixed vector of samples keeps contour lengths comparable.
+            from round_study import sample
+            start=dances.index("A13")*96
+            frames=takes[start:start+96]
+            rings=[sample(pair[j][0]) for pair,_ in frames]
+            errors=[float("inf")]*96
+            for _ in range(12):
+                seed=max(range(96),key=errors.__getitem__)
+                if errors[seed]<1:break
+                index=100+len(extra)
+                extra.append(frames[seed][0][j])
+                for n,ring in enumerate(rings):
+                    error=((rings[seed]-ring)**2).sum()
+                    if error<errors[n]:
+                        errors[n]=error
+                        codes[2*(start+n)+j]=index | (128 if frames[n][1].depth[j]>.12 else 0)
+    if "A14" in dances:
+        # Two side-on blade hands. Use the wrist bones for all 96 angles.
+        import numpy as np
+        from hand_study import fingers, project
+        start=dances.index("A14")*96
+        chains=fingers(0.)
+        chains[4][:,0]*=.64
+        for j,sign in enumerate((-1,1)):
+            index=100+len(extra)
+            assert index<128
+            codes[2*start+j:2*(start+96)+j:2]=bytes([index])*96
+            axes=np.array([[0,0,sign],[.28,.96,0],[.96,-.28,0]])
+            extra.append(project(chains,axes,articulated=True))
+    if "A15" in dances:
+        # One open hand for the entire fixed-point exercise.
+        from math import sin,cos
+        from hand_study import fingers,project
+        import numpy as np
+        start=dances.index("A15")*96
+        index=100+len(extra)
+        assert index<128
+        codes[2*start:2*(start+96):2]=bytes([index])*96
+        c,s=cos(.24),sin(.24)
+        a,b=cos(.32),sin(.32)
+        axes=np.array([[c,-s*b,-s*a],[-s,-c*b,-c*a],[0,a,-b]])
+        chains=fingers(0.)
+        for ray,spread in zip(chains[:4],(.12,.04,-.04,-.12)):
+            ray[2:,0]+=spread*(ray[2:,2]-ray[1,2])
+        extra.append(project(chains,axes,articulated=True))
     return codes
 
 def shirt():
@@ -165,7 +221,9 @@ def upper_arm():
     rig.flush(band.center)
     part(rig.out.getvalue(), bounds=(-42,-42,70,28))
 
-if __name__=="__main__":
+def build(dances=DANCES, wall=None):
+    pack.clear()
+    folds.clear()
     data=json.loads(Path("anatomy/contacts.json").read_text())
     def anchors(pairs):
         return [[dict(offset=h["offset"],tip=h["tip"]) for h in pair] for pair in pairs]
@@ -186,11 +244,11 @@ if __name__=="__main__":
         for h in fists[i]:
             hand(h)
     shirt()
-    for name in ("collar-right","collar-left","stand"):
+    for name in ("collar-right","collar-left"):
         rig.out=io.StringIO()
         rig.emit(rig.pieces[name]["paths"])
         part(rig.out.getvalue())
-    for r,h,color in ((12,15,rig.ink),(8,7,rig.red),(5.7,9.8,rig.ink)):
+    for r,h,color in ((12,10,rig.ink),(12,15,rig.ink),(8,7,rig.red),(5.7,9.8,rig.ink)):
         rig.out=io.StringIO()
         rig.begin()
         rig.oval(0,0,r,h,color)
@@ -199,12 +257,20 @@ if __name__=="__main__":
     upper_arm()
     for fold in folds:
         part(*fold)
-    codes=dance_hands()
-    rig.out=io.StringIO()
-    rig.begin()
-    rig.oval(0,0,12,10,rig.ink)
-    rig.flush()
-    part(rig.out.getvalue())
+    extra=[]
+    codes=dance_hands(dances,extra)
     pack.extend(codes)
-    (HERE.parents[2]/"examples/zclaw/avatar/layers/b3.parts").write_bytes(pack)
+    if wall:
+        # Both wall hands are always in front. All eight bits index art.
+        cues=(wall/'A15.cues').read_bytes()
+        if len(cues)!=384 or min(cues)!=100 or max(cues)!=109:
+            raise ValueError('Invalid A15 wall grips')
+        pack.extend(code+len(extra) for code in cues)
+    for paths in extra:hand(paths)
+    if wall:
+        pack.extend((wall/'A15.sprites').read_bytes())
+    return pack
+
+if __name__=="__main__":
+    (HERE.parents[2]/"examples/zclaw/avatar/layers/b3.parts").write_bytes(build())
     print(len(pack))

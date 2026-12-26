@@ -140,7 +140,7 @@ def export(root,name):
         (out/f'{name}-{view}.json').write_text(json.dumps(paths,separators=(',',':')))
 
 
-def wrist_frames(frames,side):
+def wrist_frames(frames,side, fresno=False):
     """Forearm roll about the actual link, with a compliant wrist."""
     from simulate_arms import smooth
     import mujoco as mj
@@ -159,10 +159,19 @@ def wrist_frames(frames,side):
         mat=np.empty(9)
         mj.mju_quat2Mat(mat,np.array(f['body'][3:7]))
         normal=sign*mat.reshape(3,3)[:,0]
+        if fresno:
+            # Pronate as the forearm rises, then keep the palm toward the floor.
+            blend=smooth((d[2]+.85)/.70)
+            normal=(1-blend)*normal+blend*np.array([0.,0.,-1.])
         normal-=d*(normal@d)
         normal/=np.linalg.norm(normal)
         radial=sign*np.cross(d,normal)
         axes.append(np.stack([radial,normal,d],axis=1))
+        if fresno:
+            # Flex toward the palm as the arm extends. Positive b turns
+            # the distal axis toward the local palmar axis in the D2 basis.
+            targets.append(np.deg2rad([0., 35*blend, 0.]))
+            continue
         targets.append(np.deg2rad([52*straight-22*raised*(1-straight),
                                    5+10*raised,6*straight-3*raised]))
     # Settle over one cycle. The palm follows roll, not a screen angle.
@@ -177,7 +186,7 @@ def wrist_frames(frames,side):
             velocity+=(omega**2*(target-state)-1.7*omega*velocity)/192
             state+=velocity/192
         if i<0:continue
-        a,b,c=state
+        a,b,c=targets[i] if fresno else state
         a,c=-a,-c
         co,si=np.cos(a),np.sin(a)
         base=axes[i]@np.array([[co,si,0],[-si,co,0],[0,0,1]])
@@ -187,16 +196,22 @@ def wrist_frames(frames,side):
     return result
 
 
-def dance_export(folder,root,name='D2'):
+def dance_export(folder,root,name='D2',studies=None):
     """Solve each take on its own arm trajectory."""
     from extract import takes
-    export(root,name)
-    chains=fingers()
-    for clip,take in takes.items():
-        if clip in ('A03','A11'):continue
+    if studies is None:export(root,name)
+    for clip,take in (takes if studies is None else studies).items():
+        if clip in ('A03','A11','A14'):continue
+        chains=fingers()
+        if clip=='A13':
+            # Loose open hand. Slightly more curl on the two shorter fingers.
+            chains=fingers(0.,curl=(.085,.10,.125,.16))
+            for ray,spread in zip(chains[:4],(.15,.045,-.04,-.14)):
+                ray[2:,0]+=spread*(ray[2:,2]-ray[1,2])
+            chains[4][:,0]*=.76
         frames=json.loads((folder/(take+'-baked.json')).read_text())
         keys=json.loads((Path(__file__).parent/'takes'/(clip+'.json')).read_text())
-        wrists=[wrist_frames(frames,side) for side in 'LR']
+        wrists=[wrist_frames(frames,side,clip=='A13') for side in 'LR']
         for v in (0,1):
             c,s=np.cos(v*1.04),np.sin(v*1.04)
             camera=np.array([[c,-s,0],[0,0,-1],[-s,-c,0]])
@@ -212,7 +227,13 @@ def dance_export(folder,root,name='D2'):
                     if not np.allclose(hand[:3],key['palm'+side][:3],atol=6e-6,rtol=0):
                         raise ValueError(f'{clip} palm data mismatch')
                     r=camera@wrists[j][i]
-                    pair.append(hybrid(chains,r,name,order[2*i+j] if order else None))
+                    # New takes use a fixed winding per hand so the selection
+                    # metric compares the same contour samples across frames.
+                    direction = order[2*i+j] if order else ("-" if j==0 else "+")
+                    if clip=='A13':
+                        pair.append(project(chains,r,articulated=True,winding=direction))
+                    else:
+                        pair.append(hybrid(chains,r,name,direction))
                 paths.append(pair)
             (root/'round'/f'{name}-{clip}-{v}.json').write_text(json.dumps(paths,separators=(',',':')))
 

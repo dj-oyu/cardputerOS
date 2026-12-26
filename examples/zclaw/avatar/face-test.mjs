@@ -415,12 +415,46 @@ for(const scene of [fox,jelly,bunny,crt,fire,cat]){
         assert.equal(period,index);
         for(const key of keys){
             ctl.call(scene,{key},0);
+            if(scene===bunny){
+                const ids={calm:"A09",curious:"A02",think:"A12",puzzled:"A06",
+                    happy:"A07",laugh:"A03",smug:"A11",wink:"A02B",focus:"A05",
+                    shock:"A13",worry:"A14",deadpan:"A15"};
+                assert.equal(bunny.motionId,ids[key]);
+            }
             for(const t of [0,.33,1.32,2.75]){
                 drawn=0;
                 drawScene(scene,lcd,t,t===.33?3:0);
                 assert.ok(drawn>1,scene.id+" "+daylight+" "+key);
             }
         }
+    }
+    if(scene===bunny){
+        ctl.reset(scene);
+        ctl.call(scene,{key:"worry",seconds:12},0);
+        function sampleWave(t){
+            drawScene(scene,lcd,t,0);
+            // Compare world transforms, not the interpolation inputs.
+            return Array.from(bones).filter((_,i)=>i%12>=7);
+        }
+        sampleWave(0);
+        for(const stop of [2,4.5,7,9.5]){
+            const held=sampleWave(stop);
+            assert.deepEqual(sampleWave(stop+.25),held);
+            assert.deepEqual(sampleWave(stop+.499),held);
+            assert.notDeepEqual(sampleWave(stop+.8),held);
+        }
+        ctl.call(scene,{key:"deadpan",seconds:20},0);
+        function sampleWall(t){
+            drawScene(scene,lcd,t,0);
+            return Array.from(bones);
+        }
+        const start=sampleWall(0),middle=sampleWall(4);
+        assert.notDeepEqual(start,middle);
+        assert.deepEqual(start,sampleWall(8));
+        assert.deepEqual(middle,sampleWall(12));
+        assert.deepEqual(start,sampleWall(16));
+        ctl.update(scene,20000);
+        assert.equal(scene.motionId,"A09");
     }
     ctl.reset(scene);
 }

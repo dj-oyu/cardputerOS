@@ -100,10 +100,48 @@ def build():
                 add(skin,'bone',body=key,bindpos=pos,bindquat='1 0 0 0',vertid=vec(ids),vertweight=vec(w[ids]))
     X.indent(root)
     X.ElementTree(root).write('b3.xml')
+def shoulder_model():
+    """A14 only. Two tensile paths per side on the existing shoulder girdle."""
+    tree=X.parse('b3.xml')
+    root=tree.getroot()
+    # Separate lateral bending at the thorax from skull orientation.
+    chest=root.find(".//body[@name='body']")
+    skull=chest.find("body[@name='neck']")
+    offset=np.fromstring(skull.get('pos'),sep=' ')
+    chest.remove(skull)
+    cervical=X.SubElement(chest,'body',name='cervical',pos=vec(offset-[0,0,.105]))
+    X.SubElement(cervical,'joint',name='cervical',type='hinge',axis='0 1 0',
+                 range='-.36 .36',armature='.002',damping='.08')
+    X.SubElement(cervical,'inertial',pos='0 0 .05',mass='.10',diaginertia='.001 .001 .001')
+    skull.set('pos','0 0 .105')
+    cervical.append(skull)
+    actuators=X.SubElement(root,'actuator')
+    for side,sign in [('L',-1),('R',1)]:
+        # Scaled landmarks on the stylized rig, in local metres. The scap
+        # body represents the clavicle and scapula as one rigid segment.
+        for name,prox,dist,force in [
+            ('levator',(.022,.024,.091),(.041,.044,.026),27),
+            ('trapezius',(.035,.042,.034),(.102,.008,0),40)]:
+            key=name+side
+            path=X.SubElement(root.find('tendon'),'spatial',name=key,width='.002',rgba='0 0 0 0')
+            origin='cervical' if name=='levator' else 'neck'
+            for body,point in [(origin,prox),('scap'+side,dist)]:
+                site=key+body
+                x,y,z=point
+                X.SubElement(root.find(f".//body[@name='{body}']"),'site',name=site,
+                             pos=vec([x*sign,y,z]),size='.002',rgba='0 0 0 0')
+                X.SubElement(path,'site',site=site)
+            # Shortening force only. MuJoCo computes both moment arms.
+            X.SubElement(actuators,'general',name=key,tendon=key,gear=str(-force),
+                         dyntype='filterexact',dynprm='.018',ctrlrange='0 1')
+    tree.write('a14-muscles.xml')
+    return mj.MjModel.from_xml_path('a14-muscles.xml')
+
+
 if '--build' in sys.argv:build()
 model=mj.MjModel.from_xml_path('b3.xml')
 dt=model.opt.timestep
-def angles(frame):
+def angles(frame,model):
     arr=model.qpos0.copy()
     for k,par in parents.items():
         if k.startswith('shaft'):continue
@@ -113,9 +151,12 @@ def angles(frame):
         if par:arr[a:a+4]=q[3:]
         else:arr[:7]=q
     return arr
-def simulate(label,frames,renderer):
+def simulate(label,frames,renderer,model=model,dual_pin=False,support=None):
+    if label=='level14':
+        pulls=[]
+        shoulder_q=[model.joint('scap'+side).qposadr[0] for side in 'LR']
     d=mj.MjData(model)
-    path=np.array([angles(v) for v in frames])
+    path=np.array([angles(v,model) for v in frames])
     vel=np.zeros((len(path),model.nv))
     for j in range(len(path)-1):mj.mj_differentiatePos(model,vel[j],1/24,path[j],path[j+1])
     d.qpos[:]=path[0]
@@ -124,6 +165,30 @@ def simulate(label,frames,renderer):
     for k in ['earL','earR']:
         i=model.joint(k).dofadr[0];w[i:i+3]=17
     if label=='level1':w[6:]=88
+    if label=='level15':
+        # The pinned hand must also support the weight of its parent chain.
+        for link in ('pelvis','lumbar','thoracic','body','scapL','armL','foreL','palmL'):
+            joint=model.joint(link)
+            i=joint.dofadr[0]
+            w[i:i+(6 if link=='pelvis' else 3)]=165.
+        if dual_pin:
+            for name in ('scapR','armR','foreR','palmR'):
+                i=model.joint(name).dofadr[0]
+                w[i:i+3]=165.
+    if label=='level14':
+        # Stabilize the head about neutral while allowing lateral yielding.
+        w[:6]=110
+        for link in ('lumbar','body'):
+            i=model.joint(link).dofadr[0]
+            w[i:i+3]=150
+        w[model.joint('cervical').dofadr[0]]=36
+        w[model.joint('neck').dofadr[0]+1]=37
+        for side in 'LR':
+            i=model.joint('scap'+side).dofadr[0]
+            w[i:i+3]=235
+            for link in ('arm','fore','palm'):
+                i=model.joint(link+side).dofadr[0]
+                w[i:i+3]=235
     e=np.zeros(model.nv)
     traj=[];stats=[];states=[]
     pad_ids=[model.geom(k+s).id for s in 'LR' for k in ('heel','hallux')]
@@ -134,19 +199,37 @@ def simulate(label,frames,renderer):
     contact_frames=[0,0];forces=[]
     # Warm-up an entire cycle. Pose case starts held.
     n=len(path)-1
+    if support:
+        gains=np.tile(w,(n,1))
+        for i in range(n):
+            for name,hz in support(i):
+                a=model.joint(name).dofadr[0]
+                gains[i,a:a+3]=hz
     for step in range(-n*20 if label not in ('walk','strut','finish') else -100,n*20):
         f=step//20%n if step>=0 or label not in ('walk','strut','finish') else 0
         sub=step%20
+        if support:
+            w=gains[f]+(gains[(f+1)%n]-gains[f])*(sub/20)
         idle=step<0 and label in ('walk','strut','finish')
         target=path[f].copy()
         v=vel[f] if not idle else vel[-1]
         mj.mj_integratePos(model,target,v,sub*dt)
+        if label=='level14':
+            # Shoulder drive recruits the two paths. Never prescribe roll.
+            # Recruit ahead of the shoulder beat to allow activation and
+            # inertial lag (40 simulation steps, 83.3 ms at 480 Hz).
+            lead,phase=divmod((step+40)%(20*n),20)
+            q=path[lead].copy()
+            mj.mj_integratePos(model,q,vel[lead],phase*dt)
+            for j,a in enumerate(shoulder_q):
+                lift=.473*(1-2*j)*2*q[a]*q[a+2]+.13
+                d.ctrl[2*j:2*j+2]=np.clip(lift/.28,0,1) if '--no-pull' not in sys.argv else 0
         mj.mj_step1(model,d)
         mj.mj_differentiatePos(model,e,1,d.qpos,target)
         # Mass-weighted PD, including a virtual six-axis support at the pelvis.
         mj.mj_mulM(model,d,d.qfrc_applied,w*w*e+1.76*w*(v-d.qvel))
         d.qfrc_applied[arch_dof]=0
-        if label in ('level1','level2','level3','twistHip','akimbo','bow'):
+        if label in ('level1','level2','level3','twistHip','akimbo','bow','level13','level14','level15'):
             # Shift the commanded normal load between planted ankles.
             transfer=4.5*np.clip(target[0]/.029,-1,1)
             for side,delta in [('L',transfer),('R',-transfer)]:
@@ -166,6 +249,9 @@ def simulate(label,frames,renderer):
                     sys.stdout.buffer.write(renderer.render().tobytes())
         mj.mj_step2(model,d)
         if step>=0:
+            if label=='level14':
+                pulls.append([step*dt,*d.actuator_force,*d.ten_length[2:],
+                              d.qfrc_actuator[model.joint('cervical').dofadr[0]]])
             pads=np.zeros(4)
             for ci,c in enumerate(d.contact):
                 force=np.zeros(6)
@@ -176,8 +262,11 @@ def simulate(label,frames,renderer):
             for i,load in enumerate(loads):contact_frames[i]+=int(load>.01)
             if sub==0:
                 forces.append(loads)
-                detail.append([step*dt,*pads,*np.degrees(d.qpos[arch_q]),*d.ten_length])
+                detail.append([step*dt,*pads,*np.degrees(d.qpos[arch_q]),*d.ten_length[:2]])
     np.savetxt(label+'-arch.csv',detail,delimiter=',',header='time,heelL_N,halluxL_N,heelR_N,halluxR_N,angleL_deg,angleR_deg,tieL_m,tieR_m')
+    if label=='level14':
+        np.savetxt('level14-pull.csv',pulls,delimiter=',',
+                   header='s,activationLevL,activationTrapL,activationLevR,activationTrapR,lenLevL,lenTrapL,lenLevR,lenTrapR,neck_Nm')
     if label=='finish':
         from optics import attach
         for row,pose in zip(traj,frames):attach(row,pose['accessories'])
@@ -192,6 +281,11 @@ def simulate(label,frames,renderer):
                 mj.mju_rotVecQuat(off,np.subtract(pose[k][:3],pose[palm][:3]),delta)
                 mj.mju_mulQuat(q,delta,np.array(pose[k][3:7]))
                 row[k]=list(off+row[palm][:3])+list(q)+[pose[k][7]]
+    if label=='level13':
+        # Lock the settled sample before deriving the D2 grips and body rig.
+        for start in range(6,n,24):
+            traj[start:start+4]=[traj[start]]*4
+            states[start:start+4]=[states[start]]*4
     json.dump(traj,open(label+'-baked.json','w'))
     np.save(label+'.npy',states)
     np.savetxt(label+'-forces.csv',forces,delimiter=',',header='left_N,right_N')
@@ -207,10 +301,11 @@ def simulate(label,frames,renderer):
     print(label,res,file=sys.stderr,flush=True)
     return res
 if __name__=='__main__':
-    renderer=mj.Renderer(model,height=480,width=432) if '--video' in sys.argv else None
+    from contextlib import nullcontext
     labels=[s for s in sys.argv[1:] if not s.startswith('--')] or ['level'+str(i) for i in range(1,8)]+['walk','akimbo','strut','bow','finish','twistHip']
     result=json.load(open('metrics.json')) if Path('metrics.json').exists() else {}
     for label in labels:
-        result[label]=simulate(label,data['frames'] if label=='walk' else json.load(open(label+'.json')),renderer)
-    if renderer:renderer.close()
+        active=shoulder_model() if label=='level14' else model
+        with (mj.Renderer(active,height=480,width=432) if '--video' in sys.argv else nullcontext()) as renderer:
+            result[label]=simulate(label,data['frames'] if label=='walk' else json.load(open(label+'.json')),renderer,active)
     json.dump(result,open('metrics.json','w'),indent=2)
