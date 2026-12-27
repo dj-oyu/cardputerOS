@@ -57,6 +57,8 @@ impl Host for Page {
 // ---- modules: the engine asks for them by address, resolves and loads the graph itself ----
 // Numbers shared with lib/web/js.c (what a page may ask for) and page.js (from NAME on, answered here).
 const RESOLVE: i32 = 23;
+const CANVAS: i32 = 24; // from here to PICTURE: what may come with bytes, blood/canvas.blood
+const PICTURE: i32 = 29;
 const LOAD: i32 = 102;
 const FROM: i32 = 109;
 const NAME: i32 = 200; // s: the address that the next classic script sees imports from
@@ -329,6 +331,32 @@ fn bytes_function(rt: &mut Runtime) -> Option<Value> {
                     let made = buffer(cx, body);
                     unsafe { web_js_body_done() };
                     return made;
+                }
+                if op == 6 {
+                    // An operation with bytes, or for some: (6, bytes, operation, a, b, c, text)
+                    let mut a = [0i32; 4];
+                    for (i, slot) in a.iter_mut().enumerate() {
+                        *slot = call.arg(cx, i + 2).as_f64().unwrap_or(0.0) as i32;
+                    }
+                    if !(CANVAS..=PICTURE).contains(&a[0]) {
+                        return Err(fail(cx));
+                    }
+                    let text = call.arg(cx, 6);
+                    let text = if text.as_string().is_some() { cx.string_lossy(text).unwrap_or_default() } else { String::new() };
+                    let bytes = match arg.as_object().and_then(|o| cx.typed_array_view(o)) {
+                        Some((_, id, at, Some(n))) if n > 0 => match cx.array_buffer_bytes(id) {
+                            Some(all) if at + n <= all.len() => &all[at..at + n],
+                            _ => return Err(fail(cx)),
+                        },
+                        _ => &[][..],
+                    };
+                    let mut r = Reply { text: core::ptr::null(), len: 0, number: 0.0, kind: 0 };
+                    unsafe { web_js_host(a[0], a[1..].as_ptr(), bytes.as_ptr(), bytes.len(), text.as_ptr(), text.len(), &mut r) };
+                    return match r.kind {
+                        1 if r.len > 0 => buffer(cx, unsafe { core::slice::from_raw_parts(r.text, r.len) }),
+                        0 => Ok(Value::number(r.number)),
+                        _ => Ok(Value::NULL),
+                    };
                 }
                 let Some((_, id, at, Some(n))) = arg.as_object().and_then(|o| cx.typed_array_view(o)) else {
                     return Err(fail(cx));

@@ -196,7 +196,8 @@ Files `*.app` in `/sd/apps` belong to an older app format that is gone; delete t
 ### Web
 
 In kernels built with `--web` ([how](modules/web.md)). Shows web pages and pages on the card (`/sd/...`), without forms or cookies.
-Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). Many large sites use more of a browser than there is: they are shown, but their buttons may do nothing.
+Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). They can draw on a canvas (2D, no WebGL).
+Many large sites use more of a browser than there is: they are shown, but their buttons may do nothing.
 
 | Key | Does |
 |---|---|

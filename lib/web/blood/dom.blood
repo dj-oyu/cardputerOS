@@ -27,6 +27,15 @@ const DOM_MARK: u32 = 20     // a has a handler for clicks: b = 1, or not any mo
 const DOM_AT: u32 = 21       // the element at b, c (pixels of the page)
 const DOM_INSIDE: u32 = 22   // whether b is a or in it
 const DOM_RESOLVE: u32 = 23  // the address s, as one seen from t
+// canvas.blood; a is a <canvas>
+const DOM_PAINT: u32 = 24    // commands s (numbers) with the texts t; 1: the page looks different
+const DOM_MEASURE: u32 = 25  // text s
+const DOM_HIT: u32 = 26      // is the point s in the path (b = 1: the Path2D); c: 1 even-odd, 2 in its stroke
+const DOM_PIXELS: u32 = 27   // "x y w h" as bytes, or b = 1: all as PNG
+const DOM_PUT: u32 = 28      // the pixels s; t: "w h" of s, "x y w h" of the part of it, and "x y" where s goes
+const DOM_PICTURE: u32 = 29  // the file s becomes the picture of <img> a; b = 1: scripts may read it
+const DOM_COLOR: u32 = 30    // "r g b a" of the CSS colour s
+const DOM_FONT: u32 = 31     // the CSS font s, tidied
 
 /// Answers: refused, not a selector, no more nodes.
 const REFUSED: i32 = -1
@@ -96,6 +105,7 @@ priv fn element_at(p: Page, x: f32, y: f32) -> base.NodeId {
 }
 
 priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec<u32>, scr: Screen) needs { Host } {
+    if arg[1].to_u64() < p.doc.nodes.len() { if canvas_call(mut p, mut db, mut have_cjk, arg, scr) { return } }
     let s = word(0, arg[4])
     let t = word(1, arg[5])
     let op = arg[0]
@@ -236,7 +246,12 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
 
 /// Does what scripts changed: sheets, styles and layout. False when nothing did.
 priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> bool needs { Host } {
-    if p.doc.version == p.styles.version && !p.new_sheets { return false }
+    if p.doc.version == p.styles.version && !p.new_sheets {
+        if !p.new_sizes { return false }
+        p.new_sizes = false
+        p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, options(s, !p.engine.is_empty()))
+        return true
+    }
     if p.wants_cjk && !have_cjk {
         have_cjk = true
         if fetch(LOAD_FONT, "") is .Some(font) { db.add_file("cjk", move font) }
@@ -259,7 +274,9 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
         if first { p.styles = e.style_all(mut p.doc) } else { e.restyle(mut p.doc, mut p.styles) }
     }
     p.doc.log_restyle()
-    p.tree.relayout(p.doc, p.styles, mut db, p.sizes, options(s, true))
+    if p.new_sizes { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, options(s, true)) }
+    else { p.tree.relayout(p.doc, p.styles, mut db, p.sizes, options(s, true)) }
+    p.new_sizes = false
     true
 }
 

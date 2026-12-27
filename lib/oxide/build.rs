@@ -55,7 +55,7 @@ fn main() {
     let foreground = format!("((publish,surface)=>({ui})(publish,surface,({elements})()))");
     add("UI", "ui.js", foreground.as_bytes());
     if env::var_os("CARGO_FEATURE_WEB").is_some() {
-        for (id, path) in [("WEB_FETCH", "../node/sd/fetch.js"), ("WEB_PAGE", "../web/page.js")] {
+        for (id, path) in [("WEB_FETCH", "../node/sd/fetch.js"), ("WEB_PAGE", "../web/page.js"), ("WEB_CANVAS", "../web/canvas.js")] {
             println!("cargo:rerun-if-changed={path}");
             add(id, path.rsplit('/').next().unwrap(), &fs::read(path).unwrap());
         }

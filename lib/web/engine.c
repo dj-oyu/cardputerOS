@@ -167,7 +167,8 @@ i32 czweb_take(u8 *out, size_t n)
 
 i32 czweb_about(u32 what, u8 *out, size_t n)
 {
-    const char *s = what == 0 ? E.v.url : what == 1 ? E.charset : what == 2 ? E.fragment : web_js_enabled() && !E.v.picture ? "1" : "";
+    const char *s = what == 0 ? E.v.url : what == 1 ? E.charset : what == 2 ? E.fragment
+                  : what == 4 ? (web_same_site(E.v.url, E.res.url) ? "1" : "") : web_js_enabled() && !E.v.picture ? "1" : "";
     size_t l = CZ_MIN(strlen(s), n);
     memcpy(out, s, l);
     return (i32)l;
@@ -248,6 +249,13 @@ i32 czweb_answer(i32 rc, const u8 *text, size_t n)
     return 0;
 }
 
+i32 czweb_rest(void)
+{
+    bool stop = web_js_rest();
+    use_tls();
+    return stop;
+}
+
 int web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const char *t, size_t tn,
                    const char **text, size_t *n)
 {
@@ -279,7 +287,7 @@ u8 *web_engine_script(const char *url, int kind, const volatile bool *cancel, si
     if (r && E.sub < MAX_SUB) {
         int rc = web_fetch(url, kind, E.v.url, cancel, r, err, sizeof err);
         if (rc < 0 || r->status >= 400) {
-            CZ_LOGW("web", "a script of the page is left out: %s", rc < 0 ? err : "not found");
+            CZ_LOGW("web", "a file for the scripts is left out: %s", rc < 0 ? err : "not found");
             cz_free(r->data);
         } else {
             data = r->data ? r->data : cz_calloc(1, 1);

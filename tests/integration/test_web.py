@@ -96,6 +96,14 @@ class _Site(http.server.SimpleHTTPRequestHandler):
             self.reply(b"x", ctype="text/plain", Set_Cookie="id=1", X_Other="seen")
         elif p == "/exposed":
             self.reply(b"x", ctype="text/plain", Access_Control_Allow_Origin="*", Access_Control_Expose_Headers="X-Shown", X_Shown="1", X_Kept="1")
+        elif p == "/canvas2":
+            body = open(os.path.join(SITE, "canvas.html"), "rb").read()
+            self.reply(b"<script>elsewhere = '%s'</script>" % self.server.elsewhere.encode() + body)
+        elif p == "/paint":
+            # one turn that asks for minutes of drawing
+            self.reply(b"<title>Paint</title><p>text</p><canvas id=c width=1500 height=1500></canvas><script>const c = document.getElementById('c')"
+                       b".getContext('2d'); c.shadowBlur = 40; c.shadowColor = 'red'; for (let i = 0; i < 1e5; i++) { c.beginPath(); "
+                       b"c.arc(700, 700, 600, 0, 7); c.fill(); } console.log('all done')</script>")
         elif p == "/fetch2":
             page = open(os.path.join(SITE, "fetch.html"), "rb").read()
             self.reply(page.replace(b'elsewhere = ""', b'elsewhere = "%s"' % self.server.elsewhere.encode()))
@@ -395,6 +403,32 @@ def web_fetch(ctx):
         other.shutdown()
 
 
+@test("canvas", "web")
+def web_canvas(ctx):
+    """Canvas 2D (tests/host/web/site/js/canvas.js reads back what it draws): shapes, inks, blending, text, pictures, those of another
+    site stay unreadable, an animation; and a page that asks for minutes of drawing is stopped."""
+    _scripts(ctx)
+    other, base = _serve()
+    try:
+        with _Browser(ctx, "web-canvas") as b:
+            b.srv.elsewhere = base
+            m0 = b.g.mark()
+            m = b.open("/canvas2", r"canvas: (\d+) good, (\d+) bad|scripts end", 30)
+            check(m.group(1) and m.group(2) == "0", b.g.since(m0)[-2500:])
+            m2 = b.g.wait(r"canvas: 20 frames, the last one ([\d.]+) ms", 30)
+            time.sleep(0.5)
+            b.shot("page")
+            b.key("PAGEDOWN")
+            time.sleep(0.5)
+            b.shot("below")
+            b.open("/paint", r"scripts end: stopped", 40)
+            b.shot("paint")
+            check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+            return f"{m.group(1)} checks inside the page, a frame of 40 circles {m2.group(1)} ms"
+    finally:
+        other.shutdown()
+
+
 @test("modules", "web")
 def web_modules(ctx):
     """import and export, import maps, import(), top level await, JSON, the order of scripts, and what fails
@@ -480,9 +514,9 @@ def web_runaway(ctx):
         b.open("/go", rf"{PAGE}[\s\S]*?{PAGE}[\s\S]*?{PAGE}")
         check(b.srv.seen[-2] == "/second.html", f"location.href: {b.srv.seen[-4:]}")
         m0 = b.g.mark()
-        b.open("/grab", rf"{PAGE}[\s\S]*?a script of the page is left out")
+        b.open("/grab", rf"{PAGE}[\s\S]*?a file for the scripts is left out")
         b.shot("grab")
-        check("a script of the page is left out" in b.g.since(m0), "a script of the card was read")
+        check("a file for the scripts is left out" in b.g.since(m0), "a script of the card was read")
         b.key("ENTER")
         last = int(b.open("/index.html").group(13))
         check(last < first + 2048, f"heap grows: {first} -> {last} KB")

@@ -189,6 +189,8 @@ static bool same_origin(const char *a, const char *b)
     return n && n == origin(b) && !strncasecmp(a, b, n);
 }
 
+bool web_same_site(const char *a, const char *b) { return starts(a, "http") && same_origin(a, b); }
+
 /* Does the site let pages of `from` read this answer?  No cookies are ever sent, so "*" is enough. */
 static bool shared_with(const char *from, const char *headers)
 {

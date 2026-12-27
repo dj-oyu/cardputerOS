@@ -264,7 +264,7 @@ static void look(void)
         draw();
         return;
     }
-    if (n.changed && A.v->loaded) {
+    if ((n.changed & WEB_NEWS_PAGE) && A.v->loaded) {
         int id = A.sel >= 0 ? (int)A.v->links[A.sel].id : -1;
         web_engine_run(WEB_OP_FRESH, 0, NULL);
         web_engine_wait(-1);

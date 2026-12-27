@@ -34,6 +34,8 @@ int  web_fetch_data(const char *url, const char *headers, int flags, const char 
 void web_url_of_text(const char *text, char *url, size_t n);
 /* May a page at `from` lead to or use `url`? */
 bool web_allowed(const char *from, const char *url);
+/* Are both of one web site?  (No for files.) */
+bool web_same_site(const char *a, const char *b);
 
 /* ---- engine.c ---- */
 enum { WEB_OP_QUIT = 0, WEB_OP_OPEN, WEB_OP_DRAW, WEB_OP_IMAGES, WEB_OP_FIND, WEB_OP_FRESH, WEB_OP_DOM,
@@ -68,9 +70,10 @@ void web_engine_yield(void);              /* posix.c: let others run in a long c
 int  web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const char *t, size_t tn,
                     const char **text, size_t *n);
 #define WEB_DOM_LOST (-100)
-enum { WEB_DOM_GET = 2, WEB_DOM_QUERY = 11, WEB_DOM_RESOLVE = 23, WEB_DOM_LAST = 23 };
-#define WEB_DOM_CHANGES ((1u << 3) | (1u << 4) | (1u << 7) | (1u << 9) | (1u << 10) | (1u << 20))
-#define WEB_DOM_TEXTS   ((1u << 0) | (1u << 2) | (1u << 5) | (1u << 6) | (1u << 11) | (1u << 14) | (1u << 18) | (1u << 19) | (1u << 23))
+enum { WEB_DOM_GET = 2, WEB_DOM_QUERY = 11, WEB_DOM_RESOLVE = 23, WEB_DOM_PAINT = 24, WEB_DOM_PUT = 28, WEB_DOM_PICTURE = 29, WEB_DOM_LAST = 31 };
+#define WEB_DOM_CHANGES ((1u << 3) | (1u << 4) | (1u << 7) | (1u << 9) | (1u << 10) | (1u << 20) | (1u << WEB_DOM_PICTURE))
+#define WEB_DOM_TEXTS   ((1u << 0) | (1u << 2) | (1u << 5) | (1u << 6) | (1u << 11) | (1u << 14) | (1u << 18) | (1u << 19) | (1u << 23) | \
+                         (1u << 25) | (1u << 27) | (1u << WEB_DOM_PICTURE) | (1u << 30) | (1u << 31))
 const char *web_engine_url(void);
 /* The text of a script; cz_free it.  NULL: none.  from (WEB_URL_MAX): its address after redirects. */
 u8  *web_engine_script(const char *url, int kind, const volatile bool *cancel, size_t *n, char *from);
@@ -85,10 +88,11 @@ u32  web_engine_longest_us(void);         /* the longest it kept the CPU since t
 void web_engine_ran(void);                /* the thread starts to compute */
 
 /* ---- js.c: the scripts of the page shown ---- */
+enum { WEB_NEWS_PAGE = 1, WEB_NEWS_CANVAS = 2 };
 typedef struct { int id, x, y; } web_click_t;      /* id: of a web_link_t, or -1 for the place on the screen */
 enum { WEB_JS_SLOW = 1, WEB_JS_PAGE, WEB_JS_FAILED, WEB_JS_BLANK /* they failed and emptied it */ };
 typedef struct {
-    bool changed;                /* the page: WEB_OP_FRESH, and draw */
+    int  changed;                /* the page: draw; & WEB_NEWS_PAGE: WEB_OP_FRESH before that */
     int  top;                    /* scroll there, or -1 */
     int  why;                    /* they were stopped: WEB_JS_* */
     char go[WEB_URL_MAX];        /* open this */
@@ -100,3 +104,4 @@ void web_js_stop(void);          /* before the page goes; no command may be runn
 bool web_js_running(void);
 bool web_js_click(web_click_t e);
 void web_js_look(web_js_news_t *n, int top);       /* after every event: what they want since the last look */
+bool web_js_rest(void);          /* in a long drawing, on the renderer's thread: yields; true: give up */

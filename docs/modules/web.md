@@ -26,7 +26,10 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries, tables and the bui
 |---|---|
 | `blood/session.blood` | `czweb_session()`: the page, its styles, boxes and fonts live on its stack; it asks the `Host` functions for work |
 | `blood/dom.blood` | the operations scripts ask for, and the new layout after them |
+| `blood/canvas.blood` | canvas 2D: draws the list of commands of `canvas.js`; paths, inks, text, pictures |
+| `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
 | `page.js` | `window`, `document`, events and timers, in JavaScript |
+| `canvas.js` | `CanvasRenderingContext2D`, `Path2D`, `ImageData`, and the pictures scripts load |
 | `js.c` | the thread `webjs` (1 MB stack): all that `page.js` can call, the limits, and the news for the app |
 | `../oxide/page.rs` | the engine and its event loop |
 | `engine.c` | the thread `web` (2 MB stack) that runs the session, the `czweb_*` functions it calls, the view it leaves for the app |
@@ -55,6 +58,19 @@ message: about 12-15 us an operation in QEMU. The app's commands and the scripts
 (`bytes`: text, random bytes, SHA-2, the last answer), not node's, which also has files and sockets. `page.js` puts its own `fetch.c` under
 `fetch.js` (`__webTransport`), builds `XMLHttpRequest` on top, and deletes the internal names. A change to one of these files needs node's tests too
 (`tests/oxide/compat.py`).
+
+**Canvas 2D.** `canvas.js` keeps the state that scripts can ask for and turns drawing into a list of numbers (`Float32Array`) and texts for each canvas.
+The list goes to the renderer in one operation (`DOM_PAINT`): at the end of a turn, when it has 16384 numbers, or before a script reads something back.
+`canvas.blood` draws it with blood-browser's `raster` package, and the page shows the result like a picture. Only `WEB_OP_DRAW` follows, without a new
+layout. Between two drawings the renderer yields and looks whether the scripts are to be stopped (`czweb_rest`); drawing counts for `web.script_seconds`.
+Bytes (commands, pixels, PNG) pass through `native(6, ...)` in `page.rs`, everything else as before.
+
+`surface.blood` is made to be exchanged. It draws on the CPU today; the V3D calls it needs instead are ordered under "Orders from the Web app" (B1-B10) in
+`docs/TINYGL_API_CANDIDATES.md` of the TinyGL branch. When they exist, the inside of that file changes and nothing else. The Web app gets no V3D, QPU
+or DMA code of its own. `getContext("webgl")` answers null until then.
+
+**Pictures of scripts.** `img.src` set by a script loads the file and fires `load` or `error`; an `<img>` of the page is loaded when a script draws it or asks for
+`naturalWidth`. `data:` addresses work too.
 
 **An emptied page.** Some libraries remove the whole page when they fail. If the body has nothing left to read half a second after an error, the app
 opens the address again without scripts and says so.
@@ -90,6 +106,8 @@ longest stretch without a yield.
 * The log has no addresses of its own; it does have the first 60 lines a page writes to `console`.
 * Scripts share the engine with nothing: no node modules, files or sockets. Their one way out is `web_js_host()`; it and `dom.blood` check every
   number they get. `location` and `<script src>` obey the same rules as links and style sheets (no `file:` from a site).
+* A canvas with a picture of another site in it, also by way of another canvas, cannot be read: `getImageData()` and `toDataURL()` throw. The renderer decides
+  that, not `canvas.js`. `crossOrigin` is not looked at. Pictures of the card (`file:`) count as another site.
 * A script that keeps the CPU for `web.script_seconds`, or an engine that fails, ends the scripts of that page; the page stays as it is. Leaving the page
   stops them at once. Their heap has a limit (`web.script_mb`); a single huge allocation outside of it can still stop the kernel (lib/oxide/SHELL.md).
 * The engine, with its compiled code, also runs in the kernel (EL1): a hole in it is a hole in the system. `web.scripts=0` turns scripts off.
@@ -106,32 +124,37 @@ text can be off, as in the logo of blood-lang.org), `@import`, SVG files as pict
 leaving the page wait for its end. A server that does not answer also holds up Esc, for 12 s at most: `net/tls` looks for a cancel only when data
 comes. The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
 
-The scripts of a page start about 0.5 s after it is shown (QEMU): `page.js` and the files of node are compiled for every page; they take 2.5 MB.
+The scripts of a page start about 0.5 s after it is shown (device and QEMU). `page.js`, `canvas.js` and the files of node are compiled when the kernel is built.
 Scripts wait while `fetch()` or a module loads: one request at a time, GET and HEAD only, 4 MB an answer, at most 12 s for a silent server.
 `Response.body` is null and `Blob.stream()` fails, because there are no streams. A signal stops a request only before it starts.
 
 Shadow roots can be filled but are not drawn: the page shows the element's own content. `ResizeObserver` and `IntersectionObserver` report each
-element once, as in view. `canvas.getContext()` answers null. What scripts do not find: `WebAssembly`, `ReadableStream`, `WebSocket`, `Worker`,
+element once, as in view.
+Canvases: 6 million pixels a page together, 16384 a side; a larger one stays empty. They are given back with the page or with `width = 0`, not by the
+garbage collector. Not there: `filter`, WebGL, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, video as a source, colour emoji, JPEG from `toBlob`. A
+pattern shows its canvas as it is when it is used, not as it was. `document.fonts` is always ready and empty. What scripts do not find: `WebAssembly`, `ReadableStream`, `WebSocket`, `Worker`,
 `indexedDB`, `Intl`, `DOMParser`, `Range`, `TreeWalker`, `import.meta.resolve`, CSS modules, `modulepreload`, POST, keyboard events,
 `document.write`, `history`, cookies. `localStorage` lasts as long as the page, `children` and `childNodes` are copies, `matchMedia` never matches,
 `alert` is a toast, and an inline script that is added later runs a moment later instead of at once.
 
-Tried 2026-12-28 in QEMU: vite.dev runs up to its animation (`WebAssembly`). blood-lang.org needs a canvas; its scripts fail and remove
-everything, so the app shows it without them. A repository on github.com is shown and its scripts get far, but reach the time limit.
+Tried 2026-12-28 on the device: vite.dev runs up to its animation (`WebAssembly`). The scripts of blood-lang.org and of a repository on github.com get far, but reach
+the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang.org keep running.
 
 ## Tests
 
-`sh tests/host/web/run.sh` (Linux x86-64): the session against `tests/host/web/site`, with a trap, and the operations of scripts: the changed page has to
+`sh tests/host/web/run.sh` (Linux x86-64): the session against `tests/host/web/site`, with a trap, and the operations of scripts (not those of canvases): the changed page has to
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
 `browse`, `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
-server as the other site), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
-Seen in QEMU on a PC (not on the device), 2026-12-28; the time is from the fetched page to its boxes, with its style sheets fetched:
+Seen in QEMU on a PC, 2026-12-28; the time is from the fetched page to its boxes, with its style sheets fetched:
 
 | Page | Time | Renderer memory | Longest stretch |
 |---|---|---|---|
 | blood-lang.org | 0.5-0.6 s | 24 MB (with a Japanese font) | 32 ms |
 | a repository on github.com | 1.7 s | 26-29 MB | 121 ms |
 
-Not run on hardware yet.
+On the device (run 86 in [HW_BRINGUP.md](../HW_BRINGUP.md)): layout 0.4-0.6 s and 1.4 s for these two, 5-11 ms to draw a simple page and up to 58 ms for a long
+table, 13-37 us an operation of a script, 19 ms for a canvas frame of 40 circles, no more wakeups with an open page than on the home screen. The tests' pages pass there.
+Not checked there: keys and mouse by hand, Japanese text, current.

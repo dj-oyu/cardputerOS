@@ -1,0 +1,674 @@
+/// Canvas 2D. page.js keeps what scripts can ask for and leaves a list of commands (numbers, and texts in a string of
+/// their own) for each canvas; here they are drawn on a surface (surface.blood), which the page shows as a picture.
+/// Text layout, tangents and colours follow blood-browser's own canvas (pkg/engine/web/canvas_*.blood, MIT).
+namespace czweb
+
+// Commands, shared with lib/web/page.js, with the number of values each has.
+const C_SAVE: u32 = 0
+const C_RESTORE: u32 = 1
+const C_MATRIX: u32 = 2      // 6
+const C_ALPHA: u32 = 3       // 1
+const C_BLEND: u32 = 4       // 1: BLENDS
+const C_COLOR: u32 = 5       // 5: 0 fill, 1 stroke; r g b a
+const C_GRADIENT: u32 = 6    // 9: 0/1; linear, radial, conic; x0 y0 r0 x1 y1 r1; stops, 5 more values each
+const C_PATTERN: u32 = 7     // 9: 0/1; node; repeat 1 across + 2 down; matrix
+const C_LINE: u32 = 8        // 4: width, cap, join, miter
+const C_DASH: u32 = 9        // 2: offset, count, and as many more
+const C_SHADOW: u32 = 10     // 7: r g b a, blur, dx, dy
+const C_SMOOTH: u32 = 11     // 1
+const C_FONT: u32 = 12       // a text
+const C_TYPE: u32 = 13       // 5: align, baseline, right to left, letter and word spacing
+const C_BEGIN: u32 = 20
+const C_MOVE: u32 = 21
+const C_LINE_TO: u32 = 22
+const C_QUAD: u32 = 23
+const C_CUBIC: u32 = 24
+const C_ARC: u32 = 25        // 7: x y rx ry rotation start sweep
+const C_ARC_TO: u32 = 26     // 5
+const C_RECT: u32 = 27       // 4
+const C_ROUND: u32 = 28      // 12: x y w h and a width and a height for each corner
+const C_CLOSE: u32 = 29
+const C_SVG: u32 = 30        // a text
+const C_OTHER: u32 = 31      // what follows is a Path2D
+const C_INTO: u32 = 32       // 6: with this matrix, until
+const C_OUT: u32 = 33
+const C_FILL: u32 = 40       // 2: 0 the path, 1 the Path2D; 1 even-odd
+const C_STROKE: u32 = 41     // 1
+const C_CLIP: u32 = 42       // 2
+const C_FILL_RECT: u32 = 43  // 4
+const C_STROKE_RECT: u32 = 44
+const C_CLEAR_RECT: u32 = 45
+const C_TEXT: u32 = 46       // 4 and a text: 1 stroke; x y; the greatest width or -1
+const C_IMAGE: u32 = 47      // 9: node; from x y w h; to x y w h
+const C_SIZE: u32 = 48       // 3: w h, 1 without alpha. Everything as new.
+
+/// Pixels of all canvases of a page: 24 MB, and as much again for those that are shown.
+const MAX_CANVAS: u64 = 6_000_000
+const MAX_SAVES: u64 = 6_000
+const MAX_POINTS: u64 = 500_000
+const MAX_TEXT: u64 = 20_000
+
+priv struct Type {
+    size: f32 = 10.0
+    query: fonts.Query = fonts.Query { families: ["sans-serif"] }
+}
+
+priv struct Pen {
+    fill: Ink = .Paint(.Solid(base.BLACK))
+    stroke: Ink = .Paint(.Solid(base.BLACK))
+    line: raster.Stroke = raster.Stroke { miter: 10.0, prune_empty: true }
+    look: Look = Look {}
+    face: Type = Type {}
+    align: u32 = 0
+    baseline: u32 = 0
+    rtl: bool = false
+    letter: f32 = 0.0
+    word: f32 = 0.0
+}
+
+priv struct Board {
+    node: base.NodeId
+    to: Surface
+    pen: Pen = Pen {}
+    saved: Vec<Pen> = []
+    /// In pixels of the canvas.
+    path: raster.Path = raster.Path.new()
+    /// A Path2D: in the space it is drawn in.
+    other: raster.Path = raster.Path.new()
+    /// Has something of another site: scripts may not read it any more.
+    tainted: bool = false
+    /// The page has not got the picture yet.
+    fresh: bool = true
+}
+
+priv fn board_at(p: Page, n: base.NodeId) -> Option<u64> {
+    for i in 0..p.boards.len() { if p.boards[i].node == n { return .Some(i) } }
+    .None
+}
+
+priv fn blend_of(n: u32) -> raster.Blend {
+    let all: [raster.Blend; 26] = [
+        .SrcOver, .SrcIn, .SrcOut, .SrcAtop, .DstOver, .DstIn, .DstOut, .DstAtop, .Xor, .Copy, .Lighter,
+        .Multiply, .Screen, .Overlay, .Darken, .Lighten, .ColorDodge, .ColorBurn, .HardLight, .SoftLight,
+        .Difference, .Exclusion, .Hue, .Saturation, .Color, .Luminosity
+    ]
+    if n < 26 { all[n] } else { .DstOut }
+}
+
+/// The commands' numbers, none of them infinite.
+priv struct Tape { b: Vec<u8>, at: u64, words: Vec<str>, word: u64 }
+
+priv fn num(mut t: Tape) -> f32 {
+    if t.at + 4 > t.b.len() { t.at = t.b.len(); return 0.0 }
+    let v = std.f32.from_bits(std.bytes.load_u32_le(t.b, t.at))
+    t.at += 4
+    // Far beyond any canvas, and still exact.
+    if v.is_finite() { std.num.max(-8_000_000.0, std.num.min(v, 16_000_000.0)) } else { 0.0 }
+}
+priv fn whole(mut t: Tape) -> u32 {
+    let v = num(mut t)
+    if v > 0.0 && v < 16_777_216.0 { v.to_u32() } else { 0 }
+}
+priv fn text_of(mut t: Tape) -> str {
+    let s = if t.word < t.words.len() { t.words[t.word].clone() } else { "" }
+    t.word += 1
+    s
+}
+priv fn color_of(mut t: Tape) -> base.Color {
+    let r = whole(mut t); let g = whole(mut t); let b = whole(mut t); let a = whole(mut t)
+    base.Color { r: std.num.min(r, 255).to_u8(), g: std.num.min(g, 255).to_u8(), b: std.num.min(b, 255).to_u8(), a: std.num.min(a, 255).to_u8() }
+}
+priv fn matrix_of(mut t: Tape) -> base.Affine {
+    let a = num(mut t); let b = num(mut t); let c = num(mut t); let d = num(mut t); let e = num(mut t); let f = num(mut t)
+    base.Affine { a, b, c, d, e, f }
+}
+/// Either side may be given as a negative length.
+priv fn rect_of(mut t: Tape) -> base.Rect {
+    let x = num(mut t); let y = num(mut t); let w = num(mut t); let h = num(mut t)
+    base.Rect { x: if w < 0.0 { x + w } else { x }, y: if h < 0.0 { y + h } else { y }, w: w.abs(), h: h.abs() }
+}
+
+// ---- paths ----
+
+priv fn append(mut p: raster.Path, from: raster.Path, m: base.Affine) {
+    if p.pts.len() + from.pts.len() > MAX_POINTS || p.verbs.len() + from.verbs.len() > MAX_POINTS { return }
+    p.verbs.append_copy(from.verbs)
+    for q in from.pts { p.pts.push(m.apply(q.x, q.y)) }
+}
+
+priv fn arc(mut p: raster.Path, m: base.Affine, x: f32, y: f32, rx: f32, ry: f32, turned: f32, start: f32, sweep: f32) {
+    let i = p.pts.len()
+    p.ellipse_arc(x, y, rx, ry, turned, start, sweep)
+    for k in i..p.pts.len() { p.pts[k] = m.apply(p.pts[k].x, p.pts[k].y) }
+}
+
+priv fn end_of(p: raster.Path) -> base.Point {
+    let i = p.pts.len()
+    if !(p.verbs[p.verbs.len() - 1] is .Close) { return p.pts[i - 1] }
+    let j = p.verbs.len()
+    while j > 0 {
+        j -= 1
+        match p.verbs[j] {
+            .Close => {}
+            .Move => return p.pts[i - 1]
+            .Line => i -= 1
+            .Quad => i -= 2
+            .Cubic => i -= 3
+        }
+    }
+    p.pts[0]
+}
+
+/// The circle that touches both rays, by half of the angle between them.
+priv fn arc_to(mut p: raster.Path, m: base.Affine, x: f64, y: f64, x2: f64, y2: f64, r: f64) {
+    let q = m.apply(x.to_f32(), y.to_f32())
+    if p.pts.is_empty() { p.move_to(q.x, q.y); return }
+    let .Some(back) = raster.invert(m) else { return }
+    let e = end_of(p)
+    let a = back.apply(e.x, e.y)
+    let ux = a.x.to_f64() - x
+    let uy = a.y.to_f64() - y
+    let vx = x2 - x
+    let vy = y2 - y
+    let u = (ux * ux + uy * uy).sqrt()
+    let v = (vx * vx + vy * vy).sqrt()
+    let cross = ux * vy - uy * vx
+    if r == 0.0 || !(u > 0.0 && v > 0.0) || cross == 0.0 { p.line_to(q.x, q.y); return }
+    let turn = cross.abs().atan2(-(ux * vx + uy * vy))
+    let sign: f64 = if cross < 0.0 { 1.0 } else { -1.0 }
+    let d = r * (turn * 0.5).tan()
+    let cx = x + (ux * d + sign * uy * r) / u
+    let cy = y + (uy * d - sign * ux * r) / u
+    arc(mut p, m, cx.to_f32(), cy.to_f32(), r.to_f32(), r.to_f32(), 0.0, (sign * ux).atan2(-sign * uy).to_f32(), (sign * turn).to_f32())
+}
+
+/// One command that makes a path longer. A path without a start begins at the first point.
+priv fn path_step(mut p: raster.Path, m: base.Affine, op: u32, mut t: Tape) {
+    if op == C_CLOSE {
+        if !p.pts.is_empty() && !(p.verbs[p.verbs.len() - 1] is .Close) { p.close() }
+        return
+    }
+    if op == C_SVG { append(mut p, raster.parse_svg_path(text_of(mut t)), m); return }
+    if op == C_ARC {
+        let x = num(mut t); let y = num(mut t); let rx = num(mut t); let ry = num(mut t)
+        let turned = num(mut t); let start = num(mut t); let sweep = num(mut t)
+        arc(mut p, m, x, y, rx, ry, turned, start, sweep)
+        return
+    }
+    if op == C_ARC_TO {
+        let x = num(mut t); let y = num(mut t); let x2 = num(mut t); let y2 = num(mut t); let r = num(mut t)
+        arc_to(mut p, m, x.to_f64(), y.to_f64(), x2.to_f64(), y2.to_f64(), r.to_f64())
+        return
+    }
+    let x = num(mut t); let y = num(mut t)
+    if op == C_RECT || op == C_ROUND {
+        let w = num(mut t); let h = num(mut t)
+        let one = raster.Path.new()
+        if op == C_RECT {
+            one.move_to(x, y)
+            one.line_to(x + w, y)
+            one.line_to(x + w, y + h)
+            one.line_to(x, y + h)
+            one.close()
+            append(mut p, one, m)
+        } else {
+            let c: [base.Size; 4] = [base.Size { w: 0.0, h: 0.0 }; 4]
+            for i in 0u64..4 { let rw = num(mut t); let rh = num(mut t); c[i] = base.Size { w: rw, h: rh } }
+            one.round_rect(base.Rect { x: 0.0, y: 0.0, w: w.abs(), h: h.abs() }, raster.Radii { tl: c[0], tr: c[1], br: c[2], bl: c[3] })
+            let flip = base.Affine { a: if w < 0.0 { -1.0 } else { 1.0 }, b: 0.0, c: 0.0, d: if h < 0.0 { -1.0 } else { 1.0 }, e: x, f: y }
+            append(mut p, one, m.mul(flip))
+        }
+        let q = m.apply(x, y)
+        p.move_to(q.x, q.y)
+        return
+    }
+    let q = m.apply(x, y)
+    if op == C_MOVE { p.move_to(q.x, q.y); return }
+    if p.pts.is_empty() { p.move_to(q.x, q.y); if op == C_LINE_TO { return } }
+    if op == C_LINE_TO { p.line_to(q.x, q.y); return }
+    let x2 = num(mut t); let y2 = num(mut t)
+    let q2 = m.apply(x2, y2)
+    if op == C_QUAD { p.quad_to(q.x, q.y, q2.x, q2.y); return }
+    let x3 = num(mut t); let y3 = num(mut t)
+    let q3 = m.apply(x3, y3)
+    p.cubic_to(q.x, q.y, q2.x, q2.y, q3.x, q3.y)
+}
+
+/// The path to draw, in the space of the matrix.
+priv fn chosen(b: Board, other: bool) -> raster.Path {
+    if other { return b.other.clone() }
+    let m = surface_matrix(b.to)
+    if m.is_identity() { return b.path.clone() }
+    if raster.invert(m) is .Some(back) { b.path.transformed(back) } else { raster.Path.new() }
+}
+
+// ---- colours, pictures ----
+
+/// Alpha of the pen goes into the colours; the rest of `Look` does not know about them.
+priv fn faded(s: raster.Source, alpha: f32) -> raster.Source {
+    match s {
+        .Solid(c) => .Solid(fade(c, alpha))
+        .Linear { from, to, stops, spread, straight } => .Linear { from, to, stops: fade_all(stops, alpha), spread, straight }
+        .Radial { c0, r0, c1, r1, stops, spread, map, straight } => .Radial { c0, r0, c1, r1, stops: fade_all(stops, alpha), spread, map, straight }
+        .Conic { center, angle, stops, spread, straight } => .Conic { center, angle, stops: fade_all(stops, alpha), spread, straight }
+    }
+}
+
+priv fn fade(c: base.Color, alpha: f32) -> base.Color { base.Color { r: c.r, g: c.g, b: c.b, a: (c.a.to_f32() * alpha).round().to_u8() } }
+
+priv fn fade_all(stops: Vec<raster.Stop>, alpha: f32) -> Vec<raster.Stop> {
+    let out: Vec<raster.Stop> = []
+    for x in stops { out.push(raster.Stop { at: x.at, color: fade(x.color, alpha) }) }
+    out
+}
+
+/// The pixels of an <img> or another canvas, and whether they are of another site.
+/// A file is decoded once and then stays as pixels, unless it is large.
+priv fn picture_of(mut p: Page, b: Board, n: base.NodeId) -> Option<(raster.Bitmap, bool)> {
+    if n == b.node { return .Some((surface_picture(b.to), b.tainted)) }
+    if board_at(p, n) is .Some(i) { return .Some((surface_picture(p.boards[i].to), p.boards[i].tainted)) }
+    let ix = p.images.by_node.lookup(n.ix)?
+    if ix.to_u64() >= p.images.items.len() { return .None }
+    let decoded: Option<raster.Bitmap> = match p.images.items[ix] {
+        .Encoded(e) => e.decode(e.w.to_f32(), e.h.to_f32())
+        .Pixels(x) => .Some(x.clone())
+        _ => .None
+    }
+    let bm = decoded?
+    if bm.w.to_u64() * bm.h.to_u64() < 1_000_000 && p.images.items[ix] is .Encoded(_) { p.images.items[ix] = .Pixels(bm.clone()) }
+    .Some((move bm, p.foreign.contains(n.ix)))
+}
+
+priv fn draw_path(mut p: Page, mut b: Board, shape: raster.Path, rule: raster.FillRule, stroke: bool) {
+    if shape.pts.is_empty() || raster.invert(surface_matrix(b.to)).is_none() { return }
+    let ink = if stroke { b.pen.stroke.clone() } else { b.pen.fill.clone() }
+    match ink {
+        .Paint(s) => {
+            let src = faded(s, b.pen.look.alpha)
+            if stroke { surface_stroke(mut b.to, shape, b.pen.line, src, b.pen.look) }
+            else { surface_fill(mut b.to, shape, rule, src, b.pen.look) }
+        }
+        .Pattern { from, m, across, down } => {
+            let .Some(pic) = picture_of(mut p, b, from) else { return }
+            if pic.1 { b.tainted = true }
+            if stroke {
+                surface_pattern(mut b.to, raster.outline(shape, b.pen.line, 2.0), .NonZero, pic.0, m, across, down, b.pen.look)
+            } else { surface_pattern(mut b.to, shape, rule, pic.0, m, across, down, b.pen.look) }
+        }
+    }
+}
+
+// ---- text ----
+
+/// A CSS `font` as page.js gives it back, and what to look for. None: not one.
+priv fn type_of_font(text: str) -> Option<(Type, str)> {
+    if text.len() > 1000 || text.contains(";") { return .None }
+    let decls = css.Decls {}
+    if !decls.set("font", text, false) { return .None }
+    let size: f32 = -1.0
+    let q = fonts.Query { families: [] }
+    for field in decls.items {
+        if field.v is .Global(_) | .Raw(_) { return .None }
+        if field.id == css.prop.FONT_SIZE {
+            if css.canvas_value(field.v, css.Media {}, 16.0, 16.0, true) is .Dim { v, .. } { size = v.to_f32() }
+        }
+        if field.id == css.prop.FONT_FAMILY && field.v is .Commas(xs) {
+            for item in xs {
+                match item {
+                    .Ident(s) | .Str(s) => q.families.push(base.own(s))
+                    _ => q.families.push(css.val_text(item))
+                }
+            }
+        }
+    }
+    if size < 0.0 || q.families.is_empty() { return .None }
+    let font = ""
+    let style = decls.get("font-style")
+    let weight = decls.get("font-weight")
+    if style.starts_with("italic") { q.slant = .Italic; font.push("italic ") }
+    if style.starts_with("oblique") { q.slant = .Oblique; font.push("oblique ") }
+    q.weight = if weight == "bold" || weight == "bolder" { 700 } else { (std.num.parse_u64(weight) ?? 400).to_u16() }
+    if q.weight != 400 { font.push(if q.weight == 700 { "bold " } else { "${q.weight} " }) }
+    font.push(css.num_text(size.to_f64()))
+    font.push("px ")
+    font.push(decls.get("font-family"))
+    .Some((Type { size: std.num.min(size, 2000.0), query: q }, font))
+}
+
+priv struct Line { path: raster.Path, width: f32, x: f32, y: f32, ascent: f32, descent: f32, em_top: f32 }
+
+/// One line as a path from (0, 0), and by how much the pen's alignment moves it.
+priv fn set_line(mut db: fonts.FontDb, pen: Pen, raw: str) -> Line {
+    let text = raw.replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("\x0c", " ")
+    let size = pen.face.size
+    let fm = db.metrics(db.primary_face(pen.face.query, ""), size)
+    let o = fonts.ShapeOptions { size, letter_spacing: pen.letter, word_spacing: pen.word, ligatures: pen.letter == 0.0 }
+    let path = raster.Path.new()
+    let width: f32 = 0.0
+    let levels = fonts.bidi_levels(text, .Some(pen.rtl))
+    for r in fonts.bidi_line_runs(text, levels, 0, text.len(), if pen.rtl { 1 } else { 0 }) {
+        // Parts of one face, from left to right.
+        let spans: Vec<(u64, u64, fonts.FaceId)> = []
+        let at = r.start.to_u64()
+        while at < r.end.to_u64() {
+            let d = std.text.decode_char(text, at)
+            let face = db.select(pen.face.query, d.c)
+            let next = at + d.len
+            let n = spans.len()
+            if n > 0 && spans[n - 1].2 == face { spans[n - 1].1 = next } else { spans.push((at, next, face)) }
+            at = next
+        }
+        o.rtl = r.is_rtl()
+        if o.rtl { spans.reverse() }
+        for s in spans {
+            let run = db.shape(text[s.0..s.1], s.2, o)
+            for g in run.glyphs {
+                if path.pts.len() < MAX_POINTS {
+                    let shape = paint.glyph_shape(mut db, run.face, g.id, run.synth_bold)
+                    append(mut path, shape, base.Affine { a: size, b: 0.0, c: if run.synth_italic { size * 0.21256 } else { 0.0 }, d: -size, e: width + g.dx, f: -g.dy })
+                }
+                width += g.advance
+            }
+        }
+    }
+    // start, end, left, right, center
+    let left = pen.align == 2 || (pen.align == 0 && !pen.rtl) || (pen.align == 1 && pen.rtl)
+    let x = if pen.align == 4 { -width * 0.5 } else if left { 0.0 } else { -width }
+    let em_top = if fm.ascent + fm.descent > 0.0 { size * fm.ascent / (fm.ascent + fm.descent) } else { size * 0.8 }
+    let y = match pen.baseline {
+        1 => em_top
+        2 => fm.ascent * 0.8
+        3 => em_top - size * 0.5
+        4 => -fm.descent
+        5 => em_top - size
+        _ => 0.0
+    }
+    Line { path: move path, width, x, y, ascent: fm.ascent, descent: fm.descent, em_top }
+}
+
+/// The face for kana and the like is read when a text first needs it.
+priv fn want_cjk(mut db: fonts.FontDb, mut have_cjk: bool, text: str) needs { Host } {
+    if have_cjk { return }
+    for x in std.bytes.of_str(text) {
+        if x >= 0xE3 {
+            have_cjk = true
+            if fetch(LOAD_FONT, "") is .Some(font) { db.add_file("cjk", move font) }
+            return
+        }
+    }
+}
+
+// ---- the commands ----
+
+priv fn pen_step(mut b: Board, op: u32, mut t: Tape) {
+    if op == C_ALPHA { let v = num(mut t); b.pen.look.alpha = std.num.max(0.0, std.num.min(v, 1.0)) }
+    else if op == C_BLEND { let n = whole(mut t); b.pen.look.blend = blend_of(n); b.pen.look.clear = n == 26 }
+    else if op == C_COLOR {
+        let stroke = whole(mut t) == 1
+        let ink = Ink.Paint(.Solid(color_of(mut t)))
+        if stroke { b.pen.stroke = move ink } else { b.pen.fill = move ink }
+    } else if op == C_GRADIENT {
+        let stroke = whole(mut t) == 1
+        let kind = whole(mut t)
+        let x0 = num(mut t); let y0 = num(mut t); let r0 = num(mut t)
+        let x1 = num(mut t); let y1 = num(mut t); let r1 = num(mut t)
+        let n = whole(mut t)
+        let stops: Vec<raster.Stop> = []
+        for _i in 0..n {
+            if t.at >= t.b.len() { break }
+            let at = num(mut t)
+            stops.push(raster.Stop { at, color: color_of(mut t) })
+        }
+        let c0 = base.Point { x: x0, y: y0 }
+        let c1 = base.Point { x: x1, y: y1 }
+        // No stop, or no way from one end to the other: nothing is painted.
+        let empty = stops.is_empty() || (kind != 2 && c0 == c1 && r0 == r1)
+        let src: raster.Source = if empty { .Solid(base.TRANSPARENT) }
+            else if kind == 0 { .Linear { from: c0, to: c1, stops: move stops, spread: .Pad, straight: true } }
+            else if kind == 1 { .Radial { c0, r0, c1, r1, stops: move stops, spread: .Pad, map: base.IDENTITY, straight: true } }
+            else { .Conic { center: c0, angle: r0, stops: move stops, spread: .Pad, straight: true } }
+        if stroke { b.pen.stroke = .Paint(move src) } else { b.pen.fill = .Paint(move src) }
+    } else if op == C_PATTERN {
+        let stroke = whole(mut t) == 1
+        let from = base.NodeId { ix: whole(mut t) }
+        let repeat = whole(mut t)
+        let ink = Ink.Pattern { from, across: repeat & 1 != 0, down: repeat & 2 != 0, m: matrix_of(mut t) }
+        if stroke { b.pen.stroke = move ink } else { b.pen.fill = move ink }
+    } else if op == C_LINE {
+        b.pen.line.width = num(mut t)
+        b.pen.line.cap = match whole(mut t) { 1 => .Round, 2 => .Square, _ => .Butt }
+        b.pen.line.join = match whole(mut t) { 1 => .Round, 2 => .Bevel, _ => .Miter }
+        b.pen.line.miter = num(mut t)
+    } else if op == C_DASH {
+        b.pen.line.dash_offset = num(mut t)
+        let n = whole(mut t)
+        let dash: Vec<f32> = []
+        for _i in 0..n { if t.at >= t.b.len() { break }; dash.push(num(mut t)) }
+        b.pen.line.dash = move dash
+    } else if op == C_SHADOW {
+        b.pen.look.shadow = color_of(mut t)
+        b.pen.look.blur = std.num.min(num(mut t), 500.0)
+        b.pen.look.dx = num(mut t)
+        b.pen.look.dy = num(mut t)
+    } else if op == C_SMOOTH {
+        b.pen.look.sampling = match whole(mut t) { 0 => .Nearest, 2 => .Smooth, 3 => .Cubic, _ => .Linear }
+    } else if op == C_FONT {
+        if type_of_font(text_of(mut t)) is .Some(f) { b.pen.face = f.0.clone() }
+    } else if op == C_TYPE {
+        b.pen.align = whole(mut t)
+        b.pen.baseline = whole(mut t)
+        b.pen.rtl = whole(mut t) == 1
+        b.pen.letter = num(mut t)
+        b.pen.word = num(mut t)
+    }
+}
+
+/// The canvas of element `n`, as new.
+priv fn new_board(p: Page, n: base.NodeId, w: u32, h: u32, opaque: bool) -> Board {
+    let all = w.to_u64() * h.to_u64()
+    for b in p.boards { all += surface_size(b.to) }
+    let fits = all <= MAX_CANVAS && w <= 16384 && h <= 16384
+    Board { node: n, to: new_surface(if fits { w } else { 0 }, if fits { h } else { 0 }, opaque) }
+}
+
+/// Everything in `t` on the canvas `b`, which is not in `p` meanwhile.
+priv fn draw_all(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, mut b: Board, mut t: Tape) needs { Host } {
+    let other = false
+    let into: Vec<base.Affine> = []
+    let steps: u32 = 0
+    while t.at < t.b.len() {
+        let op = whole(mut t)
+        // Drawing may take long, and the kernel gives the CPU away only when asked to.
+        steps += 1
+        if op >= C_FILL || steps & 255 == 0 { if Host.rest() != 0 { return } }
+        if op < C_BEGIN {
+            if op == C_SAVE {
+                if b.saved.len() < MAX_SAVES { b.saved.push(b.pen.clone()); surface_save(mut b.to) }
+            } else if op == C_RESTORE {
+                if b.saved.try_pop() is .Some(old) { b.pen = move old; surface_restore(mut b.to) }
+            } else if op == C_MATRIX { surface_place(mut b.to, matrix_of(mut t)) }
+            else { pen_step(mut b, op, mut t) }
+            continue
+        }
+        if op < C_FILL {
+            if op == C_BEGIN { b.path = raster.Path.new(); other = false }
+            else if op == C_OTHER { b.other = raster.Path.new(); other = true; into.clear() }
+            else if op == C_INTO {
+                let m = matrix_of(mut t)
+                into.push(if into.is_empty() { m } else { into[into.len() - 1].mul(m) })
+            } else if op == C_OUT { let _ = into.try_pop() }
+            else if other {
+                let m = if into.is_empty() { base.IDENTITY } else { into[into.len() - 1] }
+                if b.other.verbs.len() < MAX_POINTS { path_step(mut b.other, m, op, mut t) } else { return }
+            } else {
+                let m = surface_matrix(b.to)
+                if b.path.verbs.len() < MAX_POINTS { path_step(mut b.path, m, op, mut t) } else { return }
+            }
+            continue
+        }
+        b.fresh = true
+        if op == C_FILL || op == C_CLIP {
+            let which = whole(mut t) == 1
+            let rule: raster.FillRule = if whole(mut t) == 1 { .EvenOdd } else { .NonZero }
+            let shape = chosen(b, which)
+            if op == C_FILL { draw_path(mut p, mut b, shape, rule, false) } else { surface_clip(mut b.to, shape, rule) }
+            other = false
+        } else if op == C_STROKE {
+            let shape = chosen(b, whole(mut t) == 1)
+            draw_path(mut p, mut b, shape, .NonZero, true)
+            other = false
+        } else if op == C_FILL_RECT || op == C_STROKE_RECT || op == C_CLEAR_RECT {
+            let r = rect_of(mut t)
+            if op == C_CLEAR_RECT { if !r.is_empty() { surface_erase(mut b.to, r) }; continue }
+            if r.w == 0.0 && r.h == 0.0 { continue }
+            if op == C_FILL_RECT && r.is_empty() { continue }
+            let shape = raster.Path.new()
+            shape.rect(r)
+            draw_path(mut p, mut b, shape, .NonZero, op == C_STROKE_RECT)
+        } else if op == C_TEXT {
+            let stroke = whole(mut t) == 1
+            let x = num(mut t); let y = num(mut t); let most = num(mut t)
+            let text = text_of(mut t)
+            if text.len() > MAX_TEXT { continue }
+            want_cjk(mut db, mut have_cjk, text)
+            let l = set_line(mut db, b.pen, text)
+            let k: f32 = if most >= 0.0 && l.width > most { most / l.width } else { 1.0 }
+            let shape = l.path.transformed(base.Affine { a: k, b: 0.0, c: 0.0, d: 1.0, e: x + l.x * k, f: y + l.y })
+            draw_path(mut p, mut b, shape, .NonZero, stroke)
+        } else if op == C_IMAGE {
+            let from = base.NodeId { ix: whole(mut t) }
+            let src = rect_of(mut t)
+            let dst = rect_of(mut t)
+            if src.is_empty() || dst.is_empty() || raster.invert(surface_matrix(b.to)).is_none() { continue }
+            if picture_of(mut p, b, from) is .Some(pic) {
+                if pic.1 { b.tainted = true }
+                if b.pen.look.clear {
+                    let shape = raster.Path.new()
+                    shape.rect(dst)
+                    surface_fill(mut b.to, shape, .NonZero, .Solid(base.BLACK), b.pen.look)
+                } else { surface_image(mut b.to, pic.0, src, dst, b.pen.look) }
+            }
+        } else if op == C_SIZE {
+            let w = whole(mut t); let h = whole(mut t)
+            b = new_board(p, b.node, w, h, whole(mut t) == 1)
+        } else { return }
+    }
+}
+
+/// Gives the page the pixels of those that changed.
+priv fn show_boards(mut p: Page) {
+    for b in mut p.boards {
+        if !b.fresh || !p.doc.is_inclusive_ancestor(p.doc.root, b.node) { continue }
+        b.fresh = false
+        let pic = paint.Picture.Pixels(surface_picture(b.to))
+        if p.images.by_node.lookup(b.node.ix) is .Some(ix) { p.images.items[ix] = move pic } else { let _ = p.images.add_node(b.node, move pic) }
+    }
+}
+
+priv fn numbers(s: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for x in s.split(" ") { out.push((std.num.parse_f64(x) ?? 0.0).to_f32()) }
+    while out.len() < 8 { out.push(0.0) }
+    out
+}
+
+/// The operations of a canvas; true if `op` is one. `arg` as in dom.blood.
+priv fn canvas_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec<u32>, scr: Screen) -> bool needs { Host } {
+    let op = arg[0]
+    let n = base.NodeId { ix: arg[1] }
+    if op == DOM_COLOR {
+        let text = word(0, arg[4])
+        let found: Option<css.Paint> = .None
+        if text.len() < 1000 {
+            let src = css.tokenize(text.trim())
+            if css.parse_longhand(src, css.prop.COLOR, 0, (src.toks.len() - 1).to_u32()) is .Some(v) {
+                found = css.try_paint(v, css.ColorCtx { cur: css.Paint { c: base.BLACK } })
+            }
+        }
+        if found is .Some(x) {
+            let r = x.c.r; let g = x.c.g; let b = x.c.b; let a = x.c.a
+            answer(1, "$r $g $b $a")
+        } else { answer(0, "") }
+        return true
+    }
+    if op == DOM_FONT {
+        if type_of_font(word(0, arg[4])) is .Some(f) { answer(1, f.1) } else { answer(0, "") }
+        return true
+    }
+    if op == DOM_PICTURE {
+        let bytes: Vec<u8> = std.Vec.filled(arg[4].to_u64(), 0)
+        let _ = Host.word(0, mut bytes)
+        let pic = paint.probe(move bytes)
+        let size = pic.natural()
+        if size.w <= 0.0 { answer(0, ""); return true }
+        p.sizes.insert(n.ix, size)
+        if p.images.by_node.lookup(n.ix) is .Some(ix) { p.images.items[ix] = move pic } else { let _ = p.images.add_node(n, move pic) }
+        if arg[2] == 1 { let _ = p.foreign.remove(n.ix) } else { let _ = p.foreign.insert(n.ix) }
+        if p.doc.is_inclusive_ancestor(p.doc.root, n) { p.new_sizes = true }
+        let w = size.w; let h = size.h
+        answer(1, "$w $h")
+        return true
+    }
+    if op < DOM_PAINT || op > DOM_PUT { return false }
+    let known: Option<Board> = .None
+    if board_at(p, n) is .Some(i) { known = (try p.boards.swap_remove(i)).ok() }
+    let b = known ?? new_board(p, n, 300, 150, false)
+    if op == DOM_PAINT {
+        let bytes: Vec<u8> = std.Vec.filled(arg[4].to_u64(), 0)
+        let _ = Host.word(0, mut bytes)
+        let words: Vec<str> = []
+        for x in word(1, arg[5]).split("\0") { words.push(base.own(x)) }
+        let t = Tape { b: move bytes, at: 0, words: move words, word: 0 }
+        draw_all(mut p, mut db, mut have_cjk, mut b, mut t)
+        answer(if b.fresh && p.doc.is_inclusive_ancestor(p.doc.root, n) { 1 } else { 0 }, "")
+    } else if op == DOM_MEASURE {
+        let text = word(0, arg[4])
+        if text.len() > MAX_TEXT { text = "" }
+        want_cjk(mut db, mut have_cjk, text)
+        let l = set_line(mut db, b.pen, text)
+        let r = l.path.bounds()
+        let w = l.width
+        let left = -r.x - l.x; let right = r.right() + l.x; let top = -r.y - l.y; let bottom = r.bottom() + l.y
+        let up = l.ascent - l.y; let down = l.descent + l.y; let em_up = l.em_top - l.y; let em_down = b.pen.face.size - l.em_top + l.y
+        let at = 0.0 - l.y
+        answer(1, "$w $left $right $top $bottom $up $down $em_up $em_down $at")
+    } else if op == DOM_HIT {
+        let v = numbers(word(0, arg[4]))
+        let m = surface_matrix(b.to)
+        let hit = false
+        if raster.invert(m) is .Some(back) {
+            let q = back.apply(v[0], v[1])
+            let shape = chosen(b, arg[2] == 1)
+            if !shape.pts.is_empty() {
+                if arg[3] == 2 { shape = raster.outline(shape, b.pen.line, 4.0) }
+                hit = shape.contains(q.x, q.y, if arg[3] == 1 { .EvenOdd } else { .NonZero })
+            }
+        }
+        answer(if hit { 1 } else { 0 }, "")
+    } else if op == DOM_PIXELS {
+        let v = numbers(word(1, arg[5]))
+        if b.tainted { answer(REFUSED, "") }
+        else if arg[2] == 1 {
+            let bm = surface_picture(b.to)
+            let png: Vec<u8> = if bm.w == 0 { [] } else { paint.png_encode(move bm) ?? [] }
+            let _ = Host.answer(1, png)
+        } else {
+            let w = v[2].to_u32(); let h = v[3].to_u32()
+            if w.to_u64() * h.to_u64() > MAX_CANVAS { answer(REFUSED, "") }
+            else { let _ = Host.answer(1, surface_read(b.to, v[0].to_i32(), v[1].to_i32(), w, h)) }
+        }
+    } else {
+        let v = numbers(word(1, arg[5]))
+        let px: Vec<u8> = std.Vec.filled(arg[4].to_u64(), 0)
+        let _ = Host.word(0, mut px)
+        let w = v[0].to_u32(); let h = v[1].to_u32()
+        let rx = v[2].to_u32(); let ry = v[3].to_u32(); let rw = v[4].to_u32(); let rh = v[5].to_u32()
+        if px.len() == w.to_u64() * h.to_u64() * 4 && rx.to_u64() + rw.to_u64() <= w.to_u64() && ry.to_u64() + rh.to_u64() <= h.to_u64() {
+            surface_write(mut b.to, px, w, v[6].to_i32(), v[7].to_i32(), rx, ry, rw, rh)
+            b.fresh = true
+            answer(if p.doc.is_inclusive_ancestor(p.doc.root, n) { 1 } else { 0 }, "")
+        } else { answer(REFUSED, "") }
+    }
+    p.boards.push(move b)
+    true
+}

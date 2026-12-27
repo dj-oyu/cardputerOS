@@ -29,8 +29,8 @@ static struct {
     cz_sem_t wake, gone;
     web_click_t ev[EVENTS];
     int nev;
-    bool changed;                /* the app has not drawn it yet */
-    bool dirty;                  /* since the last turn */
+    int  changed;                /* WEB_NEWS_*: the app has not drawn it yet */
+    int  dirty;                  /* since the last turn */
     int  why;                    /* WEB_JS_*, for the app */
     bool halt;                   /* why has been set */
     int  top, want_top;          /* scrolling; want_top: -1 */
@@ -139,7 +139,7 @@ void web_js_look(web_js_news_t *n, int top)
     snprintf(n->say, sizeof n->say, "%s", J.say);
     n->why = J.why;
     J.why = 0;
-    J.changed = false;
+    J.changed = 0;
     J.want_top = -1;
     J.go[0] = J.say[0] = 0;
     if (n->changed)
@@ -158,15 +158,17 @@ int web_js_poll(void)
     return J.stop || J.halt;
 }
 
+bool web_js_rest(void) { return J.running && web_js_poll(); }
+
 /* The end of a turn.  0: a timer is due, or look again; 1: *ev is a click; -1: the end.
  * Timers wait until the app has drawn what the last turn did and while the display is off. */
 int web_js_idle(i32 ms, i32 *ev)
 {
-    if (J.dirty && !J.changed) {
-        J.changed = true;
+    if (J.dirty) {
+        J.changed |= J.dirty;
         cz_ui_request_tick();
+        J.dirty = 0;
     }
-    J.dirty = false;
     u64 due = cz_time_us() + (u64)CZ_MAX(ms, 0) * 1000;
     int rc = 0;
     for (;;) {
@@ -234,6 +236,33 @@ static void load_script(int kind, const char *url, size_t n, reply_t *out)
     }
 }
 
+/* The file at `url` becomes the picture of node n: "w h", or nothing. */
+static void load_picture(u32 n, const char *url, size_t un, reply_t *out)
+{
+    out->kind = NOTHING;
+    if (un >= WEB_URL_MAX)
+        return;
+    char u[WEB_URL_MAX];
+    memcpy(u, url, un);
+    u[un] = 0;
+    size_t len, tn;
+    const char *text;
+    u64 t = cz_time_us();
+    u8 *data = web_engine_script(u, WEB_LOAD_IMAGE, &J.stop, &len, J.from);
+    J.t0 += cz_time_us() - t;
+    if (!data)
+        return;
+    bool own = web_same_site(web_engine_url(), u) && web_same_site(web_engine_url(), J.from);
+    int rc = web_engine_dom(WEB_DOM_PICTURE, n, own, 0, (const char *)data, len, NULL, 0, &text, &tn);
+    cz_free(data);
+    if (rc == WEB_DOM_LOST)
+        give_up(WEB_JS_PAGE);
+    if (rc == 1) {
+        set_text(out, text, tn);
+        J.dirty |= WEB_NEWS_PAGE;
+    }
+}
+
 /* The answer's head as text, or "!" and what went wrong; web_js_body() has the rest. */
 static void load_data(int flags, const char *url, size_t n, const char *headers, size_t hn, reply_t *out)
 {
@@ -288,6 +317,7 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     case 109: set_text(out, J.from, strlen(J.from)); return;
     case 110: load_data(a[0], s, sn, t, tn, out); return;
     case 111: give_up(WEB_JS_BLANK); return;
+    case 112: load_picture((u32)a[0], s, sn, out); return;
     }
     out->number = -1;
     if (op < 0 || op > WEB_DOM_LAST || J.halt || J.stop)
@@ -299,7 +329,7 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     u64 us = cz_time_us() - t0;
     J.ops++;
     J.ops_us += us;
-    if (us > 20000)
+    if (us > 20000 && op != WEB_DOM_PAINT)
         J.t0 += us;                       /* the app was drawing, or layout: not the script's fault */
     if (rc == WEB_DOM_LOST) {
         give_up(WEB_JS_PAGE);
@@ -307,7 +337,9 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     }
     out->number = rc;
     if (WEB_DOM_CHANGES & (1u << op))
-        J.dirty = true;
+        J.dirty |= WEB_NEWS_PAGE;
+    else if (rc == 1 && (op == WEB_DOM_PAINT || op == WEB_DOM_PUT))
+        J.dirty |= WEB_NEWS_CANVAS;
     if (rc >= 0 && (WEB_DOM_TEXTS & (1u << op))) {
         if (op == WEB_DOM_GET && !rc)
             out->kind = NOTHING;
@@ -320,6 +352,7 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
 bool web_js_enabled(void) { return false; }
 void web_js_start(void) { }
 void web_js_stop(void) { }
+bool web_js_rest(void) { return false; }
 bool web_js_running(void) { return false; }
 bool web_js_click(web_click_t e) { (void)e; return false; }
 void web_js_look(web_js_news_t *n, int top) { (void)top; memset(n, 0, sizeof *n); n->top = -1; }

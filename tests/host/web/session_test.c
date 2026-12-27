@@ -135,6 +135,8 @@ int32_t czweb_pixels(const uint8_t *px, size_t n)
     return 0;
 }
 
+int32_t czweb_rest(void) { return 0; }
+
 int32_t czweb_word(uint32_t which, uint8_t *out, size_t n)
 {
     const dom_t *d = &g_dom[g_steps[g_at - 1].arg];

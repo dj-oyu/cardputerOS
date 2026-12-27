@@ -21,6 +21,8 @@ extern service Host {
     /// A string of the operation a script asks for (OP_DOM), and what comes of it.
     fn word(which: u32, mut out: [u8]) -> i32 = "czweb_word";
     fn answer(n: i32, text: [u8]) -> i32 = "czweb_answer";
+    /// Lets others have the CPU. Not 0: the scripts are to be stopped.
+    fn rest() -> i32 = "czweb_rest";
 }
 
 const OP_QUIT: i32 = 0
@@ -43,6 +45,8 @@ const ABOUT_CHARSET: u32 = 1
 const ABOUT_FRAGMENT: u32 = 2
 /// "1": scripts will run.
 const ABOUT_SCRIPTS: u32 = 3
+/// "1": what was loaded last is of the page's own site.
+const ABOUT_OWN: u32 = 4
 
 /// A box takes about a kilobyte, and the device has 400 MB for everything.
 const MAX_BOXES: u64 = 30_000
@@ -69,6 +73,12 @@ priv struct Page {
     wants_cjk: bool = false
     /// Elements with a handler for clicks.
     marks: Set<u32> = Set.new()
+    /// Canvases that scripts have drawn on.
+    boards: Vec<Board> = []
+    /// Pictures of other sites: what is drawn with them stays unreadable.
+    foreign: Set<u32> = Set.new()
+    /// A picture has come since the last layout.
+    new_sizes: bool = false
 }
 
 priv struct Screen { w: f32, h: f32, scale: f32 }
@@ -207,6 +217,7 @@ priv fn add_images(mut p: Page, mut db: fonts.FontDb, s: Screen) -> bool needs {
                         if size.w > 0.0 {
                             count += 1
                             p.sizes.insert(n.ix, size)
+                            if about(ABOUT_OWN) == "1" { let _ = p.foreign.remove(n.ix) } else { let _ = p.foreign.insert(n.ix) }
                             let _ = p.images.add_node(n, move pic)
                         }
                     }
@@ -365,6 +376,7 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
             if op == OP_FRESH || op == OP_FIND || op == OP_DRAW { let _ = freshen(mut p, mut db, mut have_cjk, s) }
             if op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH { report(p, s) }
             if op == OP_DRAW {
+                show_boards(mut p)
                 let clip = base.Rect { x: 0.0, y: arg[0].to_f32() / s.scale, w: s.w / s.scale, h: s.h / s.scale }
                 let bm = paint.render(p.tree, p.doc, p.styles, mut db, p.images, paint.Options { clip, scale: s.scale })
                 let _ = Host.pixels(bm.px)
