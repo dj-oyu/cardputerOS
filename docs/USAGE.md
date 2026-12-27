@@ -227,10 +227,46 @@ v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
+v3dlab list             # direct V3D experiments
+v3dlab terrain 45        # show frame 45
+v3dlab julia 0 180       # play 180 frames starting at 0
 ```
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use
 needs none of them.  The output is blitted to the panel.
+
+Run V3D Lab from a serial console with other V3D workloads stopped.
+Choose a start frame from 0 to 359 and a count from 1 to 360. Defaults are
+0 and 1. Each run prints mean build, submission and presentation times in
+microseconds. See the [lab guide](modules/v3d-lab.md) for comparisons.
+QEMU can list experiments but cannot render them.
+
+## Standalone QPU experiments
+
+Run `qpulab list` to see the 30 built-in jobs. Start with `qpulab vpmcopy`
+and `qpulab vadd`. Use `qpulab all` to check all jobs once, with Ctrl+C
+between jobs. Each compares 16 outputs with CPU results. Stop graphics
+benchmarks first. A firmware timeout reserves the GPU until reboot.
+QEMU supports the catalogue only. See [QPU Lab](modules/qpu-lab.md).
+
+## V3D hardware profiler
+
+Use a serial console. Choose one group per run. The GPU has 16 counters.
+Repeat the same input with the other group for all 30 event sources.
+
+~~~sh
+v3d events
+v3dlab profile core julia 0 60
+v3dlab profile raster julia 0 60
+qpulab profile core vpmcopy
+qpulab profile core tmucopy
+~~~
+
+The graphics report sums completed frames. The compute report covers one
+job at a time, including when running `qpulab profile core all`. Cache hit
+rates use the summed counts. QEMU supports event discovery only. See the
+[profiler guide](modules/v3d-profiler.md) for event IDs and timing limits.
+
 
 ## Battery tips
 

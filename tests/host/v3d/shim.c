@@ -4,6 +4,7 @@
  * check), caches are not modelled, and "waiting" is real time so the bounded
  * timeout logic is exercised for real.                                */
 #include <cz/kernel.h>
+#include <cz/tty.h>
 #include <cz/mem.h>
 #include <cz/board.h>
 #include <stdio.h>
@@ -70,14 +71,34 @@ void cz_dcache_clean(const void *a, size_t n) { (void)a; (void)n; }
 void cz_dcache_invalidate(void *a, size_t n) { (void)a; (void)n; }
 void cz_dcache_clean_invalidate(const void *a, size_t n) { (void)a; (void)n; }
 
-/* Mailbox: the QPU enable tag succeeds, everything else is unsupported. */
+/* Capture standalone job requests without dereferencing a truncated bus address. */
+int mock_hw, mock_execute_len = -CZ_ENOSYS;
+u32 mock_execute_status, mock_request[4];
 int mock_mbox_qpu_enable_ok = 1;
 int cz_mbox_call_tag(u32 tag, void *data, u32 req_len, u32 buf_len)
 {
-    (void)data; (void)req_len; (void)buf_len;
+    if (tag == 0x00030011u && req_len == 16 && buf_len == 16) {
+        extern void mock_perf_tick(void);
+        mock_perf_tick();
+        memcpy(mock_request, data, 16);
+        memcpy(data, &mock_execute_status, 4);
+        return mock_execute_len;
+    }
     if (tag == 0x00030012u)
         return mock_mbox_qpu_enable_ok ? 0 : -CZ_EIO;
     return -CZ_ENOSYS;
 }
 
-cz_platform_t cz_platform(void) { return CZ_PLATFORM_EMU; }
+cz_platform_t cz_platform(void) { return mock_hw ? CZ_PLATFORM_HW : CZ_PLATFORM_EMU; }
+
+char mock_perf_output[4096];
+int cz_tty_printf(cz_tty_t *tty, const char *fmt, ...)
+{
+    (void)tty;
+    size_t used = strlen(mock_perf_output);
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(mock_perf_output + used, sizeof(mock_perf_output) - used, fmt, ap);
+    va_end(ap);
+    return n;
+}

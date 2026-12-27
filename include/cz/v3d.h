@@ -33,6 +33,12 @@ typedef enum {
     CZ_V3D_FS_GOURAUD  = 0,  /* default 17-word Gouraud RGB shader (3 varyings) */
     CZ_V3D_FS_DUMMY    = 1,  /* solid-white diagnostic shader (0 varyings)      */
     CZ_V3D_FS_RAYTRACE = 2,  /* QPU hardware raytracing shader (2 varyings)     */
+    CZ_V3D_FS_RINGS = 3,     /* XY varyings, one float phase in [0,1) */
+    /* Internal lab effects share the rings input layout. */
+    CZ_V3D_FS_PLASMA,
+    CZ_V3D_FS_CHECKER,
+    CZ_V3D_FS_JULIA,
+    CZ_V3D_FS_LENS,
 } cz_v3d_fs_id_t;
 
 /* Maximum 32-bit uniform words accepted per frame by cz_v3d_submit_frame(). */

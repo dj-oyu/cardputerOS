@@ -115,7 +115,7 @@ static float *cur(void)
 /* ---- context ------------------------------------------------------------- */
 cz_gl_ctx_t *cz_gl_create(int w, int h)
 {
-    if (w <= 0 || h > CZ_LCD_WIDTH || h > CZ_LCD_HEIGHT)
+    if (w <= 0 || h <= 0 || w > CZ_LCD_WIDTH || h > CZ_LCD_HEIGHT)
         return NULL;
     if (cz_v3d_init() < 0)
         return NULL;                 /* no V3D: Option A has nothing to run on */
@@ -343,6 +343,16 @@ void glColor3f(float r, float g, float b)
     g_ctx->cur_color[0] = r;
     g_ctx->cur_color[1] = g;
     g_ctx->cur_color[2] = b;
+}
+
+void glColor3ub(u8 r, u8 g, u8 b)
+{
+    glColor3f(r / 255.0f, g / 255.0f, b / 255.0f);
+}
+
+void glVertex2f(float x, float y)
+{
+    glVertex3f(x, y, 0.0f);
 }
 
 void glNormal3f(float nx, float ny, float nz)

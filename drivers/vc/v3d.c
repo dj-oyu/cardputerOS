@@ -37,8 +37,12 @@
 #include <cz/soc.h>
 #include <cz/kernel.h>
 #include <string.h>
+#include "compute.h"
+#include "profile.h"
 #include "v3d_shaders.h"
 #include "v3d_raytrace_shader.h"
+#include "v3d_lab_shader.h"
+#include "v3d_fx_shader.h"
 
 #define V3D_BASE            (CZ_PERIPH_BASE + 0x00C00000UL)
 #define MBOX_TAG_ENABLE_QPU 0x00030012u
@@ -132,6 +136,9 @@ static u64 *g_fs_code;    /* QPU Gouraud microcode                          */
 static u64 *g_fs_dummy;   /* QPU solid-white diagnostic microcode           */
 static u64 *g_fs_raytrace;/* QPU hardware raytracing microcode              */
 static u32  g_fs_raytrace_words;
+#define LAB_SHADERS (CZ_V3D_FS_LENS - CZ_V3D_FS_RINGS + 1u)
+static u64 (*g_lab)[V3D_FS_FX_MAX_WORDS];
+static u32 g_lab_words[LAB_SHADERS];
 static u32 *g_uniforms;   /* DMA QPU uniform stream (up to 32 words)        */
 static u32  g_uniforms_count;
 static u8  *g_shader_rec; /* shader record + attribute records              */
@@ -258,6 +265,27 @@ static int v3d_ensure_memory(void)
     return 0;
 }
 
+/* Ordinary V3D clients do not pay for the lab's DMA code buffers. */
+static int prepare_lab_shaders(void)
+{
+    if (g_lab)
+        return 0;
+    u64 (*code)[V3D_FS_FX_MAX_WORDS] = cz_dma_alloc(LAB_SHADERS * sizeof(*code), 64);
+    if (!code)
+        return -CZ_ENOMEM;
+    for (unsigned i = 0; i < LAB_SHADERS; i++) {
+        u32 n = i ? v3d_fs_fx_build(code[i], i - 1) : v3d_fs_lab_build(code[i]);
+        if (!n || n > V3D_FS_FX_MAX_WORDS) {
+            cz_dma_free(code);
+            return -CZ_EINVAL;
+        }
+        g_lab_words[i] = n;
+    }
+    cz_dcache_clean_invalidate(code, LAB_SHADERS * sizeof(*code));
+    g_lab = code;
+    return 0;
+}
+
 /* The shader state packet hands the renderer a bus address plus how many
  * attribute arrays follow the record (vc4_packet.xml Shader State packets:
  * address bits 31:4, attribute-array count in bits 2..0). */
@@ -280,6 +308,9 @@ static void v3d_fill_shader_record(const cz_v3d_frame_t *f)
     if (fs_id == CZ_V3D_FS_DUMMY) {
         fs_bus = V3D_BUS(g_fs_dummy);
         n_vary = 0u;
+    } else if (fs_id >= CZ_V3D_FS_RINGS && fs_id <= CZ_V3D_FS_LENS) {
+        fs_bus = V3D_BUS(g_lab[fs_id - CZ_V3D_FS_RINGS]);
+        n_vary = 2u;
     } else if (fs_id == CZ_V3D_FS_RAYTRACE) {
         fs_bus = V3D_BUS(g_fs_raytrace);
         n_vary = 2u;
@@ -448,8 +479,7 @@ static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     u32 cb0 = 1u << 0;
     if (!f->cull_back)
         cb0 |= 1u << 1;
-    /* Byte 1 bits 6:4 = Depth-Test Function (0=NEVER, 3=LEQUAL, 7=ALWAYS). */
-    u32 cb1 = f->depth_test ? ((1u << 7) | (3u << 4)) : (7u << 4);
+    u32 cb1 = f->depth_test ? ((1u << 7) | (3u << 4)) : (7u << 4); /* ALWAYS, no Z write */
     u8 *cb = cl_pkt(cl, PK_CONFIG_BITS, 3);
     cl_p8(cb, 0, (u8)cb0);
     cl_p8(cb, 1, (u8)cb1);
@@ -587,7 +617,10 @@ int cz_v3d_init(void)
     g_info.slices = (g_info.ident1 >> 4) & 0xfu;
     g_info.qpus_per_slice = (g_info.ident1 >> 8) & 0xfu;
     g_info.tmus_per_slice = (g_info.ident1 >> 12) & 0xfu;
-    g_info.vpm_kb = (((g_info.ident1 >> 28) & 0xfu) != 0u) ? ((g_info.ident1 >> 28) & 0xfu) * 1024u : 16u;
+    /* IDENT1.VPMSZ already reports KiB. Zero encodes the full 16 KiB. */
+    g_info.vpm_kb = g_info.ident1 >> 28;
+    if (!g_info.vpm_kb)
+        g_info.vpm_kb = 16;
     g_info.qpus_total = g_info.slices * g_info.qpus_per_slice;
     g_info.present = (g_info.ident0 & 0xffffffu) == 0x443356u; /* 'V','3','D' */
 
@@ -627,15 +660,64 @@ u32 cz_v3d_count_pixels(const u16 *fb, int w, int h, u16 bg)
     return n;
 }
 
-int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
+/* Tables 83-86. The VC4 implementation also needs PCTRE bit 31 as
+ * global enable, as in the Linux VC4 driver. The guide omits this bit. */
+#define PERF_CLEAR  0x670u
+#define PERF_ENABLE 0x674u
+#define PERF_GLOBAL (1u << 31)
+#define PERF_COUNT(i)  (0x680u + 8u * (i))
+#define PERF_SELECT(i) (0x684u + 8u * (i))
+
+typedef struct {
+    u32 previous[CZ_PERF_SLOTS];
+    u8 sources[CZ_PERF_SLOTS];
+} perf_saved_t;
+
+/* Call only inside gpu_busy. Leave other clients' active counters alone. */
+static int perf_begin(cz_v3d_perf_t *p, perf_saved_t *saved)
 {
-    if (!f || f->count == 0u || (f->count % 3u) != 0u)
+    if (!p) return 0;
+    if (p->group != CZ_PERF_CORE && p->group != CZ_PERF_RASTER) return -CZ_EINVAL;
+    if (cz_platform() != CZ_PLATFORM_HW || !cz_v3d_available()) return -CZ_ENODEV;
+    if (v3d_rd(PERF_ENABLE) & (PERF_GLOBAL | 0xffffu)) return -CZ_EBUSY;
+    for (unsigned i = 0; i < CZ_PERF_SLOTS; i++) {
+        saved->sources[i] = v3d_rd(PERF_SELECT(i)) & 31u;
+        saved->previous[i] = v3d_rd(PERF_COUNT(i));
+        v3d_wr(PERF_SELECT(i), cz_perf_source(p->group, i));
+    }
+    v3d_wr(PERF_CLEAR, 0xffffu);
+    v3d_dsb();
+    v3d_wr(PERF_ENABLE, PERF_GLOBAL | 0xffffu);
+    v3d_dsb();
+    return 0;
+}
+
+static void perf_end(cz_v3d_perf_t *p, const perf_saved_t *saved, bool complete)
+{
+    if (!p) return;
+    v3d_wr(PERF_ENABLE, 0);
+    v3d_dsb();
+    for (unsigned i = 0; i < CZ_PERF_SLOTS; i++) {
+        if (complete)
+            p->totals[cz_perf_source(p->group, i)] += v3d_rd(PERF_COUNT(i));
+        v3d_wr(PERF_SELECT(i), saved->sources[i]);
+        v3d_wr(PERF_COUNT(i), saved->previous[i]);
+    }
+    v3d_dsb();
+    if (complete) p->samples++;
+}
+
+static int submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out, cz_v3d_perf_t *p)
+{
+    if (!f || f->count < 3u || !f->out_rgb565 ||
+        (f->mode == CZ_V3D_PRIM_TRIANGLES ? f->count % 3u != 0u :
+         f->mode != CZ_V3D_PRIM_TRIANGLE_STRIP && f->mode != CZ_V3D_PRIM_TRIANGLE_FAN))
         return -CZ_EINVAL;
     if (f->w <= 0 || f->h <= 0 || f->w > CZ_LCD_WIDTH || f->h > CZ_LCD_HEIGHT)
         return -CZ_EINVAL;
     if ((u32)f->count > g_verts_cap || f->verts != g_verts)
         return -CZ_EINVAL;         /* vertices must live in our DMA buffer   */
-    if (f->fs_id > CZ_V3D_FS_RAYTRACE)
+    if (f->fs_id > CZ_V3D_FS_LENS || (f->fs_id >= CZ_V3D_FS_RINGS && f->num_uniforms != 1u))
         return -CZ_EINVAL;
     if (f->num_uniforms > CZ_V3D_MAX_UNIFORMS || (f->num_uniforms > 0u && !f->uniforms))
         return -CZ_EINVAL;
@@ -645,6 +727,12 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     rc = v3d_ensure_memory();
     if (rc < 0)
         return rc;
+
+    if (f->fs_id >= CZ_V3D_FS_RINGS) {
+        rc = prepare_lab_shaders();
+        if (rc < 0)
+            return rc;
+    }
 
     const u32 tiles_x = ((u32)f->w + V3D_TILE_PX - 1u) / V3D_TILE_PX;
     const u32 tiles_y = ((u32)f->h + V3D_TILE_PX - 1u) / V3D_TILE_PX;
@@ -657,19 +745,27 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     v3d_build_bcl(&bcl, f, tiles_x, tiles_y);
     v3d_build_rcl(&rcl, f, tiles_x, tiles_y);
 
+    perf_saved_t saved;
+    rc = perf_begin(p, &saved);
+    if (rc < 0) return rc;
     const u64 t0 = cz_time_us();
     const u32 bfc0 = pass_counter(true);
     v3d_flush_caches();
     v3d_dsb();
     v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
     rc = v3d_wait_pass(true, bfc0);
-    if (rc < 0) { g_last_stage = "bin"; return rc; }
+    if (rc < 0) {
+        perf_end(p, &saved, false);
+        g_last_stage = "bin";
+        return rc;
+    }
 
     const u32 rfc0 = pass_counter(false);
     v3d_flush_caches();
     v3d_dsb();
     v3d_start_pass(false, V3D_BUS(g_rcl), V3D_BUS(g_rcl) + rcl.pos);
     rc = v3d_wait_pass(false, rfc0);
+    perf_end(p, &saved, rc == 0);
     if (rc < 0) { g_last_stage = "render"; return rc; }
 
     /* The renderer's tile stores are visible to the CPU after this barrier. */
@@ -699,8 +795,86 @@ int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
     return 0;
 }
 
-/* Diagnostics used by `v3d dump` so a real device can tell us what the binner
- * actually wrote into the tile allocation memory. */
+/* The renderer and standalone programs share VPM. In this cooperative
+ * kernel the test and set cannot yield. Release only after completion. */
+static bool gpu_busy;
+
+int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out)
+{
+    return cz_v3d_submit_profiled(f, stats_out, NULL);
+}
+
+int cz_v3d_submit_profiled(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out, cz_v3d_perf_t *p)
+{
+    if (gpu_busy)
+        return -CZ_EBUSY;
+    gpu_busy = true;
+    int rc = submit_frame(f, stats_out, p);
+    gpu_busy = false;
+    return rc;
+}
+
+int cz_vc_launch_one(const u32 *control)
+{
+    return cz_vc_launch_profiled(control, NULL);
+}
+
+/* AG100-R tables 33 and 69: 4 horizontal vectors per reservation unit.
+ * Never reprogram the reservation after NV shading has started. */
+unsigned cz_vc_worker_limit(unsigned rows)
+{
+    if (!rows || rows > 64 || cz_platform()!=CZ_PLATFORM_HW || !g_info.present)
+        return 0;
+    unsigned reserved = (v3d_rd(0x504u) & 31u)*4u;
+    unsigned available = CZ_MIN(64u,CZ_MIN(reserved,g_info.vpm_kb*16u));
+    return CZ_MIN(12u,CZ_MIN(g_info.qpus_total,available/rows));
+}
+
+static int launch(const u32 *control, unsigned workers, unsigned rows, cz_v3d_perf_t *p)
+{
+    if (cz_platform() != CZ_PLATFORM_HW || !cz_v3d_available())
+        return -CZ_ENODEV;
+    if (!workers || !control || ((uintptr_t)control & 15u))
+        return -CZ_EINVAL;
+    if (gpu_busy)
+        return -CZ_EBUSY;
+    if (rows && workers > cz_vc_worker_limit(rows)) return -CZ_ENODEV;
+    gpu_busy = true;
+    perf_saved_t saved;
+    int rc = perf_begin(p, &saved);
+    if (rc < 0) {
+        gpu_busy = false;
+        return rc;
+    }
+    /* One [uniform bus, program bus] pair per worker, flush caches, timeout in ms. */
+    u32 args[4] = {workers, CZ_DMA_BUS(control), 0, 250};
+    v3d_dsb();
+    int n = cz_mbox_call_tag(0x00030011u, args, sizeof(args), sizeof(args));
+    v3d_dsb();
+    perf_end(p, &saved, n == 4 && !args[0]);
+    /* An unrecognised tag did not start work. For ambiguous failures keep
+     * the job and its VPM reservation quarantined until reboot. */
+    if (n == -CZ_ENOSYS || (n == 4 && !args[0]))
+        gpu_busy = false;
+    if (n < 0)
+        return n;
+    if (n != 4)
+        return -CZ_EPROTO;
+    return args[0] ? -CZ_ETIMEDOUT : 0;
+}
+
+int cz_vc_launch_profiled(const u32 *control, cz_v3d_perf_t *p)
+{
+    return launch(control,1,0,p);
+}
+
+int cz_vc_launch_group(const u32 *control, unsigned workers, unsigned rows)
+{
+    if (!rows || !workers || workers>12) return -CZ_EINVAL;
+    return launch(control,workers,rows,NULL);
+}
+
+/* Diagnostics and frontend access to the shared vertex buffer. */
 cz_v3d_nv_vertex_t *cz_v3d_vertex_buffer(u32 *max_count)
 {
     if (max_count)
@@ -725,6 +899,10 @@ const u64 *cz_v3d_fs_code_for(u32 fs_id, u32 *words_out)
     if (fs_id == CZ_V3D_FS_DUMMY) {
         if (words_out) *words_out = V3D_FS_DUMMY_WORDS;
         return g_fs_dummy;
+    }
+    if (fs_id >= CZ_V3D_FS_RINGS && fs_id <= CZ_V3D_FS_LENS) {
+        if (words_out) *words_out = g_lab_words[fs_id - CZ_V3D_FS_RINGS];
+        return g_lab ? g_lab[fs_id - CZ_V3D_FS_RINGS] : NULL;
     }
     if (fs_id == CZ_V3D_FS_RAYTRACE) {
         if (words_out) *words_out = g_fs_raytrace_words;

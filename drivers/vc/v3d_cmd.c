@@ -2,6 +2,7 @@
    run a hardware triangle and a lit TinyGL cube, and dump the structures the
    GPU wrote so a real device can be checked against the docs. */
 #include <cz/v3d.h>
+#include "profile.h"
 #include <cz/gl.h>
 #include <cz/gfx.h>
 #include <cz/tty.h>
@@ -33,7 +34,7 @@ static void print_info(cz_tty_t *tty)
         return;
     }
     cz_tty_printf(tty, "V3D ident0=0x%08x magic 'V','3','D' ver=%u\n", i->ident0, i->ver);
-    cz_tty_printf(tty, "V3D ident1=0x%08x slices=%u qpus/slice=%u qpu=%u tmus/slice=%u rev=%u vpm=%u KB\n",
+    cz_tty_printf(tty, "V3D ident1=0x%08x slices=%u qpus/slice=%u qpu=%u tmus/slice=%u rev=%u vpm=%u KiB\n",
                   i->ident1, i->slices, i->qpus_per_slice, i->qpus_total,
                   i->tmus_per_slice, i->rev, i->vpm_kb);
     cz_tty_printf(tty, "V3D ident2=0x%08x\n", i->ident2);
@@ -295,6 +296,10 @@ static int sub_dump(cz_tty_t *tty)
 static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "info";
+    if (!strcmp(sub, "events") && argc == 2) {
+        cz_perf_events(tty);
+        return 0;
+    }
     if (!strcmp(sub, "info"))
         return sub_info(tty);
     if (!strcmp(sub, "tri"))
@@ -303,9 +308,9 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return sub_gltest(tty);
     if (!strcmp(sub, "dump"))
         return sub_dump(tty);
-    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump] - VideoCore IV V3D hardware 3D\n");
+    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|events] - VideoCore IV V3D hardware 3D\n");
     return 1;
 }
 
-CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump] - VideoCore IV V3D HW 3D + TinyGL Option A",
+CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|events] - VideoCore IV V3D HW 3D + TinyGL Option A",
              cmd_v3d);

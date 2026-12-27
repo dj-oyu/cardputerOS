@@ -24,7 +24,8 @@ enum {
 #define PCS_RMBUSY   (1u << 3)
 
 static u32 g_ident0 = 0x02443356u;   /* ver 2, magic 'V','3','D' little-endian */
-static u32 g_ident1 = (0u << 0) | (3u << 4) | (4u << 8) | (4u << 12) | (3u << 28);
+u32 mock_reservation;
+static u32 g_ident1 = 0xc1102431u;
 static u32 g_ident2 = 0x00000001u;
 static u32 g_l2cactl, g_slcactl, g_intctl;
 static u32 g_ct0cs, g_ct1cs, g_ct0ca, g_ct1ca, g_ct0ea, g_ct1ea;
@@ -50,12 +51,24 @@ void cz_v3d_mock_reset(int wedged, int no_block)
         g_ident1 = 0;
     } else {
         g_ident0 = 0x02443356u;
-        g_ident1 = (3u << 4) | (4u << 8) | (4u << 12) | (3u << 28);
+        g_ident1 = 0xc1102431u;
     }
 }
 
 void cz_v3d_mock_set_errstat(u32 v) { g_errstat = v; }
 u32  cz_v3d_mock_reads(void);
+
+/* Separate from driver definitions. Collect known deltas only while both
+ * the global bit and the individual slot enables are asserted. */
+u32 mock_enable, mock_clear, mock_counts[16], mock_sources[16], mock_perf_writes;
+void mock_perf_tick(void)
+{
+    if (!(mock_enable & 0x80000000u)) return;
+    for (unsigned i = 0; i < 16; i++) {
+        if (mock_enable & (1u << i))
+            mock_counts[i] += mock_sources[i] == 13 ? 0x40000000u : mock_sources[i] + 1;
+    }
+}
 
 static u32 g_reads;
 u32 cz_v3d_mock_reads(void) { return g_reads; }
@@ -63,8 +76,14 @@ u32 cz_v3d_mock_reads(void) { return g_reads; }
 u32 cz_v3d_mock_rd(u32 off)
 {
     g_reads++;
+    if (off == 0x674) return mock_enable;
+    if (off >= 0x680 && off < 0x700) {
+        unsigned slot = (off - 0x680) / 8;
+        return off & 4 ? mock_sources[slot] : mock_counts[slot];
+    }
     switch (off) {
     case OFF_IDENT0:  return g_ident0;
+    case 0x504: return mock_reservation;
     case OFF_IDENT1:  return g_ident1;
     case OFF_IDENT2:  return g_ident2;
     case OFF_L2CACTL: return g_l2cactl;
@@ -86,6 +105,21 @@ u32 cz_v3d_mock_rd(u32 off)
 
 void cz_v3d_mock_wr(u32 off, u32 val)
 {
+    if (off >= 0x670 && off < 0x700) mock_perf_writes++;
+    if (off == 0x674) { mock_enable = val; return; }
+    if (off == 0x670) {
+        mock_clear = val;
+        for (unsigned i = 0; i < 16; i++)
+            if (val & (1u << i)) mock_counts[i] = 0;
+        return;
+    }
+    if (off >= 0x680 && off < 0x700) {
+        unsigned slot = (off - 0x680) / 8;
+        if (off & 4) mock_sources[slot] = val;
+        else mock_counts[slot] = val;
+        return;
+    }
+    if (off == OFF_CT0EA || off == OFF_CT1EA) mock_perf_tick();
     switch (off) {
     case OFF_L2CACTL:
         g_l2cactl = val;              /* the driver clears and enables L2    */

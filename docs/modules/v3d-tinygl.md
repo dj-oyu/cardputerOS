@@ -1,5 +1,16 @@
 # VideoCore IV V3D + TinyGL (Option A: OpenGL 1.x Frontend → HW V3D Backend)
 
+See [V3D Lab](v3d-lab.md) for direct hardware experiments and the
+[OpenGL interface plan](../V3D_LAB_PLAN.md) for future extensions.
+[QPU Lab](qpu-lab.md) shares the driver's submission guard because standalone
+compute and rendering use the same VPM. A conflicting submit returns -CZ_EBUSY.
+The private [Maps worker dispatcher](https://github.com/dj-oyu/cardputer-maps/blob/main/docs/modules/maps-qpu.md) reads VPMBASE, constrains
+group size and submits one firmware control pair per worker. It shares the
+same guard and timeout quarantine. Hardware synchronization is unverified.
+
+
+[Editable API ideas](../TINYGL_API_CANDIDATES.md) are separate from the implemented subset below.
+
 ## 1. Architectural Goal & Division of Responsibility
 
 | Subsystem | Engine | Role |
@@ -70,7 +81,10 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   - Context lifecycle: `cz_gl_create(w, h)`, `cz_gl_destroy(ctx)`, `cz_gl_begin_frame(ctx)`, `cz_gl_end_frame(ctx, dst_rgb565)`
   - Matrix stack: `glMatrixMode(GL_MODELVIEW | GL_PROJECTION)`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`, `glTranslatef`, `glRotatef`, `glScalef`, `glFrustum`, `glOrtho`, `glViewport`
   - State: `glClearColor`, `glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)`, `glEnable/glDisable(GL_DEPTH_TEST | GL_CULL_FACE | GL_LIGHTING | GL_LIGHT0)`, `glLightfv` (directional diffuse + ambient)
-  - Geometry submission: `glBegin(GL_TRIANGLES | GL_QUADS | GL_TRIANGLE_STRIP)`, `glEnd`, `glVertex3f`, `glColor3f`, `glNormal3f`
+  - Geometry submission: `glBegin(GL_TRIANGLES | GL_QUADS | GL_TRIANGLE_STRIP)`, `glEnd`, `glVertex2f`, `glVertex3f`, `glColor3ub`, `glColor3f`, `glNormal3f`
+  - Host tests cover `glVertex2f` (Z defaults to zero) and `glColor3ub`
+    (each component divided by 255). Maps submits building geometry
+    directly to V3D independently of TinyGL.
 - **How Option A connects to V3D**:
   - `glVertex3f` transforms the vertex through `MVP = Projection * ModelView`, computes optional `GL_LIGHT0` diffuse+ambient lighting, clips near-plane (`w > 0`), maps NDC to 12.4 screen coords `(xs, ys)`, `zs`, `1/w`, and appends a 24-byte NV vertex directly into the DMA-backed V3D vertex buffer!
   - `cz_gl_end_frame()` submits the accumulated NV vertex buffer to `cz_v3d_submit_frame()` → V3D HW Binner + 12 QPU Renderer → RGB565 DMA buffer → `cz_gfx_blit()` + `cz_gfx_present()`.
@@ -91,7 +105,7 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
 ## 5. What the real chip taught us (first hardware bring-up)
 
 The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc1102431`: 3 slices ×
-4 QPU = 12, TMU 2, rev 1, VPM 12 MB).  Measured behaviour, in the order it was found:
+4 QPU = 12, TMU 2, rev 1, VPM 12 KiB).  Measured behaviour, in the order it was found:
 
 * **Binning works as framed** (`vc4_packet.xml` offsets): the binner parses our BCL, fills the tile
   allocation memory, and its frame counter moves immediately.
@@ -115,3 +129,5 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   of treating it as a failure.
 * `v3d dump` prints both control lists' wire bytes and bus ranges plus the tile memory layout, which
   is how the stall offsets above were measured.
+
+See the [V3D hardware profiler](v3d-profiler.md) for counter groups and measurement boundaries.

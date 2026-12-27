@@ -18,9 +18,12 @@ mkdir -p $OUT
 CC=${CC:-cc}
 SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined}
 SRC="tests/host/v3d/test_v3d.c tests/host/v3d/mock_regs.c tests/host/v3d/shim.c \
-     drivers/vc/v3d.c gui/tinygl/gl_frontend.c"
+     drivers/vc/v3d.c drivers/vc/profile.c gui/tinygl/gl_frontend.c \
+     apps/v3d_lab/geometry.c apps/v3d_lab/probes.c apps/v3d_lab/motion.c \
+     apps/v3d_lab/precision.c apps/v3d_lab/topology.c apps/v3d_lab/scenes.c \
+     apps/qpu_lab/program.c apps/qpu_lab/math_ops.c apps/qpu_lab/image.c apps/qpu_lab/dsp.c"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
-       -DCZ_V3D_HOST_TEST -Iinclude -Idrivers/vc -Itests/host/v3d"
+       -DCZ_V3D_HOST_TEST -Iinclude -Iapps -Iapps/v3d_lab -Idrivers/vc -Itests/host/v3d"
 
 build() {
     $CC $FLAGS $1 $SRC -lm -o $OUT/$2
