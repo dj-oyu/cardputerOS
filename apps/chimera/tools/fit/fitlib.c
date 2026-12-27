@@ -1,6 +1,6 @@
 /* The voice of CHIMERA as a library for fit.py: sounds with their times and pitches in, samples out, and every number
  * that is adjusted as an argument. The engine itself is the app's, unchanged. */
-#include "ch_own.h"
+#include "ch_ja.h"
 
 #include <stdlib.h>
 
@@ -115,4 +115,14 @@ done:
     ch_open = ch_openings_default;
     free(v);
     return total;
+}
+
+/* kana with accents, spoken by the rules of a voice file (NULL: the app's); the number of sounds */
+int fit_rule(const char *voice, const char *kana, double f0, ch_said *out, int max)
+{
+    static ch_own_voice v;
+    static ch_ja_mora m[400];
+    if (voice && !ch_own_read(&v, voice))
+        return -1;
+    return ch_ja_said(m, ch_ja_read(kana, m, 400), voice ? &v.ja : &ch_ja_rules_default, f0, 1.0, out, max);
 }

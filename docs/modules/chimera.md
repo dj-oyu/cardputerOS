@@ -17,6 +17,9 @@ How to use it is in [USAGE.md](../USAGE.md#chimera).
 | `ch_score.[ch]` | gestures: overlapping targets of the articulators, and how these follow |
 | `ch_phon.[ch]`, `ch_sing.[ch]`, `ch_beat.[ch]` | phonemes, melodies and live notes, beatbox → gestures |
 | `ch_own.[ch]` | a voice from `voice.txt`; sentences with given times and pitches from `readings.txt` |
+| `ch_ja.[ch]` | kana with accents → every sound's time and pitch, by rule |
+| `ch_nn.c` | text with kanji → kana with accents by the small neural network chibi-yomi, when its file is on the card: the kernel's `lib/nn` ([nn](nn.md)) compiled into the app |
+| `ch_dic.[ch]` | the same with kanji → kana with accents, with the dictionary `ja.dic` on the card |
 | `ch_text.c` | English spelling, numbers and Japanese kana → phonemes; romaji → kana |
 | `ch_formant.c` | the transfer function of a posture, and its formants |
 | `ch_tables.c` | calibrated vowels and consonants, 570 words of CMUdict; made by `tools/gen_tables.py <checkout>` |
@@ -52,19 +55,75 @@ falls back to 22.05 kHz too.
 * Not ported: the animal voices ("Bestiary"), Mandarin, Korean, Russian, Turkish, Spanish and Finnish, dragging the
   articulators with a pointer, MIDI, the editors for songs and beats, WAV export.
 * Single precision instead of double. `ch_net` keeps the double version behind `-DCH_DOUBLE` for the tests.
-* Japanese phrases are spoken with fixed mora timing (0.135 s) and no pitch accent. Kanji are not read. `readings.txt` has both
-  worked out on a PC (below).
+* Upstream only sings kana. Speaking Japanese, with kanji, accents and rhythm, is this port's own (below). A line that mixes kana
+  with Latin letters and has no dictionary is spoken with a fixed 0.135 s a mora and no accents.
 * A word that is in neither `ch_tables.c` nor a `cmudict.txt` is read by letter-to-sound rules.
 
 ## Tests
 
 * `sh tests/host/chimera/run.sh`: single and double precision, ASan and UBSan. Kana, romaji, formants of every vowel and body at
   both rates, speech, live notes and beats of every body (finite, audible, silent again), a voice and a
-  sentence from files, and files cut short or with nonsense in them.
+  sentence from files, and files cut short or with nonsense in them; kana with accents by rule; a dictionary of a few words
+  (`fake_dic.py`) and a model with weights written by hand (`fake_yomi.py`), each also with 3000 random damages (the engine's own tests: [nn](nn.md#tests)).
 * `CHIMERA=<checkout> sh tests/host/chimera/run.sh` also compares with upstream's golden data: 114 postures, six renders (single
   precision 70-96 dB below the signal), 194 plans, 1008 words, 31 lyrics.
 * `run_all.py -k chimera`: the app in QEMU, every screen and picture, and that the voice's thread stops when it is silent; a voice
-  and readings from the card, broken ones too.
+  and readings from the card, broken ones too; kanji with the small dictionary and model, and broken ones.
+
+## Speaking Japanese without a PC
+
+`speak()` tries, in this order: sounds given in `readings.txt`; kana with marks (`ch_ja_read`); any other text with kana or kanji
+through the model (`cz_yomi_kana`) or, without its file, the dictionary (`ch_dic_kana`), whose answer is again kana with marks; upstream's reader.
+
+**Kana with marks**, as VOICEVOX and AquesTalk write them: `'` after the mora with the accent, `/` or a space between accent phrases,
+`_` before a whispered mora, punctuation for pauses, `?`. Example: `ワタシノ/コ'エガ/キコエマ'スカ？`
+
+**The rules** (`ch_ja.c`) are sums: a vowel's or a consonant's usual length and what it gains before a pause, a small tsu or n, at the
+beginning; for the pitch, in semitones, a low first mora, the fall after the accent, a step down for every fall before. i and u
+between voiceless consonants are whispered. The defaults are round figures. `voice.txt` may bring its own:
+
+| Line | Numbers |
+|---|---|
+| `rhythm` | ms: a i u e o, the moraic n, a whispered vowel, small tsu; gained by the last mora before a pause, the one before it, the first, before a small tsu, before n, without a consonant |
+| `hold` | ms: k g s sh z j t ch ts d n h f b p m y r w, and the glide of kya |
+| `melody` | semitones: the high part, a phrase's first mora, its second, its first with the accent; the mora with the accent, the 1st, the 2nd, later ones after it; for each phrase since the pause, each fall since, the last mora |
+| `timing` | ms: burst of k, of t; voice onset, early end, early glide; the part of a whispered vowel that is its fricative |
+
+`tools/fit/rules.py` adjusts these lines to a VOICEVOX voice; like the rest of such a file they stay out of the repository.
+
+**The model** is [chibi-yomi](https://github.com/simulacra-inc/chibi-yomi) (Apache-2.0): 10.3 million weights that give a sentence's kana,
+accents and phrases without a dictionary. Its files are not in the repository. Copy `yomi-int4.gguf` as `chibi-yomi-int4.gguf` (6.8 MB)
+and `words.tsv` (0.2 MB, kana of English words; optional) to `/sd/apps/data/chimera`. The app reads both into memory when a line first
+needs them and keeps the model (8.0 MB; the file's memory is given back). The engine is `lib/nn` ([nn](nn.md)), compiled into the app: it
+computes on the app's own thread and one core, a sentence (at most 160 characters) at a time, with 8-bit inputs and the 4-bit weights.
+On the device reading the file takes 0.4 s, and sentences of 16-23 characters 134-205 ms each at 1 GHz (0.57-0.77 s with the float code
+before it); 62 characters take 0.8 s and 134 characters 2.5 s. The picture stands still
+meanwhile. Units after a number (`12kV`) and upstream's own words with accents are not done. The C code gives the same kana and accents as a
+separate numpy version for 820 of 845 sentences (the others are near-ties that the 8-bit inputs tip; see [nn](nn.md#accuracy)).
+
+**The dictionary** is naist-jdic as Open JTalk uses it (788,914 words with readings and accents; BSD, its `COPYING` goes with it). It is
+not in the repository. `tools/dic/mkdic.py <Open JTalk's dictionary directory> ja.dic` packs it into one file of 38.7 MB for
+`/sd/apps/data/chimera`. When a line first needs it, the app reads all of it into memory (2.7 s on the device, with a progress box) and keeps it until it ends;
+then a sentence is read in 1-4 ms (run 80). Without the memory it reads 4 KB pages, about 110 a sentence, into a cache of 1.5 MB. That works, but
+took 4-8 s a sentence on the device: FatFs follows the file's cluster chain from its start for every jump (40 ms).
+`ch_dic.c` finds the words as MeCab does and joins them by Open JTalk's rules, written anew; numbers and counters
+(`三百三本`, `12800円`, `3.5度`) have their own code. Unknown characters are left out, unknown katakana are read as written.
+
+Measured on a PC with Zundamon as the reference:
+
+| | |
+|---|---|
+| Readings and accents against Open JTalk's, 133 sentences of this repository's documents | same sounds 133, same phrases 129, same accents too 127 (124 and 116 before what they showed was corrected) |
+| Rules against VOICEVOX, 52 sentences | same sounds in all; a sound's length off by 14 ms (with the defaults 16), a mora's pitch by 2.3 semitones (2.6) |
+| Sounds a speech recogniser got wrong, 16 sentences not adjusted by | 62 %, as with VOICEVOX's own timing and pitch |
+
+**J** in SPEAK asks with `cz_ui_input_kana`. The app refers to it weakly: with an older kernel it takes `cz_ui_input`, and `ch_romaji`
+makes the kana.
+
+Known limits: words with several readings (`辛い`, `人気`, `市場`) follow the dictionary's costs and may be wrong; Latin letters are
+read as the dictionary has them; a sentence is cut after about 570 bytes; a question only raises the last mora. On
+the device (run 80) four sentences with kanji and one typed in romaji were spoken at 22.05 kHz; how they sound there has not been
+judged yet.
 
 ## Copying a reference voice
 

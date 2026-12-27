@@ -4,7 +4,9 @@
 #include <stdlib.h>
 
 #include "ch_beat.h"
-#include "ch_own.h"
+#include "ch_dic.h"
+#include <cz/yomi.h>
+#include "ch_ja.h"
 #include "ch_sing.h"
 #include "ch_voice.h"
 
@@ -680,11 +682,12 @@ static void kana(void)
 }
 
 /* a voice and a sentence from files: numbers made up for this test */
+static const char VOICE[] = "name test\nbase child\npitch 300\nbody 0.65 1 2 4 0.2 0.1\nsource 8 0.1 0.6 0.02 0.4\n"
+                            "a 2 5.8 1.8 1.8 0.1 0.8 -0.2 0\ni 3.8 7.8 0.8 1.2 0 0.8 0.5 0\n"
+                            "u 2.6 7 0.8 0.5 0.4 0.2 0.3 0\ne 3.3 7 1.2 1.5 0 0.7 0.1 0\r\no 1.8 6.6 1.2 0.6 0.8 0.1 0 0\n";
+
 static void own(void)
 {
-    static const char VOICE[] = "name test\nbase child\npitch 300\nbody 0.65 1 2 4 0.2 0.1\nsource 8 0.1 0.6 0.02 0.4\n"
-                                "a 2 5.8 1.8 1.8 0.1 0.8 -0.2 0\ni 3.8 7.8 0.8 1.2 0 0.8 0.5 0\n"
-                                "u 2.6 7 0.8 0.5 0.4 0.2 0.3 0\ne 3.3 7 1.2 1.5 0 0.7 0.1 0\r\no 1.8 6.6 1.2 0.6 0.8 0.1 0 0\n";
     static const char MORE[] = "open 0.5 0.1 0.31 0.4 0.3 0.35 0.2 0.03 0.7 0.5\nair 0.5 1 -0.5 0.2 0.1 -1 0.3 -1 0.1\nsound s,z ttX 6.1 ttY 9\r\n"
                                "sound tɕ tbX 3";
     static const char *const BAD_MORE[] = {"open 1 2", "open 0.5 0.1 0.3 0.4 0.3 0.35 0.2 0.03 0.7 9", "air 9 0 0 0 0 0 0 0 0", "sound", "sound s", "sound s ttX", "sound s ttX 99",
@@ -755,19 +758,197 @@ static void own(void)
     printf("own: a voice and a sentence from files\n");
 }
 
+/* ================================================================ Japanese by rule */
+
+static void rule(void)
+{
+    static ch_ja_mora m[60];
+    static ch_said s[120];
+    const ch_ja_rules *r = &ch_ja_rules_default;
+    CHECK(ch_ja_read("コ'エガ/キコエマ'スカ？", m, 60) == 9 && m[0].accent && m[2].phrase && !m[1].phrase && m[7].kind == CH_JA_CV &&
+              m[8].question && m[8].pause > 0, "marks");
+    CHECK(ch_ja_read("がっこう、さんぽ", m, 60) == 7 && m[1].kind == CH_JA_TSU && m[3].vowel == 4 && m[3].pause > 0 && m[5].kind == CH_JA_N,
+          "hiragana: u after o");
+    CHECK(ch_ja_read("オモウ", m, 60) == 3 && m[2].vowel == 2, "katakana: u stays");
+    static const char *const NOT[] = {"", "abc", "あ1", "漢字", "あ漢", "'", "/、。", "\xe3\x81", "_"};
+    for (int i = 0; i < CH_COUNT(NOT); i++)
+        CHECK(ch_ja_read(NOT[i], m, 60) == 0, "taken: %s", NOT[i]);
+    CHECK(ch_ja_read("ああああ", m, 3) == 0, "more moras than there is room for");
+    int n = ch_ja_said(m, ch_ja_read("ワタシノ/コ'エデス", m, 60), r, 200, 1, s, 120);
+    CHECK(n == 15 && ch_ja_said(m, 8, r, 200, 1, s, 14) == 0, "%d sounds", n);
+    n = ch_ja_said(m, 8, r, 200, 1, s, 120);
+    double at = 0;
+    for (int i = 0; i < n; i++) {
+        CHECK(s[i].t0 >= at - 1e-9 && s[i].t1 > s[i].t0, "sound %d: %.3f..%.3f", i, s[i].t0, s[i].t1);
+        at = s[i].t1;
+    }
+    CHECK(!strcmp(s[0].ipa, "w") && s[1].hz < s[3].hz && s[9].hz > s[11].hz, "low, high, and the fall after the accent");
+    CHECK(s[n - 1].whispered && s[n - 1].hz == 0, "the u of desu");
+    double end = s[n - 1].t1;
+    ch_ja_said(m, 8, r, 200, 2, s, 120);
+    CHECK(fabs(s[n - 1].t1 - end / 2) < 1e-9, "twice as fast");
+    ch_plan p = {0};
+    CHECK(ch_plan_said(&p, s, n, CH_FEMALE), "plan");
+    ch_plan_free(&p);
+    static ch_own_voice v;
+    char text[2048];
+    snprintf(text, sizeof(text), "%srhythm 90 80 70 90 90 80 60 70 50 10 10 20 20 10\nmelody 1 -4 -2 -1 1 1 -1 -3 0 -2 -2\n"
+             "timing 30 20 10 30 10 0.3\nhold 70 60 80 80 80 70 60 90 90 50 60 70 70 60 80 60 70 40 60 45\n", VOICE);
+    CHECK(ch_own_read(&v, text) && v.ja.vowel[0] == 0.09 && v.ja.alone == 0.01 && v.ja.low == -4 && v.ja.end == -2 &&
+              v.ja.hiss == 0.3 && v.ja.glide == 0.045 && v.ja.question == r->question, "a voice's own rules");
+    static const char *const BAD[] = {"rhythm 1 2", "melody 1", "timing 1 2 3 4 5 6", "hold 70"};
+    for (int i = 0; i < CH_COUNT(BAD); i++) {
+        snprintf(text, sizeof(text), "%s%s\n", VOICE, BAD[i]);
+        CHECK(!ch_own_read(&v, text), "taken: %s", BAD[i]);
+    }
+    printf("rule: kana with accents\n");
+}
+
+typedef struct {
+    uint8_t *data;
+    uint32_t size;
+} image;
+
+static bool image_read(void *ctx, uint32_t off, void *to, size_t n)
+{
+    const image *f = ctx;
+    if (off > f->size || n > f->size - off)
+        return false;
+    memcpy(to, f->data + off, n);
+    return true;
+}
+
+static void dictionary(const char *path)
+{
+    static const struct {
+        const char *text, *kana;
+        int left;
+    } T[] = {
+        {"私の声が聞こえます。", "ワタシノ/コ'エガ/キコエマ'_ス。", 0},
+        {"三百三本です", "サ'ンビャク/サン'ボンデ_ス", 0},
+        {"303本、103本", "サ'ンビャク/サン'ボン、ヒャク'/サン'ボン", 0},
+        {"コンピュータは", "コンピュ'ータワ", 0},
+        {"声鬱", "コ'エ", 1},
+        {"", "", 0},
+        {"。、", "", 0},
+        {"\xe3\x81", "", 2},
+    };
+    image f = {0};
+    char out[2048];
+    FILE *file = fopen(path, "rb");
+    CHECK(file, "%s", path);
+    if (!file)
+        return;
+    f.data = malloc(1 << 16);
+    f.size = (uint32_t)fread(f.data, 1, 1 << 16, file);
+    fclose(file);
+    ch_dic *d = ch_dic_open(image_read, &f, f.size);
+    CHECK(d, "open");
+    for (int i = 0; d && i < CH_COUNT(T); i++) {
+        int left = ch_dic_kana(d, T[i].text, out, sizeof(out));
+        CHECK(!strcmp(out, T[i].kana) && left == T[i].left, "%s: %s, %d", T[i].text, out, left);
+    }
+    char longer[4000] = "";
+    for (int i = 0; i < 1200; i++)
+        strcat(longer, "声");
+    CHECK(d && ch_dic_kana(d, longer, out, 40) < 0, "no room");
+    CHECK(d && ch_dic_kana(d, "99999999999999999999999999999999999", out, sizeof(out)) >= 0, "a long number");
+    ch_dic_close(d);
+    CHECK(!ch_dic_open(image_read, &f, f.size - 40) && !ch_dic_open(image_read, &f, 20), "a file cut off");
+    uint8_t *whole = malloc(f.size);
+    memcpy(whole, f.data, f.size);
+    unsigned rnd = 1;
+    for (int i = 0; i < 3000; i++) { /* damaged: anything may come out, but nothing breaks */
+        memcpy(f.data, whole, f.size);
+        for (int k = 0; k < 3; k++) {
+            rnd = rnd * 1103515245u + 12345u;
+            f.data[(rnd >> 8) % f.size] = (uint8_t)(rnd >> 24);
+        }
+        if ((d = ch_dic_open(image_read, &f, f.size)))
+            ch_dic_kana(d, "私の声が三百三本聞こえます。コンピュータは", out, sizeof(out));
+        ch_dic_close(d);
+    }
+    free(whole);
+    free(f.data);
+    printf("dictionary: kanji to kana\n");
+}
+
+static void model(const char *path)
+{
+    static const struct {
+        const char *text, *kana;
+        int left;
+    } T[] = {
+        {"声が聞こえます。", "コエ'ガ/キコエ'マ_ス。", 0},
+        {"声が聞こえます", "コエ'ガ/キコエ'マ_ス。", 0},
+        {"アイ。アイ？声\nア!", "アイ。アイ？コエ'。ア。", 0},
+        {"声鬱", "コエ'。", 1},
+        {"Echo が Echo ii。", "エ'ガ/アイ。", 0}, /* a word, a phrase */
+        {"echos", "", 5},
+        {"", "", 0},
+        {"。 ", "", 0},
+        {"\xe3\x81", "", 2},
+    };
+    static const char WORDS[] = "chibi-yomi-words 2\necho\tエ\necho ii\tアイ\n";
+    enum { HEAD = 9000 };
+    FILE *file = fopen(path, "rb");
+    CHECK(file, "%s", path);
+    if (!file)
+        return;
+    uint8_t *data = calloc(1, 8 << 20), whole[HEAD];
+    size_t size = fread(data, 1, 8 << 20, file);
+    fclose(file);
+    char out[2048], longer[1501] = "";
+    static const cz_yomi_job job; /* one core, memory from malloc */
+    cz_yomi *y = cz_yomi_open(data, size, WORDS);
+    CHECK(y, "open");
+    for (int i = 0; y && i < CH_COUNT(T); i++) {
+        int left = cz_yomi_kana(y, &job, T[i].text, out, sizeof(out), NULL);
+        CHECK(!strcmp(out, T[i].kana) && left == T[i].left, "%s: %s, %d", T[i].text, out, left);
+    }
+    for (int i = 0; i < 500; i++)
+        strcat(longer, "声");
+    CHECK(y && cz_yomi_kana(y, &job, longer, out, 40, NULL) < 0, "no room");
+    CHECK(y && cz_yomi_kana(y, &job, longer, out, sizeof(out), NULL) < 0, "no room for all"); /* 1000 kana */
+    longer[600] = 0; /* more than one piece */
+    CHECK(y && !cz_yomi_kana(y, &job, longer, out, sizeof(out), NULL) && strlen(out) > 1200, "a long one: %d", (int)strlen(out));
+    cz_yomi_close(y);
+    CHECK(!cz_yomi_open(data, size - 64, NULL) && !cz_yomi_open(data, 5000, NULL) && !cz_yomi_open(data, 20, NULL), "a file cut off");
+    memcpy(whole, data, HEAD);
+    unsigned rnd = 1;
+    int opened = 0;
+    for (int i = 0; i < 3000; i++) { /* damaged names, sizes, places: refused, or read as something */
+        memcpy(data, whole, HEAD);
+        for (int k = 0; k < 2; k++) {
+            rnd = rnd * 1103515245u + 12345u;
+            data[(rnd >> 8) % HEAD] = (uint8_t)(rnd >> 24);
+        }
+        if ((y = cz_yomi_open(data, size, WORDS)) && opened++ < 40)
+            cz_yomi_kana(y, &job, "声が", out, sizeof(out), NULL);
+        cz_yomi_close(y);
+    }
+    free(data);
+    printf("model: kanji to kana, %d of 3000 damaged ones opened\n", opened);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc > 1) {
-        golden_geometry(argv[1]);
-        golden_voice(argv[1]);
-        golden_plans(argv[1]);
-        golden_text(argv[1]);
+    if (argc > 3) {
+        golden_geometry(argv[3]);
+        golden_voice(argv[3]);
+        golden_plans(argv[3]);
+        golden_text(argv[3]);
     }
     kana();
     romaji();
     formants();
     sounds();
     own();
+    rule();
+    if (argc > 1)
+        dictionary(argv[1]);
+    if (argc > 2)
+        model(argv[2]);
     printf("%s\n", failures ? "FAILED" : "chimera host suite: OK");
     return failures != 0;
 }

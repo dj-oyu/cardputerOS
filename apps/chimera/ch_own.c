@@ -73,13 +73,25 @@ bool ch_own_read(ch_own_voice *v, const char *text)
     static const double OPEN[10][2] = {{0, 1}, {0, 0.5}, {0, 0.8}, {0, 0.8}, {0, 0.8}, {0, 0.8}, {0, 0.8}, {0, 0.1}, {0, 1.5}, {0, 1.5}};
     /* octaves: turbulence at the folds, mouth, teeth; the nose's width and length, its sinus's opening and volume; parting, speed */
     static const double AIR[9][2] = {{-4, 4}, {-4, 4}, {-4, 4}, {-1.5, 1.5}, {-0.5, 0.5}, {-4, 2}, {-3, 3}, {-3, 1}, {-1.5, 1.5}};
+    /* Japanese by rule: ch_ja_rules' fields in their order, times in ms */
+    static const double RHYTHM[14][2] = {{20, 300}, {20, 300}, {20, 300}, {20, 300}, {20, 300}, {20, 300}, {20, 300},
+                                         {20, 300}, {-20, 300}, {-50, 200}, {-50, 200}, {-50, 200}, {-50, 200}, {-50, 200}};
+    static const double MELODY[11][2] = {{-12, 12}, {-12, 12}, {-12, 12}, {-12, 12}, {-12, 12}, {-12, 12},
+                                         {-12, 12}, {-12, 12}, {-12, 12}, {-12, 12}, {-12, 12}};
+    static const double TIMING[6][2] = {{0, 100}, {0, 100}, {0, 100}, {0, 150}, {0, 100}, {0, 0.9}};
+    double hold[CH_JA_CONS + 1][2];
     static const char *const BASE[CH_N_BODY] = {"man", "woman", "child"};
-    double limit[CH_OWN_KEYS][2], x[10]; /* the longest line: open */
+    double limit[CH_OWN_KEYS][2], x[CH_JA_CONS + 1]; /* the longest line: hold */
     unsigned seen = 0;
     memset(v, 0, sizeof(*v));
     v->source = ch_source_default;
     v->open = ch_openings_default;
+    v->ja = ch_ja_rules_default;
     v->base = -1;
+    for (int k = 0; k <= CH_JA_CONS; k++) {
+        hold[k][0] = 10;
+        hold[k][1] = 300;
+    }
     for (int k = 0; k < CH_OWN_KEYS; k++) {
         limit[k][0] = ch_artic_specs[ch_own_keys[k]].min;
         limit[k][1] = ch_artic_specs[ch_own_keys[k]].max;
@@ -137,6 +149,48 @@ bool ch_own_read(ch_own_voice *v, const char *text)
             v->body.sinus = x[6];
             v->body.parting = x[7];
             v->body.speed = x[8];
+        } else if (IS("rhythm")) {
+            if (!numbers(arg, 14, RHYTHM, x))
+                return false;
+            for (int k = 0; k < 14; k++)
+                x[k] /= 1000.0;
+            memcpy(v->ja.vowel, x, sizeof(v->ja.vowel));
+            v->ja.n = x[5];
+            v->ja.whispered = x[6];
+            v->ja.tsu = x[7];
+            v->ja.last = x[8];
+            v->ja.before_last = x[9];
+            v->ja.first = x[10];
+            v->ja.before_tsu = x[11];
+            v->ja.before_n = x[12];
+            v->ja.alone = x[13];
+        } else if (IS("hold")) {
+            if (!numbers(arg, CH_JA_CONS + 1, (const double(*)[2])hold, x))
+                return false;
+            for (int k = 0; k < CH_JA_CONS; k++)
+                v->ja.cons[k] = x[k] / 1000.0;
+            v->ja.glide = x[CH_JA_CONS] / 1000.0;
+        } else if (IS("melody")) {
+            if (!numbers(arg, 11, MELODY, x))
+                return false;
+            v->ja.top = x[0];
+            v->ja.low = x[1];
+            v->ja.second = x[2];
+            v->ja.low_accent = x[3];
+            v->ja.accent = x[4];
+            memcpy(v->ja.after, x + 5, sizeof(v->ja.after));
+            v->ja.phrase = x[8];
+            v->ja.fall = x[9];
+            v->ja.end = x[10];
+        } else if (IS("timing")) {
+            if (!numbers(arg, 6, TIMING, x))
+                return false;
+            v->ja.burst_k = x[0] / 1000.0;
+            v->ja.burst_t = x[1] / 1000.0;
+            v->ja.vot = x[2] / 1000.0;
+            v->ja.early_end = x[3] / 1000.0;
+            v->ja.early_glide = x[4] / 1000.0;
+            v->ja.hiss = x[5];
         } else if (IS("sound")) {
             if (!consonants(v, arg, len))
                 return false;

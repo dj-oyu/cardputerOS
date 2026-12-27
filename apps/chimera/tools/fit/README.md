@@ -14,6 +14,8 @@ comes to a recorded voice when only its own parameters change: no sample of the 
 4. `say.py` turns any Japanese sentences, a line each, into `readings.txt` (every sound's time and pitch, from VOICEVOX, and every
    mora's loudness, heard in its sound) and the fitted parameters into `voice.txt`. Copy both to `/sd/apps/data/chimera`; SPEAK
    then lists the sentences first, and **N** has the voice after the child. New sentences need no new fit.
+5. `rules.py` adjusts the rules by which the app itself speaks any Japanese text (`ch_ja.c`) and adds them to `voice.txt`:
+   `rules.py $D sentences.txt $D/a.json card/voice.txt`.
 
 ```sh
 D=~/chimera-fit   # holds venv/ (numpy, scipy, voicevox_core 0.17), dic/, ort/, dl/0.vvm

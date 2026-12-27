@@ -1,6 +1,8 @@
 """The apps on top of the basic set: czgit, Bambuddy, the tour, the V3D benchmark, Shader Lab."""
 import os
 import re
+import subprocess
+import sys
 import time
 
 from czlib import test, check, image_diff, image_stats, wav_analysis
@@ -190,6 +192,54 @@ def chimera_own(ctx):
     finally:
         g.stop()
     return f"{a['active_s']:.1f} s of sound, peak {a['peak']}"
+
+
+@test("chimera-ja", "ui")
+def chimera_ja(ctx):
+    """Kanji are read with the model or the dictionary on the card (here small ones); without them, or with a broken one, kana are."""
+    dic, lines = ctx.artifact("ja.dic"), ctx.artifact("chimera-ja-phrases.txt")
+    fake = os.path.join(os.path.dirname(__file__), "..", "host", "chimera", "fake_dic.py")
+    subprocess.run([sys.executable, "-I", fake, dic], check=True)
+    with open(lines, "w", encoding="utf8", newline="\n") as h:
+        h.write("コ'エガ/キコエマ'ス。\n私の声が三百三本聞こえます。\n")
+    broken = ctx.artifact("ja-broken.dic")
+    with open(broken, "wb") as h:
+        h.write(b"CJD1" + b"\xff" * 400)
+    model = ctx.artifact("yomi.gguf")
+    subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(fake), "fake_yomi.py"), model], check=True)
+    seen = []
+    for name, d, to in (("chimera-ja", dic, "ja.dic"), ("chimera-ja-broken", broken, "ja.dic"),
+                        ("chimera-ja-model", model, "chibi-yomi-int4.gguf"), ("chimera-ja-model-broken", broken, "chibi-yomi-int4.gguf")):
+        extra = [(lines, "apps/data/chimera/phrases.txt"), (d, "apps/data/chimera/" + to)]
+        wav = ctx.artifact(f"{name}.wav")
+        g = shell_session(ctx, name, sd=ctx.sd_image(name, no_music=True, extra=extra), audio=wav)
+        try:
+            g.serial("app chimera\n")
+            g.wait("app chimera started", 5, start=0)
+            time.sleep(0.5)
+            g.key("TAB")
+            g.key("UP")         # the last line: kanji
+            time.sleep(0.5)
+            g.key("ENTER")
+            time.sleep(1.0)
+            g.shot(ctx.artifact(f"{name}-said.png"))
+            voice_quiet(ctx, g, "after the kanji")
+            if d is broken:
+                g.wait(to + ": cannot be used", 5, start=0)
+            else:
+                check(to + ": cannot be used" not in g.log, f"{to} was refused")
+                check(d is not model or "コエ'ガ/キコエ'マ_ス。" in g.log, "not read by the model")
+                g.key("UP")     # kana with accents
+                g.key("ENTER")
+                time.sleep(0.5)
+                voice_quiet(ctx, g, "after the kana")
+            check(not g.faulted(), f"fault: {g.faulted()}")
+        finally:
+            g.stop()
+        seen.append(wav_analysis(wav)["active_s"])
+    check(seen[0] > 2.5, f"too little sound: {seen}")
+    check(seen[2] > 0.8, f"too little sound with the model: {seen}")
+    return "s of sound: dictionary {:.1f}, broken {:.1f}, model {:.1f}, broken {:.1f}".format(*seen)
 
 
 @test("tour", "ui")

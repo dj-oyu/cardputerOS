@@ -3,6 +3,7 @@
  *
  * English words come from CMUdict (the built-in part, or a whole one) or from letter-to-sound rules. Kana are read one
  * mora per syllable, as sung in Japanese; upstream only sings them, the timing of spoken kana here is this port's own. */
+#include "ch_ja.h"
 #include "ch_sing.h"
 
 #include <stdlib.h>
@@ -748,15 +749,89 @@ static void say_kana(const char *w, int len, ch_segs *out)
         out->s[out->n - 1].word_end = true;
 }
 
-/* ================================================================ text */
-
-enum { T_END, T_ENGLISH, T_NUMBER, T_KANA, T_HOLD, T_STOP, T_COMMA, T_QUESTION };
+/* ================================================================ kana with accents */
 
 /* white space: ASCII, U+00A0, U+2000..203F (the wide and narrow ones), U+3000 */
 static bool space(uint32_t c)
 {
     return (c && c <= ' ') || c == 0xa0 || c >> 6 == 0x80 || c == 0x3000;
 }
+
+int ch_ja_read(const char *text, ch_ja_mora *out, int max)
+{
+    int n = 0, from = 0; /* from: the first mora since the last boundary */
+    bool whisper = false;
+    for (const char *p = text; *p;) {
+        const char *at = p, *end;
+        uint32_t c = utf8(&p);
+        double pause = 0.0;
+        bool asks = c == '?' || c == 0xff1f;
+        if (c >= 0x80 && kana(c)) {
+            for (end = p; *p && kana(c = utf8(&p)) && c >= 0x80; end = p)
+                ;
+            p = end;
+            mora m[MAX_MORAS];
+            int k = word_moras(at, (int)(end - at), m);
+            if (k == MAX_MORAS || n + k > max)
+                return 0;
+            for (int i = 0; i < k; i++) {
+                ch_ja_mora *q = &out[n], *before = n > from ? q - 1 : NULL;
+                bool vowel = before && before->kind == CH_JA_CV;
+                memset(q, 0, sizeof(*q));
+                q->vowel = (uint8_t)m[i].vowel;
+                if (m[i].kind == LONG) {
+                    if (!vowel)
+                        continue;
+                    q->vowel = before->vowel;
+                } else if (m[i].kind == MORA) {
+                    if (vowel && before->vowel == 4 && m[i].len == 3 && !memcmp(m[i].src, "う", 3))
+                        q->vowel = 4;
+                    q->n_onset = (uint8_t)m[i].n_onset;
+                    q->onset[0] = m[i].onset[0];
+                    q->onset[1] = m[i].onset[1];
+                } else if (m[i].kind == N) {
+                    q->kind = CH_JA_N;
+                } else if (m[i].kind == SOKUON) {
+                    q->kind = CH_JA_TSU;
+                } else {
+                    continue;
+                }
+                q->whispered = whisper && q->kind == CH_JA_CV;
+                whisper = false;
+                n++;
+            }
+            continue;
+        }
+        if (c == '_') {
+            whisper = true;
+            continue;
+        }
+        if (c == '\'' || c == 0x2019) {
+            if (n > from)
+                out[n - 1].accent = true;
+            continue;
+        }
+        if (c == ',' || c == 0x3001 || c == 0xff0c || c == '\n')
+            pause = 0.3;
+        else if (asks || c == '.' || c == '!' || c == 0x3002 || c == 0xff01)
+            pause = 0.45;
+        else if (c != '/' && !space(c))
+            return 0;
+        if (n) {
+            out[n - 1].phrase = true;
+            out[n - 1].question |= asks && n > from && out[n - 1].kind == CH_JA_CV;
+            out[n - 1].pause = ch_max(out[n - 1].pause, pause);
+        }
+        from = n;
+    }
+    if (n)
+        out[n - 1].phrase = true;
+    return n;
+}
+
+/* ================================================================ text */
+
+enum { T_END, T_ENGLISH, T_NUMBER, T_KANA, T_HOLD, T_STOP, T_COMMA, T_QUESTION };
 
 /* the next token at *p, NUL-terminated in buf. Anything unknown (kanji, symbols) is skipped. */
 static int token(const char **p, const char *text, char *buf, int size, int *len)
