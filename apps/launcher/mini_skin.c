@@ -25,6 +25,68 @@ static void triangle(cz_shapo_t *g,int x,int y,int radius,int height,int skew,u1
 {
     cz_shapo_fill_triangle_f(g,x+skew,y,x-radius,y+height,x+radius,y+height,c,255);
 }
+/* Fold the two halves of the opera mask about the nose. The soft stroke
+ * goes under the one-pixel wire, so the eye slits stay legible on RGB565. */
+static void cat_wire(cz_shapo_t *g,int x,int y,int side,const i8 *p,int n,u16 color)
+{
+    for (int i=2;i<n;i+=2) {
+        int a=x+side*p[i-2],b=y+p[i-1],c=x+side*p[i],d=y+p[i+1];
+        cz_shapo_line_f(g,a,b-1,c,d-1,color,50);
+        cz_shapo_line_f(g,a,b+1,c,d+1,color,50);
+        cz_shapo_line(g,a,b,c,d,color);
+    }
+}
+
+static void cat_mask(cz_shapo_t *g,int x,int y,int sway,int wave,bool closed,bool think,bool worry,bool type,float beat)
+{
+    const u16 gold=RGB(255,225,126),red=RGB(255,78,42),white=RGB(255,255,220);
+    const u16 black=RGB(15,18,32),dim=RGB(103,47,54);
+    static const i8 brow[]={2,-4,6,-10,15,-10,18,-13};
+    static const i8 cheek[]={2,2,8,4,16,3,21,-2,19,-6};
+    static const i8 jaw[]={1,15,8,12,13,13,22,7};
+    static const i8 eye[]={5,0,8,-3,12,-3,15,-1};
+    static const i8 chin[]={0,5,4,7,9,6};
+    box(g,x-25,y-16,51,33,14,black);
+    for(int s=-1;s<=1;s+=2){
+        int tip=22+(s*wave>1?1:0);
+        cz_shapo_fill_triangle_f(g,x+s*7,y-12,x+s*tip,y-21,x+s*25,y,black,255);
+        cz_shapo_fill_triangle_f(g,x+s*13,y-14,x+s*(tip-2),y-18,x+s*21,y-9,dim,255);
+        cz_shapo_fill_triangle_f(g,x+s*21,y-10,x+s*28,y+4,x+s*16,y+15,black,255);
+        cz_shapo_fill_triangle_f(g,x,y+18,x+s*21,y+13,x,y,black,255);
+        const i8 edge[]={0,-17,10,-15,tip,-21,24,-5,28,3,25,10,15,16,0,18};
+        cat_wire(g,x,y,s,edge,sizeof edge,gold);
+        int cx=x+sway;
+        int dy=worry?2*s:0;
+        cat_wire(g,cx,y+dy,s,brow,sizeof brow,red);
+        cat_wire(g,cx,y,s,cheek,sizeof cheek,red);
+        cat_wire(g,x,y,s,jaw,sizeof jaw,red);
+        cat_wire(g,cx,y,s,chin,sizeof chin,white);
+        cz_shapo_line(g,cx+s*3,y-14,cx+s*6,y-11,red);
+        cz_shapo_line(g,cx+s*3,y-10,cx,y-5,white);
+        cz_shapo_line(g,cx+s*8,y-8,cx+s*15,y-7,gold);
+        cz_shapo_line(g,x+s*20,y+12,x+s*(20+sway),y+20,red);
+        dot(g,x+s*(20+sway),y+19,1,gold);
+        for(int j=-1;j<=(type?0:1);j++)
+            cz_shapo_line(g,cx+s*15,y+6+j*2,x+s*35,y+6+j*6,gold);
+        if (type) {
+            // A single flexible lower whisker taps each end of the prompt.
+            float press=s<0?beat:1-beat;
+            int tx=277+s*16,ty=104+(int)(6*press+.5f);
+            cz_shapo_quad(g,cx+s*15,y+8,x+s*43,y+9,tx,ty,1,gold);
+            if (ty==110) bar(g,tx-2,110,5,1,white);
+        }
+        if(closed)bar(g,cx+s*10-4,y,9,1,gold);
+        else if(think || worry){
+            dot(g,cx+s*10,y-1,3,gold);
+            bar(g,cx+s*10-1,y-3,2,5,black);
+        }else cat_wire(g,cx,y,s,eye,sizeof eye,white);
+    }
+    dot(g,x+sway,y-13,3,red);
+    dot(g,x+sway,y-13,2,gold);
+    dot(g,x+sway,y-13,1,think?white:black);
+    triangle(g,x+sway,y+5,2,-2,0,gold);
+}
+
 static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int sway,u16 accent)
 {
     const u16 cream=RGB(255,244,210), white=RGB(255,253,248);
@@ -34,21 +96,6 @@ static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int s
         box(g,x-25,y-16,50,30,5,RGB(44,18,26));
         for (int j=-13;j<13;j+=3) bar(g,x-22,y+j,44,1,RGB(83,36,28));
         bar(g,x+15,y+15,6,2,accent);
-    } else if (skin==SKIN_D3) {
-        box(g,x-24,y-17,48,33,13,RGB(8,35,48));
-        for (int s=-1;s<=1;s+=2) {
-            int tip=x+s*(25+wave);
-            cz_shapo_line(g,tip,y-28,x+s*8,y-15,accent);
-            cz_shapo_line(g,tip,y-28,x+s*23,y,accent);
-            cz_shapo_line(g,tip,y-28,x+s*16,y-12,accent);
-            cz_shapo_line(g,x+s*8,y-15,x+s*23,y,accent);
-            cz_shapo_line(g,x+s*23,y,x+s*14,y+12,accent);
-            cz_shapo_line(g,x+s*14,y+12,x,y+16,accent);
-            cz_shapo_line(g,x+s*14,y+12,x,y+3,RGB(24,132,129));
-            cz_shapo_line(g,x+s*8,y-15,x,y+3,RGB(24,132,129));
-            for(int j=-1;j<=1;j++)cz_shapo_line(g,x+s*15,y+4+j*2,x+s*31,y+4+j*5,accent);
-        }
-        cz_shapo_line(g,x-8,y-15,x+8,y-15,accent);
     } else if (skin==SKIN_A3) {
         for(int i=-2;i<=2;i++) {
             int dx=i*8;
@@ -148,36 +195,12 @@ static int glass_motion(u64 t,int *spacing,int *gaze)
     return CZ_CLAMP(6-(int)(.5f+5*waist),1,6);
 }
 
-void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
-                    bool think,bool type,bool nod,bool worry,bool sleep)
+static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
+                 int sway,u16 accent,bool closed,bool think,bool nod,bool worry)
 {
-    cz_shapo_t *g=cz_shapo_screen();
-    if (!g) return;
-    static const u16 colors[SKIN_COUNT]={0,RGB(255,97,26),RGB(208,171,255),
-        RGB(41,76,242),RGB(255,171,86),RGB(255,106,23),RGB(86,255,205)};
-    const u16 accent=colors[skin];
-    const bool dark=skin==SKIN_C1 || skin==SKIN_D3;
+    const bool dark=skin==SKIN_C1;
     u16 ink=dark?accent:NAVY;
-    /* A body, face and two hands. Alternate the two keys every half cycle. */
-    int step=type?150:nod?310:640;
-    float f=(float)(t%step)/step;
-    if ((t/step)&1) f=1-f;
-    int base=skin==SKIN_A3?94:skin==SKIN_B3?105:101;
-    float a=think?.23f:worry?-.16f:0;
-    float r[4][12]={
-        {-1,276,base-1,a-.04f,278,base+(nod?5:2),a+.04f},
-        {0,-1,0,0,1,1,0},
-        {0,-12,17,0,-13,type?21:18,0},
-        {0,12,type?21:18,0,13,17,0}
-    };
-    if (!cz_shapo_rig_pose(rig,&r[0][0],4,f)) return;
-    int x=r[0][7],y=r[0][8],wave=(int)(6*f)-3,sway=(int)(4*f)-2;
-    // Smooth the silhouette, keeping one-pixel highlights sharp.
-    bool aa=cz_shapo_set_antialias(g,true);
-    head(g,skin,x,y,wave,sway,accent);
-    cz_shapo_set_antialias(g,aa);
     int cx=r[1][7],cy=r[1][8];
-    bool closed=sleep || t%3470>3290;
     int spacing=6,gaze=0;
     int neck=skin==SKIN_C1?glass_motion(t,&spacing,&gaze):0;
     if(skin==SKIN_C1 && !closed && !nod) {
@@ -243,11 +266,44 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
         cz_shapo_line(g,cx-3,cy+5,cx,cy+5+dip,ink);
         cz_shapo_line(g,cx,cy+5+dip,cx+3,cy+5,ink);
     }
+}
+
+void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
+                    bool think,bool type,bool nod,bool worry,bool sleep)
+{
+    cz_shapo_t *g=cz_shapo_screen();
+    if (!g) return;
+    static const u16 colors[SKIN_COUNT]={0,RGB(255,97,26),RGB(208,171,255),
+        RGB(41,76,242),RGB(255,171,86),RGB(255,106,23),RGB(86,255,205)};
+    const u16 accent=colors[skin];
+    /* A body, face and two hands. Alternate the two keys every half cycle. */
+    int step=type?(skin==SKIN_D3?160:150):nod?310:640;
+    float f=(float)(t%step)/step;
+    if ((t/step)&1) f=1-f;
+    int base=skin==SKIN_D3?(type?88:91):skin==SKIN_A3?94:skin==SKIN_B3?105:101;
+    float a=think?.23f:worry?-.16f:0;
+    float r[4][12]={
+        {-1,276,base-1,a-.04f,278,base+(nod?5:2),a+.04f},
+        {0,-1,0,0,1,1,0},
+        {0,-12,17,0,-13,type?21:18,0},
+        {0,12,type?21:18,0,13,17,0}
+    };
+    if (!cz_shapo_rig_pose(rig,&r[0][0],4,f)) return;
+    int x=r[0][7],y=r[0][8],wave=(int)(6*f)-3,sway=(int)(4*f)-2;
+    // Smooth the silhouette, keeping one-pixel highlights sharp.
+    bool aa=cz_shapo_set_antialias(g,true);
+    bool closed=sleep || t%3470>3290;
+    if (skin==SKIN_D3)
+        cat_mask(g,x,y,sway,wave,closed,think,worry,type,f);
+    else head(g,skin,x,y,wave,sway,accent);
+    cz_shapo_set_antialias(g,aa);
+    if (skin!=SKIN_D3) face(g,skin,r,t,sway,accent,closed,think,nod,worry);
     if (type) {
         box(g,256,111,42,18,3,NAVY);
         box(g,258,113,38,13,2,RGB(36,57,99));
         cz_shapo_text(g,269,115,">_",CZ_SHAPO_FONT_SMALL,ICE,NULL);
     }
+    if (skin==SKIN_D3) return;
     if (skin==SKIN_A2 || skin==SKIN_B3 || type)
         for(int i=2;i<=3;i++){
             int py=type?(int)r[i][8]:121;

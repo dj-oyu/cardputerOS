@@ -98,7 +98,7 @@ static int say_end(void) { return CZ_MAX(0,say.lines-SAY_ROWS)*SAY_LINE; }
 
 static bool animated_sky(void)
 {
-    return mini.skin==SKIN_B3 || mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4;
+    return mini.skin==SKIN_D3 || mini.skin==SKIN_B3 || mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4;
 }
 
 static bool short_bubble(void)
@@ -275,10 +275,42 @@ static void draw_mini(u64 now)
 
 typedef struct { unsigned tick; bool initial; } sky_frame_t;
 
+/* D3's dark tiled room. Only the reflection under the mask changes.
+ * The entire moving strip fits inside redraw_mini's character clip. */
+enum { CAT_FLOOR=89, CAT_LEFT=108, CAT_CENTER=145 };
+static void cat_room(const cz_shapo_surface_t *dst,unsigned tick,bool initial)
+{
+    int pulse=swell(tick*2);
+    for (int y=initial?0:CAT_FLOOR;y<(initial?SKY_H:SKY_BOTTOM);y++) {
+        u16 *row=cz_shapo_row(dst,y);
+        int depth=CZ_MAX(0,y-CAT_FLOOR);
+        int pitch=24+depth;
+        int gain=28+pulse/3+swell(y*7)/2;
+        for (int x=initial?0:CAT_LEFT;x<SKY_W;x++) {
+            int dx=x-CAT_CENTER,d=dx<0?-dx:dx;
+            int grid=y<CAT_FLOOR ? (CAT_FLOOR-y)%17==0 || d%24==0 :
+                depth==0 || depth==5 || depth==13 || d%pitch<=d/pitch;
+            int dy=y<64?64-y:y-64;
+            int warm=CZ_MAX(0,48-(d*d+dy*dy)/44);
+            int r=10+warm,g=15+warm/3,b=29+warm/5;
+            if (y>=CAT_FLOOR && y<SKY_BOTTOM) {
+                int v=CZ_MAX(0,27-d-depth/2);
+                int glint=CZ_MAX(0,5-(d>21?d-21:21-d));
+                r+=v*gain/10+glint*13;
+                g+=v*gain/13+glint*3;
+                b+=v*gain/25;
+            }
+            row[x]=grid?CZ_RGB(r/2,g/2,b/2):CZ_RGB(r,g,b);
+        }
+    }
+}
+
 static void paint_sky(const cz_shapo_surface_t *dst,void *user)
 {
     const sky_frame_t *frame=user;
-    if (mini.skin==SKIN_B3) {
+    if (mini.skin==SKIN_D3) {
+        cat_room(dst,frame->tick,frame->initial);
+    } else if (mini.skin==SKIN_B3) {
         for (int y=0;y<SKY_H;y++) {
             u16 *row=cz_shapo_row(dst,y);
             for (int x=0;x<SKY_W;x++) {
@@ -308,6 +340,8 @@ static bool update_sky(u64 now)
     cz_rect_t rect=mini.skin==SKIN_A2?
         cz_rect_xywh(MOON_X-HALF_STRIP,RIVER_Y,2*HALF_STRIP+1,RIVER_END-RIVER_Y):
         cz_rect_xywh(0,SKY_TOP,SKY_W,SKY_BOTTOM-SKY_TOP);
+    if (mini.skin==SKIN_D3)
+        rect=cz_rect_xywh(CAT_LEFT,CAT_FLOOR,SKY_W-CAT_LEFT,SKY_BOTTOM-CAT_FLOOR);
     bool painted=cz_shapo_raster(surface,frame.initial?NULL:&rect,paint_sky,&frame);
     cz_shapo_unwrap(surface);
     if (painted) {
@@ -334,6 +368,7 @@ static void redraw_mini(void)
     cz_gfx_state_t saved;
     cz_gfx_save(&saved);
     u64 now=cz_time_ms();
+    if (mini.skin==SKIN_D3) update_sky(now);
     if (mini.skin==SKIN_A2 && update_sky(now)) {
         // The rest of the reflection is restored by the character blit below.
         int left=short_bubble()?132+MOON_X-HALF_STRIP:234;

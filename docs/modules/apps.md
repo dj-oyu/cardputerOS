@@ -432,7 +432,10 @@ Update the firmware, home.bin and agent.mjs together.
 The persisted `sora.skin` number selects B1, A2, A3, B3, C1, C4 or D3 in
 that order. The native Home widget and the Sora.js view share this selection.
 The six alternative Home characters use rig-driven primitives. Chat loads
-only the chosen character's textures. D3 projects vertices in software.
+only the chosen character's textures. D3 projects vertices in software in chat.
+Home draws its smiling opera mask with ShapoGFX strokes on the miniature rig.
+The tiled room shares the Home sky cache. Only the 80 × 10 reflection below
+the mask is recomputed during animation, within the character redraw area.
 See [the character design notes](../../examples/zclaw/avatar/art-direction.md).
 
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
