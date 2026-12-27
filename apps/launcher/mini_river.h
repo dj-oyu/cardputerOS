@@ -1,6 +1,6 @@
 /* A single ink wash for the fox. Local coordinates in the 188 x 130
  * Home cache. The moon sits between the speech balloon and the ears. */
-enum { RIVER_Y=71, RIVER_END=99, MOON_X=112, MOON_Y=42, HALF_STRIP=32 };
+enum { RIVER_Y=71, RIVER_END=99, MOON_X=107, MOON_Y=39, HALF_STRIP=32 };
 
 static int paper_noise(unsigned x, unsigned y)
 {

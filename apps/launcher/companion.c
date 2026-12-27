@@ -1,6 +1,7 @@
 /* Native Home. Only the weather and the premultiplied texture atlas live on SD. */
 #ifdef CZ_ZCLAW
 #include <cz/kernel.h>
+#include <cz/crypto.h>
 #include <cz/services.h>
 #include <cz/shapo.h>
 #include <cz/sprite.h>
@@ -24,6 +25,7 @@ typedef struct {
 } mini_clip_t;
 typedef struct { int offset,w,h; } mini_texture_t;
 #include "mini_data.h"
+#include "mini_a2.h"
 /* Smooth, periodic displacement in sixteenths. */
 static int swell(unsigned phase)
 {
@@ -157,6 +159,7 @@ void companion_init(void)
     memset(&mini,0,sizeof mini);
     u32 tag=0;
     mini.skin=cz_sora_skin();
+    if (mini.skin==SKIN_A2) fox_load();
     mini.loaded=mini.skin!=SKIN_B1 || (read_layer(&tag,4*CLOUD,2) && tag==MINI_TAG &&
         read_layer(pixels,4*CLOUD+2,sizeof pixels/2));
 }
@@ -251,6 +254,10 @@ static void draw_mini(u64 now)
     }
     const mini_key_t *key=&clip->keys[frame],*next=&clip->keys[(frame+1)%clip->count];
     if (!mini.loaded) return;
+    if (mini.skin==SKIN_A2 && fox_ready) {
+        fox_draw(&rig,t,pose);
+        return;
+    }
     if (mini.skin!=SKIN_B1) {
         mini_skin_draw(&rig,mini.skin,t,pose==MINI_THINK,pose==MINI_TYPE,
                        pose==MINI_NOD,pose==MINI_WORRY,pose==MINI_SLEEP);
@@ -384,7 +391,7 @@ static void redraw_mini(void)
         sky_strip(234,68,4,53);
         if (short_bubble()) sky_strip(138,92,96,29);
     }
-    int top=mini.skin==SKIN_B3?49:64;
+    int top=mini.skin==SKIN_B3 || mini.skin==SKIN_A2?49:64;
     cz_rect_t area=cz_rect_xywh(238,top,82,152-top);
     cz_gfx_set_clip(&area);
     if (cached_light>=0) blit_sky();
