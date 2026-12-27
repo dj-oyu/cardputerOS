@@ -10,11 +10,11 @@ let avatar,lastMinute,externalRequest;
 let draft=zclawDraft, caption=[], scrollY=0, goal=0, speaking=0, busy=false, painted=false;
 let file="",lastFace="calm";
 let live="",nextScroll=0;
-let pending=null,review=null,reviewPage=0;
+let review=null,reviewPage=0;
 const modes=["review","ask","auto"],labels=["読取専用","毎回承認","すべて許可"];
 let mode=0,tree="",choosing=false,workspace="",workspaceError=false,approval=null;
 function switchMode(key){
-    if(busy||pending||review||approval)return;
+    if(busy||review||approval)return;
     if(key==="workspace"){
         choosing=!choosing;workspace=tree;workspaceError=false;
     }else if(!choosing){
@@ -105,6 +105,9 @@ function display(text){
         }
     }
     if(line)lines.push(line);
+    showLines(lines);
+}
+function showLines(lines){
     caption=lines.length?lines:["何を作ろう？"];
     scrollY=goal=0;
     nextScroll=caption.length>3?performance.now()+1800:0;
@@ -186,12 +189,16 @@ function idleSettings(){
         hud.push({label:small?label.toUpperCase():label,color,small,y});
         y+=small?9:16;
     }
-    try{
-        const cfg=config();
-        if(!cfg.model)throw Error();
-        const name=String(cfg.name||"").trim().replace(/^Sync Strata$/i,"SyncStrata");
-        if(name&&name.length<=10&&/^[a-z0-9 ._+:/()-]+$/i.test(name))row(name,0x95d2ff);
-        let model=String(cfg.model).trim().replace(/[\r\n\t]/g," ");
+    let cfg;
+    try{cfg=config()}catch{}
+    const name=String(cfg?.name||"").trim().replace(/^Sync Strata$/i,"SyncStrata");
+    if(name&&name.length<=10&&/^[a-z0-9 ._+:/()-]+$/i.test(name))row(name,0x95d2ff);
+    let model=String(cfg?.model||"").trim().replace(/[\r\n\t]/g," ");
+    if(!model){
+        if(!hud.length)row("API     --",0x95d2ff);
+        row("MODEL",0x95d2ff);
+        row("NOT SET",0xffcf98);
+    }else{
         const limit=name&&hud.length?2:3;
         for(let i=0;model&&i<limit;i++){
             let size=Math.min(model.length,10);
@@ -204,16 +211,15 @@ function idleSettings(){
             row(model.slice(0,size),0xffffff);
             model=model.slice(size);
         }
-        row(cfg.images?"IMAGE ON":"IMAGE OFF",cfg.images?0x65eed0:0xffcf98);
-    }catch{
-        row("未設定",0xffcf98);
     }
+    if(typeof cfg?.images==="boolean")row(cfg.images?"IMAGE ON":"IMAGE OFF",cfg.images?0x65eed0:0xffcf98);
+    else row("IMAGE   --",0x95d2ff);
     settingsRows=hud.length;
 }
 function overlay(ctx){
     target(ctx);
     fallbackClock(avatar.clockX);
-    if(!busy&&!pending&&!approval&&!review){
+    if(!busy&&!approval&&!review){
         // Ten 6px cells and a 1px shadow, mirrored inside the 304px canvas.
         const left=avatar.homeX<100?243:1,top=17;
         ctx.drawSprite(hudShade,avatar.homeX<100?264:40,60,80,96);
@@ -338,36 +344,46 @@ function answer(yes){
         zclawGate(id,yes);
         update();redraw();return;
     }
-    if(busy)return;
-    if(review){
-        if(yes&&(reviewPage+1)*4<review.rows.length)return;
-        if(!zclawProposal(yes)){review.error=true;redraw();return}
-    }else if(pending){
-        const request=pending;
-        pending=null;
-        if(!yes){
-            display("送信を取り消したよ。");
-            change("");return;
-        }
-        if(!send(request))return;
-    }else return;
+    if(busy||!review)return;
+    if(yes&&(reviewPage+1)*4<review.rows.length)return;
+    if(!zclawProposal(yes)){review.error=true;redraw();return}
     update();
     change("");
-}
-function send(request){
-    const ok=request.kind==="create"?zclawExchange(request.text,true):
-        zclawExchange(request.text,true,request.kind,request.target);
-    if(!ok){display("送信できません");redraw()}
-    return ok;
 }
 // The user cannot see what ZClaw sees: an empty Enter plays the finished sketch.
 const playable=()=>!busy&&file.endsWith(".c")&&typeof zclawPlay==="function";
 function submit(value){
-    let q=value.trim();
-    if(busy||pending||review||approval)return;
+    const q=value.trim();
+    if(busy||review||approval)return;
     if(!q){if(playable()){change("");zclawPlay()}return}
-    if(q==="?"||q==="/help"||q==="/"){
-        display("上下 返信を読む（Fn+F/X） Tab ホーム Ctrl+J 日本語 Enter 確定・送信 Shift+Tab 権限 Ctrl+W 作業先 y/n 承認・拒否 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 F5 再生 Esc 画像を閉じる・停止 /clear 会話リセット");
+    if(q==="/help"){
+        // Explicit lines for the 96px bubble. Normal replies still wrap by width.
+        showLines([
+            "Ctrl+W 作業先",
+            "選ぶと開発モード",
+            "空欄で会話に戻る",
+            "Shift+Tab で",
+            "AIの権限を切替",
+            "読取専用なら",
+            "編集・実行は不可",
+            "毎回承認なら",
+            "操作ごとに確認",
+            "y 許可  n 拒否",
+            "すべて許可なら",
+            "編集も実行も自動",
+            "Ctrl+H 履歴",
+            "Ctrl+K 差分",
+            "Ctrl+O 編集",
+            "F5 再生",
+            "Esc 画像終了",
+            "Esc 処理を中止",
+            "/clear で",
+            "履歴を残して",
+            "新しい会話を開始",
+            "上下で手動送り",
+            "Tab ホーム",
+            "処理は続きます",
+        ]);
         change("");return;
     }
     if(q==="/clear" && typeof zclawNewChat==="function"){
@@ -378,36 +394,17 @@ function submit(value){
         }else display("処理中です");
         change("");return;
     }
-    // Old single-file examples still require the selected permission.
-    if(q.startsWith("/new ")){
-        if(!tree){display("Ctrl+W で作業先を選んでね。");redraw();return}
-        q="/make "+tree+" "+q.slice(5);
+    if(q.startsWith("/")){
+        display("使い方は /help。差分は Ctrl+K。開発は Ctrl+W で作業先を選び、文章で依頼してね。");
+        redraw();return;
     }
-    const create=/^\/(?:make|jsx|hono) +/.test(q);
-    const propose=q.startsWith("/edit ");
-    if(create||propose){
-        if(mode===0){display("読取専用です。Shift+Tab で変更");redraw();return}
-        if(propose&&(!file.startsWith("/wt/")||file.endsWith("/"))){display("先にファイルを開いてね。");redraw();return}
-        const request=propose?{kind:"propose",text:q.slice(6),target:file}:
-            {kind:"create",text:q,target:"/wt/"+q.split(/\s+/)[1]};
-        if(mode===1){
-            pending=request;
-            display(propose?"全文をAIに送信しますか？":"作業先にファイルを作りますか？");
-            redraw();return;
-        }
-        if(!send(request))return;
-    }else if(q.startsWith("/")&&!/^\/git(?: |$)/.test(q)){
-        display("使い方は ? で確認してね。");redraw();return;
-    }else if(tree&&!q.startsWith("/")){
-        if(!send({kind:modes[mode],target:tree,text:q}))return;
-    }else if(!zclawExchange(q,true)){
-        display("送信できません");redraw();return;
-    }
+    const sent=tree?zclawExchange(q,true,modes[mode],tree):zclawExchange(q,true);
+    if(!sent){display("送信できません");redraw();return}
     update();
     change("");
 }
-function inputGuide(){
-    switch (UI.inputMode?.()) {
+function inputGuide(modeName){
+    switch (modeName) {
         case "candidate": return "Space 次候補  x 前候補  Enter 確定";
         case "reading": return "Space 変換  Enter 確定  Esc 取消";
         case "romaji": return "Enter 確定  Esc 取消";
@@ -447,21 +444,22 @@ function App(){
                 redraw();
             }}));
     }
+    // During composition the guide above the field replaces the ASCII hint.
+    const ime=UI.inputMode?.()||"ascii";
     const sketch=playable();
     const hint=busy?(caption.length>3?"↑ ↓ スクロール":"処理中…"):caption.length>3?"↑ ↓ スクロール"+(sketch?"  Enter 再生":""):
         sketch?"Enter で再生  Ctrl+O 編集":file&&!file.endsWith("/")?"Ctrl+O 編集  Ctrl+K 差分  Ctrl+H 履歴":
-            (zclawIme?zclawIme+" 日本語  ":"")+"Enter 送信  ? 使い方";
+            (zclawIme?zclawIme+" 日本語  ":"")+"Enter 送信  /help 使い方";
     if(choosing)return h(Column,{gap:2},
         h(Text,{size:16,color:0x65eed0},"作業先  /wt/"),
         h(Text,{size:16},workspaceError||"既存の作業名を英数字等で入力"),
         h(Text,{size:16},"ソースや差分をAIに送信します"),
         h(Text,{size:16},"空欄で解除  Ctrl+W で戻る"),
-        h(Input,{value:workspace,placeholder:"例 radio",maxLength:16,
+        h(Input,{value:workspace,placeholder:ime==="ascii"?"例 radio":"",maxLength:16,
             onChange:v=>{workspace=v;redraw()},onMode:switchMode,onSubmit:selectTree}));
     return h(Column,{gap:1},
         h(Canvas,{width:304,height:108,onFrame:animate,fps:zclawMotion?globalThis.zclawFps||15:15}),
-        h(Text,{color:0xfff0bd,size:16},pending?pending.target:inputGuide()),
-        pending?h(UI.Confirm,{label:pending.kind==="create"?"y 作成  n 取消":"y 全文を送信  n 取消",onAnswer:answer}):
-            h(Input,{value:draft,placeholder:hint,maxLength:96,onChange:change,onSubmit:submit,
-                onMode:switchMode,onPage:caption.length>3?scrollReply:undefined}));
+        h(Text,{color:0xfff0bd,size:16},inputGuide(ime)),
+        h(Input,{value:draft,placeholder:ime==="ascii"?hint:"",maxLength:96,onChange:change,onSubmit:submit,
+            onMode:switchMode,onPage:caption.length>3?scrollReply:undefined}));
 }

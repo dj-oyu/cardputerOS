@@ -37,7 +37,7 @@ def run(card, name, keys, split, mounted):
 with tempfile.TemporaryDirectory(dir=build) as tmp:
     image = Path(tmp) / "nav.img"
     source, dictionary = Path(tmp) / "dic", Path(tmp) / "test.skk"
-    source.write_bytes(";; okuri-nasi entries.\nにほんご /日本語/\n".encode("euc_jp"))
+    source.write_bytes(";; okuri-ari entries.\nねむi /眠/\nさむi /寒/\n;; okuri-nasi entries.\nにほんご /日本語/\n".encode("euc_jp"))
     subprocess.run([sys.executable, "apps/zcode/skk_pack.py", source, dictionary], check=True)
     subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", build, "--emu", "--no-precompile", "--no-firmware",
                     "--no-music", "--set", "power.dim_s=0", "--set", "power.sleep_s=0",
@@ -63,7 +63,12 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     # A board fault followed SKK confirmation, submission and history dismissal.
     # Keep the route within a single mounted UI, including the return to home.
     run(image, "restored", r"serial set zclaw.skin 0\n; sleep 0.5; key TAB; waitnew UI mounted; sleep 1; "
-        "key j+ctrl; type Nihongo; sleep 0.5; key SPACE; sleep 0.6; key ENTER; sleep 0.5; "
+        "shot @ascii.png; type /help; key ENTER; sleep 0.6; shot @help.png; "
+        "type /git; key ENTER; sleep 0.5; shot @removed.png; key BACKSPACE; key BACKSPACE; "
+        "key BACKSPACE; key BACKSPACE; key j+ctrl; sleep 0.6; shot @hiragana.png; "
+        "type N; sleep 0.5; shot @initial.png; type emuI; sleep 0.5; shot @first-okuri.png; key ENTER; sleep 0.5; "
+        "type SamuI; sleep 0.5; shot @next-okuri.png; key ENTER; sleep 0.5; "
+        "type Nihongo; sleep 0.5; key SPACE; sleep 0.6; key ENTER; sleep 0.5; "
         "shot @confirmed.png; key ENTER; waitnew request finished in; sleep 1; key h+ctrl; "
         "sleep 1; shot @history.png; key ESC; sleep 1; key w+ctrl; sleep 1; shot @workspace.png; "
         "key w+ctrl; sleep 0.6; key TAB; waitnew app launcher started; sleep 0.5; ", 1, 1)

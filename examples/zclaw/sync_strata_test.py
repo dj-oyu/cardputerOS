@@ -62,8 +62,13 @@ def guest(folder, build, jsx=False, edit=False):
     with HTTPServer(("127.0.0.1", 0), Bridge) as server, tempfile.TemporaryDirectory(dir=build) as tmp:
         t = Path(tmp)
         write(t/"config.json", {"agent": "sora", "url": f"http://10.0.2.2:{server.server_port}/webhook"})
+        fixture = []
+        if jsx or edit:
+            sys.path.insert(0, str(Path("tests/integration").resolve()))
+            from zclaw_legacy import webhook_fixture
+            fixture = webhook_fixture(t)
         subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", build, "--emu",
-                        "--no-music", "--no-firmware", "--dictionary", build/"zcode.skk",
+                        "--no-music", "--no-firmware", *fixture, "--dictionary", build/"zcode.skk",
                         "--extra", f"{t}/config.json=zclaw/config.json", "--set", "net.ip=10.0.2.15",
                         "--set", "ssh.enabled=0", "--set", "net.ntp_auto=0",
                         "--set", "power.dim_s=0", "-o", t/"test.img"], check=True)
@@ -79,7 +84,7 @@ def guest(folder, build, jsx=False, edit=False):
             steps = ["wait boot complete","sleep 1",r"serial czgit init\n","sleep 1",
                      r"serial czgit checkout main radio\n","sleep 1","key TAB","sleep 1.6",
                      "key TAB+shift","sleep 0.3","key TAB+shift","sleep 0.3",
-                     "type /jsx radio Bounce animate a cyan ball bouncing up and down and add a size button",
+                     "type bounce",
                      "shot prompt.png","key ENTER","reply","shot generated.png","key o+ctrl",
                      "sleep 1.3","shot source.png","key F5","sleep 14","shot preview.png",
                      "sleep 0.45","shot motion.png","key ENTER","sleep 0.4","shot pressed.png"]
@@ -87,11 +92,8 @@ def guest(folder, build, jsx=False, edit=False):
             steps=["wait boot complete","sleep 1",r"serial czgit init\n","sleep 1",
                    r"serial czgit checkout main radio\n","sleep 1","key TAB","sleep 1.5",
                    "key TAB+shift","sleep 0.3","key TAB+shift","sleep 0.3",
-                   r"type /make radio lap --demo\n","sleep 2","key o+ctrl","sleep 1",
-                   "key l+ctrl","sleep 1.5","key TAB+shift","sleep 0.3",r"type /edit Rename LAP COUNTER to SKY COUNTER\n",
-                   "sleep 0.5","shot confirm.png","key ENTER","key y+ctrl","check-local","key n",
-                   "sleep 0.5","check-local",r"type /edit Rename LAP COUNTER to SKY COUNTER\n",
-                   "sleep 0.5","key y","reply",
+                   r"type demo\n","sleep 2","key o+ctrl","sleep 1",
+                   "key l+ctrl","sleep 1.5","key TAB+shift","sleep 0.3","check-local",r"type sky\n","reply",
                    "shot proposal.png","key y","sleep 1","shot saved.png",
                    "key o+ctrl","sleep 1","key F5","sleep 5","shot preview.png"]
         from types import SimpleNamespace

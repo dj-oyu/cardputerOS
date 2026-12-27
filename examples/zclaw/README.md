@@ -282,13 +282,15 @@ wsl -e timeout -k 3 105 python3 examples/zclaw/history_review.py -B /path/to/bui
 旧版の q.crate と SD 上の TypeScript 5.9.3 は不要。
 
 
-[Oxide のビルド環境](../../lib/oxide/SHELL.md) と TamaGo を準備し、リポジトリ直下で実行する。辞書は手元のものを使い、配布しない。
+[Oxide のビルド環境](../../lib/oxide/SHELL.md) と TamaGo を準備し、リポジトリ直下で実行する。辞書Lは初回に自動取得する。ローカルの辞書も指定できる。
 
 ```sh
 export CROSS=aarch64-linux-gnu-
 b=build/sora
 python3 tools/build.py -B "$b" -j4 --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW -D CZ_IME_SKK
-python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L "$b/zcode.skk"
+# 初回だけDebianのskkdic 20230109から取得し、SHA-256照合後に $b/SKK-JISYO.L を保存。
+# 既存の辞書を使う場合は出力先の前に辞書のパスを指定する。
+python3 apps/zcode/skk_pack.py "$b/zcode.skk"
 python3 examples/zclaw/image.py -B "$b" --emu --no-music --no-firmware --dictionary "$b/zcode.skk" -o "$b/sora.img"
 timeout -k 3s 210s python3 tests/integration/sora.py -B "$b" --dictionary "$b/zcode.skk"
 ```
@@ -301,21 +303,14 @@ timeout -k 3s 210s python3 tests/integration/sora.py -B "$b" --dictionary "$b/zc
 
 ### 会話から開発へ
 
-作業先が未選択のときは通常の文章をチャットに送る。開発時は `czgit init` と `czgit checkout main radio` でテスト用作業ツリーを準備する。以下は従来の単一ファイル用の例。生成には毎回承認かすべて許可を選ぶ。
+作業先が未選択のときは通常のチャットになる。開発には以下の手順を使う。
 
-- `/jsx radio Orbit --motion` で編集できるJSXを生成。Ctrl+OでZCodeから開き、F5でShapoGFXのCanvasをプレビューする。
-- `/hono radio hello --demo` でNode互換QuickJS用のサーバーを生成。イメージ作成前に `python3 tests/integration/hono_stage.py /path/to/hono-4.12.15/package "$b/hono"` で依存モジュールを準備する。`node /wt/radio/hello.js --test` はループバックの一時ポートでJSONを検証して終了する。通常起動は127.0.0.1の8787番で待機する。
-- `/git` で選択中のファイルの状態を端末内で確認する。`/git 次はどうする？` は状態と質問をWebhookに送る。パスや本文は自動で付けない。
-- `/make` は従来のJavaScript形式。Ctrl+Kで変更を確認できる。
+1. czgit で作業ツリーを用意する。例として `czgit init` と `czgit checkout main radio` を実行する。
+2. Ctrl+W で radio を選び、Shift+Tab で読取専用・毎回承認・すべて許可を切り替える。作業先を選び直すと読取専用に戻る。読み取った内容は推論先に送られる。
+3. 「JSXで跳ねるボールを描いて」「タイトルをSKY COUNTERに変更して」のように文章で依頼する。作成や修正には毎回承認かすべて許可を選ぶ。毎回承認では操作ごとに y / n で答える。
+4. Ctrl+O で ZCode、Ctrl+K で czgit を開く。選択ファイルがあるときはその差分を確認できる。
 
-### 単一ファイルの修正案を確認する旧形式
-
-1. ZCodeで作業ツリーのファイルを保存し、Ctrl+Lでソラに切り替える。Shift+Tab で毎回承認を選ぶ。
-2. `/edit タイトルをSKY COUNTERに変更` のように依頼する。表示されたパスを確認し、`y` で保存済みファイルの全文と依頼を設定中の推論先に送る。秘密情報を含むファイルは送らない。`n` なら送信しない。
-3. 行番号と変更前後を確認する。複数ページの場合は左右キーで移動する。最終ページで `y` を押すと保存、どのページでも `n` で破棄する。元ファイルの内容が送信時と異なる場合は保存を中止する。
-4. Ctrl+OでZCodeに戻り、F5で実行、Ctrl+Kでczgitの差分を確認する。自動実行、ステージ、コミットは行わない。
-
-対象は `/wt/` 配下のUTF-8のJS、MJS、JSX、TS、TSX。パスは半角英数字、ハイフン、アンダースコア、ファイル名のピリオドに対応する。送信前と変更後の上限は各16 KiB。Webhookの `response` は `{"old":"LAP COUNTER","new":"SKY COUNTER"}` のようなJSON文字列を返す。各断片は72 UTF-16コード単位以内。元の文字列が1か所だけに一致する提案を保持する。提案はRAMに1件だけで、別ファイルへの移動や会話の消去で破棄される。
+会話欄のコマンドは `/help` と `/clear`。いずれも Enter で実行する。/clear は会話をリセットし、履歴は残す。
 
 ### OpenRouterの隔離試験
 
@@ -330,9 +325,8 @@ wsl -- pgrep -af qemu-system
 
 `chat` はSKK入力をテスト用中継経由で送信する。`tools` はPC側でモデルの関数呼び出しを検証し、新しいSDで状態確認、Hono生成、HTTP試験、生成ファイルのステージ、状態確認の順に実行する。既存のSDやホストのGitは操作しない。`fixture` は同じ操作を固定入力で試し、APIには接続しない。通常の会話画面からの自動ステージには対応していない。
 
-- ホームでTabを押すと会話画面。Ctrl+Jか変換キーでSKKを開始し、Nihongo → Space → Enterで「日本語」を確定する。さらにEnterで送信。未確定文字がないときに小文字のqでひらがなとカタカナを切り替え、lで英数に戻る。Tabで戻っても返信を受け取れる。長い返信は1行ずつ自動スクロールし、末尾で少し待って先頭から繰り返す。上下キーを押すと手動スクロールに切り替わる。`?` で使い方を表示する。
-- 下の手順でradioを作成したら、会話欄で `/make radio Lap --demo` を実行。外部連携時には `--demo` の代わりに作りたいアプリの説明を書く。生成成功時も自動で編集やステージは行わない。
-- ホームまたは会話画面でCtrl+Oで編集、Ctrl+Kでczgitの確認。zcodeで保存後にCtrl+Lでソラに戻り、`/new Timer --demo` で同じ作業ツリーに追加できる。ファイル名は端末内で保持し、コードを自動送信しない。
+- ホームでTabを押すと会話画面。Ctrl+Jか変換キーでSKKを開始し、Nihongo → Space → Enterで「日本語」を確定する。さらにEnterで送信。送り仮名は先頭を大文字にする。NemuI → 眠い、SamuI → 寒い、KaKu → 書く。候補は自動で出る。古い辞書は skk_pack.py で再生成する。未確定文字がないときに小文字のqでひらがなとカタカナを切り替え、lで英数に戻る。Tabで戻っても返信を受け取れる。長い返信は1行ずつ自動スクロールし、末尾で少し待って先頭から繰り返す。上下キーを押すと手動スクロールに切り替わる。`/help` を入力して Enter を押すと、AIに送信せずに使い方を表示する。
+- 同じ作業先にアプリを追加するときも、会話欄に文章で依頼する。
 - 下書きと最新の返信はRAMに保持する。未確定の変換は画面を離れると取り消す。ホームの「返信を表示」を切っても会話画面からは読める。
 
 ホームの `home.bin` は空4種類（RGB565）と、ちびソラのパーツ（乗算済みBGRA）を持つ。
