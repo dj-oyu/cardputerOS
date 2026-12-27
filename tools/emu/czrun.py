@@ -358,9 +358,11 @@ class Emu:
 
     # ---- PV helpers -------------------------------------------------------
     def u32(self, off, val=None):
+        # One access of 4 bytes. struct's "<I" goes byte by byte: the guest could see half of a new ring position, and
+        # its sound then stood still for good.
         if val is None:
-            return struct.unpack_from("<I", self.mm, off)[0]
-        struct.pack_into("<I", self.mm, off, val & 0xFFFFFFFF)
+            return self.words[off // 4]
+        self.words[off // 4] = val & 0xFFFFFFFF
 
     def start(self):
         import czir
@@ -371,6 +373,7 @@ class Emu:
             f.truncate(RAM_SIZE)
         fd = os.open(self.shm, os.O_RDWR)
         self.mm = mmap.mmap(fd, PV_SIZE, offset=PV_BASE)
+        self.words = memoryview(self.mm).cast("I")
         os.close(fd)
         if not a.no_pv:
             self.u32(OFF_HEADER + 0, MAGIC)
@@ -930,6 +933,7 @@ class Emu:
         try:
             if self.qmp_path and os.path.exists(self.qmp_path):
                 os.remove(self.qmp_path)
+            self.words.release()
             self.mm.close()
             os.remove(self.shm)
             os.rmdir(self.tmpdir)
