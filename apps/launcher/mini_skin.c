@@ -109,17 +109,6 @@ static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int s
         box(g,x-21,y+6,42,7,3,RGB(148,106,220));
         stroke(g,x-15,y-10,x-9,y-14,3,white);
         dot(g,x-5,y-15,1,white);
-    } else if (skin==SKIN_C4) {
-        for (int i=-1;i<=1;i++) {
-            int h=29-(i?10:0)+wave*i;
-            triangle(g,x+i*11,y-h,10,h+4,2*sway+i*3,accent);
-        }
-        dot(g,x,y,19,accent);
-        triangle(g,x,y-19,13,22,-sway,RGB(255,193,34));
-        dot(g,x,y+2,15,RGB(255,218,66));
-        dot(g,x,y+5,12,RGB(255,243,119));
-        dot(g,x-19+sway,y-22+wave,1,cream);
-        dot(g,x+17,y-27-wave,2,RGB(255,182,53));
     } else {
         for(int s=-1;s<=1;s+=2) {
             int e=x+s*15;
@@ -239,6 +228,7 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
 }
 
 #include "mini_b3.h"
+#include "mini_c4.h"
 
 void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
                     bool think,bool type,bool nod,bool worry,bool sleep)
@@ -266,13 +256,15 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
         {0,-12,17,0,-13,type?21:18,0},
         {0,12,type?21:18,0,13,17,0}
     };
-    if (!cz_shapo_rig_pose(rig,&r[0][0],4,f)) return;
+    const bool hands=skin!=SKIN_D3 && skin!=SKIN_C4 && (skin==SKIN_A2 || type);
+    if (!cz_shapo_rig_pose(rig,&r[0][0],hands?4:2,f)) return;
     int x=r[0][7],y=r[0][8],wave=(int)(6*f)-3,sway=(int)(4*f)-2;
     // Smooth the silhouette, keeping one-pixel highlights sharp.
     bool aa=cz_shapo_set_antialias(g,true);
     bool closed=sleep || t%3470>3290;
     if (skin==SKIN_D3)
         cat_mask(g,x,y,sway,wave,closed,think,worry,type,f);
+    else if (skin==SKIN_C4) mini_fire(g,x,y,t,type,sleep);
     else head(g,skin,x,y,wave,sway,accent);
     cz_shapo_set_antialias(g,aa);
     if (skin!=SKIN_D3) face(g,skin,r,t,sway,accent,closed,think,nod,worry);
@@ -281,8 +273,7 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
         box(g,258,113,38,13,2,RGB(36,57,99));
         cz_shapo_text(g,269,115,">_",CZ_SHAPO_FONT_SMALL,ICE,NULL);
     }
-    if (skin==SKIN_D3) return;
-    if (skin==SKIN_A2 || type)
+    if (hands)
         for(int i=2;i<=3;i++){
             int py=type?(int)r[i][8]:121;
             if(skin==SKIN_A2&&!type) {

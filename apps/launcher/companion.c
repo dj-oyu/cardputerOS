@@ -198,6 +198,7 @@ void companion_init(void)
     mini.skin=cz_sora_skin();
     if (mini.skin==SKIN_A2) fox_load();
     if (mini.skin==SKIN_A3) jelly_load();
+    if (mini.skin==SKIN_C4) mini_fire_prepare(pixels,sizeof pixels);
     mini.loaded=mini.skin!=SKIN_B1 || (read_layer(&tag,4*CLOUD,2) && tag==MINI_TAG &&
         read_layer(pixels,4*CLOUD+2,sizeof pixels/2));
 }
@@ -301,7 +302,7 @@ static void draw_mini(u64 now)
         return;
     }
     if (mini.skin!=SKIN_B1) {
-        mini_skin_draw(&rig,mini.skin,t,pose==MINI_THINK,pose==MINI_TYPE,
+        mini_skin_draw(&rig,mini.skin,mini.skin==SKIN_C4 && play?now:t,pose==MINI_THINK,pose==MINI_TYPE,
                        pose==MINI_NOD,pose==MINI_WORRY,pose==MINI_SLEEP);
         return;
     }
