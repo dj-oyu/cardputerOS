@@ -9,34 +9,8 @@ static void fox_load(void)
 {
     static const char *const names[]={"/sd/layers/fox.spr","/sd/layers/ear.spr",
                                      "/sd/layers/forearm.spr","/sd/layers/paw.spr"};
-    int offset=0;
-    fox_ready=false;
-    for(int i=0;i<4;i++) {
-        cz_file_t *file;
-        u16 size[2];
-        if(cz_open(names[i],CZ_O_RDONLY,&file))return;
-        bool ok=cz_read(file,size,4)==4;
-        u32 *dst=pixels+offset;
-        if(ok) {
-            int w=size[0],h=size[1];
-            ok=w>=2 && h>=2 && (unsigned)w*h<=sizeof pixels/sizeof pixels[0]-offset &&
-               cz_fsize(file)==4+4*w*h && cz_read(file,dst,4*w*h)==4*w*h;
-        }
-        cz_close(file);
-        if(!ok)return;
-        int w=size[0],h=size[1];
-        fox_tex[i]=(mini_texture_t){offset,w/2,h/2};
-        for(int j=0;j<h/2;j++)for(int k=0;k<w/2;k++) {
-            const u32 *q=dst+2*(j*w+k);
-            const u32 mask=0x00ff00ffu;
-            u32 rb=(q[0]&mask)+(q[1]&mask)+(q[w]&mask)+(q[w+1]&mask);
-            u32 ga=(q[0]>>8&mask)+(q[1]>>8&mask)+(q[w]>>8&mask)+(q[w+1]>>8&mask);
-            dst[j*(w/2)+k]=((rb+0x20002)>>2&mask)|(((ga+0x20002)>>2&mask)<<8);
-        }
-        offset+=(w/2)*(h/2);
-    }
+    fox_ready=mini_layers(names,fox_tex,4);
     fox_seed=cz_random_u32();
-    fox_ready=true;
 }
 
 typedef struct {

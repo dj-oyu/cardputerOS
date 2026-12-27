@@ -440,6 +440,12 @@ Home draws D3's smiling opera mask with ShapoGFX strokes on the miniature rig.
 The tiled room shares the Home sky cache. Only the 80 × 10 reflection below
 the mask is recomputed during animation, within the character redraw area.
 
+A3 shares the Canvas sprite mesh rasterizer in `include/cz/mesh.h`. The
+ShapoGFX rig supplies one bell bone and three paired roots. Each strand
+bends independently along the two remaining mesh segments. A
+clipped raster pass paints the six 1 × 3 strips behind an 8 × 6 bell
+directly into the Home framebuffer. A2 and A3 share the atlas loader.
+
 B3 uses four Home rig bones for the shirt, head and hands. The thinking
 pose targets the lens rim with the right fingertips and raises the frame
 without moving the eyes. The paper tint follows the same time periods as

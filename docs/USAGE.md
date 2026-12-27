@@ -38,7 +38,9 @@ In Settings → Home, choose スキン to change the companion on Home and
 in chat. Left/right steps through the list, Enter opens all seven choices.
 This keeps the same agent, permissions and conversation.
 On Home, the A2 fox winks and beckons on returning to idle. Its paws tap
-the terminal alternately while thinking and editing. The B3 rabbit teacher adjusts her glasses while thinking and taps
+the terminal alternately while thinking and editing. The A3 jellyfish
+pulses and trails six tentacles, with moving highlights in its violet eyes.
+The B3 rabbit teacher adjusts her glasses while thinking and taps
 the terminal while editing. D3 shows a smiling wireframe cat. Its eyes open and the forehead
 jewel lights up while thinking. Its whiskers tap the terminal while editing.
 The terminal under Sora automatically follows the two latest tool summaries

@@ -1,10 +1,11 @@
 /* Native Home. Only the weather and the premultiplied texture atlas live on SD. */
 #ifdef CZ_ZCLAW
 #include <cz/kernel.h>
+#include <cz/board.h>
 #include <cz/crypto.h>
 #include <cz/services.h>
 #include <cz/shapo.h>
-#include <cz/sprite.h>
+#include <cz/mesh.h>
 #include <cz/vfs.h>
 #include <cz/zclaw.h>
 #include <string.h>
@@ -25,6 +26,41 @@ typedef struct {
 } mini_clip_t;
 typedef struct { int offset,w,h; } mini_texture_t;
 #include "mini_data.h"
+
+/* Reduce chat sprites two by two in the same arena used by B1. Keep the
+ * dimensions before the texels for the shared mesh sampler. */
+static bool mini_layers(const char *const *names,mini_texture_t *tex,int count)
+{
+    size_t offset=0,capacity=sizeof pixels/sizeof pixels[0];
+    for(int i=0;i<count;i++) {
+        if(offset>=capacity)return false;
+        cz_file_t *file;
+        u16 size[2];
+        if(cz_open(names[i],CZ_O_RDONLY,&file))return false;
+        bool ok=cz_read(file,size,4)==4;
+        u32 *dst=pixels+(++offset);
+        if(ok) {
+            int w=size[0],h=size[1];
+            ok=w>=2 && h>=2 && (unsigned)w*h<=capacity-offset &&
+               cz_fsize(file)==4+4*w*h && cz_read(file,dst,4*w*h)==4*w*h;
+        }
+        cz_close(file);
+        if(!ok)return false;
+        int w=size[0],h=size[1];
+        dst[-1]=(u32)(h/2)<<16 | (u32)(w/2);
+        tex[i]=(mini_texture_t){offset,w/2,h/2};
+        for(int j=0;j<h/2;j++)for(int k=0;k<w/2;k++) {
+            const u32 *q=dst+2*(j*w+k);
+            const u32 mask=0x00ff00ffu;
+            u32 rb=(q[0]&mask)+(q[1]&mask)+(q[w]&mask)+(q[w+1]&mask);
+            u32 ga=(q[0]>>8&mask)+(q[1]>>8&mask)+(q[w]>>8&mask)+(q[w+1]>>8&mask);
+            dst[j*(w/2)+k]=((rb+0x20002)>>2&mask)|(((ga+0x20002)>>2&mask)<<8);
+        }
+        offset+=(w/2)*(h/2);
+    }
+    return true;
+}
+
 #include "mini_a2.h"
 /* Smooth, periodic displacement in sixteenths. */
 static int swell(unsigned phase)
@@ -38,6 +74,7 @@ enum { SKY_W=188, SKY_H=130, SKY_TOP=27, SKY_BOTTOM=99, CLOUD=SKY_W*SKY_H };
 static u16 sky[CLOUD], sky_palette[256];
 #include "mini_river.h"
 #include "mini_sea.h"
+#include "mini_a3.h"
 #include "mini_camp.h"
 #include "mini_tv.h"
 
@@ -160,6 +197,7 @@ void companion_init(void)
     u32 tag=0;
     mini.skin=cz_sora_skin();
     if (mini.skin==SKIN_A2) fox_load();
+    if (mini.skin==SKIN_A3) jelly_load();
     mini.loaded=mini.skin!=SKIN_B1 || (read_layer(&tag,4*CLOUD,2) && tag==MINI_TAG &&
         read_layer(pixels,4*CLOUD+2,sizeof pixels/2));
 }
@@ -256,6 +294,10 @@ static void draw_mini(u64 now)
     if (!mini.loaded) return;
     if (mini.skin==SKIN_A2 && fox_ready) {
         fox_draw(&rig,t,pose);
+        return;
+    }
+    if (mini.skin==SKIN_A3 && jelly_ready) {
+        jelly_draw(&rig,play?now:0,pose);
         return;
     }
     if (mini.skin!=SKIN_B1) {
@@ -391,7 +433,7 @@ static void redraw_mini(void)
         sky_strip(234,68,4,53);
         if (short_bubble()) sky_strip(138,92,96,29);
     }
-    int top=mini.skin==SKIN_B3 || mini.skin==SKIN_A2?49:64;
+    int top=mini.skin==SKIN_B3 || mini.skin==SKIN_A2 || mini.skin==SKIN_A3?49:64;
     cz_rect_t area=cz_rect_xywh(238,top,82,152-top);
     cz_gfx_set_clip(&area);
     if (cached_light>=0) blit_sky();
