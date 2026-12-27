@@ -1,4 +1,4 @@
-import {period} from "../shared/city.js";
+import {period} from "../shared/clock.js";
 import {randomBelow} from "../shared/clouds.js";
 import {W,c,cache,bg,mixRGB,rect,dot,oval,spark,ink,white,poly,stageAtlas} from "../shared/draw.js";
 import {art,scale,offset,createRig,createFlow,createSkinGrid,ellipse,faceFrame,faceOval,faceShape,faceStroke,mouth} from "../shared/motion.js";
@@ -111,7 +111,7 @@ function startFire(temp,noise,tick){
     const tape=new SharedArrayBuffer(256);
     copy(noise.buffer,0,tape,0,256);
     copy(temp.buffer,0,frames,32,cells);
-    const fps=globalThis.soraFps||15,epoch=now()-(fps===30?22:30);
+    const fps=globalThis.zclawFps||15,epoch=now()-(fps===30?22:30);
     const worker=new Worker("/sd/zclaw/shared/fire-worker.js",{workerData:{frames,noise:tape,tick,fps,epoch}});
     let shown=0,failed=false;
     worker.on("error",()=>{failed=true});
@@ -127,7 +127,7 @@ function startFire(temp,noise,tick){
             }
             Atomics.store(state,1+k,0);
         }
-        if(shown)soraWorkerFrame(shown,R(1000*(now()-epoch-(shown-1)*1000/fps)));
+        if(shown)zclawWorkerFrame(shown,R(1000*(now()-epoch-(shown-1)*1000/fps)));
         return shown;
     };
 }
@@ -142,10 +142,10 @@ function prepareFire(set){
     set.flow=(t,fuel)=>{
         const tick=Math.floor(t*30);
         if(last<0||tick<last)last=tick-1;
-        if(c.height===108&&typeof soraWorkerFrame==="function"){
+        if(c.height===108&&typeof zclawWorkerFrame==="function"){
             // The shared mesh benchmark caches immutable textures. Our
             // palette output changes every tick, even during warm-up.
-            if(++frames===1)soraWorkerFrame(0,0);
+            if(++frames===1)zclawWorkerFrame(0,0);
             if(frames===32){
                 try{poll=startFire(temp,noise,last)}
                 catch{poll=null} // Continue the same field locally.
@@ -386,7 +386,7 @@ function emberFace(e,m,blink,power){
 let effort=0,previous=0;
 function fireParts(t,m,blink){
     const chat=c.height===108;
-    const editing=chat&&globalThis.soraMotion&&globalThis.soraEditing?.();
+    const editing=chat&&globalThis.zclawMotion&&globalThis.zclawEditing?.();
     const dt=Math.min(.1,max(0,t-previous));
     previous=t;
     effort=editing?Math.min(1,effort+dt*3.5):max(0,effort-dt*1.5);

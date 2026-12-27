@@ -10,8 +10,8 @@ python3 tools/build.py --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW \
 ```
 
 - `CZ_RIG_JS` は Worker と通知方式の比較を含む。ネイティブ版はこのフラグを `-D CZ_RIG_SHARED -D CZ_RIG_AUTO` に変更する。
-- SD の /zclaw/ に Sora.js、characters/、shared/ を更新する。ゲストで `node --prepare-bytecode /sd/zclaw/Sora.js` を実行する。JS Worker版ではクラゲ用の `node --prepare-bytecode /sd/zclaw/shared/rig-worker.js` と焚き火用の `node --prepare-bytecode /sd/zclaw/shared/fire-worker.js` も実行してから計測する。
-- QEMU の制限時間を設け、`cfg set sora.skin 2` → Tab → 約12秒 → Esc、次に 5 で同じ手順を実行する。横画面、モーション有効、通常表情で比較する。設定の「ホームとZClaw → 全スキンの描画上限」か、ゲストの `cfg set sora.fps 15` / `cfg set sora.fps 30` で次回起動時の上限を変更できる。テスト後は QEMU と子プロセスの終了を確認する。
+- SD の /zclaw/ に chat_ui.js、characters/、shared/ を更新する。ゲストで `node --prepare-bytecode /sd/zclaw/ui/avatar_sora.js` を実行する。JS Worker版ではクラゲ用の `node --prepare-bytecode /sd/zclaw/shared/rig-worker.js` と焚き火用の `node --prepare-bytecode /sd/zclaw/shared/fire-worker.js` も実行してから計測する。
+- QEMU の制限時間を設け、`cfg set zclaw.skin 2` → Tab → 約12秒 → Esc、次に 5 で同じ手順を実行する。横画面、モーション有効、通常表情で比較する。設定の「ホームとZClaw → 全スキンの描画上限」か、ゲストの `cfg set zclaw.fps 15` / `cfg set zclaw.fps 30` で次回起動時の上限を変更できる。テスト後は QEMU と子プロセスの終了を確認する。
 - 互換性試験には tests/oxide/worker-test.mjs と worker-file.js を SD 直下へコピーし、ゲストで `node /sd/worker-test.mjs` を実行する。2コアの加算、wait/notify、双方向メッセージ、例外、無限ループの中断、ファイル起動とタイマーを通過すると WORKERS_OK が出る。終了時に live=0、fs_live=0 を確認する。
 
 ## ファイル起動
@@ -92,12 +92,12 @@ JS版は30 fps時に22ms先行する。別の高負荷な起動ではクラゲ�
 
 ## 通常版の上限設定
 
-設定アプリの「ホームとZClaw → 全スキンの描画上限」は `sora.fps` に保存する。上限は会話画面を開くときに取得し、無設定と不正値は15 fpsとして扱う。設定で30 fpsを選び、別の起動でも30が保持されることを確認した。経過時間を基準に動くため、上限を上げてもモーションの速さは変わらない。ランチャーは各クリップの更新間隔を維持する。
+設定アプリの「ホームとZClaw → 全スキンの描画上限」は `zclaw.fps` に保存する。上限は会話画面を開くときに取得し、無設定と不正値は15 fpsとして扱う。設定で30 fpsを選び、別の起動でも30が保持されることを確認した。経過時間を基準に動くため、上限を上げてもモーションの速さは変わらない。ランチャーは各クリップの更新間隔を維持する。
 
 [通常版の7スキンの記録](sora-fps.csv) は実験フラグを外し、`CZ_FRAME_STATS` と `CZ_OXIDE_METRICS` を有効にして計測した。各スキンで先頭16フレームの後に120フレームを測る。paint_pctは経過時間に対する描画区間の累積時間の比で、待ち時間を含む。CPU使用率や電池の消費率は表さない。alloc_bytesは親の累積確保量で、常駐量と区別する。
 
-1. bytecode 準備済みのSDに全スキンの素材を置く。avatar_foxには forearm.spr も必要。
-2. `node tests/oxide/sora-fps.mjs --steps 30` の出力を制限時間付きczrunの --run に渡す。15でも同じ手順を繰り返す。各スキンの設定コマンド以降で120フレームの報告を待つ。
-3. `node tests/oxide/sora-fps.mjs cap15.log cap30.log` で設定値と7種類の起動、キャッシュ利用、終了を確認してCSVを出力する。
+1. 全スキンの素材を置き、各スキンの起動ファイルごとに bytecode を準備する。avatar_foxには forearm.spr も必要。
+2. `node tests/oxide/zclaw-fps.mjs --steps 30` の出力を制限時間付きczrunの --run に渡す。15でも同じ手順を繰り返す。各スキンの設定コマンド以降で120フレームの報告を待つ。
+3. `node tests/oxide/zclaw-fps.mjs cap15.log cap30.log` で設定値と7種類の起動、キャッシュ利用、終了を確認してCSVを出力する。
 
 [JS Workerの区間別計測と比較実験](rig-profile.md)

@@ -38,7 +38,7 @@ timeout -k 6s 240s python3 tools/avatars/avatar_rabbit/record.py -B build/zclaw 
   --layers "$out/examples/zclaw/avatar/layers" -o build/avatar_rabbit/avatar_rabbit-all.mp4
 ```
 
-[record.py](../../../../tools/avatars/avatar_rabbit/record.py) は一時SD内の `Sora.js` にだけ表情の指示を差し込む。Tabで会話画面を開き、4秒ずつ12表情を再生する。推論・実機・通信は不要。アバターの本体、描画エンジン、表情制御は通常のものを使う。テスト用に表情と実際のモーションIDを吹き出しに表示する。
+[record.py](../../../../tools/avatars/avatar_rabbit/record.py) は一時SD内の `chat_ui.js` にだけ表情の指示を差し込む。Tabで会話画面を開き、4秒ずつ12表情を再生する。推論・実機・通信は不要。アバターの本体、描画エンジン、表情制御は通常のものを使う。テスト用に表情と実際のモーションIDを吹き出しに表示する。
 
 画面は320×170のRGB565。毎秒30回サンプリングし、最近傍で4倍に拡大して約48秒のチャプター付き動画にする。サンプリング回数と描画FPSは別。12種類の字幕、切替間隔、各区間の画面変化を検査する。録画後は `finally` でQEMUを終了してからエンコードする。成功・失敗を問わず、Windows側で次を確認する。残っている場合は自分が起動したものだけ停止し、再確認する。
 
@@ -173,4 +173,4 @@ P8では生成・録画とも `--parallel`、レイヤーは `/parallel`。L12�
 | 輪郭に色の縁が出る | `portrait_parts.py` の縮小と乗算済みBGRA、端末のスプライト読み込み順を照合する。白背景と有色背景の両方で見る |
 | laugh、shockの口にトゲが出る | `openMouth()` の丸いパーツを確認する。楕円描画では [animation.h](../../../../lib/node/animation.h) が半幅ゼロの行を飛ばす。ネイティブ変更時はカーネルも再ビルドする |
 | リグだけ一致し、絵が違う | D2の周回方向、接触データ、Pillowの版、パーツの格納順を先に照合する。再制作は空の出力先で行う |
-| 録画が途中で止まる | `Sora.js` の挿入位置、表情とIDの対応、UIの吹き出し座標、起動ログを確認する。1本でも欠けた動画は採用しない |
+| 録画が途中で止まる | `chat_ui.js` の挿入位置、表情とIDの対応、UIの吹き出し座標、起動ログを確認する。1本でも欠けた動画は採用しない |

@@ -1,4 +1,4 @@
-import {period} from "../shared/city.js";
+import {period} from "../shared/clock.js";
 import {W,c,cache,bg,target,rect,line,pill,oval,text,cyan} from "../shared/draw.js";
 const {sin,cos,round:R,max,PI}=Math;
 
@@ -48,7 +48,7 @@ function backdrop(ctx,t){
     if(epoch<0)epoch=t;
     const age=t-epoch;
     const next=stage?1:mask;
-    if(shown<0 || globalThis.soraMotion===false)shown=next;
+    if(shown<0 || globalThis.zclawMotion===false)shown=next;
     if(requested!==next){
         requested=next;
         cover=next===shown?-1:t;
@@ -57,7 +57,7 @@ function backdrop(ctx,t){
     if(u>=.5)shown=next;
     const skin=shown;
     const yaw=.48*sin(t*1.32);
-    native=ctx.height===108 && globalThis.soraCatFrame?.(skin,t,yaw,stage,age);
+    native=ctx.height===108 && globalThis.zclawCatFrame?.(skin,t,yaw,stage,age);
     if(native){if(u>=0&&u<1)fan(ctx,u);return}
     if(cachedHeight!==ctx.height||cachedLight!==period){
         cachedLight=period;
@@ -185,7 +185,7 @@ function catFace(face,m,blink,accent){
 }
 
 export default {
-    id:"avatar_cat",name:"電脳猫",homeX:8,restMouth:0,label:"TinyGL / V3D",
+    id:"avatar_cat",captionRim:0x5eeac2,name:"電脳猫",homeX:8,restMouth:0,label:"TinyGL / V3D",
     exchange,background:grid,fallback:cat,backdrop,draw:cat,
     // The expression timer ends the gesture. Only an explicit cue selects a mask.
     clearExpression(){expression="calm"},

@@ -1,6 +1,6 @@
 import {c,rect,dot,oval,spark,text,white,smile,target,bg,cache,mixRGB} from "../shared/draw.js";
 import {art,scale,offset,faceFrame,faceOval,faceStroke,faceShape,mouth,createRig,createFlow,createSkinGrid,residentPose} from "../shared/motion.js";
-import {period} from "../shared/city.js";
+import {period} from "../shared/clock.js";
 import {randomBelow} from "../shared/clouds.js";
 const {sin,cos,round:R,abs,atan2,PI}=Math;
 const ink=0x261347;
@@ -366,7 +366,7 @@ function jellyParts(t,m,blink){
 }
 
 export default {
-    id:"avatar_jelly",name:"ゼリー",asset:"dome",homeX:8,chatBackdrop,label:"Listening...",background:space,fallback:jelly,
+    id:"avatar_jelly",captionRim:0xbda6ff,name:"ゼリー",asset:"dome",homeX:8,chatBackdrop,label:"Listening...",background:space,fallback:jelly,
     reset(){landscape=0;expression="calm"},
     setExpression(key){expression=key},
     parts:["dome","tentacle"],draw:jellyParts

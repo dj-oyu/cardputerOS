@@ -27,7 +27,7 @@
 ## 再現
 
 1. [共有フレームバッファ試験](rig-cost.md) の構成に `-D CZ_RIG_AUTO` を追加する。`CZ_RIG_SHARED_DELAY` と `CZ_RIG_BENCH` は外す。SDイメージの `/zclaw/characters/{avatar_jelly,avatar_bon}.js` と `/zclaw/shared/motion.js` も更新する。
-2. モーションを有効にしたSora.jsでスキン2、5の順に会話画面を開く。通常表情で約12秒ずつ表示し、Escで戻る。QEMUは起動から終了まで制限時間を設定し、終了を確認する。
+2. モーションを有効にしたchat_ui.jsでスキン2、5の順に会話画面を開く。通常表情で約12秒ずつ表示し、Escで戻る。QEMUは起動から終了まで制限時間を設定し、終了を確認する。
 3. `node tests/oxide/rig_auto.mjs run1.log run2.log run3.log` で集計する。`wakes` は明示的な起床要求、`irq` はワーカーのIRQハンドラで数えたメールボックス割り込み。WFIからのタイマー復帰は後者に入らない。
 
 ## 下側のワーカーだけが遅れる試験

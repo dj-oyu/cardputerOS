@@ -47,10 +47,23 @@ python3 -c 'import sys; sys.path.insert(0, "tools"); import mkimage; print(mkima
   GUI も node と同じ検証済み .oxc を使う。/sd/apps/ の GUI 起動時は新規キャッシュを
   書き込まず、旧形式の ES モジュールはメモリ上でバンドルする。
 
-## ソラの起動準備
+## ZClaw の起動準備
 
-SD にソースと依存ファイルを配置後、端末で `node --prepare /sd/zclaw/Sora.js` を実行すると、
-アプリを開かずに Sora.js.oxc を作成できる。作成時は prepared、有効な既存ファイルを
+`examples/zclaw/image.py` はキャラごとに対象カーネルの `node --prepare-bytecode`
+を一時 SD 上で実行し、.oxc と .oxb を同梱する。手動で比較するときは
+`--no-precompile` を指定して新規 SD を作る。自動比較は
+`python3 tests/integration/zclaw_bytecode.py -B build/zclaw --compare` を使う
+（`CZ_OXIDE_METRICS` が必要）。
+
+QEMU で7人の会話画面を同じ順に開いたとき、アプリ起動からキャラの初回描画までの
+中央値はソースのみ 10.504 秒、.oxc あり 1.296 秒、.oxc と .oxb あり 1.111 秒。
+各条件で専用 SD を再起動し、各キャラ1回。計測ビルド `f625f5204ef688d2`、
+ソラの吹き出し共通化前の測定。推論やエージェント起動の時間は含まない。
+
+### 端末でソラを個別に準備する場合
+
+SD にソースと依存ファイルを配置後、端末で `node --prepare /sd/zclaw/ui/avatar_sora.js` を実行すると、
+アプリを開かずに avatar_sora.js.oxc を作成できる。作成時は prepared、有効な既存ファイルを
 再利用したときは reused と表示する。準備を省いた場合は初回の Tab で生成する。
 依存ファイルの変更も起動時に検出する。GUI ではキャッシュを作成できなければ従来の
 メモリ内変換を試す。実行開始後の例外でアプリを再実行することはない。
@@ -67,7 +80,7 @@ shared/draw.js にコメントを追加すると 13.89 秒で再生成し、次�
 
 ### バイトコードまで事前生成する場合
 
-CardputerOS の端末で `node --prepare-bytecode /sd/zclaw/Sora.js` を実行する。
+CardputerOS の端末で `node --prepare-bytecode /sd/zclaw/ui/avatar_sora.js` を実行する。
 必要なら通常の .oxc も生成し、アプリの本体を実行せずに .oxb を同じディレクトリに保存する。
 有効な .oxb があれば再書き込みしない。通常の node ファイル起動と GUI は自動で参照する。
 未保存プレビュー、node -e、CommonJS ローダーは対象外。従来の --prepare は .oxc のみを準備する。
@@ -118,7 +131,7 @@ task-queues、bytes、web-url、web-events、bindings、ui と起動・終了の
 VM 自体の作成、アプリ本体の読込、起動・終了の短い式は含まない。
 init_peak と init_live はこの時点の VM 確保量のピークと現在値。
 
-QEMU raspi3ap、CZ_FRAME_STATS 有効。両構成で同一の Sora.js.oxc と Sora.js.oxb を
+QEMU raspi3ap、CZ_FRAME_STATS 有効。両構成で同一の avatar_sora.js.oxc と avatar_sora.js.oxb を
 用意し、短い node スクリプトを1回実行した後に Tab でソラを3回開閉した。
 各組の初回は16フレームの準備後に120フレーム計測。以下は起動3回の中央値。
 

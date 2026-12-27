@@ -147,7 +147,7 @@ if (cz_tts_begin(t, &job, s->symbols, s->pitch, s->n_symbols, &sp) == 0) {    //
 
 ### Speaking in the background
 
-`cz_speak(text, voice)` says a text and returns at once; Sora of ZClaw reads her replies with it (setting `sora.voice`).
+`cz_speak(text, voice)` says a text and returns at once; Sora of ZClaw reads her replies with it (setting `zclaw.voice`).
 
 * **Two threads.** `speak` reads and computes, `voice` plays from a queue of 8 s in between, so the next sentence is ready before the
   current one ends. `say` uses the same queue.

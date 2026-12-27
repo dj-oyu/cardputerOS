@@ -12,7 +12,7 @@
 初回のビルドと依存先の検査は同期処理。QEMUではキャッシュがないと数秒かかる。配布時や更新後は以下をゲストで先に実行すると初回描画時のビルドを避けられる。親のビルドではWorkerの別エントリまで自動生成しない。
 
 ```sh
-node --prepare-bytecode /sd/zclaw/Sora.js
+node --prepare-bytecode /sd/zclaw/ui/avatar_sora.js
 node --prepare-bytecode /sd/zclaw/shared/rig-worker.js
 ```
 

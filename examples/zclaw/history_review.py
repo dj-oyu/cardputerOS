@@ -11,7 +11,7 @@ import tempfile
 
 def install(folder,card):
     fat=f"{card}@@1048576"
-    for src,dst in [(folder/"history.db","history.db"),(Path(__file__).with_name("Sora.js"),"Sora.js")]:
+    for src,dst in [(folder/"history.db","history.db"),(Path(__file__).with_name("chat_ui.js"),"chat_ui.js")]:
         subprocess.run(["mcopy","-o","-i",fat,src,"::zclaw/"+dst],check=True)
 
 
@@ -121,7 +121,7 @@ def review(build,folder):
             assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
             assert db.execute("SELECT title FROM tasks ORDER BY id DESC LIMIT 1").fetchone()==("hello",)
             assert db.execute("SELECT count(*) FROM events").fetchone()[0]==len(events)+2
-        print("Local Sora chat persisted across reboot")
+        print("Local ZClaw chat persisted across reboot")
 
 
 if __name__=="__main__":

@@ -25,6 +25,11 @@ Headers: `include/cz/board_ioe.h`, `include/cz/board_power.h`, `include/cz/power
 
 States: **ACTIVE** → (after `power.dim_s`, default 20 s) **DIM** (backlight min(20 %, user/2)) → (after
 `power.sleep_s`, default 60 s) **SLEEP** (backlight 0 + `cz_display_set_power(false)`, PV guest state SLEEP).
+While charging or on external power, a finite sleep timeout is at least
+`power.external_sleep_s` (default 10800 s, 0 disables the extension). The
+battery monitor updates this at boot and every 60 s without resetting idle
+time or waking a sleeping display. The `power` command reports the effective
+timeout. The saved battery timeout and dim delay stay unchanged.
 0 = never. Timeouts count from the last key push (`cz_input_last_activity_ms`) or `cz_pm_activity()`.
 Everything is timer driven (one-shot `cz_timer` re-armed to the next deadline); no polling on hardware.
 

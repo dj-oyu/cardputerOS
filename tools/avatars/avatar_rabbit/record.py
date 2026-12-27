@@ -21,20 +21,20 @@ SIZE = 320 * 170 * 2
 
 def card(build, folder, layers, pop, transfer=False, loop=False):
     # Only the SD copy drives scripted cues. Keep the original portrait and UI.
-    app = Path("examples/zclaw/Sora.js").read_text()
+    app = Path("examples/zclaw/chat_ui.js").read_text()
     for marker, insert in [
-        ("let lastMinute=", "Sora=avatar_rabbit;let debut,shot=-1;"),
-        ("    portrait(Sora,ctx,", """
+        ("function animate(ctx,now){", "let debut,shot=-1;"),
+        ("    portrait(avatar,ctx,", """
     if(debut===undefined)debut=now;
     const n=Math.min(KEYS.length-1,Math.floor((now-debut)/4000));
     if(n!==shot){
         shot=n;
         const key=KEYS[n];
-        if(TRANSFER)avatar_rabbit.study(n,key);
+        if(TRANSFER)avatar.study(n,key);
         if(!LOOP||!n||key!==KEYS[n-1])
-            expression.call(Sora,{key,seconds:LOOP?22:6},performance.now());
-        if(avatar_rabbit.motionId!==IDS[n])throw Error("Unexpected avatar_rabbit cue "+key);
-        caption=[(n<9?"0":"")+(n+1)+"/"+KEYS.length,key,avatar_rabbit.motionId];
+            expression.call(avatar,{key,seconds:LOOP?22:6},performance.now());
+        if(avatar.motionId!==IDS[n])throw Error("Unexpected avatar_rabbit cue "+key);
+        caption=[(n<9?"0":"")+(n+1)+"/"+KEYS.length,key,avatar.motionId];
     }
 """.replace("KEYS", json.dumps(KEYS)).replace("IDS", json.dumps(IDS))
     .replace("TRANSFER",json.dumps(transfer)).replace("LOOP",json.dumps(loop))),
@@ -42,9 +42,9 @@ def card(build, folder, layers, pop, transfer=False, loop=False):
         if app.count(marker) != 1:
             raise ValueError("Update recording hook for " + marker)
         app = app.replace(marker, insert + marker)
-    script = folder / "Sora.js"
+    script = folder / "chat_ui.js"
     script.write_text(app)
-    replacements = {"zclaw/Sora.js": script, "layers/avatar_rabbit.rig": layers / "avatar_rabbit.rig",
+    replacements = {"zclaw/chat_ui.js": script, "layers/avatar_rabbit.rig": layers / "avatar_rabbit.rig",
                     "layers/avatar_rabbit.parts": layers / "avatar_rabbit.parts"}
     if pop:
         # Route existing expression calls to the staged tracks only on this SD.
@@ -68,7 +68,7 @@ def card(build, folder, layers, pop, transfer=False, loop=False):
         raise ValueError(f"Missing SD entries {replacements}")
     sd = folder / "test.img"
     subprocess.run([sys.executable, "tools/mkimage.py", "-B", build, "--emu", "--no-music",
-                    "--no-firmware", "--set", "power.dim_s=0", "--set", "power.sleep_s=0",
+                    "--no-firmware", "--set", "zclaw.skin=3", "--set", "power.dim_s=0", "--set", "power.sleep_s=0",
                     "--extra", "lib/node/sd=tools/node", *extras, "-o", sd], check=True, timeout=90)
     return sd
 

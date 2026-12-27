@@ -18,12 +18,12 @@ static struct {
     bool recorded, flushing;
 } chat;
 
-bool cz_sora_flush(void)
+bool cz_zclaw_flush(void)
 {
     if (!chat.dirty) return true;
     if (chat.flushing) return false;
     chat.flushing=true;
-    bool ok=cz_sora_save_turns(chat.dirty,chat.model);
+    bool ok=cz_zclaw_save_turns(chat.dirty,chat.model);
     if (ok) {
         chat.dirty=NULL;
         chat.dirty_count=0;
@@ -35,7 +35,7 @@ bool cz_sora_flush(void)
 
 static void chat_shutdown(int reason)
 {
-    if (reason!=CZ_SHUTDOWN_POWERFAIL) cz_sora_flush();
+    if (reason!=CZ_SHUTDOWN_POWERFAIL) cz_zclaw_flush();
 }
 
 static int chat_init(void) { return cz_pm_add_shutdown_hook(chat_shutdown); }
@@ -50,7 +50,7 @@ static void chat_cancel(void)
 
 static void chat_reset(void)
 {
-    if (!cz_sora_flush()) cz_printk("sora: discarding unsaved chat on reset\n");
+    if (!cz_zclaw_flush()) cz_printk("zclaw: discarding unsaved chat on reset\n");
     chat_cancel();
     while (chat.head) {
         chat_turn_t *t=chat.head;
@@ -116,7 +116,7 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
         if (a[0].len>=sizeof chat.scope || a[1].len>262144) return "Invalid session input";
         if (strcmp(chat.scope,a[0].data)) {
             /* Another server or model: the chat goes on, but that server has nothing of it yet. */
-            if (!cz_sora_flush()) cz_printk("sora: chat not saved before the server changed\n");
+            if (!cz_zclaw_flush()) cz_printk("zclaw: chat not saved before the server changed\n");
             chat.last[0]=0;
             strlcpy(chat.scope,a[0].data,sizeof chat.scope);
             strlcpy(chat.model,a[2].data,sizeof chat.model);
@@ -126,7 +126,7 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
         if (chat.used+n>CHAT_BYTES) return "Session full";
         chat.pending=cz_malloc(n);
         if (!chat.pending) return "Session allocation failed";
-        *chat.pending=(chat_turn_t){.stamp=cz_wallclock(),.speaker=cz_sora_state()->speaker};
+        *chat.pending=(chat_turn_t){.stamp=cz_wallclock(),.speaker=cz_zclaw_state()->speaker};
         memcpy(chat.pending->question,a[1].data,a[1].len+1);
         chat.cursor=chat.head?chat.head:chat.pending;
         chat.pos=chat.phase=0;
@@ -159,6 +159,8 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
     if (!t->reply) return "Session allocation failed";
     memcpy(t->reply,a[0].data,a[0].len+1);
     t->tokens=(int)a[1].value;
+    t->input_tokens=cz_zclaw_state()->input_tokens;
+    t->output_tokens=cz_zclaw_state()->output_tokens;
     if (chat.tail) chat.tail->next=t;
     else chat.head=t;
     chat.tail=t;
@@ -168,13 +170,13 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
     chat.used+=bytes;
     chat.turns++;
     chat.recorded=true;
-    if (cz_setting_get_int("sora.history",1)) {
+    if (cz_setting_get_int("zclaw.history",1)) {
         t->save=true;
         if (!chat.dirty) chat.dirty=t;
         chat.dirty_bytes+=bytes;
         if (++chat.dirty_count>=16 || chat.dirty_bytes>=262144)
-            cz_sora_flush();
+            cz_zclaw_flush();
     }
-    cz_printk("zclaw chat turns=%u bytes=%lu input=%d\n",chat.turns,chat.used,t->tokens);
+    cz_printk("zclaw chat turns=%u bytes=%lu tokens=%d\n",chat.turns,chat.used,t->tokens);
     return NULL;
 }

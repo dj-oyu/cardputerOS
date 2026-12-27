@@ -8,6 +8,7 @@
 #include <cz/mesh.h>
 #include <cz/vfs.h>
 #include <cz/zclaw.h>
+#include <cz/lamp.h>
 #include <string.h>
 #include "appkit.h"
 #include "frame_loop.h"
@@ -81,7 +82,8 @@ static u16 sky[CLOUD], sky_palette[256];
 static int cached_light, camp_period, paper_period;
 static cz_shapo_rig_t *rig;
 static struct {
-    enum cz_sora_skin skin;
+    enum cz_zclaw_skin skin;
+    unsigned verification;
     bool loaded, motion, preview, on, busy, awaiting, unread;
     enum mini_mode pose;
     ak_frame_loop_t loop;
@@ -99,13 +101,13 @@ static bool read_layer(void *dest, int offset, int count)
     return ok;
 }
 
-/* What Sora says: three rows show, longer text scrolls up line by line.
+/* Agent replies: three rows show, longer text scrolls up line by line.
  * It plays once and rests at the top (no timer on an idle Home); while she
  * works it repeats. Fn+L / Fn+M (Page Up / Down) scroll by hand. */
 #define PAPER CZ_RGB(255,250,241)
 enum { SAY_X=145, SAY_Y=73, SAY_W=83, SAY_H=44, SAY_LINE=14, SAY_ROWS=3, SAY_MAX=160 };
 static struct {
-    char text[sizeof ((cz_sora_state_t *)0)->reply];
+    char text[sizeof ((cz_zclaw_state_t *)0)->reply];
     struct { u16 at; u8 len; } line[SAY_MAX];
     int lines, y, goal;         /* pixels scrolled, and where this step ends */
     u64 next;                   /* time of the next step, 0 = at rest */
@@ -169,11 +171,11 @@ static bool say_step(u64 now)
     if (!say.next || now<say.next) return false;
     if (say.y==say.goal && say.y==say_end()) {
         say.y=say.goal=0;
-        say.next = cz_sora_state()->busy ? now+1800 : 0;
+        say.next = now+1800;
         return true;
     }
     if (say.y==say.goal) say.goal+=SAY_LINE;
-    say.y = cz_setting_get_int("sora.motion",1) ? say.y+2 : say.goal;
+    say.y = cz_setting_get_int("zclaw.motion",1) ? say.y+2 : say.goal;
     say.next = now+(say.y<say.goal ? 40 : say.y==say_end() ? 2500 : 1300);
     return true;
 }
@@ -195,7 +197,7 @@ void companion_init(void)
     cached_light=-1;
     memset(&mini,0,sizeof mini);
     u32 tag=0;
-    mini.skin=cz_sora_skin();
+    mini.skin=cz_zclaw_skin();
     if (mini.skin==SKIN_FOX) fox_load();
     if (mini.skin==SKIN_JELLY) jelly_load();
     if (mini.skin==SKIN_BON) mini_fire_prepare(pixels,sizeof pixels);
@@ -205,6 +207,8 @@ void companion_init(void)
 
 int companion_timeout(u64 now, int limit)
 {
+    if (mini.on && mini.verification==CZ_LAMP_PULSE)
+        limit=CZ_MIN(limit,320-(int)(now%320));
     if (say.next) limit=CZ_MIN(limit,say.next>now?(int)(say.next-now):0);
     limit=mini_term_timeout(now,limit);
     u64 next=mini.loop.next_ms;
@@ -228,13 +232,13 @@ static void bubble(const char *s)
 
 static enum mini_mode mode(u64 now)
 {
-    const cz_sora_activity_t *a=&cz_sora_state()->activity;
+    const cz_zclaw_activity_t *a=&cz_zclaw_state()->activity;
     if (!mini.on) return MINI_SLEEP;
     if (a->count) {
         if (a->editing && (!a->finished || now<a->started+700)) return MINI_TYPE;
         u64 end=a->editing ? CZ_MAX(a->finished,a->started+700) : a->finished;
-        if (a->result[(a->count-1)%CZ_SORA_LINES]==2 && now<end+1300) return MINI_WORRY;
-        if (a->result[(a->count-1)%CZ_SORA_LINES]==1 && now<end+660) return MINI_NOD;
+        if (a->result[(a->count-1)%CZ_ZCLAW_LINES]==2 && now<end+1300) return MINI_WORRY;
+        if (a->result[(a->count-1)%CZ_ZCLAW_LINES]==1 && now<end+660) return MINI_NOD;
     }
     if (mini.busy) return MINI_THINK;
     return MINI_IDLE;
@@ -449,12 +453,13 @@ static void redraw_mini(void)
     bubble(NULL);
     cz_gfx_restore(&saved);
     cursor(now);
+    if (mini.on) cz_lamp_draw(304,51,mini.verification,now);
 }
 
 void companion_draw(void)
 {
-    const cz_sora_state_t *s = cz_sora_state();
-    bool on=cz_sora_enabled(), show=cz_setting_get_int("sora.preview",1);
+    const cz_zclaw_state_t *s = cz_zclaw_state();
+    bool on=cz_zclaw_enabled(), show=cz_setting_get_int("zclaw.preview",1);
     int h=21;
     if (ak_time_valid()) {
         ak_tm_t tm;
@@ -465,10 +470,11 @@ void companion_draw(void)
     int light=h<5||h>=18?3:h<10?0:h<16?1:2;
     mini.on=on;
     mini.busy=s->busy;
+    mini.verification=s->verification;
     mini.unread=s->unread;
     mini.awaiting=s->awaiting;
     mini.preview=show && on;
-    mini.motion=cz_setting_get_int("sora.motion",1);
+    mini.motion=cz_setting_get_int("zclaw.motion",1);
     if (animated_sky()) {
         if (mini.skin==SKIN_RABBIT && paper_period!=light) {
             paper_period=light;
@@ -492,14 +498,15 @@ void companion_draw(void)
     draw_mini(now);
     bubble(!on?"お休み中":s->awaiting?"Tabで承認":s->busy?(show&&*s->live?s->live:"考え中…"):!show?(s->unread?"返事が届いたよ":"Tabで会話"):
            *s->reply?s->reply:"何を作ろう？");
+    if (on) cz_lamp_draw(304,51,mini.verification,now);
     cz_gfx_text_right(311,153,!on?"停止":s->awaiting?"承認待ち":s->busy?"実行中":s->unread?"新着":"待機中",
                       &cz_font_8x16,s->unread||s->busy?CZ_RGB(255,202,78):ICE,NAVY);
 }
 
 bool companion_changed(void)
 {
-    const cz_sora_state_t *s=cz_sora_state();
-    return mini.busy!=s->busy || mini.unread!=s->unread || mini.awaiting!=s->awaiting ||
+    const cz_zclaw_state_t *s=cz_zclaw_state();
+    return mini.verification!=s->verification || mini.busy!=s->busy || mini.unread!=s->unread || mini.awaiting!=s->awaiting ||
         mini.count!=s->activity.count || mini.started!=s->activity.started ||
         mini.finished!=s->activity.finished;
 }
@@ -507,7 +514,7 @@ bool companion_changed(void)
 bool companion_animate(void)
 {
     bool scrolled=mini_term_animate();
-    const char *live=cz_sora_state()->live;
+    const char *live=cz_zclaw_state()->live;
     if (mini.busy && mini.preview && !mini.awaiting && strcmp(say.text,*live?live:"考え中…")) {
         say_set(*live?live:"考え中…");
         say_draw();
@@ -516,7 +523,13 @@ bool companion_animate(void)
         say_draw();
         scrolled=true;
     }
-    if (!mini.loop.next_ms || cz_time_ms()<mini.loop.next_ms) return scrolled;
+    if (!mini.loop.next_ms || cz_time_ms()<mini.loop.next_ms) {
+        if (mini.on && mini.verification==CZ_LAMP_PULSE) {
+            cz_lamp_draw(304,51,mini.verification,cz_time_ms());
+            return true;
+        }
+        return scrolled;
+    }
     redraw_mini();
     return true;
 }

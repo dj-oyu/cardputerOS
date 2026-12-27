@@ -1,6 +1,11 @@
 #pragma once
 #include <cz/tty.h>
 typedef struct node_view node_view_t;
+#ifdef CZ_ZCLAW
+void node_chat_picture(const void *png,size_t len);
+bool node_view_is_chat(const node_view_t *v);
+int cz_zclaw_probe(const char *path,const char *keys,char *out,size_t cap);
+#endif
 #define NODE_FRAME 65536
 #define NODE_IME 65537
 #define NODE_COMMIT 131072

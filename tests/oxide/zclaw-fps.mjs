@@ -5,11 +5,11 @@ const skins=["avatar_sora","avatar_fox","avatar_jelly","avatar_rabbit","avatar_d
 if(process.argv[2]==="--steps"){
     const cap=Number(process.argv[3]);
     assert([15,30].includes(cap));
-    const steps=["wait boot complete","sleep 1","serial cfg set sora.fps "+cap+"\\n","sleep 0.4"];
+    const steps=["wait boot complete","sleep 1","serial cfg set zclaw.fps "+cap+"\\n","sleep 0.4"];
     for(const i of skins.keys()){
         // czrun searches the entire log, so anchor each wait to its own scene.
-        steps.push("serial cfg set sora.skin "+i+"\\n","sleep 0.4","key TAB",
-            "wait (?s)cfg set sora.skin "+i+".*?canvas: hz="+cap+" frames=120",
+        steps.push("serial cfg set zclaw.skin "+i+"\\n","sleep 0.4","key TAB",
+            "wait (?s)cfg set zclaw.skin "+i+".*?canvas: hz="+cap+" frames=120",
             "sleep 0.2","key ESC","sleep 0.85");
     }
     console.log(steps.join("; "));
@@ -22,8 +22,8 @@ for(const file of process.argv.slice(2)){
     assert.match(log,/\[czrun\] exit 0/);
     const scenes=log.split("jsapp: mount_us=").slice(1);
     assert.equal(scenes.length,skins.length,file);
-    assert.deepEqual([...log.matchAll(/cfg set sora\.skin (\d+)/g)].map(m=>+m[1]),[...skins.keys()]);
-    const capSetting=log.match(/cfg set sora\.fps (15|30)/);
+    assert.deepEqual([...log.matchAll(/cfg set zclaw\.skin (\d+)/g)].map(m=>+m[1]),[...skins.keys()]);
+    const capSetting=log.match(/cfg set zclaw\.fps (15|30)/);
     assert(capSetting);
     for(const [i,scene] of scenes.entries()){
         assert.match(scene,/cache_hit=1/);

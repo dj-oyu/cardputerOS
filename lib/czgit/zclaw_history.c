@@ -3,6 +3,7 @@
 #include <cz/czgit_ui.h>
 #include <cz/crypto.h>
 #include <cz/kernel.h>
+#include <cz/proc.h>
 #include <cz/services.h>
 #include <cz/mem.h>
 #include <cz/ui.h>
@@ -26,9 +27,74 @@ extern void cz__vfs_unlock(void);
 static const char schema[] =
     "CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY,title TEXT,status INTEGER,"
     "started INTEGER,model TEXT DEFAULT '',tokens INTEGER DEFAULT 0);"
+    "CREATE TABLE IF NOT EXISTS task_usage(task INTEGER PRIMARY KEY,input_tokens INTEGER,output_tokens INTEGER);"
     "CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,task INTEGER,kind INTEGER,"
     "label TEXT,body TEXT,path TEXT DEFAULT '',hash TEXT DEFAULT '',patch TEXT DEFAULT '',stamp INTEGER);"
+    "CREATE INDEX IF NOT EXISTS usage_time ON tasks(started);"
     "CREATE INDEX IF NOT EXISTS timeline ON events(task,id);";
+
+/* Persist the split with the existing transaction. Old and total-only rows have no split. */
+static bool save_usage(sqlite3 *db,sqlite3_int64 task,int total,int input,int output)
+{
+    if (total<=0 || input<0 || output<0 || input+output!=total) return true;
+    sqlite3_stmt *q=NULL;
+    if (sqlite3_prepare_v2(db,"INSERT INTO task_usage VALUES(?,?,?)",-1,&q,NULL)) return false;
+    sqlite3_bind_int64(q,1,task);
+    sqlite3_bind_int(q,2,input);
+    sqlite3_bind_int(q,3,output);
+    bool ok=sqlite3_step(q)==SQLITE_DONE;
+    sqlite3_finalize(q);
+    return ok;
+}
+
+typedef struct { i64 input,output; unsigned known,missing; } usage_window_t;
+static void count_usage(usage_window_t *w,i64 age,int input,int output)
+{
+    if (age<0 || age>=7*86400) return;
+    for (int i=age<86400?0:1;i<2;i++) {
+        if (input<0 || output<0 || (!input&&!output)) w[i].missing++;
+        else { w[i].input+=input; w[i].output+=output; w[i].known++; }
+    }
+}
+
+/* Read only on idle transitions and clock ticks. Include buffered turns
+ * without forcing an SD flush. Never infer a split from legacy totals. */
+const char *cz_zclaw_usage_windows(const chat_turn_t *dirty)
+{
+    static char buf[160];
+    usage_window_t w[2]={0};
+    const i64 now=cz_wallclock();
+    if (now<=0 || !cz_setting_get_int("zclaw.history",1)) return NULL;
+    cz_stat_t st;
+    if (cz_stat(HISTORY,&st)!=-CZ_ENOENT) {
+        sqlite3 *db=NULL;
+        sqlite3_stmt *q=NULL;
+        int rc=SQLITE_ERROR;
+        cz__vfs_lock();
+        if (sqlite3_open_v2(HISTORY,&db,SQLITE_OPEN_READONLY,NULL)==SQLITE_OK) {
+            const char *sql="SELECT started,input_tokens,output_tokens FROM tasks "
+                "LEFT JOIN task_usage ON task=tasks.id WHERE started>? AND started<=?";
+            if (sqlite3_prepare_v2(db,sql,-1,&q,NULL)!=SQLITE_OK)
+                sqlite3_prepare_v2(db,"SELECT started,NULL,NULL FROM tasks WHERE started>? AND started<=?",-1,&q,NULL);
+            if (q) {
+                sqlite3_bind_int64(q,1,now-7*86400);
+                sqlite3_bind_int64(q,2,now);
+                while ((rc=sqlite3_step(q))==SQLITE_ROW)
+                    count_usage(w,now-sqlite3_column_int64(q,0),sqlite3_column_int(q,1),sqlite3_column_int(q,2));
+            }
+        }
+        sqlite3_finalize(q);
+        sqlite3_close(db);
+        cz__vfs_unlock();
+        if (rc!=SQLITE_DONE) return NULL;
+    }
+    for (const chat_turn_t *t=dirty;t;t=t->next)
+        if (t->save) count_usage(w,now-t->stamp,t->input_tokens,t->output_tokens);
+    snprintf(buf,sizeof buf,"[%lld,%lld,%u,%u,%lld,%lld,%u,%u]",
+        (long long)w[0].input,(long long)w[0].output,w[0].known,w[0].missing,
+        (long long)w[1].input,(long long)w[1].output,w[1].known,w[1].missing);
+    return buf;
+}
 
 static const char *safe(const char *s)
 {
@@ -40,16 +106,37 @@ static const char *safe(const char *s)
     return s;
 }
 
+/* A USB reader can keep FatFs from granting write access. Retry only
+ * opening the database, never a transaction. Caller holds the VFS lock
+ * on entry and on return. Drop both handle and lock before sleeping. */
+static int open_history_writer(sqlite3 **db)
+{
+    unsigned delay=20;
+    const u64 deadline=cz_time_ms()+3000;
+    for (;;) {
+        int rc=sqlite3_open_v2(HISTORY,db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,NULL);
+        if (rc!=SQLITE_CANTOPEN && rc!=SQLITE_BUSY && rc!=SQLITE_LOCKED) return rc;
+        if (cz_proc_stopping() || cz_time_ms()>=deadline) return rc;
+        sqlite3_close(*db);
+        *db=NULL;
+        cz__vfs_unlock();
+        cz_proc_sleep_ms(delay);
+        cz__vfs_lock();
+        if (cz_proc_stopping()) return SQLITE_INTERRUPT;
+        if (delay<160) delay*=2;
+    }
+}
+
 /* A successful chat already owns both UTF-8 strings. Bind them in place.
  * Failed requests, demo and legacy commands still use a single row pair. */
 static bool save_chat(const chat_turn_t *t,const char *model,const char *prompt,bool failed)
 {
-    const cz_sora_state_t *s=cz_sora_state();
+    const cz_zclaw_state_t *s=cz_zclaw_state();
     sqlite3 *db=NULL;
     sqlite3_stmt *task=NULL,*event=NULL;
     bool saved=false;
     cz__vfs_lock();
-    if (sqlite3_open_v2(HISTORY,&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,NULL) ||
+    if (open_history_writer(&db) ||
         sqlite3_exec(db,schema,NULL,NULL,NULL) || sqlite3_exec(db,"BEGIN",NULL,NULL,NULL)) goto done;
     if (sqlite3_prepare_v2(db,"INSERT INTO tasks(title,status,started,model,tokens)"
         " VALUES(substr(?,1,96),?,?,?,?)",-1,&task,NULL) ||
@@ -64,13 +151,15 @@ static bool save_chat(const chat_turn_t *t,const char *model,const char *prompt,
         sqlite3_bind_int(task,2,failed?2:1);
         sqlite3_bind_int64(task,3,stamp);
         sqlite3_bind_text(task,4,model,-1,SQLITE_STATIC);
-        sqlite3_bind_int(task,5,t?t->tokens:0);
+        sqlite3_bind_int(task,5,t?t->tokens:s->request_tokens);
         if (sqlite3_step(task)!=SQLITE_DONE || sqlite3_reset(task)) goto done;
         sqlite3_int64 id=sqlite3_last_insert_rowid(db);
+        if (!save_usage(db,id,t?t->tokens:s->request_tokens,t?t->input_tokens:s->input_tokens,
+                        t?t->output_tokens:s->output_tokens)) goto done;
         for (int i=0;i<2;i++) {
             sqlite3_bind_int64(event,1,id);
             sqlite3_bind_int(event,2,i?(failed?4:1):0);
-            sqlite3_bind_text(event,3,i?cz_sora_name(t?t->speaker:s->speaker):"依頼",-1,SQLITE_STATIC);
+            sqlite3_bind_text(event,3,i?cz_zclaw_name(t?t->speaker:s->speaker):"依頼",-1,SQLITE_STATIC);
             sqlite3_bind_text(event,4,i?reply:question,-1,SQLITE_STATIC);
             sqlite3_bind_text(event,5,!t&&!strncmp(s->path,"/wt/",4)?s->path:"",-1,SQLITE_STATIC);
             sqlite3_bind_int64(event,6,stamp);
@@ -84,27 +173,27 @@ done:
     sqlite3_finalize(event);
     sqlite3_close(db);
     cz__vfs_unlock();
-    if (!saved) cz_printk("sora: cannot save history\n");
+    if (!saved) cz_printk("zclaw: cannot save history\n");
     return saved;
 }
 
-bool cz_sora_save_turns(const chat_turn_t *first,const char *model)
+bool cz_zclaw_save_turns(const chat_turn_t *first,const char *model)
 {
     return first && save_chat(first,model,NULL,false);
 }
 
-void cz_sora_record(const char *prompt,bool failed)
+void cz_zclaw_record(const char *prompt,bool failed)
 {
-    if (cz_setting_get_int("sora.history",1))
-        save_chat(NULL,cz_sora_state()->model,prompt,failed);
+    if (cz_setting_get_int("zclaw.history",1))
+        save_chat(NULL,cz_zclaw_state()->model,prompt,failed);
 }
 
 /* The agent commits each public tool result before the next inference.
  * Never keep SQLite open during network waits or a TypeScript query. */
-int cz_sora_event(int task,int kind,const char *label,const char *body,const char *path,
+int cz_zclaw_event(int task,int kind,const char *label,const char *body,const char *path,
                   const char *patch,const char *model,int tokens,bool finish)
 {
-    if (!cz_setting_get_int("sora.history",1)) return 0;
+    if (!cz_setting_get_int("zclaw.history",1)) return 0;
     sqlite3 *db=NULL;
     sqlite3_stmt *q=NULL;
     int result=-1;
@@ -121,7 +210,7 @@ int cz_sora_event(int task,int kind,const char *label,const char *body,const cha
         }
     }
     cz__vfs_lock();
-    if (sqlite3_open_v2(HISTORY,&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE,NULL) ||
+    if (open_history_writer(&db) ||
         (!task && sqlite3_exec(db,schema,NULL,NULL,NULL)) ||
         sqlite3_exec(db,"BEGIN",NULL,NULL,NULL)) goto done;
     if (!task) {
@@ -151,7 +240,10 @@ int cz_sora_event(int task,int kind,const char *label,const char *body,const cha
     sqlite3_bind_int(q,2,tokens);
     sqlite3_bind_int(q,3,finish?(kind==4?2:1):0);
     sqlite3_bind_int(q,4,task);
-    if (sqlite3_step(q)==SQLITE_DONE && !sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)) result=task;
+    if (sqlite3_step(q)!=SQLITE_DONE) goto done;
+    const cz_zclaw_state_t *s=cz_zclaw_state();
+    if (finish && !save_usage(db,task,tokens,s->input_tokens,s->output_tokens)) goto done;
+    if (!sqlite3_exec(db,"COMMIT",NULL,NULL,NULL)) result=task;
 done:
     sqlite3_finalize(q);
     sqlite3_close(db);
@@ -170,7 +262,7 @@ typedef struct {
     row_t rows[PAGE];
     int task,taskpos,pos,filter,count,first;
     char model[64];
-    int tokens;
+    int tokens,input,output;
 } list_t;
 
 static const char *col(sqlite3_stmt *q,int i)
@@ -191,6 +283,16 @@ static bool load(list_t *l)
     cz__vfs_lock();
     if (sqlite3_open_v2(HISTORY,&db,SQLITE_OPEN_READONLY,NULL)) goto done;
     if (l->task) {
+        l->input=-1;
+        if (sqlite3_prepare_v2(db,"SELECT input_tokens,output_tokens FROM task_usage WHERE task=?",-1,&q,NULL)==SQLITE_OK) {
+            sqlite3_bind_int(q,1,l->task);
+            if (sqlite3_step(q)==SQLITE_ROW) {
+                l->input=sqlite3_column_int(q,0);
+                l->output=sqlite3_column_int(q,1);
+            }
+        }
+        sqlite3_finalize(q);
+        q=NULL;
         snprintf(sql,sizeof sql,"SELECT id,kind,CASE WHEN kind IN (0,1) THEN substr(body,1,60) ELSE label END,"
                  "path,hash,length(patch),count(*) OVER(),stamp,label "
                  "FROM events WHERE task=?%s ORDER BY id LIMIT 5 OFFSET ?",filters[l->filter]);
@@ -256,7 +358,7 @@ static bool paint(list_t *l,const char *body,int top,bool patch)
 {
     bool more=false;
     static const char *filter[]={"全件","会話","変更","検証"};
-    static const char *kind[]={"依頼","返信","操作","変更","失敗","成功"};
+    static const char *kind[]={"依頼","返信","操作","変更","失敗","検証"};
     static const char *state[]={"実行","完了","失敗"};
     char buf[128];
     row_t *sel=&l->rows[l->pos%PAGE];
@@ -289,8 +391,11 @@ static bool paint(list_t *l,const char *body,int top,bool patch)
         label(234,3,84,buf,MINT,BAR);
         if (l->task) {
             snprintf(buf,sizeof buf,"#%d  %s",l->task,l->model);
-            label(6,24,159,buf,MUTED,INK);
-            if (l->tokens) {
+            label(6,24,l->input>=0?74:159,buf,MUTED,INK);
+            if (l->input>=0) {
+                snprintf(buf,sizeof buf,"in %d out %d",l->input,l->output);
+                label(82,24,164,buf,MUTED,INK);
+            } else if (l->tokens) {
                 snprintf(buf,sizeof buf,"%d tok",l->tokens);
                 label(169,24,78,buf,MUTED,INK);
             }
@@ -349,9 +454,9 @@ static bool current(row_t *r)
     return !strcmp(hex,r->hash);
 }
 
-bool cz_sora_history(void)
+bool cz_zclaw_history(void)
 {
-    if (!cz_sora_state()->busy && !cz_sora_flush())
+    if (!cz_zclaw_state()->busy && !cz_zclaw_flush())
         cz_ui_toast("履歴の保存に失敗しました",1200);
     list_t *l=cz_malloc(sizeof *l);
     if (!l) return false;
@@ -398,7 +503,7 @@ bool cz_sora_history(void)
                 if (!current(r)) { cz_ui_toast("現在の版が異なります",1200); continue; }
                 if (key==CZ_KEY_K) quit=czgit_ui_file(r->path,NULL,NULL)==CZ_GIT_QUIT;
                 else {
-                    if (cz_zcode_from_sora(r->path)) cz_ui_toast("ZCodeを開けません",1200);
+                    if (cz_zcode_from_zclaw(r->path)) cz_ui_toast("ZCodeを開けません",1200);
                     else quit=true;
                 }
             }

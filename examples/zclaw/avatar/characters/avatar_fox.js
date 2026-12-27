@@ -9,7 +9,7 @@ let glint=0;
 let expression="calm",landscape=0;
 function chatBackdrop(ctx,t){
     landscape=ctx.height;
-    if(!globalThis.soraRiverFrame?.())ctx.clear(0xf9f2df);
+    if(!globalThis.zclawRiverFrame?.())ctx.clear(0xf9f2df);
     chest();
     const k=expression;
     if(k==="think"){
@@ -107,9 +107,9 @@ function muzzle(s,yaw,pitch,m){
 // Schedule once per frame, never in the two interpolated rig key samples.
 let earDue=-1,earStart=-1,earSide=1,earGain=0,earEcho=0,earLast=-1;
 function moveEars(t){
-    if(globalThis.soraMotion===false||t<earLast||earDue<0){
+    if(globalThis.zclawMotion===false||t<earLast||earDue<0){
         earStart=-1;
-        earDue=globalThis.soraMotion===false?-1:t+1.4+randomBelow(35)*.1;
+        earDue=globalThis.zclawMotion===false?-1:t+1.4+randomBelow(35)*.1;
     }else if(t>=earDue){
         earStart=t;
         earSide=randomBelow(2)?1:-1;
@@ -338,7 +338,7 @@ export default {
     id:"avatar_fox",name:"キツネ",asset:"fox",homeX:8,chatBackdrop,label:"Build passed!",background:foxBack,fallback:fox,
     reset(){landscape=0;expression="calm";beatStart=earDue=-1},
     setExpression(key){
-        const active=globalThis.soraMotion!==false &&
+        const active=globalThis.zclawMotion!==false &&
             (key==="wink"||key==="laugh"||key==="think"||key==="focus"||key==="shock");
         beatStart=active?-2:-1;
         expression=key;

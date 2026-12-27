@@ -107,7 +107,7 @@ static void find_active(void)
 
 static bool busy(void)
 {
-    if (!cz_sora_state()->busy) return false;
+    if (!cz_zclaw_state()->busy) return false;
     ak_message(TITLE, "ZClawが作業中です。終わってから変更してください");
     return true;
 }
@@ -143,7 +143,7 @@ static char *ask(const char *what, const char *part, const char *message)
 {
     static char args[128];
     cz_stat_t st;
-    if (!cz_setting_get_int("sora.online", 1)) { ak_message(TITLE, "「AI通信」の外部通信がオフです"); return NULL; }
+    if (!cz_setting_get_int("zclaw.online", 1)) { ak_message(TITLE, "「AI通信」の外部通信がオフです"); return NULL; }
     if (cz_stat("/sd/zclaw/connect.mjs", &st)) { ak_message(TITLE, "SD に connect.mjs がありません。ZClaw の更新が必要です"); return NULL; }
     got.cap = 16384;
     got.n = 0;
@@ -453,8 +453,8 @@ static int add(void)
     memset(&cfg, 0, sizeof(cfg));
     if (v) {
         infer_url(v->host, v->api, cfg.url, sizeof(cfg.url));
-        cfg.images = v->images;
     } else if (!type_url(INFER_CHAT)) return AK_BACK;
+    cfg.images = true;
     default_name();
     if (!v && ak_input("名前", "一覧に出る名前", cfg.name, sizeof(cfg.name), false) < 0) return AK_BACK;
     if (!cfg.name[0]) default_name();

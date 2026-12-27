@@ -15,7 +15,7 @@ timeout -k 6s 240s python3 tools/avatars/avatar_cat/record.py --steam --fps 30 -
 [record.py](../../../../tools/avatars/avatar_cat/record.py) はネットワークなしの QEMU を起動し、専用 SD の設定で avatar_cat を選んで Tab で zclaw を開く。実機用 SD に撮影コードは入らない。結果は build/avatar_cat-shots/ に保存する。
 
 - sheet.png は福猫、アニメ猫、猫紳士、京劇猫面、蒸気獅子を各4方向で比較し、続けて思考6段階と回答2段階を表示する。画面左下の3ピクセルで撮影番号を照合する。画像の切り出し範囲には含まない。
-- live.mp4 は会話画面を18秒間、毎秒30回読み出す。これは表示 FPS の計測値ではない。推論の代わりにテスト用 Sora.js で表情と状態を順に指定し、通常の avatar_cat.js を動かす。
+- live.mp4 は会話画面を18秒間、毎秒30回読み出す。これは表示 FPS の計測値ではない。推論の代わりにテスト用 chat_ui.js で表情と状態を順に指定し、通常の avatar_cat.js を動かす。
 - 角度はラジアン、時刻は秒。例えば `--skins 1 2 --angles 0 1.57 --time 1.12 --no-stars` なら4枚。1回に最大32枚。出力先は `-o build/avatar_cat-detail` で変更できる。
 
 モデルと撮影条件だけを変えたときは再ビルド不要。2回目からは build/zclaw/avatar_cat-preview/ または avatar_cat-live/ の専用 SD で Oxide のキャッシュを再利用する。カーネルや JS の変更、前回の撮影の失敗で作り直す。同じビルド先、同じ撮影モードを並行起動しない。終了時は finally でエミュレータを閉じる。Windows 側から `wsl -- pgrep -af qemu-system` でも確認する。

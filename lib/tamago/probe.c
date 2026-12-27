@@ -902,7 +902,7 @@ int cz_czc_build(cz_tty_t *tty, const char *path, const char *draft, size_t leng
 int cz_oxide_query(cz_tty_t *tty, const char *src, size_t len, char *msg, size_t cap,
                    const char *kind, u32 pos, const char *filter, const char *path)
 {
-    if (console) { strlcpy(msg,"Compiler busy",cap); return 1; }
+    if (!acquire(tty)) { strlcpy(msg,"Compiler busy",cap); return 1; }
     editor_kind = kind;
     editor_position = pos;
     editor_filter = filter ? filter : "";

@@ -16,7 +16,7 @@ typedef struct {
 } row_t;
 static struct {
     cz_font_t font;
-    row_t rows[CZ_SORA_LINES+1]; /* one extra mask slides out at the top */
+    row_t rows[CZ_ZCLAW_LINES+1]; /* one extra mask slides out at the top */
     unsigned count;
     u64 start,next;
 } term;
@@ -53,7 +53,7 @@ static void raster(row_t *row,const char *text)
 
 static row_t *cached(unsigned index)
 {
-    return &term.rows[(index-1)%(CZ_SORA_LINES+1)];
+    return &term.rows[(index-1)%(CZ_ZCLAW_LINES+1)];
 }
 
 static void line(unsigned index,int y)
@@ -65,7 +65,7 @@ static void line(unsigned index,int y)
     cz_gfx_bitmap1(X,y,W,H,row->mask,color,INK,true);
 }
 
-void mini_term_sync(const cz_sora_activity_t *a,bool show,bool motion)
+void mini_term_sync(const cz_zclaw_activity_t *a,bool show,bool motion)
 {
     unsigned count=show?a->count:0;
     if (count!=term.count) {
@@ -77,8 +77,8 @@ void mini_term_sync(const cz_sora_activity_t *a,bool show,bool motion)
     if (!motion) term.start=0;
     // Resolve the two visible lines now. Never retain the agent's text or
     // a borrowed state pointer across UI events.
-    for (unsigned i=0;i<CZ_SORA_LINES && i<count;i++) {
-        unsigned index=count-i,slot=(index-1)%CZ_SORA_LINES;
+    for (unsigned i=0;i<CZ_ZCLAW_LINES && i<count;i++) {
+        unsigned index=count-i,slot=(index-1)%CZ_ZCLAW_LINES;
         row_t *row=cached(index);
         u8 result=a->result[slot];
         if (row->index==index && row->result==result) continue;

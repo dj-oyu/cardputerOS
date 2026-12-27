@@ -5,6 +5,7 @@
 #include <cz/proc.h>
 #include <cz/tgl.h>
 #include <string.h>
+#include <stdio.h>
 #include <cz/vfs.h>
 #include "../node/view.h"
 #include "io.h"
@@ -28,7 +29,7 @@ typedef struct {
     node_view_t *view;
     node_io_t io;
     const char *input;
-    bool literal, prepare, emit, stopped, reading, exiting;
+    bool tests, literal, prepare, emit, stopped, reading, exiting;
     int argc, exit_code;
     size_t limit, live, peak, stack_floor;
     u8 allocations;
@@ -285,8 +286,11 @@ static int execute_file(launch_t *r, bool *fallback)
     return rc;
 }
 
+#include "test_runner.h"
+
 static int execute(launch_t *r)
 {
+    if (r->tests) return execute_tests(r);
     char error[256] = {0};
     const char *ext = strrchr(r->input, '.');
     if (r->prepare || r->emit) {
@@ -343,6 +347,8 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
 {
     size_t limit;
     if (node_memory_limit(tty, &argc, &argv, &limit)) return 1;
+    bool tests = argc > 1 && !strcmp(argv[1], "--test");
+    if (tests && argc>3) { cz_tty_puts(tty,"Usage: node --test [directory]\n"); return 1; }
     bool literal = argc > 1 && !strcmp(argv[1], "-e");
     bool prepare = argc > 1 && !strcmp(argv[1], "--prepare");
     bool emit = argc > 1 && !strcmp(argv[1], "--prepare-bytecode");
@@ -352,8 +358,11 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
         return 1;
     }
     char path[CZ_PATH_MAX];
-    if (!literal && cz_shell_path(tty, argv[first-1], path, sizeof(path))) return 1;
-    launch_t r = {.tty = tty, .literal = literal, .prepare = prepare, .input = literal ? argv[2] : path,
+    if (tests) {
+        if (cz_shell_path(tty,argc==3?argv[2]:".",path,sizeof(path))) return 1;
+        first=argc;
+    } else if (!literal && cz_shell_path(tty, argv[first-1], path, sizeof(path))) return 1;
+    launch_t r = {.tty = tty, .tests=tests, .literal = literal, .prepare = prepare, .input = literal ? argv[2] : path,
                   .emit = emit, .limit = limit, .argc = argc - first, .argv = argv + first, .status = 1};
     if (job) run(&r);
     else {
@@ -367,7 +376,7 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
 static int foreground(cz_tty_t *t, int n, char **v) { return launch(t, n, v, false); }
 static int background(cz_tty_t *t, int n, char **v) { return launch(t, n, v, true); }
 static const cz_shell_job_t node_job = {OXIDE_STACK, background};
-CZ_SHELL_CMD_JOB(node, "node [--prepare|--prepare-bytecode] /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
+CZ_SHELL_CMD_JOB(node, "node --test [directory] | node [--prepare|--prepare-bytecode] /sd/file.ts | node -e 'script' - Oxide", foreground, &node_job);
 
 const char *oxide_entry(void);
 void oxide_frame_done(size_t collections)
@@ -464,23 +473,23 @@ const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *ou
         if (op==12) { out->text=node_view_commit(vm->view); return NULL; }
     }
 #ifdef CZ_ZCLAW
-    extern const char *sora_bridge(const char *,bool,int,int,const oxide_arg_t *,oxide_result_t *);
-    return sora_bridge(oxide_entry(),vm->view!=NULL,op,n,args,out);
+    extern const char *zclaw_bridge(const char *,node_view_t *,int,int,const oxide_arg_t *,oxide_result_t *);
+    return zclaw_bridge(oxide_entry(),vm->view,op,n,args,out);
 #else
     return op==2?NULL:"Unknown device call";
 #endif
 }
 
 #ifdef CZ_ZCLAW
-int cz_sora_run(cz_tty_t *tty,int argc,char **argv) { return launch(tty,argc,argv,true); }
+int cz_zclaw_run(cz_tty_t *tty,int argc,char **argv) { return launch(tty,argc,argv,true); }
 static int cmd_zclaw(cz_tty_t *tty, int argc, char **argv)
 {
     extern int cz_zcode_generated(const char *tree, const char *name, bool jsx);
     char *args[66] = {"node", "/sd/zclaw/make.mjs"};
-    extern bool cz_sora_ask(const char *tree, const char *text);
+    extern bool cz_zclaw_ask(const char *tree, const char *text);
     const bool ask = argc == 4 && !strcmp(argv[1], "--ask");
     if (ask || (argc == 3 && !strcmp(argv[1], "--say"))) {
-        if (cz_sora_ask(ask ? argv[2] : NULL, argv[argc - 1])) return 0;
+        if (cz_zclaw_ask(ask ? argv[2] : NULL, argv[argc - 1])) return 0;
         cz_tty_puts(tty, "zclaw: busy, switched off, or no such worktree\n");
         return 1;
     }

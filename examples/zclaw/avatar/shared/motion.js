@@ -26,7 +26,7 @@ let workerScene=null;
 
 function startBands(t,flow,jelly){
     // End the notification-mode measurement and give its two slots back.
-    soraWorkerFrame(0,0);
+    zclawWorkerFrame(0,0);
     const {Worker,copy,now}=globalThis.__czWorkers;
     const share=buffer=>{
         const result=new SharedArrayBuffer(buffer.byteLength);
@@ -39,7 +39,7 @@ function startBands(t,flow,jelly){
     const control=new SharedArrayBuffer(8*4),status=new Int32Array(control);
     const bytes=128*54*4;
     const frames=[new SharedArrayBuffer(96+bytes*3),new SharedArrayBuffer(96+bytes*3)];
-    const fps=globalThis.soraFps||15;
+    const fps=globalThis.zclawFps||15;
     const lead=fps===30?22:30,epoch=now()-lead;
     frames.forEach((buffer,band)=>new Worker("/sd/zclaw/shared/rig-worker.js",{workerData:{
         jelly,band,fps,epoch,start:t-lead/1000,control,frames:buffer,texture,tape
@@ -69,28 +69,28 @@ function startBands(t,flow,jelly){
         if(!shown)return null;
         c.drawSprite(sprite,jelly?208:158,54,128,108);
         faceFrame(anchor[1],anchor[2],anchor[3],anchor[4],anchor[5]);
-        soraWorkerFrame(shown,R(1000*(now()-epoch-(shown-1)*1000/fps)));
+        zclawWorkerFrame(shown,R(1000*(now()-epoch-(shown-1)*1000/fps)));
         return anchor;
     };
 }
 export function residentPose(t,flow,jelly,expression){
     if(c.height!==108 || expression!=="calm")return null;
-    if(typeof soraWorkerFrame==="function"){
+    if(typeof zclawWorkerFrame==="function"){
         if(++samples<78)return null;
         if(!workerScene)workerScene=startBands(t,flow,jelly);
         return workerScene();
     }
-    if(typeof soraRigFrame!=="function")return null;
+    if(typeof zclawRigFrame!=="function")return null;
     if(++samples<78)return null;
     if(!autoPose){
         flow(0);
         autoPose=new Float32Array(7);
         autoPose[0]=t;
-        soraRigFrame(jelly?19:4,autoPose.buffer,flow.tape.buffer,
+        zclawRigFrame(jelly?19:4,autoPose.buffer,flow.tape.buffer,
             jelly?art.dome:art.flame,jelly?art.tentacle:art.plume);
     }
     autoPose[0]=0;
-    soraRigFrame(0,autoPose.buffer);
+    zclawRigFrame(0,autoPose.buffer);
     if(!autoPose[0])return null;
     faceFrame(autoPose[1],autoPose[2],autoPose[3],autoPose[4],autoPose[5]);
     return autoPose;

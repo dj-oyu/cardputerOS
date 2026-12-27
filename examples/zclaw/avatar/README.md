@@ -102,7 +102,7 @@ mcp_bundles = ["companion"]
 - [shared/draw.js](shared/draw.js) は描画先の切り替え、図形、文字、色の補間を扱う。
 - [shared/portrait.js](shared/portrait.js) は avatar_sora と avatar_fox の骨格、パーツの重ね順、顔の曲面と輪郭補正を扱う。[設定例](reference/rig.md#共通の顔リグを使う) を参照。
 - [shared/motion.js](shared/motion.js) は素材の読み込み、顔の座標変換、関節、まばたき、口の開閉、ShapoGFX のキー補間を扱う。
-- [shared/city.js](shared/city.js) は時刻別の背景と吹き出し、[shared/clouds.js](shared/clouds.js) は雲の生成・移動・遮蔽、[shared/raster.js](shared/raster.js) は走査線単位の横揺れを扱う。
+- [shared/clock.js](shared/clock.js) は全員の時刻と時間帯、[shared/city.js](shared/city.js) はソラの都市背景と単独デモ用の吹き出し、[shared/clouds.js](shared/clouds.js) は雲の生成・移動・遮蔽、[shared/raster.js](shared/raster.js) は走査線単位の横揺れを扱う。
 
 キャラクターを追加するときは id、label、background、fallback を定義し、Companion.js の scenes とパネル・収録用の codes に同じ順序で登録する。素材を使う場合は parts と draw を追加する。静止背景には ID と同名の .spr を使う。動く背景を使うキャラクターは backdrop と読み込み確認用の asset を指定する。prepare は素材を読み込んだ時、reset は背景を切り替えた時に呼ばれる。
 

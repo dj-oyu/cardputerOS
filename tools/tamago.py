@@ -125,7 +125,7 @@ if tsgo:
                         "process": "process.js", "module": "module.js",
                         "./resolve.js": "resolve.js", "./package-map.js": "package-map.js",
                         "util": "util.js", "util/types": "util-types.js",
-                        "assert": "assert.js", "assert/strict": "assert-strict.js",
+                        "test": "test.js", "assert": "assert.js", "assert/strict": "assert-strict.js",
                         "async_hooks": "async-hooks.js",
                         "diagnostics_channel": "diagnostics-channel.js",
                         "./parse-args.js": "parse-args.js", "./comparisons.js": "comparisons.js",

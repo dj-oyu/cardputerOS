@@ -19,7 +19,7 @@ SIZE = 320 * 170 * 2
 
 def card(build, folder, live, steam, fps):
     src = Path("examples/zclaw/avatar/characters/avatar_cat.js").read_text()
-    marker = "    native=ctx.height===108 && globalThis.soraCatFrame?.(skin,t,yaw,stage,age);"
+    marker = "    native=ctx.height===108 && globalThis.zclawCatFrame?.(skin,t,yaw,stage,age);"
     assert src.count(marker)==1
     src = """import {readFileSync} from "node:fs";
 let start;
@@ -28,15 +28,15 @@ const shots=JSON.parse(readFileSync("/sd/zclaw/angles.json","utf8"));
     if(start===undefined)start=t;
     const n=Math.min(shots.length-1,Math.floor((t-start)/.25));
     const shot=shots[n];
-    native=globalThis.soraCatFrame(shot[0],shot[4],shot[1],shot[2],shot[3]);
+    native=globalThis.zclawCatFrame(shot[0],shot[4],shot[1],shot[2],shot[3]);
     if(!native)throw Error("avatar_cat unavailable");
     ctx.fillRect(2,100,2,1,0x38c8a8);ctx.fillRect(4,100,1,1,0xe80000+n*8);
 """)
     (folder/"avatar_cat.js").write_text(src)
     replacements = {"zclaw/characters/avatar_cat.js":folder/"avatar_cat.js"}
     if live:
-        app = Path("examples/zclaw/Sora.js").read_text()
-        marker = "    if(Sora===avatar_cat)avatar_cat.exchange(busy,performance.now()<speaking);"
+        app = Path("examples/zclaw/chat_ui.js").read_text()
+        marker = "    if(avatar.exchange)avatar.exchange(busy,performance.now()<speaking);"
         assert app.count(marker)==1
         app = app.replace("function animate(ctx,now){","let debut,previous=-1;function animate(ctx,now){")
         app = app.replace(marker, """
@@ -46,15 +46,15 @@ const shots=JSON.parse(readFileSync("/sd/zclaw/angles.json","utf8"));
     if(i!==previous){
         previous=i;
         const key=["calm","think","happy","smug","puzzled","focus","calm"][i];
-        expression.call(Sora,{key,seconds:1},performance.now());
+        expression.call(avatar,{key,seconds:1},performance.now());
         caption=[["福猫","思考中…","回答","猫紳士","京劇猫面","蒸気獅子","福猫"][i]];
     }
-    avatar_cat.exchange(i===1,i===2);
+    avatar.exchange(i===1,i===2);
 """)
         cue = "5" if steam else "sec<2?0:sec<5.6?1:sec<7.5?2:sec<10?3:sec<12.5?4:sec<16?5:6"
         app=app.replace("/*AVATAR_CAT_CUE*/",cue)
-        (folder/"Sora.js").write_text(app)
-        replacements={"zclaw/Sora.js":folder/"Sora.js"}
+        (folder/"chat_ui.js").write_text(app)
+        replacements={"zclaw/chat_ui.js":folder/"chat_ui.js"}
     extras = image.extras(build)
     for i, arg in enumerate(extras):
         dest = arg.partition("=")[2]
@@ -76,7 +76,7 @@ const shots=JSON.parse(readFileSync("/sd/zclaw/angles.json","utf8"));
         return sd, stamp, digest.hexdigest()
     stamp.unlink(missing_ok=True)
     subprocess.run([sys.executable, "tools/mkimage.py", "-B", build, "--emu", "--no-music",
-                    "--no-firmware", "--set", "sora.skin=6", "--set", f"sora.fps={fps}", "--set", "power.dim_s=0", "--set", "power.sleep_s=0",
+                    "--no-firmware", "--set", "zclaw.skin=6", "--set", f"zclaw.fps={fps}", "--set", "power.dim_s=0", "--set", "power.sleep_s=0",
                     "--extra", "lib/node/sd=tools/node", *extras, "-o", sd], check=True, timeout=90)
     return sd, stamp, digest.hexdigest()
 

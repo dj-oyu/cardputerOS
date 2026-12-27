@@ -6,7 +6,7 @@
 //   /interactions      Google Gemini; the server keeps it (previous_interaction_id)
 // Where the server keeps it only the new messages are sent, unless cfg.stateless.
 import {readFileSync} from "node:fs";
-export const speaker=globalThis.soraName||"ソラ";
+export const speaker=globalThis.zclawName||"ZClaw";
 export const persona="あなたは"+speaker+"。CardputerOSに住む、ものづくりが大好きな明るい相棒。"+
     "「〜だよ」「〜してみるね」「できた！」のような親しい話し言葉で日本語を話す。";
 export const endpoint="/sd/zclaw/inference.json";
@@ -36,15 +36,15 @@ async function* conversation(options,system,field){
     yield encoder.encode(JSON.stringify(options).slice(0,-1)+',"'+field+'":['+JSON.stringify(system));
     // CardputerOS fetch drains each upload view before the next pull.
     // Keep one ArrayBuffer throughout, without a per-chunk UTF-16 trip.
-    if(soraSession.read){
+    if(zclawSession.read){
         const bytes=new Uint8Array(8192);
         for(;;){
-            const n=soraSession.read(bytes.buffer);
+            const n=zclawSession.read(bytes.buffer);
             if(!n)break;
             yield bytes.subarray(0,n);
         }
     }else for(;;){
-        const part=soraSession();
+        const part=zclawSession();
         if(!part)break;
         yield encoder.encode(part);
     }
@@ -81,14 +81,14 @@ function answer(r){
         function:{name:o.name,arguments:o.arguments}}));
     return {choices:[{message:{role:"assistant",content:parts.map(p=>p.text??p.refusal??"").join(""),
         ...(calls.length?{tool_calls:calls}:{})},finish_reason:cut?"length":calls.length?"tool_calls":"stop"}],
-        usage:{prompt_tokens:r.usage?.input_tokens??0,completion_tokens:r.usage?.output_tokens??0,total_tokens:r.usage?.total_tokens??0}};
+        usage:{prompt_tokens:r.usage?.input_tokens,completion_tokens:r.usage?.output_tokens,total_tokens:r.usage?.total_tokens??0}};
 }
 // What the server has of a conversation: the last response, and how many of the messages came before it.
 const kept=new WeakMap(),bare=new WeakSet();
 // The chat of the kernel as messages, for the protocols that need another shape than it streams.
 function spoken(){
     let text="",part;
-    while((part=soraSession()))text+=part;
+    while((part=zclawSession()))text+=part;
     return JSON.parse("["+text.slice(1)+"]");
 }
 const parsed=a=>typeof a==="string"?JSON.parse(a||"{}"):a;
@@ -232,6 +232,18 @@ async function completions(cfg,messages,tools,timeout,session){
 // session: true streams the chat of the kernel; {last,message,again} has the response it ended with, the new question,
 // and how to stream it once more. Without tools and session the messages are a question of its own: it is not stored.
 export async function infer(cfg,messages,tools,timeout=180000,session=null){
+    const result=await request(cfg,messages,tools,timeout,session);
+    const u=result.usage;
+    const total=u?.total_tokens||(u?.prompt_tokens+u?.completion_tokens);
+    const count=Number.isSafeInteger(total)&&total>0?total:0;
+    const input=u?.prompt_tokens,output=u?.completion_tokens;
+    const split=count>0&&Number.isSafeInteger(input)&&Number.isSafeInteger(output)&&
+        input>=0&&output>=0&&input+output===count;
+    globalThis.zclawUsage?.(count,split?input:-1,split?output:-1);
+    if(count&&!u.total_tokens)u.total_tokens=count;
+    return result;
+}
+async function request(cfg,messages,tools,timeout,session){
     const kind=/^https?:\/\/[^?#]+\/(chat\/completions|responses|messages|interactions)$/.exec(cfg.url)?.[1];
     if(!kind||!cfg.model)throw Error("Invalid inference endpoint");
     if(kind==="chat/completions")return completions(cfg,messages,tools,timeout,session);

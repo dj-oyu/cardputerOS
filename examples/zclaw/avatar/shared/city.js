@@ -1,30 +1,24 @@
+import {configureClock,resetClock,updateLight,daylight,light,paintClock} from "./clock.js";
+export {period,localSeconds,fallbackClock,updateLight} from "./clock.js";
 import {createSunset} from "./raster.js";
-import {c,target,cache,bg,rect,dot,line,pill,spark,white,mixRGB,stageAtlas} from "./draw.js";
-import {setupClouds,configureWeather,advanceClouds,weather,randomBelow,covered,drawBanks,opacity,refreshTape} from "./clouds.js";
+import {c,target,cache,bg,rect,dot,line,spark,white,mixRGB,stageAtlas} from "./draw.js";
+import {setupClouds,configureWeather,advanceClouds,weather,randomBelow,covered,drawBanks,opacity} from "./clouds.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
-let baseSize=0,clockDirty=true;
-const clock=new Date();
-let minute=-1;
-export let period=1; // dawn, day, dusk, night (also used by Home)
+let baseSize=0,baseLight="",clockMinute=-1;
 let sunset=null,sunWave=0;
 // avatar_sora: the sky occupies the first offscreen surface. The second holds keyed
 // strips for the skyline (0..53), passing clouds (54..95) and speech (96..169).
-let atlas=null, sheet=null, daylight="auto", light="", nextClock=0, clockDelta=null;
+let atlas=null, sheet=null;
 let balloon="Ready to code?",showBalloon=true,captionDirty=true;
 let night=false,morning=false,evening=false,lowSun=false,sunX=0,sunY=0;
 const glints=new Int16Array(40);
-export function resetSky(){baseSize=0;nextClock=0}
+export function resetSky(){baseSize=0;resetClock()}
 export function configureSky(p){
     if(Number.isInteger(p.sunWave)&&p.sunWave>=0&&p.sunWave<=2){
         if(evening&&Boolean(sunWave)!==Boolean(p.sunWave))baseSize=0;
         sunWave=p.sunWave;
     }
-    if(Number.isFinite(p.localMs)&&p.localMs>=0&&p.localMs<86400000){
-        clockDelta=p.localMs-performance.now();nextClock=0;
-    }
-    if(["auto","morning","day","evening","night"].includes(p.daylight)){
-        daylight=p.daylight;nextClock=0;
-    }
+    configureClock(p);
     if(typeof p.balloon==="string"){
         balloon=p.balloon.slice(0,90);captionDirty=true;
     }
@@ -34,33 +28,6 @@ export function configureSky(p){
 }
 export function skyStatus(){
     return {daylight,light,balloon,visible:showBalloon,weather,sunWave};
-}
-let secondsOfDay=0;
-export function localSeconds(){
-    updateLight();
-    return secondsOfDay;
-}
-export function updateLight(){
-    const now=performance.now();
-    if(now<nextClock)return minute;
-    refreshTape(now);
-    // Oxide may run in UTC while the system clock uses a user-selected zone.
-    clock.setTime(Date.now());
-    const east=typeof soraOffsetMinutes==="number"?soraOffsetMinutes:-clock.getTimezoneOffset();
-    clock.setTime(clock.getTime()+east*60000);
-    nextClock=now+min(1000,60000-clock.getUTCSeconds()*1000-clock.getUTCMilliseconds());
-    const stamp=Math.floor(clock.getTime()/60000);
-    if(stamp!==minute){minute=stamp;clockDirty=true}
-    secondsOfDay=clockDelta===null?
-        clock.getUTCHours()*3600+clock.getUTCMinutes()*60+clock.getUTCSeconds():
-        Math.floor((now+clockDelta)/1000)%86400;
-    const hour=Math.floor(secondsOfDay/3600);
-    const next=daylight==="auto"?(hour<5||hour>=18?"night":hour<10?"morning":hour<16?"day":"evening"):daylight;
-    if(next!==light){
-        light=next;baseSize=0;
-        period=next==="morning"?0:next==="day"?1:next==="evening"?2:3;
-    }
-    return minute;
 }
 function citySky(height){
     night=light==="night";morning=light==="morning";evening=light==="evening";lowSun=morning||evening;
@@ -105,19 +72,7 @@ function citySky(height){
         dot(sx-4,sy-4,rad-1,0x302d9c);
         for(let j=0;j<65;j++)dot((j*113+9)%304,(j*j*13+j*5+9)%R(height*.7),1,j%3?0x909cff:0xb8ceff);
     }
-    clockDirty=true;
-}
-function two(n){return n<10?"0"+n:String(n)}
-function paintClock(x=6){
-    pill(x,3,116,19,3,0x68ecff);
-    pill(x+1,4,114,17,2,0x071242);
-    c.drawLabel(two(clock.getUTCMonth()+1)+"/"+two(clock.getUTCDate()),x+6,5,40,0x9ef9ff,1);
-    rect(x+49,7,1,11,0x456aa2);
-    c.drawLabel(two(clock.getUTCHours())+":"+two(clock.getUTCMinutes()),x+54,6,60,0xffffff,2);
-}
-export function fallbackClock(x){
-    updateLight();
-    paintClock(x);
+    clockMinute=-1;
 }
 function cityStrips(height){
     if(!atlas){atlas=stageAtlas();sheet=atlas.getContext("2d")}
@@ -148,11 +103,12 @@ function cityStrips(height){
         rect(i*23,54-h,19,h,shadow);
         for(let j=0;j<3;j++)rect(i*23+j*5+2,57-h,3,2,night?0x4765cc:wall);
     }
+    bloomStrips();
     setupClouds(atlas,light,sunX,sunY);captionDirty=true;
 }
 function caption(){
     target(sheet);
-    rect(0,96,132,74,0);
+    rect(0,96,132,69,0);
     const lineColor=0x64f5ff,fill=0x080e42;
     // Pixel-stepped border, with a tail pointing at the pilot.
     for(let y=0;y<55;y++){
@@ -187,6 +143,9 @@ function caption(){
         const width=zoom===2?str.length*12:[...str].reduce((n,ch)=>n+(ch.charCodeAt(0)>127?12:8),0);
         c.drawLabel(str,max(6,R((124-width)/2)),96+R((55-rows*16)/2)+i*16,112,0xf6fbff,zoom);
     }
+    captionDirty=false;
+}
+function bloomStrips(){
     // Spare atlas strips for warm horizontal and vertical bloom.
     if(morning){
         for(let j=0;j<5;j++){
@@ -196,7 +155,6 @@ function caption(){
         }
         rect(132,96,4,22,0xffedbb);
     }
-    captionDirty=false;
 }
 const sunlight=new Float32Array(20);
 const flashStart=new Float32Array(20),flashEnd=new Float32Array(20);
@@ -254,16 +212,20 @@ function dawnBloom(ctx,height){
         ctx.drawKeyed(atlas,edge,y,132,96,1,7,222*f);
     }
 }
-export function skyline(ctx,t){
-    updateLight();
+// The standalone companion owns its clock and balloon. Chat draws its own UI.
+export function skyline(ctx,t){renderSky(ctx,t,true)}
+export function cityBackdrop(ctx,t){renderSky(ctx,t,false)}
+function renderSky(ctx,t,standalone){
+    const minute=updateLight();
     const height=ctx.height;
-    if(baseSize!==height){
+    if(baseSize!==height||baseLight!==light){
+        baseLight=light;
         citySky(height);cityStrips(height);baseSize=height;
     }
     const changed=advanceClouds(height,t);
     if(changed===2)flashEnd.fill(0);
-    if(captionDirty)caption();
-    if(clockDirty){target(bg);paintClock();clockDirty=false}
+    if(standalone&&captionDirty)caption();
+    if(standalone&&clockMinute!==minute){target(bg);paintClock();clockMinute=minute}
     target(ctx);ctx.drawImage(cache,0,0,0,0,304,height);
     if(evening&&sunWave)sunset.draw(sunX,sunY,t,sunWave===1?2.65:4.6);
     if(night){
@@ -300,6 +262,7 @@ export function skyline(ctx,t){
         if(night)rect(x,y,2,3,k>.55?white:0xd58664);
         else if(k>.4)spark(x,y+2,R(k*(lowSun?2:4)),k>.85?0xfffcdb:0xaeedff);
     }
+    if(!standalone)return;
     if(showBalloon&&balloon)ctx.drawKeyed(atlas,6,min(lowSun?24:35,height-70),0,96,126,69);
     // Restore the clock over clouds and birds without a third canvas.
     ctx.drawImage(cache,6,3,6,3,116,19);

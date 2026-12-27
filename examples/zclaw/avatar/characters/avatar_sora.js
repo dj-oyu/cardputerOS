@@ -1,7 +1,7 @@
 import {c,rect,dot,line,pill,oval,text,white,orange,poly,smile} from "../shared/draw.js";
 import {faceOval,faceTrim,faceStroke,faceSprite,faceX,faceY,scale,offset} from "../shared/motion.js";
 import {createPortrait,createGesture} from "../shared/portrait.js";
-import {skyline,resetSky,fallbackClock} from "../shared/city.js";
+import {skyline,resetSky,fallbackClock,cityBackdrop} from "../shared/city.js";
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 
 function city(){
@@ -368,6 +368,7 @@ export default {
     draw(t,m,b){gesture.begin(t);portrait.draw(t,m,b)},
     drawRange(t,m,b){portrait.draw(t,m,b,range)},
     backdrop:skyline,reset:resetSky,
+    chatBackdrop:cityBackdrop,homeX:8,captionRim:0x64f5ff,
     prepare(set){
         expression="calm";
         gesture.reset();

@@ -12,6 +12,7 @@
 | 編集 | Ctrl+O → zcode → Ctrl+K、F5、メニュー | 会話から起動した場合は Esc で会話へ。単独起動ならホームへ。Ctrl+L は保存済みファイルを会話に渡す |
 | Git | 作業ファイル上で Ctrl+K → diff / add / cached / unstage / commit | ファイルメニューは呼出元に戻る。作業ファイルがなければ独立した czgit を起動 |
 | 再生 | C スケッチで F5 または空入力の Enter | Esc で呼出元へ。実行中や対象外なら再生しない |
+| できること（Tour） | 「AIに絵を頼む」の定型文は tour に保存 → Enter で再生。「AIと話す」の定型文と「自分で書く」は会話に入る | 会話では直前の作業先を外す。処理中や未確定の編集がある状態で自由入力を開いた場合は作業を維持する |
 | 設定 | Tab → 設定 → ホームとZClaw → ランチャー、スキン、描画上限、音声、AI通信、推論サーバー | 公式版の Tab はアイコン移動。会話へは ZClaw アイコンを選ぶ |
 
 ## 検査の分担
@@ -22,13 +23,17 @@
 python3 formal/check_navigation.py --paths build/nav-witness.json
 quint run formal/zclaw.qnt --main=zclaw --invariant=inv_all --max-steps=64 --max-samples=1000 --backend=typescript
 timeout -k 5s 200s python3 tests/integration/zclaw_navigation.py -B build/zclaw
-timeout -k 5s 200s python3 tests/integration/sora.py -B build/zclaw
+timeout -k 5s 1000s python3 tests/integration/sora.py -B build/zclaw
+# -D CZ_OXIDE_METRICS を付けたビルドで起動時間を比較
+timeout -k 5s 2200s python3 tests/integration/zclaw_bytecode.py -B build/zclaw --compare
 ```
 
+- `tests/integration/zclaw_tour.py` はゼリーを選択した新規 SD で、絵の依頼、再生、質問、自由入力を確認する。推論のみ端末内の模擬サーバーで代替する。
 - 静的検査は遷移表から呼び出し元、ランチャー、権限を含む状態を幅優先探索する。すべての項目へ到達し、強制 Home を使わず会話に戻る経路が少なくとも一つあることを検査する。JSON の各経路は画面名・操作・到着画面の組で、操作を再現する際の最短例になる。
 - Quint は Home 割り込みとバックグラウンド完了を混ぜ、復帰先、承認、起動前入力、ランチャーごとの Tab をサンプリング検査する。モデルはファイルの有無、通信結果、メニューの選択を抽象化している。具体的なキーの取りこぼしや表示時間は QEMU で確認する。
-- `zclaw_navigation.py` は専用 SD を3回起動し、読み込み中のショートカット、作業先、履歴、ランチャー切り替えと保存を検査する。画像とログはビルド内の `navigation/` に保存する。`sora.py` は端末内のテスト用サーバー、SKK 辞書、作業ツリーを使い、編集の最終結果まで確認する。音声、推論先、スケッチにはそれぞれ `zclaw_voice.py`、`zclaw_infer.py`、`zclaw_sketch.py` がある。
+- `zclaw_bytecode.py` は新規 SD で全員を開き、起動時のキャッシュ利用と実際に読んだバイトコードのサイズを検査する。`--compare` を付けると同じ専用 SD から .oxb、続いて .oxc を外し、各条件で起動から初回描画までを測る。
+- `zclaw_navigation.py` は事前生成を省いた専用 SD を3回起動し、読み込み中のショートカット、作業先、履歴、ランチャー切り替えと保存を検査する。画像とログはビルド内の `navigation/` に保存する。`sora.py` は端末内のテスト用サーバー、SKK 辞書、作業ツリーを使い、編集の最終結果まで確認する。音声、推論先、スケッチにはそれぞれ `zclaw_voice.py`、`zclaw_infer.py`、`zclaw_sketch.py` がある。
 
 ## アバターを追加するとき
 
-ファイルと JS の ID は `avatar_名前`、C は `SKIN_名前` とする。表示名は `include/cz/zclaw.h` の `CZ_SORA_SKINS` で定義する。SD の既存設定を引き継ぐため enum と `Sora.js` の配列は同じ順序を保ち、末尾に追加する。アセット名を変更した場合は SD の ZClaw ファイルとカーネルを対で更新する。
+ファイルと JS の ID は `avatar_名前`、C は `SKIN_名前` とする。表示名は `include/cz/zclaw.h` の `CZ_ZCLAW_SKINS` で定義する。設定値はこの表の位置なので、新しいキャラは末尾に追加し、ui/ に同名の起動ファイルを置く。初期挨拶、時計、ページ送りは chat_ui.js で全員共通。キャラは homeX と必要に応じて captionRim、clockX を指定する。chatBackdrop には文字や吹き出しを描き込まない。アセット名を変更した場合は SD の ZClaw ファイルとカーネルを対で更新する。

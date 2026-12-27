@@ -344,14 +344,14 @@ for(const [key,count] of [["think",4],["focus",6],["shock",1]]){
     fox.setExpression("calm");
     assert.deepEqual(forepaws(42),resting);
 }
-globalThis.soraMotion=false;
+globalThis.zclawMotion=false;
 fox.setExpression("wink");
 assert.deepEqual(forepaws(42),resting);
 assert.deepEqual(forepaws(42.9),resting);
 fox.setExpression("think");
 assert.deepEqual(forepaws(43),resting);
 assert.deepEqual(forepaws(43.15),resting);
-delete globalThis.soraMotion;
+delete globalThis.zclawMotion;
 fox.reset();
 console.log("avatar_fox desk strikes at 15/30/60 Hz and gesture replacement passed");
 // Local ear keys exclude the head's changing roll. Even the longest
@@ -363,10 +363,10 @@ for(let i=0;i<225;i++){
     if(delta>.08 && i-lastFlick>=15){flicks++;lastFlick=i}
 }
 assert.ok(flicks>=2 && flicks<=6);
-globalThis.soraMotion=false;
+globalThis.zclawMotion=false;
 forepaws(60);
 assert.ok(Math.abs(bones[15]-.10)<.001&&Math.abs(bones[27]+.10)<.001);
-delete globalThis.soraMotion;
+delete globalThis.zclawMotion;
 fox.reset();
 console.log("avatar_fox intermittent ear motion and pause passed");
 
@@ -463,7 +463,7 @@ console.log("Six chat skins, four lighting periods and twelve expressions passed
 // A avatar_cat expression may expire while the fan or the reply is still on screen.
 {
     let skin;
-    globalThis.soraCatFrame=id=>{skin=id;return true};
+    globalThis.zclawCatFrame=id=>{skin=id;return true};
     try{
         cat.exchange(true,false);
         ctl.call(cat,{key:"think"},0);
@@ -485,7 +485,7 @@ console.log("Six chat skins, four lighting periods and twelve expressions passed
         cat.backdrop(lcd,31);
         assert.equal(skin,0);
     }finally{
-        delete globalThis.soraCatFrame;
+        delete globalThis.zclawCatFrame;
     }
 }
 
@@ -611,11 +611,11 @@ for(const scene of [jelly,fire]){
     for(let i=0;i<1200;i++){
         if(i%100===0)scene.setExpression(keys[i/100]);
         if(scene===fire&&i===0){
-            globalThis.soraMotion=true;
-            globalThis.soraEditing=()=>false;
+            globalThis.zclawMotion=true;
+            globalThis.zclawEditing=()=>false;
         }
-        if(scene===fire&&i%100===10)globalThis.soraEditing=()=>true;
-        if(scene===fire&&i%100===75)globalThis.soraEditing=()=>false;
+        if(scene===fire&&i%100===10)globalThis.zclawEditing=()=>true;
+        if(scene===fire&&i%100===75)globalThis.zclawEditing=()=>false;
         meshes=leftTufts=rightTufts=0;
         drawScene(scene,lcd,i/30,0);
         assert.equal(meshes,scene===jelly?7:19);
@@ -647,7 +647,7 @@ for(const scene of [jelly,fire]){
         }
     }
     assert.equal(buffers.size,scene===jelly?7:2);
-    if(scene===fire){delete globalThis.soraMotion;delete globalThis.soraEditing}
+    if(scene===fire){delete globalThis.zclawMotion;delete globalThis.zclawEditing}
     console.log(scene.id,"1200 poses, mesh orientation and buffer reuse passed");
 }
 lcd.drawSpriteMesh=check;
@@ -730,11 +730,11 @@ for(const key of ["shock","laugh","wink"]){
     checkGlow(1.81,0x9c3a0b);
     checkGlow(1.94,0x9c3a0b);
 }
-globalThis.soraMotion=false;
+globalThis.zclawMotion=false;
 crt.setExpression("shock");
 checkGlow(2,0x9c3a0b);
 checkGlow(2.13,0x9c3a0b);
-delete globalThis.soraMotion;
+delete globalThis.zclawMotion;
 console.log("avatar_denjiro glow peak, decay, hold and pause passed");
 
 // The single reflection stays fixed while the face moves.
@@ -777,9 +777,9 @@ for(const time of ["morning","day","evening","night"]){
     const {pixels}=pane;
     for(let i=4;i<pixels.length;i+=4)
         assert.ok(Math.max(pixels[i],pixels[i+1],pixels[i+2])<=pixels[i+3]);
-    globalThis.soraMotion=false;
+    globalThis.zclawMotion=false;
     assert.deepEqual(tubeFrame(10),[mask,pane]);
-    delete globalThis.soraMotion;
+    delete globalThis.zclawMotion;
 }
 assert.equal(windows.size,4);
 console.log("avatar_denjiro rolling band, vignette, fixed glass, four periods and pause passed");

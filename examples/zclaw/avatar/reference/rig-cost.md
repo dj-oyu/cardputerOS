@@ -62,7 +62,7 @@ QEMU のゲスト時計で測る。単位は µs。各起動で10フレームを
 
 続く[ローカルタイマーでの自走試験](rig-auto.md)で、毎フレームの起床要求を省いた場合を比較した。以下はその比較元となる通知式の実験。
 
-`tests/oxide/rig_shared.h` は `/sd/zclaw/Sora.js` の304×108のクラゲと焚火に限った試作。上の再生ベンチとは切り替えて使う。`CZ_RIG_BENCH` を外し、代わりに `-D CZ_POOL_RESIDENT -D CZ_RIG_SHARED` を指定する。同じSDでスキン2と5を順に開き、各画面でマウント後7秒以上待ってからEscで戻る。通常版ではこれらの実験用フラグを外す。
+`tests/oxide/rig_shared.h` は `/sd/zclaw/ui/avatar_sora.js` の304×108のクラゲと焚火に限った試作。上の再生ベンチとは切り替えて使う。`CZ_RIG_BENCH` を外し、代わりに `-D CZ_POOL_RESIDENT -D CZ_RIG_SHARED` を指定する。同じSDでスキン2と5を順に開き、各画面でマウント後7秒以上待ってからEscで戻る。通常版ではこれらの実験用フラグを外す。
 
 1. 既存の背景キャッシュからCanvasの作業面を全更新する。JSが生成したメッシュ頂点だけを毎回固定領域にコピーし、テクスチャは起動中不変とする。クラゲの6本の触手は1枚を共有する。
 2. 常駐2コアは起床後に世代番号を読み、同じRGB565作業面の別々の行に直接描く。帯を横切る三角形も同じ頂点と絶対座標を参照する。終了時刻に基づき次回の境界を最大3行調整する。各コアは完了番号をreleaseで公開後、次の起床まで休止する。待機状態に入っていない場合はその回を直列描画する。
@@ -87,5 +87,5 @@ QEMU のゲスト時計で測る。単位は µs。各起動で10フレームを
 ## 再生ベンチの再現
 
 1. OS ルートで `python3 tools/build.py -B build/soraperf -j4 --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW -D CZ_IME_SKK -D CZ_FRAME_STATS -D CZ_OXIDE_METRICS -D CZ_RIG_BENCH` を実行する。テスト専用の静的領域を使うため単一プレビューで実行する。
-2. [会話画面の準備](../README.md) を済ませたSDイメージを使う。QEMU のシェルで `node --prepare-bytecode /sd/zclaw/Sora.js` を実行。ランチャーで `cfg set sora.skin 2` を送り、Tab で開く。`RB_DONE ok=1` が出たら Esc で戻る。番号5でも繰り返す。QEMU は制限時間を設定して起動し、終了を確認する。
+2. [会話画面の準備](../README.md) を済ませたSDイメージを使う。QEMU のシェルで `node --prepare-bytecode /sd/zclaw/ui/avatar_sora.js` を実行。ランチャーで `cfg set zclaw.skin 2` を送り、Tab で開く。`RB_DONE ok=1` が出たら Esc で戻る。番号5でも繰り返す。QEMU は制限時間を設定して起動し、終了を確認する。
 3. 起動ごとのシリアルログを `node tests/oxide/rig_bench.mjs run1.log run2.log run3.log` に渡す。[集計CSV](rig-cost.csv) は各起動の中央値、p95、全仕事が異なるコアに載った回数（31回中）をそれぞれ起動間で中央値にしたもの。先頭列は元のボーン数で19がクラゲ、4が焚火。通常ビルドでは `CZ_RIG_BENCH` を外す。

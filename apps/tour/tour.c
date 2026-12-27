@@ -13,34 +13,35 @@
 #include <string.h>
 #include "tour.h"
 
-#define TREE "tour"                     /* the worktree Sora draws in, without asking */
+#define TREE "tour"                     /* the worktree ZClaw draws in, without asking */
 #define ROW 18
 #define ROWS 6
 #define COLS 52                         /* an output page in cz_font_6x8 */
 #define LINES 12
 
-static const char *const sora_draw[] = {
+static const char *const draw_prompts[] = {
     "鼓動するハートをシェーダーで描いて",
     "夜の街の窓明かりをシェーダーで描いて",
     "色の違う立方体が3つ並んで回る3Dを描いて",
 };
-static const char *const sora_talk[] = {
+static const char *const talk_prompts[] = {
     "あなたは何ができるの？",
     "気分転換になることを1つ教えて",
     "シェーダーって何？ 短く教えて",
 };
 
-static bool fire(void), cube(void), edit(void), draw_ask(void), talk(void), python(void), sound(void), state(void), keys(void);
+static bool claw_keys(void), fire(void), cube(void), edit(void), draw_ask(void), talk(void), python(void), sound(void), state(void), keys(void);
 typedef struct { const char *title, *what, *more; bool (*go)(void); const char *needs; } item_t;
 static const item_t all[] = {
     { "炎を見る", "計算だけで描く炎。1画素ずつ GPU が色を決めます。", "Esc で戻る  Tab で速さの表示を切り替え", fire, NULL },
     { "立方体を回す", "OpenGL の C プログラムを本体で翻訳して動かします。", "Esc で戻る  Space で一時停止", cube, NULL },
     { "炎のプログラムを変えてみる", "エディタが開きます。数字を1つ変えて F5 (Fn+5)。", "元に戻すには /sd/tour/fire.c を消してください", edit, "zcode" },
-    { "AIに絵を頼む", "AI が書いて試します。できたら Enter で再生。", "通信を使います  /wt/tour に確認なしで保存", draw_ask, "zclaw" },
+    { "AIに絵を頼む", "例を選んで送信。完成後は空欄で Enter 再生。", "通信を使います  /wt/tour に確認なしで保存", draw_ask, "zclaw" },
     { "AIと話す", "質問の例を選ぶと、そのまま送ります。", "通信を使います", talk, "zclaw" },
     { "Python を動かす", "マンデルブロ集合を文字で描きます。", "Python アプリでは自分で1行ずつ試せます", python, NULL },
     { "音を鳴らす", "短い音階を鳴らします。音量は Fn+S と Fn+D。", "曲は Music アプリで  WAV MP3 FLAC", sound, NULL },
     { "本体の状態を見る", "電池とメモリを調べる命令を実行します。", "Terminal アプリで同じ命令が使えます", state, NULL },
+    { "ZClawの操作", "会話・作業先・ホームのキーを確認します。", "説明だけです。通信しません。", claw_keys, "zclaw" },
     { "よく使うキー", "ホームへの戻り方や、矢印、音量、明るさ。", "", keys, NULL },
 };
 static const item_t *items[CZ_ARRAY_SIZE(all)];
@@ -152,18 +153,21 @@ static bool ask(const char *title, const char *const *list, int n, bool draws)
     names[n] = "自分で書く";
     const int i = cz_ui_menu(title, names, n + 1, 0);
     if (i < 0) return !cz_ui_should_quit();
-    if (i == n) return cz_app_launch("zclaw", NULL) != 0;
+    if (i == n) return cz_app_launch("zclaw", draws ? NULL : "talk") != 0;
     char line[256];
     open_page(title);
     if (draws) {
         cz_stat_t st;
         /* A branch of its own: main may be in use by another worktree. */
-        if (cz_stat("/wt/" TREE, &st) &&
-            (run("czgit branch " TREE " main", false) != 0) + (run("czgit checkout " TREE " " TREE, false) != 0) &&
-            cz_stat("/wt/" TREE, &st)) {
-            run("czgit init", false);
-            run("czgit branch " TREE " main", false);
-            run("czgit checkout " TREE " " TREE, false);
+        if (cz_stat("/wt/" TREE, &st)) {
+            if (run("czgit branch " TREE " main", false) && run("czgit checkout " TREE " " TREE, false)) {
+                if (!run("czgit init", false)) run("czgit branch " TREE " main", false);
+            }
+            if (cz_stat("/wt/" TREE, &st)) run("czgit checkout " TREE " " TREE, false);
+            if (cz_stat("/wt/" TREE, &st)) {
+                cz_ui_message("ZClaw", "/wt/tour を作れません。czgitの作業先と空き枠を確認してください。");
+                return true;
+            }
         }
         snprintf(line, sizeof(line), "zclaw --ask " TREE " '%s'", list[i]);
     } else snprintf(line, sizeof(line), "zclaw --say '%s'", list[i]);
@@ -171,8 +175,8 @@ static bool ask(const char *title, const char *const *list, int n, bool draws)
     cz_ui_message("ZClaw", "送れませんでした。作業中か、設定で ZClaw がオフです。");
     return true;
 }
-static bool draw_ask(void) { return ask("AIに絵を頼む", sora_draw, CZ_ARRAY_SIZE(sora_draw), true); }
-static bool talk(void) { return ask("AIと話す", sora_talk, CZ_ARRAY_SIZE(sora_talk), false); }
+static bool draw_ask(void) { return ask("AIに絵を頼む", draw_prompts, CZ_ARRAY_SIZE(draw_prompts), true); }
+static bool talk(void) { return ask("AIと話す", talk_prompts, CZ_ARRAY_SIZE(talk_prompts), false); }
 
 static bool python(void)
 {
@@ -202,6 +206,50 @@ static bool state(void)
     return wait_key(paint_page);
 }
 
+static void key_rows(const char *const k[][2], u32 count)
+{
+    const cz_theme_t *t = cz_theme();
+    for (u32 i = 0; i < count; i++) {
+        cz_gfx_text(8, 36 + (int)i * 18, k[i][0], &cz_font_8x16, t->ok, t->bg);
+        cz_gfx_text(108, 36 + (int)i * 18, k[i][1], &cz_font_8x16, t->fg, t->bg);
+    }
+    cz_gfx_present();
+}
+static bool claw_keys(void)
+{
+    static const char *const titles[] = {"会話 1/3", "作業 2/3", "ホームと画像 3/3"};
+    static const char *const rows[][7][2] = {
+        {
+            {"上 / 下", "返信を手動でスクロール"}, {"Fn+F / X", "上 / 下の入力"},
+            {"Ctrl+J", "SKKで日本語入力"}, {"q / l", "かな切替 / 英数に戻る"},
+            {"Space", "読みを変換・次の候補"}, {"Enter", "確定後、もう一度で送信"},
+            {"Esc", "変換取消・停止・戻る"}
+        }, {
+            {"Ctrl+W", "作業先を選択・空欄で解除"}, {"Shift+Tab", "権限を切り替え"},
+            {"y / n", "許可 / 拒否（左右で詳細）"}, {"Ctrl+H", "会話と作業の履歴"},
+            {"Ctrl+K", "czgitで差分を確認"}, {"Ctrl+O", "ZCodeで開く"},
+            {"F5 (Fn+5)", "スケッチ再生・空欄Enterも"}
+        }, {
+            {"Tab", "分割ホームと会話を往復"}, {"Fn+L / M", "ホームで返信を上下に読む"},
+            {"上 / 下", "ホームでアプリを選ぶ"}, {"Esc", "画像を閉じる（自動30秒）"},
+            {"Esc", "読み上げ・処理を止める"}, {"設定 > 音量", "ZClawの読み上げを選ぶ"},
+            {"? + Enter", "会話で操作を確認"}
+        }
+    };
+    int at_page = 0;
+    cz_ui_event_t ev;
+    for (;;) {
+        header(titles[at_page], "左右 切替  Esc 戻る");
+        key_rows(rows[at_page], CZ_ARRAY_SIZE(rows[0]));
+        int type = cz_ui_get_event(&ev, -1);
+        if (type == CZ_UI_EV_QUIT) return false;
+        if (type != CZ_UI_EV_KEY || ev.key.action != CZ_KEY_PRESSED) continue;
+        if (ev.key.code == CZ_KEY_ESC) return true;
+        int dir = ev.key.code == CZ_KEY_LEFT ? -1 : ev.key.code == CZ_KEY_RIGHT ? 1 : 0;
+        int n = CZ_ARRAY_SIZE(rows);
+        at_page = (at_page + n + dir) % n;
+    }
+}
 static void paint_keys(void)
 {
     static const char *const k[][2] = {
@@ -210,13 +258,8 @@ static void paint_keys(void)
         { "Fn + S / D", "音量を下げる / 上げる" }, { "Fn + U / I", "暗くする / 明るくする" },
         { "Fn + 数字", "F1 から F10" },
     };
-    const cz_theme_t *t = cz_theme();
     header("よく使うキー", "Esc 戻る");
-    for (u32 i = 0; i < CZ_ARRAY_SIZE(k); i++) {
-        cz_gfx_text(8, 36 + (int)i * 18, k[i][0], &cz_font_8x16, t->ok, t->bg);
-        cz_gfx_text(108, 36 + (int)i * 18, k[i][1], &cz_font_8x16, t->fg, t->bg);
-    }
-    cz_gfx_present();
+    key_rows(k, CZ_ARRAY_SIZE(k));
 }
 static bool keys(void) { paint_keys(); return wait_key(paint_keys); }
 

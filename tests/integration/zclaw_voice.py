@@ -1,4 +1,4 @@
-"""Sora reads her replies aloud (setting sora.voice): random voice models, a mock webhook.  A reply is said to its end; Esc
+"""Sora reads her replies aloud (setting zclaw.voice): random voice models, a mock webhook.  A reply is said to its end; Esc
 stops the voice, then gives up a request that is still waiting, and only then leaves the chat; a new message silences the
 last reply; the memory comes back."""
 import argparse
@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     (t / "server.mjs").write_text(SERVER, encoding="utf-8")
     (t / "config.json").write_text('{"url":"http://127.0.0.1:42617/webhook","agent":"a"}')
     subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", b, "--emu", "--no-music", "--no-firmware",
-                    "--set", "power.dim_s=0", "--set", "power.sleep_s=0", "--set", "sora.voice=two",
+                    "--set", "power.dim_s=0", "--set", "power.sleep_s=0", "--set", "zclaw.voice=two",
                     "--extra", f"{t}/server.mjs=server.mjs", "--extra", f"{t}/config.json=zclaw/config.json",
                     "--extra", f"{t}/yomi.gguf=system/models/chibi-yomi-int4.gguf",
                     "--extra", f"{t}/tts.gguf=system/models/chibi-tts-int4.gguf", "-o", t / "card.img"],

@@ -31,18 +31,18 @@ The [ZClaw build](../examples/zclaw/README.md) starts with a Japanese app list a
 A long message from Sora scrolls by itself; **Fn+L** / **Fn+M** (Page Up / Page Down) scroll it by hand.
 Use **Tab** to switch between Home and chat. **Ctrl+J** starts SKK. Type
 `Nihongo`, press Space for candidates, Enter to accept 日本語, then Enter to send.
-Tab leaves the request running. The latest reply appears on Home. Use left
-and right for longer answers. Type `?` for help. Press **y** or **n** once
+Tab leaves the request running. The latest reply appears on Home. In chat, use **Up / Down** (Fn+F / Fn+X) to scroll longer answers.
+Left / Right navigates approval details. Type `?` for help. Press **y** or **n** once
 at a confirmation prompt. Enter never confirms a permission request.
 Settings → H changes the layout, ZClaw access, reply visibility and motion.
 In Settings → Home, choose スキン to change the companion on Home and
 in chat. Left/right steps through the list, Enter opens all seven choices.
 This keeps the same agent, permissions and conversation.
-On Home, the A2 fox winks and beckons on returning to idle. Its paws tap
-the terminal alternately while thinking and editing. The A3 jellyfish
+On Home, the fox winks and beckons on returning to idle. Its paws tap
+the terminal alternately while thinking and editing. The jellyfish
 pulses and trails six tentacles, with moving highlights in its violet eyes.
-The B3 rabbit teacher adjusts her glasses while thinking and taps
-the terminal while editing. D3 shows a smiling wireframe cat. Its eyes open and the forehead
+The rabbit teacher adjusts her glasses while thinking and taps
+the terminal while editing. Another skin shows a smiling wireframe cat. Its eyes open and the forehead
 jewel lights up while thinking. Its whiskers tap the terminal while editing.
 The terminal under Sora automatically follows the two latest tool summaries
 in the current request.
@@ -57,7 +57,7 @@ Keys are stored unencrypted on the SD card and are masked while you type (Tab sh
 spending limit. HTTPS servers are checked against the certificates in `/sd/system/certs`, which the card has. Details: [examples/zclaw/README.md](../examples/zclaw/README.md).
 The dictionary is spelled `/sd/zcode.skk`.
 
-**返事を読み上げる** on that page (off at first) lets Sora read her replies aloud with the voice `mio` or `yamato`, in the chat and on
+**ZClawの読み上げ** on that page or under Sound (off at first) reads replies aloud with the voice `mio` or `yamato`, in the chat and on
 Home; choosing one plays a sample. It needs the speech models on the card (see `say` under the shell commands). **Esc** in the chat or on
 Home first stops the voice, then gives up a request she is still working on (it asks first while she develops), and only
 with neither leaves the chat. Tab still leaves a request running. Sending the next message also silences the last reply.
@@ -1859,7 +1859,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
 | `tts.model` | (empty) | path of the voice model for `say`; empty: `/sd/system/models/chibi-tts-int4.gguf` |
 | `tts.voice` | (empty) | the voice of `say`: `yamato` or `mio`; empty: the model's first |
-| `sora.voice` | (empty) | the voice that reads Sora's replies aloud (ZClaw builds); empty: none; Settings > Home / ZClaw > *返事を読み上げる* |
+| `zclaw.voice` | (empty) | the voice that reads ZClaw replies aloud (ZClaw builds); empty: none; Settings > Home / ZClaw > *ZClawの読み上げ* |
 | `usb.host` | 1 | USB host mode (wired LAN, USB-A) when the USB switch is on Host at boot |
 | `camera.photo_size` | 0 | Camera app photo size: 0 = full (1280x960), 1 = half, 2 = quarter (the app's **Tab** key) |
 | `camera.hflip` / `camera.vflip` | 0 | mirror / turn the camera image upside down |

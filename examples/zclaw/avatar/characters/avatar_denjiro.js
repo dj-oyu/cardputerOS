@@ -2,7 +2,7 @@ import {H,c,bg,rect,dot,line,oval,text,white,orange} from "../shared/draw.js";
 import {beginPose,faceOval as ovalBase,faceStroke as strokeBase,faceShape,faceX,faceY,offset,scale} from "../shared/motion.js";
 import {createPortrait} from "../shared/portrait.js";
 import {broadcast,tune} from "../shared/cztv.js";
-import {period,localSeconds} from "../shared/city.js";
+import {period,localSeconds} from "../shared/clock.js";
 import {randomBelow} from "../shared/clouds.js";
 const {sin,cos,abs,round:R,max,min}=Math;
 const amber=0xff9641,cream=0xfff4da;
@@ -77,7 +77,7 @@ function reflectRoom(){
 const rows=79,tailRows=35;
 let hum=null,tail=null,phaseRow=-1;
 function humBar(t){
-    if(typeof soraMotion!=="undefined"&&!soraMotion)return;
+    if(typeof zclawMotion!=="undefined"&&!zclawMotion)return;
     if(!hum){
         hum=new Uint32Array(1+2*rows);
         hum[0]=(rows<<16)|2;
@@ -131,7 +131,7 @@ function backdrop(ctx,t){
     rect(2,18,300,87,0x220c08);
     rect(5,20,294,83,0x170809);
     rect(9,22,286,79,glass[period]);
-    const moving=typeof soraMotion==="undefined"||soraMotion;
+    const moving=typeof zclawMotion==="undefined"||zclawMotion;
     broadcast(ctx,bg,tune(localSeconds(),moving),moving?t:0);
     for(let i=0;i<5;i++)rect(261+i*7,93,5,2,0x6a2c16);
 }
@@ -226,7 +226,7 @@ let flashAt=-1,exposure=0;
 function updateGlow(t){
     if(flashAt===-2)flashAt=t;
     const elapsed=t-flashAt;
-    if(flashAt<0||elapsed<0||elapsed>=.8||typeof soraMotion!=="undefined"&&!soraMotion){
+    if(flashAt<0||elapsed<0||elapsed>=.8||typeof zclawMotion!=="undefined"&&!zclawMotion){
         flashAt=-1;
         exposure=0;
         return;
@@ -376,7 +376,7 @@ function draw(t,m,blink){
     advanceGlass(t);
     updateGlow(t);
     // After thinking, bring the pupils back to the user.
-    if(returnAt===-2)returnAt=typeof soraMotion!=="undefined"&&!soraMotion?-1:t;
+    if(returnAt===-2)returnAt=typeof zclawMotion!=="undefined"&&!zclawMotion?-1:t;
     const away=expression==="think"?1:returnAt<0?0:max(0,1-(t-returnAt)/.33);
     look=6*away+(1-away)*(1.2*sin(1.48*t)+gazeShift);
     portrait.draw(t,m*(.75+.45*sin(21*t)),blink);
@@ -392,7 +392,7 @@ function draw(t,m,blink){
 }
 
 export default {
-    id:"avatar_denjiro",name:"でんじろう",label:"Talking...",background:crt,fallback:face,
+    id:"avatar_denjiro",captionRim:0xffaa62,name:"でんじろう",label:"Talking...",background:crt,fallback:face,
     homeX:192,backdrop,draw,setExpression(key){
         returnAt=expression==="think"&&key!=="think"?-2:-1;
         if(key!==expression)

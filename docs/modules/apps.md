@@ -423,8 +423,8 @@ approval gate. Home caches three 96×13 one-bit masks in a separate ring.
 The outgoing line survives only as pixels while the two new rows slide up.
 The launcher never polls history, parses tool JSON or opens a JS VM.
 Update the firmware, home.bin and agent.mjs together.
-The persisted `sora.skin` number selects B1, A2, A3, B3, C1, C4 or D3 in
-that order. The native Home widget and the Sora.js view share this selection.
+The persisted `zclaw.skin` number selects B1, A2, A3, B3, C1, C4 or D3 in
+that order. The native Home widget and the chat_ui.js view share this selection.
 The alternative Home characters share the ShapoGFX rig bridge. A2 downsamples
 the four chat sprites for its head, ears, forearm and paws into the Home atlas
 on entry. Cards missing those layers retain the primitive fox. The six bones

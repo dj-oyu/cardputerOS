@@ -87,7 +87,7 @@ static void cat_mask(cz_shapo_t *g,int x,int y,int sway,int wave,bool closed,boo
     triangle(g,x+sway,y+5,2,-2,0,gold);
 }
 
-static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int sway,u16 accent)
+static void head(cz_shapo_t *g,enum cz_zclaw_skin skin,int x,int y,int wave,int sway,u16 accent)
 {
     const u16 cream=RGB(255,244,210), white=RGB(255,253,248);
     if (skin==SKIN_DENJIRO) {
@@ -166,7 +166,7 @@ static int glass_motion(u64 t,int *spacing,int *gaze)
     return CZ_CLAMP(6-(int)(.5f+5*waist),1,6);
 }
 
-static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
+static void face(cz_shapo_t *g,enum cz_zclaw_skin skin,float r[4][12],u64 t,
                  int sway,u16 accent,bool closed,bool think,bool nod,bool worry)
 {
     const bool dark=skin==SKIN_DENJIRO;
@@ -230,7 +230,7 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
 #include "mini_rabbit.h"
 #include "mini_bon.h"
 
-void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
+void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_zclaw_skin skin,u64 t,
                     bool think,bool type,bool nod,bool worry,bool sleep)
 {
     cz_shapo_t *g=cz_shapo_screen();

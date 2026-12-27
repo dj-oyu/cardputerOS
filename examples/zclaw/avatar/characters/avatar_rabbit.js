@@ -1,7 +1,7 @@
 import {c,bg,cache,rect,dot,line,pill,oval,text,smile} from "../shared/draw.js";
 import {decodeMotion} from "../shared/avatar_rabbit-motion.js";
 import {readFileSync} from "node:fs";
-import {period} from "../shared/city.js";
+import {period} from "../shared/clock.js";
 const {sin,cos,min,max,PI}=Math;
 const blue=0x0825bd;
 const white=0xffffff;

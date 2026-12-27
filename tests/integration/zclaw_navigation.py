@@ -36,9 +36,12 @@ def run(card, name, keys, split, mounted):
 
 with tempfile.TemporaryDirectory(dir=build) as tmp:
     image = Path(tmp) / "nav.img"
-    subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", build, "--emu", "--no-firmware",
+    source, dictionary = Path(tmp) / "dic", Path(tmp) / "test.skk"
+    source.write_bytes(";; okuri-nasi entries.\nにほんご /日本語/\n".encode("euc_jp"))
+    subprocess.run([sys.executable, "apps/zcode/skk_pack.py", source, dictionary], check=True)
+    subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", build, "--emu", "--no-precompile", "--no-firmware",
                     "--no-music", "--set", "power.dim_s=0", "--set", "power.sleep_s=0",
-                    "--set", "sora.skin=4", "-o", image], check=True)
+                    "--dictionary", dictionary, "--set", "zclaw.online=0", "--set", "zclaw.skin=4", "-o", image], check=True)
     cold = run(image, "split",
                "key TAB; waitnew app zclaw started; sleep 0.5; shot @loading.png; key TAB+shift; key o+ctrl; "
                "wait UI mounted; sleep 0.8; shot @avatar.png; key w+ctrl; sleep 0.6; shot @workspace.png; "
@@ -48,10 +51,19 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
                "key UP; "*4 + "key ENTER; sleep 0.4; shot @selector.png; key UP; key ENTER; sleep 0.5; " +
                back, 0, 1)
     assert "app launcher started" not in cold.split("app zclaw started", 1)[1].split("UI mounted", 1)[0]
+    cache = mkimage.sd_read(str(image), "/zclaw/ui/avatar_denjiro.js.oxc")
+    assert cache and b"/zclaw/chat_ui.js" in cache
+    assert set(re.findall(rb"/zclaw/characters/(avatar_[a-z]+)\.js", cache)) == {b"avatar_denjiro"}
     # This image sorts ZClaw first. Tab must move the selection, not launch it.
     classic = run(image, "classic",
                   "key TAB; sleep 0.45; shot @next.png; key LEFT; sleep 0.4; key ENTER; waitnew UI mounted; "
                   "sleep 0.8; shot @avatar.png; key TAB; waitnew app launcher started; sleep 0.5; " +
                   settings + "key RIGHT; sleep 0.6; " + back, 1, 1)
     assert "app zclaw started" not in classic.split("classic-next.png", 1)[0]
-    run(image, "restored", "key TAB; waitnew UI mounted; sleep 0.6; ", 1, 1)
+    # A board fault followed SKK confirmation, submission and history dismissal.
+    # Keep the route within a single mounted UI, including the return to home.
+    run(image, "restored", r"serial set zclaw.skin 0\n; sleep 0.5; key TAB; waitnew UI mounted; sleep 1; "
+        "key j+ctrl; type Nihongo; sleep 0.5; key SPACE; sleep 0.6; key ENTER; sleep 0.5; "
+        "shot @confirmed.png; key ENTER; waitnew request finished in; sleep 1; key h+ctrl; "
+        "sleep 1; shot @history.png; key ESC; sleep 1; key w+ctrl; sleep 1; shot @workspace.png; "
+        "key w+ctrl; sleep 0.6; key TAB; waitnew app launcher started; sleep 0.5; ", 1, 1)

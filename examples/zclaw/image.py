@@ -14,9 +14,11 @@ def extras(build):
         files.append(f"{art}/sketch/{shader}=zclaw/{shader}")
     for mask in (0, 1, 2, 5, 9):
         files.append(f"{art}/layers/avatar_cat-{mask}.mesh=layers/avatar_cat-{mask}.mesh")
-    for skin in "avatar_sora avatar_fox avatar_jelly avatar_rabbit avatar_denjiro avatar_bon avatar_cat".split():
+    for entry in sorted((root / "ui").glob("avatar_*.js")):
+        skin = entry.stem
+        files.append(f"{entry}=zclaw/ui/{entry.name}")
         files.append(f"{art}/characters/{skin}.js=zclaw/characters/{skin}.js")
-    for name in ["Sora.js", "home.bin", "inference.mjs", "connect.mjs", "agent.mjs", "progress.mjs", "sketch.mjs", "gl.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
+    for name in ["chat_ui.js", "home.bin", "inference.mjs", "connect.mjs", "agent.mjs", "progress.mjs", "observation.mjs", "sketch.mjs", "gl.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
         files.append(f"{root}/{name}=zclaw/{name}")
     for part in ("skin eye jacket smile goggles temple back bangs lock "
                  "ear fox paw forearm dome tentacle floppy shirt flame "
@@ -34,6 +36,7 @@ if __name__ == "__main__":
     parser.add_argument("--dictionary", type=Path, help="local SKK pack, not for redistribution")
     parser.add_argument("--avatar_rabbit-study", metavar="CLIP", help="include a baked avatar_rabbit motion study")
     parser.add_argument("--avatar_rabbit-side", action="store_true", help="use the oblique avatar_rabbit projection")
+    parser.add_argument("--no-precompile", action="store_true", help="leave avatar compilation to first launch")
     args, flags = parser.parse_known_args()
     if args.avatar_rabbit_side and not args.avatar_rabbit_study:
         parser.error("--avatar_rabbit-side requires --avatar_rabbit-study")
@@ -47,5 +50,9 @@ if __name__ == "__main__":
         flags.extend(["--extra", f"{args.dictionary}=zcode.skk"])
     if args.ca:
         flags.extend(["--extra", f"{args.ca}=tools/node/ca.pem"])
+    files = extras(args.B)
+    if not args.no_precompile:
+        from precompile import caches
+        files.extend(caches(args.B, files, flags))
     subprocess.run([sys.executable, "tools/mkimage.py", "-B", str(args.B),
-                    *extras(args.B), *flags], check=True)
+                    *files, *flags], check=True)

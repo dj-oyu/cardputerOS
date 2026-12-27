@@ -94,7 +94,7 @@ bool home_panel_update(const home_status_t *st, bool refresh)
     cz_gfx_fill_rect(0,152,320,18,NAVY);
     cz_gfx_text(8,153,"Enter で開く",&cz_font_8x16,SOFT,NAVY);
     char buf[64], clock[24];
-    snprintf(buf,sizeof buf,"Tab %sと会話",cz_sora_name(cz_sora_skin()));
+    snprintf(buf,sizeof buf,"Tab %sと会話",cz_zclaw_name(cz_zclaw_skin()));
     cz_gfx_text(139,153,buf,&cz_font_8x16,ICE,NAVY);
     companion_draw();
     snprintf(clock,sizeof clock,"%s%s%s%s",st->clock,*st->secs?":":"",st->secs,st->ampm);

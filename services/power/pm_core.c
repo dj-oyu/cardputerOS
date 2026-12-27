@@ -22,6 +22,13 @@ static uint64_t idle_for(const pmc_sm_t *sm, uint64_t now_ms)
     return now_ms > sm->last_activity_ms ? now_ms - sm->last_activity_ms : 0;
 }
 
+uint32_t pmc_sleep_ms(uint32_t normal_s, uint32_t external_min_s, bool external)
+{
+    if (external && normal_s && normal_s < external_min_s)
+        return external_min_s * 1000u;
+    return normal_s * 1000u;
+}
+
 void pmc_sm_init(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_ms)
 {
     sm->state = PMC_ACTIVE;

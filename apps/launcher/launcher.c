@@ -1,4 +1,4 @@
-/* CZ_ZCLAW uses a two-pane list with a status panel and Tab for Sora.
+/* CZ_ZCLAW uses a two-pane list with a status panel and Tab for ZClaw.
  * Classic home screen with a big clock, date, WiFi/IP + battery line and a
  * carousel of app tiles (owner: apps).
  *
@@ -749,13 +749,10 @@ static void launcher_main(void *arg)
                 if (k->action==CZ_KEY_PRESSED) cz_app_launch("zclaw",NULL);
                 continue;
             }
-            if (k->code==CZ_KEY_ESC && k->action==CZ_KEY_PRESSED && cz_sora_stop()) { cz_ui_request_redraw(); continue; }
-            if (k->code==CZ_KEY_F5 && k->action==CZ_KEY_PRESSED) { cz_sora_play(); cz_ui_request_redraw(); continue; }
-            if ((k->mods & CZ_MOD_CTRL) && k->action==CZ_KEY_PRESSED) {
-                if (k->code==CZ_KEY_H) { if (cz_sora_history()) return; cz_ui_request_redraw(); continue; }
-                if (k->code==CZ_KEY_O) { cz_sora_open_file(); continue; }
-                if (k->code==CZ_KEY_K) { cz_sora_review(); continue; }
-            }
+            if (k->code==CZ_KEY_ESC && k->action==CZ_KEY_PRESSED && cz_zclaw_stop()) { cz_ui_request_redraw(); continue; }
+            enum cz_zclaw_key_result handled=cz_zclaw_shortcut(k);
+            if (handled==ZCLAW_LEAVE) return;
+            if (handled==ZCLAW_HANDLED) continue;
             if (k->code==CZ_KEY_PAGEUP || k->code==CZ_KEY_PAGEDOWN) {
                 if (companion_scroll(k->code==CZ_KEY_PAGEUP?-1:1)) cz_gfx_present();
                 continue;
