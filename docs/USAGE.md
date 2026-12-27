@@ -150,7 +150,10 @@ lips, white: soft palate; amber: sound pressure and air). **Tab** changes the sc
 | BEAT | Enter plays, Up/Down choose the beat, Left/Right tempo, **0**-**9** single sounds |
 | all | **N** man, woman, child, or the voice of `voice.txt`; **V** the picture at the right (vocal folds, spectrum, spectrogram, tube, vowel map); **B** whole head or mouth and throat; Esc leaves |
 
-It reads English and kana (katakana too), not kanji. Optional files in `/sd/apps/data/chimera`: `phrases.txt` (UTF-8, a phrase
+It reads English and Japanese: kana, and kanji too when the reading model `chibi-yomi-int4.gguf` (7 MB, with `words.tsv` for English words) or the dictionary
+`ja.dic` (39 MB) is on the card (a card you build yourself has the model, the published ones do not; [where they come from](modules/chimera.md#speaking-japanese-without-a-pc)). To correct a reading, write it in katakana
+with its accents: `ワタシノ/コ'エ`. **J** in SPEAK opens the dialog with [SKK](#shared-skk-input) already in hiragana where the
+kernel has it (kanji: begin with a capital, Space); elsewhere the romaji become kana after Enter. Optional files in `/sd/apps/data/chimera`: `phrases.txt` (UTF-8, a phrase
 in each line, added to SPEAK), `readings.txt` (sentences prepared on a PC, kanji too, with the time and the pitch of every sound;
 SPEAK lists them first), `voice.txt` (a voice of your own; both are made by `apps/chimera/tools/fit/say.py`, see its README) and `cmudict.txt` (word, tab, ARPAbet phones: the whole
 [CMU dictionary](https://github.com/cmusphinx/cmudict) instead of the 570 built-in words).
@@ -228,6 +231,7 @@ for supported fields, amend, and round trips via `tools/czgit_sync.py`.
 With [CZ_IME_SKK](modules/apps.md#shared-skk-input-optional-qemu), Terminal,
 SSH Client, ordinary text dialogs and JSX Input fields start in ASCII.
 Press Ctrl+J or Henkan to enter hiragana mode, as in a zcode document.
+A dialog for Japanese, such as **J** in CHIMERA, starts in hiragana mode.
 In Terminal and SSH this reserves Ctrl+J for SKK. Use Enter for a newline.
 Ctrl+Space remains available to terminal programs and zcode completion.
 
@@ -1664,6 +1668,7 @@ Most useful commands (all of them: `help`):
 | Infrared | `ir` (state), `ir recv [-r] [SECONDS]` (show what a remote control sends; `-r`: the durations), `ir send PROTOCOL ADDR CMD [N]`, `ir send FILE.ir [BUTTON [N]]` (no button: list them), `ir ac BRAND on\|off MODE TEMP FAN` (air conditioner, `ir ac daikin on cool 26 auto`), `ir test` (send and receive the reflection) |
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &`, `logs %n\|PID` (what a background job printed, last 16 KiB) |
 | Apps | `app list`, `app <id>`, `app home`, `app quit ID`; apps on the card: `elf`, `elf perms`, `elf allow`, `elf scan` |
+| Japanese readings | `yomi TEXT…` or `yomi -i FILE`: kana with accents by the reading model chibi-yomi (`/sd/system/models/chibi-yomi-int4.gguf`, or CHIMERA's copy); `-b` phonemes with pitch and timings, `-1` one core, `-f` 16-bit inputs ([nn](modules/nn.md)) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, pipes `cmd | cmd`, `> file`, `>> file`, `< file`, `NAME=value`,
@@ -1832,6 +1837,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_rssi` | 0 | show the WiFi signal in dBm next to the bars in the status bar (Settings > Display > *WiFi signal in dBm*) |
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
+| `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
 | `usb.host` | 1 | USB host mode (wired LAN, USB-A) when the USB switch is on Host at boot |
 | `camera.photo_size` | 0 | Camera app photo size: 0 = full (1280x960), 1 = half, 2 = quarter (the app's **Tab** key) |
 | `camera.hflip` / `camera.vflip` | 0 | mirror / turn the camera image upside down |

@@ -63,7 +63,7 @@ It runs in two places, and `cz_platform()` tells them apart:
 | `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389, microphones), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP, HFP microphone, HID and LE), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `ir` (infrared LED and receiver, codec, `.ir` files), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `vc` (VCHIQ transport to the VideoCore), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
 | `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
-| `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port), `tgl` (TinyGL sketches: C compiler, register VM, preview) |
+| `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port), `tgl` (TinyGL sketches: C compiler, register VM, preview), `nn` (small neural networks on the CPU: GGUF, 4-bit linear layers, attention; the Japanese reading model chibi-yomi) |
 | `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
 | `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions), `video` (H.264: MMAL decode, `h264` command) |
 | `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers). Also czgit, tour (the introduction: things to try) and shaderlab (C++), and as ELF apps on the card bambuddy, chimera and v3dbench |
@@ -90,7 +90,7 @@ It runs in two places, and `cz_platform()` tells them apart:
    font licences of the same kind (ProggyClean MIT, Spleen BSD-2, Bitstream Vera for DejaVu).
    * Put the licence file next to the code or asset, and add one line to
      [third_party/README.md](third_party/README.md).
-   * Firmware blobs are downloaded by `tools/fetch_firmware.py` (pinned, SHA-256 checked) into
+   * Firmware blobs and model weights are downloaded by `tools/fetch_firmware.py` (pinned, SHA-256 checked) into
      `tools/cache/` and are never committed.
    * Downloads go to `tools/cache/` or `build/` (both gitignored), with a pinned SHA-256.
 4. **Never execute downloaded upstream code on the host.** That includes the Makefiles, scripts and

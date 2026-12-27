@@ -27,16 +27,19 @@ Card layout (identical for both):
   /apps/               ELF apps: <build-dir>/elfapps
   /system/fonts/       DejaVu Sans / Sans Bold / Sans Mono TTF + licence (vector text, gui/font)
   /system/certs/       ca-bundle.pem (Mozilla CA list via curl, MPL-2.0) + licence: TLS trust anchors
+  /apps/data/chimera/  the Japanese reading model chibi-yomi, its English words and its licence
   /music/              CC0 test tracks (tools/gen_music.py)
   /apps/               ELF apps built with the kernel (<build>/elfapps/*.elf, e.g. sdk/examples)
 
 Blobs come from tools/fetch_firmware.py (downloaded into tools/cache/, never committed).
-For --emu a missing firmware download is only a warning (QEMU does not need it).
+For --emu a missing download is only a warning (QEMU does not need the firmware).
 
 Other options:
   --size 256M          image size (K/M/G suffix)
   --set key=value      override a settings.ini default (repeatable)
   --authorized-keys F  install F as /system/ssh/authorized_keys
+  --no-models          leave the reading model off the card (--no-firmware does too: no downloads).  For cards
+                       that are passed on: the published ones have no weights
   --no-music / --no-apps / --no-firmware / --extra SRC=DEST (copy a host file or dir to the card)
   -o FILE              output image path (--emu)
   --keep               --emu: if the image exists only replace /kernel8.img (slot A) and reset
@@ -240,7 +243,8 @@ def stage(root, kernel, args, firmware_required):
     fwdir = None
     if not args.no_firmware:
         try:
-            fwdir = fetch_firmware.ensure(quiet=not args.verbose)
+            fwdir = fetch_firmware.ensure(only=",".join({e[0] for e in fetch_firmware.MANIFEST} - {"models"}),
+                                          quiet=not args.verbose)
         except RuntimeError as e:
             if firmware_required:
                 die(f"{e}\n(run python3 tools/fetch_firmware.py to see details)")
@@ -262,6 +266,17 @@ def stage(root, kernel, args, firmware_required):
         if os.path.isdir(certs):
             for name in sorted(os.listdir(certs)):
                 copy(os.path.join(certs, name), os.path.join(root, "system", "certs", name))
+
+    # the reading model, where CHIMERA may read it; `yomi` and the kernel's users look there too
+    if not args.no_firmware and not args.no_models:
+        try:
+            models = os.path.join(fetch_firmware.ensure(only="models", quiet=not args.verbose), "models")
+            for name in sorted(os.listdir(models)):
+                copy(os.path.join(models, name), os.path.join(root, "apps", "data", "chimera", name))
+        except RuntimeError as e:
+            if firmware_required:
+                die(f"{e}\n(--no-models makes a card without the reading model)")
+            warnings.append(f"reading model not available ({e}); no Japanese with kanji on this card")
 
     copy(os.path.join(ROOT, "config", "config.txt"), os.path.join(root, "config.txt"))
     with open(os.path.join(root, BOOT_DTB), "wb") as f:       # firmware fills /chosen rng-seed
@@ -436,7 +451,8 @@ def main():
     ap.add_argument("--extra", action="append", default=[], metavar="SRC=DEST")
     ap.add_argument("--no-music", action="store_true")
     ap.add_argument("--no-apps", action="store_true", help="leave the ELF apps (<build>/elfapps) off the card")
-    ap.add_argument("--no-firmware", action="store_true")
+    ap.add_argument("--no-firmware", action="store_true", help="no downloaded files: firmware, fonts, certificates, model")
+    ap.add_argument("--no-models", action="store_true", help="leave the Japanese reading model off the card")
     ap.add_argument("--no-img", action="store_true", help="--release: skip the raw .img")
     ap.add_argument("--keep", action="store_true", help="--emu: update kernel8.img in an existing image")
     ap.add_argument("-v", "--verbose", action="store_true")

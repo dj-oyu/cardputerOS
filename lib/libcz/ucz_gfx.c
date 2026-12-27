@@ -254,6 +254,12 @@ int cz_ui_input(const char *title, const char *prompt, char *buf, size_t n, bool
     i64 r = US(ui_input, CUT(title, 128), CUT(prompt, 256), buf, n, password);
     return r < 0 ? -1 : (int)r;
 }
+int cz_ui_input_kana(const char *title, const char *prompt, char *buf, size_t n)
+{
+    before_dialog();
+    i64 r = US(ui_input, CUT(title, 128), CUT(prompt, 256), buf, n, false, true);
+    return r < 0 ? -1 : (int)r;
+}
 static i64 dialog(int kind, const char *title, const char *msg)
 {
     before_dialog();

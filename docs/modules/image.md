@@ -7,7 +7,7 @@ Owner: image agent. Paths: `tools/` (except `build.py`, `emu/`), `config/`, `tes
 
 | file | purpose |
 |---|---|
-| `tools/fetch_firmware.py` | downloads pinned (commit + size + SHA-256) Raspberry Pi boot firmware, CYW43436/43436s/43430 WiFi firmware, BT `.hcd` patches and licence texts into `tools/cache/firmware/` (gitignored, never committed) |
+| `tools/fetch_firmware.py` | downloads pinned (commit + size + SHA-256) Raspberry Pi boot firmware, CYW43436/43436s/43430 WiFi firmware, BT `.hcd` patches, licence texts and the reading model chibi-yomi (group `models`) into `tools/cache/firmware/` (gitignored, never committed) |
 | `tools/gen_music.py` | synthesises 4 CC0 test tracks (WAV 44.1k, FLAC, MP3 128k, 440 Hz WAV 48k) into `tools/cache/music/` (FLAC/MP3 via ffmpeg or flac/lame) |
 | `tools/mkimage.py` | `--emu` → `<build>/sd.img` (power-of-two size for QEMU; `--keep` only replaces `kernel8.img` in an existing image); `--release` → `build/release/{sdcard/, *-sdcard.zip, *-sd.img, SHA256SUMS}`; host helpers `sd_read/sd_list/sd_write` |
 | `config/config.txt` | firmware config for bare metal + battery on the CM0 (commented line by line) |
@@ -42,6 +42,10 @@ volume label `CARDPUTER`, 2 KiB clusters at 256 MiB. Mounted by the storage modu
 /system/ssh/              (empty; authorized_keys when mkimage --authorized-keys is used)
 /music/01-arpeggio.wav 02-chords.flac 03-chiptune.mp3 04-tone440.wav LICENSE.txt
 /apps/<id>.elf            ELF apps from build/<dir>/elfapps (docs/modules/elf.md)
+/apps/data/chimera/chibi-yomi-int4.gguf words.tsv LICENSE-chibi-yomi.txt
+                          the Japanese reading model (group `models`; left out with --no-models or --no-firmware,
+                          and so not in the images that CI publishes).
+                          The integration tests' cards have it only with `sd_image(models=True)`
 ```
 
 **WiFi firmware choice** (what Raspberry Pi OS does): the CM0 board (`raspberrypi,0-compute-module`)

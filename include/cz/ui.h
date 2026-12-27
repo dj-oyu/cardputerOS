@@ -116,6 +116,8 @@ const cz_theme_t *cz_theme(void);
 int  cz_ui_menu(const char *title, const char *const *items, int count, int initial);
 /* Line editor; returns length or -1 when cancelled. password masks input. */
 int  cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen, bool password);
+/* The same, with the Japanese input method (SKK) already in hiragana. A kernel built without it takes plain text. */
+int  cz_ui_input_kana(const char *title, const char *prompt, char *buf, size_t buflen);
 bool cz_ui_confirm(const char *title, const char *msg);
 /* The same with "No" chosen at first: a stray Enter does no harm. */
 bool cz_ui_confirm_no(const char *title, const char *msg);

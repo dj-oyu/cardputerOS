@@ -4,7 +4,9 @@
  * Threads: the voice is simulated on the sound thread, which sleeps while nothing sounds. Threads change over only in
  * calls that may block, and neither thread makes one in the middle of a change to the voice, so it needs no lock. */
 #include "ch_beat.h"
-#include "ch_own.h"
+#include "ch_dic.h"
+#include <cz/yomi.h>
+#include "ch_ja.h"
 #include "ch_sing.h"
 #include "chimera_icon.h"
 #include "songs.h"
@@ -38,6 +40,7 @@ static const char *const MODES[M_COUNT] = {"PLAY", "SPEAK", "SING", "BEAT"};
 static const char *const VOICES[CH_N_BODY] = {"man", "woman", "child"};
 #define OWN CH_N_BODY /* the voice after those: voice.txt */
 #define MAX_SOUNDS 600
+#define DIC_MAX (48 << 20)
 
 static struct {
     ch_voice voice;
@@ -86,6 +89,14 @@ static struct {
     bool dirty, leave;
     int busy, frame; /* the time a picture takes (us), and from one to the next (ms) */
     char *dict;
+    cz_file_t *dic_file; /* ja.dic; dic NULL: not open */
+    ch_dic *dic;
+    bool no_dic;
+    char *dic_data; /* all of the file, or NULL */
+    cz_yomi *yomi;  /* the model that reads kanji, instead of the dictionary */
+    cz_yomi_sentence *yomi_one; /* a sentence of it */
+    cz_yomi_job yomi_job;
+    bool no_yomi;
 } u;
 
 static const ch_body *body(void)
@@ -359,17 +370,126 @@ static const char *line(void)
     return u.phrase < u.n_lines ? u.lines[u.phrase] : u.typed;
 }
 
+static bool dic_read(void *ctx, uint32_t off, void *to, size_t n)
+{
+    if (ctx) { /* all of it in memory */
+        memcpy(to, (const char *)ctx + off, n);
+        return true;
+    }
+    return cz_seek(u.dic_file, off, CZ_SEEK_SET) == (i64)off && cz_read(u.dic_file, to, n) == (ssize_t)n;
+}
+
+/* ja.dic, when a line first needs it; false: there is none */
+static bool dictionary(void)
+{
+    if (u.dic || u.no_dic)
+        return u.dic;
+    if (cz_open("ja.dic", CZ_O_RDONLY, &u.dic_file) >= 0) {
+        i64 size = cz_fsize(u.dic_file);
+        /* Every jump in a file this long follows the FAT from its start (40 ms), and a sentence needs a hundred: so read it
+         * once. Without the memory it works too, slowly. */
+        i64 t0 = cz_time_us(), at = 0;
+        if (size > 0 && size <= DIC_MAX && (u.dic_data = malloc((size_t)size))) {
+            for (ssize_t k = 1; at < size && k > 0; at += CZ_MAX(k, 0)) {
+                if (!(at & ((4 << 20) - 1)))
+                    ak_busy("CHIMERA", "Reading the dictionary...", (int)(at * 100 / size), (int)(at >> 22));
+                k = cz_read(u.dic_file, u.dic_data + at, (size_t)CZ_MIN(size - at, 1 << 18));
+            }
+            if (at < size) {
+                free(u.dic_data);
+                u.dic_data = NULL;
+            }
+        }
+        u.dic = size > 0 && size <= 0x7fffffff ? ch_dic_open(dic_read, u.dic_data, (uint32_t)size) : NULL;
+        CZ_LOGI("chimera", "ja.dic: %d KB in memory after %d ms", u.dic_data ? (int)(size >> 10) : 0, (int)((cz_time_us() - t0) / 1000));
+        u.dirty = true;
+        if (!u.dic) {
+            free(u.dic_data);
+            u.dic_data = NULL;
+            cz_close(u.dic_file);
+            CZ_LOGW("chimera", "ja.dic: cannot be used");
+        }
+    }
+    u.no_dic = !u.dic;
+    return u.dic;
+}
+
+/* chibi-yomi-int4.gguf and words.tsv, when a line first needs them; false: there is no model */
+static bool model(void)
+{
+    if (u.yomi || u.no_yomi)
+        return u.yomi;
+    i64 t0 = cz_time_us();
+    char *data = NULL, *words = NULL;
+    size_t n, k;
+    if (cz_read_file("chibi-yomi-int4.gguf", &data, &n) >= 0) {
+        i64 t1 = cz_time_us();
+        if (cz_read_file("words.tsv", &words, &k) < 0)
+            words = NULL;
+        u.yomi = cz_yomi_open(data, n, words); /* a copy laid out for the processor: the file is not needed after it */
+        free(words);
+        free(data);
+        u.yomi_one = u.yomi ? malloc(sizeof(*u.yomi_one)) : NULL;
+        if (u.yomi && !u.yomi_one) {
+            cz_yomi_close(u.yomi);
+            u.yomi = NULL;
+        }
+        /* one core: an app has no other.  The work memory is taken for each sentence (37 KB a character) and given back. */
+        u.yomi_job = (cz_yomi_job){.env = {.yield = cz_yield}};
+        CZ_LOGI("chimera", "chibi-yomi: %d KB read in %d ms, opened in %d ms", (int)(n >> 10), (int)((t1 - t0) / 1000),
+                (int)((cz_time_us() - t1) / 1000));
+        if (!u.yomi)
+            CZ_LOGW("chimera", "chibi-yomi-int4.gguf: cannot be used");
+    }
+    u.no_yomi = !u.yomi;
+    return u.yomi;
+}
+
+/* Japanese by rule: text with kanji through the dictionary, kana also without one. The number of sounds; 0: not Japanese, or
+ * it cannot be read. */
+static int japanese(const char *text, ch_said *x, int max)
+{
+    enum { MORAS = 400, KANA = 4096 };
+    bool any = false, marks = strchr(text, '\'') || strchr(text, '/') || strchr(text, '_');
+    for (const uint8_t *p = (const uint8_t *)text; *p; p++)
+        any |= *p >= 0xe3 && *p <= 0xe9; /* kana, kanji; not the marks of English text (e2) */
+    if (!any)
+        return 0;
+    ch_ja_mora *m = malloc(sizeof(*m) * MORAS);
+    char *kana = malloc(KANA);
+    int n = 0;
+    if (m && kana) {
+        if (marks)
+            n = ch_ja_read(text, m, MORAS);
+        if (!n && (model() || dictionary())) {
+            cz_pm_request_boost(3000);
+            i64 t0 = cz_time_us();
+            int left = u.yomi ? cz_yomi_kana(u.yomi, &u.yomi_job, text, kana, KANA, u.yomi_one) : ch_dic_kana(u.dic, text, kana, KANA);
+            if (left >= 0)
+                n = ch_ja_read(kana, m, MORAS);
+            CZ_LOGI("chimera", "read in %d ms, %d characters unknown: %.120s", (int)((cz_time_us() - t0) / 1000), left, kana);
+        }
+        if (!n)
+            n = ch_ja_read(text, m, MORAS);
+        if (n)
+            n = ch_ja_said(m, n, u.voice == OWN ? &u.mine.ja : &ch_ja_rules_default, u.pitch, u.tempo, x, max);
+    }
+    free(kana);
+    free(m);
+    return n;
+}
+
 static void speak(void)
 {
     const char *sounds = u.phrase < u.n_lines ? u.sounds[u.phrase] : NULL;
     silence();
     ch_plan_free(&u.plan);
     memset(&u.plan, 0, sizeof(u.plan));
-    if (sounds) {
-        ch_said *x = malloc(sizeof(*x) * MAX_SOUNDS);
-        int n = x ? ch_said_read(sounds, u.pitch, u.tempo, x, MAX_SOUNDS) : 0;
-        bool ok = n && ch_plan_said(&u.plan, x, n, u.body);
-        free(x);
+    ch_said *x = malloc(sizeof(*x) * MAX_SOUNDS);
+    int n = !x ? 0 : sounds ? ch_said_read(sounds, u.pitch, u.tempo, x, MAX_SOUNDS) : japanese(line(), x, MAX_SOUNDS);
+    bool ok = n && ch_plan_said(&u.plan, x, n, u.body);
+    free(x);
+    if (sounds || n) {
         if (!ok) {
             ch_plan_free(&u.plan);
             memset(&u.plan, 0, sizeof(u.plan));
@@ -750,12 +870,16 @@ static void set_mode(int m)
     u.dirty = true;
 }
 
-/* a line of text from the keyboard; kana: romaji becomes hiragana */
-static bool type(const char *title, char *out, size_t size, bool kana)
+/* kernels before 2026-12-27 do not have it */
+extern __typeof__(cz_ui_input_kana) cz_ui_input_kana CZ_WEAK;
+
+/* A line of text from the keyboard; kana: romaji becomes hiragana, at once and with kanji where the kernel has SKK. */
+static bool type(const char *title, char *out, size_t size, bool kana, bool kanji)
 {
     char in[160] = "";
     silence();
-    int n = cz_ui_input(title, kana ? "romaji:" : "text:", in, sizeof(in), false);
+    int n = kana && kanji && cz_ui_input_kana ? cz_ui_input_kana(title, "romaji:", in, sizeof(in))
+                                              : cz_ui_input(title, kana ? "romaji:" : "text:", in, sizeof(in), false);
     u.dirty = true;
     if (n < 0)
         return false;
@@ -844,7 +968,7 @@ static void key_play(const cz_key_event_t *k)
         case CZ_KEY_EQUAL: u.drive = CZ_MIN(8, u.drive + 1); break;
         case CZ_KEY_M:
         case CZ_KEY_I:
-            if (type("Words to sing, empty: the vowel", u.words, sizeof(u.words), k->code == CZ_KEY_I)) {
+            if (type("Words to sing, empty: the vowel", u.words, sizeof(u.words), k->code == CZ_KEY_I, false)) {
                 ch_syls_free(&u.syl);
                 memset(&u.syl, 0, sizeof(u.syl));
                 ch_lyrics(u.words, &u.syl);
@@ -876,7 +1000,7 @@ static void key_speak(const cz_key_event_t *k)
     case CZ_KEY_EQUAL: u.tempo = CZ_MIN(2.0, u.tempo + 0.1); break;
     case CZ_KEY_T:
     case CZ_KEY_J:
-        if (type("Say", u.typed, sizeof(u.typed), k->code == CZ_KEY_J)) {
+        if (type("Say", u.typed, sizeof(u.typed), k->code == CZ_KEY_J, true)) {
             u.phrase = u.typed[0] ? u.n_lines : 0;
             speak();
         }
@@ -905,7 +1029,7 @@ static void key_sing(const cz_key_event_t *k)
         break;
     case CZ_KEY_T:
     case CZ_KEY_J:
-        if (type("Own words, empty: the song's", u.own, sizeof(u.own), k->code == CZ_KEY_J)) {
+        if (type("Own words, empty: the song's", u.own, sizeof(u.own), k->code == CZ_KEY_J, false)) {
             read_song();
             if (song_notes())
                 sing();
@@ -1119,6 +1243,15 @@ static void chimera_main(void *arg)
     if (s.out) {
         cz_audio_stream_flush(s.out);
         cz_audio_stream_close(s.out);
+    }
+    if (u.yomi) {
+        cz_yomi_close(u.yomi);
+        free(u.yomi_one);
+    }
+    if (u.dic) {
+        ch_dic_close(u.dic);
+        free(u.dic_data);
+        cz_close(u.dic_file);
     }
     cz_setting_set_int("voice", u.voice);
     cz_setting_set_int("view", u.view);

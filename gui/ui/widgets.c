@@ -622,7 +622,7 @@ static size_t next_pos(const char *s, size_t pos, size_t len)
     return (size_t)(p - s);
 }
 
-int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen, bool password)
+static int input_run(const char *title, const char *prompt, char *buf, size_t buflen, bool password, bool kana)
 {
     if (!buf || buflen == 0 || !ui_modal_ok())
         return -1;
@@ -659,6 +659,10 @@ int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen,
 #ifdef CZ_IME_SKK
     cz_ime_t *ime = NULL;
     cz_ime_overlay(NULL, NULL);
+    if (kana)
+        cz_ime_start(&ime);
+#else
+    (void)kana;
 #endif
     int result = -1;
     for (;;) {
@@ -738,6 +742,16 @@ int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen,
     cz_free(orig);
     modal_end(&m);
     return result;
+}
+
+int cz_ui_input(const char *title, const char *prompt, char *buf, size_t buflen, bool password)
+{
+    return input_run(title, prompt, buf, buflen, password, false);
+}
+
+int cz_ui_input_kana(const char *title, const char *prompt, char *buf, size_t buflen)
+{
+    return input_run(title, prompt, buf, buflen, false, true);
 }
 
 /* ======================================================================

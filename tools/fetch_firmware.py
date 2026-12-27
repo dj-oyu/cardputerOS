@@ -26,13 +26,17 @@ and checked against a known size + SHA-256.
   certs/     The CA certificates of the TLS client (net/tls): Mozilla's list of public
              root CAs as packaged by curl (cacert-<date>.pem, MPL-2.0 data) and the MPL-2.0
              text.  Copied to the card as /system/certs/ca-bundle.pem.
-  licenses/  licence texts of all of the above
+  models/    The Japanese reading model chibi-yomi (4-bit weights, GGUF) with its English words and
+             its licence (Apache-2.0), for CHIMERA and `yomi` (lib/nn).  Weights are never
+             committed nor published in our images; tools/mkimage.py copies them to
+             /apps/data/chimera on a card you build yourself.
+  licenses/  licence texts of the firmware
 
 Usage:
   python3 tools/fetch_firmware.py              # download what is missing / wrong
   python3 tools/fetch_firmware.py --verify     # only check, exit 1 if anything is missing
   python3 tools/fetch_firmware.py --list       # show the manifest
-  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,imu,fonts,certs,licenses
+  python3 tools/fetch_firmware.py --only boot  # groups: boot,wifi,bt,imu,fonts,certs,models,licenses
   python3 tools/fetch_firmware.py --force      # re-download everything
 
 Which WiFi file does the Cardputer Zero (CM0) need?  Raspberry Pi OS maps the
@@ -65,6 +69,8 @@ BMI270 = "41129fcfe39c583ee5462d79195741945d51c1fe"        # boschsensortec/BMI2
 DEJAVU = "version_2_37"                                    # dejavu-fonts/dejavu-fonts release 2.37
 CACERT = "2026-12-03"                                      # curl.se/ca: Mozilla CA list of that date
 SPDX = "31ba1a50e5397e00a304dbadc76531740e89ee48"          # spdx/license-list-data v3.29.0 (MPL-2.0 text)
+YOMI = "d76d99c3c193db5bdd3086cb1723e80fb70749fd"          # huggingface.co simulacra-inc/chibi-yomi 2026-12-19
+YOMI_SRC = "14a55e047fb4457ca527c20e04637280786b8268"      # github.com simulacra-inc/chibi-yomi (licence text)
 
 U_RPI = f"https://raw.githubusercontent.com/raspberrypi/firmware/{RPI_FW}/boot/"
 U_NF = f"https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/{NONFREE}/debian/added-firmware/"
@@ -77,6 +83,8 @@ U_DJV = f"https://github.com/dejavu-fonts/dejavu-fonts/releases/download/{DEJAVU
 U_MUR = f"https://raw.githubusercontent.com/murata-wireless/cyw-bt-patch/{MURATA}/"
 U_CA = "https://curl.se/ca/"
 U_SPDX = f"https://raw.githubusercontent.com/spdx/license-list-data/{SPDX}/text/"
+U_YOMI = f"https://huggingface.co/simulacra-inc/chibi-yomi/resolve/{YOMI}/"
+U_YSRC = f"https://raw.githubusercontent.com/simulacra-inc/chibi-yomi/{YOMI_SRC}/"
 
 # group, destination (relative to the cache dir), url, size, sha256, licence id
 MANIFEST = [
@@ -167,6 +175,13 @@ MANIFEST = [
      "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12", "mozilla-ca"),
     ("certs", "certs/LICENSE-MPL-2.0.txt", U_SPDX + "MPL-2.0.txt", 16727,
      "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172", "mozilla-ca"),
+    # ---- the Japanese reading model (lib/nn) ---------------------------------------------
+    ("models", "models/chibi-yomi-int4.gguf", U_YOMI + "chibi-runtime/chibi-yomi-int4.gguf", 6764960,
+     "a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873", "chibi-yomi"),
+    ("models", "models/words.tsv", U_YOMI + "words.tsv", 193974,
+     "81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e", "chibi-yomi"),
+    ("models", "models/LICENSE-chibi-yomi.txt", U_YSRC + "LICENSE", 11341,
+     "36dbd4235ba07efde1f88e70f553403b04a0d964892d21afbcdb28f41bcd3bd8", "chibi-yomi"),
     ("licenses", "licenses/LICENSE.infineon-permissive-binary",
      U_WHD + "LICENSE-permissive-binary-license-1.0.txt", 2419,
      "5f65b8a496ac27afda41917c18cb6e690b4a022df1f5a12ea823eb38a287f50e", "infineon-pbl"),
@@ -190,6 +205,8 @@ LICENSE_NOTES = {
               "DejaVu changes public domain (fonts/LICENSE-dejavu.txt).",
     "mozilla-ca": "CA certificates (certs/ca-bundle.pem): Mozilla's root certificate list (certdata.txt) "
                   "as extracted by curl (curl.se/ca), MPL-2.0 (certs/LICENSE-MPL-2.0.txt); data, not code.",
+    "chibi-yomi": "Japanese reading model (models/chibi-yomi-int4.gguf, words.tsv): Apache-2.0, Copyright 2026 "
+                  "Sakasegawa (models/LICENSE-chibi-yomi.txt), for the card you build; not in the published images.",
     "bosch-bsd3": "BMI270 configuration image (bosch/bmi270-config.bin, from Bosch's BMI270_SensorAPI): "
                   "BSD-3-Clause (licenses/LICENSE.bosch-bmi270), redistributed with the notice.",
 }
@@ -353,7 +370,7 @@ def print_license_notes(entries):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dest", default=DEFAULT_DEST, help="cache directory (default tools/cache/firmware)")
-    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,imu,fonts,certs,licenses")
+    ap.add_argument("--only", default="", help="comma separated groups: boot,wifi,bt,imu,fonts,certs,models,licenses")
     ap.add_argument("--force", action="store_true", help="download again even if the cached file is valid")
     ap.add_argument("--verify", action="store_true", help="only verify the cache (exit 1 if incomplete)")
     ap.add_argument("--list", action="store_true", help="print the manifest")
