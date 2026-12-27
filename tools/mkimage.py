@@ -28,6 +28,7 @@ Card layout (identical for both):
   /system/fonts/       DejaVu Sans / Sans Bold / Sans Mono TTF + licence (vector text, gui/font)
   /system/certs/       ca-bundle.pem (Mozilla CA list via curl, MPL-2.0) + licence: TLS trust anchors
   /apps/data/chimera/  the Japanese reading model chibi-yomi, its English words and its licence
+  /system/models/      the Japanese voice model chibi-tts and its licence
   /music/              CC0 test tracks (tools/gen_music.py)
   /apps/               ELF apps built with the kernel (<build>/elfapps/*.elf, e.g. sdk/examples)
 
@@ -221,12 +222,14 @@ def oxide_tool(kernel, build_dir):
     """The kernel pins the exact compiler including its built-in JS modules."""
     with open(kernel, "rb") as f:
         data = f.read()
-    tag = b"CZTOOL1\0"
-    _, sep, tail = data.partition(tag)
-    if not sep:
+    try:
+        _, expected = mkupdate.compiler_id(data)
+    except mkupdate.PackageError as e:
+        die(str(e))
+    if not expected:
         return None
     tool = os.path.join(build_dir, "gen", "lib_tamago", "probe.bin")
-    if tag in tail or not os.path.isfile(tool) or bytes.fromhex(sha256(tool)) != tail[:32]:
+    if not os.path.isfile(tool) or bytes.fromhex(sha256(tool)) != expected:
         die(f"missing or mismatched Oxide compiler: {tool}")
     return tool
 
@@ -267,12 +270,13 @@ def stage(root, kernel, args, firmware_required):
             for name in sorted(os.listdir(certs)):
                 copy(os.path.join(certs, name), os.path.join(root, "system", "certs", name))
 
-    # the reading model, where CHIMERA may read it; `yomi` and the kernel's users look there too
+    # the reading model, where CHIMERA may read it; `yomi` and the kernel's users look there too.  The voice of `say`
     if not args.no_firmware and not args.no_models:
         try:
             models = os.path.join(fetch_firmware.ensure(only="models", quiet=not args.verbose), "models")
             for name in sorted(os.listdir(models)):
-                copy(os.path.join(models, name), os.path.join(root, "apps", "data", "chimera", name))
+                folder = ("system", "models") if "chibi-tts" in name else ("apps", "data", "chimera")
+                copy(os.path.join(models, name), os.path.join(root, *folder, name))
         except RuntimeError as e:
             if firmware_required:
                 die(f"{e}\n(--no-models makes a card without the reading model)")
@@ -310,6 +314,7 @@ def stage(root, kernel, args, firmware_required):
         if len(tracks) < 4:
             warnings.append("some music tracks were skipped (no FLAC/MP3 encoder)")
 
+    slot_tool = args.oxide_tool and args.paired
     if not args.no_apps:
         for a in elf_apps(kernel):
             copy(a, os.path.join(root, "apps", os.path.basename(a)))
@@ -317,7 +322,7 @@ def stage(root, kernel, args, firmware_required):
     for src, dst in extra_files(args):
         copy(src, os.path.join(root, dst))
     if args.oxide_tool:
-        dest = "probe.bin" if args.emu else "oxide/probe.bin"
+        dest = "oxide/probe-a.bin" if slot_tool else ("probe.bin" if args.emu else "oxide/probe.bin")
         target = os.path.join(root, dest)
         if os.path.exists(target):
             if sha256(target) != sha256(args.oxide_tool):
@@ -341,6 +346,8 @@ def extra_files(args):
             die(f"--extra expects SRC=DEST, got {ex!r}")
         src, dst = ex.split("=", 1)
         dst = dst.strip("/")
+        if args.oxide_tool and args.paired and dst == "probe.bin":
+            dst = "oxide/probe-a.bin"
         if os.path.isdir(src):
             for dp, dns, fns in os.walk(src):
                 dns.sort()
@@ -464,6 +471,8 @@ def main():
     if not os.path.exists(kernel):
         die(f"{kernel} not found - build first: python3 tools/build.py -B {args.build_dir}")
     args.oxide_tool = oxide_tool(kernel, args.build_dir)
+    with open(kernel, "rb") as f:
+        args.paired = mkupdate.compiler_id(f.read())[0] == 2
     ver = version()
 
     if args.emu:
@@ -472,7 +481,10 @@ def main():
         out = args.output or os.path.join(args.build_dir, "sd.img")
         if args.keep and os.path.exists(out):
             if args.oxide_tool:
-                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", args.oxide_tool, "::/probe.bin"])
+                if args.paired and sd_list(out, "/oxide") is None:
+                    run(["mmd", "-i", _spec(out), "::/oxide"])
+                dest = "::/oxide/probe-a.bin" if args.paired else "::/probe.bin"
+                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", args.oxide_tool, dest])
             run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", kernel, "::/kernel8.img"])
             sd_write(out, "/os.txt", os_txt("A"))      # boot the new kernel (slot A)
             apps = [] if args.no_apps else elf_apps(kernel)
@@ -517,7 +529,7 @@ def main():
     produced = [zpath]
     try:
         upath = os.path.join(outdir, f"cardputeros-{ver}-update.czu")
-        mkupdate.make_package(kernel, upath)
+        mkupdate.make_package(kernel, upath, probe=args.oxide_tool if args.paired else None)
         produced.append(upath)
     except mkupdate.PackageError as e:
         warns.append(f"no update package: {e}")

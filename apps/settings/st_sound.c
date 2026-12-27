@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { R_VOL = 1, R_CLICK, R_OUT, R_TEST };
+enum { R_VOL = 1, R_CLICK, R_OUT, R_TEST, R_VOICE };
 
 static int volume(void)
 {
@@ -31,10 +31,16 @@ static void build(ak_page_t *p)
     r = ak_row_add(p, AK_ROW_NAV, R_OUT, "Output");
     st_audio_output_name(r->value, sizeof r->value);
     r = ak_row_add(p, AK_ROW_ACTION, R_TEST, "Play test sound");
+#ifdef CZ_ZCLAW
+    st_voice_row(p, R_VOICE);
+#endif
 }
 
 static void adjust(ak_page_t *p, ak_row_t *r, int dir)
 {
+#ifdef CZ_ZCLAW
+    if (r->id == R_VOICE) st_voice_adjust(dir);
+#endif
     if (r->id == R_VOL) {
         int v = CZ_CLAMP(volume() + (dir ? dir : 1) * 5, 0, 100) / 5 * 5;
         st_set_int("audio.volume", v);
@@ -87,6 +93,9 @@ static int enter(ak_page_t *p, ak_row_t *r)
 {
     if (r->id == R_OUT)
         return st_audio_output_pick();
+#ifdef CZ_ZCLAW
+    if (r->id == R_VOICE) return st_voice_menu();
+#endif
     if (r->id != R_TEST)
         return AK_STAY;
     if (player_busy()) {

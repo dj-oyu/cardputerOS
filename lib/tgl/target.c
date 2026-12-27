@@ -7,6 +7,7 @@
  * was reset, so tgl_run_close() can free the targets. */
 #include "natives.h"
 #include <cz/kernel.h>
+#include <cz/proc.h>
 #include <string.h>
 
 enum { NEAREST = 0x2600, LINEAR = 0x2601 };         /* GL_NEAREST, GL_LINEAR in glconst.h */
@@ -123,4 +124,76 @@ void tgl_targets_close(tgl_run_t *r)
 {
     for (int i = 0; i < TGL_TARGETS; i++) if (r->target[i]) cz_v3d_tex_free(r->target[i]);
     memset(r->target, 0, sizeof(r->target));
+}
+
+/* A native layer can feed its rendered texture into the same compiler and
+ * reference interpreter as tglPass, without a second GL context or VM. */
+#include <cz/mem.h>
+struct tgl_filter {
+    void *preview;
+    sl_prog_t *program;
+    const char *source;
+    size_t length;
+    tgl_error_t *error;
+    u32 frame;
+};
+
+static void compile_filter(void *arg)
+{
+    tgl_filter_t *f=arg;
+    sl_prog_t *p=sl_compile(f->source,f->length,f->error);
+    if(p && !sl_qpu(p,f->error)){sl_free(p);p=NULL;}
+    f->program=p;
+}
+
+tgl_filter_t *tgl_filter_open(const char *source,size_t length,tgl_error_t *err)
+{
+    tgl_filter_t *f=cz_calloc(1,sizeof(*f));
+    if(!f)return NULL;
+    f->source=source;
+    f->length=length;
+    f->error=err;
+    cz_thread_t *th=cz_proc_thread_create("filter",compile_filter,f,SL_STACK,cz_thread_get_prio(cz_thread_self()));
+    if(th)cz_thread_join(th);
+    if(!f->program){cz_free(f);return NULL;}
+    f->source=NULL;
+    f->error=NULL;
+    return f;
+}
+
+void tgl_filter_close(tgl_filter_t *f)
+{
+    if(!f)return;
+    cz_free(f->preview);
+    sl_free(f->program);
+    cz_free(f);
+}
+
+bool tgl_filter_draw(tgl_filter_t *f,bool gpu,int texture,int second,int target,const float *values,
+                     u32 count,float time,u16 *pixels,int width,int height)
+{
+    const sl_prog_t *p=f->program;
+    if(count!=p->uniforms || count>SL_MAX_UNIFORMS)return false;
+    const sl_bind_t bind={.tex={texture,second},.linear={true,true}};
+    for(u32 i=0;i<p->lookups;i++){
+        int id=bind.tex[p->lookup[i]];
+        if(id<=0 || id==target)return false;
+    }
+    if(target){
+        u32 w=0,h=0;
+        cz_v3d_tex_size(target,0,&w,&h);
+        width=(int)w;height=(int)h;
+    }else if(!pixels)return false;
+    if(width<=0 || height<=0)return false;
+    u32 u[SL_MAX_UNIFORMS],in[SL_MAX_INPUTS];
+    memcpy(u,values,count*sizeof(float));
+    const u32 frame=f->frame++;
+    if(!gpu)return sl_filter_preview(p,u,time,frame,&bind,target,pixels,width,height,&f->preview);
+    if(tgl_load_shader(p,target!=0))return false;
+    sl_inputs(p,u,time,frame,&bind,width,height,in);
+    cz_v3d_pass_t pass={.target=target,.out_rgb565=pixels,.w=width,.h=height,.uniforms=in,
+                        .num_uniforms=p->inputs};
+    memcpy(pass.tex,bind.tex,sizeof(pass.tex));
+    memcpy(pass.linear,bind.linear,sizeof(pass.linear));
+    return cz_v3d_user_pass(&pass,NULL)>=0;
 }

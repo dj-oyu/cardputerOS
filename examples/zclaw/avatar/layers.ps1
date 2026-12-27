@@ -1,4 +1,5 @@
 # Pack isolated sprites into the Canvas runtime format. Source PNGs stay intact.
+param([switch]$CampOnly)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $dir = Join-Path $PSScriptRoot layers
@@ -20,6 +21,16 @@ function Write-Layer($name,$x,$y,$w,$h,$width,$height) {
         [IO.File]::WriteAllBytes((Join-Path $dir "$name.spr"),$data)
     } finally { $graphics.Dispose(); $sprite.Dispose() }
 }
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/avatar_bon-parts.png))
+try {
+    Write-Layer campRidge 5 75 1244 200 256 50
+    Write-Layer campPines 5 369 1244 218 264 38
+    Write-Layer campCabin 56 677 414 297 81 57
+    Write-Layer campFir 562 653 239 320 52 69
+    Write-Layer campLogs 920 821 264 150 48 27
+    Write-Layer campGround 6 1060 1195 184 272 38
+} finally { $atlas.Dispose() }
+if($CampOnly){return}
 $atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/Sora-parts.png))
 try {
     Write-Layer miniFace 30 51 331 277 56 47
@@ -46,15 +57,15 @@ try {
     Write-Layer eye 491 895 305 248 42 34
     Write-Layer smile 917 957 216 184 27 23
 } finally { $atlas.Dispose() }
-$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/B1-lock.png))
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/avatar_sora-lock.png))
 try {
     Write-Layer lock 393 265 399 812 49 83
 } finally { $atlas.Dispose() }
-$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/B1-temple-root.png))
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/avatar_sora-temple-root.png))
 try {
     Write-Layer temple 120 200 610 1634 32 88
 } finally { $atlas.Dispose() }
-$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/B1-skin.png))
+$atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/avatar_sora-skin.png))
 try {
     # Keep the original face pivot and layer size for all existing rig poses.
     Write-Layer skin 126 26 990 1228 109 127
@@ -72,10 +83,10 @@ try {
 } finally { $atlas.Dispose() }
 $atlas=[System.Drawing.Bitmap]::new((Join-Path $PSScriptRoot art/scenes.png))
 try {
-    Write-Layer B1 4 4 679 364 304 154
-    Write-Layer A2 691 4 678 363 304 154
-    Write-Layer A3 4 375 679 353 304 154
-    Write-Layer B3 691 376 678 352 304 154
-    Write-Layer C1 4 737 679 404 304 154
-    Write-Layer C4 691 737 678 404 304 154
+    Write-Layer avatar_sora 4 4 679 364 304 154
+    Write-Layer avatar_fox 691 4 678 363 304 154
+    Write-Layer avatar_jelly 4 375 679 353 304 154
+    Write-Layer avatar_rabbit 691 376 678 352 304 154
+    Write-Layer avatar_denjiro 4 737 679 404 304 154
+    Write-Layer avatar_bon 691 737 678 404 304 154
 } finally { $atlas.Dispose() }

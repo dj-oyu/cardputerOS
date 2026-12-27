@@ -155,6 +155,27 @@ static void update(void)
 }
 
 #ifdef CZ_IME_SKK
+static int ime_x, ime_y, ime_height;
+
+static void place_ime(int w)
+{
+    int x = CZ_CLAMP(ime_x - 4, 0, CZ_LCD_WIDTH - w);
+    int y = ime_y >= 20 ? ime_y - 20 : ime_y + ime_height + 2;
+    ime_bounds = cz_rect_xywh(x, CZ_CLAMP(y, 0, CZ_LCD_HEIGHT - 18), w, 18);
+    update();
+    ui_post(UI_MF_PRESENT);
+}
+
+void cz_ime_cursor(const cz_ime_t *owner, int x, int y, int height)
+{
+    if (!owner || owner != ime_owner) return;
+    if (x == ime_x && y == ime_y && height == ime_height) return;
+    ime_x = x;
+    ime_y = y;
+    ime_height = height;
+    place_ime(ime_bounds.x1 - ime_bounds.x0);
+}
+
 void cz_ime_overlay(const cz_ime_t *owner, const char *text)
 {
     if (!text && owner && ime_owner != owner) return;
@@ -162,9 +183,7 @@ void cz_ime_overlay(const cz_ime_t *owner, const char *text)
     ime_owner = text ? owner : NULL;
     strlcpy(ime_label, text ? text : "", sizeof(ime_label));
     int w = CZ_MIN(CZ_LCD_WIDTH, cz_gfx_text_width(ime_label, &cz_font_8x16) + 8);
-    ime_bounds = cz_rect_xywh(CZ_LCD_WIDTH-w, 0, w, 18);
-    update();
-    ui_post(UI_MF_PRESENT);
+    place_ime(w);
 }
 #endif
 

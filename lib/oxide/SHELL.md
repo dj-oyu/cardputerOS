@@ -13,9 +13,31 @@ Oxide だけで実行する。-D CZ_NODE と -D CZ_TYPESCRIPT も同じ構成を
 JS を指定しない基本構成は変更しない。CZ_ZCLAW も同じエンジンを使用する。QuickJS-NG の切替オプションは廃止した。
 tools/mkimage.py はカーネル内のハッシュを照合し、一致したコンパイラを自動配置する。
 SD に配置するコンパイラは同じビルドの gen/lib_tamago/probe.bin。
-実機は /sd/oxide/probe.bin、QEMU は /sd/probe.bin を使う。
+実機と QEMU ともに A は /sd/oxide/probe-a.bin、B は /sd/oxide/probe-b.bin を使う。
 実行時にカーネルがイメージのダイジェストを照合する。
 実機用 SD では同じビルドの licenses と esbuild.LICENSE.md も /sd/oxide/licenses に配置する。
+
+### TamaGo image mismatch の切り分け
+
+`czterm.py update` は `mkupdate.py` でカーネルとコンパイラを同梱する。試験起動中は `os.txt` の切り替え前から試験側のコンパイラを読む。ロールバック時は以前の組に戻る。旧版から初回更新するときは [更新形式の移行手順](../../docs/modules/update.md#oxide) を参照する。
+
+`sdroot` には以前の SD 作成時のコピーが残り得る。次のコマンドでビルド先のファイルを検証できる。
+
+```sh
+python3 -c 'import sys; sys.path.insert(0, "tools"); import mkimage; print(mkimage.oxide_tool("build/zclaw/kernel8.img", "build/zclaw"))'
+```
+
+パスが出力されたらそのファイルがカーネル内の `CZTOOL2` の SHA-256 と一致する。`None` はタグのない構成。照合エラー時は同じビルド先の生成物を確認する。実機の `lib/tamago/probe.c` はサイズ、読み込み、ハッシュ照合、ファイルを閉じる処理の失敗を同じメッセージで報告する。
+
+2026-12-27 の D3 検証では Go 1.27.5 のまま、試験カーネルが要求したコンパイラは `6f92363d…`、古い `sdroot` は `2e914714…` だった。PC 上で出力先だけ変えて比較した結果を示す。ハッシュは先頭8桁。
+
+| Worker 有効のビルド条件 | 出力先1 | 出力先2 |
+| --- | --- | --- |
+| 通常 | b084b6ec | eca54278 |
+| Go の `-trimpath` を追加 | c9759d88 | e001bfd2 |
+| さらに生成先でビルドし、`go.mod` の依存先を `./deps/…` に統一 | e9a8ade1 | e9a8ade1 |
+
+最後の条件では Worker 無効でも両方が `91a6d157…` となり、それぞれの組で全バイト一致した。`-trimpath` だけでは esbuild と typescript-go の `replace` にある絶対パスがビルド情報に残る。現在の Oxide 通常ビルドは最後の条件を採用している。Worker の有無など構成による違いは残るため、配布時には同じビルドの組を使う。
 
 - node -e は SD のコンパイラでメモリ上の ES モジュールを生成。node /sd/file.ts は tsgo と esbuild を使い、
   依存ファイルを検証した CZC1 を実行する。単独版の出力は IIFE で、
@@ -25,10 +47,23 @@ SD に配置するコンパイラは同じビルドの gen/lib_tamago/probe.bin�
   GUI も node と同じ検証済み .oxc を使う。/sd/apps/ の GUI 起動時は新規キャッシュを
   書き込まず、旧形式の ES モジュールはメモリ上でバンドルする。
 
-## ソラの起動準備
+## ZClaw の起動準備
 
-SD にソースと依存ファイルを配置後、端末で `node --prepare /sd/zclaw/Sora.js` を実行すると、
-アプリを開かずに Sora.js.oxc を作成できる。作成時は prepared、有効な既存ファイルを
+`examples/zclaw/image.py` はキャラごとに対象カーネルの `node --prepare-bytecode`
+を一時 SD 上で実行し、.oxc と .oxb を同梱する。手動で比較するときは
+`--no-precompile` を指定して新規 SD を作る。自動比較は
+`python3 tests/integration/zclaw_bytecode.py -B build/zclaw --compare` を使う
+（`CZ_OXIDE_METRICS` が必要）。
+
+QEMU で7人の会話画面を同じ順に開いたとき、アプリ起動からキャラの初回描画までの
+中央値はソースのみ 10.504 秒、.oxc あり 1.296 秒、.oxc と .oxb あり 1.111 秒。
+各条件で専用 SD を再起動し、各キャラ1回。計測ビルド `f625f5204ef688d2`、
+ソラの吹き出し共通化前の測定。推論やエージェント起動の時間は含まない。
+
+### 端末でソラを個別に準備する場合
+
+SD にソースと依存ファイルを配置後、端末で `node --prepare /sd/zclaw/ui/avatar_sora.js` を実行すると、
+アプリを開かずに avatar_sora.js.oxc を作成できる。作成時は prepared、有効な既存ファイルを
 再利用したときは reused と表示する。準備を省いた場合は初回の Tab で生成する。
 依存ファイルの変更も起動時に検出する。GUI ではキャッシュを作成できなければ従来の
 メモリ内変換を試す。実行開始後の例外でアプリを再実行することはない。
@@ -42,6 +77,76 @@ shared/draw.js にコメントを追加すると 13.89 秒で再生成し、次�
 16 フレームの準備後、120 フレームの所要時間は変更前 8.002 秒、事前準備後 8.000 秒。
 この区間の VM 確保回数は両方 5,040 回、GC は 20 回と 19 回。各1区間の参考値。
 実機の SD 速度や CPU での所要時間は未確認。
+
+### バイトコードまで事前生成する場合
+
+CardputerOS の端末で `node --prepare-bytecode /sd/zclaw/ui/avatar_sora.js` を実行する。
+必要なら通常の .oxc も生成し、アプリの本体を実行せずに .oxb を同じディレクトリに保存する。
+有効な .oxb があれば再書き込みしない。通常の node ファイル起動と GUI は自動で参照する。
+未保存プレビュー、node -e、CommonJS ローダーは対象外。従来の --prepare は .oxc のみを準備する。
+
+- .oxb は検証済み CZC1 のダイジェスト32バイトと Oxide の OXBC（上限4 MiB）。
+  .oxc は依存関係の検証と JIT ヒントの読み込みに必要。バイトコードを使っても、
+  組み込み JS の準備やアプリ初期化、実行時の JIT は行う。
+- ダイジェスト不一致、破損、非互換時はバンドル済み JS をコンパイルする。
+  アプリの実行開始後に例外が出ても二重実行しない。更新後に .oxb を作り直すには
+  同じ --prepare-bytecode を再実行する。通常起動では .oxb を書き換えない。
+- チェックサムは破損検出用で、発行者を認証しない。ソースと同様に信頼できる SD 上で
+  自分で生成したイメージを使う。
+
+比較には CZ_OXIDE_METRICS と CZ_FRAME_STATS を有効にした同一カーネルを使う。
+ソラの .oxc だけを用意した SD で起動し、Tab で開閉を3回行う。続いて端末から
+--prepare-bytecode を2回実行し、prepared、reused の順に出ることを確認して3回開閉する。
+各組の初回は hz=15 frames=120 の出力まで待つ。6回とも cache_hit=1 が前提。
+image は読み込みに成功した OXBC のバイト数で、0 は JS コンパイルを表す。
+entry_us はアプリ本体のコンパイル、またはイメージ読出し・検証・VM への展開にかかった時間。
+mount_us は .oxc の検証、組み込み JS の準備、アプリ初期化も含む。
+peak は UI 登録までの VM アロケータの最大値で、OS のファイルバッファ等は含まない。
+
+QEMU raspi3ap、build 476f675be65dcc3d の測定例（両方とも .oxc は生成済み）。
+
+| 指標 | .oxc のみ | .oxc と .oxb |
+|---|---:|---:|
+| mount_us（起動順） | 1542695 / 1535389 / 1560234 | 1058131 / 1300029 / 1342825 |
+| entry_us 中央値 | 779700 | 551184 |
+| peak 中央値（B） | 13269792 | 6471264 |
+| UI 登録時使用量の中央値（B） | 6717824 | 6463584 |
+| 120フレームの所要時間（µs） | 7993709 | 8007704 |
+| 同区間の確保回数 / GC | 5040 / 19 | 5400 / 20 |
+
+.oxc は 664031 B、追加の .oxb は 1312092 B。事前生成は読込込みで約1.47秒。
+描画は各1区間で、アニメーションの状態は同期していない。実機 SD では未計測。
+
+## 組み込み JS の事前コンパイル
+
+tools/build.py の Oxide 構成では、lib/oxide/build.rs が events、runtime、
+task-queues、bytes、web-url、web-events、bindings、ui と起動・終了の短い式を
+ビルド時にコンパイルする。命令列をカーネルの読み取り専用領域で共有し、
+文字列やプロパティキー、キャッシュは起動した VM ごとに初期化する。
+アプリの .oxb と独立して動作し、SD への追加配置は不要。
+任意のユーザー JS、動的な eval、SD から遅延ロードするモジュールには適用しない。
+
+比較時は `-D CZ_OXIDE_SOURCE_BUILTINS` で従来の起動時コンパイルを選べる。
+`-D CZ_OXIDE_METRICS` の builtins_us は init_events と bindings の合計で、
+VM 自体の作成、アプリ本体の読込、起動・終了の短い式は含まない。
+init_peak と init_live はこの時点の VM 確保量のピークと現在値。
+
+QEMU raspi3ap、CZ_FRAME_STATS 有効。両構成で同一の avatar_sora.js.oxc と avatar_sora.js.oxb を
+用意し、短い node スクリプトを1回実行した後に Tab でソラを3回開閉した。
+各組の初回は16フレームの準備後に120フレーム計測。以下は起動3回の中央値。
+
+| 指標 | 起動時コンパイル | 組み込みバイトコード |
+|---|---:|---:|
+| kernel8.img（B） | 6532592 | 6651376 |
+| builtins_us | 234278 | 103364 |
+| init_peak（B） | 1746912 | 951520 |
+| init_live（B） | 1233152 | 926752 |
+| mount_us | 1266238 | 1154325 |
+| UI 登録までの VM ピーク（B） | 6471136 | 6220352 |
+| UI 登録時の VM 確保量（B） | 6463424 | 6174208 |
+
+120フレームは 8.003 秒と 7.995 秒。確保回数はともに 5400、GC は19回と20回。
+描画は各1区間で、実機の時間や消費電力は未計測。
 
 ## VM とモジュールの扱い
 

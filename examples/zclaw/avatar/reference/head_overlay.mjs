@@ -1,11 +1,11 @@
-// Run after head_capture.py. Offline orthographic proxy, in B1 canvas units.
+// Run after head_capture.py. Offline orthographic proxy, in avatar_sora canvas units.
 import {readFileSync,writeFileSync} from "node:fs";
 import {spawn} from "node:child_process";
 import {once} from "node:events";
 import {strict as assert} from "node:assert";
 const out=(process.argv[2]||"build/avatars")+"/", src=readFileSync(out+"head.rgb565");
 const skin=readFileSync(out+"skin.rgb565");
-const metrics=["frame,time,yaw_deg,B1_right,proxy_right,delta_px,neck_top_uncovered_px"];
+const metrics=["frame,time,yaw_deg,avatar_sora_right,proxy_right,delta_px,neck_top_uncovered_px"];
 const {sin,cos,sqrt,abs,min,max,round,PI}=Math;
 const S=3,W=480,H=462,Y=57,pitch=W*3,N=W*H;
 const pixels=Buffer.alloc(pitch*576*3),zbuf=new Float32Array(N);
@@ -143,7 +143,7 @@ function frame(n){
         if(inside&&(!mask(x-1,y)||!mask(x+1,y)||!mask(x,y+1)||!mask(x,y-1)))col=gold;
         put(2*W+x,y+Y,col);
     }
-    // Cyan rings: proxy eye centres. Gold crosses: B1 eye texture anchors.
+    // Cyan rings: proxy eye centres. Gold crosses: avatar_sora eye texture anchors.
     for(const s of [-1,1]){
         const p=project(s*24,5,32+36*(sqrt(1-.4**2)-1)+4*open),q=project(s*24,5,39);
         const [x,y]=p;
@@ -173,12 +173,12 @@ function frame(n){
 }
 assert.equal(src.length,180*320*170*2);
 assert.equal(src.length,skin.length);
-const captions=[[20,17,"01   B1   /   QEMU"],[500,17,"02   3D   /   EAR PIVOT"],[980,17,"03   OVERLAY"],
+const captions=[[20,17,"01   avatar_sora   /   QEMU"],[500,17,"02   3D   /   EAR PIVOT"],[980,17,"03   OVERLAY"],
     [20,546,"20 FPS    /    9.0 S"],[500,546,"ORANGE   /   BEYOND FACE LAYER","ffad64"],
-    [980,546,"+ B1 SKIN", "ffbc38"],[1110,546,"O PROXY","5afce5"],[1230,546,"- NECK TOP","ff516f"]];
+    [980,546,"+ avatar_sora SKIN", "ffbc38"],[1110,546,"O PROXY","5afce5"],[1230,546,"- NECK TOP","ff516f"]];
 const font=process.platform==="win32"?"fontfile='C\\:/Windows/Fonts/consolab.ttf'":"font=monospace";
 const vf=captions.map(([x,y,text,color])=>"drawtext="+font+":fontsize="+(y<50?22:17)+":fontcolor=0x"+(color||"e7f3ff")+":x="+x+":y="+y+":text='"+text+"'").join(",");
-const enc=spawn("ffmpeg",["-loglevel","error","-y","-f","rawvideo","-pixel_format","rgb24","-video_size","1440x576","-framerate","20","-i","-","-vf",vf,"-pix_fmt","yuv420p","-crf","14","-movflags","+faststart",out+"B1-head.mp4"],{stdio:["pipe","inherit","inherit"]});
+const enc=spawn("ffmpeg",["-loglevel","error","-y","-f","rawvideo","-pixel_format","rgb24","-video_size","1440x576","-framerate","20","-i","-","-vf",vf,"-pix_fmt","yuv420p","-crf","14","-movflags","+faststart",out+"avatar_sora-head.mp4"],{stdio:["pipe","inherit","inherit"]});
 const done=once(enc,"exit");
 for(let i=0;i<180;i++){
     pixels.fill(0);
@@ -187,4 +187,4 @@ for(let i=0;i<180;i++){
 }
 enc.stdin.end();
 assert.equal((await done)[0],0);
-writeFileSync(out+"B1-head.csv",metrics.join("\n")+"\n");
+writeFileSync(out+"avatar_sora-head.csv",metrics.join("\n")+"\n");

@@ -375,6 +375,30 @@ static void heap_add_pool(heap_t *h, uintptr_t start, uintptr_t end)
     h->total += bsize(first);
 }
 
+#ifdef CZ_OXIDE_WORKERS
+// A single owner, allocated and released as one block by the parent.
+void *cz_private_heap_init(void *base,size_t bytes)
+{
+    heap_t *h=base;
+    memset(h,0,sizeof(*h));
+    h->name="worker";
+    heap_add_pool(h,(uintptr_t)(h+1),(uintptr_t)base+bytes);
+    return h;
+}
+void *cz_private_resize(void *heap,void *p,size_t n)
+{
+    heap_t *h=heap;
+    if (!p) return heap_alloc(h,n);
+    blk_t *b=bfrom(p);
+    if (!n) { heap_free_block(h,b); return NULL; }
+    if (n<=bsize(b)-HDR) { b->req=n; return p; }
+    void *q=heap_alloc(h,n);
+    if (q) { memcpy(q,p,b->req); heap_free_block(h,b); }
+    return q;
+}
+size_t cz_private_peak(void *heap) { return ((heap_t *)heap)->peak; }
+#endif
+
 #ifdef CZ_USER_LIB
 /* The new pages follow the pool: its end marker becomes a block with them, which is then freed. */
 static bool heap_grow(heap_t *h, size_t need)

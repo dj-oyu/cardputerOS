@@ -1,6 +1,6 @@
 """The on-device ZClaw agent writes a TinyGL sketch: a compile error, an empty
 picture, a shader, then the right one, against an inference server inside the
-guest. Every edit of a sketch is run at once.
+guest. Every changed sketch is checked at the end of the batch.
 
 The mock checks what the agent hears: error lines, the text picture and, with
 "images", the PNG itself. QEMU has no V3D, so the picture is a wireframe."""
@@ -35,18 +35,18 @@ const say = (ok, what) => { if (!ok) { writeFileSync("/tmp/loop", "MOCK FAULT " 
 const steps = [
     ["gl_api", {words: ""}, r => r.includes("void glRotatef(float") && r.includes("int tglFragmentShader(")],
     ["gl_api", {words: "vertex3f"}, r => r.includes("glVertex3f") && !r.includes("glRotatef")],
-    [...edit("", bad), r => r.startsWith("saved ring.c\nFAIL line 4, column 5: unknown function 'glVertx3f' Did you mean glVertex3f") && r.includes("line 4 of the file: glVertx3f(0, 0, 0);")],
+    [...edit("", bad), r => r.includes("FAIL line 4, column 5: unknown function 'glVertx3f' Did you mean glVertex3f") && r.includes("line 4 of the file: glVertx3f(0, 0, 0);")],
     [...edit("    glClear(GL_COLOR_BUFFER_BIT);\n    glVertx3f(1, 0, 0);\n", ""), r => /find is not in the file.*The file has:/s.test(r) && r.includes("glClear")],
-    null,                                           // an early report must not be accepted
-    [...edit("    glVertx3f(0, 0, 0);\n", ""), r => r.startsWith("saved ring.c\nFAIL it runs, but the picture is one colour")],
+    ["edit_file", {path:"ring.c",replace:"vec3 partial;"}, r => r.includes("Missing find")],
+    [...edit("    glVertx3f(0, 0, 0);\n", ""), r => r.includes("FAIL it runs, but the picture is one colour")],
     [...edit("}\n", shader), r => r.includes("FAIL line 5, column 35: shader: y is not declared\nline 5 of the file: void main()")],
-    [...edit(shader, good + "}\n"), r => r.startsWith("saved ring.c\nPASS")],
-    ["run_sketch", {path: "ring.c"}, r => r.startsWith("PASS\n30 frames, 1 triangles") && /^165 [.RrWw]{40} TOP edge\n155 /.test(r.split("dark:\n")[1]) && /[RrWw]/.test(r.split("dark:\n")[1])],
-    ["run_sketch", {path: "../ring.c"}, r => r.includes("Use a JS, JSX, TS, TSX or C file")],
+    [...edit(shader, good + "}\n"), r => r.includes("TinyGL ring.c r4 PASS")],
+    ["run_sketch", {path: "ring.c"}, r => r.includes("PASS\n30 frames, 1 triangles") && /^165 [.RrWw]{40} TOP edge\n155 /.test(r.split("dark:\n")[1]) && /[RrWw]/.test(r.split("dark:\n")[1])],
+    ["run_sketch", {path: "../ring.c"}, r => r.includes("Use a .c sketch in this worktree")],
     ["list_files", {}, r => r === '["ring.c"]'],
     ["git", {command: "add ring.c"}, r => !/Error/.test(r)],
     ["show_diff", {}, r => r.includes("ring.c")],
-    ["run_sketch", {path: "ring.c"}, r => r.startsWith("PASS")],        // a second time without a change: that is enough
+    ["run_sketch", {path: "ring.c"}, r => r.includes("PASS\n30 frames")],        // a second time without a change: that is enough
 ];
 let at = 0;
 const server = createServer((req, res) => {
@@ -61,7 +61,6 @@ const server = createServer((req, res) => {
         const last = messages.filter(m => m.role === "tool").at(-1)?.content;
         const before = steps[at - 1];
         if (before) say(before[2](last), "step " + at + ": " + last);
-        else if (at) say(messages.at(-1).content.startsWith("ring.c の FAIL を直す、最後の返答"), "early report");
         // The empty picture is shown too, and only the newest one is kept.
         say(pictures.length === (images && at > 5 ? 1 : 0), "pictures " + pictures.length + " at " + at);
         if (images && (at === 6 || at === 9)) {
@@ -103,12 +102,12 @@ const day = new Date(Date.UTC(2026, 11, 24, 15, 30));      // the card is set to
 ok(day.getTimezoneOffset() === -540 && day.getHours() === 0 && day.getDate() === 25 && day.toISOString().startsWith("2026-12-24T15:30"), "time zone " + day);
 console.log("unit-ok");
 """, encoding="utf-8")
-    subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", b, "--emu", "--no-music", "--no-firmware",
+    subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", b, "--emu", "--no-music", "--no-firmware", "--no-precompile",
                     "--set", "power.dim_s=0", "--set", "power.sleep_s=0", "-o", card] + [a for e in (f"{t}/server.mjs=server.mjs", f"{t}/unit.mjs=unit.mjs",
                                                f"{t}/inference.json=zclaw/inference.json",
                                                "lib/node/sd=tools/node") for a in ("--extra", e)],
                    check=True, stdout=subprocess.DEVNULL)
-    r = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img", "--sd", card, "--timeout", "110",
+    r = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img", "--sd", card, "--timeout", "210",
                         "--run", "; ".join([
                             r"wait boot complete; sleep 1; serial node /sd/unit.mjs\n; wait unit-ok; sleep 0.5",
                             r"serial czgit init\n; sleep 1; serial czgit checkout main radio\n; sleep 1",

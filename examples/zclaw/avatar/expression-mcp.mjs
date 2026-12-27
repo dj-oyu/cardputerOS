@@ -7,7 +7,7 @@ async function dispatch(method,params){
     case "initialize":return {
         protocolVersion:["2024-11-05","2025-03-26","2025-06-18","2025-11-25"].includes(params.protocolVersion)
             ?params.protocolVersion:"2025-06-18",
-        instructions:"ソラの表情専用。選択中のB1にのみ反映。会話の返答は別途ユーザーに返してください。",
+        instructions:"選択中のアバターの表情専用。ちびソラは対象外。会話の返答は別途ユーザーに返してください。",
         capabilities:{tools:{}},serverInfo:{name:"companion",version:"1.0.0"}
     };
     case "ping":return {};
@@ -21,9 +21,9 @@ async function dispatch(method,params){
                 method:"POST",headers:{"Content-Type":"application/json","X-Panel":"1",Origin:origin},
                 body:JSON.stringify({expression:params.arguments}),signal:AbortSignal.timeout(3000),redirect:"error"
             });
-            if(!res.ok)throw Error("Companion unavailable or Sora (B1) not selected");
+            if(!res.ok)throw Error("Companion unavailable or expression unsupported");
             const data=await res.json();
-            if(data.scene!=="B1"||data.expression!==params.arguments.key)throw Error("Sora (B1) did not confirm expression");
+            if(!data.scene||data.expression!==params.arguments.key)throw Error("Companion did not confirm expression");
             return {content:[{type:"text",text:data.expression}]};
         }catch(e){
             return {isError:true,content:[{type:"text",text:e.message}]};

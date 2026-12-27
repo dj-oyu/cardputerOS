@@ -98,6 +98,7 @@ declare const process: import("node:events").EventEmitter & {
 declare function queueMicrotask(fn: () => void): void;
 declare namespace NodeJS {
     interface BuiltinModuleMap {
+        "test": typeof import("node:test").default;
         "assert": typeof import("node:assert").default;
         "assert/strict": typeof import("node:assert/strict").default;
         "async_hooks": typeof import("node:async_hooks").default;
@@ -1840,6 +1841,15 @@ declare module "node:timers" {
         promises:typeof promises};
     export default timers;
 }
+declare module "node:test" {
+    type Body = () => void | Promise<void>;
+    export function test(name: string, fn: Body): void;
+    export {test as default, test as it};
+    export function describe(name: string, fn: () => void): void;
+    export function beforeEach(fn: Body): void;
+    export function afterEach(fn: Body): void;
+}
+declare module "test" { export * from "node:test"; export {default} from "node:test"; }
 declare module "node:assert" {
     type Message = string | Error | ((actual:unknown, expected:unknown)=>string);
     type Expected = RegExp | Error | (new (...args:any[])=>Error) |

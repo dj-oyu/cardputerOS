@@ -104,3 +104,12 @@ int tgl_preview(const char *path, const char *src, size_t len, tgl_error_t *err)
 int tgl_report(const char *src, size_t len, int frames, const char *shot,
                int (*poll)(void *), void *user, char *out, size_t cap);
 int tgl_write_png(const char *path, const u16 *px, int w, int h);
+
+/* One native screen pass using the sketch shader language. The caller owns
+ * the V3D lock, the input texture and the output (DMA memory on hardware). */
+typedef struct tgl_filter tgl_filter_t;
+tgl_filter_t *tgl_filter_open(const char *source,size_t length,tgl_error_t *err);
+void tgl_filter_close(tgl_filter_t *filter);
+/* Optional second sampler and RGBA render target. A zero target selects RGB565. */
+bool tgl_filter_draw(tgl_filter_t *filter,bool gpu,int texture,int second,int target,const float *values,
+                     u32 count,float time,u16 *pixels,int width,int height);

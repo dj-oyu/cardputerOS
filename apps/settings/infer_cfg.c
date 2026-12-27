@@ -142,10 +142,10 @@ int infer_format(const infer_cfg_t *c, char *out, size_t n)
 }
 
 const infer_service_t infer_services[INFER_SERVICES] = {
-    { "openai", "OpenAI", "api.openai.com", "/v1", "約30日", INFER_RESPONSES, true, false },
-    { "anthropic", "Anthropic", "api.anthropic.com", "/v1", "最長1時間", INFER_MESSAGES, true, true },
-    { "gemini", "Google Gemini", "generativelanguage.googleapis.com", "/v1beta", "無料枠で1日、有料枠で55日", INFER_INTERACTIONS, true, true },
-    { "openrouter", "OpenRouter", "openrouter.ai", "/api/v1", NULL, INFER_CHAT, false, false },
+    { "openai", "OpenAI", "api.openai.com", "/v1", "約30日", INFER_RESPONSES, false },
+    { "anthropic", "Anthropic", "api.anthropic.com", "/v1", "最長1時間", INFER_MESSAGES, true },
+    { "gemini", "Google Gemini", "generativelanguage.googleapis.com", "/v1beta", "無料枠で1日、有料枠で55日", INFER_INTERACTIONS, true },
+    { "openrouter", "OpenRouter", "openrouter.ai", "/api/v1", NULL, INFER_CHAT, false },
 };
 static const char *const tails[INFER_APIS] = { "/chat/completions", "/responses", "/messages", "/interactions" };
 

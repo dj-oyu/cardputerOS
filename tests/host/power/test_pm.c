@@ -12,6 +12,24 @@ static int fails, checks;
     if (_a != _b) { fails++; printf("FAIL %s:%d: %s == %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); } } while (0)
 
 /* ======================= state machine ====================================== */
+static void test_supply(void)
+{
+    pmc_sm_t sm;
+    pmc_sm_init(&sm, 0, 20000, pmc_sleep_ms(60, 10800, true));
+    CHECK_EQ(pmc_sm_update(&sm, 20000), PMC_DIM);
+    CHECK_EQ(pmc_sm_update(&sm, 60000), PMC_DIM);
+    CHECK_EQ(pmc_sm_next_ms(&sm, 60000), 10740000);
+    CHECK_EQ(pmc_sm_update(&sm, 10799999), PMC_DIM);
+    CHECK_EQ(pmc_sm_update(&sm, 10800000), PMC_SLEEP);
+    pmc_sm_activity(&sm, 11000000);
+    sm.sleep_ms = pmc_sleep_ms(60, 10800, false);
+    CHECK_EQ(pmc_sm_update(&sm, 11059999), PMC_DIM);
+    CHECK_EQ(pmc_sm_update(&sm, 11060000), PMC_SLEEP);
+    CHECK_EQ(pmc_sleep_ms(0, 10800, true), 0);
+    CHECK_EQ(pmc_sleep_ms(14400, 10800, true), 14400000);
+    CHECK_EQ(pmc_sleep_ms(60, 0, true), 60000);
+}
+
 static void test_sm_basic(void)
 {
     pmc_sm_t sm;
@@ -389,6 +407,7 @@ static void test_rtc(void)
 
 int main(void)
 {
+    test_supply();
     test_sm_basic();
     test_sm_late_timer_and_edges();
     test_sm_touch_toggle_timeouts();

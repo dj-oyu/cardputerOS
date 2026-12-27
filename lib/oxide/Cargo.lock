@@ -13,7 +13,10 @@ name = "cz-source"
 version = "0.1.0"
 dependencies = [
  "frontend",
+ "num-bigint",
+ "num-traits",
  "quickjs-oxide-core",
+ "quickjs-oxide-regexp",
 ]
 
 [[package]]

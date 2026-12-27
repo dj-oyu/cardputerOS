@@ -1,6 +1,9 @@
 use crate::{Runtime, RuntimeConfig};
 #[path = "io.rs"]
 mod io;
+#[cfg(feature="workers")]
+#[path = "workers.rs"]
+mod workers;
 #[allow(unsafe_op_in_unsafe_fn)]
 #[path = "../node/search.rs"]
 mod search;
@@ -18,6 +21,10 @@ unsafe extern "C" {
     fn oxide_bridge(op: i32, n: i32, args: *const Arg, out: *mut Reply)
     -> *const core::ffi::c_char;
     fn cz_free(p: *mut u8);
+    fn oxide_image_read(digest: *const u8, size: *mut usize) -> *mut u8;
+    fn oxide_image_write(digest: *const u8, data: *const u8, size: usize) -> bool;
+    fn oxide_entry_stats(bytes: usize, us: u64);
+    fn oxide_builtin_stats(us: u64, compiled: bool);
     fn oxide_frame_done(collections:usize);
     fn native_poll() -> i32;
     fn oxide_write(p: *const u8, n: usize);
@@ -57,27 +64,44 @@ fn error(s: &str) -> i32 {
 }
 
 fn eval(rt: &mut Runtime, src: &[u8], path: &str) -> Result<Value, i32> {
+    #[cfg(feature="workers")]
+    let start=unsafe { cz_time_us() };
     let debug = if path == "app.js" {
         DebugInfoMode::Full
     } else {
         DebugInfoMode::StripSource
     };
     let f = publish_script(rt, src, path, debug).map_err(|e| error(&e))?;
+    #[cfg(feature="workers")]
+    if path=="worker.js" { unsafe { oxide_entry_stats(0,cz_time_us()-start) }; }
     rt.run_script(f).map_err(|e| error(&rt.print_value(e.0)))
+}
+
+#[cfg(feature = "static-builtins")]
+type Builtin = oxide_core::bytecode::image::StaticImage;
+#[cfg(not(feature = "static-builtins"))]
+type Builtin = (&'static [u8], &'static str);
+include!(concat!(env!("OUT_DIR"), "/builtins.rs"));
+
+#[cfg(feature = "static-builtins")]
+fn builtin(rt: &mut Runtime, image: Builtin) -> Result<Value, i32> {
+    let f = rt.load_static_image(image).map_err(|e| error(&alloc::format!("{e}")))?;
+    rt.run_script(f).map_err(|e| error(&rt.print_value(e.0)))
+}
+
+#[cfg(not(feature = "static-builtins"))]
+fn builtin(rt: &mut Runtime, (src, name): Builtin) -> Result<Value, i32> {
+    eval(rt, src, name)
 }
 
 // Own exactly one JS timer registry. The OS parks this thread until its
 // deadline or an input/stop event; no worker or periodic polling loop.
 fn init_events(rt: &mut Runtime) -> Result<Handle, i32> {
-    let setup = eval(rt, include_bytes!("events.js"), "events.js")?;
+    let setup = builtin(rt, EVENTS)?;
     let setup = rt.hold(setup);
-    let runtime = eval(rt, include_bytes!("../node/sd/runtime.js"), "runtime.js")?;
+    let runtime = builtin(rt, RUNTIME)?;
     let runtime = rt.hold(runtime);
-    let queues = eval(
-        rt,
-        include_bytes!("../node/sd/task-queues.js"),
-        "task-queues.js",
-    )?;
+    let queues = builtin(rt, QUEUES)?;
     let queues = rt.hold(queues);
     let now = rt
         .native_cx()
@@ -127,13 +151,9 @@ fn init_events(rt: &mut Runtime) -> Result<Handle, i32> {
         rt.release(h);
     }
     let dispatch = rt.hold(dispatch);
-    eval(rt, include_bytes!("../node/sd/bytes.js"), "bytes.js")?;
-    eval(rt, include_bytes!("../node/sd/web-url.js"), "web-url.js")?;
-    eval(
-        rt,
-        include_bytes!("../node/sd/web-events.js"),
-        "web-events.js",
-    )?;
+    builtin(rt, BYTES)?;
+    builtin(rt, URL)?;
+    builtin(rt, WEB_EVENTS)?;
     Ok(dispatch)
 }
 
@@ -155,7 +175,7 @@ struct Reply {
 }
 
 fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
-    let init = eval(rt, include_bytes!("bindings.js"), "bindings.js")?;
+    let init = builtin(rt, BINDINGS)?;
     let init = rt.hold(init);
     let f = rt
         .native_cx()
@@ -197,7 +217,7 @@ fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
                         a[i].kind = 4;
                         a[i].len = bytes.len();
                         a[i].data = bytes.as_ptr();
-                        if op == 1 && i == 3 && a[0].value == 10.0 {
+                        if op == 1 && i == 3 && (a[0].value == 10.0 || a[0].value == 18.0) {
                             if bytes.len() > core::mem::size_of_val(&pose) {
                                 return Err(fail());
                             }
@@ -260,7 +280,7 @@ fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
         return Ok(None);
     }
     let pair = rt.hold(pair);
-    let ui = eval(rt, include_bytes!("../node/sd/ui.js"), "ui.js")?;
+    let ui = builtin(rt, UI)?;
     let dispatch = rt
         .call(rt.held(pair), Value::UNDEFINED, &[ui])
         .map_err(|e| error(&rt.print_value(e.0)))?;
@@ -269,8 +289,43 @@ fn bindings(rt: &mut Runtime, gui: bool) -> Result<Option<Handle>, i32> {
 }
 
 // The caller holds the validated cache or literal until the last job finishes.
+// Neither decode nor load_image retains the input after returning here.
+fn with_image<T>(digest: &[u8], read: impl FnOnce(&[u8]) -> Option<T>) -> Option<T> {
+    let mut size = 0;
+    let data = unsafe { oxide_image_read(digest.as_ptr(), &mut size) };
+    if data.is_null() {
+        return None;
+    }
+    let result = read(unsafe { core::slice::from_raw_parts(data, size) });
+    unsafe { crate::give(data) };
+    result
+}
+
+// Some means an owner-provided snapshot (empty on a miss). A resident
+// never performs file I/O or touches the foreground VM's allocator.
+fn run_entry(rt: &mut Runtime, bytes: &[u8], pinned: Option<&[u8]>) -> Result<Value, i32> {
+    let Some(body) = rt.load_czc(bytes, 15) else { return Err(error("Invalid CZC")) };
+    let start = unsafe { cz_time_us() };
+    let mut decode = |data: &[u8]| rt.load_image(data).ok().map(|f| (f, data.len()));
+    let image = match pinned {
+        Some([]) => None,
+        Some(data) => decode(data),
+        None => with_image(&bytes[32..64], decode),
+    };
+    if unsafe { native_poll() } != 0 {
+        return Err(130);
+    }
+    let (entry, size) = match image {
+        Some(pair) => pair,
+        None => (publish_script(rt, body.as_bytes(), "app.js", DebugInfoMode::Full)
+            .map_err(|e| error(&e))?, 0),
+    };
+    unsafe { oxide_entry_stats(size, cz_time_us() - start) };
+    rt.run_script(entry).map_err(|e| error(&rt.print_value(e.0)))
+}
+
 #[unsafe(no_mangle)]
-unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui: bool) -> i32 {
+unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui: bool, emit: bool) -> i32 {
     let top = 0u8;
     frontend::set_floor(core::ptr::from_ref(&top).addr().saturating_sub(512 * 1024));
     // Let Oxide collect before refusing arena growth. Returning null from
@@ -284,9 +339,37 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
     rt.set_track_rejections(true);
     install_dynamic_compiler(&mut rt);
     rt.backend_mode(1);
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    if emit {
+        let Some(body) = rt.load_czc(bytes, 15) else { return error("Invalid CZC") };
+        let digest = &bytes[32..64];
+        if with_image(digest, |data| {
+            oxide_core::bytecode::image::ScriptImage::decode(data).ok().map(|_| ())
+        }).is_some() {
+            Terminal.write(Stream::Stdout, b"oxide reused bytecode\n");
+            return 0;
+        }
+        if unsafe { native_poll() } != 0 {
+            return 130;
+        }
+        let entry = match publish_script(&mut rt, body.as_bytes(), "app.js", DebugInfoMode::Full) {
+            Ok(f) => f,
+            Err(e) => return error(&e),
+        };
+        let image = match oxide_core::bytecode::image::encode_script(&rt, entry) {
+            Ok(image) => image,
+            Err(e) => return error(&alloc::format!("Cannot encode image: {e}")),
+        };
+        return if unsafe { oxide_image_write(digest.as_ptr(), image.as_ptr(), image.len()) } {
+            0
+        } else { error("Cannot publish .oxb") };
+    }
     if rt.install_print().is_err() {
         return error("Cannot install console");
     }
+    #[cfg(feature="workers")]
+    if !emit && workers::setup(&mut rt, None).is_err() { return error("Worker bootstrap failed"); }
+    let init_start = unsafe { cz_time_us() };
     let events = match init_events(&mut rt) {
         Ok(h) => h,
         Err(rc) => return rc,
@@ -295,16 +378,13 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
         Ok(v) => v,
         Err(rc) => return rc,
     };
-    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
-    let source = if cached {
-        let Some(body) = rt.load_czc(bytes, 15) else {
-            return error("Invalid CZC");
-        };
-        body.as_bytes()
+    unsafe { oxide_builtin_stats(cz_time_us() - init_start, cfg!(feature = "static-builtins")) };
+    let result = if cached {
+        run_entry(&mut rt, bytes, None)
     } else {
-        bytes
+        eval(&mut rt, bytes, "app.js")
     };
-    let mut loading = match eval(&mut rt, source, "app.js") {
+    let mut loading = match result {
         Err(rc) => return rc,
         Ok(v) if rt.promise_state(v).is_some() => Some(rt.hold(v)),
         Ok(_) => None,
@@ -355,7 +435,7 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
         if let Some(handler) = ui.filter(|_| loading.is_none() && (entry || action >= 0)) {
             let app = if entry {
                 entry = false;
-                match eval(&mut rt, b"globalThis.__czExports?.default", "entry.js") {
+                match builtin(&mut rt, ENTRY) {
                     Ok(app) => app,
                     Err(rc) => return rc,
                 }
@@ -403,11 +483,7 @@ unsafe extern "C" fn oxide_execute(ptr: *const u8, len: usize, cached: bool, gui
             if loading.is_some() {
                 return error("Unsettled top-level await");
             }
-            return match eval(
-                &mut rt,
-                b"process._emitExit?.() ?? process.exitCode",
-                "exit.js",
-            ) {
+            return match builtin(&mut rt, EXIT) {
                 Ok(code) => code.as_int32().unwrap_or(0),
                 Err(rc) => rc,
             };

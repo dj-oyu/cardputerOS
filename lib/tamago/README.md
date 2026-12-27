@@ -12,7 +12,7 @@ G4 the hardware image is `/sd/go-time.bin`. With G4 and G5, worker, parse and
 bind use `/sd/g4probe/probe.bin`. A G6 build uses `/sd/g6probe/probe.bin`
 for all modes. G7 uses `/sd/g7probe/probe.bin` so that rollback preserves
 the previous payload. The alternative esbuild image goes in
-`/sd/esjsx/probe.bin`. QEMU always uses `/sd/probe.bin`.
+`/sd/esjsx/probe.bin`. These standalone probes use `/sd/probe.bin` on QEMU. For Oxide shell builds see [the slot layout](../oxide/SHELL.md).
 Cancellation tests and execution on core 0 remain emulator-only.
 
 From the repository root with the normal QEMU build prerequisites installed:

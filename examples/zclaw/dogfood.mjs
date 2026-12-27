@@ -1,10 +1,10 @@
-// Sora's agent on the PC, to try many tasks quickly: the real agent.mjs with
+// ZClaw agent on the PC, to try many tasks quickly: the real agent.mjs with
 // the device's calls replaced.  Sketches run in the host build of lib/tgl
 // (tests/host/tgl/sketch.c); type checks, builds and git are stand-ins.
 //   node examples/zclaw/dogfood.mjs OUT TREE_DIR "task"
 // OUT gets log.jsonl (every reply, tool call and time), the files and the picture.
-// Endpoint: $SORA_INFERENCE (the JSON of /sd/zclaw/inference.json), sketch
-// runner: $SORA_SKETCH (a command, run with sh -c in WSL on Windows).
+// Endpoint: $ZCLAW_INFERENCE (the JSON of /sd/zclaw/inference.json), sketch
+// runner: $ZCLAW_SKETCH (a command, run with sh -c in WSL on Windows).
 import {registerHooks} from "node:module";
 import {spawnSync} from "node:child_process";
 import fs from "node:fs";
@@ -14,7 +14,7 @@ import {pathToFileURL, fileURLToPath} from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [out, seed, task] = process.argv.slice(2).map((a, i) => i < 2 ? path.resolve(a) : a);
 if (!task) throw Error("node dogfood.mjs OUT TREE_DIR TASK");
-const tree = "lab", work = path.join(out, "tree"), LIMIT = +(process.env.SORA_LIMIT || 300) * 1000;
+const tree = "lab", work = path.join(out, "tree"), LIMIT = +(process.env.ZCLAW_LIMIT || 300) * 1000;
 fs.mkdirSync(out, {recursive: true});
 fs.cpSync(seed, work, {recursive: true});
 const log = fs.createWriteStream(path.join(out, "log.jsonl"));
@@ -22,7 +22,7 @@ const start = Date.now();
 const note = (kind, data) => log.write(JSON.stringify({ms: Date.now() - start, kind, ...data}) + "\n");
 
 const map = p => typeof p !== "string" ? p : p.startsWith("/wt/" + tree + "/") ? path.join(work, p.slice(5 + tree.length)) :
-    p === "/sd/zclaw/inference.json" ? process.env.SORA_INFERENCE : p === "/sd/zclaw/ui.d.ts" ? path.join(here, "../../lib/typescript/ui.d.ts") :
+    p === "/sd/zclaw/inference.json" ? process.env.ZCLAW_INFERENCE : p === "/sd/zclaw/ui.d.ts" ? path.join(here, "../../lib/typescript/ui.d.ts") :
     p.startsWith("/sd/") ? path.join(out, path.basename(p)) : p;
 globalThis.deviceFs = Object.fromEntries(["readFileSync", "writeFileSync", "existsSync", "mkdirSync", "readdirSync"]
     .map(n => [n, (p, ...rest) => fs[n](map(p), ...rest)]));
@@ -47,7 +47,7 @@ const sh = (command, input) => {
 };
 let runs = 0;
 globalThis.tglRun = (source, {frames = 30, shot = ""} = {}) => {
-    const png = shot ? map(shot) : "", [report, extra] = sh(`${process.env.SORA_SKETCH} -n ${frames}` + (png ? ` -o '${wsl(png)}'` : ""), source).trim().split("\n");
+    const png = shot ? map(shot) : "", [report, extra] = sh(`${process.env.ZCLAW_SKETCH} -n ${frames}` + (png ? ` -o '${wsl(png)}'` : ""), source).trim().split("\n");
     const r = JSON.parse(report), e = JSON.parse(extra);
     if (r.frames) Object.assign(r, {renderer: "v3d", bin_us: 11, render_us: e.shader_us || 80 + (r.triangles >> 1)});
     fs.writeFileSync(path.join(out, `run${++runs}.c`), source);
@@ -55,12 +55,12 @@ globalThis.tglRun = (source, {frames = 30, shot = ""} = {}) => {
     note("run", {n: runs, ...r, ...e});
     return r;
 };
-const apis = sh(`${process.env.SORA_SKETCH} --api`).trim().split("\n");
+const apis = sh(`${process.env.ZCLAW_SKETCH} --api`).trim().split("\n");
 globalThis.tglApi = () => apis;
 
 const first = Object.fromEntries(fs.readdirSync(work).map(f => [f, fs.readFileSync(path.join(work, f), "utf8")]));
 const changedFiles = () => fs.readdirSync(work).filter(f => fs.readFileSync(path.join(work, f), "utf8") !== first[f]);
-globalThis.soraTool = (name, where, text, at) => {
+globalThis.zclawTool = (name, where, text, at) => {
     if (name === "replace") return fs.writeFileSync(map(where), Buffer.from(text).subarray(at));
     if (name === "git") {
         if (/^status/.test(text)) return changedFiles().map(f => (f in first ? " M " : "?? ") + f).join("\n");
@@ -72,9 +72,9 @@ globalThis.soraTool = (name, where, text, at) => {
     if (name === "check") return "";
     throw Error("not on the PC: " + name);
 };
-globalThis.soraGate = () => true;
-globalThis.soraLog = (kind, label, body, file, patch, model, tokens) => note("event", {label, body, tokens});
-globalThis.soraExchange = (...a) => { if (a[1] === "完了" || a[1] === "失敗") { note("end", {result: a[1], text: a[0]}); console.log(a[1], a[0]); } };
+globalThis.zclawGate = () => true;
+globalThis.zclawLog = (kind, label, body, file, patch, model, tokens) => note("event", {label, body, tokens});
+globalThis.zclawExchange = (...a) => { if (a[1] === "完了" || a[1] === "失敗") { note("end", {result: a[1], text: a[0]}); console.log(a[1], a[0]); } };
 const real = globalThis.fetch;
 globalThis.fetch = async (url, options) => {
     if (Date.now() - start > LIMIT) throw Error("dogfood: time limit");

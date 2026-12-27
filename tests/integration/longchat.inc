@@ -55,19 +55,19 @@ static int long_worker(void *unused)
             else snprintf(sample+pos,131072-pos,"表%dの最後の行の気温は？数値だけ。",n);
         }
         if (!start_request("@longchat",MESSAGE)) break;
-        while (sora.busy) cz_sleep_ms(100);
+        while (zclaw.busy) cz_sleep_ms(100);
         if (chat.turns!=(unsigned)n+1 || !chat.tail || chat.tail->tokens<=last) break;
         cz_heap_stats_t h;
         cz_heap_stats(&h);
-        samples[n]=(observation){chat.used,h.used,sora.elapsed_ms,chat.tail->tokens,
+        samples[n]=(observation){chat.used,h.used,zclaw.elapsed_ms,chat.tail->tokens,
                                  !n||recall?0:(int)rows,{0}};
-        strlcpy(samples[n].reply,sora.reply,sizeof samples[n].reply);
+        strlcpy(samples[n].reply,zclaw.reply,sizeof samples[n].reply);
         observed++;
         if (recall || chat.tail->tokens>=259900) break;
     }
     cz_free(sample);
     sample=NULL;
-    cz_sora_flush();
+    cz_zclaw_flush();
 end:
     running=false;
     return 0;
@@ -76,7 +76,7 @@ end:
 static int cmd_longchat(cz_tty_t *tty,int argc,char **argv)
 {
     if (argc==2 && (!strcmp(argv[1],"start") || !strcmp(argv[1],"jp"))) {
-        if (running || sora.busy || chat.turns || *sora.draft || !cz_setting_get_int("sora.online",1)) return 1;
+        if (running || zclaw.busy || chat.turns || *zclaw.draft || !cz_setting_get_int("zclaw.online",1)) return 1;
         stop_test=false;
         japanese=!strcmp(argv[1],"jp");
         running=true;
@@ -92,9 +92,9 @@ static int cmd_longchat(cz_tty_t *tty,int argc,char **argv)
         cz_tty_printf(tty,"%d rows=%d prompt=%d bytes=%lu heap=%lu ms=%u reply=%s\n",
                       i+1,o->rows,o->tokens,o->bytes,o->heap,o->ms,o->reply);
     }
-    cz_tty_printf(tty,"running=%d busy=%d pending=%u status=%s\n",running,sora.busy,
-                  chat.dirty_count,sora.result);
-    if (!running && !chat.turns) cz_tty_printf(tty,"%s\n",sora.reply);
+    cz_tty_printf(tty,"running=%d busy=%d pending=%u status=%s\n",running,zclaw.busy,
+                  chat.dirty_count,zclaw.result);
+    if (!running && !chat.turns) cz_tty_printf(tty,"%s\n",zclaw.reply);
     return 0;
 }
 CZ_SHELL_CMD(longchat,"longchat [start|jp|stop]",cmd_longchat);

@@ -8,6 +8,7 @@
 #include "../../drivers/vc/v3d_fx_shader.h"
 #include <cz/kernel.h>
 #include <cz/mem.h>
+#include <cz/smp.h>
 #include <cz/v3d.h>
 #include <stdio.h>
 #include <string.h>
@@ -36,6 +37,7 @@ static void hoist(qc_t *q, u32 nk, i32 most)
 {
     u32 use[1024] = { 0 }, w = 1, d = 0, stack[64];
     for (i32 i = 0; i < q->n; i++) {
+        if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &q->s[i];
         i32 r[3];
         if (s->op == SL_LOOP) { stack[d++] = w; w = CZ_MIN(w * (u32)s->c, 1u << 16); }
@@ -108,6 +110,7 @@ static void flags(qc_t *q)
     memset(q->f, 0, (size_t)q->n * sizeof(*q->f));
     i32 now = -1, last = -1;                /* the value they are of; the last use */
     for (i32 i = 0; i < q->n; i++) {
+        if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &q->s[i];
         if (s->op == SL_LOOP || s->op == SL_ENDSKIP) { now = -1; last = i; }
         if (asks(s)) {
@@ -129,6 +132,7 @@ static void lives(qc_t *q)
 {
     for (i32 i = 0; i < q->nv; i++) q->v[i] = (life_t){ .from = -1, .to = -1, .reg = FLAGS_ONLY };
     for (i32 i = 0; i < q->n; i++) {
+        if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &q->s[i];
         i32 r[3];
         const int m = operands(s, r);
@@ -160,6 +164,7 @@ static bool allocate(qc_t *q, i32 *peak)
     memset(held, 0xff, sizeof(held));
     *peak = 0;
     for (i32 i = 0; i < q->n; i++) {
+        if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &q->s[i];
         if (s->d >= 0 && q->v[s->d].from == i && q->v[s->d].reg == NO_REG) {
             life_t *v = &q->v[s->d];
@@ -252,6 +257,7 @@ static void emit(qc_t *q, qpu_asm_t *a)
     static const int sfu_of[] = { QR_SFU_RCP, QR_SFU_RSQ, QX_SFU_EXP, QX_SFU_LOG };
     u32 mark[64], d = 0;                    /* a loop's start, or a branch to patch */
     for (i32 i = 0; i < q->n && a->n < a->cap; i++) {
+        if (!(i & 127)) cz_yield();
         const sl_ins_t *s = &q->s[i];
         if (q->f[i].ask) { const int x = source(q, a, s->a); qx_alu(a, false, QPU_OP_ADD_OR, QPU_COND_ALWAYS, true, QR_NOP, x, x); }
         int to = s->d >= 0 ? q->v[s->d].reg : QR_NOP;
@@ -335,7 +341,35 @@ static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u
     return a.n;
 }
 
-bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
+/* Scheduling the QPU words is quadratic and cannot yield mid-block.
+ * The inline packer has private scratch in this translation unit: the
+ * driver can still build a different pipeline on core 0. The compiler
+ * thread owns the code buffer until the background unit has returned. */
+#if !__STDC_HOSTED__
+typedef struct { u64 *code; u32 n; } pack_job_t;
+static void pack_unit(void *arg, int index, int core)
+{
+    if (index) return;
+    pack_job_t *job = arg;
+    job->n = v3d_qpu_pack_program(job->code, job->n);
+}
+#endif
+
+static u32 pack_code(u64 *code, u32 n, bool background)
+{
+#if !__STDC_HOSTED__
+    if (background && n >= 256) {
+        pack_job_t job = { code, n };
+        cz_parallel_for(2, pack_unit, &job);
+        return job.n;
+    }
+#else
+    (void)background;
+#endif
+    return cz_v3d_pack(code, n);
+}
+
+bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)
 {
     enum { MOST = 24 };
     /* what is done outside of the pixel needs registers: less and less of it */
@@ -365,7 +399,7 @@ bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
         } else if (!ok) snprintf(err->msg, sizeof(err->msg), "too many values at the same time (%d registers): fewer variables, or compute them again", 62);
         else {
             ok = n <= MAX_WORDS;
-            p->words = ok ? cz_v3d_pack(p->code, n) : 0;
+            p->words = ok ? pack_code(p->code, n, background) : 0;
             if (!ok) snprintf(err->msg, sizeof(err->msg), "too long: more than %u instructions; fewer calls, or a loop", (unsigned)MAX_WORDS);
         }
         /* The same for the screen, which keeps 5 or 6 bits of a colour: no
@@ -375,7 +409,7 @@ bool sl_qpu(sl_prog_t *p, tgl_error_t *err)
         if (plain) {
             n = 0;
             for (i32 most = MOST; !n && most >= steps[at].most; most -= 4) n = build(&q, p, false, most, plain, MAX_WORDS, &peak);
-            if (n && n <= MAX_WORDS && (p->plain = cz_malloc((n = cz_v3d_pack(plain, n)) * sizeof(u64)))) {
+            if (n && n <= MAX_WORDS && (p->plain = cz_malloc((n = pack_code(plain, n, background)) * sizeof(u64)))) {
                 memcpy(p->plain, plain, n * sizeof(u64));
                 p->plain_words = n;
             }

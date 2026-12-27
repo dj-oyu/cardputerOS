@@ -28,7 +28,7 @@ if(bake){
     const result=Bun.spawnSync([process.env.CHROME||"chromium","--headless","--disable-gpu","--disable-background-networking",
         "--user-data-dir="+join(process.cwd(),"build/launcher-mock/bake-profile"),"--dump-dom",pathToFileURL(html).href]);
     const bytes=Buffer.from(result.stdout.toString().match(/<body>([A-Za-z0-9+/=]+)<\/body>/)?.[1]||"","base64");
-    if(bytes.length!==2*(4*188*130+8*88*78))throw Error("Cannot render Sora atlas. Set CHROME to a Chromium executable.");
-    writeFileSync(join(here,"../home.bin"),bytes);
+    const {exportRig}=await import("./rig.mjs");
+    exportRig(bytes);
 }else writeFileSync("build/launcher-mock/index.html",readFileSync(join(here,"template.html"),"utf8")
     .replace("/*BUNDLE*/",()=>js.replaceAll("</script","<\\/script")));

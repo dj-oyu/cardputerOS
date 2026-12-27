@@ -235,7 +235,15 @@ static void errors(void)
     fails("void draw(float t) {\n char b[40]; for (int i = 0; i < 9; i++) { sprintf(b, \"void main() {}//%d\", i);\n tglFragmentShader(b); }\n}\n", 3, "at most 8 shaders");
     fails("char *s = R\"(a\n\n;", 1, "string is not closed");
     prints("printf(R\"(a\\n\"b)\" \"|\\n\");", "a\\n\"b|\n");
-    prints("int a = tglFragmentShader(\"void main() { }\"), b = tglFragmentShader(\"void main() { }\"); printf(\"%d %d\", a, b);", "4 4");
+    fails("void draw(float t) {\n tglShaderReady(123);\n}", 2, "no such shader");
+#ifndef __CARDPUTER_OS__
+    extern bool shim_defer_shader;
+    fails("void draw(float t) {\n int id=tglCompileAsync(\"bad\"); tglShaderReady(id);\n}", 2, "shader");
+    shim_defer_shader = true;
+    prints("char buf[32]=\"void main() {}\"; int id=tglCompileAsync(buf); buf[0]='x'; printf(\"%d \",tglShaderReady(id)); int b=tglFragmentShader(\"void main() {}\"); printf(\"%d %d %d\",id,b,tglShaderReady(id));", "0 4 4 1");
+    prints("int a=tglCompileAsync(\"void main() {}\"); int b=tglCompileAsync(\"void main() { }\"); printf(\"%d %d\",a,b);", "4 5");
+    shim_defer_shader = false;
+#endif
     fails("void draw(float t) {\n int n = t; float a[n];\n}\n", 2, "malloc()");
     fails("void draw(float t) {\n glutFoo();\n}\n", 2, "glutFoo");
     fails("void f(int a);\nvoid draw(float t) { f(1); }\n", 1, "not defined");

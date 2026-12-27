@@ -86,7 +86,7 @@ int czu_parse_header(const u8 *buf, size_t len, czu_header_t *h)
         return CZU_ERR_MAGIC;
     h->format = rd32(buf + CZU_OFF_FORMAT);
     h->header_size = rd32(buf + CZU_OFF_HDRSIZE);
-    if (h->format != CZU_FORMAT || h->header_size < CZU_HDR_SIZE || h->header_size > CZU_HDR_MAX ||
+    if ((h->format != CZU_FORMAT && h->format != CZU_WITH_PROBE) || h->header_size < CZU_HDR_SIZE || h->header_size > CZU_HDR_MAX ||
         (h->header_size & 15))
         return CZU_ERR_FORMAT;
     u8 sum[32];
@@ -95,6 +95,9 @@ int czu_parse_header(const u8 *buf, size_t len, czu_header_t *h)
         return CZU_ERR_HDRSUM;
     h->flags = rd32(buf + CZU_OFF_FLAGS);
     h->image_type = rd32(buf + CZU_OFF_TYPE);
+    h->probe_size = rd64(buf + CZU_OFF_PROBE);
+    if ((h->format == CZU_WITH_PROBE) != (h->probe_size != 0) || h->probe_size > CZU_PROBE_MAX)
+        return CZU_ERR_SIZE;
     h->image_size = rd64(buf + CZU_OFF_IMGSIZE);
     memcpy(h->image_sha256, buf + CZU_OFF_IMGSHA, 32);
     h->created = (i64)rd64(buf + CZU_OFF_CREATED);
@@ -117,7 +120,7 @@ int czu_parse_header(const u8 *buf, size_t len, czu_header_t *h)
 
 int czu_check_size(const czu_header_t *h, u64 file_size)
 {
-    return file_size == (u64)h->header_size + h->image_size ? 0 : CZU_ERR_TRUNCATED;
+    return file_size == (u64)h->header_size + h->image_size + h->probe_size ? 0 : CZU_ERR_TRUNCATED;
 }
 
 void czu_make_header(u8 out[CZU_HDR_SIZE], u64 image_size, const u8 sha[32], const char *version,
@@ -214,6 +217,12 @@ static void scan(upd_img_t *c, const u8 *b, size_t n, size_t fresh_from)
         if (!p)
             break;
         i = (size_t)(p - b);
+        /* Do not embed a second full compiler marker in the updater. */
+        if (i + 40 <= n && i + 40 > fresh_from && !memcmp(p, "CZTOOL", 6) &&
+            (p[6] == '1' || p[6] == '2') && p[7] == 0) {
+            c->tool_version = c->tool_version ? -1 : p[6] - '0';
+            memcpy(c->tool_sha, p + 8, 32);
+        }
         if (marker_at(b, i, n)) {
             if (i + UPD_MARK_LEN + 17 > fresh_from) {
                 if (c->nmarkers++ == 0) {
@@ -283,6 +292,8 @@ int upd_img_finish(upd_img_t *c, const czu_header_t *h, u8 digest[32])
     if (!c->version_full[0])
         return CZU_ERR_IMAGE;
     if (c->nmarkers != 1 || !upd_build_valid(c->build))
+        return CZU_ERR_MARKER;
+    if (c->tool_version < 0 || (h && ((c->tool_version == 2) != (h->probe_size != 0))))
         return CZU_ERR_MARKER;
     if (h && strcmp(c->build, h->build))
         return CZU_ERR_MARKER;

@@ -32,7 +32,10 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     dictionary = args.dictionary
     if not dictionary:
         dictionary = Path(tmp) / "zcode.skk"
-        dictionary.write_bytes("にほんご\t日本語\n".encode().ljust(4096, b"\0"))
+        source = Path(tmp) / "SKK-JISYO"
+        source.write_text(";; okuri-ari entries.\nねむi /眠/\nさむi /寒/\n"
+                          ";; okuri-nasi entries.\nにほんご /日本語/\n", encoding="euc_jp")
+        run("apps/zcode/skk_pack.py", source, dictionary)
     options = ["--set", "ssh.enabled=1", "--set", "ssh.password=emutest"] if args.ssh else []
     run("tools/mkimage.py", "--emu", "--no-music", "--no-firmware", "-B", build,
         "--extra", f"{dictionary}=zcode.skk", "-o", image, *options)
@@ -43,6 +46,8 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "shot @candidate.png; key ESC; key ESC; sleep 0.2; shot @cancel.png",
         "type Nihongo; key SPACE; sleep 0.5; key ENTER; sleep 0.3; shot @commit.png",
         "type l; key SPACE; type >local.txt; key ENTER; sleep 0.5; shot @local.png",
+        "type echo; key SPACE; key j+ctrl; type NemuI; sleep 0.4; shot @nemui.png; key ENTER",
+        "type SamuI; sleep 0.4; shot @samui.png; key ENTER; type l; key SPACE; type >okuri.txt; key ENTER; sleep 0.5",
         "type echo; key SPACE; key j+ctrl; type Nihongo; key SPACE; sleep 0.5; key ENTER",
         "type l; key LEFT; type a; key j+ctrl; type l; key END; key SPACE",
         "type >move.txt; key ENTER; sleep 0.5; shot @move.png; key HOME; sleep 0.5",
@@ -67,9 +72,10 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
     network = ["--net", "--net-link-up", "--ssh-port", "0"] if args.ssh else []
     run("tools/emu/czrun.py", "-k", build / "kernel8.img", "--sd", image, *network,
         "--timeout", "65", "--run", "; ".join(steps).replace("@", str(shots)+"/"))
-    assert body("before") == body("reading") == body("candidate") == body("cancel")
+    assert body("reading") != body("candidate")
+    assert body("cancel") != body("candidate")
     assert body("commit") != body("before")
-    expected = {"local.txt": "日本語", "move.txt": "日本a語"}
+    expected = {"okuri.txt": "眠い寒い", "local.txt": "日本語", "move.txt": "日本a語"}
     if args.editor:
         expected["日本語.md"] = "note"
     if args.ssh:

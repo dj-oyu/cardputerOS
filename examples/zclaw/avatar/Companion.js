@@ -1,12 +1,12 @@
 import {createServer} from "node:http";
 import {readFileSync,existsSync} from "node:fs";
-import A2 from "./characters/A2.js";
-import A3 from "./characters/A3.js";
-import B1 from "./characters/B1.js";
-import B3 from "./characters/B3.js";
-import C1 from "./characters/C1.js";
-import C4 from "./characters/C4.js";
-import D3 from "./characters/D3.js";
+import avatar_fox from "./characters/avatar_fox.js";
+import avatar_jelly from "./characters/avatar_jelly.js";
+import avatar_sora from "./characters/avatar_sora.js";
+import avatar_rabbit from "./characters/avatar_rabbit.js";
+import avatar_denjiro from "./characters/avatar_denjiro.js";
+import avatar_bon from "./characters/avatar_bon.js";
+import avatar_cat from "./characters/avatar_cat.js";
 import Chibi from "./characters/Chibi.js";
 import {initStage,target,cache,bg} from "./shared/draw.js";
 import {art,bindRig,portrait} from "./shared/motion.js";
@@ -14,28 +14,32 @@ import {configureSky,skyStatus} from "./shared/city.js";
 import {createExpressionControl} from "./shared/expression.js";
 const expressions=createExpressionControl();
 
-const scenes=[A2,A3,B1,B3,C1,C4,D3,Chibi];
+const scenes=[avatar_fox,avatar_jelly,avatar_sora,avatar_rabbit,avatar_denjiro,avatar_bon,avatar_cat,Chibi];
 const {sin,cos,round:R,abs,max,min}=Math;
 const h=UI.createElement, stage=existsSync("/sd/portrait.mode");
 let index=0, previous=-1, origin=0;
 initStage();
 let input="", message="", busy=false, talking=0, levels=[], started=0;
 bindRig(scenes[index]);
+// Procedural portraits such as the CRT have no sprite atlas.
+function hasPortrait(scene){
+    return !!art || (!scene.parts && scene.backdrop && scene.draw);
+}
 function animate(ctx,time){
     const scene=scenes[index];
     if(index!==previous){
-        if(!art){target(bg);scene.background()}
+        if(!hasPortrait(scene)){target(bg);scene.background()}
         previous=index;
         origin=time;
     }
     target(ctx);
     const t=(time-origin)*.001;
     const now=performance.now(), level=levels[Math.floor((now-started)/50)];
-    const rest=scene.restMouth??1;
+    const rest=scene.restMouth??(scene.setExpression?0:1);
     expressions.update(scene,now);
     const m=level!==undefined ? (level===0?rest:1+R(5*level)) :
-        busy?rest:now<talking || (!message&&scene.restMouth===undefined)?2+R(2*abs(sin(t*10)+.3*cos(t*17))):rest;
-    if(art)portrait(scene,ctx,t,m);
+        busy?rest:now<talking || (!message&&!scene.setExpression&&scene.restMouth===undefined)?2+R(2*abs(sin(t*10)+.3*cos(t*17))):rest;
+    if(hasPortrait(scene))portrait(scene,ctx,t,m);
     else{ctx.drawImage(cache,0,0);scene.fallback(t,m)}
 }
 function select(i){
@@ -104,7 +108,7 @@ if(existsSync("/sd/avatar.key")){
     }).listen(8117,"0.0.0.0");
 }
 export default function App(){
-    if(stage && art)return h(Column,{gap:1},
+    if(stage && hasPortrait(scenes[index]))return h(Column,{gap:1},
         h(Canvas,{width:304,height:message?134:154,fps:30,onFrame:animate}),
         message?h(Text,{color:0xd5e7ff},message):false);
     return h(Column,{gap:1},h(Canvas,{width:304,height:104,fps:30,onFrame:animate}),

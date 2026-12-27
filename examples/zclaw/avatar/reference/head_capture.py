@@ -1,4 +1,4 @@
-"""Capture B1 (optionally --skin) or A2 (--fox) with frame IDs on the left."""
+"""Capture avatar_sora (optionally --skin) or avatar_fox (--fox) with frame IDs on the left."""
 from pathlib import Path
 import shutil
 import sys
@@ -51,7 +51,7 @@ if __name__ == "__main__":
         (d/"demo.py").write_text((src/"demo.py").read_text().replace("18117","18132"))
         app = (src/"Companion.js").read_text()
         if index==2:
-            app=app.replace("const scenes=", "B1.draw=B1.drawRange; B1.blink=null; delete B1.restMouth;\nconst scenes=")
+            app=app.replace("const scenes=", "avatar_sora.draw=avatar_sora.drawRange; avatar_sora.blink=null; delete avatar_sora.restMouth;\nconst scenes=")
         assert "const t=(time-origin)*.001;" in app
         app = app.replace("function animate(ctx,time){","let sample=0;\nfunction animate(ctx,time){")
         app = app.replace("const t=(time-origin)*.001;", """const n=sample%180;

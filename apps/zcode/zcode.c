@@ -6,32 +6,32 @@
 #include <cz/mem.h>
 #include <string.h>
 
-extern void cz_zcode_run(const char *path, bool from_sora);
+extern void cz_zcode_run(const char *path, bool from_zclaw);
 #ifdef CZ_ZCLAW
 #include <cz/zclaw.h>
 /* The launch argument survives the caller's UI thread. Its identity tags
  * this invocation only, including Ctrl+O without a selected file. */
-static char sora_path[CZ_PATH_MAX];
-int cz_zcode_from_sora(const char *path)
+static char zclaw_path[CZ_PATH_MAX];
+int cz_zcode_from_zclaw(const char *path)
 {
-    strlcpy(sora_path, path, sizeof sora_path);
-    return cz_app_launch("zcode", sora_path);
+    strlcpy(zclaw_path, path, sizeof zclaw_path);
+    return cz_app_launch("zcode", zclaw_path);
 }
 #endif
 static void editor_main(void *arg)
 {
 #ifdef CZ_ZCLAW
-    if (arg == sora_path) {
-        cz_zcode_run(*sora_path ? sora_path : NULL, true);
+    if (arg == zclaw_path) {
+        cz_zcode_run(*zclaw_path ? zclaw_path : NULL, true);
         return;
     }
 #endif
     cz_zcode_run(arg, false);
 }
 
-void cz_zcode_back(bool from_sora)
+void cz_zcode_back(bool from_zclaw)
 {
-    if (from_sora && cz_app_launch("zclaw", NULL))
+    if (from_zclaw && cz_app_launch("zclaw", NULL))
         cz_ui_toast("ZClawを開けません", 1200);
     /* Normal app exit falls back to the launcher. */
 }

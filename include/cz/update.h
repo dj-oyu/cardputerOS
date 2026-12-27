@@ -43,6 +43,8 @@ typedef struct {
     bool tryboot_ok;           /* firmware tryboot available (mailbox / emulator)    */
     char tryboot_why[64];      /* why not                                            */
 } cz_update_info_t;
+/* Slot zero selects this boot, including a trial before os.txt changes. */
+const char *cz_update_probe_path(char slot);
 /* Fill *out.  scan_slots = also read both slot files to find their build ids
  * (reads ~1 MB each from the card; set for `update status` / rollback). */
 int  cz_update_info(cz_update_info_t *out, bool scan_slots);

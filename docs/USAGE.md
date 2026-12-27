@@ -31,10 +31,23 @@ The [ZClaw build](../examples/zclaw/README.md) starts with a Japanese app list a
 A long message from Sora scrolls by itself; **Fn+L** / **Fn+M** (Page Up / Page Down) scroll it by hand.
 Use **Tab** to switch between Home and chat. **Ctrl+J** starts SKK. Type
 `Nihongo`, press Space for candidates, Enter to accept 日本語, then Enter to send.
-Tab leaves the request running. The latest reply appears on Home. Use left
-and right for longer answers. Type `?` for help. Press **y** or **n** once
+Tab leaves the request running. The latest reply appears on Home. In chat, use **Up / Down** (Fn+F / Fn+X) to scroll longer answers.
+Left / Right navigates approval details. Type `?` for help. Press **y** or **n** once
 at a confirmation prompt. Enter never confirms a permission request.
 Settings → H changes the layout, ZClaw access, reply visibility and motion.
+In Settings → Home, choose スキン to change the companion on Home and
+in chat. Left/right steps through the list, Enter opens all seven choices.
+This keeps the same agent, permissions and conversation.
+On Home, the fox winks and beckons on returning to idle. Its paws tap
+the terminal alternately while thinking and editing. The jellyfish
+pulses and trails six tentacles, with moving highlights in its violet eyes.
+The rabbit teacher adjusts her glasses while thinking and taps
+the terminal while editing. Another skin shows a smiling wireframe cat. Its eyes open and the forehead
+jewel lights up while thinking. Its whiskers tap the terminal while editing.
+The terminal under Sora automatically follows the two latest tool summaries
+in the current request.
+A red ! indicates failure. Hiding replies also hides these summaries.
+Use Ctrl+H for the full history.
 **推論サーバー** on the same page lists the servers Sora can use, and a check marks the one in use. **サーバーを追加** offers OpenAI,
 Anthropic, Google Gemini and OpenRouter, which need only a key and a model picked from their list, and any number of others by
 their address (`192.168.0.10:8080` is enough). Enter on a server opens its page: use it, change the model, try the connection, delete it.
@@ -43,6 +56,11 @@ OpenAI, Anthropic and Gemini can keep the conversation for a while (you are aske
 Keys are stored unencrypted on the SD card and are masked while you type (Tab shows them), so use ones with few rights and a
 spending limit. HTTPS servers are checked against the certificates in `/sd/system/certs`, which the card has. Details: [examples/zclaw/README.md](../examples/zclaw/README.md).
 The dictionary is spelled `/sd/zcode.skk`.
+
+**ZClawの読み上げ** on that page or under Sound (off at first) reads replies aloud with the voice `mio` or `yamato`, in the chat and on
+Home; choosing one plays a sample. It needs the speech models on the card (see `say` under the shell commands). **Esc** in the chat or on
+Home first stops the voice, then gives up a request she is still working on (it asks first while she develops), and only
+with neither leaves the chat. Tab still leaves a request running. Sending the next message also silences the last reply.
 
 In zcode, save and press **Ctrl+L** to open Sora with the current file path.
 Use **Ctrl+W** to choose a czgit worktree, or clear the field to leave it.
@@ -312,7 +330,7 @@ candidates, X (unshifted) goes back, and Enter commits the candidate. Esc
 returns to the reading, then cancels it. The bottom strip shows pending text.
 Conversion requires [a local dictionary](modules/apps.md#zcode-optional-qemu)
 on the virtual card. Without it, Enter commits the reading as kana. This
-version supports readings without okurigana and does not learn new words.
+version also accepts okurigana. Type NemuI or SamuI to select 眠い or 寒い, then press Enter. Repack older dictionaries with skk_pack.py. The IME does not learn new words.
 
 ## TinyGL sketches
 
@@ -1669,6 +1687,7 @@ Most useful commands (all of them: `help`):
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &`, `logs %n\|PID` (what a background job printed, last 16 KiB) |
 | Apps | `app list`, `app <id>`, `app home`, `app quit ID`; apps on the card: `elf`, `elf perms`, `elf allow`, `elf scan` |
 | Japanese readings | `yomi TEXT…` or `yomi -i FILE`: kana with accents by the reading model chibi-yomi (`/sd/system/models/chibi-yomi-int4.gguf`, or CHIMERA's copy); `-b` phonemes with pitch and timings, `-1` one core, `-f` 16-bit inputs ([nn](modules/nn.md)) |
+| Speech | `say TEXT…` or `say -i FILE`: speaks Japanese text with the voice model chibi-tts (`/sd/system/models/chibi-tts-int4.gguf`) and the reading model above; `-v mio` another voice, `-s 120` speed in percent, `-o FILE.wav` into a file, `-b` readings and timings, `-n` no sound; Ctrl+C stops it ([nn](modules/nn.md#the-voice-chibi-tts)) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, pipes `cmd | cmd`, `> file`, `>> file`, `< file`, `NAME=value`,
@@ -1838,6 +1857,9 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
+| `tts.model` | (empty) | path of the voice model for `say`; empty: `/sd/system/models/chibi-tts-int4.gguf` |
+| `tts.voice` | (empty) | the voice of `say`: `yamato` or `mio`; empty: the model's first |
+| `zclaw.voice` | (empty) | the voice that reads ZClaw replies aloud (ZClaw builds); empty: none; Settings > Home / ZClaw > *ZClawの読み上げ* |
 | `usb.host` | 1 | USB host mode (wired LAN, USB-A) when the USB switch is on Host at boot |
 | `camera.photo_size` | 0 | Camera app photo size: 0 = full (1280x960), 1 = half, 2 = quarter (the app's **Tab** key) |
 | `camera.hflip` / `camera.vflip` | 0 | mirror / turn the camera image upside down |

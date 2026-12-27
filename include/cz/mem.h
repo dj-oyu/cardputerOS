@@ -64,6 +64,6 @@ void cz_icache_sync(const void *addr, size_t len);
  * for its code with cz_exec_add(), and takes that back with the same range
  * before it frees the memory.  Counted, in units of 2 MiB (4 KiB below 16 MiB):
  * the neighbours in the same block become executable too.  Never for code at
- * EL0.  Thread context only. */
+ * EL0.  Thread context or an Oxide worker VM. */
 void cz_exec_add(const void *addr, size_t len);
 void cz_exec_remove(const void *addr, size_t len);

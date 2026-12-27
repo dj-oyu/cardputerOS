@@ -188,6 +188,17 @@ static void render_seq(cz_shapo_t *s, int ox, int oy)
     cz_shapo_text(s, ox + 6, oy + 66, "PLA 64% \xc3\xa9", CZ_SHAPO_FONT_UI, CZ_WHITE, NULL);
 }
 
+static void paint_rows(const cz_shapo_surface_t *surface, void *user)
+{
+    const u8 indices[]={1,0,1};
+    const u16 palette[]={CZ_WHITE,CZ_RED};
+    int *calls=user;
+    ++*calls;
+    OK(surface->clip.x1-surface->clip.x0==3);
+    for (int y=surface->clip.y0;y<surface->clip.y1;y++)
+        cz_shapo_indexed(cz_shapo_row(surface,y)+surface->clip.x0,indices,3,palette);
+}
+
 static void shapo_tests(void)
 {
     fill_fb(SENT);
@@ -195,6 +206,23 @@ static void shapo_tests(void)
     OK(s != NULL);
     if (!s)
         return;
+
+    int calls=0;
+    s_clip=cz_rect_xywh(2,3,20,4);
+    s_limit=cz_rect_xywh(0,0,5,8);
+    cz_rect_t area=cz_rect_xywh(-5,5,30,30);
+    OK(cz_shapo_raster(s,&area,paint_rows,&calls));
+    OK(calls==1 && fb_changed(0,0,W,H)==6 && s_inval_count==1);
+    OK(s_fb[5*W+2]==CZ_RED && s_fb[6*W+3]==CZ_WHITE);
+    area=cz_rect_xywh(8,0,6,8);
+    OK(!cz_shapo_raster(s,&area,paint_rows,&calls) && calls==1);
+    u16 local[6]={0};
+    cz_shapo_t *tile=cz_shapo_wrap(local,3,2);
+    OK(cz_shapo_raster(tile,NULL,paint_rows,&calls));
+    OK(calls==2 && local[0]==CZ_RED && local[4]==CZ_WHITE && s_inval_count==1);
+    cz_shapo_unwrap(tile);
+    s_clip=s_limit=cz_rect_xywh(0,0,W,H);
+    fill_fb(SENT);
 
     /* opaque fill writes the exact colour and marks dirty */
     cz_shapo_fill_rect(s, 8, 20, 30, 12, CZ_RGB(12, 34, 56), 255);

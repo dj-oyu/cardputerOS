@@ -151,6 +151,31 @@ void cz_shapo_unwrap(cz_shapo_t *s)
     if (s && !s->screen) s->pixels = nullptr;
 }
 
+bool cz_shapo_raster(cz_shapo_t *s, const cz_rect_t *area, cz_shapo_paint_t paint, void *user)
+{
+    if (!s || !s->pixels || !paint) return false;
+    screen_sync(s);
+    const Surface &target = s->g.target();
+    const Rect cb = s->g.clipRect();
+    const cz_rect_t bounds = cz_rect_xywh(0, 0, target.width, target.height);
+    const cz_rect_t clip = cz_rect_xywh(cb.x, cb.y, cb.width, cb.height);
+    cz_rect_t valid, region;
+    if (!cz_rect_intersect(&valid, &clip, &bounds) ||
+        !cz_rect_intersect(&region, &valid, area ? area : &bounds)) return false;
+    const cz_shapo_surface_t view = {static_cast<u16 *>(target.pixels),
+                                    (int)(target.stride / sizeof(u16)), region};
+    paint(&view, user);
+    mark_dirty(s, region.x0, region.y0, region.x1-region.x0, region.y1-region.y0);
+    return true;
+}
+
+bool cz_shapo_set_antialias(cz_shapo_t *s, bool on)
+{
+    const bool previous = s->g.antialias();
+    s->g.setAntialias(on);
+    return previous;
+}
+
 void cz_shapo_clear(cz_shapo_t *s, cz_color_t c)
 {
     screen_sync(s);
@@ -236,7 +261,8 @@ void cz_shapo_quad(cz_shapo_t *s, float x, float y, float cx, float cy,
     g.strokePath(path.path());
     g.setStrokeStyle(style);
     g.setStrokeBrush(brush);
-    mark_dirty(s, 0, 0, s->w, s->h);
+    const Rect clip = g.clipRect();
+    mark_dirty(s, clip.x, clip.y, clip.width, clip.height);
 }
 
 void cz_shapo_line(cz_shapo_t *s, int x0, int y0, int x1, int y1, cz_color_t c)
