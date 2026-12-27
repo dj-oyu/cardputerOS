@@ -37,7 +37,8 @@ Settings → H changes the layout, ZClaw access, reply visibility and motion.
 In Settings → Home, choose スキン to change the companion on Home and
 in chat. Left/right steps through the list, Enter opens all seven choices.
 This keeps the same agent, permissions and conversation.
-D3 shows a smiling wireframe cat on Home. Its eyes open and the forehead
+On Home, the B3 rabbit teacher adjusts her glasses while thinking and taps
+the terminal while editing. D3 shows a smiling wireframe cat. Its eyes open and the forehead
 jewel lights up while thinking. Its whiskers tap the terminal while editing.
 The terminal under Sora automatically follows the two latest tool summaries
 in the current request.

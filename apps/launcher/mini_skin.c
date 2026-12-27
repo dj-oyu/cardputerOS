@@ -123,40 +123,22 @@ static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int s
     } else {
         for(int s=-1;s<=1;s+=2) {
             int e=x+s*15;
-            if (skin==SKIN_A2) {
-                triangle(g,e,y-31,11,24,s*6+wave,RGB(74,32,22));
-                triangle(g,e,y-24,9,17,s*5+wave,accent);
-                triangle(g,e,y-21,5,12,s*4+wave,RGB(255,180,139));
-                triangle(g,e,y-17,4,9,s*3+wave,cream);
-            } else {
-                for(int k=0;k<2;k++){
-                    int w=k?8:12;
-                    u16 color=k?white:accent;
-                    if (s<0) {
-                        int tx=x-9+wave;
-                        cz_shapo_quad(g,x-13,y-11,x-17,y-22,tx,y-32,w,color);
-                        stroke(g,tx,y-32,tx+7,y-26,w-1,color);
-                    } else {
-                        int tx=x+26+sway;
-                        cz_shapo_quad(g,x+9,y-13,x+18,y-32,tx,y-4+wave,w,color);
-                        dot(g,tx,y-4+wave,w/2,color);
-                    }
-                }
-            }
+            triangle(g,e,y-31,11,24,s*6+wave,RGB(74,32,22));
+            triangle(g,e,y-24,9,17,s*5+wave,accent);
+            triangle(g,e,y-21,5,12,s*4+wave,RGB(255,180,139));
+            triangle(g,e,y-17,4,9,s*3+wave,cream);
         }
-        box(g,x-24,y-17,48,35,16,skin==SKIN_A2?NAVY:accent);
-        box(g,x-22,y-15,44,31,15,skin==SKIN_A2?accent:white);
-        if(skin==SKIN_A2) {
-            triangle(g,x,y-22,6,9,5,RGB(89,34,19));
-            triangle(g,x,y-20,5,8,4,accent);
-            cz_shapo_line(g,x-3,y-16,x+2,y-19,RGB(255,190,99));
-            for(int s=-1;s<=1;s+=2) {
-                triangle(g,x+s*19,y-4,7,8,s*9,accent);
-                triangle(g,x+s*18,y+4,7,7,s*9,cream);
-                dot(g,x+s*11,y+7,10,cream);
-            }
-            dot(g,x,y+9,8,cream);
+        box(g,x-24,y-17,48,35,16,NAVY);
+        box(g,x-22,y-15,44,31,15,accent);
+        triangle(g,x,y-22,6,9,5,RGB(89,34,19));
+        triangle(g,x,y-20,5,8,4,accent);
+        cz_shapo_line(g,x-3,y-16,x+2,y-19,RGB(255,190,99));
+        for(int s=-1;s<=1;s+=2) {
+            triangle(g,x+s*19,y-4,7,8,s*9,accent);
+            triangle(g,x+s*18,y+4,7,7,s*9,cream);
+            dot(g,x+s*11,y+7,10,cream);
         }
+        dot(g,x,y+9,8,cream);
     }
 }
 
@@ -214,15 +196,8 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
             bar(g,cx+i,cy-2-h,1,2*h+1,glass);
         }
     }
-    if (skin==SKIN_B3) {
-        ink=accent;
-        bar(g,cx-4,cy-4,9,2,ink);
-    }
     for(int s=-1;s<=1;s+=2) {
         int ex=cx+s*9,ey=cy-2+(int)(s*9*r[1][10]);
-        if(skin==SKIN_B3){
-            dot(g,ex,ey,9,accent);dot(g,ex,ey,7,CZ_WHITE);
-        }
         if(closed)bar(g,ex-3,ey,7,2,ink);
         else if(nod) {
             stroke(g,ex-3,ey,ex,ey-3,2,ink);
@@ -241,8 +216,6 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
             cz_shapo_line(g,ex-2*s,ey-4,ex+4*s,ey-2,RGB(50,17,92));
             bar(g,ex-1,ey-2,2,2,CZ_WHITE);
             bar(g,ex+sway,ey+2,1,1,ICE);
-        } else if(skin==SKIN_B3) {
-            box(g,ex+sway-2,ey-4,5,6,2,accent);
         } else if(skin==SKIN_C1) {
             ex=cx+s*(spacing-1)+gaze;
             ey=cy-2;
@@ -255,12 +228,9 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
             dot(g,ex-1,ey-2,1,CZ_WHITE);
         }
         if(worry)stroke(g,ex-3*s,ey-7,ex+3*s,ey-5,2,ink);
-        if(!dark && skin!=SKIN_B3)bar(g,ex-3,ey+5,6,2,RGB(255,136,137));
+        if(!dark)bar(g,ex-3,ey+5,6,2,RGB(255,136,137));
     }
-    if(skin==SKIN_B3){
-        dot(g,cx,cy+2,2,RGB(255,80,82));
-        dot(g,cx,cy+9,2,ink);
-    } else if(think)dot(g,cx,cy+5,2,ink);
+    if(think)dot(g,cx,cy+5,2,ink);
     else {
         int dip=worry?-2:2;
         cz_shapo_line(g,cx-3,cy+5,cx,cy+5+dip,ink);
@@ -268,11 +238,19 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
     }
 }
 
+#include "mini_b3.h"
+
 void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
                     bool think,bool type,bool nod,bool worry,bool sleep)
 {
     cz_shapo_t *g=cz_shapo_screen();
     if (!g) return;
+    if (skin==SKIN_B3) {
+        bool aa=cz_shapo_set_antialias(g,true);
+        mini_b3(g,rig,t,think,type,nod,worry,sleep);
+        cz_shapo_set_antialias(g,aa);
+        return;
+    }
     static const u16 colors[SKIN_COUNT]={0,RGB(255,97,26),RGB(208,171,255),
         RGB(41,76,242),RGB(255,171,86),RGB(255,106,23),RGB(86,255,205)};
     const u16 accent=colors[skin];
@@ -280,7 +258,7 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
     int step=type?(skin==SKIN_D3?160:150):nod?310:640;
     float f=(float)(t%step)/step;
     if ((t/step)&1) f=1-f;
-    int base=skin==SKIN_D3?(type?88:91):skin==SKIN_A3?94:skin==SKIN_B3?105:101;
+    int base=skin==SKIN_D3?(type?88:91):skin==SKIN_A3?94:101;
     float a=think?.23f:worry?-.16f:0;
     float r[4][12]={
         {-1,276,base-1,a-.04f,278,base+(nod?5:2),a+.04f},
@@ -304,7 +282,7 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
         cz_shapo_text(g,269,115,">_",CZ_SHAPO_FONT_SMALL,ICE,NULL);
     }
     if (skin==SKIN_D3) return;
-    if (skin==SKIN_A2 || skin==SKIN_B3 || type)
+    if (skin==SKIN_A2 || type)
         for(int i=2;i<=3;i++){
             int py=type?(int)r[i][8]:121;
             if(skin==SKIN_A2&&!type) {

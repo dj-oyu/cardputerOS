@@ -39,7 +39,7 @@ static u16 sky[CLOUD], sky_palette[256];
 #include "mini_camp.h"
 #include "mini_tv.h"
 
-static int cached_light, camp_period;
+static int cached_light, camp_period, paper_period;
 static cz_shapo_rig_t *rig;
 static struct {
     enum cz_sora_skin skin;
@@ -311,11 +311,13 @@ static void paint_sky(const cz_shapo_surface_t *dst,void *user)
     if (mini.skin==SKIN_D3) {
         cat_room(dst,frame->tick,frame->initial);
     } else if (mini.skin==SKIN_B3) {
+        static const u16 paper[]={CZ_RGB(227,246,255),CZ_RGB(218,244,255),
+                                  CZ_RGB(255,235,212),CZ_RGB(198,212,252)};
         for (int y=0;y<SKY_H;y++) {
             u16 *row=cz_shapo_row(dst,y);
             for (int x=0;x<SKY_W;x++) {
-                bool dot=y%4==0 && (x+y)%8==0;
-                row[x]=dot?CZ_RGB(52,98,233):CZ_RGB(218,244,255);
+                bool dot=y%5==0 && (x+y)%10==0 && (x<115-y/3 || x>154+y/4);
+                row[x]=dot?CZ_RGB(8,37,189):paper[paper_period];
             }
         }
     } else if (mini.skin==SKIN_A2) {
@@ -382,10 +384,11 @@ static void redraw_mini(void)
         sky_strip(234,68,4,53);
         if (short_bubble()) sky_strip(138,92,96,29);
     }
-    cz_rect_t area=cz_rect_xywh(238,64,82,88);
+    int top=mini.skin==SKIN_B3?49:64;
+    cz_rect_t area=cz_rect_xywh(238,top,82,152-top);
     cz_gfx_set_clip(&area);
     if (cached_light>=0) blit_sky();
-    else cz_gfx_fill_rect(238,64,82,88,SKY);
+    else cz_gfx_fill_rect(238,top,82,152-top,SKY);
     mini_term_frame();
     draw_mini(now);
     // Animated backgrounds also restore the four columns under the tail.
@@ -417,6 +420,10 @@ void companion_draw(void)
     mini.preview=show && on;
     mini.motion=cz_setting_get_int("sora.motion",1);
     if (animated_sky()) {
+        if (mini.skin==SKIN_B3 && paper_period!=light) {
+            paper_period=light;
+            cached_light=-1;
+        }
         if (mini.skin==SKIN_C4 && camp_period!=light) {
             camp_period=light;
             cached_light=-1;
