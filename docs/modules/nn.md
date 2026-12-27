@@ -13,7 +13,7 @@ and pitch → synthesiser → sound, a sentence at a time. The synthesiser itsel
 
 `nn.c` and `yomi.c` are portable C (no kernel call): the host suite compiles them, and CHIMERA compiles them into its ELF file
 (`apps/chimera/ch_nn.c`). An app has one core and must work on kernels without this module, so it carries the 40 KB of code instead of
-calling the kernel, which would also have to hold 8 MB for an untrusted app.
+calling the kernel, which would also have to hold 7 MB for an untrusted app.
 
 ## Using it
 
@@ -27,7 +27,7 @@ if (cz_yomi_acquire(&y) == 0) {                 // reads the model at the first 
     for (const char *p = text; cz_yomi_read(y, &job, &p, s) > 0;)
         speak(s->symbols, s->pitch, s->n_symbols);
     free(s);
-    cz_yomi_release();                          // the last user frees the 8 MB
+    cz_yomi_release();                          // the last user frees the 7 MB
 }
 ```
 
@@ -38,7 +38,7 @@ if (cz_yomi_acquire(&y) == 0) {                 // reads the model at the first 
 * **A sentence** (`cz_yomi_sentence`) has the kana string with marks as CHIMERA takes it, and the phoneme symbols with pitch 0-3 in
   chibi-tts' layout `ja-l1-1` (`<bos> k1 o1 e3 g1 a1 <sp> … _ <eos>`; the 53 symbols are `CZ_YOMI_S_*` in the order of chibi-tts' table).
   `cz_yomi_read` cuts the text at `。？！` outside brackets, at line breaks and after `max_chars` (160 at most) characters.
-* **Memory.** The model takes 8.0 MB while open (plus the 6.8 MB file during `cz_yomi_open`). Work memory is 37 KB a character plus
+* **Memory.** The model takes 6.9 MB while open (plus the 6.8 MB file during `cz_yomi_open`). Work memory is 37 KB a character plus
   0.2 MB a core (6.1 MB for 160 characters on four cores, `cz_yomi_work_size`): either a block of the caller's that is reused
   (`job.work`), or `malloc` for each sentence. Nothing is held and no timer runs while nobody has the model.
 * **Time** grows with the square of a sentence's length (attention over 6 slots a character): see the table below. Callers that want the
@@ -62,6 +62,9 @@ About 18 million multiply-adds a character, nearly all in the matrices with 4-bi
   128-bit loads in two: so loads and nibble unpacking are 64 bits wide and pair up, and the multiplies are the only wide instructions.
   Measured: 0.33 ns a multiply-add in the tile (0.24 integer part + 0.09 float end), 0.43 ns over a whole sentence; the float code
   before took about 2 ns.
+* **The scales stay 16-bit.** `d` and `m` of a block lie in memory as the half floats of the file; `widen` makes `d` and `m + 8 d` in
+  float for four rows at a time, once for all vectors of a call. The same bits as with 32-bit scales, 1.1 MB less, 0-3 % slower on the
+  device (1 % for 63 characters). Packing them further is not worth it: they hold about 11 bits each, and the 4-bit weights do not shrink.
 * **Attention in float**: scores and the weighted values through one 4 × 16 product kernel, keys repacked into panels of 16; softmax with a
   polynomial `exp` computed for 16 values in stages (the A53 runs in order, and a chain on one register would wait 4-8 cycles a step).
   About 0.52 ns a multiply-add; this part dominates above 60 characters.
@@ -91,8 +94,16 @@ One core at EL0, 1 GHz, best of three (a benchmark app of its own, 2026-12-27; o
 | 62 | 3.54 s | 0.77 s | 145 / 539 / 82 | 1.25 s |
 | 134 | 14.4 s | 2.47 s | 351 / 1904 / 213 | 3.49 s |
 
-Reading the file takes 0.36 s and `cz_yomi_open` 0.05 s. Four cores have **not** been measured on the device (only in QEMU, for
-correctness): `yomi -b -i FILE` against `yomi -1 -b -i FILE` gives the figure.
+Reading the file takes 0.36 s and `cz_yomi_open` 0.05 s.
+The kernel's `yomi -1 -b` and `yomi -b` at 1 GHz (HW_BRINGUP run 83; two runs differ by 0-2 ms):
+
+| Characters | 1 core | 4 cores | | 4 cores, `-f` |
+|---|---|---|---|---|
+| 8 | 70 ms | 29 ms | 2.4 × | 55 ms |
+| 17 | 158 ms | 60 ms | 2.6 × | 110 ms |
+| 20 | 176 ms | 62 ms | 2.8 × | 114 ms |
+| 23 | 206 ms | 74 ms | 2.8 × | 134 ms |
+| 63 | 782 ms | 224 ms | 3.5 × | 353 ms |
 
 ### Accuracy
 
@@ -120,5 +131,5 @@ limiter, the text rule `devoice-v2`, an integer kernel for Q8_0 (such tensors ar
   must be the host's; the heap is as free afterwards as before; no model gives a message.
 * CHIMERA's suites (`tests/host/chimera`, `-k chimera`) run the same engine inside the app.
 
-Not tested on hardware: the kernel side (`yomi`, `cz_yomi_acquire`, worker cores). The engine itself ran on the device inside a
-benchmark ELF app with the same check values as the host.
+On the device `yomi` ran on one core and four with the same check values. Not tested there: `cancel`, several users of the model at once,
+reading while music plays, and the temperature and current of long computations.

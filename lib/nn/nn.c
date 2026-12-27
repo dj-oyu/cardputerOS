@@ -485,7 +485,7 @@ void cz_nn_row(const cz_nn_tensor *t, uint32_t i, float *out)
 
 /* ================================================================ linear layers */
 
-enum { STEP = 32, GROUP = 16 * STEP, SCALES = 64 }; /* bytes of a step and of a group of four rows; floats of its scales */
+enum { STEP = 32, GROUP = 16 * STEP, SCALES = 64 }; /* bytes of a step and of a group of four rows; its scales and offsets */
 
 bool cz_nn_linear_load(cz_nn_linear *l, cz_nn_pool *pool, const cz_nn_tensor *w, const cz_nn_tensor *bias)
 {
@@ -504,7 +504,7 @@ bool cz_nn_linear_load(cz_nn_linear *l, cz_nn_pool *pool, const cz_nn_tensor *w,
     if (w->type == CZ_NN_Q4_1) {
         int blocks = in / 32, groups = (blocks + 7) / 8;
         uint8_t *to = cz_nn_pool_alloc(pool, (size_t)quads * (size_t)groups * GROUP);
-        float *sc = cz_nn_pool_alloc(pool, (size_t)quads * (size_t)groups * SCALES * 4);
+        uint16_t *sc = cz_nn_pool_alloc(pool, (size_t)quads * (size_t)groups * SCALES * 2);
         if (!to || !sc)
             return false;
         for (int r = 0; r < out; r++) {
@@ -512,9 +512,8 @@ bool cz_nn_linear_load(cz_nn_linear *l, cz_nn_pool *pool, const cz_nn_tensor *w,
             for (int k = 0; k < blocks; k++, p += 20) {
                 size_t g = (size_t)(r / 4) * (size_t)groups + (size_t)(k / 8);
                 int at = (r & 3) * 8 + (k & 7);
-                float d = half(p);
-                sc[g * SCALES + (size_t)at] = d;
-                sc[g * SCALES + 32 + (size_t)at] = half(p + 2) + 8.0f * d;
+                sc[g * SCALES + (size_t)at] = (uint16_t)(p[0] | p[1] << 8);
+                sc[g * SCALES + 32 + (size_t)at] = (uint16_t)(p[2] | p[3] << 8);
                 for (int e = 0; e < 16; e++)
                     to[g * GROUP + (size_t)(e * STEP + at)] = p[4 + e];
             }
@@ -648,6 +647,35 @@ static void quantise(q8 *q, int v, int groups, const float *x, int in, bool plai
     }
 }
 
+/* The scales d and offsets m of four rows as floats: d, and m + 8 d (the tile multiplies q - 8).  They stay 16-bit in memory, as in the
+ * file, and are widened once for all the vectors of a call. */
+static void widen(const uint16_t *sc, int groups, float *to, bool plain)
+{
+#if NN_NEON
+    if (!plain) {
+        for (int g = 0; g < groups; g++, sc += SCALES, to += SCALES)
+            for (int i = 0; i < 32; i += 8) {
+                float32x4_t d0 = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(sc + i))), d1 = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(sc + i + 4))),
+                            m0 = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(sc + 32 + i))),
+                            m1 = vcvt_f32_f16(vreinterpret_f16_u16(vld1_u16(sc + 36 + i)));
+                const float32x4_t eight = vdupq_n_f32(8.0f);
+                vst1q_f32(to + i, d0);
+                vst1q_f32(to + i + 4, d1);
+                vst1q_f32(to + 32 + i, vfmaq_f32(m0, d0, eight));
+                vst1q_f32(to + 36 + i, vfmaq_f32(m1, d1, eight));
+            }
+        return;
+    }
+#endif
+    (void)plain;
+    for (int g = 0; g < groups; g++, sc += SCALES, to += SCALES)
+        for (int i = 0; i < 32; i++) {
+            const uint8_t d[2] = {(uint8_t)sc[i], (uint8_t)(sc[i] >> 8)}, m[2] = {(uint8_t)sc[32 + i], (uint8_t)(sc[32 + i] >> 8)};
+            to[i] = half(d);
+            to[32 + i] = half(m) + 8.0f * to[i]; /* 8 d is exact: the same as fused */
+        }
+}
+
 /* Four rows (w, sc: all their groups) times four vectors -> out[row * 4 + vector], before the vector's scale. */
 static void tile_c(const uint8_t *w, const float *sc, int groups, const int8_t *const x[4], const int16_t *const neg[4],
                    const float *const sum[4], float *out)
@@ -760,7 +788,8 @@ static void tile_neon(const uint8_t *w, const float *sc, int groups, const int8_
 size_t cz_nn_linear_scratch(int in, int n)
 {
     int in4 = (in + 3) & ~3;
-    size_t q = 2 * q8_bytes((in / 32 + 7) / 8, n) + (size_t)in * 4, f = (size_t)(4 * in4 + 64) * 4;
+    int groups = (in / 32 + 7) / 8;
+    size_t q = 2 * q8_bytes(groups, n) + (size_t)in * 4 + (size_t)groups * SCALES * 4, f = (size_t)(4 * in4 + 64) * 4;
     return (q > f ? q : f) + 64;
 }
 
@@ -798,7 +827,7 @@ static void apply(const cz_nn_linear *l, const cz_nn_seg *seg, int nseg, const f
     q8 q, q2;
     q8_at(&q, scratch, l->groups, n);
     q8_at(&q2, (uint8_t *)scratch + q8_bytes(l->groups, n), l->groups, n);
-    float *rest = (float *)((uint8_t *)scratch + 2 * q8_bytes(l->groups, n));
+    float *rest = (float *)((uint8_t *)scratch + 2 * q8_bytes(l->groups, n)), *sc = rest + l->in;
     for (int v = 0; v < n; v++) {
         const float *xv = x + (ptrdiff_t)v * xstride;
         quantise(&q, v, l->groups, xv, l->in, plain, 0.0f);
@@ -816,7 +845,8 @@ static void apply(const cz_nn_linear *l, const cz_nn_seg *seg, int nseg, const f
         ptrdiff_t stride = seg[s].stride;
         for (int r0 = seg[s].r0; r0 < seg[s].r1; r0 += 4) {
             const uint8_t *w = l->w + (size_t)(r0 / 4) * (size_t)l->groups * GROUP;
-            const float *sc = l->sc + (size_t)(r0 / 4) * (size_t)l->groups * SCALES, *bias = l->bias + r0;
+            const float *bias = l->bias + r0;
+            widen(l->sc + (size_t)(r0 / 4) * (size_t)l->groups * SCALES, l->groups, sc, plain);
             int rows = seg[s].r1 - r0 < 4 ? seg[s].r1 - r0 : 4;
             for (int v0 = 0; v0 < n; v0 += 4) {
                 const int8_t *xs[4];

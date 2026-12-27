@@ -97,7 +97,7 @@ typedef struct cz_nn_linear {
     int in, out;
     int groups;                      /* Q4_1: inputs / 256 rounded up; 0: float weights */
     const uint8_t *w;                /* [out / 4][groups][16 steps][4 rows][8 blocks]: two values a byte */
-    const float *sc;                 /* [out / 4][groups][scale, offset][4 rows][8 blocks] */
+    const uint16_t *sc;              /* [out / 4][groups][scale, offset][4 rows][8 blocks], 16-bit floats as in the file */
     const float *wt;                 /* float weights, transposed: [in][out rounded up to 16] */
     const float *bias;               /* [out]; zeros without one */
 } cz_nn_linear;

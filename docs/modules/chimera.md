@@ -96,7 +96,7 @@ accents and phrases without a dictionary. Its files are not in the repository: `
 `models`), and `tools/mkimage.py` puts `chibi-yomi-int4.gguf` (6.8 MB), `words.tsv` (0.2 MB, kana of English words; optional) and the
 licence into `/apps/data/chimera` of every card it makes. Updating the kernel or the app does not bring them: to a card that has none,
 copy them from `tools/cache/firmware/models/`. The app reads both into memory when a line first
-needs them and keeps the model (8.0 MB; the file's memory is given back). The engine is `lib/nn` ([nn](nn.md)), compiled into the app: it
+needs them and keeps the model (6.9 MB; the file's memory is given back). The engine is `lib/nn` ([nn](nn.md)), compiled into the app: it
 computes on the app's own thread and one core, a sentence (at most 160 characters) at a time, with 8-bit inputs and the 4-bit weights.
 On the device reading the file takes 0.4 s, and sentences of 16-23 characters 134-205 ms each at 1 GHz (0.57-0.77 s with the float code
 before it); 62 characters take 0.8 s and 134 characters 2.5 s. The picture stands still
