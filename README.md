@@ -259,7 +259,8 @@ Screenshots, recordings and logs go to `build/test-artifacts/`.
   - They are listed in [third_party/README.md](third_party/README.md). Only permissive licences such
     as MIT and BSD are allowed.
   - Firmware (the Raspberry Pi boot firmware and the WiFi/Bluetooth firmware) is downloaded by
-    `tools/fetch_firmware.py`; it is not in this repository. Its licences are copied onto the SD card.
+    `tools/fetch_firmware.py`, and so are the weights of the Japanese reading model chibi-yomi
+    (Apache-2.0); they are not in this repository. Their licences are copied onto the SD card.
 
 ## License
 

@@ -4,7 +4,9 @@ import re
 import subprocess
 import sys
 
-from czlib import test, check
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
+import fetch_firmware  # noqa: E402
+from czlib import Skip, test, check
 from test_shell import shell_session
 
 CHECK = "78ec7c25"      # of the first sentence: the same value tests/host/nn expects on the host
@@ -53,3 +55,26 @@ def yomi(ctx):
     finally:
         g.stop()
     return f"check {CHECK} on 4 cores and 1"
+
+
+@test("yomi-card", "nn")
+def yomi_card(ctx):
+    """The model that tools/mkimage.py puts on a card reads kanji and English words. Skipped when it has not been downloaded."""
+    for e in fetch_firmware.selected("models"):
+        if not fetch_firmware.file_ok(os.path.join(fetch_firmware.DEFAULT_DEST, e[1]), e[3], e[4]):
+            raise Skip(f"{e[1]} not downloaded (python3 tools/fetch_firmware.py --only models)")
+    text = ctx.artifact("yomi-card.txt")
+    with open(text, "w", encoding="utf8", newline="\n") as h:
+        h.write("今日はいい天気ですね。\n変更をpushしました。\n")
+    sd = ctx.sd_image("yomi-card", no_music=True, models=True, extra=[(text, "yomi.txt")])
+    g = shell_session(ctx, "yomi-card", sd=sd)
+    try:
+        g.cmd("ls /sd/apps/data/chimera", timeout=5, expect="LICENSE-chibi-yomi.txt")
+        out = g.cmd("yomi -b -i /sd/yomi.txt", timeout=120, expect=r"selftest -?\d+")
+        kana = out.replace("'", "").replace("/", "").replace("_", "")
+        check("キョーワ" in kana or "キョウワ" in kana, f"the first sentence: {out!r}")
+        check("プッシュ" in kana, f"words.tsv is not used: {out!r}")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    finally:
+        g.stop()
+    return "read with the real model"

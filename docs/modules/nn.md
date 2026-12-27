@@ -32,7 +32,8 @@ if (cz_yomi_acquire(&y) == 0) {                 // reads the model at the first 
 ```
 
 * **The model file** is looked for at the setting `yomi.model`, then `/sd/system/models/chibi-yomi-int4.gguf`, then CHIMERA's copy in
-  `/sd/apps/data/chimera`; `words.tsv` (kana of English words, optional) next to it. `cz_yomi_open` copies what it needs in a layout made
+  `/sd/apps/data/chimera`; `words.tsv` (kana of English words, optional) next to it. `tools/mkimage.py` puts them in CHIMERA's
+  folder, the one place that both the app and the kernel read. `cz_yomi_open` copies what it needs in a layout made
   for the processor, so the file's memory is freed right after it.
 * **A sentence** (`cz_yomi_sentence`) has the kana string with marks as CHIMERA takes it, and the phoneme symbols with pitch 0-3 in
   chibi-tts' layout `ja-l1-1` (`<bos> k1 o1 e3 g1 a1 <sp> … _ <eos>`; the 53 symbols are `CZ_YOMI_S_*` in the order of chibi-tts' table).

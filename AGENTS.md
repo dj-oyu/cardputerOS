@@ -90,7 +90,7 @@ It runs in two places, and `cz_platform()` tells them apart:
    font licences of the same kind (ProggyClean MIT, Spleen BSD-2, Bitstream Vera for DejaVu).
    * Put the licence file next to the code or asset, and add one line to
      [third_party/README.md](third_party/README.md).
-   * Firmware blobs are downloaded by `tools/fetch_firmware.py` (pinned, SHA-256 checked) into
+   * Firmware blobs and model weights are downloaded by `tools/fetch_firmware.py` (pinned, SHA-256 checked) into
      `tools/cache/` and are never committed.
    * Downloads go to `tools/cache/` or `build/` (both gitignored), with a pinned SHA-256.
 4. **Never execute downloaded upstream code on the host.** That includes the Makefiles, scripts and

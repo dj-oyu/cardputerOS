@@ -83,7 +83,7 @@ Card layout: slot A = `kernel8.img`, slot B = `kernel8b.img`; `os.txt` (included
 
 Copying a new `kernel8.img` by hand still works (also set `os.txt` to `kernel=kernel8.img`); keep
 `system/` — it holds your settings and the SSH host key. Firmware files only need updating when
-`tools/fetch_firmware.py` pins new versions.
+`tools/fetch_firmware.py` pins new versions. A card made before CHIMERA read Japanese also needs `apps/data/chimera/` from the new one.
 
 ## Going back to Linux
 
@@ -94,4 +94,5 @@ Re-flash the stock M5Stack image, or keep the Linux card and use a second card f
 The boot firmware (Broadcom/Raspberry Pi licence) and the WiFi/Bluetooth firmware (Synaptics / Cypress
 licences) are redistributable binaries; their licence texts are copied to the card root
 (`LICENCE.broadcom`) and to `firmware/licenses/`. They are downloaded by `tools/fetch_firmware.py` and are
-not part of the CardputerOS source tree.
+not part of the CardputerOS source tree. The Japanese reading model chibi-yomi (Apache-2.0) comes the same way; its licence is next to it in
+`apps/data/chimera/`.

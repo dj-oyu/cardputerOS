@@ -92,8 +92,10 @@ between voiceless consonants are whispered. The defaults are round figures. `voi
 `tools/fit/rules.py` adjusts these lines to a VOICEVOX voice; like the rest of such a file they stay out of the repository.
 
 **The model** is [chibi-yomi](https://github.com/simulacra-inc/chibi-yomi) (Apache-2.0): 10.3 million weights that give a sentence's kana,
-accents and phrases without a dictionary. Its files are not in the repository. Copy `yomi-int4.gguf` as `chibi-yomi-int4.gguf` (6.8 MB)
-and `words.tsv` (0.2 MB, kana of English words; optional) to `/sd/apps/data/chimera`. The app reads both into memory when a line first
+accents and phrases without a dictionary. Its files are not in the repository: `tools/fetch_firmware.py` downloads them (pinned, group
+`models`), and `tools/mkimage.py` puts `chibi-yomi-int4.gguf` (6.8 MB), `words.tsv` (0.2 MB, kana of English words; optional) and the
+licence into `/apps/data/chimera` of every card it makes. Updating the kernel or the app does not bring them: to a card that has none,
+copy them from `tools/cache/firmware/models/`. The app reads both into memory when a line first
 needs them and keeps the model (8.0 MB; the file's memory is given back). The engine is `lib/nn` ([nn](nn.md)), compiled into the app: it
 computes on the app's own thread and one core, a sentence (at most 160 characters) at a time, with 8-bit inputs and the 4-bit weights.
 On the device reading the file takes 0.4 s, and sentences of 16-23 characters 134-205 ms each at 1 GHz (0.57-0.77 s with the float code

@@ -11,7 +11,7 @@
 | ffmpeg **or** flac + lame (optional) | FLAC/MP3 sample tracks | `brew install ffmpeg` or `brew install flac lame` | `apt install ffmpeg` |
 | OpenSSH client (optional) | SSH integration test | preinstalled | `apt install openssh-client` |
 
-Firmware blobs (Raspberry Pi boot firmware, WiFi/Bluetooth firmware) are **downloaded**, not stored
+Firmware blobs (Raspberry Pi boot firmware, WiFi/Bluetooth firmware) and the weights of the Japanese reading model are **downloaded**, not stored
 in the repository: `python3 tools/fetch_firmware.py` (needs internet once; cached in `tools/cache/`).
 
 On Linux the Arm GNU Toolchain for bare-metal AArch64 also works, as in CI (below): unpack
