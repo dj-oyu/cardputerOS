@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
             "key ENTER; sleep 1.5; shot @many-page.png; ", press("DOWN", "ENTER"), "sleep 0.7; key UP; key ENTER; sleep 0.5; shot @many-delete.png; key y; sleep 1.5; ",
             "serial ls /sd/zclaw/servers\\n; sleep 1; serial cat /sd/zclaw/inference.json\\n; sleep 1")
         chat = pool.submit(
-            run, "chat", START, prepare("/sd/zclaw/chat.mjs", "/sd/zclaw/Sora.js"), "serial app zclaw\\n; wait UI mounted; sleep 2; shot @open.png; ",
+            run, "chat", START, prepare("/sd/zclaw/chat.mjs"), "serial app zclaw\\n; wait UI mounted; sleep 2; shot @open.png; ",
             ASK.format("a", "a"), "shot @guide.png; ",
             "serial cp /sd/ready.json /sd/zclaw/inference.json\\n; sleep 1; ",
             ASK.format("b", "b"), ASK.format("c", "c"), "shot @talk.png; ",

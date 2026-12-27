@@ -7,7 +7,7 @@
 
 1. 通常の `CZ_ZCODE`、`CZ_CZGITFS`、`CZ_ZCLAW`、`CZ_IME_SKK` 構成に
    `-D CZ_ZCLAW_LONG_TEST` を追加し、試験専用イメージを作る。
-   `Sora.js`、`chat.mjs`、`inference.mjs` も同じ版を SD に置く。
+   `chat_ui.js`、`chat.mjs`、`inference.mjs` も同じ版を SD に置く。
 2. Sync Strata は `qwen3.8-flash-next-sync-s`、最大コンテキスト262144、
    KV k8v4、今回の常駐エキスパート予算は5 GiB。直接推論の設定を用意し、
    外部通信と履歴保存を有効にする。生成データは SD に保存される。

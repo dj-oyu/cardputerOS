@@ -25,9 +25,18 @@
 
 extern u8 __stack_bottom[];
 static u32 lock_word;
-static cz_resident_t *cur;                  /* NULL: the core is not lent */
-static cz_proc_t *owner;
-static bool pending;                        /* the worker has not picked it up */
+#if defined(CZ_RIG_SHARED) || defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+#define FIRST_LEND 1
+#else
+#define FIRST_LEND LEND_CORE
+#endif
+typedef struct {
+    cz_resident_t *cur;
+    cz_proc_t *owner;
+    bool pending;
+    u64 started, busy;
+} loan_t;
+static loan_t loans[CZ_MAX_CORES];
 static cz_waitq_t wq = CZ_WAITQ_INIT(wq);
 
 /* Held for a few instructions on either side. */
@@ -56,6 +65,10 @@ bool cz_res_on_worker(void) { return (cz_read_mpidr() & 3) != 0; }
 /* ---- on the worker ------------------------------------------------------------ */
 static void publish(cz_resident_t *r, cz_res_state_t state)
 {
+    loan_t *l=&loans[r->status.core];
+    u64 now=cz_time_us();
+    if (l->started) l->busy+=now-l->started;
+    l->started=state==CZ_RES_RUNNING?now:0;
     r->status.state = state;
     r->status.sequence++;
     ring(0);
@@ -77,9 +90,9 @@ static bool checkpoint(cz_resident_t *r, bool report, bool park, u64 deadline)
         if (next == CZ_RES_RUNNING)
             break;
         unlock(f);
-        while (!(mmio_read32(MBOX_CLR(LEND_CORE)) & MSG_LEND))
+        while (!(mmio_read32(MBOX_CLR(r->status.core)) & MSG_LEND))
             __asm__ volatile("dsb sy\n wfi" ::: "memory");
-        mmio_write32(MBOX_CLR(LEND_CORE), MSG_LEND);
+        mmio_write32(MBOX_CLR(r->status.core), MSG_LEND);
         CZ_DSB();                           /* cleared before the flags are read */
         f = lock();
     }
@@ -97,13 +110,48 @@ bool cz_res_checkpoint(cz_resident_t *r, bool report)
 
 bool cz_res_park(cz_resident_t *r, u64 deadline_us) { return checkpoint(r, false, true, deadline_us); }
 
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+// The worker has IRQs masked. A pending timer or cancellation mailbox ends
+// WFI. Don't notify the owner at every frame boundary.
+bool cz_res_sleep_until(cz_resident_t *r,u64 deadline)
+{
+    int core=r->status.core;
+    uintptr_t ctl=CZ_LOCAL_BASE+0x40+4u*(u32)core;
+    u32 saved=mmio_read32(ctl);
+    cz_irqflags_t f=lock();
+    loan_t *l=&loans[core];
+    u64 start=cz_time_us();
+    l->busy+=start-l->started;
+    l->started=0;
+    unlock(f);
+    mmio_write32(ctl,saved|(1u<<3));
+    cz_timer_hw_set_deadline(deadline);
+    while (!mmio_read32(MBOX_CLR(core)) && cz_time_us()<deadline)
+        __asm__ volatile("dsb sy\n wfi" ::: "memory");
+    cz_timer_hw_set_deadline(~0ULL);
+    mmio_write32(ctl,saved);
+    f=lock();
+    mmio_write32(MBOX_CLR(core),MSG_LEND);
+    CZ_DSB();
+    l->started=cz_time_us();
+    r->status.wait_us+=l->started-start;
+    bool ok=!r->cancel;
+    unlock(f);
+    return ok;
+}
+#endif
+
 void cz__smp_lent(int core, u32 msg)
 {
-    if (!(msg & MSG_LEND) || core != LEND_CORE)
+    if (!(msg & MSG_LEND) || core < FIRST_LEND)
         return;
     cz_irqflags_t f = lock();
-    cz_resident_t *r = pending ? cur : NULL;        /* else a late doorbell */
-    pending = false;
+    loan_t *l=&loans[core];
+    cz_resident_t *r = l->pending ? l->cur : NULL;        /* else a late doorbell */
+    l->pending = false;
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+    u64 start=cz_time_us();
+#endif
     unlock(f);
     if (!r)
         return;
@@ -112,8 +160,11 @@ void cz__smp_lent(int core, u32 msg)
         cz_panic("stack overflow in resident %p", (void *)r->run);
     f = lock();
     r->status.result = result;
-    cur = NULL;                             /* work rung from now on waits in the mailbox */
-    owner = NULL;
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+    r->status.run_us=cz_time_us()-start-r->status.wait_us;
+#endif
+    l->cur = NULL;                             /* work rung from now on waits in the mailbox */
+    l->owner = NULL;
     publish(r, CZ_RES_EXITED);              /* r may be gone after the unlock */
     unlock(f);
 }
@@ -127,10 +178,24 @@ void cz__smp_lent_isr(u32 msg)
 
 void cz__smp_lend_adjust(u32 *on, int *want, int limit)
 {
-    if (!__atomic_load_n(&cur, __ATOMIC_ACQUIRE))
-        return;
-    *on &= ~(1u << LEND_CORE);
-    *want = CZ_MIN(*want, CZ_MAX(limit - 2, 0));    /* it counts against the limit */
+    cz_irqflags_t f=lock();
+    for(int i=FIRST_LEND;i<=LEND_CORE;i++) if(loans[i].cur) {
+        *on &= ~(1u << i);
+        limit--;
+    }
+    *want=CZ_MIN(*want,CZ_MAX(limit-1,0));
+    unlock(f);
+}
+
+void cz__smp_lent_busy(u64 *us)
+{
+    cz_irqflags_t f=lock();
+    u64 now=cz_time_us();
+    for(int i=FIRST_LEND;i<=LEND_CORE;i++) {
+        loan_t *l=&loans[i];
+        us[i]+=l->busy+(l->started?now-l->started:0);
+    }
+    unlock(f);
 }
 
 static void nothing(void *arg, int i, int core) {}
@@ -156,29 +221,37 @@ int cz_res_start(cz_resident_t *r, int (*run)(void *), void *arg)
     if (cz_proc_stopping())
         return -CZ_ECANCELED;
     cz_irqflags_t f = lock();
-    bool free = !cur;
-    if (free) {
-        *r = (cz_resident_t){ .run = run, .arg = arg,
-                              .status = { .state = CZ_RES_STARTING, .sequence = 1, .core = LEND_CORE } };
-        __atomic_store_n(&cur, r, __ATOMIC_RELEASE);
-        owner = cz_proc_self();
-        pending = true;
-        ring(LEND_CORE);
+    int core=0,available=st.limit-1;
+    for(int i=FIRST_LEND;i<=LEND_CORE;i++) {
+        if(loans[i].cur==r) {unlock(f);return -CZ_EBUSY;}
+        if(loans[i].cur) available--;
+        else core=i;
     }
+    if(!core || available<=0) {unlock(f);return -CZ_EBUSY;}
+    *r=(cz_resident_t){.run=run,.arg=arg,
+        .status={.state=CZ_RES_STARTING,.sequence=1,.core=core}};
+    loans[core].cur=r;
+    loans[core].owner=cz_proc_self();
+    loans[core].pending=true;
+    ring(core);
     unlock(f);
-    return free ? 0 : -CZ_EBUSY;
+    return 0;
 }
 
 int cz_res_signal(cz_resident_t *r, cz_res_cmd_t cmd)
 {
     cz_irqflags_t f = lock();
-    bool ok = r && r == cur && !r->cancel;
+    int core=r?r->status.core:0;
+    bool ok = core>=FIRST_LEND && core<=LEND_CORE && r==loans[core].cur && !r->cancel;
     if (ok) {
         if (cmd == CZ_RES_CANCEL)
             r->cancel = true;
         else
             r->waiting = false;
-        ring(LEND_CORE);
+#if defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+        if(cmd==CZ_RES_WAKE)r->status.wake_requests++;
+#endif
+        ring(core);
     }
     unlock(f);
     return ok ? 0 : -CZ_EINVAL;
@@ -204,9 +277,9 @@ void cz_res_wait(cz_resident_t *r, cz_res_status_t *status, int ms)
 void cz__res_cancel_proc(cz_proc_t *p)
 {
     cz_irqflags_t f = lock();
-    if (cur && owner == p) {
-        cur->cancel = true;
-        ring(LEND_CORE);
+    for(int i=FIRST_LEND;i<=LEND_CORE;i++) if(loans[i].cur && loans[i].owner==p) {
+        loans[i].cur->cancel=true;
+        ring(i);
     }
     unlock(f);
 }
@@ -214,7 +287,9 @@ void cz__res_cancel_proc(cz_proc_t *p)
 static bool drained(cz_proc_t *p)
 {
     cz_irqflags_t f = lock();
-    bool yes = !cur || owner != p;
+    bool yes=true;
+    for(int i=FIRST_LEND;i<=LEND_CORE;i++)
+        if(loans[i].cur && loans[i].owner==p) yes=false;
     unlock(f);
     return yes;
 }

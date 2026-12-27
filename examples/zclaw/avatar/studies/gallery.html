@@ -1,0 +1,75 @@
+<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CZ放送｜番組とCMの選定</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#080f1a;color:#fff3dc;font:15px/1.6 system-ui,sans-serif}main,header,nav{max-width:1330px;margin:auto;padding:16px 24px}
+h1{font-size:30px;margin:10px 0 0;letter-spacing:.04em}p{color:#b2bfcf;margin:4px 0}nav{position:sticky;top:0;background:#080f1af7;z-index:1;display:flex;gap:7px;flex-wrap:wrap;border-bottom:1px solid #344254}
+button,input{font:inherit}button{cursor:pointer;background:#1a293d;color:#f6eddf;border:1px solid #485361;border-radius:6px;padding:6px 12px}
+button:hover,button[aria-pressed=true]{background:#8ae4d8;color:#07161b}#list{min-width:140px;flex:1;background:#0c1727;border:1px solid #41546c;color:#ffc38e;padding:6px 12px;border-radius:6px}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,530px),1fr));gap:18px}article{background:#101c2e;border:2px solid #1a293d;border-radius:9px;overflow:hidden}article:has(:checked){border-color:#ffab68}
+label,footer{display:flex;padding:12px 15px;align-items:center;gap:12px}label{cursor:pointer;font-weight:700;font-size:18px}
+input[type=checkbox]{accent-color:#ffad6b;width:20px;height:20px;margin:0}small,footer button{margin-left:auto;color:#8ae4d8}b{color:#ffb276;font:700 18px monospace}footer{font-size:13px;color:#b6c3d1}
+.frame{overflow:hidden;aspect-ratio:608/166}img{width:100%;display:block;image-rendering:pixelated;transform:translateY(var(--offset,0%))}
+dialog{background:#0b1525;border:1px solid #566375;width:min(96vw,980px);padding:16px;border-radius:12px;color:#ffe4bc}dialog::backdrop{background:#030812dd}canvas{width:100%;image-rendering:pixelated}dialog button{float:right}h2{margin:0 0 14px}#empty{grid-column:1/-1}
+@media(max-width:650px){header,nav,main{padding:10px}nav,footer{font-size:12px}button{padding:4px 7px}label{font-size:16px}}
+</style>
+<header><b>CZ-TV　/　でんじろう</b><h1>番組とCMの選定</h1>
+<p>番組18本、CM12本。顔つきの画面はQEMUで撮影した3コマを往復します。「番組だけ見る」で背景の動きを連続再生できます。</p>
+<p>タイトルを押すと候補に追加。番号をコピーしてチャットに貼れます。</p></header>
+<nav><button data-filter="all" aria-pressed="true">すべて</button><button data-filter="show">番組</button><button data-filter="ad">CM</button><button data-filter="picked">候補</button>
+<button id="hold">一時停止</button><input readonly id="list" aria-label="候補番号" placeholder="未選択"><button id="copy">番号をコピー</button></nav>
+<main><!--cards--><p hidden id="empty">候補にチェックを入れると、ここに並びます。</p></main>
+<dialog><button id="close">閉じる</button><h2></h2><canvas width="286" height="79"></canvas><p>背景の単独プレビュー　／　同じ描画コードをブラウザのCanvasで再生しています。</p></dialog>
+<script>
+/*source*/
+const $=s=>document.querySelector(s), all=[...document.querySelectorAll("article")], filters=[...document.querySelectorAll("[data-filter]")];
+let mode="all",paused=matchMedia("(prefers-reduced-motion: reduce)").matches,step=0,chosen=[];
+try{chosen=JSON.parse(localStorage.getItem("cz-tv-1")||"[]")}catch{}
+function refresh(){
+    chosen=all.filter(el=>el.querySelector("input").checked).map(el=>el.dataset.id);
+    for(const el of all)el.hidden=mode==="picked"?!chosen.includes(el.dataset.id):mode!=="all"&&mode!==el.dataset.type;
+    for(const el of filters)el.setAttribute("aria-pressed",el.dataset.filter===mode);
+    $("#list").value=chosen.join(", ");$("#copy").disabled=!chosen.length;$("#copy").textContent="番号をコピー";
+    $("#empty").hidden=mode!=="picked"||chosen.length>0;
+    $("#hold").textContent=paused?"再生":"一時停止";
+    try{localStorage.setItem("cz-tv-1",JSON.stringify(chosen))}catch{}
+}
+const dlg=$("dialog"),stage=document.createElement("canvas");stage.width=304;stage.height=108;
+const ctx=stage.getContext("2d"),out=$("canvas").getContext("2d");
+function color(v){return "#"+v.toString(16).padStart(6,"0")}
+const adapter={
+    fillRect(x,y,w,h,c){ctx.fillStyle=color(c);ctx.fillRect(x,y,w,h)},
+    fillOval(x,y,w,h,c){ctx.fillStyle=color(c);ctx.beginPath();ctx.ellipse(x,y,w,h,0,0,tau);ctx.fill()},
+    drawLine(x,y,u,v,c){this.strokeQuad(x,y,(x+u)/2,(y+v)/2,u,v,1,c)},
+    fillTriangle(x,y,u,v,a,b,c){ctx.fillStyle=color(c);ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);ctx.lineTo(a,b);ctx.fill()},
+    strokeQuad(x,y,u,v,a,b,w,c){ctx.lineWidth=w;ctx.lineCap="round";ctx.strokeStyle=color(c);ctx.beginPath();ctx.moveTo(x,y);ctx.quadraticCurveTo(u,v,a,b);ctx.stroke()}
+};
+let timer;
+function solo(el){
+    clearInterval(timer);
+    const start=performance.now();
+    $("h2").textContent=el.querySelector("label").textContent;
+    const draw=()=>{
+        g=adapter;t=(performance.now()-start)/1000;
+        shows[Number(el.dataset.id)]();
+        out.drawImage(stage,9,22,286,79,0,0,286,79);
+    };
+    draw();dlg.showModal();timer=setInterval(draw,100);
+}
+dlg.onclose=()=>{if(!dlg.open)clearInterval(timer)};$("#close").onclick=()=>dlg.close();
+for(const el of all){
+    const input=el.querySelector("input");input.checked=chosen.includes(el.dataset.id);input.onchange=refresh;
+    el.querySelector("button").onclick=()=>solo(el);
+}
+for(const el of filters)el.onclick=()=>{mode=el.dataset.filter;refresh()};
+$("#copy").onclick=async()=>{
+    $("#list").select();
+    try{await navigator.clipboard.writeText($("#list").value);$("#copy").textContent="コピー済み"}
+    catch{$("#copy").textContent=document.execCommand("copy")?"コピー済み":"Ctrl+C でコピー"}
+};
+$("#hold").onclick=()=>{paused=!paused;refresh()};
+setInterval(()=>{
+    if(paused||document.hidden||dlg.open)return;
+    document.documentElement.style.setProperty("--offset",(-100*[0,1,2,1][++step%4]/3)+"%");
+},440);
+refresh();
+</script></html>

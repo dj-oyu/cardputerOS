@@ -21,8 +21,8 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 The JavaScript and TypeScript profiles (`-D CZ_NODE` or `-D CZ_TYPESCRIPT`)
 select tsgo, esbuild and QuickJS Oxide together. The base OS remains opt-in.
 Use a separate build directory. The SD image builder verifies the bundled
-toolchain against the digest in the kernel. A kernel-only update also needs
-the matching `gen/lib_tamago/probe.bin` at `/sd/oxide/probe.bin` on hardware.
+toolchain against the digest in the kernel. The update packager includes the matching
+compiler from the same build directory.
 See [Oxide setup and tests](../../lib/oxide/SHELL.md).
 
 Use the [TamaGo dependencies](../../lib/tamago/README.md) for tsgo and esbuild.
@@ -216,7 +216,7 @@ staging the cache. Each hover or definition lookup runs on the existing
 checker thread, validates the cache again and releases it before returning.
 The compiler uses the shared Node and UI declarations. Cache files use
 the `.oxc` extension. The SD image builder places the compiler at
-`/sd/probe.bin` on QEMU and `/sd/oxide/probe.bin` on hardware.
+`/sd/oxide/probe-a.bin`. Updates select the matching A/B compiler on QEMU and hardware.
 
 Ctrl+M → Settings → Inlay hints saves one of four values in `zcode.inlays`.
 Off (default) skips the index request. Inline adds gray type text to layout
@@ -248,9 +248,14 @@ local EUC-JP dictionary, place the packed file at `/sd/zcode.skk` on the
 virtual card. The integration test creates its own card and can also run
 without `--dictionary` using a small fixture.
 
+With one argument, the packer downloads the pinned Debian skkdic 20230109
+source archive on first use, verifies SHA-256 and caches only SKK-JISYO.L
+beside the output. Existing files are reused offline. Pass a local source
+before the destination to use another dictionary.
+
 ```sh
 python3 tools/build.py -B build/skk -j2 --strict -D CZ_IME_SKK
-python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L build/skk/zcode.skk
+python3 apps/zcode/skk_pack.py build/skk/zcode.skk
 python3 tests/integration/skk.py -B build/skk --ssh --dictionary build/skk/zcode.skk
 ```
 
@@ -374,11 +379,11 @@ and editor labels. Both measurement and painting use the selected font.
 
 For Japanese conversion, prepare an optional local dictionary from an EUC-JP
 SKK file. Keep the generated dictionary and card outside version control. The
-packer sorts literal okuri-nasi readings into 4 KiB pages. Dictionary expressions
+packer sorts literal okuri-nasi and okuri-ari readings into 4 KiB pages. Dictionary expressions
 are skipped. Conversion reads selected pages by binary search on Space.
 
 ```sh
-python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L build/zcode/zcode.skk
+python3 apps/zcode/skk_pack.py build/zcode/zcode.skk
 python3 tests/integration/zcode_ime.py -B build/zcode --dictionary build/zcode/zcode.skk
 python3 tools/mkimage.py --emu --no-firmware --no-music -B build/zcode \
     --extra build/zcode/zcode.skk=zcode.skk -o build/zcode/zcode-jp.img
@@ -414,6 +419,37 @@ the status card or the pose. A change of Sora's state or of the sky sends the wh
 News from Sora arrives as one tick (`cz_ui_request_tick`), not as a redraw of the screen.
 The bubble uses the OS font: the fonts bundled with ShapoGFX are ASCII only.
 See [build and test instructions](../../examples/zclaw/README.md).
+
+Home uses the native ShapoGFX rig bridge and shared Canvas sprite sampler.
+The launcher loads the matching texture atlas once on entry. Local bone
+keys, attachment pivots and paint order come from the Chibi puppet exporter.
+The agent publishes activity summaries to a two-entry RAM ring after the
+approval gate. Home caches three 96×13 one-bit masks in a separate ring.
+The outgoing line survives only as pixels while the two new rows slide up.
+The launcher never polls history, parses tool JSON or opens a JS VM.
+Update the firmware, home.bin and agent.mjs together.
+The persisted `zclaw.skin` number selects B1, A2, A3, B3, C1, C4 or D3 in
+that order. The native Home widget and the chat_ui.js view share this selection.
+The alternative Home characters share the ShapoGFX rig bridge. A2 downsamples
+the four chat sprites for its head, ears, forearm and paws into the Home atlas
+on entry. Cards missing those layers retain the primitive fox. The six bones
+control the torso, head, ears and paws. The elbow stays behind the terminal. Chat loads
+only the chosen character's textures. D3 projects vertices in software in chat.
+Home draws D3's smiling opera mask with ShapoGFX strokes on the miniature rig.
+The tiled room shares the Home sky cache. Only the 80 × 10 reflection below
+the mask is recomputed during animation, within the character redraw area.
+
+A3 shares the Canvas sprite mesh rasterizer in `include/cz/mesh.h`. The
+ShapoGFX rig supplies one bell bone and three paired roots. Each strand
+bends independently along the two remaining mesh segments. A
+clipped raster pass paints the six 1 × 3 strips behind an 8 × 6 bell
+directly into the Home framebuffer. A2 and A3 share the atlas loader.
+
+B3 uses four Home rig bones for the shirt, head and hands. The thinking
+pose targets the lens rim with the right fingertips and raises the frame
+without moving the eyes. The paper tint follows the same time periods as
+chat. The ear redraw starts immediately below the system meters.
+See [the character design notes](../../examples/zclaw/avatar/art-direction.md).
 
 Build with `-D CZ_ZCODE -D CZ_CZGITFS`. The editor calls the kernel service directly.
 The app czgit provides the shell commands to create or attach worktrees.
@@ -603,6 +639,7 @@ Each key goes through the API of the module that owns it, and the change applies
   headphones, back to the speaker and to the headphones again.
 * `test_infer` (same script): the parser, writer and address rules of `infer_cfg.c`.
 * `node tests/integration/zclaw_inference.mjs`: `examples/zclaw/inference.mjs` on a PC: OpenAI Responses against servers with and without a memory, Anthropic message threads, Gemini interactions, Chat Completions.
+* `python3 tests/integration/zclaw_voice.py -B build/zclaw`: Sora reads replies aloud; Esc stops the voice, a waiting request, and only then leaves.
 * `python3 tests/integration/zclaw_infer.py -B build/zclaw`: the settings pages (add, test, switch, delete, 45 servers, the file of older versions) and chats over Responses, Messages, Interactions and the webhook in QEMU.
 * Emulator walkthroughs (scripts in `build/apps/*.run`, screenshots `build/apps/*.png`):
   * `czrun.py -k build/apps/kernel8.img [--sd img] [--net [--net-link-up]] --script F`

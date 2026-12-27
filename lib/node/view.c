@@ -1,8 +1,13 @@
 #ifdef CZ_OXIDE_SHELL
 #ifdef CZ_ZCLAW
 #include <cz/zclaw.h>
+#include <cz/lamp.h>
+#include <cz/kernel.h>
+#include <cz/services.h>
+#include <cz/tgl.h>
 #endif
 #include <cz/ime_skk.h>
+#include <cz/utf8.h>
 #include <cz/ui.h>
 #include <cz/jsapp.h>
 #include <cz/shapo.h>
@@ -23,6 +28,23 @@
 #include "vector.h"
 #include "animation.h"
 
+#ifdef CZ_OXIDE_WORKERS
+bool node_worker_mesh(u32 *out,int width,int height,const void *tex,size_t tn,
+                      const void *coords,size_t xn,int cols,int rows,bool mirror)
+{
+    if (tn<4 || cols<1 || cols>96 || rows<1 || rows>64 ||
+        xn!=(size_t)(cols+1)*(rows+1)*4) return false;
+    u32 header;
+    memcpy(&header,tex,4);
+    int w=header&65535,h=header>>16;
+    if (!w || w>1024 || !h || h>1024 || tn!=4+(size_t)w*h*4) return false;
+    const int16_t *xy=coords;
+    for (size_t i=0;i<xn/2;i++) if (xy[i]<-8192 || xy[i]>8192) return false;
+    layer_t dst={.w=width,.h=height,.rgba=out};
+    return mesh_draw(&dst,tex,w,h,xy,cols,rows,true,mirror,0);
+}
+#endif
+
 #define MAX_NODES 96
 #define PAPER CZ_RGB(14, 21, 34)
 #define MINT CZ_RGB(91, 232, 193)
@@ -33,7 +55,7 @@ typedef struct {
     int start, words;
     bool painted;
     u16 color;
-    bool enabled, confirm, paging, modes;
+    bool enabled, confirm, paging, modes, placeholder;
     char label[128];
 } widget_t;
 
@@ -62,16 +84,124 @@ struct node_view {
     int front, focus, action, status;
     unsigned revision, pressed;
 #ifdef CZ_ZCLAW
-    bool probe_wait;
+    bool probe_wait, opening_chat, chat_frame;
+    bool river_failed, river_static;
+    u64 river_start;
 #endif
     bool done;
     char log[512];
 #ifdef CZ_IME_SKK
     cz_ime_t *ime;
+    int caret_x, caret_y, caret_h;
     bool ime_observed, ime_changed;
     char commit[CZ_IME_CAP];
 #endif
 };
+
+#ifdef CZ_ZCLAW
+/* TinyGL owns one V3D context. Give foreground sketches priority, including
+ * agent reports from a different process. Never queue a missed Canvas tick. */
+bool node_view_is_chat(const node_view_t *v) { return v && v->opening_chat; }
+
+#include "avatar_cat.h"
+static cz_mutex_t river_lock;
+static tgl_run_t *river;
+static node_view_t *river_owner;
+static unsigned river_pauses;
+
+static void river_close(void)
+{
+    avatar_cat_close();
+    tgl_run_close(river);
+    river = NULL;
+    river_owner = NULL;
+}
+
+void node_river_pause(void)
+{
+    cz_mutex_lock(&river_lock);
+    river_pauses++;
+    river_close();
+    cz_mutex_unlock(&river_lock);
+}
+
+void node_river_resume(void)
+{
+    cz_mutex_lock(&river_lock);
+    river_pauses--;
+    cz_mutex_unlock(&river_lock);
+}
+
+static int river_stop(void *unused)
+{
+    (void)unused;
+    return cz_proc_stopping();
+}
+
+bool node_cat_frame(node_view_t *v,int skin,float t,float yaw,int state,float age)
+{
+    animation_t *a=&v->anim;
+    layer_t *l=&a->layer[0];
+    if(v->river_failed || !a->painting || !l->pixels || l->w!=AVATAR_CAT_W || l->h!=AVATAR_CAT_H ||
+       !v->opening_chat || !cz_mutex_trylock(&river_lock))
+        return false;
+    bool ok=false;
+    if(!river_pauses && (!river_owner || river_owner==v)){
+        if(river)river_close();
+        river_owner=v;
+        ok=avatar_cat_draw(l->pixels,skin,t,yaw,state,age);
+        if(ok)a->dirty=cz_rect_xywh(0,0,l->w,l->h);
+        else{
+            CZ_LOGI("zclaw","avatar_cat mesh %d unavailable",skin);
+            v->river_failed=true;
+            river_close();
+        }
+    }
+    cz_mutex_unlock(&river_lock);
+    return ok;
+}
+
+bool node_river_frame(node_view_t *v)
+{
+    animation_t *a = &v->anim;
+    layer_t *l = &a->layer[0];
+    if (v->river_failed || !a->painting || !l->pixels || l->w != 304 || l->h != 108 ||
+        !v->opening_chat || !cz_mutex_trylock(&river_lock))
+        return false;
+    bool ok = false;
+    tgl_error_t err = {0};
+    if (river_pauses || (river_owner && river_owner != v)) goto done;
+    if (avatar_cat.data) river_close();
+    if (!river) {
+        char *src = NULL;
+        size_t len = 0;
+        if (cz_read_file("/sd/zclaw/spring.c", &src, &len)) goto fail;
+        const tgl_host_t host = { .poll = river_stop };
+        river = tgl_run_open(src, len, l->w, l->h, &host, &err);
+        cz_free(src);
+        if (!river) goto fail;
+        river_owner = v;
+        v->river_static = !cz_setting_get_int("zclaw.motion", 1);
+        v->river_start = cz_time_us();
+    } else if (v->river_static) goto copy;
+    /* Canvas already schedules the selected 15/30 Hz. Use elapsed time so
+     * the scroll lasts 30 minutes even when the renderer drops a frame. */
+    if (tgl_run_frame(river, (float)(cz_time_us() - v->river_start) * 1e-6f, 0, &err))
+        goto fail;
+copy:
+    memcpy(l->pixels, tgl_run_pixels(river), (size_t)l->w * l->h * sizeof(u16));
+    a->dirty = cz_rect_xywh(0, 0, l->w, l->h);
+    ok = true;
+    goto done;
+fail:
+    CZ_LOGI("zclaw", "spring.c unavailable: %s", err.msg);
+    v->river_failed = true;
+    river_close();
+done:
+    cz_mutex_unlock(&river_lock);
+    return ok;
+}
+#endif
 
 const char *node_view_commit(node_view_t *v)
 {
@@ -102,30 +232,110 @@ const char *node_view_ime(node_view_t *v)
 
 const char *oxide_surface(node_view_t *v,int n,const oxide_arg_t *args)
 {
+#ifdef CZ_RIG_JS
+    if (n==4 && args[0].value==19 && v->anim.painting) {
+        animation_t *a=&v->anim;
+        if (a->layer[0].w!=304 || a->layer[0].h!=108) return "Worker canvas size";
+        if (a->shared_enabled && a->shared && !a->shared->active) {
+            shared_rig_t *old=a->shared;
+            a->shared_enabled=false;
+            a->shared=NULL;
+            sr_end(old);
+            cz_free(old);
+        }
+        int gen=(int)args[2].value;
+        if (gen>0) {
+            if (gen==a->js_gen) a->js_repeat++;
+            if (a->js_gen && gen>a->js_gen+1) a->js_skipped+=gen-a->js_gen-1;
+            a->js_gen=gen;
+            a->js_epoch=cz_time_us()-(u32)(int)args[3].value;
+            a->js_swap=true;
+        }
+        return NULL;
+    }
+#endif
+#ifdef CZ_RIG_AUTO
+    if (n>=3 && args[0].kind==OX_NUM && args[0].value==18)
+        return ar_surface(&v->anim,n,args);
+#endif
     return surface(&v->anim,n,args);
 }
 
-void node_frame_done(node_view_t *v, size_t backing, const size_t *stats)
+static void commit_canvas(animation_t *a)
 {
-    animation_t *a=&v->anim;
     layer_t *l=&a->layer[0];
     cz_rect_t r=a->dirty;
+#ifdef CZ_RIG_SHARED
+#ifdef CZ_RIG_JS
+    if (a->js_swap) {
+        a->js_swap=false;
+        cz_shapo_unwrap(l->ctx);
+        u16 *old=a->front;
+        a->front=l->pixels;
+        l->pixels=old;
+        l->ctx=cz_shapo_wrap(old,l->w,l->h);
+        a->js_last=cz_time_us();
+        if (!a->js_frames) a->js_first=a->js_last;
+        int n=a->js_frames++-5;
+        if (n>=0 && n<31) {
+            a->js_paint[n]=(int)(a->js_last-a->paint_start);
+            a->js_age[n]=(int)(a->js_last-a->js_epoch);
+            if (n==30) {
+                sr_sort(a->js_paint); sr_sort(a->js_age);
+                CZ_LOGI("jsrig","paint=%d/%d age=%d/%d",a->js_paint[15],a->js_paint[29],a->js_age[15],a->js_age[29]);
+            }
+        }
+    } else
+#endif
+#ifdef CZ_RIG_AUTO
+    if (a->autonomous && a->autonomous->drawn) ar_commit(a);
+    else
+#endif
+    if (a->shared && a->shared->swap) sr_publish(a);
+    else
+#endif
     if (!cz_rect_empty(&r)) {
         for (int y=r.y0;y<r.y1;y++) {
             int at=y*l->w+r.x0;
             memcpy(a->front+at,l->pixels+at,(r.x1-r.x0)*sizeof(u16));
         }
     }
+#ifdef CZ_RIG_SHARED
+    if (a->shared && a->shared->frame>5 && a->shared->frame<=5+SR_SAMPLES)
+        a->shared->serial[a->shared->frame-6]=(int)(cz_time_us()-a->paint_start);
+#endif
 #ifdef CZ_FRAME_STATS
-
-    memcpy(a->stats,stats,4*sizeof(size_t));
     a->paint_us+=cz_time_us()-a->paint_start;
-    cz_frame_threads[0]=cz_thread_self();
-    a->backing=backing;
+#ifdef CZ_RIG_BENCH
+    rb_frame(cz_time_us()-a->paint_start);
+#endif
 #endif
     a->painting=false;
     a->ready=true;
     cz_ui_request_redraw();
+}
+
+void node_frame_done(node_view_t *v, size_t backing, const size_t *stats)
+{
+    animation_t *a=&v->anim;
+#ifdef CZ_FRAME_STATS
+    memcpy(a->stats,stats,4*sizeof(size_t));
+    cz_frame_threads[0]=cz_thread_self();
+    a->backing=backing;
+#endif
+#ifdef CZ_RIG_SHARED
+    shared_rig_t *s=a->shared;
+    if (s && s->active) {
+        if (!sr_complete(s)) {
+            s->late++;
+            s->pending=true;
+            cz_ui_request_redraw();
+            return;
+        }
+        if (!sr_flush(a)) { a->painting=false; return; }
+    }
+#endif
+    commit_canvas(a);
 }
 
 static void focus(node_view_t *v, int step)
@@ -212,6 +422,7 @@ const char *oxide_widget(node_view_t *v,int argc,const oxide_arg_t *argv)
     w->confirm = w->kind == 3 && (options & 1);
     w->paging = w->kind == 6 && (options & 1);
     w->modes = w->kind == 6 && (options & 2);
+    w->placeholder = w->kind == 6 && (options & 4);
     const char *text = argv[7].kind==OX_STR ? argv[7].data : "";
     if (!text) return "Invalid buffer";
     strlcpy(w->label, text, sizeof(w->label));
@@ -304,6 +515,14 @@ static void render(node_view_t *v, cz_shapo_t *s, int width)
             for (int j=w->parent; j>=0; j=tree->nodes[j].parent)
                 if (tree->nodes[j].kind==5) v->anim.overlay=true;
             cz_rect_t r=cz_rect_xywh(0,0,CZ_MIN(span,l->w),h);
+#ifdef CZ_ZCLAW
+            // The input is mounted before the first TinyGL frame is available.
+            if (v->opening_chat && !v->chat_frame) {
+                cz_gfx_text_center(y+h/2-19,cz_zclaw_name(cz_zclaw_skin()),&cz_font_8x16,MINT,PAPER);
+                cz_gfx_text_center(y+h/2+3,"アバターを準備中",&cz_font_8x16,MUTED,PAPER);
+                continue;
+            }
+#endif
             cz_shapo_blit(s,x,y,v->anim.front,l->w,l->h,&r);
         } else if (w->kind == 4) {
             vector_draw(tree->vectors+w->start,w->words,x,y,span,w->height);
@@ -317,8 +536,36 @@ static void render(node_view_t *v, cz_shapo_t *s, int width)
             u16 bg = active ? MINT : CZ_RGB(38,52,74);
             u16 fg = active ? PAPER : w->enabled ? CZ_WHITE : MUTED;
             cz_shapo_fill_round_rect(s,x,y,span,26,6,bg,255);
-            int tw = cz_gfx_text_width(w->label,&cz_font_8x16);
-            cz_gfx_text_fit(x+CZ_MAX(4,(span-tw)/2),y+5,w->label,span-8,&cz_font_8x16,fg,bg);
+            const char *label = w->label;
+            int tw = cz_gfx_text_width(label,&cz_font_8x16);
+            // Input renders a trailing underscore. Keep it visible in narrow fields.
+            if (active && w->kind == 6 && !w->placeholder) {
+                while (*label && tw > span-8) {
+                    cz_utf8_next(&label);
+                    tw = cz_gfx_text_width(label,&cz_font_8x16);
+                }
+            }
+            int tx = x+CZ_MAX(4,(span-tw)/2);
+            cz_gfx_text_fit(tx,y+5,label,span-8,&cz_font_8x16,fg,bg);
+            // Centre the empty caret independently of the hint. Keep it below
+            // the hint's baseline until the first keystroke clears the hint.
+            int caret_width = cz_gfx_text_width("_",&cz_font_8x16);
+            int center = x+(span-caret_width)/2;
+            if (active && w->placeholder)
+                cz_gfx_fill_rect(center,y+(tw ? 22 : 18),caret_width-1,1,fg);
+#ifdef CZ_IME_SKK
+            if (active && w->kind == 6) {
+                v->caret_x = w->placeholder ? center : tx+CZ_MAX(0,tw-caret_width);
+                // Keep the chat's one-line IME guide above the field readable.
+                int guide = 0;
+#ifdef CZ_ZCLAW
+                if (v->opening_chat && v->ime_observed) guide = 18;
+#endif
+                v->caret_y = y-guide;
+                v->caret_h = 26+guide;
+                cz_ime_cursor(v->ime,v->caret_x,v->caret_y,v->caret_h);
+            }
+#endif
         }
     }
 }
@@ -374,12 +621,80 @@ static int execute(void *arg)
 {
     node_view_t *v = arg;
     int status = evaluate(v);
+#ifdef CZ_ZCLAW
+    cz_mutex_lock(&river_lock);
+    if (river_owner == v) river_close();
+    cz_mutex_unlock(&river_lock);
+#endif
+#ifdef CZ_RIG_JS
+    if (v->anim.js_frames)
+        CZ_LOGI("jsrig","frames=%d repeats=%d skipped=%d elapsed=%lu",v->anim.js_frames,v->anim.js_repeat,
+            v->anim.js_skipped,(unsigned long)(v->anim.js_last-v->anim.js_first));
+#endif
+#ifdef CZ_RIG_AUTO
+    ar_close(v->anim.autonomous);
+#endif
+#ifdef CZ_RIG_SHARED
+    if (v->anim.shared) sr_end(v->anim.shared);
+#endif
     cz_tty_release(&v->tty);
     v->status = status;
     v->done = true;
     CZ_LOGI("jsapp", "VM exit %d",status);
     cz_ui_request_redraw();
     return status;
+}
+
+#ifdef CZ_ZCLAW
+// The same fixed RGB PNG layout as tgl_write_png and sketch.mjs. Keep only
+// a half-size RGB565 copy, never a VM pointer or an open SD file.
+static u16 picture[160*85];
+static u64 picture_until;
+
+void node_chat_picture(const void *data,size_t len)
+{
+    const u8 *png=data;
+    picture_until=0;
+    enum { ROW=966 };
+    if (!png || len!=43+170*ROW+20 || memcmp(png,"\x89PNG\r\n\x1a\n",8) ||
+        memcmp(png+16,"\0\0\1\x40\0\0\0\xaa\x08\x02",10)) return;
+    for (int y=0;y<85;y++) {
+        const u8 *p=png+49+2*y*ROW;
+        for (int x=0;x<160;x++,p+=6) {
+            unsigned rgb[3];
+            for (int c=0;c<3;c++) rgb[c]=(p[c]+p[c+3]+p[c+ROW]+p[c+ROW+3]+2)/4;
+            picture[y*160+x]=CZ_RGB(rgb[0],rgb[1],rgb[2]);
+        }
+    }
+    picture_until=cz_time_ms()+30000;
+    CZ_LOGI("zclaw","image preview opened");
+    cz_ui_request_redraw();
+}
+
+static void draw_picture(node_view_t *v)
+{
+    const int skin=cz_zclaw_state()->speaker;
+    const int x=v->anim.placed.x0+((skin==SKIN_RABBIT||skin==SKIN_BON||skin==SKIN_DENJIRO)?12:132);
+    const int y=v->anim.placed.y0+19;
+    const u16 bar=CZ_RGB(23,43,66);
+    cz_gfx_fill_rect(x-2,y-13,164,100,bar);
+    cz_gfx_text(x+3,y-11,"IMAGE",&cz_font_6x8,MINT,bar);
+    cz_gfx_text(x+95,y-11,"Esc  Close",&cz_font_6x8,CZ_WHITE,bar);
+    cz_gfx_blit(x,y,160,85,picture);
+}
+#endif
+
+static void present_view(node_view_t *v)
+{
+#ifdef CZ_ZCLAW
+    if (v->opening_chat && v->chat_frame && !v->done && picture_until)
+        draw_picture(v);
+    if (v->opening_chat && v->chat_frame && !v->done)
+        cz_lamp_draw(v->anim.placed.x1-15,v->anim.placed.y0+2,cz_zclaw_state()->verification,cz_time_ms());
+#else
+    (void)v;
+#endif
+    cz_gfx_present();
 }
 
 static void draw(node_view_t *v, u16 *pixels)
@@ -423,6 +738,16 @@ static void draw(node_view_t *v, u16 *pixels)
         }
     } else
 #endif
+#ifdef CZ_ZCLAW
+    if (v->opening_chat && !v->revision && !v->done) {
+        cz_gfx_text_center(39,cz_zclaw_name(cz_zclaw_skin()),&cz_font_8x16,MINT,PAPER);
+        cz_gfx_text_center(65,"会話を準備中",&cz_font_8x16,CZ_WHITE,PAPER);
+        unsigned phase=(cz_time_ms()/250)%8;
+        for (unsigned i=0;i<8;i++)
+            cz_gfx_fill_rect(w/2-47+12*i,94,10,3,i==phase?MINT:CZ_RGB(45,69,92));
+        cz_gfx_text_center(h-30,"Esc  ホームに戻る",&cz_font_8x16,MUTED,PAPER);
+    } else
+#endif
     if (v->revision && !v->done && s) render(v,s,w);
     else {
         const char *title = v->done ? (v->status ? "Execution failed" : "Finished") : "Running";
@@ -445,7 +770,7 @@ static void draw(node_view_t *v, u16 *pixels)
         cz_gfx_text(x+w-64,y-12,v->done ? "Esc  Back" : "Esc  Stop",&cz_font_6x8,CZ_WHITE,CZ_RGB(43,66,86));
     }
     cz_gfx_blit(x,y,w,h,pixels);
-    cz_gfx_present();
+    present_view(v);
 }
 
 static void present_frame(node_view_t *v, u16 *pixels)
@@ -461,7 +786,7 @@ static void present_frame(node_view_t *v, u16 *pixels)
         int dx=p.x0+(v->source?22:0), dy=p.y0+(v->source?32:0);
         for (int y=r.y0;y<r.y1;y++)
             cz_gfx_blit(dx+r.x0,dy+y,r.x1-r.x0,1,a->front+y*a->layer[0].w+r.x0);
-        cz_gfx_present();
+        present_view(v);
     } else return;
 #ifdef CZ_FRAME_STATS
     if (!cz_rect_empty(&r)) frame_report(a,(r.x1-r.x0)*(r.y1-r.y0));
@@ -480,6 +805,12 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     v->source = source;
     v->length = len;
     v->compile = compile;
+#ifdef CZ_ZCLAW
+    v->opening_chat=!source && path && !strcmp(path,cz_zclaw_entry());
+#endif
+#ifdef CZ_RIG_SHARED
+    v->anim.shared_enabled=v->opening_chat;
+#endif
 #ifdef CZ_OXIDE_CZC
     v->build = compile == 2;
 #endif
@@ -491,13 +822,55 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     if (pid < 0) goto fail;
     animation_t *a=&v->anim;
     a->full=true;
+#ifdef CZ_ZCLAW
+    enum cz_lamp last_check=CZ_LAMP_OFF;
+    u64 last_picture=0, ignore_escape_until=0;
+#endif
     for (;;) {
+#ifdef CZ_ZCLAW
+        if (v->opening_chat) {
+            if (picture_until && cz_time_ms()>=picture_until) picture_until=0;
+            if (last_picture && !picture_until) {
+                ignore_escape_until=cz_time_ms()+500;
+                CZ_LOGI("zclaw","image preview closed");
+            }
+            if (picture_until!=last_picture) a->full=true;
+            last_picture=picture_until;
+            enum cz_lamp frame=cz_lamp_frame(cz_zclaw_state()->verification,cz_time_ms());
+            if (frame!=last_check) a->full=true;
+            last_check=frame;
+        }
+#endif
+#ifdef CZ_RIG_SHARED
+        if (a->shared && a->shared->pending && sr_complete(a->shared)) {
+            a->shared->pending=false;
+            if (sr_flush(a)) commit_canvas(a);
+            else a->painting=false;
+        }
+#endif
         if (a->ready) {
-            present_frame(v,pixels);
+#ifdef CZ_ZCLAW
+            if (v->opening_chat && !v->chat_frame) {
+                v->chat_frame=true;
+                a->full=true;
+                present_frame(v,pixels);
+                CZ_LOGI("zclaw","first avatar frame");
+            } else
+#endif
+                present_frame(v,pixels);
             a->ready=false;
         } else if (a->full) draw(v,pixels);
         a->full=false;
         int wait=-1;
+#ifdef CZ_RIG_SHARED
+        // Keep displaying the previous generation. Retry on the next
+        // presentation tick or earlier if a UI event arrives.
+        if (a->shared && a->shared->pending) {
+            u64 now=cz_time_us();
+            int period=a->fps ? (1000+a->fps-1)/a->fps : 17;
+            wait=a->due>now ? CZ_MIN(period,(int)((a->due-now+999)/1000)) : period;
+        }
+#endif
         if (!v->done && a->fps && !a->requested && !a->painting && cz_display_is_on()) {
             u64 now=cz_time_us();
             if (now>=a->due) {
@@ -508,12 +881,45 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             } else wait=(int)((a->due-now+999)/1000);
         }
         cz_ui_event_t e;
+#ifdef CZ_ZCLAW
+        bool opening=v->opening_chat && !v->revision && !v->done;
+        if (opening && cz_display_is_on()) wait=250;
+        if (v->opening_chat && picture_until) {
+            const u64 now=cz_time_ms();
+            const int timeout=picture_until>now?(int)(picture_until-now):0;
+            if (wait<0 || timeout<wait) wait=timeout;
+        }
+        if (v->opening_chat && cz_zclaw_state()->verification==CZ_LAMP_PULSE && cz_display_is_on()) {
+            int tick=320-(int)(cz_time_ms()%320);
+            if (wait<0 || wait>tick) wait=tick;
+        }
+#endif
         int type = cz_ui_get_event(&e,wait);
         if (type == CZ_UI_EV_QUIT) { rc = -1; break; }
         if (type == CZ_UI_EV_REDRAW && !a->ready) a->full=true;
 #ifdef CZ_ZCLAW
-        if (!source && !strcmp(path, CZ_SORA_APP) && cz_sora_play_asked()) {
-            if (cz_sora_play()) { rc=-1; break; }
+        // A shortcut pressed before mount must not act on an absent input
+        // or approve anything in the first frame. Plain Tab/Esc still exit.
+        if (opening) {
+            a->full=true;
+            if (cz_ui_key_down(&e) && e.key.action==CZ_KEY_PRESSED &&
+                !(e.key.mods & (CZ_MOD_CTRL|CZ_MOD_SHIFT|CZ_MOD_ALT)) &&
+                (e.key.code==CZ_KEY_ESC || e.key.code==CZ_KEY_TAB)) break;
+            continue;
+        }
+        // Esc may have been queued while the image was still visible.
+        // Repeats of that press must never cancel the task or exit chat.
+        if (v->opening_chat && cz_ui_key_down(&e) && e.key.code==CZ_KEY_ESC) {
+            if (picture_until || last_picture) {
+                picture_until=0;
+                ignore_escape_until=cz_time_ms()+500;
+                a->full=true;
+                continue;
+            }
+            if (e.key.action!=CZ_KEY_PRESSED || cz_time_ms()<ignore_escape_until) continue;
+        }
+        if (v->opening_chat && cz_zclaw_play_asked()) {
+            if (cz_zclaw_play()) { rc=-1; break; }
             a->full=true;
             continue;
         }
@@ -547,20 +953,17 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             continue;
         }
 #ifdef CZ_ZCLAW
-        if (!source && !strcmp(path, CZ_SORA_APP)) {
+        if (v->opening_chat) {
             if (key == CZ_KEY_TAB) break;
-            if (key == CZ_KEY_F5) {
-                if (e.key.action==CZ_KEY_PRESSED && cz_sora_play()) { rc=-1; break; }
-                continue;
-            }
-            if (key==CZ_KEY_H && (e.key.mods & CZ_MOD_CTRL)) {
-                if (e.key.action==CZ_KEY_PRESSED && cz_sora_history()) { rc=-1; break; }
-                continue;
-            }
-            if (e.key.mods & CZ_MOD_CTRL) {
-                if (key == CZ_KEY_O) { cz_sora_open_file(); continue; }
-                if (key == CZ_KEY_K) { cz_sora_review(); continue; }
-            }
+            if (key == CZ_KEY_ESC && e.key.action == CZ_KEY_PRESSED &&
+#ifdef CZ_IME_SKK
+                cz_ime_mode(v->ime) != CZ_IME_ROMAJI && cz_ime_mode(v->ime) != CZ_IME_READING &&
+                cz_ime_mode(v->ime) != CZ_IME_CANDIDATE &&      /* those take Esc themselves */
+#endif
+                cz_zclaw_stop()) continue;
+            enum cz_zclaw_key_result handled=cz_zclaw_shortcut(&e.key);
+            if (handled==ZCLAW_LEAVE) { rc=-1; break; }
+            if (handled==ZCLAW_HANDLED) continue;
         }
 #endif
         int kind = v->focus >= 0 ? v->trees[v->front].nodes[v->focus].kind : -1;
@@ -572,7 +975,14 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             char text[CZ_IME_CAP];
             int before = cz_ime_mode(v->ime);
             int n = cz_ime_filter(&v->ime, &e.key, text);
-            if (before != cz_ime_mode(v->ime)) {
+            int after = cz_ime_mode(v->ime);
+#ifdef CZ_ZCLAW
+            if (v->opening_chat && v->ime_observed && (after == CZ_IME_HIRA || after == CZ_IME_KATA))
+                cz_ime_overlay(v->ime,NULL);
+            else
+#endif
+                cz_ime_cursor(v->ime,v->caret_x,v->caret_y,v->caret_h);
+            if (before != after) {
                 v->ime_changed = true;
                 cz_tty_signal_input(&v->tty);
             }
@@ -596,9 +1006,14 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             if (key == CZ_KEY_BACKSPACE) ch = 8;
             else if (e.key.ch >= 32 && e.key.ch < 127) ch = e.key.ch;
         }
-        if ((kind == 7 || (kind == 6 && v->trees[v->front].nodes[v->focus].paging))
-            && (key == CZ_KEY_LEFT || key == CZ_KEY_RIGHT))
-            ch = key == CZ_KEY_LEFT ? 1 : 2;
+        const bool paging=kind==6 && v->trees[v->front].nodes[v->focus].paging;
+#ifdef CZ_ZCLAW
+        if (v->opening_chat && paging) {
+            if (key==CZ_KEY_UP || key==CZ_KEY_DOWN) ch=key==CZ_KEY_UP?1:2;
+        } else
+#endif
+        if ((kind==7 || paging) && (key==CZ_KEY_LEFT || key==CZ_KEY_RIGHT))
+            ch=key==CZ_KEY_LEFT?1:2;
         if (ch) {
             if (v->action < 0) {
                 v->action = v->focus + (ch << 8);
@@ -647,18 +1062,28 @@ int node_view_show(const char *path) { return cz_node_preview(path,NULL,0,0); }
 #include <cz/crypto.h>
 /* Exercise the real VM, widget callbacks and Canvas command buffers without
  * changing the foreground app's global graphics target. */
-int cz_sora_probe(const char *path,const char *keys,char *out,size_t cap)
+int cz_zclaw_probe(const char *path,const char *keys,char *out,size_t cap)
 {
     size_t count=strlen(keys);
     if (count>10 || strspn(keys,"ELRUD")!=count) return -1;
     node_view_t *v=cz_calloc(1,sizeof *v);
     if (!v) return -1;
+    /* Borrow the same TSX snapshot as an editor preview. Re-bundling a
+     * generated JS file as a module loses its default export. */
+    char *source=NULL;
+    if (cz_read_file(path,&source,&v->length)) {
+        strlcpy(out,"Cannot read App.tsx",cap);
+        cz_free(v);
+        return -1;
+    }
     v->path=path;
+    v->source=source;
+    v->compile=true;
     v->action=v->focus=-1;
     v->tty=(cz_tty_t){.priv=v,.read=no_input,.write=output,.get_size=dimensions};
-    cz_proc_spec_t spec={.name="sora-probe",.main=execute,.arg=v,.stack_size=1u<<20,.prio=CZ_PRIO_NORMAL};
+    cz_proc_spec_t spec={.name="zclaw-probe",.main=execute,.arg=v,.stack_size=2u<<20,.prio=CZ_PRIO_NORMAL};
     int pid=cz_proc_spawn(&spec), rc=-1;
-    if (pid<0) { cz_free(v); return -1; }
+    if (pid<0) { cz_free(source); cz_free(v); return -1; }
     u8 hashes[11][32];
     u64 until=cz_time_ms()+10000;
     size_t used=0;
@@ -696,6 +1121,8 @@ done:
     if (!v->done) cz_proc_kill(pid,CZ_SIGTERM);
     cz_proc_wait(pid,NULL,-1);
     if (rc) strlcpy(out,*v->log?v->log:"UI did not publish a static frame",cap);
+    cz_free(v->emitted);
+    cz_free(source);
     animation_free(&v->anim);
     cz_free(v);
     return rc;

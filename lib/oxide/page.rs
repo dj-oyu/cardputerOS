@@ -395,19 +395,28 @@ unsafe extern "C" fn oxide_page() -> i32 {
     install_dynamic_compiler(&mut rt);
     rt.set_module_host(ModuleHost { normalize, load: load_module });
     rt.backend_mode(1);
-    let mut start = |source: &[u8], name: &str| {
-        eval_with(&mut rt, source, name).map_err(|e| {
-            let text = e.map_or_else(|text| text, |thrown| rt.print_value(thrown));
-            log(&format!("{name}: {text}"));
-        })
+    let scripts = match crate::shell::page_scripts(&mut rt) {
+        Ok(all) => all,
+        Err(text) => {
+            log(&text);
+            return 1;
+        }
     };
-    if start(include_bytes!("../node/sd/web-url.js"), "url.js").is_err() {
-        return 1;
+    // web-url.js, then page.js, which answers the function that takes everything below
+    let mut setup = None;
+    for i in [1, 0] {
+        match rt.call(rt.held(scripts[i]), Value::UNDEFINED, &[]) {
+            Ok(v) => setup = Some(rt.hold(v)),
+            Err(e) => {
+                let text = rt.print_value(e.0);
+                log(&text);
+                return 1;
+            }
+        }
     }
-    let Ok(setup) = start(include_bytes!("../web/page.js"), "page.js") else {
+    let Some(setup) = setup else {
         return 1;
     };
-    let setup = rt.hold(setup);
     let Some(bytes) = bytes_function(&mut rt) else {
         return 1;
     };
@@ -418,17 +427,7 @@ unsafe extern "C" fn oxide_page() -> i32 {
     let host = rt.hold(host);
     // page.js runs the files that it shares with node itself, after it has given them what they look for.
     let mut args = Vec::from([host, bytes]);
-    for (source, name) in [
-        (&include_bytes!("../node/sd/text-codecs.js")[..], "text-codecs.js"),
-        (include_bytes!("../node/sd/web-crypto.js"), "web-crypto.js"),
-        (include_bytes!("../node/sd/web-events.js"), "web-events.js"),
-        (include_bytes!("../node/sd/fetch.js"), "fetch.js"),
-    ] {
-        match publish_script(&mut rt, source, name, DebugInfoMode::StripSource) {
-            Ok(f) => args.push(rt.hold(Value::object(f))),
-            Err(_) => return 1,
-        }
-    }
+    args.extend_from_slice(&scripts[2..]);
     let args: Vec<Value> = args.into_iter().map(|h| rt.held(h)).collect();
     let step = match rt.call(rt.held(setup), Value::UNDEFINED, &args) {
         Ok(v) => rt.hold(v),

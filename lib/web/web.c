@@ -361,7 +361,7 @@ static void pointer(const cz_ui_pointer_t *p)
     }
 }
 
-static void web_main(void *arg)
+static void run(void *arg)
 {
     memset(&A, 0, sizeof A);
     A.sel = -1;
@@ -395,6 +395,21 @@ static void web_main(void *arg)
     web_engine_stop();
     while (A.n)
         free(A.past[--A.n].url);
+}
+
+/* A server that says nothing can hold an app that was told to quit longer than gui/ui waits before it starts
+ * the next one. There is one page and one engine, so the next one waits for it. */
+static void web_main(void *arg)
+{
+    static cz_mutex_t alone;
+    if (!cz_mutex_trylock(&alone)) {
+        ak_busy("Web", "Closing the page before this one...", -1, 0);
+        cz_gfx_present();
+        cz_mutex_lock(&alone);
+    }
+    if (!cz_ui_should_quit())
+        run(arg);
+    cz_mutex_unlock(&alone);
 }
 
 CZ_APP(web, .title = "Web", .glyph = 'W', .color = CZ_RGB(60, 110, 220), .main = web_main);

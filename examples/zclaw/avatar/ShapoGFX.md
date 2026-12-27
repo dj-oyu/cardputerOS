@@ -1,6 +1,6 @@
-# B1 で読む ShapoGFX 2D
+# avatar_sora で読む ShapoGFX 2D
 
-[公式リファレンス](https://shapoco.github.io/shapo-gfx/ref/) と照らし合わせて、[B1](characters/B1.js) と [共通の背景](shared/city.js) を追うためのメモ。組み込み版は [1.27.0](../../../third_party/shapo-gfx/include/shapoco/gfx2d/version.hpp)。使える機能は [ビルド設定](../../../third_party/shapo-gfx/cz-shapo-config.h) で確認する。RGB565 のみ有効で、変換・合成・カラーキー・アンチエイリアス・リグを有効化している。
+[公式リファレンス](https://shapoco.github.io/shapo-gfx/ref/) と照らし合わせて、[avatar_sora](characters/avatar_sora.js) と [共通の背景](shared/city.js) を追うためのメモ。組み込み版は [1.27.0](../../../third_party/shapo-gfx/include/shapoco/gfx2d/version.hpp)。使える機能は [ビルド設定](../../../third_party/shapo-gfx/cz-shapo-config.h) で確認する。RGB565 のみ有効で、変換・合成・カラーキー・アンチエイリアス・リグを有効化している。
 
 実行例は [StripQueue](reference/strip-queue.md)、[vg](reference/vg.md)、[rig](reference/rig.md) と [QEMU 試験手順](reference/README.md) にまとめた。
 
@@ -26,7 +26,7 @@ skyline は時刻区分や高さが変わると静的な空と街を作り直す
 
 ## 3. 合成方法を選ぶ
 
-| B1 の処理 | 実装 |
+| avatar_sora の処理 | 実装 |
 |---|---|
 | 昼の光芒 | cz_shapo_fill_triangle_f が setBlend、fillTriangle を呼び、描画後に不透明度を255に戻す |
 | 街と吹き出し | CardputerOS の drawKeyed が RGB565 のゼロを透明としてスキップする |
@@ -37,12 +37,12 @@ drawKeyed と drawIndexed はこの Canvas の拡張。ShapoGFX 本体の画像�
 
 ## 4. 骨格と描画を分けて追う
 
-[公式の 2D Rig](https://shapoco.github.io/shapo-gfx/ref/gfx2d/rig.html) の Instance は、init で骨格と作業領域を受け取り、pose で指定フレームの姿勢を求める。B1 は [motion.js](shared/motion.js) の createRig で用意した隣り合う2キーと補間位置を Canvas の poseRig に渡す。[rig_bridge.cpp](../../../gui/shapo/rig_bridge.cpp) が BoneTimeline を設定し、slotAt と boneTransform で描画順と変換を取り出す。JS 側がパーツの拡縮、髪の遅れ、イヤーカップの見え方を調整する。
+[公式の 2D Rig](https://shapoco.github.io/shapo-gfx/ref/gfx2d/rig.html) の Instance は、init で骨格と作業領域を受け取り、pose で指定フレームの姿勢を求める。avatar_sora は [motion.js](shared/motion.js) の createRig で用意した隣り合う2キーと補間位置を Canvas の poseRig に渡す。[rig_bridge.cpp](../../../gui/shapo/rig_bridge.cpp) が BoneTimeline を設定し、slotAt と boneTransform で描画順と変換を取り出す。JS 側がパーツの拡縮、髪の遅れ、イヤーカップの見え方を調整する。
 
 顔の支点は `node examples/zclaw/avatar/face-test.mjs`、雲の厚みと遮蔽は `node examples/zclaw/avatar/sky-test.mjs` で確認できる。QEMU 収録と合成の比較手順は [README](README.md) にある。
 
 ## 5. 行の変形とバンド描画
 
-夕日の試作は [raster.js](shared/raster.js) の rasterOffset で横一列ずつ位置をずらす。描画先は Canvas 全体。[view.c](../../../lib/node/view.c) は描画完了後に更新範囲を front にコピーし、UI が表示する。B1 は毎フレーム背景全体を復元するため、通常の更新範囲も Canvas 全体になる。
+夕日の試作は [raster.js](shared/raster.js) の rasterOffset で横一列ずつ位置をずらす。描画先は Canvas 全体。[view.c](../../../lib/node/view.c) は描画完了後に更新範囲を front にコピーし、UI が表示する。avatar_sora は毎フレーム背景全体を復元するため、通常の更新範囲も Canvas 全体になる。
 
-[公式の StripQueue](https://shapoco.github.io/shapo-gfx/ref/gfx2d/strip_queue.html) と [同梱ヘッダ](../../../third_party/shapo-gfx/include/shapoco/gfx2d/strip_queue.hpp) は、帯ごとに Surface を取得し、描画後に commit し、転送完了時に sent で再利用する仕組み。[B1 での比較](reference/strip-queue.md) では、帯ごとに描いた結果が全画素一致した一方、RAM への同期コピーを含む描画時間が全構成で増えた。通常の Companion は全面描画を継続する。
+[公式の StripQueue](https://shapoco.github.io/shapo-gfx/ref/gfx2d/strip_queue.html) と [同梱ヘッダ](../../../third_party/shapo-gfx/include/shapoco/gfx2d/strip_queue.hpp) は、帯ごとに Surface を取得し、描画後に commit し、転送完了時に sent で再利用する仕組み。[avatar_sora での比較](reference/strip-queue.md) では、帯ごとに描いた結果が全画素一致した一方、RAM への同期コピーを含む描画時間が全構成で増えた。通常の Companion は全面描画を継続する。

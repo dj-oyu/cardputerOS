@@ -114,7 +114,7 @@ export function api(words = "") {
 }
 
 // The two passes of the last frame. r.gpu_us includes waits: it was 10 times
-// higher while Sora's screen was drawing, and a model took that for its own doing.
+// higher while the chat screen was drawing, and a model took that for its own doing.
 export const gpu = r => r.bin_us + r.render_us;
 
 // Names of the API like the wrong one: "" when nothing is close.
@@ -197,14 +197,15 @@ export function trial(source, shot) {
     const problem = review(r, source);
     let text = (problem ? "FAIL " + problem : "PASS") + "\n";
     if (r.frames) text += `${r.frames} frames, ${r.triangles} triangles, ${r.draws} draws, ${r.pixels} pixels drawn, ` +
-        `C ${r.script_us} us, ` + (r.renderer === "v3d" ? `V3D ${gpu(r)} us` : "wireframe (no V3D here)") + "\n";
+        `C ${r.script_us} us, ` + (r.renderer === "v3d" ? `V3D ${gpu(r)} us` : "preview (no V3D here)") + "\n";
     const full = !(r.triangles > 2);
-    if (r.frames > 1 && r.changed === 0) text += "Nothing moves: the last frame is the same as the first.\n";
+    if (r.frames > 1 && r.changed >= 0) text += "First vs last frame: " + r.changed + "/54400 pixels differ (not a loop check).\n";
     if (r.output) text += "printf: " + r.output.slice(0, 1000) + "\n";
-    let png = null;
+    let png = null, cells = "";
     if (r.shot) {
         png = readFileSync(shot);
-        text += `Last frame (t=0.97 s), top row first, 40x17 cells, . ${full ? "black" : "background"}, RGBYW strongest colour, lower case dark:\n` + outline(png, full);
+        cells = outline(png, full);
+        text += `Last frame (t=0.97 s), top row first, 40x17 cells, . ${full ? "black" : "background"}, RGBYW strongest colour, lower case dark:\n` + cells;
     }
-    return {ok: !problem, text, png};
+    return {ok: !problem, text, png, cells};
 }

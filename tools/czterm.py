@@ -12,6 +12,7 @@ Windows needs pyserial (`pip install pyserial`) and has no `shell`.  Emulator: r
   python3 tools/czterm.py get /sd/system/logs/boot.log boot.log
   python3 tools/czterm.py logs build/hwlogs/live     # every file of /sd/system/logs
   python3 tools/czterm.py put local.bin /sd/x.bin    # binary upload (recv), SHA-256 checked
+  python3 tools/czterm.py zclaw-server              # register an inference endpoint over USB
   python3 tools/czterm.py shot screen.png            # the device's screen (`screenshot`), 2x PNG
   python3 tools/czterm.py update build/default/kernel8.img
         # .czu -> card -> `update apply` -> trial boot -> waits for the new
@@ -279,7 +280,10 @@ class Port:
         return status, out.decode("utf-8", "replace")
 
     def put(self, local, remote, timeout=120.0):
-        data = open(local, "rb").read()
+        with open(local, "rb") as f:
+            return self.put_bytes(f.read(), remote, timeout, local)
+
+    def put_bytes(self, data, remote, timeout=120.0, local="<memory>"):
         sha = hashlib.sha256(data).hexdigest()
         self.drain(0.15, 1.0)
         self.write(b"\x15")
@@ -376,6 +380,22 @@ def connect(a, wait=None):
     return Port(a.port, a.wait if wait is None else wait, log=lambda s: print(s, file=sys.stderr))
 
 
+def wait_update_commit(p, want):
+    # update.commit_s allows up to 300 s, then the slot is read back.
+    deadline = time.monotonic() + 360
+    while True:
+        st, us = p.run("update status", 60.0)
+        state = re.search(r"^state:\s+(\w+)", us, re.M)
+        running = re.search(r"^running: .*?build ([0-9a-f]{16})", us, re.M)
+        if st or not state or (want and (not running or running[1] != want)):
+            raise CzError(f"cannot confirm the requested build\n{us}")
+        if state[1] == "committed":
+            return us
+        if state[1] != "trial" or time.monotonic() >= deadline:
+            raise CzError(f"update did not commit\n{us}")
+        time.sleep(1)
+
+
 def cmd_update(a):
     img = a.file
     tmpdir = tempfile.mkdtemp(prefix="czterm")
@@ -385,9 +405,12 @@ def cmd_update(a):
         czu = os.path.join(tmpdir, "remote.czu")
         subprocess.run([sys.executable, os.path.join(ROOT, "tools/mkupdate.py"), "-k", img, "-o", czu],
                        check=True, stdout=subprocess.DEVNULL)
-    blob = open(czu, "rb").read()
-    m = re.search(rb"CZBUILDID=([0-9a-f]{16})", blob)
-    want = m.group(1).decode() if m else None
+    import mkupdate
+    try:
+        package = mkupdate.read_package(czu)
+    except (OSError, mkupdate.PackageError) as e:
+        raise CzError(str(e)) from e
+    want = package["build"]
     p = connect(a)
     st, out = p.run("version")
     print(out.strip())
@@ -401,10 +424,11 @@ def cmd_update(a):
         time.sleep(3)
         p = Port(a.port, 120.0)
         p.run("version", 30.0)
-    p.put(czu, "/sd/remote-update.czu")
+    install_timeout = 120.0 + package["probe_size"] / (128 * 1024)
+    p.put(czu, "/sd/remote-update.czu", timeout=install_timeout)
     p.write(b"update apply /sd/remote-update.czu\r")
     try:
-        _, text = p.read_until(re.compile(rb"Rebooting into the new version|update: [^\r\n]+\r\n"), 120.0)
+        _, text = p.read_until(re.compile(rb"Rebooting into the new version|update: [^\r\n]+\r\n"), install_timeout)
         txt = ANSI.sub(b"", text).decode("utf-8", "replace")
         if "Rebooting" not in txt:
             raise CzError("install failed:\n" + txt.strip())
@@ -433,13 +457,8 @@ def cmd_update(a):
     if want and running and running.group(1) != want:
         st, us = p.run("update status")
         raise CzError(f"running {running.group(1)}, not the new {want} (trial boot failed?)\n{us}")
-    print("waiting for the commit (~10 s healthy)...")
-    for _ in range(30):
-        st, us = p.run("update status", 10.0)
-        if "state:   committed" in us or "state: committed" in us:
-            break
-        time.sleep(1)
-    print(us.strip())
+    print("waiting for the trial boot to commit...")
+    print(wait_update_commit(p, want).strip())
     p.run("rm /sd/remote-update.czu")
     return 0
 
@@ -519,6 +538,114 @@ def run_batch(p, lines, outdir, timeout, log):
     return fails
 
 
+# Keep the defaults and byte limits aligned with apps/settings/infer_cfg.{c,h}.
+ZCLAW_SERVERS = {
+    "openai": ("OpenAI", "https://api.openai.com/v1/responses"),
+    "anthropic": ("Anthropic", "https://api.anthropic.com/v1/messages"),
+    "gemini": ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/interactions"),
+    "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions"),
+}
+
+
+def zclaw_config(a):
+    import getpass
+    import warnings
+    from urllib.parse import urlsplit
+
+    provider = a.provider or ("custom" if a.url else None)
+    if not provider:
+        names = [*ZCLAW_SERVERS, "custom"]
+        for i, name in enumerate(names, 1):
+            print(f"{i}. {name}")
+        choice = input("接続先 (1-5): ").strip().lower()
+        provider = names[int(choice) - 1] if re.fullmatch("[1-5]", choice) else choice
+    if provider == "custom":
+        url = (a.url or input("API URL: ")).strip().rstrip("/")
+        try:
+            parts = urlsplit(url)
+            host = parts.hostname
+            _ = parts.port  # reject invalid ports
+        except ValueError:
+            raise CzError("URL が不正です") from None
+        if (not host or not url.startswith(("http://", "https://")) or not url.isascii()
+                or re.search(r'[\x00-\x20\x7f?#@"\\<>]', url)):
+            raise CzError("鍵やクエリを含まない HTTP/HTTPS URL を指定してください")
+        if not parts.path.endswith(("/chat/completions", "/responses", "/messages", "/interactions")):
+            url += ("" if parts.path else "/v1") + "/chat/completions"
+        name = host
+    elif provider in ZCLAW_SERVERS and not a.url:
+        name, url = ZCLAW_SERVERS[provider]
+    else:
+        raise CzError("独自の URL は custom を選択してください")
+    model = (a.model or input("モデル ID: ")).strip()
+    name = (a.name or name).strip()
+    for field, value, limit in (("名前", name, 39), ("URL", url, 199), ("モデル", model, 95)):
+        if not value or not value.isprintable() or len(value.encode()) > limit:
+            raise CzError(f"{field} は 1〜{limit} バイトで指定してください")
+    print(f"{name} / {model} → {url}")
+    if a.key_env:
+        key = os.environ.get(a.key_env)
+        if not key:
+            raise CzError("指定した環境変数が空です")
+    else:
+        # Never fall back to echoed input on a redirected terminal.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                key = getpass.getpass("APIキー (非表示): ")
+            except getpass.GetPassWarning:
+                raise CzError("非表示入力に対応する端末か --key-env を使ってください") from None
+    key = key.strip()
+    if not key and provider != "custom":
+        raise CzError("APIキーが空です")
+    if key and not url.startswith("https://"):
+        raise CzError("鍵を使う接続先には HTTPS が必要です")
+    if len(key.encode()) > 199 or not key.isprintable():
+        raise CzError("APIキーは199バイト以内の印字可能な文字にしてください")
+    return provider, dict(name=name, url=url, model=model, key=key, stateless=True, images=a.images)
+
+
+def zclaw_install(port, provider, cfg, timeout):
+    import json
+
+    root = "/sd/zclaw"
+
+    def listing(path):
+        status, output = port.run("ls -l " + path, timeout)
+        if status:
+            raise CzError("SD の設定一覧を取得できません")
+        return {entry.rstrip("/") for entry in output.lower().split()}
+
+    files = listing(root)
+    if "agent.mjs" not in files:
+        raise CzError("先に ZClaw を SD に導入してください")
+    if port.run("mkdir -p " + root + "/servers", timeout)[0]:
+        raise CzError("サーバー設定用ディレクトリを作成できません")
+    servers = listing(root + "/servers")
+    ident = provider
+    suffix = 1
+    while ident + ".json" in servers:
+        suffix += 1
+        ident = f"{provider}-{suffix}"
+    if suffix > 1:
+        cfg = dict(cfg, name=cfg["name"].encode()[:30].decode("utf8", "ignore") + f" ({suffix})")
+    activate = "inference.json" not in files and "config.json" not in files
+    path = f"{root}/servers/{ident}.json"
+    payload = json.dumps(cfg, ensure_ascii=False, separators=(",", ":")).encode()
+    try:
+        port.put_bytes(payload, path, timeout)
+    except (CzError, OSError):
+        # A serial timeout can contain raw RX bytes. Never print them here.
+        raise CzError("サーバー設定の転送に失敗しました") from None
+    if activate:
+        try:
+            port.put_bytes(json.dumps({"server": ident}).encode(), root + "/inference.json", timeout)
+        except (CzError, OSError):
+            raise CzError("登録済みです。設定 → Home → 推論サーバーで選択してください") from None
+    print(f"登録しました {cfg['name']} ({ident})")
+    print("使用中の接続先に設定しました" if activate else "既存の接続先を維持しました。設定 → Home → 推論サーバーで切り替えてください")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="czterm.py", description=__doc__.split("\n\n")[0],
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -538,6 +665,13 @@ def main(argv=None):
     pu = sub.add_parser("put", help="upload a file (binary, SHA-256 checked)")
     pu.add_argument("local")
     pu.add_argument("remote")
+    z = sub.add_parser("zclaw-server", help="register a ZClaw inference server over USB")
+    z.add_argument("provider", nargs="?", choices=[*ZCLAW_SERVERS, "custom"])
+    z.add_argument("--url", help="custom endpoint URL")
+    z.add_argument("--model", help="model ID")
+    z.add_argument("--name", help="display name")
+    z.add_argument("--no-images", dest="images", action="store_false", help="disable sending preview images")
+    z.add_argument("--key-env", help="environment variable containing the key")
     u = sub.add_parser("update", help="install a kernel8.img / .czu with a trial boot and wait for it")
     u.add_argument("file")
     sh = sub.add_parser("shot", help="screenshot of the device's display (.png, or .bmp as stored)")
@@ -551,6 +685,13 @@ def main(argv=None):
     b.add_argument("--update", metavar="IMG", help="install this kernel8.img first (tryboot)")
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "zclaw-server":
+            try:
+                provider, cfg = zclaw_config(a)
+            except (EOFError, KeyboardInterrupt):
+                return 130
+            zclaw_install(connect(a), provider, cfg, a.timeout)
+            return 0
         if a.cmd == "ports":
             print("\n".join(ports()) or "no Cardputer serial port (USB 1209:0001 \"Cardputer Zero\")")
             return 0

@@ -17,7 +17,7 @@ import czrun
 here = Path(__file__).resolve().parent
 out = Path("build/avatars")
 out.mkdir(exist_ok=True, parents=True)
-codes = ["A2","A3","B1","B3","C1","C4","D3","Chibi"]
+codes = ["avatar_fox","avatar_jelly","avatar_sora","avatar_rabbit","avatar_denjiro","avatar_bon","avatar_cat","Chibi"]
 
 
 def card(b,sd,key=None,stage=False,config=None):
@@ -28,8 +28,9 @@ def card(b,sd,key=None,stage=False,config=None):
         extras += ["--extra",f"{key}=avatar.key"]
     if config:
         extras += ["--extra",f"{config}=zclaw/config.json"]
+    extras += ["--extra",f"{here}/layers/avatar_rabbit.rig=layers/avatar_rabbit.rig","--extra",f"{here}/layers/avatar_rabbit.parts=layers/avatar_rabbit.parts"]
     for sprite in sorted((here/"layers").glob("*.spr")):
-        if sprite.name not in ("B1.spr","phone.spr"):
+        if sprite.name not in ("avatar_sora.spr","avatar_bon.spr","phone.spr"):
             extras += ["--extra",f"{sprite}=layers/{sprite.name}"]
     if stage:
         extras += ["--extra",f"{here}/README.md=portrait.mode"]
@@ -145,7 +146,7 @@ def chibi(emu,token):
 
 
 def sky(emu,token):
-    assert send(token,{"scene":2})["scene"]=="B1"
+    assert send(token,{"scene":2})["scene"]=="avatar_sora"
     for hour,expected in [(4,"night"),(5,"morning"),(10,"day"),(16,"evening"),(18,"night")]:
         assert send(token,{"localMs":hour*3600000})["light"]==expected
     with (out/"sky.rgb").open("wb") as video:
@@ -208,8 +209,8 @@ def main():
         emu=czrun.Emu(opts)
         try:
             emu.start()
-            script=r"wait boot complete; sleep 1; serial jsapp /sd/apps/Companion/main.js\n; sleep 2"
-            if czrun.run_script(emu,script,10):
+            script=r"wait boot complete; sleep 1; serial jsapp /sd/apps/Companion/main.js\n; wait UI mounted"
+            if czrun.run_script(emu,script,25):
                 raise RuntimeError("boot")
             emu.screenshot(out/"boot.png")
             assert "UI mounted" in emu.log

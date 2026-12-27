@@ -5,6 +5,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/v3d.h>
+#include <cz/smp.h>
 #include <math.h>
 #include <string.h>
 
@@ -60,17 +61,15 @@ static u32 alu_v3d(u32 op, u32 x, u32 y)
 #endif
 
 /* What the TMU reads: clamped at the edges; between pixels in steps of 1/256. */
-static u32 lookup(const sl_bind_t *bind, u32 unit, float s, float t)
+static inline u32 lookup(int tex, u32 w, u32 h, bool linear, float s, float t)
 {
-    u32 w, h;
-    const int tex = bind ? bind->tex[unit] : 0;
-    cz_v3d_tex_size(tex, 0, &w, &h);
     if (!w) return 0;
     #define INSIDE(f, n) ((f) > 0 ? (f) < (float)(n) ? (u32)(f) : (n) - 1 : 0)
-    if (!bind->linear[unit]) { const float x = s * (float)w, y = t * (float)h; return cz_v3d_tex_pixel(tex, 0, INSIDE(x, w), INSIDE(y, h)); }
+    if (!linear) { const float x = s * (float)w, y = t * (float)h; return cz_v3d_tex_pixel(tex, 0, INSIDE(x, w), INSIDE(y, h)); }
     const float x = s * (float)w - .5f, y = t * (float)h - .5f;
     const u32 x0 = INSIDE(x, w), y0 = INSIDE(y, h), x1 = CZ_MIN(x0 + (x > 0), w - 1), y1 = CZ_MIN(y0 + (y > 0), h - 1);
     const u32 fx = x > 0 && x0 < x1 ? (u32)((x - (float)x0) * 256.f) : 0, fy = y > 0 && y0 < y1 ? (u32)((y - (float)y0) * 256.f) : 0;
+    if (!(fx | fy)) return cz_v3d_tex_pixel(tex, 0, x0, y0);
     const u32 p[4] = { cz_v3d_tex_pixel(tex, 0, x0, y0), cz_v3d_tex_pixel(tex, 0, x1, y0), cz_v3d_tex_pixel(tex, 0, x0, y1), cz_v3d_tex_pixel(tex, 0, x1, y1) };
     u32 out = 0;
     for (int i = 0; i < 32; i += 8) {
@@ -126,7 +125,15 @@ static void run16(const sl_prog_t *p, lanes_t *v, const lanes_t *k, const u32 *i
             else EACH { const u32 m = (u32)((i32)a->u[l] >> 31) ^ flip; d->u[l] = (b->u[l] & m) | (c->u[l] & ~m); }
             break;
         }
-        case SL_TEX: { const lanes_t *a = SRC(s->a), *b = SRC(s->b); EACH d->u[l] = lookup(bind, s->cc, a->f[l], b->f[l]); break; }
+        case SL_TEX: {
+            const lanes_t *a = SRC(s->a), *b = SRC(s->b);
+            const int tex = bind ? bind->tex[s->cc] : 0;
+            const bool linear = bind && bind->linear[s->cc];
+            u32 w, h;
+            cz_v3d_tex_size(tex, 0, &w, &h);
+            EACH d->u[l] = lookup(tex, w, h, linear, a->f[l], b->f[l]);
+            break;
+        }
         case SL_BYTE: { const lanes_t *a = SRC(s->a); EACH d->f[l] = (float)(a->u[l] >> (8 * s->cc) & 255) / 255.f; break; }
         case SL_ALPHA: { const lanes_t *a = SRC(s->a); EACH out[l] = to_byte(a->f[l]) << 24; break; }
         case SL_COLOR: {
@@ -150,27 +157,40 @@ static void run16(const sl_prog_t *p, lanes_t *v, const lanes_t *k, const u32 *i
     }
 }
 
-static bool draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int target, u16 *px, int w, int h, int step)
+static void shade_row(const sl_prog_t *p, lanes_t *v, const u32 *in, const sl_bind_t *bind,
+                      int target, u16 *px, int w, int h, int step, int y)
 {
-    lanes_t *v = cz_malloc((size_t)(p->nv + p->nk) * sizeof(*v)), *k = v + p->nv;
-    if (!v) return false;
+    const lanes_t *k = v + p->nv;
+    for (int x = 0; x < w; x += 16 * step) {
+        float at[16];
+        u32 c[16];
+        EACH at[l] = (float)(x + l * step) + .5f;
+        run16(p, v, k, in, bind, at, target ? (float)y + .5f : (float)(h - y) - .5f, c);
+        if (target) { (void)cz_v3d_tex_write(target, 0, (u32)x, (u32)y, (u32)CZ_MIN(16, w - x), 1, c, 16); continue; }
+        for (int l = 0; l < 16 && x + l * step < w; l++) {
+            const u16 q = cz_v3d_565_of8(c[l] & 255, c[l] >> 8 & 255, c[l] >> 16 & 255);
+            for (int i = 0; i < step && x + l * step + i < w; i++) px[y * w + x + l * step + i] = q;
+        }
+    }
+    for (int i = 1; !target && i < step && y + i < h; i++) memcpy(px + (y + i) * w, px + y * w, (size_t)w * 2);
+}
+
+static void init_lanes(const sl_prog_t *p, lanes_t *v)
+{
+    lanes_t *k = v + p->nv;
     memset(v, 0, p->nv * sizeof(*v));
     for (u32 i = 0; i < p->nk; i++) EACH k[i].u[l] = p->k[i];
+}
+
+static bool draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int target, u16 *px, int w, int h, int step)
+{
+    lanes_t *v = cz_malloc((size_t)(p->nv + p->nk) * sizeof(*v));
+    if (!v) return false;
+    init_lanes(p, v);
     u32 in[SL_MAX_INPUTS];
     sl_inputs(p, u, t, frame, bind, w, h, in);
     for (int y = 0; y < h; y += step) {
-        for (int x = 0; x < w; x += 16 * step) {
-            float at[16];
-            u32 c[16];
-            EACH at[l] = (float)(x + l * step) + .5f;
-            run16(p, v, k, in, bind, at, target ? (float)y + .5f : (float)(h - y) - .5f, c);
-            if (target) { (void)cz_v3d_tex_write(target, 0, (u32)x, (u32)y, (u32)CZ_MIN(16, w - x), 1, c, 16); continue; }
-            for (int l = 0; l < 16 && x + l * step < w; l++) {
-                const u16 q = cz_v3d_565_of8(c[l] & 255, c[l] >> 8 & 255, c[l] >> 16 & 255);
-                for (int i = 0; i < step && x + l * step + i < w; i++) px[y * w + x + l * step + i] = q;
-            }
-        }
-        for (int i = 1; !target && i < step && y + i < h; i++) memcpy(px + (y + i) * w, px + y * w, (size_t)w * 2);
+        shade_row(p, v, in, bind, target, px, w, h, step, y);
         cz_yield();
     }
     cz_free(v);
@@ -186,4 +206,52 @@ bool sl_draw_target(const sl_prog_t *p, const u32 *u, float t, u32 frame, const 
     u32 w, h;
     cz_v3d_tex_size(target, 0, &w, &h);
     return w && draw(p, u, t, frame, bind, target, NULL, (int)w, (int)h, 1);
+}
+
+#if !__STDC_HOSTED__ && !defined(CZ_SELFTEST_TGL)
+/* Native filters only. No GL context, heap, yield or I/O inside a unit.
+ * The texture functions here are pure tiled RAM accesses. Inputs remain
+ * immutable throughout the job, and no two units store the same texel. */
+typedef struct {
+    const sl_prog_t *p;
+    const sl_bind_t *bind;
+    lanes_t *lanes;
+    u16 *px;
+    int target, w, h;
+    u32 in[SL_MAX_INPUTS];
+} preview_job_t;
+
+static void preview_row(void *ctx, int y, int core)
+{
+    preview_job_t *j = ctx;
+    lanes_t *v = j->lanes + core * (j->p->nv + j->p->nk);
+    shade_row(j->p, v, j->in, j->bind, j->target, j->px, j->w, j->h, 1, y);
+}
+#endif
+
+bool sl_filter_preview(const sl_prog_t *p, const u32 *u, float t, u32 frame,
+                       const sl_bind_t *bind, int target, u16 *px, int w, int h, void **workspace)
+{
+#if !__STDC_HOSTED__ && !defined(CZ_SELFTEST_TGL)
+    /* Keep the reference path for large programs and tiny previews. */
+    if (p->nv + p->nk <= 1024 && h >= 16 && w >= 32 && p->cost <= 1200) {
+        const size_t per_core = p->nv + p->nk;
+        if (!*workspace) {
+            lanes_t *lanes = cz_malloc(per_core * CZ_MAX_CORES * sizeof(*lanes));
+            if (lanes) {
+                for (int i = 0; i < CZ_MAX_CORES; i++) init_lanes(p, lanes + i * per_core);
+                *workspace = lanes;
+            }
+        }
+        if (*workspace) {
+            preview_job_t job = { p, bind, *workspace, px, target, w, h, {0} };
+            sl_inputs(p, u, t, frame, bind, w, h, job.in);
+            cz_parallel_for(h, preview_row, &job);
+            return true;
+        }
+    }
+#else
+    (void)workspace;
+#endif
+    return draw(p, u, t, frame, bind, target, px, w, h, 1);
 }

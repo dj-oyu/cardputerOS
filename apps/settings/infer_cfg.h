@@ -28,7 +28,7 @@ typedef struct {
     const char *id, *name, *host, *path;
     const char *keeps;          /* how long it keeps a conversation; NULL: it does not */
     int  api;
-    bool images, only;          /* most models take pictures; it speaks no other API at this address */
+    bool only;                  /* it speaks no other API at this address */
 } infer_service_t;
 extern const infer_service_t infer_services[];
 enum { INFER_SERVICES = 4 };

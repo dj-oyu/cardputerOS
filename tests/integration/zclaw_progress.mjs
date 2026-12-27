@@ -14,6 +14,14 @@ for(let p=1;p<=8;p++){
         else check(Boolean(g.finish())===(i===3*p-1));
     }
 }
+const failed=progressGuard();
+for(let i=0;i<5;i++){
+    if(i===2)failed.tool("edit_file",{},"saved App.tsx");
+    failed.tool("run_tests",{},"Error: missing App.tsx");
+    failed.tool("read_file",{path:"test"+i+".ts"},"data");
+    if(i===4)check(stops(failed));
+    else check(!failed.finish());
+}
 const g=progressGuard();
 for(let i=0;i<100;i++){
     g.tool("lsp_diagnostics",{},"line "+i);
@@ -26,7 +34,7 @@ for(let i=0;i<3;i++){
 g.tool("lsp_hover",{path:"a.ts",symbol:"x"},"string");
 check(!g.finish());
 for(let i=0;i<3;i++){
-    g.tool("run_tests",{},"PASS /sd/zclaw/run"+i+"/App.js {}");
+    g.tool("run_tests",{},"PASS /wt/lab/App.tsx {}");
     check(Boolean(g.finish())===(i===2));
 }
 for(let i=0;i<3;i++){

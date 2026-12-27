@@ -20,6 +20,8 @@ typedef struct {
     uint64_t state_since_ms;    /* when the current state was entered           */
 } pmc_sm_t;
 
+/* External power can extend a finite timeout, never shorten it. */
+uint32_t pmc_sleep_ms(uint32_t normal_s, uint32_t external_min_s, bool external);
 void pmc_sm_init(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_ms);
 /* New timeouts; the inactivity period restarts at now_ms. */
 void pmc_sm_set_timeouts(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_ms);

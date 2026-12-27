@@ -1,6 +1,7 @@
 /* What a sketch can call: OpenGL 1.x (gl1.c), GLU and GLUT (glut.c), C
  * (clib.c) and, here, a few tgl* functions; the constants, and what to use
  * instead of names that are missing. */
+#include <cz/mem.h>
 #include "natives.h"
 #include "glconst.h"
 #include <cz/proc.h>
@@ -20,50 +21,111 @@ bool tgl_finite(tgl_vm_t *vm, const tgl_cell_t *a, int n)
     tgl_trap(vm, "an argument is not a finite number");
     return false;
 }
-/* On a thread of its own: the caller's stack is an app's, and has the sketch on it. */
-typedef struct { const char *src; size_t len; sl_prog_t *p; tgl_error_t err; } sl_job_t;
+/* One compiler per sketch. The VM and this thread are cooperative on core 0.
+ * Only the compiler owns the source copy. Publish a program after both passes.
+ * No thread or timer remains when the small queue drains. */
+typedef struct {
+    char *src;
+    bool background;
+    u32 address;
+    size_t len;
+    u64 hash;
+    tgl_error_t err;
+} sl_job_t;
+
+struct tgl_compiler {
+    sl_job_t jobs[TGL_SHADERS];
+    u32 next, count;
+    cz_thread_t *thread;
+    bool closing;
+};
+
 static void sl_job(void *arg)
 {
-    sl_job_t *j = arg;
-    j->p = sl_compile(j->src, j->len, &j->err);
-    if (j->p && !sl_qpu(j->p, &j->err)) { sl_free(j->p); j->p = NULL; }
+    tgl_run_t *r = arg;
+    struct tgl_compiler *c = r->compiler;
+    while (!c->closing && c->next < c->count) {
+        const u32 n = c->next;
+        sl_job_t *j = &c->jobs[n];
+        sl_prog_t *p = sl_compile(j->src, j->len, &j->err);
+        if (p && !sl_qpu_build(p, &j->err, j->background)) { sl_free(p); p = NULL; }
+        if (p) { p->hash = j->hash; p->len = j->len; }
+        cz_free(j->src);
+        j->src = NULL;
+        r->shaders[n] = p;
+        c->next++;
+    }
+    c->thread = NULL;
 }
 
-/* Compiled once for each text: a sketch may say it in every frame. */
-N(tglFragmentShader)
+void tgl_compiler_close(tgl_run_t *r)
 {
-    const char *src = tgl_text(vm, a[0].u);
+    struct tgl_compiler *c = r->compiler;
+    if (!c) return;
+    c->closing = true;
+    if (c->thread) cz_thread_join(c->thread);
+    for (u32 n = c->next; n < c->count; n++) cz_free(c->jobs[n].src);
+    cz_free(c);
+}
+
+static bool ready(tgl_vm_t *vm, u32 n, bool wait)
+{
+    struct tgl_compiler *c = RUN->compiler;
+    if (!c || n >= c->count) { tgl_trap(vm, "no such shader"); return false; }
+    if (n >= c->next) {
+        if (!wait) return false;
+        cz_thread_join(c->thread);
+    }
+    if (!RUN->shaders[n]) {
+        const sl_job_t *j = &c->jobs[n];
+        for (u32 i = 0; j->err.line && i < vm->p->nraw; i++) {
+            if (vm->p->raw[i].at != j->address) continue;
+            tgl_trap(vm, "shader: %s", j->err.msg);      /* at the line of the sketch */
+            vm->placed = true;
+            vm->err.line = vm->p->raw[i].line + j->err.line - 1;
+            vm->err.col = CZ_MAX(j->err.col, 1) + (j->err.line == 1 ? vm->p->raw[i].col - 1 : 0);
+            return false;
+        }
+        if (j->err.line && j->err.col) tgl_trap(vm, "shader line %d:%d: %s", j->err.line, j->err.col, j->err.msg);
+        else if (j->err.line) tgl_trap(vm, "shader line %d: %s", j->err.line, j->err.msg);
+        else tgl_trap(vm, "shader: %s", j->err.msg);
+        return false;
+    }
+    return true;
+}
+
+static void compile_shader(tgl_vm_t *vm, u32 address, tgl_cell_t *ret, bool wait)
+{
+    const char *src = tgl_text(vm, address);
     if (!src) return;
     const size_t len = strlen(src);
     u64 hash = 14695981039346656037ull;
     for (size_t i = 0; i < len; i++) hash = (hash ^ (u8)src[i]) * 1099511628211ull;
+    if (!RUN->compiler) RUN->compiler = cz_calloc(1, sizeof(*RUN->compiler));
+    struct tgl_compiler *c = RUN->compiler;
+    if (!c) { tgl_trap(vm, "out of memory"); return; }
     u32 n = 0;
-    for (; n < TGL_SHADERS && RUN->shaders[n]; n++)
-        if (RUN->shaders[n]->hash == hash && RUN->shaders[n]->len == len) { ret->u = CZ_V3D_FS_USER + n; return; }
+    while (n < c->count && (c->jobs[n].hash != hash || c->jobs[n].len != len)) n++;
     if (n == TGL_SHADERS) { tgl_trap(vm, "tglFragmentShader: at most %d shaders", TGL_SHADERS); return; }
-    sl_job_t j = { .src = src, .len = len, .err.msg = "out of memory" };
-    cz_thread_t *th = cz_proc_thread_create("shader", sl_job, &j, SL_STACK, cz_thread_get_prio(cz_thread_self()));
-    if (th) cz_thread_join(th);
-    sl_prog_t *p = j.p;
-    if (!p) {
-        for (u32 i = 0; j.err.line && i < vm->p->nraw; i++) {
-            if (vm->p->raw[i].at != a[0].u) continue;
-            tgl_trap(vm, "shader: %s", j.err.msg);      /* at the line of the sketch */
-            vm->placed = true;
-            vm->err.line = vm->p->raw[i].line + j.err.line - 1;
-            vm->err.col = CZ_MAX(j.err.col, 1) + (j.err.line == 1 ? vm->p->raw[i].col - 1 : 0);
-            return;
+    if (n == c->count) {
+        sl_job_t *j = &c->jobs[n];
+        *j = (sl_job_t){ .src = cz_malloc(len + 1), .background = !wait, .address = address, .len = len, .hash = hash };
+        if (!j->src) { tgl_trap(vm, "out of memory"); return; }
+        memcpy(j->src, src, len + 1);
+        c->count++;
+        if (!c->thread) {
+            cz_thread_t *th = cz_proc_thread_create("shader", sl_job, RUN, SL_STACK, cz_thread_get_prio(cz_thread_self()));
+            if (!th) { tgl_trap(vm, "cannot start shader compiler"); return; }
+            /* Host tests can run the entire job inside thread_create. */
+            if (c->next < c->count) c->thread = th;
         }
-        if (j.err.line && j.err.col) tgl_trap(vm, "shader line %d:%d: %s", j.err.line, j.err.col, j.err.msg);
-        else if (j.err.line) tgl_trap(vm, "shader line %d: %s", j.err.line, j.err.msg);
-        else tgl_trap(vm, "shader: %s", j.err.msg);
-        return;
     }
-    p->hash = hash;
-    p->len = len;
-    RUN->shaders[n] = p;
-    ret->u = CZ_V3D_FS_USER + n;
+    if (!wait || ready(vm, n, true)) ret->u = CZ_V3D_FS_USER + n;
 }
+
+N(tglFragmentShader) { compile_shader(vm, a[0].u, ret, true); }
+N(tglCompileAsync) { compile_shader(vm, a[0].u, ret, false); }
+N(tglShaderReady) { ret->i = ready(vm, a[0].u - CZ_V3D_FS_USER, false); }
 
 /* The driver's ray tracers, or the sketch's own: the uniforms are checked and
  * kept until the frame ends. */
@@ -132,6 +194,8 @@ const tgl_native_t tgl_natives[] = {
     E(tglWidth, "i", "int tglWidth(void)"),
     E(tglHeight, "i", "int tglHeight(void)"),
     E(tglKey, "ii", "int tglKey(int key)"),
+    E(tglCompileAsync, "iw", "int tglCompileAsync(const char *glsl)"),
+    E(tglShaderReady, "ii", "int tglShaderReady(int id)"),
     E(tglFragmentShader, "iw", "int tglFragmentShader(const char *glsl)"),
     E(tglShader, "iiwi", "int tglShader(int shader, const void *uniforms, int count)"),
     E(tglTarget, "iii", "int tglTarget(int width, int height)"),

@@ -22,6 +22,11 @@ int  st_keyboard_run(void);
 void st_keyboard_summary(char *out, size_t n);
 int  st_term_run(void);
 void st_term_summary(char *out, size_t n);
+#ifdef CZ_ZCLAW
+void st_voice_row(ak_page_t *p, int id);
+void st_voice_adjust(int dir);
+int st_voice_menu(void);
+#endif
 int  st_sound_run(void);
 void st_sound_summary(char *out, size_t n);
 int  st_ssh_run(void);

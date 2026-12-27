@@ -26,7 +26,7 @@ arguments, `#if` and `#ifdef`. `double` is `float` and `long long` is 32 bits. `
 There are no bit fields and no variable-length arrays.
 
 `tgl api` prints every function and constant: `gl*`, `glu*`, `glut*`, the C library, and
-`tglTime tglDelta tglFrame tglWidth tglHeight tglKey tglFps tglShader tglFragmentShader tglTarget tglTexture tglPass tglTargetPixel`. C++'s raw strings, `R"(...)"`, are accepted for shader texts.
+`tglTime tglDelta tglFrame tglWidth tglHeight tglKey tglFps tglShader tglFragmentShader tglCompileAsync tglShaderReady tglTarget tglTexture tglPass tglTargetPixel`. C++'s raw strings, `R"(...)"`, are accepted for shader texts.
 
 ## OpenGL 1.x
 
@@ -151,6 +151,23 @@ tglShader(id, u, 1);            /* the whole picture; u: all uniforms' floats, i
 uniforms. The same text gives the same id, so it may be called in every frame; a sketch has up to 8. A mistake stops the
 sketch at its line in the C file, when the text is one `R"(...)"` (else at the call, with `shader line L:C: ...`). Without a V3D (QEMU) the CPU computes the same operations, in blocks of up to
 8 x 8 pixels when the shader is long.
+
+For a later frame, call `int tglCompileAsync(const char *glsl)` once and keep
+the returned shader ID. The source is copied before the call returns. During
+draw, check `int tglShaderReady(int id)` once per frame. It returns zero while
+the job is queued or compiling and one when usable by `tglPass` or `tglShader`.
+Keep drawing the current picture until then. A failed job raises the shader
+diagnostic at the readiness check. Do not spin on readiness.
+
+Both APIs share eight slots per sketch. Calling `tglFragmentShader` with the
+same source reuses the ID and waits for the compiler to drain if necessary.
+One cooperative compiler thread runs queued jobs in order. Closing a sketch
+joins the current job and discards outstanding sources. On device, background
+packing for programs of at least 256 words uses one quiet compute unit with
+private scheduler scratch (about 1.05 MiB of extra static storage). Large
+programs can occupy that worker for longer than the pool's 5 ms guideline.
+The synchronous path and small programs use the driver packer.
+
 
 *Language*: the fragment part of GLSL ES 1.00, or 3.00 with one `out vec4`. `void main()` with `gl_FragColor`, or Shadertoy's `mainImage()`;
 `gl_FragCoord iResolution iTime iTimeDelta iFrame`, `iMouse` (always 0); `float int bool vec* ivec* bvec* mat2..4` with swizzles; the usual

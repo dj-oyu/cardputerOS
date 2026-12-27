@@ -108,6 +108,9 @@ static bool eq(const tok_t *t, const char *s) { return t->kind != T_END && same(
 #define PEEK (&c->tok[c->pos])
 static void next(sl_t *c)
 {
+    /* The compiler shares core 0 with the sketch. Bound the work between
+     * scheduling points even when parsing an unrolled loop. */
+    if (!(c->steps & 63)) cz_yield();
     if (++c->steps > 4000000) fail(c, "too much to compile: fewer nested loops or calls");
     if (PEEK->kind != T_END) c->pos++;
 }

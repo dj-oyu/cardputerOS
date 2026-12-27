@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import {createServer} from "node:http";
 import {auth,infer} from "../../examples/zclaw/inference.mjs";
 
+let measured;
+globalThis.zclawUsage=(...counts)=>{measured=counts};
 let mode="keep",seen=[],store=new Map(),n=0,next;
 const server=createServer((req,res)=>{
     let text="";
@@ -33,6 +35,7 @@ next={output:[{type:"reasoning",summary:[]},call]};
 let r=await infer({...cfg,effort:"low"},messages,tools);
 assert.deepEqual(r.choices[0],{message:{role:"assistant",content:"",tool_calls:[{id:"call_1",type:"function",function:{name:"look",arguments:"{\"a\":1}"}}]},finish_reason:"tool_calls"});
 assert.equal(r.usage.total_tokens,7);
+assert.deepEqual(measured,[7,5,2]);
 assert.deepEqual(seen[0].body,{model:"m",max_output_tokens:25000,store:true,reasoning:{effort:"low"},
     tools:[{type:"function",strict:false,name:"look",description:"d",parameters:{type:"object",properties:{}}}],
     input:[{role:"system",content:"s"},{role:"user",content:"q"}]});
@@ -73,7 +76,7 @@ assert.ok(!seen[1].body.previous_response_id&&seen[1].body.input.length===3&&!r.
 
 // The chat of the kernel: streamed the first time, then the new question only; all of it when forgotten.
 mode="keep";seen=[];
-const chunks=(...c)=>{globalThis.soraSession=()=>c.shift()||""};
+const chunks=(...c)=>{globalThis.zclawSession=()=>c.shift()||""};
 chunks(',{"role":"user","content":"one"}');
 r=await infer(cfg,[{role:"system",content:"p"}],undefined,5000,{last:"",message:"one",again(){}});
 assert.deepEqual(seen[0].body.input,[{role:"system",content:"p"},{role:"user",content:"one"}]);
@@ -124,6 +127,7 @@ messages=[{role:"system",content:"s"},say("q")];
 r=await ask({...cfg,effort:"none"},messages,tools,[use(1)]);
 assert.deepEqual(r.choices[0].message.tool_calls,[{id:"tu_1",type:"function",function:{name:"look",arguments:"{\"a\":1}"}}]);
 assert.equal(r.usage.total_tokens,6);
+assert.deepEqual(measured,[6,3,3]);
 assert.equal(calls[0].headers["x-api-key"],"k");
 assert.ok(!calls[0].headers.Authorization&&calls[0].headers["anthropic-beta"]&&calls[0].headers["anthropic-version"]);
 assert.deepEqual(calls[0].body,{model:"m",max_tokens:16000,cache_control:{type:"ephemeral"},output_config:{effort:"low"},system:"s",

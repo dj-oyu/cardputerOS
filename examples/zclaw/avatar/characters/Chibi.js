@@ -133,7 +133,7 @@ const icon=createPuppet(2,(bone,t)=>{
 });
 
 export const chibis=[wave,wink,perch,code,nap,icon];
-const labels=["A1","A2","A3","B1","B2","B3"];
+const labels=["Wave","Wink","Sit","Code","Nap","Icon"];
 function board(ctx){
     ctx.clear(0x101933);
     for(let i=0;i<6;i++){

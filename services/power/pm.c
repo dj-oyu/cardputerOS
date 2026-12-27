@@ -40,6 +40,7 @@ static struct {
     pmc_sm_t  sm;
     pmc_gov_t gov;
     int  dim_s, sleep_s;
+    bool external;
     int  hold_cpu;
     int  early_policy;
     int  applied_state;
@@ -485,10 +486,25 @@ static void cores_update(bool low_battery)
 /* ---- battery monitor -------------------------------------------------------------- */
 static void bat_timer_cb(cz_timer_t *t, void *arg) { pm_post(PM_EV_BATTERY); }
 
+static u32 display_sleep_ms(void)
+{
+    int floor_s = CZ_CLAMP(cz_setting_get_int("power.external_sleep_s", 10800), 0, 86400);
+    return pmc_sleep_ms(pm.sleep_s, floor_s, pm.external);
+}
+
 static void battery_check(void)
 {
     cz_battery_info_t b;
-    if (cz_battery_info(&b) != 0 || b.percent < 0) {
+    bool valid = cz_battery_info(&b) == 0;
+    pm.external = valid && (b.charging || b.external_power);
+    u32 timeout = display_sleep_ms();
+    if (timeout != pm.sm.sleep_ms) {
+        /* A cable change is not activity. Preserve dim, manual sleep and idle age. */
+        pm.sm.sleep_ms = timeout;
+        idle_rearm();
+        CZ_LOGI(TAG, "auto sleep %u s (%s)", timeout / 1000u, pm.external ? "external" : "battery");
+    }
+    if (!valid || b.percent < 0) {
         cores_update(false);
         return;
     }
@@ -607,10 +623,10 @@ void cz_pm_set_timeouts(int dim_s, int sleep_s)
     if (!pm.ready)
         return;
     int old = pm.sm.state;
-    pmc_sm_set_timeouts(&pm.sm, cz_time_ms(), (u32)pm.dim_s * 1000u, (u32)pm.sleep_s * 1000u);
+    pmc_sm_set_timeouts(&pm.sm, cz_time_ms(), (u32)pm.dim_s * 1000u, display_sleep_ms());
     state_changed(old);
     idle_rearm();
-    CZ_LOGI(TAG, "timeouts: dim %d s, sleep %d s", pm.dim_s, pm.sleep_s);
+    CZ_LOGI(TAG, "timeouts: dim %d s, sleep %d s", pm.dim_s, (int)(pm.sm.sleep_ms / 1000u));
 }
 
 static void hold(int what, int delta)
@@ -685,7 +701,7 @@ void cz_pm_get_info(cz_pm_info_t *o)
         stats_update(now_us);
     o->state = pm.sm.state;
     o->dim_s = pm.dim_s;
-    o->sleep_s = pm.sleep_s;
+    o->sleep_s = pm.sm.sleep_ms / 1000u;
     o->next_transition_ms = pm.ready ? (int)pmc_sm_next_ms(&pm.sm, now_us / 1000) : -1;
     o->hold_cpu = pm.hold_cpu;
     o->hold_display = pm.sm.hold_display;
@@ -712,7 +728,7 @@ static int power_pm_init(void)
     pm.dim_s = CZ_CLAMP(cz_setting_get_int("power.dim_s", DEF_DIM_S), 0, 86400);
     pm.sleep_s = CZ_CLAMP(cz_setting_get_int("power.sleep_s", DEF_SLEEP_S), 0, 86400);
     int hold_disp = pm.sm.hold_display;          /* holds taken before init */
-    pmc_sm_init(&pm.sm, now_ms, (u32)pm.dim_s * 1000u, (u32)pm.sleep_s * 1000u);
+    pmc_sm_init(&pm.sm, now_ms, (u32)pm.dim_s * 1000u, display_sleep_ms());
     pm.sm.hold_display = hold_disp;
 
     u32 min_mhz, max_mhz;

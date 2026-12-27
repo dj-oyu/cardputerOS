@@ -308,7 +308,13 @@ def main():
             ap.error("--web: the library must be called czweb.a (linker.ld finds its sections by that name)")
         args.D.append("CZ_WEB")
     js = {"CZ_NODE", "CZ_TYPESCRIPT"}
-    if 'CZ_ZCLAW' in args.D or any(d.split("=")[0] in js for d in args.D):
+    if "CZ_RIG_JS" in args.D:
+        if "CZ_ZCLAW" not in args.D or "CZ_RIG_AUTO" in args.D:
+            ap.error("CZ_RIG_JS requires CZ_ZCLAW and cannot be combined with CZ_RIG_AUTO")
+        for flag in ("CZ_OXIDE_WORKERS", "CZ_RIG_SHARED"):
+            if flag not in args.D:
+                args.D.append(flag)
+    if 'CZ_ZCLAW' in args.D or 'CZ_OXIDE_WORKERS' in args.D or any(d.split("=")[0] in js for d in args.D):
         args.oxide = True
         args.D = [d for d in args.D if d.split("=")[0] not in js]
     if "CZ_ZCLAW" in args.D and not {"CZ_ZCODE","CZ_CZGITFS"}.issubset(args.D):
@@ -501,8 +507,17 @@ def main():
         target = "aarch64-unknown-none"
         dest = os.path.abspath(os.path.join(bdir, "oxide"))
         search = os.path.abspath(os.path.join(bdir, "gen", "lib_node", "libmemchr.rlib"))
+        features = ["shell"]
+        if "CZ_OXIDE_WORKERS" in args.D:
+            features.append("workers")
+        if "CZ_ZCLAW" in args.D:
+            features.append("zclaw")
+        if "CZ_OXIDE_SOURCE_BUILTINS" not in args.D:
+            features.append("static-builtins")
+        if args.web:
+            features.append("web")
         subprocess.run(["cargo", "rustc", "--release", "--locked", "--offline",
-                        "--features", ",".join(["shell"] + ["zclaw"] * ("CZ_ZCLAW" in args.D) + ["web"] * bool(args.web)), "--manifest-path", "lib/oxide/Cargo.toml",
+                        "--features", ",".join(features), "--manifest-path", "lib/oxide/Cargo.toml",
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
                        env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
         runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))

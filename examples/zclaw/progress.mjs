@@ -12,13 +12,21 @@ function same(a,b){
 export function progressGuard(){
     const recent=[];
     let stalled=0,worked=false,warned=false;
+    let failedTest="",failures=0;
     return {
-        tool(name,args,answer){
+        tool(name,args,answer,checkState){
             if(name==="set_expression")return;
             worked=true;
-            // The temporary run directory changes even with identical GUI states.
-            const result=name==="run_tests"?answer.replace(/^PASS \/sd\/zclaw\/run\d+\/App\.js /,"PASS "):
-                name==="run_sketch"||name==="edit_file"?answer.replace(/\d+(\.\d+)? (?=[um]s\b)|PASS number \d+/g,""):answer;     // timings and counts
+            // Interleaved reads can hide an unchanged test failure from the cycle detector.
+            if(name==="run_tests"){
+                if(checkState ? !["ERROR","RED"].includes(checkState) : answer.startsWith("PASS "))failures=0;
+                else{
+                    failures=answer===failedTest?failures+1:1;
+                    failedTest=answer;
+                }
+            }else if((name==="edit_file"&&answer.startsWith("saved "))||
+                     (name==="git"&&/^(?:git |czgit )?(switch|merge) /.test(args.command)))failures=0;
+            const result=name==="run_sketch"||name==="edit_file"?answer.replace(/\d+(\.\d+)? (?=[um]s\b)|PASS number \d+/g,""):answer;     // timings and counts
             if(recent.length===32)recent.shift();
             recent.push({name,args,keys:Object.keys(args).sort(),result});
         },
@@ -29,6 +37,7 @@ export function progressGuard(){
             }
             worked=false;
             stalled=0;
+            if(failures>=3)throw Error("変更なしでGUI実行が3回同じ原因で失敗したため中断しました。"+failedTest.slice(0,120));
             const n=recent.length;
             for(let period=1;period<=8 && n>=3*period;period++){
                 let span=period;

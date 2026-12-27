@@ -115,6 +115,14 @@ static u8 *load(const char *path,const char *draft,size_t len,Slice *index,size_
 u8 *cz_czc_read(const char *path, size_t *size) {
     return load(path, NULL, 0, NULL, size);
 }
+#ifdef CZ_OXIDE_WORKERS
+bool cz_czc_sources_match(const u8 *snapshot,size_t size,const char *path) {
+    if (size<64 || le(snapshot+8)>size-64) return false;
+    // Code and compiler policy were checked when this immutable snapshot
+    // was pinned. Only the source graph can change between sibling launches.
+    return dependencies((Slice){snapshot+64,le(snapshot+8)},path,NULL,0);
+}
+#endif
 #endif
 
 static void describe(const u8 *p,size_t n,bool cached,cz_czc_info_t *info){

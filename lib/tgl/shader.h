@@ -72,7 +72,8 @@ void sl_free(sl_prog_t *p);
 /* false and err: too long, or more values at a time than there are registers. */
 enum { SL_ROUND_K = 5 };
 extern const float sl_round_k[SL_ROUND_K];     /* constants sl_qpu() needs in k[] when there are lookups */
-bool sl_qpu(sl_prog_t *p, tgl_error_t *err);
+bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background);
+static inline bool sl_qpu(sl_prog_t *p, tgl_error_t *err) { return sl_qpu_build(p, err, false); }
 /* The program for a target (it rounds to bytes when it reads textures: what
  * it stores is read again) or for the screen. */
 static inline const u64 *sl_code(const sl_prog_t *p, bool target, u32 *words)
@@ -88,6 +89,9 @@ typedef struct { int tex[SL_UNITS]; bool linear[SL_UNITS]; } sl_bind_t;
 bool sl_draw(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, u16 *px, int w, int h, int step);
 /* The same into a target (cz_v3d_target_create()), all 8 bits of 4 channels. */
 bool sl_draw_target(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int target);
+/* Optional scratch belongs to this program and must be freed by its owner. */
+bool sl_filter_preview(const sl_prog_t *p, const u32 *u, float t, u32 frame,
+                       const sl_bind_t *bind, int target, u16 *px, int w, int h, void **workspace);
 /* Makes ins, pre and input from raw: at most `frame` values once a frame; and
  * loops without what does not change in them. */
 bool sl_tidy(sl_prog_t *p, i32 frame, bool loops);

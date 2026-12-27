@@ -16,6 +16,10 @@ bool cz_czc_declarations(const char *path, const char *src, size_t len,
 /* Caller frees the validated image with cz_free. */
 #ifdef CZ_OXIDE_SHELL
 u8 *cz_czc_read(const char *path, size_t *size);
+#ifdef CZ_OXIDE_WORKERS
+/* Only for an immutable live snapshot returned by cz_czc_read. */
+bool cz_czc_sources_match(const u8 *snapshot, size_t size, const char *path);
+#endif
 #endif
 bool cz_czc_cached(const char *path, const char *draft, size_t len, cz_czc_info_t *info);
 bool cz_czc_publish(const char *path, const char *draft, size_t len,

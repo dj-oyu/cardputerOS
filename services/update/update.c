@@ -7,7 +7,7 @@
  *   /sd/tryboot.txt config for ONE trial boot after a tryboot reboot
  *   /sd/system/update/state.ini   trial / committed / failed / rolledback
  *
- * Install: verify package -> write the kernel into the inactive slot ->
+ * Install: verify package -> write kernel and optional compiler to inactive slot ->
  * read back + verify -> tryboot.txt -> state=trial -> sync -> set the
  * firmware's one-shot tryboot flag -> reboot.  The firmware boots
  * tryboot.txt once (new slot); any crash / hang / power cycle boots
@@ -43,6 +43,7 @@ static upd_state_t g_st;              /* state as stored on the card          */
 static int  g_boot = UPD_BOOT_NOTHING;
 static volatile bool g_trial;         /* running an uncommitted trial         */
 static volatile bool g_tryboot_pending;
+static char boot_slot; /* immutable through os.txt changes until reboot */
 static bool g_wdog;                   /* PM watchdog armed (hardware)          */
 
 /* ------------------------------------------------------------------ files */
@@ -139,7 +140,7 @@ static void slot_path(char slot, char *out, size_t n)
 
 /* Stream a file (from offset off, len bytes or to EOF if len == 0) through
  * the image checker.  cb/stage for progress. */
-static int scan_file(const char *path, u64 off, u64 len, upd_img_t *c, cz_update_progress_fn cb,
+static int scan_file(const char *path, u64 off, u64 len, u64 tail, upd_img_t *c, cz_update_progress_fn cb,
                      void *ctx, int stage)
 {
     cz_file_t *f;
@@ -172,7 +173,7 @@ static int scan_file(const char *path, u64 off, u64 len, upd_img_t *c, cz_update
         }
         upd_img_update(c, buf, (size_t)n);
         done += (u64)n;
-        int pct = (int)(done * 100 / len);
+        int pct = (int)(done * 100 / (len + tail));
         if (cb && pct != last) {
             last = pct;
             if (cb(ctx, stage, pct)) {
@@ -187,7 +188,76 @@ static int scan_file(const char *path, u64 off, u64 len, upd_img_t *c, cz_update
     return r;
 }
 
-int upd_scan_slot(char slot, char build[17], char version[33])
+const char *cz_update_probe_path(char slot)
+{
+    if (!slot) slot = boot_slot;
+    return slot == 'B' ? UPD_SD "/oxide/probe-b.bin" : UPD_SD "/oxide/probe-a.bin";
+}
+
+/* A format-1 compiler is shared by old kernels. Never replace it when
+ * installing a new pair, even when migrating from an old B slot. */
+static const char *compiler_path(char slot, int version)
+{
+    if (version == 1)
+        return cz_platform() == CZ_PLATFORM_HW ? UPD_SD "/oxide/probe.bin" : UPD_SD "/probe.bin";
+    return cz_update_probe_path(slot);
+}
+
+/* Both the package tail and its installed copy must match the digest
+ * embedded in the kernel. Bound RAM regardless of the compiler size. */
+static int check_probe(const char *path, u64 off, u64 size, u64 prefix, const u8 expected[32],
+                       cz_update_progress_fn cb, void *ctx, int stage)
+{
+    cz_file_t *f;
+    int r = cz_open(path, CZ_O_RDONLY, &f);
+    if (r < 0) return r;
+    i64 end = cz_fsize(f);
+    if (end <= (i64)off || (size && (u64)end != off + size) ||
+        (u64)end - off > CZU_PROBE_MAX || (off && cz_seek(f, (i64)off, CZ_SEEK_SET) != (i64)off)) {
+        cz_close(f);
+        return -CZ_EINVAL;
+    }
+    u8 *buf = cz_malloc(CHUNK);
+    if (!buf) { cz_close(f); return -CZ_ENOMEM; }
+    cz_sha256_ctx sha;
+    cz_sha256_init(&sha);
+    u64 left = (u64)end - off;
+    const u64 total = prefix + left;
+    int last = (int)(prefix * 100 / total);
+    while (left) {
+        ssize_t n = cz_read(f, buf, left < CHUNK ? (size_t)left : CHUNK);
+        if (n <= 0) { r = n < 0 ? (int)n : -CZ_EIO; break; }
+        cz_sha256_update(&sha, buf, (size_t)n);
+        left -= (u64)n;
+        int pct = (int)((total - left) * 100 / total);
+        if (cb && pct != last && cb(ctx, stage, pct)) {
+            r = -UPD_ECANCEL;
+            break;
+        }
+        last = pct;
+        cz_yield();
+    }
+    u8 digest[32];
+    cz_sha256_final(&sha, digest);
+    cz_free(buf);
+    int rc = cz_close(f);
+    if (r || rc) return r ? r : rc;
+    return memcmp(digest, expected, 32) ? -CZ_EINVAL : 0;
+}
+
+/* The commit thread normally services the trial watchdog. While it is
+ * hashing a pair on a slow card, service it only as reads advance. */
+static int trial_progress(void *ctx, int stage, int pct)
+{
+    (void)ctx;
+    (void)stage;
+    (void)pct;
+    if (g_wdog && UPD_HAVE(cz_watchdog_kick))
+        cz_watchdog_kick();
+    return 0;
+}
+
+static int scan_slot(char slot, char build[17], char version[33], bool pair)
 {
     char path[48];
     slot_path(slot, path, sizeof(path));
@@ -195,10 +265,13 @@ int upd_scan_slot(char slot, char build[17], char version[33])
     upd_img_t *c = cz_malloc(sizeof(*c));
     if (!c)
         return -CZ_ENOMEM;
-    int r = scan_file(path, 0, 0, c, NULL, NULL, 0);
+    cz_update_progress_fn progress = pair && g_trial ? trial_progress : NULL;
+    int r = scan_file(path, 0, 0, 0, c, progress, NULL, 0);
     if (r == 0) {
         r = upd_img_finish(c, NULL, NULL);
-        if (c->nmarkers == 1)
+        if (!r && pair && c->tool_version)
+            r = check_probe(compiler_path(slot, c->tool_version), 0, 0, 0, c->tool_sha, progress, NULL, 0);
+        if (!r && c->nmarkers == 1)
             memcpy(build, c->build, 17);
         if (c->version[0])
             strcpy(version, c->version);
@@ -206,6 +279,17 @@ int upd_scan_slot(char slot, char build[17], char version[33])
     }
     cz_free(c);
     return r;
+}
+
+int upd_scan_slot(char slot, char build[17], char version[33])
+{
+    return scan_slot(slot, build, version, false);
+}
+
+static bool pair_valid(char slot, const char *want)
+{
+    char id[17], version[33];
+    return !scan_slot(slot, id, version, true) && !strcmp(id, want);
 }
 
 /* ------------------------------------------------------------------ tryboot */
@@ -312,9 +396,7 @@ static int ensure_config_include(void)
 /* ------------------------------------------------------------------ info */
 static char running_slot_quick(void)
 {
-    if (g_trial)
-        return g_st.slot;
-    return upd_ostxt_read();
+    return boot_slot ? boot_slot : upd_ostxt_read();
 }
 
 int cz_update_info(cz_update_info_t *o, bool scan_slots)
@@ -545,12 +627,22 @@ int cz_update_install(const char *pkg, int flags, cz_update_progress_fn cb, void
         r = fail(err, errlen, -CZ_EEXIST, "this build is already running%s", NULL);
         goto done;
     }
-    r = scan_file(pkg, h.header_size, h.image_size, c, cb, ctx, CZ_UPD_STAGE_CHECK);
+    r = scan_file(pkg, h.header_size, h.image_size, h.probe_size, c, cb, ctx, CZ_UPD_STAGE_CHECK);
     if (r == 0)
         r = upd_img_finish(c, &h, NULL);
     if (r) {
         r = fail(err, errlen, r < 0 ? r : -CZ_EINVAL, "%s", cz_update_strerror(r));
         goto done;
+    }
+
+    if (c->tool_version) {
+        r = h.probe_size ? check_probe(pkg, h.header_size + h.image_size, h.probe_size,
+                                      h.image_size, c->tool_sha, cb, ctx, CZ_UPD_STAGE_CHECK)
+                         : check_probe(compiler_path(0, 1), 0, 0, 0, c->tool_sha, NULL, NULL, 0);
+        if (r) {
+            r = fail(err, errlen, r, "missing or mismatched Oxide compiler%s", NULL);
+            goto done;
+        }
     }
 
     /* 2. card layout (old cards: add "include os.txt" to config.txt) */
@@ -560,8 +652,10 @@ int cz_update_install(const char *pkg, int flags, cz_update_progress_fn cb, void
         goto done;
     }
     char cur = running_slot_quick();
-    if (cur != 'A' && cur != 'B')
-        cur = 'A';
+    if ((cur != 'A' && cur != 'B') || cur != upd_ostxt_read()) {
+        r = fail(err, errlen, -CZ_EBUSY, "boot slot changed, reboot before updating%s", NULL);
+        goto done;
+    }
     char target = upd_other_slot(cur);
     char tpath[48];
     slot_path(target, tpath, sizeof(tpath));
@@ -570,7 +664,15 @@ int cz_update_install(const char *pkg, int flags, cz_update_progress_fn cb, void
     u64 total = 0, freeb = 0;
     cz_stat_t st;
     u64 old = (cz_stat(tpath, &st) == 0 && !st.is_dir) ? st.size : 0;
-    if (cz_statfs(UPD_SD, &total, &freeb) == 0 && freeb + old < h.image_size + 128 * 1024) {
+    const char *tool = cz_update_probe_path(target);
+    u64 old_probe = h.probe_size && cz_stat(tool, &st) == 0 && !st.is_dir ? st.size : 0;
+    if (h.probe_size && (r = cz_mkdir_p(UPD_SD "/oxide")) < 0) {
+        r = fail(err, errlen, r, "cannot prepare compiler directory%s", NULL);
+        goto done;
+    }
+    if (cz_statfs(UPD_SD, &total, &freeb) == 0 &&
+        (freeb + old < h.image_size + 128 * 1024 ||
+         freeb + old + old_probe < h.image_size + h.probe_size + 128 * 1024)) {
         r = fail(err, errlen, -CZ_ENOSPC, "not enough free space on the SD card%s", NULL);
         goto done;
     }
@@ -581,47 +683,38 @@ int cz_update_install(const char *pkg, int flags, cz_update_progress_fn cb, void
     r = cz_open(pkg, CZ_O_RDONLY, &in);
     if (r == 0 && cz_seek(in, h.header_size, CZ_SEEK_SET) != (i64)h.header_size)
         r = -CZ_EIO;
-    if (r == 0)
-        r = cz_open(tpath, CZ_O_WRONLY | CZ_O_CREAT | CZ_O_TRUNC, &out);
-    if (r < 0) {
-        r = fail(err, errlen, r, "cannot open the slot file%s", NULL);
-        goto done;
-    }
-    u64 done_b = 0;
+    const u64 payload = h.image_size + h.probe_size;
+    u64 written = 0;
     int last = -1;
-    while (done_b < h.image_size) {
-        size_t want = (h.image_size - done_b) < CHUNK ? (size_t)(h.image_size - done_b) : CHUNK;
-        ssize_t n = cz_read(in, buf, want);
-        if (n <= 0) {
-            r = n < 0 ? (int)n : -CZ_EIO;
-            break;
-        }
-        ssize_t w = cz_write(out, buf, (size_t)n);
-        if (w != n) {
-            r = w < 0 ? (int)w : -CZ_ENOSPC;
-            break;
-        }
-        done_b += (u64)n;
-        int pct = (int)(done_b * 100 / h.image_size);
-        if (cb && pct != last) {
-            last = pct;
-            if (cb(ctx, CZ_UPD_STAGE_WRITE, pct)) {
+    for (int part = 0; !r && part < (h.probe_size ? 2 : 1); part++) {
+        u64 left = part ? h.probe_size : h.image_size;
+        r = cz_open(part ? tool : tpath, CZ_O_WRONLY | CZ_O_CREAT | CZ_O_TRUNC, &out);
+        if (r < 0) break;
+        while (left) {
+            ssize_t n = cz_read(in, buf, left < CHUNK ? (size_t)left : CHUNK);
+            if (n <= 0) { r = n < 0 ? (int)n : -CZ_EIO; break; }
+            ssize_t w = cz_write(out, buf, (size_t)n);
+            if (w != n) { r = w < 0 ? (int)w : -CZ_ENOSPC; break; }
+            left -= (u64)n;
+            written += (u64)n;
+            int pct = (int)(written * 100 / payload);
+            if (cb && pct != last && cb(ctx, CZ_UPD_STAGE_WRITE, pct)) {
                 r = -UPD_ECANCEL;
                 break;
             }
+            last = pct;
+            cz_yield();
         }
-        cz_yield();
+        if (!r) r = cz_fsync(out);
+        int rc = cz_close(out);
+        out = NULL;
+        if (!r) r = rc;
     }
-    if (r == 0)
-        r = cz_fsync(out);
-    int rc = cz_close(out);
-    out = NULL;
-    if (r == 0)
-        r = rc;
-    cz_close(in);
+    if (in)
+        cz_close(in);
     in = NULL;
     if (r < 0) {
-        r = fail(err, errlen, r, "writing the new kernel failed: %s", cz_update_strerror(r));
+        r = fail(err, errlen, r, "writing the inactive slot failed: %s", cz_update_strerror(r));
         goto done;
     }
     sync_all();
@@ -629,11 +722,16 @@ int cz_update_install(const char *pkg, int flags, cz_update_progress_fn cb, void
         cz_sd_cache_flush();             /* read back from the card, not the cache */
 
     /* 5. read back + verify */
-    r = scan_file(tpath, 0, 0, c, cb, ctx, CZ_UPD_STAGE_VERIFY);
+    r = scan_file(tpath, 0, 0, h.probe_size, c, cb, ctx, CZ_UPD_STAGE_VERIFY);
     if (r == 0)
         r = upd_img_finish(c, &h, NULL);
     if (r) {
         r = fail(err, errlen, r < 0 ? r : -CZ_EIO, "verify after writing failed: %s", cz_update_strerror(r));
+        goto done;
+    }
+
+    if (h.probe_size && (r = check_probe(tool, 0, h.probe_size, h.image_size, c->tool_sha, cb, ctx, CZ_UPD_STAGE_VERIFY))) {
+        r = fail(err, errlen, r, "compiler readback failed%s", NULL);
         goto done;
     }
 
@@ -814,7 +912,8 @@ static int do_commit(char *err, size_t errlen)
             snprintf(err, errlen, "no trial boot is running");
         return -CZ_ENOENT;
     }
-    int r = upd_ostxt_write(g_st.slot);
+    bool valid = pair_valid(g_st.slot, cz_build_id());
+    int r = valid ? upd_ostxt_write(g_st.slot) : -CZ_EIO;
     if (r == -CZ_EBUSY) {                 /* someone keeps os.txt open */
         cz_mutex_unlock(&upd_lock);
         if (err)
@@ -825,7 +924,12 @@ static int do_commit(char *err, size_t errlen)
         /* cannot select the new slot: give the trial up, the next boot
          * starts the old kernel (os.txt still points to it) */
         g_st.state = UPD_ST_FAILED;
-        snprintf(g_st.reason, sizeof(g_st.reason), "cannot write os.txt (%d)", r);
+        if (valid)
+            snprintf(g_st.reason, sizeof(g_st.reason), "cannot write os.txt (%d)", r);
+        else {
+            snprintf(g_st.reason, sizeof(g_st.reason), "trial kernel or compiler mismatch");
+            if (!g_st.tryboot) upd_ostxt_write(g_st.prev_slot);
+        }
         upd_state_save(&g_st);
         g_trial = false;
         stop_watchdog();
@@ -909,10 +1013,13 @@ int cz_update_rollback(char *err, size_t errlen)
     cz_mutex_lock(&upd_lock);
     int r = 0;
     if (g_trial) {
-        /* abandon the trial.  os.txt still selects the old slot, except after
-         * a --no-tryboot install or a commit that could not write state.ini */
-        char old = g_st.prev_slot;
-        if ((old == 'A' || old == 'B') && upd_ostxt_read() != old && (r = upd_ostxt_write(old)) < 0) {
+        /* A direct (no-tryboot) trial already changed os.txt. */
+        if (!pair_valid(g_st.prev_slot, g_st.prev_build)) {
+            snprintf(err, errlen, "rollback kernel or compiler mismatch");
+            r = -CZ_EINVAL;
+            goto out;
+        }
+        if (upd_ostxt_read() != g_st.prev_slot && (r = upd_ostxt_write(g_st.prev_slot)) < 0) {
             snprintf(err, errlen, "cannot write os.txt (%d)", r);
             goto out;
         }
@@ -934,6 +1041,9 @@ int cz_update_rollback(char *err, size_t errlen)
     if (!upd_rollback_ok(inf->other_valid ? inf->other_build : "", inf->build, &why)) {
         snprintf(err, errlen, "%s", why);
         r = -CZ_ENOENT;
+    } else if (!pair_valid(inf->other_slot, inf->other_build)) {
+        if (err) snprintf(err, errlen, "rollback kernel or compiler mismatch");
+        r = -CZ_EINVAL;
     } else if ((r = upd_ostxt_write(inf->other_slot)) < 0) {
         snprintf(err, errlen, "cannot write os.txt (%d)", r);
     } else {
@@ -1039,6 +1149,9 @@ static int update_boot(void)
     }
     if (upd_state_load(&g_st) == 0)
         g_boot = upd_boot_decide(&g_st, cz_build_id());
+    boot_slot = g_boot == UPD_BOOT_TRIAL ? g_st.slot : upd_ostxt_read();
+    if (g_boot == UPD_BOOT_FAILED && g_st.prev_slot)
+        boot_slot = g_st.prev_slot;
     if (g_boot == UPD_BOOT_TRIAL) {
         g_trial = true;
         g_st.tries++;

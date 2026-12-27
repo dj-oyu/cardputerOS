@@ -2,6 +2,39 @@
 
 [アバター7案と文字・音声会話を QEMU で試す](avatar/README.md)
 
+[画面遷移と検査方法](navigation.md)
+
+## スキン
+
+設定の「ホームとZClaw」→「ランチャー」で「公式 (upstream)」と「ZClaw」を選択できる。ホームに戻ると反映される。公式版は Tab で次のアイコンに移動し、ZClaw を有効にしていればアイコンから会話を開ける。ZClaw 版は Tab で会話に切り替える。以前の分割表示の設定 (home.split) を引き継ぎ、初期値は ZClaw 版。
+
+設定の「音量」と「ホームとZClaw」のどちらからも「ZClawの読み上げ」を変更できる。声のモデルがある場合はオフ・mio・yamatoを選択可能。読み上げ中は Esc で停止する。
+
+「できること」→「ZClawの操作」で左右を押すと、会話・作業・ホームの操作を確認できる。通信は発生しない。
+
+設定の「ホームとZClaw」→ スキンで左右キー、または Enter で一覧を開く。次に開いたホームと会話画面に反映する。
+スキンを切り替えても会話、作業先、権限は共通。
+既定の avatar_sora ソラのほか、avatar_fox キツネ、avatar_jelly ゼリー、avatar_rabbit ウサギ、avatar_denjiro でんじろう、avatar_bon BON、avatar_cat 電脳猫を選べる。
+avatar_cat は3D頂点をソフトウェアで投影する。会話画面の時間帯は朝5時、昼10時、夕16時、夜18時に切り替わる。
+ホームではスキンに対応するミニキャラがツールの実行状態に反応する。
+ファームと `image.py` で作ったSDを一緒に更新する。開発時は[顔と背景の調整記録](avatar/art-direction.md)を参照。
+
+### 起動と設定
+
+カーネルは `zclaw.skin` に対応する `/sd/zclaw/ui/avatar_名前.js` を開く。各起動ファイルが読み込むのは共通の `chat_ui.js` と選択したキャラのモジュール、そこから参照する依存ファイルだけ。SD には全員のソースを配置する。
+
+`examples/zclaw/image.py` は `--emu` と `--release` の両方で、各キャラの `.js.oxc` と `.js.oxb` を起動ファイルの隣に同梱する。初回の生成には QEMU、mtools と対象のカーネルが必要。専用の一時 SD で `node --prepare-bytecode` を実行する。ユーザーの SD や推論先の設定は使わない。更新パッケージ（.czu）単体には UI ファイルは入らない。
+
+生成物はビルド先の `zclaw-bytecode/` に保存する。カーネルや共通 JS が変わると全員、起動ファイルやキャラの JS が変わると該当キャラを再生成する。初回変換の検証や軽い開発用に新規 SD を作るときは `--no-precompile` で省略できる。`--keep` では既存のキャッシュは消えない。SD 上で編集後に作り直す場合は、たとえば `node --prepare-bytecode /sd/zclaw/ui/avatar_denjiro.js` を実行する。
+
+USBで既存のSDを更新するときは、ホームに戻り、先に対象のカーネルと `image.py` の `extras()` にあるUI・共通モジュール・素材を揃える。会話用JSや共通モジュールの更新後は、次のコマンドで実機の7体分を再生成し、両ファイルがあることを確認する。成功時は最後に `PASS` が出る。スキンを追加した場合はバッチにも追加する。
+
+```sh
+python tools/czterm.py batch -f examples/zclaw/prepare-ui.batch
+```
+
+設定は `zclaw.*` に統一した。既存の SD を使うときは更新前に `/sd/system/settings.ini` をバックアップし、行頭の旧接頭辞 `sora.` を `zclaw.` に一括置換する。新旧両方の行がある場合は新しい行を残す。外部通信と履歴保存は設定なしの場合にオンになるので、オフで運用する場合は `zclaw.online=0` と `zclaw.history=0` を確認する。
+
 ## 長い会話
 
 Ctrl+W で作業先を空欄にして、直接推論の設定で普通に会話する。完了した往復は
@@ -23,6 +56,14 @@ Tab でホームに戻っても同じ起動中は維持する。`/clear` で文�
   返信側は最大2,048生成トークンの JSON をまとめて読む。
 
 実機試験の手順は [長期会話の計測](longchat.md) を参照。
+
+## 返事を声で聞く
+
+設定の「音量」または「ホームとZClaw」→「ZClawの読み上げ」で `mio` か `yamato` を選ぶ（初期値はオフ）。声と読みのモデルが SD に必要。
+計算はすべて端末内で行い、返事を待つ間にモデルを読み込む。
+
+Esc は、話している間は声を止め、考え中は依頼を取り消し、どちらでもなければ画面を離れる。開発エージェントの作業中は確認を出す。
+Tab なら依頼を続けたままホームに戻る。次の発言を送っても前の声は止まる。
 
 ## 端末で実行する開発エージェント
 
@@ -86,6 +127,40 @@ Ctrl+W で作業先を選び直せる。履歴の書き換えや強制削除は�
 HTTPS のサーバー（上の4社はすべて）は、SD の `/system/certs/ca-bundle.pem`（`mkimage.py` が入れる）で確かめる。
 別の認証局だけを信頼させるときは `/tools/node/ca.pem` を置く（`image.py --ca ファイル`）。
 
+### PC から USB で登録する
+
+USB で接続し、リポジトリのルートで次を実行する。ファームウェアの更新は不要。
+
+~~~sh
+python tools/czterm.py zclaw-server
+~~~
+
+接続先を選び、モデル ID と API キーを入力する。キーは非表示で、PC 側に一時ファイルを作らない。
+SD には設定アプリと同じ形式で平文保存する。キー付きの接続先には HTTPS が必要。
+最初の登録は自動選択し、既存の接続設定がある場合は追加だけを行う。
+同じサービスを複数登録すると名前に番号が付く。設定 → Home → 推論サーバーを開き直し、使用するサーバーを選んで接続テストを行う。
+新規登録では画像送信は既定でオン。PC からは --no-images で無効にできる。既存の接続設定は維持し、サーバーへの会話保存は既定でオフ。
+履歴には依頼ごとの API 報告値を入力（in）と出力（out）に分けて記録。内訳のない API は合計（tok）のみ、使用量が不明なら非表示。再送・キャッシュ入力も含み、料金やコンテキスト占有量とは異なる。旧版の通常会話は入力のみ。
+
+画像を添付すると会話画面に約30秒間プレビューを表示する。Esc で閉じる。閉じた直後の500msは Esc による中断を受け付けない。
+
+待機 HUD の IN / OUT は全モデル・全アバターの履歴を依頼開始時刻で集計する。
+24H は直近24時間、1W は直近7日間。K は千、M は百万、G は十億。
+内訳のない履歴がある期間には * を付け、内訳が判明した分だけを合算する。
+内訳が一件も判明しない期間は --、履歴が空なら 0。履歴記録を無効にすると集計は非表示。
+会話の未保存分も集計し、表示のために SD への保存を早めない。
+
+同じ検証失敗が別の変更でも続き、初回失敗までと同量以上を再試行に使った場合、2回目で再確認を促す。使用量が不明なら従来どおり3回目。編集停止は5回目のまま。
+
+~~~sh
+python tools/czterm.py zclaw-server openrouter --key-env OPENROUTER_API_KEY
+python tools/czterm.py zclaw-server custom --url https://example.org/v1/chat/completions --model example
+~~~
+
+指定できるサービスは openai、anthropic、gemini、openrouter、custom。
+独自 URL の末尾に API 名がなければ Chat Completions を補う。鍵なしのローカル接続は custom でキーを空のまま Enter。
+--key-env は実行環境の変数名を指定する。.env ファイルの自動読み込みは行わない。
+
 設定は1件が SD の `/zclaw/servers/名前.json` の1ファイルで、`/zclaw/inference.json` が使用中のものを指す（`{"server":"openai"}`）。
 PC で書いてもよい。名前に使えるのは英数字と `.` `_` `-`。以前のように `inference.json` へ直接書いた設定も使え、設定画面を開くと一覧に移る。
 これらのファイルは配布用イメージに含めない。
@@ -115,7 +190,7 @@ Chat Completions は毎回、会話とツールの結果と画像をすべて送
   指定せず、ほかでは 2048（断られたら指定なしで送り直す）。
 
 会話、ツール定義、推論ループは端末の QuickJS Oxide で管理する。
-開発には `agent.mjs` と同じディレクトリに `progress.mjs` と `sketch.mjs` も必要。
+開発には `agent.mjs` と同じディレクトリに `progress.mjs`、`observation.mjs`、`sketch.mjs` も必要。
 直近32件のツール名・引数・結果を参照し、1〜8手の周期が3周したら
 方針転換を促す。警告の次の推論以降も同じ周期が4周以上続けば中断する。
 判定は各推論のツール一式が終わった時点で行う。表情変更は対象外。
@@ -133,16 +208,15 @@ PC の MCP サーバー、TypeScript、Git、履歴DBのインポートは不要
 
 | ツール | 動作 | 読取専用 |
 | --- | --- | --- |
-| `edit_file` | `.c` は保存と同時に実行し、`run_sketch` と同じ結果を返す（「すべて許可」のとき） | 不可 |
-| `gl_api` | 使える関数の宣言。`words` で絞り込む。書き方の規則は最初の指示に入れてある | 可 |
+| `edit_file` | find は必須。新規だけ空文字。変更した .c は一括編集の末尾で試描 | 不可 |
+| `gl_api` | 使える関数の宣言。`words` で絞り込む。空の words で作画規則も取得 | 可 |
 | `run_sketch` | コンパイルし、画面に出さずに30フレーム描く | 不可 |
 
 `run_sketch` は、コンパイルエラーと実行時エラーなら行と列、描けたら三角形の数、C と V3D の時間、
 printf の出力、最後のフレームを返す。空の画像、頂点の欠落、1フレーム33 msを超えるものは FAIL とする。
-エラーには該当する行の本文と、似た関数名を付ける。同じ絵のままの変更、以前の内容へ戻しただけの変更、2回目以降の PASS も知らせ、5回 PASS したらそれ以上の微調整は断る。
+エラーには該当する行の本文と、似た関数名を付ける。前回合格時からの40×17セルの変化数、以前の内容へ戻しただけの変更、2回目以降の PASS も知らせ、5回 PASS したらそれ以上の微調整は断る。
 5回の PASS、変更なしの再実行の2回目、1ファイル14回の試行のどれかに達したら、次の返答はツールなしで求めて作業を終える（完成の報告とツール呼び出しを同時に返し続けるモデルがあるため）。
-変更した `.c` がすべて PASS するまで完了にしない。既存のファイルを直したときは `show_diff` で差分も見る。
-TS/TSX も変更したときは `run_tests` も必要。
+失敗や未検証でも最終回答を受け付ける。既存のファイルを直したときは `show_diff` で差分も見る。
 
 画像は40x17文字の図として必ず返す（`.` が背景、シェーダーでは黒。文字が最も強い色、行頭の数字が `gl_FragCoord.y`）。画像を読めるモデルなら
 `inference.json` に `"images":true` を加えると、320x170 の PNG も送る。1枚で約220 KBになるため、
@@ -155,8 +229,34 @@ PC では同じエージェントを端末なしで試せる。`node examples/zc
 終わったら、入力欄が空のまま Enter を押すと、動くスケッチを全画面に表示する（Esc で戻る）。F5（Fn+5）でも同じで、こちらはホームでも使える。Ctrl+O は ZCode で開く。
 ソラに見えているのは最後の1フレームの静止画だけ。QEMU には V3D がなく、同じ三角形の線画になる。
 
+### node --test と Observation
+
+[検証器の選択規則と、人が判断する範囲](OBSERVATION.md) を参照。
+
+Oxide と同じビルドの probe.bin を使う。シェルで `cd /wt/lab` の後に `node --test`、
+または `node --test /wt/lab`。SD ディレクトリも指定できる。
+直下の test または *.test に .js/.jsx/.ts/.tsx/.mjs が付くファイルを名前順に最大64件読み、
+仮想エントリから一つの VM で順次実行する。テストファイル名は英数字と _.- で95バイト以内。
+サブディレクトリ探索、ファイルごとの VM 分離、カバレッジは未対応。
+
+```ts
+// total.test.ts
+import test from "node:test";
+import assert from "node:assert/strict";
+import {total} from "./total.js";
+test("negative count", () => { assert.equal(total(120, -2), 0) });
+```
+
+- test、it、同期の describe、beforeEach、afterEach に対応。テスト本体とフックは Promise も待つ。
+- エージェントは JS/TS の変更を1回の推論ごとにまとめ、同じコマンドを別プロセスで実行する。switch/merge は HEAD の変更時に実行する。
+  読取専用では実行せず、毎回承認ではテスト実行も承認を求める。自動実行を伴う編集には作業先のテストを実行できる権限が必要。
+- 直近のツール応答に結果を追記する。r は依頼中の変更番号。GREEN は成功、RED は失敗、EMPTY は0件、SKIPPED は未承認。
+  同じ変更に自動で再試行しない。明示的な `node_test` で再実行できる。実行の上限はエージェント経由で30秒。
+- 固定の TDD 指針はテストを先に書くよう促す。依頼文の語句によるツール制限は行わない。
+  テストの失敗を理由に回答を差し戻さない。履歴の作業完了とテスト合格は別の記録。
 - `App.tsx` と同じ階層の TS/TSX が対象。型照会とコンパイルは ZCode と同じ SDK を使う。
-- `run_tests` は生成した JS を `/sd/zclaw/run<時刻>/App.js` に保存する。
+- `run_tests` は作業先の `App.tsx` を読み、ZCode のプレビューと同じ経路で
+  コンパイルする。生成物は VM に直接渡す。試運転用の SD ディレクトリは作らない。
   `check.json` がなければ起動確認のみ。ある場合は最大10キーを入力し、
   フォーカス、ウィジェット、Canvas 描画命令が最初に一致したフレーム番号を
   `expected.json` と照合する。静止画面の操作向けで動画には非対応。
@@ -178,19 +278,21 @@ wsl -e timeout -k 3 105 python3 examples/zclaw/history_review.py -B /path/to/bui
 ソラ、チャット、開発ループ、生成アプリはすべて QuickJS Oxide 上で動く。
 型検査は tsgo、変換は esbuild が担当する。作業中のソースと依存先は czgitfs の
 同一作業ツリーから直接読み、テスト用の出力は単一の App.js にまとめる。
-カーネルと同じビルドの probe.bin が必要。実機の配置先は /sd/oxide/probe.bin。
+カーネルと同じビルドの probe.bin が必要。A/B 構成の配置先は `/sd/oxide/probe-a.bin` と `/sd/oxide/probe-b.bin`。
 旧版の q.crate と SD 上の TypeScript 5.9.3 は不要。
 
 
-[Oxide のビルド環境](../../lib/oxide/SHELL.md) と TamaGo を準備し、リポジトリ直下で実行する。辞書は手元のものを使い、配布しない。
+[Oxide のビルド環境](../../lib/oxide/SHELL.md) と TamaGo を準備し、リポジトリ直下で実行する。辞書Lは初回に自動取得する。ローカルの辞書も指定できる。
 
 ```sh
 export CROSS=aarch64-linux-gnu-
 b=build/sora
 python3 tools/build.py -B "$b" -j4 --strict -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW -D CZ_IME_SKK
-python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L "$b/zcode.skk"
+# 初回だけDebianのskkdic 20230109から取得し、SHA-256照合後に $b/SKK-JISYO.L を保存。
+# 既存の辞書を使う場合は出力先の前に辞書のパスを指定する。
+python3 apps/zcode/skk_pack.py "$b/zcode.skk"
 python3 examples/zclaw/image.py -B "$b" --emu --no-music --no-firmware --dictionary "$b/zcode.skk" -o "$b/sora.img"
-timeout -k 3s 65s python3 tests/integration/sora.py -B "$b" --dictionary "$b/zcode.skk"
+timeout -k 3s 210s python3 tests/integration/sora.py -B "$b" --dictionary "$b/zcode.skk"
 ```
 
 カーネルとSDのJSランタイムは同時に更新する。設定ファイルを同梱しなければオフラインのデモ応答になる。
@@ -201,21 +303,14 @@ timeout -k 3s 65s python3 tests/integration/sora.py -B "$b" --dictionary "$b/zco
 
 ### 会話から開発へ
 
-作業先が未選択のときは通常の文章をチャットに送る。開発時は `czgit init` と `czgit checkout main radio` でテスト用作業ツリーを準備する。以下は従来の単一ファイル用の例。生成には毎回承認かすべて許可を選ぶ。
+作業先が未選択のときは通常のチャットになる。開発には以下の手順を使う。
 
-- `/jsx radio Orbit --motion` で編集できるJSXを生成。Ctrl+OでZCodeから開き、F5でShapoGFXのCanvasをプレビューする。
-- `/hono radio hello --demo` でNode互換QuickJS用のサーバーを生成。イメージ作成前に `python3 tests/integration/hono_stage.py /path/to/hono-4.12.15/package "$b/hono"` で依存モジュールを準備する。`node /wt/radio/hello.js --test` はループバックの一時ポートでJSONを検証して終了する。通常起動は127.0.0.1の8787番で待機する。
-- `/git` で選択中のファイルの状態を端末内で確認する。`/git 次はどうする？` は状態と質問をWebhookに送る。パスや本文は自動で付けない。
-- `/make` は従来のJavaScript形式。Ctrl+Kで変更を確認できる。
+1. czgit で作業ツリーを用意する。例として `czgit init` と `czgit checkout main radio` を実行する。
+2. Ctrl+W で radio を選び、Shift+Tab で読取専用・毎回承認・すべて許可を切り替える。作業先を選び直すと読取専用に戻る。読み取った内容は推論先に送られる。
+3. 「JSXで跳ねるボールを描いて」「タイトルをSKY COUNTERに変更して」のように文章で依頼する。作成や修正には毎回承認かすべて許可を選ぶ。毎回承認では操作ごとに y / n で答える。
+4. Ctrl+O で ZCode、Ctrl+K で czgit を開く。選択ファイルがあるときはその差分を確認できる。
 
-### 単一ファイルの修正案を確認する旧形式
-
-1. ZCodeで作業ツリーのファイルを保存し、Ctrl+Lでソラに切り替える。Shift+Tab で毎回承認を選ぶ。
-2. `/edit タイトルをSKY COUNTERに変更` のように依頼する。表示されたパスを確認し、`y` で保存済みファイルの全文と依頼を設定中の推論先に送る。秘密情報を含むファイルは送らない。`n` なら送信しない。
-3. 行番号と変更前後を確認する。複数ページの場合は左右キーで移動する。最終ページで `y` を押すと保存、どのページでも `n` で破棄する。元ファイルの内容が送信時と異なる場合は保存を中止する。
-4. Ctrl+OでZCodeに戻り、F5で実行、Ctrl+Kでczgitの差分を確認する。自動実行、ステージ、コミットは行わない。
-
-対象は `/wt/` 配下のUTF-8のJS、MJS、JSX、TS、TSX。パスは半角英数字、ハイフン、アンダースコア、ファイル名のピリオドに対応する。送信前と変更後の上限は各16 KiB。Webhookの `response` は `{"old":"LAP COUNTER","new":"SKY COUNTER"}` のようなJSON文字列を返す。各断片は72 UTF-16コード単位以内。元の文字列が1か所だけに一致する提案を保持する。提案はRAMに1件だけで、別ファイルへの移動や会話の消去で破棄される。
+会話欄のコマンドは `/help` と `/clear`。いずれも Enter で実行する。/clear は会話をリセットし、履歴は残す。
 
 ### OpenRouterの隔離試験
 
@@ -230,14 +325,21 @@ wsl -- pgrep -af qemu-system
 
 `chat` はSKK入力をテスト用中継経由で送信する。`tools` はPC側でモデルの関数呼び出しを検証し、新しいSDで状態確認、Hono生成、HTTP試験、生成ファイルのステージ、状態確認の順に実行する。既存のSDやホストのGitは操作しない。`fixture` は同じ操作を固定入力で試し、APIには接続しない。通常の会話画面からの自動ステージには対応していない。
 
-- ホームでTabを押すと会話画面。Ctrl+Jか変換キーでSKKを開始し、Nihongo → Space → Enterで「日本語」を確定する。さらにEnterで送信。未確定文字がないときに小文字のqでひらがなとカタカナを切り替え、lで英数に戻る。Tabで戻っても返信を受け取れる。長い返信は左右キーで読む。`?` で使い方を表示する。
-- 下の手順でradioを作成したら、会話欄で `/make radio Lap --demo` を実行。外部連携時には `--demo` の代わりに作りたいアプリの説明を書く。生成成功時も自動で編集やステージは行わない。
-- ホームまたは会話画面でCtrl+Oで編集、Ctrl+Kでczgitの確認。zcodeで保存後にCtrl+Lでソラに戻り、`/new Timer --demo` で同じ作業ツリーに追加できる。ファイル名は端末内で保持し、コードを自動送信しない。
+- ホームでTabを押すと会話画面。Ctrl+Jか変換キーでSKKを開始し、Nihongo → Space → Enterで「日本語」を確定する。さらにEnterで送信。送り仮名は先頭を大文字にする。NemuI → 眠い、SamuI → 寒い、KaKu → 書く。候補は自動で出る。古い辞書は skk_pack.py で再生成する。未確定文字がないときに小文字のqでひらがなとカタカナを切り替え、lで英数に戻る。Tabで戻っても返信を受け取れる。長い返信は1行ずつ自動スクロールし、末尾で少し待って先頭から繰り返す。上下キーを押すと手動スクロールに切り替わる。`/help` を入力して Enter を押すと、AIに送信せずに使い方を表示する。
+- 同じ作業先にアプリを追加するときも、会話欄に文章で依頼する。
 - 下書きと最新の返信はRAMに保持する。未確定の変換は画面を離れると取り消す。ホームの「返信を表示」を切っても会話画面からは読める。
 
-ホームの空4種類とポーズ4種類各2枚は `home.bin` にRGB565で収録した。素材変更時は
-`CHROME=/path/to/chromium bun examples/zclaw/launcher-mock/build.mjs --bake` で再生成する。
-会話画面ではB1のリグと動的な空を使用する。
+ホームの `home.bin` は空4種類（RGB565）と、ちびソラのパーツ（乗算済みBGRA）を持つ。
+`bun examples/zclaw/launcher-mock/rig.mjs` で空を維持したまま `Chibi.js` からパーツと
+`apps/launcher/mini_data.h` のローカルキーを再生成する。空も作り直す場合は
+`CHROME=/path/to/chromium bun examples/zclaw/launcher-mock/build.mjs --bake` を使う。
+ファームとSDの `home.bin`、`agent.mjs` は一緒に更新する。古いアトラスの場合、空と吹き出しだけ表示する。
+ホームはJS VMを起動せず、ShapoGFX Rigで姿勢を補間する。足元には承認を通ったツールを2行表示する。
+新着は下から上に流れる。文字列は直近2件のリングバッファに保持し、上に消える行は描画済みのビットマップだけを使う。
+各行はプロンプト記号を含む96pxに収まる文字だけを表示する。英数字6px、日本語12pxの字幅を使い、末尾に省略記号を付けない。
+赤い ! は失敗。「返信を表示」をオフにするとファイル名やコマンドも隠す。詳細は Ctrl+H で確認できる。
+[QEMUでの移行前後の計測](launcher-mock/rig-benchmark.md)に更新頻度・処理時間・メモリ使用量を記載した。
+ソラを選ぶと会話画面では avatar_sora のリグと動的な空を使用する。
 
 ### Windows版Sync-Strataで会話を確認する
 
@@ -265,7 +367,7 @@ SKK入力の「日本語であいさつして」だけを受け付ける。API�
 ### 他のアプリから頼む
 
 `zclaw --say '文'` は会話を送り、`zclaw --ask TREE '文'` は `/wt/TREE` での作業を確認なしの権限で送る。どちらも ZClaw を開く。
-アプリ「できること」（`apps/tour`）の定型文が使う。カーネル内からは `cz_sora_ask()`。
+アプリ「できること」（`apps/tour`）の定型文が使う。`--say` は直前の作業先を解除するため、絵を描いた後の質問も通常の会話として続けられる。カーネル内からは `cz_zclaw_ask()`。
 
 ### 既存のJSをローカルモデルで修正する
 
@@ -346,7 +448,7 @@ args = ["D:/path/to/examples/zclaw/dev_mcp.py", "-B", "/path/to/build/sora"]
 
 ### ソラのタスク履歴
 
-ホームまたはソラで Ctrl+H。上下でタスクを選び、Enter で時系列、左右で全件・会話・変更・検証に切り替える。Enter で詳細、上下でスクロール、Esc で戻る。編集行の K は記録時の差分。Ctrl+K は現在の czgit メニュー、Ctrl+O は ZCode。編集時と内容が違う場合は現在の版への移動を止める。
+分割ホームまたは会話で Ctrl+H。上下でタスクを選び、Enter で時系列、左右で全件・会話・変更・検証に切り替える。Enter で詳細、上下でスクロール、Esc で戻る。編集行の K は記録時の差分。Ctrl+K は現在の czgit メニュー、Ctrl+O は ZCode。編集時と内容が違う場合は現在の版への移動を止める。
 
 「会話履歴をSDに保存」が有効なとき、直接推論の通常会話は16往復または
 未保存256 KiBでまとめて `/sd/zclaw/history.db` に追記する。処理中でないときの

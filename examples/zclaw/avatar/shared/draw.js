@@ -1,8 +1,13 @@
 const {sin,cos,round:R,abs,max,min,sqrt,PI}=Math;
 const W=304,H=104;
 let c,cache,bg;
+// Only two offscreen slots. City and camp rebuild this texture on bind.
+let auxiliary;
+export function stageAtlas(){
+    return auxiliary??(auxiliary=new OffscreenCanvas(W,170));
+}
 export function initStage(){
-    cache=new OffscreenCanvas(W,154);
+    cache=new OffscreenCanvas(W,170); // Rows 154..169 are scratch for clipped chat glyphs.
     bg=cache.getContext("2d");
 }
 function target(ctx){c=ctx}
@@ -25,6 +30,9 @@ function spark(x,y,r,col){
     if(r>2) rect(x-1,y-1,3,3,col);
 }
 const letters={
+    0:[14,17,19,21,25,17,14],5:[31,16,30,1,1,17,14],6:[6,8,16,30,17,17,14],
+    7:[31,1,2,4,8,8,8],8:[14,17,17,14,17,17,14],9:[14,17,17,15,1,2,12],
+    '*':[0,21,14,31,14,21,0],'-':[0,0,0,31,0,0,0],'_':[0,0,0,0,0,0,31],
     2:[14,17,1,2,4,8,31],'?':[14,17,1,6,4,0,4],
     A:[14,17,17,31,17,17,17],B:[30,17,17,30,17,17,30],C:[15,16,16,16,16,16,15],
     D:[30,17,17,17,17,17,30],E:[31,16,16,30,16,16,31],F:[31,16,16,30,16,16,16],
@@ -70,12 +78,9 @@ function poly(x,y,color,p){
 function smile(x,y,r,col){
     for(let i=-r;i<=r;i++)dot(x+i,y+R(0.47*i*i/r),1,col);
 }
-function badge(id,color,b=ink){
-    pill(5,5,21,13,3,color);text(10,8,id,b);
-}
 function mixRGB(a,b,f){
     const g=1-f;
     return R((a>>16)*g+(b>>16)*f)<<16 | R((a>>8&255)*g+(b>>8&255)*f)<<8 |
         R((a&255)*g+(b&255)*f);
 }
-export {W,H,c,target,bg,cache,rect,dot,line,pill,oval,spark,text,cyan,ink,white,orange,brand,poly,smile,badge,mixRGB};
+export {W,H,c,target,bg,cache,rect,dot,line,pill,oval,spark,text,cyan,ink,white,orange,brand,poly,smile,mixRGB};

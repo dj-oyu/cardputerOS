@@ -279,6 +279,7 @@ void cz_smp_stats(cz_smp_stats_t *o)
         o->wakes[c] = w[c].wakes;
         o->busy_us[c] = w[c].busy_us;
     }
+    cz__smp_lent_busy(o->busy_us);
 }
 
 /* ---- shell: cores ----------------------------------------------------------------- */
