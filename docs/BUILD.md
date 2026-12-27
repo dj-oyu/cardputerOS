@@ -13,6 +13,7 @@
 
 Firmware blobs (Raspberry Pi boot firmware, WiFi/Bluetooth firmware) and the weights of the Japanese reading model are **downloaded**, not stored
 in the repository: `python3 tools/fetch_firmware.py` (needs internet once; cached in `tools/cache/`).
+The weights go onto the cards you build, not into the published ones; use `mkimage.py --no-models` for a card you pass on.
 
 On Linux the Arm GNU Toolchain for bare-metal AArch64 also works, as in CI (below): unpack
 `arm-gnu-toolchain-<ver>-x86_64-aarch64-none-elf.tar.xz` from developer.arm.com, put its `bin/` on

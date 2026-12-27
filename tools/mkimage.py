@@ -38,7 +38,8 @@ Other options:
   --size 256M          image size (K/M/G suffix)
   --set key=value      override a settings.ini default (repeatable)
   --authorized-keys F  install F as /system/ssh/authorized_keys
-  --no-models          leave the reading model off the card (--no-firmware does too: no downloads)
+  --no-models          leave the reading model off the card (--no-firmware does too: no downloads).  For cards
+                       that are passed on: the published ones have no weights
   --no-music / --no-apps / --no-firmware / --extra SRC=DEST (copy a host file or dir to the card)
   -o FILE              output image path (--emu)
   --keep               --emu: if the image exists only replace /kernel8.img (slot A) and reset

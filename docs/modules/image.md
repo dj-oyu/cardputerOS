@@ -43,7 +43,8 @@ volume label `CARDPUTER`, 2 KiB clusters at 256 MiB. Mounted by the storage modu
 /music/01-arpeggio.wav 02-chords.flac 03-chiptune.mp3 04-tone440.wav LICENSE.txt
 /apps/<id>.elf            ELF apps from build/<dir>/elfapps (docs/modules/elf.md)
 /apps/data/chimera/chibi-yomi-int4.gguf words.tsv LICENSE-chibi-yomi.txt
-                          the Japanese reading model (group `models`; left out with --no-models or --no-firmware).
+                          the Japanese reading model (group `models`; left out with --no-models or --no-firmware,
+                          and so not in the images that CI publishes).
                           The integration tests' cards have it only with `sd_image(models=True)`
 ```
 

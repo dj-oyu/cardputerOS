@@ -151,7 +151,7 @@ lips, white: soft palate; amber: sound pressure and air). **Tab** changes the sc
 | all | **N** man, woman, child, or the voice of `voice.txt`; **V** the picture at the right (vocal folds, spectrum, spectrogram, tube, vowel map); **B** whole head or mouth and throat; Esc leaves |
 
 It reads English and Japanese: kana, and kanji too when the reading model `chibi-yomi-int4.gguf` (7 MB, with `words.tsv` for English words) or the dictionary
-`ja.dic` (39 MB) is on the card (a new card has the model; [where they come from](modules/chimera.md#speaking-japanese-without-a-pc)). To correct a reading, write it in katakana
+`ja.dic` (39 MB) is on the card (a card you build yourself has the model, the published ones do not; [where they come from](modules/chimera.md#speaking-japanese-without-a-pc)). To correct a reading, write it in katakana
 with its accents: `ワタシノ/コ'エ`. **J** in SPEAK opens the dialog with [SKK](#shared-skk-input) already in hiragana where the
 kernel has it (kanji: begin with a capital, Space); elsewhere the romaji become kana after Enter. Optional files in `/sd/apps/data/chimera`: `phrases.txt` (UTF-8, a phrase
 in each line, added to SPEAK), `readings.txt` (sentences prepared on a PC, kanji too, with the time and the pitch of every sound;

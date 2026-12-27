@@ -28,7 +28,8 @@ and checked against a known size + SHA-256.
              text.  Copied to the card as /system/certs/ca-bundle.pem.
   models/    The Japanese reading model chibi-yomi (4-bit weights, GGUF) with its English words and
              its licence (Apache-2.0), for CHIMERA and `yomi` (lib/nn).  Weights are never
-             committed; tools/mkimage.py copies them to /apps/data/chimera on the card.
+             committed nor published in our images; tools/mkimage.py copies them to
+             /apps/data/chimera on a card you build yourself.
   licenses/  licence texts of the firmware
 
 Usage:
@@ -205,7 +206,7 @@ LICENSE_NOTES = {
     "mozilla-ca": "CA certificates (certs/ca-bundle.pem): Mozilla's root certificate list (certdata.txt) "
                   "as extracted by curl (curl.se/ca), MPL-2.0 (certs/LICENSE-MPL-2.0.txt); data, not code.",
     "chibi-yomi": "Japanese reading model (models/chibi-yomi-int4.gguf, words.tsv): Apache-2.0, Copyright 2026 "
-                  "Sakasegawa (models/LICENSE-chibi-yomi.txt), redistributed unmodified with the licence.",
+                  "Sakasegawa (models/LICENSE-chibi-yomi.txt), for the card you build; not in the published images.",
     "bosch-bsd3": "BMI270 configuration image (bosch/bmi270-config.bin, from Bosch's BMI270_SensorAPI): "
                   "BSD-3-Clause (licenses/LICENSE.bosch-bmi270), redistributed with the notice.",
 }

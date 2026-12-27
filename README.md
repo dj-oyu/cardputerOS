@@ -260,7 +260,8 @@ Screenshots, recordings and logs go to `build/test-artifacts/`.
     as MIT and BSD are allowed.
   - Firmware (the Raspberry Pi boot firmware and the WiFi/Bluetooth firmware) is downloaded by
     `tools/fetch_firmware.py`, and so are the weights of the Japanese reading model chibi-yomi
-    (Apache-2.0); they are not in this repository. Their licences are copied onto the SD card.
+    (Apache-2.0); they are not in this repository, and the
+    weights are not in the published images either. Their licences are copied onto the SD card.
 
 ## License
 

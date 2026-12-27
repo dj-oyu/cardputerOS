@@ -7,6 +7,8 @@
 #
 # Toolchain: the Arm GNU Toolchain for bare-metal AArch64 (aarch64-none-elf), pinned by version
 # and SHA-256. Firmware blobs: tools/fetch_firmware.py (pinned, SHA-256 checked).
+# What is published here has no model weights (--no-models): Apache-2.0 is not among the licences
+# of AGENTS.md. Whoever builds a card gets them from their source.
 name: build
 
 on:
@@ -71,7 +73,7 @@ jobs:
           key: firmware-${{ hashFiles('tools/fetch_firmware.py') }}
 
       - name: Firmware
-        run: python3 tools/fetch_firmware.py
+        run: python3 tools/fetch_firmware.py --only boot,wifi,bt,imu,fonts,certs,licenses
 
       - name: Kernel (--strict, and no compiler warnings)
         shell: bash
@@ -83,7 +85,7 @@ jobs:
           fi
 
       - name: SD card
-        run: python3 tools/mkimage.py --release -B build/ci -o build/release
+        run: python3 tools/mkimage.py --release --no-models -B build/ci -o build/release
 
       - name: SDK, and apps built with it the way an app's author would
         shell: bash
