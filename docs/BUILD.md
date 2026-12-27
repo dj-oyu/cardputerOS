@@ -58,7 +58,7 @@ Its README is [sdk/README.md](../sdk/README.md); how the apps are loaded is in
 builds an app without an SDK.
 
 Apps in the tree are modules with `"elfapp": true` in their `module.json` (`sdk/examples/hello`, `apps/bambuddy`,
-`apps/v3dbench`): `tools/build.py` puts them into `build/<dir>/elfapps/`, `mkimage.py` onto the card.
+`apps/chimera`, `apps/v3dbench`): `tools/build.py` puts them into `build/<dir>/elfapps/`, `mkimage.py` onto the card.
 
 ## SD card images
 

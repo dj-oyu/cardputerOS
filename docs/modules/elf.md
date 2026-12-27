@@ -223,7 +223,7 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
 * `run_all.py -k elf_window_full` (`elf_full.c`): an app that covers the monitor (`cz_ui_set_window_full`) with a screen of
   its proportions (`cz_ui_set_reflow`), unplugged and plugged in again.
 * `tests/host/elf/test_gpu.c`: every check of `gpu.c` over a pretended driver, as QEMU has no V3D: there the calls end at
-  "no such device". `run_all.py -k more-apps` starts Bambuddy and the V3D bench.
+  "no such device". `run_all.py -k more-apps` starts Bambuddy, CHIMERA and the V3D bench.
 * CI builds the SDK of every run and builds `examples/hello` (compared with `tools/build.py`'s) and a
   `czapp.py new` project with it, with GCC 15.2 found by the make rules.
 
