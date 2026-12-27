@@ -92,6 +92,32 @@ def test_mkupdate():
     variant("magic.czu", b"NOTCZUPD" + data[8:], "not")
     variant("short.czu", data[:100], "short")
 
+    paired = os.path.join(OUT, "paired.img")
+    compiler = os.path.join(OUT, "probe.bin")
+    output = os.path.join(OUT, "pair.czu")
+    tool_bytes = bytes(range(256)) * 257
+    image = bytearray(fake_kernel(paired))
+    # The marker straddles both the scanner window and the read boundary.
+    marker = b"CZTOOL2\0" + hashlib.sha256(tool_bytes).digest()
+    image[65534:65534 + len(marker)] = marker
+    with open(paired, "wb") as f:
+        f.write(image)
+    with open(compiler, "wb") as f:
+        f.write(tool_bytes)
+    mkupdate.make_package(paired, output, probe=compiler)
+    check(mkupdate.read_package(output)["probe_size"] == len(tool_bytes), "compiler size")
+    check(c_ok(output)[0], "C accepts a paired image")
+    pair = open(output, "rb").read()
+    variant("bad-tool.czu", pair[:-1] + b"x", "checksum")
+    variant("short-tool.czu", pair[:-1], "incomplete")
+    variant("missing-tool.czu", mkupdate.make_header(image, mkupdate.image_info(image)) + image, "marker")
+    try:
+        mkupdate.make_package(paired, output, probe=paired)
+    except mkupdate.PackageError:
+        pass
+    else:
+        check(False, "packaging a mismatched tool succeeded")
+
     # mkupdate refuses kernels without (stamped) build ids
     k0 = os.path.join(OUT, "unstamped.img")
     fake_kernel(k0, build="0" * 16)
@@ -187,6 +213,26 @@ def test_mbr_offset():
     check(czfw.partition_offset(p) == 2048 * 512, "czfw: MBR partition offset")
 
 
+def test_commit_status():
+    import czterm
+    from unittest.mock import Mock, patch
+    want = "00112233445566ff"
+    port = Mock()
+    def status(state, build=want):
+        return 0, f"running: CardputerOS 0.1, build {build}, slot B\nstate:   {state}\n"
+    port.run.side_effect = [status("trial"), status("committed")]
+    with patch.object(czterm.time, "sleep"):
+        check("committed" in czterm.wait_update_commit(port, want), "wait for pair commit")
+    for result in (status("failed"), status("committed", "1234567890abcdef")):
+        port.run.side_effect = [result]
+        try:
+            czterm.wait_update_commit(port, want)
+            check(False, "reject failed or wrong build")
+        except czterm.CzError:
+            pass
+
+
+test_commit_status()
 pkg = test_mkupdate()
 test_ostxt()
 test_usbupdate(pkg)

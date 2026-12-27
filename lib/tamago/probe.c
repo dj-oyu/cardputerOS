@@ -1,3 +1,4 @@
+#include <cz/update.h>
 #ifdef CZ_SELFTEST_TAMAGO
 #include <cz/board.h>
 #include <cz/crypto.h>
@@ -767,7 +768,7 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
     cz_file_t *f;
 #ifdef CZ_SELFTEST_ESBUILD
 #ifdef CZ_OXIDE_SHELL
-    const char *hw_image = "/sd/oxide/probe.bin";
+    const char *image = cz_update_probe_path(0);
 #elif defined(CZ_OXIDE_CZC)
     const char *hw_image = "/sd/czc/probe.bin";
 #else
@@ -782,7 +783,9 @@ static int run_probe(cz_tty_t *tty, int argc, char **argv,
 #else
     const char *hw_image = "/sd/go-time.bin";
 #endif
+#ifndef CZ_OXIDE_SHELL
     const char *image = cz_platform() == CZ_PLATFORM_HW ? hw_image : "/sd/probe.bin";
+#endif
     if (cz_open(image,CZ_O_RDONLY,&f)) {
 #ifdef CZ_OXIDE_CZC
         if (building) cz_tty_puts(tty,"Cache miss. Missing compiler on SD.");

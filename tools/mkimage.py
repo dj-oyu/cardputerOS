@@ -167,12 +167,14 @@ def oxide_tool(kernel, build_dir):
     """The kernel pins the exact compiler including its built-in JS modules."""
     with open(kernel, "rb") as f:
         data = f.read()
-    tag = b"CZTOOL1\0"
-    _, sep, tail = data.partition(tag)
-    if not sep:
+    try:
+        _, expected = mkupdate.compiler_id(data)
+    except mkupdate.PackageError as e:
+        die(str(e))
+    if not expected:
         return None
     tool = os.path.join(build_dir, "gen", "lib_tamago", "probe.bin")
-    if tag in tail or not os.path.isfile(tool) or bytes.fromhex(sha256(tool)) != tail[:32]:
+    if not os.path.isfile(tool) or bytes.fromhex(sha256(tool)) != expected:
         die(f"missing or mismatched Oxide compiler: {tool}")
     return tool
 
@@ -235,17 +237,20 @@ def stage(root, kernel, args, firmware_required):
         if len(tracks) < 4:
             warnings.append("some music tracks were skipped (no FLAC/MP3 encoder)")
 
+    slot_tool = args.oxide_tool and args.paired
     for ex in args.extra:
         if "=" not in ex:
             die(f"--extra expects SRC=DEST, got {ex!r}")
         src, dst = ex.split("=", 1)
+        if slot_tool and dst.lstrip("/") == "probe.bin":
+            dst = "oxide/probe-a.bin"
         dst = os.path.join(root, dst.lstrip("/"))
         if os.path.isdir(src):
             shutil.copytree(src, dst, dirs_exist_ok=True)
         else:
             copy(src, dst)
     if args.oxide_tool:
-        dest = "probe.bin" if args.emu else "oxide/probe.bin"
+        dest = "oxide/probe-a.bin" if slot_tool else ("probe.bin" if args.emu else "oxide/probe.bin")
         target = os.path.join(root, dest)
         if os.path.exists(target):
             if sha256(target) != sha256(args.oxide_tool):
@@ -355,6 +360,8 @@ def main():
     if not os.path.exists(kernel):
         die(f"{kernel} not found - build first: python3 tools/build.py -B {args.build_dir}")
     args.oxide_tool = oxide_tool(kernel, args.build_dir)
+    with open(kernel, "rb") as f:
+        args.paired = mkupdate.compiler_id(f.read())[0] == 2
     ver = version()
 
     if args.emu:
@@ -363,7 +370,10 @@ def main():
         out = args.output or os.path.join(args.build_dir, "sd.img")
         if args.keep and os.path.exists(out):
             if args.oxide_tool:
-                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", args.oxide_tool, "::/probe.bin"])
+                if args.paired and sd_list(out, "/oxide") is None:
+                    run(["mmd", "-i", _spec(out), "::/oxide"])
+                dest = "::/oxide/probe-a.bin" if args.paired else "::/probe.bin"
+                run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", args.oxide_tool, dest])
             run(["mcopy", "-i", _spec(out), "-o", "-Q", "-m", kernel, "::/kernel8.img"])
             for app in built_apps(args.build_dir):
                 if sd_list(out, "/apps") is None:
@@ -401,7 +411,7 @@ def main():
     produced = [zpath]
     try:
         upath = os.path.join(outdir, f"cardputeros-{ver}-update.czu")
-        mkupdate.make_package(kernel, upath)
+        mkupdate.make_package(kernel, upath, probe=args.oxide_tool if args.paired else None)
         produced.append(upath)
     except mkupdate.PackageError as e:
         warns.append(f"no update package: {e}")

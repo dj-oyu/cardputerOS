@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -296,8 +297,11 @@ if tsgo:
         add_checkpoints("printer", "Printer", "func (p *Printer) emitStatement(node *ast.Statement)", "p")
         sources.append("emit.go")
     mod = (out / "probe.mod").resolve()
+    def replacement(path):
+        return json.dumps("./" + path.relative_to(out.resolve()).as_posix() if oxide else path.as_posix())
+
     mod.write_text((tsgo_deps.MOD / "tsgo.mod").read_text() +
-                   f'\nreplace {name} => {json.dumps(module.as_posix())}\n')
+                   f'\nreplace {name} => {replacement(module)}\n')
     mod.with_suffix(".sum").write_bytes((tsgo_deps.MOD / "tsgo.sum").read_bytes())
     flags = ["-mod=readonly", f"-modfile={mod}", "-tags=tsgo,tscheck" if check else "-tags=tsgo"]
     if oxide:
@@ -374,7 +378,7 @@ if tsgo:
         em.write_text(em.read_text().replace("go 1.13", "go 1.27"))
         with mod.open("a") as f:
             print("require github.com/evanw/esbuild v0.25.12", file=f)
-            print("replace github.com/evanw/esbuild => " + json.dumps(es.as_posix()), file=f)
+            print("replace github.com/evanw/esbuild => " + replacement(es), file=f)
         flags[-1] = "-tags=tsgo,tscheck,czesbuild,czoxide"
         sources.extend(["oxide_hints.go", "oxide_editor.go"])
     else:
@@ -382,8 +386,19 @@ if tsgo:
 ldflags = f"-T {base+65536:#x} -R 0x1000"
 if "-DCZ_OXIDE_SHELL" in sys.argv:
     ldflags += " -X main.shellBundle=1"
+cwd = Path("lib/tamago")
+if oxide:
+    # Go records local replacements even with -trimpath. Keep both sides of
+    # each replace inside the generated module, independent of checkout/-B.
+    for src in sources:
+        shutil.copyfile(cwd / src, out / src)
+    shutil.copytree(cwd / "goos", out / "goos", dirs_exist_ok=True)
+    shutil.copyfile(mod, out / "go.mod")
+    (out / "go.sum").write_bytes(mod.with_suffix(".sum").read_bytes())
+    flags = ["-trimpath", *(x for x in flags if not x.startswith("-modfile="))]
+    cwd = out
 subprocess.run([go, "build", "-p", "4", "-buildvcs=false", *flags, "-ldflags", ldflags,
-                "-o", elf.resolve(), *sources], cwd="lib/tamago", env=env, check=True)
+                "-o", elf.resolve(), *sources], cwd=cwd, env=env, check=True)
 cross = os.environ.get("CROSS", "aarch64-elf-")
 def inspect(*cmd):
     return subprocess.check_output([cross + cmd[0], *cmd[1:], elf], text=True)
@@ -423,7 +438,7 @@ header = f"""#define PROBE_BASE 0x{base:x}ul
 #define ARENA_SIZE {arena}u
 #ifdef CZ_OXIDE_SHELL
 static const struct {{ char tag[8]; u8 hash[32]; }} compiler_id =
-    {{"CZTOOL1", {{{','.join(map(str, digest))}}}}};
+    {{"CZTOOL2", {{{','.join(map(str, digest))}}}}};
 #define expected compiler_id.hash
 #else
 static const u8 expected[32] = {{{','.join(map(str, digest))}}};

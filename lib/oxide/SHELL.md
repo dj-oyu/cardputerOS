@@ -13,9 +13,31 @@ Oxide だけで実行する。-D CZ_NODE と -D CZ_TYPESCRIPT も同じ構成を
 JS を指定しない基本構成は変更しない。CZ_ZCLAW も同じエンジンを使用する。QuickJS-NG の切替オプションは廃止した。
 tools/mkimage.py はカーネル内のハッシュを照合し、一致したコンパイラを自動配置する。
 SD に配置するコンパイラは同じビルドの gen/lib_tamago/probe.bin。
-実機は /sd/oxide/probe.bin、QEMU は /sd/probe.bin を使う。
+実機と QEMU ともに A は /sd/oxide/probe-a.bin、B は /sd/oxide/probe-b.bin を使う。
 実行時にカーネルがイメージのダイジェストを照合する。
 実機用 SD では同じビルドの licenses と esbuild.LICENSE.md も /sd/oxide/licenses に配置する。
+
+### TamaGo image mismatch の切り分け
+
+`czterm.py update` は `mkupdate.py` でカーネルとコンパイラを同梱する。試験起動中は `os.txt` の切り替え前から試験側のコンパイラを読む。ロールバック時は以前の組に戻る。旧版から初回更新するときは [更新形式の移行手順](../../docs/modules/update.md#oxide) を参照する。
+
+`sdroot` には以前の SD 作成時のコピーが残り得る。次のコマンドでビルド先のファイルを検証できる。
+
+```sh
+python3 -c 'import sys; sys.path.insert(0, "tools"); import mkimage; print(mkimage.oxide_tool("build/zclaw/kernel8.img", "build/zclaw"))'
+```
+
+パスが出力されたらそのファイルがカーネル内の `CZTOOL2` の SHA-256 と一致する。`None` はタグのない構成。照合エラー時は同じビルド先の生成物を確認する。実機の `lib/tamago/probe.c` はサイズ、読み込み、ハッシュ照合、ファイルを閉じる処理の失敗を同じメッセージで報告する。
+
+2026-12-27 の D3 検証では Go 1.27.5 のまま、試験カーネルが要求したコンパイラは `6f92363d…`、古い `sdroot` は `2e914714…` だった。PC 上で出力先だけ変えて比較した結果を示す。ハッシュは先頭8桁。
+
+| Worker 有効のビルド条件 | 出力先1 | 出力先2 |
+| --- | --- | --- |
+| 通常 | b084b6ec | eca54278 |
+| Go の `-trimpath` を追加 | c9759d88 | e001bfd2 |
+| さらに生成先でビルドし、`go.mod` の依存先を `./deps/…` に統一 | e9a8ade1 | e9a8ade1 |
+
+最後の条件では Worker 無効でも両方が `91a6d157…` となり、それぞれの組で全バイト一致した。`-trimpath` だけでは esbuild と typescript-go の `replace` にある絶対パスがビルド情報に残る。現在の Oxide 通常ビルドは最後の条件を採用している。Worker の有無など構成による違いは残るため、配布時には同じビルドの組を使う。
 
 - node -e は SD のコンパイラでメモリ上の ES モジュールを生成。node /sd/file.ts は tsgo と esbuild を使い、
   依存ファイルを検証した CZC1 を実行する。単独版の出力は IIFE で、

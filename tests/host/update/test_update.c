@@ -124,7 +124,7 @@ static void test_package(void)
     h2[0] = 'X';
     CHECK_EQ(czu_parse_header(h2, sizeof(h2), &h), CZU_ERR_MAGIC);
     memcpy(h2, hdr, sizeof(h2));
-    h2[CZU_OFF_FORMAT] = 2;
+    h2[CZU_OFF_FORMAT] = 3;
     resum(h2);
     CHECK_EQ(czu_parse_header(h2, sizeof(h2), &h), CZU_ERR_FORMAT);
     memcpy(h2, hdr, sizeof(h2));
@@ -342,9 +342,22 @@ static int check_file(const char *path)
         static u8 buf[65536];
         upd_img_init(c);
         fseek(f, (long)h.header_size, SEEK_SET);
-        while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+        while (c->pos < h.image_size) {
+            u64 left = h.image_size - c->pos;
+            n = fread(buf, 1, left < sizeof(buf) ? (size_t)left : sizeof(buf), f);
+            if (!n) break;
             upd_img_update(c, buf, n);
+        }
         r = upd_img_finish(c, &h, NULL);
+        if (!r && h.probe_size) {
+            cz_sha256_ctx sha;
+            u8 sum[32];
+            cz_sha256_init(&sha);
+            while ((n = fread(buf, 1, sizeof(buf), f)) > 0)
+                cz_sha256_update(&sha, buf, n);
+            cz_sha256_final(&sha, sum);
+            if (memcmp(c->tool_sha, sum, 32)) r = CZU_ERR_HASH;
+        }
         free(c);
     }
     fclose(f);

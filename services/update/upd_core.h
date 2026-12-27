@@ -9,6 +9,8 @@
 /* ---- package header (256 bytes, little endian) ---------------------------------- */
 #define CZU_MAGIC        "CZUPDATE"
 #define CZU_FORMAT       1u
+#define CZU_WITH_PROBE   2u
+#define CZU_PROBE_MAX    (64u * 1024 * 1024)
 #define CZU_HDR_SIZE     256u
 #define CZU_HDR_MAX      4096u            /* future headers may grow up to this        */
 #define CZU_HDR_SUM_OFF  224u             /* SHA-256 of bytes [0, 224) is stored here   */
@@ -19,7 +21,7 @@
 
 /* header field offsets */
 #define CZU_OFF_MAGIC     0     /* char[8]  "CZUPDATE"                                  */
-#define CZU_OFF_FORMAT    8     /* u32      1                                           */
+#define CZU_OFF_FORMAT    8     /* u32      1 or 2                                      */
 #define CZU_OFF_HDRSIZE   12    /* u32      256                                         */
 #define CZU_OFF_FLAGS     16    /* u32      0 (reserved)                                */
 #define CZU_OFF_TYPE      20    /* u32      CZU_IMAGE_KERNEL                            */
@@ -30,7 +32,7 @@
 #define CZU_OFF_BUILD     128   /* char[24] 16 hex digits + NUL                         */
 #define CZU_OFF_VERFULL   152   /* char[56] "CardputerOS 0.2 (Dec 19 2026 12:00:00)"    */
 #define CZU_OFF_CREATED   208   /* i64      unix seconds                                */
-/*                        216      u8[8]    reserved (0)                                */
+#define CZU_OFF_PROBE    216    /* u64 appended compiler bytes (format 2) */
 /*                        224      u8[32]   SHA-256 of bytes 0..223                     */
 
 enum {
@@ -41,7 +43,7 @@ enum {
     CZU_ERR_BOARD,          /* package for another board                   */
     CZU_ERR_TYPE,           /* unknown image type                          */
     CZU_ERR_SIZE,           /* implausible image size                      */
-    CZU_ERR_TRUNCATED,      /* file shorter / longer than header + image   */
+    CZU_ERR_TRUNCATED,      /* file length differs from header + payload   */
     CZU_ERR_BUILD,          /* bad build id in the header                  */
     CZU_ERR_HASH,           /* image SHA-256 mismatch                      */
     CZU_ERR_IMAGE,          /* image is not a CardputerOS kernel           */
@@ -52,7 +54,7 @@ const char *czu_strerror(int err);   /* positive CZU_ERR_* */
 
 typedef struct {
     u32  format, header_size, flags, image_type;
-    u64  image_size;
+    u64  image_size, probe_size;
     u8   image_sha256[32];
     char board[33];
     char version[33];
@@ -64,7 +66,7 @@ typedef struct {
 /* Parse + validate a header (buf holds at least min(len, CZU_HDR_SIZE) bytes).
  * Returns 0 or a CZU_ERR_*. */
 int  czu_parse_header(const u8 *buf, size_t len, czu_header_t *out);
-/* File size must be exactly header_size + image_size. */
+/* File size must be exactly header_size + image_size + probe_size. */
 int  czu_check_size(const czu_header_t *h, u64 file_size);
 /* Build a header (host tools/tests; the kernel never writes packages). */
 void czu_make_header(u8 out[CZU_HDR_SIZE], u64 image_size, const u8 sha[32], const char *version,
@@ -80,6 +82,8 @@ typedef struct {
     u8   head[64];
     u8   tail[UPD_SCAN_TAIL];
     size_t ntail;
+    int  tool_version;        /* 1: shared legacy compiler, 2: per-slot */
+    u8   tool_sha[32];
     int  nmarkers;             /* valid "CZBUILDID=<16 hex>\0" markers seen */
     char build[17];            /* the first one                             */
     char version_full[57];     /* "CardputerOS x.y (...)"                   */

@@ -17,8 +17,8 @@ Owner: apps agent. Paths: `apps/launcher/**`, `apps/settings/**`, `apps/files/**
 The JavaScript and TypeScript profiles (`-D CZ_NODE` or `-D CZ_TYPESCRIPT`)
 select tsgo, esbuild and QuickJS Oxide together. The base OS remains opt-in.
 Use a separate build directory. The SD image builder verifies the bundled
-toolchain against the digest in the kernel. A kernel-only update also needs
-the matching `gen/lib_tamago/probe.bin` at `/sd/oxide/probe.bin` on hardware.
+toolchain against the digest in the kernel. The update packager includes the matching
+compiler from the same build directory.
 See [Oxide setup and tests](../../lib/oxide/SHELL.md).
 
 Use the [TamaGo dependencies](../../lib/tamago/README.md) for tsgo and esbuild.
@@ -222,7 +222,7 @@ staging the cache. Each hover or definition lookup runs on the existing
 checker thread, validates the cache again and releases it before returning.
 The compiler uses the shared Node and UI declarations. Cache files use
 the `.oxc` extension. The SD image builder places the compiler at
-`/sd/probe.bin` on QEMU and `/sd/oxide/probe.bin` on hardware.
+`/sd/oxide/probe-a.bin`. Updates select the matching A/B compiler on QEMU and hardware.
 
 Ctrl+M → Settings → Inlay hints saves one of four values in `zcode.inlays`.
 Off (default) skips the index request. Inline adds gray type text to layout

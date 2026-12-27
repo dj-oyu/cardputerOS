@@ -377,6 +377,22 @@ def connect(a, wait=None):
     return Port(a.port, a.wait if wait is None else wait, log=lambda s: print(s, file=sys.stderr))
 
 
+def wait_update_commit(p, want):
+    # update.commit_s allows up to 300 s, then the slot is read back.
+    deadline = time.monotonic() + 360
+    while True:
+        st, us = p.run("update status", 60.0)
+        state = re.search(r"^state:\s+(\w+)", us, re.M)
+        running = re.search(r"^running: .*?build ([0-9a-f]{16})", us, re.M)
+        if st or not state or (want and (not running or running[1] != want)):
+            raise CzError(f"cannot confirm the requested build\n{us}")
+        if state[1] == "committed":
+            return us
+        if state[1] != "trial" or time.monotonic() >= deadline:
+            raise CzError(f"update did not commit\n{us}")
+        time.sleep(1)
+
+
 def cmd_update(a):
     img = a.file
     tmpdir = tempfile.mkdtemp(prefix="czterm")
@@ -386,9 +402,12 @@ def cmd_update(a):
         czu = os.path.join(tmpdir, "remote.czu")
         subprocess.run([sys.executable, os.path.join(ROOT, "tools/mkupdate.py"), "-k", img, "-o", czu],
                        check=True, stdout=subprocess.DEVNULL)
-    blob = open(czu, "rb").read()
-    m = re.search(rb"CZBUILDID=([0-9a-f]{16})", blob)
-    want = m.group(1).decode() if m else None
+    import mkupdate
+    try:
+        package = mkupdate.read_package(czu)
+    except (OSError, mkupdate.PackageError) as e:
+        raise CzError(str(e)) from e
+    want = package["build"]
     p = connect(a)
     st, out = p.run("version")
     print(out.strip())
@@ -402,10 +421,11 @@ def cmd_update(a):
         time.sleep(3)
         p = Port(a.port, 120.0)
         p.run("version", 30.0)
-    p.put(czu, "/sd/remote-update.czu")
+    install_timeout = 120.0 + package["probe_size"] / (128 * 1024)
+    p.put(czu, "/sd/remote-update.czu", timeout=install_timeout)
     p.write(b"update apply /sd/remote-update.czu\r")
     try:
-        _, text = p.read_until(re.compile(rb"Rebooting into the new version|update: [^\r\n]+\r\n"), 120.0)
+        _, text = p.read_until(re.compile(rb"Rebooting into the new version|update: [^\r\n]+\r\n"), install_timeout)
         txt = ANSI.sub(b"", text).decode("utf-8", "replace")
         if "Rebooting" not in txt:
             raise CzError("install failed:\n" + txt.strip())
@@ -434,13 +454,8 @@ def cmd_update(a):
     if want and running and running.group(1) != want:
         st, us = p.run("update status")
         raise CzError(f"running {running.group(1)}, not the new {want} (trial boot failed?)\n{us}")
-    print("waiting for the commit (~10 s healthy)...")
-    for _ in range(30):
-        st, us = p.run("update status", 10.0)
-        if "state:   committed" in us or "state: committed" in us:
-            break
-        time.sleep(1)
-    print(us.strip())
+    print("waiting for the trial boot to commit...")
+    print(wait_update_commit(p, want).strip())
     p.run("rm /sd/remote-update.czu")
     return 0
 

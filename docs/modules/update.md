@@ -51,12 +51,45 @@ inside `[all]` (CM0 sees `[cm0]`, `[pi02]`, `[pi0w]`, `[pi0]`, not `[pi3]`). Car
 A/B updates are migrated on the first install: `os.txt` (slot A) is written first, then
 `[all]` + `include os.txt` is appended to `config.txt` (there the last `kernel=` wins).
 
+## Oxide
+
+`mkimage.py` installs slot A. `mkupdate.py` packages the compiler from
+`gen/lib_tamago/probe.bin` beside the kernel's build outputs. For a detached
+kernel pass `--probe PATH`. Format 2 appends the compiler after the kernel.
+The kernel contains `CZTOOL2`, a NUL and the 32-byte SHA-256 digest of that
+compiler. The updater checks the package before overwriting the inactive
+slot, reads both files back, and checks the selected pair before commit
+and rollback. Both QEMU and hardware use these paths on the card.
+
+| Slot | Kernel | Compiler |
+|---|---|---|
+| A | `/kernel8.img` | `/oxide/probe-a.bin` |
+| B | `/kernel8b.img` | `/oxide/probe-b.bin` |
+
+The boot slot selects the compiler, including during tryboot while `os.txt`
+still selects the previous slot. No compiler copy is needed on fallback.
+Keep the old shared compiler in place for any legacy `CZTOOL1` kernel.
+
+**First upgrade from a format-1-only updater.** Use a fresh card made by
+the current `mkimage.py`, or first install and commit a non-Oxide build
+with the new updater as a format-1 package. Then apply the paired package.
+The bridge build occupies the rollback slot after this migration.
+
+Run the end-to-end test from the repository root with the Oxide dependencies
+and TamaGo toolchain installed. The scratch directory holds the card and logs.
+
+```sh
+python3 tools/build.py -B build/pair-a --oxide -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW -D CZ_IME_SKK
+python3 tools/build.py -B build/pair-b --oxide -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW -D CZ_IME_SKK -D CZ_OXIDE_WORKERS -D CZ_TEST_PANIC_ON_BOOT
+timeout -k 6s 380s python3 tests/integration/oxide_update.py build/pair-a build/pair-b build/pair-qa
+```
+
 ## Package format (`.czu`, little endian)
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 8 | magic `CZUPDATE` |
-| 8 | 4 | format = 1 |
+| 8 | 4 | format = 1 (kernel only) or 2 (kernel and compiler) |
 | 12 | 4 | header size = 256 (≤ 4096, multiple of 16; the image starts here) |
 | 16 | 4 | flags = 0 |
 | 20 | 4 | image type = 1 (`kernel8.img`) |
@@ -67,9 +100,10 @@ A/B updates are migrated on the first install: `os.txt` (slot A) is written firs
 | 128 | 24 | build id (16 hex) |
 | 152 | 56 | `CardputerOS 0.2 (Dec 19 2026 12:00:00)` |
 | 208 | 8 | creation time (unix) |
+| 216 | 8 | compiler size (zero in format 1, 1 byte .. 64 MiB in format 2) |
 | 224 | 32 | SHA-256 of bytes 0..223 (header checksum) |
 
-The device checks: header checksum, board, type, sizes, file size = header + image, image
+The device checks: header checksum, board, type, sizes, file size = header + image + compiler, image
 SHA-256 (streamed), exactly one `CZBUILDID=<16 hex>` marker equal to the header's build id, a
 `CardputerOS x.y (...)` string, and an aarch64 `Image` header if present. Errors are reported in
 plain words ("checksum mismatch (copy it again)", "package for another device", ...).
