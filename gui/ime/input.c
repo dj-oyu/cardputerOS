@@ -14,6 +14,13 @@ void cz_ime_close(cz_ime_t **ctx)
     *ctx = NULL;
 }
 
+void cz_ime_start(cz_ime_t **ctx)
+{
+    const cz_key_event_t on = { .code = CZ_KEY_HENKAN, .action = CZ_KEY_PRESSED };
+    char out[CZ_IME_CAP];
+    cz_ime_filter(ctx, &on, out);
+}
+
 int cz_ime_filter(cz_ime_t **ctx, const cz_key_event_t *key, char out[CZ_IME_CAP])
 {
     if (key->action == CZ_KEY_RELEASED || cz_key_is_modifier(key->code))

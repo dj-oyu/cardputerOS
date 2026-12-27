@@ -291,7 +291,7 @@ SYS(ui_input)
         return -CZ_ENOMEM;
     i64 r = copy_str(p, b, a[2], cap);
     if (r >= 0) {
-        r = cz_ui_input(title, prompt, b, cap, a[4] != 0);
+        r = a[5] ? cz_ui_input_kana(title, prompt, b, cap) : cz_ui_input(title, prompt, b, cap, a[4] != 0);
         if (r >= 0 && copy_out(p, a[2], b, strlen(b) + 1) < 0)
             r = -CZ_EINVAL;
     }
