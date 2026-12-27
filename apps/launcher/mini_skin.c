@@ -256,7 +256,7 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
         {0,-12,17,0,-13,type?21:18,0},
         {0,12,type?21:18,0,13,17,0}
     };
-    const bool hands=skin!=SKIN_D3 && skin!=SKIN_C4 && (skin==SKIN_A2 || type);
+    const bool hands=skin==SKIN_A2 || (type && skin!=SKIN_C1 && skin!=SKIN_C4 && skin!=SKIN_D3);
     if (!cz_shapo_rig_pose(rig,&r[0][0],hands?4:2,f)) return;
     int x=r[0][7],y=r[0][8],wave=(int)(6*f)-3,sway=(int)(4*f)-2;
     // Smooth the silhouette, keeping one-pixel highlights sharp.
