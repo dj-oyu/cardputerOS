@@ -175,6 +175,27 @@ cat /sd/apps/data/v3dbench/result.txt
 
 Files `*.app` in `/sd/apps` belong to an older app format that is gone; delete them.
 
+### Web
+
+In kernels built with `--web` ([how](modules/web.md)). Shows web pages and pages on the card (`/sd/...`), without forms or cookies.
+Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). Many large sites use more of a browser than there is: they are shown, but their buttons may do nothing.
+
+| Key | Does |
+|---|---|
+| **G** | type an address (`example.com` is taken as https, an address by number as http) |
+| **Left / Right** | choose the previous / next link (its address is on the bottom line) or button |
+| **Enter** | open the chosen link, press the chosen button |
+| **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
+| **I** | load the pictures of the page |
+| **R** | load the page again |
+| **Esc** | stop loading; else the page before, and from the first page out of the app |
+
+A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
+`web.script_mb` (their memory, default 64).
+
+With a mouse: click a link or button, turn the wheel, back button. `web ADDRESS` in the shell opens a page. Japanese pages need a font on the card
+(`/sd/system/fonts/`, setting `font.cjk`).
+
 ### Shader Lab
 
 A torus, sphere or cube drawn with programmable shaders: standard, toon, wood, lava, metal and water.
@@ -1837,6 +1858,10 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_rssi` | 0 | show the WiFi signal in dBm next to the bars in the status bar (Settings > Display > *WiFi signal in dBm*) |
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
+| `web.memory_mb` | 128 | memory the [Web](#web) app's renderer may use, 8-320 MB |
+| `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
+| `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
+| `web.script_mb` | 64 | memory for them, 4-128 MB |
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
 | `usb.host` | 1 | USB host mode (wired LAN, USB-A) when the USB switch is on Host at boot |
 | `camera.photo_size` | 0 | Camera app photo size: 0 = full (1280x960), 1 = half, 2 = quarter (the app's **Tab** key) |

@@ -19,7 +19,7 @@ typedef struct {
     node_view_t *view;
     node_io_t io;
     const char *input;
-    bool literal, prepare, stopped, reading, exiting;
+    bool literal, prepare, stopped, reading, exiting, page;
     int argc, exit_code;
     size_t limit, live, peak, stack_floor;
     u8 allocations;
@@ -122,8 +122,15 @@ static void retire_code(launch_t *r)
     r->code_cap = 0;
 }
 
+#ifdef CZ_WEB
+int web_js_poll(void);      /* lib/web/js.c */
+#endif
+/* Compiled loops call this directly, the interpreter through Host::interrupt. */
 int native_poll(void)
 {
+#ifdef CZ_WEB
+    if (current_vm()->page) return web_js_poll();
+#endif
     if (cz_should_yield()) cz_yield();
     if (current_vm()->exiting) return 1;
     if (cz_proc_stopping() || (!current_vm()->view && !current_vm()->reading && cz_shell_check_input(current_vm()->tty))) current_vm()->stopped = true;
@@ -266,6 +273,24 @@ static void run(launch_t *r)
     if (r->stopped) r->status = 130;
     cz_thread_swap_context(previous);
 }
+
+#ifdef CZ_WEB
+/* The scripts of one page of the Web app (page.rs), on the caller's thread. */
+int oxide_page_run(size_t budget)
+{
+    extern int oxide_page(void);
+    cz_heap_stats_t heap;
+    cz_heap_stats(&heap);
+    launch_t r = {.page = true};
+    r.io.budget = CZ_MIN(budget, heap.free / 2);
+    void *previous = cz_thread_swap_context(&r);
+    int rc = r.io.budget ? oxide_page() : 1;
+    retire_code(&r);
+    cz_thread_swap_context(previous);
+    CZ_LOGI("web", "scripts used %zu KB at most, %zu KB left", r.peak / 1024, r.live / 1024);
+    return rc;
+}
+#endif
 
 static void worker(void *arg)
 {

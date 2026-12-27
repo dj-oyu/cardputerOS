@@ -1,0 +1,490 @@
+"""The Web app (lib/web): kernels built with tools/build.py --web only."""
+import functools
+import gzip
+import http.server
+import json
+import os
+import re
+import threading
+import time
+
+from czlib import test, check
+from test_net import _net_session, _wait_ip
+
+SITE = os.path.join(os.path.dirname(__file__), "..", "host", "web", "site")
+PAGE = r"web: page: (\d+) px high, (\d+) link pieces, at (-?\d+), (\d+) us, renderer (\d+) KB, heap (\d+) KB, (\d+) us at a stretch"
+
+
+class _Site(http.server.SimpleHTTPRequestHandler):
+    """tests/host/web/site and some answers no file gives."""
+    def log_message(self, *a):
+        pass
+
+    def reply(self, body, status=200, ctype="text/html", **headers):
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in headers.items():
+            self.send_header(k.replace("_", "-"), v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.server.seen.append(self.path)
+        p = self.path
+        if p == "/loop.html":
+            self.reply(b"", 302, Location="/loop.html")
+        elif p == "/moved":
+            self.reply(b"", 301, Location="/deep/er/page")
+        elif p == "/deep/er/page":
+            self.reply(b"<title>Moved</title><link rel=stylesheet href=../a.css>moved<style>@import 'x.css';</style>")
+        elif p == "/oops":
+            self.reply(b"<title>Oops</title><h1>Not here</h1>", 404)
+        elif p == "/zip":
+            self.reply(gzip.compress(b"<title>Zipped</title>" + b"<p>gzip</p>" * 50), Content_Encoding="gzip")
+        elif p == "/sjis":
+            self.reply("<title>日本語</title><p>シフトJIS のページ</p>".encode("cp932"), ctype="text/html; charset=Shift_JIS")
+        elif p == "/bin":
+            self.reply(b"\0" * 100, ctype="application/zip")
+        elif p == "/huge":
+            self.reply(b"x" * (3 << 20))
+        elif p == "/text":
+            self.reply(b"a <b> & c\n" * 40, ctype="text/plain")
+        elif p == "/slow":
+            time.sleep(6)
+            self.reply(b"late")
+        elif p == "/nest":
+            self.reply(b"<title>Nest</title>" + b"<div>" * 30000 + b"deep")
+        elif p == "/inline":
+            self.reply(b"<title>Inline</title><p>" + b"<b><i>" * 5000 + b"deep")
+        elif p == "/long":
+            row = b"<tr><td>%d</td><td>some words in a cell</td><td><a href=/oops>link</a></td></tr>"
+            self.reply(b"<title>Long</title><table>" + b"".join(row % i for i in range(3000)) + b"</table>")
+        elif p == "/words":
+            self.reply(b"<title>Words</title>" + b"<p>The quick brown fox jumps over the lazy dog, again and again and again.</p>" * 9000)
+        elif p == "/steal":
+            self.reply(b"<title>Steal</title><a href='file:///sd/web/note.txt'>card</a><img src='file:///sd/web/x.png'>")
+        elif p == "/spin":
+            self.reply(b"<title>Spin</title><p id=p>before</p><button onclick=\"document.title = 'Pressed'\">b</button>"
+                       b"<script>p = document.querySelector('p'); p.textContent = 'working'</script><script>for (;;);</script>")
+        elif p == "/wipe":
+            self.reply(b"<title>Wipe</title><p>words</p><a href=/oops>link</a><script>setTimeout(() => {"
+                       b"document.body.replaceChildren(document.createElement('div')); null.x }, 50)</script>")
+        elif p == "/eat":
+            self.reply(b"<title>Eat</title><p>x</p><script>const a = []; for (;;) a.push(new Array(1000).fill(a.length))</script>")
+        elif p == "/deep":
+            self.reply(b"<title>Deep</title><p>x</p><script>try { (function f() { f() })() } catch (e) { console.log('caught', e.name) }"
+                       b"try { (function f() { [1].map(f) })() } catch (e) { console.log('nested', e.name) }"
+                       b"try { eval('('.repeat(100000)) } catch (e) { console.log('parsed', e.name) }</script>")
+        elif p == "/nodes":
+            self.reply(b"<title>Nodes</title><p>x</p><script>try { for (;;) document.body.append(document.createElement('p')) }"
+                       b"catch (e) { console.log('stopped', e.name) }</script>")
+        elif p == "/errors":
+            self.reply(b"<title>Errors</title><script>syntax error here</script><script>null.x</script>"
+                       b"<script>Promise.reject(new Error('lost'))</script><script src=/none.js></script>"
+                       b"<script type=module>import 'x'</script><script>console.log('still here')</script>")
+        elif p == "/moved.js":
+            self.reply(b"", 302, Location="/js/mod/moved/x.js")
+        elif p == "/js/mod/moved/x.js":
+            self.reply(b"import '../inner/far.js'; export default new URL('../inner/far.js', import.meta.url).pathname", ctype="text/javascript")
+        elif p == "/away.js":
+            self.reply(b"", 302, Location=self.server.elsewhere + "/js/mod/lib.js")
+        elif p == "/echo":
+            h = {k: self.headers.get(n) for k, n in (("mine", "X-Mine"), ("cookie", "Cookie"), ("origin", "Origin"), ("referer", "Referer"))}
+            self.reply(json.dumps(h).encode(), ctype="application/json")
+        elif p == "/cookie":
+            self.reply(b"x", ctype="text/plain", Set_Cookie="id=1", X_Other="seen")
+        elif p == "/exposed":
+            self.reply(b"x", ctype="text/plain", Access_Control_Allow_Origin="*", Access_Control_Expose_Headers="X-Shown", X_Shown="1", X_Kept="1")
+        elif p == "/fetch2":
+            page = open(os.path.join(SITE, "fetch.html"), "rb").read()
+            self.reply(page.replace(b'elsewhere = ""', b'elsewhere = "%s"' % self.server.elsewhere.encode()))
+        elif p == "/for-all.json":
+            self.reply(b'{"open": true}', ctype="application/json", Access_Control_Allow_Origin="*")
+        elif p == "/for-example.js":
+            self.reply(b"export default 1", ctype="text/javascript", Access_Control_Allow_Origin="https://example.com")
+        elif p == "/for-you.js":
+            who = self.headers.get("Origin", "")
+            self.reply(b"export default '%s'" % who.encode(), ctype="text/javascript", Access_Control_Allow_Origin=who)
+        elif p == "/modules2":
+            page = open(os.path.join(SITE, "modules.html"), "rb").read()
+            self.reply(page.replace(b"<script>globalThis.order", b"<script>globalThis.elsewhere = '%s'; globalThis.order" % self.server.elsewhere.encode()))
+        elif p.startswith("/chain/"):          # each module imports the next one
+            n = int(p[7:])
+            self.reply((f"import '/chain/{n - 1}'" if n else "globalThis.end = 1").encode(), ctype="text/javascript")
+        elif p.startswith("/long-chain/"):
+            self.reply(b"<title>Chain</title><p>x</p><script>onerror = e => console.log('chain error', e)</script>"
+                       b"<script type=module onerror=\"console.log('chain broken')\" src=/chain/" + p[12:].encode() + b"></script>"
+                       b"<script type=module>console.log('chain end', globalThis.end)</script>")
+        elif p == "/endless":
+            self.reply(b"<title>Endless</title><p>x</p><script type=module>import './js/mod/lib.js'; console.log('spinning'); for (;;);</script>")
+        elif p == "/big.js":
+            self.reply(b"".join((b"" if i % 100 else b"export ") + b"function f%d(a, b) { const c = a * %d + b; return c > 3 ? { c, name: 'f%d' } : [a, b].map(x => x + 1); }\n"
+                                % (i, i, i) for i in range(17000)) + b"console.log('big ran')", ctype="text/javascript")
+        elif p == "/big":
+            self.reply(b"<title>Big</title><p>x</p><script>t = performance.now()</script><script type=module>import * as b from '/big.js';"
+                       b"console.log('big took', Math.round(performance.now() - t), 'ms', Object.keys(b).length)</script>")
+        elif p == "/slowmod":
+            self.reply(b"<title>Slow module</title><p>x</p><script>console.log('waiting')</script><script type=module src=/slow></script>")
+        elif p == "/go":
+            self.reply(b"<title>Go</title><script>location.href = '/second.html'</script>")
+        elif p == "/grab":
+            self.reply(b"<title>Grab</title><script src='file:///sd/web/x.js'></script><script>location.href = 'file:///sd/web/note.txt'</script>")
+        else:
+            super().do_GET()
+
+
+def _serve():
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Site, directory=SITE))
+    srv.seen = []
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://10.0.2.2:{srv.server_address[1]}"
+
+
+class _Browser:
+    def __init__(self, ctx, name, **kw):
+        ctx.require_symbols("czweb_session", what="the Web app (build.py --web)")
+        self.ctx, self.name = ctx, name
+        self.srv, self.base = _serve()
+        try:
+            self.g = _net_session(ctx, name, **kw)
+        except BaseException:
+            self.srv.shutdown()
+            raise
+
+    def __enter__(self):
+        check(_wait_ip(self.ctx, self.g), "no DHCP lease")
+        return self
+
+    def __exit__(self, *exc):
+        self.g.stop()
+        self.srv.shutdown()
+        self.srv.server_close()
+
+    def do(self, act, expect=PAGE, timeout=15):
+        """act(), then the log line it leads to."""
+        m0 = self.g.mark()
+        act()
+        m = self.g.wait(expect, timeout, start=m0)
+        check(m, f"no /{expect[:40]}/: {self.g.since(m0)[-500:]!r} {self.g._fault_note()}")
+        time.sleep(0.5)
+        return m
+
+    def open(self, url, expect=PAGE, timeout=15):
+        """From the shell: the app starts again, and its start page comes first."""
+        if expect == PAGE:
+            expect = rf"{PAGE}[\s\S]*?{PAGE}"
+        return self.do(lambda: self.g.serial(f"web {url if '://' in url else self.base + url}\n"), expect, timeout)
+
+    def key(self, name, expect=None):
+        if expect:
+            return self.do(lambda: self.g.key(name), expect)
+        self.g.key(name)
+        time.sleep(0.4)
+
+    def shot(self, name):
+        self.g.shot(self.ctx.artifact(f"{self.name}-{name}.png"))
+
+
+@test("browse", "web")
+def web_browse(ctx):
+    """A page with a linked style sheet over HTTP; links by key (also to a fragment and over two lines),
+    back to the old place, reload, pictures, an address typed by hand, and leaving with Esc."""
+    with _Browser(ctx, "web-browse") as b:
+        m = b.open("/index.html")
+        check(int(m.group(9)) == 7, f"link pieces: {m.group(0)}")
+        check({"/index.html", "/css/site.css", "/css/missing.css"} <= set(b.srv.seen), f"asked for {b.srv.seen}")
+        b.shot("page")
+        b.key("RIGHT")
+        b.shot("link")
+        m = b.key("ENTER", PAGE)
+        check(b.srv.seen[-2] == "/second.html" and int(m.group(3)) > 300, f"fragment: {m.group(0)}, {b.srv.seen}")
+        b.shot("fragment")
+        n = len(b.srv.seen)
+        b.key("RIGHT"), b.key("RIGHT")
+        m = b.key("ENTER", PAGE)
+        check(len(b.srv.seen) == n and int(m.group(3)) > 300, f"a fragment of the same page asks the server: {b.srv.seen[n:]}")
+        b.key("ESC", PAGE)
+        m = b.key("ESC", PAGE)
+        check(int(m.group(2)) == 7, f"back: {m.group(0)}")
+        tall = b.key("i", PAGE)
+        check(int(tall.group(1)) > int(m.group(1)) and "/square.png" in b.srv.seen, f"pictures: {tall.group(0)}")
+        b.shot("images")
+        b.key("SPACE")
+        b.shot("end")
+        b.key("r", PAGE)
+        b.key("g")
+        for _ in range(60):
+            b.g.key("BACKSPACE")
+        b.g.type(b.base[7:] + "/text")
+        time.sleep(0.5)
+        b.shot("address")
+        b.key("ENTER", PAGE)
+        b.shot("text")
+        b.key("ESC", PAGE)
+        b.key("ESC", PAGE)
+        b.key("ESC", r"web: closed, renderer holds \d+ KB")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return "links, fragments, back, pictures, typed address"
+
+
+@test("answers", "web")
+def web_answers(ctx):
+    """Redirects (and what is relative to their end), 404 pages, gzip, Shift_JIS, files that cannot be
+    shown, a redirect loop, a page over 2 MB, no server, and Esc while a server keeps silent."""
+    with _Browser(ctx, "web-answers") as b:
+        b.open("/moved")
+        check("/deep/a.css" in b.srv.seen, f"relative to the old address: {b.srv.seen}")
+        b.open("/oops")
+        b.shot("404")
+        b.open("/zip")
+        b.shot("gzip")
+        b.open("/sjis")
+        b.shot("sjis")
+        b.open("/square.png")
+        b.shot("picture")
+        b.open("/bin", r"web: not loaded: Cannot show application/zip")
+        b.shot("bin")
+        b.open("/loop.html", r"web: not loaded: .*redirect")
+        b.open("/huge", r"web: not loaded: The page is too large", 30)
+        b.open("http://10.0.2.2:9/", r"web: not loaded: cannot connect")
+        m0 = b.g.mark()
+        b.g.serial(f"web {b.base}/slow\n")
+        time.sleep(2.5)
+        b.shot("loading")
+        b.do(lambda: b.g.key("ESC"), r"web: not loaded: Stopped")
+        check(not re.search(PAGE + r"[\s\S]*" + PAGE, b.g.since(m0)), "the page came after Esc")
+        time.sleep(0.5)
+        b.shot("stopped")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return "redirect, 404, gzip, Shift_JIS, refusals, Esc"
+
+
+@test("heavy", "web", slow=True)
+def web_heavy(ctx):
+    """30000 nested blocks, 10000 nested inline elements, a table of 3000 rows and 700 KB of text: shown or
+    given up with a message, never a crash; the app works afterwards and does not keep the memory."""
+    times = []
+    with _Browser(ctx, "web-heavy") as b:
+        for p in ("/nest", "/inline", "/long", "/words"):
+            m = b.open(p, rf"{PAGE}[\s\S]*?(web: page: [^\n]*|web: trap [^\n]*)", 60)
+            times.append(f"{p[1:]}: {m.group(8)[5:140]}")
+            b.shot(p[1:])
+        m = b.open("/index.html")
+        check(int(m.group(9)) == 7, "the small page after them")
+        heap = int(m.group(13))
+        b.open("/index.html")
+        m = b.open("/index.html")
+        check(int(m.group(13)) < heap + 1024, f"heap grows: {heap} -> {m.group(13)} KB")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return "; ".join(times)
+
+
+@test("limit", "web")
+def web_limit(ctx):
+    """With web.memory_mb = 12 a long page does not fit: the renderer traps, the app says so and shows the
+    next page; three rounds of it do not eat the heap."""
+    with _Browser(ctx, "web-limit", sd=ctx.sd_image("web-limit", no_music=True, settings=["web.memory_mb=12"])) as b:
+        b.open("/index.html")
+        heaps = []
+        for i in range(6):
+            b.g.key("g")
+            time.sleep(0.4)
+            for _ in range(60):
+                b.g.key("BACKSPACE")
+            b.g.type(b.base[7:] + ("/words" if i % 2 == 0 else "/index.html"))
+            time.sleep(0.4)
+            if i % 2 == 0:
+                b.key("ENTER", r"web: trap [^\n]*")
+                b.shot("trap")
+                b.key("ENTER")
+            else:
+                heaps.append(int(b.key("ENTER", PAGE).group(6)))
+        b.shot("after")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+        check(heaps[-1] < heaps[0] + 3 * 1024, f"traps leak: {heaps} KB")
+    return f"heap after traps: {heaps} KB"
+
+
+@test("card", "web")
+def web_card(ctx):
+    """Pages from the card (file:///sd/...) with a style sheet beside them; no page of a site gets at the
+    card, and /sd/system is closed to all."""
+    page = ctx.artifact("web-card.html")
+    with open(page, "w") as f:
+        f.write("<title>Card</title><link rel=stylesheet href='my%20style.css'><p>From the card</p>"
+                "<a href='file:///sd/system/settings.ini'>settings</a>")
+    css = ctx.artifact("web-card.css")
+    with open(css, "w") as f:
+        f.write("body { background: #dfd }")
+    sd = ctx.sd_image("web-card", no_music=True, extra=[(page, "web/page.html"), (css, "web/my style.css")])
+    with _Browser(ctx, "web-card", sd=sd) as b:
+        m0 = b.g.mark()
+        b.do(lambda: b.g.serial("web /sd/web/page.html\n"), rf"{PAGE}[\s\S]*?{PAGE}")
+        check("left out" not in b.g.since(m0), "the style sheet of the card is missing")
+        b.shot("page")
+        b.key("RIGHT")
+        b.key("ENTER", r"web: not loaded: ")
+        b.key("ENTER")
+        b.open("/steal")
+        n = b.g.mark()
+        b.key("RIGHT"), b.key("ENTER")
+        b.shot("refused")
+        check(not re.search(r"web: page", b.g.since(n)), "a site opened a file of the card")
+        b.key("ENTER")
+        b.key("i", r"web: a file of the page is left out")
+        for a in ("/sd/system/settings.ini", "/sd/web/../system/settings.ini", "/sd//system/settings.ini", "/sd/SYSTEM/settings.ini"):
+            b.do(lambda: b.g.serial(f"web {a}\n"), r"web: not loaded: ")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return "card pages, and no way from a site to the card"
+
+
+def _scripts(ctx):
+    ctx.require_symbols("oxide_page", what="page scripts (build.py --web --oxide)")
+
+
+@test("scripts", "web")
+def web_scripts(ctx):
+    """A page's scripts: load order, a button that changes text, list and class by key, a timer, a link that
+    a handler holds back at first, and js/api.js, which checks the document and events from inside."""
+    _scripts(ctx)
+    with _Browser(ctx, "web-scripts") as b:
+        m0 = b.g.mark()
+        b.open("/button.html", r"script: timer done", 30)
+        log = b.g.since(m0)
+        order = [log.find(x) for x in ("script: job runs", "script: ready Button", "script: load complete 2", "script: timer done")]
+        check(-1 not in order and order == sorted(order), f"order: {order} {log[-600:]}")
+        b.shot("ticks")
+        b.key("RIGHT")
+        b.shot("chosen")
+        b.key("ENTER", r"script: pressed 1 1")
+        b.shot("pressed")
+        b.key("RIGHT")
+        b.key("ENTER", r"script: link held back")
+        b.key("LEFT")
+        b.key("ENTER", r"script: pressed 2 2")
+        b.shot("twice")
+        b.key("RIGHT")
+        b.key("ENTER", PAGE)
+        check("/second.html" in b.srv.seen, f"the link: {b.srv.seen}")
+        b.key("ESC", r"script: timer done")
+        m = b.open("/api.html", r"checks: (\d+) good, (\d+) bad[\s\S]*?getAttribute: (\d+) us", 30)
+        b.shot("api")
+        check(m.group(2) == "0", b.g.since(m0)[-1500:])
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return f"{m.group(1)} checks inside the page, {m.group(3)} us an operation"
+
+
+@test("fetch", "web")
+def web_fetch(ctx):
+    """fetch() and XMLHttpRequest (tests/host/web/site/js/fetch.js checks itself): answers, refusals, the rules of CORS, no cookies."""
+    _scripts(ctx)
+    other, base = _serve()
+    try:
+        with _Browser(ctx, "web-fetch") as b:
+            b.srv.elsewhere = base
+            m0 = b.g.mark()
+            m = b.open("/fetch2", r"fetch: (\d+) good, (\d+) bad|scripts end|script error", 30)
+            time.sleep(0.5)
+            b.shot("page")
+            check(m.group(1) and m.group(2) == "0", b.g.since(m0)[-1500:])
+            check("/for-all.json" in other.seen and "/js/mod/moved/x.js" in b.srv.seen, f"asked for: {b.srv.seen} {other.seen}")
+            check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+            return f"{m.group(1)} checks inside the page"
+    finally:
+        other.shutdown()
+
+
+@test("modules", "web")
+def web_modules(ctx):
+    """import and export, import maps, import(), top level await, JSON, the order of scripts, and what fails
+    (tests/host/web/site/modules.html checks itself); no JSON of another site and no module of the card."""
+    _scripts(ctx)
+    other, base = _serve()
+    try:
+        with _Browser(ctx, "web-modules") as b:
+            b.srv.elsewhere = base
+            m0 = b.g.mark()
+            m = b.open("/modules2", r"modules: (\d+) good, (\d+) bad|scripts end", 30)
+            check(m.group(1), b.g.since(m0)[-1500:])
+            time.sleep(0.5)
+            b.shot("page")
+            check(m.group(2) == "0", b.g.since(m0)[-1500:])
+            check(b.srv.seen.count("/js/mod/none.js") == 1, f"a missing file asked for again: {b.srv.seen}")
+            check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    finally:
+        other.shutdown()
+        other.server_close()
+    return f"{m.group(1)} checks inside the page"
+
+
+@test("modlimits", "web", slow=True)
+def web_modlimits(ctx):
+    """A graph of modules as deep as allowed (at least 200) and a deeper one, a large module, one that never ends, and leaving
+    the page while one loads."""
+    _scripts(ctx)
+    with _Browser(ctx, "web-modlimits", sd=ctx.sd_image("web-modlimits", no_music=True, settings=["web.script_seconds=3"])) as b:
+        first = int(b.open("/index.html").group(13))
+        b.open("/long-chain/200", r"script: chain end 1", 60)
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+        b.open("/long-chain/2000", r"script: chain error[^\n]*(too many|too deep)[\s\S]*?script: chain end undefined", 60)
+        # an export costs the engine a look at all before it: hundreds are fine, 17000 take 40 s
+        big = b.open("/big", r"script: big took (\d+) ms 170|script error[^\n]*", 60)
+        check(big.group(1), big.group(0))
+        b.open("/endless", r"script: spinning[\s\S]*?scripts end: stopped", 30)
+        b.shot("endless")
+        b.open("/slowmod", r"script: waiting", 20)
+        b.do(lambda: b.g.serial(f"web {b.base}/slow\n"), r"app web started", 10)
+        b.open("/slowmod", r"script: waiting", 20)     # the app was told to end while it loaded
+        t = time.time()
+        b.key("ESC", PAGE)
+        # net/tls looks for a cancel only when data comes, and /slow says nothing for 6 s
+        check(time.time() - t < 8, "leaving a page that loads a module takes longer than the server")
+        last = int(b.open("/index.html").group(13))
+        check(last < first + 2048, f"heap grows: {first} -> {last} KB")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return f"a module of 2 MB: {big.group(1)} ms; heap {first} -> {last} KB"
+
+
+@test("runaway", "web", slow=True)
+def web_runaway(ctx):
+    """An endless loop, endless memory, endless recursion, endless nodes and broken scripts: stopped or
+    reported, the page stays, the app goes on and gives the memory back; no script gets at the card."""
+    _scripts(ctx)
+    with _Browser(ctx, "web-runaway", sd=ctx.sd_image("web-runaway", no_music=True, settings=["web.script_seconds=3"])) as b:
+        first = int(b.open("/index.html").group(13))
+        b.open("/spin", rf"scripts end: stopped[\s\S]*?{PAGE}", 30)
+        b.shot("spin")
+        b.key("DOWN")
+        m0 = b.g.mark()
+        b.open("/spin", rf"{PAGE}[\s\S]*?{PAGE}")
+        t = time.time()
+        b.key("ESC", PAGE)
+        check(time.time() - t < 3, "leaving a page with a busy script takes long")
+        m0 = b.g.mark()
+        m = b.open("/wipe", rf"shown without them\s[\s\S]*?{PAGE}")
+        check(m.group(2) == "1", "the page is not back")
+        b.shot("wipe")
+        time.sleep(1)
+        check(b.g.since(m0).count("left an empty page") == 1, "it goes on")
+        b.open("/eat", r"scripts end: stopped|script error: [^\n]*", 40)
+        b.shot("eat")
+        m0 = b.g.mark()
+        b.open("/deep", r"script: caught [^\n]*[\s\S]*?script: parsed [^\n]*", 40)
+        b.open("/nodes", r"script: stopped [^\n]*|scripts end: stopped", 60)
+        time.sleep(3)
+        b.shot("nodes")
+        m = b.open("/errors", r"script: still here", 30)
+        log = b.g.since(m0)
+        check(log.count("script error: ") >= 3, f"errors: {log[-900:]}")
+        b.open("/go", rf"{PAGE}[\s\S]*?{PAGE}[\s\S]*?{PAGE}")
+        check(b.srv.seen[-2] == "/second.html", f"location.href: {b.srv.seen[-4:]}")
+        m0 = b.g.mark()
+        b.open("/grab", rf"{PAGE}[\s\S]*?a script of the page is left out")
+        b.shot("grab")
+        check("a script of the page is left out" in b.g.since(m0), "a script of the card was read")
+        b.key("ENTER")
+        last = int(b.open("/index.html").group(13))
+        check(last < first + 2048, f"heap grows: {first} -> {last} KB")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return f"heap {first} -> {last} KB"

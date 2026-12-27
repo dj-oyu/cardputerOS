@@ -1,0 +1,374 @@
+/// One browsing session. Blood objects can't be handed to C, so control is turned around: C calls
+/// `czweb_session` once on its own thread, and the session asks `Host` what to do next. The page
+/// and the fonts live here in between, so scrolling only paints.
+namespace czweb
+
+/// Implemented by lib/web/engine.c. Numbers are shared with lib/web/web.h.
+extern service Host {
+    /// Waits for the next command: its OP_* number, with its arguments in `arg`.
+    fn next(mut arg: [u32]) -> i32 = "czweb_next";
+    /// Fetches `url` (LOAD_*), "" for the page to open or the font. Answers its length, negative if there is none.
+    fn load(kind: u32, url: [u8]) -> i64 = "czweb_load";
+    /// Copies what `load` fetched and lets go of it.
+    fn take(mut out: [u8]) -> i32 = "czweb_take";
+    /// A string about the page last loaded (ABOUT_*). Answers its length.
+    fn about(what: u32, mut out: [u8]) -> i32 = "czweb_about";
+    /// Size in device pixels, and the place a fragment asks for (-1: none).
+    fn page(height: i32, at: i32, title: [u8]) -> i32 = "czweb_page";
+    /// One rectangle of link `id`, in device pixels of the page.
+    fn link(id: u32, x: i32, y: i32, w: i32, h: i32, url: [u8]) -> i32 = "czweb_link";
+    fn pixels(px: [u8]) -> i32 = "czweb_pixels";
+    /// A string of the operation a script asks for (OP_DOM), and what comes of it.
+    fn word(which: u32, mut out: [u8]) -> i32 = "czweb_word";
+    fn answer(n: i32, text: [u8]) -> i32 = "czweb_answer";
+}
+
+const OP_QUIT: i32 = 0
+const OP_OPEN: i32 = 1
+const OP_DRAW: i32 = 2
+const OP_IMAGES: i32 = 3
+const OP_FIND: i32 = 4
+/// After scripts changed something: lays out again and reports as OP_FIND does.
+const OP_FRESH: i32 = 5
+/// One operation of dom.blood: its number, three numbers and the lengths of two strings.
+const OP_DOM: i32 = 6
+
+const LOAD_PAGE: u32 = 0
+const LOAD_SHEET: u32 = 1
+const LOAD_IMAGE: u32 = 2
+const LOAD_FONT: u32 = 3
+
+const ABOUT_URL: u32 = 0
+const ABOUT_CHARSET: u32 = 1
+const ABOUT_FRAGMENT: u32 = 2
+/// "1": scripts will run.
+const ABOUT_SCRIPTS: u32 = 3
+
+/// A box takes about a kilobyte, and the device has 400 MB for everything.
+const MAX_BOXES: u64 = 30_000
+const MAX_NODES: u64 = 100_000
+const MAX_SHEETS: u64 = 24
+const MAX_IMAGES: u64 = 40
+
+priv struct Page {
+    doc: dom.Document
+    styles: css.Styles
+    tree: layout.Tree
+    images: paint.Images
+    sizes: Map<u32, layout.Replaced>
+    /// None or one: made when a script first changes the page, as it takes several times the size of the sheets.
+    engine: Vec<css.Engine> = []
+    /// Linked sheets by address, as text.
+    sheets: Map<str, str> = Map.new()
+    /// What the rest is for: scripts may change the page.
+    live: bool = false
+    sheet_elements: Vec<u32> = []
+    new_sheets: bool = false
+    elements: u64 = 0
+    style_edits: u64 = 0
+    wants_cjk: bool = false
+    /// Elements with a handler for clicks.
+    marks: Set<u32> = Set.new()
+}
+
+priv struct Screen { w: f32, h: f32, scale: f32 }
+
+priv fn fetch(kind: u32, url: str) -> Option<Vec<u8>> needs { Host } {
+    let n = Host.load(kind, std.bytes.of_str(url))
+    if n < 0 { return .None }
+    let out: Vec<u8> = std.Vec.filled(n.to_u64(), 0)
+    let _ = Host.take(mut out)
+    .Some(move out)
+}
+
+priv fn about(what: u32) -> str needs { Host } {
+    let out: Vec<u8> = std.Vec.filled(2048, 0)
+    let n = Host.about(what, mut out)
+    if n <= 0 { return "" }
+    out.truncate(std.num.min(n.to_u64(), 2048))
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn attr(d: dom.Document, n: base.NodeId, name: base.Atom) -> str {
+    match d.attr(n, name) { .Some(v) => v.trim(), .None => "" }
+}
+
+priv fn resolve(d: dom.Document, reference: str) -> Option<str> {
+    let from: view str = if d.base_url.is_empty() { d.url } else { d.base_url }
+    match try std.url.resolve(from, reference) {
+        .Ok(u) => .Some(u.text.clone())
+        .Err(_) => .None
+    }
+}
+
+priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+/// Sheets of `style` and `link` elements in document order.
+priv fn page_sheets(d: dom.Document, mut have: Map<str, str>) -> Vec<css.Sheet> needs { Host } {
+    let out: Vec<css.Sheet> = []
+    let linked: u64 = 0
+    let n = d.root
+    while n != base.NO_NODE {
+        let text = ""
+        let from = d.url.clone()
+        if d.is_element(n, base.atom.STYLE) {
+            text = d.text_content(n)
+        } else if d.is_element(n, base.atom.LINK) && linked < MAX_SHEETS {
+            let rel = lower(attr(d, n, base.atom.REL))
+            let href = attr(d, n, base.atom.HREF)
+            if rel.contains("stylesheet") && !rel.contains("alternate") && !href.is_empty() {
+                if resolve(d, href) is .Some(url) {
+                    linked += 1
+                    if (try have.get(url)).ok() is .Some(known) {
+                        text = known.clone()
+                    } else {
+                        if fetch(LOAD_SHEET, url) is .Some(bytes) { text = html.decode(bytes, "utf-8") }
+                        have.insert(url.clone(), text.clone())
+                    }
+                    from = url.clone()
+                }
+            }
+        }
+        if !text.is_empty() {
+            let media = attr(d, n, base.atom.MEDIA)
+            if !media.is_empty() && lower(media) != "all" { text = "@media $media {$text\n}" }
+            out.push(css.parse_sheet(text, from))
+        }
+        n = d.next_in(n, d.root)
+    }
+    out
+}
+
+priv fn set_base(mut d: dom.Document) {
+    let n = d.find(d.root, base.atom.BASE)
+    if n == base.NO_NODE { return }
+    let href = attr(d, n, base.atom.HREF)
+    if href.is_empty() { return }
+    if resolve(d, href) is .Some(u) { d.base_url = move u }
+}
+
+priv fn media(s: Screen, live: bool) -> css.Media {
+    css.Media { width: s.w / s.scale, height: s.h / s.scale, scripting: live, resolution: s.scale, reduced_motion: true }
+}
+
+/// `again`: keep what the next layout can use, a few times the size of the page. Only once scripts change it.
+priv fn options(s: Screen, again: bool) -> layout.Options {
+    layout.Options {
+        viewport: base.Size { w: s.w / s.scale, h: s.h / s.scale }, scale: s.scale, max_boxes: MAX_BOXES, retain: again
+    }
+}
+
+/// Kana, ideographs, hangul or full-width forms: characters the built-in face lacks.
+priv fn wants_cjk(d: dom.Document) -> bool {
+    for n in d.nodes {
+        for b in std.bytes.of_str(n.text) { if b >= 0xE3 { return true } }
+    }
+    false
+}
+
+priv fn open(mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> Page needs { Host } {
+    let bytes = fetch(LOAD_PAGE, "") ?? []
+    let live = about(ABOUT_SCRIPTS) == "1"
+    let doc = html.parse(bytes, html.Options { charset: about(ABOUT_CHARSET), guess: .Web, max_nodes: MAX_NODES, scripting: live })
+    doc.url = about(ABOUT_URL)
+    set_base(mut doc)
+    if !have_cjk && wants_cjk(doc) {
+        have_cjk = true
+        if fetch(LOAD_FONT, "") is .Some(font) { db.add_file("cjk", move font) }
+    }
+    let engine = css.Engine.new(media(s, live))
+    let sheets: Map<str, str> = Map.new()
+    engine.set_sheets(page_sheets(doc, mut sheets))
+    let styles = engine.style_all(mut doc)
+    let sizes: Map<u32, layout.Replaced> = Map.new()
+    let tree = layout.run(doc, styles, mut db, sizes, options(s, false))
+    doc.log_mutations = live
+    let elements = doc.elements
+    let style_edits = doc.style_edits
+    Page {
+        doc: move doc, styles: move styles, tree: move tree, images: paint.Images.new(), sizes: move sizes,
+        sheets: move sheets, live, elements, style_edits
+    }
+}
+
+/// Fetches the pictures and lays the page out again around them. False when there is none.
+priv fn add_images(mut p: Page, mut db: fonts.FontDb, s: Screen) -> bool needs { Host } {
+    let count: u64 = 0
+    let n = p.doc.root
+    while n != base.NO_NODE {
+        if count >= MAX_IMAGES { break }
+        if p.doc.is_element(n, base.atom.IMG) {
+            let src = attr(p.doc, n, base.atom.SRC)
+            if !src.is_empty() {
+                if resolve(p.doc, src) is .Some(url) {
+                    if fetch(LOAD_IMAGE, url) is .Some(bytes) {
+                        let pic = paint.probe(move bytes)
+                        let size = pic.natural()
+                        if size.w > 0.0 {
+                            count += 1
+                            p.sizes.insert(n.ix, size)
+                            let _ = p.images.add_node(n, move pic)
+                        }
+                    }
+                }
+            }
+        }
+        n = p.doc.next_in(n, p.doc.root)
+    }
+    if count == 0 { return false }
+    p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, options(s, false))
+    true
+}
+
+priv fn is_link(d: dom.Document, n: base.NodeId) -> bool { d.is_element(n, base.atom.A) && d.has_attr(n, base.atom.HREF) }
+
+/// Something other than a link that a click does something to, as far as one can tell.
+priv fn takes_clicks(p: Page, n: base.NodeId) -> bool {
+    if !p.live || !(p.doc.at(n).kind is .Element) || is_link(p.doc, n) { return false }
+    if p.doc.is_element(n, base.atom.HTML) || p.doc.is_element(n, base.atom.BODY) { return false }
+    if p.doc.has_attr(n, base.atom.DISABLED) { return false }
+    p.doc.is_element(n, base.atom.BUTTON) || p.doc.is_element(n, base.atom.SUMMARY) ||
+        p.doc.has_attr(n, base.atom.ONCLICK) || p.marks.contains(n.ix)
+}
+
+/// The link, or inline element that takes clicks, around box `b`, or `NO_NODE`.
+priv fn anchor_of(p: Page, b: u32) -> base.NodeId {
+    let at = b
+    while at != layout.NONE {
+        let n = p.tree.boxes[at].node
+        if n != base.NO_NODE {
+            if is_link(p.doc, n) { return n }
+            if takes_clicks(p, n) { return if p.tree.boxes[at].kind is .Inline | .Text { n } else { base.NO_NODE } }
+        }
+        at = p.tree.boxes[at].parent
+    }
+    base.NO_NODE
+}
+
+priv fn px(v: f32, s: Screen) -> i32 { (v * s.scale).to_i32() }
+
+/// One rectangle for every line of every link, and those of other things to click, in document order.
+priv fn report_links(p: Page, s: Screen) needs { Host } {
+    let found: Map<u32, Vec<base.Rect>> = Map.new()
+    collect(p, mut found)
+    if found.is_empty() { return }
+    let n = p.doc.root
+    while n != base.NO_NODE {
+        if (try found.get(n.ix)).ok() is .Some(rects) { for r in rects { tell_link(p, n, r, s) } }
+        n = p.doc.next_in(n, p.doc.root)
+    }
+}
+
+priv fn note(mut found: Map<u32, Vec<base.Rect>>, n: base.NodeId, r: base.Rect) {
+    if n == base.NO_NODE || r.w <= 0.0 || r.h <= 0.0 { return }
+    let list = found.remove(n.ix) ?? []
+    list.push(r)
+    found.insert(n.ix, move list)
+}
+
+priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
+    for b in 0..p.tree.boxes.len() {
+        let bx = p.tree.boxes[b]
+        if p.live && bx.node != base.NO_NODE && !(bx.kind is .Inline | .Text) && takes_clicks(p, bx.node) &&
+            p.tree.of_node[bx.node.ix] == b.to_u32() { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
+        if bx.lines_to <= bx.lines_from { continue }
+        let at = p.tree.page_rect(b.to_u32())
+        for l in bx.lines_from..bx.lines_to {
+            let line = p.tree.lines[l]
+            let open = base.NO_NODE
+            let r = base.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            for i in line.from..line.to {
+                let f = p.tree.frags[i]
+                let n = anchor_of(p, f.box)
+                if n != open {
+                    note(mut found, open, r)
+                    open = n
+                    r = base.Rect { x: at.x + f.x, y: at.y + f.y, w: f.w, h: f.h }
+                } else if n != base.NO_NODE {
+                    let x0 = std.num.min(r.x, at.x + f.x)
+                    let y0 = std.num.min(r.y, at.y + f.y)
+                    let x1 = std.num.max(r.x + r.w, at.x + f.x + f.w)
+                    let y1 = std.num.max(r.y + r.h, at.y + f.y + f.h)
+                    r = base.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+                }
+            }
+            note(mut found, open, r)
+        }
+    }
+}
+
+priv fn tell_link(p: Page, n: base.NodeId, r: base.Rect, s: Screen) needs { Host } {
+    if !is_link(p.doc, n) {
+        let _ = Host.link(n.ix, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), [])
+    } else if resolve(p.doc, attr(p.doc, n, base.atom.HREF)) is .Some(url) {
+        let _ = Host.link(n.ix, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(url))
+    }
+}
+
+/// Where the element that the fragment names begins, or -1.
+priv fn place_of(p: Page, name: str, s: Screen) -> i32 {
+    if name.is_empty() { return -1 }
+    let plain = ""
+    std.url.decode_component(name, mut plain) catch { std.Malformed { .. } => { plain = name.clone() } }
+    let by_name = p.doc.atoms.find("name")
+    let n = p.doc.root
+    while n != base.NO_NODE {
+        let hit = attr(p.doc, n, base.atom.ID) == plain ||
+            (p.doc.is_element(n, base.atom.A) && (if by_name is .Some(a) { attr(p.doc, n, a) == plain } else { false }))
+        if hit {
+            // An empty anchor has no box: the next element that has one stands for it.
+            let m = n
+            while m != base.NO_NODE {
+                if m.ix < p.tree.of_node.len() {
+                    let b = p.tree.of_node[m.ix]
+                    if b != layout.NONE && !(p.tree.boxes[b].kind is .Inline | .Text | .Break | .WordBreak) { return px(p.tree.page_rect(b).y, s) }
+                }
+                m = p.doc.next_in(m, p.doc.root)
+            }
+            return -1
+        }
+        n = p.doc.next_in(n, p.doc.root)
+    }
+    -1
+}
+
+priv fn report(p: Page, s: Screen) needs { Host } {
+    let t = p.doc.find(p.doc.root, base.atom.TITLE)
+    let title = if t == base.NO_NODE { "" } else { p.doc.text_content(t).trim() }
+    report_links(p, s)
+    let _ = Host.page(px(p.tree.page.h, s), place_of(p, about(ABOUT_FRAGMENT), s), std.bytes.of_str(title))
+}
+
+/// Runs until `Host.next` says OP_QUIT. Answers 1 then, and 0 after a trap: the session is lost
+/// with its page, and C may start another.
+@export("czweb_session")
+pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
+    let s = Screen { w: w.to_f32(), h: h.to_f32(), scale }
+    let db = fonts.FontDb.new()
+    let have_cjk = false
+    // None or one.
+    let pages: Vec<Page> = []
+    let arg: Vec<u32> = [0, 0, 0, 0, 0, 0]
+    loop {
+        let op = Host.next(mut arg)
+        if op == OP_QUIT { return 1 }
+        // Not a command: a bug in C, or its test of what a trap does. Indexing past the end traps.
+        if op > OP_DOM { arg[op.to_u64()] = 0 }
+        if op == OP_OPEN {
+            // The old page goes first: both may not fit.
+            pages.clear()
+            pages.push(open(mut db, mut have_cjk, s))
+        }
+        for p in mut pages {
+            if op == OP_IMAGES { if !add_images(mut p, mut db, s) { continue } }
+            if op == OP_DOM { dom_call(mut p, mut db, mut have_cjk, arg, s) }
+            if op == OP_FRESH || op == OP_FIND || op == OP_DRAW { let _ = freshen(mut p, mut db, mut have_cjk, s) }
+            if op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH { report(p, s) }
+            if op == OP_DRAW {
+                let clip = base.Rect { x: 0.0, y: arg[0].to_f32() / s.scale, w: s.w / s.scale, h: s.h / s.scale }
+                let bm = paint.render(p.tree, p.doc, p.styles, mut db, p.images, paint.Options { clip, scale: s.scale })
+                let _ = Host.pixels(bm.px)
+            }
+        }
+    }
+}

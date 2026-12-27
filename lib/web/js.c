@@ -1,0 +1,327 @@
+/* The scripts of a page.  They run on a thread of their own in quickjs-oxide
+ * (lib/oxide/page.rs) with page.js as their window and document.  This file
+ * is everything they can call, and what may stop them. */
+#ifdef CZ_WEB
+#include <cz/kernel.h>
+#include <cz/mem.h>
+#include <cz/hal.h>
+#include <cz/services.h>
+#include <cz/ui.h>
+#include <stdio.h>
+#include <string.h>
+#include "web.h"
+
+#ifdef CZ_OXIDE_SHELL
+#define STACK_SIZE (1u << 20)
+#define EVENTS     8
+#define LOG_LINES  60            /* of one page */
+
+int oxide_page_run(size_t budget);        /* lib/oxide/shell.c */
+const u8 *web_js_body(size_t *n);         /* for page.rs */
+void web_js_body_done(void);
+
+typedef struct { const char *text; size_t len; double number; i32 kind; } reply_t;    /* as in page.rs */
+enum { NUMBER = 0, TEXT, NOTHING };
+
+static struct {
+    bool running;
+    volatile bool stop;
+    cz_sem_t wake, gone;
+    web_click_t ev[EVENTS];
+    int nev;
+    bool changed;                /* the app has not drawn it yet */
+    bool dirty;                  /* since the last turn */
+    int  why;                    /* WEB_JS_*, for the app */
+    bool halt;                   /* why has been set */
+    int  top, want_top;          /* scrolling; want_top: -1 */
+    char go[WEB_URL_MAX], say[120];
+    char *text, from[WEB_URL_MAX];    /* a loaded script, and where it came from in the end */
+    u8  *body;                   /* of the last answer to fetch(), until page.rs has taken it */
+    size_t nbody;
+    int  lines;
+    u64  t0;                     /* the scripts have the CPU since */
+    u32  limit_us, ops;
+    u64  ops_us;
+} J;
+
+const u8 *web_js_body(size_t *n)
+{
+    *n = J.nbody;
+    return J.body;
+}
+
+void web_js_body_done(void)
+{
+    cz_free(J.body);
+    J.body = NULL;
+    J.nbody = 0;
+}
+
+static void give_up(int why)
+{
+    J.why = why;
+    J.halt = true;
+}
+
+static void work(void *arg)
+{
+    (void)arg;
+    size_t mb = (size_t)CZ_MAX(4, CZ_MIN(cz_setting_get_int("web.script_mb", 64), 128));
+    J.t0 = cz_time_us();
+    u64 t = J.t0;
+    int rc = oxide_page_run(mb << 20);
+    if (rc && !J.halt && !J.stop)
+        give_up(WEB_JS_FAILED);
+    CZ_LOGI("web", "scripts end: %s, %u page operations, %u ns each, %u ms", J.halt ? "stopped" : "closed",
+            (unsigned)J.ops, J.ops ? (unsigned)(J.ops_us * 1000 / J.ops) : 0, (unsigned)((cz_time_us() - t) / 1000));
+    cz_free(J.text);
+    J.text = NULL;
+    web_js_body_done();
+    J.changed |= J.dirty;                /* also what a stopped script had done */
+    J.running = false;
+    cz_ui_request_tick();
+    cz_sem_post(&J.gone);
+}
+
+static bool page_has(const char *selector)
+{
+    const char *text;
+    size_t n;
+    return web_engine_dom(WEB_DOM_QUERY, 0, 1, 0, selector, strlen(selector), NULL, 0, &text, &n) == 0 && n > 0;
+}
+
+bool web_js_enabled(void) { return cz_setting_get_int("web.scripts", 1) != 0; }
+
+void web_js_start(void)
+{
+    if (!web_js_enabled() || !page_has("script, [onclick], [onload]"))
+        return;
+    memset(&J, 0, sizeof J);
+    cz_sem_init(&J.wake, 0);
+    cz_sem_init(&J.gone, 0);
+    J.want_top = -1;
+    J.limit_us = (u32)CZ_MAX(1, CZ_MIN(cz_setting_get_int("web.script_seconds", 10), 60)) * 1000000u;
+    J.running = true;
+    if (!cz_thread_create("webjs", work, NULL, STACK_SIZE, CZ_PRIO_LOW))
+        J.running = false;
+}
+
+void web_js_stop(void)
+{
+    if (!J.gone.count && !J.running)
+        return;
+    J.stop = true;
+    cz_sem_post(&J.wake);
+    cz_sem_wait(&J.gone, -1);
+    memset(&J, 0, sizeof J);
+}
+
+bool web_js_running(void) { return J.running; }
+
+bool web_js_click(web_click_t e)
+{
+    if (!J.running || J.nev == EVENTS)
+        return false;
+    J.ev[J.nev++] = e;
+    cz_sem_post(&J.wake);
+    return true;
+}
+
+void web_js_look(web_js_news_t *n, int top)
+{
+    memset(n, 0, sizeof *n);
+    J.top = top;
+    n->changed = J.changed;
+    n->top = J.want_top;
+    if (!J.running && !J.gone.count)
+        n->top = -1;
+    snprintf(n->go, sizeof n->go, "%s", J.go);
+    snprintf(n->say, sizeof n->say, "%s", J.say);
+    n->why = J.why;
+    J.why = 0;
+    J.changed = false;
+    J.want_top = -1;
+    J.go[0] = J.say[0] = 0;
+    if (n->changed)
+        cz_sem_post(&J.wake);
+}
+
+/* ---- called by page.rs, on the scripts' thread ---- */
+int web_js_poll(void)
+{
+    if (J.stop || J.halt)
+        return 1;
+    if (cz_should_yield())
+        cz_yield();
+    if (cz_time_us() - J.t0 > J.limit_us)
+        give_up(WEB_JS_SLOW);
+    return J.stop || J.halt;
+}
+
+/* The end of a turn.  0: a timer is due, or look again; 1: *ev is a click; -1: the end.
+ * Timers wait until the app has drawn what the last turn did and while the display is off. */
+int web_js_idle(i32 ms, i32 *ev)
+{
+    if (J.dirty && !J.changed) {
+        J.changed = true;
+        cz_ui_request_tick();
+    }
+    J.dirty = false;
+    u64 due = cz_time_us() + (u64)CZ_MAX(ms, 0) * 1000;
+    int rc = 0;
+    for (;;) {
+        if (J.stop || J.halt) {
+            rc = -1;
+            break;
+        }
+        if (J.nev) {
+            web_click_t e = J.ev[0];
+            memmove(J.ev, J.ev + 1, sizeof J.ev[0] * (size_t)--J.nev);
+            ev[0] = 1, ev[1] = e.id, ev[2] = e.x, ev[3] = e.y;
+            rc = 1;
+            break;
+        }
+        bool held = J.changed || !cz_display_is_on();
+        i64 left = (i64)(due - cz_time_us());
+        if (ms >= 0 && !held && left <= 0) {
+            cz_yield();
+            break;
+        }
+        /* held by the display: a look every 2 s only while there is a timer */
+        cz_sem_wait(&J.wake, ms < 0 || J.changed ? -1 : held ? 2000 : (int)CZ_MIN(left / 1000 + 1, 1000000));
+    }
+    J.t0 = cz_time_us();
+    return rc;
+}
+
+static void set_text(reply_t *out, const char *text, size_t n)
+{
+    out->text = text;
+    out->len = n;
+    out->kind = TEXT;
+}
+
+static void log_line(int level, const char *s, size_t n)
+{
+    if (J.lines >= LOG_LINES)
+        return;
+    int l = (int)CZ_MIN(n, 200);
+    if (++J.lines == LOG_LINES)
+        CZ_LOGW("web", "script: more than %d messages", LOG_LINES);
+    else if (level == 0)
+        CZ_LOGW("web", "script error: %.*s", l, s);
+    else
+        CZ_LOGI("web", "script: %.*s", l, s);
+}
+
+static void load_script(int kind, const char *url, size_t n, reply_t *out)
+{
+    out->kind = NOTHING;
+    if (n >= WEB_URL_MAX)
+        return;
+    char u[WEB_URL_MAX];
+    memcpy(u, url, n);
+    u[n] = 0;
+    cz_free(J.text);
+    J.text = NULL;
+    size_t len;
+    u64 t = cz_time_us();
+    u8 *data = web_engine_script(u, kind == 2 ? WEB_LOAD_JSON : kind ? WEB_LOAD_MODULE : WEB_LOAD_SCRIPT, &J.stop, &len, J.from);
+    J.t0 += cz_time_us() - t;
+    if (data) {
+        J.text = (char *)data;
+        set_text(out, J.text, len);
+    }
+}
+
+/* The answer's head as text, or "!" and what went wrong; web_js_body() has the rest. */
+static void load_data(int flags, const char *url, size_t n, const char *headers, size_t hn, reply_t *out)
+{
+    out->kind = NOTHING;
+    if (n >= WEB_URL_MAX || hn > 8192)
+        return;
+    web_js_body_done();
+    cz_free(J.text);
+    J.text = NULL;
+    char *u = strndup(url, n), *h = strndup(headers, hn), *answer = NULL, err[160] = "Out of memory.";
+    web_res_t *r = cz_calloc(1, sizeof *r);
+    if (u && h && r) {
+        u64 t = cz_time_us();
+        int rc = web_engine_data(u, h, flags, &J.stop, r, &answer, err, sizeof err);
+        J.t0 += cz_time_us() - t;
+        J.body = r->data;
+        J.nbody = r->len;
+        J.text = answer;
+        if (rc && (J.text = cz_malloc(sizeof err + 1)))
+            snprintf(J.text, sizeof err + 1, "!%s", err);
+        if (J.text)
+            set_text(out, J.text, strlen(J.text));
+    }
+    cz_free(r);
+    cz_free(u);
+    cz_free(h);
+}
+
+void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, reply_t *out)
+{
+    out->kind = NUMBER;
+    out->number = 0;
+    switch (op) {
+    case 100: log_line(a[0], s, sn); return;
+    case 101: out->number = (double)cz_time_us() / 1000; return;
+    case 102: load_script(a[0], s, sn, out); return;
+    case 103:
+        if (sn < sizeof J.go) {
+            memcpy(J.go, s, sn);
+            J.go[sn] = 0;
+            cz_ui_request_tick();
+        }
+        return;
+    case 104: set_text(out, web_engine_url(), strlen(web_engine_url())); return;
+    case 105:
+        snprintf(J.say, sizeof J.say, "%.*s", (int)CZ_MIN(sn, sizeof J.say), s);
+        cz_ui_request_tick();
+        return;
+    case 106: J.want_top = CZ_MAX(0, a[0]); cz_ui_request_tick(); return;
+    case 107: out->number = J.want_top >= 0 ? J.want_top : J.top; return;
+    case 108: out->number = a[0] ? WEB_H : WEB_W; return;
+    case 109: set_text(out, J.from, strlen(J.from)); return;
+    case 110: load_data(a[0], s, sn, t, tn, out); return;
+    case 111: give_up(WEB_JS_BLANK); return;
+    }
+    out->number = -1;
+    if (op < 0 || op > WEB_DOM_LAST || J.halt || J.stop)
+        return;
+    u64 t0 = cz_time_us();
+    const char *text;
+    size_t n;
+    int rc = web_engine_dom((u32)op, (u32)a[0], (u32)a[1], (u32)a[2], s, sn, t, tn, &text, &n);
+    u64 us = cz_time_us() - t0;
+    J.ops++;
+    J.ops_us += us;
+    if (us > 20000)
+        J.t0 += us;                       /* the app was drawing, or layout: not the script's fault */
+    if (rc == WEB_DOM_LOST) {
+        give_up(WEB_JS_PAGE);
+        return;
+    }
+    out->number = rc;
+    if (WEB_DOM_CHANGES & (1u << op))
+        J.dirty = true;
+    if (rc >= 0 && (WEB_DOM_TEXTS & (1u << op))) {
+        if (op == WEB_DOM_GET && !rc)
+            out->kind = NOTHING;
+        else
+            set_text(out, text, n);
+    }
+}
+
+#else   /* a kernel without a JavaScript engine */
+bool web_js_enabled(void) { return false; }
+void web_js_start(void) { }
+void web_js_stop(void) { }
+bool web_js_running(void) { return false; }
+bool web_js_click(web_click_t e) { (void)e; return false; }
+void web_js_look(web_js_news_t *n, int top) { (void)top; memset(n, 0, sizeof *n); n->top = -1; }
+#endif
+#endif

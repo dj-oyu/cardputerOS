@@ -55,7 +55,7 @@
 #define PTE_RO        (1UL << 7)
 #define PTE_CONT      (1UL << 52)
 #define PTE_NX        (PTE_PXN | PTE_UXN)
-#define IMG_L3        8            /* 4 KiB pages for the first 16 MiB (linker.ld checks) */
+#define IMG_L3        12           /* 4 KiB pages for the first 24 MiB (linker.ld checks) */
 
 u64 l1_table[512] CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
 static u64 l2_low[512]   CZ_ALIGNED(4096) __attribute__((section(".pagetables")));
@@ -218,7 +218,7 @@ void cz_mmu_apply_layout(void)
  * running, also on the worker cores.  Blocks and pages are counted, because
  * several pieces of code may share one. */
 static u32 exec_blk[512];                       /* 2 MiB blocks (l2_low) */
-static u32 exec_pg[IMG_L3 * 512];               /* 4 KiB pages below 16 MiB (l3_img) */
+static u32 exec_pg[IMG_L3 * 512];               /* 4 KiB pages below 24 MiB (l3_img) */
 
 static void exec_change(const void *addr, size_t len, int d)
 {

@@ -41,5 +41,7 @@ extern crate alloc;
 mod engine;
 #[cfg(feature = "shell")]
 mod shell;
+#[cfg(feature = "web")]
+mod page;
 #[cfg(feature = "zclaw")]
 mod actions;

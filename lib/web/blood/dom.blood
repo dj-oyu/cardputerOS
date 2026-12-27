@@ -1,0 +1,275 @@
+/// The document as scripts see it. The scripts run on a thread of their own (lib/web/js.c) and ask
+/// for one operation at a time; the session answers between two commands of the app.
+namespace czweb
+
+// Numbers shared with lib/web/page.js. `a`, `b` and `c` are nodes unless it says otherwise.
+const DOM_INFO: u32 = 0      // "TYPE NAME" of a
+const DOM_NEAR: u32 = 1      // the node beside a; b: 0 parent, 1 first, 2 last, 3 previous, 4 next, 5 template content
+const DOM_GET: u32 = 2       // attribute s of a: 1 and its value, or 0
+const DOM_SET: u32 = 3       // attribute s of a becomes t
+const DOM_UNSET: u32 = 4
+const DOM_NAMES: u32 = 5     // names of a's attributes, one a line
+const DOM_TEXT: u32 = 6
+const DOM_PUT_TEXT: u32 = 7  // the text of a, instead of whatever is in it
+const DOM_NEW: u32 = 8       // a node of type b (c = 1: SVG), called s or with the text s
+const DOM_INSERT: u32 = 9    // b into a, before c
+const DOM_REMOVE: u32 = 10
+const DOM_QUERY: u32 = 11    // what s selects under a, b = 1: the first only
+const DOM_MATCHES: u32 = 12
+const DOM_CLOSEST: u32 = 13
+const DOM_HTML: u32 = 14     // of what is in a, b = 1: and of a itself
+const DOM_PARSE: u32 = 15    // s as the content of a: a new fragment
+const DOM_CLONE: u32 = 16    // b = 1: with everything in it
+const DOM_BY_ID: u32 = 17
+const DOM_RECT: u32 = 18     // "x y w h" of a on the page, "" without a box
+const DOM_STYLE: u32 = 19    // the computed value of property s
+const DOM_MARK: u32 = 20     // a has a handler for clicks: b = 1, or not any more
+const DOM_AT: u32 = 21       // the element at b, c (pixels of the page)
+const DOM_INSIDE: u32 = 22   // whether b is a or in it
+const DOM_RESOLVE: u32 = 23  // the address s, as one seen from t
+
+/// Answers: refused, not a selector, no more nodes.
+const REFUSED: i32 = -1
+const BAD_SELECTOR: i32 = -2
+const TOO_MANY: i32 = -3
+const MAX_MADE: u64 = 200_000
+
+priv fn word(which: u32, n: u32) -> str needs { Host } {
+    if n == 0 { return "" }
+    let out: Vec<u8> = std.Vec.filled(n.to_u64(), 0)
+    let _ = Host.word(which, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn answer(n: i32, text: str) needs { Host } { let _ = Host.answer(n, std.bytes.of_str(text)) }
+
+priv fn id_of(n: base.NodeId) -> i32 { if n.is_none() { -1 } else { n.ix.to_i32() } }
+
+priv fn type_of(k: dom.Kind) -> i32 {
+    match k {
+        .Element => 1
+        .Attribute => 2
+        .Text => 3
+        .CData => 4
+        .ProcessingInstruction => 7
+        .Comment => 8
+        .Document => 9
+        .Doctype => 10
+        .Fragment => 11
+    }
+}
+
+priv fn holds(k: dom.Kind) -> bool { k is .Element | .Fragment | .Document }
+
+priv fn may_insert(d: dom.Document, parent: base.NodeId, n: base.NodeId, before: base.NodeId) -> bool {
+    if !holds(d.at(parent).kind) || d.at(n).kind is .Document | .Attribute { return false }
+    if d.is_inclusive_ancestor(n, parent) { return false }
+    before.is_none() || d.at(before).parent == parent
+}
+
+/// A sheet comes or goes with this element, or is another one now.
+priv fn touches_sheets(d: dom.Document, n: base.NodeId) -> bool {
+    d.is_element(n, base.atom.STYLE) || d.is_element(n, base.atom.LINK)
+}
+
+/// The last box in page order that has the point; pieces of text go before boxes.
+priv fn element_at(p: Page, x: f32, y: f32) -> base.NodeId {
+    let hit = base.NO_NODE
+    for b in 0..p.tree.boxes.len() {
+        let r = p.tree.page_rect(b.to_u32())
+        let n = p.tree.boxes[b].node
+        if n.is_some() && p.doc.at(n).kind is .Element && x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h { hit = n }
+        for l in p.tree.boxes[b].lines_from..p.tree.boxes[b].lines_to {
+            for i in p.tree.lines[l].from..p.tree.lines[l].to {
+                let f = p.tree.frags[i]
+                if x < r.x + f.x || y < r.y + f.y || x >= r.x + f.x + f.w || y >= r.y + f.y + f.h { continue }
+                let at = f.box
+                while at != layout.NONE {
+                    let m = p.tree.boxes[at].node
+                    if m.is_some() && p.doc.at(m).kind is .Element { hit = m; break }
+                    at = p.tree.boxes[at].parent
+                }
+            }
+        }
+    }
+    hit
+}
+
+priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec<u32>, scr: Screen) needs { Host } {
+    let s = word(0, arg[4])
+    let t = word(1, arg[5])
+    let op = arg[0]
+    let made = p.doc.nodes.len()
+    let a = base.NodeId { ix: arg[1] }
+    if a.ix.to_u64() >= made { answer(REFUSED, ""); return }
+    let element = p.doc.at(a).kind is .Element
+    let b = base.NodeId { ix: arg[2] }
+    let c = base.NodeId { ix: arg[3] }
+    if op == DOM_NEW || op == DOM_PARSE || op == DOM_CLONE || op == DOM_PUT_TEXT {
+        if made > MAX_MADE { answer(TOO_MANY, ""); return }
+    }
+    if !p.wants_cjk && !have_cjk {
+        for x in std.bytes.of_str(s) { if x >= 0xE3 { p.wants_cjk = true; break } }
+        for x in std.bytes.of_str(t) { if x >= 0xE3 { p.wants_cjk = true; break } }
+    }
+
+    if op == DOM_INFO {
+        let name = ""
+        if element { name = base.own(p.doc.atoms.text(p.doc.at(a).name)) }
+        let k = type_of(p.doc.at(a).kind)
+        answer(0, "$k $name")
+    } else if op == DOM_NEAR {
+        let n = p.doc.at(a)
+        let to = match arg[2] { 0 => n.parent, 1 => n.first, 2 => n.last, 3 => n.prev, 4 => n.next, _ => n.content }
+        answer(id_of(to), "")
+    } else if op == DOM_GET {
+        let v: Option<str> = .None
+        if element {
+            if p.doc.atoms.find(s) is .Some(name) {
+                if p.doc.attr(a, name) is .Some(x) { v = .Some(base.own(x)) }
+            }
+        }
+        if v is .Some(x) { answer(1, x) } else { answer(0, "") }
+    } else if op == DOM_SET || op == DOM_UNSET {
+        if !element || s.is_empty() { answer(REFUSED, ""); return }
+        let name = p.doc.atoms.intern(s)
+        if op == DOM_SET { p.doc.set_attr(a, name, t) } else { p.doc.remove_attr(a, name, .None) }
+        if touches_sheets(p.doc, a) { p.new_sheets = true }
+        answer(0, "")
+    } else if op == DOM_NAMES {
+        let out = ""
+        if element {
+            for x in p.doc.at(a).attrs { out.push(p.doc.atoms.text(x.name)); out.push("\n") }
+        }
+        answer(0, out)
+    } else if op == DOM_TEXT {
+        answer(0, p.doc.text_content(a))
+    } else if op == DOM_PUT_TEXT {
+        if p.doc.at(a).kind is .Document | .Doctype { answer(0, ""); return }
+        if holds(p.doc.at(a).kind) {
+            let _ = p.doc.take_children(a)
+            if !s.is_empty() {
+                let n = p.doc.create_text(s)
+                p.doc.insert(a, n, base.NO_NODE)
+            }
+            if touches_sheets(p.doc, a) { p.new_sheets = true }
+        } else {
+            p.doc.set_text(a, s)
+        }
+        answer(0, "")
+    } else if op == DOM_NEW {
+        let n = match arg[2] {
+            1 => {
+                if s.is_empty() { answer(REFUSED, ""); return }
+                if arg[3] == 1 {
+                    let name = p.doc.atoms.intern(s)
+                    p.doc.create_element_ns(name, .Svg)
+                } else { p.doc.create_element(s) }
+            }
+            3 => p.doc.create_text(s)
+            8 => p.doc.create_comment(s)
+            _ => p.doc.create_fragment()
+        }
+        answer(id_of(n), "")
+    } else if op == DOM_INSERT {
+        if b.ix.to_u64() >= made || (c.is_some() && c.ix.to_u64() >= made) { answer(REFUSED, ""); return }
+        if !may_insert(p.doc, a, b, c) { answer(REFUSED, ""); return }
+        if b != c { p.doc.insert(a, b, c) }
+        answer(0, "")
+    } else if op == DOM_REMOVE {
+        p.doc.remove(a)
+        answer(0, "")
+    } else if op == DOM_QUERY || op == DOM_MATCHES || op == DOM_CLOSEST {
+        match try css.parse_selector(s) {
+            .Err(_) => answer(BAD_SELECTOR, "")
+            .Ok(list) => {
+                if op == DOM_MATCHES {
+                    answer(if element && css.matches(p.doc, a, list) { 1 } else { 0 }, "")
+                } else if op == DOM_CLOSEST {
+                    answer(if element { id_of(css.closest(p.doc, a, list)) } else { -1 }, "")
+                } else {
+                    let out = ""
+                    for n in css.query(p.doc, a, list, arg[2] == 1) { let ix = n.ix; out.push("$ix ") }
+                    answer(0, out)
+                }
+            }
+        }
+    } else if op == DOM_HTML {
+        answer(0, html.serialize_with_scripting(p.doc, a, arg[2] == 1, true))
+    } else if op == DOM_PARSE {
+        if !holds(p.doc.at(a).kind) { answer(REFUSED, ""); return }
+        let n = html.parse_fragment_with(mut p.doc, a, s, html.Options { scripting: true, shadow_roots: false, max_nodes: MAX_NODES })
+        answer(id_of(n), "")
+    } else if op == DOM_CLONE {
+        let n = if arg[2] == 1 { p.doc.clone_tree(a, p.doc.root) } else { p.doc.clone_one(a, p.doc.root) }
+        answer(id_of(n), "")
+    } else if op == DOM_BY_ID {
+        let n = if p.doc.atoms.find(s) is .Some(id) { p.doc.by_id(a, id) } else { base.NO_NODE }
+        answer(id_of(n), "")
+    } else if op == DOM_RECT {
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        let at = if a.ix < p.tree.of_node.len() { p.tree.of_node[a.ix] } else { layout.NONE }
+        if at == layout.NONE { answer(0, ""); return }
+        let r = p.tree.page_rect(at)
+        let x = r.x; let y = r.y; let w = r.w; let h = r.h
+        answer(1, "$x $y $w $h")
+    } else if op == DOM_STYLE {
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        answer(0, css.computed_text(p.styles, a, .None, s))
+    } else if op == DOM_MARK {
+        if arg[2] == 1 { let _ = p.marks.insert(a.ix) } else { let _ = p.marks.remove(a.ix) }
+        answer(0, "")
+    } else if op == DOM_AT {
+        let _ = freshen(mut p, mut db, mut have_cjk, scr)
+        answer(id_of(element_at(p, arg[2].to_f32() / scr.scale, arg[3].to_f32() / scr.scale)), "")
+    } else if op == DOM_INSIDE {
+        answer(if b.ix.to_u64() < made && p.doc.is_inclusive_ancestor(a, b) { 1 } else { 0 }, "")
+    } else if op == DOM_RESOLVE {
+        match try std.url.resolve(t, s) {
+            .Ok(u) => answer(0, u.text)
+            .Err(_) => answer(REFUSED, "")
+        }
+    } else {
+        answer(REFUSED, "")
+    }
+}
+
+/// Does what scripts changed: sheets, styles and layout. False when nothing did.
+priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> bool needs { Host } {
+    if p.doc.version == p.styles.version && !p.new_sheets { return false }
+    if p.wants_cjk && !have_cjk {
+        have_cjk = true
+        if fetch(LOAD_FONT, "") is .Some(font) { db.add_file("cjk", move font) }
+    }
+    let first = p.engine.is_empty()
+    let sheets_changed = p.new_sheets || p.doc.style_edits != p.style_edits
+    if !first && (sheets_changed || p.doc.elements != p.elements) {
+        let is = sheet_elements(p.doc)
+        if is != p.sheet_elements { sheets_changed = true; p.sheet_elements = move is }
+    }
+    if first {
+        p.engine.push(css.Engine.new(media(s, p.live)))
+        p.sheet_elements = sheet_elements(p.doc)
+    }
+    p.new_sheets = false
+    p.elements = p.doc.elements
+    p.style_edits = p.doc.style_edits
+    for e in mut p.engine {
+        if first || sheets_changed { e.set_sheets(page_sheets(p.doc, mut p.sheets)) }
+        if first { p.styles = e.style_all(mut p.doc) } else { e.restyle(mut p.doc, mut p.styles) }
+    }
+    p.doc.log_restyle()
+    p.tree.relayout(p.doc, p.styles, mut db, p.sizes, options(s, true))
+    true
+}
+
+/// The elements that bring sheets, in order.
+priv fn sheet_elements(d: dom.Document) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let n = d.root
+    while n.is_some() {
+        if touches_sheets(d, n) { out.push(n.ix) }
+        n = d.next_in(n, d.root)
+    }
+    out
+}

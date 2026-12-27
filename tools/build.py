@@ -300,7 +300,13 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
     ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
+    ap.add_argument("--web", metavar="LIB", help="with the Web app (lib/web); LIB from tools/web_engine.py")
     args = ap.parse_args()
+    if args.web:
+        args.web = os.path.abspath(args.web)
+        if os.path.basename(args.web) != "czweb.a":
+            ap.error("--web: the library must be called czweb.a (linker.ld finds its sections by that name)")
+        args.D.append("CZ_WEB")
     js = {"CZ_NODE", "CZ_TYPESCRIPT"}
     if 'CZ_ZCLAW' in args.D or any(d.split("=")[0] in js for d in args.D):
         args.oxide = True
@@ -488,7 +494,7 @@ def main():
         # Tolerate symbols of modules that are not written yet: they resolve to
         # 0 and fault loudly at runtime (page 0 is unmapped by the MMU setup).
         ld += ["-Wl,--unresolved-symbols=ignore-all"]
-    runtime = []
+    runtime = [args.web] if args.web else []
     if args.oxide:
         if "CZ_OXIDE_METRICS" in args.D:
             ld.append("-Wl,--wrap=tcp_rexmit_rto_commit,--wrap=tcp_rexmit_fast")
@@ -496,7 +502,7 @@ def main():
         dest = os.path.abspath(os.path.join(bdir, "oxide"))
         search = os.path.abspath(os.path.join(bdir, "gen", "lib_node", "libmemchr.rlib"))
         subprocess.run(["cargo", "rustc", "--release", "--locked", "--offline",
-                        "--features", "shell,zclaw" if "CZ_ZCLAW" in args.D else "shell", "--manifest-path", "lib/oxide/Cargo.toml",
+                        "--features", ",".join(["shell"] + ["zclaw"] * ("CZ_ZCLAW" in args.D) + ["web"] * bool(args.web)), "--manifest-path", "lib/oxide/Cargo.toml",
                         "--target-dir", dest, "--target", target, "--", "--extern", f"memchr={search}"], check=True,
                        env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53"))
         runtime.append(os.path.join(dest, target, "release", "libcz_source.a"))

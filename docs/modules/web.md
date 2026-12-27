@@ -1,0 +1,137 @@
+# web: the Web app
+
+Paths: `lib/web/**`, `lib/oxide/page.rs`, `tools/web_engine.py`, `tests/host/web/`, `tests/integration/test_web.py`.
+Only in kernels built with `--web`; the default build has none of it.
+
+## What it is
+
+HTML, CSS, layout and painting are the packages `base dom html css fonts layout paint raster` of
+[blood-browser](https://github.com/context-dot-dev/blood-browser) (MIT), written in Blood and compiled to a
+static library. Its JavaScript engine, its web APIs, network and TLS code are not used: HTTP(S) is `net/tls`, and
+scripts run in the kernel's own quickjs-oxide when it is built in (`--oxide`). Without it pages are shown without scripts.
+
+```sh
+python3 tools/web_engine.py build       # Linux x86-64 or WSL, clang 18+ -> build/web-engine/czweb.a
+python3 tools/build.py -B build/<task> --strict --web build/web-engine/czweb.a            # no scripts
+python3 tools/build.py -B build/<task> --strict --web build/web-engine/czweb.a --oxide    # with scripts (lib/oxide/SHELL.md)
+```
+
+`web_engine.py` downloads the Blood compiler 0.0.21 (pinned SHA-256) and the sources (pinned commit) into
+`tools/cache/web-engine` and **runs that compiler on the host**: the one exception to rule 4 of AGENTS.md. The library
+adds about 7 MB to the kernel image, 4 MB of it dictionaries, tables and the built-in font.
+
+## Files
+
+| File | What |
+|---|---|
+| `blood/session.blood` | `czweb_session()`: the page, its styles, boxes and fonts live on its stack; it asks the `Host` functions for work |
+| `blood/dom.blood` | the operations scripts ask for, and the new layout after them |
+| `page.js` | `window`, `document`, events and timers, in JavaScript |
+| `js.c` | the thread `webjs` (1 MB stack): all that `page.js` can call, the limits, and the news for the app |
+| `../oxide/page.rs` | the engine and its event loop |
+| `engine.c` | the thread `web` (2 MB stack) that runs the session, the `czweb_*` functions it calls, the view it leaves for the app |
+| `fetch.c` | addresses: `http(s)`, `file:///sd/...`, `web:start`; what is no HTML (text, pictures) gets some around it |
+| `web.c` | the app: keys, mouse, history, choice of links, the shell command `web` |
+| `posix.c` | what the Blood runtime wants from a libc: mostly refusals, and its heap |
+
+**One call per browser.** Blood objects cannot be given to C, so control is turned around: the session calls
+`czweb_next()`, which waits for the app. Commands: open, draw at an offset, load the pictures, find a fragment. Scrolling only
+paints; choosing a link only copies the last picture and draws a frame on it.
+
+**Scripts.** A page with a `<script>` or an `onclick` gets the thread `webjs` with an engine of its own. The document stays in the renderer, which
+cannot be entered while it runs, so both threads take turns: `web_engine_dom()` leaves an operation (a number, three numbers, two strings by
+pointer) for the renderer's thread and sleeps on a semaphore. That is two thread switches in one address space, with no socket, port or serialized
+message: about 12-15 us an operation in QEMU. The app's commands and the scripts' operations wait for each other (`E.turn`).
+
+* The page is parsed and drawn first; then its scripts run: those a browser runs while it reads, then `defer` and modules, then `async`, each in
+  the order of the page; then `DOMContentLoaded` and `load`.
+* At the end of a turn that changed something the app gets a tick, asks for `WEB_OP_FRESH` (style and layout of what changed) and draws. Timers
+  wait until then and while the display is off, so a page cannot run ahead of the screen or keep a sleeping device busy. No timer: no wakeup.
+* A click (Enter, mouse) goes to the scripts first. A link is followed if no handler calls `preventDefault()`.
+* The style engine is made only when a script first changes the page (on a github.com page it would take 36 MB).
+
+**Shared with `node`.** `TextEncoder`, `TextDecoder`, `crypto`, `AbortSignal`, `structuredClone`, `Headers`, `Request`, `Response`, `Blob`, `File` and
+`FormData` are those of `lib/node/sd` (`text-codecs.js`, `web-crypto.js`, `web-events.js`, `fetch.js`). `page.rs` gives them a binding of its own
+(`bytes`: text, random bytes, SHA-2, the last answer), not node's, which also has files and sockets. `page.js` puts its own `fetch.c` under
+`fetch.js` (`__webTransport`), builds `XMLHttpRequest` on top, and deletes the internal names. A change to one of these files needs node's tests too
+(`tests/oxide/compat.py`).
+
+**An emptied page.** Some libraries remove the whole page when they fail. If the body has nothing left to read half a second after an error, the app
+opens the address again without scripts and says so.
+
+**Modules.** The engine has `import`, `export`, `import()`, top level `await` and JSON modules (`with {type: "json"}`) itself; `page.rs` gives it two
+hooks: `normalize` (import maps with `scopes`, then `DOM_RESOLVE`, the same resolver as for links) and `load`. A module's name is its address;
+relative imports go by where it came from after redirects, those of inline scripts and handlers by the page's base. A missing file is asked for
+once. `nomodule` scripts do not run. The files come one after the other, over a kept connection if it is the same server.
+
+**Traps.** A Blood trap (index, overflow, out of memory) unwinds to the entry, which answers 0. The page is lost, the app says so,
+and the thread starts a new session. A trap gives nothing back, so `web_engine_reset()` makes the library as new, and does so whenever the
+app closes: it frees every block and mapping and restores `.data`, `.bss` and the thread-local data. For that the archive has sections
+of its own in `linker.ld`, found by its name `czweb.a`.
+
+**Thread-local data.** The library finds it through `TPIDR_EL0`, which an ELF app replaces: `use_tls()` sets it again after everything
+that may have let another thread run. The template is `.tdata`/`.tbss` in `kernel/arch/linker.ld`.
+
+**CPU.** The kernel is cooperative and panics after 10 s without a yield. `web_engine.py` renames the library's `malloc` family to
+`cz_web_*`; every 32nd allocation looks at the time and yields after 4 ms. The log line `web: page: ...` ends with the
+longest stretch without a yield.
+
+## Security
+
+* Pages of a site cannot open or load `file:` addresses, and pages over https load nothing over http. Certificates are checked as by `wget`.
+* `/sd/system` (settings with passwords) is closed to `file:` addresses.
+* No cookies: none is kept or sent, `document.cookie` is empty. So no request of a page carries anyone's login. No Referer, no forms.
+* CORS: modules and JSON of another site need its `Access-Control-Allow-Origin` (the request has an `Origin`), and must be sent as JavaScript or JSON.
+  `fetch()` and `XMLHttpRequest` follow the same rule, in `web_fetch_data()`, out of the scripts' reach. Of another site's headers they see the usual few
+  and those in `Access-Control-Expose-Headers`, never `Set-Cookie`. Headers of the page's own go to its own site only and not along a redirect; there are
+  no preflight requests. `Cookie`, `Host`, `Origin`, `Referer`, `Sec-*` and the like are refused, and so is `file:`, also for a page of the card.
+  A redirect is judged by its last answer only. Classic scripts, style sheets and pictures load from anywhere, as in every browser, also from
+  devices in the home network. `Content-Security-Policy`, `integrity`, `X-Frame-Options` and the like are not looked at.
+* The log has no addresses of its own; it does have the first 60 lines a page writes to `console`.
+* Scripts share the engine with nothing: no node modules, files or sockets. Their one way out is `web_js_host()`; it and `dom.blood` check every
+  number they get. `location` and `<script src>` obey the same rules as links and style sheets (no `file:` from a site).
+* A script that keeps the CPU for `web.script_seconds`, or an engine that fails, ends the scripts of that page; the page stays as it is. Leaving the page
+  stops them at once. Their heap has a limit (`web.script_mb`); a single huge allocation outside of it can still stop the kernel (lib/oxide/SHELL.md).
+* The engine, with its compiled code, also runs in the kernel (EL1): a hole in it is a hole in the system. `web.scripts=0` turns scripts off.
+* The renderer runs in the kernel (EL1). It is memory-safe code except for its `unsafe` parts and the compiler (pre-alpha); a fault in it is a kernel panic.
+
+## Limits
+
+Page 2 MB, style sheet 1 MB (24 per page), picture 4 MB (40 per page), script 2 MB, 16 MB of them together, 100000 nodes, 30000 boxes, 4000 pieces of links, 32
+pages of history. The renderer's memory: setting `web.memory_mb` (default 128, 8-320); that of scripts: `web.script_mb` (default 64, 4-128). Not there: web fonts (`@font-face`; the width of
+text can be off, as in the logo of blood-lang.org), `@import`, SVG files as pictures, CSS background pictures, video, forms, a cache
+(going back loads again). Japanese needs a font on the card (`font.cjk`, see [font.md](font.md)); it is read when a page first needs it.
+
+1000 modules a page, about 200 or more deep. Compiling takes about 4 s for 1 MB of source in QEMU, and nothing can stop it: `web.script_seconds` and
+leaving the page wait for its end. A server that does not answer also holds up Esc, for 12 s at most: `net/tls` looks for a cancel only when data
+comes. The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
+
+The scripts of a page start about 0.5 s after it is shown (QEMU): `page.js` and the files of node are compiled for every page; they take 2.5 MB.
+Scripts wait while `fetch()` or a module loads: one request at a time, GET and HEAD only, 4 MB an answer, at most 12 s for a silent server.
+`Response.body` is null and `Blob.stream()` fails, because there are no streams. A signal stops a request only before it starts.
+
+Shadow roots can be filled but are not drawn: the page shows the element's own content. `ResizeObserver` and `IntersectionObserver` report each
+element once, as in view. `canvas.getContext()` answers null. What scripts do not find: `WebAssembly`, `ReadableStream`, `WebSocket`, `Worker`,
+`indexedDB`, `Intl`, `DOMParser`, `Range`, `TreeWalker`, `import.meta.resolve`, CSS modules, `modulepreload`, POST, keyboard events,
+`document.write`, `history`, cookies. `localStorage` lasts as long as the page, `children` and `childNodes` are copies, `matchMedia` never matches,
+`alert` is a toast, and an inline script that is added later runs a moment later instead of at once.
+
+Tried 2026-12-28 in QEMU: vite.dev runs up to its animation (`WebAssembly`). blood-lang.org needs a canvas; its scripts fail and remove
+everything, so the app shows it without them. A repository on github.com is shown and its scripts get far, but reach the time limit.
+
+## Tests
+
+`sh tests/host/web/run.sh` (Linux x86-64): the session against `tests/host/web/site`, with a trap, and the operations of scripts: the changed page has to
+look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
+`browse`, `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
+`site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
+server as the other site), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+
+Seen in QEMU on a PC (not on the device), 2026-12-28; the time is from the fetched page to its boxes, with its style sheets fetched:
+
+| Page | Time | Renderer memory | Longest stretch |
+|---|---|---|---|
+| blood-lang.org | 0.5-0.6 s | 24 MB (with a Japanese font) | 32 ms |
+| a repository on github.com | 1.7 s | 26-29 MB | 121 ms |
+
+Not run on hardware yet.

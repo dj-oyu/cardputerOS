@@ -1,0 +1,401 @@
+/* The page renderer: a static library written in Blood (blood/session.blood on
+ * top of blood-browser's packages), linked with tools/build.py --web LIB.a.
+ * It keeps the page on the stack of one call, czweb_session(), which asks for
+ * its work through the czweb_* functions below. */
+#ifdef CZ_WEB
+#include <cz/kernel.h>
+#include <cz/mem.h>
+#include <cz/services.h>
+#include <string.h>
+#include <stdio.h>
+#include "web.h"
+
+i32 czweb_session(u32 w, u32 h, float scale);
+i32 blood_thread_enter(void);
+void blood_thread_leave(void);
+i32 blood_last_trap_code(void);
+const char *blood_last_trap_msg(void);
+
+/* The library's thread-local variables (local-exec model, 16-byte TCB in front). */
+extern const char __tls_data[], __tls_data_end[], __tls_end[];
+
+#define MAX_LINKS   4000
+#define MAX_SUB     (16u << 20)      /* style sheets and pictures of one page, bytes */
+#define STACK_SIZE  (2u << 20)
+
+static struct {
+    web_view_t v;
+    cz_sem_t go, done;
+    cz_sem_t turn;                   /* one command at a time: the app's or the scripts' */
+    struct { u32 n[4]; const char *s[2]; size_t sn[2]; int rc; char *text; size_t len, cap; } dom;
+    void *tls;
+    cz_thread_t *self;
+    int op;
+    u32 top;
+    char want[WEB_URL_MAX];
+    char fragment[256];
+    volatile bool cancel, dead;
+    bool taken;                      /* the engine has the command and has not finished it */
+    web_res_t res;                   /* what czweb_take hands over */
+    char charset[32];
+    size_t sub;
+    u64 t0;
+} E;
+
+/* Only the library looks at TPIDR_EL0, and an EL0 app replaces it: it is set
+ * again after everything that may have let another thread run. */
+static void use_tls(void)
+{
+    __asm__ volatile("msr tpidr_el0, %0" : : "r"(E.tls));
+    web_engine_ran();
+}
+
+void web_engine_yield(void)
+{
+    if (cz_thread_self() != E.self)
+        return;
+    cz_yield();
+    use_tls();
+}
+
+static unsigned heap_kb(void)
+{
+    cz_heap_stats_t st;
+    cz_heap_stats(&st);
+    return (unsigned)(st.used / 1024);
+}
+
+/* 16 bytes for the thread control block, then the variables. */
+static size_t tls_size(void) { return 64 + (size_t)(__tls_end - __tls_data); }
+static void tls_init(void)
+{
+    memset(E.tls, 0, tls_size());
+    memcpy((u8 *)E.tls + 16, __tls_data, (size_t)(__tls_data_end - __tls_data));
+}
+
+static void finish(int rc)
+{
+    E.taken = false;
+    if (E.op == WEB_OP_DOM) {            /* many a second, and the app does not wait for them */
+        E.dom.rc = rc < 0 ? WEB_DOM_LOST : E.dom.rc;
+        cz_sem_post(&E.done);
+        return;
+    }
+    E.v.rc = rc;
+    if (rc == 0)
+        E.v.err[0] = 0;
+    E.v.doing[0] = 0;
+    CZ_LOGD("web", "command %d: %d in %u us", E.op, rc, (unsigned)(cz_time_us() - E.t0));
+    cz_sem_post(&E.done);
+}
+
+/* ---- called by the library ---- */
+i32 czweb_next(u32 *arg, size_t n)
+{
+    /* the first command may come before this thread runs: then it is still to be taken */
+    if (E.taken)
+        finish(0);
+    for (;;) {
+        cz_sem_wait(&E.go, -1);
+        E.taken = true;
+        E.t0 = cz_time_us();
+        if (E.op == WEB_OP_DOM) {
+            memcpy(arg, E.dom.n, CZ_MIN(n * 4, sizeof E.dom.n));
+            if (n >= 6)
+                arg[4] = (u32)E.dom.sn[0], arg[5] = (u32)E.dom.sn[1];
+            E.dom.rc = WEB_DOM_LOST;     /* unless something answers */
+            use_tls();
+            return E.op;
+        }
+        if (E.op == WEB_OP_FETCH) {
+            /* the old page stays until there is something to show instead */
+            snprintf(E.v.doing, sizeof E.v.doing, "%s", E.want);
+            int rc = web_fetch(E.want, WEB_LOAD_PAGE, NULL, &E.cancel, &E.res, E.v.err, sizeof E.v.err);
+            finish(rc);
+            continue;
+        }
+        if (E.op == WEB_OP_OPEN) {
+            snprintf(E.v.url, sizeof E.v.url, "%s", E.res.url);
+            snprintf(E.charset, sizeof E.charset, "%s", E.res.charset);
+            E.v.status = E.res.status;
+            E.v.picture = E.res.picture;
+            E.v.title[0] = 0;
+            E.sub = 0;
+            E.v.loaded = true;
+            E.t0 = cz_time_us();
+        }
+        if (E.op == WEB_OP_OPEN || E.op == WEB_OP_IMAGES || E.op == WEB_OP_FIND || E.op == WEB_OP_FRESH) {
+            E.v.nlinks = 0;
+            E.v.nstrings = 0;
+        }
+        arg[0] = E.top;
+        use_tls();
+        return E.op;
+    }
+}
+
+i64 czweb_load(u32 kind, const u8 *url, size_t n)
+{
+    if (kind == WEB_LOAD_PAGE)
+        return (i64)E.res.len;
+    int rc = -CZ_EINVAL;
+    if (n < WEB_URL_MAX && !E.cancel && (kind == WEB_LOAD_FONT || E.sub < MAX_SUB)) {
+        char *u = cz_malloc(n + 1), err[sizeof E.v.err];
+        if (u) {
+            memcpy(u, url, n);
+            u[n] = 0;
+            snprintf(E.v.doing, sizeof E.v.doing, "%s", kind == WEB_LOAD_FONT ? "Font" : u);
+            rc = web_fetch(u, (int)kind, E.v.url, &E.cancel, &E.res, err, sizeof err);
+            if (rc < 0 && kind != WEB_LOAD_FONT)
+                CZ_LOGW("web", "a file of the page is left out: %s", err);    /* no addresses in the log */
+            cz_free(u);
+        }
+        E.sub += kind == WEB_LOAD_FONT ? 0 : E.res.len;
+    }
+    use_tls();
+    return rc < 0 ? rc : (i64)E.res.len;
+}
+
+i32 czweb_take(u8 *out, size_t n)
+{
+    memcpy(out, E.res.data, CZ_MIN(n, E.res.len));
+    cz_free(E.res.data);
+    E.res.data = NULL;
+    E.res.len = 0;
+    return 0;
+}
+
+i32 czweb_about(u32 what, u8 *out, size_t n)
+{
+    const char *s = what == 0 ? E.v.url : what == 1 ? E.charset : what == 2 ? E.fragment : web_js_enabled() && !E.v.picture ? "1" : "";
+    size_t l = CZ_MIN(strlen(s), n);
+    memcpy(out, s, l);
+    return (i32)l;
+}
+
+i32 czweb_page(i32 height, i32 at, const u8 *title, size_t n)
+{
+    E.v.height = height;
+    E.v.at = at;
+    n = CZ_MIN(n, sizeof E.v.title - 1);
+    while (n && n == sizeof E.v.title - 1 && (title[n] & 0xc0) == 0x80)      /* not inside a character */
+        n--;
+    for (size_t i = 0; i < n; i++)
+        E.v.title[i] = title[i] < ' ' ? ' ' : (char)title[i];
+    E.v.title[n] = 0;
+    CZ_LOGI("web", "page: %d px high, %d link pieces, at %d, %u us, renderer %u KB, heap %u KB, %u us at a stretch", (int)height, E.v.nlinks,
+            (int)at, (unsigned)(cz_time_us() - E.t0), (unsigned)(web_engine_mapped() / 1024), heap_kb(),
+            (unsigned)web_engine_longest_us());
+    return 0;
+}
+
+static bool grow(void **p, size_t need, size_t *cap, size_t each)
+{
+    if (need <= *cap)
+        return true;
+    size_t c = CZ_MAX(need, *cap * 2 + 64);
+    void *q = cz_realloc(*p, c * each);
+    if (!q)
+        return false;
+    *p = q;
+    *cap = c;
+    return true;
+}
+
+i32 czweb_link(u32 id, i32 x, i32 y, i32 w, i32 h, const u8 *url, size_t n)
+{
+    web_view_t *v = &E.v;
+    size_t cap = (size_t)v->clinks;
+    if (v->nlinks >= MAX_LINKS || n >= WEB_URL_MAX || !grow((void **)&v->links, (size_t)v->nlinks + 1, &cap, sizeof *v->links))
+        return 0;
+    v->clinks = (int)cap;
+    u32 at = (u32)v->nstrings;
+    web_link_t *last = v->nlinks ? &v->links[v->nlinks - 1] : NULL;
+    if (last && last->id == id) {
+        at = last->url;
+    } else {
+        if (!grow((void **)&v->strings, v->nstrings + n + 1, &v->cstrings, 1))
+            return 0;
+        memcpy(v->strings + at, url, n);
+        v->strings[at + n] = 0;
+        v->nstrings += n + 1;
+    }
+    v->links[v->nlinks++] = (web_link_t){ id, at, x, y, w, h };
+    return 0;
+}
+
+i32 czweb_pixels(const u8 *px, size_t n)
+{
+    for (size_t i = 0; i < WEB_W * WEB_H && i * 4 + 3 < n; i++, px += 4)
+        E.v.frame[i] = CZ_RGB(px[0], px[1], px[2]);
+    return 0;
+}
+
+i32 czweb_word(u32 which, u8 *out, size_t n)
+{
+    memcpy(out, E.dom.s[which & 1], CZ_MIN(n, E.dom.sn[which & 1]));
+    return 0;
+}
+
+i32 czweb_answer(i32 rc, const u8 *text, size_t n)
+{
+    E.dom.len = 0;
+    E.dom.rc = rc;
+    if (n && grow((void **)&E.dom.text, n, &E.dom.cap, 1)) {
+        memcpy(E.dom.text, text, n);
+        E.dom.len = n;
+    }
+    return 0;
+}
+
+int web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const char *t, size_t tn,
+                   const char **text, size_t *n)
+{
+    *text = "";
+    *n = 0;
+    cz_sem_wait(&E.turn, -1);
+    int rc = WEB_DOM_LOST;
+    if (E.v.loaded && !E.dead) {
+        E.dom.n[0] = op, E.dom.n[1] = a, E.dom.n[2] = b, E.dom.n[3] = c;
+        E.dom.s[0] = s, E.dom.sn[0] = sn, E.dom.s[1] = t, E.dom.sn[1] = tn;
+        E.op = WEB_OP_DOM;
+        cz_sem_post(&E.go);
+        cz_sem_wait(&E.done, -1);
+        rc = E.dom.rc;
+        *text = E.dom.len ? E.dom.text : "";
+        *n = E.dom.len;
+    }
+    cz_sem_post(&E.turn);
+    return rc;
+}
+
+const char *web_engine_url(void) { return E.v.url; }
+
+u8 *web_engine_script(const char *url, int kind, const volatile bool *cancel, size_t *n, char *from)
+{
+    web_res_t *r = cz_calloc(1, sizeof *r);
+    char err[sizeof E.v.err];
+    u8 *data = NULL;
+    if (r && E.sub < MAX_SUB) {
+        int rc = web_fetch(url, kind, E.v.url, cancel, r, err, sizeof err);
+        if (rc < 0 || r->status >= 400) {
+            CZ_LOGW("web", "a script of the page is left out: %s", rc < 0 ? err : "not found");
+            cz_free(r->data);
+        } else {
+            data = r->data ? r->data : cz_calloc(1, 1);
+            *n = r->len;
+            snprintf(from, WEB_URL_MAX, "%s", r->url);
+            E.sub += r->len;
+        }
+    }
+    cz_free(r);
+    return data;
+}
+
+int web_engine_data(const char *url, const char *headers, int flags, const volatile bool *cancel, web_res_t *r,
+                    char **answer, char *err, size_t errn)
+{
+    if (E.sub >= MAX_SUB) {
+        snprintf(err, errn, "The page has loaded too much.");
+        return -CZ_ENOSPC;
+    }
+    int rc = web_fetch_data(url, headers, flags, E.v.url, cancel, r, answer, err, errn);
+    E.sub += r->len;
+    return rc;
+}
+
+/* ---- the thread ---- */
+static void worker(void *arg)
+{
+    (void)arg;
+    E.self = cz_thread_self();
+    use_tls();
+    blood_thread_enter();
+    /* 1: told to quit.  0: a trap; the page is gone, a new session takes over. */
+    while (czweb_session(WEB_W, WEB_H, 1.0f) != 1) {
+        CZ_LOGE("web", "trap %d: %s", (int)blood_last_trap_code(), blood_last_trap_msg());
+        E.v.loaded = false;
+        E.v.height = E.v.nlinks = 0;
+        cz_free(E.res.data);
+        E.res.data = NULL;
+        if (!E.taken) {                   /* not even waiting works */
+            E.dead = true;
+            break;
+        }
+        blood_thread_leave();
+        web_engine_reset();
+        tls_init();
+        blood_thread_enter();
+        snprintf(E.v.err, sizeof E.v.err, "This page is too much for the browser.");
+        finish(-CZ_EIO);
+    }
+    blood_thread_leave();
+    web_engine_reset();
+    E.self = NULL;
+    cz_sem_post(&E.done);
+}
+
+web_view_t *web_engine_start(void)
+{
+    memset(&E, 0, sizeof E);
+    cz_sem_init(&E.go, 0);
+    cz_sem_init(&E.done, 0);
+    cz_sem_init(&E.turn, 1);
+    web_engine_limit((size_t)CZ_MAX(8, CZ_MIN(cz_setting_get_int("web.memory_mb", 128), 320)) << 20);
+    E.tls = cz_memalign(64, tls_size());
+    E.v.frame = cz_calloc(WEB_W * WEB_H, 2);
+    if (E.tls && E.v.frame && web_engine_reset()) {
+        tls_init();
+        if (cz_thread_create("web", worker, NULL, STACK_SIZE, CZ_PRIO_LOW))
+            return &E.v;
+    }
+    cz_free(E.tls);
+    cz_free(E.v.frame);
+    return NULL;
+}
+
+void web_engine_run(int op, u32 top, const char *url)
+{
+    cz_sem_wait(&E.turn, -1);            /* until web_engine_wait() says it is done */
+    E.op = op;
+    E.top = top;
+    E.cancel = false;
+    if (url) {
+        size_t l = strcspn(url, "#");
+        snprintf(E.want, sizeof E.want, "%.*s", (int)l, url);
+        snprintf(E.fragment, sizeof E.fragment, "%s", url[l] ? url + l + 1 : "");
+    }
+    if (E.dead) {
+        E.v.rc = -CZ_EIO;
+        cz_sem_post(&E.done);
+        return;
+    }
+    cz_sem_post(&E.go);
+}
+
+bool web_engine_wait(int timeout_ms)
+{
+    if (cz_sem_wait(&E.done, timeout_ms) != 0)
+        return false;
+    cz_sem_post(&E.turn);
+    return true;
+}
+void web_engine_cancel(void) { E.cancel = true; }
+
+void web_engine_stop(void)
+{
+    if (!E.dead) {
+        E.op = WEB_OP_QUIT;
+        cz_sem_post(&E.go);
+        cz_sem_wait(&E.done, -1);
+    }
+    cz_free(E.tls);
+    cz_free(E.v.frame);
+    cz_free(E.v.links);
+    cz_free(E.v.strings);
+    cz_free(E.dom.text);
+    cz_free(E.res.data);
+    memset(&E.v, 0, sizeof E.v);
+    CZ_LOGI("web", "closed, renderer holds %u KB", (unsigned)(web_engine_mapped() / 1024));
+}
+#endif

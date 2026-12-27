@@ -1,0 +1,12 @@
+/// The page renderer of lib/web as a C library: blood-browser's HTML, CSS, layout and painting
+/// packages behind one session function. No scripts and no authority: everything a page needs
+/// is asked of the kernel through `Host`.
+Package {
+    name: "czweb"
+    caps: []
+    ffi: Ffi { symbols: ["czweb_*"] }
+    deps: [
+        Dep { name: "base" }, Dep { name: "dom" }, Dep { name: "html" }, Dep { name: "css" }, Dep { name: "fonts" }
+        Dep { name: "raster" }, Dep { name: "layout" }, Dep { name: "paint" }
+    ]
+}

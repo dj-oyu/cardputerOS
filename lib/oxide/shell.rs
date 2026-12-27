@@ -71,6 +71,7 @@ fn eval(rt: &mut Runtime, src: &[u8], path: &str) -> Result<Value, i32> {
 fn init_events(rt: &mut Runtime) -> Result<Handle, i32> {
     let setup = eval(rt, include_bytes!("events.js"), "events.js")?;
     let setup = rt.hold(setup);
+    eval(rt, include_bytes!("../node/sd/web-crypto.js"), "web-crypto.js")?;
     let runtime = eval(rt, include_bytes!("../node/sd/runtime.js"), "runtime.js")?;
     let runtime = rt.hold(runtime);
     let queues = eval(
@@ -127,6 +128,7 @@ fn init_events(rt: &mut Runtime) -> Result<Handle, i32> {
         rt.release(h);
     }
     let dispatch = rt.hold(dispatch);
+    eval(rt, include_bytes!("../node/sd/text-codecs.js"), "text-codecs.js")?;
     eval(rt, include_bytes!("../node/sd/bytes.js"), "bytes.js")?;
     eval(rt, include_bytes!("../node/sd/web-url.js"), "web-url.js")?;
     eval(

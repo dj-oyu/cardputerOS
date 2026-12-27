@@ -1,0 +1,21 @@
+<!doctype html><title>Modules</title>
+<script>globalThis.order = ["classic"]; globalThis.errors = [];
+addEventListener("error", e => errors.push(e.message));</script>
+<script type="importmap">{"imports": {"lib": "./js/mod/lib.js", "kit/": "/js/mod/inner/", "gone": null, "late": "/js/mod/late.js"},
+  "scopes": {"/js/mod/inner/": {"lib": "/js/mod/other.js"}}}</script>
+<script type="module" async>order.push("async");</script>
+<script type="module">
+import {n, up} from "lib"; import far from "kit/far.js"; import info from "./js/mod/info.json" with {type: "json"};
+import * as cycle from "./js/mod/a.js";
+order.push("inline"); globalThis.inline = {n, up, far, info, cycle, url: import.meta.url, self: typeof this};
+</script>
+<script nomodule>order.push("nomodule");</script>
+<script defer src="js/mod/defer.js"></script>
+<script type="module" src="js/mod/main.js"></script>
+<script type="module" src="js/mod/none.js" onerror="order.push('missing')"></script>
+<script type="module" src="js/mod/needs-none.js" onerror="order.push('needs missing')"></script>
+<script type="module">syntax error</script>
+<script type="module">throw new Error("thrown in a module")</script>
+<script type="module">import {nothing} from "lib"</script>
+<script>order.push("classic 2"); globalThis.fromClassic = import("./js/mod/lib.js");</script>
+<p id="result">waiting</p>
