@@ -49,7 +49,6 @@ server.listen(42617,"127.0.0.1",()=>console.log("mock-ready"));
 """)
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", b, "-o", card, "--extra", "lib/node/sd=tools/node",
-                    "--extra", f"{b}/apps/czgit.app=apps/czgit.app",
                     "--extra", "examples/zclaw/make.mjs=zclaw/make.mjs",
                     "--extra", "examples/zclaw/demo.json=zclaw/demo.json",
                     "--extra", f"{t}/server.mjs=server.mjs",

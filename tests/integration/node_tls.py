@@ -1,7 +1,7 @@
 """Disposable credentials and loopback only. Requires Python cryptography."""
 import argparse
 import gzip
-from tls_fixture import rotation, rotation_steps
+from tls_fixture import rotation, rotation_steps, system_roots
 from pathlib import Path
 import shutil
 import subprocess
@@ -95,6 +95,9 @@ await fs.unlink(path);
 console.log("stream-verified");
 """)
     rotation(sd, args.public_bundle)
+    certs = root / "certs"
+    certs.mkdir()
+    system_roots(sd, certs)
     (sd / "web.js").write_text("""
 import http from "node:http";
 import https from "node:https";
@@ -211,9 +214,11 @@ server.listen(0, async () => {
 });
 """)
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
-                    "-B", build, "-o", card, "--extra", f"{sd}=tools/node"], check=True)
+                    "-B", build, "-o", card, "--extra", f"{sd}=tools/node",
+                    "--extra", f"{certs / 'test-ca.pem'}=system/certs/test-ca.pem"], check=True)
     steps = [r"wait boot complete; sleep 1; serial app terminal\n; sleep 1",
              r"serial node /sd/tools/node/https-pool.js\n; wait https-pool-ok; sleep 0.5",
+             r"serial node /sd/tools/node/system-roots.js\n; wait system-roots-ok; sleep 0.5; serial tls ca reload\n; sleep 0.6",
              r"serial node /sd/tools/node/ws-test.js\n; wait ws-ok; wait wss-ok; sleep 0.5",
              r"serial node /sd/tools/node/async.js\n; wait async-ok; sleep 0.5",
              r"serial node --memory-limit-mib=2 /sd/tools/node/upload.mjs\n; wait stream-upload-ok; sleep 0.4",
@@ -232,5 +237,5 @@ server.listen(0, async () => {
         steps += [r"serial tsc /sd/tools/node/web.ts /sd/web.js\n; wait JavaScript saved",
                   r"sleep 0.3; serial node /sd/web.js\n; wait typed /typed; sleep 0.4"]
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
-                    "--sd", card, "--timeout", "160" if args.typescript else "115",
+                    "--sd", card, "--timeout", "170" if args.typescript else "125",
                     "--run", "; ".join(steps)], check=True)

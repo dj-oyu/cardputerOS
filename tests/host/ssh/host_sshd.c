@@ -146,9 +146,23 @@ static int run_line(cz_tty_t *t, char *line, bool *quit)
     return 127;
 }
 
+static const char *g_sftp_root;   /* -S DIR: SFTP and scp serve DIR as "/" */
+
 static int fake_exec(cz_tty_t *t, const char *cmd, void *ctx)
 {
     (void)ctx;
+    if (g_sftp_root && !strncmp(cmd, "scp ", 4)) {   /* like sshd.c: the classic scp protocol */
+        ssh_chan_t *ch = t->priv;
+        ch->strip_cr = false;
+        ch->eof_is_close = true;
+        char *line = strdup(cmd), *argv[16];
+        int argc = 0;
+        for (char *tok = strtok(line, " "); tok && argc < 16; tok = strtok(NULL, " "))
+            argv[argc++] = tok;
+        int st = ssh_scp_main(t, argc, argv, g_sftp_root, "/");
+        free(line);
+        return st;
+    }
     char *line = strdup(cmd);
     bool quit = false;
     int st = run_line(t, line, &quit);
@@ -220,7 +234,7 @@ int main(int argc, char **argv)
     const char *dir = NULL, *pw = "cardputer", *user = NULL;
     unsigned long long rekey = 0;
     int idle = 0, opt;
-    while ((opt = getopt(argc, argv, "p:d:P:u:R:I:vC")) != -1) {
+    while ((opt = getopt(argc, argv, "p:d:P:u:R:I:S:vC")) != -1) {
         switch (opt) {
         case 'C': g_onlcr = true; cfg.strip_cr = true; break;
         case 'p': port = atoi(optarg); break;
@@ -229,9 +243,10 @@ int main(int argc, char **argv)
         case 'u': user = optarg; break;
         case 'R': rekey = strtoull(optarg, NULL, 0); break;
         case 'I': idle = atoi(optarg); break;
+        case 'S': g_sftp_root = optarg; break;
         case 'v': ssh_host_log_level = 3; break;
         default:
-            fprintf(stderr, "usage: host_sshd -p port -d dir [-P pw] [-u user] [-R bytes] [-I idle_s] [-v]\n");
+            fprintf(stderr, "usage: host_sshd -p port -d dir [-P pw] [-u user] [-R bytes] [-I idle_s] [-S sftp_root] [-v]\n");
             return 2;
         }
     }
@@ -258,6 +273,8 @@ int main(int argc, char **argv)
     cfg.exec = fake_exec;
     cfg.idle_timeout_s = idle;
     cfg.rekey_limit = rekey;
+    cfg.sftp_root = g_sftp_root;
+    cfg.sftp_home = g_sftp_root ? "/" : NULL;
     int lfd = host_listen((u16)port);
     if (lfd < 0)
         return 1;

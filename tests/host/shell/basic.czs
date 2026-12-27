@@ -53,10 +53,14 @@ serial stty size\n
 wait (?m)^rows 30 cols 100$
 serial echo "unterminated\n
 wait sh: unterminated "
-serial echo a | wc\n
-wait sh: pipes \(\|\) are not supported
+serial echo a b | wc\n
+wait (?m)^ +1 +2 +4\r?$
 serial echo T14:$?\n
-wait (?m)^T14:2$
+wait (?m)^T14:0$
+serial echo a |\n
+wait sh: syntax error near \|
+serial echo T14b:$?\n
+wait (?m)^T14b:2$
 serial A=1 B=2\n
 serial echo T15:$A$B\n
 wait (?m)^T15:12$

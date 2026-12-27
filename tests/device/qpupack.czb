@@ -1,6 +1,6 @@
 # Packed QPU shaders on the real device: same pictures as emitted, fewer cycles?
 #   python3 tools/czterm.py batch -f tests/device/qpupack.czb --out build/hw/qpupack [--update build/<task>/kernel8.img]
-# Needs the user app v3dbench.  Compare the times, the perf counters and the
+# Needs the ELF app v3dbench (see v3d.czb).  Compare the times, the perf counters and the
 # screenshots of the off and on halves.
 version
 v3d info
@@ -10,31 +10,67 @@ v3d tri
 @expect ok=1
 v3d panelcheck
 v3d perf on
-v3dbench stress 21845 300 5
+mkdir -p /sd/apps/data/v3dbench
+echo stress 21845 300 5 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 12
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @reject FAILED
+app home
 v3d perf
-v3dbench scene 4 40
+echo scene 4 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
 @shot torus-emitted.png
-v3dbench scene 5 40
+app home
+echo scene 5 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
 @shot ray-emitted.png
+app home
 v3d pack on
 @expect shaders: packed
 v3d tri
 @expect ok=1
 v3d panelcheck
-v3dbench stress 21845 300 5
+echo stress 21845 300 5 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 12
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @reject FAILED
+app home
 v3d perf
-v3dbench scene 4 40
+echo scene 4 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
 @shot torus-packed.png
-v3dbench scene 5 40
+app home
+echo scene 5 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
 @shot ray-packed.png
-v3dbench scene 6 40
+app home
+echo scene 6 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
 @expect : ok tris=
+app home
 v3d dmaloop 5
 @expect stop clean
 v3d perf off

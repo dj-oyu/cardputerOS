@@ -108,6 +108,15 @@ serial): `czterm.py` never opens another board's `/dev/cu.usbmodem*`.
   `usbsh` on a per-session tty. DTR off, bus reset, unplug, `usb console off` or the USB drive close
   it: its reads return `-CZ_ECLOSED`, its output is dropped. A session stuck in a command is left
   behind; the next open gets a fresh one (`usb console` counts sessions).
+* **A fresh start on every open.** DTR on throws away the output the last session left unread
+  (counted in `tx_dropped`) and cancels its IN request. The new session's output then always goes
+  out first, alone, in a new request.
+  * Why: once on the device (HW_BRINGUP run 22) the console's output stopped for good. Commands
+    still ran, nothing was logged, and only a cable replug (bus reset) helped. An IN request that
+    never completed explains exactly that, and a re-open now recovers from it.
+  * The first write a session drops because the PC did not read for 2 s logs a warning. The warning
+    says how long the IN request has been queued, so a request that never completes shows in the
+    log.
 * **Data path**: one 4 KiB OUT request is queued while the 16 KiB RX ring has room, else the device
   NAKs (flow control: nothing is lost when the shell is busy). Output goes through a 16 KiB TX ring and
   one IN request of up to 4 KiB with a ZLP on exact multiples of maxpacket. A writer waits up to 2 s
@@ -205,13 +214,19 @@ controller, speed, medium, traffic, bus counters), `usbmsc wait [s]` (prints sta
 * `tests/host/usb_stack/run.sh` `t_acm`: the console over the real DWC2 driver + register model:
   descriptors (HS/FS/other speed), interrupt EP on its own TX FIFO, SET/GET_LINE_CODING (ep0 OUT data
   stage), SERIAL_STATE, short / ZLP / ring-overflow writes in order, RX flow control (NAK, nothing lost),
-  DTR off/on, bus reset, USB drive pause/resume, stop powers the controller off; UDC contract checked.
+  DTR off/on, output left unread dropped at the next DTR on (its IN request cancelled, the new
+  session's output alone), bus reset, USB drive pause/resume, stop powers the controller off; UDC
+  contract checked.
 * `usb.acm` (QEMU): `usb console on`, enumeration, commands + exit status, `recv` 200 KB (all byte
   values) + checksum refusal, stuck session replaced on reopen, USB drive pause/resume, full speed.
 * Throughput in QEMU: ~6.5 MB/s read, ~6.8 MB/s write: the QEMU SD card model is the limit (SDHOST DMA
   5-7.7 MB/s, see storage.md), not the PV link.
 
 ## Hardware bring-up checklist
+Run on the device with macOS (HW_BRINGUP run 41): 1-5 and 9, with 7.3 MiB/s write and 13.7 MiB/s read, 0 errors.
+That run was started from the shell (`usb drive`); the user confirmed *Connect to PC* in the USB app, and Windows.
+Not run yet: 6-8, Linux, a full-speed port, and installing the copied package.
+
 1. Switch in Slave, cable to a PC, `usbmsc start -f`: `usbmsc status` shows controller `dwc2`, state
    `connected`, speed high speed. If not: `usbmsc status` bus counters (resets, setups), the dwc2 log.
 2. Enumeration: macOS `system_profiler SPUSBDataType`, Linux `lsusb -v -d 1209:0001` + `dmesg`, Windows

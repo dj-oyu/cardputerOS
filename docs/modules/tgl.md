@@ -13,9 +13,9 @@ or an ordinary GLUT program, with `main()`, `glutDisplayFunc()` and `glutMainLoo
 
 `examples/tinygl` has `cube.c`, `waves.c`, `torus.c`, `shader.c` (a fragment shader of its own), `ink.c` (shaders
 that read what the one before drew), `moon.c` (a moon and its picture on water, from eleven numbers) and `v3dbench.c`. The last one is the V3D benchmark
-(`userapps/v3d_bench`) in the VM: its scene functions are copied unchanged, and a short prelude supplies the kernel's
+(`apps/v3dbench`) in the VM: its scene functions are copied unchanged, and a short prelude supplies the kernel's
 types and calls. Left/Right change the scene, Up/Down zoom, and `#define SCENE` picks the first one for `tgl run`.
-Scene 7 is `v3dbench stress`. After a change to the app's scenes, copy them over: the host suite compares the two files.
+Scene 7 is its `stress`. After a change to the app's scenes, copy them over: the host suite compares the two files.
 
 ## Language
 

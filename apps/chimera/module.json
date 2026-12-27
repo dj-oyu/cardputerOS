@@ -1,0 +1,5 @@
+{
+  "elfapp": true,
+  "include": ["apps/about"],
+  "exclude": ["tools/*"]
+}

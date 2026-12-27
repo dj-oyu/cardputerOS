@@ -5,7 +5,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/v3d.h>
-#include <cz/pool.h>
+#include <cz/smp.h>
 #include <math.h>
 #include <string.h>
 
@@ -221,10 +221,10 @@ typedef struct {
     u32 in[SL_MAX_INPUTS];
 } preview_job_t;
 
-static void preview_row(void *ctx, int y)
+static void preview_row(void *ctx, int y, int core)
 {
     preview_job_t *j = ctx;
-    lanes_t *v = j->lanes + cz_pool_core() * (j->p->nv + j->p->nk);
+    lanes_t *v = j->lanes + core * (j->p->nv + j->p->nk);
     shade_row(j->p, v, j->in, j->bind, j->target, j->px, j->w, j->h, 1, y);
 }
 #endif
@@ -237,17 +237,17 @@ bool sl_filter_preview(const sl_prog_t *p, const u32 *u, float t, u32 frame,
     if (p->nv + p->nk <= 1024 && h >= 16 && w >= 32 && p->cost <= 1200) {
         const size_t per_core = p->nv + p->nk;
         if (!*workspace) {
-            lanes_t *lanes = cz_malloc(per_core * CZ_POOL_CORES * sizeof(*lanes));
+            lanes_t *lanes = cz_malloc(per_core * CZ_MAX_CORES * sizeof(*lanes));
             if (lanes) {
-                for (int i = 0; i < CZ_POOL_CORES; i++) init_lanes(p, lanes + i * per_core);
+                for (int i = 0; i < CZ_MAX_CORES; i++) init_lanes(p, lanes + i * per_core);
                 *workspace = lanes;
             }
         }
         if (*workspace) {
             preview_job_t job = { p, bind, *workspace, px, target, w, h, {0} };
             sl_inputs(p, u, t, frame, bind, w, h, job.in);
-            const cz_pool_spec_t spec = { .unit = preview_row, .ctx = &job, .n = h };
-            return !cz_pool_run(&spec);
+            cz_parallel_for(h, preview_row, &job);
+            return true;
         }
     }
 #else

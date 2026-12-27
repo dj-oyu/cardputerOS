@@ -43,6 +43,10 @@ Not in scope:
 
 ## What the kernel already has
 
+> As it was before Phase 1, when this design was written. Since then: `cz_thread_set_prio` and priority inheritance,
+> processes, shell job control, ageing in the ready queues, and from upstream ELF apps with permissions in address
+> spaces of their own, whose code is preempted. [modules/kernel.md](modules/kernel.md) describes the kernel of today.
+
 These facts constrain the design (see `include/cz/kernel.h`, `kernel/core/sched.c`):
 
 * **Scheduling.** One core, cooperative threads, four priorities (`CZ_PRIO_LOW`, `NORMAL`, `HIGH`,
@@ -142,28 +146,26 @@ cz_proc_t *cz_proc_self(void);                 cz_pid_t cz_proc_getpid(void);
 void       cz_proc_exit(int code);             /* noreturn */
 int        cz_proc_kill(cz_pid_t pid, int sig);                  /* CZ_SIGINT / TERM / KILL  */
 int        cz_proc_wait(cz_pid_t pid, int *status, int timeout_ms);  /* reaps                */
-bool       cz_proc_stopping(void);             u32 cz_proc_signals(void);
+bool       cz_proc_stopping(void);
 bool       cz_proc_sleep_ms(u32 ms);           /* true: woken because asked to stop          */
 void       cz_proc_set_notify(cz_sem_t *sem);  /* posted on every signal (event loops)       */
-int        cz_proc_adopt_thread(cz_pid_t pid, cz_thread_t *t);
 int        cz_proc_list(cz_proc_info_t *out, int max);  int cz_proc_info(cz_pid_t, cz_proc_info_t *);
 
 int   cz_handle_add(const cz_handle_ops_t *ops, void *obj);   /* small int >= 0               */
 void *cz_handle_get(int h, const cz_handle_ops_t *ops);
 void *cz_handle_take(int h, const cz_handle_ops_t *ops);      /* remove without closing       */
-int   cz_handle_close(int h);
 int   cz_proc_atexit(void (*fn)(void *arg), void *arg);
-void *cz_proc_malloc(size_t n);  /* + calloc, realloc, free, usable_size                      */
+void *cz_proc_malloc(size_t n);  /* + realloc, free, usable_size                      */
 ```
 
 As built: the spec has no argv, tty or cwd. Those belong to the shell (its job copies them into the
 job's own session), so `main` takes one `void *` and the process layer does not depend on the
 shell. Exiting is `cz_proc_exit` or returning from `main`.
 
-**Threads belong to processes.** `struct cz_thread` gets a `proc` pointer. `cz_thread_create`
-puts the new thread in its creator's process, so existing code works without changes. Threads
-created at boot belong to PID 0 (`kernel`). A built-in service can move its threads under its own
-PID with `cz_proc_adopt_thread(pid, t)`; this is only for accounting.
+**Threads belong to processes.** `struct cz_thread` gets a `proc` pointer. `cz_proc_thread_create`
+makes a helper thread in the caller's process, at most at the caller's priority. Threads of
+`cz_thread_create` belong to PID 0 (`kernel`), whoever makes them: drivers and services start their
+workers on the first use, and such a worker must not stay in the background job that happened to be first.
 
 **Life cycle.**
 
@@ -215,7 +217,7 @@ Spawning past them fails with `-CZ_ENOMEM`.
 | Command | What |
 |---|---|
 | `cmd args &` | runs `cmd` in a new process and prints `[N] PID` |
-| `jobs` | the background jobs of every session (a job outlives its session, so `jobs` after an SSH reconnect still shows it) |
+| `jobs` | the jobs of this session (`-a`: of every session) |
 | `ps` | gets a `PID` column; `ps -p` lists processes instead of threads |
 | `kill [-INT\|-TERM\|-KILL] PID` | sends a signal (default `TERM`) |
 | `wait [PID\|%N]` | waits for jobs and returns the last exit code as `$?` |
@@ -228,8 +230,9 @@ A background job gets a **virtual tty**:
 * `cz_tty_size` reports 80x24;
 * the cwd and shell variables are copied, so changes on the original tty do not affect the job.
 
-The job does not belong to the session that started it. When an SSH session closes, its jobs keep
-running (there is no `SIGHUP`). `fg` and pipes are not part of this design.
+The job belongs to the session that started it and ends with it, unless it was started with `nohup` or given to
+`disown`. The job control itself (`fg`, `bg`, Ctrl+Z, whole lists as one job) is described in
+[modules/shell.md](modules/shell.md).
 
 Some commands need the screen or a single global instance (for example `python` while another
 interpreter runs). They fail as they do today, with "busy". An interactive command in the
@@ -244,7 +247,7 @@ As built, each criterion and the test that covers it:
 |---|---|---|
 | inversion test fails without, passes with inheritance | self test `test_prio_inherit` | HIGH waits 400 ms with inheritance turned off (fails), 18 ms with it |
 | no leaks from `&` + `kill` | self test `test_proc` (240 spawn/kill/wait with threads, handles, atexit, tracked memory) and `proc.leak` (100 shell jobs) | heap unchanged; no process threads left |
-| a job survives its SSH session | `proc.ssh-detach` (the guest's own SSH client over loopback) | 8 of 8 `top` frames logged after the session closed |
+| a `nohup` job survives its SSH session | `proc.ssh-detach` (the guest's own SSH client over loopback) | 8 of 8 `top` frames logged after the session closed |
 | idle wakeups unchanged | `proc.idle` (job blocked in `sleep`) | 102.4/s without and with the job (the emulator's 10 ms PV poll); the job's own wakeups 0 |
 
 On the device (2026-12-21, `v3dbench run`, 5 scenes of 30 frames, fps):
@@ -279,7 +282,7 @@ The original criteria:
   and passes after it. It goes in the kernel self test (`CZ_SELFTEST`).
 * A loop of 1000 `cmd &` + `kill` leaks no memory (`free`), handles, sockets (`cz_net_stats`) or
   threads.
-* A job started over SSH keeps running after the SSH session closes, and `logs` shows its output.
+* A job started over SSH with `nohup` keeps running after the SSH session closes, and `logs` shows its output.
 * Idle wakeups/s (`power`) are the same as before with no job running, and with one job blocked on
   a socket.
 * The `tools/build.py --strict` build and the integration tests pass.

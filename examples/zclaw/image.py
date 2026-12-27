@@ -8,7 +8,7 @@ import sys
 def extras(build):
     root = Path("examples/zclaw")
     art = root / "avatar"
-    files = [f"{art}/layers/b3.rig=layers/b3.rig", f"{art}/layers/b3.parts=layers/b3.parts", "lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
+    files = [f"{art}/layers/b3.rig=layers/b3.rig", f"{art}/layers/b3.parts=layers/b3.parts", "lib/typescript/ui.d.ts=zclaw/ui.d.ts",
              f"{art}/shared=zclaw/shared", f"{art}/sketch/spring.c=zclaw/spring.c"]
     for shader in ("d3.glsl", "steam.glsl"):
         files.append(f"{art}/sketch/{shader}=zclaw/{shader}")
@@ -30,7 +30,7 @@ def extras(build):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("-B", type=Path, required=True)
-    parser.add_argument("--ca", type=Path, help="CA roots from lib/node/ca.py: without them no HTTPS server can be reached")
+    parser.add_argument("--ca", type=Path, help="PEM roots for node in place of the system's list")
     parser.add_argument("--dictionary", type=Path, help="local SKK pack, not for redistribution")
     parser.add_argument("--b3-study", metavar="CLIP", help="include a baked B3 motion study")
     parser.add_argument("--b3-side", action="store_true", help="use the oblique B3 projection")

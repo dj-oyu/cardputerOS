@@ -1,9 +1,24 @@
 /* One owner VM on core 0. The resident may only use its stack, private
  * allocator, two SPSC queues, received shared buffers and the local timer. */
 #include <cz/resident.h>
-#include <cz/pool.h>
 #include <cz/shapo.h>
-#include "../../kernel/core/smp_priv.h"
+#include "../../kernel/arch/arch.h"
+
+// Only the VM wait coordinator uses this lock. Keep it independent of the
+// kernel's resident lock: the coordinator can signal a resident.
+static u32 ow_order_lock;
+u64 ow_lock(void)
+{
+    u64 f=cz_irq_save();
+    while (__atomic_exchange_n(&ow_order_lock,1,__ATOMIC_ACQUIRE)) {}
+    return f;
+}
+void ow_unlock(u64 f)
+{
+    __atomic_store_n(&ow_order_lock,0,__ATOMIC_RELEASE);
+    cz_irq_restore(f);
+}
+int ow_core(void) { return (int)(cz_read_mpidr()&3); }
 
 enum { OW_Q=8, OW_MSG=4096, OW_STACK=1024*1024, OW_HEAP=4*1024*1024 };
 typedef struct {
@@ -16,7 +31,9 @@ typedef struct {
     u8 *czc,*image;
     size_t len,image_len;
 } ow_program_t;
+static void retire_code(code_list_t *r);
 typedef struct oxide_worker {
+    code_list_t jit;
     cz_resident_t res;
     int id,core;
     void *heap,*shared;
@@ -38,7 +55,7 @@ extern size_t cz_private_peak(void *);
 extern void ow_drop_shared(void *);
 extern int ow_execute(void *,const u8 *,size_t,const u8 *,size_t,bool,const u8 *,size_t);
 static ow_t *ow_cores[4];
-static ow_t *ow_self(void) { return ow_cores[cz_pool_core()]; }
+static ow_t *ow_self(void) { return ow_cores[ow_core()]; }
 static void ow_error(ow_t *w,const u8 *p,size_t n)
 {
     n=CZ_MIN(n,sizeof(w->error)-1-w->error_len);
@@ -69,10 +86,11 @@ static int ow_enter(ow_t *w)
 static int ow_run(void *arg)
 {
     ow_t *w=arg;
-    int c=cz_pool_core();
+    int c=ow_core();
     w->core=c;
     ow_cores[c]=w;
     int result=ow_stack((u8 *)w->heap+OW_HEAP+OW_STACK,ow_enter,w);
+    retire_code(&w->jit);
     ow_cores[c]=NULL;
     return result;
 }
@@ -219,7 +237,7 @@ int ow_control(int op,int id,u8 *data,size_t len,u64 deadline)
     ow_t *w=ow_self();
     bool child=w!=NULL;
     if (op==0) return child?w->id:0;
-    if (op==1) return cz_pool_core();
+    if (op==1) return ow_core();
     if (op==2) return child && cz_res_sleep_until(&w->res,deadline);
     if (op==3 && child) { w->ready=cz_time_us(); return 0; }
     ow_t **slot=child?NULL:ow_slot(id);

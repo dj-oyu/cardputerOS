@@ -252,7 +252,18 @@ typedef struct {
                                       * semaphore; this V3D never releases it,
                                       * so we serialize passes in software by
                                       * default and leave this off           */
+    /* The GL path with vertices of the caller's own, instead of
+     * cz_v3d_gl_vertex_buffer(): cz_dma_alloc(), at least 32-byte aligned. */
+    const cz_v3d_gl_vertex_t *gl_verts;
+    u32   gl_verts_cap;              /* how many there are: draws stay inside */
 } cz_v3d_frame_t;
+
+/* The V3D is one, and a frame waits for it: whoever comes meanwhile waits for
+ * the end of that frame.  Every function here takes this lock itself; take it
+ * around calls that belong together (a program and the pass that runs it).  It
+ * is recursive.  Core 0 only, like the driver (cz/smp.h). */
+void cz_v3d_lock(void);
+void cz_v3d_unlock(void);
 
 /* Enable the QPU power domain (mailbox tag 0x00030012), read V3D_IDENT0..2 and
  * cache them.  Returns 0 when the block is there, -CZ_ENODEV when it is not
@@ -317,9 +328,6 @@ const u8  *cz_v3d_gl_record(u32 i, u32 *len_out);
 const u32 *cz_v3d_gl_draw_uniforms(u32 i, u32 *count_out);
 /* The coordinate shader and the vertex shaders (lit / unlit). */
 const u64 *cz_v3d_gl_code(u32 which, u32 *words_out);   /* 0 CS, 1 VS lit, 2 VS unlit, 3 and 4 VS of FX draws without / with a texture */
-/* The fragment shader and the uniforms of draw i of the last frame, or NULL
- * when it was no FX draw. */
-const u64 *cz_v3d_gl_fx_code(u32 i, u32 *words_out, const u32 **unif_out);
 
 /* Diagnostics (used by `v3d dump` and by the host suite): read one V3D
  * register, reach the tile allocation memory, and reach the control lists and
@@ -362,6 +370,7 @@ int  cz_v3d_user_shader_tex(const u64 *code, u32 words, u32 uniforms, const u8 *
 /* The driver keeps the last 4 programs: one of them is not checked and copied
  * again, so taking turns with a few costs little.  How many were, since boot. */
 u32  cz_v3d_user_loads(void);
+u64  cz_v3d_busy_us(void);  /* total time of all passes: the CPU governor counts it as load */
 
 /* One rectangle drawn with that program, into a target or as RGB565.  The
  * varyings are the pixel's place: x from the left; y from row 0 of a target
@@ -380,6 +389,11 @@ typedef struct {
     bool linear[CZ_V3D_USER_UNITS];     /* or the nearest pixel                  */
 } cz_v3d_pass_t;
 int  cz_v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out);
+/* One picture of a built-in raytracer (CZ_V3D_FS_RAYTRACE, _HEAVY) on a
+ * rectangle that the driver makes; edge: the two varyings at the left, top,
+ * right and bottom. */
+int  cz_v3d_rt_pass(u32 fs_id, u16 *out_rgb565, int w, int h, u16 clear, const float edge[4],
+                    const u32 *uniforms, u32 num_uniforms, cz_v3d_stats_t *stats_out);
 #define CZ_V3D_USER_MAX_WORDS 4096u
 /* Pack a program of n words two operations to an instruction, in place: the
  * new length.  Works without a V3D. */

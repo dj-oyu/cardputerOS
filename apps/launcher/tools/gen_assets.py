@@ -196,11 +196,63 @@ def icon_python():
     return down(img, ICON, ICON)
 
 
+def icon_camera():
+    """Camera body with a viewfinder bump and a lens ring."""
+    img, d = canvas(ICON, ICON)
+    rrect(d, 2, 9, 30, 27, 4)
+    d.polygon([(S(10), S(10)), (S(12.5), S(5.5)), (S(19.5), S(5.5)), (S(22), S(10))], fill=255)
+    d.ellipse((S(9), S(11), S(23), S(25)), fill=0)
+    d.ellipse((S(11.5), S(13.5), S(20.5), S(22.5)), fill=255)
+    d.ellipse((S(13.5), S(15.5), S(18.5), S(20.5)), fill=0)
+    d.ellipse((S(24.5), S(11.5), S(27.5), S(14.5)), fill=0)
+    return down(img, ICON, ICON)
+
+
+def icon_level():
+    """Bubble level seen from above: ring, centre mark, the bubble off centre."""
+    img, d = canvas(ICON, ICON)
+    d.ellipse((S(2), S(2), S(30), S(30)), fill=255)
+    d.ellipse((S(4.8), S(4.8), S(27.2), S(27.2)), fill=0)
+    d.ellipse((S(10.5), S(10.5), S(21.5), S(21.5)), fill=255)
+    d.ellipse((S(12.3), S(12.3), S(19.7), S(19.7)), fill=0)
+    line(d, [(16, 6), (16, 9)], 1.6)
+    line(d, [(16, 23), (16, 26)], 1.6)
+    line(d, [(6, 16), (9, 16)], 1.6)
+    line(d, [(23, 16), (26, 16)], 1.6)
+    d.ellipse((S(16.5), S(8), S(23.5), S(15)), fill=255)
+    return down(img, ICON, ICON)
+
+
+def icon_recorder():
+    """Studio microphone: capsule in its cradle on a stand."""
+    img, d = canvas(ICON, ICON)
+    d.arc((S(6.5), S(6), S(25.5), S(25)), 0, 180, fill=255, width=int(S(2.6)))
+    d.rectangle((S(10), S(2), S(22), S(15.5)), fill=0)
+    rrect(d, 11, 2, 21, 20.5, 5)
+    line(d, [(16, 24), (16, 29)], 2.6)
+    line(d, [(10.5, 29), (21.5, 29)], 2.6)
+    return down(img, ICON, ICON)
+
+
+def icon_remote():
+    """Remote control, upright, with the waves above it."""
+    img, d = canvas(ICON, ICON)
+    rrect(d, 10, 11, 22, 30.5, 3.5)
+    d.ellipse((S(14), S(13.5), S(18), S(17.5)), fill=0)
+    for y in (20, 24):
+        for x in (12.8, 17):
+            d.rectangle((S(x), S(y), S(x + 2.2), S(y + 1.8)), fill=0)
+    arc(d, 16, 11.5, 6.5, 6.5, 218, 322, 1.9)
+    arc(d, 16, 11.5, 10.5, 10.5, 218, 322, 1.9)
+    return down(img, ICON, ICON)
+
+
 ICONS = [
     ("settings", icon_settings), ("files", icon_files), ("about", icon_about), ("system", icon_system),
     ("music", icon_music), ("terminal", icon_terminal), ("ssh", icon_ssh), ("wifi", icon_wifi),
     ("bluetooth", icon_bluetooth), ("clock", icon_clock), ("game", icon_game), ("globe", icon_globe),
-    ("python", icon_python),
+    ("python", icon_python), ("camera", icon_camera), ("level", icon_level),
+    ("recorder", icon_recorder), ("remote", icon_remote),
 ]
 
 # ---------------------------------------------------------------- digits ----
@@ -485,12 +537,24 @@ def sm_key():
     return down(img, SM, SM)
 
 
+def sm_remote():
+    """Remote control with the waves above it."""
+    img, d = canvas(SM, SM)
+    d.rounded_rectangle((S(3.2), S(4.0), S(8.8), S(11.8)), S(1.2), fill=255)
+    d.ellipse((S(5.1), S(5.2), S(6.9), S(7.0)), fill=0)
+    for y in (8.0, 9.8):
+        for x in (4.4, 6.4):
+            d.rectangle((S(x), S(y), S(x + 1.1), S(y + 0.9)), fill=0)
+    arc(d, 6, 5.6, 5.2, 5.2, 225, 315, 1.2)
+    return down(img, SM, SM)
+
+
 SMALL = [("folder", sm_folder), ("file", sm_file), ("text", sm_text), ("audio", sm_audio),
          ("image", sm_image), ("archive", sm_archive), ("bin", sm_bin), ("up", sm_up),
          ("display", sm_display), ("wifi", sm_wifi), ("bt", sm_bt), ("sound", sm_sound), ("ssh", sm_ssh),
          ("power", sm_power), ("clock", sm_clock), ("storage", sm_storage), ("info", sm_info),
          ("plus", sm_plus), ("device", sm_device), ("keyboard", sm_keyboard),
-         ("phone", sm_phone), ("key", sm_key)]
+         ("phone", sm_phone), ("key", sm_key), ("remote", sm_remote)]
 
 
 def write_small(path):

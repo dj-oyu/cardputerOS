@@ -24,6 +24,24 @@ typedef struct {
 } cz_player_stats_t;
 void cz_player_stats(cz_player_stats_t *st);
 
+/* Playlists: .m3u / .m3u8 (one path per line, relative to the list's folder;
+ * '#' lines are comments).  Entries that do not exist or cannot be played
+ * are skipped. */
+bool cz_player_is_playlist(const char *path);
+/* Replace the queue with the playlist's tracks; returns their number. */
+int  cz_player_queue_playlist(const char *path);
+/* Queue a playlist and play its entry start (0 = the first). */
+int  cz_player_play_playlist(const char *path, int start);
+/* Write the queue (in queue order) as an .m3u8 playlist; paths inside the
+ * playlist's folder are written relative to it.  Returns the track count. */
+int  cz_player_save_playlist(const char *path);
+
+/* Cover art of a track: the picture embedded in the file, else an image in
+ * its folder (cover.jpg, folder.png, front.jpg, ...).  *data (free() it) is
+ * the image file (JPEG, PNG, ...); src (may be NULL) gets "embedded" or the
+ * image's path.  Returns 0 or -CZ_ENOENT. */
+int  cz_player_cover(const char *track, void **data, size_t *len, char *src, size_t srclen);
+
 /* Natural, case-insensitive file name compare ("2 x" < "10 x"). */
 int  cz_player_namecmp(const char *a, const char *b);
 /* Default library root ("/sd/music"). */

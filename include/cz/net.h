@@ -17,6 +17,11 @@ typedef struct cz_netdev {
     /* Addition: wired Ethernet (USB).  The default route prefers a wired
      * interface with an address over WiFi (see cz_net_info). */
     bool wired;
+    /* Addition (optional): the multicast MAC addresses the interface should
+     * receive, the complete list on every change (IPv4 groups, IPv6 all-nodes,
+     * solicited-node and mDNS).  Called by the net thread, may block.  A driver
+     * without it must pass all multicast frames. */
+    int  (*set_mcast)(struct cz_netdev *dev, const u8 (*macs)[6], int n);
 } cz_netdev_t;
 int  cz_netdev_register(cz_netdev_t *dev);
 /* Drivers call these (thread context, or from IRQ via a deferred queue). */
@@ -155,3 +160,72 @@ typedef struct {
     u64  net_wakeups;                 /* net thread wakeups (power debugging) */
 } cz_net_stats_t;
 int  cz_net_stats(cz_net_stats_t *st);
+
+/* ===================== IPv6 (additions, net/core) ============================ *
+ * The stack is dual: names are resolved to both families, cz_tcp_connect tries
+ * IPv6 first when the network has it and falls back to IPv4 after 250 ms (or at
+ * once on an error), and cz_tcp_listen accepts both.  Literals: "fe80::1%wlan0",
+ * "[2001:db8::1]", "::1".  Setting net.ipv6 (1; 0 = off).
+ *
+ * The calls above with u32 addresses are IPv4 only:
+ *  - cz_sock_peer / cz_sock_local return 0 and *ip_be = 0 for an IPv6
+ *    connection (the port is right): use cz_sock_peer_ip / cz_sock_local_ip.
+ *  - cz_udp_recvfrom returns the datagram of an IPv6 sender with *ip_be = 0.
+ *  - cz_dns_resolve asks for A records only; an IPv6 literal is -CZ_ENOENT.
+ *  - cz_net_info, cz_net_wait_ip: the IPv4 address (cz_net_info6, cz_net_wait_any).
+ *
+ * Incoming TCP connections over IPv6 are accepted from the local network only
+ * (link-local, unique local, or the /64 of one of our addresses) unless
+ * net.ipv6_inbound=1: with IPv6 there is no NAT between us and the internet. */
+typedef struct {
+    u8 family;            /* 0 = none, 4, 6 */
+    u8 zone;              /* link-local addresses: interface index, 0 = default */
+    u8 rsv[2];
+    union {
+        u32 v4;           /* network byte order, as above */
+        u8  v6[16];
+    };
+} cz_ipaddr_t;
+
+#define CZ_IPADDR_STRLEN 64
+/* RFC 5952 text ("2001:db8::1", "fe80::1%wlan0", "192.0.2.1"); returns out. */
+char *cz_ipaddr_to_str(const cz_ipaddr_t *a, char out[CZ_IPADDR_STRLEN]);
+/* Either family, brackets and %zone allowed. 0 or -CZ_EINVAL. */
+int  cz_ipaddr_from_str(const char *s, cz_ipaddr_t *out);
+bool cz_ipaddr_eq(const cz_ipaddr_t *a, const cz_ipaddr_t *b);
+cz_ipaddr_t cz_ipaddr_v4(u32 ip_be);
+/* Split "host", "host:port", "[v6]", "[v6]:port" or a bare IPv6 literal; the
+ * host comes without brackets.  *port is left alone when none is given.
+ * 0 or -CZ_EINVAL. */
+int  cz_split_hostport(const char *s, char *host, size_t hostlen, u16 *port);
+
+/* All addresses of a name in the order to try them (one per family, literals
+ * as they are).  family: 0 = both, 4, 6.  Returns the count (> 0) or < 0 as
+ * cz_dns_resolve. */
+int  cz_dns_resolve_all(const char *host, int family, cz_ipaddr_t *out, int max, int timeout_ms);
+int  cz_tcp_connect_ip(const cz_ipaddr_t *ip, u16 port, int timeout_ms, cz_sock_t **out);
+int  cz_sock_peer_ip(cz_sock_t *s, cz_ipaddr_t *ip, u16 *port);
+int  cz_sock_local_ip(cz_sock_t *s, cz_ipaddr_t *ip, u16 *port);
+int  cz_udp_sendto_ip(cz_udp_t *u, const cz_ipaddr_t *ip, u16 port, const void *buf, size_t n);
+ssize_t cz_udp_recvfrom_ip(cz_udp_t *u, void *buf, size_t n, cz_ipaddr_t *ip, u16 *port, int timeout_ms);
+/* True when packets to ip stay on this device: loopback, "any", the address of an interface. */
+bool cz_net_is_own(const cz_ipaddr_t *ip);
+int  cz_ping_ip(const cz_ipaddr_t *ip, int timeout_ms, u32 *rtt_us);
+
+/* IPv6 state of the default interface (a struct of its own: cz_netinfo_t keeps
+ * its size for ELF apps already built). */
+#define CZ_NET6_ADDRS 6
+typedef struct {
+    bool enabled;                     /* net.ipv6 */
+    bool has_ip6;                     /* a global or unique local address */
+    bool has_router;                  /* a default router */
+    int  naddr;
+    cz_ipaddr_t addr[CZ_NET6_ADDRS];  /* usable addresses: global, unique local, link-local */
+    cz_ipaddr_t gw;                   /* family 0 = none */
+    int  ndns;
+    cz_ipaddr_t dns[2];               /* from the router or DHCPv6; asked when IPv4 gave none */
+    u16  mtu;
+} cz_netinfo6_t;
+int  cz_net_info6(cz_netinfo6_t *info);
+/* Block until the default interface has an IPv4 or a routable IPv6 address. */
+int  cz_net_wait_any(int timeout_ms);

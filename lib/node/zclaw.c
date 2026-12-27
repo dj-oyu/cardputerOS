@@ -7,6 +7,7 @@ static bool agent_finished;
 #include <cz/mem.h>
 #include <cz/esbuild.h>
 #include <cz/services.h>
+#include <cz/speak.h>
 #include <cz/tgl.h>
 #include <cz/tty.h>
 #include <cz/ui.h>
@@ -51,6 +52,8 @@ static void activity_end(bool failed)
 static char prompt[sizeof sora.draft], answer[sizeof sora.reply];
 static char original[sizeof sora.draft];
 static cz_proc_t *owner;
+static cz_pid_t owner_pid;
+static bool cancelled;
 enum request_kind { MESSAGE, PROPOSE_EDIT, REVIEW, ASK, AUTO, SAVE_EDIT, DROP_EDIT };
 static enum request_kind request_kind;
 static char project[17];
@@ -156,6 +159,24 @@ void cz_sora_open_file(void)
     if (cz_zcode_from_sora(sora.path)) cz_ui_toast("zcodeを開けません", 1200);
 }
 
+const char *cz_sora_voice(void)
+{
+    const char *v = cz_setting_get("sora.voice", "");
+    return *v && cz_speak_available() ? v : NULL;
+}
+
+bool cz_sora_stop(void)
+{
+    if (cz_speak_audible()) { cz_speak_stop(); return true; }
+    /* Saving or dropping an edit is over in a moment and must not stop halfway. */
+    if (!sora.busy || cancelled || request_kind==SAVE_EDIT || request_kind==DROP_EDIT) return false;
+    const cz_pid_t pid = owner_pid;
+    if (request_kind!=MESSAGE && request_kind!=PROPOSE_EDIT &&
+        !cz_ui_confirm("ZClaw","ソラの作業を中止しますか？")) return true;
+    if (sora.busy && pid && pid==owner_pid) { cancelled=true; cz_proc_kill(pid,CZ_SIGTERM); }
+    return true;
+}
+
 static bool play_asked;
 bool cz_sora_play_asked(void)
 {
@@ -193,7 +214,7 @@ int cz_sora_play(void)
 void cz_sora_review(void)
 {
     if (strncmp(sora.path,"/wt/",4)) {
-        if (cz_app_launch("czgit",NULL)) cz_ui_toast("czgit.appが必要です",1200);
+        if (cz_app_launch("czgit",NULL)) cz_ui_toast("czgitを開けません",1200);
         return;
     }
     char path[sizeof sora.path];
@@ -233,6 +254,9 @@ static int request(void *arg)
     cz_tty_t tty = {.write=quiet, .read=empty, .get_size=dims};
     int rc = 1;
     owner = cz_proc_self();
+    owner_pid = cz_proc_getpid();
+    if (request_kind==MESSAGE && *prompt!='/' && cz_sora_voice()) cz_speak_prepare();     /* loads while the server thinks */
+    else cz_speak_stop();
     answer[0] = 0;
     bool jsx=!strncmp(prompt,"/jsx ",5), hono=!strncmp(prompt,"/hono ",6);
     bool apply=request_kind==SAVE_EDIT;
@@ -295,6 +319,12 @@ static int request(void *arg)
     cz_tty_release(&tty);
     chat_cancel();
     owner = NULL;
+    owner_pid = 0;
+    if (cancelled) {
+        rc=1;
+        strlcpy(answer,"取り消したよ",sizeof answer);
+        strlcpy(sora.result,"取消",sizeof sora.result);
+    }
     strlcpy(sora.reply, *answer ? answer : "応答なし。SDを確認してね。", sizeof sora.reply);
     if (!*sora.result) strlcpy(sora.result,rc?"失敗":"完了",sizeof sora.result);
     if (!sora.expression_end && (rc || jsx || hono || !strncmp(prompt,"/make",5))) {
@@ -310,6 +340,9 @@ static int request(void *arg)
     activity_end(true); /* interrupted in the middle of a tool */
     cz_pm_release(CZ_PM_HOLD_WAIT);
     sora.busy = false;
+    const char *voice=cz_sora_voice();
+    if (voice && *answer && !cancelled && cz_sora_enabled()) cz_speak(sora.reply,voice);
+    else cz_speak_stop();
     const cz_app_t *fg = cz_ui_foreground();
     sora.unread = true;
     if (fg && !strcmp(fg->id, "launcher")) cz_ui_request_tick();
@@ -334,6 +367,7 @@ static bool start_request(const char *text, enum request_kind kind)
         return false;
     }
     sora.busy=true;
+    cancelled=false;
     sora.draft[0]=sora.live[0]=0;
     return true;
 }
@@ -364,7 +398,7 @@ static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
             strlcpy(sora.live,args[1].data,sizeof sora.live);
             const cz_app_t *fg=cz_ui_foreground();
             if (fg && !strcmp(fg->id,"launcher")) cz_ui_request_tick();
-        } else if (argc==1 && sora.busy) out->text=sora.live;
+        } else if (argc==1) out->text=sora.busy?sora.live:cz_speak_audible()?"speaking":NULL;
         return;
     }
     if (argc && args[0].kind==OX_NUM) {

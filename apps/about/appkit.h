@@ -19,7 +19,7 @@ static inline bool ak__nonnull(const void *p)
 #define AK_HAVE(fn) ak__nonnull((const void *)&(fn))
 
 /* ======================= portable helpers ================================ */
-/* "512 B", "1.5 KB", "23 MB", "1.9 GB" */
+/* "512 B", "1.5 KiB", "23 MiB", "1.9 GiB" (units of 1024) */
 void ak_fmt_size(char *out, size_t n, u64 bytes);
 /* "45s", "3m 05s", "2h 03m", "4d 02h" */
 void ak_fmt_duration(char *out, size_t n, u64 seconds);
@@ -68,6 +68,10 @@ void ak_fit_left(char *out, size_t n, const char *s, int max_chars);
  * starts[] with byte offsets of each display line (and lens[]); returns the
  * number of lines (may exceed max: then only max are stored).             */
 int  ak_wrap_lines(const char *text, size_t len, int cols, u32 *starts, u16 *lens, int max);
+/* One line of the same wrapping, for text read in parts (the Files viewer):
+ * false = the line reaches the end of text[] and !eof, supply more. */
+#define AK_WRAP_MAX_LINE 0xFFF0
+bool ak_wrap_one(const char *text, size_t len, size_t i, bool eof, int cols, size_t *end, size_t *next);
 /* True if the buffer looks like text (UTF-8/ASCII, few control chars). */
 bool ak_is_text(const u8 *buf, size_t len);
 
@@ -93,7 +97,7 @@ void ak_draw_check(int x, int y, cz_color_t c);           /* 10x8 tick */
 enum { AK_IC_NONE = 0, AK_IC_FOLDER, AK_IC_FILE, AK_IC_TEXT, AK_IC_AUDIO, AK_IC_IMAGE, AK_IC_ARCHIVE,
        AK_IC_BIN, AK_IC_UP, AK_IC_DISPLAY, AK_IC_WIFI, AK_IC_BT, AK_IC_SOUND, AK_IC_SSH, AK_IC_POWER,
        AK_IC_CLOCK, AK_IC_STORAGE, AK_IC_INFO, AK_IC_PLUS, AK_IC_DEVICE, AK_IC_KEYBOARD,
-       AK_IC_PHONE, AK_IC_KEY, AK_IC_COUNT };
+       AK_IC_PHONE, AK_IC_KEY, AK_IC_REMOTE, AK_IC_COUNT };
 void ak_draw_icon(int x, int y, int icon, cz_color_t c, cz_color_t bg);
 void ak_draw_icon_scaled(int x, int y, int icon, int scale, cz_color_t c, cz_color_t bg);
 /* Text clipped to max_w pixels with ".." when too long.  Returns end x. */
@@ -112,6 +116,8 @@ i64  ak_local_time(void);                        /* wall clock + tz */
 bool ak_time_valid(void);                        /* wall clock looks set (>= 2020) */
 void ak_fmt_clock(char *out, size_t n, const ak_tm_t *tm, bool with_seconds);  /* "13:05" / "1:05 PM" */
 /* "192.168.1.20" or "" when no address. Returns true if connected. */
+/* the IPv4 address, or without one the IPv6 address if n >= AK_IP_STR */
+#define AK_IP_STR 40
 bool ak_ip_string(char *out, size_t n);
 bool ak_net_wired(void);          /* the default route is wired Ethernet with link and an address */
 int  ak_cpu_mhz(void);                           /* -1 unknown */
@@ -169,6 +175,7 @@ struct ak_page {
     u32   drawn_hash[AK_ROWS_VISIBLE];
     int   drawn_top, drawn_sel, drawn_n;
     bool  need_full;
+    int   ptr_row;                  /* row + 1 the mouse button went down on */
 };
 void      ak_page_clear(ak_page_t *p);
 ak_row_t *ak_row_add(ak_page_t *p, int kind, int id, const char *label);
@@ -187,6 +194,9 @@ void      ak_page_draw(ak_page_t *p, bool full);
  * expect_ms drives the progress bar (0 = indeterminate).  Returns fn's
  * result.  Keys are swallowed; a quit request is remembered (cz_ui_should_quit). */
 int  ak_job_run(const char *title, const char *msg, int (*fn)(void *arg), void *arg, int expect_ms);
+/* The same with a real meter: the worker writes 0..100 into *pct (-1: sliding
+ * block); msg may change too (it is read again every frame). */
+int  ak_job_run_pct(const char *title, const char *msg, int (*fn)(void *arg), void *arg, const volatile int *pct);
 void ak_text_screen(const char *title, const char *text);   /* full-screen wrapped text */
 /* Draw a centred box with a message and a meter (pct < 0: sliding block
  * animated by frame); non blocking.  frame 0 draws the whole box, later

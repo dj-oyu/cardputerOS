@@ -8,7 +8,7 @@ from test_net import _net_session
 
 
 def _need_jobs(ctx):
-    ctx.require_symbols("cz_proc_spawn", "sh_job_start", what="processes / shell jobs")
+    ctx.require_symbols("cz_proc_spawn", "sh_job_run_bg", what="processes / shell jobs")
 
 
 def _heap_used(g):
@@ -28,10 +28,10 @@ def _proc_threads(g):
 
 
 def _jobs(g):
-    """{job id: (pid, state)} from `jobs`."""
-    out = g.cmd("jobs", timeout=5)
+    """{job id: (pid, state)} from `jobs -l`."""
+    out = g.cmd("jobs -l", timeout=5)
     return {int(m.group(1)): (int(m.group(2)), m.group(3))
-            for m in re.finditer(r"(?m)^\[(\d+)\]\s+(\d+)\s+(\S+)", out)}
+            for m in re.finditer(r"(?m)^\[(\d+)\][+\- ]? *(\d+) (\S+)", out)}
 
 
 @test("jobs", "proc")
@@ -40,28 +40,33 @@ def proc_jobs(ctx):
     _need_jobs(ctx)
     g = shell_session(ctx, "proc-jobs")
     try:
-        out = g.cmd("sleep 30 &", expect=r"\[1\] (\d+)")
-        pid = int(re.search(r"\[1\] (\d+)", out).group(1))
-        g.cmd("echo hello-from-job &", expect=r"\[2\] \d+")
-        g.cmd("false &", expect=r"\[3\] \d+")
-        out = g.cmd("nosuchcmd42 &")
-        check("command not found" in out, f"unknown background command: {out!r}")
-        time.sleep(0.3)
-        j = _jobs(g)
-        check(j.get(1, (0, ""))[1] == "running", f"sleep job not running: {j}")
-        check(j.get(2, (0, ""))[1] == "done(0)" and j.get(3, (0, ""))[1] == "done(1)", f"exit codes: {j}")
+        def bg(cmd, then):
+            """Start cmd &, wait for `then` in its output or its status line, return its PID."""
+            m0 = g.mark()
+            g.serial(cmd + " &\n")
+            m = g.wait(r"\[\d+\] (\d+)", 5, start=m0)
+            check(m and g.wait(then, 5, start=m0), f"{cmd} &: {g.log[m0:]!r}")
+            g.wait_quiet(0.3, 5)
+            return int(m.group(1))
+
+        pid = bg("sleep 30", r"\[1\] \d+")
+        echo = bg("echo hello-from-job", r"\[2\]\S? +Done +echo")
+        bg("false", r"\[\d+\]\S? +Exit 1 +false")
+        bg("nosuchcmd42", r"command not found")
+        check(_jobs(g) == {1: (pid, "Running")}, f"jobs: {_jobs(g)}")
         out = g.cmd("ps -p", timeout=5)
         check(re.search(rf"(?m)^\s*{pid}\s+0\s+run\s+1\s.*sleep$", out), f"ps -p does not list the job: {out!r}")
         out = g.cmd("ps", timeout=5)
-        check(re.search(rf"(?m)^\s*\d+ sleep\s+block\s+0\s+{pid}\s", out), f"ps has no PID column: {out!r}")
-        out = g.cmd("logs %2", timeout=5)
-        check("hello-from-job" in out, f"logs %2: {out!r}")
-        out = g.cmd(f"kill {pid}; jobs", timeout=5, expect=r"\[1\]\s+\d+\s+(killed|stopping)")
-        time.sleep(0.3)
-        check(_jobs(g).get(1, (0, ""))[1] == "killed(130)", f"sleep not killed: {_jobs(g)}")
-        out = g.cmd("sleep 1 & wait %4; echo W:$?", timeout=6, expect=r"W:\d+")
+        check(re.search(rf"(?m)^\s*\d+ sh:sleep\s+block\s+0\s+{pid}\s", out), f"ps has no PID column: {out!r}")
+        out = g.cmd(f"logs {echo}", timeout=5)
+        check("hello-from-job" in out, f"logs PID: {out!r}")
+        m0 = g.mark()
+        g.serial(f"kill {pid}\n")
+        check(g.wait(r"\[1\]\S? +Terminated +sleep 30", 5, start=m0), f"sleep not killed: {g.log[m0:]!r}")
+        g.wait_quiet(0.3, 5)
+        out = g.cmd("sleep 1 & wait $!; echo W:$?", timeout=6, expect=r"W:\d+")
         check("W:0" in out, f"wait: {out!r}")
-        out = g.cmd("false & wait %5; echo W:$?", timeout=6, expect=r"W:\d+")
+        out = g.cmd("false & wait $!; echo W:$?", timeout=6, expect=r"W:\d+")
         check("W:1" in out, f"wait status: {out!r}")
         out = g.cmd("kill 31999; kill -FOO 1; kill %99", timeout=5)
         check("no such process" in out and "unknown signal" in out and "no such job" in out, f"kill errors: {out!r}")
@@ -80,18 +85,14 @@ def proc_leak(ctx):
     _need_jobs(ctx)
     g = shell_session(ctx, "proc-leak")
     try:
-        nid = 1
-
         def batch(n):
-            nonlocal nid
-            ids = list(range(nid, nid + n))
-            nid += n
+            ids = list(range(1, n + 1))
             g.cmd(" ".join(["sleep 30 &"] * n), timeout=8, expect=rf"\[{ids[-1]}\] \d+")
             g.cmd("kill " + " ".join(f"%{i}" for i in ids[::2]) +
                   "; kill -KILL " + " ".join(f"%{i}" for i in ids[1::2]), timeout=5)
             g.cmd("wait", timeout=8)
 
-        for _ in range(2):          # warm-up: the job table (16 kept, 16 KiB log each) fills up
+        for _ in range(2):          # warm-up: the logs of ended jobs (8 kept, 16 KiB each) fill up
             batch(10)
         for k in range(12):         # and the shell history (50 distinct lines, one allocation each)
             g.serial("".join(f"true {k * 5 + i}\n" for i in range(5)))
@@ -105,7 +106,7 @@ def proc_leak(ctx):
         threads1 = len(_proc_threads(g))
         out = g.cmd("ps -p", timeout=5)
         j = _jobs(g)
-        check(all(st.startswith("killed") for _, st in j.values()), f"jobs not all killed: {j}")
+        check(not j, f"jobs not all killed: {j}")
         check(not re.search(r"(?m)^\s*\d+\s+\d+\s+\w+\s+\d", out), f"processes left over: {out!r}")
         check(threads0 == 0 and threads1 == 0, f"threads of processes left: {threads0} -> {threads1}")
         check(used1[0] - used0[0] < 8 and used1[1] - used0[1] < 20,
@@ -153,7 +154,7 @@ def proc_idle(ctx):
 
 @test("ssh-detach", "proc", slow=True)
 def proc_ssh_detach(ctx):
-    """A job started from an SSH session keeps running after the session closes; logs shows its output."""
+    """A job started with nohup from an SSH session keeps running after it closes; logs shows its output."""
     _need_jobs(ctx)
     ctx.require_symbols("cz_ssh_connect", "cz_sshd_start", what="ssh client/server")
     ssh = ctx.require_cmd("ssh")
@@ -164,32 +165,29 @@ def proc_ssh_detach(ctx):
     try:
         time.sleep(1.0)
         m0 = g.mark()
-        g.serial(f'{ssh} tester@127.0.0.1 "top -b -n 8 -d 0.5 &"\n')
-        steps = []
-        for _ in range(4):
-            m = g.wait(r"\(yes/no[^)]*\)\??|[Pp]assword:|\[1\] \d+|refused|failed|error", 20, start=m0)
-            if not m:
-                break
-            tok = m.group(0)
-            steps.append(tok)
+        g.serial(f'{ssh} tester@127.0.0.1 "nohup top -b -n 8 -d 0.5 &"\n')
+        for _ in range(3):
+            m = g.wait(r"\(yes/no[^)]*\)\??|[Pp]assword:|refused|failed|error", 10, start=m0)
+            check(m and m.group(0)[0] in "(Pp", f"no login over SSH: {g.log[-400:]!r}")
             m0 = m.end()
-            if tok.startswith("(yes"):
-                g.serial("yes\n")
-            elif "assword" in tok:
-                g.serial("cardputer\n")
-            else:
+            g.serial("yes\n" if m.group(0)[0] == "(" else "cardputer\n")
+            if m.group(0)[0] != "(":
                 break
-        check(steps and steps[-1].startswith("[1]"), f"job not started over SSH (steps {steps}): {g.log[-400:]!r}")
-        g.wait_quiet(1.0, 8)                 # the ssh client has returned: the session is closed
-        out = g.cmd("jobs", timeout=5)
-        check(re.search(r"\[1\]\s+\d+\s+running", out), f"job did not survive the SSH session: {out!r}")
+        time.sleep(2)                        # the ssh client has returned: the session is closed
+        g.wait_quiet(1.0, 8)
+
+        def top():
+            m = re.search(r"(?m)^\s*(\d+)\s+\d+\s+run\s.*\bnohup\s*$", g.cmd("ps -p", timeout=5))
+            return m and int(m.group(1))
+        pid = top()
+        check(pid, f"job did not survive the SSH session: {g.log[-400:]!r}")
         deadline = time.time() + 10
-        while time.time() < deadline and _jobs(g).get(1, (0, ""))[1] == "running":
+        while time.time() < deadline and top():
             time.sleep(0.5)
-        out = g.cmd("logs %1", timeout=5)
+        check(not top(), "top did not end")
+        out = g.cmd(f"logs {pid}", timeout=5)
         frames = len(re.findall(r"top - up", out))
         check(frames == 8, f"expected 8 top frames in the job's log, got {frames}: {out[-300:]!r}")
-        check(_jobs(g).get(1, (0, ""))[1] == "done(0)", f"job state: {_jobs(g)}")
     finally:
         g.stop()
     return "job outlived its SSH session and logged 8 frames"

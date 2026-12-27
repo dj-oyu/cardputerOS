@@ -158,6 +158,12 @@ void sd_dma_disable(void)
     dma_state = -1;
 }
 
+void sd_dma_restore(void)
+{
+    if (dma_state < 0 && dma_ch >= 0)
+        dma_state = 1;
+}
+
 static bool dma_idle(void *arg) { (void)arg; return !cz_dma_active(dma_ch); }
 
 /* One DMA channel, one control-block chain and one bounce buffer serve both

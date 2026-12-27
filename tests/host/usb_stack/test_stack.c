@@ -1567,13 +1567,30 @@ static void t_acm(void)
     acm_end_session();
     CHECK(h_control(0x21, 0x22, 1, 0, 0, NULL, NULL) == HC_OK && sh_usbsh_created == created + 2, "DTR on again");
     CHECK(tok_in(2, nb, &got) == H_ACK && got == 10, "SERIAL_STATE again");
+    /* output the PC never read: the next DTR on drops it and cancels the IN
+     * request, the new session's output goes out alone */
+    t = acm_tty();
+    CHECK(t->write(t, pat, 1000) == 1000, "write that the PC does not read");
+    CHECK(h_control(0x21, 0x22, 0, 0, 0, NULL, NULL) == HC_OK, "DTR off with output pending");
+    acm_end_session();
+    dropped = con().tx_dropped;
+    CHECK(h_control(0x21, 0x22, 1, 0, 0, NULL, NULL) == HC_OK && sh_usbsh_created == created + 3, "DTR on: new session");
+    st_pump();
+    CHECK(con().tx_dropped == dropped + 1000, "unread output dropped (%u)", con().tx_dropped - dropped);
+    CHECK(tok_in(2, nb, &got) == H_ACK && got == 10, "SERIAL_STATE");
+    t = acm_tty();
+    CHECK(t->write(t, "new", 3) == 3, "new session writes");
+    st_pump();
+    CHECK(h_bulk_in(0x81, pc_rx, sizeof(pc_rx), &got) == H_ACK && got == 3 && !memcmp(pc_rx, "new", 3),
+          "PC gets only the new output (%u bytes)", got);
+    CHECK(h_bulk_in(0x81, pc_rx, sizeof(pc_rx), &got) == H_NAK, "nothing else queued");
     /* bus reset closes it; the host re-enumerates at full speed */
     t = acm_tty();
     bus_reset(false);
     CHECK(t->read(t, rb, sizeof(rb), 0) == -CZ_ECLOSED, "bus reset closes the session");
     acm_end_session();
     acm_enumerate(false, 8, true);
-    CHECK(h_control(0x21, 0x22, 1, 0, 0, NULL, NULL) == HC_OK && sh_usbsh_created == created + 3, "FS session");
+    CHECK(h_control(0x21, 0x22, 1, 0, 0, NULL, NULL) == HC_OK && sh_usbsh_created == created + 4, "FS session");
     t = acm_tty();
     CHECK(h_bulk_out(0x01, pat, 100, &sent) == H_ACK, "FS OUT");
     st_pump();

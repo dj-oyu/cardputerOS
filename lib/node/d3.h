@@ -1,7 +1,7 @@
 /* D3: the same orthographic, flat-colour triangle stream drives the V3D
  * and the emulator's LCD preview. Owned under view.c's sketch lock. */
 #include <cz/gl.h>
-#include <cz/pool.h>
+#include <cz/smp.h>
 #include <cz/v3d_tex.h>
 #include <math.h>
 
@@ -183,7 +183,7 @@ typedef struct {
     float scale;
 } d3_mesh_job;
 
-static void d3_mesh_unit(void *opaque,int part)
+static void d3_mesh_unit(void *opaque,int part,int core)
 {
     const d3_mesh_job *job=opaque;
     int parts=job->base?D3_PARTS:1;
@@ -312,9 +312,8 @@ static bool d3_draw(u16 *pixels,int skin,float t,float yaw,int state,float age)
     }
     d3_mesh_job mesh={base,q,wires,scale};
     if(direct){
-        cz_pool_spec_t spec={.unit=d3_mesh_unit,.ctx=&mesh,.n=D3_PARTS};
-        if(cz_pool_run(&spec))return false;
-    }else d3_mesh_unit(&mesh,0);
+        cz_parallel_for(D3_PARTS,d3_mesh_unit,&mesh);
+    }else d3_mesh_unit(&mesh,0,0);
     d3_stream stream={base?base+3*p[2]+6*p[3]:NULL};
     q=wires+4*p[3];
     if(p[4])d3_stars(&stream,q,state,age);

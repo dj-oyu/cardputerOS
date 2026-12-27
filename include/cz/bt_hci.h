@@ -33,6 +33,10 @@ int  cz_bt_devices(cz_bt_device_t *out, int max);
 int  cz_bt_device_info(const u8 addr[6], cz_bt_devinfo_t *out);   /* 0 / -CZ_ENOENT */
 /* Find a cached device by address string or (case-insensitive) name prefix. */
 int  cz_bt_find(const char *addr_or_name, u8 addr[6]);
+/* Signal of a connected device, asked from the controller.  BR/EDR: *rssi is
+ * dB above (+) or below (-) the receiver's ideal range, 0 inside it; LE: dBm.
+ * *quality is 0..255 (chip specific; -1 not known).  0 / -CZ_ENOTCONN / error. */
+int  cz_bt_link_info(const u8 addr[6], int *rssi, int *quality);
 int  cz_bt_unpair(const u8 addr[6]);         /* forget link key (+disconnect) */
 
 /* ---- local adapter ---------------------------------------------------------- */
@@ -75,6 +79,12 @@ enum { CZ_BT_EV_POWER = 1, CZ_BT_EV_DEVICE_FOUND = 2, CZ_BT_EV_CONNECTED = 3,
 typedef void (*cz_bt_listener_t)(int ev, const u8 addr[6], void *arg);
 int  cz_bt_add_listener(cz_bt_listener_t fn, void *arg);
 
+/* ---- keyboards and mice -------------------------------------------------------
+ * cz_bt_pair() and cz_bt_connect() also set an input device up (HID over
+ * BR/EDR or over LE GATT); it then reconnects by itself.  True while this one
+ * is attached to the input system. */
+bool cz_bt_is_input_active(const u8 addr[6]);
+
 /* ---- raw HCI (diagnostics) ---------------------------------------------------
  * Synchronous command; rsp receives the Command Complete return parameters
  * (status first).  Returns rsp length, or <0 error.                            */
@@ -87,5 +97,11 @@ const char *cz_bt_hci_status_str(int status);
  * cz_bt_audio_connect(): pairs/connects (if needed), sets up AVDTP + an SBC
  * stream (44.1 kHz joint stereo, bitpool 53 when the sink allows) and routes
  * the audio core's output there (cz_audio_set_sink) until the stream ends;
- * idle streams are SUSPENDed after 2 s and restarted on the next write.     */
+ * idle streams are SUSPENDed after 2 s and restarted on the next write.
+ * The device is remembered ("bt.audio_dev") and reconnected after power on or
+ * a lost link (bt.audio_auto=1) until cz_bt_audio_disconnect().             */
 int  cz_bt_audio_disconnect(void);
+/* The stream's format, "SBC 44.1 kHz joint, bitpool 39"; -CZ_ENOTCONN without one. */
+int  cz_bt_audio_format(char *out, size_t n);
+/* True while the headphones apply the volume themselves (AVRCP absolute volume). */
+bool cz_bt_audio_volume_linked(void);

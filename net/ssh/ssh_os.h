@@ -30,7 +30,7 @@ struct ssh_io {
     /* closes the stream and frees the ssh_io_t */
     void (*close)(ssh_io_t *io);
     void *ctx;
-    char peer[48];          /* "1.2.3.4:5678" for logs */
+    char peer[80];          /* "1.2.3.4:5678" or "[fe80::1%wlan0]:5678" for logs */
 };
 /* Connect to host:port. Returns 0 and a new io, or <0 (-CZ_E*). */
 int  ssh_os_tcp_connect(const char *host, u16 port, int timeout_ms, ssh_io_t **out);
@@ -64,3 +64,34 @@ int  ssh_os_read_file(const char *path, char **data, size_t *len);
 int  ssh_os_write_file(const char *path, const void *data, size_t len, bool secret);
 int  ssh_os_append_file(const char *path, const void *data, size_t len);
 int  ssh_os_mkdirs(const char *dir);   /* mkdir -p */
+
+/* ---- file system for SFTP / scp (sftp.c) ---------------------------------
+ * Absolute '/' paths.  Errors are -CZ_E* (ENOENT, EEXIST, EISDIR, ENOTDIR,
+ * EPERM, ENOSPC, ...).  Files are read and written at explicit offsets. */
+typedef struct {
+    u64  size;
+    i64  mtime;            /* unix seconds, 0 = unknown */
+    bool is_dir;
+} ssh_fattr_t;
+enum { SSH_FO_READ = 1, SSH_FO_WRITE = 2, SSH_FO_APPEND = 4, SSH_FO_CREAT = 8,
+       SSH_FO_TRUNC = 16, SSH_FO_EXCL = 32 };
+typedef struct ssh_ofile ssh_ofile_t;
+typedef struct ssh_odir  ssh_odir_t;
+int  ssh_os_fopen(const char *path, int flags, ssh_ofile_t **out);
+int  ssh_os_fread(ssh_ofile_t *f, u64 off, void *buf, size_t n);         /* bytes, 0 = EOF */
+int  ssh_os_fwrite(ssh_ofile_t *f, u64 off, const void *buf, size_t n);  /* n or <0 */
+int  ssh_os_ftruncate(ssh_ofile_t *f, u64 size);
+int  ssh_os_fsync(ssh_ofile_t *f);
+int  ssh_os_fstat(ssh_ofile_t *f, ssh_fattr_t *a);
+int  ssh_os_fclose(ssh_ofile_t *f);
+int  ssh_os_stat(const char *path, ssh_fattr_t *a);
+int  ssh_os_opendir(const char *path, ssh_odir_t **out);
+int  ssh_os_readdir(ssh_odir_t *d, char *name, size_t len, ssh_fattr_t *a);  /* 1 entry, 0 end */
+void ssh_os_closedir(ssh_odir_t *d);
+int  ssh_os_mkdir(const char *path);
+int  ssh_os_remove(const char *path);      /* a file */
+int  ssh_os_rmdir(const char *path);       /* an empty directory */
+int  ssh_os_rename(const char *from, const char *to);   /* fails if `to` exists */
+int  ssh_os_set_mtime(const char *path, i64 mtime);     /* -CZ_ENOSYS if unsupported */
+/* Total and free bytes of the file system holding path. */
+int  ssh_os_statfs(const char *path, u64 *total, u64 *avail);

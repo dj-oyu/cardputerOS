@@ -15,6 +15,11 @@
 extern int oxide_execute(const u8 *data, size_t size, bool cached, bool gui, bool emit);
 
 typedef struct {
+    struct { const void *p; size_t n; } *code;
+    size_t ncode, code_cap;
+} code_list_t;
+
+typedef struct {
 #ifdef CZ_OXIDE_WORKERS
     struct oxide_worker *workers[2];
     int next_worker;
@@ -39,6 +44,8 @@ typedef struct {
     char **argv;
     int status;
     cz_sem_t done;
+    /* machine code of this VM; all of it is freed when oxide_execute() returns */
+    code_list_t jit;
 } launch_t;
 
 /* Jobs, allocator callbacks and the frontend run on the VM thread.
@@ -142,8 +149,44 @@ void oxide_write(const u8 *p, size_t n) {
 
 void publish_code(const void *p, size_t size)
 {
-    cz_dcache_clean(p, size);
-    __asm__ volatile("ic iallu\n dsb sy\n isb" ::: "memory");
+#ifdef CZ_OXIDE_WORKERS
+    ow_t *w=ow_self();
+    code_list_t *r=w?&w->jit:&current_vm()->jit;
+#else
+    code_list_t *r=&current_vm()->jit;
+#endif
+    if (r->ncode == r->code_cap) {
+        size_t cap = r->code_cap ? 2 * r->code_cap : 32;
+        size_t bytes=cap*sizeof(*r->code);
+#ifdef CZ_OXIDE_WORKERS
+        void *list = w ? cz_private_resize(w->heap,r->code,bytes) : cz_realloc(r->code,bytes);
+#else
+        void *list = cz_realloc(r->code,bytes);
+#endif
+        if (!list) cz_panic("Oxide: out of memory for machine code");
+        r->code = list;
+        r->code_cap = cap;
+    }
+    r->code[r->ncode].p = p;
+    r->code[r->ncode++].n = size;
+    cz_icache_sync(p, size);
+    cz_exec_add(p, size);
+}
+
+static void retire_code(code_list_t *r)
+{
+    while (r->ncode) {
+        r->ncode--;
+        cz_exec_remove(r->code[r->ncode].p, r->code[r->ncode].n);
+    }
+#ifdef CZ_OXIDE_WORKERS
+    ow_t *w=ow_self();
+    if(w) cz_private_resize(w->heap,r->code,0);
+    else
+#endif
+        cz_free(r->code);
+    r->code = NULL;
+    r->code_cap = 0;
 }
 
 int native_poll(void)
@@ -193,6 +236,7 @@ static int execute_js(launch_t *r, const u8 *src, size_t len, bool cached)
 #ifdef CZ_OXIDE_WORKERS
     ow_shutdown(r);
 #endif
+    retire_code(&r->jit);
     cz_shell_watch_input(r->tty, NULL, NULL);
     cz_proc_set_notify(NULL);
     node_io_close(&r->io);
@@ -314,7 +358,7 @@ static int launch(cz_tty_t *tty, int argc, char **argv, bool job)
     if (job) run(&r);
     else {
         cz_sem_init(&r.done, 0);
-        if (!cz_thread_create("oxide", worker, &r, OXIDE_STACK, CZ_PRIO_NORMAL)) return 1;
+        if (!cz_proc_thread_create("oxide", worker, &r, OXIDE_STACK, CZ_PRIO_NORMAL)) return 1;
         cz_sem_wait(&r.done, -1);
     }
     return r.status;

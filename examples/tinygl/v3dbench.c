@@ -1,4 +1,4 @@
-// The V3D benchmark (userapps/v3d_bench) in the sketch VM.
+// The V3D benchmark (apps/v3dbench) in the sketch VM.
 // Left/Right: scene, Up/Down: zoom, Enter: reset.  Tab shows the metrics.
 // Everything between the marks is the app's source, unchanged; what comes
 // before gives it the types and calls it knows from the kernel.  Scenes 5 and 6
@@ -67,7 +67,7 @@ u32 CZ_RGB(int r, int g, int b)
 }
 int cz_v3d_submit_frame(cz_v3d_frame_t *f, void *stats) { return tglShader(f->fs_id, f->uniforms, f->num_uniforms); }
 
-// ---- userapps/v3d_bench/v3d_bench.c, unchanged ----
+// ---- apps/v3dbench/v3d_bench.c, unchanged ----
 static const float k_cube_v[8][3] = {
     { -1, -1, -1 }, {  1, -1, -1 }, {  1,  1, -1 }, { -1,  1, -1 },
     { -1, -1,  1 }, {  1, -1,  1 }, {  1,  1,  1 }, { -1,  1,  1 },
@@ -140,7 +140,7 @@ static void emit_torus(int seg_u, int seg_v, float R, float r)
             torus_pt(u1, v0, R, r, p[1], n[1], c[1]);
             torus_pt(u1, v1, R, r, p[2], n[2], c[2]);
             torus_pt(u0, v1, R, r, p[3], n[3], c[3]);
-            static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+            static const int idx[6] = { 0, 2, 1, 0, 3, 2 };    /* counter-clockwise from outside */
             glBegin(GL_TRIANGLES);
             for (int k = 0; k < 6; k++) {
                 int j = idx[k];

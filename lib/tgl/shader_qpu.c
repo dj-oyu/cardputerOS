@@ -8,7 +8,7 @@
 #include "../../drivers/vc/v3d_fx_shader.h"
 #include <cz/kernel.h>
 #include <cz/mem.h>
-#include <cz/pool.h>
+#include <cz/smp.h>
 #include <cz/v3d.h>
 #include <stdio.h>
 #include <string.h>
@@ -347,9 +347,9 @@ static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u
  * thread owns the code buffer until the background unit has returned. */
 #if !__STDC_HOSTED__
 typedef struct { u64 *code; u32 n; } pack_job_t;
-static void pack_unit(void *arg, int index)
+static void pack_unit(void *arg, int index, int core)
 {
-    (void)index;
+    if (index) return;
     pack_job_t *job = arg;
     job->n = v3d_qpu_pack_program(job->code, job->n);
 }
@@ -360,8 +360,8 @@ static u32 pack_code(u64 *code, u32 n, bool background)
 #if !__STDC_HOSTED__
     if (background && n >= 256) {
         pack_job_t job = { code, n };
-        const cz_pool_spec_t spec = { .unit = pack_unit, .ctx = &job, .n = 1, .cores = 1, .quiet = true };
-        if (!cz_pool_run(&spec)) return job.n;
+        cz_parallel_for(2, pack_unit, &job);
+        return job.n;
     }
 #else
     (void)background;

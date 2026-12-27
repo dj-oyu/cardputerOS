@@ -1,6 +1,5 @@
 /* Settings > Sound: volume, key click, output, test tone. */
 #include "settings.h"
-#include <cz/wireless.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -29,11 +28,8 @@ static void build(ak_page_t *p)
     ak_row_value(r, r->pct ? "%d%%" : "Mute", r->pct);
     r = ak_row_add(p, AK_ROW_TOGGLE, R_CLICK, "Key click");
     r->on = cz_setting_get_int("audio.keyclick", 0) != 0;
-    r = ak_row_add(p, AK_ROW_INFO, R_OUT, "Output");
-    if (AK_HAVE(cz_bt_audio_active) && cz_bt_audio_active())
-        ak_row_value(r, "Bluetooth");
-    else
-        ak_row_value(r, "%s", cz_audio_headphones() ? "Headphones" : "Speaker");
+    r = ak_row_add(p, AK_ROW_NAV, R_OUT, "Output");
+    st_audio_output_name(r->value, sizeof r->value);
     r = ak_row_add(p, AK_ROW_ACTION, R_TEST, "Play test sound");
 }
 
@@ -89,6 +85,8 @@ static int play_chime(void *arg)
 
 static int enter(ak_page_t *p, ak_row_t *r)
 {
+    if (r->id == R_OUT)
+        return st_audio_output_pick();
     if (r->id != R_TEST)
         return AK_STAY;
     if (player_busy()) {

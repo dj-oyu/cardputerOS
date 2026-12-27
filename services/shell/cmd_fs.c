@@ -200,20 +200,48 @@ static int open_read(cz_tty_t *t, const char *cmd, const char *arg, cz_file_t **
     return 0;
 }
 
+/* Copies stdin (a pipe or < FILE) to the output, at most `lines` lines (<0 = all). */
+static int copy_stdin(cz_tty_t *t, char *buf, long lines)
+{
+    for (;;) {
+        int n = cz_shell_read_stdin(t, buf, IOBUF);
+        if (n <= 0)
+            return n < 0 ? 1 : 0;
+        size_t k = (size_t)n;
+        if (lines >= 0) {
+            k = 0;
+            while (k < (size_t)n && lines > 0)
+                if (buf[k++] == '\n')
+                    lines--;
+        }
+        if (cz_tty_write(t, buf, k) < 0)
+            return 1;
+        if (lines == 0)
+            return 0;
+        if (cz_shell_interrupted(t))
+            return 130;
+    }
+}
+
 static int cmd_cat(cz_tty_t *t, int argc, char **argv)
 {
-    if (!sh_vfs_check(t, "cat"))
-        return 1;
-    if (argc < 2) {
-        cz_tty_puts(t, "usage: cat FILE...\n");
+    bool in = cz_shell_stdin_redirected(t);
+    if (argc < 2 && !in) {
+        cz_tty_puts(t, "usage: cat FILE...  (or ... | cat, cat < FILE)\n");
         return 2;
     }
+    if (argc >= 2 && !sh_vfs_check(t, "cat"))
+        return 1;
     char *buf = cz_malloc(IOBUF);
     if (!buf)
         return cz_shell_error(t, "cat", NULL, -CZ_ENOMEM);
-    int rc = 0;
+    int rc = argc < 2 ? copy_stdin(t, buf, -1) : 0;
     for (int i = 1; i < argc && rc != 130; i++) {
         cz_file_t *f;
+        if (!strcmp(argv[i], "-")) {
+            rc = copy_stdin(t, buf, -1);
+            continue;
+        }
         if (open_read(t, "cat", argv[i], &f) < 0) {
             rc = 1;
             continue;
@@ -240,10 +268,24 @@ static int cmd_cat(cz_tty_t *t, int argc, char **argv)
     cz_free(buf);
     return rc;
 }
-CZ_SHELL_CMD(cat, "cat FILE... - print files", cmd_cat);
+CZ_SHELL_CMD(cat, "cat [FILE...] - print files (or stdin)", cmd_cat);
 
 static int lines_opt(cz_tty_t *t, int argc, char **argv, int *first, long *lines)
 {
+    /* the traditional short form: head -20 FILE = head -n 20 FILE */
+    if (argc > 1 && argv[1][0] == '-' && argv[1][1] >= '0' && argv[1][1] <= '9') {
+        char *end;
+        long v = strtol(argv[1] + 1, &end, 10);
+        if (!*end) {
+            *lines = v;
+            if (argc <= 2 && !cz_shell_stdin_redirected(t)) {
+                cz_tty_printf(t, "usage: %s [-n N] FILE...\n", argv[0]);
+                return -1;
+            }
+            *first = 2;
+            return 0;
+        }
+    }
     sh_opt_t o;
     int i = sh_getopt(t, argc, argv, "n:", &o);
     if (i < 0)
@@ -251,7 +293,7 @@ static int lines_opt(cz_tty_t *t, int argc, char **argv, int *first, long *lines
     *lines = o.arg['n'] ? strtol(o.arg['n'], NULL, 10) : 10;
     if (*lines < 0)
         *lines = 0;
-    if (i >= argc) {
+    if (i >= argc && !cz_shell_stdin_redirected(t)) {
         cz_tty_printf(t, "usage: %s [-n N] FILE...\n", argv[0]);
         return -1;
     }
@@ -261,16 +303,16 @@ static int lines_opt(cz_tty_t *t, int argc, char **argv, int *first, long *lines
 
 static int cmd_head(cz_tty_t *t, int argc, char **argv)
 {
-    if (!sh_vfs_check(t, "head"))
-        return 1;
     int first;
     long lines;
     if (lines_opt(t, argc, argv, &first, &lines) < 0)
         return 2;
+    if (first < argc && !sh_vfs_check(t, "head"))
+        return 1;
     char *buf = cz_malloc(IOBUF);
     if (!buf)
         return 1;
-    int rc = 0;
+    int rc = first >= argc ? copy_stdin(t, buf, lines) : 0;
     for (int i = first; i < argc; i++) {
         cz_file_t *f;
         if (argc - first > 1)
@@ -304,16 +346,60 @@ static int cmd_head(cz_tty_t *t, int argc, char **argv)
     cz_free(buf);
     return rc;
 }
-CZ_SHELL_CMD(head, "head [-n N] FILE... - print the first N (10) lines", cmd_head);
+CZ_SHELL_CMD(head, "head [-n N] [FILE...] - print the first N (10) lines", cmd_head);
+
+/* tail of stdin: keeps the end of the data (at most TAIL_KEEP bytes) and
+ * prints its last `lines` lines. */
+#define TAIL_KEEP (1024 * 1024)
+static int tail_stdin(cz_tty_t *t, long lines)
+{
+    char *keep = cz_malloc(TAIL_KEEP);
+    if (!keep)
+        return cz_shell_error(t, "tail", NULL, -CZ_ENOMEM);
+    size_t n = 0;
+    int rc = 0;
+    for (;;) {
+        if (n == TAIL_KEEP) {                  /* drop the older half */
+            memmove(keep, keep + TAIL_KEEP / 2, TAIL_KEEP / 2);
+            n = TAIL_KEEP / 2;
+        }
+        int r = cz_shell_read_stdin(t, keep + n, TAIL_KEEP - n);
+        if (r <= 0) {
+            rc = r < 0 ? 1 : 0;
+            break;
+        }
+        n += (size_t)r;
+        if (cz_shell_interrupted(t)) {
+            rc = 130;
+            break;
+        }
+    }
+    if (rc != 130) {
+        size_t start = n;
+        long cnt = 0;
+        while (start > 0 && lines > 0) {
+            if (keep[start - 1] == '\n' && start != n && ++cnt == lines)
+                break;
+            start--;
+        }
+        if (lines == 0)
+            start = n;
+        cz_tty_write(t, keep + start, n - start);
+    }
+    cz_free(keep);
+    return rc;
+}
 
 static int cmd_tail(cz_tty_t *t, int argc, char **argv)
 {
-    if (!sh_vfs_check(t, "tail"))
-        return 1;
     int first;
     long lines;
     if (lines_opt(t, argc, argv, &first, &lines) < 0)
         return 2;
+    if (first >= argc)
+        return tail_stdin(t, lines);
+    if (!sh_vfs_check(t, "tail"))
+        return 1;
     char *buf = cz_malloc(IOBUF);
     if (!buf)
         return 1;
@@ -370,7 +456,7 @@ static int cmd_tail(cz_tty_t *t, int argc, char **argv)
     cz_free(buf);
     return rc;
 }
-CZ_SHELL_CMD(tail, "tail [-n N] FILE... - print the last N (10) lines", cmd_tail);
+CZ_SHELL_CMD(tail, "tail [-n N] [FILE...] - print the last N (10) lines", cmd_tail);
 
 static int cmd_hexdump(cz_tty_t *t, int argc, char **argv)
 {

@@ -1,0 +1,186 @@
+/* Host test of what an ELF app can make the V3D do (services/elf/gpu.c): the real
+ * checks over a pretended address space and a driver that only takes notes. */
+#include "../../../services/elf/gpu.c"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int failures, checks;
+#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #c); } } while (0)
+
+/* ---- the kernel's side ---- */
+#define APP 0x100400000ull             /* the app's ordinary memory */
+static u8 ram[1 << 20];
+static uproc_t P;
+static size_t dma_free_bytes = 16u << 20;
+static int locked, submits, passes, shaders, frees, shown, ended, waited, tex_ids;
+static cz_v3d_frame_t last;
+static const u64 *last_code;
+
+u8 *uptr(uproc_t *p, u64 va, size_t n, bool w, size_t *avail)
+{
+    if (va >= APP && va - APP < sizeof ram) {
+        *avail = CZ_MIN(n, 4096 - (size_t)(va & 4095));        /* never more than a page: pieces */
+        return ram + (va - APP);
+    }
+    for (int i = 0; i < p->nr; i++)
+        if (va >= p->r[i].va && va - p->r[i].va < p->r[i].size) {
+            *avail = CZ_MIN(n, p->r[i].size - (size_t)(va - p->r[i].va));
+            return p->r[i].mem + (va - p->r[i].va);
+        }
+    return NULL;
+}
+static int copy(uproc_t *p, u8 *k, u64 va, size_t n, bool out)
+{
+    for (size_t m; n; n -= m, va += m, k += m) {
+        u8 *u = uptr(p, va, n, out, &m);
+        if (!u) return -CZ_EINVAL;
+        memcpy(out ? u : k, out ? k : u, m);
+    }
+    return 0;
+}
+int copy_in(uproc_t *p, void *d, u64 va, size_t n) { return copy(p, d, va, n, false); }
+int copy_out(uproc_t *p, u64 va, const void *s, size_t n) { return copy(p, (u8 *)(uintptr_t)s, va, n, true); }
+uintptr_t proc_map(uproc_t *p, uintptr_t va, size_t size, int prot, u8 **mem)
+{
+    if (p->nr == PROC_REGIONS) return 0;
+    CHECK(prot == (CZ_PROT_R | CZ_PROT_W | CZ_PROT_NC));
+    va = 0x110000000ull + (u64)p->nr * 0x1000000;
+    p->r[p->nr++] = (region_t){ va, size, *mem, prot };
+    return va;
+}
+void *cz_malloc(size_t n) { return malloc(n); }
+void cz_free(void *p) { free(p); }
+void *cz_dma_alloc(size_t n, size_t a) { void *p = NULL; if (n > dma_free_bytes || posix_memalign(&p, a, n)) return NULL; memset(p, 0xaa, n); dma_free_bytes -= n; return p; }
+void cz_dma_free(void *p) { free(p); }
+void cz_dma_stats(cz_heap_stats_t *s) { memset(s, 0, sizeof *s); s->free = dma_free_bytes; }
+void cz_yield(void) {}
+void cz_v3d_lock(void) { locked++; }
+void cz_v3d_unlock(void) { locked--; }
+int cz_v3d_init(void) { return 0; }
+cz_v3d_gl_vertex_t *cz_v3d_gl_vertex_buffer(u32 *n) { static cz_v3d_gl_vertex_t v; return &v; }
+const cz_v3d_info_t *cz_v3d_get_info(void) { static cz_v3d_info_t i = { .present = true }; return &i; }
+int cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *s) { CHECK(locked == 1); last = *f; submits++; return 0; }
+int cz_v3d_rt_pass(u32 id, u16 *out, int w, int h, u16 c, const float e[4], const u32 *u, u32 n, cz_v3d_stats_t *s) { submits++; return 0; }
+int cz_v3d_user_shader_tex(const u64 *c, u32 n, u32 u, const u8 *t, u32 l) { shaders++; last_code = c; return c[0] == 666 ? -CZ_EINVAL : 0; }
+int cz_v3d_user_pass(const cz_v3d_pass_t *q, cz_v3d_stats_t *s) { passes++; return 0; }
+int cz_v3d_tex_create(u32 w, u32 h) { return tex_ids < (int)CZ_V3D_TEX_MAX ? ++tex_ids : -CZ_ENOMEM; }
+int cz_v3d_target_create(u32 w, u32 h) { return cz_v3d_tex_create(w, h); }
+void cz_v3d_tex_free(int t) { frees++; }
+void cz_v3d_tex_clear(int t) {}
+void cz_v3d_tex_size(int t, u32 l, u32 *w, u32 *h) { *w = *h = 64 >> l; }
+u32 cz_v3d_tex_levels(int t) { return 7; }
+u32 cz_v3d_tex_pixel(int t, u32 l, u32 x, u32 y) { return 0x12345678; }
+void cz_v3d_tex_build_levels(int t) {}
+static u32 rows, sum;
+int cz_v3d_tex_write(int t, u32 l, u32 x, u32 y, u32 w, u32 h, const u32 *px, u32 stride) { rows++; for (u32 i = 0; i < w; i++) sum += px[i]; return 0; }
+int cz_gfx_direct(const u16 *px) { shown++; return 0; }
+void cz_gfx_direct_end(void) { ended++; }
+void cz_display_wait_idle(void) { waited++; }
+
+/* ---- the app's side ---- */
+#define CALL(name, ...) sys_gpu(&P, USYS_##name, (const u64[6]){ __VA_ARGS__ })
+#define AT(off) ((void *)(ram + (off)))
+#define VA(off) (APP + (off))
+static i64 draw1(cz_v3d_gl_draw_t d, u64 out, int w, int h)
+{
+    memcpy(AT(4096 - 24), &d, sizeof d);                        /* lies across two pieces */
+    us_gpu_draw_t u = { .draws = VA(4096 - 24), .out = out, .num_draws = 1, .w = w, .h = h };
+    memcpy(AT(0), &u, sizeof u);
+    return CALL(gpu_draw, VA(0));
+}
+
+int main(void)
+{
+    const cz_v3d_gl_draw_t ok = { .count = 3 };
+    P.next_va = 1;
+    CHECK(CALL(gpu_open, VA(0)) == 0 && CALL(gpu_open, 0x80000) < 0);
+    CHECK(draw1(ok, VA(0), 320, 170) == -CZ_EINVAL);            /* no vertices, no picture */
+    const u64 pic = (u64)CALL(gpu_mem, GPU_MEM_PICTURE, 320 * 172 * 2), vb = (u64)CALL(gpu_mem, GPU_MEM_VERTS, 9000 * sizeof(cz_v3d_gl_vertex_t));
+    CHECK((i64)pic > 0 && (i64)vb > 0 && P.r[0].mem[5] == 0);
+    CHECK((u64)CALL(gpu_mem, GPU_MEM_VERTS, 1 << 20) == vb);    /* one buffer */
+    const size_t size = P.r[0].size;
+    CHECK(draw1(ok, pic, 320, 170) == 0 && submits == 1);
+    CHECK((u8 *)last.out_rgb565 == P.r[0].mem && last.gl_verts == P.gpu.verts && last.gl_verts_cap == 9000);
+    submits = 0;
+    /* pictures: only all of one, in its own GPU memory */
+    const u64 to[] = { 0, 8, 0x80000, 0x3f200000, VA(0), ~0ull & ~15ull, pic - 16, pic + 8, pic + 4096, pic + size, vb };
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(to); i++) {
+        CHECK(draw1(ok, to[i], 320, 170) == -CZ_EINVAL);
+        us_gpu_rt_t t = { .uniforms = VA(8192), .out = to[i], .num_uniforms = 4, .w = 320, .h = 170 };
+        memcpy(AT(0), &t, sizeof t);
+        CHECK(CALL(gpu_rt, VA(0)) == -CZ_EINVAL);
+        CHECK(CALL(gpu_show, to[i]) == -CZ_EINVAL);
+    }
+    static const int dim[][2] = { { 0, 170 }, { 320, 0 }, { -16, 170 }, { 320, -1 }, { 336, 170 }, { 320, 171 }, { 0x7fffffff, 0x7fffffff } };
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(dim); i++) CHECK(draw1(ok, pic, dim[i][0], dim[i][1]) == -CZ_EINVAL);
+    /* draws: numbers of textures that are not its own, bools that are none */
+    cz_v3d_gl_draw_t d = ok;
+    d.how = CZ_V3D_HOW_FX; d.fx.shader = CZ_V3D_FX_TEX;
+    for (int i = -1; i < 200; i++) { memcpy(&d.fx.tex, &i, 4); CHECK(draw1(d, pic, 320, 170) == -CZ_EINVAL); }
+    for (int i = 0; i < 3; i++) {
+        d = ok;
+        u8 *b = i == 0 ? (u8 *)&d.lit : i == 1 ? (u8 *)&d.depth_test : (u8 *)&d.cull_back;
+        *b = 2;
+        CHECK(draw1(d, pic, 320, 170) == -CZ_EINVAL);
+    }
+    us_gpu_draw_t many = { .draws = VA(8192), .out = pic, .num_draws = CZ_V3D_GL_MAX_DRAWS + 1, .w = 320, .h = 170 };
+    memcpy(AT(0), &many, sizeof many); CHECK(CALL(gpu_draw, VA(0)) == -CZ_EINVAL);
+    many.num_draws = 1; many.draws = APP + sizeof ram - 4; memcpy(AT(0), &many, sizeof many); CHECK(CALL(gpu_draw, VA(0)) == -CZ_EINVAL);
+    many.draws = 0x200000; memcpy(AT(0), &many, sizeof many); CHECK(CALL(gpu_draw, VA(0)) == -CZ_EINVAL);
+    CHECK(submits == 0);
+    /* programs: the kernel's copy runs, the last good one stays */
+    us_gpu_pass_t q = { .uniforms = VA(8192), .out = pic, .w = 320, .h = 170 };
+    memcpy(AT(0), &q, sizeof q);
+    CHECK(CALL(gpu_pass, VA(0)) == -CZ_EINVAL);                 /* none yet */
+    u64 code[4] = { 1, 2, 3, 4 };
+    memcpy(AT(12000), code, sizeof code);
+    CHECK(CALL(gpu_shader, VA(12000), 4, 0, 0, 0) == 0);
+    code[0] = 666; memcpy(AT(12000), code, sizeof code);        /* changed afterwards: no matter */
+    CHECK(CALL(gpu_shader, VA(12000), 4, 0, 0, 0) == -CZ_EINVAL);
+    CHECK(CALL(gpu_pass, VA(0)) == 0 && passes == 1 && last_code[0] == 1);
+    CHECK(CALL(gpu_shader, VA(12000), CZ_V3D_USER_MAX_WORDS + 1, 0, 0, 0) == -CZ_EINVAL && CALL(gpu_shader, 0x80000, 4, 0, 0, 0) == -CZ_EINVAL);
+    CHECK(CALL(gpu_shader, VA(12000), 4, 0, 0x80000, 1) == -CZ_EINVAL && CALL(gpu_shader, VA(12000), 4, 0, VA(0), ~0ull) == -CZ_EINVAL);
+    /* textures */
+    tex_ids = 40;                                               /* 1..40 belong to others */
+    const i64 id = CALL(gpu_tex, GPU_TEX_NEW, 64, 64);
+    CHECK(id == 41);
+    for (u64 i = 0; i < 200; i++) {
+        CHECK((CALL(gpu_tex, GPU_TEX_LEVELS, i) >= 0) == (i == 41));
+        if (i != 41) CHECK(CALL(gpu_tex, GPU_TEX_FREE, i) == -CZ_EINVAL);
+        q.target = (int)i; q.tex[0] = 0; memcpy(AT(0), &q, sizeof q);
+        if (i) CHECK((CALL(gpu_pass, VA(0)) == 0) == (i == 41));
+        q.target = 0; q.tex[1] = (int)i; memcpy(AT(0), &q, sizeof q);
+        if (i) CHECK((CALL(gpu_pass, VA(0)) == 0) == (i == 41));
+        q.tex[1] = 0;
+    }
+    CHECK(CALL(gpu_tex, GPU_TEX_LEVELS, (1ull << 32) + 41) < 0);
+    CHECK(CALL(gpu_tex, GPU_TEX_PIXEL, 41, 0, 63, 63) == 0x12345678 && CALL(gpu_tex, GPU_TEX_PIXEL, 41, 0, 64, 0) < 0 && CALL(gpu_tex, GPU_TEX_PIXEL, 41, 7, 0, 0) < 0);
+    for (int i = 0; i < 64 * 64; i++) ((u32 *)AT(16384 - 40))[i] = 1;
+    us_gpu_tex_t x = { .px = VA(16384 - 40), .tex = 41, .w = 64, .h = 64, .stride = 64 };
+    memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == 0 && rows == 64 && sum == 4096);
+    x.px = APP + sizeof ram - 400; memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
+    x.px = 0x80000; memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
+    x.px = VA(0); x.stride = ~0u; memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
+    CHECK(CALL(gpu_tex, GPU_TEX_NEW, ~0ull, 1) < 0 && CALL(gpu_tex, GPU_TEX_NEW, 0, 0) < 0 && CALL(gpu_tex, 99, 41) < 0);
+    /* freed once, and counted back */
+    const size_t before = P.gpu.mem;
+    CHECK(CALL(gpu_tex, GPU_TEX_FREE, 41) == 0 && CALL(gpu_tex, GPU_TEX_FREE, 41) < 0 && frees == 1 && P.gpu.mem < before);
+    CHECK(CALL(gpu_tex, GPU_TEX_NEW, 64, 64) == 42);
+    /* not all of the pool */
+    CHECK(CALL(gpu_mem, 7, 4096) < 0 && CALL(gpu_mem, 0, 0) < 0 && CALL(gpu_mem, 0, ~0ull) < 0 && CALL(gpu_mem, 0, 9 << 20) < 0);
+    int n = 0;
+    while (CALL(gpu_mem, 0, 1 << 20) > 0 && n < 100) n++;
+    CHECK(n < 9 && P.gpu.mem <= PROC_GPU_MAX);
+    P.gpu.mem = 0; dma_free_bytes = PROC_GPU_KEEP;
+    CHECK(CALL(gpu_mem, 0, 4096) == -CZ_ENOMEM);
+    /* the end: the display first, then its textures; its memory is proc_free()'s */
+    P.gpu.mem = 8u << 20;
+    CHECK(CALL(gpu_show, pic) == 0 && shown == 1 && P.gpu.shown);
+    gpu_picture_end(&P); gpu_picture_end(&P);
+    CHECK(ended == 1 && !P.gpu.shown);
+    CHECK(CALL(gpu_show, pic) == 0);
+    gpu_close(&P);
+    CHECK(ended == 2 && waited == 1 && frees == 2 && !P.gpu.code && locked == 0);
+    printf("%d checks, %d failures\n", checks, failures);
+    return failures != 0;
+}

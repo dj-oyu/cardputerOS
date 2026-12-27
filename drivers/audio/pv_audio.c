@@ -13,6 +13,7 @@
 #include <cz/hal.h>
 #include <cz/pv_guest.h>
 #include <cz/mmio.h>
+#include <cz/audio_in.h>
 #include <string.h>
 #include "audio_priv.h"
 
@@ -266,6 +267,65 @@ static const audio_backend_t pv_backend = {
     .status = pv_status,
 };
 
+/* ---- microphone: the host fills a ring at the rate we ask for ---------------------- */
+static u32 pv_mic_over;
+
+static bool pv_mic_available(int source)
+{
+    return source == CZ_MIC_BUILTIN || (source == CZ_MIC_HEADSET && pv_headphones());
+}
+
+static int pv_mic_start(int source, u32 rate, int gain_db)
+{
+    volatile struct czpv_audio *a = A();
+    a->mic_source = 0;
+    CZ_DMB();
+    a->mic_rate = rate;
+    a->mic_read = a->mic_write;
+    pv_mic_over = 0;
+    CZ_DMB();
+    a->mic_source = (u32)source;
+    return (int)rate;
+}
+
+static int pv_mic_read(i16 *out, size_t n, int timeout_ms)
+{
+    volatile struct czpv_audio *a = A();
+    const u8 *ring = (const u8 *)(uintptr_t)(CZPV_PHYS_BASE + CZPV_OFF_MIC_RING);
+    u64 end = cz_time_ms() + (u64)CZ_MAX(timeout_ms, 0);
+    for (;;) {
+        u32 rd = a->mic_read, fill = a->mic_write - rd;
+        if (fill > CZPV_MIC_RING_BYTES) {
+            pv_mic_over++;
+            a->mic_read = a->mic_write;
+            fill = 0;
+        }
+        if (fill >= 2) {
+            CZ_DMB();
+            u32 off = rd % CZPV_MIC_RING_BYTES;
+            u32 k = CZ_MIN(CZ_MIN(fill & ~1u, (u32)n * 2), CZPV_MIC_RING_BYTES - off);
+            memcpy(out, ring + off, k);
+            CZ_DMB();
+            a->mic_read = rd + k;
+            return (int)(k / 2);
+        }
+        if (!a->mic_source)
+            return -CZ_EIO;
+        if (timeout_ms >= 0 && cz_time_ms() >= end)
+            return 0;
+        cz_sleep_ms(20);
+    }
+}
+
+static u32  pv_mic_rate(void) { return A()->mic_rate; }
+static void pv_mic_stop(void) { A()->mic_source = 0; }
+static u32  pv_mic_overruns(void) { return pv_mic_over; }
+
+static const audio_mic_t pv_mic = {
+    .available = pv_mic_available, .start = pv_mic_start, .read = pv_mic_read, .rate = pv_mic_rate,
+    .stop = pv_mic_stop, .overruns = pv_mic_overruns,
+};
+
 int audio_pv_init(void)
 {
     volatile struct czpv_audio *a = A();
@@ -278,5 +338,10 @@ int audio_pv_init(void)
     pv.volume = 50;
     cz_pv_set_feature(CZPV_F_AUDIO);
     audio_core_register(&pv_backend);
+    a->mic_source = 0;
+    if (CZ_PV_HDR->host_features & CZPV_F_MIC) {
+        cz_pv_set_feature(CZPV_F_MIC);
+        audio_mic_register(&pv_mic);
+    }
     return 0;
 }

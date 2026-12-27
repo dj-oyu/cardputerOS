@@ -1,4 +1,4 @@
-"""userapps/tour sends a canned request to Sora on a fresh card: the worktree is made, ZClaw opens while the
+"""apps/tour sends a canned request to Sora on a fresh card: the worktree is made, ZClaw opens while the
 agent is still being compiled (one compiler for both), she draws, and Enter plays the sketch."""
 import argparse
 from pathlib import Path

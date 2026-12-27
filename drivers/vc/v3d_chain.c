@@ -417,11 +417,14 @@ int v3d_chain_open(const cz_v3d_chain_cfg_t *cfg, const v3d_chain_test_t *test, 
     fr.num_draws = cfg->num_draws;
     fr.panel_order = !c->swap;
     cz_v3d_stats_t st;
-    if ((rc = cz_v3d_submit_frame(&fr, &st)) < 0 || (rc = cz_v3d_lend(true)) < 0)
-        goto fail;
-    c->lent = true;
     cz_v3d_replay_t rp;
-    if ((rc = cz_v3d_replay_info(&rp)) < 0)
+    cz_v3d_lock();                      /* no other frame before the lists are ours */
+    if ((rc = cz_v3d_submit_frame(&fr, &st)) >= 0 && (rc = cz_v3d_lend(true)) >= 0) {
+        c->lent = true;
+        rc = cz_v3d_replay_info(&rp);
+    }
+    cz_v3d_unlock();
+    if (rc < 0)
         goto fail;
     if (!rp.unif || rp.unif_words * 4u != CZ_V3D_GL_UNIF_BYTES) {
         rc = -CZ_ENODEV;

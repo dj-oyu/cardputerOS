@@ -217,6 +217,11 @@
 #define  HCCHAR_CHDIS           (1u << 30)
 #define  HCCHAR_CHENA           (1u << 31)
 #define DWC2_HCSPLT(n)          (0x504u + (u32)(n) * 0x20u)
+#define  HCSPLT_PRTADDR(p)      ((u32)(p) & 0x7Fu)       /* the TT hub's port        */
+#define  HCSPLT_HUBADDR(a)      (((u32)(a) & 0x7Fu) << 7)
+#define  HCSPLT_XACTPOS_ALL     (3u << 14)
+#define  HCSPLT_COMPSPLT        (1u << 16)
+#define  HCSPLT_SPLTENA         (1u << 31)
 #define DWC2_HCINT(n)           (0x508u + (u32)(n) * 0x20u)
 #define DWC2_HCINTMSK(n)        (0x50Cu + (u32)(n) * 0x20u)
 #define  HCINT_XFERCOMPL        (1u << 0)

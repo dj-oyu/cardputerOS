@@ -18,9 +18,9 @@ unsafe extern "C" {
         diagnostic: *mut u8,
     ) -> i32;
     fn ow_control(op: i32, id: i32, p: *mut u8, n: usize, deadline: u64) -> i32;
-    fn cz_smp_lock() -> u64;
-    fn cz_smp_unlock(f: u64);
-    fn cz_pool_core() -> i32;
+    fn ow_lock() -> u64;
+    fn ow_unlock(f: u64);
+    fn ow_core() -> i32;
     fn ow_pose(rows: *mut f32, count: i32, phase: f32) -> bool;
     fn ow_pixels(w: i32, h: i32, n: *mut usize) -> *mut u8;
     fn ow_mesh(
@@ -41,12 +41,12 @@ fn ctl(op: i32, id: i32) -> i32 {
 struct Guard(u64);
 impl Guard {
     fn new() -> Self {
-        Self(unsafe { cz_smp_lock() })
+        Self(unsafe { ow_lock() })
     }
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        unsafe { cz_smp_unlock(self.0) }
+        unsafe { ow_unlock(self.0) }
     }
 }
 struct Coordinator(
@@ -67,7 +67,7 @@ impl Waiter for Coordinator {
         timeout: Option<Duration>,
         compare: &mut dyn FnMut() -> bool,
     ) -> WaitOutcome {
-        let core = unsafe { cz_pool_core() } as usize;
+        let core = unsafe { ow_core() } as usize;
         let end = timeout.map_or(u64::MAX, |t| {
             unsafe { cz_time_us() }.saturating_add(t.as_micros().min(u64::MAX as u128) as u64)
         });

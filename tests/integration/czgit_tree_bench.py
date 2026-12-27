@@ -1,4 +1,5 @@
-"""Run on a disposable QEMU image, with guest-side timing and host verification."""
+"""Run on a disposable QEMU image, with guest-side timing and host verification.
+The kernel in -B is built with -D CZ_CZGITFS -D CZ_GITMETER."""
 import argparse
 import hashlib
 import json
@@ -32,11 +33,10 @@ if (args.in_place or args.range_check or args.edit) and args.size < 32768:
 b = args.B
 out = b / args.label
 out.mkdir(exist_ok=True)
-run("tools/buildapp.py", "-B", b, "-o", out, "tests/integration/gitmeter")
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     card = root / "meter.img"
-    args_sd = ["--extra", f"{out / 'gitmeter.app'}=apps/gitmeter.app"]
+    args_sd = []
     src = Path("services/shell/shell.c").read_bytes().replace(b"\r\n", b"\n")
     data = (src * (1 + args.size // len(src)))[:args.size]
     versions = []

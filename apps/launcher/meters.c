@@ -3,26 +3,26 @@
 #include <cz/gfx.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
-#include <cz/pool.h>
+#include <cz/smp.h>
 #include <cz/services.h>
 #include <string.h>
 #include "meters.h"
 
 enum { INTERVAL_MS = 1000, SEGMENTS = 24 };
 static struct {
-    u64 sampled_us, next_ms, idle_us, busy_us[CZ_POOL_CORES];
-    int percent[CZ_POOL_CORES], segments;
+    u64 sampled_us, next_ms, idle_us, busy_us[CZ_MAX_CORES];
+    int percent[CZ_MAX_CORES], segments;
 } meter;
 
 /* Core 0 runs the scheduler. For the other cores the pool tracks work
  * units and running residents, excluding parked time. */
 static void sample(bool first)
 {
-    cz_pool_stats_t pool;
-    cz_pool_stats(&pool);
+    cz_smp_stats_t pool;
+    cz_smp_stats(&pool);
     u64 now = cz_time_us(), idle = cz_idle_time_us();
     u64 span = now - meter.sampled_us;
-    for (int i = 0; i < CZ_POOL_CORES; i++) {
+    for (int i = 0; i < CZ_MAX_CORES; i++) {
         u64 busy = i ? pool.busy_us[i] - meter.busy_us[i]
                      : span - CZ_MIN(span, idle - meter.idle_us);
         meter.percent[i] = first || !span ? -1 :
@@ -78,7 +78,7 @@ bool meters_update(bool redraw)
     if (cz_pm_state() != CZ_PM_ACTIVE) {
         meter.next_ms = 0;
     } else if (!meter.next_ms || cz_time_ms() >= meter.next_ms) {
-        int previous[CZ_POOL_CORES], segments = meter.segments;
+        int previous[CZ_MAX_CORES], segments = meter.segments;
         memcpy(previous, meter.percent, sizeof previous);
         sample(!meter.next_ms);
         if (segments != meter.segments || memcmp(previous, meter.percent, sizeof previous))
@@ -95,8 +95,8 @@ bool meters_update(bool redraw)
         cz_gfx_fill_rect(X+i*STEP,Y,STEP-1,1,tick);
         cz_gfx_fill_rect(X+i*STEP,Y+10,STEP-1,1,tick);
     }
-    for (int i=0; i<CZ_POOL_CORES; i++)
-        draw_percent(X+4+i*(WIDTH/CZ_POOL_CORES),Y+3,meter.percent[i],colors[i]);
+    for (int i=0; i<CZ_MAX_CORES; i++)
+        draw_percent(X+4+i*(WIDTH/CZ_MAX_CORES),Y+3,meter.percent[i],colors[i]);
     return true;
 }
 #endif

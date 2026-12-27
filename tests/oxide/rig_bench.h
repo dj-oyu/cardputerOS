@@ -3,7 +3,7 @@
 #ifndef CZ_FRAME_STATS
 #error CZ_RIG_BENCH requires CZ_FRAME_STATS
 #endif
-#include <cz/pool.h>
+#include <cz/smp.h>
 enum { RB_N=31, RB_W=304, RB_H=108, RB_MAX=4096 };
 typedef struct {
     int w,h,cols,rows,offset,len;
@@ -88,12 +88,12 @@ static bool rb_draw(int band)
     return true;
 }
 
-static void rb_unit(void *ctx,int i)
+static void rb_unit(void *ctx,int i,int core)
 {
     (void)ctx;
     rb_report_t *p=&rb.report[i];
     p->start=cz_time_us();
-    p->core=cz_pool_core();
+    p->core=core;
     bool fused=rb.mode>=4 && rb.mode<=6;
     p->ok=!rb.bands || (i==rb.bands ? rb_solve() :
           ((!fused || i || rb_solve()) && rb_draw(i)));
@@ -160,14 +160,13 @@ static bool rb_case(int scale,int bones,int nodes)
         memset(rb.out.pix,0,sizeof(rb.out.pix));
         memcpy(rb.out.pose,rb.input,sizeof(rb.input));
         memcpy(rb.out.field,rb.seed,nodes*sizeof(float));
-        cz_pool_spec_t spec={.unit=rb_unit,.n=n,.cores=n};
         u64 start=cz_time_us();
         if ((!mode || mode==2) && !rb_solve()) return false;
         u64 dispatch=cz_time_us();
         if (!mode) {
             if (!rb_draw(0)) return false;
             if (r>=0) solve[r]=(int)(dispatch-start);
-        } else if (cz_pool_run(&spec)) return false;
+        } else cz_parallel_for(n,rb_unit,NULL);
         u64 joined=cz_time_us();
         if (mode>=4) rb_balance();
         int elapsed=(int)(cz_time_us()-start);
@@ -215,10 +214,9 @@ static bool rb_run(void)
     for (int n=2;n<=4;n*=2) {
         int t[RB_N];
         rb.bands=0;
-        cz_pool_spec_t spec={.unit=rb_unit,.n=n,.cores=n};
         for (int i=-2;i<RB_N;i++) {
             u64 start=cz_time_us();
-            if (cz_pool_run(&spec)) return false;
+            cz_parallel_for(n,rb_unit,NULL);
             if (i>=0) t[i]=(int)(cz_time_us()-start);
         }
         rb_sort(t);

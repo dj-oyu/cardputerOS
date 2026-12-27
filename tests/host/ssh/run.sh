@@ -2,13 +2,15 @@
 # Host tests for net/ssh (macOS / Linux with OpenSSH installed).
 #   tests/host/ssh/run.sh            build + unit tests + interop tests
 #   SANITIZE=1 tests/host/ssh/run.sh with AddressSanitizer/UBSan
-#   CZSSH_PORT=23000 ...             base TCP port (uses PORT..PORT+2)
+#   CZSSH_PORT=23000 ...             base TCP port (uses PORT..PORT+4)
 # Interop matrix:
 #   OpenSSH ssh  -> our server   (exec, pty shell, password+publickey, big
 #                                 transfers both ways, aes/etm ciphers,
 #                                 client- and server-initiated rekey, strict kex,
 #                                 concurrent sessions, auth failures)
 #   our client   -> our server   (same, plus known_hosts TOFU / mismatch)
+#   OpenSSH sftp / scp (SFTP and classic -O) -> our server's SFTP subsystem
+#                                 and scp -t/-f, in a sandbox directory
 #   our client   -> OpenSSH sshd (unprivileged, temp config; skipped if it
 #                                 cannot start)
 set -u
@@ -172,6 +174,55 @@ if kill -0 $SPID 2>/dev/null; then
 else
     echo "  skip OpenSSH sshd could not start: $(tail -3 "$S/sshd.log")"
 fi
+
+echo "== SFTP and scp (OpenSSH clients -> our server, -S sandbox)"
+P_SFTP=$((P + 4))
+mkdir -p "$T/srv4" "$T/root/sub"
+cp "$T/srv/authorized_keys" "$T/srv4/"
+"$B/host_sshd" -p $P_SFTP -d "$T/srv4" -P secret -S "$T/root" > "$T/srv4.log" 2>&1 & PIDS="$PIDS $!"
+sleep 0.5
+printf 'hello sftp\n' > "$T/root/hello.txt"
+head -c 3000000 /dev/urandom > "$T/m3.bin"
+SO=(-P $P_SFTP "${O[@]}")
+sftpb() { $TO sftp "${SO[@]}" -b - me@127.0.0.1 2>&1; }
+out=$(printf 'pwd\nls -l\n' | sftpb)
+echo "$out" | grep -q "Remote working directory: /$" && pass "sftp pwd = /" || fail "sftp pwd: $out"
+echo "$out" | grep -q "hello.txt" && echo "$out" | grep -q "^d.* sub$" && pass "sftp ls -l" || fail "sftp ls: $out"
+out=$(printf 'put %s /up.bin\nget /up.bin %s\n' "$T/m3.bin" "$T/m3.back" | sftpb)
+check "sftp put 3 MB" "$(sha_of "$T/root/up.bin")" "$(sha_of "$T/m3.bin")"
+check "sftp get 3 MB" "$(sha_of "$T/m3.back")" "$(sha_of "$T/m3.bin")"
+out=$(printf 'mkdir d1\nrename up.bin d1/moved.bin\nls d1\nrm hello.txt\nrmdir sub\ndf\n' | sftpb)
+[ -f "$T/root/d1/moved.bin" ] && [ ! -e "$T/root/up.bin" ] && pass "sftp mkdir + rename" || fail "sftp rename: $out"
+[ ! -e "$T/root/hello.txt" ] && [ ! -e "$T/root/sub" ] && pass "sftp rm + rmdir" || fail "sftp rm: $out"
+echo "$out" | grep -q "Avail" && pass "sftp df (statvfs@openssh.com)" || fail "sftp df: $out"
+out=$(printf 'get /nonexistent %s/x\n' "$T" | sftpb); st=$?
+[ $st != 0 ] && echo "$out" | grep -qi "not found\|no such file" && pass "sftp missing file is an error" || fail "sftp missing: $st $out"
+out=$(printf 'cd ..\ncd ..\npwd\nput %s ../../escape.bin\n' "$T/m3.bin" | sftpb)
+[ ! -e "$T/escape.bin" ] && [ -f "$T/root/escape.bin" ] && pass "sftp cannot leave the root" || fail "sftp escape: $out"
+printf 'resume me' > "$T/small.txt"
+out=$(printf 'put %s /p.txt\nreput %s /p.txt\n' "$T/small.txt" "$T/small.txt" | sftpb)
+check "sftp reput (append)" "$(cat "$T/root/p.txt")" "resume me"
+# scp: the SFTP protocol (default), then the classic one (-O)
+OS=(-P $P_SFTP "${O[@]}")
+mkdir -p "$T/tree/a/b"; printf 'one' > "$T/tree/1.txt"; printf 'two' > "$T/tree/a/b/2.txt"; cp "$T/m3.bin" "$T/tree/a/m3.bin"
+$TO scp -q "${OS[@]}" "$T/m3.bin" me@127.0.0.1:/s.bin 2>/dev/null
+check "scp upload (sftp mode)" "$(sha_of "$T/root/s.bin")" "$(sha_of "$T/m3.bin")"
+for mode in "-O" ""; do
+    name=${mode:+classic}; name=${name:-sftp}
+    rm -rf "$T/root/tree" "$T/back_$name"
+    $TO scp -q $mode -r "${OS[@]}" "$T/tree" me@127.0.0.1:/ 2>/dev/null
+    check "scp -r upload ($name)" "$(cat "$T/root/tree/a/b/2.txt" 2>/dev/null) $(sha_of "$T/root/tree/a/m3.bin" 2>/dev/null)" "two $(sha_of "$T/m3.bin")"
+    $TO scp -q $mode -r "${OS[@]}" me@127.0.0.1:/tree "$T/back_$name" 2>/dev/null
+    check "scp -r download ($name)" "$(cat "$T/back_$name/1.txt" 2>/dev/null) $(sha_of "$T/back_$name/a/m3.bin" 2>/dev/null)" "one $(sha_of "$T/m3.bin")"
+done
+$TO scp -q -O "${OS[@]}" "$T/m3.bin" me@127.0.0.1:/renamed.bin 2>/dev/null
+check "scp -O upload to a new name" "$(sha_of "$T/root/renamed.bin")" "$(sha_of "$T/m3.bin")"
+$TO scp -q -O "${OS[@]}" me@127.0.0.1:/renamed.bin "$T/r.back" 2>/dev/null
+check "scp -O download" "$(sha_of "$T/r.back")" "$(sha_of "$T/m3.bin")"
+out=$($TO scp -O "${OS[@]}" me@127.0.0.1:/missing.bin "$T/" 2>&1); st=$?
+[ $st != 0 ] && echo "$out" | grep -q "No such file" && pass "scp -O missing file is an error" || fail "scp -O missing: $st $out"
+out=$($TO scp -O "${OS[@]}" "$T/m3.bin" me@127.0.0.1:/nodir/x/ 2>&1); st=$?
+[ $st != 0 ] && pass "scp -O into a missing directory fails" || fail "scp -O nodir: $st $out"
 
 echo "== server log checks"
 grep -q "failed password" "$T/srv.log" && pass "failed auth logged" || fail "failed auth log"

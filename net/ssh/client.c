@@ -462,6 +462,17 @@ int cz_ssh_connect(const cz_ssh_client_opts_t *opts, cz_ssh_client_t **out)
         ssh_set_error("no host");
         return -CZ_EINVAL;
     }
+    /* "[2001:db8::1]" or "[2001:db8::1]:2222": the port in the name wins */
+    cz_ssh_client_opts_t o = *opts;
+    char bare[128];
+    const char *end = o.host[0] == '[' ? strchr(o.host, ']') : NULL;
+    if (end) {
+        if (end[1] == ':')
+            o.port = (u16)atoi(end + 2);
+        snprintf(bare, sizeof(bare), "%.*s", (int)(end - o.host - 1), o.host + 1);
+        o.host = bare;
+    }
+    opts = &o;                         /* ssh_client_start copies it */
     ssh_io_t *io;
     u16 port = opts->port ? opts->port : 22;
     int r = ssh_os_tcp_connect(opts->host, port, 15000, &io);

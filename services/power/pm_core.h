@@ -49,6 +49,7 @@ const char *pmc_state_name(int state);
 enum { PMC_POL_POWERSAVE = 0, PMC_POL_ONDEMAND = 1, PMC_POL_PERFORMANCE = 2 };
 
 #define PMC_GOV_PERIOD_MS        250u   /* ondemand sampling period              */
+#define PMC_GOV_START_MS         50u    /* first sample of pmc_gov_start()       */
 #define PMC_GOV_QUIET_PERIOD_MS  1000u  /* at min clock and (almost) idle        */
 #define PMC_GOV_RELAX_PERIOD_MS  4000u  /* same, while the display sleeps        */
 #define PMC_GOV_QUIET_SAMPLES    8      /* quiet samples before backing off      */
@@ -61,6 +62,7 @@ typedef struct {
     uint32_t min_mhz, max_mhz;
     uint32_t cur_mhz;            /* last target returned                          */
     uint64_t last_us, last_idle_us;
+    uint64_t raw_idle_us, gpu_us, net_idle_us;      /* pmc_gov_idle() */
     uint64_t boost_until_us;
     uint32_t period_ms;          /* period until the next sample (ondemand)       */
     int      load_permille;      /* busy ratio of the last sample                 */
@@ -74,6 +76,12 @@ void pmc_gov_init(pmc_gov_t *g, int policy, uint32_t min_mhz, uint32_t max_mhz,
  * display sleeps and nobody holds the CPU (longer sampling periods allowed).
  * Returns the wanted clock in MHz; g->period_ms is the delay to the next sample. */
 uint32_t pmc_gov_sample(pmc_gov_t *g, uint64_t now_us, uint64_t idle_us, bool relaxed);
+/* The idle counter for pmc_gov_sample(): waiting for the V3D is work, not idling.  Its clock
+ * goes up together with the CPU's (the firmware's turbo), so without this a program that
+ * keeps only the V3D busy stays at the low clocks.  gpu_us = total time of its passes. */
+uint64_t pmc_gov_idle(pmc_gov_t *g, uint64_t idle_us, uint64_t gpu_us);
+/* Work begins after a rest: the next sample, due after PMC_GOV_START_MS, counts from here. */
+void pmc_gov_start(pmc_gov_t *g, uint64_t now_us, uint64_t idle_us, uint64_t gpu_us);
 /* Wanted clock without taking a sample (after a policy change / boost). */
 uint32_t pmc_gov_target(pmc_gov_t *g, uint64_t now_us);
 /* Raise the clock to max for ms (ignored by the powersave policy). */

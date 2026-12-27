@@ -1,0 +1,4 @@
+{
+  "elfapp": true,
+  "include": ["third_party/cjson"]
+}

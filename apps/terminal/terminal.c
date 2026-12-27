@@ -2,11 +2,15 @@
  *
  * The shell (cz_shell_run) runs in its own thread on the terminal's tty;
  * this app thread turns UI key events into terminal input bytes.  HOME quits
- * (the tty is closed, the shell sees EOF); `exit` in the shell quits too.
+ * (the tty is closed, the shell sees EOF and ends its background jobs);
+ * `exit` in the shell quits too.  Copy and paste: gui/term/copy.c.
  * Settings: term.cursor_blink (0/1, default 0 = steady, saves battery),
- *           term.fullscreen (0/1, default 0: keep the status bar).        */
+ *           term.fullscreen (0/1, default 0: keep the status bar),
+ *           term.reflow (0/1, default 1: a larger desktop window has more
+ *           columns and rows; 0: larger text).                            */
 #include <cz/kernel.h>
 #include <cz/ui.h>
+#include <cz/gfx.h>
 #include <cz/tty.h>
 #include <cz/term_vt.h>
 #include <cz/services.h>
@@ -41,6 +45,14 @@ static void shell_thread(void *arg)
     session_put(s);
 }
 
+/* the screen may be a desktop window of any size (cz_ui_set_reflow) */
+static void fit(session_t *s, int y)
+{
+    int r = cz_term_resize(s->term, 0, y, cz_gfx()->width, cz_gfx()->height - y);
+    if (r < 0)
+        CZ_LOGW(TAG, "cannot resize the terminal: %d", r);
+}
+
 static void terminal_main(void *arg)
 {
     (void)arg;
@@ -50,9 +62,10 @@ static void terminal_main(void *arg)
         cz_ui_set_fullscreen(true);
     cz_ui_set_title("Terminal");
     int y = fullscreen ? 0 : CZ_UI_APP_Y;
+    cz_ui_set_reflow(cz_setting_get_int("term.reflow", 1) != 0);
     session_t *s = calloc(1, sizeof(*s));
     if (s)
-        s->term = cz_term_create_text(0, y, CZ_LCD_WIDTH, CZ_LCD_HEIGHT - y);
+        s->term = cz_term_create_text(0, y, cz_gfx()->width, cz_gfx()->height - y);
     if (!s || !s->term) {
         free(s);
         cz_ui_message("Terminal", "Not enough memory");
@@ -72,6 +85,7 @@ static void terminal_main(void *arg)
     }
     if (blink)
         cz_ui_set_tick(500);
+    cz_ui_set_pointer(true);
 
     for (;;) {
         cz_ui_event_t ev;
@@ -86,10 +100,15 @@ static void terminal_main(void *arg)
                 cz_term_input(s->term, out, n);
             break;
         }
+        case CZ_UI_EV_POINTER:
+            cz_term_pointer(s->term, ev.ptr.x, ev.ptr.y, ev.ptr.buttons, ev.ptr.pressed, ev.ptr.released,
+                            ev.ptr.clicks, ev.ptr.wheel);
+            break;
         case CZ_UI_EV_TICK:
             cz_term_blink_tick(s->term);
             break;
         case CZ_UI_EV_REDRAW:
+            fit(s, y);
             cz_term_invalidate(s->term);
             cz_term_render(s->term);
             break;
@@ -99,6 +118,7 @@ static void terminal_main(void *arg)
     }
 
     cz_ui_set_tick(0);
+    cz_ui_set_pointer(false);
     cz_term_set_active(s->term, false);   /* never draw over the next app */
     cz_term_tty_close(s->term);           /* shell reads EOF and returns */
     for (int i = 0; i < 50 && !s->shell_done; i++)

@@ -164,7 +164,7 @@ static void page_widgets(void)
     draw_app_background();
     static const char *const items[] = { "Wi-Fi", "Bluetooth", "Display", "Sound", "SSH server", "Power",
                                          "Date & time", "Storage", "About" };
-    static const char *const vals[] = { "Home-5G", "Off", "60%", "55%", "On", NULL, "UTC+9", "3.2 GB", NULL };
+    static const char *const vals[] = { "Home-5G", "Off", "60%", "55%", "On", NULL, "UTC+9", "3.2 GiB", NULL };
     CZ_LOGI(TAG, "menu open");
     int sel = cz_ui_menu_ex("Settings", items, vals, 9, 0);
     CZ_LOGI(TAG, "menu -> %d", sel);

@@ -76,6 +76,11 @@ struct cz_vt {
     char title[64];
     cz_vt_reply_fn reply;
     void *reply_ctx;
+    cz_vt_clip_fn clip;                 /* OSC 52; NULL: ignored */
+    void *clip_ctx;
+    char *clip_buf;                     /* "c;BASE64" while one arrives */
+    size_t clip_len, clip_cap;
+    bool clip_bad;                      /* too long, or no memory */
     u32  gen, bells;
 };
 
@@ -419,6 +424,7 @@ static void put_char(cz_vt_t *vt, u32 c)
         w = 1;
     bool aw = vt->modes & CZ_VT_M_AUTOWRAP;
     if (vt->wrapnext && aw) {
+        vt->screen[vt->cy][vt->cols - 1].attr |= CZ_VT_A_WRAP;
         vt->cx = 0;
         linefeed(vt);
     }
@@ -429,6 +435,7 @@ static void put_char(cz_vt_t *vt, u32 c)
         cz_vt_cell_t *row = vt->screen[vt->cy];
         fix_wide(vt, row, vt->cx);
         row[vt->cx] = blank(vt);
+        row[vt->cx].attr |= CZ_VT_A_WRAP;
         vt->cx = 0;
         linefeed(vt);
     }
@@ -606,7 +613,107 @@ void cz_vt_destroy(cz_vt_t *vt)
         return;
     free_grids(vt);
     free(vt->sb);
+    free(vt->clip_buf);
     free(vt);
+}
+
+/* ---- resizing -----------------------------------------------------------------
+ * The main screen and its scrollback are one text: rows that autowrap
+ * continued (CZ_VT_A_WRAP) are joined and broken again at the new width.
+ * flow_t takes the cells one by one and makes the new rows; the first pass
+ * (no destination) only counts them and finds the cursor.                    */
+typedef struct {
+    int cols, rows;                      /* the new grid */
+    cz_vt_cell_t **screen;               /* NULL: count only */
+    cz_vt_cell_t *sb;                    /* new scrollback, sb_max rows; NULL: none */
+    int sb_max;
+    int start;                           /* the new row at the top of the screen */
+    int row, col;                        /* where the next cell goes */
+} flow_t;
+
+/* new row r, or NULL when it is on neither the screen nor in the scrollback */
+static cz_vt_cell_t *flow_row(flow_t *f, int r)
+{
+    if (!f->screen)
+        return NULL;
+    if (r >= f->start)
+        return r - f->start < f->rows ? f->screen[r - f->start] : NULL;
+    int first = CZ_MAX(0, f->start - f->sb_max);
+    return f->sb && r >= first ? f->sb + (size_t)(r - first) * f->cols : NULL;
+}
+
+static void flow_break(flow_t *f, bool wrap)
+{
+    cz_vt_cell_t *d = flow_row(f, f->row);
+    if (d && wrap)
+        d[f->cols - 1].attr |= CZ_VT_A_WRAP;
+    f->row++;
+    f->col = 0;
+}
+
+static void flow_cell(flow_t *f, cz_vt_cell_t c)
+{
+    bool wide = (c.attr & CZ_VT_A_WIDE) && f->cols > 1;
+    if (f->col >= f->cols || (wide && f->col == f->cols - 1))
+        flow_break(f, true);
+    cz_vt_cell_t *d = flow_row(f, f->row);
+    if (d) {
+        c.attr &= ~CZ_VT_A_WRAP;
+        d[f->col] = c;
+    }
+    f->col++;
+}
+
+static bool plain_blank(const cz_vt_t *vt, const cz_vt_cell_t *c)
+{
+    return (c->cp == 0 || c->cp == ' ') && c->bg == vt->def_bg &&
+           !(c->attr & (CZ_VT_A_UNDERLINE | CZ_VT_A_REVERSE | CZ_VT_A_STRIKE | CZ_VT_A_WIDE_CONT));
+}
+
+/* row i of the old text: scrollback, then the main screen */
+static const cz_vt_cell_t *text_row(const cz_vt_t *vt, int i)
+{
+    if (i >= vt->sb_count)
+        return vt->main_rows[i - vt->sb_count];
+    return vt->sb + (size_t)((vt->sb_head - vt->sb_count + i + vt->sb_max) % vt->sb_max) * vt->sb_cols;
+}
+
+/* All n old rows through f.  Out: the new row of old row `top`, and where the
+ * position (cr, cx) went (cx = cols: behind the last cell). */
+static void flow_text(cz_vt_t *vt, flow_t *f, int n, int top, int cr, int cx, int *ntop, int *nr, int *nc)
+{
+    int cols = vt->cols;
+    f->row = f->col = 0;
+    for (int i = 0; i < n; i++) {
+        const cz_vt_cell_t *s = text_row(vt, i);
+        bool wrap = i + 1 < n && (s[cols - 1].attr & CZ_VT_A_WRAP);
+        int len = cols;
+        if (!wrap) {
+            while (len > 0 && plain_blank(vt, &s[len - 1]))
+                len--;
+        } else if (s[cols - 1].cp == 0 && !(s[cols - 1].attr & CZ_VT_A_WIDE_CONT) &&
+                   (text_row(vt, i + 1)[0].attr & CZ_VT_A_WIDE)) {
+            len--;                       /* the gap before a wide character */
+        }
+        if (i == cr)
+            len = CZ_MAX(len, cx);
+        if (i == top)
+            *ntop = f->row;
+        for (int x = 0; x < len; x++) {
+            if (i == cr && x == cx) {
+                bool brk = f->col >= f->cols || ((s[x].attr & CZ_VT_A_WIDE) && f->col == f->cols - 1);
+                *nr = f->row + brk;
+                *nc = brk ? 0 : f->col;
+            }
+            flow_cell(f, s[x]);
+        }
+        if (i == cr && cx >= len) {
+            *nr = f->row;
+            *nc = f->col;
+        }
+        if (!wrap)
+            flow_break(f, false);
+    }
 }
 
 int cz_vt_resize(cz_vt_t *vt, int cols, int rows)
@@ -630,45 +737,79 @@ int cz_vt_resize(cz_vt_t *vt, int cols, int rows)
         return -CZ_ENOMEM;
     }
     bool alt = on_alt(vt);
-    /* keep the cursor line visible when shrinking: drop lines at the top */
-    int shift = vt->cy >= rows ? vt->cy - rows + 1 : 0;
     cz_vt_cell_t b = { 0, 0, vt->def_fg, vt->def_bg };
-    for (int g = 0; g < 2; g++) {
-        cz_vt_cell_t **src = g ? vt->alt_rows : vt->main_rows;
-        cz_vt_cell_t **dst = g ? ar : mr;
-        int sh = (g == (int)alt) ? shift : 0;
-        for (int r = 0; r < rows; r++) {
-            fill(dst[r], 0, cols, b);
-            int sr = r + sh;
-            if (sr < vt->rows)
-                memcpy(dst[r], src[sr], sizeof(cz_vt_cell_t) * CZ_MIN(cols, vt->cols));
-        }
+    for (int r = 0; r < rows; r++) {
+        fill(mr[r], 0, cols, b);
+        fill(ar[r], 0, cols, b);
     }
+
+    /* the alternate screen: its program repaints it; keep the cursor line
+     * visible until then */
+    int shift = alt && vt->cy >= rows ? vt->cy - rows + 1 : 0;
+    for (int r = 0; r < rows && r + shift < vt->rows; r++)
+        memcpy(ar[r], vt->alt_rows[r + shift], sizeof(cz_vt_cell_t) * CZ_MIN(cols, vt->cols));
+
+    /* the main screen (its cursor was saved when the alternate one came up) */
+    saved_t *sv = &vt->saved[0];
+    int cx = alt ? sv->cx : vt->cx, cy = CZ_MIN(alt ? sv->cy : vt->cy, vt->rows - 1);
+    if (alt ? sv->wrapnext : vt->wrapnext)
+        cx = vt->cols;
+    int used = vt->rows;
+    for (bool empty = true; empty && used > cy + 1; used -= empty)
+        for (int x = 0; empty && x < vt->cols; x++)
+            empty = plain_blank(vt, &vt->main_rows[used - 1][x]);
+    int n = vt->sb_count + used, top = 0, nr = 0, nc = 0;
+    flow_t f = { .cols = cols, .rows = rows };
+    flow_text(vt, &f, n, vt->sb_count, vt->sb_count + cy, cx, &top, &nr, &nc);
+    /* The same line stays at the top while the text fits below it; a screen
+     * that was full keeps its last line at the bottom, so more rows show more
+     * of the scrollback. */
+    int total = f.row, start = used == vt->rows ? CZ_MAX(0, total - rows) : CZ_MAX(top, total - rows);
+    start = CZ_MIN(start, nr);
+    f.start = start;
+    f.screen = mr;
+    f.sb_max = vt->sb_max;
+    f.sb = vt->sb_max ? malloc((size_t)vt->sb_max * cols * sizeof(cz_vt_cell_t)) : NULL;
+    int keep = f.sb ? CZ_MIN(start, vt->sb_max) : 0;
+    for (int r = 0; r < keep; r++)
+        fill(f.sb + (size_t)r * cols, 0, cols, b);
+    flow_text(vt, &f, n, vt->sb_count, vt->sb_count + cy, cx, &top, &nr, &nc);
+
     free_grids(vt);
+    free(vt->sb);
     vt->main_buf = mb;
     vt->main_rows = mr;
     vt->alt_buf = ab;
     vt->alt_rows = ar;
     vt->tabs = tabs;
     vt->screen = alt ? ar : mr;
-    if (vt->sb && vt->sb_cols != cols) {
-        int lines = vt->sb_max;
-        free(vt->sb);
-        vt->sb = calloc((size_t)lines * cols, sizeof(cz_vt_cell_t));
-        vt->sb_max = vt->sb ? lines : 0;
-        vt->sb_cols = cols;
-        vt->sb_count = vt->sb_head = 0;
-    }
+    vt->sb = f.sb;
+    vt->sb_max = f.sb ? vt->sb_max : 0;  /* no memory: go on without */
+    vt->sb_cols = cols;
+    vt->sb_count = keep;
+    vt->sb_head = vt->sb_max ? keep % vt->sb_max : 0;
+    vt->scrolled = CZ_MAX(vt->scrolled, (u32)keep);
     vt->cols = cols;
     vt->rows = rows;
     vt->top = 0;
     vt->bot = rows - 1;
     reset_tabs(vt);
-    move_to(vt, vt->cx, vt->cy - shift);
-    for (int i = 0; i < 2; i++) {
-        vt->saved[i].cx = CZ_MIN(vt->saved[i].cx, cols - 1);
-        vt->saved[i].cy = CZ_MIN(vt->saved[i].cy, rows - 1);
+    nr = CZ_CLAMP(nr - start, 0, rows - 1);
+    bool pending = nc >= cols;
+    nc = CZ_MIN(nc, cols - 1);
+    if (alt) {
+        sv->cx = nc;
+        sv->cy = nr;
+        sv->wrapnext = pending;
+        move_to(vt, vt->cx, vt->cy - shift);
+    } else {
+        move_to(vt, nc, nr);
+        vt->wrapnext = pending && (vt->modes & CZ_VT_M_AUTOWRAP);
+        sv->cx = CZ_MIN(sv->cx, cols - 1);
+        sv->cy = CZ_MIN(sv->cy, rows - 1);
     }
+    vt->saved[1].cx = CZ_MIN(vt->saved[1].cx, cols - 1);
+    vt->saved[1].cy = CZ_MIN(vt->saved[1].cy, rows - 1);
     vt->gen++;
     return 0;
 }
@@ -1128,6 +1269,66 @@ static void esc_dispatch(cz_vt_t *vt, u32 f)
 }
 
 /* ---- OSC ------------------------------------------------------------------------ */
+#define CLIP_MAX (64 * 1024 / 3 * 4 + 64)     /* a full clipboard in base64 */
+
+static void clip_drop(cz_vt_t *vt)
+{
+    free(vt->clip_buf);
+    vt->clip_buf = NULL;
+    vt->clip_len = vt->clip_cap = 0;
+    vt->clip_bad = false;
+}
+
+static void clip_put(cz_vt_t *vt, char c)
+{
+    if (vt->clip_len == vt->clip_cap && !vt->clip_bad) {
+        size_t nc = vt->clip_cap ? vt->clip_cap * 2 : 256;
+        char *nb = nc <= 2 * CLIP_MAX && vt->clip_len < CLIP_MAX ? realloc(vt->clip_buf, nc) : NULL;
+        if (nb) {
+            vt->clip_buf = nb;
+            vt->clip_cap = nc;
+        } else {
+            vt->clip_bad = true;
+        }
+    }
+    if (!vt->clip_bad)
+        vt->clip_buf[vt->clip_len++] = c;
+}
+
+/* "c;BASE64": decoded in place */
+static void clip_dispatch(cz_vt_t *vt)
+{
+    size_t i = 0, o = 0, n = vt->clip_len;
+    char *b = vt->clip_buf;
+    u32 acc = 0;
+    int bits = 0;
+    while (i < n && b[i] != ';')
+        i++;
+    bool ok = vt->clip && !vt->clip_bad && i < n;
+    for (i++; ok && i < n && b[i] != '='; i++) {
+        char c = b[i];
+        int v = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c <= 'z' ? c - 'a' + 26 :
+                c >= '0' && c <= '9' ? c - '0' + 52 : c == '+' ? 62 : c == '/' ? 63 : -1;
+        if (v < 0)
+            ok = false;                       /* also "?": a read, never answered */
+        acc = acc << 6 | (u32)(v & 63);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            b[o++] = (char)(acc >> bits);
+        }
+    }
+    if (ok && o)
+        vt->clip(vt->clip_ctx, b, o);
+    clip_drop(vt);
+}
+
+void cz_vt_set_clip(cz_vt_t *vt, cz_vt_clip_fn fn, void *ctx)
+{
+    vt->clip = fn;
+    vt->clip_ctx = ctx;
+}
+
 static void osc_dispatch(cz_vt_t *vt)
 {
     vt->osc[CZ_MIN(vt->osc_len, OSC_MAX - 1)] = 0;
@@ -1151,12 +1352,17 @@ static void osc_dispatch(cz_vt_t *vt)
             replyf(vt, "\x1b]%d;rgb:%02x%02x/%02x%02x/%02x%02x\x1b\\", cmd, r, r, g, g, b, b);
         }
         break;
-    default: break;   /* 1 icon, 4 palette, 7 cwd, 8 hyperlink, 52 clipboard ... */
+    case 52: clip_dispatch(vt); break;
+    default: break;   /* 1 icon, 4 palette, 7 cwd, 8 hyperlink ... */
     }
 }
 
 static void osc_put(cz_vt_t *vt, u32 c)
 {
+    if (vt->clip && vt->osc_len == 3 && !memcmp(vt->osc, "52;", 3)) {
+        clip_put(vt, c < 0x80 ? (char)c : '?');    /* may be long: a buffer of its own */
+        return;
+    }
     char tmp[4];
     int n;
     if (c < 0x80) { tmp[0] = (char)c; n = 1; }
@@ -1177,6 +1383,8 @@ static void begin_seq(cz_vt_t *vt, int state)
     vt->priv = 0;
     vt->ninter = 0;
     vt->osc_len = 0;
+    if (vt->clip_buf || vt->clip_bad)
+        clip_drop(vt);
 }
 
 static void execute(cz_vt_t *vt, u32 c)

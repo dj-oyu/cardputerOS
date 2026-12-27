@@ -8,6 +8,7 @@
 #include <cz/mem.h>
 #include <cz/kernel.h>
 #include <cz/board.h>
+#include <cz/soc.h>
 #include <string.h>
 #include <stdlib.h>
 int cz_v3d_dma_probe(cz_tty_t *tty, int step, int arg);
@@ -393,6 +394,23 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
                           cnt[i]);
         return 0;
     }
+    if (!strcmp(sub, "clock")) {        /* [MHz]: until the CPU's clock changes */
+        u32 v3d = 0, arm = 0, core = 0;
+        if (argc > 2) {
+            u32 lo = 0, hi = 0;             /* what config.txt allows, nothing above */
+            const u32 hz = (u32)atoi(argv[2]) * 1000000u;
+            if (cz_mbox_get_min_clock_rate(CZ_CLK_V3D, &lo) < 0 || cz_mbox_get_max_clock_rate(CZ_CLK_V3D, &hi) < 0 ||
+                hz < lo || hz > hi || cz_mbox_set_clock_rate(CZ_CLK_V3D, hz, false) < 0) {
+                cz_tty_printf(tty, "v3d clock: %u to %u MHz\n", lo / 1000000u, hi / 1000000u);
+                return 1;
+            }
+        }
+        cz_mbox_get_clock_rate_measured(CZ_CLK_V3D, &v3d);
+        cz_mbox_get_clock_rate_measured(CZ_CLK_ARM, &arm);
+        cz_mbox_get_clock_rate_measured(CZ_CLK_CORE, &core);
+        cz_tty_printf(tty, "measured: v3d %u, arm %u, core %u MHz\n", v3d / 1000000u, arm / 1000000u, core / 1000000u);
+        return 0;
+    }
     if (!strcmp(sub, "info"))
         return sub_info(tty);
     if (!strcmp(sub, "tri"))
@@ -401,9 +419,9 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return sub_gltest(tty);
     if (!strcmp(sub, "dump"))
         return sub_dump(tty);
-    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D hardware 3D\n");
+    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D hardware 3D\n");
     return 1;
 }
 
-CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
+CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
              cmd_v3d);

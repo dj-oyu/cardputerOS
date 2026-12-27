@@ -11,6 +11,7 @@
 #include <cz/hal.h>
 #include <cz/keys.h>
 #include <cz/ui.h>
+#include <cz/smp.h>
 #include <cz/pv_guest.h>
 #include <cz/board_power.h>
 #include <string.h>
@@ -25,9 +26,14 @@
 #define CONFIRM_TIMEOUT_MS  8000
 #define BAT_PERIOD_MS       60000
 #define BAT_RECHECK_MS      10000
+#define CORES_LOW_PCT       10      /* one core below this charge: the peak current of four pulls the voltage down */
+#define CORES_HOT_MC        75000   /* the firmware throttles at 80-85 C */
+#define CORES_HOT           2
 #define BTN_DEDUP_MS        300     /* PV counter vs CZ_KEY_POWER of the same press */
 #define WAKE_BOOST_MS       300
 #define MAX_LISTENERS       8
+
+u64 cz_v3d_busy_us(void) __attribute__((weak));     /* drivers/vc/v3d.c */
 
 static struct {
     bool ready;
@@ -64,6 +70,7 @@ static struct {
     int  bat_last_pct;
     int  bat_warned;
     int  bat_critical_hits;
+    int  cores;                  /* limit given to cz_smp_set_limit(), 0: not yet */
     cz_pm_listener_t listeners[MAX_LISTENERS];
     int  nlisteners;
 } pm = { .applied_state = CZ_PM_ACTIVE, .bat_warned = 101, .bat_last_pct = -1, .early_policy = -1 };
@@ -111,11 +118,13 @@ static void gov_rearm(void)
     }
 }
 
+static u64 gpu_time_us(void) { return PM_HAVE(cz_v3d_busy_us) ? cz_v3d_busy_us() : 0; }
+
 static void gov_timer_cb(cz_timer_t *t, void *arg)
 {
     u64 now = cz_time_us();
     bool relaxed = pm.sm.state == PMC_SLEEP && pm.hold_cpu == 0;
-    u32 want = pmc_gov_sample(&pm.gov, now, cz_idle_time_us(), relaxed);
+    u32 want = pmc_gov_sample(&pm.gov, now, pmc_gov_idle(&pm.gov, cz_idle_time_us(), gpu_time_us()), relaxed);
     stats_update(now);
     if (want != pm.applied_mhz)
         pm_post(PM_EV_CLOCK);
@@ -129,6 +138,17 @@ static void gov_kick(void)
     if (pmc_gov_needs_sampling(&pm.gov, cz_time_us()) &&
         (pm.gov_armed_ms == 0 || pm.gov_armed_ms > PMC_GOV_PERIOD_MS))
         gov_arm(PMC_GOV_PERIOD_MS);
+}
+
+void cz_pm_work_starts(void)
+{
+    /* at the high clock already: the running period decides */
+    if (!pm.ready || !pmc_gov_needs_sampling(&pm.gov, cz_time_us()) || pm.gov.cur_mhz == pm.gov.max_mhz)
+        return;
+    const cz_irqflags_t f = cz_irq_save();        /* the sampling timer */
+    pmc_gov_start(&pm.gov, cz_time_us(), cz_idle_time_us(), gpu_time_us());
+    cz_irq_restore(f);
+    gov_arm(PMC_GOV_START_MS);
 }
 
 /* ---- display state ----------------------------------------------------------- */
@@ -442,14 +462,37 @@ static void pm_pv_poll(void)
     stats_update(cz_time_us());
 }
 
+/* ---- worker cores (cz/smp.h) ----------------------------------------------------- */
+/* How many cores computations may use: power.cores, but one with the powersave
+ * policy or a nearly empty battery, and two when the SoC is hot.  Checked with the battery, once
+ * a minute, and when the policy changes. */
+static void cores_update(bool low_battery)
+{
+    int n = CZ_CLAMP(cz_setting_get_int("power.cores", CZ_MAX_CORES), 1, CZ_MAX_CORES);
+    u32 mc;
+    if (n > CORES_HOT && PM_HAVE(cz_mbox_get_temperature) && cz_platform() == CZ_PLATFORM_HW &&
+        cz_mbox_get_temperature(&mc) == 0 && mc >= CORES_HOT_MC)
+        n = CORES_HOT;
+    if (low_battery || pm.gov.policy == CZ_PM_POLICY_POWERSAVE)
+        n = 1;
+    if (n == pm.cores)
+        return;
+    pm.cores = n;
+    cz_smp_set_limit(n);
+    CZ_LOGI(TAG, "computations use up to %d cores", n);
+}
+
 /* ---- battery monitor -------------------------------------------------------------- */
 static void bat_timer_cb(cz_timer_t *t, void *arg) { pm_post(PM_EV_BATTERY); }
 
 static void battery_check(void)
 {
     cz_battery_info_t b;
-    if (cz_battery_info(&b) != 0 || b.percent < 0)
+    if (cz_battery_info(&b) != 0 || b.percent < 0) {
+        cores_update(false);
         return;
+    }
+    cores_update(b.percent <= CORES_LOW_PCT && !b.charging && !b.external_power);
     if (b.percent != pm.bat_last_pct) {
         CZ_LOGI(TAG, "battery %d%%%s%s", b.percent, b.charging ? " charging" : "",
                 b.external_power && !b.charging ? " (external power)" : "");
@@ -608,6 +651,7 @@ void cz_pm_set_cpu_policy(int policy)
     if (pmc_gov_target(&pm.gov, cz_time_us()) != pm.applied_mhz)
         pm_post(PM_EV_CLOCK);
     gov_rearm();
+    pm_post(PM_EV_BATTERY);         /* the core limit follows the policy */
     CZ_LOGI(TAG, "cpu policy %s", pmc_policy_name(policy));
 }
 

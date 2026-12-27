@@ -60,7 +60,7 @@ static const cz_key_event_t *first_press(void)
 /* press+release (r,c) and return the produced press event */
 static cz_key_event_t type_key(int r, int c)
 {
-    static const cz_key_event_t none = { 0, 0, 0, 0 };
+    static const cz_key_event_t none = { 0, 0, 0, 0, 0 };
     clear();
     tap(r, c);
     const cz_key_event_t *e = first_press();

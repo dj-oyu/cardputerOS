@@ -36,6 +36,9 @@ const cz_sora_state_t *cz_sora_state(void);
 bool cz_sora_enabled(void);
 int cz_sora_timeout(void);
 void cz_sora_clear(void);
+/* Esc: silence Sora, or give up the request she works on (asks first while she develops).  false: nothing to stop. */
+bool cz_sora_stop(void);
+const char *cz_sora_voice(void);     /* the voice that reads replies aloud (setting sora.voice); NULL: none */
 void cz_sora_open_file(void);
 /* Send a request at once and open ZClaw.  tree: the worktree Sora may change freely for it, NULL to talk only. */
 bool cz_sora_ask(const char *tree, const char *text);

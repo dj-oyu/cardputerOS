@@ -265,6 +265,7 @@ static void direct(const char *name, const char *src, size_t len, bool want)
 
 /* a thread runs at once, on the caller's stack */
 __attribute__((weak)) cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio) { fn(arg); return (cz_thread_t *)arg; }
+__attribute__((weak)) cz_thread_t *cz_proc_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack, int prio) { fn(arg); return (cz_thread_t *)arg; }
 __attribute__((weak)) void cz_thread_join(cz_thread_t *t) { }
 __attribute__((weak)) cz_thread_t *cz_thread_self(void) { return NULL; }
 __attribute__((weak)) int cz_thread_get_prio(cz_thread_t *t) { return CZ_PRIO_NORMAL; }

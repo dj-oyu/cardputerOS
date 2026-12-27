@@ -1,5 +1,6 @@
 /* `port`: list, use and try out message ports (include/cz/port.h). */
 #include "sh_priv.h"
+#include <cz/proc.h>
 #include <cz/port.h>
 
 #define DATA_MAX 256
@@ -96,7 +97,7 @@ static int bench(cz_tty_t *t)
     cz_port_t *p = cz_port_create("port-bench", 4, sizeof buf, &e);
     if (!p)
         return fail(t, "port-bench", e);
-    cz_thread_t *th = cz_thread_create("port-bench", echo_thread, p, 0, cz_thread_get_prio(cz_thread_self()));
+    cz_thread_t *th = cz_proc_thread_create("port-bench", echo_thread, p, 0, cz_thread_get_prio(cz_thread_self()));
     for (size_t len = 16; th && r >= 0 && len <= sizeof buf; len *= 16) {
         enum { N = 5000 };
         u64 t0 = cz_time_us();

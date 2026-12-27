@@ -8,6 +8,7 @@
 #include "czemu.h"
 #include "cz/keys.h"
 #include "keymap.h"
+#include "../../../emu/core/internal.h"
 
 static int fails, checks;
 #define CHECK(c)                                                                 \
@@ -174,8 +175,37 @@ static void test_keymap(void)
     CHECK(czb_utf8_decode("", &cp) == 0);
 }
 
+/* The demo remote presses a key every 1.5 s while the guest listens; a signal of the guest is
+ * reported once. */
+static void test_ir(void)
+{
+    uint8_t *pv = calloc(1, CZPV_OFF_FB);
+    volatile struct czpv_ir *p = (volatile struct czpv_ir *)(pv + CZPV_OFF_IR);
+    czemu_ir_t ir = { 0 };
+    CHECK(sizeof(struct czpv_ir) <= CZPV_OFF_FB - CZPV_OFF_IR);
+    CHECK(!czemu_ir_poll(&ir, pv, 1000) && !czemu_ir_poll(&ir, pv, 9000) && p->rx_seq == 0);
+    p->rx_on = 1;
+    czemu_ir_poll(&ir, pv, 10000);
+    czemu_ir_poll(&ir, pv, 11400);
+    CHECK(p->rx_seq == 0);
+    czemu_ir_poll(&ir, pv, 11500);
+    CHECK(p->rx_seq == 1 && p->rx_count == 67 && p->rx[0] == 9060);
+    uint32_t cmd = 0;
+    for (int i = 0; i < 8; i++)
+        cmd |= (uint32_t)(p->rx[3 + 2 * (16 + i)] > 1000) << i;
+    CHECK(cmd == 0x08);
+    czemu_ir_poll(&ir, pv, 11600);
+    CHECK(p->rx_seq == 1);
+    czemu_ir_poll(&ir, pv, 13000);
+    CHECK(p->rx_seq == 2);
+    p->tx_seq = 1;
+    CHECK(czemu_ir_poll(&ir, pv, 13001) && !czemu_ir_poll(&ir, pv, 13002));
+    free(pv);
+}
+
 int main(void)
 {
+    test_ir();
     test_wifi();
     test_rings();
     test_keymap();

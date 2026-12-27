@@ -195,6 +195,12 @@ void cz__panic_screen(const char *msg, const char *thread)
     y = draw_wrapped(y, msg, C_YELLOW, 5);
     snprintf(line, sizeof(line), "thread: %s", thread ? thread : "?");
     draw_line(2, y, line, COLS - 1, C_CYAN);
+    extern u32 cz__panic_restart_delay(void);
+    u32 restart = cz__panic_restart_delay();
+    if (restart) {
+        snprintf(line, sizeof(line), "restart in %us", (unsigned)restart);
+        draw_line(W - 2 - (int)strlen(line) * CW, y, line, COLS, C_WHITE);
+    }
     y += CH + 2;
     fill(0, y, W, 1, C_GRAY);
     y += 3;

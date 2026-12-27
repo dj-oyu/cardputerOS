@@ -179,6 +179,7 @@ function animate(ctx,now){
     if(!busy){
         const key=expression.update(Sora,performance.now());
         if(key!==lastFace){painted=false;lastFace=key}
+        if(soraExchange(true))speaking=performance.now()+250; // her voice is heard
     }
     const minute=updateLight();
     if(!soraMotion&&painted&&lastMinute===minute)return;
@@ -229,7 +230,7 @@ function submit(value){
     if(busy||pending||review||approval)return;
     if(!q){if(playable()){change("");soraPlay()}return}
     if(q==="?"||q==="/help"||q==="/"){
-        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 F5 スケッチを再生 /clear 会話をリセット");
+        display("Shift+Tab 権限 Ctrl+W 作業先 Ctrl+H 履歴 Ctrl+K 差分 Ctrl+O 編集 F5 スケッチを再生 Esc 停止・取消 /clear 会話をリセット");
         change("");return;
     }
     if(q==="/clear" && typeof soraNewChat==="function"){
@@ -305,7 +306,7 @@ export default function App(){
             }}));
     }
     const sketch=playable();
-    const hint=pages.length>1?"← →  "+(page+1)+"/"+pages.length+(sketch?"  Enter で再生":"  続きを読む"):
+    const hint=busy?"Esc 取り消し  Tab ホーム":pages.length>1?"← →  "+(page+1)+"/"+pages.length+(sketch?"  Enter で再生":"  続きを読む"):
         sketch?"Enter で再生  Ctrl+O 編集":file?"Ctrl+O 編集  Ctrl+K 差分  Ctrl+H 履歴":
             (soraIme?soraIme+" 日本語  ":"")+"Enter 送信  ? 使い方";
     if(choosing)return h(Column,{gap:2},

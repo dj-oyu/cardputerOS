@@ -2,6 +2,7 @@
 -ffreestanding
 -Iinclude
 -Iinclude/libc
+-Iapps/about
 -std=gnu11
 -D__CARDPUTER_OS__=1
 -Ithird_party/micropython

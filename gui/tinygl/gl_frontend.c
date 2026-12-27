@@ -230,6 +230,9 @@ void cz_gl_begin_frame(cz_gl_ctx_t *ctx)
 
 void cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on)
 {
+#ifdef CZ_USER_LIB
+    on = true;                  /* an app has no vertices of the other kind: the V3D would not clip them */
+#endif
     if (ctx && !ctx->recorder) {
         ctx->hw_vs = on;
         ctx->open = NULL;
@@ -419,16 +422,6 @@ void glLightfv(int light, int pname, const float *params)
         g_ctx->light_dir[2] = out[2];
     }
     DIRTY();
-}
-
-void cz_gl_normalize_light(cz_gl_ctx_t *c)
-{
-    float *d = c->light_dir;
-    const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (l > 1e-6f)
-        for (int i = 0; i < 3; i++)
-            d[i] /= l;
-    stale(c);
 }
 
 void glColor3f(float r, float g, float b)

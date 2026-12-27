@@ -1,7 +1,10 @@
 /* Host unit tests for the portable parts of net/core:
- * IP/URL/HTTP helpers (net_util.c) and the PV NIC frame rings (pv_netring.h). */
+ * IP/URL/HTTP helpers (net_util.c), addresses of both families (net_addr.c) and the PV NIC frame rings (pv_netring.h). */
 #define PVR_BARRIER() __sync_synchronize()
 #include "net_util.h"
+#include "net_addr.h"
+#include <cz/crypto.h>
+#include <arpa/inet.h>
 #include "pv_netring.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,8 +137,226 @@ static void test_ring(void)
     free(mem);
 }
 
+/* ---- IPv6 ------------------------------------------------------------------ */
+int net_zone_index(const char *n) { return !strcmp(n, "wlan0") ? 2 : !strcmp(n, "3") ? 3 : 0; }
+const char *net_zone_name(int z) { return z == 2 ? "wlan0" : NULL; }
+
+static cz_ipaddr_t A(const char *s)
+{
+    cz_ipaddr_t a;
+    int r = cz_ipaddr_from_str(s, &a);
+    if (r)
+        printf("cannot parse %s\n", s);
+    CHECK(r == 0);
+    return a;
+}
+
+static bool long_group(const char *s)
+{
+    for (int n = 0; *s; s++) {
+        n = *s == ':' ? 0 : n + 1;
+        if (n > 4)
+            return true;
+    }
+    return false;
+}
+
+static void test_ip6_text(void)
+{
+    static const struct { const char *in, *out; } v[] = {
+        { "::", "::" }, { "::1", "::1" }, { "1::", "1::" }, { "2001:DB8::1", "2001:db8::1" },
+        { "2001:db8:0:0:1:0:0:1", "2001:db8::1:0:0:1" },             /* the first of equal runs */
+        { "2001:0:0:1:0:0:0:1", "2001:0:0:1::1" },                   /* the longest run */
+        { "2001:db8:0:1:1:1:1:1", "2001:db8:0:1:1:1:1:1" },          /* one group is not shortened */
+        { "0001:0002:0003:0004:0005:0006:0007:0008", "1:2:3:4:5:6:7:8" },
+        { "1:2:3:4:5:6:7::", "1:2:3:4:5:6:7:0" }, { "::2:3:4:5:6:7:8", "0:2:3:4:5:6:7:8" },
+        { "::ffff:192.0.2.1", "::ffff:192.0.2.1" }, { "64:ff9b::192.0.2.33", "64:ff9b::c000:221" },
+        { "[2001:db8::5]", "2001:db8::5" }, { "fe80::1%wlan0", "fe80::1%wlan0" },
+        { "[fe80::1%wlan0]", "fe80::1%wlan0" }, { "fe80::1%3", "fe80::1" }, { "10.0.2.15", "10.0.2.15" },
+        { "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" },
+    };
+    char s[CZ_IPADDR_STRLEN];
+    for (size_t i = 0; i < sizeof(v) / sizeof(*v); i++) {
+        cz_ipaddr_t a = A(v[i].in);
+        cz_ipaddr_to_str(&a, s);
+        if (strcmp(s, v[i].out))
+            printf("%s -> %s, want %s\n", v[i].in, s, v[i].out);
+        CHECK(!strcmp(s, v[i].out));
+    }
+    static const char *const bad[] = {
+        "", ":", ":::", "1", "1:2", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1::2::3", "12345::", "g::1", "1:", ":1",
+        "1:2:3:4:5:6:7:8::", "::1:2:3:4:5:6:7:8", "1:2:3:4:5:6:7:", "::1 ", "[::1", "::1]", "[]", "[", "fe80::1%",
+        "fe80::1%eth9", "fe80::1%averyveryverylongname", "::1.2.3", "::1.2.3.4.5", "::256.1.1.1", "1:2:3:4:5:6:7:1.2.3.4",
+        "1.2.3.4::", "::1.2.3.4:5", "example.com", "%wlan0",
+    };
+    cz_ipaddr_t a;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        if (cz_ipaddr_from_str(bad[i], &a) != -CZ_EINVAL)
+            printf("accepted '%s'\n", bad[i]);
+        CHECK(cz_ipaddr_from_str(bad[i], &a) == -CZ_EINVAL);
+    }
+    /* against the host's inet_ntop / inet_pton: random addresses with many zeros, mutated text */
+    unsigned rnd = 1;
+    for (int i = 0; i < 200000; i++) {
+        u8 b[16], c[16];
+        char h[INET6_ADDRSTRLEN], o[46];
+        rnd = rnd * 1103515245u + 12345u;
+        unsigned mask = rnd >> 8;
+        for (int k = 0; k < 16; k++) {
+            rnd = rnd * 1103515245u + 12345u;
+            b[k] = mask >> (k / 2) & 1 ? (u8)(rnd >> 16) : 0;
+        }
+        net_ip6_format(b, o);
+        inet_ntop(AF_INET6, b, h, sizeof(h));
+        bool v4ish = !memcmp(b, "\0\0\0\0\0\0\0\0\0\0", 10);         /* printed with dots by inet_ntop */
+        if (!v4ish && strcmp(o, h))
+            printf("%s vs %s\n", o, h);
+        CHECK(v4ish || !strcmp(o, h));
+        CHECK(net_ip6_parse(o, strlen(o), c) == 0 && !memcmp(b, c, 16));
+        size_t l = strlen(o);
+        o[(rnd >> 5) % l] = "0123456789abcdef:::."[(rnd >> 12) % 20];
+        int want = inet_pton(AF_INET6, o, b);
+        char *exact = malloc(l);                /* no terminator: the length counts */
+        memcpy(exact, o, l);
+        int got = net_ip6_parse(exact, l, c);
+        free(exact);
+        if (strchr(o, '.') || long_group(o))
+            continue;                           /* the host takes more leading zeros than RFC 4291 */
+        if ((want == 1) != (got == 0))
+            printf("'%s': inet_pton %d, ours %d\n", o, want, got);
+        CHECK((want == 1) == (got == 0) && (got || !memcmp(b, c, 16)));
+    }
+    cz_ipaddr_t x = A("fe80::1%wlan0"), y = A("fe80::1"), z = A("fe80::1%3");
+    CHECK(cz_ipaddr_eq(&x, &y) && !cz_ipaddr_eq(&x, &z));
+    x = A("1.2.3.4");
+    CHECK(!cz_ipaddr_eq(&x, &y) && x.family == 4);
+}
+
+static void test_hostport(void)
+{
+    static const struct { const char *in, *host; int port; } v[] = {
+        { "example.com", "example.com", 0 }, { "example.com:8080", "example.com", 8080 },
+        { "10.0.0.1:22", "10.0.0.1", 22 }, { "::1", "::1", 0 }, { "[::1]", "::1", 0 },
+        { "[2001:db8::1]:2222", "2001:db8::1", 2222 }, { "[fe80::1%wlan0]:22", "fe80::1%wlan0", 22 },
+        { "2001:db8::1", "2001:db8::1", 0 },
+        { "", NULL, 0 }, { ":80", NULL, 0 }, { "h:", NULL, 0 }, { "h:0", NULL, 0 }, { "h:65536", NULL, 0 },
+        { "h:8x", NULL, 0 }, { "h:000080", NULL, 0 }, { "[::1", NULL, 0 }, { "[::1]x", NULL, 0 }, { "[]:1", NULL, 0 },
+        { "a-name-that-is-longer-than-the-buffer-of-the-test", NULL, 0 },
+    };
+    for (size_t i = 0; i < sizeof(v) / sizeof(*v); i++) {
+        char h[32];
+        u16 p = 0;
+        int r = cz_split_hostport(v[i].in, h, sizeof(h), &p);
+        CHECK(v[i].host ? r == 0 && !strcmp(h, v[i].host) && p == v[i].port : r == -CZ_EINVAL);
+    }
+    net_url_t u;
+    CHECK(net_parse_url("http://[2001:db8::1]:8080/x", &u) == 0 && !strcmp(u.host, "2001:db8::1") && u.port == 8080 &&
+          !strcmp(u.path, "/x"));
+    CHECK(net_parse_url("http://[::1]", &u) == 0 && !strcmp(u.host, "::1") && u.port == 80);
+    CHECK(net_parse_url("http://[::1/x", &u) == -CZ_EINVAL);
+    CHECK(net_parse_url("http://[::1]x", &u) == -CZ_EINVAL);
+}
+
+static void order(const net_srcs_t *s, const char *a, const char *b, const char *first)
+{
+    cz_ipaddr_t l[2] = { A(a), A(b) }, w = A(first);
+    net_addr_order(l, 2, s);
+    if (!cz_ipaddr_eq(&l[0], &w))
+        printf("%s / %s: %s is not first\n", a, b, first);
+    CHECK(cz_ipaddr_eq(&l[0], &w));
+    cz_ipaddr_t m[2] = { A(b), A(a) };
+    net_addr_order(m, 2, s);
+    CHECK(cz_ipaddr_eq(&m[0], &w));
+}
+
+static void test_order(void)
+{
+    static const struct { const char *a; net_class_t c; } v[] = {
+        { "1.2.3.4", NET_C_V4 }, { "::1", NET_C_LOOP6 }, { "fe80::1", NET_C_LINK6 }, { "febf::1", NET_C_LINK6 },
+        { "fec0::1", NET_C_LEGACY6 }, { "fc00::1", NET_C_ULA6 }, { "fdff::1", NET_C_ULA6 }, { "ff02::1", NET_C_MCAST6 },
+        { "2001:db8::1", NET_C_GLOBAL6 }, { "2001::1", NET_C_LEGACY6 }, { "2002::1", NET_C_LEGACY6 },
+        { "::ffff:1.2.3.4", NET_C_LEGACY6 }, { "::", NET_C_LEGACY6 }, { "2606:4700::1", NET_C_GLOBAL6 },
+    };
+    for (size_t i = 0; i < sizeof(v) / sizeof(*v); i++) {
+        cz_ipaddr_t a = A(v[i].a);
+        CHECK(net_addr_class(&a) == v[i].c);
+    }
+    const char *g = "2001:db8::1", *u = "fd00::1", *l = "fe80::1", *f = "192.0.2.1", *t = "2002::1";
+    net_srcs_t dual = { .v4 = true, .link6 = true, .global6 = true };
+    order(&dual, g, f, g);
+    order(&dual, l, f, l);
+    order(&dual, u, f, f);              /* another site's */
+    order(&dual, t, f, f);
+    net_srcs_t bad = dual;
+    bad.v6_bad = true;
+    order(&bad, g, f, f);
+    order(&bad, l, f, l);               /* the local link has nothing to do with it */
+    net_srcs_t ula = { .v4 = true, .link6 = true, .ula6 = true };
+    order(&ula, g, f, f);               /* a ULA does not reach the internet */
+    order(&ula, u, f, u);
+    net_srcs_t v4 = { .v4 = true, .link6 = true };
+    order(&v4, g, f, f);
+    net_srcs_t v6 = { .link6 = true, .global6 = true };
+    order(&v6, g, f, g);
+    order(&v6, t, f, t);
+    net_srcs_t v6b = v6;
+    v6b.v6_bad = true;
+    order(&v6b, g, f, g);               /* the only way out all the same */
+}
+
+static void test_he(void)
+{
+    net_he_t he;
+    int w;
+    net_he_init(&he, 2);                                /* the first is silent */
+    CHECK(net_he_step(&he, 1000, &w) == NET_HE_START && he.started == 1);
+    CHECK(net_he_step(&he, 1000, &w) == NET_HE_WAIT && w == NET_HE_DELAY_MS);
+    CHECK(net_he_step(&he, 1100, &w) == NET_HE_WAIT && w == NET_HE_DELAY_MS - 100);
+    CHECK(net_he_step(&he, 1250, &w) == NET_HE_START && he.started == 2);
+    CHECK(net_he_step(&he, 1250, &w) == NET_HE_WAIT && w == -1);
+    he.failed = 1;
+    CHECK(net_he_step(&he, 1300, &w) == NET_HE_WAIT && w == -1);
+    he.failed = 2;
+    CHECK(net_he_step(&he, 1300, &w) == NET_HE_FAILED);
+    net_he_init(&he, 2);                                /* the first is refused: no delay */
+    CHECK(net_he_step(&he, 5, &w) == NET_HE_START);
+    he.failed = 1;
+    CHECK(net_he_step(&he, 6, &w) == NET_HE_START && he.started == 2);
+    CHECK(net_he_step(&he, 7, &w) == NET_HE_WAIT && w == -1);
+    net_he_init(&he, 1);
+    CHECK(net_he_step(&he, 5, &w) == NET_HE_START);
+    CHECK(net_he_step(&he, 900, &w) == NET_HE_WAIT && w == -1);
+    he.failed = 1;
+    CHECK(net_he_step(&he, 901, &w) == NET_HE_FAILED);
+}
+
+static void test_iid(void)
+{
+    u8 p[8] = { 0x20, 1, 0xd, 0xb8 }, mac[6] = { 2, 0x43, 0x5a, 0, 0, 1 }, sec[16] = { 7 }, a[8], b[8];
+    net_iid_stable(p, mac, 0, sec, a);
+    net_iid_stable(p, mac, 0, sec, b);
+    CHECK(!memcmp(a, b, 8));                            /* the same network again */
+    net_iid_stable(p, mac, 1, sec, b);
+    CHECK(memcmp(a, b, 8));                             /* after a duplicate */
+    p[7] = 1;
+    net_iid_stable(p, mac, 0, sec, b);
+    CHECK(memcmp(a, b, 8));                             /* another network */
+    p[7] = 0;
+    sec[0] = 8;
+    net_iid_stable(p, mac, 0, sec, b);
+    CHECK(memcmp(a, b, 8));                             /* another device */
+    static const u8 e[8] = { 0, 0x43, 0x5a, 0xff, 0xfe, 0, 0, 1 };
+    net_iid_eui64(mac, b);
+    CHECK(!memcmp(b, e, 8) && memcmp(a, b, 8));
+}
+
 int main(void)
 {
+    test_ip6_text();
+    test_hostport();
+    test_order();
+    test_he();
+    test_iid();
     test_ip();
     test_url();
     test_http();

@@ -7,6 +7,7 @@
 #include <cz/hal.h>
 #include <cz/vfs.h>
 #include <cz/fs_backend.h>
+#include <cz/fs_sd.h>
 #include <cz/services.h>
 #include <string.h>
 #include <stdio.h>
@@ -19,6 +20,10 @@ typedef struct {
     cz_blockdev_t *dev;
     int vol;
     char drv[4];                    /* "0:" */
+    char mp[32];
+    bool removable;                 /* on the SD card */
+    u32 gen;                        /* cz_sd_media_gen() when it was mounted */
+    u32 serial;
 } fat_vol_t;
 
 typedef struct {
@@ -40,11 +45,22 @@ static const BYTE *sd_window;
 static u64 metadata_sectors;
 u64 cz__fat_metadata_sectors(void) { return metadata_sectors; }
 #endif
+static fat_vol_t *vol_of[FF_VOLUMES];
+
+/* The device of a volume, unless its card was exchanged: nothing FatFs still
+ * has in mind for the old card may be written to the new one. */
+static cz_blockdev_t *dev_of(BYTE pdrv)
+{
+    if (pdrv >= FF_VOLUMES || !vol_dev[pdrv])
+        return NULL;
+    const fat_vol_t *v = vol_of[pdrv];
+    return v && v->removable && v->gen != cz_sd_media_gen() ? NULL : vol_dev[pdrv];
+}
 
 /* ---------------------------------------------------------------- disk I/O */
 DSTATUS disk_status(BYTE pdrv)
 {
-    return (pdrv < FF_VOLUMES && vol_dev[pdrv]) ? 0 : STA_NOINIT;
+    return dev_of(pdrv) ? 0 : STA_NOINIT;
 }
 
 DSTATUS disk_initialize(BYTE pdrv)
@@ -65,7 +81,7 @@ static DRESULT to_dres(int r)
 
 DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
 {
-    cz_blockdev_t *d = pdrv < FF_VOLUMES ? vol_dev[pdrv] : NULL;
+    cz_blockdev_t *d = dev_of(pdrv);
     if (!d)
         return RES_NOTRDY;
     return to_dres(d->read(d, sector, count, buff));
@@ -73,7 +89,7 @@ DRESULT disk_read(BYTE pdrv, BYTE *buff, LBA_t sector, UINT count)
 
 DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
 {
-    cz_blockdev_t *d = pdrv < FF_VOLUMES ? vol_dev[pdrv] : NULL;
+    cz_blockdev_t *d = dev_of(pdrv);
     if (!d)
         return RES_NOTRDY;
     if (!d->write)
@@ -88,7 +104,7 @@ DRESULT disk_write(BYTE pdrv, const BYTE *buff, LBA_t sector, UINT count)
 
 DRESULT disk_ioctl(BYTE pdrv, BYTE cmd, void *buff)
 {
-    cz_blockdev_t *d = pdrv < FF_VOLUMES ? vol_dev[pdrv] : NULL;
+    cz_blockdev_t *d = dev_of(pdrv);
     if (!d)
         return RES_NOTRDY;
     switch (cmd) {
@@ -472,16 +488,38 @@ static int fat_statfs(void *fs, cz_fsinfo_t *info)
     return 0;
 }
 
-static int fat_unmount(void *fs)
+/* Asked before every operation.  FatFs answers much from its buffers (the last
+ * directory sector, a file's sector), so the card itself is asked now and then. */
+static bool fat_gone(void *fs)
+{
+    const fat_vol_t *v = fs;
+    if (!v->removable)
+        return false;
+    cz_sd_check(CZ_SD_TRUST_MS);
+    return v->gen != cz_sd_media_gen();
+}
+
+/* The volume number is free again.  FatFs marks the object unmounted (fs_type
+ * 0), so every later call on one of its files fails before any disk access. */
+static void fat_detach(void *fs)
 {
     fat_vol_t *v = fs;
+    if (v->vol < 0)
+        return;
     f_mount(NULL, v->drv, 0);
 #ifdef CZ_CZGITFS
     if (sd_window == v->fs.win)
         sd_window = NULL;
 #endif
     vol_dev[v->vol] = NULL;
-    cz_free(v);
+    vol_of[v->vol] = NULL;
+    v->vol = -1;
+}
+
+static int fat_unmount(void *fs)
+{
+    fat_detach(fs);
+    cz_free(fs);
     return 0;
 }
 
@@ -530,6 +568,8 @@ static const cz_fs_ops_t fat_ops = {
     .unmount = fat_unmount,
     .label = fat_label,
     .type = fat_type,
+    .gone = fat_gone,
+    .detach = fat_detach,
 };
 
 static int alloc_vol(cz_blockdev_t *dev)
@@ -563,21 +603,34 @@ int cz__fat_mount(const char *mountpoint, cz_blockdev_t *dev)
     v->dev = dev;
     v->vol = vol;
     snprintf(v->drv, sizeof(v->drv), "%d:", vol);
+    strlcpy(v->mp, mountpoint, sizeof(v->mp));
+    v->removable = strncmp(dev->name, "sd0", 3) == 0;
+    v->gen = cz_sd_media_gen();
+    vol_of[vol] = v;
     FRESULT fr = f_mount(&v->fs, v->drv, 1);
     int r = fr_err(fr);
-    if (r == 0)
+    if (r == 0) {
+        DWORD sn = 0;
+        if (f_getlabel(v->drv, NULL, &sn) == FR_OK)
+            v->serial = sn;
         r = cz_mount_fs(mountpoint, &fat_ops, v, dev->name);
 #ifdef CZ_CZGITFS
-    if (!r && !strcmp(mountpoint, "/sd"))
-        sd_window = v->fs.win;
+        if (!r && !strcmp(mountpoint, "/sd"))
+            sd_window = v->fs.win;
 #endif
-    if (r) {
-        f_mount(NULL, v->drv, 0);     /* FatFs keeps the object registered even if mounting failed */
-        vol_dev[vol] = NULL;
-        cz_free(v);
     }
+    if (r)
+        fat_unmount(v);               /* FatFs keeps the object registered even if mounting failed */
     cz__vfs_unlock();
     return r;
+}
+
+u32 cz__fat_serial(const char *mountpoint)
+{
+    for (int i = 0; i < FF_VOLUMES; i++)
+        if (vol_of[i] && !strcmp(vol_of[i]->mp, mountpoint))
+            return vol_of[i]->serial;
+    return 0;
 }
 
 int cz__fat_format(cz_blockdev_t *dev, const char *label)

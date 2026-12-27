@@ -107,6 +107,7 @@ void sd_host_irq_use(int mode);   /* `sdinfo irq`: 0 off (poll), 1 busy only, 2 
 bool sd_dma_available(void);
 int  sd_dma_xfer(int dreq, u32 fifo_bus, void *buf, size_t len, bool read, u32 timeout_us);
 void sd_dma_disable(void);       /* fall back to PIO after an engine failure */
+void sd_dma_restore(void);       /* trust it again (the failure was a pulled card) */
 
 /* VideoCore mailbox helpers (via drivers/soc if present, else the kernel's
  * early polled mailbox).  Return 0 on success.                             */
@@ -118,4 +119,7 @@ void sd_gpio_fsel(unsigned pin, unsigned fn);
 void sd_gpio_pull(unsigned pin, unsigned pull);
 
 /* Partitions / sector cache (blk.c) */
-int  sd_blk_publish(cz_blockdev_t *disk);           /* register disk + partitions */
+/* Registers the disk and its partitions.  *changed: other partitions than before. */
+int  sd_blk_publish(cz_blockdev_t *disk, bool *changed);
+void sd_blk_hide(void);                             /* the card is gone: drop them  */
+bool sd_blk_inside(u64 lba, u32 count);             /* within one partition         */

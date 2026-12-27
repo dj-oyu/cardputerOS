@@ -99,6 +99,24 @@ static struct {
     cz_timer_t poll;
 } pcm = { .dma_ch = -1 };
 
+static struct {
+    int  dma_ch;
+    cz_dma_cb_t *cb;
+    u32  cb_bus[PCM_RX_PERIODS];
+    u32 *buf;
+    volatile u32 quiet;            /* samples before this one read as silence */
+    bool want;                     /* between pcm_rx_start and pcm_rx_stop    */
+    volatile bool running;
+    volatile u32 done;             /* periods completed                       */
+    volatile u32 last_idx;
+    u32  rd;                       /* frames read                             */
+    u32  overruns;
+    cz_waitq_t wq;
+} rx = { .dma_ch = -1 };
+
+static void rx_run(void);
+static void rx_halt(void);
+
 
 /* ---- clock ---------------------------------------------------------------------- */
 static int clk_start(u32 hz)
@@ -237,7 +255,7 @@ int pcm_start(u32 rate, u32 fs)
                            MODE_FTXP | MODE_FRXP);
     u32 chf = CH_EN | CH_WID(16);
     mmio_write32(PCM_TXC, XC_CH1(chf | CH_POS(1)) | XC_CH2(chf | CH_POS(half + 1)));
-    mmio_write32(PCM_RXC, 0);
+    mmio_write32(PCM_RXC, XC_CH1(chf | CH_POS(1)) | XC_CH2(chf | CH_POS(half + 1)));   /* idle until RXON */
     mmio_write32(PCM_DREQ, DREQ_TX(0x30) | DREQ_TX_PANIC(0x10) | DREQ_RX(0x20) | DREQ_RX_PANIC(0x30));
     mmio_write32(PCM_INTEN, 0);
     mmio_write32(PCM_INTSTC, 0xF);
@@ -259,6 +277,8 @@ int pcm_start(u32 rate, u32 fs)
         cz_timer_start(&pcm.poll, period_ms / 2, CZ_MAX(period_ms / 2, 1u), pcm_poll_cb, NULL);
     }
     CZ_LOGD(AUDIO_TAG, "pcm started %u Hz (%u fs)", (unsigned)rate, (unsigned)fl);
+    if (rx.want)
+        rx_run();
     return 0;
 }
 
@@ -271,6 +291,7 @@ void pcm_stop(void)
     cz_irqflags_t f = cz_irq_save();
     pcm.running = false;
     cz_irq_restore(f);
+    rx_halt();
     u32 cs = mmio_read32(PCM_CS);
     mmio_write32(PCM_CS, cs & ~(CS_TXON | CS_RXON | CS_DMAEN | CS_SYNC | CS_TXERR | CS_RXERR));
     cz_dma_stop(pcm.dma_ch);
@@ -280,6 +301,139 @@ void pcm_stop(void)
     cz_clk_stop(CZ_CM_PCM);
     cz_waitq_wake_all(&pcm.wq);
     CZ_LOGD(AUDIO_TAG, "pcm stopped");
+}
+
+/* ---- capture ------------------------------------------------------------------------- */
+static void rx_service(void)                       /* IRQs masked */
+{
+    if (!rx.running)
+        return;
+    u32 cur = cz_dma_current_cb(rx.dma_ch), idx = PCM_RX_PERIODS;
+    for (u32 k = 0; k < PCM_RX_PERIODS; k++)
+        if (rx.cb_bus[k] == cur)
+            idx = k;
+    if (idx == PCM_RX_PERIODS || idx == rx.last_idx)
+        return;
+    rx.done += (idx + PCM_RX_PERIODS - rx.last_idx) % PCM_RX_PERIODS;
+    rx.last_idx = idx;
+    cz_waitq_wake_all(&rx.wq);
+}
+
+static void rx_dma_done(int ch, void *arg) { rx_service(); }
+
+static int rx_init(void)
+{
+    if (rx.buf)
+        return 0;
+    int ch = cz_dma_channel_alloc();
+    if (ch < 0)
+        return -CZ_EBUSY;
+    rx.cb = cz_dma_alloc(sizeof(cz_dma_cb_t) * PCM_RX_PERIODS, 64);
+    u32 *buf = cz_dma_alloc(PCM_RX_PERIODS * PCM_RX_PERIOD_FRAMES * 4, 64);
+    if (!rx.cb || !buf || cz_dma_set_callback(ch, rx_dma_done, NULL) < 0) {
+        cz_dma_free(rx.cb);
+        cz_dma_free(buf);
+        cz_dma_channel_free(ch);
+        return -CZ_ENOMEM;
+    }
+    cz_waitq_init(&rx.wq);
+    rx.dma_ch = ch;
+    for (int k = 0; k < PCM_RX_PERIODS; k++) {
+        cz_dma_cb_t *cb = &rx.cb[k];
+        cz_dma_cb_setup(cb, CZ_DMA_TI_INTEN | CZ_DMA_TI_WAIT_RESP | CZ_DMA_TI_SRC_DREQ | CZ_DMA_TI_DEST_INC |
+                            CZ_DMA_TI_PERMAP(CZ_DREQ_PCM_RX) | CZ_DMA_TI_NO_WIDE_BURSTS,
+                        (u32)CZ_PERIPH_BUS(PCM_FIFO_OFF), CZ_PHYS_TO_BUS(buf + (size_t)k * PCM_RX_PERIOD_FRAMES),
+                        PCM_RX_PERIOD_FRAMES * 4, &rx.cb[(k + 1) % PCM_RX_PERIODS]);
+        rx.cb_bus[k] = CZ_PHYS_TO_BUS(cb);
+    }
+    rx.buf = buf;
+    CZ_LOGI(AUDIO_TAG, "pcm: capture on DMA channel %d", ch);
+    return 0;
+}
+
+/* the block runs: empty the RX FIFO, arm the ring, switch the receiver on */
+static void rx_run(void)
+{
+    rx.done = rx.last_idx = rx.rd = 0;
+    u32 keep = CS_SYNC | CS_TXERR | CS_RXERR | CS_TXCLR;
+    mmio_write32(PCM_CS, (mmio_read32(PCM_CS) & ~keep) | CS_RXCLR);
+    pcm_sync_wait();
+    rx.running = true;
+    cz_dma_start(rx.dma_ch, &rx.cb[0]);
+    mmio_write32(PCM_CS, (mmio_read32(PCM_CS) & ~(keep | CS_RXCLR)) | CS_RXERR | CS_RXON);
+}
+
+static void rx_halt(void)
+{
+    if (!rx.running)
+        return;
+    cz_irqflags_t f = cz_irq_save();
+    rx.running = false;
+    cz_irq_restore(f);
+    mmio_write32(PCM_CS, mmio_read32(PCM_CS) & ~(CS_RXON | CS_SYNC | CS_TXERR | CS_RXERR | CS_TXCLR | CS_RXCLR));
+    cz_dma_stop(rx.dma_ch);
+}
+
+int pcm_rx_start(void)
+{
+    int r = rx_init();
+    if (r < 0)
+        return r;
+    rx.want = true;
+    rx.overruns = 0;
+    rx.quiet = 0;
+    if (pcm.running && !rx.running)
+        rx_run();
+    return 0;
+}
+
+void pcm_rx_stop(void)
+{
+    rx.want = false;
+    rx_halt();
+    if (rx.buf)
+        cz_waitq_wake_all(&rx.wq);
+}
+
+/* The codec restarts under a running capture: silence instead of its
+ * transients, until 3 periods (64 ms at 48 kHz) after the end. */
+void pcm_rx_quiet(bool on)
+{
+    rx.quiet = on ? UINT32_MAX : (rx.done + 3) * PCM_RX_PERIOD_FRAMES;
+}
+
+u32 pcm_rx_overruns(void) { return rx.overruns; }
+
+int pcm_rx_read(i16 *left, size_t n, int timeout_ms)
+{
+    if (!rx.buf || !rx.want)
+        return -CZ_EINVAL;
+    cz_irqflags_t f = cz_irq_save();
+    u64 end = cz_time_ms() + (u64)CZ_MAX(timeout_ms, 0);
+    while (rx.want && rx.done * PCM_RX_PERIOD_FRAMES == rx.rd) {
+        u64 now = cz_time_ms();
+        if (timeout_ms >= 0 && now >= end) {
+            cz_irq_restore(f);
+            return 0;
+        }
+        cz_waitq_wait(&rx.wq, timeout_ms < 0 ? -1 : (int)(end - now));
+    }
+    u32 done = rx.done;
+    cz_irq_restore(f);
+    if (!rx.want)
+        return -CZ_EIO;
+    u32 avail = done * PCM_RX_PERIOD_FRAMES - rx.rd;
+    if (avail > (PCM_RX_PERIODS - 1) * PCM_RX_PERIOD_FRAMES) {      /* the DMA came round: skip to the newest half */
+        rx.overruns++;
+        rx.rd = (done - PCM_RX_PERIODS / 2) * PCM_RX_PERIOD_FRAMES;
+        avail = PCM_RX_PERIODS / 2 * PCM_RX_PERIOD_FRAMES;
+    }
+    u32 off = rx.rd % (PCM_RX_PERIODS * PCM_RX_PERIOD_FRAMES);
+    size_t k = CZ_MIN(n, (size_t)CZ_MIN(avail, PCM_RX_PERIODS * PCM_RX_PERIOD_FRAMES - off));
+    for (size_t i = 0; i < k; i++)
+        left[i] = rx.rd + (u32)i < rx.quiet ? 0 : (i16)rx.buf[off + i];
+    rx.rd += (u32)k;
+    return (int)k;
 }
 
 void pcm_get_regs(pcm_regs_t *r)

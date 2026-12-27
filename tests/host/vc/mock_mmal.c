@@ -114,19 +114,19 @@ u32  mmock_buffer_length(void) { return W.post_length; }
 const u8 *mmock_buffer_short_data(void) { return W.have_post ? W.post_short : NULL; }
 unsigned mmock_injected_frames(void) { return W.injected; }
 
-static bool g_jpg_sim;
-static bool g_jpg_fail;
-static unsigned g_jpg_chunks;
-static bool g_jpg_fmt_sent;
+static bool g_dec_sim;
+static bool g_dec_fail;
+static unsigned g_dec_chunks;
+static bool g_dec_fmt_sent;
 
-void mmock_jpeg_sim(bool enable, bool fail_midway)
+void mmock_decode_sim(bool enable, bool fail_midway)
 {
-    g_jpg_sim = enable;
-    g_jpg_fail = fail_midway;
-    g_jpg_chunks = 0;
-    g_jpg_fmt_sent = false;
+    g_dec_sim = enable;
+    g_dec_fail = fail_midway;
+    g_dec_chunks = 0;
+    g_dec_fmt_sent = false;
 }
-unsigned mmock_jpeg_chunks_seen(void) { return g_jpg_chunks; }
+unsigned mmock_decode_chunks_seen(void) { return g_dec_chunks; }
 const u8 *mmock_extradata_pattern(unsigned *len)
 {
     if (len)
@@ -659,9 +659,9 @@ static void h_post(unsigned dstport, const cz_mm_msg_t *m, unsigned size)
     memcpy(W.post_short, b->short_data, sizeof W.post_short);
     W.have_post = true;
 
-    if (g_jpg_sim && c && p && strcmp(c->name, "ril.image_decode") == 0 &&
+    if (g_dec_sim && c && p && strcmp(c->name, "ril.image_decode") == 0 &&
         p->type == CZ_MMAL_PORT_INPUT) {
-        g_jpg_chunks++;
+        g_dec_chunks++;
         /* 1. Return the input buffer (triggers CZ_MM_IN_OTHER_PORT). */
         cz_mm_msg_t ret;
         memset(&ret, 0, sizeof ret);
@@ -675,8 +675,8 @@ static void h_post(unsigned dstport, const cz_mm_msg_t *m, unsigned size)
         mock_send_data(dstport, &ret, sizeof(ret.h) + sizeof(ret.u.buffer_from_host));
 
         /* 2. On first chunk, emit FORMAT_CHANGED (32x32 I420). */
-        if (!g_jpg_fmt_sent) {
-            g_jpg_fmt_sent = true;
+        if (!g_dec_fmt_sent) {
+            g_dec_fmt_sent = true;
             cz_mm_msg_t ev;
             memset(&ev, 0, sizeof ev);
             ev.h.magic = CZ_MMAL_MAGIC;
@@ -707,11 +707,11 @@ static void h_post(unsigned dstport, const cz_mm_msg_t *m, unsigned size)
             memset(&frm, 0, sizeof frm);
             frm.h.magic = CZ_MMAL_MAGIC;
             frm.h.type = CZ_MM_MSG_BUFFER_TO_HOST;
-            frm.h.status = g_jpg_fail ? CZ_MM_STATUS_EIO : CZ_MM_STATUS_SUCCESS;
+            frm.h.status = g_dec_fail ? CZ_MM_STATUS_EIO : CZ_MM_STATUS_SUCCESS;
             frm.u.buffer_from_host.drvbuf.magic = CZ_MMAL_MAGIC;
             frm.u.buffer_from_host.drvbuf.component_handle = c->handle;
             frm.u.buffer_from_host.drvbuf.port_handle = out_h;
-            frm.u.buffer_from_host.buffer_header.length = g_jpg_fail ? 0u : (32u * 32u * 3u / 2u);
+            frm.u.buffer_from_host.buffer_header.length = g_dec_fail ? 0u : (32u * 32u * 3u / 2u);
             mock_send_data(dstport, &frm, sizeof(frm.h) + sizeof(frm.u.buffer_from_host));
         }
     }

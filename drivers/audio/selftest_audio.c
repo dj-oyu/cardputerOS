@@ -11,6 +11,7 @@
 #include <cz/hal.h>
 #include <cz/audio_util.h>
 #include <cz/audio_drv.h>
+#include <cz/audio_stream.h>
 #include "audio_priv.h"
 
 #ifndef CZ_AUDIOTEST_RATE
@@ -39,6 +40,25 @@ static const cz_audio_ops_t test_sink = {
     .name = "test-sink", .open = ts_open, .write = ts_write, .queued = ts_queued,
     .close = ts_close, .set_volume = ts_volume,
 };
+
+#ifdef CZ_AUDIOTEST_STREAMS
+/* another program: cz_audio_open() from its own thread, 0.5 s of 1 kHz at 32 kHz mono */
+static volatile int other_r = 1;
+static void other_app(void *arg)
+{
+    static i16 b[320];
+    cz_tone_t t;
+    int r = cz_audio_open(32000, 1);
+    cz_tone_init(&t, 1000, 32000, 16000, 4000, 160);
+    size_t n;
+    while (r >= 0 && (n = cz_tone_render(&t, b, 320, 1, false)) > 0)
+        r = cz_audio_write(b, n);
+    if (r >= 0 && cz_audio_queued() == 0)
+        r = -100;
+    cz_audio_close();
+    other_r = r < 0 ? r : 0;
+}
+#endif
 
 static void audio_selftest(void *arg)
 {
@@ -89,6 +109,68 @@ static void audio_selftest(void *arg)
         cz_audio_close();
         CHECK(cz_audio_pause(true) == -CZ_EINVAL);       /* nothing open */
         CHECK(cz_audio_flush() == 0);
+        CZ_LOGI(TAG, "audio selftest %s (%d failures)", fails ? "FAILED" : "passed", fails);
+        return;
+    }
+#endif
+#ifdef CZ_AUDIOTEST_STREAMS
+    {
+        /* 3 s of 440 Hz through cz_audio_*, meanwhile: a second program that opens
+         * the audio, a client that stalls, one that pauses, all slots taken.  None of
+         * it may hold up the 440 Hz or stop its samples (checked in the capture). */
+        static i16 b[480 * 2], z[2400 * 2];
+        cz_audio_stream_t *lazy = NULL, *held = NULL, *more[8] = { 0 };
+        cz_audio_stream_info_t v[8];
+        cz_tone_t t;
+        u32 worst = 0;
+        cz_tone_init(&t, 440, 48000, 3 * 48000, 16384, 0);
+        CHECK(cz_audio_open(48000, 2) == 0);
+        u64 t0 = cz_time_ms();
+        for (int i = 0; i < 300; i++) {
+            if (i == 50)
+                cz_thread_create("other", other_app, NULL, 0, CZ_PRIO_NORMAL);
+            if (i == 70) {
+                CHECK(cz_audio_stream_list(v, 8) == 2);
+                CHECK(cz_audio_queued() > 0);
+            }
+            if (i == 130) {                    /* 50 ms of sound, then nothing more */
+                CHECK(other_r == 0);
+                CHECK(cz_audio_stream_open(&lazy, "lazy", 48000, 2, 0) == 0);
+                CHECK(cz_audio_stream_write(lazy, z, 2400) == 2400);
+            }
+            if (i == 190) {
+                CHECK(cz_audio_stream_open(&held, "held", 44100, 2, 0) == 0);
+                CHECK(cz_audio_stream_write(held, z, 2400) == 2400);
+                CHECK(cz_audio_stream_pause(held, true) == 0);
+                CHECK(cz_audio_stream_write(held, z, 10) == -CZ_EAGAIN);
+            }
+            if (i == 200) {
+                int n = 0;
+                while (n < 8 && cz_audio_stream_open(&more[n], "more", 8000, 1, 0) == 0)
+                    n++;
+                CHECK(n == 5);
+                CHECK(cz_audio_stream_open(&more[7], "more", 8000, 1, 0) == -CZ_EBUSY && !more[7]);
+                for (int k = 0; k < n; k++)
+                    cz_audio_stream_close(more[k]);
+                CHECK(cz_audio_stream_close_thread(NULL) == 0);
+            }
+            u64 w0 = cz_time_ms();
+            cz_tone_render(&t, b, 480, 2, false);
+            CHECK(cz_audio_write(b, 480) == 480);
+            worst = CZ_MAX(worst, (u32)(cz_time_ms() - w0));
+        }
+        CHECK(cz_audio_stream_list(v, 8) == 3 && v[1].late >= 1 && v[2].paused && v[2].queued > 0);
+        cz_audio_close();                      /* the tone's end; two are still open */
+        u32 total = (u32)(cz_time_ms() - t0);
+        CHECK(total >= 2950 && total < 3200);
+        CHECK(cz_audio_is_open());
+        CHECK(cz_audio_stream_close_thread(cz_thread_self()) == 2);
+        CHECK(!cz_audio_is_open());
+        cz_audio_status_t st;
+        cz_audio_status(&st);
+        CHECK(st.out_rate == 0 && st.power == CZ_AUDIO_PWR_OFF);
+        CZ_LOGI(TAG, "streams: %u ms for 3000, longest write %u ms, lazy late %u", (unsigned)total, (unsigned)worst,
+                (unsigned)v[1].late);
         CZ_LOGI(TAG, "audio selftest %s (%d failures)", fails ? "FAILED" : "passed", fails);
         return;
     }
@@ -171,7 +253,7 @@ static void audio_selftest(void *arg)
     CHECK(cz_audio_queued() == 0);
     cz_audio_close();
     CHECK(!cz_audio_is_open());
-    /* external sink: stream format passes through, beeps go there too */
+    /* external sink: gets stereo at 44.1 kHz or more, beeps go there too */
     {
         const char *local = cz_audio_get_backend()->name;
         static i16 z[441];
@@ -180,15 +262,15 @@ static void audio_selftest(void *arg)
         CHECK(cz_audio_set_sink(&test_sink) == 0);
         CHECK(ts.vol == cz_audio_get_volume());
         cz_audio_status(&st);
-        CHECK(st.backend && strcmp(st.backend, "test-sink") == 0 && !st.resampling);
+        CHECK(st.backend && strcmp(st.backend, "test-sink") == 0);
         CHECK(cz_audio_write(z, 441) == 441);
         cz_audio_close();
-        CHECK(ts.opens == 1 && ts.closes == 1 && ts.frames == 441);
-        CHECK(ts.rate == 22050 && ts.ch == 1);
+        CHECK(ts.opens == 1 && ts.closes == 1 && ts.frames >= 881 && ts.frames <= 883);
+        CHECK(ts.rate == 44100 && ts.ch == 2);
         CHECK(cz_audio_beep(1000, 20) == 0);
         for (int i = 0; i < 50 && cz_audio_status(&st) == 0 && st.beeping; i++)
             cz_sleep_ms(10);
-        CHECK(ts.opens == 2 && ts.closes == 2 && ts.frames >= 441 + 960);
+        CHECK(ts.opens == 2 && ts.closes == 2 && ts.frames >= 881 + 960);
         CHECK(cz_audio_set_sink(NULL) == 0);
         cz_audio_status(&st);
         CHECK(st.backend && strcmp(st.backend, local) == 0);

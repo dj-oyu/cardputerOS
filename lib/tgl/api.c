@@ -4,6 +4,7 @@
 #include <cz/mem.h>
 #include "natives.h"
 #include "glconst.h"
+#include <cz/proc.h>
 #include <cz/kernel.h>
 #include <math.h>
 #include <stdio.h>
@@ -113,7 +114,7 @@ static void compile_shader(tgl_vm_t *vm, u32 address, tgl_cell_t *ret, bool wait
         memcpy(j->src, src, len + 1);
         c->count++;
         if (!c->thread) {
-            cz_thread_t *th = cz_thread_create("shader", sl_job, RUN, SL_STACK, cz_thread_get_prio(cz_thread_self()));
+            cz_thread_t *th = cz_proc_thread_create("shader", sl_job, RUN, SL_STACK, cz_thread_get_prio(cz_thread_self()));
             if (!th) { tgl_trap(vm, "cannot start shader compiler"); return; }
             /* Host tests can run the entire job inside thread_create. */
             if (c->next < c->count) c->thread = th;

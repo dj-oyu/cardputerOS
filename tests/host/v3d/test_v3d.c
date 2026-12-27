@@ -1031,6 +1031,58 @@ static void test_raytrace_shader(void)
     CHECK(s1_px > 30 && s2_px > 15, "spheres rendered s1=%d s2=%d", s1_px, s2_px);
 }
 
+/* cz_v3d_rt_pass(): what ELF apps get */
+static void test_rt_pass(void)
+{
+    static const float edge[4] = { -2.f, 1.f, 2.f, -1.f };
+    static const int at[4] = { CZ_V3D_RTH_U_NSPH, CZ_V3D_RTH_U_NSAMP, CZ_V3D_RTH_U_NBOUNCE, CZ_V3D_RTH_U_FOG_STEPS };
+    static const float wrong[] = { 0.f, -1.f, 0.5f, 65.f, 1e30f, NAN, INFINITY };
+    float u[CZ_V3D_RTH_UNIF_COUNT];
+    for (int i = 0; i < CZ_V3D_RTH_UNIF_COUNT; i++) u[i] = 1.f;
+    u16 *out = cz_dma_alloc(320 * 172 * 2, 64);
+    cz_v3d_mock_reset(0, 0);
+#define RT(id, n) cz_v3d_rt_pass(id, out, 320, 158, 0, edge, (const u32 *)(const void *)u, n, NULL)
+    CHECK(RT(CZ_V3D_FS_RAYTRACE_HEAVY, CZ_V3D_RTH_UNIF_COUNT) == 0, "the heavy raytracer");
+    CHECK(RT(CZ_V3D_FS_RAYTRACE, CZ_V3D_RT_UNIF_COUNT) == 0, "the raytracer");
+    CHECK(RT(CZ_V3D_FS_RAYTRACE_HEAVY, CZ_V3D_RTH_UNIF_COUNT - 1) == -CZ_EINVAL, "too few uniforms");
+    CHECK(RT(CZ_V3D_FS_USER, CZ_V3D_RTH_UNIF_COUNT) == -CZ_EINVAL, "another shader");
+    for (int i = 0; i < 4; i++)
+        for (unsigned k = 0; k < sizeof wrong / sizeof *wrong; k++) {
+            u[at[i]] = wrong[k];
+            CHECK(RT(CZ_V3D_FS_RAYTRACE_HEAVY, CZ_V3D_RTH_UNIF_COUNT) == -CZ_EINVAL, "count %d = %f", i, (double)wrong[k]);
+            u[at[i]] = 1.f;
+        }
+    cz_dma_free(out);
+}
+
+/* a frame with vertices of the caller's own: their address, and their number is the limit */
+static void test_own_vertices(void)
+{
+    cz_v3d_gl_vertex_t *v = cz_dma_alloc(30 * sizeof *v, 32);
+    u16 *out = cz_dma_alloc(320 * 172 * 2, 64);
+    cz_v3d_gl_draw_t d = { .first = 27, .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .vp = { 0, 0, 320, 170 } };
+    cz_v3d_frame_t f = { .w = 320, .h = 170, .out_rgb565 = out, .store_ms = true, .draws = &d, .num_draws = 1, .gl_verts = v, .gl_verts_cap = 30 };
+    memset(v, 0, 30 * sizeof *v);
+    cz_v3d_mock_reset(0, 0);
+    CHECK(cz_v3d_submit_frame(&f, NULL) == 0, "own vertices");
+    u32 n = 0, hit = 0;
+    const u8 *rec = cz_v3d_gl_record(0, &n);
+    const u32 bus = CZ_DMA_BUS(v), theirs = CZ_DMA_BUS(cz_v3d_gl_vertex_buffer(NULL));
+    for (u32 i = 0; rec && i < 96; i++) {
+        u32 a;
+        memcpy(&a, rec + i, 4);
+        hit += a >= bus && a < bus + sizeof *v;
+        CHECK(a != theirs, "the driver's buffer in the record at %u", i);
+    }
+    CHECK(hit, "the record names the caller's buffer");
+    d.first = 28;
+    CHECK(cz_v3d_submit_frame(&f, NULL) == -CZ_EINVAL, "one vertex behind it");
+    d.first = 0xfffffffeu;
+    CHECK(cz_v3d_submit_frame(&f, NULL) == -CZ_EINVAL, "wraps around");
+    cz_dma_free(out);
+    cz_dma_free(v);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "-v"))
@@ -1049,7 +1101,9 @@ int main(int argc, char **argv)
     test_semaphore_opt_in();
     test_tinygl();
     test_raytrace_shader();
+    test_rt_pass();
     test_rt_heavy_sim();
+    test_own_vertices();
     test_gl_vs();
     fx_shader_tests();
     fx_texture_tests();

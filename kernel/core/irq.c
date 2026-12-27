@@ -44,7 +44,7 @@ void cz_irq_enable(int irq)
     else if (irq < 64) { en_mask[1] |= 1u << (irq - 32); mmio_write32(IRQ_EN2, 1u << (irq - 32)); }
     else if (irq < 72) { en_mask[2] |= 1u << (irq - 64); mmio_write32(IRQ_ENB, 1u << (irq - 64)); }
     else if (irq >= 96 && irq < 100) mmio_set32(LOCAL_TIMER_CTL0, 1u << (irq - 96));
-    else if (irq == CZ_IRQ_LOCAL_MBOX0) mmio_set32(LOCAL_MBOX_CTL0, 1u);
+    else if (irq == CZ_IRQ_LOCAL_MBOX0) mmio_set32(LOCAL_MBOX_CTL0, 1);
     cz_irq_restore(f);
 }
 
@@ -57,7 +57,7 @@ void cz_irq_disable(int irq)
     else if (irq < 64) { en_mask[1] &= ~(1u << (irq - 32)); mmio_write32(IRQ_DIS2, 1u << (irq - 32)); }
     else if (irq < 72) { en_mask[2] &= ~(1u << (irq - 64)); mmio_write32(IRQ_DISB, 1u << (irq - 64)); }
     else if (irq >= 96 && irq < 100) mmio_clr32(LOCAL_TIMER_CTL0, 1u << (irq - 96));
-    else if (irq == CZ_IRQ_LOCAL_MBOX0) mmio_clr32(LOCAL_MBOX_CTL0, 1u);
+    else if (irq == CZ_IRQ_LOCAL_MBOX0) mmio_clr32(LOCAL_MBOX_CTL0, 1);
     cz_irq_restore(f);
 }
 
@@ -117,9 +117,14 @@ void cz_irq_dispatch(void)
     cz__irq_exit();
 }
 
-void cz_fiq_dispatch(void)
+void cz_fiq_dispatch(struct cz_regs *r)
 {
-    /* FIQ is not used. */
+#ifdef CZ_STALLCHECK
+    void cz__stallcheck_fiq(struct cz_regs *r);
+    cz__stallcheck_fiq(r);
+#else
+    cz__guard_fiq(r);
+#endif
 }
 
 void cz_irq_init(void)

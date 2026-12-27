@@ -50,6 +50,7 @@ void st_set_str(const char *key, const char *v)
 /* ---------------------------------------------------------- main menu ---- */
 #ifdef CZ_ZCLAW
 #include <cz/vfs.h>
+#include <cz/speak.h>
 #include <cz/zclaw.h>
 static const char *const keys[]={"home.split","sora.enabled","sora.preview","sora.motion"};
 static const char *const labels[]={"ホームを2画面に分割","ZClawを使う","ホームに返信を表示","アバターの動き"};
@@ -59,6 +60,19 @@ static const st_opt_t skins[]={
     {SKIN_B1,"B1 ソラ"},{SKIN_A2,"A2 キツネ"},{SKIN_A3,"A3 クラゲ"},
     {SKIN_B3,"B3 ウサギ"},{SKIN_C1,"C1 CRT"},{SKIN_C4,"C4 焚き火"},{SKIN_D3,"D3 電脳猫"}
 };
+static const st_opt_t voices[]={{0,"オフ"},{1,"mio"},{2,"yamato"}};
+static int voice(void)
+{
+    const char *v=cz_setting_get("sora.voice","");
+    return !strcmp(v,"mio")?1:!strcmp(v,"yamato")?2:0;
+}
+static void set_voice(int i)
+{
+    if (i==voice()) return;
+    st_set_str("sora.voice",i?voices[i].label:"");
+    if (i) cz_speak("この声で返事を読むね。",voices[i].label);
+    else cz_speak_stop();
+}
 static void info(ak_page_t *p,int id,const char *label,const char *value)
 {
     ak_row_t *r=ak_row_add(p,AK_ROW_INFO,id,label);
@@ -108,6 +122,9 @@ static void home_build(ak_page_t *p)
     }
     ak_row_value(ak_row_add(p,AK_ROW_CHOICE,8,"スキン"),"%s",skins[cz_sora_skin()].label);
     ak_row_value(ak_row_add(p,AK_ROW_CHOICE,9,"全スキンの描画上限"),"%d fps",cz_sora_fps());
+    ak_row_t *say=ak_row_add(p,AK_ROW_CHOICE,10,"返事を読み上げる");
+    say->disabled=!cz_speak_available();
+    ak_row_value(say,"%s",say->disabled?"声のモデルなし":voices[voice()].label);
     cz_stat_t st;
 #ifdef CZ_IME_SKK
     ak_row_t *ime=ak_row_add(p,AK_ROW_INFO,6,"日本語入力");
@@ -120,11 +137,12 @@ static void home_build(ak_page_t *p)
     ak_row_t *row=ak_row_add(p,AK_ROW_NAV,5,"AI通信");
     ak_row_value(row,"%s",cz_stat(CZ_SORA_APP,&st)?"SDに未導入":
                  !cz_setting_get_int("sora.online",1)?"オフ":"オン");
-    row=ak_row_add(p,AK_ROW_NAV,8,"推論サーバー");
+    row=ak_row_add(p,AK_ROW_NAV,11,"推論サーバー");
     st_infer_summary(row->value,sizeof row->value);
 }
 static void home_adjust(ak_page_t *p, ak_row_t *r, int dir)
 {
+    if (r->id==10 && dir) set_voice(st_opt_step(voices,CZ_ARRAY_SIZE(voices),voice(),dir));
     if (r->id>=1 && r->id<=4) st_set_int(keys[r->id-1],dir?dir>0:!r->on);
     if (r->id==8) st_set_int("sora.skin",st_opt_step(skins,SKIN_COUNT,cz_sora_skin(),dir));
     if (r->id==9) st_set_int("sora.fps",st_opt_step(rates,CZ_ARRAY_SIZE(rates),cz_sora_fps(),dir));
@@ -146,7 +164,12 @@ static int home_enter(ak_page_t *p, ak_row_t *r)
             .build=ai_build,.on_adjust=ai_adjust,.on_enter=ai_enter};
         return ak_page_run(&ai)==AK_QUIT?AK_QUIT:AK_STAY;
     }
-    if (r->id==8) return st_infer_run()==AK_QUIT?AK_QUIT:AK_STAY;
+    if (r->id==10) {
+        int v=st_opt_menu("返事を読み上げる",voices,CZ_ARRAY_SIZE(voices),voice());
+        if (v!=INT_MIN) set_voice(v);
+        return cz_ui_should_quit()?AK_QUIT:AK_STAY;
+    }
+    if (r->id==11) return st_infer_run()==AK_QUIT?AK_QUIT:AK_STAY;
     home_adjust(p,r,0);
     return AK_STAY;
 }
@@ -161,7 +184,7 @@ static void home_summary(char *out,size_t n)
     snprintf(out,n,"%s / %s",cz_setting_get_int(keys[0],1)?"一覧":"アイコン",cz_sora_enabled()?"入":"切");
 }
 #endif
-enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_ABOUT, M_HOME };
+enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_UPDATE, M_PERMS, M_ABOUT, M_HOME };
 
 static const struct {
     int id, icon;
@@ -182,6 +205,8 @@ static const struct {
 #ifdef CZ_ZCLAW
     { M_HOME, AK_IC_DISPLAY, "Home", home_run, home_summary },
 #endif
+    { M_UPDATE, AK_IC_UP, "Software update", st_update_run, st_update_summary },
+    { M_PERMS, AK_IC_KEY, "App permissions", st_perms_run, st_perms_summary },
     { M_ABOUT, AK_IC_INFO, "About", st_about_run, st_about_summary },
 };
 

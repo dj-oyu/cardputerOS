@@ -268,6 +268,9 @@ nd6_process_autoconfig_prefix(struct netif *netif,
    * already did exist, resulting in that address being given lifetimes. */
   IP6_ADDR(&ip6addr, prefix_addr->addr[0], prefix_addr->addr[1],
     netif_ip6_addr(netif, 0)->addr[2], netif_ip6_addr(netif, 0)->addr[3]);
+#ifdef LWIP_HOOK_ND6_AUTOCONFIG_IID /* CardputerOS patch: interface identifier per prefix (RFC 7217) */
+  LWIP_HOOK_ND6_AUTOCONFIG_IID(netif, &ip6addr);
+#endif
   ip6_addr_assign_zone(&ip6addr, IP6_UNICAST, netif);
 
   free_idx = 0;
@@ -789,6 +792,11 @@ nd6_input(struct pbuf *p, struct netif *inp)
             IP_SET_TYPE_VAL(rdnss_address, IPADDR_TYPE_V6);
             ip6_addr_assign_zone(ip_2_ip6(&rdnss_address), IP6_UNKNOWN, inp);
 
+#ifdef LWIP_HOOK_ND6_RDNSS /* CardputerOS patch: the port keeps the IPv6 servers and their lifetimes */
+            rdnss_server_idx++;
+            LWIP_HOOK_ND6_RDNSS(inp, ip_2_ip6(&rdnss_address), lwip_htonl(rdnss_opt->lifetime));
+            continue;
+#endif
             if (htonl(rdnss_opt->lifetime) > 0) {
               /* TODO implement Lifetime > 0 */
               dns_setserver(rdnss_server_idx++, &rdnss_address);
@@ -940,7 +948,12 @@ nd6_input(struct pbuf *p, struct netif *inp)
 
     /* Change the Path MTU. */
     pmtu = lwip_htonl(icmp6hdr->data);
-    destination_cache[dest_idx].pmtu = (u16_t)LWIP_MIN(pmtu, 0xFFFF);
+    /* CardputerOS patch: a path MTU only shrinks, and never below 1280 (RFC 8201 Sec. 4): a
+     * forged tiny value made ip6_frag() compute an empty (or negative) fragment size. */
+    pmtu = LWIP_MAX(pmtu, IP6_MIN_MTU_LENGTH);
+    if ((destination_cache[dest_idx].pmtu == 0) || (pmtu < destination_cache[dest_idx].pmtu)) {
+      destination_cache[dest_idx].pmtu = (u16_t)LWIP_MIN(pmtu, 0xFFFF);
+    }
 
     break; /* ICMP6_TYPE_PTB */
   }
@@ -984,6 +997,10 @@ nd6_tmr(void)
           (!neighbor_cache[i].isrouter)) {
         /* Retries exceeded. */
         nd6_free_neighbor_cache_entry(i);
+      } else if ((neighbor_cache[i].counter.probes_sent >= LWIP_ND6_MAX_MULTICAST_SOLICIT) &&
+                 (neighbor_cache[i].q == NULL)) {
+        /* CardputerOS patch: a router that does not answer is asked again only when there is
+         * something to send, not every second until its lifetime ends. */
       } else {
         /* Send a NS for this entry. */
         neighbor_cache[i].counter.probes_sent++;
@@ -1020,6 +1037,11 @@ nd6_tmr(void)
           (!neighbor_cache[i].isrouter)) {
         /* Retries exceeded. */
         nd6_free_neighbor_cache_entry(i);
+      } else if (neighbor_cache[i].counter.probes_sent >= LWIP_ND6_MAX_MULTICAST_SOLICIT) {
+        /* CardputerOS patch: a silent router goes back to stale (another, reachable router is
+         * preferred; the next packet probes again) instead of being probed every second. */
+        neighbor_cache[i].state = ND6_STALE;
+        neighbor_cache[i].counter.stale_time = 0;
       } else {
         /* Send a NS for this entry. */
         neighbor_cache[i].counter.probes_sent++;
@@ -2468,6 +2490,7 @@ nd6_restart_netif(struct netif *netif)
 #if LWIP_IPV6_SEND_ROUTER_SOLICIT
   /* Send Router Solicitation messages (see RFC 4861, ch. 6.3.7). */
   netif->rs_count = LWIP_ND6_MAX_MULTICAST_SOLICIT;
+  nd6_tmr_rs_reduction = 0; /* CardputerOS patch: at the next tick, not up to 4 s later */
 #endif /* LWIP_IPV6_SEND_ROUTER_SOLICIT */
 }
 

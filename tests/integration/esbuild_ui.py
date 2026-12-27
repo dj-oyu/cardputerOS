@@ -122,7 +122,7 @@ try:
         assert b"UI.createElement" in bundle("view.jsx","jsx.js",1)
         assert frames == ui("jsx")
         outputs.append("jsx.js")
-    assert "jobs running: 0" in run("cores")
+    assert "limit 4 of 4 cores" in run("cores")
     for name in [*sources,*outputs]:
         run("rm " + root + "/" + name)
     run("rmdir " + root)

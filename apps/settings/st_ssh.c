@@ -165,7 +165,7 @@ static void build(ak_page_t *p)
     r = ak_row_add(p, AK_ROW_INFO, R_STATUS, "Status");
     if (run) {
         int s = AK_HAVE(cz_sshd_sessions) ? cz_sshd_sessions() : 0;
-        char tmp[20];
+        char tmp[AK_IP_STR];
         if (s > 0)
             ak_row_value(r, "%d active session%s", s, s == 1 ? "" : "s");
         else if (!ak_ip_string(tmp, sizeof tmp))
@@ -175,10 +175,10 @@ static void build(ak_page_t *p)
     } else {
         ak_row_value(r, "stopped");
     }
-    char ip[20];
+    char ip[AK_IP_STR];
     r = ak_row_add(p, AK_ROW_INFO, R_ADDR, "Address");
     if (ak_ip_string(ip, sizeof ip))
-        ak_row_value(r, "%s:%d", ip, port());
+        ak_row_value(r, strchr(ip, ':') ? "[%s]:%d" : "%s:%d", ip, port());
     else
         ak_row_value(r, "no network (port %d)", port());
     if (cz_platform() == CZ_PLATFORM_EMU && port() == 22) {

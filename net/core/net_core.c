@@ -182,15 +182,21 @@ static err_t ni_linkoutput(struct netif *nif, struct pbuf *p)
 }
 
 /* Default route: an interface with link and an address, a wired one before
- * WiFi (registration order otherwise).  Without any, keep the current one. */
+ * WiFi (registration order otherwise), one with IPv4 before one with IPv6 only.
+ * Without any, keep the current one. */
 static void pick_default(void)
 {
     net_if_t *best = NULL;
+    int score = 0;
     for (net_if_t *ni = ifs; ni; ni = ni->next) {
-        if (!ni->link || ip4_addr_isany_val(*netif_ip4_addr(&ni->nif)))
+        bool v4 = !ip4_addr_isany_val(*netif_ip4_addr(&ni->nif)), v6 = net_ip6_routable(&ni->nif);
+        if (!ni->link || (!v4 && !v6))
             continue;
-        if (!best || (ni->dev->wired && !best->dev->wired))
+        int s = v4 * 4 + ni->dev->wired * 2 + v6 * 1;
+        if (s > score) {
             best = ni;
+            score = s;
+        }
     }
     if (best && netif_default != &best->nif) {
         netif_set_default(&best->nif);
@@ -201,6 +207,12 @@ static void pick_default(void)
 static void ni_status_cb(struct netif *nif)
 {
     net_if_t *ni = nif->state;
+    if (net_ip6_status(ni)) {
+        if (net_ip6_routable(nif) && ip4_addr_isany_val(*netif_ip4_addr(nif)))
+            net_sntp_auto_start();
+        pick_default();
+        cz_waitq_wake_all(&net_ip_wq);
+    }
     u32 ipnow = ip4_addr_get_u32(netif_ip4_addr(nif));
     if (ipnow == ni->last_ip)
         return;
@@ -217,6 +229,7 @@ static void ni_status_cb(struct netif *nif)
         CZ_LOGI(NET_TAG, "%s: address released", ni->dev->name);
     }
     pick_default();
+    net_dns_refresh();
     cz_waitq_wake_all(&net_ip_wq);
 }
 
@@ -234,6 +247,8 @@ static err_t ni_init(struct netif *nif)
     nif->name[0] = n[0] ? n[0] : 'e';
     nif->name[1] = (n[0] && n[1]) ? n[1] : 'n';
     netif_set_hostname(nif, hostname);
+    net_ip6_ifinit(ni);
+    net_mcast_ifinit(ni);
     return ERR_OK;
 }
 
@@ -265,6 +280,7 @@ int cz_netdev_register(cz_netdev_t *dev)
     }
     netif_set_status_callback(&ni->nif, ni_status_cb);
     netif_set_up(&ni->nif);
+    net_mdns_add_netif(&ni->nif, hostname);
     if (!ifs)
         netif_set_default(&ni->nif);
     net_if_t **pp = &ifs;
@@ -364,7 +380,9 @@ static void apply_link(net_if_t *ni)
     if (up) {
         CZ_LOGI(NET_TAG, "%s: link up", ni->dev->name);
         ni->link_down_ms = 0;
+        net_ip6_link_prepare(ni);
         netif_set_link_up(&ni->nif);       /* re-requests an existing lease */
+        net_ip6_link_up(ni);
         if (!ni->dhcp_on && !ni->static_ip) {
             ni->dhcp_on = dhcp_start(&ni->nif) == ERR_OK;
             if (!ni->dhcp_on)
@@ -473,16 +491,19 @@ static int dhcp_grace(void)
     int next = -1;
     u64 now = cz_time_ms();
     for (net_if_t *ni = ifs; ni; ni = ni->next) {
-        if (ni->link || !ni->link_down_ms || !ni->dhcp_on)
+        if (ni->link || !ni->link_down_ms)
             continue;
         u64 due = ni->link_down_ms + DHCP_GRACE_MS;
         if (now >= due) {
+            ni->link_down_ms = 0;
+            net_ip6_release(ni);
+            if (!ni->dhcp_on)
+                continue;
             CZ_LOGI(NET_TAG, "%s: link down for %ds, releasing address", ni->dev->name,
                     DHCP_GRACE_MS / 1000);
             dhcp_release_and_stop(&ni->nif);
             etharp_cleanup_netif(&ni->nif);
             ni->dhcp_on = false;
-            ni->link_down_ms = 0;
         } else {
             int left = (int)(due - now);
             if (next < 0 || left < next)
@@ -498,6 +519,7 @@ static void net_thread_fn(void *arg)
     for (;;) {
         kicked = false;
         irq_drain();
+        int due = any_link_up() ? net_ip6_timers() : -1;   /* first: before anything new starts */
         for (net_if_t *ni = ifs; ni; ni = ni->next)
             apply_link(ni);
         for (int n = 0; n < RX_BATCH && rxq_tail != rxq_head; n++) {
@@ -505,13 +527,18 @@ static void net_thread_fn(void *arg)
             rxq_tail++;
             e.ni->rx_frames++;
             LINK_STATS_INC(link.recv);
-            if (e.ni->nif.input(e.p, &e.ni->nif) != ERR_OK)
+            const u8 *et = (const u8 *)e.p->payload + 12;
+            if (et[0] == 0x86 && et[1] == 0xdd && !e.ni->ip6_on)
+                pbuf_free(e.p);              /* net.ipv6=0 */
+            else if (e.ni->nif.input(e.p, &e.ni->nif) != ERR_OK)
                 pbuf_free(e.p);
         }
         for (int n = 0; n < 16 && loop_pending(); n++)
             netif_poll_all();
         if (timers_needed())
             sys_check_timeouts();
+        for (net_if_t *ni = ifs; ni; ni = ni->next)
+            net_mcast_sync(ni);
         tx_drain();          /* may block in the driver: outside of lwIP */
         net_sntp_poll();     /* may block (RTC on I2C): outside of lwIP */
         int grace = dhcp_grace();
@@ -520,6 +547,8 @@ static void net_thread_fn(void *arg)
             cz_yield();
             continue;
         }
+        if (any_link_up())
+            due = net_ip6_timers();          /* what the packets above started */
         int wait = -1;
         if (timers_needed()) {
             u32 t = sys_timeouts_sleeptime();
@@ -528,6 +557,8 @@ static void net_thread_fn(void *arg)
         }
         if (wait >= 0 && wait < IDLE_TIMER_MS && link_idle())
             wait = IDLE_TIMER_MS;
+        if (due >= 0 && (wait < 0 || due < wait))
+            wait = due;
         if (grace >= 0 && (wait < 0 || grace < wait))
             wait = grace;
         if (wait == 0)
@@ -552,6 +583,9 @@ void net_ensure(void)
     const char *hn = cz_setting_get("net.hostname", "cardputer");
     strlcpy(hostname, hn && *hn ? hn : "cardputer", sizeof(hostname));
     lwip_init();
+    struct netif *lo;
+    NETIF_FOREACH(lo)
+        lo->rs_count = 0;                    /* no router on the loopback interface */
     net_thread = cz_thread_create("net", net_thread_fn, NULL, 32 * 1024, CZ_PRIO_NORMAL);
     if (!net_thread)
         cz_panic("net: cannot create thread");
@@ -583,7 +617,7 @@ int cz_net_info(cz_netinfo_t *info)
     info->gw = ip4_addr_get_u32(netif_ip4_gw(&ni->nif));
     info->has_ip = info->ip != 0;
     const ip_addr_t *d = dns_getserver(0);
-    info->dns = d ? ip4_addr_get_u32(ip_2_ip4(d)) : 0;
+    info->dns = d && IP_IS_V4(d) ? ip4_addr_get_u32(ip_2_ip4(d)) : 0;
     memcpy(info->mac, ni->dev->mac, 6);
     info->rx_packets = ni->rx_frames;
     info->tx_packets = ni->tx_frames;
@@ -621,6 +655,7 @@ int cz_net_set_static(const char *ifname, u32 ip_be, u32 netmask_be, u32 gw_be, 
         ip_addr_t d;
         ip_addr_set_ip4_u32_val(d, dns_be);
         dns_setserver(0, &d);
+        net_dns_refresh();
     }
     if (!ni->static_ip && ni->link)
         ni->dhcp_on = dhcp_start(&ni->nif) == ERR_OK;
@@ -633,6 +668,15 @@ int cz_net_wait_ip(int timeout_ms)
     net_ensure();
     return cz_wait_event(&net_ip_wq,
                          net_if_default() && !ip4_addr_isany_val(*netif_ip4_addr(&net_if_default()->nif)),
+                         timeout_ms);
+}
+
+int cz_net_wait_any(int timeout_ms)
+{
+    net_ensure();
+    return cz_wait_event(&net_ip_wq,
+                         net_if_default() && (!ip4_addr_isany_val(*netif_ip4_addr(&net_if_default()->nif)) ||
+                                              net_ip6_routable(&net_if_default()->nif)),
                          timeout_ms);
 }
 
@@ -666,4 +710,36 @@ int cz_net_stats(cz_net_stats_t *st)
     st->rx_dropped += irq_drops;
     st->net_wakeups = net_wakeups;
     return 0;
+}
+
+/* Would a packet to ip come back to this device?  (loopback, "any", an address
+ * of any interface, also spelt as an IPv4-mapped IPv6 address) */
+bool cz_net_is_own(const cz_ipaddr_t *ip)
+{
+    static const u8 zero[16], mapped[12] = { [10] = 0xff, [11] = 0xff };
+    u32 v4 = ip->v4;
+    if (ip->family == 6) {
+        if (memcmp(ip->v6, mapped, 12) && memcmp(ip->v6, zero, 12)) {
+            struct netif *n;
+            NETIF_FOREACH(n)
+                for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++)
+                    if (!ip6_addr_isinvalid(netif_ip6_addr_state(n, i)) &&
+                        !memcmp(netif_ip6_addr(n, i)->addr, ip->v6, 16))
+                        return true;
+            return false;
+        }
+        memcpy(&v4, ip->v6 + 12, 4);         /* mapped, compatible, :: and ::1 */
+        if (!memcmp(ip->v6, zero, 12) && lwip_ntohl(v4) <= 1)
+            return true;
+    } else if (ip->family != 4) {
+        return true;
+    }
+    u8 top = (u8)v4;                         /* network byte order */
+    if (top == 127 || top == 0)
+        return true;
+    struct netif *n;
+    NETIF_FOREACH(n)
+        if (ip4_addr_get_u32(netif_ip4_addr(n)) == v4)
+            return true;
+    return false;
 }

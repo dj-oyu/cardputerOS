@@ -53,8 +53,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     card = root / "history.img"
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
-                    "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'apps' / 'czgit.app'}=apps/czgit.app"], check=True)
+                    "--no-firmware", "-B", build, "-o", card], check=True)
     commands = ["czgit init", "echo baseline > a", "czgit commit main a baseline",
                 "czgit branch topic main", "echo UNIQUE_FIXTURE_BYTES > private",
                 "czgit commit topic private private1", "echo common > kept",

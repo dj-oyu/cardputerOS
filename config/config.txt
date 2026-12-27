@@ -2,12 +2,14 @@
 # (Raspberry Pi Compute Module 0 = RP3A0 / BCM2710A1, 4x Cortex-A53, 512 MiB).
 #
 # Read by the GPU firmware (bootcode.bin -> start_x.elf) before our kernel runs.
-# CardputerOS is bare metal: there is no Linux, no device tree and no cmdline.txt,
-# so only the firmware-level options below matter.  Options that only influence
-# a Linux device tree (dtparam=...) are kept for documentation and have no effect.
-# No .dtb is shipped: the firmware then boots without one (x0 = 0, ATAGs at 0x100,
-# which is below anything the kernel uses; the kernel only reads an optional DTB
-# for /chosen rng-seed).  Do NOT add dtparam=i2c_arm/spi/i2s, dtoverlay=... (the
+# CardputerOS is bare metal: there is no Linux and no cmdline.txt, so only the
+# firmware-level options below matter.  Options that only influence a Linux device
+# tree (dtparam=...) are kept for documentation and have no effect.
+# cardputer.dtb (device_tree= below) is a minimal device tree written by
+# tools/mkimage.py: the kernel only reads the random bytes the firmware puts into
+# its /chosen (rng-seed, kaslr-seed) to seed the CSPRNG at boot.  Without it the
+# firmware passes no DTB (x0 = 0, ATAGs at 0x100, below anything the kernel uses)
+# and the kernel boots just the same.  Do NOT add dtparam=i2c_arm/spi/i2s, dtoverlay=... (the
 # vendor Linux config.txt has fbtft/vc4-kms/cardputerzero overlays) or
 # display/camera auto-detect: the kernel programs every pin itself.
 # QEMU ignores this file (it loads kernel8.img directly).
@@ -28,6 +30,8 @@ arm_64bit=1
 #   kernel=kernel8.img (slot A) or kernel=kernel8b.img (slot B).
 # Without os.txt the firmware loads its 64-bit default kernel8.img (= slot A).
 kernel_address=0x80000
+# Boot entropy: the firmware loads this DTB and fills /chosen rng-seed (see the top).
+device_tree=cardputer.dtb
 
 # ---- GPU firmware / memory ----------------------------------------------------------
 # H.264 / VideoCore IV work (drivers/vc VCHIQ transport, M0) needs the FULL VPU
@@ -91,19 +95,24 @@ core_freq=250
 core_freq_min=250
 # arm_boost exists only on Pi 4B R1.4 / Pi 400 (second SoC regulator); not applicable to
 # BCM2710A1, therefore not set.  No over_voltage: stock voltages only.
-# Keep the under-voltage warning icon off (there is no HDMI screen to show it on).
+# Keep the under-voltage warning icon off (it would cover the HDMI picture).
 avoid_warnings=1
 
-# ---- displays we do not have ----------------------------------------------------------
-# The Cardputer Zero LCD is an ST7789V on SPI0, driven by our kernel.  The CM0's HDMI and
-# composite outputs are not wired: tell the firmware there is no HDMI sink and do not fall
-# back to composite TV-out (keeps the HDMI/VEC/PixelValve blocks idle).
-hdmi_ignore_hotplug=1
+# ---- displays ------------------------------------------------------------------------
+# The built-in LCD is an ST7789V on SPI0, driven by our kernel.  The CM0's HDMI port is
+# wired to the Cardputer Zero's HDMI connector (HPD on GPIO28): the firmware reads the
+# EDID, picks the mode and drives the encoder; the kernel (drivers/hdmi) shows its own
+# buffers from ARM RAM through firmware KMS planes and powers the output down while it
+# shows nothing (docs/modules/hdmi.md).  Without a sink at boot the firmware leaves HDMI
+# off.  Composite TV-out stays off.
+#   hdmi_group=1 / hdmi_mode=4   force 1280x720@60 (lower pixel clock, less power)
+#   hdmi_force_hotplug=1         output even when HPD is not seen (some adapters)
 hdmi_ignore_cec_init=1
 hdmi_ignore_cec=1
-hdmi_blanking=1
+# Full picture, no TV overscan border (the firmware default for CEA modes is 48 px).
+disable_overscan=1
 enable_tvout=0
-# No firmware frame buffers: the kernel draws into its own buffer and DMAs it to the LCD.
+# No firmware frame buffers: the kernel draws into its own buffers.
 max_framebuffers=0
 
 # ---- audio ---------------------------------------------------------------------------

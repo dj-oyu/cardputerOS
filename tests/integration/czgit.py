@@ -10,7 +10,6 @@ import tempfile
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-parser.add_argument("--user-app", action="store_true")
 args = parser.parse_args()
 build = args.B
 shots = build / "git-shots"
@@ -59,14 +58,10 @@ with tempfile.TemporaryDirectory() as tmp:
     conn.close()
     (build / "czgit-test.db").write_bytes(db.read_bytes())
     card = root / "sd.img"
-    extra = []
     steps = ["wait boot complete; sleep 1"]
-    if args.user_app:
-        extra = ["--extra", f"{build / 'apps' / 'czgit.app'}=apps/czgit.app"]
-        steps.append(r"serial app info czgit\n; wait /sd/apps/czgit[.]app; wait not loaded")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{db}=czgit.db", *extra], check=True)
+                    "--extra", f"{db}=czgit.db"], check=True)
     steps += [r"serial czgit log\n; wait " + lora[:10],
              r"serial czgit show GNSS\n; wait end-of-message",
              r"serial czgit diff " + base[:10] + r" LoRa\n; wait [+]wait_rx[(]100[)]",
@@ -82,27 +77,12 @@ with tempfile.TemporaryDirectory() as tmp:
     steps.extend(["key LEFT", f"sleep 0.4; shot {shots}/back.png",
                   "key ESC", "key LEFT", "key ESC", "key DOWN",
                   "key RIGHT", f"sleep 0.5; shot {shots}/checks.png", "key HOME", "sleep 1"])
-    if args.user_app:
-        steps += [r"serial app info czgit\n; wait loaded at ",
-                  r"serial app czgit\n; sleep 1", f"shot {shots}/reopen.png", "key HOME", "sleep 1"]
     subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
                     "--sd", card, "--timeout", "70", "--run", "; ".join(steps)], check=True)
     frames = [(shots / f"{name}.png").read_bytes()
               for name in ("home", "summary", "graph", "message", "pick", "patch", "reverse", "checks")]
     assert len(set(frames)) == len(frames)
     assert (shots / "back.png").read_bytes() == (shots / "pick.png").read_bytes()
-    if args.user_app:
-        assert (shots / "reopen.png").read_bytes() == frames[0]
-        # Fresh boot: launch from the card before the CLI has loaded the app.
-        card = root / "no-db.img"
-        subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
-                        "--no-firmware", "-B", build, "-o", card, *extra], check=True)
-        steps = [r"wait boot complete; sleep 1; serial app czgit\n; sleep 1",
-                 f"shot {shots}/missing.png", "key ESC", "sleep 1",
-                 r"serial czgit log\n; wait Cannot open /sd/czgit.db"]
-        subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", build / "kernel8.img",
-                        "--sd", card, "--timeout", "25", "--run", "; ".join(steps)], check=True)
-        assert (shots / "missing.png").read_bytes() not in frames
     print("czgit: 12 patches match Git, CLI and 8 UI states passed")
 
     # Exercise the edge table with an imported history spanning pages.
@@ -117,7 +97,7 @@ with tempfile.TemporaryDirectory() as tmp:
     card = root / "large.img"
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{large}=czgit.db", *extra], check=True)
+                    "--extra", f"{large}=czgit.db"], check=True)
     steps = [r"wait boot complete; sleep 1; serial czgit log\n; wait " + base[:10],
              r"serial czgit diff " + base[:10] + r" main\n; wait [+]sample16",
              r"serial czgit filter-repo --path radio.c --invert-paths --force\n; wait Read-only v1 snapshot",

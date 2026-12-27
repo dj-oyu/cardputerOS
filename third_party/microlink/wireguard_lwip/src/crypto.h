@@ -13,12 +13,11 @@
 #define wireguard_blake2s_final(ctx,out) blake2s_final(ctx,out)
 #define wireguard_blake2s(out,outlen,key,keylen,in,inlen) blake2s(out,outlen,key,keylen,in,inlen)
 
-// X25519 IMPLEMENTATION
-#include "crypto/refc/x25519.h"
+// X25519, CHACHA20POLY1305: lib/crypto (PATCHES.md, 6)
+#include "x25519.h"
 #define wireguard_x25519(a,b,c)	x25519(a,b,c,1)
 
-// CHACHA20POLY1305 IMPLEMENTATION
-#include "crypto/refc/chacha20poly1305.h"
+#include "chacha20poly1305.h"
 #define wireguard_aead_encrypt(dst,src,srclen,ad,adlen,nonce,key) chacha20poly1305_encrypt(dst,src,srclen,ad,adlen,nonce,key)
 #define wireguard_aead_decrypt(dst,src,srclen,ad,adlen,nonce,key) chacha20poly1305_decrypt(dst,src,srclen,ad,adlen,nonce,key)
 #define wireguard_xaead_encrypt(dst,src,srclen,ad,adlen,nonce,key) xchacha20poly1305_encrypt(dst,src,srclen,ad,adlen,nonce,key)
@@ -95,8 +94,8 @@
 } while (0)
 
 
-void crypto_zero(void *dest, size_t len);
-bool crypto_equal(const void *a, const void *b, size_t size);
+#define crypto_zero(dest,len) cz_secure_zero(dest,len)
+#define crypto_equal(a,b,size) (cz_ct_memeq(a,b,size) != 0)
 
 #endif /* _CRYPTO_H_ */
 

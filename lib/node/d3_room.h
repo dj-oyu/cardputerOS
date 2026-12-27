@@ -1,6 +1,6 @@
 /* The face stays at LCD resolution. The light transport pass reads a half
  * size emissive image and four segments of the actual moving wire model. */
-#include <cz/pool.h>
+#include <cz/smp.h>
 
 enum { ROOM_W=D3_W/2, ROOM_H=D3_H/2, LIGHT_W=128,
        D3_STRIPS=3, D3_MARGIN=1+3+3,
@@ -197,15 +197,11 @@ typedef struct {
 /* The V3D calls stay on core 0. Start CPU units on the workers before
  * yielding to the submitter. Even a short polling pass can now overlap
  * useful work. No buffers are written by both sides. */
-static void d3_parallel(d3_frame_t *job,void (*unit)(void *,int))
-{
-    cz_pool_spec_t spec={.unit=unit,.ctx=job,.n=D3_STRIPS,.quiet=true};
-    if(cz_pool_run(&spec))for(int i=0;i<D3_STRIPS;i++)unit(job,i);
-}
+
 
 /* The image and each pair of receivers have separate output ranges.
  * Preserve the wire summation order within a receiver. */
-static void d3_prepare(void *opaque,int unit)
+static void d3_prepare(void *opaque,int unit,int core)
 {
     d3_frame_t *job=opaque;
     if(!unit){
@@ -256,7 +252,7 @@ static void d3_prepare(void *opaque,int unit)
     for(int k=28+pair*6;k<34+pair*6;k++)u[k]*=1+job->pulse;
 }
 
-static void d3_halo(void *opaque,int unit)
+static void d3_halo(void *opaque,int unit,int core)
 {
     d3_frame_t *job=opaque;
     int lo=job->lo>D3_MARGIN?job->lo-D3_MARGIN:0;
@@ -297,7 +293,7 @@ static inline u32 d3_expand(u32 c)
 
 /* Read-only lighting and halos, independent whole output rows. */
 enum { D3_BANDS=12 };
-static void d3_compose(void *opaque,int band)
+static void d3_compose(void *opaque,int band,int core)
 {
     u16 *dst=opaque;
     int first=D3_H*band/D3_BANDS,end=D3_H*(band+1)/D3_BANDS;
@@ -358,13 +354,13 @@ static void d3_illuminate(u16 *dst,const u16 *lines,int count,bool changed,float
 
     d3_frame_t job={.dst=dst,.lines=lines,.count=count,.retain=retain,.pulse=pulse,
                     .lo=ROOM_W/2,.hi=ROOM_W/2};
-    d3_parallel(&job,d3_prepare);
+    cz_parallel_for(D3_STRIPS,d3_prepare,&job);
     d3.uploaded=!cz_v3d_tex_write(d3.texture,0,0,0,ROOM_W,ROOM_H,d3.trail,ROOM_W);
     cz_sem_post(&d3.ready);
 #ifdef CZ_D3_PROFILE
     u64 before=cz_time_us();
 #endif
-    d3_parallel(&job,d3_halo);
+    cz_parallel_for(D3_STRIPS,d3_halo,&job);
 #ifdef CZ_D3_PROFILE
     u64 wait=cz_time_us();
     d3.cost[2]=(u32)(wait-before);
@@ -375,10 +371,7 @@ static void d3_illuminate(u16 *dst,const u16 *lines,int count,bool changed,float
     d3.cost[3]=(u32)(compose-wait);
 #endif
     if(!d3.ok)goto fail;
-    cz_pool_spec_t blend={.unit=d3_compose,.ctx=dst,.n=D3_BANDS};
-    if(cz_pool_run(&blend)){
-        for(int i=0;i<D3_BANDS;i++)d3_compose(dst,i);
-    }
+    cz_parallel_for(D3_BANDS,d3_compose,dst);
 #ifdef CZ_D3_PROFILE
     d3.cost[4]=(u32)(cz_time_us()-compose);
 #endif

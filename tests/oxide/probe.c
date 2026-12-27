@@ -3,7 +3,7 @@
 #include <cz/crypto.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
-#include <cz/pool.h>
+#include <cz/smp.h>
 #include <cz/proc.h>
 #include <cz/resident.h>
 #include <cz/tty.h>
@@ -175,15 +175,15 @@ static int run_go(void *arg)
     return result;
 }
 
-static void compute(void *arg, int i)
+static void compute(void *arg, int i, int core)
 {
     u32 *sums = arg;
     u32 x = i+1;
     for (int k=0; k<10000; k++) x = 1664525u*x + 1013904223u;
-    sums[cz_pool_core()] += x;
+    sums[core] += x;
 }
 
-/* QEMU regression: the owner must join both jobs even on a failed check. */
+/* QEMU regression: the owner must join the job even on a failed check. */
 static int test_park(void *arg)
 {
     return cz_res_park(arg, 0) ? 1 : 130;
@@ -192,48 +192,22 @@ static int test_park(void *arg)
 static int test_owner(void *arg)
 {
     cz_sem_t *ready = arg;
-    cz_resident_t r[3];
-    cz_res_status_t s[2] = {0};
-    cz_pool_stats_t before, live, after;
-    cz_pool_stats(&before);
-    int count = 0;
-    bool ok = false;
-    for (; count < 2; count++) {
-        if (cz_res_start(&r[count], test_park, &r[count])) goto done;
-        do cz_res_wait(&r[count], &s[count], -1);
-        while (s[count].state != CZ_RES_WAITING);
+    cz_resident_t r, second;
+    cz_res_status_t s = {0};
+    if (cz_res_start(&r, test_park, &r)) {
+        cz_sem_post(ready);
+        return 1;
     }
-    if (s[0].core == s[1].core || cz_res_start(r, test_park, r) != -CZ_EBUSY) goto done;
-    int rc = cz_res_start(&r[2], test_park, &r[2]);
-    if (!rc) {
-        cz_res_status_t extra = {0};
-        cz_res_signal(&r[2], CZ_RES_CANCEL);
-        while (extra.state != CZ_RES_EXITED) cz_res_wait(&r[2], &extra, -1);
-    }
-    if (rc != -CZ_EBUSY || cz_res_signal(r, CZ_RES_PAUSE)) goto done;
-    while (s[0].state != CZ_RES_PAUSED) cz_res_wait(r, s, -1);
-    u32 sums[CZ_POOL_CORES] = {0};
-    cz_pool_spec_t work = {.unit=compute, .ctx=sums, .n=8, .quiet=true};
-    if (cz_pool_run(&work) || !sums[6-s[0].core-s[1].core]) goto done;
-    cz_pool_stats(&live);
-    cz_sleep_ms(5);
-    cz_pool_stats(&after);
-    int a = s[0].core, b = s[1].core;
-    ok = after.jobs == before.jobs + 2 &&
-         after.res_pause_us[a] > live.res_pause_us[a] &&
-         after.res_wait_us[b] > live.res_wait_us[b] &&
-         after.busy_us[a] == live.busy_us[a] && after.busy_us[b] == live.busy_us[b];
-done:
+    while (s.state != CZ_RES_WAITING) cz_res_wait(&r, &s, -1);
+    u32 sums[CZ_MAX_CORES] = {0};
+    cz_parallel_for(512, compute, sums);
+    bool ok = cz_res_start(&r, test_park, &r) == -CZ_EBUSY &&
+              cz_res_start(&second, test_park, &second) == -CZ_EBUSY &&
+              !sums[s.core] && (sums[1] || sums[2]);
     cz_sem_post(ready);
-    for (int i = 0; i < count; i++) {
-        if (!ok) cz_res_signal(&r[i], CZ_RES_CANCEL);
-        while (s[i].state != CZ_RES_EXITED) cz_res_wait(&r[i], &s[i], -1);
-        ok = ok && s[i].result == 130;
-    }
-    cz_pool_stats(&after);
-    return !(ok && cz_proc_stopping() && after.jobs == before.jobs &&
-             after.res_pause_us[s[0].core] - before.res_pause_us[s[0].core] == s[0].paused_us &&
-             after.res_wait_us[s[1].core] - before.res_wait_us[s[1].core] == s[1].wait_us);
+    if (!ok) cz_res_signal(&r, CZ_RES_CANCEL);
+    while (s.state != CZ_RES_EXITED) cz_res_wait(&r, &s, -1);
+    return !(ok && cz_proc_stopping() && s.result == 130);
 }
 
 /* The process may return with a handle in tracked memory. The scheduler
@@ -314,9 +288,8 @@ static int exercise(u8 *base, const char *mode, bool preview)
     int rc = cz_res_start(&job,run_go,base);
     if (rc) return rc == -CZ_ECANCELED ? 130 : 1;
     bool stopped = false;
-    bool requested = false, paused = false, resumed = false;
-    u32 sums[CZ_POOL_CORES] = {0};
-    cz_pool_spec_t work = {.unit=compute,.ctx=sums,.n=128,.quiet=true};
+    bool requested = false;
+    u32 sums[CZ_MAX_CORES] = {0};
     int timeout = -1;
     for (;;) {
         /* Foreground Ctrl+C is polled by the shell. Process signals also
@@ -340,17 +313,12 @@ static int exercise(u8 *base, const char *mode, bool preview)
             cz_tty_puts(console,"G4 parser checkpoint\n");
 #endif
         }
-        if (!parsing && s.state == CZ_RES_RUNNING && s.reports && !requested) {
-            requested = true;
-            cz_res_signal(&job,CZ_RES_PAUSE);
-        } else if (s.state == CZ_RES_PAUSED && !paused) {
-            paused = true;
-            rc = cz_pool_run(&work);
-            cz_res_signal(&job,parked ? CZ_RES_CANCEL : CZ_RES_RESUME);
-        } else if (paused && s.state == CZ_RES_RUNNING && !resumed) {
-            resumed = true;
+        if (!parsing && s.reports && !requested) {
+            requested = true;               /* the other cores go on sharing work */
+            cz_parallel_for(512,compute,sums);
             if (cancel) cz_res_signal(&job,CZ_RES_CANCEL);
-            else if (!rc) rc = cz_pool_run(&work);
+        } else if (parked && requested && s.state == CZ_RES_WAITING) {
+            cz_res_signal(&job,CZ_RES_CANCEL);
         } else if (s.state == CZ_RES_WAITING) {
             if (!s.deadline_us) {
 #ifdef CZ_SELFTEST_ESBUILD
@@ -394,12 +362,11 @@ static int exercise(u8 *base, const char *mode, bool preview)
         return s.result;
     }
     unsigned mask = 0;
-    for (int i=0; i<CZ_POOL_CORES; i++) if (sums[i]) mask |= 1u<<i;
-    cz_tty_printf(console,"G35 core=%d irq=%u paused=%d resumed=%d compute=%x requests=%u yields=%u sleeps=%u exit=%d\n",
-                  s.core,s.irqs,paused,resumed,mask,requests,yields,sleeps,s.result);
-    return rc || !s.core || !s.irqs || !paused || resumed == parked || !requests ||
-           !mask || (mask & (1u | (1u<<s.core))) ||
-           (cancel || parked ? (s.result != 130 || yields >= 32) : (s.result || yields != 32 || !sleeps));
+    for (int i=0; i<CZ_MAX_CORES; i++) if (sums[i]) mask |= 1u<<i;
+    cz_tty_printf(console,"G35 core=%d compute=%x requests=%u yields=%u sleeps=%u exit=%d\n",
+                  s.core,mask,requests,yields,sleeps,s.result);
+    return rc || !s.core || !requests || !(mask & ~1u) || (mask & (1u<<s.core)) ||
+           (cancel || parked ? (s.result != 130 || (cancel && yields >= 32)) : (s.result || yields != 32 || !sleeps));
 }
 #endif
 
@@ -416,7 +383,7 @@ static void witness(void *arg)
 u64 cz_go_dispatch(u64 op, u64 arg)
 {
 #ifdef CZ_POOL_RESIDENT
-    if (cz_pool_core()) {
+    if (cz_res_on_worker()) {
         switch (op) {
 #ifdef PROBE_OUTPUT
 #ifdef CZ_SELFTEST_ESBUILD

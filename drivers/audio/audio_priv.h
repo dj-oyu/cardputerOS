@@ -2,10 +2,9 @@
  * (pv_audio.c, null_audio.c, hw_audio.c).  Not a public header.
  *
  * The core registers the single cz_audio_ops_t with the HAL and handles
- * everything that is backend independent: format conversion (resampling,
- * mono->stereo), UI beeps (mixed into a running stream or played on a short
- * internal stream), stream ownership and statistics.  Backends only move
- * frames in a format they declared native.                                 */
+ * everything that is backend independent: the streams and their mixing,
+ * format conversion (resampling, mono->stereo), UI beeps and statistics.
+ * Backends only move stereo frames at a rate they declared native.          */
 #pragma once
 #include <cz/types.h>
 #include <cz/audio_drv.h>
@@ -33,13 +32,25 @@ typedef struct audio_backend {
 
 void audio_core_register(const audio_backend_t *be);
 
+/* The codec's microphones (mic.c is the only caller, one stream at a time). */
+typedef struct audio_mic {
+    bool (*available)(int source);                       /* CZ_MIC_BUILTIN / HEADSET */
+    int  (*start)(int source, u32 rate, int gain_db);    /* returns the rate it runs at, or -CZ_E* */
+    int  (*read)(i16 *mono, size_t n, int timeout_ms);   /* waits for some; 0 on timeout */
+    u32  (*rate)(void);                                  /* now (playback may change it) */
+    void (*stop)(void);
+    void (*set_gain)(int db);
+    u32  (*overruns)(void);
+} audio_mic_t;
+void audio_mic_register(const audio_mic_t *be);
+
 /* backends' init hooks (called by core init in platform order) */
 int  audio_pv_init(void);
 int  audio_null_init(void);
 int  audio_hw_init(void);
 
-/* mix a pending UI beep into frames about to be queued (core, thread ctx) */
-void audio_core_mix_beep(i16 *frames, size_t n, int ch);
+/* cz_audio_tone() with a stream volume and CZ_AUDIO_STREAM_* flags (shell) */
+int  audio_core_tone(u32 freq, u32 ms, int amp_percent, int volume, u32 flags);
 
 #define AUDIO_TAG "audio"
 

@@ -49,7 +49,6 @@ with tempfile.TemporaryDirectory() as tmp:
     source.write_bytes(b"start();\nwait_rx();\nstop();\n")
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music",
                     "--no-firmware", "-B", build, "-o", card,
-                    "--extra", f"{build / 'apps' / 'czgit.app'}=apps/czgit.app",
                     "--extra", f"{root / 'empty'}=empty",
                     "--extra", f"{root / 'binary'}=binary",
                     "--extra", f"{root / 'notes'}=notes",

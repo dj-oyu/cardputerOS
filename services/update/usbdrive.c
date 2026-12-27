@@ -79,7 +79,7 @@ static int end_session(int reason)
     if (UPD_HAVE(cz_pm_release))
         cz_pm_release(CZ_PM_HOLD_CPU);
     static const char *const why[] = { "", "ejected by the PC", "cable disconnected", "stopped", "USB error" };
-    CZ_LOGI(TAG, "session ended (%s): read %llu KB, written %llu KB; /sd %s", why[reason],
+    CZ_LOGI(TAG, "session ended (%s): read %llu KiB, written %llu KiB; /sd %s", why[reason],
             (unsigned long long)(g.read_bytes >> 10), (unsigned long long)(g.write_bytes >> 10),
             g.remount ? "NOT mounted" : "mounted");
     changed();

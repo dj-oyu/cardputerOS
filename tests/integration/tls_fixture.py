@@ -29,6 +29,14 @@ def credentials(pair):
                                       serialization.NoEncryption()).decode()}
 
 
+def revoke(ca, leaf):
+    revoked = (x509.RevokedCertificateBuilder().serial_number(leaf[0].serial_number)
+               .revocation_date(now - day).build())
+    return (x509.CertificateRevocationListBuilder().issuer_name(ca[0].subject)
+            .last_update(now - day).next_update(now + day).add_revoked_certificate(revoked)
+            .sign(ca[1], hashes.SHA256())).public_bytes(pem)
+
+
 def rotation(sd, public_bundle=None):
     import json
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -45,12 +53,7 @@ def rotation(sd, public_bundle=None):
     (sd / "other.pem").write_bytes(other[0].public_bytes(pem))
     (sd / "good.pem").write_bytes(ca[0].public_bytes(pem))
     (sd / "bad.pem").write_text("invalid")
-    revoked = (x509.RevokedCertificateBuilder().serial_number(leaf[0].serial_number)
-               .revocation_date(now - day).build())
-    crl = (x509.CertificateRevocationListBuilder().issuer_name(ca[0].subject)
-           .last_update(now - day).next_update(now + day).add_revoked_certificate(revoked)
-           .sign(ca[1], hashes.SHA256()))
-    (sd / "revoked.crl").write_bytes(crl.public_bytes(pem))
+    (sd / "revoked.crl").write_bytes(revoke(ca, leaf))
     js = """
 import tls from "node:tls";
 import {setTimeout as sleep} from "node:timers/promises";
@@ -103,6 +106,52 @@ if (ticks) console.log("rotation-ok");
     js = js.replace("RSA_PAIR", json.dumps(credentials(rsa_leaf))).replace(
         "PRIVATE_CA", json.dumps(other[0].public_bytes(pem).decode()))
     (sd / "probe.js").write_text(js)
+
+
+def system_roots(sd, certs):
+    """Without ca.pem, node trusts the system's certificates (certs/); a ca.pem replaces them."""
+    import json
+    ca = issue("System CA")
+    leaf = issue("localhost", ca)
+    (certs / "test-ca.pem").write_bytes(ca[0].public_bytes(pem))
+    (sd / "system.crl").write_bytes(revoke(ca, leaf))
+    (sd / "system-roots.js").write_text("""
+import https from "node:https";
+import fs from "node:fs/promises";
+const root="/sd/tools/node/";
+const agent=new https.Agent({keepAlive:true});
+const listen=server=>new Promise(ok=>server.listen(0,()=>ok(server)));
+const system=await listen(https.createServer({...PAIR,keepAliveTimeout:30000},(req,res)=>res.end("ok")));
+const other=await listen(https.createServer({},(req,res)=>res.end("ok")));
+const get=server=>new Promise(ok=>{
+    const req=https.get({host:"localhost",port:server.address().port,agent},res=>{
+        res.on("data",()=>{});
+        res.on("end",()=>setTimeout(()=>ok(req.reusedSocket?"reused":"new"),50));
+    });
+    req.on("error",e=>ok(e.code));
+});
+const expect=async(what,server,want)=>{
+    const got=await get(server);
+    if(got!==want)throw Error(what+": "+got);
+};
+await expect("own list only",system,"CERT_UNTRUSTED");
+await expect("own list",other,"new");
+await fs.rename(root+"ca.pem",root+"ca.off");
+try{
+    await expect("system list",system,"new");
+    await expect("system list, kept",system,"reused");
+    await expect("not in the system list",other,"CERT_UNTRUSTED");
+    await fs.rename(root+"system.crl",root+"ca.crl");
+    await expect("revoked, kept connection",system,"CERT_REVOKED");
+    await fs.rename(root+"ca.crl",root+"system.crl");
+    await expect("no longer revoked",system,"new");
+}finally{ await fs.rename(root+"ca.off",root+"ca.pem"); }
+await expect("own list again, kept connection",system,"CERT_UNTRUSTED");
+agent.destroy();
+system.close();
+other.close();
+console.log("system-roots-ok");
+""".replace("PAIR", json.dumps(credentials(leaf))))
 
 
 def rotation_steps():

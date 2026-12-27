@@ -1,10 +1,10 @@
-// The lit torus of the V3D benchmark (userapps/v3d_bench, scene 4) as a sketch:
+// The lit torus of the V3D benchmark (apps/v3dbench, scene 4) as a sketch:
 // 672 triangles, every vertex computed in each frame.  F5 shows the cost.
 #define PI 3.14159265f
 #define SEG_U 24
 #define SEG_V 14
 
-const int order[6] = {0, 1, 2, 0, 2, 3};
+const int order[6] = {0, 2, 1, 0, 3, 2};     // counter-clockwise from outside
 
 void torus_pt(float u, float v, float R, float r, float *p, float *n, float *c)
 {

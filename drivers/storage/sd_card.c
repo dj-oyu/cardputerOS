@@ -46,6 +46,11 @@ typedef struct {
     cz_blockdev_t bdev;
     u64  rd_blocks, wr_blocks;
     u32  rd_reqs, wr_reqs, errors, retries, reinits, hits, misses;
+    u32  gen;                   /* cz_sd_media_gen(): ++ when a card comes or goes  */
+    u32  insertion;             /* ++ in sd_bringup                                  */
+    u64  seen_ms;               /* when the card last answered                       */
+    bool table_dirty;           /* something wrote outside the partitions           */
+    void (*lost_cb)(void);
 } sd_card_t;
 
 static sd_card_t card;
@@ -297,6 +302,51 @@ static int card_identify(void)
     return 0;
 }
 
+/* ---------------------------------------------------------------- removal
+ * The slot's detect switch is not connected (docs/HARDWARE.md), so a missing
+ * card shows only in commands that get no answer.  A card that was out, even
+ * for a moment, has lost its RCA and its state: CMD13 to the old RCA stays
+ * unanswered although a card is there.  That counts as removed too, because
+ * the card may have been written elsewhere meanwhile and everything cached
+ * about its file system may be wrong.  A card that does answer, but whose
+ * transfers fail, never left: it gets the usual retries.                    */
+static bool card_answers(void)
+{
+    sd_host_t *h = &card.host;
+    for (int i = 0; i < 4; i++) {
+        if (i == 2) {
+            h->ops->reset_lines(h);
+            if (h->clock > 25000000)
+                h->ops->set_clock(h, 25000000);
+        }
+        u32 st;
+        if (cmd(13, card.rca << 16, SD_RSP_R1, &st) != -CZ_ETIMEDOUT) {
+            card.seen_ms = cz_time_ms();
+            return true;                    /* also a garbled answer is an answer */
+        }
+        cz_delay_us(50);
+    }
+    return false;
+}
+
+static void card_lost(void)
+{
+    if (!card.present && !card.host.ops)
+        return;
+    CZ_LOGW(TAG, "the SD card does not answer: removed");
+    card.present = false;
+    card.gen++;
+    card.host.ops->shutdown(&card.host);
+    card.host.ops = NULL;
+    card.host.use_dma = false;
+    sd_dma_restore();
+    cache_clear();
+    card.table_dirty = false;
+    sd_blk_hide();
+    if (card.lost_cb)
+        card.lost_cb();
+}
+
 /* ---------------------------------------------------------------- transfers */
 static int xfer_once(u64 lba, u32 count, void *buf, bool write)
 {
@@ -317,6 +367,8 @@ static int xfer_once(u64 lba, u32 count, void *buf, bool write)
     }
     if (r) {
         h->ops->reset_lines(h);
+        if (!card_answers())
+            return -CZ_ENODEV;
         (void)cmd(12, 0, SD_RSP_R1B, NULL);
     }
     if (write || r) {
@@ -345,6 +397,10 @@ static int sd_rw(u64 lba, u32 count, void *buf, bool write)
             if (r == 0)
                 break;
             card.errors++;
+            if (r == -CZ_ENODEV) {
+                card_lost();
+                return r;
+            }
             if (attempt >= 3)
                 break;
             card.retries++;
@@ -356,9 +412,11 @@ static int sd_rw(u64 lba, u32 count, void *buf, bool write)
                     h->ops->set_clock(h, 25000000);     /* and a slower clock */
             } else if (attempt == 2) {
                 card.reinits++;
-                if (card_identify() != 0) {
-                    r = -CZ_EIO;
-                    break;
+                u32 cid[4];
+                memcpy(cid, card.cid, sizeof(cid));
+                if (card_identify() != 0 || memcmp(cid, card.cid, sizeof(cid)) != 0) {
+                    card_lost();                        /* none, or another one */
+                    return -CZ_ENODEV;
                 }
             }
         }
@@ -376,9 +434,24 @@ static int sd_rw(u64 lba, u32 count, void *buf, bool write)
         p += (size_t)n * 512;
         count -= n;
     }
-    if (card.host.ops)
-        h->ops->gate(h, false);
+    h->ops->gate(h, false);
+    if (r == 0)
+        card.seen_ms = cz_time_ms();
     return r;
+}
+
+/* Before old data from the cache is handed out as the card's: is it still there? */
+static bool still_there(u32 max_age_ms)
+{
+    if (!card.present || cz_time_ms() - card.seen_ms < max_age_ms)
+        return card.present;
+    card.host.ops->gate(&card.host, true);
+    if (card_answers()) {
+        card.host.ops->gate(&card.host, false);
+        return true;
+    }
+    card_lost();
+    return false;
 }
 
 /* ---------------------------------------------------------------- block device */
@@ -407,7 +480,9 @@ static int bdev_read(cz_blockdev_t *d, u64 lba, u32 count, void *buf)
         for (u32 i = 0; i < count; i++) sample.lbas[offset/512+i] = lba+i;
     }
 #endif
-    if (count == 1 && cache_get(lba, buf)) {
+    if (!still_there(CZ_SD_TRUST_MS)) {
+        r = -CZ_ENODEV;
+    } else if (count == 1 && cache_get(lba, buf)) {
         card.hits++;
     } else {
         if (count == 1)
@@ -428,6 +503,8 @@ static int bdev_write(cz_blockdev_t *d, u64 lba, u32 count, const void *buf)
     cz_mutex_lock(&card.lock);
     int r = sd_rw(lba, count, (void *)buf, true);
     cache_update(lba, count, buf, r != 0);
+    if (!sd_blk_inside(lba, count))
+        card.table_dirty = true;
     cz_mutex_unlock(&card.lock);
     return r;
 }
@@ -458,6 +535,9 @@ static int sd_bringup(int ctrl)
         return r;
     }
     card.bdev.num_blocks = card.blocks;
+    card.gen++;
+    card.insertion++;
+    card.table_dirty = false;
     card.host.ops->gate(&card.host, false);
     char pnm[6];
     for (int i = 0; i < 5; i++) {
@@ -491,10 +571,14 @@ static int sd_driver_init(void)
         CZ_LOGW(TAG, "no SD card (%d)", r);
         return 0;
     }
-    sd_blk_publish(&card.bdev);
+    bool changed;
+    sd_blk_publish(&card.bdev, &changed);
     return 0;
 }
 CZ_INIT(sd_driver_init, CZ_INIT_DRIVER);
+#ifdef CZ_HOST_TEST
+void cz__sd_host_init(void) { sd_driver_init(); }
+#endif
 
 /* ---------------------------------------------------------------- public API */
 int cz_sd_reinit(int ctrl)
@@ -509,13 +593,28 @@ int cz_sd_reinit(int ctrl)
     cz_mutex_lock(&card.lock);
     if (card.host.ops)
         card.host.ops->shutdown(&card.host);
+    if (card.present)
+        card.gen++;
     card.present = false;
+    sd_blk_hide();
     int r = sd_bringup(ctrl);
+    bool changed;
     if (r)
         card.host.ops = NULL;
+    else
+        sd_blk_publish(&card.bdev, &changed);
     cz_mutex_unlock(&card.lock);
-    if (r == 0)
-        sd_blk_publish(&card.bdev);
+    return r;
+}
+
+u32 cz_sd_media_gen(void) { return card.gen; }
+void cz_sd_on_removed(void (*fn)(void)) { card.lost_cb = fn; }
+
+int cz_sd_check(u32 max_age_ms)
+{
+    cz_mutex_lock(&card.lock);
+    int r = still_there(max_age_ms) ? 0 : -CZ_ENODEV;
+    cz_mutex_unlock(&card.lock);
     return r;
 }
 
@@ -531,6 +630,14 @@ void cz_sd_cache_flush(void)
 {
     cz_mutex_lock(&card.lock);
     cache_clear();
+    if (card.present && card.table_dirty) {
+        /* the PC may have partitioned the card anew */
+        bool changed;
+        card.table_dirty = false;
+        sd_blk_publish(&card.bdev, &changed);
+        if (changed)
+            card.gen++;
+    }
     cz_mutex_unlock(&card.lock);
 }
 
@@ -570,6 +677,7 @@ int cz_sd_info(cz_sd_info_t *o)
     o->reinits = card.reinits;
     o->cache_hits = card.hits;
     o->cache_misses = card.misses;
+    o->insertion = card.insertion;
     return 0;
 }
 

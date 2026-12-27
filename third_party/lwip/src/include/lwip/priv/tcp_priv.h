@@ -164,6 +164,27 @@ err_t            tcp_process_refused_data(struct tcp_pcb *pcb);
   (((TCPH_FLAGS((seg)->tcphdr) & TCP_FIN) != 0) && ((seg)->len < (pcb)->snd_wnd_max) && \
    (lwip_ntohl((seg)->tcphdr->seqno) - (pcb)->lastack + (seg)->len + 1 > (pcb)->snd_wnd))
 
+/* CardputerOS patch (tcp_in.c tcp_parseopt / tcp_receive, tcp.h cz_sack_high):
+ * the SACK option (RFC 2018). An ACK whose SACK blocks cover data above its
+ * acknowledgment number that the peer had not SACKed before counts as a
+ * duplicate ACK even when it carries data or a new window (RFC 6675 "DupAck").
+ * Upstream counts only empty ACKs with the same window, so against a peer
+ * that is sending data of its own (an echo, an SSH session) every duplicate
+ * ACK is piggybacked and a lost segment waits for the retransmission timeout
+ * (~1 s) instead of a fast retransmit. Blocks the peer only repeats (it puts
+ * them in every segment it sends) do not count: counting them inflated the
+ * congestion window in fast recovery and caused more losses. */
+#define LWIP_TCP_OPT_SACK       5
+/* CardputerOS patch (tcp_in.c tcp_receive, tcp_out.c tcp_rexmit_fast, tcp.h
+ * cz_recover): NewReno (RFC 6582). A partial ACK in fast recovery resends the
+ * next unacknowledged segment at once and recovery goes on until everything
+ * sent before the fast retransmit is acknowledged. Upstream leaves recovery on
+ * the first new ACK, so a second loss in the same window waited for three new
+ * duplicate ACKs or the retransmission timeout. */
+/* CardputerOS patch (tcp.c, tcp_out.c, tcp_in.c): retransmissions, for
+ * `netstat -s` (fast retransmits include the NewReno ones) */
+extern u32_t cz_tcp_fast_rexmits, cz_tcp_rto_rexmits;
+
 /** Flags used on input processing, not on pcb->flags
 */
 #define TF_RESET     (u8_t)0x08U   /* Connection was reset. */

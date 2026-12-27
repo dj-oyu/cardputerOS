@@ -401,6 +401,27 @@ static void test_join(void)
     cyw_join_event(&j, &e);
     e = ev_of(CYW_E_SET_SSID, CYW_E_STATUS_FAIL, 0, 0);
     CHECK_EQ(cyw_join_event(&j, &e), -CZ_EAUTH);
+    /* no answer to the 802.11 authentication: not a password problem ... */
+    cyw_join_start(&j, true);
+    e = ev_of(CYW_E_AUTH, CYW_E_STATUS_TIMEOUT, 0, 0);
+    CHECK_EQ(cyw_join_event(&j, &e), 0);
+    e = ev_of(CYW_E_SET_SSID, CYW_E_STATUS_FAIL, 0, 0);
+    CHECK_EQ(cyw_join_event(&j, &e), -CZ_EHOSTUNREACH);
+    /* ... unless it is SAE (WPA3), whose authentication checks the password */
+    cyw_join_start(&j, true);
+    j.sae = true;
+    e = ev_of(CYW_E_AUTH, CYW_E_STATUS_TIMEOUT, 0, 0);
+    cyw_join_event(&j, &e);
+    e = ev_of(CYW_E_SET_SSID, CYW_E_STATUS_FAIL, 0, 0);
+    CHECK_EQ(cyw_join_event(&j, &e), -CZ_EAUTH);
+    /* a timeout, then an answer: joins as usual */
+    cyw_join_start(&j, false);
+    e = ev_of(CYW_E_AUTH, CYW_E_STATUS_TIMEOUT, 0, 0);
+    cyw_join_event(&j, &e);
+    e = ev_of(CYW_E_AUTH, 0, 0, 0);
+    cyw_join_event(&j, &e);
+    e = ev_of(CYW_E_LINK, 0, 0, 1);
+    CHECK_EQ(cyw_join_event(&j, &e), 1);
     /* auth failure followed by success is forgiven */
     cyw_join_start(&j, false);
     e = ev_of(CYW_E_AUTH, CYW_E_STATUS_FAIL, 0, 0);

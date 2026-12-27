@@ -161,169 +161,6 @@ static void hsalsa20(uint8_t *out, const uint8_t *nonce, const uint8_t *key) {
 }
 
 /* ============================================================================
- * Poly1305 MAC (radix 2^26 implementation)
- * ========================================================================== */
-
-/*
- * Poly1305 using radix-2^26 representation for efficient computation.
- * The 130-bit accumulator h and 128-bit key r are stored in 5 x 26-bit limbs.
- * Reference: https://cr.yp.to/mac/poly1305-20050329.pdf
- */
-
-typedef struct {
-    uint32_t r[5];      /* r in radix-2^26 (clamped key) */
-    uint32_t h[5];      /* accumulator in radix-2^26 */
-    uint32_t pad[4];    /* pad = key[16..31] in 32-bit words */
-} poly1305_state;
-
-static void poly1305_init(poly1305_state *st, const uint8_t *key) {
-    uint32_t t0, t1, t2, t3;
-
-    /* Load first 16 bytes of key into 32-bit words */
-    t0 = load32_le(key + 0);
-    t1 = load32_le(key + 4);
-    t2 = load32_le(key + 8);
-    t3 = load32_le(key + 12);
-
-    /* Convert to radix-2^26 with clamping
-     * Poly1305 requires certain bits to be 0:
-     * - Top 4 bits of r[1], r[2], r[3], r[4] must be 0
-     * - Bottom 2 bits of r[1], r[2], r[3] must be 0
-     */
-    st->r[0] = t0 & 0x3ffffff;
-    st->r[1] = ((t0 >> 26) | (t1 << 6)) & 0x3ffff03;
-    st->r[2] = ((t1 >> 20) | (t2 << 12)) & 0x3ffc0ff;
-    st->r[3] = ((t2 >> 14) | (t3 << 18)) & 0x3f03fff;
-    st->r[4] = (t3 >> 8) & 0x00fffff;
-
-    /* Initialize accumulator to 0 */
-    st->h[0] = st->h[1] = st->h[2] = st->h[3] = st->h[4] = 0;
-
-    /* Load pad (second 16 bytes of key) */
-    st->pad[0] = load32_le(key + 16);
-    st->pad[1] = load32_le(key + 20);
-    st->pad[2] = load32_le(key + 24);
-    st->pad[3] = load32_le(key + 28);
-}
-
-static void poly1305_blocks(poly1305_state *st, const uint8_t *m, size_t len, int final) {
-    uint32_t hibit = final ? 0 : (1 << 24);  /* 2^128 bit for non-final blocks */
-    uint32_t r0 = st->r[0], r1 = st->r[1], r2 = st->r[2], r3 = st->r[3], r4 = st->r[4];
-    uint32_t s1 = r1 * 5, s2 = r2 * 5, s3 = r3 * 5, s4 = r4 * 5;
-    uint32_t h0 = st->h[0], h1 = st->h[1], h2 = st->h[2], h3 = st->h[3], h4 = st->h[4];
-    uint64_t d0, d1, d2, d3, d4;
-    uint32_t c;
-
-    while (len >= 16) {
-        /* Add message block to accumulator (convert to radix-2^26) */
-        h0 += load32_le(m + 0) & 0x3ffffff;
-        h1 += (load32_le(m + 3) >> 2) & 0x3ffffff;
-        h2 += (load32_le(m + 6) >> 4) & 0x3ffffff;
-        h3 += (load32_le(m + 9) >> 6) & 0x3ffffff;
-        h4 += (load32_le(m + 12) >> 8) | hibit;
-
-        /* h = h * r mod 2^130-5 (schoolbook multiplication with modular reduction) */
-        d0 = ((uint64_t)h0 * r0) + ((uint64_t)h1 * s4) + ((uint64_t)h2 * s3) + ((uint64_t)h3 * s2) + ((uint64_t)h4 * s1);
-        d1 = ((uint64_t)h0 * r1) + ((uint64_t)h1 * r0) + ((uint64_t)h2 * s4) + ((uint64_t)h3 * s3) + ((uint64_t)h4 * s2);
-        d2 = ((uint64_t)h0 * r2) + ((uint64_t)h1 * r1) + ((uint64_t)h2 * r0) + ((uint64_t)h3 * s4) + ((uint64_t)h4 * s3);
-        d3 = ((uint64_t)h0 * r3) + ((uint64_t)h1 * r2) + ((uint64_t)h2 * r1) + ((uint64_t)h3 * r0) + ((uint64_t)h4 * s4);
-        d4 = ((uint64_t)h0 * r4) + ((uint64_t)h1 * r3) + ((uint64_t)h2 * r2) + ((uint64_t)h3 * r1) + ((uint64_t)h4 * r0);
-
-        /* Partial carry propagation */
-        c = (uint32_t)(d0 >> 26); h0 = (uint32_t)d0 & 0x3ffffff;
-        d1 += c; c = (uint32_t)(d1 >> 26); h1 = (uint32_t)d1 & 0x3ffffff;
-        d2 += c; c = (uint32_t)(d2 >> 26); h2 = (uint32_t)d2 & 0x3ffffff;
-        d3 += c; c = (uint32_t)(d3 >> 26); h3 = (uint32_t)d3 & 0x3ffffff;
-        d4 += c; c = (uint32_t)(d4 >> 26); h4 = (uint32_t)d4 & 0x3ffffff;
-        h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff;
-        h1 += c;
-
-        m += 16;
-        len -= 16;
-    }
-
-    st->h[0] = h0; st->h[1] = h1; st->h[2] = h2; st->h[3] = h3; st->h[4] = h4;
-}
-
-static void poly1305_finish(poly1305_state *st, uint8_t *mac) {
-    uint32_t h0 = st->h[0], h1 = st->h[1], h2 = st->h[2], h3 = st->h[3], h4 = st->h[4];
-    uint32_t c, g0, g1, g2, g3, g4, mask;
-    uint64_t f;
-
-    /* Fully carry h */
-    c = h1 >> 26; h1 &= 0x3ffffff;
-    h2 += c; c = h2 >> 26; h2 &= 0x3ffffff;
-    h3 += c; c = h3 >> 26; h3 &= 0x3ffffff;
-    h4 += c; c = h4 >> 26; h4 &= 0x3ffffff;
-    h0 += c * 5; c = h0 >> 26; h0 &= 0x3ffffff;
-    h1 += c;
-
-    /* Compute h - p = h + -p = h + (2^130 - 5 - 2^130) = h - (2^130 - 5) */
-    /* We add 5 and check for overflow to determine if h >= p */
-    g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3ffffff;
-    g1 = h1 + c; c = g1 >> 26; g1 &= 0x3ffffff;
-    g2 = h2 + c; c = g2 >> 26; g2 &= 0x3ffffff;
-    g3 = h3 + c; c = g3 >> 26; g3 &= 0x3ffffff;
-    g4 = h4 + c - (1 << 26);
-
-    /* If h >= p, use h - p (which is g), else use h
-     * g4 will have bit 31 set if there was no overflow (h < p) */
-    mask = (g4 >> 31) - 1;  /* 0xffffffff if h >= p, 0x00000000 if h < p */
-    g0 &= mask; g1 &= mask; g2 &= mask; g3 &= mask; g4 &= mask;
-    mask = ~mask;
-    h0 = (h0 & mask) | g0;
-    h1 = (h1 & mask) | g1;
-    h2 = (h2 & mask) | g2;
-    h3 = (h3 & mask) | g3;
-    h4 = (h4 & mask) | g4;
-
-    /* Convert from radix-2^26 to radix-2^32 */
-    h0 = ((h0) | (h1 << 26)) & 0xffffffff;
-    h1 = ((h1 >> 6) | (h2 << 20)) & 0xffffffff;
-    h2 = ((h2 >> 12) | (h3 << 14)) & 0xffffffff;
-    h3 = ((h3 >> 18) | (h4 << 8)) & 0xffffffff;
-
-    /* mac = (h + pad) mod 2^128 */
-    f = (uint64_t)h0 + st->pad[0]; h0 = (uint32_t)f;
-    f = (uint64_t)h1 + st->pad[1] + (f >> 32); h1 = (uint32_t)f;
-    f = (uint64_t)h2 + st->pad[2] + (f >> 32); h2 = (uint32_t)f;
-    f = (uint64_t)h3 + st->pad[3] + (f >> 32); h3 = (uint32_t)f;
-
-    store32_le(mac, h0);
-    store32_le(mac + 4, h1);
-    store32_le(mac + 8, h2);
-    store32_le(mac + 12, h3);
-}
-
-static void poly1305(uint8_t *mac, const uint8_t *m, size_t len, const uint8_t *key) {
-    poly1305_state st;
-    uint8_t final_block[16];
-
-    poly1305_init(&st, key);
-
-    /* Process full 16-byte blocks */
-    if (len >= 16) {
-        size_t full_blocks = len & ~15UL;
-        poly1305_blocks(&st, m, full_blocks, 0);
-        m += full_blocks;
-        len -= full_blocks;
-    }
-
-    /* Process final partial block with padding */
-    if (len > 0) {
-        memset(final_block, 0, 16);
-        memcpy(final_block, m, len);
-        final_block[len] = 1;  /* 10* padding */
-        poly1305_blocks(&st, final_block, 16, 1);
-    }
-
-    poly1305_finish(&st, mac);
-
-    /* Clear sensitive state */
-    memset(&st, 0, sizeof(st));
-}
-
-/* ============================================================================
  * NaCl Box (secretbox with X25519 key agreement)
  * ========================================================================== */
 
@@ -413,7 +250,7 @@ static int secretbox(uint8_t *ciphertext,
     }
 
     /* Compute MAC over ciphertext */
-    poly1305(ciphertext, ciphertext + NACL_BOX_MACBYTES, plaintext_len, poly_key);
+    cz_poly1305(ciphertext, ciphertext + NACL_BOX_MACBYTES, plaintext_len, poly_key);
 
     /* Clear sensitive data */
     memset(poly_key, 0, sizeof(poly_key));
@@ -543,15 +380,6 @@ int nacl_box(uint8_t *ciphertext,
     return ret;
 }
 
-/* Constant-time comparison */
-static int verify16(const uint8_t *x, const uint8_t *y) {
-    uint32_t diff = 0;
-    for (int i = 0; i < 16; i++) {
-        diff |= x[i] ^ y[i];
-    }
-    return (1 & ((diff - 1) >> 8)) - 1;  /* 0 if equal, -1 if different */
-}
-
 /* XSalsa20-Poly1305 secretbox_open (decryption)
  *
  * Verifies MAC, then decrypts.
@@ -601,9 +429,9 @@ static int secretbox_open(uint8_t *plaintext,
     memcpy(poly_key, block0, 32);
 
     /* Verify MAC (ciphertext starts after MAC) */
-    poly1305(computed_mac, ciphertext + NACL_BOX_MACBYTES, plaintext_len, poly_key);
+    cz_poly1305(computed_mac, ciphertext + NACL_BOX_MACBYTES, plaintext_len, poly_key);
 
-    if (verify16(computed_mac, ciphertext) != 0) {
+    if (!cz_ct_memeq(computed_mac, ciphertext, 16)) {
         memset(poly_key, 0, sizeof(poly_key));
         memset(subkey, 0, sizeof(subkey));
         memset(block0, 0, sizeof(block0));

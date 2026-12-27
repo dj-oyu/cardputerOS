@@ -26,6 +26,20 @@ const char *cz_build_id(void)
     return id;
 }
 
+/* "owner/repo" of the GitHub repository the build came from: tools/build.py
+ * writes it after "CZUPDREPO=" after every link (from $CZ_UPDATE_REPO,
+ * $GITHUB_REPOSITORY in CI, or the git remote "origin"), so that a build
+ * looks for online updates where it was made (a fork in its fork). */
+__attribute__((used, aligned(8))) const char cz_update_repo_marker[80] = "CZUPDREPO=";
+
+const char *cz_update_repo(void)
+{
+    const char *p = cz_update_repo_marker;
+    __asm__("" : "+r"(p));
+    p += 10;
+    return memchr(p, 0, 70) ? p : "";
+}
+
 const char *cz_os_version(void)
 {
     static char v[33];

@@ -619,6 +619,37 @@ void sh_ledit_start(sh_ledit_t *e)
     }
 }
 
+/* The terminal has another width.  A narrower one wrapped the line that was
+ * drawn (ours, and most others, break lines again): go to its first row and
+ * clear from there; the next refresh draws it. */
+void sh_ledit_resize(sh_ledit_t *e, int cols)
+{
+    if (cols <= 0 || cols == e->cols)
+        return;
+    if (!(e->flags & SH_LE_NOECHO)) {
+        int at = e->plen + cols_between(e->buf, 0, e->pos) - e->scroll;
+        if (at > 0 && e->pos == e->len)
+            at--;                            /* behind the last character: still on its row */
+        if (at >= cols) {
+            char tmp[24];
+            int n = snprintf(tmp, sizeof(tmp), "\x1b[%dA\r\x1b[J", at / cols);
+            out(e, tmp, (size_t)n);
+        } else {
+            outs(e, "\r\x1b[J");
+        }
+    }
+    e->cols = cols;
+    refresh(e);
+}
+
+void sh_ledit_hide(sh_ledit_t *e)
+{
+    outs(e, "\r\x1b[K");
+    out_flush(e);
+}
+
+void sh_ledit_show(sh_ledit_t *e) { sh_ledit_start(e); }
+
 void sh_ledit_done(sh_ledit_t *e)
 {
     free(e->saved);

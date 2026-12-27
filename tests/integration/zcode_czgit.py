@@ -16,8 +16,7 @@ shots.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(dir=build) as tmp:
     card = Path(tmp) / "zgit.img"
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
-                    "-B", build, "-o", card, "--extra", "lib/node/sd=tools/node",
-                    "--extra", f"{build}/apps/czgit.app=apps/czgit.app"], check=True)
+                    "-B", build, "-o", card, "--extra", "lib/node/sd=tools/node"], check=True)
     steps = ["wait boot complete", "sleep 1"]
     for cmd in ["czgit init", "czgit checkout main radio", "cd /wt/radio",
                 "echo console.log(42) > app.js", "czgit add app.js", "czgit commit -m base",

@@ -21,21 +21,16 @@ struct cz_ctx {
 void cz_arch_switch(struct cz_ctx *from, struct cz_ctx *to);
 void cz_arch_thread_start(void);
 void cz_mmu_init(void);
+const u64 *cz_mmu_kernel_l1(void);           /* entries 0 and 1 go into every user space (uspace.c) */
 /* Apply the RAM layout found by cz_platform_detect(): on hardware map the RAM
  * above the DMA pool cacheable (extra heap); unmap 0x20000000-0x3F000000
  * (no RAM there) so wild pointers fault. */
 void cz_mmu_apply_layout(void);
+/* Start the parked cores 1-3 at entry: writes the firmware's spin table (page 0). */
+void cz_mmu_release_cores(uintptr_t table, u64 entry);
 void cz_irq_dispatch(void);
-void cz_fiq_dispatch(void);
+void cz_fiq_dispatch(struct cz_regs *r);
 void cz_exception_fatal(struct cz_regs *r, int kind);
-/* Core 0 reports an exception taken on worker core `core` and panics. */
-void cz_exception_fatal_core(struct cz_regs *r, int core);
-
-/* Worker cores (kernel/core/smp.c, boot.S).  boot.S reads this with the MMU off. */
-struct cz_smp_boot { u64 mair, tcr, ttbr0, sctlr; };
-/* Point the firmware's spin table entries of cores 1..ncores-1 at entry and
- * wake them. */
-void cz_mmu_release_cores(u64 entry, int ncores);
 
 /* kernel/core internal */
 void cz_console_init(void);
@@ -64,27 +59,36 @@ void cz_dtb_scan(u64 dtb);
 void cz_dtb_feed_entropy(void);
 /* RAM size reported by the firmware (0 if the mailbox failed). */
 uintptr_t cz_arm_ram_size(void);
+/* Guard against code that never yields (kernel/core/guard.c, sched.c) */
+extern volatile u32 cz__progress;             /* cz_yield() and scheduler entries */
+void cz_guard_init(void);
+void cz__guard_arm(u32 ms);                   /* the next check in ms (IRQs masked) */
+void cz__guard_off(void);                     /* the CPU goes idle */
+void cz__guard_fiq(struct cz_regs *r);
+bool cz__thread_is_hog(void);                 /* the current thread is an app that does not yield */
+void cz_dump_regs(const struct cz_regs *r);   /* exceptions.c */
+/* Worker cores (kernel/core/smp.c).  smp_panic and smp_fault return on core 0
+ * and never on a worker, where core 0 panics instead. */
+void cz__smp_panic(const char *fmt, __builtin_va_list ap);
+void cz__smp_fault(const struct cz_regs *r, const char *what);
+void cz__smp_stop(void);
+void cz__core0_only(const char *what);        /* panics on a worker core */
 /* panic screen (kernel/core/panic.c) */
 void cz__panic_screen(const char *msg, const char *thread);
 int  cz__display_panic_flush(const u16 *fb);   /* kernel/hal */
 /* Boot stacks (linker): 4 x 64 KiB.  Layout from __stack_bottom:
- *   +0x00000..+0x1E000  worker cores 1-3, 0xA000 each: exception stack
- *                       (0x2000), canary, thread stack (kernel/core/smp.c)
- *   +0x1E000..+0x20000  unused
+ *   +0x00000..+0x1E000  worker cores 1-3 (smp_layout.h)
  *   +0x20000..+0x30000  boot ("init") thread stack (SP_EL0)
  *   +0x30000..+0x40000  exception stack (SP_EL1)                         */
 #define CZ_BOOT_STACK_OFF   0x20000u
 #define CZ_EXC_STACK_OFF    0x30000u
 #define CZ_BOOT_STACK_SIZE  0x10000u
-#define CZ_WORKER_STACK_SIZE 0xA000u    /* also in boot.S */
-#define CZ_WORKER_EXC_SIZE   0x2000u
 
-static inline u64 cz_core_id(void) {
+static inline u64 cz_read_mpidr(void) {
     u64 v;
     __asm__ volatile("mrs %0, mpidr_el1" : "=r"(v));
-    return v & 0xFF;
+    return v;
 }
-
 static inline u64 cz_read_cntvct(void) {
     u64 v;
     __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(v));

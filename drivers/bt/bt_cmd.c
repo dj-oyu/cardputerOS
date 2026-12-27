@@ -53,7 +53,7 @@ static void print_dev(cz_tty_t *t, const cz_bt_device_t *d)
     cz_tty_printf(t, "  %s %s %-6s %-10s %s%s%s\n", a, rssi,
                   bredr && d->le ? "dual" : d->le ? "LE" : "BR/EDR", kind_str(d, app),
                   d->name[0] ? d->name : "(unknown)", d->paired ? " [paired]" : "",
-                  d->connected ? " [connected]" : "");
+                  cz_bt_is_input_active(d->addr) ? " [input]" : d->connected ? " [connected]" : "");
 }
 
 static int resolve(cz_tty_t *t, int argc, char **argv, u8 addr[6])
@@ -113,6 +113,9 @@ static void status(cz_tty_t *t)
     }
     cz_tty_printf(t, "devices: %d known, %d paired, %d connected%s\n", n, paired, conn,
                   cz_bt_audio_active() ? ", audio streaming" : "");
+    char fmt[64];
+    if (cz_bt_audio_format(fmt, sizeof(fmt)) == 0)
+        cz_tty_printf(t, "audio: %s\n", fmt);
 }
 
 static int cmd_bt(cz_tty_t *t, int argc, char **argv)
