@@ -50,10 +50,24 @@ void st_set_str(const char *key, const char *v)
 /* ---------------------------------------------------------- main menu ---- */
 #ifdef CZ_ZCLAW
 #include <cz/vfs.h>
+#include <cz/speak.h>
 #include <cz/zclaw.h>
 static const char *const keys[]={"home.split","sora.enabled","sora.preview","sora.motion"};
 static const char *const labels[]={"ホームを2画面に分割","ZClawを使う","ホームに返信を表示","ソラの動き"};
 static const st_opt_t waits[]={{10,"10 s"},{30,"30 s"},{60,"60 s"},{120,"120 s"}};
+static const st_opt_t voices[]={{0,"オフ"},{1,"mio"},{2,"yamato"}};
+static int voice(void)
+{
+    const char *v=cz_setting_get("sora.voice","");
+    return !strcmp(v,"mio")?1:!strcmp(v,"yamato")?2:0;
+}
+static void set_voice(int i)
+{
+    if (i==voice()) return;
+    st_set_str("sora.voice",i?voices[i].label:"");
+    if (i) cz_speak("この声で返事を読むね。",voices[i].label);
+    else cz_speak_stop();
+}
 static void info(ak_page_t *p,int id,const char *label,const char *value)
 {
     ak_row_t *r=ak_row_add(p,AK_ROW_INFO,id,label);
@@ -101,6 +115,9 @@ static void home_build(ak_page_t *p)
         ak_row_t *r=ak_row_add(p, AK_ROW_TOGGLE,i+1,labels[i]);
         r->on=cz_setting_get_int(keys[i],1)!=0;
     }
+    ak_row_t *say=ak_row_add(p,AK_ROW_CHOICE,9,"返事を読み上げる");
+    say->disabled=!cz_speak_available();
+    ak_row_value(say,"%s",say->disabled?"声のモデルなし":voices[voice()].label);
     cz_stat_t st;
 #ifdef CZ_IME_SKK
     ak_row_t *ime=ak_row_add(p,AK_ROW_INFO,6,"日本語入力");
@@ -118,6 +135,7 @@ static void home_build(ak_page_t *p)
 }
 static void home_adjust(ak_page_t *p, ak_row_t *r, int dir)
 {
+    if (r->id==9 && dir) set_voice(st_opt_step(voices,CZ_ARRAY_SIZE(voices),voice(),dir));
     if (r->id>=1 && r->id<=4) st_set_int(keys[r->id-1],dir?dir>0:!r->on);
 }
 static int home_enter(ak_page_t *p, ak_row_t *r)
@@ -126,6 +144,11 @@ static int home_enter(ak_page_t *p, ak_row_t *r)
         static ak_page_t ai={.title="ZClaw / API",.hint=ST_HINT_LIST,.tick_ms=2000,
             .build=ai_build,.on_adjust=ai_adjust,.on_enter=ai_enter};
         return ak_page_run(&ai)==AK_QUIT?AK_QUIT:AK_STAY;
+    }
+    if (r->id==9) {
+        int v=st_opt_menu("返事を読み上げる",voices,CZ_ARRAY_SIZE(voices),voice());
+        if (v!=INT_MIN) set_voice(v);
+        return cz_ui_should_quit()?AK_QUIT:AK_STAY;
     }
     if (r->id==8) return st_infer_run()==AK_QUIT?AK_QUIT:AK_STAY;
     home_adjust(p,r,0);

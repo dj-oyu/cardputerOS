@@ -603,6 +603,7 @@ Each key goes through the API of the module that owns it, and the change applies
   headphones, back to the speaker and to the headphones again.
 * `test_infer` (same script): the parser, writer and address rules of `infer_cfg.c`.
 * `node tests/integration/zclaw_inference.mjs`: `examples/zclaw/inference.mjs` on a PC: OpenAI Responses against servers with and without a memory, Anthropic message threads, Gemini interactions, Chat Completions.
+* `python3 tests/integration/zclaw_voice.py -B build/zclaw`: Sora reads replies aloud; Esc stops the voice, a waiting request, and only then leaves.
 * `python3 tests/integration/zclaw_infer.py -B build/zclaw`: the settings pages (add, test, switch, delete, 45 servers, the file of older versions) and chats over Responses, Messages, Interactions and the webhook in QEMU.
 * Emulator walkthroughs (scripts in `build/apps/*.run`, screenshots `build/apps/*.png`):
   * `czrun.py -k build/apps/kernel8.img [--sd img] [--net [--net-link-up]] --script F`

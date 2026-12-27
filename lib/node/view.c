@@ -549,6 +549,12 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
 #ifdef CZ_ZCLAW
         if (!source && !strcmp(path, CZ_SORA_APP)) {
             if (key == CZ_KEY_TAB) break;
+            if (key == CZ_KEY_ESC && e.key.action == CZ_KEY_PRESSED &&
+#ifdef CZ_IME_SKK
+                cz_ime_mode(v->ime) != CZ_IME_ROMAJI && cz_ime_mode(v->ime) != CZ_IME_READING &&
+                cz_ime_mode(v->ime) != CZ_IME_CANDIDATE &&      /* those take Esc themselves */
+#endif
+                cz_sora_stop()) continue;
             if (key == CZ_KEY_F5) {
                 if (e.key.action==CZ_KEY_PRESSED && cz_sora_play()) { rc=-1; break; }
                 continue;
