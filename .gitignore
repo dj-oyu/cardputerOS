@@ -8,3 +8,16 @@ tools/cache/
 *.shm
 __pycache__/
 *.pyc
+
+# Device settings and local inference credentials. Keep the release defaults.
+settings.ini
+!/config/settings.ini
+strata.ini
+prior-settings.ini
+*.local.ini
+.env
+.env.*
+!.env.example
+inference.json
+**/zclaw/servers/*.json
+**/zclaw/config.json
