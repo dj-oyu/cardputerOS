@@ -82,7 +82,7 @@ struct node_view {
     int front, focus, action, status;
     unsigned revision, pressed;
 #ifdef CZ_ZCLAW
-    bool probe_wait;
+    bool probe_wait, opening_chat, chat_frame;
     bool river_failed, river_static;
     u64 river_start;
 #endif
@@ -98,7 +98,7 @@ struct node_view {
 #ifdef CZ_ZCLAW
 /* TinyGL owns one V3D context. Give foreground sketches priority, including
  * agent reports from a different process. Never queue a missed Canvas tick. */
-#include "d3.h"
+#include "avatar_cat.h"
 static cz_mutex_t river_lock;
 static tgl_run_t *river;
 static node_view_t *river_owner;
@@ -106,7 +106,7 @@ static unsigned river_pauses;
 
 static void river_close(void)
 {
-    d3_close();
+    avatar_cat_close();
     tgl_run_close(river);
     river = NULL;
     river_owner = NULL;
@@ -137,17 +137,17 @@ bool node_cat_frame(node_view_t *v,int skin,float t,float yaw,int state,float ag
 {
     animation_t *a=&v->anim;
     layer_t *l=&a->layer[0];
-    if(v->river_failed || !a->painting || !l->pixels || l->w!=D3_W || l->h!=D3_H ||
+    if(v->river_failed || !a->painting || !l->pixels || l->w!=AVATAR_CAT_W || l->h!=AVATAR_CAT_H ||
        v->source || !v->path || strcmp(v->path,CZ_SORA_APP) || !cz_mutex_trylock(&river_lock))
         return false;
     bool ok=false;
     if(!river_pauses && (!river_owner || river_owner==v)){
         if(river)river_close();
         river_owner=v;
-        ok=d3_draw(l->pixels,skin,t,yaw,state,age);
+        ok=avatar_cat_draw(l->pixels,skin,t,yaw,state,age);
         if(ok)a->dirty=cz_rect_xywh(0,0,l->w,l->h);
         else{
-            CZ_LOGI("zclaw","D3 mesh %d unavailable",skin);
+            CZ_LOGI("zclaw","avatar_cat mesh %d unavailable",skin);
             v->river_failed=true;
             river_close();
         }
@@ -166,7 +166,7 @@ bool node_river_frame(node_view_t *v)
     bool ok = false;
     tgl_error_t err = {0};
     if (river_pauses || (river_owner && river_owner != v)) goto done;
-    if (d3.data) river_close();
+    if (avatar_cat.data) river_close();
     if (!river) {
         char *src = NULL;
         size_t len = 0;
@@ -509,6 +509,14 @@ static void render(node_view_t *v, cz_shapo_t *s, int width)
             for (int j=w->parent; j>=0; j=tree->nodes[j].parent)
                 if (tree->nodes[j].kind==5) v->anim.overlay=true;
             cz_rect_t r=cz_rect_xywh(0,0,CZ_MIN(span,l->w),h);
+#ifdef CZ_ZCLAW
+            // The input is mounted before the first TinyGL frame is available.
+            if (v->opening_chat && !v->chat_frame) {
+                cz_gfx_text_center(y+h/2-19,cz_sora_name(cz_sora_skin()),&cz_font_8x16,MINT,PAPER);
+                cz_gfx_text_center(y+h/2+3,"アバターを準備中",&cz_font_8x16,MUTED,PAPER);
+                continue;
+            }
+#endif
             cz_shapo_blit(s,x,y,v->anim.front,l->w,l->h,&r);
         } else if (w->kind == 4) {
             vector_draw(tree->vectors+w->start,w->words,x,y,span,w->height);
@@ -644,6 +652,16 @@ static void draw(node_view_t *v, u16 *pixels)
         }
     } else
 #endif
+#ifdef CZ_ZCLAW
+    if (v->opening_chat && !v->revision && !v->done) {
+        cz_gfx_text_center(39,cz_sora_name(cz_sora_skin()),&cz_font_8x16,MINT,PAPER);
+        cz_gfx_text_center(65,"会話を準備中",&cz_font_8x16,CZ_WHITE,PAPER);
+        unsigned phase=(cz_time_ms()/250)%8;
+        for (unsigned i=0;i<8;i++)
+            cz_gfx_fill_rect(w/2-47+12*i,94,10,3,i==phase?MINT:CZ_RGB(45,69,92));
+        cz_gfx_text_center(h-30,"Esc  ホームに戻る",&cz_font_8x16,MUTED,PAPER);
+    } else
+#endif
     if (v->revision && !v->done && s) render(v,s,w);
     else {
         const char *title = v->done ? (v->status ? "Execution failed" : "Finished") : "Running";
@@ -701,6 +719,9 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
     v->source = source;
     v->length = len;
     v->compile = compile;
+#ifdef CZ_ZCLAW
+    v->opening_chat=!source && path && !strcmp(path,CZ_SORA_APP);
+#endif
 #ifdef CZ_RIG_SHARED
     v->anim.shared_enabled=path && !strcmp(path,CZ_SORA_APP) && !source;
 #endif
@@ -724,7 +745,15 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
         }
 #endif
         if (a->ready) {
-            present_frame(v,pixels);
+#ifdef CZ_ZCLAW
+            if (v->opening_chat && !v->chat_frame) {
+                v->chat_frame=true;
+                a->full=true;
+                present_frame(v,pixels);
+                CZ_LOGI("zclaw","first avatar frame");
+            } else
+#endif
+                present_frame(v,pixels);
             a->ready=false;
         } else if (a->full) draw(v,pixels);
         a->full=false;
@@ -748,11 +777,24 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             } else wait=(int)((a->due-now+999)/1000);
         }
         cz_ui_event_t e;
+#ifdef CZ_ZCLAW
+        bool opening=v->opening_chat && !v->revision && !v->done;
+        if (opening && cz_display_is_on()) wait=250;
+#endif
         int type = cz_ui_get_event(&e,wait);
         if (type == CZ_UI_EV_QUIT) { rc = -1; break; }
         if (type == CZ_UI_EV_REDRAW && !a->ready) a->full=true;
 #ifdef CZ_ZCLAW
-        if (!source && !strcmp(path, CZ_SORA_APP) && cz_sora_play_asked()) {
+        // A shortcut pressed before mount must not act on an absent input
+        // or approve anything in the first frame. Plain Tab/Esc still exit.
+        if (opening) {
+            a->full=true;
+            if (cz_ui_key_down(&e) && e.key.action==CZ_KEY_PRESSED &&
+                !(e.key.mods & (CZ_MOD_CTRL|CZ_MOD_SHIFT|CZ_MOD_ALT)) &&
+                (e.key.code==CZ_KEY_ESC || e.key.code==CZ_KEY_TAB)) break;
+            continue;
+        }
+        if (v->opening_chat && cz_sora_play_asked()) {
             if (cz_sora_play()) { rc=-1; break; }
             a->full=true;
             continue;
@@ -787,7 +829,7 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             continue;
         }
 #ifdef CZ_ZCLAW
-        if (!source && !strcmp(path, CZ_SORA_APP)) {
+        if (v->opening_chat) {
             if (key == CZ_KEY_TAB) break;
             if (key == CZ_KEY_ESC && e.key.action == CZ_KEY_PRESSED &&
 #ifdef CZ_IME_SKK

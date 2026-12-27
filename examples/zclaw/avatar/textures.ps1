@@ -3,8 +3,8 @@ param([string]$Boards = "build/avatars")
 Add-Type -AssemblyName System.Drawing
 $dest = Join-Path $PSScriptRoot "textures"
 New-Item -ItemType Directory -Force -Path $dest | Out-Null
-function Export-AvatarTexture($id,$x,$y) {
-    $file = Resolve-Path (Join-Path $Boards ($id[0]+".png"))
+function Export-AvatarTexture($id,$board,$x,$y) {
+    $file = Resolve-Path (Join-Path $Boards ($board+".png"))
     $atlas = [System.Drawing.Bitmap]::new($file.Path)
     try {
         $bounds = [System.Drawing.Rectangle]::new($x,$y,800,440)
@@ -24,9 +24,9 @@ function Export-AvatarTexture($id,$x,$y) {
         [IO.File]::WriteAllBytes((Join-Path $dest "$id.rgb565"),$bytes)
     } finally { $atlas.Dispose() }
 }
-Export-AvatarTexture A2 853 19
-Export-AvatarTexture A3 21 481
-Export-AvatarTexture B1 20 16
-Export-AvatarTexture B3 20 486
-Export-AvatarTexture C1 18 16
-Export-AvatarTexture C4 852 484
+Export-AvatarTexture avatar_fox A 853 19
+Export-AvatarTexture avatar_jelly A 21 481
+Export-AvatarTexture avatar_sora B 20 16
+Export-AvatarTexture avatar_rabbit B 20 486
+Export-AvatarTexture avatar_denjiro C 18 16
+Export-AvatarTexture avatar_bon C 852 484

@@ -1,8 +1,8 @@
 # 春江花月夜
 
-[spring.c](spring.c) は張若虚の詩から作った30分の背景スケッチ。単体で動き、画像ファイルやJSモジュールを読み込まない。A2の表情、リグ、会話UIは含まない。
+[spring.c](spring.c) は張若虚の詩から作った30分の背景スケッチ。単体で動き、画像ファイルやJSモジュールを読み込まない。avatar_foxの表情、リグ、会話UIは含まない。
 
-## A2 の会話画面
+## avatar_fox の会話画面
 
 `examples/zclaw/image.py` が同じファイルを `/sd/zclaw/spring.c` に配置する。
 ZClaw では Canvas の描画時に背景を1回更新し、その上にキツネを描く。

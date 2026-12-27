@@ -11,9 +11,9 @@ import demo
 
 
 def measure(emu, token, pilot):
-    light=os.environ.get("B1_LIGHT","day")
+    light=os.environ.get("AVATAR_SORA_LIGHT","day")
     assert light in ("day","night","morning","evening")
-    assert demo.send(token,dict(scene=2,daylight=light,visible=False))["scene"]=="B1"
+    assert demo.send(token,dict(scene=2,daylight=light,visible=False))["scene"]=="avatar_sora"
     deadline=time.monotonic()+45
     while "strip: n=67 " not in emu.log:
         if "strip: ERROR" in emu.log or time.monotonic()>deadline:

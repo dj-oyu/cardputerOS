@@ -1,7 +1,7 @@
 // Supply QEMU logs of the seven skins opened in settings order.
 import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
-const skins=["B1","A2","A3","B3","C1","C4","D3"];
+const skins=["avatar_sora","avatar_fox","avatar_jelly","avatar_rabbit","avatar_denjiro","avatar_bon","avatar_cat"];
 if(process.argv[2]==="--steps"){
     const cap=Number(process.argv[3]);
     assert([15,30].includes(cap));

@@ -1,10 +1,10 @@
-import B1 from "./characters/B1.js";
-import A2 from "./characters/A2.js";
-import A3 from "./characters/A3.js";
-import B3 from "./characters/B3.js";
-import C1 from "./characters/C1.js";
-import C4 from "./characters/C4.js";
-import D3 from "./characters/D3.js";
+import avatar_sora from "./characters/avatar_sora.js";
+import avatar_fox from "./characters/avatar_fox.js";
+import avatar_jelly from "./characters/avatar_jelly.js";
+import avatar_rabbit from "./characters/avatar_rabbit.js";
+import avatar_denjiro from "./characters/avatar_denjiro.js";
+import avatar_bon from "./characters/avatar_bon.js";
+import avatar_cat from "./characters/avatar_cat.js";
 import {initStage,pill,rect,target} from "./shared/draw.js";
 import {art,bindRig,portrait} from "./shared/motion.js";
 import {configureSky,fallbackClock,updateLight} from "./shared/city.js";
@@ -13,12 +13,12 @@ const expression=createExpressionControl();
 
 const h=UI.createElement;
 initStage();
-const scenes=[B1,A2,A3,B3,C1,C4,D3];
-let Sora=scenes[typeof soraSkin==="number"?soraSkin:0]||B1;
+const scenes=[avatar_sora,avatar_fox,avatar_jelly,avatar_rabbit,avatar_denjiro,avatar_bon,avatar_cat];
+let Sora=scenes[typeof soraSkin==="number"?soraSkin:0]||avatar_sora;
 let lastMinute=updateLight();
 if(Sora.chatBackdrop)Sora.backdrop=Sora.chatBackdrop;
 bindRig(Sora);
-if(Sora.parts&&!art){Sora=B1;bindRig(Sora)}
+if(Sora.parts&&!art){Sora=avatar_sora;bindRig(Sora)}
 if(Sora.parts&&!art)throw Error("Missing Sora layers");
 let draft=soraDraft, pages=[], page=0, speaking=0, busy=false, painted=false;
 let file="",lastFace="calm";
@@ -112,15 +112,15 @@ function display(text){
 let caption;
 function showPage(){
     caption=pages[page]||["何を作ろう？"];
-    if(Sora===B1)configureSky({visible:true,balloon:caption.join(" ")});
+    if(Sora===avatar_sora)configureSky({visible:true,balloon:caption.join(" ")});
     painted=false;
 }
 function overlay(ctx){
     target(ctx);
     fallbackClock(Sora.clockX);
     const x=Sora.homeX,edge=x<100?x+103:x;
-    if(Sora===A3 || Sora===D3 || Sora===C1){
-        const rim=Sora===A3?0xbda6ff:Sora===C1?0xffaa62:0x5eeac2;
+    if(Sora===avatar_jelly || Sora===avatar_cat || Sora===avatar_denjiro){
+        const rim=Sora===avatar_jelly?0xbda6ff:Sora===avatar_denjiro?0xffaa62:0x5eeac2;
         pill(x-1,28,106,57,8,rim);
         for(let i=-1;i<=7;i++)rect(edge+(x<100?-1:i-8),63+i,10-i,1,rim);
     }
@@ -168,7 +168,7 @@ function update(){
     }
     else expression.reset(Sora);
     live="";
-    display(busy?"考え中…":text||"何を作ろう？");
+    display(busy?"考え中…":text||(Sora===avatar_sora?"何を作ろう？":(globalThis.soraName||Sora.name||Sora.id)+" 何を作ろう？"));
     if(busy)narrate();
     return true;
 }
@@ -184,9 +184,9 @@ function animate(ctx,now){
     const minute=updateLight();
     if(!soraMotion&&painted&&lastMinute===minute)return;
     lastMinute=minute;
-    if(Sora===D3)D3.exchange(busy,performance.now()<speaking);
+    if(Sora===avatar_cat)avatar_cat.exchange(busy,performance.now()<speaking);
     portrait(Sora,ctx,soraMotion?now*.001:1,soraMotion&&performance.now()<speaking?3:0);
-    if(Sora!==B1)overlay(ctx);
+    if(Sora!==avatar_sora)overlay(ctx);
     painted=true;
 }
 function change(value){

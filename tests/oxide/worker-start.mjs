@@ -35,7 +35,7 @@ async function measure(jelly,literal){
             },2);
         });
         const end=now();
-        console.log("START_BENCH",jelly?"A3":"C4",literal?"literal":"file",
+        console.log("START_BENCH",jelly?"avatar_jelly":"avatar_bon",literal?"literal":"file",
             Math.round((spawned-epoch)*1000),Math.round((first-epoch)*1000),
             Math.round((end-first)*1000),missed);
     }finally{

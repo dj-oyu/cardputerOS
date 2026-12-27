@@ -483,19 +483,19 @@ static void textures(void)
             for (int k = 0; k < 4; k++) CHECK(cz_v3d_tex_pixel(b, 0, k & 1 ? 95 : 0, k & 2 ? 31 : 0) == four[k], "corner %d: %08x", k, cz_v3d_tex_pixel(b, 0, k & 1 ? 95 : 0, k & 2 ? 31 : 0));
         sl_free(p);
     }
-    /* D3 uses a sampled reflection and a moving set of finite emitters.
+    /* avatar_cat uses a sampled reflection and a moving set of finite emitters.
      * Exercise both shader variants with the driver's instruction checker. */
-    FILE *room = fopen("examples/zclaw/avatar/sketch/d3.glsl", "rb");
-    CHECK(room, "D3 lighting source");
+    FILE *room = fopen("examples/zclaw/avatar/sketch/avatar_cat.glsl", "rb");
+    CHECK(room, "avatar_cat lighting source");
     if (room) {
         src[fread(src, 1, sizeof(src)-1, room)] = 0;
         fclose(room);
         sl_prog_t *p = build(src, &err);
-        CHECK(p && p->uniforms == 41 && p->lookups == 6, "D3 shader layout or compilation failed");
+        CHECK(p && p->uniforms == 41 && p->lookups == 6, "avatar_cat shader layout or compilation failed");
         if (p && p->uniforms == 41) {
             u32 words;
             const u64 *code = sl_code(p, false, &words);
-            CHECK(!v3d_user_check(code, words, p->inputs, p->lookups), "D3 LCD program rejected");
+            CHECK(!v3d_user_check(code, words, p->inputs, p->lookups), "avatar_cat LCD program rejected");
             float values[41] = {
                 -30,-12,5, -15,4,-2, 30,-12,5, 15,4,-2,
                 -27,30,0, -4,-7,1, 27,30,0, 4,-7,1,
@@ -507,27 +507,27 @@ static void textures(void)
             int ra=cz_v3d_target_create(128,64),rb=cz_v3d_target_create(128,64);
             const sl_bind_t lights={.tex={corners,corners},.linear={true,true}};
             target_steps=0;
-            CHECK(sl_draw_target(p,u,1,7,&lights,ra) && qpu_target("D3",p,u,&lights,rb), "D3 picture");
+            CHECK(sl_draw_target(p,u,1,7,&lights,ra) && qpu_target("avatar_cat",p,u,&lights,rb), "avatar_cat picture");
             int delta = apart(ra,rb,&many);
-            printf("  D3: %u LCD words, %u mean target steps, %u pixels differ, worst %d/255\n",
+            printf("  avatar_cat: %u LCD words, %u mean target steps, %u pixels differ, worst %d/255\n",
                    words,(u32)(target_steps/512),many,delta);
-            CHECK(delta<=1, "D3 shader: worst error %d",delta);
+            CHECK(delta<=1, "avatar_cat shader: worst error %d",delta);
             cz_v3d_tex_free(ra);
             cz_v3d_tex_free(rb);
         }
         sl_free(p);
     }
     FILE *steam=fopen("examples/zclaw/avatar/sketch/steam.glsl","rb");
-    CHECK(steam,"D3 steam source");
+    CHECK(steam,"avatar_cat steam source");
     if(steam){
         src[fread(src,1,sizeof(src)-1,steam)]=0;
         fclose(steam);
         sl_prog_t *p=build(src,&err);
-        CHECK(p && p->uniforms==10,"D3 steam shader %s",err.msg);
+        CHECK(p && p->uniforms==10,"avatar_cat steam shader %s",err.msg);
         if(p && p->uniforms==10){
             u32 words;
             const u64 *code=sl_code(p,true,&words);
-            CHECK(!v3d_user_check(code,words,p->inputs,p->lookups),"D3 steam target rejected");
+            CHECK(!v3d_user_check(code,words,p->inputs,p->lookups),"avatar_cat steam target rejected");
             /* Keep each simulation's history on its own target, including
              * eight unpowered ticks. Compare the accumulated error. */
             int cpu[2]={cz_v3d_target_create(96,32),a};

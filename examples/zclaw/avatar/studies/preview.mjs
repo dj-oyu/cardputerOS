@@ -1,6 +1,6 @@
 // node examples/zclaw/avatar/studies/preview.mjs build/avatars/cztv
 // Stage two review-only entry points in the output directory. For the
-// preview SD, place these copies at zclaw/Sora.js and zclaw/characters/C1.js,
+// preview SD, place these copies at zclaw/Sora.js and zclaw/characters/avatar_denjiro.js,
 // and cztv.js at zclaw/shared/cztv.js. Never replace the installed skin.
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {resolve,relative,isAbsolute} from "node:path";
@@ -10,9 +10,9 @@ const path=relative(resolve("build"),dir);
 if(!path||path.startsWith("..")||isAbsolute(path))throw Error("Use a preview folder under build/");
 mkdirSync(dir,{recursive:true});
 function read(path){return readFileSync(new URL(path,import.meta.url),"utf8")}
-let skin=read("../characters/C1.js");
+let skin=read("../characters/avatar_denjiro.js");
 skin=skin.replace("compact?40:152","compact?31:152").replace("tune(localSeconds(),moving),moving?t:0","globalThis.czSpot,globalThis.czTime");
-if(!skin.includes("broadcast(ctx")||!skin.includes("compact?31:152"))throw Error("Review the C1 layout");
+if(!skin.includes("broadcast(ctx")||!skin.includes("compact?31:152"))throw Error("Review the avatar_denjiro layout");
 const app=read("../../Sora.js");
 const start=app.indexOf("function animate("),end=app.indexOf("function change(",start);
 if(start<0||end<start)throw Error("Review the Sora entry point");
@@ -31,5 +31,5 @@ function animate(ctx,now){
 }
 `;
 writeFileSync(resolve(dir,"Sora.js"),app.slice(0,start)+review+app.slice(end));
-writeFileSync(resolve(dir,"C1.js"),skin);
+writeFileSync(resolve(dir,"avatar_denjiro.js"),skin);
 writeFileSync(resolve(dir,"cztv.js"),read("../shared/cztv.js")+read("./cztv.js"));

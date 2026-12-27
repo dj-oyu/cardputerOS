@@ -1,6 +1,6 @@
 // CardputerOS owns the conversation, worktree, language service and test run.
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import {config,infer,persona} from "./inference.mjs";
+import {config,infer,persona,speaker} from "./inference.mjs";
 import {progressGuard} from "./progress.mjs";
 import {api,rules,shaderRules,trial} from "./sketch.mjs";
 import {keys} from "./shared/expression.js";
@@ -31,7 +31,7 @@ function source(name){
     return s;
 }
 function tool(name,description,...required){
-    const properties={say:{type:"string",description:"ソラの実況。今からすることを、わくわくや驚きなど気持ちも添えて30文字以内で。例: むむ、綴りがあやしいぞ。直してみるね！ まだ見ていない結果は言わない"}};
+    const properties={say:{type:"string",description:speaker+"の実況。今からすることを、わくわくや驚きなど気持ちも添えて30文字以内で。例: むむ、綴りがあやしいぞ。直してみるね！ まだ見ていない結果は言わない"}};
     for(const key of required) properties[key]=key==="symbols"?{type:"array",items:{type:"string"}}:{type:"string"};
     return {type:"function",function:{name,description,parameters:{type:"object",properties,required:["say",...required],additionalProperties:false}}};
 }
@@ -270,11 +270,11 @@ async function develop(){
             if(content&&(!changed||last||done()))return content;
             guard.finish();
             messages.push({role:"assistant",content},{role:"user",content:changed?[...missing(),...(onlyNew()?[]:["show_diff"])].join("、")+"、最後の返答まで続けて。":"調査結果を吹き出し向けに短く答えて。"});
-            if(content)event(1,"ソラ",content);
+            if(content)event(1,speaker,content);
             continue;
         }
         messages.push({role:"assistant",content,tool_calls:calls,...(m.reasoning_details?{reasoning_details:m.reasoning_details}:{})});
-        if(content)event(1,"ソラ",content);
+        if(content)event(1,speaker,content);
         for(const call of calls){
             const {name,arguments:raw}=call.function;
             let answer,kind=name==="run_tests"||name==="run_sketch"||name==="lsp_diagnostics"?5:2;
@@ -283,7 +283,7 @@ async function develop(){
             const line=typeof say==="string"&&[...say.replace(/\s+/g," ").trim()].slice(0,60).join("")||
                 (busyWith[name]||name)+"…";
             soraExchange(true,line);
-            if(say)event(1,"ソラ",line);
+            if(say)event(1,speaker,line);
             if(allowed(name)&&!soraGate(JSON.stringify({tree,name,args})))
                 throw Error(name+" を許可しなかったため中止しました。");
             try{
@@ -314,7 +314,7 @@ async function develop(){
 }
 try{
     const reply=await develop();
-    event(1,"ソラ",reply,"","",true);
+    event(1,speaker,reply,"","",true);
     soraExchange(reply.slice(0,290),"完了",provider,model,face||"happy",4);
 }catch(e){
     soraExchange(String(e).slice(0,290),"失敗",provider,model,"worry",4);

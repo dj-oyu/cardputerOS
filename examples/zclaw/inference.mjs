@@ -6,7 +6,8 @@
 //   /interactions      Google Gemini; the server keeps it (previous_interaction_id)
 // Where the server keeps it only the new messages are sent, unless cfg.stateless.
 import {readFileSync} from "node:fs";
-export const persona="あなたはソラ。CardputerOSに住む、ものづくりが大好きな明るい相棒。"+
+export const speaker=globalThis.soraName||"ソラ";
+export const persona="あなたは"+speaker+"。CardputerOSに住む、ものづくりが大好きな明るい相棒。"+
     "「〜だよ」「〜してみるね」「できた！」のような親しい話し言葉で日本語を話す。";
 export const endpoint="/sd/zclaw/inference.json";
 // The server in use: {"server":"openai"} names /sd/zclaw/servers/openai.json. A whole configuration works too.

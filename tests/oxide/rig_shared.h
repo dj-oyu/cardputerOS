@@ -1,4 +1,4 @@
-/* Live Sora experiment. Only full redraws of the A3/C4 chat canvas.
+/* Live Sora experiment. Only full redraws of the avatar_jelly/avatar_bon chat canvas.
  * The VM owns the background and foreground. Residents own disjoint rows
  * in between. No VM pointers or Shapo contexts cross the worker boundary. */
 #if !defined(CZ_POOL_RESIDENT) || !defined(CZ_FRAME_STATS) || !defined(CZ_ZCLAW) || defined(CZ_RIG_BENCH)
@@ -150,7 +150,7 @@ static const char *sr_mesh(animation_t *a,const void *tex,int w,int h,const int1
     int len=2*(cols+1)*(rows+1);
     if (s->count>=7 || len>200) return "Shared mesh capacity";
     sr_mesh_t *m=&s->meshes[s->count++];
-    // The six A3 strands use the same immutable sprite. Both chat skins
+    // The six avatar_jelly strands use the same immutable sprite. Both chat skins
     // load the texture set once, before the first pose in this preview.
     bool strand=s->expected==7 && s->count<=6;
     int off=strand?0:s->used;

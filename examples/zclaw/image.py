@@ -8,13 +8,13 @@ import sys
 def extras(build):
     root = Path("examples/zclaw")
     art = root / "avatar"
-    files = [f"{art}/layers/b3.rig=layers/b3.rig", f"{art}/layers/b3.parts=layers/b3.parts", "lib/typescript/ui.d.ts=zclaw/ui.d.ts",
+    files = [f"{art}/layers/avatar_rabbit.rig=layers/avatar_rabbit.rig", f"{art}/layers/avatar_rabbit.parts=layers/avatar_rabbit.parts", "lib/typescript/ui.d.ts=zclaw/ui.d.ts",
              f"{art}/shared=zclaw/shared", f"{art}/sketch/spring.c=zclaw/spring.c"]
-    for shader in ("d3.glsl", "steam.glsl"):
+    for shader in ("avatar_cat.glsl", "steam.glsl"):
         files.append(f"{art}/sketch/{shader}=zclaw/{shader}")
     for mask in (0, 1, 2, 5, 9):
-        files.append(f"{art}/layers/d3-{mask}.mesh=layers/d3-{mask}.mesh")
-    for skin in "B1 A2 A3 B3 C1 C4 D3".split():
+        files.append(f"{art}/layers/avatar_cat-{mask}.mesh=layers/avatar_cat-{mask}.mesh")
+    for skin in "avatar_sora avatar_fox avatar_jelly avatar_rabbit avatar_denjiro avatar_bon avatar_cat".split():
         files.append(f"{art}/characters/{skin}.js=zclaw/characters/{skin}.js")
     for name in ["Sora.js", "home.bin", "inference.mjs", "connect.mjs", "agent.mjs", "progress.mjs", "sketch.mjs", "gl.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:
         files.append(f"{root}/{name}=zclaw/{name}")
@@ -32,17 +32,17 @@ if __name__ == "__main__":
     parser.add_argument("-B", type=Path, required=True)
     parser.add_argument("--ca", type=Path, help="PEM roots for node in place of the system's list")
     parser.add_argument("--dictionary", type=Path, help="local SKK pack, not for redistribution")
-    parser.add_argument("--b3-study", metavar="CLIP", help="include a baked B3 motion study")
-    parser.add_argument("--b3-side", action="store_true", help="use the oblique B3 projection")
+    parser.add_argument("--avatar_rabbit-study", metavar="CLIP", help="include a baked avatar_rabbit motion study")
+    parser.add_argument("--avatar_rabbit-side", action="store_true", help="use the oblique avatar_rabbit projection")
     args, flags = parser.parse_known_args()
-    if args.b3_side and not args.b3_study:
-        parser.error("--b3-side requires --b3-study")
-    if args.b3_study:
-        stage = args.B / "b3-study" / ("side" if args.b3_side else "front")
-        subprocess.run([sys.executable, "-B", "tools/avatars/b3/bake.py",
-                        args.b3_study, stage, *(["--side"] if args.b3_side else [])], check=True)
+    if args.avatar_rabbit_side and not args.avatar_rabbit_study:
+        parser.error("--avatar_rabbit-side requires --avatar_rabbit-study")
+    if args.avatar_rabbit_study:
+        stage = args.B / "avatar_rabbit-study" / ("side" if args.avatar_rabbit_side else "front")
+        subprocess.run([sys.executable, "-B", "tools/avatars/avatar_rabbit/bake.py",
+                        args.avatar_rabbit_study, stage, *(["--side"] if args.avatar_rabbit_side else [])], check=True)
         for name in ("motion.rig", "outfit.js", "preview.js"):
-            flags.extend(["--extra", f"{stage}/{name}=zclaw/b3/{name}"])
+            flags.extend(["--extra", f"{stage}/{name}=zclaw/avatar_rabbit/{name}"])
     if args.dictionary:
         flags.extend(["--extra", f"{args.dictionary}=zcode.skk"])
     if args.ca:

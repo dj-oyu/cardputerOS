@@ -36,8 +36,8 @@ static const item_t all[] = {
     { "炎を見る", "計算だけで描く炎。1画素ずつ GPU が色を決めます。", "Esc で戻る  Tab で速さの表示を切り替え", fire, NULL },
     { "立方体を回す", "OpenGL の C プログラムを本体で翻訳して動かします。", "Esc で戻る  Space で一時停止", cube, NULL },
     { "炎のプログラムを変えてみる", "エディタが開きます。数字を1つ変えて F5 (Fn+5)。", "元に戻すには /sd/tour/fire.c を消してください", edit, "zcode" },
-    { "ソラに絵を頼む", "AI のソラが書いて試します。できたら Enter で再生。", "通信を使います  /wt/tour に確認なしで保存", draw_ask, "zclaw" },
-    { "ソラと話す", "質問の例を選ぶと、そのまま送ります。", "通信を使います", talk, "zclaw" },
+    { "AIに絵を頼む", "AI が書いて試します。できたら Enter で再生。", "通信を使います  /wt/tour に確認なしで保存", draw_ask, "zclaw" },
+    { "AIと話す", "質問の例を選ぶと、そのまま送ります。", "通信を使います", talk, "zclaw" },
     { "Python を動かす", "マンデルブロ集合を文字で描きます。", "Python アプリでは自分で1行ずつ試せます", python, NULL },
     { "音を鳴らす", "短い音階を鳴らします。音量は Fn+S と Fn+D。", "曲は Music アプリで  WAV MP3 FLAC", sound, NULL },
     { "本体の状態を見る", "電池とメモリを調べる命令を実行します。", "Terminal アプリで同じ命令が使えます", state, NULL },
@@ -168,11 +168,11 @@ static bool ask(const char *title, const char *const *list, int n, bool draws)
         snprintf(line, sizeof(line), "zclaw --ask " TREE " '%s'", list[i]);
     } else snprintf(line, sizeof(line), "zclaw --say '%s'", list[i]);
     if (!run(line, false)) return false;
-    cz_ui_message("ソラ", "送れませんでした。作業中か、設定で ZClaw がオフです。");
+    cz_ui_message("ZClaw", "送れませんでした。作業中か、設定で ZClaw がオフです。");
     return true;
 }
-static bool draw_ask(void) { return ask("ソラに絵を頼む", sora_draw, CZ_ARRAY_SIZE(sora_draw), true); }
-static bool talk(void) { return ask("ソラと話す", sora_talk, CZ_ARRAY_SIZE(sora_talk), false); }
+static bool draw_ask(void) { return ask("AIに絵を頼む", sora_draw, CZ_ARRAY_SIZE(sora_draw), true); }
+static bool talk(void) { return ask("AIと話す", sora_talk, CZ_ARRAY_SIZE(sora_talk), false); }
 
 static bool python(void)
 {

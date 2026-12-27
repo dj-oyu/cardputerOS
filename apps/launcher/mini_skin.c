@@ -90,13 +90,13 @@ static void cat_mask(cz_shapo_t *g,int x,int y,int sway,int wave,bool closed,boo
 static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int sway,u16 accent)
 {
     const u16 cream=RGB(255,244,210), white=RGB(255,253,248);
-    if (skin==SKIN_C1) {
+    if (skin==SKIN_DENJIRO) {
         box(g,x-30,y-21,60,41,7,NAVY);
         box(g,x-28,y-19,56,37,6,RGB(156,82,55));
         box(g,x-25,y-16,50,30,5,RGB(44,18,26));
         for (int j=-13;j<13;j+=3) bar(g,x-22,y+j,44,1,RGB(83,36,28));
         bar(g,x+15,y+15,6,2,accent);
-    } else if (skin==SKIN_A3) {
+    } else if (skin==SKIN_JELLY) {
         for(int i=-2;i<=2;i++) {
             int dx=i*8;
             int d=(i%2?wave:-wave)+sway;
@@ -131,7 +131,7 @@ static void head(cz_shapo_t *g,enum cz_sora_skin skin,int x,int y,int wave,int s
     }
 }
 
-// Compact counterpart of C1.js. Integrate the neck even during a blink.
+// Compact counterpart of avatar_denjiro.js. Integrate the neck even during a blink.
 static int glass_motion(u64 t,int *spacing,int *gaze)
 {
     static u64 last,next;
@@ -169,12 +169,12 @@ static int glass_motion(u64 t,int *spacing,int *gaze)
 static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
                  int sway,u16 accent,bool closed,bool think,bool nod,bool worry)
 {
-    const bool dark=skin==SKIN_C1;
+    const bool dark=skin==SKIN_DENJIRO;
     u16 ink=dark?accent:NAVY;
     int cx=r[1][7],cy=r[1][8];
     int spacing=6,gaze=0;
-    int neck=skin==SKIN_C1?glass_motion(t,&spacing,&gaze):0;
-    if(skin==SKIN_C1 && !closed && !nod) {
+    int neck=skin==SKIN_DENJIRO?glass_motion(t,&spacing,&gaze):0;
+    if(skin==SKIN_DENJIRO && !closed && !nod) {
         const u16 glass=RGB(255,238,192);
         dot(g,cx-spacing,cy-2,8,glass);
         dot(g,cx-spacing-2,cy-1,7,glass);
@@ -191,7 +191,7 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
         else if(nod) {
             stroke(g,ex-3,ey,ex,ey-3,2,ink);
             stroke(g,ex,ey-3,ex+3,ey,2,ink);
-        } else if(skin==SKIN_A2) {
+        } else if(skin==SKIN_FOX) {
             stroke(g,ex-4*s,ey+1,ex+4*s,ey-1,4,CZ_WHITE);
             box(g,ex-3,ey-2,6,5,2,RGB(16,8,14));
             cz_shapo_line(g,ex-5*s,ey,ex+s,ey-2,RGB(16,8,14));
@@ -199,13 +199,13 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
             cz_shapo_line(g,ex,ey+2,ex+4*s,ey+1,RGB(16,8,14));
             cz_shapo_line(g,ex+4*s,ey+1,ex+6*s,ey-1,RGB(16,8,14));
             bar(g,ex+sway,ey,1,1,CZ_WHITE);
-        } else if(skin==SKIN_A3) {
+        } else if(skin==SKIN_JELLY) {
             box(g,ex-3,ey-4,7,9,3,RGB(50,17,92));
             bar(g,ex-2,ey+1,5,2,RGB(154,79,233));
             cz_shapo_line(g,ex-2*s,ey-4,ex+4*s,ey-2,RGB(50,17,92));
             bar(g,ex-1,ey-2,2,2,CZ_WHITE);
             bar(g,ex+sway,ey+2,1,1,ICE);
-        } else if(skin==SKIN_C1) {
+        } else if(skin==SKIN_DENJIRO) {
             ex=cx+s*(spacing-1)+gaze;
             ey=cy-2;
             int radius=s<0?4:3;
@@ -227,17 +227,17 @@ static void face(cz_shapo_t *g,enum cz_sora_skin skin,float r[4][12],u64 t,
     }
 }
 
-#include "mini_b3.h"
-#include "mini_c4.h"
+#include "mini_rabbit.h"
+#include "mini_bon.h"
 
 void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
                     bool think,bool type,bool nod,bool worry,bool sleep)
 {
     cz_shapo_t *g=cz_shapo_screen();
     if (!g) return;
-    if (skin==SKIN_B3) {
+    if (skin==SKIN_RABBIT) {
         bool aa=cz_shapo_set_antialias(g,true);
-        mini_b3(g,rig,t,think,type,nod,worry,sleep);
+        mini_rabbit(g,rig,t,think,type,nod,worry,sleep);
         cz_shapo_set_antialias(g,aa);
         return;
     }
@@ -245,10 +245,10 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
         RGB(41,76,242),RGB(255,171,86),RGB(255,106,23),RGB(86,255,205)};
     const u16 accent=colors[skin];
     /* A body, face and two hands. Alternate the two keys every half cycle. */
-    int step=type?(skin==SKIN_D3?160:150):nod?310:640;
+    int step=type?(skin==SKIN_CAT?160:150):nod?310:640;
     float f=(float)(t%step)/step;
     if ((t/step)&1) f=1-f;
-    int base=skin==SKIN_D3?(type?88:91):skin==SKIN_A3?94:101;
+    int base=skin==SKIN_CAT?(type?88:91):skin==SKIN_JELLY?94:101;
     float a=think?.23f:worry?-.16f:0;
     float r[4][12]={
         {-1,276,base-1,a-.04f,278,base+(nod?5:2),a+.04f},
@@ -256,18 +256,18 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
         {0,-12,17,0,-13,type?21:18,0},
         {0,12,type?21:18,0,13,17,0}
     };
-    const bool hands=skin==SKIN_A2 || (type && skin!=SKIN_C1 && skin!=SKIN_C4 && skin!=SKIN_D3);
+    const bool hands=skin==SKIN_FOX || (type && skin!=SKIN_DENJIRO && skin!=SKIN_BON && skin!=SKIN_CAT);
     if (!cz_shapo_rig_pose(rig,&r[0][0],hands?4:2,f)) return;
     int x=r[0][7],y=r[0][8],wave=(int)(6*f)-3,sway=(int)(4*f)-2;
     // Smooth the silhouette, keeping one-pixel highlights sharp.
     bool aa=cz_shapo_set_antialias(g,true);
     bool closed=sleep || t%3470>3290;
-    if (skin==SKIN_D3)
+    if (skin==SKIN_CAT)
         cat_mask(g,x,y,sway,wave,closed,think,worry,type,f);
-    else if (skin==SKIN_C4) mini_fire(g,x,y,t,type,sleep);
+    else if (skin==SKIN_BON) mini_fire(g,x,y,t,type,sleep);
     else head(g,skin,x,y,wave,sway,accent);
     cz_shapo_set_antialias(g,aa);
-    if (skin!=SKIN_D3) face(g,skin,r,t,sway,accent,closed,think,nod,worry);
+    if (skin!=SKIN_CAT) face(g,skin,r,t,sway,accent,closed,think,nod,worry);
     if (type) {
         box(g,256,111,42,18,3,NAVY);
         box(g,258,113,38,13,2,RGB(36,57,99));
@@ -276,7 +276,7 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
     if (hands)
         for(int i=2;i<=3;i++){
             int py=type?(int)r[i][8]:121;
-            if(skin==SKIN_A2&&!type) {
+            if(skin==SKIN_FOX&&!type) {
                 int px=(int)r[i][7];
                 if(i==3&&!think&&!nod&&!worry&&!sleep&&t>350&&t<2350) {
                     int u=(int)t-350;
@@ -298,7 +298,7 @@ void mini_skin_draw(cz_shapo_rig_t **rig,enum cz_sora_skin skin,u64 t,
                 continue;
             }
             dot(g,r[i][7],py,5,NAVY);dot(g,r[i][7],py,4,CZ_WHITE);
-            if(skin==SKIN_A2) {
+            if(skin==SKIN_FOX) {
                 bar(g,(int)r[i][7]-2,py+1,1,3,RGB(185,105,71));
                 bar(g,(int)r[i][7]+1,py+1,1,3,RGB(185,105,71));
             }

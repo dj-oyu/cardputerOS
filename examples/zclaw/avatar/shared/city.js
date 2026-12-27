@@ -7,7 +7,7 @@ const clock=new Date();
 let minute=-1;
 export let period=1; // dawn, day, dusk, night (also used by Home)
 let sunset=null,sunWave=0;
-// B1: the sky occupies the first offscreen surface. The second holds keyed
+// avatar_sora: the sky occupies the first offscreen surface. The second holds keyed
 // strips for the skyline (0..53), passing clouds (54..95) and speech (96..169).
 let atlas=null, sheet=null, daylight="auto", light="", nextClock=0, clockDelta=null;
 let balloon="Ready to code?",showBalloon=true,captionDirty=true;

@@ -2,12 +2,18 @@
 #include <cz/types.h>
 #include <cz/vfs.h>
 
+bool cz_zclaw_home(void);
+
 #define CZ_SORA_APP "/sd/zclaw/Sora.js"
 #define CZ_SORA_CHAT "/sd/zclaw/chat.mjs"
 
 /* Persisted skin numbers are also the order of the Sora.js scene table. */
-enum cz_sora_skin { SKIN_B1, SKIN_A2, SKIN_A3, SKIN_B3, SKIN_C1, SKIN_C4, SKIN_D3, SKIN_COUNT };
+enum cz_sora_skin { SKIN_SORA, SKIN_FOX, SKIN_JELLY, SKIN_RABBIT, SKIN_DENJIRO, SKIN_BON, SKIN_CAT, SKIN_COUNT };
+#define CZ_SORA_SKINS(X) \
+    X(SORA,"ソラ") X(FOX,"キツネ") X(JELLY,"ゼリー") X(RABBIT,"ウサギ") \
+    X(DENJIRO,"でんじろう") X(BON,"BON") X(CAT,"電脳猫")
 enum cz_sora_skin cz_sora_skin(void);
+const char *cz_sora_name(enum cz_sora_skin skin);
 int cz_sora_fps(void);
 
 /* Home needs only the two visible summaries. The outgoing row is a bitmap. */
@@ -28,6 +34,7 @@ typedef struct {
     char expression[16];
     u64 expression_end;
     u64 elapsed_ms;
+    enum cz_sora_skin speaker; /* captured when the request starts */
     bool busy, unread, awaiting;
 } cz_sora_state_t;
 
@@ -54,6 +61,7 @@ typedef struct chat_turn {
     i64 stamp;
     int tokens;
     bool save;
+    u8 speaker;
     char question[];
 } chat_turn_t;
 bool cz_sora_save_turns(const chat_turn_t *first, const char *model);

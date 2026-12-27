@@ -1,4 +1,4 @@
-/* Shallow water for A3. Only rows between the network bar and terminal
+/* Shallow water for avatar_jelly. Only rows between the network bar and terminal
  * move. Build a one-dimensional light profile and fan it out with depth. */
 static unsigned sea_seed;
 
@@ -14,7 +14,7 @@ static void sea_dot(const cz_shapo_surface_t *dst,int x,int y,u16 color)
         cz_shapo_row(dst,y)[x]=color;
 }
 
-/* A3.js spot mask at Home scale. Store just one quadrant of each
+/* avatar_jelly.js spot mask at Home scale. Store just one quadrant of each
  * ellipse: peak * max(0, 1 - u*u - v*v)^2, height/width = 0.84. */
 static void sea_shadow(const cz_shapo_surface_t *dst,int x,int y,int size)
 {

@@ -45,7 +45,7 @@ parentPort!.postMessage(workerData + 1);
 
 [rig-worker.js](../shared/rig-worker.js) がJSで乱数列を補間し、クラゲ19本、旧版の焚火4本のボーンのキーとメッシュ頂点を計算する。子専用の OffscreenCanvas は1面、最大320×170で、clear、poseRig、drawSpriteMesh、commit に対応する。姿勢補間とラスタライズには共通の ShapoGFX とメッシュ描画処理を使う。
 
-現在のC4は[温度場とリグの合成](rig-flow.md)を使う。Workerは1本で熱の更新を担当し、前景が着色とリグ描画を担当する。以下の上下2バンドでの焚火計測は旧方式の記録。
+現在のavatar_bonは[温度場とリグの合成](rig-flow.md)を使う。Workerは1本で熱の更新を担当し、前景が着色とリグ描画を担当する。以下の上下2バンドでの焚火計測は旧方式の記録。
 
 上下の Worker は同じ時刻から設定で選んだ15Hzまたは30Hzの世代を独立に求める。各帯128×54の3面を共有し、Atomics で書き手と読み手を排他する。親は同じ世代の両面と顔の座標が揃った時だけ採用し、背景、表情、火の粉、吹き出しを重ねる。フレームごとの join と起床要求はない。子から共有面への書き出しと親のスプライトへのコピーは残る。表情変更時や初回の面が揃うまでは従来のJS描画を使う。
 
@@ -96,7 +96,7 @@ JS版は30 fps時に22ms先行する。別の高負荷な起動ではクラゲ�
 
 [通常版の7スキンの記録](sora-fps.csv) は実験フラグを外し、`CZ_FRAME_STATS` と `CZ_OXIDE_METRICS` を有効にして計測した。各スキンで先頭16フレームの後に120フレームを測る。paint_pctは経過時間に対する描画区間の累積時間の比で、待ち時間を含む。CPU使用率や電池の消費率は表さない。alloc_bytesは親の累積確保量で、常駐量と区別する。
 
-1. bytecode 準備済みのSDに全スキンの素材を置く。A2には forearm.spr も必要。
+1. bytecode 準備済みのSDに全スキンの素材を置く。avatar_foxには forearm.spr も必要。
 2. `node tests/oxide/sora-fps.mjs --steps 30` の出力を制限時間付きczrunの --run に渡す。15でも同じ手順を繰り返す。各スキンの設定コマンド以降で120フレームの報告を待つ。
 3. `node tests/oxide/sora-fps.mjs cap15.log cap30.log` で設定値と7種類の起動、キャッシュ利用、終了を確認してCSVを出力する。
 

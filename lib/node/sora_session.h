@@ -126,7 +126,7 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
         if (chat.used+n>CHAT_BYTES) return "Session full";
         chat.pending=cz_malloc(n);
         if (!chat.pending) return "Session allocation failed";
-        *chat.pending=(chat_turn_t){.stamp=cz_wallclock()};
+        *chat.pending=(chat_turn_t){.stamp=cz_wallclock(),.speaker=cz_sora_state()->speaker};
         memcpy(chat.pending->question,a[1].data,a[1].len+1);
         chat.cursor=chat.head?chat.head:chat.pending;
         chat.pos=chat.phase=0;
@@ -143,7 +143,9 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
         return NULL;
     }
     if (argc==1 && a->kind==OX_NUM) {
-        out->text=chat.last;
+        // A stored response includes the old system prompt. Replay local
+        // turns once with the new speaker, keeping the same chat.
+        out->text=chat.tail && chat.tail->speaker!=chat.pending->speaker?"":chat.last;
         return NULL;
     }
     /* With the third argument the server may have known the chat: not all of it was sent. */

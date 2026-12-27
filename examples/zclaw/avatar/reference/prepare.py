@@ -1,4 +1,4 @@
-"""Build a disposable B1 replay fixture. Run from the CardputerOS root."""
+"""Build a disposable avatar_sora replay fixture. Run from the CardputerOS root."""
 from pathlib import Path
 import shutil
 
@@ -20,7 +20,7 @@ def edit(text, old, new):
 
 def instrument(src):
     # Reuse the exact native raster loops, after input validation. The
-    # fixture accepts only B1's opcodes, dimensions and immutable inputs.
+    # fixture accepts only avatar_sora's opcodes, dimensions and immutable inputs.
     switch = src[src.index("    switch (op) {"):]
     cases = between(switch,"    case 16:", "    case 12:")
     cases += """    case 17: {

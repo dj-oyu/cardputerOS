@@ -1,4 +1,4 @@
-// CZ television. Draw into the existing ShapoGFX stage before C1.
+// CZ television. Draw into the existing ShapoGFX stage before avatar_denjiro.
 // Coordinates are LCD pixels. Keep the subject between x=120 and x=183.
 const {round:R,sin,cos,PI}=Math, tau=PI*2;
 const N=0x100f23,W=0xffefd1,Y=0xffc34a,RD=0xf14a3d,B=0x4387ca,M=0x65dec4;
@@ -491,7 +491,7 @@ export function tune(seconds,moving){
     return slots[slots.length-1];
 }
 
-// C1 reserves stage rows 22..100. Scanline indices live in row zero.
+// avatar_denjiro reserves stage rows 22..100. Scanline indices live in row zero.
 let current=0,frame=-1;
 export function broadcast(ctx,stage,id,seconds){
     const tick=Math.floor(seconds*8);

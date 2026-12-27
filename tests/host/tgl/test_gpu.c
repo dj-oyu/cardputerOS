@@ -585,23 +585,23 @@ static tgl_filter_t *cat_filter(const char *path)
 static void cat_passes(void)
 {
     cz_v3d_mock_reset(0, 0);
-    CHECK(!cz_v3d_init(), "D3 init");
+    CHECK(!cz_v3d_init(), "avatar_cat init");
     tgl_filter_t *steam = cat_filter("examples/zclaw/avatar/sketch/steam.glsl");
-    tgl_filter_t *room = cat_filter("examples/zclaw/avatar/sketch/d3.glsl");
+    tgl_filter_t *room = cat_filter("examples/zclaw/avatar/sketch/avatar_cat.glsl");
     int a = cz_v3d_target_create(96, 32), b = cz_v3d_target_create(96, 32);
     int wire = cz_v3d_tex_create(152, 54);
     u16 *out = cz_dma_alloc(128 * 54 * sizeof(*out), 64);
     float args[41] = {0};
-    CHECK(a > 0 && b > 0 && wire > 0 && out, "D3 resources");
+    CHECK(a > 0 && b > 0 && wire > 0 && out, "avatar_cat resources");
     if (steam && room && out) {
-        CHECK(!tgl_filter_draw(steam, true, a, 0, a, args, 10, 0, NULL, 0, 0), "D3 feedback");
+        CHECK(!tgl_filter_draw(steam, true, a, 0, a, args, 10, 0, NULL, 0, 0), "avatar_cat feedback");
         for (int i = 0; i < 4; i++) {
             args[40] = i < 3;
             if (i < 3) {
-                CHECK(tgl_filter_draw(steam, true, a, 0, b, args, 10, i / 30.f, NULL, 0, 0), "D3 flow %d", i);
+                CHECK(tgl_filter_draw(steam, true, a, 0, b, args, 10, i / 30.f, NULL, 0, 0), "avatar_cat flow %d", i);
                 int swap = a; a = b; b = swap;
             }
-            CHECK(tgl_filter_draw(room, true, wire, i < 3 ? a : wire, 0, args, 41, i / 30.f, out, 128, 54), "D3 room %d", i);
+            CHECK(tgl_filter_draw(room, true, wire, i < 3 ? a : wire, 0, args, 41, i / 30.f, out, 128, 54), "avatar_cat room %d", i);
         }
     }
     cz_dma_free(out);

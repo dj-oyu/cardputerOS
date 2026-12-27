@@ -41,7 +41,7 @@ async function chat(){
     }
     let data;
     if(direct){
-        const {config:server,infer,persona}=await import("./inference.mjs");
+        const {config:server,infer,persona,speaker}=await import("./inference.mjs");
         const cfg=server();
         provider=cfg.name||"推論サーバー";
         model=cfg.model;
@@ -49,7 +49,7 @@ async function chat(){
         const session=source===undefined && !question.startsWith("/") && typeof soraSession==="function";
         const system={role:"system",content:source===undefined?
             persona+"返答は小さな吹き出しに出るので80文字以内。Markdown、コード、箇条書き、改行は使わない。":
-            "あなたはソラ。日本語で簡潔に答えてください。"};
+            "あなたは"+speaker+"。日本語で簡潔に答えてください。"};
         const again=()=>soraSession(JSON.stringify([cfg.url,model]),message,model);
         if(session)again();
         const result=await infer(cfg,session?[system]:[system,{role:"user",content:message}],

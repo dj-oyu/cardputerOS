@@ -12,7 +12,7 @@ for(const [index,file] of logs.entries()){
     assert.match(log,/\[czrun\] exit 0/);
     assert.equal([...log.matchAll(/worker: id=\d+ core=[1-3] rc=0 .* wakes=0/g)].length,48);
     const seen=new Set();
-    for(const [,seq,skin,band,variant,values] of log.matchAll(/RPROF (\d+) (A3|C4) ([01]) (\w+) ([0-9,]+)/g)){
+    for(const [,seq,skin,band,variant,values] of log.matchAll(/RPROF (\d+) (avatar_jelly|avatar_bon) ([01]) (\w+) ([0-9,]+)/g)){
         const key=seq+"/"+band;
         assert(!seen.has(key));
         seen.add(key);

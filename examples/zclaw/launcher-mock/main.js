@@ -2,7 +2,7 @@ import {Surface,digits} from "./canvas.js";
 import {initStage} from "../avatar/shared/draw.js";
 import {art,bindRig,beginPose} from "../avatar/shared/motion.js";
 import {skyline,configureSky} from "../avatar/shared/city.js";
-import sora from "../avatar/characters/B1.js";
+import sora from "../avatar/characters/avatar_sora.js";
 import mini,{chibis} from "../avatar/characters/Chibi.js";
 
 const $=id=>document.getElementById(id);
@@ -10,7 +10,7 @@ const apps=[
     ["Files","#ffc054","M3 6h7l2 2h9v11H3Z","/sd/\n 📁  apps             12 items\n 📁  music             6 items\n 📁  projects          3 items\n 📄  README.md         1.2 KB"],
     ["Terminal","#344965","M5 5h14v14H5Z","CardputerOS  /  Terminal\n\n$ pwd\n/sd/projects\n$ ▋"],
     ["zcode","#327fe9","M9 6l-6 6 6 6m6-12 6 6-6 6","main.js                                 JavaScript\n\n  1    const name = 'Sora';\n  2    console.log('Hello, ' + name);\n  3    ▋"],
-    ["zcgit","#ef7044","M7 5v14M17 5v3q0 5-10 5","main    ●────●────●\n\n7ff43b5   Add B1 idle animation\n06bbffa   Share portrait rigs\ne30d9b6   Integrate zclaw with zcode"],
+    ["zcgit","#ef7044","M7 5v14M17 5v3q0 5-10 5","main    ●────●────●\n\n7ff43b5   Add avatar_sora idle animation\n06bbffa   Share portrait rigs\ne30d9b6   Integrate zclaw with zcode"],
     ["Music","#ed548d","M9 17V6l10-2v11M9 10l10-2","♫  Night Walk\n\n   01:37  ━━━━━━━━●────────  03:24\n\n              ◀◀     ▶     ▶▶"],
     ["Settings","#7985e9","M4 7h16M4 16h16","Display                              75 %\nSound                                40 %\nKeyboard                             JP\nWi-Fi                                CardputerNet\nDate & time                          Auto"],
     ["System","#15a786","M3 12h4l3-7 4 14 3-7h4","Cardputer Zero\n\nCPU                 Cortex-A53\nMemory              512 MB\nDisplay             320 × 170"],

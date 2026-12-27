@@ -1,4 +1,4 @@
-/* C4. The visible gap between the network bar and terminal is 72 rows.
+/* avatar_bon. The visible gap between the network bar and terminal is 72 rows.
  * Keep the sun in the notch between the speech balloon and the flame. */
 enum { CAMP_GROUND=85 };
 #define CAMP_RGB(c) CZ_RGB((c)>>16,((c)>>8)&255,(c)&255)

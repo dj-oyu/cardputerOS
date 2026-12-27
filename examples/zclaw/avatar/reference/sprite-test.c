@@ -1,4 +1,4 @@
-/* Standalone host check for the Canvas sprite path used by B1. */
+/* Standalone host check for the Canvas sprite path used by avatar_sora. */
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdio.h>

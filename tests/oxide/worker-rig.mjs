@@ -20,7 +20,7 @@ for(const [run,path] of logs.entries()){
         assert.match(group,/jsapp: VM exit 130/);
         assert.equal(workers.length,2);
         assert.notEqual(workers[0][2],workers[1][2]);
-        const skin=({'7':'A3','1':'C4'})[base[1]];
+        const skin=({'7':'avatar_jelly','1':'avatar_bon'})[base[1]];
         assert(skin);
         scenes.add(skin);
         const [,count,repeat,skip,elapsed]=frames.map(Number);

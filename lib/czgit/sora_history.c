@@ -70,7 +70,7 @@ static bool save_chat(const chat_turn_t *t,const char *model,const char *prompt,
         for (int i=0;i<2;i++) {
             sqlite3_bind_int64(event,1,id);
             sqlite3_bind_int(event,2,i?(failed?4:1):0);
-            sqlite3_bind_text(event,3,i?"ソラ":"依頼",-1,SQLITE_STATIC);
+            sqlite3_bind_text(event,3,i?cz_sora_name(t?t->speaker:s->speaker):"依頼",-1,SQLITE_STATIC);
             sqlite3_bind_text(event,4,i?reply:question,-1,SQLITE_STATIC);
             sqlite3_bind_text(event,5,!t&&!strncmp(s->path,"/wt/",4)?s->path:"",-1,SQLITE_STATIC);
             sqlite3_bind_int64(event,6,stamp);
@@ -163,7 +163,7 @@ typedef struct {
     int id,kind,tokens;
     time_t stamp;
     char model[64];
-    char label[160],path[CZ_PATH_MAX],hash[65];
+    char speaker[32],label[160],path[CZ_PATH_MAX],hash[65];
     bool patch;
 } row_t;
 typedef struct {
@@ -192,7 +192,7 @@ static bool load(list_t *l)
     if (sqlite3_open_v2(HISTORY,&db,SQLITE_OPEN_READONLY,NULL)) goto done;
     if (l->task) {
         snprintf(sql,sizeof sql,"SELECT id,kind,CASE WHEN kind IN (0,1) THEN substr(body,1,60) ELSE label END,"
-                 "path,hash,length(patch),count(*) OVER(),stamp "
+                 "path,hash,length(patch),count(*) OVER(),stamp,label "
                  "FROM events WHERE task=?%s ORDER BY id LIMIT 5 OFFSET ?",filters[l->filter]);
     } else {
         strlcpy(sql,"SELECT id,status,title,model,tokens,started,count(*) OVER() "
@@ -209,6 +209,7 @@ static bool load(list_t *l)
         l->count=sqlite3_column_int(q,6);
         r->stamp=sqlite3_column_int64(q,l->task?7:5);
         if (l->task) {
+            if (r->kind==1) strlcpy(r->speaker,col(q,8),sizeof r->speaker);
             strlcpy(r->path,col(q,3),sizeof r->path);
             strlcpy(r->hash,col(q,4),sizeof r->hash);
             r->patch=sqlite3_column_int(q,5)>0;
@@ -255,14 +256,14 @@ static bool paint(list_t *l,const char *body,int top,bool patch)
 {
     bool more=false;
     static const char *filter[]={"全件","会話","変更","検証"};
-    static const char *kind[]={"依頼","ソラ","操作","変更","失敗","成功"};
+    static const char *kind[]={"依頼","返信","操作","変更","失敗","成功"};
     static const char *state[]={"実行","完了","失敗"};
     char buf[128];
     row_t *sel=&l->rows[l->pos%PAGE];
     cz_gfx_clear(INK);
     cz_gfx_fill_rect(0,0,320,22,BAR);
     if (body) {
-        label(6,3,308,patch?"記録時の差分":sel->kind==0?"依頼":sel->kind==1?"ソラ":sel->label,MINT,BAR);
+        label(6,3,308,patch?"記録時の差分":sel->kind==0?"依頼":*sel->speaker?sel->speaker:sel->label,MINT,BAR);
         const char *p=body;
         int line=0;
         while (*p && line<top+8) {
@@ -283,7 +284,7 @@ static bool paint(list_t *l,const char *body,int top,bool patch)
         more=*p!=0;
         if (more) cz_gfx_fill_rect(316,143,3,6,MINT);
     } else {
-        label(6,3,225,l->task?"ソラ  /  作業履歴":"ソラ  /  タスク一覧",CZ_WHITE,BAR);
+        label(6,3,225,l->task?"ZClaw  /  作業履歴":"ZClaw  /  タスク一覧",CZ_WHITE,BAR);
         snprintf(buf,sizeof buf,"%d / %d",l->count?l->pos+1:0,l->count);
         label(234,3,84,buf,MINT,BAR);
         if (l->task) {
@@ -304,7 +305,9 @@ static bool paint(list_t *l,const char *body,int top,bool patch)
             bool bad=l->task?k==4:k==2;
             u16 accent=bad?CZ_RGB(255,148,129):l->task&&k==3?CZ_RGB(255,205,123):MINT;
             if (active) cz_gfx_fill_rect(0,y,320,21,bg);
-            label(6,y+2,39,l->task?kind[CZ_CLAMP(k,0,5)]:state[CZ_CLAMP(k,0,2)],active?INK:accent,bg);
+            int width=*r->speaker?CZ_CLAMP(cz_gfx_text_width(r->speaker,&cz_font_8x16),39,96):39;
+            const char *tag=*r->speaker?r->speaker:l->task?kind[CZ_CLAMP(k,0,5)]:state[CZ_CLAMP(k,0,2)];
+            label(6,y+2,width,tag,active?INK:accent,bg);
             const char *title=r->label;
             if (l->task && k==3 && *r->path) {
                 const char *leaf=strrchr(r->path,'/');
@@ -313,7 +316,7 @@ static bool paint(list_t *l,const char *body,int top,bool patch)
                 const char *request=strchr(title,'\n');
                 title=request && request[1]?request+1:title+5;
             }
-            label(49,y+2,l->task?216:168,title,fg,bg);
+            label(10+width,y+2,l->task?255-width:168,title,fg,bg);
             struct tm tm;
             if (r->stamp>0 && localtime_r(&r->stamp,&tm)) {
                 strftime(buf,sizeof buf,l->task?"%H:%M":"%m/%d %H:%M",&tm);

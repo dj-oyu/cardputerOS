@@ -127,8 +127,15 @@ const cz_sora_state_t *cz_sora_state(void) { return &sora; }
 bool cz_sora_enabled(void) { return cz_setting_get_int("sora.enabled", 1) != 0; }
 enum cz_sora_skin cz_sora_skin(void)
 {
-    int id=cz_setting_get_int("sora.skin",SKIN_B1);
-    return id>=0 && id<SKIN_COUNT ? id : SKIN_B1;
+    int id=cz_setting_get_int("sora.skin",SKIN_SORA);
+    return id>=0 && id<SKIN_COUNT ? id : SKIN_SORA;
+}
+const char *cz_sora_name(enum cz_sora_skin skin)
+{
+#define SKIN_NAME(id,name) [SKIN_##id]=name,
+    static const char *const names[]={CZ_SORA_SKINS(SKIN_NAME)};
+#undef SKIN_NAME
+    return names[(unsigned)skin<SKIN_COUNT?skin:SKIN_SORA];
 }
 int cz_sora_fps(void)
 {
@@ -172,7 +179,7 @@ bool cz_sora_stop(void)
     if (!sora.busy || cancelled || request_kind==SAVE_EDIT || request_kind==DROP_EDIT) return false;
     const cz_pid_t pid = owner_pid;
     if (request_kind!=MESSAGE && request_kind!=PROPOSE_EDIT &&
-        !cz_ui_confirm("ZClaw","ソラの作業を中止しますか？")) return true;
+        !cz_ui_confirm("ZClaw","作業を中止しますか？")) return true;
     if (sora.busy && pid && pid==owner_pid) { cancelled=true; cz_proc_kill(pid,CZ_SIGTERM); }
     return true;
 }
@@ -340,6 +347,7 @@ static int request(void *arg)
     activity_end(true); /* interrupted in the middle of a tool */
     cz_pm_release(CZ_PM_HOLD_WAIT);
     sora.busy = false;
+    CZ_LOGI("zclaw","request finished in %lu ms",(unsigned long)sora.elapsed_ms);
     const char *voice=cz_sora_voice();
     if (voice && *answer && !cancelled && cz_sora_enabled()) cz_speak(sora.reply,voice);
     else cz_speak_stop();
@@ -360,6 +368,7 @@ static bool start_request(const char *text, enum request_kind kind)
     if (sora.busy || chat.flushing || !cz_sora_enabled()) return false;
     strlcpy(prompt,text,sizeof prompt);
     request_kind=kind;
+    sora.speaker=cz_sora_skin();
     cz_proc_spec_t spec = {.name="zclaw", .main=request, .prio=CZ_PRIO_NORMAL,
                            .stack_size=3u<<20, .flags=CZ_PROC_F_AUTOREAP};
     if (cz_proc_spawn(&spec) <= 0) {
@@ -459,8 +468,12 @@ static void chat_main(void *unused)
     if (cz_stat(CZ_SORA_APP, &st)) { cz_ui_message("ZClaw", "SDにSora.jsがありません"); return; }
     node_view_show(CZ_SORA_APP);
 }
-CZ_APP(zclaw, .title="ZClaw", .main=chat_main,
-       .flags=CZ_APP_F_HIDDEN|CZ_APP_F_FULLSCREEN|CZ_APP_F_TEXT_INPUT);
+/* Retain the original layout preference across firmware upgrades. */
+bool cz_zclaw_home(void) { return cz_setting_get_int("home.split",1)!=0; }
+static bool chat_listed(void) { return !cz_zclaw_home() && cz_sora_enabled(); }
+
+CZ_APP(zclaw, .title="ZClaw", .main=chat_main, .glyph='Z', .available=chat_listed,
+       .flags=CZ_APP_F_FULLSCREEN|CZ_APP_F_TEXT_INPUT);
 
 extern bool oxide_step(const char *, size_t, int, int *);
 static const char *git_status(void)
@@ -607,7 +620,8 @@ const char *sora_bridge(const char *path,bool view,int op,int argc,const oxide_a
     }
     if (op==6) {out->text=sora.draft;return NULL;}
     if (op==8) {out->kind=OX_BOOL;out->value=cz_setting_get_int("sora.motion",1)!=0;return NULL;}
-    if (op==21 && (role==2 || role==4) && !argc) {out->kind=OX_NUM;out->value=cz_sora_skin();return NULL;}
+    if (op==25 && !argc) {out->text=cz_sora_name(own?sora.speaker:cz_sora_skin());return NULL;}
+    if (op==21 && (role==2 || role==4) && !argc) {out->kind=OX_NUM;out->value=own?sora.speaker:cz_sora_skin();return NULL;}
     if (op==17 && role==2 && !argc) {
         /* Match Home, including the legacy setting, independently of VM TZ. */
         int offset=cz_setting_get_int("time.tz_offset_min",cz_setting_get_int("time.tz_min",0));

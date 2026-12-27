@@ -52,13 +52,15 @@ void st_set_str(const char *key, const char *v)
 #include <cz/vfs.h>
 #include <cz/speak.h>
 #include <cz/zclaw.h>
-static const char *const keys[]={"home.split","sora.enabled","sora.preview","sora.motion"};
-static const char *const labels[]={"ホームを2画面に分割","ZClawを使う","ホームに返信を表示","アバターの動き"};
+static const st_opt_t launchers[]={{0,"公式 (upstream)"},{1,"ZClaw"}};
+static const char *const keys[]={"sora.enabled","sora.preview","sora.motion"};
+static const char *const labels[]={"ZClawを使う","ホームに返信を表示","アバターの動き"};
 static const st_opt_t waits[]={{10,"10 s"},{30,"30 s"},{60,"60 s"},{120,"120 s"}};
 static const st_opt_t rates[]={{15,"15 fps"},{30,"30 fps"}};
 static const st_opt_t skins[]={
-    {SKIN_B1,"B1 ソラ"},{SKIN_A2,"A2 キツネ"},{SKIN_A3,"A3 クラゲ"},
-    {SKIN_B3,"B3 ウサギ"},{SKIN_C1,"C1 CRT"},{SKIN_C4,"C4 焚き火"},{SKIN_D3,"D3 電脳猫"}
+#define SKIN_OPTION(id,name) [SKIN_##id]={SKIN_##id,name},
+    CZ_SORA_SKINS(SKIN_OPTION)
+#undef SKIN_OPTION
 };
 static const st_opt_t voices[]={{0,"オフ"},{1,"mio"},{2,"yamato"}};
 static int voice(void)
@@ -116,8 +118,11 @@ static int ai_enter(ak_page_t *p,ak_row_t *r)
 static void home_build(ak_page_t *p)
 {
     ak_page_clear(p);
-    for (int i=0;i<4;i++) {
-        ak_row_t *r=ak_row_add(p, AK_ROW_TOGGLE,i+1,labels[i]);
+    int split=cz_zclaw_home();
+    ak_row_value(ak_row_add(p,AK_ROW_CHOICE,1,"ランチャー"),"%s",launchers[split].label);
+    for (int i=0;i<3;i++) {
+        ak_row_t *r=ak_row_add(p, AK_ROW_TOGGLE,i+2,labels[i]);
+        if (r->id==3) r->disabled=!split;
         r->on=cz_setting_get_int(keys[i],1)!=0;
     }
     ak_row_value(ak_row_add(p,AK_ROW_CHOICE,8,"スキン"),"%s",skins[cz_sora_skin()].label);
@@ -143,12 +148,18 @@ static void home_build(ak_page_t *p)
 static void home_adjust(ak_page_t *p, ak_row_t *r, int dir)
 {
     if (r->id==10 && dir) set_voice(st_opt_step(voices,CZ_ARRAY_SIZE(voices),voice(),dir));
-    if (r->id>=1 && r->id<=4) st_set_int(keys[r->id-1],dir?dir>0:!r->on);
+    if (r->id==1 && dir) st_set_int("home.split",dir>0);
+    if (r->id>=2 && r->id<=4) st_set_int(keys[r->id-2],dir?dir>0:!r->on);
     if (r->id==8) st_set_int("sora.skin",st_opt_step(skins,SKIN_COUNT,cz_sora_skin(),dir));
     if (r->id==9) st_set_int("sora.fps",st_opt_step(rates,CZ_ARRAY_SIZE(rates),cz_sora_fps(),dir));
 }
 static int home_enter(ak_page_t *p, ak_row_t *r)
 {
+    if (r->id==1) {
+        int v=st_opt_menu("ランチャー",launchers,CZ_ARRAY_SIZE(launchers),cz_zclaw_home());
+        if (v!=INT_MIN) st_set_int("home.split",v);
+        return AK_STAY;
+    }
     if (r->id==9) {
         int v=st_opt_menu("全スキンの描画上限",rates,CZ_ARRAY_SIZE(rates),cz_sora_fps());
         if (v!=INT_MIN) st_set_int("sora.fps",v);
@@ -181,7 +192,7 @@ static int home_run(void)
 }
 static void home_summary(char *out,size_t n)
 {
-    snprintf(out,n,"%s / %s",cz_setting_get_int(keys[0],1)?"一覧":"アイコン",cz_sora_enabled()?"入":"切");
+    snprintf(out,n,"%s / %s",cz_zclaw_home()?"ZClaw":"公式",cz_sora_enabled()?"入":"切");
 }
 #endif
 enum { M_DISPLAY = 1, M_WIFI, M_BT, M_SOUND, M_KEYBOARD, M_TERM, M_SSH, M_POWER, M_TIME, M_STORAGE, M_UPDATE, M_PERMS, M_ABOUT, M_HOME };
@@ -220,6 +231,7 @@ static void main_build(ak_page_t *p)
             [M_DISPLAY]="画面", [M_WIFI]="Wi-Fi", [M_BT]="Bluetooth", [M_SOUND]="音量",
             [M_KEYBOARD]="キーボード", [M_TERM]="ターミナル", [M_SSH]="SSHサーバー",
             [M_POWER]="電源と電池", [M_TIME]="日付と時刻", [M_STORAGE]="ストレージ",
+            [M_UPDATE]="ソフトウェア更新", [M_PERMS]="アプリの権限",
             [M_HOME]="ホームとZClaw", [M_ABOUT]="端末情報"
         };
         snprintf(r->label,sizeof r->label,"%c  %s",entries[i].label[0],ja[r->id]);

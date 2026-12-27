@@ -2,14 +2,14 @@
 import {fileURLToPath} from "node:url";
 import {readFileSync} from "node:fs";
 import assert from "node:assert/strict";
-import pilot from "./characters/B1.js";
-import fox from "./characters/A2.js";
-import jelly from "./characters/A3.js";
-import bunny from "./characters/B3.js";
-import crt from "./characters/C1.js";
-import fire from "./characters/C4.js";
+import pilot from "./characters/avatar_sora.js";
+import fox from "./characters/avatar_fox.js";
+import jelly from "./characters/avatar_jelly.js";
+import bunny from "./characters/avatar_rabbit.js";
+import crt from "./characters/avatar_denjiro.js";
+import fire from "./characters/avatar_bon.js";
 import {cells,field} from "./shared/fire-field.js";
-import cat from "./characters/D3.js";
+import cat from "./characters/avatar_cat.js";
 import {broadcast,tune} from "./shared/cztv.js";
 import {configureSky,period,localSeconds} from "./shared/city.js";
 import {initStage} from "./shared/draw.js";
@@ -123,7 +123,7 @@ for(let i=0;i<1800;i++){
     check("smile",.5,.25,0,25,32);
     check("goggles",.5,.5,0,-51,46);
 }
-console.log("B1 maximum projected anchor error (px)",peak);
+console.log("avatar_sora maximum projected anchor error (px)",peak);
 assert.ok(peak<.05); // Q4 vertex rounding: sqrt(2)/32 px
 
 // Idle gaze changes the iris only. The two mirrored eyes move together.
@@ -141,7 +141,7 @@ for(let i=0;i<60*46;i++){
     assert.ok(Math.abs(Math.atan2(bones[10],bones[9]))<.11);
 }
 assert.deepEqual([...looks],["eye-left/eye","outward-left/inward","inward-left/outward"]);
-console.log("B1 idle gaze and blink passed");
+console.log("avatar_sora idle gaze and blink passed");
 
 const ctl=createExpressionControl();
 const lips=[];
@@ -177,7 +177,7 @@ for(const key of keys){
     }
     assert.equal(ctl.update(pilot,1010),"calm");
 }
-console.log("B1 expression keys, blinks, speech and reset passed");
+console.log("avatar_sora expression keys, blinks, speech and reset passed");
 
 // Measure the head in its own coordinate system, before roll. Compare with
 // the identical idle beat so that breathing cannot pass as a gesture.
@@ -211,7 +211,7 @@ assert.deepEqual(headAt(5.35),tilted);
 const midShake=headAt(5.55);
 pilot.setExpression("calm");
 assert.deepEqual(headAt(5.55),midShake);
-console.log("B1 head gestures, idle return and interruption passed");
+console.log("avatar_sora head gestures, idle return and interruption passed");
 
 // A differently proportioned muzzle, independent ears and VG expressions.
 bindRig(fox,fileURLToPath(new URL("./layers/",import.meta.url)));
@@ -252,7 +252,7 @@ assert.throws(()=>createPortrait({contour,layers:[{parent:"face",asset:"eye"}]})
 assert.throws(()=>createPortrait({contour,layers:[{asset:"lock",temple:{anchor:"ear"}}]}),/anchor/);
 assert.throws(()=>createPortrait({contour,layers:[{kind:"skin",asset:"skin",z:30},
     ...Array(12).fill({pair:true,asset:"ear"})]}),/24 bones/);
-console.log("A2 360 poses and portrait constraints passed");
+console.log("avatar_fox 360 poses and portrait constraints passed");
 let deskAt;
 c.fillRect=(x,y,w,h,color)=>{if(color===0x52251a)deskAt=calls.length};
 function forepaws(t){
@@ -299,7 +299,7 @@ assert.deepEqual(forepaws(13.75),resting);
 assert.deepEqual(forepaws(19),resting);
 fox.setExpression("wink");
 for(let i=0;i<=165;i++)forepaws(20+i/60);
-console.log("A2 double beckon and planted paw passed");
+console.log("avatar_fox double beckon and planted paw passed");
 
 // The left paw stays planted. Count distinct strikes, including at the
 // battery-saving cadence, rather than assuming every key is displayed.
@@ -353,7 +353,7 @@ assert.deepEqual(forepaws(43),resting);
 assert.deepEqual(forepaws(43.15),resting);
 delete globalThis.soraMotion;
 fox.reset();
-console.log("A2 desk strikes at 15/30/60 Hz and gesture replacement passed");
+console.log("avatar_fox desk strikes at 15/30/60 Hz and gesture replacement passed");
 // Local ear keys exclude the head's changing roll. Even the longest
 // random intervals must give at least two independent flicks in 15 s.
 let flicks=0,lastFlick=-15;
@@ -368,7 +368,7 @@ forepaws(60);
 assert.ok(Math.abs(bones[15]-.10)<.001&&Math.abs(bones[27]+.10)<.001);
 delete globalThis.soraMotion;
 fox.reset();
-console.log("A2 intermittent ear motion and pause passed");
+console.log("avatar_fox intermittent ear motion and pause passed");
 
 bindRig(chibi,fileURLToPath(new URL("./layers/",import.meta.url)));
 for(const [name,buf] of Object.entries(art))names.set(buf,name);
@@ -460,7 +460,7 @@ for(const scene of [fox,jelly,bunny,crt,fire,cat]){
 }
 console.log("Six chat skins, four lighting periods and twelve expressions passed");
 
-// A D3 expression may expire while the fan or the reply is still on screen.
+// A avatar_cat expression may expire while the fan or the reply is still on screen.
 {
     let skin;
     globalThis.soraCatFrame=id=>{skin=id;return true};
@@ -553,7 +553,7 @@ for(const scene of [jelly,fire]){
         }
     }
 }
-console.log("A3 and C4 background motion, pause and rewind passed");
+console.log("avatar_jelly and avatar_bon background motion, pause and rewind passed");
 
 // Validate every projected triangle, including the small joints at the
 // ends of the jellyfish's arms and the flame's fastest rising edge.
@@ -652,7 +652,7 @@ for(const scene of [jelly,fire]){
 }
 lcd.drawSpriteMesh=check;
 
-// Each C1 pupil is rasterized from top to bottom. Check the visible
+// Each avatar_denjiro pupil is rasterized from top to bottom. Check the visible
 // midpoint including pixel rounding and the extra roll in puzzled.
 bindRig(crt);
 const spans=[];
@@ -675,7 +675,7 @@ for(const key of ["calm","puzzled","shock","focus"]){
         assert.ok(delta<=2.5,key+" at "+t+"s: "+delta+" rows");
     }
 }
-console.log("C1 pupil alignment passed");
+console.log("avatar_denjiro pupil alignment passed");
 ctl.call(crt,{key:"calm"},0);
 function pupilHeights(t){
     spans.length=0;
@@ -685,7 +685,7 @@ function pupilHeights(t){
 }
 const closeEyes=pupilHeights(0),farEyes=pupilHeights(2.4);
 for(let i=0;i<2;i++)assert.ok(closeEyes[i]>farEyes[i]);
-console.log("C1 pupil heights in LCD rows, near / far",closeEyes,farEyes);
+console.log("avatar_denjiro pupil heights in LCD rows, near / far",closeEyes,farEyes);
 
 // Exercise the fluid motion with uneven frame times, a pause, and a rewind.
 const glassRows=[];
@@ -707,7 +707,7 @@ assert.deepEqual(glassFrame(0),still);
 const resumed=glassFrame(48);
 glassFrame(0);
 assert.deepEqual(glassFrame(48),resumed);
-console.log("C1 fluid redraw and resume passed");
+console.log("avatar_denjiro fluid redraw and resume passed");
 
 // Check the halo behind the face, including closed eyes and a held expression.
 const bands=new Set();
@@ -735,7 +735,7 @@ crt.setExpression("shock");
 checkGlow(2,0x9c3a0b);
 checkGlow(2.13,0x9c3a0b);
 delete globalThis.soraMotion;
-console.log("C1 glow peak, decay, hold and pause passed");
+console.log("avatar_denjiro glow peak, decay, hold and pause passed");
 
 // The single reflection stays fixed while the face moves.
 const tubeLayers=[];
@@ -782,7 +782,7 @@ for(const time of ["morning","day","evening","night"]){
     delete globalThis.soraMotion;
 }
 assert.equal(windows.size,4);
-console.log("C1 rolling band, vignette, fixed glass, four periods and pause passed");
+console.log("avatar_denjiro rolling band, vignette, fixed glass, four periods and pause passed");
 
 // One mask row is reused for every fourth LCD row, including the mouth.
 let scanY=22,scanTable;
@@ -814,7 +814,7 @@ crt.setExpression("shock");
 checkScan(20,false);
 checkScan(20.13,true);
 checkScan(21,false);
-console.log("C1 RGB565 scanline curves, peak and recovery passed");
+console.log("avatar_denjiro RGB565 scanline curves, peak and recovery passed");
 
 // All local schedule boundaries, including the midnight continuation.
 const selected=[2,4,7,9,10,11,12,13,14,15,16,17,19,20,24,25,26,27,30];

@@ -19,8 +19,8 @@ for (const [run,path] of logs.entries()) {
         assert.equal(signals.length,2,path);
         assert.equal(workers.length,2,path);
         assert.notEqual(workers[0][1],workers[1][1]);
-        const skin=+base[1]===7?'A3':'C4';
-        assert.equal(+auto[1],skin==='A3'?19:4);
+        const skin=+base[1]===7?'avatar_jelly':'avatar_bon';
+        assert.equal(+auto[1],skin==='avatar_jelly'?19:4);
         scenes.add(skin);
         const sum=values=>values.reduce((a,b)=>a+Number(b),0);
         const wakes=sum(workers.map(w=>w[9]));

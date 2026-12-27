@@ -79,14 +79,14 @@ async function screen(){
     }catch{$("#mode").textContent="接続待ち";setTimeout(screen,1500)}
 }
 screen();
-const codes=["A2","A3","B1","B3","C1","C4","D3","Chibi"];
+const codes=["avatar_fox","avatar_jelly","avatar_sora","avatar_rabbit","avatar_denjiro","avatar_bon","avatar_cat","Chibi"];
 async function post(data){
     const res=await fetch("/chat",{method:"POST",headers:{"X-Panel":"1"},body:JSON.stringify(data)});
     if(!res.ok)throw Error("QEMU に接続できません");
     const result=await res.json();
     $("#mode").textContent=result.online?"ZClaw 設定あり":"QEMU ・ デモ応答";
     for(const b of $("nav").children)b.setAttribute("aria-pressed",b.dataset.id===result.scene);
-    $("#studio").hidden=result.scene!=="B1";
+    $("#studio").hidden=result.scene!=="avatar_sora";
     $("#sun-wave").hidden=result.light!=="evening";
     document.querySelectorAll("#sun-wave button").forEach((b,i)=>b.setAttribute("aria-pressed",i===result.sunWave));
     for(const b of $("#period").children)b.setAttribute("aria-pressed",b.dataset.time===result.daylight);
@@ -117,7 +117,7 @@ async function run(fn){
 codes.forEach((name,scene)=>{
     const b=document.createElement("button");
     b.dataset.id=name;
-    b.textContent=name==="B1"?"ソラ (Sora)":name;
+    b.textContent=["キツネ","ゼリー","ソラ","ウサギ","でんじろう","BON","電脳猫","ミニ"][scene];
     b.onclick=()=>run(()=>post({scene}));
     $("nav").append(b);
 });

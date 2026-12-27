@@ -27,7 +27,7 @@ typedef struct {
 typedef struct { int offset,w,h; } mini_texture_t;
 #include "mini_data.h"
 
-/* Reduce chat sprites two by two in the same arena used by B1. Keep the
+/* Reduce chat sprites two by two in the same arena used by avatar_sora. Keep the
  * dimensions before the texels for the shared mesh sampler. */
 static bool mini_layers(const char *const *names,mini_texture_t *tex,int count)
 {
@@ -61,7 +61,7 @@ static bool mini_layers(const char *const *names,mini_texture_t *tex,int count)
     return true;
 }
 
-#include "mini_a2.h"
+#include "mini_fox.h"
 /* Smooth, periodic displacement in sixteenths. */
 static int swell(unsigned phase)
 {
@@ -74,7 +74,7 @@ enum { SKY_W=188, SKY_H=130, SKY_TOP=27, SKY_BOTTOM=99, CLOUD=SKY_W*SKY_H };
 static u16 sky[CLOUD], sky_palette[256];
 #include "mini_river.h"
 #include "mini_sea.h"
-#include "mini_a3.h"
+#include "mini_jelly.h"
 #include "mini_camp.h"
 #include "mini_tv.h"
 
@@ -137,7 +137,7 @@ static int say_end(void) { return CZ_MAX(0,say.lines-SAY_ROWS)*SAY_LINE; }
 
 static bool animated_sky(void)
 {
-    return mini.skin==SKIN_D3 || mini.skin==SKIN_B3 || mini.skin==SKIN_A2 || mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4;
+    return mini.skin==SKIN_CAT || mini.skin==SKIN_RABBIT || mini.skin==SKIN_FOX || mini.skin==SKIN_JELLY || mini.skin==SKIN_DENJIRO || mini.skin==SKIN_BON;
 }
 
 static bool short_bubble(void)
@@ -196,10 +196,10 @@ void companion_init(void)
     memset(&mini,0,sizeof mini);
     u32 tag=0;
     mini.skin=cz_sora_skin();
-    if (mini.skin==SKIN_A2) fox_load();
-    if (mini.skin==SKIN_A3) jelly_load();
-    if (mini.skin==SKIN_C4) mini_fire_prepare(pixels,sizeof pixels);
-    mini.loaded=mini.skin!=SKIN_B1 || (read_layer(&tag,4*CLOUD,2) && tag==MINI_TAG &&
+    if (mini.skin==SKIN_FOX) fox_load();
+    if (mini.skin==SKIN_JELLY) jelly_load();
+    if (mini.skin==SKIN_BON) mini_fire_prepare(pixels,sizeof pixels);
+    mini.loaded=mini.skin!=SKIN_SORA || (read_layer(&tag,4*CLOUD,2) && tag==MINI_TAG &&
         read_layer(pixels,4*CLOUD+2,sizeof pixels/2));
 }
 
@@ -293,16 +293,16 @@ static void draw_mini(u64 now)
     }
     const mini_key_t *key=&clip->keys[frame],*next=&clip->keys[(frame+1)%clip->count];
     if (!mini.loaded) return;
-    if (mini.skin==SKIN_A2 && fox_ready) {
+    if (mini.skin==SKIN_FOX && fox_ready) {
         fox_draw(&rig,t,pose);
         return;
     }
-    if (mini.skin==SKIN_A3 && jelly_ready) {
+    if (mini.skin==SKIN_JELLY && jelly_ready) {
         jelly_draw(&rig,play?now:0,pose);
         return;
     }
-    if (mini.skin!=SKIN_B1) {
-        mini_skin_draw(&rig,mini.skin,mini.skin==SKIN_C4 && play?now:t,pose==MINI_THINK,pose==MINI_TYPE,
+    if (mini.skin!=SKIN_SORA) {
+        mini_skin_draw(&rig,mini.skin,mini.skin==SKIN_BON && play?now:t,pose==MINI_THINK,pose==MINI_TYPE,
                        pose==MINI_NOD,pose==MINI_WORRY,pose==MINI_SLEEP);
         return;
     }
@@ -325,7 +325,7 @@ static void draw_mini(u64 now)
 
 typedef struct { unsigned tick; bool initial; } sky_frame_t;
 
-/* D3's dark tiled room. Only the reflection under the mask changes.
+/* avatar_cat's dark tiled room. Only the reflection under the mask changes.
  * The entire moving strip fits inside redraw_mini's character clip. */
 enum { CAT_FLOOR=89, CAT_LEFT=108, CAT_CENTER=145 };
 static void cat_room(const cz_shapo_surface_t *dst,unsigned tick,bool initial)
@@ -358,9 +358,9 @@ static void cat_room(const cz_shapo_surface_t *dst,unsigned tick,bool initial)
 static void paint_sky(const cz_shapo_surface_t *dst,void *user)
 {
     const sky_frame_t *frame=user;
-    if (mini.skin==SKIN_D3) {
+    if (mini.skin==SKIN_CAT) {
         cat_room(dst,frame->tick,frame->initial);
-    } else if (mini.skin==SKIN_B3) {
+    } else if (mini.skin==SKIN_RABBIT) {
         static const u16 paper[]={CZ_RGB(227,246,255),CZ_RGB(218,244,255),
                                   CZ_RGB(255,235,212),CZ_RGB(198,212,252)};
         for (int y=0;y<SKY_H;y++) {
@@ -370,12 +370,12 @@ static void paint_sky(const cz_shapo_surface_t *dst,void *user)
                 row[x]=dot?CZ_RGB(8,37,189):paper[paper_period];
             }
         }
-    } else if (mini.skin==SKIN_A2) {
+    } else if (mini.skin==SKIN_FOX) {
         if (frame->initial) river_paint(dst);
         river_light(dst,frame->tick);
-    } else if (mini.skin==SKIN_C4)
+    } else if (mini.skin==SKIN_BON)
         camp_scene(dst,frame->tick,camp_period,frame->initial);
-    else if (mini.skin==SKIN_C1)
+    else if (mini.skin==SKIN_DENJIRO)
         tv_frame(dst,frame->tick,frame->initial);
     else sea_frame(dst,frame->tick,frame->initial);
 }
@@ -385,14 +385,14 @@ static bool update_sky(u64 now)
 {
     static unsigned last;
     sky_frame_t frame={mini.motion?(unsigned)(now/160):0,cached_light<0};
-    if (!frame.initial && (mini.skin==SKIN_B3 || frame.tick==last || !mini.motion || cz_pm_state()!=CZ_PM_ACTIVE))
+    if (!frame.initial && (mini.skin==SKIN_RABBIT || frame.tick==last || !mini.motion || cz_pm_state()!=CZ_PM_ACTIVE))
         return false;
     cz_shapo_t *surface=cz_shapo_wrap(sky,SKY_W,SKY_H);
     if (!surface) return false;
-    cz_rect_t rect=mini.skin==SKIN_A2?
+    cz_rect_t rect=mini.skin==SKIN_FOX?
         cz_rect_xywh(MOON_X-HALF_STRIP,RIVER_Y,2*HALF_STRIP+1,RIVER_END-RIVER_Y):
         cz_rect_xywh(0,SKY_TOP,SKY_W,SKY_BOTTOM-SKY_TOP);
-    if (mini.skin==SKIN_D3)
+    if (mini.skin==SKIN_CAT)
         rect=cz_rect_xywh(CAT_LEFT,CAT_FLOOR,SKY_W-CAT_LEFT,SKY_BOTTOM-CAT_FLOOR);
     bool painted=cz_shapo_raster(surface,frame.initial?NULL:&rect,paint_sky,&frame);
     cz_shapo_unwrap(surface);
@@ -420,13 +420,13 @@ static void redraw_mini(void)
     cz_gfx_state_t saved;
     cz_gfx_save(&saved);
     u64 now=cz_time_ms();
-    if (mini.skin==SKIN_D3) update_sky(now);
-    if (mini.skin==SKIN_A2 && update_sky(now)) {
+    if (mini.skin==SKIN_CAT) update_sky(now);
+    if (mini.skin==SKIN_FOX && update_sky(now)) {
         // The rest of the reflection is restored by the character blit below.
         int left=short_bubble()?132+MOON_X-HALF_STRIP:234;
         sky_strip(left,22+RIVER_Y,238-left,RIVER_END-RIVER_Y);
     }
-    if ((mini.skin==SKIN_A3 || mini.skin==SKIN_C1 || mini.skin==SKIN_C4) && update_sky(now)) {
+    if ((mini.skin==SKIN_JELLY || mini.skin==SKIN_DENJIRO || mini.skin==SKIN_BON) && update_sky(now)) {
         // Leave the message text intact. The character pass restores its tail.
         sky_strip(132,49,188,15);
         sky_strip(132,64,106,4);
@@ -434,7 +434,7 @@ static void redraw_mini(void)
         sky_strip(234,68,4,53);
         if (short_bubble()) sky_strip(138,92,96,29);
     }
-    int top=mini.skin==SKIN_B3 || mini.skin==SKIN_A2 || mini.skin==SKIN_A3?49:64;
+    int top=mini.skin==SKIN_RABBIT || mini.skin==SKIN_FOX || mini.skin==SKIN_JELLY?49:64;
     cz_rect_t area=cz_rect_xywh(238,top,82,152-top);
     cz_gfx_set_clip(&area);
     if (cached_light>=0) blit_sky();
@@ -470,11 +470,11 @@ void companion_draw(void)
     mini.preview=show && on;
     mini.motion=cz_setting_get_int("sora.motion",1);
     if (animated_sky()) {
-        if (mini.skin==SKIN_B3 && paper_period!=light) {
+        if (mini.skin==SKIN_RABBIT && paper_period!=light) {
             paper_period=light;
             cached_light=-1;
         }
-        if (mini.skin==SKIN_C4 && camp_period!=light) {
+        if (mini.skin==SKIN_BON && camp_period!=light) {
             camp_period=light;
             cached_light=-1;
         }

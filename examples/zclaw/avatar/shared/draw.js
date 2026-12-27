@@ -75,12 +75,9 @@ function poly(x,y,color,p){
 function smile(x,y,r,col){
     for(let i=-r;i<=r;i++)dot(x+i,y+R(0.47*i*i/r),1,col);
 }
-function badge(id,color,b=ink){
-    pill(5,5,21,13,3,color);text(10,8,id,b);
-}
 function mixRGB(a,b,f){
     const g=1-f;
     return R((a>>16)*g+(b>>16)*f)<<16 | R((a>>8&255)*g+(b>>8&255)*f)<<8 |
         R((a&255)*g+(b&255)*f);
 }
-export {W,H,c,target,bg,cache,rect,dot,line,pill,oval,spark,text,cyan,ink,white,orange,brand,poly,smile,badge,mixRGB};
+export {W,H,c,target,bg,cache,rect,dot,line,pill,oval,spark,text,cyan,ink,white,orange,brand,poly,smile,mixRGB};

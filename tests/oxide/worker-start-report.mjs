@@ -21,7 +21,7 @@ for(const [i,file] of logs.entries()){
     assert.equal(workers.size,16);
     assert.equal(entries.size,16);
     assert.equal([...text.matchAll(/owload: hit=1 refs=2 /g)].length,4);
-    const pairs=[...text.matchAll(/START_BENCH (A3|C4) (literal|file) (\d+) (\d+) (\d+) (\d+)/g)];
+    const pairs=[...text.matchAll(/START_BENCH (avatar_jelly|avatar_bon) (literal|file) (\d+) (\d+) (\d+) (\d+)/g)];
     assert.equal(pairs.length,8);
     for(const [k,[,skin,method,spawn,first,interval,missed]] of pairs.entries()){
         const id=2*k+1;

@@ -676,7 +676,7 @@ static void launcher_main(void *arg)
 {
     (void)arg;
 #ifdef CZ_ZCLAW
-    split=cz_setting_get_int("home.split",1)!=0;
+    split=cz_zclaw_home();
     if (split) {
         home_panel_init();
         cz_ui_set_fullscreen(true);
@@ -744,20 +744,22 @@ static void launcher_main(void *arg)
             continue;
         const cz_key_event_t *k = &ev.key;
 #ifdef CZ_ZCLAW
-        if (k->code==CZ_KEY_TAB) {
-            if (k->action==CZ_KEY_PRESSED) cz_app_launch("zclaw",NULL);
-            continue;
-        }
-        if (k->code==CZ_KEY_ESC && k->action==CZ_KEY_PRESSED && cz_sora_stop()) { cz_ui_request_redraw(); continue; }
-        if (k->code==CZ_KEY_F5 && k->action==CZ_KEY_PRESSED) { cz_sora_play(); cz_ui_request_redraw(); continue; }
-        if ((k->mods & CZ_MOD_CTRL) && k->action==CZ_KEY_PRESSED) {
-            if (k->code==CZ_KEY_H) { if (cz_sora_history()) return; cz_ui_request_redraw(); continue; }
-            if (k->code==CZ_KEY_O) { cz_sora_open_file(); continue; }
-            if (k->code==CZ_KEY_K) { cz_sora_review(); continue; }
-        }
-        if (split && (k->code==CZ_KEY_PAGEUP || k->code==CZ_KEY_PAGEDOWN)) {
-            if (companion_scroll(k->code==CZ_KEY_PAGEUP?-1:1)) cz_gfx_present();
-            continue;
+        if (split) {
+            if (k->code==CZ_KEY_TAB) {
+                if (k->action==CZ_KEY_PRESSED) cz_app_launch("zclaw",NULL);
+                continue;
+            }
+            if (k->code==CZ_KEY_ESC && k->action==CZ_KEY_PRESSED && cz_sora_stop()) { cz_ui_request_redraw(); continue; }
+            if (k->code==CZ_KEY_F5 && k->action==CZ_KEY_PRESSED) { cz_sora_play(); cz_ui_request_redraw(); continue; }
+            if ((k->mods & CZ_MOD_CTRL) && k->action==CZ_KEY_PRESSED) {
+                if (k->code==CZ_KEY_H) { if (cz_sora_history()) return; cz_ui_request_redraw(); continue; }
+                if (k->code==CZ_KEY_O) { cz_sora_open_file(); continue; }
+                if (k->code==CZ_KEY_K) { cz_sora_review(); continue; }
+            }
+            if (k->code==CZ_KEY_PAGEUP || k->code==CZ_KEY_PAGEDOWN) {
+                if (companion_scroll(k->code==CZ_KEY_PAGEUP?-1:1)) cz_gfx_present();
+                continue;
+            }
         }
 #endif
         switch (k->code) {

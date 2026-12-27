@@ -140,7 +140,7 @@ function launch(){
         let received=false;
         worker.on("message",m=>{
             received=true;
-            console.log("RPROF",seq,jelly?"A3":"C4",band,mode,m.join(","));
+            console.log("RPROF",seq,jelly?"avatar_jelly":"avatar_bon",band,mode,m.join(","));
         });
         worker.on("exit",rc=>{
             if(rc||!received)throw Error("profile failed "+mode+" "+rc);
