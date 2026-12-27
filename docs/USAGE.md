@@ -1669,6 +1669,7 @@ Most useful commands (all of them: `help`):
 | Jobs | `cmd &`, `jobs [-l]`, `fg [%n]`, `bg [%n]`, `kill %n`, `wait [%n]`, `disown [%n]`, `nohup cmd &`, `logs %n\|PID` (what a background job printed, last 16 KiB) |
 | Apps | `app list`, `app <id>`, `app home`, `app quit ID`; apps on the card: `elf`, `elf perms`, `elf allow`, `elf scan` |
 | Japanese readings | `yomi TEXT…` or `yomi -i FILE`: kana with accents by the reading model chibi-yomi (`/sd/system/models/chibi-yomi-int4.gguf`, or CHIMERA's copy); `-b` phonemes with pitch and timings, `-1` one core, `-f` 16-bit inputs ([nn](modules/nn.md)) |
+| Speech | `say TEXT…` or `say -i FILE`: speaks Japanese text with the voice model chibi-tts (`/sd/system/models/chibi-tts-int4.gguf`) and the reading model above; `-v mio` another voice, `-s 120` speed in percent, `-o FILE.wav` into a file, `-b` readings and timings, `-n` no sound; Ctrl+C stops it ([nn](modules/nn.md#the-voice-chibi-tts)) |
 | Scripting | `sh FILE` / `sh -c '...'`, `source`, `echo`, `env`, `export`, `sleep`, `true`, `false`, `history`, `python [FILE \| -c CODE \| -m MOD]` |
 
 Syntax: `cmd; cmd && cmd || cmd`, pipes `cmd | cmd`, `> file`, `>> file`, `< file`, `NAME=value`,
@@ -1838,6 +1839,8 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `ui.status_volts` | 0 | show the battery voltage next to the percentage in the status bar (Settings > Display > *Battery voltage*) |
 | `usb.console` | 0 | USB serial console for a PC on at boot (USB switch on Slave, right USB-C port) |
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
+| `tts.model` | (empty) | path of the voice model for `say`; empty: `/sd/system/models/chibi-tts-int4.gguf` |
+| `tts.voice` | (empty) | the voice of `say`: `yamato` or `mio`; empty: the model's first |
 | `usb.host` | 1 | USB host mode (wired LAN, USB-A) when the USB switch is on Host at boot |
 | `camera.photo_size` | 0 | Camera app photo size: 0 = full (1280x960), 1 = half, 2 = quarter (the app's **Tab** key) |
 | `camera.hflip` / `camera.vflip` | 0 | mirror / turn the camera image upside down |

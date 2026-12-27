@@ -28,6 +28,7 @@ Card layout (identical for both):
   /system/fonts/       DejaVu Sans / Sans Bold / Sans Mono TTF + licence (vector text, gui/font)
   /system/certs/       ca-bundle.pem (Mozilla CA list via curl, MPL-2.0) + licence: TLS trust anchors
   /apps/data/chimera/  the Japanese reading model chibi-yomi, its English words and its licence
+  /system/models/      the Japanese voice model chibi-tts and its licence
   /music/              CC0 test tracks (tools/gen_music.py)
   /apps/               ELF apps built with the kernel (<build>/elfapps/*.elf, e.g. sdk/examples)
 
@@ -267,12 +268,13 @@ def stage(root, kernel, args, firmware_required):
             for name in sorted(os.listdir(certs)):
                 copy(os.path.join(certs, name), os.path.join(root, "system", "certs", name))
 
-    # the reading model, where CHIMERA may read it; `yomi` and the kernel's users look there too
+    # the reading model, where CHIMERA may read it; `yomi` and the kernel's users look there too.  The voice of `say`
     if not args.no_firmware and not args.no_models:
         try:
             models = os.path.join(fetch_firmware.ensure(only="models", quiet=not args.verbose), "models")
             for name in sorted(os.listdir(models)):
-                copy(os.path.join(models, name), os.path.join(root, "apps", "data", "chimera", name))
+                folder = ("system", "models") if "chibi-tts" in name else ("apps", "data", "chimera")
+                copy(os.path.join(models, name), os.path.join(root, *folder, name))
         except RuntimeError as e:
             if firmware_required:
                 die(f"{e}\n(--no-models makes a card without the reading model)")

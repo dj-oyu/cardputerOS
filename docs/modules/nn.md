@@ -2,13 +2,15 @@
 
 `lib/nn` runs small Transformer models from GGUF files on the Cortex-A53, and on top of it the Japanese reading model
 [chibi-yomi](https://github.com/simulacra-inc/chibi-yomi) (Apache-2.0; the code here is written anew after its source and description,
-the weights are not in the repository). It is the base for a later speech synthesiser (chibi-tts): text → `cz_yomi_read` → phonemes
-and pitch → synthesiser → sound, a sentence at a time. The synthesiser itself is not written yet; see [what it still needs](#for-chibi-tts).
+the weights are not in the repository). With it the voice model chibi-tts speaks: text → `cz_yomi_read` → phonemes
+and pitch → `cz_tts_begin`, `cz_tts_render` → sound, a sentence at a time (see [the voice](#the-voice-chibi-tts)).
 
 | File | Contents |
 |---|---|
 | `include/cz/nn.h`, `lib/nn/nn.c` | how a computation runs (`cz_nn_env`, `cz_nn_run`), memory (`cz_nn_pool`, `cz_nn_arena`), the GGUF reader, linear layers, layer norm, attention, a 4 × 16 float matrix product |
 | `include/cz/yomi.h`, `lib/nn/yomi.c` | chibi-yomi: `cz_yomi_open/close`, `cz_yomi_read` (a sentence: kana with accents, phoneme symbols with pitch), `cz_yomi_kana` |
+| `include/cz/tts.h`, `lib/nn/tts.c`, `lib/nn/tts_sys.c` | chibi-tts: phonemes with pitch → speech; kernel only: the shared model and the `say` command |
+| `include/cz/speak.h`, `lib/nn/speak.c` | kernel only: say text in the background (`cz_speak`), and the queue in front of the speaker |
 | `lib/nn/yomi_sys.c` | kernel only: one shared model (`cz_yomi_acquire/release`), `cz_yomi_kernel_env` (worker cores), the `yomi` command |
 
 `nn.c` and `yomi.c` are portable C (no kernel call): the host suite compiles them, and CHIMERA compiles them into its ELF file
@@ -111,15 +113,67 @@ Compared with a float (numpy) version of the model on 845 sentences (205 test se
 `fine` gives the same kana, accents and long vowels for all 845; the default (8 bits) for 820. The 25 that differ are near-ties, mostly
 in lines with numbers, units and Latin words. The micro sign `µ` is read as `μ`, as the reference's NFKC step does.
 
-## For chibi-tts
+## The voice: chibi-tts
 
-Ready and shaped for it: the GGUF reader (F32, F16, Q4_1, Q8_0; keys and string arrays), Q4_1 linear layers of any width that is a
-multiple of 32 (192 → 576 works) and float ones, layer norm, attention with any head size that is a multiple of 16 (48), ReLU,
-pool and arena memory, items for the worker cores with cancelling, and the model's input: phoneme symbols and pitch of `ja-l1-1`.
+`include/cz/tts.h`, `lib/nn/tts.c`: phonemes with pitch → 24 kHz speech, with the model
+[chibi-tts](https://github.com/simulacra-inc/chibi-tts) (Apache-2.0, 4.5 million weights, voices `yamato` and `mio`; the code is
+written anew after its source, the weights are not in the repository). `lib/nn/tts_sys.c`: one shared model in the kernel
+(`cz_tts_acquire/release`) and the shell command `say`.
 
-Missing: rotary positions on q and k (before `cz_nn_keys_pack`), depthwise Conv1d (k = 7) and dense Conv1d (k = 3), GELU, the length
-regulator, vector `sin`/`cos`/`log`, the pulse train and noise source, FFT 512/256 with cepstrum → response and overlap-add, the
-limiter, the text rule `devoice-v2`, an integer kernel for Q8_0 (such tensors are computed as floats now), and the glue to an audio stream.
+```c
+cz_tts_job job = {.voice = 0};
+cz_yomi_kernel_env(&job.env);
+cz_tts_speech *sp;
+if (cz_tts_begin(t, &job, s->symbols, s->pitch, s->n_symbols, &sp) == 0) {    // s: from cz_yomi_read.  The network
+    for (int b = 0; b < cz_tts_blocks(sp); b += 4)                            // the sound, 0.17 s a block, on demand
+        cz_audio_stream_write(out, pcm, cz_tts_render(sp, &job.env, b, 4, pcm));
+    cz_tts_end(sp);
+}
+```
+
+* **The model file** is looked for at the setting `tts.model`, else `/sd/system/models/chibi-tts-int4.gguf` (3.1 MB; put there by
+  `tools/mkimage.py` on cards built locally, like chibi-yomi's). `say` speaks with the voice of the setting `tts.voice` (empty: the first).
+* **The network**: 4 layers over the symbols, a predictor of how many frames (256 samples) each lasts, 2 layers over the frames → pitch,
+  voiced or not and loudness, 5 more → 134 numbers a frame: the cepstra of two filters. A layer is attention with rotary positions, a
+  convolution over 7 frames and a feed-forward part with GELU: three rounds of items (the convolution needs its neighbours' results).
+* **The sound**: a pulse train with all harmonics below 11.3 kHz and noise go through those filters in the frequency domain (FFT of 512
+  every 128 samples and of 256 every 64; two real signals a transform). A block of 16 frames depends on nothing but the frames' numbers, so
+  blocks are made on any core, in any order, and only when they are needed. The noise is a function of its position for the same reason.
+* **Level**: 0.89 of the model's, and clipped; upstream scales a whole clip when its peak is above 0.99, which would need all of it first.
+* Vowels are whispered by the rule `devoice-v2` before the network (`desu` → `desU`).
+* **Limits**: 512 symbols and 3000 frames (32 s) a sentence, `CZ_TTS_E2BIG` beyond. `say` leaves such a sentence out with a message.
+* **Memory**: 3.9 MB for the model; while the network runs about 5 KB a frame (94 a second) and 0.2 MB a core; then 0.55 KB a frame until
+  `cz_tts_end`, and 0.1 MB a core inside `cz_tts_render`.
+
+### Speaking in the background
+
+`cz_speak(text, voice)` says a text and returns at once; Sora of ZClaw reads her replies with it (setting `sora.voice`).
+
+* **Two threads.** `speak` reads and computes, `voice` plays from a queue of 8 s in between, so the next sentence is ready before the
+  current one ends. `say` uses the same queue.
+* **Nothing is kept.** The threads, the queue and both models exist from the first call to the last word. A caller that knows text
+  will come calls `cz_speak_prepare` and the 0.6 s of loading pass meanwhile: Sora does so when she sends a request.
+* **Stopping.** `cz_speak_stop`, and any new `cz_speak` or `cz_speak_prepare`, ends both halves: the computation at the next item of the network (a few ms, `cz_nn_env.cancel`),
+  the sound by flushing the stream (0.1-0.2 s). `say` ends the same way on Ctrl+C.
+* Each text leaves one line in the log: said or stopped, sentences, time to the first sound, how often the speaker had to wait.
+
+`say -b` at 1 GHz on the device (HW_BRINGUP run 84; reading by chibi-yomi not included; two runs differ by 0-2 ms):
+
+| Sound | 1 core | 4 cores | of which symbols / melody / timbre / sound | 4 cores, `-f` |
+|---|---|---|---|---|
+| 1.15 s | 350 ms | 109 ms | 6 / 22 / 53 / 28 | 165 ms |
+| 1.45 s | 456 ms | 143 ms | 10 / 29 / 68 / 36 | 217 ms |
+| 3.49 s | 1290 ms | 391 ms | 22 / 86 / 206 / 76 | 554 ms |
+| 4.02 s | 1641 ms | 481 ms | 22 / 110 / 265 / 83 | 652 ms |
+
+So speech takes 0.36 of its own length on one core and 0.11 on four. Loading both models takes 0.57 s.
+
+**Accuracy**, against a float (numpy) version written after upstream's PyTorch source, for 5 sentences in 2 voices: with `fine` the same
+durations and a waveform with 33-54 dB of signal to difference. The default (8-bit inputs) moves one duration by one frame in 3 of the 10,
+the pitch by up to 0.8 %, and the spectrum in 40 mel bands by 1 dB (rms). Upstream's own programs were not run.
+
+Missing: a speaker for other parts of the system that prepares the next sentence while one plays (`say` does it in between: the sound
+card's buffer holds 0.17-0.26 s, so before a long sentence the pause is longer than the model's), and an integer kernel for Q8_0.
 
 ## Tests
 
@@ -129,7 +183,12 @@ limiter, the text rule `devoice-v2`, an integer kernel for Q8_0 (such tensors ar
   2000 damaged ones.
 * `tests/integration/test_nn.py` (`-k yomi`): the `yomi` command in QEMU with that model on 4 cores, 1 core and 16 bits; the check value
   must be the host's; the heap is as free afterwards as before; no model gives a message.
+* `tests/host/nn/test_tts.c` (in the same `run.sh`): sin, cos, exp, log, GELU and the FFT against libm and a plain sum, the rule for whispered
+  vowels, and with the random model of `fake_tts.py`: the same network and sound with items in reverse order on four cores and blocks one
+  at a time from the end, refused input, cancelling at every stage, 400 damaged files.
+* `-k say`: the `say` command in QEMU with that model on 4 cores, 1 core, into a file and played: the same sound each time, the host's check
+  value; `say-card`: with the real models (skipped when not downloaded) the check value that the device gave.
 * CHIMERA's suites (`tests/host/chimera`, `-k chimera`) run the same engine inside the app.
 
-On the device `yomi` ran on one core and four with the same check values. Not tested there: `cancel`, several users of the model at once,
+On the device `yomi` and `say` ran on one core and four with the same check values. Not tested there: `cancel`, several users of the model at once,
 reading while music plays, and the temperature and current of long computations.

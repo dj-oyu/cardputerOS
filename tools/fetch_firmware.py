@@ -27,9 +27,10 @@ and checked against a known size + SHA-256.
              root CAs as packaged by curl (cacert-<date>.pem, MPL-2.0 data) and the MPL-2.0
              text.  Copied to the card as /system/certs/ca-bundle.pem.
   models/    The Japanese reading model chibi-yomi (4-bit weights, GGUF) with its English words and
-             its licence (Apache-2.0), for CHIMERA and `yomi` (lib/nn).  Weights are never
+             its licence (Apache-2.0), for CHIMERA and `yomi`, and the voice model chibi-tts
+             (Apache-2.0 too) for `say` (lib/nn).  Weights are never
              committed nor published in our images; tools/mkimage.py copies them to
-             /apps/data/chimera on a card you build yourself.
+             /apps/data/chimera and /system/models on a card you build yourself.
   licenses/  licence texts of the firmware
 
 Usage:
@@ -72,6 +73,9 @@ SPDX = "31ba1a50e5397e00a304dbadc76531740e89ee48"          # spdx/license-list-d
 YOMI = "d76d99c3c193db5bdd3086cb1723e80fb70749fd"          # huggingface.co simulacra-inc/chibi-yomi 2026-12-19
 YOMI_SRC = "14a55e047fb4457ca527c20e04637280786b8268"      # github.com simulacra-inc/chibi-yomi (licence text)
 
+CHIBI_TTS = "f1d97065f3bd87586e2af41aef24e9acc8569c95"     # huggingface.co simulacra-inc/chibi-tts
+CHIBI_TTS_SRC = "3434ee5d6ce0ce844a524ae7e73387c321b34867" # github.com simulacra-inc/chibi-tts (licence text)
+
 U_RPI = f"https://raw.githubusercontent.com/raspberrypi/firmware/{RPI_FW}/boot/"
 U_NF = f"https://raw.githubusercontent.com/RPi-Distro/firmware-nonfree/{NONFREE}/debian/added-firmware/"
 U_BZ = f"https://raw.githubusercontent.com/RPi-Distro/bluez-firmware/{BLUEZ}/debian/firmware/"
@@ -84,6 +88,8 @@ U_MUR = f"https://raw.githubusercontent.com/murata-wireless/cyw-bt-patch/{MURATA
 U_CA = "https://curl.se/ca/"
 U_SPDX = f"https://raw.githubusercontent.com/spdx/license-list-data/{SPDX}/text/"
 U_YOMI = f"https://huggingface.co/simulacra-inc/chibi-yomi/resolve/{YOMI}/"
+U_TTS = f"https://huggingface.co/simulacra-inc/chibi-tts/resolve/{CHIBI_TTS}/"
+U_TSRC = f"https://raw.githubusercontent.com/simulacra-inc/chibi-tts/{CHIBI_TTS_SRC}/"
 U_YSRC = f"https://raw.githubusercontent.com/simulacra-inc/chibi-yomi/{YOMI_SRC}/"
 
 # group, destination (relative to the cache dir), url, size, sha256, licence id
@@ -175,13 +181,17 @@ MANIFEST = [
      "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12", "mozilla-ca"),
     ("certs", "certs/LICENSE-MPL-2.0.txt", U_SPDX + "MPL-2.0.txt", 16727,
      "66a3107d5ad6a058aab753eaac2047ccb2ed0e39465dd0fe5844da3e300d5172", "mozilla-ca"),
-    # ---- the Japanese reading model (lib/nn) ---------------------------------------------
+    # ---- the Japanese reading and voice models (lib/nn) ---------------------------------------------
     ("models", "models/chibi-yomi-int4.gguf", U_YOMI + "chibi-runtime/chibi-yomi-int4.gguf", 6764960,
      "a3257c28c7c8666c9918bcd59e9865098d94382af58bb515198816bade85a873", "chibi-yomi"),
     ("models", "models/words.tsv", U_YOMI + "words.tsv", 193974,
      "81fe65501b38d1428b8b23b721163d4cd80a2add9789f30fa1b66f799c0e5c3e", "chibi-yomi"),
     ("models", "models/LICENSE-chibi-yomi.txt", U_YSRC + "LICENSE", 11341,
      "36dbd4235ba07efde1f88e70f553403b04a0d964892d21afbcdb28f41bcd3bd8", "chibi-yomi"),
+    ("models", "models/chibi-tts-int4.gguf", U_TTS + "chibi-runtime/chibi-tts-int4.gguf", 3100096,
+     "1679d028b8a70e3fe5838b1b96be94ec3f97dd375dfd7122b038b9cdd1004fe2", "chibi-tts"),
+    ("models", "models/LICENSE-chibi-tts.txt", U_TSRC + "LICENSE", 11341,
+     "36dbd4235ba07efde1f88e70f553403b04a0d964892d21afbcdb28f41bcd3bd8", "chibi-tts"),
     ("licenses", "licenses/LICENSE.infineon-permissive-binary",
      U_WHD + "LICENSE-permissive-binary-license-1.0.txt", 2419,
      "5f65b8a496ac27afda41917c18cb6e690b4a022df1f5a12ea823eb38a287f50e", "infineon-pbl"),
@@ -207,6 +217,8 @@ LICENSE_NOTES = {
                   "as extracted by curl (curl.se/ca), MPL-2.0 (certs/LICENSE-MPL-2.0.txt); data, not code.",
     "chibi-yomi": "Japanese reading model (models/chibi-yomi-int4.gguf, words.tsv): Apache-2.0, Copyright 2026 "
                   "Sakasegawa (models/LICENSE-chibi-yomi.txt), for the card you build; not in the published images.",
+    "chibi-tts": "Japanese voice model (models/chibi-tts-int4.gguf): Apache-2.0, Copyright 2026 Sakasegawa "
+                 "(models/LICENSE-chibi-tts.txt), for the card you build; not in the published images.",
     "bosch-bsd3": "BMI270 configuration image (bosch/bmi270-config.bin, from Bosch's BMI270_SensorAPI): "
                   "BSD-3-Clause (licenses/LICENSE.bosch-bmi270), redistributed with the notice.",
 }

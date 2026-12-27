@@ -242,7 +242,7 @@ python3 tools/qa.py  # 全部まとめて実行し docs/STATUS.md を更新
 - 不具合の報告や機能の提案も Issue で受け付けています。
 - サードパーティのコードとフォントは [third_party/README.md](third_party/README.md) に一覧があり、
   使えるのは MIT・BSD などの許容型ライセンスのものだけです。ファームウェア（Raspberry Pi の起動ファームウェア、
-  WiFi/Bluetooth ファームウェア）と、日本語の読みのモデル chibi-yomi の重み（Apache-2.0）は `tools/fetch_firmware.py` がダウンロードし、このリポジトリには含みません。モデルの重みは配布しているイメージにも含みません。
+  WiFi/Bluetooth ファームウェア）と、日本語の読みのモデル chibi-yomi と声のモデル chibi-tts の重み（Apache-2.0）は `tools/fetch_firmware.py` がダウンロードし、このリポジトリには含みません。モデルの重みは配布しているイメージにも含みません。
   それらのライセンスは SD カードにコピーされます。
 
 ## ライセンス
