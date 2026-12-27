@@ -14,5 +14,7 @@ int cz_ime_mode(const cz_ime_t *context);
 int cz_ime_filter(cz_ime_t **context, const cz_key_event_t *key, char out[CZ_IME_CAP]);
 void cz_ime_start(cz_ime_t **context); /* hiragana, as after Ctrl+J */
 void cz_ime_close(cz_ime_t **context);
+/* LCD position of the insertion point, in pixels. Prefer the row above. */
+void cz_ime_cursor(const cz_ime_t *owner, int x, int y, int height);
 void cz_ime_overlay(const cz_ime_t *owner, const char *text);
 #endif

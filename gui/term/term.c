@@ -562,6 +562,12 @@ int cz_term_text_key(cz_term_t *t, const cz_key_event_t *ev, char out[CZ_TERM_TE
         cz_ime_close(&t->ime);
     else {
         int n = cz_ime_filter(&t->ime, ev, out);
+        if (t->ime) {
+            int col, row;
+            cz_vt_cursor(t->vt, &col, &row);
+            cz_ime_cursor(t->ime, t->ox + (col - t->lvx) * t->fw,
+                          t->oy + (row - t->lvy) * t->fh, t->fh);
+        }
         if (n > 0) {
             if (t->view > 0) cz_term_scroll_view(t, CZ_TERM_SCROLL_LIVE);
             if ((size_t)n > INBUF_SIZE - (t->tty.head - t->tty.tail)) {

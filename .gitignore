@@ -8,6 +8,8 @@ tools/cache/
 *.shm
 __pycache__/
 *.pyc
+SKK-JISYO.L
+zcode.skk
 
 # Device settings and local inference credentials. Keep the release defaults.
 settings.ini

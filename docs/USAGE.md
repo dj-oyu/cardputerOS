@@ -330,7 +330,7 @@ candidates, X (unshifted) goes back, and Enter commits the candidate. Esc
 returns to the reading, then cancels it. The bottom strip shows pending text.
 Conversion requires [a local dictionary](modules/apps.md#zcode-optional-qemu)
 on the virtual card. Without it, Enter commits the reading as kana. This
-version supports readings without okurigana and does not learn new words.
+version also accepts okurigana. Type NemuI or SamuI to select 眠い or 寒い, then press Enter. Repack older dictionaries with skk_pack.py. The IME does not learn new words.
 
 ## TinyGL sketches
 

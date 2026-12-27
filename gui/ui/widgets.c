@@ -523,7 +523,7 @@ typedef struct {
     size_t cap, len, cur;      /* bytes */
     bool password, reveal;
     cz_rect_t r, field;
-    int prompt_lines, scroll;
+    int prompt_lines, scroll, caret_x, caret_y;
 } input_t;
 
 static const char *mask_str(void) { return cz_font_has(F, 0x2022) ? "\xE2\x80\xA2" : "*"; }
@@ -568,7 +568,9 @@ static void input_draw_field(input_t *in)
     } else {
         cz_gfx_text(x, y, in->buf, F, t->fg, t->fg);
     }
-    cz_gfx_fill_rect(f.x0 + 6 - in->scroll + cx, y, 2, 16, t->accent);
+    in->caret_x = f.x0 + 6 - in->scroll + cx;
+    in->caret_y = y;
+    cz_gfx_fill_rect(in->caret_x, y, 2, 16, t->accent);
     cz_gfx_restore(&st);
 }
 
@@ -661,6 +663,7 @@ static int input_run(const char *title, const char *prompt, char *buf, size_t bu
     cz_ime_overlay(NULL, NULL);
     if (kana)
         cz_ime_start(&ime);
+    cz_ime_cursor(ime, in.caret_x, in.caret_y, 16);
 #else
     (void)kana;
 #endif
@@ -679,11 +682,13 @@ static int input_run(const char *title, const char *prompt, char *buf, size_t bu
         if (!password) {
             char commit[CZ_IME_CAP];
             int n = cz_ime_filter(&ime, &k, commit);
+            cz_ime_cursor(ime, in.caret_x, in.caret_y, 16);
             if (n == CZ_IME_PREEDIT) continue;
             if (n > 0) {
                 if (in.len + (size_t)n >= in.cap) cz_ui_toast("Input full", 900);
                 else input_insert(&in, commit, (size_t)n);
                 input_draw_field(&in);
+                cz_ime_cursor(ime, in.caret_x, in.caret_y, 16);
                 cz_gfx_present();
                 continue;
             }
@@ -731,6 +736,9 @@ static int input_run(const char *title, const char *prompt, char *buf, size_t bu
             continue;
         }
         input_draw_field(&in);
+#ifdef CZ_IME_SKK
+        cz_ime_cursor(ime, in.caret_x, in.caret_y, 16);
+#endif
         cz_gfx_present();
     }
 #ifdef CZ_IME_SKK

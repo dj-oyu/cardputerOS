@@ -1,4 +1,4 @@
-//! Per-input-context kana and okuri-nasi conversion.
+//! Per-input-context kana and SKK conversion.
 #[path = "romaji.rs"]
 mod romaji;
 use self::romaji::{to_katakana, Kana, Romaji};
@@ -25,6 +25,8 @@ pub(super) struct Ime {
     kata: bool,
     rom: Romaji,
     reading: Option<String>,
+    // Byte boundary in the hiragana reading and SKK's ASCII suffix key.
+    okuri: Option<(usize, char)>,
     words: Vec<String>,
     index: usize,
 }
@@ -53,7 +55,7 @@ impl Ime {
 
     pub(super) fn display(&self) -> String {
         if let Some(word) = self.words.get(self.index) {
-            return format!("{}/{}  {}", self.index + 1, self.words.len(), word);
+            return format!("{}/{}  {}{}", self.index + 1, self.words.len(), word, self.suffix());
         }
         let reading = self.reading.as_deref().unwrap_or("");
         let mut s = if self.kata {
@@ -61,6 +63,9 @@ impl Ime {
         } else {
             reading.into()
         };
+        if let Some((at, _)) = self.okuri {
+            s.insert(at, '*');
+        }
         s.push_str(self.rom.pending());
         if self.reading.is_some() {
             s.insert_str(0, "> ")
@@ -68,7 +73,31 @@ impl Ime {
         s
     }
 
+    fn suffix(&self) -> &str {
+        match (&self.reading, self.okuri) {
+            (Some(s), Some((at, _))) => &s[at..],
+            _ => "",
+        }
+    }
+
+    fn convert(&mut self, lookup: impl FnOnce(&str) -> Result<Vec<String>, &'static str>) -> Action {
+        let s = self.reading.as_deref().unwrap_or("");
+        if s.is_empty() { return Action::Update; }
+        let result = if let Some((at, code)) = self.okuri {
+            if at == s.len() { return Action::Update; }
+            lookup(&format!("{}{code}", &s[..at]))
+        } else {
+            lookup(s)
+        };
+        match result {
+            Ok(words) if words.is_empty() => Action::Notice("No match   Enter keeps kana"),
+            Ok(words) => { self.words = words; Action::Update }
+            Err(err) => Action::Notice(err),
+        }
+    }
+
     fn clear(&mut self) {
+        self.okuri = None;
         self.reading = None;
         self.words.clear();
         self.index = 0;
@@ -86,6 +115,9 @@ impl Ime {
                 s.into()
             }
         });
+        if !self.words.is_empty() {
+            value.push_str(self.suffix());
+        }
         value.push_str(if self.kata { &out.kata } else { &out.hira });
         self.clear();
         if value.is_empty() {
@@ -130,6 +162,11 @@ impl Ime {
                             }
                         }
                     }
+                    if let (Some(s), Some((at, _))) = (&self.reading, self.okuri) {
+                        if s.len() < at || (s.len() == at && self.rom.is_empty()) {
+                            self.okuri = None;
+                        }
+                    }
                     return Action::Update;
                 }
                 ENTER => return self.finish(),
@@ -147,21 +184,14 @@ impl Ime {
             return Action::Update;
         }
         if key == SPACE && self.reading.is_some() {
+            if self.okuri.is_some() && !self.rom.is_empty() && self.rom.pending() != "n" {
+                return Action::Update;
+            }
             let mut out = Kana::default();
             self.rom.flush(&mut out);
             let s = self.reading.as_mut().unwrap();
             s.push_str(&out.hira);
-            if s.is_empty() {
-                return Action::Update;
-            }
-            match lookup(s) {
-                Ok(words) if words.is_empty() => {
-                    return Action::Notice("No match   Enter keeps kana")
-                }
-                Ok(words) => self.words = words,
-                Err(err) => return Action::Notice(err),
-            }
-            return Action::Update;
+            return self.convert(lookup);
         }
         let Some(c) = char::from_u32(key as u32) else {
             return Action::Pass;
@@ -174,8 +204,19 @@ impl Ime {
             self.kata = !self.kata;
             return Action::Update;
         }
-        if c.is_ascii_uppercase() && self.reading.is_none() {
-            self.reading = Some(String::new())
+        if c.is_ascii_uppercase() {
+            if let Some(s) = &mut self.reading {
+                if self.okuri.is_none() && (self.rom.is_empty() || self.rom.pending() == "n") {
+                    let mut tail = Kana::default();
+                    self.rom.flush(&mut tail);
+                    s.push_str(&tail.hira);
+                    if !s.is_empty() {
+                        self.okuri = Some((s.len(), c.to_ascii_lowercase()));
+                    }
+                }
+            } else {
+                self.reading = Some(String::new());
+            }
         }
         let mut out = Kana::default();
         let literal = self.rom.feed(c.to_ascii_lowercase(), &mut out);
@@ -186,6 +227,9 @@ impl Ime {
             s.push_str(&out.hira);
             if let Some(c) = literal {
                 s.push(c)
+            }
+            if self.okuri.is_some() && !out.hira.is_empty() && self.rom.is_empty() {
+                return self.convert(lookup);
             }
             return Action::Update;
         }
@@ -324,6 +368,37 @@ mod tests {
         assert!(matches!(ime.feed('a' as i32,lookup),Action::Insert(s) if s=="ア"));
         ime.feed('l' as i32, lookup);
         assert_eq!(ime.label(), "");
+    }
+    #[test]
+    fn okuri() {
+        fn stems(key: &str) -> Result<Vec<String>, &'static str> {
+            Ok(match key {
+                "ねむi" => vec!["眠".into()],
+                "さむi" => vec!["寒".into()],
+                "かk" => vec!["書".into(), "描".into()],
+                "よm" => vec!["読".into()],
+                _ => Vec::new(),
+            })
+        }
+        let mut ime = Ime::default();
+        ime.feed(CTRL_J, stems);
+        for (keys, expected) in [("NemuI", "眠い"), ("SamuI", "寒い"), ("YoMu", "読む"),
+                                 ("KaKu ", "描く"), ("KaKu x", "書く"), ("AruI", "あるい")] {
+            for ch in keys.chars() { ime.feed(ch as i32, stems); }
+            if keys != "AruI" { assert!(ime.display().ends_with(expected)); }
+            assert!(matches!(ime.feed(ENTER, stems), Action::Insert(s) if s == expected));
+        }
+        for ch in "KaK".chars() { ime.feed(ch as i32, stems); }
+        assert_eq!(ime.display(), "> か*k");
+        ime.feed(BS, stems);
+        assert_eq!(ime.display(), "> か");
+        for ch in "Ku".chars() { ime.feed(ch as i32, stems); }
+        ime.feed(ESC, stems);
+        assert_eq!(ime.display(), "> か*く");
+        ime.feed(BS, stems);
+        assert_eq!(ime.display(), "> か");
+        ime.feed(ESC, stems);
+        assert!(!ime.pending());
     }
     #[test]
     fn missing_dict_preserves_reading() {

@@ -248,9 +248,14 @@ local EUC-JP dictionary, place the packed file at `/sd/zcode.skk` on the
 virtual card. The integration test creates its own card and can also run
 without `--dictionary` using a small fixture.
 
+With one argument, the packer downloads the pinned Debian skkdic 20230109
+source archive on first use, verifies SHA-256 and caches only SKK-JISYO.L
+beside the output. Existing files are reused offline. Pass a local source
+before the destination to use another dictionary.
+
 ```sh
 python3 tools/build.py -B build/skk -j2 --strict -D CZ_IME_SKK
-python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L build/skk/zcode.skk
+python3 apps/zcode/skk_pack.py build/skk/zcode.skk
 python3 tests/integration/skk.py -B build/skk --ssh --dictionary build/skk/zcode.skk
 ```
 
@@ -374,11 +379,11 @@ and editor labels. Both measurement and painting use the selected font.
 
 For Japanese conversion, prepare an optional local dictionary from an EUC-JP
 SKK file. Keep the generated dictionary and card outside version control. The
-packer sorts literal okuri-nasi readings into 4 KiB pages. Dictionary expressions
+packer sorts literal okuri-nasi and okuri-ari readings into 4 KiB pages. Dictionary expressions
 are skipped. Conversion reads selected pages by binary search on Space.
 
 ```sh
-python3 apps/zcode/skk_pack.py /path/to/SKK-JISYO.L build/zcode/zcode.skk
+python3 apps/zcode/skk_pack.py build/zcode/zcode.skk
 python3 tests/integration/zcode_ime.py -B build/zcode --dictionary build/zcode/zcode.skk
 python3 tools/mkimage.py --emu --no-firmware --no-music -B build/zcode \
     --extra build/zcode/zcode.skk=zcode.skk -o build/zcode/zcode-jp.img

@@ -7,6 +7,7 @@
 #include <cz/tgl.h>
 #endif
 #include <cz/ime_skk.h>
+#include <cz/utf8.h>
 #include <cz/ui.h>
 #include <cz/jsapp.h>
 #include <cz/shapo.h>
@@ -54,7 +55,7 @@ typedef struct {
     int start, words;
     bool painted;
     u16 color;
-    bool enabled, confirm, paging, modes;
+    bool enabled, confirm, paging, modes, placeholder;
     char label[128];
 } widget_t;
 
@@ -91,6 +92,7 @@ struct node_view {
     char log[512];
 #ifdef CZ_IME_SKK
     cz_ime_t *ime;
+    int caret_x, caret_y, caret_h;
     bool ime_observed, ime_changed;
     char commit[CZ_IME_CAP];
 #endif
@@ -420,6 +422,7 @@ const char *oxide_widget(node_view_t *v,int argc,const oxide_arg_t *argv)
     w->confirm = w->kind == 3 && (options & 1);
     w->paging = w->kind == 6 && (options & 1);
     w->modes = w->kind == 6 && (options & 2);
+    w->placeholder = w->kind == 6 && (options & 4);
     const char *text = argv[7].kind==OX_STR ? argv[7].data : "";
     if (!text) return "Invalid buffer";
     strlcpy(w->label, text, sizeof(w->label));
@@ -533,8 +536,36 @@ static void render(node_view_t *v, cz_shapo_t *s, int width)
             u16 bg = active ? MINT : CZ_RGB(38,52,74);
             u16 fg = active ? PAPER : w->enabled ? CZ_WHITE : MUTED;
             cz_shapo_fill_round_rect(s,x,y,span,26,6,bg,255);
-            int tw = cz_gfx_text_width(w->label,&cz_font_8x16);
-            cz_gfx_text_fit(x+CZ_MAX(4,(span-tw)/2),y+5,w->label,span-8,&cz_font_8x16,fg,bg);
+            const char *label = w->label;
+            int tw = cz_gfx_text_width(label,&cz_font_8x16);
+            // Input renders a trailing underscore. Keep it visible in narrow fields.
+            if (active && w->kind == 6 && !w->placeholder) {
+                while (*label && tw > span-8) {
+                    cz_utf8_next(&label);
+                    tw = cz_gfx_text_width(label,&cz_font_8x16);
+                }
+            }
+            int tx = x+CZ_MAX(4,(span-tw)/2);
+            cz_gfx_text_fit(tx,y+5,label,span-8,&cz_font_8x16,fg,bg);
+            // Centre the empty caret independently of the hint. Keep it below
+            // the hint's baseline until the first keystroke clears the hint.
+            int caret_width = cz_gfx_text_width("_",&cz_font_8x16);
+            int center = x+(span-caret_width)/2;
+            if (active && w->placeholder)
+                cz_gfx_fill_rect(center,y+(tw ? 22 : 18),caret_width-1,1,fg);
+#ifdef CZ_IME_SKK
+            if (active && w->kind == 6) {
+                v->caret_x = w->placeholder ? center : tx+CZ_MAX(0,tw-caret_width);
+                // Keep the chat's one-line IME guide above the field readable.
+                int guide = 0;
+#ifdef CZ_ZCLAW
+                if (v->opening_chat && v->ime_observed) guide = 18;
+#endif
+                v->caret_y = y-guide;
+                v->caret_h = 26+guide;
+                cz_ime_cursor(v->ime,v->caret_x,v->caret_y,v->caret_h);
+            }
+#endif
         }
     }
 }
@@ -944,7 +975,14 @@ int cz_node_preview(const char *path, const char *source, size_t len, int compil
             char text[CZ_IME_CAP];
             int before = cz_ime_mode(v->ime);
             int n = cz_ime_filter(&v->ime, &e.key, text);
-            if (before != cz_ime_mode(v->ime)) {
+            int after = cz_ime_mode(v->ime);
+#ifdef CZ_ZCLAW
+            if (v->opening_chat && v->ime_observed && (after == CZ_IME_HIRA || after == CZ_IME_KATA))
+                cz_ime_overlay(v->ime,NULL);
+            else
+#endif
+                cz_ime_cursor(v->ime,v->caret_x,v->caret_y,v->caret_h);
+            if (before != after) {
                 v->ime_changed = true;
                 cz_tty_signal_input(&v->tty);
             }
