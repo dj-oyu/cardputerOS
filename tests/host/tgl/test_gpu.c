@@ -567,8 +567,53 @@ static void shown(void)
     memset(&G, 0, sizeof(G));
 }
 
+/* Exercise native filter switching and both target formats on the actual
+ * driver path. test_shader.c checks the colours on the QPU simulator. */
+static tgl_filter_t *cat_filter(const char *path)
+{
+    char src[32768];
+    FILE *in = fopen(path, "rb");
+    size_t n = in ? fread(src, 1, sizeof(src), in) : 0;
+    if (in) fclose(in);
+    tgl_error_t err = {0};
+    tgl_filter_t *f = n ? tgl_filter_open(src, n, &err) : NULL;
+    CHECK(f, "%s: %s", path, err.msg);
+    return f;
+}
+
+static void cat_passes(void)
+{
+    cz_v3d_mock_reset(0, 0);
+    CHECK(!cz_v3d_init(), "D3 init");
+    tgl_filter_t *steam = cat_filter("examples/zclaw/avatar/sketch/steam.glsl");
+    tgl_filter_t *room = cat_filter("examples/zclaw/avatar/sketch/d3.glsl");
+    int a = cz_v3d_target_create(96, 32), b = cz_v3d_target_create(96, 32);
+    int wire = cz_v3d_tex_create(152, 54);
+    u16 *out = cz_dma_alloc(128 * 54 * sizeof(*out), 64);
+    float args[41] = {0};
+    CHECK(a > 0 && b > 0 && wire > 0 && out, "D3 resources");
+    if (steam && room && out) {
+        CHECK(!tgl_filter_draw(steam, true, a, 0, a, args, 10, 0, NULL, 0, 0), "D3 feedback");
+        for (int i = 0; i < 4; i++) {
+            args[40] = i < 3;
+            if (i < 3) {
+                CHECK(tgl_filter_draw(steam, true, a, 0, b, args, 10, i / 30.f, NULL, 0, 0), "D3 flow %d", i);
+                int swap = a; a = b; b = swap;
+            }
+            CHECK(tgl_filter_draw(room, true, wire, i < 3 ? a : wire, 0, args, 41, i / 30.f, out, 128, 54), "D3 room %d", i);
+        }
+    }
+    cz_dma_free(out);
+    cz_v3d_tex_free(wire);
+    cz_v3d_tex_free(a);
+    cz_v3d_tex_free(b);
+    tgl_filter_close(steam);
+    tgl_filter_close(room);
+}
+
 int main(int argc, char **argv)
 {
+    cat_passes();
     own_shader();
     passes();
     turns();

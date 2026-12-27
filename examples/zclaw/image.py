@@ -10,6 +10,10 @@ def extras(build):
     art = root / "avatar"
     files = [f"{art}/layers/b3.rig=layers/b3.rig", f"{art}/layers/b3.parts=layers/b3.parts", "lib/typescript/ui.d.ts=zclaw/ui.d.ts", f"{build}/apps/czgit.app=apps/czgit.app",
              f"{art}/shared=zclaw/shared", f"{art}/sketch/spring.c=zclaw/spring.c"]
+    for shader in ("d3.glsl", "steam.glsl"):
+        files.append(f"{art}/sketch/{shader}=zclaw/{shader}")
+    for mask in (0, 1, 2, 5, 9):
+        files.append(f"{art}/layers/d3-{mask}.mesh=layers/d3-{mask}.mesh")
     for skin in "B1 A2 A3 B3 C1 C4 D3".split():
         files.append(f"{art}/characters/{skin}.js=zclaw/characters/{skin}.js")
     for name in ["Sora.js", "home.bin", "inference.mjs", "connect.mjs", "agent.mjs", "progress.mjs", "sketch.mjs", "gl.mjs", "chat.mjs", "make.mjs", "demo.json", "studio.json", "motion.json"]:

@@ -398,6 +398,17 @@ const char *oxide_bridge(int op,int n,const oxide_arg_t *args,oxide_result_t *ou
             return err;
         }
 #ifdef CZ_ZCLAW
+        if (op==24 && n==5) {
+            for(int i=0;i<n;i++)
+                if(args[i].kind!=OX_NUM || !(args[i].value>=-1e8 && args[i].value<=1e8))
+                    return "bad D3 argument";
+            int skin=(int)args[0].value;
+            if(skin!=0 && skin!=1 && skin!=2 && skin!=5 && skin!=9)return "bad D3 skin";
+            out->kind=OX_BOOL;
+            out->value=node_cat_frame(vm->view,skin,(float)args[1].value,(float)args[2].value,
+                                      (int)args[3].value,(float)args[4].value);
+            return NULL;
+        }
         if (op==23 && !n) {
             out->kind=OX_BOOL;
             out->value=node_river_frame(vm->view);

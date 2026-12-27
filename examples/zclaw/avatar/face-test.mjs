@@ -460,6 +460,35 @@ for(const scene of [fox,jelly,bunny,crt,fire,cat]){
 }
 console.log("Six chat skins, four lighting periods and twelve expressions passed");
 
+// A D3 expression may expire while the fan or the reply is still on screen.
+{
+    let skin;
+    globalThis.soraCatFrame=id=>{skin=id;return true};
+    try{
+        cat.exchange(true,false);
+        ctl.call(cat,{key:"think"},0);
+        cat.backdrop(lcd,0);
+        cat.backdrop(lcd,.6);
+        assert.equal(skin,1);
+        cat.exchange(false,true);
+        ctl.call(cat,{key:"smug",seconds:1},1000);
+        cat.backdrop(lcd,1);
+        assert.equal(ctl.update(cat,2500),"calm");
+        cat.exchange(false,false);
+        cat.backdrop(lcd,3);
+        cat.backdrop(lcd,4);
+        assert.equal(skin,5);
+        cat.backdrop(lcd,30);
+        assert.equal(skin,5);
+        ctl.call(cat,{key:"calm"},30000);
+        cat.backdrop(lcd,30);
+        cat.backdrop(lcd,31);
+        assert.equal(skin,0);
+    }finally{
+        delete globalThis.soraCatFrame;
+    }
+}
+
 // A paused scene must not jitter or rebuild its random layout. Record only
 // background commands, so movement of the character cannot mask a static sky.
 for(const scene of [jelly,fire]){

@@ -17,7 +17,8 @@ export function createExpressionControl(){
     let current="calm",until=0;
     function reset(scene){
         current="calm";until=0;
-        if(scene.setExpression)scene.setExpression(current);
+        if(scene.clearExpression)scene.clearExpression();
+        else if(scene.setExpression)scene.setExpression(current);
     }
     function update(scene,now){
         if(until&&now>=until)reset(scene);

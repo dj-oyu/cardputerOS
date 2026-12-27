@@ -28,6 +28,7 @@ const char *node_view_commit(node_view_t *);
 const char *node_view_ime(node_view_t *);
 
 #ifdef CZ_ZCLAW
+bool node_cat_frame(node_view_t *,int,float,float,int,float);
 bool node_river_frame(node_view_t *);
 void node_river_pause(void);
 void node_river_resume(void);

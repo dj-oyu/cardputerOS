@@ -343,11 +343,25 @@ static void tmu(void *ctx, const float s[16], const float t[16], const u32 p[2],
     cz_v3d_tex_size(b->tex[p[0]], 0, &w, &h);
     CHECK(w && p[1] == 77 + p[0], "the parameters of a lookup");
     for (int l = 0; l < 16; l++) {
+        if(b->linear[p[0]]){
+            float u=fminf(w-1,fmaxf(0,s[l]*w-.5f)),v=fminf(h-1,fmaxf(0,t[l]*h-.5f));
+            u32 ix=(u32)u,iy=(u32)v,fx=(u32)((u-ix)*256),fy=(u32)((v-iy)*256);
+            u32 sum[4]={0};
+            for(u32 j=0;j<2;j++)for(u32 i=0;i<2;i++){
+                u32 pixel=cz_v3d_tex_pixel(b->tex[p[0]],0,CZ_MIN(ix+i,w-1),CZ_MIN(iy+j,h-1));
+                u32 weight=(i?fx:256-fx)*(j?fy:256-fy);
+                for(int k=0;k<4;k++)sum[k]+=weight*((pixel>>(k*8))&255);
+            }
+            out[l]=0;
+            for(int k=0;k<4;k++)out[l]|=((sum[k]+32768)>>16)<<(8*k);
+            continue;
+        }
         const float x = floorf(s[l] * (float)w), y = floorf(t[l] * (float)h);
         out[l] = cz_v3d_tex_pixel(b->tex[p[0]], 0, x > 0 ? CZ_MIN((u32)x, w - 1) : 0, y > 0 ? CZ_MIN((u32)y, h - 1) : 0);
     }
 }
 /* As the driver does it: into the target, row 0 at gl_FragCoord.y = 0.5. */
+static u64 target_steps;
 static bool qpu_target(const char *name, const sl_prog_t *p, const u32 *u, const sl_bind_t *b, int target)
 {
     u32 w, h, unif[SL_MAX_INPUTS + 2 * SL_MAX_LOOKUPS];
@@ -363,6 +377,7 @@ static bool qpu_target(const char *name, const sl_prog_t *p, const u32 *u, const
         s.tmu = tmu; s.tmu_ctx = (void *)(uintptr_t)b;
         for (u32 l = 0; l < 16; l++) { s.vary[0][l] = (float)(x + l) + .47f; s.vary[1][l] = (float)y + .53f; }
         if (qsim_run(&s, 4000000)) { CHECK(false, "%s: %s", name, s.err); return false; }
+        target_steps+=s.instructions;
         cz_v3d_tex_write(target, 0, x, y, 16, 1, s.color, 16);
     }
     return true;
@@ -466,6 +481,85 @@ static void textures(void)
         if (i == 2) CHECK(cz_v3d_tex_pixel(b, 0, 41, 9) == 0 && cz_v3d_tex_pixel(b, 0, 39, 9) >> 25 == 178 >> 1, "discard: %08x %08x", cz_v3d_tex_pixel(b, 0, 41, 9), cz_v3d_tex_pixel(b, 0, 39, 9));
         if (i == 3 || i == 4)
             for (int k = 0; k < 4; k++) CHECK(cz_v3d_tex_pixel(b, 0, k & 1 ? 95 : 0, k & 2 ? 31 : 0) == four[k], "corner %d: %08x", k, cz_v3d_tex_pixel(b, 0, k & 1 ? 95 : 0, k & 2 ? 31 : 0));
+        sl_free(p);
+    }
+    /* D3 uses a sampled reflection and a moving set of finite emitters.
+     * Exercise both shader variants with the driver's instruction checker. */
+    FILE *room = fopen("examples/zclaw/avatar/sketch/d3.glsl", "rb");
+    CHECK(room, "D3 lighting source");
+    if (room) {
+        src[fread(src, 1, sizeof(src)-1, room)] = 0;
+        fclose(room);
+        sl_prog_t *p = build(src, &err);
+        CHECK(p && p->uniforms == 41 && p->lookups == 6, "D3 shader layout or compilation failed");
+        if (p && p->uniforms == 41) {
+            u32 words;
+            const u64 *code = sl_code(p, false, &words);
+            CHECK(!v3d_user_check(code, words, p->inputs, p->lookups), "D3 LCD program rejected");
+            float values[41] = {
+                -30,-12,5, -15,4,-2, 30,-12,5, 15,4,-2,
+                -27,30,0, -4,-7,1, 27,30,0, 4,-7,1,
+                15.65f,15.65f,8.12f,8.12f,
+                1,.5f,.2f, .8f,.3f,.6f, .8f,.6f,.2f, 1,.2f,.1f, 1.f
+            };
+            u32 u[41];
+            memcpy(u, values, sizeof(u));
+            int ra=cz_v3d_target_create(128,64),rb=cz_v3d_target_create(128,64);
+            const sl_bind_t lights={.tex={corners,corners},.linear={true,true}};
+            target_steps=0;
+            CHECK(sl_draw_target(p,u,1,7,&lights,ra) && qpu_target("D3",p,u,&lights,rb), "D3 picture");
+            int delta = apart(ra,rb,&many);
+            printf("  D3: %u LCD words, %u mean target steps, %u pixels differ, worst %d/255\n",
+                   words,(u32)(target_steps/512),many,delta);
+            CHECK(delta<=1, "D3 shader: worst error %d",delta);
+            cz_v3d_tex_free(ra);
+            cz_v3d_tex_free(rb);
+        }
+        sl_free(p);
+    }
+    FILE *steam=fopen("examples/zclaw/avatar/sketch/steam.glsl","rb");
+    CHECK(steam,"D3 steam source");
+    if(steam){
+        src[fread(src,1,sizeof(src)-1,steam)]=0;
+        fclose(steam);
+        sl_prog_t *p=build(src,&err);
+        CHECK(p && p->uniforms==10,"D3 steam shader %s",err.msg);
+        if(p && p->uniforms==10){
+            u32 words;
+            const u64 *code=sl_code(p,true,&words);
+            CHECK(!v3d_user_check(code,words,p->inputs,p->lookups),"D3 steam target rejected");
+            /* Keep each simulation's history on its own target, including
+             * eight unpowered ticks. Compare the accumulated error. */
+            int cpu[2]={cz_v3d_target_create(96,32),a};
+            int gpu[2]={cz_v3d_target_create(96,32),b};
+            for (int like=0;like<2;like++){
+                target_steps=0;
+                float args[10]={19,20,.86f,0,.03f,-.03f,48,1,.86f,.86f};
+                u32 u[CZ_ARRAY_SIZE(args)],worst=0;
+                for(int n=0;n<12;n++){
+                    int srcId=n&1,dstId=srcId^1;
+                    sl_bind_t ref={.tex={cpu[srcId]},.linear={true}};
+                    sl_bind_t sim={.tex={gpu[srcId]},.linear={true}};
+                    memcpy(u,args,sizeof(u));
+                    CHECK(sl_draw_target(p,u,1,7,&ref,cpu[dstId]),"steam reference");
+                    sl_like_v3d=like;
+                    CHECK(qpu_target("steam",p,u,&sim,gpu[dstId]),"steam frame");
+                    sl_like_v3d=0;
+                    u32 delta=apart(cpu[dstId],gpu[dstId],&many);
+                    worst=CZ_MAX(worst,delta);
+                    args[3]=1;
+                    if(n==3)args[2]=args[8]=args[9]=0;
+                }
+                u32 mass=0;
+                for(int y=0;y<14;y++)for(int x=0;x<96;x++)
+                    mass+=(cz_v3d_tex_pixel(gpu[0],0,x,y)>>16)&255;
+                printf("  steam %s: %u words, %u mean steps, worst %u/255, lingering density %u\n",
+                       like?"truncated":"exact",words,(u32)(target_steps/(12*192)),worst,mass);
+                CHECK(mass>255 && worst<=2,"steam feedback");
+            }
+            cz_v3d_tex_free(cpu[0]);
+            cz_v3d_tex_free(gpu[0]);
+        }
         sl_free(p);
     }
     cz_v3d_tex_free(corners);

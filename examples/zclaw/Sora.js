@@ -183,6 +183,7 @@ function animate(ctx,now){
     const minute=updateLight();
     if(!soraMotion&&painted&&lastMinute===minute)return;
     lastMinute=minute;
+    if(Sora===D3)D3.exchange(busy,performance.now()<speaking);
     portrait(Sora,ctx,soraMotion?now*.001:1,soraMotion&&performance.now()<speaking?3:0);
     if(Sora!==B1)overlay(ctx);
     painted=true;

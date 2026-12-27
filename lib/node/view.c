@@ -98,6 +98,7 @@ struct node_view {
 #ifdef CZ_ZCLAW
 /* TinyGL owns one V3D context. Give foreground sketches priority, including
  * agent reports from a different process. Never queue a missed Canvas tick. */
+#include "d3.h"
 static cz_mutex_t river_lock;
 static tgl_run_t *river;
 static node_view_t *river_owner;
@@ -105,6 +106,7 @@ static unsigned river_pauses;
 
 static void river_close(void)
 {
+    d3_close();
     tgl_run_close(river);
     river = NULL;
     river_owner = NULL;
@@ -131,6 +133,29 @@ static int river_stop(void *unused)
     return cz_proc_stopping();
 }
 
+bool node_cat_frame(node_view_t *v,int skin,float t,float yaw,int state,float age)
+{
+    animation_t *a=&v->anim;
+    layer_t *l=&a->layer[0];
+    if(v->river_failed || !a->painting || !l->pixels || l->w!=D3_W || l->h!=D3_H ||
+       v->source || !v->path || strcmp(v->path,CZ_SORA_APP) || !cz_mutex_trylock(&river_lock))
+        return false;
+    bool ok=false;
+    if(!river_pauses && (!river_owner || river_owner==v)){
+        if(river)river_close();
+        river_owner=v;
+        ok=d3_draw(l->pixels,skin,t,yaw,state,age);
+        if(ok)a->dirty=cz_rect_xywh(0,0,l->w,l->h);
+        else{
+            CZ_LOGI("zclaw","D3 mesh %d unavailable",skin);
+            v->river_failed=true;
+            river_close();
+        }
+    }
+    cz_mutex_unlock(&river_lock);
+    return ok;
+}
+
 bool node_river_frame(node_view_t *v)
 {
     animation_t *a = &v->anim;
@@ -141,6 +166,7 @@ bool node_river_frame(node_view_t *v)
     bool ok = false;
     tgl_error_t err = {0};
     if (river_pauses || (river_owner && river_owner != v)) goto done;
+    if (d3.data) river_close();
     if (!river) {
         char *src = NULL;
         size_t len = 0;

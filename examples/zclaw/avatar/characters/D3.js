@@ -21,7 +21,44 @@ function grid(chat=false){
     }
     if(!chat){badge("D3",0x71ffd3);text(239,9,"3D / MESH",cyan)}
 }
-function backdrop(ctx){
+// Only the live chat owns the TinyGL context. The desktop study and
+// installations without the mesh pack keep the Canvas fallback.
+const masks={curious:1,think:1,wink:1,focus:2,shock:2,smug:5,deadpan:5,puzzled:9,worry:9};
+let mask=0,stage=0,epoch=0,native=false;
+function exchange(busy,answer){
+    const next=busy?1:answer?2:0;
+    if(stage!==next){stage=next;epoch=-1}
+}
+// The fan crosses the face in screen space. Swap meshes behind the centre fold.
+let shown=-1,requested=-1,cover=-1;
+function fan(ctx,u){
+    const a=(u-.5)*4.7-1.04;
+    let x=206+R(131*sin(a)),y=118-R(131*cos(a));
+    for(let i=1;i<=16;i++){
+        const b=a+i*.13,nx=206+R(131*sin(b)),ny=118-R(131*cos(b));
+        ctx.fillTriangle(206,118,x,y,nx,ny,i%2?0x841931:0xaf2438);
+        ctx.drawLine(206,118,x,y,0x55182a);
+        ctx.drawLine(x,y,nx,ny,0xffce74);
+        ctx.drawLine(206+R(107*sin(b-.13)),118-R(107*cos(b-.13)),
+                     206+R(107*sin(b)),118-R(107*cos(b)),0xe6a859);
+        x=nx;y=ny;
+    }
+}
+function backdrop(ctx,t){
+    if(epoch<0)epoch=t;
+    const age=t-epoch;
+    const next=stage?1:mask;
+    if(shown<0 || globalThis.soraMotion===false)shown=next;
+    if(requested!==next){
+        requested=next;
+        cover=next===shown?-1:t;
+    }
+    const u=cover<0?1:(t-cover)/.52;
+    if(u>=.5)shown=next;
+    const skin=shown;
+    const yaw=.48*sin(t*1.32);
+    native=ctx.height===108 && globalThis.soraCatFrame?.(skin,t,yaw,stage,age);
+    if(native){if(u>=0&&u<1)fan(ctx,u);return}
     if(cachedHeight!==ctx.height||cachedLight!==period){
         cachedLight=period;
         cachedHeight=ctx.height;
@@ -61,6 +98,7 @@ function vertexBuffer(points){
 }
 function edge(i,j,color){line(px[i],py[i],px[j],py[j],color)}
 function cat(t,m,blink=0){
+    if(native)return;
     const chat=c.height===108,face=expression,thinking=face==="think";
     const shock=face==="shock";
     const worried=face==="worry"||face==="puzzled",focus=face==="focus";
@@ -147,7 +185,12 @@ function catFace(face,m,blink,accent){
 }
 
 export default {
-    id:"D3",name:"ワイヤー猫",homeX:8,restMouth:0,label:"Wireframe / software preview",
-    background:grid,fallback:cat,backdrop,draw:cat,
-    setExpression(key){expression=key}
+    id:"D3",name:"ワイヤー猫",homeX:8,restMouth:0,label:"TinyGL / V3D",
+    exchange,background:grid,fallback:cat,backdrop,draw:cat,
+    // The expression timer ends the gesture. Only an explicit cue selects a mask.
+    clearExpression(){expression="calm"},
+    setExpression(key){
+        expression=key;
+        mask=masks[key]??0;
+    }
 };
