@@ -6,6 +6,12 @@
 #include <string.h>
 #include "czweb_lib.h"
 
+/* lib/web/font.c and what it needs of the kernel */
+unsigned char *web_font(int which, size_t *len);
+void *cz_malloc(size_t n) { return malloc(n); }
+void *cz_realloc(void *p, size_t n) { return realloc(p, n); }
+void cz_free(void *p) { free(p); }
+
 #define W 320
 #define H 147
 
@@ -75,7 +81,11 @@ int64_t czweb_load(uint32_t kind, const uint8_t *url, size_t n)
         return g_len = (long)strlen(g_html);
     }
     if (kind == 0) return slurp(g_steps[g_at - 1].file);
-    if (kind == 3) return -1;
+    if (kind == 3) {
+        size_t len = 0;
+        g_body = (char *)web_font(!n ? 2 : !strcmp(u, "bold"), &len);
+        return g_len = g_body ? (long)len : -1;
+    }
     const char *base = "http://site.test/";
     return strncmp(u, base, strlen(base)) ? -1 : slurp(u + strlen(base));
 }

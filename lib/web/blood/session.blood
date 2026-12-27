@@ -38,7 +38,7 @@ const OP_DOM: i32 = 6
 const LOAD_PAGE: u32 = 0
 const LOAD_SHEET: u32 = 1
 const LOAD_IMAGE: u32 = 2
-const LOAD_FONT: u32 = 3
+const LOAD_FONT: u32 = 3        // "": Japanese; "latin", "bold"
 
 const ABOUT_URL: u32 = 0
 const ABOUT_CHARSET: u32 = 1
@@ -168,7 +168,7 @@ priv fn options(s: Screen, again: bool) -> layout.Options {
     }
 }
 
-/// Kana, ideographs, hangul or full-width forms: characters the built-in face lacks.
+/// Kana, ideographs, hangul or full-width forms: characters of another file.
 priv fn wants_cjk(d: dom.Document) -> bool {
     for n in d.nodes {
         for b in std.bytes.of_str(n.text) { if b >= 0xE3 { return true } }
@@ -356,6 +356,9 @@ priv fn report(p: Page, s: Screen) needs { Host } {
 pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
     let s = Screen { w: w.to_f32(), h: h.to_f32(), scale }
     let db = fonts.FontDb.new()
+    for name in ["latin", "bold"] {
+        if fetch(LOAD_FONT, name) is .Some(font) { db.add_file(name, move font) }
+    }
     let have_cjk = false
     // None or one.
     let pages: Vec<Page> = []

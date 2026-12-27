@@ -139,7 +139,7 @@ function checks() {
     c.font = "bold  20PX  Arial , sans-serif";
     is("font", [c.font, (c.font = "huge", c.font)], ["bold 20px Arial, sans-serif", "bold 20px Arial, sans-serif"]);
     const wide = c.measureText("WWW").width, thin = c.measureText("i").width;
-    is("measureText", [wide > 45, thin > 2, thin < 10, c.measureText("").width], [true, true, true, 0]);
+    is("measureText", [wide > 20, thin > 2, thin < 10, c.measureText("").width], [true, true, true, 0]);
     c = make(60, 30); c.font = "24px sans-serif"; c.fillText("■HH", 0, 24);
     const ink = c.getImageData(0, 0, 60, 30).data.filter((v, i) => i % 4 === 3 && v > 128).length;
     is("fillText", ink > 100, true);

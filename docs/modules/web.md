@@ -18,7 +18,7 @@ python3 tools/build.py -B build/<task> --strict --web build/web-engine/czweb.a -
 
 `web_engine.py` downloads the Blood compiler 0.0.21 (pinned SHA-256) and the sources (pinned commit) into
 `tools/cache/web-engine` and **runs that compiler on the host**: the one exception to rule 4 of AGENTS.md. The library
-adds about 7 MB to the kernel image, 4 MB of it dictionaries, tables and the built-in font.
+adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 
 ## Files
 
@@ -28,6 +28,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries, tables and the bui
 | `blood/dom.blood` | the operations scripts ask for, and the new layout after them |
 | `blood/canvas.blood` | canvas 2D: draws the list of commands of `canvas.js`; paths, inks, text, pictures |
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
+| `font.c` | the kernel's bitmap fonts as TrueType files for the renderer |
 | `page.js` | `window`, `document`, events and timers, in JavaScript |
 | `canvas.js` | `CanvasRenderingContext2D`, `Path2D`, `ImageData`, and the pictures scripts load |
 | `js.c` | the thread `webjs` (1 MB stack): all that `page.js` can call, the limits, and the news for the app |
@@ -71,6 +72,12 @@ or DMA code of its own. `getContext("webgl")` answers null until then.
 
 **Pictures of scripts.** `img.src` set by a script loads the file and fires `load` or `error`; an `<img>` of the page is loaded when a script draws it or asks for
 `naturalWidth`. `data:` addresses work too.
+
+**Fonts.** `font.c` makes TrueType files of the kernel's bitmap fonts, in memory: every glyph is the outline of its pixels. One em is 16 pixels, so text of 16 px shows
+the pixels of the bitmap (7 px a letter, 12 px a Japanese character); other sizes are scaled and smoothed. Letters come from the UI font and its fallbacks, once normal and
+once with every pixel doubled to the right for bold (0.1 MB each, made when the app starts). Japanese (1 MB) is made when a page first needs it, unless there is a font on the card
+(`font.cjk`, see [font.md](font.md)), which is then used for it. Kanji beyond JIS level 1 and half-width kana are those of 8 rows (Misaki, 6x8), twice as large. All families look the same,
+whatever a page asks for, and all letters are equally wide. The font inside blood-browser (a part of Liberation, SIL OFL) is left out by `tools/web_engine.py`.
 
 **An emptied page.** Some libraries remove the whole page when they fail. If the body has nothing left to read half a second after an error, the app
 opens the address again without scripts and says so.
@@ -118,7 +125,8 @@ longest stretch without a yield.
 Page 2 MB, style sheet 1 MB (24 per page), picture 4 MB (40 per page), script 2 MB, 16 MB of them together, 100000 nodes, 30000 boxes, 4000 pieces of links, 32
 pages of history. The renderer's memory: setting `web.memory_mb` (default 128, 8-320); that of scripts: `web.script_mb` (default 64, 4-128). Not there: web fonts (`@font-face`; the width of
 text can be off, as in the logo of blood-lang.org), `@import`, SVG files as pictures, CSS background pictures, video, forms, a cache
-(going back loads again). Japanese needs a font on the card (`font.cjk`, see [font.md](font.md)); it is read when a page first needs it.
+(going back loads again). Text is in the kernel's own
+bitmap fonts, see "Fonts".
 
 1000 modules a page, about 200 or more deep. Compiling takes about 4 s for 1 MB of source in QEMU, and nothing can stop it: `web.script_seconds` and
 leaving the page wait for its end. A server that does not answer also holds up Esc, for 12 s at most: `net/tls` looks for a cancel only when data
@@ -157,4 +165,4 @@ Seen in QEMU on a PC, 2026-12-28; the time is from the fetched page to its boxes
 
 On the device (run 86 in [HW_BRINGUP.md](../HW_BRINGUP.md)): layout 0.4-0.6 s and 1.4 s for these two, 5-11 ms to draw a simple page and up to 58 ms for a long
 table, 13-37 us an operation of a script, 19 ms for a canvas frame of 40 circles, no more wakeups with an open page than on the home screen. The tests' pages pass there.
-Not checked there: keys and mouse by hand, Japanese text, current.
+Not checked there: keys and mouse by hand, current.

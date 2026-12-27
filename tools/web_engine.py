@@ -80,6 +80,9 @@ def browser(cache):
     run(git + ["checkout", "-q", "--force", BROWSER_COMMIT])
     run(git + ["clean", "-qfdx", "pkg"])
     shutil.copytree(os.path.join(ROOT, "lib", "web", "blood"), os.path.join(src, "pkg", "czweb"))
+    # Not its built-in font (SIL OFL): lib/web/font.c makes one of the kernel's.
+    with open(os.path.join(src, "pkg", "fonts", "fallback_data.blood"), "w") as f:
+        f.write('namespace fonts\n\npriv const LAST_RESORT: [u8; 1] = b"\\x00"\n')
     return src
 
 
@@ -122,8 +125,15 @@ def main():
     clang = build(cache, "x86_64-unknown-linux-gnu", lib)
     here = os.path.join(ROOT, "tests", "host", "web")
     exe = os.path.join(d, "session_test")
-    run([clang, "-g", "-O1", "-Wall", "-Werror", "-I", d, os.path.join(here, "session_test.c"), lib, "-lm", "-lpthread",
-         "-ldl", "-o", exe])
+    objs = []
+    fonts = [f"gui/gfx/fonts/font_{n}.c" for n in ("6x8", "8x16", "misaki8", "spleen16", "ja12")]
+    for c in ["lib/web/font.c", "gui/gfx/text.c", "lib/libc/utf8.c"] + fonts:
+        objs.append(os.path.join(d, os.path.basename(c)[:-2] + ".o"))
+        run([clang, "-std=gnu11", "-g", "-O1", "-Wall", "-ffunction-sections", "-fsanitize=undefined",
+             "-fsanitize-trap=undefined", "-I", os.path.join(ROOT, "include"), "-c", os.path.join(ROOT, c), "-o", objs[-1]])
+    # Of text.c only the search for a glyph is used; the rest would need the drawing code.
+    run([clang, "-g", "-O1", "-Wall", "-Werror", "-I", d, os.path.join(here, "session_test.c")] + objs +
+        [lib, "-Wl,--gc-sections", "-lm", "-lpthread", "-ldl", "-o", exe])
     run([exe, os.path.join(here, "site"), os.path.join(d, "")])
 
 

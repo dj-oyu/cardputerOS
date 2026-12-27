@@ -406,7 +406,7 @@ def web_fetch(ctx):
 @test("canvas", "web")
 def web_canvas(ctx):
     """Canvas 2D (tests/host/web/site/js/canvas.js reads back what it draws): shapes, inks, blending, text, pictures, those of another
-    site stay unreadable, an animation; and a page that asks for minutes of drawing is stopped."""
+    site stay unreadable, an animation; a page that asks for minutes of drawing is stopped; Japanese and the kernel's fonts."""
     _scripts(ctx)
     other, base = _serve()
     try:
@@ -423,6 +423,13 @@ def web_canvas(ctx):
             b.shot("below")
             b.open("/paint", r"scripts end: stopped", 40)
             b.shot("paint")
+            ja = b.open("/ja.html", r"ja: ([\d.]+) ([\d.]+)")
+            time.sleep(1)
+            check(ja.groups() == ("21", "24"), f"the kernel's fonts are not used: {ja.groups()}")    # 7 and 12 px a character
+            b.shot("ja")
+            b.key("PAGEDOWN")
+            time.sleep(0.5)
+            b.shot("ja-below")
             check(not b.g.faulted(), f"fault: {b.g.faulted()}")
             return f"{m.group(1)} checks inside the page, a frame of 40 circles {m2.group(1)} ms"
     finally:

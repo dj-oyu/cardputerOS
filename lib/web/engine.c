@@ -139,7 +139,7 @@ i64 czweb_load(u32 kind, const u8 *url, size_t n)
     if (kind == WEB_LOAD_PAGE)
         return (i64)E.res.len;
     int rc = -CZ_EINVAL;
-    if (n < WEB_URL_MAX && !E.cancel && (kind == WEB_LOAD_FONT || E.sub < MAX_SUB)) {
+    if (n < WEB_URL_MAX && (kind == WEB_LOAD_FONT || (!E.cancel && E.sub < MAX_SUB))) {
         char *u = cz_malloc(n + 1), err[sizeof E.v.err];
         if (u) {
             memcpy(u, url, n);

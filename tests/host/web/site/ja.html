@@ -1,0 +1,15 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><title>日本語</title>
+<h2>日本語の見出し</h2>
+<p>吾輩は猫である。名前はまだ無い。<b>太字</b>と<i>斜体</i>、ｶﾀｶﾅ、第二水準の鬱蒼・躊躇。</p>
+<p>← → ★ é ñ € “q” – <code>code()</code>, <b>bold</b>, none: &#x1F600;</p>
+<p style="font-size:14px">14px: The quick brown fox jumps. 小さい文字</p>
+<p style="font-size:12px">12px: The quick brown fox jumps. 小さい文字</p>
+<p style="font-size:20px">20px: Quick fox 大きい</p>
+<canvas id="c" width="200" height="30"></canvas>
+<script>
+var c = document.getElementById("c").getContext("2d");
+c.font = "16px sans-serif";
+c.fillText("Canvas 漢字", 0, 16);
+/* the kernel's fonts, or the one on the card */
+console.log("ja: " + c.measureText("abc").width + " " + c.measureText("漢字").width);
+</script>

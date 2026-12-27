@@ -216,7 +216,10 @@ int web_fetch(const char *url, int kind, const char *from, const volatile bool *
     int rc;
     if (kind == WEB_LOAD_FONT) {
         char path[96];
-        return cz_vfont_cjk_path(path, sizeof path) ? read_file(path, max_of[kind], r) : -CZ_ENOENT;
+        if (!url[0] && cz_vfont_cjk_path(path, sizeof path) && read_file(path, max_of[kind], r) == 0)
+            return 0;            /* the one on the card, for Japanese */
+        r->data = web_font(!url[0] ? WEB_FONT_JAPANESE : !strcmp(url, "bold") ? WEB_FONT_LATIN_BOLD : WEB_FONT_LATIN, &r->len);
+        return r->data ? 0 : -CZ_ENOMEM;
     }
     if (!web_allowed(from, url) || (kind != WEB_LOAD_PAGE && from && starts(from, "https:") && !starts(url, "https:"))) {
         snprintf(err, errn, "This address cannot be opened here.");

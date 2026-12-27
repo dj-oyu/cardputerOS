@@ -37,6 +37,11 @@ bool web_allowed(const char *from, const char *url);
 /* Are both of one web site?  (No for files.) */
 bool web_same_site(const char *a, const char *b);
 
+/* ---- font.c ---- */
+/* The kernel's bitmap fonts as a TrueType file.  cz_free it; NULL: no memory. */
+enum { WEB_FONT_LATIN = 0, WEB_FONT_LATIN_BOLD, WEB_FONT_JAPANESE };
+u8 *web_font(int which, size_t *len);
+
 /* ---- engine.c ---- */
 enum { WEB_OP_QUIT = 0, WEB_OP_OPEN, WEB_OP_DRAW, WEB_OP_IMAGES, WEB_OP_FIND, WEB_OP_FRESH, WEB_OP_DOM,
        WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */ };

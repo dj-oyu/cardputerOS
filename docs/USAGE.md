@@ -212,8 +212,8 @@ Many large sites use more of a browser than there is: they are shown, but their 
 A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
 `web.script_mb` (their memory, default 64).
 
-With a mouse: click a link or button, turn the wheel, back button. `web ADDRESS` in the shell opens a page. Japanese pages need a font on the card
-(`/sd/system/fonts/`, setting `font.cjk`).
+With a mouse: click a link or button, turn the wheel, back button. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font;
+for Japanese, a font on the card (`/sd/system/fonts/`, setting `font.cjk`) is used if there is one.
 
 ### Shader Lab
 
