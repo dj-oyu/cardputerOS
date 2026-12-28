@@ -13,7 +13,7 @@
  *   - uniforms, varyings, VPM rows and TLB accesses keep their order; VPM rows
  *     are written after the reads before them (inputs and outputs overlap),
  *   - TMU0 T/S writes consume uniforms in order. Start the lookup early
- *     and keep the load signal fixed so only one request is outstanding,
+ *     and prefetch one independent successor across a TMU result,
  *   - a varying read leaves C in r5 for the next instruction on,
  *   - the colour packs 8a..8d write one byte of r2 each, in any order,
  *   - TLB accesses overtake nothing, so the scoreboard is held briefly, and
@@ -646,6 +646,43 @@ static inline bool qs_is_nop(u64 w)
     return w == v3d_qpu_nop(QPU_SIG_NONE);
 }
 
+/* A compiler lookup is T, S, load. Move the next T/S pair in front of
+ * this load if both coordinates are already available. The two writes
+ * consume only the uniform FIFO. Account for unpacked r4 bytes and all
+ * intervening destinations, including the second pipe. Keep result loads
+ * fixed, and never cross a branch, target, or another FIFO access. */
+static inline u32 qs_prefetch_pair(qs_state_t *s, const u64 *code, u32 words, u32 load)
+{
+    if (s->leader[load] || s->n + 2 > V3D_QS_MAX_WORDS) return 0;
+    qs_op_t blocked = {0};
+    qs_add(&blocked.wr, QS_R4);
+    for (u32 j = load + 1; j + 2 < words && j <= load + 32; j++) {
+        const u64 w = code[j];
+        const u32 sig = (u32)(w >> 60);
+        if (s->leader[j] || (sig != QPU_SIG_NONE && sig != QPU_SIG_SMALL_IMM &&
+                             sig != QPU_SIG_LOAD_IMM)) return 0;
+        if (((w >> 38) & 63u) == QS_TMU0_T) {
+            if (s->leader[j+1] || s->leader[j+2] ||
+                code[j+2] != v3d_qpu_nop(QS_LOAD_TMU0)) return 0;
+            for (u32 k = 0; k < 2; k++) {
+                qs_op_t op[2];
+                if (qs_decode(code[j+k], op) != 1 || op->kind != QS_ADD ||
+                    op->waddr != (k ? QS_TMU0_S : QS_TMU0_T) ||
+                    op->cond != QPU_COND_ALWAYS || op->sf ||
+                    (op->wr.hi != QS_BIT(QS_UNIF)) || op->wr.lo ||
+                    qs_edge(&blocked, op) >= 0) return 0;
+                s->op[s->n+k] = *op;
+            }
+            s->n += 2;
+            return j;
+        }
+        qs_fixed_res(&blocked, w);
+        if (blocked.periph || qs_has(&blocked.wr, QS_UNIF) ||
+            qs_has(&blocked.wr, QS_VARY)) return 0;
+    }
+    return 0;
+}
+
 static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
 {
     static qs_state_t S;
@@ -671,10 +708,22 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
     }
 
     u32 fixed_left = 0;                  /* delay slots / program end tail     */
+    u32 moved = 0;
+    i32 pending = 0;
     bool sbwait = false;                 /* waits for the next TLB access      */
     for (u32 i = 0; i < words; i++) {
         const u64 w = code[i];
         const u32 sig = (u32)(w >> 60);
+        /* Count the original stream, not the two writes moved below.
+         * Each pair is consumed once. Its own load can prefetch another
+         * pair because the preceding result has been retired by then. */
+        if (sig != 15u && ((w >> 38) & 63u) == QS_TMU0_S) pending++;
+        if (moved && (i == moved || i == moved + 1)) continue;
+        if (sig == QS_LOAD_TMU0) {
+            if (pending == 1 && !fixed_left && !sbwait && w == v3d_qpu_nop(QS_LOAD_TMU0))
+                moved = qs_prefetch_pair(&S, code, words, i);
+            pending--;
+        }
         if (S.leader[i]) {
             if (fixed_left || sbwait || !qs_flush(&S, false))
                 return 0u;

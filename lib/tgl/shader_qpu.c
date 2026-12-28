@@ -381,27 +381,36 @@ static u32 pack_arithmetic(const sl_ins_t *ins, u32 n, u64 *code, u32 words)
     return words;
 }
 
-/* A branchless linked fragment can acquire the scoreboard at its depth
- * write and issue thread end with the colour write from accumulator r2.
- * This leaves both delay slots in place and releases the tile one cycle
- * earlier. Match only the exact standalone tail, never a dual-issued op. */
-static u32 compact_tlb_tail(u64 *code, u32 n)
+/* Acquire the scoreboard at the depth write and signal thread end with
+ * the colour write from r2. Both end delay slots stay intact. Only match
+ * standalone writes after scheduling, never a dual-issued operation. */
+static u32 compact_tlb_tail(u64 *code, u32 n, bool fullscreen)
 {
     if (n < 7 || code[n-1] != v3d_qpu_sb_unlock() ||
         code[n-2] != v3d_qpu_nop(QPU_SIG_NONE) ||
         code[n-3] != v3d_qpu_nop(QPU_SIG_PROG_END) ||
         code[n-4] != v3d_qpu_write_tlb_color(QPU_SIG_NONE)) return n;
-    for (u32 i = 0; i < n-4; i++)
-        if ((code[i] >> 60) == 15u) return n;
-    if (n >= 8 && code[n-6] == v3d_qpu_nop(QPU_SIG_SB_WAIT) &&
-        code[n-5] == v3d_qpu_write_tlb_z(QPU_SIG_NONE)) {
-        code[n-6] = v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT);
-        --n;
-    } else if (code[n-5] != v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT)) return n;
-    code[n-4] = v3d_qpu_write_tlb_color(QPU_SIG_PROG_END);
-    code[n-3] = v3d_qpu_nop(QPU_SIG_NONE);
-    code[n-2] = v3d_qpu_sb_unlock();
-    return n-1;
+    u32 z = n - 5;
+    if (n >= 8 && code[z-1] == v3d_qpu_nop(QPU_SIG_SB_WAIT) &&
+        code[z] == v3d_qpu_write_tlb_z(QPU_SIG_NONE)) {
+        --z;
+    } else if (code[z] != v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT)) return n;
+    /* v3d_user_check requires at least eight words. No branch relocation
+     * is necessary if all delay slots precede the tail and every target
+     * is at or before its first word (the same scoreboard acquisition). */
+    if (fullscreen && z + 4 < 8) return n;
+    for (u32 i = 0; i < z; i++) {
+        if ((code[i] >> 60) != 15u) continue;
+        if (!fullscreen || i + 4 > z) return n;
+        const i32 rel = (i32)(u32)code[i];
+        const i32 target = (i32)i + 4 + rel / 8;
+        if (rel % 8 || target < 0 || target > (i32)z) return n;
+    }
+    code[z] = v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT);
+    code[z+1] = v3d_qpu_write_tlb_color(QPU_SIG_PROG_END);
+    code[z+2] = v3d_qpu_nop(QPU_SIG_NONE);
+    code[z+3] = v3d_qpu_sb_unlock();
+    return z + 4;
 }
 
 /* Linked stage programs already have their per-draw inputs in FIFO order.
@@ -424,7 +433,7 @@ u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional
     if (!a.n || a.n > cap) return 0;
     if (conditional) return a.n;
     u32 words = pack_arithmetic(ins, n, code, a.n);
-    return compact_tlb_tail(code, words);
+    return compact_tlb_tail(code, words, false);
 }
 
 /* p->ins as instructions with room for `cap` words: the words, or 0 without registers enough. */
@@ -463,12 +472,12 @@ static u32 pack_code(u64 *code, u32 n, bool background)
     if (background && n >= 256) {
         pack_job_t job = { code, n };
         cz_parallel_for(2, pack_unit, &job);
-        return job.n;
+        return compact_tlb_tail(code, job.n, true);
     }
 #else
     (void)background;
 #endif
-    return cz_v3d_pack(code, n);
+    return compact_tlb_tail(code, cz_v3d_pack(code, n), true);
 }
 
 bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)

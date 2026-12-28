@@ -55,6 +55,11 @@ def analyze_code(data):
     """Decode the VideoCore IV fields from drivers/vc/v3d_shaders.h."""
     active = dual = nop = branch = ldi = delay_slots = filled = 0
     tmu = sfu = trigger = 0
+    # Static word distances for the compiler's FIFO-ordered TMU stream.
+    # These describe scheduling, not elapsed cycles or dynamic branch paths.
+    pending = [[], []]
+    peak = immediate_loads = gap_words = 0
+    acquire = span = None
     delay_end = 0
     for pc, (word,) in enumerate(struct.iter_unpack("<Q", data)):
         sig = word >> 60
@@ -74,15 +79,32 @@ def analyze_code(data):
         if pc < delay_end:
             delay_slots += 1
             filled += use_add or use_mul or immediate
-        tmu += sig in (10, 11)
+        if sig == 4:
+            acquire = pc
+        elif sig == 5 and acquire is not None:
+            span = pc - acquire + 1
+            acquire = None
+        if sig in (10, 11):
+            fifo = pending[sig - 10]
+            if fifo:
+                gap = pc - fifo.pop(0) - 1
+                immediate_loads += gap == 0
+                gap_words += gap
+            tmu += 1
         for dst, cond in ((word >> 38 & 63, ca), (word >> 32 & 63, cm)):
             if cond:  # Include immediate writes and exclude condition NEVER.
                 sfu += 52 <= dst <= 55
-                trigger += dst in (56, 60)
+                if dst in (56, 60):
+                    trigger += 1
+                    fifo = pending[(dst - 56) // 4]
+                    fifo.append(pc)
+                    peak = max(peak, len(fifo))
     return dict(words=len(data) // 8, active=active, dual=dual,
                 dual_pct=round(100 * dual / active, 3) if active else None,
                 nop=nop, branches=branch, delay_slots=delay_slots, delay_filled=filled,
-                load_imm=ldi, sfu_writes=sfu, tmu_requests=trigger, tmu_loads=tmu)
+                load_imm=ldi, sfu_writes=sfu, tmu_requests=trigger, tmu_loads=tmu,
+                tmu_peak_pending=peak, tmu_adjacent_loads=immediate_loads,
+                tmu_gap_words=gap_words, scoreboard_span_words=span)
 
 
 def parse(data):

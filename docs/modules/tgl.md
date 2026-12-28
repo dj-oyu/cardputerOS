@@ -218,6 +218,14 @@ On blocks of 6 to 160 operations the scheduler tries a third placement that favo
 multiplication, retaining it only when shorter. Input FIFO reads stay before the first
 branch even when its delay slots would otherwise be available.
 
+On a straight-line TMU0 stream the scheduler may issue one independent
+successor before the current result load. It scans up to 32 words, checks both
+write ports and r4 dependencies, and stops at control flow or FIFO boundaries.
+The simulator checks the two-result FIFO and rejects incomplete lookups.
+For fullscreen programs the emitter also folds thread end into the standalone
+colour write if all branch targets and delay slots remain valid. The scoreboard
+is acquired on depth and released in the second delay slot.
+
 The fragment simulator in `tests/host/tgl/test_shader.c` checks the path length and pixel
 results with all, half and none of the lanes returning early. The V3D packer tests cover
 read-port conflicts and FIFO ordering at branches.

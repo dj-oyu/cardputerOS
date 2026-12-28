@@ -83,6 +83,13 @@ sh tests/host/shcache/run.sh
   counts TMU S writes and `tmu_loads` counts load signals. None of these
   columns measures stalls, path frequencies, cycles or GPU utilization.
   Check image equality and measured pass times separately.
+- For the compiler's linear texture stream, `tmu_peak_pending` is the
+  maximum outstanding S requests on either single TMU. `tmu_gap_words`
+  sums the intervening words between each request and its FIFO load.
+  Overlapping intervals count separately. `tmu_adjacent_loads` counts
+  zero-gap pairs. `scoreboard_span_words` includes the explicit wait
+  and unlock words of the last complete pair, or is blank without a pair.
+  These are static distances and do not model branches or hardware latency.
 - Compare emits before, after and signed delta columns. Percentage deltas
   use percentage points. `ir_changed` and `code_changed` flag SHA-256
   differences even if lengths and counts are unchanged. Empty cells mean

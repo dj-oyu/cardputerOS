@@ -51,6 +51,17 @@ class CacheTest(unittest.TestCase):
         self.assertEqual(row["tmu_requests"], 1)
         self.assertEqual(row["tmu_loads"], 1)
 
+    def test_stall_distances(self):
+        request = ADD | 56 << 38
+        load = 10 << 60
+        code = (request, request, load, NOP, load, request, load,
+                4 << 60, 3 << 60, NOP, 5 << 60)
+        row = next(iter(shcache.parse(blob(shader(code=code)))[1].values()))
+        self.assertEqual(row["tmu_peak_pending"], 2)
+        self.assertEqual(row["tmu_gap_words"], 3)
+        self.assertEqual(row["tmu_adjacent_loads"], 1)
+        self.assertEqual(row["scoreboard_span_words"], 4)
+
     def test_cost(self):
         body = ins("loop", 10) + ins("rsq") + ins("tex") + ins("endloop")
         self.assertEqual(shcache.ir_cost(body + ins("sel")), 152)

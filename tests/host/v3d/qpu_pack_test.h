@@ -104,6 +104,27 @@ static void test_pack_shaders(void)
         CHECK(packed >= 7 && ((pair[1] >> 38) & 63u) == QPU_W_TMU0_T &&
               ((pair[2] >> 38) & 63u) == QPU_W_TMU0_S &&
               pair[packed-1] >> 60 == QPU_SIG_LOAD_TMU0, "prefetch TMU in FIFO order");
+
+        /* A second lookup may pass the first result, never the
+         * operation that computes one of its coordinates. */
+        for (int dependent = 0; dependent < 2; dependent++) {
+            a->n = 0;
+            v3d_fx_out(a, QPU_W_TMU0_T, QR_R0, QPU_COND_ALWAYS);
+            v3d_fx_out(a, QPU_W_TMU0_S, QR_R1, QPU_COND_ALWAYS);
+            qa_nop(a, QPU_SIG_LOAD_TMU0);
+            QX_MOV(QR_R2, QR_R4);
+            v3d_fx_out(a, QPU_W_TMU0_T, QR_R0, QPU_COND_ALWAYS);
+            v3d_fx_out(a, QPU_W_TMU0_S, dependent ? QR_R2 : QR_R1, QPU_COND_ALWAYS);
+            qa_nop(a, QPU_SIG_LOAD_TMU0);
+            packed = v3d_qpu_schedule(pair, a->n);
+            int due = 0, peak = 0;
+            for (u32 i = 0; i < packed; i++) {
+                if (((pair[i] >> 38) & 63u) == QPU_W_TMU0_S) due++;
+                if (pair[i] >> 60 == QPU_SIG_LOAD_TMU0) due--;
+                if (due > peak) peak = due;
+            }
+            CHECK(!due && peak == 2 - dependent, "bounded independent TMU prefetch");
+        }
     }
     static u64 raw[V3D_QS_MAX_WORDS], code[V3D_QS_MAX_WORDS];
     static const char *const name[6] = { "gouraud", "panel", "coordinate", "vertex lit", "vertex", "raytracer" };

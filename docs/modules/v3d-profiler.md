@@ -112,3 +112,16 @@ per pass, role and workload, and compute ratios from sums. Cold means frame
 zero of a replay, even if the shader pack is warm. The three wait indicators
 use valid instruction cycles as denominator. They cannot be added to infer
 elapsed time. Cache misses alone do not measure exposed latency.
+
+Compare runs using the same log order for each invocation of `v3d_stalls.py`.
+
+```sh
+python tools/v3d_wait_compare.py build/before build/after --out build/after/waits.csv
+```
+
+Each directory must contain `analysis/raw.csv`. The comparator pairs submissions
+by run number, backend, frame, pass, phase and shader identity fields. It rejects
+duplicates and missing matches. It reports totals, changes by run, paired median
+changes and unscaled median absolute deviations by start, role and workload.
+Check hashes and timings separately with `tools/foxbench.py`. The static spacing
+columns in [shcache](shcache.md) help interpret the hardware counters.

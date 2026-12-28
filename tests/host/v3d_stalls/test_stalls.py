@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
 import v3d_stalls as stalls
+import v3d_wait_compare as waits
 
 
 def sample(app, s, j, gl, i, shader):
@@ -55,6 +56,22 @@ class TestStalls(unittest.TestCase):
         row = next(r for r in rows if r["app"] == "fox")
         self.assertEqual(int(row["qpu_fragment_cycles"]), 5 * 4294967295)
         self.assertEqual([row[k] for k in stalls.RATIOS], ["5.0", "2.0", "3.0", "12.5", "", "10.0", "5e-06", "5.0"])
+
+    def test_paired_waits(self):
+        stalls.report([self.log(list(fox()))], self.out)
+        first = self.out / "raw.csv"
+        lines = first.read_text().splitlines()
+        second = self.out / "second.csv"
+        second.write_text("\n".join([lines[0]] + list(reversed(lines[1:]))).replace(
+            ",200,10,4,6,", ",200,5,8,6,"))
+        row = next(r for r in waits.compare(first, second)
+                   if r["s"] == "all" and r["role"] == "present" and r["state"] == "steady")
+        self.assertEqual((row["pairs"], row["tmu_delta_pct"], row["sb_delta_pct"]), (5, -50, 100))
+        self.assertEqual((row["tmu_pairs_down"], row["sb_pairs_up"]), (5, 5))
+        for bad in (lines[:-1], lines + [lines[-1]], lines[:1]):
+            second.write_text("\n".join(bad))
+            with self.assertRaises(ValueError):
+                waits.compare(first, second)
 
     def test_corrupt(self):
         rows = list(fox())
