@@ -50,13 +50,14 @@ server.listen(42617,"127.0.0.1",()=>console.log("mock-ready"));
     subprocess.run([sys.executable, "tools/mkimage.py", "--emu", "--no-music", "--no-firmware",
                     "-B", b, "-o", card, "--extra", "lib/node/sd=tools/node",
                     "--extra", "examples/zclaw/make.mjs=zclaw/make.mjs",
+                    "--extra", "examples/zclaw/inference.mjs=zclaw/inference.mjs",
                     "--extra", "examples/zclaw/demo.json=zclaw/demo.json",
                     "--extra", f"{t}/server.mjs=server.mjs",
                     "--extra", f"{t}/config.json=zclaw/config.json"], check=True)
 
     def run(steps):
         result = subprocess.run([sys.executable, "tools/emu/czrun.py", "-k", b / "kernel8.img",
-                                 "--sd", card, "--timeout", "45", "--run",
+                                 "--sd", card, "--timeout", "150", "--run",
                                  ("wait boot complete; sleep 1; " + "; ".join(steps)).replace("@", str(shots)+"/")],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         log = result.stdout.decode(errors="replace").replace("\r", "")
@@ -66,12 +67,12 @@ server.listen(42617,"127.0.0.1",()=>console.log("mock-ready"));
 
     log = run([
         r"serial czgit init\n; sleep 1; serial czgit checkout main radio\n; sleep 1",
-        r"serial node /sd/server.mjs &\n; sleep 1",
-        r"serial zclaw radio Lap count laps\n; sleep 4",
-        r"serial node /sd/zclaw/make.mjs radio Lap --demo\n; sleep 1",
+        r"serial node /sd/server.mjs &\n; wait mock-ready; sleep 0.5",
+        r"serial zclaw radio Lap count laps\n; wait Created /wt/radio/Lap.js; sleep 1",
+        r"serial node /sd/zclaw/make.mjs radio Lap --demo\n; wait Choose a new name; sleep 0.5",
         r"serial cd /wt/radio\n; sleep 0.5; serial czgit status --porcelain=v2\n; sleep 1",
         "shot @source.png",
-        "key k+ctrl; sleep 0.5; shot @git.png; key ESC; sleep 0.4; key F5; sleep 5; shot @preview.png",
+        "key k+ctrl; sleep 0.5; shot @git.png; key ESC; sleep 0.4; key F5; wait UI mounted; sleep 1; shot @preview.png",
         "key ENTER; sleep 0.5; shot @lap.png; key i; sleep 0.5; key ENTER; sleep 2; key HOME; sleep 1",
         r"serial czgit fsck\n; sleep 1",
     ])

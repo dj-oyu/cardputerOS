@@ -8,7 +8,8 @@ Owner: net agent. Paths: `net/core/**`, `include/cz/net.h`, `third_party/lwip/**
   `sources`), `NO_SYS=1`, no sockets/netconn layer. Port: `net/core/port/lwipopts.h`,
   `port/arch/cc.h`. IPv4: ARP, IP (+frag/reassembly), ICMP, RAW, UDP, TCP, DHCP, DNS,
   SNTP app, loopback netif (127.0.0.1), software checksums (generate + verify), stats.
-  TCP: MSS 1460, WND 16 KB, SND_BUF 16 KB, 32 PCBs, 8 listeners, keepalive.
+  TCP: MSS 1460 (sending over IPv4 beyond the local network: 1360, because many lines
+  carry less than 1500 bytes and lwIP does not find out), WND 16 KB, SND_BUF 16 KB, 32 PCBs, 8 listeners, keepalive.
   Memory: 96 pool pbufs (RX, ~150 KB), lwIP heap = kernel heap (`MEM_LIBC_MALLOC`).
   IPv6: see its section below. Local patches, see `third_party/lwip/PATCHES.md`:
   * a FIN waits until the window has room;

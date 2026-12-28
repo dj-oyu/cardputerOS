@@ -43,6 +43,7 @@ static int git_dispatch(const char *tree,const char *cmd,char *msg,czgit_reply_t
     czgit_request_t q={.op=CZGIT_HISTORY};
     if (!*tree || strpbrk(cmd,"\r\n\t") || strlen(cmd)>511)
         return git_error(msg,"Expected one single-line git command (max 511 bytes)");
+    czgit_repo_of(tree,q.repo);
     if (czgit_read(&q,out)) return git_error(msg,out->error);
     const czgit_history_t *h=&out->history;
     const czgit_tip_t *current=git_tip(h,tree,true);

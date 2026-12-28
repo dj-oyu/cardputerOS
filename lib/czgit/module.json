@@ -1,6 +1,7 @@
 {
   "include": [
-    "third_party/sqlite"
+    "third_party/sqlite",
+    "net/tls"
   ],
   "cflags": [
     "-Wno-unused-but-set-variable",

@@ -3160,3 +3160,45 @@ GPIO14送信を外し、GPIO15のmini UARTをシェルから分離。Cap LoRa-12
 - 旧／配置のみ／保持のみ／両方でモード6全体の末尾待ち込み平均9.795/9.535/9.573/9.425 ms。読出2284/1628/1948/1460 KiB。終盤16画面の準備6.079/4.317/4.757/3.654 ms、旧→両方のp95は7.767→5.953 ms、読出1564→812 KiB。移動80画面の準備は0.358→0.378 ms。
 - モード9は同一地点で北固定の倍率変更48画面、続いて2 m/pxで15度刻み48画面。準備平均は倍率5.194→2.670 ms、回転0.263→0.197 ms。描画平均は倍率12.589→10.031 ms、回転7.289→7.290 ms。回転は倍率変更直後のキャッシュを継承。
 - SIM初期、拡大、広域2段、復帰の実機画面5枚を確認。初期83棟1988三角形、エラー0。クロックは動的に戻し、ユーザー指定により試験版スロットAを起動したままとした。
+
+### run 86（2026-12-28）czgit のリモート：GitHub との clone・pull・push
+
+2 台目の実機（電池 100 %、外部給電、WiFi 2.4 GHz）。ビルドは `--oxide -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW -D CZ_IME_SKK`。
+A/B の更新を 4 回（a506ae5e8baa859a、62b7c2ea6fd01632、b971a27163b0d6da、ba62d265417bee54）行い、最後の版を残した。
+相手は公開リポジトリ 2 つと、試験用に作った非公開リポジトリ（書き込み可の deploy key）。
+
+| 操作 | 結果 |
+|---|---|
+| HTTPS で `octocat/Hello-World` を clone | 1.0 s |
+| HTTPS で `micropython-lib` を `--depth 5` で clone（約 600 KiB） | 28.6 s（大半は保存） |
+| その後の `git fsck` | OK、40.7 s |
+| SSH の 22 番と 443 番（ssh.github.com） | ホスト鍵は組み込みの指紋と一致。未登録の鍵は拒否される |
+| 非公開リポジトリの clone（HTTPS で断られて SSH に切り替え） | 2.9 s |
+| push（1 KiB / 16 KiB / 85 KiB） | 3.5 s / 3.9 s / 4.9 s |
+| GitHub 側の編集の後の push | 「git pull first」で拒否。pull でマージし、push できた |
+| ブランチの作成と削除、czgit アプリの一覧 | OK |
+| 通信後の待機 | アイドル 99.8 % |
+
+- **直した問題 1（OS 全体）:** 2 KiB の push が毎回止まった。この回線の IPv4 の経路 MTU は 1460 で、1500 バイトの
+  パケットは届かない。lwIP は経路 MTU を調べず、同じ長さで再送し続ける。LAN の外への IPv4 TCP は送信を 1400 バイトの
+  パケットに抑えた（net/core/net_sock.c）。1 セグメントに収まる送信だけだったこれまでの試験では現れない。
+- **直した問題 2:** 2 つ目以降の clone では、リモート名は `origin` ではなくフォルダ名になる。そこで `git push origin` と打つと
+  最初のリポジトリへ送ろうとした（権限がなく拒否された）。いまは送る前に断る。引数なしの `git ls-remote` も、
+  いまのブランチのリモートを見る。
+- PC で clone し直し、`git fsck --strict` で確認した。
+- トークン（fine-grained、このリポジトリだけ、Contents: Read and write）でも、HTTPS で clone 1.3 s、push（73 KiB）3.2 s、
+  ブランチの作成と削除、pull ができた。トークンがあれば SSH は使わない。無効なトークンは「refused the token」、
+  範囲外のリポジトリは「the token does not include it」と出る。トークンを消すと SSH に戻る。
+- 未確認: 数 MB の転送、転送の途中での中止、アプリの画面からの送受信（エミュレータでは確認済み）。
+
+### run 87（2026-12-28）czgit：リポジトリごとの DB
+
+run 86 と同じ実機と構成。A/B の更新で a0bd769684aae1f1 を入れ、そのまま残した。公開リポジトリだけを使った。
+
+- `octocat/Hello-World` を 2 回（`hello-world` と `again`、1.8 s と 1.0 s）、`micropython-lib` を `--depth 5` で `lib` に clone（28.5 s）。
+  DB は 27 KiB、27 KiB、2911 KiB。どちらのリモートも `origin`、ブランチも同じ `master` のまま共存する。
+- `git fetch origin test` で取ったブランチを `git worktree add t test` で `/wt/again@t` に出し、そのファイルを別のリポジトリの
+  worktree へ複製した。再起動の後も、3 つのリポジトリと複製したファイルを読めた。
+- `git repo remove`：コミットしていないファイルがある `lib` は拒否、`--force` で削除。残りは確認なしで削除でき、`/sd/git` と `/wt` は空になった。
+- アプリの一覧の画面を確認した。再起動直後の待機はアイドル 98 %。
+- 未確認: アプリの画面からの clone・新規作成・削除（エミュレータでは確認済み）、run 86 より前の版で作った `/sd/czvfs.db` をこの実機で開くこと。

@@ -9,10 +9,13 @@
 #define NEXT CZGIT_ROOT ".next"
 #define PREV CZGIT_ROOT ".prev"
 
-static bool valid(const char *name)
+/* NAME or REPO@NAME */
+bool czgit_tree_name(const char *name)
 {
-    return *name && strlen(name)<48 &&
-        !name[strspn(name,"abcdefghijklmnopqrstuvwxyz0123456789_-")];
+    static const char set[]="abcdefghijklmnopqrstuvwxyz0123456789_-";
+    size_t n=strspn(name,set);
+    if (n && name[n]=='@' && name[n+1]) n+=1+strspn(name+n+1,set);
+    return n && n<48 && !name[n];
 }
 
 /* Old v2 databases have no worktree table until the first checkout. */
@@ -31,7 +34,7 @@ int czgit_tree(sqlite3 *db, const char *branch, char tree[48])
     rc=sqlite3_step(s);
     if (rc==SQLITE_ROW) {
         const char *name=(const char *)sqlite3_column_text(s,0);
-        if (name && valid(name)) {
+        if (name && czgit_tree_name(name)) {
             strcpy(tree,name);
             rc=SQLITE_DONE;
         }
@@ -167,15 +170,43 @@ static int bind_tree(sqlite3 *db, const char *name, const char *branch)
     return rc==SQLITE_DONE ? 0 : -1;
 }
 
+/* Overlays hold every change in czgitfs; on the card only a comparison tells. */
+bool czgit_trees_changed(sqlite3 *db)
+{
+#ifdef CZ_CZGITFS
+    (void)db;
+    return false;
+#else
+    sqlite3_stmt *s;
+    if (sqlite3_table_column_metadata(db,"main","worktrees","name",NULL,NULL,NULL,NULL,NULL)) return false;
+    if (sqlite3_prepare_v2(db,"SELECT worktrees.name,rev FROM worktrees JOIN tips ON tips.name=branch",-1,&s,NULL))
+        return true;
+    int rc;
+    while ((rc=sqlite3_step(s))==SQLITE_ROW) {
+        const char *name=(const char *)sqlite3_column_text(s,0);
+        char root[64];
+        cz_stat_t st;
+        if (!name || !czgit_tree_name(name)) break;
+        snprintf(root,sizeof root,CZGIT_ROOT "%s",name);
+        if (cz_stat(root,&st)==-CZ_ENOENT) continue;
+        if (files(db,sqlite3_column_int(s,1),root,VERIFY)) break;
+    }
+    sqlite3_finalize(s);
+    return rc!=SQLITE_DONE;
+#endif
+}
+
 int czgit_worktree(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
 {
-    const char *name=q->path;
-    if (!strncmp(name,CZGIT_ROOT,strlen(CZGIT_ROOT))) name+=strlen(CZGIT_ROOT);
-    if (!valid(name)) {
+    char name[CZGIT_REPO], root[64], other[48];
+    if (czgit_repo_tree(q->repo,q->path,name)) {
         strcpy(out->error,"Use a worktree name (a-z, 0-9, _, -)");
         return -1;
     }
-    char root[64], other[48];
+    if (!*q->repo && q->op!=CZGIT_DROP_TREE && czgit_repo_exists(name)) {
+        strcpy(out->error,"A repository has this name");
+        return -1;
+    }
     snprintf(root,sizeof root,CZGIT_ROOT "%s",name);
     bool drop=q->op==CZGIT_DROP_TREE;
     int old=0, next=0;

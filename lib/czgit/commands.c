@@ -139,6 +139,7 @@ static int ref(sqlite3 *db,const czgit_request_t *q,const char *name,char oid[65
     }
     if (!one(query(db,"SELECT oid FROM tips JOIN revisions ON id=rev WHERE name=%Q",name),oid)) return 0;
     if (!one(query(db,"SELECT oid FROM tags JOIN revisions ON id=rev WHERE name=%Q",name),oid)) return 0;
+    if (!czgit_remote_ref(db,name,oid)) return 0;
     if (!*name || name[strspn(name,"0123456789abcdef")]) return -1;
     return one(query(db,"SELECT oid FROM revisions WHERE oid>=%Q AND oid<%Q||'g' LIMIT 2",name,name),oid);
 }
@@ -584,6 +585,7 @@ int czgit_command(sqlite3 *db,const czgit_request_t *q,czgit_reply_t *out)
     else if (!strcmp(cmd,"bundle") && n==3 && !strcmp(*a,"create") &&
              (!strcmp(a[2],"--all") || !ref(db,q,a[2],oid)))
         rc=czgit_export(db,a[1],!strcmp(a[2],"--all")?NULL:oid,true,out);
+    else if (!strcmp(cmd,"remote") || !strcmp(cmd,"branch")) rc=czgit_remotes(db,q,n,a,out);
     else rc=refs(db,q,n,a,out);
 done:
     if (!rc && !run(db,"COMMIT")) return 0;

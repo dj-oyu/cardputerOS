@@ -13,6 +13,8 @@ CZ_CZGITFS は CZ_CZGIT も有効にし、カーネル側の SQLite と /wt を
 カーネル内のアプリ czgit とシェルコマンドがポート経由で使用する。
 空の試験環境では `czgit init` で /sd/czvfs.db を作り、`czgit checkout main perf`
 の後に `cd /wt/perf`。従来の /sd/czgit.db と /sd/wt は移行しない。
+`git clone` と `git init NAME` は /sd/git/NAME.db に分けて作り、/wt/NAME と /wt/NAME@TREE に見せる
+（[Repositories](apps.md#repositories)）。/wt の一覧は全リポジトリの worktree をまとめたもの。
 
 - 各 worktree はブランチの先端を参照する。保存時に本文を内容 ID で格納し、変更したパスだけ overlay に記録する。add で ID を固定する。switch と worktree add は接続先だけを DB トランザクションで変更する。status は overlay と staged に現れるパスを照合する。
 - 同時に開いた同一パスは本文バッファを共有する。通常の書き込みは sync / close、既存の一時保存 API は publish で確定。上限は1件256 KiB、本文バッファ合計4 MiB。ディレクトリの改名と空ディレクトリの完全な保持は未対応。
@@ -42,7 +44,7 @@ CZ_CZGITFS は CZ_CZGIT も有効にし、カーネル側の SQLite と /wt を
 - **追記**　末尾の葉が768 B未満ならまずそこを埋め、以降は768 Bごとに葉を足す。葉の枚数の等しい隣接部分木を下からまとめ、端数は右側から結合する。連続追記では直前のハッシュ確定前の状態を1件保持し、現在のDB内の本文ハッシュ、ルートID、長さが一致したときだけ引き継ぐ。右端の経路と左の兄弟の高さを調べ、新しく増えた範囲だけをハッシュに加える。接続を破棄するとキャッシュも消える。途中の上書きでは全文を順にハッシュ計算する。
 - **一時保存**　VFS の任意コールバック clone_stage を使い、正常に保存済みの Rope を空の一時ファイルに丸ごと複製する場合はルートを共有する。通常の追記、cz_publish_file の追記、cz_stage_update に対応する。明示的な truncate、競合する削除・置換やGCから開いた内容を保護する場合には全文を確保することがある。旧形式、短いファイル、未保存データの複製には従来の経路を使う。
 - **パス探索**　通常のファイル検索、ステージ、status、コミットの照合は SQLite 関数 cz_head でブランチのルートから (dir,name) 主キーを順に引く。ディレクトリ列挙と暗黙のディレクトリ確認は指定した部分木と overlay のパス範囲だけを参照する。履歴の一括操作にはビューも使う。
-- **接続**　通常のファイル操作と履歴、status、add、commit、switch などは直列化した1接続で最大80本のSQL文を再利用する。使用中の文は貸し出さず、返却時にバインドを解除する。再生やGCなど専用の一時表を使う操作の前にキャッシュと接続を破棄する。同期設定やファイル形式は維持した。
+- **接続**　通常のファイル操作と履歴、status、add、commit、switch などは直列化し、リポジトリごとの1接続で最大80本のSQL文を再利用する。同時に開く接続は3つまでで、足りなければ使っていないもののうち最も古いものを閉じる。別のリポジトリへの複製では本文を共有せず全文を写す。使用中の文は貸し出さず、返却時にバインドを解除する。再生やGCなど専用の一時表を使う操作の前にキャッシュと接続を破棄する。同期設定やファイル形式は維持した。
 
 wtstats の payload_read は読み出しと部分更新のハッシュ計算に渡した論理バイト数、payload_write は公開後のファイルサイズを数える。buffers は開いたファイルの本文バッファだけを集計し、区間表、SQLite、作業領域を含まない。blob_queries は SQL の認可回数で、文の再利用時や rope 表の直接参照時には増えない。SDの物理I/O量はこの値から求められない。
 
@@ -368,7 +370,7 @@ CardputerOSのシェルでは `git` と `czgit` は同じコマンドを呼び�
 | `git stage app.js` | `git add app.js` |
 | `git unstage app.js` | `git restore --staged app.js` |
 | `git -C DIR status` | 先に `cd DIR` を実行してから `git status` |
-| `git push`、`git fetch`、`git clone` | リモート操作は未対応。ローカル履歴の書き出しには `git bundle create /sd/NAME.bundle --all` が使える。 |
+| `git clone`、`git fetch`、`git pull`、`git push` | HTTPS か SSH で GitHub などと直接やり取りする。[Remotes](apps.md#remotes) を参照。 |
 
 対応するカーネルとアプリをセットで更新する。旧カーネルが拡張に対応していない場合、アプリは拡張オプションの要求を送信する前に停止する。旧版で --amend が通常の commit として扱われるのを防ぐ。
 
@@ -424,7 +426,7 @@ git -C repo diff --stat main review/cz
 ### 制限と試験
 
 - SHA-1 / SHA-256、単一ルート、親2つまで、通常ファイル（100644、各256 KiB以内）、UTF-8を対象にする。実行ビット、リンク、サブモジュール、浅い履歴は非対応。異なるコミットが端末の著者・時刻精度で同じIDになる場合は準備を中止する。新規コミットは端末の著者名と分単位の時刻を使う。
-- 持ち込みは互換用のフラットDB形式。全版のファイル一覧を保持するため小規模な開発リポジトリ向け。新規作成した永続木の実機ベンチとは性能条件が異なる。端末単体でのネットワーク同期は未実装。
+- 持ち込みは互換用のフラットDB形式。全版のファイル一覧を保持するため小規模な開発リポジトリ向け。新規作成した永続木の実機ベンチとは性能条件が異なる。端末単体での同期には `git clone`、`git pull`、`git push` を使う（[Remotes](apps.md#remotes)）。この節のPC経由の方法とは別の仕組みで、持ち込んだDBにはリモートを追加できない。
 - `python3 tests/integration/czgit_sync.py -B build/gitfs-check --format sha1` と `--format sha256` でローカルの試験用リモート、bundle入力、QEMUでの編集・Python実行・マージのamend、PCの別ブランチへの復元、Git fsck、リモートへのpushを検証する。ホスト側でブランチやネットワーク設定を用意する必要はない。
 
 ## 1. 利用者との約束

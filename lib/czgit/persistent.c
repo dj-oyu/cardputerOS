@@ -611,6 +611,40 @@ int czgit_snapshot_tree(sqlite3 *db,const char *branch,bool staged,const char *p
     return changed;
 }
 
+static bool tracked(sqlite3 *db,sqlite3_int64 dir,const char *path)
+{
+    char name[CZ_PATH_MAX];
+    for (;;) {
+        size_t n=strcspn(path,"/");
+        if (n>=sizeof name) return false;
+        memcpy(name,path,n);
+        name[n]=0;
+        if (!path[n]) return edge_sql(db,"SELECT 1 FROM edges WHERE dir=? AND name=? AND obj IS NOT NULL",dir,name,0)>0;
+        dir=edge_sql(db,"SELECT child FROM edges WHERE dir=? AND name=? AND child IS NOT NULL",dir,name,0);
+        if (dir<=0) return false;
+        path+=n+1;
+    }
+}
+
+/* A fetched revision: the tree of parent with git_delta (path, hash or
+ * NULL) applied. A removed path need not have been stored here. */
+int czgit_import_tree(sqlite3 *db,int parent,int rev)
+{
+    sqlite3_int64 old=edge_sql(db,"SELECT dir FROM snapshots WHERE rev=?",parent,NULL,0);
+    sqlite3_int64 root=old<1 ? -1 : clone_dir(db,old,"");
+    sqlite3_stmt *s;
+    if (root<1 || czgit_prepare(db,"SELECT path,hash FROM git_delta ORDER BY hash IS NOT NULL,path",&s)) return -1;
+    int rc;
+    while ((rc=sqlite3_step(s))==SQLITE_ROW) {
+        const char *path=(const char *)sqlite3_column_text(s,0);
+        const char *hash=(const char *)sqlite3_column_text(s,1);
+        if (!path || (!hash && sqlite3_column_type(s,1)!=SQLITE_NULL)) break;
+        if ((hash || tracked(db,root,path)) && edit(db,root,path,hash)<0) break;
+    }
+    czgit_done(s);
+    return rc!=SQLITE_DONE || edge_sql(db,"INSERT INTO snapshots VALUES(?1,?3)",rev,NULL,root) ? -1 : 0;
+}
+
 /* Validate the graphs before traversing either recursive compatibility
  * view. Children of a rope precede their parent. Directory prefixes must
  * grow at each edge, even between versions that share subtrees. */
