@@ -764,6 +764,36 @@ static void randoms(int from, int count)
     if (!dump) printf("  %d random shaders the same on the QPU model and the CPU, %d with loops written out, %u values once a frame\n", ran, compared, tidied);
 }
 
+/* All, half and none of the lanes return early. Only the first group
+ * may bypass the tail. The other two must still agree lane for lane. */
+static void early_return(void)
+{
+    char src[2048] = "float f(float x){if(x<24.)return 0.;";
+    for (int i = 0; i < 56; i++) strcat(src, "x=x*.5+.25;");
+    strcat(src, "return x*2.;}void main(){gl_FragColor=vec4(f(gl_FragCoord.x));}");
+    tgl_error_t err;
+    sl_prog_t *p = build(src, &err);
+    CHECK(p, "early return: %s", err.msg);
+    if (!p) return;
+    u32 u[SL_MAX_INPUTS];
+    sl_inputs(p, NULL, 0, 7, NULL, W, H, u);
+    u64 steps[3] = {0};
+    for (int group = 0; group < 3; group++) {
+        static qsim_t q;
+        memset(&q, 0, sizeof(q));
+        q.code = p->code; q.words = p->words; q.unif = u; q.unif_words = p->inputs;
+        for (int l = 0; l < 16; l++) q.vary[0][l] = group * 16 + l + .5f;
+        CHECK(!qsim_run(&q, 4000000), "early return: %s", q.err);
+        steps[group] = q.instructions;
+        CHECK(q.color_mask == 0xffff, "early return: missing lanes");
+        for (int l = 0; l < 16; l++)
+            CHECK((q.color[l] & 255u) == (group * 16 + l < 24 ? 0u : 255u),
+                  "early return: group %d lane %d", group, l);
+    }
+    CHECK(steps[0] < steps[1] && steps[1] == steps[2], "skip only a fully inactive tail");
+    sl_free(p);
+}
+
 /* What shader_tidy.c must find. */
 static void tidy(void)
 {
@@ -879,6 +909,7 @@ int main(int argc, char **argv)
         for (u32 i = 0; i < CZ_ARRAY_SIZE(cases); i++) for (sl_like_v3d = 0; sl_like_v3d < 3; sl_like_v3d++) value(cases[i].body, cases[i].f, cases[i].tol);
         sl_like_v3d = 0;
         errors();
+        early_return();
         tidy();
         wholes();
         refuse();

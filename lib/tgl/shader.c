@@ -72,7 +72,7 @@ typedef struct {
     level_t lev[MAX_LEVEL]; i32 level;
     func_t f[MAX_FUNC]; i32 nf;
     struct_t st[MAX_STRUCT]; i32 nst;
-    i32 calls, flevel, fret, loop;              /* loop: its level, or -1     */
+    i32 calls, flevel, fret, fbody, loop;       /* loop: its level, or -1     */
     type_t rtype;
     i32 *save, nsave;
     u32 user;                                   /* floats of uniforms         */
@@ -1416,8 +1416,10 @@ static val_t call(sl_t *c, i32 at, val_t *a)
     c->fret = ret;
     c->rtype = f->ret;
     c->loop = -1;
-    c->pos = f->body;
+    const i32 fbody = c->fbody;
+    c->pos = c->fbody = f->body;
     statement(c);
+    c->fbody = fbody;
     c->pos = pos;
     val_t *outs = &c->args[c->nargs];           /* nothing is read between     */
     for (int i = 0; i < f->np; i++) outs[i] = read_var(c, first + i);
@@ -1435,12 +1437,34 @@ static val_t call(sl_t *c, i32 at, val_t *a)
 static void block(sl_t *c)                      /* after its {                 */
 {
     const i32 nvar = c->nvar, nslot = c->nslot;
+    /* After a conditional return, the remaining lanes still execute every
+     * statement under a mask. Guard a large arithmetic tail once, at the
+     * function's own level, so an entirely inactive quad group can jump
+     * over it. skippable preserves live outputs and rejects texture reads. */
+    const bool body = !c->stage && c->level == c->flevel &&
+                      c->calls && c->pos == c->fbody + 1;
+    mark_t tail = { .at = -1 };
+    mask_t active = {0};
     while (!take(c, "}")) {
         if (PEEK->kind == T_END) fail(c, "'}' is missing");
+        const level_t before = *CUR;
         statement(c);
+        if (body && tail.at < 0 && !CUR->all && CUR->x >= 0 && !is(c, "}") &&
+            (before.all || before.x != CUR->x || before.cc != CUR->cc) &&
+            c->nsave + nslot + (c->level + 1) * 3 <= SAVE_WORDS / 2) {
+            active = (mask_t){ CUR->x, CUR->cc };
+            const i32 slots = c->nslot;
+            c->nslot = nslot;       /* block locals die at the closing brace */
+            tail = mark(c);
+            c->nslot = slots;
+        }
     }
     c->nvar = nvar;
     c->nslot = nslot;
+    if (tail.at >= 0) {
+        if (c->n - tail.n >= 96) skippable(c, &tail, active);
+        c->nsave = tail.at;
+    }
 }
 
 static void past(sl_t *c, const char *open, const char *shut)        /* to the bracket that closes, and over it */

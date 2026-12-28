@@ -24,6 +24,8 @@ typedef struct {
     const u32 *k;
     life_t *v;
     flag_t *f;
+    bool reuse;
+    u32 block;
 } qc_t;
 
 #define operands sl_reads
@@ -218,12 +220,27 @@ static int source(qc_t *q, qpu_asm_t *a, i32 r)     /* r3 holds at most one cons
     if (r >= 0) return q->v[r].reg;
     const int k = qs_simm_of(q->k[~r]);
     if (k >= 0) return QX_SIMM(k);
+    /* r3 is scratch, so a repeated literal only survives to its next
+     * use when neither pipe has overwritten it. Never look back through
+     * a control-flow boundary or past the assembler's output capacity. */
+    if (q->reuse && a->n <= a->cap) {
+        const u64 load = v3d_qpu_ldi(QPU_W_ACC3, false, QPU_COND_ALWAYS, q->k[~r]);
+        for (u32 j = a->n; j > q->block && a->n - j < 16; ) {
+            u64 w = a->buf[--j];
+            if (w == load) return QR_R3;
+            if (((w >> 38) & 63u) == QPU_W_ACC3 || ((w >> 32) & 63u) == QPU_W_ACC3) break;
+        }
+    }
     QX_LDU(QR_R3, q->k[~r]);
     return QR_R3;
 }
 static void copy(qc_t *q, qpu_asm_t *a, u32 cond, int d, i32 r)
 {
-    if (r < 0) qa_ldi_u32(a, cond, d, q->k[~r]);
+    if (r < 0) {
+        int k = q->reuse ? qs_simm_of(q->k[~r]) : -1;
+        if (k >= 0) qx_mov(a, cond, d, QX_SIMM(k));
+        else qa_ldi_u32(a, cond, d, q->k[~r]);
+    }
     else if (q->v[r].reg != d) qx_mov(a, cond, d, q->v[r].reg);
 }
 
@@ -251,6 +268,7 @@ static void byte_of_r4(qpu_asm_t *a, u32 k, int to)
 static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
 {
     bool alpha = false;
+    q->block = 0;
     static const u8 op_of[] = { [SL_FADD] = QPU_OP_ADD_FADD, [SL_FSUB] = QPU_OP_ADD_FSUB, [SL_FMIN] = QPU_OP_ADD_FMIN, [SL_FMAX] = QPU_OP_ADD_FMAX,
                                 [SL_MAXABS] = QPU_OP_ADD_FMAXABS, [SL_FTOI] = QPU_OP_ADD_FTOI, [SL_ITOF] = QPU_OP_ADD_ITOF, [SL_IADD] = QPU_OP_ADD_ADD,
                                 [SL_AND] = QPU_OP_ADD_AND, [SL_OR] = QPU_OP_ADD_OR, [SL_XOR] = QPU_OP_ADD_XOR };
@@ -323,6 +341,7 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
             qx_alu(a, false, op_of[s->op], QPU_COND_ALWAYS, q->f[i].sf, to, x, y);
         }
         }
+        if (edge(s)) q->block = a->n;
     }
     qa_nop(a, QPU_SIG_SB_WAIT);
     if (conditional) {
@@ -419,6 +438,7 @@ static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u
     flags(q);
     if (!allocate(q, peak)) return 0;
     qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
+    q->reuse = q->n >= 512;
     emit(q, &a, false);
     return a.n;
 }

@@ -209,6 +209,19 @@ uniform order and the result-load boundary. Branchless linked fragment shaders w
 unconditional tail signal the scoreboard wait on depth and thread end on colour. Both end
 delay slots remain intact. See the [device comparison](../BENCHMARK.md).
 
+For fullscreen shaders the compiler can guard a long arithmetic tail after a conditional
+return. It skips the tail only when no lane is active and keeps texture operations outside
+this transformation. This can increase static code size while reducing instruction fetches.
+For programs with at least 512 IR operations the emitter also looks back up to 16 words
+within the current block for a literal still live in r3 and uses small immediate moves.
+On blocks of 6 to 160 operations the scheduler tries a third placement that favors
+multiplication, retaining it only when shorter. Input FIFO reads stay before the first
+branch even when its delay slots would otherwise be available.
+
+The fragment simulator in `tests/host/tgl/test_shader.c` checks the path length and pixel
+results with all, half and none of the lanes returning early. The V3D packer tests cover
+read-port conflicts and FIFO ordering at branches.
+
 *Safety*: the V3D has no memory protection, and a program can hang it. No operation of the list writes memory or reads any
 but the uniforms, and every loop's rounds are known and counted in the limit above. `cz_v3d_user_shader()` checks the finished
 instructions again (`drivers/vc/v3d_user_shader.h`) and refuses memory addresses, semaphores, branches out of the program and too many uniform reads.

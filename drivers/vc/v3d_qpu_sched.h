@@ -21,7 +21,7 @@
  * Then it fills instruction after instruction with the operation that has the
  * longest chain behind it, as far as the pipes, the read ports, the signal,
  * the write swap, the pack field and the one peripheral access per
- * instruction allow.  Two priority rules are tried per run, the shorter wins.
+ * instruction allow.  Use the shortest of the candidate schedules.
  *
  * Also done on the way:
  *   - a copy (add OR x,x) may use the mul pipe as V8MIN x,x and back,
@@ -496,7 +496,9 @@ static inline void qs_commit(qs_state_t *S, const qs_op_t *o, i32 t)
 }
 
 /* Place the run's operations from S->floor on; returns its end.  rule 0: the
- * longest chain first, 1: program order first. */
+ * longest chain first, 1: program order first, 2: give ready multiplies
+ * a one-cycle bonus and break ties in reverse order.
+ * This can leave the next ADD free to pair with a multiply. */
 static inline i32 qs_place(qs_state_t *S, int rule)
 {
     const u32 n = S->n;
@@ -512,13 +514,16 @@ static inline i32 qs_place(qs_state_t *S, int rule)
         qs_slot_t *s = &S->slot[t];
         qs_slot_clear(s);
         for (;;) {
-            i32 pick = -1;
+            i32 pick = -1, priority = -1;
             qs_op_t v, pv;
             bool reverse = false;
             for (u32 i = first; i < n; i++) {
                 if (S->at[i] >= 0 || S->left[i] || S->when[i] > t)
                     continue;
-                if (pick >= 0 && (rule || S->height[i] <= S->height[pick]))
+                i32 score = S->height[i];
+                if (rule == 2 && S->op[i].kind == QS_MUL && !S->op[i].mov)
+                    score += 1;
+                if (score < priority || (score == priority && rule != 2))
                     continue;
                 bool swap = false;
                 if (!qs_fits_any(s, &S->op[i], &v)) {
@@ -539,7 +544,8 @@ static inline i32 qs_place(qs_state_t *S, int rule)
                 reverse = swap;
                 pick = (i32)i;
                 pv = v;
-                if (rule)
+                priority = score;
+                if (rule == 1)
                     break;
             }
             if (pick < 0)
@@ -597,9 +603,14 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
                 S->height[i] = S->height[j] + d;
         }
     }
+    /* Bound the extra compile work. A third pass is unhelpful on very
+     * short blocks and disproportionately expensive on huge ones. */
     const i32 e1 = qs_place(S, 1);
+    const i32 e2 = n >= 6 && n <= 160 ? qs_place(S, 2) : -1;
     i32 e = qs_place(S, 0);
-    if (e < 0 || (e1 >= 0 && e1 < e))
+    if (e2 >= 0 && (e < 0 || e2 < e) && (e1 < 0 || e2 < e1))
+        e = qs_place(S, 2);
+    else if (e < 0 || (e1 >= 0 && e1 < e))
         e = qs_place(S, 1);
     if (e < 0)
         return false;
@@ -620,6 +631,9 @@ static inline bool qs_delay_ok(const qs_slot_t *s, u32 d)
         const qs_op_t *o = &s->op[k];
         if (s->whole ? k == 1 : !s->used[k])
             continue;
+        /* User shaders must finish both input FIFOs before the first
+         * branch, including its three executed delay slots. */
+        if (qs_has(&o->rd, QS_UNIF) || qs_has(&o->rd, QS_VARY)) return false;
         if (o->tlb || o->waddr == QS_TMU0_S || o->waddr == QS_TMU0_T ||
             qs_has(&o->wr, QS_FLAGS) || qs_latency(o, o->wr.lo, o->wr.hi) > (i32)(3u - d))
             return false;

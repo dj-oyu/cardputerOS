@@ -55,6 +55,17 @@ static void test_pack_shaders(void)
         CHECK(packed == 1 && ((pair[0] >> 29) & 7u) == QPU_OP_MUL_V8MIN &&
               ((pair[0] >> 24) & 31u) == QPU_OP_ADD_FADD, "reconsider copy on first pipe");
 
+        /* Scheduling the port-free MUL first would strand the last
+         * ADD and MUL on different A ports. Reserve it for ra2. */
+        a->n = 0;
+        for (int i = 0; i < 3; i++)
+            QX_A(FADD, QRA(10+i), QRA(i), QR_R3);
+        QX_MUL(QRB(10), QR_R0, QR_R3);
+        QX_MUL(QRB(11), QRA(1), QR_R3);
+        QX_MUL(QRB(12), QRA(0), QR_R3);
+        packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed == 3, "pair all independent ALUs across A-port conflicts");
+
         /* Raise the flag setter ahead of an independent three-add chain.
          * One add settles the flags, two execute in delay slots. */
         a->n = 0;
@@ -64,6 +75,22 @@ static void test_pack_shaders(void)
         packed = v3d_qpu_schedule(pair, a->n);
         CHECK(packed == 6 && pair[2] >> 60 == 15u && !qs_is_nop(pair[3]) &&
               !qs_is_nop(pair[4]), "use independent work to fill conditional delay slots");
+
+        /* Even though delay slots run unconditionally, the driver
+         * requires the FIFO prefix to end before the branch itself. */
+        a->n = 0;
+        QX_FLAGS(SUB, QR_R2, QR_R3);
+        QX_MOV(QR_R0, QX_USRC);
+        QX_MOV(QR_R1, QX_USRC);
+        qx_branch_fwd(a, QPU_BR_ALL_ZS);
+        packed = v3d_qpu_schedule(pair, a->n);
+        unsigned reads = 0;
+        for (u32 i = 0; i + 4 < packed; i++)
+            reads += ((pair[i] >> 18) & 63u) == QPU_R_UNIF ||
+                     ((pair[i] >> 12) & 63u) == QPU_R_UNIF;
+        CHECK(reads == 2 && packed >= 6 && pair[packed-4] >> 60 == 15u &&
+              qs_is_nop(pair[packed-3]) && qs_is_nop(pair[packed-2]) &&
+              qs_is_nop(pair[packed-1]), "finish uniform reads before branch");
 
         /* The T and S writes consume two implicit uniforms. Both must
          * follow the explicit uniform and precede the independent adds. */
