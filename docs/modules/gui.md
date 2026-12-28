@@ -471,3 +471,11 @@ row. This lets memcpy issue consecutive reads before the blend without a
 frame-sized intermediate or persistent allocation. Shadow and dirty-region
 handling are unchanged. The GUI host suite checks clipped rows and tails.
 The Maps hardware benchmark exercises the DMA path.
+
+### Colour-key composition
+
+For non-overlapping RGB565 rows the AArch64 NEON path tests groups of
+32 pixels. A transparent group leaves the destination untouched. An
+opaque group only writes it. Mixed groups select pixels against the
+previous background. Clipping preserves the original source pitch.
+Forward overlap that requires sequential writes uses the scalar loop.

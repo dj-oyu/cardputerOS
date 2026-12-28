@@ -421,3 +421,14 @@ from the older resident FP32 addition test. QEMU runs a NEON correctness
 check and reports absent V3D. The host mock delays consuming descriptors
 until completion to test reuse, tails, and failure handling. Actual VC4
 results and the speedup of overlap await hardware verification.
+
+### ELF full-surface clear
+
+On hardware, the programmable ELF path can defer a full, unmasked RGB565
+colour clear without depth or stencil work on a single-sample LCD-sized
+surface whose width is divisible by eight. The following linked draw can
+then use the V3D tile clear without first writing the DMA surface from the
+CPU. The context saves the clear colour. Software rendering, readback
+and ending an empty frame must materialize a pending clear. No app
+pointer, executable code or additional framebuffer crosses the process
+boundary for this optimization.

@@ -142,11 +142,16 @@ void glClear(u32 bits)
      * readbacks, partial clears and empty frame ends go through submit_batch. */
     if (!c->texture.framebuffer && !linear && !c->sample_color && c->solid &&
         mask == 0xffff && s < 0) {
-#ifndef CZ_USER_LIB
-        if (!c->emulated && !c->reference && !c->msaa4 && shader_bound() && d < 0)
+#ifdef CZ_USER_LIB
+        /* ELF keeps emulated set for CPU fallback. A linked draw can still
+         * clear the tiles in V3D, saving one full write to the DMA surface. */
+        bool linked = !cz_is_emulated() && !(w & 7) && w <= CZ_LCD_WIDTH && h <= CZ_LCD_HEIGHT;
+#else
+        bool linked = !c->emulated && !c->reference;
+#endif
+        if (linked && !c->msaa4 && shader_bound() && d < 0)
             c->pending_clear = true;
         else
-#endif
             fill565_span(out, w * h, col);
         if (d >= 0)
             for (int i = 0; i < w*h; ++i) c->z[d][i] = c->depth_clear;

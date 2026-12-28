@@ -548,13 +548,26 @@ CZ__SHADOWED_VOID(cz_gfx_circle, (int cx, int cy, int r, cz_color_t c, bool fill
     cz__gfx_mark(g, cx - r, cy - r, cx + r + 1, cy + r + 1);
 }
 
-/* source rectangle of a w x h image placed at x,y, clipped (logical):
- * returns false if invisible */
 #ifdef __ARM_NEON
 #include <arm_neon.h>
-static inline uint16x8_t keyed8(uint16x8_t a, uint16x8_t key, const u16 *dst)
+/* A keyed layer often leaves whole spans untouched. Classify one 64-byte
+ * block before reading the background. Only mixed blocks need blending. */
+static inline void keyed32(u16 *dst, uint16x8x4_t v, uint16x8_t k)
 {
-    return vbslq_u16(vceqq_u16(a, key), vld1q_u16(dst), a);
+    uint16x8_t a = vceqq_u16(v.val[0], k), b = vceqq_u16(v.val[1], k);
+    uint16x8_t c = vceqq_u16(v.val[2], k), d = vceqq_u16(v.val[3], k);
+#ifdef __aarch64__
+    if (vminvq_u16(vandq_u16(vandq_u16(a, b), vandq_u16(c, d))))
+        return;
+    if (vmaxvq_u16(vorrq_u16(vorrq_u16(a, b), vorrq_u16(c, d))))
+#endif
+    {
+        v.val[0] = vbslq_u16(a, vld1q_u16(dst), v.val[0]);
+        v.val[1] = vbslq_u16(b, vld1q_u16(dst+8), v.val[1]);
+        v.val[2] = vbslq_u16(c, vld1q_u16(dst+16), v.val[2]);
+        v.val[3] = vbslq_u16(d, vld1q_u16(dst+24), v.val[3]);
+    }
+    vst1q_u16_x4(dst, v);
 }
 #endif
 
@@ -565,12 +578,19 @@ static void keyed_row(u16 *dst, const u16 *src, int n, u16 key)
 #ifdef __ARM_NEON
     if ((uintptr_t)dst - (uintptr_t)src >= (size_t)n * sizeof(u16)) {
         uint16x8_t k = vdupq_n_u16(key);
-        for (; n >= 32; n -= 32, src += 32, dst += 32) {
-            uint16x8x4_t v = vld1q_u16_x4(src);
-            vst1q_u16(dst, keyed8(v.val[0], k, dst));
-            vst1q_u16(dst+8, keyed8(v.val[1], k, dst+8));
-            vst1q_u16(dst+16, keyed8(v.val[2], k, dst+16));
-            vst1q_u16(dst+24, keyed8(v.val[3], k, dst+24));
+        /* Issue both reads before consuming the first, especially for
+         * non-cacheable V3D surfaces mapped into an ELF app. */
+        for (; n >= 64; n -= 64, src += 64, dst += 64) {
+            uint16x8x4_t lo = vld1q_u16_x4(src);
+            uint16x8x4_t hi = vld1q_u16_x4(src+32);
+            keyed32(dst, lo, k);
+            keyed32(dst+32, hi, k);
+        }
+        if (n >= 32) {
+            keyed32(dst, vld1q_u16_x4(src), k);
+            src += 32;
+            dst += 32;
+            n -= 32;
         }
     }
 #endif
@@ -578,6 +598,8 @@ static void keyed_row(u16 *dst, const u16 *src, int n, u16 key)
         if (src[i] != key) dst[i] = src[i];
 }
 
+/* source rectangle of a w x h image placed at x,y, clipped (logical):
+ * returns false if invisible */
 static bool clip_src(cz_gfx_t *g, int x, int y, int w, int h, cz_rect_t *dst, int *sx, int *sy)
 {
     cz_rect_t r = { x, y, x + w, y + h };
