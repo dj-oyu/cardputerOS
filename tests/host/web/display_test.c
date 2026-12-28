@@ -52,7 +52,7 @@ static int g_nfile, g_step, g_fail, g_nload;
 static char *g_body;
 static unsigned char g_px[PX];
 static const char *g_shot, *g_mode = "2";
-static int g_fonts;
+static int g_fonts, g_again;     /* draws of an unchanged page that differ */
 
 static void check(int ok, const char *what)
 {
@@ -62,7 +62,7 @@ static void check(int ok, const char *what)
 
 int32_t czweb_next(uint32_t *arg, size_t n)
 {
-    static const int ops[] = { 1, 2, 3, 8, 2, 0 };    /* open, draw, pictures, fonts, draw */
+    static const int ops[] = { 1, 2, 3, 8, 2, 2, 2, 0 };    /* open, draw, pictures, fonts, draw three times */
     (void)n;
     arg[0] = 0;
     return ops[g_step++];
@@ -111,6 +111,7 @@ int32_t czweb_page(int32_t height, int32_t at, const uint8_t *title, size_t n) {
 int32_t czweb_link(uint32_t id, uint32_t info, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *url, size_t n)
 { (void)id; (void)info; (void)x; (void)y; (void)w; (void)h; (void)url; (void)n; return 0; }
 int32_t czweb_rest(void) { return 0; }
+int32_t czweb_arrived(int32_t n) { (void)n; return 0; }
 int32_t czweb_fonts(uint32_t n) { g_fonts = (int)n; return 0; }
 int32_t czweb_want(uint32_t kind, const uint8_t *url, size_t n) { (void)kind; (void)url; (void)n; return 0; }
 int32_t czweb_word(uint32_t which, uint8_t *out, size_t n) { (void)which; memset(out, 0, n); return 0; }
@@ -118,6 +119,7 @@ int32_t czweb_answer(int32_t rc, const uint8_t *text, size_t n) { (void)rc; (voi
 
 int32_t czweb_pixels(const uint8_t *px, size_t n)
 {
+    if (n == PX && g_step > 5) g_again += memcmp(g_px, px, n) != 0;
     if (n == PX) memcpy(g_px, px, n);
     if (g_out && g_shot && g_step == 5) {
         char path[512];
@@ -217,6 +219,7 @@ static void looks(void)
         snprintf(what, sizeof what, "looks like plain boxes: %s (%d pixels differ)", pairs[i].name, differ);
         check(ok && !differ && memcmp(a, blank, PX), what);
     }
+    check(!g_again, "drawn again, the pages stay the same");
     g_shot = NULL;
     g_nfile = 0;
     /* what the setting says */

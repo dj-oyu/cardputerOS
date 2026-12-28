@@ -19,10 +19,21 @@ void web_load_wake(void);
 void web_load_page(void);        /* another page is shown, or none: what the old one was loading ends */
 /* Starts to load a file that web_load() will be asked for.  adopt: the one that is on its way already will do. */
 int  web_load_want(const char *url, int kind, const char *from, bool adopt, bool tell);
+/* A picture that is nearly in sight.  1: web_load() has it at once; 0: it is on its way, and the app's thread is woken once
+ * it is there and web_load_near_news() true; -1: not now. */
+int  web_load_near(const char *url, const char *from);
+bool web_load_near_news(void);           /* some have come since the last call */
 /* For js.c: event 180 of page.js, and the operations 180-189 of loads.js. */
 enum { WEB_LOAD_EVENT = 180, WEB_LOAD_ASK = 180, WEB_LOAD_TAKE, WEB_LOAD_DROP, WEB_LOAD_WANT, WEB_LOAD_IMPORTS, WEB_LOAD_LAST = 189 };
 bool web_load_told(i32 *ev);
 void web_load_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
+/* A script that has arrived and was not asked for yet, once each: name is what the engine will call it.  f NULL: is there
+ * one?  All of it is good until the caller waits. */
+typedef struct { const char *name; const u8 *data; size_t n; bool module; } web_arrived_t;
+bool web_load_arrived(web_arrived_t *f, size_t min, size_t max);
+/* ---- lib/oxide/ahead.inc ---- */
+void web_ahead_arrived(void);    /* there is one */
+void web_ahead_page(void);
 /* js.c */
 void web_js_wake(void);
 void web_js_give(u8 *body, size_t n);        /* what web_js_body() answers; taken over */

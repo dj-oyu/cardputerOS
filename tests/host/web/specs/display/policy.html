@@ -1,19 +1,22 @@
 <!doctype html><meta charset=utf-8><title>When pictures come</title>
-<meta name=kit content="only-app: a desktop browser loads pictures at once, the app when the user presses I">
-<style>div { height: 9px; background: url(pic/mark.svg?policy) }</style>
-<body><div></div><img src="pic/mark.svg?policy2">
+<meta name=kit content="only-app: a desktop browser loads all pictures at once, the app those that are nearly in sight and the others when the user presses I">
+<style>div { height: 9px; background: url(pic/mark.svg?policy) } .off { display: none; background: url(pic/mark.svg?policy-off) }</style>
+<body><div></div><img src="pic/mark.svg?policy2"><div class=off></div>
 <script src="../kit.js"></script>
 <script>
 const asked = async s => (await fetch("asked?" + s)).json();
 kit.run(async function policy() {
-    await kit.sleep(300);
-    kit.is("no picture is asked for without the user", await asked("mark.svg?policy"), 0);
-    await kit.act("key i");
     for (let i = 0; i < 60 && await asked("mark.svg?policy") < 2; i++) await kit.sleep(50);
-    kit.is("then those of elements and styles", await asked("mark.svg?policy"), 2);
+    await kit.sleep(300);
+    kit.is("those of elements and styles in sight come by themselves, hidden ones do not", [await asked("mark.svg?policy"), await asked("policy-off")], [2, 0]);
     document.body.append(document.createElement("div"));
+    const far = document.createElement("p");
+    far.innerHTML = `<p style="height: 2000px"></p><img src="pic/mark.svg?policy-far">`;
+    document.body.append(far);
+    await kit.sleep(700);
+    kit.is("once each, and not those far away", [await asked("mark.svg?policy"), await asked("policy-far")], [2, 0]);
     await kit.act("key i");
-    await kit.sleep(500);
-    kit.is("those of styles only once", await asked("mark.svg?policy") - await asked("policy2"), 1);
+    for (let i = 0; i < 60 && await asked("policy-far") < 1; i++) await kit.sleep(50);
+    kit.is("those when the user asks", [await asked("policy-far"), await asked("policy2")], [1, 1]);
 });
 </script>

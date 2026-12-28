@@ -30,13 +30,16 @@
 #define BODIES    (4u << 20)             /* what those send */
 #define KEEP      8                      /* sendBeacon() */
 #define IMPORTS   (64u << 10)
+#define NEAR_US   400000                 /* pictures that come one after the other are shown together: each time costs a layout */
 
 typedef struct job {
     struct job *next;
     int  id, kind, rank, host;           /* host: the same number for one origin */
     bool data, keep;                     /* fetch(); goes on when the page is left */
     bool running, done, gone;            /* gone: nobody wants it any more */
+    bool parsed;                         /* web_load_arrived() has told of it */
     bool tell;                           /* page.js waits for it */
+    bool near;                           /* the app does: a picture */
     int  takers;
     web_go_t go;
     cz_thread_t *thread;
@@ -64,6 +67,8 @@ static struct {
     char *text;                          /* the last answer to a script */
     int  told[ASKS + WANTS], ntold;      /* what page.js has to hear of, in order */
     u32  files, most;                    /* for the log */
+    bool near;                           /* web_load_near_news() */
+    u64  near_us;                        /* when the app was last told */
 } L;
 
 static bool http(const char *url) { return !strncasecmp(url, "http://", 7) || !strncasecmp(url, "https://", 8); }
@@ -137,6 +142,26 @@ static job_t *next_job(void)
     return best;
 }
 
+/* A picture for the app has come, or will not.  The last one always wakes it, so nothing has to wait for a timer. */
+static void near_ended(void)
+{
+    bool more = false;
+    for (job_t *j = L.first; j; j = j->next)
+        more |= j->near && !j->done && !j->gone;
+    L.near = true;
+    if (more && cz_time_us() - L.near_us < NEAR_US)
+        return;
+    L.near_us = cz_time_us();
+    cz_ui_request_tick();
+}
+
+bool web_load_near_news(void)
+{
+    bool news = L.near;
+    L.near = false;
+    return news;
+}
+
 static void end(job_t *j)
 {
     j->done = true;
@@ -150,12 +175,34 @@ static void end(job_t *j)
             destroy(j);
         return;
     }
+    if (j->near)
+        near_ended();
     if (j->tell && L.ntold < (int)CZ_ARRAY_SIZE(L.told)) {
         L.told[L.ntold++] = j->id;
         web_js_wake();
     }
     for (int i = j->waiting; i; i--)
         cz_sem_post(&j->sem);
+    if (!j->waiting)
+        web_ahead_arrived();
+}
+
+bool web_load_arrived(web_arrived_t *f, size_t min, size_t max)
+{
+    if (!web_js_enabled())
+        return false;
+    for (job_t *j = L.first; j; j = j->next) {
+        bool module = j->kind == WEB_LOAD_MODULE;
+        if (j->data || j->gone || j->parsed || !j->done || j->rc || !j->takers || !(module || j->kind == WEB_LOAD_SCRIPT) || j->res.status >= 400 ||
+            !j->res.data || j->res.len < min || j->res.len > max)
+            continue;
+        if (f) {
+            j->parsed = true;
+            *f = (web_arrived_t){ module ? j->url : j->res.url, j->res.data, j->res.len, module };
+        }
+        return true;
+    }
+    return false;
 }
 
 static void run(job_t *j)
@@ -351,6 +398,7 @@ void web_load_page(void)
         CZ_LOGI("web", "files: %u for the page, %u at once, cache: %u used, %u asked for again, %u of them unchanged", (unsigned)L.files, (unsigned)L.most,
                 (unsigned)web_cached_count.used, (unsigned)web_cached_count.asked, (unsigned)web_cached_count.held);
     memset(&web_cached_count, 0, sizeof web_cached_count);
+    web_ahead_page();
     L.files = L.most = 0;
     for (job_t *j = L.first, *next; j; j = next) {
         next = j->next;
@@ -359,6 +407,7 @@ void web_load_page(void)
             drop(j);
     }
     L.ntold = 0;
+    L.near = false;
     L.room = PAGE_MAX;
     L.cache = L.next_cache;
     cz_free(L.text);
@@ -387,6 +436,28 @@ int web_load_want(const char *url, int kind, const char *from, bool adopt, bool 
     bool done = j->done;
     kick();
     return done ? -id : id;
+}
+
+int web_load_near(const char *url, const char *from)
+{
+    if (!http(url) || strlen(url) >= WEB_URL_MAX || !L.room)
+        return 1;                        /* a file on the card, or web_load() says no at once */
+    job_t *j = by_name(url, WEB_LOAD_IMAGE);
+    if (!j) {
+        int n = 0;
+        for (j = L.first; j; j = j->next)
+            n += !j->data;
+        j = n < WANTS ? add_file(url, WEB_LOAD_IMAGE, from) : NULL;
+        if (!j)
+            return -1;
+    } else if (!j->near) {
+        j->takers++;                     /* a script waits for it too */
+    }
+    j->near = true;
+    if (j->done)
+        return 1;
+    kick();                              /* without memory for a thread it is over at once */
+    return 0;
 }
 
 bool web_load_told(i32 *ev)

@@ -21,7 +21,7 @@ typedef struct {
 } code_list_t;
 
 #ifdef CZ_WEB
-typedef struct { void *free[33], *slabs; u8 *at, *end; size_t bytes; u32 out; } small_t;      /* small.inc */
+typedef struct { void *free[33], *slabs; u8 *at, *end; size_t bytes; u32 out; void *heap; } small_t;      /* small.inc */
 #endif
 
 typedef struct {
@@ -81,8 +81,15 @@ void give(void *);
 #endif
 #ifdef CZ_WEB
 void web_js_yield(void);   /* lib/web/js.c */
+typedef struct ahead ahead_t;   /* ahead.inc */
+static size_t *ahead_floor(void);
+static void ahead_panic(void);
 #endif
 size_t *oxide_stack_floor(void) {
+#ifdef CZ_WEB
+    size_t *floor = ahead_floor();
+    if (floor) return floor;
+#endif
 #ifdef CZ_OXIDE_WORKERS
     if (ow_self()) return &ow_self()->floor;
 #endif
@@ -171,7 +178,13 @@ size_t oxide_memory(int field)
     return r->io.used;
 }
 void report(const char *msg) { CZ_LOGD("oxide", "%s", msg); }
-void panic_report(void) { cz_panic("Oxide panic"); }
+void panic_report(void)
+{
+#ifdef CZ_WEB
+    ahead_panic();
+#endif
+    cz_panic("Oxide panic");
+}
 void oxide_write(const u8 *p, size_t n) {
 #ifdef CZ_OXIDE_WORKERS
     if (ow_self()) { ow_error(ow_self(),p,n); return; }

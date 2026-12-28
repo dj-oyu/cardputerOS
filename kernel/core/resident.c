@@ -25,7 +25,7 @@
 
 extern u8 __stack_bottom[];
 static u32 lock_word;
-#if defined(CZ_RIG_SHARED) || defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS)
+#if defined(CZ_RIG_SHARED) || defined(CZ_RIG_AUTO) || defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
 #define FIRST_LEND 1
 #else
 #define FIRST_LEND LEND_CORE

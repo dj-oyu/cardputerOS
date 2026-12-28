@@ -85,6 +85,8 @@ static void finish(int rc)
     if (rc == 0)
         E.v.err[0] = 0;
     E.v.doing[0] = 0;
+    if (E.op == WEB_OP_DRAW)
+        web_prof_at(WEB_AT_DRAWN);
     CZ_LOGD("web", "command %d: %d in %u us", E.op, rc, (unsigned)(cz_time_us() - E.t0));
     cz_sem_post(&E.done);
     if (E.tell) {                        /* the app waits for its next event: not until that times out */
@@ -134,6 +136,8 @@ i32 czweb_next(u32 *arg, size_t n)
             E.v.nstrings = 0;
         }
         arg[0] = E.top;
+        if (E.op == WEB_OP_DRAW)
+            web_prof_at(WEB_AT_DRAW);
         use_tls();
         return E.op;
     }
@@ -163,12 +167,15 @@ i64 czweb_load(u32 kind, const u8 *url, size_t n)
 /* A file that czweb_load() will be asked for, or the scripts. */
 i32 czweb_want(u32 kind, const u8 *url, size_t n)
 {
-    char *u = n < WEB_URL_MAX && kind != WEB_LOAD_PAGE && kind != WEB_LOAD_FONT && kind <= WEB_LOAD_WEBFONT && !E.cancel ? strndup((const char *)url, n) : NULL;
-    if (u)
+    int rc = 0;
+    char *u = n < WEB_URL_MAX && kind != WEB_LOAD_PAGE && kind != WEB_LOAD_FONT && kind <= WEB_LOAD_NEAR && !E.cancel ? strndup((const char *)url, n) : NULL;
+    if (u && kind == WEB_LOAD_NEAR)
+        rc = web_load_near(u, E.v.url);
+    else if (u)
         web_load_want(u, (int)kind, E.v.url, kind != WEB_LOAD_IMAGE, false);     /* the others are asked for once each */
     cz_free(u);
     use_tls();
-    return 0;
+    return rc;
 }
 
 i32 czweb_take(u8 *out, size_t n)
@@ -243,6 +250,7 @@ i32 czweb_link(u32 id, u32 info, i32 x, i32 y, i32 w, i32 h, const u8 *url, size
 
 i32 czweb_pixels(const u8 *px, size_t n)
 {
+    web_prof_at(WEB_AT_PIXELS);
     for (size_t i = 0; i < WEB_W * WEB_H && i * 4 + 3 < n; i++, px += 4)
         E.v.frame[i] = CZ_RGB(px[0], px[1], px[2]);
     return 0;
@@ -278,6 +286,12 @@ i32 czweb_fonts(u32 n)
     return 0;
 }
 
+i32 czweb_arrived(i32 n)
+{
+    E.v.arrived = n;
+    return 0;
+}
+
 int web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const char *t, size_t tn,
                    const char **text, size_t *n)
 {
@@ -296,6 +310,19 @@ int web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const 
         *n = E.dom.len;
     }
     cz_sem_post(&E.turn);
+    return rc;
+}
+
+int web_engine_save(u32 op, u32 a, u32 b, char **data, size_t *n)
+{
+    const char *text;
+    *data = NULL;
+    int rc = web_engine_dom(op, 0, a, b, "", 0, "", 0, &text, n);
+    if (rc != WEB_DOM_LOST && *n) {                  /* as large as a picture: nobody else needs it */
+        *data = E.dom.text;
+        E.dom.text = NULL;
+        E.dom.len = E.dom.cap = 0;
+    }
     return rc;
 }
 
@@ -360,7 +387,7 @@ web_view_t *web_engine_start(void)
     cz_sem_init(&E.go, 0);
     cz_sem_init(&E.done, 0);
     cz_sem_init(&E.turn, 1);
-    web_engine_limit((size_t)CZ_MAX(8, CZ_MIN(cz_setting_get_int("web.memory_mb", 128), 320)) << 20);
+    web_engine_limit((size_t)CZ_MAX(8, CZ_MIN(cz_setting_get_int("web.memory_mb", 256), 320)) << 20);
     E.tls = cz_memalign(64, tls_size());
     E.v.frame = cz_calloc(WEB_W * WEB_H, 2);
     if (E.tls && E.v.frame && web_engine_reset()) {

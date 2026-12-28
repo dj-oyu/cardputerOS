@@ -6,6 +6,7 @@
 #include <cz/mem.h>
 #include <cz/tty.h>
 #include <cz/pointer.h>
+#include <cz/services.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +23,8 @@ static struct {
     int top, sel;                        /* sel: index into v->links, -1 */
     bool quit;
     bool plain;                          /* open without scripts */
+    bool images, moved;                  /* web.images; the page is not laid out as when near() last looked */
+    int near;                            /* top at that time */
 } A;
 
 static const char *link_url(int i) { return A.v->strings + A.v->links[i].url; }
@@ -61,8 +64,10 @@ static void show(void)
         cz_gfx_fill_rect_alpha(WEB_W - 3, CZ_UI_APP_Y + y, 2, h, cz_theme()->accent, 160);
     }
     u32 info = A.sel >= 0 ? A.v->links[A.sel].info : 0;
-    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : "G address  <> links  Enter open  I images  Esc back");
+    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : "G address  <> links  I images  S save  Esc back");
+    web_prof_at(WEB_AT_PRESENT);
     cz_gfx_present();
+    web_prof_at(WEB_AT_SHOWN);
 }
 
 static void draw(void)
@@ -165,6 +170,7 @@ static bool open_url(const char *url, const char *from, int top, int how, u32 id
             web_visit_add(full, from, NULL, false, how == WEB_REPLACE);
         web_visit_posted(f && A.v->posted ? f->request : NULL, f ? f->n : 0);
         A.sel = -1;
+        A.moved = true;
         scroll_to(top >= 0 ? top : A.v->at);
         if (A.v->picture) {                         /* the page is this picture */
             web_engine_run(WEB_OP_IMAGES, 0, NULL);
@@ -361,10 +367,56 @@ static void renew(void)
     web_engine_run(WEB_OP_FRESH, 0, NULL);
     web_engine_wait(-1);
     page_fonts();
+    A.moved = true;                                  /* other pictures may be in sight */
     A.sel = -1;
     for (int i = 0; i < A.v->nlinks && id >= 0 && A.sel < 0; i++)
         if ((int)A.v->links[i].id == id)
             A.sel = i;
+}
+
+/* Pictures that are nearly in sight come by themselves (web.images), without anybody waiting for them. */
+static void near(void)
+{
+    bool news = web_load_near_news();
+    if (!A.v->loaded || !A.images || !(news || A.moved || A.top != A.near))
+        return;
+    A.moved = false;
+    A.near = A.top;
+    web_engine_run(WEB_OP_NEAR, (u32)A.top, NULL);
+    web_engine_wait(-1);
+    if (!A.v->loaded || A.v->arrived <= 0) {
+        A.moved = A.v->arrived < 0;                  /* scripts changed the page: after look() */
+        return;
+    }
+    if (A.v->arrived > 1) {
+        renew();
+        web_js_view(A.top, true);
+        scroll_to(A.top);
+    }
+    draw();
+}
+
+/* All pictures first, unless they are not wanted; Esc: without the rest. */
+static void whole_page(int what)
+{
+    if (what != WEB_SAVE_PAGE || !A.images)
+        return;
+    web_engine_run(WEB_OP_IMAGES, 0, NULL);
+    wait_for("Loading pictures");
+    A.sel = -1;
+    web_js_view(A.top, true);
+    scroll_to(A.top);
+}
+
+static void shell_saves(void)
+{
+    int what = web_save_asked();
+    if (!what)
+        return;
+    if (A.v->loaded)
+        whole_page(what);
+    web_save_answer(A.v, (u32)A.top, &A.quit);
+    draw();
 }
 
 /* ---- links ---- */
@@ -559,6 +611,16 @@ static bool key(const cz_key_event_t *k)
         scroll_to(A.top);
         draw();
         return true;
+    } else if (k->code == CZ_KEY_S && A.v->loaded) {
+        int what;
+        if (web_save_menu(&what)) {
+            show();
+            whole_page(what);
+            if (!A.quit)
+                web_save(A.v, what, (u32)A.top, &A.quit);
+        }
+        draw();
+        return true;
     }
     if (A.top != old)
         draw();
@@ -599,6 +661,7 @@ static void run(void *arg)
 {
     memset(&A, 0, sizeof A);
     A.sel = -1;
+    A.images = cz_setting_get_int("web.images", 1) != 0;
     cz_ui_set_title("Web");
     A.v = web_engine_start();
     if (!A.v) {
@@ -614,6 +677,7 @@ static void run(void *arg)
         visit(arg, true);
         draw();
     }
+    near();
     while (!A.quit) {
         cz_ui_event_t ev;
         int type = cz_ui_get_event(&ev, -1);
@@ -627,7 +691,10 @@ static void run(void *arg)
             break;
         if (!look())
             break;
+        near();
+        shell_saves();
     }
+    web_save_answer(NULL, 0, &A.quit);
     web_form_end();
     web_js_stop();
     web_engine_stop();
@@ -654,9 +721,10 @@ CZ_APP(web, .title = "Web", .glyph = 'W', .color = CZ_RGB(60, 110, 220), .main =
 
 static int cmd_web(cz_tty_t *tty, int argc, char **argv)
 {
-    int rc = argc > 1 && (!strcmp(argv[1], "cookies") || !strcmp(argv[1], "forget")) ? web_state_shell(tty, argc, argv) : argc == 2 ? -1 : 2;
+    int rc = argc > 1 && (!strcmp(argv[1], "markdown") || !strcmp(argv[1], "jpeg")) ? web_save_shell(tty, argc, argv)
+           : argc > 1 && (!strcmp(argv[1], "cookies") || !strcmp(argv[1], "forget")) ? web_state_shell(tty, argc, argv) : argc == 2 ? -1 : 2;
     if (rc == 2)
-        cz_tty_printf(tty, "usage: web ADDRESS | web cookies | web forget [SITE]\n");
+        cz_tty_printf(tty, "usage: web ADDRESS | web markdown [main] [FILE] | web jpeg [view] [FILE] | web cookies | web forget [SITE]\n");
     if (rc >= 0)
         return rc;
     cz_app_quit("web");                              /* an open one starts again */
@@ -666,5 +734,5 @@ static int cmd_web(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "web: %s\n", strerror(-rc));
     return rc < 0;
 }
-CZ_SHELL_CMD(web, "web ADDRESS - open a page in the Web app; web cookies: sites that have some; web forget [SITE]", cmd_web);
+CZ_SHELL_CMD(web, "web ADDRESS - open a page in the Web app; web markdown|jpeg [FILE]: save it; web cookies: sites that have some; web forget [SITE]", cmd_web);
 #endif

@@ -9,7 +9,8 @@ extern service Host {
     fn next(mut arg: [u32]) -> i32 = "czweb_next";
     /// Fetches `url` (LOAD_*), "" for the page to open or the font. Answers its length, negative if there is none.
     fn load(kind: u32, url: [u8]) -> i64 = "czweb_load";
-    /// `load` will be asked for this, or a script will want it.
+    /// `load` will be asked for this, or a script will want it. LOAD_NEAR answers 1 if it is there, 0 if it is on its way (the app
+    /// hears when it comes), -1 if there is no room for it now.
     fn want(kind: u32, url: [u8]) -> i32 = "czweb_want";
     /// Copies what `load` fetched and lets go of it.
     fn take(mut out: [u8]) -> i32 = "czweb_take";
@@ -27,6 +28,9 @@ extern service Host {
     fn rest() -> i32 = "czweb_rest";
     /// So many fonts are wanted (webfonts.blood): OP_FONTS gets them.
     fn fonts(n: u32) -> i32 = "czweb_fonts";
+    /// What came with OP_NEAR: 0 nothing, 1 pictures that only have to be painted, 2 some that change the layout; -1: the page has to be
+    /// laid out first.
+    fn arrived(n: i32) -> i32 = "czweb_arrived";
 }
 
 const OP_QUIT: i32 = 0
@@ -40,11 +44,15 @@ const OP_FRESH: i32 = 5
 const OP_DOM: i32 = 6
 /// Gets the fonts that the page wants, and reports as OP_FIND does. 7 is C's own.
 const OP_FONTS: i32 = 8
+/// Gets the pictures near what is shown, as far as they have arrived, and asks for the others (pictures.blood).
+const OP_NEAR: i32 = 9
 
 const LOAD_PAGE: u32 = 0
 const LOAD_SHEET: u32 = 1
 const LOAD_IMAGE: u32 = 2
 const LOAD_FONT: u32 = 3        // "": Japanese; "latin", "bold"
+
+const LOAD_NEAR: u32 = 8        // of `want` only: a picture for OP_NEAR
 
 const ABOUT_URL: u32 = 0
 const ABOUT_CHARSET: u32 = 1
@@ -87,14 +95,24 @@ priv struct Page {
     foreign: Set<u32> = Set.new()
     /// A picture has come since the last layout.
     new_sizes: bool = false
+    /// The same, but it takes the room that was kept for it: enough for the next layout to know.
+    same_sizes: bool = false
     /// SVG files as a canvas takes them, by their place in `images`.
     svg_pixels: Map<u32, raster.Bitmap> = Map.new()
+    /// Pictures as they were last painted, by their place in `images`; whoever changes one there takes it out here.
+    shown: Map<u32, paint.Shown> = Map.new()
+    shown_pixels: u64 = 0
     /// Rules of `@font-face`, those that text waits for, and how many files were tried.
     faces: Vec<Face> = []
     wanted: Vec<fonts.WebId> = []
     loaded_faces: u64 = 0
     /// The elements when `data:` pictures were last looked for.
     seen_elements: u64 = 0
+    /// The elements whose pictures near_pictures did not get.
+    lost: Set<u32> = Set.new()
+    /// `use` elements that draw from a file, and the elements when they were last looked for.
+    sprites: Vec<base.NodeId> = []
+    sprites_of: u64 = 0
     /// What is in the form controls (forms.blood).
     fields: Fields = Fields {}
 }
@@ -227,14 +245,14 @@ priv fn open(mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> Page needs 
 
 /// Fetches the pictures and lays the page out again around them. False when there is none.
 priv fn add_images(mut p: Page, mut db: fonts.FontDb, s: Screen) -> bool needs { Host } {
-    announce_images(p.doc)
+    announce_images(p)
     let count: u64 = 0
     let n = p.doc.root
     while n != base.NO_NODE {
         if count >= MAX_IMAGES { break }
         if p.doc.is_element(n, base.atom.IMG) {
             let src = attr(p.doc, n, base.atom.SRC)
-            if !src.is_empty() && !is_data(src) {
+            if !src.is_empty() && !is_data(src) && !has_picture(p, n) {
                 if resolve(p.doc, src) is .Some(url) {
                     if fetch(LOAD_IMAGE, url) is .Some(bytes) {
                         let pic = picture_from(move bytes)
@@ -403,7 +421,7 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
         let op = Host.next(mut arg)
         if op == OP_QUIT { return 1 }
         // Not a command: a bug in C, or its test of what a trap does. Indexing past the end traps.
-        if op > OP_FONTS { arg[op.to_u64()] = 0 }
+        if op > OP_NEAR { arg[op.to_u64()] = 0 }
         if op == OP_OPEN {
             // The old page goes first: both may not fit. Its fonts go too.
             let had_fonts = false
@@ -415,6 +433,11 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
         for p in mut pages {
             if op == OP_IMAGES { if !add_images(mut p, mut db, s) { continue } }
             if op == OP_FONTS { load_faces(mut p, mut db, s) }
+            if op == OP_NEAR {
+                // What scripts have changed waits for the app, which then asks again.
+                let stale = p.doc.version != p.styles.version || p.new_sheets || p.new_sizes
+                let _ = Host.arrived(if stale { -1 } else { near_pictures(mut p, arg[0].to_f32() / s.scale, s) })
+            }
             if op == OP_DOM { dom_call(mut p, mut db, mut have_cjk, arg, s) }
             if op == OP_FRESH || op == OP_FIND || op == OP_IMAGES { p.doc.url = about(ABOUT_URL) }       // pushState
             if op == OP_FRESH || op == OP_FIND || op == OP_DRAW { let _ = freshen(mut p, mut db, mut have_cjk, s) }
@@ -426,7 +449,7 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
                 show_boards(mut p)
                 show_field(mut p, mut db)
                 let clip = base.Rect { x: 0.0, y: arg[0].to_f32() / s.scale, w: s.w / s.scale, h: s.h / s.scale }
-                let bm = paint.render(p.tree, p.doc, p.styles, mut db, p.images, paint.Options { clip, scale: s.scale })
+                let bm = paint_part(mut p, mut db, clip, s)
                 draw_caret(p, mut bm, arg[0].to_f32() / s.scale)
                 let _ = Host.pixels(bm.px)
             }

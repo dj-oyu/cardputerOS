@@ -4,6 +4,7 @@
  * with the page.  Only Rust uses this: it says the size when it gives a block back. */
 #define SMALL 512u
 #define SLAB  16384u
+extern void *cz_private_resize(void *, void *, size_t);
 
 static void *small_take(small_t *s, size_t n)
 {
@@ -13,7 +14,7 @@ static void *small_take(small_t *s, size_t n)
         s->free[k] = *p;
     } else {
         if ((size_t)(s->end - s->at) < k * 16) {
-            u8 *slab = cz_malloc(SLAB);
+            u8 *slab = s->heap ? cz_private_resize(s->heap, NULL, SLAB) : cz_malloc(SLAB);
             if (!slab)
                 return NULL;
             size_t rest = (size_t)(s->end - s->at) / 16;
@@ -55,9 +56,14 @@ static void small_end(small_t *s)
     memset(s, 0, sizeof *s);
 }
 
+#include "ahead.inc"
+
 /* For lib.rs, which knows the size of a block (and its old size when it grows). */
 void *oxide_take(size_t n)
 {
+    ahead_t *a = ahead_self();
+    if (a)
+        return ahead_alloc(a, n);
     launch_t *r = page_vm();
     if (!r || n > SMALL)
         return take(n);
@@ -73,6 +79,11 @@ void *oxide_take(size_t n)
 
 void oxide_give(void *p, size_t n)
 {
+    ahead_t *a = ahead_self();
+    if (a || ahead_has(p)) {
+        ahead_give(a ? a : ahead.taken, p, n);
+        return;
+    }
     launch_t *r = page_vm();
     if (r && n <= SMALL)
         small_give(&r->small, p, n);
@@ -82,7 +93,10 @@ void oxide_give(void *p, size_t n)
 
 void *oxide_grow(void *p, size_t old, size_t n)
 {
-    if (!page_vm() || (old > SMALL && n > SMALL))
+    ahead_t *a = ahead_self();
+    if (a && old > SMALL && n > SMALL)
+        return cz_private_resize(a->heap, p, n);
+    if (!a && !ahead_has(p) && (!page_vm() || (old > SMALL && n > SMALL)))
         return oxide_resize(p, n);
     if (old <= SMALL && n <= SMALL && old && n && (old + 15) / 16 == (n + 15) / 16)
         return p;

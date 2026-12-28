@@ -32,6 +32,64 @@ BROWSER_COMMIT = "5be02c6983c6550d00ddf0f5f15f11f7e05e67ec"
 # The library's heap goes through lib/web/posix.c: a limit, accounting, and a chance for other threads.
 # What a page from anywhere may cost.  The kernel stops when nobody else gets the CPU for 10 s, and only allocations of the
 # renderer give it away: an SVG of a few kilobytes that draws itself again and again took a minute (tests/host/web/display_test.c).
+SHOWN = """/// Paint the copy of a picture, if it is upright, whole and on whole pixels of the screen.
+priv fn paint_shown(mut p: Painter, mut db: fonts.FontDb, images: Images, ix: u32, dst: base.Rect, part: base.Rect, q: raster.Sampling, alpha: f32) -> bool {
+    if !(q is .Smooth) || part.x != 0.0 || part.y != 0.0 || part.w != 1.0 || part.h != 1.0 { return false }
+    let m = p.c.canvas.transform()
+    if m.b != 0.0 || m.c != 0.0 || !(m.a > 0.0) || !(m.d > 0.0) { return false }
+    let at = m.apply(dst.x, dst.y)
+    let x = at.x.round(); let y = at.y.round()
+    let w = (dst.w * m.a).round(); let h = (dst.h * m.d).round()
+    if !((at.x - x).abs() < 0.001 && (at.y - y).abs() < 0.001 && (dst.w * m.a - w).abs() < 0.001 && (dst.h * m.d - h).abs() < 0.001) { return false }
+    if !(w >= 1.0 && h >= 1.0 && w * h <= 100_000.0) { return false }
+    let wide = w.to_u32(); let high = h.to_u32()
+    match images.items[ix] {
+        .Pixels(b) => if b.w == wide && b.h == high { return false }
+        .Encoded(_) => {}
+        .Vector(_) => {}
+        _ => return false
+    }
+    let seen = false
+    let ready = false
+    if p.cache.shown.get_view(ix) is .Some(k) {
+        seen = k.w == wide && k.h == high
+        ready = seen && k.bm.w > 0
+    }
+    if !seen {
+        p.cache.shown.insert(ix, Shown { w: wide, h: high, bm: raster.Bitmap { w: 0, h: 0, px: [] } })
+        return false
+    }
+    let whole = rect(0.0, 0.0, w, h)
+    if !ready {
+        if images.items[ix] is .Encoded(e) { decode_once(mut p, ix, e, dst, part) }
+        let to = raster.Canvas.new(wide, high)
+        match images.items[ix] {
+            .Vector(d) => {
+                // As tile_block() paints aside.
+                let sub = Painter {
+                    c: Device { canvas: move to }, cache: std.mem.replace(mut p.cache, Cache.new()), m: base.IDENTITY
+                    cull: whole, states: [], depth: p.depth, text_mask: false,
+                    in_foreign: p.in_foreign, foreign_budget: p.foreign_budget
+                }
+                paint_vector(mut sub, mut db, images, ix, d, whole, part)
+                p.foreign_budget = sub.foreign_budget
+                p.cache = move sub.cache
+                to = move sub.c.canvas
+            }
+            .Pixels(b) => draw_bitmap(mut to, b, whole, part, q, 1.0)
+            _ => if p.cache.decoded.get_view(ix) is .Some(b) { draw_bitmap(mut to, b, whole, part, q, 1.0) }
+        }
+        p.cache.shown_pixels += wide.to_u64() * high.to_u64()
+        if p.cache.shown_pixels > 400_000 { p.cache.shown.clear(); p.cache.shown_pixels = wide.to_u64() * high.to_u64() }
+        p.cache.shown.insert(ix, Shown { w: wide, h: high, bm: to.finish() })
+    }
+    p.c.canvas.set_transform(base.IDENTITY)
+    if p.cache.shown.get_view(ix) is .Some(k) { draw_bitmap(mut p.c.canvas, k.bm, rect(x, y, w, h), part, q, alpha) }
+    p.c.canvas.set_transform(m)
+    true
+}
+
+"""
 PATCHES = [
     # The parts of one SVG that are drawn, copies by <use> counted: 100000, with nothing in between.  A large allocation
     # makes room for others (lib/web/posix.c); small ones come from the pools of the library.
@@ -46,6 +104,17 @@ PATCHES = [
     ("paint/svg.blood", "    let at = tree\n    while at.is_some() {\n        if d.nodes[at.ix].id == a { return at }\n        at = d.next_in(at,tree)\n    }\n    base.NO_NODE\n",
      "    if a.ix >= d.id_heads.len() { return base.NO_NODE }\n    let at = d.id_heads[a.ix]\n    for _i in 0u64..64 {\n        if at.is_none() { return d.by_id(tree,a) }\n"
      "        at = d.nodes[at.ix].id_next\n    }\n    base.NO_NODE\n"),
+    # Pictures that do not change are scaled (and decoded, or drawn if they are SVG files) once and not for every frame: from the second time on, a copy
+    # in the pixels of the screen is kept.  The first time only leaves a note, so what changes all the time costs nothing more.
+    ("paint/render.blood", "    priv pending: Map<u32,Decoded> = Map.new()\n",
+     "    priv pending: Map<u32,Decoded> = Map.new()\n    pub shown: Map<u32, Shown> = Map.new()\n"
+     "    /// Of all copies made since `shown` was last emptied.\n    pub shown_pixels: u64 = 0\n"),
+    ("paint/render.blood", "pub fn Cache.new() -> Cache {",
+     "/// A picture of `w` x `h` pixels of the screen; the bitmap is empty until it was painted twice.\n"
+     "pub struct Shown { w: u32, h: u32, bm: raster.Bitmap }\n\npub fn Cache.new() -> Cache {"),
+    ("paint/picture.blood", "alpha)); return }\n    match images.items[ix] {\n", "alpha)); return }\n"
+     "    if paint_shown(mut p, mut db, images, ix, dst, part, q, alpha) { return }\n    match images.items[ix] {\n"),
+    ("paint/picture.blood", "priv fn draw_bitmap(", SHOWN + "priv fn draw_bitmap("),
 ]
 HEAP = ["malloc", "calloc", "realloc", "free", "posix_memalign"]
 

@@ -3,7 +3,7 @@
 //! a page can call, and checks what it is given.
 use crate::{Runtime, RuntimeConfig};
 use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeMap, collections::BTreeSet, collections::VecDeque, format, rc::Rc, string::String, vec::Vec};
-use frontend::engine::api::core::compile::{ModuleCompileError, compile_module, front_compile_error};
+use frontend::engine::api::core::compile::{ModuleCompileError, Parsed, ParsedKind, compile_module, front_compile_error};
 use frontend::engine::api::image::{DebugInfoMode, install_dynamic_compiler, publish_script};
 use oxide_core::host::{Host, Monotonic};
 use oxide_core::vm::compile::{CompileError, Compiler};
@@ -16,6 +16,8 @@ unsafe extern "C" {
     fn web_js_body(n: *mut usize) -> *const u8;
     fn web_js_body_done();
     fn web_js_idle(ms: i32, event: *mut i32) -> i32;
+    fn web_ahead_take(module: i32, name: *const u8, nn: usize, s: *const u8, sn: usize) -> *mut u8;
+    fn web_ahead_done();
     fn oxide_memory(field: i32) -> usize;
     fn cz_time_us() -> u64;
     fn cz_wallclock() -> i64;
@@ -213,6 +215,30 @@ fn find(referrer: &str, specifier: &str, json: bool) -> Option<String> {
     Some(url.strip_suffix(JSON).map_or(url.clone(), |url| url.to_owned()))
 }
 
+/// ahead.inc calls this on a worker core, where only memory works. The tree lives in the memory of that job.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn oxide_ahead(module: i32, name: *const u8, nn: usize, s: *const u8, sn: usize) -> *mut Parsed {
+    let (name, source) = unsafe { (core::slice::from_raw_parts(name, nn), core::slice::from_raw_parts(s, sn)) };
+    let kind = if module != 0 { ParsedKind::Module } else { ParsedKind::Script };
+    match core::str::from_utf8(name).ok().and_then(|name| Parsed::new(kind, name, source, DebugInfoMode::SharedSource).ok()) {
+        Some(tree) => Box::into_raw(Box::new(tree)),
+        None => core::ptr::null_mut(), // the page's thread finds the same error, and tells it
+    }
+}
+/// What `f` makes of the tree that a worker made of this text, if there is one.
+fn ahead<T>(module: bool, name: &str, source: &[u8], f: impl FnOnce(&Parsed) -> T) -> Option<T> {
+    let tree = unsafe { web_ahead_take(module as i32, name.as_ptr(), name.len(), source.as_ptr(), source.len()) }.cast::<Parsed>();
+    if tree.is_null() {
+        return None;
+    }
+    let v = f(unsafe { &*tree });
+    unsafe {
+        drop(Box::from_raw(tree));
+        web_ahead_done();
+    }
+    Some(v)
+}
+
 fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) -> Result<ModuleSource, CompileError> {
     let m = modules();
     if unsafe { web_js_poll() } != 0 {
@@ -257,7 +283,10 @@ fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) 
         }
     }
     let source = source.strip_prefix('\u{feff}').unwrap_or(&source).as_bytes();
-    let (mut module, _) = timed(5, || compile_module(compiler, name, source, DebugInfoMode::StripSource)).map_err(|e| match e {
+    let (mut module, _) = timed(5, || match ahead(true, name, source, |tree| tree.module(compiler, Some(source))) {
+        Some(made) => made,
+        None => compile_module(compiler, name, source, DebugInfoMode::SharedSource),
+    }).map_err(|e| match e {
         ModuleCompileError::Front(e) => front_compile_error(&e, source, url),
         ModuleCompileError::Core(e) => e,
     })?;
@@ -334,7 +363,10 @@ fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> 
 
 /// The error: what the script threw, or why it does not compile.
 fn eval_with(rt: &mut Runtime, src: &[u8], name: &str) -> Result<Value, Result<Value, String>> {
-    let f = timed(3, || publish_script(rt, src, name, DebugInfoMode::StripSource)).map_err(Err)?;
+    let f = timed(3, || match ahead(false, name, src, |tree| tree.script(&mut rt.compiler(), Some(src))) {
+        Some(made) => made,
+        None => publish_script(rt, src, name, DebugInfoMode::SharedSource),
+    }).map_err(Err)?;
     timed(4, || rt.run_script(f)).map_err(|e| Ok(e.0))
 }
 

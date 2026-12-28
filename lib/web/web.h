@@ -11,7 +11,8 @@
 
 /* ---- fetch.c ---- */
 enum { WEB_LOAD_PAGE = 0, WEB_LOAD_SHEET, WEB_LOAD_IMAGE, WEB_LOAD_FONT,   /* as in blood/session.blood */
-       WEB_LOAD_SCRIPT, WEB_LOAD_MODULE, WEB_LOAD_JSON, WEB_LOAD_WEBFONT };    /* the last three by the rules of CORS */
+       WEB_LOAD_SCRIPT, WEB_LOAD_MODULE, WEB_LOAD_JSON, WEB_LOAD_WEBFONT /* the last three by the rules of CORS */,
+       WEB_LOAD_NEAR /* only for czweb_want() */ };
 typedef struct {
     u8    *data;                 /* cz_malloc'd */
     size_t len;
@@ -53,7 +54,8 @@ u8 *web_font(int which, size_t *len);
 
 /* ---- engine.c ---- */
 enum { WEB_OP_QUIT = 0, WEB_OP_OPEN, WEB_OP_DRAW, WEB_OP_IMAGES, WEB_OP_FIND, WEB_OP_FRESH, WEB_OP_DOM,
-       WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */, WEB_OP_FONTS /* those that .fonts counts */ };
+       WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */, WEB_OP_FONTS /* those that .fonts counts */,
+       WEB_OP_NEAR /* pictures near top: takes those that have come, asks for the others, does not wait */ };
 typedef struct { u32 id, url; i32 x, y, w, h; u32 info; } web_link_t;   /* url: offset into .strings; "": only scripts know; info: WEB_FORM_INFO */
 typedef struct {
     int   rc;                    /* of the last command: 0, -CZ_E* (see err; the old page stays unless !loaded) */
@@ -72,6 +74,7 @@ typedef struct {
     u16  *frame;                 /* WEB_W x WEB_H, after WEB_OP_DRAW */
     char  doing[80];             /* what it is waiting for */
     int   fonts;                 /* the page wants so many fonts of its own */
+    int   arrived;               /* with WEB_OP_NEAR: 1 pictures to draw, 2 and WEB_OP_FRESH first, -1 nothing before a WEB_OP_FRESH */
 } web_view_t;
 
 /* One engine at a time.  Its thread owns the view while a command runs. */
@@ -102,6 +105,16 @@ enum { WEB_DOM_GET = 2, WEB_DOM_QUERY = 11, WEB_DOM_AT = 21, WEB_DOM_RESOLVE = 2
 /* The same, for apis.js: blood/apis.blood; the last two are js.c's own. */
 enum { WEB_API_CSS = 160, WEB_API_MEDIA, WEB_API_TEXT_AT, WEB_API_DOCTYPE, WEB_API_PARSE, WEB_API_BOX, WEB_API_EDITS, WEB_API_WATCH };
 const char *web_engine_url(void);
+/* blood/save.blood.  The answer is the caller's: cz_free it (NULL: none). */
+enum { WEB_SAVE_MARKDOWN = 168 /* a = 1: the main part */, WEB_SAVE_JPEG /* b rows from a on; answers the height of the page */ };
+int  web_engine_save(u32 op, u32 a, u32 b, char **data, size_t *n);
+
+/* ---- save.c ---- */
+enum { WEB_SAVE_TEXT = 1, WEB_SAVE_MAIN, WEB_SAVE_PAGE, WEB_SAVE_VIEW };
+bool web_save_menu(int *what);
+void web_save(const web_view_t *v, int what, u32 top, bool *quit);      /* says how it went; draw() after it */
+int  web_save_asked(void);                /* by the shell: WEB_SAVE_*, else 0.  Then web_save_answer(), NULL: no page */
+void web_save_answer(const web_view_t *v, u32 top, bool *quit);
 /* The text of a script; cz_free it.  NULL: none.  from (WEB_URL_MAX): its address after redirects. */
 u8  *web_engine_script(const char *url, int kind, const volatile bool *cancel, size_t *n, char *from);
 void web_engine_rename(const char *url);  /* the page shown has another address now, of the same origin */
@@ -131,12 +144,17 @@ void web_prof_end(int what, u64 t0);     /* nested ones count twice */
 void web_prof_pause(u64 us);             /* others had the CPU */
 void web_prof_switch(void);              /* the renderer's thread is asked */
 void web_prof_gc(u32 n, u64 us);
+/* The stages of a frame, on whichever thread: the log adds up the time from one to the next. */
+enum { WEB_AT_TURN, WEB_AT_TURN_END, WEB_AT_GL, WEB_AT_GL_END, WEB_AT_COPY, WEB_AT_PUT, WEB_AT_LOOK, WEB_AT_DRAW, WEB_AT_PIXELS, WEB_AT_DRAWN,
+       WEB_AT_PRESENT, WEB_AT_SHOWN, WEB_AT_END };
+void web_prof_at(int stage);
 void web_prof_say(const char *name, size_t n);
 
 /* ---- state.c: cookies, the pages visited, what pages store ---- */
 struct web_reply;
 struct cz_tty;
 int  web_state_shell(struct cz_tty *tty, int argc, char **argv);      /* web cookies, web forget [SITE] */
+int  web_save_shell(struct cz_tty *tty, int argc, char **argv);       /* save.c: web markdown, web jpeg */
 void web_state_open(void);       /* the app starts */
 void web_state_close(void);      /* it ends: to the card */
 void web_state_tick(void);       /* after an event: to the card, if the last time was a minute ago */

@@ -103,7 +103,8 @@ The kernel locks by masking the IRQs of core 0, so all of it stays there. Cores 
 The TypeScript compiler (`lib/tamago`) runs for seconds and cannot be cut into items. `cz_res_start()` lends it core 3 until it
 ends; `cz_parallel_for()` shares its items among the others meanwhile. `smp.c` only has the hooks (`smp_lend.h`), which are
 empty without the flag.
-* One at a time. A second start, or one while `power.cores` (or the power manager) allows one core only, gets
+* With `CZ_WEB` or `CZ_OXIDE_WORKERS` each of the cores 1-3 can be lent, to one resident each. The Web app parses scripts on two (docs/modules/web.md, "Parsing on other cores").
+* Otherwise one at a time. A second start, or one while `power.cores` (or the power manager) allows one core only, gets
   `-CZ_EBUSY`. The limit is not checked again: what runs may finish, and counts as one of the cores.
 * The rules for items hold. It asks core 0 for something by `cz_res_park()`: its thread waits in `cz_res_wait()`.
 * `cz_res_signal(CANCEL)`, or a signal to the process that started it, is seen at the next `cz_res_checkpoint()`. The

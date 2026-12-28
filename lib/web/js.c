@@ -5,6 +5,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/hal.h>
+#include <cz/power_pm.h>
 #include <cz/services.h>
 #include <cz/ui.h>
 #include <stdio.h>
@@ -42,6 +43,7 @@ static struct {
     int  dirty;                  /* since the last turn */
     int  why;                    /* WEB_JS_*, for the app */
     bool halt;                   /* why has been set */
+    u64 woke;                    /* when the governor was last asked to look */
     bool travelled;              /* popstate is due */
     int  top, want_top;          /* scrolling; want_top: -1 */
     char go[WEB_URL_MAX], say[120];
@@ -231,6 +233,8 @@ void web_js_look(web_js_news_t *n, int top)
     memset(n, 0, sizeof *n);
     web_js_view(top, false);
     n->changed = J.changed;
+    if (n->changed)
+        web_prof_at(WEB_AT_LOOK);
     n->top = J.want_top;
     if (!J.running && !J.gone.count)
         n->top = -1;
@@ -264,7 +268,12 @@ int web_js_poll(void)
         return 1;
     if (cz_should_yield())
         web_js_yield();
-    if (cz_time_us() - J.t0 > J.limit_us)
+    const u64 now = cz_time_us(), ran = now - J.t0;
+    if (ran > 5000 && now - J.woke > 300000) {     /* the governor may look once a second only */
+        J.woke = now;
+        cz_pm_work_starts();
+    }
+    if (ran > J.limit_us)
         give_up(WEB_JS_SLOW);
     return J.stop || J.halt;
 }
@@ -275,6 +284,7 @@ bool web_js_rest(void) { return J.running && web_js_poll(); }
  * Timers wait until the app has drawn what the last turn did and while the display is off. */
 int web_js_idle(i32 ms, i32 *ev)
 {
+    web_prof_at(WEB_AT_TURN_END);
     if (J.dirty) {
         J.changed |= J.dirty;
         cz_ui_request_tick();
@@ -319,6 +329,7 @@ int web_js_idle(i32 ms, i32 *ev)
         cz_sem_wait(&J.wake, ms < 0 || J.changed ? -1 : held ? 2000 : (int)CZ_MIN(left / 1000 + 1, 1000000));
     }
     J.t0 = cz_time_us();
+    web_prof_at(WEB_AT_TURN);
     return rc;
 }
 

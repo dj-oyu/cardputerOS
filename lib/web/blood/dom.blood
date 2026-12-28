@@ -110,6 +110,7 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
     let s = word(0, arg[4])
     let t = word(1, arg[5])
     let op = arg[0]
+    if op == API_MARKDOWN || op == API_JPEG { save_call(mut p, mut db, mut have_cjk, arg, scr); return }
     let made = p.doc.nodes.len()
     let a = base.NodeId { ix: arg[1] }
     if a.ix.to_u64() >= made { answer(REFUSED, ""); return }
@@ -157,18 +158,21 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
     } else if op == DOM_TEXT {
         answer(0, p.doc.text_content(a))
     } else if op == DOM_PUT_TEXT {
+        // The answer is the new text, 0 without one.
+        let made_text: i32 = 0
         if p.doc.at(a).kind is .Document | .Doctype { answer(0, ""); return }
         if holds(p.doc.at(a).kind) {
             let _ = p.doc.take_children(a)
             if !s.is_empty() {
                 let n = p.doc.create_text(s)
                 p.doc.insert(a, n, base.NO_NODE)
+                made_text = id_of(n)
             }
             if touches_sheets(p.doc, a) { p.new_sheets = true }
         } else {
             p.doc.set_text(a, s)
         }
-        answer(0, "")
+        answer(made_text, "")
     } else if op == DOM_NEW {
         let n = match arg[2] {
             1 => {
@@ -215,7 +219,9 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
     } else if op == DOM_CLONE {
         let n = if arg[2] == 1 { p.doc.clone_tree(a, p.doc.root) } else { p.doc.clone_one(a, p.doc.root) }
         copy_values(mut p, a, n)
-        answer(id_of(n), "")
+        let runs: i32 = 0
+        for i in made..p.doc.nodes.len() { if p.doc.is_element(base.NodeId { ix: i.to_u32() }, base.atom.SCRIPT) { runs = 16777216 } }
+        answer(id_of(n) + runs, "")
     } else if op == DOM_BY_ID {
         let n = if p.doc.atoms.find(s) is .Some(id) { p.doc.by_id(a, id) } else { base.NO_NODE }
         answer(id_of(n), "")
@@ -252,6 +258,7 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     if p.doc.version == p.styles.version && !p.new_sheets {
         if !p.new_sizes { return false }
         p.new_sizes = false
+        p.same_sizes = false
         p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, !p.engine.is_empty()))
         return true
     }
@@ -283,9 +290,10 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     }
     p.doc.log_restyle()
     if data_pictures(mut p) { p.new_sizes = true }
-    if p.new_sizes { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
+    if p.new_sizes || p.same_sizes { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
     else { p.tree.relayout(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
     p.new_sizes = false
+    p.same_sizes = false
     true
 }
 

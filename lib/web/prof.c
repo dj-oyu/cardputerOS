@@ -17,9 +17,15 @@ static const char *const names[] = {
 static const char *const phases[WEB_PROF_END - WEB_PROF_FIRST] = {
     "engine", "built-ins", "page.js", "compile", "run", "module compile", "module run", "jobs", "turns",
 };
+static const char *const stages[WEB_AT_END] = {
+    "turn", "turn end", "GL", "GL end", "copy", "put", "look", "draw", "pixels", "drawn", "present", "shown",
+};
 typedef struct { u32 n; u64 us; } sum_t;
 static struct prof {
     sum_t op[OPS], phase[WEB_PROF_END - WEB_PROF_FIRST];
+    sum_t step[WEB_AT_END][WEB_AT_END];
+    int at;                                 /* the last stage + 1 */
+    u64 at_us;                              /* by the clock on the wall */
     u32 switches, gc_n, gc_last_n;
     u64 since, away, gc_us, gc_last_us;     /* away: what others had of it */
 } *P;
@@ -57,6 +63,20 @@ void web_prof_end(int what, u64 t0)
         s->n++;
         s->us += now() - t0;
     }
+}
+
+void web_prof_at(int stage)
+{
+    if (!P)
+        return;
+    u64 t = cz_time_us();
+    if (P->at) {
+        sum_t *s = &P->step[P->at - 1][stage];
+        s->n++;
+        s->us += t - P->at_us;
+    }
+    P->at = stage + 1;
+    P->at_us = t;
 }
 
 void web_prof_switch(void)
@@ -106,7 +126,11 @@ void web_prof_say(const char *name, size_t n)
     }
     if (at)
         CZ_LOGI("web", "speed %.*s, calls/us:%s", l, name, line);
-    struct prof next = { .away = P->away, .gc_n = P->gc_n, .gc_last_n = P->gc_n, .gc_us = P->gc_us, .gc_last_us = P->gc_us };
+    for (int i = 0; i < WEB_AT_END; i++)
+        for (int k = 0; k < WEB_AT_END; k++)
+            if (P->step[i][k].us >= 1000)
+                CZ_LOGI("web", "speed %.*s, %s to %s: %u times, %u us", l, name, stages[i], stages[k], (unsigned)P->step[i][k].n, (unsigned)P->step[i][k].us);
+    struct prof next = { .at = P->at, .at_us = P->at_us, .away = P->away, .gc_n = P->gc_n, .gc_last_n = P->gc_n, .gc_us = P->gc_us, .gc_last_us = P->gc_us };
     *P = next;
     P->since = now();
 }

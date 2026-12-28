@@ -51,11 +51,12 @@ priv fn announce(d: dom.Document, m: css.Media, live: bool) needs { Host } {
 }
 
 /// The pictures that `add_images` will ask for.
-priv fn announce_images(d: dom.Document) needs { Host } {
+priv fn announce_images(p: Page) needs { Host } {
+    let d: view dom.Document = p.doc
     let count: u64 = 0
     let n = d.root
     while n != base.NO_NODE && count < MAX_IMAGES {
-        if d.is_element(n, base.atom.IMG) && !is_data(attr(d, n, base.atom.SRC)) && want(d, LOAD_IMAGE, attr(d, n, base.atom.SRC)) { count += 1 }
+        if d.is_element(n, base.atom.IMG) && !is_data(attr(d, n, base.atom.SRC)) && !has_picture(p, n) && want(d, LOAD_IMAGE, attr(d, n, base.atom.SRC)) { count += 1 }
         n = d.next_in(n, d.root)
     }
 }

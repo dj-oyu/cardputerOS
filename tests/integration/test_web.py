@@ -5,6 +5,7 @@ import http.server
 import json
 import os
 import re
+import subprocess
 import threading
 import time
 
@@ -147,6 +148,16 @@ class _Site(http.server.SimpleHTTPRequestHandler):
                        b"console.log('big took', Math.round(performance.now() - t), 'ms', Object.keys(b).length)</script>")
         elif p == "/slowmod":
             self.reply(b"<title>Slow module</title><p>x</p><script>console.log('waiting')</script><script type=module src=/slow></script>")
+        elif p.startswith("/near"):
+            self.reply(b"<!doctype html><title>Near</title><style>.a { width: 60px; height: 40px; background: url(/square.png?style) }"
+                       b".n { display: none; background: url(/square.png?hidden) }</style><p>first <img src='/square.png?first'> <img src='/lost.png'></p>"
+                       b"<div class=a></div><div class=n></div><p style='height: 1500px'></p><p>far <img src='/square.png?far'></p><p style='height: 900px'></p>")
+        elif p == "/save":
+            self.reply("<title>Save: a/b 日本</title><style>.no { display: none }</style><nav><a href=/home>Home</a> <a href=/a>Menu</a></nav><main><h1>Title</h1>"
+                       "<p>A <b>paragraph</b> with a <a href=second.html>link</a>, and enough prose to be what the page is about, for whoever looks for it.</p>"
+                       "<p>Another one of the same kind, which is also long enough to count, with commas, and a full stop at its end.</p>"
+                       "<p class=no>hidden</p></main><div style='height: 1300px; background: #20a060'></div>"
+                       "<p><img src='/square.png?end' width=60 height=60 style='display: block'></p>".encode(), ctype="text/html; charset=utf-8")
         elif p == "/go":
             self.reply(b"<title>Go</title><script>location.href = '/second.html'</script>")
         elif p == "/grab":
@@ -207,11 +218,107 @@ class _Browser:
         self.g.shot(self.ctx.artifact(f"{self.name}-{name}.png"))
 
 
+@test("near", "web")
+def web_near(ctx):
+    """Pictures come by themselves when they are nearly in sight, once each, also one that is not there; with web.images=0
+    none does."""
+    with _Browser(ctx, "web-near") as b:
+        def asked():
+            time.sleep(2.5)
+            got = sorted(p for p in b.srv.seen if ".png" in p)
+            b.srv.seen.clear()
+            return got
+        b.open("/near")
+        got = asked()
+        check(got == ["/lost.png", "/square.png?first", "/square.png?style"], f"at the top: {got}")
+        b.shot("top")
+        b.key("DOWN"), b.key("UP")
+        got = asked()
+        check(got == [], f"again: {got}")
+        for _ in range(11):
+            b.g.key("SPACE")
+        got = asked()
+        check(got == ["/square.png?far"], f"further down: {got}")
+        b.shot("far")
+        b.g.cmd("cfg set web.images 0")
+        b.open("/near?")
+        got = asked()
+        check(got == [], f"web.images=0: {got}")
+        b.key("i", PAGE)
+        got = asked()
+        check("/square.png?far" in got, f"asked for with I: {got}")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return "near what is shown, once, and not with web.images=0"
+
+
+def _from_card(sd, path, out):
+    r = subprocess.run(["mcopy", "-n", "-o", "-i", sd + "@@1M", "::" + path, out], capture_output=True, text=True)
+    check(r.returncode == 0, f"mcopy {path}: {r.stderr}")
+    return out
+
+
+@test("save", "web")
+def web_save(ctx):
+    """The page as Markdown and JPEG, by the shell and with S: names after the title, nothing written over, far pictures fetched
+    for the whole page, and refusals."""
+    sd = ctx.sd_image("web-save")
+    with _Browser(ctx, "web-save", sd=sd) as b:
+        say = b.g.cmd("web markdown /sd/x.md")
+        check("the Web app is not open" in say, f"without the app: {say!r}")
+        b.open("/save")
+        time.sleep(1)
+        check(not any("end" in p for p in b.srv.seen), f"asked for before: {b.srv.seen}")
+        say = b.g.cmd("web markdown /sd/whole.md", timeout=30)
+        check("/sd/whole.md" in say, f"markdown: {say!r}")
+        say = b.g.cmd("web markdown main /sd/main.md", timeout=30)
+        check("/sd/main.md" in say, f"main: {say!r}")
+        say = b.g.cmd("web jpeg view /sd/view.jpg", timeout=30)
+        check("/sd/view.jpg" in say and not any("end" in p for p in b.srv.seen), f"view: {say!r}")
+        say = b.g.cmd("web jpeg /sd/whole.jpg", timeout=60)
+        check("/sd/whole.jpg" in say and "/square.png?end" in b.srv.seen, f"jpeg: {say!r} {b.srv.seen}")
+        say = b.g.cmd("web jpeg /sd/no/such/folder.jpg", timeout=30)
+        check(re.search(r"web: \w", say) and "text" not in say, f"a bad folder: {say!r}")
+        say = b.g.cmd("web markdown a b c")
+        check("usage" in say, f"usage: {say!r}")
+        b.key("s")
+        b.shot("menu")
+        b.key("ENTER", r"web: saved as Markdown: 0")
+        b.shot("saved")
+        b.key("s")
+        b.key("ENTER", r"web: saved as Markdown: 0")
+        names = b.g.cmd("ls /sd/web")
+        check("Save_ a_b 日本.md" in names and "Save_ a_b 日本 2.md" in names, f"names: {names!r}")
+        b.key("s"), b.key("DOWN"), b.key("DOWN")
+        b.key("ENTER", r"web: saved as JPEG: 0")
+        m = b.open("file:///sd/whole.jpg", rf"{PAGE}[\s\S]*?{PAGE}[\s\S]*?{PAGE}")     # it opens again, as a page with one picture
+        check(int(m.group(15)) > 1400, f"the JPEG as a page: {m.group(0)}")
+        for _ in range(4):
+            b.g.key("SPACE")
+        time.sleep(1)
+        b.shot("jpeg")                          # green, with a seam at row 512
+        b.key("END")
+        b.shot("jpeg-end")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    whole = open(_from_card(sd, "/whole.md", ctx.artifact("web-save-whole.md")), encoding="utf-8").read()
+    main = open(_from_card(sd, "/main.md", ctx.artifact("web-save-main.md")), encoding="utf-8").read()
+    check("[Home](" in whole and "# Title" in whole and "**paragraph**" in whole and "/second.html)" in whole and "hidden" not in whole, whole)
+    check("# Title" in main and "Home" not in main, main)
+    def size(name):                            # the pixels: tests/host/web/session_test.c
+        d = open(_from_card(sd, f"/{name}.jpg", ctx.artifact(f"web-save-{name}.jpg")), "rb").read()
+        at = d.index(b"\xff\xc0")
+        check(d[:2] == b"\xff\xd8" and d[-2:] == b"\xff\xd9", f"{name}: no whole JPEG")
+        return int.from_bytes(d[at + 7:at + 9], "big"), int.from_bytes(d[at + 5:at + 7], "big")
+    view, page = size("view"), size("whole")
+    check(view == (320, 147) and page[0] == 320 and page[1] > 1400, f"sizes: {view} {page}")
+    return f"Markdown {len(whole)} and {len(main)} characters, JPEG {page[0]}x{page[1]}"
+
+
 @test("browse", "web")
 def web_browse(ctx):
     """A page with a linked style sheet over HTTP; links by key (also to a fragment and over two lines),
     back to the old place, reload, pictures, an address typed by hand, and leaving with Esc."""
     with _Browser(ctx, "web-browse") as b:
+        b.g.cmd("cfg set web.images 0")    # only when asked for
         m = b.open("/index.html")
         check(int(m.group(9)) == 7, f"link pieces: {m.group(0)}")
         check({"/index.html", "/css/site.css", "/css/missing.css"} <= set(b.srv.seen), f"asked for {b.srv.seen}")

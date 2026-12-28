@@ -5,6 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "czweb_lib.h"
+#include "../../../lib/web/strips.c"
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#define STBI_ONLY_JPEG
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#include "../../../third_party/stb_image/stb_image.h"
+#pragma clang diagnostic pop
 
 /* lib/web/font.c and what it needs of the kernel */
 unsigned char *web_font(int which, size_t *len);
@@ -35,6 +43,7 @@ static int g_live;
 static char g_title[128], g_urls[4096];
 static unsigned char g_px[4][W * H * 4];
 static int g_draws;
+static unsigned g_sum[16];       /* of each picture */
 
 static void check(int ok, const char *what)
 {
@@ -131,6 +140,9 @@ int32_t czweb_link(uint32_t id, uint32_t info, int32_t x, int32_t y, int32_t w, 
 int32_t czweb_pixels(const uint8_t *px, size_t n)
 {
     if (n == sizeof g_px[0]) memcpy(g_px[g_draws % 4], px, n);
+    unsigned sum = 2166136261u;
+    for (size_t i = 0; i < n; i++) sum = (sum ^ px[i]) * 16777619u;
+    if (g_draws < 16) g_sum[g_draws] = sum;
     const char *shot = g_steps[g_at - 1].shot;
     if (g_out && shot) {
         char path[512];
@@ -148,7 +160,17 @@ int32_t czweb_pixels(const uint8_t *px, size_t n)
 
 int32_t czweb_rest(void) { return 0; }
 int32_t czweb_fonts(uint32_t n) { (void)n; return 0; }
-int32_t czweb_want(uint32_t kind, const uint8_t *url, size_t n) { (void)kind; (void)url; (void)n; return 0; }
+/* Pictures near what is shown: the first g_late that are asked for are still on their way. */
+static int g_late, g_asked, g_came[16], g_ncame;
+static char g_near[1024];
+int32_t czweb_arrived(int32_t n) { g_came[g_ncame++ % 16] = n; return 0; }
+int32_t czweb_want(uint32_t kind, const uint8_t *url, size_t n)
+{
+    if (kind != 8) return 0;
+    size_t l = strlen(g_near);
+    snprintf(g_near + l, sizeof g_near - l, "%.*s ", (int)n, (const char *)url);
+    return g_asked++ >= g_late;
+}
 
 int32_t czweb_word(uint32_t which, uint8_t *out, size_t n)
 {
@@ -157,10 +179,31 @@ int32_t czweb_word(uint32_t which, uint8_t *out, size_t n)
     return 0;
 }
 
+/* Files of the page (operations 168 and 169): strips of a JPEG are put together as lib/web/save.c does. */
+static unsigned char g_file[1 << 20];
+static size_t g_nfile;
+static int g_bad_strips;
+static unsigned char g_strip[1 << 18];   /* the last one */
+static size_t g_nstrip;
+static web_strips_t g_strips;
+static int to_file(void *arg, const void *p, size_t n)
+{
+    (void)arg;
+    if (n > sizeof g_file - g_nfile) return -2;
+    memcpy(g_file + g_nfile, p, n);
+    g_nfile += n;
+    return 0;
+}
+
 int32_t czweb_answer(int32_t rc, const uint8_t *text, size_t n)
 {
     int at = (int)g_steps[g_at - 1].arg;
     const dom_t *d = &g_dom[at];
+    if (d->n[0] == 169 && rc >= 0) {
+        g_bad_strips += web_strips_add(&g_strips, text, n) < 0;
+        if ((size_t)n <= sizeof g_strip) memcpy(g_strip, text, g_nstrip = (size_t)n);
+        return 0;
+    }
     char got[65536];
     snprintf(got, sizeof got, "%.*s", (int)n, (const char *)text);
     if (d->n[0] == 14 && d->to == 7) snprintf(g_html, sizeof g_html, "<!doctype html>%s", got);
@@ -200,6 +243,71 @@ int main(int argc, char **argv)
     int before = g_height;
     check(run(pics) == 1 && g_height > before, "a picture makes the page longer");
 
+    /* the same by themselves: only what is in sight or a screen below it, and nothing twice */
+    static const step_t near[] = { { 1, 0, "@html", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 9, 0, NULL, NULL, NULL }, { 9, 0, NULL, NULL, NULL }, { 5, 0, "", NULL, NULL },
+        { 2, 0, NULL, NULL, "near" }, { 9, 0, NULL, NULL, NULL }, { 9, 900, NULL, NULL, NULL }, { 9, 900, NULL, NULL, NULL }, { 3, 0, "", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 0 } };
+    strcpy(g_html, "<!doctype html><style>div{width:40px;height:40px}.a{background:url(http://site.test/square.png?a)}.a:before{content:url(http://site.test/square.png)}"
+           ".n{display:none;background:url(http://site.test/hidden.png)}.f{margin-top:900px;background:url(http://site.test/far.png)}</style>"
+           "<img src=http://site.test/square.png><img src=http://site.test/square.png><img src=http://site.test/lost.png><div class=n></div><p><span class=a>x</span></p><div class=f></div>");
+    g_late = 5;
+    check(run(near) == 1 && g_ncame == 5, "pictures near what is shown");
+    check(g_came[0] == 0 && g_came[1] == 2 && g_came[2] == 0 && g_came[3] == 0 && g_came[4] == 0, "they come once they are there");
+    printf("     asked: %s\n", g_near);
+    check(g_asked == 5 + 4 + 1 && !strstr(g_near, "hidden") && strstr(g_near, "far.png "), "only those, and nothing twice");
+    check(memcmp(g_px[0], g_px[1], sizeof g_px[0]) != 0 && memcmp(g_px[1], g_px[2], sizeof g_px[0]) == 0, "they are shown, and asking for all changes nothing more");
+
+    /* one that takes the room kept for it is only painted, and the next layout is the same; an SVG file is drawn once for all frames */
+    static const step_t room[] = { { 1, 0, "@html", NULL, NULL }, { 9, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, "room" }, { 2, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL },
+        { 3, 0, "", NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 0 } };
+    strcpy(g_html, "<!doctype html><style>img{max-width:100%;height:auto}i{display:block;width:40px;height:30px;background:url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 3'>"
+           "<circle cx='2' cy='1.5' r='1.3' fill='%23a30' opacity='.6'/></svg>\")}</style><p>a <img src=http://site.test/square.png width=30 height=30> b</p><i></i>");
+    g_ncame = g_asked = g_late = 0;
+    check(run(room) == 1 && g_came[0] == 1, "a picture whose room was kept needs no layout");
+    int most = 0;
+    for (int k = 1; k < 4; k++)
+        for (size_t i = 0; i < sizeof g_px[0]; i++) most = abs(g_px[k][i] - g_px[0][i]) > most ? abs(g_px[k][i] - g_px[0][i]) : most;
+    check(most <= 2 && g_sum[1] == g_sum[2], "it stays where it is, and a copy of an SVG file looks like the file");
+
+    /* the page as Markdown and as JPEG */
+    static const dom_t save[] = {
+        { { 168, 0, 0, 0 }, 0, 0, 0, "[Home](http://site.test/home)\n\n# Title & more\n\nSome **bold** text with a [link](http://site.test/x?a=1).\n\n- one\n- two\n\n"
+          "| A | B |\n| --- | --- |\n| 1 | 2 |\n", -1 },
+        { { 169, 0, 0, 512 }, 0, 0, ANY, NULL, -1 }, { { 169, 0, 512, 512 }, 0, 0, ANY, NULL, -1 }, { { 169, 0, 1024, 100 }, 0, 0, ANY, NULL, -1 },
+        { { 169, 0, 0, 513 }, 0, 0, -1, "", -1 }, { { 169, 0, 0, 0 }, 0, 0, -1, "", -1 },
+    };
+    static const step_t saved[] = { { 1, 0, "@html", NULL, NULL }, { 6, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 460, NULL, NULL, NULL }, { 2, 977, NULL, NULL, "save-end" },
+        { 6, 1, NULL, NULL, NULL }, { 6, 2, NULL, NULL, NULL }, { 6, 3, NULL, NULL, NULL }, { 6, 4, NULL, NULL, NULL }, { 6, 5, NULL, NULL, NULL }, { 0 } };
+    strcpy(g_html, "<!doctype html><title>t</title><style>.no{display:none}</style><nav><a href=/home>Home</a></nav><h1>Title &amp; more</h1>"
+           "<p>Some <b>bold</b> text with a <a href='x?a=1'>link</a>.</p><p class=no>hidden</p><ul><li>one<li>two</ul><table><tr><th>A<th>B<tr><td>1<td>2</table><script>no</script>"
+           "<div style='height:900px;background:linear-gradient(#fff,#28c)'></div>");
+    g_dom = save;
+    int bad = g_fail;
+    web_strips_start(&g_strips, to_file, NULL, 512, 1124);
+    check(run(saved) == 1 && g_draws == 3 && g_fail == bad && !g_bad_strips && web_strips_end(&g_strips) == 0, "the page as Markdown, and its strips as one JPEG");
+    int jw = 0, jh = 0, jc = 0, off = 0;
+    unsigned char *jpg = stbi_load_from_memory(g_file, (int)g_nfile, &jw, &jh, &jc, 4);
+    static const int tops[] = { 0, 460, 977 };
+    for (int k = 0; jpg && jw == W && jh == 1124 && k < 3; k++)
+        for (size_t i = 0; i < sizeof g_px[0]; i++) off = abs(jpg[tops[k] * W * 4 + i] - g_px[k][i]) > off ? abs(jpg[tops[k] * W * 4 + i] - g_px[k][i]) : off;
+    printf("     JPEG %dx%d, %zu bytes, off by %d at most\n", jw, jh, g_nfile, off);
+    check(jpg && jw == W && jh == 1124 && off <= 48, "it looks like the page, also across the seams");
+    if (g_out) {
+        char path[512];
+        snprintf(path, sizeof path, "%spage.jpg", g_out);
+        FILE *f = fopen(path, "wb");
+        if (f) { fwrite(g_file, 1, g_nfile, f); fclose(f); }
+    }
+    stbi_image_free(jpg);
+    unsigned char *cut = malloc(g_nfile);
+    memcpy(cut, g_file, g_nfile);
+    int refused = 0;
+    for (size_t n = 0; n < 700; n++) { web_strips_start(&g_strips, to_file, NULL, 512, 8); g_nfile = 0; refused += web_strips_add(&g_strips, cut, n) < 0; }
+    check(refused == 700, "what is no JPEG is refused");
+    int limit[2];
+    for (int k = 0; k < 2; k++) { web_strips_start(&g_strips, to_file, NULL, 512, 65500 + (unsigned)k); g_nfile = 0; limit[k] = web_strips_add(&g_strips, g_strip, g_nstrip); }
+    check(limit[0] >= 0 && limit[1] < 0, "no higher than libjpeg opens");
+    free(cut);
+
     static const step_t deep[] = { { 1, 0, "second.html", "deep", NULL }, { 2, 0, NULL, NULL, NULL }, { 4, 0, "second.html", "name%64", NULL }, { 0 } };
     check(run(deep) == 1 && g_place > 0, "a fragment finds its element, also by name and escaped");
 
@@ -214,34 +322,35 @@ int main(int argc, char **argv)
     static const dom_t ops[] = {
         { { 11, 0, 1, 0 }, "h1", 0, 0, NULL, 0 },                    /* 0: r0 = h1 */
         { { 0, R(0) }, 0, 0, 0, "1 h1", -1 },
-        { { 7, R(0) }, "Changed by a script", 0, 0, NULL, -1 },
+        { { 7, R(0) }, "Changed by a script", 0, ANY, NULL, 2 },     /* 2: r2 = the new text */
+        { { 6, R(2) }, 0, 0, 0, "Changed by a script", -1 },
         { { 3, R(0) }, "style", "color: red; font-size: 30px", 0, NULL, -1 },
-        { { 8, 0, 1, 0 }, "p", 0, ANY, NULL, 1 },                    /* 4: r1 = p */
+        { { 8, 0, 1, 0 }, "p", 0, ANY, NULL, 1 },                    /* 5: r1 = p */
         { { 15, R(1) }, "new <b class=x>text</b> <button>Press</button><script>no</script>", 0, ANY, NULL, 2 },
         { { 9, R(1), R(2), NO }, 0, 0, 0, NULL, -1 },
-        { { 1, R(0), 0 }, 0, 0, ANY, NULL, 3 },                      /* 7: r3 = body */
+        { { 1, R(0), 0 }, 0, 0, ANY, NULL, 3 },                      /* 8: r3 = body */
         { { 9, R(3), R(1), NO }, 0, 0, 0, NULL, -1 },
-        { { 9, R(1), R(3), NO }, 0, 0, -1, NULL, -1 },               /* 9: body into its own child */
+        { { 9, R(1), R(3), NO }, 0, 0, -1, NULL, -1 },               /* 10: body into its own child */
         { { 9, R(3), R(3), NO }, 0, 0, -1, NULL, -1 },
         { { 9, 999999, R(1), NO }, 0, 0, -1, NULL, -1 },
         { { 9, R(3), 999999, NO }, 0, 0, -1, NULL, -1 },
-        { { 11, 0, 0, 0 }, ":::", 0, -2, NULL, -1 },                 /* 13 */
+        { { 11, 0, 0, 0 }, ":::", 0, -2, NULL, -1 },                 /* 14 */
         { { 8, 0, 1, 0 }, "style", 0, ANY, NULL, 4 },
-        { { 7, R(4) }, ".menu { background: #fd0; padding: 9px }", 0, 0, NULL, -1 },
+        { { 7, R(4) }, ".menu { background: #fd0; padding: 9px }", 0, ANY, NULL, -1 },
         { { 9, R(3), R(4), R(0) }, 0, 0, 0, NULL, -1 },
-        { { 11, 0, 1, 0 }, "ul", 0, 0, NULL, 5 },                    /* 17: r5 = ul */
+        { { 11, 0, 1, 0 }, "ul", 0, 0, NULL, 5 },                    /* 18: r5 = ul */
         { { 12, R(5) }, ".menu, #none", 0, 1, NULL, -1 },
         { { 2, R(5) }, "class", 0, 1, "menu", -1 },
         { { 2, R(5) }, "nothing", 0, 0, "", -1 },
-        { { 11, 0, 1, 0 }, "li:last-child", 0, 0, NULL, 6 },         /* 21 */
+        { { 11, 0, 1, 0 }, "li:last-child", 0, 0, NULL, 6 },         /* 22 */
         { { 10, R(6) }, 0, 0, 0, NULL, -1 },
         { { 22, 0, R(6) }, 0, 0, 0, NULL, -1 },
         { { 22, 0, R(5) }, 0, 0, 1, NULL, -1 },
-        { { 19, R(0) }, "font-size", 0, 0, "30px", -1 },             /* 25 */
+        { { 19, R(0) }, "font-size", 0, 0, "30px", -1 },             /* 26 */
         { { 18, R(0) }, 0, 0, 1, NULL, -1 },
         { { 20, R(5), 1 }, 0, 0, 0, NULL, -1 },
         { { 11, 0, 1, 0 }, "html", 0, 0, NULL, 6 },
-        { { 14, R(6), 1 }, 0, 0, 0, NULL, 7 },                       /* 29: the page as text */
+        { { 14, R(6), 1 }, 0, 0, 0, NULL, 7 },                       /* 30: the page as text */
         { { 21, 0, 20, 20 }, 0, 0, ANY, NULL, 2 },
         { { 0, R(2) }, 0, 0, 0, "1 h1", -1 },
         { { 77, 0 }, 0, 0, -1, NULL, -1 },
@@ -266,6 +375,25 @@ int main(int argc, char **argv)
     check(run(dom) == 1 && g_draws == 3 && g_fail == fails, "operations of scripts answer as they should");
     check(memcmp(g_px[0], g_px[1], sizeof g_px[0]) != 0, "they change the picture");
     check(memcmp(g_px[1], g_px[2], sizeof g_px[0]) == 0, "the changed page looks like the same page parsed anew");
+
+    /* a canvas shown smaller than it is: a copy of it is kept while it does not change */
+    static char red[64 * 64 * 4 + 1], blue[64 * 64 * 4 + 1];
+    for (int i = 0; i < 64 * 64; i++) {
+        memcpy(red + i * 4, i / 5 & 1 ? "\xff\x01\x01\xff" : "\xff\xff\x01\xff", 4);
+        memcpy(blue + i * 4, i / 7 & 1 ? "\x01\x01\xff\xff" : "\x01\xff\x01\xff", 4);
+    }
+    const dom_t puts[] = { { { 11, 0, 1, 0 }, "canvas", 0, 0, NULL, 0 }, { { 28, R(0) }, red, "64 64 0 0 64 64 5 5", 1, NULL, -1 }, { { 28, R(0) }, blue, "64 64 0 0 64 64 5 5", 1, NULL, -1 } };
+    static const step_t kept[] = { { 1, 0, "@html", NULL, NULL }, { 6, 0, NULL, NULL, NULL }, { 6, 1, NULL, NULL, NULL },
+        { 2, 0, NULL, NULL, "canvas" }, { 2, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 9, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL },
+        { 6, 2, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL },
+        { 6, 1, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 0, NULL, NULL, NULL }, { 2, 9, NULL, NULL, NULL }, { 0 } };
+    strcpy(g_html, "<!doctype html><style>body{background:#cde}canvas{width:131px;height:70px;border:3px solid;border-radius:9px;opacity:.7}</style><canvas></canvas><p style='height:900px'>");
+    g_dom = puts;
+    fails = g_fail;
+    check(run(kept) == 1 && g_draws == 11 && g_fail == fails, "a canvas shown smaller");
+    check(g_sum[0] == g_sum[1] && g_sum[0] == g_sum[2] && g_sum[0] == g_sum[4] && g_sum[0] != g_sum[3], "it stays the same, also after scrolling");
+    check(g_sum[5] != g_sum[0] && g_sum[5] == g_sum[6] && g_sum[5] == g_sum[7], "it changes at once");
+    check(g_sum[8] == g_sum[0] && g_sum[9] == g_sum[0] && g_sum[10] == g_sum[3], "and back");
     g_live = 0;
 
     /* forms, on a page without scripts */

@@ -569,7 +569,7 @@ priv fn show_boards(mut p: Page) {
         if !b.fresh || !p.doc.is_inclusive_ancestor(p.doc.root, b.node) { continue }
         b.fresh = false
         let pic = paint.Picture.Pixels(surface_picture(b.to))
-        if p.images.by_node.lookup(b.node.ix) is .Some(ix) { p.images.items[ix] = move pic } else { let _ = p.images.add_node(b.node, move pic) }
+        if p.images.by_node.lookup(b.node.ix) is .Some(ix) { let _ = p.shown.remove(ix); p.images.items[ix] = move pic } else { let _ = p.images.add_node(b.node, move pic) }
     }
 }
 

@@ -200,3 +200,69 @@ def web_leaving(ctx):
         g.shot(ctx.artifact("web-leaving-rest.png"))
         check(not g.faulted(), f"fault: {g.faulted()}")
     return f"left in {max(took):.1f} s at most; heap {heap}"
+
+
+class _Scripts:
+    """Scripts for web.ahead, as an area of the server.  Each says one line, and the wrong ones cannot be told apart from
+    those that the page's own thread compiles."""
+    FILL = "function f%d(a,{b,c}=[a,[a]]){return(a,b)=>({a,b:[c,{c}],d:`${a}${/x[/]+/g}`})}\n"
+
+    def __init__(self):
+        fill = "".join(self.FILL % i for i in range(1500))
+        self.files = {
+            "plain.js": fill + "console.log('plain ' + JSON.stringify(f7(1)(2, 3)) + ' ' + f7.toString().length);",
+            "wrong.js": fill + "\nlet let = 1;",
+            "deep.js": "// " + "x" * 2000 + "\nconsole.log('deep');" + "(" * 30000 + "1" + ")" * 30000,
+            "full.js": "var n=0;" + "n++;" * 60000 + "console.log('full ' + n);",       # more than the worker's memory
+            "latin.js": b"// " + b"\xe9" * 2000 + b"\nconsole.log('latin \xe9'.length);",
+            "short.js": "console.log('short');",
+            "a.js": f"import {{b}} from './b.js'; import * as c from './c.js';\n{fill}export const a = 'a' + b + c.c;",
+            "b.js": f"import './c.js';\n{fill}export let b = 'b';",
+            "c.js": f"import {{a}} from './a.js';\n{fill}export const c = 'c', later = () => a, u = import.meta.url.split('/').pop();",
+            "bad.js": fill + "export {nothing};",
+        }
+        tags = "".join(f"<script src={n}.js></script>" for n in ("plain", "wrong", "deep", "full", "latin", "short"))
+        self.files["page.html"] = (
+            "<title>Ahead</title><p>x<script>onerror = (m, u, l, c) => { console.log('error ' + m.slice(0, 60) + ' ' + l + ':' + c); return true; }</script>" + tags +
+            "<script type=module>import {a} from './a.js'; import {later, u} from './c.js'; console.log('graph ' + a + later() + u);"
+            "await import('./bad.js').catch(e => console.log('bad ' + e.name)); console.log('all done');</script>")
+
+    def answer(self, h, path, query, body):
+        text = self.files.get(path[1:])
+        if text is not None:
+            h.reply(text if isinstance(text, bytes) else text.encode(), ctype="text/html" if path.endswith("html") else "text/javascript")
+        return text is not None
+
+
+@test("ahead", "web", slow=True)
+def web_ahead(ctx):
+    """Scripts that worker cores parse: the same results and errors as without, also when a worker has not the memory or the
+    stack; leaving the page meanwhile; nothing is left of it."""
+    with _Loading(ctx, "web-ahead", sd=ctx.sd_image("web-ahead", no_music=True, settings=["web.script_seconds=60"])) as b:
+        g = b.g
+        b.srv.hooks["ahead"] = _Scripts()
+        heap, parsed, said = [], 0, []
+        for turn in range(3):
+            at = g.mark()
+            b.do(lambda: g.serial(f"web '{b.base}/ahead/page.html'\n"), r"script: all done", 60)
+            said.append([s for s in re.findall(r"script: ([^\r\n]*)", g.since(at))])
+            at = g.mark()
+            b.open(f("rest", type="text/html", body="<title>Rest</title><p>x"))
+            parsed += sum(map(int, re.findall(r"scripts: (\d+) \(\d+ KB\) parsed on other cores", g.since(at))))
+            heap.append(int(re.search(r"heap:\s+\d+\s+(\d+)", g.cmd("free")).group(1)))
+        want = [r'plain \{"a":2,"b":\[.*', r"error SyntaxError at 1502:5: .*", r"error SyntaxError at 2:\d+: stack overflow.*", r"full 60000", r"7", r"short", r"graph abcabcc\.js", r"bad SyntaxError", r"all done"]
+        for lines in said:
+            check(len(lines) == len(want) and all(re.fullmatch(w, s) for w, s in zip(want, lines)), f"{lines}")
+        check(parsed >= 12, f"{parsed} parsed on other cores")
+        for wait in (0.05, 0.2, 0.4):    # leave while they work
+            b.do(lambda: g.serial(f"web '{b.base}/ahead/page.html'\n"), r"app web started")
+            time.sleep(wait)
+            b.key("ESC", r"(?=)")
+        b.open(f("rest", type="text/html", body="<title>Rest</title><p>x"))
+        time.sleep(2)
+        out = g.cmd("ps")
+        check("webparse" not in out, f"threads: {out}")
+        heap.append(int(re.search(r"heap:\s+\d+\s+(\d+)", g.cmd("free")).group(1)))
+        check(max(heap[1:]) < heap[0] + 512, f"heap grows: {heap} KB")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    return f"{parsed} parsed on other cores; heap {heap} KB"

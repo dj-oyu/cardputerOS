@@ -58,6 +58,44 @@ const steps = {
     textContent: () => { at.querySelector("h2").textContent = "words"; },
     "empty text": () => { at.querySelector("h2").textContent = ""; },
     "text in an empty one": () => { const e = el("i"); at.append(e); e.textContent = "now"; },
+    "text over the only child": () => {
+        const e = el("i", "old"), t = e.firstChild;
+        at.append(e);
+        e.textContent = "new";
+        kit.is("the old text is out", [t.parentNode, t.previousSibling, t.nextSibling, t.data], [null, null, null, "old"]);
+        at.append(t);
+    },
+    "text three times": () => {
+        const e = el("b");
+        at.append(e);
+        for (const v of ["1", "2", "3"]) e.textContent = v;
+        const t = e.firstChild;
+        e.textContent = "4";
+        e.textContent = "5";
+        kit.is("the third is out", [t.parentNode, t.data, e.childNodes.length, e.firstChild.data], [null, "3", 1, "5"]);
+    },
+    "text, then more": () => {
+        const e = el("b"), other = el("u", "u");
+        at.append(e);
+        e.textContent = "1"; e.append(other);
+        e.textContent = "2"; e.prepend("0");
+        kit.is("the other one is out", [other.parentNode, other.firstChild.data, e.childNodes.length], [null, "u", 2]);
+    },
+    "text over a filled child": () => {
+        const e = el("p"), inner = el("s", "in");
+        e.append(inner); at.append(e);
+        e.textContent = "over";
+        kit.is("what is out stays whole", [inner.parentNode, inner.isConnected, inner.outerHTML], [null, false, "<s>in</s>"]);
+        at.append(inner);
+    },
+    "text found another way": () => {
+        const e = el("b");
+        at.append(e); e.textContent = "1";
+        const walk = document.createTreeWalker(e, 4), t = walk.nextNode();
+        e.textContent = "2";
+        kit.is("the walker's text is out", [t.parentNode, t.data], [null, "1"]);
+    },
+    "copies with a script": () => { const e = el("p"); e.innerHTML = "<script>0<\/script>x"; at.append(e.cloneNode(true)); },
     normalize: () => { at.append("a", "b", ""); at.normalize(); },
     splitText: () => { const t = [...at.childNodes].findLast(n => n.nodeType === 3); t.splitText(1); },
     data: () => { const t = [...at.childNodes].findLast(n => n.nodeType === 3); t.data = "other"; },

@@ -35,6 +35,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `page.js` | `window`, `document`, events and timers, in JavaScript |
 | `forms.js`, `forms.c`, `blood/forms.blood` | form controls: interfaces and events for scripts; keys, lists and the input method of the app; their state and the encodings |
 | `load.c`, `loads.js`, `blood/loading.blood` | several requests at once, `fetch()` as events; what a page will need |
+| `save.c`, `strips.c`, `blood/save.blood` | the page as a file: Markdown, JPEG |
 | `cache.c`, `cachefile.c` | HTTP cache: rules (portable), and its files on the card |
 | `imports.c` | finds the static imports of a module; portable |
 | `cookies.c` | cookie jar, sites and referrers; portable |
@@ -71,7 +72,13 @@ message: about 12-15 us an operation in QEMU. The app's commands and the scripts
 **Speed.** `page.js` remembers what the renderer has said about a node (neighbours, attributes, box, computed values) until something changes it; the comment at `facts` has the rules, and
 `specs/speed/same.html` compares remembered answers with fresh ones. A new operation that only reads is slow until it is in `READS`; code that changes the tree or attributes with the bare
 `host` must call `placed`, `taken`, `noted` or `moved`. Small blocks of the engine come from slabs that go with the page (`lib/oxide/small.inc`). With `web.profile=1` the log gets
-`speed` lines at the load event, at the end and at each `console.timeStamp(NAME)`: time, operations of js.c and the renderer, garbage collections and phases, which can contain each other.
+`speed` lines at the load event, at the end and at each `console.timeStamp(NAME)`: time, operations of js.c and the renderer, garbage collections and phases, which can contain each other. It also adds up the time from each stage of a frame to the next (`web_prof_at`, by the clock on the wall).
+
+In code that runs for every node, count the calls: on the device a call of a JavaScript function costs about 1.2 us, an operation of the renderer 5-9 us, a call of the kernel without the renderer 3 us.
+So the nodes are found by number in arrays (`known`), `make`, `placed`, `setAttribute` and `getAttribute` have a short way for the usual case, what few nodes need is in the prototype of `Facts`, `PUT_TEXT` says
+which text it has made (the next `textContent` then forgets only that one), and `CLONE` sets bit 24 of its answer when the copy has a script in it. A script that has run for 5 ms asks the CPU governor to look
+(`cz_pm_work_starts()`, at most every 300 ms), or it would run its first second at the idle clock.
+
 `web.speed` limits the number of operations of the benchmark page. `web.script_seconds` counts the scripts' own time, not that of other threads.
 
 **Shared with `node`.** `TextEncoder`, `TextDecoder`, `crypto`, `AbortSignal`, `structuredClone`, `Headers`, `Request`, `Response`, `Blob`, `File` and
@@ -101,7 +108,7 @@ or DMA code of its own.
 commands in a list for each context, as `canvas.js` does, and `gl.c` checks and runs them on the thread `webjs`: at the end of a turn, when the list is full, or before
 a script asks for an answer. The finished picture is converted from RGB565 to RGBA and goes onto the canvas like `putImageData`.
 
-* The context is made at its first use, so a page can set the size of the canvas before. It draws into a picture of at most 320x170, whose width is a multiple of 8; the
+* The context is made at its first use, so a page can set the size of the canvas before. It draws into a target of at most 320x170, whose width is a multiple of 8 (`gl.c` shrinks it by up to 7 pixels as it copies it); the
   canvas shows it stretched, `gl.viewport` and `gl.scissor` are converted, and scripts see the size they asked for. `gl_FragCoord` counts the pixels of the smaller picture.
   A canvas that gets another size later keeps its picture's size and is only stretched.
 * The width: the V3D appears to store rows of whole 16 bytes. A target 150 pixels wide lost its picture and damaged the heap on the device (run 89), one of 152 does not.
@@ -115,8 +122,8 @@ a script asks for an answer. The finished picture is converted from RGB565 to RG
 * Limits: 8 contexts a page, 8 MiB each, 4096 bytes a shader, 8 attributes, 2 textures in a draw.
 
 The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
-the test page (12 triangles, texture, light, depth, 150x110) takes 27.9 ms a frame on the device, about 36 a second: 3.4 ms of GL, 2.7 ms onto the canvas, the rest is
-the page's drawing and the timer.
+the test page (12 triangles, texture, light, depth, 150x110) takes 16.6 ms a frame on the device, 60 a second: 0.7 ms of script, 3.4 ms of GL, 1.3 ms onto the canvas,
+8.0 ms of painting the page, 1.1 ms to the screen, and a wait of 2 ms (run 93).
 
 **Pictures of scripts.** `img.src` set by a script loads the file and fires `load` or `error`; an `<img>` of the page is loaded when a script draws it or asks for
 `naturalWidth`. `data:` addresses work too.
@@ -137,6 +144,16 @@ pictures. Imported sheets are only known when the sheet is read, and come one af
 connections (`cz_http_cancel`), but those with `keepalive`. The log says for each page: `files: 9 for the page, 3 at once, cache: 2 used, 1 asked for again, 1 of them unchanged`.
 21 files of 100 ms took 3.8 s before, 1.9 s with two to a server, 1.4 s with three and with four, 1.2 s with six (QEMU). A request takes 140 KB of heap, 180 KB with TLS.
 
+**Parsing on other cores.** The front end of the engine's compiler (text to tree) is about 70 % of the time to compile and touches nothing of the engine. `lib/oxide/ahead.inc` gives every script or
+module of 1 KB and more that has arrived and is not in use yet to a worker core (`cz_res_start()`, two at once, one core is left for drawing), with a heap of its own in one block. A
+thread on core 0 (`webparse`) looks after each worker and has its stack, none while there is nothing to parse. When the page gets to the script, `page.rs` asks for the tree (`web_ahead_take()`: the same kind, name and
+bytes), makes the code from it on core 0, and the block goes. The page's thread parses itself what nobody has begun, inline scripts, texts that are not UTF-8, scripts with an error (so errors are the same) and
+those for which the block was too small: a panic on the worker only gives up that block. The block is generous (1 MB, 170 bytes for each byte of the text up to 96 KB, 40 after that) and shrinks to what the
+tree takes; 128 MB or half of the free heap for all together. The log says for each page: `scripts: 57 (2700 KB) parsed on other cores, 0 ms waited for 0, 10 (60 KB) here`. Test: `web.ahead`.
+
+**The source of functions.** `String(f)` gives a page's function as it was written (`DebugInfoMode::SharedSource` in the engine). All functions of a file share one copy of its text, which lives as long as one of
+them. MediaWiki keeps its modules in `localStorage` this way and evaluates them at the next visit; `[native code]` instead was a syntax error there. The built-in scripts still have no source. Test: `web.spec_basics`.
+
 **Cache.** `cache.c` has the rules of RFC 9111 (private): `no-store`, `no-cache`, `max-age`, `must-revalidate`, `Expires`, `Age`, `ETag`/`Last-Modified` with 304, `Vary`. Without any of
 these an answer is good for a tenth of its age, 5 minutes at most. GET only; a POST and the like make what is kept of that address invalid. The name of an answer has the site of the page
 shown, the CORS mode and the address in it, so no site can learn what another one loaded. 8 MB in memory. When the app closes, answers of 1 KB and more that are good for another
@@ -144,7 +161,21 @@ hour go into one new file in `/sd/system/web/cache` (4 MB at most; 24 files, 24 
 file is deleted, a damaged answer is loaded again. `web forget SITE` deletes every file with something of the site, with the answers of others in it. `web.cache`: 0 off, 1 memory only, 2 (default) and the card.
 
 **Sheets and pictures.** `sheets.blood` puts the sheets of a page in the order of the cascade, with what they import; sheets for other media are not fetched. Pictures of styles
-(`background-image`, `mask-image`, `list-style-image`, `content`) and SVG sprites load with the page's other pictures, on the key I or when a script asks; `data:` pictures show at once.
+(`background-image`, `mask-image`, `list-style-image`, `content`) and SVG sprites load like the page's other pictures; `data:` pictures show at once.
+**Pictures near what is shown** come by themselves (setting `web.images`, default 1; 0: only on the key I or when a script asks). After it has drawn, the app runs `WEB_OP_NEAR`: `near_pictures()`
+takes every box from the top of the screen to a screen below it that lacks a picture, puts in those that have arrived and asks `load.c` for the others, which waits for nothing. When they come, `load.c` wakes
+the app, at most every 400 ms and always after the last one. A picture that takes the room its style had kept for it (`room_kept()`: width and height known, or one of them and the ratio), and one of a style
+sheet, is only painted; others lay the page out again. If scripts have changed the page, the pictures wait for the layout that this needs anyway (`arrived` is -1). Nothing runs while no picture is on its way. A picture that is not there is asked for once.
+What a closed menu or `display: none` hides is not loaded. The place on the page is kept in pixels: a picture without a size that arrives above what is read moves the text.
+A picture that is smoothly scaled and unchanged is scaled once, and an SVG file drawn once: from its second painting on the renderer keeps a copy in the pixels of the screen (`paint_shown`, also a patch in
+`PATCHES`; at most 100,000 pixels each and 400,000 a page). Whoever replaces a picture of a page removes its copy (`p.shown`). An image file is then not decoded again either.
+
+**Saving a page** (`save.c`, `blood/save.blood`; key S, `web markdown`, `web jpeg`). Two operations beside those of the scripts, asked by `web_engine_save()`: `API_MARKDOWN` is blood-browser's `extract.markdown()` with the
+computed styles, so what is hidden is left out; with `main_only` it looks for the part with the prose. `API_JPEG` paints at most 512 rows and encodes them (quality 90, no subsampling). A page is often too long for one bitmap
+(88,000 rows of Wikipedia: 113 MB), so `strips.c` makes the files of the strips the restart intervals of one: the first header with the full height and a DRI segment, then the scans with RST0-7 between them. This works because the
+encoder's Huffman tables are fixed and each file starts its predictions anew. Scripts may run between two strips. The shell only leaves a request (`web_save_shell`); the app's thread does it. Host test: `session_test.c`
+(the joined file is decoded with stb_image and compared with the painted page), QEMU: `web.save`.
+
 SVG files load nothing themselves and run no scripts. The renderer gives other threads the CPU only when it allocates, so `tools/web_engine.py` patches a few places of the pinned sources
 (`PATCHES`) where a small page could compute for long; `display_test.c` measures the longest time without an allocation. Look at them again when the pin moves.
 
@@ -197,12 +228,12 @@ longest stretch without a yield.
 ## Limits
 
 Page 2 MB, style sheet 1 MB (24 per page), picture 4 MB (40 per page), script 2 MB, 16 MB of them together, 100000 nodes, 30000 boxes, 4000 pieces of links, 32
-pages of history. The renderer's memory: setting `web.memory_mb` (default 128, 8-320); that of scripts: `web.script_mb` (default 64, 4-128). Not there: `border-image: url()`,
+pages of history. The renderer's memory: setting `web.memory_mb` (default 256, 8-320; GitHub needs more than 128 for a moment); that of scripts: `web.script_mb` (default 64, 4-128). Not there: `border-image: url()`,
 `srcset`, `<picture>`, `<image>` in inline SVG, video and its poster. Files of a page: 16 MB together, 1200 announced. Text is in the kernel's own
 bitmap fonts, see "Fonts".
 
 1000 modules a page, about 200 or more deep. Compiling takes about 4 s for 1 MB of source in QEMU, and nothing can stop it: `web.script_seconds` and
-leaving the page wait for its end. The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
+leaving the page wait for its end (a page that is left does not wait for workers; they end on their own). The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
 
 The first script of a page starts 0.1-0.3 s after it is shown (QEMU; 0.5 s before, there and on the device). `page.js`, `canvas.js`, `webgl.js` and the files of node are compiled when the kernel is built.
 `fetch()`: 64 at once, 4 MB an answer, bodies up to 1 MB and 4 MB together (`sendBeacon` 64 KB), 10 redirects, 12 s for a silent server. `import()` in a running script and

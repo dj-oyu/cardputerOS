@@ -23,7 +23,8 @@
 #define SOURCE_MAX (64u << 10)
 /* The V3D stores rows of whole 16 bytes, also behind the end of a narrower
  * buffer: a target of another width would overwrite the heap (C12 in the list
- * of orders).  So such a target is refused here, whatever webgl.js says. */
+ * of orders).  So the target of a canvas is a little wider than its picture, and
+ * others are refused.  All of it is drawn on: a smaller viewport is slow. */
 #define WIDE       8             /* pixels */
 #define NAMES      65            /* of textures; there are fewer renderbuffers and framebuffers */
 #define LEVELS     11
@@ -52,6 +53,7 @@ typedef union { u32 u; i32 i; float f; } value_t;
 typedef struct {
     cz_gl_ctx_t *gl;
     int  w, h;                   /* of the target */
+    int  page_w;                 /* of the picture for the page, up to 7 pixels narrower */
     int  cw, ch;                 /* of the canvas, which coordinates are meant for */
     bool keep;                   /* preserveDrawingBuffer */
     bool shown;                  /* on the page since the last frame */
@@ -701,14 +703,34 @@ static void show(context_t *c, i32 node)
     if (!from)
         return;
     u64 t = cz_time_us();
-    size_t n = (size_t)c->w * (size_t)c->h;
-    for (size_t i = 0; i < n; i++) {
-        u32 p = from[i], r = p >> 11, g = p >> 5 & 63, b = p & 31;
-        c->rgba[i] = 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
+    web_prof_at(WEB_AT_COPY);
+    size_t n = (size_t)c->page_w * (size_t)c->h;
+    u32 *to = c->rgba;
+    u32 step = ((u32)c->w << 16) / (u32)c->page_w;
+    for (int y = 0; y < c->h; y++, from += c->w) {
+        u16 line[CZ_LCD_WIDTH];  /* the target is not in the cache: pixel by pixel it takes several times as long */
+        u32 px[CZ_LCD_WIDTH + 1];
+        memcpy(line, from, (size_t)c->w * 2);
+        for (int x = 0; x < c->w; x++) {
+            u32 p = line[x], r = p >> 11, g = p >> 5 & 63, b = p & 31;
+            px[x] = 0xff000000u | (b << 3 | b >> 2) << 16 | (g << 2 | g >> 4) << 8 | (r << 3 | r >> 2);
+        }
+        if (c->page_w == c->w) {
+            memcpy(to, px, (size_t)c->w * 4);
+            to += c->w;
+            continue;
+        }
+        px[c->w] = px[c->w - 1];
+        for (u32 x = 0, at = (step - 0x10000) / 2; x < (u32)c->page_w; x++, at += step) {
+            u32 a = px[at >> 16], b = px[(at >> 16) + 1], k = at >> 8 & 255;
+            *to++ = 0xff000000u | (((a & 0xff00ff) * (256 - k) + (b & 0xff00ff) * k) >> 8 & 0xff00ff) |
+                    (((a & 0xff00) * (256 - k) + (b & 0xff00) * k) >> 8 & 0xff00);
+        }
     }
     char at[64];
-    int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 0", c->w, c->h, c->w, c->h);
+    int l = snprintf(at, sizeof at, "%d %d 0 0 %d %d 0 0", c->page_w, c->h, c->page_w, c->h);
     web_reply_t out;
+    web_prof_at(WEB_AT_PUT);
     web_js_host(WEB_DOM_PUT, (i32[]){node, 0, 0}, (const char *)c->rgba, n * 4, at, (size_t)l, &out);
     c->show_us += cz_time_us() - t;
 }
@@ -725,12 +747,14 @@ static int start(const i32 *a, const char *s, size_t sn)
         i++;
     if (a[0] == 0)               /* could there be one? */
         return i < CONTEXTS ? 0 : -1;
-    if (i == CONTEXTS || a[0] < 0 || a[1] <= 0 || a[0] > CZ_LCD_WIDTH || a[0] % WIDE || a[1] > CZ_LCD_HEIGHT || more[0] <= 0 || more[1] <= 0)
+    if (i == CONTEXTS || a[0] < 0 || a[1] <= 0 || a[0] > CZ_LCD_WIDTH || a[1] > CZ_LCD_HEIGHT || more[0] <= 0 || more[1] <= 0)
         return -1;
     context_t *c = &G.c[i];
     memset(c, 0, sizeof *c);
+    c->page_w = a[0];
     c->rgba = cz_malloc((size_t)a[0] * (size_t)a[1] * 4);
-    c->gl = c->rgba ? cz_gl_create(a[0], a[1]) : NULL;
+    c->w = (a[0] + WIDE - 1) / WIDE * WIDE, c->h = a[1];
+    c->gl = c->rgba ? cz_gl_create(c->w, c->h) : NULL;
     if (!c->gl) {
         cz_free(c->rgba);
         c->rgba = NULL;
@@ -738,7 +762,7 @@ static int start(const i32 *a, const char *s, size_t sn)
     }
     cz_gl_set_limits(c->gl, PAYLOAD, OBJECTS);
     cz_gl_buffers_only(c->gl);
-    c->w = a[0], c->h = a[1], c->cw = more[0], c->ch = more[1];
+    c->cw = more[0], c->ch = more[1];
     c->keep = a[2] != 0;
     c->viewport[2] = c->box[2] = c->cw;
     c->viewport[3] = c->box[3] = c->ch;
@@ -767,6 +791,7 @@ void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     i32 v[8];
     out->number = 0;
     cz_gl_bind(c->gl);
+    web_prof_at(WEB_AT_GL);
     u64 t0 = cz_time_us();
     switch (op) {
     case WEB_GL_RUN: out->number = run(c, s, sn); break;
@@ -783,9 +808,11 @@ void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
             clear_all(c);
         }
         show(c, a[1]);
+        web_prof_at(WEB_AT_GL_END);
         return;
     }
     c->draw_us += cz_time_us() - t0;
+    web_prof_at(WEB_AT_GL_END);
 }
 
 void web_gl_shown(void)

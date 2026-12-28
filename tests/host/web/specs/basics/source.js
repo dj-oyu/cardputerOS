@@ -1,0 +1,65 @@
+// 漢字 before it: offsets count bytes
+function keeps(a, b) { /* あ */ return a + "😀" + b; }
+function outer() { return function () { return x => [x, {y: x}]; }; }
+class Thing { #p = 1; get p() { return this.#p; } }
+// longer than what is parsed on this core only
+function filler0() { return 0; }
+function filler1() { return 1; }
+function filler2() { return 2; }
+function filler3() { return 3; }
+function filler4() { return 4; }
+function filler5() { return 5; }
+function filler6() { return 6; }
+function filler7() { return 7; }
+function filler8() { return 8; }
+function filler9() { return 9; }
+function filler10() { return 10; }
+function filler11() { return 11; }
+function filler12() { return 12; }
+function filler13() { return 13; }
+function filler14() { return 14; }
+function filler15() { return 15; }
+function filler16() { return 16; }
+function filler17() { return 17; }
+function filler18() { return 18; }
+function filler19() { return 19; }
+function filler20() { return 20; }
+function filler21() { return 21; }
+function filler22() { return 22; }
+function filler23() { return 23; }
+function filler24() { return 24; }
+function filler25() { return 25; }
+function filler26() { return 26; }
+function filler27() { return 27; }
+function filler28() { return 28; }
+function filler29() { return 29; }
+function filler30() { return 30; }
+function filler31() { return 31; }
+function filler32() { return 32; }
+function filler33() { return 33; }
+function filler34() { return 34; }
+function filler35() { return 35; }
+function filler36() { return 36; }
+function filler37() { return 37; }
+function filler38() { return 38; }
+function filler39() { return 39; }
+function filler40() { return 40; }
+function filler41() { return 41; }
+function filler42() { return 42; }
+function filler43() { return 43; }
+function filler44() { return 44; }
+function filler45() { return 45; }
+function filler46() { return 46; }
+function filler47() { return 47; }
+function filler48() { return 48; }
+function filler49() { return 49; }
+function filler50() { return 50; }
+function filler51() { return 51; }
+function filler52() { return 52; }
+function filler53() { return 53; }
+function filler54() { return 54; }
+function filler55() { return 55; }
+function filler56() { return 56; }
+function filler57() { return 57; }
+function filler58() { return 58; }
+function filler59() { return 59; }

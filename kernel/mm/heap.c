@@ -375,7 +375,7 @@ static void heap_add_pool(heap_t *h, uintptr_t start, uintptr_t end)
     h->total += bsize(first);
 }
 
-#ifdef CZ_OXIDE_WORKERS
+#if defined(CZ_OXIDE_WORKERS) || defined(CZ_WEB)
 // A single owner, allocated and released as one block by the parent.
 void *cz_private_heap_init(void *base,size_t bytes)
 {
@@ -397,6 +397,20 @@ void *cz_private_resize(void *heap,void *p,size_t n)
     return q;
 }
 size_t cz_private_peak(void *heap) { return ((heap_t *)heap)->peak; }
+// Gives up the free block at the end. Returns how many bytes from base are still in use.
+size_t cz_private_trim(void *heap)
+{
+    heap_t *h=heap;
+    blk_t *b=((blk_t *)(h->pools[0].end-HDR))->prev_phys;
+    if (bfree(b) && b->prev_phys) {
+        remove_free(h,b);
+        h->total-=bsize(b);
+        b->size=b->req=0;
+        b->magic=SENT_MAGIC;
+        h->pools[0].end=(u8 *)b+HDR;
+    }
+    return (size_t)(h->pools[0].end-(u8 *)heap);
+}
 #endif
 
 #ifdef CZ_USER_LIB
