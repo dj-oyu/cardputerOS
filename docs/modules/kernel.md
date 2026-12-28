@@ -308,6 +308,8 @@ the DMA pool and its cacheable remap, the RAM-size sanity panic, `flush_polled` 
   that never yields still stops everything, for 10 s, then the system restarts. Built-in apps
   and Python run in the kernel, without memory protection; ELF apps have processes of their own at EL0.
 * FPCR/FPSR are not part of the thread context (only d8-d15); do not change rounding modes.
+* The records of the first 96 threads (`cz_thread_t`, 440 bytes) are in a static array. In the heap, those kept in the graveyard stayed wherever there was room when their
+  thread was made: a large web page left some in the middle of the free memory, and the JavaScript compiler found the address it needs taken.
 * Graveyard depth 32: joining a thread that exited more than 32 thread exits ago is undefined.
 * The panic screen is drawn only if the display backend provides `flush_polled` (hardware) or
   in the emulator. A hang inside an IRQ handler is not caught (FIQs are masked there; see the stall

@@ -143,6 +143,8 @@ i64  cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *o);
  * still being made ends when it is there or fails.  (Not in ELF apps.) */
 struct cz_thread;
 void cz_http_cancel(struct cz_thread *t);
+/* Close the connections kept for a next request.  For who is done with many: each holds some 45 KB, wherever there was room. */
+void cz_http_close_idle(void);
 /* Where a Location header leads from base: an http(s) address in out, or -CZ_EINVAL. */
 int  cz_http_resolve(const char *base, const char *location, char *out, size_t n);
 /* As cz_http_get_file, with options. */

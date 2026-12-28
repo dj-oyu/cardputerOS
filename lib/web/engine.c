@@ -6,6 +6,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/services.h>
+#include <cz/tls.h>
 #include <cz/ui.h>
 #include <string.h>
 #include <stdio.h>
@@ -449,6 +450,7 @@ void web_engine_stop(void)
     cz_free(E.v.strings);
     cz_free(E.dom.text);
     cz_free(E.res.data);
+    cz_http_close_idle();                /* else they stay in the middle of what was the page's memory */
     memset(&E.v, 0, sizeof E.v);
     CZ_LOGI("web", "closed, renderer holds %u KB", (unsigned)(web_engine_mapped() / 1024));
 }

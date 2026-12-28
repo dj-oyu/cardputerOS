@@ -187,8 +187,8 @@ static void test_threads(void)
     cz_sched_stats(&st1);
     cz_heap_stats(&h1);
     CHECK(st1.threads == st0.threads);
-    /* graveyard keeps up to 32 TCBs (~0.5 KiB each) */
-    CHECK(h1.used <= h0.used + 32 * 1024);
+    /* TCBs, also the 32 in the graveyard, are not in the heap: they would split it */
+    CHECK(h1.used <= h0.used + 4 * 1024);
     LOG("threads: 123 create/exit/join in %llu us, %llu ctx switches, heap delta %ld",
         (unsigned long long)dt, (unsigned long long)(st1.ctx_switches - st0.ctx_switches),
         (long)(h1.used - h0.used));

@@ -87,6 +87,13 @@ static cz_list_t all_threads;
 static cz_list_t zombies;
 static cz_list_t graveyard;
 static int graveyard_n;
+/* TCBs live here, not in the heap: one that is kept in the graveyard would
+ * stay wherever there was room when its thread was made, in the middle of
+ * what was a large program's memory a moment later.  More threads than this
+ * get theirs from the heap. */
+#define TCBS 96
+static cz_thread_t tcbs[TCBS];
+static bool tcb_taken[TCBS];
 static cz_thread_t boot_thread;
 static cz_thread_t *current;
 static u64 idle_us;
@@ -405,6 +412,35 @@ static cz_thread_t *pick_ready(void)
     return NULL;
 }
 
+static cz_thread_t *tcb_new(void)
+{
+    static int last;                     /* round and round: the one freed last is taken last */
+    cz_irqflags_t f = cz_irq_save();
+    cz_thread_t *t = NULL;
+    for (int i = 0; i < TCBS && !t; i++) {
+        last = (last + 1) % TCBS;
+        if (!tcb_taken[last]) {
+            tcb_taken[last] = true;
+            t = &tcbs[last];
+        }
+    }
+    cz_irq_restore(f);
+    if (!t)
+        return cz_calloc(1, sizeof(*t));
+    memset(t, 0, sizeof(*t));
+    return t;
+}
+
+static bool tcb_static(const cz_thread_t *t) { return t >= tcbs && t < tcbs + TCBS; }
+
+static void tcb_free(cz_thread_t *t)
+{
+    if (tcb_static(t))
+        tcb_taken[t - tcbs] = false;
+    else
+        cz_free(t);
+}
+
 /* A fixed number of retained TCBs can occupy different amounts of heap.
  * TLSF absorbs a 32-byte remainder when it cannot split off a free block.
  * Count the actual payload including padding, without touching the hot path. */
@@ -415,7 +451,8 @@ size_t cz__sched_retired_bytes(void)
     cz_list_t *pos;
     cz_list_for_each(pos, &graveyard) {
         cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
-        bytes += cz_malloc_usable_size(t);
+        if (!tcb_static(t))
+            bytes += cz_malloc_usable_size(t);
     }
     cz_irq_restore(flags);
     return bytes;
@@ -446,7 +483,7 @@ static void reap_zombies(void)
             cz_list_del(&old->all_node);
             graveyard_n--;
             old->magic = 0;
-            cz_free(old);
+            tcb_free(old);
         }
     }
 }
@@ -858,12 +895,12 @@ static cz_thread_t *create(const char *name, cz_thread_fn fn, void *arg, size_t 
     if (stack_size < STACK_MIN)
         stack_size = STACK_MIN;
     stack_size = CZ_ALIGN_UP(stack_size, 16);
-    cz_thread_t *t = cz_calloc(1, sizeof(*t));
+    cz_thread_t *t = tcb_new();
     if (!t)
         return NULL;
     t->stack = cz_memalign(16, stack_size);
     if (!t->stack) {
-        cz_free(t);
+        tcb_free(t);
         return NULL;
     }
     memset(t->stack, STACK_FILL, stack_size);

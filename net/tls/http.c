@@ -457,6 +457,7 @@ static conn_t *pool_take(const url_t *u, int flags) { return NULL; }
 static void pool_put(conn_t *c) { c_free(c); }
 void http_pool_flush(void) {}
 #endif
+void cz_http_close_idle(void) { http_pool_flush(); }
 
 /* ---- response head --------------------------------------------------------------------- */
 typedef struct {

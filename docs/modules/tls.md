@@ -104,7 +104,7 @@ than 2xx returns `-CZ_EPROTO` with `req->status` set, without the body (unless `
 * **Kept connections**: up to 4, used again for the same scheme, host, port and TLS flags. The thread
   `http-idle` exists only while there are any and sleeps on their sockets, without a timer: it
   closes a connection when the server does. One that is older than 30 s, or from before a change of the
-  local address, is closed by the next request; `tls ca reload` closes all. A kept connection
+  local address, is closed by the next request; `tls ca reload` and `cz_http_close_idle()` close all. A kept connection
   that turns out to be dead is replaced once, for idempotent methods only: a POST fails instead of
   being sent twice.
 * **Compression**: `CZ_HTTP_COMPRESSED` sends `Accept-Encoding: gzip, deflate` and decompresses
