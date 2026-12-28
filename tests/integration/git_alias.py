@@ -12,8 +12,8 @@ parser.add_argument("-B", type=Path, required=True)
 checkout = Checkout(parser)
 build = checkout.build
 cases = [
-    ("git push origin main", 1, "git config user.name"),
-    ("czgit clone URL", 1, "Use https://"),
+    ("git push origin main", 1, "No repository yet: git clone URL"),
+    ("czgit clone URL", 1, "Use OWNER/REPO, https://"),
     ("git nonsense", 1, "git help"),
     ("git help status", 0, "git status [--short"),
     ("git init", 0, "commit main"),

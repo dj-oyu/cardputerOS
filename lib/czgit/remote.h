@@ -12,6 +12,7 @@ enum czgit_job_kind { CZGIT_JOB_STATE, CZGIT_JOB_IMPORT, CZGIT_JOB_PACK, CZGIT_J
 
 typedef struct {
     enum czgit_job_kind kind;
+    char repo[CZGIT_REPO];
     char remote[48];            /* "" = the branch's, or the only one */
     char url[256];
     char branch[128];           /* local branch or tag; clone: out, the new branch */

@@ -48,8 +48,9 @@ static int history(sqlite3 *db, const czgit_request_t *q, czgit_history_t *h)
     bool walk=q->op==CZGIT_WALK;
     bool edges=!h->writable && total>CZGIT_WINDOW;
     char sql[420];
+    /* A walk returns a page, the overview the tip of every branch. */
     snprintf(sql,sizeof sql,"SELECT id,oid,stamp,title,lane,%s FROM revisions WHERE %s ORDER BY id LIMIT %d",
-             h->writable?"parent,(SELECT parent FROM merges WHERE id=revisions.id)":"parents",walk?"id>=?":"id IN (SELECT rev FROM tips)",CZGIT_WINDOW);
+             h->writable?"parent,(SELECT parent FROM merges WHERE id=revisions.id)":"parents",walk?"id>=?":"id IN (SELECT rev FROM tips)",walk?CZGIT_WINDOW:CZGIT_BRANCHES);
     if (sparse && walk)
         snprintf(sql,sizeof sql,"SELECT id,oid,stamp,title,lane,parent,(SELECT parent FROM merges WHERE id=revisions.id) FROM revisions ORDER BY id LIMIT %d OFFSET ?",CZGIT_WINDOW);
     if (czgit_prepare(db,sql,&s)) return -1;
@@ -222,26 +223,20 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
     bool write = q->op>=CZGIT_STAGE;
     bool init = q->op==CZGIT_INIT;
     int flags = write ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READONLY;
-    cz_stat_t st;
-    if (init && cz_stat(CZGIT_DB,&st)!=-CZ_ENOENT) {
-        strcpy(out->error,"Database already exists");
-        return;
-    }
+    char path[CZGIT_REPO_FILE];
+    if (q->op==CZGIT_DESTROY) { czgit_repo_destroy(q,out); return; }
+    if (init && czgit_repo_vacant(q->repo,out)) return;
+    if (czgit_repo_file(q->repo,path,sizeof path)) { strcpy(out->error,"Invalid repository name"); return; }
     bool cached=false;
 #ifdef CZ_CZGITFS
     /* A standalone query may be the first client after an interrupted
      * session. It must be able to recover WAL before reading the schema. */
     flags=SQLITE_OPEN_READWRITE;
-    if (init && (cz_stat(CZGIT_DB "-wal",&st)!=-CZ_ENOENT ||
-                 cz_stat(CZGIT_DB "-journal",&st)!=-CZ_ENOENT)) {
-        strcpy(out->error,"Recover existing sidecar before init");
-        return;
-    }
     db=czgitfs_session(q);
     cached=db!=NULL;
 #endif
-    if (!cached && sqlite3_open_v2(CZGIT_DB,&db,flags | (init ? SQLITE_OPEN_CREATE : 0),NULL)) {
-        strcpy(out->error,"Cannot open " CZGIT_DB);
+    if (!cached && sqlite3_open_v2(path,&db,flags | (init ? SQLITE_OPEN_CREATE : 0),NULL)) {
+        snprintf(out->error,sizeof out->error,"Cannot open %s",path);
     } else {
         int rc=-1;
 #ifdef CZ_CZGITFS
@@ -251,7 +246,7 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
             sqlite3_close(db);
             return;
         }
-        int version=cached ? czgitfs_version() : czgit_open_schema(db);
+        int version=cached ? czgitfs_version(db) : czgit_open_schema(db);
 #else
         int version=czgit_open_schema(db);
 #endif

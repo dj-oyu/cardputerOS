@@ -327,8 +327,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         size_t n=strlen(root);
         if (cz_path_join(normalized,sizeof normalized,root,q->path) ||
             strncmp(normalized,root,n) || normalized[n]!='/' ||
-            (!*tree && (!strncasecmp(normalized,CZGIT_DB,strlen(CZGIT_DB)) ||
-                        !strncasecmp(normalized,CZGIT_ROOT,strlen(CZGIT_ROOT)))))
+            (!*tree && czgit_repo_owns(normalized)))
             return fail(out,"File outside branch worktree");
         path=normalized+n+1;
         if (q->op==CZGIT_COMMIT &&

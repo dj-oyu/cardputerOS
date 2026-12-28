@@ -12,5 +12,7 @@ int czgit_net(cz_tty_t *tty, const char *cwd, int argc, char **argv);
  * without a (valid) token, "ssh://github.com" when it does not know the key of
  * this device (`git auth --ssh` shows it). */
 const char *czgit_net_refused(void);
+/* The repository that the last successful clone made. */
+const char *czgit_net_cloned(void);
 /* Keep a token for a host or origin; NULL removes it.  user "" is GitHub's default. */
 int czgit_auth_set(const char *host, const char *user, const char *token);

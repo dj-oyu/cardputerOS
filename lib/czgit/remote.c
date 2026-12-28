@@ -1265,6 +1265,7 @@ int czgit_job(czgit_job_t *job, czgit_reply_t *out)
     if (!q)
         return fail(out, "Out of memory");
     q->op = CZGIT_REMOTE;
+    strcpy(q->repo, job->repo);
     cz_mutex_lock(&job_lock);
     pending_job = job;
     int rc = czgit_read(q, out);

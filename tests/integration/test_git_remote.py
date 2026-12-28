@@ -308,7 +308,7 @@ def git_auth(ctx):
         t.sh("git push --force", want="main -> main")
         check(_git("log", "-1", "--format=%s", "main", cwd=bare) == "Mine", "--force")
 
-        # a shallow copy of another repository in the same store
+        # a shallow copy of another repository
         pub = _bare(t.root, "pub.git")
         other = os.path.join(t.root, "other")
         _git("clone", "-q", pub, other)
@@ -322,10 +322,8 @@ def git_auth(ctx):
         t.sh(f"cd {root}two")
         t.sh("cat n.txt", want="other 2")
         t.sh("git ls-remote", want=_git("rev-parse", "main", cwd=pub))
-        for push in ("origin HEAD:x", "--delete origin main"):
-            t.sh(f"git push {push}", rc=1, want="origin is another repository")
-        t.sh("git push two HEAD:x", want="-> x")
-        t.sh("git push --delete two x", want="Deleted x")
+        t.sh("git push origin HEAD:x", want="-> x")
+        t.sh("git push --delete origin x", want="Deleted x")
         t.sh("echo two > two.txt")
         t.sh("git add two.txt")
         t.sh("git commit -m Two")
@@ -339,7 +337,13 @@ def git_auth(ctx):
         _git("fsck", "--strict", cwd=pub)
         t.sh("git fsck", want="fsck: OK")
         t.sh("git remote remove pub", rc=1, want="Unknown remote")
-        t.sh("git remote remove two")
+        t.sh("git remote remove origin")
+        t.sh(f"cd {root}work")
+        t.sh("git remote -v", want="private.git")
+        # the local store may hold branches of several servers
+        t.sh(f"git remote add two {t.url}/pub.git")
+        t.sh("git push -u two main:y", want="-> y")
+        t.sh("git push origin HEAD:x", rc=1, want="origin is another repository")
         t.sh(f"git auth --remove {t.url}", want="Removed")
         t.sh(f"git ls-remote {url}", rc=1, want="git auth HOST")
     finally:
@@ -446,6 +450,130 @@ def git_ssh(ctx):
         t.stop()
 
 
+@test("git-repos", "czgit", slow=True)
+def git_repos(ctx):
+    """One database per repository: two clones keep the names origin and main, 50 branches on the
+    server, worktrees NAME@TREE, more repositories than open databases, copies between them, the
+    choice outside of a worktree, and deleting: refused while something is only here."""
+    t = Guest(ctx, "git-repos")
+    try:
+        host = os.path.join(t.root, "host")
+        for name in ("a", "b"):
+            bare = _bare(t.root, f"{name}.git")
+            _git("clone", "-q", bare, host + name)
+            with open(os.path.join(host + name, "who.txt"), "w") as f:
+                f.write(f"I am {name}\n")
+            with open(os.path.join(host + name, "big.txt"), "w") as f:
+                f.write(f"{name} 0123456789\n" * 3000)
+            _git("add", "-A", cwd=host + name)
+            _git("commit", "-qm", f"First {name}", cwd=host + name)
+            _git("push", "-q", cwd=host + name)
+        for i in range(50):
+            _git("branch", f"topic{i}", cwd=host + "a")
+        _git("push", "-q", "--all", cwd=host + "a")
+
+        t.sh("git branch", rc=1, want="No repository yet")
+        t.sh("git repo", want="No repository yet")
+        out = t.sh(f"git clone {t.url}/a.git", want="50 more branches")
+        root = re.search(r"(/\S*wt/)a is on main", out).group(1)
+        t.sh("git branch", want="main ")                    # the only one needs no cd
+        t.sh("git --repo local branch", rc=1, want="no repository local")
+        t.sh(f"git clone {t.url}/b.git", want="b is on main")
+        t.sh(f"git clone {t.url}/a.git", rc=1, want="exists; give another name")
+        t.sh("git branch", rc=1, want="Several repositories")
+        t.sh("git --repo b log --oneline -n 1", want="First b")
+        t.sh("git repo", want="b /sd/git/b.db")
+        t.sh("ls /sd/git", want="a.db")
+        for name in ("a", "b"):
+            t.sh(f"cd {root}{name}")
+            t.sh("cat who.txt", want=f"I am {name}")
+            t.sh("git remote -v", want=f"origin {t.url}/{name}.git")
+            t.sh("git log --oneline -n 1", want=f"First {name}")
+            t.sh("git worktree list", want=f"wt/{name} main")
+        t.sh("git config user.name Emu")
+        t.sh("git config user.email emu@example.com")
+        t.sh("echo from b > who.txt")
+        t.sh("git add who.txt")
+        t.sh("git commit -m Second b")
+        t.sh("git push", want="main -> main")
+        check(_git("log", "-1", "--format=%s", "main", cwd=os.path.join(t.root, "a.git")) == "First a", "wrong repository")
+
+        # another worktree, and a branch of the server
+        t.sh(f"cd {root}a")
+        t.sh("git switch topic7", rc=1, want="fetch origin NAME")
+        t.sh("git fetch origin topic7", want="origin/topic7")
+        t.sh("git branch topic7 origin/topic7")
+        t.sh("git worktree add fix topic7", want="wt/a@fix topic7")
+        t.sh(f"cd {root}a@fix")
+        t.sh("cat who.txt", want="I am a")
+        t.sh("echo fixed > who.txt")
+        t.sh("git status --short", want="who.txt")
+        t.sh(f"cat {root}a/who.txt", want="I am a")
+        t.sh("git add who.txt")
+        t.sh("git commit -m Fix")
+        # copies between repositories, large enough to be shared inside one
+        t.sh(f"cp {root}b/big.txt {root}a@fix/copy.txt")
+        t.sh(f"cp {root}a/big.txt {root}b/big.txt")
+        t.sh(f"cat {root}a@fix/copy.txt | tail -n 1", want="b 0123456789")
+        t.sh(f"cat {root}b/big.txt | tail -n 1", want="a 0123456789")
+        t.sh("git add copy.txt")
+        t.sh("git commit -m Copy")
+        t.sh("git fsck", want="fsck: OK")
+
+        # the local store beside them, and more repositories than are open at once
+        t.sh("cd /sd")
+        t.sh("git init")
+        t.sh("git init", rc=1, want="already exists")
+        t.sh("git checkout main a", rc=1, want="repository has this name")
+        t.sh("git checkout main work", want="wt/work main")
+        t.sh("git init work", rc=1, want="worktree has this name")
+        t.sh("git init Bad", rc=1, want="names use")
+        t.sh("git init local", rc=1, want="names use")
+        for i in range(4):
+            t.sh(f"git init r{i}", want=f"wt/r{i} main")
+            t.sh(f"echo {i} > {root}r{i}/n.txt")
+        for i in range(4):
+            t.sh(f"cat {root}r{i}/n.txt", want=str(i))
+        names = t.sh(f"ls {root}")
+        for name in ("a@fix", "b", "r0", "r3", "work"):
+            check(name in names, f"{name} is missing: {names}")
+        t.sh("git repo", want="local /sd/cz")
+
+        # many local branches
+        t.sh(f"cd {root}r0")
+        for i in range(63):
+            t.sh(f"git branch b{i} main")
+        t.sh("git branch one-more main", rc=1, want="limit")
+        t.sh("git branch", want="b62 ")
+        t.sh("git log", want="Initial empty tree")
+        t.sh("cd /sd")
+
+        # deleting
+        t.sh("git repo remove none", rc=1, want="No such repository")
+        t.sh("git repo remove r1", rc=1, want="not committed")
+        t.sh("git repo remove a", rc=1, want="on no server")
+        t.sh("git repo remove a --force", want="Deleted a")
+        t.sh("git repo remove b", rc=1, want="not committed")
+        t.sh(f"cd {root}b")
+        t.sh("git reset --hard")
+        t.sh("cd /sd")
+        t.sh("git repo remove b", want="Deleted b")
+        t.sh("git repo remove r0", rc=1, want="not committed")
+        for i in range(4):
+            t.sh(f"git repo remove r{i} --force", want=f"Deleted r{i}")
+        names = t.sh(f"ls {root}", want="work")
+        check("r0" not in names and "a@fix" not in names, f"worktrees are left: {names}")
+        check(".db" not in t.sh("ls /sd/git"), "databases are left")
+        t.sh("git repo remove local", want="Deleted local")
+        t.sh("git repo", want="No repository yet")
+        t.sh(f"git clone {t.url}/a.git", want="a is on main")
+        t.sh(f"cat {root}a/who.txt", want="I am a")
+        t.sh(f"git clone {t.url}/none.git", rc=1)
+        check("none" not in t.sh("git repo"), "a failed clone leaves a repository")
+    finally:
+        t.stop()
+
+
 @test("git-app", "czgit", slow=True)
 def git_app(ctx):
     """The czgit app: clone a private repository (it asks for the token), commit in the shell, push
@@ -479,13 +607,14 @@ def git_app(ctx):
         _git("push", "-q", cwd=host)
         g.serial("app czgit\n")
         time.sleep(1.5)
-        keys("DOWN", "ENTER")
+        shot("empty")
+        keys("ENTER")
         answer(f"{t.url}/private.git")
         time.sleep(3)
         shot("token")
         keys("ESC", "ESC")              # no token: back to the first screen
         shot("back")
-        keys("DOWN", "ENTER")
+        keys("ENTER")
         answer(f"{t.url}/private.git")
         time.sleep(3)
         keys("ENTER")
@@ -514,5 +643,34 @@ def git_app(ctx):
         time.sleep(4)
         shot("pulled")
         t.sh("git log --oneline -n 1", want="Three")
+
+        # a second repository, then delete both: one is saved on the server, one is not
+        t.sh("cd /sd")
+        keys("ESC", "ESC", "DOWN", "DOWN", "ENTER")
+        answer("notes")
+        time.sleep(1)
+        shot("new")
+        t.sh("git repo", want="notes /sd/git/notes.db")
+        t.sh("git --repo notes worktree list", want="wt/notes main")
+        keys("ESC")
+        shot("list")
+        keys("DOWN", "ENTER", "ENTER", *["DOWN"] * 9)
+        shot("menu")
+        keys("ENTER", "ENTER")
+        time.sleep(1)
+        shot("deleted")
+        check("private" not in t.sh("git repo", want="notes"), "not deleted from the app")
+        t.sh(f"echo draft > {root}notes/d.txt")
+        t.sh(f"cd {root}notes")
+        t.sh("git add d.txt")
+        t.sh("cd /sd")
+        keys("ENTER", "ENTER", *["DOWN"] * 9, "ENTER", "ENTER")
+        time.sleep(1)
+        shot("unsaved")
+        keys("ENTER")
+        time.sleep(1)
+        shot("nothing")
+        t.sh("git repo", want="No repository yet")
+        g.key("ESC")
     finally:
         t.stop()
