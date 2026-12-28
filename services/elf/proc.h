@@ -46,9 +46,9 @@ struct uproc {
     u32          perms;                /* allowed */
     cz_uspace_t *us;
     region_t     r[PROC_REGIONS];
-    int          nr, nimg;             /* r[0..nimg) are parts of imgmem[] */
+    int          nr, nimg;             /* r[0..nimg) belong to imgmem[] or the permanent library */
     u8          *imgmem[PROC_IMAGES];
-    size_t       mem;                  /* bytes in regions */
+    size_t       mem;                  /* virtual bytes charged, including shared library pages */
     uintptr_t    next_va, heap, heap_end;
     struct { char name[24]; uintptr_t run; size_t size; } img[PROC_IMAGES];
     region_t     stack[PROC_THREADS];  /* kept for the next thread in the slot */

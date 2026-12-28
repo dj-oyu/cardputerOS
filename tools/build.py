@@ -300,7 +300,11 @@ def main():
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("-D", action="append", default=[], help="extra -D for all modules")
     ap.add_argument("--oxide", action="store_true", help="enable tsgo + esbuild + Oxide")
+    ap.add_argument("--oxide-el0", action="store_true",
+                    help="link the isolated JavaScript evaluator into libcz for ELF apps")
     args = ap.parse_args()
+    if args.oxide_el0:
+        args.strict = True
     js = {"CZ_NODE", "CZ_TYPESCRIPT"}
     if "CZ_RIG_JS" in args.D:
         if "CZ_ZCLAW" not in args.D or "CZ_RIG_AUTO" in args.D:
@@ -331,8 +335,9 @@ def main():
             print(f"{m.rel:40s} {len(m.sources):4d} files")
         return 0
 
-    if args.oxide and not all(os.path.isfile(f"third_party/quickjs-oxide/{part}/Cargo.toml")
-                              for part in ("core", "frontend", "regexp")):
+    if (args.oxide or args.oxide_el0) and not all(
+            os.path.isfile(f"third_party/quickjs-oxide/{part}/Cargo.toml")
+            for part in ("core", "frontend", "regexp")):
         ap.error("missing QuickJS Oxide sources. Run git submodule update --init -- third_party/quickjs-oxide")
 
     skip = {s.strip().rstrip("/") for s in args.skip.split(",") if s.strip()}
@@ -350,6 +355,8 @@ def main():
 
     objdir = os.path.join(bdir, "obj")
     ulib = next((m for m in mods if m.cfg.get("userlib")), None)
+    if args.oxide_el0 and not ulib:
+        ap.error("--oxide-el0 requires libcz")
     libdir = os.path.join(bdir, "lib")
     os.makedirs(libdir, exist_ok=True)
 
@@ -459,7 +466,7 @@ def main():
     ulib_obj, exported = None, set()
     if ulib:
         if ulib_objs and not ulib.failed:
-            msg = link_userlib(ulib_objs, bdir)
+            msg = link_userlib(ulib_objs, bdir, args.oxide_el0)
             if msg:
                 ulib.failed = True
                 ulib.errors.append(msg)
@@ -606,7 +613,29 @@ def defined_symbols(objs):
     return names
 
 
-def link_userlib(objs, bdir):
+def oxide_pic_archive(src, out):
+    """The bare-metal Rust sysroot is prebuilt without PIC, even with
+    RUSTFLAGS. Move only pointer tables needing absolute fixups to private
+    data. Keep -z text and leave all executable pages shareable."""
+    r = sh([CROSS + "readelf", "-rW", src], env=dict(os.environ, LC_ALL="C"))
+    if r.returncode:
+        return r.stdout or "readelf failed on the Oxide archive"
+    tables = set()
+    section = None
+    for line in r.stdout.splitlines():
+        if line.startswith(("File:", "Relocation section")):
+            section = re.match(r"Relocation section '\.rela(\.rodata[^']*)'", line)
+        elif section and "R_AARCH64_ABS64" in line:
+            tables.add(section.group(1))
+    rename = []
+    for name in sorted(tables):
+        rename += ["--rename-section", f"{name}=.data.rel.ro{name},alloc,load,data,contents"]
+    r = sh([OBJCOPY, *rename, src, out])
+    if r.returncode:
+        return r.stdout or "could not prepare the Oxide archive"
+
+
+def link_userlib(objs, bdir, oxide_el0=False):
     """build/<v>/libcz.so (stripped) and libcz.debug.so.  Returns None or the error text."""
     whole = [o for o, _, w in objs if w]
     libc = [o for o, m, w in objs if w and (m.rel + "/").startswith("lib/libc/")]
@@ -617,6 +646,24 @@ def link_userlib(objs, bdir):
     gl = [o for o, m, w in objs if w and m.rel in ("gui/tinygl", "gui/webgl")]      # glBegin(), ... (cz/gl.h)
     names |= {n for n in defined_symbols(gl) if re.match(r"gl[A-Z]", n)} if gl else set()
     names |= {n for n in defined_symbols(whole) if n.startswith("cJSON_")}
+    runtime = []
+    if oxide_el0:
+        # Keep the PIC runtime separate from the optional kernel shell. Only
+        # the C evaluator enters the dynamic symbol table, never Rust internals.
+        target = "aarch64-unknown-none"
+        dest = os.path.abspath(os.path.join(bdir, "oxide-el0"))
+        r = sh(["cargo", "rustc", "--release", "--locked", "--offline", "--no-default-features",
+                "--features", "el0", "--manifest-path", "lib/oxide/Cargo.toml",
+                "--target-dir", dest, "--target", target],
+               env=dict(os.environ, RUSTFLAGS="-C target-cpu=cortex-a53 -C relocation-model=pic"))
+        if r.returncode:
+            return r.stdout or "could not build the EL0 Oxide runtime"
+        names.update(("cz_oxide_eval", "cz_oxide_eval_reset"))
+        runtime_archive = os.path.join(dest, "oxide-pic.a")
+        error = oxide_pic_archive(os.path.join(dest, target, "release", "libcz_source.a"), runtime_archive)
+        if error:
+            return error
+        runtime = ["-Wl,-u,cz_oxide_eval", "-Wl,-u,cz_oxide_eval_reset", runtime_archive]
     ver = os.path.join(bdir, "libcz.ver")
     with open(ver, "w") as f:
         f.write("{ global:\n" + "".join(f"  {n};\n" for n in sorted(names)) + "local: *; };\n")
@@ -630,7 +677,7 @@ def link_userlib(objs, bdir):
             return r.stdout
     full, out = os.path.join(bdir, "libcz.debug.so"), os.path.join(bdir, "libcz.so")
     r = sh([CC] + ARCH_FLAGS + APP_LDFLAGS + ["-Wl,-z,defs", "-Wl,-Bsymbolic", "-Wl,--gc-sections",
-           "-Wl,--version-script=" + ver, "-o", full] + whole + ([arch] if parts else []) + [libgcc()])
+           "-Wl,--version-script=" + ver, "-o", full] + whole + runtime + ([arch] if parts else []) + [libgcc()])
     if r.returncode != 0:
         return r.stdout
     if r.stdout.strip():

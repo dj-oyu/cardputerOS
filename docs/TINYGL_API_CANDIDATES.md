@@ -4,7 +4,7 @@
 as the driver changes. A row is a hypothesis about usefulness. It conveys
 no support guarantee, delivery commitment or conformance claim.
 
-For available C declarations see [webgl.h](../include/cz/webgl.h). Check actual
+For available C declarations see [gl.h](../include/cz/gl.h). Check actual
 behaviour in [gl_frontend.c](../gui/webgl/gl_frontend.c), the
 [V3D driver](../drivers/vc/v3d.c) and [tests](../tests/host/v3d/).
 Keep this file out of capability discovery, code generation and agent
@@ -125,14 +125,17 @@ selection rules and tests. The hardware paths still need device validation.
 - [x] A2. Premultiplied source-over (`GL_ONE`, `GL_ONE_MINUS_SRC_ALPHA`) in the hardware batch.
 - [x] A3. Row length, pixel and row skips, A8 uploads and subimages.
 - [x] A4. `cz_gl_begin_frame_wait` arbitrates GL frames, with an immediate busy result for other V3D users.
-- [ ] A5. The caller can submit and sleep on a fence. The worker still uses the existing bounded V3D status checks.
+- [ ] A5. The caller can submit and sleep on a fence. The worker still uses bounded status checks. Even one FLDONE or FRDONE IRQ disrupted firmware mailbox calls on hardware.
+  - [x] `v3d waits` exposes per-pass checks and sleep timing without enabling interrupts.
   - [x] `cz_gl_submit` and `cz_gl_fence_wait`, with destruction draining the worker.
 - [x] A6. Cache eight 320 x 1024 RGB565 tiles within 8 MiB, update subrectangles and reject texture feedback. Page scrolling policy belongs to the caller.
 - [x] B1. Dynamic payload and object budgets via `cz_gl_set_limits`, cleanup via `cz_gl_destroy`.
-- [ ] B2. Host pointer confinement and complete fault isolation remain open.
+- [ ] B2. EL0 processes can share libcz code with private heaps. Browser bindings, host pointer confinement and GPU fault isolation remain open.
+  - [x] Preflight GPU result buffers and every source row of a mip upload before submission.
   - [x] Buffer-only vertex/index mode, range checks, zero initialization, feedback rejection and `cz_gl_context_lost` after hardware faults.
 - [x] B3. RGBA8 renderbuffers and texture targets up to 512 x 512, including alpha writes, blending and readback.
-- [ ] B4. General GLSL ES 1.00 remains open. The shared compiler supports helpers, bounded loops, branches, linked varyings and per-fragment discard.
+- [ ] B4. General GLSL ES 1.00 remains open. The shared compiler supports helpers, bounded loops, branches, numeric uniform arrays, varying arrays and per-fragment discard.
+  - [x] Scalar bool uniforms with integer and float setters, reflection and normalized readback.
   - [x] Native linked coordinate, vertex and fragment programs for the [tested subset](modules/webgl.md#native-linked-programs), with CPU fallback.
   - [x] `glMaxShaderCompilerThreadsKHR` and `GL_COMPLETION_STATUS_KHR` for cooperative background compilation.
 - [x] B5. Added all 19 listed entry points within the supported types and state model.
@@ -144,6 +147,41 @@ selection rules and tests. The hardware paths still need device validation.
 - [x] B8. Hardware stencil-only counting and inversion on the default target with the restrictions in the module guide.
 - [x] B9. Opt-in four-sample MSAA for direct and single-atlas default-target rendering.
 - [x] B10. `glReadPixels` waits for its own submitted frame without a global finish.
+
+### Second orders: what `getContext("webgl")` still lacks
+
+Written 2026-12-28 after comparing `gui/webgl` (810b29a) with the entry points of WebGL 1. The browser still paints on the CPU and returns null from `getContext("webgl")`.
+Checkboxes here track the underlying C API only. For the future browser binding, these are ordered by how many pages need them. With C1, C6 and C8-C11
+all 138 entry points of WebGL 1 are ordered or there. The binding converts LUMINANCE, 4444 and 5551 pictures to RGBA itself.
+
+- [x] C1. `glUniform2i`, `3i`, `4i`, their `iv` forms and `glUniformMatrix2fv`. The ELF probe checks integer readback and the final pixel after a mat2 transform on QEMU and hardware.
+- [x] C2. `gl_PointSize` and `gl_PointCoord` (1–64 px, upper-left origin, native sprite variant with CPU fallback). Intent: particles and point clouds, the usual second WebGL demo.
+- [x] C3. Eight fragment sampler2D uniforms with independent UVs (level zero, native TMU reads within the shared 256 KiB atlas, CPU fallback). Intent: three.js materials with a colour, normal and light map.
+- [x] C4. `GL_DEPTH_STENCIL` renderbuffers and `GL_DEPTH_STENCIL_ATTACHMENT`. Intent: WebGL 1 has no other way to ask for both on a framebuffer.
+- [x] C5. Cube maps: `GL_TEXTURE_CUBE_MAP` and its six upload targets, `samplerCube`, `textureCube()`. Intent: sky boxes and reflections.
+- [x] C6. `glCopyTexImage2D` and `glCopyTexSubImage2D`. Direct copies support post-processing without an intermediate readback buffer.
+- [x] C7. `glDrawArraysInstanced`, `glDrawElementsInstanced`, `glVertexAttribDivisor` (ANGLE_instanced_arrays) and vertex array objects. Intent: libraries work without them, only slower.
+- [x] C8. Software four-sample masks on the default target via `glSampleCoverage` (with `GL_SAMPLE_COVERAGE`, `GL_SAMPLE_ALPHA_TO_COVERAGE`). Intent: complete WebGL 1; only the driver can do it, and few pages ask.
+- [x] C9. State queries: `glGetBooleanv`, `glGetBufferParameteriv`, `glGetFramebufferAttachmentParameteriv`, `glGetRenderbufferParameteriv`,
+  `glGetTexParameteriv`, `glGetTexParameterfv`, `glGetUniformfv`, `glGetUniformiv`, `glGetVertexAttribfv`, `glGetVertexAttribiv`,
+  `glGetVertexAttribPointerv`, `glGetAttachedShaders`, `glGetShaderSource`. Intent: the frontend holds this state already; a second copy in the binding
+  would drift from it.
+- [x] C10. `glIsBuffer`, `glIsFramebuffer`, `glIsProgram`, `glIsRenderbuffer`, `glIsShader`, `glIsTexture`. Intent: as C9, the frontend knows its live names.
+- [x] C11. Small ones, low priority (the binding can stand in with a line each):
+  - `glVertexAttrib1f`, `2f`, `3f`, `1fv`, `2fv`, `3fv`, `4fv`. Intent: thin wrappers of `glVertexAttrib4f`, with 0, 0, 1 for what is missing.
+  - `glTexParameterf`, `glHint`. Intent: checked arguments and the right error; `glHint` may do nothing else.
+  - `glCompressedTexImage2D`, `glCompressedTexSubImage2D`. Intent: `GL_INVALID_ENUM` and no formats in `GL_COMPRESSED_TEXTURE_FORMATS`; no decoder is wanted.
+
+Third orders, found 2026-12-28 while binding `getContext("webgl")` to the C API (`lib/web/gl.c`). C12 is a fault, the others are limits that pages meet.
+
+- [x] C12. **Fault: targets whose width is no multiple of 8 pixels.** `cz_gl_create(150, 110)` and native draws on the device: the cube is missing and the heap is damaged
+  (data abort in `sg_free_binary` at `cz_gl_destroy`). 152x110 is fine. Presumably the tile store writes rows of whole 16 bytes, beyond the end of the output and depth planes.
+  Hardware guard test: 150×110 and 152×110 wrote the same extent, 33,440 bytes of RGB565 and 66,880 bytes of Z/S or RGBA8. CPU coverage on unaligned targets passed repeated cube lifecycles. Keeping the browser aligned to eight pixels preserves native acceleration.
+- [x] C13. `cz_gl_resize(ctx, w, h)`, keeping objects and state. Intent: pages set `canvas.width` on every resize of the window; the binding can only stretch the old picture.
+- [x] C14. `cz_gl_create_rgba` and `cz_gl_output_rgba` select a default target with alpha (RGBA8, premultiplied) on the native path. Intent: WebGL canvases are transparent by default and lie over the page.
+- [x] C15. Retain colour across native draws without depth testing and support face culling. Depth reload still falls back. Intent: a scene with two objects, or `CULL_FACE` as three.js sets it, falls back to one pass per triangle.
+- [x] C16. Shader sources up to 64 KiB with existing token and IR limits. Intent: three.js writes 10-60 KB of source, mostly unused by the program.
+- [x] C17. Programmable default targets up to 512×512. Intent: `gl_FragCoord` in the pixels of the canvas, and pages scrolled past a large canvas.
 
 ### Original requests and acceptance checks
 
@@ -233,7 +271,7 @@ glBlendFuncSeparate(srgb, drgb, sa, da); glBlendEquationSeparate(rgb, a); glBlen
 glStencilFuncSeparate(face, func, ref, mask); glStencilOpSeparate(face, sf, zf, zp); glStencilMaskSeparate(face, mask);
 
 /* B6. Two or more textures in one draw.
- * Intent: a picture and its mask, or lightmaps. glActiveTexture exists; a draw has one sampler so far. */
+ * Intent: a picture and its mask, or lightmaps. webgltest materials exercises eight independent bindings. */
 
 /* B7. Higher object limits, per context.
  * Intent: a small three.js scene has 20-60 buffers and 10-30 programs. 32, 8 and 16 textures end early.

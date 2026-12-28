@@ -132,6 +132,19 @@ static int read_dynamic(const elf64_dyn_t *d, size_t n, dyninfo_t *di)
     return 0;
 }
 
+/* One range must fit in one mapped segment. A library instance can have
+ * unrelated physical pages on opposite sides of a segment boundary. */
+static int segment_for(const elf_image_t *im, u64 va, u64 size)
+{
+    if (in_image(im, va, size)) {
+        u64 off = va - im->lo;
+        for (int k = 0; k < im->nseg; k++)
+            if (off >= im->seg[k].off && off + size <= im->seg[k].off + im->seg[k].size)
+                return k;
+    }
+    return -1;
+}
+
 static int apply_relocs(elf_image_t *im, u64 va, u64 size, const elf_env_t *env, char *err, size_t errlen,
                         char *missing, size_t mlen)
 {
@@ -146,7 +159,8 @@ static int apply_relocs(elf_image_t *im, u64 va, u64 size, const elf_env_t *env,
         u64 off = r[i].r_offset, val;
         if (type == R_AARCH64_NONE)
             continue;
-        if (!in_image(im, off, 8))
+        int k = segment_for(im, off, 8);
+        if (k < 0 || im->seg[k].shared)
             FAIL1(-CZ_EINVAL, "relocation outside the image at 0x%llx", off);
         im->nrela++;
         switch (type) {
@@ -186,9 +200,24 @@ static int apply_relocs(elf_image_t *im, u64 va, u64 size, const elf_env_t *env,
         default:
             FAIL1(-CZ_EINVAL, "unsupported relocation type %llu (build with -fPIC -shared)", type);
         }
-        memcpy((void *)(im->base + off), &val, 8);
+        im->seg[k].relocated = true;
+        memcpy(im->seg[k].data + (off - im->lo - im->seg[k].off), &val, 8);
     }
     return 0;
+}
+
+static int relocate(elf_image_t *im, const elf_env_t *env, char *err, size_t errlen)
+{
+    char missing[160] = "";
+    im->nrela = im->nimports = im->nmissing = 0;
+    for (int j = 0; j < 2; ++j) {
+        int rc = apply_relocs(im, im->rela[j].va, im->rela[j].size, env, err, errlen, missing, sizeof missing);
+        if (rc < 0) return rc;
+    }
+    if (!im->nmissing) return 0;
+    if (err && errlen)
+        snprintf(err, errlen, "%u undefined symbol%s: %s", im->nmissing, im->nmissing > 1 ? "s" : "", missing);
+    return -CZ_ENOENT;
 }
 
 int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, char *err, size_t errlen)
@@ -254,6 +283,9 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
     if (!im->mem)
         FAIL1(-CZ_ENOMEM, "out of memory (%llu bytes)", im->size);
     memset(im->mem, 0, im->size);
+    im->private_bytes = im->size;
+    for (int k = 0; k < im->nseg; ++k)
+        im->seg[k].data = im->mem + im->seg[k].off;
     im->lo = lo;
     im->hi = hi;
     im->base = (uintptr_t)im->mem - (uintptr_t)lo;
@@ -299,15 +331,11 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
         goto out;
     }
 
-    char missing[160] = "";
-    rc = apply_relocs(im, di.rela, di.relasz, env, err, errlen, missing, sizeof missing);
-    if (rc >= 0)
-        rc = apply_relocs(im, di.jmprel, di.pltrelsz, env, err, errlen, missing, sizeof missing);
-    if (rc >= 0 && im->nmissing) {
-        rc = -CZ_ENOENT;
-        if (err && errlen)
-            snprintf(err, errlen, "%u undefined symbol%s: %s", im->nmissing, im->nmissing > 1 ? "s" : "", missing);
-    }
+    im->rela[0].va = di.rela;
+    im->rela[0].size = di.relasz;
+    im->rela[1].va = di.jmprel;
+    im->rela[1].size = di.pltrelsz;
+    rc = relocate(im, env, err, errlen);
     if (rc < 0)
         goto out;
 
@@ -327,6 +355,40 @@ int elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, 
     return 0;
 out:
     elf_unload(im, env);
+    return rc;
+}
+
+int elf_clone_library(elf_image_t *im, const elf_image_t *src, const elf_env_t *env, char *err, size_t errlen)
+{
+    /* Borrow the immutable symbol, string and RELA tables. All supported
+     * relocations have explicit addends, so replay replaces every fixup
+     * in private pages regardless of the template's original load bias. */
+    *im = *src;
+    im->mem = NULL;
+    im->private_bytes = im->shared_bytes = 0;
+    im->run = env->place ? env->place(env->ctx, im->size) : 0;
+    if (!im->run)
+        FAIL(-CZ_ENOMEM, "no room in the address space");
+    for (int k = 0; k < im->nseg; ++k) {
+        bool share = !(im->seg[k].prot & ELF_W) && !im->seg[k].relocated;
+        im->seg[k].shared = share;
+        if (share) im->shared_bytes += im->seg[k].size;
+        else im->private_bytes += im->seg[k].size;
+    }
+    if (im->private_bytes) {
+        im->mem = env->alloc(PAGE, im->private_bytes);
+        if (!im->mem)
+            FAIL1(-CZ_ENOMEM, "out of memory (%llu bytes)", im->private_bytes);
+        u8 *next = im->mem;
+        for (int k = 0; k < im->nseg; ++k) {
+            if (im->seg[k].shared) continue;
+            memcpy(next, src->seg[k].data, im->seg[k].size);
+            im->seg[k].data = next;
+            next += im->seg[k].size;
+        }
+    }
+    int rc = relocate(im, env, err, errlen);
+    if (rc < 0) elf_unload(im, env);
     return rc;
 }
 
@@ -378,7 +440,9 @@ static const elf64_sym_t *sym_find(const elf_image_t *im, const char *name)
 void *elf_sym(const elf_image_t *im, const char *name)
 {
     const elf64_sym_t *s = sym_find(im, name);
-    return s ? (void *)(im->base + s->st_value) : NULL;
+    if (!s) return NULL;
+    int k = segment_for(im, s->st_value, s->st_size ? s->st_size : 1);
+    return k < 0 ? NULL : im->seg[k].data + (s->st_value - im->lo - im->seg[k].off);
 }
 
 uintptr_t elf_sym_run(const elf_image_t *im, const char *name)

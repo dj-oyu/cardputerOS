@@ -88,8 +88,9 @@ app, or whose id is taken, is skipped with a log line and shown by `elf`.
 
 **Starting.** The registered `cz_app_t` has `.run` instead of `.main`, so the UI starts it like any
 app, on its own thread. `elf_run` reads the file (at most 8 MiB), asks for permissions, and `proc_run`
-(`services/elf/proc.c`) makes the process. `elf_load` (`services/elf/elf_load.c`) loads first libcz, then the app,
-each into kernel memory but relocated for its address in the process:
+(`services/elf/proc.c`) makes the process. It maps an instance of libcz and loads the app at its
+own randomized address. The loader in `services/elf/elf_load.c` checks the embedded library once
+and each app on load. It
 
 1. checks the headers: ELF64, little-endian, AArch64, `ET_DYN`, program headers inside the file;
    refused: `PT_TLS`, `DT_NEEDED` (no shared libraries but libcz, which is implied), a `PT_LOAD` aligned to more than 4 KiB (link
@@ -110,11 +111,51 @@ runs the constructors, `main(arg)` and the destructors. A failure is logged, kep
 ("My App needs cz_foo").
 
 **libcz** (`lib/libcz`) is what the app is bound to: the public API as a shared object, embedded in the kernel image
-(`tools/build.py`, `"userlib"`) and loaded afresh for every app. Most of it is the tree's own code compiled a second time
+(`tools/build.py`, `"userlib"`). Most of it is the tree's own code compiled a second time
 with `-DCZ_USER_LIB`: the C library, the heap, `gfx`, ShapoGFX (`cz/shapo.h`), the appkit,
 image decoders, crypto, HTTP, cJSON. All apps share this one copy: they do not link the sources themselves. `lib/libcz/ucz_*.c`
 replaces the rest by system calls: threads and locks (`ucz_core.c`), the window (`ucz_gfx.c`: the app draws into its own
 surface, `cz_gfx_present` hands the changed rectangle over), files, sound, network and TLS (`ucz_io.c`).
+
+`libcz_image()` keeps one immutable template for the lifetime of the kernel.
+`elf_clone_library()` maps read-only and executable segments directly from
+the template when they contain no relocation destinations. Each process gets
+private pages for writable segments and any segment containing a fixup. Its
+RELA entries are applied again using that process's load address. Constructor
+tables, globals and the GOT therefore retain the same behavior as a full
+private load. Each process still pays for the whole virtual span against its
+64 MiB limit. The load log reports shared and private backing bytes separately.
+Only the private allocation is freed after the last thread exits. App images
+from SD remain private.
+
+### Oxide in an ELF process
+
+Build with `--oxide-el0` to include the optional interpreter in libcz. This
+uses the pinned QuickJS-Oxide submodule and an offline Cargo build targeting
+`aarch64-unknown-none`. Absolute pointer tables in the prebuilt bare-metal
+Rust sysroot go into private relocatable data. The linker still enforces
+`-z text`. The kernel shell option `--oxide` is independent. Enabling both
+includes both copies. Existing kernel JavaScript callers are unchanged.
+
+Call `cz_oxide_eval` from the main app thread. The first successful evaluation
+creates a process-local interpreter. Later calls compile new source in that
+realm and preserve its globals. A script may contain up to 64 KiB of source
+and must return an int32. Use `cz_oxide_eval_reset` at navigation or exit.
+A compilation, execution or result-type failure also discards the realm.
+The VM heap setting is 4 MiB. Execution has a cooperative 500 ms budget
+excluding compilation. This is not a hard deadline. This mode selects the
+bytecode interpreter and refuses native code publication.
+
+Run `-k oxide_el0` to keep two EL0 applications alive with separate globals,
+exercise a loop timeout and verify reset. For a single-process on-device
+measurement, build `tests/device/oxide_el0.c` with mkelfapp against that same
+kernel. Run the app as `oxelcheck` and read its `app.oxelcheck/` settings.
+`first`, `last` and `reset` are process heap deltas in bytes. `cold_us` includes
+runtime creation and `warm_us` averages 100 short source evaluations.
+
+This provides an isolation boundary per ELF process. It does not move a
+browser's existing page implementation, DOM or WebGL bindings into that
+process. Native code and JS in the same process still share its permissions.
 
 **System calls.** `svc #0` with the number in `x8`, arguments in `x0`–`x5`, the result in `x0`
 (`services/elf/usys.h`; the numbers may change with every build, since libcz comes with the kernel). `sys.c`
@@ -214,7 +255,11 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   relocation type (pointers into the app, a kernel data symbol, a weak undefined symbol, the GOT);
   a missing symbol; damaged headers (magic, machine, type, offsets, alignment); an unsupported
   relocation, an offset out of the image, a bad symbol index; out of memory; 4000 randomly damaged
-  copies (no out-of-bounds access, no leak); images placed at another address, page protections. `test_policy.c`: paths and settings.
+  copies (no out-of-bounds access, no leak); images placed at another address, page protections.
+  The loader test compares two instances with distinct virtual addresses against a full load,
+  checks that only immutable segments share backing, and tests independent teardown.
+  Set `LIBCZ=build/<task>/libcz.so` to repeat the sharing checks with the kernel's actual library.
+  `test_policy.c`: paths and settings.
 * `run_all.py -k elf` (`test_elf.py`): `hello.elf` is listed, `elf info` loads it, its launcher tile
   (`elf-launcher.png`); started twice (`elf-hello.png`, `elf-hello-moved.png`): it draws, the arrows
   move the dot, Esc unloads it, the heap is back to where it was; a garbage file and a copy with the
@@ -257,7 +302,7 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
   installed and started a new project, replaced it while it ran, and `app quit` ended it. The app
   offsets in crash reports have run only in QEMU; `czapp.py`'s USB console path has not run at all.
 * At most 32 ELF apps, files up to 8 MiB.
-* No shared libraries between apps, no thread-local storage, no lazy binding.
+* Only libcz has shared read-only mappings. No thread-local storage or lazy binding.
 * Apps get the API that libcz has (`elf exports`), not the whole kernel: no player, decoders, shell or tty, SSH client, app
   launching, key injection, drivers or device control.
 * A thread in a system call that waits for something not interruptible delays the release of the app's memory, by at most 30 s.

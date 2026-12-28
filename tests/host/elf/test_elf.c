@@ -143,6 +143,68 @@ static void test_load(void)
     CHECK(allocs - a0 == 1 && frees - f0 == 1, "one allocation, freed (%d/%d)", allocs - a0, frees - f0);
 }
 
+static uintptr_t choose_mapping(void *ctx, size_t size) { (void)size; return *(uintptr_t *)ctx; }
+
+static void test_shared_library(bool fixture)
+{
+    char err[200];
+    int live = allocs - frees;
+    elf_image_t src = {0}, a = {0}, b = {0}, full = {0};
+    uintptr_t run = RUN;
+    elf_env_t e = { resolve, &run, t_alloc, t_free, choose_mapping };
+    const char *fn = fixture ? "fixture_fn" : "cz__ustart";
+    if (elf_load(&src, file, flen, &env, err, sizeof err) < 0 ||
+        elf_clone_library(&a, &src, &e, err, sizeof err) < 0)
+        goto failed;
+    run += 0x300000;
+    if (elf_clone_library(&b, &src, &e, err, sizeof err) < 0 ||
+        elf_load(&full, file, flen, &e, err, sizeof err) < 0)
+        goto failed;
+    printf("%s: shared=%zu private=%zu bytes, %u relocations\n",
+           fixture ? "fixture" : "libcz", a.shared_bytes, a.private_bytes, a.nrela);
+    CHECK(a.run != b.run && b.run == full.run, "independent load addresses");
+    CHECK(a.shared_bytes && a.private_bytes && a.private_bytes < src.size, "shared=%zu private=%zu",
+          a.shared_bytes, a.private_bytes);
+    CHECK(elf_sym(&a, fn) == elf_sym(&b, fn) && elf_sym_run(&a, fn) != elf_sym_run(&b, fn),
+          "shared code at distinct addresses");
+    for (int i = 0; i < src.nseg; ++i) {
+        bool shared = !(src.seg[i].prot & ELF_W) && !src.seg[i].relocated;
+        CHECK(a.seg[i].shared == shared && b.seg[i].shared == shared, "permissions on %d", i);
+        CHECK((a.seg[i].data == b.seg[i].data) == shared &&
+              (a.seg[i].data == src.seg[i].data) == shared, "backing of segment %d", i);
+        CHECK(!memcmp(b.seg[i].data, full.seg[i].data, b.seg[i].size), "relocations in segment %d", i);
+    }
+    if (fixture) {
+        char **ap = elf_sym(&a, "fixture_bufp"), **bp = elf_sym(&b, "fixture_bufp");
+        CHECK(ap && bp && (uintptr_t)*ap - a.run == (uintptr_t)*bp - b.run, "private data pointers");
+        if (ap) *ap = NULL;
+    }
+    elf_unload(&a, &e);
+    for (int i = 0; i < b.nseg; ++i)
+        CHECK(!memcmp(b.seg[i].data, full.seg[i].data, b.seg[i].size), "other instance remains intact");
+    elf_unload(&b, &e);
+    elf_unload(&full, &e);
+    fail_alloc = true;
+    CHECK(elf_clone_library(&a, &src, &e, err, sizeof err) == -CZ_ENOMEM && !a.mem, "allocation failure");
+    fail_alloc = false;
+    if (fixture) {
+        refuse = "snprintf";
+        CHECK(elf_clone_library(&a, &src, &e, err, sizeof err) == -CZ_ENOENT && !a.mem, "binding failure");
+        refuse = NULL;
+    }
+    CHECK(elf_clone_library(&a, &src, &env_nowhere, err, sizeof err) == -CZ_ENOMEM && !a.mem, "no address");
+    CHECK(elf_sym(&src, fn), "template still available");
+    elf_unload(&src, &env);
+    CHECK(allocs - frees == live, "no private pages leaked");
+    return;
+failed:
+    CHECK(false, "loading shared library: %s", err);
+    elf_unload(&a, &e);
+    elf_unload(&b, &e);
+    elf_unload(&full, &e);
+    elf_unload(&src, &env);
+}
+
 static void test_place(void)
 {
     char err[200];
@@ -310,8 +372,14 @@ int main(int argc, char **argv)
     if (fread(file, 1, flen, f) != flen)
         return 2;
     fclose(f);
+    if (argc == 3 && !strcmp(argv[2], "--library")) {
+        test_shared_library(false);
+        free(file);
+        return failures ? 1 : 0;
+    }
     test_peek();
     test_load();
+    test_shared_library(true);
     test_place();
     test_missing();
     test_damaged();
