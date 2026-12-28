@@ -81,8 +81,10 @@ static bool avatar_cat_load(int skin)
             /* Only the GL accessor provisions the shared V3D buffer
              * before the first submission on a cold boot. */
             if(!cz_v3d_gl_vertex_buffer(NULL))goto fail;
+#if !defined(CZ_AVATAR_CAT_GL) || defined(CAT_MEASURE)
             avatar_cat.face=cz_dma_alloc(AVATAR_CAT_W*AVATAR_CAT_H*sizeof(u16),64);
             if(!avatar_cat.face)goto fail;
+#endif
         }else{
             avatar_cat.gl=cz_gl_create_recorder(AVATAR_CAT_W,AVATAR_CAT_H);
             avatar_cat.z=cz_malloc(AVATAR_CAT_W*AVATAR_CAT_H*sizeof(u16));
@@ -137,7 +139,8 @@ static void avatar_cat_preview(const cz_gl_frame_info_t *f,u16 *dst)
 /* The rig already projects every shared point. Emit the V3D screen
  * format once, with the same centre-relative truncation as the GL VS.
  * A NULL stream records triangles for the QEMU reference instead. */
-typedef struct { cz_v3d_nv_vertex_t *next; } avatar_cat_stream;
+#include "avatar_cat_gl.h"
+typedef struct { cz_v3d_nv_vertex_t *next; cat_vertex *mapped; } avatar_cat_stream;
 
 static inline cz_v3d_nv_vertex_t avatar_cat_vertex(avatar_cat_point v,avatar_cat_point rgb)
 {
@@ -149,7 +152,12 @@ static inline cz_v3d_nv_vertex_t avatar_cat_vertex(avatar_cat_point v,avatar_cat
 static inline void avatar_cat_triangle(avatar_cat_stream *s,avatar_cat_point a,avatar_cat_point b,avatar_cat_point c,int ink)
 {
     avatar_cat_point rgb=avatar_cat.ink[ink];
-    if(s->next){
+    if(s->mapped){
+        s->mapped[0]=(cat_vertex){.pos=a,.rgb=rgb};
+        s->mapped[1]=(cat_vertex){.pos=b,.rgb=rgb};
+        s->mapped[2]=(cat_vertex){.pos=c,.rgb=rgb};
+        s->mapped+=3;
+    }else if(s->next){
         s->next[0]=avatar_cat_vertex(a,rgb);
         s->next[1]=avatar_cat_vertex(b,rgb);
         s->next[2]=avatar_cat_vertex(c,rgb);
@@ -181,15 +189,17 @@ typedef struct {
     cz_v3d_nv_vertex_t *base;
     const u16 *faces,*wires;
     float scale;
+    cat_vertex *mapped;
 } avatar_cat_mesh_job;
 
 static void avatar_cat_mesh_unit(void *opaque,int part,int core)
 {
     const avatar_cat_mesh_job *job=opaque;
-    int parts=job->base?AVATAR_CAT_PARTS:1;
+    int parts=(job->base || job->mapped)?AVATAR_CAT_PARTS:1;
     int nf=avatar_cat.data[2],nw=avatar_cat.data[3];
     int first=nf*part/parts,end=nf*(part+1)/parts;
-    avatar_cat_stream stream={job->base?job->base+3*first:NULL};
+    avatar_cat_stream stream={job->base?job->base+3*first:NULL,
+                              job->mapped?job->mapped+3*first:NULL};
     const u16 *q=job->faces+3*first;
     for(int i=first;i<end;i++,q+=3){
         int color=q[0]>>12;
@@ -199,6 +209,7 @@ static void avatar_cat_mesh_unit(void *opaque,int part,int core)
     }
     first=nw*part/parts;
     end=nw*(part+1)/parts;
+    if(job->mapped)stream.mapped=job->mapped+3*nf+6*first;
     if(job->base)stream.next=job->base+3*nf+6*first;
     q=job->wires+4*first;
     for(int i=first;i<end;i++,q+=4){
@@ -296,13 +307,17 @@ static bool avatar_cat_draw(u16 *pixels,int skin,float t,float yaw,int state,flo
         avatar_cat.points[i]=(avatar_cat_point){206+scale*(cs*x+sn*h),cy-scale*(y-pitch*z),cs*h-sn*x};
     }
     const u16 *wires=q+3*p[2];
-    bool direct=avatar_cat.gpu;
+    bool use_gl=avatar_cat.gpu && cat_use_gl;
+    bool direct=avatar_cat.gpu && !use_gl;
+    unsigned limit=3u*p[2]+6u*(p[3]+p[5]+17u);
+    cat_vertex *mapped=use_gl?cat_map(limit):NULL;
+    if(use_gl && !mapped)return false;
     u32 capacity=0;
     cz_v3d_nv_vertex_t *base=direct?cz_v3d_vertex_buffer(&capacity):NULL;
     /* Up to five links and twelve star strokes. Reserve before workers
      * write their disjoint ranges, including the worst silhouette. */
-    if(direct && (!base || 3u*p[2]+6u*(p[3]+p[5]+17u)>capacity))return false;
-    if(!direct){
+    if(direct && (!base || limit>capacity))return false;
+    if(!avatar_cat.gpu){
         cz_gl_begin_frame(avatar_cat.gl);
         glDisable(GL_CULL_FACE);glEnable(GL_DEPTH_TEST);
         glMatrixMode(GL_PROJECTION);glLoadIdentity();glOrtho(0,AVATAR_CAT_W,AVATAR_CAT_H,0,-8,8);
@@ -310,18 +325,25 @@ static bool avatar_cat_draw(u16 *pixels,int skin,float t,float yaw,int state,flo
         glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
         glBegin(GL_TRIANGLES);
     }
-    avatar_cat_mesh_job mesh={base,q,wires,scale};
-    if(direct){
+    avatar_cat_mesh_job mesh={base,q,wires,scale,mapped};
+    if(avatar_cat.gpu){
         cz_parallel_for(AVATAR_CAT_PARTS,avatar_cat_mesh_unit,&mesh);
     }else avatar_cat_mesh_unit(&mesh,0,0);
-    avatar_cat_stream stream={base?base+3*p[2]+6*p[3]:NULL};
+    unsigned tail=3*p[2]+6*p[3];
+    avatar_cat_stream stream={base?base+tail:NULL,mapped?mapped+tail:NULL};
     q=wires+4*p[3];
     if(p[4])avatar_cat_stars(&stream,q,state,age);
     q+=p[4];
     for(int i=0;i<p[5];i++,q+=4)
         if(avatar_cat.front[q[2]]!=avatar_cat.front[q[3]])
             avatar_cat_wire(&stream,avatar_cat.points[q[0]],avatar_cat.points[q[1]],.61f,skin==0||skin==9?4:0);
-    if(direct){
+#ifdef CAT_MEASURE
+    cat_prepared=cz_time_us();
+    cat_vertices=mapped?(unsigned)(stream.mapped-mapped):(unsigned)(stream.next-base);
+#endif
+    if(mapped){
+        if(!cat_present(pixels,(unsigned)(stream.mapped-mapped)))return false;
+    }else if(direct){
         cz_v3d_frame_t frame={.verts=base,.count=(u32)(stream.next-base),
             .mode=CZ_V3D_PRIM_TRIANGLES,.w=AVATAR_CAT_W,.h=AVATAR_CAT_H,.out_rgb565=avatar_cat.face,
             .depth_test=true,.store_ms=true};

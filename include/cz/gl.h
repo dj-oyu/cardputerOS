@@ -24,6 +24,9 @@ typedef ptrdiff_t GLintptr, GLsizeiptr;
 #define GL_PROJECTION                     0x1701
 #define GL_TEXTURE                        0x1702   /* a third stack: cz_gl_matrix() */
 #define GL_COLOR_BUFFER_BIT               0x00004000
+#define GL_COLOR                          0x1800
+#define GL_DEPTH                          0x1801
+#define GL_STENCIL                        0x1802
 #define GL_DEPTH_BUFFER_BIT               0x00000100
 #define GL_DEPTH_TEST                     0x0B71
 #define GL_CULL_FACE                      0x0B44
@@ -299,6 +302,9 @@ void glViewport(int x, int y, int w, int h);
 
 /* ---- state --------------------------------------------------------------- */
 void glClearColor(float r, float g, float b, float a);
+/* Discard unneeded attachments. Default framebuffer names are GL_COLOR,
+ * GL_DEPTH, GL_STENCIL. Contents are undefined until the next clear. */
+void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachments);
 void glClear(u32 mask);                 /* color, depth and stencil bits */
 void glEnable(int cap);
 void glDisable(int cap);

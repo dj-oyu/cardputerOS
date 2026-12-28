@@ -22,7 +22,7 @@ int tgl_load_shader(const sl_prog_t *p, bool target)
     return cz_v3d_user_shader_tex(code, words, p->inputs, p->lookup, p->lookups);
 }
 
-int tgl_shader_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_bind_t *bind, int target)
+static int sketch_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_bind_t *bind, int target)
 {
     cz_v3d_pass_t pass = { .target = target, .out_rgb565 = target ? NULL : (u16 *)(uintptr_t)cz_gl_output(r->gl), .w = r->w, .h = r->h };
     u32 w = (u32)r->w, h = (u32)r->h, in[SL_MAX_INPUTS];
@@ -37,6 +37,38 @@ int tgl_shader_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_bin
     if (!rc) rc = cz_v3d_user_pass(&pass, NULL);
     cz_v3d_unlock();
     return rc;
+}
+
+int tgl_shader_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_bind_t *bind, int target)
+{
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+    if (!r->fox_trace && r->fox_gl) {
+        int rc = tgl_fox_gl_pass(r, p, u, bind, target);
+        cz_gl_bind(r->gl);
+        return rc;
+    }
+    if (r->fox_trace) {
+        if (r->fox_count >= FOX_PASSES) return -CZ_EINVAL;
+        tgl_fox_pass_t *q = &r->fox_pass[r->fox_count++];
+        *q = (tgl_fox_pass_t){0};
+        for (int i = 0; i < TGL_SHADERS; ++i)
+            if (r->shaders[i] == p) q->shader = i + 1;
+        if (target) for (int i = 0; i < TGL_TARGETS; ++i)
+            if (r->target[i] == target) q->target = i + 1;
+        u64 start = cz_time_us();
+        int rc = r->fox_gl ? tgl_fox_gl_pass(r, p, u, bind, target)
+                           : sketch_pass(r, p, u, bind, target);
+        q->us = (u32)(cz_time_us() - start);
+        cz_v3d_stats_t st;
+        if (!rc && cz_v3d_last_stats(&st)) {
+            q->bin = st.bin_us;
+            q->render = st.render_us;
+        }
+        cz_gl_bind(r->gl);
+        return rc;
+    }
+#endif
+    return sketch_pass(r, p, u, bind, target);
 }
 
 bool tgl_textures_there(tgl_vm_t *vm, const char *name, const sl_prog_t *p, int target)

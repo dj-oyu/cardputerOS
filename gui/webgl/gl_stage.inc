@@ -40,6 +40,21 @@ static const char *stage_compile(sg_shader *s)
         return "shader exceeds context budget";
     }
     stage->program = p;
+#if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
+    /* Compile a second, screen-space specialization from the same GLSL.
+     * No varying inputs or discard are used by the benchmark. */
+    if (owner->shader.fullscreen && !m->vertex) {
+        sl_prog_t *q = sl_compile(src, strlen(src), &err);
+        stage->screen = q;
+        if (!q || !sl_qpu(q, &err)) {
+            strlcpy(s->diagnostic, err.msg, sizeof(s->diagnostic));
+            return s->diagnostic;
+        }
+        bytes += sizeof(*q) + (q->n + q->nraw + q->npre) * sizeof(sl_ins_t) +
+                 q->nk * sizeof(u32) + (q->words + q->plain_words) * sizeof(u64);
+        if (bytes > owner->max_bytes - owner->used_bytes) return "fullscreen budget";
+    }
+#endif
     stage->charge = bytes;
     owner->used_bytes += bytes;
     _Static_assert((int)TEX_UNITS == (int)SL_STAGE_UNITS, "fragment sampler limit");

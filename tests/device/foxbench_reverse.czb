@@ -1,0 +1,6 @@
+# Diagnostic kernel, -D CZ_FOX_BENCH. Each sweep writes two snapshots to RAM.
+version
+foxbench all reverse
+@expect foxbench start=1717 stage=0
+@expect foxbench failed=0
+@reject foxbench start=[0-9]+ stage=[1-9]

@@ -27,7 +27,24 @@ typedef struct {
     struct tgl_teapot *teapot;
 } tgl_glut_t;
 
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+enum { FOX_PASSES = 16 };
+typedef struct {
+    u32 shader, target, us, bin, render;
+} tgl_fox_pass_t;
+int tgl_fox_gl_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_bind_t *bind, int target);
+void tgl_fox_gl_close(tgl_run_t *r);
+#endif
+
 struct tgl_run {
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+    bool fox_trace, fox_gl;
+    char fox_error[192];
+    void *fox_state;
+    cz_gl_ctx_t *fox_output;
+    u32 fox_count;
+    tgl_fox_pass_t fox_pass[FOX_PASSES];
+#endif
     tgl_prog_t *prog;
     tgl_vm_t vm;
     cz_gl_ctx_t *gl;

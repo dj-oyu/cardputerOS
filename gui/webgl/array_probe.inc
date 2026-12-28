@@ -78,7 +78,15 @@ static int check_arrays(cz_tty_t *tty)
     unsigned buffer = 0;
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(pos), pos, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(pos), NULL, GL_STREAM_DRAW);
+    void *mapped = glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof(pos), GL_MAP_WRITE_BIT);
+    if (!mapped) return 14;
+    memcpy(mapped, pos, sizeof(pos));
+    if (glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_MAP_READ_BIT) ||
+        glGetError() != GL_INVALID_OPERATION) return 15;
+    if (!glUnmapBuffer(GL_ARRAY_BUFFER)) return 16;
+    if (glMapBufferRange(GL_ARRAY_BUFFER, sizeof(pos), 4, GL_MAP_WRITE_BIT) ||
+        glGetError() != GL_INVALID_VALUE) return 17;
     glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, NULL);
     glEnableVertexAttribArray(0);
     glDisable(GL_CULL_FACE);

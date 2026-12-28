@@ -137,10 +137,13 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
 
     qpu_asm_t asm_buf = { out->code, 0, SL_NATIVE_WORDS, -1, -1, 0 };
     qpu_asm_t *a = &asm_buf;
-    QX_LDU(QR_VR_SETUP, v3d_vpm_setup(ATTRS, 0));
+    /* Sprite corner offsets occupy the final two rows. Ordinary triangles
+     * need only the interface's actual attribute slots, even for padded VBOs. */
+    int inputs = sprites ? ATTRS : (s->attr_slots ? (int)s->attr_slots : 1);
+    QX_LDU(QR_VR_SETUP, v3d_vpm_setup(inputs, 0));
     QX_LDU(QR_VW_SETUP, v3d_vpm_setup(0, 0));
     QX_LDU(QRA(5), 0xffffu);
-    for (int j = 0; j < ATTRS; j++) QX_MOV(QRA(16+j), QR_VPM_RD);
+    for (int j = 0; j < inputs; j++) QX_MOV(QRA(16+j), QR_VPM_RD);
     u16 until[64] = {0};
     for (u32 i = 0; i < p->nraw; i++) {
         const sl_ins_t *ins = &p->raw[i];
@@ -218,6 +221,7 @@ static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bo
     bool ok = build(p, s, v, &out->cs, true, sprites) && build(p, s, v, &out->vs, false, sprites);
     cz_free(v);
     out->sprites = sprites;
+    out->attribute_words = sprites ? ATTRS : (s->attr_slots ? s->attr_slots : 1);
     if (ok) out->vary = s->vary_slots + (sprites ? 2 : 0);
     return ok;
 }

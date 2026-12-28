@@ -1,0 +1,9 @@
+version
+webgltest arrays
+@expect webgltest arrays PASS
+catbench
+@expect catbench stage=0
+catbench scene
+@expect catbench scene stage=0
+catbench reverse
+@expect catbench scene stage=0

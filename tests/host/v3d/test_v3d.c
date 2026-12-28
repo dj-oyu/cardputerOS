@@ -1240,6 +1240,39 @@ static void test_linked_draw(void)
     CHECK(at >= 0 && at + 2 < count && rd_u32(cl, pk[at].off + 3) == CZ_DMA_BUS(z) &&
           pk[at + 1].code == 115 && pk[at + 2].code == 25,
           "Z/S store followed by colour store with its own coordinates and EOF");
+    /* The cat's compact position + RGB layout. Discard depth only after
+     * testing fragments, with a regular final RGB565 tile store. */
+    p.attribute_words = 6;
+    d.vertex_stride = 24;
+    d.depth_out = NULL;
+    CHECK(!cz_v3d_submit_linked(&d), "compact VBO, transient depth");
+    rec = cz_v3d_gl_record(0, NULL);
+    CHECK(rec && rec[15] == 24 && rec[27] == 24 && rec[40] == 23 && rec[41] == 24,
+          "CS/VS and attribute record all consume six scalars");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 96, 0);
+    CHECK(at >= 0 && cl[pk[at].off + 2] == 0x90, "depth testing stays enabled");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 28, 0);
+    CHECK(at >= 0 && find_pkt(pk, count, 28, at + 1) < 0 && find_pkt(pk, count, 25, 0) >= 0,
+          "tile initialization and EOF without Z/S spill");
+    d.vertex_stride = 32;
+    CHECK(!cz_v3d_submit_linked(&d), "padded VBO");
+    rec = cz_v3d_gl_record(0, NULL);
+    CHECK(rec && rec[40] == 23 && rec[41] == 32, "fetch size independent of stride");
+    d.vertex_stride = 20;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject short VBO stride");
+    d.vertex_stride = 25;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject unaligned VBO stride");
+    d.vertex_stride = 256;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject overflowing VBO stride");
+    d.vertex_stride = 0;
+    p.attribute_words = 9;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject excess attributes");
+    p.attribute_words = 0;
+    d.depth_out = z;
     cz_v3d_batch_t maps[8];
     u8 images[8][4] = {{0}};
     for (unsigned i = 0; i < 8; ++i) {

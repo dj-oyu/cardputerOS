@@ -21,6 +21,9 @@ typedef struct {
     unsigned refs;
     sl_stage_t layout;
     sl_prog_t *program;
+#if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
+    sl_prog_t *screen;
+#endif
     size_t charge;
     cz_gl_ctx_t *owner;
 } sg_stage;
@@ -298,6 +301,9 @@ static void sg_release(sg_stage *stage)
     if (!stage || --stage->refs) return;
     stage->owner->used_bytes -= stage->charge;
     sl_free(stage->program);
+#if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
+    sl_free(stage->screen);
+#endif
     cz_free(stage);
 }
 

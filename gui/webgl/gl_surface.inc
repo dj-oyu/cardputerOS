@@ -64,6 +64,33 @@ fail:
     return false;
 }
 static bool restore_depth(cz_gl_ctx_t *c);
+void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachments)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    if (!c || c->lost) return;
+    if (c->in_begin) return gl_error(GL_INVALID_OPERATION);
+    if (target != GL_FRAMEBUFFER) return gl_error(GL_INVALID_ENUM);
+    if (count < 0 || (count && !attachments)) return gl_error(GL_INVALID_VALUE);
+    bool depth = false;
+    for (int i = 0; i < count; i++) {
+        GLenum a = attachments[i];
+        if (c->texture.framebuffer) {
+            if (a != GL_COLOR_ATTACHMENT0 && a != GL_DEPTH_ATTACHMENT && a != GL_STENCIL_ATTACHMENT)
+                return gl_error(GL_INVALID_ENUM);
+        } else {
+            if (a == GL_DEPTH) depth = true;
+            else if (a != GL_COLOR && a != GL_STENCIL) return gl_error(GL_INVALID_ENUM);
+        }
+    }
+    /* The hint is scoped to this queued draw only. CPU attachments,
+     * already submitted frames and color readback need no change. */
+    if (depth && c->batch_count && c->depth_test) {
+        c->discard_depth = true;
+        flush_stream(c);
+        c->discard_depth = false;
+    }
+}
+
 void glClear(u32 bits)
 {
     if (classic_bound()) return CLASSIC(glClear)(bits);
@@ -106,8 +133,10 @@ void glClear(u32 bits)
      * read-modify-write nor attachment conversion. Keep the buffer current
      * for immediate readback and for any following software draw. */
     if (!c->texture.framebuffer && !linear && !c->sample_color && c->solid &&
-        mask == 0xffff && d < 0 && s < 0) {
+        mask == 0xffff && s < 0) {
         fill565_span(out, w * h, col);
+        if (d >= 0)
+            for (int i = 0; i < w*h; ++i) c->z[d][i] = c->depth_clear;
         return;
     }
     for (int y = 0; y < h; y++)

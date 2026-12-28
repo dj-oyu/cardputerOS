@@ -87,7 +87,7 @@ struct cz_gl_ctx {
     gl_native_stats native;
     /* Pending contiguous, direct triangle VBO range. No borrowed client pointers. */
     unsigned batch_first, batch_count, batch_calls;
-    bool draining, force_qpu;
+    bool draining, force_qpu, discard_depth;
     int failure;
     bool buffers_only, lost, msaa4;
     bool sample_coverage, sample_invert, alpha_coverage;

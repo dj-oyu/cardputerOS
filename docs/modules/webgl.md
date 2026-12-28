@@ -145,6 +145,49 @@ The hardware probe checks two sizes and eight independent texture bindings.
   at link time if it shortens the program. Control flow, discard and TMU
   instructions stay on the original path.
 
+## Animated mesh comparison
+
+The optional ZClaw build flag `-D CZ_AVATAR_CAT_GL` selects a linked GL
+shader for the cat mesh on hardware. The default remains direct V3D. Both
+paths share animation, silhouette tests, lighting and steam. A single
+interleaved VBO holds XYZ and RGB in six floats (24 bytes). The native
+vertex shader reads just those six words. The cat invalidates GL_DEPTH
+after drawing so the pending draw can skip the depth store and conversion. Workers write disjoint ranges
+between synchronous `glMapBufferRange` and `glUnmapBuffer` calls. Supported
+access bits are READ and WRITE. Do not draw, call buffer subdata or dispatch
+compute on mapped buffers. Reallocation invalidates the mapping. Direct
+triangle VBOs can submit up to 65535 vertices without expanding the CPU
+queue. Gathered streams retain the original queue limit.
+
+For a diagnostic kernel add `-D CZ_AVATAR_CAT_BENCH` and use
+`tests/device/catbench.czb` with the five cat meshes in `/sd/layers` and
+the two ZClaw shaders in `/sd/zclaw`. Run with the chat closed. The first
+test compares just the face and wires. The scene and reverse variants
+restart feedback for each renderer and include lighting and steam for
+skin 2. All captures are 304 by 108 RGB565 little-endian in RAM.
+`/tmp/cat-pair.565` holds the direct and GL faces consecutively.
+`/tmp/cat-direct.565` and `/tmp/cat-gl.565` hold the composite frames.
+
+## Spring River comparison
+
+The WebGL 1 module in `examples/zclaw/avatar/sketch/spring_webgl.js` takes
+the text of spring.c and a dedicated context. Call `createSpring(gl, source,
+{seed:314159, start:1240})`, draw with elapsed seconds and dispose when done.
+See `tools/fox_webgl_test.py` for the standalone browser harness.
+
+On hardware, `-D CZ_FOX_GL` opts the chat backdrop into GL. The original
+VM drives the timeline. The private fullscreen path compiles fragment
+programs for the QPU and keeps intermediate render targets tiled.
+The diagnostic kernel uses `-D CZ_FOX_BENCH` and the existing
+`/sd/zclaw/spring.c`. With chat closed, run tests/device/foxbench.czb and
+foxbench_reverse.czb via czterm batch with separate --out directories.
+Run `python tools/foxbench.py first/log.txt second/log.txt --out report`
+to validate the paired frames and produce frame, pass, scene and stage CSVs.
+Frame zero includes lazy compilation. Bin and render times are included in
+the pass time. The last frame at 1240 seconds (or the requested single
+start) is saved as /tmp/fox-ref.565 and /tmp/fox-gl.565, 304 by 108 RGB565.
+These measurements exclude browser and JS overhead.
+
 ## Validation
 
 Run `sh tests/host/webgl_stage/run.sh` for compiler, evaluation and triangle

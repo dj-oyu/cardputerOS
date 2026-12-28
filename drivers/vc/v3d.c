@@ -246,12 +246,39 @@ static u32  g_bcl_len, g_rcl_len;
 static bool g_irq_on;
 /* Polling: how long the last pass of each kind took, to sleep through most
  * of the next one in a single wakeup. */
-#define V3D_PRED_SLOTS 12u         /* the last 8: programs from outside, by hash */
+#define V3D_PRED_SLOTS 12u         /* 4 built-ins and 8 tagged user passes */
 static u32  g_pass_pred_us[V3D_PRED_SLOTS][2];  /* per fragment shader: a heavy raytrace frame
                                     * must not make the next cube frame oversleep */
 static u32  g_pass_pred_vc[V3D_PRED_SLOTS][2];  /* vertices of the frame that set it    */
 static u32  g_pass_vc;             /* vertices of the frame in flight      */
 static u32  g_pass_slot;
+
+/* Two unrelated shaders often share the low three hash bits. Never use
+ * another program's render time on a miss. Distinguish the display from
+ * tiled targets, including when both happen to have the same dimensions. */
+static unsigned pass_slot(u32 fs, unsigned w, unsigned h)
+{
+    if (fs < CZ_V3D_FS_USER) return fs;
+    static struct {
+        u32 hash, width, height;
+        bool tiled;
+    } keys[V3D_PRED_SLOTS - CZ_V3D_FS_USER];
+    static unsigned next;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(keys); ++i)
+        if (keys[i].hash == g_fs_user_hash && keys[i].width == w &&
+            keys[i].height == h && keys[i].tiled == !!g_target)
+            return CZ_V3D_FS_USER + i;
+    unsigned i = next;
+    next = (next + 1) % CZ_ARRAY_SIZE(keys);
+    keys[i].hash = g_fs_user_hash;
+    keys[i].width = w;
+    keys[i].height = h;
+    keys[i].tiled = !!g_target;
+    unsigned slot = CZ_V3D_FS_USER + i;
+    for (int k = 0; k < 2; k++)
+        g_pass_pred_us[slot][k] = g_pass_pred_vc[slot][k] = 0;
+    return slot;
+}
 static bool g_early_z;    /* experiment: `v3d earlyz on`                      */
 static bool g_perf_on;
 static u32  g_perf_n, g_perf_ev[CZ_V3D_PERF_MAX], g_perf_cnt[CZ_V3D_PERF_MAX];
@@ -763,6 +790,11 @@ static int v3d_fill_gl_records(const cz_v3d_frame_t *f)
 /* Linked WebGL stages are emitted by the kernel compiler only. Keep all
  * fetch addresses driver-controlled. The one draw borrows the GL uniform
  * arena, with independent FIFO streams in VS, CS and FS order. */
+static unsigned linked_bytes(const sl_native_t *p)
+{
+    return p->attribute_words ? 4u * p->attribute_words : 32u;
+}
+
 static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s,
                         unsigned slot, unsigned offset)
 {
@@ -799,7 +831,7 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
     if (!fragment) {
         r[0] = (u8)s->count;
         r[2] = 1;                      /* select the sole attribute */
-        r[3] = 32;                     /* eight floats into VPM */
+        r[3] = (u8)linked_bytes(d->program);
     }
     cl_p32(r, 4, V3D_BUS(s->code));
     cl_p32(r, 8, V3D_BUS(fifo));
@@ -821,10 +853,12 @@ static int linked_record(const cz_v3d_linked_draw_t *d)
     r[0] = 0x05u;                      /* single-threaded FS, clip enabled */
     r[3] = (u8)p->vary;
     cl_p32(r, 36, V3D_BUS(d->vertices));
-    r[40] = 31;                        /* attribute bytes minus one */
-    r[41] = 32;                        /* stride */
+    unsigned bytes = linked_bytes(p);
+    unsigned stride = d->vertex_stride ? d->vertex_stride : 32;
+    r[40] = (u8)(bytes - 1);
+    r[41] = (u8)stride;
     if (v3d_cached(d->vertices))
-        cz_dcache_clean(d->vertices, (size_t)d->count * 32);
+        cz_dcache_clean(d->vertices, (size_t)(d->count - 1) * stride + bytes);
     g_gl_draws = 1;
     return 0;
 }
@@ -1671,7 +1705,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     const u64 tb = cz_time_us();
     v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
     const u32 fs = f->dummy_fs ? CZ_V3D_FS_DUMMY : f->fs_id;
-    g_pass_slot = fs < CZ_V3D_FS_USER ? fs : 4u + (g_fs_user_hash ^ (u32)(f->w * f->h) >> 10) % 8u;
+    g_pass_slot = pass_slot(fs, f->w, f->h);
     g_pass_vc = f->count;
     rc = v3d_wait_pass(true, bfc0, tb, &g_stats.bin_us);
     if (rc < 0) { g_last_stage = "bin"; return rc; }
@@ -2296,8 +2330,11 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
         !d->width || (d->width & 7u) || !d->height || d->width > 512 || d->height > 512 ||
         d->count < 3 || d->count % 3 || d->count > g_verts_cap ||
         ((uintptr_t)d->vertices & 3u) || ((uintptr_t)d->out & 15u) ||
-        (d->depth && (!d->depth_out || ((uintptr_t)d->depth_out & 15u))))
+        (d->depth && ((uintptr_t)d->depth_out & 15u)))
         return -CZ_EINVAL;
+    if (d->program->attribute_words > 8 ||
+        (d->vertex_stride && ((d->vertex_stride & 3u) || d->vertex_stride > 255 ||
+                              d->vertex_stride < linked_bytes(d->program)))) return -CZ_EINVAL;
     const cz_v3d_batch_t *t = d->texture;
     if (d->faces > 3 || (d->retain && (d->depth || (d->width & 7u)))) return -CZ_EINVAL;
     if (d->texture_count > SL_NATIVE_TEXTURES || (!t && d->texture_count)) return -CZ_EINVAL;
@@ -2328,12 +2365,12 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     if (t) rc = prepare_linked(t, textures);
     if (!rc) {
         v3d_cache_clean_invalidate(d->out, pixels * (d->rgba ? 4u : 2u));
-        if (d->depth)
+        if (d->depth && d->depth_out)
             v3d_cache_clean_invalidate(d->depth_out, pixels * sizeof(*d->depth_out));
         rc = submit_internal(&f, NULL, NULL, d);
     }
     cz_v3d_unlock();
-    if (!rc && d->depth) {
+    if (!rc && d->depth && d->depth_out) {
         /* Reuse the caller's depth plane as the DMA target. No per-draw
          * allocation and no Z/S traffic through the TMU atlas. */
         if (v3d_cached(d->depth_out))

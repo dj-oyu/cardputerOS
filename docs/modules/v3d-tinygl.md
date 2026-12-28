@@ -368,7 +368,9 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   1 ms sleeps, so every frame took at least 4.0 ms whatever the GPU did. It now sleeps through 7/8
   of what the last pass of the same kind took, then looks again after 1/32 of the time spent so far
   (10..500 us); a pass found already done at the first look drops the guess, so the next one is
-  measured from the start. A few wakeups per pass, no busy spin.
+  measured from the start. The eight-entry FIFO matches the shader hash, dimensions and
+  tiling before reusing a prediction. A miss starts without a prediction so a heavy landscape
+  cannot impose its wait on the next presentation pass merely by sharing a table index.
 * **The V3D interrupt is off by default.** It does reach the ARM (GPU IRQ 10, `CZ_IRQ_V3D`;
   `INTENA` FLDONE ends the binning list, FRDONE the render list, as in Linux `vc4_irq.c`), and it
   was 2% faster on the raytrace (506 vs 497 fps). But the same line reaches the VideoCore: with

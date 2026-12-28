@@ -116,6 +116,9 @@ void tgl_run_close(tgl_run_t *r)
     }
     if (r->perf) cz_v3d_perf_enable(false);
     gl1_close(r);
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+    if (r->fox_state) tgl_fox_gl_close(r);
+#endif
     tgl_targets_close(r);
     tgl_glut_close(r);
     for (int i = 0; i < TGL_SHADERS; i++) sl_free(r->shaders[i]);
@@ -277,7 +280,13 @@ int tgl_run_frame(tgl_run_t *r, float t, u32 keys, tgl_error_t *err)
         m->render_us += st.render_us;
         m->gpu_us += (u32)(done - drawn);
     }
-    if (r->gpu && tris) { if (!chained) r->shown = cz_gl_output(r->gl); }
+    if (r->gpu && tris) {
+        cz_gl_ctx_t *out = r->gl;
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+        if (r->fox_gl && r->fox_output) out = r->fox_output;
+#endif
+        if (!chained) r->shown = cz_gl_output(out);
+    }
     else {
         const sl_prog_t *own = r->gpu ? NULL : own_shader(r);
         if (own) shade_cpu(r, own);

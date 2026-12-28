@@ -320,10 +320,16 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
 #ifndef CZ_USER_LIB
 static bool extend_stream(cz_gl_ctx_t *, unsigned, unsigned);
 #endif
+#if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
+static bool fullscreen_draw(unsigned first, unsigned count);
+#endif
 #include "gl_arrays.inc"
 #include "gl_shader.inc"
 #ifndef CZ_USER_LIB
 #include "gl_native.inc"
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+#include "gl_fullscreen.inc"
+#endif
 #else
 /* EL0 never submits user-generated QPU instructions. */
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width)

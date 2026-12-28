@@ -14,6 +14,8 @@
 #define GL_SHADER_STORAGE_BUFFER_BINDING        0x90D3
 #define GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS   0x90DD
 #define GL_MAX_VERTEX_ATTRIBS                   0x8869
+#define GL_MAP_READ_BIT                         0x0001
+#define GL_MAP_WRITE_BIT                        0x0002
 #define GL_STREAM_DRAW                          0x88E0
 #define GL_STREAM_READ                          0x88E1
 #define GL_STREAM_COPY                          0x88E2
@@ -39,6 +41,9 @@ void glDrawElements(int mode, int count, int type, const void *indices);
 void glGenBuffers(int n, u32 *buffers);
 void glBindBuffer(int target, u32 buffer);
 void glBufferData(int target, ptrdiff_t size, const void *data, int usage);
+/* Synchronous map. Only READ and WRITE bits are supported. */
+void *glMapBufferRange(int target, ptrdiff_t offset, ptrdiff_t length, unsigned access);
+bool glUnmapBuffer(int target);
 void glBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, const void *data);
 void glDeleteBuffers(int n, const u32 *buffers);
 void glVertexAttrib4f(u32 index, float x, float y, float z, float w);

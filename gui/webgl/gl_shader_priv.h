@@ -7,6 +7,10 @@ typedef struct {
     unsigned current;
     unsigned serial;
     bool async_compile;
+#if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
+    bool fullscreen;
+    int target_id[TEX_COUNT + 1];
+#endif
 } gl_shader_t;
 
 #ifdef CZ_GL_EXTENDED_IMPL

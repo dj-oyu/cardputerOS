@@ -26,7 +26,7 @@ static void arrays_release(gl_buffer_t *b)
         cz_free(b->bytes);
     }
     b->guarded_base = b->bytes = NULL;
-    b->quarantined = false;
+    b->mapped = b->quarantined = false;
 }
 
 static void arrays_destroy(cz_gl_ctx_t *c)
@@ -219,7 +219,7 @@ static bool arrays_ssbo(unsigned index, void **data, size_t *size)
 {
     if (index >= ARR_SSBO) return false;
     gl_buffer_t *b = g_ctx->arrays.base[index];
-    if (!b || !b->bytes || b->quarantined) return false;
+    if (!b || !b->bytes || b->quarantined || b->mapped) return false;
     *data = b->bytes;
     *size = b->length;
     return true;
@@ -258,13 +258,42 @@ static u8 *arrays_range(int target, ptrdiff_t offset, ptrdiff_t size, const void
     gl_buffer_t **binding = arrays_binding(target);
     if (!binding) return NULL;
     gl_buffer_t *b = *binding;
-    if (!b || b->quarantined) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    if (!b || b->quarantined || b->mapped) { gl_error(GL_INVALID_OPERATION); return NULL; }
     if (offset < 0 || size < 0 || (size && !data) || (size_t)offset > b->length ||
         (size_t)size > b->length - (size_t)offset) {
         gl_error(GL_INVALID_VALUE);
         return NULL;
     }
     return size ? b->bytes + offset : NULL;
+}
+
+void *glMapBufferRange(int target, ptrdiff_t offset, ptrdiff_t length, unsigned access)
+{
+    if (!outside()) return NULL;
+    if (offset < 0 || length < 0 || (access & ~(GL_MAP_READ_BIT | GL_MAP_WRITE_BIT))) {
+        gl_error(GL_INVALID_VALUE);
+        return NULL;
+    }
+    if (!length || !access) {
+        gl_error(GL_INVALID_OPERATION);
+        return NULL;
+    }
+    u8 *p = arrays_range(target, offset, length, &access);
+    if (p) (*arrays_binding(target))->mapped = true;
+    return p;
+}
+
+bool glUnmapBuffer(int target)
+{
+    if (!outside()) return false;
+    gl_buffer_t **binding = arrays_binding(target);
+    if (!binding) return false;
+    if (!*binding || !(*binding)->mapped) {
+        gl_error(GL_INVALID_OPERATION);
+        return false;
+    }
+    (*binding)->mapped = false;
+    return true;
 }
 
 void glBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, const void *data)
@@ -409,7 +438,7 @@ void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
 static const u8 *arrays_address(const gl_buffer_t *b, uintptr_t start, size_t stride,
                                 unsigned element, size_t width)
 {
-    if (!stride || (!b && (!start || g_ctx->buffers_only)) || (b && b->quarantined)) return NULL;
+    if (!stride || (!b && (!start || g_ctx->buffers_only)) || (b && (b->quarantined || b->mapped))) return NULL;
     size_t limit = b ? b->length : (size_t)-1;
     if (start > limit || width > limit - start ||
         element > (limit - start - width) / stride) return NULL;

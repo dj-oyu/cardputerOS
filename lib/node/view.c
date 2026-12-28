@@ -5,6 +5,9 @@
 #include <cz/kernel.h>
 #include <cz/services.h>
 #include <cz/tgl.h>
+#ifdef CZ_FOX_GL
+#include "../tgl/fox_gl.h"
+#endif
 #endif
 #include <cz/ime_skk.h>
 #include <cz/utf8.h>
@@ -180,6 +183,9 @@ bool node_river_frame(node_view_t *v)
         river = tgl_run_open(src, len, l->w, l->h, &host, &err);
         cz_free(src);
         if (!river) goto fail;
+#ifdef CZ_FOX_GL
+        tgl_fox_enable(river);
+#endif
         river_owner = v;
         v->river_static = !cz_setting_get_int("zclaw.motion", 1);
         v->river_start = cz_time_us();

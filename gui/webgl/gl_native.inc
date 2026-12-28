@@ -18,34 +18,40 @@ gl_native_stats cz_webgl_probe_native(cz_gl_ctx_t *c, bool reference)
     return c->native;
 }
 
-static const float *native_stream(cz_gl_ctx_t *c, sg_binary *b, unsigned first, unsigned count)
+static const float *native_stream(cz_gl_ctx_t *c, sg_binary *b, unsigned first, unsigned count,
+                                  unsigned *stride_out)
 {
     gl_buffer_t *buffer = NULL;
     uintptr_t start = 0;
+    unsigned stride = 0, bytes = b->vs.stage->layout.attr_slots * sizeof(float);
     for (int i = 0; i < b->vs.symbols_n; i++) {
         sg_symbol *s = &b->vs.symbols[i];
         if (s->kind != SG_ATTR) continue;
         gl_array_source_t *a = &c->arrays.attrib[s->location];
         unsigned off = (s->result - 1) * sizeof(float);
         if (!a->enabled || a->divisor || !a->buffer || a->type != GL_FLOAT || a->components != s->type ||
-            a->stride != 32 || a->pointer < off) return NULL;
-        if (buffer && (buffer != a->buffer || start != a->pointer - off)) return NULL;
+            a->stride < bytes || a->stride > 255 || (a->stride & 3u) || a->pointer < off) return NULL;
+        if (buffer && (buffer != a->buffer || start != a->pointer - off || stride != a->stride))
+            return NULL;
+        stride = (unsigned)a->stride;
         buffer = a->buffer;
         start = a->pointer - off;
     }
-    if (!buffer || (start & 3) || !arrays_address(buffer, start, 32, first + count - 1, 32))
+    if (!buffer || (start & 3) || !arrays_address(buffer, start, stride, first + count - 1, bytes))
         return NULL;
-    return (const float *)arrays_address(buffer, start, 32, first, 32);
+    if (stride_out) *stride_out = stride;
+    return (const float *)arrays_address(buffer, start, stride, first, bytes);
 }
 
 /* Every state/buffer change passes outside() or gl_sync(). Check the
  * complete record interval even for a merge: the next call may overrun. */
 static bool extend_stream(cz_gl_ctx_t *c, unsigned first, unsigned count)
 {
-    if (first != c->batch_first + c->batch_count || count > c->vert_max - c->batch_count)
+    if (c->depth_test || first != c->batch_first + c->batch_count ||
+        count > c->vert_max - c->batch_count)
         return false;
     sg_binary *b = sg_current();
-    if (!b || !native_stream(c, b, first, count)) return false;
+    if (!b || !native_stream(c, b, first, count, NULL)) return false;
     c->batch_count += count;
     ++c->batch_calls;
     return true;
@@ -57,12 +63,15 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
 {
     cz_gl_ctx_t *c = g_ctx;
     sg_binary *b = sg_current();
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+    if (!indices && c->shader.fullscreen) return fullscreen_draw(first, count);
+#endif
     bool points = c->mode == GL_POINTS;
     if (!b || c->emulated || (!points && !b->native) || c->reference || c->failure || c->nverts ||
         (c->rgba_default && !c->mask[3]) || c->texture.framebuffer || c->msaa4 || c->blend || c->scissor || c->stencil ||
         (!c->solid && (c->depth_test || (c->w & 7))) || c->offset || write_bits(c) != 65535 || c->range[0] != 0 ||
         c->range[1] != 1 || c->viewport[0] || c->viewport[1] || c->viewport[2] != c->w ||
-        c->viewport[3] != c->h || (points ? count > c->vert_max / 6 : count % 3 || count > c->vert_max) ||
+        c->viewport[3] != c->h || (points ? count > c->vert_max / 6 : count % 3 || count > 65535u) ||
         submitting || (frame_owner && frame_owner != c)) return false;
     if (c->depth_test && (!c->fresh_z || !c->depth_write ||
         (c->depth_func != GL_LEQUAL && c->depth_func != GL_LESS))) return false;
@@ -99,17 +108,21 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
                 ((tex->min == GL_NEAREST) << 4) | ((tex->mag == GL_NEAREST) << 7)
         };
     }
-    const float *stream = indices || points ? NULL : native_stream(c, b, first, count);
-    /* Only defer when another complete triangle fits in the same VBO.
-     * Depth, textures and client memory keep their original ordering. */
-    if (stream && !c->draining && !textures && !c->depth_test && !c->rgba_default &&
-        count + 3 <= c->vert_max && native_stream(c, b, first, count + 3)) {
+    unsigned vertex_stride = 32;
+    const float *stream = indices || points ? NULL : native_stream(c, b, first, count, &vertex_stride);
+    /* Delay a depth-tested VBO until the next barrier so the application
+     * can discard tile depth before it is spilled to DRAM. Never merge these
+     * draws. Color-only ranges queue only if another triangle fits. */
+    if (stream && !c->draining && !textures && !c->rgba_default &&
+        (c->depth_test || (count + 3 <= c->vert_max && native_stream(c, b, first, count + 3, NULL)))) {
         c->batch_first = first;
         c->batch_count = count;
         c->batch_calls = 1;
         return true;
     }
     if (!stream) {
+        /* Only direct VBO records bypass the software queue capacity. */
+        if (!points && count > c->vert_max) return false;
         float *packed = (float *)c->queue;
         unsigned stride = points ? 48 : 8;
         for (unsigned i = 0; i < count; ++i) {
@@ -135,18 +148,19 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         if (points) count *= 6;
         stream = packed;
     }
-    if (!c->force_qpu && !points && count == 6 && !textures && !c->depth_test &&
+    if (!c->force_qpu && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
         !c->rgba_default && !c->cull_back && native_solid_rect(c, b, stream)) {
         c->submitted += 2;
         ++c->native.rectangles;
         return true;
     }
-    if (c->depth_test && !storage(c, 0, -1, c->w * c->h)) return true;
+    bool keep_depth = c->depth_test && !c->discard_depth;
+    if (keep_depth && !storage(c, 0, -1, c->w * c->h)) return true;
     cz_v3d_linked_draw_t d = {
         .program=program, .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
-        .vertices=stream, .count=count, .width=c->w, .height=c->h, .out=c->out,
+        .vertices=stream, .vertex_stride=vertex_stride, .count=count, .width=c->w, .height=c->h, .out=c->out,
         .clear=c->background, .depth=c->depth_test, .lequal=c->depth_func == GL_LEQUAL,
-        .depth_out=c->depth_test ? c->z[0] : NULL, .texture=textures ? atlas : NULL,
+        .depth_out=keep_depth ? c->z[0] : NULL, .texture=textures ? atlas : NULL,
         .rgba=c->rgba_default, .clear_rgba=c->clear_rgba,
         .texture_count=textures, .faces=faces, .retain=!c->solid
     };

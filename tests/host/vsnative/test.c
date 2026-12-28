@@ -23,6 +23,7 @@ static void exercise(const char *src)
     sl_native_t native = {0};
     assert(sl_native_vertex(p, &s, &native));
     assert(native.vary == s.vary_slots);
+    assert(native.attribute_words == (s.attr_slots ? s.attr_slots : 1));
     float verts[16][8];
     u32 u[SL_MAX_UNIFORMS] = {0};
     for (int i = 0; i < 16; i++) u[i] = bits(i % 5 ? .0625f : 1.f);
@@ -75,6 +76,7 @@ static void sprites(void)
     sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, &s);
     sl_native_t n = {0};
     assert(p && sl_native_sprite(p, &s, &n) && n.vary == 2);
+    assert(n.attribute_words == 8);
     for (int cs = 0; cs < 2; ++cs) {
         sl_native_code_t *stage = cs ? &n.cs : &n.vs;
         u32 stream[] = {bits(1.f/64), bits(1.f/64), bits(64), bits(64)};
@@ -136,6 +138,8 @@ int main(void)
     exercise("void main(){gl_Position=vec4(0.,0.,0.,1.);}");
     exercise("attribute vec2 a;varying vec2 v;void main(){gl_Position=vec4(a,0.,1.);"
              "v=vec2(1./(2.+a.x),inversesqrt(2.+a.y));}");
+    exercise("attribute vec3 p;attribute vec3 color;uniform vec2 scale;varying vec3 rgb;"
+             "void main(){gl_Position=vec4(p.x*scale.x-1.,1.-p.y*scale.y,-0.125*p.z,1.);rgb=color;}");
     sprites();
     rejected();
     puts("Linked QPU coordinate and vertex programs match the scalar IR in all 16 lanes");

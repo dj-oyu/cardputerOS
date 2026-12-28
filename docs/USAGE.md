@@ -2260,6 +2260,8 @@ webgltest queries       # object lifetime, state, shader source and bool uniform
 webgltest stride        # compare 150x110 and 152x110 cube lifetimes and heap integrity
 webgltest resize        # 150x110 and 512x512, keeping GL objects and viewport
 webgltest rgba          # transparent canvas, face culling and two draws
+foxbench [all|second] [reverse] # CZ_FOX_BENCH only, compare Spring River passes on hardware
+catbench [scene|reverse] # CZ_AVATAR_CAT_BENCH only, compare ZClaw cat renderers on hardware
 webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
 webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
 webgltest native        # compare linked shaders with the CPU reference, including depth
