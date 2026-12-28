@@ -39,6 +39,10 @@ bool web_ask(const web_view_t *v)
         ak_message("Ask ZClaw", "ZClaw is still busy.");
         return false;
     }
+    if (cz_zclaw_undecided()) {
+        ak_message("Ask ZClaw", "ZClaw has an edit that waits for your yes or no.");
+        return false;
+    }
     ak_busy("Ask ZClaw", "Reading the page", -1, 0);
     web_engine_save(WEB_SAVE_MARKDOWN, 1, 0, &md, &n);
     n = md ? web_plain(md, n, false) : 0;
@@ -83,7 +87,7 @@ void web_ask_go(void)
     if (!page)
         return;
     size_t n = strlen(page);
-    int rc = cz_zclaw_ask_page(question, page);
+    int rc = cz_zclaw_ask_page(question, page, !cz_ui_should_quit());        /* after HOME it stays there */
     cz_free(page);
     page = NULL;
     CZ_LOGI("web", "asked about a page, %u KB: %d", (unsigned)((n + 1023) / 1024), rc);

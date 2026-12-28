@@ -1,5 +1,6 @@
 """The Web app and ZClaw together: key A asks about the page shown, and the agent reads pages with its tool read_page.  The pages and
-the inference server are on the host; the server checks what it is told.  Two parts: ask and agent."""
+the inference server are on the host; the server checks what it is told.  Three parts: ask, agent, and keep: an edit that waits for the
+user stays, and HOME after the question ends at the home screen, with the answer."""
 import argparse
 import http.server
 import json
@@ -11,12 +12,13 @@ import tempfile
 import threading
 
 from czgit_fixture import database
+from zclaw_legacy import webhook_fixture
 
 parser = argparse.ArgumentParser()
 parser.add_argument("-B", type=Path, required=True)
-parser.add_argument("part", choices=("ask", "agent"))
+parser.add_argument("part", choices=("ask", "agent", "keep"))
 args = parser.parse_args()
-b, asking = args.B, args.part == "ask"
+b, asking, keeping = args.B, args.part == "ask", args.part == "keep"
 shots = b / f"zclaw-web-{args.part}"
 shots.mkdir(exist_ok=True)
 
@@ -40,6 +42,9 @@ def call(n, name, **args):
 def talk(n, body):
     """The answers in order: two of the chat, then those of the two tasks."""
     messages = body["messages"]
+    if keeping:
+        want(n < 3 and ("PAGEMARK" in messages[-1]["content"]) == (n == 2), f"request {n}")
+        return {"content": json.dumps({"old": "LAP COUNTER", "new": "SKY COUNTER"}) if n == 1 else "サギだよ！"}
     system, last = messages[0]["content"], messages[-1]["content"]
     if n == 1:
         want("250文字以内" in system, "a longer answer")
@@ -99,7 +104,7 @@ class Host(http.server.BaseHTTPRequestHandler):
             self.rfile.readline()
         body = json.loads(data)
         turns.append(body)
-        message = talk(len(turns) + (0 if asking else 2), body)
+        message = talk(len(turns) + (2 if args.part == "agent" else 0), body)
         self.answer(json.dumps({"choices": [{"message": message}], "usage": {"total_tokens": 10}}).encode(), "application/json")
 
 
@@ -112,7 +117,7 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     (t / "inference.json").write_text(json.dumps({"url": base + "/v1/chat/completions", "model": "mock"}))
     subprocess.run([sys.executable, "examples/zclaw/image.py", "-B", b, "--emu", "--no-music", "--no-firmware", "--no-precompile",
                     "--set", "power.dim_s=0", "--set", "power.sleep_s=0", "-o", card,
-                    "--extra", f"{t}/inference.json=zclaw/inference.json", "--extra", "lib/node/sd=tools/node"], check=True, stdout=subprocess.DEVNULL)
+                    "--extra", f"{t}/inference.json=zclaw/inference.json", "--extra", "lib/node/sd=tools/node"] + (webhook_fixture(t) if keeping else []), check=True, stdout=subprocess.DEVNULL)
     task = f"read {base}/docs"
     start = [r"wait boot complete; sleep 1; serial czgit init\n; sleep 1; serial czgit checkout main radio\n; sleep 1; serial wifi connect CardputerNet cardputer\n; sleep 7"]
     steps = start + ([
@@ -120,6 +125,12 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
         r"key ENTER; sleep 1; shot @send.png; key ENTER; wait web: asked about a page; wait zclaw chat turns=1; wait first avatar frame; sleep 2; shot @chat.png",
         r"type and where?\n; wait zclaw chat turns=2; sleep 1.5; shot @second.png; type /clear\n; sleep 1.5",       # which writes the history
     ] if asking else [
+        r"key TAB; wait first avatar frame; sleep 1; type demo\n; wait request finished; sleep 1; type rename\n; waitnew request finished; sleep 1; shot @edit.png",
+        rf"serial web {base}/heron\n; wait web: page; waitnew web: page; sleep 2; key a; sleep 1.5; shot @refused.png; key ENTER; sleep 0.3; key HOME; sleep 1.5",
+        r"key TAB; waitnew UI mounted; sleep 1; shot @kept.png; key y; waitnew request finished; sleep 1; key HOME; sleep 1",
+        rf"serial web {base}/heron\n; waitnew web: page; waitnew web: page; sleep 3; key a; sleep 1.5; type what; key ENTER; sleep 1; key ENTER; key HOME; wait web: asked about a page",
+        r"waitnew request finished; sleep 1.5; shot @home.png",
+    ] if keeping else [
         # everything allowed, but not every site
         r"serial node --prepare /sd/zclaw/agent.mjs\n; wait prepared /sd/zclaw/agent.mjs; sleep 0.3; key TAB; wait first avatar frame; sleep 1",
         rf"key w+ctrl; sleep 0.4; type radio\n; sleep 0.4; key TAB+shift; sleep 0.3; key TAB+shift; sleep 0.4; type {task}\n; wait read without a window: 0; sleep 1",
@@ -132,15 +143,22 @@ with tempfile.TemporaryDirectory(dir=b) as tmp:
     log = (shots / "log.txt").read_text(encoding="utf-8", errors="replace").replace("\r", "")
     assert not faults, (faults, log[-2500:])
     assert r.returncode == 0 and "PANIC" not in log, log[-5000:]
-    assert len(turns) == (2 if asking else 6), (len(turns), log[-3000:])
+    assert len(turns) == (6 if args.part == "agent" else 2), (len(turns), log[-3000:])
     history = sqlite3.connect(":memory:")
     history.deserialize(database(f"{card}@@1048576", "zclaw/history.db"))
     bodies = [body for body, in history.execute("SELECT body FROM events ORDER BY id")]
     assert not any("PAGEMARK" in body for body in bodies), "the text of a page is in the history"
-    if asking:
+    if keeping:
+        files = sqlite3.connect(":memory:")
+        files.deserialize(database(f"{card}@@1048576"))
+        lap, = files.execute("SELECT data FROM working JOIN blobs USING(hash) WHERE tree='radio' AND path='lap.js'").fetchone()
+        assert b"SKY COUNTER" in lap, "the edit was lost"
+        after = log.split("web: asked about a page")[1]
+        assert after.rfind("app launcher started") > after.rfind("app zclaw started"), "HOME: " + after[-2000:]
+    elif asking:
         assert "What bird is it?" in bodies, bodies
     else:
         assert seen.count("/docs") == 1, seen                   # the second part was there already
         assert any(base + "/docs" in body and "part 1 of 2" in body for body in bodies), bodies
 srv.shutdown()
-print("zclaw_web:", "a page asked about" if asking else "pages read by the agent, other sites only with the user")
+print("zclaw_web:", "edits stay, HOME stays" if keeping else "a page asked about" if asking else "pages read by the agent, other sites only with the user")

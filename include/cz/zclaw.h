@@ -59,8 +59,9 @@ void cz_zclaw_open_file(void);
 /* Send a request at once and open ZClaw.  tree: the worktree the agent may change freely for it, NULL to talk only. */
 bool cz_zclaw_ask(const char *tree, const char *text);
 /* A question ("": a summary) about a page: title, address, an empty line, its text (copied).  The chat keeps it for the questions after
- * it, the history on the card does not.  0, or -CZ_EBUSY, -CZ_EPERM (off, or offline), -CZ_EINVAL, -CZ_ENOENT, -CZ_ENOMEM. */
-int cz_zclaw_ask_page(const char *question, const char *page);
+ * it, the history on the card does not.  open: ZClaw comes to the front.  0, or -CZ_EBUSY, -CZ_EPERM (off, or offline), -CZ_EINVAL, -CZ_ENOENT, -CZ_ENOMEM. */
+int cz_zclaw_ask_page(const char *question, const char *page, bool open);
+bool cz_zclaw_undecided(void);   /* an edit waits for the user's yes or no; a new request would drop it */
 /* The host of the inference server in use; false: none is set up. */
 bool cz_zclaw_server(char *host, size_t n);
 bool cz_zclaw_play_asked(void);  /* once for each zclawPlay() from the chat UI */

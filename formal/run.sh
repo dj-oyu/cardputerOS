@@ -33,5 +33,6 @@ cbmc "$DIR/cbmc_v3d_cl.c" --bounds-check --pointer-check --signed-overflow-check
 echo "==> [8/8] ZClaw navigation: modal returns, background work and launcher selection"
 python3 "$DIR/check_navigation.py"
 quint run "$DIR/zclaw.qnt" --main=zclaw --invariant=inv_all --max-steps=64 --max-samples=1000 --verbosity=1 --backend="$QUINT_BACKEND"
+quint run "$DIR/zclaw.qnt" --main=zclaw --init=initWeb --invariant=inv_all --max-steps=16 --max-samples=3000 --verbosity=1 --backend="$QUINT_BACKEND"
 
 echo "FORMAL_VERIFICATION_OK"

@@ -466,14 +466,16 @@ static unsigned page_question(const char *message)
     return page && !strncmp(message,prompt,n) ? (unsigned)n : 0;
 }
 
-int cz_zclaw_ask_page(const char *question, const char *text)
+bool cz_zclaw_undecided(void) { return edit.before!=NULL; }
+
+int cz_zclaw_ask_page(const char *question, const char *text, bool open)
 {
     cz_stat_t st;
     if (!*question) question="このページを要約して";
     if (strlen(question)>=sizeof prompt || *question=='/' || !*text) return -CZ_EINVAL;
     if (!cz_zclaw_enabled() || !cz_setting_get_int("zclaw.online",1)) return -CZ_EPERM;
     if (cz_stat(cz_zclaw_entry(),&st)) return -CZ_ENOENT;
-    if (zclaw.busy || chat.flushing || page) return -CZ_EBUSY;
+    if (zclaw.busy || chat.flushing || page || edit.before) return -CZ_EBUSY;
     page=strdup(text);
     if (!page) return -CZ_ENOMEM;
     if (!start_request(question,MESSAGE)) {
@@ -483,7 +485,7 @@ int cz_zclaw_ask_page(const char *question, const char *text)
     }
     zclaw.path[0]=0;
     ++external_request;
-    return cz_app_launch("zclaw",NULL);
+    return open ? cz_app_launch("zclaw",NULL) : 0;
 }
 
 static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)

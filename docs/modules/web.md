@@ -182,7 +182,7 @@ encoder's Huffman tables are fixed and each file starts its predictions anew. Sc
 
 **Asking ZClaw** (`ask.c`, `plain.c`; key A, with `CZ_ZCLAW`). The Markdown of the main part goes through `web_plain()`, which removes pictures, addresses of links and what is left empty by that (Wikipedia: about half), and is cut at `web.ask_kb`.
 The question goes off (`web_ask_go()`) when the engine and the scripts have ended: `chat.mjs` may have to be compiled first, and the compiler needs a fixed address that a large page occupies.
-`cz_zclaw_ask_page()` keeps the text in the kernel for the one request; `chat.mjs` gets it from `zclawPage()` and puts it behind the question, between `<page>` marks and with the note that it is a stranger's text. The chat has no tools, so instructions
+Key A refuses while ZClaw works or an edit waits for a yes or no, which a new request would drop; `formal/zclaw.qnt` has the ways through the app. `cz_zclaw_ask_page()` keeps the text in the kernel for the one request; `chat.mjs` gets it from `zclawPage()` and puts it behind the question, between `<page>` marks and with the note that it is a stranger's text. The chat has no tools, so instructions
 hidden in a page can only spoil the answer. The chat in memory keeps the text for the next questions; the history on the card gets the question alone (`chat_turn_t.shown`). The address goes without its query.
 
 **Reading without a window** (`read.c`). `cz_web_read()` runs the same engine on the thread of the caller, for the tool `read_page` of ZClaw's agent and for `web read`. There is one engine, so `web_alone` is held by the app or by a reader;
@@ -295,7 +295,7 @@ look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` 
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
 server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 46 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
-`plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
+`plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`, `keep`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
 
 ### Specs
 
