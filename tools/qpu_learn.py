@@ -44,6 +44,10 @@ def fit(rows, kind, penalty=0.01):
         return replay.fit(train)["costs"]
     if kind not in MODELS or penalty <= 0:
         raise ValueError("unknown model or invalid regularization")
+    return regress(train, kind, penalty)
+
+
+def regress(train, kind, penalty, weight=None):
     scale = dict(PRIOR)
     if kind == "conditional":
         scale.update(textured_fills=64, tmu_vectors=84)
@@ -52,8 +56,9 @@ def fit(rows, kind, penalty=0.01):
     xs, ys = [], []
     for r in train:
         x = features(r, kind == "conditional")
-        xs.append([v*scale[k]/r[Y] for k, v in x.items()])
-        ys.append(1-r[VALID]/r[Y])
+        factor = weight(r)**0.5 if weight else 1.0
+        xs.append([factor*v*scale[k]/r[Y] for k, v in x.items()])
+        ys.append(factor*(1-r[VALID]/r[Y]))
     prior = [float(k in PRIOR) for k in scale]
     weights = prior.copy()
     cols = list(zip(*xs))

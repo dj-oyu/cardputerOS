@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import lab_model as lab
 import qpu_compare as replay
 import qpu_learn as learn
 import v3d_stalls as stalls
@@ -136,6 +137,38 @@ class TestStalls(unittest.TestCase):
                          ("i=0 shader=1 dst=0 us=", "i=0 shader=2 dst=0 us=")):
             with self.assertRaises(ValueError):
                 stalls.parse(self.log([r.replace(old, new) for r in rows]))
+
+
+class LabTest(unittest.TestCase):
+    def test_parser(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)/"log"
+            p.write_text("  | vsweep name=x counts=" + ",".join(map(str, range(16))))
+            self.assertEqual(lab.parse(p, "vsweep")[0]["qpu_fragment_cycles"], 1)
+            p.write_text("  | vsweep name=x counts=0,1")
+            with self.assertRaises(ValueError):
+                lab.parse(p, "vsweep")
+
+    def test_independent_features(self):
+        r = dict(w=64, h=64, words=80, tex=1, gap=5, tail=6)
+        pred = lab.straight(r)
+        self.assertEqual(pred, lab.straight(dict(r, qpu_valid_cycles=1, icache_misses=777)))
+        self.assertEqual(pred["qpu_valid_cycles"], pred["groups"]*320)
+        self.assertEqual(pred["qpu_tmu_wait_cycles"], pred["groups"]*64)
+        row = dict(pred, app="cat", gl=1, frame=1, role="test", index=1,
+                   qpu_fragment_cycles=100, qpu_fragment_cycles_hw=102)
+        other = dict(row, qpu_fragment_cycles_hw=123)
+        a,b = lab.evaluate([row,other], learn.PRIOR)
+        self.assertEqual(a["learned"], b["learned"])
+        self.assertNotEqual(a["actual"], b["actual"])
+        self.assertEqual(list(lab.evaluate([dict(row, frame=0)], learn.PRIOR)), [])
+
+    def test_source_weight(self):
+        row = dict(lab.straight(dict(w=64,h=64,words=64)), qpu_fragment_cycles_hw=100000)
+        single = learn.regress([row], "ridge", .01)
+        repeated = learn.regress([row]*10, "ridge", .01, lambda r: .1)
+        for k in single:
+            self.assertAlmostEqual(single[k], repeated[k])
 
 
 if __name__ == "__main__":

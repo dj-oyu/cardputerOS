@@ -2263,6 +2263,10 @@ webgltest rgba          # transparent canvas, face culling and two draws
 shcache stats           # CZ_FOX_BENCH, shader and native link cache usage
 shcache clear           # clear both RAM tiers
 shcache dump            # export /tmp/shcache.bin for tools/shcache.py
+qpulab sweep            # CZ_LAB_SWEEP, 30 compute jobs with varying input and code size
+v3dlab sweep            # also CZ_V3D_STALL_BENCH, 26 scenes at two phases and sizes
+fxsweep 0 6000 > /tmp/fxlab.txt  # same flags, deterministic FX counters
+qtrain                  # same flags, long fullscreen programs for QPU replay
 qreplay start           # CZ_QPU_REPLAY only, record fullscreen code and uniforms in RAM
 qreplay dump            # stop and save /tmp/qreplay.bin for local performance analysis
 shcache pack-on         # CZ_SHADER_PACK, enable built-in entries and clear RAM

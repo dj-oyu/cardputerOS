@@ -2797,6 +2797,23 @@ static int launch(const u32 *control, unsigned workers, unsigned rows, cz_v3d_pe
     return args[0] ? -CZ_ETIMEDOUT : 0;
 }
 
+#ifdef CZ_LAB_SWEEP
+/* Single worker, two uniform addresses, at most nine VPM rows. */
+int cz_vc_sweep_profiled(const u32 *control, cz_v3d_perf_t *p)
+{
+    if (!p || !control || ((uintptr_t)control & 15u)) return -CZ_EINVAL;
+    if (cz_v3d_busy() || !cz_vc_worker_limit(9)) return -CZ_EBUSY;
+    perf_saved_t saved;
+    int rc = perf_begin(p, &saved);
+    if (rc < 0) return rc;
+    vc_srq_ticket ticket;
+    rc = begin_group(&ticket, control, 2, false, 1, 5);
+    if (!rc) rc = cz_vc_group_finish(&ticket);
+    perf_end(p, &saved, !rc);
+    return rc;
+}
+#endif
+
 int cz_vc_launch_profiled(const u32 *control, cz_v3d_perf_t *p)
 {
     return launch(control,1,0,p);

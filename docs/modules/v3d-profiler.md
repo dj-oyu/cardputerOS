@@ -211,3 +211,57 @@ code IDs and predictors to show remaining variation. costs.json is a
 full training fit for inspection, separate from the held-out estimates.
 These are effective coefficients. Correlated inputs and partial latency
 overlap prevent interpreting them as physical latencies.
+
+### Calibration from lab workloads
+
+Build the replay configuration above with CZ_LAB_SWEEP, CZ_V3D_STALL_BENCH,
+CZ_QPU_REPLAY, CZ_SHADER_PACK, CZ_AVATAR_CAT_BENCH and CZ_FOX_BENCH.
+Use an idle device and a fresh local directory. Stop on a failed batch.
+Save the training capture before starting another replay.
+
+```sh
+d=build/lsweep
+mkdir -p "$d"
+python3 tools/czterm.py --timeout 120 batch -f tests/device/lab_sweep.czb --out "$d/lab_sweep"
+python3 tools/czterm.py --timeout 90 get /tmp/qreplay.bin "$d/train.bin"
+python3 tools/czterm.py --timeout 120 batch -f tests/device/fx_sweep.czb --out "$d/fx_sweep"
+python3 tools/czterm.py --timeout 90 get /tmp/fxlab.txt "$d/fx_sweep/data.txt"
+python3 tools/czterm.py --timeout 180 batch -f tests/device/qreplay_reverse.czb --out "$d/qreplay_reverse"
+python3 tools/czterm.py --timeout 90 get /tmp/qreplay.bin "$d/test.bin"
+cc -std=c11 -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+"$d/replay" "$d/train.bin" > "$d/predicted.csv"
+"$d/replay" "$d/test.bin" > "$d/test.csv"
+python3 tools/qpu_compare.py "$d/qreplay_reverse/log.txt" "$d/test.csv" --out "$d/validation"
+python3 tools/lab_model.py "$d"
+```
+
+The 120 single-worker jobs check event 16 against issued words and the
+paired 32-word delta. Launch time includes queue and completion overhead.
+Keep all 104 scene draws in v3d.csv. Only the 20 fullscreen draws have
+known coverage for this model. The remaining 84 need a raster coverage
+model for clipping, depth rejection and overdraw.
+
+The FX generator shares keys and uniforms with the host oracle. The device
+draws interpolated vertices and a fixed texture, so the host's per-lane
+colour checks are separate. Redirect the complete output to RAM before
+USB transfer. The 120 qtrain draws vary four effects, ten padding lengths,
+six TMU schedules and two target sizes. Their pixels are incidental.
+The 60 code streams exercise the instruction cache beyond the short FX cases.
+
+Fit nonnegative ridge regression to relative event 15 residuals with
+equal total weight per family (fullscreen, random, extended). Short
+straight-line shaders use estimated coverage, cold fetch counts, last
+texture gap and a proxy for scoreboard occupancy from the shader tail.
+Extended and application programs use simulated events. The original
+simulator assumptions, including TMU latency and quad order, predate
+this experiment and were informed by the avatars. No avatar counters
+enter the new coefficient fit. scores.csv gives steady per-pass WAPE
+and signed bias in percent. Neither measures frame time. The offline
+model.json is experimental and does not change JIT decisions.
+
+[Mesa's VC4 trace testing notes](https://docs.mesa3d.org/drivers/vc4.html#trace-testing)
+explain why a shader-only corpus misses state-dependent code. Keep the
+FX state and real draw traces alongside the synthetic length sweep.
+The shape and dispatch examples in the 2019 IIJ seminar on VideoCore
+(pp. 23–25) also motivate testing target sizes and separating dispatch
+overhead from shader costs.

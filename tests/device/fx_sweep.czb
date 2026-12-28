@@ -1,0 +1,2 @@
+version
+fxsweep 0 6000 > /tmp/fxlab.txt

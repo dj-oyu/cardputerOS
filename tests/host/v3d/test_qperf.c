@@ -4,6 +4,32 @@
 #include "v3d_shaders.h"
 #include "v3d_rt_heavy_shader.h"
 #include "qpu_sim.h"
+#include "v3d_user_shader.h"
+#include "../../../apps/v3d_lab/training.h"
+
+static void black(void *ctx, const float *s, const float *t, const u32 *desc, u32 *out)
+{
+    (void)ctx; (void)s; (void)t; (void)desc;
+    memset(out, 0, 16*sizeof(*out));
+}
+
+static void training(void)
+{
+    static u64 code[CZ_V3D_USER_MAX_WORDS];
+    const u32 inputs[17] = { v3d_f32_bits(.25f) };
+    for (u32 i = 0; i < 4; i++) {
+        qsim_t q = {.code = code, .unif = inputs, .unif_words = 1, .tmu = black};
+        q.words = v3d_fs_fx_build(code, i);
+        assert(!qsim_run(&q, 4096));
+        u32 pixel = q.color[0];
+        q.words = training_code(code, i, 3200, 8, 24);
+        q.unif_words = 17;
+        assert(q.words && !v3d_user_check(code, q.words, 1, 8));
+        qperf_t p = { .tmu_latency = 84 };
+        assert(!qsim_run_perf(&q, 4096, &p));
+        assert(p.tmu_quads == 32 && !p.tmu_wait && q.color[0] == pixel);
+    }
+}
 
 static void control_flow(void)
 {
@@ -73,6 +99,7 @@ static void texture_fifo(void)
 
 int main(void)
 {
+    training();
     control_flow();
     cache_and_issue();
     texture_fifo();

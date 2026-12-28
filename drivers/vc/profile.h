@@ -23,4 +23,7 @@ static inline unsigned cz_perf_source(unsigned group, unsigned slot)
 void cz_perf_events(cz_tty_t *tty);
 void cz_perf_report(cz_tty_t *tty, const cz_v3d_perf_t *p);
 int cz_v3d_submit_profiled(cz_v3d_frame_t *frame, cz_v3d_stats_t *stats, cz_v3d_perf_t *p);
+#ifdef CZ_LAB_SWEEP
+int cz_vc_sweep_profiled(const u32 *control, cz_v3d_perf_t *p);
+#endif
 int cz_vc_launch_profiled(const u32 *control, cz_v3d_perf_t *p);
