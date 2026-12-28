@@ -4,6 +4,7 @@
 #include "shader_native.h"
 #include "../../drivers/vc/v3d_vs_shader.h"
 #include <cz/mem.h>
+#include <cz/v3d.h>
 #include <string.h>
 
 enum { ATTRS = 8, VARYINGS = 8, MAX_VALUES = 4096 };
@@ -211,6 +212,19 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
     return true;
 }
 
+/* The common scheduler preserves the VPM and uniform FIFOs and the
+ * SFU latencies. It may expand a stream to V3D_QS_MAX_WORDS, larger than
+ * the linked shader record. Never schedule into the record directly. */
+static void pack_vertex(sl_native_code_t *out, u64 *scratch)
+{
+    memcpy(scratch, out->code, out->words * sizeof(*scratch));
+    u32 packed = cz_v3d_pack(scratch, out->words);
+    if (packed && packed < out->words) {
+        memcpy(out->code, scratch, packed * sizeof(*scratch));
+        out->words = packed;
+    }
+}
+
 static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
 {
     if (!p || !s || !out || !s->vertex || s->attr_slots > ATTRS ||
@@ -222,7 +236,16 @@ static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bo
     cz_free(v);
     out->sprites = sprites;
     out->attribute_words = sprites ? ATTRS : (s->attr_slots ? s->attr_slots : 1);
-    if (ok) out->vary = s->vary_slots + (sprites ? 2 : 0);
+    if (ok) {
+        out->vary = s->vary_slots + (sprites ? 2 : 0);
+        _Static_assert(SL_NATIVE_WORDS <= V3D_QS_MAX_WORDS, "vertex scratch capacity");
+        u64 *scratch = cz_malloc(V3D_QS_MAX_WORDS * sizeof(*scratch));
+        if (scratch) {
+            pack_vertex(&out->cs, scratch);
+            pack_vertex(&out->vs, scratch);
+            cz_free(scratch);
+        }
+    }
     return ok;
 }
 

@@ -170,6 +170,12 @@ skin 2. All captures are 304 by 108 RGB565 little-endian in RAM.
 
 ## Native triangle link cache
 
+Before caching, the compiler schedules the coordinate and vertex programs
+separately in scratch space sized for the full scheduler output. Only
+shorter results replace the original code. The original program remains
+usable if scratch allocation or scheduling fails. The 16-lane simulation
+in tests/host/vsnative uses the real scheduler for both programs.
+
 The kernel caches up to 16 successful coordinate, vertex and fragment
 program sets in 512 KiB. Both stage sources and the varying map must
 match. Replaced but uncompiled sources bypass this cache. Each live

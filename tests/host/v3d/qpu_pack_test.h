@@ -42,6 +42,28 @@ static const char *qpt_compare(const u64 *raw, u32 nraw, const u64 *packed, u32 
 
 static void test_pack_shaders(void)
 {
+    {
+        u64 pair[16];
+        qpu_asm_t emit = {pair, 0, 16, -1, -1, 0};
+        qpu_asm_t *a = &emit;
+        /* The first copy reserves ADD. The only possible pair needs it
+         * to change to V8MIN while keeping its original destination. */
+        QX_MOV(QR_R0, QR_R1);
+        QX_A(FADD, QR_R2, QR_R3, QR_R3);
+        u32 packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed == 1 && ((pair[0] >> 29) & 7u) == QPU_OP_MUL_V8MIN &&
+              ((pair[0] >> 24) & 31u) == QPU_OP_ADD_FADD, "reconsider copy on first pipe");
+
+        /* Raise the flag setter ahead of an independent three-add chain.
+         * One add settles the flags, two execute in delay slots. */
+        a->n = 0;
+        for (int i = 0; i < 3; i++) QX_A(FADD, QR_R0, QR_R0, QR_R1);
+        QX_FLAGS(SUB, QR_R2, QR_R3);
+        qx_branch_fwd(a, QPU_BR_ALL_ZS);
+        packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed == 6 && pair[2] >> 60 == 15u && !qs_is_nop(pair[3]) &&
+              !qs_is_nop(pair[4]), "use independent work to fill conditional delay slots");
+    }
     static u64 raw[V3D_QS_MAX_WORDS], code[V3D_QS_MAX_WORDS];
     static const char *const name[6] = { "gouraud", "panel", "coordinate", "vertex lit", "vertex", "raytracer" };
     static const u32 limit[6] = { 12u, 30u, 38u, 68u, 42u, 341u };   /* not to get worse */

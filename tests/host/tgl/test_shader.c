@@ -774,6 +774,28 @@ static void tidy(void)
         /* the same in both branches, and in every round */
         { "void main() { float x = gl_FragCoord.x, s = 0.; for (int i = 0; i < 100; i++) { s += sqrt(x) * exp(x * .01) * sin(float(i) + s); if (s > 9.) s = exp(x * .01); } gl_FragColor = vec4(s); }", 0, 0, 3200 },
     };
+    /* Moving one subtraction consumes a single-use uniform without
+     * adding FIFO traffic. The other operand is also used per pixel. */
+    {
+        tgl_error_t err;
+        sl_prog_t *p = build("uniform vec2 u; void main(){gl_FragColor="
+                             "vec4((u.x-u.y)*gl_FragCoord.x+u.y);}", &err);
+        CHECK(p && p->nown == 1 && p->inputs == 2 && p->npre == 1,
+              "single-use uniform: %s", err.msg);
+        if (p && p->inputs == 2 && p->nown == 1 && p->npre == 1) {
+            const tgl_cell_t a = {.f = 1.f}, b = {.f = .2f};
+            const u32 u[] = {a.u, b.u};
+            u32 in[2];
+            for (sl_like_v3d = 0; sl_like_v3d <= 1; ++sl_like_v3d) {
+                sl_inputs(p, u, 0, 0, NULL, 1, 1, in);
+                const tgl_cell_t expected = {.f = sl_like_v3d ?
+                    sl_chop((double)a.f - b.f) : a.f - b.f};
+                CHECK(in[0] == b.u && in[1] == expected.u, "uniform rounding %d", sl_like_v3d);
+            }
+            sl_like_v3d = 0;
+        }
+        sl_free(p);
+    }
     for (u32 i = 0; i < CZ_ARRAY_SIZE(t); i++) {
         tgl_error_t err;
         sl_prog_t *p = build(t[i].src, &err);

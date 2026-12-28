@@ -12,6 +12,9 @@
 #include <cz/mem.h>
 #include <string.h>
 #include "shader.h"
+#if !__STDC_HOSTED__ && !defined(CZ_USER_LIB)
+#include <cz/board.h>
+#endif
 
 enum { DEEP = 64, MAX_PRE = 512, MAX_OWN = 48, NONE = -1 };
 
@@ -91,6 +94,7 @@ bool sl_sweep(sl_ins_t *ins, i32 *count, i32 nv)
 typedef struct {
     i32 rep;                        /* of the frame's values: the first equal one */
     i32 last;                       /* where it is written last                */
+    u32 uses;
     u32 cone;                       /* operations behind it                    */
     u64 gain;
     i16 pre;                        /* its place in p->pre, or NONE            */
@@ -156,6 +160,7 @@ static i32 frame_values(sl_prog_t *p, val_t *v, i32 *at, i32 most, sl_ins_t *to)
         const sl_ins_t *s = &p->raw[i];
         i32 r[3];
         const int m = sl_reads(s, r);
+        for (int j = 0; j < m; ++j) if (r[j] >= 0) ++v[r[j]].uses;
         if (s->op == SL_LOOP) { stack[d++] = w; w = CZ_MIN(w * (u64)s->c, 1u << 20); }
         if (s->d < 0 || !v[s->d].frame)
             for (int j = 0; j < m; j++) if (r[j] >= 0 && v[r[j]].cone && v[r[j]].frame) v[v[r[j]].rep].gain += w * v[r[j]].cone;
@@ -176,6 +181,25 @@ static i32 frame_values(sl_prog_t *p, val_t *v, i32 *at, i32 most, sl_ins_t *to)
         p->own[p->nown] = (u16)precede(p, v, at, best);
         v[best].own = 2;
         to[out++] = (sl_ins_t){ .op = SL_UNIF, .d = best, .a = SL_U_OWN + (i32)p->nown++ };
+    }
+    /* A one-op transform falls below the usual threshold. If it consumes
+     * the last use of a uniform, the new result replaces that FIFO word
+     * rather than increasing the live input set. Keep the original QPU
+     * rounding on these extra operations, even if another pre expression
+     * uses an ordinary CPU-rounded copy of the same intermediate. */
+    for (i32 k = 0; k < nf && (i32)p->nown < CZ_MIN(most, MAX_OWN) && p->npre < MAX_PRE; ++k) {
+        const sl_ins_t *s = &p->raw[f[k]];
+        val_t *q = &v[s->d];
+        if (q->own || !q->gain || q->cone != 1 ||
+            (s->op != SL_FADD && s->op != SL_FSUB && s->op != SL_FMUL)) continue;
+        if ((s->a < 0 || v[s->a].uses != 1) && (s->b < 0 || v[s->b].uses != 1)) continue;
+        /* A cone of one has only literal and SL_UNIF operands. */
+        const i32 x = s->a < 0 ? s->a : SL_PRE_INPUT + p->raw[at[s->a]].a;
+        const i32 y = s->b < 0 ? s->b : SL_PRE_INPUT + p->raw[at[s->b]].a;
+        p->own[p->nown] = (u16)p->npre;
+        p->pre[p->npre++] = (sl_ins_t){ .op = s->op, .closed = 1, .a = x, .b = y };
+        q->own = 2;
+        to[out++] = (sl_ins_t){ .op = SL_UNIF, .d = s->d, .a = SL_U_OWN + (i32)p->nown++ };
     }
     for (; i < n; i++) {
         sl_ins_t s = p->raw[i];
@@ -283,13 +307,35 @@ bool sl_tidy(sl_prog_t *p, i32 frame, bool loops)
     return n >= 0;
 }
 
+/* Match the measured VC4 arithmetic used by the shader simulator. Only
+ * newly moved add/sub/mul operations (closed in pre[]) take this path. */
+static u32 frame_alu(const sl_ins_t *s, u32 x, u32 y)
+{
+#if defined(CZ_SELFTEST_TGL)
+    bool vc4 = sl_like_v3d == 1 || sl_like_v3d == 2;
+#elif !__STDC_HOSTED__ && !defined(CZ_USER_LIB)
+    bool vc4 = !cz_is_emulated();
+#else
+    bool vc4 = false;
+#endif
+    if (!s->closed || !vc4) return sl_alu(s->op, x, y);
+    const tgl_cell_t a = { .u = x }, b = { .u = y };
+    if (s->op == SL_FMUL && (!a.f || !b.f)) return 0;
+    const double exact = s->op == SL_FMUL ? (double)a.f * b.f :
+                         s->op == SL_FSUB ? (double)a.f - b.f : (double)a.f + b.f;
+    tgl_cell_t result = { .f = (float)exact };
+    if ((exact > 0 ? result.f > exact : result.f < exact) &&
+        (result.u & 0x7fffffffu) < 0x7f800000u) --result.u;
+    return (result.u & 0x7f800000u) ? result.u : 0;
+}
+
 void sl_inputs(const sl_prog_t *p, const u32 *u, float t, u32 frame, const sl_bind_t *bind, int w, int h, u32 *in)
 {
     u32 x[MAX_PRE];
     #define GET(r) ((r) < 0 ? p->k[~(r)] : (r) >= SL_PRE_INPUT ? sl_input((u32)((r) - SL_PRE_INPUT), u, t, frame, bind, w, h) : x[r])
     for (u32 i = 0; i < p->npre; i++) {
         const sl_ins_t *s = &p->pre[i];
-        x[i] = s->op == SL_SEL ? sl_cond(s->cc, GET(s->a)) ? GET(s->b) : GET(s->c) : sl_alu(s->op, GET(s->a), GET(s->b));
+        x[i] = s->op == SL_SEL ? sl_cond(s->cc, GET(s->a)) ? GET(s->b) : GET(s->c) : frame_alu(s, GET(s->a), GET(s->b));
     }
     for (u32 i = 0; i < p->inputs; i++) {
         const u32 id = p->input[i];

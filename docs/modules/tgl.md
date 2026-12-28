@@ -403,6 +403,23 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
 * `tests/device/tinygl.czb`: the three examples and `v3dbench.c` on the V3D of the real device (runs 56 and 58).
   The V3D and QPU percentages have not been checked against another measurement.
 
+## Reproducible shader generation
+
+Nested arithmetic and select emitters build their rightmost operand first.
+This fixes instruction numbering and constant order without reassociating
+the shader's arithmetic. The pack writer zeros the IR alignment byte.
+Run `sh tests/host/shcache/compilers.sh` with GCC and Clang installed to
+compare the entire ZClaw table and compressed payload. The generated
+assembly records the payload digest so incremental builds reassemble it
+when the bytes referenced by .incbin change.
+
+After selecting the usual per-frame expressions, a single add, subtract or
+multiply can replace a single-use uniform when there is space in the
+preparation and input tables. These extra entries use the closed flag in
+the pre array to request VC4-style truncation on hardware. The software
+renderer keeps its ordinary arithmetic. The shader host suite checks
+both modes and the resulting uniform count.
+
 ## Compiled shader cache
 
 The kernel keeps an in-memory LRU of up to 32 successful compilations and

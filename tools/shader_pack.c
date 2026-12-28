@@ -2,6 +2,7 @@
  * The image is private to one build and never accepted from the filesystem. */
 #include "shader_stage.h"
 #include "v3d_qpu_sched.h"
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,19 @@ u32 cz_v3d_pack(u64 *code, u32 words) { return v3d_qpu_pack_program(code, words)
 static void write_bytes(const void *ptr, size_t bytes)
 {
     if (bytes && fwrite(ptr, 1, bytes, stdout) != bytes) exit(1);
+}
+
+/* Native IR contains one alignment byte. It must not carry compiler
+ * scratch data into a reproducible kernel image. */
+static void write_ir(const sl_ins_t *ins, size_t count)
+{
+    _Static_assert(sizeof(sl_ins_t) == 20 && offsetof(sl_ins_t, d) == 4, "IR record");
+    for (size_t i = 0; i < count; ++i) {
+        unsigned char bytes[sizeof(*ins)];
+        memcpy(bytes, ins + i, sizeof(bytes));
+        bytes[3] = 0;
+        write_bytes(bytes, sizeof(bytes));
+    }
 }
 
 int main(int argc, char **argv)
@@ -34,9 +48,9 @@ int main(int argc, char **argv)
     write_bytes(&header, sizeof(header));
     if (kind) write_bytes(&layout, sizeof(layout));
 #define WRITE(field, count) write_bytes(p->field, p->count * sizeof(*p->field))
-    WRITE(raw, nraw);
-    WRITE(ins, n);
-    WRITE(pre, npre);
+    write_ir(p->raw, p->nraw);
+    write_ir(p->ins, p->n);
+    write_ir(p->pre, p->npre);
     WRITE(k, nk);
     WRITE(code, words);
     WRITE(plain, plain_words);

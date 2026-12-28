@@ -3,8 +3,12 @@
 #include "shader_native.h"
 #include "shader_eval.h"
 #include "../v3d/qpu_sim.h"
+#include "v3d_qpu_sched.h"
 #include <assert.h>
 #include <stdlib.h>
+
+/* Replace the weak no-op in the host shim with the actual VC4 scheduler. */
+u32 cz_v3d_pack(u64 *code, u32 n) { return v3d_qpu_pack_program(code, n); }
 
 static u32 bits(float f)
 {
@@ -33,6 +37,16 @@ static void exercise(const char *src)
     sl_eval_t arg = {.uniforms = u, .scratch = calloc(p->nv + 1, sizeof(u32))};
     for (int cs = 0; cs <= 1; cs++) {
         sl_native_code_t *stage = cs ? &native.cs : &native.vs;
+        if (strstr(src, "uniform vec2 scale;")) {
+            u32 dual = 0;
+            for (u32 j = 0; j < stage->words; ++j) {
+                u64 w = stage->code[j];
+                if ((w >> 60) < 14 && ((w >> 24) & 31) && ((w >> 29) & 7) &&
+                    ((w >> 49) & 7) && ((w >> 46) & 7)) ++dual;
+            }
+            printf("cat %s: %u words, %u dual issues\n", cs ? "CS" : "VS", stage->words, dual);
+            assert(dual && stage->words < (cs ? 50u : 51u));
+        }
         u32 stream[SL_NATIVE_INPUTS] = {0};
         for (u32 i = 0; i < stage->count; i++) {
             u32 t = stage->input[i];

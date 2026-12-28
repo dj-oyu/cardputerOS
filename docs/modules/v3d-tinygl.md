@@ -199,6 +199,11 @@ ELF apps can also import the programmable API from libcz. The classic hardware p
   constants become small immediates, and what came before a branch goes into its empty delay slots. The
   rules are the reference guide's "Summary of Instruction Restrictions"; TLB accesses stay at the end,
   so the scoreboard is held briefly, and depth stays two instructions before the program end.
+  When the second operation cannot fit, the scheduler can also reconsider
+  the first operation's copy pipe or uniform/varying read port. It does not
+  reverse dependencies. Before a conditional branch the priority of a flag
+  write includes the settling cycle, branch and three delay slots. Independent
+  instructions may then fill the tail under the same hazard checks.
   | shader | before | now |
   |---|---|---|
   | triangle (Gouraud) | 17 | 12 |

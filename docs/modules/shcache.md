@@ -109,3 +109,15 @@ zero, d, a, b and c. Then come nk u32 constants, words u64 primary words
 and plain_words u64 screen words. No alignment padding occurs between
 records. The IR digest includes counts, compiler metadata, all three
 instruction arrays and the constants. It excludes lengths of native code.
+
+## Repeated cat measurements
+
+Run `python3 tools/catbench_compare.py batch build/series.czb` once.
+On each build run `python3 tools/czterm.py batch -f build/series.czb --out build/before`
+and change the second output directory to build/after. Use the same
+diagnostic flags, meshes and shaders for both. Compare using
+`python3 tools/catbench_compare.py compare build/before/log.txt build/after/log.txt --csv build/times.csv`.
+The first triplet primes the caches. The remaining 12 triplets exclude
+the per-skin warmup and frame zero in each scene. Read the two execution
+orders and direct timings alongside the pooled median. The median of
+paired ratios can differ substantially from the ratio of medians.

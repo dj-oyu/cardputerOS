@@ -497,13 +497,29 @@ static inline i32 qs_place(qs_state_t *S, int rule)
         for (;;) {
             i32 pick = -1;
             qs_op_t v, pv;
+            bool reverse = false;
             for (u32 i = first; i < n; i++) {
                 if (S->at[i] >= 0 || S->left[i] || S->when[i] > t)
                     continue;
                 if (pick >= 0 && (rule || S->height[i] <= S->height[pick]))
                     continue;
-                if (!qs_fits_any(s, &S->op[i], &v))
-                    continue;
+                bool swap = false;
+                if (!qs_fits_any(s, &S->op[i], &v)) {
+                    /* The first op committed to a pipe and a read port
+                     * before its partner was known. Try its alternate
+                     * encodings too, without changing dependency order. */
+                    if (s->whole || s->used[0] == s->used[1] || S->op[i].kind == QS_LDI)
+                        continue;
+                    const qs_op_t *first_op = &s->op[s->used[1]];
+                    if (!first_op->mov && !qs_has(&first_op->rd, QS_UNIF) &&
+                        !qs_has(&first_op->rd, QS_VARY)) continue;
+                    qs_slot_t tmp;
+                    qs_slot_clear(&tmp);
+                    qs_put(&tmp, &S->op[i]);
+                    if (!qs_fits_any(&tmp, first_op, &v)) continue;
+                    swap = true;
+                }
+                reverse = swap;
                 pick = (i32)i;
                 pv = v;
                 if (rule)
@@ -511,6 +527,10 @@ static inline i32 qs_place(qs_state_t *S, int rule)
             }
             if (pick < 0)
                 break;
+            if (reverse) {
+                qs_slot_clear(s);
+                qs_put(s, &S->op[pick]);
+            }
             qs_put(s, &pv);
             S->at[pick] = t;
             end = t + 1;
@@ -525,7 +545,7 @@ static inline i32 qs_place(qs_state_t *S, int rule)
                 if (t + d > S->when[j])
                     S->when[j] = t + d;
             }
-            if (s->whole)
+            if (s->whole || (s->used[0] && s->used[1]))
                 break;
         }
     }
@@ -533,7 +553,7 @@ static inline i32 qs_place(qs_state_t *S, int rule)
 }
 
 /* Pack the collected run and make it part of the program. */
-static inline bool qs_flush(qs_state_t *S)
+static inline bool qs_flush(qs_state_t *S, bool conditional)
 {
     const u32 n = S->n;
     if (n == 0u)
@@ -543,7 +563,10 @@ static inline bool qs_flush(qs_state_t *S)
         S->start[i] = qs_earliest(S, &S->op[i], (i32)S->floor);
     }
     for (u32 i = n; i-- > 0u;) {
-        S->height[i] = 1;
+        /* Count the flag settling cycle, branch and three delay slots
+         * on the critical path to a conditional exit. Encourage independent
+         * work to land after the flag producer instead of before it. */
+        S->height[i] = conditional && qs_has(&S->op[i].wr, QS_FLAGS) ? 6 : 1;
         for (u32 j = i + 1u; j < n; j++) {
             const i32 d = qs_edge(&S->op[i], &S->op[j]);
             if (d < 0)
@@ -617,7 +640,7 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         const u64 w = code[i];
         const u32 sig = (u32)(w >> 60);
         if (S.leader[i]) {
-            if (fixed_left || sbwait || !qs_flush(&S))
+            if (fixed_left || sbwait || !qs_flush(&S, false))
                 return 0u;
             S.new_at[i] = S.floor = S.len;
         }
@@ -641,7 +664,8 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         }
 
         /* in place: after everything before it, nothing passes it */
-        if (sbwait || !qs_flush(&S))
+        const bool cond = sig == 15u && ((w >> 52) & 15u) != 15u;
+        if (sbwait || !qs_flush(&S, cond))
             return 0u;
         qs_op_t f;
         memset(&f, 0, sizeof(f));
@@ -650,7 +674,6 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         if (sig == 15u) {
             /* the flags settle for one instruction before the branch reads them */
             i32 lo = (i32)S.floor;
-            const bool cond = ((w >> 52) & 15u) != 15u;
             if (cond && S.lastw[QS_FLAGS] + 2 > lo) lo = S.lastw[QS_FLAGS] + 2;
             if (lo > t) t = lo;
             /* the last instructions of the run go into empty delay slots */
@@ -698,7 +721,7 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         else if (sig == 15u) fixed_left = 3u;
         else if (sig == QPU_SIG_PROG_END) fixed_left = 2u;
     }
-    if (sbwait || !qs_flush(&S) || S.len > V3D_QS_MAX_WORDS)
+    if (sbwait || !qs_flush(&S, false) || S.len > V3D_QS_MAX_WORDS)
         return 0u;
     if (S.leader[words])
         S.new_at[words] = S.len;

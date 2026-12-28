@@ -1,6 +1,7 @@
 """Build immutable shader entries for -D CZ_SHADER_PACK. Only repository
 sources are compiled. Neither diagnostic dumps nor SD files are inputs."""
 import ast
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -70,8 +71,11 @@ static const struct { u32 kind, offset, length, packed, size; } sl_index[] = {
     header += "".join("    {%d,%d,%d,%d,%d},\n" % row for row in table) + "};\n"
     blob = out / "shaders.bin"
     asm = out / "shader_blob.S"
+    # The preprocessor dependency file cannot see assembler .incbin inputs.
+    # Change the assembly source even for a same-sized change in QPU words.
+    stamp = "/* " + hashlib.sha256(data).hexdigest() + " */\n"
     for path, content in [(blob, data), (out / "shader_index.h", header.encode()),
-                          (asm, ('.section .rodata\n.global sl_blob\nsl_blob:\n.incbin "' +
+                          (asm, (stamp + '.section .rodata\n.global sl_blob\nsl_blob:\n.incbin "' +
                                  blob.as_posix() + '"\n').encode())]:
         if not path.exists() or path.read_bytes() != content:
             path.write_bytes(content)

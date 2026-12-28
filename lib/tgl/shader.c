@@ -410,7 +410,7 @@ static i32 value(sl_t *c, u32 op, u32 cc, i32 x, i32 y, i32 z)
     return add(c, op, cc, c->nv++, x, y, z)->d;
 }
 
-static i32 op2(sl_t *c, u32 op, i32 x, i32 y)
+static i32 emit_binary(sl_t *c, u32 op, i32 x, i32 y)
 {
     if (x < 0 && y < 0) return kbits(c, sl_alu(op, bits(c, x), bits(c, y)));
     const bool swaps = op != SL_FSUB && op != SL_IADD;
@@ -427,21 +427,38 @@ static i32 op2(sl_t *c, u32 op, i32 x, i32 y)
     return value(c, op, 0, x, y, 0);
 }
 static i32 op1(sl_t *c, u32 op, i32 x) { return x < 0 ? kbits(c, sl_alu(op, bits(c, x), 0)) : value(c, op, 0, x, 0, 0); }
+/* Nested operands can both append instructions and intern constants. C call
+ * arguments have no fixed evaluation order. Sequence the right subtree
+ * first (the order used by the original x86 GCC pack builder), without
+ * changing operand positions or reassociating floating-point operations. */
+#define op2(ctx, op, lhs, rhs) __extension__ ({ \
+    const i32 ir_rhs = (rhs); \
+    const i32 ir_lhs = (lhs); \
+    emit_binary((ctx), (op), ir_lhs, ir_rhs); \
+})
 #define ADD(x, y) op2(c, SL_FADD, x, y)
 #define SUB(x, y) op2(c, SL_FSUB, x, y)
 #define MUL(x, y) op2(c, SL_FMUL, x, y)
 #define FMIN(x, y) op2(c, SL_FMIN, x, y)
 #define FMAX(x, y) op2(c, SL_FMAX, x, y)
-#define ABS(x) op2(c, SL_MAXABS, x, x)
+static i32 abs1(sl_t *c, i32 x) { return emit_binary(c, SL_MAXABS, x, x); }
+#define ABS(x) abs1(c, (x))
 #define KF(f) K(c, (float)(f))
 #define NEG(x) SUB(KF(0), x)
 
-static i32 sel(sl_t *c, u32 cc, i32 x, i32 y, i32 z)
+static i32 emit_select(sl_t *c, u32 cc, i32 x, i32 y, i32 z)
 {
     if (y == z) return y;
     if (x < 0) return sl_cond(cc, bits(c, x)) ? y : z;
     return value(c, SL_SEL, cc, x, y, z);
 }
+
+#define sel(ctx, cc, condition, yes, no) __extension__ ({ \
+    const i32 ir_no = (no); \
+    const i32 ir_yes = (yes); \
+    const i32 ir_test = (condition); \
+    emit_select((ctx), (cc), ir_test, ir_yes, ir_no); \
+})
 
 /* Masks: cc(x), or a value that is -1 or 0 (cc = ZC). */
 typedef struct { i32 x; u8 cc; } mask_t;
@@ -891,7 +908,10 @@ static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
     switch (f) {
     case F_SIN: return sin1(c, x, 0);
     case F_COS: return sin1(c, x, .25f);
-    case F_TAN: return div1(c, sin1(c, x, 0), sin1(c, x, .25f));
+    case F_TAN: {
+        const i32 cosine = sin1(c, x, .25f);
+        return div1(c, sin1(c, x, 0), cosine);
+    }
     case F_ASIN: return SUB(KF(1.57079633f), acos1(c, x));
     case F_ACOS: return acos1(c, x);
     case F_ATAN: return atan2_1(c, x, y);
@@ -915,7 +935,12 @@ static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
     case F_CLAMP: return FMIN(FMAX(x, y), z);
     case F_MIX: return ADD(x, MUL(SUB(y, x), z));
     case F_STEP: return sel(c, SL_NS, SUB(y, x), KF(0), KF(1));
-    case F_SMOOTH: { const i32 t = FMIN(FMAX(div1(c, SUB(z, x), SUB(y, x)), KF(0)), KF(1)); return MUL(MUL(t, t), SUB(KF(3), MUL(t, KF(2)))); }
+    case F_SMOOTH: {
+        const i32 one = KF(1), zero = KF(0);
+        const i32 width = SUB(y, x);
+        const i32 t = FMIN(FMAX(div1(c, SUB(z, x), width), zero), one);
+        return MUL(MUL(t, t), SUB(KF(3), MUL(t, KF(2))));
+    }
     case F_RADIANS: return MUL(x, KF(0.01745329252f));
     case F_DEGREES: return MUL(x, KF(57.295779513f));
     case F_TANH: {              /* 1 - 2 / (e^2x + 1), no further than +-12    */
