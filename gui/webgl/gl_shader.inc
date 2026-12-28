@@ -43,7 +43,7 @@ typedef struct {
 } sg_ir;
 typedef struct sg_shader {
     int stage, refs;
-    bool deleted, compiled, pending;
+    bool deleted, compiled, pending, source_current;
     struct sg_shader *next_job;
     const char *log;
     char *source;
@@ -392,6 +392,7 @@ void glShaderSource(unsigned id, int count, const char *const *src, const int *l
     sg_wait(s);
     cz_free(s->source);
     s->source = copy;
+    s->source_current = false;
 }
 
 #include "gl_stage.inc"
@@ -400,6 +401,7 @@ static void sg_compile(sg_shader *s)
 {
     if (s->stage != GL_COMPUTE_SHADER) {
         s->log = stage_compile(s);
+        s->source_current = !s->log;
         s->compiled = !s->log;
         return;
     }
@@ -636,6 +638,10 @@ static const char *sg_link(sg_program *p, sg_binary *b)
     return NULL;
 }
 
+#ifndef CZ_USER_LIB
+#include "gl_link_cache.inc"
+#endif
+
 void glLinkProgram(unsigned id)
 {
     sg_program *p = sg_prog(id);
@@ -653,11 +659,8 @@ void glLinkProgram(unsigned id)
     if (b->fs.stage && !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
         b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.point_coord) {
         sl_native_t *n = cz_calloc(1, sizeof(*n));
-        if (n && sl_native_vertex(b->vs.stage->program, &b->vs.stage->layout, n) &&
-            sl_native_fragment(b->fs.stage->program, &b->fs.stage->layout, b->from, n))
-            b->native = n;
-        else
-            cz_free(n);
+        if (n && sg_build_native(p, b, n)) b->native = n;
+        else cz_free(n);
     }
 #endif
     b->base = (++g_ctx->shader.serial & 0x7fffffu) * SG_LOCATIONS;

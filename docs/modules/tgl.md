@@ -402,3 +402,27 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
   15 of them are pixel for pixel what `softgpu.c` draws, the others differ from it in up to 61 pixels of 54,400.
 * `tests/device/tinygl.czb`: the three examples and `v3dbench.c` on the V3D of the real device (runs 56 and 58).
   The V3D and QPU percentages have not been checked against another measurement.
+
+## Compiled shader cache
+
+The kernel keeps an in-memory LRU of up to 32 successful compilations and
+4 MiB of entry payload, excluding allocator overhead. The key compares
+all source bytes, length and program kind (vertex stage, fragment stage,
+or complete screen-space QPU program). The background flag changes only
+where packing runs. The VM, native filters and fullscreen GL share that
+last kind. GL still links programs and charges the context for its own
+copy. Each caller owns independent arrays and state. Eviction leaves
+live programs intact. Allocation failure on lookup falls back to compilation.
+The RAM entries are lost on reboot. With `-D CZ_SHADER_PACK` the kernel
+also carries compressed, precompiled entries for the ZClaw assets. A RAM
+miss looks up the exact source and program kind in this read-only table.
+A match is inflated on demand and promoted into the ordinary LRU. A
+source edit, absent entry or failed allocation falls back to compilation.
+Executable data is never imported from diagnostic files. See
+[shader cache inspection](shcache.md) for the build and hardware checks.
+
+With CZ_FOX_BENCH, run `foxbench clear` once, then run the regular and
+reverse foxbench batches with separate log directories. Counters are
+cumulative across both paths until cleared. Keep priming logs separate
+when summarizing reuse with tools/foxbench.py. Its CSV phase `cold` means
+frame zero in a fresh VM even when compilation hits the cache.

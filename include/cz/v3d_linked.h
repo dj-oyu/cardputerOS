@@ -36,3 +36,10 @@ typedef struct {
     unsigned vertex_stride; /* bytes between vertices, zero defaults to 32 */
 } cz_v3d_linked_draw_t;
 int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *draw);
+#if defined(CZ_FOX_BENCH) && !defined(CZ_USER_LIB)
+/* Private diagnostics. Borrowed pointers expire on yield or cache reset. */
+unsigned cz__gl_linked_count(void);
+const sl_native_t *cz__gl_linked_get(unsigned i, const void **key, size_t *len);
+void cz__gl_linked_reset(void);
+void cz__gl_linked_stats(u32 *hits, u32 *misses, u32 *bytes);
+#endif

@@ -2188,6 +2188,41 @@ static void finish(sl_t *c, sl_prog_t *p)
     sl_lists(p);
 }
 
+#if (!__STDC_HOSTED__ && !defined(CZ_USER_LIB)) || defined(SL_CACHE_TEST)
+#define SL_CACHE
+#include "shader_cache.inc"
+#ifdef CZ_SHADER_PACK
+#include "shader_pack.inc"
+#endif
+
+static sl_prog_t *lookup_shader(const char *src, size_t len, sl_stage_t *stage)
+{
+#ifdef CZ_SHADER_PACK
+    sl_prog_t *p = reuse_shader(src, len, stage);
+    if (!p) p = unpack_shader(src, len, stage);
+    return p;
+#else
+    return reuse_shader(src, len, stage);
+#endif
+}
+#endif
+
+#ifndef CZ_USER_LIB
+sl_prog_t *sl_compile_qpu(const char *src, size_t len, tgl_error_t *err, bool background)
+{
+#ifdef SL_CACHE
+    sl_prog_t *cached = lookup_shader(src, len, NULL);
+    if (cached) { memset(err, 0, sizeof(*err)); return cached; }
+#endif
+    sl_prog_t *p = sl_compile(src, len, err);
+    if (p && !sl_qpu_build(p, err, background)) { sl_free(p); return NULL; }
+#ifdef SL_CACHE
+    save_shader(src, len, NULL, p);
+#endif
+    return p;
+}
+#endif
+
 sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err)
 {
     return sl_compile_stage(src, len, err, NULL);
@@ -2197,6 +2232,10 @@ sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_st
 {
     memset(err, 0, sizeof(*err));
     if (stage) {
+#ifdef SL_CACHE
+        sl_prog_t *cached = lookup_shader(src, len, stage);
+        if (cached) return cached;
+#endif
         const bool vertex = stage->vertex;
         memset(stage, 0, sizeof(*stage));
         stage->vertex = vertex;
@@ -2226,6 +2265,9 @@ sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_st
         }
     }
     if (c) { cz_free(c->raw); cz_free(c->tok); cz_free(c->ins); cz_free(c->save); cz_free(c); }
+#ifdef SL_CACHE
+    if (ok && stage) save_shader(src, len, stage, p);
+#endif
     if (ok) return p;
     sl_free(p);
     return NULL;

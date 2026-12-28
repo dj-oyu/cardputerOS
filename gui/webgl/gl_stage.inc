@@ -44,9 +44,9 @@ static const char *stage_compile(sg_shader *s)
     /* Compile a second, screen-space specialization from the same GLSL.
      * No varying inputs or discard are used by the benchmark. */
     if (owner->shader.fullscreen && !m->vertex) {
-        sl_prog_t *q = sl_compile(src, strlen(src), &err);
+        sl_prog_t *q = sl_compile_qpu(src, strlen(src), &err, false);
         stage->screen = q;
-        if (!q || !sl_qpu(q, &err)) {
+        if (!q) {
             strlcpy(s->diagnostic, err.msg, sizeof(s->diagnostic));
             return s->diagnostic;
         }

@@ -168,6 +168,16 @@ skin 2. All captures are 304 by 108 RGB565 little-endian in RAM.
 `/tmp/cat-pair.565` holds the direct and GL faces consecutively.
 `/tmp/cat-direct.565` and `/tmp/cat-gl.565` hold the composite frames.
 
+## Native triangle link cache
+
+The kernel caches up to 16 successful coordinate, vertex and fragment
+program sets in 512 KiB. Both stage sources and the varying map must
+match. Replaced but uncompiled sources bypass this cache. Each live
+context pays for its own copy under its existing payload budget. The
+shared copy has no owner pointer and may outlive the context. Point
+sprites and fullscreen QPU specializations use separate paths.
+See [shader cache inspection](shcache.md) for export and comparison.
+
 ## Spring River comparison
 
 The WebGL 1 module in `examples/zclaw/avatar/sketch/spring_webgl.js` takes

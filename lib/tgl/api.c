@@ -47,8 +47,7 @@ static void sl_job(void *arg)
     while (!c->closing && c->next < c->count) {
         const u32 n = c->next;
         sl_job_t *j = &c->jobs[n];
-        sl_prog_t *p = sl_compile(j->src, j->len, &j->err);
-        if (p && !sl_qpu_build(p, &j->err, j->background)) { sl_free(p); p = NULL; }
+        sl_prog_t *p = sl_compile_qpu(j->src, j->len, &j->err, j->background);
         if (p) { p->hash = j->hash; p->len = j->len; }
 #if !defined(CZ_FOX_BENCH) && !defined(CZ_FOX_GL)
         cz_free(j->src);

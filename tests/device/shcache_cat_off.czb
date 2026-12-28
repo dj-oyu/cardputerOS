@@ -1,0 +1,13 @@
+version
+shcache pack-off
+@expect shcache pack-off cleared
+catbench
+@expect catbench stage=0
+catbench scene
+@expect catbench scene stage=0
+catbench reverse
+@expect catbench scene stage=0
+shcache dump
+@expect shcache dump count=[1-9]
+@expect shcache pack hits=0\b
+@expect shcache linked hits=[1-9]

@@ -1,0 +1,9 @@
+version
+shcache pack-off
+catbench reverse
+@expect catbench scene stage=0
+shcache stats
+shcache pack-off
+foxbench 1320 reverse
+@expect foxbench failed=0
+shcache stats

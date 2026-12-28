@@ -145,6 +145,11 @@ static int foxbench(cz_tty_t *tty, int argc, char **argv)
     static const int times[] = {167,302,603,845,1122,1240,1264,1320,1375,1389,1410,1566,1717};
     static bool busy;
     if (busy || cz_is_emulated() || argc > 3 || (argc == 3 && strcmp(argv[2], "reverse"))) return 1;
+    if (argc == 2 && !strcmp(argv[1], "clear")) {
+        sl_cache_reset();
+        cz_tty_printf(tty, "foxbench cache cleared\n");
+        return 0;
+    }
     long value = -1;
     if (argc > 1 && strcmp(argv[1], "all")) {
         char *end;
@@ -160,9 +165,12 @@ static int foxbench(cz_tty_t *tty, int argc, char **argv)
         if (rc) ++failed;
         if (rc && rc != 6) break;
     }
+    u32 hits, misses, bytes;
+    sl_cache_stats(&hits, &misses, &bytes);
+    cz_tty_printf(tty, "shader cache hits=%u misses=%u bytes=%u\n", hits, misses, bytes);
     busy = false;
     cz_tty_printf(tty, "foxbench failed=%d\n", failed);
     return !!failed;
 }
-CZ_SHELL_CMD(foxbench, "foxbench [all|second] [reverse] - compare Spring River passes", foxbench);
+CZ_SHELL_CMD(foxbench, "foxbench [all|second|clear] [reverse] - compare Spring River passes", foxbench);
 #endif

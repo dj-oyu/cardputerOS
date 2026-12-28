@@ -173,9 +173,7 @@ struct tgl_filter {
 static void compile_filter(void *arg)
 {
     tgl_filter_t *f=arg;
-    sl_prog_t *p=sl_compile(f->source,f->length,f->error);
-    if(p && !sl_qpu(p,f->error)){sl_free(p);p=NULL;}
-    f->program=p;
+    f->program = sl_compile_qpu(f->source, f->length, f->error, false);
 }
 
 tgl_filter_t *tgl_filter_open(const char *source,size_t length,tgl_error_t *err)

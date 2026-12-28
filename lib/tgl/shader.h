@@ -70,6 +70,14 @@ typedef struct {
 #define SL_STACK (192u << 10)
 sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err);
 void sl_free(sl_prog_t *p);
+sl_prog_t *sl_compile_qpu(const char *src, size_t len, tgl_error_t *err, bool background);
+#if defined(CZ_FOX_BENCH) || defined(SL_CACHE_TEST)
+void sl_cache_reset(void);
+void sl_cache_stats(u32 *hit, u32 *miss, u32 *bytes);
+/* Diagnostic reads borrow these arrays only until the next yield. */
+u64 sl_cache_revision(void);
+const sl_prog_t *sl_cache_get(unsigned i, const char **src, size_t *len, u32 *kind);
+#endif
 /* false and err: too long, or more values at a time than there are registers. */
 enum { SL_ROUND_K = 5 };
 extern const float sl_round_k[SL_ROUND_K];     /* constants sl_qpu() needs in k[] when there are lookups */

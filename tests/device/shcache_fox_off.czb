@@ -1,0 +1,8 @@
+version
+shcache pack-off
+@expect shcache pack-off cleared
+foxbench all reverse
+@expect foxbench failed=0
+shcache dump
+@expect shcache dump count=[1-9]
+@expect shcache pack hits=0\b

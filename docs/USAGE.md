@@ -2260,6 +2260,12 @@ webgltest queries       # object lifetime, state, shader source and bool uniform
 webgltest stride        # compare 150x110 and 152x110 cube lifetimes and heap integrity
 webgltest resize        # 150x110 and 512x512, keeping GL objects and viewport
 webgltest rgba          # transparent canvas, face culling and two draws
+shcache stats           # CZ_FOX_BENCH, shader and native link cache usage
+shcache clear           # clear both RAM tiers
+shcache dump            # export /tmp/shcache.bin for tools/shcache.py
+shcache pack-on         # CZ_SHADER_PACK, enable built-in entries and clear RAM
+shcache pack-off        # CZ_SHADER_PACK, disable built-in entries and clear RAM
+foxbench clear           # CZ_FOX_BENCH only, clear the shared RAM shader cache and counters
 foxbench [all|second] [reverse] # CZ_FOX_BENCH only, compare Spring River passes on hardware
 catbench [scene|reverse] # CZ_AVATAR_CAT_BENCH only, compare ZClaw cat renderers on hardware
 webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering

@@ -152,11 +152,61 @@ static void loops(void)
     sl_free(p);
 }
 
+static void cache_test(void)
+{
+    const char *src = "void main(){gl_FragColor=vec4(.5);}";
+    sl_cache_reset();
+    tgl_error_t err;
+    sl_stage_t fs = {0}, copy = {0}, vs = {.vertex=true};
+    sl_prog_t *a = compile(src, &fs);
+    sl_prog_t *b = compile(src, &copy);
+    assert(!memcmp(&fs, &copy, sizeof(fs)) && a->raw != b->raw);
+    sl_free(a);
+    sl_free(b);
+    assert(!sl_compile_stage(src, strlen(src), &err, &vs));
+    assert(!sl_compile_stage(src, strlen(src), &err, &vs));
+    a = sl_compile_qpu(src, strlen(src), &err, false);
+    b = sl_compile_qpu(src, strlen(src), &err, true);
+    assert(a && b && a->words && a->words == b->words && a->code != b->code);
+    assert(!memcmp(a->code, b->code, a->words * sizeof(u64)));
+    u32 h, m, bytes;
+    sl_cache_stats(&h, &m, &bytes);
+    assert(h == 2 && m == 4 && bytes > 0);
+    for (int i = 0; i < 40; ++i) {
+        char text[96];
+        snprintf(text, sizeof(text), "void main(){gl_FragColor=vec4(.%02d);}", i);
+        sl_free(compile(text, &fs));
+    }
+    sl_free(compile(src, &fs));
+    sl_cache_stats(&h, &m, &bytes);
+    assert(h == 2 && m == 45 && bytes <= 4 * 1024 * 1024);
+    sl_cache_reset();
+    sl_cache_stats(&h, &m, &bytes);
+    assert(!h && !m && !bytes && !memcmp(a->code, b->code, a->words * sizeof(u64)));
+    sl_free(a);
+    sl_free(b);
+
+    /* A failed clone must free partial arrays and fall back to compilation. */
+    extern long shim_fail, shim_blocks;
+    long baseline = shim_blocks;
+    sl_free(compile(src, &fs));
+    long live = shim_blocks;
+    for (int i = 0; i < 4; ++i) {
+        shim_fail = i;
+        sl_free(compile(src, &fs));
+        assert(shim_fail == -1 && shim_blocks == live);
+    }
+    sl_cache_reset();
+    assert(shim_blocks == baseline);
+}
+
 int main(void)
 {
+    cache_test();
     stages();
     arrays();
     sprites();
     loops();
-    puts("WebGL stages: arithmetic, uniform and varying arrays, sprites, eight samplers, discard and loop OK");
+    sl_cache_reset();
+    puts("WebGL stages: cache, arithmetic, uniform and varying arrays, sprites, eight samplers, discard and loop OK");
 }
