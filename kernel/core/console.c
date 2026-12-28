@@ -195,11 +195,24 @@ static void rx_push(u8 c)
         rx_overruns++;
 }
 
+#ifdef CZ_MAP_SD_TRIAL
+/* Cap GNSS owns GPIO15 for the entire trial boot, including when Maps
+ * is closed. No received byte from this pin may reach the command line. */
+extern void cz_map_cap_rx_byte(u8 byte) __attribute__((weak));
+#endif
+
 static bool rx_poll_hw(void)
 {
     bool got = false;
     int c;
     while ((c = hw_rx_byte()) >= 0) {
+#ifdef CZ_MAP_SD_TRIAL
+        if (use_mini_uart) {
+            if (cz_map_cap_rx_byte)
+                cz_map_cap_rx_byte((u8)c);
+            continue;
+        }
+#endif
         rx_push((u8)c);
         got = true;
     }
@@ -312,7 +325,11 @@ void cz_console_init(void)
         mmio_write32(MU_MCR, 0);
         mmio_write32(MU_IIR, 0xC6);       /* clear FIFOs */
         mmio_write32(MU_BAUD, div);
+#ifdef CZ_MAP_SD_TRIAL
+        gpio_alt(14, 0);                  /* Input. Keep debug TX off the Cap. */
+#else
         gpio_alt(14, 2);                  /* ALT5 */
+#endif
         gpio_alt(15, 2);
         /* RX pull-up (as Linux uart1_pins: brcm,pull = <0 2>).  GPIO15 resets
          * with a pull-DOWN; with nothing attached to the console pad the
