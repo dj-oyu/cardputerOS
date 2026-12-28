@@ -6,13 +6,15 @@ use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeMap, collections::BTr
 use frontend::engine::api::core::compile::{ModuleCompileError, Parsed, ParsedKind, compile_module, front_compile_error};
 use frontend::engine::api::image::{DebugInfoMode, install_dynamic_compiler, publish_script};
 use oxide_core::host::{Host, Monotonic};
-use oxide_core::vm::compile::{CompileError, Compiler};
+use oxide_core::vm::compile::{CompileError, CompileRequest, Compiler};
 use oxide_core::vm::module::{ModuleHost, ModuleSource};
 use oxide_core::{ErrorKind, Throw, Value};
 
 unsafe extern "C" {
     fn web_js_host(op: i32, n: *const i32, s: *const u8, sn: usize, t: *const u8, tn: usize, out: *mut Reply);
     fn web_js_poll() -> i32;
+    fn web_js_no_eval() -> bool;
+    fn web_csp_eval(value: *const u8, n: usize) -> bool;
     fn web_js_body(n: *mut usize) -> *const u8;
     fn web_js_body_done();
     fn web_js_idle(ms: i32, event: *mut i32) -> i32;
@@ -114,6 +116,8 @@ struct Modules {
     count: usize,
     top: usize, // address of the stack where the thread began
     lost: bool,
+    no_eval: bool, // the page's Content-Security-Policy: no code from text
+    pass: bool,    // but the next one, which is not the page's doing
 }
 
 /// One page at a time, and one thread. The engine's hooks carry no data of ours.
@@ -317,6 +321,23 @@ const SOURCE: i32 = 168;
 static SOURCES: [&str; 4] = [include_str!("../web/intl.js"), include_str!(concat!(env!("OUT_DIR"), "/web-streams.js")),
                              include_str!("../web/ranges.js"), include_str!("../web/window.js")];
 
+/// The compiler of a page whose policy has no 'unsafe-eval': `eval()`, the constructors of functions and timers with a text
+/// come here. Such a text cannot be told from one of ours, so ours are announced (`pass`): a part of the built-in scripts,
+/// and `onclick="..."`, which is a matter of 'unsafe-inline'. A script's root gives its last value like that of `eval()`.
+fn guarded_compiler(compiler: &mut Compiler<'_>, request: &CompileRequest<'_>) -> Result<oxide_core::ObjectId, CompileError> {
+    if !core::mem::take(&mut modules().pass) {
+        return Err(CompileError::new(ErrorKind::Eval, "The Content-Security-Policy of this page does not allow code from text ('unsafe-eval')"));
+    }
+    let text = String::from_utf16_lossy(request.source);
+    Parsed::new(ParsedKind::Script, request.filename, text.as_bytes(), DebugInfoMode::Full)
+        .map_err(|e| front_compile_error(&e, text.as_bytes(), request.filename))?
+        .script(compiler, None)
+        .map_err(|e| CompileError::new(ErrorKind::Internal, e))
+}
+
+/// 0: a policy of the page, answers whether it is the one that forbids; 1: the next text is not the page's; 2: is it forbidden?
+const POLICY: i32 = 207;
+
 /// What page.js asks of this file instead of the host. None: not one of these.
 fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> Option<Result<Value, Throw>> {
     let m = modules();
@@ -344,7 +365,20 @@ fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> 
         LOST => return Some(Ok(Value::int32(m.lost as i32))),
         SOURCE => {
             let text = SOURCES.get(n[1] as usize).copied().unwrap_or("");
+            m.pass = m.no_eval;
             return Some(cx.new_string(text).map_err(|_| Throw(Value::UNDEFINED)));
+        }
+        POLICY => {
+            let mut now = m.no_eval;
+            match n[1] {
+                0 => {
+                    now = !m.no_eval && !unsafe { web_csp_eval(s.as_ptr(), s.len()) };
+                    m.no_eval |= now;
+                }
+                1 => m.pass = m.no_eval,
+                _ => {}
+            }
+            return Some(Ok(Value::int32(now as i32)));
         }
         RUN => {
             m.lost = false;
@@ -536,6 +570,11 @@ unsafe extern "C" fn oxide_page() -> i32 {
     rt.set_host(Box::new(Page));
     rt.set_track_rejections(true);
     install_dynamic_compiler(&mut rt);
+    let mut guarded = unsafe { web_js_no_eval() };
+    if guarded {
+        modules().no_eval = true;
+        rt.set_compiler(guarded_compiler);
+    }
     rt.set_module_host(ModuleHost { normalize, load: load_module });
     rt.backend_mode(1);
     let scripts = match timed(1, || crate::shell::page_scripts(&mut rt)) {
@@ -609,6 +648,11 @@ unsafe extern "C" fn oxide_page() -> i32 {
             None => event.map(Value::int32),
         };
         let answer = timed(8, || rt.call(rt.held(step), Value::UNDEFINED, &args));
+        if modules().no_eval && !guarded {
+            guarded = true; // page.js runs nothing between finding the policy and this
+            modules().pass = false;
+            rt.set_compiler(guarded_compiler);
+        }
         if let Some(h) = errors.pop_front() {
             rt.release(h); // the event waits for the next round
         } else {

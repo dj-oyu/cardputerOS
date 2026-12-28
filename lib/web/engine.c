@@ -127,6 +127,7 @@ i32 czweb_next(u32 *arg, size_t n)
             E.v.status = E.res.status;
             E.v.picture = E.res.picture;
             E.v.posted = E.res.posted;
+            E.v.no_eval = E.res.no_eval;
             E.v.title[0] = 0;
             web_load_page();
             E.v.loaded = true;
@@ -187,6 +188,8 @@ i32 czweb_take(u8 *out, size_t n)
     E.res.len = 0;
     return 0;
 }
+
+bool web_js_no_eval(void) { return E.v.no_eval; }        /* for page.rs */
 
 i32 czweb_about(u32 what, u8 *out, size_t n)
 {

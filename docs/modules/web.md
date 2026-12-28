@@ -38,6 +38,7 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `save.c`, `strips.c`, `blood/save.blood` | the page as a file: Markdown, JPEG |
 | `read.c` | a page read without a window: `cz_web_read()` (`include/cz/web.h`), `web read` |
 | `ask.c` | key A: a question to ZClaw about the page |
+| `csp.c` | Does a `Content-Security-Policy` allow `eval()`?; portable |
 | `plain.c` | Markdown shortened for a model; which addresses are private; portable |
 | `cache.c`, `cachefile.c` | HTTP cache: rules (portable), and its files on the card |
 | `imports.c` | finds the static imports of a module; portable |
@@ -231,7 +232,12 @@ longest stretch without a yield.
   and those in `Access-Control-Expose-Headers`, never `Set-Cookie`. Each hop of a redirect is judged like the first and gets the cookies, `Origin` and `Referer` of its
   own address. Other methods and headers are asked for first (preflight, not cached). `Authorization` does not follow to another origin.
   `Cookie`, `Host`, `Origin`, `Referer`, `Sec-*` and the like are refused, and so is `file:`, also for a page of the card. Classic scripts, style sheets and pictures load from anywhere, as in every browser, also from
-  devices in the home network. `Content-Security-Policy`, `integrity`, `X-Frame-Options` and the like are not looked at.
+  devices in the home network. `integrity`, `X-Frame-Options` and the like are not looked at.
+* Of a `Content-Security-Policy` one thing is obeyed (`csp.c`): where `script-src`, or without one `default-src`, has no `'unsafe-eval'`, `eval()` with a text and all constructors
+  of functions throw an `EvalError`, and `setTimeout()` and `setInterval()` do not run a text (a line in the log). With several policies each has to allow it; `Content-Security-Policy-Report-Only` forbids
+  nothing. The header counts, and a `<meta http-equiv>` in `<head>` for what comes after it. `guarded_compiler()` in `page.rs` refuses, below everything a page can replace; what `page.js` itself compiles from text
+  (parts of the built-in scripts, `onclick="..."`) is announced one text at a time. Not there: where scripts, pictures and requests may come from, inline scripts and nonces, a `<meta>` that a script adds, reports and
+  the event `securitypolicyviolation`.
 * The log has no addresses of its own; it does have the first 60 lines a page writes to `console`.
 * Scripts share the engine with nothing: no node modules, files or sockets. Their one way out is `web_js_host()`; it and `dom.blood` check every
   number they get. `location` and `<script src>` obey the same rules as links and style sheets (no `file:` from a site).
@@ -289,7 +295,7 @@ look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` 
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
 server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 46 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
-`plain_test.c` runs with the host tests. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
+`plain_test.c` and `csp_test.c` run with the host tests; `web.spec_csp` has the pages for `eval()` under a policy. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
 
 ### Specs
 

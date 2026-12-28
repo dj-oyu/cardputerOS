@@ -229,6 +229,7 @@ Cookies and what pages store are kept in `/sd/system/web`, as plain text. `web c
 Setting `web.cookies`: 0 none, 1 until the app is closed, 2 (default) also on the card. It counts from the next start of the app.
 Dates and numbers on pages follow the time zone of Settings and are written in English or Japanese. Pages cannot use the clipboard, notifications or the camera.
 
+Where a site forbids code made from text (`Content-Security-Policy` without `'unsafe-eval'`), `eval()` and the like fail as in other browsers. The rest of such a policy is not obeyed yet.
 A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
 `web.script_mb` (their memory, default 64).
 

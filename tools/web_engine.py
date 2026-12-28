@@ -217,7 +217,7 @@ def main():
     d = os.path.join(out, "host")
     os.makedirs(d, exist_ok=True)
     clang = next((c for c in ("clang-18", "clang-19", "clang-20", "clang") if shutil.which(c)), "clang")
-    for name, parts in (("cookies", ["cookies"]), ("cache", ["cache", "cookies"]), ("imports", ["imports"]), ("plain", ["plain"])):     # they need nothing of Blood, so they go first
+    for name, parts in (("cookies", ["cookies"]), ("cache", ["cache", "cookies"]), ("imports", ["imports"]), ("plain", ["plain"]), ("csp", ["csp"])):     # they need nothing of Blood, so they go first
         exe = os.path.join(d, name + "_test")
         run([clang, "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE", "-DCZ_WEB", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
              "-I", os.path.join(ROOT, "include"), "-I", os.path.join(ROOT, "lib", "web"), os.path.join(ROOT, "tests", "host", "web", name + "_test.c")] +

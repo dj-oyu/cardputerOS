@@ -22,6 +22,7 @@ typedef struct {
     char   url[WEB_URL_MAX];     /* after redirects */
     bool   picture;              /* the page is only a frame around one */
     bool   posted;               /* the answer to a form that was sent as POST, no redirect made it a GET */
+    bool   no_eval;              /* its Content-Security-Policy forbids code from text */
 } web_res_t;
 struct web_go;                   /* load.h: how, and what stops it */
 /* What `url` holds, as `kind`.  `from`: the page that asks, NULL for the user.  0, or -CZ_E* with a text for people in
@@ -63,7 +64,7 @@ typedef struct {
     char  err[160];
     bool  loaded;                /* there is a page */
     bool  picture;
-    bool  posted;                /* as in web_res_t */
+    bool  posted, no_eval;       /* as in web_res_t */
     int   status;
     char  url[WEB_URL_MAX];      /* of the page, without a fragment */
     char  title[96];
@@ -220,6 +221,7 @@ typedef struct {
     char say[120];               /* alert() */
 } web_js_news_t;
 bool web_js_enabled(void);
+bool web_js_no_eval(void);       /* the server's Content-Security-Policy; those in the page come to page.js */
 void web_js_start(void);         /* after WEB_OP_OPEN */
 void web_js_stop(void);          /* before the page goes; no command may be running */
 bool web_js_running(void);

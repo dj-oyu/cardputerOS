@@ -11,6 +11,7 @@
 #include <string.h>
 #include <strings.h>
 #include "cookies.h"
+#include "csp.h"
 #include "load.h"
 
 static const char start_page[] =
@@ -703,6 +704,9 @@ int web_fetch(const char *url, int kind, const char *from, const web_go_t *go, w
         web_url_tidy(r->url);
         rc = !asks || t.bad ? -CZ_ENOMEM : request(&a, r, err, errn);
         r->posted = page && nav->method && !a.as_get;
+        header_t h;
+        for (const char *p = page && !rc ? a.head : NULL; next_header(&p, &h);)
+            r->no_eval |= named(&h, "Content-Security-Policy") && !web_csp_eval(h.value, h.nvalue);
         if (cors && !rc && kind != WEB_LOAD_WEBFONT) {
             bool json = kind == WEB_LOAD_JSON;
             if (!strcasestr(a.type, json ? "json" : "javascript") && (json || !strcasestr(a.type, "ecmascript"))) {

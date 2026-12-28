@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>A policy in the page</title><script src="../kit.js"></script>
+<script src="_checks.js"></script>
+<script>globalThis.before = (0, eval)("1 + 1"); setTimeout(() => { try { globalThis.later = (0, eval)("1"); } catch (e) { globalThis.later = e.name; } });</script>
+<meta http-equiv="Content-Security-Policy-Report-Only" content="script-src 'none'">
+<meta http-equiv="content-security-policy" content="script-src 'self' 'unsafe-inline'">
+<script>globalThis.after = "ran"; try { (0, eval)("1"); } catch (e) { globalThis.after = e.name; }</script>
+<body><p id=p onclick="globalThis.pressed = typeof event">x</p>
+<script type=module>
+await kit.until("the timer", () => globalThis.later);
+kit.is("before it, after it, a timer", [before, after, later], [2, "EvalError", "EvalError"]);
+checks(false, "meta-body.html");
+</script>
