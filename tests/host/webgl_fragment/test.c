@@ -51,6 +51,11 @@ static void bench_cases(void)
         sl_prog_t *p = compile(src, &s);
         sl_native_t n = {.vary = 5};
         assert(sl_native_fragment(p, &s, (u8[]){2,3,4,0,1}, &n));
+        if (!k) {
+            assert(n.fs.words >= 6);
+            assert(n.fs.code[n.fs.words-4] == v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT));
+            assert(n.fs.code[n.fs.words-3] == v3d_qpu_write_tlb_color(QPU_SIG_PROG_END));
+        }
         u32 inputs[SL_NATIVE_INPUTS];
         for (u32 j = 0; j < n.fs.count; j++) {
             u16 id = n.fs.input[j];

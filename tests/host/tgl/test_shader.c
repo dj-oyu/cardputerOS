@@ -7,6 +7,7 @@
 #define QSIM_FN(f, of) (sl_like_v3d ? sl_rough(f, of) : (f))
 #include "../v3d/qpu_sim.h"
 #include <cz/v3d.h>
+#include <cz/mem.h>
 #include "v3d_shaders.h"
 #include "v3d_user_shader.h"
 #include "v3d_qpu_sched.h"
@@ -766,6 +767,27 @@ static void randoms(int from, int count)
 /* What shader_tidy.c must find. */
 static void tidy(void)
 {
+    /* Model expressions further apart than the parser's reuse window.
+     * The intervening sampler overwrites r4. Only extracted bytes survive. */
+    sl_ins_t raw[] = {
+        { .op=SL_VARY, .d=0 }, { .op=SL_VARY, .d=1, .a=1 },
+        { .op=SL_FMUL, .d=2, .a=0, .b=1 },
+        { .op=SL_TEX, .d=3, .a=2, .b=1 }, { .op=SL_BYTE, .d=4, .a=3 },
+        { .op=SL_TEX, .d=5, .a=2, .b=1, .cc=1 }, { .op=SL_BYTE, .d=6, .a=5 },
+        { .op=SL_FMUL, .d=7, .a=0, .b=1 },
+        { .op=SL_TEX, .d=8, .a=7, .b=1 }, { .op=SL_BYTE, .d=9, .a=8 },
+        { .op=SL_COLOR, .d=-1, .a=4, .b=6, .c=9 },
+    };
+    for (int variant = 0; variant < 3; variant++) {
+        raw[9].cc = variant == 1;
+        raw[8].b = variant == 2 ? 0 : 1;
+        sl_prog_t prog = { .nv=10, .raw=raw, .nraw=CZ_ARRAY_SIZE(raw) };
+        CHECK(sl_tidy(&prog,48,true) && prog.n == (variant ? 10u : 8u) &&
+              prog.lookups == (variant ? 3u : 2u) && prog.lookup[0] == 0 && prog.lookup[1] == 1 &&
+              prog.ins[prog.n-1].c == (variant ? 9 : 4), "TMU reuse variant %d", variant);
+        cz_free(prog.ins);
+        cz_free(prog.pre);
+    }
     static const struct { const char *src; u32 own, inputs, most; } t[] = {
         /* a circle's place, in a loop: nothing of it is left for a pixel */
         { "void main() { float d = 9.; for (int i = 0; i < 40; i++) d = min(d, length(gl_FragCoord.xy + d - vec2(sin(iTime), cos(iTime)) * 80.)); gl_FragColor = vec4(d); }", 2, 2, 900 },

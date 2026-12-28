@@ -197,6 +197,17 @@ suffice. Three balls that bounce by `iTime` became 1.7 times as fast. `shader_qp
 It runs on a thread of its own with a 192 KiB stack.
 A loop is compiled once on trial, to see which variables it changes, and then either written out or built as a real loop; an array
 element counts as changed whenever the array is written with an index that is not a literal.
+Long programs check the actual expansion against the estimated budget. Two-trip inner loops
+with an induction variable get 25% extra budget to allow constant folding. Texture loops
+still require a static trip count and full expansion.
+
+After hoisting, the compiler shares single-definition expressions within straight-line blocks.
+Repeated sampler and coordinate pairs reuse previously extracted channels when available.
+This never extends the lifetime of the packed TMU result in r4. Register pressure can cause
+a retry without sharing. The scheduler prioritizes the TMU0 S address chain and preserves
+uniform order and the result-load boundary. Branchless linked fragment shaders with a matching
+unconditional tail signal the scoreboard wait on depth and thread end on colour. Both end
+delay slots remain intact. See the [device comparison](../BENCHMARK.md).
 
 *Safety*: the V3D has no memory protection, and a program can hang it. No operation of the list writes memory or reads any
 but the uniforms, and every loop's rounds are known and counted in the limit above. `cz_v3d_user_shader()` checks the finished

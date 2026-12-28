@@ -269,6 +269,65 @@ static i32 out_of_loops(const sl_ins_t *s, i32 n, i32 nv, val_t *v, sl_ins_t *to
     return out;
 }
 
+/* A TMU result lives in r4 only until the next lookup or SFU operation.
+ * Share its already unpacked components, never the packed value itself.
+ * A missing channel, or one written directly to a phi, keeps both reads. */
+static bool share_tex(const sl_ins_t *s, i32 n, i32 first, i32 next, val_t *v)
+{
+    i32 channel[4] = { NONE, NONE, NONE, NONE };
+    for (i32 j = first + 1; j < n && s[j].op == SL_BYTE && s[j].a == s[first].d; j++)
+        if (v[s[j].d].defs == 1) channel[s[j].cc] = s[j].d;
+    i32 end = next + 1;
+    while (end < n && s[end].op == SL_BYTE && s[end].a == s[next].d) {
+        if (v[s[end].d].defs != 1 || channel[s[end].cc] < 0) return false;
+        end++;
+    }
+    for (i32 j = next + 1; j < end; j++) v[s[j].d].rep = channel[s[j].cc];
+    return end > next + 1;
+}
+
+/* Revisit expressions after hoisting and dead-code removal. The parser's
+ * short search cannot see through aliases or across long straight blocks.
+ * Only redirect single-definition values. Keep the original operations for
+ * sl_sweep to remove, and retry without sharing if live ranges grow too far. */
+static void share_values(sl_ins_t *s, i32 n, i32 nv, val_t *v)
+{
+    enum { BUCKETS = 256 };
+    i32 head[BUCKETS] = { 0 }, start = 0;
+    for (i32 i = 0; i < nv; i++) { v[i].rep = i; v[i].defs = 0; }
+    for (i32 i = 0; i < n; i++) if (s[i].d >= 0 && v[s[i].d].defs < 2) v[s[i].d].defs++;
+    for (i32 i = 0; i < n; i++) {
+        if (!(i & 127)) cz_yield();
+        sl_ins_t *p = &s[i];
+        i32 r[3];
+        int m = sl_reads(p, r);
+        if (m > 0 && p->a >= 0) p->a = v[p->a].rep;
+        if (m > 1 && p->b >= 0) p->b = v[p->b].rep;
+        if (m > 2 && p->c >= 0) p->c = v[p->c].rep;
+        if ((p->op >= SL_LOOP && p->op <= SL_ENDSKIP) || (p->d >= 0 && v[p->d].defs != 1)) {
+            start = i + 1;
+            continue;
+        }
+        if ((!pure(p) && p->op != SL_TEX) || p->op == SL_BYTE) continue;
+        u32 key = ((u32)p->a * 37u + (u32)p->b * 17u + (u32)p->c * 13u +
+                   p->op * 7u + p->cc) % BUCKETS;
+        bool found = false;
+        for (i32 j = head[key] - 1; j >= start; j = v[s[j].d].last) {
+            const sl_ins_t *q = &s[j];
+            if (p->op != q->op || p->cc != q->cc || p->a != q->a || p->b != q->b || p->c != q->c) continue;
+            if (p->op == SL_TEX) {
+                if (!share_tex(s, n, j, i, v)) continue;
+            } else v[p->d].rep = q->d;
+            found = true;
+            break;
+        }
+        if (!found) {
+            v[p->d].last = head[key] - 1;
+            head[key] = i + 1;
+        }
+    }
+}
+
 void sl_lists(sl_prog_t *p)
 {
     p->inputs = p->lookups = 0;
@@ -293,6 +352,7 @@ bool sl_tidy(sl_prog_t *p, i32 frame, bool loops)
             n = out_of_loops(a, n, (i32)p->nv, v, b);
             sl_ins_t *t = a; a = b; b = t;
         }
+        if (n >= 0 && loops) share_values(a, n, (i32)p->nv, v);
         if (n >= 0 && !sl_sweep(a, &n, (i32)p->nv)) n = NONE;
     }
     if (n >= 0) {

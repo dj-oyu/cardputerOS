@@ -362,6 +362,29 @@ static u32 pack_arithmetic(const sl_ins_t *ins, u32 n, u64 *code, u32 words)
     return words;
 }
 
+/* A branchless linked fragment can acquire the scoreboard at its depth
+ * write and issue thread end with the colour write from accumulator r2.
+ * This leaves both delay slots in place and releases the tile one cycle
+ * earlier. Match only the exact standalone tail, never a dual-issued op. */
+static u32 compact_tlb_tail(u64 *code, u32 n)
+{
+    if (n < 7 || code[n-1] != v3d_qpu_sb_unlock() ||
+        code[n-2] != v3d_qpu_nop(QPU_SIG_NONE) ||
+        code[n-3] != v3d_qpu_nop(QPU_SIG_PROG_END) ||
+        code[n-4] != v3d_qpu_write_tlb_color(QPU_SIG_NONE)) return n;
+    for (u32 i = 0; i < n-4; i++)
+        if ((code[i] >> 60) == 15u) return n;
+    if (n >= 8 && code[n-6] == v3d_qpu_nop(QPU_SIG_SB_WAIT) &&
+        code[n-5] == v3d_qpu_write_tlb_z(QPU_SIG_NONE)) {
+        code[n-6] = v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT);
+        --n;
+    } else if (code[n-5] != v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT)) return n;
+    code[n-4] = v3d_qpu_write_tlb_color(QPU_SIG_PROG_END);
+    code[n-3] = v3d_qpu_nop(QPU_SIG_NONE);
+    code[n-2] = v3d_qpu_sb_unlock();
+    return n-1;
+}
+
 /* Linked stage programs already have their per-draw inputs in FIFO order.
  * Keep the allocator, flag analysis and instruction emitter shared with
  * fullscreen shaders. No screen-space hoisting or synthetic inputs. */
@@ -380,7 +403,9 @@ u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional
     cz_free(q.v);
     cz_free(q.f);
     if (!a.n || a.n > cap) return 0;
-    return conditional ? a.n : pack_arithmetic(ins, n, code, a.n);
+    if (conditional) return a.n;
+    u32 words = pack_arithmetic(ins, n, code, a.n);
+    return compact_tlb_tail(code, words);
 }
 
 /* p->ins as instructions with room for `cap` words: the words, or 0 without registers enough. */

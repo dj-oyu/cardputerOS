@@ -7,6 +7,7 @@
  * against the reference guide's instruction restrictions.
  * Included by test_v3d.c (uses its CHECK). */
 #include "v3d_vs_shader.h"
+#include "v3d_fx_shader.h"
 
 static u32 qpt_seed = 1u;
 static u32 qpt_rnd(void)
@@ -63,6 +64,19 @@ static void test_pack_shaders(void)
         packed = v3d_qpu_schedule(pair, a->n);
         CHECK(packed == 6 && pair[2] >> 60 == 15u && !qs_is_nop(pair[3]) &&
               !qs_is_nop(pair[4]), "use independent work to fill conditional delay slots");
+
+        /* The T and S writes consume two implicit uniforms. Both must
+         * follow the explicit uniform and precede the independent adds. */
+        a->n = 0;
+        QX_MOV(QR_R3, QX_USRC);
+        for (int i = 0; i < 4; i++) QX_A(FADD, QR_R0, QR_R0, QR_R1);
+        v3d_fx_out(a, QPU_W_TMU0_T, QR_R2, QPU_COND_ALWAYS);
+        v3d_fx_out(a, QPU_W_TMU0_S, QR_R3, QPU_COND_ALWAYS);
+        qa_nop(a, QPU_SIG_LOAD_TMU0);
+        packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed >= 7 && ((pair[1] >> 38) & 63u) == QPU_W_TMU0_T &&
+              ((pair[2] >> 38) & 63u) == QPU_W_TMU0_S &&
+              pair[packed-1] >> 60 == QPU_SIG_LOAD_TMU0, "prefetch TMU in FIFO order");
     }
     static u64 raw[V3D_QS_MAX_WORDS], code[V3D_QS_MAX_WORDS];
     static const char *const name[6] = { "gouraud", "panel", "coordinate", "vertex lit", "vertex", "raytracer" };

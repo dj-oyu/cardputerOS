@@ -1725,9 +1725,16 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
     if (reads && !known) fail_on(c, word, "a loop that reads a texture needs a number of rounds known here: for (int i = 0; i < 4; i++)");
     const i32 iv_at = h.free ? -1 : h.iv;
 
-    /* one round after the other while it is short: the first values may be
-     * constants that make `size` too small, so stop when it was not */
-    bool flat = rounds == 1 || reads || (i64)size * rounds <= sl_unroll;
+    /* A two-round inner loop pays for its back edge every outer trip.
+     * Allow a little more IR for constant indices to fold, but check the
+     * actual expansion below. In a long program a small first iteration
+     * must not give later iterations twice the normal code budget. Keep
+     * the self-test's forced rolled and flat modes independent of policy. */
+    const bool pair = outer >= 0 && rounds == 2 && iv_at >= 0;
+    const i32 budget = pair ? sl_unroll + sl_unroll / 4 : sl_unroll;
+    const i32 limit = budget < 2 * UNROLL && (pair || m.n >= 2 * UNROLL)
+                      ? budget : 2 * UNROLL;
+    bool flat = rounds == 1 || reads || (i64)size * rounds <= budget;
     if (flat && rounds > 0) {
         u8 *mine = was + room * 4, own[MAX_LEVEL];
         memcpy(mine, c->touched, (size_t)m.nslot);
@@ -1741,7 +1748,7 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
             at += by;
             if (reads) {
                 if (c->n - m.n > FLAT_MOST) fail_on(c, word, "a loop that reads a texture is written out round by round, and this one gets too long");
-            } else if (rounds > 1 && (c->n - m.n > 2 * UNROLL || c->nk - m.nk > UNROLL)) {
+            } else if (rounds > 1 && (c->n - m.n > limit || c->nk - m.nk > UNROLL)) {
                 rewind_to(c, &m);
                 memcpy(c->touched, mine, (size_t)m.nslot);
                 memcpy(c->cut, own, sizeof(own));

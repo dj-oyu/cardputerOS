@@ -364,7 +364,10 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
             periph += tlb || sfu || waddr >= 48u;
             if (sig == 3u && waddr < 32u)
                 QSIM_FAIL("pc %u: regfile write with the program end", pc);
-            if ((sig == 3u || end_in >= 0) && (waddr == 14u || waddr == 48u || waddr == 49u || tlb))
+            /* VC4 permits a TLB colour write with thread end. Keep
+             * other peripheral writes out of our emitted end sequence. */
+            const int end_color = sig == 3u && waddr == 46u;
+            if ((sig == 3u || end_in >= 0) && (waddr == 14u || waddr == 48u || waddr == 49u || (tlb && !end_color)))
                 QSIM_FAIL("pc %u: address %u written in the last three instructions", pc, waddr);
             if (tlb && now < 2u)
                 QSIM_FAIL("pc %u: scoreboard wait in the first two instructions", pc);

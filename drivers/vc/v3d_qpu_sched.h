@@ -12,6 +12,8 @@
  *     (the flags: one later),
  *   - uniforms, varyings, VPM rows and TLB accesses keep their order; VPM rows
  *     are written after the reads before them (inputs and outputs overlap),
+ *   - TMU0 T/S writes consume uniforms in order. Start the lookup early
+ *     and keep the load signal fixed so only one request is outstanding,
  *   - a varying read leaves C in r5 for the next instruction on,
  *   - the colour packs 8a..8d write one byte of r2 each, in any order,
  *   - TLB accesses overtake nothing, so the scoreboard is held briefly, and
@@ -47,6 +49,7 @@ enum { QS_RA = 0, QS_RB = 32, QS_ACC = 64, QS_R4 = 68, QS_R5 = 69, QS_FLAGS = 70
        QS_R2B = 77, QS_NRES = 80 };
 enum { QS_ADD = 0, QS_MUL = 1, QS_LDI = 2 };
 enum { QS_PERIPH_SEEK = 1, QS_PERIPH_VRSET = 2 };
+enum { QS_TMU0_S = 56, QS_TMU0_T = 57, QS_LOAD_TMU0 = 10 };
 
 typedef struct { u64 lo, hi; } qs_set_t;             /* a set of resources    */
 
@@ -196,6 +199,15 @@ static inline bool qs_dst(qs_op_t *o, bool mul, u32 waddr, bool ws, u32 cond)
         qs_add(&o->wr, QS_R4);
         return true;
     }
+    if ((waddr == QS_TMU0_T || waddr == QS_TMU0_S) && !mul &&
+        cond == QPU_COND_ALWAYS && !qs_has(&o->rd, QS_UNIF)) {
+        /* Each coordinate consumes one texture descriptor word. Model it
+         * as a FIFO read even though neither read port names the FIFO. */
+        o->periph = true;
+        qs_add(&o->rd, QS_UNIF);
+        qs_add(&o->wr, QS_UNIF);
+        return true;
+    }
     return false;
 }
 
@@ -209,6 +221,10 @@ static inline void qs_fixed_res(qs_op_t *o, u64 w)
             qs_add(&o->rd, QS_FLAGS);
         return;
     }
+    /* A fixed TMU load must wait out any preceding SFU write to r4.
+     * Its own result is available next cycle, without the SFU latency. */
+    if (sig == QS_LOAD_TMU0)
+        qs_add(&o->rd, QS_R4);
     const bool ws = (w >> 44) & 1u;
     if (sig != QPU_SIG_LOAD_IMM) {
         const u32 ra = (u32)(w >> 18) & 63u, rb = (u32)(w >> 12) & 63u;
@@ -289,7 +305,8 @@ static inline int qs_decode(u64 w, qs_op_t out[2])
             return -1;
         if (sf)
             qs_add(&o->wr, QS_FLAGS);
-        o->mov = op_add == QPU_OP_ADD_OR && o->mux_a == o->mux_b && !sf && !o->tlb;
+        o->mov = op_add == QPU_OP_ADD_OR && o->mux_a == o->mux_b && !sf && !o->tlb &&
+                 wa != QS_TMU0_T && wa != QS_TMU0_S;
     }
     if (op_mul != 0u) {
         qs_op_t *o = &out[n++];
@@ -567,6 +584,10 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
          * on the critical path to a conditional exit. Encourage independent
          * work to land after the flag producer instead of before it. */
         S->height[i] = conditional && qs_has(&S->op[i].wr, QS_FLAGS) ? 6 : 1;
+        /* Prioritize the S write and its entire address chain. This is
+         * a scheduling preference only, never insert padding to wait. */
+        if (S->op[i].waddr == QS_TMU0_S)
+            S->height[i] = 16;
         for (u32 j = i + 1u; j < n; j++) {
             const i32 d = qs_edge(&S->op[i], &S->op[j]);
             if (d < 0)
@@ -599,7 +620,8 @@ static inline bool qs_delay_ok(const qs_slot_t *s, u32 d)
         const qs_op_t *o = &s->op[k];
         if (s->whole ? k == 1 : !s->used[k])
             continue;
-        if (o->tlb || qs_has(&o->wr, QS_FLAGS) || qs_latency(o, o->wr.lo, o->wr.hi) > (i32)(3u - d))
+        if (o->tlb || o->waddr == QS_TMU0_S || o->waddr == QS_TMU0_T ||
+            qs_has(&o->wr, QS_FLAGS) || qs_latency(o, o->wr.lo, o->wr.hi) > (i32)(3u - d))
             return false;
     }
     return true;
