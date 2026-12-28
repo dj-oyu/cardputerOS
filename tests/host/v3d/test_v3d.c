@@ -17,6 +17,9 @@
 #include <cz/v3d.h>
 #include <cz/gl.h>
 #include "v3d_shaders.h"
+#include "compute.h"
+#include <cz/v3d_batch.h>
+#include <cz/v3d_linked.h>
 #include <cz/mem.h>
 #include <cz/board.h>
 #include <math.h>
@@ -63,7 +66,7 @@ static u32 pkt_size(u8 code)
     case 102: return 9;
     case 103: return 5;
     case 104: return 9;
-    case 105: return 9;
+    case 105: case 106: return 9;
     case 112: return 16;
     case 113: return 11;
     case 114: return 14;
@@ -1083,6 +1086,125 @@ static void test_own_vertices(void)
     cz_dma_free(v);
 }
 
+/* The GL recorder, programmable NV draws and compute all own the same V3D. */
+static void test_shared_driver(void)
+{
+    extern int shim_mock_hw;
+    shim_mock_hw = 1;
+    cz_v3d_mock_reset(0, 0);
+    vc_srq_ticket ticket;
+    u32 control[4] = {0};
+    CHECK(cz_v3d_hw_read(0x504) == 8 && cz_vc_worker_limit(16) == 2, "NV preserves firmware budget");
+    CHECK(!cz_v3d_lend(true) && cz_vc_group_begin(&ticket, control, 3, 2, 8) == -CZ_EBUSY,
+          "DMA chain blocks SRQ");
+    CHECK(!cz_v3d_lend(false), "release chain");
+    CHECK(!cz_vc_group_begin(&ticket, control, 3, 2, 8) && cz_v3d_busy() &&
+          cz_v3d_hw_read(0x504) == 8 && cz_v3d_lend(true) == -CZ_EBUSY, "SRQ owns VPM");
+    CHECK(!cz_vc_group_finish(&ticket) && !cz_v3d_busy() && cz_v3d_hw_read(0x504) == 8,
+          "preserve VPM partition after compute");
+
+    u16 *out = cz_dma_alloc(512 * 512 * 2, 64);
+    cz_v3d_frame_t f = {.verts=cz_v3d_vertex_buffer(NULL), .count=3, .mode=CZ_V3D_PRIM_TRIANGLES,
+                        .w=512, .h=512, .store_ms=true, .out_rgb565=out};
+    cz_v3d_stats_t stats;
+    CHECK(out && !cz_v3d_submit_frame(&f, &stats) && stats.tile_count == 64, "512-square coverage");
+    f.msaa4 = true;
+    CHECK(cz_v3d_submit_frame(&f, NULL) == -CZ_EINVAL, "MSAA over display limit");
+    f.w = 320; f.h = 170;
+    CHECK(!cz_v3d_submit_frame(&f, &stats) && stats.tile_count == 60, "32px MSAA tiles");
+    f.msaa4 = false;
+    u32 phase = 0;
+    f.uniforms = &phase; f.num_uniforms = 1;
+    for (f.fs_id = CZ_V3D_FS_RINGS; f.fs_id <= CZ_V3D_FS_LENS; ++f.fs_id) {
+        u32 words = 0;
+        CHECK(!cz_v3d_submit_frame(&f, NULL) && cz_v3d_fs_code_for(f.fs_id, &words) && words,
+              "lab code %u", f.fs_id);
+    }
+    u8 pixels[16] = {0};
+    float vertices[27] = {0};
+    cz_v3d_batch_t batch = {.vertices=vertices, .w=320, .h=170, .pixels=pixels,
+                             .width=2, .height=2, .bytes=4, .blend=CZ_V3D_BATCH_PREMUL};
+    CHECK(!cz_v3d_submit_batch(&f, &batch), "atlas batch");
+    u32 bytes;
+    const u8 *record = cz_v3d_shader_record(&bytes);
+    CHECK(record && bytes >= 16 && record[1] == 36 && record[3] == 6, "NV record uses RGBA + ST");
+    cz_dma_free(out);
+    shim_mock_hw = 0;
+}
+
+/* The host models packet delivery only. Prime the Z/S plane with two
+ * expected device values so the post-pass conversion is also exercised. */
+static void test_linked_draw(void)
+{
+    extern int shim_mock_hw;
+    shim_mock_hw = 1;
+    cz_v3d_mock_reset(0, 0);
+    sl_native_t p = {
+        .vs = {.words=8, .count=3, .input={1, SL_NATIVE_WIDTH, SL_NATIVE_HEIGHT}},
+        .cs = {.words=9, .count=1, .input={0}},
+        .fs = {.words=10, .count=3, .input={0, SL_NATIVE_TEX0, SL_NATIVE_TEX1}},
+        .vary=2
+    };
+    float v[3 * 8] = {0};
+    u8 pixels[4] = {0};
+    cz_v3d_batch_t t = {.width=2, .height=2, .pixels=pixels, .bytes=1, .mode=0x90};
+    u32 vu[64] = {19, 79}, fu[64] = {21};
+    _Alignas(64) float z[64 * 32] = {0};
+    _Alignas(64) u16 out[64 * 32];
+    u32 packed[] = {0xffffff31u, 0x800000a5u};
+    memcpy(z, packed, sizeof(packed));
+    cz_v3d_linked_draw_t d = {
+        .program=&p, .vertices=v, .count=3, .width=64, .height=32,
+        .out=out, .depth=true, .depth_out=z, .texture=&t,
+        .vertex_uniforms=vu, .fragment_uniforms=fu
+    };
+    CHECK(!cz_v3d_submit_linked(&d), "submit linked draw");
+    CHECK(z[0] == 1.0f && fabsf(z[1] - 0.5f) < 1e-6f, "normalize Z24");
+    const u8 *rec = cz_v3d_gl_record(0, NULL);
+    CHECK(rec && rec[0] == 5 && rec[3] == 2 && rec[14] == 1 && rec[15] == 32 &&
+          rec[26] == 1 && rec[27] == 32 && rec[40] == 31 && rec[41] == 32,
+          "linked stride, arrays, varying count and clipping");
+    CHECK(rec && rd_u32(rec, 4) == CZ_DMA_BUS(p.fs.code) &&
+          rd_u32(rec, 16) == CZ_DMA_BUS(p.vs.code) && rd_u32(rec, 28) == CZ_DMA_BUS(p.cs.code) &&
+          rd_u32(rec, 36) == CZ_DMA_BUS(v), "linked shaders and caller's vertex buffer");
+    u32 n;
+    const u32 *fifo = cz_v3d_gl_draw_uniforms(0, &n);
+    CHECK(fifo && n == 3 && fifo[0] == 79 && fifo[1] == 0x42800000 && fifo[2] == 0x42000000 &&
+          fifo[SL_NATIVE_INPUTS] == 19 && fifo[2 * SL_NATIVE_INPUTS] == 21 &&
+          is_bus(fifo[2 * SL_NATIVE_INPUTS + 1]) && fifo[2 * SL_NATIVE_INPUTS + 2] == 0x200290,
+          "three independent streams, viewport dimensions and TMU parameters");
+    pkt_t pk[MAX_PKT];
+    const u8 *cl = cz_v3d_bcl_bytes(&n);
+    int count = parse_cl(cl, n, pk);
+    int at = find_pkt(pk, count, 64, 0);
+    CHECK(at >= 0 && rd_u32(cl, pk[at].off + 1) == (CZ_DMA_BUS(rec) | 1u),
+          "single attribute record");
+    at = find_pkt(pk, count, 96, 0);
+    CHECK(at >= 0 && cl[pk[at].off + 2] == 0x90 && !cl[pk[at].off + 3],
+          "depth LESS with writes, no early Z");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 28, find_pkt(pk, count, 28, 0) + 1);
+    CHECK(at >= 0 && at + 2 < count && rd_u32(cl, pk[at].off + 3) == CZ_DMA_BUS(z) &&
+          pk[at + 1].code == 115 && pk[at + 2].code == 25,
+          "Z/S store followed by colour store with its own coordinates and EOF");
+    p.fs.count--;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "truncated texture pair");
+    p.fs.count++;
+    d.texture = NULL;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "missing texture");
+    p.fs.count = 1;
+    d.depth = false;
+    d.depth_out = NULL;
+    CHECK(!cz_v3d_submit_linked(&d), "no depth or texture");
+    p.cs.words = SL_NATIVE_WORDS + 1;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "oversized CS");
+    p.cs.words = 8;
+    p.vs.input[0] = 64;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "uniform slot out of range");
+    shim_mock_hw = 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "-v"))
@@ -1107,6 +1229,8 @@ int main(int argc, char **argv)
     test_gl_vs();
     fx_shader_tests();
     fx_texture_tests();
+    test_shared_driver();
+    test_linked_draw();
 
     printf("checks=%d failures=%d\n", g_checks, g_fail);
     if (g_fail)

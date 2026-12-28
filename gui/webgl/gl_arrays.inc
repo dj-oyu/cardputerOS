@@ -1,0 +1,447 @@
+/* Buffer objects are CPU staging storage. Each draw expands to the same
+ * immediate-mode stream as glVertex*, so the backend borrows no client data. */
+static void arrays_init(cz_gl_ctx_t *c)
+{
+    memset(&c->arrays, 0, sizeof(c->arrays));
+    for (int i = 0; i < ARR_ATTRIBUTES; i++) c->arrays.current[i][3] = 1;
+}
+
+static void arrays_release(gl_buffer_t *b)
+{
+    if (b->guarded_base && !b->quarantined) {
+        (cz_free)(b->guarded_base);
+        b->owner->used_bytes -= b->length;
+    } else if (b->bytes && !b->quarantined) {
+        cz_free(b->bytes);
+    }
+    b->guarded_base = b->bytes = NULL;
+    b->quarantined = false;
+}
+
+static void arrays_destroy(cz_gl_ctx_t *c)
+{
+    for (unsigned i = 0; i < ARR_BUFFERS; ++i)
+        arrays_release(&c->arrays.pool[i]);
+}
+
+static gl_array_source_t *arrays_fixed(int cap)
+{
+    switch (cap) {
+    case GL_VERTEX_ARRAY:        return &g_ctx->arrays.fixed[ARR_POSITION];
+    case GL_NORMAL_ARRAY:        return &g_ctx->arrays.fixed[ARR_NORMAL];
+    case GL_COLOR_ARRAY:         return &g_ctx->arrays.fixed[ARR_COLOR];
+    case GL_TEXTURE_COORD_ARRAY: return &g_ctx->arrays.fixed[ARR_TEX];
+    default: return NULL;
+    }
+}
+
+static bool arrays_get(int pname, int *out)
+{
+    gl_arrays_t *a = &g_ctx->arrays;
+    gl_buffer_t *b;
+    switch (pname) {
+    case GL_ARRAY_BUFFER_BINDING: b = a->vertex; break;
+    case GL_ELEMENT_ARRAY_BUFFER_BINDING: b = a->element; break;
+    case GL_SHADER_STORAGE_BUFFER_BINDING: b = a->storage; break;
+    case GL_MAX_VERTEX_ATTRIBS: *out = ARR_ATTRIBUTES; return true;
+    case GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS: *out = ARR_SSBO; return true;
+    default: {
+        gl_array_source_t *s = arrays_fixed(pname);
+        if (!s) return false;
+        *out = s->enabled;
+        return true;
+    }
+    }
+    *out = b ? (int)b->name : 0;
+    return true;
+}
+
+static gl_buffer_t **arrays_binding(int target)
+{
+    switch (target) {
+    case GL_ARRAY_BUFFER: return &g_ctx->arrays.vertex;
+    case GL_ELEMENT_ARRAY_BUFFER: return &g_ctx->arrays.element;
+    case GL_SHADER_STORAGE_BUFFER: return &g_ctx->arrays.storage;
+    default: gl_error(GL_INVALID_ENUM); return NULL;
+    }
+}
+
+static gl_buffer_t *arrays_find(u32 name)
+{
+    for (unsigned i = 0; i < ARR_BUFFERS; ++i) {
+        gl_buffer_t *b = &g_ctx->arrays.pool[i];
+        if (b->name == name) return b;
+    }
+    return NULL;
+}
+
+void glGenBuffers(int n, u32 *buffers)
+{
+    if (!outside()) return;
+    if (n < 0 || (n && !buffers)) { gl_error(GL_INVALID_VALUE); return; }
+    int available = 0;
+    for (unsigned i = 0; i < ARR_BUFFERS; ++i)
+        if (!g_ctx->arrays.pool[i].name) ++available;
+    if (available < n || !gl_objects_available(n)) { gl_error(GL_OUT_OF_MEMORY); return; }
+    u32 name = 1;
+    for (int i = 0; i < n; ++i) {
+        while (arrays_find(name)) ++name;
+        arrays_find(0)->name = name;
+        buffers[i] = name++;
+    }
+}
+
+void glBindBuffer(int target, u32 name)
+{
+    if (!outside()) return;
+    gl_buffer_t **binding = arrays_binding(target);
+    if (!binding) return;
+    gl_buffer_t *b = name ? arrays_find(name) : NULL;
+    if (name && !b) {
+        b = arrays_find(0);
+        if (!b || !gl_objects_available(1)) { gl_error(GL_OUT_OF_MEMORY); return; }
+        b->name = name;
+    }
+    *binding = b;
+}
+
+void glBindBufferBase(int target, u32 index, u32 name)
+{
+    if (!outside()) return;
+    if (target != GL_SHADER_STORAGE_BUFFER) { gl_error(GL_INVALID_ENUM); return; }
+    if (index >= ARR_SSBO) { gl_error(GL_INVALID_VALUE); return; }
+    gl_buffer_t *b = name ? arrays_find(name) : NULL;
+    if (name && !b) { gl_error(GL_INVALID_OPERATION); return; }
+    g_ctx->arrays.base[index] = g_ctx->arrays.storage = b;
+}
+
+static bool arrays_ssbo(unsigned index, void **data, size_t *size)
+{
+    if (index >= ARR_SSBO) return false;
+    gl_buffer_t *b = g_ctx->arrays.base[index];
+    if (!b || !b->bytes || b->quarantined) return false;
+    *data = b->bytes;
+    *size = b->length;
+    return true;
+}
+
+void glBufferData(int target, ptrdiff_t size, const void *data, int usage)
+{
+    if (!outside()) return;
+    gl_buffer_t **binding = arrays_binding(target);
+    if (!binding) return;
+    if (!*binding) { gl_error(GL_INVALID_OPERATION); return; }
+    if (size < 0) { gl_error(GL_INVALID_VALUE); return; }
+    switch (usage) {
+    case GL_STATIC_DRAW: case GL_STATIC_READ: case GL_STATIC_COPY:
+    case GL_DYNAMIC_DRAW: case GL_DYNAMIC_READ: case GL_DYNAMIC_COPY:
+    case GL_STREAM_DRAW: case GL_STREAM_READ: case GL_STREAM_COPY: break;
+    default: gl_error(GL_INVALID_ENUM); return;
+    }
+    /* Replace storage only after a successful allocation. Zero uninitialised
+     * data so a subsequent readback cannot expose old kernel heap contents. */
+    u8 *bytes = size ? cz_malloc((size_t)size) : NULL;
+    if (size && !bytes) { gl_error(GL_OUT_OF_MEMORY); return; }
+    if (bytes && data) memcpy(bytes, data, (size_t)size);
+    else if (bytes) memset(bytes, 0, (size_t)size);
+    gl_buffer_t *b = *binding;
+    arrays_release(b);
+    b->owner = g_ctx;
+    b->bytes = bytes;
+    b->length = (size_t)size;
+}
+
+static u8 *arrays_range(int target, ptrdiff_t offset, ptrdiff_t size, const void *data)
+{
+    if (!outside()) return NULL;
+    gl_buffer_t **binding = arrays_binding(target);
+    if (!binding) return NULL;
+    gl_buffer_t *b = *binding;
+    if (!b || b->quarantined) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    if (offset < 0 || size < 0 || (size && !data) || (size_t)offset > b->length ||
+        (size_t)size > b->length - (size_t)offset) {
+        gl_error(GL_INVALID_VALUE);
+        return NULL;
+    }
+    return size ? b->bytes + offset : NULL;
+}
+
+void glBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, const void *data)
+{
+    u8 *dst = arrays_range(target, offset, size, data);
+    if (dst) memcpy(dst, data, (size_t)size);
+}
+
+void glGetBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, void *data)
+{
+    u8 *src = arrays_range(target, offset, size, data);
+    if (src) memcpy(data, src, (size_t)size);
+}
+
+static void arrays_detach(gl_array_source_t *s, gl_buffer_t *b)
+{
+    if (s->buffer == b) {
+        s->buffer = NULL;
+        s->pointer = 0; /* A stale VBO offset must never become a CPU address. */
+    }
+}
+
+void glDeleteBuffers(int n, const u32 *buffers)
+{
+    if (!outside()) return;
+    if (n < 0 || (n && !buffers)) { gl_error(GL_INVALID_VALUE); return; }
+    gl_arrays_t *a = &g_ctx->arrays;
+    for (int i = 0; i < n; ++i) {
+        gl_buffer_t *b = buffers[i] ? arrays_find(buffers[i]) : NULL;
+        if (!b) continue;
+        if (a->vertex == b) a->vertex = NULL;
+        if (a->element == b) a->element = NULL;
+        if (a->storage == b) a->storage = NULL;
+        for (unsigned j = 0; j < ARR_SSBO; ++j)
+            if (a->base[j] == b) a->base[j] = NULL;
+        for (unsigned j = 0; j < ARR_FIXED_COUNT; ++j) arrays_detach(&a->fixed[j], b);
+        for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) arrays_detach(&a->attrib[j], b);
+        arrays_release(b);
+        *b = (gl_buffer_t){0};
+    }
+}
+
+static void arrays_client(int array, bool enabled)
+{
+    if (!outside()) return;
+    gl_array_source_t *s = arrays_fixed(array);
+    if (!s) { gl_error(GL_INVALID_ENUM); return; }
+    s->enabled = enabled;
+}
+
+void glEnableClientState(int array)  { arrays_client(array, true); }
+void glDisableClientState(int array) { arrays_client(array, false); }
+
+static void arrays_enable_attrib(u32 index, bool enabled)
+{
+    if (!outside()) return;
+    if (index >= ARR_ATTRIBUTES) { gl_error(GL_INVALID_VALUE); return; }
+    g_ctx->arrays.attrib[index].enabled = enabled;
+}
+
+void glEnableVertexAttribArray(u32 index)  { arrays_enable_attrib(index, true); }
+void glDisableVertexAttribArray(u32 index) { arrays_enable_attrib(index, false); }
+
+static size_t arrays_width(int type)
+{
+    switch (type) {
+    case GL_BYTE: case GL_UNSIGNED_BYTE: return 1;
+    case GL_SHORT: case GL_UNSIGNED_SHORT: return 2;
+    case GL_INT: case GL_UNSIGNED_INT: case GL_FLOAT: return 4;
+    default: return 0;
+    }
+}
+
+static void arrays_pointer(int slot, int size, int type, bool normalized,
+                           int stride, const void *pointer)
+{
+    if (!outside()) return;
+    if (g_ctx->buffers_only && !g_ctx->arrays.vertex) return gl_error(GL_INVALID_OPERATION);
+    int min_size = slot == ARR_POSITION ? 2 : slot == ARR_COLOR ? 3 : 1;
+    if (stride < 0 || size < min_size || size > 4) { gl_error(GL_INVALID_VALUE); return; }
+    size_t width = arrays_width(type);
+    if (!width || ((slot == ARR_POSITION || slot == ARR_TEX || slot == ARR_NORMAL) &&
+        type != GL_FLOAT && type != GL_SHORT && type != GL_INT &&
+        !(slot == ARR_NORMAL && type == GL_BYTE))) {
+        gl_error(GL_INVALID_ENUM);
+        return;
+    }
+    gl_arrays_t *a = &g_ctx->arrays;
+    gl_array_source_t *s = slot < ARR_FIXED_COUNT ?
+        &a->fixed[slot] : &a->attrib[slot - ARR_FIXED_COUNT];
+    s->buffer = a->vertex;
+    s->pointer = (uintptr_t)pointer;
+    s->components = size;
+    s->type = type;
+    s->normalized = normalized;
+    s->stride = stride ? (size_t)stride : (size_t)size * width;
+}
+
+void glVertexPointer(int size, int type, int stride, const void *pointer)
+{
+    arrays_pointer(ARR_POSITION, size, type, false, stride, pointer);
+}
+
+void glNormalPointer(int type, int stride, const void *pointer)
+{
+    arrays_pointer(ARR_NORMAL, 3, type, true, stride, pointer);
+}
+
+void glColorPointer(int size, int type, int stride, const void *pointer)
+{
+    arrays_pointer(ARR_COLOR, size, type, true, stride, pointer);
+}
+
+void glTexCoordPointer(int size, int type, int stride, const void *pointer)
+{
+    arrays_pointer(ARR_TEX, size, type, false, stride, pointer);
+}
+
+void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
+                           int stride, const void *pointer)
+{
+    if (index >= ARR_ATTRIBUTES) {
+        if (outside()) gl_error(GL_INVALID_VALUE);
+        return;
+    }
+    arrays_pointer(ARR_FIXED_COUNT + (int)index, size, type, normalized, stride, pointer);
+}
+
+/* Prove the entire interval fits before computing an address. For raw
+ * pointers there is no allocation length in the GL API, only wrap checks. */
+static const u8 *arrays_address(const gl_buffer_t *b, uintptr_t start, size_t stride,
+                                unsigned element, size_t width)
+{
+    if (!stride || (!b && (!start || g_ctx->buffers_only)) || (b && b->quarantined)) return NULL;
+    size_t limit = b ? b->length : (size_t)-1;
+    if (start > limit || width > limit - start ||
+        element > (limit - start - width) / stride) return NULL;
+    size_t offset = start + stride * element;
+    return b ? b->bytes + offset : (const u8 *)offset;
+}
+
+static const u8 *arrays_element(const gl_array_source_t *s, unsigned element)
+{
+    return arrays_address(s->buffer, s->pointer, s->stride, element,
+                          arrays_width(s->type) * (size_t)s->components);
+}
+
+/* Byte-copy each component so interleaved, unaligned input is legal. */
+static float arrays_component(const u8 *p, int type, bool normalized)
+{
+    float value, scale;
+    switch (type) {
+    case GL_FLOAT: memcpy(&value, p, 4); return value;
+    case GL_BYTE: { i8 v; memcpy(&v, p, 1); value = v; scale = 127; break; }
+    case GL_UNSIGNED_BYTE: value = *p; scale = 255; break;
+    case GL_SHORT: { i16 v; memcpy(&v, p, 2); value = v; scale = 32767; break; }
+    case GL_UNSIGNED_SHORT: { u16 v; memcpy(&v, p, 2); value = v; scale = 65535; break; }
+    case GL_INT: { i32 v; memcpy(&v, p, 4); value = (float)v; scale = 2147483647.0f; break; }
+    default: { u32 v; memcpy(&v, p, 4); value = (float)v; scale = 4294967295.0f; break; }
+    }
+    if (!normalized) return value;
+    return value < -scale ? -1.0f : value / scale;
+}
+
+static bool arrays_read(const gl_array_source_t *s, unsigned element, float out[4])
+{
+    if (!s->enabled) return false;
+    const u8 *p = arrays_element(s, element);
+    if (!p) return false;
+    out[0] = out[1] = out[2] = 0;
+    out[3] = 1;
+    size_t width = arrays_width(s->type);
+    for (int i = 0; i < s->components; ++i)
+        out[i] = arrays_component(p + width * (size_t)i, s->type, s->normalized);
+    return true;
+}
+
+static bool arrays_attrib(unsigned index, unsigned element, float out[4])
+{
+    if (index >= ARR_ATTRIBUTES) return false;
+    if (g_ctx->arrays.attrib[index].enabled)
+        return arrays_read(&g_ctx->arrays.attrib[index], element, out);
+    memcpy(out, g_ctx->arrays.current[index], 4 * sizeof(float));
+    return true;
+}
+
+void glVertexAttrib4f(unsigned index, float x, float y, float z, float w)
+{
+    if (!outside()) return;
+    if (index >= ARR_ATTRIBUTES) return gl_error(GL_INVALID_VALUE);
+    memcpy(g_ctx->arrays.current[index], (float[]){x, y, z, w}, 4 * sizeof(float));
+}
+
+static void arrays_vertex(unsigned element)
+{
+    gl_array_source_t *s = g_ctx->arrays.fixed;
+    float v[4];
+    if (arrays_read(&s[ARR_COLOR], element, v)) glColor4f(v[0], v[1], v[2], v[3]);
+    if (arrays_read(&s[ARR_NORMAL], element, v)) glNormal3f(v[0], v[1], v[2]);
+    if (arrays_read(&s[ARR_TEX], element, v)) glTexCoord4f(v[0], v[1], v[2], v[3]);
+    if (arrays_read(&s[ARR_POSITION], element, v)) glVertex4f(v[0], v[1], v[2], v[3]);
+}
+
+static unsigned arrays_index(const u8 *indices, size_t width, unsigned i)
+{
+    const u8 *p = indices + width * i;
+    if (width == 1) return *p;
+    if (width == 2) { u16 v; memcpy(&v, p, 2); return v; }
+    u32 v;
+    memcpy(&v, p, 4);
+    return v;
+}
+
+static void arrays_draw(int mode, unsigned first, unsigned count,
+                        const u8 *indices, size_t width)
+{
+    if (!count) return;
+    gl_arrays_t *a = &g_ctx->arrays;
+    bool shader = shader_active();
+    if (!shader && !a->fixed[ARR_POSITION].enabled) return;
+    /* Preflight all sources before glBegin, including a bad final index. */
+    unsigned last = first + count - 1;
+    if (indices) {
+        last = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            unsigned index = arrays_index(indices, width, i);
+            if (index > last) last = index;
+        }
+    }
+    const gl_array_source_t *src = shader ? a->attrib : a->fixed;
+    unsigned n = shader ? ARR_ATTRIBUTES : ARR_FIXED_COUNT;
+    for (unsigned i = 0; i < n; ++i) {
+        if (shader && !shader_uses_attrib(i)) continue;
+        if (src[i].enabled && !arrays_element(&src[i], last)) {
+            gl_error(GL_INVALID_OPERATION);
+            return;
+        }
+    }
+    glBegin(mode);
+    if (!gl_inside()) return;
+    if (shader && mode == GL_TRIANGLES && native_draw(first, count, indices, width)) {
+        glEnd();
+        return;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned element = indices ? arrays_index(indices, width, i) : first + i;
+        if (shader) {
+            if (!shader_array_vertex(element)) { gl_error(GL_INVALID_OPERATION); break; }
+        } else {
+            arrays_vertex(element);
+        }
+    }
+    glEnd();
+}
+
+void glDrawArrays(int mode, int first, int count)
+{
+    if (!outside()) return;
+    if (!gl_valid_mode(mode)) { gl_error(GL_INVALID_ENUM); return; }
+    if (first < 0 || count < 0) { gl_error(GL_INVALID_VALUE); return; }
+    arrays_draw(mode, (unsigned)first, (unsigned)count, NULL, 0);
+}
+
+void glDrawElements(int mode, int count, int type, const void *indices)
+{
+    if (!outside()) return;
+    if (!gl_valid_mode(mode) ||
+        (type != GL_UNSIGNED_BYTE && type != GL_UNSIGNED_SHORT && type != GL_UNSIGNED_INT)) {
+        gl_error(GL_INVALID_ENUM);
+        return;
+    }
+    if (count < 0) { gl_error(GL_INVALID_VALUE); return; }
+    if (!count) return;
+    size_t width = arrays_width(type);
+    gl_buffer_t *b = g_ctx->arrays.element;
+    if (!arrays_address(b, (uintptr_t)indices, width, (unsigned)count - 1, width)) {
+        gl_error(GL_INVALID_OPERATION);
+        return;
+    }
+    arrays_draw(mode, 0, (unsigned)count, arrays_address(b, (uintptr_t)indices, width, 0, width), width);
+}

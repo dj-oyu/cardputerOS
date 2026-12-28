@@ -38,6 +38,9 @@ fi
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 $OUT/test_v3d "$@"
 
+$CC $FLAGS $SANITIZE tests/host/v3d/test_pingpong.c -lm -o $OUT/test_pingpong
+$OUT/test_pingpong
+
 # the DMA chain on a simulated board (V3D lists, SPI, LCD, PWM pacer)
 $CC $FLAGS $SANITIZE tests/host/v3d/test_chain.c drivers/vc/v3d_chain.c drivers/vc/v3d_dma_chain.c -lm -o $OUT/test_chain
 $OUT/test_chain "$@"

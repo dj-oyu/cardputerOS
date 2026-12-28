@@ -2268,8 +2268,15 @@ The VideoCore IV's V3D engine renders triangles directly (12 QPUs, tile binning,
 ```sh
 v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM size
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
+webgltest               # offscreen shader, texture, depth and link checks
+webgltest native        # compare linked shaders with the CPU reference, including depth
+webgltest cube          # 50 rotating frames with context teardown and memory checks
+v3d gltest pipeline     # graphics and compute smoke test
 v3d gltest              # a lit rotating cube through the TinyGL front end (OpenGL-style calls)
 v3d dump                # registers, tile memory and the control-list bytes (for bring-up)
+v3dlab list             # direct V3D experiments
+v3dlab terrain 45        # show frame 45
+v3dlab julia 0 180       # play 180 frames starting at 0
 v3d clock                 # the clocks now: V3D 250 MHz at rest, 300 MHz (and the CPU 1 GHz) while it has much to draw
 v3d perf on               # count V3D cycles, stalls and cache misses; draw, then `v3d perf`
 v3d earlyz test           # experiment: drop hidden pixels before shading; compares pictures and times (on|off)
@@ -2292,6 +2299,39 @@ stress 15000 30    # n lit particles (size/1000): CPU, bin and render time per f
 
 `v3d tri` also takes bring-up options (`ms`, `noz`, `min`, `sem`, `dfs`, `fl=<hex>`); normal use
 needs none of them.  The output is blitted to the panel.
+
+Run V3D Lab from a serial console with other V3D workloads stopped.
+Choose a start frame from 0 to 359 and a count from 1 to 360. Defaults are
+0 and 1. Each run prints mean build, submission and presentation times in
+microseconds. See the [lab guide](modules/v3d-lab.md) for comparisons.
+QEMU can list experiments but cannot render them.
+
+## Standalone QPU experiments
+
+Run `qpulab list` to see the 30 built-in jobs. Start with `qpulab vpmcopy`
+and `qpulab vadd`. Use `qpulab all` to check all jobs once, with Ctrl+C
+between jobs. Each compares 16 outputs with CPU results. Stop graphics
+benchmarks first. A firmware timeout reserves the GPU until reboot.
+QEMU supports the catalogue only. See [QPU Lab](modules/qpu-lab.md).
+
+## V3D hardware profiler
+
+Use a serial console. Choose one group per run. The GPU has 16 counters.
+Repeat the same input with the other group for all 30 event sources.
+
+~~~sh
+v3d events
+v3dlab profile core julia 0 60
+v3dlab profile raster julia 0 60
+qpulab profile core vpmcopy
+qpulab profile core tmucopy
+~~~
+
+The graphics report sums completed frames. The compute report covers one
+job at a time, including when running `qpulab profile core all`. Cache hit
+rates use the summed counts. QEMU supports event discovery only. See the
+[profiler guide](modules/v3d-profiler.md) for event IDs and timing limits.
+
 
 ## Battery tips
 

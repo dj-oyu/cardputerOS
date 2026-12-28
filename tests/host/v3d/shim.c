@@ -88,4 +88,5 @@ int cz_mbox_call_tag(u32 tag, void *data, u32 req_len, u32 buf_len)
     return -CZ_ENOSYS;
 }
 
-cz_platform_t cz_platform(void) { return CZ_PLATFORM_EMU; }
+int shim_mock_hw;
+cz_platform_t cz_platform(void) { return shim_mock_hw ? CZ_PLATFORM_HW : CZ_PLATFORM_EMU; }

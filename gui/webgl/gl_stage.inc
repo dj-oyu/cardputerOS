@@ -1,0 +1,60 @@
+/* Compile on the SL_STACK worker. No access to the caller's GL binding. */
+static int stage_type(u32 type)
+{
+    switch (type) {
+    case GL_FLOAT: return 1;
+    case GL_FLOAT_VEC2: return 2;
+    case GL_FLOAT_VEC3: return 3;
+    case GL_FLOAT_VEC4: return 4;
+    case GL_FLOAT_MAT3: return SG_MAT3;
+    case GL_FLOAT_MAT4: return SG_MATRIX;
+    case GL_INT: return SG_INT;
+    case GL_SAMPLER_2D: return SG_SAMPLER;
+    default: return 0;
+    }
+}
+
+static const char *stage_compile(sg_shader *s)
+{
+    sg_ir *ir = &s->ir;
+    sg_stage *stage = ir->stage;
+    sl_stage_t *m = &stage->layout;
+    m->vertex = s->stage == GL_VERTEX_SHADER;
+    tgl_error_t err;
+    const char *src = s->source ? s->source : "";
+    sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, m);
+    if (!p) {
+        strlcpy(s->diagnostic, err.msg, sizeof(s->diagnostic));
+        return s->diagnostic;
+    }
+    size_t bytes = sizeof(*p) + (p->n + p->nraw) * sizeof(sl_ins_t) + p->nk * sizeof(u32);
+    cz_gl_ctx_t *owner = stage->owner;
+    if (owner->used_bytes > owner->max_bytes || bytes > owner->max_bytes - owner->used_bytes) {
+        sl_free(p);
+        return "shader exceeds context budget";
+    }
+    stage->program = p;
+    stage->charge = bytes;
+    owner->used_bytes += bytes;
+    if (m->nsampler > 2 || (m->vertex && m->nsampler)) return "two fragment samplers supported";
+    for (unsigned group = 0; group < 3; group++) {
+        unsigned count = group == 0 ? m->nattr : group == 1 ? m->nvary : m->nuniform;
+        sl_field_t *fields = group == 0 ? m->attr : group == 1 ? m->vary : m->uniform;
+        for (unsigned i = 0; i < count; i++) {
+            sl_field_t *f = &fields[i];
+            int kind = group == 0 ? SG_ATTR : group == 1 ? SG_VARY : SG_UNIFORM;
+            int type = stage_type(f->type);
+            if (!type || (group < 2 && type > 4) || f->count != 1)
+                return "unsupported WebGL interface type";
+            if (ir->symbols_n >= SG_SYMBOLS) return "too many stage inputs";
+            sg_symbol *sym = &ir->symbols[ir->symbols_n++];
+            *sym = (sg_symbol){.kind=kind, .type=type, .used=true, .result=(int)f->offset+1};
+            strlcpy(sym->name, f->name, sizeof(sym->name));
+            if (type == SG_SAMPLER) {
+                if (f->offset == 0) ir->sampler = ir->symbols_n;
+                else ir->second_sampler = ir->symbols_n;
+            }
+        }
+    }
+    return NULL;
+}

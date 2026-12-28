@@ -1,0 +1,276 @@
+# TinyGL OpenGL API candidates
+
+**Working notes for driver experiments.** Add, split, reorder or delete rows
+as the driver changes. A row is a hypothesis about usefulness. It conveys
+no support guarantee, delivery commitment or conformance claim.
+
+For available C declarations see [webgl.h](../include/cz/webgl.h). Check actual
+behaviour in [gl_frontend.c](../gui/webgl/gl_frontend.c), the
+[V3D driver](../drivers/vc/v3d.c) and [tests](../tests/host/v3d/).
+Keep this file out of capability discovery, code generation and agent
+prompts that describe what the device can run.
+
+**Implementation snapshot on `feat/v3d-compute`** (145 distinct public `gl*`
+functions). A check marks a declared entry point with a frontend implementation
+within the [documented subset](modules/webgl.md). It does not certify
+every test in the last column, device validation or full GL conformance.
+Checks on Web rows cover the stated subset. The original requests remain below for comparison.
+The first four tables of calls cover 109 functions, including the two ES
+depth variants. The additional calls below cover 12 more, and compute
+covers four including readback. Web experiments add 19 calls from B5 and
+one compiler control from B4.
+Keep every row during hardware evaluation. Review the
+[module limits and test paths](modules/webgl.md)
+before assigning further work. Maps remains an independent low-level
+reference pending device validation and measurements.
+
+| Parallel work area | Files within gui/webgl |
+|---|---|
+| State, transforms and submission | gl_frontend.c, gl_state.inc, gl_geometry.inc, gl_surface.inc |
+| Arrays, VBO and SSBO storage | gl_arrays.inc |
+| Textures, attachments and readback | gl_texture.inc |
+| Programs, uniforms and dispatch | gl_shader.inc |
+
+## How to use this list
+
+Prefer a small set of calls that lets an agent finish a familiar program
+without knowing the board. Pick one workload, test the relevant driver
+path, then revise the row. Record a useful finding beside the experiment.
+Drop a candidate if another standard call covers the use case or if its
+cost outweighs the benefit. Once implemented, move support details to the
+header, module guide and tests, mark the row and keep it during device evaluation.
+Revise the checks as the driver evolves.
+
+Use desktop OpenGL 1.x conventions for the existing immediate-mode path.
+Keep [OpenGL ES 2.0](https://registry.khronos.org/OpenGL/specs/es/2.0/es_full_spec_2.0.pdf)
+and GLSL ES 1.00 examples separate. Shared names below refer to the
+behaviour of the selected profile. Preserve standard arguments, tokens,
+state lifetime and error behaviour. Keep DMA, QPU instructions, built-in
+shader IDs and hardware counters behind the driver.
+
+## Revisit existing behaviour first
+
+These names already occur in the frontend. Check these cases when working
+on the corresponding driver path.
+
+| Implemented | Existing calls | Why revisit | Smallest revealing test |
+|---|---|---|---|
+| ✅ | glBegin, glEnd, glEnable, glDisable | Draws in a batch must retain their original mode and depth/cull state. | Draw two independent strips and a triangle with different state. Look for connectors and state leaking backwards. |
+| ✅ | glClear, glClearColor | Masks and clear-only frames must survive batching. | Clear colour alone, depth alone and both. Include a clear-only frame and a clear between draws. |
+| ✅ | glVertex3f, glFrustum | Dropping an individual vertex with nonpositive W can change later primitive grouping. | Move one triangle across the near plane. An unrelated triangle must stay intact. |
+| ✅ | glViewport, glOrtho | GL window coordinates and the LCD have different origins. | Label four corners and use an offset viewport. Compare to readback. |
+| ✅ | glNormal3f, glLightfv | Nonuniform scaling needs the correct normal transform. | Compare an oblique face before and after scaling with a directional light. |
+
+## First candidates to try
+
+The order is provisional. Each row can be taken independently when its
+driver prerequisites are ready.
+
+| Implemented | Use case | Candidate calls or tokens | Driver experiment or reason to defer |
+|---|---|---|---|
+| ✅ | Let generated code diagnose mistakes | glGetError, glGetString, glGetIntegerv, glGetFloatv, glIsEnabled | Try an invalid enum, matrix stack underflow and a legal draw. Report only real limits. Avoid advertising an unimplemented GL version. |
+| ✅ | Draw 2D overlays and imported transforms in immediate mode | glVertex3fv, glColor3fv, glLoadMatrixf, glMultMatrixf | Compare a column-major transform against the existing translate/rotate sequence. |
+| ✅ | Control occlusion and face orientation | glDepthFunc, glDepthMask, glDepthRange, glDepthRangef, glClearDepth, glClearDepthf, glFrontFace, glCullFace, glPolygonOffset | Use depth, zfight, winding and reject. Check a depth-tested overlay with writes disabled. |
+| ✅ | Clip UI and preserve channels | glScissor, GL_SCISSOR_TEST, glColorMask | Test a clipped clear crossing a tile boundary. Preserve pixels outside the box and masked channels. |
+| ✅ | Draw textured sprites and cubes | glGenTextures, glBindTexture, glDeleteTextures, glTexImage2D, glTexParameteri, glPixelStorei | Upload an asymmetric 2×2 image and an odd-width RGB image. Check unpack alignment, filtering, wrap and resource reuse. TMU word reads alone do not demonstrate texture sampling. |
+| ✅ | Feed fixed-function texture coordinates | glTexCoord2f, glTexCoord2fv, glTexEnvi, GL_TEXTURE_2D | Compare replacement and modulation on a receding quad. Verify perspective correction and a texture switch within one frame. |
+| ✅ | Composite translucent layers | glColor4f, glColor4ub, GL_BLEND, glBlendFunc, glBlendEquation | Carry alpha through the pipeline. Compare source-over and additive particles in both draw orders on RGB565. Keep glColor4f and glColor4ub on the desktop path. |
+| ✅ | Reuse geometry | glDrawArrays, glDrawElements, GL_UNSIGNED_SHORT | Compare listquad, strip and fan, then an indexed cloth grid. Validate offsets, counts, index bounds and repeated draws. |
+| ✅ | Supply desktop client arrays | glEnableClientState, glDisableClientState, glVertexPointer, glColorPointer, glNormalPointer, glTexCoordPointer | Start with interleaved positions and colours. Check stride, array lifetime and changes after submission. |
+| ✅ | Verify the result from generated code | glReadPixels, GL_PACK_ALIGNMENT | Read a small odd-width rectangle. Check origin, row padding, format conversion and completion. |
+
+## Reconsider as the backend grows
+
+| Implemented | Workload or dependency | Candidate calls or tokens | Evidence worth collecting |
+|---|---|---|---|
+| ✅ | Frequent texture updates | glTexSubImage2D, glActiveTexture, glGenerateMipmap (ES 2.0) | Change one atlas region without disturbing neighbours. Add units or mip levels only after sampler and memory tests. |
+| ✅ | Persistent mesh storage | glGenBuffers, glBindBuffer, glBufferData, glBufferSubData, glDeleteBuffers | Compare CPU staging with repeated draws from an existing buffer. Exercise reallocation and deletion while bound. |
+| ✅ | Lines, points and simple plots | GL_LINES, GL_LINE_STRIP, GL_POINTS, glLineWidth, glPointSize (desktop) | Compare clipping, endpoints and supported widths. Check whether ordinary triangle geometry is sufficient for the intended demos. |
+| ✅ | Fixed-function shading | glShadeModel, glMaterialfv, glColorMaterial, glFogf, glFogfv, GL_NORMALIZE | Try flat faces, fogged terrain and lit meshes. Remove variants that duplicate a cheaper programmable path without helping existing apps. |
+| ✅ | Masks and shadows | GL_STENCIL_TEST, glStencilFunc, glStencilOp, glStencilMask, glClearStencil | Demonstrate a masked portal with independent depth and stencil clears before relying on stencil storage. |
+| ✅ | Offscreen passes (ES 2.0) | glGenFramebuffers, glBindFramebuffer, glFramebufferTexture2D, glCheckFramebufferStatus, glDeleteFramebuffers | Render to a texture, then sample it in a second pass. Verify incomplete attachments, orientation and cache visibility. |
+| ✅ | Offscreen depth (ES 2.0) | glGenRenderbuffers, glBindRenderbuffer, glRenderbufferStorage, glFramebufferRenderbuffer, glDeleteRenderbuffers | Confirm size matching, allocation limits and cleanup across repeated resize cycles. |
+| ✅ | Antialiasing and synchronization | glGetIntegerv with GL_SAMPLES and GL_SAMPLE_BUFFERS, glFlush, glFinish | Query the actual target. Compare coverage and tile storage. Revisit synchronization when submission becomes asynchronous. |
+
+## Programmable graphics as a separate ES 2.0 subset
+
+A useful first program is a full-screen animated effect with one time
+uniform. The lab's preassembled effects provide image references. They do
+not establish GLSL compilation support.
+
+| Implemented | Capability | Candidate calls | First check |
+|---|---|---|---|
+| ✅ | Compile and diagnose GLSL ES | glCreateShader, glShaderSource, glCompileShader, glGetShaderiv, glGetShaderInfoLog, glDeleteShader | Accept a minimal shader and reject an unsupported expression with a useful log. |
+| ✅ | Link and switch programs | glCreateProgram, glAttachShader, glLinkProgram, glGetProgramiv, glGetProgramInfoLog, glUseProgram, glDeleteProgram | Reject mismatched varyings. Alternate two linked programs in one frame. |
+| ✅ | Supply vertex attributes | glGetAttribLocation, glBindAttribLocation, glVertexAttribPointer, glEnableVertexAttribArray, glDisableVertexAttribArray | Draw interleaved position and UV data through glDrawArrays and glDrawElements. |
+| ✅ | Animate and sample textures | glGetUniformLocation, glUniform1f, glUniform1i, glUniform2f, glUniform4fv, glUniformMatrix4fv | Check per-program state, inactive locations, a sampler and a changing matrix. |
+
+
+### Other implemented frontend calls
+
+- [x] Immediate vertices and colours (`glVertex2f`, `glVertex4f`, `glColor3f`, `glColor3ub`)
+- [x] Texture coordinates (`glTexCoord4f`)
+- [x] Matrix state (`glMatrixMode`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`)
+- [x] Transforms (`glTranslatef`, `glRotatef`, `glScalef`)
+
+## Orders from the Web app
+
+### Requirement checklist
+
+These are driver capabilities, independent of integration into `lib/web`.
+See [Web workloads](modules/webgl.md) for the path
+selection rules and tests. The hardware paths still need device validation.
+
+- [x] A1. Batch textured, blended, scissored quads on V3D for eligible single-atlas draws.
+- [x] A2. Premultiplied source-over (`GL_ONE`, `GL_ONE_MINUS_SRC_ALPHA`) in the hardware batch.
+- [x] A3. Row length, pixel and row skips, A8 uploads and subimages.
+- [x] A4. `cz_gl_begin_frame_wait` arbitrates GL frames, with an immediate busy result for other V3D users.
+- [ ] A5. The caller can submit and sleep on a fence. The worker still uses the existing bounded V3D status checks.
+  - [x] `cz_gl_submit` and `cz_gl_fence_wait`, with destruction draining the worker.
+- [x] A6. Cache eight 320 x 1024 RGB565 tiles within 8 MiB, update subrectangles and reject texture feedback. Page scrolling policy belongs to the caller.
+- [x] B1. Dynamic payload and object budgets via `cz_gl_set_limits`, cleanup via `cz_gl_destroy`.
+- [ ] B2. Host pointer confinement and complete fault isolation remain open.
+  - [x] Buffer-only vertex/index mode, range checks, zero initialization, feedback rejection and `cz_gl_context_lost` after hardware faults.
+- [x] B3. RGBA8 renderbuffers and texture targets up to 512 x 512, including alpha writes, blending and readback.
+- [ ] B4. General GLSL ES 1.00 remains open. The shared compiler supports helpers, bounded loops, branches, linked varyings and per-fragment discard.
+  - [x] Native linked coordinate, vertex and fragment programs for the [tested subset](modules/webgl.md#native-linked-programs), with CPU fallback.
+  - [x] `glMaxShaderCompilerThreadsKHR` and `GL_COMPLETION_STATUS_KHR` for cooperative background compilation.
+- [x] B5. Added all 19 listed entry points within the supported types and state model.
+  - [x] `glGetActiveUniform`, `glGetActiveAttrib`, `glGetShaderPrecisionFormat`, `glDetachShader`, `glValidateProgram`.
+  - [x] `glUniform1fv`, `glUniform2fv`, `glUniform3f`, `glUniform3fv`, `glUniform4f`, `glUniform1iv`, `glUniformMatrix3fv`, `glVertexAttrib4f`.
+  - [x] `glBlendFuncSeparate`, `glBlendEquationSeparate`, `glBlendColor`, `glStencilFuncSeparate`, `glStencilOpSeparate`, `glStencilMaskSeparate`.
+- [x] B6. Two texture samples multiplied using shared UVs in one draw.
+- [x] B7. 128 buffers, 32 programs, 64 shaders and 64 named textures per context.
+- [x] B8. Hardware stencil-only counting and inversion on the default target with the restrictions in the module guide.
+- [x] B9. Opt-in four-sample MSAA for direct and single-atlas default-target rendering.
+- [x] B10. `glReadPixels` waits for its own submitted frame without a global finish.
+
+### Original requests and acceptance checks
+
+Written 2026-12-28 for `lib/web` (branch `claude/angry-herschel-82c6b7`). Two customers: **A**, the page
+itself (a kernel C caller; today the CPU paints all of it, again for every scroll step), and **B**, the page's
+`<canvas>` (2D: drawn on the CPU since 2026-12-28, every pixel of it in `lib/web/blood/surface.blood`, whose inside is to be
+exchanged for B1-B10 when they exist; WebGL 1: `getContext()` answers null). A comes first. Whether the V3D beats the CPU
+on a page full of text has not been measured, so A1-A4 are worth one small experiment before the rest.
+
+The Web app gets no V3D, QPU or DMA code of its own: it uses this API or keeps painting on the CPU.
+Where main has a path already (the hints below), extend that one, so that there is one of each.
+
+Most names exist here already. For those the order is about the path, the limits or the lifetime.
+
+```c
+/* ---- A. The page ---------------------------------------------------------------------------------------- */
+
+/* A1. Textured, blended, scissored quads without the CPU resolve.
+ * Intent: a page is some hundred such quads (glyphs, boxes, pictures). The hybrid path makes a coverage pass
+ * per triangle and resolves on the CPU, which cannot be faster than painting on the CPU at once.
+ * Hint: main has this path already: cz_v3d_gl_fx_t (texture, blend, clip rectangle, colour mask) in cz/v3d.h
+ * and cz/v3d_tex.h. This branch does not contain them; a merge may be most of the work. */
+glDrawElements(GL_TRIANGLES, n, GL_UNSIGNED_SHORT, 0);   /* one texture, one blend state: one hardware batch */
+
+/* A2. Premultiplied alpha as a hardware blend state.
+ * Intent: the renderer's pictures and layers are premultiplied; un-multiplying costs the CPU and loses bits. */
+glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+
+/* A3. Upload a rectangle out of a larger picture, and one-byte textures.
+ * Intent: only the changed part of a tile or glyph atlas is sent, without a copy to pack its rows. An A8
+ * atlas is a quarter of the memory; the vertex colour gives the text its colour. */
+glPixelStorei(GL_UNPACK_ROW_LENGTH, pixels);             /* also GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SKIP_ROWS */
+glTexImage2D(GL_TEXTURE_2D, 0, GL_ALPHA, w, h, 0, GL_ALPHA, GL_UNSIGNED_BYTE, px);
+glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_ALPHA, GL_UNSIGNED_BYTE, px);
+
+/* A4. Several contexts, switched between frames, and a clear answer when the V3D is taken.
+ * Intent: ZClaw, a sketch and a page must not see each other's state. "Busy" lets the page paint on the CPU. */
+int cz_gl_begin_frame_wait(cz_gl_ctx_t *ctx, int timeout_ms);        /* 0, -CZ_EBUSY, -CZ_EIO */
+
+/* A5. Submit and go on; wait asleep.
+ * Intent: the page's scripts and layout run on while the V3D draws. No polling: the completion wakes a thread. */
+cz_gl_fence_t cz_gl_submit(cz_gl_ctx_t *ctx);            /* what glFenceSync() would give */
+int cz_gl_fence_wait(cz_gl_fence_t f, int timeout_ms);
+
+/* A6. Scrolling by moving what is there.
+ * Intent: a scroll step draws one screen from cached tiles and paints only the strip that came into view.
+ * 320 x 1024 textures, 8 to 16 of them alive, are enough; no texture may be read while it is written. */
+
+/* ---- B. <canvas> and WebGL 1 ----------------------------------------------------------------------------- */
+
+/* B1. Everything a context owns, released in one call, and a limit on it.
+ * Intent: a page that is left, or stopped in the middle, cannot clean up. It must not eat the heap either. */
+void cz_gl_set_limits(cz_gl_ctx_t *ctx, size_t bytes, u32 objects);  /* above: GL_OUT_OF_MEMORY */
+void cz_gl_destroy(cz_gl_ctx_t *ctx);                    /* also textures, buffers, programs, jobs under way */
+
+/* B2. Calls from strangers.
+ * Intent: a site chooses every argument and every shader, and this runs in the kernel. Offsets, index ranges,
+ * sizes (overflow too) and shader length must end in glGetError(), never in a fault. No client pointers are
+ * needed: WebGL has buffers only. Uninitialised texture and buffer memory must read as zero. */
+/* A shader that hangs the V3D costs its own context only: reset, then report it here (webglcontextlost). */
+int cz_gl_context_lost(cz_gl_ctx_t *ctx);
+
+/* B3. A target with alpha.
+ * Intent: a canvas lies over the page and is transparent at first, and 2D's globalAlpha and layers need the
+ * alpha drawn so far. An RGB565 target, whose alpha reads as one, cannot do either. */
+glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA4, w, h);  /* or GL_RGBA8; as a texture attachment too */
+/* Larger than the screen: a canvas is 300 x 150 by default, but pages ask for 512 x 512 and scale it. */
+glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &n);             /* 512 or more */
+
+/* B4. Real GLSL ES 1.00.
+ * Exercise both stages through lib/tgl. Compare eligible linked QPU programs with the reference evaluator. */
+glCompileShader(shader);                                 /* for, if, functions, discard, varyings, precision */
+/* Intent: compiling must not stop the page; the caller asks again later. */
+glGetShaderiv(shader, GL_COMPLETION_STATUS_KHR, &ready);
+
+/* B5. The calls WebGL libraries make before the first triangle.
+ * Intent: without them three.js, PixiJS and the like give up at start-up, whatever the driver could draw. */
+glGetActiveUniform(program, i, size, &len, &count, &type, name);
+glGetActiveAttrib(program, i, size, &len, &count, &type, name);
+glGetShaderPrecisionFormat(shadertype, precisiontype, range, precision);
+glDetachShader(program, shader);
+glValidateProgram(program);
+glUniform1fv(loc, n, v); glUniform2fv(loc, n, v); glUniform3f(loc, x, y, z); glUniform3fv(loc, n, v);
+glUniform4f(loc, x, y, z, w); glUniform1iv(loc, n, v); glUniformMatrix3fv(loc, n, 0, m);
+glVertexAttrib4f(index, x, y, z, w);                     /* the value of an attribute without an array */
+glBlendFuncSeparate(srgb, drgb, sa, da); glBlendEquationSeparate(rgb, a); glBlendColor(r, g, b, a);
+glStencilFuncSeparate(face, func, ref, mask); glStencilOpSeparate(face, sf, zf, zp); glStencilMaskSeparate(face, mask);
+
+/* B6. Two or more textures in one draw.
+ * Intent: a picture and its mask, or lightmaps. glActiveTexture exists; a draw has one sampler so far. */
+
+/* B7. Higher object limits, per context.
+ * Intent: a small three.js scene has 20-60 buffers and 10-30 programs. 32, 8 and 16 textures end early.
+ * 128 buffers, 32 programs, 64 textures would do; memory is what B1 limits. */
+
+/* B8. Stencil in hardware.
+ * Intent: canvas 2D's clip() and fill() of any path: count the windings in the stencil, then draw one quad.
+ * It decides whether a chart or an icon drawn on a canvas is cheap. */
+glStencilOp(GL_KEEP, GL_KEEP, GL_INVERT);
+
+/* B9. Smooth edges.
+ * Intent: 2D shapes on a 320 x 170 screen look broken without it. Four samples in the tile are enough. */
+glGetIntegerv(GL_SAMPLES, &n);                           /* 4 */
+
+/* B10. Read back without a stop of everything.
+ * Intent: getImageData() and toDataURL(). Rare, so a slow glReadPixels() is fine if it sleeps while it waits. */
+```
+
+Not needed for the Web app: display lists, fixed-function lighting, fog, line stipple, compute (SSBO).
+
+First check for A: 400 glyph quads of 8 x 12 pixels from one A8 atlas over a 320 x 146 background tile, against the
+CPU's time for the same picture, upload and LCD transfer reported apart. First check for B: a page with one
+textured, turning cube in plain WebGL, opened and left 50 times; the free heap must be the same afterwards.
+
+## Compute experiments
+
+The [ES 3.1](https://registry.khronos.org/OpenGL/specs/es/3.1/es_spec_3.1.pdf)
+experiment is separate from the graphics profiles.
+
+- [x] Bind indexed SSBOs with `glBindBufferBase` and `GL_SHADER_STORAGE_BUFFER`.
+- [x] Dispatch bounded 1D kernels with `glDispatchCompute` (FP32 arithmetic,
+  min/max, scaled addition and unsigned bitwise operations).
+- [x] Handle `glMemoryBarrier` for the supported synchronous path.
+- [x] Read results with `glGetBufferSubData`.
+
+The [two-slot scheduler](modules/webgl.md)
+runs behind dispatch. Hardware timing of pipelined output checks is pending.
+
+Related work: [experiment plan](V3D_LAB_PLAN.md), [V3D Lab](modules/v3d-lab.md),
+[QPU Lab](modules/qpu-lab.md) and [profiling](modules/v3d-profiler.md).

@@ -432,6 +432,16 @@ void glColor3f(float r, float g, float b)
     g_ctx->cur_color[2] = b;
 }
 
+void glColor3ub(u8 r, u8 g, u8 b)
+{
+    glColor3f(r / 255.0f, g / 255.0f, b / 255.0f);
+}
+
+void glVertex2f(float x, float y)
+{
+    glVertex3f(x, y, 0.0f);
+}
+
 void glNormal3f(float nx, float ny, float nz)
 {
     if (!g_ctx) return;

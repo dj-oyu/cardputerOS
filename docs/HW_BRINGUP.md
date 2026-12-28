@@ -2827,3 +2827,26 @@ dd31b78d520cb2e6 と 59e571ef9ef3c462（`document.fonts` を追加、スロッ�
 
 **未確認** 人の手によるキーとマウスの操作、消費電流、動き続ける canvas のあるページでの操作の遅れ
 （blood-lang.org を 60 秒の上限で開いた直後は、画面の取り込みに 18.5 秒かかった）。
+
+### WebGL 向け共通コンパイラと V3D 一括描画（実機 A 8a254ea296ee034a / d81a77da59e347e8）
+
+- 通常版と CZ_GL_HW_PROBE 診断版で webgltest が成功。頂点・フラグメントの共通コンパイラと CPU 評価、テクスチャ、discard、リンク拒否をオフスクリーンで確認。ブラウザと LCD 表示は未試験。
+- v3d gltest pipeline の5回は draw=1、compute=1、qpu=1、gl=0。描画 6149～6368 µs、256 要素の加算を含む処理 170～202 µs。QPU 完了は加算側。ERRSTAT 0x1000 / 0x3000 はドライバが除外する VCDI / VCMRE の範囲。
+- 通常版の webgltest cube は50フレームで画像変化あり、DMA 差分0、heap_check=0。全体ヒープ差分は初回 -96 B、再試験 +32 B で後者は判定失敗。原因未特定。診断版はウォームアップ回数が異なる。
+- 通常版の v3d gltest web は400字で不一致画素数 1230、1212、0。診断版の glcheck all 3 は MSAA を含む21件成功、続く glcheck glyph 10 も10件成功。webgltest → v3d gltest pipeline → webgltest cube → glcheck glyph 10 の順で最初の4回が失敗（1230、1230、1230、1500画素、rc=-71）。再度 cube → glyph 10 は全件成功。実行順だけでは再現が確定しない。原因未特定、修正なし。
+- v3d gltest extended は geometry、surface、state、全サイズ、2ワーカーの scaled SSBO が成功。65536要素で dispatch 1回1847 µs、NEON 16回4791 µs。反復数が異なる。
+- update rollback 後、B 03ef7e41eed95574 の起動と tryboot available を確認。A は診断版のまま。
+
+### Compute 直後の頂点破損とヒープ計測の切り分け（A b397817781b2a4cf、db57a8eaa1e78b05）
+
+- 診断用 b397817781b2a4cf で webgltest、v3d gltest pipeline、webgltest cube、glcheck glyph 10 を順に5周。400字の比較が50回中24回失敗。頂点列のハッシュは常に 306d97a0。同じバッファアドレスでも成否が変わり、cube を省いても再現した。Compute の3秒後にも再現し、テクスチャを使わない v3d vcmtest 120 でも45,698画素中10,308画素が不一致。ERRSTAT が 0x3000 から 0x3180 に変化し、VPM のエラービットが立った。
+- 描画と Compute の間で VPMBASE を書き換える処理を削除。ファームウェアの予約境界を維持し、リセット時に再取得する。ワーカー上限と相互排他は維持。診断版 db57a8eaa1e78b05 で同じ5周が50回中失敗0。続く glcheck all 3 は21件成功。pipeline 直後の vcmtest 120 は5回すべて不一致0、ERRSTAT は 0x3000 のまま。extended 直後の glyph も20件成功。
+- 終了済みスレッドを32件保持するスケジューラと、分割できない32バイトの余りを使用量に含める TLSF の組み合わせで、件数一定でも使用量が変わる。実測で heap_delta=64 と retired_delta=64 が一致し、net_delta、live_delta、dma_delta、dma_live_delta はすべて0。負の差分でも一致した。全体の生値を表示したまま、保持中の管理領域の実測差を除いた増加と未解放件数の増加を検査するようにした。
+- 通常版 37e6104945f1b3ef で tests/device/webgl.czb の8コマンドが成功。続く連続試験中に一度 v3d gltest extended の n=256 の出力後に czterm が45秒でタイムアウト。原因未特定。再接続で version と uptime が応答し、extended → web を2周成功。改めて同じ試験ファイルを9周し72コマンドすべて成功。+32 B の回も retired_delta=32、net_delta=0、未解放件数の変化なし。完走した計10周で400字の画素比較20回と vcmtest 10回に不一致なし。オフスクリーンのみ確認。
+- update rollback 後、元の B 03ef7e41eed95574 の起動と tryboot available を確認。A は修正済み通常版 37e6104945f1b3ef。
+
+### リンク済みGLSLからQPU命令を生成（A 2c62e56c227bf9e4、e92bcd0b99e7188e）
+
+- 共有IRを座標・頂点・フラグメントの3本に変換し、ドライバのGLレコードで投入。最初の版では webgltest native の4ケースでカラー比較が基準内だったが、深度を使う2ケースで各122,880画素の深度が全て不一致。Z/Sタイルの格納値を下位24ビットから上位24ビットの参照へ修正した。キャッシュラインを専有する深度面に直接書き戻す。
+- e92bcd0b99e7188e で tests/device/webgl.czb と update status の10コマンドが成功。QPU Compute後の400文字描画と vcmtest 120 も不一致0。別途 webgltest native を5セット実行し、全て draws=10 direct=10、bad=0 zbad=0。続く立方体50フレームは net_delta=0、DMA差分0、heap_check=0。文字描画も不一致0。[計測条件と時間](BENCHMARK.md#リンク済み頂点フラグメントシェーダーの実機比較)を記録。LCDとブラウザは対象外。
+- update rollback で再起動後、update status で元の B 03ef7e41eed95574 と tryboot available を確認。A は e92bcd0b99e7188e。

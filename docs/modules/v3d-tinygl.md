@@ -1,5 +1,22 @@
 # VideoCore IV V3D + TinyGL (Option A: OpenGL 1.x Frontend → HW V3D Backend)
 
+See the [WebGL C profile](webgl.md) for linked vertex and fragment shaders.
+
+See [V3D Lab](v3d-lab.md) for direct hardware experiments and the
+[OpenGL interface plan](../V3D_LAB_PLAN.md) for future extensions.
+[QPU Lab](qpu-lab.md) shares the driver's submission guard because standalone
+compute and rendering use the same VPM. A conflicting submit returns -CZ_EBUSY.
+Keep the firmware's VPMBASE reservation across draws and compute jobs.
+Read it again after an engine reset. Switching this partition around each
+compute job caused intermittent vertex corruption on subsequent draws.
+The worker limit is derived from the reserved rows.
+The private [Maps worker dispatcher](https://github.com/dj-oyu/cardputer-maps/blob/main/docs/modules/maps-qpu.md) reads VPMBASE, constrains
+group size and submits one firmware control pair per worker. It shares the
+same guard and timeout quarantine. Hardware synchronization is unverified.
+
+
+[Editable API ideas](../TINYGL_API_CANDIDATES.md) are separate from the implemented subset below.
+
 ## 1. Architectural Goal & Division of Responsibility
 
 | Subsystem | Engine | Role |
@@ -362,3 +379,5 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   which came out black). The bench measured an empty screen until this was fixed.
 * `v3d dump` prints both control lists' wire bytes and bus ranges plus the tile memory layout, which
   is how the stall offsets above were measured.
+
+See the [V3D hardware profiler](v3d-profiler.md) for counter groups and measurement boundaries.

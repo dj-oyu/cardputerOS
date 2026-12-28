@@ -1,0 +1,22 @@
+/* Single-invocation evaluation of the same scalar IR as the sketch renderer.
+ * The caller maps the two stages' names to their packed offsets at link time.
+ * Each concurrent evaluation needs its own scratch. */
+#pragma once
+#include "shader_stage.h"
+
+typedef struct {
+    u32 *scratch;             /* p->nv words, contents need not be initialized */
+    const u32 *uniforms;      /* packed scalar values, up to SL_MAX_UNIFORMS */
+    const float *input;       /* attributes or interpolated varying scalars */
+    float x, y, z, w;         /* gl_FragCoord, w is interpolated reciprocal w */
+    int width, height;
+    u32 size[SL_UNITS][2];    /* sampler dimensions, default 1 x 1 */
+    void (*sample)(void *ctx, unsigned sampler, float s, float t, float rgba[4]);
+    void *ctx;
+} sl_eval_t;
+
+/* result receives clip position or fragment RGBA. vary_out has room for
+ * stage->vary_slots vertex outputs (NULL when unused). Test discard before
+ * updating any attachment. false denotes an evaluation error. */
+bool sl_eval_stage(const sl_prog_t *p, const sl_stage_t *stage, const sl_eval_t *args,
+                   float result[4], float *vary_out, bool *discard);

@@ -8,6 +8,8 @@ void cz__res_cancel_proc(struct cz_proc *p);
 void cz__res_drain_proc(struct cz_proc *p);
 #endif
 /* sched.c */
+/* Diagnostic sum of allocated payload sizes for the bounded retired TCB list. */
+size_t cz__sched_retired_bytes(void);
 struct cz_proc *cz__thread_proc(cz_thread_t *t);
 void cz__thread_set_proc(cz_thread_t *t, struct cz_proc *p);
 void cz__sched_proc_usage(struct cz_proc *p, u64 *cpu_us, u32 *timer_wakes, int *threads);

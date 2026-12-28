@@ -2,6 +2,8 @@
    run a hardware triangle and a lit TinyGL cube, and dump the structures the
    GPU wrote so a real device can be checked against the docs. */
 #include <cz/v3d.h>
+#include "profile.h"
+int cz_v3d_extended_test(cz_tty_t *tty, int argc, char **argv);
 #include <cz/gl.h>
 #include <cz/gfx.h>
 #include <cz/tty.h>
@@ -304,6 +306,12 @@ static int sub_dump(cz_tty_t *tty)
 static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "info";
+    if (!strcmp(sub, "events") && argc == 2) {
+        cz_perf_events(tty);
+        return 0;
+    }
+    if (!strcmp(sub, "gltest") && argc > 2)
+        return cz_v3d_extended_test(tty, argc, argv);
     if (!strcmp(sub, "irq") && argc > 2) {
         int rc = cz_v3d_set_irq(!strcmp(argv[2], "on"));
         print_info(tty);
@@ -419,9 +427,9 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return sub_gltest(tty);
     if (!strcmp(sub, "dump"))
         return sub_dump(tty);
-    cz_tty_printf(tty, "usage: v3d [info|tri|gltest|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D hardware 3D\n");
+    cz_tty_printf(tty, "usage: v3d [info|tri|gltest [pipeline|extended|web|transfer|parallel|pingpong]|events|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D hardware 3D\n");
     return 1;
 }
 
-CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
+CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest [pipeline|extended|web|transfer|parallel|pingpong]|events|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
              cmd_v3d);

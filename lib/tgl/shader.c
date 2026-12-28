@@ -13,6 +13,7 @@
  * The QPU cannot address its registers by a value: an element of an array at
  * an index known only while running is chosen among all of them. */
 #include "shader.h"
+#include "shader_stage.h"
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <math.h>
@@ -53,6 +54,8 @@ typedef struct { const tok_t *name; const tok_t *body; int n, np; bool func, bus
 
 typedef struct {
     tgl_error_t *err;
+    sl_stage_t *stage;
+    i32 varying_var[16];                       /* output variables of the vertex stage */
     const char *src;
     jmp_buf jump;
     tok_t *raw, *tok;
@@ -1830,7 +1833,8 @@ static void statement(sl_t *c)
         next(c);
         cut(c, *t->s == 'b' ? c->loop : c->loop + 1);
         want(c, ";");
-    } else if (take(c, "discard")) {            /* the pixel is black          */
+    } else if (take(c, "discard")) {
+        if (c->stage && c->stage->vertex) fail(c, "discard is only available in a fragment shader");
         want(c, ";");
         put(c, c->v[c->dead].slot, 0, KF(1));
         cut(c, 1);
@@ -1898,9 +1902,56 @@ static void builtin_var(sl_t *c, const char *name, val_t v)
     set_var(c, declare(c, &t, v.t, 0, true), v);
 }
 
-static void program(sl_t *c)
+/* Keep the public type codes independent of the GL frontend's state. */
+static void stage_field(sl_t *c, sl_field_t *f, const tok_t *name, type_t t, u32 offset, u32 count)
 {
-    const val_t at = input(c, SL_VARY, 0, (type_t){ B_FLOAT, 1, 2 });
+    if (name->len >= sizeof(f->name)) fail_on(c, name, "shader interface name too long");
+    if (name->len >= 3 && !memcmp(name->s, "gl_", 3)) fail_on(c, name, "reserved name");
+    memcpy(f->name, name->s, name->len);
+    f->name[name->len] = 0;
+    f->offset = offset;
+    f->count = count;
+    if (t.base == B_SAMPLER) f->type = 0x8b5e;
+    else if (t.base == B_INT) f->type = t.rows == 1 ? 0x1404 : 0x8b53 + t.rows - 2;
+    else if (t.base != B_FLOAT) fail_on(c, name, "unsupported shader interface type");
+    else if (t.cols > 1) f->type = 0x8b5a + t.cols - 2;
+    else f->type = t.rows == 1 ? 0x1406 : 0x8b50 + t.rows - 2;
+}
+
+static void stage_io(sl_t *c)
+{
+    sl_stage_t *s = c->stage;
+    const bool attr = is(c, "attribute") || (s->vertex && is(c, "in"));
+    if (attr && !s->vertex) fail(c, "attribute is only available in a vertex shader");
+    next(c);
+    bool ro = false;
+    qualifiers(c, &ro);
+    type_t t;
+    if (ro || !type_of(c, PEEK, &t) || t.base != B_FLOAT || t.cols != 1)
+        fail(c, "an attribute or varying must be float or vec2..4");
+    next(c);
+    do {
+        const tok_t *name = PEEK;
+        if (name->kind != T_ID) fail(c, "an attribute or varying needs a name");
+        if (find_var(c, name) >= 0) fail_on(c, name, "%.*s is declared twice", name->len, name->s);
+        next(c);
+        u32 *slots = attr ? &s->attr_slots : &s->vary_slots;
+        if (*slots + t.rows > 32 || (attr ? s->nattr == CZ_ARRAY_SIZE(s->attr) : s->nvary == CZ_ARRAY_SIZE(s->vary)))
+            fail_on(c, name, "too many attributes or varyings");
+        bool output = s->vertex && !attr;
+        i32 var = declare(c, name, t, 0, !output);
+        if (output) c->varying_var[s->nvary] = var;
+        else set_var(c, var, input(c, SL_VARY, 4 + *slots, t));
+        sl_field_t *f = attr ? &s->attr[s->nattr++] : &s->vary[s->nvary++];
+        stage_field(c, f, name, t, *slots, 1);
+        *slots += t.rows;
+    } while (take(c, ","));
+    want(c, ";");
+    c->nglobal = c->nvar;
+}
+
+static void sketch_inputs(sl_t *c)
+{
     val_t v = input(c, SL_UNIF, SL_U_W, (type_t){ B_FLOAT, 1, 2 });
     v.t.rows = 3;
     v.c[2] = KF(1);
@@ -1911,10 +1962,20 @@ static void program(sl_t *c)
     for (int i = 0; i < 4; i++) none.c[i] = KF(0);
     builtin_var(c, "iMouse", none);
     builtin_var(c, "iTimeDelta", scalar(KF(1 / 30.)));
+}
+
+static void program(sl_t *c)
+{
+    const type_t vec4 = { B_FLOAT, 1, 4 };
+    sl_stage_t *stage = c->stage;
+    const bool vertex = stage && stage->vertex;
+    val_t at = val(vec4);
+    if (!vertex) at = input(c, SL_VARY, 0, stage ? vec4 : (type_t){ B_FLOAT, 1, 2 });
+    if (!stage) sketch_inputs(c);
     /* textures: iChannel0..3 as on Shadertoy, declared or not, or `uniform sampler2D` in their order */
     i32 samplers = 0;
     bool toys = false;
-    for (u32 u = 0; u < SL_UNITS; u++) {
+    for (u32 u = 0; !stage && u < SL_UNITS; u++) {
         char name[] = "iChannel0";
         name[8] = (char)('0' + u);
         i32 i = 0;
@@ -1950,6 +2011,12 @@ static void program(sl_t *c)
                 if (!type_eq(t, c->v[find_var(c, name)].t) && (t.base == B_SAMPLER || c->v[find_var(c, name)].t.base == B_SAMPLER)) fail(c, "%.*s is another type", name->len, name->s);
                 continue;
             }
+            if (stage) {
+                if (stage->nuniform == CZ_ARRAY_SIZE(stage->uniform)) fail_on(c, name, "too many uniforms");
+                stage_field(c, &stage->uniform[stage->nuniform++], name, t,
+                            t.base == B_SAMPLER ? (u32)samplers : c->user, (u32)CZ_MAX(elems, 1));
+                if (t.base == B_SAMPLER) stage->nsampler++;
+            }
             if (t.base == B_SAMPLER) {
                 if (elems) fail(c, "no arrays of samplers");
                 if (toys) fail(c, "either iChannel0 to iChannel3 or names of your own");
@@ -1968,15 +2035,16 @@ static void program(sl_t *c)
         if (!is(c, ";")) fail(c, "';' expected before '%.*s'", PEEK->len, PEEK->s);
     }
     /* the V3D interpolates the coordinates only roughly (run 63): the pixel's number is exact */
-    v = val((type_t){ B_FLOAT, 1, 4 });
-    const i32 xy[2] = { op2(c, SL_FADD, trunc1(c, at.c[0]), KF(.5f)), op2(c, SL_FADD, trunc1(c, at.c[1]), KF(.5f)) };
-    v.c[0] = xy[0]; v.c[1] = xy[1];
-    v.c[2] = KF(.5f); v.c[3] = KF(1);
-    builtin_var(c, "gl_FragCoord", v);
+    if (!stage) {
+        at.t = vec4;
+        for (int i = 0; i < 2; i++) at.c[i] = op2(c, SL_FADD, trunc1(c, at.c[i]), KF(.5f));
+        at.c[2] = KF(.5f); at.c[3] = KF(1);
+    }
+    if (!vertex) builtin_var(c, "gl_FragCoord", at);
     c->nglobal = c->nvar;
     static const tok_t frag = { .kind = T_ID, .s = "gl_FragColor", .len = 12 };
-    const type_t vec4 = { B_FLOAT, 1, 4 };
-    c->out = declare(c, &frag, vec4, 0, false);
+    static const tok_t pos = { .kind = T_ID, .s = "gl_Position", .len = 11 };
+    c->out = declare(c, vertex ? &pos : &frag, vec4, 0, false);
     c->dead = declare(c, NULL, t_float, 0, false);
     c->nglobal = c->nvar;
     c->pos = 0;
@@ -1987,6 +2055,10 @@ static void program(sl_t *c)
         if (take(c, "uniform")) { while (!take(c, ";")) next(c); continue; }
         if (take(c, "precision")) { while (PEEK->kind != T_END && !take(c, ";")) next(c); continue; }
         if (take(c, "layout")) { want(c, "("); past(c, "(", ")"); continue; }
+        if (stage && (is(c, "varying") || is(c, "in") || is(c, "attribute") || (vertex && is(c, "out")))) {
+            stage_io(c);
+            continue;
+        }
         if (is(c, "varying") || is(c, "in") || is(c, "attribute")) fail(c, "nothing comes from a vertex shader: use gl_FragCoord.xy / iResolution.xy");
         if (take(c, "struct")) { structure(c); c->nglobal = c->nvar; continue; }
         const bool out = take(c, "out");
@@ -2011,6 +2083,8 @@ static void program(sl_t *c)
         if (same(c->f[i].s, c->f[i].len, "main") && !c->f[i].np) { entry = i; toy = false; break; }
         if (same(c->f[i].s, c->f[i].len, "mainImage")) { entry = i; toy = true; }
     }
+    if (stage && (entry < 0 || toy || c->f[entry].body < 0 || c->f[entry].ret.base))
+        fail(c, "void main() is missing");
     if (entry < 0 || c->f[entry].body < 0) fail(c, "void main() with gl_FragColor, or void mainImage(out vec4 color, in vec2 at), is missing");
     val_t a[MAX_PARAM];
     if (toy) {
@@ -2019,11 +2093,26 @@ static void program(sl_t *c)
         if (f->np != 2 || !f->p[0].io || !type_eq(f->p[0].t, vec4) || !type_eq(f->p[1].t, vec2)) fail(c, "mainImage is void mainImage(out vec4 color, in vec2 at)");
         a[0] = read_var(c, c->out);
         a[1] = val(vec2);
-        a[1].c[0] = xy[0]; a[1].c[1] = xy[1];
+        a[1].c[0] = at.c[0]; a[1].c[1] = at.c[1];
     }
     (void)call(c, entry, a);
     val_t r = read_var(c, c->out);
     const i32 dead = c->slot[c->v[c->dead].slot];
+    if (stage) {
+        bool written = false;
+        for (int j = 0; j < r.t.rows; j++) written |= c->touched[c->v[c->out].slot + j];
+        if (!written && (vertex || isf(c, dead, 0)))
+            fail(c, "no assignment to %s", vertex ? "gl_Position" : "fragment colour");
+        stage->discard = dead;
+        for (int j = 0; j < 4; j++) stage->position[j] = j < r.t.rows ? r.c[j] : KF(1);
+        if (vertex) for (u32 i = 0; i < stage->nvary; i++) {
+            val_t v = read_var(c, c->varying_var[i]);
+            for (int j = 0; j < v.t.rows; j++) stage->outputs[stage->vary[i].offset + j] = v.c[j];
+        }
+        add(c, SL_ALPHA, 0, -1, stage->position[3], 0, 0);
+        add(c, SL_COLOR, 0, -1, r.c[0], r.c[1], r.c[2]);
+        return;
+    }
     for (int i = 0; i < 3; i++) r.c[i] = sel(c, SL_ZS, dead, r.c[i], KF(0));
     const i32 alpha = r.t.rows == 4 ? sel(c, SL_ZS, dead, r.c[3], KF(0)) : KF(1);
     if (!isf(c, alpha, 1)) add(c, SL_ALPHA, 0, -1, alpha, 0, 0);       /* only a target keeps it */
@@ -2033,8 +2122,19 @@ static void program(sl_t *c)
 /* ---- what is left at the end ------------------------------------------------------------------------ */
 static void finish(sl_t *c, sl_prog_t *p)
 {
+    /* Retain the extra stage outputs through ordinary dead code removal.
+     * Sweep pairs branches without changing operand IDs. Drop temporary
+     * roots afterwards so the executable still ends in SL_COLOR. */
+    i32 roots = 0;
+    if (c->stage) {
+        roots = 1 + (c->stage->vertex ? (i32)c->stage->vary_slots : 0);
+        add(c, SL_ALPHA, 0, -1, c->stage->discard, 0, 0);
+        for (i32 i = 1; i < roots; i++) add(c, SL_ALPHA, 0, -1, c->stage->outputs[i-1], 0, 0);
+    }
     if (!sl_sweep(c->ins, &c->n, c->nv)) fail_at(c, 0, "out of memory");
+    c->n -= roots;
     p->cost = sl_cost(c->ins, c->n);
+    if (c->stage && p->cost > SL_MAX_COST) fail_at(c, 0, "shader exceeds the per-invocation budget");
     p->n = p->nraw = (u32)c->n;
     p->nv = (u32)c->nv;
     for (i32 i = 0; i < c->n; i++) if (c->ins[i].op == SL_TEX) { for (u32 j = 0; j < SL_ROUND_K; j++) (void)KF(sl_round_k[j]); break; }
@@ -2052,7 +2152,17 @@ static void finish(sl_t *c, sl_prog_t *p)
 
 sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err)
 {
+    return sl_compile_stage(src, len, err, NULL);
+}
+
+sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage)
+{
     memset(err, 0, sizeof(*err));
+    if (stage) {
+        const bool vertex = stage->vertex;
+        memset(stage, 0, sizeof(*stage));
+        stage->vertex = vertex;
+    }
     sl_t *c = cz_calloc(1, sizeof(*c));
     sl_prog_t *p = cz_calloc(1, sizeof(*p));
     if (c) {
@@ -2065,6 +2175,7 @@ sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err)
     if (!c || !p || !c->raw || !c->tok || !c->ins || !c->save) strlcpy(err->msg, "out of memory", sizeof(err->msg));
     else {
         c->err = err;
+        c->stage = stage;
         c->src = src;
         c->loop = -1;
         c->stack = (uintptr_t)__builtin_frame_address(0);

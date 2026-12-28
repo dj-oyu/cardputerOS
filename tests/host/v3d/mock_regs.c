@@ -58,12 +58,16 @@ void cz_v3d_mock_set_errstat(u32 v) { g_errstat = v; }
 u32  cz_v3d_mock_reads(void);
 
 static u32 g_reads;
+static u32 vpm_base = 8;     /* firmware's reservation, saved by init */
+static u32 srq_counters;
 u32 cz_v3d_mock_reads(void) { return g_reads; }
 
 u32 cz_v3d_mock_rd(u32 off)
 {
     g_reads++;
     switch (off) {
+    case 0x504: return vpm_base;
+    case 0x43c: return srq_counters;
     case OFF_IDENT0:  return g_ident0;
     case OFF_IDENT1:  return g_ident1;
     case OFF_IDENT2:  return g_ident2;
@@ -87,6 +91,12 @@ u32 cz_v3d_mock_rd(u32 off)
 void cz_v3d_mock_wr(u32 off, u32 val)
 {
     switch (off) {
+    case 0x504: vpm_base = val; break;
+    case 0x430: { /* model a completed SRQ launch, not its arithmetic */
+        u32 next = ((srq_counters >> 8) + 1u) & 255u;
+        srq_counters = (next << 8) | (next << 16);
+        break;
+    }
     case OFF_L2CACTL:
         g_l2cactl = val;              /* the driver clears and enables L2    */
         break;

@@ -405,6 +405,22 @@ static cz_thread_t *pick_ready(void)
     return NULL;
 }
 
+/* A fixed number of retained TCBs can occupy different amounts of heap.
+ * TLSF absorbs a 32-byte remainder when it cannot split off a free block.
+ * Count the actual payload including padding, without touching the hot path. */
+size_t cz__sched_retired_bytes(void)
+{
+    size_t bytes = 0;
+    cz_irqflags_t flags = cz_irq_save();
+    cz_list_t *pos;
+    cz_list_for_each(pos, &graveyard) {
+        cz_thread_t *t = CZ_CONTAINER_OF(pos, cz_thread_t, all_node);
+        bytes += cz_malloc_usable_size(t);
+    }
+    cz_irq_restore(flags);
+    return bytes;
+}
+
 /* Free the stacks of exited threads.  TCBs go to a FIFO graveyard so that a
  * late cz_thread_join() on a recently exited thread cannot match a new
  * thread that happens to reuse the same allocation. */

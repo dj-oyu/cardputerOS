@@ -73,6 +73,10 @@ void sl_free(sl_prog_t *p);
 enum { SL_ROUND_K = 5 };
 extern const float sl_round_k[SL_ROUND_K];     /* constants sl_qpu() needs in k[] when there are lookups */
 bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background);
+/* Stage adapter: paired scalar IR in hardware input order. When conditional,
+ * the extra SL_ALPHA before alpha and RGB is the discard predicate. */
+u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional,
+                    u64 *code, u32 cap);
 static inline bool sl_qpu(sl_prog_t *p, tgl_error_t *err) { return sl_qpu_build(p, err, false); }
 /* The program for a target (it rounds to bytes when it reads textures: what
  * it stores is read again) or for the screen. */

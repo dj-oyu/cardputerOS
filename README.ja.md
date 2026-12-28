@@ -48,6 +48,10 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | そのほかのアプリ | できることを試せる Tour、czgit（カード上の Git）、Shader Lab は内蔵、Web（ページ表示、簡単なスクリプトに対応）は[組み込んでビルド](docs/modules/web.md)したカーネルのみ、Bambuddy（3D プリンター）、CHIMERA（しゃべって歌う声のシミュレーション。頭の断面図つき）、V3D 3D Bench はカードの ELF アプリです | V3D 3D Bench と Bambuddy は ELF アプリとしては未確認、CHIMERA は実機で未確認、Web の実機での確認は試験ページと 3 サイトの表示のみ |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
+| [WebGL 向け C API](docs/modules/webgl.md) | TinyGL と共通のコンパイラで対応する頂点・フラグメントシェーダーを QPU 命令に変換 | QEMU と実機で Compute 後のオフスクリーン描画を確認 |
+| [V3D Lab](docs/V3D_LAB_PLAN.md) | `v3dlab list` で独自 QPU シェーダ 5 本を含む GPU 直接描画の実験 26 本を一覧表示 | ホスト試験・QEMU コマンド確認済み、実機未検証 |
+| [QPU Lab](docs/modules/qpu-lab.md) | `qpulab list` で CPU 参照値と照合する単体 SIMD 演算の実験 30 本を一覧表示 | ホストシミュレーション・QEMU コマンド確認済み、実機未検証 |
+| [V3D Profiler](docs/modules/v3d-profiler.md) | `v3d events` で計測対象 30 項目を一覧表示。両ラボで `profile core` と `profile raster` に対応 | 模擬カウンタ・QEMU コマンド確認済み、実機未検証 |
 | [ZClaw構成](examples/zclaw/README.md) | 2ペインのホーム、SKKでソラと日本語会話、zcode・czgit連携。ソラが端末上でTinyGLのスケッチを書き、実行して直す | QEMU |
 | [日本語入力](docs/USAGE.md#shared-skk-input) | Terminal・SSH Client・テキスト入力欄での SKK 変換（`-D CZ_IME_SKK` で追加） | QEMU |
 | [zcode](docs/USAGE.md#zcode-optional-emulator-build) | Markdown プレビューと TypeScript ソース編集（`-D CZ_ZCODE`）。C の [TinyGL スケッチ](docs/USAGE.md#tinygl-sketches)（OpenGL 1.x・GLUT のプログラム、V3D の QPU で動き、前に描いた絵を読むこともできる GLSL フラグメントシェーダー）を本体だけでコンパイル・実行・プレビューし、V3D の使用率も表示 | QEMU |

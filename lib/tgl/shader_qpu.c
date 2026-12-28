@@ -248,7 +248,7 @@ static void byte_of_r4(qpu_asm_t *a, u32 k, int to)
     qa_raw(a, v3d_qpu_msf(&i), wr_a, wr_b, false);
 }
 
-static void emit(qc_t *q, qpu_asm_t *a)
+static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
 {
     bool alpha = false;
     static const u8 op_of[] = { [SL_FADD] = QPU_OP_ADD_FADD, [SL_FSUB] = QPU_OP_ADD_FSUB, [SL_FMIN] = QPU_OP_ADD_FMIN, [SL_FMAX] = QPU_OP_ADD_FMAX,
@@ -284,6 +284,12 @@ static void emit(qc_t *q, qpu_asm_t *a)
             break;
         case SL_BYTE: byte_of_r4(a, s->cc, to); break;
         case SL_ALPHA:
+            if (conditional && i == q->n - 3) {
+                /* The following colour pack leaves the condition flags intact. */
+                const int x = source(q, a, s->a);
+                qx_alu(a, false, QPU_OP_ADD_OR, QPU_COND_ALWAYS, true, QR_NOP, x, x);
+                break;
+            }
             qx_mov(a, QPU_COND_ALWAYS, QR_R3, source(q, a, s->a));
             qa_raw(a, v3d_qpu_pack_lane(QPU_MUX_R3, 3), -1, -1, false);
             alpha = true;
@@ -319,11 +325,36 @@ static void emit(qc_t *q, qpu_asm_t *a)
         }
     }
     qa_nop(a, QPU_SIG_SB_WAIT);
-    qa_raw(a, v3d_qpu_write_tlb_z(QPU_SIG_NONE), -1, -1, false);
-    qa_raw(a, v3d_qpu_write_tlb_color(QPU_SIG_NONE), -1, -1, false);
+    if (conditional) {
+        v3d_fx_out(a, QPU_W_TLB_Z, QRB(15), QPU_COND_ZS);
+        v3d_fx_out(a, QPU_W_TLB_COLOR_ALL, QR_R2, QPU_COND_ZS);
+    } else {
+        qa_raw(a, v3d_qpu_write_tlb_z(QPU_SIG_NONE), -1, -1, false);
+        qa_raw(a, v3d_qpu_write_tlb_color(QPU_SIG_NONE), -1, -1, false);
+    }
     qa_nop(a, QPU_SIG_PROG_END);
     qa_nop(a, QPU_SIG_NONE);
     qa_raw(a, v3d_qpu_sb_unlock(), -1, -1, false);
+}
+
+/* Linked stage programs already have their per-draw inputs in FIFO order.
+ * Keep the allocator, flag analysis and instruction emitter shared with
+ * fullscreen shaders. No screen-space hoisting or synthetic inputs. */
+u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional,
+                    u64 *code, u32 cap)
+{
+    qc_t q = { .s = ins, .n = (i32)n, .nv = (i32)nv, .k = k };
+    q.f = cz_malloc(n * sizeof(*q.f));
+    q.v = cz_malloc((nv + 1) * sizeof(*q.v));
+    qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
+    if (q.f && q.v) {
+        i32 peak;
+        flags(&q);
+        if (allocate(&q, &peak)) emit(&q, &a, conditional);
+    }
+    cz_free(q.v);
+    cz_free(q.f);
+    return a.n <= cap ? a.n : 0;
 }
 
 /* p->ins as instructions with room for `cap` words: the words, or 0 without registers enough. */
@@ -337,7 +368,7 @@ static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u
     flags(q);
     if (!allocate(q, peak)) return 0;
     qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
-    emit(q, &a);
+    emit(q, &a, false);
     return a.n;
 }
 

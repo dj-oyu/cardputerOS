@@ -132,7 +132,9 @@ void glLightfv(int light, int pname, const float *params);
 /* ---- geometry ------------------------------------------------------------ */
 void glBegin(int mode);
 void glEnd(void);
+void glVertex2f(float x, float y);
 void glVertex3f(float x, float y, float z);
+void glColor3ub(u8 r, u8 g, u8 b);
 void glColor3f(float r, float g, float b);
 void glNormal3f(float nx, float ny, float nz);
 

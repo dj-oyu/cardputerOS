@@ -112,6 +112,8 @@ typedef enum {
     CZ_V3D_FS_RAYTRACE = 2,  /* QPU hardware raytracing shader (2 varyings)     */
     CZ_V3D_FS_RAYTRACE_HEAVY = 3, /* heavy raytracer: loops, N spheres, S spp, B bounces */
     CZ_V3D_FS_USER     = 4,  /* the program of cz_v3d_user_shader() (2 varyings) */
+    CZ_V3D_FS_RINGS = 5, CZ_V3D_FS_PLASMA, CZ_V3D_FS_CHECKER,
+    CZ_V3D_FS_JULIA, CZ_V3D_FS_LENS,
 } cz_v3d_fs_id_t;
 
 /* Maximum 32-bit uniform words accepted per frame by cz_v3d_submit_frame(). */
@@ -256,6 +258,7 @@ typedef struct {
      * cz_v3d_gl_vertex_buffer(): cz_dma_alloc(), at least 32-byte aligned. */
     const cz_v3d_gl_vertex_t *gl_verts;
     u32   gl_verts_cap;              /* how many there are: draws stay inside */
+    bool msaa4; /* 32px tiles for NV display passes */
 } cz_v3d_frame_t;
 
 /* The V3D is one, and a frame waits for it: whoever comes meanwhile waits for
@@ -270,6 +273,7 @@ void cz_v3d_unlock(void);
  * (QEMU / emulator), <0 for other failures (e.g. the mailbox rejected us). */
 int  cz_v3d_init(void);
 bool cz_v3d_available(void);
+bool cz_v3d_busy(void);
 const cz_v3d_info_t *cz_v3d_get_info(void);
 /* Bring-up: rebuild the raytrace shader ending before stage `stop` (2..11)
  * with a constant magenta; >= 12 restores the full shader.  Returns words. */

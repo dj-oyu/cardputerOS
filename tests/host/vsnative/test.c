@@ -1,0 +1,105 @@
+/* Execute both native streams on the VC4 model, comparing all 16 lanes
+ * and the exact VPM layout to the interpreter for the same linked IR. */
+#include "shader_native.h"
+#include "shader_eval.h"
+#include "../v3d/qpu_sim.h"
+#include <assert.h>
+#include <stdlib.h>
+
+static u32 bits(float f)
+{
+    u32 b;
+    memcpy(&b, &f, sizeof b);
+    return b;
+}
+
+static void exercise(const char *src)
+{
+    tgl_error_t err;
+    sl_stage_t s = {.vertex = true};
+    sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, &s);
+    if (!p) fprintf(stderr, "%s: %s\n", src, err.msg);
+    assert(p);
+    sl_native_t native = {0};
+    assert(sl_native_vertex(p, &s, &native));
+    assert(native.vary == s.vary_slots);
+    float verts[16][8];
+    u32 u[SL_MAX_UNIFORMS] = {0};
+    for (int i = 0; i < 16; i++) u[i] = bits(i % 5 ? .0625f : 1.f);
+    u[16] = bits(1.25f);
+    for (int l = 0; l < 16; l++)
+        for (int j = 0; j < 8; j++) verts[l][j] = ((l + 3*j) % 16 - 8) / 16.f;
+    sl_eval_t arg = {.uniforms = u, .scratch = calloc(p->nv + 1, sizeof(u32))};
+    for (int cs = 0; cs <= 1; cs++) {
+        sl_native_code_t *stage = cs ? &native.cs : &native.vs;
+        u32 stream[SL_NATIVE_INPUTS] = {0};
+        for (u32 i = 0; i < stage->count; i++) {
+            u32 t = stage->input[i];
+            assert(t < SL_MAX_UNIFORMS || t == SL_NATIVE_WIDTH || t == SL_NATIVE_HEIGHT);
+            stream[i] = t == SL_NATIVE_WIDTH ? bits(320) : t == SL_NATIVE_HEIGHT ? bits(170) : u[t];
+        }
+        qsim_t q = {.code = stage->code, .words = stage->words, .unif = stream, .unif_words = stage->count};
+        for (int l = 0; l < 16; l++)
+            for (int j = 0; j < 8; j++) q.vpm[j][l] = bits(verts[l][j]);
+        int result = qsim_run(&q, 2000);
+        if (result) fprintf(stderr, "%s: %s\n", src, q.err);
+        assert(!result && !q.vpm_early && q.vpm_writes == (cs ? 7 : 3 + (int)s.vary_slots));
+        for (int l = 0; l < 16; l++) {
+            arg.input = verts[l];
+            float pos[4], var[8];
+            bool dead;
+            assert(sl_eval_stage(p, &s, &arg, pos, var, &dead) && !dead);
+            int base = cs ? 4 : 0;
+            float iw = 1.f / pos[3];
+            u32 x = (u16)(int)(pos[0] * iw * 320.f * 8.f);
+            u32 y = (u16)(int)(pos[1] * iw * -170.f * 8.f);
+            assert(q.vpm[base][l] == (x | (y << 16)));
+            assert(q.vpm[base+1][l] == bits(.5f + .5f * (pos[2] * iw)));
+            assert(q.vpm[base+2][l] == bits(iw));
+            if (cs) {
+                for (int j = 0; j < 4; j++) assert(q.vpm[j][l] == bits(pos[j]));
+            } else {
+                for (u32 j = 0; j < s.vary_slots; j++) assert(q.vpm[j+3][l] == bits(var[j]));
+            }
+        }
+    }
+    free(arg.scratch);
+    sl_free(p);
+}
+
+static void rejected(void)
+{
+    tgl_error_t err;
+    sl_stage_t s = {.vertex = true};
+    const char *src = "attribute vec4 a, b; attribute float c;"
+                      "void main(){gl_Position=a+b*c;}";
+    sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, &s);
+    sl_native_t native = {0};
+    assert(p && s.attr_slots == 9 && !sl_native_vertex(p, &s, &native));
+    sl_free(p);
+
+    /* A straight-line dependency chain whose code would overflow the
+     * instruction budget must leave the CPU executable intact. */
+    memset(&s, 0, sizeof s);
+    s.vertex = true;
+    char chain[16000] = "attribute float f;void main(){float a=f;";
+    for (int k = 0; k < 320; k++) strcat(chain, "a=1.25*a+.05;");
+    strcat(chain, "gl_Position=vec4(a,0.,0.,1.);}");
+    p = sl_compile_stage(chain, strlen(chain), &err, &s);
+    assert(p && !sl_native_vertex(p, &s, &native));
+    sl_free(p);
+}
+
+int main(void)
+{
+    exercise("attribute vec3 pos;attribute vec2 uv;uniform mat4 mvp;uniform float gain;"
+             "varying vec2 v;void main(){gl_Position=mvp*vec4(pos,1.);v=uv*gain;}");
+    exercise("attribute vec4 a,b;varying vec4 v,w;void main(){gl_Position=vec4(a.xyz,1.);"
+             "v=clamp(b+.25,0.,.5);w=vec4(a.x<0.?a.y:a.z,b.xy,1.);}");
+    exercise("attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}");
+    exercise("void main(){gl_Position=vec4(0.,0.,0.,1.);}");
+    exercise("attribute vec2 a;varying vec2 v;void main(){gl_Position=vec4(a,0.,1.);"
+             "v=vec2(1./(2.+a.x),inversesqrt(2.+a.y));}");
+    rejected();
+    puts("Linked QPU coordinate and vertex programs match the scalar IR in all 16 lanes");
+}
