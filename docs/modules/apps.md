@@ -758,8 +758,9 @@ commit object and its tree for each revision that a server knows), `git_trees`, 
 
 Tests: `git-remote`, `git-auth` and `git-app` (`-k czgit`) run against `git http-backend` on the host, `git-ssh`
 against its `sshd`, and all check the result with `git fsck --strict`. On the device, with GitHub: clone and pull
-over HTTPS, and clone, push, pull with a merge and deleting a branch over SSH with a deploy key (run 86 in
-docs/HW_BRINGUP.md). Not tested: a token with GitHub, transfers of several MB on the device, stopping one halfway.
+over HTTPS, and clone, push, pull and deleting a branch both over SSH with a deploy key and over HTTPS with a
+fine-grained token (run 86 in docs/HW_BRINGUP.md). Not tested: transfers of several MB on the device, stopping one
+halfway.
 
 ### Browsing on the device (0.15)
 

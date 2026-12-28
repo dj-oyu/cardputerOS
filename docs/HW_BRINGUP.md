@@ -2821,4 +2821,7 @@ A/B の更新を 4 回（a506ae5e8baa859a、62b7c2ea6fd01632、b971a27163b0d6da�
   最初のリポジトリへ送ろうとした（権限がなく拒否された）。いまは送る前に断る。引数なしの `git ls-remote` も、
   いまのブランチのリモートを見る。
 - PC で clone し直し、`git fsck --strict` で確認した。
-- 未確認: GitHub でのトークン認証、数 MB の転送、転送の途中での中止、アプリの画面からの送受信（エミュレータでは確認済み）。
+- トークン（fine-grained、このリポジトリだけ、Contents: Read and write）でも、HTTPS で clone 1.3 s、push（73 KiB）3.2 s、
+  ブランチの作成と削除、pull ができた。トークンがあれば SSH は使わない。無効なトークンは「refused the token」、
+  範囲外のリポジトリは「the token does not include it」と出る。トークンを消すと SSH に戻る。
+- 未確認: 数 MB の転送、転送の途中での中止、アプリの画面からの送受信（エミュレータでは確認済み）。
