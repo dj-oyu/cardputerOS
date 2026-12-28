@@ -1,0 +1,81 @@
+/* Deterministic checks of the timing model, independent of device samples. */
+#include <assert.h>
+#include <cz/v3d.h>
+#include "v3d_shaders.h"
+#include "v3d_rt_heavy_shader.h"
+#include "qpu_sim.h"
+
+static void control_flow(void)
+{
+    const uint64_t nop = v3d_qpu_nop(QPU_SIG_NONE);
+    const uint64_t code[] = {
+        v3d_qpu_branch(QPU_BR_ALWAYS, 4 * 8),
+        v3d_qpu_ldi(QPU_W_ACC2, false, QPU_COND_ALWAYS, 0xffaaccee), nop, nop,
+        nop, nop, nop, nop,             /* skipped, unlike the delay slots */
+        v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT),
+        v3d_qpu_write_tlb_color(QPU_SIG_PROG_END), nop, v3d_qpu_sb_unlock()
+    };
+    qsim_t s = { .code = code, .words = CZ_ARRAY_SIZE(code) };
+    qperf_t p = { .sb_ready = 24 };
+    assert(!qsim_run_perf(&s, 8, &p));
+    assert(s.instructions == 8 && p.words == 8 && p.branches == 1);
+    assert(p.valid_cycles == 32 && p.sb_wait == 8 && p.cycles == 40);
+    assert(p.sb_at == 16 && p.sb_count == 1 && !p.locked);
+    assert(p.icache_hits + p.icache_misses == p.words && p.dual == 0);
+    assert(s.color_mask == 0xffff && s.color[0] == 0xffaaccee);
+    assert(!qsim_run(&s, 8) && s.color[0] == 0xffaaccee);
+    assert(qsim_run_perf(&s, 7, &p) != 0);   /* budget still applies */
+}
+
+static void cache_and_issue(void)
+{
+    qperf_t p = { .miss_latency = 12 };
+    v3d_qpu_msf_t pair = v3d_qpu_idle_pair(QPU_SIG_NONE);
+    pair.op_add = QPU_OP_ADD_FADD;
+    pair.op_mul = QPU_OP_MUL_FMUL;
+    pair.cond_add = pair.cond_mul = QPU_COND_ALWAYS;
+    pair.waddr_add = QPU_W_ACC0;
+    pair.waddr_mul = QPU_W_ACC1;
+    const uint64_t nop = v3d_qpu_nop(QPU_SIG_NONE);
+    qperf_step(&p, 0, v3d_qpu_msf(&pair));
+    qperf_step(&p, QPERF_LINE_WORDS - 1, nop);
+    qperf_step(&p, QPERF_LINES * QPERF_LINE_WORDS, nop);  /* evicts first line */
+    qperf_step(&p, 0, nop);
+    assert(p.dual == 1 && p.icache_hits == 1 && p.icache_misses == 3);
+    assert(p.valid_cycles == 16 && p.cycles == 16 + 3 * 12);
+}
+
+static void texture_fifo(void)
+{
+    const uint64_t t = v3d_qpu_ldi(57, false, QPU_COND_ALWAYS, 0);
+    const uint64_t s = v3d_qpu_ldi(56, false, QPU_COND_ALWAYS, 0);
+    const uint64_t read = v3d_qpu_nop(10);   /* load TMU0 */
+    const uint64_t serial[] = { t, s, read, t, s, read };
+    const uint64_t queued[] = { t, s, t, s, read, read };
+    qperf_t a = { .tmu_latency = 20 }, b = a;
+    for (uint32_t i = 0; i < CZ_ARRAY_SIZE(serial); i++) {
+        qperf_step(&a, i, serial[i]);
+        qperf_step(&b, i, queued[i]);
+    }
+    assert(!a.fifo_errors && !b.fifo_errors);
+    assert(a.tmu_quads == 8 && b.tmu_quads == 8);
+    assert(a.tmu_wait == 32 && b.tmu_wait == 12);
+    assert(a.cycles == 56 && b.cycles == 36);
+    qperf_step(&b, 6, read);
+    assert(b.fifo_errors == 1);
+    /* A line fill during a pending lookup hides part of the response. */
+    qperf_t c = { .miss_latency = 12, .tmu_latency = 20 };
+    qperf_step(&c, QPERF_LINE_WORDS - 2, t);
+    qperf_step(&c, QPERF_LINE_WORDS - 1, s);
+    qperf_step(&c, QPERF_LINE_WORDS, read);
+    assert(!c.pending && c.icache_misses == 2 && c.tmu_wait == 4);
+}
+
+int main(void)
+{
+    control_flow();
+    cache_and_issue();
+    texture_fifo();
+    puts("QPU performance model: control flow, scoreboard, cache, issue and TMU FIFO OK");
+    return 0;
+}

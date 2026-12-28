@@ -2263,6 +2263,8 @@ webgltest rgba          # transparent canvas, face culling and two draws
 shcache stats           # CZ_FOX_BENCH, shader and native link cache usage
 shcache clear           # clear both RAM tiers
 shcache dump            # export /tmp/shcache.bin for tools/shcache.py
+qreplay start           # CZ_QPU_REPLAY only, record fullscreen code and uniforms in RAM
+qreplay dump            # stop and save /tmp/qreplay.bin for local performance analysis
 shcache pack-on         # CZ_SHADER_PACK, enable built-in entries and clear RAM
 shcache pack-off        # CZ_SHADER_PACK, disable built-in entries and clear RAM
 foxbench clear           # CZ_FOX_BENCH only, clear the shared RAM shader cache and counters

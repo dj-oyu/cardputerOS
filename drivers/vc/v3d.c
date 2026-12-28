@@ -47,6 +47,10 @@
 #include <cz/v3d_tex.h>
 #include <cz/v3d_linked.h>
 #include <cz/v3d_stall.h>
+#ifdef CZ_QPU_REPLAY
+#include <cz/tty.h>
+#include <cz/vfs.h>
+#endif
 #include "profile.h"
 #include "compute.h"
 #include "v3d_lab_shader.h"
@@ -1944,6 +1948,99 @@ int cz_v3d_rt_pass(u32 fs_id, u16 *out_rgb565, int w, int h, u16 clear, const fl
     return rc;
 }
 
+#ifdef CZ_QPU_REPLAY
+/* Little-endian QRP1: magic, byte count, pass count, program count.
+ * Records contain eight u32s, optional u64 code and the u32 user inputs.
+ * Unaligned code is copied as bytes. No TMU configuration addresses or
+ * texture data are exported. A failed capture cannot publish a prefix. */
+#define QREPLAY_PATH "/tmp/qreplay.bin"
+static struct {
+    u8 data[1u << 20];
+    struct { u32 hash, words, offset; } programs[64];
+    u32 bytes, count, unique;
+    bool active, full, writing;
+} replay;
+
+static void replay_pass(const cz_v3d_frame_t *f, bool target)
+{
+    if (!replay.active) return;
+    const u32 size = g_fs_user_words * sizeof(u64);
+    u32 id = 0;
+    for (; id < replay.unique; ++id)
+        if (replay.programs[id].hash == g_fs_user_hash &&
+            replay.programs[id].words == g_fs_user_words &&
+            !memcmp(replay.data + replay.programs[id].offset, g_fs_user, size))
+            break;
+    const bool fresh = id == replay.unique;
+    const u32 fields[] = {(u32)f->w, (u32)f->h, target, f->count, id,
+                          fresh ? g_fs_user_words : 0u, g_fs_user_unif, g_fs_user_lookups};
+    const u32 inputs = g_fs_user_unif * sizeof(u32);
+    if (id >= CZ_ARRAY_SIZE(replay.programs) ||
+        sizeof(fields) + (fresh ? size : 0u) + inputs > sizeof(replay.data) - replay.bytes) {
+        replay.active = false;
+        replay.full = true;
+        return;
+    }
+    memcpy(replay.data + replay.bytes, fields, sizeof(fields));
+    replay.bytes += sizeof(fields);
+    if (fresh) {
+        replay.programs[id].hash = g_fs_user_hash;
+        replay.programs[id].words = g_fs_user_words;
+        replay.programs[id].offset = replay.bytes;
+        memcpy(replay.data + replay.bytes, g_fs_user, size);
+        replay.bytes += size;
+        replay.unique++;
+    }
+    if (inputs) memcpy(replay.data + replay.bytes, f->uniforms, inputs);
+    replay.bytes += inputs;
+    replay.count++;
+}
+
+static int qreplay(cz_tty_t *tty, int argc, char **argv)
+{
+    if (argc != 2) return 1;
+    const bool start = !strcmp(argv[1], "start");
+    if (!start && strcmp(argv[1], "dump")) return 1;
+    cz_v3d_lock();
+    if (replay.writing) {
+        cz_v3d_unlock();
+        return 1;
+    }
+    if (start) {
+        replay.bytes = 16;
+        replay.count = replay.unique = 0;
+        replay.full = false;
+        replay.active = true;
+        cz_v3d_unlock();
+        cz_tty_printf(tty, "qreplay started\n");
+        return 0;
+    }
+    replay.active = false;
+    if (replay.full || !replay.count) {
+        cz_v3d_unlock();
+        cz_tty_printf(tty, "qreplay dump failed: %s\n", replay.full ? "overflow" : "empty");
+        return 1;
+    }
+    replay.writing = true;
+    cz_v3d_unlock();
+    const u32 header[] = {replay.bytes, replay.count, replay.unique};
+    memcpy(replay.data, "QRP1", 4);
+    memcpy(replay.data + 4, header, sizeof(header));
+    int rc = cz_write_file(QREPLAY_PATH ".part", replay.data, replay.bytes);
+    if (!rc) rc = cz_rename(QREPLAY_PATH ".part", QREPLAY_PATH);
+    if (rc) {
+        cz_unlink(QREPLAY_PATH ".part");
+        cz_tty_printf(tty, "qreplay dump failed rc=%d\n", rc);
+    } else {
+        cz_tty_printf(tty, "qreplay dump passes=%u programs=%u bytes=%u path=" QREPLAY_PATH "\n",
+                      replay.count, replay.unique, replay.bytes);
+    }
+    replay.writing = false;
+    return rc ? 1 : 0;
+}
+CZ_SHELL_CMD(qreplay, "qreplay start|dump - capture fullscreen QPU programs and inputs", qreplay);
+#endif
+
 static int v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
 {
     if (!p || !g_fs_user_words || p->num_uniforms != g_fs_user_unif || (p->num_uniforms && !p->uniforms))
@@ -1985,6 +2082,9 @@ static int v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
     g_target = target;
     const int rc = v3d_submit(&f, stats_out);
     g_target = NULL;
+#ifdef CZ_QPU_REPLAY
+    if (!rc) replay_pass(&f, target != NULL);
+#endif
     return rc;
 }
 

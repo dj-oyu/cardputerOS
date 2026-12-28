@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import qpu_compare as replay
+import qpu_learn as learn
 import v3d_stalls as stalls
 import v3d_wait_compare as waits
 
@@ -72,6 +74,56 @@ class TestStalls(unittest.TestCase):
             second.write_text("\n".join(bad))
             with self.assertRaises(ValueError):
                 waits.compare(first, second)
+
+    def test_replay(self):
+        commands = ["$ qreplay start", "$ catbench reverse stalls",
+                    "$ foxbench all reverse stalls", "$ qreplay dump"]
+        starts = sorted(stalls.foxbench.STARTS)
+        sweep = [r.replace("167", str(s)) for s in starts for r in list(fox())[:-1]]
+        log = self.log(list(cat()) + sweep + ["foxbench failed=0"])
+        log.write_text("\n".join(commands) + "\n" + log.read_text(encoding="utf-8"), encoding="utf-8")
+        predictions = []
+        for gl in (1, 0):
+            for frame in range(10):
+                count = 1+frame%3 if gl else 2
+                for step in range(count):
+                    predictions.append(dict.fromkeys(replay.COLUMNS, "1"))
+                    predictions[-1]["target"] = str(int(step+1 < count))
+        for _ in range(12*len(starts)):
+            predictions.append(dict.fromkeys(replay.COLUMNS, "1"))
+            predictions[-1]["target"] = "0"
+        for i, r in enumerate(predictions):
+            r["index"] = str(i)
+        rows = replay.pair(log, predictions)
+        self.assertEqual((rows[0]["gl"], rows[-1]["gl"]), (1, 0))
+        model = replay.fit(rows)
+        self.assertEqual(model["samples"], 2+len(starts))
+        self.assertEqual(replay.estimate(rows[0], model),
+                         replay.estimate({**rows[0], "qpu_fragment_cycles_hw": 0}, model))
+        with self.assertRaises(ValueError):
+            replay.pair(log, predictions[:-1])
+        predictions[0]["target"] = "1"
+        with self.assertRaises(ValueError):
+            replay.pair(log, predictions)
+
+    def test_learn(self):
+        train = [dict(app="cat", role="steam", program=i, gl=0, frame=0, groups=2,
+                      icache_misses=i, icache_misses_hw=i, qpu_tmu_wait_cycles_hw=18,
+                      qpu_tmu_wait_cycles=20, qpu_scoreboard_wait_cycles=0,
+                      lookups=1, tmu_quads=32, qpu_valid_cycles=300,
+                      qpu_fragment_cycles_hw=500+64*i) for i in range(3)]
+        held = dict(train[0], app="fox", role="mirror", program=3)
+        test = [dict(held, frame=1, gl=1, index=1)]
+        for split in ("role", "app"):
+            a = list(learn.evaluate(train+[held], test, split))
+            b = list(learn.evaluate(train+[dict(held, qpu_fragment_cycles_hw=99)], test, split))
+            self.assertEqual(a, b)
+            self.assertEqual(len(a), len(learn.MODELS))
+            self.assertTrue(all(r["predicted"] >= 300 for r in a))
+        costs = learn.fit(train, "selected")
+        self.assertTrue(all(c >= 0 for c in costs.values()))
+        self.assertEqual(learn.predict(held, costs),
+                         learn.predict(dict(held, qpu_fragment_cycles_hw=0), costs))
 
     def test_corrupt(self):
         rows = list(fox())

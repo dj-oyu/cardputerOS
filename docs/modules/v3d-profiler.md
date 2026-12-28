@@ -125,3 +125,89 @@ duplicates and missing matches. It reports totals, changes by run, paired median
 changes and unscaled median absolute deviations by start, role and workload.
 Check hashes and timings separately with `tools/foxbench.py`. The static spacing
 columns in [shcache](shcache.md) help interpret the hardware counters.
+
+## Fullscreen performance replay
+
+Build a diagnostic kernel with CZ_QPU_REPLAY, CZ_AVATAR_CAT_BENCH,
+CZ_FOX_BENCH, CZ_V3D_STALL_BENCH and CZ_SHADER_PACK. This reserves a 1 MiB
+capture buffer plus a directory of at most 64 programs. Use only in an
+isolated benchmark. Capture is global until dump, overflow or restart.
+It records successful user passes after submission, including the actual
+selected variant and the user uniform stream. There are no texture data
+or TMU descriptors. Treat the code and inputs as private. Recording adds
+host-side work outside the CT1 counters. Do not compare CPU times here.
+
+Run in a fresh local directory. Use the same verified port throughout.
+Retrieve each successful dump before starting the next batch.
+
+```sh
+mkdir -p build/perf
+python3 tools/czterm.py batch -f tests/device/qreplay.czb --out build/perf/train
+python3 tools/czterm.py get /tmp/qreplay.bin build/perf/train.bin
+python3 tools/czterm.py batch -f tests/device/qreplay_reverse.czb --out build/perf/check
+python3 tools/czterm.py get /tmp/qreplay.bin build/perf/check.bin
+cc -std=c11 -O3 -ffp-contract=off tools/qpu_replay.c -lm -o build/perf/replay
+build/perf/replay build/perf/train.bin > build/perf/train.csv
+build/perf/replay build/perf/check.bin > build/perf/check.csv
+python3 tools/qpu_compare.py build/perf/train/log.txt build/perf/train.csv --fit --out build/perf/base
+python3 tools/qpu_compare.py build/perf/check/log.txt build/perf/check.csv --model build/perf/base/model.json --out build/perf/test
+```
+
+Use trusted local captures on a little-endian host. QRP1 starts with four
+magic bytes and three u32s (total bytes, passes, distinct programs).
+Each pass has eight u32s (width, height, tiled flag, vertex count, program
+index, new code length, input count, lookup count), then that many new
+u64 words and u32 inputs, without padding. Zero code length reuses an
+earlier index. Each batch has its own indices. Pairing follows the fixed
+benchmark execution order, checks the count and target kind, and excludes
+the cat mesh and all binning. Do not mix logs and captures.
+
+The interpreter follows branches, delay slots, dual issue and TMU0 FIFO
+order. It uses transparent black samples and host float arithmetic.
+The replay approximates 64×64 tiles, 4×4 pixel groups and three slices
+with four QPUs each. It staggers starts by 16 cycles, orders tile writes
+within each slice and charges four cycles per vector instruction. A
+direct-mapped 64-line cache uses eight words per line. One representative
+of each four groups contributes line fills. TMU latency is an effective
+84 cycles. Each vector texture sample counts as 16 units of event 24
+for these workloads. These assumptions were developed on the forward
+capture. Texture-dependent control flow, other clients and memory
+contention can invalidate them.
+
+The baseline fragment estimate adds valid cycles, simulated waits,
+64 cycles per fill and 64 per group. Calibration uses only direct frame
+zero, rescales event totals and fits nonnegative extra costs on raw
+features by relative least squares. Coefficients are empirical, not
+physical latencies. No hardware events are inputs to replay or inference.
+The summary uses per-pass absolute errors divided by total measured
+cycles or events (WAPE in percent, blank for a zero denominator).
+The adjusted summary uses the saved model. The withheld summary refits
+without each tested role's programs, using the forward capture only.
+All summaries exclude frame zero. This is an offline tool and does not
+run in the JIT.
+
+### Learning effective cycle costs
+
+After the two replay runs above, use the unadjusted CSVs.
+
+```sh
+python3 tools/qpu_learn.py build/perf/base/passes.csv build/perf/test/passes.csv --out build/perf/learn
+```
+
+The baseline is the original nonnegative fit. Ridge penalizes deviations
+from the initial costs after scaling each feature to cycle units. The
+conditional model adds texture requests and an extra fill cost for
+programs with lookups. Both use a fixed penalty of 0.01. The selected
+model chooses between both families at five penalty levels by leaving
+out each training program in turn and averaging relative absolute error
+equally across programs. It repeats selection inside every outer split.
+Only direct frame zero trains coefficients. Steady reverse GL passes
+measure WAPE. Role and app splits each hold out all programs of the
+tested group. The application split has only two applications.
+
+Read summary.csv by split, model and application. errors.csv contains
+individual predictions. spread.csv groups steady GL rows with identical
+code IDs and predictors to show remaining variation. costs.json is a
+full training fit for inspection, separate from the held-out estimates.
+These are effective coefficients. Correlated inputs and partial latency
+overlap prevent interpreting them as physical latencies.

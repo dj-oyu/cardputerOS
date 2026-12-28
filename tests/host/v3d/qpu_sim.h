@@ -21,13 +21,14 @@
  *     regfile writes with the program end, address 14 from there on,
  *   - two peripheral accesses in one instruction, r4 started again too early,
  *   - setting flags under a condition, an unknown op, address or signal.
- * Timing is one instruction issue per instruction (what the counters report
- * is instructions, the QPU takes 4 cycles for each of them on 16 lanes). */
+ * qsim_run_perf can also account for instruction issue and estimated
+ * waits. Keep hazard checks and the watchdog in instruction units. */
 #pragma once
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include "qpu_perf.h"
 
 /* exact arithmetic, unless the test has the V3D's (lib/tgl/shader.h) */
 #ifndef QSIM_SUM
@@ -93,7 +94,8 @@ static inline int qsim_cond(uint32_t cond, int z, int n)
     }
 }
 
-static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
+/* Pass a zero-initialized or warm model. Discard its partial trace on error. */
+static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *perf)
 {
     qsim_w_t ra[32][16], rb[32][16], acc[6][16];
     int zf[16], nf[16];
@@ -130,6 +132,7 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
         if (pc >= s->words)
             QSIM_FAIL("pc %u past the program (%u words)", pc, s->words);
         const uint64_t w = s->code[pc];
+        if (perf) qperf_step(perf, pc, w);
         const uint64_t now = s->instructions++;
         const uint32_t sig = (uint32_t)(w >> 60);
         const int in_delay = delay > 0;
@@ -514,4 +517,9 @@ static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
     }
     QSIM_FAIL("no program end within %llu instructions", (unsigned long long)max_instructions);
 #undef QSIM_FAIL
+}
+
+static inline int qsim_run(qsim_t *s, uint64_t max_instructions)
+{
+    return qsim_run_perf(s, max_instructions, NULL);
 }
