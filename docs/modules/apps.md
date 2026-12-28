@@ -683,6 +683,8 @@ python3 tests/integration/czgit_interactive.py -B "$OUT"
 python3 tests/integration/czgit_merges.py -B "$OUT"
 python3 tests/integration/czgit_edit_merges.py -B "$OUT"
 python3 tests/integration/czgit_commands.py -B "$OUT"
+sh tests/host/czgit/run.sh
+python3 tests/integration/run_all.py -B "$OUT" --artifacts "$OUT/test-artifacts" -k czgit
 ~~~
 
 Shell and UI reach SQLite through the port `czgit` and its one worker thread.
@@ -716,9 +718,48 @@ Use a branch name or unique lowercase ID prefix from any stored revision
 for comparisons and branch creation. The dashboard queries the tips.
 Log and comparison selection read consecutive 16-row windows by ID.
 Parents, cursor positions and the pinned comparison ID span windows. Up to eight branches share one SQLite database. Local v2/v3 IDs
-and trees are specific to czgit and cannot be pushed to Git. Unchanged
+and trees are specific to czgit; for a server they are converted (see Remotes). Unchanged
 file contents are shared. Text diffs include one hunk per changed file,
 with up to three lines of surrounding context. Binary changes show status only.
+
+### Remotes
+
+| File | Contents |
+|---|---|
+| `lib/czgit/gitpack.c` | Git's pack, delta and tree formats. Portable, no database. |
+| `lib/czgit/remote.c` | The database part: a job (`czgit_job_t`) runs in the czgit service as `CZGIT_REMOTE`. |
+| `services/czgit/remote.c` | HTTPS, SSH, credentials and the commands `clone fetch pull push ls-remote auth config` (`czgit_net()`), in the caller's thread. No lock is held while it waits for the network. |
+
+Fetching uses protocol version 2 (with `filter blob:limit` and `deepen` where the server offers them), pushing
+version 0 with `report-status`. The pack is held in RAM (64 MiB at most) and its objects are checked by their
+SHA-1 names. SHA-256 repositories and servers without version 2 are refused.
+
+Tables, made on first use: `git_remotes`, `git_refs` (`origin/main`), `git_upstream`, `git_commits` (the original
+commit object and its tree for each revision that a server knows), `git_trees`, `git_blobs` (Git name to content ID).
+
+* **Fetch.** One transaction adds the commits, parents first. The ID of a revision starts with the 40 digits of its
+  Git name, so prefixes agree with GitHub. Root commits and the edge of a shallow clone hang below the empty
+  revision of `czgit init`; it is never sent, and a store that starts with files cannot have remotes. Of an octopus
+  merge, two parents are kept locally. Times are UTC. git gc keeps what `git_refs` reaches.
+* **Push.** A new commit starts from its parent's Git tree and changes only the paths that differ locally, so file
+  modes, submodules and files that are not stored here survive. For a merge, such entries are merged three-way; when
+  both sides changed one, the push stops. If the server refuses, the Git names of the new commits are forgotten.
+  `--force` works like `--force-with-lease`.
+* **Credentials.** `/sd/system/git-credentials` has the format of `git credential-store`, one line per origin
+  (scheme, host and port). They are sent to that origin only, not after a redirect to another one, and are not
+  settings because `cfg list` prints those. The author is in `git.name` and `git.email`.
+
+* **SSH.** `git-upload-pack` or `git-receive-pack` runs as the command of a session (`cz_ssh_connect` with
+  `split_stderr`, and `GIT_PROTOCOL=version=2` in the environment for fetching). One connection serves the whole
+  exchange, so an answer ends at its flush packet instead of the end of an HTTP body. Only `/sd/system/ssh/id_ed25519`
+  logs in. The fingerprint of github.com is in the source; other new hosts are asked about on a terminal and
+  refused in the app. An https address of github.com without a token that is refused (401, 403, 404) is tried once
+  more as `git@github.com:`; the stored address stays.
+
+Tests: `git-remote`, `git-auth` and `git-app` (`-k czgit`) run against `git http-backend` on the host, `git-ssh`
+against its `sshd`, and all check the result with `git fsck --strict`. By hand in QEMU: cloning from GitHub over
+HTTPS, and over SSH the check of its host key and the refusal of a key it does not know. Not tested: logging in to
+GitHub with a registered key, a push to GitHub itself, and all of this on the device.
 
 ### Browsing on the device (0.15)
 
@@ -1289,7 +1330,7 @@ output and exit behavior.
   excluded.
 * Branch creation requires an explicit base. Log covers all stored revisions,
   show displays the message and rm records a deletion without unlinking.
-  There are no remotes or general Git object imports.
+  Remotes are Git servers over HTTPS only (see Remotes).
 * Back up the DB and worktrees before upgrades. A local v2 DB acquires
   a staged table on first use by a writer. Older apps do not check it.
   Never downgrade with pending staged changes. After collection, revision IDs

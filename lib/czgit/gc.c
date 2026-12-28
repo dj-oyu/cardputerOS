@@ -130,6 +130,8 @@ static int verify(sqlite3 *db, czgit_reply_t *out, bool full)
          "m.parent IS NULL OR m.parent<=m.id OR m.parent=r.parent OR m.parent NOT IN (SELECT id FROM revisions))",
          "invalid merge parent"},
         {"SELECT EXISTS(SELECT 1 FROM tags WHERE rev NOT IN (SELECT id FROM revisions))","broken tag"},
+        {"SELECT EXISTS(SELECT 1 FROM git_refs WHERE rev NOT IN (SELECT id FROM revisions)) OR "
+         "EXISTS(SELECT 1 FROM git_commits WHERE rev NOT IN (SELECT id FROM revisions))","broken remote ref"},
         {"SELECT EXISTS(SELECT 1 FROM hunt WHERE start NOT IN (SELECT id FROM revisions) OR "
          "good NOT IN (SELECT id FROM revisions) OR bad NOT IN (SELECT id FROM revisions))","broken bisect"},
         {"SELECT EXISTS(SELECT 1 FROM staged WHERE branch IS NULL OR branch NOT IN (SELECT name FROM tips) "
@@ -173,7 +175,7 @@ static int plan(sqlite3 *db, bool now, bool preview, czgit_reply_t *out)
     if (optional(db,"pending","CREATE TEMP TABLE pending(head TEXT,source TEXT)") ||
         optional(db,"steps","CREATE TEMP TABLE steps(oid TEXT)") ||
         run(db,"CREATE TEMP TABLE live(id INTEGER PRIMARY KEY);"
-               "WITH RECURSIVE walk(id) AS (SELECT rev FROM tips UNION SELECT rev FROM tags UNION "
+               "WITH RECURSIVE walk(id) AS (SELECT rev FROM tips UNION SELECT rev FROM tags UNION SELECT rev FROM git_refs UNION "
                "SELECT start FROM hunt UNION SELECT good FROM hunt UNION SELECT bad FROM hunt UNION "
                "SELECT id FROM revisions WHERE oid IN (SELECT head FROM pending UNION "
                "SELECT source FROM pending UNION SELECT oid FROM steps) UNION "
@@ -237,7 +239,8 @@ static int plan(sqlite3 *db, bool now, bool preview, czgit_reply_t *out)
     return run(db,
                   "DELETE FROM merges WHERE id IN dead;DELETE FROM revisions WHERE id IN dead;"
                   "DELETE FROM gc_age WHERE id NOT IN (SELECT id FROM roots) OR id IN dead;"
-                  "INSERT OR REPLACE INTO gc_age SELECT id,since FROM roots WHERE id NOT IN dead");
+                  "INSERT OR REPLACE INTO gc_age SELECT id,since FROM roots WHERE id NOT IN dead") ||
+           czgit_remote_gc(db) ? -1 : 0;
 }
 
 int czgit_maintenance(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
@@ -247,7 +250,9 @@ int czgit_maintenance(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     i64 before;
     char report[192];
     if (q->op==CZGIT_COUNT) return stats(db,out->text,sizeof out->text,&before);
-    if (optional(db,"tags","CREATE TEMP TABLE tags(rev INTEGER)") ||
+    if (optional(db,"git_refs","CREATE TEMP TABLE git_refs(rev INTEGER)") ||
+        optional(db,"git_commits","CREATE TEMP TABLE git_commits(rev INTEGER)") ||
+        optional(db,"tags","CREATE TEMP TABLE tags(rev INTEGER)") ||
         optional(db,"hunt","CREATE TEMP TABLE hunt(start INTEGER,good INTEGER,bad INTEGER)") ||
         optional(db,"staged","CREATE TEMP TABLE staged(branch,path,hash)") ||
         optional(db,"worktrees","CREATE TEMP TABLE worktrees(name,branch)")) return -1;

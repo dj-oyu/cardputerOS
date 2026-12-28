@@ -5,6 +5,7 @@
 #include <cz/port.h>
 #include <cz/tty.h>
 #include <string.h>
+#include <cz/czgit_net.h>
 
 extern void czgit_query(const czgit_request_t *, czgit_reply_t *);
 
@@ -160,7 +161,15 @@ static const verb_t verbs[] = {
     {"checks","REF",false},
     {"ls-files","",false},
     {"rev-parse","[--short|--verify] REF | --show-toplevel | --is-inside-work-tree | --abbrev-ref HEAD",false},
-    {"branch","[NAME REF] | -m OLD NEW | -d NAME | -D NAME",false},
+    {"clone","URL|OWNER/REPO [NAME] [-b BRANCH] [--depth N | --full]",false},
+    {"fetch","[REMOTE [BRANCH]]",false},
+    {"pull","[--ff-only] [REMOTE [BRANCH]]",false},
+    {"push","[-u] [--force] [REMOTE [NAME[:NAME]]] | --delete REMOTE NAME",false},
+    {"remote","[-v] | add NAME URL | set-url NAME URL | remove NAME",true},
+    {"ls-remote","[REMOTE | URL]",false},
+    {"auth","[HOST [USER] | --remove HOST]",false},
+    {"config","user.name|user.email [VALUE]",false},
+    {"branch","[-r] | [NAME REF] | -m OLD NEW | -d NAME | -D NAME",false},
     {"checkout","BRANCH [NAME]",false},
     {"switch","BRANCH [NAME]",false},
     {"worktree","list | add NAME BRANCH | remove NAME",false},
@@ -195,11 +204,8 @@ static void syntax(cz_tty_t *tty, const char *cmd, const verb_t *v)
 
 static int unsupported(cz_tty_t *tty, const char *cmd, const char *name)
 {
-    cz_tty_printf(tty,"czgit: unsupported command '%.40s' (git = czgit, local only)\n",name);
-    if (!strcmp(name,"push") || !strcmp(name,"pull") || !strcmp(name,"fetch") ||
-        !strcmp(name,"clone") || !strcmp(name,"remote") || !strcmp(name,"ls-remote"))
-        cz_tty_printf(tty,"No remotes. For local export only: %s bundle create /sd/NAME.bundle --all\n",cmd);
-    else if (!strcmp(name,"-C"))
+    cz_tty_printf(tty,"czgit: unsupported command '%.40s' (git = czgit)\n",name);
+    if (!strcmp(name,"-C"))
         cz_tty_printf(tty,"Run cd DIR first, then %s status --short\n",cmd);
     else if (!strcmp(name,"--no-pager"))
         cz_tty_puts(tty,"Omit --no-pager; output is already plain text.\n");
@@ -219,7 +225,7 @@ static int command(cz_tty_t *tty, int argc, char **argv)
     const char *cmd=argv[0];
     bool help=argc<2 || !strcmp(argv[1],"help") || !strcmp(argv[1],"--help") || !strcmp(argv[1],"-h");
     if (help && argc<=2) {
-        cz_tty_puts(tty,"git = czgit (local only). Use help with a command for its syntax.\n");
+        cz_tty_puts(tty,"git = czgit. Use help with a command for its syntax.\n");
         for (size_t i=0;i<sizeof verbs/sizeof verbs[0];i++) syntax(tty,cmd,&verbs[i]);
         return 0;
     }
@@ -238,6 +244,13 @@ static int command(cz_tty_t *tty, int argc, char **argv)
     }
     if (argc>2 && (!strcmp(name,"switch") || !strcmp(name,"checkout")) && argv[2][0]=='-') {
         cz_tty_printf(tty,"czgit: expected an existing branch. List branches: %s branch\n",cmd);
+        syntax(tty,cmd,verb);
+        return 1;
+    }
+    int net=czgit_net(tty,cz_shell_cwd(tty),argc,argv);
+    if (net>=0) return net;
+    if (net!=CZGIT_NOT_NET) {
+        cz_tty_puts(tty,"czgit: unsupported option or invalid arguments. Usage:\n");
         syntax(tty,cmd,verb);
         return 1;
     }
@@ -272,7 +285,7 @@ static int command(cz_tty_t *tty, int argc, char **argv)
     if (czgit_read(&q, out)) goto error;
     const czgit_history_t *h = &out->history;
     bool extended=!strcmp(out->token,"cli-v2");
-    if (verb->extended && (strcmp(name,"log") || argc!=2)) {
+    if ((verb->extended || (argc==3 && !strcmp(name,"branch") && !strcmp(argv[2],"-r"))) && (strcmp(name,"log") || argc!=2)) {
         q.op=CZGIT_COMMAND;
         strcpy(q.other,argv[1]);
         const char *cwd=cz_shell_cwd(tty);
@@ -631,6 +644,6 @@ static int git_alias(cz_tty_t *tty, int argc, char **argv)
 {
     return command(tty,argc,argv);
 }
-CZ_SHELL_CMD(git, "alias for czgit (local only)", git_alias);
-CZ_SHELL_CMD(czgit, "local history in " CZGIT_DB, command);
+CZ_SHELL_CMD(git, "alias for czgit", git_alias);
+CZ_SHELL_CMD(czgit, "history in " CZGIT_DB, command);
 #endif

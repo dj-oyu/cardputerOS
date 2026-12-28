@@ -130,6 +130,7 @@ static int lookup(sqlite3 *db, const char *prefix, int back, char *oid)
         czgit_done(tag);
         if (found) return 0;
     }
+    if (!back && !czgit_remote_ref(db,prefix,oid)) return 0;
     if (!*prefix || prefix[strspn(prefix,"0123456789abcdef")]) return -1;
     sqlite3_stmt *s;
     if (czgit_prepare(db,"SELECT oid FROM revisions WHERE oid>=?1 AND oid<?1||'g' LIMIT 2",&s)) return -1;
@@ -272,6 +273,7 @@ static void query_impl(const czgit_request_t *q, czgit_reply_t *out)
         else if (maintenance && local) rc=czgit_maintenance(db,q,out);
         else if (maintenance && version==1) strcpy(out->error,"Maintenance requires local v2 history");
         else if (init && version==0) rc=czgit_change(db,q,out);
+        else if (q->op==CZGIT_REMOTE) rc=local ? czgit_run_pending(db,out) : -1;
         else if (version==1 && (write || replay || q->op==CZGIT_PREVIEW)) strcpy(out->error,"Read-only v1 snapshot");
         else if (version==1 || local) {
             bool inspect=q->op>=CZGIT_STATUS && q->op<=CZGIT_PENDING;

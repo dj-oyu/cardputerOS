@@ -73,6 +73,9 @@ Owner paths: `net/ssh/**`, `include/cz/ssh.h` (additive), `tests/host/ssh/**`.
   stderr) and `-CZ_ECLOSED` at the end, `write` sends keys. Also `cz_ssh_client_resize`, `_send_eof`,
   `_closed`, `_wait(c, ms)` (exit status), `_exit_status`, `_close` (do not use the tty after it).
   On failure `cz_ssh_last_error()` gives the reason.
+* For programs that speak a protocol over `opts->command` (czgit): `split_stderr` keeps stderr out of the tty
+  (`cz_ssh_client_stderr()` has its first 400 bytes), `env` sends one `NAME=VALUE`, and
+  `cz_ssh_client_write_some()` waits for window space with a timeout, so that a transfer can be stopped.
 * Host keys: `/sd/system/ssh/known_hosts` (OpenSSH format, `[host]:port` for ports other than 22). Unknown
   host: `confirm_hostkey(ctx, "SHA256:...")`, or accept and save when the callback is NULL (TOFU).
   Changed key: refused with "HOST KEY CHANGED".

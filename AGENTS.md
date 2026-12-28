@@ -51,6 +51,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * HTTP/TLS from an ELF app;
   * infrared with air conditioners (the presets too) and the range;
   * key clicks while music plays, and selecting with Shift + arrows in the Terminal;
+  * the czgit remotes (clone, pull and push over HTTPS and SSH), and a push to GitHub itself;
   * standby current.
 
   Each device run is recorded under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).

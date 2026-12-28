@@ -204,6 +204,7 @@ struct ssh_chan {
     int  req_state;            /* client: 0 idle, 1 pending, 2 success, 3 failure */
     bool sftp;                 /* server: "sftp" subsystem instead of shell/exec */
     bool raw_stderr;           /* extended data goes to the same tty */
+    char errtext[400];         /* else its start is kept here */
     bool eof_is_close;         /* client: peer EOF ends tty reads (server: only CLOSE) */
     bool strip_cr;             /* server exec without pty: "\r\n" -> "\n" */
     bool held_cr;              /* strip_cr: last byte written was a held '\r' */

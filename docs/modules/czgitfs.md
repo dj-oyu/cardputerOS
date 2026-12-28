@@ -368,7 +368,7 @@ CardputerOSのシェルでは `git` と `czgit` は同じコマンドを呼び�
 | `git stage app.js` | `git add app.js` |
 | `git unstage app.js` | `git restore --staged app.js` |
 | `git -C DIR status` | 先に `cd DIR` を実行してから `git status` |
-| `git push`、`git fetch`、`git clone` | リモート操作は未対応。ローカル履歴の書き出しには `git bundle create /sd/NAME.bundle --all` が使える。 |
+| `git clone`、`git fetch`、`git pull`、`git push` | HTTPS か SSH で GitHub などと直接やり取りする。[Remotes](apps.md#remotes) を参照。 |
 
 対応するカーネルとアプリをセットで更新する。旧カーネルが拡張に対応していない場合、アプリは拡張オプションの要求を送信する前に停止する。旧版で --amend が通常の commit として扱われるのを防ぐ。
 
@@ -424,7 +424,7 @@ git -C repo diff --stat main review/cz
 ### 制限と試験
 
 - SHA-1 / SHA-256、単一ルート、親2つまで、通常ファイル（100644、各256 KiB以内）、UTF-8を対象にする。実行ビット、リンク、サブモジュール、浅い履歴は非対応。異なるコミットが端末の著者・時刻精度で同じIDになる場合は準備を中止する。新規コミットは端末の著者名と分単位の時刻を使う。
-- 持ち込みは互換用のフラットDB形式。全版のファイル一覧を保持するため小規模な開発リポジトリ向け。新規作成した永続木の実機ベンチとは性能条件が異なる。端末単体でのネットワーク同期は未実装。
+- 持ち込みは互換用のフラットDB形式。全版のファイル一覧を保持するため小規模な開発リポジトリ向け。新規作成した永続木の実機ベンチとは性能条件が異なる。端末単体での同期には `git clone`、`git pull`、`git push` を使う（[Remotes](apps.md#remotes)）。この節のPC経由の方法とは別の仕組みで、持ち込んだDBにはリモートを追加できない。
 - `python3 tests/integration/czgit_sync.py -B build/gitfs-check --format sha1` と `--format sha256` でローカルの試験用リモート、bundle入力、QEMUでの編集・Python実行・マージのamend、PCの別ブランチへの復元、Git fsck、リモートへのpushを検証する。ホスト側でブランチやネットワーク設定を用意する必要はない。
 
 ## 1. 利用者との約束

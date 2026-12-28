@@ -32,6 +32,8 @@ typedef struct {
     int  cols, rows;            /* pty size */
     const char *term;           /* "xterm-256color" / "vt100" */
     const char *command;        /* NULL = interactive shell */
+    const char *env;            /* "NAME=VALUE" for the command, or NULL; servers may ignore it */
+    bool        split_stderr;   /* keep stderr out of the tty: cz_ssh_client_stderr() */
 } cz_ssh_client_opts_t;
 int  cz_ssh_connect(const cz_ssh_client_opts_t *opts, cz_ssh_client_t **out);
 /* After connect the session behaves like a tty (read = remote output). */
@@ -43,6 +45,11 @@ const char *cz_ssh_last_error(void);
 /* ---- additions (net/ssh) ------------------------------------------------------ */
 /* Remote exit status once the session ended (-1 while running / unknown). */
 int  cz_ssh_client_exit_status(cz_ssh_client_t *c);
+/* With split_stderr: the start of what the command wrote to stderr. */
+const char *cz_ssh_client_stderr(cz_ssh_client_t *c);
+/* Send at most n bytes, as many as the server takes now; waits up to timeout_ms
+ * for room.  Returns the count (0 = timeout) or <0. */
+int  cz_ssh_client_write_some(cz_ssh_client_t *c, const void *data, size_t n, int timeout_ms);
 /* Signal end of input to the remote command (like closing its stdin). */
 int  cz_ssh_client_send_eof(cz_ssh_client_t *c);
 /* True once the remote side closed the session or the connection dropped. */

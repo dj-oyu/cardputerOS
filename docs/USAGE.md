@@ -234,7 +234,52 @@ and rebase plans appear first. See [czgit](modules/apps.md#czgit).
 The CardputerOS shell registers `git` as an alias for `czgit`. Both use the
 same local database and staging area. Use `git help` to list supported forms
 or `git help diff` for a single command. Unsupported commands return a
-nonzero exit status with a hint. There is no remote transport.
+nonzero exit status with a hint.
+
+#### GitHub and other Git servers
+
+~~~sh
+git clone OWNER/REPO                 # GitHub; or https://HOST/OWNER/REPO, git@HOST:OWNER/REPO  [NAME]
+cd /sd/wt/repo                       # /wt/repo in a czgitfs build
+git pull                             # fetch, then fast-forward or merge
+git config user.name "NAME"          # once, before the first push; both become public
+git config user.email MAIL
+git add FILE
+git commit -m message
+git push
+~~~
+
+In the app, open a branch and choose リモートから取り込む or リモートへ送る; リポジトリをクローン
+is in the same menu and on the first screen of an empty card. Esc stops a transfer.
+
+* **SSH key.** Public repositories need no login for reading. For a push or a private repository, the easiest way
+  is the key of this device: `git auth --ssh` makes it if there is none and shows the public part, which is also
+  in `/sd/system/ssh/id_ed25519.pub` (copy it over USB, SFTP or from the card). Add it on GitHub under Settings >
+  SSH and GPG keys, which opens all your repositories, or as a deploy key of one repository (Settings > Deploy
+  keys, with write access for a push). `git clone OWNER/REPO` still reads over HTTPS and changes to the key by
+  itself when GitHub asks for a login. In the app, answer Yes when it offers the key, add it, press Enter.
+  It is the key that `ssh` uses too. It has no passphrase: whoever has the card can use it, so delete it on
+  GitHub if you lose the card.
+* **Other SSH servers.** `ssh://USER@HOST:PORT/PATH` and `USER@HOST:PATH` work with OpenSSH if its
+  `sshd_config` has `AcceptEnv GIT_PROTOCOL`. The first connection shows the server's key and asks, in the
+  Terminal only; GitHub's key is built in. Where port 22 is blocked, use
+  `ssh://git@ssh.github.com:443/OWNER/REPO`.
+* **Token.** Instead of the key, make a personal
+  access token on GitHub (a fine-grained one for the single repository, with Contents: Read and write) and
+  enter it with `git auth github.com`, or in the app when it asks. It is kept as plain text in
+  `/sd/system/git-credentials`: whoever has the card can read it, so give it few rights and an expiry
+  date. `git auth` lists the hosts, `git auth --remove HOST` deletes one.
+  A saved token goes before the key for https addresses.
+* **History.** A clone takes the default branch and its last 50 commits. `-b BRANCH`, `--depth N` and `--full`
+  change that. One transfer holds up to 64 MiB. All repositories share the eight branches of the card.
+* **An existing local history** goes to an empty repository with `git remote add origin URL` and `git push`.
+* **Files that are not shown.** Files over 256 KiB, submodules, and names that the card cannot hold are listed
+  when you fetch, are not in the worktree, and stay as they are when you push. Symbolic links appear as text files.
+* **Rejected.** `git pull` first when the server has newer commits. `git push --force` replaces only what you
+  have fetched. `filter-repo` refuses commits that are on a server.
+* Also: `git fetch [REMOTE [BRANCH]]`, `git branch -r`, `git push REMOTE NAME[:NAME]` (branch or tag),
+  `git push --delete REMOTE BRANCH`, `git push -u` (remember the branch for `git pull`; the first push does so by itself),
+  `git remote`, `git ls-remote`.
 
 For virtual worktrees, build with `-D CZ_CZGITFS`. Run `czgit init`, then `czgit checkout main perf` and edit files
 under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
