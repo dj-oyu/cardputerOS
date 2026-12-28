@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Verify `test_crypto --emit N` output against independent references:
 hashlib/hmac/base64 (stdlib) and pyref.py (ChaCha20 DJB, Poly1305,
-chacha20-poly1305@openssh.com, X25519, Ed25519, AES-CTR).
+chacha20-poly1305@openssh.com, the RFC 8439 AEAD and its XChaCha form,
+X25519, Ed25519, AES-CTR).
 If the `cryptography` package happens to be installed, ChaCha20, X25519
 and Ed25519 are checked against OpenSSL through it as well."""
 import base64
@@ -16,6 +17,7 @@ import pyref  # noqa: E402
 
 try:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms
+    from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
     from cryptography.hazmat.primitives.asymmetric import x25519 as cx, ed25519 as ced
     HAVE_OPENSSL = True
 except Exception:  # pragma: no cover
@@ -53,6 +55,11 @@ def main(path):
                 key, seq, pkt, enc = h(p[1]), int(p[2]), h(p[3]), h(p[4])
                 ok = pyref.ssh_chachapoly_encrypt(key, seq, pkt) == enc and \
                     pyref.ssh_chachapoly_length(key, seq, enc[:4]) == len(pkt) - 4
+            elif kind in ('aead', 'xaead'):
+                key, nonce, ad, pt, ct = (h(x) for x in p[1:6])
+                ok = getattr(pyref, kind + '_encrypt')(key, nonce, ad, pt) == ct
+                if ok and HAVE_OPENSSL and kind == 'aead':
+                    ok = ChaCha20Poly1305(key).encrypt(nonce, pt, ad) == ct
             elif kind == 'x25519':
                 s, u, r = h(p[1]), h(p[2]), h(p[3])
                 ok = pyref.x25519(s, u) == r

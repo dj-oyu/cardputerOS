@@ -263,12 +263,84 @@ static void test_channels(void)
     CHECK(s[0] == 200 && s[1] == 200 && s[2] == -32768 && s[5] == -1, "downmix");
 }
 
+/* the sine goes on over a change of the rate: each part resampled on its own to
+ * 44.1 kHz and flushed, as the audio core does between two tracks */
+static void test_resampler_junction(void)
+{
+    static const unsigned rates[] = { 44100, 48000, 22050, 96000, 32000, 44100, 8000 };
+    enum { PARTS = 7, PART = 8820, TOTAL = PARTS * PART };
+    static int16_t in[96000], out[TOTAL + 64];
+    size_t n = 0;
+    for (int p = 0; p < PARTS; p++) {
+        unsigned rate = rates[p];
+        size_t frames = rate / 5;
+        for (size_t i = 0; i < frames; i++)
+            in[i] = (int16_t)lrint(9000 * sin(2 * M_PI * 440 * (p * 0.2 + (double)i / rate)));
+        if (rate == 44100) {
+            memcpy(out + n, in, frames * 2);
+            n += frames;
+        } else {
+            cz_resampler_t *r = cz_resampler_create(rate, 44100, 1, CZ_RESAMPLE_SINC);
+            size_t got = run_resampler(r, in, frames, 1, out + n, TOTAL + 64 - n, true);
+            CHECK(got == PART, "%u Hz: %zu frames", rate, got);
+            n += got;
+            cz_resampler_destroy(r);
+        }
+    }
+    double worst = 0;
+    for (int p = 0; p < PARTS; p++) {
+        double w = 0;
+        size_t at = 0;
+        for (size_t i = (size_t)p * PART; i < (size_t)(p + 1) * PART && i < n; i++) {
+            double d = fabs(out[i] - 9000 * sin(2 * M_PI * 440 * i / 44100.0));
+            if (d > w) { w = d; at = i - (size_t)p * PART; }
+        }
+        /* (at 8 kHz the last few frames lie beyond the last sample: a guess, -40 dB) */
+        CHECK(w < (rates[p] == 8000 ? 330 : 10), "part %d, %u Hz: %.1f at %zu", p, rates[p], w, at);
+        if (rates[p] != 8000)
+            worst = w > worst ? w : worst;
+    }
+    printf("  junctions: largest deviation from one sine %.1f of 32768\n", worst);
+}
+
+static void test_ramps(void)
+{
+    int16_t a[64], b[64];
+    for (int i = 0; i < 64; i++)
+        a[i] = b[i] = 10000;
+    uint32_t g = 65536, h = 65536;
+    cz_audio_scale_ramp(a, 32, &g, 0, 100, 4096);           /* down in 16 frames */
+    CHECK(g == 0 && a[0] == 9375 && a[1] == 9375 && a[30] == 0 && a[63] == 0, "%u %d %d", g, a[0], a[30]);
+    int32_t acc[64] = { 0 };
+    cz_audio_mix_ramp(acc, b, 32, &h, 0, 100, 4096);        /* the same as a mix */
+    for (int i = 0; i < 64; i++)
+        CHECK(acc[i] == a[i], "at %d: %d %d", i, acc[i], a[i]);
+    cz_audio_scale_ramp(b, 32, &h, 65536, 1000, 1);
+    CHECK(h == 32000 && b[0] == 152, "up: %u %d", h, b[0]);
+    /* eight full-scale streams saturate once, at the end, and cancel exactly */
+    int16_t hi[8], lo[8], r[8];
+    int32_t s[8] = { 0 };
+    for (int i = 0; i < 8; i++) { hi[i] = 32767; lo[i] = -32768; }
+    uint32_t one = 65536;
+    for (int k = 0; k < 4; k++) cz_audio_mix_ramp(s, hi, 4, &one, 65536, 1, 1);
+    cz_audio_sat_block(r, s, 8);
+    CHECK(r[0] == 32767 && r[7] == 32767, "sat %d", r[0]);
+    for (int k = 0; k < 4; k++) cz_audio_mix_ramp(s, lo, 4, &one, 65536, 1, 1);
+    cz_audio_sat_block(r, s, 8);
+    CHECK(r[0] == -4, "cancel %d", r[0]);
+    for (int k = 0; k < 4; k++) cz_audio_mix_ramp(s, lo, 4, &one, 65536, 1, 1);
+    cz_audio_sat_block(r, s, 8);
+    CHECK(r[0] == -32768, "sat low %d", r[0]);
+}
+
 int main(void)
 {
     printf("audio util host tests\n");
     test_tone();
     test_mix_volume();
     test_channels();
+    test_ramps();
+    test_resampler_junction();
     test_resampler_misc();
     test_resampler_alias();
     test_resampler_quality();

@@ -1,0 +1,4 @@
+{
+    "generate": "tools/node_native.py",
+    "include": ["third_party/bearssl/inc", "third_party/lwip/src/include", "net/core/port"]
+}

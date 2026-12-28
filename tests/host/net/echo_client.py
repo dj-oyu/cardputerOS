@@ -42,7 +42,7 @@ def main():
     if bytes(got) != data:
         print("echo_client: MISMATCH")
         return 1
-    print(f"echo_client: {total} bytes echoed OK in {dt*1000:.0f} ms ({total/1024/dt:.0f} KB/s)")
+    print(f"echo_client: {total} bytes echoed OK in {dt*1000:.0f} ms ({total/1024/dt:.0f} KiB/s)")
     return 0
 
 

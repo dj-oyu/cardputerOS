@@ -5,7 +5,7 @@
 #include <cz/pv.h>
 #include "../arch/arch.h"
 
-const char cz_version_string[] = "CardputerOS 0.1 (" __DATE__ " " __TIME__ ")";
+const char cz_version_string[] = "CardputerOS 0.2.2 (" __DATE__ " " __TIME__ ")";
 
 extern const cz_initcall_t __initcall_start[], __initcall_end[];
 
@@ -52,6 +52,7 @@ void cz_kernel_main(u64 dtb)
     cz_timer_hw_init();         /* CNTV interrupt for the tickless scheduler */
     cz_console_irq_init();      /* UART RX/TX interrupts */
     __asm__ volatile("msr daifclr, #2");
+    cz_guard_init();            /* FIQ timer: threads that never yield */
     cz_timers_init();
     if (cz_pv_present())
         cz_pv_early_init();

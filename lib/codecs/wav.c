@@ -166,7 +166,7 @@ static void convert(wav_t *w, const u8 *src, i16 *dst, int frames)
     switch (w->fmt) {
     case FMT_PCM:
         switch (w->bits) {
-        case 8:  for (int i = 0; i < ns; i++) dst[i] = (i16)((src[i] - 128) << 8); break;
+        case 8:  for (int i = 0; i < ns; i++) dst[i] = (i16)((src[i] - 128) * 256); break;
         case 16: for (int i = 0; i < ns; i++) dst[i] = (i16)czc_le16(src + 2 * i); break;
         case 24: for (int i = 0; i < ns; i++) dst[i] = (i16)(src[3 * i + 1] | (src[3 * i + 2] << 8)); break;
         case 32: for (int i = 0; i < ns; i++) dst[i] = (i16)(czc_le32(src + 4 * i) >> 16); break;

@@ -66,6 +66,16 @@ int cz_spi_transfer(const cz_spi_cfg_t *cfg, const u8 *tx, u8 *rx, size_t len); 
 int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len,
                      void (*done)(void *arg), void *arg);
 bool cz_spi_busy(void);
+/* Lend the whole bus to a DMA chain that programs the SPI registers itself
+ * (drivers/vc/v3d_dma_chain.c): waits for the bus, sets the data clock,
+ * holds the chip select low and gives the register values to use.  Every
+ * other cz_spi_* caller waits until cz_spi_lease_end(). */
+typedef struct {
+    u32 cs_base;              /* SPI CS value: mode bits + a CS field with no pin */
+    u32 cdiv_data, cdiv_cmd;  /* SPI CLK values for cfg->hz and cmd_hz         */
+} cz_spi_lease_t;
+int  cz_spi_lease(const cz_spi_cfg_t *cfg, u32 cmd_hz, cz_spi_lease_t *out);
+void cz_spi_lease_end(void);
 
 /* ======================= DMA controller =================================== */
 typedef struct CZ_ALIGNED(32) {
@@ -141,7 +151,8 @@ u32  cz_soc_core_clock(void);
  * cz_clk_set(CZ_CM_PCM, 64 * 48000, &hz) for an I2S bit clock.
  * Returns 0 (actual_hz = average output rate) or -CZ_EINVAL if impossible.
  * hz = 0 stops the clock.  Thread or IRQ context (busy-waits a few us).    */
-enum { CZ_CM_GP0 = 0, CZ_CM_GP1 = 1, CZ_CM_GP2 = 2, CZ_CM_PCM = 3, CZ_CM_PWM = 4 };
+enum { CZ_CM_GP0 = 0, CZ_CM_GP1 = 1, CZ_CM_GP2 = 2, CZ_CM_PCM = 3, CZ_CM_PWM = 4,
+       CZ_CM_CAM1 = 5 /* Unicam CSI1 "lp" clock (4-bit integer divider) */ };
 int  cz_clk_set(int id, u32 hz, u32 *actual_hz);
 void cz_clk_stop(int id);
 u32  cz_clk_get(int id);          /* configured average rate, 0 when stopped */
@@ -159,6 +170,17 @@ void cz_gpio_irq_rearm(unsigned pin);    /* [IRQ-safe] */
 int  cz_i2c_reg_read(u8 addr, u8 reg, u8 *buf, size_t len);
 int  cz_i2c_reg_write(u8 addr, u8 reg, const u8 *buf, size_t len);   /* len <= 64 */
 u32  cz_i2c_get_speed(void);     /* actual SCL rate */
+/* Other BSC controllers.  CZ_I2C_BUS_BOARD is the bus of cz_i2c_* above;
+ * CZ_I2C_BUS_CAM is BSC0 on GPIO44 (SDA) / GPIO45 (SCL), ALT1: the camera
+ * connector (CZ_I2C_CAM_HZ).  It is set up on its first transfer;
+ * cz_i2c_bus_release() returns its pins to inputs (camera powered down).
+ * Same rules and errors as cz_i2c_*.                                        */
+enum { CZ_I2C_BUS_CAM = 0, CZ_I2C_BUS_BOARD = 1 };
+int  cz_i2c_bus_write(int bus, u8 addr, const u8 *data, size_t len);
+int  cz_i2c_bus_read(int bus, u8 addr, u8 *data, size_t len);
+int  cz_i2c_bus_write_read(int bus, u8 addr, const u8 *wdata, size_t wlen, u8 *rdata, size_t rlen);
+void cz_i2c_bus_release(int bus);
+void cz_i2c_bus_stats(int bus, u32 *xfers, u32 *nacks, u32 *timeouts);
 /* Notes: cz_i2c_write(addr, NULL, 0) is an SMBus "quick write" (what
  * cz_i2c_probe uses).  NACK -> -CZ_EIO, clock-stretch timeout (35 ms) or a
  * stuck transfer -> -CZ_ETIMEDOUT.  write_read uses a repeated START.        */
@@ -176,7 +198,7 @@ int  cz_spi_wait_idle(int timeout_ms);   /* wait until no transfer is in flight 
 /* ---- DMA extras --------------------------------------------------------------- */
 /* Transfer information (TI) bits of a control block */
 #define CZ_DMA_TI_INTEN          (1u << 0)
-#define CZ_DMA_TI_TDMODE         (1u << 1)    /* 2D mode (full channels only) */
+#define CZ_DMA_TI_TDMODE         (1u << 1)    /* 2D mode (full channels only).  txfr_len = YLENGTH << 16 | XLENGTH; YLENGTH n moves n + 1 rows (measured on the BCM2710A1), so pass rows - 1 or the last row runs past the buffer */
 #define CZ_DMA_TI_WAIT_RESP      (1u << 3)
 #define CZ_DMA_TI_DEST_INC       (1u << 4)
 #define CZ_DMA_TI_DEST_WIDTH     (1u << 5)    /* 128-bit (not in QEMU) */

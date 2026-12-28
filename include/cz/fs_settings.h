@@ -16,3 +16,10 @@ int  cz_setting_at(int idx, const char **key, const char **value);
 bool cz_settings_dirty(void);        /* unsaved changes pending */
 /* Re-read the file; values changed in RAM since the last save win. */
 int  cz_settings_reload(void);
+
+/* The settings belong to the card they were loaded from (its CID, size and
+ * volume serial number).  With another card in the slot they stay in RAM, and
+ * cz_settings_save / _reload return -CZ_EPERM, so that card's settings.ini is
+ * not overwritten.  adopt makes the present card the settings' own and writes
+ * them there; a restart uses the settings of the card instead. */
+int  cz_settings_adopt(void);

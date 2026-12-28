@@ -1,0 +1,61 @@
+# Early-Z on the real device (off by default): same pictures, less shading?
+#   python3 tools/czterm.py batch -f tests/device/earlyz.czb --out build/hw/earlyz [--update build/<task>/kernel8.img]
+# Needs the ELF app v3dbench (see v3d.czb).  Compare the render times and the screenshots of the
+# off and on halves; `v3d earlyz test` compares its own frames pixel by pixel.
+version
+v3d info
+v3d earlyz test
+@expect earlyz test: 0 wrong in all
+v3d earlyz off
+@expect early-Z: off
+mkdir -p /sd/apps/data/v3dbench
+echo stress 21845 300 5 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 12
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
+@reject FAILED
+app home
+echo scene 4 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
+@expect : ok tris=
+@shot torus-off.png
+app home
+v3d earlyz on
+@expect early-Z: on
+echo stress 21845 300 5 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 12
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
+@reject FAILED
+app home
+echo scene 4 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
+@expect : ok tris=
+@shot torus-on.png
+app home
+# the full-screen shaders draw without a depth test: nothing may change
+echo scene 5 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
+@expect : ok tris=
+app home
+echo scene 6 40 > /sd/apps/data/v3dbench/run.txt
+app v3dbench
+@sleep 5
+cat /sd/apps/data/v3dbench/result.txt
+@expect done, 0 failed
+@expect : ok tris=
+app home
+v3d earlyz off
+v3d tri
+@expect ok=1

@@ -1,0 +1,4 @@
+[submodule "third_party/quickjs-oxide"]
+	path = third_party/quickjs-oxide
+	url = https://github.com/dj-oyu/quickjs-oxide.git
+	branch = aarch64-jit

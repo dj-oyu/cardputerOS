@@ -10,7 +10,7 @@ user guide is [docs/USAGE.md](docs/USAGE.md).
 CardputerOS is a bare-metal OS for the M5Stack Cardputer Zero: Raspberry Pi CM0, BCM2710A1,
 Cortex-A53, 512 MB. The Raspberry Pi GPU firmware loads `kernel8.img` and there is no Linux. It is
 freestanding C11 built with `aarch64-elf-gcc` against our own libc (`include/libc`, `lib/libc`). It
-uses one core, cooperative threads and tickless WFI idle. Battery life is a primary goal.
+uses one core, cooperative threads and tickless WFI idle; the other three only compute (`cz_parallel_for`). Battery life is a primary goal.
 
 It runs in two places, and `cz_platform()` tells them apart:
 
@@ -18,13 +18,39 @@ It runs in two places, and `cz_platform()` tells them apart:
   here. `tools/emu/czrun.py` runs it headless, and `emu/` holds the bridge for the CardputerZero emulator GUI.
 * **The real device** (`CZ_PLATFORM_HW`). The following have been checked on hardware:
   * boot, LCD, keyboard, SD (IRQ + DMA), RTC and the battery gauge;
-  * WAV/MP3 playback;
-  * WiFi WPA2/WPA3 with DHCP/SNTP, the SSH server, and BT on/scan;
-  * the USB serial console, USB updates (tryboot) and Python;
-  * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host).
+  * WAV/MP3/Opus/AAC playback, playlists and cover art;
+  * WiFi WPA2/WPA3 with DHCP/SNTP and mDNS, the SSH server with SFTP/scp, TLS (HTTPS downloads), and BT
+    on/scan/pairing and A2DP headphones (two models) with reconnecting, buttons and the volume link, with WiFi connected;
+  * the panic restart (watchdog), the guard (hung code, ELF apps that hang or crash) and boot entropy from the firmware DTB;
+  * IPv6 (SLAAC, DNS, ping, outgoing TCP) and TLS 1.3;
+  * the USB serial console, USB, SSH and online updates (tryboot; from the GitHub release v0.2),
+    `pkg` from a test index, and Python;
+  * ELF apps from the SD card, and the SDK's `make run` over SSH;
+  * CHIMERA speaking Japanese sentences prepared on a PC (understood by the user, run 79);
+  * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44), the permission question and Settings > App permissions (tried by the user);
+  * resizing windows and full screen on the HDMI desktop, and pulling the SD card and putting it back (tried by the user, run 51);
+  * infrared: the receiver decodes what the LED sends, in every protocol, a light with its remote (run 45), and learning and
+    sending in the Remote app (tried by the user, run 51);
+  * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);
+  * the IMU (BMI270 + BMM150, the compass lying flat) and the camera (IMX219, indoor light, frame rate);
+  * the USB drive (mass storage) mode with macOS (mount, copy, eject) and Windows;
+  * a USB mouse (a full-speed receiver behind the hub), a USB keyboard (US layout), and the HDMI desktop (a capture
+    device and a 1080p monitor, also plugged in after the boot).
 
   The following have not:
-  * the USB drive (mass storage) mode and A2DP headphones;
+  * the USB drive with Linux, and a cable pulled while it copies;
+  * the JIS layout and the lock LEDs of USB keyboards, and monitors other than 1080p;
+  * the drawing speed of Terminal and SSH with many more columns on the HDMI desktop;
+  * the limits on the worker cores 1-3 (75 °C, battery at 10 %) and a hang on one of them (speed, current and a fault: run 47);
+  * reconnecting Bluetooth headphones after a lost link (emulator only so far);
+  * the microphone of wired headsets (the built-in one, that of Redmi Buds and the Recorder app work);
+  * Bluetooth keyboards and mice, and LE pairing;
+  * the compass while tilted, and the camera outdoors or under other lamps;
+  * pulling the SD card while it is written to, and GPT cards;
+  * ALAC, gapless playback between sample rates, several sounds at once, and copy and paste in the Terminal;
+  * HTTP/TLS from an ELF app;
+  * infrared with air conditioners (the presets too) and the range;
+  * key clicks while music plays, and selecting with Shift + arrows in the Terminal;
   * standby current.
 
   Each device run is recorded under "実機の記録" in [docs/HW_BRINGUP.md](docs/HW_BRINGUP.md).
@@ -34,21 +60,23 @@ It runs in two places, and `cz_platform()` tells them apart:
 | Path | Contents |
 |---|---|
 | `kernel/` | boot, MMU, vectors, scheduler, IRQ, time, heap, HAL dispatch, weak stubs |
-| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP), `board` (IO expander, RTC, gauge), `usb` (DWC2), `vc` (VCHIQ transport to the VideoCore), `pv` (emulator devices) |
+| `drivers/` | `soc` (mailbox, GPIO, I2C, SPI, DMA, UART), `display` (ST7789), `input` (TCA8418, keymaps, layers, USB keyboard keys), `storage` (SDHOST/SDHCI), `audio` (I2S + ES8389, microphones), `wifi` (CYW43439 SDIO), `bt` (HCI, A2DP, HFP microphone, HID and LE), `board` (IO expander, RTC, gauge), `usb` (DWC2), `imu` (BMI270 + BMM150), `ir` (infrared LED and receiver, codec, `.ir` files), `camera` (IMX219, Unicam CSI-2, software ISP), `hdmi` (firmware KMS planes, hot-plug), `vc` (VCHIQ transport to the VideoCore), `pv` (emulator devices) |
 | `fs/` | VFS, FatFs glue, ramfs, settings store (`cz_setting_*`) |
-| `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP · `ssh`: SSH-2 client and server |
-| `lib/` | `libc` + libm, `crypto`, `codecs` (WAV/MP3/FLAC), `python` (MicroPython port) |
-| `gui/` | `gfx` (frame buffer, fonts, shapes) · `ui` (app framework, status bar, widgets, input routing) · `term` (VT100) |
-| `services/` | `shell`, `player`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots), `diag`, `video` (H.264 session: NAL/AU split, MMAL decode, I420->RGB565 including the NEON row, `h264` command) |
-| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, about (= "System"; also holds `appkit`, the shared app helpers) |
+| `net/` | `core`: lwIP port, sockets, DHCP/DNS/SNTP, mDNS · `ssh`: SSH-2 client and server, SFTP/scp · `tls`: BearSSL port, certificates, HTTP(S) client (`wget`, `curl`) |
+| `lib/` | `libc` + libm, `libcz` (the library ELF apps run with at EL0: the API over system calls), `crypto`, `codecs` (WAV/MP3/FLAC/Vorbis/Opus/AAC, playlists), `image` (cover art: JPEG/PNG), `bearssl` and `opus` (build rules of the vendored libraries), `python` (MicroPython port), `tgl` (TinyGL sketches: C compiler, register VM, preview), `nn` (small neural networks on the CPU: GGUF, 4-bit linear layers, attention; the Japanese reading model chibi-yomi and voice model chibi-tts) |
+| `gui/` | `gfx` (drawing contexts, HiDPI scale, fonts, shapes) · `font` (FreeType glyphs) · `ui` (app framework, status bar, widgets, input routing, `wm.c`: the HDMI desktop) · `term` (VT100) |
+| `services/` | `shell`, `player`, `recorder`, `power`, `usb` (gadget, MSC, ACM console), `update` (A/B slots, online updates and apps), `diag`, `elf` (apps from `/sd/apps`: loader, processes at EL0, system calls, permissions), `video` (H.264: MMAL decode, `h264` command) |
+| `apps/` | launcher, settings, files, music, terminal, sshclient, python, usb, camera, level, recorder, remote, about (= "System"; also holds `appkit`, the shared app helpers). Also czgit, tour (the introduction: things to try) and shaderlab (C++), and as ELF apps on the card bambuddy, chimera and v3dbench |
 | `include/cz/` | public headers: the contracts between modules |
-| `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators |
-| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, … |
+| `sdk/` | the SDK's source (README, make rules `mk/app.mk`, `template/`, `tools/czapp.py`) and the example ELF app `examples/hello` (an `"elfapp"` module); `tools/mksdk.py` (`make sdk`) makes the SDK from a kernel build |
+| `emu/` | emulator bridge: plugin, `czhelper` (libslirp NAT), WiFi/BT simulators, simulated IMU, camera and infrared |
+| `tools/` | `build.py`, `mkimage.py`, `emu/czrun.py`, `czterm.py` (device console), `qa.py`, `symbolize.py`, `fetch_firmware.py`, `mkupdate.py` (packages, release index), `freetype.py`, `bearssl.py`, `opus.py`, `stb_image.py`, `aac_tables.py`, `mkelfapp.py`, `mksdk.py`, … |
+| `.github/workflows/build.yml` | CI: the kernel (`--strict`, no warnings), the release SD card and the SDK for every push and pull request; tags `v*` become releases |
 | `tests/host/<module>/run.sh` | host unit tests (macOS clang, ASan/UBSan) |
 | `tests/integration/` | QEMU integration tests (`run_all.py`) |
 | `tests/hwmode/` | real-hardware driver paths under plain QEMU |
 | `config/` | `config.txt`, default `settings.ini`, `hwcheck.sh` |
-| `third_party/` | vendored libraries (lwIP, FatFs, Monocypher, MicroPython, minimp3, dr_flac, stb_vorbis) |
+| `third_party/` | vendored libraries (lwIP, FatFs, Monocypher, BearSSL, MicroPython, FreeType, minimp3, dr_flac, stb_vorbis, libopus, stb_image) |
 
 ## Rules
 
@@ -62,7 +90,7 @@ It runs in two places, and `cz_platform()` tells them apart:
    font licences of the same kind (ProggyClean MIT, Spleen BSD-2, Bitstream Vera for DejaVu).
    * Put the licence file next to the code or asset, and add one line to
      [third_party/README.md](third_party/README.md).
-   * Firmware blobs are downloaded by `tools/fetch_firmware.py` (pinned, SHA-256 checked) into
+   * Firmware blobs and model weights are downloaded by `tools/fetch_firmware.py` (pinned, SHA-256 checked) into
      `tools/cache/` and are never committed.
    * Downloads go to `tools/cache/` or `build/` (both gitignored), with a pinned SHA-256.
 4. **Never execute downloaded upstream code on the host.** That includes the Makefiles, scripts and
@@ -81,8 +109,14 @@ It runs in two places, and `cz_platform()` tells them apart:
    | `gui/gfx/fonts/*.c` | `gui/gfx/tools/genfonts.py` |
    | `apps/launcher/assets.c` and `apps/about/ak_icons.c` | `apps/launcher/tools/gen_assets.py` (PIL; downloads DejaVu into `build/fontsrc/`). It rewrites both files, so `cmp` the one you did not mean to change. |
    | `apps/usb/usb_icon.c` | `apps/usb/tools/gen_icon.py` |
+   | `apps/chimera/ch_tables.c`, `apps/chimera/chimera_icon.h` | `apps/chimera/tools/gen_tables.py` (needs a checkout of the original), `gen_icon.py` |
    | `docs/STATUS.md` | `tools/qa.py`. Only the `<!-- notes -->` block is hand-written. |
    | `third_party/micropython/**` | `tools/micropython.py update` only |
+   | `third_party/freetype/**` | `tools/freetype.py update` only |
+   | `third_party/bearssl/**` | `tools/bearssl.py update` only |
+   | `third_party/opus/**` | `tools/opus.py update` only |
+   | `third_party/stb_image/**` | `tools/stb_image.py update` only (it also writes the patch notes) |
+   | `lib/codecs/aac_tables.c` and `lib/codecs/LICENSE-aac-tables.txt` | `tools/aac_tables.py` |
 7. **Strict-clean.** `tools/build.py --strict` must pass with zero warnings and zero unresolved
    symbols.
 8. **Test what you change, and look at what you drew.** UI work is not done until you have opened the
@@ -105,13 +139,22 @@ python3 tools/mkimage.py --emu -B build/<task> --keep # replace only kernel8.img
   `build/release` to `make release`, and the user may be running the emulator from them.
 * **`-D` flags.** A build directory remembers its `-D` flags and rebuilds everything when they change.
   Keep one directory per flag set: `-D CZ_SELFTEST` for the kernel self test, `-D CZ_FORCE_PLATFORM_HW`
-  for hardware paths in QEMU.
+  for hardware paths in QEMU, and `-D CZ_STALLCHECK` for a device that freezes without a trace. That build
+  resets after 4 s without scheduling and logs where it hung at the next boot (docs/modules/kernel.md,
+  "Stall check").
 * **Without `--strict`.** A module that fails to compile is reported (`MODULE FAILED`) and the kernel
   still links. Symbols nobody defines resolve to address 0, and calling one faults with `FAR=0`.
 * **Modules** are directories with a `module.json`; the keys are in the `tools/build.py` docstring.
   New `.c` files in an existing module are picked up automatically.
 * **Toolchain.** `aarch64-elf-gcc` with `-nostdinc`: there is no newlib, no POSIX threads and no BSD
   sockets beyond `include/cz/net.h`.
+* **CI.** GitHub Actions builds with the Arm GNU Toolchain (`aarch64-none-elf`, GCC 15.2, see
+  docs/BUILD.md) and fails on any compiler warning, so code must also be warning-free there.
+
+* **Apps outside the kernel** are ELF apps made with the SDK (`sdk/`, [docs/modules/elf.md](docs/modules/elf.md)); in the
+  tree, a module with `"elfapp": true` (`apps/bambuddy`, `apps/chimera`, `apps/v3dbench`). What an app may do beyond its window needs a
+  permission (`CZ_PERM_*`). An app that needs what ELF apps cannot have (the shell, message ports, worker cores) is
+  built into the kernel, like shaderlab, czgit and tour.
 
 ## Test
 
@@ -126,7 +169,7 @@ Build `--strict` first, then pick the tests by what you touched:
 | hardware driver paths | a `-D CZ_FORCE_PLATFORM_HW` build + `tests/hwmode/run.py` (paths must fail cleanly without chips), then the real device |
 | a full QA round | `python3 tools/qa.py`, which rewrites `docs/STATUS.md` |
 
-Always pass `--artifacts` with your own directory. The default, `build/test-artifacts`, is shared.
+`run_all.py` runs up to 8 tests at once (`-j N`; `-j1` for one at a time). Always pass `--artifacts` with your own directory. The default, `build/test-artifacts`, is shared.
 
 ### Driving QEMU with czrun
 
@@ -140,8 +183,8 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
 * **Screenshots.** `shot` writes the 320x170 LCD at 2× (640x340 PNG). Open it with your
   image-reading tool.
 * **Shell commands.** `serial <command>\n` runs a shell command on the console. `app <id>` brings an
-  app to the front; the ids are `settings files music terminal python ssh usb about`. Prefer it to
-  walking the launcher.
+  app to the front; the ids are `settings files music terminal python ssh usb camera level recorder remote about`.
+  Prefer it to walking the launcher.
 * **Keys.**
   * `key NAME[+mods]` sends a translated key.
   * `matrix <row> <col>` presses a raw keyboard-matrix position, which goes through the real keymap
@@ -150,6 +193,19 @@ python3 tools/emu/czrun.py -k build/<task>/kernel8.img --sd build/<task>/sd.img 
   * F/Z/X/C act as arrows wherever no text is typed; Aa + the letter types it.
 * **Networking.** `--net` starts `emu/build/czhelper`: libslirp NAT, simulated APs (`CardputerNet` /
   `cardputer`) and a BT controller. The guest's SSH port is forwarded to `$SSH_PORT`.
+* **Camera and IMU.** Simulated by default (`imu tilt P R [H]`, `camera light L` in a script).
+  `--lite` emulates the Cardputer Zero Lite, which has neither; test both models when you touch them.
+* **Infrared.** `ir nec ADDR CMD [REPEATS]` and `ir raw US US ...` press a key of a remote control while the guest listens;
+  `ir loop on` reflects what the guest sends into its receiver. Tests read `emu.ir.sent`.
+* **Bluetooth devices.** With `--net`, `btdev connect|drop NAME` and `btdev report NAME HEX` drive the simulated keyboards
+  (`BT`, `LE`) and headphones (`CZ`).
+* **Microphone.** czrun feeds a tone, or `--mic FILE`; `--headphones` plugs a headset in.
+* **HDMI.** `--hdmi [WxH]` attaches a monitor (default 1920x1080) and starts the desktop; `hshot FILE`
+  saves it (960x540 PNG), `hdmi unplug|plug` toggles hot-plug. Open those screenshots too.
+* **Mouse.** `--mouse [rel|tablet][@PORT]` plugs QEMU's usb-mouse or usb-tablet (default) into the USB
+  host port (`rel@1.2` behind a hub from `--qemu-arg`); the script drives it with `mouse move DX DY`,
+  `mouse at X Y` (HDMI pixels with `--hdmi`, else LCD), `mouse click|dclick|down|up [button]` and
+  `mouse wheel N`. Without a device, the guest's `mouse` shell command does the same.
 * **Boot firmware.** `--fw` emulates the boot firmware (A/B slots, tryboot) for update tests.
 * **Clock.** The emulator re-syncs the wall clock from the host, so `date set` does not stick there.
 * **Processes.** Stop only the QEMU / emulator processes you started.
@@ -164,7 +220,11 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
 * **Enable the console.** Run `usb console on` on the device, or set `usb.console=1` in
   `/sd/system/settings.ini`. Put the USB switch on **Slave** and connect the right USB-C port to the Mac.
 * **Commands.** `python3 tools/czterm.py run '<command>'` prints the output and the exit status. Also
-  available: `ports`, `shell`, `get`, `put`.
+  available: `ports`, `shell`, `get`, `put`. On Windows it needs pyserial and has no `shell`.
+* **Checks in one go.** `python3 tools/czterm.py batch -f tests/device/<area>.czb --out build/hw/<run>
+  [--update build/<task>/kernel8.img]` runs many commands over one connection, with `@expect` /
+  `@reject` / `@status` checks and `@shot` screenshots, and ends with PASS/FAIL and the time taken.
+  Prefer it to a chain of `run` calls.
 * **Install a kernel.** `python3 tools/czterm.py update build/<task>/kernel8.img` installs the kernel
   to the other slot and trial-boots it (tryboot). It then waits for the new build to answer and commit.
   A build that hangs or crashes falls back to the old slot by itself.
@@ -189,12 +249,15 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
 * **Style.** C11 (gnu11), 4-space indent. Public symbols take the `cz_` prefix; everything else is
   `static`.
 * **Headers.** Public APIs live in `include/cz/<module>*.h`. Change existing headers additively; never
-  break a signature other modules use.
+  break a signature other modules use. Installed ELF apps are bound to these headers: an incompatible
+  change (also a struct that grows) needs a new `CZ_ELF_ABI` (`include/cz/elfapp.h`).
 * **Errors and logs.** Return `-CZ_E*` (`include/cz/types.h`). Log with `CZ_LOGI/W/E/D("tag", ...)`.
 * **Cooperative threads.** A thread runs until it blocks or calls `cz_yield()`.
   * Wait with `cz_sleep_ms`, wait queues, semaphores or `cz_timer_*`.
   * Long computations call `cz_yield()` about every 5 ms.
   * IRQ handlers stay short and only wake threads.
+* **Worker cores.** `cz_parallel_for()` (`include/cz/smp.h`) shares a long computation with cores 1-3. Its items may
+  read and write memory and nothing else: no kernel call, no static scratch buffer without a slot per core.
 * **DMA.**
   * Take buffers from `cz_dma_alloc()` (the non-cacheable pool). Any other buffer always needs
     `cz_dcache_clean` / `cz_dcache_invalidate` (`include/cz/mem.h`), whatever its address: on the
@@ -202,6 +265,10 @@ tests behind `#ifdef CZ_SELFTEST_<MODULE>`.
   * Hand DMA engines bus addresses: `CZ_PHYS_TO_BUS(ptr)`, `CZ_PERIPH_BUS(offset)`.
 * **Registration.** `CZ_INIT(fn, level)`, `CZ_APP(...)` and `CZ_SHELL_CMD(...)` go into linker
   sections, so there are no central lists to edit.
+* **ELF apps are untrusted.** They run at EL0 and reach the kernel only through `services/elf/sys.c`. A public
+  function that apps should have needs a wrapper in `lib/libcz` and a system call that checks every argument,
+  the permission and the paths (docs/modules/elf.md, "Adding a call"). Add its misuse to
+  `tests/integration/elf_attack.c`. Never pass a pointer from an app on without `uptr` / `copy_in`.
 * **Settings.** Read with `cz_setting_get_int("module.key", default)` or
   `cz_setting_get("module.key", default)` for strings. Document new keys in the
   module doc and in `docs/USAGE.md`. Defaults that should be visible on the card go in

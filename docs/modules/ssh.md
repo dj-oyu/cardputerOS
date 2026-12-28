@@ -1,4 +1,4 @@
-# ssh: SSH-2 server (sshd), client, `ssh` / `sshd` / `ssh-keygen` commands
+# ssh: SSH-2 server (sshd) with SFTP and scp, client, `ssh` / `sshd` / `ssh-keygen` commands
 
 Owner paths: `net/ssh/**`, `include/cz/ssh.h` (additive), `tests/host/ssh/**`.
 
@@ -12,6 +12,7 @@ Owner paths: `net/ssh/**`, `include/cz/ssh.h` (additive), `tests/host/ssh/**`.
 | `net/ssh/transport.c` | Version exchange, packets, ciphers/MACs, KEX + rekey, strict KEX, ext-info, tx lock |
 | `net/ssh/chan.c` | Channels: windows, data, EOF/close, requests; a channel is a `cz_tty_t` |
 | `net/ssh/server.c` | Portable server: auth (password, publickey), session channels, idle timeout, rate limiting |
+| `net/ssh/sftp.c` | File transfer (portable): an SFTP v3 server (the `sftp` subsystem; OpenSSH's `sftp` and its `scp` since 9.0) and the classic scp protocol (`scp -t` / `scp -f`, what `scp -O` runs) |
 | `net/ssh/client.c` | Portable client (`cz_ssh_connect` ...) |
 | `net/ssh/os_cz.c` | Target platform layer (cz_sock, cz_waitq, threads, VFS, `/sd/system/ssh`) |
 | `net/ssh/sshd.c` | Target sshd: settings, host key, listener thread, `cz_sshd_*`, `CZ_INIT_SERVICE` |
@@ -53,6 +54,16 @@ Owner paths: `net/ssh/**`, `include/cz/ssh.h` (additive), `tests/host/ssh/**`.
   -> tty size, `env` ignored, `exit-status`, EOF, close. With a pty "\n" -> "\r\n" (onlcr). Without a pty
   the shell's "\r\n" is turned back into "\n", so `ssh dev cat f > f` gives the same bytes (see requests).
 * `ssh.idle_timeout` (seconds, default 1800, 0 = off) counts traffic in both directions.
+* **File transfer** (`ssh.sftp`, default 1): the `subsystem sftp` request starts `ssh_sftp_serve` on the
+  channel; `exec` of `scp -t PATH` / `scp -f PATH` (also `-r`, `-p`, `-d`) runs the classic protocol (the shell
+  command `scp`, which does nothing useful outside a channel). Both work on the channel's raw byte stream.
+  * SFTP version 3 as OpenSSH speaks it: open/read/write/close, stat/lstat/fstat, setstat (size, times),
+    opendir/readdir, remove, mkdir/rmdir, realpath, rename, and the `posix-rename`, `statvfs` and `fsync`
+    `@openssh.com` extensions. No symlinks (FAT). Packets up to 256 KiB (OpenSSH's limit), reads up to 64 KiB,
+    16 open handles.
+  * Paths: the client sees the device's absolute paths and starts in `/sd` (`sftp` shows "Remote working
+    directory: /sd"). Permissions are fixed (`0755` folders, `0644` files: FAT has none); uid/gid 0.
+  * mDNS (net/core) announces `_sftp-ssh._tcp` next to `_ssh._tcp` while this is on.
 * API: `cz_sshd_start(port)`, `cz_sshd_stop()` (also ends sessions), `cz_sshd_running()`,
   `cz_sshd_sessions()`, `cz_sshd_fingerprint()`, `cz_sshd_port()` (0 = not listening).
 
@@ -92,6 +103,13 @@ Owner paths: `net/ssh/**`, `include/cz/ssh.h` (additive), `tests/host/ssh/**`.
   * Guest `ssh` -> `host_sshd` and -> OpenSSH sshd through `10.0.2.2`: host key prompt, password,
     interactive shell and exit status.
   * `ssh-keygen`, and the host key surviving a reboot.
+* SFTP and scp: `tests/host/ssh/run.sh` (OpenSSH `sftp` and `scp` in both modes against `host_sshd -S
+  <sandbox>`: pwd, `ls -l`, 3 MB put/get with hash check, mkdir/rename/rm/rmdir, `df` (statvfs), a missing file,
+  recursive scp) and `tests/integration/test_net.py` `ssh.sftp` (OpenSSH against the guest: 700 KB put/get,
+  rename, scp in SFTP and classic mode, files checked on the guest).
+* On the device (run 38 in docs/HW_BRINGUP.md): OpenSSH `sftp` put/get of 2 MB in 3.8 s and `scp` (both
+  modes) up and down in about 3.6 s over WiFi, hashes intact; `cardputer.local` and the `_sftp-ssh._tcp`
+  announcement seen from macOS.
 
   Quick manual check: `python3 tools/emu/czrun.py -k build/ssh/kernel8.img --net --net-link-up` then
   `ssh -p 2222 user@127.0.0.1` (password `cardputer`). czrun picks a free port and prints it when 2222 is busy.
@@ -99,7 +117,7 @@ Owner paths: `net/ssh/**`, `include/cz/ssh.h` (additive), `tests/host/ssh/**`.
 
 ## Limitations / TODO
 * Only ed25519 keys; encrypted private keys are not supported (`-CZ_ENOSYS`). No agent, no port forwarding,
-  no SFTP/scp subsystem, no X11. No `@cert-authority`/hashed known_hosts entries (ignored).
+  no X11. SFTP has no symlinks, ownership or permissions (FAT). No `@cert-authority`/hashed known_hosts entries (ignored).
 * Exec without a pty has no stdin EOF for the shell (commands cannot read stdin until EOF).
 * The no-pty CR stripping is lossy for output that really contains "\r\n" until the shell offers raw output
   (`docs/requests/ssh.md`).

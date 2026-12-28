@@ -1,7 +1,8 @@
 /* CardputerOS kernel API.
  *
  * Execution model (IMPORTANT for every module):
- *   - Everything runs on core 0.  Cores 1-3 stay parked (battery).
+ *   - Everything runs on core 0.  Cores 1-3 sleep; cz_parallel_for() (cz/smp.h)
+ *     lends them to one computation at a time.
  *   - Threads are COOPERATIVE: a thread runs until it blocks (sleep, wait,
  *     mutex, I/O) or calls cz_yield().  Long computations (decoders, crypto)
  *     must call cz_yield() every few milliseconds.
@@ -106,17 +107,68 @@ enum { CZ_PRIO_LOW = 0, CZ_PRIO_NORMAL = 1, CZ_PRIO_HIGH = 2, CZ_PRIO_REALTIME =
  * stack_size 0 = CZ_STACK_DEFAULT, minimum 2 KiB. Returns NULL on OOM. */
 cz_thread_t *cz_thread_create(const char *name, cz_thread_fn fn, void *arg, size_t stack_size, int prio);
 cz_thread_t *cz_thread_self(void);
+/* Borrowed runtime context of the calling thread. Not inherited. The
+ * caller must restore the previous value before leaving its scope. */
+void *cz_thread_context(void);
+void *cz_thread_swap_context(void *next);
 const char  *cz_thread_name(cz_thread_t *t);
 void cz_yield(void);
+/* True for higher priority work or an overdue lower queue (16 ms,
+ * never ahead of REALTIME). No IRQ masking. This hint is
+ * meant for loops that run long without blocking (interpreter hooks), to
+ * call cz_yield() at once instead of after their time slice, so that a
+ * LOW background job does not delay the foreground by a whole slice. */
+bool cz_should_yield(void);
 void cz_sleep_ms(u32 ms);
 void cz_sleep_us(u64 us);
 CZ_NORETURN void cz_thread_exit(void);
+/* Change a thread's base priority (thread context).  A ready thread moves to
+ * its new queue; it does not run before the caller blocks or yields.  The
+ * effective priority can be higher while the thread holds a mutex that a
+ * higher-priority thread waits for (priority inheritance, see cz_mutex_t). */
+void cz_thread_set_prio(cz_thread_t *t, int prio);
+int  cz_thread_get_prio(cz_thread_t *t);        /* effective priority */
 /* Wait until thread t finishes (returns immediately if already finished).
  * Threads are reaped automatically after they exit; the last 32 exited
  * thread handles stay reserved so a late join cannot hit a reused handle.
  * Every thread stack has a canary at its bottom, checked on each context
  * switch: an overflow panics with "stack overflow in thread '<name>'".   */
 void cz_thread_join(cz_thread_t *t);
+
+/* Per-thread pointers owned by subsystems (CZ_TLS_UI: the app context of
+ * an app thread, CZ_TLS_GFX: its drawing context).  A new thread starts with its
+ * creator's values, so helper threads of an app draw into the app's window.
+ * set_local(NULL, ...) sets the caller's own slot. */
+enum { CZ_TLS_UI = 0, CZ_TLS_GFX = 1, CZ_TLS_SLOTS = 2 };
+void *cz_thread_local(int slot);
+void  cz_thread_set_local(cz_thread_t *t, int slot, void *v);
+/* Every thread whose slot holds old gets v instead (a drawing context that
+ * goes away, and the threads that inherited it); returns how many. */
+int   cz_thread_local_replace(int slot, void *old, void *v);
+
+/* Run fn(arg) in the calling thread but on another stack (stack_top = one
+ * past its highest byte; rounded down to 16 bytes).  For code that needs a
+ * deep stack now and then (FreeType's rasteriser) without giving every
+ * thread one.  fn must not block or yield: another thread could then take
+ * the same stack.  Interrupts run on their own stack (SP_EL1). */
+void  cz_call_on_stack(void (*fn)(void *), void *arg, void *stack_top);
+
+/* ---- threads that run an ELF app at EL0 (services/elf) ----
+ * Kernel code runs until it blocks or yields.  A thread that runs an app at
+ * EL0 (cz/uspace.h) may be stopped anywhere there: it calls user_resched
+ * before it goes back to EL0, where threads of a higher priority run first and
+ * an app that has not waited for ~100 ms shares the CPU at the lowest priority.
+ *
+ * set_user marks the calling thread (NULL: no longer) with its owner's data.
+ * abort asks for the end of such a thread: user_resched then returns false, and
+ * a wait between set_intr(true) and set_intr(false) ends as if it had timed
+ * out.  set_intr returns false when the thread is to end.  abort returns false
+ * if t is no such thread, or hogs_only and it does not keep the CPU. */
+void  cz_thread_set_user(void *user);
+void *cz_thread_user(void);
+bool  cz_thread_user_resched(void);
+bool  cz_thread_set_intr(bool on);
+bool  cz_thread_abort(cz_thread_t *t, bool hogs_only);
 
 /* Thread statistics for `ps`/`top`. Returns number filled. */
 typedef struct {
@@ -126,6 +178,9 @@ typedef struct {
     u64  cpu_us;           /* accumulated run time */
     size_t stack_size, stack_used_max;
     u32  timer_wakes;      /* times the timer woke it (sleeps, wait timeouts) */
+    int  pid;              /* process (include/cz/proc.h); 0 = kernel     */
+    int  base_prio;        /* prio is the effective (maybe inherited) one */
+    uintptr_t timer_wake_pc; /* caller of the sleep / wait the timer ended last (0: none) */
 } cz_thread_info_t;
 int  cz_thread_list(cz_thread_info_t *out, int max);
 u64  cz_idle_time_us(void);   /* total time spent in WFI */
@@ -169,10 +224,16 @@ typedef struct {
     cz_thread_t *owner;
     int          depth;
     cz_waitq_t   wq;
+    cz_list_t    owned_node;   /* in the owner's list of held mutexes */
 } cz_mutex_t;
-#define CZ_MUTEX_INIT(name) { NULL, 0, CZ_WAITQ_INIT((name).wq) }
+#define CZ_MUTEX_INIT(name) { NULL, 0, CZ_WAITQ_INIT((name).wq), { NULL, NULL } }
 /* Recursive, FIFO hand-off on unlock (no starvation).  A zero-initialised
- * cz_mutex_t / cz_sem_t / cz_waitq_t is valid too.  Thread context only. */
+ * cz_mutex_t / cz_sem_t / cz_waitq_t is valid too.  Thread context only.
+ * Priority inheritance: while a thread waits for a mutex, the owner runs at
+ * the waiter's priority if that is higher (along a chain of up to 8 owners),
+ * so a LOW thread holding a lock cannot be starved by a NORMAL thread while a
+ * HIGH thread waits.  Unlock hands the mutex over but does not switch threads
+ * by itself.  Semaphores and wait queues have no owner and no inheritance. */
 void cz_mutex_init(cz_mutex_t *m);
 void cz_mutex_lock(cz_mutex_t *m);        /* recursive */
 bool cz_mutex_trylock(cz_mutex_t *m);
@@ -209,6 +270,7 @@ void cz_timer_stop(cz_timer_t *t);
 #define CZ_IRQ_SYSTIMER1   1
 #define CZ_IRQ_SYSTIMER3   3
 #define CZ_IRQ_USB         9
+#define CZ_IRQ_V3D         10           /* VideoCore IV 3D (FLDONE/FRDONE)  */
 #define CZ_IRQ_DMA(n)      (16 + (n))   /* DMA ch 0-10 own IRQs 16-26; ch 11-14 share IRQ 27; 28 = all channels */
 #define CZ_IRQ_AUX         29           /* mini UART / aux SPI */
 #define CZ_IRQ_I2C         53
@@ -221,6 +283,7 @@ void cz_timer_stop(cz_timer_t *t);
 #define CZ_IRQ_GPIO1       50
 #define CZ_IRQ_GPIO_ALL    52
 #define CZ_IRQ_LOCAL_CNTV  (96 + 3)     /* generic virtual timer (used by kernel) */
+#define CZ_IRQ_LOCAL_MBOX0 (96 + 4)     /* from worker cores (kernel/core/smp.c) */
 #define CZ_IRQ_MAX         128
 typedef void (*cz_irq_handler_t)(int irq, void *arg);
 int  cz_irq_register(int irq, cz_irq_handler_t h, void *arg);  /* also enables it */
@@ -245,6 +308,7 @@ typedef struct {
     u32 console_rx_overruns, console_tx_dropped;
 } cz_sched_stats_t;
 void cz_sched_stats(cz_sched_stats_t *st);
+void cz_sched_ready_max(u64 out[4]); /* longest completed wait per effective priority, us; CZ_OXIDE_METRICS builds only */
 int  cz_cpu_load(void);              /* busy permille over the last ~1 s     */
 u64  cz_ctx_switches(void);
 /* Software timer callbacks that fired most often (for `wakeups`).

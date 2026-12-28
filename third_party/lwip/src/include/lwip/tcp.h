@@ -289,6 +289,8 @@ struct tcp_pcb {
   /* SACK ranges to include in ACK packets (entry is invalid if left==right) */
   struct tcp_sack_range rcv_sacks[LWIP_TCP_MAX_SACK_NUM];
 #define LWIP_TCP_SACK_VALID(pcb, idx) ((pcb)->rcv_sacks[idx].left != (pcb)->rcv_sacks[idx].right)
+  /* CardputerOS patch: highest sequence number the peer has SACKed (tcp_in.c) */
+  u32_t cz_sack_high;
 #endif /* LWIP_TCP_SACK_OUT */
 
   /* Retransmission timer. */
@@ -307,6 +309,7 @@ struct tcp_pcb {
   /* fast retransmit/recovery */
   u8_t dupacks;
   u32_t lastack; /* Highest acknowledged seqno. */
+  u32_t cz_recover; /* CardputerOS patch: snd_nxt at the fast retransmit (NewReno) */
 
   /* congestion avoidance/control variables */
   tcpwnd_size_t cwnd;

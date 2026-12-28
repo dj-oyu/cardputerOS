@@ -1,0 +1,36 @@
+# Rebuild the installed UI on the device after USB updates. Run from Home.
+ls -l /sd/zclaw/ui/avatar_bon.js
+ls -l /sd/zclaw/ui/avatar_cat.js
+ls -l /sd/zclaw/ui/avatar_denjiro.js
+ls -l /sd/zclaw/ui/avatar_fox.js
+ls -l /sd/zclaw/ui/avatar_jelly.js
+ls -l /sd/zclaw/ui/avatar_rabbit.js
+ls -l /sd/zclaw/ui/avatar_sora.js
+node --prepare-bytecode /sd/zclaw/ui/avatar_bon.js
+@expect oxide (reused bytecode|prepared /sd/zclaw/ui/avatar_bon[.]js[.]oxb)
+ls -l /sd/zclaw/ui/avatar_bon.js.oxc
+ls -l /sd/zclaw/ui/avatar_bon.js.oxb
+node --prepare-bytecode /sd/zclaw/ui/avatar_cat.js
+@expect oxide (reused bytecode|prepared /sd/zclaw/ui/avatar_cat[.]js[.]oxb)
+ls -l /sd/zclaw/ui/avatar_cat.js.oxc
+ls -l /sd/zclaw/ui/avatar_cat.js.oxb
+node --prepare-bytecode /sd/zclaw/ui/avatar_denjiro.js
+@expect oxide (reused bytecode|prepared /sd/zclaw/ui/avatar_denjiro[.]js[.]oxb)
+ls -l /sd/zclaw/ui/avatar_denjiro.js.oxc
+ls -l /sd/zclaw/ui/avatar_denjiro.js.oxb
+node --prepare-bytecode /sd/zclaw/ui/avatar_fox.js
+@expect oxide (reused bytecode|prepared /sd/zclaw/ui/avatar_fox[.]js[.]oxb)
+ls -l /sd/zclaw/ui/avatar_fox.js.oxc
+ls -l /sd/zclaw/ui/avatar_fox.js.oxb
+node --prepare-bytecode /sd/zclaw/ui/avatar_jelly.js
+@expect oxide (reused bytecode|prepared /sd/zclaw/ui/avatar_jelly[.]js[.]oxb)
+ls -l /sd/zclaw/ui/avatar_jelly.js.oxc
+ls -l /sd/zclaw/ui/avatar_jelly.js.oxb
+node --prepare-bytecode /sd/zclaw/ui/avatar_rabbit.js
+@expect oxide (reused bytecode|prepared /sd/zclaw/ui/avatar_rabbit[.]js[.]oxb)
+ls -l /sd/zclaw/ui/avatar_rabbit.js.oxc
+ls -l /sd/zclaw/ui/avatar_rabbit.js.oxb
+node --prepare-bytecode /sd/zclaw/ui/avatar_sora.js
+@expect oxide (reused bytecode|prepared /sd/zclaw/ui/avatar_sora[.]js[.]oxb)
+ls -l /sd/zclaw/ui/avatar_sora.js.oxc
+ls -l /sd/zclaw/ui/avatar_sora.js.oxb

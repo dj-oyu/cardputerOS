@@ -1,0 +1,91 @@
+/* TinyGL 2D textures, pixel transfer and offscreen targets. Included by cz/gl.h. */
+#pragma once
+#define GL_TEXTURE_2D                            0x0DE1
+#define GL_TEXTURE_BINDING_2D                    0x8069
+#define GL_TEXTURE_ENV                           0x2300
+#define GL_TEXTURE_ENV_MODE                      0x2200
+#define GL_MODULATE                              0x2100
+#define GL_REPLACE                               0x1E01
+#define GL_ALPHA_BITS                            0x0D55
+#define GL_ALPHA                                 0x1906
+#define GL_RGBA8                                 0x8058
+#define GL_RGB                                   0x1907
+#define GL_RGBA                                  0x1908
+#define GL_UNSIGNED_SHORT_5_6_5                  0x8363
+#define GL_PACK_ALIGNMENT                        0x0D05
+#define GL_UNPACK_ROW_LENGTH                     0x0CF2
+#define GL_UNPACK_SKIP_ROWS                      0x0CF3
+#define GL_UNPACK_SKIP_PIXELS                    0x0CF4
+#define GL_UNPACK_ALIGNMENT                      0x0CF5
+#define GL_TEXTURE_MAG_FILTER                    0x2800
+#define GL_TEXTURE_MIN_FILTER                    0x2801
+#define GL_TEXTURE_WRAP_S                        0x2802
+#define GL_TEXTURE_WRAP_T                        0x2803
+#define GL_NEAREST                               0x2600
+#define GL_LINEAR                                0x2601
+#define GL_NEAREST_MIPMAP_NEAREST                0x2700
+#define GL_LINEAR_MIPMAP_NEAREST                 0x2701
+#define GL_NEAREST_MIPMAP_LINEAR                 0x2702
+#define GL_LINEAR_MIPMAP_LINEAR                  0x2703
+#define GL_REPEAT                                0x2901
+#define GL_CLAMP_TO_EDGE                         0x812F
+#define GL_MIRRORED_REPEAT                       0x8370
+#define GL_ACTIVE_TEXTURE                        0x84E0
+#define GL_TEXTURE0                              0x84C0
+#define GL_TEXTURE1                              0x84C1
+#define GL_TEXTURE2                              0x84C2
+#define GL_TEXTURE3                              0x84C3
+#define GL_MAX_TEXTURE_UNITS                     0x84E2
+#define GL_MAX_TEXTURE_IMAGE_UNITS               0x8872
+#define GL_MAX_TEXTURE_SIZE                      0x0D33
+#define GL_FRAMEBUFFER                           0x8D40
+#define GL_RENDERBUFFER                          0x8D41
+#define GL_FRAMEBUFFER_BINDING                   0x8CA6
+#define GL_RENDERBUFFER_BINDING                  0x8CA7
+#define GL_COLOR_ATTACHMENT0                     0x8CE0
+#define GL_DEPTH_ATTACHMENT                      0x8D00
+#define GL_STENCIL_INDEX8                        0x8D48
+#define GL_STENCIL_ATTACHMENT                    0x8D20
+#define GL_DEPTH_COMPONENT16                     0x81A5
+#define GL_RGB565                                0x8D62
+#define GL_MAX_RENDERBUFFER_SIZE                 0x84E8
+#define GL_FRAMEBUFFER_COMPLETE                  0x8CD5
+#define GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT     0x8CD6
+#define GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT 0x8CD7
+#define GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS     0x8CD9
+#define GL_FRAMEBUFFER_UNSUPPORTED               0x8CDD
+
+/* Upload and readback rows start at the lower left. Supported pairs:
+ * RGB or RGBA with UNSIGNED_BYTE, RGB with UNSIGNED_SHORT_5_6_5.
+ * GL_ALPHA uploads use one byte per texel. Client pointers must cover
+ * the source rectangle including pixel-store skips and row padding. */
+void glPixelStorei(int pname, int value);
+void glReadPixels(int x, int y, int w, int h, int format, int type, void *pixels);
+void glGenTextures(int n, unsigned *names);
+void glDeleteTextures(int n, const unsigned *names);
+void glActiveTexture(int unit);
+void glBindTexture(int target, unsigned name);
+void glTexParameteri(int target, int pname, int value);
+void glTexEnvi(int target, int pname, int value);
+void glTexCoord4f(float s, float t, float r, float q);
+void glTexCoord2f(float s, float t);
+void glTexCoord2fv(const float *v);
+void glTexImage2D(int target, int level, int internalformat, int w, int h,
+                  int border, int format, int type, const void *pixels);
+void glTexSubImage2D(int target, int level, int x, int y, int w, int h,
+                     int format, int type, const void *pixels);
+void glGenerateMipmap(int target);
+
+/* Offscreen RGBA targets preserve all eight bits per channel using
+ * the RGB565 surface plus two side planes. RGB targets read back as opaque.
+ * Depth and stencil state is indexed by renderbuffer name. */
+void glGenFramebuffers(int n, unsigned *names);
+void glDeleteFramebuffers(int n, const unsigned *names);
+void glBindFramebuffer(int target, unsigned name);
+void glFramebufferTexture2D(int target, int attachment, int textarget, unsigned name, int level);
+int  glCheckFramebufferStatus(int target);
+void glGenRenderbuffers(int n, unsigned *names);
+void glDeleteRenderbuffers(int n, const unsigned *names);
+void glBindRenderbuffer(int target, unsigned name);
+void glRenderbufferStorage(int target, int format, int w, int h);
+void glFramebufferRenderbuffer(int target, int attachment, int rbtarget, unsigned name);

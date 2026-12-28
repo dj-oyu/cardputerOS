@@ -3,7 +3,7 @@
  *
  * This file is pure data logic - no sockets, no UI - so it is unit tested
  * directly on the host (tests/host/bambuddy).  The API contract we speak to
- * configured printers (documented in docs/modules/bambuddy.md):
+ * configured printers (documented in docs/USAGE.md):
  *
  *   GET /api/v1/printers                {"printers":[{"id":"..","name":".."}]}
  *   GET /api/v1/printers/<id>/status    {"name":"..", "state":"printing|idle|

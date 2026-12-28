@@ -1,0 +1,337 @@
+/* Assemble before clipping so a rejected vertex never joins two primitives. */
+static float side(const clip_vertex *v, int plane)
+{
+    return v->p[3] + (plane & 1 ? -1 : 1) * v->p[plane / 2];
+}
+static clip_vertex cut(clip_vertex a, clip_vertex b, float da, float db)
+{
+    float t = da / (da - db);
+    for (int j = 0; j < 4; j++) {
+        a.p[j] += t * (b.p[j] - a.p[j]);
+        a.rgba[j] += t * (b.rgba[j] - a.rgba[j]);
+        if (j < 2)
+            a.uv[j] += t * (b.uv[j] - a.uv[j]);
+    }
+    for (unsigned j = 0; j < 32; j++) a.vary[j] += t * (b.vary[j] - a.vary[j]);
+    return a;
+}
+static i16 fixed12(float x)
+{
+    return !(x >= -32768) ? -32768 : x >= 32767 ? 32767 : (i16)(x + (x < 0 ? -.5f : .5f));
+}
+static screen_vertex window(clip_vertex a)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    int *b = c->viewport;
+    float r = a.p[3] > 1e-20f ? 1 / a.p[3] : 0;
+    screen_vertex o = {.alpha = a.rgba[3], .u = a.uv[0], .t = a.uv[1]};
+    o.v.xs = fixed12((b[0] + .5f * (1 + a.p[0] * r) * b[2]) * 16);
+    o.v.ys = fixed12((c->target_h - (float)b[1] - .5f * (1 + a.p[1] * r) * b[3]) * 16);
+    o.v.zs = sat(c->range[0] + (c->range[1] - c->range[0]) * .5f * (1 + a.p[2] * r));
+    o.v.rhw = r;
+    o.v.r = sat(a.rgba[0]);
+    o.v.g = sat(a.rgba[1]);
+    o.v.b = sat(a.rgba[2]);
+    return o;
+}
+static void enqueue(screen_vertex a, screen_vertex b, screen_vertex d, bool polygon,
+                    const float *va, const float *vb, const float *vd)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    if (!a.v.rhw || !b.v.rhw || !d.v.rhw || c->failure)
+        return;
+    screen_vertex tri[3] = {a, b, d};
+    bool front = true;
+    if (polygon) {
+        float area = (float)(b.v.xs - a.v.xs) * (d.v.ys - a.v.ys) -
+                     (float)(b.v.ys - a.v.ys) * (d.v.xs - a.v.xs);
+        front = (area < 0) == (c->front == GL_CCW);
+        if (c->cull_back &&
+            (c->cull == GL_FRONT_AND_BACK || (front ? GL_FRONT : GL_BACK) == c->cull))
+            return;
+        gradients g;
+        if (c->offset && slopes(tri, &g)) {
+            float x = 0, y = 0;
+            for (int j = 0; j < 3; j++) {
+                x += tri[j].v.zs * g.dx[j];
+                y += tri[j].v.zs * g.dy[j];
+            }
+            float bias =
+                c->factor * (fabsf(x) > fabsf(y) ? fabsf(x) : fabsf(y)) + c->units / 16777215.f;
+            for (int j = 0; j < 3; j++)
+                tri[j].v.zs = sat(tri[j].v.zs + bias);
+        }
+    }
+    if (c->nverts + 3 > c->vert_max && !gl_sync())
+        return;
+    if (shader_bound()) {
+        if (!c->vary_queue) c->vary_queue = cz_calloc(c->vert_max, sizeof(*c->vary_queue));
+        if (!c->vary_queue) {
+            c->failure = -CZ_ENOMEM;
+            return gl_error(GL_OUT_OF_MEMORY);
+        }
+        const float *src[] = {va, vb, vd};
+        for (int j = 0; j < 3; j++)
+            memcpy(c->vary_queue[c->nverts + j], src[j], sizeof(c->vary));
+    }
+    c->back_faces[c->nverts / 3] = !front;
+    memcpy(c->queue + c->nverts, tri, sizeof tri);
+    c->nverts += 3;
+}
+static void triangle(clip_vertex a, clip_vertex b, clip_vertex d)
+{
+    clip_vertex v[2][12];
+    clip_vertex *p = v[0], *q = v[1];
+    if (g_ctx->shade == GL_FLAT && !shader_bound()) {
+        memcpy(a.rgba, d.rgba, sizeof d.rgba);
+        memcpy(b.rgba, d.rgba, sizeof d.rgba);
+    }
+    p[0] = a;
+    p[1] = b;
+    p[2] = d;
+    int n = 3;
+    for (int plane = 0; plane < 6; plane++) {
+        int count = 0;
+        clip_vertex prev = p[n - 1];
+        float da = side(&prev, plane);
+        for (int i = 0; i < n; i++) {
+            float db = side(&p[i], plane);
+            if ((da < 0 && db > 0) || (db < 0 && da > 0))
+                q[count++] = cut(prev, p[i], da, db);
+            if (db >= 0)
+                q[count++] = p[i];
+            prev = p[i];
+            da = db;
+        }
+        if (count < 3)
+            return;
+        n = count;
+        clip_vertex *tmp = p;
+        p = q;
+        q = tmp;
+    }
+    for (int i = 2; i < n; i++)
+        enqueue(window(p[0]), window(p[i - 1]), window(p[i]), true,
+                p[0].vary, p[i-1].vary, p[i].vary);
+}
+static screen_vertex shift(screen_vertex a, float x, float y)
+{
+    a.v.xs = fixed12(a.v.xs + x);
+    a.v.ys = fixed12(a.v.ys + y);
+    return a;
+}
+static void stroke(clip_vertex a, clip_vertex b, bool point)
+{
+    if (g_ctx->shade == GL_FLAT && !shader_bound())
+        memcpy(a.rgba, b.rgba, sizeof a.rgba);
+    for (int i = 0; i < 6; i++) {
+        float x = side(&a, i), y = side(&b, i);
+        if (x < 0 && y < 0)
+            return;
+        if (x < 0)
+            a = cut(a, b, x, y);
+        else if (y < 0)
+            b = cut(a, b, x, y);
+    }
+    screen_vertex p = window(a), q = window(b);
+    float dx = q.v.xs - p.v.xs, dy = q.v.ys - p.v.ys, l = sqrtf(dx * dx + dy * dy);
+    float r = 8 * (point ? g_ctx->size : g_ctx->width), x = 0, y = r;
+    if (!l) {
+        q = shift(p, r, 0);
+        p = shift(p, -r, 0);
+    } else {
+        x = -dy / l * r;
+        y = dx / l * r;
+    }
+    screen_vertex u = shift(p, x, y), v = shift(p, -x, -y), w = shift(q, -x, -y),
+                  t = shift(q, x, y);
+    enqueue(u, v, w, false, a.vary, a.vary, b.vary);
+    enqueue(u, w, t, false, a.vary, b.vary, b.vary);
+}
+void glBegin(int mode)
+{
+    if (!outside())
+        return;
+    if (!gl_valid_mode(mode))
+        return gl_error(GL_INVALID_ENUM);
+    int w;
+    cz_gl_ctx_t *c = g_ctx;
+    if (!texture_target(c, &w, &c->target_h))
+        return gl_error(GL_INVALID_FRAMEBUFFER_OPERATION);
+    if (shader_bound() && !shader_graphics()) return gl_error(GL_INVALID_OPERATION);
+    if (texture_feedback(c)) return gl_error(GL_INVALID_OPERATION);
+    c->mode = mode;
+    c->count = 0;
+    c->in_begin = true;
+}
+void glEnd(void)
+{
+    if (!gl_inside())
+        return gl_error(GL_INVALID_OPERATION);
+    cz_gl_ctx_t *c = g_ctx;
+    if (c->mode == GL_LINE_LOOP && c->count > 1)
+        stroke(c->assembly[1], c->assembly[0], false);
+    c->in_begin = false;
+}
+static void gl_emit_clip(const float clip[4], const float rgba[4], const float uv[2])
+{
+    if (!gl_inside())
+        return gl_error(GL_INVALID_OPERATION);
+    cz_gl_ctx_t *c = g_ctx;
+    clip_vertex *p = c->assembly, a;
+    memcpy(a.vary, c->vary, sizeof a.vary);
+    memcpy(a.p, clip, sizeof a.p);
+    memcpy(a.rgba, rgba, sizeof a.rgba);
+    memcpy(a.uv, uv, sizeof a.uv);
+    u32 i = c->count++;
+    switch (c->mode) {
+    case GL_POINTS:
+        stroke(a, a, true);
+        break;
+    case GL_LINES:
+        if (i & 1)
+            stroke(p[0], a, false);
+        else
+            p[0] = a;
+        break;
+    case GL_LINE_LOOP:
+    case GL_LINE_STRIP:
+        if (i)
+            stroke(p[1], a, false);
+        else
+            p[0] = a;
+        p[1] = a;
+        break;
+    case GL_TRIANGLES:
+        if (i % 3 == 2)
+            triangle(p[0], p[1], a);
+        else
+            p[i % 3] = a;
+        break;
+    case GL_TRIANGLE_STRIP:
+        if (i >= 2)
+            triangle(p[0], p[1], a);
+        p[i & 1] = a;
+        break;
+    case GL_TRIANGLE_FAN:
+        if (i >= 2)
+            triangle(p[0], p[1], a);
+        if (!i)
+            p[0] = a;
+        p[1] = a;
+        break;
+    case GL_QUADS:
+        if (i % 4 == 3) {
+            if (c->shade == GL_FLAT && !shader_bound())
+                memcpy(p[2].rgba, a.rgba, sizeof a.rgba);
+            triangle(p[0], p[1], p[2]);
+            triangle(p[0], p[2], a);
+        } else
+            p[i % 4] = a;
+        break;
+    }
+}
+static float dot3(const float *a, const float *b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+static void unit3(float *v)
+{
+    float n = sqrtf(dot3(v, v));
+    if (n > 0)
+        for (int i = 0; i < 3; i++)
+            v[i] /= n;
+}
+static void lighting(cz_gl_ctx_t *c, const float *m, float *rgba)
+{
+    /* Cofactor columns divided by determinant give inverse transpose. */
+    float n[3] = {0}, l[3], det = 0;
+    for (int i = 0; i < 3; i++) {
+        const float *a = m + 4 * ((i + 1) % 3), *b = m + 4 * ((i + 2) % 3);
+        for (int j = 0; j < 3; j++) {
+            int u = (j + 1) % 3, v = (j + 2) % 3;
+            float co = a[u] * b[v] - a[v] * b[u];
+            if (!i)
+                det += m[j] * co;
+            n[j] += c->cur_normal[i] * co;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        n[i] = det ? n[i] / det : 0;
+        l[i] = -c->light_dir[i];
+    }
+    if (c->normalize)
+        unit3(n);
+    unit3(l);
+    float diffuse = sat(dot3(n, l)), halfway[] = {l[0], l[1], l[2] + 1};
+    unit3(halfway);
+    float spec = diffuse > 0 ? powf(sat(dot3(n, halfway)), c->shininess) : 0;
+    int mode = c->color_material ? c->material_mode : 0;
+    for (int i = 0; i < 3; i++) {
+        float a = mode == GL_AMBIENT || mode == GL_AMBIENT_AND_DIFFUSE ? rgba[i] : c->ambient[i];
+        float d = mode == GL_DIFFUSE || mode == GL_AMBIENT_AND_DIFFUSE ? rgba[i] : c->diffuse[i];
+        float s = mode == GL_SPECULAR ? rgba[i] : c->specular[i];
+        float e = mode == GL_EMISSION ? rgba[i] : c->emission[i];
+        rgba[i] = sat(e + a * c->light_amb[i] +
+                      (c->light0 ? c->light_diff[i] * (d * diffuse + s * spec) : 0));
+    }
+    if (mode != GL_DIFFUSE && mode != GL_AMBIENT_AND_DIFFUSE)
+        rgba[3] = c->diffuse[3];
+}
+void glVertex4f(float x, float y, float z, float w)
+{
+    if (!gl_inside())
+        return gl_error(GL_INVALID_OPERATION);
+    cz_gl_ctx_t *c = g_ctx;
+    float v[4] = {x, y, z, w}, eye[4], clip[4], rgba[4];
+    const float *m = c->stack[0][c->sp[0]];
+    m_apply(m, v, eye);
+    m_apply(c->stack[1][c->sp[1]], eye, clip);
+    memcpy(rgba, c->cur_color, sizeof rgba);
+    if (c->lighting)
+        lighting(c, m, rgba);
+    if (c->fog) {
+        float dist = fabsf(eye[2]), f = dist * c->density;
+        f = c->fog_mode == GL_LINEAR
+                ? (c->end != c->start ? sat((c->end - dist) / (c->end - c->start)) : 0)
+                : expf(c->fog_mode == GL_EXP ? -f : -f * f);
+        for (int i = 0; i < 3; i++)
+            rgba[i] = f * rgba[i] + (1 - f) * c->fog_color[i];
+    }
+    float q = c->texture.uv[3];
+    float uv[2] = {q ? c->texture.uv[0] / q : 0, q ? c->texture.uv[1] / q : 0};
+    gl_emit_clip(clip, rgba, uv);
+}
+void glVertex2f(float x, float y) { glVertex4f(x, y, 0, 1); }
+void glVertex3f(float x, float y, float z) { glVertex4f(x, y, z, 1); }
+void glVertex3fv(const float *v)
+{
+    if (v)
+        glVertex3f(v[0], v[1], v[2]);
+    else
+        gl_error(GL_INVALID_VALUE);
+}
+void glColor4f(float r, float g, float b, float a)
+{
+    if (g_ctx) {
+        float v[4] = {r, g, b, a};
+        memcpy(g_ctx->cur_color, v, sizeof v);
+    }
+}
+void glColor4ub(u8 r, u8 g, u8 b, u8 a) { glColor4f(r / 255.f, g / 255.f, b / 255.f, a / 255.f); }
+void glColor3ub(u8 r, u8 g, u8 b) { glColor4ub(r, g, b, 255); }
+void glColor3f(float r, float g, float b) { glColor4f(r, g, b, 1); }
+void glColor3fv(const float *v)
+{
+    if (v)
+        glColor3f(v[0], v[1], v[2]);
+    else
+        gl_error(GL_INVALID_VALUE);
+}
+void glNormal3f(float x, float y, float z)
+{
+    if (g_ctx) {
+        float v[3] = {x, y, z};
+        memcpy(g_ctx->cur_normal, v, sizeof v);
+    }
+}

@@ -76,3 +76,7 @@ void cz__poly1305_final(cz__poly1305_ctx *c, uint8_t tag[16]);
 /* SHA-256 / SHA-512 compression (used by HMAC + DRBG) */
 void cz__sha256_blocks(uint32_t h[8], const uint8_t *p, size_t nblocks);
 void cz__sha512_blocks(uint64_t h[8], const uint8_t *p, size_t nblocks);
+
+/* Let other threads run during long computations (RSA key generation): the
+ * target's yields at most every few ms (random.c), the host's does nothing. */
+void cz__crypto_yield(void);

@@ -1,6 +1,7 @@
 /* Shell commands of the USB host stack: lsusb, usbhost. */
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <cz/kernel.h>
 #include <cz/tty.h>
 #include "usbh_priv.h"
@@ -88,8 +89,18 @@ static int cmd_usbhost(cz_tty_t *t, int argc, char **argv)
         cz_usbh_dump_regs(t);
         return 0;
     }
+    if (!strcmp(sub, "trace")) {
+        if (argc > 2 && !strcmp(argv[2], "off"))
+            cz_usbh_trace(-1);
+        else if (argc > 2 && strcmp(argv[2], "show"))
+            cz_usbh_trace(atoi(argv[2]));
+        else if (argc == 2)
+            cz_usbh_trace(0);
+        cz_usbh_trace_show(t);
+        return 0;
+    }
     if (strcmp(sub, "status")) {
-        cz_tty_printf(t, "usage: usbhost [status|start|stop|check|regs]\n");
+        cz_tty_printf(t, "usage: usbhost [status|start|stop|check|regs|trace [ADDR|show|off]]\n");
         return 2;
     }
     cz_usbh_info_t i;
@@ -109,5 +120,5 @@ static int cmd_usbhost(cz_tty_t *t, int argc, char **argv)
     usbh_ecm_status(t);
     return 0;
 }
-CZ_SHELL_CMD(usbhost, "usbhost [status|start|stop|check|regs] - USB host mode (hub, wired LAN, USB-A)",
+CZ_SHELL_CMD(usbhost, "usbhost [status|start|stop|check|regs|trace] - USB host mode (hub, wired LAN, USB-A)",
              cmd_usbhost);

@@ -1,0 +1,27 @@
+/* Optional WebGL interface for shader.c. sl_compile() keeps its original
+ * fragment-only language, built-ins and QPU input conventions. */
+#pragma once
+#include "shader.h"
+
+typedef struct {
+    char name[64];
+    u32 type;                  /* GL enum */
+    u32 offset;                /* scalar slot, or texture index for sampler2D */
+    u32 count;                 /* number of elements, one for a scalar/vector/matrix */
+} sl_field_t;
+
+typedef struct {
+    bool vertex;
+    u32 nattr, nvary, nuniform, nsampler, attr_slots, vary_slots;
+    sl_field_t attr[8], vary[16], uniform[32];
+    /* Operand IDs in p->raw. Negative means constant p->k[~id]. */
+    i32 position[4];           /* gl_Position or gl_FragColor */
+    i32 outputs[32];           /* vertex output indexed by vary[].offset */
+    i32 discard;               /* nonzero skips all per-fragment updates */
+} sl_stage_t;
+
+/* Set stage->vertex first. For SL_VARY, a=0..3 is gl_FragCoord.xyzw,
+ * a=4+offset is a vertex attribute or a fragment varying. Each shader has
+ * its own offsets, so the linker must match by name and type. Use the raw
+ * operations directly, not the screen-space sl_tidy()/sl_qpu() path. */
+sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage);

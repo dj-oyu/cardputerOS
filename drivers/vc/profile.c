@@ -21,14 +21,6 @@ unsigned cz_perf_group(const char *name)
     return CZ_PERF_OFF;
 }
 
-unsigned cz_perf_source(unsigned group, unsigned slot)
-{
-    /* Core shares idle and fragment counts with raster. */
-    if (group == CZ_PERF_CORE)
-        return slot == 0 ? 13 : slot + 14;
-    return slot;
-}
-
 void cz_perf_events(cz_tty_t *tty)
 {
     for (unsigned id = 0; id < CZ_PERF_EVENTS; id++) {

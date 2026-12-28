@@ -60,3 +60,77 @@ int  usbh_parse_mac(const char *s, u8 mac[6]);
 /* Hub port status speed bits -> CZ_USB_SPEED_*. */
 int  usbh_hub_port_speed(u16 wPortStatus);
 const char *usbh_speed_name(int speed);
+
+/* HID report descriptors (usbh_hidparse.c): the fields of a mouse / tablet */
+#include <cz/pointer.h>
+typedef struct {
+    u16  bit;                /* offset in the report, after the report ID byte */
+    u8   size;               /* bits */
+    bool valid, rel, sign;
+    i32  lmin, lmax;         /* logical range (absolute axes) */
+} usbh_hid_field_t;
+typedef struct {
+    usbh_hid_field_t btn[8], x, y, wheel, pan;
+    bool absolute;           /* X / Y absolute: a tablet or touch screen */
+    bool uses_ids;           /* reports start with an ID byte */
+    u8   report_id;          /* the pointer's report */
+    u16  report_bits;        /* its size without the ID byte */
+    u16  max_report_bits;    /* the largest input report of the interface (any ID) */
+} usbh_hid_ptr_t;
+/* 0, or -CZ_ENOENT (no Mouse / Pointer collection with X and Y), -CZ_EINVAL */
+int  usbh_hid_parse_pointer(const u8 *desc, int len, usbh_hid_ptr_t *out);
+void usbh_hid_boot_mouse(usbh_hid_ptr_t *out);   /* boot protocol layout */
+/* false: not the pointer's report (another report ID) */
+bool usbh_hid_decode_pointer(const usbh_hid_ptr_t *m, const u8 *rep, int len, cz_pointer_report_t *out);
+
+/* HID report descriptors (usbh_hidparse.c): the keys of a keyboard, a keypad
+ * or a consumer control (media keys).  A field is an array (each element
+ * holds the usage of a pressed key, like a boot keyboard's 6 keys) or a run
+ * of variables (one bit per key: modifiers, n-key rollover bitmaps, media
+ * key bits). */
+#define USBH_HID_KEY_FIELDS 24
+typedef struct {
+    u8   report_id;
+    bool array;
+    u8   size;               /* bits per element */
+    u16  bit;                /* offset after the report ID byte */
+    u16  count;
+    u32  usage;              /* page << 16 | id: element 0 (variable), or the
+                                usage of logical value lmin (array) */
+    i32  lmin, lmax;         /* array: valid values */
+} usbh_hid_keyfield_t;
+typedef struct {
+    usbh_hid_keyfield_t f[USBH_HID_KEY_FIELDS];
+    u8   n;
+    bool uses_ids;
+    bool keyboard;           /* has keyboard page keys (else only media keys) */
+    u16  max_report_bits;    /* the largest input report of the interface (any ID) */
+    /* lock LEDs: an output report with LED page usages 1..3 */
+    bool leds;
+    u8   led_id;
+    u16  led_bit[3];         /* Num, Caps, Scroll: bit offset after the ID byte, 0xFFFF none */
+    u16  led_report_bits;
+} usbh_hid_keys_t;
+/* 0, or -CZ_ENOENT (no Keyboard, Keypad or Consumer Control keys), -CZ_EINVAL */
+int  usbh_hid_parse_keys(const u8 *desc, int len, usbh_hid_keys_t *out);
+void usbh_hid_boot_keyboard(usbh_hid_keys_t *out);   /* boot protocol layout */
+/* Keys held now, per report ID, to turn reports into transitions. */
+#define USBH_HID_KEYS_DOWN 32
+typedef struct {
+    u8  n;
+    u8  id[USBH_HID_KEYS_DOWN];
+    u32 usage[USBH_HID_KEYS_DOWN];
+} usbh_hid_keystate_t;
+typedef void (*usbh_hid_key_cb)(u32 usage, bool pressed, void *arg);
+/* One input report: cb() for every key that changed, in this order: the
+ * releases, then the modifiers pressed, then the other keys pressed.  A
+ * keyboard's "too many keys" report (ErrorRollOver) changes nothing.
+ * Returns false if the report holds no keys (another report ID). */
+bool usbh_hid_keys_report(const usbh_hid_keys_t *k, usbh_hid_keystate_t *st, const u8 *rep, int len,
+                          usbh_hid_key_cb cb, void *arg);
+/* Release everything still held (unplug). */
+void usbh_hid_keys_release_all(usbh_hid_keystate_t *st, usbh_hid_key_cb cb, void *arg);
+/* LED output report for `leds` (bit 0 Num, 1 Caps, 2 Scroll): the bytes to
+ * send with SET_REPORT, the ID byte first when the device uses IDs.  Length,
+ * 0 if the keyboard has no LEDs. */
+int  usbh_hid_led_report(const usbh_hid_keys_t *k, u8 leds, u8 *out, int max);

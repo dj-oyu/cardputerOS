@@ -22,6 +22,13 @@ static uint64_t idle_for(const pmc_sm_t *sm, uint64_t now_ms)
     return now_ms > sm->last_activity_ms ? now_ms - sm->last_activity_ms : 0;
 }
 
+uint32_t pmc_sleep_ms(uint32_t normal_s, uint32_t external_min_s, bool external)
+{
+    if (external && normal_s && normal_s < external_min_s)
+        return external_min_s * 1000u;
+    return normal_s * 1000u;
+}
+
 void pmc_sm_init(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_ms)
 {
     sm->state = PMC_ACTIVE;
@@ -29,6 +36,8 @@ void pmc_sm_init(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_t sleep_
     sm->dim_ms = dim_ms;
     sm->sleep_ms = sleep_ms;
     sm->hold_display = 0;
+    sm->wait = 0;
+    sm->blind_until_ms = 0;
     sm->transitions = 0;
     sm->state_since_ms = now_ms;
 }
@@ -44,11 +53,13 @@ void pmc_sm_set_timeouts(pmc_sm_t *sm, uint64_t now_ms, uint32_t dim_ms, uint32_
 
 bool pmc_sm_activity(pmc_sm_t *sm, uint64_t now_ms)
 {
-    bool was_asleep = sm->state == PMC_SLEEP;
+    bool consume = sm->state == PMC_SLEEP || (sm->state == PMC_DIM && sm->wait > 0) || now_ms < sm->blind_until_ms;
+    if (sm->state == PMC_SLEEP)
+        sm->blind_until_ms = now_ms + PMC_BLIND_MS;
     if (now_ms > sm->last_activity_ms)
         sm->last_activity_ms = now_ms;
     sm_set(sm, PMC_ACTIVE, now_ms);
-    return was_asleep;
+    return consume;
 }
 
 void pmc_sm_touch(pmc_sm_t *sm, uint64_t now_ms)
@@ -186,6 +197,8 @@ void pmc_gov_init(pmc_gov_t *g, int policy, uint32_t min_mhz, uint32_t max_mhz,
     g->max_mhz = max_mhz;
     g->last_us = now_us;
     g->last_idle_us = idle_us;
+    g->raw_idle_us = g->net_idle_us = idle_us;
+    g->gpu_us = 0;
     g->boost_until_us = 0;
     g->period_ms = PMC_GOV_PERIOD_MS;
     g->load_permille = 1000;        /* boot is busy: ondemand starts at max */
@@ -194,6 +207,23 @@ void pmc_gov_init(pmc_gov_t *g, int policy, uint32_t min_mhz, uint32_t max_mhz,
     g->changes = 0;
     g->cur_mhz = 0;
     g->cur_mhz = gov_decide(g, now_us);
+}
+
+uint64_t pmc_gov_idle(pmc_gov_t *g, uint64_t idle_us, uint64_t gpu_us)
+{
+    const uint64_t di = idle_us > g->raw_idle_us ? idle_us - g->raw_idle_us : 0;
+    const uint64_t dg = gpu_us > g->gpu_us ? gpu_us - g->gpu_us : 0;
+    g->raw_idle_us = idle_us;
+    g->gpu_us = gpu_us;
+    g->net_idle_us += di > dg ? di - dg : 0;
+    return g->net_idle_us;
+}
+
+void pmc_gov_start(pmc_gov_t *g, uint64_t now_us, uint64_t idle_us, uint64_t gpu_us)
+{
+    g->last_idle_us = pmc_gov_idle(g, idle_us, gpu_us);
+    g->last_us = now_us;
+    pmc_gov_kick(g);
 }
 
 uint32_t pmc_gov_sample(pmc_gov_t *g, uint64_t now_us, uint64_t idle_us, bool relaxed)

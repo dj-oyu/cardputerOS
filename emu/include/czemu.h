@@ -9,6 +9,9 @@
  *     stub controller),
  *   - USB device port: ring geometry + CZPV_F_USB; the PC side is
  *     tools/emu/usbhost.py attached to the RAM file (see the registry below),
+ *   - launch mode: simulated IMU and camera (CZPV_F_IMU / CZPV_F_CAMERA,
+ *     core/sensors.c, the same model as tools/emu/czsensors.py); left out
+ *     for the Cardputer Zero Lite (cfg.lite),
  *   - optional boot firmware emulation (A/B kernel slots, tryboot, watchdog
  *     during a trial boot) through tools/emu/czfw.py.
  * Display frame buffer and audio PCM ring are read by the front end (plugin,
@@ -41,7 +44,8 @@ enum {
     CZEMU_SVC_CONSOLE = 1 << 4,   /* drain the guest console ring (printed if console_log) */
     CZEMU_SVC_USB     = 1 << 5,   /* launch mode: USB device port (CZPV_F_USB + ring geometry);
                                      the host ("PC") is tools/emu/usbhost.py */
-    CZEMU_SVC_ALL     = 0x3f,
+    CZEMU_SVC_SENSORS = 1 << 6,   /* launch mode: simulated IMU + camera (not with lite) */
+    CZEMU_SVC_ALL     = 0x7f,
 };
 
 /* receives raw guest serial output (QEMU stdout) */
@@ -85,6 +89,7 @@ typedef struct {
     uint64_t attach_offset;      /* offset of the PV window (CZPV_PHYS_BASE) */
     /* ---- services ---- */
     unsigned services;           /* CZEMU_SVC_*, default ALL */
+    int lite;                    /* emulate the Cardputer Zero Lite: no IMU, no camera */
     int battery_pct;             /* default 80 */
     int charging;
     int headphones;
@@ -132,6 +137,14 @@ int  czemu_button(czemu_t *e, uint16_t code, int pressed);
 void czemu_power_button(czemu_t *e);
 void czemu_set_battery(czemu_t *e, int pct, int charging);
 
+/* ---- simulated sensors (launch mode, not lite; no-ops otherwise) ---- */
+/* Device orientation in degrees: pitch (top edge up +), roll (right side
+ * down +), heading (clockwise from magnetic north). */
+void czemu_imu_tilt(czemu_t *e, double pitch, double roll, double heading);
+void czemu_imu_gyro(czemu_t *e, double x_dps, double y_dps, double z_dps);
+void czemu_camera_light(czemu_t *e, double level);   /* scene brightness, 1 = daylight */
+int  czemu_has_sensors(czemu_t *e);
+
 /* ---- serial (PL011 UART0 via QEMU stdio) and console ring ---- */
 size_t czemu_serial_write(czemu_t *e, const void *buf, size_t n);
 size_t czemu_console_write(czemu_t *e, const void *buf, size_t n);
@@ -159,6 +172,9 @@ void czemu_set_link(czemu_t *e, int up); /* force link state (tests) */
 /* WiFi simulator: take AP `ssid` off the air / back (e.g. test reconnect after
  * link loss).  0 ok, -1 unknown SSID or WiFi service not running. */
 int  czemu_wifi_ap(czemu_t *e, const char *ssid, int up);
+/* Simulated Bluetooth devices, by the start of their name: "connect BT" (it connects to
+ * us), "drop BT", "report BT 0100000400000000" (HID report, hex).  0 / -1. */
+int  czemu_bt_command(czemu_t *e, const char *cmd);
 
 /* ---- generic ring helpers (exported for tests) ---- */
 size_t czemu_byte_ring_write(volatile struct czpv_byte_ring *r, volatile uint8_t *data,

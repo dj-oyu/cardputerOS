@@ -1,0 +1,16 @@
+{
+    "title":"ORBIT", "initial":6,
+    "buttons":[{"label":"Size","code":"x 9 < x 2 + 4 ?","expect":8}],
+    "view":["Column",{"gap":4},
+        ["Canvas",{"width":256,"height":68,"fps":30,"commands":[
+            ["clear","#101e35"],
+            ["drawLine",12,34,244,34,"#284362"],
+            ["fillCircle",128,34,21,"#284362"],
+            ["fillCircle",128,34,15,"#ffa664"],
+            ["fillCircle",128,34,10,"#ffcf84"],
+            ["fillCircle",["wave",128,91,3200,0],["wave",34,21,3200,1.5708],"$value","#65eed0"],
+            ["fillCircle",["wave",128,56,2100,0],["wave",34,17,2100,1.5708],3,"#a59aff"]
+        ]}],
+        ["Row",{"gap":4},["Text",{"color":"#65eed0"},"ORBIT"],["Button",{"action":0}]]
+    ]
+}

@@ -2,6 +2,7 @@
  * banner) + the notification list.  The app frame buffer is never touched,
  * so nothing needs to be redrawn when an overlay disappears. */
 #include "ui_priv.h"
+#include <cz/ime_skk.h>
 #include <cz/gfx.h>
 #include <string.h>
 #include <stdio.h>
@@ -31,9 +32,24 @@ static struct {
     u64 until;
 } banner;
 
+/* the mouse cursor on the LCD (pointer.c) */
+static struct {
+    bool on;
+    cz_rect_t r;
+} cur;
+static const char *const arrow[13] = {
+    "X       ", "XX      ", "XoX     ", "XooX    ", "XoooX   ", "XooooX  ", "XoooooX ",
+    "XooooooX", "XoooXXXX", "XoXoX   ", "XX XoX  ", "X  XoX  ", "    XX  ",
+};
+
 static cz_ui_notification_t notes[MAX_NOTES];
 static int n_notes, n_unread;
 static cz_timer_t ov_timer;
+#ifdef CZ_IME_SKK
+static const cz_ime_t *ime_owner;
+static char ime_label[CZ_IME_CAP];
+static cz_rect_t ime_bounds;
+#endif
 
 static void timer_cb(cz_timer_t *t, void *arg) { ui_post(UI_MF_OVERLAY); }
 
@@ -79,6 +95,14 @@ static void draw_banner(const cz_theme_t *t)
     cz_gfx_text_fit(r.x0 + 10, r.y0 + 20, banner.msg, w - 20, &cz_font_8x16, t->fg, t->fg);
 }
 
+static void draw_cursor(void)
+{
+    for (int y = 0; y < (int)CZ_ARRAY_SIZE(arrow); y++)
+        for (int x = 0; arrow[y][x]; x++)
+            if (arrow[y][x] != ' ')
+                cz_gfx_pixel(cur.r.x0 + x, cur.r.y0 + y, arrow[y][x] == 'X' ? CZ_BLACK : CZ_WHITE);
+}
+
 static void draw_all(const cz_rect_t *region)
 {
     const cz_theme_t *t = cz_theme();
@@ -88,23 +112,91 @@ static void draw_all(const cz_rect_t *region)
         draw_osd(t);
     if (banner.on)
         draw_banner(t);
+#ifdef CZ_IME_SKK
+    if (ime_owner) {
+        cz_rect_t r = ime_bounds;
+        cz_gfx_fill_rect(r.x0, r.y0, r.x1-r.x0, 18, t->panel);
+        cz_gfx_hline(r.x0, r.y1-1, r.x1-r.x0, t->accent);
+        cz_gfx_text_fit(r.x0+4, r.y0+1, ime_label, r.x1-r.x0-8, &cz_font_8x16, t->fg, t->fg);
+    }
+#endif
+    if (cur.on)
+        draw_cursor();
 }
 
 /* recompute the overlay bounds and re-arm the expiry timer */
-static void update(void)
+static void set_bounds(void)
 {
     cz_rect_t b = { 0, 0, 0, 0 };
-    u64 next = ~0ULL;
-    if (toast.on) { cz_rect_union(&b, &toast.r); next = CZ_MIN(next, toast.until); }
-    if (osd.on) { cz_rect_union(&b, &osd.r); next = CZ_MIN(next, osd.until); }
-    if (banner.on) { cz_rect_union(&b, &banner.r); next = CZ_MIN(next, banner.until); }
+#ifdef CZ_IME_SKK
+    if (ime_owner) cz_rect_union(&b, &ime_bounds);
+#endif
+    if (toast.on) cz_rect_union(&b, &toast.r);
+    if (osd.on) cz_rect_union(&b, &osd.r);
+    if (banner.on) cz_rect_union(&b, &banner.r);
+    if (cur.on) cz_rect_union(&b, &cur.r);
     /* changed content inside unchanged bounds must be repainted too */
     cz_gfx_set_overlay(cz_rect_empty(&b) ? NULL : draw_all, cz_rect_empty(&b) ? NULL : &b);
+}
+
+static void update(void)
+{
+    u64 next = ~0ULL;
+    if (toast.on) next = CZ_MIN(next, toast.until);
+    if (osd.on) next = CZ_MIN(next, osd.until);
+    if (banner.on) next = CZ_MIN(next, banner.until);
+    set_bounds();
+    wm_overlay(toast.on ? toast.msg : NULL, osd.on ? osd.label : NULL, osd.pct);   /* HDMI desktop */
     cz_timer_stop(&ov_timer);
     if (next != ~0ULL) {
         u64 now = cz_time_ms();
         cz_timer_start(&ov_timer, next > now ? (u32)(next - now) : 1, 0, timer_cb, NULL);
     }
+}
+
+#ifdef CZ_IME_SKK
+static int ime_x, ime_y, ime_height;
+
+static void place_ime(int w)
+{
+    int x = CZ_CLAMP(ime_x - 4, 0, CZ_LCD_WIDTH - w);
+    int y = ime_y >= 20 ? ime_y - 20 : ime_y + ime_height + 2;
+    ime_bounds = cz_rect_xywh(x, CZ_CLAMP(y, 0, CZ_LCD_HEIGHT - 18), w, 18);
+    update();
+    ui_post(UI_MF_PRESENT);
+}
+
+void cz_ime_cursor(const cz_ime_t *owner, int x, int y, int height)
+{
+    if (!owner || owner != ime_owner) return;
+    if (x == ime_x && y == ime_y && height == ime_height) return;
+    ime_x = x;
+    ime_y = y;
+    ime_height = height;
+    place_ime(ime_bounds.x1 - ime_bounds.x0);
+}
+
+void cz_ime_overlay(const cz_ime_t *owner, const char *text)
+{
+    if (!text && owner && ime_owner != owner) return;
+    if (!text && !ime_owner) return;
+    ime_owner = text ? owner : NULL;
+    strlcpy(ime_label, text ? text : "", sizeof(ime_label));
+    int w = CZ_MIN(CZ_LCD_WIDTH, cz_gfx_text_width(ime_label, &cz_font_8x16) + 8);
+    place_ime(w);
+}
+#endif
+
+/* The cursor moves often: only the LCD overlay changes (no desktop, no
+ * timers).  The bounds change marks the old and the new place dirty. */
+void ui_overlay_cursor(bool on, int x, int y)
+{
+    cz_rect_t r = cz_rect_xywh(x, y, 8, (int)CZ_ARRAY_SIZE(arrow));
+    if (on == cur.on && (!on || (r.x0 == cur.r.x0 && r.y0 == cur.r.y0)))
+        return;
+    cur.on = on;
+    cur.r = r;
+    set_bounds();
 }
 
 void ui_overlay_tick(void)

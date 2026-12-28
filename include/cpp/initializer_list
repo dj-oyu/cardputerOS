@@ -1,0 +1,25 @@
+/* Minimal freestanding <initializer_list> for CardputerOS C++ modules.  The
+ * compiler builds these objects itself: the two members and their order (the
+ * array, then the length) are fixed by its ABI. */
+#pragma once
+
+#include <cstddef>
+
+namespace std {
+
+template <class T>
+class initializer_list {
+    const T *array_;
+    size_t size_;
+    constexpr initializer_list(const T *a, size_t n) : array_(a), size_(n) {}
+
+public:
+    typedef T value_type;
+    typedef const T *const_iterator;
+    constexpr initializer_list() noexcept : array_(nullptr), size_(0) {}
+    constexpr size_t size() const noexcept { return size_; }
+    constexpr const T *begin() const noexcept { return array_; }
+    constexpr const T *end() const noexcept { return array_ + size_; }
+};
+
+}  // namespace std

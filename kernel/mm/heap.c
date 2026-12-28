@@ -14,12 +14,17 @@
  *
  * Two heaps: the cacheable main heap (one or two pools, see cz_heap_init)
  * and the non-cacheable DMA pool.  Operations mask IRQs (short, O(1)).
+ * The same code is the heap of ELF apps (CZ_USER_LIB).
  */
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/board.h>
 #include <string.h>
+#ifndef CZ_USER_LIB
 #include "../arch/arch.h"
+#else                    /* in an ELF app (lib/libcz): one pool, grown by system calls */
+#include "ucz.h"
+#endif
 
 #define USED_MAGIC   0xC0DEB10Cu
 #define FREE_MAGIC   0xF4EEB10Cu
@@ -69,8 +74,46 @@ typedef struct {
 } heap_t;
 
 static heap_t main_heap = { .name = "heap" };
+#ifndef CZ_USER_LIB
 static heap_t dma_heap = { .name = "dma" };
 static cz_mem_layout_t layout;
+#endif
+
+#ifdef CZ_SELFTEST_ESBUILD
+/* Global high-water delta during one benchmark, including other OS activity.
+ * Do not reset the lifetime peak reported by cz_heap_stats. */
+static bool measuring;
+static size_t baseline, window_peak;
+
+bool cz_heap_window_begin(void)
+{
+    cz_irqflags_t f = cz_irq_save();
+    bool available = !measuring;
+    if (available) {
+        baseline = window_peak = main_heap.used;
+        measuring = true;
+    }
+    cz_irq_restore(f);
+    return available;
+}
+
+size_t cz_heap_window_end(void)
+{
+    cz_irqflags_t f = cz_irq_save();
+    measuring = false;
+    size_t delta = window_peak - baseline;
+    cz_irq_restore(f);
+    return delta;
+}
+#endif
+
+static inline void record_peak(heap_t *h)
+{
+    if (h->used > h->peak) h->peak = h->used;
+#ifdef CZ_SELFTEST_ESBUILD
+    if (measuring && h == &main_heap && h->used > window_peak) window_peak = h->used;
+#endif
+}
 
 /* ---- block helpers ---------------------------------------------------------- */
 static inline size_t bsize(const blk_t *b) { return b->size & SIZE_MASK; }
@@ -192,8 +235,7 @@ static void *mark_used(heap_t *h, blk_t *b, size_t n)
     b->req = n;
     b->seq = ++h->seq;
     h->used += bsize(b);
-    if (h->used > h->peak)
-        h->peak = h->used;
+    record_peak(h);
     h->allocs++;
     return bpayload(b);
 }
@@ -204,13 +246,26 @@ static inline size_t block_need(size_t n)
     return need < MIN_BLOCK ? MIN_BLOCK : need;
 }
 
+#ifdef CZ_USER_LIB
+static bool heap_grow(heap_t *h, size_t need);
+#else
+static bool heap_grow(heap_t *h, size_t need) { return false; }
+#endif
+
+/* a free block of at least size bytes, or NULL */
+static blk_t *find_or_grow(heap_t *h, size_t size)
+{
+    blk_t *b = find_suitable(h, size);
+    return b || !heap_grow(h, size) ? b : find_suitable(h, size);
+}
+
 /* ---- core operations (IRQs masked by the callers) ---------------------------- */
 static void *heap_alloc(heap_t *h, size_t n)
 {
     if (n > MAX_ALLOC)
         return NULL;
     size_t need = block_need(n);
-    blk_t *b = find_suitable(h, need);
+    blk_t *b = find_or_grow(h, need);
     if (!b)
         return NULL;
     if (b->magic != FREE_MAGIC)
@@ -229,7 +284,7 @@ static void *heap_memalign(heap_t *h, size_t align, size_t n)
     if (n > MAX_ALLOC || align > MAX_ALLOC)
         return NULL;
     size_t need = block_need(n);
-    blk_t *b = find_suitable(h, need + align + MIN_BLOCK);
+    blk_t *b = find_or_grow(h, need + align + MIN_BLOCK);
     if (!b)
         return NULL;
     if (b->magic != FREE_MAGIC)
@@ -320,6 +375,60 @@ static void heap_add_pool(heap_t *h, uintptr_t start, uintptr_t end)
     h->total += bsize(first);
 }
 
+#ifdef CZ_OXIDE_WORKERS
+// A single owner, allocated and released as one block by the parent.
+void *cz_private_heap_init(void *base,size_t bytes)
+{
+    heap_t *h=base;
+    memset(h,0,sizeof(*h));
+    h->name="worker";
+    heap_add_pool(h,(uintptr_t)(h+1),(uintptr_t)base+bytes);
+    return h;
+}
+void *cz_private_resize(void *heap,void *p,size_t n)
+{
+    heap_t *h=heap;
+    if (!p) return heap_alloc(h,n);
+    blk_t *b=bfrom(p);
+    if (!n) { heap_free_block(h,b); return NULL; }
+    if (n<=bsize(b)-HDR) { b->req=n; return p; }
+    void *q=heap_alloc(h,n);
+    if (q) { memcpy(q,p,b->req); heap_free_block(h,b); }
+    return q;
+}
+size_t cz_private_peak(void *heap) { return ((heap_t *)heap)->peak; }
+#endif
+
+#ifdef CZ_USER_LIB
+/* The new pages follow the pool: its end marker becomes a block with them, which is then freed. */
+static bool heap_grow(heap_t *h, size_t need)
+{
+    need += need / SL_COUNT + 4 * MIN_BLOCK;            /* find_suitable() rounds up */
+    size_t n = CZ_ALIGN_UP(need, (size_t)256 * 1024);
+    u8 *m = cz__u_grow(n);
+    if (!m && !(m = cz__u_grow(n = CZ_ALIGN_UP(need, (size_t)4096))))
+        return false;
+    if (!h->npools) {
+        heap_add_pool(h, (uintptr_t)m, (uintptr_t)m + n);
+        return true;
+    }
+    blk_t *b = (blk_t *)(h->pools[0].end - HDR);
+    b->size = n;
+    b->magic = USED_MAGIC;
+    blk_t *sent = bnext(b);
+    memset(sent, 0, sizeof(*sent));
+    sent->prev_phys = b;
+    sent->magic = SENT_MAGIC;
+    h->pools[0].end += n;
+    h->total += n;
+    h->used += n;
+    h->frees--;
+    heap_free_block(h, b);
+    return true;
+}
+
+static heap_t *heap_of(void *p) { return &main_heap; }
+#else
 static heap_t *heap_of(void *p)
 {
     if ((uintptr_t)p >= CZ_DMA_BASE && (uintptr_t)p < CZ_DMA_BASE + CZ_DMA_SIZE)
@@ -364,17 +473,43 @@ void cz_heap_init(void)
 }
 
 void cz_mem_layout(cz_mem_layout_t *out) { *out = layout; }
+#endif
+
+#ifdef CZ_USER_LIB
+#define cz__core0_only(what) ((void)0)   /* an app has no other core */
+#endif
+
+#ifdef CZ_FRAME_STATS
+/* Test build only. All users of the main heap, including non-JS tasks. */
+volatile size_t cz_frame_heap_calls;
+cz_thread_t *cz_frame_threads[2];
+volatile size_t cz_frame_thread_calls[2];
+static void count_frame_alloc(void)
+{
+    cz_frame_heap_calls++;
+    if (cz_frame_threads[0]) {
+        cz_thread_t *self=cz_thread_self();
+        for (int i=0; i<2; i++)
+            if (self == cz_frame_threads[i]) cz_frame_thread_calls[i]++;
+    }
+}
+#endif
 
 void *cz_malloc(size_t size)
 {
+    cz__core0_only("cz_malloc()");
     cz_irqflags_t f = cz_irq_save();
     void *p = heap_alloc(&main_heap, size);
+#ifdef CZ_FRAME_STATS
+    if (p) count_frame_alloc();
+#endif
     cz_irq_restore(f);
     return p;
 }
 
 void cz_free(void *p)
 {
+    cz__core0_only("cz_free()");
     if (!p)
         return;
     heap_t *h = heap_of(p);
@@ -385,8 +520,12 @@ void cz_free(void *p)
 
 void *cz_memalign(size_t align, size_t size)
 {
+    cz__core0_only("cz_memalign()");
     cz_irqflags_t f = cz_irq_save();
     void *p = heap_memalign(&main_heap, align, size);
+#ifdef CZ_FRAME_STATS
+    if (p) count_frame_alloc();
+#endif
     cz_irq_restore(f);
     return p;
 }
@@ -414,6 +553,7 @@ size_t cz_malloc_usable_size(void *p)
 
 void *cz_realloc(void *p, size_t size)
 {
+    cz__core0_only("cz_realloc()");
     if (!p)
         return cz_malloc(size);
     if (!size) {
@@ -424,6 +564,9 @@ void *cz_realloc(void *p, size_t size)
         return NULL;
     heap_t *h = heap_of(p);
     cz_irqflags_t f = cz_irq_save();
+#ifdef CZ_FRAME_STATS
+    count_frame_alloc();
+#endif
     blk_t *b = checked_block(h, p);
     size_t need = block_need(size);
     size_t cur = bsize(b);
@@ -442,8 +585,7 @@ void *cz_realloc(void *p, size_t size)
     if (need <= cur) {
         split_tail(h, b, need);
         h->used -= cur - bsize(b);
-        if (h->used > h->peak)
-            h->peak = h->used;
+        record_peak(h);
         b->req = size;
         cz_irq_restore(f);
         return p;
@@ -458,6 +600,7 @@ void *cz_realloc(void *p, size_t size)
     return n;
 }
 
+#ifndef CZ_USER_LIB
 void *cz_dma_alloc(size_t size, size_t align)
 {
     cz_irqflags_t f = cz_irq_save();
@@ -467,6 +610,7 @@ void *cz_dma_alloc(size_t size, size_t align)
 }
 
 void cz_dma_free(void *p) { cz_free(p); }
+#endif
 
 static void stats_of(heap_t *h, cz_heap_stats_t *st)
 {
@@ -490,7 +634,9 @@ static void stats_of(heap_t *h, cz_heap_stats_t *st)
 }
 
 void cz_heap_stats(cz_heap_stats_t *st) { stats_of(&main_heap, st); }
+#ifndef CZ_USER_LIB
 void cz_dma_stats(cz_heap_stats_t *st) { stats_of(&dma_heap, st); }
+#endif
 
 /* ---- consistency check ------------------------------------------------------------ */
 #define CHK(cond, what, at) do { if (!(cond)) { err = what; bad = (void *)(at); goto fail; } } while (0)
@@ -559,7 +705,9 @@ int cz_heap_check(void)
 {
     cz_irqflags_t f = cz_irq_save();
     int r = check_heap(&main_heap);
-    int r2 = check_heap(&dma_heap);
+#ifndef CZ_USER_LIB
+    r = check_heap(&dma_heap) ? -CZ_EIO : r;
+#endif
     cz_irq_restore(f);
-    return r ? r : r2;
+    return r;
 }

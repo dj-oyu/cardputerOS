@@ -4042,10 +4042,23 @@ FRESULT f_read (
 			sect += csect;
 			cc = btr / SS(fs);					/* When remaining bytes >= sector size, */
 			if (cc > 0) {						/* Read maximum contiguous sectors directly */
-				if (csect + cc > fs->csize) {	/* Clip at cluster boundary */
+				/* CardputerOS: combine adjacent clusters, up to 64 KiB of direct
+				   reads. Keep larger single-cluster transfers intact. Only follow
+				   links needed by this request, never speculate past EOF. */
+				DWORD last = fp->clust;
+				if (cc > fs->csize - csect) {
+					UINT limit = cc < 128 ? cc : 128;	/* 512-byte sectors */
 					cc = fs->csize - csect;
+					while (cc < limit && last + 1 < fs->n_fatent) {
+						DWORD next = get_fat(&fp->obj, last);
+						if (next == 0xFFFFFFFF) ABORT(fs, FR_DISK_ERR);
+						if (next != last + 1) break;
+						last = next;
+						cc += limit - cc < fs->csize ? limit - cc : fs->csize;
+					}
 				}
 				if (disk_read(fs->pdrv, rbuff, sect, cc) != RES_OK) ABORT(fs, FR_DISK_ERR);
+				fp->clust = last;	/* Cluster containing the last byte read */
 #if !FF_FS_READONLY && FF_FS_MINIMIZE <= 2		/* Replace one of the read sectors with cached data if it contains a dirty sector */
 #if FF_FS_TINY
 				if (fs->wflag && fs->winsect - sect < cc) {

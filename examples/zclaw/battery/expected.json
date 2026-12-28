@@ -1,0 +1,30 @@
+[
+  {
+    "label": "--",
+    "tone": "muted"
+  },
+  {
+    "label": "--",
+    "tone": "muted"
+  },
+  {
+    "label": "0%",
+    "tone": "low"
+  },
+  {
+    "label": "20%",
+    "tone": "low"
+  },
+  {
+    "label": "21%",
+    "tone": "normal"
+  },
+  {
+    "label": "USB 12%",
+    "tone": "charging"
+  },
+  {
+    "label": "USB 100%",
+    "tone": "charging"
+  }
+]

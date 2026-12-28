@@ -32,3 +32,20 @@ typedef struct {
     int  backlight_permille; /* last duty written to the PWM (-1 n/a)    */
 } cz_display_stats_t;
 void cz_display_get_stats(cz_display_stats_t *st);
+u32  cz_st7789_shows(void);  /* pictures of cz_display_show()            */
+
+/* ST7789 raw mode, for a DMA chain that sends whole frames on its own
+ * (drivers/vc/v3d_dma_chain.c).  begin waits for the driver to go idle,
+ * keeps it off the bus, sets a full-screen window and sends RAMWR; the
+ * chain then sends RAMWR + 320x170 big-endian RGB565 pixels per frame.
+ * end gives the bus back and redraws the panel from the driver's copy.
+ * Flushes made meanwhile only reach the driver's copy.  -CZ_EAGAIN when
+ * the panel is off.                                                    */
+#include <cz/soc.h>
+int  cz_st7789_raw_begin(void);
+void cz_st7789_raw_end(void);
+void cz_st7789_raw_spi(cz_spi_cfg_t *data, u32 *cmd_hz);   /* its SPI settings */
+
+/* Limit of the pixel clock until the next boot, 10 to 62.5 MHz (ST7789V: 16 ns
+ * per write); 0 only asks.  Returns the real clock.                     */
+u32  cz_st7789_set_hz(u32 hz);

@@ -336,8 +336,11 @@ static int sdhost_init(sd_host_t *h)
     reset_internal(h);
     sdhost_irq_setup();
     sdhost_set_clock(h, 400000);
-    CZ_LOGI("sdhost", "core clock %u Hz, divider set by %s", (unsigned)core,
-            h->fw_clock ? "the firmware (SET_SDHOST_CLOCK)" : "the driver");
+    static bool told;                  /* once: this runs for every look into an empty slot */
+    if (!told)
+        CZ_LOGI("sdhost", "core clock %u Hz, divider set by %s", (unsigned)core,
+                h->fw_clock ? "the firmware (SET_SDHOST_CLOCK)" : "the driver");
+    told = true;
     return 0;
 }
 

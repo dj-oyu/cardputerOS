@@ -1,0 +1,9 @@
+{
+    "title": "LAP COUNTER",
+    "initial": 0,
+    "buttons": [
+        {"label":"Lap", "code":"x 1 +", "expect":1},
+        {"label":"Undo", "code":"x 0 > x 1 - 0 ?", "expect":0},
+        {"label":"Reset", "code":"0", "expect":0}
+    ]
+}

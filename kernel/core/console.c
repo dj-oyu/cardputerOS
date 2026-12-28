@@ -68,6 +68,12 @@ static u32 tx_head, tx_tail;
 static u8 rx_ring[RX_SIZE];
 static u32 rx_head, rx_tail;
 static cz_waitq_t rx_wq = CZ_WAITQ_INIT(rx_wq);
+extern void cz_console_rx_ready(void) __attribute__((weak));
+static void signal_rx(void)
+{
+    cz_waitq_wake_all(&rx_wq);
+    if (cz_console_rx_ready) cz_console_rx_ready();
+}
 static cz_waitq_t tx_wq = CZ_WAITQ_INIT(tx_wq);
 static u32 tx_waiters;
 static u32 rx_overruns, tx_dropped, tx_dropped_pending;
@@ -253,7 +259,7 @@ void cz_console_pv_poll(void)
     }
     cz_irq_restore(f);
     if (got)
-        cz_waitq_wake_all(&rx_wq);
+        signal_rx();
 }
 
 /* ---- interrupt ------------------------------------------------------------ */
@@ -269,7 +275,7 @@ static void uart_irq(int irq, void *arg)
         mmio_write32(PL011_ICR, INT_RX | INT_RT | INT_ERR);
     bool got = rx_poll_hw();
     if (got)
-        cz_waitq_wake_all(&rx_wq);
+        signal_rx();
     tx_kick();
     if (tx_waiters && tx_space() >= TX_SIZE / 4)
         cz_waitq_wake_all(&tx_wq);
@@ -573,6 +579,7 @@ size_t cz_log_read_from(u64 *pos, char *buf, size_t len, u64 *lost)
 
 void cz_log(int level, const char *tag, const char *fmt, ...)
 {
+    cz__core0_only("cz_log()");
     static const char lv[] = "EWID";
     char buf[384];
     u64 us = cz_time_us();
@@ -601,6 +608,12 @@ void cz_log(int level, const char *tag, const char *fmt, ...)
 void cz_panic(const char *fmt, ...)
 {
     cz_irq_save();
+    __asm__ volatile("msr daifset, #1" ::: "memory");   /* and FIQs (stall check) */
+    va_list ap;
+    va_start(ap, fmt);
+    cz__smp_panic(fmt, ap);              /* on a worker core: does not return */
+    va_end(ap);
+    cz__smp_stop();
     static int depth;
     if (depth++ > 0) {
         /* panic while panicking (e.g. fault in the display driver while
@@ -614,7 +627,6 @@ void cz_panic(const char *fmt, ...)
     }
     cz_console_panic_mode();
     char buf[256];
-    va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
@@ -631,8 +643,12 @@ void cz_panic(const char *fmt, ...)
     if (cz_pv_present())
         CZ_PV_HDR->guest_state = CZPV_STATE_PANIC;
     extern void cz__panic_hook(const char *msg);
+    extern void cz__panic_record(const char *msg, const char *thread);
+    extern void cz__panic_restart(void);
     cz__panic_hook(buf);
+    cz__panic_record(buf, tn);           /* kept across the restart (panicrec.c) */
     cz__panic_screen(buf, tn);
+    cz__panic_restart();                 /* returns if the system stays here */
     console_out("!!! system halted\n", 18, TXM_POLL);
     for (;;)
         __asm__ volatile("wfi");

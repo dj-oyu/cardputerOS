@@ -17,7 +17,7 @@ OUT=${1:?usage: mkimg.sh OUT.img [SIZE_MiB] [CONTENT_DIR]}
 SIZE_MB=${2:-64}
 CONTENT=${3:-}
 export MTOOLS_SKIP_CHECK=1 MTOOLS_NO_VFAT=0
-export LC_ALL=${LC_ALL:-en_US.UTF-8}
+. "$(dirname "$0")/utf8.sh"
 
 case $SIZE_MB in
     *[!0-9]*) echo "mkimg: size must be a number of MiB" >&2; exit 1;;

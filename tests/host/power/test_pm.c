@@ -12,6 +12,24 @@ static int fails, checks;
     if (_a != _b) { fails++; printf("FAIL %s:%d: %s == %lld, expected %lld\n", __FILE__, __LINE__, #a, _a, _b); } } while (0)
 
 /* ======================= state machine ====================================== */
+static void test_supply(void)
+{
+    pmc_sm_t sm;
+    pmc_sm_init(&sm, 0, 20000, pmc_sleep_ms(60, 10800, true));
+    CHECK_EQ(pmc_sm_update(&sm, 20000), PMC_DIM);
+    CHECK_EQ(pmc_sm_update(&sm, 60000), PMC_DIM);
+    CHECK_EQ(pmc_sm_next_ms(&sm, 60000), 10740000);
+    CHECK_EQ(pmc_sm_update(&sm, 10799999), PMC_DIM);
+    CHECK_EQ(pmc_sm_update(&sm, 10800000), PMC_SLEEP);
+    pmc_sm_activity(&sm, 11000000);
+    sm.sleep_ms = pmc_sleep_ms(60, 10800, false);
+    CHECK_EQ(pmc_sm_update(&sm, 11059999), PMC_DIM);
+    CHECK_EQ(pmc_sm_update(&sm, 11060000), PMC_SLEEP);
+    CHECK_EQ(pmc_sleep_ms(0, 10800, true), 0);
+    CHECK_EQ(pmc_sleep_ms(14400, 10800, true), 14400000);
+    CHECK_EQ(pmc_sleep_ms(60, 0, true), 60000);
+}
+
 static void test_sm_basic(void)
 {
     pmc_sm_t sm;
@@ -30,6 +48,16 @@ static void test_sm_basic(void)
     CHECK(pmc_sm_activity(&sm, 70000) == true);
     CHECK_EQ(sm.state, PMC_ACTIVE);
     CHECK_EQ(pmc_sm_next_ms(&sm, 70000), 20000);
+    /* so must the keys before the picture is up; they do not extend that time */
+    { pmc_sm_t s2 = sm;
+      CHECK(pmc_sm_activity(&s2, 70000 + PMC_BLIND_MS - 1) == true);
+      CHECK(pmc_sm_activity(&s2, 70000 + PMC_BLIND_MS) == false);
+      /* waiting: a key in DIM lights the display only */
+      s2.wait = 1;
+      CHECK_EQ(pmc_sm_update(&s2, 70000 + PMC_BLIND_MS + 20000), PMC_DIM);
+      CHECK(pmc_sm_activity(&s2, 91000) == true);
+      CHECK_EQ(s2.state, PMC_ACTIVE);
+      CHECK(pmc_sm_activity(&s2, 91001) == false); }
     /* dim -> key restores, not consumed */
     CHECK_EQ(pmc_sm_update(&sm, 90000), PMC_DIM);
     CHECK(pmc_sm_activity(&sm, 90500) == false);
@@ -183,6 +211,36 @@ static void test_gov_ondemand(void)
     /* sampling twice at the same instant is a no-op */
     CHECK_EQ(pmc_gov_sample(&g, c.now_us, c.idle_us, false), 1000);
     CHECK(pmc_gov_needs_sampling(&g, c.now_us));
+}
+
+/* time spent waiting for the V3D is load */
+static void test_gov_gpu(void)
+{
+    pmc_gov_t g;
+    fake_cpu_t c = { 1000000, 5000 };
+    uint64_t gpu = 0;
+    pmc_gov_init(&g, PMC_POL_ONDEMAND, 600, 1000, c.now_us, c.idle_us);
+#define SAMPLE() pmc_gov_sample(&g, c.now_us, pmc_gov_idle(&g, c.idle_us, gpu), false)
+    run(&c, 250, 0);
+    CHECK_EQ(SAMPLE(), 600);                    /* nothing runs */
+    run(&c, 250, 20); gpu += 240000;            /* the CPU only waits for frames */
+    CHECK_EQ(SAMPLE(), 1000);
+    CHECK_EQ(g.load_permille, 980);
+    run(&c, 250, 100); gpu += 25000;            /* a light picture: 20 % in all */
+    CHECK_EQ(SAMPLE(), 600);
+    CHECK_EQ(g.load_permille, 200);
+    run(&c, 250, 900); gpu += 240000;           /* both at once: no more than all of it */
+    CHECK_EQ(SAMPLE(), 1000);
+    CHECK_EQ(g.load_permille, 1000);
+    run(&c, 4000, 0);                           /* work after a rest counts from its start */
+    pmc_gov_start(&g, c.now_us, c.idle_us, gpu);
+    run(&c, 50, 0); gpu += 45000;
+    CHECK_EQ(SAMPLE(), 1000);
+    CHECK_EQ(g.load_permille, 900);
+    run(&c, 250, 0);                            /* and that is not carried over */
+    CHECK_EQ(SAMPLE(), 600);
+    CHECK_EQ(g.load_permille, 0);
+#undef SAMPLE
 }
 
 static void test_gov_backoff(void)
@@ -349,12 +407,14 @@ static void test_rtc(void)
 
 int main(void)
 {
+    test_supply();
     test_sm_basic();
     test_sm_late_timer_and_edges();
     test_sm_touch_toggle_timeouts();
     test_sm_holds();
     test_dim_level();
     test_gov_ondemand();
+    test_gov_gpu();
     test_gov_backoff();
     test_gov_boost_and_policies();
     test_gov_simulation();

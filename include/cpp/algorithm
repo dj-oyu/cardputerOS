@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstddef>
+#include <initializer_list>
 #include <type_traits>
 
 namespace std {
@@ -24,6 +25,26 @@ template <class A, class B, class = enable_if_t<!is_same<A, B>::value>>
 constexpr auto max(const A &a, const B &b) -> decltype(a < b ? b : a)
 {
     return a < b ? b : a;
+}
+
+/* Of a list (not empty) */
+template <class T>
+constexpr T min(initializer_list<T> l)
+{
+    const T *m = l.begin();
+    for (const T *p = m; p != l.end(); ++p)
+        if (*p < *m)
+            m = p;
+    return *m;
+}
+template <class T>
+constexpr T max(initializer_list<T> l)
+{
+    const T *m = l.begin();
+    for (const T *p = m; p != l.end(); ++p)
+        if (*m < *p)
+            m = p;
+    return *m;
 }
 
 template <class T>

@@ -12,8 +12,7 @@
  *   - ANTI_ALIAS on: the dashboard wants signage-grade rounded shapes.
  *   - UNICODE on: drawString() decodes UTF-8.
  *   - LVGL fonts off: the bundled GFXfont (Adafruit layout) fonts are used.
- *   - Text effects and skeletal rigs off: not needed; their .cpp files are
- *     not vendored (see third_party/shapo-gfx/CARDPUTER.md).
+ *   - Skeletal animation enabled for Canvas poseRig. Text effects off.
  *   - FPU_SQRT off: the portable integer isqrt seeds ellipse AA coverage
  *     (deterministic pixels); the renderers still use sqrtf for lengths.
  *   - PIE / RP2 paths are ESP32-only and stay auto-off; pinned explicitly.
@@ -39,7 +38,7 @@
 #define SHAPOGFX2D_LVGL_FONT 0
 #define SHAPOGFX2D_LVGL_FONT_COMPRESSED 0
 #define SHAPOGFX2D_TEXT_EFFECT 0
-#define SHAPOGFX2D_RIG 0
+#define SHAPOGFX2D_RIG 1
 #define SHAPOGFX2D_STACK_DEPTH 4
 #define SHAPOGFX2D_FPU_SQRT 0
 #define SHAPOGFX_PIE 0

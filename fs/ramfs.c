@@ -17,6 +17,7 @@ typedef struct rnode {
     u8 *data;
     size_t size, cap;
     i64 mtime;
+    u32 change_tag;
 } rnode_t;
 
 typedef struct {
@@ -38,6 +39,14 @@ typedef struct {
 
 static i64 now(void) { return cz_wallclock(); }
 
+static void touch_file(rnode_t *n)
+{
+    /* The VFS lock serializes mutations. Wall time only resolves seconds. */
+    static u32 revision;
+    n->mtime = now();
+    n->change_tag = ++revision;
+}
+
 static rnode_t *new_node(const char *name, size_t len, bool dir)
 {
     rnode_t *n = cz_calloc(1, sizeof(*n));
@@ -51,7 +60,7 @@ static rnode_t *new_node(const char *name, size_t len, bool dir)
     memcpy(n->name, name, len);
     n->name[len] = 0;
     n->is_dir = dir;
-    n->mtime = now();
+    touch_file(n);
     return n;
 }
 
@@ -191,7 +200,7 @@ static int r_open(void *vfs, const char *path, int flags, void **fh)
         return -CZ_ENOMEM;
     if ((flags & CZ_O_TRUNC) && (flags & 3) != CZ_O_RDONLY) {
         n->size = 0;
-        n->mtime = now();
+        touch_file(n);
     }
     f->fs = fs;
     f->n = n;
@@ -224,7 +233,7 @@ static ssize_t r_write(void *fh, const void *buf, size_t len)
     f->pos = end;
     if (end > f->n->size)
         f->n->size = end;
-    f->n->mtime = now();
+    touch_file(f->n);
     return (ssize_t)len;
 }
 
@@ -251,7 +260,7 @@ static int r_truncate(void *fh)
         memset(f->n->data + f->n->size, 0, sz - f->n->size);
     }
     f->n->size = sz;
-    f->n->mtime = now();
+    touch_file(f->n);
     return 0;
 }
 
@@ -314,6 +323,13 @@ static int r_closedir(void *dh)
 }
 
 /* ---------------------------------------------------------------- namespace */
+static int r_fstat(void *fh, cz_stat_t *st)
+{
+    rnode_t *n = ((rfile_t *)fh)->n;
+    *st = (cz_stat_t){.size = n->size, .mtime = n->mtime, .change_tag = n->change_tag};
+    return 0;
+}
+
 static int r_stat(void *vfs, const char *path, cz_stat_t *st)
 {
     rnode_t *n;
@@ -389,15 +405,17 @@ static int r_rename(void *vfs, const char *from, const char *to)
             return old->is_dir ? -CZ_EISDIR : -CZ_ENOTDIR;
         if (old->is_dir && old->child)
             return -CZ_EBUSY;
+    }
+    char *nm = cz_malloc(len + 1);
+    if (!nm)
+        return -CZ_ENOMEM;
+    if (old) {
         detach(old);
         if (old->opens)
             old->unlinked = true;
         else
             free_node(fs, old);
     }
-    char *nm = cz_malloc(len + 1);
-    if (!nm)
-        return -CZ_ENOMEM;
     memcpy(nm, name, len);
     nm[len] = 0;
     rnode_t *p = n->parent;
@@ -409,11 +427,13 @@ static int r_rename(void *vfs, const char *from, const char *to)
     return 0;
 }
 
-static int r_statfs(void *vfs, u64 *total, u64 *freeb)
+static int r_statfs(void *vfs, cz_fsinfo_t *info)
 {
     ramfs_t *fs = vfs;
-    *total = fs->max;
-    *freeb = fs->max > fs->used ? fs->max - fs->used : 0;
+    info->type = 0x858458f6u; /* RAMFS_MAGIC */
+    info->block_size = 1;
+    info->total_bytes = fs->max;
+    info->free_bytes = fs->max > fs->used ? fs->max - fs->used : 0;
     return 0;
 }
 
@@ -444,6 +464,7 @@ static const cz_fs_ops_t ramfs_ops = {
     .seek = r_seek,
     .tell = r_tell,
     .size = r_size,
+    .fstat = r_fstat,
     .truncate = r_truncate,
     .sync = r_sync,
     .close = r_close,
@@ -454,6 +475,7 @@ static const cz_fs_ops_t ramfs_ops = {
     .mkdir = r_mkdir,
     .unlink = r_unlink,
     .rename = r_rename,
+    .publish = r_rename,
     .statfs = r_statfs,
     .unmount = r_unmount,
 };

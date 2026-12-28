@@ -37,13 +37,23 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
     if (argc < 2 || strcmp(argv[1], "list") == 0 || strcmp(argv[1], "ls") == 0) {
         for (int i = 0; i < cz_app_count(); i++) {
             const cz_app_t *a = cz_app_get(i);
-            cz_tty_printf(tty, "%c %-12s %s%s\n", a == fg ? '*' : ' ', a->id,
-                          a->title ? a->title : "", (a->flags & CZ_APP_F_HIDDEN) ? " (hidden)" : "");
+            cz_tty_printf(tty, "%c %-12s %s%s\n", a == fg ? '*' : ' ', a->id, a->title ? a->title : "",
+                          (a->flags & CZ_APP_F_HIDDEN)            ? " (hidden)"
+                          : (a->available && !a->available()) ? " (no hardware)"
+                                                              : "");
         }
         return 0;
     }
     if (strcmp(argv[1], "home") == 0) {
         cz_ui_home();
+        return 0;
+    }
+    if (strcmp(argv[1], "quit") == 0 && argc > 2) {
+        int r = cz_app_quit(argv[2]);
+        if (r < 0) {
+            cz_tty_printf(tty, "app: %s: %s\n", argv[2], r == -CZ_ENOENT ? "not running" : "did not quit");
+            return 1;
+        }
         return 0;
     }
     if (strcmp(argv[1], "toast") == 0 || strcmp(argv[1], "notify") == 0) {
@@ -68,7 +78,7 @@ static int cmd_app(cz_tty_t *tty, int argc, char **argv)
     }
     return 0;
 }
-CZ_SHELL_CMD(app, "app [list|home|<id>|toast TEXT|notify TITLE TEXT] - list apps or bring one to the foreground", cmd_app);
+CZ_SHELL_CMD(app, "app [list|home|<id>|quit ID|toast TEXT|notify TITLE TEXT] - list apps, bring one to the foreground or quit it", cmd_app);
 
 /* ---- screenshot ------------------------------------------------------------ */
 static void put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
@@ -93,6 +103,7 @@ static int cmd_screenshot(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "screenshot: out of memory\n");
         return 1;
     }
+    cz_gfx_direct_end();                          /* a sketch's picture may not be there */
     memcpy(bmp + HDR, cz_gfx()->fb, px);          /* little-endian RGB565, like BMP */
     memset(bmp, 0, HDR);
     bmp[0] = 'B';

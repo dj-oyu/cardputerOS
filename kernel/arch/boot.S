@@ -2,8 +2,8 @@
  *
  * The Raspberry Pi firmware (or QEMU -kernel) jumps here on core 0 at EL2
  * (or EL3) with the MMU off, x0 = DTB address.  Cores 1-3 stay in the
- * firmware spin-table loop (WFE) which is exactly what we want for battery
- * life.  We:
+ * firmware spin-table loop (WFE) until a computation needs them
+ * (smp_entry.S).  We:
  *   1. drop to EL1h,
  *   2. enable FP/SIMD,
  *   3. set SP_EL1 = exception stack, then switch to SP_EL0 for thread code

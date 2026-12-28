@@ -17,7 +17,7 @@
 #     cached-surface wrap + byte-exact blits, UTF-8 text pixels, and
 #     determinism (identical op sequences produce identical bytes).
 # The app thread, UI event loop and live HTTP are exercised in QEMU by the
-# integration checks and on hardware; see docs/modules/bambuddy.md.
+# integration checks and on hardware; see docs/USAGE.md.
 set -e
 cd "$(dirname "$0")/../../.."
 OUT=${OUT:-build/bambuddy-core/host}

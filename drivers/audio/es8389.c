@@ -17,7 +17,9 @@
  *     registers first, then stop the input clock -> standby runs with BCLK on.
  *   - DAC outputs HPOL/HPOR drive the headphone jack; the speaker amplifier
  *     (enable GPIO24) is fed from HPOL only.
- * Only playback is implemented; the ADC path is left as the vendor init sets it. */
+ *   - LIN1/RIN1 <- the built-in microphone, LIN2/RIN2 <- the headset's (4-pole
+ *     jack, through the CTIA / OMTP switch on the IO expander).  The DT picks
+ *     "Line 1P/1N" without and "Line 2P/2N" with headphones plugged in. */
 #include <cz/kernel.h>
 #include <cz/soc.h>
 #include <cz/board.h>
@@ -298,6 +300,25 @@ int es8389_set_volume(int percent)
     w(ES8389_DACR_VOL, reg);
     apply_mute();
     return seq_end("volume");
+}
+
+int es8389_mic_on(int line, int gain_db)
+{
+    u8 g = (u8)CZ_CLAMP(gain_db / 3, 0, 14);
+    seq_err = 0;
+    w(ES8389_MIC1_GAIN, (u8)((line == 2 ? ES8389_PGAL_LINE2P : ES8389_PGAL_LINE1P) << 4 | g));
+    w(ES8389_MIC2_GAIN, (u8)((line == 2 ? ES8389_PGAR_LINE2N : ES8389_PGAR_LINE1N) << 4 | g));
+    w(ES8389_ADCL_VOL, ES8389_ADC_VOL_0DB);
+    w(ES8389_ADCR_VOL, ES8389_ADC_VOL_0DB);
+    upd(ES8389_ADC_FORMAT_MUTE, 0x03, 0x00);
+    return seq_end("microphone on");
+}
+
+int es8389_mic_off(void)
+{
+    seq_err = 0;
+    upd(ES8389_ADC_FORMAT_MUTE, 0x03, 0x03);
+    return seq_end("microphone off");
 }
 
 /* vendor remove()/shutdown(): everything off incl. VMID (pops on headphones) */

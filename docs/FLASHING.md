@@ -13,6 +13,12 @@ Build the release first:
 make release          # -> build/release/  (downloads the firmware on first use)
 ```
 
+Or download the same files: GitHub Actions builds them for every push to `main` (Actions > build, the
+run's artifact `cardputeros-<date>-<commit>`), and a tag `v*` publishes them as a release. There the
+image is compressed (`cardputeros-<ver>-<date>-sd.img.xz`); `SHA256SUMS` lists the image before and
+after compression. Raspberry Pi Imager and balenaEtcher write the `.img.xz` as it is; for `dd`, unpack
+it first with `xz -d`. The run also keeps `kernel8.img` and `kernel8.elf` (for `tools/symbolize.py`).
+
 ## Method A — flash the image (simplest)
 
 `build/release/cardputeros-<ver>-<date>-sd.img` is a complete 256 MiB card image (MBR + FAT32).
@@ -79,6 +85,10 @@ Copying a new `kernel8.img` by hand still works (also set `os.txt` to `kernel=ke
 `system/` — it holds your settings and the SSH host key. Firmware files only need updating when
 `tools/fetch_firmware.py` pins new versions.
 
+**The Japanese reading model** is not in the published images, only on cards you build yourself. To add it to any card, run
+`python3 tools/fetch_firmware.py --only models` in a checkout and copy the files of `tools/cache/firmware/models/` to
+`apps/data/chimera/` on the card. Without it CHIMERA reads kana only.
+
 ## Going back to Linux
 
 Re-flash the stock M5Stack image, or keep the Linux card and use a second card for CardputerOS.
@@ -88,4 +98,5 @@ Re-flash the stock M5Stack image, or keep the Linux card and use a second card f
 The boot firmware (Broadcom/Raspberry Pi licence) and the WiFi/Bluetooth firmware (Synaptics / Cypress
 licences) are redistributable binaries; their licence texts are copied to the card root
 (`LICENCE.broadcom`) and to `firmware/licenses/`. They are downloaded by `tools/fetch_firmware.py` and are
-not part of the CardputerOS source tree.
+not part of the CardputerOS source tree. On a card you build, the Japanese reading model chibi-yomi (Apache-2.0) comes the
+same way, with its licence next to it in `apps/data/chimera/`.

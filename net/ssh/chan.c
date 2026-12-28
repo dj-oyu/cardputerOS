@@ -10,6 +10,9 @@ static int tty_read(cz_tty_t *t, void *buf, size_t n, int timeout_ms)
     return ssh_chan_read(t->priv, buf, n, timeout_ms);
 }
 
+/* Lets callers tell a channel's tty from other ttys. */
+int (*const g_chan_tty_read)(cz_tty_t *t, void *buf, size_t n, int timeout_ms) = tty_read;
+
 static int tty_write(cz_tty_t *t, const void *buf, size_t n)
 {
     return ssh_chan_write(t->priv, buf, n);
@@ -407,12 +410,15 @@ int ssh_chan_dispatch(ssh_conn_t *c, int type)
             break;
         }
         ring_put(ch, d, n);
+        cz_tty_signal_input(&ch->tty);
         break;
     }
     case SSH_MSG_CHANNEL_EOF:
+        cz_tty_signal_input(&ch->tty);
         ch->eof_rx = true;
         break;
     case SSH_MSG_CHANNEL_CLOSE:
+        cz_tty_signal_input(&ch->tty);
         ch->close_rx = true;
         ch->eof_rx = true;
         if (!ch->close_tx && ch->confirmed)

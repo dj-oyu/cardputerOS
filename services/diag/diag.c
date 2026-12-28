@@ -21,8 +21,11 @@
 #include <cz/services.h>
 #include <cz/tty.h>
 #include <cz/vfs.h>
+#include <cz/fs_sd.h>
 #include <cz/power_pm.h>
 #include <cz/board.h>
+#include <cz/soc.h>
+#include <cz/camera.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -127,7 +130,8 @@ static void saver_thread(void *arg)
         save_req = false;
         if (cz_time_ms() < at_ms[0] && !hw_running)
             continue;
-        if (log_has_new() && save_boot_log() == 0 && !announced) {
+        /* never by itself onto a card that was put in later */
+        if (cz_sd_is_home() && log_has_new() && save_boot_log() == 0 && !announced) {
             announced = true;
             CZ_LOGI(TAG, "boot log saved to %s", BOOT_LOG);
         }
@@ -361,3 +365,92 @@ static int cmd_diag(cz_tty_t *t, int argc, char **argv)
     return argc > 1 ? 1 : 0;
 }
 CZ_SHELL_CMD(diag, "diag save|hwcheck - write the boot log / hardware check to the SD card", cmd_diag);
+
+#ifdef CZ_STALLCHECK
+/* Test of the stall check (kernel/core/stallcheck.c, -D CZ_STALLCHECK builds):
+ * spin with IRQs masked, which must end in a reset and a "stall:" record. */
+bool cz_stallcheck_armed(void);
+
+/* "stallcheck i2c S": both BSC controllers busy at once (they share IRQ 53),
+ * checking every answer: IMX219 MODEL_ID (0x0219) on the camera bus while the
+ * camera streams (open the Camera app first; with the sensor unpowered the
+ * bus pull-ups would feed it through its pins, and it then does not start
+ * until the pins are released), BMI270 CHIP_ID (0x24) on the board bus. */
+typedef struct {
+    volatile bool stop;
+    u32 ok, bad, err;
+    bool skipped;
+} i2cstress_t;
+
+static void i2cstress_cam(void *arg)
+{
+    i2cstress_t *st = arg;
+    while (!st->stop) {
+        cz_camera_info_t ci;
+        cz_camera_info(&ci);
+        if (!ci.streaming) {
+            st->skipped = true;
+            cz_sleep_ms(20);
+            continue;
+        }
+        u8 a[2] = { 0x00, 0x00 }, v[2] = { 0, 0 };
+        int r = cz_i2c_bus_write_read(CZ_I2C_BUS_CAM, 0x10, a, 2, v, 2);
+        if (r < 0)
+            st->err++;
+        else if (v[0] != 0x02 || v[1] != 0x19)
+            st->bad++;
+        else
+            st->ok++;
+        cz_yield();
+    }
+}
+
+static int i2c_stress(cz_tty_t *t, u32 secs)
+{
+    static i2cstress_t cam;
+    memset(&cam, 0, sizeof(cam));
+    cz_thread_t *th = cz_thread_create("i2cstress", i2cstress_cam, &cam, 0, CZ_PRIO_NORMAL);
+    if (!th)
+        return 1;
+    u32 ok = 0, bad = 0, err = 0;
+    u64 end = cz_time_us() + (u64)secs * 1000000u;
+    while (cz_time_us() < end) {
+        u8 v = 0;
+        int r = cz_i2c_reg_read8(0x68, 0x00, &v);
+        if (r < 0)
+            err++;
+        else if (v != 0x24)
+            bad++;
+        else
+            ok++;
+        cz_yield();
+    }
+    cam.stop = true;
+    cz_thread_join(th);
+    cz_tty_printf(t, "board bus (BMI270): %u ok, %u wrong, %u errors\n", ok, bad, err);
+    cz_tty_printf(t, "camera bus (IMX219): %u ok, %u wrong, %u errors%s\n", cam.ok, cam.bad, cam.err,
+                  cam.skipped ? " (paused while the camera was off)" : "");
+    return bad || err || cam.bad ? 1 : 0;
+}
+
+static int cmd_stallcheck(cz_tty_t *t, int argc, char **argv)
+{
+    if (argc >= 2 && !strcmp(argv[1], "i2c"))
+        return i2c_stress(t, argc >= 3 ? (u32)atoi(argv[2]) : 10);
+    if (argc >= 2 && !strcmp(argv[1], "spin")) {
+        u32 s = argc >= 3 ? (u32)atoi(argv[2]) : 10;
+        cz_tty_printf(t, "spinning %u s with IRQs masked\n", s);
+        cz_sleep_ms(200);
+        cz_irqflags_t f = cz_irq_save();
+        u64 end = cz_time_us() + (u64)s * 1000000u;
+        while (cz_time_us() < end)
+            ;
+        cz_irq_restore(f);
+        cz_tty_printf(t, "still here\n");
+        return 0;
+    }
+    cz_tty_printf(t, "stall check %s\n", cz_stallcheck_armed() ? "armed" : "not armed yet");
+    return 0;
+}
+CZ_SHELL_CMD(stallcheck, "stallcheck [spin S|i2c S] - stall check state, hang S seconds, or load both I2C buses", cmd_stallcheck);
+#endif

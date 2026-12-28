@@ -129,6 +129,22 @@ def python_repl(ctx):
         g.serial("\x03")
         check(g.wait(r"KeyboardInterrupt", 5, start=m0), "Ctrl+C did not interrupt time.sleep()")
         g.wait(PROMPT, 5, start=m0)
+        # ... also after other keys were typed during the sleep (they are read, not left waiting)
+        m0 = g.mark()
+        g.serial("time.sleep(60)\n")
+        g.wait_quiet(0.5, 2)
+        g.serial("abc")
+        g.wait_quiet(0.5, 2)
+        g.serial("\x03")
+        check(g.wait(r"KeyboardInterrupt", 5, start=m0), "Ctrl+C after type-ahead did not interrupt time.sleep()")
+        g.wait(PROMPT, 5, start=m0)
+        # Ctrl+C while input() waits
+        m0 = g.mark()
+        g.serial("input('? ')\n")
+        g.wait_quiet(0.5, 2)
+        g.serial("\x03")
+        check(g.wait(r"KeyboardInterrupt", 5, start=m0), "Ctrl+C did not interrupt input()")
+        g.wait(PROMPT, 5, start=m0)
         # deep recursion is an exception, not a crash
         r.block("def deep(n):\n    return deep(n + 1)\n")
         out = r("deep(0)", timeout=30)
@@ -140,7 +156,7 @@ def python_repl(ctx):
         out, rc = sh(g, "echo still-here")
         check("still-here" in out, "shell after python")
         check(g.alive() and not g.faulted(), f"guest died: {g.faulted()}")
-        return "REPL, Ctrl+C (loop, sleep), recursion limit, Ctrl+D"
+        return "REPL, Ctrl+C (loop, sleep, sleep after type-ahead, input()), recursion limit, Ctrl+D"
     finally:
         g.stop()
 
@@ -309,6 +325,13 @@ def python_app(ctx):
         g.shot(after)
         d = image_diff(before, after)
         check(d > 0.01, f"typing in the Python app did not change the screen (diff {d:.1%})")
+        # the REPL waiting for a key must not poll: no timer wakeups of the Python thread
+        sh(g, "wakeups")
+        time.sleep(3.0)
+        out, _ = sh(g, "wakeups")
+        woken = re.search(r"(?m)^  python\s+(\d+)", out.split("software timer")[0])
+        check(not woken or int(woken.group(1)) <= 1,
+              f"the Python thread polls while the REPL waits: {woken.group(0) if woken else ''!r}")
         # a second interpreter is refused while the app holds it
         out, rc = sh(g, "python -c 'print(1)'")
         check(rc == 1 and "already running" in out, f"second python: rc={rc} {out!r}")
@@ -326,8 +349,20 @@ def python_app(ctx):
         time.sleep(1.0)
         out, rc = sh(g, "python -c 'print(6 * 7)'")
         check(rc == 0 and "42" in out, f"interpreter not released after HOME: rc={rc} {out!r}")
+        # HOME while input() waits (it blocks until input, without a timeout)
+        check(_launcher_jump(g, "p") == "python", "Python app did not reopen")
+        time.sleep(1.0)
+        g.type("input('? ')\n")
+        time.sleep(0.8)
+        m0 = g.mark()
+        g.key("ESC", "fn")
+        check(g.wait(r"ui: app python exited", 5, start=m0), "HOME did not close the Python app in input()")
+        time.sleep(1.0)
+        out, rc = sh(g, "python -c 'print(6 * 7)'")
+        check(rc == 0 and "42" in out, f"interpreter not released after HOME in input(): rc={rc} {out!r}")
         check(g.alive() and not g.faulted(), f"guest died: {g.faulted()}")
-        return f"REPL on screen (diff {d:.0%}), Ctrl+D, HOME during a loop, interpreter released"
+        return (f"REPL on screen (diff {d:.0%}), idle REPL without polling, Ctrl+D, HOME during a loop "
+                "and in input(), interpreter released")
     finally:
         g.stop()
 

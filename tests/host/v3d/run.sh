@@ -18,12 +18,9 @@ mkdir -p $OUT
 CC=${CC:-cc}
 SANITIZE=${SANITIZE--fsanitize=address,undefined -fno-sanitize-recover=undefined}
 SRC="tests/host/v3d/test_v3d.c tests/host/v3d/mock_regs.c tests/host/v3d/shim.c \
-     drivers/vc/v3d.c drivers/vc/profile.c gui/tinygl/gl_frontend.c \
-     apps/v3d_lab/geometry.c apps/v3d_lab/probes.c apps/v3d_lab/motion.c \
-     apps/v3d_lab/precision.c apps/v3d_lab/topology.c apps/v3d_lab/scenes.c \
-     apps/qpu_lab/program.c apps/qpu_lab/math_ops.c apps/qpu_lab/image.c apps/qpu_lab/dsp.c"
+     drivers/vc/v3d.c drivers/vc/v3d_tex.c gui/tinygl/gl_frontend.c"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter \
-       -DCZ_V3D_HOST_TEST -Iinclude -Iapps -Iapps/v3d_lab -Idrivers/vc -Itests/host/v3d"
+       -DCZ_V3D_HOST_TEST -Iinclude -Idrivers/vc -Itests/host/v3d"
 
 build() {
     $CC $FLAGS $1 $SRC -lm -o $OUT/$2
@@ -31,11 +28,22 @@ build() {
 
 if build "$SANITIZE" test_v3d 2> $OUT/cc.log; then
     echo "== sanitizer pass: address + undefined (ASan/UBSan)"
-elif build "" test_v3d; then
+elif build "" test_v3d 2> $OUT/cc-plain.log; then
     echo "(building without sanitizers)"
+else
+    cat $OUT/cc.log $OUT/cc-plain.log
+    echo "V3D host build FAILED"
+    exit 1
 fi
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 $OUT/test_v3d "$@"
+
+$CC $FLAGS $SANITIZE tests/host/v3d/test_pingpong.c -lm -o $OUT/test_pingpong
+$OUT/test_pingpong
+
+# the DMA chain on a simulated board (V3D lists, SPI, LCD, PWM pacer)
+$CC $FLAGS $SANITIZE tests/host/v3d/test_chain.c drivers/vc/v3d_chain.c drivers/vc/v3d_dma_chain.c -lm -o $OUT/test_chain
+$OUT/test_chain "$@"
 
 if cc -std=gnu11 -O1 -g -fsanitize=thread -Wno-tsan $FLAGS $SRC -lm \
        -o $OUT/test_v3d_tsan 2> $OUT/tsan.log; then

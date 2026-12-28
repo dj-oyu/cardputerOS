@@ -25,6 +25,11 @@
 #include <cz/gfx.h>
 
 typedef struct cz_shapo cz_shapo_t;
+typedef struct cz_shapo_rig cz_shapo_rig_t;
+/* 12 floats per bone: parent (-1 for root), two local x/y/radian keys,
+ * then world x/y/cos/sin and slot index in paint order. */
+bool cz_shapo_rig_pose(cz_shapo_rig_t **state, float *rows, int count, float phase);
+void cz_shapo_rig_free(cz_shapo_rig_t *state);
 
 /* The shared context on the screen frame buffer (clipped like normal
  * drawing).  NULL when there is no frame buffer yet. */
@@ -35,8 +40,33 @@ cz_shapo_t *cz_shapo_screen(void);
  * wrap of the same buffer returns the same context.  Pixels must outlive
  * every use of the context. */
 cz_shapo_t *cz_shapo_wrap(void *pixels, int w, int h);
+/* Release an exclusively owned wrap before freeing its pixel storage. */
+void cz_shapo_unwrap(cz_shapo_t *s);
+
+/* Synchronous RGB565 raster pass. The callback borrows the surface only
+ * until it returns. Write inside clip (absolute, half-open) and do not
+ * retarget the context. Stride is in pixels. No intermediate image. */
+typedef struct {
+    u16 *pixels;
+    int stride;
+    cz_rect_t clip;
+} cz_shapo_surface_t;
+typedef void (*cz_shapo_paint_t)(const cz_shapo_surface_t *, void *);
+bool cz_shapo_raster(cz_shapo_t *s, const cz_rect_t *area, cz_shapo_paint_t paint, void *user);
+static inline u16 *cz_shapo_row(const cz_shapo_surface_t *surface, int y)
+{
+    return surface->pixels + y * surface->stride;
+}
+/* Expand a run of indices into a scanline. The caller supplies a palette
+ * covering every index in the run. */
+static inline void cz_shapo_indexed(u16 *dst, const u8 *indices, int count, const u16 *palette)
+{
+    for (int i = 0; i < count; ++i) dst[i] = palette[indices[i]];
+}
 
 /* ---- drawing (alpha 0..255: 255 = overwrite, 128 = half blend) ---------- */
+/* Change edge smoothing, returning the old value for scoped rendering. */
+bool cz_shapo_set_antialias(cz_shapo_t *s, bool on);
 void cz_shapo_clear(cz_shapo_t *s, cz_color_t c);
 void cz_shapo_fill_rect(cz_shapo_t *s, int x, int y, int w, int h,
                         cz_color_t c, int alpha);
@@ -58,6 +88,8 @@ void cz_shapo_ring_sector(cz_shapo_t *s, int cx, int cy, int r, int thickness,
                           int alpha);
 /* 1 px line. */
 void cz_shapo_line(cz_shapo_t *s, int x0, int y0, int x1, int y1, cz_color_t c);
+void cz_shapo_quad(cz_shapo_t *s, float x, float y, float cx, float cy,
+                   float ex, float ey, float width, cz_color_t color);
 /* Subpixel float line and filled anti-aliased triangle (for 3D STL/toolpath rendering). */
 void cz_shapo_line_f(cz_shapo_t *s, float x0, float y0, float x1, float y1,
                      cz_color_t c, int alpha);

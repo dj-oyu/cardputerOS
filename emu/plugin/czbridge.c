@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -1123,6 +1124,9 @@ static int start_emu(void)
         cfg.console_log = 1;
     if ((v = getenv("CZ_USB")) && *v == '0')
         cfg.services &= ~(unsigned)(CZEMU_SVC_USB);
+    /* CZ_MODEL=lite: the Cardputer Zero Lite (no IMU, no camera) */
+    if ((v = getenv("CZ_MODEL")) && !strcasecmp(v, "lite"))
+        cfg.lite = 1;
     /* boot firmware emulation: kernel from the SD card, A/B slots, tryboot */
     if ((v = getenv("CZ_FIRMWARE")) && *v == '1') {
         cfg.firmware = 1;
@@ -1143,6 +1147,15 @@ static int start_emu(void)
     if (!g_emu)
         return -1;
     int rc = czemu_start(g_emu);
+    if (cfg.lite)
+        blog("model: Cardputer Zero Lite (no IMU, no camera)");
+    else if (czemu_has_sensors(g_emu)) {
+        /* CZ_IMU_TILT=pitch,roll[,heading]: orientation of the simulated IMU */
+        double p = 0, r = 0, h = 0;
+        if ((v = getenv("CZ_IMU_TILT")) && sscanf(v, "%lf,%lf,%lf", &p, &r, &h) >= 2)
+            czemu_imu_tilt(g_emu, p, r, h);
+        blog("sensors: simulated IMU (tilt %.0f / %.0f, heading %.0f) and camera", p, r, h);
+    }
     const char *f = czemu_forwards(g_emu);
     if (f && *f) {
         char tmp[4096];

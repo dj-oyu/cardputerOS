@@ -7,6 +7,8 @@
  *                                  shell "kbd matrix" command, ...)
  *   - software timer expiries     (300 ms tap window, key repeat)
  *   - the TCA8418 interrupt       (tca8418.c drains the FIFO in this thread)
+ *   - external keyboards          (cz_keyboard_hid_usage(): HID usages from
+ *                                  usbh_hid.c -> hidkbd.c, the same thread)
  * Nothing runs while the keyboard is idle: the thread sleeps on a semaphore
  * and timers are armed only while a modifier decision or a held key is
  * pending.  LED updates (I2C to the IO expander) happen in this thread too. */
@@ -21,6 +23,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "kbd_core.h"
+#include "hidkbd.h"
 #include "input_priv.h"
 
 #define TAG "kbd"
@@ -29,13 +32,18 @@ cz_kbd_stats_t kbd_stats;
 static kbd_core_t core;
 static bool hw_keyboard;
 
+/* external keyboards (hidkbd.c) */
+static hidkbd_t hk;
+static int ext_count;                  /* attached */
+static bool ext_country_jp, ext_seen_jis;   /* auto layout: what the keyboards told */
+
 /* ---- queue: any context -> kbd thread ------------------------------------------ */
-enum { KQ_MATRIX = 1, KQ_TIMER = 2, KQ_RESET = 3 };
+enum { KQ_MATRIX = 1, KQ_TIMER = 2, KQ_RESET = 3, KQ_HID = 4, KQ_HID_ATTACH = 5 };
 typedef struct {
     u8  type, a, b, c;
     u32 seq;
 } kq_ev_t;
-#define KQ_SIZE 64
+#define KQ_SIZE 128                    /* an n-key-rollover USB report can bring dozens */
 static kq_ev_t kq[KQ_SIZE];
 static volatile u32 kq_head, kq_tail;
 static cz_sem_t kq_sem = { 0, CZ_WAITQ_INIT(kq_sem.wq) };
@@ -73,8 +81,11 @@ static bool kq_pop(kq_ev_t *out)
 void kbd_notify(void) { cz_sem_post(&kq_sem); }
 
 /* ---- timers ---------------------------------------------------------------------- */
-static cz_timer_t timers[KBD_NTIMERS];
-static u32 timer_seq[KBD_NTIMERS];     /* bumped on every (re)arm/cancel: drops stale expiries */
+/* ids 0..KBD_NTIMERS-1: kbd_core; then hidkbd's (HID_TIMER0 + HIDKBD_TIMER_*) */
+#define HID_TIMER0 KBD_NTIMERS
+#define NTIMERS    (KBD_NTIMERS + HIDKBD_NTIMERS)
+static cz_timer_t timers[NTIMERS];
+static u32 timer_seq[NTIMERS];         /* bumped on every (re)arm/cancel: drops stale expiries */
 
 static void timer_cb(cz_timer_t *t, void *arg)
 {
@@ -85,8 +96,9 @@ static void timer_cb(cz_timer_t *t, void *arg)
 
 static void op_timer(void *ctx, int id, int ms)
 {
-    (void)ctx;
-    if (id < 0 || id >= KBD_NTIMERS)
+    if (ctx == &hk)                    /* hidkbd's timer ids follow the core's */
+        id += HID_TIMER0;
+    if (id < 0 || id >= NTIMERS)
         return;
     timer_seq[id]++;
     if (ms < 0)
@@ -168,6 +180,9 @@ void cz_keyboard_get_state(cz_kbd_state_t *st)
     st->led_mode_sym = led_mode[0];
     st->led_mode_caps = led_mode[1];
     st->led_mode_fn = led_mode[2];
+    st->ext_keyboards = (u8)CZ_MIN(ext_count, 255);
+    st->ext_leds = hidkbd_leds(&hk);
+    st->ext_layout = (u8)hk.layout;
 }
 
 int cz_keyboard_add_state_listener(cz_kbd_state_cb_t cb, void *arg)
@@ -202,9 +217,24 @@ static const kbd_core_ops_t core_ops = {
     .state = op_state,
 };
 
+/* external keyboards: their lock LEDs reach the drivers through the state
+ * listeners (usbh_hid.c sends them to every keyboard) */
+static void op_ext_leds(void *ctx, u8 leds)
+{
+    (void)leds;
+    op_state(ctx);
+}
+
+static const hidkbd_ops_t hid_ops = {
+    .emit = op_emit,
+    .timer = op_timer,
+    .leds = op_ext_leds,
+};
+
 /* ---- settings ----------------------------------------------------------------------- */
 static u64 settings_ms;
 static bool settings_valid;
+static int ext_layout_setting;
 
 static void refresh_repeat(void)
 {
@@ -219,6 +249,50 @@ static void refresh_repeat(void)
         delay = CZ_CLAMP(delay, 100, 5000);
     rate = CZ_CLAMP(rate, 10, 2000);
     kbd_core_set_repeat(&core, delay, rate);
+    hidkbd_set_repeat(&hk, delay, rate);
+    ext_layout_setting = cz_setting_get_int("input.ext_layout", 0);
+}
+
+/* input.ext_layout: 0 auto (JIS when a keyboard says it is Japanese or once
+ * one of its JIS-only keys was pressed), 1 US, 2 Japanese */
+static void apply_layout(void)
+{
+    int l = ext_layout_setting == 1 ? HIDKBD_LAYOUT_US
+          : ext_layout_setting == 2 ? HIDKBD_LAYOUT_JP
+          : (ext_country_jp || ext_seen_jis) ? HIDKBD_LAYOUT_JP : HIDKBD_LAYOUT_US;
+    if (l == hk.layout)
+        return;
+    hidkbd_set_layout(&hk, l);
+    CZ_LOGI(TAG, "external keyboard layout: %s", l == HIDKBD_LAYOUT_JP ? "Japanese" : "US");
+    op_state(NULL);
+}
+
+static void feed_hid(u32 usage, bool pressed)
+{
+    kbd_stats.ext_events++;
+    if (pressed) {
+        refresh_repeat();
+        if (!ext_seen_jis && hidkbd_usage_is_jis(usage))
+            ext_seen_jis = true;
+        apply_layout();
+    }
+    hidkbd_usage(&hk, usage, pressed);
+}
+
+static void feed_hid_attach(bool on, u8 country)
+{
+    if (on) {
+        ext_count++;
+        if (country == 15)                  /* HID country code: Japan (Katakana) */
+            ext_country_jp = true;
+        settings_valid = false;
+        refresh_repeat();
+    } else if (ext_count > 0 && --ext_count == 0) {
+        hidkbd_reset(&hk);
+        ext_country_jp = ext_seen_jis = false;
+    }
+    apply_layout();
+    op_state(NULL);
 }
 
 /* ---- feeding the core (kbd thread) --------------------------------------------------- */
@@ -240,6 +314,10 @@ void cz_keyboard_matrix_event(int row, int col, bool pressed)
 }
 
 void cz_keyboard_reset(void) { kq_push(KQ_RESET, 0, 0, 0, 0); }
+
+void cz_keyboard_hid_usage(u32 usage, bool pressed) { kq_push(KQ_HID, pressed ? 1 : 0, 0, 0, usage); }
+
+void cz_keyboard_hid_attach(bool on, u8 country) { kq_push(KQ_HID_ATTACH, on ? 1 : 0, country, 0, 0); }
 
 void cz_keyboard_get_stats(cz_kbd_stats_t *st) { *st = kbd_stats; }
 
@@ -271,9 +349,18 @@ static void kbd_thread(void *arg)
             case KQ_TIMER:
                 if (e.a < KBD_NTIMERS && e.seq == timer_seq[e.a])
                     kbd_core_timeout(&core, e.a);
+                else if (e.a >= HID_TIMER0 && e.a < NTIMERS && e.seq == timer_seq[e.a])
+                    hidkbd_timeout(&hk, e.a - HID_TIMER0);
                 break;
             case KQ_RESET:
                 kbd_feed_reset();
+                hidkbd_reset(&hk);
+                break;
+            case KQ_HID:
+                feed_hid(e.seq, e.a != 0);
+                break;
+            case KQ_HID_ATTACH:
+                feed_hid_attach(e.a != 0, e.b);
                 break;
             default:
                 break;
@@ -299,6 +386,7 @@ static void pm_listener(int old_state, int new_state)
 static int keyboard_init(void)
 {
     kbd_core_init(&core, &core_ops, NULL);
+    hidkbd_init(&hk, &hid_ops, &hk);
     if (cz_pm_add_listener)
         cz_pm_add_listener(pm_listener);
     if (!cz_thread_create("kbd", kbd_thread, NULL, 16 * 1024, CZ_PRIO_HIGH)) {
@@ -314,6 +402,20 @@ static int keyboard_init(void)
 CZ_INIT(keyboard_init, CZ_INIT_DRIVER);
 
 /* ---- shell command ------------------------------------------------------------------- */
+/* `kbd log on`: every key event as the UI takes it from the input queue
+ * (before its own mapping: F/Z/X/C arrows, HOME), for tests and checking a
+ * keyboard on the device. */
+static bool key_log;
+static bool key_log_hooked;
+
+static bool key_log_hook(const cz_key_event_t *ev)
+{
+    if (key_log)
+        CZ_LOGI(TAG, "key code=%u action=%u mods=0x%02x ch=%u src=%u", ev->code, ev->action, ev->mods,
+                (unsigned)ev->ch, ev->src);
+    return false;
+}
+
 static const char *ls_name(int ls)
 {
     static const char *n[] = { "off", "held", "one-shot", "locked" };
@@ -336,6 +438,14 @@ static int cmd_kbd(cz_tty_t *tty, int argc, char **argv)
             cz_keyboard_matrix_event(r, c, false);
         return 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "log")) {
+        key_log = !strcmp(argv[2], "on");
+        if (key_log && !key_log_hooked) {
+            key_log_hooked = true;
+            cz_input_add_hook(key_log_hook);
+        }
+        return 0;
+    }
     if (argc >= 2 && !strcmp(argv[1], "reset")) {
         cz_keyboard_reset();
         return 0;
@@ -347,7 +457,7 @@ static int cmd_kbd(cz_tty_t *tty, int argc, char **argv)
         return 0;
     }
     if (argc >= 2) {
-        cz_tty_printf(tty, "usage: kbd [matrix R C [down|up] | reset | leds SYM CAPS FN (0-3)]\n");
+        cz_tty_printf(tty, "usage: kbd [matrix R C [down|up] | reset | leds SYM CAPS FN (0-3) | log on|off]\n");
         return 1;
     }
     cz_kbd_state_t st;
@@ -364,6 +474,13 @@ static int cmd_kbd(cz_tty_t *tty, int argc, char **argv)
     cz_tty_printf(tty, "events: %u matrix, %u hw, %u irqs, %u overflows, %u i2c errors, %u dropped\n",
                   (unsigned)s.matrix_events, (unsigned)s.hw_events, (unsigned)s.irqs, (unsigned)s.overflows,
                   (unsigned)s.i2c_errors, (unsigned)s.dropped);
+    u8 xl = st.ext_leds;
+    cz_tty_printf(tty, "external: %u keyboard%s, %s layout%s, %u events, mods 0x%02x, locks:%s%s%s%s\n",
+                  st.ext_keyboards, st.ext_keyboards == 1 ? "" : "s",
+                  st.ext_layout == CZ_KBD_LAYOUT_JP ? "Japanese" : "US",
+                  ext_layout_setting == 0 ? " (auto)" : "", (unsigned)s.ext_events, hidkbd_mods(&hk),
+                  xl & CZ_KBD_EXT_LED_NUM ? " num" : "", xl & CZ_KBD_EXT_LED_CAPS ? " caps" : "",
+                  xl & CZ_KBD_EXT_LED_SCROLL ? " scroll" : "", xl ? "" : " none");
     return 0;
 }
-CZ_SHELL_CMD(kbd, "kbd [matrix R C [down|up] | reset | leds S C F] - keyboard state / test", cmd_kbd);
+CZ_SHELL_CMD(kbd, "kbd [matrix R C [down|up] | reset | leds S C F | log on|off] - keyboard state / test", cmd_kbd);

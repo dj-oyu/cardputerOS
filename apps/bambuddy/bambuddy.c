@@ -1,23 +1,21 @@
 /* Bambuddy: a 3D-printer dashboard app drawn through the ShapoGFX render
- * path (owner: apps; UI via <cz/shapo.h>, see docs/modules/bambuddy.md).
+ * path (owner: apps; UI via <cz/shapo.h>, see docs/USAGE.md).
  *
- * Settings: bambuddy.url / bambuddy.api_key / bambuddy.token /
- * bambuddy.poll_s.  HTTP polling runs ONLY while the app is open - when the
- * app quits there is no thread, no timer and no socket, so zero idle
- * wakeups.  Secrets are never printed (`bambuddy status` shows only the
- * auth mode name).  With no URL configured the app opens in the built-in
+ * An ELF app (docs/modules/elf.md).  Settings: its own url / api_key / token /
+ * poll_s, in the store as app.bambuddy/url and so on.  HTTP polling runs ONLY
+ * while the app is open - when the app quits there is no thread, no timer and
+ * no socket, so zero idle wakeups.  Secrets are never printed.  With no URL configured the app opens in the built-in
  * demo state (offline screenshots), toggled with D. */
 #include "bb_data.h"
 #include "bb_3d.h"
 
+#include <cz/elfapp.h>
+#include <cz/image.h>
 #include <cz/mem.h>
 #include <cz/net.h>
 #include <cz/services.h>
 #include <cz/shapo.h>
-#include <cz/tailscale.h>
-#include <cz/tty.h>
 #include <cz/ui.h>
-#include <cz/video.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -40,7 +38,7 @@ static bb_printer_t s_printers[BB_MAX_PRINTERS];
 static int s_np;                 /* printers known (demo: 1) */
 static int s_sel;                /* selected printer index */
 static char s_status_path[96];
-static bb_status_t s_last;       /* last polled / shown state (also for shell) */
+static bb_status_t s_last;       /* last polled / shown state */
 static bool s_offline;           /* last fetch failed */
 static char s_err_msg[48];       /* honest error status shown in UI */
 static bb_view_t s_view;         /* active view: HUD / HW Cam / History / 3D */
@@ -65,13 +63,13 @@ static bool s_prev_valid, s_prev_offline;
 /* ------------------------------------------------------------ helpers ---- */
 static void settings_load(char *url, size_t url_n, int *poll_s)
 {
-    const char *u = cz_setting_get("bambuddy.url", "");
+    const char *u = cz_setting_get("url", "");
     snprintf(url, url_n, "%s", u);
-    *poll_s = CZ_CLAMP(cz_setting_get_int("bambuddy.poll_s", 5), BB_POLL_MIN, BB_POLL_MAX);
+    *poll_s = CZ_CLAMP(cz_setting_get_int("poll_s", 5), BB_POLL_MIN, BB_POLL_MAX);
 }
 
-static const char *api_key(void) { return cz_setting_get("bambuddy.api_key", ""); }
-static const char *bearer(void)  { return cz_setting_get("bambuddy.token", ""); }
+static const char *api_key(void) { return cz_setting_get("api_key", ""); }
+static const char *bearer(void)  { return cz_setting_get("token", ""); }
 
 static const char *state_color_name(const char *state, cz_color_t *fg, cz_color_t *bgc)
 {
@@ -172,16 +170,6 @@ static char *http_get_json(const char *host, int port, const char *path)
 
 static void draw_loading_banner(const char *msg);
 
-static void ensure_tailscale(void)
-{
-    cz_tailscale_status_t ts;
-    if (cz_tailscale_status(&ts) == 0 && ts.state == CZ_TS_DISCONNECTED) {
-        const char *ak = cz_setting_get("tailscale.authkey", "");
-        if (ak && ak[0])
-            (void)cz_tailscale_up();
-    }
-}
-
 static int http_stream_gcode(const char *host, int port, const char *path,
                              const char *label, bb_mesh_t *mesh, bool show_ui)
 {
@@ -248,7 +236,7 @@ static int load_archives(void)
     int port, poll_s;
     settings_load(url, sizeof url, &poll_s);
     if (bb_split_url(url, host, sizeof host, &port) != 0) {
-        snprintf(s_err_msg, sizeof s_err_msg, "bambuddy.url not set");
+        snprintf(s_err_msg, sizeof s_err_msg, "app.bambuddy/url not set");
         return -CZ_EINVAL;
     }
     u8 *raw = http_get_raw(host, port, "/api/v1/archives/?limit=8", BB_ARCH_MAX, NULL);
@@ -283,7 +271,7 @@ static int load_preview_mesh(int archive_idx, bool show_ui)
     int port, poll_s;
     settings_load(url, sizeof url, &poll_s);
     if (bb_split_url(url, host, sizeof host, &port) != 0) {
-        snprintf(s_err_msg, sizeof s_err_msg, "bambuddy.url not set");
+        snprintf(s_err_msg, sizeof s_err_msg, "app.bambuddy/url not set");
         return -CZ_EINVAL;
     }
     snprintf(path, sizeof path, "/api/v1/archives/%d/gcode", a->id);
@@ -318,8 +306,16 @@ static int poll_camera(void)
         s_cam_ok = false;
         return -CZ_EIO;
     }
-    int r = cz_video_decode_jpeg(jpg, jlen, s_cam_fb, CZ_LCD_WIDTH, CZ_UI_APP_H, CZ_LCD_WIDTH);
+    cz_image_t img;
+    int r = cz_image_decode_fit(jpg, jlen, CZ_LCD_WIDTH, CZ_UI_APP_H, false, 0, &img);
     cz_free(jpg);
+    if (r == 0) {
+        memset(s_cam_fb, 0, sizeof s_cam_fb);
+        const int x = (CZ_LCD_WIDTH - img.w) / 2, y = (CZ_UI_APP_H - img.h) / 2;
+        for (int j = 0; j < img.h; j++)
+            memcpy(&s_cam_fb[(y + j) * CZ_LCD_WIDTH + x], &img.px[j * img.w], (size_t)img.w * 2u);
+        cz_image_free(&img);
+    }
     s_cam_ok = (r == 0);
     return r;
 }
@@ -490,7 +486,7 @@ static void draw_cam_frame(void)
                  s_last.bed_x10 >= 0 ? s_last.bed_x10 / 10 : 0);
         cz_shapo_text(s, 6, y0 + CZ_UI_APP_H - 13, bar, CZ_SHAPO_FONT_SMALL, CZ_WHITE, NULL);
     }
-    cz_ui_set_title("Bambuddy Cam (HW)");
+    cz_ui_set_title("Bambuddy Cam");
     cz_gfx_present();
 }
 
@@ -748,18 +744,8 @@ static int handle_key(u32 code, bool *redraw, bool *full)
     return 0;
 }
 
-static bb_view_t parse_launch_view(const char *arg)
-{
-    if (!arg) return BB_VIEW_HUD;
-    if (strcmp(arg, "cam") == 0)     return BB_VIEW_CAM;
-    if (strcmp(arg, "preview") == 0) return BB_VIEW_3D;
-    if (strcmp(arg, "hist") == 0)    return BB_VIEW_HIST;
-    return BB_VIEW_HUD;
-}
-
 static void bambuddy_deferred_sync(void)
 {
-    ensure_tailscale();
     if (s_np <= 0 || strcmp(s_printers[0].id, "0") == 0)
         reload_printers();
     poll_now();
@@ -796,7 +782,7 @@ static void bambuddy_main(void *arg)
     int poll_s = 5;
     char url[96];
     settings_load(url, sizeof url, &poll_s);
-    s_view = parse_launch_view((const char *)arg);
+    s_view = BB_VIEW_HUD;
     s_cam_ok = false;
     cz_ui_set_tick(0);
     s_prev_valid = false;
@@ -821,104 +807,5 @@ static void bambuddy_main(void *arg)
     cz_ui_set_tick(0);
 }
 
-CZ_APP(bambuddy, .title = "Bambuddy", .main = bambuddy_main, .glyph = 'B',
-       .color = CZ_RGB(255, 120, 40), .order = 30);
-
-/* ------------------------------------------------------------- shell ----- */
-static int cmd_camfetch(cz_tty_t *tty)
-{
-    char url[96], host[96], path[96];
-    int port, poll_s;
-    settings_load(url, sizeof url, &poll_s);
-    if (bb_split_url(url, host, sizeof host, &port) != 0) {
-        cz_tty_printf(tty, "bambuddy camfetch: bad url\n");
-        return 1;
-    }
-    const char *pid = (s_np > 0 && s_printers[s_sel].id[0]) ? s_printers[s_sel].id : "1";
-    snprintf(path, sizeof path, "/api/v1/printers/%s/camera/snapshot", pid);
-    u64 t0 = cz_time_us();
-    size_t jlen = 0;
-    u8 *jpg = http_get_raw_to(host, port, path, BB_CAM_MAX, 3500, &jlen);
-    u64 ms = (cz_time_us() - t0) / 1000u;
-    cz_tty_printf(tty, "bambuddy camfetch: bytes=%u (%llu ms) hdr=%02x%02x\n",
-                  (unsigned)jlen, (unsigned long long)ms,
-                  (jpg && jlen >= 2) ? jpg[0] : 0, (jpg && jlen >= 2) ? jpg[1] : 0);
-    cz_free(jpg);
-    return (jpg && jlen >= 16u) ? 0 : 1;
-}
-
-static int cmd_launch_view(const char *sub)
-{
-    static const char *const views[] = { "cam", "preview", "hist" };
-    for (unsigned i = 0; i < CZ_ARRAY_SIZE(views); i++) {
-        if (strcmp(sub, views[i]) == 0)
-            return cz_app_launch("bambuddy", (void *)views[i]) == 0 ? 0 : 1;
-    }
-    if (strcmp(sub, "open") == 0)
-        return cz_app_launch("bambuddy", NULL) == 0 ? 0 : 1;
-    return -1;
-}
-
-static int cmd_diag(cz_tty_t *tty, const char *sub)
-{
-    if (strcmp(sub, "camfetch") == 0) return cmd_camfetch(tty);
-    if (strcmp(sub, "camtest") == 0) {
-        u64 t0 = cz_time_us();
-        int r = poll_camera();
-        cz_tty_printf(tty, "bambuddy camtest: r=%d (%llu ms) ok=%d\n",
-                      r, (unsigned long long)((cz_time_us() - t0) / 1000u), s_cam_ok ? 1 : 0);
-        return r == 0 ? 0 : 1;
-    }
-    if (strcmp(sub, "histtest") == 0) {
-        u64 t0 = cz_time_us();
-        int n = load_archives();
-        cz_tty_printf(tty, "bambuddy histtest: n=%d (%llu ms) err=%s\n",
-                      n, (unsigned long long)((cz_time_us() - t0) / 1000u), s_err_msg);
-        for (int i = 0; i < s_na && i < 3; i++)
-            cz_tty_printf(tty, "  #%d %s (%s, L%d)\n",
-                          s_archives[i].id, s_archives[i].name, s_archives[i].status, s_archives[i].layers);
-        return n > 0 ? 0 : 1;
-    }
-    if (strcmp(sub, "prevtest") == 0) {
-        u64 t0 = cz_time_us();
-        int r = load_preview_mesh(0, false);
-        cz_tty_printf(tty, "bambuddy prevtest: r=%d (%llu ms) kind=%d count=%d layers=%d cx=%d cy=%d inv=%d err=%s\n",
-                      r, (unsigned long long)((cz_time_us() - t0) / 1000u),
-                      (int)s_mesh.kind, s_mesh.count, s_mesh.max_layer,
-                      (int)s_mesh.cx, (int)s_mesh.cy, (int)(s_mesh.inv_radius * 1000.0f), s_err_msg);
-        return r == 0 ? 0 : 1;
-    }
-    return -1;
-}
-
-static int cmd_bambuddy(cz_tty_t *tty, int argc, char **argv)
-{
-    const char *sub = argc > 1 ? argv[1] : "open";
-    int lr = cmd_launch_view(sub);
-    if (lr >= 0) return lr;
-    int dr = cmd_diag(tty, sub);
-    if (dr >= 0) return dr;
-    if (strcmp(sub, "status") == 0) {
-        char url[96], line[96];
-        int poll_s;
-        settings_load(url, sizeof url, &poll_s);
-        cz_tty_printf(tty, "bambuddy: url=%s auth=%s poll=%ds\n",
-                      url[0] ? url : "(not set)", bb_auth_mode(api_key(), bearer()), poll_s);
-        bb_status_line(&s_last, line, sizeof line);
-        cz_tty_printf(tty, "state: %s%s\n", line, s_offline ? " (last fetch failed)" : "");
-        return 0;
-    }
-    if (strcmp(sub, "fetch") == 0) {
-        reload_printers();
-        poll_now();
-        char line[96];
-        bb_status_line(&s_last, line, sizeof line);
-        cz_tty_printf(tty, "bambuddy fetch: printers=%d path=%s\nstate: %s%s\n",
-                      s_np, s_status_path, line, s_offline ? " (fetch failed)" : "");
-        return s_offline ? 1 : 0;
-    }
-    cz_tty_printf(tty, "usage: bambuddy [status|fetch|cam|preview|hist|open|histtest|prevtest]\n");
-    return 2;
-}
-
-CZ_SHELL_CMD(bambuddy, "bambuddy [status|fetch|cam|preview|hist|open] - 3D printer dashboard, 3D preview & HW camera", cmd_bambuddy);
+CZ_ELF_APP("bambuddy", .title = "Bambuddy", .main = bambuddy_main, .glyph = 'B',
+           .color = CZ_RGB(255, 120, 40), .order = 30, .perms = CZ_PERM_NET);

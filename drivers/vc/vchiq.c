@@ -825,8 +825,6 @@ void cz_vchiq_get_status(cz_vchiq_status_t *out)
 
 bool cz_vchiq_connected(void) { return vst.state == CZ_VCHIQ_CONNECTED; }
 
-u32 cz_vchiq_slot_bus(void) { return vst.bus; }
-
 void *vc_slot_base(void) { return vst.mem; }        /* host tests / debug  */
 u32  vc_slot_bus(void) { return vst.bus; }
 

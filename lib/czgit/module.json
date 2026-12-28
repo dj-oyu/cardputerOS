@@ -1,0 +1,9 @@
+{
+  "include": [
+    "third_party/sqlite"
+  ],
+  "cflags": [
+    "-Wno-unused-but-set-variable",
+    "-Wno-unused-function"
+  ]
+}

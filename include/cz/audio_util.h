@@ -20,7 +20,7 @@
 enum {
     CZ_RESAMPLE_LINEAR = 0,   /* 2-point, cheapest, audible aliasing        */
     CZ_RESAMPLE_CUBIC  = 1,   /* 4-point Catmull-Rom; fine for speech/UI     */
-    CZ_RESAMPLE_SINC   = 2,   /* 24-tap Kaiser windowed sinc, ~70 dB; music  */
+    CZ_RESAMPLE_SINC   = 2,   /* 64-tap Kaiser windowed sinc, > 90 dB; music  */
 };
 typedef struct cz_resampler cz_resampler_t;
 
@@ -59,6 +59,13 @@ void cz_audio_scale(i16 *buf, size_t samples, u32 gain_q16);          /* saturat
 void cz_audio_apply_volume(i16 *buf, size_t samples, int percent);
 /* dst = sat(dst + src * gain).  gain_q16 65536 = unity. */
 void cz_audio_mix(i16 *dst, const i16 *src, size_t samples, u32 gain_q16);
+/* Gain that moves from *gain towards target by at most up / down per frame
+ * (Q16 values): no clicks when a volume changes.  buf: stereo frames. */
+void cz_audio_scale_ramp(i16 *buf, size_t frames, u32 *gain, u32 target, u32 up, u32 down);
+/* The mixer's sum: acc += src * gain (ramped like above, stereo frames), saturated at the
+ * end once for all of them by cz_audio_sat_block(). */
+void cz_audio_mix_ramp(i32 *acc, const i16 *src, size_t frames, u32 *gain, u32 target, u32 up, u32 down);
+void cz_audio_sat_block(i16 *dst, const i32 *acc, size_t samples);
 static inline i16 cz_audio_sat16(i32 v) { return (i16)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
 /* ======================= tone generator =================================== */

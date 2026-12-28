@@ -89,6 +89,8 @@ static inline bool soc_is_cacheable(const void *p)
 void soc_core_clock_invalidate(void);
 
 /* GPIO numbers used by the SoC drivers */
+#define SOC_GPIO_I2C0_SDA   44   /* camera connector, ALT1 */
+#define SOC_GPIO_I2C0_SCL   45
 #define SOC_GPIO_I2C1_SDA   2
 #define SOC_GPIO_I2C1_SCL   3
 #define SOC_GPIO_SPI_CE1    7

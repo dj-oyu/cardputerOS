@@ -6,11 +6,14 @@
  * BD_ADDR, buffer sizes) and rejects everything else. */
 #include "internal.h"
 
+#include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 
 #ifdef CZEMU_HAVE_BT_SIM
 #include "bt_sim.h"
+#include "aac_dec.h"
 #include <pthread.h>
 #endif
 
@@ -32,6 +35,8 @@ struct czemu_bt {
     int16_t *abuf;           /* stereo S16 ring of decoded headphone audio */
     size_t ahead, atail;
     int arate, ach;
+    char cmd[96];            /* czemu_bt_command: run by the poll thread */
+    int  cmd_state;          /* 0 none, 1 waiting, 2 done, 3 failed */
 #endif
 };
 
@@ -168,8 +173,53 @@ czemu_bt_t *czemu_bt_new(czemu_t *e)
 #else
     czemu_logf(e, "bt: emu/sim/bt not built, using stub controller");
 #endif
+#ifdef CZEMU_HAVE_BT_SIM
+    bt_sim_set_aac(sim_aac_decoder());
+#endif
     czemu_bt_reset(b);
     return b;
+}
+
+#ifdef CZEMU_HAVE_BT_SIM
+/* "connect BT", "drop LE", "report LE 01020004": simulated devices by the first letters of their name */
+static int run_command(const char *s)
+{
+    char what[16], name[16], hex[65] = "";
+    uint8_t rep[32];
+    size_t n = 0;
+    if (sscanf(s, "%15s %15s %64s", what, name, hex) < 2)
+        return -1;
+    if (!strcmp(what, "connect"))
+        return bt_sim_remote_connect(name);
+    if (!strcmp(what, "drop"))
+        return bt_sim_link_drop(name, 0x08);
+    for (unsigned v; n < sizeof(rep) && sscanf(hex + 2 * n, "%2x", &v) == 1; n++)
+        rep[n] = (uint8_t)v;
+    return !strcmp(what, "report") && n ? bt_sim_hid_report(name, rep, n) : -1;
+}
+#endif
+
+int czemu_bt_run(czemu_bt_t *b, const char *cmd)
+{
+    int st = 3;
+#ifdef CZEMU_HAVE_BT_SIM
+    pthread_mutex_lock(&b->alock);
+    snprintf(b->cmd, sizeof(b->cmd), "%s", cmd);
+    b->cmd_state = 1;
+    pthread_mutex_unlock(&b->alock);
+    for (int i = 0; i < 500; i++) {
+        pthread_mutex_lock(&b->alock);
+        st = b->cmd_state;
+        pthread_mutex_unlock(&b->alock);
+        if (st != 1)
+            break;
+        usleep(2000);
+    }
+#else
+    (void)b;
+    (void)cmd;
+#endif
+    return st == 2 ? 0 : -1;
 }
 
 void czemu_bt_reset(czemu_bt_t *b)
@@ -218,6 +268,10 @@ void czemu_bt_poll(czemu_bt_t *b, uint64_t now)
     }
 #ifdef CZEMU_HAVE_BT_SIM
     bt_sim_tick(now);
+    pthread_mutex_lock(&b->alock);
+    if (b->cmd_state == 1)
+        b->cmd_state = run_command(b->cmd) == 0 ? 2 : 3;
+    pthread_mutex_unlock(&b->alock);
     while (b->npend < sizeof(b->pend) &&
            (n = bt_sim_output(b->pend + b->npend, sizeof(b->pend) - b->npend)) > 0)
         b->npend += n;

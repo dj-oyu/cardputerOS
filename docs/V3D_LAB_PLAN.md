@@ -149,8 +149,7 @@ experiments. No device timing or speedup has been established.
   and [driver](https://github.com/Idein/py-videocore/blob/master/videocore/driver.py)
   informed the VPM load/store sequence and the two-address control record.
 * [PeterLemon V3D definitions](https://github.com/PeterLemon/RaspberryPi/blob/5783e31ba16353413a9248431da464e37a5619d1/LIB/V3D.INC)
-  identify the user request registers SRQPC, SRQUA, SRQUL and SRQCS. Direct
-  register dispatch remains a separate future experiment. Never submit a
+  identify the user request registers SRQPC, SRQUA, SRQUL and SRQCS. TinyGL VADD now uses direct register dispatch on hardware. The lab still uses the firmware path. Never submit a
   second job after an ambiguous firmware timeout.
 * [PiFox math](https://github.com/ICTeam28/PiFox/blob/4ae6f73c491347688dadf4bb823015a44d338be3/math.s)
   suggests realistic CPU workloads for the transform group. Its rendering
@@ -162,6 +161,62 @@ experiments. No device timing or speedup has been established.
 
 All references were consulted as text. The kernels are built from the
 project's C instruction helpers. There is no new third-party dependency.
+
+## CPU and QPU ping-pong pipeline
+
+Use two independent, cache-line-aligned slots for streaming work. The CPU
+prepares slot B while the QPU consumes slot A. After completion the CPU
+consumes A and refills it while the QPU works on B. Prime and drain explicitly.
+A single dependent query still pays both stages. Keep invariant inputs in
+one shared read-only allocation across both slots. Account for both slots,
+guards, padding and scratch space under the ELF 8 MiB GPU budget and the
+3 MiB DMA-pool reserve on main. No new hardware-specific application API.
+
+- Give each slot one owner. Clean CPU-written ranges and clean/invalidate
+  the output before submission. Check the completion of the entire group,
+  then invalidate output before CPU consumption. Quarantine all referenced
+  allocations on ambiguous completion. Do not recycle a slot on a timer.
+- Keep GL-visible ordering and barriers. The [GL compute path](modules/webgl.md)
+  and benchmark now share the two-slot scheduler. A scaled sum uses NEON
+  to produce the next operand during QPU execution. GL also retires the
+  preceding output slice while the current ticket is outstanding. Compare
+  end-to-end dispatch times at equal sizes and worker counts, including
+  the final drain. Hardware timing is pending.
+- Prefer PC-side layout conversion for static Maps data. The current CPU
+  query composition and normalization are once per query. Avoid repeating
+  the candidate transpose in vector_qpu.c for each search. Compare a
+  prepacked index with row-major NEON including storage and load costs.
+- Keep results in QPU registers when another operation consumes them
+  immediately. CPU preprocessing is useful when it reduces work or bytes,
+  or fits under the previous batch without extra DRAM passes.
+
+### Placement hypotheses and tests
+
+Only FP32 array addition has a measured CPU advantage here. In the
+[hardware log](HW_BRINGUP.md), 65,536 elements took about 474 us on
+resident NEON arrays and 2,899.5 us on the two-worker VADD driver in
+separate runs. This includes driver overhead on the QPU path. It does
+not measure instruction latency or concurrent throughput.
+
+| Work | First implementation to compare | Reason |
+|---|---|---|
+| One-pass subtract, multiply, min/max, clamp, AND/OR/XOR | NEON | Little arithmetic per load/store, like VADD. Retest if fused into the QPU kernel. |
+| Full-width integer product, integer widening and narrowing with saturation | NEON MUL, SMULL, SQXTN | VC4 mul24 does not cover arbitrary 32-bit operands. Check overflow semantics. |
+| Short sums, min/max and filter masks | NEON ADDV, UMAXV, FADDP, comparisons | Horizontal reductions and host decisions can avoid a full readback. |
+| Interleave, transpose and byte reorder | Avoid at runtime, then NEON ZIP, UZP, TRN, TBL | Fold into the producer when the consumer requires a different layout. |
+| Branching, variable-length records and sparse candidate selection | Scalar CPU with NEON for dense spans | Reduce candidate count before dispatch. |
+| Many independent dots, transforms or filter chains with reused inputs | QPU and NEON | Cross-over unknown. Compare whole fused chains and include memory traffic. |
+
+Use [Arm Advanced SIMD](https://arm-software.github.io/acle/neon_intrinsics/advsimd.html)
+and [VC4 AG100-R tables 12–13](https://docs.broadcom.com/doc/12358545#page=35)
+for operation coverage. For each candidate compare CPU-only, QPU-only,
+serial CPU then QPU, and two-slot overlap on identical data. Record
+first-result latency, steady-state time per batch, final drain, p50/p95,
+bytes copied and cache maintenance. Include a warm and cold run, tails
+and alias tests. Compare against the fastest complete path. Treat a
+difference within 5% as a provisional tie only if repeated runs are
+stable. Record CPU cores, QPU workers, clocks and shared bandwidth effects.
+Do not derive execution overlap from the number of queued jobs.
 
 ## Practical compute trials
 

@@ -49,7 +49,8 @@ typedef long mp_off_t;
 #define MICROPY_ERROR_REPORTING             (MICROPY_ERROR_REPORTING_DETAILED)
 #define MICROPY_WARNINGS                    (1)
 #define MICROPY_ENABLE_SOURCE_LINE          (1)
-#define MICROPY_PERSISTENT_CODE_LOAD        (1)     /* import .mpy files */
+#define MICROPY_PERSISTENT_CODE_LOAD        (0)     /* .mpy bytecode is not checked: it could do anything */
+#define MICROPY_PY_MARSHAL                  (0)     /* the same: marshal.loads() makes code of bytes */
 #define MICROPY_ENABLE_SCHEDULER            (1)
 #define MICROPY_MODULE_OVERRIDE_MAIN_IMPORT (1)     /* python -m */
 #define MICROPY_KBD_EXCEPTION               (1)
@@ -108,7 +109,7 @@ typedef long mp_off_t;
 #define MICROPY_PY_DEFLATE                  (1)
 #define MICROPY_PY_HASHLIB                  (1)
 #define MICROPY_PY_HASHLIB_SHA256           (1)
-#define MICROPY_PY_UCTYPES                  (1)
+#define MICROPY_PY_UCTYPES                  (0)     /* raw access to all memory */
 #define MICROPY_PY_VFS                      (1)
 #define MICROPY_PY_MACHINE                  (0)
 #define MICROPY_PY_NETWORK                  (0)

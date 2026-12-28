@@ -1,0 +1,26 @@
+# Linked vertex programs on VideoCore IV
+
+`sl_native_vertex` in [shader_vertex.c](../../lib/tgl/shader_vertex.c)
+consumes the raw scalar operations retained by the shared stage compiler.
+It builds a coordinate shader for binning and a vertex shader for rendering.
+Both read eight FP32 attribute rows in declaration order. Each program has
+its own uniform list. Expressions used only by varyings are removed from
+the coordinate shader, so its list can be shorter.
+
+The binner receives clip-space XYZW, packed signed 12.4 screen coordinates
+relative to the viewport centre, normalized depth and reciprocal W. The
+renderer receives the same last three rows followed by up to eight scalar
+varyings. Both programs use full viewport dimensions and map NDC depth
+to the interval from zero to one.
+
+The emitter handles straight-line arithmetic, matrix expressions lowered
+to scalar operations, conditional selection and SFU operations. Loops,
+branches remaining in the IR, texture reads, excessive register pressure
+and programs exceeding 512 instructions per stage fall back to scalar
+execution. The eight attribute slots count individual floats.
+
+Run `sh tests/host/vsnative/run.sh` to compile actual GLSL programs,
+execute the resulting machine code in the VC4 host model, and compare
+the VPM rows for all 16 lanes with scalar evaluation. The model checks
+instruction hazards but cannot measure GPU performance or reproduce all
+hardware rounding. See [WebGL](webgl.md) for driver integration.

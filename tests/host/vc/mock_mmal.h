@@ -76,5 +76,5 @@ unsigned mmock_injected_frames(void);
 /* ril.image_decode streaming simulation: returns input buffers as
  * BUFFER_TO_HOST, emits FORMAT_CHANGED (32x32 I420) on first chunk, and emits
  * a decoded I420 frame (or MMAL_EIO if fail_midway) on EOS. */
-void mmock_jpeg_sim(bool enable, bool fail_midway);
-unsigned mmock_jpeg_chunks_seen(void);
+void mmock_decode_sim(bool enable, bool fail_midway);
+unsigned mmock_decode_chunks_seen(void);

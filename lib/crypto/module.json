@@ -1,3 +1,6 @@
 {
-    "include": ["third_party/monocypher"]
+    "include": [
+        "third_party/monocypher",
+        "third_party/bearssl/inc"
+    ]
 }

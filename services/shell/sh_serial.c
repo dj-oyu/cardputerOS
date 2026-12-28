@@ -45,6 +45,7 @@ static cz_tty_t serial_tty = {
 };
 
 cz_tty_t *cz_serial_tty(void) { return &serial_tty; }
+void cz_console_rx_ready(void) { cz_tty_signal_input(&serial_tty); }
 
 /* ---- console shell thread ----------------------------------------------------- */
 static cz_sem_t boot_done;
