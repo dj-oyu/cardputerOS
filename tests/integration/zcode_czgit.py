@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(dir=build) as tmp:
         "key k+ctrl; sleep 0.5; shot @menu.png; key ENTER; sleep 0.4; shot @diff.png",
         "key ESC; sleep 0.4; key DOWN; key ENTER; sleep 0.4; shot @added.png",
         "key k+ctrl; sleep 0.4; shot @index.png; key ENTER; sleep 0.4; shot @cached.png",
-        "key ESC; sleep 0.4; key ESC; sleep 0.4; key F5; sleep 1.5; shot @run.png",
+        "key ESC; sleep 0.4; key ESC; sleep 0.4; key F5; wait VM exit 0; sleep 0.5; shot @run.png",
         "key ESC; sleep 0.5; key k+ctrl; sleep 0.4; key DOWN; key ENTER; sleep 0.4; shot @unstaged.png",
         r"serial czgit status --porcelain=v2\n; sleep 0.8",
         "key k+ctrl; sleep 0.3; key DOWN; key ENTER; sleep 0.5",
