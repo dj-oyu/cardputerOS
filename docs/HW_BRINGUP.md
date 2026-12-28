@@ -2912,4 +2912,6 @@ run 86 で見えた斜めの切れ目を減らすため、高さ 48 行以上の
 - 1 台目と違い、Linux の `/boot/firmware` は `/linux/` だけを指す（bind mount）。Linux のカーネル更新で CardputerOS の `kernel8.img` が上書きされるのを防ぐ。更新そのものは試していない。
 - 起動の確認: `reboot "0 tryboot"` で Linux（失敗したサービスなし、カメラと音声あり）、普通の再起動で CardputerOS（201 ms、カメラ、音声、RTC、USB コンソール）、`boot linux` で Linux、再起動で CardputerOS。
 - 2 台をつないだときは `czterm.py --port` で相手を指定する。指定しないと最初に見つかったほうにつながる。
-- 確認していないこと: 2 台目の WiFi、Bluetooth、スピーカーの音、キー。
+- 最初の配置ではホームにアバターが出なかった。`mkimage.py --release` だけでは `/layers` と `/zclaw` が入らないため。`examples/zclaw/image.py` の一覧の 77 ファイル（3.1 MB、33 秒）を USB で入れ、
+  `prepare-ui.batch`（PASS、94 秒）のあと再起動して表示された。手順と `mkmultiboot.sh`（`--cz-files`）に反映した。
+- 確認していないこと: 2 台目の WiFi での通信、Bluetooth、スピーカーの音、キー。
