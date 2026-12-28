@@ -1972,6 +1972,16 @@ static int v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
         .verts = g_quad, .count = 6u, .mode = CZ_V3D_PRIM_TRIANGLES, .w = (int)w, .h = (int)h, .out_rgb565 = p->out_rgb565,
         .store_ms = true, .fs_id = CZ_V3D_FS_USER, .uniforms = in, .num_uniforms = n,
     };
+    /* One clipped triangle avoids scheduling duplicate groups across the
+     * diagonal. Preserve the interpolated pixel coordinates exactly. */
+    if (target && !g_fs_user_lookups && g_fs_user_words >= 1024) {
+        g_quad[1].xs = (i16)(32u*w);
+        g_quad[1].r = (float)(2u*w);
+        g_quad[2] = g_quad[0];
+        g_quad[2].ys = (i16)(32u*h);
+        g_quad[2].g = (float)(2u*h);
+        f.count = 3;
+    }
     g_target = target;
     const int rc = v3d_submit(&f, stats_out);
     g_target = NULL;

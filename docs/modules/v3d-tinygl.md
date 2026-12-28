@@ -397,3 +397,17 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   is how the stall offsets above were measured.
 
 See the [V3D hardware profiler](v3d-profiler.md) for counter groups and measurement boundaries.
+
+### Fullscreen target geometry
+
+For texture-free user programs of at least 1024 QPU words rendered into a
+tiled target, the driver draws one triangle at (0,0), (2w,0), (0,2h).
+The original clip window bounds the draw. The two coordinate varyings
+scale with the vertices, so pixel centres retain their target coordinates.
+This avoids duplicate shading groups along the diagonal. The 1024-word
+threshold limits the change to expensive programs and is not a measured
+break-even point. Short shaders, texture reads, LCD output and built-in
+raytracers keep their existing geometry. The host GPU test checks the
+clip window and primitive count at 1023 and 1024 words. Hardware replay
+covers Spring River at 320 × 128. Other target sizes have not been
+compared pixel by pixel on hardware.
