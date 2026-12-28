@@ -59,6 +59,8 @@ impl Host for Page {
 const RESOLVE: i32 = 23;
 const CANVAS: i32 = 24; // from here to PICTURE: what may come with bytes, blood/canvas.blood
 const PICTURE: i32 = 29;
+const WEBGL: i32 = 113; // from here to WEBGL_LAST: lib/web/gl.c, the same
+const WEBGL_LAST: i32 = 118;
 const LOAD: i32 = 102;
 const FROM: i32 = 109;
 const NAME: i32 = 200; // s: the address that the next classic script sees imports from
@@ -338,7 +340,7 @@ fn bytes_function(rt: &mut Runtime) -> Option<Value> {
                     for (i, slot) in a.iter_mut().enumerate() {
                         *slot = call.arg(cx, i + 2).as_f64().unwrap_or(0.0) as i32;
                     }
-                    if !(CANVAS..=PICTURE).contains(&a[0]) {
+                    if !(CANVAS..=PICTURE).contains(&a[0]) && !(WEBGL..=WEBGL_LAST).contains(&a[0]) {
                         return Err(fail(cx));
                     }
                     let text = call.arg(cx, 6);

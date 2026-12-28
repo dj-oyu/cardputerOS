@@ -31,6 +31,8 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `font.c` | the kernel's bitmap fonts as TrueType files for the renderer |
 | `page.js` | `window`, `document`, events and timers, in JavaScript |
 | `canvas.js` | `CanvasRenderingContext2D`, `Path2D`, `ImageData`, and the pictures scripts load |
+| `webgl.js` | `WebGLRenderingContext`: names, objects and arguments of WebGL 1; collects commands for `gl.c` |
+| `gl.c` | runs those commands on the kernel's WebGL C API (`gui/webgl`) and puts the picture on the canvas |
 | `js.c` | the thread `webjs` (1 MB stack): all that `page.js` can call, the limits, and the news for the app |
 | `../oxide/page.rs` | the engine and its event loop |
 | `engine.c` | the thread `web` (2 MB stack) that runs the session, the `czweb_*` functions it calls, the view it leaves for the app |
@@ -68,7 +70,28 @@ Bytes (commands, pixels, PNG) pass through `native(6, ...)` in `page.rs`, everyt
 
 `surface.blood` is made to be exchanged. It draws on the CPU today; the V3D calls it needs instead are ordered under "Orders from the Web app" (B1-B10) in
 `docs/TINYGL_API_CANDIDATES.md` of the TinyGL branch. When they exist, the inside of that file changes and nothing else. The Web app gets no V3D, QPU
-or DMA code of its own. `getContext("webgl")` answers null until then.
+or DMA code of its own.
+
+**WebGL.** `getContext("webgl")` (and `"experimental-webgl"`; `"webgl2"` is null) works with the kernel's WebGL C API, [webgl.md](webgl.md). `webgl.js` collects
+commands in a list for each context, as `canvas.js` does, and `gl.c` checks and runs them on the thread `webjs`: at the end of a turn, when the list is full, or before
+a script asks for an answer. The finished picture is converted from RGB565 to RGBA and goes onto the canvas like `putImageData`.
+
+* The context is made at its first use, so a page can set the size of the canvas before. It draws into a picture of at most 320x170, whose width is a multiple of 8; the
+  canvas shows it stretched, `gl.viewport` and `gl.scissor` are converted, and scripts see the size they asked for. `gl_FragCoord` counts the pixels of the smaller picture.
+  A canvas that gets another size later keeps its picture's size and is only stretched.
+* The width: the V3D appears to store rows of whole 16 bytes. A target 150 pixels wide lost its picture and damaged the heap on the device (run 89), one of 152 does not.
+  `gl.c` therefore makes no other widths, answers `FRAMEBUFFER_UNSUPPORTED` for a texture or renderbuffer of another width and refuses to draw into it.
+* Colour is RGB565: `alpha` and `antialias` are reported false, whatever the page asks for.
+* Fast (V3D from the vertex to the pixel): the first `drawArrays` or `drawElements` of triangles after a full clear, with the whole canvas as viewport, up to 3072 vertices,
+  without culling, blending, scissor or stencil, with one texture whose two filters are equal. Attributes of 32 bytes a vertex are read in place. All else is one pass
+  for each triangle and much slower.
+* Not there: functions the C API does not have yet. They warn once in the log with the number of their order (C1-C11 in `docs/TINYGL_API_CANDIDATES.md` of the TinyGL branch),
+  set `INVALID_OPERATION` and do nothing else: cube maps, `copyTexImage2D`, `DEPTH_STENCIL`, `uniform2i` and the like, `uniformMatrix2fv`, most queries of state. No extensions.
+* Limits: 8 contexts a page, 8 MiB each, 4096 bytes a shader, 8 attributes, 2 textures in a draw.
+
+The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last turn ended. The turning cube of
+the test page (12 triangles, texture, light, depth, 150x110) takes 27.9 ms a frame on the device, about 36 a second: 3.4 ms of GL, 2.7 ms onto the canvas, the rest is
+the page's drawing and the timer.
 
 **Pictures of scripts.** `img.src` set by a script loads the file and fires `load` or `error`; an `<img>` of the page is loaded when a script draws it or asks for
 `naturalWidth`. `data:` addresses work too.
@@ -132,14 +155,14 @@ bitmap fonts, see "Fonts".
 leaving the page wait for its end. A server that does not answer also holds up Esc, for 12 s at most: `net/tls` looks for a cancel only when data
 comes. The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
 
-The scripts of a page start about 0.5 s after it is shown (device and QEMU). `page.js`, `canvas.js` and the files of node are compiled when the kernel is built.
+The scripts of a page start about 0.5 s after it is shown (device and QEMU). `page.js`, `canvas.js`, `webgl.js` and the files of node are compiled when the kernel is built.
 Scripts wait while `fetch()` or a module loads: one request at a time, GET and HEAD only, 4 MB an answer, at most 12 s for a silent server.
 `Response.body` is null and `Blob.stream()` fails, because there are no streams. A signal stops a request only before it starts.
 
 Shadow roots can be filled but are not drawn: the page shows the element's own content. `ResizeObserver` and `IntersectionObserver` report each
 element once, as in view.
 Canvases: 6 million pixels a page together, 16384 a side; a larger one stays empty. They are given back with the page or with `width = 0`, not by the
-garbage collector. Not there: `filter`, WebGL, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, video as a source, colour emoji, JPEG from `toBlob`. A
+garbage collector. Not there: `filter`, WebGL 2, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, video as a source, colour emoji, JPEG from `toBlob`. A
 pattern shows its canvas as it is when it is used, not as it was. `document.fonts` is always ready and empty. What scripts do not find: `WebAssembly`, `ReadableStream`, `WebSocket`, `Worker`,
 `indexedDB`, `Intl`, `DOMParser`, `Range`, `TreeWalker`, `import.meta.resolve`, CSS modules, `modulepreload`, POST, keyboard events,
 `document.write`, `history`, cookies. `localStorage` lasts as long as the page, `children` and `childNodes` are copies, `matchMedia` never matches,
@@ -154,7 +177,7 @@ the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang
 look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` build:
 `browse`, `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
-server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 46 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
 
 Seen in QEMU on a PC, 2026-12-28; the time is from the fetched page to its boxes, with its style sheets fetched:
 

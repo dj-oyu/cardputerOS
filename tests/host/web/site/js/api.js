@@ -102,7 +102,7 @@ const inner = document.createElement("div").attachShadow({mode: "open"}); inner.
 is("shadow root", [inner.host.shadowRoot === inner, inner.querySelector("b").textContent, inner instanceof ShadowRoot], [true, "b", true]);
 const tagged = Symbol("s"); box.style[tagged] = 1;
 is("style with a symbol, baseURI, base64", [box.style[tagged], box.baseURI === document.baseURI, btoa("\xffa"), atob("/2E=")], [1, true, "/2E=", "\xffa"]);
-is("canvas", [typeof document.createElement("canvas").getContext("2d").fillRect, document.createElement("canvas").getContext("webgl")], ["function", null]);
+is("canvas", [typeof document.createElement("canvas").getContext("2d").fillRect, document.createElement("canvas").getContext("webgl") instanceof WebGLRenderingContext, document.createElement("canvas").getContext("webgl2")], ["function", true, null]);
 is("document.fonts", [document.fonts.status, typeof document.fonts.ready.then, document.fonts.check("12px serif")], ["loaded", "function", true]);
 let port = ""; const pipe = new MessageChannel(); pipe.port1.onmessage = e => { port += e.data.a; }; pipe.port2.postMessage({a: 7});
 is("events", [new KeyboardEvent("keydown", {key: "a"}).key, new ErrorEvent("x") instanceof Event, KeyboardEvent.name], ["a", true, "KeyboardEvent"]);

@@ -92,7 +92,18 @@ void web_engine_limit(size_t bytes);      /* how many it may */
 u32  web_engine_longest_us(void);         /* the longest it kept the CPU since the last call */
 void web_engine_ran(void);                /* the thread starts to compute */
 
+/* ---- gl.c: getContext("webgl") of the page's canvases, on the scripts' thread ---- */
+typedef struct { const char *text; size_t len; double number; i32 kind; } web_reply_t;    /* as in page.rs */
+enum { WEB_NUMBER = 0, WEB_TEXT, WEB_NOTHING };
+enum { WEB_GL_NEW = 113, WEB_GL_RUN, WEB_GL_DATA, WEB_GL_ASK, WEB_GL_READ, WEB_GL_SHOW };     /* as in webgl.js and page.rs */
+void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
+void web_gl_shown(void);         /* the app takes the picture: the next frame starts empty */
+void web_gl_end(void);           /* the page goes: all contexts too */
+
 /* ---- js.c: the scripts of the page shown ---- */
+/* What page.rs calls; gl.c puts its pictures on the page this way. */
+void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
+int  web_js_poll(void);          /* yields if it is time; 1: stop */
 enum { WEB_NEWS_PAGE = 1, WEB_NEWS_CANVAS = 2 };
 typedef struct { int id, x, y; } web_click_t;      /* id: of a web_link_t, or -1 for the place on the screen */
 enum { WEB_JS_SLOW = 1, WEB_JS_PAGE, WEB_JS_FAILED, WEB_JS_BLANK /* they failed and emptied it */ };

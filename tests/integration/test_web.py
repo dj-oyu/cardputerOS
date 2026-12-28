@@ -436,6 +436,25 @@ def web_canvas(ctx):
         other.shutdown()
 
 
+@test("webgl", "web")
+def web_webgl(ctx):
+    """WebGL (tests/host/web/site/js/webgl.js reads back what it draws): state, errors, shaders, depth, blending, textures, targets, a canvas
+    larger than the C API's target; a cube turns; leaving the page while it turns gives the contexts back."""
+    _scripts(ctx)
+    with _Browser(ctx, "web-webgl") as b:
+        m0 = b.g.mark()
+        m = b.open("/webgl.html", r"webgl: (\d+) good, (\d+) bad|scripts end", 60)
+        check(m.group(1) and m.group(2) == "0", b.g.since(m0)[-2500:])
+        m2 = b.g.wait(r"cube: 40 frames, ([\d.]+) ms each, ([\d.]+) ms of script, middle (\d+),(\d+),(\d+),255, error 0", 90)
+        check(sum(int(m2.group(i)) for i in (3, 4, 5)) > 70, f"no cube: {m2.group(0)}")
+        time.sleep(0.5)
+        b.shot("cube")
+        b.open("/second.html")
+        b.g.wait(r"webgl: 152x110 for 150x110, 4\d frames", 20)
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+        return f"{m.group(1)} checks inside the page, a frame of the cube {m2.group(1)} ms"
+
+
 @test("modules", "web")
 def web_modules(ctx):
     """import and export, import maps, import(), top level await, JSON, the order of scripts, and what fails

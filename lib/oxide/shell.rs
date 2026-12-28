@@ -99,7 +99,7 @@ fn builtin(rt: &mut Runtime, (src, name): Builtin) -> Result<Value, i32> {
 #[cfg(feature = "web")]
 pub(crate) fn page_scripts(rt: &mut Runtime) -> Result<alloc::vec::Vec<Handle>, alloc::string::String> {
     let mut all = alloc::vec::Vec::new();
-    for image in [WEB_PAGE, URL, TEXT_CODECS, WEB_CRYPTO, WEB_EVENTS, WEB_FETCH, WEB_CANVAS] {
+    for image in [WEB_PAGE, URL, TEXT_CODECS, WEB_CRYPTO, WEB_EVENTS, WEB_FETCH, WEB_CANVAS, WEB_GL] {
         #[cfg(feature = "static-builtins")]
         let f = rt.load_static_image(image).map_err(|e| alloc::format!("{e}"))?;
         #[cfg(not(feature = "static-builtins"))]

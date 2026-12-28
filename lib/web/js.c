@@ -20,8 +20,8 @@ int oxide_page_run(size_t budget);        /* lib/oxide/shell.c */
 const u8 *web_js_body(size_t *n);         /* for page.rs */
 void web_js_body_done(void);
 
-typedef struct { const char *text; size_t len; double number; i32 kind; } reply_t;    /* as in page.rs */
-enum { NUMBER = 0, TEXT, NOTHING };
+typedef web_reply_t reply_t;
+enum { NUMBER = WEB_NUMBER, TEXT = WEB_TEXT, NOTHING = WEB_NOTHING };
 
 static struct {
     bool running;
@@ -70,6 +70,7 @@ static void work(void *arg)
     J.t0 = cz_time_us();
     u64 t = J.t0;
     int rc = oxide_page_run(mb << 20);
+    web_gl_end();
     if (rc && !J.halt && !J.stop)
         give_up(WEB_JS_FAILED);
     CZ_LOGI("web", "scripts end: %s, %u page operations, %u ns each, %u ms", J.halt ? "stopped" : "closed",
@@ -142,8 +143,10 @@ void web_js_look(web_js_news_t *n, int top)
     J.changed = 0;
     J.want_top = -1;
     J.go[0] = J.say[0] = 0;
-    if (n->changed)
+    if (n->changed) {
+        web_gl_shown();
         cz_sem_post(&J.wake);
+    }
 }
 
 /* ---- called by page.rs, on the scripts' thread ---- */
@@ -318,6 +321,11 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     case 110: load_data(a[0], s, sn, t, tn, out); return;
     case 111: give_up(WEB_JS_BLANK); return;
     case 112: load_picture((u32)a[0], s, sn, out); return;
+    case WEB_GL_NEW: case WEB_GL_RUN: case WEB_GL_DATA: case WEB_GL_ASK: case WEB_GL_READ: case WEB_GL_SHOW:
+        out->number = -1;
+        if (!J.halt && !J.stop)
+            web_gl_call(op, a, s, sn, t, tn, out);
+        return;
     }
     out->number = -1;
     if (op < 0 || op > WEB_DOM_LAST || J.halt || J.stop)
