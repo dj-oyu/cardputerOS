@@ -27,6 +27,7 @@ typedef struct {
     size_t pack_len;
     bool clone;                 /* add the remote and a branch for refs[0] */
     int commits, hidden;        /* out */
+    char upstream[48];          /* out of STATE: the remote that branch follows */
     /* PACK, PUSHED */
     bool force, accepted, delete, track;    /* track: push -u */
     char ident[200];            /* "Name <mail>" */

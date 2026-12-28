@@ -268,10 +268,13 @@ is in the same menu and on the first screen of an empty card. Esc stops a transf
   access token on GitHub (a fine-grained one for the single repository, with Contents: Read and write) and
   enter it with `git auth github.com`, or in the app when it asks. It is kept as plain text in
   `/sd/system/git-credentials`: whoever has the card can read it, so give it few rights and an expiry
-  date. `git auth` lists the hosts, `git auth --remove HOST` deletes one.
+  date. `git auth help` shows both ways, `git auth` lists the hosts and the key, `git auth --remove HOST` deletes one.
   A saved token goes before the key for https addresses.
 * **History.** A clone takes the default branch and its last 50 commits. `-b BRANCH`, `--depth N` and `--full`
   change that. One transfer holds up to 64 MiB. All repositories share the eight branches of the card.
+* **Several clones** share one store, so only the first one's remote is called `origin`; the others have the name of
+  their folder (`git remote -v`). Plain `git pull` and `git push` pick the right one. `git push origin` from another
+  clone is refused.
 * **An existing local history** goes to an empty repository with `git remote add origin URL` and `git push`.
 * **Files that are not shown.** Files over 256 KiB, submodules, and names that the card cannot hold are listed
   when you fetch, are not in the worktree, and stay as they are when you push. Symbolic links appear as text files.

@@ -1203,6 +1203,7 @@ static int state(ctx_t *c)
         if (*job->branch && (text(query(db, "SELECT remote FROM git_upstream WHERE branch=%Q", job->branch), up, sizeof up) < 0 ||
                              text(query(db, "SELECT ref FROM git_upstream WHERE branch=%Q", job->branch), ref, sizeof ref) < 0))
             return -1;
+        strcpy(job->upstream, up);
         if (!*job->remote)
             strcpy(job->remote, up);
         if (!*job->remote &&

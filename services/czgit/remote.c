@@ -344,12 +344,44 @@ static bool have_key(void)
     return !cz_ssh_pubkey(NULL, line, sizeof line);
 }
 
+static int count_entry(void *arg, const char *origin, const char *user, const char *token, const char *line)
+{
+    (void)origin; (void)user; (void)token; (void)line;
+    ++*(int *)arg;
+    return 0;
+}
+
+static int auth_help(cz_tty_t *tty)
+{
+    cz_tty_puts(tty,
+        "Reading public repositories needs no login. For a push or a\n"
+        "private repository, use one of these:\n\n"
+        "SSH key (nothing secret to type)\n"
+        "  1. git auth --ssh   makes the key and shows its public line\n"
+        "  2. Add that line on GitHub: github.com/settings/ssh/new,\n"
+        "     or for one repository: Settings > Deploy keys\n"
+        "     (with write access for a push)\n"
+        "  The line is also in " SSH_KEY ".pub\n\n"
+        "Token\n"
+        "  git auth github.com           asks for it and saves it\n"
+        "  git auth --remove github.com  deletes it\n\n"
+        "git auth lists what is set up.\n");
+    return 0;
+}
+
 static int auth(cz_tty_t *tty, const char *cwd, int argc, char **argv)
 {
     if (argc == 3 && !strcmp(argv[2], "--ssh"))
         return auth_ssh(tty);
+    if (argc == 3 && (!strcmp(argv[2], "help") || !strcmp(argv[2], "--help") || !strcmp(argv[2], "-h")))
+        return auth_help(tty);
     if (argc == 2) {
+        int found = 0;
+        entries(count_entry, &found);
+        if (!found && !have_key())
+            return auth_help(tty);
         entries(print_entry, tty);
+        if (have_key()) cz_tty_puts(tty, "SSH key " SSH_KEY " (git auth --ssh shows it)\n");
         return 0;
     }
     if (argc == 4 && !strcmp(argv[2], "--remove")) {
@@ -523,6 +555,7 @@ static int ssh_request(session_t *s, const char *service, const buf_t *body, con
     else {
         rc = ssh_send(s, body->data, body->len, false);
         if (!rc && more_len) rc = ssh_send(s, more, more_len, true);
+        if (!rc && !strcmp(service, "git-receive-pack")) cz_ssh_client_send_eof(s->ssh);
         end_progress(s);
     }
     u8 *buf = rc ? NULL : malloc(32768);
@@ -1223,8 +1256,13 @@ static int push(cz_tty_t *tty, const char *cwd, int argc, char **argv)
         if (!tag) strcpy(src, w->tip.name);
     }
     if (!tag && !delete) strcpy(job->branch, src);
+    else if (!read_tip(NULL, cwd, &w->out, &w->tip, w->oid)) strcpy(job->branch, w->tip.name);
     job->kind = CZGIT_JOB_STATE;
     if (run_job(job, &w->out, s)) return finish(w, -1);
+    /* All repositories share one store: "origin" may be another one than where this branch comes from. */
+    if (!force && !strcmp(remote, "origin") && *job->upstream && strcmp(job->upstream, "origin"))
+        return finish(w, fail(s, "origin is another repository; this branch follows %s: git push %s ... (or --force)",
+                              job->upstream, job->upstream));
     char ref[200];
     if (delete || *dst || tag || !*job->ref) {
         const char *to = *dst ? dst : src;
@@ -1291,6 +1329,7 @@ static int ls_remote(cz_tty_t *tty, const char *cwd, int argc, char **argv)
     if (!rc && (argc < 3 || !strchr(argv[2], '/'))) {
         w->job.kind = CZGIT_JOB_STATE;
         if (argc == 3) snprintf(w->job.remote, sizeof w->job.remote, "%.47s", argv[2]);
+        else if (!read_tip(NULL, cwd, &w->out, &w->tip, w->oid)) strcpy(w->job.branch, w->tip.name);
         rc = run_job(&w->job, &w->out, s);
         strcpy(s->base, w->job.url);
     } else if (!rc && czgit_remote_url(argv[2], s->base, sizeof s->base))

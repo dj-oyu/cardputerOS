@@ -45,7 +45,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | 音楽再生 | MP3 / FLAC / ALAC / WAV / Ogg Vorbis / Opus / AAC（M4A）。サンプリング周波数が違う曲の間もギャップレスで、ほかのアプリの音も混ぜて鳴らします。`.m3u` プレイリスト、カバーアート（ファイルに埋め込んだもの、またはフォルダーの `cover.jpg`）、シャッフル、リピート、スペクトラム表示。画面を消しても再生を続けます | ✅ WAV・MP3・Opus・AAC とカバーアート（音切れなし、600 MHz で CPU の 1〜4%）。ALAC、周波数をまたぐギャップレス、ミキサーはまだエミュレータのみ |
 | WiFi | スキャン、WPA2 / WPA3 接続、DHCP・DNS・NTP・ping、IPv4 と IPv6（SLAAC・RDNSS。IPv6 の着信はローカルネットワークからのみ）。保存したネットワークには起動から約 7〜8 秒で自動接続。`cardputer.local` の名前で見つかります（mDNS） | ✅（IPv6 はアドレス取得、DNS、ping、HTTPS） |
 | HTTPS | TLS 1.3 と 1.2。カードにある Mozilla のルート証明書の一覧で証明書を確かめます。`wget`・`curl`（各種メソッド、送信データ、gzip/deflate、接続の使い回し）・`tls` | ✅ TLS 1.2、WiFi で約 700 KiB/s、TLS 1.3 は外部サーバーとの接続を確認 |
-| そのほかのアプリ | できることを試せる Tour、czgit（カード上の Git。GitHub との clone・pull・push に対応）、Shader Lab は内蔵、Bambuddy（3D プリンター）、CHIMERA（しゃべって歌う声のシミュレーション。頭の断面図つき）、V3D 3D Bench はカードの ELF アプリです | V3D 3D Bench と Bambuddy は ELF アプリとしては未確認、CHIMERA と czgit のリモート操作は実機で未確認 |
+| そのほかのアプリ | できることを試せる Tour、czgit（カード上の Git。GitHub との clone・pull・push に対応）、Shader Lab は内蔵、Bambuddy（3D プリンター）、CHIMERA（しゃべって歌う声のシミュレーション。頭の断面図つき）、V3D 3D Bench はカードの ELF アプリです | V3D 3D Bench と Bambuddy は ELF アプリとしては未確認、CHIMERA は実機で未確認 |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
 | [ZClaw構成](examples/zclaw/README.md) | 2ペインのホーム、SKKでソラと日本語会話、zcode・czgit連携。ソラが端末上でTinyGLのスケッチを書き、実行して直す | QEMU |

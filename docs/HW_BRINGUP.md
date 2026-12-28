@@ -2795,3 +2795,30 @@ B 033010d1347d154e のリンク入力を使い、電源管理モジュールだ�
 - 最終の agent.mjs は task 4 で負の個数を追加し -240 の RED を確認後、最小修正で3件成功。task 5 では「単価がマイナスのときも、合計金額として0を返すようにして。」だけでテストから編集。-15 の RED 後に a>=0 を追加して4件成功。シェル再実行でも4件成功（3.4秒）。task 5 の RED 直後の入力3291中3114、GREEN直後3473中3399トークンを再利用。入力全体を送る chat/completions のサーバー側計測。
 - A に復帰。B 033010d1347d154e を復元。A、B、共通 probe.bin の SHA-256 が元と一致。czgit fsck 成功。SD の試験ファイルと一時鍵を削除し、推論を停止した。
 - CLI 回帰試験は python3 tests/integration/oxide_test_runner.py -B <build> 。実機の後に型宣言へ裸の test モジュール名の別名も追加。
+
+### run 86（2026-12-28）czgit のリモート：GitHub との clone・pull・push
+
+2 台目の実機（電池 100 %、外部給電、WiFi 2.4 GHz）。ビルドは `--oxide -D CZ_ZCODE -D CZ_CZGITFS -D CZ_ZCLAW -D CZ_IME_SKK`。
+A/B の更新を 4 回（a506ae5e8baa859a、62b7c2ea6fd01632、b971a27163b0d6da、ba62d265417bee54）行い、最後の版を残した。
+相手は公開リポジトリ 2 つと、試験用に作った非公開リポジトリ（書き込み可の deploy key）。
+
+| 操作 | 結果 |
+|---|---|
+| HTTPS で `octocat/Hello-World` を clone | 1.0 s |
+| HTTPS で `micropython-lib` を `--depth 5` で clone（約 600 KiB） | 28.6 s（大半は保存） |
+| その後の `git fsck` | OK、40.7 s |
+| SSH の 22 番と 443 番（ssh.github.com） | ホスト鍵は組み込みの指紋と一致。未登録の鍵は拒否される |
+| 非公開リポジトリの clone（HTTPS で断られて SSH に切り替え） | 2.9 s |
+| push（1 KiB / 16 KiB / 85 KiB） | 3.5 s / 3.9 s / 4.9 s |
+| GitHub 側の編集の後の push | 「git pull first」で拒否。pull でマージし、push できた |
+| ブランチの作成と削除、czgit アプリの一覧 | OK |
+| 通信後の待機 | アイドル 99.8 % |
+
+- **直した問題 1（OS 全体）:** 2 KiB の push が毎回止まった。この回線の IPv4 の経路 MTU は 1460 で、1500 バイトの
+  パケットは届かない。lwIP は経路 MTU を調べず、同じ長さで再送し続ける。LAN の外への IPv4 TCP は送信を 1400 バイトの
+  パケットに抑えた（net/core/net_sock.c）。1 セグメントに収まる送信だけだったこれまでの試験では現れない。
+- **直した問題 2:** 2 つ目以降の clone では、リモート名は `origin` ではなくフォルダ名になる。そこで `git push origin` と打つと
+  最初のリポジトリへ送ろうとした（権限がなく拒否された）。いまは送る前に断る。引数なしの `git ls-remote` も、
+  いまのブランチのリモートを見る。
+- PC で clone し直し、`git fsck --strict` で確認した。
+- 未確認: GitHub でのトークン認証、数 MB の転送、転送の途中での中止、アプリの画面からの送受信（エミュレータでは確認済み）。

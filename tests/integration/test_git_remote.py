@@ -321,6 +321,11 @@ def git_auth(ctx):
         t.sh(f"git clone --depth 1 {t.url}/pub.git two", want="1 commits")
         t.sh(f"cd {root}two")
         t.sh("cat n.txt", want="other 2")
+        t.sh("git ls-remote", want=_git("rev-parse", "main", cwd=pub))
+        for push in ("origin HEAD:x", "--delete origin main"):
+            t.sh(f"git push {push}", rc=1, want="origin is another repository")
+        t.sh("git push two HEAD:x", want="-> x")
+        t.sh("git push --delete two x", want="Deleted x")
         t.sh("echo two > two.txt")
         t.sh("git add two.txt")
         t.sh("git commit -m Two")
@@ -380,12 +385,15 @@ def git_ssh(ctx):
         _git("push", "-q", cwd=host)
         url = f"ssh://{getpass.getuser()}@10.0.2.2:{port}{bare}"
 
+        t.sh("git auth", want="settings/ssh/new")
+        t.sh("git auth help", want="git auth --remove")
         t.g.cmd(f"git ls-remote {url}", expect="right key")
         t.g.cmd("no", expect="not accepted")
         t.g.cmd(f"git ls-remote {url}", expect="right key")
         t.g.cmd("yes", expect="git auth --ssh")
         key = re.search(r"ssh-ed25519 \S+", t.sh("git auth --ssh", want="Deploy keys")).group(0)
         check(key in t.sh("git auth --ssh"), "the key changed")
+        t.sh("git auth", want="SSH key /sd/system/ssh/id_ed25519")
         with open(os.path.join(t.root, "keys"), "w") as f:
             f.write(key + "\n")
         t.sh(f"git ls-remote {url}", want="refs/heads/main (default)")
@@ -401,9 +409,14 @@ def git_ssh(ctx):
         t.sh("git commit -m Two")
         t.sh("git push", want="main -> main", timeout=90)
         t.sh("git push", want="Everything up to date")
+        t.sh("echo -n > empty.txt")
+        t.sh("ls -l", want="empty.txt")
+        t.sh("git add empty.txt")
+        t.sh("git commit -m Two")
+        t.sh("git push", want="main -> main", timeout=90)
         _git("fsck", "--strict", cwd=bare)
         check(_git("log", "-1", "--format=%an %s", "main", cwd=bare) == "Emu Two", "push")
-        check(_git("ls-tree", "--name-only", "main", cwd=bare).count("\n") == 10, "files")
+        check(_git("ls-tree", "--name-only", "main", cwd=bare).count("\n") == 11, "files")
         _git("pull", "-q", cwd=host)
         with open(os.path.join(host, "c.txt"), "w") as f:
             f.write("three\n")
