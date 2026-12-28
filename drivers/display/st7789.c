@@ -18,20 +18,27 @@
  *    the caller's rectangle against it and only sends what really changed
  *    (up to MAX_BANDS row bands, narrowed to the changed columns); a flush
  *    that changes nothing sends nothing.
- *  - changed pixels are packed into a DMA-safe `staging` buffer, byte-swapped
- *    to the panel's big-endian RGB565 on the way (the RAMCTRL little-endian
- *    mode is documented for the 8/9-bit parallel bus only; build with
- *    -DST7789_RAM_LITTLE_ENDIAN=1 to try it on the serial bus).
+ *  - 2D DMA reads the changed rectangles where they are, in the shadow.  The
+ *    pixels stay little-endian in memory and the panel swaps them (RAMCTRL
+ *    ENDIAN: documented for the 8/9-bit parallel bus only, works on the
+ *    serial one).  DMA moves 4 bytes at a time, so windows start and end on
+ *    even columns.
  *  - the "lcd" worker thread sends CASET/RASET/RAMWR (polled, 11 bytes at
  *    <= 10 MHz like every command) and then the pixels with SPI DMA at full
  *    speed, sleeping on a semaphore meanwhile so the CPU can WFI.  A DMA that
  *    fails is detected and the band resent polled (see DMA_LATE_MS).
- *    flush() returns once the pixels are staged; the next flush waits for
- *    the previous transfer (one staging buffer).
- *  - show() sends a whole picture from the caller's memory instead: no shadow,
- *    no staging, no byte swap.  The panel swaps (RAMCTRL ENDIAN), switched for
- *    each job, so commands, flushes and DMA chains find the order they expect.
+ *    flush() returns once the shadow is up to date; the next flush waits for
+ *    the previous transfer before it writes the shadow.
+ *  - a tall band goes out in upright strips, from the right edge to the left:
+ *    the panel refreshes column by column that way (its 320 gate lines are our
+ *    columns).  Row by row, the refresh crossed a new picture as a slanted
+ *    line; strips keep ahead of it most of the time (there is no TE signal).
+ *    The IRQ at the end of a strip sends the next window, so a thread that
+ *    computes cannot hold the picture up.
+ *  - show() sends a whole picture from the caller's memory in the same way.
  *    The shadow is then not what the panel shows: the next flush sends all.
+ *  - DMA chains (raw mode) send big-endian pixels: raw_begin switches the
+ *    panel, the next job switches it back.
  *  - while the panel sleeps, flushes only update the shadow and remember the
  *    dirty rectangles; they are written after SLPOUT and before DISPON, so a
  *    wake never shows stale or garbage content.
@@ -66,23 +73,16 @@
 #ifndef ST7789_CMD_HZ
 #define ST7789_CMD_HZ 10000000
 #endif
-#ifndef ST7789_RAM_LITTLE_ENDIAN
-#define ST7789_RAM_LITTLE_ENDIAN 0
-#endif
 /* Settle time after SLPOUT before DISPON on wake (datasheet: 5 ms before the
  * next command, 120 ms before SLPIN; the vendor driver waits 120 ms). */
 #ifndef ST7789_WAKE_MS
 #define ST7789_WAKE_MS 120
 #endif
 #define ST7789_SLEEP_GAP_MS 120   /* min. SLPIN <-> SLPOUT distance (datasheet) */
-/* One cz_spi_write_dma per band: the soc driver splits long transfers into
- * DLEN-sized DMA chunks itself and keeps CS low across them, so a single
- * call means a single completion wakeup.  The cap only bounds a call. */
-#define DMA_CHUNK       (W * H * 2u)
 #define MAX_BANDS       8
 #define SPLIT_GAP_BYTES 384       /* split a band when the unchanged rows in    */
                                   /* between would cost more than this to resend */
-#define STAGING_BYTES   (W * H * 2 + MAX_BANDS * 64)
+#define STRIP_MIN_H     48        /* lower bands are out too fast to matter     */
 #define DMA_TIMEOUT_MS  500
 /* SPI DMA has never run on the real board.  A transfer that does not complete
  * (no callback within DMA_TIMEOUT_MS -> cz_spi_abort) or completes far too
@@ -118,9 +118,6 @@ static const u8 panel_config[] = {
     ST_PWCTRL1,   2, 0xA4, 0xA1,
     ST_PVGAMCTRL, 14, 0xD0, 0x05, 0x0A, 0x09, 0x08, 0x05, 0x2E, 0x44, 0x45, 0x0F, 0x17, 0x16, 0x2B, 0x33,
     ST_NVGAMCTRL, 14, 0xD0, 0x05, 0x0A, 0x09, 0x08, 0x05, 0x2E, 0x43, 0x45, 0x0F, 0x16, 0x16, 0x2B, 0x33,
-#if ST7789_RAM_LITTLE_ENDIAN
-    ST_RAMCTRL,   2, 0x00, 0xF8,                    /* ENDIAN = 1 (LSB first) */
-#endif
     ST_INVON,     0,                                /* IPS panel: inverted */
 };
 
@@ -128,7 +125,7 @@ enum { ST_INIT = 0, ST_ON = 1, ST_OFF = 2 };
 
 typedef struct {
     i16 x0, y0, x1, y1;   /* [x0,x1) x [y0,y1) */
-    u32 off;              /* byte offset in staging */
+    i16 strip;            /* 0: row by row; else in strips this wide, < 0: from the left */
 } band_t;
 
 /* SPI mode 0 (the overlay sets neither spi-cpol nor spi-cpha), CE0 = GPIO8. */
@@ -137,16 +134,17 @@ static const cz_spi_cfg_t spi_cmd_cfg = {
     .hz = ST7789_CMD_HZ < ST7789_SPI_HZ ? ST7789_CMD_HZ : ST7789_SPI_HZ, .mode = 0, .cs = CZ_LCD_SPI_CS };
 
 static u16 *shadow;                 /* what the panel RAM shows (native u16) */
-static u8  *staging;                /* DMA-safe, panel byte order            */
 static volatile int state = ST_INIT;
 static bool want_on = true;
 static bool panel_lit;              /* DISPON done and not going to sleep    */
-static volatile bool busy;          /* staging owned by a queued/running job */
+static volatile bool busy;          /* a job is queued or running            */
 static band_t job[MAX_BANDS];
 static int job_n;
-static const u8 *job_px;            /* show(): the picture, not in staging   */
-static bool little = ST7789_RAM_LITTLE_ENDIAN;  /* the panel's RAMCTRL now   */
+static const u16 *job_px;           /* show(): the picture; NULL: the shadow */
+static bool little;                 /* the panel's RAMCTRL now               */
 static u32 shows;
+static int strip_px = 16;           /* `lcd strips` */
+static volatile bool sending;       /* DMA reads the shadow: do not write it */
 static bool shown;                  /* the panel has a show()'s picture      */
 static cz_rect_t pending[MAX_BANDS];/* changed while the panel slept         */
 static int npending;
@@ -174,11 +172,36 @@ static void sleep_until(u64 t_ms)
         cz_sleep_ms((u32)(t_ms - now + 1));
 }
 
+static size_t band_bytes(const band_t *b) { return (size_t)(b->x1 - b->x0) * (b->y1 - b->y0) * 2; }
+
 static bool clip(const cz_rect_t *r, cz_rect_t *c)
 {
     c->x0 = CZ_CLAMP(r->x0, 0, W); c->x1 = CZ_CLAMP(r->x1, 0, W);
     c->y0 = CZ_CLAMP(r->y0, 0, H); c->y1 = CZ_CLAMP(r->y1, 0, H);
     return c->x0 < c->x1 && c->y0 < c->y1;
+}
+
+/* ---- strips ---- */
+static int iabs(int v) { return v < 0 ? -v : v; }
+
+static int strip_count(const band_t *b)
+{
+    int w = iabs(b->strip);
+    return w ? (b->x1 - b->x0 + w - 1) / w : 1;
+}
+
+/* Strip i of a band, in the order of sending. */
+static band_t strip_of(const band_t *b, int i)
+{
+    band_t s = *b;
+    if (b->strip > 0) {
+        s.x1 = (i16)(b->x1 - i * b->strip);
+        s.x0 = (i16)CZ_MAX(b->x0, s.x1 - b->strip);
+    } else if (b->strip < 0) {
+        s.x0 = (i16)(b->x0 - i * b->strip);
+        s.x1 = (i16)CZ_MIN(b->x1, s.x0 - b->strip);
+    }
+    return s;
 }
 
 /* ---- bus ------------------------------------------------------------------- */
@@ -244,6 +267,34 @@ static void set_little(bool on)
     little = on;
 }
 
+/* The strips of the running transfer; cz_spi_write_dma_parts asks for them in the IRQ. */
+static struct { const band_t *b; int i, n; } strips;
+
+/* Where the pixels of a strip are. */
+static cz_spi_part_t part_of(const band_t *s)
+{
+    const u16 *px = job_px ? job_px : shadow;
+    return (cz_spi_part_t){ px + s->y0 * W + s->x0, (u32)(s->x1 - s->x0) * 2, (u32)(s->y1 - s->y0), W * 2 };
+}
+
+static bool next_strip(void *arg, cz_spi_part_t *part)
+{
+    if (++strips.i >= strips.n)
+        return false;
+    const band_t s = strip_of(strips.b, strips.i);
+    unsigned xs = s.x0 + X_OFF, xe = s.x1 - 1 + X_OFF;
+    const u8 caset = ST_CASET, ramwr = ST_RAMWR, ca[4] = { (u8)(xs >> 8), (u8)xs, (u8)(xe >> 8), (u8)xe };
+    dc(false);
+    cz_spi_part_cmd(spi_cmd_cfg.hz, &caset, 1);
+    dc(true);
+    cz_spi_part_cmd(spi_cmd_cfg.hz, ca, 4);
+    dc(false);
+    cz_spi_part_cmd(spi_cmd_cfg.hz, &ramwr, 1);
+    dc(true);
+    *part = part_of(&s);
+    return true;
+}
+
 static void dma_done(void *arg) { cz_sem_post(&dma_sem); }
 
 static void dma_failed(const char *why, size_t n)
@@ -260,93 +311,39 @@ static void dma_failed(const char *why, size_t n)
  * Should CS toggle between calls, the ST7789 keeps writing until the next
  * command.  Returns false if a DMA transfer failed: the panel got an unknown
  * part of the band, the caller must send the window again. */
-static bool send_pixels(const u8 *p, size_t len)
+static bool wait_dma(size_t n)
 {
-    dc(true);
-    while (len) {
-        size_t n = CZ_MIN(len, (size_t)DMA_CHUNK);
-        int r = -CZ_ENOSYS;
-        if (dma_ok) {
-            while (cz_sem_wait(&dma_sem, 0) == 0)   /* drop a stale completion */
-                ;
-            r = cz_spi_write_dma(&spi_cfg, p, n, dma_done, NULL);
-        }
-        if (r == 0) {
-            stats.dma_chunks++;
-            u64 t0 = cz_time_us();
-            u64 wire_us = (u64)n * 8 * 1000000u / CZ_MAX(cz_spi_actual_hz(spi_cfg.hz), 1u);
-            if (cz_sem_wait(&dma_sem, DMA_TIMEOUT_MS + (int)(wire_us / 1000)) < 0) {
-                cz_spi_abort();                     /* stop it, free the bus */
-                dma_failed("timeout", n);
-                return false;
-            }
-            if (cz_time_us() - t0 > wire_us + DMA_LATE_MS * 1000u) {
-                dma_failed("completed too late (aborted by the soc watchdog?)", n);
-                return false;
-            }
-            dma_fails = 0;
-        } else {
-            if (dma_ok && r == -CZ_ENOSYS) {
-                dma_ok = false;
-                CZ_LOGW(TAG, "no SPI DMA, using polled transfers");
-            } else if (dma_ok) {
-                dma_failed("start failed", n);
-            }
-            spi_tx(p, n);
-        }
-        p += n;
-        len -= n;
+    stats.dma_chunks++;
+    u64 t0 = cz_time_us();
+    u64 wire_us = (u64)n * 8 * 1000000u / CZ_MAX(cz_spi_actual_hz(spi_cfg.hz), 1u);
+    if (cz_sem_wait(&dma_sem, DMA_TIMEOUT_MS + (int)(wire_us / 1000)) < 0) {
+        cz_spi_abort();                     /* stop it, free the bus */
+        dma_failed("timeout", n);
+        return false;
     }
+    if (cz_time_us() - t0 > wire_us + DMA_LATE_MS * 1000u) {
+        dma_failed("completed too late (aborted by the soc watchdog?)", n);
+        return false;
+    }
+    dma_fails = 0;
     return true;
 }
 
-/* ---- pixel staging ---------------------------------------------------------- */
-static void stage_row(u8 *dst, const u16 *src, int n)
+/* ---- changes ---------------------------------------------------------------- */
+static void set_strips(band_t *b)
 {
-#if ST7789_RAM_LITTLE_ENDIAN
-    memcpy(dst, src, (size_t)n * 2);
-#else
-    int i = 0;
-    for (; i + 4 <= n; i += 4, dst += 8) {   /* 4 pixels at a time (rev16) */
-        u64 v;
-        memcpy(&v, src + i, 8);
-        v = ((v & 0x00FF00FF00FF00FFull) << 8) | ((v >> 8) & 0x00FF00FF00FF00FFull);
-        memcpy(dst, &v, 8);
-    }
-    for (; i < n; i++, dst += 2) {
-        u16 v = (u16)((src[i] << 8) | (src[i] >> 8));
-        memcpy(dst, &v, 2);
-    }
-#endif
+    bool tall = panel_lit && b->y1 - b->y0 >= STRIP_MIN_H && b->x1 - b->x0 > 2 * iabs(strip_px);
+    b->strip = (i16)(tall ? strip_px : 0);
 }
 
-static size_t band_bytes(const band_t *b) { return (size_t)(b->x1 - b->x0) * (b->y1 - b->y0) * 2; }
-
-/* Pack the bands' pixels from the shadow into staging (caller owns staging). */
-static void stage_job(const band_t *b, int n)
+/* Make a job of the bands. */
+static void set_job(const band_t *b, int n)
 {
-    size_t total = 0;
-    for (int i = 0; i < n; i++)
-        total += CZ_ALIGN_UP(band_bytes(&b[i]), 64);
-    band_t merged;
-    if (total > STAGING_BYTES) {   /* overlapping pending rects: send the union */
-        merged = b[0];
-        for (int i = 1; i < n; i++) {
-            merged.x0 = CZ_MIN(merged.x0, b[i].x0); merged.y0 = CZ_MIN(merged.y0, b[i].y0);
-            merged.x1 = CZ_MAX(merged.x1, b[i].x1); merged.y1 = CZ_MAX(merged.y1, b[i].y1);
-        }
-        b = &merged;
-        n = 1;
-    }
-    u32 off = 0;
     for (int i = 0; i < n; i++) {
         job[i] = b[i];
-        job[i].off = off;
-        int w = b[i].x1 - b[i].x0;
-        u8 *d = staging + off;
-        for (int y = b[i].y0; y < b[i].y1; y++, d += w * 2)
-            stage_row(d, shadow + y * W + b[i].x0, w);
-        off += (u32)CZ_ALIGN_UP(band_bytes(&b[i]), 64);
+        job[i].x0 &= ~1;               /* DMA reads 4 bytes at a time */
+        job[i].x1 = (i16)((job[i].x1 + 1) & ~1);
+        set_strips(&job[i]);
     }
     job_n = n;
 }
@@ -376,7 +373,7 @@ static int diff_update(const u16 *fb, const cz_rect_t *c, band_t *out, int max)
                 continue;
             }
         }
-        out[n++] = (band_t){ (i16)l, (i16)y, (i16)(r + 1), (i16)(y + 1), 0 };
+        out[n++] = (band_t){ (i16)l, (i16)y, (i16)(r + 1), (i16)(y + 1) };
         gap = 0;
     }
     return n;
@@ -414,25 +411,55 @@ static int take_pending(band_t *out)
 {
     int n = npending;
     for (int i = 0; i < n; i++)
-        out[i] = (band_t){ (i16)pending[i].x0, (i16)pending[i].y0, (i16)pending[i].x1, (i16)pending[i].y1, 0 };
+        out[i] = (band_t){ (i16)pending[i].x0, (i16)pending[i].y0, (i16)pending[i].x1, (i16)pending[i].y1 };
     npending = 0;
     return n;
 }
 
 /* ---- jobs -------------------------------------------------------------------- */
+static bool send_strips(const band_t *b)
+{
+    const band_t s = strip_of(b, 0);
+    if (!dma_ok)
+        return false;
+    set_window(s.x0, s.y0, s.x1, s.y1);
+    dc(true);
+    strips.b = b;
+    strips.i = 0;
+    strips.n = strip_count(b);
+    while (cz_sem_wait(&dma_sem, 0) == 0)   /* drop a stale completion */
+        ;
+    const cz_spi_part_t first = part_of(&s);
+    int r = cz_spi_write_dma_parts(&spi_cfg, &first, band_bytes(b), next_strip, dma_done, NULL);
+    if (r == 0)
+        return wait_dma(band_bytes(b));
+    if (r == -CZ_ENOSYS) {
+        dma_ok = false;
+        CZ_LOGW(TAG, "no SPI DMA, using polled transfers");
+    } else {
+        dma_failed("start failed", band_bytes(b));
+    }
+    return false;
+}
+
 static void run_job(void)
 {
     u64 t0 = cz_time_us();
     cz_mutex_lock(&bus_lock);
-    set_little(job_px || ST7789_RAM_LITTLE_ENDIAN);
+    set_little(true);
+    sending = !job_px;
     for (int i = 0; i < job_n; i++) {
         const band_t *b = &job[i];
-        const u8 *px = job_px ? job_px : staging + b->off;
-        set_window(b->x0, b->y0, b->x1, b->y1);
-        if (!send_pixels(px, band_bytes(b))) {
-            set_window(b->x0, b->y0, b->x1, b->y1);   /* DMA failed: again, polled */
-            dc(true);
-            spi_tx(px, band_bytes(b));
+        cz_dcache_clean((job_px ? job_px : shadow) + b->y0 * W, (size_t)(b->y1 - b->y0) * W * 2);
+        if (!send_strips(b)) {         /* DMA failed: again, polled */
+            for (int k = 0; k < strip_count(b); k++) {
+                const band_t s = strip_of(b, k);
+                set_window(s.x0, s.y0, s.x1, s.y1);
+                dc(true);
+                const cz_spi_part_t p = part_of(&s);
+                for (u32 y = 0; y < p.rows; y++)
+                    spi_tx((const u8 *)p.p + y * p.pitch, p.row);
+            }
         }
         stats.rects_sent++;
         stats.pixels_sent += (u64)(b->x1 - b->x0) * (b->y1 - b->y0);
@@ -440,6 +467,8 @@ static void run_job(void)
     cz_mutex_unlock(&bus_lock);
     job_n = 0;
     job_px = NULL;
+    sending = false;
+    cz_waitq_wake_all(&idle_wq);
     stats.busy_us += cz_time_us() - t0;
 }
 
@@ -448,7 +477,7 @@ static void wait_not_busy(void)
     cz_wait_event(&idle_wq, !busy, -1);
 }
 
-/* Stage bands and hand them to the worker.  Waits for the previous job. */
+/* Hand bands to the worker.  Waits for the previous job. */
 static void submit(const band_t *b, int n, bool force)
 {
     wait_not_busy();
@@ -457,8 +486,8 @@ static void submit(const band_t *b, int n, bool force)
             pending_add(&b[i]);
         return;
     }
-    stage_job(b, n);
-    busy = true;
+    set_job(b, n);
+    busy = sending = true;      /* from now on: this picture is to be seen */
     cz_sem_post(&job_sem);
     /* Cooperative scheduler: let the (high priority) worker start the DMA now;
      * it blocks on the DMA a few us later and we continue in parallel. */
@@ -556,7 +585,7 @@ static void panel_boot(void)
     cz_mutex_lock(&bus_lock);
     run_seq(panel_config, sizeof(panel_config));
     cz_mutex_unlock(&bus_lock);
-    run_job();                   /* the splash, staged by cz_st7789_init */
+    run_job();                   /* the splash, queued by cz_st7789_init */
     cz_mutex_lock(&bus_lock);
     lcd_cmd(ST_DISPON, NULL, 0);
     cz_mutex_unlock(&bus_lock);
@@ -585,7 +614,7 @@ static void panel_boot(void)
     band_t b[MAX_BANDS];
     int n;
     while ((n = take_pending(b)) > 0) {   /* flushes that arrived during init */
-        stage_job(b, n);
+        set_job(b, n);
         run_job();
     }
     state = ST_ON;
@@ -625,7 +654,7 @@ int cz_st7789_raw_begin(void)
         cz_mutex_unlock(&bus_lock);
         return -CZ_EAGAIN;
     }
-    set_little(ST7789_RAM_LITTLE_ENDIAN);
+    set_little(false);
     set_window(0, 0, W, H);       /* full screen; the chain repeats RAMWR */
     raw_on = true;
     return 0;
@@ -637,7 +666,7 @@ void cz_st7789_raw_end(void)
         return;
     raw_on = shown = false;
     cz_mutex_unlock(&bus_lock);
-    band_t b = { 0, 0, W, H, 0 };   /* the panel shows the chain's frame:  */
+    band_t b = { 0, 0, W, H };   /* the panel shows the chain's frame:  */
     submit(&b, 1, false);           /* put back what the shadow says       */
     wait_not_busy();
 }
@@ -653,6 +682,15 @@ u32 cz_st7789_set_hz(u32 hz)
     return cz_spi_actual_hz(spi_cfg.hz);
 }
 
+int cz_st7789_set_strips(int px)
+{
+    if (px != CZ_ST7789_STRIPS_ASK) {
+        wait_not_busy();
+        strip_px = px ? CZ_CLAMP(px, -W, W) / 2 * 2 : 0;
+    }
+    return strip_px;
+}
+
 void cz_st7789_raw_spi(cz_spi_cfg_t *data, u32 *cmd_hz)
 {
     *data = spi_cfg;
@@ -661,16 +699,11 @@ void cz_st7789_raw_spi(cz_spi_cfg_t *data, u32 *cmd_hz)
 
 static void send_rect_polled(const band_t *b)
 {
-    u8 buf[512];
-    set_little(ST7789_RAM_LITTLE_ENDIAN);
+    set_little(true);
     set_window(b->x0, b->y0, b->x1, b->y1);
     dc(true);
     for (int y = b->y0; y < b->y1; y++)
-        for (int x = b->x0; x < b->x1; x += 256) {
-            int n = CZ_MIN(256, b->x1 - x);
-            stage_row(buf, shadow + y * W + x, n);
-            spi_tx(buf, (size_t)n * 2);
-        }
+        spi_tx(shadow + y * W + b->x0, (size_t)(b->x1 - b->x0) * 2);
 }
 
 static int st_flush(const u16 *fb, const cz_rect_t *r)
@@ -680,10 +713,12 @@ static int st_flush(const u16 *fb, const cz_rect_t *r)
     if (!clip(r, &c))
         return 0;
     stats.flushes++;
+    if (!atomic_ctx())
+        cz_wait_event(&idle_wq, !sending, -1);
     int n = diff_update(fb, &c, b, MAX_BANDS);
     if (shown && !raw_on) {       /* the panel has something else everywhere */
         shown = false;
-        b[0] = (band_t){ 0, 0, W, H, 0 };
+        b[0] = (band_t){ 0, 0, W, H };
         n = 1;
     }
     if (n == 0) {
@@ -717,9 +752,10 @@ static int st_show(const u16 *px)
     wait_not_busy();
     if (raw_on || state != ST_ON)     /* while we waited */
         return -CZ_EAGAIN;
-    job[0] = (band_t){ 0, 0, W, H, 0 };
+    job[0] = (band_t){ 0, 0, W, H };
     job_n = 1;
-    job_px = (const u8 *)px;
+    job_px = px;
+    set_strips(&job[0]);
     shown = true;
     shows++;
     busy = true;
@@ -781,8 +817,7 @@ int cz_st7789_init(void)
     if (cz_platform() != CZ_PLATFORM_HW)
         return 0;
     shadow = cz_malloc(W * H * 2);
-    staging = cz_dma_alloc(STAGING_BYTES, 64);
-    if (!shadow || !staging) {
+    if (!shadow) {
         CZ_LOGE(TAG, "out of memory");
         return -CZ_ENOMEM;
     }
@@ -796,11 +831,11 @@ int cz_st7789_init(void)
     cz_gpio_pull(CZ_LCD_GPIO_DC, CZ_PULL_NONE);
     dc(false);
 
-    /* splash: rendered into the shadow (= what the panel will show) and staged
+    /* splash: rendered into the shadow (= what the panel will show) and queued
      * now, so the worker can push it right after the panel init sequence. */
     cz_display_splash_render(shadow, NULL);
-    band_t full = { 0, 0, W, H, 0 };
-    stage_job(&full, 1);
+    band_t full = { 0, 0, W, H };
+    set_job(&full, 1);
     busy = true;
     state = ST_INIT;
     active = true;

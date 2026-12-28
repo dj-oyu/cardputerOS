@@ -65,6 +65,21 @@ int cz_spi_transfer(const cz_spi_cfg_t *cfg, const u8 *tx, u8 *rx, size_t len); 
  * done() called in thread context when complete (NULL = block until done). */
 int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len,
                      void (*done)(void *arg), void *arg);
+/* One DMA write in several parts, with something else to do in between (a display window for each):
+ * when a part is out, next(arg, &part) fills in the next one, false after the last.  next runs in the
+ * IRQ, with the chip select low and the bus idle: it may send a few bytes with cz_spi_part_cmd() and must
+ * be short.  A part is rows of row bytes, pitch bytes apart (a rectangle of a larger picture: row, pitch
+ * and p multiples of 4); rows = 1 for plain memory.  The caller has cleaned the cache.  total: bytes of
+ * all parts, for the watchdog.  done(): once, as for cz_spi_write_dma.  -CZ_ENOSYS without a DMA channel
+ * that can do it: nothing was sent. */
+typedef struct {
+    const void *p;
+    u32 row, rows, pitch;
+} cz_spi_part_t;
+typedef bool (*cz_spi_next_fn)(void *arg, cz_spi_part_t *part);
+int cz_spi_write_dma_parts(const cz_spi_cfg_t *cfg, const cz_spi_part_t *first, size_t total,
+                           cz_spi_next_fn next, void (*done)(void *arg), void *arg);
+void cz_spi_part_cmd(u32 hz, const u8 *tx, size_t len);   /* only inside next(); polled */
 bool cz_spi_busy(void);
 /* Lend the whole bus to a DMA chain that programs the SPI registers itself
  * (drivers/vc/v3d_dma_chain.c): waits for the bus, sets the data clock,

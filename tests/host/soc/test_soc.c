@@ -469,6 +469,8 @@ int cz_dma_set_callback(int ch, cz_dma_irq_fn fn, void *arg) { dma_fn[ch] = fn; 
 void cz_dma_stop(int ch) { dma_pending[ch] = false; }
 bool cz_dma_active(int ch) { (void)ch; return false; }
 bool cz_dma_error(int ch) { (void)ch; return false; }
+static bool dma_lite;
+bool cz_dma_is_lite(int ch) { (void)ch; return dma_lite; }
 
 void cz_dma_start(int ch, cz_dma_cb_t *cb)
 {
@@ -482,21 +484,24 @@ void cz_dma_start(int ch, cz_dma_cb_t *cb)
         return;
     }
     /* TX channel: must come after RX, same length, SPI in DMA mode */
+    const bool td = cb->ti & CZ_DMA_TI_TDMODE;
+    const u32 xl = td ? cb->txfr_len & 0xFFFF : cb->txfr_len, rows = td ? (cb->txfr_len >> 16 & 0x3FFF) + 1 : 1;
+    const u32 total = xl * rows, step = xl + (td ? (u32)(i16)(cb->stride & 0xFFFF) : 0);
     if (!rx_started || (cb->ti & tx_ti) != tx_ti || (cb->ti & CZ_DMA_TI_INTEN) ||
-        cb->dest_ad != (u32)CZ_PERIPH_BUS(0x204004) || cb->txfr_len != rx_cb_seen.txfr_len ||
-        cb->txfr_len != spi_dlen || (cb->txfr_len & 3) || cb->txfr_len > 65532 ||
+        cb->dest_ad != (u32)CZ_PERIPH_BUS(0x204004) || total != rx_cb_seen.txfr_len ||
+        total != spi_dlen || (xl & 3) || total > 65532 ||
         !(spi_cs & (1u << 8)) || !(spi_cs & (1u << 7)))
         dma_bad++;
     rx_started = false;
     u32 off = (cb->source_ad & 0x3FFFFFFFu) - (u32)((uintptr_t)dma_buf_base & 0x3FFFFFFFu);
-    if (off + cb->txfr_len > dma_buf_len) {
+    if (off + step * (rows - 1) + xl > dma_buf_len) {
         dma_bad++;
         return;
     }
-    for (u32 i = 0; i < cb->txfr_len; i++)
-        wire_put(dma_buf_base[off + i]);
+    for (u32 i = 0; i < total; i++)
+        wire_put(dma_buf_base[off + i / xl * step + i % xl]);
     if (dma_chunks < 16)
-        dma_chunk_lens[dma_chunks] = cb->txfr_len;
+        dma_chunk_lens[dma_chunks] = total;
     dma_chunks++;
     /* RX completes (its CB has INTEN) */
     for (int c = 0; c < 16; c++)
@@ -765,6 +770,22 @@ static void test_i2c(void)
     CHECK(bsc.div == 2500);
 }
 
+static bool no_more(void *arg, cz_spi_part_t *part) { (void)arg; (void)part; return false; }
+
+static int parts_i;
+static const u8 *parts_buf;
+static bool parts_next(void *arg, cz_spi_part_t *part)
+{
+    static const u8 cmd[3] = { 0x2A, 1, 2 };
+    CHECK(arg == parts_buf);
+    if (++parts_i == 4)
+        return false;
+    cz_spi_part_cmd(10000000, cmd, 3);
+    CHECK(spi_clk == 6);
+    *part = (cz_spi_part_t){ parts_buf, parts_i == 3 ? 2 : 102, 1, 0 };   /* the last one is too short for DMA */
+    return true;
+}
+
 static int spi_done_calls;
 static void spi_done(void *arg) { (void)arg; spi_done_calls++; }
 
@@ -833,6 +854,43 @@ static void test_spi(void)
     CHECK(created_fn != NULL);
     /* small writes go polled and call done directly */
     CHECK(cz_spi_write_dma(&lcd, buf, 3, spi_done, NULL) == 0 && spi_done_calls == 1);
+
+    /* parts: commands in between, slower, the chip select low from the first byte to the last, tails sent */
+    dma_chunks = 0;
+    wire_n = 0;
+    ce0_falls = ce0_rises = 0;
+    ce_prev = ce_state();
+    spi_done_calls = 0;
+    parts_i = 0;
+    parts_buf = buf;
+    CHECK(cz_spi_write_dma_parts(&lcd, &(cz_spi_part_t){ buf, 102, 1, 0 }, 102 * 3 + 2, parts_next, spi_done, buf) == 0);
+    CHECK(dma_bad == 0 && dma_chunks == 3 && dma_chunk_lens[0] == 100 && !cz_spi_busy());
+    CHECK(parts_i == 4 && wire_n == 3 * 3 + 102 * 3 + 2);    /* 3 commands */
+    ok = true;
+    for (size_t i = 0; i < wire_n; i++)
+        ok &= wire[i].ce == 1;
+    CHECK(ok && ce0_falls == 1 && ce0_rises == 1 && spi_clk == 6);
+    CHECK(wire[101].byte == buf[101] && wire[102].byte == 0x2A && wire[105].byte == buf[0] && wire[wire_n - 1].byte == buf[1]);
+
+    /* a rectangle of a larger picture: rows with gaps, split between rows when longer than DLEN allows */
+    static const cz_spi_part_t rects[] = { { NULL, 32, 170, 640 }, { NULL, 500, 170, 640 }, { NULL, 4, 1, 640 }, { NULL, 640, 170, 640 } };
+    for (int k = 0; k < 4; k++) {
+        cz_spi_part_t p = rects[k];
+        p.p = buf + (k == 3 ? 0 : 64);
+        dma_chunks = 0;
+        wire_n = 0;
+        CHECK(cz_spi_write_dma_parts(&lcd, &p, p.row * p.rows, no_more, spi_done, buf) == 0);
+        CHECK(dma_bad == 0 && !cz_spi_busy() && wire_n == p.row * p.rows && dma_chunks == (k & 1 ? 2 : 1));
+        ok = true;
+        for (size_t i = 0; i < wire_n; i++)
+            ok &= wire[i].byte == ((const u8 *)p.p)[i / p.row * p.pitch + i % p.row];
+        CHECK(ok);
+    }
+    CHECK(cz_spi_write_dma_parts(&lcd, &(cz_spi_part_t){ buf + 2, 32, 9, 640 }, 288, no_more, spi_done, buf) == -CZ_EINVAL);
+    CHECK(cz_spi_write_dma_parts(&lcd, &(cz_spi_part_t){ buf, 34, 9, 640 }, 306, no_more, spi_done, buf) == -CZ_EINVAL);
+    dma_lite = true;
+    CHECK(cz_spi_write_dma_parts(&lcd, &(cz_spi_part_t){ buf, 32, 9, 640 }, 288, no_more, spi_done, buf) == -CZ_ENOSYS && !cz_spi_busy());
+    dma_lite = false;
 
     /* abort: DMA never completes; cz_spi_abort frees the bus from "IRQ" */
     dma_hold = true;
