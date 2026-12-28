@@ -461,6 +461,14 @@ static void textures(void)
         "uniform sampler2D a, b, corners; void main() { gl_FragColor = texture(corners, gl_FragCoord.xy * 10. - 200.); }",       /* clamped */
         "uniform sampler2D a, b, c; vec4 get(in sampler2D s, vec2 p) { return texture(s, p).wzyx; }"
         "void main() { vec4 sum = vec4(0.); for (int i = 0; i < 9; i++) sum += get(c, vec2(float(i) * .1, gl_FragCoord.y / 32.)); gl_FragColor = sum / 9.; }",
+        /* Independent lookups must return in request order, including
+         * the third one after reusing the first result slot. */
+        "void main(){vec2 p=gl_FragCoord.xy/iResolution.xy;"
+        "gl_FragColor=vec4(texture(iChannel2,p).r,texture(iChannel2,1.-p).g,"
+        "texture(iChannel2,p.yx).b,1.);}",
+        /* A coordinate computed from the first result cannot be prefetched. */
+        "void main(){vec2 p=gl_FragCoord.xy/iResolution.xy;"
+        "gl_FragColor=texture(iChannel2,texture(iChannel2,p).rg);}",
         /* behind a loop and a branch that stay in the program, and inside of an if */
         "uniform sampler2D a, b, c; void main() { float s = 0.; for (int i = 0; i < 90; i++) { s += sin(s + float(i) + gl_FragCoord.x); if (s > 4.) break; }"
         "if (s < 0.) { s = sin(s) * cos(s) + sin(s * 3.) + tan(s) + sin(s * 7.) + cos(s * 3.); s = sin(s) * .5; }"
@@ -497,6 +505,14 @@ static void textures(void)
             u32 words;
             const u64 *code = sl_code(p, false, &words);
             CHECK(!v3d_user_check(code, words, p->inputs, p->lookups), "avatar_cat LCD program rejected");
+            for (int target = 0; target < 2; target++) {
+                u32 count;
+                const u64 *tail = sl_code(p, target, &count);
+                CHECK(count >= 8 && tail[count-4] == v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT) &&
+                      tail[count-3] == v3d_qpu_write_tlb_color(QPU_SIG_PROG_END) &&
+                      tail[count-2] == v3d_qpu_nop(QPU_SIG_NONE) &&
+                      tail[count-1] == v3d_qpu_sb_unlock(), "compact fullscreen scoreboard tail");
+            }
             float values[41] = {
                 -30,-12,5, -15,4,-2, 30,-12,5, 15,4,-2,
                 -27,30,0, -4,-7,1, 27,30,0, 4,-7,1,
