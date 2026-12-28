@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><title>When pictures come</title>
+<meta name=kit content="only-app: a desktop browser loads pictures at once, the app when the user presses I">
+<style>div { height: 9px; background: url(pic/mark.svg?policy) }</style>
+<body><div></div><img src="pic/mark.svg?policy2">
+<script src="../kit.js"></script>
+<script>
+const asked = async s => (await fetch("asked?" + s)).json();
+kit.run(async function policy() {
+    await kit.sleep(300);
+    kit.is("no picture is asked for without the user", await asked("mark.svg?policy"), 0);
+    await kit.act("key i");
+    for (let i = 0; i < 60 && await asked("mark.svg?policy") < 2; i++) await kit.sleep(50);
+    kit.is("then those of elements and styles", await asked("mark.svg?policy"), 2);
+    document.body.append(document.createElement("div"));
+    await kit.act("key i");
+    await kit.sleep(500);
+    kit.is("those of styles only once", await asked("mark.svg?policy") - await asked("policy2"), 1);
+});
+</script>

@@ -147,6 +147,8 @@ int32_t czweb_pixels(const uint8_t *px, size_t n)
 }
 
 int32_t czweb_rest(void) { return 0; }
+int32_t czweb_fonts(uint32_t n) { (void)n; return 0; }
+int32_t czweb_want(uint32_t kind, const uint8_t *url, size_t n) { (void)kind; (void)url; (void)n; return 0; }
 
 int32_t czweb_word(uint32_t which, uint8_t *out, size_t n)
 {

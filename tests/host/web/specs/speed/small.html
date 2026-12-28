@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>Small</title>
+<p id=p>A page with one small script: what the scripts' start takes.</p>
+<script>
+const p = document.getElementById("p");
+p.className = "seen";
+console.log("KIT page " + (p.className === "seen" ? "1 0" : "0 1"));
+console.log("KIT done");
+</script>

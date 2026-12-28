@@ -26,3 +26,5 @@ oracle=['quickjs-oxide-core/oracle']
 [profile.release]
 panic="abort"
 opt-level=2
+codegen-units=1
+lto="fat"

@@ -1,0 +1,18 @@
+@charset "utf-8";
+/* the order of the layers: low, high, whatever comes later */
+@layer low, high;
+@import url("one.css");
+@import 'deep/two.css' ;
+@import url(high.css) layer(high);
+@import url(low.css) layer(low);
+@import "print.css" print;
+@import "wide.css" screen and (min-width: 2000px);
+@import "narrow.css" (max-width: 400px);
+@import "grid.css" supports(display: grid);
+@import "none.css" supports(display: nonsense);
+@import "missing.css";
+@import "main.css";
+@import "unnamed.css" layer;
+#own { width: 40px }
+#later { width: 41px }
+@import "late.css";

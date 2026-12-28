@@ -24,6 +24,19 @@ unsafe extern "C" {
     fn oxide_hash_new(bits: i32, key: *const u8, n: usize) -> *mut u8;
     fn oxide_hash_run(d: *mut u8, p: *const u8, n: usize, out: *mut u8) -> i32;
     fn oxide_hash_drop(d: *mut u8);
+    fn web_prof_begin() -> u64;
+    fn web_prof_end(what: i32, t0: u64);
+    fn web_prof_gc(n: u32, us: u64);
+}
+
+/// lib/web/prof.c: what the time is spent on.
+const PROF: i32 = 256; // 0 engine, 1 built-in scripts, 2 page.js, 3 compile, 4 run, 5 compile a module, 6 run one, 7 jobs, 8 turns
+const PROF_SAY: i32 = 170;
+fn timed<T>(what: i32, f: impl FnOnce() -> T) -> T {
+    let t = unsafe { web_prof_begin() };
+    let v = f();
+    unsafe { web_prof_end(PROF + what, t) };
+    v
 }
 
 #[repr(C)]
@@ -75,6 +88,9 @@ const BASE: i32 = 201; // s: the same for inline modules and handlers
 const MAP: i32 = 202; // s: scope, newline, specifier; t: the address, "" for none
 const RUN: i32 = 203; // the module s, or with n[1] = 1 the text t; answers the promise of its end
 const LOST: i32 = 204; // whether the last RUN failed because a file could not be had
+const FIND: i32 = 205; // the address of import s (n[1] = 1: JSON) in module t, or n[2] = 1: of s; "" if the engine has it or none
+const IMPORTS: i32 = 184; // lib/web/load.c: what the text s imports
+const WANT: i32 = 183; // ... and to load the module s early
 
 /// The engine loads and links a graph by recursion on a stack of 1 MB.
 const MAX_MODULES: usize = 1000;
@@ -91,6 +107,8 @@ struct Modules {
     from: BTreeMap<String, String>,               // where a module really came from, if not its name
     inline: BTreeMap<String, String>,
     missing: BTreeSet<String>,
+    known: BTreeSet<String>, // the engine has them, or has asked
+    ahead: bool,             // loads.js has loaded what RUN runs
     count: usize,
     top: usize, // address of the stack where the thread began
     lost: bool,
@@ -188,6 +206,13 @@ fn resolve(referrer: &str, specifier: &str, with: &[(String, String)]) -> Result
     }
 }
 
+/// Where an import leads, unless the engine has it.
+fn find(referrer: &str, specifier: &str, json: bool) -> Option<String> {
+    let with = [("type".to_owned(), "json".to_owned())];
+    let url = resolve(referrer, specifier, if json { &with } else { &[] }).ok().filter(|url| !modules().known.contains(url))?;
+    Some(url.strip_suffix(JSON).map_or(url.clone(), |url| url.to_owned()))
+}
+
 fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) -> Result<ModuleSource, CompileError> {
     let m = modules();
     if unsafe { web_js_poll() } != 0 {
@@ -205,6 +230,7 @@ fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) 
             return Err(refused("The page has too many modules".into()));
         }
         m.count += 1;
+        m.known.insert(name.to_owned());
         let source = if m.missing.contains(name) { None } else { ask_with(LOAD, if json { 2 } else { 1 }, url, "") };
         let Some(source) = source else {
             m.missing.insert(name.to_owned());
@@ -219,8 +245,19 @@ fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) 
     if at != name {
         m.from.insert(name.to_owned(), at.clone());
     }
+    if !m.ahead {
+        // import() of a script: the engine asks for one file after the other, so all of these are begun now
+        for line in ask(IMPORTS, &source, "").unwrap_or_default().lines().skip(1) {
+            if let Some(url) = line.get(1..).and_then(|s| find(&at, s, line.starts_with('1'))) {
+                unsafe {
+                    let mut r = Reply { text: core::ptr::null(), len: 0, number: 0.0, kind: 0 };
+                    web_js_host(WANT, [if line.starts_with('1') { 2 } else { 1 }, 1, 0].as_ptr(), url.as_ptr(), url.len(), url.as_ptr(), 0, &mut r);
+                }
+            }
+        }
+    }
     let source = source.strip_prefix('\u{feff}').unwrap_or(&source).as_bytes();
-    let (mut module, _) = compile_module(compiler, name, source, DebugInfoMode::StripSource).map_err(|e| match e {
+    let (mut module, _) = timed(5, || compile_module(compiler, name, source, DebugInfoMode::StripSource)).map_err(|e| match e {
         ModuleCompileError::Front(e) => front_compile_error(&e, source, url),
         ModuleCompileError::Core(e) => e,
     })?;
@@ -266,6 +303,15 @@ fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> 
                 list.sort_by_key(|(k, _)| core::cmp::Reverse(k.len()));
             }
         }
+        FIND => {
+            let url = if n[2] == 1 { (!m.known.contains(s.as_str())).then(|| core::mem::take(s)) } else { find(t, s, n[1] == 1) };
+            return Some(cx.new_string(&url.unwrap_or_default()).map_err(|_| Throw(Value::UNDEFINED)));
+        }
+        PROF_SAY => {
+            let gc = cx.heap().gc().stats;
+            unsafe { web_prof_gc(gc.collections as u32, gc.total_pause.as_micros() as u64) };
+            return None;
+        }
         LOST => return Some(Ok(Value::int32(m.lost as i32))),
         SOURCE => {
             let text = SOURCES.get(n[1] as usize).copied().unwrap_or("");
@@ -276,7 +322,10 @@ fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> 
             if n[1] == 1 {
                 m.inline.insert(s.clone(), core::mem::take(t));
             }
-            return Some(cx.run_module(s));
+            m.ahead = true;
+            let end = timed(6, || cx.run_module(s));
+            modules().ahead = false;
+            return Some(end);
         }
         _ => return None,
     }
@@ -285,8 +334,8 @@ fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> 
 
 /// The error: what the script threw, or why it does not compile.
 fn eval_with(rt: &mut Runtime, src: &[u8], name: &str) -> Result<Value, Result<Value, String>> {
-    let f = publish_script(rt, src, name, DebugInfoMode::StripSource).map_err(Err)?;
-    rt.run_script(f).map_err(|e| Ok(e.0))
+    let f = timed(3, || publish_script(rt, src, name, DebugInfoMode::StripSource)).map_err(Err)?;
+    timed(4, || rt.run_script(f)).map_err(|e| Ok(e.0))
 }
 
 fn host_function(rt: &mut Runtime) -> Option<Value> {
@@ -449,7 +498,7 @@ unsafe extern "C" fn oxide_page() -> i32 {
     config.options.heap.max_bytes = unsafe { oxide_memory(2) };
     let _loaded = Loaded::new(); // goes after the runtime
     modules().top = core::ptr::from_ref(&top).addr();
-    let Ok(mut rt) = Runtime::with_config(config) else {
+    let Ok(mut rt) = timed(0, || Runtime::with_config(config)) else {
         return 1;
     };
     rt.set_host(Box::new(Page));
@@ -457,7 +506,7 @@ unsafe extern "C" fn oxide_page() -> i32 {
     install_dynamic_compiler(&mut rt);
     rt.set_module_host(ModuleHost { normalize, load: load_module });
     rt.backend_mode(1);
-    let scripts = match crate::shell::page_scripts(&mut rt) {
+    let scripts = match timed(1, || crate::shell::page_scripts(&mut rt)) {
         Ok(all) => all,
         Err(text) => {
             log(&text);
@@ -491,7 +540,7 @@ unsafe extern "C" fn oxide_page() -> i32 {
     let mut args = Vec::from([host, bytes]);
     args.extend_from_slice(&scripts[2..]);
     let args: Vec<Value> = args.into_iter().map(|h| rt.held(h)).collect();
-    let step = match rt.call(rt.held(setup), Value::UNDEFINED, &args) {
+    let step = match timed(2, || rt.call(rt.held(setup), Value::UNDEFINED, &args)) {
         Ok(v) => rt.hold(v),
         Err(e) => {
             let text = rt.print_value(e.0);
@@ -506,7 +555,7 @@ unsafe extern "C" fn oxide_page() -> i32 {
             if unsafe { web_js_poll() } != 0 {
                 return 1;
             }
-            if let Err(e) = rt.run_pending_job() {
+            if let Err(e) = timed(7, || rt.run_pending_job()) {
                 errors.push_back(rt.hold(e.0));
             }
         }
@@ -527,7 +576,7 @@ unsafe extern "C" fn oxide_page() -> i32 {
             Some(h) => [Value::int32(2), rt.held(h), Value::UNDEFINED, Value::UNDEFINED],
             None => event.map(Value::int32),
         };
-        let answer = rt.call(rt.held(step), Value::UNDEFINED, &args);
+        let answer = timed(8, || rt.call(rt.held(step), Value::UNDEFINED, &args));
         if let Some(h) = errors.pop_front() {
             rt.release(h); // the event waits for the next round
         } else {

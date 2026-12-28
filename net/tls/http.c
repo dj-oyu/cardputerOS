@@ -178,6 +178,50 @@ typedef struct {
     u64 idle_since;
 } conn_t;
 
+/* ---- stopped by another thread: cz_http_cancel() ---- */
+#ifndef CZ_USER_LIB
+typedef struct going {
+    struct going *next;
+    cz_thread_t *thread;
+    conn_t *c;                 /* while it is used */
+    bool stop;
+} going_t;
+static going_t *going;
+
+static void going_on(going_t *g) { *g = (going_t){ .next = going, .thread = cz_thread_self() }, going = g; }
+static void going_off(going_t *g)
+{
+    for (going_t **p = &going; *p; p = &(*p)->next)
+        if (*p == g) {
+            *p = g->next;
+            break;
+        }
+}
+static bool going_with(going_t *g, conn_t *c) { g->c = g->stop ? NULL : c; return !g->stop; }
+static void going_without(const conn_t *c)
+{
+    for (going_t *g = going; g; g = g->next)
+        if (g->c == c)
+            g->c = NULL;
+}
+
+void cz_http_cancel(cz_thread_t *t)
+{
+    for (going_t *g = going; g; g = g->next)
+        if (g->thread == t) {
+            g->stop = true;
+            if (g->c)
+                cz_sock_cancel(g->c->t ? tls_sock(g->c->t) : g->c->s);
+        }
+}
+#else
+typedef struct { bool stop; } going_t;
+static void going_on(going_t *g) { g->stop = false; }
+static void going_off(going_t *g) { (void)g; }
+static bool going_with(going_t *g, conn_t *c) { (void)g; (void)c; return true; }
+static void going_without(const conn_t *c) { (void)c; }
+#endif
+
 static int c_fill(conn_t *c)
 {
     if (c->eof)
@@ -259,6 +303,7 @@ static void c_free(conn_t *c)
 {
     if (!c)
         return;
+    going_without(c);
     if (c->t)
         cz_tls_close(c->t);
     else if (c->s)
@@ -374,6 +419,7 @@ static conn_t *pool_take(const url_t *u, int flags)
 
 static void pool_put(conn_t *c)
 {
+    going_without(c);
     if (c->eof || c->pos != c->len || !c_quiet(c)) {
         c_free(c);
         return;
@@ -1029,6 +1075,8 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
     text_t h = { 0 };
     conn_t *c = NULL;
     i64 r = -CZ_ENOMEM;
+    going_t self;
+    going_on(&self);
     if (!cur || !next || !rs || !u || !nu) {
         fail(0, "out of memory");
         goto out;
@@ -1055,11 +1103,11 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
             o->reused = c->reused;
             body_sent |= w.body;
             http_err[0] = 0;
-            r = exchange(c, &h, o, &w, bodylen, rs, &again);
+            r = going_with(&self, c) ? exchange(c, &h, o, &w, bodylen, rs, &again) : fail(-CZ_ECANCELED, "cancelled");
             if (r < 0) {
                 c_free(c);
                 c = NULL;
-                again = again && !fresh && idempotent(w.method);
+                again = again && !fresh && !self.stop && idempotent(w.method);
                 if (!again)
                     goto out;
                 CZ_LOGD(TAG, "%s: the kept connection was dead", u->host);
@@ -1129,6 +1177,7 @@ i64 cz_http_request(const char *url, cz_http_req_t *req, cz_http_opts_t *opt)
     }
 out:
     c_free(c);
+    going_off(&self);
     free(cur);
     free(next);
     if (h.p)

@@ -264,11 +264,19 @@ priv fn fade_all(stops: Vec<raster.Stop>, alpha: f32) -> Vec<raster.Stop> {
 
 /// The pixels of an <img> or another canvas, and whether they are of another site.
 /// A file is decoded once and then stays as pixels, unless it is large.
-priv fn picture_of(mut p: Page, b: Board, n: base.NodeId) -> Option<(raster.Bitmap, bool)> {
+priv fn picture_of(mut p: Page, mut db: fonts.FontDb, b: Board, n: base.NodeId) -> Option<(raster.Bitmap, bool)> {
     if n == b.node { return .Some((surface_picture(b.to), b.tainted)) }
     if board_at(p, n) is .Some(i) { return .Some((surface_picture(p.boards[i].to), p.boards[i].tainted)) }
     let ix = p.images.by_node.lookup(n.ix)?
     if ix.to_u64() >= p.images.items.len() { return .None }
+    if p.images.items[ix] is .Vector(_) {
+        if (try p.svg_pixels.get(ix)).ok() is .None {
+            if p.svg_pixels.len() >= 16 { p.svg_pixels = Map.new() }
+            p.svg_pixels.insert(ix, svg_pixels(mut db, p.images.items[ix])?)
+        }
+        let known: Option<raster.Bitmap> = if (try p.svg_pixels.get(ix)).ok() is .Some(x) { .Some(x.clone()) } else { .None }
+        return .Some((known?, p.foreign.contains(n.ix)))
+    }
     let decoded: Option<raster.Bitmap> = match p.images.items[ix] {
         .Encoded(e) => e.decode(e.w.to_f32(), e.h.to_f32())
         .Pixels(x) => .Some(x.clone())
@@ -279,7 +287,7 @@ priv fn picture_of(mut p: Page, b: Board, n: base.NodeId) -> Option<(raster.Bitm
     .Some((move bm, p.foreign.contains(n.ix)))
 }
 
-priv fn draw_path(mut p: Page, mut b: Board, shape: raster.Path, rule: raster.FillRule, stroke: bool) {
+priv fn draw_path(mut p: Page, mut db: fonts.FontDb, mut b: Board, shape: raster.Path, rule: raster.FillRule, stroke: bool) {
     if shape.pts.is_empty() || raster.invert(surface_matrix(b.to)).is_none() { return }
     let ink = if stroke { b.pen.stroke.clone() } else { b.pen.fill.clone() }
     match ink {
@@ -289,7 +297,7 @@ priv fn draw_path(mut p: Page, mut b: Board, shape: raster.Path, rule: raster.Fi
             else { surface_fill(mut b.to, shape, rule, src, b.pen.look) }
         }
         .Pattern { from, m, across, down } => {
-            let .Some(pic) = picture_of(mut p, b, from) else { return }
+            let .Some(pic) = picture_of(mut p, mut db, b, from) else { return }
             if pic.1 { b.tainted = true }
             if stroke {
                 surface_pattern(mut b.to, raster.outline(shape, b.pen.line, 2.0), .NonZero, pic.0, m, across, down, b.pen.look)
@@ -511,11 +519,11 @@ priv fn draw_all(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, mut b: B
             let which = whole(mut t) == 1
             let rule: raster.FillRule = if whole(mut t) == 1 { .EvenOdd } else { .NonZero }
             let shape = chosen(b, which)
-            if op == C_FILL { draw_path(mut p, mut b, shape, rule, false) } else { surface_clip(mut b.to, shape, rule) }
+            if op == C_FILL { draw_path(mut p, mut db, mut b, shape, rule, false) } else { surface_clip(mut b.to, shape, rule) }
             other = false
         } else if op == C_STROKE {
             let shape = chosen(b, whole(mut t) == 1)
-            draw_path(mut p, mut b, shape, .NonZero, true)
+            draw_path(mut p, mut db, mut b, shape, .NonZero, true)
             other = false
         } else if op == C_FILL_RECT || op == C_STROKE_RECT || op == C_CLEAR_RECT {
             let r = rect_of(mut t)
@@ -524,7 +532,7 @@ priv fn draw_all(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, mut b: B
             if op == C_FILL_RECT && r.is_empty() { continue }
             let shape = raster.Path.new()
             shape.rect(r)
-            draw_path(mut p, mut b, shape, .NonZero, op == C_STROKE_RECT)
+            draw_path(mut p, mut db, mut b, shape, .NonZero, op == C_STROKE_RECT)
         } else if op == C_TEXT {
             let stroke = whole(mut t) == 1
             let x = num(mut t); let y = num(mut t); let most = num(mut t)
@@ -534,13 +542,13 @@ priv fn draw_all(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, mut b: B
             let l = set_line(mut db, b.pen, text)
             let k: f32 = if most >= 0.0 && l.width > most { most / l.width } else { 1.0 }
             let shape = l.path.transformed(base.Affine { a: k, b: 0.0, c: 0.0, d: 1.0, e: x + l.x * k, f: y + l.y })
-            draw_path(mut p, mut b, shape, .NonZero, stroke)
+            draw_path(mut p, mut db, mut b, shape, .NonZero, stroke)
         } else if op == C_IMAGE {
             let from = base.NodeId { ix: whole(mut t) }
             let src = rect_of(mut t)
             let dst = rect_of(mut t)
             if src.is_empty() || dst.is_empty() || raster.invert(surface_matrix(b.to)).is_none() { continue }
-            if picture_of(mut p, b, from) is .Some(pic) {
+            if picture_of(mut p, mut db, b, from) is .Some(pic) {
                 if pic.1 { b.tainted = true }
                 if b.pen.look.clear {
                     let shape = raster.Path.new()
@@ -598,14 +606,15 @@ priv fn canvas_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: 
     if op == DOM_PICTURE {
         let bytes: Vec<u8> = std.Vec.filled(arg[4].to_u64(), 0)
         let _ = Host.word(0, mut bytes)
-        let pic = paint.probe(move bytes)
-        let size = pic.natural()
-        if size.w <= 0.0 { answer(0, ""); return true }
+        let pic = picture_from(move bytes)
+        let size = laid_size(pic)
+        if pic is .Broken { answer(0, ""); return true }
+        let shown = own_size(pic)
         p.sizes.insert(n.ix, size)
-        if p.images.by_node.lookup(n.ix) is .Some(ix) { p.images.items[ix] = move pic } else { let _ = p.images.add_node(n, move pic) }
+        put_picture(mut p, n, move pic)
         if arg[2] == 1 { let _ = p.foreign.remove(n.ix) } else { let _ = p.foreign.insert(n.ix) }
         if p.doc.is_inclusive_ancestor(p.doc.root, n) { p.new_sizes = true }
-        let w = size.w; let h = size.h
+        let w = shown.w; let h = shown.h
         answer(1, "$w $h")
         return true
     }

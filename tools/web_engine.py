@@ -30,6 +30,23 @@ BLOOD_SHA256 = "d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
 BROWSER_URL = "https://github.com/context-dot-dev/blood-browser"
 BROWSER_COMMIT = "5be02c6983c6550d00ddf0f5f15f11f7e05e67ec"
 # The library's heap goes through lib/web/posix.c: a limit, accounting, and a chance for other threads.
+# What a page from anywhere may cost.  The kernel stops when nobody else gets the CPU for 10 s, and only allocations of the
+# renderer give it away: an SVG of a few kilobytes that draws itself again and again took a minute (tests/host/web/display_test.c).
+PATCHES = [
+    # The parts of one SVG that are drawn, copies by <use> counted: 100000, with nothing in between.  A large allocation
+    # makes room for others (lib/web/posix.c); small ones come from the pools of the library.
+    ("paint/svg.blood", "let budget: u32 = 100_000", "let budget: u32 = 30_000"),
+    ("paint/render.blood", "let budget: u32 = 100_000", "let budget: u32 = 30_000"),
+    ("paint/svg.blood", "    budget -= 1\n    let d = g.d\n    if !(d.nodes",
+     "    budget -= 1\n    if budget & 63 == 0 { p.breath = Vec.zeroed_u8(65_536) }\n    let d = g.d\n    if !(d.nodes"),
+    ("paint/render.blood", "    foreign_budget: u64 = 524288\n", "    foreign_budget: u64 = 524288\n    breath: Vec<u8> = []\n"),
+    # A font unpacked, of 2 MB at the most: 64 MB.
+    ("fonts/woff.blood", "priv const WEB_LIMIT: u64 = 67_108_864", "priv const WEB_LIMIT: u64 = 8_388_608"),
+    # The index of ids instead of a walk through the document for every reference; 64 elements with one id are enough.
+    ("paint/svg.blood", "    let at = tree\n    while at.is_some() {\n        if d.nodes[at.ix].id == a { return at }\n        at = d.next_in(at,tree)\n    }\n    base.NO_NODE\n",
+     "    if a.ix >= d.id_heads.len() { return base.NO_NODE }\n    let at = d.id_heads[a.ix]\n    for _i in 0u64..64 {\n        if at.is_none() { return d.by_id(tree,a) }\n"
+     "        at = d.nodes[at.ix].id_next\n    }\n    base.NO_NODE\n"),
+]
 HEAP = ["malloc", "calloc", "realloc", "free", "posix_memalign"]
 
 
@@ -83,6 +100,14 @@ def browser(cache):
     # Not its built-in font (SIL OFL): lib/web/font.c makes one of the kernel's.
     with open(os.path.join(src, "pkg", "fonts", "fallback_data.blood"), "w") as f:
         f.write('namespace fonts\n\npriv const LAST_RESORT: [u8; 1] = b"\\x00"\n')
+    for name, old, new in PATCHES:
+        path = os.path.join(src, "pkg", *name.split("/"))
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        if text.count(old) != 1:
+            sys.exit(f"{name}: the place to change is not there")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text.replace(old, new))
     return src
 
 
@@ -123,10 +148,12 @@ def main():
     d = os.path.join(out, "host")
     os.makedirs(d, exist_ok=True)
     clang = next((c for c in ("clang-18", "clang-19", "clang-20", "clang") if shutil.which(c)), "clang")
-    exe = os.path.join(d, "cookies_test")           # needs nothing of Blood, so it goes first
-    run([clang, "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-DCZ_WEB", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-         "-I", os.path.join(ROOT, "include"), os.path.join(ROOT, "tests", "host", "web", "cookies_test.c"), os.path.join(ROOT, "lib", "web", "cookies.c"), "-o", exe])
-    run([exe])
+    for name, parts in (("cookies", ["cookies"]), ("cache", ["cache", "cookies"]), ("imports", ["imports"])):     # they need nothing of Blood, so they go first
+        exe = os.path.join(d, name + "_test")
+        run([clang, "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-D_GNU_SOURCE", "-DCZ_WEB", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+             "-I", os.path.join(ROOT, "include"), "-I", os.path.join(ROOT, "lib", "web"), os.path.join(ROOT, "tests", "host", "web", name + "_test.c")] +
+            [os.path.join(ROOT, "lib", "web", p + ".c") for p in parts] + ["-o", exe])
+        run([exe])
     lib = os.path.join(d, "czweb.a")
     clang = build(cache, "x86_64-unknown-linux-gnu", lib)
     here = os.path.join(ROOT, "tests", "host", "web")
@@ -140,7 +167,12 @@ def main():
     # Of text.c only the search for a glyph is used; the rest would need the drawing code.
     run([clang, "-g", "-O1", "-Wall", "-Werror", "-I", d, os.path.join(here, "session_test.c")] + objs +
         [lib, "-Wl,--gc-sections", "-lm", "-lpthread", "-ldl", "-o", exe])
+    looks = os.path.join(d, "display_test")
+    run([clang, "-g", "-O1", "-Wall", "-Werror", "-I", d, os.path.join(here, "display_test.c")] + objs +
+        [lib, "-Wl,--gc-sections"] + [f"-Wl,--wrap={f}" for f in ("malloc", "calloc", "realloc", "posix_memalign")] +
+        ["-lm", "-lpthread", "-ldl", "-o", looks])
     run([exe, os.path.join(here, "site"), os.path.join(d, "")])
+    run([looks, os.path.join(d, "")])
 
 
 if __name__ == "__main__":

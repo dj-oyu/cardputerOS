@@ -1,0 +1,216 @@
+<!doctype html><html lang=en><meta charset=utf-8><title>One</title><script src="../kit.js"></script>
+<style>.b { width: 50px; height: 10px } .w { width: 70px }</style>
+<body><p>What scripts read stays true after every kind of change.</p>
+<div id=at></div><form id=f><input name=q value=v><select name=s><option>a<option selected>b</select></form>
+<script type=module>
+// innerHTML, selectors and clones ask the renderer itself; everything else has to agree with them.
+const at = document.getElementById("at");
+function walked(n, forward) {
+    if (n.nodeType === 3) return n.data;
+    if (n.nodeType === 8) return `<!--${n.data}-->`;
+    let out = "";
+    if (forward) for (let c = n.firstChild; c; c = c.nextSibling) out += walked(c, true);
+    else for (let c = n.lastChild; c; c = c.previousSibling) out = walked(c, false) + out;
+    if (n.nodeType !== 1) return out;
+    const a = n.getAttributeNames().map(k => ` ${k}="${n.getAttribute(k)}"`).join("");
+    return `<${n.localName}${a}>${out}</${n.localName}>`;
+}
+function wrong(root) {
+    const html = root.nodeType === 11 ? [...root.childNodes].map(n => n.outerHTML ?? (n.nodeType === 8 ? `<!--${n.data}-->` : n.data)).join("") : root.outerHTML;
+    if (walked(root, true) !== html) return `forward ${walked(root, true)} is ${html}`;
+    if (walked(root, false) !== html) return `backward ${walked(root, false)} is ${html}`;
+    const all = [...root.querySelectorAll("*")];
+    for (const e of [root, ...all]) {
+        const kids = [...e.childNodes];
+        if (kids.some(k => k.parentNode !== e)) return "a parent";
+        if (e.hasChildNodes() !== kids.length > 0) return "hasChildNodes";
+        if ([...e.children].some((k, i) => k !== kids.filter(k => k.nodeType === 1)[i])) return "children";
+        if (e.nodeType === 1 && e !== root && !e.parentNode.contains(e)) return "contains";
+        if (e.nodeType !== 1) continue;
+        for (const k of ["class", "id", "title", "data-x", "none", "onclick"]) {
+            const v = e.getAttribute(k), there = v === null ? !e.matches(`[${k}]`) : e.matches(`[${k}="${CSS.escape(v)}"]`);
+            if (!there || e.hasAttribute(k) !== (v !== null) || e.cloneNode(false).getAttribute(k) !== v) return `attribute ${k}: ${v}`;
+        }
+        if ([...e.classList].some(c => !e.matches("." + CSS.escape(c)))) return "classList";
+    }
+    return "";
+}
+const el = (name, text = "", c) => { const e = document.createElement(name); if (text) e.append(text); if (c) e.className = c; return e; };
+const steps = {
+    append: () => at.append(el("i", "1"), "t", el("b", "2")),
+    before: () => at.insertBefore(el("u"), at.firstChild),
+    middle: () => at.insertBefore(document.createTextNode("m"), at.childNodes[2]),
+    "move to the end": () => at.append(at.firstChild),
+    "move to the start": () => at.insertBefore(at.lastChild, at.firstChild),
+    "before itself": () => at.insertBefore(at.childNodes[1], at.childNodes[1]),
+    "before its next": () => at.insertBefore(at.childNodes[1], at.childNodes[2]),
+    "into its neighbour": () => { const e = at.querySelector("i"); at.querySelector("b").prepend(e); },
+    "out again": () => at.append(at.querySelector("b i")),
+    remove: () => at.childNodes[1].remove(),
+    "remove the last": () => at.removeChild(at.lastChild),
+    innerHTML: () => { at.innerHTML = `<p class="a b" title=t>x<!--c--><s>y</s></p><p data-x=1></p>`; },
+    fragment: () => { const f = document.createDocumentFragment(); f.append(el("q", "f1"), "f2", el("q", "f3")); at.firstChild.append(f); kit.is("the fragment is empty", [f.firstChild, f.lastChild, f.childNodes.length], [null, null, 0]); },
+    outerHTML: () => { at.querySelector("s").outerHTML = "<em>1</em><em>2</em>"; },
+    insertAdjacentHTML: () => { for (const w of ["beforebegin", "afterbegin", "beforeend", "afterend"]) at.children[1].insertAdjacentHTML(w, `<i>${w}</i>`); },
+    replaceWith: () => at.children[1].replaceWith("r", el("i", "with")),
+    replaceChild: () => at.replaceChild(el("h2", "new"), at.lastChild),
+    after: () => at.firstChild.after(el("i", "after"), "x"),
+    textContent: () => { at.querySelector("h2").textContent = "words"; },
+    "empty text": () => { at.querySelector("h2").textContent = ""; },
+    "text in an empty one": () => { const e = el("i"); at.append(e); e.textContent = "now"; },
+    normalize: () => { at.append("a", "b", ""); at.normalize(); },
+    splitText: () => { const t = [...at.childNodes].findLast(n => n.nodeType === 3); t.splitText(1); },
+    data: () => { const t = [...at.childNodes].findLast(n => n.nodeType === 3); t.data = "other"; },
+    clone: () => at.append(at.firstChild.cloneNode(true)),
+    template: () => { const t = el("template"); t.innerHTML = "<u>1</u><u>2</u>"; at.append(t.content.cloneNode(true)); at.append(t.content); kit.is("the template is empty", t.content.childNodes.length, 0); },
+    range: () => { const r = document.createRange(); r.setStart(at, 1); r.setEnd(at, 3); r.deleteContents(); r.insertNode(el("i", "range")); },
+    surround: () => { const r = document.createRange(); r.selectNode(at.firstChild); r.surroundContents(el("div")); },
+    extract: () => { const r = document.createRange(); r.selectNodeContents(at.firstChild); at.append(r.extractContents()); },
+    "of another document": () => { const d = new DOMParser().parseFromString("<body><b id=o>1</b>2", "text/html"); at.append(document.importNode(d.body, true).firstChild, d.adoptNode(d.getElementById("o"))); },
+    attributes: () => { const e = at.firstElementChild; e.setAttribute("title", "1"); e.title += "2"; e.id = "i1"; e.className = "c d"; e.dataset.x = "5"; },
+    "attributes gone": () => { const e = at.firstElementChild; e.removeAttribute("title"); e.toggleAttribute("none"); delete e.dataset.x; e.classList.remove("c"); },
+    "attributes in capitals": () => { const e = at.firstElementChild; e.setAttribute("TITLE", "big"); e.setAttribute("Data-X", "y"); kit.is("lower", [e.title, e.dataset.x], ["big", "y"]); },
+    classList: () => { const c = at.firstElementChild.classList; c.add("x", "y"); c.toggle("x"); c.replace("y", "z"); kit.is("class", [c.contains("z"), c.contains("y"), c.length], [true, false, c.toString().split(" ").length]); },
+    setAttributeNS: () => { const e = at.firstElementChild; e.setAttributeNS(null, "title", "ns"); kit.is("Attr", e.getAttributeNode("title").value, "ns"); },
+    replaceChildren: () => at.replaceChildren(el("i", "1"), "2"),
+    "nothing left": () => at.replaceChildren(),
+    "from nothing": () => at.append(el("i", "again", "a")),
+};
+await kit.run(function eachKind() {
+    for (const [name, act] of Object.entries(steps)) { wrong(at); act(); kit.is(name, wrong(at), ""); }
+}, function errors() {
+    at.innerHTML = "<b><i>1</i></b><u></u>";
+    const [b, u] = at.children, i = b.firstChild;
+    wrong(at);
+    kit.throws("into itself", () => i.append(b), "HierarchyRequestError");
+    kit.throws("before a stranger", () => at.insertBefore(u, i), "NotFoundError");
+    kit.throws("into a text", () => i.firstChild.appendChild(u), "HierarchyRequestError");
+    kit.throws("not a child", () => at.removeChild(i), "NotFoundError");
+    kit.is("nothing moved", [wrong(at), at.innerHTML], ["", "<b><i>1</i></b><u></u>"]);
+}, function manyInAnyOrder() {
+    let seed = 7;
+    const any = n => (seed = (seed * 1103515245 + 12345) % 2147483648) % n;
+    at.innerHTML = "<div><p>1</p><p>2</p></div><div></div>";
+    const loose = [];
+    for (let i = 0; i < 250; i++) {
+        const all = [at, ...at.querySelectorAll("*")], e = all[any(all.length)], to = all[any(all.length)], kids = to.childNodes;
+        switch (any(9)) {
+        case 0: case 1: to.insertBefore(el("p", any(2) ? "n" + i : ""), kids[any(kids.length + 1)] ?? null); break;
+        case 2: case 3: if (!e.contains(to)) to.insertBefore(e, kids[any(kids.length + 1)] ?? null); break;
+        case 4: if (e !== at) { e.remove(); loose.push(e); } break;
+        case 5: { const l = loose.pop(); if (l) to.append(l); break; }
+        case 6: if (e !== at && any(3) === 0) e.innerHTML = `<b>${i}</b>`; else if (e !== at) e.before("t" + i); break;
+        case 7: e.setAttribute("data-x", i); e.classList.toggle("k" + any(3)); break;
+        case 8: if (kids.length) to.append(kids[any(kids.length)]); break;
+        }
+        const bad = wrong(any(4) || !loose.length ? at : loose.at(-1));
+        if (bad) { kit.is("step " + i, bad, ""); return; }
+    }
+    kit.ok("still the same", true);
+}, function oddAttributes() {
+    const e = el("p"), svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    at.replaceChildren(e, svg);
+    svg.setAttribute("viewBox", "0 0 1 1");
+    kit.is("viewBox", [svg.getAttribute("viewBox"), svg.outerHTML], ["0 0 1 1", `<svg viewBox="0 0 1 1"></svg>`]);
+    svg.removeAttribute("viewBox");
+    kit.is("no viewBox", [svg.getAttribute("viewBox"), svg.hasAttribute("viewBox")], [null, false]);
+    for (const v of ["", " ", "\u{1F600}", "a\nb", "\u0001", "x".repeat(5000)]) {
+        e.setAttribute("title", v);
+        kit.ok("value " + v.slice(0, 5), e.getAttribute("title") === v && e.cloneNode().title === v);
+    }
+    e.setAttribute("title", 5); kit.is("a number", e.getAttribute("title"), "5");
+    e.setAttribute("title", null); kit.is("null", e.getAttribute("title"), "null");
+    e.setAttribute("ä:b", "1"); e.setAttribute("ä:b", "2"); kit.is("an odd name", [e.getAttribute("ä:b"), e.cloneNode().getAttribute("ä:b")], ["2", "2"]);
+    for (const n of ["", "a b", "a=b", "a>b"]) kit.throws("name " + n, () => e.setAttribute(n, ""), "InvalidCharacterError");
+    e.style.width = "10px"; e.style.color = "red"; e.setAttribute("style", "width: 30px");
+    kit.is("style", [e.style.width, e.style.color, e.offsetWidth], ["30px", "", 30]);
+    e.style.cssText = "height: 5px"; kit.is("cssText", [e.style.width, e.style.height, e.offsetHeight], ["", "5px", 5]);
+    kit.ok("one classList", e.classList === e.classList);
+    let n = 0;
+    globalThis.count = () => n++;
+    e.click(); e.setAttribute("onclick", "count()"); e.click(); e.setAttribute("onclick", "count(); count()"); e.click(); e.removeAttribute("onclick"); e.click();
+    kit.is("onclick", n, 3);
+}, function layout() {
+    at.innerHTML = `<div class=b id=one><div id=two style="height: 4px"></div></div><div class=b id=three></div>`;
+    const [one, three] = at.children, two = one.firstChild, top = () => Math.round(three.getBoundingClientRect().top - one.getBoundingClientRect().top);
+    const sizes = () => [one.offsetWidth, two.offsetWidth, top(), getComputedStyle(one).width];
+    kit.is("at first", sizes(), [50, 50, 10, "50px"]);
+    kit.is("again", sizes(), [50, 50, 10, "50px"]);
+    one.className = "b w"; kit.is("a class", sizes(), [70, 70, 10, "70px"]);
+    one.style.height = "20px"; kit.is("a style", sizes(), [70, 70, 20, "70px"]);
+    one.style.width = "5px"; kit.is("a width", sizes(), [5, 5, 20, "5px"]);
+    const s = el("style", "#one { width: 33px !important }"); document.head.append(s); kit.is("a sheet", sizes(), [33, 33, 20, "33px"]);
+    s.textContent = "#one { width: 34px !important }"; kit.is("another text", sizes(), [34, 34, 20, "34px"]);
+    s.firstChild.data = "#one { width: 35px !important }"; kit.is("another word", sizes(), [35, 35, 20, "35px"]);
+    s.remove(); kit.is("no sheet", sizes(), [5, 5, 20, "5px"]);
+    one.after(el("div", "", "b")); kit.is("one between", top(), 30);
+    one.nextSibling.remove(); kit.is("none between", top(), 20);
+    one.hidden = true; kit.is("hidden", [one.offsetWidth, one.getClientRects().length, one.offsetParent], [0, 0, null]);
+    one.hidden = false; kit.is("shown", [one.offsetWidth, one.getClientRects().length], [5, 1]);
+    const c = document.createElement("canvas"); at.replaceChildren(c); kit.is("canvas", c.offsetWidth, 300);
+    c.width = 40; kit.is("a smaller one", c.offsetWidth, 40);
+    const r = one.getBoundingClientRect(); r.width; at.prepend(one); kit.is("a box of its own", [r.width, one.offsetWidth], [0, 5]);
+}, function theDocument() {
+    const d = document, there = () => [d.body === d.querySelector("body"), d.head === d.querySelector("head"), d.documentElement === d.querySelector("html"), d.title];
+    const url = d.URL.replace(/[^/]*$/, "");
+    const a = el("a"); a.href = "p"; at.append(a);
+    kit.is("before", a.href === url + "p", true);
+    const early = el("base"); early.setAttribute("href", "x/"); d.head.prepend(early);
+    kit.is("at first", [there(), d.baseURI === url + "x/", a.href === url + "x/p"], [[true, true, true, "One"], true, true]);
+    d.querySelector("base").setAttribute("href", "y/"); kit.is("base", a.href === url + "y/p", true);
+    d.querySelector("base").removeAttribute("href"); kit.is("base without href", a.href === url + "p", true);
+    const b = el("base"); d.querySelector("base").remove(); kit.is("no base", a.href === url + "p", true);
+    b.href = url + "z/"; d.head.prepend(b); kit.is("a new base", a.href === url + "z/p", true);
+    b.remove(); kit.is("gone", a.href === url + "p", true);
+    at.innerHTML = "<div></div>"; at.firstChild.append(b); kit.is("deep inside", new URL("p", d.baseURI).href === url + "z/p", true); at.textContent = "";
+    kit.is("gone with all", d.baseURI === d.URL, true);
+    history.replaceState(null, "", "?q"); kit.is("another address", d.baseURI === d.URL && d.URL.endsWith("?q"), true); history.replaceState(null, "", location.pathname);
+    d.title = "Two"; kit.is("title", [d.title, d.querySelector("title").textContent], ["Two", "Two"]);
+    d.querySelector("title").remove(); kit.is("no title", d.title, "");
+    d.title = "Three"; kit.is("a new title", there(), [true, true, true, "Three"]);
+    const old = d.body, body = el("body"); body.append(...old.childNodes);
+    old.replaceWith(body); kit.is("another body", [d.body === body, there()], [true, [true, true, true, "Three"]]);
+    const other = d.implementation.createHTMLDocument("Other");
+    kit.is("another document", [other.title, other.body !== d.body, other.body.parentNode === other.documentElement, d.body === body], ["Other", true, true, true]);
+}, function events() {
+    const p = d => { let n = d; for (let i = 0; i < 4; i++) n = n.appendChild(el("div")); return n; }, seen = [];
+    at.textContent = "";
+    const deep = p(at), up = at.firstChild;
+    const send = () => { seen.length = 0; deep.dispatchEvent(new Event("x", {bubbles: true})); return seen.join(); };
+    up.addEventListener("x", e => seen.push("up" + e.eventPhase)); kit.is("bubbles", send(), "up3");
+    up.addEventListener("x", e => seen.push("in" + e.eventPhase), true); kit.is("captures", send(), "in1,up3");
+    const mid = up.firstChild; up.replaceWith(mid); kit.is("not above any more", send(), "");
+    up.append(mid); at.append(up); kit.is("above again", send(), "in1,up3");
+    // One that listens later on the way, and one that is taken out while the event is on its way.
+    deep.addEventListener("x", () => { mid.addEventListener("x", () => seen.push("late"), {once: true}); up.remove(); }, {once: true});
+    kit.is("on the way", [send(), seen.length], ["in1,late,up3", 3]);
+}, function custom() {
+    const log = [];
+    customElements.define("x-same", class extends HTMLElement {
+        static observedAttributes = ["title"];
+        connectedCallback() { log.push("in", this.parentNode === at, this.previousSibling?.localName ?? null); }
+        disconnectedCallback() { log.push("out", this.parentNode); }
+        attributeChangedCallback(n, a, b) { log.push(n, a, b); }
+    });
+    at.innerHTML = "<i></i>";
+    const x = el("x-same"); at.append(x); x.title = "1"; x.title = "2"; x.remove();
+    kit.is("callbacks", log, ["in", true, "i", "title", null, "1", "title", "1", "2", "out", null]);
+}, async function observed() {
+    const m = new MutationObserver(() => {});
+    at.innerHTML = "<i></i><b></b>";
+    m.observe(at, {childList: true, subtree: true, attributes: true, attributeOldValue: true});
+    const [i, b] = at.children;
+    b.after(i); i.title = "1"; i.title = "2"; b.remove(); at.textContent = "";
+    kit.is("records", m.takeRecords().map(r => [r.type, r.addedNodes.length, r.removedNodes.length, r.oldValue]),
+        [["childList", 0, 1, null], ["childList", 1, 0, null], ["attributes", 0, 0, null], ["attributes", 0, 0, "1"], ["childList", 0, 1, null], ["childList", 0, 1, null]]);
+    kit.is("after them", wrong(at), "");
+    m.disconnect();
+}, function forms() {
+    const f = document.getElementById("f"), [q, s] = f.elements;
+    kit.is("a form", [q.value, s.value, s.options.length, f.contains(q)], ["v", "b", 2, true]);
+    q.value = "new"; kit.is("value is no attribute", [q.value, q.getAttribute("value"), q.defaultValue], ["new", "v", "v"]);
+    q.setAttribute("value", "w"); f.reset(); kit.is("reset", [q.value, s.selectedIndex], ["w", 1]);
+    s.add(new Option("c", "3")); kit.is("an option", [s.length, s.lastElementChild.value, wrong(s)], [3, "3", ""]);
+    s.remove(0); kit.is("one less", [s.length, s.firstElementChild.text, s.options[0] === s.firstElementChild], [2, "b", true]);
+});
+</script>

@@ -11,7 +11,7 @@
 
 /* ---- fetch.c ---- */
 enum { WEB_LOAD_PAGE = 0, WEB_LOAD_SHEET, WEB_LOAD_IMAGE, WEB_LOAD_FONT,   /* as in blood/session.blood */
-       WEB_LOAD_SCRIPT, WEB_LOAD_MODULE, WEB_LOAD_JSON };    /* the last two by the rules of CORS */
+       WEB_LOAD_SCRIPT, WEB_LOAD_MODULE, WEB_LOAD_JSON, WEB_LOAD_WEBFONT };    /* the last three by the rules of CORS */
 typedef struct {
     u8    *data;                 /* cz_malloc'd */
     size_t len;
@@ -21,24 +21,24 @@ typedef struct {
     bool   picture;              /* the page is only a frame around one */
     bool   posted;               /* the answer to a form that was sent as POST, no redirect made it a GET */
 } web_res_t;
-/* What `url` holds, as `kind`.  `from`: the page that asks, NULL for the user.  `*cancel` stops
- * it.  0, or -CZ_E* with a text for people in err. */
-int  web_fetch(const char *url, int kind, const char *from, const volatile bool *cancel, web_res_t *r,
-               char *err, size_t errn);
+struct web_go;                   /* load.h: how, and what stops it */
+/* What `url` holds, as `kind`.  `from`: the page that asks, NULL for the user.  0, or -CZ_E* with a text for people in
+ * err.  Everything but load.c calls web_load(). */
+int  web_fetch(const char *url, int kind, const char *from, const struct web_go *go, web_res_t *r, char *err, size_t errn);
 /* Who opens the next page (WEB_LOAD_PAGE), set before WEB_OP_FETCH and empty again after it.  from: the page with
  * the link, NULL for a person; it decides about SameSite cookies and Referer.  method NULL is GET; with one:
  * type and body (not copied). */
-typedef struct { const char *from, *method, *type; const void *body; size_t len; } web_nav_t;
+typedef struct { const char *from, *method, *type; const void *body; size_t len; int cache; /* WEB_CACHE_* */ } web_nav_t;
 extern web_nav_t web_nav;
 /* fetch() of a page at `from`: any answer (r->data, r->len), if the site lets the page read it.  headers: more of
  * them for the request, "Name: value\r\n" each.  *answer (cz_free it): status, address, "basic", "cors", "opaque" or
  * "opaqueredirect" in lines, then the headers that the page may see. */
 enum { WEB_DATA_SAME_ORIGIN = 2, WEB_DATA_NO_REDIRECT = 4, WEB_DATA_MANUAL = 8 /* redirects are not followed */,
-       WEB_DATA_OMIT = 16, WEB_DATA_INCLUDE = 32 /* credentials; neither: same-origin */, WEB_DATA_OPAQUE = 64 /* mode no-cors */ };
+       WEB_DATA_OMIT = 16, WEB_DATA_INCLUDE = 32 /* credentials; neither: same-origin */, WEB_DATA_OPAQUE = 64 /* mode no-cors */,
+       WEB_DATA_KEEP = 128 /* goes on when the page is left */ };
 #define WEB_BODY_MAX (1u << 20)
 typedef struct { const char *url, *method, *headers; const void *body; size_t len; int flags; char policy; /* web_referrer() */ } web_ask_t;
-int  web_fetch_data(const web_ask_t *q, const char *from, const volatile bool *cancel, web_res_t *r, char **answer,
-                    char *err, size_t errn);
+int  web_fetch_data(const web_ask_t *q, const char *from, const struct web_go *go, web_res_t *r, char **answer, char *err, size_t errn);
 /* What someone typed, as an address. */
 void web_url_of_text(const char *text, char *url, size_t n);
 /* May a page at `from` lead to or use `url`? */
@@ -53,7 +53,7 @@ u8 *web_font(int which, size_t *len);
 
 /* ---- engine.c ---- */
 enum { WEB_OP_QUIT = 0, WEB_OP_OPEN, WEB_OP_DRAW, WEB_OP_IMAGES, WEB_OP_FIND, WEB_OP_FRESH, WEB_OP_DOM,
-       WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */ };
+       WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */, WEB_OP_FONTS /* those that .fonts counts */ };
 typedef struct { u32 id, url; i32 x, y, w, h; u32 info; } web_link_t;   /* url: offset into .strings; "": only scripts know; info: WEB_FORM_INFO */
 typedef struct {
     int   rc;                    /* of the last command: 0, -CZ_E* (see err; the old page stays unless !loaded) */
@@ -71,6 +71,7 @@ typedef struct {
     size_t nstrings, cstrings;
     u16  *frame;                 /* WEB_W x WEB_H, after WEB_OP_DRAW */
     char  doing[80];             /* what it is waiting for */
+    int   fonts;                 /* the page wants so many fonts of its own */
 } web_view_t;
 
 /* One engine at a time.  Its thread owns the view while a command runs. */
@@ -103,8 +104,6 @@ enum { WEB_API_CSS = 160, WEB_API_MEDIA, WEB_API_TEXT_AT, WEB_API_DOCTYPE, WEB_A
 const char *web_engine_url(void);
 /* The text of a script; cz_free it.  NULL: none.  from (WEB_URL_MAX): its address after redirects. */
 u8  *web_engine_script(const char *url, int kind, const volatile bool *cancel, size_t *n, char *from);
-/* web_fetch_data for the page shown. */
-int  web_engine_data(const web_ask_t *q, const volatile bool *cancel, web_res_t *r, char **answer, char *err, size_t errn);
 void web_engine_rename(const char *url);  /* the page shown has another address now, of the same origin */
 /* posix.c */
 bool web_engine_reset(void);              /* the library as new, its memory freed; false: out of memory */
@@ -120,6 +119,19 @@ enum { WEB_GL_NEW = 113, WEB_GL_RUN, WEB_GL_DATA, WEB_GL_ASK, WEB_GL_READ, WEB_G
 void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
 void web_gl_shown(void);         /* the app takes the picture: the next frame starts empty */
 void web_gl_end(void);           /* the page goes: all contexts too */
+
+/* ---- prof.c: setting web.profile ---- */
+enum { WEB_PROF_FIRST = 256, WEB_PROF_ENGINE = 256, WEB_PROF_BUILTINS, WEB_PROF_PAGE_JS, WEB_PROF_COMPILE, WEB_PROF_RUN, WEB_PROF_MODULE_COMPILE,
+       WEB_PROF_MODULE_RUN, WEB_PROF_JOBS, WEB_PROF_TURNS, WEB_PROF_END };       /* as in page.rs; below: operations of web_js_host */
+#define WEB_PROF_SAY 170                 /* console.timeStamp() */
+void web_prof_start(void);
+void web_prof_stop(void);
+u64  web_prof_begin(void);               /* 0: off */
+void web_prof_end(int what, u64 t0);     /* nested ones count twice */
+void web_prof_pause(u64 us);             /* others had the CPU */
+void web_prof_switch(void);              /* the renderer's thread is asked */
+void web_prof_gc(u32 n, u64 us);
+void web_prof_say(const char *name, size_t n);
 
 /* ---- state.c: cookies, the pages visited, what pages store ---- */
 struct web_reply;
@@ -155,7 +167,7 @@ int  web_want_how(void);
 int  web_want_travel(void);
 bool web_want_place(void);
 void web_travelled(const char *old);         /* the page shown went from there to web_visit(0) without loading */
-enum { WEB_STATE = 140, WEB_STATE_FETCH = 140, WEB_STATE_BODY, WEB_STATE_LAST = 159 };      /* as in state.js and page.rs */
+enum { WEB_STATE = 140, WEB_STATE_BODY, WEB_STATE_LAST = 159 };      /* as in state.js and page.rs */
 void web_state_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, struct web_reply *out);
 void *web_state_body(size_t *n);             /* that of the next request (cz_free it), NULL: none */
 
@@ -165,6 +177,7 @@ void web_js_scrolled(int top);   /* by the app, for the page */
 /* What page.rs calls; gl.c puts its pictures on the page this way. */
 void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
 int  web_js_poll(void);          /* yields if it is time; 1: stop */
+void web_js_yield(void);         /* on the scripts' thread; the time of the others does not count */
 enum { WEB_NEWS_PAGE = 1, WEB_NEWS_CANVAS = 2 };
 typedef struct { int id, x, y; } web_click_t;      /* id: of a web_link_t, or -1 for the place on the screen */
 enum { WEB_JS_SLOW = 1, WEB_JS_PAGE, WEB_JS_FAILED, WEB_JS_BLANK /* they failed and emptied it */ };

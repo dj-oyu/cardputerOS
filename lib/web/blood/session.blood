@@ -9,6 +9,8 @@ extern service Host {
     fn next(mut arg: [u32]) -> i32 = "czweb_next";
     /// Fetches `url` (LOAD_*), "" for the page to open or the font. Answers its length, negative if there is none.
     fn load(kind: u32, url: [u8]) -> i64 = "czweb_load";
+    /// `load` will be asked for this, or a script will want it.
+    fn want(kind: u32, url: [u8]) -> i32 = "czweb_want";
     /// Copies what `load` fetched and lets go of it.
     fn take(mut out: [u8]) -> i32 = "czweb_take";
     /// A string about the page last loaded (ABOUT_*). Answers its length.
@@ -23,6 +25,8 @@ extern service Host {
     fn answer(n: i32, text: [u8]) -> i32 = "czweb_answer";
     /// Lets others have the CPU. Not 0: the scripts are to be stopped.
     fn rest() -> i32 = "czweb_rest";
+    /// So many fonts are wanted (webfonts.blood): OP_FONTS gets them.
+    fn fonts(n: u32) -> i32 = "czweb_fonts";
 }
 
 const OP_QUIT: i32 = 0
@@ -34,6 +38,8 @@ const OP_FIND: i32 = 4
 const OP_FRESH: i32 = 5
 /// One operation of dom.blood: its number, three numbers and the lengths of two strings.
 const OP_DOM: i32 = 6
+/// Gets the fonts that the page wants, and reports as OP_FIND does. 7 is C's own.
+const OP_FONTS: i32 = 8
 
 const LOAD_PAGE: u32 = 0
 const LOAD_SHEET: u32 = 1
@@ -53,6 +59,8 @@ const MAX_BOXES: u64 = 30_000
 const MAX_NODES: u64 = 100_000
 const MAX_SHEETS: u64 = 24
 const MAX_IMAGES: u64 = 40
+/// Of a page, however they came: scripts can go on adding some.
+const MAX_PICTURES: u64 = 400
 
 priv struct Page {
     doc: dom.Document
@@ -79,6 +87,14 @@ priv struct Page {
     foreign: Set<u32> = Set.new()
     /// A picture has come since the last layout.
     new_sizes: bool = false
+    /// SVG files as a canvas takes them, by their place in `images`.
+    svg_pixels: Map<u32, raster.Bitmap> = Map.new()
+    /// Rules of `@font-face`, those that text waits for, and how many files were tried.
+    faces: Vec<Face> = []
+    wanted: Vec<fonts.WebId> = []
+    loaded_faces: u64 = 0
+    /// The elements when `data:` pictures were last looked for.
+    seen_elements: u64 = 0
     /// What is in the form controls (forms.blood).
     fields: Fields = Fields {}
 }
@@ -115,40 +131,37 @@ priv fn resolve(d: dom.Document, reference: str) -> Option<str> {
 
 priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
 
-/// Sheets of `style` and `link` elements in document order.
-priv fn page_sheets(d: dom.Document, mut have: Map<str, str>) -> Vec<css.Sheet> needs { Host } {
-    let out: Vec<css.Sheet> = []
+/// Sheets of `style` and `link` elements in document order, with what they import (sheets.blood).
+priv fn page_sheets(d: dom.Document, mut have: Map<str, str>, move m: css.Media) -> Vec<css.Sheet> needs { Host } {
+    let c = Cascade { media: move m }
     let linked: u64 = 0
     let n = d.root
     while n != base.NO_NODE {
         let text = ""
-        let from = d.url.clone()
-        if d.is_element(n, base.atom.STYLE) {
-            text = d.text_content(n)
-        } else if d.is_element(n, base.atom.LINK) && linked < MAX_SHEETS {
-            let rel = lower(attr(d, n, base.atom.REL))
-            let href = attr(d, n, base.atom.HREF)
-            if rel.contains("stylesheet") && !rel.contains("alternate") && !href.is_empty() {
-                if resolve(d, href) is .Some(url) {
-                    linked += 1
-                    if (try have.get(url)).ok() is .Some(known) {
-                        text = known.clone()
-                    } else {
-                        if fetch(LOAD_SHEET, url) is .Some(bytes) { text = html.decode(bytes, "utf-8") }
-                        have.insert(url.clone(), text.clone())
+        let from: str = if d.base_url.is_empty() { d.url.clone() } else { d.base_url.clone() }
+        let linking = d.is_element(n, base.atom.LINK)
+        if (linking || (d.at(n).kind is .Element && d.at(n).name == base.atom.STYLE)) && media_ok(c.media, attr(d, n, base.atom.MEDIA)) {
+            let kind = lower(attr(d, n, base.atom.TYPE))
+            if !kind.is_empty() && !kind.starts_with("text/css") {
+                // For someone else.
+            } else if !linking {
+                text = d.text_content(n)
+            } else if linked < MAX_SHEETS && !d.has_attr(n, base.atom.DISABLED) {
+                let rel = lower(attr(d, n, base.atom.REL))
+                let href = attr(d, n, base.atom.HREF)
+                if rel.contains("stylesheet") && !rel.contains("alternate") && !href.is_empty() {
+                    if resolve(d, href) is .Some(url) {
+                        linked += 1
+                        text = sheet_file(url, mut have)
+                        from = url.clone()
                     }
-                    from = url.clone()
                 }
             }
         }
-        if !text.is_empty() {
-            let media = attr(d, n, base.atom.MEDIA)
-            if !media.is_empty() && lower(media) != "all" { text = "@media $media {$text\n}" }
-            out.push(css.parse_sheet(text, from))
-        }
+        if !text.is_empty() { add_sheet(mut c, mut have, text, from, if linking { [from.clone()] } else { [] }, "", []) }
         n = d.next_in(n, d.root)
     }
-    out
+    move c.out
 }
 
 priv fn set_base(mut d: dom.Document) {
@@ -184,43 +197,53 @@ priv fn open(mut db: fonts.FontDb, mut have_cjk: bool, s: Screen) -> Page needs 
     let doc = html.parse(bytes, html.Options { charset: about(ABOUT_CHARSET), guess: .Web, max_nodes: MAX_NODES, scripting: live })
     doc.url = about(ABOUT_URL)
     set_base(mut doc)
+    announce(doc, media(s, live), live)
     if !have_cjk && wants_cjk(doc) {
         have_cjk = true
         if fetch(LOAD_FONT, "") is .Some(font) { db.add_file("cjk", move font) }
     }
     let engine = css.Engine.new(media(s, live))
     let sheets: Map<str, str> = Map.new()
-    engine.set_sheets(page_sheets(doc, mut sheets))
+    let all = page_sheets(doc, mut sheets, media(s, live))
+    let faces: Vec<Face> = []
+    declare_faces(mut db, mut faces, all, media(s, live))
+    engine.set_sheets(move all)
     let styles = engine.style_all(mut doc)
-    let sizes: Map<u32, layout.Replaced> = Map.new()
-    let tree = layout.run(doc, styles, mut db, sizes, options(s, false))
     doc.log_mutations = live
     let elements = doc.elements
     let style_edits = doc.style_edits
-    Page {
-        doc: move doc, styles: move styles, tree: move tree, images: paint.Images.new(), sizes: move sizes,
-        sheets: move sheets, live, elements, style_edits
+    let none = layout.Tree {
+        boxes: [], lines: [], frags: [], runs: [], text: std.bytes.Bytes.new(), of_node: [], version: 0,
+        viewport: base.Size { w: 0.0, h: 0.0 }, page: base.Size { w: 0.0, h: 0.0 }
     }
+    let p = Page {
+        doc: move doc, styles: move styles, tree: move none, images: paint.Images.new(), sizes: Map.new(),
+        sheets: move sheets, live, elements, style_edits, faces: move faces
+    }
+    let _ = data_pictures(mut p)
+    p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, false))
+    move p
 }
 
 /// Fetches the pictures and lays the page out again around them. False when there is none.
 priv fn add_images(mut p: Page, mut db: fonts.FontDb, s: Screen) -> bool needs { Host } {
+    announce_images(p.doc)
     let count: u64 = 0
     let n = p.doc.root
     while n != base.NO_NODE {
         if count >= MAX_IMAGES { break }
         if p.doc.is_element(n, base.atom.IMG) {
             let src = attr(p.doc, n, base.atom.SRC)
-            if !src.is_empty() {
+            if !src.is_empty() && !is_data(src) {
                 if resolve(p.doc, src) is .Some(url) {
                     if fetch(LOAD_IMAGE, url) is .Some(bytes) {
-                        let pic = paint.probe(move bytes)
-                        let size = pic.natural()
-                        if size.w > 0.0 {
+                        let pic = picture_from(move bytes)
+                        let size = laid_size(pic)
+                        if !(pic is .Broken) {
                             count += 1
                             p.sizes.insert(n.ix, size)
                             if about(ABOUT_OWN) == "1" { let _ = p.foreign.remove(n.ix) } else { let _ = p.foreign.insert(n.ix) }
-                            let _ = p.images.add_node(n, move pic)
+                            put_picture(mut p, n, move pic)
                         }
                     }
                 }
@@ -228,8 +251,10 @@ priv fn add_images(mut p: Page, mut db: fonts.FontDb, s: Screen) -> bool needs {
         }
         n = p.doc.next_in(n, p.doc.root)
     }
+    count += fetch_style_pictures(mut p, MAX_IMAGES - count)
+    count += fetch_sprites(mut p, MAX_IMAGES - count)
     if count == 0 { return false }
-    p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, options(s, false))
+    p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, !p.engine.is_empty()))
     true
 }
 
@@ -355,15 +380,21 @@ priv fn report(p: Page, s: Screen) needs { Host } {
     let _ = Host.page(px(p.tree.page.h, s), place_of(p, about(ABOUT_FRAGMENT), s), std.bytes.of_str(title))
 }
 
+/// The kernel's fonts.
+priv fn own_fonts() -> fonts.FontDb needs { Host } {
+    let db = fonts.FontDb.new()
+    for name in ["latin", "bold"] {
+        if fetch(LOAD_FONT, name) is .Some(font) { db.add_file(name, move font) }
+    }
+    db
+}
+
 /// Runs until `Host.next` says OP_QUIT. Answers 1 then, and 0 after a trap: the session is lost
 /// with its page, and C may start another.
 @export("czweb_session")
 pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
     let s = Screen { w: w.to_f32(), h: h.to_f32(), scale }
-    let db = fonts.FontDb.new()
-    for name in ["latin", "bold"] {
-        if fetch(LOAD_FONT, name) is .Some(font) { db.add_file(name, move font) }
-    }
+    let db = own_fonts()
     let have_cjk = false
     // None or one.
     let pages: Vec<Page> = []
@@ -372,18 +403,25 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
         let op = Host.next(mut arg)
         if op == OP_QUIT { return 1 }
         // Not a command: a bug in C, or its test of what a trap does. Indexing past the end traps.
-        if op > OP_DOM { arg[op.to_u64()] = 0 }
+        if op > OP_FONTS { arg[op.to_u64()] = 0 }
         if op == OP_OPEN {
-            // The old page goes first: both may not fit.
+            // The old page goes first: both may not fit. Its fonts go too.
+            let had_fonts = false
+            for p in pages { if !p.faces.is_empty() { had_fonts = true } }
             pages.clear()
+            if had_fonts { db = own_fonts(); have_cjk = false }
             pages.push(open(mut db, mut have_cjk, s))
         }
         for p in mut pages {
             if op == OP_IMAGES { if !add_images(mut p, mut db, s) { continue } }
+            if op == OP_FONTS { load_faces(mut p, mut db, s) }
             if op == OP_DOM { dom_call(mut p, mut db, mut have_cjk, arg, s) }
             if op == OP_FRESH || op == OP_FIND || op == OP_IMAGES { p.doc.url = about(ABOUT_URL) }       // pushState
             if op == OP_FRESH || op == OP_FIND || op == OP_DRAW { let _ = freshen(mut p, mut db, mut have_cjk, s) }
-            if op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH { report(p, s) }
+            if op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH || op == OP_FONTS {
+                report(p, s)
+                let _ = Host.fonts(count_faces(mut p, mut db))
+            }
             if op == OP_DRAW {
                 show_boards(mut p)
                 show_field(mut p, mut db)

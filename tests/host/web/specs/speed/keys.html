@@ -1,0 +1,34 @@
+<!doctype html><meta charset=utf-8><title>Keys</title>
+<p>Thousands of keys in localStorage: all there after a reload</p>
+<script src="../kit.js"></script>
+<script type=module>
+const step = new URLSearchParams(location.search).get("step"), N = 4000;
+const value = i => i % 3 ? "v" + i : "longer-" + i;
+if (!step) {
+    localStorage.clear();
+    await kit.group(function write() {
+        for (let i = 0; i < N; i++) localStorage.setItem("k" + i, "v" + i);
+        for (let i = 0; i < N; i += 3) localStorage.setItem("k" + i, "longer-" + i);      // moves those behind
+        for (let i = 1; i < N; i += 40) localStorage.removeItem("k" + i);
+        for (let i = 1; i < N; i += 80) localStorage.setItem("k" + i, value(i));          // again, at another place
+        localStorage.setItem("", "empty"); localStorage.setItem("ä", ""); localStorage.setItem("k0", "short");
+        kit.is("so many", localStorage.length, N - 50 + 2);
+    });
+    kit.page();
+    location.href = "?step=2";
+} else if (step === "2") {
+    await kit.group(function read() {
+        const bad = [];
+        for (let i = 1; i < N; i++) {
+            const want = i % 40 === 1 && i % 80 !== 1 ? null : value(i);
+            if (localStorage.getItem("k" + i) !== want) bad.push(i);
+        }
+        kit.is("what they were", bad.slice(0, 5), []);
+        kit.is("others", [localStorage.length, localStorage.getItem(""), localStorage.getItem("ä"), localStorage.getItem("k0")], [N - 50 + 2, "empty", "", "short"]);
+        kit.throws("too much", () => localStorage.setItem("big", "x".repeat(6 << 20)), "QuotaExceededError");
+        localStorage.clear(); localStorage.setItem("k5", "new"); localStorage.setItem("k5", "newer");
+    });
+    kit.page();
+    location.href = "?step=3";
+} else kit.run(function cleared() { kit.is("only one", [localStorage.length, localStorage.getItem("k5")], [1, "newer"]); localStorage.clear(); });
+</script>

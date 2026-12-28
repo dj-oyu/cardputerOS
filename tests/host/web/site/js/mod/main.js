@@ -45,7 +45,7 @@ const s = document.createElement("script");
 s.type = "module"; s.textContent = "import lib from 'late'; globalThis.added = lib"; document.body.append(s);
 const css = document.createElement("link");
 css.rel = "stylesheet"; css.href = "/css/none.css";
-await new Promise(done => { css.onload = done; document.head.append(css); });
+await new Promise(done => { css.onload = css.onerror = done; document.head.append(css); });
 await new Promise(done => setTimeout(done, 80));
 is("added later", globalThis.added, "late");
 document.querySelector("#result").textContent = bad.length ? bad.join("; ") : "all modules good";

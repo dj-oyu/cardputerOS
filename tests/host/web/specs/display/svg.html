@@ -1,0 +1,56 @@
+<!doctype html><meta charset=utf-8><title>SVG files</title><body>
+<style>body { width: 300px; margin: 0 } img { display: block }</style>
+<script src="../kit.js"></script>
+<script>
+const load = src => new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new TypeError("no picture")); i.src = src; });
+const paint = (i, w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d"); g.drawImage(i, 0, 0); return g; };
+const at = (g, x, y) => [...g.getImageData(x, y, 1, 1).data];
+const about = (name, got, want) => kit.ok(`${name}: ${got}, about ${want}`, got.every((v, i) => Math.abs(v - want[i]) <= 12));
+const inline = s => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" ${s}</svg>`);
+kit.run(async function shapes() {
+    const i = await load("pic/shapes.svg"), g = paint(i, 100, 30), p = (n, x, y, ...c) => about(n, at(g, x, y), c.length === 3 ? [...c, 255] : c);
+    kit.is("its size", [i.naturalWidth, i.naturalHeight], [100, 30]);
+    p("rect", 5, 5, 255, 0, 0); p("circle", 15, 5, 0, 0, 255); p("outside of the circle", 10, 0, 0, 0, 0, 0);
+    p("ellipse", 25, 5, 0, 255, 0); p("above the ellipse", 25, 1, 0, 0, 0, 0);
+    p("path", 31, 1, 255, 0, 255); p("the hole of evenodd", 35, 5, 0, 0, 0, 0);
+    p("polygon", 48, 2, 255, 255, 0); p("beside the polygon", 42, 8, 0, 0, 0, 0);
+    p("line", 55, 5, 255, 0, 0); p("line width", 55, 1, 0, 0, 0, 0); p("polyline", 65, 5, 0, 0, 255);
+    p("linear gradient, left", 70, 5, 242, 0, 13); p("linear gradient, right", 79, 5, 13, 0, 242);
+    p("radial gradient", 84, 4, 0, 230, 0); p("radial gradient, corner", 80, 0, 0, 0, 0);
+    p("use, xlink:href", 95, 5, 0, 136, 0); p("symbol", 5, 15, 0, 255, 255); p("transform", 18, 18, 136, 0, 0); p("rotate", 22, 12, 0, 0, 136);
+    p("group opacity", 35, 15, 255, 0, 0, 128); p("fill-opacity", 45, 15, 255, 0, 0, 128); p("currentColor", 55, 15, 0, 170, 0);
+    p("inside clip-path", 62, 15, 170, 0, 170); p("outside of clip-path", 67, 15, 0, 0, 0, 0);
+    p("a rule of its own", 75, 15, 0, 170, 170); p("style attribute", 85, 15, 170, 170, 0); p("display: none", 95, 15, 0, 0, 0, 0);
+    p("arc", 5, 22, 0, 0, 0); p("inner svg", 15, 25, 255, 136, 0); p("its aspect ratio", 15, 21, 0, 0, 0, 0);
+}, async function sizes() {
+    for (const [name, w, h, bw, bh] of [["ratio", 300, 150, 300, 150], ["bare", 300, 150, 300, 150], ["wide", 40, 150, 40, 150]]) {
+        const i = await load(`pic/${name}.svg`);
+        kit.is(`${name}: natural size`, [i.naturalWidth, i.naturalHeight], [w, h]);
+        document.body.append(i);
+        const r = i.getBoundingClientRect();
+        kit.is(`${name}: box`, [r.width, r.height], [bw, bh]);
+        i.remove();
+    }
+    const i = await load("pic/ratio.svg");
+    i.style.height = "20px";
+    document.body.append(i);
+    kit.is("a height, and the ratio does the rest", i.getBoundingClientRect().width, 40);
+    i.remove();
+}, async function hostile() {
+    const g = paint(await load("pic/outside.svg"), 30, 10);
+    kit.is("no other file in a picture", [at(g, 5, 5), at(g, 15, 5), at(g, 25, 5)], Array(3).fill([255, 255, 255, 255]));
+    await kit.rejects("text is no picture", load("pic/broken.svg"), "TypeError");
+    await kit.rejects("nor is nothing", load("pic/none.svg"), "TypeError");
+    const other = await load(await (await fetch("other?/pic/mark.svg")).text());
+    kit.is("of another site: its size is known", other.naturalWidth, 12);
+    const c = paint(other, 12, 9);
+    kit.throws("but not what it shows", () => at(c, 0, 0), "SecurityError");
+    const loop = await load(inline(`width="9" height="9"><g id="a"><use href="#a"/><rect width="9" height="9" fill="#0f0"/></g>`));
+    kit.is("a use of itself", at(paint(loop, 9, 9), 4, 4), [0, 255, 0, 255]);
+}, async function data() {
+    const i = await load(inline(`width="6" height="4"><rect width="6" height="4" fill="#123456"/>`));
+    kit.is("data:", [i.naturalWidth, i.naturalHeight, at(paint(i, 6, 4), 3, 2)], [6, 4, [18, 52, 86, 255]]);
+    const n = await load(inline(`width="16" height="8"><image width="16" height="8" href="${paint(await load("pic/four.png"), 16, 8).canvas.toDataURL()}"/>`));
+    kit.is("a data: picture inside", at(paint(n, 16, 8), 12, 6), [255, 255, 0, 255]);
+});
+</script>

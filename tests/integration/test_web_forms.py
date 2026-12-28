@@ -97,7 +97,9 @@ def web_forms(ctx):
         b.key("RIGHT"), b.key("ENTER", PAGE)
         b.key("ESC"), b.key("ENTER", PAGE)           # no: to the page before it
         b.shot("before")
-        check(len(b.srv.posts) == 3 and b.srv.seen[-1] == "/ask", f"no: {b.srv.seen[-3:]}")
+        check(len(b.srv.posts) == 3 and b.srv.seen[-1] == "/got", f"no: {b.srv.seen[-3:]}")     # that page is in the cache
+        b.key("ESC"), b.key("r", PAGE)               # out of the field first
+        check(b.srv.seen[-1] == "/ask", f"not the page with the form: {b.srv.seen[-3:]}")
         far, far_base = _serve()                     # the form of another site stays that when it is sent again
         try:
             _forms(far, b.base)

@@ -9,7 +9,7 @@
 #include <cz/ui.h>
 #include <stdio.h>
 #include <string.h>
-#include "web.h"
+#include "load.h"
 
 #ifdef CZ_OXIDE_SHELL
 #define STACK_SIZE (1u << 20)
@@ -69,6 +69,19 @@ void web_js_body_done(void)
     J.nbody = 0;
 }
 
+void web_js_give(u8 *body, size_t n)
+{
+    web_js_body_done();
+    J.body = body;
+    J.nbody = n;
+}
+
+void web_js_wake(void)
+{
+    if (J.running)
+        cz_sem_post(&J.wake);
+}
+
 static void give_up(int why)
 {
     J.why = why;
@@ -81,8 +94,11 @@ static void work(void *arg)
     size_t mb = (size_t)CZ_MAX(4, CZ_MIN(cz_setting_get_int("web.script_mb", 64), 128));
     J.t0 = cz_time_us();
     u64 t = J.t0;
+    web_prof_start();
     int rc = oxide_page_run(mb << 20);
     web_gl_end();
+    web_prof_say("end", 3);
+    web_prof_stop();
     if (rc && !J.halt && !J.stop)
         give_up(WEB_JS_FAILED);
     CZ_LOGI("web", "scripts end: %s, %u page operations, %u ns each, %u ms", J.halt ? "stopped" : "closed",
@@ -125,6 +141,7 @@ void web_js_stop(void)
     if (!J.gone.count && !J.running)
         return;
     J.stop = true;
+    web_load_wake();
     cz_sem_post(&J.wake);
     cz_sem_wait(&J.gone, -1);
     while (J.nev)
@@ -231,12 +248,22 @@ void web_js_look(web_js_news_t *n, int top)
 }
 
 /* ---- called by page.rs, on the scripts' thread ---- */
+/* The others have the CPU: that is not the scripts' time. */
+void web_js_yield(void)
+{
+    u64 t = cz_time_us();
+    cz_yield();
+    t = cz_time_us() - t;
+    J.t0 += t;
+    web_prof_pause(t);
+}
+
 int web_js_poll(void)
 {
     if (J.stop || J.halt)
         return 1;
     if (cz_should_yield())
-        cz_yield();
+        web_js_yield();
     if (cz_time_us() - J.t0 > J.limit_us)
         give_up(WEB_JS_SLOW);
     return J.stop || J.halt;
@@ -265,6 +292,10 @@ int web_js_idle(i32 ms, i32 *ev)
             cz_free(J.typed);
             J.typed = J.ev[0].text;
             memmove(J.ev, J.ev + 1, sizeof J.ev[0] * (size_t)--J.nev);
+            rc = 1;
+            break;
+        }
+        if (web_load_told(ev)) {
             rc = 1;
             break;
         }
@@ -359,46 +390,6 @@ static void load_picture(u32 n, const char *url, size_t un, reply_t *out)
     }
 }
 
-/* fetch(): head is "METHOD policy\n" and header lines; the body came before (WEB_STATE_BODY).  Answers the answer's
- * head as text, or "!" and what went wrong; web_js_body() has the rest. */
-static void load_data(int flags, const char *url, size_t n, const char *head, size_t hn, reply_t *out)
-{
-    size_t nb;
-    void *body = web_state_body(&nb);
-    out->kind = NOTHING;
-    if (n >= WEB_URL_MAX || hn > 8192) {
-        cz_free(body);
-        return;
-    }
-    web_js_body_done();
-    cz_free(J.text);
-    J.text = NULL;
-    char *u = strndup(url, n), *h = strndup(head, hn), *answer = NULL, err[160] = "Out of memory.", method[8] = "", policy = 0;
-    web_res_t *r = cz_calloc(1, sizeof *r);
-    char *lines = h ? strchr(h, '\n') : NULL;
-    if (u && lines && r) {
-        size_t m = strcspn(h, " \n");
-        if (m < sizeof method)
-            snprintf(method, sizeof method, "%.*s", (int)m, h);
-        policy = h[m] == ' ' ? h[m + 1] : 0;
-        web_ask_t q = { .url = u, .method = method, .headers = lines + 1, .body = body, .len = nb, .flags = flags, .policy = policy };
-        u64 t = cz_time_us();
-        int rc = web_engine_data(&q, &J.stop, r, &answer, err, sizeof err);
-        J.t0 += cz_time_us() - t;
-        J.body = r->data;
-        J.nbody = r->len;
-        J.text = answer;
-        if (rc && (J.text = cz_malloc(sizeof err + 1)))
-            snprintf(J.text, sizeof err + 1, "!%s", err);
-        if (J.text)
-            set_text(out, J.text, strlen(J.text));
-    }
-    cz_free(body);
-    cz_free(r);
-    cz_free(u);
-    cz_free(h);
-}
-
 /* The form a[0], sent by the button a[1], with what the scripts made of its values. */
 static int send_form(const i32 *a, const char *s, size_t sn)
 {
@@ -428,6 +419,7 @@ static void api_call(i32 op, const i32 *a, const char *s, size_t sn, const char 
     const char *text;
     size_t n;
     u64 t0 = cz_time_us();
+    web_prof_switch();
     int rc = web_engine_dom((u32)op, (u32)a[0], (u32)a[1], (u32)a[2], s, sn, t, tn, &text, &n);
     u64 us = cz_time_us() - t0;
     if (us > 20000)
@@ -441,7 +433,7 @@ static void api_call(i32 op, const i32 *a, const char *s, size_t sn, const char 
         set_text(out, text, n);
 }
 
-void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, reply_t *out)
+static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, reply_t *out)
 {
     out->kind = NUMBER;
     out->number = 0;
@@ -465,7 +457,6 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     case 107: out->number = J.want_top >= 0 ? J.want_top : J.top; return;
     case 108: out->number = a[0] ? WEB_H : WEB_W; return;
     case 109: set_text(out, J.from, strlen(J.from)); return;
-    case WEB_STATE_FETCH: load_data(a[0], s, sn, t, tn, out); return;
     case 111: give_up(WEB_JS_BLANK); return;
     case 112: load_picture((u32)a[0], s, sn, out); return;
     case 120: J.wants = a[0]; return;
@@ -480,6 +471,7 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     case WEB_API_CSS: case WEB_API_MEDIA: case WEB_API_TEXT_AT: case WEB_API_DOCTYPE: case WEB_API_PARSE: case WEB_API_BOX:
         api_call(op, a, s, sn, t, tn, out);
         return;
+    case WEB_PROF_SAY: web_prof_say(s, sn); return;
     case WEB_API_EDITS: out->number = J.edits; return;
     case WEB_API_WATCH: J.watch = a[0] != 0; return;
     case WEB_GL_NEW: case WEB_GL_RUN: case WEB_GL_DATA: case WEB_GL_ASK: case WEB_GL_READ: case WEB_GL_SHOW:
@@ -488,7 +480,13 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
             web_gl_call(op, a, s, sn, t, tn, out);
         return;
     }
-    if (op > WEB_STATE_FETCH && op <= WEB_STATE_LAST) {
+    if (op >= WEB_LOAD_ASK && op <= WEB_LOAD_LAST) {
+        out->number = -1;
+        if (!J.halt && !J.stop)
+            web_load_call(op, a, s, sn, t, tn, out);
+        return;
+    }
+    if (op > WEB_STATE && op <= WEB_STATE_LAST) {
         web_state_call(op, a, s, sn, t, tn, out);
         return;
     }
@@ -498,6 +496,7 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     u64 t0 = cz_time_us();
     const char *text;
     size_t n;
+    web_prof_switch();
     int rc = web_engine_dom((u32)op, (u32)a[0], (u32)a[1], (u32)a[2], s, sn, t, tn, &text, &n);
     u64 us = cz_time_us() - t0;
     J.ops++;
@@ -523,6 +522,13 @@ void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
     }
 }
 
+void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, reply_t *out)
+{
+    u64 t0 = web_prof_begin();
+    serve(op, a, s, sn, t, tn, out);
+    web_prof_end(op, t0);
+}
+
 #else   /* a kernel without a JavaScript engine */
 bool web_js_enabled(void) { return false; }
 void web_js_start(void) { }
@@ -533,6 +539,8 @@ bool web_js_click(web_click_t e) { (void)e; return false; }
 bool web_js_event(int kind, i32 a, i32 b, i32 c) { (void)kind; (void)a; (void)b; (void)c; return false; }
 bool web_js_text(const char *text) { (void)text; return false; }
 int  web_js_wants(void) { return 0; }
+void web_js_wake(void) { }
+void web_js_give(u8 *body, size_t n) { (void)n; cz_free(body); }
 bool web_js_key(cz_key_event_t *k) { (void)k; return false; }
 int  web_js_asked(void) { return -1; }
 char *web_js_request(size_t *n, bool *secret) { *n = 0; *secret = false; return NULL; }

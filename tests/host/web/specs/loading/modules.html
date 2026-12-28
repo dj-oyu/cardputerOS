@@ -1,0 +1,28 @@
+<!doctype html><meta charset=utf-8><title>What modules import</title>
+<script src="../kit.js"></script><script src="_kit.js"></script>
+<script type=importmap>{"imports": {"named": "/loading/f?key=mod&gate=3&type=text/javascript&body=export default 'named'"}}</script>
+<script type=module>
+// import "./never.js" is only a comment
+import named from "named";
+import {b} from "./f?key=mod&gate=3&type=text/javascript&body=export const b = 'b'";
+import c from "./f?key=mod&gate=3&type=text/javascript&body=import {dep} from './_dep.js'; export default dep.concat('c')";
+import data from "./f?key=mod-json&type=application/json&body=[1,2]" with {type: "json"};
+import {dep} from "./_dep.js";
+kit.run(async function graph() {
+    kit.is("values", [named, b, c, data, dep], ["named", "b", "depc", [1, 2], "dep"]);
+    const all = await log("mod");
+    kit.is("imports at once", [all.length, together(all), all.map(e => e.status).join()], [3, 3, "200,200,200"]);
+}, async function later() {
+    const src = i => `./f?key=dyn&gate=3&type=text/javascript&body=export default ${i}`;
+    const m = await import("./f?key=dyn-top&type=text/javascript&body=" + encodeURIComponent([1, 2, 3].map(i => `import m${i} from "${src(i)}";`).join("") + "export default [m1, m2, m3]"));
+    kit.is("import()", m.default, [1, 2, 3]);
+    const all = await log("dyn");
+    kit.is("its imports at once", [all.length, together(all)], [3, 3]);
+}, async function missing() {
+    const s = document.createElement("script");
+    s.type = "module";
+    s.src = "f?key=gone&type=text/javascript&body=" + encodeURIComponent("import './f?key=gone2&status=404'");
+    kit.is("a lost import", await new Promise(done => { s.onload = () => done("load"); s.onerror = () => done("error"); document.head.append(s); }), "error");
+    kit.is("asked once", [(await log("gone")).length, (await log("gone2")).length], [1, 1]);
+});
+</script>

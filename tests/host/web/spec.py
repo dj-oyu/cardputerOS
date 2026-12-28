@@ -86,6 +86,7 @@ class Server(http.server.ThreadingHTTPServer):
     def __init__(self, host="127.0.0.1", port=0, other=None):
         super().__init__((host, port), Handler)
         self.seen, self.hooks, self.state = [], {}, {}
+        self.loading = threading.Lock()
         self.port = self.server_address[1]
         if other is None:
             self.second = Server(host, 0, self.port)
@@ -94,6 +95,10 @@ class Server(http.server.ThreadingHTTPServer):
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def hook(self, area):
+        with self.loading:               # a page asks for several files at once
+            return self._hook(area)
+
+    def _hook(self, area):
         if area not in self.hooks:
             f = os.path.join(SPECS, area, "server.py")
             self.hooks[area] = None

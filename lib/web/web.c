@@ -11,7 +11,7 @@
 #include <string.h>
 #include "appkit.h"
 #include "cookies.h"
-#include "web.h"
+#include "load.h"
 
 #define STEP    40
 
@@ -128,6 +128,16 @@ static void go_to_place(const char *url)
     web_js_scrolled(A.top);
 }
 
+/* The fonts of the page itself come after its first picture. */
+static void page_fonts(void)
+{
+    if (!A.v->fonts)
+        return;
+    web_engine_run(WEB_OP_FONTS, 0, NULL);
+    wait_for("Loading fonts");
+    web_js_view(A.top, true);
+}
+
 /* Opens url for the page `from` (NULL: a person); top < 0: where its fragment leads.  Then it is a new entry of the pages
  * visited (WEB_ADD), one instead of that shown (WEB_REPLACE), or entry `id` again (WEB_RELOAD).  f: a POST, or NULL. */
 static bool open_url(const char *url, const char *from, int top, int how, u32 id, const form_t *f)
@@ -166,6 +176,12 @@ static bool open_url(const char *url, const char *from, int top, int how, u32 id
             cz_ui_toast(msg, 1500);
         }
         draw();                                     /* the page as it came */
+        if (A.v->fonts) {
+            page_fonts();
+            if (top < 0)
+                scroll_to(A.v->at);
+            draw();
+        }
         if (!A.plain)
             web_js_start();
         web_form_open();
@@ -205,7 +221,7 @@ static bool may_reopen(const web_visit_t *v)
 }
 
 /* Loads an entry of the pages visited (again); after may_reopen(). */
-static bool reopen(const web_visit_t *v, int top)
+static bool reopen(const web_visit_t *v, int top, int cache)
 {
     u32 id = v->id;
     char *u = strdup(v->url), *from = v->from ? strdup(v->from) : NULL, *again = v->request ? malloc(v->n) : NULL;      /* scripts may change the list meanwhile */
@@ -215,6 +231,7 @@ static bool reopen(const web_visit_t *v, int top)
         memcpy(again, v->request, v->n);
         ok = take_request(&f, again, v->n);
     }
+    web_nav.cache = ok ? cache : WEB_CACHE_DEFAULT;     /* open_url() empties it */
     ok = ok && open_url(f.copy ? f.url : u, from, top, WEB_RELOAD, id, f.copy ? &f : NULL);
     free(f.copy);
     free(again);
@@ -226,7 +243,7 @@ static bool reopen(const web_visit_t *v, int top)
 static bool reload(void)
 {
     u32 id = web_visit(0)->id;
-    return may_reopen(web_visit(0)) && web_visit(0)->id == id && reopen(web_visit(0), A.top);
+    return may_reopen(web_visit(0)) && web_visit(0)->id == id && reopen(web_visit(0), A.top, WEB_CACHE_NO_CACHE);
 }
 
 static void visit_with(const char *url, bool typed, const form_t *f);
@@ -303,7 +320,7 @@ static bool travel(int by)
     }
     now->top = A.top;
     if (to->doc != now->doc || !A.v->loaded) {
-        reopen(to, to->manual ? -1 : to->top);
+        reopen(to, to->manual ? -1 : to->top, WEB_CACHE_FORCE);
         return true;
     }
     char *u = strdup(to->url), *old = strdup(now->url);  /* scripts may change the list meanwhile */
@@ -343,6 +360,7 @@ static void renew(void)
         return;
     web_engine_run(WEB_OP_FRESH, 0, NULL);
     web_engine_wait(-1);
+    page_fonts();
     A.sel = -1;
     for (int i = 0; i < A.v->nlinks && id >= 0 && A.sel < 0; i++)
         if ((int)A.v->links[i].id == id)
@@ -589,6 +607,7 @@ static void run(void *arg)
     }
     cz_ui_set_pointer(true);
     web_state_open();
+    web_cached_open();
     visit("web:start", true);
     draw();
     if (arg) {
@@ -613,6 +632,7 @@ static void run(void *arg)
     web_js_stop();
     web_engine_stop();
     web_state_close();
+    web_cached_close();
 }
 
 /* A server that says nothing can hold an app that was told to quit longer than gui/ui waits before it starts

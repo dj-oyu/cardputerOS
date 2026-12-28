@@ -14,7 +14,7 @@
 #include <string.h>
 #include <strings.h>
 #include "cookies.h"
-#include "web.h"
+#include "load.h"
 
 #define DIR_        "/sd/system/web"
 #define COOKIES     DIR_ "/cookies"
@@ -36,6 +36,7 @@ typedef struct store {
     size_t len, cap;
     bool session, card, dirty;           /* card: has a file */
     u64  used;
+    u32 *place, places, taken, count;    /* index(): where the entry of a key is, 1 + its offset; taken: with those GONE */
 } store_t;
 
 static struct {
@@ -137,6 +138,64 @@ static bool entry(const store_t *s, size_t at, size_t *nk, size_t *nv)
     return *nk <= s->len - at - 8 && *nv <= s->len - at - 8 - *nk;
 }
 
+/* An index of the keys, so that a page with thousands of them does not wait: made at the first change of a store and
+ * forgotten when its text is changed in another way.  Without memory for it every search reads the whole text. */
+#define GONE 0xffffffffu
+
+static void forget_index(store_t *s)
+{
+    cz_free(s->place);
+    s->place = NULL;
+    s->places = s->taken = s->count = 0;
+}
+
+static u32 hash(const char *key, size_t n)
+{
+    u32 h = 2166136261u;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ (u8)key[i]) * 16777619u;
+    return h ^ h >> 15;
+}
+
+static void index_add(store_t *s, const char *key, size_t n, size_t at)
+{
+    u32 i = hash(key, n);
+    while (s->place[i &= s->places - 1] && s->place[i] != GONE)
+        i++;
+    s->taken += !s->place[i];
+    s->count++;
+    s->place[i] = (u32)at + 1;
+}
+
+/* Room for one key more; `count` is right after it, also without an index. */
+static void make_index(store_t *s)
+{
+    size_t nk, nv;
+    if (s->place && (s->taken + 1) * 4 <= s->places * 3)
+        return;
+    forget_index(s);
+    for (size_t at = 0; entry(s, at, &nk, &nv); at += 8 + nk + nv)
+        s->count++;
+    u32 n = 64;
+    while (n < s->count * 2 + 2)
+        n *= 2;
+    if (!(s->place = cz_calloc(n, sizeof *s->place)))
+        return;
+    s->places = n;
+    s->count = 0;
+    for (size_t at = 0; entry(s, at, &nk, &nv); at += 8 + nk + nv)
+        index_add(s, (const char *)s->data + at + 8, nk, at);
+}
+
+/* The entries behind `at` have moved. */
+static void index_shift(store_t *s, size_t at, size_t from, size_t to)
+{
+    if (from != to)
+        for (u32 i = 0; i < s->places; i++)
+            if (s->place[i] != GONE && s->place[i] > at + 1)
+                s->place[i] += (u32)to - (u32)from;
+}
+
 static void drop_store(store_t *s)
 {
     for (store_t **p = &W.stores; *p; p = &(*p)->next)
@@ -146,6 +205,7 @@ static void drop_store(store_t *s)
         }
     cz_free(s->origin);
     cz_free(s->data);
+    forget_index(s);
     cz_free(s);
 }
 
@@ -261,7 +321,7 @@ static void limit_memory(const store_t *but, size_t more)
         for (store_t *s = W.stores; s; s = s->next) {
             if (s->card)
                 continue;
-            sum += s->cap;
+            sum += s->cap + s->places * sizeof *s->place;
             if (s != but && s->len && (!oldest || s->used < oldest->used))
                 oldest = s;
         }
@@ -314,9 +374,21 @@ static store_t *page_store(bool session)
     return s;
 }
 
-static bool find(const store_t *s, const char *key, size_t n, size_t *at, size_t *nv)
+/* slot: that of the index, if there is one. */
+static bool find(const store_t *s, const char *key, size_t n, size_t *at, size_t *nv, u32 *slot)
 {
     size_t nk;
+    if (s->place) {
+        u32 i = hash(key, n);
+        for (; s->place[i &= s->places - 1]; i++) {
+            *at = s->place[i] - 1;
+            if (s->place[i] != GONE && entry(s, *at, &nk, nv) && nk == n && !memcmp(s->data + *at + 8, key, n)) {
+                *slot = i;
+                return true;
+            }
+        }
+        return false;
+    }
     for (*at = 0; entry(s, *at, &nk, nv); *at += 8 + nk + *nv)
         if (nk == n && !memcmp(s->data + *at + 8, key, n))
             return true;
@@ -328,14 +400,14 @@ static void store_changed(store_t *s) { s->dirty = s->card; }
 /* false: it does not fit */
 static bool store_put(store_t *s, const char *key, size_t nk, const char *value, size_t nv)
 {
-    size_t at, old = 0, count = 0, k, v;
+    size_t at, old = 0;
+    u32 slot = 0;
     if (nk + nv > STORE_MAX)
         return false;
-    for (size_t p = 0; entry(s, p, &k, &v); p += 8 + k + v)
-        count++;
-    bool have = find(s, key, nk, &at, &old);
+    make_index(s);
+    bool have = find(s, key, nk, &at, &old, &slot);
     size_t was = have ? 8 + nk + old : 0, need = 8 + nk + nv, len = s->len - was + need;
-    if (len + (count + !have) * (STORE_EACH - 8) > STORE_MAX && need > was)
+    if (len + (s->count + !have) * (STORE_EACH - 8) > STORE_MAX && need > was)
         return false;
     if (len > s->cap) {
         size_t cap = CZ_MIN(CZ_MAX(len, s->cap * 2 + 256), (size_t)STORE_MAX * 2);
@@ -356,6 +428,10 @@ static bool store_put(store_t *s, const char *key, size_t nk, const char *value,
     memcpy(p + 8, key, nk);
     memcpy(p + 8 + nk, value, nv);
     s->len = len;
+    if (s->place && have)
+        index_shift(s, at, was, need);
+    else if (s->place)
+        index_add(s, key, nk, at);
     store_changed(s);
     return true;
 }
@@ -363,11 +439,18 @@ static bool store_put(store_t *s, const char *key, size_t nk, const char *value,
 static void store_drop(store_t *s, const char *key, size_t nk)
 {
     size_t at, nv;
-    if (!find(s, key, nk, &at, &nv))
+    u32 slot = 0;
+    make_index(s);
+    if (!find(s, key, nk, &at, &nv, &slot))
         return;
     size_t was = 8 + nk + nv;
     memmove(s->data + at, s->data + at + was, s->len - at - was);
     s->len -= was;
+    if (s->place) {
+        s->place[slot] = GONE;
+        s->count--;
+        index_shift(s, at, was, 0);
+    }
     store_changed(s);
 }
 
@@ -707,7 +790,7 @@ void web_state_call(i32 op, const i32 *a, const char *s, size_t sn, const char *
     out->number = store ? 0 : -1;
     if (op == STORE_ALL) {               /* the first thing a page asks for */
         if (store && !W.mode)
-            store->len = 0;              /* web.cookies=0: nothing is left of the page before */
+            store->len = 0, forget_index(store);     /* web.cookies=0: nothing is left of the page before */
         cz_free(W.text);
         W.text = NULL;
         size_t n = store ? store_all(store) : 0;
@@ -718,6 +801,7 @@ void web_state_call(i32 op, const i32 *a, const char *s, size_t sn, const char *
         store_drop(store, s, sn);
     } else if (store && store->len) {
         store->len = 0;
+        forget_index(store);
         store_changed(store);
     }
 }
@@ -830,6 +914,8 @@ int web_state_shell(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "%4d  %s\n", list[i].n, list[i].name);
     if (forget)
         cz_tty_printf(tty, "%d cookies and the storage of %d sites forgotten\n", gone, stored);
+    if (forget && web_cached_forget(of))
+        cz_tty_printf(tty, "the pages and files kept of %s too\n", of ? "it" : "all");
     else
         cz_tty_printf(tty, "%d sites with cookies, %d with storage (%u KB on the card)\n", sites, stored, (unsigned)((bytes + 1023) / 1024));
     cz_free(list);

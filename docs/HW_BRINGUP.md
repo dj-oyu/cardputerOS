@@ -2915,3 +2915,16 @@ run 86 で見えた斜めの切れ目を減らすため、高さ 48 行以上の
 - 最初の配置ではホームにアバターが出なかった。`mkimage.py --release` だけでは `/layers` と `/zclaw` が入らないため。`examples/zclaw/image.py` の一覧の 77 ファイル（3.1 MB、33 秒）を USB で入れ、
   `prepare-ui.batch`（PASS、94 秒）のあと再起動して表示された。手順と `mkmultiboot.sh`（`--cz-files`）に反映した。
 - 確認していないこと: 2 台目の WiFi での通信、Bluetooth、スピーカーの音、キー。
+
+### run 91（2026-12-28）Web アプリの表示・読み込み・速度の統合版
+
+2 台目の実機に build 37f917210aa3f7a7 をスロット A へ入れた（committed）。試験ページは LAN の PC から、キー操作なしで開いた。
+
+- 自己検査のページ 35 枚（ほかに、人のクリックを待つ 1 枚は対象外）: 31 枚は全項目良し。残る 4 枚（`state` の cookies、navigate、post、requests）は、別サイト役の `cross.test` を
+  実機で引けないため、その部分だけ未確認。それ以外の項目は良し。`webgl.html` 46 項目、`canvas.html` 43 項目も良し。panic なし。
+- `requestAnimationFrame`: 仕事のないフレームは 16.8 ms 間隔、8 ms の仕事があると 19.0 ms。一方、回る立方体は 28.0 ms で、run 89 の 27.9 ms から変わらない。
+  1 フレームの GL は 3.4 ms、canvas へ 2.8 ms、スクリプト 0.3 ms。残りの内訳は測っていない。
+- 実サイト: blood-lang.org と GitHub は表示されるが、スクリプトは今も 10 秒の制限で止まる（11.4 秒と 10.6 秒で終了、最大 35 MB と 62 MB）。vite.dev は `WebAssembly` がないという
+  エラーが 1 つ出るが、止まらない。blood-lang.org は 2 回目にキャッシュから 3 ファイルを使った。
+- 待機中のタイマー割り込みは、ホーム画面で約 4.4 回/s、vite.dev を開いたままで約 9 回/s（WiFi と USB コンソールあり）。
+- 画面はスクリーンショットで確認した。パネルを目では見ていない。電流は測っていない。

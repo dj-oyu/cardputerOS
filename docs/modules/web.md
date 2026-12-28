@@ -27,11 +27,18 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `blood/session.blood` | `czweb_session()`: the page, its styles, boxes and fonts live on its stack; it asks the `Host` functions for work |
 | `blood/dom.blood` | the operations scripts ask for, and the new layout after them |
 | `blood/canvas.blood` | canvas 2D: draws the list of commands of `canvas.js`; paths, inks, text, pictures |
+| `blood/sheets.blood` | style sheets with their imports, in cascade order |
+| `blood/pictures.blood` | `data:`, SVG files, pictures of styles, sprites, limits |
+| `blood/webfonts.blood` | `@font-face`: which fonts a page wants, loading them |
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
 | `font.c` | the kernel's bitmap fonts as TrueType files for the renderer |
 | `page.js` | `window`, `document`, events and timers, in JavaScript |
 | `forms.js`, `forms.c`, `blood/forms.blood` | form controls: interfaces and events for scripts; keys, lists and the input method of the app; their state and the encodings |
+| `load.c`, `loads.js`, `blood/loading.blood` | several requests at once, `fetch()` as events; what a page will need |
+| `cache.c`, `cachefile.c` | HTTP cache: rules (portable), and its files on the card |
+| `imports.c` | finds the static imports of a module; portable |
 | `cookies.c` | cookie jar, sites and referrers; portable |
+| `prof.c` | setting `web.profile`: where the time of scripts goes |
 | `state.c`, `state.js` | cookies and storage on the card, pages visited; requests, `history`, `location`, `Storage` for scripts |
 | `apis.js`, `blood/apis.blood` | document methods, `matchMedia`, `CSS`, observers, and the parts below when they are first used |
 | `ranges.js`, `window.js`, `intl.js` | ranges, walkers, `DOMParser`; rarer window APIs; `Intl` in English and Japanese |
@@ -60,6 +67,12 @@ message: about 12-15 us an operation in QEMU. The app's commands and the scripts
   wait until then and while the display is off, so a page cannot run ahead of the screen or keep a sleeping device busy. No timer: no wakeup.
 * A click (Enter, mouse) goes to the scripts first. A link is followed if no handler calls `preventDefault()`.
 * The style engine is made only when a script first changes the page (on a github.com page it would take 36 MB).
+
+**Speed.** `page.js` remembers what the renderer has said about a node (neighbours, attributes, box, computed values) until something changes it; the comment at `facts` has the rules, and
+`specs/speed/same.html` compares remembered answers with fresh ones. A new operation that only reads is slow until it is in `READS`; code that changes the tree or attributes with the bare
+`host` must call `placed`, `taken`, `noted` or `moved`. Small blocks of the engine come from slabs that go with the page (`lib/oxide/small.inc`). With `web.profile=1` the log gets
+`speed` lines at the load event, at the end and at each `console.timeStamp(NAME)`: time, operations of js.c and the renderer, garbage collections and phases, which can contain each other.
+`web.speed` limits the number of operations of the benchmark page. `web.script_seconds` counts the scripts' own time, not that of other threads.
 
 **Shared with `node`.** `TextEncoder`, `TextDecoder`, `crypto`, `AbortSignal`, `structuredClone`, `Headers`, `Request`, `Response`, `Blob`, `File` and
 `FormData` are those of `lib/node/sd` (`text-codecs.js`, `web-crypto.js`, `web-events.js`, `fetch.js`). `page.rs` gives them a binding of its own
@@ -101,7 +114,7 @@ a script asks for an answer. The finished picture is converted from RGB565 to RG
   set `INVALID_OPERATION` and do nothing else: cube maps, `copyTexImage2D`, `DEPTH_STENCIL`, `uniform2i` and the like, `uniformMatrix2fv`, most queries of state. No extensions.
 * Limits: 8 contexts a page, 8 MiB each, 4096 bytes a shader, 8 attributes, 2 textures in a draw.
 
-The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last turn ended. The turning cube of
+The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
 the test page (12 triangles, texture, light, depth, 150x110) takes 27.9 ms a frame on the device, about 36 a second: 3.4 ms of GL, 2.7 ms onto the canvas, the rest is
 the page's drawing and the timer.
 
@@ -113,6 +126,27 @@ the pixels of the bitmap (7 px a letter, 12 px a Japanese character); other size
 once with every pixel doubled to the right for bold (0.1 MB each, made when the app starts). Japanese (1 MB) is made when a page first needs it, unless there is a font on the card
 (`font.cjk`, see [font.md](font.md)), which is then used for it. Kanji beyond JIS level 1 and half-width kana are those of 8 rows (Misaki, 6x8), twice as large. All families look the same,
 whatever a page asks for, and all letters are equally wide. The font inside blood-browser (a part of Liberation, SIL OFL) is left out by `tools/web_engine.py`.
+
+Pages can bring fonts (`webfonts.blood`): TrueType, WOFF and WOFF2, decoded by the `fonts` package. They load after the first picture of the page, only the ones that text uses,
+by the rules of CORS. Setting `web.fonts`: 0 none, 1 (default) icon fonts: private-use characters, or all if the family's name says icon, symbol, glyph, awesome, fontello or
+icomoon; 2 all. Text fonts are readable from 12 px, but each costs a download, memory and up to half a second of computing (QEMU).
+
+**Loading.** `load.c` has a list of jobs and a thread (`webload`, 48 KB of stack) for each request under way, none while nothing loads: 6 at once, 3 to one origin. The renderer announces
+the files of a page (`czweb_want`), `page.js` its scripts and modules; whoever needs a file calls `web_load()` and finds it, on its way or not begun. Sheets go first, then scripts, fonts,
+pictures. Imported sheets are only known when the sheet is read, and come one after the other. `fetch()` gets its answer with an event (180). Leaving the page drops all jobs and closes their
+connections (`cz_http_cancel`), but those with `keepalive`. The log says for each page: `files: 9 for the page, 3 at once, cache: 2 used, 1 asked for again, 1 of them unchanged`.
+21 files of 100 ms took 3.8 s before, 1.9 s with two to a server, 1.4 s with three and with four, 1.2 s with six (QEMU). A request takes 140 KB of heap, 180 KB with TLS.
+
+**Cache.** `cache.c` has the rules of RFC 9111 (private): `no-store`, `no-cache`, `max-age`, `must-revalidate`, `Expires`, `Age`, `ETag`/`Last-Modified` with 304, `Vary`. Without any of
+these an answer is good for a tenth of its age, 5 minutes at most. GET only; a POST and the like make what is kept of that address invalid. The name of an answer has the site of the page
+shown, the CORS mode and the address in it, so no site can learn what another one loaded. 8 MB in memory. When the app closes, answers of 1 KB and more that are good for another
+hour go into one new file in `/sd/system/web/cache` (4 MB at most; 24 files, 24 MB together, the oldest go), written as `new` and renamed. Each has a CRC; a damaged
+file is deleted, a damaged answer is loaded again. `web forget SITE` deletes every file with something of the site, with the answers of others in it. `web.cache`: 0 off, 1 memory only, 2 (default) and the card.
+
+**Sheets and pictures.** `sheets.blood` puts the sheets of a page in the order of the cascade, with what they import; sheets for other media are not fetched. Pictures of styles
+(`background-image`, `mask-image`, `list-style-image`, `content`) and SVG sprites load with the page's other pictures, on the key I or when a script asks; `data:` pictures show at once.
+SVG files load nothing themselves and run no scripts. The renderer gives other threads the CPU only when it allocates, so `tools/web_engine.py` patches a few places of the pinned sources
+(`PATCHES`) where a small page could compute for long; `display_test.c` measures the longest time without an allocation. Look at them again when the pin moves.
 
 **An emptied page.** Some libraries remove the whole page when they fail. If the body has nothing left to read half a second after an error, the app
 opens the address again without scripts and says so.
@@ -163,18 +197,20 @@ longest stretch without a yield.
 ## Limits
 
 Page 2 MB, style sheet 1 MB (24 per page), picture 4 MB (40 per page), script 2 MB, 16 MB of them together, 100000 nodes, 30000 boxes, 4000 pieces of links, 32
-pages of history. The renderer's memory: setting `web.memory_mb` (default 128, 8-320); that of scripts: `web.script_mb` (default 64, 4-128). Not there: web fonts (`@font-face`; the width of
-text can be off, as in the logo of blood-lang.org), `@import`, SVG files as pictures, CSS background pictures, video, a cache
-(going back loads again). Text is in the kernel's own
+pages of history. The renderer's memory: setting `web.memory_mb` (default 128, 8-320); that of scripts: `web.script_mb` (default 64, 4-128). Not there: `border-image: url()`,
+`srcset`, `<picture>`, `<image>` in inline SVG, video and its poster. Files of a page: 16 MB together, 1200 announced. Text is in the kernel's own
 bitmap fonts, see "Fonts".
 
 1000 modules a page, about 200 or more deep. Compiling takes about 4 s for 1 MB of source in QEMU, and nothing can stop it: `web.script_seconds` and
-leaving the page wait for its end. A server that does not answer also holds up Esc, for 12 s at most: `net/tls` looks for a cancel only when data
-comes. The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
+leaving the page wait for its end. The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
 
-The scripts of a page start about 0.5 s after it is shown (device and QEMU). `page.js`, `canvas.js`, `webgl.js` and the files of node are compiled when the kernel is built.
-Scripts wait while `fetch()` or a module loads: one request at a time, 4 MB an answer, bodies up to 1 MB (`sendBeacon` 64 KB), 10 redirects, at most 12 s for a silent server.
-The streams of `Response.body` and `Blob.stream()` are node's; an answer still comes as a whole. A signal stops a request only before it starts.
+The first script of a page starts 0.1-0.3 s after it is shown (QEMU; 0.5 s before, there and on the device). `page.js`, `canvas.js`, `webgl.js` and the files of node are compiled when the kernel is built.
+`fetch()`: 64 at once, 4 MB an answer, bodies up to 1 MB and 4 MB together (`sendBeacon` 64 KB), 10 redirects, 12 s for a silent server. `import()` in a running script and
+`drawImage()` of a picture not loaded yet still wait. Connecting cannot be cut: leaving the page is not held up, but that thread can live for 30 s.
+The streams of `Response.body` and `Blob.stream()` are node's; an answer still comes as a whole.
+
+Imports 8 deep, 256 sheets of 8 MB together. SVG file 1 MB, 20,000 nodes, 30,000 drawn parts. 24 fonts of 2 MB (8 MB unpacked). 400 pictures a page. A page made to be costly can
+keep the app from answering keys for a long time while it is drawn; other threads run meanwhile.
 
 Cookies: 4096 bytes each, 50 a site, 500 in all. `localStorage`: 256 KB an origin, 4 MB and 200 origins on the card (the oldest goes); 2 MB together for all
 that is only in memory. `history.state` 64 KB. Changes are written when the app closes, or with an event at least a minute after the last time; a crash loses the rest.
@@ -218,7 +254,8 @@ DevTools events on the PC, emulated keys and mouse in QEMU. `<area>/server.py` a
 boxes with sizes of their own, not text. `<meta name=kit content="known: why">` marks a page whose feature is missing: it must hold in the desktop browser, and
 the QEMU test says so when it starts to work. Every area is found by itself; the QEMU test leaves a screenshot of each page.
 
-Areas: `basics`, `forms`, `state` (cookies, history, requests, storage; a second site `cross.test`), `apis`. `web.forms`, `web.forms_more` and `web.state` check what a page cannot see:
+Areas: `basics`, `forms`, `state` (cookies, history, requests, storage; a second site `cross.test`), `apis`, `display`, `loading`, `speed`. `web.cached`, `web.leaving` and `web.tls` look at connections, threads and memory from outside. `display_test.c` (also `web_engine.py test`) compares pairs of pages that must look alike pixel by pixel, and feeds random
+pages, SVG and damaged fonts. `web.forms`, `web.forms_more` and `web.state` check what a page cannot see:
 questions, keys without scripts, files on the card. `tests/host/web/cookies_test.c` runs with `web_engine.py test`. None of this ran on the device yet.
 
 Seen in QEMU on a PC, 2026-12-28; the time is from the fetched page to its boxes, with its style sheets fetched:

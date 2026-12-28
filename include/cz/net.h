@@ -126,6 +126,9 @@ int  cz_sock_shutdown(cz_sock_t *s);
 size_t cz_sock_avail(cz_sock_t *s);
 /* A connected TCP stream with no queued data, FIN, local shutdown or error. */
 bool cz_sock_idle(cz_sock_t *s);
+/* From another thread than the one that uses it: the connection is reset, and what waits on it or uses it later gets
+ * -CZ_ECANCELED.  Its owner still closes it. */
+void cz_sock_cancel(cz_sock_t *s);
 /* Nagle on/off (default: nodelay = true). */
 int  cz_sock_set_nodelay(cz_sock_t *s, bool nodelay);
 /* TCP keepalive: probe after idle_s seconds of silence (0 = off). */

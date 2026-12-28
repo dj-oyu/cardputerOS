@@ -6,9 +6,10 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/services.h>
+#include <cz/ui.h>
 #include <string.h>
 #include <stdio.h>
-#include "web.h"
+#include "load.h"
 
 i32 czweb_session(u32 w, u32 h, float scale);
 i32 blood_thread_enter(void);
@@ -20,10 +21,10 @@ const char *blood_last_trap_msg(void);
 extern const char __tls_data[], __tls_data_end[], __tls_end[];
 
 #define MAX_LINKS   4000
-#define MAX_SUB     (16u << 20)      /* style sheets and pictures of one page, bytes */
 #define STACK_SIZE  (2u << 20)
 
 static struct {
+    bool tell;                           /* the app has found nothing in `done` */
     web_view_t v;
     cz_sem_t go, done;
     cz_sem_t turn;                   /* one command at a time: the app's or the scripts' */
@@ -38,7 +39,6 @@ static struct {
     bool taken;                      /* the engine has the command and has not finished it */
     web_res_t res;                   /* what czweb_take hands over */
     char charset[32];
-    size_t sub;
     u64 t0;
 } E;
 
@@ -87,6 +87,10 @@ static void finish(int rc)
     E.v.doing[0] = 0;
     CZ_LOGD("web", "command %d: %d in %u us", E.op, rc, (unsigned)(cz_time_us() - E.t0));
     cz_sem_post(&E.done);
+    if (E.tell) {                        /* the app waits for its next event: not until that times out */
+        E.tell = false;
+        cz_ui_request_tick();
+    }
 }
 
 /* ---- called by the library ---- */
@@ -110,7 +114,7 @@ i32 czweb_next(u32 *arg, size_t n)
         if (E.op == WEB_OP_FETCH) {
             /* the old page stays until there is something to show instead */
             snprintf(E.v.doing, sizeof E.v.doing, "%s", E.want);
-            int rc = web_fetch(E.want, WEB_LOAD_PAGE, NULL, &E.cancel, &E.res, E.v.err, sizeof E.v.err);
+            int rc = web_load(E.want, WEB_LOAD_PAGE, NULL, &E.cancel, &E.res, E.v.err, sizeof E.v.err);
             finish(rc);
             continue;
         }
@@ -121,11 +125,11 @@ i32 czweb_next(u32 *arg, size_t n)
             E.v.picture = E.res.picture;
             E.v.posted = E.res.posted;
             E.v.title[0] = 0;
-            E.sub = 0;
+            web_load_page();
             E.v.loaded = true;
             E.t0 = cz_time_us();
         }
-        if (E.op == WEB_OP_OPEN || E.op == WEB_OP_IMAGES || E.op == WEB_OP_FIND || E.op == WEB_OP_FRESH) {
+        if (E.op == WEB_OP_OPEN || E.op == WEB_OP_IMAGES || E.op == WEB_OP_FIND || E.op == WEB_OP_FRESH || E.op == WEB_OP_FONTS) {
             E.v.nlinks = 0;
             E.v.nstrings = 0;
         }
@@ -140,21 +144,31 @@ i64 czweb_load(u32 kind, const u8 *url, size_t n)
     if (kind == WEB_LOAD_PAGE)
         return (i64)E.res.len;
     int rc = -CZ_EINVAL;
-    if (n < WEB_URL_MAX && (kind == WEB_LOAD_FONT || (!E.cancel && E.sub < MAX_SUB))) {
+    if (n < WEB_URL_MAX && (kind == WEB_LOAD_FONT || !E.cancel)) {
         char *u = cz_malloc(n + 1), err[sizeof E.v.err];
         if (u) {
             memcpy(u, url, n);
             u[n] = 0;
             snprintf(E.v.doing, sizeof E.v.doing, "%s", kind == WEB_LOAD_FONT ? "Font" : u);
-            rc = web_fetch(u, (int)kind, E.v.url, &E.cancel, &E.res, err, sizeof err);
+            rc = web_load(u, (int)kind, E.v.url, &E.cancel, &E.res, err, sizeof err);
             if (rc < 0 && kind != WEB_LOAD_FONT)
                 CZ_LOGW("web", "a file of the page is left out: %s", err);    /* no addresses in the log */
             cz_free(u);
         }
-        E.sub += kind == WEB_LOAD_FONT ? 0 : E.res.len;
     }
     use_tls();
     return rc < 0 ? rc : (i64)E.res.len;
+}
+
+/* A file that czweb_load() will be asked for, or the scripts. */
+i32 czweb_want(u32 kind, const u8 *url, size_t n)
+{
+    char *u = n < WEB_URL_MAX && kind != WEB_LOAD_PAGE && kind != WEB_LOAD_FONT && kind <= WEB_LOAD_WEBFONT && !E.cancel ? strndup((const char *)url, n) : NULL;
+    if (u)
+        web_load_want(u, (int)kind, E.v.url, kind != WEB_LOAD_IMAGE, false);     /* the others are asked for once each */
+    cz_free(u);
+    use_tls();
+    return 0;
 }
 
 i32 czweb_take(u8 *out, size_t n)
@@ -168,7 +182,8 @@ i32 czweb_take(u8 *out, size_t n)
 
 i32 czweb_about(u32 what, u8 *out, size_t n)
 {
-    const char *s = what == 0 ? E.v.url : what == 1 ? E.charset : what == 2 ? E.fragment
+    char fonts[2] = { (char)('0' + CZ_MAX(0, CZ_MIN(cz_setting_get_int("web.fonts", 1), 2))), 0 };
+    const char *s = what == 5 ? fonts : what == 0 ? E.v.url : what == 1 ? E.charset : what == 2 ? E.fragment
                   : what == 4 ? (web_same_site(E.v.url, E.res.url) ? "1" : "") : web_js_enabled() && !E.v.picture ? "1" : "";
     size_t l = CZ_MIN(strlen(s), n);
     memcpy(out, s, l);
@@ -257,6 +272,12 @@ i32 czweb_rest(void)
     return stop;
 }
 
+i32 czweb_fonts(u32 n)
+{
+    E.v.fonts = (int)n;
+    return 0;
+}
+
 int web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const char *t, size_t tn,
                    const char **text, size_t *n)
 {
@@ -285,8 +306,8 @@ u8 *web_engine_script(const char *url, int kind, const volatile bool *cancel, si
     web_res_t *r = cz_calloc(1, sizeof *r);
     char err[sizeof E.v.err];
     u8 *data = NULL;
-    if (r && E.sub < MAX_SUB) {
-        int rc = web_fetch(url, kind, E.v.url, cancel, r, err, sizeof err);
+    if (r) {
+        int rc = web_load(url, kind, E.v.url, cancel, r, err, sizeof err);
         if (rc < 0 || r->status >= 400) {
             CZ_LOGW("web", "a file for the scripts is left out: %s", rc < 0 ? err : "not found");
             cz_free(r->data);
@@ -294,7 +315,6 @@ u8 *web_engine_script(const char *url, int kind, const volatile bool *cancel, si
             data = r->data ? r->data : cz_calloc(1, 1);
             *n = r->len;
             snprintf(from, WEB_URL_MAX, "%s", r->url);
-            E.sub += r->len;
         }
     }
     cz_free(r);
@@ -302,17 +322,6 @@ u8 *web_engine_script(const char *url, int kind, const volatile bool *cancel, si
 }
 
 void web_engine_rename(const char *url) { snprintf(E.v.url, sizeof E.v.url, "%.*s", (int)strcspn(url, "#"), url); }
-
-int web_engine_data(const web_ask_t *q, const volatile bool *cancel, web_res_t *r, char **answer, char *err, size_t errn)
-{
-    if (E.sub >= MAX_SUB) {
-        snprintf(err, errn, "The page has loaded too much.");
-        return -CZ_ENOSPC;
-    }
-    int rc = web_fetch_data(q, E.v.url, cancel, r, answer, err, errn);
-    E.sub += r->len;
-    return rc;
-}
 
 /* ---- the thread ---- */
 static void worker(void *arg)
@@ -385,12 +394,19 @@ void web_engine_run(int op, u32 top, const char *url)
 
 bool web_engine_wait(int timeout_ms)
 {
-    if (cz_sem_wait(&E.done, timeout_ms) != 0)
+    if (cz_sem_wait(&E.done, timeout_ms) != 0) {
+        E.tell = true;
         return false;
+    }
+    E.tell = false;
     cz_sem_post(&E.turn);
     return true;
 }
-void web_engine_cancel(void) { E.cancel = true; }
+void web_engine_cancel(void)
+{
+    E.cancel = true;
+    web_load_wake();
+}
 
 void web_engine_stop(void)
 {
@@ -399,6 +415,7 @@ void web_engine_stop(void)
         cz_sem_post(&E.go);
         cz_sem_wait(&E.done, -1);
     }
+    web_load_page();
     cz_free(E.tls);
     cz_free(E.v.frame);
     cz_free(E.v.links);

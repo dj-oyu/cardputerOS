@@ -20,6 +20,10 @@ typedef struct {
     size_t ncode, code_cap;
 } code_list_t;
 
+#ifdef CZ_WEB
+typedef struct { void *free[33], *slabs; u8 *at, *end; size_t bytes; u32 out; } small_t;      /* small.inc */
+#endif
+
 typedef struct {
 #ifdef CZ_OXIDE_WORKERS
     struct oxide_worker *workers[2];
@@ -47,6 +51,9 @@ typedef struct {
     cz_sem_t done;
     /* machine code of this VM; all of it is freed when oxide_execute() returns */
     code_list_t jit;
+#ifdef CZ_WEB
+    small_t small;
+#endif
 } launch_t;
 
 /* Jobs, allocator callbacks and the frontend run on the VM thread.
@@ -72,6 +79,9 @@ static u8 *image_read_path(const char *,const u8 *,size_t *);
 void give(void *);
 #include "workers.h"
 #endif
+#ifdef CZ_WEB
+void web_js_yield(void);   /* lib/web/js.c */
+#endif
 size_t *oxide_stack_floor(void) {
 #ifdef CZ_OXIDE_WORKERS
     if (ow_self()) return &ow_self()->floor;
@@ -88,7 +98,13 @@ void *take(size_t n)
     launch_t *r = current_vm();
     // Bytecode compilation and teardown can allocate for hundreds of ms
     // without entering the interpreter. Never run JS jobs from this path.
-    if (++r->allocations == 0 && cz_should_yield()) cz_yield();
+    if (++r->allocations == 0 && cz_should_yield()) {
+#ifdef CZ_WEB
+        if (r->page) web_js_yield();
+        else
+#endif
+        cz_yield();
+    }
     void *p = cz_malloc(n);
     if (p) {
 #ifdef CZ_FRAME_STATS
@@ -131,6 +147,21 @@ void *oxide_resize(void *p, size_t size)
     r->live = r->live - old + next;
     return q;
 }
+#ifdef CZ_WEB
+static launch_t *page_vm(void)
+{
+#ifdef CZ_OXIDE_WORKERS
+    if (ow_self()) return NULL;
+#endif
+    launch_t *r = current_vm();
+    return r->page ? r : NULL;
+}
+#include "small.inc"
+#else
+void *oxide_take(size_t n) { return take(n); }
+void oxide_give(void *p, size_t n) { (void)n; give(p); }
+void *oxide_grow(void *p, size_t old, size_t n) { (void)old; return oxide_resize(p, n); }
+#endif
 size_t oxide_memory(int field)
 {
     launch_t *r = current_vm();
@@ -355,6 +386,8 @@ int oxide_page_run(size_t budget)
     void *previous = cz_thread_swap_context(&r);
     int rc = r.io.budget ? oxide_page() : 1;
     retire_code(&r.jit);
+    r.live -= r.small.out ? 0 : r.small.bytes;
+    small_end(&r.small);
     cz_thread_swap_context(previous);
     CZ_LOGI("web", "scripts used %zu KB at most, %zu KB left", r.peak / 1024, r.live / 1024);
     return rc;

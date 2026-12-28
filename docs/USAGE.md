@@ -206,14 +206,15 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **Enter** | open the link, press the button, type in the field; in a one-line field: send the form |
 | **Tab / Shift + Tab** | next / previous field |
 | **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
-| **I** | load the pictures of the page |
-| **R** | load the page again |
+| **I** | load the pictures of the page, also those behind text; icon fonts load by themselves |
+| **R** | load the page again, asking the server whether what is kept still holds |
 | **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
 
 While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
 Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.
 
-Cookies and what pages store are kept in `/sd/system/web`, as plain text. `web cookies` lists the sites, `web forget [SITE]` deletes the cookies and storage of a site, or of all.
+Files of pages are kept in memory and in `/sd/system/web/cache` (24 MB at most) as long as their servers allow, separately for each site.
+Cookies and what pages store are kept in `/sd/system/web`, as plain text. `web cookies` lists the sites, `web forget [SITE]` deletes the cookies, storage and kept files of a site, or of all.
 Setting `web.cookies`: 0 none, 1 until the app is closed, 2 (default) also on the card. It counts from the next start of the app.
 Dates and numbers on pages follow the time zone of Settings and are written in English or Japanese. Pages cannot use the clipboard, notifications or the camera.
 
@@ -1890,6 +1891,9 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
 | `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
 | `web.script_mb` | 64 | memory for them, 4-128 MB |
+| `web.fonts` | 1 | fonts of pages in the [Web](#web) app: 0 none, 1 icons only, 2 all (slower, wider text) |
+| `web.profile` | 0 | 1: the log says where the time of a page's scripts goes |
+| `web.cache` | 2 | what the [Web](#web) app keeps of pages: 0 nothing, 1 while it is open, 2 also on the card |
 | `web.cookies` | 2 | cookies of the [Web](#web) app: 0 none, 1 until it closes, 2 also on the card |
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
 | `tts.model` | (empty) | path of the voice model for `say`; empty: `/sd/system/models/chibi-tts-int4.gguf` |

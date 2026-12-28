@@ -252,7 +252,7 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     if p.doc.version == p.styles.version && !p.new_sheets {
         if !p.new_sizes { return false }
         p.new_sizes = false
-        p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, options(s, !p.engine.is_empty()))
+        p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, !p.engine.is_empty()))
         return true
     }
     if p.wants_cjk && !have_cjk {
@@ -274,12 +274,17 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     p.elements = p.doc.elements
     p.style_edits = p.doc.style_edits
     for e in mut p.engine {
-        if first || sheets_changed { e.set_sheets(page_sheets(p.doc, mut p.sheets)) }
+        if first || sheets_changed {
+            let all = page_sheets(p.doc, mut p.sheets, media(s, p.live))
+            declare_faces(mut db, mut p.faces, all, media(s, p.live))
+            e.set_sheets(move all)
+        }
         if first { p.styles = e.style_all(mut p.doc) } else { e.restyle(mut p.doc, mut p.styles) }
     }
     p.doc.log_restyle()
-    if p.new_sizes { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, options(s, true)) }
-    else { p.tree.relayout(p.doc, p.styles, mut db, p.sizes, options(s, true)) }
+    if data_pictures(mut p) { p.new_sizes = true }
+    if p.new_sizes { p.tree = layout.run(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
+    else { p.tree.relayout(p.doc, p.styles, mut db, p.sizes, page_options(p, s, true)) }
     p.new_sizes = false
     true
 }

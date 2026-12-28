@@ -11,7 +11,7 @@
 
 /* ---- memory ----
  * tools/web_engine.py renames the library's malloc family to these.  All its
- * memory counts against one limit, and every few allocations are a place
+ * memory counts against one limit, and every few allocations, or a large one, are a place
  * where other threads get the CPU: nothing else stops a long layout. */
 static size_t held, limit = 128u << 20;
 static u64 last_yield, longest;
@@ -20,10 +20,10 @@ void web_engine_limit(size_t bytes) { limit = bytes; }
 u32 web_engine_longest_us(void) { u64 t = longest; longest = 0; return (u32)t; }
 void web_engine_ran(void) { last_yield = cz_time_us(); }
 
-static void breathe(void)
+static void breathe(size_t size)
 {
     static u32 n;
-    if (++n % 32)
+    if (++n % 32 && size < 65536)
         return;
     u64 now = cz_time_us();
     if (now - last_yield < 4000)
@@ -35,7 +35,7 @@ static void breathe(void)
 
 static bool fits(size_t n)
 {
-    breathe();
+    breathe(n);
     if (n <= limit && held <= limit - n)
         return true;
     CZ_LOGW("web", "over the limit of %u MB", (unsigned)(limit >> 20));

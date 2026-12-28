@@ -219,7 +219,7 @@ def web_browse(ctx):
         b.key("RIGHT")
         b.shot("link")
         m = b.key("ENTER", PAGE)
-        check(b.srv.seen[-2] == "/second.html" and int(m.group(3)) > 300, f"fragment: {m.group(0)}, {b.srv.seen}")
+        check("/second.html" in b.srv.seen[-2:] and int(m.group(3)) > 300, f"fragment: {m.group(0)}, {b.srv.seen}")
         b.shot("fragment")
         n = len(b.srv.seen)
         b.key("RIGHT"), b.key("RIGHT")
@@ -548,8 +548,11 @@ def web_modlimits(ctx):
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
         b.open("/long-chain/2000", r"script: chain error[^\n]*(too many|too deep)[\s\S]*?script: chain end undefined", 60)
         # an export costs the engine a look at all before it: hundreds are fine, 17000 take 40 s
+        # nothing stops the compiler, but the first look at the clock after it does if it took longer than web.script_seconds
+        b.g.cmd("cfg set web.script_seconds 30")
         big = b.open("/big", r"script: big took (\d+) ms 170|script error[^\n]*", 60)
         check(big.group(1), big.group(0))
+        b.g.cmd("cfg set web.script_seconds 3")
         b.open("/endless", r"script: spinning[\s\S]*?scripts end: stopped", 30)
         b.shot("endless")
         b.open("/slowmod", r"script: waiting", 20)

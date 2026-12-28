@@ -427,9 +427,21 @@ int cz_tcp_accept(cz_sock_t *l, cz_sock_t **out, int timeout_ms)
     return r;
 }
 
+static void sk_close_conn(cz_sock_t *s, bool abort);
+
 static bool sk_readable(cz_sock_t *s)
 {
     return s->rx || s->fin || s->err || !s->pcb || s->closed;
+}
+
+void cz_sock_cancel(cz_sock_t *s)
+{
+    if (!s || s->kind != SK_CONN || s->closed)
+        return;
+    sk_close_conn(s, true);
+    s->err = -CZ_ECANCELED;
+    sk_wake(s);
+    net_kick();
 }
 
 bool cz_sock_idle(cz_sock_t *s)
