@@ -405,6 +405,11 @@ int ssh_chan_dispatch(ssh_conn_t *c, int type)
         }
         ch->lwin -= (u32)n;
         if (ch->eof_rx || ch->close_rx || (type == SSH_MSG_CHANNEL_EXTENDED_DATA && (code != 1 || !ch->raw_stderr))) {
+            if (type == SSH_MSG_CHANNEL_EXTENDED_DATA && code == 1) {
+                size_t have = strlen(ch->errtext), k = CZ_MIN(n, sizeof(ch->errtext) - 1 - have);
+                memcpy(ch->errtext + have, d, k);
+                ch->errtext[have + k] = 0;
+            }
             ch->consumed += (u32)n;     /* discarded: give the window back */
             maybe_adjust(ch);
             break;

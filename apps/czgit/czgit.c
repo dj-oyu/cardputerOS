@@ -1,6 +1,9 @@
 #ifdef CZ_CZGIT
+#include <cz/crypto.h>
+#include <cz/czgit_net.h>
 #include <cz/czgit_ui.h>
 #include <cz/mem.h>
+#include <cz/services.h>
 #include <cz/ui.h>
 #include <cz/utf8.h>
 #include <stdio.h>
@@ -17,7 +20,7 @@
 static const u16 colors[] = {GREEN, CZ_RGB(193,190,255), SUB, GOLD};
 
 enum screen { HOME, SUMMARY, HISTORY, MESSAGE, READER, PICK, DIFF, CHECKS, INDEX_MENU, INDEX_PAGE,
-              REPLAY_PICK, SHELF, SHELF_ACTION, CONFLICT, CHOOSE, PLAN, PLAN_EDIT };
+              REPLAY_PICK, SHELF, SHELF_ACTION, CONFLICT, CHOOSE, PLAN, PLAN_EDIT, REMOTE_LOG };
 typedef struct {
     enum screen screen;
     int branch, option, cursor, anchor, action, slot, shelf_option;
@@ -33,6 +36,8 @@ typedef struct {
     int line, lines, pages;
     int *offsets;
     unsigned short starts[CZGIT_PAGE + 1];
+    char net_branch[128];
+    bool net_cr, net_done, net_key, quit, lost;
 } browser_t;
 
 static void cells(int x, int y, int width, const char *s, const char *end, u16 color)
@@ -118,7 +123,8 @@ static void summary(browser_t *b)
     branch_status(11,b->h.writable?48:63,tip);
     if (b->h.writable) {
         static const char *items[]={"変更履歴","実行ログ","ファイルをコミット","ブランチを作成","チェックアウト",
-                                    "ブランチ名を変更","ブランチを削除"};
+                                    "ブランチ名を変更","ブランチを削除",
+                                    "リモートから取り込む","リモートへ送る","リポジトリをクローン"};
         int first=b->option<=4 ? 0 : b->option-4;
         for (int i=first;i<first+5;i++) {
             int y=62+21*(i-first);
@@ -128,6 +134,7 @@ static void summary(browser_t *b)
                              i==1 && *tip->tree ? "作業中の変更" : items[i];
             label(14,y+2,205,name,remove ? RED : INK);
             if (i==0) text(223,y+6,72,"czgit log",SUB);
+            if (i>=7) text(223,y+6,72,i==7 ? "git pull" : i==8 ? "git push" : "git clone",SUB);
             if (i==1 && *tip->tree) text(205,y+6,90,"czgit status",SUB);
         }
         return;
@@ -453,7 +460,8 @@ static void index_menu(browser_t *b)
 static void document(browser_t *b)
 {
     char title[64];
-    if (b->screen==INDEX_PAGE)
+    if (b->screen==REMOTE_LOG) strcpy(title,!b->net_done ? "git   Esc: 中止" : b->net_key ? "登録したら Enter: 再試行" : "git");
+    else if (b->screen==INDEX_PAGE)
         snprintf(title,sizeof title,"%s   %.24s",actions[b->action],b->request.branch);
     else if (b->screen==DIFF)
         snprintf(title,sizeof title,"%s diff %.10s %.10s",b->h.writable?"czgit":"git",b->request.oid,b->request.other);
@@ -706,8 +714,153 @@ static bool refresh(browser_t *b, const char *branch)
     return true;
 }
 
+/* A tty for czgit_net: its output goes to the page, Esc is its Ctrl+C. */
+static int net_write(cz_tty_t *t,const void *data,size_t n)
+{
+    browser_t *b=t->priv;
+    char *page=b->reply.text;
+    for (size_t i=0;i<n;i++) {
+        char c=((const char *)data)[i];
+        size_t len=strlen(page);
+        if (c=='\r') { b->net_cr=true; continue; }
+        if (b->net_cr && c!='\n') {      /* a progress line starts again */
+            while (len && page[len-1]!='\n') len--;
+            page[len]=0;
+        }
+        b->net_cr=false;
+        if (len+1>=CZGIT_PAGE) {
+            char *cut=strchr(page+CZGIT_PAGE/4,'\n');
+            cut=cut ? cut+1 : page+len;
+            memmove(page,cut,strlen(cut)+1);
+            len=strlen(page);
+        }
+        page[len]=c;
+        page[len+1]=0;
+    }
+    wrap(b);
+    if (b->lines>7) b->line=b->lines-7;
+    draw(b);
+    return (int)n;
+}
+
+static int net_read(cz_tty_t *t,void *buf,size_t n,int timeout)
+{
+    (void)timeout;
+    browser_t *b=t->priv;
+    cz_ui_event_t ev;
+    int type;
+    while (n && (type=cz_ui_get_event(&ev,0))>0) {
+        if (type==CZ_UI_EV_QUIT) b->quit=true;
+        else if (!cz_ui_key_down(&ev) || ev.key.code!=CZ_KEY_ESC) continue;
+        *(char *)buf=3;
+        return 1;
+    }
+    return 0;
+}
+
+static void net_size(cz_tty_t *t,int *cols,int *rows)
+{
+    (void)t;
+    *cols=50;
+    *rows=7;
+}
+
+static int net_page(browser_t *b,const char *cwd,int argc,char **argv)
+{
+    cz_tty_t tty={.read=net_read,.write=net_write,.get_size=net_size,.priv=b};
+    memset(&b->reply,0,sizeof b->reply);
+    b->net_cr=b->net_done=false;
+    b->screen=REMOTE_LOG;
+    b->lines=b->line=0;
+    draw(b);
+    int rc=czgit_net(&tty,cwd,argc,argv);
+    cz_tty_release(&tty);
+    b->net_done=true;
+    return rc;
+}
+
+/* Shows the public key; true = it is registered now, try again. */
+static bool net_key(browser_t *b)
+{
+    char *argv[]={"git","auth","--ssh"};
+    if (net_page(b,"",3,argv)) return false;
+    b->net_key=true;
+    b->line=0;
+    bool again=false;
+    cz_ui_event_t ev;
+    while (!b->quit && !again) {
+        draw(b);
+        if (cz_ui_get_event(&ev,-1)==CZ_UI_EV_QUIT) { b->quit=true; break; }
+        if (!cz_ui_key_down(&ev)) continue;
+        if (ev.key.code==CZ_KEY_ESC || ev.key.code==CZ_KEY_LEFT) break;
+        if (ev.key.code==CZ_KEY_UP) scroll(b,-1);
+        if (ev.key.code==CZ_KEY_DOWN) scroll(b,1);
+        again=ev.key.code==CZ_KEY_ENTER && ev.key.action!=CZ_KEY_REPEAT;
+    }
+    b->net_key=false;
+    return again;
+}
+
+static void net_run(browser_t *b,const char *cwd,int argc,char **argv)
+{
+again:;
+    int rc=net_page(b,cwd,argc,argv);
+    const char *server=czgit_net_refused();
+    if (b->quit || !rc || !*server) return;
+    draw(b);
+    bool ssh=!strncmp(server,"ssh://",6);
+    if (ssh || !strcmp(server,"https://github.com")) {
+        if (cz_ui_confirm("SSH 公開鍵を表示しますか？",ssh ? "この端末の鍵は未登録です" : "いいえ: トークンで認証")) {
+            if (net_key(b)) goto again;
+            return;
+        }
+        if (ssh) return;
+    }
+    char token[200]="";
+    bool saved=false;
+    if (cz_ui_confirm("アクセストークンを設定しますか？",czgit_net_refused()) &&
+        cz_ui_input("アクセストークン",czgit_net_refused(),token,sizeof token,true)>0) {
+        saved=!czgit_auth_set(czgit_net_refused(),"",token);
+        if (!saved) cz_ui_toast("保存できませんでした",2500);
+    }
+    cz_secure_zero(token,sizeof token);
+    if (saved) goto again;
+}
+
+static void net_clone(browser_t *b)
+{
+    char url[200]="";
+    if (cz_ui_input("リポジトリをクローン","OWNER/REPO か https:// か git@",url,sizeof url,false)<=0) return;
+    *b->net_branch=0;
+    char *argv[]={"git","clone",url};
+    net_run(b,"",3,argv);
+}
+
+static void net_sync(browser_t *b,bool push)
+{
+    const czgit_tip_t *tip=&b->h.tips[b->branch];
+    char cwd[64];
+    if (!*tip->tree) { cz_ui_toast("先にチェックアウトしてください",2000); return; }
+    snprintf(cwd,sizeof cwd,CZGIT_ROOT "%s",tip->tree);
+    if (push) {
+        static const char *const keys[]={"git.name","git.email"};
+        for (int i=0;i<2;i++) {
+            char value[91]="";
+            if (*cz_setting_get(keys[i],"")) continue;
+            if (cz_ui_input("コミットの作者",i ? "メールアドレス（公開されます）" : "名前（公開されます）",value,sizeof value,false)<=0 ||
+                strpbrk(value,"<>") || cz_setting_set(keys[i],value)) return;
+        }
+        if (!cz_ui_confirm("リモートへ送りますか？",tip->name)) return;
+    }
+    strcpy(b->net_branch,tip->name);
+    char *argv[]={"git",push ? "push" : "pull"};
+    net_run(b,cwd,2,argv);
+}
+
 static void edit(browser_t *b)
 {
+    if (b->option==9) { net_clone(b); return; }
+    if (b->option>=7) { net_sync(b,b->option==8); return; }
     const czgit_tip_t *tip=&b->h.tips[b->branch];
     czgit_request_t q={0};
     strcpy(q.oid,b->h.items[tip->rev].oid);
@@ -1027,6 +1180,9 @@ static bool navigate(browser_t *b, int key)
     if (key==CZ_KEY_LEFT || key==CZ_KEY_ESC) {
         switch (b->screen) {
         case HOME: return false;
+        case REMOTE_LOG:
+            b->lost=!refresh(b,b->net_branch);
+            break;
         case SUMMARY: b->screen=HOME; break;
         case CHOOSE: b->screen=CONFLICT; break;
         case CONFLICT: return_to_target(b); break;
@@ -1055,7 +1211,7 @@ static bool navigate(browser_t *b, int key)
         }
         break;
     case SUMMARY:
-        if (step) b->option=move(b->option,step,b->h.writable ? 7 : 2);
+        if (step) b->option=move(b->option,step,b->h.writable ? 10 : 2);
         else if (b->option>=2) edit(b);
         else {
             if (!seek_row(b,b->h.items[b->h.tips[b->branch].rev].pos)) break;
@@ -1112,6 +1268,10 @@ static bool navigate(browser_t *b, int key)
         else if (step) scroll(b,step);
         else if (b->h.total>1) compare(b);
         break;
+    case REMOTE_LOG:
+        if (step) scroll(b,step);
+        else return navigate(b,CZ_KEY_LEFT);
+        break;
     case READER: case INDEX_PAGE: case DIFF: case CHECKS:
         if (step) scroll(b,step);
         else if (b->screen==READER) {
@@ -1132,14 +1292,16 @@ static void run(void *arg)
     browser_t *b=cz_calloc(1,sizeof *b);
     if (!b) return;
     bool ready=refresh(b,NULL);
-    for (;;) {
+    int start=0;
+    while (!b->quit) {
         if (ready) draw(b);
         else {
             cz_gfx_fill_rect(0,0,320,170,BG);
             text(10,54,300,b->reply.error,RED);
-            cz_gfx_fill_rect(5,93,310,30,SEL);
+            cz_gfx_fill_rect(5,93+32*start,310,30,SEL);
             text(14,103,270,"リポジトリを新規作成",GREEN);
-            arrow(302,108,1);
+            text(14,135,270,"リポジトリをクローン",GREEN);
+            arrow(302,108+32*start,1);
             cz_gfx_present();
         }
         cz_ui_event_t ev;
@@ -1150,7 +1312,11 @@ static void run(void *arg)
             continue;
         if (!ready) {
             if (ev.key.code==CZ_KEY_LEFT || ev.key.code==CZ_KEY_ESC) break;
-            if ((ev.key.code==CZ_KEY_RIGHT || ev.key.code==CZ_KEY_ENTER) &&
+            if (ev.key.code==CZ_KEY_UP || ev.key.code==CZ_KEY_DOWN) start=ev.key.code==CZ_KEY_DOWN;
+            else if (start && (ev.key.code==CZ_KEY_RIGHT || ev.key.code==CZ_KEY_ENTER)) {
+                net_clone(b);
+                ready=b->screen==REMOTE_LOG;
+            } else if ((ev.key.code==CZ_KEY_RIGHT || ev.key.code==CZ_KEY_ENTER) &&
                 cz_ui_confirm("czgit init","Create " CZGIT_DB "?")) {
                 b->request=(czgit_request_t){.op=CZGIT_INIT};
                 if (!czgit_read(&b->request,&b->reply)) ready=refresh(b,NULL);
@@ -1174,6 +1340,7 @@ static void run(void *arg)
             else work_open(b,b->work_row);
 #endif
         } else if (!navigate(b,ev.key.code)) break;
+        if (b->lost) ready=b->lost=false;
     }
     cz_free(b->offsets);
     cz_free(b);

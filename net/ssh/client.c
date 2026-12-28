@@ -322,7 +322,7 @@ static int open_session(cz_ssh_client_t *cl, const cz_ssh_client_opts_t *o)
     if (!ch)
         return -CZ_ENOMEM;
     ch->busy = true;
-    ch->raw_stderr = true;
+    ch->raw_stderr = !o->split_stderr;
     ch->eof_is_close = true;
     cl->ch = ch;
     ssh_buf_t *b = ssh_tx_begin(c, SSH_MSG_CHANNEL_OPEN);
@@ -365,8 +365,16 @@ static int open_session(cz_ssh_client_t *cl, const cz_ssh_client_opts_t *o)
             SSH_LOGW("server refused the pty");
         }
         e.len = 0;
-    } else
+    } else {
+        const char *eq = o->env ? strchr(o->env, '=') : NULL;
+        if (eq) {
+            ssh_put_str(&e, o->env, (size_t)(eq - o->env));
+            ssh_put_cstr(&e, eq + 1);
+            ssh_chan_send_request(ch, "env", false, &e);
+            e.len = 0;
+        }
         ssh_put_cstr(&e, o->command);
+    }
     int r = ssh_chan_send_request(ch, o->command ? "exec" : "shell", true, &e);
     ssh_buf_free(&e);
     if (r < 0)
@@ -517,6 +525,24 @@ int cz_ssh_client_send_eof(cz_ssh_client_t *cl)
 int cz_ssh_client_exit_status(cz_ssh_client_t *cl)
 {
     return cl && cl->ch ? cl->ch->exit_status : -1;
+}
+
+int cz_ssh_client_write_some(cz_ssh_client_t *cl, const void *data, size_t n, int timeout_ms)
+{
+    if (!cl || !cl->ch)
+        return -CZ_EINVAL;
+    ssh_chan_t *ch = cl->ch;
+    if (!cz_ssh_client_closed(cl) && !ch->rwin)
+        ssh_wq_wait(&cl->c->wq, timeout_ms);
+    if (cz_ssh_client_closed(cl))
+        return -CZ_ECLOSED;
+    n = CZ_MIN(n, (size_t)ch->rwin);
+    return n ? ssh_chan_write(ch, data, n) : 0;
+}
+
+const char *cz_ssh_client_stderr(cz_ssh_client_t *cl)
+{
+    return cl && cl->ch ? cl->ch->errtext : "";
 }
 
 int cz_ssh_client_wait(cz_ssh_client_t *cl, int timeout_ms)

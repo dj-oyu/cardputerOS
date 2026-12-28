@@ -109,6 +109,12 @@ int czgit_filter(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
     int entries=sqlite3_column_int(s,0), staged=sqlite3_column_int(s,1), shared=sqlite3_column_int(s,2);
     int saved=sqlite3_column_int(s,3);
     sqlite3_finalize(s);
+    if (apply && commits && !sqlite3_table_column_metadata(db,"main","git_commits","rev",NULL,NULL,NULL,NULL,NULL) &&
+        czgit_exec(db,"SELECT 1 FROM git_commits WHERE rev IN affected LIMIT 1")) {
+        sqlite3_exec(db,"ROLLBACK",NULL,NULL,NULL);
+        strcpy(out->error,"These commits are on a server; filter them on a PC");
+        return -1;
+    }
     if (apply && (entries || staged || saved)) {
         /* Draft replacement text can itself contain the filtered bytes. */
         if (!sqlite3_table_column_metadata(db,"main","pending","tree",NULL,NULL,NULL,NULL,NULL)) {

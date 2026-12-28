@@ -17,3 +17,7 @@ typedef struct {
 /* 0; -CZ_EPROTO: damaged, truncated or followed by garbage (*why says which);
  * -CZ_ENOMEM; or the error of rd / wr. */
 int inflate_run(int format, const inflate_io_t *io, const char **why);
+
+/* One zlib stream followed by other data, as in a Git pack.  *unused is the number of bytes
+ * handed out by rd that lie behind the stream; rd is never asked for more than 1 KiB. */
+int inflate_zlib_prefix(const inflate_io_t *io, size_t *unused, const char **why);

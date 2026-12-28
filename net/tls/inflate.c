@@ -424,3 +424,23 @@ int inflate_run(int format, const inflate_io_t *io, const char **why)
     free(z);
     return r;
 }
+
+int inflate_zlib_prefix(const inflate_io_t *io, size_t *unused, const char **why)
+{
+    *why = NULL;
+    inf_t *z = calloc(1, sizeof(*z));
+    if (!z)
+        return -CZ_ENOMEM;
+    z->io = io;
+    refill(z, 16);
+    unsigned cmf = z->bits & 0xff, flg = z->bits >> 8 & 0xff;
+    if (z->nbits < 16 || (cmf & 15) != 8 || (cmf << 8 | flg) % 31)
+        bad(z, "not zlib data");
+    else
+        zlib_or_raw(z);
+    *unused = z->inlen - z->inpos + z->nbits / 8;    /* the trailer ends on a byte boundary */
+    int r = z->err;
+    *why = z->why;
+    free(z);
+    return r;
+}
