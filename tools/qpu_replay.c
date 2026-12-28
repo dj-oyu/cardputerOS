@@ -14,12 +14,26 @@ static void require(int ok, const char *why)
     if (!ok) { fprintf(stderr, "qpu_replay: %s\n", why); exit(1); }
 }
 
+/* Normalized footprint proxy. Count distinct cells in a 32x32 grid per
+ * group across all requests. QRP1 cannot distinguish texture identities. */
+static uint64_t seen[16], cells;
+static unsigned cell(float x)
+{
+    return !(x > 0) ? 0 : x >= 1 ? 31 : (unsigned)(x*32);
+}
+
 /* TMU descriptors and texture contents are deliberately absent. Branches
  * depending on sample values will follow the transparent black path. */
 static void sample(void *ctx, const float s[16], const float t[16],
                    const uint32_t desc[2], uint32_t out[16])
 {
-    (void)ctx; (void)s; (void)t; (void)desc;
+    (void)desc;
+    if (ctx) for (unsigned i = 0; i < 16; i++) {
+        unsigned id = cell(t[i])*32 + cell(s[i]);
+        uint64_t mask = UINT64_C(1) << (id%64);
+        if (!(seen[id/64] & mask)) cells++;
+        seen[id/64] |= mask;
+    }
     memset(out, 0, 16 * sizeof(*out));
 }
 
@@ -67,6 +81,7 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
                 p->miss_latency = 0;
                 /* Count one representative fill stream per four QPUs. */
                 uint64_t before = p->icache_misses;
+                if (sim.tmu_ctx) memset(seen, 0, sizeof(seen));
                 require(!qsim_run_perf(&sim, 1000000, p), sim.err);
                 require(!p->fifo_errors && !p->pending && !p->locked, "unfinished group");
                 if (!(group%4)) sum.misses += p->icache_misses - before;
@@ -90,13 +105,16 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
 
 int main(int argc, char **argv)
 {
-    require(argc == 2, "usage: qpu_replay capture.bin");
+    require(argc == 2 || argc == 3, "usage: qpu_replay capture.bin [footprint.csv]");
     FILE *f = fopen(argv[1], "rb");
     require(f != NULL, "open capture");
     uint32_t header[4];
     require(fread(header, sizeof(header), 1, f) == 1 && header[0] == 0x31505251 &&
             header[1] <= 1048576 && header[2] && header[2] <= 32768 &&
             header[3] && header[3] <= 64, "invalid QRP1 header");
+    FILE *extra = argc == 3 ? fopen(argv[2], "w") : NULL;
+    require(argc == 2 || extra, "open footprint");
+    if (extra) fprintf(extra, "index,words,groups,cells\n");
     unsigned unique = 0;
     puts("index,program,width,height,target,vertices,words,lookups,groups,dual,branches,qpu_valid_cycles,tmu_quads,icache_misses,qpu_tmu_wait_cycles,qpu_scoreboard_wait_cycles");
     for (unsigned i = 0; i < header[2]; i++) {
@@ -116,14 +134,18 @@ int main(int argc, char **argv)
         sim.unif = inputs;
         sim.unif_words = u+2*tex;
         sim.tmu = sample;
+        sim.tmu_ctx = extra;
+        cells = 0;
         total_t a = predict(w,h,r[2],r[3],84);
         printf("%u,%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64
                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
                i,id,w,h,r[2],r[3],sizes[id],tex,a.groups,a.dual,a.branches,
                a.issued*4,a.quads,a.misses,a.tmu,a.sb);
+        if (extra) fprintf(extra, "%u,%u,%" PRIu64 ",%" PRIu64 "\n", i, sizes[id], a.groups, cells);
         fflush(stdout);
     }
     require(unique==header[3] && ftell(f)==header[1] && fgetc(f)==EOF, "size or program count mismatch");
+    if (extra) require(!fclose(extra), "write footprint");
     fclose(f);
     return 0;
 }

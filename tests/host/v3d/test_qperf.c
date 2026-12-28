@@ -13,6 +13,35 @@ static void black(void *ctx, const float *s, const float *t, const u32 *desc, u3
     memset(out, 0, 16*sizeof(*out));
 }
 
+#include "../../../apps/v3d_lab/cachefactor.h"
+#include "../../../apps/v3d_lab/branchfactor.h"
+#include "../../../apps/v3d_lab/texfactor.h"
+
+static void factors(void)
+{
+    static u64 code[CZ_V3D_USER_MAX_WORDS];
+    const u32 inputs[17] = { v3d_f32_bits(.25f) };
+    for (unsigned axis = 0; axis < 3; axis++) {
+        u32 pixel = 0, words = 0;
+        for (unsigned j = 0; j < (axis == 2 ? CZ_ARRAY_SIZE(cache_stride) : 4); j++) {
+            unsigned reads = axis == 0 ? 8 : 0;
+            u32 n = axis == 0 ? locality_program(code, j) :
+                    axis == 1 ? branch_program(code, j) : cache_program(code, j);
+            assert(n && !v3d_user_check(code, n, 1, reads));
+            qsim_t q = {.code = code, .words = n, .unif = inputs, .unif_words = 1+2*reads, .tmu = black};
+            qperf_t p = { .tmu_latency = 84 };
+            assert(!qsim_run_perf(&q, 4096, &p));
+            if (!j) { pixel = q.color[0]; words = n; }
+            assert(q.color[0] == pixel && n == words && p.tmu_quads == 4*reads);
+            if (axis == 2) assert(p.words == 326 && p.branches == 4);
+            if (axis == 1) {
+                assert(p.words == n - (j > 1 ? 128*(j-1) : 0));
+                assert(p.branches == (j ? 32 : 0));
+            }
+        }
+    }
+}
+
 static void training(void)
 {
     static u64 code[CZ_V3D_USER_MAX_WORDS];
@@ -100,6 +129,7 @@ static void texture_fifo(void)
 int main(void)
 {
     training();
+    factors();
     control_flow();
     cache_and_issue();
     texture_fifo();

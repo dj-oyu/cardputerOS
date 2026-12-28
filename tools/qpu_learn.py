@@ -47,15 +47,19 @@ def fit(rows, kind, penalty=0.01):
     return regress(train, kind, penalty)
 
 
-def regress(train, kind, penalty, weight=None):
+def regress(train, kind, penalty, weight=None, extra=None):
     scale = dict(PRIOR)
     if kind == "conditional":
         scale.update(textured_fills=64, tmu_vectors=84)
+    if extra:
+        scale.update(extra)
     # Relative residuals are dimensionless. Each weight moves in units
     # of a plausible cycle cost, without favouring large integer features.
     xs, ys = [], []
     for r in train:
         x = features(r, kind == "conditional")
+        if extra:
+            x.update({k: r[k] for k in extra})
         factor = weight(r)**0.5 if weight else 1.0
         xs.append([factor*v*scale[k]/r[Y] for k, v in x.items()])
         ys.append(factor*(1-r[VALID]/r[Y]))

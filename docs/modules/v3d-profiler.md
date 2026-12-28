@@ -265,3 +265,61 @@ FX state and real draw traces alongside the synthetic length sweep.
 The shape and dispatch examples in the 2019 IIJ seminar on VideoCore
 (pp. 23–25) also motivate testing target sizes and separating dispatch
 overhead from shader costs.
+
+### Matched experiments and model comparison
+
+First finish the lab calibration above and retain its files locally.
+Use the same flags and an idle device. Save the factor capture before
+running the avatar batch. The new and original avatar captures must
+contain the same programs, uniforms and pass order for this comparison.
+
+```sh
+base=build/lsweep
+d=build/factors
+mkdir -p "$d"
+python3 tools/czterm.py --timeout 60 batch -f tests/device/factors.czb --out "$d/factors"
+for f in state.txt factor.txt qreplay.bin
+do
+    python3 tools/czterm.py --timeout 60 get "/tmp/$f" "$d/$f" || exit 1
+done
+python3 tools/czterm.py --timeout 180 batch -f tests/device/qreplay_reverse.czb --out "$d/qreplay_reverse"
+python3 tools/czterm.py --timeout 60 get /tmp/qreplay.bin "$d/test.bin"
+cmp "$base/test.bin" "$d/test.bin" || exit 1
+cc -std=c11 -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+"$d/replay" "$base/train.bin" "$d/long-cells.csv" > "$d/long.csv"
+"$d/replay" "$d/qreplay.bin" "$d/factor-cells.csv" > "$d/factor.csv"
+"$d/replay" "$d/test.bin" "$d/test-cells.csv" > "$d/test.csv"
+python3 tools/qpu_compare.py "$d/qreplay_reverse/log.txt" "$d/test.csv" --out "$d/validation"
+python3 tools/factor_model.py "$d" "$base"
+```
+
+* statesweep runs the 32 combinations of source-over blending, linear
+  fog, alpha test, red mask and depth writes in both directions. Each
+  state effect averages over the other four bits. The alpha test passes.
+* qfactor measures 20 programs at two resolutions in four alternating
+  sweeps. Each experiment changes one factor within its own family.
+  Locality changes only the diagonal texture stride (0, 1, 4 or 16
+  texels) over eight filtered reads. Branch levels 0 through 3 mean no
+  branches, 32 never taken, 16 of 32 taken and 32 of 32 taken. Static
+  length stays fixed. Taken branches skip eight words each. Placement
+  changes the stride between four 80-word blocks with a fixed epilogue,
+  four taken jumps and 326 executed words. This probes conflicts without
+  assuming physical associativity.
+* effects.csv averages each counter per estimated SIMD group, weighting
+  draws equally. The optional replay CSV counts distinct normalized
+  32-by-32 grid cells per group. No texture identities, dimensions or
+  sampler wrap modes are available. Coordinates clamp to the grid.
+  Textured random FX rows use a proxy of one cell per group.
+* previous uses the saved calibration. refit adds the four new families
+  with the same predictors. All seven families have equal total weight
+  and the combined weight remains three. expanded adds branches, cells
+  and textured instruction fills. The exploratory split model assigns a
+  separate fill cost when the code exceeds the 512-word simulated cache
+  but mean execution fits and covers less than half the program length.
+  This criterion was introduced after reviewing the placement residuals.
+  No application counters enter regression. Both validation runs use
+  the same shaders, so they measure repeatability on these workloads.
+* prior-scores.csv and fresh-scores.csv compare the models on the old
+  and new counters. raw_wape refers to the original uncalibrated
+  simulator. learned_wape refers to the model named on that row.
+  See [hardware results](../BENCHMARK.md) for limitations.

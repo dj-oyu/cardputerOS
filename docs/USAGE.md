@@ -2266,6 +2266,8 @@ shcache dump            # export /tmp/shcache.bin for tools/shcache.py
 qpulab sweep            # CZ_LAB_SWEEP, 30 compute jobs with varying input and code size
 v3dlab sweep            # also CZ_V3D_STALL_BENCH, 26 scenes at two phases and sizes
 fxsweep 0 6000 > /tmp/fxlab.txt  # same flags, deterministic FX counters
+statesweep > /tmp/state.txt      # five binary FX states in both orders
+qfactor > /tmp/factor.txt        # texture stride, conditional branches and code placement
 qtrain                  # same flags, long fullscreen programs for QPU replay
 qreplay start           # CZ_QPU_REPLAY only, record fullscreen code and uniforms in RAM
 qreplay dump            # stop and save /tmp/qreplay.bin for local performance analysis

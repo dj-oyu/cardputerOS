@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+import factor_model as factor
 import lab_model as lab
 import qpu_compare as replay
 import qpu_learn as learn
@@ -137,6 +138,36 @@ class TestStalls(unittest.TestCase):
                          ("i=0 shader=1 dst=0 us=", "i=0 shader=2 dst=0 us=")):
             with self.assertRaises(ValueError):
                 stalls.parse(self.log([r.replace(old, new) for r in rows]))
+
+
+class FactorTest(unittest.TestCase):
+    def test_footprint_pairing(self):
+        r = dict(index=0, words=120, groups=12, lookups=8, icache_misses=42)
+        c = dict(index=0, words=120, groups=12, cells=75)
+        x = factor.attach([r], [c])[0]
+        self.assertEqual((x["cells"], x["textured_fills"]), (75, 42))
+        for bad in ([], [dict(c, groups=10)], [dict(c, index=1)]):
+            with self.assertRaises(ValueError):
+                factor.attach([r], bad)
+
+    def test_sparse_and_dense(self):
+        row = dict(words=3270, groups=10, qpu_valid_cycles=326*40, icache_misses=55)
+        sparse = factor.split_fills(row)
+        self.assertEqual((sparse["icache_misses"], sparse["sparse_fills"]), (0, 55))
+        dense = factor.split_fills(dict(row, qpu_valid_cycles=3270*40))
+        self.assertEqual((dense["icache_misses"], dense["sparse_fills"]), (55, 0))
+        self.assertEqual(row["icache_misses"], 55)
+
+    def test_only_target_from_device(self):
+        r = dict(words=42, qpu_fragment_cycles=100, icache_misses=999, cells=999)
+        p = lab.straight(dict(w=64, h=64, words=42))
+        x = factor.sample("state", r, p)
+        y = factor.sample("state", dict(r, icache_misses=22, cells=33), p)
+        self.assertEqual(x, y)
+        self.assertEqual(x["cells"], 0)
+        self.assertEqual(x[learn.Y], 100)
+        with self.assertRaises(ValueError):
+            factor.matched([], [], [])
 
 
 class LabTest(unittest.TestCase):
