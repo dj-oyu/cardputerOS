@@ -2,6 +2,7 @@
  * web.c is the app.  See docs/modules/web.md. */
 #pragma once
 #include <cz/types.h>
+#include <cz/tty.h>
 #include <cz/ui.h>
 #include <cz/gfx.h>
 
@@ -109,6 +110,18 @@ const char *web_engine_url(void);
 enum { WEB_SAVE_MARKDOWN = 168 /* a = 1: the main part */, WEB_SAVE_JPEG /* b rows from a on; answers the height of the page */ };
 int  web_engine_save(u32 op, u32 a, u32 b, char **data, size_t *n);
 
+/* ---- ask.c ---- */
+bool web_ask_ready(void);                 /* ZClaw is there */
+bool web_ask(const web_view_t *v);        /* key A: a question about the page.  true: the app is to close and to call web_ask_go() */
+void web_ask_go(void);                   /* sends it, if there is one */
+
+/* ---- read.c: a page without a window (cz/web.h) ---- */
+bool web_reading(void);                   /* a reader has it */
+void web_read_leave(void);                /* the app wants it: that ends soon */
+void web_tell(void);                      /* something is new for whoever has it */
+bool web_read_may(const char *url);       /* false: a reader may not ask this address; may wait for DNS */
+int  web_read_shell(struct cz_tty *tty, int argc, char **argv);       /* web read ADDRESS [links] */
+
 /* ---- save.c ---- */
 enum { WEB_SAVE_TEXT = 1, WEB_SAVE_MAIN, WEB_SAVE_PAGE, WEB_SAVE_VIEW };
 bool web_save_menu(int *what);
@@ -210,6 +223,7 @@ bool web_js_enabled(void);
 void web_js_start(void);         /* after WEB_OP_OPEN */
 void web_js_stop(void);          /* before the page goes; no command may be running */
 bool web_js_running(void);
+bool web_js_resting(void);       /* they wait for a timer, an event or a file */
 bool web_js_click(web_click_t e);
 /* Kinds 3 to 6 of what page.js is told (1: a click, 2: an error).  False: no script runs, or it is too busy. */
 enum { WEB_JS_KEY = 3 /* code, CZ_MOD_* | action << 8, character */, WEB_JS_CHANGED /* a control: by a window of the app */,

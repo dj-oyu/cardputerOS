@@ -152,7 +152,7 @@ static void near_ended(void)
     if (more && cz_time_us() - L.near_us < NEAR_US)
         return;
     L.near_us = cz_time_us();
-    cz_ui_request_tick();
+    web_tell();
 }
 
 bool web_load_near_news(void)
@@ -160,6 +160,14 @@ bool web_load_near_news(void)
     bool news = L.near;
     L.near = false;
     return news;
+}
+
+bool web_load_busy(void)
+{
+    for (job_t *j = L.first; j; j = j->next)
+        if (!j->done && !j->gone && (j->data || j->kind != WEB_LOAD_IMAGE))
+            return true;
+    return false;
 }
 
 static void end(job_t *j)
@@ -485,7 +493,7 @@ static int ask(int flags, int cache, const char *url, size_t n, const char *head
     size_t nb, sum = 0;
     void *body = web_state_body(&nb);
     int asks = 0, kept = 0;
-    bool keep = flags & WEB_DATA_KEEP;
+    bool keep = (flags & WEB_DATA_KEEP) && !web_reading();
     for (job_t *j = L.first; j; j = j->next) {
         asks += j->data && !j->gone;
         kept += j->keep;
@@ -494,7 +502,7 @@ static int ask(int flags, int cache, const char *url, size_t n, const char *head
     char *u = n < WEB_URL_MAX && hn <= 8192 ? strndup(url, n) : NULL, *h = u ? strndup(head, hn) : NULL, *lines = h ? strchr(h, '\n') : NULL;
     size_t m = lines ? strcspn(h, " \n") : 0;
     job_t *j = NULL;
-    int rc = asks >= ASKS || (asks && sum + nb > BODIES) ? -1 : !keep && !cz_display_is_on() ? -2 : 0;
+    int rc = asks >= ASKS || (asks && sum + nb > BODIES) ? -1 : !keep && !cz_display_is_on() && !web_reading() ? -2 : 0;
     if (!rc && lines && m < sizeof j->method && (j = add(u, web_engine_url(), 3)) != NULL) {
         snprintf(j->method, sizeof j->method, "%.*s", (int)m, h);
         j->policy = h[m] == ' ' && h[m + 1] != '\n' ? h[m + 1] : 0;

@@ -58,6 +58,11 @@ const char *cz_zclaw_voice(void);     /* the voice that reads replies aloud (set
 void cz_zclaw_open_file(void);
 /* Send a request at once and open ZClaw.  tree: the worktree the agent may change freely for it, NULL to talk only. */
 bool cz_zclaw_ask(const char *tree, const char *text);
+/* A question ("": a summary) about a page: title, address, an empty line, its text (copied).  The chat keeps it for the questions after
+ * it, the history on the card does not.  0, or -CZ_EBUSY, -CZ_EPERM (off, or offline), -CZ_EINVAL, -CZ_ENOENT, -CZ_ENOMEM. */
+int cz_zclaw_ask_page(const char *question, const char *page);
+/* The host of the inference server in use; false: none is set up. */
+bool cz_zclaw_server(char *host, size_t n);
 bool cz_zclaw_play_asked(void);  /* once for each zclawPlay() from the chat UI */
 int cz_zclaw_play(void);     /* the linked sketch, moving, full screen; -1: HOME, leave the event loop */
 int cz_zcode_from_zclaw(const char *path);
@@ -70,6 +75,7 @@ typedef struct chat_turn {
     i64 stamp;
     int tokens, input_tokens, output_tokens;
     bool save;
+    unsigned shown;             /* so many bytes of the question go to the history, 0: all */
     u8 speaker;
     char question[];
 } chat_turn_t;

@@ -27,6 +27,7 @@ enum { NUMBER = WEB_NUMBER, TEXT = WEB_TEXT, NOTHING = WEB_NOTHING };
 
 static struct {
     bool running;
+    bool resting;                /* a turn is over, the next has not begun */
     volatile bool stop;
     cz_sem_t wake, gone;
     struct { i32 v[4]; char *text; } ev[EVENTS];      /* kind and three numbers, as page.js gets them */
@@ -111,7 +112,7 @@ static void work(void *arg)
     web_js_body_done();
     J.changed |= J.dirty;                /* also what a stopped script had done */
     J.running = false;
-    cz_ui_request_tick();
+    web_tell();
     cz_sem_post(&J.gone);
 }
 
@@ -153,6 +154,7 @@ void web_js_stop(void)
 }
 
 bool web_js_running(void) { return J.running; }
+bool web_js_resting(void) { return J.resting || !J.running; }
 
 static bool event(int kind, i32 a, i32 b, i32 c, char *text)
 {
@@ -287,7 +289,7 @@ int web_js_idle(i32 ms, i32 *ev)
     web_prof_at(WEB_AT_TURN_END);
     if (J.dirty) {
         J.changed |= J.dirty;
-        cz_ui_request_tick();
+        web_tell();
         J.dirty = 0;
     }
     u64 due = cz_time_us() + (u64)CZ_MAX(ms, 0) * 1000;
@@ -315,7 +317,7 @@ int web_js_idle(i32 ms, i32 *ev)
             rc = 1;
             break;
         }
-        bool held = J.changed || !cz_display_is_on();
+        bool held = J.changed || (!cz_display_is_on() && !web_reading());
         if (J.moved && !held) {
             J.moved = false;
             break;
@@ -326,7 +328,9 @@ int web_js_idle(i32 ms, i32 *ev)
             break;
         }
         /* held by the display: a look every 2 s only while there is a timer */
+        J.resting = true;
         cz_sem_wait(&J.wake, ms < 0 || J.changed ? -1 : held ? 2000 : (int)CZ_MIN(left / 1000 + 1, 1000000));
+        J.resting = false;
     }
     J.t0 = cz_time_us();
     web_prof_at(WEB_AT_TURN);
@@ -416,7 +420,7 @@ static int send_form(const i32 *a, const char *s, size_t sn)
         J.request[n] = 0;
         J.nrequest = n;
         J.secret = rc == 2;
-        cz_ui_request_tick();
+        web_tell();
     }
     return 1;
 }
@@ -456,15 +460,15 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
         if (sn < sizeof J.go) {
             memcpy(J.go, s, sn);
             J.go[sn] = 0;
-            cz_ui_request_tick();
+            web_tell();
         }
         return;
     case 104: set_text(out, web_engine_url(), strlen(web_engine_url())); return;
     case 105:
         snprintf(J.say, sizeof J.say, "%.*s", (int)CZ_MIN(sn, sizeof J.say), s);
-        cz_ui_request_tick();
+        web_tell();
         return;
-    case 106: J.want_top = CZ_MAX(0, a[0]); J.edits++; cz_ui_request_tick(); return;
+    case 106: J.want_top = CZ_MAX(0, a[0]); J.edits++; web_tell(); return;
     case 107: out->number = J.want_top >= 0 ? J.want_top : J.top; return;
     case 108: out->number = a[0] ? WEB_H : WEB_W; return;
     case 109: set_text(out, J.from, strlen(J.from)); return;
@@ -474,10 +478,10 @@ static void serve(i32 op, const i32 *a, const char *s, size_t sn, const char *t,
     case 121:
         if (J.nkeys < KEYS)
             J.key[J.nkeys++] = (cz_key_event_t){ .code = (u16)a[0], .mods = (u8)a[1], .action = (u8)a[2] };
-        cz_ui_request_tick();
+        web_tell();
         return;
     case 122: out->number = J.halt || J.stop ? -1 : send_form(a, s, sn); return;
-    case 123: J.asked = a[0] + 1; cz_ui_request_tick(); return;
+    case 123: J.asked = a[0] + 1; web_tell(); return;
     case 124: set_text(out, J.typed ? J.typed : "", J.typed ? strlen(J.typed) : 0); return;
     case WEB_API_CSS: case WEB_API_MEDIA: case WEB_API_TEXT_AT: case WEB_API_DOCTYPE: case WEB_API_PARSE: case WEB_API_BOX:
         api_call(op, a, s, sn, t, tn, out);
@@ -546,6 +550,7 @@ void web_js_start(void) { }
 void web_js_stop(void) { }
 bool web_js_rest(void) { return false; }
 bool web_js_running(void) { return false; }
+bool web_js_resting(void) { return true; }
 bool web_js_click(web_click_t e) { (void)e; return false; }
 bool web_js_event(int kind, i32 a, i32 b, i32 c) { (void)kind; (void)a; (void)b; (void)c; return false; }
 bool web_js_text(const char *text) { (void)text; return false; }

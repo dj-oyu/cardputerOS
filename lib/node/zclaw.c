@@ -12,12 +12,14 @@ static bool agent_finished;
 #include <cz/tty.h>
 #include <cz/ui.h>
 #include <cz/vfs.h>
+#include <cz/web.h>
 #include <cz/zclaw.h>
 #include <cz/czgit_ui.h>
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
 #include "view.h"
+static unsigned page_question(const char *message);
 #include "zclaw_session.h"
 
 /* Only one request owns prompt and result. No UI objects or JS references
@@ -61,6 +63,7 @@ static char reviewed_index[65], reviewed_head[65], reviewed_branch[128];
 #ifdef CZ_ZCLAW_LONG_TEST
 static char *sample;
 #endif
+static char *page;                  /* of the request: cz_zclaw_ask_page() */
 static cz_sem_t decision;
 static unsigned ticket;
 /* External shell submissions can reuse the same mounted chat VM. */
@@ -70,11 +73,11 @@ static bool granted;
 
 /* Only the agent thread waits. The view may be closed and reopened while
  * waiting. A response to an older prompt must never approve the next tool. */
-static bool approve_tool(const oxide_arg_t *arg)
+static bool approve_tool(const oxide_arg_t *arg,bool always)
 {
     if (!cz_zclaw_enabled() || cz_proc_stopping()) return false;
-    if (request_kind==REVIEW || request_kind==AUTO) return true;
-    if (request_kind!=ASK) return false;
+    if (request_kind!=REVIEW && request_kind!=AUTO && request_kind!=ASK) return false;
+    if (request_kind!=ASK && !always) return true;
     if (!arg->len || arg->len>65536 || memchr(arg->data,0,arg->len)) return false;
     details=cz_malloc(arg->len+1);
     if (!details) return false;
@@ -357,6 +360,8 @@ static int request(void *arg)
     }
     cz_tty_release(&tty);
     chat_cancel();
+    cz_free(page);
+    page=NULL;
     owner = NULL;
     if (zclaw.verification==3) zclaw.verification=2;
     owner_pid = 0;
@@ -452,6 +457,33 @@ bool cz_zclaw_ask(const char *tree, const char *text)
     if (!tree) zclaw.path[0]=0;
     ++external_request;
     return !cz_app_launch("zclaw", NULL);
+}
+
+/* Of a message with a page behind the question: how long the question is. */
+static unsigned page_question(const char *message)
+{
+    size_t n=strlen(prompt);
+    return page && !strncmp(message,prompt,n) ? (unsigned)n : 0;
+}
+
+int cz_zclaw_ask_page(const char *question, const char *text)
+{
+    cz_stat_t st;
+    if (!*question) question="このページを要約して";
+    if (strlen(question)>=sizeof prompt || *question=='/' || !*text) return -CZ_EINVAL;
+    if (!cz_zclaw_enabled() || !cz_setting_get_int("zclaw.online",1)) return -CZ_EPERM;
+    if (cz_stat(cz_zclaw_entry(),&st)) return -CZ_ENOENT;
+    if (zclaw.busy || chat.flushing || page) return -CZ_EBUSY;
+    page=strdup(text);
+    if (!page) return -CZ_ENOMEM;
+    if (!start_request(question,MESSAGE)) {
+        cz_free(page);
+        page=NULL;
+        return -CZ_ENOMEM;
+    }
+    zclaw.path[0]=0;
+    ++external_request;
+    return cz_app_launch("zclaw",NULL);
 }
 
 static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
@@ -555,6 +587,7 @@ static const char *git_status(void)
 }
 
 #define RESULT_CAP 32768
+#define PAGE_CAP (256u<<10)
 #include "zclaw_git.h"
 #include "zclaw_tests.h"
 
@@ -565,7 +598,7 @@ static const char *agent_tool(const oxide_arg_t *argv,oxide_result_t *out)
     const char *op=argv[0].data,*path=argv[1].data,*q=argv[2].data;
     if (request_kind!=ASK && request_kind!=AUTO && request_kind!=REVIEW) return "No active worktree";
     if (request_kind==REVIEW && strcmp(op,"git") && strcmp(op,"check") &&
-        strcmp(op,"hover") && strcmp(op,"definition")) return "Read-only worktree";
+        strcmp(op,"hover") && strcmp(op,"definition") && strcmp(op,"web")) return "Read-only worktree";
     char *msg=cz_malloc(RESULT_CAP),*js=NULL;
     int rc=-1;
     u32 pos=(u32)argv[3].value;
@@ -576,6 +609,12 @@ static const char *agent_tool(const oxide_arg_t *argv,oxide_result_t *out)
             if (!strcmp(path,project) && argv[1].len==strlen(path) && argv[2].len==strlen(q))
                 rc=agent_git(path,q,msg);
             else strlcpy(msg,"git: use the active worktree",RESULT_CAP);
+#ifdef CZ_WEB
+        } else if (!strcmp(op,"web")) {
+            /* No cookies, and of private networks only the host of this address. */
+            rc=argv[1].len==strlen(path) ? cz_web_read(path,!strcmp(q,"links"),PAGE_CAP,&js,msg,RESULT_CAP) : -CZ_EINVAL;
+            if (rc>0) rc=0;
+#endif
         } else if (!strcmp(op,"test")) {
             rc=observe_tests(msg);
         } else if (!strcmp(op,"probe")) {
@@ -685,9 +724,28 @@ const char *zclaw_bridge(const char *path,node_view_t *view,int op,int argc,cons
             }
             return NULL;
         }
+        /* The page asked about; "" if the chat has one from before. */
+        if (role==3 && argc==1 && args[0].kind==OX_STR && !strcmp(args[0].data,"page")) {
+            if (page) out->text=page;
+            else if (request_kind==MESSAGE && chat.paged) out->text="";
+            return NULL;
+        }
+        if (role==4 && argc==1 && args[0].kind==OX_STR && !strcmp(args[0].data,"web")) {
+            out->kind=OX_BOOL;
+#ifdef CZ_WEB
+            out->value=1;
+#endif
+            return NULL;
+        }
+        /* Asks the user also where the mode would not: a page of a site that nobody named. */
+        if (role==4 && argc==2 && args[0].kind==OX_STR && !strcmp(args[0].data,"always") && args[1].kind==OX_STR) {
+            out->kind=OX_BOOL;
+            out->value=approve_tool(args+1,true);
+            return NULL;
+        }
         if (role==4 && argc==1 && args[0].kind==OX_STR) {
             out->kind=OX_BOOL;
-            out->value=approve_tool(args);
+            out->value=approve_tool(args,false);
         } else if (role==2 && argc==2 && args[0].kind==OX_STR && !strcmp(args[0].data,"workspace") && args[1].kind==OX_STR) {
             out->kind=OX_BOOL;
             out->value=args[1].len==strlen(args[1].data) && select_workspace(args[1].data);

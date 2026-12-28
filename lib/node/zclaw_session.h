@@ -15,7 +15,7 @@ static struct {
     size_t dirty_bytes;
     char model[80];
     char last[256];             /* the response the server keeps of this chat, for the Responses API */
-    bool recorded, flushing;
+    bool recorded, flushing, paged;     /* paged: somewhere in it is the text of a page */
 } chat;
 
 bool cz_zclaw_flush(void)
@@ -126,7 +126,8 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
         if (chat.used+n>CHAT_BYTES) return "Session full";
         chat.pending=cz_malloc(n);
         if (!chat.pending) return "Session allocation failed";
-        *chat.pending=(chat_turn_t){.stamp=cz_wallclock(),.speaker=cz_zclaw_state()->speaker};
+        *chat.pending=(chat_turn_t){.stamp=cz_wallclock(),.speaker=cz_zclaw_state()->speaker,
+            .shown=page_question(a[1].data)};
         memcpy(chat.pending->question,a[1].data,a[1].len+1);
         chat.cursor=chat.head?chat.head:chat.pending;
         chat.pos=chat.phase=0;
@@ -170,6 +171,7 @@ static const char *chat_bridge(int argc,const oxide_arg_t *a,oxide_result_t *out
     chat.used+=bytes;
     chat.turns++;
     chat.recorded=true;
+    chat.paged|=t->shown!=0;
     if (cz_setting_get_int("zclaw.history",1)) {
         t->save=true;
         if (!chat.dirty) chat.dirty=t;

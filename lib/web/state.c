@@ -57,7 +57,8 @@ static struct {
 } W;
 static cz_mutex_t files = CZ_MUTEX_INIT(files);      /* one at a time writes, also the shell */
 
-static int mode(void) { return CZ_MAX(0, CZ_MIN(cz_setting_get_int("web.cookies", 2), 2)); }
+/* A reader gets none of those on the card, and leaves none there. */
+static int mode(void) { return CZ_MAX(0, CZ_MIN(cz_setting_get_int("web.cookies", 2), web_reading() ? 1 : 2)); }
 
 /* Complete or not at all: a .new file that is renamed. */
 static int publish(const char *path, const void *data, size_t n)
@@ -747,7 +748,7 @@ void web_state_call(i32 op, const i32 *a, const char *s, size_t sn, const char *
         here->top = CZ_MAX(0, a[1]);
         if (web_visit_add(url, here->from, NULL, true, a[0])) {
             W.place = true;
-            cz_ui_request_tick();
+            web_tell();
             out->number = 0;
         }
         return;
@@ -759,7 +760,7 @@ void web_state_call(i32 op, const i32 *a, const char *s, size_t sn, const char *
         return;
     case TRAVEL:
         W.travel = CZ_MAX(-WEB_VISITS, CZ_MIN(W.travel + CZ_MAX(-WEB_VISITS, CZ_MIN(a[0], WEB_VISITS)), WEB_VISITS));
-        cz_ui_request_tick();
+        web_tell();
         return;
     case COUNT: out->number = CZ_MAX(W.n, 1); return;
     case HOW: W.how = a[0] == WEB_REPLACE || a[0] == WEB_RELOAD ? a[0] : WEB_ADD; return;

@@ -1,5 +1,6 @@
 /* Loading for the Web app: load.c has several requests under way at once, cachefile.c the HTTP cache. */
 #pragma once
+#include <cz/kernel.h>
 #include "cache.h"
 #include "web.h"
 
@@ -11,11 +12,14 @@ typedef struct web_go {
     const web_nav_t *nav;        /* of a page */
 } web_go_t;
 
+extern cz_mutex_t web_alone;     /* read.c: who has the engine, the app or a reader */
+
 /* ---- load.c ---- */
 /* As web_fetch(), on a thread of its own, or what web_load_want() has fetched before.  Ends at once when *cancel is set
  * and web_load_wake() called. */
 int  web_load(const char *url, int kind, const char *from, const volatile bool *cancel, web_res_t *r, char *err, size_t errn);
 void web_load_wake(void);
+bool web_load_busy(void);        /* something other than pictures is on its way */
 void web_load_page(void);        /* another page is shown, or none: what the old one was loading ends */
 /* Starts to load a file that web_load() will be asked for.  adopt: the one that is on its way already will do. */
 int  web_load_want(const char *url, int kind, const char *from, bool adopt, bool tell);

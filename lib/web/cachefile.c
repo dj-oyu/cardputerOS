@@ -137,7 +137,7 @@ static void load(void)
 void web_cached_open(void)
 {
     cz_mutex_lock(&lock);
-    mode_ = CZ_MAX(0, CZ_MIN(cz_setting_get_int("web.cache", 2), 2));
+    mode_ = CZ_MAX(0, CZ_MIN(cz_setting_get_int("web.cache", 2), web_reading() ? 1 : 2));
     cache = mode_ ? web_cache_new(MEMORY) : NULL;
     read_ = false;
     cz_mutex_unlock(&lock);

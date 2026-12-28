@@ -163,6 +163,16 @@ class _Site(http.server.SimpleHTTPRequestHandler):
                        "<p>Another one of the same kind, which is also long enough to count, with commas, and a full stop at its end.</p>"
                        "<p class=no>hidden</p></main><div style='height: 1300px; background: #20a060'></div>"
                        "<p><img src='/square.png?end' width=60 height=60 style='display: block'></p>".encode(), ctype="text/html; charset=utf-8")
+        elif p == "/built":                         # web.read: nothing but what scripts make, some of it late
+            self.reply(b"<title>Built</title><div id=app></div><script>const say = t => { const p = document.createElement('p'); p.textContent = t; document.getElementById('app').append(p) };"
+                       b"fetch('/slow-data').then(r => r.text()).then(t => { say('fetched ' + t + ', and a sentence that is long enough to be read.');"
+                       b"setTimeout(() => say('late words, cookies: ' + document.cookie + ' stored: ' + localStorage.kept), 600) });"
+                       b"fetch('http://127.0.0.1:22/').catch(e => say('no way to the device itself, says the page.'))</script>")
+        elif p == "/slow-data":
+            time.sleep(1.5)
+            self.reply(b"data", ctype="text/plain")
+        elif p == "/inwards":
+            self.reply(b"", 302, Location="http://127.0.0.1:22/")
         elif p == "/go":
             self.reply(b"<title>Go</title><script>location.href = '/second.html'</script>")
         elif p == "/grab":
@@ -316,6 +326,53 @@ def web_save(ctx):
     view, page = size("view"), size("whole")
     check(view == (320, 147) and page[0] == 320 and page[1] > 1400, f"sizes: {view} {page}")
     return f"Markdown {len(whole)} and {len(main)} characters, JPEG {page[0]}x{page[1]}"
+
+
+@test("read", "web")
+def web_read(ctx):
+    """`web read`: the text without a window, with what scripts build, but without the cookies of the app and without a way into
+    another private network; and the app goes first."""
+    with _Browser(ctx, "web-read") as b:
+        def read(path, more="", timeout=40):
+            m0 = b.g.mark()
+            b.g.serial(f"web read {b.base}{path}{more}\n")
+            check(b.g.wait(r"read without a window: ", timeout, start=m0), f"{path}: {b.g.since(m0)!r}")
+            b.g.wait_quiet(0.5, 5)
+            return b.g.since(m0)
+        say = read("/save")
+        check("# Title" in say and "with a link, and" in say and "Home" not in say and "hidden" not in say, f"text: {say!r}")
+        check("Save: a/b 日本" in say and b.base + "/save" in say, f"title and address: {say!r}")
+        say = read("/save", " links")
+        check("[link](" in say and "/second.html)" in say, f"links: {say!r}")
+        check(not any(".png" in p for p in b.srv.seen), f"pictures: {b.srv.seen}")
+        b.open("/keep?set", r"SET")
+        time.sleep(1)
+        say = b.g.cmd(f"web read {b.base}/save")
+        check("The Web app is open" in say, f"with the app: {say!r}")
+        b.do(lambda: b.g.key("ESC"), "POP", 5)
+        for _ in range(4):
+            b.g.key("ESC")
+            time.sleep(0.7)
+        say = read("/built")
+        check("fetched data" in say and "late words, cookies: stored: undefined" in say, f"built by scripts: {say!r}")
+        check("no way to the device itself" in say, f"a request inwards: {say!r}")
+        say = read("/echo")
+        check("k_long" not in say, f"cookies: {say!r}")
+        say = read("/go")
+        check("/second.html" in say, f"a script goes elsewhere: {say!r}")
+        check("private network" in read("/inwards"), "a redirect inwards")
+        check("HTTP 404" in read("/oops"), "an error page")
+        check("Only http and https" in b.g.cmd("web read file:///sd/system/settings.ini"), "a file of the card")
+        check("Only http and https" in b.g.cmd(f"web read http://user@10.0.2.2/"), "a user in the address")
+        say = read("/spin", timeout=60)
+        check("working" in say, f"an endless script: {say!r}")
+        b.g.serial(f"web read {b.base}/slow &\n")
+        time.sleep(1.5)
+        b.open("/index.html", timeout=20)
+        check(re.search(r"read without a window: -\d+", b.g.log), "the app goes first")
+        b.shot("after")
+        check(not b.g.faulted(), f"fault: {b.g.faulted()}")
+    return "text, links, scripts, no cookies, no way inwards, the app first"
 
 
 @test("browse", "web")

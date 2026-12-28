@@ -69,6 +69,8 @@ tool call), and すべて許可 (allow all tools for this request). Read-only
 allows the model to see source and diffs but prevents edits and test runs.
 Approval prompts use y to proceed and n to stop the remaining work.
 The next request defaults to read-only.
+In kernels with the [Web](#web) app Sora can read public web pages for a request, in every mode. Sites that the request does not name
+are asked about each time, also with すべて許可, because an address tells its site something.
 In chat or Home, **Ctrl+O** opens the linked file and **Ctrl+K** shows its czgit
 actions. With no linked file these keys open the corresponding app.
 **Enter** with nothing typed plays the TinyGL sketch Sora has just finished, moving and full screen; Esc returns. **F5** (Fn+5) does the same, on Home too.
@@ -208,6 +210,7 @@ Many large sites use more of a browser than there is: they are shown, but their 
 | **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
 | **I** | load all pictures of the page (40 at a time); those in sight and on the next screen come by themselves, icon fonts too |
 | **S** | save the page: as Markdown (the main text or all of it) or as JPEG (the whole page or what is shown) |
+| **A** | ask ZClaw about the page (kernels with ZClaw): type a question, or nothing for a summary |
 | **R** | load the page again, asking the server whether what is kept still holds |
 | **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
 
@@ -216,6 +219,10 @@ Before a password goes out unencrypted, and before a form is sent a second time 
 
 Saved pages go to `/sd/web`, named after the title; nothing is written over. For a JPEG of the whole page its pictures are loaded first (40 at most); it is 320 pixels wide and at most 65,500 high.
 In the shell, `web markdown [main] [FILE]` and `web jpeg [view] [FILE]` save the page that is open in the app.
+`web read ADDRESS [links]` prints the main text of a page without opening the app, with its scripts run but without your cookies; `links` keeps the addresses of links. It does not work while the app is open.
+
+**A** sends the main text of the page, without pictures and addresses of links, together with your question to the inference server you have chosen in Settings. It first shows which server that is and how much text goes there;
+of a long page only the first 48 KB (`web.ask_kb`). Think of that on pages that only you can see. The answer comes in ZClaw's chat, and the questions after it can go on about the page until `/clear`. The page itself is not written to the history.
 
 Files of pages are kept in memory and in `/sd/system/web/cache` (24 MB at most) as long as their servers allow, separately for each site.
 Cookies and what pages store are kept in `/sd/system/web`, as plain text. `web cookies` lists the sites, `web forget [SITE]` deletes the cookies, storage and kept files of a site, or of all.
@@ -1896,6 +1903,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
 | `web.script_mb` | 64 | memory for them, 4-128 MB |
 | `web.images` | 1 | pictures near what the [Web](#web) app shows: 1 come by themselves, 0 only with the key I (less data) |
+| `web.ask_kb` | 48 | how much text of a page the key A of the [Web](#web) app sends, 4-192 KB |
 | `web.fonts` | 1 | fonts of pages in the [Web](#web) app: 0 none, 1 icons only, 2 all (slower, wider text) |
 | `web.profile` | 0 | 1: the log says where the time of a page's scripts goes |
 | `web.cache` | 2 | what the [Web](#web) app keeps of pages: 0 nothing, 1 while it is open, 2 also on the card |

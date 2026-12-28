@@ -496,6 +496,11 @@ static int request(ask_t *a, web_res_t *r, char *err, size_t errn)
     snprintf(method, sizeof method, "%s", a->method ? a->method : "GET");
     err[0] = 0;
     for (int hop = 0; !rc; hop++) {
+        if (!web_read_may(r->url)) {
+            snprintf(err, errn, "It leads into a private network.");
+            rc = -CZ_EPERM;
+            break;
+        }
         if (a->mode != ASK_PAGE && a->from && starts(a->from, "https:") && !starts(r->url, "https:")) {
             snprintf(err, errn, "This address cannot be opened here.");
             rc = -CZ_EPERM;

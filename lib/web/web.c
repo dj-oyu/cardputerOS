@@ -64,7 +64,7 @@ static void show(void)
         cz_gfx_fill_rect_alpha(WEB_W - 3, CZ_UI_APP_Y + y, 2, h, cz_theme()->accent, 160);
     }
     u32 info = A.sel >= 0 ? A.v->links[A.sel].info : 0;
-    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : "G address  <> links  I images  S save  Esc back");
+    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : web_ask_ready() ? "G address  <> links  S save  A ask  Esc back" : "G address  <> links  I images  S save  Esc back");
     web_prof_at(WEB_AT_PRESENT);
     cz_gfx_present();
     web_prof_at(WEB_AT_SHOWN);
@@ -621,6 +621,11 @@ static bool key(const cz_key_event_t *k)
         }
         draw();
         return true;
+    } else if (k->code == CZ_KEY_A && A.v->loaded && web_ask_ready()) {
+        A.quit = web_ask(A.v);
+        if (!A.quit)
+            draw();
+        return true;
     }
     if (A.top != old)
         draw();
@@ -706,15 +711,16 @@ static void run(void *arg)
  * the next one. There is one page and one engine, so the next one waits for it. */
 static void web_main(void *arg)
 {
-    static cz_mutex_t alone;
-    if (!cz_mutex_trylock(&alone)) {
+    web_read_leave();
+    if (!cz_mutex_trylock(&web_alone)) {
         ak_busy("Web", "Closing the page before this one...", -1, 0);
         cz_gfx_present();
-        cz_mutex_lock(&alone);
+        cz_mutex_lock(&web_alone);
     }
     if (!cz_ui_should_quit())
         run(arg);
-    cz_mutex_unlock(&alone);
+    cz_mutex_unlock(&web_alone);
+    web_ask_go();
 }
 
 CZ_APP(web, .title = "Web", .glyph = 'W', .color = CZ_RGB(60, 110, 220), .main = web_main, .flags = CZ_APP_F_RAW_HOME);
@@ -722,9 +728,10 @@ CZ_APP(web, .title = "Web", .glyph = 'W', .color = CZ_RGB(60, 110, 220), .main =
 static int cmd_web(cz_tty_t *tty, int argc, char **argv)
 {
     int rc = argc > 1 && (!strcmp(argv[1], "markdown") || !strcmp(argv[1], "jpeg")) ? web_save_shell(tty, argc, argv)
-           : argc > 1 && (!strcmp(argv[1], "cookies") || !strcmp(argv[1], "forget")) ? web_state_shell(tty, argc, argv) : argc == 2 ? -1 : 2;
+           : argc > 1 && (!strcmp(argv[1], "cookies") || !strcmp(argv[1], "forget")) ? web_state_shell(tty, argc, argv)
+           : argc > 1 && !strcmp(argv[1], "read") ? web_read_shell(tty, argc, argv) : argc == 2 ? -1 : 2;
     if (rc == 2)
-        cz_tty_printf(tty, "usage: web ADDRESS | web markdown [main] [FILE] | web jpeg [view] [FILE] | web cookies | web forget [SITE]\n");
+        cz_tty_printf(tty, "usage: web ADDRESS | web read ADDRESS [links] | web markdown [main] [FILE] | web jpeg [view] [FILE] | web cookies | web forget [SITE]\n");
     if (rc >= 0)
         return rc;
     cz_app_quit("web");                              /* an open one starts again */
@@ -734,5 +741,5 @@ static int cmd_web(cz_tty_t *tty, int argc, char **argv)
         cz_tty_printf(tty, "web: %s\n", strerror(-rc));
     return rc < 0;
 }
-CZ_SHELL_CMD(web, "web ADDRESS - open a page in the Web app; web markdown|jpeg [FILE]: save it; web cookies: sites that have some; web forget [SITE]", cmd_web);
+CZ_SHELL_CMD(web, "web ADDRESS - open a page in the Web app; web read ADDRESS: print its text; web markdown|jpeg [FILE]: save it; web cookies: sites that have some; web forget [SITE]", cmd_web);
 #endif

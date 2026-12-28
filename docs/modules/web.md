@@ -36,6 +36,9 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `forms.js`, `forms.c`, `blood/forms.blood` | form controls: interfaces and events for scripts; keys, lists and the input method of the app; their state and the encodings |
 | `load.c`, `loads.js`, `blood/loading.blood` | several requests at once, `fetch()` as events; what a page will need |
 | `save.c`, `strips.c`, `blood/save.blood` | the page as a file: Markdown, JPEG |
+| `read.c` | a page read without a window: `cz_web_read()` (`include/cz/web.h`), `web read` |
+| `ask.c` | key A: a question to ZClaw about the page |
+| `plain.c` | Markdown shortened for a model; which addresses are private; portable |
 | `cache.c`, `cachefile.c` | HTTP cache: rules (portable), and its files on the card |
 | `imports.c` | finds the static imports of a module; portable |
 | `cookies.c` | cookie jar, sites and referrers; portable |
@@ -176,6 +179,20 @@ computed styles, so what is hidden is left out; with `main_only` it looks for th
 encoder's Huffman tables are fixed and each file starts its predictions anew. Scripts may run between two strips. The shell only leaves a request (`web_save_shell`); the app's thread does it. Host test: `session_test.c`
 (the joined file is decoded with stb_image and compared with the painted page), QEMU: `web.save`.
 
+**Asking ZClaw** (`ask.c`, `plain.c`; key A, with `CZ_ZCLAW`). The Markdown of the main part goes through `web_plain()`, which removes pictures, addresses of links and what is left empty by that (Wikipedia: about half), and is cut at `web.ask_kb`.
+The question goes off (`web_ask_go()`) when the engine and the scripts have ended: `chat.mjs` may have to be compiled first, and the compiler needs a fixed address that a large page occupies.
+`cz_zclaw_ask_page()` keeps the text in the kernel for the one request; `chat.mjs` gets it from `zclawPage()` and puts it behind the question, between `<page>` marks and with the note that it is a stranger's text. The chat has no tools, so instructions
+hidden in a page can only spoil the answer. The chat in memory keeps the text for the next questions; the history on the card gets the question alone (`chat_turn_t.shown`). The address goes without its query.
+
+**Reading without a window** (`read.c`). `cz_web_read()` runs the same engine on the thread of the caller, for the tool `read_page` of ZClaw's agent and for `web read`. There is one engine, so `web_alone` is held by the app or by a reader;
+an app that opens ends the reader (`web_read_leave()`). It waits until the scripts have rested and the page has not changed for 1 s (5 s while something other than a picture loads), 20 s at most, then takes the text as it is.
+Pictures and fonts are not loaded. `web_tell()` wakes the reader where the app would get an event. Differences to the app, because what decides the address may be a model that has read a stranger's page:
+* no cookies, storage or cache of the user, and none are left (`web_reading()` in `state.c`, `cachefile.c`);
+* only `http` and `https`, no user names in addresses;
+* no private address (`web_is_private()`: local networks, this device) except on the host that was asked for; this holds for every request of the page and every redirect (`web_read_may()` in `fetch.c`). The name is resolved once for this and once more for the
+  connection, so a DNS server that answers differently each time gets around it;
+* `keepalive` requests end with the page.
+
 SVG files load nothing themselves and run no scripts. The renderer gives other threads the CPU only when it allocates, so `tools/web_engine.py` patches a few places of the pinned sources
 (`PATCHES`) where a small page could compute for long; `display_test.c` measures the longest time without an allocation. Look at them again when the pin moves.
 
@@ -271,6 +288,8 @@ look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` 
 `browse`, `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
 server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 46 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+
+`plain_test.c` runs with the host tests. `web.read` covers `web read`; `python3 tests/integration/zclaw_web.py -B build/<task> ask` (and `agent`) runs key A and the agent's tool against an inference server on the host, in a kernel with ZClaw.
 
 ### Specs
 

@@ -92,7 +92,7 @@ static void finish(int rc)
     cz_sem_post(&E.done);
     if (E.tell) {                        /* the app waits for its next event: not until that times out */
         E.tell = false;
-        cz_ui_request_tick();
+        web_tell();
     }
 }
 

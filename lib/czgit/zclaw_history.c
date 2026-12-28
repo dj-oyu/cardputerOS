@@ -144,7 +144,10 @@ static bool save_chat(const chat_turn_t *t,const char *model,const char *prompt,
         " VALUES(?,?,?,?,?,?)",-1,&event,NULL)) goto done;
     do {
         if (t && !t->save) { t=t->next; continue; }
-        const char *question=safe(t?t->question:prompt);
+        /* The text of a page that was asked about stays off the card. */
+        char only[sizeof s->draft];
+        if (t && t->shown) snprintf(only,sizeof only,"%.*s",(int)t->shown,t->question);
+        const char *question=safe(t?t->shown?only:t->question:prompt);
         const char *reply=safe(t?t->reply:s->reply);
         i64 stamp=t?t->stamp:cz_wallclock();
         sqlite3_bind_text(task,1,question,-1,SQLITE_STATIC);
