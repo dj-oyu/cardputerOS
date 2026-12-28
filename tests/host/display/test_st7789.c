@@ -648,6 +648,27 @@ static void test_dma_failure_fallback(void)
     st7789_test_reenable_dma();
 }
 
+/* A thread that keeps the CPU delays the news that a transfer has ended: no failure, nothing is sent twice. */
+static void test_dma_told_late(void)
+{
+    printf("a busy CPU: the end of a DMA is told late -> no error, nothing resent\n");
+    cz_display_stats_t s0, s1;
+    cz_display_get_stats(&s0);
+    int mark = mock_nxfers, polled = 0;
+    mock_dma_fail = 3;
+    fill_random(fb);
+    cz_display_flush(fb, NULL);
+    cz_display_wait_idle();
+    mock_dma_fail = 0;
+    model_sync();
+    cz_display_get_stats(&s1);
+    for (int i = mark; i < mock_nxfers; i++)
+        polled += !mock_xfers[i].dma && mock_xfers[i].len > 100;
+    CHECK(s1.errors == s0.errors, "told late: %u errors", s1.errors - s0.errors);
+    CHECK(polled == 0, "told late: %d resent", polled);
+    CHECK(visible_mismatch(fb, "told late") == 0, "content");
+}
+
 static void test_sleep_wake_content(void)
 {
     cz_display_set_power(false);
@@ -717,6 +738,7 @@ static void test_strips(void)
     cz_display_wait_idle();
     CHECK(windows_since(mark, win, 200) == 1, "a low band in one piece");
     test_dma_failure_fallback();
+    test_dma_told_late();
     test_no_dma_fallback();
     st7789_test_reenable_dma();
     test_sleep_wake_content();
@@ -908,6 +930,7 @@ int main(void)
     test_show();
     test_panic_path();
     test_dma_failure_fallback();
+    test_dma_told_late();
     test_no_dma_fallback();
     test_strips();
     st7789_test_reenable_dma();

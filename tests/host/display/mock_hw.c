@@ -28,7 +28,8 @@ int mock_dc_fsel = -1;
 int mock_dma_inflight;
 double mock_spi_mhz = 60.0;
 int mock_dma_enosys;
-int mock_dma_fail;      /* 1: DMA never completes, 2: completes 300 ms late, half sent */
+int mock_dma_fail;      /* 1: DMA never completes, 2: the soc's watchdog aborts it 300 ms late, half sent;
+                         * 3: completes in time, but the CPU was busy: told 300 ms late */
 int mock_spi_aborts;
 static struct { int active, idx; u8 *snap; size_t len; } hung;
 static int dc_level;
@@ -122,6 +123,8 @@ static u8 *gather(const cz_spi_part_t *t, int check)
         memcpy(d + (size_t)y * t->row, (const u8 *)t->p + (size_t)y * t->pitch, t->row);
     return d;
 }
+static int dma_result;
+int cz_spi_last_dma_result(void) { return dma_result; }
 static int in_next;     /* inside a next() of cz_spi_write_dma_parts */
 
 static void *dma_thread(void *unused)
@@ -179,6 +182,12 @@ static void *dma_thread(void *unused)
                 goto part;
             }
         }
+        if (mock_dma_fail == 3) {        /* the bus is free, but nobody has said so yet */
+            mock_gkl_unlock();
+            nanosleep(&(struct timespec){ 0, 300000000 }, NULL);
+            mock_gkl_lock();
+        }
+        dma_result = mock_dma_fail == 2 ? -CZ_ETIMEDOUT : 0;
         if (done)
             done(arg);   /* soc.h: completion callback runs in thread context */
         mock_gkl_unlock();

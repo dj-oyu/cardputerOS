@@ -26,7 +26,7 @@
  *  - the "lcd" worker thread sends CASET/RASET/RAMWR (polled, 11 bytes at
  *    <= 10 MHz like every command) and then the pixels with SPI DMA at full
  *    speed, sleeping on a semaphore meanwhile so the CPU can WFI.  A DMA that
- *    fails is detected and the band resent polled (see DMA_LATE_MS).
+ *    fails is detected and the band resent polled (see DMA_GRACE_MS).
  *    flush() returns once the shadow is up to date; the next flush waits for
  *    the previous transfer before it writes the shadow.
  *  - a tall band goes out in upright strips, from the right edge to the left:
@@ -84,13 +84,14 @@
                                   /* between would cost more than this to resend */
 #define STRIP_MIN_H     48        /* lower bands are out too fast to matter     */
 #define DMA_TIMEOUT_MS  500
-/* SPI DMA has never run on the real board.  A transfer that does not complete
- * (no callback within DMA_TIMEOUT_MS -> cz_spi_abort) or completes far too
- * late (the soc's own watchdog aborts at ~2x wire time + 200 ms and still
- * calls done(), which carries no result) is resent polled, so the panel shows
- * the right pixels; after DMA_MAX_FAILS failures in a row DMA is given up for
- * good ("lcd" shows errors, the log says why).  Polled = CPU-bound but works. */
-#define DMA_LATE_MS     150       /* > this beyond the wire time = failed     */
+/* A transfer that fails (the soc's own watchdog aborts it at ~2x wire time +
+ * 200 ms) or whose end nobody tells within DMA_TIMEOUT_MS (-> cz_spi_abort) is
+ * resent polled, so the panel shows the right pixels; after DMA_MAX_FAILS
+ * failures in a row DMA is given up for good ("lcd" shows errors, the log says
+ * why).  Polled = CPU-bound but works.  How long this thread waited says
+ * nothing: another one may have kept the CPU (a TLS signature takes hundreds
+ * of ms at the idle clock) while the transfer ended in time. */
+#define DMA_GRACE_MS    100       /* for the "spi" thread, when both were kept waiting */
 #define DMA_MAX_FAILS   2
 
 enum {   /* MIPI DCS / ST7789V commands */
@@ -295,7 +296,12 @@ static bool next_strip(void *arg, cz_spi_part_t *part)
     return true;
 }
 
-static void dma_done(void *arg) { cz_sem_post(&dma_sem); }
+static int dma_result;
+static void dma_done(void *arg)
+{
+    dma_result = cz_spi_last_dma_result();
+    cz_sem_post(&dma_sem);
+}
 
 static void dma_failed(const char *why, size_t n)
 {
@@ -314,15 +320,14 @@ static void dma_failed(const char *why, size_t n)
 static bool wait_dma(size_t n)
 {
     stats.dma_chunks++;
-    u64 t0 = cz_time_us();
     u64 wire_us = (u64)n * 8 * 1000000u / CZ_MAX(cz_spi_actual_hz(spi_cfg.hz), 1u);
-    if (cz_sem_wait(&dma_sem, DMA_TIMEOUT_MS + (int)(wire_us / 1000)) < 0) {
+    if (cz_sem_wait(&dma_sem, DMA_TIMEOUT_MS + (int)(wire_us / 1000)) < 0 && cz_sem_wait(&dma_sem, DMA_GRACE_MS) < 0) {
         cz_spi_abort();                     /* stop it, free the bus */
         dma_failed("timeout", n);
         return false;
     }
-    if (cz_time_us() - t0 > wire_us + DMA_LATE_MS * 1000u) {
-        dma_failed("completed too late (aborted by the soc watchdog?)", n);
+    if (dma_result < 0) {
+        dma_failed("aborted by the soc watchdog", n);
         return false;
     }
     dma_fails = 0;

@@ -53,9 +53,9 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
   SLPIN↔SLPOUT distances are enforced. The panel never shows stale content on wake.
 * Panic path: with IRQs masked (or in IRQ context) `flush()` is fully polled and synchronous.
 * No SPI DMA available (`-CZ_ENOSYS`): falls back to polled transfers.
-* SPI DMA failing on the board (never tested there): a transfer without completion within 500 ms + wire time
-  (then `cz_spi_abort()`), one completing > 150 ms after its wire time (the soc watchdog aborted it; `done()`
-  has no status) or one that cannot be started counts as failed: the band is sent again polled (window + data),
+* SPI DMA failing on the board: a transfer without completion within 600 ms + wire time
+  (then `cz_spi_abort()`), one that the soc watchdog aborted (`cz_spi_last_dma_result()`; that its end is told late
+  says nothing, a TLS handshake may have kept the CPU) or one that cannot be started counts as failed: the band is sent again polled (window + data),
   so the panel content stays right; after 2 failures in a row DMA is given up for good (`lcd`: errors > 0).
 
 ## PV backend
@@ -69,7 +69,7 @@ Compares against the PV frame buffer and copies only changed spans; `dirty_*` = 
 
 ## Tests
 * `tests/host/display/run.sh` — both suites; `--host-only` for the first.
-  1. Host unit test (122 checks): real `st7789.c` + `splash.c` + `kernel/hal/hal.c` against a cooperative mock
+  1. Host unit test (2102 checks): real `st7789.c` + `splash.c` + `kernel/hal/hal.c` against a cooperative mock
      kernel (pthreads + global lock: threads switch only at blocking calls) and mock SPI/GPIO/DMA/PWM that record
      the wire stream; DMA completes asynchronously at 60 MHz wire speed and fails the test if the source buffer
      changes mid-transfer. The stream is replayed into an ST7789 RAM model. Checks: command sequence = vendor
