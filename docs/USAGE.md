@@ -2268,6 +2268,9 @@ shcache pack-off        # CZ_SHADER_PACK, disable built-in entries and clear RAM
 foxbench clear           # CZ_FOX_BENCH only, clear the shared RAM shader cache and counters
 foxbench [all|second] [reverse] # CZ_FOX_BENCH only, compare Spring River passes on hardware
 catbench [scene|reverse] # CZ_AVATAR_CAT_BENCH only, compare ZClaw cat renderers on hardware
+# Add CZ_V3D_STALL_BENCH to the corresponding diagnostic build for pass counters
+catbench scene stalls    # use reverse instead of scene to run GL first
+foxbench all reverse stalls  # omit reverse for direct first, or replace all with a start second
 webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
 webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
 webgltest native        # compare linked shaders with the CPU reference, including depth

@@ -84,3 +84,31 @@ Run `sh tests/host/v3d/run.sh` to check event selection, mock counts,
 timeouts and formatting. The integration filters `-k v3dlab,qpulab` check
 discovery, syntax and the unavailable path. Real counter increments, firmware
 preservation of the registers and measurement overhead await hardware tests.
+
+## Avatar pass counters
+
+Build with `-D CZ_V3D_STALL_BENCH -D CZ_AVATAR_CAT_BENCH -D CZ_FOX_BENCH -D CZ_SHADER_PACK`.
+On hardware with the ZClaw assets installed, run both orders and analyze locally.
+
+```sh
+python tools/czterm.py --timeout 180 batch -f tests/device/stalls.czb --out build/stalls/forward
+python tools/czterm.py --timeout 180 batch -f tests/device/stalls_reverse.czb --out build/stalls/second
+python tools/v3d_stalls.py build/stalls/forward/log.txt build/stalls/second/log.txt --out build/stalls/analysis
+python tests/host/v3d_stalls/test_stalls.py
+```
+
+Only the scoped caller and the cat's lazily created lighting worker are counted.
+Each submission saves the disabled bank, reads sources 14 through 29 separately
+for binning and rendering, and restores the bank. An active bank blocks capture.
+A scoped submission supersedes the automatic render report enabled by the
+sketch VM. The timers include instrumentation overhead around the lists.
+Printing happens after replay. For timing comparisons rerun without `stalls`.
+
+The parser checks phase pairs and submission counts, matches fox pass IDs
+and checks the fox pixel hashes. For the cat, the first submit is the mesh,
+the last is the room and any intermediate submits are feedback steps.
+Inspect the scene diff separately. The CSVs retain raw counts, aggregate
+per pass, role and workload, and compute ratios from sums. Cold means frame
+zero of a replay, even if the shader pack is warm. The three wait indicators
+use valid instruction cycles as denominator. They cannot be added to infer
+elapsed time. Cache misses alone do not measure exposed latency.

@@ -46,6 +46,7 @@
 #include "v3d_fx_shader.h"
 #include <cz/v3d_tex.h>
 #include <cz/v3d_linked.h>
+#include <cz/v3d_stall.h>
 #include "profile.h"
 #include "compute.h"
 #include "v3d_lab_shader.h"
@@ -1626,6 +1627,91 @@ static bool v3d_rth_counts_ok(const u32 *u)
     return true;
 }
 
+#ifdef CZ_V3D_STALL_BENCH
+/* The benchmark is scoped to the caller and its optional worker. Save the disabled
+ * counter bank only for the duration of one pair of control lists. */
+static struct {
+    cz_thread_t *owner;
+    cz_thread_t *const *worker;
+    cz_v3d_stall_t *buf;
+    unsigned capacity, count, depth;
+    int error;
+    u32 previous[CZ_PERF_SLOTS];
+    u8 sources[CZ_PERF_SLOTS];
+} stall;
+
+void cz_v3d_stall_begin(cz_v3d_stall_t *buf, unsigned capacity, cz_thread_t *const *worker)
+{
+    if (stall.owner) {
+        if (stall.owner == cz_thread_self()) {
+            stall.error = -CZ_EBUSY;
+            stall.depth++;
+        }
+        return;
+    }
+    stall.owner = cz_thread_self();
+    stall.worker = worker;
+    stall.buf = buf;
+    stall.capacity = capacity;
+    stall.count = 0;
+    stall.depth = 1;
+    stall.error = buf && capacity ? 0 : -CZ_EINVAL;
+}
+
+int cz_v3d_stall_end(void)
+{
+    if (!stall.owner || stall.owner != cz_thread_self()) return -CZ_EBUSY;
+    if (--stall.depth) return -CZ_EBUSY;
+    stall.owner = NULL;
+    stall.worker = NULL;
+    stall.buf = NULL;
+    return stall.error ? stall.error : (int)stall.count;
+}
+
+static void stall_start(void)
+{
+    v3d_wr(R_PCTRC, 0xffffu);
+    v3d_dsb();
+    v3d_wr(R_PCTRE, PCTRE_EN | 0xffffu);
+    v3d_dsb();
+}
+
+static cz_v3d_stall_t *stall_acquire(void)
+{
+    if (!stall.owner || stall.error) return NULL;
+    if (stall.owner != cz_thread_self() && (!stall.worker || *stall.worker != cz_thread_self())) return NULL;
+    if (stall.count >= stall.capacity) stall.error = -CZ_ENOSPC;
+    else if (cz_platform() != CZ_PLATFORM_HW) stall.error = -CZ_ENODEV;
+    else if (v3d_rd(R_PCTRE) & (PCTRE_EN | 0xffffu)) stall.error = -CZ_EBUSY;
+    if (stall.error) return NULL;
+    /* tgl_run_open enables legacy reporting automatically. This scoped
+     * measurement replaces that report for this submit only. */
+    g_perf_n = 0;
+    for (unsigned i = 0; i < CZ_PERF_SLOTS; i++) {
+        stall.sources[i] = v3d_rd(R_PCTRS(i)) & 31u;
+        stall.previous[i] = v3d_rd(R_PCTR(i));
+        v3d_wr(R_PCTRS(i), 14u + i);
+    }
+    stall_start();
+    return &stall.buf[stall.count++];
+}
+
+static void stall_stop(u32 *dest, bool last, int rc)
+{
+    v3d_wr(R_PCTRE, 0);
+    v3d_dsb();
+    for (unsigned i = 0; i < CZ_PERF_SLOTS; i++) {
+        dest[i] = v3d_rd(R_PCTR(i));
+        if (last || rc < 0) {
+            v3d_wr(R_PCTRS(i), stall.sources[i]);
+            v3d_wr(R_PCTR(i), stall.previous[i]);
+        }
+    }
+    v3d_dsb();
+    if (rc < 0) stall.error = rc;
+}
+#endif
+
 static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
                            const cz_v3d_batch_t *batch, const cz_v3d_linked_draw_t *linked)
 {
@@ -1702,16 +1788,29 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
         return -CZ_ENOMEM;
     }
     v3d_arm_pass(true);
+#ifdef CZ_V3D_STALL_BENCH
+    cz_v3d_stall_t *sample = stall_acquire();
+#endif
     const u64 tb = cz_time_us();
     v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
     const u32 fs = f->dummy_fs ? CZ_V3D_FS_DUMMY : f->fs_id;
     g_pass_slot = pass_slot(fs, f->w, f->h);
     g_pass_vc = f->count;
     rc = v3d_wait_pass(true, bfc0, tb, &g_stats.bin_us);
+#ifdef CZ_V3D_STALL_BENCH
+    if (sample) stall_stop(sample->bin, false, rc);
+#endif
     if (rc < 0) { g_last_stage = "bin"; return rc; }
 
     static const u8 perf_ev[CZ_V3D_PERF_MAX] = { 2, 3, 5, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 28, 29 };
-    if (g_perf_on) {
+    /* The shell can toggle the legacy mode while a control list sleeps.
+     * Pair its enable and readback on the same submission. */
+#ifdef CZ_V3D_STALL_BENCH
+    const bool render_perf = g_perf_on && !sample;
+#else
+    const bool render_perf = g_perf_on;
+#endif
+    if (render_perf) {
         const u32 mask = (1u << sizeof(perf_ev)) - 1u;
         v3d_wr(R_PCTRE, 0u);
         for (u32 i = 0; i < sizeof(perf_ev); i++)
@@ -1723,11 +1822,21 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     v3d_flush_caches();
     v3d_arm_pass(false);
     v3d_dsb();
+#ifdef CZ_V3D_STALL_BENCH
+    if (sample) stall_start();
+#endif
     const u64 tr = cz_time_us();
     v3d_start_pass(false, V3D_BUS(g_rcl), V3D_BUS(g_rcl) + rcl.pos);
     rc = v3d_wait_pass(false, rfc0, tr, &g_stats.render_us);
-    if (rc < 0) { g_last_stage = "render"; return rc; }
-    if (g_perf_on) {
+#ifdef CZ_V3D_STALL_BENCH
+    if (sample) stall_stop(sample->render, true, rc);
+#endif
+    if (rc < 0) {
+        if (render_perf) v3d_wr(R_PCTRE, 0u);
+        g_last_stage = "render";
+        return rc;
+    }
+    if (render_perf) {
         for (u32 i = 0; i < sizeof(perf_ev); i++) {
             g_perf_ev[i] = perf_ev[i];
             g_perf_cnt[i] = v3d_rd(R_PCTR(i));

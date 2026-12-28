@@ -6,6 +6,9 @@
 #include <cz/mem.h>
 #include <cz/vfs.h>
 #include <cz/tgl.h>
+#ifdef CZ_V3D_STALL_BENCH
+#include <cz/v3d_stall_log.h>
+#endif
 #include <string.h>
 #include "../../gui/webgl/native_probe.h"
 /* The normal profiler overrides pose time, so do not use it for pairs. */
@@ -51,12 +54,20 @@ static int cat_pair(cz_tty_t *tty,int skin,int j,u16 *images)
 
 /* Restart the lighting worker and both feedback targets before each pass.
  * Each side sees the same time series, not the preceding backend's history. */
-static int cat_scene(cz_tty_t *tty,bool reverse)
+static int cat_scene(cz_tty_t *tty,bool reverse,bool stalls)
 {
     enum { FRAMES=10 };
     u16 *images=cz_malloc(2*FRAMES*NPIX*sizeof(u16));
     if(!images)return 6;
     unsigned times[2][FRAMES];
+#ifdef CZ_V3D_STALL_BENCH
+    enum { PASSES=8 };
+    cz_v3d_stall_t (*trace)[FRAMES][PASSES]=stalls?cz_malloc(2*sizeof(*trace)):NULL;
+    if(stalls && !trace){cz_free(images);return 6;}
+    int counts[2][FRAMES];
+#else
+    (void)stalls;
+#endif
     int rc=0;
     for(int pass=0;!rc && pass<2;pass++){
         int path=pass^(int)reverse;
@@ -65,9 +76,18 @@ static int cat_scene(cz_tty_t *tty,bool reverse)
         for(int j=0;!rc && j<FRAMES;j++){
             float t=.6f+j/30.f;
             u16 *out=images+(path*FRAMES+j)*NPIX;
+#ifdef CZ_V3D_STALL_BENCH
+            if(trace)cz_v3d_stall_begin(trace[path][j],PASSES,&avatar_cat.worker);
+#endif
             u64 start=cz_time_us();
             bool ok=avatar_cat_draw(out,2,t,.48f*sinf(t*1.32f),2,t);
             times[path][j]=(unsigned)(cz_time_us()-start);
+#ifdef CZ_V3D_STALL_BENCH
+            if(trace && (counts[path][j]=cz_v3d_stall_end())<2){
+                cz_tty_printf(tty,"stall mismatch gl=%d j=%d submits=%d\n",path,j,counts[path][j]);
+                rc=11;
+            }
+#endif
             if(!ok || avatar_cat.disabled || !avatar_cat.ok || !avatar_cat.valid ||
                !avatar_cat.uniforms[40])rc=9;
             if(!rc && path && cz_webgl_probe_native(avatar_cat.gl,false).direct!=(unsigned)(j+1))
@@ -81,11 +101,26 @@ static int cat_scene(cz_tty_t *tty,bool reverse)
         const u16 *a=images+j*NPIX,*b=a+FRAMES*NPIX;
         int diff=0;
         for(int i=0;i<NPIX;i++)diff+=a[i]!=b[i];
+#ifdef CZ_V3D_STALL_BENCH
+        if(trace)
+            cz_tty_printf(tty,"scene j=%d direct=%u gl=%u diff=%d passes=%u/%u\n",
+                          j,times[0][j],times[1][j],diff,(unsigned)counts[0][j],(unsigned)counts[1][j]);
+        else
+#endif
         cz_tty_printf(tty,"scene j=%d direct=%u gl=%u diff=%d\n",j,times[0][j],times[1][j],diff);
+#ifdef CZ_V3D_STALL_BENCH
+        if(trace)for(int path=0;path<2;path++){
+            for(int i=0;i<counts[path][j];i++)
+                cz_v3d_stall_log(tty,"cat",2,j,path,i,i,0,&trace[path][j][i]);
+        }
+#endif
         if(diff>NPIX/100)rc=10;
         if(j==6 && (cz_write_file("/tmp/cat-direct.565",a,NPIX*2) ||
                     cz_write_file("/tmp/cat-gl.565",b,NPIX*2)))rc=4;
     }
+#ifdef CZ_V3D_STALL_BENCH
+    cz_free(trace);
+#endif
     cz_free(images);
     return rc;
 }
@@ -93,11 +128,15 @@ static int cat_scene(cz_tty_t *tty,bool reverse)
 static int catbench(cz_tty_t *tty,int argc,char **argv)
 {
     static bool running;
-    bool scene=argc==2 && (!strcmp(argv[1],"scene") || !strcmp(argv[1],"reverse"));
+    bool stalls=false;
+#ifdef CZ_V3D_STALL_BENCH
+    stalls=argc==3 && !strcmp(argv[2],"stalls");
+#endif
+    bool scene=(argc==2 || stalls) && (!strcmp(argv[1],"scene") || !strcmp(argv[1],"reverse"));
     if((argc!=1 && !scene) || running || cz_is_emulated() || cz_v3d_busy())return 1;
     running=true;
     if(scene){
-        int stage=cat_scene(tty,!strcmp(argv[1],"reverse"));
+        int stage=cat_scene(tty,!strcmp(argv[1],"reverse"),stalls);
         running=false;
         cz_tty_printf(tty,"catbench scene stage=%d\n",stage);
         return !!stage;
