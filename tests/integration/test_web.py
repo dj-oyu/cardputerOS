@@ -143,6 +143,11 @@ class _Site(http.server.SimpleHTTPRequestHandler):
         elif p == "/big.js":
             self.reply(b"".join((b"" if i % 100 else b"export ") + b"function f%d(a, b) { const c = a * %d + b; return c > 3 ? { c, name: 'f%d' } : [a, b].map(x => x + 1); }\n"
                                 % (i, i, i) for i in range(17000)) + b"console.log('big ran')", ctype="text/javascript")
+        elif p.startswith("/pad/"):                 # a script of so many KB
+            n = int(p[5:].split(".")[0])
+            self.reply(b"console.log('pad ran');".ljust(n << 10, b" "), ctype="text/javascript")
+        elif p == "/pads":
+            self.reply(b"<title>Pads</title><p>x</p><script src=/pad/6000.js></script><script src=/pad/6200.js></script><script>console.log('pads end')</script>")
         elif p == "/big":
             self.reply(b"<title>Big</title><p>x</p><script>t = performance.now()</script><script type=module>import * as b from '/big.js';"
                        b"console.log('big took', Math.round(performance.now() - t), 'ms', Object.keys(b).length)</script>")
@@ -654,6 +659,10 @@ def web_modlimits(ctx):
         b.open("/long-chain/200", r"script: chain end 1", 60)
         check(not b.g.faulted(), f"fault: {b.g.faulted()}")
         b.open("/long-chain/2000", r"script: chain error[^\n]*(too many|too deep)[\s\S]*?script: chain end undefined", 60)
+        m0 = b.g.mark()
+        b.open("/pads", r"script: pads end", 30)       # 6 MB for a script, not more
+        log = b.g.since(m0)
+        check(log.count("script: pad ran") == 1 and "too large" in log, log[-1500:])
         # an export costs the engine a look at all before it: hundreds are fine, 17000 take 40 s
         # nothing stops the compiler, but the first look at the clock after it does if it took longer than web.script_seconds
         b.g.cmd("cfg set web.script_seconds 30")

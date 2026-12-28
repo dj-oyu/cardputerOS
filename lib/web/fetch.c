@@ -646,7 +646,7 @@ web_nav_t web_nav;
 int web_fetch(const char *url, int kind, const char *from, const web_go_t *go, web_res_t *r, char *err, size_t errn)
 {
     const web_nav_t none = { 0 }, *nav = go->nav ? go->nav : &none;
-    static const size_t max_of[] = { 2u << 20, 1u << 20, 4u << 20, 24u << 20, 2u << 20, 2u << 20, 2u << 20, 2u << 20 };
+    static const size_t max_of[] = { 2u << 20, 1u << 20, 4u << 20, 24u << 20, 6u << 20, 6u << 20, 2u << 20, 2u << 20 };
     memset(r, 0, sizeof *r);
     err[0] = 0;
     char type[64] = "";

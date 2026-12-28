@@ -227,13 +227,14 @@ longest stretch without a yield.
 
 ## Limits
 
-Page 2 MB, style sheet 1 MB (24 per page), picture 4 MB (40 per page), script 2 MB, 16 MB of them together, 100000 nodes, 30000 boxes, 4000 pieces of links, 32
+Page 2 MB, style sheet 1 MB (24 per page), picture 4 MB (40 per page), script 6 MB, 16 MB of them together, 100000 nodes, 30000 boxes, 4000 pieces of links, 32
 pages of history. The renderer's memory: setting `web.memory_mb` (default 256, 8-320; GitHub needs more than 128 for a moment); that of scripts: `web.script_mb` (default 64, 4-128). Not there: `border-image: url()`,
 `srcset`, `<picture>`, `<image>` in inline SVG, video and its poster. Files of a page: 16 MB together, 1200 announced. Text is in the kernel's own
 bitmap fonts, see "Fonts".
 
 1000 modules a page, about 200 or more deep. Compiling takes about 4 s for 1 MB of source in QEMU, and nothing can stop it: `web.script_seconds` and
-leaving the page wait for its end (a page that is left does not wait for workers; they end on their own). The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
+leaving the page wait for its end (a page that is left does not wait for workers; they end on their own). A script of 5.5 MB needs about 12 s on the device before it shows something, more than the default of `web.script_seconds`.
+The engine has no `with`, and `eval()` in a function does not see the variables of that function (webpack bundles made with `devtool: eval` need that). The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
 
 The first script of a page starts 0.1-0.3 s after it is shown (QEMU; 0.5 s before, there and on the device). `page.js`, `canvas.js`, `webgl.js` and the files of node are compiled when the kernel is built.
 `fetch()`: 64 at once, 4 MB an answer, bodies up to 1 MB and 4 MB together (`sendBeacon` 64 KB), 10 redirects, 12 s for a silent server. `import()` in a running script and
