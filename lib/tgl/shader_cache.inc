@@ -69,6 +69,7 @@ static sl_prog_t *duplicate_program(const sl_prog_t *p)
     sl_prog_t *q = cz_malloc(sizeof(*q));
     if (!q) return NULL;
     *q = *p;
+    memset(q->variant, 0, sizeof(q->variant));
     q->ins = q->raw = q->pre = NULL;
     q->code = q->plain = NULL;
     q->k = NULL;
@@ -87,6 +88,10 @@ static sl_prog_t *duplicate_program(const sl_prog_t *p)
     COPY_ARRAY(code, words);
     COPY_ARRAY(plain, plain_words);
 #undef COPY_ARRAY
+    for (u32 i = 0; i < SL_VARIANTS; i++) if (p->variant[i]) {
+        q->variant[i] = duplicate_program(p->variant[i]);
+        if (!q->variant[i]) { sl_free(q); return NULL; }
+    }
     return q;
 }
 
@@ -121,9 +126,8 @@ static sl_prog_t *reuse_shader(const char *src, size_t len, sl_stage_t *layout)
 static void save_shader(const char *src, size_t len, const sl_stage_t *layout, const sl_prog_t *p)
 {
     if (!p || len > CACHE_LIMIT || find_shader(src, len, layout)) return;
-    size_t bytes = sizeof(sl_entry) + len + sizeof(*p) + (layout ? sizeof(*layout) : 0) +
-        (p->n + p->nraw + p->npre) * sizeof(sl_ins_t) + p->nk * sizeof(u32) +
-        (p->words + p->plain_words) * sizeof(u64);
+    size_t bytes = sizeof(sl_entry) + len + sl_program_bytes(p) +
+        (layout ? sizeof(*layout) : 0);
     if (bytes > CACHE_LIMIT) return;
     unsigned slot;
     for (;;) {

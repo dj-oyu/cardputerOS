@@ -128,3 +128,13 @@ The first triplet primes the caches. The remaining 12 triplets exclude
 the per-skin warmup and frame zero in each scene. Read the two execution
 orders and direct timings alongside the pooled median. The median of
 paired ratios can differ substantially from the ratio of medians.
+
+### Fullscreen variants
+
+The in-memory shader cache deep-copies the bounded variant set and
+charges its arrays to the same entry. The fullscreen GL path can drop
+the variants to meet the context budget. Each private build pack record
+ends with a 32-bit presence bitmap followed by independent child programs
+in mask order. Rebuild the pack with its kernel. The portable shcache
+dump still reports the generic program only. Use per-pass TMU counters
+to check actual draw-time selection.

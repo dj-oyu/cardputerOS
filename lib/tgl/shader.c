@@ -55,6 +55,9 @@ typedef struct { const tok_t *name; const tok_t *body; int n, np; bool func, bus
 typedef struct {
     tgl_error_t *err;
     sl_stage_t *stage;
+    sl_guard_t *guards;
+    u32 *nguards;
+    int forced;
     i32 varying_var[16];                       /* output variables of the vertex stage */
     const char *src;
     jmp_buf jump;
@@ -1866,6 +1869,48 @@ static void branch(sl_t *c, mask_t m)           /* one side of an if           *
     c->nsave = k.at;
 }
 
+/* A draw-wide sign test on a user uniform or on its difference from a
+ * literal. Keep the actual operand order: 0 - x and the folded x - 0
+ * need different handling at signed zero. Only replace the branch mask,
+ * never any use of the underlying uniform in the chosen arm. */
+static mask_t uniform_guard(sl_t *c, mask_t m)
+{
+    if (!c->guards || !c->nguards || c->stage || m.x < 0 ||
+        (m.cc != SL_NS && m.cc != SL_NC)) return m;
+    sl_guard_t key = { .raw = 1 };
+    i32 input_id = m.x;
+    /* The uniform inputs form a prefix. A subtraction may be reused
+     * from the parser's expression window, but never from a closed
+     * control-flow region (where a phi can have multiple definitions). */
+    for (i32 i = c->n - 1, stop = CZ_MAX(0, c->n - 300); i >= stop; i--) {
+        const sl_ins_t *s = &c->ins[i];
+        if (s->d != m.x) continue;
+        if (s->op == SL_FSUB && !s->closed && (s->a < 0) != (s->b < 0)) {
+            key.raw = 0;
+            key.reverse = s->a < 0;
+            key.literal = bits(c, key.reverse ? s->a : s->b);
+            input_id = key.reverse ? s->b : s->a;
+        }
+        break;
+    }
+    for (i32 i = 0; i < c->n; i++) {
+        const sl_ins_t *s = &c->ins[i];
+        if (s->op != SL_UNIF && s->op != SL_VARY) break;
+        if (s->d != input_id || s->op != SL_UNIF || (u32)s->a >= c->user) continue;
+        key.slot = (u32)s->a;
+        for (u32 j = 0; j < *c->nguards; j++) {
+            const sl_guard_t *g = c->guards + j;
+            if (g->slot != key.slot || g->literal != key.literal ||
+                g->reverse != key.reverse || g->raw != key.raw) continue;
+            if (c->forced >= 0) m.x = kbits(c, (c->forced & (1u << j)) ? ~0u : 0u);
+            return m;
+        }
+        if (c->forced < 0 && *c->nguards < SL_GUARDS) c->guards[(*c->nguards)++] = key;
+        break;
+    }
+    return m;
+}
+
 static void statement(sl_t *c)
 {
     deeper(c);
@@ -1877,7 +1922,7 @@ static void statement(sl_t *c)
     else if (take(c, "if")) {
         want(c, "(");
         const val_t v = expr(c);
-        const mask_t m = mask_of(c, &v);
+        const mask_t m = uniform_guard(c, mask_of(c, &v));
         want(c, ")");
         branch(c, m);
         if (take(c, "else")) branch(c, mnot(m));
@@ -2263,15 +2308,62 @@ static sl_prog_t *lookup_shader(const char *src, size_t len, sl_stage_t *stage)
 }
 #endif
 
+static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
+                             sl_stage_t *stage, sl_prog_t *root, int forced);
+
+/* Only normal finite values and +0 use the fast path. Flush-to-zero,
+ * signed zero and non-finite comparisons stay on the original shader. */
+const sl_prog_t *sl_specialize(const sl_prog_t *p, const u32 *u)
+{
+    if (!p || !u || !p->nguards || p->nguards > SL_GUARDS) return p;
+    unsigned mask = 0;
+    for (u32 i = 0; i < p->nguards; i++) {
+        const sl_guard_t *g = p->guards + i;
+        if (g->slot >= p->uniforms) return p;
+        tgl_cell_t a = { .u = u[g->slot] }, b = { .u = g->literal };
+        const u32 ax = a.u & 0x7f800000u, bx = b.u & 0x7f800000u;
+        if ((!ax && a.u) || (!bx && b.u) || ax == 0x7f800000u || bx == 0x7f800000u) return p;
+        if (!g->raw && ax <= 0x0c000000u && bx <= 0x0c000000u && a.u != b.u) return p;
+        bool negative = g->raw ? (bool)(a.u >> 31) : g->reverse ? b.f < a.f : a.f < b.f;
+        mask |= (u32)negative << i;
+    }
+    return p->variant[mask] ? p->variant[mask] : p;
+}
+
 #ifndef CZ_USER_LIB
+/* Compile only bounded texture-heavy programs. Each candidate has its
+ * own validated uniform/texture layout. Never compile during a draw. */
+static void specialize_textures(sl_prog_t *p, const char *src, size_t len, bool background)
+{
+    if (!p->nguards || p->lookups < 2 || p->nraw > 512) { p->nguards = 0; return; }
+    bool any = false;
+    for (u32 mask = 0; mask < (1u << p->nguards); mask++) {
+        tgl_error_t ignored;
+        sl_prog_t *q = compile_ir(src, len, &ignored, NULL, p, (int)mask);
+        /* Keep target byte rounding unchanged. It is conditional on at
+         * least one live texture in this emitter. */
+        if (!q || q->uniforms != p->uniforms || q->nraw > p->nraw ||
+            !q->lookups || q->lookups >= p->lookups ||
+            !sl_qpu_build(q, &ignored, background) || !q->lookups ||
+            q->lookups >= p->lookups || (p->plain && !q->plain)) {
+            sl_free(q);
+            continue;
+        }
+        p->variant[mask] = q;
+        any = true;
+    }
+    if (!any) p->nguards = 0;
+}
+
 sl_prog_t *sl_compile_qpu(const char *src, size_t len, tgl_error_t *err, bool background)
 {
 #ifdef SL_CACHE
     sl_prog_t *cached = lookup_shader(src, len, NULL);
     if (cached) { memset(err, 0, sizeof(*err)); return cached; }
 #endif
-    sl_prog_t *p = sl_compile(src, len, err);
+    sl_prog_t *p = compile_ir(src, len, err, NULL, NULL, -1);
     if (p && !sl_qpu_build(p, err, background)) { sl_free(p); return NULL; }
+    if (p) specialize_textures(p, src, len, background);
 #ifdef SL_CACHE
     save_shader(src, len, NULL, p);
 #endif
@@ -2285,6 +2377,12 @@ sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err)
 }
 
 sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage)
+{
+    return compile_ir(src, len, err, stage, NULL, -2);
+}
+
+static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
+                             sl_stage_t *stage, sl_prog_t *root, int forced)
 {
     memset(err, 0, sizeof(*err));
     if (stage) {
@@ -2309,6 +2407,11 @@ sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_st
     else {
         c->err = err;
         c->stage = stage;
+        if (forced >= -1) {
+            c->guards = root ? root->guards : p->guards;
+            c->nguards = root ? &root->nguards : &p->nguards;
+            c->forced = forced;
+        }
         c->src = src;
         c->loop = -1;
         c->stack = (uintptr_t)__builtin_frame_address(0);
@@ -2332,6 +2435,7 @@ sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_st
 void sl_free(sl_prog_t *p)
 {
     if (!p) return;
+    for (u32 i = 0; i < SL_VARIANTS; i++) sl_free(p->variant[i]);
     cz_free(p->ins);
     cz_free(p->raw);
     cz_free(p->pre);

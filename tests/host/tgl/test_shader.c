@@ -432,6 +432,49 @@ static void raw_text(const char *file, int which, char *to)     /* the which-th 
     if (e) { memcpy(to, p + 3, (size_t)(e - p - 3)); to[e - p - 3] = 0; }
 }
 
+static void uniform_variants(const sl_bind_t *bind, int a, int b)
+{
+    static const char src[] =
+        "uniform sampler2D paper, brush; uniform vec4 control;"
+        "void main(){ vec2 p=gl_FragCoord.xy/iResolution.xy;"
+        "if(control.z < -1.5){ vec4 c=texture(paper,p);"
+        "if(control.x > 0.) c=mix(c,texture(brush,1.-p),control.x);"
+        "gl_FragColor=c*control.y; return; }"
+        "gl_FragColor=(texture(paper,p.yx)+texture(brush,1.-p.yx)"
+        "+texture(paper,vec2(.25,.75)))*(control.y*.25); }";
+    static const float values[][4] = {
+        { 0, 1, -2, 0 }, { .25f, 1, -2, 0 }, { .75f, .5f, -3, 1 },
+        { .5f, 1, -1.5f, 0 }, { -1, .5f, 0, 0 }, { -1, .5f, -2, 0 }
+    };
+    tgl_error_t err;
+    sl_prog_t *p = sl_compile_qpu(src, sizeof(src) - 1, &err, false);
+    CHECK(p, "uniform branches: %s", err.msg);
+    if (!p) return;
+    CHECK(p->nguards == 2 && p->uniforms == 4, "two guards on a vec4");
+    CHECK(sl_specialize(p, NULL) == p, "missing uniforms use generic code");
+    static const u32 exceptional[] = {0x80000000u, 1u, 0x7f800000u, 0xff800000u, 0x7fc00000u};
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(exceptional); ++i) {
+        const u32 u[] = { exceptional[i], 0, 0xc0000000u, 0 };
+        CHECK(sl_specialize(p, u) == p, "exceptional input %u keeps generic code", i);
+    }
+    const sl_prog_t *mixed = NULL;
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(values); i++) {
+        u32 u[4], many;
+        memcpy(u, values[i], sizeof(u));
+        const sl_prog_t *q = sl_specialize(p, u);
+        const u32 reads = values[i][2] < -1.5f ? (values[i][0] > 0 ? 2 : 1) : 3;
+        CHECK(q && q->lookups == reads && reads < p->lookups, "case %u expects %u reads", i, reads);
+        if (!q) continue;
+        if (i == 1) mixed = q;
+        if (i == 2) CHECK(q == mixed, "varying values reuse the same branch");
+        CHECK(sl_draw_target(p, u, 1, 7, bind, a) && qpu_target("uniform variant", q, u, bind, b),
+              "uniform case %u drawn", i);
+        const int d = apart(a, b, &many);
+        CHECK(d <= 1, "uniform case %u: %u pixels differ, by %d", i, many, d);
+    }
+    sl_free(p);
+}
+
 static void textures(void)
 {
     tgl_error_t err;
@@ -477,6 +520,7 @@ static void textures(void)
         "uniform sampler2D a, b, c; void main() { float r = 1. / gl_FragCoord.x; vec4 k = texture(c, vec2(r * 9., inversesqrt(gl_FragCoord.y))); gl_FragColor = k * exp2(-r) + r * .1; }",
     };
     const sl_bind_t bind = { .tex = { 0, 0, corners } }, bound = { .tex = { corners, corners, corners } };
+    uniform_variants(&bound, a, b);
     for (u32 i = 0; i < CZ_ARRAY_SIZE(at_most_1); i++) {
         sl_prog_t *p = build(at_most_1[i], &err);
         CHECK(p, "%s: %s", at_most_1[i], err.msg);

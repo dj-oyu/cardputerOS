@@ -475,3 +475,17 @@ reverse foxbench batches with separate log directories. Counters are
 cumulative across both paths until cleared. Keep priming logs separate
 when summarizing reuse with tools/foxbench.py. Its CSV phase `cold` means
 frame zero in a fresh VM even when compilation hits the cache.
+
+### Fullscreen uniform branches
+
+The QPU compiler records up to two distinct sign tests in if statements
+on a user uniform or its difference from a literal. For programs with at
+least two texture lookups and at most 512 raw instructions, it recompiles
+up to four constant masks at compile time. Only variants with fewer
+lookups and at least one surviving lookup are retained, to preserve
+target rounding. Each carries its own input stream and lookup order.
+Selection precedes input preparation in sketch passes, GPU filters and
+the private fullscreen GL path. Ordinary linked stages and CPU previews
+are unchanged. Missing variants, nonfinite inputs, subnormals, negative
+zero and potentially tiny differences use the generic program.
+No draw-time compilation or per-value cache entries are needed.

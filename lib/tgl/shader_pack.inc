@@ -38,6 +38,41 @@ static int pack_write(void *arg, const u8 *p, size_t n)
     return 0;
 }
 
+/* Each record owns its own arrays. A failure at any point can be
+ * unwound by sl_free, including a partially restored variant set. */
+static sl_prog_t *restore_program(const u8 *data, size_t size, size_t *offset, size_t layout)
+{
+    if (*offset > size || size - *offset < sizeof(sl_prog_t) + layout) return NULL;
+    sl_prog_t *p = cz_malloc(sizeof(*p));
+    if (!p) return NULL;
+    memcpy(p, data + *offset, sizeof(*p));
+    *offset += sizeof(*p) + layout;
+    p->ins = p->raw = p->pre = NULL;
+    p->code = p->plain = NULL;
+    p->k = NULL;
+    memset(p->variant, 0, sizeof(p->variant));
+    if (p->nguards > CZ_ARRAY_SIZE(p->guards)) goto fail;
+#define RESTORE(field, count) do { \
+    size_t n = (size_t)p->count * sizeof(*p->field); \
+    if (n) { \
+        if (n > size - *offset || !(p->field = cz_malloc(n))) goto fail; \
+        memcpy(p->field, data + *offset, n); \
+        *offset += n; \
+    } \
+} while (0)
+    RESTORE(raw, nraw);
+    RESTORE(ins, n);
+    RESTORE(pre, npre);
+    RESTORE(k, nk);
+    RESTORE(code, words);
+    RESTORE(plain, plain_words);
+#undef RESTORE
+    return p;
+fail:
+    sl_free(p);
+    return NULL;
+}
+
 static sl_prog_t *unpack_shader(const char *src, size_t len, sl_stage_t *stage)
 {
     if (!pack_enabled) return NULL;
@@ -53,31 +88,21 @@ static sl_prog_t *unpack_shader(const char *src, size_t len, sl_stage_t *stage)
         const char *why;
         sl_prog_t *p = NULL;
         if (!inflate_run(INFLATE_DEFLATE, &io, &why) && !reader.room) {
-            sl_prog_t h;
-            memcpy(&h, data, sizeof(h));
-            size_t offset = sizeof(h) + (stage ? sizeof(*stage) : 0);
-            /* Copy into independently owned, naturally aligned allocations.
-             * The byte sequence itself need not be aligned. */
-            p = cz_malloc(sizeof(h));
+            size_t offset = 0;
+            p = restore_program(data, size, &offset, stage ? sizeof(*stage) : 0);
             if (!p) goto done;
-            *p = h;
-#define RESTORE(field, count) do { \
-    size_t n = (size_t)h.count * sizeof(*p->field); \
-    if (n) { \
-        if (offset > size || n > size - offset || !(p->field = cz_malloc(n))) goto fail; \
-        memcpy(p->field, data + offset, n); \
-        offset += n; \
-    } \
-} while (0)
-            RESTORE(raw, nraw);
-            RESTORE(ins, n);
-            RESTORE(pre, npre);
-            RESTORE(k, nk);
-            RESTORE(code, words);
-            RESTORE(plain, plain_words);
-#undef RESTORE
+            u32 mask;
+            if (sizeof(mask) > size - offset) goto fail;
+            memcpy(&mask, data + offset, sizeof(mask));
+            offset += sizeof(mask);
+            if ((mask >> CZ_ARRAY_SIZE(p->variant)) || (mask && stage)) goto fail;
+            for (unsigned j = 0; j < CZ_ARRAY_SIZE(p->variant); ++j) {
+                if (!(mask & (1u << j))) continue;
+                p->variant[j] = restore_program(data, size, &offset, 0);
+                if (!p->variant[j]) goto fail;
+            }
             if (offset != size) goto fail;
-            if (stage) memcpy(stage, data + sizeof(h), sizeof(*stage));
+            if (stage) memcpy(stage, data + sizeof(*p), sizeof(*stage));
             save_shader(src, len, stage, p);
             ++pack_hits;
         }

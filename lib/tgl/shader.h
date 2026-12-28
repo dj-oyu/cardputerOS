@@ -43,7 +43,12 @@ enum { SL_U_TEX = 64, SL_U_OWN = 128, SL_U_TIME = 240, SL_U_W, SL_U_H, SL_U_FRAM
 #define SL_PRE_INPUT    0x10000     /* in pre[]: an input, not an operation */
 #define SL_MAX_COST     100000u     /* instructions for one pixel, at worst: 0.4 s a picture, V3D_WAIT_MS is 0.9 s */
 
-typedef struct {
+/* Fullscreen specializations use the sign of a uniform or its difference
+ * with a literal. The mask is a branch outcome, never a float cache key. */
+typedef struct { u32 slot, literal, reverse, raw; } sl_guard_t;
+enum { SL_GUARDS = 2, SL_VARIANTS = 1 << SL_GUARDS };
+
+typedef struct sl_prog {
     sl_ins_t *ins;
     u32  n, nv;                     /* operations; values                     */
     u32 *k;
@@ -63,7 +68,24 @@ typedef struct {
     u8   lookup[SL_MAX_LOOKUPS]; u32 lookups;       /* the texture of each SL_TEX, in order */
     u64  hash;                      /* of the source                          */
     size_t len;
+    u32 nguards;
+    sl_guard_t guards[SL_GUARDS];
+    struct sl_prog *variant[SL_VARIANTS];
 } sl_prog_t;
+
+const sl_prog_t *sl_specialize(const sl_prog_t *p, const u32 *u);
+
+/* Live program bytes, including variants owned by the root. */
+static inline size_t sl_program_bytes(const sl_prog_t *p)
+{
+    size_t bytes = 0;
+    for (u32 i = 0; i <= SL_VARIANTS; i++) {
+        const sl_prog_t *q = i ? p->variant[i-1] : p;
+        if (q) bytes += sizeof(*q) + (q->n + q->nraw + q->npre) * sizeof(sl_ins_t) +
+                       q->nk * sizeof(u32) + (q->words + q->plain_words) * sizeof(u64);
+    }
+    return bytes;
+}
 
 /* NULL and err (its line and column are the shader's).  Both need a stack of
  * SL_STACK: functions are compiled inside of each other. */

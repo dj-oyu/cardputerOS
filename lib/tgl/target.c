@@ -27,6 +27,7 @@ static int sketch_pass(tgl_run_t *r, const sl_prog_t *p, const u32 *u, const sl_
     cz_v3d_pass_t pass = { .target = target, .out_rgb565 = target ? NULL : (u16 *)(uintptr_t)cz_gl_output(r->gl), .w = r->w, .h = r->h };
     u32 w = (u32)r->w, h = (u32)r->h, in[SL_MAX_INPUTS];
     if (target) cz_v3d_tex_size(target, 0, &w, &h);
+    p = sl_specialize(p, u);
     sl_inputs(p, u, r->t, r->m.frames, bind, (int)w, (int)h, in);
     pass.uniforms = in;
     pass.num_uniforms = p->inputs;
@@ -219,6 +220,7 @@ bool tgl_filter_draw(tgl_filter_t *f,bool gpu,int texture,int second,int target,
     memcpy(u,values,count*sizeof(float));
     const u32 frame=f->frame++;
     if(!gpu)return sl_filter_preview(p,u,time,frame,&bind,target,pixels,width,height,&f->preview);
+    p=sl_specialize(p,u);
     if(tgl_load_shader(p,target!=0))return false;
     sl_inputs(p,u,time,frame,&bind,width,height,in);
     cz_v3d_pass_t pass={.target=target,.out_rgb565=pixels,.w=width,.h=height,.uniforms=in,

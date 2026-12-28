@@ -27,6 +27,26 @@ static void write_ir(const sl_ins_t *ins, size_t count)
     }
 }
 
+/* The base and all specialized programs use the same pointer-free record.
+ * Only the base may carry a stage layout or have children. */
+static void write_program(const sl_prog_t *p, const sl_stage_t *layout)
+{
+    sl_prog_t header;
+    memcpy(&header, p, sizeof(header));
+    header.ins = header.raw = header.pre = NULL;
+    header.code = header.plain = NULL;
+    header.k = NULL;
+    memset(header.variant, 0, sizeof(header.variant));
+    write_bytes(&header, sizeof(header));
+    if (layout) write_bytes(layout, sizeof(*layout));
+    write_ir(p->raw, p->nraw);
+    write_ir(p->ins, p->n);
+    write_ir(p->pre, p->npre);
+    write_bytes(p->k, p->nk * sizeof(*p->k));
+    write_bytes(p->code, p->words * sizeof(*p->code));
+    write_bytes(p->plain, p->plain_words * sizeof(*p->plain));
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2 || sizeof(void *) != 8 || *(unsigned char *)&(int){1} != 1) return 1;
@@ -41,20 +61,14 @@ int main(int argc, char **argv)
     if (!p) { fprintf(stderr, "shader: %s\n", err.msg); return 1; }
     u32 sizes[] = {sizeof(*p), sizeof(layout), sizeof(sl_ins_t)};
     write_bytes(sizes, sizeof(sizes));
-    sl_prog_t header = *p;
-    header.ins = header.raw = header.pre = NULL;
-    header.code = header.plain = NULL;
-    header.k = NULL;
-    write_bytes(&header, sizeof(header));
-    if (kind) write_bytes(&layout, sizeof(layout));
-#define WRITE(field, count) write_bytes(p->field, p->count * sizeof(*p->field))
-    write_ir(p->raw, p->nraw);
-    write_ir(p->ins, p->n);
-    write_ir(p->pre, p->npre);
-    WRITE(k, nk);
-    WRITE(code, words);
-    WRITE(plain, plain_words);
-#undef WRITE
+    write_program(p, kind ? &layout : NULL);
+    const unsigned slots = sizeof(p->variant) / sizeof(p->variant[0]);
+    u32 mask = 0;
+    for (unsigned i = 0; i < slots; ++i)
+        if (p->variant[i]) mask |= 1u << i;
+    write_bytes(&mask, sizeof(mask));
+    for (unsigned i = 0; i < slots; ++i)
+        if (p->variant[i]) write_program(p->variant[i], NULL);
     sl_free(p);
     return 0;
 }

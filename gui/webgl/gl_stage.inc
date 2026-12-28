@@ -50,8 +50,15 @@ static const char *stage_compile(sg_shader *s)
             strlcpy(s->diagnostic, err.msg, sizeof(s->diagnostic));
             return s->diagnostic;
         }
-        bytes += sizeof(*q) + (q->n + q->nraw + q->npre) * sizeof(sl_ins_t) +
-                 q->nk * sizeof(u32) + (q->words + q->plain_words) * sizeof(u64);
+        /* Optional variants must not turn a valid shader into a budget error. */
+        if (sl_program_bytes(q) > owner->max_bytes - owner->used_bytes - bytes) {
+            for (unsigned i = 0; i < SL_VARIANTS; i++) {
+                sl_free(q->variant[i]);
+                q->variant[i] = NULL;
+            }
+            q->nguards = 0;
+        }
+        bytes += sl_program_bytes(q);
         if (bytes > owner->max_bytes - owner->used_bytes) return "fullscreen budget";
     }
 #endif

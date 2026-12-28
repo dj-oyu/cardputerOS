@@ -12,7 +12,7 @@ static bool fullscreen_draw(unsigned first, unsigned count)
 {
     cz_gl_ctx_t *c = g_ctx;
     sg_binary *b = sg_current();
-    sl_prog_t *p = b->fs.stage->screen;
+    const sl_prog_t *p = b->fs.stage->screen;
     gl_texture_t *t = &c->texture;
     unsigned attached = t->fb[t->framebuffer].tex;
     int target = c->shader.target_id[attached];
@@ -34,6 +34,7 @@ static bool fullscreen_draw(unsigned first, unsigned count)
         if (!bind.tex[i] || bind.tex[i] == target) goto invalid;
     }
     u32 inputs[SL_MAX_INPUTS], words;
+    p = sl_specialize(p, b->values[1]);
     sl_inputs(p, b->values[1], 0, 0, &bind, w, h, inputs);
     cz_v3d_pass_t pass = { .target=target, .w=w, .h=h, .out_rgb565=target ? NULL : c->out,
                            .uniforms=inputs, .num_uniforms=p->inputs };
