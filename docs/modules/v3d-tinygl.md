@@ -467,3 +467,19 @@ summed predicted cycles per class subject to no increase in words, peak lines
 or predicted cycles on any calibration case (steam/sheet, room/wake, mirror).
 These are empirical preferences. They do not guarantee lower waits on every
 pass. See BENCHMARK.md for the wake regression and v3d-profiler.md for replay.
+
+### Programmable RGB565 clears and array validation
+
+For a full unmasked default-target color clear with a bound shader on
+hardware, the frontend can keep the RGB565 clear value in the context
+until submission. A successful linked tile pass consumes it as its
+background. Readback, software fallback, empty submission, direct output
+access and partial CPU draws materialize pending color first. Resize drops
+the old target's pending state. Scissor, MSAA, RGBA, FBOs, reference and
+emulated paths still clear eagerly. No public API or shader change is
+required. The arrays probe checks a clear followed by a clear-color change
+and readback without a draw.
+
+Array preflight walks linked symbols once per draw to find used attribute
+locations. Enabled sources still undergo bounds and mapping checks before
+the first vertex, including instanced divisors.

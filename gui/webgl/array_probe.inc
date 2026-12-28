@@ -91,7 +91,14 @@ static int check_arrays(cz_tty_t *tty)
     glEnableVertexAttribArray(0);
     glDisable(GL_CULL_FACE);
     glDisable(GL_DEPTH_TEST);
+    /* A deferred clear must preserve its original color across a state
+     * change, even when no geometry is submitted before readback. */
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
     glClearColor(0, 0, 0, 1);
+    u8 clear[4] = {0};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, clear);
+    if (clear[0] != 255 || clear[1] || clear[2] || clear[3] != 255) return 18;
     for (int i = 0; i < 2; ++i) {
         /* A single update to element one changes both stages, leaving
          * element zero (red) and both matrices untouched. */

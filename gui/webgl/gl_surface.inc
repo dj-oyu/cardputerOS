@@ -19,6 +19,15 @@ static void fill565_span(u16 *dst, int n, u16 col)
     for (int i = 0; i < n; ++i) dst[i] = col;
 }
 
+/* A linked draw with retain=false clears every tile itself. Until then
+ * background is authoritative, including if glClearColor changes. */
+static void resolve_clear(cz_gl_ctx_t *c)
+{
+    if (!c->pending_clear) return;
+    fill565_span(c->out, c->w * c->h, c->background);
+    c->pending_clear = false;
+}
+
 static u16 to565(const float *v)
 {
     return (u16)(((u16)(sat(v[0]) * 31 + .5f) << 11) | ((u16)(sat(v[1]) * 63 + .5f) << 5) |
@@ -129,12 +138,16 @@ void glClear(u32 bits)
     }
     if (d == 0)
         c->fresh_z = !c->scissor && c->depth_clear == 1;
-    /* Full color writes on the default RGB565 surface require neither
-     * read-modify-write nor attachment conversion. Keep the buffer current
-     * for immediate readback and for any following software draw. */
+    /* Only defer complete programmable RGB565 clears. Software draws,
+     * readbacks, partial clears and empty frame ends go through submit_batch. */
     if (!c->texture.framebuffer && !linear && !c->sample_color && c->solid &&
         mask == 0xffff && s < 0) {
-        fill565_span(out, w * h, col);
+#ifndef CZ_USER_LIB
+        if (!c->emulated && !c->reference && !c->msaa4 && shader_bound() && d < 0)
+            c->pending_clear = true;
+        else
+#endif
+            fill565_span(out, w * h, col);
         if (d >= 0)
             for (int i = 0; i < w*h; ++i) c->z[d][i] = c->depth_clear;
         return;
@@ -571,6 +584,7 @@ static bool submit_batch(bool final)
     cz_gl_ctx_t *c = g_ctx;
     if (!c) return false;
     if (c->batch_count) flush_stream(c);
+    resolve_clear(c);
     if (!c->nverts) return !c->failure;
     if (submitting || (frame_owner && frame_owner != c)) {
         c->failure = -CZ_EBUSY;

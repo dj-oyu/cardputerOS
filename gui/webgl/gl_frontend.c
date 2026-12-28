@@ -411,6 +411,7 @@ int cz_gl_resize(cz_gl_ctx_t *c, int w, int h)
     c->emulated = cz_is_emulated() || (w & 7);
 #endif
     c->solid = c->fresh_z = true;
+    c->pending_clear = false;
     c->background = c->clear_rgba = 0;
     return 0;
 }
@@ -585,6 +586,7 @@ const u16 *cz_gl_output(cz_gl_ctx_t *ctx)
     if (!ctx) return NULL;
     if (ctx->worker) cz_wait_event(&frame_events, !ctx->worker, -1);
     if (ctx->batch_count && ctx == g_ctx) flush_stream(ctx);
+    if (!ctx->lost) resolve_clear(ctx);
     return ctx->lost || ctx->rgba_default ? NULL : ctx->out;
 }
 const u8 *cz_gl_output_rgba(cz_gl_ctx_t *ctx)

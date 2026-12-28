@@ -537,8 +537,9 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
     }
     const gl_array_source_t *src = shader ? a->attrib : a->fixed;
     unsigned n = shader ? ARR_ATTRIBUTES : ARR_FIXED_COUNT;
+    unsigned active = shader ? shader_attrib_mask() : ~0u;
     for (unsigned i = 0; i < n; ++i) {
-        if (shader && !shader_uses_attrib(i)) continue;
+        if (!(active & (1u << i))) continue;
         unsigned end = src[i].divisor ? (instances - 1) / src[i].divisor : last;
         if (src[i].enabled && !arrays_element(&src[i], end)) {
             gl_error(GL_INVALID_OPERATION);

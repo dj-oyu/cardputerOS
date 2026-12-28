@@ -1057,14 +1057,16 @@ static int shader_sampler(unsigned index)
     return (int)b->units[index];
 }
 
-static bool shader_uses_attrib(unsigned index)
+static unsigned shader_attrib_mask(void)
 {
+    unsigned mask = 0;
     sg_binary *b = sg_current();
     if (b) for (int i = 0; i < b->vs.symbols_n; ++i) {
         sg_symbol *s = &b->vs.symbols[i];
-        if (s->kind == SG_ATTR && s->used && s->location == (int)index) return true;
+        if (s->kind == SG_ATTR && s->used && (unsigned)s->location < ARR_ATTRIBUTES)
+            mask |= 1u << s->location;
     }
-    return false;
+    return mask;
 }
 
 #include "gl_eval.inc"

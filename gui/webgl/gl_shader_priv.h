@@ -17,7 +17,7 @@ typedef struct {
 static bool shader_bound(void);
 static bool shader_active(void);
 static bool shader_graphics(void);
-static bool shader_uses_attrib(unsigned index);
+static unsigned shader_attrib_mask(void);
 static bool shader_array_vertex(unsigned element);
 static int shader_sampler(unsigned index);
 static bool shader_get(int pname, int *out);

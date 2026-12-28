@@ -64,7 +64,10 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     cz_gl_ctx_t *c = g_ctx;
     sg_binary *b = sg_current();
 #if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
-    if (!indices && c->shader.fullscreen) return fullscreen_draw(first, count);
+    if (!indices && c->shader.fullscreen) {
+        resolve_clear(c);
+        return fullscreen_draw(first, count);
+    }
 #endif
     bool points = c->mode == GL_POINTS;
     if (!b || c->emulated || (!points && !b->native) || c->reference || c->failure || c->nverts ||
@@ -180,6 +183,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         gl_texobj_t *tex = &c->texture.obj[c->texture.bound[b->units[j]]];
         if (tex->image[0].serial == atlas[j].serial) tex->dirty.base = 0;
     }
+    c->pending_clear = false;
     c->solid = false;
     if (c->depth_test) {
         c->fresh_z = false;

@@ -550,6 +550,34 @@ CZ__SHADOWED_VOID(cz_gfx_circle, (int cx, int cy, int r, cz_color_t c, bool fill
 
 /* source rectangle of a w x h image placed at x,y, clipped (logical):
  * returns false if invisible */
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+static inline uint16x8_t keyed8(uint16x8_t a, uint16x8_t key, const u16 *dst)
+{
+    return vbslq_u16(vceqq_u16(a, key), vld1q_u16(dst), a);
+}
+#endif
+
+/* Consume RGB565 in long consecutive bursts. Keep overlap
+ * semantics of the scalar left-to-right blit and never read past a row. */
+static void keyed_row(u16 *dst, const u16 *src, int n, u16 key)
+{
+#ifdef __ARM_NEON
+    if ((uintptr_t)dst - (uintptr_t)src >= (size_t)n * sizeof(u16)) {
+        uint16x8_t k = vdupq_n_u16(key);
+        for (; n >= 32; n -= 32, src += 32, dst += 32) {
+            uint16x8x4_t v = vld1q_u16_x4(src);
+            vst1q_u16(dst, keyed8(v.val[0], k, dst));
+            vst1q_u16(dst+8, keyed8(v.val[1], k, dst+8));
+            vst1q_u16(dst+16, keyed8(v.val[2], k, dst+16));
+            vst1q_u16(dst+24, keyed8(v.val[3], k, dst+24));
+        }
+    }
+#endif
+    for (int i = 0; i < n; ++i)
+        if (src[i] != key) dst[i] = src[i];
+}
+
 static bool clip_src(cz_gfx_t *g, int x, int y, int w, int h, cz_rect_t *dst, int *sx, int *sy)
 {
     cz_rect_t r = { x, y, x + w, y + h };
@@ -589,6 +617,21 @@ CZ__SHADOWED_VOID(cz_gfx_blit, (int x, int y, int w, int h, const u16 *pixels), 
     cz_rect_union(&g->dirty, &d);
 }
 
+#if defined(__ARM_NEON) && defined(__CARDPUTER_OS__) && !defined(CZ_USER_LIB)
+/* On A53 the paired loads in memcpy sustain more outstanding reads from
+ * uncached RAM than interleaved SIMD loads and blends. Stage only one LCD
+ * row. Separate stack frame keeps the scratch off the ordinary blit path. */
+static __attribute__((noinline)) void keyed_dma(u16 *dst, int stride, const u16 *src,
+                                                int pitch, int n, int rows, u16 key)
+{
+    u16 row[W] CZ_ALIGNED(64);
+    for (int y = 0; y < rows; ++y) {
+        memcpy(row, src + y*pitch, n * sizeof(*src));
+        keyed_row(dst + y*stride, row, n, key);
+    }
+}
+#endif
+
 CZ__SHADOWED_VOID(cz_gfx_blit_key, (int x, int y, int w, int h, const u16 *pixels, u16 transparent), (x, y, w, h, pixels, transparent))
 {
     cz_gfx_t *g = tgt;
@@ -596,8 +639,26 @@ CZ__SHADOWED_VOID(cz_gfx_blit_key, (int x, int y, int w, int h, const u16 *pixel
     int sx, sy;
     if (!pixels || !clip_src(g, x, y, w, h, &d, &sx, &sy))
         return;
+#if defined(__ARM_NEON) && defined(__CARDPUTER_OS__) && !defined(CZ_USER_LIB)
+    int n = d.x1 - d.x0;
+    if (SC(g) == 1 && n >= 64 && n <= W) {
+        cz_mem_layout_t m;
+        cz_mem_layout(&m);
+        if ((uintptr_t)pixels >= m.dma_start && (uintptr_t)pixels < m.dma_end &&
+            ((uintptr_t)g->fb < m.dma_start || (uintptr_t)g->fb >= m.dma_end)) {
+            keyed_dma(g->fb + d.y0*ST(g) + d.x0, ST(g), pixels + sy*w + sx,
+                      w, n, d.y1 - d.y0, transparent);
+            cz_rect_union(&g->dirty, &d);
+            return;
+        }
+    }
+#endif
     for (int yy = d.y0; yy < d.y1; yy++, sy++) {
         const u16 *src = pixels + sy * w + sx;
+        if (SC(g) == 1) {
+            keyed_row(g->fb + yy * ST(g) + d.x0, src, d.x1 - d.x0, transparent);
+            continue;
+        }
         for (int xx = d.x0; xx < d.x1; xx++, src++)
             if (*src != transparent)
                 put(g, xx, yy, *src);

@@ -77,6 +77,7 @@ static bool native_solid_rect(cz_gl_ctx_t *c, sg_binary *b, const float *stream)
     unsigned shared = corners[0] & corners[1];
     if (shared != 9 && shared != 6) return false;
 
+    resolve_clear(c);
     u16 col = to565(rgb);
     if (right - left == c->w)
         fill565_span(c->out + top * c->w, (bottom - top) * c->w, col);
