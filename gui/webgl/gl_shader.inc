@@ -459,6 +459,23 @@ void glCompileShader(unsigned id)
     if (!s->ir.stage) { s->log = "stage allocation failed"; return; }
     s->ir.stage->refs = 1;
     s->ir.stage->owner = g_ctx;
+    s->ir.stage->layout.vertex = s->stage == GL_VERTEX_SHADER;
+#ifndef CZ_USER_LIB
+    /* A warm stage needs no compiler thread, stack allocation or wait.
+     * Never run the optional fullscreen compiler on the caller's stack. */
+    bool probe = s->source != NULL;
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+    if (s->ir.stage->owner->shader.fullscreen && !s->ir.stage->layout.vertex) probe = false;
+#endif
+    if (probe) {
+        sl_prog_t *p = sl_cached_stage(s->source, strlen(s->source), &s->ir.stage->layout);
+        if (p) {
+            s->log = stage_finish(s, p);
+            s->compiled = s->source_current = !s->log;
+            return;
+        }
+    }
+#endif
     if (!sg_head && !cz_thread_create("gl.compile", sg_compile_queue, NULL, SL_STACK, CZ_PRIO_NORMAL)) {
         s->log = "compiler stack allocation failed";
         return;
@@ -663,6 +680,7 @@ void glLinkProgram(unsigned id)
         else cz_free(n);
     }
 #endif
+    g_ctx->arrays.stream.buffer = NULL;
     b->base = (++g_ctx->shader.serial & 0x7fffffu) * SG_LOCATIONS;
     sg_free_binary(p->exe);
     p->exe = b;

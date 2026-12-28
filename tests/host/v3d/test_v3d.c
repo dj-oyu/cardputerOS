@@ -449,7 +449,8 @@ static void test_pass_overhead(void)
     shim_cache_bytes = 0;
     CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 0, "the DMA pool is not: %zu bytes", shim_cache_bytes);
     shim_cached = g_out;                /* a picture in cached memory must be read from memory again */
-    CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 64u * 64u * 2u, "a cached picture is dropped from the cache: %zu bytes", shim_cache_bytes);
+    CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 2u * 64u * 64u * 2u,
+          "cached picture: prepare for DMA and invalidate on return: %zu bytes", shim_cache_bytes);
     shim_cached = NULL;
     shim_dma_uncached = 0;
 }

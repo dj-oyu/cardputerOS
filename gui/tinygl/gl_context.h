@@ -75,7 +75,7 @@ struct cz_gl_ctx {
     float *z[RBO_COUNT + 1];
     u8 *st[RBO_COUNT + 1];
     u16 *coverage, background;
-    bool solid, fresh_z, rgba_default, pending_clear;
+    bool solid, fresh_z, rgba_default, pending_clear, cached_output;
     u32 clear_rgba;
     clip_vertex assembly[4];
     u32 count, submitted;

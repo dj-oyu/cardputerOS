@@ -20,19 +20,13 @@ static int stage_type(u32 type)
     }
 }
 
-static const char *stage_compile(sg_shader *s)
+/* A cache hit and a fresh compile use identical context accounting and
+ * reflection. Fullscreen specializations still run on the worker. */
+static const char *stage_finish(sg_shader *s, sl_prog_t *p)
 {
     sg_ir *ir = &s->ir;
     sg_stage *stage = ir->stage;
     sl_stage_t *m = &stage->layout;
-    m->vertex = s->stage == GL_VERTEX_SHADER;
-    tgl_error_t err;
-    const char *src = s->source ? s->source : "";
-    sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, m);
-    if (!p) {
-        strlcpy(s->diagnostic, err.msg, sizeof(s->diagnostic));
-        return s->diagnostic;
-    }
     size_t bytes = sizeof(*p) + (p->n + p->nraw) * sizeof(sl_ins_t) + p->nk * sizeof(u32);
     cz_gl_ctx_t *owner = stage->owner;
     if (owner->used_bytes > owner->max_bytes || bytes > owner->max_bytes - owner->used_bytes) {
@@ -44,6 +38,8 @@ static const char *stage_compile(sg_shader *s)
     /* Compile a second, screen-space specialization from the same GLSL.
      * No varying inputs or discard are used by the benchmark. */
     if (owner->shader.fullscreen && !m->vertex) {
+        tgl_error_t err;
+        const char *src = s->source ? s->source : "";
         sl_prog_t *q = sl_compile_qpu(src, strlen(src), &err, false);
         stage->screen = q;
         if (!q) {
@@ -84,4 +80,14 @@ static const char *stage_compile(sg_shader *s)
         }
     }
     return NULL;
+}
+
+static const char *stage_compile(sg_shader *s)
+{
+    tgl_error_t err;
+    const char *src = s->source ? s->source : "";
+    sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, &s->ir.stage->layout);
+    if (p) return stage_finish(s, p);
+    strlcpy(s->diagnostic, err.msg, sizeof(s->diagnostic));
+    return s->diagnostic;
 }

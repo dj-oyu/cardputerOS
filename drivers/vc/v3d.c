@@ -1774,6 +1774,12 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
         v3d_fill_shader_record(f, batch);
     }
 
+    /* PK_LOAD_GENERAL may consume pixels written by the CPU. Even when
+     * clearing, dirty lines must never evict over a subsequent tile store.
+     * Cover all linear output paths, including fixed and batched draws. */
+    const size_t output_bytes = (size_t)f->w * f->h * (linked && linked->rgba ? 4u : 2u);
+    const bool cached_output = !g_target && v3d_cached(f->out_rgb565);
+    if (cached_output) cz_dcache_clean_invalidate(f->out_rgb565, output_bytes);
     v3d_cache_clean_invalidate(g_tiles, g_tiles_bytes);
 
     v3d_cl_t bcl, rcl;
@@ -1861,8 +1867,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
 
     /* The renderer's tile stores are visible to the CPU after this barrier. */
     v3d_dsb();
-    if (!g_target && v3d_cached(f->out_rgb565))     /* a target is never in the CPU's cache */
-        cz_dcache_invalidate(f->out_rgb565, (size_t)f->w * f->h * (linked && linked->rgba ? 4u : 2u));
+    if (cached_output) cz_dcache_invalidate(f->out_rgb565, output_bytes);
 
     g_stats.bcl_words = bcl.pos / 4u;
     g_stats.rcl_words = rcl.pos / 4u;
@@ -2643,7 +2648,6 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     cz_v3d_lock();
     if (t) rc = prepare_linked(t, textures);
     if (!rc) {
-        v3d_cache_clean_invalidate(d->out, pixels * (d->rgba ? 4u : 2u));
         if (d->depth && d->depth_out)
             v3d_cache_clean_invalidate(d->depth_out, pixels * sizeof(*d->depth_out));
         rc = submit_internal(&f, NULL, NULL, d);

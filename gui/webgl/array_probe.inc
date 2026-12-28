@@ -114,6 +114,32 @@ static int check_arrays(cz_tty_t *tty)
             return 8 + i;
         }
     }
+    /* Reuse the validated layout, then invalidate each of the properties
+     * that could otherwise hide an overrun or a mapped VBO on a hot draw. */
+    if (!glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_MAP_WRITE_BIT)) return 19;
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (glGetError() != GL_INVALID_OPERATION || !glUnmapBuffer(GL_ARRAY_BUFFER)) return 20;
+    glBufferData(GL_ARRAY_BUFFER, sizeof(pos) - sizeof(float), pos, GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (glGetError() != GL_INVALID_OPERATION) return 21;
+    glBufferData(GL_ARRAY_BUFFER, sizeof(pos), pos, GL_STREAM_DRAW);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (glGetError()) return 22;
+    glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, (void *)sizeof(float));
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (glGetError() != GL_INVALID_OPERATION) return 23;
+    glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, NULL);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (glGetError()) return 24;
+    unsigned vao;
+    glGenVertexArrays(1, &vao);
+    glBindVertexArray(vao);
+    glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, (void *)sizeof(float));
+    glEnableVertexAttribArray(0);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
+    if (glGetError() != GL_INVALID_OPERATION) return 25;
+    glBindVertexArray(0);
+    glDeleteVertexArrays(1, &vao);
     const char *bad[] = {
         "precision mediump float; varying vec2 channel[3]; void main(){gl_FragColor=vec4(channel[2],0.0,1.0);}",
         "precision mediump float; uniform vec2 gain[1]; void main(){gl_FragColor=vec4(gain[0],0.0,1.0);}"

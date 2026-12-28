@@ -186,6 +186,12 @@ typedef struct cz_gl_ctx cz_gl_ctx_t;
 
 /* ---- context lifecycle --------------------------------------------------- */
 cz_gl_ctx_t *cz_gl_create(int w, int h);           /* kernel: CPU coverage on QEMU */
+#if defined(__CARDPUTER_OS__) && !defined(CZ_USER_LIB)
+/* Kernel RGB565 target for software compositing. Owns complete cache lines;
+ * V3D handles CPU/GPU visibility at submission. The output is CPU-readable
+ * after completion. It cannot be swapped or passed to cz_display_show(). */
+cz_gl_ctx_t *cz_gl_create_cached(int w, int h);
+#endif
 /* Optional linear RGBA8 default surface. As in a premultiplied WebGL canvas,
  * shaders supply premultiplied colours. The output is top-down, no conversion.
  * The RGB565 output and swap accessors return NULL for this format. */
@@ -218,7 +224,7 @@ int cz_gl_context_lost(cz_gl_ctx_t *ctx);
 /* Web bindings must still validate host-side upload/readback spans. */
 void cz_gl_buffers_only(cz_gl_ctx_t *ctx);
 
-/* The hardware output buffer (w*h RGB565, DMA) for cz_gfx_blit(). */
+/* The output buffer (w*h RGB565, DMA unless cached) for cz_gfx_blit(). */
 const u16 *cz_gl_output(cz_gl_ctx_t *ctx);
 /* Between frames: draw into another buffer of cz_dma_alloc(w * h * 2, 64) from
  * now on.  The context frees it at its end; the one it had is the caller's. */

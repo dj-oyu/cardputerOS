@@ -491,3 +491,17 @@ draw directly. The current VBO mapping, byte range and layout are still
 checked. A gather or software fallback must enter the ordinary array
 path, including preflight and primitive assembly. Contiguous extensions
 still validate each new range. No client pointer is cached across calls.
+
+## CPU-readable targets and repeated GL draws
+
+Kernel clients that composite in software can use `cz_gl_create_cached`.
+The RGB565 surface owns complete cache lines, with space for the last
+four-row tile group. The driver maintains cache visibility around GPU writes.
+Wait for completion before reading the output. Do not swap this target or
+pass it to `cz_display_show`. Ordinary DMA targets remain available.
+
+Linked draws cache the last validated vertex layout per context. Layout,
+object and link changes invalidate the entry. Each use still checks buffer
+state and the requested range. Shader compilation checks the in-memory stage
+cache before allocating a compiler thread. Misses retain the worker path.
+Neither cache requires application-specific shader or geometry identifiers.

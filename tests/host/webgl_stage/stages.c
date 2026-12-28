@@ -158,8 +158,12 @@ static void cache_test(void)
     sl_cache_reset();
     tgl_error_t err;
     sl_stage_t fs = {0}, copy = {0}, vs = {.vertex=true};
+    assert(!sl_cached_stage(src, strlen(src), &fs));
     sl_prog_t *a = compile(src, &fs);
-    sl_prog_t *b = compile(src, &copy);
+    assert(!sl_cached_stage(src, strlen(src), &vs));
+    assert(!sl_cached_stage(src, strlen(src)-1, &copy));
+    sl_prog_t *b = sl_cached_stage(src, strlen(src), &copy);
+    assert(b);
     assert(!memcmp(&fs, &copy, sizeof(fs)) && a->raw != b->raw);
     sl_free(a);
     sl_free(b);

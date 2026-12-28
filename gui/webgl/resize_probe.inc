@@ -46,6 +46,20 @@ static int resize_test(cz_tty_t *tty)
     cz_gl_ctx_t *c = cz_gl_create(150, 110);
     int stage = c ? resize_checks(c) : 11;
     cz_gl_destroy(c);
+    if (!stage) {
+        c = cz_gl_create_cached(150, 110);
+        if (!c) stage = 12;
+        else {
+            const u16 *pixels = cz_gl_output(c);
+            if (!pixels || ((uintptr_t)pixels & 63u) || cz_gl_swap_output(c, NULL) ||
+                cz_gl_output(c) != pixels) stage = 13;
+            if (!stage) {
+                int cached = resize_checks(c);
+                if (cached) stage = 20 + cached;
+            }
+        }
+        cz_gl_destroy(c);
+    }
     cz_tty_printf(tty, "webgltest resize %s stage=%d\n", stage ? "FAIL" : "PASS", stage);
     return stage != 0;
 }

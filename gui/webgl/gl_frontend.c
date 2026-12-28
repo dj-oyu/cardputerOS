@@ -365,10 +365,12 @@ static void free_output(cz_gl_ctx_t *c)
 {
 #ifdef CZ_USER_LIB
     if (cz_is_emulated()) {
+#else
+    if (c->cached_output) {
+#endif
         cz_free(c->out);
         return;
     }
-#endif
     cz_dma_free(c->out);
 }
 
@@ -378,7 +380,7 @@ static bool gl_target_dimensions(int w, int h)
     return w > 0 && h > 0 && w <= GL_TARGET_SIZE && h <= GL_TARGET_SIZE;
 }
 
-static u16 *alloc_output(int w, int h, bool rgba)
+static u16 *alloc_output(int w, int h, bool rgba, bool cached)
 {
     /* The public picture stays tightly packed. Reserve a final whole tile
      * row group even when the visible height is not a multiple of four. */
@@ -386,7 +388,10 @@ static u16 *alloc_output(int w, int h, bool rgba)
 #ifdef CZ_USER_LIB
     if (cz_is_emulated()) return cz_calloc(1, bytes);
 #endif
-    u16 *out = cz_dma_alloc(bytes, 64);
+    /* The final tile row and the last line affected by cache maintenance
+     * must belong entirely to this allocation, even on odd-sized resizes. */
+    if (cached) bytes = CZ_ALIGN_UP(bytes, 64);
+    u16 *out = cached ? cz_memalign(64, bytes) : cz_dma_alloc(bytes, 64);
     if (out) memset(out, 0, bytes);
     return out;
 }
@@ -401,7 +406,7 @@ int cz_gl_resize(cz_gl_ctx_t *c, int w, int h)
 
     /* Keep the old frame intact on allocation failure. Only slot zero
      * belongs to the default target. FBOs and all GL state survive. */
-    u16 *out = alloc_output(w, h, c->rgba_default);
+    u16 *out = alloc_output(w, h, c->rgba_default, c->cached_output);
     if (!out) return -CZ_ENOMEM;
     free_output(c);
     sample_release(c);
@@ -419,7 +424,7 @@ int cz_gl_resize(cz_gl_ctx_t *c, int w, int h)
     return 0;
 }
 
-static cz_gl_ctx_t *create_surface(int w, int h, bool rgba)
+static cz_gl_ctx_t *create_surface(int w, int h, bool rgba, bool cached)
 {
     if (!gl_target_dimensions(w, h))
         return NULL;
@@ -439,7 +444,8 @@ static cz_gl_ctx_t *create_surface(int w, int h, bool rgba)
     if (!c)
         return NULL;
     c->rgba_default = rgba;
-    c->out = alloc_output(w, h, rgba);
+    c->cached_output = cached;
+    c->out = alloc_output(w, h, rgba, cached);
     if (!c->out) {
         cz_free(c);
         return NULL;
@@ -518,8 +524,11 @@ static cz_gl_ctx_t *create_surface(int w, int h, bool rgba)
     cz_gl_bind(c);
     return c;
 }
-cz_gl_ctx_t *cz_gl_create(int w, int h) { return create_surface(w, h, false); }
-cz_gl_ctx_t *cz_gl_create_rgba(int w, int h) { return create_surface(w, h, true); }
+cz_gl_ctx_t *cz_gl_create(int w, int h) { return create_surface(w, h, false, false); }
+#ifndef CZ_USER_LIB
+cz_gl_ctx_t *cz_gl_create_cached(int w, int h) { return create_surface(w, h, false, true); }
+#endif
+cz_gl_ctx_t *cz_gl_create_rgba(int w, int h) { return create_surface(w, h, true, false); }
 
 void cz__gl_register(cz_gl_ctx_t *c)
 {

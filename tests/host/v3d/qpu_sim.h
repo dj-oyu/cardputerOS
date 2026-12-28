@@ -416,7 +416,8 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                 qsim_w_t v = res[l];
                 if (pipe == 1 && pm && pack >= 4u && pack <= 7u) {
                     float f = v.f;
-                    f = f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
+                    /* Model NaN as zero before converting to an integer. */
+                    f = !(f > 0.0f) ? 0.0f : (f > 1.0f ? 1.0f : f);
                     /* as measured on the device to 1/32 (docs/modules/tgl.md); a tie goes down there */
                     const uint32_t byte = (uint32_t)floorf(f * 256.0f + 0.5f - floorf(f * 4.0f) / 4.0f - 1.0f / 64);
                     const uint32_t sh = (pack - 4u) * 8u;
@@ -426,7 +427,7 @@ static inline int qsim_run_perf(qsim_t *s, uint64_t max_instructions, qperf_t *p
                     continue;
                 }
                 if (pipe == 1 && pm && pack == 3u) {
-                    const float f = v.f < 0.0f ? 0.0f : (v.f > 1.0f ? 1.0f : v.f);
+                    const float f = !(v.f > 0.0f) ? 0.0f : (v.f > 1.0f ? 1.0f : v.f);
                     v.u = (uint32_t)floorf(f * 256.0f + 0.5f - floorf(f * 4.0f) / 4.0f - 1.0f / 64) * 0x01010101u;
                 } else if (pipe == 1 && pm)
                     QSIM_FAIL("pc %u: pack %u not modelled", pc, pack);

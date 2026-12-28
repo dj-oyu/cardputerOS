@@ -2,6 +2,7 @@
  * immediate-mode stream as glVertex*, so the backend borrows no client data. */
 static void arrays_select(gl_arrays_t *a, u32 name)
 {
+    a->stream.buffer = NULL;
     a->vao_name = name;
     a->vao = a->vaos[name];
     a->vao->bound = true;
@@ -324,6 +325,7 @@ void glDeleteBuffers(int n, const u32 *buffers)
     for (int i = 0; i < n; ++i) {
         gl_buffer_t *b = buffers[i] ? arrays_find(buffers[i]) : NULL;
         if (!b) continue;
+        if (a->stream.buffer == b) a->stream.buffer = NULL;
         if (a->vertex == b) a->vertex = NULL;
         if (a->vao->element == b) arrays_capture(&a->vao->element, NULL);
         if (a->storage == b) a->storage = NULL;
@@ -354,7 +356,9 @@ static void arrays_enable_attrib(u32 index, bool enabled)
 {
     if (!outside()) return;
     if (index >= ARR_ATTRIBUTES) { gl_error(GL_INVALID_VALUE); return; }
-    g_ctx->arrays.attrib[index].enabled = enabled;
+    gl_arrays_t *a = &g_ctx->arrays;
+    a->stream.buffer = NULL;
+    a->attrib[index].enabled = enabled;
 }
 
 void glEnableVertexAttribArray(u32 index)  { arrays_enable_attrib(index, true); }
@@ -364,7 +368,9 @@ void glVertexAttribDivisor(u32 index, u32 divisor)
 {
     if (!outside()) return;
     if (index >= ARR_ATTRIBUTES) return gl_error(GL_INVALID_VALUE);
-    g_ctx->arrays.attrib[index].divisor = divisor;
+    gl_arrays_t *a = &g_ctx->arrays;
+    a->stream.buffer = NULL;
+    a->attrib[index].divisor = divisor;
 }
 
 static size_t arrays_width(int type)
@@ -394,6 +400,7 @@ static void arrays_pointer(int slot, int size, int type, bool normalized,
     gl_arrays_t *a = &g_ctx->arrays;
     gl_array_source_t *s = slot < ARR_FIXED_COUNT ?
         &a->fixed[slot] : &a->attrib[slot - ARR_FIXED_COUNT];
+    if (slot >= ARR_FIXED_COUNT) a->stream.buffer = NULL;
     arrays_capture(&s->buffer, a->vertex);
     s->requested_stride = stride;
     s->pointer = (uintptr_t)pointer;
@@ -523,7 +530,8 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
                         const u8 *indices, size_t width, unsigned instances)
 {
     if (!count || !instances) return;
-    gl_arrays_t *a = &g_ctx->arrays;
+    cz_gl_ctx_t *c = g_ctx;
+    gl_arrays_t *a = &c->arrays;
     bool shader = shader_active();
     if (!shader && !a->fixed[ARR_POSITION].enabled) return;
     /* Preflight all sources before glBegin, including a bad final index. */
@@ -536,14 +544,20 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
         }
     }
     const gl_array_source_t *src = shader ? a->attrib : a->fixed;
-    unsigned n = shader ? ARR_ATTRIBUTES : ARR_FIXED_COUNT;
-    unsigned active = shader ? shader_attrib_mask() : ~0u;
-    for (unsigned i = 0; i < n; ++i) {
-        if (!(active & (1u << i))) continue;
-        unsigned end = src[i].divisor ? (instances - 1) / src[i].divisor : last;
-        if (src[i].enabled && !arrays_element(&src[i], end)) {
-            gl_error(GL_INVALID_OPERATION);
-            return;
+    /* A direct record covers every enabled shader input with divisor
+     * zero. Always validate the current store and the new last element. */
+    const gl_stream_layout_t *layout = &a->stream;
+    if (!shader || !layout->buffer || layout->program != c->shader.current ||
+        !arrays_address(layout->buffer, layout->start, layout->stride, last, layout->bytes)) {
+        unsigned n = shader ? ARR_ATTRIBUTES : ARR_FIXED_COUNT;
+        unsigned active = shader ? shader_attrib_mask() : ~0u;
+        for (unsigned i = 0; i < n; ++i) {
+            if (!(active & (1u << i))) continue;
+            unsigned end = src[i].divisor ? (instances - 1) / src[i].divisor : last;
+            if (src[i].enabled && !arrays_element(&src[i], end)) {
+                gl_error(GL_INVALID_OPERATION);
+                return;
+            }
         }
     }
     /* Each instance starts a fresh strip, fan or loop. No expanded vertex

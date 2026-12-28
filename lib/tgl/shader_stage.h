@@ -23,6 +23,10 @@ typedef struct {
     i32 discard;               /* nonzero skips all per-fragment updates */
 } sl_stage_t;
 
+/* Cache-only lookup for a graphics stage. Same ownership as sl_compile_stage,
+ * but a miss returns NULL without invoking the compiler or requiring SL_STACK. */
+sl_prog_t *sl_cached_stage(const char *src, size_t len, sl_stage_t *stage);
+
 enum { SL_POINT_COORD = 4 + 32 }; /* follows the packed varying slots */
 
 /* Set stage->vertex first. For SL_VARY, a=0..3 is gl_FragCoord.xyzw,

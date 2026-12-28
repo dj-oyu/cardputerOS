@@ -2395,6 +2395,16 @@ sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err)
     return sl_compile_stage(src, len, err, NULL);
 }
 
+sl_prog_t *sl_cached_stage(const char *src, size_t len, sl_stage_t *stage)
+{
+#ifdef SL_CACHE
+    /* Probe only the in-memory IR. A miss is counted once by the worker,
+     * which can also access the optional shader pack on its larger stack. */
+    if (stage && find_shader(src, len, stage)) return reuse_shader(src, len, stage);
+#endif
+    return NULL;
+}
+
 sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage)
 {
     return compile_ir(src, len, err, stage, NULL, -2);

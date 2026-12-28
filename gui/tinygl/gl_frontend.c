@@ -277,7 +277,7 @@ const u16 *cz_gl_output(cz_gl_ctx_t *ctx) { return ctx ? ctx->out : NULL; }
 u16 *cz_gl_swap_output(cz_gl_ctx_t *ctx, u16 *px)
 {
 #ifdef CZ_GL_KERNEL
-    if (ctx->rgba_default) return NULL;
+    if (ctx->rgba_default || ctx->cached_output) return NULL;
 #endif
     u16 *old = ctx->out;
     ctx->out = px;

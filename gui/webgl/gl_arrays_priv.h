@@ -29,7 +29,16 @@ typedef struct {
     bool bound;
 } gl_vao_t;
 
+/* A single interleaved layout for the current VAO. Never retain a
+ * mapped address: glBufferData can replace storage under the binding. */
 typedef struct {
+    gl_buffer_t *buffer;
+    uintptr_t start;
+    unsigned program, stride, bytes;
+} gl_stream_layout_t;
+
+typedef struct {
+    gl_stream_layout_t stream;
     float current[ARR_ATTRIBUTES][4];
     gl_buffer_t pool[ARR_BUFFERS];
     gl_buffer_t *vertex, *storage, *base[ARR_SSBO];
