@@ -1,5 +1,4 @@
-/* Buffer objects are CPU staging storage. Each draw expands to the same
- * immediate-mode stream as glVertex*, so the backend borrows no client data. */
+/* Direct streams stay in their VBO until the synchronous submit completes. */
 static void arrays_select(gl_arrays_t *a, u32 name)
 {
     a->stream.buffer = NULL;
@@ -20,6 +19,13 @@ static void arrays_init(cz_gl_ctx_t *c)
 
 static void arrays_release(gl_buffer_t *b)
 {
+#ifdef CZ_USER_LIB
+    if (b->shared) {
+        if (!b->quarantined) (cz_dma_free)(b->bytes);
+        b->owner->used_bytes -= b->length;
+        b->shared = false;
+    } else
+#endif
     if (b->guarded_base && !b->quarantined) {
         (cz_free)(b->guarded_base);
         b->owner->used_bytes -= b->length;
@@ -241,13 +247,28 @@ void glBufferData(int target, ptrdiff_t size, const void *data, int usage)
     }
     /* Replace storage only after a successful allocation. Zero uninitialised
      * data so a subsequent readback cannot expose old kernel heap contents. */
-    u8 *bytes = size ? cz_malloc((size_t)size) : NULL;
+    u8 *bytes = NULL;
+    bool shared = false;
+#ifdef CZ_USER_LIB
+    /* The ELF DMA pool is already mapped into this process. Charge the GL
+     * budget as well. Exhaustion keeps the original CPU storage path. */
+    if (target == GL_ARRAY_BUFFER && size > 0 && g_ctx->used_bytes <= g_ctx->max_bytes &&
+        (size_t)size <= g_ctx->max_bytes - g_ctx->used_bytes && !cz_is_emulated()) {
+        bytes = (cz_dma_alloc)((size_t)size, 64);
+        if (bytes) {
+            g_ctx->used_bytes += (size_t)size;
+            shared = true;
+        }
+    }
+#endif
+    if (!bytes && size) bytes = cz_malloc((size_t)size);
     if (size && !bytes) { gl_error(GL_OUT_OF_MEMORY); return; }
     if (bytes && data) memcpy(bytes, data, (size_t)size);
     else if (bytes) memset(bytes, 0, (size_t)size);
     gl_buffer_t *b = *binding;
     arrays_release(b);
     b->owner = g_ctx;
+    b->shared = shared;
     b->bytes = bytes;
     b->length = (size_t)size;
     b->usage = usage;

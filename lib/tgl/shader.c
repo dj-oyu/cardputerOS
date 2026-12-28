@@ -2328,7 +2328,7 @@ static sl_prog_t *lookup_shader(const char *src, size_t len, sl_stage_t *stage)
 #endif
 
 static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
-                             sl_stage_t *stage, sl_prog_t *root, int forced);
+                             sl_stage_t *stage, sl_prog_t *root, int forced, bool use_cache);
 
 /* Only normal finite values and +0 use the fast path. Flush-to-zero,
  * signed zero and non-finite comparisons stay on the original shader. */
@@ -2358,7 +2358,7 @@ static void specialize_textures(sl_prog_t *p, const char *src, size_t len, bool 
     bool any = false;
     for (u32 mask = 0; mask < (1u << p->nguards); mask++) {
         tgl_error_t ignored;
-        sl_prog_t *q = compile_ir(src, len, &ignored, NULL, p, (int)mask);
+        sl_prog_t *q = compile_ir(src, len, &ignored, NULL, p, (int)mask, false);
         /* Keep target byte rounding unchanged. It is conditional on at
          * least one live texture in this emitter. */
         if (!q || q->uniforms != p->uniforms || q->nraw > p->nraw ||
@@ -2380,7 +2380,7 @@ sl_prog_t *sl_compile_qpu(const char *src, size_t len, tgl_error_t *err, bool ba
     sl_prog_t *cached = lookup_shader(src, len, NULL);
     if (cached) { memset(err, 0, sizeof(*err)); return cached; }
 #endif
-    sl_prog_t *p = compile_ir(src, len, err, NULL, NULL, -1);
+    sl_prog_t *p = compile_ir(src, len, err, NULL, NULL, -1, false);
     if (p && !sl_qpu_build(p, err, background)) { sl_free(p); return NULL; }
     if (p) specialize_textures(p, src, len, background);
 #ifdef SL_CACHE
@@ -2407,17 +2407,29 @@ sl_prog_t *sl_cached_stage(const char *src, size_t len, sl_stage_t *stage)
 
 sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage)
 {
-    return compile_ir(src, len, err, stage, NULL, -2);
+    return compile_ir(src, len, err, stage, NULL, -2, true);
 }
 
-static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
-                             sl_stage_t *stage, sl_prog_t *root, int forced)
+#ifndef CZ_USER_LIB
+sl_prog_t *sl_compile_private_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage)
 {
+    return compile_ir(src, len, err, stage, NULL, -2, false);
+}
+#endif
+
+static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
+                             sl_stage_t *stage, sl_prog_t *root, int forced, bool use_cache)
+{
+#ifndef SL_CACHE
+    (void)use_cache;
+#endif
     memset(err, 0, sizeof(*err));
     if (stage) {
 #ifdef SL_CACHE
-        sl_prog_t *cached = lookup_shader(src, len, stage);
-        if (cached) return cached;
+        if (use_cache) {
+            sl_prog_t *cached = lookup_shader(src, len, stage);
+            if (cached) return cached;
+        }
 #endif
         const bool vertex = stage->vertex;
         memset(stage, 0, sizeof(*stage));
@@ -2454,7 +2466,7 @@ static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
     }
     if (c) { cz_free(c->raw); cz_free(c->tok); cz_free(c->ins); cz_free(c->save); cz_free(c); }
 #ifdef SL_CACHE
-    if (ok && stage) save_shader(src, len, stage, p);
+    if (ok && stage && use_cache) save_shader(src, len, stage, p);
 #endif
     if (ok) return p;
     sl_free(p);

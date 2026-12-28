@@ -325,18 +325,15 @@ static bool fullscreen_draw(unsigned first, unsigned count);
 #endif
 #include "gl_arrays.inc"
 #include "gl_shader.inc"
+#include "gl_stream_layout.inc"
 #ifndef CZ_USER_LIB
+#include "gl_elf_link.inc"
 #include "gl_native.inc"
 #if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
 #include "gl_fullscreen.inc"
 #endif
 #else
-/* EL0 never submits user-generated QPU instructions. */
-static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width)
-{
-    (void)first; (void)count; (void)indices; (void)width;
-    return false;
-}
+#include "gl_elf_draw.inc"
 #endif
 /* Only validated direct triangle VBOs reach this queue. State mutations
  * drain it first. Recheck the actual VBO span in native_draw but avoid
@@ -433,7 +430,7 @@ static cz_gl_ctx_t *create_surface(int w, int h, bool rgba, bool cached)
     int profile = cz__gl_profile();
     if (profile < 0) return NULL;
     if (!profile && !cz_is_emulated()) return (rgba || (w & 7)) ? NULL : cz__gl_create_sketch(w, h);
-    bool emulated = true; /* CPU coverage in the app's own address space */
+    bool emulated = true; /* CPU fallback stays private even when linked draws use V3D. */
 #else
     bool emulated = cz_is_emulated();
 #endif

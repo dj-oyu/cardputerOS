@@ -169,9 +169,39 @@ given. So an app never gives it one. A classic frame takes one system call.
 The loader checks the app's imports at bind time. On hardware, binaries using
 only the original TinyGL ABI retain the full object-space V3D vertex stream.
 Apps importing extended GL functions use the programmable frontend in libcz.
-It runs the shared shader compiler, evaluator and rasterizer inside the app,
-including on QEMU. A regular context requires the GPU grant on both platforms.
-The import check selects a renderer and grants no permissions.
+The import check only selects a frontend. A regular context and every GPU
+system call require the GPU grant. QEMU uses CPU coverage. On hardware the
+frontend tries a linked V3D draw before using the private CPU evaluator.
+
+* Fast path: triangle lists from a single interleaved float VBO in declaration
+  order, an aligned RGB565 default target up to panel size, full viewport and
+  colour writes, no textures, MSAA, depth, blending, scissor, stencil or
+  polygon offset. Indices, unsupported layouts and shader features, and
+  unavailable shared storage keep the software path. Both paths account
+  for earlier draws to the same target. glGetError alone no longer implies
+  that a later eligible programmable draw will use software.
+* libcz snapshots linked GLSL while the attached source still matches its
+  compiled stage. On first eligible draw gpu_link copies two bounded strings
+  (4095 bytes each plus terminators). The kernel compiles its own straight-line
+  graphics stages on a separate stack without the shared stage cache.
+  No app-generated instructions, sampler configuration or bus addresses
+  are accepted. A successful replacement invalidates the previous
+  process-local handle. libcz retries a stale link once.
+* gpu_linked snapshots the descriptor and only the uniform prefixes used by
+  the compiler. Vertices and pixels stay in distinct process-owned DMA
+  mappings. The kernel checks the complete strided input and padded target,
+  builds the control lists and waits for completion. VBO storage counts
+  against GL payload and existing process GPU limits. glMapBufferRange writes
+  directly into this storage. glBufferData with initial data still copies
+  the caller's bytes, and a final UI blit may copy pixels.
+* On an ambiguous hardware timeout or I/O failure the process cannot submit
+  further linked draws. Keep the participating DMA allocations and program
+  quarantined through exit. Unsupported state may use CPU rendering, but a
+  failed hardware submission is not silently replayed.
+
+Run the host ELF suite and integration tests elfgl and elf_attack for
+ownership, bounds, lifecycle and permission checks. The mapped-VBO test
+also checks V3D completion when launched on hardware.
 
 `glDispatchCompute` sends a fixed operation, scale and up to 65,536 floats per
 buffer to `gpu_ssbo`. The service checks the destination, snapshots both inputs

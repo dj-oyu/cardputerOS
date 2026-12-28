@@ -243,8 +243,13 @@ static void proc_free(uproc_t *p)
             h_free(&p->h[i]);
     sys_close_devices(p);
     cz_uspace_destroy(p->us);
-    for (int i = p->nimg; i < p->nr; i++)
+    /* After an ambiguous linked draw timeout the GPU could still access
+     * these two allocations. The process mappings have already gone. */
+    for (int i = p->nimg; i < p->nr; i++) {
+        if (p->gpu.link_fault && (&p->r[i] == p->gpu.link_input || &p->r[i] == p->gpu.link_output))
+            continue;
         cz_free(p->r[i].mem);
+    }
     for (int i = 0; i < PROC_IMAGES; i++)
         cz_free(p->imgmem[i]);
     cz_free(p);

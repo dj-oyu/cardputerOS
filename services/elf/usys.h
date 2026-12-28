@@ -38,7 +38,7 @@
     B(tls_connect) B(tls_read) B(tls_write) B(tls_flush) N(tls_info)                    \
     /* the V3D */                                                                       \
     B(gpu_open) B(gpu_mem) B(gpu_draw) B(gpu_rt) B(gpu_shader) B(gpu_pass)              \
-    B(gpu_tex) B(gpu_tex_write) N(gpu_show) N(gpu_allowed) B(gpu_ssbo)
+    B(gpu_tex) B(gpu_tex_write) N(gpu_show) N(gpu_allowed) B(gpu_ssbo) B(gpu_link) B(gpu_linked)
 
 #define USYS_ENUM(n) USYS_##n,
 enum { USYS_LIST(USYS_ENUM, USYS_ENUM) USYS_COUNT };
@@ -120,5 +120,14 @@ typedef struct {
     cz_v3d_stats_t stats;             /* out */
 } us_gpu_pass_t;
 typedef struct { u64 px; int tex; u32 level, x, y, w, h, stride; } us_gpu_tex_t;
+/* gpu_link takes two NUL-terminated GLSL sources and returns a positive
+ * process-local program handle. gpu_linked accepts no raw code or bus pointers. */
+enum { GPU_LINK_SOURCE = 4096, GPU_LINK_VALUES = 64 };
+typedef struct {
+    u64 vertices, out;               /* separate gpu_mem picture regions */
+    u64 vu, fu;                      /* GPU_LINK_VALUES scalar words each */
+    u32 handle, stride, count, w, h, clear, faces, retain;
+    cz_v3d_stats_t stats;            /* out */
+} us_gpu_linked_t;
 /* Longest single wait of the calls that cannot be cut short; libcz goes on until its own time is up. */
 #define US_SLICE_MS 1000

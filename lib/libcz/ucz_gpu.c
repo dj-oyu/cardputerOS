@@ -6,6 +6,7 @@
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/v3d.h>
+#include <cz/v3d_linked.h>
 #include <cz/v3d_tex.h>
 #include <cz/vc_vadd.h>
 #include <string.h>
@@ -44,6 +45,28 @@ static int done(i64 r, const cz_v3d_stats_t *st, cz_v3d_stats_t *out)
     if (out)
         *out = last;
     return 0;
+}
+
+/* No user shader instructions or physical addresses cross this boundary. */
+int cz__gl_elf_submit(u32 *handle, const char *sources, const cz_v3d_linked_draw_t *d)
+{
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!*handle) {
+            i64 id = US(gpu_link, sources, sources + strlen(sources) + 1);
+            if (id <= 0) return id ? (int)id : -CZ_ENOSYS;
+            *handle = (u32)id;
+        }
+        us_gpu_linked_t u = {
+            .handle = *handle, .vertices = (u64)d->vertices, .out = (u64)d->out,
+            .vu = (u64)d->vertex_uniforms, .fu = (u64)d->fragment_uniforms,
+            .stride = d->vertex_stride, .count = d->count, .w = d->width, .h = d->height,
+            .clear = d->clear, .faces = d->faces, .retain = d->retain
+        };
+        i64 rc = US(gpu_linked, &u);
+        if (rc != -CZ_ENOENT) return done(rc, &u.stats, NULL);
+        *handle = 0; /* another context replaced the per-process link */
+    }
+    return -CZ_EBUSY;
 }
 
 bool cz_v3d_last_stats(cz_v3d_stats_t *out)

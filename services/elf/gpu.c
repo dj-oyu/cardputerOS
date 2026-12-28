@@ -52,6 +52,9 @@ static i64 mem(uproc_t *p, u64 kind, u64 bytes)
         return -CZ_ENOMEM;
     }
     p->gpu.mem += size;
+    /* proc_map appends a stable region for the lifetime of the process.
+     * NC alone is not proof that a mapping may be shared with the chip. */
+    p->gpu.shared[p->nr - 1] = kind == GPU_MEM_PICTURE;
     if (kind == GPU_MEM_VERTS) {
         p->gpu.verts = (cz_v3d_gl_vertex_t *)(void *)m;
         p->gpu.verts_va = va;
@@ -60,19 +63,35 @@ static i64 mem(uproc_t *p, u64 kind, u64 bytes)
     return (i64)va;
 }
 
-/* The app's picture of w x h at va, if all of it is in one piece of gpu_mem.  The V3D
- * writes blocks of 16 pixels and 4 rows, to addresses of whole 16 bytes. */
-static u16 *picture(uproc_t *p, u64 va, int w, int h)
+/* Return the region containing the complete DMA span. Never round a
+ * user pointer, cross an allocation, or treat executable pages as data. */
+static const region_t *shared_region(const uproc_t *p, u64 va, size_t bytes)
+{
+    for (int i = p->nr - 1; i >= 0; i--) {
+        const region_t *r = &p->r[i];
+        if (va < r->va || va - r->va >= r->size)
+            continue;
+        if (!p->gpu.shared[i] || r->prot != (CZ_PROT_R | CZ_PROT_W | CZ_PROT_NC) ||
+            !bytes || bytes > r->size - (size_t)(va - r->va))
+            return NULL;
+        return r;
+    }
+    return NULL;
+}
+
+/* The V3D writes blocks of 16 pixels and 4 rows. */
+static const region_t *picture_region(const uproc_t *p, u64 va, int w, int h)
 {
     if (w <= 0 || h <= 0 || w > CZ_LCD_WIDTH || h > CZ_LCD_HEIGHT || (va & 15))
         return NULL;
     size_t n = (size_t)CZ_ALIGN_UP(w, 16) * (size_t)CZ_ALIGN_UP(h, 4) * 2u;
-    for (int i = p->nr - 1; i >= 0; i--) {
-        const region_t *r = &p->r[i];
-        if ((r->prot & CZ_PROT_NC) && va >= r->va && va - r->va < r->size)
-            return n <= r->size - (size_t)(va - r->va) && r->mem != (u8 *)p->gpu.verts ? (u16 *)(void *)(r->mem + (va - r->va)) : NULL;
-    }
-    return NULL;
+    return shared_region(p, va, n);
+}
+
+static u16 *picture(uproc_t *p, u64 va, int w, int h)
+{
+    const region_t *r = picture_region(p, va, w, h);
+    return r ? (u16 *)(void *)(r->mem + (va - r->va)) : NULL;
 }
 
 static bool own_tex(const uproc_t *p, u64 id)
@@ -332,6 +351,9 @@ void gpu_close(uproc_t *p)
             tex_drop(p, id);
     cz_free(p->gpu.code);
     p->gpu.code = NULL;
+    /* The chip fetched the linked code directly from its kernel allocation. */
+    if (!p->gpu.link_fault) cz_free(p->gpu.linked);
+    p->gpu.linked = NULL;
 }
 
 /* dst, left, right, float count, operation, scale bits. Only a fixed driver
@@ -373,11 +395,20 @@ static int ssbo(uproc_t *p, const u64 *a, bool hardware)
     return rc;
 }
 
+#include "gpu_linked.inc"
+
 i64 sys_gpu(uproc_t *p, int nr, const u64 *a)
 {
+    if (nr == USYS_gpu_link)
+        return link_program(p, a[0], a[1]);
     if (nr == USYS_gpu_show)           /* does not need the V3D, nor wait for it */
         return show(p, a[0]);
     cz_v3d_lock();
+    if (nr == USYS_gpu_linked) {
+        i64 rc = linked_draw(p, a[0]);
+        cz_v3d_unlock();
+        return rc;
+    }
     if (nr == USYS_gpu_ssbo) {
         bool hardware = !cz_is_emulated();
         i64 rc = hardware ? cz_v3d_init() : 0;

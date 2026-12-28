@@ -1134,7 +1134,7 @@ SYS(tls_info)
 #define GPU(name) SYS(name) { NEED(CZ_PERM_GPU); return sys_gpu(p, USYS_##name, a); }
 GPU(gpu_open) GPU(gpu_mem) GPU(gpu_draw) GPU(gpu_rt) GPU(gpu_shader) GPU(gpu_pass) GPU(gpu_tex) GPU(gpu_tex_write) GPU(gpu_show)
 SYS(gpu_allowed) { NEED(CZ_PERM_GPU); return p->extended_gl; }
-GPU(gpu_ssbo)
+GPU(gpu_ssbo) GPU(gpu_link) GPU(gpu_linked)
 
 /* ---------------------------------------------------------------- dispatch -- */
 #define ROW_N(n) [USYS_##n] = { sys_##n, false },

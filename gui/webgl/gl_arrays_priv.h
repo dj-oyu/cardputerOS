@@ -8,7 +8,7 @@ typedef struct {
     cz_gl_ctx_t *owner;
     u8 *bytes;
     u8 *guarded_base;
-    bool quarantined, bound, deleted, mapped;
+    bool quarantined, bound, deleted, mapped, shared;
     int usage;
     unsigned vao_refs;
     size_t length;

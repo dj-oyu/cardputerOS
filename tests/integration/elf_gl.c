@@ -61,9 +61,85 @@ static int check_uniforms(cz_gl_ctx_t *ctx)
     return cz_gl_output(ctx)[32 * 64 + 32] == 0xf81f ? 0 : 18;
 }
 
+/* A streamed position/colour VBO, as used by Maps. Start from a nonzero
+ * record, reuse the mapping on another frame, then force CPU scissoring. */
+static int check_stream(cz_gl_ctx_t *ctx)
+{
+    typedef struct { float x, y, r, g, b; } vertex_t;
+    unsigned p = glCreateProgram();
+    if (!probe_stage(p, GL_VERTEX_SHADER,
+                     "attribute vec2 pos; attribute vec3 color; varying vec3 rgb;"
+                     "uniform vec2 scale;"
+                     "void main(){gl_Position=vec4(pos.x*scale.x,-pos.y*scale.y,0.,1.);rgb=color;}") ||
+        !probe_stage(p, GL_FRAGMENT_SHADER,
+                     "precision mediump float; varying vec3 rgb;"
+                     "void main(){gl_FragColor=vec4(rgb,1.);}")) return 19;
+    glBindAttribLocation(p, 0, "pos");
+    glBindAttribLocation(p, 1, "color");
+    if (!probe_link(p)) return 20;
+    int scale = glGetUniformLocation(p, "scale");
+    if (scale < 0) return 21;
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0, 0, 0, 1);
+    unsigned vbo = 0;
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, 6 * sizeof(vertex_t), NULL, GL_STREAM_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(vertex_t), NULL);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(vertex_t), (void *)(2 * sizeof(float)));
+    glEnableVertexAttribArray(0);
+    glEnableVertexAttribArray(1);
+    for (int pass = 0; pass < 3; pass++) {
+        int first = pass ? 0 : 3;
+        vertex_t *v = glMapBufferRange(GL_ARRAY_BUFFER, first * sizeof(*v), 3 * sizeof(*v),
+                                       GL_MAP_WRITE_BIT | GL_MAP_READ_BIT);
+        if (!v) return 22;
+        /* Fresh allocations must not expose a previous process's stream. */
+        if (!pass && (v[0].x || v[1].y || v[2].b)) return 23;
+        float r = pass ? 0 : 1, g = pass ? 1 : 0;
+        v[0] = (vertex_t){-24, 24, r, g, 0};
+        v[1] = (vertex_t){ 24, 24, r, g, 0};
+        v[2] = (vertex_t){  0,-24, r, g, 0};
+        if (!glUnmapBuffer(GL_ARRAY_BUFFER)) return 24;
+        cz_gl_begin_frame(ctx);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUniform2f(scale, 1.f / 32, 1.f / 32);
+        if (pass == 2) {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(0, 0, 32, 64);
+        }
+        glDrawArrays(GL_TRIANGLES, first, 3);
+        if (cz_gl_end_frame(ctx, NULL) != 1 || glGetError()) return 25;
+        const u16 *out = cz_gl_output(ctx);
+        u16 rgb = pass ? 0x07e0 : 0xf800;
+        if (!out || out[0] || out[32 * 64 + 26] != rgb ||
+            out[32 * 64 + 38] != (pass == 2 ? 0 : rgb)) return 26;
+        if (!pass) {
+            cz_v3d_stats_t st;
+            bool hw = cz_v3d_last_stats(&st);
+            if (hw == cz_is_emulated() || (hw && !st.tile_count)) return 27;
+            cz_printk("elfgl stream %s\n", hw ? "V3D" : "CPU");
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+    /* The last colour is outside storage. Never use a cached valid layout
+     * to fetch from the next page or silently skip range validation. */
+    glDrawArrays(GL_TRIANGLES, 4, 3);
+    if (glGetError() != GL_INVALID_OPERATION) return 28;
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glDeleteBuffers(1, &vbo);
+    glUseProgram(0);
+    glDeleteProgram(p);
+    return 0;
+}
+
 static int check_gl(cz_gl_ctx_t *ctx)
 {
-    /* Dispatch first, then immediately upload a texture and draw via a VBO. */
+    int stage = check_stream(ctx);
+    if (stage) return stage;
+    /* Dispatch, then immediately upload a texture and draw via a VBO. */
     if (!probe_compute()) return 2;
     u32 pixels[2] = {0};
     if (!probe_draw(ctx, pixels)) {
@@ -71,7 +147,7 @@ static int check_gl(cz_gl_ctx_t *ctx)
         return 3;
     }
 
-    int stage = check_uniforms(ctx);
+    stage = check_uniforms(ctx);
     if (stage) return stage;
 
     /* The fixed-function entry points must still work after glUseProgram. */

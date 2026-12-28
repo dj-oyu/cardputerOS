@@ -42,6 +42,14 @@ static int copy(uproc_t *p, u8 *k, u64 va, size_t n, bool out)
 }
 int copy_in(uproc_t *p, void *d, u64 va, size_t n) { return copy(p, d, va, n, false); }
 int copy_out(uproc_t *p, u64 va, const void *s, size_t n) { return copy(p, (u8 *)(uintptr_t)s, va, n, true); }
+int copy_str(uproc_t *p, char *dst, u64 va, size_t max)
+{
+    for (size_t i = 0; i < max; i++) {
+        if (copy_in(p, dst + i, va + i, 1)) return -CZ_EINVAL;
+        if (!dst[i]) return (int)i;
+    }
+    return -CZ_EINVAL;
+}
 uintptr_t proc_map(uproc_t *p, uintptr_t va, size_t size, int prot, u8 **mem)
 {
     if (p->nr == PROC_REGIONS) return 0;
@@ -102,6 +110,30 @@ int cz_gfx_direct(const u16 *px) { shown++; return 0; }
 void cz_gfx_direct_end(void) { ended++; }
 void cz_display_wait_idle(void) { waited++; }
 
+static int linked_submits, linked_error;
+static const void *expected_vbo, *expected_image;
+int cz_webgl_elf_link(const char *vs, const char *fs, sl_native_t *n)
+{
+    if (strcmp(vs, "vertex") || strcmp(fs, "fragment")) return -CZ_ENOSYS;
+    n->attribute_words = 5;
+    n->vs.count = n->fs.count = 1;
+    n->vs.input[0] = GPU_LINK_VALUES - 1;
+    n->fs.input[0] = 0;
+    return 0;
+}
+int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
+{
+    CHECK(d->program && d->program->attribute_words == 5);
+    CHECK(d->count == 3 && d->vertex_stride == 20 && d->width == 64 && d->height == 62);
+    CHECK(d->vertices == expected_vbo && d->out == expected_image);
+    CHECK(!d->texture && !d->texture_count && !d->depth && !d->depth_out && !d->rgba);
+    CHECK(d->vertex_uniforms[GPU_LINK_VALUES - 1] == 11 && d->fragment_uniforms[0] == 42);
+    CHECK(locked == 1);
+    linked_submits++;
+    return linked_error;
+}
+bool cz_v3d_last_stats(cz_v3d_stats_t *s) { *s = (cz_v3d_stats_t){ .tile_count = 4 }; return true; }
+
 /* ---- the app's side ---- */
 #define CALL(name, ...) sys_gpu(&P, USYS_##name, (const u64[6]){ __VA_ARGS__ })
 #define AT(off) ((void *)(ram + (off)))
@@ -112,6 +144,119 @@ static i64 draw1(cz_v3d_gl_draw_t d, u64 out, int w, int h)
     us_gpu_draw_t u = { .draws = VA(4096 - 24), .out = out, .num_draws = 1, .w = w, .h = h };
     memcpy(AT(0), &u, sizeof u);
     return CALL(gpu_draw, VA(0));
+}
+
+/* Direct mapped VBO and RGB565 storage. The driver must receive the exact
+ * kernel aliases, even when the application draws a suffix of the VBO. */
+static i64 submit_linked_request(us_gpu_linked_t u)
+{
+    memcpy(AT(4080), &u, sizeof u);
+    return CALL(gpu_linked, VA(4080));
+}
+
+static void test_linked(void)
+{
+    const i64 data = CALL(gpu_mem, GPU_MEM_PICTURE, 4096);
+    const i64 image = CALL(gpu_mem, GPU_MEM_PICTURE, 8192);
+    CHECK(data > 0 && image > 0);
+    if (data <= 0 || image <= 0) return;
+    expected_vbo = P.r[P.nr-2].mem + 4096 - 60;
+    expected_image = P.r[P.nr-1].mem;
+    /* Vertex source crosses the simulated page boundary. */
+    memcpy(AT(8190), "vertex", 7);
+    memcpy(AT(8300), "fragment", 9);
+    CHECK(CALL(gpu_link, VA(8190), 0) < 0);
+    memset(AT(9000), 'a', GPU_LINK_SOURCE);
+    CHECK(CALL(gpu_link, VA(9000), VA(8300)) < 0);
+    i64 id = CALL(gpu_link, VA(8190), VA(8300));
+    CHECK(id > 0 && P.gpu.linked);
+    CHECK(P.gpu.vwords == GPU_LINK_VALUES && P.gpu.fwords == 1);
+    if (id <= 0 || !P.gpu.linked) return;
+    u32 values[GPU_LINK_VALUES] = {0};
+    values[GPU_LINK_VALUES - 1] = 11;
+    memcpy(AT(16380), values, sizeof values);
+    values[0] = 42;
+    memcpy(AT(17408), values, sizeof values);
+    us_gpu_linked_t ok = { .handle = id, .vertices = data + 4096 - 60, .stride = 20, .count = 3,
+        .out = image, .w = 64, .h = 62, .vu = VA(16380), .fu = VA(17408) };
+    CHECK(submit_linked_request(ok) == 0 && linked_submits == 1);
+    us_gpu_linked_t reply;
+    memcpy(&reply, AT(4080), sizeof reply);
+    CHECK(reply.stats.tile_count == 4 && reply.stats.vertex_count == 3);
+    /* The same request in a second process must never resolve P's maps,
+     * even if both own program number one. */
+    static uproc_t other;
+    u64 req[] = {VA(4080)};
+    CHECK(sys_gpu(&other, USYS_gpu_linked, req) < 0);
+    u64 sources[] = {VA(8190), VA(8300)};
+    CHECK(sys_gpu(&other, USYS_gpu_link, sources) == id);
+    CHECK(other.gpu.linked && other.gpu.linked != P.gpu.linked);
+    CHECK(sys_gpu(&other, USYS_gpu_linked, req) < 0);
+    gpu_close(&other);
+    CHECK(!other.gpu.linked && linked_submits == 1);
+    platform = CZ_PLATFORM_EMU;
+    CHECK(submit_linked_request(ok) == -CZ_ENOSYS && linked_submits == 1);
+    platform = CZ_PLATFORM_HW;
+    readonly_page = VA(4096);
+    CHECK(submit_linked_request(ok) < 0);
+    readonly_page = 0;
+    /* Ownership, alignment, padded output height, complete input spans. */
+#define REJECT(field, value) do { us_gpu_linked_t u = ok; u.field = (value); CHECK(submit_linked_request(u) < 0); } while (0)
+    REJECT(handle, 0);
+    REJECT(vertices, VA(4096));
+    REJECT(vertices, P.gpu.verts_va);
+    REJECT(vertices, data + 1);
+    REJECT(vertices, ok.vertices + 4);
+    REJECT(vertices, image);
+    REJECT(out, VA(4096));
+    REJECT(out, image + 16);
+    REJECT(out, P.gpu.verts_va);
+    REJECT(count, 4);
+    REJECT(count, ~0u);
+    REJECT(stride, 16);
+    REJECT(stride, 21);
+    REJECT(stride, 256);
+    REJECT(w, 63);
+    REJECT(h, 0);
+    REJECT(w, ~0u);
+    REJECT(vu, VA(sizeof ram - sizeof values + 4));
+    REJECT(fu, 0);
+    REJECT(clear, 65536);
+    REJECT(faces, 4);
+    REJECT(retain, 2);
+#undef REJECT
+    us_gpu_linked_t alias = ok;
+    alias.w = alias.h = 16;
+    alias.out = data;
+    CHECK(submit_linked_request(alias) < 0);
+    CHECK(CALL(gpu_link, VA(8300), VA(8190)) < 0);
+    CHECK(submit_linked_request(ok) == 0 && linked_submits == 2);
+    i64 replacement = CALL(gpu_link, VA(8190), VA(8300));
+    CHECK(replacement > 0 && replacement != id);
+    CHECK(submit_linked_request(ok) < 0);
+    ok.handle = replacement;
+    CHECK(submit_linked_request(ok) == 0 && linked_submits == 3 && !locked);
+    /* Simulate a driver timeout in the separate address space. Borrow
+     * the mock regions for the duration of the simulated DMA only. */
+    CHECK(sys_gpu(&other, USYS_gpu_link, sources) > 0);
+    other.nr = 2;
+    other.r[0] = P.r[P.nr-2];
+    other.r[1] = P.r[P.nr-1];
+    other.gpu.shared[0] = other.gpu.shared[1] = true;
+    ok.handle = other.gpu.link_id;
+    memcpy(AT(4080), &ok, sizeof ok);
+    linked_error = -CZ_ETIMEDOUT;
+    sl_native_t *quarantined = other.gpu.linked;
+    CHECK(sys_gpu(&other, USYS_gpu_linked, req) == -CZ_ETIMEDOUT);
+    CHECK(other.gpu.link_fault && other.gpu.link_input == &other.r[0] && other.gpu.link_output == &other.r[1]);
+    CHECK(sys_gpu(&other, USYS_gpu_link, sources) == -CZ_EIO);
+    CHECK(sys_gpu(&other, USYS_gpu_linked, req) == -CZ_EIO && linked_submits == 4);
+    gpu_close(&other);
+    CHECK(quarantined && quarantined->attribute_words == 5 && !other.gpu.linked);
+    cz_free(quarantined);   /* the mock driver is now known to be idle */
+    linked_error = 0;
+    ok.handle = replacement;
+    CHECK(submit_linked_request(ok) == 0 && linked_submits == 5 && !locked);
 }
 
 static void test_ssbo(void)
@@ -235,6 +380,7 @@ int main(void)
     const size_t before = P.gpu.mem;
     CHECK(CALL(gpu_tex, GPU_TEX_FREE, 41) == 0 && CALL(gpu_tex, GPU_TEX_FREE, 41) < 0 && frees == 1 && P.gpu.mem < before);
     CHECK(CALL(gpu_tex, GPU_TEX_NEW, 64, 64) == 42);
+    test_linked();
     /* not all of the pool */
     CHECK(CALL(gpu_mem, 7, 4096) < 0 && CALL(gpu_mem, 0, 0) < 0 && CALL(gpu_mem, 0, ~0ull) < 0 && CALL(gpu_mem, 0, 9 << 20) < 0);
     int n = 0;
@@ -249,7 +395,7 @@ int main(void)
     CHECK(ended == 1 && !P.gpu.shown);
     CHECK(CALL(gpu_show, pic) == 0);
     gpu_close(&P);
-    CHECK(ended == 2 && waited == 1 && frees == 2 && !P.gpu.code && locked == 0);
+    CHECK(ended == 2 && waited == 1 && frees == 2 && !P.gpu.code && !P.gpu.linked && locked == 0);
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

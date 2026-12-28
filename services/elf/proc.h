@@ -7,6 +7,7 @@
 #include <cz/elfapp.h>
 #include <cz/vfs.h>
 #include <cz/v3d_tex.h>
+#include <cz/v3d_linked.h>
 #include "elf_load.h"
 #include "usys.h"
 
@@ -74,6 +75,12 @@ struct uproc {
         cz_v3d_gl_vertex_t *verts;
         uintptr_t verts_va;
         u32      nverts;
+        bool     shared[PROC_REGIONS]; /* mapped with GPU_MEM_PICTURE */
+        sl_native_t *linked;           /* kernel-compiled, single current link */
+        u8       vwords, fwords;        /* trusted uniform spans */
+        u32      link_id;              /* never recycled in this process */
+        bool     link_fault;           /* uncertain completion, quarantine DMA */
+        const region_t *link_input, *link_output;
         bool     shown;                /* a picture of its memory went to the display */
     } gpu;
     uintptr_t    entry, thread_entry;  /* in libcz */

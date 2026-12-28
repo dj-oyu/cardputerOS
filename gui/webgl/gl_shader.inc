@@ -66,6 +66,11 @@ typedef struct {
     u8 from[32];
     sl_native_t *native, *sprite;
     bool sprite_tried;
+#ifdef CZ_USER_LIB
+    char *linked_sources; /* immutable until relink, even after shader detach */
+    u32 handle;
+    bool unsupported;
+#endif
 } sg_binary;
 typedef struct sg_program {
     sg_shader *attached[3];
@@ -312,6 +317,9 @@ static void sg_free_binary(sg_binary *b)
     if (!b) return;
     sg_release(b->vs.stage);
     sg_release(b->fs.stage);
+#ifdef CZ_USER_LIB
+    cz_free(b->linked_sources);
+#endif
     cz_free(b->native);
     cz_free(b->sprite);
     cz_free(b->scratch);
@@ -678,6 +686,19 @@ void glLinkProgram(unsigned id)
         sl_native_t *n = cz_calloc(1, sizeof(*n));
         if (n && sg_build_native(p, b, n)) b->native = n;
         else cz_free(n);
+    }
+#else
+    if (b->fs.stage && !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
+        b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.nsampler &&
+        !b->fs.stage->layout.point_coord) {
+        sg_shader *vs = p->attached[0], *fs = p->attached[1];
+        if (vs->source_current && fs->source_current && vs->source && fs->source) {
+            size_t v = strlen(vs->source)+1, f = strlen(fs->source)+1;
+            if (v <= 4096 && f <= 4096 && (b->linked_sources = cz_malloc(v + f))) {
+                memcpy(b->linked_sources, vs->source, v);
+                memcpy(b->linked_sources + v, fs->source, f);
+            }
+        }
     }
 #endif
     g_ctx->arrays.stream.buffer = NULL;

@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @test("elfgl", "elf")
 def elfgl(ctx):
-    """Check the loader, a denied GPU request and two independent process lifetimes."""
+    """Check the loader, revocation and two independent GPU process lifetimes."""
     ctx.require_symbols("cz_elfapp_scan", what="ELF apps")
     app = ctx.artifact("elfgl.elf")
     build = subprocess.run([sys.executable, "tools/mkelfapp.py", "-B", ctx.build_dir,
@@ -22,12 +22,13 @@ def elfgl(ctx):
         g.boot(15)
         g.wait_quiet(1, 6)
         for permission, expected in [("none", "NO_CONTEXT stage=1"), ("gpu", "PASS stage=0"),
-                                     ("gpu", "PASS stage=0")]:
+                                     ("none", "NO_CONTEXT stage=1"), ("gpu", "PASS stage=0")]:
             g.cmd("elf allow elfgl " + permission)
             start = g.mark()
             g.serial("app elfgl\n")
             check(g.wait("elf: elfgl ended", 15, start=start), "app did not exit: " + g.since(start)[-1000:])
             output = g.since(start)
             check("elfgl " + expected + " error=0" in output, f"{permission}: {output[-1000:]}")
+            check(("elfgl stream CPU" in output) == (permission == "gpu"), output[-1000:])
             check(g.wait("ui: app launcher started", 5, start=start), "launcher did not return")
-    return "GPU denial, SSBO, textured VBO, ivec and mat2 uniforms, pixel readback and fence twice"
+    return "GPU denial and revocation, mapped VBO, scissor, SSBO, textured VBO, ivec and mat2 uniforms, pixel readback and fence twice"

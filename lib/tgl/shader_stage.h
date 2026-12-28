@@ -34,3 +34,8 @@ enum { SL_POINT_COORD = 4 + 32 }; /* follows the packed varying slots */
  * its own offsets, so the linker must match by name and type. Use the raw
  * operations directly, not the screen-space sl_tidy()/sl_qpu() path. */
 sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage);
+#ifndef CZ_USER_LIB
+/* Kernel compilation of an ELF process's private sources bypasses the global
+ * IR cache and optional shader pack in both directions. */
+sl_prog_t *sl_compile_private_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage);
+#endif
