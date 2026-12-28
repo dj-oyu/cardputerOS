@@ -175,7 +175,7 @@ frontend tries a linked V3D draw before using the private CPU evaluator.
 
 * Fast path: triangle lists from a single interleaved float VBO in declaration
   order, an aligned RGB565 default target up to panel size, full viewport and
-  colour writes, no textures, MSAA, depth, blending, scissor, stencil or
+  colour writes, no textures, MSAA, depth, blending, stencil or
   polygon offset. Indices, unsupported layouts and shader features, and
   unavailable shared storage keep the software path. Both paths account
   for earlier draws to the same target. glGetError alone no longer implies
@@ -187,6 +187,10 @@ frontend tries a linked V3D draw before using the private CPU evaluator.
   No app-generated instructions, sampler configuration or bus addresses
   are accepted. A successful replacement invalidates the previous
   process-local handle. libcz retries a stale link once.
+* The shared vertex stream can remain queued until a mapping or GL state
+  barrier, frame end or fence submission. A worker can drain the stream
+  after glFenceSync. The kernel validates the optional top-down scissor
+  rectangle against the target before constructing the clip window.
 * gpu_linked snapshots the descriptor and only the uniform prefixes used by
   the compiler. Vertices and pixels stay in distinct process-owned DMA
   mappings. The kernel checks the complete strided input and padded target,

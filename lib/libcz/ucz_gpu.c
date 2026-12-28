@@ -60,6 +60,7 @@ int cz__gl_elf_submit(u32 *handle, const char *sources, const cz_v3d_linked_draw
             .handle = *handle, .vertices = (u64)d->vertices, .out = (u64)d->out,
             .vu = (u64)d->vertex_uniforms, .fu = (u64)d->fragment_uniforms,
             .stride = d->vertex_stride, .count = d->count, .w = d->width, .h = d->height,
+            .clip_x = d->clip_x, .clip_y = d->clip_y, .clip_w = d->clip_w, .clip_h = d->clip_h,
             .clear = d->clear, .faces = d->faces, .retain = d->retain
         };
         i64 rc = US(gpu_linked, &u);

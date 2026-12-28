@@ -154,15 +154,17 @@ static bool arrays_get(int pname, int *out)
     return true;
 }
 
-static gl_buffer_t **arrays_binding(int target)
+static gl_buffer_t **arrays_slot(gl_arrays_t *a, int target)
 {
     switch (target) {
-    case GL_ARRAY_BUFFER: return &g_ctx->arrays.vertex;
-    case GL_ELEMENT_ARRAY_BUFFER: return &g_ctx->arrays.vao->element;
-    case GL_SHADER_STORAGE_BUFFER: return &g_ctx->arrays.storage;
+    case GL_ARRAY_BUFFER: return &a->vertex;
+    case GL_ELEMENT_ARRAY_BUFFER: return &a->vao->element;
+    case GL_SHADER_STORAGE_BUFFER: return &a->storage;
     default: gl_error(GL_INVALID_ENUM); return NULL;
     }
 }
+
+static gl_buffer_t **arrays_binding(int target) { return arrays_slot(&g_ctx->arrays, target); }
 
 static gl_buffer_t *arrays_find(u32 name)
 {
@@ -245,10 +247,22 @@ void glBufferData(int target, ptrdiff_t size, const void *data, int usage)
     case GL_STREAM_DRAW: case GL_STREAM_READ: case GL_STREAM_COPY: break;
     default: gl_error(GL_INVALID_ENUM); return;
     }
+    gl_buffer_t *b = *binding;
+    cz_gl_ctx_t *c = g_ctx;
+    /* Re-specifying an idle streaming store need not temporarily double
+     * the memory charge. Keep the same zero-fill policy even on reuse. */
+    if (target == GL_ARRAY_BUFFER && usage == GL_STREAM_DRAW && b->usage == usage &&
+        size > 0 && b->length == (size_t)size && b->bytes && !b->mapped &&
+        !b->quarantined && c->used_bytes <= c->max_bytes && (b->guarded_base || b->shared)) {
+        if (data) memmove(b->bytes, data, b->length);
+        else memset(b->bytes, 0, b->length);
+        return;
+    }
     /* Replace storage only after a successful allocation. Zero uninitialised
      * data so a subsequent readback cannot expose old kernel heap contents. */
     u8 *bytes = NULL;
     bool shared = false;
+    u8 *aligned = NULL;
 #ifdef CZ_USER_LIB
     /* The kernel cleans the submitted span of a cached ELF stream before
      * V3D reads it. Older kernels or allocation pressure may still allow
@@ -263,14 +277,25 @@ void glBufferData(int target, ptrdiff_t size, const void *data, int usage)
             shared = true;
         }
     }
+#else
+    /* Own the first and last cache lines when the linked V3D path
+     * cleans this range. The driver consumes the mapped bytes in situ. */
+    if (target == GL_ARRAY_BUFFER && usage == GL_STREAM_DRAW && size > 0 &&
+        c->used_bytes <= c->max_bytes && (size_t)size <= c->max_bytes - c->used_bytes) {
+        aligned = cz_memalign(64, CZ_ALIGN_UP((size_t)size, 64));
+        if (aligned) {
+            bytes = aligned;
+            c->used_bytes += (size_t)size;
+        }
+    }
 #endif
     if (!bytes && size) bytes = cz_malloc((size_t)size);
     if (size && !bytes) { gl_error(GL_OUT_OF_MEMORY); return; }
     if (bytes && data) memcpy(bytes, data, (size_t)size);
     else if (bytes) memset(bytes, 0, (size_t)size);
-    gl_buffer_t *b = *binding;
     arrays_release(b);
-    b->owner = g_ctx;
+    b->owner = c;
+    b->guarded_base = aligned;
     b->shared = shared;
     b->bytes = bytes;
     b->length = (size_t)size;
@@ -292,32 +317,75 @@ static u8 *arrays_range(int target, ptrdiff_t offset, ptrdiff_t size, const void
     return size ? b->bytes + offset : NULL;
 }
 
+/* A single context lookup also joins the asynchronous context worker.
+ * Only a queued stream referencing this store needs draining here.
+ * Even an UNSYNCHRONIZED request cannot bypass the lifetime barrier. */
+static gl_buffer_t *arrays_map_binding(int target)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    if (!c || c->lost) return NULL;
+    if (c->in_begin) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    gl_buffer_t **slot = arrays_slot(&c->arrays, target);
+    if (!slot) return NULL;
+    gl_buffer_t *b = *slot;
+    if (!b || b->quarantined) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    if (c->batch_count && c->arrays.stream.buffer == b) {
+        flush_stream(c);
+        if (c->lost || c->failure) return NULL;
+    }
+    return b;
+}
+
 void *glMapBufferRange(int target, ptrdiff_t offset, ptrdiff_t length, unsigned access)
 {
-    if (!outside()) return NULL;
-    if (offset < 0 || length < 0 || (access & ~(GL_MAP_READ_BIT | GL_MAP_WRITE_BIT))) {
+    gl_buffer_t *b = arrays_map_binding(target);
+    if (!b) return NULL;
+    const unsigned rw = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT;
+    const unsigned hints = GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT |
+                           GL_MAP_UNSYNCHRONIZED_BIT;
+    if (offset < 0 || length < 0 || (size_t)offset > b->length ||
+        (size_t)length > b->length - (size_t)offset ||
+        (access & ~(rw | hints | GL_MAP_FLUSH_EXPLICIT_BIT))) {
         gl_error(GL_INVALID_VALUE);
         return NULL;
     }
-    if (!length || !access) {
+    if (!length || b->mapped || !(access & rw) ||
+        ((access & GL_MAP_READ_BIT) && (access & hints)) ||
+        ((access & GL_MAP_FLUSH_EXPLICIT_BIT) && !(access & GL_MAP_WRITE_BIT))) {
         gl_error(GL_INVALID_OPERATION);
         return NULL;
     }
-    u8 *p = arrays_range(target, offset, length, &access);
-    if (p) (*arrays_binding(target))->mapped = true;
-    return p;
+    /* Direct store: invalidation never needs a readback or a staging
+     * allocation. Bytes outside the mapped subrange stay untouched. */
+    b->mapped = true;
+    b->map_offset = (u32)offset;
+    b->map_length = (u32)length;
+    b->map_access = (u8)access;
+    return b->bytes + offset;
+}
+
+void glFlushMappedBufferRange(int target, ptrdiff_t offset, ptrdiff_t length)
+{
+    gl_buffer_t *b = arrays_map_binding(target);
+    if (!b) return;
+    if (!b->mapped || !(b->map_access & GL_MAP_FLUSH_EXPLICIT_BIT))
+        return gl_error(GL_INVALID_OPERATION);
+    if (offset < 0 || length < 0 || (size_t)offset > b->map_length ||
+        (size_t)length > b->map_length - (size_t)offset)
+        return gl_error(GL_INVALID_VALUE);
+    /* Direct writes are already in the store. Clean once at GPU submission
+     * using the actual fetched span, including any later flushed bytes. */
 }
 
 bool glUnmapBuffer(int target)
 {
-    if (!outside()) return false;
-    gl_buffer_t **binding = arrays_binding(target);
-    if (!binding) return false;
-    if (!*binding || !(*binding)->mapped) {
+    gl_buffer_t *b = arrays_map_binding(target);
+    if (!b) return false;
+    if (!b->mapped) {
         gl_error(GL_INVALID_OPERATION);
         return false;
     }
-    (*binding)->mapped = false;
+    b->mapped = false;
     return true;
 }
 

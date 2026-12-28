@@ -58,6 +58,10 @@ void glGetBufferParameteriv(int target, int pname, int *out)
     switch (pname) {
     case GL_BUFFER_SIZE: *out = (int)(*binding)->length; break;
     case GL_BUFFER_USAGE: *out = (*binding)->usage; break;
+    case GL_BUFFER_MAPPED: *out = (*binding)->mapped; break;
+    case GL_BUFFER_ACCESS_FLAGS: *out = (*binding)->mapped ? (*binding)->map_access : 0; break;
+    case GL_BUFFER_MAP_LENGTH: *out = (*binding)->mapped ? (int)(*binding)->map_length : 0; break;
+    case GL_BUFFER_MAP_OFFSET: *out = (*binding)->mapped ? (int)(*binding)->map_offset : 0; break;
     default: gl_error(GL_INVALID_ENUM);
     }
 }

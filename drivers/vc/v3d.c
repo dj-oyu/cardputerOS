@@ -1300,7 +1300,7 @@ static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
 }
 
 /* ---- pass 2: the rendering control list ---------------------------------- */
-static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
+static u32 v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
                           u32 tiles_x, u32 tiles_y, const cz_v3d_batch_t *batch,
                           const cz_v3d_linked_draw_t *linked)
 {
@@ -1359,10 +1359,26 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     if (f->wait_semaphore)
         cl_pkt(cl, PK_WAIT_SEMAPHORE, 0);      /* opt-in only */
 
-    const u32 total = tiles_x * tiles_y;
+    /* A retained draw need only load, execute and store the tiles touched
+     * by the hardware clip window. Binning still uses the full target grid:
+     * the branch offset below must retain its original row pitch. A clear
+     * draw must store even untouched tiles to publish the background. */
+    u32 x0 = 0, y0 = 0, x1 = tiles_x, y1 = tiles_y;
+    if (retain && (batch || linked->clip_w)) {
+        u32 x = batch ? batch->x : linked->clip_x;
+        u32 y = batch ? batch->y : linked->clip_y;
+        u32 w = batch ? batch->w : linked->clip_w;
+        u32 h = batch ? batch->h : linked->clip_h;
+        /* Retained paths are single-sample, with validated nonempty boxes. */
+        x0 = x / V3D_TILE_PX;
+        y0 = y / V3D_TILE_PX;
+        x1 = (x + w + V3D_TILE_PX - 1) / V3D_TILE_PX;
+        y1 = (y + h + V3D_TILE_PX - 1) / V3D_TILE_PX;
+    }
+    const u32 total = (x1 - x0) * (y1 - y0);
     u32 n = 0;
-    for (u32 ty = 0; ty < tiles_y; ty++) {
-        for (u32 tx = 0; tx < tiles_x; tx++, n++) {
+    for (u32 ty = y0; ty < y1; ty++) {
+        for (u32 tx = x0; tx < x1; tx++, n++) {
             if (retain) {
                 /* AG100-R p. 66: loads precede tile coordinates. Read the
                  * previous resolved colour tile before compositing on it. */
@@ -1430,6 +1446,7 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     }
     cl_pkt(cl, PK_NOP, 0);
     cl_pkt(cl, PK_HALT, 0);
+    return total;
 }
 
 /* ---- public API ---------------------------------------------------------- */
@@ -1785,7 +1802,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     v3d_cl_t bcl, rcl;
     v3d_build_bcl(&bcl, f, tiles_x, tiles_y, batch);
     cl_end(&bcl, &g_bcl_left);
-    v3d_build_rcl(&rcl, f, tiles_x, tiles_y, batch, linked);
+    const u32 rendered_tiles = v3d_build_rcl(&rcl, f, tiles_x, tiles_y, batch, linked);
     cl_end(&rcl, &g_rcl_left);
 
     g_stats.irq = false;
@@ -1873,7 +1890,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     g_stats.rcl_words = rcl.pos / 4u;
     g_stats.tiles_x = tiles_x;
     g_stats.tiles_y = tiles_y;
-    g_stats.tile_count = tiles_x * tiles_y;
+    g_stats.tile_count = rendered_tiles;
     g_stats.vertex_count = f->count;
     g_stats.bfc = pass_counter(true);
     g_stats.rfc = pass_counter(false);
@@ -2616,6 +2633,9 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
         ((uintptr_t)d->vertices & 3u) || ((uintptr_t)d->out & 15u) ||
         (d->depth && ((uintptr_t)d->depth_out & 15u)))
         return -CZ_EINVAL;
+    if ((d->clip_x || d->clip_y || d->clip_w || d->clip_h) &&
+        (!d->clip_w || !d->clip_h || (u32)d->clip_x + d->clip_w > d->width ||
+         (u32)d->clip_y + d->clip_h > d->height)) return -CZ_EINVAL;
     if (d->program->attribute_words > 8 ||
         (d->vertex_stride && ((d->vertex_stride & 3u) || d->vertex_stride > 255 ||
                               d->vertex_stride < linked_bytes(d->program)))) return -CZ_EINVAL;
@@ -2638,7 +2658,10 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
         .mode = CZ_V3D_PRIM_TRIANGLES, .count = d->count, .how = CZ_V3D_HOW_FX,
         .vp = {0, 0, d->width, d->height},
         .fx = {.faces = d->faces ? d->faces : 3, .zfunc = !d->depth ? 7 : d->lequal ? 3 : 1,
-               .zwrite = d->depth, .clip = {0, 0, (i16)d->width, (i16)d->height}}
+               .zwrite = d->depth,
+               .clip = {(i16)d->clip_x, (i16)d->clip_y,
+                        (i16)(d->clip_w ? d->clip_w : d->width),
+                        (i16)(d->clip_h ? d->clip_h : d->height)}}
     };
     cz_v3d_frame_t f = {
         .draws = &draw, .num_draws = 1, .w = (int)d->width, .h = (int)d->height,

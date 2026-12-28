@@ -8,11 +8,11 @@ void cz_gl_set_limits(cz_gl_ctx_t *c, size_t bytes, u32 objects)
     c->max_objects = objects;
 }
 
-static bool gl_objects_available(unsigned n)
+static bool gl_objects_available_for(cz_gl_ctx_t *c, unsigned n)
 {
-    cz_gl_ctx_t *c = g_ctx;
     if (c->max_objects == ~0u) return true;
     unsigned live = 0;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(c->markers); ++i) live += !!c->markers[i].name;
     for (int i = 1; i <= ARR_VAOS; i++) live += !!c->arrays.vaos[i];
     for (int i = 0; i < ARR_BUFFERS; i++) live += !!c->arrays.pool[i].name;
     for (int i = 0; i < SG_SHADERS; i++) live += !!c->shader.objects[i];
@@ -22,6 +22,8 @@ static bool gl_objects_available(unsigned n)
     for (int i = 1; i <= FBO_COUNT; i++) live += c->texture.fbos[i];
     return !n || (live <= c->max_objects && n <= c->max_objects - live);
 }
+
+static bool gl_objects_available(unsigned n) { return gl_objects_available_for(g_ctx, n); }
 
 typedef struct { cz_gl_ctx_t *owner; size_t bytes; } gl_charge;
 static void *gl_payload(size_t n, size_t width, bool zero, bool dma)

@@ -79,8 +79,51 @@ static int check_arrays(cz_tty_t *tty)
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
     glBufferData(GL_ARRAY_BUFFER, sizeof(pos), NULL, GL_STREAM_DRAW);
-    void *mapped = glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof(pos), GL_MAP_WRITE_BIT);
+    /* Replace an existing stream without exposing its previous contents. */
+    glBufferData(GL_ARRAY_BUFFER, sizeof(pos), pos, GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(pos), NULL, GL_STREAM_DRAW);
+    u8 bytes[sizeof(pos)];
+    glGetBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(bytes), bytes);
+    for (unsigned i = 0; i < sizeof(bytes); ++i) if (bytes[i]) return 26;
+    const unsigned invalid[] = {GL_MAP_READ_BIT | GL_MAP_INVALIDATE_RANGE_BIT,
+                                GL_MAP_READ_BIT | GL_MAP_INVALIDATE_BUFFER_BIT,
+                                GL_MAP_READ_BIT | GL_MAP_UNSYNCHRONIZED_BIT,
+                                GL_MAP_READ_BIT | GL_MAP_FLUSH_EXPLICIT_BIT,
+                                GL_MAP_INVALIDATE_BUFFER_BIT};
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(invalid); ++i)
+        if (glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, invalid[i]) ||
+            glGetError() != GL_INVALID_OPERATION) return 27;
+    if (glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_MAP_WRITE_BIT | 0x8000) ||
+        glGetError() != GL_INVALID_VALUE) return 28;
+    const int flags = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT |
+                      GL_MAP_FLUSH_EXPLICIT_BIT | GL_MAP_UNSYNCHRONIZED_BIT;
+    u8 *part = glMapBufferRange(GL_ARRAY_BUFFER, 8, 12, flags);
+    if (!part) return 29;
+    const int props[] = {GL_BUFFER_MAPPED, GL_BUFFER_MAP_OFFSET, GL_BUFFER_MAP_LENGTH,
+                         GL_BUFFER_ACCESS_FLAGS};
+    const int values[] = {1,8,12,flags};
+    int value;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(props); ++i) {
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, props[i], &value);
+        if (value != values[i]) return 30;
+    }
+    memset(part, 0x3c, 12);
+    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 4, 9);
+    if (glGetError() != GL_INVALID_VALUE) return 31;
+    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, 12);
+    if (!glUnmapBuffer(GL_ARRAY_BUFFER) || glGetError()) return 32;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(props); ++i) {
+        glGetBufferParameteriv(GL_ARRAY_BUFFER, props[i], &value);
+        if (value) return 33;
+    }
+    glGetBufferSubData(GL_ARRAY_BUFFER, 0, sizeof(bytes), bytes);
+    for (unsigned i = 0; i < sizeof(bytes); ++i)
+        if (bytes[i] != (i >= 8 && i < 20 ? 0x3c : 0)) return 34;
+    void *mapped = glMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof(pos),
+                                    GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
     if (!mapped) return 14;
+    glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, 4);
+    if (glGetError() != GL_INVALID_OPERATION) return 35;
     memcpy(mapped, pos, sizeof(pos));
     if (glMapBufferRange(GL_ARRAY_BUFFER, 0, 4, GL_MAP_READ_BIT) ||
         glGetError() != GL_INVALID_OPERATION) return 15;

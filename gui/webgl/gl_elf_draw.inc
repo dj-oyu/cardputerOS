@@ -10,7 +10,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     sg_binary *b = sg_current();
     if (!b || !b->linked_sources || b->unsupported || indices || c->mode != GL_TRIANGLES ||
         !count || count % 3 || count > 65535 || c->failure || c->nverts || c->rgba_default ||
-        c->texture.framebuffer || c->msaa4 || c->blend || c->scissor || c->stencil ||
+        c->texture.framebuffer || c->msaa4 || c->blend || c->stencil ||
         c->depth_test || c->offset || write_bits(c) != 65535 || c->range[0] != 0 ||
         c->range[1] != 1 || c->viewport[0] || c->viewport[1] ||
         c->viewport[2] != c->w || c->viewport[3] != c->h || (c->w & 7) ||
@@ -31,6 +31,16 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         .width = c->w, .height = c->h, .out = c->out, .clear = c->background,
         .faces = faces, .retain = !c->solid
     };
+    if (c->scissor && !cz_v3d_linked_scissor(&d, c->box)) return true;
+    /* A validated shared store stays live until a state/map barrier.
+     * A fence can submit this draw on the context worker, while an
+     * ordinary end_frame drains it inline. Recheck the span on replay. */
+    if (!c->draining) {
+        c->batch_first = first;
+        c->batch_count = count;
+        c->batch_calls = 1;
+        return true;
+    }
     submitting = c;
     int rc = cz__gl_elf_submit(&b->handle, b->linked_sources, &d);
     submitting = NULL;

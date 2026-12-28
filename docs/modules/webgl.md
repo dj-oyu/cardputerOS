@@ -80,7 +80,7 @@ cannot pass in machine code through the GL API.
 A full-viewport triangle or point draw on the RGB565 or RGBA8 default
 target can take this path. The driver honours triangle face culling.
 Consecutive draws can reload colour when depth testing is off. The path
-requires normal depth range, no scissor, offset, MSAA, blend or stencil,
+requires normal depth range, no polygon offset, MSAA, blend or stencil,
 and writes to all active colour channels. On VC4, linear RGBA8 uses format
 1 in tile rendering mode configuration and format 0 in a general tile load
 (AG100-R, pp. 67 and 71). The device test draws two triangles in separate
@@ -153,8 +153,14 @@ paths share animation, silhouette tests, lighting and steam. A single
 interleaved VBO holds XYZ and RGB in six floats (24 bytes). The native
 vertex shader reads just those six words. The cat invalidates GL_DEPTH
 after drawing so the pending draw can skip the depth store and conversion. Workers write disjoint ranges
-between synchronous `glMapBufferRange` and `glUnmapBuffer` calls. Supported
-access bits are READ and WRITE. Do not draw, call buffer subdata or dispatch
+between `glMapBufferRange` and `glUnmapBuffer` calls. Write-only mappings
+accept INVALIDATE_RANGE, INVALIDATE_BUFFER and UNSYNCHRONIZED hints.
+The direct mapping preserves pending store lifetime barriers and needs
+no staging copy. FLUSH_EXPLICIT requires write access. Flush offsets are
+relative to the mapping. The GPU submission cleans the fetched span once.
+The mapping state, flags, offset and length are queryable. Idle kernel
+STREAM_DRAW vertex stores are cache-line aligned and may be reused on
+same-size replacement. Do not draw, call buffer subdata or dispatch
 compute on mapped buffers. Reallocation invalidates the mapping. Direct
 triangle VBOs can submit up to 65535 vertices without expanding the CPU
 queue. Gathered streams retain the original queue limit.
@@ -461,3 +467,27 @@ scaling, flips and destination scissoring. Compatible RGB565 spans copy
 directly on the CPU. Depth, stencil, multisample and same-image blits
 are unsupported. A blit replaces colour, so colour-key overlays still
 use the existing compositor. No GL call implicitly presents to the LCD.
+
+### Synchronization and scissored passes
+
+`glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)` inserts a marker within
+the current programmable context. Pending commands can run on a temporary
+worker while the caller prepares unrelated CPU work. A frame acquired with
+cz_gl_begin_frame_wait still needs cz_gl_end_frame. Markers do not present
+or schedule an LCD transfer. The original frame submission API remains
+available.
+
+Use glClientWaitSync with timeout zero for a nonblocking check, or a
+nanosecond timeout for an event-driven wait (rounded up to microseconds).
+The worker starts at insertion. Subsequent commands on the same stream
+are ordered, so glWaitSync only validates that dependency. Handles belong
+to one context. It supports 16 live markers subject to its object limit.
+Query with glIsSync and glGetSynciv, and release with glDeleteSync.
+Deleting a marker does not cancel its draw.
+
+For eligible linked draws the lower-left GL scissor box is clipped to
+the target and converted to top-down V3D coordinates. Empty boxes submit
+no triangles. When preserving colour, only intersecting tiles are loaded
+and stored. A pass that also clears the background writes the entire
+target. The grid dimensions stay fixed while tile_count reports the
+number of rendered tiles.

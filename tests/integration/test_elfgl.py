@@ -31,5 +31,5 @@ def elfgl(ctx):
             check("elfgl " + expected + " error=0" in output, f"{permission}: {output[-1000:]}")
             check(("elfgl stream CPU" in output) == (permission == "gpu"), output[-1000:])
             check(g.wait("ui: app launcher started", 5, start=start), "launcher did not return")
-    return ("GPU denial and revocation, mapped VBO, scissor, clear, invalidate, split framebuffer blit, "
+    return ("GPU denial and revocation, mapped VBO, explicit flush, GLsync, retained scissor, clear, invalidate, split framebuffer blit, "
             "SSBO, textured VBO, ivec and mat2 uniforms, pixel readback and fence twice")

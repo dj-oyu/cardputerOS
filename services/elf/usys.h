@@ -129,6 +129,7 @@ typedef struct {
     u64 vertices, out;               /* distinct gpu_mem regions */
     u64 vu, fu;                      /* GPU_LINK_VALUES scalar words each */
     u32 handle, stride, count, w, h, clear, faces, retain;
+    u16 clip_x, clip_y, clip_w, clip_h; /* top-down, four zeros for full surface */
     cz_v3d_stats_t stats;            /* out */
 } us_gpu_linked_t;
 /* Longest single wait of the calls that cannot be cut short; libcz goes on until its own time is up. */

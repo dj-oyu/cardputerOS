@@ -4,6 +4,10 @@
 
 #define GL_BUFFER_SIZE                                    0x8764
 #define GL_BUFFER_USAGE                                   0x8765
+#define GL_BUFFER_MAPPED                                  0x88BC
+#define GL_BUFFER_ACCESS_FLAGS                            0x911F
+#define GL_BUFFER_MAP_LENGTH                              0x9120
+#define GL_BUFFER_MAP_OFFSET                              0x9121
 #define GL_VERTEX_ATTRIB_ARRAY_ENABLED                    0x8622
 #define GL_VERTEX_ATTRIB_ARRAY_SIZE                       0x8623
 #define GL_VERTEX_ATTRIB_ARRAY_STRIDE                     0x8624

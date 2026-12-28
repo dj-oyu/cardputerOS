@@ -47,7 +47,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
 #endif
     bool points = c->mode == GL_POINTS;
     if (!b || c->emulated || (!points && !b->native) || c->reference || c->failure || c->nverts ||
-        (c->rgba_default && !c->mask[3]) || c->texture.framebuffer || c->msaa4 || c->blend || c->scissor || c->stencil ||
+        (c->rgba_default && !c->mask[3]) || c->texture.framebuffer || c->msaa4 || c->blend || c->stencil ||
         (!c->solid && (c->depth_test || (c->w & 7))) || c->offset || write_bits(c) != 65535 || c->range[0] != 0 ||
         c->range[1] != 1 || c->viewport[0] || c->viewport[1] || c->viewport[2] != c->w ||
         c->viewport[3] != c->h || (points ? count > c->vert_max / 6 : count % 3 || count > 65535u) ||
@@ -130,7 +130,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         if (points) count *= 6;
         stream = packed;
     }
-    if (!c->force_qpu && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
+    if (!c->force_qpu && !c->scissor && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
         !c->rgba_default && !c->cull_back && native_solid_rect(c, b, stream)) {
         c->submitted += 2;
         damage_stream(c, b, stream, count, vertex_stride);
@@ -147,6 +147,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         .rgba=c->rgba_default, .clear_rgba=c->clear_rgba,
         .texture_count=textures, .faces=faces, .retain=!c->solid
     };
+    if (c->scissor && !cz_v3d_linked_scissor(&d, c->box)) return true;
     submitting = c;
     int rc = cz_v3d_submit_linked(&d);
     submitting = NULL;

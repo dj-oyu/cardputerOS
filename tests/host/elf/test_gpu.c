@@ -134,6 +134,8 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     CHECK(!d->texture && !d->texture_count && !d->depth && !d->depth_out && !d->rgba);
     CHECK(d->vertex_uniforms[GPU_LINK_VALUES - 1] == 11 && d->fragment_uniforms[0] == 42);
     CHECK(locked == 1);
+    if (linked_submits == 1)
+        CHECK(d->clip_x == 7 && d->clip_y == 3 && d->clip_w == 57 && d->clip_h == 59);
     linked_submits++;
     return linked_error;
 }
@@ -229,13 +231,28 @@ static void test_linked(void)
     REJECT(clear, 65536);
     REJECT(faces, 4);
     REJECT(retain, 2);
+    REJECT(clip_x, 1);
+    REJECT(clip_h, 1);
+    REJECT(clip_w, 1);
+    us_gpu_linked_t over = ok;
+    over.clip_w = over.clip_h = 1;
+    over.clip_x = 64;
+    CHECK(submit_linked_request(over) == -CZ_EINVAL);
+    over.clip_x = 0;
+    over.clip_y = 62;
+    CHECK(submit_linked_request(over) == -CZ_EINVAL);
 #undef REJECT
     us_gpu_linked_t alias = ok;
     alias.w = alias.h = 16;
     alias.out = data;
     CHECK(submit_linked_request(alias) < 0);
     CHECK(CALL(gpu_link, VA(8300), VA(8190)) < 0);
-    CHECK(submit_linked_request(ok) == 0 && linked_submits == 2);
+    us_gpu_linked_t clipped = ok;
+    clipped.clip_x = 7;
+    clipped.clip_y = 3;
+    clipped.clip_w = 57;
+    clipped.clip_h = 59;
+    CHECK(submit_linked_request(clipped) == 0 && linked_submits == 2);
     i64 replacement = CALL(gpu_link, VA(8190), VA(8300));
     CHECK(replacement > 0 && replacement != id);
     CHECK(submit_linked_request(ok) < 0);

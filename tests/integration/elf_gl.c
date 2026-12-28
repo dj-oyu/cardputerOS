@@ -127,8 +127,28 @@ static int check_surfaces(cz_gl_ctx_t *ctx)
     return 0;
 }
 
+/* A fence must not end a frame or wait in a zero-time query. */
+static int check_marker(void)
+{
+    GLsync s = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (!s || !glIsSync(s)) return 38;
+    GLenum status = glClientWaitSync(s, 0, 0);
+    if (status != GL_ALREADY_SIGNALED && status != GL_TIMEOUT_EXPIRED) return 39;
+    glWaitSync(s, 0, GL_TIMEOUT_IGNORED);
+    status = glClientWaitSync(s, GL_SYNC_FLUSH_COMMANDS_BIT, 3000000000ull);
+    if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED) return 40;
+    GLint value = 0;
+    GLsizei n = 0;
+    glGetSynciv(s, GL_SYNC_STATUS, 1, &n, &value);
+    if (n != 1 || value != GL_SIGNALED || glGetError()) return 41;
+    if (glClientWaitSync(s, 2, 0) != GL_WAIT_FAILED || glGetError() != GL_INVALID_VALUE) return 42;
+    glDeleteSync(s);
+    if (glIsSync(s) || glGetError()) return 43;
+    return 0;
+}
+
 /* A streamed position/colour VBO, as used by Maps. Start from a nonzero
- * record, reuse the mapping on another frame, then force CPU scissoring. */
+ * record, reuse the mapping on another frame, then scissor the draw. */
 static int check_stream(cz_gl_ctx_t *ctx)
 {
     typedef struct { float x, y, r, g, b; } vertex_t;
@@ -193,6 +213,48 @@ static int check_stream(cz_gl_ctx_t *ctx)
      * to fetch from the next page or silently skip range validation. */
     glDrawArrays(GL_TRIANGLES, 4, 3);
     if (glGetError() != GL_INVALID_OPERATION) return 28;
+    /* Clear all six tiles, then retain the previous result and replace
+     * a small, off-centre rectangle within just one 64x64 tile. */
+    if (cz_gl_resize(ctx, 160, 128)) return 44;
+    glViewport(0, 0, 160, 128);
+    glUniform2f(scale, 1, 1);
+    for (int pass = 0; pass < 2; ++pass) {
+        const int xy[6][2] = {{-1,-1},{1,-1},{1,1},{-1,-1},{1,1},{-1,1}};
+        unsigned flags = GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT | GL_MAP_FLUSH_EXPLICIT_BIT;
+        vertex_t *v = glMapBufferRange(GL_ARRAY_BUFFER, 0, 6*sizeof(*v), flags);
+        if (!v) return 45;
+        for (int i = 0; i < 6; i++)
+            v[i] = (vertex_t){xy[i][0], xy[i][1], !pass, pass, 0};
+        glFlushMappedBufferRange(GL_ARRAY_BUFFER, 0, 6*sizeof(*v));
+        if (!glUnmapBuffer(GL_ARRAY_BUFFER)) return 46;
+        if (cz_gl_begin_frame_wait(ctx, 1000)) return 47;
+        if (!pass) {
+            glClear(GL_COLOR_BUFFER_BIT);
+            int rc = check_marker();
+            if (rc) return rc;
+        } else {
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(70, 7, 19, 27);
+        }
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        int rc = check_marker();
+        if (rc) return rc;
+        if (cz_gl_end_frame(ctx, NULL) != 2 || glGetError()) return 48;
+        if (!cz_is_emulated()) {
+            cz_v3d_stats_t st;
+            if (!cz_v3d_last_stats(&st) || st.tile_count != (pass ? 1u : 6u)) return 49;
+        }
+        const u16 *out = cz_gl_output(ctx);
+        if (!out) return 50;
+        for (int y = 0; y < 128; ++y)
+            for (int x = 0; x < 160; ++x) {
+                bool green = pass && x >= 70 && x < 89 && y >= 7 && y < 34;
+                if (out[(127-y)*160+x] != (green ? 0x07e0 : 0xf800)) return 51;
+            }
+    }
+    glDisable(GL_SCISSOR_TEST);
+    if (cz_gl_resize(ctx, 64, 64)) return 52;
+    glViewport(0, 0, 64, 64);
     int stage = check_surfaces(ctx);
     if (stage) return stage;
     glDisableVertexAttribArray(0);

@@ -319,3 +319,9 @@ Related work: [experiment plan](V3D_LAB_PLAN.md), [V3D Lab](modules/v3d-lab.md),
 - [x] glBlitFramebuffer with separate READ and DRAW bindings for single-sample colour copies. Depth, stencil, MSAA and same-image copies remain open.
 - [x] Coalesce full glClear calls and defer default RGB565 colour independently of depth and stencil.
 - [x] glInvalidateFramebuffer can elide dead queued draws and avoid retained colour loads on the default target. User FBO discard remains a hint.
+
+### Streaming, synchronization and clip windows
+
+- [x] glMapBufferRange streaming hints, glFlushMappedBufferRange and mapping queries.
+- [x] glFenceSync, glClientWaitSync, glWaitSync, glGetSynciv, glIsSync and glDeleteSync for programmable contexts.
+- [x] glScissor on eligible linked V3D draws, skipping unrelated tiles on retained colour passes.

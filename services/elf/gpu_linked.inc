@@ -79,6 +79,10 @@ static i64 linked_draw(uproc_t *p, u64 va)
         u.w > CZ_LCD_WIDTH || u.h > CZ_LCD_HEIGHT || (u.w & 7) ||
         u.clear > 65535 || u.faces > 3 || u.retain > 1)
         return -CZ_EINVAL;
+    if ((u.clip_x || u.clip_y || u.clip_w || u.clip_h) &&
+        (!u.clip_w || !u.clip_h || (u32)u.clip_x + u.clip_w > u.w ||
+         (u32)u.clip_y + u.clip_h > u.h))
+        return -CZ_EINVAL;
     size_t span = (size_t)(u.count - 1) * u.stride + bytes;
     const region_t *in = shared_region(p, u.vertices, span, GPU_MEM_STREAM);
     const region_t *out = picture_region(p, u.out, u.w, u.h, GPU_MEM_SURFACE);
@@ -94,6 +98,7 @@ static i64 linked_draw(uproc_t *p, u64 va)
         .vertices = (const float *)(const void *)(in->mem + (u.vertices - in->va)),
         .out = (u16 *)(void *)(out->mem + (u.out - out->va)),
         .count = u.count, .vertex_stride = u.stride, .width = u.w, .height = u.h,
+        .clip_x = u.clip_x, .clip_y = u.clip_y, .clip_w = u.clip_w, .clip_h = u.clip_h,
         .clear = (u16)u.clear, .faces = (u8)u.faces, .retain = u.retain != 0
     };
     /* The driver cleans the consumed vertex span and performs both

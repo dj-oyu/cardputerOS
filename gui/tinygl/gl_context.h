@@ -17,6 +17,10 @@ typedef struct {
     cz_v3d_nv_vertex_t v;
     float alpha, u, t;
 } screen_vertex;
+typedef struct {
+    GLsync name;
+    bool pending, failed;
+} gl_marker_t;
 #endif
 
 struct cz_gl_ctx {
@@ -112,6 +116,8 @@ struct cz_gl_ctx {
     gl_arrays_t arrays;
     gl_texture_t texture;
     gl_shader_t shader;
+    gl_marker_t markers[16];
+    bool sync_worker, sync_keep_frame;
 #endif
 };
 

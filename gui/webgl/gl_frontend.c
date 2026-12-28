@@ -360,6 +360,7 @@ static void flush_stream(cz_gl_ctx_t *c)
 #undef cz_dma_free
 
 #include "gl_frame.inc"
+#include "gl_sync.inc"
 
 static void free_output(cz_gl_ctx_t *c)
 {
@@ -545,7 +546,8 @@ void cz_gl_destroy(cz_gl_ctx_t *c)
 {
     if (!c)
         return;
-    if (c->binding && c->binding != cz_thread_self()) return;
+    if ((c->binding && c->binding != cz_thread_self()) ||
+        (c->worker && render_owner != cz_thread_self())) return;
     if (c->worker) cz_wait_event(&frame_events, !c->worker, -1);
     if (frame_owner == c) frame_owner = NULL;
     cz_gl_ctx_t **link = &contexts;
@@ -575,7 +577,7 @@ void cz_gl_bind(cz_gl_ctx_t *ctx)
     if (!ctx) return;
     cz_thread_t *self = cz_thread_self();
     if ((ctx->binding && ctx->binding != self) ||
-        (ctx->worker && ctx->fence_owner != self)) return;
+        (ctx->worker && render_owner != self)) return;
     if (ctx->worker) cz_wait_event(&frame_events, !ctx->worker, -1);
     for (cz_gl_ctx_t *c = contexts; c; c = c->next)
         if (c->binding == self) c->binding = NULL;

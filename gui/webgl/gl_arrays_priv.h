@@ -9,8 +9,10 @@ typedef struct {
     u8 *bytes;
     u8 *guarded_base;
     bool quarantined, bound, deleted, mapped, shared;
+    u8 map_access;
     int usage;
     unsigned vao_refs;
+    u32 map_offset, map_length; /* bounded by GL_PAYLOAD_LIMIT */
     size_t length;
 } gl_buffer_t;
 

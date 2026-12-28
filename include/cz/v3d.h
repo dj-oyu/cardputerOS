@@ -206,7 +206,7 @@ typedef struct {
 typedef struct {
     u32 bcl_words;
     u32 rcl_words;
-    u32 tiles_x, tiles_y, tile_count;
+    u32 tiles_x, tiles_y, tile_count; /* full bin grid, actual rendered tile count */
     u32 vertex_count;        /* NV vertices submitted                    */
     u32 bfc, rfc;            /* frame counters after each pass           */
     u32 errstat;             /* V3D_ERRSTAT read back                   */

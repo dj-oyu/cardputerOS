@@ -1329,6 +1329,48 @@ static void test_linked_draw(void)
               pk[at + 1].code == 115 && pk[at + 2].code == 17 && pk[at + 3].code == 25,
               "reload RGB565 before coordinates, branch and EOF");
     }
+    /* A scissor on tile (1,1) must not renumber the branch or change
+     * the viewport. The last rendered tile, not the grid corner, ends it. */
+    static _Alignas(64) u16 clipped[192*128];
+    cz_v3d_linked_draw_t sub = d;
+    sub.out = clipped;
+    sub.width = 192;
+    sub.height = 128;
+    CHECK(!cz_v3d_linked_scissor(&sub, (int[]){2, 4, 0, 80}), "empty clip");
+    CHECK(!cz_v3d_linked_scissor(&sub, (int[]){192, 4, 0x7fffffff, 8}), "outside clip");
+    CHECK(cz_v3d_linked_scissor(&sub, (int[]){-5, 8, 0x7fffffff, 0x7fffffff}) &&
+          !sub.clip_x && !sub.clip_y && sub.clip_w == 192 && sub.clip_h == 120,
+          "large GL box clipped before narrowing");
+    CHECK(cz_v3d_linked_scissor(&sub, (int[]){68, 5, 60, 53}) &&
+          !cz_v3d_submit_linked(&sub), "submit retained clip");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 112, 0);
+    u32 base = at >= 0 ? rd_u32(cl, pk[at].off + 1) : 0;
+    at = find_pkt(pk, count, 102, find_pkt(pk, count, 102, 0) + 1);
+    CHECK(at >= 0 && rd_u16(cl, pk[at].off + 1) == 68 && rd_u16(cl, pk[at].off + 3) == 70 &&
+          rd_u16(cl, pk[at].off + 5) == 60 && rd_u16(cl, pk[at].off + 7) == 53,
+          "GL bottom-left to VC4 top-left clip");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 29, 0);
+    CHECK(at >= 0 && at + 3 < count && pk[at+1].code == 115 && pk[at+2].code == 17 &&
+          pk[at+3].code == 25 && cl[pk[at+1].off+1] == 1 && cl[pk[at+1].off+2] == 1 &&
+          rd_u32(cl, pk[at+2].off+1) == base + 4*32 && find_pkt(pk, count, 29, at+1) < 0,
+          "load only one retained tile, full grid pitch and EOF");
+    cz_v3d_stats_t stats;
+    CHECK(cz_v3d_last_stats(&stats) && stats.tiles_x == 3 && stats.tiles_y == 2 &&
+          stats.tile_count == 1, "count rendered tiles separately");
+    sub.clip_w++;
+    CHECK(!cz_v3d_submit_linked(&sub) && cz_v3d_last_stats(&stats) && stats.tile_count == 2,
+          "one pixel into next tile");
+    sub.retain = false;
+    CHECK(!cz_v3d_submit_linked(&sub) && cz_v3d_last_stats(&stats) && stats.tile_count == 6,
+          "full clear still issued for scissored draw");
+    sub.clip_w = 0;
+    CHECK(cz_v3d_submit_linked(&sub) == -CZ_EINVAL, "reject empty hardware clip");
+    sub.clip_w = 0xffff;
+    CHECK(cz_v3d_submit_linked(&sub) == -CZ_EINVAL, "reject clip exceeding image");
     _Alignas(64) u16 rgba[64*32*2];
     d.out = rgba;
     d.rgba = true;

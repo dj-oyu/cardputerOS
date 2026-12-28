@@ -18,6 +18,8 @@ typedef double GLdouble, GLclampd;
 typedef char GLchar;
 typedef void GLvoid;
 typedef ptrdiff_t GLintptr, GLsizeiptr;
+typedef u64 GLuint64;
+typedef struct __GLsync *GLsync;
 
 /* ---- GL tokens ----------------------------------------------------------- */
 #define GL_MODELVIEW                      0x1700
@@ -223,6 +225,29 @@ typedef u64 cz_gl_fence_t;
 cz_gl_fence_t cz_gl_submit(cz_gl_ctx_t *ctx); /* zero on failure */
 int cz_gl_fence_wait(cz_gl_fence_t fence, int timeout_ms);
 int cz_gl_context_lost(cz_gl_ctx_t *ctx);
+
+/* Programmable context markers. Timeouts are nanoseconds, rounded up to
+ * the scheduler clock. A zero-time client wait never blocks. */
+#define GL_OBJECT_TYPE                       0x9112
+#define GL_SYNC_CONDITION                    0x9113
+#define GL_SYNC_STATUS                       0x9114
+#define GL_SYNC_FLAGS                        0x9115
+#define GL_SYNC_FENCE                        0x9116
+#define GL_SYNC_GPU_COMMANDS_COMPLETE        0x9117
+#define GL_UNSIGNALED                        0x9118
+#define GL_SIGNALED                          0x9119
+#define GL_ALREADY_SIGNALED                  0x911A
+#define GL_TIMEOUT_EXPIRED                   0x911B
+#define GL_CONDITION_SATISFIED               0x911C
+#define GL_WAIT_FAILED                       0x911D
+#define GL_SYNC_FLUSH_COMMANDS_BIT           0x00000001u
+#define GL_TIMEOUT_IGNORED                   (~(GLuint64)0)
+GLsync glFenceSync(GLenum condition, GLbitfield flags);
+GLenum glClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout);
+void glWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout);
+GLboolean glIsSync(GLsync sync);
+void glDeleteSync(GLsync sync);
+void glGetSynciv(GLsync sync, GLenum pname, GLsizei count, GLsizei *length, GLint *values);
 /* Web bindings must still validate host-side upload/readback spans. */
 void cz_gl_buffers_only(cz_gl_ctx_t *ctx);
 
