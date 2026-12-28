@@ -337,6 +337,31 @@ static void emit(qc_t *q, qpu_asm_t *a, bool conditional)
     qa_raw(a, v3d_qpu_sb_unlock(), -1, -1, false);
 }
 
+/* Use the same dual-issue scheduler as fullscreen programs for straight-line
+ * arithmetic. It pairs independent operations without changing FP order.
+ * Keep TMU FIFO traffic, discard and control flow on their existing path.
+ * The scheduler can grow a program and has no capacity argument, so never
+ * schedule directly into the smaller linked-stage buffer. */
+static u32 pack_arithmetic(const sl_ins_t *ins, u32 n, u64 *code, u32 words)
+{
+    bool mul = false;
+    for (u32 i = 0; i < n; ++i) {
+        if (edge(&ins[i]) || ins[i].op == SL_TEX) return words;
+        if (ins[i].op == SL_FMUL) mul = true;
+    }
+    if (!mul || words > V3D_QS_MAX_WORDS) return words;
+    u64 *scratch = cz_malloc(V3D_QS_MAX_WORDS * sizeof(*scratch));
+    if (!scratch) return words;
+    memcpy(scratch, code, words * sizeof(*code));
+    u32 packed = cz_v3d_pack(scratch, words);
+    if (packed && packed < words) {
+        memcpy(code, scratch, packed * sizeof(*code));
+        words = packed;
+    }
+    cz_free(scratch);
+    return words;
+}
+
 /* Linked stage programs already have their per-draw inputs in FIFO order.
  * Keep the allocator, flag analysis and instruction emitter shared with
  * fullscreen shaders. No screen-space hoisting or synthetic inputs. */
@@ -354,7 +379,8 @@ u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional
     }
     cz_free(q.v);
     cz_free(q.f);
-    return a.n <= cap ? a.n : 0;
+    if (!a.n || a.n > cap) return 0;
+    return conditional ? a.n : pack_arithmetic(ins, n, code, a.n);
 }
 
 /* p->ins as instructions with room for `cap` words: the words, or 0 without registers enough. */

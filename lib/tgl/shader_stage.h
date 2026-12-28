@@ -8,10 +8,13 @@ typedef struct {
     u32 type;                  /* GL enum */
     u32 offset;                /* scalar slot, or texture index for sampler2D */
     u32 count;                 /* number of elements, one for a scalar/vector/matrix */
+    bool is_array;             /* distinguish x[1] from x at link and reflection */
 } sl_field_t;
 
 typedef struct {
-    bool vertex;
+    bool vertex, point_coord;
+    i32 point_size;             /* vertex operand, defaults to 1.0 */
+    u32 cube_mask;             /* sampler indices that require cube binding */
     u32 nattr, nvary, nuniform, nsampler, attr_slots, vary_slots;
     sl_field_t attr[8], vary[16], uniform[32];
     /* Operand IDs in p->raw. Negative means constant p->k[~id]. */
@@ -19,6 +22,8 @@ typedef struct {
     i32 outputs[32];           /* vertex output indexed by vary[].offset */
     i32 discard;               /* nonzero skips all per-fragment updates */
 } sl_stage_t;
+
+enum { SL_POINT_COORD = 4 + 32 }; /* follows the packed varying slots */
 
 /* Set stage->vertex first. For SL_VARY, a=0..3 is gl_FragCoord.xyzw,
  * a=4+offset is a vertex attribute or a fragment varying. Each shader has

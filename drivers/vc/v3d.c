@@ -169,6 +169,14 @@ static cz_v3d_info_t g_info;
 static bool g_inited;
 static cz_v3d_stats_t g_stats;
 static bool g_have_stats;
+static cz_v3d_wait_stats_t g_waits, g_pending_waits;
+
+bool cz_v3d_last_waits(cz_v3d_wait_stats_t *out)
+{
+    if (!out || !g_waits.bin.attempted) return false;
+    *out = g_waits;
+    return true;
+}
 static const char *g_last_stage;
 
 static u8  *g_bcl;        /* binning control list buffer                    */
@@ -276,6 +284,17 @@ static u32  g_irq_misses;
 static cz_sem_t g_pass_sem[2];
 static volatile u64 g_pass_done_us[2];
 static volatile u32 g_irq_count;
+/* Only used under g_mx by the bounded irqprobe. A single source is armed
+ * immediately before a pass and disabled in its interrupt handler. */
+#ifdef CZ_V3D_IRQ_PROBE
+static volatile u32 probe_source;
+#else
+#define probe_source 0u
+#endif
+static bool irq_for_pass(bool binning)
+{
+    return g_irq_on || probe_source == (binning ? INT_FLDONE : INT_FRDONE);
+}
 #endif
 
 /* ---- MMIO: real hardware, or the host suite's register model ------------- */
@@ -534,6 +553,9 @@ static int prepare_lab_shaders(void)
 static u64 *batch_code;
 static u32 *batch_atlas;
 static u64 batch_serial;
+static unsigned linked_offset[SL_NATIVE_TEXTURES];
+static u64 linked_serial[SL_NATIVE_TEXTURES];
+static unsigned linked_size[SL_NATIVE_TEXTURES];
 
 static void v3d_fill_shader_record(const cz_v3d_frame_t *f, const cz_v3d_batch_t *batch)
 {
@@ -757,10 +779,15 @@ static int linked_stage(const cz_v3d_linked_draw_t *d, const sl_native_code_t *s
             fifo[i] = v3d_f32_bits((float)d->width);
         else if (src == SL_NATIVE_HEIGHT)
             fifo[i] = v3d_f32_bits((float)d->height);
-        else if (fragment && src == SL_NATIVE_TEX0 && d->texture &&
-                 i + 1 < s->count && s->input[i + 1] == SL_NATIVE_TEX1) {
-            const cz_v3d_batch_t *t = d->texture;
-            fifo[i] = V3D_BUS(batch_atlas);
+        else if (!fragment && (src == SL_NATIVE_INV_W || src == SL_NATIVE_INV_H))
+            fifo[i] = v3d_f32_bits(1.f / (src == SL_NATIVE_INV_W ? d->width : d->height));
+        else if (fragment && src >= SL_NATIVE_TEX0 && src < SL_NATIVE_INV_W &&
+                 !((src - SL_NATIVE_TEX0) & 1u) && d->texture &&
+                 i + 1 < s->count && s->input[i + 1] == src + 1) {
+            unsigned index = (src - SL_NATIVE_TEX0) / 2;
+            if (index >= (d->texture_count ? d->texture_count : 1)) return -CZ_EINVAL;
+            const cz_v3d_batch_t *t = d->texture + index;
+            fifo[i] = V3D_BUS(batch_atlas + linked_offset[index] / sizeof(u32));
             fifo[++i] = (t->height << 20) | (t->width << 8) | t->mode;
         } else {
             return -CZ_EINVAL;
@@ -837,8 +864,12 @@ static bool pass_finished(bool binning, u32 before)
 static void v3d_isr(int irq, void *arg)
 {
     (void)irq; (void)arg;
-    const u32 st = v3d_rd(R_INTCTL) & (INT_FLDONE | INT_FRDONE);
+    const u32 one = probe_source;
+    const u32 st = v3d_rd(R_INTCTL) & (one ? one : (INT_FLDONE | INT_FRDONE));
+    if (!st) return;
+    if (one) v3d_wr(R_INTDIS, one);
     v3d_wr(R_INTCTL, st);
+    v3d_dsb();
     const u64 now = cz_time_us();
     g_irq_count++;
     if (st & INT_FLDONE) {
@@ -856,12 +887,16 @@ static void v3d_isr(int irq, void *arg)
 static void v3d_arm_pass(bool binning)
 {
 #ifndef CZ_V3D_HOST_TEST
-    if (!g_irq_on)
+    if (!irq_for_pass(binning))
         return;
     cz_sem_t *s = &g_pass_sem[binning ? 0 : 1];
     v3d_wr(R_INTCTL, binning ? INT_FLDONE : INT_FRDONE);
     v3d_dsb();
     while (cz_sem_wait(s, 0) == 0) {
+    }
+    if (probe_source) {
+        v3d_wr(R_INTENA, probe_source);
+        v3d_dsb();
     }
 #else
     (void)binning;
@@ -936,11 +971,13 @@ u64 cz_v3d_busy_us(void)
 }
 
 /* Waits for one pass; *pass_us gets the time from t_start to its completion. */
-static int v3d_wait_end(bool binning, u32 before, u64 t_start, u32 *pass_us)
+static int v3d_wait_end(bool binning, u32 before, u64 t_start, u32 *pass_us,
+                        cz_v3d_pass_wait_t *wait)
 {
     const u64 dl = cz_time_ms() + V3D_WAIT_MS;
 #ifndef CZ_V3D_HOST_TEST
-    if (g_irq_on) {
+    if (irq_for_pass(binning)) {
+        wait->irq_wait = true;
         const int k = binning ? 0 : 1;
         while (cz_time_ms() < dl) {
             if (!v3d_bin_keep_going(binning))
@@ -983,6 +1020,8 @@ static int v3d_wait_end(bool binning, u32 before, u64 t_start, u32 *pass_us)
     const u32 first = guess - guess / 8u;
     bool slept = false;
     if (first > 20u) {
+        wait->predicted_sleep_us = wait->requested_us = first;
+        ++wait->sleeps;
         cz_sleep_us(first);
         slept = true;
     }
@@ -990,6 +1029,8 @@ static int v3d_wait_end(bool binning, u32 before, u64 t_start, u32 *pass_us)
         const u64 el = cz_time_us() - t_start;
         if (!v3d_bin_keep_going(binning))
             break;
+        if (first_look) wait->first_check_us = (u32)el;
+        ++wait->checks;
         if (pass_counter(binning) != before || (el > 200u && pass_finished(binning, before))) {
             *pass_us = (u32)(cz_time_us() - t_start);
             *pred = (slept && first_look) ? 0u : *pass_us;
@@ -997,7 +1038,10 @@ static int v3d_wait_end(bool binning, u32 before, u64 t_start, u32 *pass_us)
             return 0;
         }
         u64 step = el / 32u;
-        cz_sleep_us(step < 10u ? 10u : step > 500u ? 500u : step);
+        u32 delay = step < 10u ? 10u : step > 500u ? 500u : (u32)step;
+        ++wait->sleeps;
+        wait->requested_us += delay;
+        cz_sleep_us(delay);
     }
 #ifndef CZ_V3D_HOST_TEST
 timeout:
@@ -1017,8 +1061,16 @@ timeout:
 static int v3d_wait_pass(bool binning, u32 before, u64 t_start, u32 *pass_us)
 {
     g_busy_from = t_start;
-    const int rc = v3d_wait_end(binning, before, t_start, pass_us);
+    /* Only publish complete attempts. Readers see the preceding pair while
+     * either pass is sleeping. A bin timeout leaves render unattempted. */
+    if (binning) g_pending_waits = (cz_v3d_wait_stats_t){0};
+    cz_v3d_pass_wait_t *wait = binning ? &g_pending_waits.bin : &g_pending_waits.render;
+    wait->attempted = true;
+    const int rc = v3d_wait_end(binning, before, t_start, pass_us, wait);
     g_busy_end_us = cz_time_us();
+    wait->result = rc;
+    wait->elapsed_us = (u32)(g_busy_end_us - t_start);
+    if (!binning || rc < 0) g_waits = g_pending_waits;
     g_busy_from = 0;
     g_busy_us += g_busy_end_us - t_start;
     return rc;
@@ -1211,8 +1263,11 @@ static void v3d_build_bcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
 /* ---- pass 2: the rendering control list ---------------------------------- */
 static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
                           u32 tiles_x, u32 tiles_y, const cz_v3d_batch_t *batch,
-                          float *depth_out)
+                          const cz_v3d_linked_draw_t *linked)
 {
+    float *depth_out = linked && linked->depth ? linked->depth_out : NULL;
+    const bool rgba = linked && linked->rgba;
+    const bool retain = (batch && batch->retain) || (linked && linked->retain);
     cl_reset(cl, g_rcl, 4096);
 
     if (!f->minimal_rcl) {
@@ -1230,7 +1285,7 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
         const u32 r8 = (r5 << 3) | r5 >> 2;
         const u32 g8 = (g6 << 2) | g6 >> 4;
         const u32 b8 = (b5 << 3) | b5 >> 2;
-        const u32 clear_rgba = r8 | (g8 << 8) | (b8 << 16) | (0xffu << 24);
+        const u32 clear_rgba = rgba ? linked->clear_rgba : r8 | (g8 << 8) | (b8 << 16) | (0xffu << 24);
         u8 *cc = cl_pkt(cl, PK_CLEAR_COLORS, 13);
         cl_p32(cc, 0, clear_rgba);
         cl_p32(cc, 4, clear_rgba);
@@ -1245,7 +1300,7 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     /* Linear BGR565 (bits 3:2 = 2 = BGR565 non-dithered, bits 7:6 = 0 = Linear). */
     /* Bit 11 turns early-Z off; bit 10, its direction, stays 0: nearer is less. */
     /* A target: RGBA8888 (1) in "T" tiles (bits 7:6 = 1), the TMU's layout. */
-    cl_pbits(tr, 64, 16, (g_target ? 1ull << 2 | 1ull << 6 : 2ull << 2) | (g_early_z ? 0ull : 1ull << 11) | f->msaa4);
+    cl_pbits(tr, 64, 16, (g_target ? 1ull << 2 | 1ull << 6 : rgba ? 1ull << 2 : 2ull << 2) | (g_early_z ? 0ull : 1ull << 11) | f->msaa4);
 
     if (!f->minimal_rcl) {
         u8 *tc0 = cl_pkt(cl, PK_TILE_COORDS, 2);
@@ -1269,12 +1324,14 @@ static void v3d_build_rcl(v3d_cl_t *cl, const cz_v3d_frame_t *f,
     u32 n = 0;
     for (u32 ty = 0; ty < tiles_y; ty++) {
         for (u32 tx = 0; tx < tiles_x; tx++, n++) {
-            if (batch && batch->retain) {
+            if (retain) {
                 /* AG100-R p. 66: loads precede tile coordinates. Read the
-                 * previous resolved RGB565 tile before compositing on it. */
+                 * previous resolved colour tile before compositing on it. */
                 u8 *load = cl_pkt(cl, PK_LOAD_GENERAL, 6);
                 cl_pbits(load, 0, 3, VC4_LSBUFFER_COLOR);
-                cl_pbits(load, 8, 2, 2u);
+                /* AG100-R table 38: RGBA is 0 for general loads,
+                 * but 1 in the tile rendering mode configuration. */
+                cl_pbits(load, 8, 2, rgba ? 0u : 2u);
                 cl_p32(load, 2, V3D_BUS(f->out_rgb565));
             }
             u8 *tc = cl_pkt(cl, PK_TILE_COORDS, 2);
@@ -1401,6 +1458,7 @@ int cz_v3d_set_irq(bool on)
     if (rc < 0)
         return rc;
 #ifndef CZ_V3D_HOST_TEST
+    cz_v3d_lock();
     if (on) {
         v3d_wr(R_INTCTL, INT_FLDONE | INT_FRDONE);
         v3d_wr(R_INTENA, INT_FLDONE | INT_FRDONE);
@@ -1409,6 +1467,7 @@ int cz_v3d_set_irq(bool on)
     }
     v3d_dsb();
     g_irq_on = on;
+    cz_v3d_unlock();
 #else
     g_irq_on = false;
 #endif
@@ -1592,7 +1651,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     v3d_cl_t bcl, rcl;
     v3d_build_bcl(&bcl, f, tiles_x, tiles_y, batch);
     cl_end(&bcl, &g_bcl_left);
-    v3d_build_rcl(&rcl, f, tiles_x, tiles_y, batch, linked && linked->depth ? linked->depth_out : NULL);
+    v3d_build_rcl(&rcl, f, tiles_x, tiles_y, batch, linked);
     cl_end(&rcl, &g_rcl_left);
 
     g_stats.irq = false;
@@ -1603,12 +1662,12 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
 #endif
     const u32 bfc0 = pass_counter(true);
     v3d_flush_caches();
-    v3d_arm_pass(true);
     g_binpool_used = 0;
     if (!v3d_binpool_feed()) {
         g_last_stage = "bin pool";
         return -CZ_ENOMEM;
     }
+    v3d_arm_pass(true);
     const u64 tb = cz_time_us();
     v3d_start_pass(true, V3D_BUS(g_bcl), V3D_BUS(g_bcl) + bcl.pos);
     const u32 fs = f->dummy_fs ? CZ_V3D_FS_DUMMY : f->fs_id;
@@ -1646,7 +1705,7 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     /* The renderer's tile stores are visible to the CPU after this barrier. */
     v3d_dsb();
     if (!g_target && v3d_cached(f->out_rgb565))     /* a target is never in the CPU's cache */
-        cz_dcache_invalidate(f->out_rgb565, (size_t)f->w * f->h * 2u);
+        cz_dcache_invalidate(f->out_rgb565, (size_t)f->w * f->h * (linked && linked->rgba ? 4u : 2u));
 
     g_stats.bcl_words = bcl.pos / 4u;
     g_stats.rcl_words = rcl.pos / 4u;
@@ -1717,6 +1776,10 @@ static int v3d_quad(u32 w, u32 h, const float edge[4])
     }
     return 0;
 }
+
+#if defined(CZ_V3D_IRQ_PROBE) && !defined(CZ_V3D_HOST_TEST)
+#include "irq_probe.inc"
+#endif
 
 int cz_v3d_rt_pass(u32 fs_id, u16 *out_rgb565, int w, int h, u16 clear, const float edge[4],
                    const u32 *uniforms, u32 num_uniforms, cz_v3d_stats_t *stats_out)
@@ -2109,13 +2172,37 @@ int cz_v3d_submit_profiled(cz_v3d_frame_t *f, cz_v3d_stats_t *stats, cz_v3d_perf
     return rc;
 }
 
-static int prepare_batch(const cz_v3d_batch_t *b)
+/* Both LT and T formats store a 4x4 RGBA microtile in one cache line.
+ * The tiled layout is non-linear, so clean each touched line explicitly. */
+static bool patch_image(const cz_v3d_batch_t *b, u64 cached, u32 *dst, unsigned pitch, bool lt)
+{
+    const cz_v3d_dirty_t *d = &b->dirty;
+    if (!cached || d->base != cached || !b->serial || b->bytes != 4 ||
+        d->x0 >= d->x1 || d->y0 >= d->y1 || d->x1 > b->width || d->y1 > b->height)
+        return false;
+    /* Large bounding boxes are cheaper with one cache maintenance pass. */
+    if (4u * (d->x1 - d->x0) * (d->y1 - d->y0) > b->width * b->height)
+        return false;
+    for (unsigned y = d->y0 & ~3u; y < d->y1; y += 4) {
+        unsigned start = CZ_MAX(y, (unsigned)d->y0), end = CZ_MIN(y+4, (unsigned)d->y1);
+        for (unsigned x = d->x0 & ~3u; x < d->x1; x += 4) {
+            u32 *tile = dst + batch_pixel(x, y, pitch, lt);
+            unsigned left = CZ_MAX(x, (unsigned)d->x0), right = CZ_MIN(x+4, (unsigned)d->x1);
+            for (unsigned row = start; row < end; ++row)
+                memcpy(tile + (row-y)*4 + (left-x), b->pixels + 4*(row*b->width + left), 4*(right-left));
+            cz_dcache_clean(tile, 64);
+        }
+    }
+    return true;
+}
+
+static int prepare_image(const cz_v3d_batch_t *b, unsigned offset, bool multi, u64 cached)
 {
     const bool lt = b->width <= 16 || b->height <= 16;
     const unsigned align = lt ? 4 : 32;
     unsigned pitch = roundup(b->width, align);
     unsigned size = pitch * roundup(b->height, align) * sizeof(u32);
-    if (size > BATCH_BYTES || g_rec_variant != SHADER_REC_NV ||
+    if (offset > BATCH_BYTES || size > BATCH_BYTES - offset || g_rec_variant != SHADER_REC_NV ||
         g_shader_flags_override != 0xffffffffu)
         return -CZ_ENOSYS;
     if (!batch_code) {
@@ -2129,6 +2216,7 @@ static int prepare_batch(const cz_v3d_batch_t *b)
         batch_atlas = cz_memalign(4096, BATCH_BYTES);
         if (!batch_atlas) return -CZ_ENOMEM;
     }
+    if (!multi) memset(linked_serial, 0, sizeof(linked_serial));
     if (b->stencil) {
         batch_serial = 0;
         /* Never expose stale atlas content through an incomplete tile store. */
@@ -2136,9 +2224,14 @@ static int prepare_batch(const cz_v3d_batch_t *b)
         cz_dcache_clean_invalidate(batch_atlas, BATCH_BYTES);
         return 0;
     }
-    if (b->serial && b->serial == batch_serial)
+    if (!multi && b->serial && b->serial == batch_serial)
         return 0;
-    memset(batch_atlas, 0, size);
+    u32 *dst = batch_atlas + offset / sizeof(u32);
+    if (patch_image(b, cached, dst, pitch, lt)) {
+        batch_serial = multi ? 0 : b->serial;
+        return 0;
+    }
+    memset(dst, 0, size);
     const u8 *src = b->pixels;
     for (unsigned y = 0; y < b->height; y++) {
         for (unsigned x = 0; x < b->width; x++, src += b->bytes) {
@@ -2147,27 +2240,74 @@ static int prepare_batch(const cz_v3d_batch_t *b)
                 colour = ((u32)*src << 24) | 0xffffffu;
             else
                 memcpy(&colour, src, sizeof(colour));
-            batch_atlas[batch_pixel(x, y, pitch, lt)] = colour;
+            dst[batch_pixel(x, y, pitch, lt)] = colour;
         }
     }
-    cz_dcache_clean(batch_atlas, size);
-    batch_serial = b->serial;
+    cz_dcache_clean(dst, size);
+    batch_serial = multi ? 0 : b->serial;
+    return 0;
+}
+
+static int prepare_batch(const cz_v3d_batch_t *b)
+{
+    return prepare_image(b, 0, false, batch_serial);
+}
+
+/* TMU addresses reserve their low twelve bits. Keep the existing atlas
+ * budget and reuse tiled data while each slot keeps its image revision. */
+static int prepare_linked(const cz_v3d_batch_t *t, unsigned count)
+{
+    if (count <= 1) {
+        linked_offset[0] = 0;
+        return prepare_batch(t);
+    }
+    unsigned next = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        unsigned j = 0;
+        while (j < i && t[j].pixels != t[i].pixels) ++j;
+        if (j < i && t[j].width == t[i].width && t[j].height == t[i].height &&
+            t[j].bytes == t[i].bytes) {
+            linked_offset[i] = linked_offset[j];
+            linked_serial[i] = 0;
+            continue;
+        }
+        unsigned a = t[i].width <= 16 || t[i].height <= 16 ? 4 : 32;
+        unsigned size = roundup(roundup(t[i].width, a) * roundup(t[i].height, a) * 4, 4096);
+        if (size > BATCH_BYTES - next) return -CZ_ENOSYS;
+        if (linked_offset[i] != next || linked_size[i] != size || !t[i].serial ||
+            linked_serial[i] != t[i].serial) {
+            /* A changed layout can overwrite every subsequent cache slot. */
+            if (linked_offset[i] != next || linked_size[i] != size)
+                memset(linked_serial + i, 0, (SL_NATIVE_TEXTURES - i) * sizeof(u64));
+            int rc = prepare_image(t + i, next, true, linked_serial[i]);
+            if (rc) return rc;
+            linked_offset[i] = next;
+            linked_size[i] = size;
+            linked_serial[i] = t[i].serial;
+        }
+        next += size;
+    }
     return 0;
 }
 
 int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
 {
     if (!d || !d->program || d->program->vary > 8 || !d->vertices || !d->out ||
-        !d->width || !d->height || d->width > 512 || d->height > 512 ||
+        !d->width || (d->width & 7u) || !d->height || d->width > 512 || d->height > 512 ||
         d->count < 3 || d->count % 3 || d->count > g_verts_cap ||
         ((uintptr_t)d->vertices & 3u) || ((uintptr_t)d->out & 15u) ||
         (d->depth && (!d->depth_out || ((uintptr_t)d->depth_out & 15u))))
         return -CZ_EINVAL;
     const cz_v3d_batch_t *t = d->texture;
-    if (t && (!t->pixels || t->stencil || !t->width || !t->height ||
-              t->width > 1024 || t->height > 1024 || (t->bytes != 1 && t->bytes != 4) ||
-              (t->mode & 0x60u)))
-        return -CZ_EINVAL;
+    if (d->faces > 3 || (d->retain && (d->depth || (d->width & 7u)))) return -CZ_EINVAL;
+    if (d->texture_count > SL_NATIVE_TEXTURES || (!t && d->texture_count)) return -CZ_EINVAL;
+    unsigned textures = d->texture_count ? d->texture_count : !!t;
+    for (unsigned i = 0; i < textures; ++i) {
+        const cz_v3d_batch_t *b = t + i;
+        if (!b->pixels || b->stencil || !b->width || !b->height ||
+            b->width > 1024 || b->height > 1024 || (b->bytes != 1 && b->bytes != 4) ||
+            (b->mode & 0x60u)) return -CZ_EINVAL;
+    }
     if (cz_platform() != CZ_PLATFORM_HW) return -CZ_ENODEV;
     if (cz_v3d_busy()) return -CZ_EBUSY;
     int rc = cz_v3d_init();
@@ -2176,7 +2316,7 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     cz_v3d_gl_draw_t draw = {
         .mode = CZ_V3D_PRIM_TRIANGLES, .count = d->count, .how = CZ_V3D_HOW_FX,
         .vp = {0, 0, d->width, d->height},
-        .fx = {.faces = 3, .zfunc = !d->depth ? 7 : d->lequal ? 3 : 1,
+        .fx = {.faces = d->faces ? d->faces : 3, .zfunc = !d->depth ? 7 : d->lequal ? 3 : 1,
                .zwrite = d->depth, .clip = {0, 0, (i16)d->width, (i16)d->height}}
     };
     cz_v3d_frame_t f = {
@@ -2185,9 +2325,9 @@ int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *d)
     };
     const unsigned pixels = d->width * d->height;
     cz_v3d_lock();
-    if (t) rc = prepare_batch(t);
+    if (t) rc = prepare_linked(t, textures);
     if (!rc) {
-        v3d_cache_clean_invalidate(d->out, pixels * sizeof(*d->out));
+        v3d_cache_clean_invalidate(d->out, pixels * (d->rgba ? 4u : 2u));
         if (d->depth)
             v3d_cache_clean_invalidate(d->depth_out, pixels * sizeof(*d->depth_out));
         rc = submit_internal(&f, NULL, NULL, d);

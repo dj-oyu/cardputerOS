@@ -1,15 +1,31 @@
 /* libcz: the V3D (permission CZ_PERM_GPU; services/elf/gpu.c does the work).
- * cz/gl.h is gui/tinygl, compiled into libcz: it writes vertices into memory
- * that the V3D reads, and a frame is one system call.  Without the permission
- * or the chip cz_v3d_init() says so, and cz_gl_create() returns NULL. */
+ * Classic hardware frames share vertices with V3D. Programmable GL also
+ * checks the app permission on QEMU. Compute requests carry a fixed operation
+ * and process-local addresses that the kernel validates before dispatch. */
 #include <cz/gfx.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/v3d.h>
 #include <cz/v3d_tex.h>
+#include <cz/vc_vadd.h>
 #include <string.h>
 #include "ucz.h"
 #include "usys.h"
+
+/* This probe works even when a software context has no V3D to open. */
+int cz__gl_profile(void) { return (int)US(gpu_allowed); }
+
+/* SSBO addresses stay in this process. A successful call has already
+ * published the result to dst, even if the kernel used a QPU. */
+int cz_vc_dispatch_ssbo(u8 **base, float *dst, const float *a, const float *b,
+                        unsigned count, vc_vec_op op, float scale)
+{
+    if (!base) return -CZ_EINVAL;
+    *base = NULL;
+    u32 bits;
+    memcpy(&bits, &scale, sizeof bits);
+    return (int)US(gpu_ssbo, dst, a, b, count, op, bits);
+}
 
 static cz_v3d_info_t info;
 static cz_v3d_stats_t last;

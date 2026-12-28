@@ -412,9 +412,32 @@ int proc_check(const u8 *file, size_t len, elf_image_t *im, char *err, size_t er
 
 typedef struct { uproc_t *p; const elf_image_t *lib; } load_ctx_t;
 
+/* Old binaries expect cz_gl_create to allocate the full V3D object-space
+ * stream, including the hardware transform and timing counters. Keep this
+ * historical list fixed. New GL entry points opt into the shared frontend.
+ * This is a routing hint only. Permission checks still apply on every syscall. */
+static bool extended_gl_import(const char *name)
+{
+    if (!strncmp(name, "cz_gl_", 6))
+        return !strcmp(name, "cz_gl_submit") || !strcmp(name, "cz_gl_fence_wait") ||
+               !strcmp(name, "cz_gl_begin_frame_wait") || !strcmp(name, "cz_gl_context_lost") ||
+               !strcmp(name, "cz_gl_buffers_only") || !strcmp(name, "cz_gl_set_limits");
+    if (strncmp(name, "gl", 2) || name[2] < 'A' || name[2] > 'Z') return false;
+    static const char *const legacy[] = {
+        "glBegin", "glClear", "glClearColor", "glColor3f", "glColor3ub", "glDisable",
+        "glEnable", "glEnd", "glFrustum", "glLightfv", "glLoadIdentity", "glLoadMatrixf",
+        "glMatrixMode", "glMultMatrixf", "glNormal3f", "glOrtho", "glPopMatrix", "glPushMatrix",
+        "glRotatef", "glScalef", "glTranslatef", "glVertex2f", "glVertex3f", "glViewport"
+    };
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(legacy); ++i)
+        if (!strcmp(name, legacy[i])) return false;
+    return true;
+}
+
 static const void *bind(const char *name, void *ctx)
 {
     const load_ctx_t *c = ctx;
+    if (c->lib && !c->p->extended_gl && extended_gl_import(name)) c->p->extended_gl = true;
     return c->lib ? (const void *)elf_sym_run(c->lib, name) : NULL;
 }
 

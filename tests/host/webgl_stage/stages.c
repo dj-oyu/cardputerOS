@@ -63,6 +63,81 @@ static void stages(void)
     sl_free(f);
 }
 
+static void reject(const char *src, bool vertex, const char *reason)
+{
+    sl_stage_t stage = {.vertex = vertex};
+    tgl_error_t err;
+    assert(!sl_compile_stage(src, strlen(src), &err, &stage));
+    assert(strstr(err.msg, reason));
+}
+
+static void arrays(void)
+{
+    sl_stage_t vs = {.vertex = true}, fs = {0};
+    sl_prog_t *v = compile(
+        "uniform vec2 uv[2]; uniform float bias[1], tail; varying vec2 pair[2];"
+        "varying float one[1], k; void main(){"
+        "for(int i=0;i<2;i++){pair[i]=uv[i];} one[0]=bias[0]; k=tail;"
+        "gl_Position=vec4(0.,0.,0.,1.);}", &vs);
+    sl_prog_t *f = compile(
+        "varying vec2 pair[2]; varying float one[1], k;"
+        "void main(){gl_FragColor=vec4(pair[1].yx,pair[0].y+one[0],k);}", &fs);
+    assert(vs.nuniform == 3 && vs.uniform[0].is_array && vs.uniform[0].count == 2);
+    assert(vs.uniform[1].is_array && vs.uniform[1].count == 1 && vs.uniform[1].offset == 4);
+    assert(!vs.uniform[2].is_array && vs.uniform[2].count == 1 && vs.uniform[2].offset == 5);
+    assert(vs.nvary == 3 && vs.vary_slots == 6 && fs.vary_slots == 6);
+    assert(vs.vary[0].count == 2 && fs.vary[0].count == 2);
+    assert(vs.vary[1].is_array && fs.vary[1].is_array && !fs.vary[2].is_array);
+    const float values[] = {1, 2, 3, 4, 5, 6};
+    u32 u[SL_MAX_UNIFORMS] = {0};
+    memcpy(u, values, sizeof(values));
+    float out[4], vary[6];
+    sl_eval_t args = {.uniforms = u, .scratch = malloc((v->nv + f->nv) * sizeof(u32))};
+    assert(sl_eval_stage(v, &vs, &args, out, vary, NULL));
+    assert(!memcmp(vary, values, sizeof(values)));
+    args.input = vary;
+    assert(sl_eval_stage(f, &fs, &args, out, NULL, NULL));
+    assert(!memcmp(out, (float[]){4,3,7,6}, sizeof(out)));
+    free(args.scratch);
+    sl_free(v);
+    sl_free(f);
+
+    v = compile("varying vec4 a[8]; void main(){a[7]=vec4(1.); gl_Position=a[7];}", &vs);
+    assert(vs.vary_slots == 32);
+    sl_free(v);
+    reject("attribute vec4 a[1];", true, "attribute cannot");
+    reject("varying vec4 a[];", true, "needs a size");
+    reject("varying vec4 a[0];", true, "elements");
+    reject("varying vec4 a[8], b;", false, "too many");
+    reject("varying vec4 a[2];void main(){gl_FragColor=a[2];}", false, "outside");
+    reject("varying vec4 a[1];void main(){a[0]=vec4(0.);gl_FragColor=a[0];}", false, "cannot be changed");
+}
+
+static void sprites(void)
+{
+    sl_stage_t vs = {.vertex = true}, fs = {0};
+    sl_prog_t *v = compile("attribute float w; void main(){gl_Position=vec4(1.);"
+                           "gl_PointSize=24./w;}", &vs);
+    float size = 0, out[4];
+    sl_eval_t a = {.scratch = malloc(v->nv * sizeof(u32)), .input = (float[]){2},
+                   .point_size = &size};
+    assert(sl_eval_stage(v, &vs, &a, out, NULL, NULL) && fabsf(size-12) < .01f);
+    free(a.scratch);
+    sl_free(v);
+
+    sl_prog_t *f = compile("varying vec4 x[8]; uniform sampler2D a,b,c,d,e,f,g,h;"
+                           "void main(){gl_FragColor=vec4(gl_PointCoord,x[7].w,"
+                           "float(textureSize(h,0).x));}", &fs);
+    assert(fs.point_coord && fs.nsampler == 8 && fs.vary_slots == 32);
+    a = (sl_eval_t){.scratch = malloc(f->nv * sizeof(u32)), .point_coord = {.25f,.75f},
+                    .input = (float[32]){[31]=.5f}, .size = {[7]={16,4}}};
+    assert(sl_eval_stage(f, &fs, &a, out, NULL, NULL));
+    assert(!memcmp(out, (float[]){.25f,.75f,.5f,16}, sizeof(out)));
+    free(a.scratch);
+    sl_free(f);
+    reject("uniform sampler2D a,b,c,d,e,f,g,h,i;", false, "at most 8");
+}
+
 static void loops(void)
 {
     sl_stage_t fs = {0};
@@ -80,6 +155,8 @@ static void loops(void)
 int main(void)
 {
     stages();
+    arrays();
+    sprites();
     loops();
-    puts("WebGL stages: arithmetic, uniforms, varyings, sample, discard and loop OK");
+    puts("WebGL stages: arithmetic, uniform and varying arrays, sprites, eight samplers, discard and loop OK");
 }

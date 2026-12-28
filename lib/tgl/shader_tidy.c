@@ -21,7 +21,7 @@ int sl_reads(const sl_ins_t *s, i32 r[3])
     switch (s->op) {
     case SL_NOP: case SL_UNIF: case SL_VARY: case SL_LOOP: case SL_ENDSKIP: return 0;
     case SL_MOV: case SL_FTOI: case SL_ITOF: case SL_RCP: case SL_RSQ: case SL_EXP2: case SL_LOG2: case SL_BYTE: case SL_ALPHA: case SL_ENDLOOP: case SL_SKIP: return 1;
-    case SL_SEL: case SL_COLOR: return 3;
+    case SL_CUBE: case SL_SEL: case SL_COLOR: return 3;
     default: return 2;
     }
 }
@@ -30,7 +30,7 @@ static bool pure(const sl_ins_t *s) { return s->op >= SL_FADD && s->op <= SL_SEL
 
 static u32 cost_of(const sl_ins_t *s)
 {
-    return s->op == SL_SEL ? 2 : s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_NOP ? 0 : s->op == SL_ENDLOOP || s->op == SL_SKIP ? 5 : s->op == SL_TEX ? 8 : s->op >= SL_RCP && s->op <= SL_LOG2 ? 2 : 1;
+    return s->op == SL_SEL ? 2 : s->op == SL_LOOP || s->op == SL_ENDSKIP || s->op == SL_NOP ? 0 : s->op == SL_ENDLOOP || s->op == SL_SKIP ? 5 : (s->op == SL_TEX || s->op == SL_CUBE) ? 8 : s->op >= SL_RCP && s->op <= SL_LOG2 ? 2 : 1;
 }
 
 u32 sl_cost(const sl_ins_t *s, i32 n)

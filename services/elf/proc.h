@@ -61,6 +61,7 @@ struct uproc {
     char         msg[128];             /* what went wrong */
     handle_t     h[PROC_HANDLES];
     bool         mic, cam;
+    bool         extended_gl;          /* imports beyond the original TinyGL ABI */
     cz_mutex_t   mic_mx, cam_mx, imu_mx;   /* its threads take turns with a device */
     int          imu, hold[2];
     /* the V3D, under cz_v3d_lock() (gpu.c) */

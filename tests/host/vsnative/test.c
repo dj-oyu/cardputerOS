@@ -67,6 +67,42 @@ static void exercise(const char *src)
     sl_free(p);
 }
 
+static void sprites(void)
+{
+    sl_stage_t s = {.vertex = true};
+    const char *src = "attribute vec3 p;void main(){gl_Position=vec4(p.xy*p.z,0.,p.z);gl_PointSize=24./p.z;}";
+    tgl_error_t err;
+    sl_prog_t *p = sl_compile_stage(src, strlen(src), &err, &s);
+    sl_native_t n = {0};
+    assert(p && sl_native_sprite(p, &s, &n) && n.vary == 2);
+    for (int cs = 0; cs < 2; ++cs) {
+        sl_native_code_t *stage = cs ? &n.cs : &n.vs;
+        u32 stream[] = {bits(1.f/64), bits(1.f/64), bits(64), bits(64)};
+        assert(stage->count == 4 && stage->input[0] == SL_NATIVE_INV_W &&
+               stage->input[1] == SL_NATIVE_INV_H && stage->input[2] == SL_NATIVE_WIDTH &&
+               stage->input[3] == SL_NATIVE_HEIGHT);
+        qsim_t q = {.code=stage->code, .words=stage->words, .unif=stream, .unif_words=4};
+        for (int i = 0; i < 16; ++i) {
+            q.vpm[0][i] = bits(i & 8 ? 2 : 0);
+            q.vpm[2][i] = bits(i & 4 ? 2 : 1);
+            q.vpm[6][i] = bits(i & 1 ? 1 : -1);
+            q.vpm[7][i] = bits(i & 2 ? 1 : -1);
+        }
+        assert(!qsim_run(&q, 2000) && q.vpm_writes == (cs ? 7 : 5));
+        for (int i = 0; i < 16; ++i) {
+            int r = i & 8 ? 0 : i & 4 ? 96 : 192;
+            u32 x = (u16)((i & 8 ? 1024 : 0) + (i & 1 ? r : -r));
+            u32 y = (u16)(i & 2 ? -r : r);
+            assert(q.vpm[cs ? 4 : 0][i] == (x | y << 16));
+            if (!cs) {
+                assert(q.vpm[3][i] == bits(i & 1 ? 1 : 0));
+                assert(q.vpm[4][i] == bits(i & 2 ? 0 : 1));
+            }
+        }
+    }
+    sl_free(p);
+}
+
 static void rejected(void)
 {
     tgl_error_t err;
@@ -100,6 +136,7 @@ int main(void)
     exercise("void main(){gl_Position=vec4(0.,0.,0.,1.);}");
     exercise("attribute vec2 a;varying vec2 v;void main(){gl_Position=vec4(a,0.,1.);"
              "v=vec2(1./(2.+a.x),inversesqrt(2.+a.y));}");
+    sprites();
     rejected();
     puts("Linked QPU coordinate and vertex programs match the scalar IR in all 16 lanes");
 }

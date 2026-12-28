@@ -1,0 +1,123 @@
+/* Offscreen ELF test. The same public calls and expected pixels as the
+ * kernel pipeline probe, this time compiled as an independent EL0 app. */
+#include <cz/board.h>
+#include <cz/elfapp.h>
+#include <cz/gl.h>
+#include <cz/services.h>
+#include "../../drivers/vc/gl_probe.h"
+
+/* Exercise both the immediate and counted integer setters. Check values
+ * through reflection and through a real fragment, including matrix order. */
+static int check_uniforms(cz_gl_ctx_t *ctx)
+{
+    unsigned p = glCreateProgram();
+    if (!probe_stage(p, GL_VERTEX_SHADER,
+                     "attribute vec2 pos; uniform mat2 m;"
+                     "void main(){gl_Position=vec4(m*pos,0.0,1.0);}") ||
+        !probe_stage(p, GL_FRAGMENT_SHADER,
+                     "precision mediump float; uniform ivec2 a; uniform ivec3 b; uniform ivec4 c;"
+                     "void main(){gl_FragColor=vec4(float(a.x),float(b.y),float(c.z),1.0);}") ||
+        !probe_link(p)) return 9;
+    int a = glGetUniformLocation(p, "a"), b = glGetUniformLocation(p, "b");
+    int c = glGetUniformLocation(p, "c"), m = glGetUniformLocation(p, "m");
+    if (a < 0 || b < 0 || c < 0 || m < 0) return 10;
+    glUniform2i(a, 0, -16777217);
+    glUniform3i(b, 1, 0, -2);
+    glUniform4i(c, 0, 0, 0, -3);
+    int v[4] = {0};
+    glGetUniformiv(p, a, v);
+    if (v[1] != -16777217) return 11;
+    glGetUniformiv(p, b, v);
+    if (v[2] != -2) return 12;
+    glGetUniformiv(p, c, v);
+    if (v[3] != -3) return 13;
+    const int colour[] = {1, 0, 1, 1};
+    glUniform2iv(a, 1, colour);
+    glUniform3iv(b, 1, colour);
+    glUniform4iv(c, 1, colour);
+    const float turn[] = {0, 1, -1, 0};
+    glUniformMatrix2fv(m, 1, 0, turn);
+    float mat[4] = {0};
+    glGetUniformfv(p, m, mat);
+    if (mat[1] != 1 || mat[2] != -1) return 14;
+    cz_gl_begin_frame(ctx);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    int pos = glGetAttribLocation(p, "pos");
+    if (pos < 0) return 15;
+    const float tri[] = {-.75f, -.75f, .75f, -.75f, 0, .75f};
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glVertexAttribPointer(pos, 2, GL_FLOAT, 0, 0, tri);
+    glEnableVertexAttribArray(pos);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glDisableVertexAttribArray(pos);
+    int n = cz_gl_end_frame(ctx, NULL);
+    glUseProgram(0);
+    glDeleteProgram(p);
+    if (n != 1) return 16;
+    if (glGetError()) return 17;
+    return cz_gl_output(ctx)[32 * 64 + 32] == 0xf81f ? 0 : 18;
+}
+
+static int check_gl(cz_gl_ctx_t *ctx)
+{
+    /* Dispatch first, then immediately upload a texture and draw via a VBO. */
+    if (!probe_compute()) return 2;
+    u32 pixels[2] = {0};
+    if (!probe_draw(ctx, pixels)) {
+        CZ_LOGI("elfgl", "center=%06x corner=%06x", pixels[0], pixels[1]);
+        return 3;
+    }
+
+    int stage = check_uniforms(ctx);
+    if (stage) return stage;
+
+    /* The fixed-function entry points must still work after glUseProgram. */
+    glUseProgram(0);
+    cz_gl_begin_frame(ctx);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glColor3f(1, 0, 0);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(-.75f, -.75f);
+    glVertex2f(.75f, -.75f);
+    glVertex2f(0, .75f);
+    glEnd();
+    cz_gl_fence_t f = cz_gl_submit(ctx);
+    if (!f || cz_gl_fence_wait(f, 3000) || cz_gl_triangles_last(ctx) != 1 || glGetError()) return 4;
+    const u16 *out = cz_gl_output(ctx);
+    if (!out || out[32 * 64 + 32] != 0xf800 || out[0]) return 5;
+    if (!cz_is_emulated()) {
+        cz_gl_set_hw_transform(ctx, true);
+        if (!cz_gl_hw_transform(ctx)) return 6;
+        cz_gl_begin_frame(ctx);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(-.75f, -.75f);
+        glVertex2f(.75f, -.75f);
+        glVertex2f(0, .75f);
+        glEnd();
+        if (cz_gl_end_frame(ctx, NULL) != 1 || cz_gl_output(ctx)[32 * 64 + 32] != 0xf800) return 7;
+        cz_gl_set_hw_transform(ctx, false);
+        if (cz_gl_hw_transform(ctx)) return 8;
+    }
+    return 0;
+}
+
+static void elfgl_main(void *arg)
+{
+    (void)arg;
+    cz_gl_ctx_t *ctx = cz_gl_create(64, 64);
+    int stage = ctx ? check_gl(ctx) : 1;
+    int error = ctx ? glGetError() : 0;
+    const char *result = !ctx ? "NO_CONTEXT" : stage ? "FAIL" : "PASS";
+    if (ctx) cz_gl_destroy(ctx);
+    cz_setting_set_int("result", stage);
+    CZ_LOGI("elfgl", "elfgl %s stage=%d error=%d", result, stage, error);
+    cz_printk("elfgl %s stage=%d error=%d\n", result, stage, error);
+}
+
+CZ_ELF_APP("elfgl", .title = "ELF GL", .main = elfgl_main, .perms = CZ_PERM_GPU);

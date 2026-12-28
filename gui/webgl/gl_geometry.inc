@@ -120,7 +120,7 @@ static screen_vertex shift(screen_vertex a, float x, float y)
     a.v.ys = fixed12(a.v.ys + y);
     return a;
 }
-static void stroke(clip_vertex a, clip_vertex b, bool point)
+static void stroke(clip_vertex a, clip_vertex b, bool point, float size)
 {
     if (g_ctx->shade == GL_FLAT && !shader_bound())
         memcpy(a.rgba, b.rgba, sizeof a.rgba);
@@ -135,7 +135,7 @@ static void stroke(clip_vertex a, clip_vertex b, bool point)
     }
     screen_vertex p = window(a), q = window(b);
     float dx = q.v.xs - p.v.xs, dy = q.v.ys - p.v.ys, l = sqrtf(dx * dx + dy * dy);
-    float r = 8 * (point ? g_ctx->size : g_ctx->width), x = 0, y = r;
+    float r = 8 * (point ? size : g_ctx->width), x = 0, y = r;
     if (!l) {
         q = shift(p, r, 0);
         p = shift(p, -r, 0);
@@ -145,11 +145,17 @@ static void stroke(clip_vertex a, clip_vertex b, bool point)
     }
     screen_vertex u = shift(p, x, y), v = shift(p, -x, -y), w = shift(q, -x, -y),
                   t = shift(q, x, y);
+    if (point && shader_bound()) {
+        /* The fixed-function UV slots are free for programmable sprites. */
+        u.u = v.u = v.t = w.t = 0;
+        w.u = t.u = u.t = t.t = 1;
+    }
     enqueue(u, v, w, false, a.vary, a.vary, b.vary);
     enqueue(u, w, t, false, a.vary, b.vary, b.vary);
 }
 void glBegin(int mode)
 {
+    if (classic_bound()) return CLASSIC(glBegin)(mode);
     if (!outside())
         return;
     if (!gl_valid_mode(mode))
@@ -166,14 +172,15 @@ void glBegin(int mode)
 }
 void glEnd(void)
 {
+    if (classic_bound()) return CLASSIC(glEnd)();
     if (!gl_inside())
         return gl_error(GL_INVALID_OPERATION);
     cz_gl_ctx_t *c = g_ctx;
     if (c->mode == GL_LINE_LOOP && c->count > 1)
-        stroke(c->assembly[1], c->assembly[0], false);
+        stroke(c->assembly[1], c->assembly[0], false, 0);
     c->in_begin = false;
 }
-static void gl_emit_clip(const float clip[4], const float rgba[4], const float uv[2])
+static void gl_emit_clip(const float clip[4], const float rgba[4], const float uv[2], float size)
 {
     if (!gl_inside())
         return gl_error(GL_INVALID_OPERATION);
@@ -186,18 +193,18 @@ static void gl_emit_clip(const float clip[4], const float rgba[4], const float u
     u32 i = c->count++;
     switch (c->mode) {
     case GL_POINTS:
-        stroke(a, a, true);
+        stroke(a, a, true, size);
         break;
     case GL_LINES:
         if (i & 1)
-            stroke(p[0], a, false);
+            stroke(p[0], a, false, 0);
         else
             p[0] = a;
         break;
     case GL_LINE_LOOP:
     case GL_LINE_STRIP:
         if (i)
-            stroke(p[1], a, false);
+            stroke(p[1], a, false, 0);
         else
             p[0] = a;
         p[1] = a;
@@ -300,10 +307,14 @@ void glVertex4f(float x, float y, float z, float w)
     }
     float q = c->texture.uv[3];
     float uv[2] = {q ? c->texture.uv[0] / q : 0, q ? c->texture.uv[1] / q : 0};
-    gl_emit_clip(clip, rgba, uv);
+    gl_emit_clip(clip, rgba, uv, g_ctx->size);
 }
-void glVertex2f(float x, float y) { glVertex4f(x, y, 0, 1); }
-void glVertex3f(float x, float y, float z) { glVertex4f(x, y, z, 1); }
+void glVertex2f(float x, float y) {
+    if (classic_bound()) return CLASSIC(glVertex2f)(x, y);
+    glVertex4f(x, y, 0, 1); }
+void glVertex3f(float x, float y, float z) {
+    if (classic_bound()) return CLASSIC(glVertex3f)(x, y, z);
+    glVertex4f(x, y, z, 1); }
 void glVertex3fv(const float *v)
 {
     if (v)
@@ -319,8 +330,12 @@ void glColor4f(float r, float g, float b, float a)
     }
 }
 void glColor4ub(u8 r, u8 g, u8 b, u8 a) { glColor4f(r / 255.f, g / 255.f, b / 255.f, a / 255.f); }
-void glColor3ub(u8 r, u8 g, u8 b) { glColor4ub(r, g, b, 255); }
-void glColor3f(float r, float g, float b) { glColor4f(r, g, b, 1); }
+void glColor3ub(u8 r, u8 g, u8 b) {
+    if (classic_bound()) return CLASSIC(glColor3ub)(r, g, b);
+    glColor4ub(r, g, b, 255); }
+void glColor3f(float r, float g, float b) {
+    if (classic_bound()) return CLASSIC(glColor3f)(r, g, b);
+    glColor4f(r, g, b, 1); }
 void glColor3fv(const float *v)
 {
     if (v)
@@ -330,6 +345,7 @@ void glColor3fv(const float *v)
 }
 void glNormal3f(float x, float y, float z)
 {
+    if (classic_bound()) return CLASSIC(glNormal3f)(x, y, z);
     if (g_ctx) {
         float v[3] = {x, y, z};
         memcpy(g_ctx->cur_normal, v, sizeof v);

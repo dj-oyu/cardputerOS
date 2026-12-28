@@ -1,6 +1,6 @@
 /* Shared device and host checks. Run each drawing probe on a fresh context. */
 #pragma once
-#include <cz/webgl.h>
+#include <cz/gl.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/vc_vadd.h>

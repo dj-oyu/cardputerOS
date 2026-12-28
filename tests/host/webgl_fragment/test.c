@@ -1,8 +1,12 @@
 /* Compile GLSL, run the generated VC4 words on sixteen simulated lanes. */
 #include "shader_native.h"
 #include "../v3d/qpu_sim.h"
+#include "v3d_qpu_sched.h"
 #include <assert.h>
 #include <stdlib.h>
+
+static bool pack = true;
+u32 cz_v3d_pack(u64 *code, u32 n) { return pack ? v3d_qpu_pack_program(code, n) : n; }
 
 static void sample(void *ctx, const float s[16], const float t[16], const uint32_t p[2], uint32_t out[16])
 {
@@ -73,8 +77,88 @@ static void bench_cases(void)
     }
 }
 
+static void material_sample(void *ctx, const float s[16], const float t[16],
+                            const u32 params[2], u32 out[16])
+{
+    unsigned j = (*(unsigned *)ctx)++;
+    assert(params[0] == 2*j && params[1] == 2*j+1);
+    for (int i = 0; i < 16; ++i) {
+        assert(s[i] == (j & 1 ? .75f : .25f) && t[i] == .5f);
+        out[i] = 0xff00001c;
+    }
+}
+
+static void materials(void)
+{
+    sl_stage_t s = {0};
+    sl_native_t n = {.vary=2, .sprites=true};
+    sl_prog_t *p = compile(
+        "uniform sampler2D m0,m1,m2,m3,m4,m5,m6,m7;"
+        "void main(){vec2 uv=gl_PointCoord; vec2 d=uv-0.5;"
+        "if(dot(d,d)>0.25)discard; vec2 flip=vec2(1.0-uv.x,uv.y);"
+        "float light=texture2D(m0,uv).r+texture2D(m1,flip).r+"
+        "texture2D(m2,uv).r+texture2D(m3,flip).r+"
+        "texture2D(m4,uv).r+texture2D(m5,flip).r+"
+        "texture2D(m6,uv).r+texture2D(m7,flip).r;"
+        "gl_FragColor=vec4(uv,light,1.0);}", &s);
+    assert(sl_native_fragment(p, &s, NULL, &n) && n.fs.count == 16);
+    u32 stream[16];
+    unsigned calls = 0;
+    qsim_t q = {.tmu=material_sample, .tmu_ctx=&calls, .unif=stream};
+    for (int i = 0; i < 16; i++) {
+        assert(n.fs.input[i] == SL_NATIVE_TEX0 + i);
+        stream[i] = i;
+        q.vary[0][i] = .25f;
+        q.vary[1][i] = .5f;
+    }
+    run(&q, &n);
+    assert(calls == 8 && q.color_mask == 0xffff);
+    for (int i = 0; i < 16; ++i) assert(q.color[i] == 0xffe08040u || q.color[i] == 0xffe07f40u);
+    sl_free(p);
+}
+
+/* Same dependent vector chain as webgltest sweep. Compare the complete
+ * fragment program with and without scheduling on identical lane inputs. */
+static void arithmetic(void)
+{
+    for (int count = 1; count <= 16; count *= 2) {
+        char src[1024] = "precision mediump float; varying vec2 uv; uniform float gain;"
+                         "void main(){vec3 a=vec3(uv,0.5);";
+        for (int i = 0; i < count; ++i) strcat(src, "a=a*gain+vec3(.03125);");
+        strcat(src, "gl_FragColor=vec4(a,1.);}");
+        sl_stage_t s = {0};
+        sl_prog_t *p = compile(src, &s);
+        sl_native_t n = {.vary=2};
+        u32 expected[16], original = 0;
+        const u32 gain = 0x3f700000; /* .9375 */
+        for (int pass = 0; pass < 2; ++pass) {
+            pack = pass != 0;
+            assert(sl_native_fragment(p, &s, (u8[]){0,1}, &n));
+            assert(n.fs.count == 1 && n.fs.input[0] == 0);
+            qsim_t q = {.unif=&gain};
+            for (int i = 0; i < 16; ++i) {
+                q.vary[0][i] = i / 16.f;
+                q.vary[1][i] = (15-i) / 16.f;
+            }
+            run(&q, &n);
+            assert(q.color_mask == 0xffff && q.depth_mask == 0xffff);
+            if (!pass) {
+                memcpy(expected, q.color, sizeof(expected));
+                original = n.fs.words;
+            } else {
+                assert(!memcmp(expected, q.color, sizeof(expected)));
+                printf("vec3 x%d: %u -> %u words\n", count, original, n.fs.words);
+                assert(n.fs.words < original);
+            }
+        }
+        sl_free(p);
+    }
+}
+
 int main(void)
 {
+    arithmetic();
+    materials();
     bench_cases();
     sl_native_t n = {.vary = 4};
     sl_stage_t s = {0};

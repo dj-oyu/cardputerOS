@@ -312,6 +312,23 @@ int  cz_v3d_submit_frame(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out);
 
 /* Statistics of the last submit (false when none happened yet). */
 bool cz_v3d_last_stats(cz_v3d_stats_t *out);
+
+/* Kernel diagnostics only. Keep separate from the ELF submit ABI.
+ * Times measure software observation, not the GPU completion instant.
+ * Checks and sleeps count the cooperative polling path only. */
+typedef struct {
+    u32 checks, sleeps, requested_us;
+    u32 predicted_sleep_us, first_check_us, elapsed_us;
+    int result;
+    bool attempted, irq_wait;
+} cz_v3d_pass_wait_t;
+
+typedef struct {
+    cz_v3d_pass_wait_t bin, render;
+} cz_v3d_wait_stats_t;
+
+/* Last finished wait pair, including timeout. No hardware access. */
+bool cz_v3d_last_waits(cz_v3d_wait_stats_t *out);
 /* Which pass timed out on the most recent submit ("bin", "render" or ""). */
 const char *cz_v3d_last_stage(void);
 /* Shader-record shape for experiments: 0 = the project NV record, 1 = Mesa's

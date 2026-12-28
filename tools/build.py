@@ -612,8 +612,9 @@ def link_userlib(objs, bdir):
     libc = [o for o, m, w in objs if w and (m.rel + "/").startswith("lib/libc/")]
     names = {n for n in defined_symbols(whole)
              if n.startswith(("cz_", "ak_")) and not n.startswith(("cz__", "cz_mbox_"))}
+    names.discard("cz_vc_dispatch_ssbo")  # private bridge used by glDispatchCompute
     names |= defined_symbols(libc) | {"cz__ustart", "cz__uthread"}
-    gl = [o for o, m, w in objs if w and m.rel == "gui/tinygl"]      # glBegin(), ... (cz/gl.h)
+    gl = [o for o, m, w in objs if w and m.rel in ("gui/tinygl", "gui/webgl")]      # glBegin(), ... (cz/gl.h)
     names |= {n for n in defined_symbols(gl) if re.match(r"gl[A-Z]", n)} if gl else set()
     names |= {n for n in defined_symbols(whole) if n.startswith("cJSON_")}
     ver = os.path.join(bdir, "libcz.ver")

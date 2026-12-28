@@ -1,6 +1,15 @@
 /* Linked draws reuse the original interleaved VBO whenever its layout is
  * exactly the hardware attribute record. Otherwise gather into the unused
  * vertex queue, never into a second GPU allocation. */
+void cz_webgl_probe_force_qpu(cz_gl_ctx_t *c, bool force) { c->force_qpu = force; }
+
+/* Only used by the offscreen sweep on aligned, private kernel contexts.
+ * Compile/link before selecting the coverage backend. */
+void cz_webgl_probe_cpu_coverage(cz_gl_ctx_t *c, bool cpu)
+{
+    c->emulated = cpu || cz_is_emulated() || (c->w & 7);
+}
+
 const float *cz_webgl_probe_z(cz_gl_ctx_t *c) { return c->z[0]; }
 
 gl_native_stats cz_webgl_probe_native(cz_gl_ctx_t *c, bool reference)
@@ -18,7 +27,7 @@ static const float *native_stream(cz_gl_ctx_t *c, sg_binary *b, unsigned first, 
         if (s->kind != SG_ATTR) continue;
         gl_array_source_t *a = &c->arrays.attrib[s->location];
         unsigned off = (s->result - 1) * sizeof(float);
-        if (!a->enabled || !a->buffer || a->type != GL_FLOAT || a->components != s->type ||
+        if (!a->enabled || a->divisor || !a->buffer || a->type != GL_FLOAT || a->components != s->type ||
             a->stride != 32 || a->pointer < off) return NULL;
         if (buffer && (buffer != a->buffer || start != a->pointer - off)) return NULL;
         buffer = a->buffer;
@@ -29,54 +38,117 @@ static const float *native_stream(cz_gl_ctx_t *c, sg_binary *b, unsigned first, 
     return (const float *)arrays_address(buffer, start, 32, first, 32);
 }
 
+/* Every state/buffer change passes outside() or gl_sync(). Check the
+ * complete record interval even for a merge: the next call may overrun. */
+static bool extend_stream(cz_gl_ctx_t *c, unsigned first, unsigned count)
+{
+    if (first != c->batch_first + c->batch_count || count > c->vert_max - c->batch_count)
+        return false;
+    sg_binary *b = sg_current();
+    if (!b || !native_stream(c, b, first, count)) return false;
+    c->batch_count += count;
+    ++c->batch_calls;
+    return true;
+}
+
+#include "gl_solid.inc"
+
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width)
 {
     cz_gl_ctx_t *c = g_ctx;
     sg_binary *b = sg_current();
-    if (!b || !b->native || c->reference || c->failure || c->nverts || !c->solid ||
-        c->texture.framebuffer || c->msaa4 || c->blend || c->scissor || c->stencil ||
-        c->cull_back || c->offset || write_bits(c) != 65535 || c->range[0] != 0 ||
+    bool points = c->mode == GL_POINTS;
+    if (!b || c->emulated || (!points && !b->native) || c->reference || c->failure || c->nverts ||
+        (c->rgba_default && !c->mask[3]) || c->texture.framebuffer || c->msaa4 || c->blend || c->scissor || c->stencil ||
+        (!c->solid && (c->depth_test || (c->w & 7))) || c->offset || write_bits(c) != 65535 || c->range[0] != 0 ||
         c->range[1] != 1 || c->viewport[0] || c->viewport[1] || c->viewport[2] != c->w ||
-        c->viewport[3] != c->h || count % 3 || count > c->vert_max ||
+        c->viewport[3] != c->h || (points ? count > c->vert_max / 6 : count % 3 || count > c->vert_max) ||
         submitting || (frame_owner && frame_owner != c)) return false;
     if (c->depth_test && (!c->fresh_z || !c->depth_write ||
         (c->depth_func != GL_LEQUAL && c->depth_func != GL_LESS))) return false;
-    if (!stage_inputs(b, NULL, 0)) return false;
-    cz_v3d_batch_t atlas = {0};
-    if (b->fs.stage->layout.nsampler) {
-        unsigned unit = b->units[0];
+    /* FX face bits use the same inverted viewport Y as the classic GL path.
+     * Sprite expansion produces triangles but points are never face culled. */
+    u8 faces = 3;
+    if (!points && c->cull_back) {
+        if (c->cull == GL_FRONT_AND_BACK) return true;
+        faces = (c->cull == GL_BACK) == (c->front == GL_CCW) ? 1 : 2;
+    }
+    if (points && !b->sprite_tried) {
+        sl_native_t *n = cz_calloc(1, sizeof(*n));
+        if (!n) return false;
+        b->sprite_tried = true;
+        if (sl_native_sprite(b->vs.stage->program, &b->vs.stage->layout, n) &&
+            sl_native_fragment(b->fs.stage->program, &b->fs.stage->layout, b->from, n))
+            b->sprite = n;
+        else cz_free(n);
+    }
+    sl_native_t *program = points ? b->sprite : b->native;
+    if (!program) return false;
+    cz_v3d_batch_t atlas[SL_NATIVE_TEXTURES];
+    unsigned textures = b->fs.stage->layout.nsampler;
+    if (textures > SL_NATIVE_TEXTURES) return false;
+    for (unsigned j = 0; j < textures; j++) {
+        unsigned unit = b->units[j];
         gl_texobj_t *tex = &c->texture.obj[c->texture.bound[unit]];
         gl_image_t *im = &tex->image[0];
         if (!im->rgba || im->bytes != 4 || tex->min != tex->mag ||
             (tex->min != GL_NEAREST && tex->min != GL_LINEAR)) return false;
-        atlas = (cz_v3d_batch_t){
+        atlas[j] = (cz_v3d_batch_t){
             .pixels = im->rgba, .width = im->w, .height = im->h, .bytes = im->bytes,
-            .serial = im->serial, .mode = batch_wrap(tex->wrap_s) | (batch_wrap(tex->wrap_t) << 2) |
+            .serial = im->serial, .dirty = tex->dirty, .mode = batch_wrap(tex->wrap_s) | (batch_wrap(tex->wrap_t) << 2) |
                 ((tex->min == GL_NEAREST) << 4) | ((tex->mag == GL_NEAREST) << 7)
         };
     }
-    const float *stream = indices ? NULL : native_stream(c, b, first, count);
+    const float *stream = indices || points ? NULL : native_stream(c, b, first, count);
+    /* Only defer when another complete triangle fits in the same VBO.
+     * Depth, textures and client memory keep their original ordering. */
+    if (stream && !c->draining && !textures && !c->depth_test && !c->rgba_default &&
+        count + 3 <= c->vert_max && native_stream(c, b, first, count + 3)) {
+        c->batch_first = first;
+        c->batch_count = count;
+        c->batch_calls = 1;
+        return true;
+    }
     if (!stream) {
         float *packed = (float *)c->queue;
-        memset(packed, 0, count * 32);
+        unsigned stride = points ? 48 : 8;
         for (unsigned i = 0; i < count; ++i) {
+            float *dst = packed + i * stride;
+            memset(dst, 0, 32);
             unsigned element = indices ? arrays_index(indices, width, i) : first + i;
             for (int j = 0; j < b->vs.symbols_n; j++) {
                 sg_symbol *s = &b->vs.symbols[j];
                 if (s->kind != SG_ATTR) continue;
                 float v[4];
                 if (!arrays_attrib(s->location, element, v)) return false;
-                memcpy(packed + 8*i + s->result - 1, v, s->type * sizeof(float));
+                memcpy(dst + s->result - 1, v, s->type * sizeof(float));
+            }
+            if (points) {
+                static const i8 corners[6][2] = {{-1,-1},{-1,1},{1,1},{-1,-1},{1,1},{1,-1}};
+                for (int k = 0; k < 6; ++k) {
+                    if (k) memcpy(dst + k*8, dst, 6*sizeof(float));
+                    dst[k*8+6] = corners[k][0];
+                    dst[k*8+7] = corners[k][1];
+                }
             }
         }
+        if (points) count *= 6;
         stream = packed;
+    }
+    if (!c->force_qpu && !points && count == 6 && !textures && !c->depth_test &&
+        !c->rgba_default && !c->cull_back && native_solid_rect(c, b, stream)) {
+        c->submitted += 2;
+        ++c->native.rectangles;
+        return true;
     }
     if (c->depth_test && !storage(c, 0, -1, c->w * c->h)) return true;
     cz_v3d_linked_draw_t d = {
-        .program=b->native, .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
+        .program=program, .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
         .vertices=stream, .count=count, .width=c->w, .height=c->h, .out=c->out,
         .clear=c->background, .depth=c->depth_test, .lequal=c->depth_func == GL_LEQUAL,
-        .depth_out=c->depth_test ? c->z[0] : NULL, .texture=atlas.pixels ? &atlas : NULL
+        .depth_out=c->depth_test ? c->z[0] : NULL, .texture=textures ? atlas : NULL,
+        .rgba=c->rgba_default, .clear_rgba=c->clear_rgba,
+        .texture_count=textures, .faces=faces, .retain=!c->solid
     };
     submitting = c;
     int rc = cz_v3d_submit_linked(&d);
@@ -90,16 +162,22 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         gl_error(GL_INVALID_OPERATION);
         return true;
     }
+    for (unsigned j = 0; j < textures; ++j) {
+        gl_texobj_t *tex = &c->texture.obj[c->texture.bound[b->units[j]]];
+        if (tex->image[0].serial == atlas[j].serial) tex->dirty.base = 0;
+    }
     c->solid = false;
     if (c->depth_test) {
         c->fresh_z = false;
         c->saved_count = 0;
     }
     c->submitted += count / 3;
-    c->native.draws++;
-    c->native.direct += stream != (const float *)c->queue;
-    c->native.cs = b->native->cs.words;
-    c->native.vs = b->native->vs.words;
-    c->native.fs = b->native->fs.words;
+    unsigned calls = c->draining ? c->batch_calls : 1;
+    c->native.draws += calls;
+    ++c->native.submits;
+    if (stream != (const float *)c->queue) c->native.direct += calls;
+    c->native.cs = program->cs.words;
+    c->native.vs = program->vs.words;
+    c->native.fs = program->fs.words;
     return true;
 }

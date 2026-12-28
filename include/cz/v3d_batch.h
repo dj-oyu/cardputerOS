@@ -3,6 +3,13 @@
 #include <cz/v3d.h>
 
 enum { CZ_V3D_BATCH_REPLACE, CZ_V3D_BATCH_PREMUL, CZ_V3D_BATCH_STRAIGHT };
+/* Half-open bottom-up texel bounds, accumulated from the exact cached
+ * revision. Zero base or a cache mismatch requests a complete upload. */
+typedef struct {
+    u64 base;
+    u16 x0, y0, x1, y1;
+} cz_v3d_dirty_t;
+
 typedef struct {
     const void *vertices; /* packed NV position, RGBA, ST. Nine words each. */
     u16 x, y, w, h;      /* top-left clip window */
@@ -16,6 +23,7 @@ typedef struct {
      * Start with a uniform clear and use AG100-R Table 27 op codes. */
     u8 *stencil;
     u8 initial, op, ref;
+    cz_v3d_dirty_t dirty;
 } cz_v3d_batch_t;
 
 /* Linear source storage and vertices remain valid until this returns. */

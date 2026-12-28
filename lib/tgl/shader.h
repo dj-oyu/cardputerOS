@@ -23,6 +23,7 @@ enum {
     SL_BYTE,                /* d = byte cc of a, 0..1; right behind its SL_TEX */
     SL_SEL,                 /* d = cc(a) ? b : c                              */
     SL_TEX,                 /* d = the 4 bytes of texture cc at (a, b); in no loop and no region */
+    SL_CUBE,                /* stage-only cube lookup at direction (a,b,c) */
     SL_UNIF, SL_VARY,       /* d = input a; only at the start, in order       */
     SL_LOOP, SL_ENDLOOP,    /* again while a is not 0 in any lane; c: rounds at most */
     SL_SKIP, SL_ENDSKIP,    /* past the end when cc(a) is true in no lane     */
@@ -35,7 +36,7 @@ enum { SL_ZS = 2, SL_ZC = 3, SL_NS = 4, SL_NC = 5 };
 /* Operands: a value (0..) or a constant (~index into k[]). */
 typedef struct { u8 op, cc, closed; i32 d, a, b, c; } sl_ins_t;
 
-enum { SL_UNITS = 4, SL_MAX_LOOKUPS = 64 };     /* textures; reads of them in a program */
+enum { SL_UNITS = 4, SL_STAGE_UNITS = 8, SL_MAX_LOOKUPS = 64 };     /* textures; reads of them in a program */
 enum { SL_U_TEX = 64, SL_U_OWN = 128, SL_U_TIME = 240, SL_U_W, SL_U_H, SL_U_FRAME };   /* SL_UNIF: not one of the sketch's; from TEX on: width, height of each texture; from OWN on: own[] */
 #define SL_MAX_UNIFORMS 64
 #define SL_MAX_INPUTS   (SL_MAX_UNIFORMS + 4 + 2 * SL_UNITS + 48)

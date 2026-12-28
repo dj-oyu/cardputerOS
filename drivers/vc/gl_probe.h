@@ -1,7 +1,7 @@
 /* Offscreen smoke test shared by v3d gltest pipeline and the host suite.
  * The caller owns a fresh 64 x 64 context and destroys it on every exit. */
 #pragma once
-#include <cz/webgl.h>
+#include <cz/gl.h>
 
 static bool probe_stage(unsigned program, int stage, const char *source)
 {

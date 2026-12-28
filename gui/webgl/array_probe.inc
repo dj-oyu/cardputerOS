@@ -1,0 +1,116 @@
+/* Exercise the public GL interface. In particular, a failed compile must
+ * never masquerade as a successful negative linker test. */
+static unsigned array_shader(cz_tty_t *tty, unsigned kind, const char *source)
+{
+    unsigned s = glCreateShader(kind);
+    glShaderSource(s, 1, &source, NULL);
+    glCompileShader(s);
+    int ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (ok) return s;
+    char log[160] = {0};
+    glGetShaderInfoLog(s, sizeof(log), NULL, log);
+    cz_tty_printf(tty, "array compile %x: %s\n", kind, log);
+    return 0;
+}
+
+static int check_arrays(cz_tty_t *tty)
+{
+    const char *vs =
+        "attribute vec2 pos; uniform mat3 basis[2]; uniform vec2 gain[2];"
+        "varying vec2 channel[2]; varying float blue;"
+        "void main(){vec3 p=basis[0]*vec3(pos,1.0);"
+        "gl_Position=vec4((basis[1]*p).xy,0.0,1.0);"
+        "channel[0]=gain[0]*(pos.x*0.5+0.5);"
+        "channel[1]=gain[1]*(pos.y*0.5+0.5); blue=0.25;}";
+    /* Varying declaration order deliberately differs across the link. */
+    const char *fs =
+        "precision mediump float; varying float blue; varying vec2 channel[2];"
+        "uniform vec2 gain[2];"
+        "void main(){gl_FragColor=vec4(channel[0].x,channel[1].y,blue+gain[1].x,1.0);}";
+    unsigned v = array_shader(tty, GL_VERTEX_SHADER, vs);
+    unsigned f = array_shader(tty, GL_FRAGMENT_SHADER, fs);
+    if (!v || !f) return 1;
+    unsigned p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glBindAttribLocation(p, 0, "pos");
+    glLinkProgram(p);
+    int ok = 0;
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[160] = {0};
+        glGetProgramInfoLog(p, sizeof(log), NULL, log);
+        cz_tty_printf(tty, "array link: %s\n", log);
+        return 2;
+    }
+    glUseProgram(p);
+    int n = 0, longest = 0, seen = 0;
+    glGetProgramiv(p, GL_ACTIVE_UNIFORMS, &n);
+    glGetProgramiv(p, GL_ACTIVE_UNIFORM_MAX_LENGTH, &longest);
+    if (n != 2 || longest != sizeof("basis[0]")) return 3;
+    for (int i = 0; i < n; ++i) {
+        char name[32] = {0};
+        int length = 0, count = 0;
+        unsigned type = 0;
+        glGetActiveUniform(p, i, sizeof(name), &length, &count, &type, name);
+        if (count != 2 || length != (int)strlen(name)) return 4;
+        if (!strcmp(name, "gain[0]") && type == GL_FLOAT_VEC2) seen |= 1;
+        if (!strcmp(name, "basis[0]") && type == GL_FLOAT_MAT3) seen |= 2;
+    }
+    int a = glGetUniformLocation(p, "gain"), b = glGetUniformLocation(p, "gain[1]");
+    int m = glGetUniformLocation(p, "basis"), tail = glGetUniformLocation(p, "basis[1]");
+    if (seen != 3 || a < 0 || b < 0 || a == b || m < 0 || tail < 0 || tail == m ||
+        glGetUniformLocation(p, "gain[0]") != a || glGetUniformLocation(p, "gain[2]") != -1 ||
+        glGetUniformLocation(p, "gain[-1]") != -1 || glGetUniformLocation(p, "gain[1]x") != -1 ||
+        glGetError()) return 5;
+    glUniform1f(b, 1);
+    if (glGetError() != GL_INVALID_OPERATION) return 6;
+    const float gain[] = {1,0, 0,1};
+    const float basis[] = {.5f,0,0, 0,1,0, 0,0,1,  2,0,0, 0,1,0, 0,0,1};
+    glUniform2fv(a, 2, gain);
+    glUniformMatrix3fv(m, 2, GL_FALSE, basis);
+    float check[9] = {0};
+    glGetUniformfv(p, tail, check);
+    if (memcmp(check, basis + 9, sizeof(check)) || glGetError()) return 7;
+
+    const float pos[] = {-1,-1, 1,-1, 1,1, -1,-1, 1,1, -1,1};
+    unsigned buffer = 0;
+    glGenBuffers(1, &buffer);
+    glBindBuffer(GL_ARRAY_BUFFER, buffer);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(pos), pos, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, NULL);
+    glEnableVertexAttribArray(0);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glClearColor(0, 0, 0, 1);
+    for (int i = 0; i < 2; ++i) {
+        /* A single update to element one changes both stages, leaving
+         * element zero (red) and both matrices untouched. */
+        if (i) glUniform2f(b, .5f, 0);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glDrawArrays(GL_TRIANGLES, 0, 6);
+        u8 rgba[4] = {0};
+        glReadPixels(16, 48, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        int green = i ? 0 : 193, blue = i ? 191 : 64;
+        if (rgba[0] < 57 || rgba[0] > 74 || rgba[1] < green - 9 || rgba[1] > green + 9 ||
+            rgba[2] < blue - 9 || rgba[2] > blue + 9 || rgba[3] != 255) {
+            cz_tty_printf(tty, "array draw %d rgba=%u,%u,%u,%u\n", i, rgba[0], rgba[1], rgba[2], rgba[3]);
+            return 8 + i;
+        }
+    }
+    const char *bad[] = {
+        "precision mediump float; varying vec2 channel[3]; void main(){gl_FragColor=vec4(channel[2],0.0,1.0);}",
+        "precision mediump float; uniform vec2 gain[1]; void main(){gl_FragColor=vec4(gain[0],0.0,1.0);}"
+    };
+    for (int i = 0; i < 2; ++i) {
+        unsigned other = glCreateProgram(), s = array_shader(tty, GL_FRAGMENT_SHADER, bad[i]);
+        if (!s) return 10 + i;
+        glAttachShader(other, v);
+        glAttachShader(other, s);
+        glLinkProgram(other);
+        glGetProgramiv(other, GL_LINK_STATUS, &ok);
+        if (ok) return 12 + i;
+    }
+    return 0;
+}

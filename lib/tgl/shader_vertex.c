@@ -115,10 +115,11 @@ static void screen(qpu_asm_t *a)
 }
 
 static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
-                  sl_native_code_t *out, bool coord)
+                  sl_native_code_t *out, bool coord, bool sprites)
 {
     out->words = out->count = 0;
     memset(v, 0, p->nv * sizeof(*v));
+    if (sprites && !mark(p, v, s->point_size, p->nraw + 1)) return false;
     u32 outputs = 4 + (coord ? 0 : s->vary_slots);
     for (u32 k = 0; k < outputs; k++) {
         i32 id = k < 4 ? s->position[k] : s->outputs[k-4];
@@ -155,7 +156,7 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         int reg = alloc_reg(until, i + 1, result->last);
         if (reg < 0) return false;
         if (ins->op == SL_UNIF) {
-            if (out->count >= SL_NATIVE_INPUTS-2 || (u32)ins->a >= SL_MAX_UNIFORMS) return false;
+            if (out->count >= SL_NATIVE_INPUTS-(sprites ? 4u : 2u) || (u32)ins->a >= SL_MAX_UNIFORMS) return false;
             out->input[out->count++] = ins->a;
             QX_MOV(reg, QX_USRC);
         } else if (!expression(a, p, v, ins, reg)) {
@@ -168,6 +169,25 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
         if (id >= 0 && !v[id].reg) return false;
     }
     for (int k = 0; k < 4; k++) move_value(a, p, v, QRB(4+k), s->position[k]);
+    if (sprites) {
+        /* The final two attributes are signed corner offsets. Expand in clip
+         * space so clipping preserves the point's original UV rectangle. */
+        move_value(a, p, v, QR_R2, s->point_size);
+        QX_A(FMAX, QR_R2, QR_R2, QX_SIMM(QPU_SIMM_1_0));
+        QX_LDU(QR_R1, 0x42800000u); /* 64 px */
+        QX_A(FMIN, QR_R2, QR_R2, QR_R1);
+        QX_A(FMAXABS, QR_R0, QRB(4), QRB(5));
+        QX_FLAGS(FSUB, QRB(7), QR_R0);
+        qx_mov(a, QPU_COND_NS, QR_R2, QX_SIMM(0)); /* centre outside */
+        QX_MUL(QR_R2, QR_R2, QRB(7));
+        out->input[out->count++] = SL_NATIVE_INV_W;
+        out->input[out->count++] = SL_NATIVE_INV_H;
+        for (int j = 0; j < 2; ++j) {
+            QX_MUL(QR_R1, QR_R2, QRA(22+j));
+            QX_MUL(QR_R1, QR_R1, QX_USRC);
+            QX_A(FADD, QRB(4+j), QRB(4+j), QR_R1);
+        }
+    }
     QX_MOV(QR_SFU_RCP, QRB(7));
     if (coord)
         for (int k = 0; k < 4; k++) QX_MOV(QR_VPM_WR, QRB(4+k));
@@ -176,20 +196,38 @@ static bool build(const sl_prog_t *p, const sl_stage_t *s, value_t *v,
     screen(a);
     if (!coord)
         for (u32 k = 0; k < s->vary_slots; k++) move_value(a, p, v, QR_VPM_WR, s->outputs[k]);
+    if (!coord && sprites) {
+        QX_A(FADD, QR_R0, QRA(22), QX_SIMM(QPU_SIMM_1_0));
+        QX_MUL(QR_VPM_WR, QR_R0, QX_SIMM(QPU_SIMM_0_5));
+        QX_A(FSUB, QR_R0, QX_SIMM(QPU_SIMM_1_0), QRA(23));
+        QX_MUL(QR_VPM_WR, QR_R0, QX_SIMM(QPU_SIMM_0_5));
+    }
     v3d_vs_emit_end(a);
     if (a->n > a->cap) return false;
     out->words = a->n;
     return true;
 }
 
-bool sl_native_vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out)
+static bool vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out, bool sprites)
 {
     if (!p || !s || !out || !s->vertex || s->attr_slots > ATTRS ||
         s->vary_slots > VARYINGS || p->nv > MAX_VALUES || p->nraw > MAX_VALUES) return false;
+    if (sprites && (s->attr_slots > ATTRS-2 || s->vary_slots > VARYINGS-2)) return false;
     value_t *v = cz_malloc(CZ_MAX(1u, p->nv) * sizeof(*v));
     if (!v) return false;
-    bool ok = build(p, s, v, &out->cs, true) && build(p, s, v, &out->vs, false);
+    bool ok = build(p, s, v, &out->cs, true, sprites) && build(p, s, v, &out->vs, false, sprites);
     cz_free(v);
-    if (ok) out->vary = s->vary_slots;
+    out->sprites = sprites;
+    if (ok) out->vary = s->vary_slots + (sprites ? 2 : 0);
     return ok;
+}
+
+bool sl_native_vertex(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out)
+{
+    return vertex(p, s, out, false);
+}
+
+bool sl_native_sprite(const sl_prog_t *p, const sl_stage_t *s, sl_native_t *out)
+{
+    return vertex(p, s, out, true);
 }

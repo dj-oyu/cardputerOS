@@ -96,7 +96,10 @@ its left, the opposite of the usual rule. Clear colours are rounded by `cz_v3d_5
 
 ## 3. TinyGL Option A Frontend (`gui/tinygl/`, `include/cz/gl.h`)
 
-TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL rasterization to `drivers/vc/v3d.c`:
+The shared `<cz/gl.h>` also declares the [programmable API](webgl.md).
+Existing TinyGL sketches and classic ELF binaries keep the V3D draw list.
+ELF apps can also import the programmable API from libcz. The classic hardware path implements the following
+**OpenGL 1.x API** with rasterization in `drivers/vc/v3d.c`.
 - **Implemented OpenGL 1.x subset**:
   - Context lifecycle: `cz_gl_create(w, h)`, `cz_gl_destroy(ctx)`, `cz_gl_begin_frame(ctx)`, `cz_gl_end_frame(ctx, dst_rgb565)`
   - Matrix stack: `glMatrixMode(GL_MODELVIEW | GL_PROJECTION)`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`, `glTranslatef`, `glRotatef`, `glScalef`, `glFrustum`, `glOrtho`, `glViewport`
@@ -373,6 +376,12 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   out (`-110`) until the next reboot, so `update status` lost tryboot. With polling, three runs in a
   row leave it answering. `v3d irq on|off` switches at run time for experiments; `v3d info`
   prints `completion: polling|interrupt (N interrupts)`.
+  A diagnostic kernel built with `-D CZ_V3D_IRQ_PROBE` additionally supports
+  `v3d irqprobe bin` or `v3d irqprobe render` once per boot. Each test takes
+  three reference frames, arms just one source, masks it in the ISR and
+  checks every pixel and the firmware revision after each draw. On hardware
+  even the first isolated IRQ of either kind left mailbox calls timing out.
+  Reboot before using tryboot. Keep both sources disabled in normal operation.
 * **Without a depth test the compare function must be ALWAYS.** The configuration bits had 0
   (NEVER) when `depth_test` was false; the fragment shader's TLB Z write then threw every colour
   away, so the raytrace scene stored only the clear colour (after the first frame of a boot,

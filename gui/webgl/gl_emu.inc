@@ -1,4 +1,4 @@
-/* Single-sample coverage for the emulator only. The rest of the resolve
+/* Single-sample coverage for emulation and unaligned render targets. The rest of the resolve
  * (including interpolation and depth/stencil operations) is shared. */
 static void emu_coverage(const screen_vertex *v, u16 *coverage, int w, int h)
 {

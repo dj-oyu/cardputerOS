@@ -18,7 +18,7 @@ static bool web_batch(cz_gl_ctx_t *c, unsigned count)
     bool program = shader_bound();
     if (!program && c->texture.env != GL_MODULATE)
         return false;
-    int unit = program ? shader_sampler() : c->texture.enabled ? c->texture.active : -1;
+    int unit = program ? shader_sampler(0) : c->texture.enabled ? c->texture.active : -1;
     if (unit < 0 || unit >= TEX_UNITS)
         return false;
     gl_texobj_t *tex = &c->texture.obj[c->texture.bound[unit]];

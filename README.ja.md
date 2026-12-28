@@ -48,7 +48,7 @@ CardputerOS がマシン全体を直接制御します。WiFi・Bluetooth・SSH�
 | そのほかのアプリ | できることを試せる Tour、czgit（カード上の Git）、Shader Lab は内蔵、Bambuddy（3D プリンター）、CHIMERA（しゃべって歌う声のシミュレーション。頭の断面図つき）、V3D 3D Bench はカードの ELF アプリです | V3D 3D Bench と Bambuddy は ELF アプリとしては未確認、CHIMERA は実機で未確認 |
 | H.264 動画 | `h264 bench|play|info` で Annex-B の H.264 を VideoCore が I420 にデコード、CPU が RGB565（BT.601）に変換して 320x170 にレターボックスまたはクロップ表示。320x176 で約 26 fps | ✅ 60 フレーム復号・bench 約 26 fps |
 | HW 3D（V3D） | VideoCore IV の V3D が三角形を直接描画（タイルビニング、QPU 12 個、HW 24-bit Z バッファ）。`v3d info tri gltest dump` と、TinyGL フロントエンド（`glBegin`/`glEnd`・行列・ライティング）で GPU ラスタ | ✅ 実機で QPU 12 個を認識し三角形・立方体の描画に成功 |
-| [WebGL 向け C API](docs/modules/webgl.md) | TinyGL と共通のコンパイラで対応する頂点・フラグメントシェーダーを QPU 命令に変換 | QEMU と実機で Compute 後のオフスクリーン描画を確認 |
+| [TinyGL・WebGL 共通 C API `cz/gl.h`](docs/modules/webgl.md) | カーネルと ELF アプリでシェーダーコンパイラを共有。対応するカーネル描画は QPU、ELF のシェーダー描画は CPU で実行し、ELF の Compute は QPU も利用可能 | QEMU と実機で Compute 後のオフスクリーン描画を確認 |
 | [V3D Lab](docs/V3D_LAB_PLAN.md) | `v3dlab list` で独自 QPU シェーダ 5 本を含む GPU 直接描画の実験 26 本を一覧表示 | ホスト試験・QEMU コマンド確認済み、実機未検証 |
 | [QPU Lab](docs/modules/qpu-lab.md) | `qpulab list` で CPU 参照値と照合する単体 SIMD 演算の実験 30 本を一覧表示 | ホストシミュレーション・QEMU コマンド確認済み、実機未検証 |
 | [V3D Profiler](docs/modules/v3d-profiler.md) | `v3d events` で計測対象 30 項目を一覧表示。両ラボで `profile core` と `profile raster` に対応 | 模擬カウンタ・QEMU コマンド確認済み、実機未検証 |

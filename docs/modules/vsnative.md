@@ -13,6 +13,12 @@ renderer receives the same last three rows followed by up to eight scalar
 varyings. Both programs use full viewport dimensions and map NDC depth
 to the interval from zero to one.
 
+For point sprites, `sl_native_sprite` reserves the final two input rows
+for signed corners and appends two upper-left-origin UVs to the output.
+Both programs clamp size to 1–64 pixels, collapse out-of-bounds centres,
+and offset clip X and Y by signed size times W divided by the respective
+viewport dimension. The fragment stage receives the interpolated UVs.
+
 The emitter handles straight-line arithmetic, matrix expressions lowered
 to scalar operations, conditional selection and SFU operations. Loops,
 branches remaining in the IR, texture reads, excessive register pressure

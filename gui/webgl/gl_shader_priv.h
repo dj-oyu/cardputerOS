@@ -9,13 +9,14 @@ typedef struct {
     bool async_compile;
 } gl_shader_t;
 
+#ifdef CZ_GL_EXTENDED_IMPL
 static bool shader_bound(void);
 static bool shader_active(void);
 static bool shader_graphics(void);
 static bool shader_uses_attrib(unsigned index);
 static bool shader_array_vertex(unsigned element);
-static int shader_sampler(void);
-static int shader_second_sampler(void);
+static int shader_sampler(unsigned index);
 static bool shader_get(int pname, int *out);
 static void shader_init(cz_gl_ctx_t *c);
 static void shader_destroy(cz_gl_ctx_t *c);
+#endif

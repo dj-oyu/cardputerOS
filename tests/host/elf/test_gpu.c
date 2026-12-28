@@ -11,6 +11,7 @@ static int failures, checks;
 #define APP 0x100400000ull             /* the app's ordinary memory */
 static u8 ram[1 << 20];
 static uproc_t P;
+static u64 readonly_page;
 static size_t dma_free_bytes = 16u << 20;
 static int locked, submits, passes, shaders, frees, shown, ended, waited, tex_ids;
 static cz_v3d_frame_t last;
@@ -18,6 +19,7 @@ static const u64 *last_code;
 
 u8 *uptr(uproc_t *p, u64 va, size_t n, bool w, size_t *avail)
 {
+    if (w && readonly_page && (va & ~4095ull) == readonly_page) return NULL;
     if (va >= APP && va - APP < sizeof ram) {
         *avail = CZ_MIN(n, 4096 - (size_t)(va & 4095));        /* never more than a page: pieces */
         return ram + (va - APP);
@@ -47,6 +49,29 @@ uintptr_t proc_map(uproc_t *p, uintptr_t va, size_t size, int prot, u8 **mem)
     va = 0x110000000ull + (u64)p->nr * 0x1000000;
     p->r[p->nr++] = (region_t){ va, size, *mem, prot };
     return va;
+}
+static int dispatches;
+static cz_platform_t platform = CZ_PLATFORM_HW;
+cz_platform_t cz_platform(void) { return platform; }
+void cz_heap_stats(cz_heap_stats_t *s) { *s = (cz_heap_stats_t){ .free = 64u << 20 }; }
+void *cz_memalign(size_t a, size_t n)
+{
+    void *p;
+    return posix_memalign(&p, a, n) ? NULL : p;
+}
+int cz_vc_dispatch_ssbo(u8 **base, float *dst, const float *a, const float *b,
+                        unsigned count, vc_vec_op op, float scale)
+{
+    CHECK(locked == 1 && op == VC_VEC_ADD && scale == 2.0f);
+    CHECK(!(((uintptr_t)a | (uintptr_t)b) & 63u) && dst == a);
+    CHECK((uintptr_t)a - (uintptr_t)ram >= sizeof ram && (uintptr_t)b - (uintptr_t)ram >= sizeof ram);
+    dispatches++;
+    if (platform == CZ_PLATFORM_HW) {
+        *base = malloc(128 + count * sizeof(float));
+        dst = (void *)(*base + 64);
+    }
+    for (unsigned i = 0; i < count; ++i) dst[i] = a[i] * scale + b[i];
+    return 0;
 }
 void *cz_malloc(size_t n) { return malloc(n); }
 void cz_free(void *p) { free(p); }
@@ -89,10 +114,37 @@ static i64 draw1(cz_v3d_gl_draw_t d, u64 out, int w, int h)
     return CALL(gpu_draw, VA(0));
 }
 
+static void test_ssbo(void)
+{
+    /* Both dispatch paths must handle an alias crossing a heap boundary. */
+    const u64 x = VA(4092), y = VA(8192), scale = 0x40000000;
+    float data[257], out[257];
+    for (int i = 0; i < 257; i++) data[i] = (float)i;
+    for (int round = 0; round < 2; ++round) {
+        platform = round ? CZ_PLATFORM_HW : CZ_PLATFORM_EMU;
+        memcpy(AT(4092), data, sizeof data);
+        memcpy(AT(8192), data, sizeof data);
+        CHECK(CALL(gpu_ssbo, x, x, y, 257, VC_VEC_ADD, scale) == 0);
+        memcpy(out, AT(4092), sizeof out);
+        for (int i = 0; i < 257; i++) CHECK(out[i] == 3 * data[i]);
+    }
+    CHECK(CALL(gpu_ssbo, x, x, y, 0, VC_VEC_ADD, scale) == -CZ_EINVAL);
+    CHECK(CALL(gpu_ssbo, x, x, y, 65537, VC_VEC_ADD, scale) == -CZ_EINVAL);
+    CHECK(CALL(gpu_ssbo, x, x, y, 257, VC_VEC_COUNT, scale) == -CZ_EINVAL);
+    CHECK(CALL(gpu_ssbo, x, x, y, 257, VC_VEC_MUL, scale) == -CZ_EINVAL);
+    CHECK(CALL(gpu_ssbo, x, 0, y, 257, VC_VEC_ADD, scale) == -CZ_EINVAL);
+    CHECK(CALL(gpu_ssbo, VA(sizeof ram - 4), x, y, 257, VC_VEC_ADD, scale) == -CZ_EINVAL);
+    P.gpu.mem = PROC_GPU_MAX;
+    CHECK(CALL(gpu_ssbo, x, x, y, 257, VC_VEC_ADD, scale) == -CZ_ENOMEM);
+    P.gpu.mem = 0;
+    CHECK(dispatches == 2 && !locked);
+}
+
 int main(void)
 {
     const cz_v3d_gl_draw_t ok = { .count = 3 };
     P.next_va = 1;
+    test_ssbo();
     CHECK(CALL(gpu_open, VA(0)) == 0 && CALL(gpu_open, 0x80000) < 0);
     CHECK(draw1(ok, VA(0), 320, 170) == -CZ_EINVAL);            /* no vertices, no picture */
     const u64 pic = (u64)CALL(gpu_mem, GPU_MEM_PICTURE, 320 * 172 * 2), vb = (u64)CALL(gpu_mem, GPU_MEM_VERTS, 9000 * sizeof(cz_v3d_gl_vertex_t));
@@ -128,6 +180,13 @@ int main(void)
     many.num_draws = 1; many.draws = APP + sizeof ram - 4; memcpy(AT(0), &many, sizeof many); CHECK(CALL(gpu_draw, VA(0)) == -CZ_EINVAL);
     many.draws = 0x200000; memcpy(AT(0), &many, sizeof many); CHECK(CALL(gpu_draw, VA(0)) == -CZ_EINVAL);
     CHECK(submits == 0);
+    /* Readable request with a read-only tail must not submit before failing. */
+    us_gpu_draw_t split = { .draws = VA(8192), .out = pic, .num_draws = 1, .w = 320, .h = 170 };
+    memcpy(AT(8192), &ok, sizeof ok);
+    memcpy(AT(4096 - 16), &split, sizeof split);
+    readonly_page = VA(4096);
+    CHECK(CALL(gpu_draw, VA(4096 - 16)) == -CZ_EINVAL && submits == 0);
+    readonly_page = 0;
     /* programs: the kernel's copy runs, the last good one stays */
     us_gpu_pass_t q = { .uniforms = VA(8192), .out = pic, .w = 320, .h = 170 };
     memcpy(AT(0), &q, sizeof q);
@@ -161,6 +220,16 @@ int main(void)
     x.px = APP + sizeof ram - 400; memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
     x.px = 0x80000; memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
     x.px = VA(0); x.stride = ~0u; memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
+    /* Invalid final row, pitch or mip must leave the entire image intact. */
+    x.px = VA(16384); x.stride = 64; x.y = 1;
+    memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
+    x.y = 0; x.level = 1;
+    memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
+    x.level = 7;
+    memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == -CZ_EINVAL);
+    CHECK(rows == 64 && sum == 4096);
+    x.level = 1; x.w = x.h = 2; x.x = x.y = 30;
+    memcpy(AT(0), &x, sizeof x); CHECK(CALL(gpu_tex_write, VA(0)) == 0 && rows == 66 && sum == 4100);
     CHECK(CALL(gpu_tex, GPU_TEX_NEW, ~0ull, 1) < 0 && CALL(gpu_tex, GPU_TEX_NEW, 0, 0) < 0 && CALL(gpu_tex, 99, 41) < 0);
     /* freed once, and counted back */
     const size_t before = P.gpu.mem;

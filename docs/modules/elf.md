@@ -123,12 +123,30 @@ against its table, numbers against their range, paths and settings against `poli
 that certificate checks and the trust store are the system's.
 
 **The V3D** (`gpu.c`, `lib/libcz/ucz_gpu.c`). The chip has no memory protection: it reads and writes any address it is
-given. So an app never gives it one. The rest is as direct as in the kernel, one system call for a frame:
+given. So an app never gives it one. A classic frame takes one system call.
+
+The loader checks the app's imports at bind time. On hardware, binaries using
+only the original TinyGL ABI retain the full object-space V3D vertex stream.
+Apps importing extended GL functions use the programmable frontend in libcz.
+It runs the shared shader compiler, evaluator and rasterizer inside the app,
+including on QEMU. A regular context requires the GPU grant on both platforms.
+The import check selects a renderer and grants no permissions.
+
+`glDispatchCompute` sends a fixed operation, scale and up to 65,536 floats per
+buffer to `gpu_ssbo`. The service checks the destination, snapshots both inputs
+in aligned kernel memory, runs the existing NEON/QPU dispatcher and copies the
+result back. This keeps app addresses out of DMA and permits aliased buffers.
+The DMA and heap reserves still apply. The kernel retains potentially active
+storage on an ambiguous hardware timeout. Run the integration suite with
+`-k elfgl` to check denial, relaunch, compute, textured drawing and a fence.
 
 * *Vertices and pictures* are pages of the DMA pool that the app and the V3D both see (`gpu_mem`, `CZ_PROT_NC`: mapped
   uncached like the kernel's mapping). Nothing is copied and nobody looks at the values: odd coordinates make an odd
   picture. The pages stay the app's until it ends; `cz_dma_free()` keeps them for the next `cz_dma_alloc()`.
-* *A frame* (`gpu_draw`) is a list of draws. Checked is only what turns into an address: the ranges lie in the app's
+* GPU operations that return results in a request check the entire writable span
+  before submission. Texture uploads check the destination mip rectangle and
+  all source rows before writing the first texel. Pitch padding is not read.
+* *A frame* (`gpu_draw`) is a list of draws. The service checks address inputs: the ranges lie in the app's
   vertex buffer, the picture in its memory, texture numbers are its own, booleans are 0 or 1 (the driver indexes with them).
   The driver writes control lists, shader records and addresses.
 * *Shader programs* can compute addresses, so the driver goes through one when it is new (`v3d_user_shader.h`) and knows

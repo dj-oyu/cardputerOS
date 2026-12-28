@@ -27,8 +27,14 @@
 #define GL_FLOAT_VEC2                       0x8B50
 #define GL_FLOAT_VEC3                       0x8B51
 #define GL_FLOAT_VEC4                       0x8B52
+#define GL_INT_VEC2                         0x8B53
+#define GL_INT_VEC3                         0x8B54
+#define GL_INT_VEC4                         0x8B55
+#define GL_BOOL                             0x8B56
+#define GL_FLOAT_MAT2                       0x8B5A
 #define GL_FLOAT_MAT3                       0x8B5B
 #define GL_FLOAT_MAT4                       0x8B5C
+#define GL_SAMPLER_CUBE                     0x8B60
 #define GL_SAMPLER_2D                       0x8B5E
 #define GL_LOW_FLOAT                        0x8DF0
 #define GL_MEDIUM_FLOAT                     0x8DF1
@@ -53,6 +59,15 @@ void glUniform1fv(int location, int count, const float *value);
 void glUniform2fv(int location, int count, const float *value);
 void glUniform3fv(int location, int count, const float *value);
 void glUniform1iv(int location, int count, const int *value);
+void glUniform2iv(int location, int count, const int *value);
+void glUniform3iv(int location, int count, const int *value);
+void glUniform4iv(int location, int count, const int *value);
+void glUniform2i(int location, int x, int y);
+void glUniform3i(int location, int x, int y, int z);
+void glUniform4i(int location, int x, int y, int z, int w);
+void glUniformMatrix2fv(int location, int count, int transpose, const float *value);
+void glGetUniformfv(unsigned program, int location, float *value);
+void glGetUniformiv(unsigned program, int location, int *value);
 void glUniform3f(int location, float x, float y, float z);
 void glUniform4f(int location, float x, float y, float z, float w);
 void glUniformMatrix3fv(int location, int count, int transpose, const float *value);

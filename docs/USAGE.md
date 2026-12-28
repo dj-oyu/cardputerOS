@@ -2236,13 +2236,32 @@ kill %1                  # ends the service; the watcher ends too
 
 ## Hardware 3D (V3D)
 
+ELF apps requesting the `gpu` permission can use the [GL API](modules/webgl.md)
+through `<cz/gl.h>`. Grant access to a trusted app with `elf allow ID gpu`.
+Classic apps keep hardware drawing. Extended apps run graphics shaders in
+process and can submit supported compute operations to the QPUs.
+
 The VideoCore IV's V3D engine renders triangles directly (12 QPUs, tile binning, a hardware
 24-bit Z-buffer).  Commands:
 
 ```sh
+v3d waits                # last bin/render completion checks, sleeps and elapsed microseconds
 v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM size
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
+glcompat                # switch between recording and VBO draws and check pixel output
 webgltest               # offscreen shader, texture, depth and link checks
+webgltest arrays        # linked uniform and varying arrays, reflection and readback
+webgltest materials     # distance-scaled point sprites and eight texture units
+webgltest attachments   # combined depth/stencil and framebuffer copies
+webgltest cube_map      # six cube faces, mip completeness and feedback
+webgltest instances     # instanced arrays and elements, VAO state
+webgltest coverage      # complementary masks, alpha and depth
+webgltest queries       # object lifetime, state, shader source and bool uniforms
+webgltest stride        # compare 150x110 and 152x110 cube lifetimes and heap integrity
+webgltest resize        # 150x110 and 512x512, keeping GL objects and viewport
+webgltest rgba          # transparent canvas, face culling and two draws
+webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
+webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
 webgltest native        # compare linked shaders with the CPU reference, including depth
 webgltest cube          # 50 rotating frames with context teardown and memory checks
 v3d gltest pipeline     # graphics and compute smoke test

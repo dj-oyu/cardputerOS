@@ -1,7 +1,7 @@
 /* Shared geometry regression. A fresh 64x64 target is required. The host
  * mock injects one covered pixel at LCD (32,32), or GL (32,31). */
 #pragma once
-#include <cz/webgl.h>
+#include <cz/gl.h>
 
 static bool geometry_sample(u16 expected)
 {

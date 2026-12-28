@@ -1,0 +1,7 @@
+# Interleave the recorder and a GL buffer draw before and after a linked program.
+glcompat
+@expect glcompat PASS recorder=2 vbo=2
+webgltest
+@expect webgltest PASS stage=0 error=0
+glcompat
+@expect glcompat PASS recorder=2 vbo=2

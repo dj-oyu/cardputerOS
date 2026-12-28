@@ -115,11 +115,17 @@ outside the app's folder, and connections to the device itself.
 
 ### 3D graphics
 
-With `CZ_PERM_GPU` an app draws with the V3D: OpenGL 1.x calls (`cz/gl.h`), textures (`cz/v3d_tex.h`), its own
-QPU programs and passes (`cz/v3d.h`).
+Request `CZ_PERM_GPU` and include `<cz/gl.h>` for fixed-function drawing, VBOs,
+textures, framebuffers, linked shader programs, fences and SSBO compute. The OS repository includes an example in `tests/integration/elf_gl.c`
+that uses a 64×64 target. QEMU supports software drawing and NEON compute. Hardware retains V3D
+for classic apps. Apps importing extended calls evaluate graphics shaders on
+the CPU in their own process. Compute can use QPUs for supported operations
+on 256 or more floats. The separate `cz/v3d_tex.h` and `cz/v3d.h` calls remain
+available on hardware.
 
 ```c
-cz_gl_ctx_t *gl = cz_gl_create(320, 170);     /* NULL: no permission, or no V3D (the emulator) */
+cz_gl_ctx_t *gl = cz_gl_create(320, 170);     /* check for denied permission or allocation failure */
+if (!gl) return;
 /* every frame: */
 cz_gl_begin_frame(gl);                        /* glBegin(GL_TRIANGLES); glVertex3f(...); ... glEnd(); */
 cz_gl_end_frame(gl, NULL);
@@ -130,7 +136,7 @@ if (cz_gfx_direct(cz_gl_output(gl)) < 0) {    /* straight to the LCD; not now: t
 }
 ```
 
-Vertices go into memory the chip reads, and a frame is one system call. With `cz_gfx_direct()` a picture must not change while
+Classic V3D draws use shared vertices and one system call per frame. With `cz_gfx_direct()` a picture must not change while
 it is on its way to the LCD (`cz/gfx.h`): draw into two in turn. Memory for pictures comes from `cz_dma_alloc()`, together with textures and
 vertices at most 8 MiB.
 

@@ -17,8 +17,10 @@
  * kernel's address space and never see an app's. */
 #include "proc.h"
 #include <cz/gfx.h>
+#include <cz/board.h>
 #include <cz/hal.h>
 #include <cz/mem.h>
+#include <cz/vc_vadd.h>
 #include <string.h>
 
 #define VERT ((u32)sizeof(cz_v3d_gl_vertex_t))
@@ -78,6 +80,16 @@ static bool own_tex(const uproc_t *p, u64 id)
     return id >= 1 && id <= CZ_V3D_TEX_MAX && (p->gpu.tex[(id - 1) / 32] >> ((id - 1) % 32) & 1u);
 }
 
+/* Check every region before uploading rows or submitting work whose stats
+ * must be copied back. Adjacent user pages can have different permissions. */
+static bool gpu_span(uproc_t *p, u64 va, size_t bytes, bool write)
+{
+    if (bytes && va > ~(u64)0 - (bytes - 1)) return false;
+    for (size_t pos = 0, n; pos < bytes; pos += n)
+        if (!uptr(p, va + pos, bytes - pos, write, &n)) return false;
+    return true;
+}
+
 /* ------------------------------------------------------------------ frames -- */
 static bool draws_ok(const uproc_t *p, const cz_v3d_gl_draw_t *d, u32 n)
 {
@@ -95,6 +107,7 @@ static bool draws_ok(const uproc_t *p, const cz_v3d_gl_draw_t *d, u32 n)
 static i64 draw(uproc_t *p, u64 va)
 {
     us_gpu_draw_t u;
+    if (!gpu_span(p, va, sizeof u, true)) return -CZ_EINVAL;
     if (copy_in(p, &u, va, sizeof u) < 0)
         return -CZ_EINVAL;
     u16 *out = picture(p, u.out, u.w, u.h);
@@ -125,6 +138,7 @@ static i64 draw(uproc_t *p, u64 va)
 static i64 rt(uproc_t *p, u64 va)
 {
     us_gpu_rt_t u;
+    if (!gpu_span(p, va, sizeof u, true)) return -CZ_EINVAL;
     u32 in[CZ_V3D_MAX_UNIFORMS];
     if (copy_in(p, &u, va, sizeof u) < 0 || u.num_uniforms > CZ_V3D_MAX_UNIFORMS ||
         copy_in(p, in, u.uniforms, u.num_uniforms * 4u) < 0)
@@ -165,6 +179,7 @@ static i64 shader(uproc_t *p, const u64 *a)
 static i64 pass(uproc_t *p, u64 va)
 {
     us_gpu_pass_t u;
+    if (!gpu_span(p, va, sizeof u, true)) return -CZ_EINVAL;
     u32 in[CZ_V3D_MAX_UNIFORMS];
     if (copy_in(p, &u, va, sizeof u) < 0 || !p->gpu.code || u.num_uniforms > CZ_V3D_MAX_UNIFORMS ||
         copy_in(p, in, u.uniforms, u.num_uniforms * 4u) < 0)
@@ -247,14 +262,34 @@ static i64 tex_write(uproc_t *p, u64 va)
     if (copy_in(p, &u, va, sizeof u) < 0 || !own_tex(p, (u64)(i64)u.tex) || (u.px & 3) || u.w > CZ_V3D_TEX_MAX_SIZE ||
         u.h > CZ_V3D_TEX_MAX_SIZE)
         return -CZ_EINVAL;
+    if (u.level >= cz_v3d_tex_levels(u.tex)) return -CZ_EINVAL;
+    u32 width, height;
+    cz_v3d_tex_size(u.tex, u.level, &width, &height);
+    if (u.x > width || u.y > height || u.w > width - u.x || u.h > height - u.y)
+        return -CZ_EINVAL;
+    if (!u.w || !u.h) return 0;
+
+    /* Check multi-row uploads before changing the first row. Only source
+     * pixels need to be readable, not the padding between rows. */
+    size_t n = u.w * sizeof(u32);
+    u64 pitch = (u64)u.stride * sizeof(u32);
+    if (u.px > ~(u64)0 - pitch * (u.h - 1)) return -CZ_EINVAL;
+    if (u.h > 1) {
+        if (pitch == n) {
+            if (!gpu_span(p, u.px, n * u.h, false)) return -CZ_EINVAL;
+        } else {
+            for (u32 j = 0; j < u.h; j++)
+                if (!gpu_span(p, u.px + j * pitch, n, false)) return -CZ_EINVAL;
+        }
+    }
     u32 row[CZ_V3D_TEX_MAX_SIZE];
     for (u32 j = 0; j < u.h; j++) {
-        u64 from = u.px + (u64)j * u.stride * 4u;
-        size_t n = u.w * 4u, k = 0;
-        const u8 *s = n ? uptr(p, from, n, false, &k) : (const u8 *)row;
+        u64 from = u.px + j * pitch;
+        size_t k = 0;
+        const u8 *s = uptr(p, from, n, false, &k);
         if (s && k < n)                /* across two pieces of its heap */
             s = copy_in(p, row, from, n) < 0 ? NULL : (const u8 *)row;
-        if (!s || u.y > CZ_V3D_TEX_MAX_SIZE)
+        if (!s)
             return -CZ_EINVAL;
         int r = cz_v3d_tex_write(u.tex, u.level, u.x, u.y + j, u.w, 1, (const void *)s, u.w);
         if (r < 0)
@@ -299,11 +334,57 @@ void gpu_close(uproc_t *p)
     p->gpu.code = NULL;
 }
 
+/* dst, left, right, float count, operation, scale bits. Only a fixed driver
+ * program sees the chip. Copy the two inputs once, including fragmented or
+ * aliased regions. A blocked syscall can let another app thread write its
+ * heap, and an in-flight DMA must survive even the app's exit on timeout. */
+static int ssbo(uproc_t *p, const u64 *a, bool hardware)
+{
+    if (!a[3] || a[3] > 65536 || a[4] >= VC_VEC_COUNT || a[5] > 0xffffffffu)
+        return -CZ_EINVAL;
+    u32 bits = (u32)a[5];
+    float scale;
+    memcpy(&scale, &bits, sizeof scale);
+    if (a[4] != VC_VEC_ADD && scale != 1.0f) return -CZ_EINVAL;
+
+    size_t bytes = a[3] * sizeof(float), stride = CZ_ALIGN_UP(bytes, (size_t)64);
+    /* Check the complete destination before launching or publishing a prefix. */
+    if (!gpu_span(p, a[0], bytes, true)) return -CZ_EINVAL;
+
+    /* One launch at a time under the V3D lock. Two worker programs fit
+     * in 96 KiB of DMA, and scaled batches take up to 32 KiB on the heap. */
+    if (hardware && a[3] >= 256 && !room(p, 96u << 10)) return -CZ_ENOMEM;
+    cz_heap_stats_t heap;
+    cz_heap_stats(&heap);
+    if (heap.free < PROC_RESERVE + 3 * stride + (34u << 10)) return -CZ_ENOMEM;
+    u8 *storage = cz_memalign(64, 2 * stride);
+    if (!storage) return -CZ_ENOMEM;
+    float *left = (void *)storage, *right = (void *)(storage + stride);
+    int rc = -CZ_EINVAL;
+    if (!copy_in(p, left, a[1], bytes) && !copy_in(p, right, a[2], bytes)) {
+        u8 *result = NULL;
+        /* The CPU fallback can replace its left operand in place. */
+        rc = cz_vc_dispatch_ssbo(&result, left, left, right, (unsigned)a[3], (vc_vec_op)a[4], scale);
+        if (rc == -CZ_EIO) return rc;  /* DMA may still read storage. */
+        if (!rc) rc = copy_out(p, a[0], result ? result + 64 : storage, bytes);
+        cz_free(result);
+    }
+    cz_free(storage);
+    return rc;
+}
+
 i64 sys_gpu(uproc_t *p, int nr, const u64 *a)
 {
     if (nr == USYS_gpu_show)           /* does not need the V3D, nor wait for it */
         return show(p, a[0]);
     cz_v3d_lock();
+    if (nr == USYS_gpu_ssbo) {
+        bool hardware = !cz_is_emulated();
+        i64 rc = hardware ? cz_v3d_init() : 0;
+        if (!rc) rc = ssbo(p, a, hardware);
+        cz_v3d_unlock();
+        return rc;
+    }
     i64 r = cz_v3d_init();
     if (r == 0 && !cz_v3d_gl_vertex_buffer(NULL))
         r = -CZ_ENOMEM;                /* the driver's own memory, before an app takes any */

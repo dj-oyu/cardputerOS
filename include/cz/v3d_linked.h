@@ -3,7 +3,8 @@
 #include <cz/v3d_batch.h>
 
 enum { SL_NATIVE_WORDS = 512, SL_NATIVE_INPUTS = 128,
-       SL_NATIVE_WIDTH = 256, SL_NATIVE_HEIGHT, SL_NATIVE_TEX0, SL_NATIVE_TEX1 };
+       SL_NATIVE_WIDTH = 256, SL_NATIVE_HEIGHT, SL_NATIVE_TEX0, SL_NATIVE_TEX1,
+       SL_NATIVE_TEXTURES = 8, SL_NATIVE_INV_W = SL_NATIVE_TEX0 + 2 * SL_NATIVE_TEXTURES, SL_NATIVE_INV_H };
 typedef struct {
     u64 code[SL_NATIVE_WORDS];
     u32 words, count;
@@ -12,6 +13,7 @@ typedef struct {
 } sl_native_code_t;
 typedef struct {
     sl_native_code_t cs, vs, fs;
+    bool sprites;
     u32 vary; /* actual vertex varying scalar count */
 } sl_native_t;
 typedef struct {
@@ -24,6 +26,11 @@ typedef struct {
     bool depth; /* LESS with writes, initial depth 1, otherwise always/no writes */
     bool lequal;
     float *depth_out; /* if depth, full frame of normalized depth values */
-    const cz_v3d_batch_t *texture; /* optional atlas fields */
+    const cz_v3d_batch_t *texture; /* array of texture_count entries */
+    unsigned texture_count; /* zero with a non-null texture means one */
+    u8 faces; /* enabled raster faces: 1 CCW, 2 CW, 3 both. Zero defaults to both. */
+    bool retain; /* reload the existing colour tiles. No depth reload. */
+    bool rgba; /* out points to 4 bytes/pixel in linear RGBA mode */
+    u32 clear_rgba;
 } cz_v3d_linked_draw_t;
 int cz_v3d_submit_linked(const cz_v3d_linked_draw_t *draw);

@@ -48,3 +48,23 @@ void glEnableVertexAttribArray(u32 index);
 void glDisableVertexAttribArray(u32 index);
 void glBindBufferBase(int target, u32 index, u32 buffer);
 void glGetBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, void *data);
+
+#define GL_VERTEX_ARRAY_BINDING                 0x85B5
+#define GL_VERTEX_ATTRIB_ARRAY_DIVISOR          0x88FE
+void glGenVertexArrays(int n, u32 *arrays);
+void glBindVertexArray(u32 array);
+void glDeleteVertexArrays(int n, const u32 *arrays);
+bool glIsVertexArray(u32 array);
+void glVertexAttribDivisor(u32 index, u32 divisor);
+void glDrawArraysInstanced(int mode, int first, int count, int instances);
+void glDrawElementsInstanced(int mode, int count, int type, const void *indices, int instances);
+
+#define GL_VERTEX_ARRAY_BINDING_OES GL_VERTEX_ARRAY_BINDING
+#define GL_VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE GL_VERTEX_ATTRIB_ARRAY_DIVISOR
+#define glGenVertexArraysOES glGenVertexArrays
+#define glBindVertexArrayOES glBindVertexArray
+#define glDeleteVertexArraysOES glDeleteVertexArrays
+#define glIsVertexArrayOES glIsVertexArray
+#define glVertexAttribDivisorANGLE glVertexAttribDivisor
+#define glDrawArraysInstancedANGLE glDrawArraysInstanced
+#define glDrawElementsInstancedANGLE glDrawElementsInstanced

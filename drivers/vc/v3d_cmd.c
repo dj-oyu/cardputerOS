@@ -303,15 +303,44 @@ static int sub_dump(cz_tty_t *tty)
     return 0;
 }
 
+static void print_wait(cz_tty_t *tty, const char *pass, const cz_v3d_pass_wait_t *w)
+{
+    if (!w->attempted) {
+        cz_tty_printf(tty, "v3d waits %s skipped\n", pass);
+        return;
+    }
+    cz_tty_printf(tty, "v3d waits %s mode=%s checks=%u sleeps=%u requested_us=%u "
+                      "predicted_sleep_us=%u first_check_us=%u elapsed_us=%u rc=%d\n",
+                  pass, w->irq_wait ? "irq" : "poll", w->checks, w->sleeps, w->requested_us,
+                  w->predicted_sleep_us, w->first_check_us, w->elapsed_us, w->result);
+}
+
 static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
 {
     const char *sub = argc >= 2 ? argv[1] : "info";
+    if (!strcmp(sub, "waits") && argc == 2) {
+        cz_v3d_wait_stats_t waits;
+        if (!cz_v3d_last_waits(&waits)) {
+            cz_tty_printf(tty, "v3d waits no completed attempt\n");
+            return 0;
+        }
+        print_wait(tty, "bin", &waits.bin);
+        print_wait(tty, "render", &waits.render);
+        return 0;
+    }
     if (!strcmp(sub, "events") && argc == 2) {
         cz_perf_events(tty);
         return 0;
     }
     if (!strcmp(sub, "gltest") && argc > 2)
         return cz_v3d_extended_test(tty, argc, argv);
+#ifdef CZ_V3D_IRQ_PROBE
+    if (!strcmp(sub, "irqprobe") && argc == 3) {
+        extern int cz_v3d_irq_probe(cz_tty_t *, bool);
+        if (strcmp(argv[2], "bin") && strcmp(argv[2], "render")) return 2;
+        return cz_v3d_irq_probe(tty, !strcmp(argv[2], "bin"));
+    }
+#endif
     if (!strcmp(sub, "irq") && argc > 2) {
         int rc = cz_v3d_set_irq(!strcmp(argv[2], "on"));
         print_info(tty);
@@ -427,9 +456,9 @@ static int cmd_v3d(cz_tty_t *tty, int argc, char **argv)
         return sub_gltest(tty);
     if (!strcmp(sub, "dump"))
         return sub_dump(tty);
-    cz_tty_printf(tty, "usage: v3d [info|tri|gltest [pipeline|extended|web|transfer|parallel|pingpong]|events|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D hardware 3D\n");
+    cz_tty_printf(tty, "usage: v3d [info|tri|gltest [pipeline|extended|web|transfer|parallel|pingpong]|events|waits|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D hardware 3D\n");
     return 1;
 }
 
-CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest [pipeline|extended|web|transfer|parallel|pingpong]|events|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
+CZ_SHELL_CMD(v3d, "v3d [info|tri|gltest [pipeline|extended|web|transfer|parallel|pingpong]|events|waits|dump|clock [MHz]|perf [on|off]|earlyz [on|off|test]|pack [on|off]] - VideoCore IV V3D HW 3D + TinyGL Option A",
              cmd_v3d);

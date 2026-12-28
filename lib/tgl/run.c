@@ -1,5 +1,8 @@
 /* One running sketch: program, GL context, frame timing and metrics. */
 #include "run_priv.h"
+#if defined(__CARDPUTER_OS__) && !defined(CZ_USER_LIB)
+#include "../../gui/tinygl/gl_context.h"
+#endif
 #include <cz/board.h>
 #include <cz/gfx.h>
 #include <cz/hal.h>
@@ -72,7 +75,11 @@ tgl_run_t *tgl_run_open(const char *src, size_t len, int w, int h, const tgl_hos
     r->vm.user = r;
     r->vm.poll = poll;
     r->gpu = cz_v3d_init() == 0;
+#ifdef CZ_GL_KERNEL
+    r->gl = r->gpu ? cz__gl_create_sketch(w, h) : cz_gl_create_recorder(w, h);
+#else
     r->gl = r->gpu ? cz_gl_create(w, h) : cz_gl_create_recorder(w, h);
+#endif
     if (!r->gl) goto memory;
     if (r->gpu) {
         cz_v3d_perf_enable(true);

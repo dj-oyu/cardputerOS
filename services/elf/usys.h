@@ -38,7 +38,7 @@
     B(tls_connect) B(tls_read) B(tls_write) B(tls_flush) N(tls_info)                    \
     /* the V3D */                                                                       \
     B(gpu_open) B(gpu_mem) B(gpu_draw) B(gpu_rt) B(gpu_shader) B(gpu_pass)              \
-    B(gpu_tex) B(gpu_tex_write) N(gpu_show)
+    B(gpu_tex) B(gpu_tex_write) N(gpu_show) N(gpu_allowed) B(gpu_ssbo)
 
 #define USYS_ENUM(n) USYS_##n,
 enum { USYS_LIST(USYS_ENUM, USYS_ENUM) USYS_COUNT };

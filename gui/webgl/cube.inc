@@ -1,5 +1,7 @@
 /* Recreate the entire page-side graphics context on every frame. */
 #include <cz/mem.h>
+#include <cz/board.h>
+#include "native_probe.h"
 #include <math.h>
 #include "../../kernel/core/sched_priv.h"
 
@@ -71,10 +73,11 @@ static bool cube_frame(cz_gl_ctx_t *c, float angle, u32 *checksum)
     glDrawElements(GL_TRIANGLES,36,GL_UNSIGNED_SHORT,NULL);
     if (cz_gl_end_frame(c,NULL) != 12 || glGetError()) return false;
     const u16 *out = cz_gl_output(c);
-    if (!out || out[0] || !out[32*64+32]) return false;
+    int w = cz_gl_width(c), h = cz_gl_height(c);
+    if (!out || out[0] || !out[(h/2)*w+w/2]) return false;
     unsigned colors = 0;
     *checksum = 0;
-    for (int i = 0; i < 4096; i++) {
+    for (int i = 0; i < w*h; i++) {
         *checksum = *checksum * 31u + out[i];
         if (out[i] == 0xf800) colors |= 1;
         if (out[i] == 0x07e0) colors |= 2;
@@ -82,6 +85,46 @@ static bool cube_frame(cz_gl_ctx_t *c, float angle, u32 *checksum)
         if (out[i] == 0xffff) colors |= 8;
     }
     return colors == 15;
+}
+
+/* Repeat the reported odd-width lifecycle and its aligned control.
+ * Check both heaps after drawing and again after releasing all objects. */
+static int cube_stride(cz_tty_t *tty)
+{
+    for (int w = 150; w <= 152; w += 2) {
+        unsigned draws = 0, times[9] = {0};
+        u32 first = 0, hash = 0;
+        for (int i = -1; i < 9; ++i) {
+            if (cz_heap_check()) return 1;
+            u64 start = cz_time_us();
+            cz_gl_ctx_t *c = cz_gl_create(w, 110);
+            if (!c) return 2;
+            cz_gl_begin_frame(c);
+            bool ok = cube_frame(c, .09f*i, &hash);
+            gl_native_stats stats = cz_webgl_probe_native(c, false);
+            int after_draw = cz_heap_check();
+            cz_gl_destroy(c);
+            int after_free = cz_heap_check();
+            if (!ok || after_draw || after_free) {
+                cz_tty_printf(tty, "stride w=%d i=%d image=%d draw_heap=%d free_heap=%d rc=%d\n",
+                              w, i, ok, after_draw, after_free, stats.error);
+                return 3;
+            }
+            draws += stats.draws;
+            if (i < 0) first = hash;
+            else {
+                unsigned dt = (unsigned)(cz_time_us()-start);
+                int k = i;
+                while (k && times[k-1] > dt) { times[k] = times[k-1]; --k; }
+                times[k] = dt;
+            }
+            cz_yield();
+        }
+        cz_tty_printf(tty, "stride %dx110 frames=10 native=%u lifecycle_us=%u changed=%d heap=0\n",
+                      w, draws, times[4], first != hash);
+        if (first == hash || draws != (!cz_is_emulated() && w == 152 ? 10u : 0u)) return 4;
+    }
+    return 0;
 }
 
 static int cube_test(cz_tty_t *tty)
