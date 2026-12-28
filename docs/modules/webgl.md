@@ -424,11 +424,40 @@ results and the speedup of overlap await hardware verification.
 
 ### ELF full-surface clear
 
-On hardware, the programmable ELF path can defer a full, unmasked RGB565
-colour clear without depth or stencil work on a single-sample LCD-sized
-surface whose width is divisible by eight. The following linked draw can
+The programmable ELF path can defer a full, unmasked RGB565
+colour clear on the single-sample default surface. A linked draw can
 then use the V3D tile clear without first writing the DMA surface from the
 CPU. The context saves the clear colour. Software rendering, readback
 and ending an empty frame must materialize a pending clear. No app
 pointer, executable code or additional framebuffer crosses the process
 boundary for this optimization.
+
+### Draw bounds and framebuffer operations
+
+After a full RGB565 colour clear the context accumulates a conservative
+envelope for the non-background pixels, including retained batches.
+Software assembly uses post-clip, viewport-transformed vertices for both
+indexed and sequential draws. Direct native triangles use the linked
+vertex IR when x and y are consecutive attributes with independent
+constant or uniform scales and w is one. The driver takes extrema from
+validated records without making a transformed copy. Perspective, large
+streams, unknown shaders, partial clears and output swaps fall back to
+unrestricted composition. The envelope is used only when the output,
+dimensions, calling thread and transparent key match the completed
+context. It does not change pixel readback or restrict later draws.
+
+The default programmable surface can defer a full RGB565 clear with
+independent depth and stencil updates, and coalesce successive colour
+clears. Scissored RGB565 colour clears use clipped spans. On the default
+target, glInvalidateFramebuffer can cancel an unobserved clear, elide
+queued linked draws when all their outputs are discarded, or omit a
+depth spill. Other valid attachment discards may remain advisory.
+
+glBindFramebuffer(GL_FRAMEBUFFER, ...) updates both bindings. READ and
+DRAW targets may also be set independently. glReadPixels and texture
+copies use READ. glBlitFramebuffer supports single-sample colour copies
+between distinct complete images with nearest and linear filtering,
+scaling, flips and destination scissoring. Compatible RGB565 spans copy
+directly on the CPU. Depth, stencil, multisample and same-image blits
+are unsupported. A blit replaces colour, so colour-key overlays still
+use the existing compositor. No GL call implicitly presents to the LCD.

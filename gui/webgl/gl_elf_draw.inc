@@ -44,6 +44,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         gl_error(GL_INVALID_OPERATION);
         return true;
     }
+    damage_stream(c, b, stream, count, stride);
     c->pending_clear = c->solid = false;
     c->submitted += count / 3;
     return true;

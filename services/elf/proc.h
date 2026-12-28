@@ -71,11 +71,11 @@ struct uproc {
         u32      words, inputs, lookups;
         u8       units[CZ_V3D_USER_MAX_LOOKUPS];
         u32      tex[CZ_V3D_TEX_MAX / 32];     /* bit i: texture i + 1 is the app's */
-        size_t   mem;                  /* bytes of the DMA pool */
+        size_t   mem;                  /* GPU quota: DMA and cached allocations */
         cz_v3d_gl_vertex_t *verts;
         uintptr_t verts_va;
         u32      nverts;
-        bool     shared[PROC_REGIONS]; /* mapped with GPU_MEM_PICTURE */
+        u8       kind[PROC_REGIONS];   /* 1 + GPU_MEM_* or zero for non-GPU mappings */
         sl_native_t *linked;           /* kernel-compiled, single current link */
         u8       vwords, fwords;        /* trusted uniform spans */
         u32      link_id;              /* never recycled in this process */

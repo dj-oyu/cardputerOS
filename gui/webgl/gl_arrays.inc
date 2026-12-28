@@ -250,11 +250,14 @@ void glBufferData(int target, ptrdiff_t size, const void *data, int usage)
     u8 *bytes = NULL;
     bool shared = false;
 #ifdef CZ_USER_LIB
-    /* The ELF DMA pool is already mapped into this process. Charge the GL
-     * budget as well. Exhaustion keeps the original CPU storage path. */
+    /* The kernel cleans the submitted span of a cached ELF stream before
+     * V3D reads it. Older kernels or allocation pressure may still allow
+     * a non-cacheable shared VBO. Charge either to the same GL budget. */
+    extern void *cz__gl_elf_stream(size_t);
     if (target == GL_ARRAY_BUFFER && size > 0 && g_ctx->used_bytes <= g_ctx->max_bytes &&
         (size_t)size <= g_ctx->max_bytes - g_ctx->used_bytes && !cz_is_emulated()) {
-        bytes = (cz_dma_alloc)((size_t)size, 64);
+        bytes = cz__gl_elf_stream((size_t)size);
+        if (!bytes) bytes = (cz_dma_alloc)((size_t)size, 64);
         if (bytes) {
             g_ctx->used_bytes += (size_t)size;
             shared = true;

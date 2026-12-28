@@ -93,7 +93,9 @@ typedef struct {
 typedef struct { bool present, streaming; char sensor[16]; u16 raw_w, raw_h, width, height; u8 format, fps; } us_cam_t;
 typedef struct { bool present; char name[16], mag[16]; int accel_g, gyro_dps, odr_hz; } us_imu_t;
 /* Pictures and vertices are in memory the app and the V3D both see (gpu_mem): a frame says where, nothing is copied. */
-enum { GPU_MEM_PICTURE, GPU_MEM_VERTS };
+/* STREAM and SURFACE use cached private pages, respectively input and
+ * output of linked draws only. The original two kinds remain uncached. */
+enum { GPU_MEM_PICTURE, GPU_MEM_VERTS, GPU_MEM_STREAM, GPU_MEM_SURFACE };
 enum { GPU_TEX_NEW, GPU_TEX_TARGET, GPU_TEX_FREE, GPU_TEX_LEVELS, GPU_TEX_PIXEL, GPU_TEX_BUILD };
 typedef struct {
     u64 draws, out;                   /* cz_v3d_gl_draw_t[num_draws], the picture */
@@ -124,7 +126,7 @@ typedef struct { u64 px; int tex; u32 level, x, y, w, h, stride; } us_gpu_tex_t;
  * process-local program handle. gpu_linked accepts no raw code or bus pointers. */
 enum { GPU_LINK_SOURCE = 4096, GPU_LINK_VALUES = 64 };
 typedef struct {
-    u64 vertices, out;               /* separate gpu_mem picture regions */
+    u64 vertices, out;               /* distinct gpu_mem regions */
     u64 vu, fu;                      /* GPU_LINK_VALUES scalar words each */
     u32 handle, stride, count, w, h, clear, faces, retain;
     cz_v3d_stats_t stats;            /* out */

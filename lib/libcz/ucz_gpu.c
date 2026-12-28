@@ -79,33 +79,53 @@ bool cz_v3d_last_stats(cz_v3d_stats_t *out)
 /* ------------------------------------------------------------------ memory -- */
 /* Memory that the V3D sees stays the app's until it ends, so what is freed is
  * kept here for the next one of its size. */
-typedef struct { void *p; size_t size; bool used; } block_t;
+typedef struct { void *p; size_t size; unsigned kind; bool used; } block_t;
 static block_t blocks[32];
 
-void *cz_dma_alloc(size_t size, size_t align)
+/* Kind determines cache policy and which direction the kernel accepts
+ * for linked draws. Never recycle across input, output and NC pools. */
+static void *gpu_block(unsigned kind, size_t size)
 {
-    if (!size || align > 4096 || size > (1u << 30))
+    if (!size || size > (1u << 30))
         return NULL;
-    size = CZ_ALIGN_UP(size + 3 * CZ_LCD_WIDTH * 2, (size_t)4096);     /* a picture ends with 4 rows */
+    if (kind == GPU_MEM_PICTURE)
+        size += 3 * CZ_LCD_WIDTH * 2; /* a picture ends with 4 rows */
+    size = CZ_ALIGN_UP(size, (size_t)4096);
     block_t *e = NULL, *fit = NULL;
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(blocks); i++) {
         block_t *b = &blocks[i];
         if (!b->p)
             e = e ? e : b;
-        else if (!b->used && b->size >= size && (!fit || b->size < fit->size))
+        else if (!b->used && b->kind == kind && b->size >= size && (!fit || b->size < fit->size))
             fit = b;
     }
     if (!fit && e) {
-        i64 r = US(gpu_mem, GPU_MEM_PICTURE, size);
+        i64 r = US(gpu_mem, kind, size);
         if (r <= 0)
             return NULL;
-        *e = (block_t){ .p = (void *)r, .size = size };
+        *e = (block_t){ .p = (void *)r, .size = size, .kind = kind };
         fit = e;
     }
     if (!fit)
         return NULL;
     fit->used = true;
     return fit->p;
+}
+
+void *cz_dma_alloc(size_t size, size_t align)
+{
+    return align <= 4096 ? gpu_block(GPU_MEM_PICTURE, size) : NULL;
+}
+
+void *cz__gl_elf_stream(size_t size)
+{
+    return gpu_block(GPU_MEM_STREAM, size);
+}
+
+void *cz__gl_elf_surface(size_t size)
+{
+    /* alloc_output includes the complete final 16x4 store block. */
+    return gpu_block(GPU_MEM_SURFACE, size);
 }
 
 void cz_dma_free(void *p)

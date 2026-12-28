@@ -661,6 +661,18 @@ CZ__SHADOWED_VOID(cz_gfx_blit_key, (int x, int y, int w, int h, const u16 *pixel
     int sx, sy;
     if (!pixels || !clip_src(g, x, y, w, h, &d, &sx, &sy))
         return;
+#ifdef __CARDPUTER_OS__
+    /* Only a matching GL output with a known transparent clear can
+     * reduce this read. Preserve the original source pitch and clip. */
+    extern bool cz__gl_key_rect(const u16 *, int, int, u16, int *, int *, int *, int *);
+    int l, t, r, b;
+    if (cz__gl_key_rect(pixels, w, h, transparent, &l, &t, &r, &b)) {
+        cz_rect_t region = {x+l, y+t, x+r, y+b};
+        if (!cz_rect_intersect(&d, &d, &region)) return;
+        sx = d.x0 - x;
+        sy = d.y0 - y;
+    }
+#endif
 #if defined(__ARM_NEON) && defined(__CARDPUTER_OS__) && !defined(CZ_USER_LIB)
     int n = d.x1 - d.x0;
     if (SC(g) == 1 && n >= 64 && n <= W) {

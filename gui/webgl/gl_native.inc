@@ -41,6 +41,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
 #if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
     if (!indices && c->shader.fullscreen) {
         resolve_clear(c);
+        damage_full(c);
         return fullscreen_draw(first, count);
     }
 #endif
@@ -132,6 +133,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     if (!c->force_qpu && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
         !c->rgba_default && !c->cull_back && native_solid_rect(c, b, stream)) {
         c->submitted += 2;
+        damage_stream(c, b, stream, count, vertex_stride);
         ++c->native.rectangles;
         return true;
     }
@@ -161,6 +163,8 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         gl_texobj_t *tex = &c->texture.obj[c->texture.bound[b->units[j]]];
         if (tex->image[0].serial == atlas[j].serial) tex->dirty.base = 0;
     }
+    if (points) damage_full(c);
+    else damage_stream(c, b, stream, count, vertex_stride);
     c->pending_clear = false;
     c->solid = false;
     if (c->depth_test) {

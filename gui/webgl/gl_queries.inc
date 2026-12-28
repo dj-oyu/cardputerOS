@@ -66,10 +66,11 @@ void glGetFramebufferAttachmentParameteriv(int target, int attachment, int pname
 {
     if (!outside()) return;
     if (!out) return gl_error(GL_INVALID_VALUE);
-    if (target != GL_FRAMEBUFFER) return gl_error(GL_INVALID_ENUM);
+    if (!fb_target(target)) return gl_error(GL_INVALID_ENUM);
     gl_texture_t *t = &g_ctx->texture;
-    if (!t->framebuffer) return gl_error(GL_INVALID_OPERATION);
-    const gl_fbo_t *fb = &t->fb[t->framebuffer];
+    unsigned id = fb_binding(t, target);
+    if (!id) return gl_error(GL_INVALID_OPERATION);
+    const gl_fbo_t *fb = &t->fb[id];
     unsigned name;
     bool texture = false;
     switch (attachment) {

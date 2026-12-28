@@ -204,8 +204,54 @@ static void cache_test(void)
     assert(shim_blocks == baseline);
 }
 
+/* Use the actual linked scalar IR and padded attribute records. */
+typedef struct { sl_stage_t layout; sl_prog_t *program; } test_stage;
+typedef struct {
+    struct { test_stage *stage; } vs;
+    u32 values[2][SL_MAX_UNIFORMS];
+} sg_binary;
+typedef struct { bool bounded; int w, h, x, y, left, top, right, bottom; } test_target;
+#define cz_gl_ctx_t test_target
+static void damage_full(test_target *c) { c->bounded = false; }
+static void damage_point(test_target *c, int x, int y)
+{
+    c->x = CZ_MAX(c->x, x);
+    c->y = CZ_MAX(c->y, y);
+}
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+#include "../../../gui/webgl/gl_envelope.inc"
+#undef cz_gl_ctx_t
+
+static void bounds(void)
+{
+    test_stage v = {.layout.vertex = true};
+    sg_binary b = {.vs.stage = &v};
+    v.program = compile("attribute vec2 a; uniform vec2 u;"
+                        "void main(){gl_Position=vec4(a.x*u.x,-a.y*u.y,0.,1.);}", &v.layout);
+    float scale[] = {0.25f, 0.5f};
+    memcpy(b.values[0], scale, sizeof(scale));
+    float data[] = {1,0,0,0,0, -2,1,0,0,0, 0,-1};
+    test_target c = {.bounded=true,.w=320,.h=100};
+    damage_stream(&c,&b,data,3,20);
+    assert(c.bounded && c.x == 200 && c.y == 75);
+    data[5] = NAN;
+    damage_stream(&c,&b,data,3,20);
+    assert(!c.bounded);
+    sl_free(v.program);
+    v.layout = (sl_stage_t){.vertex = true};
+    v.program = compile("attribute vec2 a; void main(){gl_Position=vec4(a,0.,a.x);}", &v.layout);
+    c.bounded = true;
+    damage_stream(&c,&b,data,1,20);
+    assert(!c.bounded);
+    sl_free(v.program);
+}
+
 int main(void)
 {
+    bounds();
+    sl_cache_reset();
     cache_test();
     stages();
     arrays();

@@ -23,6 +23,10 @@ typedef ptrdiff_t GLintptr, GLsizeiptr;
 #define GL_MODELVIEW                      0x1700
 #define GL_PROJECTION                     0x1701
 #define GL_TEXTURE                        0x1702   /* a third stack: cz_gl_matrix() */
+#define GL_READ_FRAMEBUFFER                 0x8CA8
+#define GL_DRAW_FRAMEBUFFER                 0x8CA9
+#define GL_READ_FRAMEBUFFER_BINDING         0x8CAA
+#define GL_DRAW_FRAMEBUFFER_BINDING         0x8CA6
 #define GL_COLOR_BUFFER_BIT               0x00004000
 #define GL_COLOR                          0x1800
 #define GL_DEPTH                          0x1801
@@ -186,12 +190,10 @@ typedef struct cz_gl_ctx cz_gl_ctx_t;
 
 /* ---- context lifecycle --------------------------------------------------- */
 cz_gl_ctx_t *cz_gl_create(int w, int h);           /* kernel: CPU coverage on QEMU */
-#if defined(__CARDPUTER_OS__) && !defined(CZ_USER_LIB)
-/* Kernel RGB565 target for software compositing. Owns complete cache lines;
+/* RGB565 target for software compositing. Owns complete cache lines;
  * V3D handles CPU/GPU visibility at submission. The output is CPU-readable
  * after completion. It cannot be swapped or passed to cz_display_show(). */
 cz_gl_ctx_t *cz_gl_create_cached(int w, int h);
-#endif
 /* Optional linear RGBA8 default surface. As in a premultiplied WebGL canvas,
  * shaders supply premultiplied colours. The output is top-down, no conversion.
  * The RGB565 output and swap accessors return NULL for this format. */
@@ -308,6 +310,10 @@ void glViewport(int x, int y, int w, int h);
 
 /* ---- state --------------------------------------------------------------- */
 void glClearColor(float r, float g, float b, float a);
+/* Single-sample colour blits. Source and destination images must differ. */
+void glBlitFramebuffer(GLint sx0, GLint sy0, GLint sx1, GLint sy1,
+                       GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+                       GLbitfield mask, GLenum filter);
 /* Discard unneeded attachments. Default framebuffer names are GL_COLOR,
  * GL_DEPTH, GL_STENCIL. Contents are undefined until the next clear. */
 void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachments);

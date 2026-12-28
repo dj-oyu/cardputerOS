@@ -53,7 +53,12 @@ int copy_str(uproc_t *p, char *dst, u64 va, size_t max)
 uintptr_t proc_map(uproc_t *p, uintptr_t va, size_t size, int prot, u8 **mem)
 {
     if (p->nr == PROC_REGIONS) return 0;
-    CHECK(prot == (CZ_PROT_R | CZ_PROT_W | CZ_PROT_NC));
+    if (!*mem) {
+        CHECK(prot == (CZ_PROT_R | CZ_PROT_W));
+        *mem = cz_memalign(CZ_PAGE, size);
+        if (!*mem) return 0;
+        memset(*mem, 0, size);
+    } else CHECK(prot == (CZ_PROT_R | CZ_PROT_W | CZ_PROT_NC));
     va = 0x110000000ull + (u64)p->nr * 0x1000000;
     p->r[p->nr++] = (region_t){ va, size, *mem, prot };
     return va;
@@ -236,13 +241,48 @@ static void test_linked(void)
     CHECK(submit_linked_request(ok) < 0);
     ok.handle = replacement;
     CHECK(submit_linked_request(ok) == 0 && linked_submits == 3 && !locked);
+    /* Cached streams and surfaces share the GPU quota but never the
+     * DMA pool. Old clients can migrate their two buffers independently. */
+    size_t charge = P.gpu.mem, pool = dma_free_bytes;
+    i64 stream = CALL(gpu_mem, GPU_MEM_STREAM, 4095);
+    i64 surface = CALL(gpu_mem, GPU_MEM_SURFACE, 8192);
+    CHECK(stream > 0 && surface > 0 && P.gpu.mem == charge + 12288 && pool == dma_free_bytes);
+    if (stream <= 0 || surface <= 0) return;
+    CHECK(!picture(&P, stream, 16, 16) && !picture(&P, surface, 16, 16));
+    us_gpu_linked_t bad = ok;
+    bad.vertices = surface;
+    CHECK(submit_linked_request(bad) < 0);
+    bad = ok;
+    bad.w = bad.h = 16;
+    bad.out = stream;
+    CHECK(submit_linked_request(bad) < 0);
+    bad = ok;
+    bad.vertices = stream + 4096 - 56;
+    CHECK(submit_linked_request(bad) < 0);
+    bad = ok;
+    bad.out = surface + 16;
+    CHECK(submit_linked_request(bad) < 0);
+    const void *old_vbo = expected_vbo;
+    ok.vertices = stream + 4096 - 60;
+    expected_vbo = P.r[P.nr-2].mem + 4096 - 60;
+    CHECK(submit_linked_request(ok) == 0);
+    bad = ok;
+    ok.out = surface;
+    expected_image = P.r[P.nr-1].mem;
+    CHECK(submit_linked_request(ok) == 0);
+    bad.out = surface;
+    bad.vertices = data + 4096 - 60;
+    expected_vbo = old_vbo;
+    CHECK(submit_linked_request(bad) == 0 && linked_submits == 6);
+    expected_vbo = P.r[P.nr-2].mem + 4096 - 60;
     /* Simulate a driver timeout in the separate address space. Borrow
      * the mock regions for the duration of the simulated DMA only. */
     CHECK(sys_gpu(&other, USYS_gpu_link, sources) > 0);
     other.nr = 2;
     other.r[0] = P.r[P.nr-2];
     other.r[1] = P.r[P.nr-1];
-    other.gpu.shared[0] = other.gpu.shared[1] = true;
+    other.gpu.kind[0] = GPU_MEM_STREAM + 1;
+    other.gpu.kind[1] = GPU_MEM_SURFACE + 1;
     ok.handle = other.gpu.link_id;
     memcpy(AT(4080), &ok, sizeof ok);
     linked_error = -CZ_ETIMEDOUT;
@@ -250,13 +290,13 @@ static void test_linked(void)
     CHECK(sys_gpu(&other, USYS_gpu_linked, req) == -CZ_ETIMEDOUT);
     CHECK(other.gpu.link_fault && other.gpu.link_input == &other.r[0] && other.gpu.link_output == &other.r[1]);
     CHECK(sys_gpu(&other, USYS_gpu_link, sources) == -CZ_EIO);
-    CHECK(sys_gpu(&other, USYS_gpu_linked, req) == -CZ_EIO && linked_submits == 4);
+    CHECK(sys_gpu(&other, USYS_gpu_linked, req) == -CZ_EIO && linked_submits == 7);
     gpu_close(&other);
     CHECK(quarantined && quarantined->attribute_words == 5 && !other.gpu.linked);
     cz_free(quarantined);   /* the mock driver is now known to be idle */
     linked_error = 0;
     ok.handle = replacement;
-    CHECK(submit_linked_request(ok) == 0 && linked_submits == 5 && !locked);
+    CHECK(submit_linked_request(ok) == 0 && linked_submits == 8 && !locked);
 }
 
 static void test_ssbo(void)
@@ -390,6 +430,8 @@ int main(void)
     CHECK(CALL(gpu_mem, 0, 4096) == -CZ_ENOMEM);
     /* the end: the display first, then its textures; its memory is proc_free()'s */
     P.gpu.mem = 8u << 20;
+    CHECK(CALL(gpu_mem, GPU_MEM_STREAM, 1) == -CZ_ENOMEM);
+    CHECK(CALL(gpu_mem, GPU_MEM_SURFACE, 1) == -CZ_ENOMEM);
     CHECK(CALL(gpu_show, pic) == 0 && shown == 1 && P.gpu.shown);
     gpu_picture_end(&P); gpu_picture_end(&P);
     CHECK(ended == 1 && !P.gpu.shown);

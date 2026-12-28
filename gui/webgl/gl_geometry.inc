@@ -62,6 +62,10 @@ static void enqueue(screen_vertex a, screen_vertex b, screen_vertex d, bool poly
                 tri[j].v.zs = sat(tri[j].v.zs + bias);
         }
     }
+    if (c->bounded && !c->texture.framebuffer) {
+        for (int i = 0; i < 3; ++i)
+            damage_point(c, tri[i].v.xs / 16, tri[i].v.ys / 16);
+    }
     if (c->nverts + 3 > c->vert_max && !gl_sync())
         return;
     if (shader_bound()) {

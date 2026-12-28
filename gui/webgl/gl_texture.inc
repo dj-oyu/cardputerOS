@@ -68,6 +68,7 @@ static bool texture_get(int pname, int *out)
     case GL_MAX_TEXTURE_IMAGE_UNITS: *out = TEX_UNITS; break;
     case GL_ACTIVE_TEXTURE: *out = GL_TEXTURE0 + t->active; break;
     case GL_TEXTURE_BINDING_2D: *out = (int)t->bound[t->active]; break;
+    case GL_READ_FRAMEBUFFER_BINDING: *out = (int)t->read_framebuffer; break;
     case GL_FRAMEBUFFER_BINDING: *out = (int)t->framebuffer; break;
     case GL_RENDERBUFFER_BINDING: *out = (int)t->renderbuffer; break;
     case GL_PACK_ALIGNMENT: *out = t->pack; break;
@@ -721,17 +722,29 @@ static void tex_invalidate(cz_gl_ctx_t *c)
     c->fresh_z = false;
 }
 
+static bool fb_target(int target)
+{
+    return target == GL_FRAMEBUFFER || target == GL_READ_FRAMEBUFFER || target == GL_DRAW_FRAMEBUFFER;
+}
+
+static unsigned fb_binding(const gl_texture_t *t, int target)
+{
+    return target == GL_READ_FRAMEBUFFER ? t->read_framebuffer : t->framebuffer;
+}
+
 void glBindFramebuffer(int target, unsigned name)
 {
     gl_texture_t *t = tex_state();
     if (!t) return;
-    if (target != GL_FRAMEBUFFER) gl_error(GL_INVALID_ENUM);
-    else if (name > FBO_COUNT || (name && !t->fbos[name])) gl_error(GL_INVALID_OPERATION);
-    else if (name != t->framebuffer && gl_sync()) {
-        if (name) t->fb_live[name] = true;
+    if (!fb_target(target)) return gl_error(GL_INVALID_ENUM);
+    if (name > FBO_COUNT || (name && !t->fbos[name])) return gl_error(GL_INVALID_OPERATION);
+    if (target != GL_READ_FRAMEBUFFER && name != t->framebuffer) {
+        if (!gl_sync()) return;
         t->framebuffer = name;
         tex_invalidate(g_ctx);
     }
+    if (target != GL_DRAW_FRAMEBUFFER) t->read_framebuffer = name;
+    if (name) t->fb_live[name] = true;
 }
 
 void glBindRenderbuffer(int target, unsigned name)
@@ -753,6 +766,7 @@ void glDeleteFramebuffers(int n, const unsigned *names)
     for (int i = 0; i < n; i++) {
         unsigned id = names[i];
         if (!id || id > FBO_COUNT || !t->fbos[id]) continue;
+        if (t->read_framebuffer == id) t->read_framebuffer = 0;
         if (t->framebuffer == id) {
             t->framebuffer = 0;
             tex_invalidate(g_ctx);
@@ -833,20 +847,21 @@ void glFramebufferTexture2D(int target, int attachment, int textarget, unsigned 
 {
     gl_texture_t *t = tex_state();
     if (!t) return;
-    if (target != GL_FRAMEBUFFER || (!tex_cube_face(textarget) && textarget != GL_TEXTURE_2D) ||
+    unsigned id = fb_binding(t, target);
+    if (!fb_target(target) || (!tex_cube_face(textarget) && textarget != GL_TEXTURE_2D) ||
         attachment != GL_COLOR_ATTACHMENT0)
         gl_error(GL_INVALID_ENUM);
-    else if (!t->framebuffer || name > TEX_COUNT ||
+    else if (!id || name > TEX_COUNT ||
              (name && (!t->texture_live[name] || t->cube[name] != tex_cube_face(textarget))))
         gl_error(GL_INVALID_OPERATION);
     else if (level < 0 || level >= TEX_LEVELS) gl_error(GL_INVALID_VALUE);
     else if (gl_sync()) {
-        gl_fbo_t *fb = &t->fb[t->framebuffer];
+        gl_fbo_t *fb = &t->fb[id];
         fb->tex = name;
         fb->face = name && tex_cube_face(textarget) ? textarget : 0;
         fb->level = level;
         fb->color = 0;
-        tex_invalidate(g_ctx);
+        if (id == t->framebuffer) tex_invalidate(g_ctx);
     }
 }
 
@@ -854,14 +869,15 @@ void glFramebufferRenderbuffer(int target, int attachment, int rbtarget, unsigne
 {
     gl_texture_t *t = tex_state();
     if (!t) return;
-    if (target != GL_FRAMEBUFFER || rbtarget != GL_RENDERBUFFER ||
+    unsigned id = fb_binding(t, target);
+    if (!fb_target(target) || rbtarget != GL_RENDERBUFFER ||
         (attachment != GL_COLOR_ATTACHMENT0 && attachment != GL_DEPTH_ATTACHMENT &&
          attachment != GL_STENCIL_ATTACHMENT && attachment != GL_DEPTH_STENCIL_ATTACHMENT))
         gl_error(GL_INVALID_ENUM);
-    else if (!t->framebuffer || name > RBO_COUNT || (name && !t->rbos[name]))
+    else if (!id || name > RBO_COUNT || (name && !t->rbos[name]))
         gl_error(GL_INVALID_OPERATION);
     else if (gl_sync()) {
-        gl_fbo_t *fb = &t->fb[t->framebuffer];
+        gl_fbo_t *fb = &t->fb[id];
         if (attachment == GL_DEPTH_STENCIL_ATTACHMENT) fb->depth = fb->stencil = name;
         else if (attachment == GL_DEPTH_ATTACHMENT) fb->depth = name;
         else if (attachment == GL_STENCIL_ATTACHMENT) fb->stencil = name;
@@ -870,7 +886,7 @@ void glFramebufferRenderbuffer(int target, int attachment, int rbtarget, unsigne
             fb->face = 0;
             fb->color = name;
         }
-        tex_invalidate(g_ctx);
+        if (id == t->framebuffer) tex_invalidate(g_ctx);
     }
 }
 
@@ -897,12 +913,17 @@ static int texture_stencil_slot(cz_gl_ctx_t *c)
     return id ? (int)id : -1;
 }
 
-static gl_image_t *tex_attachment(gl_texture_t *t)
+static gl_image_t *tex_attachment_at(gl_texture_t *t, unsigned binding)
 {
-    gl_fbo_t *fb = &t->fb[t->framebuffer];
+    gl_fbo_t *fb = &t->fb[binding];
     if (!fb->tex) return &t->rb[fb->color];
     int face = fb->face ? fb->face - GL_TEXTURE_CUBE_MAP_POSITIVE_X : 0;
     return &tex_face_chain(&t->obj[fb->tex], face)[fb->level];
+}
+
+static gl_image_t *tex_attachment(gl_texture_t *t)
+{
+    return tex_attachment_at(t, t->framebuffer);
 }
 
 /* The GL frontend defers submission. Reject feedback at draw time, before
@@ -932,14 +953,14 @@ static bool texture_feedback(cz_gl_ctx_t *c)
            (obj->image[0].w >= (1 << fb->level) || obj->image[0].h >= (1 << fb->level));
 }
 
-static int tex_status(gl_texture_t *t)
+static int tex_status(gl_texture_t *t, unsigned binding)
 {
-    if (!t->framebuffer) return GL_FRAMEBUFFER_COMPLETE;
-    gl_fbo_t *fb = &t->fb[t->framebuffer];
+    if (!binding) return GL_FRAMEBUFFER_COMPLETE;
+    gl_fbo_t *fb = &t->fb[binding];
     if (!fb->color && !fb->tex)
         return fb->depth || fb->stencil ? GL_FRAMEBUFFER_UNSUPPORTED :
                                           GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
-    gl_image_t *im = tex_attachment(t);
+    gl_image_t *im = tex_attachment_at(t, binding);
     if (!im->w || !im->h || im->format == GL_ALPHA ||
         (fb->color && im->format != GL_RGB565 && im->format != GL_RGBA8))
         return GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT;
@@ -960,24 +981,24 @@ int glCheckFramebufferStatus(int target)
 {
     gl_texture_t *t = tex_state();
     if (!t) return 0;
-    if (target != GL_FRAMEBUFFER) { gl_error(GL_INVALID_ENUM); return 0; }
-    return tex_status(t);
+    if (!fb_target(target)) { gl_error(GL_INVALID_ENUM); return 0; }
+    return tex_status(t, fb_binding(t, target));
 }
 
-static u16 *texture_target(cz_gl_ctx_t *c, int *w, int *h)
+static u16 *texture_target_at(cz_gl_ctx_t *c, unsigned binding, int *w, int *h)
 {
     gl_texture_t *t = &c->texture;
-    if (!t->framebuffer) {
+    if (!binding) {
         *w = c->w;
         *h = c->h;
         return c->out;
     }
     *w = *h = 0;
-    if (tex_status(t) != GL_FRAMEBUFFER_COMPLETE) {
+    if (tex_status(t, binding) != GL_FRAMEBUFFER_COMPLETE) {
         gl_error(GL_INVALID_FRAMEBUFFER_OPERATION);
         return NULL;
     }
-    gl_image_t *im = tex_attachment(t);
+    gl_image_t *im = tex_attachment_at(t, binding);
     if (!im->dma) {
         im->dma = cz_dma_alloc(2u * im->w * im->h, 64);
         if (!im->dma) { gl_error(GL_OUT_OF_MEMORY); return NULL; }
@@ -1007,6 +1028,11 @@ static u16 *texture_target(cz_gl_ctx_t *c, int *w, int *h)
     *w = im->w;
     *h = im->h;
     return im->dma;
+}
+
+static u16 *texture_target(cz_gl_ctx_t *c, int *w, int *h)
+{
+    return texture_target_at(c, c->texture.framebuffer, w, h);
 }
 
 /* Same top-down indexing as texture_target(), including renderbuffers. */
@@ -1044,7 +1070,7 @@ static void texture_commit(cz_gl_ctx_t *c)
 
 static void tex_read_color(const u16 *src, const u8 *alpha, const u8 *low, int index, u8 rgba[4])
 {
-    if (g_ctx->rgba_default && !g_ctx->texture.framebuffer) {
+    if (g_ctx->rgba_default && !g_ctx->texture.read_framebuffer) {
         memcpy(rgba, (const u8 *)src + 4*index, 4);
         return;
     }
@@ -1060,13 +1086,14 @@ static void tex_read_color(const u16 *src, const u8 *alpha, const u8 *low, int i
 static void tex_copy(gl_texture_t *t, gl_image_t *im, int dx, int dy,
                      int x, int y, int w, int h, int internalformat)
 {
-    if (t->framebuffer && im == tex_attachment(t))
+    if (t->read_framebuffer && im == tex_attachment_at(t, t->read_framebuffer))
         return gl_error(GL_INVALID_OPERATION);
     if (!gl_sync()) return;
     int width, height;
-    const u16 *src = texture_target(g_ctx, &width, &height);
+    const u16 *src = texture_target_at(g_ctx, t->read_framebuffer, &width, &height);
     if (!src) return;
-    const u8 *alpha = texture_alpha(g_ctx), *low = texture_low(g_ctx);
+    const gl_image_t *read = tex_attachment_at(t, t->read_framebuffer);
+    const u8 *alpha = read->alpha, *low = read->low;
     gl_image_t next = {.w=w, .h=h, .format=internalformat, .bytes=internalformat == GL_ALPHA ? 1 : 4};
     gl_image_t *dst = internalformat ? &next : im;
     if (internalformat && w && h) {
@@ -1127,10 +1154,10 @@ void glReadPixels(int x, int y, int w, int h, int format, int type, void *pixels
     int bpp = tex_bpp(format, type);
     if (!bpp || !w || !h || !gl_sync()) return;
     int width, height;
-    const u16 *src = texture_target(g_ctx, &width, &height);
+    const u16 *src = texture_target_at(g_ctx, t->read_framebuffer, &width, &height);
     if (!src) return;
-    const u8 *alpha = texture_alpha(g_ctx);
-    const u8 *low = texture_low(g_ctx);
+    const gl_image_t *read = tex_attachment_at(t, t->read_framebuffer);
+    const u8 *alpha = read->alpha, *low = read->low;
     size_t stride = tex_stride(w, bpp, t->pack);
     if (!tex_span(pixels, stride, h - 1, (size_t)w * bpp)) return;
     /* Ignore out-of-bounds samples. Clip before pointer arithmetic and leave
@@ -1143,7 +1170,7 @@ void glReadPixels(int x, int y, int w, int h, int format, int type, void *pixels
         u8 *dst = (u8 *)pixels + stride * (j - y) + (size_t)(left - x) * bpp;
         for (int i = left; i < right; i++, dst += bpp) {
             int index = (height - 1 - j) * width + i;
-            if (bpp == 2 && g_ctx->rgba_default && !t->framebuffer) {
+            if (bpp == 2 && g_ctx->rgba_default && !t->read_framebuffer) {
                 u16 packed = tex_pack565((const u8 *)src + 4*index);
                 memcpy(dst, &packed, 2);
             } else if (bpp == 2) memcpy(dst, src + index, 2);

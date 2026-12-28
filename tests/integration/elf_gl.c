@@ -61,6 +61,72 @@ static int check_uniforms(cz_gl_ctx_t *ctx)
     return cz_gl_output(ctx)[32 * 64 + 32] == 0xf81f ? 0 : 18;
 }
 
+/* Keep the programmable path selected, even when no draw follows a clear. */
+static int check_surfaces(cz_gl_ctx_t *ctx)
+{
+    const GLenum color = GL_COLOR, attachment = GL_COLOR_ATTACHMENT0;
+    static u16 frame[64 * 64];
+    cz_gl_begin_frame(ctx);
+    glClearColor(1, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &color);
+    glClearColor(0, 1, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(0, 0, 1, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(1, 0, 0, 1);
+    if (cz_gl_end_frame(ctx, frame) || glGetError()) return 29;
+    for (int i = 0; i < 64 * 64; i++)
+        if (frame[i] != 0x001f) return 30;
+
+    cz_gl_begin_frame(ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    u8 rgba[4] = {0};
+    glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (glGetError() || rgba[0] != 255 || rgba[1] || rgba[2]) return 31;
+
+    /* Bottom row red/green, top row blue/white, in GL coordinates. */
+    const u8 src[] = {255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255};
+    unsigned fb = 0, tex = 0;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, src);
+    glGenFramebuffers(1, &fb);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
+    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    if (!fb || !tex || glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        return 32;
+    int read = -1, draw = -1;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+    if (read != (int)fb || draw || glGetError()) return 33;
+    glInvalidateFramebuffer(GL_DRAW_FRAMEBUFFER, 1, &color);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glReadPixels(1, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    if (glGetError() || rgba[0] || rgba[1] != 255 || rgba[2]) return 34;
+    glBlitFramebuffer(0, 0, 2, 2, 0, 0, 2, 2, GL_COLOR_BUFFER_BIT, GL_NEAREST_MIPMAP_NEAREST);
+    if (glGetError() != GL_INVALID_ENUM) return 35;
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(11, 20, 3, 3);
+    glBlitFramebuffer(0, 0, 2, 2, 14, 20, 10, 24, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glDisable(GL_SCISSOR_TEST);
+    glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, &attachment);
+    glDeleteFramebuffers(1, &fb);
+    glDeleteTextures(1, &tex);
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+    if (read || cz_gl_end_frame(ctx, frame) || glGetError()) return 36;
+    for (int y = 0; y < 64; y++) {
+        for (int x = 0; x < 64; x++) {
+            u16 expected = 0;
+            if (x >= 11 && x < 14 && y >= 20 && y < 23)
+                expected = y < 22 ? (x < 12 ? 0x07e0 : 0xf800) : (x < 12 ? 0xffff : 0x001f);
+            if (frame[(63 - y) * 64 + x] != expected) return 37;
+        }
+    }
+    return 0;
+}
+
 /* A streamed position/colour VBO, as used by Maps. Start from a nonzero
  * record, reuse the mapping on another frame, then force CPU scissoring. */
 static int check_stream(cz_gl_ctx_t *ctx)
@@ -127,6 +193,8 @@ static int check_stream(cz_gl_ctx_t *ctx)
      * to fetch from the next page or silently skip range validation. */
     glDrawArrays(GL_TRIANGLES, 4, 3);
     if (glGetError() != GL_INVALID_OPERATION) return 28;
+    int stage = check_surfaces(ctx);
+    if (stage) return stage;
     glDisableVertexAttribArray(0);
     glDisableVertexAttribArray(1);
     glDeleteBuffers(1, &vbo);

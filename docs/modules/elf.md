@@ -211,7 +211,16 @@ The DMA and heap reserves still apply. The kernel retains potentially active
 storage on an ambiguous hardware timeout. Run the integration suite with
 `-k elfgl` to check denial, relaunch, compute, textured drawing and a fence.
 
-* *Vertices and pictures* are pages of the DMA pool that the app and the V3D both see (`gpu_mem`, `CZ_PROT_NC`: mapped
+* Linked draws may use cacheable, page-aligned memory allocated by the kernel
+  and mapped only into the owning process with matching cache attributes.
+  Streams are input-only and cached RGB565 targets are output-only for
+  linked submissions. Both count against the same 8 MiB GPU budget.
+  The driver cleans the vertex span before use, cleans and invalidates
+  cached output before submission and invalidates it after completion.
+  Use `cz_gl_create_cached` for CPU composition, with `cz_gl_create` as
+  fallback. Cached targets cannot be swapped or sent directly to the LCD.
+  The allocator reuses pages only within each role.
+* *Classic vertices and pictures* are pages of the DMA pool that the app and the V3D both see (`gpu_mem`, `CZ_PROT_NC`: mapped
   uncached like the kernel's mapping). Nothing is copied and nobody looks at the values: odd coordinates make an odd
   picture. The pages stay the app's until it ends; `cz_dma_free()` keeps them for the next `cz_dma_alloc()`.
 * GPU operations that return results in a request check the entire writable span
@@ -322,7 +331,9 @@ recognised as installed by its file name. See docs/modules/update.md, "Online up
 
 ## Limitations
 
-* **The V3D from an app has not run on the device yet**: neither its speed nor what odd coordinates do there.
+* See [hardware runs](../HW_BRINGUP.md) for the programmable VBO, framebuffer
+  and permission tests on the device. Arbitrary malformed geometry was not
+  part of the timing runs.
 
 * **On the device** (run 35 in [HW_BRINGUP.md](../HW_BRINGUP.md)): `hello` ran on the HDMI desktop
   (drawing, keys, the mouse, a dialog), six loads and unloads left the heap where it was, and two apps

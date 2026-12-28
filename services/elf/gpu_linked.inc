@@ -80,8 +80,8 @@ static i64 linked_draw(uproc_t *p, u64 va)
         u.clear > 65535 || u.faces > 3 || u.retain > 1)
         return -CZ_EINVAL;
     size_t span = (size_t)(u.count - 1) * u.stride + bytes;
-    const region_t *in = shared_region(p, u.vertices, span);
-    const region_t *out = picture_region(p, u.out, u.w, u.h);
+    const region_t *in = shared_region(p, u.vertices, span, GPU_MEM_STREAM);
+    const region_t *out = picture_region(p, u.out, u.w, u.h, GPU_MEM_SURFACE);
     if (!in || !out || in == out)
         return -CZ_EINVAL;
     u32 vu[GPU_LINK_VALUES], fu[GPU_LINK_VALUES];
@@ -96,6 +96,8 @@ static i64 linked_draw(uproc_t *p, u64 va)
         .count = u.count, .vertex_stride = u.stride, .width = u.w, .height = u.h,
         .clear = (u16)u.clear, .faces = (u8)u.faces, .retain = u.retain != 0
     };
+    /* The driver cleans the consumed vertex span and performs both
+     * pre- and post-DMA cache maintenance on cached output. */
     int rc = cz_v3d_submit_linked(&draw);
     if (rc == -CZ_ETIMEDOUT || rc == -CZ_EIO) {
         /* No proof that DMA stopped. Keep exactly this draw's code and

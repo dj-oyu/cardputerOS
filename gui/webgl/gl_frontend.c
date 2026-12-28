@@ -313,9 +313,11 @@ void glMultMatrixf(const float *m)
 #include "gl_coverage.inc"
 #include "gl_state.inc"
 static bool shader_fragment(cz_gl_ctx_t *, unsigned, float [3], float, int, int, float, int, int, float [4]);
+#include "gl_damage.inc"
 #include "gl_surface.inc"
 #include "gl_geometry.inc"
 #include "gl_texture.inc"
+#include "gl_blit.inc"
 static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_t width);
 #ifndef CZ_USER_LIB
 static bool extend_stream(cz_gl_ctx_t *, unsigned, unsigned);
@@ -326,6 +328,7 @@ static bool fullscreen_draw(unsigned first, unsigned count);
 #include "gl_arrays.inc"
 #include "gl_shader.inc"
 #include "gl_stream_layout.inc"
+#include "gl_envelope.inc"
 #ifndef CZ_USER_LIB
 #include "gl_elf_link.inc"
 #include "gl_native.inc"
@@ -384,6 +387,13 @@ static u16 *alloc_output(int w, int h, bool rgba, bool cached)
     size_t bytes = (size_t)w * CZ_ALIGN_UP(h, 4) * (rgba ? 4u : 2u);
 #ifdef CZ_USER_LIB
     if (cz_is_emulated()) return cz_calloc(1, bytes);
+    if (cached) {
+        extern void *cz__gl_elf_surface(size_t);
+        size_t padded = (size_t)CZ_ALIGN_UP(w, 16) * CZ_ALIGN_UP(h, 4) * 2u;
+        u16 *out = cz__gl_elf_surface(padded);
+        if (out) memset(out, 0, bytes);
+        return out;
+    }
 #endif
     /* The final tile row and the last line affected by cache maintenance
      * must belong entirely to this allocation, even on odd-sized resizes. */
@@ -409,6 +419,7 @@ int cz_gl_resize(cz_gl_ctx_t *c, int w, int h)
     sample_release(c);
     gl_drop_slot(c, 0);
     c->saved_count = 0;
+    damage_full(c);
     c->out = out;
     c->w = w;
     c->h = h;
@@ -429,7 +440,7 @@ static cz_gl_ctx_t *create_surface(int w, int h, bool rgba, bool cached)
     extern int cz__gl_profile(void);
     int profile = cz__gl_profile();
     if (profile < 0) return NULL;
-    if (!profile && !cz_is_emulated()) return (rgba || (w & 7)) ? NULL : cz__gl_create_sketch(w, h);
+    if (!profile && !cz_is_emulated()) return (cached || rgba || (w & 7)) ? NULL : cz__gl_create_sketch(w, h);
     bool emulated = true; /* CPU fallback stays private even when linked draws use V3D. */
 #else
     bool emulated = cz_is_emulated();
@@ -522,9 +533,7 @@ static cz_gl_ctx_t *create_surface(int w, int h, bool rgba, bool cached)
     return c;
 }
 cz_gl_ctx_t *cz_gl_create(int w, int h) { return create_surface(w, h, false, false); }
-#ifndef CZ_USER_LIB
 cz_gl_ctx_t *cz_gl_create_cached(int w, int h) { return create_surface(w, h, false, true); }
-#endif
 cz_gl_ctx_t *cz_gl_create_rgba(int w, int h) { return create_surface(w, h, true, false); }
 
 void cz__gl_register(cz_gl_ctx_t *c)

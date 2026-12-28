@@ -312,3 +312,10 @@ runs behind dispatch. Hardware timing of pipelined output checks is pending.
 
 Related work: [experiment plan](V3D_LAB_PLAN.md), [V3D Lab](modules/v3d-lab.md),
 [QPU Lab](modules/qpu-lab.md) and [profiling](modules/v3d-profiler.md).
+
+### Composition and frame overhead
+
+- [x] DrawArrays and DrawElements feed conservative colour-key bounds on tracked RGB565 outputs. Unknown transforms can use full coverage.
+- [x] glBlitFramebuffer with separate READ and DRAW bindings for single-sample colour copies. Depth, stencil, MSAA and same-image copies remain open.
+- [x] Coalesce full glClear calls and defer default RGB565 colour independently of depth and stencil.
+- [x] glInvalidateFramebuffer can elide dead queued draws and avoid retained colour loads on the default target. User FBO discard remains a hint.

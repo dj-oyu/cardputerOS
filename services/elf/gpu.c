@@ -37,24 +37,32 @@ static bool room(const uproc_t *p, size_t size)
  * again); vertices: one buffer, and later calls get that. */
 static i64 mem(uproc_t *p, u64 kind, u64 bytes)
 {
-    if (kind > GPU_MEM_VERTS || !bytes || bytes > PROC_GPU_MAX)
+    if (kind > GPU_MEM_SURFACE || !bytes || bytes > PROC_GPU_MAX)
         return -CZ_EINVAL;
     if (kind == GPU_MEM_VERTS && p->gpu.verts)
         return (i64)p->gpu.verts_va;
     size_t size = CZ_ALIGN_UP((size_t)bytes, (size_t)CZ_PAGE);
-    u8 *m = room(p, size) ? cz_dma_alloc(size, CZ_PAGE) : NULL;
-    if (!m)
-        return -CZ_ENOMEM;
-    memset(m, 0, size);                /* the drivers' buffers were here */
-    uintptr_t va = proc_map(p, 0, size, CZ_PROT_R | CZ_PROT_W | CZ_PROT_NC, &m);
+    bool cached = kind == GPU_MEM_STREAM || kind == GPU_MEM_SURFACE;
+    int prot = CZ_PROT_R | CZ_PROT_W;
+    u8 *m = NULL;
+    if (cached) {
+        /* proc_map allocates zeroed contiguous heap pages with identical
+         * cache attributes in both address spaces. No DMA-pool alias. */
+        if (size > PROC_GPU_MAX - p->gpu.mem) return -CZ_ENOMEM;
+    } else {
+        m = room(p, size) ? cz_dma_alloc(size, CZ_PAGE) : NULL;
+        if (!m) return -CZ_ENOMEM;
+        memset(m, 0, size);
+        prot |= CZ_PROT_NC;
+    }
+    uintptr_t va = proc_map(p, 0, size, prot, &m);
     if (!va) {
-        cz_dma_free(m);
+        if (!cached) cz_dma_free(m);
         return -CZ_ENOMEM;
     }
     p->gpu.mem += size;
-    /* proc_map appends a stable region for the lifetime of the process.
-     * NC alone is not proof that a mapping may be shared with the chip. */
-    p->gpu.shared[p->nr - 1] = kind == GPU_MEM_PICTURE;
+    /* proc_map appends a stable region for the lifetime of the process. */
+    p->gpu.kind[p->nr - 1] = (u8)(kind + 1);
     if (kind == GPU_MEM_VERTS) {
         p->gpu.verts = (cz_v3d_gl_vertex_t *)(void *)m;
         p->gpu.verts_va = va;
@@ -65,13 +73,17 @@ static i64 mem(uproc_t *p, u64 kind, u64 bytes)
 
 /* Return the region containing the complete DMA span. Never round a
  * user pointer, cross an allocation, or treat executable pages as data. */
-static const region_t *shared_region(const uproc_t *p, u64 va, size_t bytes)
+static const region_t *shared_region(const uproc_t *p, u64 va, size_t bytes, unsigned role)
 {
     for (int i = p->nr - 1; i >= 0; i--) {
         const region_t *r = &p->r[i];
         if (va < r->va || va - r->va >= r->size)
             continue;
-        if (!p->gpu.shared[i] || r->prot != (CZ_PROT_R | CZ_PROT_W | CZ_PROT_NC) ||
+        /* Existing NC pictures can still serve either role. Cached
+         * mappings are direction-specific and never raw display buffers. */
+        bool picture = p->gpu.kind[i] == GPU_MEM_PICTURE + 1;
+        int prot = CZ_PROT_R | CZ_PROT_W | (picture ? CZ_PROT_NC : 0);
+        if ((!picture && p->gpu.kind[i] != role + 1) || r->prot != prot ||
             !bytes || bytes > r->size - (size_t)(va - r->va))
             return NULL;
         return r;
@@ -80,17 +92,17 @@ static const region_t *shared_region(const uproc_t *p, u64 va, size_t bytes)
 }
 
 /* The V3D writes blocks of 16 pixels and 4 rows. */
-static const region_t *picture_region(const uproc_t *p, u64 va, int w, int h)
+static const region_t *picture_region(const uproc_t *p, u64 va, int w, int h, unsigned role)
 {
     if (w <= 0 || h <= 0 || w > CZ_LCD_WIDTH || h > CZ_LCD_HEIGHT || (va & 15))
         return NULL;
     size_t n = (size_t)CZ_ALIGN_UP(w, 16) * (size_t)CZ_ALIGN_UP(h, 4) * 2u;
-    return shared_region(p, va, n);
+    return shared_region(p, va, n, role);
 }
 
 static u16 *picture(uproc_t *p, u64 va, int w, int h)
 {
-    const region_t *r = picture_region(p, va, w, h);
+    const region_t *r = picture_region(p, va, w, h, GPU_MEM_PICTURE);
     return r ? (u16 *)(void *)(r->mem + (va - r->va)) : NULL;
 }
 

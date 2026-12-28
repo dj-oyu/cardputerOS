@@ -1,0 +1,96 @@
+/* Recognize clip.xy = attribute.xy * constant/uniform, clip.w = 1
+ * from linked IR, independent of names. Reject reassigned operands,
+ * control flow and perspective. Native records are already validated.
+ * Extrema commute with a per-axis scale (up to swapping min/max). */
+static const sl_ins_t *damage_def(const sl_prog_t *p, int id)
+{
+    const sl_ins_t *found = NULL;
+    if (id < 0) return NULL;
+    for (unsigned i = 0; i < p->nraw; ++i) {
+        const sl_ins_t *s = p->raw + i;
+        if (s->op == SL_LOOP || s->op == SL_SKIP) return NULL;
+        if (s->d != id) continue;
+        if (found) return NULL;
+        found = s;
+    }
+    return found;
+}
+
+static int damage_axis(const sg_binary *b, int id, float *scale)
+{
+    const sl_prog_t *p = b->vs.stage->program;
+    const sl_ins_t *s = damage_def(p, id);
+    *scale = 1;
+    if (s && s->op == SL_FMUL) {
+        int factor = s->b;
+        const sl_ins_t *v = damage_def(p, s->a);
+        if (!v || v->op == SL_UNIF) {
+            factor = s->a;
+            v = damage_def(p, s->b);
+        }
+        if (factor < 0) {
+            if ((unsigned)~factor >= p->nk) return -1;
+            memcpy(scale, p->k + ~factor, sizeof(float));
+        } else {
+            const sl_ins_t *u = damage_def(p, factor);
+            if (!u || u->op != SL_UNIF || (unsigned)u->a >= SL_MAX_UNIFORMS) return -1;
+            memcpy(scale, &b->values[0][u->a], sizeof(float));
+        }
+        s = v;
+    }
+    if (s && s->op == SL_FSUB && s->a < 0 && (unsigned)~s->a < p->nk && !p->k[~s->a]) {
+        *scale = -*scale;
+        s = damage_def(p, s->b);
+    }
+    return s && s->op == SL_VARY && s->a >= 4 ? s->a - 4 : -1;
+}
+
+static void damage_stream(cz_gl_ctx_t *c, sg_binary *b, const float *stream,
+                          unsigned count, unsigned stride)
+{
+    if (!c->bounded) return;
+    /* Large layers favour a full blit over a second walk of the stream. */
+    if (count > 8192) return damage_full(c);
+    const sl_prog_t *p = b->vs.stage->program;
+    const sl_stage_t *vs = &b->vs.stage->layout;
+    int w = vs->position[3];
+    if (!p || p->nraw > 128 || w >= 0 || (unsigned)~w >= p->nk || p->k[~w] != 0x3f800000)
+        return damage_full(c);
+    float sx, sy;
+    int x = damage_axis(b, vs->position[0], &sx);
+    int y = damage_axis(b, vs->position[1], &sy);
+    if (x < 0 || y != x + 1 || (unsigned)y >= vs->attr_slots || stride < (unsigned)(y+1)*4)
+        return damage_full(c);
+    const u8 *v = (const u8 *)stream + 4*x;
+    float lo[2] = {__FLT_MAX__, __FLT_MAX__}, hi[2] = {-__FLT_MAX__, -__FLT_MAX__};
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    /* Read only xy, including the final record. FMIN/FMAX propagate NaN
+     * into the conservative fallback below. The two lanes are independent. */
+    float32x2_t mn = vld1_f32(lo), mx = vld1_f32(hi);
+    for (unsigned i = 0; i < count; ++i) {
+        float32x2_t xy;
+        __builtin_memcpy(&xy, v + (size_t)i*stride, sizeof(xy));
+        mn = vmin_f32(mn, xy);
+        mx = vmax_f32(mx, xy);
+    }
+    vst1_f32(lo, mn);
+    vst1_f32(hi, mx);
+#else
+    for (unsigned i = 0; i < count; ++i) {
+        float xy[2];
+        memcpy(xy, v + (size_t)i*stride, sizeof(xy));
+        for (int j = 0; j < 2; ++j) {
+            if (!__builtin_isfinite(xy[j])) return damage_full(c);
+            lo[j] = CZ_MIN(lo[j], xy[j]);
+            hi[j] = CZ_MAX(hi[j], xy[j]);
+        }
+    }
+#endif
+    float a[2] = {lo[0]*sx, hi[0]*sx}, d[2] = {lo[1]*sy, hi[1]*sy};
+    for (int i = 0; i < 2; ++i) {
+        if (!(fabsf(a[i]) <= 16 && fabsf(d[i]) <= 16)) return damage_full(c);
+        damage_point(c, (int)((1+a[i])*(0.5f*c->w)), (int)((1-d[i])*(0.5f*c->h)));
+    }
+    if (c->left <= 1 && c->top <= 1 && c->right >= c->w - 2 && c->bottom >= c->h - 2)
+        damage_full(c);
+}

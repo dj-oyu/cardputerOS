@@ -75,6 +75,10 @@ struct cz_gl_ctx {
     float *z[RBO_COUNT + 1];
     u8 *st[RBO_COUNT + 1];
     u16 *coverage, background;
+    /* Envelope of pixels that may differ from a known full clear. */
+    bool bounded, external_output;
+    u16 key;
+    int left, top, right, bottom;
     bool solid, fresh_z, rgba_default, pending_clear, cached_output;
     u32 clear_rgba;
     clip_vertex assembly[4];

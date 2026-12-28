@@ -78,25 +78,43 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
     cz_gl_ctx_t *c = g_ctx;
     if (!c || c->lost) return;
     if (c->in_begin) return gl_error(GL_INVALID_OPERATION);
-    if (target != GL_FRAMEBUFFER) return gl_error(GL_INVALID_ENUM);
+    if (target != GL_FRAMEBUFFER && target != GL_READ_FRAMEBUFFER && target != GL_DRAW_FRAMEBUFFER)
+        return gl_error(GL_INVALID_ENUM);
+    unsigned fbo = target == GL_READ_FRAMEBUFFER ? c->texture.read_framebuffer : c->texture.framebuffer;
     if (count < 0 || (count && !attachments)) return gl_error(GL_INVALID_VALUE);
-    bool depth = false;
+    bool depth = false, color = false;
     for (int i = 0; i < count; i++) {
         GLenum a = attachments[i];
-        if (c->texture.framebuffer) {
+        if (fbo) {
             if (a != GL_COLOR_ATTACHMENT0 && a != GL_DEPTH_ATTACHMENT && a != GL_STENCIL_ATTACHMENT)
                 return gl_error(GL_INVALID_ENUM);
         } else {
             if (a == GL_DEPTH) depth = true;
-            else if (a != GL_COLOR && a != GL_STENCIL) return gl_error(GL_INVALID_ENUM);
+            else if (a == GL_COLOR) color = true;
+            else if (a != GL_STENCIL) return gl_error(GL_INVALID_ENUM);
         }
     }
-    /* The hint is scoped to this queued draw only. CPU attachments,
-     * already submitted frames and color readback need no change. */
-    if (depth && c->batch_count && c->depth_test) {
+    /* FBOs have CPU-backed attachments. Do not change draw state when
+     * invalidating a different read surface. Validate every enum first. */
+    if (fbo || c->texture.framebuffer || c->classic || c->failure) return;
+    if (color && c->batch_count && (!c->depth_test || depth)) {
+        /* Only side-effect-free linked RGB565 triangles enter this queue.
+         * Every attachment they write is dead, so skip the entire pass. */
+        c->batch_count = 0;
+    } else if (depth && c->batch_count && c->depth_test) {
         c->discard_depth = true;
         flush_stream(c);
         c->discard_depth = false;
+    }
+    if (c->failure || c->nverts || c->batch_count) return;
+    if (depth) c->saved_count = 0;
+    if (color && !c->rgba_default && !c->msaa4 && !c->sample_color) {
+        /* An invalidated clear needs no store. The next tile draw can
+         * start with a constant instead of loading the previous image. */
+        c->pending_clear = false;
+        c->solid = true;
+        c->background = 0;
+        damage_full(c);
     }
 }
 
@@ -107,9 +125,14 @@ void glClear(u32 bits)
         return;
     if (bits & ~(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT))
         return gl_error(GL_INVALID_VALUE);
-    if (!bits || !gl_sync())
-        return;
+    if (!bits) return;
     cz_gl_ctx_t *c = g_ctx;
+    /* A full overwrite can replace a deferred clear without first
+     * writing its pixels. Never bypass a draw or a partial update. */
+    bool replace = c->pending_clear && !c->nverts && !c->failure &&
+                   !c->texture.framebuffer && !c->scissor &&
+                   (bits & GL_COLOR_BUFFER_BIT) && write_bits(c) == 0xffff;
+    if (!replace && !gl_sync()) return;
     int w, h;
     u16 *out = texture_target(c, &w, &h);
     if (!out)
@@ -135,27 +158,36 @@ void glClear(u32 bits)
         c->solid = !c->scissor && mask == 0xffff && (!linear || c->mask[3]);
         if (linear) memcpy(&c->clear_rgba, clear8, 4);
         c->background = col;
+        if (c->solid && !linear && !c->msaa4) damage_clear(c, col);
+        else damage_full(c);
     }
     if (d == 0)
         c->fresh_z = !c->scissor && c->depth_clear == 1;
-    /* Only defer complete programmable RGB565 clears. Software draws,
-     * readbacks, partial clears and empty frame ends go through submit_batch. */
-    if (!c->texture.framebuffer && !linear && !c->sample_color && c->solid &&
-        mask == 0xffff && s < 0) {
-#ifdef CZ_USER_LIB
-        /* ELF keeps emulated set for CPU fallback. A linked draw can still
-         * clear the tiles in V3D, saving one full write to the DMA surface. */
-        bool linked = !cz_is_emulated() && !(w & 7) && w <= CZ_LCD_WIDTH && h <= CZ_LCD_HEIGHT;
-#else
-        bool linked = !c->emulated && !c->reference;
-#endif
-        if (linked && !c->msaa4 && shader_bound() && d < 0)
-            c->pending_clear = true;
-        else
-            fill565_span(out, w * h, col);
-        if (d >= 0)
-            for (int i = 0; i < w*h; ++i) c->z[d][i] = c->depth_clear;
-        return;
+    /* RGB565, with independent depth and stencil planes. A linked
+     * draw consumes background. Readback and CPU paths use resolve_clear. */
+    if (!c->texture.framebuffer && !linear && !c->sample_color && mask == 0xffff) {
+        if (!c->scissor) {
+            c->pending_clear = !c->msaa4 && shader_bound();
+            if (!c->pending_clear) fill565_span(out, w*h, col);
+            if (d >= 0)
+                for (int i = 0; i < w*h; ++i) c->z[d][i] = c->depth_clear;
+            if (s >= 0 && c->swrite == 255)
+                memset(c->st[s], c->sclear, w*h);
+            else if (s >= 0 && c->swrite)
+                for (int i = 0; i < w*h; ++i)
+                    c->st[s][i] = (c->st[s][i] & ~c->swrite) | (c->sclear & c->swrite);
+            return;
+        }
+        if (d < 0 && s < 0) {
+            /* Clip in GL coordinates. Endpoints can exceed INT_MAX. */
+            int x0 = CZ_MAX(0, c->box[0]), y0 = CZ_MAX(0, c->box[1]);
+            int x1 = CZ_MIN(w, (i64)c->box[0] + c->box[2]);
+            int y1 = CZ_MIN(h, (i64)c->box[1] + c->box[3]);
+            if (x0 < x1)
+                for (int y = y0; y < y1; ++y)
+                    fill565_span(out + (h-1-y)*w + x0, x1-x0, col);
+            return;
+        }
     }
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)

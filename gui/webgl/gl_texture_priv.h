@@ -39,6 +39,7 @@ typedef struct {
     gl_texobj_t obj[TEX_COUNT + 1];
     gl_fbo_t fb[FBO_COUNT + 1];
     gl_image_t rb[RBO_COUNT + 1];
+    unsigned read_framebuffer; /* framebuffer is the draw binding */
 } gl_texture_t;
 
 #ifdef CZ_GL_EXTENDED_IMPL
