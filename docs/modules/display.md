@@ -35,7 +35,13 @@ Users go through the display HAL in `include/cz/hal.h` (`cz_display_flush/wait_i
   unchanged flushes send nothing. Changed pixels are staged into a `cz_dma_alloc` buffer, the worker sends
   CASET/RASET/RAMWR (polled) + one `cz_spi_write_dma` per band and sleeps on a semaphore (CPU in WFI).
   `flush()` returns once staged (well under 1 ms for a full frame) and yields so the high-priority worker starts the DMA at once;
-  the next flush waits for the previous transfer; `wait_idle()` waits for completion.
+  the caller may immediately render again. If a staged transfer is still active, the next flush packs
+  its bands into a second DMA slot before waiting. The worker's pixels and descriptors stay immutable
+  until completion. Only one job is in flight. The two slots swap after the wait, unless an intervening
+  flush changed the shadow generation, in which case the driver repacks from the latest shadow.
+  The optional slot (109,312 bytes) is allocated on first contention and retained. Allocation failure
+  falls back to packing after the wait. Direct show buffers keep their original lifetime.
+  `wait_idle()` drains the last transfer.
 * Backlight: `cz_ioe_pwm_set(CZ_LCD_BL_IOE_PWM, permille)` with a CIE 1931 lightness curve
   (1%→4‰, 25%→44‰, 50%→184‰, 60%→281‰, 100%→1000‰; 0% = off). Kept off until DISPON and while asleep.
 * `cz_display_show(px)` sends a whole picture from the caller's `cz_dma_alloc()` memory: no shadow, no staging, no swap on the CPU. The panel swaps

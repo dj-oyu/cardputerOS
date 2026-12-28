@@ -483,6 +483,12 @@ static void test_async(void)
         if (mock_xfers[i].dma) { dma++; total += mock_xfers[i].len; }
     CHECK(dma == 2 && total == 2u * W * H * 2, "one DMA per frame: %d DMAs, total %zu", dma, total);
     CHECK(count_cmd(n, 0x2C) == 2, "two RAMWR");
+    const void *first = NULL;
+    for (int i = mark; i < mock_nxfers; ++i) {
+        if (!mock_xfers[i].dma) continue;
+        if (!first) first = mock_xfers[i].dma_source;
+        else CHECK(first != mock_xfers[i].dma_source, "overlapping frames must alternate slots");
+    }
 }
 
 static void test_backlight(void)

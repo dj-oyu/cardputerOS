@@ -15,6 +15,7 @@ typedef struct {
     int    dma;        /* 0 polled cz_spi_transfer, 1 cz_spi_write_dma */
     int    dc;         /* DC (GPIO25) level while it was clocked out    */
     u8    *data;
+    const void *dma_source;  /* address only, never dereferenced */
     size_t len;
     double t_ms;       /* start time                                    */
     double t_end_ms;   /* completion time                               */

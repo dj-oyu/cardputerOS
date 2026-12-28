@@ -338,15 +338,18 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     return false;
 }
 #endif
-/* Replay once with ordinary validation and fallback. Clear the pending
- * range before re-entering GL so a state barrier cannot recurse. */
+/* Only validated direct triangle VBOs reach this queue. State mutations
+ * drain it first. Recheck the actual VBO span in native_draw but avoid
+ * repeating array preflight and glBegin/glEnd on the common path. */
 static void flush_stream(cz_gl_ctx_t *c)
 {
     if (!c->batch_count) return;
     unsigned count = c->batch_count;
     c->batch_count = 0;
     c->draining = true;
-    arrays_draw(GL_TRIANGLES, c->batch_first, count, NULL, 0, 1);
+    if (c->mode != GL_TRIANGLES || c->lost || c->in_begin ||
+        !native_draw(c->batch_first, count, NULL, 0))
+        arrays_draw(GL_TRIANGLES, c->batch_first, count, NULL, 0, 1);
     c->draining = false;
 }
 #include "gl_queries.inc"

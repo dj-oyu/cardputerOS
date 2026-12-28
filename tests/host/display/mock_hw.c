@@ -161,6 +161,7 @@ int cz_spi_write_dma(const cz_spi_cfg_t *cfg, const void *tx, size_t len, void (
     if (!done)
         mock_hw_error("driver uses blocking DMA (no completion callback)");
     int idx = record(1, cfg->hz, NULL, len);
+    mock_xfers[idx].dma_source = tx;
     u8 *snap = malloc(len);
     memcpy(snap, tx, len);
     mock_dma_inflight = 1;

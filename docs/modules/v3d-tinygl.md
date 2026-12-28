@@ -483,3 +483,11 @@ and readback without a draw.
 Array preflight walks linked symbols once per draw to find used attribute
 locations. Enabled sources still undergo bounds and mapping checks before
 the first vertex, including instanced divisors.
+
+### Direct triangle replay
+
+When a state barrier drains a validated triangle stream, try the linked
+draw directly. The current VBO mapping, byte range and layout are still
+checked. A gather or software fallback must enter the ordinary array
+path, including preflight and primitive assembly. Contiguous extensions
+still validate each new range. No client pointer is cached across calls.

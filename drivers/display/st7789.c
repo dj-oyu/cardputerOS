@@ -27,7 +27,7 @@
  *    speed, sleeping on a semaphore meanwhile so the CPU can WFI.  A DMA that
  *    fails is detected and the band resent polled (see DMA_LATE_MS).
  *    flush() returns once the pixels are staged; the next flush waits for
- *    the previous transfer (one staging buffer).
+ *    the previous transfer only after packing into the alternate buffer.
  *  - show() sends a whole picture from the caller's memory instead: no shadow,
  *    no staging, no byte swap.  The panel swaps (RAMCTRL ENDIAN), switched for
  *    each job, so commands, flushes and DMA chains find the order they expect.
@@ -138,6 +138,8 @@ static const cz_spi_cfg_t spi_cmd_cfg = {
 
 static u16 *shadow;                 /* what the panel RAM shows (native u16) */
 static u8  *staging;                /* DMA-safe, panel byte order            */
+static u8 *spare;                   /* lazy second slot for overlapping flushes */
+static bool packing;                /* a producer owns spare until DMA retires */
 static volatile int state = ST_INIT;
 static bool want_on = true;
 static bool panel_lit;              /* DISPON done and not going to sleep    */
@@ -323,7 +325,7 @@ static void stage_row(u8 *dst, const u16 *src, int n)
 static size_t band_bytes(const band_t *b) { return (size_t)(b->x1 - b->x0) * (b->y1 - b->y0) * 2; }
 
 /* Pack the bands' pixels from the shadow into staging (caller owns staging). */
-static void stage_job(const band_t *b, int n)
+static int pack_bands(u8 *dst, band_t *out, const band_t *b, int n)
 {
     size_t total = 0;
     for (int i = 0; i < n; i++)
@@ -340,15 +342,20 @@ static void stage_job(const band_t *b, int n)
     }
     u32 off = 0;
     for (int i = 0; i < n; i++) {
-        job[i] = b[i];
-        job[i].off = off;
+        out[i] = b[i];
+        out[i].off = off;
         int w = b[i].x1 - b[i].x0;
-        u8 *d = staging + off;
+        u8 *d = dst + off;
         for (int y = b[i].y0; y < b[i].y1; y++, d += w * 2)
             stage_row(d, shadow + y * W + b[i].x0, w);
         off += (u32)CZ_ALIGN_UP(band_bytes(&b[i]), 64);
     }
-    job_n = n;
+    return n;
+}
+
+static void stage_job(const band_t *b, int n)
+{
+    job_n = pack_bands(staging, job, b, n);
 }
 
 /* Diff fb against the shadow inside c, copy changes into the shadow and return
@@ -451,13 +458,35 @@ static void wait_not_busy(void)
 /* Stage bands and hand them to the worker.  Waits for the previous job. */
 static void submit(const band_t *b, int n, bool force)
 {
+    /* Keep the live descriptors and pixels immutable while the worker
+     * sleeps on SPI. Reserve at most one spare, only for contention.
+     * Another producer can update shadow while this one waits. In that
+     * case repack from the latest shadow instead of replaying stale pixels. */
+    band_t next[MAX_BANDS];
+    int ready = 0;
+    u32 generation = stats.flushes;
+    if (busy && !force && !job_px && !packing) {
+        packing = true;
+        if (!spare) spare = cz_dma_alloc(STAGING_BYTES, 64);
+        if (spare) ready = pack_bands(spare, next, b, n);
+        else packing = false;
+    }
     wait_not_busy();
+    if (ready) packing = false;
     if (state != ST_ON && !force) {   /* panel went to sleep while we waited */
         for (int i = 0; i < n; i++)
             pending_add(&b[i]);
         return;
     }
-    stage_job(b, n);
+    if (ready && generation == stats.flushes) {
+        u8 *old = staging;
+        staging = spare;
+        spare = old;
+        memcpy(job, next, ready * sizeof(*job));
+        job_n = ready;
+    } else {
+        stage_job(b, n);
+    }
     busy = true;
     cz_sem_post(&job_sem);
     /* Cooperative scheduler: let the (high priority) worker start the DMA now;

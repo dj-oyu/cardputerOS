@@ -124,6 +124,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         return true;
     }
     if (!stream) {
+        /* A replay outside glBegin must go through arrays_draw before
+         * gathering individual attributes or using software fallback. */
+        if (c->draining && !c->in_begin) return false;
         /* Only direct VBO records bypass the software queue capacity. */
         if (!points && count > c->vert_max) return false;
         float *packed = (float *)c->queue;
