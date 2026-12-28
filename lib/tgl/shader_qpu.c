@@ -505,6 +505,11 @@ static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u
      * the fetch budget, alternate pairs of ties to limit extra moves. */
     unsigned bank_mask = q->n > FETCH_WORDS && q->n <= FETCH_WORDS * 3 / 2 ? 0xccu :
                         q->n >= 256 && q->n <= FETCH_WORDS ? 0x0fu : 0;
+    /* Offline cycle search on textured programs. For each size class
+     * reject any mask increasing predicted cycles, words or peak lines
+     * on a calibration case. Only preference ties are affected. */
+    if (p->lookups && q->n >= 128 && q->n <= FETCH_WORDS * 3 / 2)
+        bank_mask = q->n < 512 ? 0x07u : q->n <= FETCH_WORDS ? 0xe9u : 0xa9u;
     qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
     q->reuse = q->n >= 512;
     if (!allocate(q, peak, bank_mask)) return 0;

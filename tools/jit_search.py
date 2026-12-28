@@ -1,6 +1,7 @@
 """Search QPU code generation policies for trusted project shaders. Run from the repository root."""
 import argparse
 import csv
+import hashlib
 import io
 import random
 import subprocess
@@ -9,6 +10,42 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from shader_pack import shaders
+
+
+def model_digest():
+    """Identify simulation inputs separately from the JIT being compared."""
+    h = hashlib.sha256()
+    for name in ('tools/jit_search.c', 'tools/jit_cycles.h', 'tools/qpu_ilines.h',
+                 'tools/qpu_cache.h', 'tools/qpu_issue.h', 'tools/qpu_l2.h',
+                 'tools/qpu_fetch.h', 'tools/qpu_tmu.h', 'tests/host/v3d/qpu_sim.h',
+                 'tests/host/v3d/qpu_perf.h'):
+        h.update(Path(name).read_bytes().replace(b'\r\n', b'\n'))
+    return h.hexdigest()
+
+
+def select(rows):
+    """Rank the same candidates by issued words and by modeled cycles."""
+    if not rows or rows[0]['pattern'] != 0:
+        raise ValueError('missing JIT baseline')
+    base = rows[0]
+    if len({r['pattern'] for r in rows}) != len(rows):
+        raise ValueError('duplicate candidate')
+    if any(r['predicted_cycles'] <= 0 for r in rows):
+        raise ValueError('invalid cycle prediction')
+
+    def by_issue(r):
+        return r['issued'], r['peak_lines'], r['words'], r['pattern']
+
+    # A slower, smaller program cannot win on code size alone. The cycle
+    # winner may issue more instructions but gets the same size budget.
+    candidates = [r for r in rows if r['words'] <= base['words']
+                  and r['peak_lines'] <= base['peak_lines']]
+    best = min(candidates, key=by_issue)
+    cycles = min(candidates, key=lambda r: (r['predicted_cycles'], by_issue(r)))
+    # A separate loop experiment allows small programs to grow.
+    roomy = [r for r in rows if r['words'] <= max(320, base['words'])
+             and r['peak_lines'] <= max(40, base['peak_lines'])]
+    return dict(jit=base, best=best, roomy=min(roomy, key=by_issue), cycles=cycles)
 
 
 def corpus(loops=False):
@@ -66,24 +103,17 @@ def search(case, exe, out, patterns):
             writer = csv.DictWriter(f, fieldnames=rows[0])
             writer.writeheader()
             writer.writerows(rows)
-        base = rows[0]
-        assert base['pattern'] == 0
-        # No regressions in code size or sampled instruction working set.
-        candidates = [r for r in rows if r['words'] <= base['words']
-                      and r['peak_lines'] <= base['peak_lines']]
-        best = min(candidates, key=lambda r: (r['issued'], r['peak_lines'], r['words'], r['pattern']))
-        # Preserve the no-growth oracle. Also allow a short loop to trade a
-        # larger body for fewer issued words, bounded to 320 words / 40 lines.
-        roomy = [r for r in rows if r['words'] <= max(320, base['words'])
-                 and r['peak_lines'] <= max(40, base['peak_lines'])]
-        fast = min(roomy, key=lambda r: (r['issued'], r['peak_lines'], r['words'], r['pattern']))
-        selected = [('jit', base), ('best', best), ('roomy', fast)]
-        for label, row in selected:
+        selected = select(rows)
+        for label, row in selected.items():
             code = (Path(tmp)/f"{row['pattern']}.hex").read_bytes()
-            assert len(code.splitlines()) == row['words']
+            if len(code.splitlines()) != row['words']:
+                raise ValueError(f'{name}: incomplete {label} program')
             (dest/f'{label}.hex').write_bytes(code)
+        best, cycles = selected['best'], selected['cycles']
         return dict(name=name, valid=len(rows), rejected=len(patterns)+1-len(rows),
-                    **{f'{label}_{k}': v for label, r in selected for k,v in r.items()})
+                    **{f'{label}_{k}': v for label, r in selected.items() for k,v in r.items()},
+                    cycle_savings=best['predicted_cycles'] - cycles['predicted_cycles'],
+                    extra_issued=cycles['issued'] - best['issued'])
 
 
 def main():
@@ -105,14 +135,21 @@ def main():
         patterns = []
     with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(args.j) as pool:
         exe = Path(tmp)/'probe'
+        model = model_digest()
         compile_probe(exe)
+        if model_digest() != model:
+            raise ValueError('model changed during probe compilation')
         rows = list(pool.map(lambda c: search(c, exe, args.out, patterns), corpus(args.loops)))
+    (args.out/'model.sha256').write_text(model+'\n')
     with (args.out/'summary.csv').open('w', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=rows[0])
         writer.writeheader()
         writer.writerows(rows)
     print(len(rows), 'programs,', sum(r['valid'] for r in rows), 'valid,',
           sum(r['rejected'] for r in rows), 'rejected')
+    print('predicted cycles for JIT / minimum issue / minimum cycles:',
+          *(sum(r[label+'_predicted_cycles'] for r in rows) for label in ('jit', 'best', 'cycles')),
+          'cycle wins:', sum(r['cycle_savings'] > 0 for r in rows))
 
 
 if __name__ == '__main__':

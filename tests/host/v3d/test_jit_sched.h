@@ -9,6 +9,9 @@ static void test_jit_sched(void)
     input.unif_words = 32;
     u64 before = 0, after = 0;
     unsigned shorter = 0, longer = 0;
+    CHECK(qs_tmu_price(28, 10, 6) < qs_tmu_price(28, 9, 7), "earlier first TMU result");
+    CHECK(qs_tmu_price(28, 25, 22) == qs_tmu_price(28, 21, 21), "TMU wait hidden");
+    CHECK(qs_tmu_price(28, 1, 1) < qs_tmu_price(29, 29, 28), "TMU score respects size");
     /* A long sequence writing one register gives more edges than the
      * scratch buffer holds. The uncached prefix and cached suffix must
      * agree on the write-after-write dependency across the boundary. */

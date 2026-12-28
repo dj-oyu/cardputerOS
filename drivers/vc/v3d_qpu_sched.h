@@ -631,6 +631,25 @@ static inline i32 qs_cost(const qs_state_t *S, i32 end, bool branch)
     return qs_branch_at(S, end, lo) + 4;
 }
 
+/* Break ties in packed length by exposed TMU latency. With prefetch the
+ * first S feeds the next load, the second has longer to finish. Measure
+ * their lead while the trial's placement is still available. Use the
+ * host model's 84 cycles / 4 cycles per word. Even two full leads
+ * cannot outweigh one extra word. */
+static inline i32 qs_tmu_price(i32 cost, i32 lead, i32 prefetch)
+{
+    return 64 * cost - 2 * CZ_MIN(21, lead) - CZ_MIN(21, prefetch);
+}
+
+static inline i32 qs_price(const qs_state_t *S, i32 end, i32 cost, u32 first, u32 last)
+{
+#ifndef CZ_JIT_OLD_ORDER
+    if (end >= 0 && first < S->n)
+        return qs_tmu_price(cost, end - S->at[first], end - S->at[last]);
+#endif
+    return cost;
+}
+
 /* Pack the collected run and make it part of the program. */
 static inline bool qs_flush(qs_state_t *S, bool conditional)
 {
@@ -645,6 +664,7 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
      * list in [offset[i+1], offset[i]). Once full, retain the complete
      * suffix and recompute edges for the remaining dense prefix. */
     u32 count = 0;
+    u32 first = n, last = n;
     S->offset[n] = 0;
     for (u32 i = n; i-- > 0u;) {
         /* Count the flag settling cycle, branch and three delay slots
@@ -653,8 +673,11 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
         S->height[i] = conditional && qs_has(&S->op[i].wr, QS_FLAGS) ? 6 : 1;
         /* Prioritize the S write and its entire address chain. This is
          * a scheduling preference only, never insert padding to wait. */
-        if (S->op[i].waddr == QS_TMU0_S)
+        if (S->op[i].waddr == QS_TMU0_S) {
             S->height[i] = 16;
+            if (last == n) last = i;
+            first = i;
+        }
         for (u32 j = i + 1u; j < n; j++) {
             const i32 d = qs_edge(&S->op[i], &S->op[j]);
             if (d < 0)
@@ -675,11 +698,14 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
     const bool branch = compact && conditional;
     const i32 e1 = qs_place(S, 1);
     const i32 c1 = qs_cost(S, e1, branch);
+    const i32 p1 = qs_price(S, e1, c1, first, last);
     const i32 e2 = n >= 6 && n <= 160 ? qs_place(S, 2) : -1;
     const i32 c2 = qs_cost(S, e2, branch);
+    const i32 p2 = qs_price(S, e2, c2, first, last);
     const i32 lower = (i32)S->floor + (i32)((n + 1) / 2);
     const i32 e3 = compact && c1 > lower && c2 > lower ? qs_place(S, 3) : -1;
     const i32 c3 = qs_cost(S, e3, branch);
+    const i32 p3 = qs_price(S, e3, c3, first, last);
     /* Explore critical-path ties on medium runs. Try before rule 0 so
      * we only replay a winner if it actually beats rule 0. */
     int extra = n >= 6 && n <= 384 && c1 > lower && c2 > lower && c3 > lower ? 5 : 0;
@@ -688,10 +714,10 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
     if (jit_schedule) extra = jit_schedule <= 3 && n >= 3 ? 3 + (int)jit_schedule : 0;
 #endif
     const i32 trial = extra ? qs_place(S, extra) : -1;
-    const i32 cost = qs_cost(S, trial, branch);
+    const i32 cost = qs_price(S, trial, qs_cost(S, trial, branch), first, last);
     i32 e = qs_place(S, 0);
     const i32 c0 = qs_cost(S, e, branch);
-    const i32 prices[] = { c0, c1, c2, c3 };
+    const i32 prices[] = { qs_price(S, e, c0, first, last), p1, p2, p3 };
     int winner = 0;
     for (int rule = 1; rule <= 3; rule++)
         if (prices[rule] < prices[winner]) winner = rule;

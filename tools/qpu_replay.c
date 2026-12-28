@@ -8,6 +8,10 @@
 #include "qpu_issue.h"
 #include "qpu_l2.h"
 #include "qpu_ilines.h"
+#include "jit_cycles.h"
+
+static jit_cycles_t model;
+static int cycles_only;
 
 static ilines_t paths;
 static FILE *paths_log;
@@ -46,6 +50,7 @@ static unsigned cell(float x)
 static void sample(void *ctx, const float s[16], const float t[16],
                    const uint32_t desc[2], uint32_t out[16])
 {
+    if (cycles_only && desc[0]) jit_cycles_sample(&model, desc, s, t);
     if (l2_log && desc[0]) l2_sample(&l2, desc, s, t);
     if (active && desc[0]) tmu_request(active, desc, s, t);
     if (line_log && active && desc[0]) tmu_grid_request(&grids[active-caches], desc, s, t);
@@ -70,6 +75,7 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
 {
     qperf_t slice[3] = {0};
     total_t sum = {0};
+    if (cycles_only) jit_cycles_reset(&model);
     if (issue_log) memset(&trace, 0, sizeof(trace));
     if (fetch_log) {
         memset(&fetches, 0, sizeof(fetches));
@@ -103,6 +109,13 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
                     float v = py[q] + (l/2 % 2) + .5f;
                     sim.vary[0][l] = px[q] + (l%2) + .5f;
                     sim.vary[1][l] = target ? v : h-v;
+                }
+                if (cycles_only) {
+                    qperf_t *profile = jit_cycles_begin(&model);
+                    require(!qsim_run_perf(&sim, 1000000, profile), sim.err);
+                    require(jit_cycles_end(&model), "invalid cycle trace");
+                    sum.groups++;
+                    continue;
                 }
                 qperf_t *p = &slice[(group/4)%3];
                 if (cache_log) {
@@ -147,6 +160,7 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
                 if (fetch_log && group%4 == 3) fetch_flush(&fetches);
             }
         }
+        if (cycles_only) jit_cycles_tile(&model);
         if (fetch_log && group%4) fetch_flush(&fetches);
     }
     for (unsigned i = 0; i < 3; i++) {
@@ -172,6 +186,11 @@ int main(int argc, char **argv)
             (header[0] == 0x31505251 || header[0] == 0x32505251) &&
             header[1] <= 1048576 && header[2] && header[2] <= 32768 &&
             header[3] && header[3] <= 64, "invalid QRP header");
+    if (argc == 3 && !strcmp(argv[2], "--cycles")) {
+        require(header[0] == 0x32505251, "cycle estimates require QRP2");
+        cycles_only = 1;
+        argc = 2;
+    }
     if (argc == 4 && !strcmp(argv[2], "--ilines")) {
         paths_log = fopen(argv[3], "w");
         require(paths_log != NULL, "open instruction path log");
@@ -224,7 +243,10 @@ int main(int argc, char **argv)
         fprintf(cache_log, "index,words,groups,i1,i2,i4,i8,t16,t32,t64,t128\n");
     }
     unsigned unique = 0;
-    puts("index,program,width,height,target,vertices,words,lookups,groups,dual,branches,qpu_valid_cycles,tmu_quads,icache_misses,qpu_tmu_wait_cycles,qpu_scoreboard_wait_cycles");
+    if (cycles_only)
+        puts("index,program,words,groups,issued,predicted_cycles,issue_cycles,fetch_cycles,"
+             "tmu_cycles,scoreboard_cycles,ic_fills,conflict_fills,l2_fills,texture_fills");
+    else puts("index,program,width,height,target,vertices,words,lookups,groups,dual,branches,qpu_valid_cycles,tmu_quads,icache_misses,qpu_tmu_wait_cycles,qpu_scoreboard_wait_cycles");
     for (unsigned i = 0; i < header[2]; i++) {
         uint32_t r[8];
         require(fread(r, sizeof(r), 1, f) == 1, "missing record");
@@ -250,6 +272,19 @@ int main(int argc, char **argv)
         sim.tmu_ctx = extra;
         cells = 0;
         total_t a = predict(w,h,r[2],r[3],84);
+        if (cycles_only) {
+            jit_cost_t cost = jit_cycles_finish(&model);
+            printf("%u,%u,%u,%" PRIu64 ",%" PRIu64, i, id, sizes[id], a.groups, model.perf.words);
+            const uint64_t metrics[] = {
+                cost.predicted_cycles, cost.issue_cycles, cost.fetch_cycles, cost.tmu_cycles,
+                cost.scoreboard_cycles, cost.ic_fills, cost.conflict_fills, cost.l2_fills,
+                cost.texture_fills
+            };
+            for (unsigned k = 0; k < sizeof(metrics)/sizeof(metrics[0]); ++k)
+                printf(",%" PRIu64, metrics[k]);
+            putchar('\n');
+            continue;
+        }
         printf("%u,%u,%u,%u,%u,%u,%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64
                ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
                i,id,w,h,r[2],r[3],sizes[id],tex,a.groups,a.dual,a.branches,

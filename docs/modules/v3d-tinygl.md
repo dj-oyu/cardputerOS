@@ -456,3 +456,14 @@ when their trip count is known and at most 16, the body has up to 20
 operations, fewer than 64 precede it and the shader fits 192 tokens.
 The host suite compares the resulting pixels with forced rolling.
 See v3d-profiler.md for the host-only search over alternative policies.
+
+### Cycle-guided JIT choices
+
+For equal schedule costs the scheduler favors earlier first and last TMU0 S
+writes (2:1, capped at 21 words each). This reuses existing trials. For
+textured programs the register bank tie masks are 0x07 for 128–511 IR ops,
+0xe9 for 512–2048 and 0xa9 for 2049–3072. The offline selection minimized
+summed predicted cycles per class subject to no increase in words, peak lines
+or predicted cycles on any calibration case (steam/sheet, room/wake, mirror).
+These are empirical preferences. They do not guarantee lower waits on every
+pass. See BENCHMARK.md for the wake regression and v3d-profiler.md for replay.

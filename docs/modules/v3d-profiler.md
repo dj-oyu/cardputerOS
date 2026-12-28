@@ -771,6 +771,31 @@ before a distant last use in the same block. Gaps count intervening IR ops.
 It is confined to host search. Mandatory expansion and hard limits still
 apply to loops. Compare best.hex (no growth) with roomy.hex (permit growth
 up to 320 words and 40 lines for small programs). Both minimize issued
-words on the sampled paths. Only best.hex is used by jit_gap.py.
+words on the sampled paths. jit_gap.py also compares cycles.hex for scored runs.
 The reference must have no rejected candidates. Check rejected.txt for
 validation, simulation, pixel/depth, accounting or compile errors (1–5).
+
+### Cycle ranking and replay
+
+jit_search.py keeps a second winner, cycles.hex, under the same static word
+and peak line limits as best.hex. Minimize predicted_cycles, breaking ties
+by issued words, peak lines, static words and pattern. Keep model.sha256
+with each run. jit_gap.py checks the scoring sources match before comparing.
+The 36 sampled groups use synthetic texture descriptors. This ranks paths
+on the PC and does not run a simulator during device compilation.
+
+tools/jit_cycles.h estimates aggregate fragment QPU cycles (event 15).
+It traces executed paths, models staggered fetch across four streams per
+slice, accounts for mixed instruction and texture L2 evictions, and weights
+exposed and overlapping fetch stalls, TMU and scoreboard waits with frozen
+250 MHz fits. These components are estimates. They cannot be added to CPU
+time to predict elapsed draw time.
+
+For a captured QRP2 stream run:
+
+    cc -std=c11 -O3 -Wall -Wextra -Werror -ffp-contract=off tools/qpu_replay.c -lm -o build/replay
+    build/replay qreplay.bin --cycles >cycles.csv
+
+Match by draw index. Texture contents are absent and replay returns transparent
+black. Texture-dependent branches and subsequent lookups can therefore differ
+from the hardware paths.
