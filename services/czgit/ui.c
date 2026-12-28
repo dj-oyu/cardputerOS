@@ -42,23 +42,39 @@ int czgit_ui_stage(czgit_request_t *q, czgit_reply_t *out, bool remove)
 #ifdef CZ_CZGITFS
 int czgit_ui_choose_tree(char name[256])
 {
-    czgit_request_t q = {.op = CZGIT_HISTORY};
+    typedef struct { char tree[CZGIT_REPO], branch[80]; } row_t;
+    enum { MAX_ROWS = 128 };
     czgit_reply_t *out = cz_malloc(sizeof(*out));
-    if (!out || czgit_read(&q, out)) { cz_free(out); return -1; }
-    const char *items[CZGIT_BRANCHES+1] = {"../"};
-    const char *branches[CZGIT_BRANCHES+1] = {0};
-    int n = 1;
-    for (int i = 0; i < out->history.branches; i++) {
-        const czgit_tip_t *t = &out->history.tips[i];
-        if (!*t->tree) continue;
-        items[n] = t->tree;
-        branches[n++] = t->name;
+    row_t *rows = cz_malloc(MAX_ROWS * sizeof(*rows));
+    const char **items = cz_malloc(2 * (MAX_ROWS + 1) * sizeof(*items));
+    int selected = -1, n = 1;
+    if (!out || !rows || !items) goto done;
+    const char **branches = items + MAX_ROWS + 1;
+    items[0] = "../";
+    branches[0] = NULL;
+    char repos[CZGIT_REPOS][CZGIT_REPO];
+    int count = czgit_repo_list(repos, CZGIT_REPOS);
+    for (int r = 0; r < count; r++) {
+        czgit_request_t q = {.op = CZGIT_HISTORY};
+        strcpy(q.repo, repos[r]);
+        if (czgit_read(&q, out)) continue;
+        for (int i = 0; i < out->history.branches && n <= MAX_ROWS; i++) {
+            const czgit_tip_t *t = &out->history.tips[i];
+            if (!*t->tree) continue;
+            row_t *row = &rows[n-1];
+            strcpy(row->tree, t->tree);
+            snprintf(row->branch, sizeof row->branch, "%.76s", t->name);
+            items[n] = row->tree;
+            branches[n++] = row->branch;
+        }
     }
-    int selected = -1;
     if (n == 1) cz_ui_message("czgit", "No worktrees");
     else selected = cz_ui_menu_ex("/wt", items, branches, n, 0);
     if (selected == 0) strcpy(name, "../");
     if (selected > 0) snprintf(name, 256, "%s/", items[selected]);
+done:
+    cz_free(items);
+    cz_free(rows);
     cz_free(out);
     return selected >= 0;
 }
@@ -152,6 +168,7 @@ int czgit_file_status(const char *path, czgit_request_t *request, czgit_reply_t 
     size_t n = strcspn(tree, "/");
     if (!n || !tree[n]) return -1;
     czgit_request_t q = {.op = CZGIT_HISTORY};
+    czgit_repo_of(path, q.repo);
     if (czgit_read(&q, out)) return -1;
     czgit_history_t *h = &out->history;
     for (int i = 0; i < h->branches; i++) {

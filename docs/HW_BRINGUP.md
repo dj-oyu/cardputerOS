@@ -2825,3 +2825,15 @@ A/B の更新を 4 回（a506ae5e8baa859a、62b7c2ea6fd01632、b971a27163b0d6da�
   ブランチの作成と削除、pull ができた。トークンがあれば SSH は使わない。無効なトークンは「refused the token」、
   範囲外のリポジトリは「the token does not include it」と出る。トークンを消すと SSH に戻る。
 - 未確認: 数 MB の転送、転送の途中での中止、アプリの画面からの送受信（エミュレータでは確認済み）。
+
+### run 87（2026-12-28）czgit：リポジトリごとの DB
+
+run 86 と同じ実機と構成。A/B の更新で a0bd769684aae1f1 を入れ、そのまま残した。公開リポジトリだけを使った。
+
+- `octocat/Hello-World` を 2 回（`hello-world` と `again`、1.8 s と 1.0 s）、`micropython-lib` を `--depth 5` で `lib` に clone（28.5 s）。
+  DB は 27 KiB、27 KiB、2911 KiB。どちらのリモートも `origin`、ブランチも同じ `master` のまま共存する。
+- `git fetch origin test` で取ったブランチを `git worktree add t test` で `/wt/again@t` に出し、そのファイルを別のリポジトリの
+  worktree へ複製した。再起動の後も、3 つのリポジトリと複製したファイルを読めた。
+- `git repo remove`：コミットしていないファイルがある `lib` は拒否、`--force` で削除。残りは確認なしで削除でき、`/sd/git` と `/wt` は空になった。
+- アプリの一覧の画面を確認した。再起動直後の待機はアイドル 98 %。
+- 未確認: アプリの画面からの clone・新規作成・削除（エミュレータでは確認済み）、run 86 より前の版で作った `/sd/czvfs.db` をこの実機で開くこと。

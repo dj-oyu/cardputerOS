@@ -2,6 +2,15 @@
 #include <cz/czgit.h>
 #include <sqlite3.h>
 
+/* repo.c */
+#define CZGIT_REPO_FILE (CZGIT_REPO+16)
+size_t czgit_repo_prefix(const char *tree,char repo[CZGIT_REPO]);
+int czgit_repo_vacant(const char *repo,czgit_reply_t *);
+int czgit_repo_destroy(const czgit_request_t *,czgit_reply_t *);
+/* worktree.c */
+bool czgit_tree_name(const char *);
+bool czgit_trees_changed(sqlite3 *);
+
 int czgit_index_token(sqlite3 *db,const char *branch,char token[65]);
 
 #ifdef CZ_CZGITFS
@@ -51,7 +60,8 @@ int czgit_import_tree(sqlite3 *,int parent,int rev);
 int czgit_storage_check(sqlite3 *);
 int czgit_check_payloads(sqlite3 *);
 int czgit_collect_candidates(sqlite3 *,const char *);
-int czgitfs_version(void);
+int czgitfs_version(sqlite3 *);
+int czgitfs_forget(const char *repo,bool force);
 bool czgitfs_object(sqlite3 *,const char *,char hash[65]);
 int czgitfs_mount(void);
 void czgitfs_enter(void);

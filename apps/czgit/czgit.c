@@ -19,7 +19,7 @@
 #define RED CZ_RGB(255,166,150)
 static const u16 colors[] = {GREEN, CZ_RGB(193,190,255), SUB, GOLD};
 
-enum screen { HOME, SUMMARY, HISTORY, MESSAGE, READER, PICK, DIFF, CHECKS, INDEX_MENU, INDEX_PAGE,
+enum screen { REPOS, HOME, SUMMARY, HISTORY, MESSAGE, READER, PICK, DIFF, CHECKS, INDEX_MENU, INDEX_PAGE,
               REPLAY_PICK, SHELF, SHELF_ACTION, CONFLICT, CHOOSE, PLAN, PLAN_EDIT, REMOTE_LOG };
 typedef struct {
     enum screen screen;
@@ -36,9 +36,19 @@ typedef struct {
     int line, lines, pages;
     int *offsets;
     unsigned short starts[CZGIT_PAGE + 1];
+    char repo[CZGIT_REPO], repos[CZGIT_REPOS][CZGIT_REPO];
+    int nrepos, repo_row;
     char net_branch[128];
     bool net_cr, net_done, net_key, quit, lost;
 } browser_t;
+
+static int ask(browser_t *b, czgit_request_t *q, czgit_reply_t *out)
+{
+    strcpy(q->repo,b->repo);
+    return czgit_read(q,out);
+}
+
+static const char *repo_title(const char *repo) { return *repo ? repo : CZGIT_LOCAL; }
 
 static void cells(int x, int y, int width, const char *s, const char *end, u16 color)
 {
@@ -95,6 +105,19 @@ static void branch_status(int x, int y, const czgit_tip_t *tip)
     } else text(x,y,280,*tip->summary ? tip->summary : "検証記録なし",SUB);
 }
 
+/* The repositories, then what makes a new one. */
+static void repositories(browser_t *b)
+{
+    header("czgit","");
+    int first=b->repo_row>5 ? b->repo_row-5 : 0;
+    for (int i=first;i<b->nrepos+2 && i<first+6;i++) {
+        int y=28+23*(i-first);
+        if (i==b->repo_row) focus(y,22,i<b->nrepos ? GREEN : GOLD);
+        if (i<b->nrepos) label(14,y+3,270,repo_title(b->repos[i]),INK);
+        else label(14,y+3,270,i==b->nrepos ? "リポジトリをクローン" : "リポジトリを新規作成",GOLD);
+    }
+}
+
 static void dashboard(browser_t *b)
 {
     int first=b->branch>2 ? b->branch-2 : 0;
@@ -124,7 +147,7 @@ static void summary(browser_t *b)
     if (b->h.writable) {
         static const char *items[]={"変更履歴","実行ログ","ファイルをコミット","ブランチを作成","チェックアウト",
                                     "ブランチ名を変更","ブランチを削除",
-                                    "リモートから取り込む","リモートへ送る","リポジトリをクローン"};
+                                    "リモートから取り込む","リモートへ送る","リポジトリを削除"};
         int first=b->option<=4 ? 0 : b->option-4;
         for (int i=first;i<first+5;i++) {
             int y=62+21*(i-first);
@@ -134,7 +157,7 @@ static void summary(browser_t *b)
                              i==1 && *tip->tree ? "作業中の変更" : items[i];
             label(14,y+2,205,name,remove ? RED : INK);
             if (i==0) text(223,y+6,72,"czgit log",SUB);
-            if (i>=7) text(223,y+6,72,i==7 ? "git pull" : i==8 ? "git push" : "git clone",SUB);
+            if (i>=7) text(223,y+6,72,i==7 ? "git pull" : i==8 ? "git push" : "git repo remove",SUB);
             if (i==1 && *tip->tree) text(205,y+6,90,"czgit status",SUB);
         }
         return;
@@ -163,7 +186,7 @@ static bool seek_row(browser_t *b, int pos)
         if (start>b->h.total-CZGIT_WINDOW) start=b->h.total-CZGIT_WINDOW;
         czgit_request_t q={.op=CZGIT_WALK,.offset=start>0?start:0};
         strcpy(q.oid,b->h.newest);
-        if (czgit_read(&q,&b->reply) || b->reply.history.total!=b->h.total) {
+        if (ask(b,&q,&b->reply) || b->reply.history.total!=b->h.total) {
             cz_ui_toast("History changed. Reopen czgit",2200);
             b->screen=HOME;
             return false;
@@ -273,7 +296,7 @@ static void read_page(browser_t *b, int offset)
 {
     b->request.offset=offset;
     b->lines=b->line=0;
-    if (!czgit_read(&b->request,&b->reply)) wrap(b);
+    if (!ask(b,&b->request,&b->reply)) wrap(b);
 }
 
 static void open_text(browser_t *b, enum screen screen)
@@ -683,6 +706,7 @@ static void draw(browser_t *b)
     switch (b->screen) {
     case CONFLICT: case CHOOSE: conflict_view(b); break;
     case PLAN: case PLAN_EDIT: draw_plan(b); break;
+    case REPOS: repositories(b); break;
     case HOME: dashboard(b); break;
     case SUMMARY: summary(b); break;
     case MESSAGE: if (b->h.writable) commit_view(b); else document(b); break;
@@ -703,7 +727,7 @@ static int move(int current, int step, int count)
 static bool refresh(browser_t *b, const char *branch)
 {
     b->request=(czgit_request_t){.op=CZGIT_HISTORY};
-    if (czgit_read(&b->request,&b->reply)) return false;
+    if (ask(b,&b->request,&b->reply)) return false;
     b->h=b->reply.history;
     b->window.count=0;
     b->screen=HOME;
@@ -712,6 +736,61 @@ static bool refresh(browser_t *b, const char *branch)
     for (int i=0;branch && i<b->h.branches;i++)
         if (!strcmp(branch,b->h.tips[i].name)) b->branch=i;
     return true;
+}
+
+static void list_repos(browser_t *b)
+{
+    b->nrepos=czgit_repo_list(b->repos,CZGIT_REPOS);
+    b->repo_row=0;
+    for (int i=0;i<b->nrepos;i++) if (!strcmp(b->repos[i],b->repo)) b->repo_row=i;
+    b->screen=REPOS;
+}
+
+static void open_repo(browser_t *b,const char *repo)
+{
+    strcpy(b->repo,repo);
+    if (refresh(b,NULL)) return;
+    cz_ui_toast(b->reply.error,2200);
+    list_repos(b);
+}
+
+static void new_repo(browser_t *b)
+{
+    czgit_request_t q={.op=CZGIT_INIT};
+    char name[CZGIT_REPO]="";
+    if (cz_ui_input("リポジトリを新規作成","名前（a-z 0-9 _ -）",name,sizeof name,false)<=0) return;
+    char before[CZGIT_REPO];
+    strcpy(before,b->repo);
+    strcpy(b->repo,name);
+    if (ask(b,&q,&b->reply)) {
+        strcpy(b->repo,before);
+        cz_ui_toast(b->reply.error,2200);
+        return;
+    }
+    if (refresh(b,"main")) {
+        q.op=CZGIT_CHECKOUT;
+        strcpy(q.branch,"main");
+        strcpy(q.path,name);
+        strcpy(q.oid,b->h.newest);
+        if (!ask(b,&q,&b->reply)) refresh(b,"main");
+        else cz_ui_toast(b->reply.error,2200);
+    }
+}
+
+/* Asks again when something would be lost. */
+static void delete_repo(browser_t *b)
+{
+    czgit_request_t q={.op=CZGIT_DESTROY};
+    if (!cz_ui_confirm("リポジトリを端末から削除しますか？",repo_title(b->repo))) return;
+    if (ask(b,&q,&b->reply)) {
+        char why[sizeof b->reply.error];
+        strcpy(why,b->reply.error);
+        if (!cz_ui_confirm("失われます。それでも削除しますか？",why)) return;
+        q.slot=1;
+        if (ask(b,&q,&b->reply)) { cz_ui_toast(b->reply.error,2200); return; }
+    }
+    *b->repo=0;
+    list_repos(b);
 }
 
 /* A tty for czgit_net: its output goes to the page, Esc is its Ctrl+C. */
@@ -801,20 +880,20 @@ static bool net_key(browser_t *b)
     return again;
 }
 
-static void net_run(browser_t *b,const char *cwd,int argc,char **argv)
+static int net_run(browser_t *b,const char *cwd,int argc,char **argv)
 {
 again:;
     int rc=net_page(b,cwd,argc,argv);
     const char *server=czgit_net_refused();
-    if (b->quit || !rc || !*server) return;
+    if (b->quit || !rc || !*server) return rc;
     draw(b);
     bool ssh=!strncmp(server,"ssh://",6);
     if (ssh || !strcmp(server,"https://github.com")) {
         if (cz_ui_confirm("SSH 公開鍵を表示しますか？",ssh ? "この端末の鍵は未登録です" : "いいえ: トークンで認証")) {
             if (net_key(b)) goto again;
-            return;
+            return rc;
         }
-        if (ssh) return;
+        if (ssh) return rc;
     }
     char token[200]="";
     bool saved=false;
@@ -825,6 +904,7 @@ again:;
     }
     cz_secure_zero(token,sizeof token);
     if (saved) goto again;
+    return rc;
 }
 
 static void net_clone(browser_t *b)
@@ -833,7 +913,8 @@ static void net_clone(browser_t *b)
     if (cz_ui_input("リポジトリをクローン","OWNER/REPO か https:// か git@",url,sizeof url,false)<=0) return;
     *b->net_branch=0;
     char *argv[]={"git","clone",url};
-    net_run(b,"",3,argv);
+    if (!net_run(b,"",3,argv)) strcpy(b->repo,czgit_net_cloned());
+    else b->lost=true;
 }
 
 static void net_sync(browser_t *b,bool push)
@@ -859,7 +940,7 @@ static void net_sync(browser_t *b,bool push)
 
 static void edit(browser_t *b)
 {
-    if (b->option==9) { net_clone(b); return; }
+    if (b->option==9) { delete_repo(b); return; }
     if (b->option>=7) { net_sync(b,b->option==8); return; }
     const czgit_tip_t *tip=&b->h.tips[b->branch];
     czgit_request_t q={0};
@@ -897,7 +978,7 @@ static void edit(browser_t *b)
     } else if (q.op==CZGIT_CHECKOUT) {
         if (!cz_ui_confirm(q.branch,q.path)) return;
     } else if (!cz_ui_confirm(q.op==CZGIT_COMMIT ? "Commit" : "Create branch",q.branch)) return;
-    if (czgit_read(&q,&b->reply) || !refresh(b,q.op==CZGIT_RENAME?q.path:q.branch))
+    if (ask(b,&q,&b->reply) || !refresh(b,q.op==CZGIT_RENAME?q.path:q.branch))
         cz_ui_toast(b->reply.error,2200);
 }
 
@@ -911,7 +992,7 @@ static void work_open(browser_t *b,int row)
     int start=row/CZ_FILE_ROWS*CZ_FILE_ROWS;
     q.offset=start;
     for (int attempt=0;attempt<2;attempt++) {
-        if (czgit_read(&q,&b->reply)) break;
+        if (ask(b,&q,&b->reply)) break;
         if (row>=work_count(b)) row=work_count(b)-1;
         start=row/CZ_FILE_ROWS*CZ_FILE_ROWS;
         int first=start ? start-b->reply.pending : 0;
@@ -935,7 +1016,7 @@ static void return_to_target(browser_t *b)
 static void load_stash(browser_t *b, int slot)
 {
     czgit_request_t q={.op=CZGIT_STASH_SHOW,.slot=slot};
-    if (czgit_read(&q,&b->reply) && (slot || strcmp(b->reply.error,"Stash not found"))) {
+    if (ask(b,&q,&b->reply) && (slot || strcmp(b->reply.error,"Stash not found"))) {
         cz_ui_toast(b->reply.error,2200);
         return_to_target(b);
         return;
@@ -958,7 +1039,7 @@ static void resolve_action(browser_t *b, int choice)
         snprintf(impact,sizeof impact,"%.24s  %.8s  %s",q.branch,q.oid,b->reply.operation);
         if (!cz_ui_confirm(labels[choice],impact)) return;
     }
-    if (czgit_read(&q,&b->reply)) {
+    if (ask(b,&q,&b->reply)) {
         if (b->reply.conflict) {
             wrap(b);
             b->screen=CONFLICT;
@@ -967,7 +1048,7 @@ static void resolve_action(browser_t *b, int choice)
         if (choice==CZ_VIEW && *b->reply.token && cz_ui_confirm("解消を中止しますか？",b->reply.error)) {
             q.slot=CZ_ABORT;
             strcpy(q.other,b->reply.token);
-            if (!czgit_read(&q,&b->reply)) { return_to_target(b); return; }
+            if (!ask(b,&q,&b->reply)) { return_to_target(b); return; }
         }
         cz_ui_toast(b->reply.error,2200);
         return_to_target(b);
@@ -1004,7 +1085,7 @@ static void apply_action(browser_t *b, enum czgit_op op)
     }
     const char *action=b->screen==SHELF_ACTION ? stash_ops[b->shelf_option] : actions[b->action];
     if (!cz_ui_confirm(action,prompt)) return;
-    if (czgit_read(&q,&b->reply)) {
+    if (ask(b,&q,&b->reply)) {
         if (b->reply.conflict) {
             wrap(b);
             b->screen=CONFLICT;
@@ -1035,7 +1116,7 @@ static void plan_action(browser_t *b, int edit, int dest)
         if (edit==CZ_REWORD && cz_ui_input("reword",b->reply.rows[b->plan_row-b->reply.first].title,
                                           q.message,sizeof q.message,false)<=0) return;
     }
-    if (czgit_read(&q,&b->reply)) {
+    if (ask(b,&q,&b->reply)) {
         cz_ui_toast(b->reply.error,2000);
         if (edit>0) { b->screen=SUMMARY; plan_action(b,CZ_LIST,b->plan_row); }
         else return_to_target(b);
@@ -1114,7 +1195,7 @@ static void commit_key(browser_t *b,int step)
             strcpy(q.branch,name);
             strcpy(q.oid,selected(b)->oid);
         }
-        if (czgit_read(&q,&b->reply)) {
+        if (ask(b,&q,&b->reply)) {
             cz_ui_toast(b->reply.error,2100);
             return_to_target(b);
         } else if (tag) {
@@ -1148,6 +1229,7 @@ static void index_action(browser_t *b)
     strcpy(q.branch,tip->name);
     strcpy(q.oid,b->h.items[tip->rev].oid);
     strcpy(q.other,tip->tree);
+    strcpy(q.repo,b->repo);
     if (b->action==UNSTAGED || b->action==STAGED || b->action==REFLOG) {
         q.op=b->action==UNSTAGED ? CZGIT_PENDING : CZGIT_CACHED;
         if (b->action==REFLOG) { q.op=CZGIT_COMMAND; strcpy(q.other,"reflog"); }
@@ -1179,9 +1261,11 @@ static bool navigate(browser_t *b, int key)
 {
     if (key==CZ_KEY_LEFT || key==CZ_KEY_ESC) {
         switch (b->screen) {
-        case HOME: return false;
+        case REPOS: return false;
+        case HOME: list_repos(b); break;
         case REMOTE_LOG:
-            b->lost=!refresh(b,b->net_branch);
+            if (b->lost || !refresh(b,b->net_branch)) list_repos(b);
+            b->lost=false;
             break;
         case SUMMARY: b->screen=HOME; break;
         case CHOOSE: b->screen=CONFLICT; break;
@@ -1203,6 +1287,12 @@ static bool navigate(browser_t *b, int key)
     int step=key==CZ_KEY_UP ? -1 : key==CZ_KEY_DOWN ? 1 : 0;
     if (!step && key!=CZ_KEY_RIGHT && key!=CZ_KEY_ENTER) return true;
     switch (b->screen) {
+    case REPOS:
+        if (step) b->repo_row=move(b->repo_row,step,b->nrepos+2);
+        else if (b->repo_row<b->nrepos) open_repo(b,b->repos[b->repo_row]);
+        else if (b->repo_row==b->nrepos) net_clone(b);
+        else new_repo(b);
+        break;
     case HOME:
         if (step) b->branch=move(b->branch,step,b->h.branches);
         else {
@@ -1291,38 +1381,18 @@ static void run(void *arg)
     (void)arg;
     browser_t *b=cz_calloc(1,sizeof *b);
     if (!b) return;
-    bool ready=refresh(b,NULL);
-    int start=0;
+    list_repos(b);
+    if (b->nrepos==1) open_repo(b,b->repos[0]);
     while (!b->quit) {
-        if (ready) draw(b);
-        else {
-            cz_gfx_fill_rect(0,0,320,170,BG);
-            text(10,54,300,b->reply.error,RED);
-            cz_gfx_fill_rect(5,93+32*start,310,30,SEL);
-            text(14,103,270,"リポジトリを新規作成",GREEN);
-            text(14,135,270,"リポジトリをクローン",GREEN);
-            arrow(302,108+32*start,1);
-            cz_gfx_present();
-        }
+        draw(b);
         cz_ui_event_t ev;
         int type=cz_ui_get_event(&ev,-1);
         if (type==CZ_UI_EV_QUIT) break;
         if (!cz_ui_key_down(&ev)) continue;
         if (ev.key.action==CZ_KEY_REPEAT && ev.key.code!=CZ_KEY_UP && ev.key.code!=CZ_KEY_DOWN)
             continue;
-        if (!ready) {
-            if (ev.key.code==CZ_KEY_LEFT || ev.key.code==CZ_KEY_ESC) break;
-            if (ev.key.code==CZ_KEY_UP || ev.key.code==CZ_KEY_DOWN) start=ev.key.code==CZ_KEY_DOWN;
-            else if (start && (ev.key.code==CZ_KEY_RIGHT || ev.key.code==CZ_KEY_ENTER)) {
-                net_clone(b);
-                ready=b->screen==REMOTE_LOG;
-            } else if ((ev.key.code==CZ_KEY_RIGHT || ev.key.code==CZ_KEY_ENTER) &&
-                cz_ui_confirm("czgit init","Create " CZGIT_DB "?")) {
-                b->request=(czgit_request_t){.op=CZGIT_INIT};
-                if (!czgit_read(&b->request,&b->reply)) ready=refresh(b,NULL);
-            }
 #ifdef CZ_CZGITFS
-        } else if (b->screen==INDEX_MENU && (ev.key.mods & CZ_MOD_CTRL) && ev.key.code==CZ_KEY_K) {
+        if (b->screen==INDEX_MENU && (ev.key.mods & CZ_MOD_CTRL) && ev.key.code==CZ_KEY_K) {
             int op=work_op(b,b->work_row);
             if (op!=ADD && op!=UNSTAGE) continue;
             const czgit_tip_t *tip=&b->h.tips[b->branch];
@@ -1335,12 +1405,13 @@ static void run(void *arg)
             if (rc==CZ_GIT_COMMITTED) {
                 char branch[sizeof tip->name];
                 strcpy(branch,tip->name);
-                ready=refresh(b,branch);
+                if (!refresh(b,branch)) list_repos(b);
             }
             else work_open(b,b->work_row);
+            continue;
+        }
 #endif
-        } else if (!navigate(b,ev.key.code)) break;
-        if (b->lost) ready=b->lost=false;
+        if (!navigate(b,ev.key.code)) break;
     }
     cz_free(b->offsets);
     cz_free(b);

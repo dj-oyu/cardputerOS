@@ -232,7 +232,7 @@ branch, tag and replay actions. In a worktree, 追加 stages the file and
 and rebase plans appear first. See [czgit](modules/apps.md#czgit).
 
 The CardputerOS shell registers `git` as an alias for `czgit`. Both use the
-same local database and staging area. Use `git help` to list supported forms
+same repositories and staging area. Use `git help` to list supported forms
 or `git help diff` for a single command. Unsupported commands return a
 nonzero exit status with a hint.
 
@@ -249,8 +249,27 @@ git commit -m message
 git push
 ~~~
 
-In the app, open a branch and choose リモートから取り込む or リモートへ送る; リポジトリをクローン
-is in the same menu and on the first screen of an empty card. Esc stops a transfer.
+In the app, open a branch and choose リモートから取り込む or リモートへ送る. The list of repositories has
+リポジトリをクローン and リポジトリを新規作成. With a single repository the app opens it at once; Esc on its
+branches shows the list. Esc stops a transfer.
+
+**Repositories.** Each one is a file of its own, `/sd/git/NAME.db`, with its own branches and remotes. Its files are in the
+worktree `NAME`, further worktrees are `NAME@TREE`.
+
+~~~sh
+git repo                             # the list
+git init NAME                        # a new, empty one
+git worktree add fix topic           # inside of /wt/NAME: /wt/NAME@fix on the branch topic
+git --repo NAME log                  # from another directory
+git repo remove NAME                 # deletes it with its worktrees
+~~~
+
+* `git repo remove` (リポジトリを削除 in the app) refuses while something would be lost: changes that are not committed, stashes,
+  and commits that are on no server. `--force` deletes it anyway. The repository on the server stays.
+* Commands work on the repository of the current directory. Elsewhere they take the only one there is.
+* Don't rename or delete the files in `/sd/git` yourself. There can be 32 repositories.
+* `git init` without a name makes the *local* store of earlier versions (`/sd/czgit.db`, or `/sd/czvfs.db` with czgitfs), whose
+  worktrees have names without a repository. An existing one works as before, and `git repo` calls it `local`.
 
 * **SSH key.** Public repositories need no login for reading. For a push or a private repository, the easiest way
   is the key of this device: `git auth --ssh` makes it if there is none and shows the public part, which is also
@@ -271,11 +290,12 @@ is in the same menu and on the first screen of an empty card. Esc stops a transf
   date. `git auth help` shows both ways, `git auth` lists the hosts and the key, `git auth --remove HOST` deletes one.
   A saved token goes before the key for https addresses.
 * **History.** A clone takes the default branch and its last 50 commits. `-b BRANCH`, `--depth N` and `--full`
-  change that. One transfer holds up to 64 MiB. All repositories share the eight branches of the card.
-* **Several clones** share one store, so only the first one's remote is called `origin`; the others have the name of
-  their folder (`git remote -v`). Plain `git pull` and `git push` pick the right one. `git push origin` from another
-  clone is refused.
-* **An existing local history** goes to an empty repository with `git remote add origin URL` and `git push`.
+  change that. One transfer holds up to 64 MiB.
+* **Branches.** The clone says how many more the server has. `git ls-remote` lists them; `git fetch origin TOPIC` and
+  `git branch TOPIC origin/TOPIC` get one. A repository holds up to 64 local branches; those of the server do not count.
+* **The same repository twice** needs another name: `git clone URL NAME`.
+* **An existing local history** goes to an empty repository with `git remote add origin URL` and `git push`. In the local store,
+  which may hold branches of several servers, `git push origin` is refused for a branch of another one.
 * **Files that are not shown.** Files over 256 KiB, submodules, and names that the card cannot hold are listed
   when you fetch, are not in the worktree, and stay as they are when you push. Symbolic links appear as text files.
 * **Rejected.** `git pull` first when the server has newer commits. `git push --force` replaces only what you

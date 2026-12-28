@@ -53,8 +53,8 @@ static int choose_entry(const char *dir, char *name)
     if (first) items[0] = "../";
 #ifdef CZ_CZGITFS
     if (!first) {
-        cz_stat_t st;
-        if (!cz_stat(CZGIT_DB, &st)) {
+        char repo[1][CZGIT_REPO];
+        if (czgit_repo_list(repo, 1)) {
             items[0] = "/wt/";
             first = 1;
         }

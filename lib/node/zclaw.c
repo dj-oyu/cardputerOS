@@ -424,7 +424,7 @@ static bool select_workspace(const char *tree)
     char dir[32];
     cz_stat_t st;
     if (strlen(tree)>=sizeof project ||
-        strspn(tree,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")!=strlen(tree)) return false;
+        strspn(tree,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-@")!=strlen(tree)) return false;
     snprintf(dir,sizeof dir,"/wt/%s",tree);
     if (cz_stat(dir,&st) || !st.is_dir || zclaw.busy || edit.before) return false;
     size_t len=strlen(dir);
@@ -440,7 +440,7 @@ bool cz_zclaw_ask(const char *tree, const char *text)
     if (tree) {
         char dir[32];
         if (!*tree || strlen(tree) >= sizeof project ||
-            strspn(tree, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(tree)) return false;
+            strspn(tree, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-@") != strlen(tree)) return false;
         snprintf(dir, sizeof dir, "/wt/%s", tree);
         if (cz_stat(dir, &st) || !st.is_dir) return false;
         strlcpy(project, tree, sizeof project);
@@ -503,7 +503,7 @@ static void exchange(int argc,const oxide_arg_t *args,oxide_result_t *out)
                     sent=start_request(s,PROPOSE_EDIT);
                 if ((!strcmp(mode,"ask") || !strcmp(mode,"review") || !strcmp(mode,"auto")) &&
                     args[3].len && args[3].len<sizeof project &&
-                    strspn(target,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")==args[3].len) {
+                    strspn(target,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-@")==args[3].len) {
                     strlcpy(project,target,sizeof project);
                     sent=start_request(s,!strcmp(mode,"review")?REVIEW:!strcmp(mode,"ask")?ASK:AUTO);
                 }

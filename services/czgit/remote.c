@@ -942,9 +942,10 @@ static void repo_name(const char *url, char *name, size_t size)
     if (*name == '-') *name = '_';
 }
 
-static int read_tip(const char *branch, const char *cwd, czgit_reply_t *out, czgit_tip_t *tip, char oid[65])
+static int read_tip(const char *branch, const char *repo, const char *cwd, czgit_reply_t *out, czgit_tip_t *tip, char oid[65])
 {
     czgit_request_t *q = calloc(1, sizeof *q);
+    if (q) strcpy(q->repo, repo);
     int rc = q ? czgit_read(q, out) : -1;
     free(q);
     if (rc)
@@ -982,6 +983,18 @@ static int finish(work_t *w, int rc)
     return rc != 0;
 }
 
+/* For this command: the repository of the working directory */
+static int open_repo(work_t *w, const char *cwd)
+{
+    char error[100];
+    if (czgit_repo_pick(cwd, w->job.repo, error)) return fail(&w->s, "%s", error);
+    strcpy(w->q.repo, w->job.repo);
+    return 0;
+}
+
+static char cloned[CZGIT_REPO];
+const char *czgit_net_cloned(void) { return cloned; }
+
 static int clone(cz_tty_t *tty, const char *cwd, int argc, char **argv)
 {
     const char *url = NULL, *name = NULL, *branch = NULL;
@@ -1013,12 +1026,16 @@ static int clone(cz_tty_t *tty, const char *cwd, int argc, char **argv)
     char tree[48];
     if (name) {
         if (strlcpy(tree, name, sizeof tree) >= sizeof tree || !*tree ||
-            tree[strspn(tree, "abcdefghijklmnopqrstuvwxyz0123456789_-")]) {
-            fail(s, "Worktree names use a-z, 0-9, _ and -");
+            tree[strspn(tree, "abcdefghijklmnopqrstuvwxyz0123456789_-")] || !strcmp(tree, CZGIT_LOCAL)) {
+            fail(s, "Repository names use a-z, 0-9, _ and -");
             return finish(w, -1);
         }
     } else repo_name(job->url, tree, 40);
-    if (!*tree) strcpy(tree, "repo");
+    if (!*tree || !strcmp(tree, CZGIT_LOCAL)) strcpy(tree, "repo");
+    if (czgit_repo_exists(tree)) {
+        fail(s, "Repository %s exists; give another name: git clone URL NAME", tree);
+        return finish(w, -1);
+    }
     strcpy(s->base, job->url);
     cz_tty_printf(tty, "Cloning %s\n", job->url);
     if (list_refs(s))
@@ -1031,18 +1048,16 @@ static int clone(cz_tty_t *tty, const char *cwd, int argc, char **argv)
              "The repository is empty. Use git init, commit, git remote add origin URL, git push");
         return finish(w, -1);
     }
-    cz_stat_t st;
-    if (cz_stat(CZGIT_DB, &st) == -CZ_ENOENT) {
-        w->q.op = CZGIT_INIT;
-        if (czgit_read(&w->q, &w->out)) return finish(w, -1);
-    }
+    strcpy(w->q.repo, tree);
+    strcpy(job->repo, tree);
+    w->q.op = CZGIT_INIT;
+    if (czgit_read(&w->q, &w->out)) return finish(w, -1);
     job->clone = true;
     snprintf(job->remote, sizeof job->remote, "%.40s", tree);
     strcpy(job->branch, tree);
     job->kind = CZGIT_JOB_STATE;
     czgit_ref_t *refs = NULL;
     if (!run_job(job, &w->out, s)) {
-        /* what other repositories left here does not count: the depth is that of this one */
         refs = malloc((size_t)(s->nrefs + 1) * sizeof *refs);
         if (refs) {
             refs[0] = *pick;
@@ -1051,14 +1066,27 @@ static int clone(cz_tty_t *tty, const char *cwd, int argc, char **argv)
         }
     }
     free(refs);
-    if (!rc) {
-        rc = read_tip(job->branch, NULL, &w->out, &w->tip, w->q.oid);
+    if (rc) {                           /* leave nothing half done */
+        czgit_reply_t *gone = calloc(1, sizeof *gone);
+        w->q.op = CZGIT_DESTROY;
+        w->q.slot = 1;
+        if (gone) czgit_read(&w->q, gone);
+        free(gone);
+    } else {
+        rc = read_tip(job->branch, tree, NULL, &w->out, &w->tip, w->q.oid);
         w->q.op = CZGIT_ADD_TREE;
         strcpy(w->q.path, tree);
         strcpy(w->q.branch, job->branch);
         if (!rc) rc = czgit_read(&w->q, &w->out);
-        if (rc) cz_tty_printf(tty, "Fetched %s, but there is no worktree yet: git worktree add NAME %s\n", job->branch, job->branch);
+        if (rc) cz_tty_printf(tty, "Fetched %s, but there is no worktree yet: git --repo %s checkout %s\n", job->branch, tree,
+                              job->branch);
         else cz_tty_printf(tty, "%d commits. " CZGIT_ROOT "%s is on %s\n", job->commits, tree, job->branch);
+        int others = 0;
+        for (int i = 0; i < s->nrefs; i++) others += !strncmp(s->refs[i].name, "refs/heads/", 11);
+        if (--others > 0)
+            cz_tty_printf(tty, "%d more branch%s on the server (git ls-remote): git fetch origin NAME, git branch NAME origin/NAME\n",
+                          others, others > 1 ? "es" : "");
+        strcpy(cloned, tree);
     }
     return finish(w, rc);
 }
@@ -1117,7 +1145,8 @@ static int fetch_or_pull(cz_tty_t *tty, const char *cwd, int argc, char **argv)
     czgit_job_t *job = &w->job;
     if (session_open(s, tty, "")) return finish(w, -1);
     if (strlcpy(job->remote, remote, sizeof job->remote) >= sizeof job->remote) return finish(w, fail(s, "Unknown remote"));
-    int rc = read_tip(NULL, cwd, &w->out, &w->tip, w->oid);
+    if (open_repo(w, cwd)) return finish(w, -1);
+    int rc = read_tip(NULL, job->repo, cwd, &w->out, &w->tip, w->oid);
     if (rc && pull) return finish(w, rc);
     if (!rc) strcpy(job->branch, w->tip.name);
     rc = fetch(w, name);
@@ -1234,7 +1263,7 @@ static int push(cz_tty_t *tty, const char *cwd, int argc, char **argv)
     session_t *s = &w->s;
     czgit_job_t *job = &w->job;
     char src[128] = "", dst[200] = "";
-    if (session_open(s, tty, "")) return finish(w, -1);
+    if (session_open(s, tty, "") || open_repo(w, cwd)) return finish(w, -1);
     if (strlcpy(job->remote, remote, sizeof job->remote) >= sizeof job->remote) return finish(w, fail(s, "Unknown remote"));
     const char *colon = spec ? strchr(spec, ':') : NULL;
     if (spec && (snprintf(src, sizeof src, "%.*s", colon ? (int)(colon - spec) : (int)strlen(spec), spec) >= (int)sizeof src ||
@@ -1249,18 +1278,18 @@ static int push(cz_tty_t *tty, const char *cwd, int argc, char **argv)
         if (!*name || !*mail)
             return finish(w, fail(s, "Set your name first: git config user.name NAME; git config user.email MAIL"));
         snprintf(job->ident, sizeof job->ident, "%.90s <%.90s>", name, mail);
-        if (!tag && read_tip(here ? NULL : src, cwd, &w->out, &w->tip, w->oid)) {
+        if (!tag && read_tip(here ? NULL : src, job->repo, cwd, &w->out, &w->tip, w->oid)) {
             if (here) return finish(w, -1);
             tag = true;
         }
         if (!tag) strcpy(src, w->tip.name);
     }
     if (!tag && !delete) strcpy(job->branch, src);
-    else if (!read_tip(NULL, cwd, &w->out, &w->tip, w->oid)) strcpy(job->branch, w->tip.name);
+    else if (!read_tip(NULL, job->repo, cwd, &w->out, &w->tip, w->oid)) strcpy(job->branch, w->tip.name);
     job->kind = CZGIT_JOB_STATE;
     if (run_job(job, &w->out, s)) return finish(w, -1);
-    /* All repositories share one store: "origin" may be another one than where this branch comes from. */
-    if (!force && !strcmp(remote, "origin") && *job->upstream && strcmp(job->upstream, "origin"))
+    /* Several repositories may share the local store: "origin" may be another one than where this branch comes from. */
+    if (!force && !*job->repo && !strcmp(remote, "origin") && *job->upstream && strcmp(job->upstream, "origin"))
         return finish(w, fail(s, "origin is another repository; this branch follows %s: git push %s ... (or --force)",
                               job->upstream, job->upstream));
     char ref[200];
@@ -1329,8 +1358,9 @@ static int ls_remote(cz_tty_t *tty, const char *cwd, int argc, char **argv)
     if (!rc && (argc < 3 || !strchr(argv[2], '/'))) {
         w->job.kind = CZGIT_JOB_STATE;
         if (argc == 3) snprintf(w->job.remote, sizeof w->job.remote, "%.47s", argv[2]);
-        else if (!read_tip(NULL, cwd, &w->out, &w->tip, w->oid)) strcpy(w->job.branch, w->tip.name);
-        rc = run_job(&w->job, &w->out, s);
+        rc = open_repo(w, cwd);
+        if (!rc && argc < 3 && !read_tip(NULL, w->job.repo, cwd, &w->out, &w->tip, w->oid)) strcpy(w->job.branch, w->tip.name);
+        if (!rc) rc = run_job(&w->job, &w->out, s);
         strcpy(s->base, w->job.url);
     } else if (!rc && czgit_remote_url(argv[2], s->base, sizeof s->base))
         rc = fail(s, CZGIT_URL_HELP);

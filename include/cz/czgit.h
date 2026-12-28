@@ -1,17 +1,16 @@
 #pragma once
 #include <cz/types.h>
+#include <cz/czgit_repo.h>
 
 #ifdef CZ_CZGITFS
 #define CZGIT_ROOT "/wt/"
-#define CZGIT_DB "/sd/czvfs.db"
 #define CZGIT_PORT "czgitfs"
 #else
 #define CZGIT_ROOT "/sd/wt/"
-#define CZGIT_DB "/sd/czgit.db"
 #define CZGIT_PORT "czgit"
 #endif
 #define CZGIT_WINDOW 16
-#define CZGIT_BRANCHES 8
+#define CZGIT_BRANCHES 64       /* local branches of one repository */
 #define CZGIT_PAGE 4096
 typedef struct {
     char oid[65], stamp[17], title[192];
@@ -27,7 +26,7 @@ typedef struct {
 typedef struct {
     int count, branches, writable, total, start;
     char newest[65];
-    czgit_revision_t items[CZGIT_WINDOW];
+    czgit_revision_t items[CZGIT_BRANCHES];     /* a walk fills CZGIT_WINDOW of them */
     czgit_tip_t tips[CZGIT_BRANCHES];
 } czgit_history_t;
 
@@ -40,7 +39,8 @@ enum czgit_op { CZGIT_HISTORY, CZGIT_COUNT, CZGIT_FSCK, CZGIT_PLAN, CZGIT_WALK, 
                 CZGIT_RENAME, CZGIT_DELETE, CZGIT_FORCE_DELETE, CZGIT_FILTER,
                 CZGIT_GC, CZGIT_VACUUM, CZGIT_ADD_TREE, CZGIT_CHECKOUT, CZGIT_DROP_TREE, CZGIT_FF,
                 CZGIT_REVERT, CZGIT_PICK, CZGIT_STASH_PUSH, CZGIT_STASH_APPLY,
-                CZGIT_STASH_POP, CZGIT_STASH_DROP, CZGIT_MERGE, CZGIT_RESOLVE, CZGIT_REBASE, CZGIT_TODO, CZGIT_COMMAND, CZGIT_REMOTE };
+                CZGIT_STASH_POP, CZGIT_STASH_DROP, CZGIT_MERGE, CZGIT_RESOLVE, CZGIT_REBASE, CZGIT_TODO, CZGIT_COMMAND, CZGIT_REMOTE,
+                CZGIT_DESTROY /* the repository; slot: also what is saved nowhere else */ };
 enum czgit_plan_mode { CZ_LINEAR, CZ_PLANNING, CZ_PLANNED, CZ_MERGES, CZ_COUSINS,
                        CZ_EDIT_MERGES, CZ_EDIT_COUSINS, CZ_RUN_MERGES, CZ_RUN_COUSINS };
 enum czgit_edit { CZ_LIST, CZ_MOVE, CZ_PICK, CZ_SQUASH, CZ_FIXUP, CZ_DROP, CZ_REWORD };
@@ -57,6 +57,7 @@ typedef struct {
     int offset, slot, dest;
     char oid[65], other[65];
     char branch[128], path[512], message[512];
+    char repo[CZGIT_REPO];      /* see czgit_repo.h */
 } czgit_request_t;
 
 #define CZ_FILE_ROWS 6

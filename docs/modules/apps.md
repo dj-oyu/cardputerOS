@@ -691,8 +691,8 @@ Shell and UI reach SQLite through the port `czgit` and its one worker thread.
 
 ### Local history
 
-Open `app czgit` on an SD without `/sd/czgit.db` and confirm initialization.
-This creates an empty main commit. Open a branch to commit a file under
+`git init` without a name makes the local store, `git init NAME` or リポジトリを新規作成 in the app a repository
+of its own (see Repositories). Both start with an empty main commit. Open a branch to commit a file under
 `/sd` or fork its tip. In history, choose a commit and then a second one
 to generate a patch. The header shows their order. Right/Enter reverses it.
 
@@ -717,10 +717,29 @@ Branch creation and removal from history leave working files untouched.
 Use a branch name or unique lowercase ID prefix from any stored revision
 for comparisons and branch creation. The dashboard queries the tips.
 Log and comparison selection read consecutive 16-row windows by ID.
-Parents, cursor positions and the pinned comparison ID span windows. Up to eight branches share one SQLite database. Local v2/v3 IDs
+Parents, cursor positions and the pinned comparison ID span windows. A repository holds up to 64 branches (`CZGIT_BRANCHES`). Local v2/v3 IDs
 and trees are specific to czgit; for a server they are converted (see Remotes). Unchanged
 file contents are shared. Text diffs include one hunk per changed file,
 with up to three lines of surrounding context. Binary changes show status only.
+
+### Repositories
+
+One SQLite file per repository, and no list of them besides the directory:
+
+| | Database | Worktrees (`/wt` with czgitfs, else `/sd/wt`) |
+|---|---|---|
+| NAME | `/sd/git/NAME.db` | `NAME`, `NAME@TREE` |
+| `local` (repo name `""`) | `/sd/czgit.db`, with czgitfs `/sd/czvfs.db` | any name that is not a repository |
+
+`lib/czgit/repo.c` (`include/cz/czgit_repo.h`) is the only place that knows these paths. Every request carries the
+repository in `czgit_request_t.repo`: `czgit_repo_of()` gives that of a path or worktree, `czgit_repo_pick()` that of a
+working directory. The database stores full worktree names, so its file cannot be renamed. A name can be a repository
+or a local worktree, not both.
+
+`CZGIT_DESTROY` deletes a repository. Unless forced, it refuses staged, stashed or changed files, an unfinished merge or
+rebase, and branches or tags with commits that no remote-tracking ref reaches. Then go the worktrees on the card,
+the journals and, last, the database, so that a deletion cut short can be repeated. With czgitfs an open file or
+directory of the repository stops it even when forced. A clone that fails deletes what it made.
 
 ### Remotes
 
@@ -756,7 +775,7 @@ commit object and its tree for each revision that a server knows), `git_trees`, 
   refused in the app. An https address of github.com without a token that is refused (401, 403, 404) is tried once
   more as `git@github.com:`; the stored address stays.
 
-Tests: `git-remote`, `git-auth` and `git-app` (`-k czgit`) run against `git http-backend` on the host, `git-ssh`
+Tests: `git-remote`, `git-auth`, `git-repos` and `git-app` (`-k czgit`) run against `git http-backend` on the host, `git-ssh`
 against its `sshd`, and all check the result with `git fsck --strict`. On the device, with GitHub: clone and pull
 over HTTPS, and clone, push, pull and deleting a branch both over SSH with a deploy key and over HTTPS with a
 fine-grained token (run 86 in docs/HW_BRINGUP.md). Not tested: transfers of several MB on the device, stopping one
@@ -785,7 +804,8 @@ selection. Esc cancels it.
 
 ### Worktrees and checkout
 
-Each worktree holds an independent copy under `/sd/wt/NAME`. Use lowercase
+Each worktree holds an independent copy under `/sd/wt/NAME`. The examples from here on use the local store; in
+the repository NAME, a worktree called `agent` is `NAME@agent`. Use lowercase
 ASCII letters, digits, underscores and hyphens (1 to 47 characters).
 Choose an unattached branch on the dashboard and select チェックアウト.
 Enter a new name to create a directory, or an existing worktree name to
@@ -808,7 +828,7 @@ czgit worktree remove agent
 ~~~
 
 `czgit checkout BRANCH [NAME]` defaults to the current worktree or
-`work` outside one. It accepts branch names only. To explore a revision,
+`work` outside one (NAME in the repository NAME). It accepts branch names only. To explore a revision,
 create a branch from its ID first. A branch may occupy one worktree.
 Shell paths are relative to the shell's current directory. GUI file
 paths start at the selected branch's directory. The database stores
@@ -1340,7 +1360,7 @@ output and exit behavior.
 ### Imported Git snapshots
 
 Version 1 snapshots remain read-only. Keep them on a separate image
-from local history. Both formats use `/sd/czgit.db` and init refuses
+from local history. Both formats use `/sd/czgit.db`, the local store, and init refuses
 to overwrite it. Imported snapshots also support `czgit checks REF`.
 
 From the workspace root on a PC with Git and Python, for example:
