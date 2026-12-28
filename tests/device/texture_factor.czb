@@ -1,0 +1,6 @@
+version
+qreplay textures
+@expect qreplay started
+qfactor > /tmp/factor.txt
+qreplay dump
+@expect qreplay dump passes=160

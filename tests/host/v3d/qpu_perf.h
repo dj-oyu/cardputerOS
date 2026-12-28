@@ -25,11 +25,21 @@ typedef struct {
     uint32_t tags[QPERF_LINES];               /* line + 1, zero means invalid */
     uint64_t ready[2];                        /* TMU0 response FIFO */
     unsigned head, pending, locked;
+    void (*fetch)(void *, uint32_t);
+    void *fetch_ctx;
+    void (*issue)(void *, uint32_t, uint64_t);
+    void *issue_ctx;
+    uint32_t previous_line;
 } qperf_t;
 
 static inline void qperf_step(qperf_t *p, uint32_t pc, uint64_t word)
 {
+    if (p->issue) p->issue(p->issue_ctx, pc, word);
     const uint32_t line = pc / QPERF_LINE_WORDS;
+    if (p->fetch && p->previous_line != line+1u) {
+        p->fetch(p->fetch_ctx, line);
+        p->previous_line = line+1u;
+    }
     uint32_t *tag = &p->tags[line % QPERF_LINES];
     if (*tag == line + 1u) {
         p->icache_hits++;

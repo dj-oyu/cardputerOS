@@ -1358,6 +1358,23 @@ static void test_linked_draw(void)
     shim_mock_hw = 0;
 }
 
+#include "../../../apps/v3d_lab/texfactor.h"
+
+static void test_signal_cache(void)
+{
+    static u64 code[CZ_V3D_USER_MAX_WORDS];
+    u8 units[8] = {0};
+    u32 loads = cz_v3d_user_loads();
+    for (unsigned i = 0; i < 3; i++) {
+        u32 n = overlap_program(code, i == 1 ? 2 : 0);
+        CHECK(n == 480 && !cz_v3d_user_shader_tex(code, n, 1, units, 8), "load signal variant %u", i);
+        u32 words = 0;
+        const u64 *cached = cz_v3d_fs_code_for(CZ_V3D_FS_USER, &words);
+        CHECK(cached && words == n && !memcmp(cached, code, n*sizeof(*code)), "signal variant %u", i);
+    }
+    CHECK(cz_v3d_user_loads() == loads+2, "reuse only the matching signal schedule");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1 && !strcmp(argv[1], "-v"))
@@ -1384,6 +1401,7 @@ int main(int argc, char **argv)
     fx_texture_tests();
     test_shared_driver();
     test_linked_draw();
+    test_signal_cache();
 
     printf("checks=%d failures=%d\n", g_checks, g_fail);
     if (g_fail)

@@ -1,4 +1,4 @@
-"""Pair QRP1 predictions with the forward or reverse qreplay batch."""
+"""Pair QRP1 or QRP2 predictions with the forward or reverse qreplay batch."""
 import argparse
 import csv
 import json
@@ -59,6 +59,7 @@ def pair(log, predictions):
     # sequence on each. Reconstruct actual submission order for the batch.
     commands = [line.split("   [status")[0] for line in log.read_text(encoding="utf-8").splitlines()
                 if line.startswith(("$ catbench ", "$ foxbench ", "$ qreplay "))]
+    commands = ["$ qreplay start" if cmd == "$ qreplay textures" else cmd for cmd in commands]
     reverse = commands == ["$ qreplay start", "$ catbench reverse stalls",
                            "$ foxbench all reverse stalls", "$ qreplay dump"]
     if not reverse and commands != ["$ qreplay start", "$ catbench scene stalls",

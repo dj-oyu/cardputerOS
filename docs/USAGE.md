@@ -2267,9 +2267,19 @@ qpulab sweep            # CZ_LAB_SWEEP, 30 compute jobs with varying input and c
 v3dlab sweep            # also CZ_V3D_STALL_BENCH, 26 scenes at two phases and sizes
 fxsweep 0 6000 > /tmp/fxlab.txt  # same flags, deterministic FX counters
 statesweep > /tmp/state.txt      # five binary FX states in both orders
+qalign 0                # CZ_LAB_SWEEP + CZ_QPU_REPLAY, set 0..7 leading NOPs for branching shaders
+qfetch > /tmp/fetch.txt          # texture-free instruction footprint and branching paths
+qoverlap > /tmp/overlap.txt      # instruction footprint, texture stride and TMU result spacing
+qissue > /tmp/issue.txt          # SFU spacing, paths, branch targets and register mix
 qfactor > /tmp/factor.txt        # texture stride, conditional branches and code placement
+benchclock 250          # CZ_CLOCK_BENCH, temporary V3D hold, also accepts 300
+benchclock status       # measured V3D, ARM, core, throttle flags and temperature
+benchclock dynamic      # release the hold and resume CPU power policy
+qclocklog start         # also CZ_V3D_STALL_BENCH, bracket captured CT1 draws
+qclocklog dump > /tmp/clock.txt  # stop, print rows and free the log
 qtrain                  # same flags, long fullscreen programs for QPU replay
 qreplay start           # CZ_QPU_REPLAY only, record fullscreen code and uniforms in RAM
+qreplay textures        # QRP2 adds texture dimensions, aliases and filter settings
 qreplay dump            # stop and save /tmp/qreplay.bin for local performance analysis
 shcache pack-on         # CZ_SHADER_PACK, enable built-in entries and clear RAM
 shcache pack-off        # CZ_SHADER_PACK, disable built-in entries and clear RAM

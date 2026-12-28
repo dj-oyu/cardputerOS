@@ -5,10 +5,10 @@
  * Each subsequent sample advances both coordinates by the same stride.
  * With a 128x128 texture the last centre is at most 15.5 + 7*16 = 127.5,
  * so clamp cannot collapse the wide strides into repeated edge samples. */
-static inline u32 locality_program(u64 *code, unsigned level)
+static inline u32 locality_build(u64 *code, unsigned level, unsigned words, unsigned gap)
 {
     static const unsigned stride[] = {0, 1, 4, 16};
-    if (level >= 4) return 0;
+    if (level >= 4 || gap < 2 || gap > 45 || words > CZ_V3D_USER_MAX_WORDS) return 0;
     u32 n = v3d_fs_fx_build(code, 0);
     if (n < 6) return 0;
     u64 tail[6];
@@ -31,8 +31,29 @@ static inline u32 locality_program(u64 *code, unsigned level)
         v3d_fx_out(&a, QPU_W_TMU0_S, QR_R0, QPU_COND_ALWAYS);
         qa_fadd(&a, QR_R0, QR_R0, QR_R3);
         qa_fadd(&a, QR_R1, QR_R1, QR_R3);
+        for (unsigned j = 2; j < gap; j++) qa_nop(&a, QPU_SIG_NONE);
         qa_nop(&a, QPU_SIG_LOAD_TMU0);
+        if (words) for (unsigned j = gap; j < 45; j++) qa_nop(&a, QPU_SIG_NONE);
     }
+    if (words && a.n + 6 > words) return 0;
+    while (a.n + 6 < words) qa_nop(&a, QPU_SIG_NONE);
     for (unsigned i = 0; i < 6; i++) qa_raw(&a, tail[i], -1, -1, false);
     return a.n <= a.cap ? a.n : 0;
+}
+
+static inline u32 locality_program(u64 *code, unsigned level)
+{
+    return locality_build(code, level, 0, 2);
+}
+
+/* Fixed 48-word slots. Move only the load signal inside each slot.
+ * Cross the nominal 512-word cache boundary by padding after all slots. */
+static const unsigned overlap_gap[] = {2, 14, 38};
+static const unsigned overlap_size[] = {480, 512, 544, 1024};
+enum { OVERLAP_CASES = 24 };
+
+static inline u32 overlap_program(u64 *code, unsigned id)
+{
+    if (id >= OVERLAP_CASES) return 0;
+    return locality_build(code, 3*(id%2), overlap_size[id/6], overlap_gap[id/2%3]);
 }

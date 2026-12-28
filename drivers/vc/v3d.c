@@ -207,8 +207,8 @@ static u32  g_fs_rth_nwake;
 /* cz_v3d_user_shader(): the programs that were checked last stay in the V3D's
  * memory, so that a sketch which takes turns with a few (one step into a
  * target, one picture of it) does not have each checked and copied again
- * in every frame.  A program is known by its numbers and 64 bits of hash; one
- * that is found is run as it was checked then. */
+ * in every frame.  The hash filters candidates. Compare all words before
+ * reusing a previously validated program. */
 #define V3D_USER_SLOTS 4u
 typedef struct {
     u64 *code;                  /* cz_dma_alloc(), `room` words                  */
@@ -1632,6 +1632,10 @@ static bool v3d_rth_counts_ok(const u32 *u)
 }
 
 #ifdef CZ_V3D_STALL_BENCH
+#ifdef CZ_CLOCK_BENCH
+void cz_v3d_clocklog_pre(void);
+void cz_v3d_clocklog_post(u64 start_us, u32 render_us, int rc);
+#endif
 /* The benchmark is scoped to the caller and its optional worker. Save the disabled
  * counter bank only for the duration of one pair of control lists. */
 static struct {
@@ -1827,6 +1831,9 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     v3d_arm_pass(false);
     v3d_dsb();
 #ifdef CZ_V3D_STALL_BENCH
+#ifdef CZ_CLOCK_BENCH
+    if (sample) cz_v3d_clocklog_pre();
+#endif
     if (sample) stall_start();
 #endif
     const u64 tr = cz_time_us();
@@ -1834,6 +1841,9 @@ static int submit_internal(cz_v3d_frame_t *f, cz_v3d_stats_t *stats_out,
     rc = v3d_wait_pass(false, rfc0, tr, &g_stats.render_us);
 #ifdef CZ_V3D_STALL_BENCH
     if (sample) stall_stop(sample->render, true, rc);
+#ifdef CZ_CLOCK_BENCH
+    if (sample) cz_v3d_clocklog_post(tr, g_stats.render_us, rc);
+#endif
 #endif
     if (rc < 0) {
         if (render_perf) v3d_wr(R_PCTRE, 0u);
@@ -1952,13 +1962,14 @@ int cz_v3d_rt_pass(u32 fs_id, u16 *out_rgb565, int w, int h, u16 clear, const fl
 /* Little-endian QRP1: magic, byte count, pass count, program count.
  * Records contain eight u32s, optional u64 code and the u32 user inputs.
  * Unaligned code is copied as bytes. No TMU configuration addresses or
- * texture data are exported. A failed capture cannot publish a prefix. */
+ * texture data are exported. QRP2 adds pairs after user inputs, a pass-local
+ * alias and the size/filter word. A failed capture cannot publish a prefix. */
 #define QREPLAY_PATH "/tmp/qreplay.bin"
 static struct {
     u8 data[1u << 20];
     struct { u32 hash, words, offset; } programs[64];
     u32 bytes, count, unique;
-    bool active, full, writing;
+    bool active, full, writing, textures;
 } replay;
 
 static void replay_pass(const cz_v3d_frame_t *f, bool target)
@@ -1975,8 +1986,9 @@ static void replay_pass(const cz_v3d_frame_t *f, bool target)
     const u32 fields[] = {(u32)f->w, (u32)f->h, target, f->count, id,
                           fresh ? g_fs_user_words : 0u, g_fs_user_unif, g_fs_user_lookups};
     const u32 inputs = g_fs_user_unif * sizeof(u32);
+    const u32 extra = replay.textures ? 2u * g_fs_user_lookups * sizeof(u32) : 0;
     if (id >= CZ_ARRAY_SIZE(replay.programs) ||
-        sizeof(fields) + (fresh ? size : 0u) + inputs > sizeof(replay.data) - replay.bytes) {
+        sizeof(fields) + (fresh ? size : 0u) + inputs + extra > sizeof(replay.data) - replay.bytes) {
         replay.active = false;
         replay.full = true;
         return;
@@ -1993,13 +2005,26 @@ static void replay_pass(const cz_v3d_frame_t *f, bool target)
     }
     if (inputs) memcpy(replay.data + replay.bytes, f->uniforms, inputs);
     replay.bytes += inputs;
+    if (extra) {
+        const u32 *config = f->uniforms + g_fs_user_unif;
+        for (u32 i = 0; i < g_fs_user_lookups; i++) {
+            /* Equal backing stores share the first lookup's ordinal. Never
+             * copy parameter word 0, which contains the bus address. */
+            u32 first = 0;
+            while (first < i && config[2*first] != config[2*i]) first++;
+            const u32 pair[] = {first+1u, config[2*i+1]};
+            memcpy(replay.data + replay.bytes, pair, sizeof(pair));
+            replay.bytes += sizeof(pair);
+        }
+    }
     replay.count++;
 }
 
 static int qreplay(cz_tty_t *tty, int argc, char **argv)
 {
     if (argc != 2) return 1;
-    const bool start = !strcmp(argv[1], "start");
+    const bool textures = !strcmp(argv[1], "textures");
+    const bool start = textures || !strcmp(argv[1], "start");
     if (!start && strcmp(argv[1], "dump")) return 1;
     cz_v3d_lock();
     if (replay.writing) {
@@ -2007,6 +2032,7 @@ static int qreplay(cz_tty_t *tty, int argc, char **argv)
         return 1;
     }
     if (start) {
+        replay.textures = textures;
         replay.bytes = 16;
         replay.count = replay.unique = 0;
         replay.full = false;
@@ -2024,7 +2050,7 @@ static int qreplay(cz_tty_t *tty, int argc, char **argv)
     replay.writing = true;
     cz_v3d_unlock();
     const u32 header[] = {replay.bytes, replay.count, replay.unique};
-    memcpy(replay.data, "QRP1", 4);
+    memcpy(replay.data, replay.textures ? "QRP2" : "QRP1", 4);
     memcpy(replay.data + 4, header, sizeof(header));
     int rc = cz_write_file(QREPLAY_PATH ".part", replay.data, replay.bytes);
     if (!rc) rc = cz_rename(QREPLAY_PATH ".part", QREPLAY_PATH);
@@ -2038,7 +2064,7 @@ static int qreplay(cz_tty_t *tty, int argc, char **argv)
     replay.writing = false;
     return rc ? 1 : 0;
 }
-CZ_SHELL_CMD(qreplay, "qreplay start|dump - capture fullscreen QPU programs and inputs", qreplay);
+CZ_SHELL_CMD(qreplay, "qreplay start|textures|dump - capture fullscreen QPU programs and inputs", qreplay);
 #endif
 
 static int v3d_user_pass(const cz_v3d_pass_t *p, cz_v3d_stats_t *stats_out)
@@ -2199,6 +2225,23 @@ static void v3d_user_select(v3d_user_t *u)
     g_fs_user_hash = (u32)(u->hash ^ u->hash >> 32);
 }
 
+#if defined(CZ_QPU_REPLAY) && defined(CZ_LAB_SWEEP)
+/* Lab only. Prefixing preserves relative branches and the aligned DMA base.
+ * Include the prefix in validation, replay, cache identity and cycle counts. */
+static unsigned g_qalign;
+static int qalign(cz_tty_t *tty, int argc, char **argv)
+{
+    if (argc != 2 || argv[1][0] < '0' || argv[1][0] > '7' || argv[1][1]) return 1;
+    unsigned pad = argv[1][0] - '0';
+    cz_v3d_lock();
+    g_qalign = pad;
+    cz_v3d_unlock();
+    cz_tty_printf(tty, "qalign pad=%u\n", pad);
+    return 0;
+}
+CZ_SHELL_CMD(qalign, "qalign 0..7 - prefix branching lab fragment programs with NOPs", qalign);
+#endif
+
 static int v3d_user_shader(const u64 *code, u32 words, u32 uniforms, const u8 *units, u32 lookups)
 {
     if (g_lent)
@@ -2209,17 +2252,34 @@ static int v3d_user_shader(const u64 *code, u32 words, u32 uniforms, const u8 *u
     for (u32 i = 0; i < lookups; i++)
         if (units[i] >= CZ_V3D_USER_UNITS)
             return -CZ_EINVAL;
-    /* FNV-1a over the words, and over what the check depends on besides them */
+#if defined(CZ_QPU_REPLAY) && defined(CZ_LAB_SWEEP)
+    if (g_qalign && words && words <= CZ_V3D_USER_MAX_WORDS - g_qalign) {
+        static u64 shifted[CZ_V3D_USER_MAX_WORDS];
+        for (u32 i = 0; i < words; i++) {
+            if (code[i] >> 60 != 15u) continue;
+            for (unsigned k = 0; k < g_qalign; k++) shifted[k] = v3d_qpu_nop(QPU_SIG_NONE);
+            memcpy(shifted + g_qalign, code, words * sizeof(u64));
+            words += g_qalign;
+            code = shifted;
+            break;
+        }
+    }
+#endif
+    /* Fold upper bits after each word. Signal-only edits (e.g. moving
+     * load_tmu0) can otherwise cancel in the high nibble of the hash. */
     u64 hash = 0xcbf29ce484222325ull ^ words;
-    for (u32 i = 0; i < words; i++)
+    for (u32 i = 0; i < words; i++) {
         hash = (hash ^ code[i]) * 0x100000001b3ull;
+        hash ^= hash >> 32;
+    }
     hash = (hash ^ (uniforms | (u64)lookups << 32)) * 0x100000001b3ull;
     hash ^= hash >> 29;
     v3d_user_t *u = &g_user[0];
     for (u32 i = 0; i < V3D_USER_SLOTS; i++) {
         v3d_user_t *k = &g_user[i];
         if (k->words && k->hash == hash && k->words == words && k->unif == uniforms && k->lookups == lookups &&
-            (!lookups || !memcmp(k->unit, units, lookups))) {
+            (!lookups || !memcmp(k->unit, units, lookups)) &&
+            !memcmp(k->code, code, words * sizeof(*code))) {
             v3d_user_select(k);         /* checked when it came, and not changed since */
             return 0;
         }

@@ -1,9 +1,28 @@
-/* Host only. Read a trusted QRP1 diagnostic capture, never execute native
+/* Host only. Read a trusted QRP1 or QRP2 diagnostic capture, never execute native
  * code. Reconstruct approximate fragment batches and replay their dynamic
  * paths. No hardware counters or shader names enter this model. */
 #include "../tests/host/v3d/qpu_sim.h"
 #include <stdlib.h>
 #include <inttypes.h>
+#include "qpu_tmu.h"
+#include "qpu_issue.h"
+#include "qpu_l2.h"
+#include "qpu_ilines.h"
+
+static ilines_t paths;
+static FILE *paths_log;
+
+static l2_trace_t l2;
+static FILE *l2_log;
+
+static issue_trace_t trace;
+static fetch_trace_t fetches;
+static FILE *fetch_log;
+static FILE *issue_log;
+
+static replay_slice_t caches[3], *active;
+static FILE *cache_log, *line_log;
+static tmu_grid_t grids[3];
 
 static uint64_t programs[64][4096];
 static uint32_t sizes[64], inputs[256];
@@ -22,14 +41,17 @@ static unsigned cell(float x)
     return !(x > 0) ? 0 : x >= 1 ? 31 : (unsigned)(x*32);
 }
 
-/* TMU descriptors and texture contents are deliberately absent. Branches
+/* QRP2 provides sanitized descriptors. Texel contents are absent. Branches
  * depending on sample values will follow the transparent black path. */
 static void sample(void *ctx, const float s[16], const float t[16],
                    const uint32_t desc[2], uint32_t out[16])
 {
-    (void)desc;
+    if (l2_log && desc[0]) l2_sample(&l2, desc, s, t);
+    if (active && desc[0]) tmu_request(active, desc, s, t);
+    if (line_log && active && desc[0]) tmu_grid_request(&grids[active-caches], desc, s, t);
     if (ctx) for (unsigned i = 0; i < 16; i++) {
         unsigned id = cell(t[i])*32 + cell(s[i]);
+        if (active && !desc[0]) replay_sample(active, id%32, id/32);
         uint64_t mask = UINT64_C(1) << (id%64);
         if (!(seen[id/64] & mask)) cells++;
         seen[id/64] |= mask;
@@ -48,6 +70,15 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
 {
     qperf_t slice[3] = {0};
     total_t sum = {0};
+    if (issue_log) memset(&trace, 0, sizeof(trace));
+    if (fetch_log) {
+        memset(&fetches, 0, sizeof(fetches));
+        trace.fetch = &fetches;
+    }
+    if (paths_log) memset(&paths, 0, sizeof(paths));
+    if (l2_log) memset(&l2, 0, sizeof(l2));
+    memset(caches, 0, sizeof(caches));
+    if (line_log) memset(grids, 0, sizeof(grids));
     for (unsigned y = 0; y < h; y += 64) for (unsigned x = 0; x < w; x += 64) {
         uint64_t done[12], release[3] = {0};
         for (unsigned i = 0; i < 12; i++) done[i] = 16*i;
@@ -74,6 +105,31 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
                     sim.vary[1][l] = target ? v : h-v;
                 }
                 qperf_t *p = &slice[(group/4)%3];
+                if (cache_log) {
+                    active = &caches[(group/4)%3];
+                    /* Sample a single fetch stream per four adjacent groups,
+                     * even on divergent paths. All groups issue TMU reads. */
+                    p->fetch = group%4 ? NULL : replay_fetch;
+                    p->fetch_ctx = active;
+                    p->previous_line = 0;
+                }
+                if (paths_log) {
+                    p->fetch = ilines_record;
+                    p->fetch_ctx = &paths;
+                    p->previous_line = 0;
+                }
+                if (l2_log) {
+                    l2.slice = group/4%3;
+                    p->fetch = group%4 ? NULL : l2_fetch;
+                    p->fetch_ctx = &l2;
+                    p->previous_line = 0;
+                }
+                if (issue_log) {
+                    issue_begin(&trace, group);
+                    fetches.pending = &p->pending;
+                    p->issue = issue_word;
+                    p->issue_ctx = &trace;
+                }
                 unsigned lane = group%12;
                 p->cycles = done[lane];
                 p->sb_ready = release[(group/4)%3];
@@ -87,8 +143,11 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
                 if (!(group%4)) sum.misses += p->icache_misses - before;
                 done[lane] = release[(group/4)%3] = p->cycles;
                 sum.groups++;
+                if (paths_log && ++paths.group == 12) ilines_flush(&paths);
+                if (fetch_log && group%4 == 3) fetch_flush(&fetches);
             }
         }
+        if (fetch_log && group%4) fetch_flush(&fetches);
     }
     for (unsigned i = 0; i < 3; i++) {
         sum.issued += slice[i].words;
@@ -105,16 +164,65 @@ static total_t predict(unsigned w, unsigned h, int target, unsigned vertices, un
 
 int main(int argc, char **argv)
 {
-    require(argc == 2 || argc == 3, "usage: qpu_replay capture.bin [footprint.csv]");
+    require(argc >= 2 && argc <= 5, "usage: qpu_replay capture.bin [footprint.csv [cache.csv [lines.csv]]]");
     FILE *f = fopen(argv[1], "rb");
     require(f != NULL, "open capture");
     uint32_t header[4];
-    require(fread(header, sizeof(header), 1, f) == 1 && header[0] == 0x31505251 &&
+    require(fread(header, sizeof(header), 1, f) == 1 &&
+            (header[0] == 0x31505251 || header[0] == 0x32505251) &&
             header[1] <= 1048576 && header[2] && header[2] <= 32768 &&
-            header[3] && header[3] <= 64, "invalid QRP1 header");
-    FILE *extra = argc == 3 ? fopen(argv[2], "w") : NULL;
+            header[3] && header[3] <= 64, "invalid QRP header");
+    if (argc == 4 && !strcmp(argv[2], "--ilines")) {
+        paths_log = fopen(argv[3], "w");
+        require(paths_log != NULL, "open instruction path log");
+        fprintf(paths_log, "index,words,groups,lookups,ic,ways1,ways2,ways4,ways8\n");
+        argc = 2;
+    }
+    if (argc == 4 && !strcmp(argv[2], "--l2")) {
+        require(header[0] == 0x32505251, "L2 requires QRP2");
+        l2_log = fopen(argv[3], "w");
+        require(l2_log != NULL, "open L2 log");
+        fprintf(l2_log, "index,words,groups,code_reads,texture_reads");
+        for (unsigned k = 0; k < L2_MODELS; k++)
+            fprintf(l2_log, ",code%u,tex%u,evict_code%u,evict_tex%u", k,k,k,k);
+        fputc('\n', l2_log);
+        argc = 2;
+    }
+    if ((argc == 4 || argc == 5) && !strcmp(argv[2], "--issue")) {
+        if (argc == 5) {
+            fetch_log = fopen(argv[4], "w");
+            require(fetch_log != NULL, "open fetch log");
+            fprintf(fetch_log, "index,words,groups");
+            for (unsigned k = 0; k < FETCH_MODELS; k++)
+                fprintf(fetch_log, ",fill%u,wait%u,joined%u,queue%u,concurrent%u", k,k,k,k,k);
+            fputc('\n', fetch_log);
+        }
+        issue_log = fopen(argv[3], "w");
+        require(issue_log != NULL, "open issue log");
+        fprintf(issue_log, "index,words,groups,jumps,sfu,r4_early,raw2,acc1,divergent,serial\n");
+        argc = 2;
+    }
+    FILE *extra = argc >= 3 ? fopen(argv[2], "w") : NULL;
     require(argc == 2 || extra, "open footprint");
     if (extra) fprintf(extra, "index,words,groups,cells\n");
+    if (argc == 5) {
+        require(header[0] == 0x32505251, "line sweep requires QRP2");
+        line_log = fopen(argv[4], "w");
+        require(line_log != NULL, "open line log");
+        fprintf(line_log, "index,words,groups");
+        for (unsigned k = 0; k < TMU_GRID; k++)
+            fprintf(line_log, ",b%uk%u", 32u << (k/4), 4u << (k%4));
+        fprintf(line_log, ",rowmajor,merged,fixed128,nearest");
+        for (unsigned ways = 1; ways <= 8; ways *= 2)
+            if (ways != 4) for (unsigned k = 0; k < TMU_GRID; k++)
+                fprintf(line_log, ",b%uk%uw%u", 32u << (k/4), 4u << (k%4), ways);
+        fputc('\n', line_log);
+    }
+    if (argc >= 4) {
+        cache_log = fopen(argv[3], "w");
+        require(cache_log != NULL, "open cache log");
+        fprintf(cache_log, "index,words,groups,i1,i2,i4,i8,t16,t32,t64,t128\n");
+    }
     unsigned unique = 0;
     puts("index,program,width,height,target,vertices,words,lookups,groups,dual,branches,qpu_valid_cycles,tmu_quads,icache_misses,qpu_tmu_wait_cycles,qpu_scoreboard_wait_cycles");
     for (unsigned i = 0; i < header[2]; i++) {
@@ -129,6 +237,11 @@ int main(int argc, char **argv)
         }
         memset(inputs, 0, sizeof(inputs));
         require(id<unique && fread(inputs,4,u,f)==u, "bad reference or uniform stream");
+        if (header[0] == 0x32505251) {
+            require(fread(inputs+u, 8, tex, f) == tex, "missing texture descriptors");
+            for (unsigned j = 0; j < tex; j++)
+                require(tmu_valid(inputs+u, j), "invalid texture descriptor");
+        }
         sim.code = programs[id];
         sim.words = sizes[id];
         sim.unif = inputs;
@@ -142,10 +255,74 @@ int main(int argc, char **argv)
                i,id,w,h,r[2],r[3],sizes[id],tex,a.groups,a.dual,a.branches,
                a.issued*4,a.quads,a.misses,a.tmu,a.sb);
         if (extra) fprintf(extra, "%u,%u,%" PRIu64 ",%" PRIu64 "\n", i, sizes[id], a.groups, cells);
+        if (cache_log) {
+            fprintf(cache_log, "%u,%u,%" PRIu64, i, sizes[id], a.groups);
+            for (unsigned k = 0; k < 8; k++) {
+                uint64_t total = 0;
+                for (unsigned j = 0; j < 3; j++)
+                    total += k < 4 ? caches[j].code[k].fills : caches[j].texture[k-4].fills;
+                fprintf(cache_log, ",%" PRIu64, total);
+            }
+            fputc('\n', cache_log);
+        }
+        if (line_log) {
+            fprintf(line_log, "%u,%u,%" PRIu64, i, sizes[id], a.groups);
+            for (unsigned k = 0; k < TMU_MODELS; k++) {
+                uint64_t total = 0;
+                for (unsigned j = 0; j < 3; j++) total += grids[j].model[k].fills;
+                fprintf(line_log, ",%" PRIu64, total);
+            }
+            fputc('\n', line_log);
+        }
+        if (issue_log)
+            fprintf(issue_log, "%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64
+                    ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 "\n",
+                    i, sizes[id], a.groups, trace.jumps, trace.sfu, trace.r4_early,
+                    trace.raw2, trace.acc1, trace.divergent,
+                    trace.serial[0].fills + trace.serial[1].fills + trace.serial[2].fills);
+        if (fetch_log) {
+            require(!fetches.overflow, "fetch trace exceeds transition limit");
+            fprintf(fetch_log, "%u,%u,%" PRIu64, i, sizes[id], a.groups);
+            for (unsigned k = 0; k < FETCH_MODELS; k++) {
+                fetch_model_t *m = &fetches.model[k];
+                fprintf(fetch_log, ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
+                        m->misses, m->wait, m->joined, m->queue);
+                fprintf(fetch_log, ",%" PRIu64, m->concurrent);
+            }
+            fputc('\n', fetch_log);
+        }
+        if (l2_log) {
+            uint64_t reads = 0, samples = 0;
+            for (unsigned j = 0; j < 3; j++) {
+                reads += l2.code[j].fills;
+                samples += l2.texture[j].fills;
+            }
+            fprintf(l2_log, "%u,%u,%" PRIu64 ",%" PRIu64 ",%" PRIu64, i, sizes[id], a.groups, reads, samples);
+            for (unsigned k = 0; k < L2_MODELS; k++) {
+                l2_candidate_t *m = &l2.models[k];
+                fprintf(l2_log, ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64,
+                        m->instruction, m->texture, m->displaced_code, m->displaced_texture);
+            }
+            fputc('\n', l2_log);
+        }
+        if (paths_log) {
+            require(!paths.overflow, "instruction path exceeds transition limit");
+            ilines_flush(&paths);
+            uint64_t ic = paths.slice[0].fills + paths.slice[1].fills + paths.slice[2].fills;
+            fprintf(paths_log, "%u,%u,%" PRIu64 ",%u,%" PRIu64, i, sizes[id], a.groups, tex, ic);
+            for (unsigned k = 0; k < 4; k++) fprintf(paths_log, ",%" PRIu64, paths.shared[k].fills);
+            fputc('\n', paths_log);
+        }
         fflush(stdout);
     }
     require(unique==header[3] && ftell(f)==header[1] && fgetc(f)==EOF, "size or program count mismatch");
     if (extra) require(!fclose(extra), "write footprint");
+    if (cache_log) require(!fclose(cache_log), "write cache log");
+    if (line_log) require(!fclose(line_log), "write line log");
+    if (issue_log) require(!fclose(issue_log), "write issue log");
+    if (fetch_log) require(!fclose(fetch_log), "write fetch log");
+    if (l2_log) require(!fclose(l2_log), "write L2 log");
+    if (paths_log) require(!fclose(paths_log), "write instruction path log");
     fclose(f);
     return 0;
 }

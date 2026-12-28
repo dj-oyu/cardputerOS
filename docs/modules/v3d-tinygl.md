@@ -175,8 +175,8 @@ ELF apps can also import the programmable API from libcz. The classic hardware p
   32 up to 320 x 192, cleared to 0). `cz_v3d_user_pass()` runs the loaded program over it, or over an RGB565 buffer, and returns when the V3D has
   finished. Programs with lookups are loaded with `cz_v3d_user_shader_tex()`, which names the texture of each lookup; the driver appends the TMU's
   parameter words to the uniforms, so a program never holds an address, and refuses a pass that reads its own target. Such a program
-  cannot be used with `cz_v3d_submit_frame()`. The last 4 programs stay loaded: one that comes again (same words, uniforms and lookups, by a
-  64-bit hash) is neither checked nor copied again. Sketches use this as [targets](tgl.md#targets-a-shader-reads-what-another-one-drew).
+  cannot be used with `cz_v3d_submit_frame()`. The last four programs stay loaded. A 64-bit hash filters candidates.
+  The driver compares the counts, texture unit list and every instruction word before skipping validation and upload. Sketches use this as [targets](tgl.md#targets-a-shader-reads-what-another-one-drew).
 - **What the driver derives** (`v3d_rth_derive`, before every frame), so any scene written against the
   uniforms gets it without help: the stream's own bus address (word 0); the sun's frame and a
   per-sphere shadow table in it (a sphere blocks the sun from a point when it lies ahead along L and

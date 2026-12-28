@@ -307,3 +307,21 @@ the RX8130CE manual, TI's BQ27220 TRM (SLUUBD4A) and the Raspberry Pi Linux driv
 7. **CPU clock / turbo**: `power policy 2` then `power`: 1000 MHz, no "VPU core clock changed" error, and
    `vcgencmd`-equivalent throttled flags stay 0 under load (`power` shows them). `power policy 0`: 600 MHz.
 8. **Boot trim**: `power trim`: "state unknown" must be 0 on real firmware; note which domains were on.
+
+## Temporary clock holds in diagnostic builds
+
+CZ_CLOCK_BENCH enables the hardware-only requests in include/cz/pm.h.
+cz_pm_bench_clock(seconds) and cz_pm_bench_low(seconds) ask the PM thread
+to hold the firmware maximum or minimum ARM rate for 1–600 seconds. Zero
+releases the hold. The governor continues tracking demand. The PM thread
+retains normal firmware turbo handling and the core-clock safety check.
+It saves the V3D rate after the ARM transition. On release or one-shot
+expiry it restores that rate and applies the current governor target.
+No persistent settings change.
+
+The benchclock command holds for 180 seconds. It tries the high ARM
+point first, sets only V3D within firmware limits and reads back the
+measured frequencies. If 250 MHz fails at high ARM it retries at the
+low ARM point. Check the last successful readback and the per-draw log.
+The two operating points can also differ in SDRAM rate and voltage.
+See [clock measurements](v3d-profiler.md#clock-controlled-captures).

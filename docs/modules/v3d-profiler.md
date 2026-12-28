@@ -323,3 +323,376 @@ python3 tools/factor_model.py "$d" "$base"
   and new counters. raw_wape refers to the original uncalibrated
   simulator. learned_wape refers to the model named on that row.
   See [hardware results](../BENCHMARK.md) for limitations.
+
+### Clock-controlled captures
+
+Build the matched experiment configuration with CZ_CLOCK_BENCH added.
+Keep build/factors from the preceding procedure, including test.bin,
+model.json and the replay and footprint CSVs. Use the same program
+generators and inputs. The lab reuses those simulator predictions and
+checks the avatar capture byte for byte before pairing new counters.
+
+On an idle board, run the following once per mode. Keep transfers
+outside the hold. The batch releases the hold before printing the log.
+After any interruption issue benchclock dynamic. A one-shot timer also
+requests release after 180 seconds. Verify the device build and port
+before starting. Use czterm.py --port when multiple boards are attached.
+
+```sh
+set -e
+for mode in 250 300 dynamic
+do
+    d=build/clocks/$mode
+    python3 tools/czterm.py batch "benchclock $mode" --out "$d/request"
+    python3 tools/czterm.py --timeout 100 batch -f tests/device/clock_lab.czb --out "$d" || {
+        python3 tools/czterm.py run "benchclock dynamic"
+        exit 1
+    }
+    for file in clock.txt qreplay.bin state.txt factor.txt vsweep.txt qtrain.txt qsweep.txt fxlab.txt
+    do
+        python3 tools/czterm.py --timeout 100 get "/tmp/$file" "$d/$file"
+    done
+    python3 tools/clock_lab.py "$d" build/factors
+done
+python3 tools/clock_scores.py build/clocks --frozen build/factors
+```
+
+qclocklog reserves 8,192 rows only while recording. Each captured CT1
+draw has a start time, render duration in microseconds and two measured
+V3D rates in Hz. The mailbox calls bracket the render counter window.
+They can influence workload pacing and governor decisions. ARM and core
+are sampled every 64 draws, with zeros elsewhere. Frequencies are
+snapshots and cannot exclude an intervening transition. Standalone SRQ
+jobs have no CT1 samples. The verifier requires all 6,890 rows with no
+drops or errors and a ±2 MHz tolerance on every fixed V3D sample. The
+dynamic run counts transitions larger than 4 MHz across a draw.
+benchclock status prints target=0 for a read-only query. Consult the
+request log for the requested rate and possible low ARM fallback.
+
+frequencies.csv counts observations by phase. steady.csv sums CT1 time
+for the same steady fullscreen draws as the WAPE comparison. It excludes
+mesh draws and first frames. scores.csv compares every training and test
+condition. frozen uses the preceding factor model. previous uses the
+original three training families refitted per mode. refit, expanded and
+split use all seven. pooled weights modes and families equally. No
+avatar data trains these coefficients. See [results](../BENCHMARK.md).
+
+### Testing cache hypotheses offline
+
+Use the captures and per-clock fits above. Request a third output from
+the replay program to collect alternate cache counters in one simulation.
+
+```sh
+set -e
+d=build/cachefit
+mkdir -p "$d"
+cc -std=c11 -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+"$d/replay" build/lsweep/train.bin "$d/long-cells.csv" "$d/long-cache.csv" > "$d/long.csv"
+"$d/replay" build/factors/qreplay.bin "$d/factor-cells.csv" "$d/factor-cache.csv" > "$d/factor.csv"
+"$d/replay" build/factors/test.bin "$d/test-cells.csv" "$d/test-cache.csv" > "$d/test.csv"
+python3 tools/cache_model.py build/clocks "$d"
+```
+
+The instruction model evaluates 1, 2, 4 and 8 ways with LRU replacement
+at a fixed 64 lines of eight words per slice. Each four-group batch
+shares one representative instruction stream. The texture model uses
+all groups and approximates tiled addresses by interleaving the bits of
+normalized grid coordinates. It tracks 16, 32, 64 or 128 cells per slice
+with four ways. These are effective models. QRP1 lacks texture identity,
+layout and dimensions. It cannot reconstruct the actual texture addresses.
+
+Select parameters on 96×64 lab draws, minimizing absolute event error
+per estimated SIMD group with equal family weights. Fit nonnegative
+texture delay coefficients for exposed issue latency and cell fills.
+Check events on 256×128 draws with the same program set in lab.csv.
+Then fit fragment costs on all 6,364 lab draws for each clock mode.
+The short FX approximations remain unchanged. Compare the existing
+expanded and split fits with the new instruction-only and combined
+models in scores.csv. events.csv reports steady GL event errors separately
+because correlated coefficients can hide an inaccurate event predictor.
+models.json stores all calibration results before avatar scoring.
+
+### Replay with texture descriptors
+
+Use qreplay textures to opt into QRP2. qreplay start still writes QRP1.
+Each record adds two little-endian u32 values per lookup after the user
+uniforms. The first is the one-based index of the earliest lookup in
+this pass using the same backing store. The second is TMU parameter 1,
+including the dimensions and sampling mode. Parameter 0, bus addresses
+and texels are excluded. As before, use only trusted local captures.
+
+The fullscreen user path uses RGBA8888 level zero, clamp-to-edge on both
+axes and matching nearest or linear min/mag filters. The PC reconstructs
+LT or T microtile offsets using the driver's size thresholds and odd-row
+ordering. Linear reads consider four taps, even at a zero interpolation
+weight. Each 16-lane request visits each distinct 64-byte microtile once
+and uses separate tags for distinct backing stores. Physical placement,
+actual replacement and interleaving remain unknown. Sample values still
+return transparent black. Dependent lookups may therefore follow a
+different path from hardware.
+
+Use an idle board, the preceding diagnostic build and the original
+QRP1 reference files. Fetch each capture before starting the next one.
+
+```sh
+set -e
+d=build/textrace
+mkdir -p "$d"
+cc -std=c11 -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+for n in long factor test
+do
+    python3 tools/czterm.py --timeout 120 batch -f "tests/device/texture_$n.czb" --out "$d/$n"
+    python3 tools/czterm.py --timeout 90 get /tmp/qreplay.bin "$d/$n.bin"
+    case "$n" in
+        long) ref=build/lsweep/train.bin ;;
+        factor) ref=build/factors/qreplay.bin ;;
+        test) ref=build/factors/test.bin ;;
+    esac
+    python3 tools/qpu_trace.py "$d/$n.bin" "$ref" "$d/$n-samplers.csv"
+    "$d/replay" "$d/$n.bin" "$d/$n-cells.csv" "$d/$n-cache.csv" > "$d/$n.csv"
+done
+python3 tools/qpu_compare.py "$d/test/log.txt" "$d/test.csv" --out "$d/validation"
+python3 tools/cache_model.py build/clocks build/cachefit --fresh "$d"
+python3 tools/cache_model.py build/clocks "$d" --fresh "$d"
+```
+
+Compare the both rows of scores.csv and the new_wape column of events.csv
+between directories. The fresh run uses the dynamic fit without updating
+coefficients from application data. Reusing new descriptors for earlier
+runs assumes identical bindings. The QRP1 projection check validates
+code, uniforms, order and geometry only.
+
+### TMU line sweep
+
+After generating the QRP2 captures above, rebuild the host replay and run
+
+```sh
+d=build/lines
+mkdir -p "$d"
+cc -std=c11 -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+for n in factor long test; do
+    "$d/replay" "build/textrace/$n.bin" "$d/$n-cells.csv" "$d/$n-cache.csv" "$d/$n-lines.csv" > "$d/$n.csv"
+done
+python3 tools/line_model.py build/clocks "$d" --fresh build/textrace --normalized build/cachefit
+```
+
+The optional lines CSV requires QRP2. Each bBkK column counts fills for B bytes per line and K KiB per slice, four-way LRU. The 64 B / 8 KiB trace must reproduce t128 exactly. The four controls change layout, texture identity, dimensions or filtering individually. uv64 and uv128 reuse normalized traces with 64 or 128 cells. Texture base addresses use the same set offset, an assumption beyond what 4 KiB alignment guarantees for the largest cache.
+
+Each clock mode selects the lowest family-balanced TMU wait MAE per group on textured 96-wide lab draws from the 16 grid entries. The validation column uses 256-wide draws for wait only. Cycle regression uses the full lab corpus for each candidate. scores.csv reports steady GL app errors after freezing the fits. A blank TMU WAPE means zero measured wait.
+
+### Direct TMU miss calibration
+
+Repeat the TMU line sweep with d=build/misses and the current replay binary.
+Run the following in place of the last Python command.
+
+```sh
+python3 tools/miss_model.py build/clocks build/misses --fresh build/textrace
+```
+
+geometry.csv compares event 25 directly to simulated fills without scaling.
+The w suffix gives associativity (default 4). Selection uses family-balanced
+absolute errors per group on textured 96-wide lab draws only. The 256-wide
+draws validate geometry and wait. Cycle regression still uses all lab sizes.
+The model assumes three independent caches starting cold per pass.
+
+In miss-scores.csv, wait uses the prior four-way wait-based selection and
+miss uses the selected geometry. Both use simulated fills exclusively at
+prediction time. The diagnostic row uses actual misses during fitting and
+evaluation and must stay out of deployment. residual_per_miss is measured
+wait minus the diagnostic issue term, summed and divided by measured misses.
+It is a signed model residual and includes issue-model error. Zero denominators
+give empty cells. miss-models.json contains all three fits per clock mode.
+
+### Dynamic issue diagnostics
+
+After direct miss calibration, rebuild the host replay and run
+
+```sh
+mkdir -p build/ipc
+for n in long factor test; do
+    build/misses/replay "build/textrace/$n.bin" --issue "build/ipc/$n-issue.csv" > "build/ipc/$n.csv"
+    cmp "build/ipc/$n.csv" "build/misses/$n.csv"
+done
+python3 tools/issue_model.py build/clocks build/misses build/ipc --fresh build/textrace
+```
+
+The optional issue trace records nonsequential PCs, SFU writes, first r4 reads three words later, register-file reads two words after a write and accumulator reads one word later. These are encoded dependencies regardless of predicate outcomes. See the [historical pipeline notes](https://github.com/hermanhermitage/videocoreiv-qpu#instruction-and-register-pipeline) for the distinction between register files and accumulators.
+
+The serial column models each group's line accesses in sequence through one four-way instruction cache per slice. The divergent column counts line transitions differing from the first group's line at the same ordinal, up to 4096 transitions per group. It ignores missing tails on shorter followers. Neither counter models real arbitration. Only serial enters the fetch fit. The operands fit uses jumps, sfu, raw2 and acc1. Both fits zero-fill unavailable features for short lab draws. Effective IPC is event 16 divided by four times event 15. The script requires the original baseline coefficients to reproduce exactly.
+
+### Matched issue sweep
+
+Use the clock lab build. For each of 250, 300 and dynamic, set benchclock
+to the requested mode, run tests/device/qissue.czb with czterm batch and
+retrieve /tmp/issue.txt, /tmp/clock.txt and /tmp/qreplay.bin with czterm get
+under build/issuehw/<mode>. Release with benchclock dynamic on interruption.
+After direct miss calibration and dynamic issue diagnostics, run
+
+```sh
+d=build/issuehw
+build/misses/replay "$d/250/qreplay.bin" --issue "$d/issue-issue.csv" > "$d/issue.csv"
+build/misses/replay "$d/250/qreplay.bin" "$d/issue-cells.csv" "$d/issue-cache.csv" > "$d/check.csv"
+cmp "$d/issue.csv" "$d/check.csv"
+python3 tools/issue_model.py build/clocks build/misses build/ipc --fresh build/textrace --sweep "$d"
+```
+
+Each axis holds issued words fixed across six levels. The path mask tests
+pixel X bits on equal-length arms. It changes the mix of taken branches
+and fetch locations as well as the simulated path overlap. The target
+axis moves a 32-word block within a fixed 128-word interval. The register
+axis replaces a fraction of scratch accumulator destinations with ra3 at
+a fixed two-word producer-consumer distance. The SFU axis consumes r4 at
+distances 3 through 15. Compare combined against matched to isolate training
+coverage, then matched against paths to add early r4 and divergent counts.
+The extra model uses the original miss model features with the new draws.
+
+### Branching shader alignment
+
+In the clock lab build, qalign 0..7 sets a diagnostic prefix on subsequent
+user shader selections containing branches with enough space. The DMA base
+remains 64-byte aligned. Relative targets shift with the whole program.
+Each NOP is executed, so measured changes include the extra issue cost.
+Both direct and GL submissions use the setting. Reset with qalign 0.
+For each n in 0 4 2 6 1 5 3 7 0 use a new directory p<n> (r0 for the repeat).
+
+```sh
+python3 tools/czterm.py batch "benchclock 300" "qalign $n" --out "$d/request"
+python3 tools/czterm.py --timeout 60 batch -f tests/device/qalign.czb --out "$d"
+python3 tools/czterm.py get /tmp/clock.txt "$d/clock.txt"
+python3 tools/czterm.py get /tmp/qreplay.bin "$d/qreplay.bin"
+```
+
+On interruption restore qalign 0 and benchclock dynamic. Run
+`python3 tools/qpu_align.py build/alignhw` after all nine batches.
+The report covers steady GL fullscreen draws only, with render times from
+the clock log. It checks the full QRP2 inputs and code against p0 except
+for the expected prefix, plus direct versus GL pixel checks and clocks.
+
+### Shared instruction fetch replay
+
+After direct TMU miss calibration and the matched issue sweep, use
+
+```sh
+d=build/fetch
+mkdir -p "$d"
+cc -std=c11 -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+for n in long factor issue test; do
+    input=build/textrace/$n.bin
+    if [ "$n" = issue ]; then input=build/issuehw/250/qreplay.bin; fi
+    "$d/replay" "$input" --issue "$d/$n-issue.csv" "$d/$n-fetch.csv" > "$d/$n.csv"
+done
+python3 tools/fetch_model.py build/clocks build/misses "$d" build/issuehw --fresh build/textrace
+```
+
+Within a batch of four adjacent groups the simulator orders line transitions
+by issue word plus accumulated fetch stalls. Each of three slices keeps its
+own 64-line four-way LRU. A miss allocates immediately, matching outstanding
+requests join the fill, and requests blocked by a full queue retry at the
+next completion. Models 0 through 2 allow one, two or four outstanding fills.
+Model 3 uses two with consecutive starts four words apart. A fill takes five
+word times by assumption. Per-group delays add up in QPU cycles. Each batch
+starts together except for the explicit stagger. There is no cross-batch
+overlap, TMU feedback or arbitration between slices. The trace rejects more
+than 4096 line transitions per group.
+
+The cost fit replaces the representative miss feature with aggregate wait
+divided by 80 cycles (four consumers times 20 cycles), retaining raw fill
+counts for event 21. Only width 96 of qissue enters the fit. Blend interpolates
+single and pair predictions using relative least squares after removing
+their respective means within the width-96 path sweep. validation.csv reports
+width-256 medians. scores.csv uses frozen models on steady GL app captures.
+
+### Instruction fetch and TMU overlap
+
+Use the clock lab configuration. Repeat the qissue capture procedure with
+tests/device/qoverlap.czb, retrieving overlap.txt, clock.txt and qreplay.bin
+under build/overlap2/<mode>. Rebuild the replay tool and regenerate the four
+shared-fetch traces above in build/overlap2/fetch. The concurrent columns
+count simulated fetch stall cycles while at least one TMU result remains
+unconsumed. They include requests whose data may already be available.
+
+```sh
+d=build/overlap2
+r="$d/fetch/replay"
+"$r" "$d/250/qreplay.bin" --issue "$d/overlap-issue.csv" "$d/overlap-fetch.csv" > "$d/overlap.csv"
+"$r" "$d/250/qreplay.bin" "$d/overlap-cells.csv" "$d/overlap-cache.csv" "$d/overlap-lines.csv" > "$d/check.csv"
+cmp "$d/overlap.csv" "$d/check.csv"
+python3 tools/overlap_model.py build/clocks build/misses "$d/fetch" build/issuehw "$d"
+```
+
+Use --fresh with a separate texture_test.czb capture prepared as for the
+texture replay. The analysis checks all eight signal distances per draw,
+program order, identical captures across modes and clock records. Each slot
+has 48 words. Shift only the load signal to change the gap. Padding after
+the eight slots changes total program length. All draws sample the same
+128-square texture and ignore the result. The stride changes spatial reuse.
+
+The base fit repeats the staggered model. Augmented adds only 96-wide
+overlap trials. Split assigns separate costs to concurrent and other fetch
+waits. Traffic uses the product of predicted instruction and TMU fills
+divided by their sum as a shared traffic estimate. Both includes both
+features. No measured misses or app results enter the features.
+
+### Shared L2 replay
+
+After the overlap sweep, run the following with QRP2 inputs.
+
+```sh
+d=build/l2
+mkdir -p "$d"
+cc -std=c11 -Wall -Wextra -Werror -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+for n in long factor issue overlap test; do
+    input=build/textrace/$n.bin
+    case "$n" in
+        issue) input=build/issuehw/250/qreplay.bin ;;
+        overlap) input=build/overlap2/250/qreplay.bin ;;
+    esac
+    "$d/replay" "$input" --l2 "$d/$n-l2.csv" > "$d/$n.csv"
+done
+python3 tools/overlap_model.py build/clocks build/misses build/overlap2/fetch build/issuehw build/overlap2 --fresh build/overlap2/fresh --l2 "$d"
+```
+
+The L2 trace uses the representative instruction stream from each quartet
+and all TMU requests in replay order. It checks the incoming L1 fills
+against i4 and b32k4w8. Each modeled 64-byte L2 cache starts cold per
+draw. LRU evictions count the type of victim separately for instruction
+and texture fills. The sweep crosses 8 through 64 KiB with one through
+eight ways and adds a half-page code offset for the four-way candidates.
+QRP2 omits physical addresses. Uniform traffic, concurrent slice ordering,
+prefetch and external invalidations are absent from this approximation.
+
+geometry.csv selects by event 29 WAPE using width 96 only. The l2 and
+evictions fits replace the earlier shared traffic estimate with simulated
+fills and optionally cross-type evictions. accounting.csv independently
+checks observed event totals for the overlap and fullscreen render logs.
+Hardware counts are excluded from runtime features.
+
+### Instruction-only L2 sweep
+
+Use the clock lab build. Follow the qissue procedure with tests/device/qfetch.czb
+and save fetch.txt, clock.txt and qreplay.bin under build/fetchhw/<mode>.
+The 36 programs cover 12 lengths and three paths. Fixed and alternating
+branches use equal-sized arms, controlled by a zero mask or bit 2 of X.
+The straight path executes the entire program. No texture requests are issued.
+
+```sh
+d=build/fetchhw
+mkdir -p "$d"
+cc -std=c11 -Wall -Wextra -Werror -O3 -ffp-contract=off tools/qpu_replay.c -lm -o "$d/replay"
+"$d/replay" "$d/250/qreplay.bin" --l2 "$d/fetch-l2.csv" > "$d/fetch.csv"
+"$d/replay" "$d/250/qreplay.bin" --ilines "$d/fetch-paths.csv" > "$d/fetch-check.csv"
+cmp "$d/fetch.csv" "$d/fetch-check.csv"
+"$d/replay" build/overlap2/fresh/qreplay.bin --ilines "$d/test-paths.csv" > "$d/test-check.csv"
+cmp "$d/test-check.csv" build/misses/test.csv
+python3 tools/fetch_sweep.py "$d" --build build
+```
+
+Omit --build to evaluate only the sweep without the previous app and cost
+model artifacts. geometry.csv reports the former serial L2 model and
+paths.csv compares associativity at 16 KiB. Each batch merges up to twelve
+executed paths in order of line transitions, four groups per slice. Slice
+misses enter a shared LRU cache. The 4096-transition limit is checked.
+This is an ordering hypothesis without arbitration, timing or uniform fills.
+Select by event 29 WAPE at width 96 and report width 256 separately.
+Application scores keep the earlier cycle coefficients fixed and change
+only the L2 estimate for passes without texture lookups.
