@@ -26,6 +26,7 @@ static void instruction_paths(void)
     }
     ilines_flush(&p);
     assert(p.group == 0 && p.length == 0 && p.shared[2].fills == 257);
+    assert(p.peak_lines == 257);
     assert(p.slice[0].fills == 257 && p.slice[2].fills == 257);
     ilines_record(&p, 0);
     p.group++;
@@ -34,6 +35,7 @@ static void instruction_paths(void)
     p.group++;
     ilines_flush(&p);
     assert(p.shared[2].fills == 258 && p.shared[0].fills == 258);
+    assert(p.peak_lines == 257);
     assert(p.slice[0].fills == 260 && p.slice[2].fills == 257);
 }
 

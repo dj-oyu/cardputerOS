@@ -77,6 +77,7 @@ static u32 pkt_size(u8 code)
 
 #include "gl_vs_test.h"
 #include "qpu_pack_test.h"
+#include "test_jit_sched.h"
 #include "fx_test.h"
 
 typedef struct { u8 code; u32 off; } pkt_t;
@@ -1388,6 +1389,7 @@ int main(int argc, char **argv)
     test_shader();
     test_pack_switch();
     test_pack_shaders();
+    test_jit_sched();
     test_pack_random();
     test_shader_panel_order();
     test_semaphore_opt_in();

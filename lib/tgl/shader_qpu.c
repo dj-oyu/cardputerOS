@@ -159,9 +159,14 @@ static void lives(qc_t *q)
 }
 
 /* false: too few registers.  *peak: how many values there were. */
-static bool allocate(qc_t *q, i32 *peak)
+static bool allocate(qc_t *q, i32 *peak, unsigned bank_mask)
 {
     lives(q);
+    unsigned tie = 0;
+#ifdef CZ_JIT_SEARCH
+    extern u32 jit_pattern;
+    if (jit_pattern) bank_mask = jit_pattern - 1;
+#endif
     i32 held[32 * 2 + 3], now = 0;          /* A, B, r0-r2: who is in it       */
     memset(held, 0xff, sizeof(held));
     *peak = 0;
@@ -174,11 +179,11 @@ static bool allocate(qc_t *q, i32 *peak)
             bool straight = true, sfu_free = true;
             for (i32 j = i + 1; j <= v->to; j++) {
                 const sl_ins_t *t = &q->s[j];
-                i32 r[3];
-                const int m = operands(t, r);
                 if (edge(t)) straight = false;
                 if ((sfu(t) || t->op == SL_TEX) && j < v->to) sfu_free = false;
-                if (m != 2 || (t->a != s->d && t->b != s->d) || t->a == t->b) continue;
+                if ((t->a != s->d && t->b != s->d) || t->a == t->b) continue;
+                i32 r[3];
+                if (operands(t, r) != 2) continue;
                 const i32 o = t->a == s->d ? t->b : t->a;
                 if (o < 0) { if (qs_simm_of(q->k[~o]) >= 0) pb++; }
                 else if (qa_is_ra(q->v[o].reg)) pa++;
@@ -197,8 +202,16 @@ static bool allocate(qc_t *q, i32 *peak)
             if (s->op == SL_VARY) straight = false;         /* reading them uses r0 and r1 */
             if (reg < 0 && straight && v->to - i <= 12)
                 for (int r = 0; r < 3 && reg < 0; r++) if (held[64 + r] < 0 && !(r == 2 && v->not_r2)) { held[64 + r] = s->d; now++; reg = QR_R0 + r; }
+            /* A tie is common for values whose partners have not been
+             * allocated yet. Spread those values across the two read ports
+             * to avoid scratch moves when they finally meet in an ALU. */
+            bool prefer_b = pa > pb;
+            if (reg < 0 && pa == pb) {
+                prefer_b = (bank_mask >> (tie % 8)) & 1;
+                tie++;
+            }
             for (int pass = 0; pass < 2 && reg < 0; pass++) {
-                const bool b = (pa > pb) ^ pass;
+                const bool b = prefer_b ^ pass;
                 for (int r = 0; r < 32 && reg < 0; r++) if (r != 15 && held[(b ? 32 : 0) + r] < 0) {
                     held[(b ? 32 : 0) + r] = s->d;
                     now++;
@@ -426,7 +439,7 @@ u32 sl_qpu_fragment(sl_ins_t *ins, u32 n, u32 nv, const u32 *k, bool conditional
     if (q.f && q.v) {
         i32 peak;
         flags(&q);
-        if (allocate(&q, &peak)) emit(&q, &a, conditional);
+        if (allocate(&q, &peak, 0)) emit(&q, &a, conditional);
     }
     cz_free(q.v);
     cz_free(q.f);
@@ -445,10 +458,25 @@ static u32 build(qc_t *q, const sl_prog_t *p, bool round, i32 most, u64 *code, u
     if (round) round_bytes(q, p->nk);
     hoist(q, p->nk, most);
     flags(q);
-    if (!allocate(q, peak)) return 0;
+    /* Use IR length as a cheap estimate before scheduling, without a second
+     * pack. Target the region just over 16 KiB, allowing up to one third
+     * of the operations to share a word. Retain the old allocation on
+     * code overflow only. Both orders try all 62 bank registers, so
+     * changing the preference cannot fix register exhaustion. */
+    enum { FETCH_WORDS = 16 * 1024 / sizeof(u64) };
+    /* Keep adjacent values in groups of four on medium programs. Near
+     * the fetch budget, alternate pairs of ties to limit extra moves. */
+    unsigned bank_mask = q->n > FETCH_WORDS && q->n <= FETCH_WORDS * 3 / 2 ? 0xccu :
+                        q->n >= 256 && q->n <= FETCH_WORDS ? 0x0fu : 0;
     qpu_asm_t a = { code, 0, cap, -1, -1, 0 };
     q->reuse = q->n >= 512;
+    if (!allocate(q, peak, bank_mask)) return 0;
     emit(q, &a, false);
+    if (bank_mask && a.n > cap) {
+        a = (qpu_asm_t){ code, 0, cap, -1, -1, 0 };
+        if (!allocate(q, peak, 0)) return 0;
+        emit(q, &a, false);
+    }
     return a.n;
 }
 

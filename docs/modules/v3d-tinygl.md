@@ -411,3 +411,26 @@ raytracers keep their existing geometry. The host GPU test checks the
 clip window and primitive count at 1023 and 1024 words. Hardware replay
 covers Spring River at 320 × 128. Other target sizes have not been
 compared pixel by pixel on hardware.
+
+### Keeping large fragment programs near 16 KiB
+
+One VC4 instruction word is eight bytes. The 2048-word target comes from
+the instruction-only sweep in v3d-profiler.md. It is a heuristic, not a
+shader size limit. The compiler uses two cheap proxies before final length
+is known.
+
+* On equal partner counts in fullscreen IR, prefer banks in groups of
+  four (BBBB AAAA) at 256–2048 operations and pairs (AA BB) at 2049–3072. This reduces moves needed to read
+  two values through the same port. Retry ordinary allocation only if
+  emitted code exceeds capacity. Both orders try all bank registers.
+  Skip decoding unrelated operand lists during the partner scan.
+* Above 2048 unpacked words the scheduler can try another ordering for
+  blocks of 5–192 operations. Favor long-latency writes and constrained
+  reads. Include conditional branch delay slots in the block cost.
+  Small programs keep their previous schedule.
+
+The same code runs during pack construction and on-device compilation.
+Use shcache pack-off before each benchmark to isolate the on-device path.
+The TinyGL host suite compares three landscape shaders against the CPU
+for three cue values. The VC4 suite also compares 512 pairs of padded
+programs at 2048 and 2049 words against simulated execution.

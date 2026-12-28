@@ -696,3 +696,47 @@ This is an ordering hypothesis without arbitration, timing or uniform fills.
 Select by event 29 WAPE at width 96 and report width 256 separately.
 Application scores keep the earlier cycle coefficients fixed and change
 only the L2 estimate for passes without texture lookups.
+
+The final peak_lines column of --ilines is the maximum number of distinct
+64-byte instruction lines touched by any one batch of up to twelve paths
+in a draw. Divide by 16 to obtain KiB. This union includes lines evicted
+before the batch ends. It is neither a measurement of concurrent residency
+nor an estimate of the texture or uniform footprint.
+
+Use tests/device/jit16.czb on the clock lab build for a 250 MHz run with
+the embedded pack disabled. Record log.txt and retrieve /tmp/clock.txt
+and /tmp/qreplay.bin after each run. The batch leaves the pack disabled.
+Use shcache pack-on to restore it and benchclock dynamic if interrupted.
+Compare frame zero separately because it includes lazy compilation.
+
+### PC reference for fullscreen fragment shaders
+
+From the repository root on Linux, use separate directories for each run.
+Freeze the first directory before changing the compiler. Use repository
+sources only. Never install the output as a device shader cache.
+
+```sh
+python3 -B tools/jit_search.py build/bank-reference -j4
+# After a compiler change
+python3 -B tools/jit_search.py build/bank-current --jit-only -j4
+python3 -B tools/jit_gap.py build/bank-reference build/bank-current build/bank-gap.csv
+```
+
+Each case has input.glsl, jit.hex and best.hex (one 64-bit QPU word per
+line), sampled RGBA and depth in pixels.bin, and a search.csv trace.
+Pattern 0 uses the JIT itself. Patterns 1–256 encode an eight-bit mask
+(pattern minus one, low bit first, set means prefer B) for ties only.
+--quick tries eight alternatives for smoke testing. --jit-only skips the
+search, so only jit.hex is meaningful for comparison. The gap tool needs a
+complete reference and checks input and pixel identity across runs.
+
+The grid varies register preferences, keeping instruction selection and
+scheduler rules fixed. The PC reference minimizes issued words over
+36 simulated groups of 16 lanes, subject to no increase in static length
+or peak_lines relative to the original JIT. Break ties by peak lines,
+then static length. The new JIT can exceed those budgets. Inspect those
+columns alongside gap (new minus reference issued words). L2 fills model
+instruction fetches only. Three uniform sets, synthetic TMU values and
+sampled coordinates are probes for equivalence, not a proof or a timing
+oracle. This uses base fullscreen programs, not all specialized variants
+or the hardware capture inputs. No search runs in production.

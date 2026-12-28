@@ -447,6 +447,7 @@ typedef struct {
     qs_slot_t slot[V3D_QS_MAX_WORDS + 8];
     u32  new_at[V3D_QS_MAX_WORDS + 1];   /* old index -> new, for branches and targets */
     bool leader[V3D_QS_MAX_WORDS + 1];
+    bool compact;                        /* input exceeds the 16 KiB fetch budget */
     u32  len, floor;                     /* the run being filled starts at floor */
     /* from the runs before: when a resource may be read / was last read, written */
     i32  ready[QS_NRES], lastr[QS_NRES], lastw[QS_NRES];
@@ -498,7 +499,9 @@ static inline void qs_commit(qs_state_t *S, const qs_op_t *o, i32 t)
 /* Place the run's operations from S->floor on; returns its end.  rule 0: the
  * longest chain first, 1: program order first, 2: give ready multiplies
  * a one-cycle bonus and break ties in reverse order.
- * This can leave the next ADD free to pair with a multiply. */
+ * This can leave the next ADD free to pair with a multiply.
+ * Rule 3 issues long-latency writes early, preferring operations with
+ * constrained read ports over flexible copies at the same priority. */
 static inline i32 qs_place(qs_state_t *S, int rule)
 {
     const u32 n = S->n;
@@ -523,6 +526,11 @@ static inline i32 qs_place(qs_state_t *S, int rule)
                 i32 score = S->height[i];
                 if (rule == 2 && S->op[i].kind == QS_MUL && !S->op[i].mov)
                     score += 1;
+                if (rule == 3) {
+                    const qs_op_t *o = &S->op[i];
+                    score += qs_latency(o, o->wr.lo, o->wr.hi) - 1;
+                    score = score * 4 + (o->raddr_a >= 0) + (o->raddr_b >= 0) + !o->mov;
+                }
                 if (score < priority || (score == priority && rule != 2))
                     continue;
                 bool swap = false;
@@ -575,6 +583,32 @@ static inline i32 qs_place(qs_state_t *S, int rule)
     return end;
 }
 
+/* Compare the size including the conditional branch and its three delay
+ * slots. A shorter ALU schedule can strand the flag setter at the exit. */
+static inline bool qs_delay_ok(const qs_slot_t *s, u32 d);
+static inline i32 qs_branch_at(const qs_state_t *S, i32 end, i32 lo)
+{
+    if (end - 3 > lo) lo = end - 3;
+    for (; lo < end; lo++) {
+        i32 k = lo;
+        while (k < end && qs_delay_ok(&S->slot[k], (u32)(k - lo))) k++;
+        if (k == end) break;
+    }
+    return lo;
+}
+
+static inline i32 qs_cost(const qs_state_t *S, i32 end, bool branch)
+{
+    if (end < 0) return 0x7fffffff;
+    if (!branch) return end;
+    i32 lo = (i32)S->floor;
+    if (S->lastw[QS_FLAGS] + 2 > lo) lo = S->lastw[QS_FLAGS] + 2;
+    for (u32 i = 0; i < S->n; i++)
+        if (qs_has(&S->op[i].wr, QS_FLAGS) && S->at[i] + 2 > lo)
+            lo = S->at[i] + 2;
+    return qs_branch_at(S, end, lo) + 4;
+}
+
 /* Pack the collected run and make it part of the program. */
 static inline bool qs_flush(qs_state_t *S, bool conditional)
 {
@@ -603,14 +637,24 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
                 S->height[i] = S->height[j] + d;
         }
     }
-    /* Bound the extra compile work. A third pass is unhelpful on very
-     * short blocks and disproportionately expensive on huge ones. */
+    /* Bound compile time. Skip the extra candidate when either of the
+     * first two schedules already issues two ops in every full slot. */
+    const bool compact = S->compact && n >= 5 && n <= 192;
+    const bool branch = compact && conditional;
     const i32 e1 = qs_place(S, 1);
+    const i32 c1 = qs_cost(S, e1, branch);
     const i32 e2 = n >= 6 && n <= 160 ? qs_place(S, 2) : -1;
+    const i32 c2 = qs_cost(S, e2, branch);
+    const i32 lower = (i32)S->floor + (i32)((n + 1) / 2);
+    const i32 e3 = compact && c1 > lower && c2 > lower ? qs_place(S, 3) : -1;
+    const i32 c3 = qs_cost(S, e3, branch);
     i32 e = qs_place(S, 0);
-    if (e2 >= 0 && (e < 0 || e2 < e) && (e1 < 0 || e2 < e1))
+    const i32 c0 = qs_cost(S, e, branch);
+    if (c3 < c0 && c3 < c1 && c3 < c2)
+        e = qs_place(S, 3);
+    else if (c2 < c0 && c2 < c1)
         e = qs_place(S, 2);
-    else if (e < 0 || (e1 >= 0 && e1 < e))
+    else if (c1 < c0)
         e = qs_place(S, 1);
     if (e < 0)
         return false;
@@ -695,6 +739,7 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
         S.lastr[r] = -8;
     }
     S.len = S.floor = S.n = 0;
+    S.compact = words > 16384u / sizeof(*code);
 
     /* branch targets start a run */
     for (u32 i = 0; i < words; i++) {
@@ -765,14 +810,7 @@ static inline u32 v3d_qpu_schedule(u64 *code, u32 words)
             if (i + 3u < words && qs_is_nop(code[i + 1]) && qs_is_nop(code[i + 2]) &&
                 qs_is_nop(code[i + 3]) && !S.leader[i + 1] && !S.leader[i + 2] && !S.leader[i + 3]) {
                 const i32 end = (i32)S.len;
-                i32 b = end - 3 > lo ? end - 3 : lo;
-                for (; b < end; b++) {
-                    bool ok = true;
-                    for (i32 k = b; k < end; k++)
-                        ok &= qs_delay_ok(&S.slot[k], (u32)(k - b));
-                    if (ok)
-                        break;
-                }
+                const i32 b = qs_branch_at(&S, end, lo);
                 if (b < end) {
                     for (i32 k = end; k > b; k--)
                         S.slot[k] = S.slot[k - 1];

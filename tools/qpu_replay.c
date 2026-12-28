@@ -175,7 +175,7 @@ int main(int argc, char **argv)
     if (argc == 4 && !strcmp(argv[2], "--ilines")) {
         paths_log = fopen(argv[3], "w");
         require(paths_log != NULL, "open instruction path log");
-        fprintf(paths_log, "index,words,groups,lookups,ic,ways1,ways2,ways4,ways8\n");
+        fprintf(paths_log, "index,words,groups,lookups,ic,ways1,ways2,ways4,ways8,peak_lines\n");
         argc = 2;
     }
     if (argc == 4 && !strcmp(argv[2], "--l2")) {
@@ -306,12 +306,12 @@ int main(int argc, char **argv)
             fputc('\n', l2_log);
         }
         if (paths_log) {
-            require(!paths.overflow, "instruction path exceeds transition limit");
             ilines_flush(&paths);
+            require(!paths.overflow, "instruction path exceeds replay limits");
             uint64_t ic = paths.slice[0].fills + paths.slice[1].fills + paths.slice[2].fills;
             fprintf(paths_log, "%u,%u,%" PRIu64 ",%u,%" PRIu64, i, sizes[id], a.groups, tex, ic);
             for (unsigned k = 0; k < 4; k++) fprintf(paths_log, ",%" PRIu64, paths.shared[k].fills);
-            fputc('\n', paths_log);
+            fprintf(paths_log, ",%u\n", paths.peak_lines);
         }
         fflush(stdout);
     }

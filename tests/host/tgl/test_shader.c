@@ -964,7 +964,22 @@ int main(int argc, char **argv)
     const case_t cases[] = { CASES(X) };
     dump = argc > 3 && !strcmp(argv[1], "--dump");
     if (dump) { randoms(atoi(argv[2]) * 1000000, atoi(argv[3])); return 0; }
-    if (argc > 2 && !strcmp(argv[1], "--random")) randoms(atoi(argv[2]) * 1000000, argc > 3 ? atoi(argv[3]) : 300);
+    if (argc == 2 && !strcmp(argv[1], "--landscape")) {
+        /* Large enough to exercise register-bank balancing near 16 KiB.
+         * Vary cue.x so that several paths feed the same colour output. */
+        static char src[65536];
+        static u16 pixels[96 * 64];
+        src[fread(src, 1, sizeof(src) - 1, stdin)] = 0;
+        if (!feof(stdin) || ferror(stdin)) return 1;
+        u32 uniforms[SL_MAX_UNIFORMS];
+        for (int j = 0; j < SL_MAX_UNIFORMS; j++)
+            uniforms[j] = (tgl_cell_t){.f = .25f + .125f * (j % 7)}.u;
+        for (int scene = 0; scene <= 6; scene += 3) {
+            uniforms[0] = (tgl_cell_t){.f = (float)scene}.u;
+            both("landscape", src, uniforms, 2, pixels, 96, 64, 4);
+        }
+        printf("  landscape: %u words, %u max steps\n", most_words, most_steps);
+    } else if (argc > 2 && !strcmp(argv[1], "--random")) randoms(atoi(argv[2]) * 1000000, argc > 3 ? atoi(argv[3]) : 300);
     else if (argc == 1) {
         for (u32 i = 0; i < CZ_ARRAY_SIZE(cases); i++) for (sl_like_v3d = 0; sl_like_v3d < 3; sl_like_v3d++) value(cases[i].body, cases[i].f, cases[i].tol);
         sl_like_v3d = 0;
@@ -974,8 +989,7 @@ int main(int argc, char **argv)
         wholes();
         refuse();
         textures();
-    }
-    for (int i = 1; i < argc; i++) {                /* files: .glsl, whole pictures */
+    } else for (int i = 1; i < argc; i++) {         /* files: .glsl, whole pictures */
         FILE *f = fopen(argv[i], "rb");
         if (!f) continue;
         static char src[65536];
