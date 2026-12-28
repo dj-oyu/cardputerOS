@@ -771,6 +771,34 @@ static void act(int deep, int loops)
     }
 }
 extern int sl_unroll;
+
+static void test_small_unroll(void)
+{
+    static const int trips[] = { 12, 16, 17 };
+    const int keep = sl_unroll;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(trips); i++) {
+        char src[256];
+        snprintf(src, sizeof(src), "void main(){vec2 p=gl_FragCoord.xy*.003;"
+                 "for(int i=0;i<%d;i++)p=fract(p.yx*.319+p*p+.33);"
+                 "gl_FragColor=vec4(p,0.,1.);}", trips[i]);
+        u16 pic[2][32 * 12];
+        bool ok = true;
+        for (int mode = 0; mode < 2; mode++) {
+            sl_unroll = mode ? 0 : keep;
+            tgl_error_t err;
+            sl_prog_t *p = build(src, &err);
+            CHECK(p, "simple loop %d: %s", trips[i], err.msg);
+            if (!p) { ok = false; break; }
+            bool rolled = false;
+            for (u32 k = 0; k < p->nraw; k++) rolled |= p->raw[k].op == SL_LOOP;
+            CHECK(rolled == (mode || trips[i] > 16), "simple loop %d, mode %d", trips[i], mode);
+            ok &= on_qpu("simple loop", p, NULL, 1.f, pic[mode], 32, 12, 1);
+            sl_free(p);
+        }
+        sl_unroll = keep;
+        CHECK(ok && !memcmp(pic[0], pic[1], sizeof(pic[0])), "simple loop %d pixels", trips[i]);
+    }
+}
 static int compared;
 static bool sl_draw_all(sl_prog_t *p, const u32 *u, u16 *px);
 static u32 tidied;
@@ -987,6 +1015,7 @@ int main(int argc, char **argv)
         early_return();
         tidy();
         wholes();
+        test_small_unroll();
         refuse();
         textures();
     } else for (int i = 1; i < argc; i++) {         /* files: .glsl, whole pictures */

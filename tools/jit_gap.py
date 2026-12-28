@@ -19,7 +19,7 @@ def compare(reference, current, out):
         raise ValueError('different shader sets')
     results = []
     for name, before in a.items():
-        if int(before['valid']) != 257 or int(before['rejected']):
+        if int(before['valid']) not in (257, 512) or int(before['rejected']):
             raise ValueError(f'{name}: full validated grid required')
         for file in ('input.glsl', 'pixels.bin'):
             data = (reference/name/file).read_bytes()
@@ -41,8 +41,8 @@ def compare(reference, current, out):
         w = csv.DictWriter(f, fieldnames=results[0])
         w.writeheader()
         w.writerows(results)
-    for label, group in [('all', results), ('repository', [r for r in results if not r['name'].startswith('mix')]),
-                         ('generated', [r for r in results if r['name'].startswith('mix')])]:
+    for label, group in [('all', results), ('repository', [r for r in results if not r['name'].startswith(('mix', 'loop'))]),
+                         ('generated', [r for r in results if r['name'].startswith(('mix', 'loop'))])]:
         totals = [sum(r[k+'_issued'] for r in group) for k in ('old','new','pc')]
         print(label, len(group), 'old/new/pc', *totals,
               'better', sum(r['delta']<0 for r in group), 'worse', sum(r['delta']>0 for r in group))

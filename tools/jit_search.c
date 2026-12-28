@@ -1,4 +1,4 @@
-/* Host-only bank assignment search. Compare the same fullscreen IR through
+/* Host-only code generation search. Compare the same fullscreen IR through
  * the production compiler, validator and 16-lane simulator. */
 #include "shader.h"
 #define QSIM_SUM(exact, f) sl_chop(exact)
@@ -14,6 +14,8 @@
 #include <inttypes.h>
 
 u32 jit_pattern;
+unsigned jit_schedule, jit_constants, jit_remat, jit_unroll;
+static unsigned candidate;
 u32 cz_v3d_pack(u64 *code, u32 n) { return v3d_qpu_pack_program(code, n); }
 
 enum { GROUPS = 36 };
@@ -62,21 +64,21 @@ static int evaluate(const sl_prog_t *p)
             sim.depth_writes != 1 || sim.color_mask != 65535 || sim.depth_mask != 65535)
             return 2;
         if (++fetch.group == 12) ilines_flush(&fetch);
-        if (!jit_pattern) {
+        if (!candidate) {
             memcpy(ref[j].color, sim.color, sizeof(sim.color));
             memcpy(ref[j].depth, sim.depth, sizeof(sim.depth));
         } else if (memcmp(ref[j].color, sim.color, sizeof(sim.color)) ||
                    memcmp(ref[j].depth, sim.depth, sizeof(sim.depth))) return 3;
     }
     if (fetch.overflow || perf.fifo_errors) return 4;
-    if (!jit_pattern) {
+    if (!candidate) {
         FILE *out = fopen("pixels.bin", "wb");
         if (!out || fwrite(ref, sizeof(ref), 1, out) != 1 || fclose(out)) exit(2);
     }
     printf("%u,%u,%" PRIu64 ",%u,%" PRIu64 ",%" PRIu64 "\n",
-           jit_pattern, p->words, perf.words, fetch.peak_lines, perf.dual, fetch.shared[2].fills);
+           candidate, p->words, perf.words, fetch.peak_lines, perf.dual, fetch.shared[2].fills);
     char path[32];
-    snprintf(path, sizeof(path), "%u.hex", jit_pattern);
+    snprintf(path, sizeof(path), "%u.hex", candidate);
     FILE *f = fopen(path, "w");
     if (!f) exit(2);
     for (u32 i = 0; i < p->words; i++)
@@ -93,14 +95,20 @@ int main(int argc, char **argv)
     sl_like_v3d = 1;
     puts("pattern,words,issued,peak_lines,dual,l2_fills");
     for (int i = 0; i < argc; i++) {
-        jit_pattern = i ? (u32)atoi(argv[i]) : 0;
-        if (i && (!jit_pattern || jit_pattern > 256)) return 1;
+        candidate = i ? (unsigned)atoi(argv[i]) : 0;
+        if (i && (!candidate || candidate > 511)) return 1;
+        jit_pattern = candidate <= 256 ? candidate : 0;
+        unsigned axes = candidate > 256 ? candidate - 256 : 0;
+        jit_schedule = axes & 3;
+        jit_constants = (axes >> 2) & 3;
+        jit_remat = (axes >> 4) & 3;
+        jit_unroll = (axes >> 6) & 3;
         tgl_error_t err = {0};
         sl_prog_t *p = sl_compile(src, n, &err);
         int rc = p && sl_qpu(p, &err) ? evaluate(p) : 5;
         if (p) sl_free(p);
         if (rc) {
-            fprintf(stderr, "pattern=%u rejected=%d %s\n", jit_pattern, rc, err.msg);
+            fprintf(stderr, "pattern=%u rejected=%d %s\n", candidate, rc, err.msg);
             if (!i) return 1;
         }
     }

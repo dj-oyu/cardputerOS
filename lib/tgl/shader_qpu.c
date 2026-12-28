@@ -15,8 +15,8 @@
 
 enum { MAX_WORDS = V3D_QS_MAX_WORDS, NO_REG = -1, FLAGS_ONLY = -2 };
 
-typedef struct { i32 from, to; i16 reg; u8 not_r2, acc; u16 in_a, in_b; } life_t;
-typedef struct { u8 sf, ask; } flag_t;      /* sets the flags for a later one; asks for them itself */
+typedef struct { i32 from, to; i16 reg; u8 not_r2, straight, sfu_free; u16 first; } life_t;
+typedef struct { u8 sf, ask; u16 next; } flag_t;      /* sets the flags for a later one; asks for them itself */
 
 typedef struct {
     sl_ins_t *s;                            /* a copy, with constants in registers */
@@ -24,6 +24,7 @@ typedef struct {
     const u32 *k;
     life_t *v;
     flag_t *f;
+    i32 hoisted;
     bool reuse;
     u32 block;
 } qc_t;
@@ -37,6 +38,15 @@ static bool sfu(const sl_ins_t *s) { return s->op >= SL_RCP && s->op <= SL_LOG2;
  * get a register for the whole program. */
 static void hoist(qc_t *q, u32 nk, i32 most)
 {
+    /* Short programs can afford the live range even for
+     * a constant used twice. Keep the stronger filter under pressure. */
+    u32 threshold = q->n <= 192 ? 1 : 2;
+#ifdef CZ_JIT_SEARCH
+    extern unsigned jit_constants;
+    if (jit_constants == 1) threshold = 3 - threshold;
+    if (jit_constants == 2) threshold = 4;
+    if (jit_constants == 3) most = CZ_MIN(most, 8);
+#endif
     u32 use[1024] = { 0 }, w = 1, d = 0, stack[64];
     for (i32 i = 0; i < q->n; i++) {
         if (!(i & 127)) cz_yield();
@@ -53,10 +63,12 @@ static void hoist(qc_t *q, u32 nk, i32 most)
     i32 got = 0;
     for (; got < most; got++) {
         i32 best = -1;
-        for (u32 i = 0; i < nk; i++) if (reg[i] < 0 && use[i] > 2 && qs_simm_of(q->k[i]) < 0 && (best < 0 || use[i] > use[best])) best = (i32)i;
+        for (u32 i = 0; i < nk; i++) if (reg[i] < 0 && use[i] > threshold && qs_simm_of(q->k[i]) < 0 && (best < 0 || use[i] > use[best])) best = (i32)i;
         if (best < 0) break;
         reg[best] = q->nv++;
     }
+    q->hoisted = got;
+    if (!got) return;
     memmove(q->s + at + got, q->s + at, (size_t)(q->n - at) * sizeof(*q->s));
     q->n += got;
     for (i32 i = at + got; i < q->n; i++) {
@@ -158,10 +170,40 @@ static void lives(qc_t *q)
     }
 }
 
+/* Only the later-defined operand of a pair can see an assigned partner.
+ * Index those uses once instead of scanning each live range. Links are
+ * one-based (the frontend caps IR at 12000 plus a small prologue). */
+static void partners(qc_t *q)
+{
+    i32 boundary = q->n, special = q->n;
+    for (i32 i = q->n - 1; i >= 0; --i) {
+        if (!(i & 127)) cz_yield();
+        const sl_ins_t *s = &q->s[i];
+        if (s->d >= 0 && q->v[s->d].from == i) {
+            life_t *v = &q->v[s->d];
+            v->straight = boundary > v->to;
+            v->sfu_free = special >= v->to;
+        }
+        if (edge(s)) boundary = i;
+        if (sfu(s) || s->op == SL_TEX) special = i;
+        i32 r[3];
+        if (operands(s, r) != 2 || s->a == s->b) continue;
+        i32 a = s->a, b = s->b;
+        if (a < 0 || (b >= 0 && q->v[b].from > q->v[a].from)) a = b;
+        if (a < 0) continue;
+        life_t *v = &q->v[a];
+        if (v->from < 0 || v->from >= i || i > v->to) continue;
+        q->f[i].next = v->first;
+        v->first = (u16)(i + 1);
+    }
+}
+
 /* false: too few registers.  *peak: how many values there were. */
 static bool allocate(qc_t *q, i32 *peak, unsigned bank_mask)
 {
+    if (q->n > 65535) return false;
     lives(q);
+    partners(q);
     unsigned tie = 0;
 #ifdef CZ_JIT_SEARCH
     extern u32 jit_pattern;
@@ -176,14 +218,9 @@ static bool allocate(qc_t *q, i32 *peak, unsigned bank_mask)
         if (s->d >= 0 && q->v[s->d].from == i && q->v[s->d].reg == NO_REG) {
             life_t *v = &q->v[s->d];
             i32 pa = 0, pb = 0;             /* partners in A, in B (or a small immediate) */
-            bool straight = true, sfu_free = true;
-            for (i32 j = i + 1; j <= v->to; j++) {
+            bool straight = v->straight, sfu_free = v->sfu_free;
+            for (i32 j = v->first - 1; j >= 0; j = q->f[j].next - 1) {
                 const sl_ins_t *t = &q->s[j];
-                if (edge(t)) straight = false;
-                if ((sfu(t) || t->op == SL_TEX) && j < v->to) sfu_free = false;
-                if ((t->a != s->d && t->b != s->d) || t->a == t->b) continue;
-                i32 r[3];
-                if (operands(t, r) != 2) continue;
                 const i32 o = t->a == s->d ? t->b : t->a;
                 if (o < 0) { if (qs_simm_of(q->k[~o]) >= 0) pb++; }
                 else if (qa_is_ra(q->v[o].reg)) pa++;
@@ -508,6 +545,13 @@ static u32 pack_code(u64 *code, u32 n, bool background)
     return compact_tlb_tail(code, cz_v3d_pack(code, n), true);
 }
 
+/* Lower the budget to the first multiple of four that actually changes
+ * the emitted IR. Retrying 24,20,16,12 for ten hoisted values is identical. */
+static i32 fewer_constants(const qc_t *q)
+{
+    return q->hoisted ? (q->hoisted - 1) & ~3 : -1;
+}
+
 bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)
 {
     enum { MOST = 24 };
@@ -529,7 +573,7 @@ bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)
         for (u32 k = 0; !ok && memory && k < CZ_ARRAY_SIZE(steps); k++) {
           if (!(memory = sl_tidy(p, steps[k].frame, steps[k].loops))) break;
           at = k;
-          for (i32 most = MOST; !ok && most >= steps[k].most; most -= 4) ok = (n = build(&q, p, p->lookups != 0, most, p->code, MAX_WORDS, &peak)) != 0;
+          for (i32 most = MOST; !ok && most >= steps[k].most; most = fewer_constants(&q)) ok = (n = build(&q, p, p->lookups != 0, most, p->code, MAX_WORDS, &peak)) != 0;
         }
         if (!memory) strlcpy(err->msg, "out of memory", sizeof(err->msg));
         else if (ok && p->cost > SL_MAX_COST) {
@@ -547,7 +591,7 @@ bool sl_qpu_build(sl_prog_t *p, tgl_error_t *err, bool background)
         u64 *plain = ok && p->lookups ? cz_malloc(MAX_WORDS * sizeof(u64)) : NULL;
         if (plain) {
             n = 0;
-            for (i32 most = MOST; !n && most >= steps[at].most; most -= 4) n = build(&q, p, false, most, plain, MAX_WORDS, &peak);
+            for (i32 most = MOST; !n && most >= steps[at].most; most = fewer_constants(&q)) n = build(&q, p, false, most, plain, MAX_WORDS, &peak);
             if (n && n <= MAX_WORDS && (p->plain = cz_malloc((n = pack_code(plain, n, background)) * sizeof(u64)))) {
                 memcpy(p->plain, plain, n * sizeof(u64));
                 p->plain_words = n;

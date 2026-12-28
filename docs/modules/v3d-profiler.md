@@ -740,3 +740,37 @@ instruction fetches only. Three uniform sets, synthetic TMU values and
 sampled coordinates are probes for equivalence, not a proof or a timing
 oracle. This uses base fullscreen programs, not all specialized variants
 or the hardware capture inputs. No search runs in production.
+
+### Schedule, constants, rematerialization and loop search
+
+Use --loops on both runs to add eight recurrence shaders. --axes runs the
+4×4×4×4 product with the production bank policy. --joint also runs the
+original 256 bank masks, for 512 candidates including the shared baseline.
+It does not multiply the two grids. Keep the reference directory unchanged.
+
+```sh
+python3 -B tools/jit_search.py build/full-reference --loops --joint -j4
+python3 -B tools/jit_search.py build/new-jit --loops --jit-only -j4
+python3 -B tools/jit_gap.py build/full-reference build/new-jit build/jit-delta.csv
+```
+
+IDs 257–511 encode the four policy indices in pattern minus 256, two bits
+per index in table order, least significant first. Zero on an axis keeps
+the normal compiler behavior. Each search.csv also lists decoded indices.
+
+| Index | 1 | 2 | 3 |
+|---|---|---|---|
+| schedule | prefer ADD | reverse critical path ties | favor constrained ports |
+| constants | swap weighted-use cutoffs 1 and 2 | require >4 | cap at eight registers |
+| remat | gap ≥8 | gap ≥32 | gap ≥128 |
+| unroll | zero optional budget | 80 | 320 |
+
+Schedule alternatives add a candidate on blocks of at least three ops.
+Rematerialization copies an eligible single-definition arithmetic expression
+before a distant last use in the same block. Gaps count intervening IR ops.
+It is confined to host search. Mandatory expansion and hard limits still
+apply to loops. Compare best.hex (no growth) with roomy.hex (permit growth
+up to 320 words and 40 lines for small programs). Both minimize issued
+words on the sampled paths. Only best.hex is used by jit_gap.py.
+The reference must have no rejected candidates. Check rejected.txt for
+validation, simulation, pixel/depth, accounting or compile errors (1–5).

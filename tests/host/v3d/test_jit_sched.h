@@ -9,6 +9,13 @@ static void test_jit_sched(void)
     input.unif_words = 32;
     u64 before = 0, after = 0;
     unsigned shorter = 0, longer = 0;
+    /* A long sequence writing one register gives more edges than the
+     * scratch buffer holds. The uncached prefix and cached suffix must
+     * agree on the write-after-write dependency across the boundary. */
+    qpu_asm_t emit = {code, 0, 4096, -1, -1, 0};
+    qpu_asm_t *a = &emit;
+    for (unsigned i = 0; i < 256; i++) QX_MOV(QR_R0, QR_R1);
+    CHECK(v3d_qpu_schedule(code, a->n) == 256, "dense schedule fallback");
     for (unsigned k = 1; k <= 512; k++) {
         qpt_seed = 0x9e3779b9u * k;
         u32 n = qpt_program(raw, 1024u, (k & 1) != 0);

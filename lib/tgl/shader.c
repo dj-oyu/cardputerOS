@@ -1733,6 +1733,7 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
     u8 cuts[MAX_LEVEL];
     memcpy(cuts, c->cut, sizeof(cuts));
     i32 after, size;
+    bool simple;
     const u32 texcalls = c->texcalls;
     for (;;) {
         memset(c->touched, 0, (size_t)m.nslot);
@@ -1741,6 +1742,11 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
         round_of(c, &h);
         after = c->pos;
         size = c->n - m.n;
+        simple = known && h.iv >= 0 && outer < 0 && rounds <= 16 &&
+                 m.n < 64 && c->ntok <= 192 && size <= 20 && (i64)size * rounds > UNROLL;
+        if (simple) for (i32 i = m.n; i < c->n; i++) {
+            if (c->ins[i].op > SL_FMUL && c->ins[i].op != SL_SEL) simple = false;
+        }
         rewind_to(c, &m);
         if (h.free || h.iv < 0 || !c->touched[h.iv]) break;
         h.free = true;                          /* the body moves the variable too */
@@ -1758,7 +1764,20 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
      * must not give later iterations twice the normal code budget. Keep
      * the self-test's forced rolled and flat modes independent of policy. */
     const bool pair = outer >= 0 && rounds == 2 && iv_at >= 0;
-    const i32 budget = pair ? sl_unroll + sl_unroll / 4 : sl_unroll;
+    i32 unroll = sl_unroll;
+    /* A short arithmetic recurrence can spend more on its back edge
+     * than on the next update. Give the first small loop room to
+     * flatten, while keeping the usual limit for substantial shaders. */
+    if (simple && unroll == UNROLL) unroll = 2 * UNROLL;
+#ifdef CZ_JIT_SEARCH
+    /* Only vary the initial IR allowance. Mandatory texture expansion,
+     * the hard expansion cap and the constant budget remain unchanged. */
+    extern unsigned jit_unroll;
+    if (jit_unroll == 1) unroll = 0;
+    if (jit_unroll == 2) unroll = UNROLL / 2;
+    if (jit_unroll == 3) unroll = 2 * UNROLL;
+#endif
+    const i32 budget = pair ? unroll + unroll / 4 : unroll;
     const i32 limit = budget < 2 * UNROLL && (pair || m.n >= 2 * UNROLL)
                       ? budget : 2 * UNROLL;
     bool flat = rounds == 1 || reads || (i64)size * rounds <= budget;

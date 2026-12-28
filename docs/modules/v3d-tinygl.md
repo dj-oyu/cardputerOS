@@ -434,3 +434,25 @@ Use shcache pack-off before each benchmark to isolate the on-device path.
 The TinyGL host suite compares three landscape shaders against the CPU
 for three cue values. The VC4 suite also compares 512 pairs of padded
 programs at 2048 and 2049 words against simulated execution.
+
+### Bounded scheduling and register allocation work
+
+The QPU scheduler reuses its output storage during block scheduling to
+record successors and their latencies. Dense blocks fall back to scanning
+any prefix that did not fit. Blocks with 6–384 operations can try a reversed
+tie order when the earlier candidates miss the dual-issue lower bound.
+The scheduler selects that order only for a lower estimated local cost.
+
+The register allocator indexes the later-defined operand's partner uses
+and records the next branch and SFU/texture boundary in a backward pass.
+Each input IR instruction needs two extra bytes of transient link storage.
+This index is rebuilt on each allocation attempt. When fewer constants
+are available than requested, skip retries that would hoist exactly the
+same values. For up to 192 IR operations a non-immediate constant becomes
+eligible at two weighted uses, otherwise at three.
+
+Small top-level arithmetic loops can expand up to 320 trial operations
+when their trip count is known and at most 16, the body has up to 20
+operations, fewer than 64 precede it and the shader fits 192 tokens.
+The host suite compares the resulting pixels with forced rolling.
+See v3d-profiler.md for the host-only search over alternative policies.

@@ -337,6 +337,62 @@ void sl_lists(sl_prog_t *p)
     }
 }
 
+#ifdef CZ_JIT_SEARCH
+/* Recompute a cheap scalar before its distant final use. Only use names
+ * absent from the swept program and spare instruction storage. The original
+ * expression and its final use must be in the same block. Each nonliteral
+ * operand must have a single earlier definition. After the first sweep
+ * rep, last and uses are scratch for definition, last and prior read. */
+static i32 remat(const sl_ins_t *in, i32 n, i32 nv, val_t *v, sl_ins_t *out,
+                 i32 room, i32 gap)
+{
+    for (i32 i = 0; i < nv; i++) v[i] = (val_t){ .last = NONE, .rep = NONE };
+    for (i32 i = 0; i < n; i++) {
+        i32 r[3];
+        for (int j = 0, m = sl_reads(&in[i], r); j < m; j++)
+            if (r[j] >= 0) v[r[j]].last = i;
+        if (in[i].d >= 0) {
+            val_t *x = &v[in[i].d];
+            x->rep = i;
+            if (x->defs < 2) x->defs++;
+        }
+    }
+    i32 start = 0, next = 0, k = 0;
+    for (i32 i = 0; i < n; i++) {
+        sl_ins_t s = in[i];
+        if (s.op >= SL_LOOP && s.op <= SL_ENDSKIP) start = i + 1;
+        if (s.op >= SL_FADD && s.op <= SL_FMUL) {
+            i32 r[3];
+            for (int j = 0, m = sl_reads(&s, r); j < m && k - i < room - n; j++) {
+                i32 id = r[j];
+                if (id < 0 || v[id].defs != 1 || v[id].last != i ||
+                    v[id].rep < start || v[id].rep >= i || !v[id].uses ||
+                    i - (i32)v[id].uses < gap) continue;
+                sl_ins_t copy = in[v[id].rep];
+                if (copy.op < SL_FADD || copy.op > SL_FMUL) continue;
+                i32 a[3];
+                bool ok = true;
+                for (int h = 0, l = sl_reads(&copy, a); h < l; h++)
+                    if (a[h] >= 0 && (v[a[h]].defs != 1 || v[a[h]].rep >= v[id].rep)) ok = false;
+                if (!ok) continue;
+                while (next < nv && (v[next].defs || v[next].last >= 0)) next++;
+                if (next >= nv) break;
+                copy.d = next++;
+                out[k++] = copy;
+                if (s.a == id) s.a = copy.d;
+                if (m == 2 && s.b == id) s.b = copy.d;
+                break;
+            }
+        }
+        i32 r[3];
+        for (int j = 0, m = sl_reads(&in[i], r); j < m; j++)
+            if (r[j] >= 0) v[r[j]].uses = (u32)i + 1;
+        out[k++] = s;
+    }
+    return k;
+}
+#endif
+
 bool sl_tidy(sl_prog_t *p, i32 frame, bool loops)
 {
     const size_t room = p->nraw + MAX_OWN + 1;
@@ -354,6 +410,18 @@ bool sl_tidy(sl_prog_t *p, i32 frame, bool loops)
         }
         if (n >= 0 && loops) share_values(a, n, (i32)p->nv, v);
         if (n >= 0 && !sl_sweep(a, &n, (i32)p->nv)) n = NONE;
+#ifdef CZ_JIT_SEARCH
+        extern unsigned jit_remat;
+        if (n >= 0 && jit_remat && loops) {
+            i32 gap = jit_remat == 1 ? 8 : jit_remat == 2 ? 32 : 128;
+            i32 count = remat(a, n, (i32)p->nv, v, b, (i32)room, gap);
+            if (count > n) {
+                sl_ins_t *t = a; a = b; b = t;
+                n = count;
+                if (!sl_sweep(a, &n, (i32)p->nv)) n = NONE;
+            }
+        }
+#endif
     }
     if (n >= 0) {
         cz_free(p->ins);

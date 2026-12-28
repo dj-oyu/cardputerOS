@@ -454,10 +454,16 @@ typedef struct {
     /* the current run */
     qs_op_t op[V3D_QS_MAX_WORDS];
     i32  height[V3D_QS_MAX_WORDS], start[V3D_QS_MAX_WORDS], when[V3D_QS_MAX_WORDS];
-    i32  at[V3D_QS_MAX_WORDS], best[V3D_QS_MAX_WORDS];
+    i32  at[V3D_QS_MAX_WORDS];
+    u16  offset[V3D_QS_MAX_WORDS + 1];
     u16  preds[V3D_QS_MAX_WORDS], left[V3D_QS_MAX_WORDS];
     u32  n;
-    u64  out[V3D_QS_MAX_WORDS + 8];
+    /* Only encode after every run is scheduled. Reuse that storage for
+     * successor lists while trying multiple orderings of the same run. */
+    union {
+        u64 out[V3D_QS_MAX_WORDS + 8];
+        u16 successors[4 * V3D_QS_MAX_WORDS];
+    };
 } qs_state_t;
 
 static inline void qs_slot_clear(qs_slot_t *s)
@@ -501,7 +507,9 @@ static inline void qs_commit(qs_state_t *S, const qs_op_t *o, i32 t)
  * a one-cycle bonus and break ties in reverse order.
  * This can leave the next ADD free to pair with a multiply.
  * Rule 3 issues long-latency writes early, preferring operations with
- * constrained read ports over flexible copies at the same priority. */
+ * constrained read ports over flexible copies at the same priority.
+ * Rule 5 reverses critical-chain ties without rule 2's MUL bias.
+ * Host probes 4 and 6 favor ADD or constrained reads respectively. */
 static inline i32 qs_place(qs_state_t *S, int rule)
 {
     const u32 n = S->n;
@@ -531,7 +539,14 @@ static inline i32 qs_place(qs_state_t *S, int rule)
                     score += qs_latency(o, o->wr.lo, o->wr.hi) - 1;
                     score = score * 4 + (o->raddr_a >= 0) + (o->raddr_b >= 0) + !o->mov;
                 }
-                if (score < priority || (score == priority && rule != 2))
+#ifdef CZ_JIT_SEARCH
+                if (rule == 4 && S->op[i].kind == QS_ADD && !S->op[i].mov) score++;
+                if (rule == 6) {
+                    const qs_op_t *o = &S->op[i];
+                    score = score * 4 + (o->raddr_a >= 0) + (o->raddr_b >= 0) + !o->mov;
+                }
+#endif
+                if (score < priority || (score == priority && rule != 2 && rule != 5))
                     continue;
                 bool swap = false;
                 if (!qs_fits_any(s, &S->op[i], &v)) {
@@ -568,7 +583,14 @@ static inline i32 qs_place(qs_state_t *S, int rule)
             todo--;
             while (first < n && S->at[first] >= 0)
                 first++;
-            for (u32 j = (u32)pick + 1u; j < n; j++) {
+            if (S->offset[pick] <= CZ_ARRAY_SIZE(S->successors)) {
+                for (u32 k = S->offset[pick+1]; k < S->offset[pick]; k++) {
+                    const u32 edge = S->successors[k], j = edge >> 2;
+                    const i32 d = (i32)(edge & 3);
+                    S->left[j]--;
+                    if (t + d > S->when[j]) S->when[j] = t + d;
+                }
+            } else for (u32 j = (u32)pick + 1u; j < n; j++) {
                 const i32 d = qs_edge(&S->op[pick], &S->op[j]);
                 if (d < 0)
                     continue;
@@ -619,6 +641,11 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
         S->preds[i] = 0;
         S->start[i] = qs_earliest(S, &S->op[i], (i32)S->floor);
     }
+    /* Height calculation visits sources backwards. Store each outgoing
+     * list in [offset[i+1], offset[i]). Once full, retain the complete
+     * suffix and recompute edges for the remaining dense prefix. */
+    u32 count = 0;
+    S->offset[n] = 0;
     for (u32 i = n; i-- > 0u;) {
         /* Count the flag settling cycle, branch and three delay slots
          * on the critical path to a conditional exit. Encourage independent
@@ -633,9 +660,14 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
             if (d < 0)
                 continue;
             S->preds[j]++;
+            if (count < CZ_ARRAY_SIZE(S->successors))
+                S->successors[count++] = (u16)((j << 2) | (u32)d);
+            else
+                count = CZ_ARRAY_SIZE(S->successors) + 1;
             if (S->height[j] + d > S->height[i])
                 S->height[i] = S->height[j] + d;
         }
+        S->offset[i] = (u16)count;
     }
     /* Bound compile time. Skip the extra candidate when either of the
      * first two schedules already issues two ops in every full slot. */
@@ -648,14 +680,23 @@ static inline bool qs_flush(qs_state_t *S, bool conditional)
     const i32 lower = (i32)S->floor + (i32)((n + 1) / 2);
     const i32 e3 = compact && c1 > lower && c2 > lower ? qs_place(S, 3) : -1;
     const i32 c3 = qs_cost(S, e3, branch);
+    /* Explore critical-path ties on medium runs. Try before rule 0 so
+     * we only replay a winner if it actually beats rule 0. */
+    int extra = n >= 6 && n <= 384 && c1 > lower && c2 > lower && c3 > lower ? 5 : 0;
+#ifdef CZ_JIT_SEARCH
+    extern unsigned jit_schedule;
+    if (jit_schedule) extra = jit_schedule <= 3 && n >= 3 ? 3 + (int)jit_schedule : 0;
+#endif
+    const i32 trial = extra ? qs_place(S, extra) : -1;
+    const i32 cost = qs_cost(S, trial, branch);
     i32 e = qs_place(S, 0);
     const i32 c0 = qs_cost(S, e, branch);
-    if (c3 < c0 && c3 < c1 && c3 < c2)
-        e = qs_place(S, 3);
-    else if (c2 < c0 && c2 < c1)
-        e = qs_place(S, 2);
-    else if (c1 < c0)
-        e = qs_place(S, 1);
+    const i32 prices[] = { c0, c1, c2, c3 };
+    int winner = 0;
+    for (int rule = 1; rule <= 3; rule++)
+        if (prices[rule] < prices[winner]) winner = rule;
+    if (cost < prices[winner]) winner = extra;
+    if (winner) e = qs_place(S, winner);
     if (e < 0)
         return false;
     for (u32 i = 0; i < n; i++)
