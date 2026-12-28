@@ -6,9 +6,11 @@
 #include <cz/tls.h>
 #include <cz/vfs.h>
 #include <cz/vfont.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include "cookies.h"
 #include "web.h"
 
 static const char start_page[] =
@@ -176,35 +178,388 @@ static int as_page(web_res_t *r, const char *type, char *err, size_t errn)
     return -CZ_ENOSYS;
 }
 
-/* scheme://host:port */
-static size_t origin(const char *url)
+bool web_same_site(const char *a, const char *b) { return starts(a, "http") && web_same_origin(a, b); }
+
+/* ---- one request, with its redirects ---- */
+#define HOPS 10
+enum { ASK_PAGE = 0, ASK_ANY /* what every page may use: pictures, sheets, scripts */, ASK_CORS };
+typedef struct {
+    int mode, flags;             /* WEB_DATA_* */
+    const char *from;            /* the page that asks, NULL: a person */
+    const char *method, *headers;
+    const void *body;
+    size_t len;
+    char policy;
+    int opts;                    /* CZ_HTTP_* */
+    size_t max;
+    const volatile bool *cancel;
+    /* out */
+    char type[64];
+    char *head;                  /* the header lines of the answer; cz_free it */
+    bool cors;                   /* another origin had a part in it */
+    bool stopped;                /* at a redirect, for WEB_DATA_MANUAL */
+    bool as_get;                 /* a redirect made it a GET */
+} ask_t;
+
+typedef struct { char *p; size_t n, cap; bool bad; } text_t;
+static void CZ_PRINTF(2, 3) add(text_t *t, const char *fmt, ...)
 {
-    const char *h = strstr(url, "://");
-    return h ? (size_t)(h - url) + 3 + strcspn(h + 3, "/?#") : 0;
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (t->bad || n < 0)
+        return;
+    if (t->n + (size_t)n + 1 > t->cap) {
+        size_t cap = t->cap * 2 + (size_t)n + 512;
+        char *p = cz_realloc(t->p, cap);
+        if (!p) {
+            t->bad = true;
+            return;
+        }
+        t->p = p;
+        t->cap = cap;
+    }
+    va_start(ap, fmt);
+    vsnprintf(t->p + t->n, t->cap - t->n, fmt, ap);
+    va_end(ap);
+    t->n += (size_t)n;
 }
 
-static bool same_origin(const char *a, const char *b)
+static bool listed(const char *const *list, const char *name, size_t n)
 {
-    size_t n = origin(a);
-    return n && n == origin(b) && !strncasecmp(a, b, n);
+    for (; *list; list++)
+        if (strlen(*list) == n && !strncasecmp(*list, name, n))
+            return true;
+    return false;
 }
 
-bool web_same_site(const char *a, const char *b) { return starts(a, "http") && same_origin(a, b); }
-
-/* Does the site let pages of `from` read this answer?  No cookies are ever sent, so "*" is enough. */
-static bool shared_with(const char *from, const char *headers)
+/* The next line "Name: value": at *h its beginning, the lengths of the name and the line, and the value without spaces around it. */
+typedef struct { const char *name, *value; size_t n, nvalue, line; } header_t;
+static bool next_header(const char **h, header_t *o)
 {
-    static const char name[] = "Access-Control-Allow-Origin:";
-    for (const char *l = headers; l && *l; l = strchr(l, '\n'), l += l != NULL) {
-        if (strncasecmp(l, name, sizeof name - 1))
+    while (*h && **h) {
+        const char *l = *h;
+        size_t all = strcspn(l, "\n");
+        *h = l + all + (l[all] == '\n');
+        o->name = l;
+        o->line = all && l[all - 1] == '\r' ? all - 1 : all;
+        o->n = strcspn(l, ":\r\n");
+        if (!o->n || o->n >= o->line || *l == ' ' || *l == '\t')
             continue;
-        l += sizeof name - 1;
-        l += strspn(l, " \t");
-        size_t n = strcspn(l, " \t\r\n");
-        return (n == 1 && *l == '*') || (n == origin(from) && starts(from, "http") && !strncasecmp(l, from, n));
+        o->value = l + o->n + 1;
+        o->nvalue = o->line - o->n - 1;
+        while (o->nvalue && (*o->value == ' ' || *o->value == '\t'))
+            o->value++, o->nvalue--;
+        while (o->nvalue && (o->value[o->nvalue - 1] == ' ' || o->value[o->nvalue - 1] == '\t'))
+            o->nvalue--;
+        return true;
     }
     return false;
 }
+
+static bool named(const header_t *h, const char *name) { return strlen(name) == h->n && !strncasecmp(h->name, name, h->n); }
+
+/* Is `word` one of the comma-separated words of these header lines?  *all: is "*". */
+static bool has_word(const char *headers, const char *name, const char *word, size_t n, bool *all)
+{
+    header_t h;
+    bool found = false;
+    while (next_header(&headers, &h)) {
+        if (!named(&h, name))
+            continue;
+        for (const char *p = h.value, *end = p + h.nvalue; p < end;) {
+            size_t w = 0;
+            while (p < end && strchr(" \t,", *p))
+                p++;
+            while (p + w < end && !strchr(" \t,", p[w]))
+                w++;
+            found |= w == n && !strncasecmp(p, word, n);
+            *all |= w == 1 && *p == '*';
+            p += w;
+        }
+    }
+    return found;
+}
+
+static const char *origin_text(const ask_t *a, bool lost, int *n)
+{
+    bool site = a->from && starts(a->from, "http") && !lost;
+    *n = site ? (int)web_origin(a->from) : 4;
+    return site ? a->from : "null";
+}
+
+/* The CORS check: does the site let the page read this answer? */
+static bool shared(const ask_t *a, const char *headers, bool lost)
+{
+    int n, lines = 0;
+    const char *who = origin_text(a, lost, &n);
+    bool ok = false, with = false;
+    header_t h;
+    while (next_header(&headers, &h)) {
+        if (named(&h, "Access-Control-Allow-Origin")) {
+            lines++;
+            ok = (h.nvalue == 1 && *h.value == '*' && !(a->flags & WEB_DATA_INCLUDE)) || (h.nvalue == (size_t)n && !strncasecmp(h.value, who, h.nvalue));
+        } else if (named(&h, "Access-Control-Allow-Credentials")) {
+            with = h.nvalue == 4 && !strncmp(h.value, "true", 4);
+        }
+    }
+    return ok && lines == 1 && (with || !(a->flags & WEB_DATA_INCLUDE));
+}
+
+/* May any page send this to any site without asking it first? */
+static bool plain_header(const header_t *h)
+{
+    static const char *const types[] = { "application/x-www-form-urlencoded", "multipart/form-data", "text/plain", NULL };
+    bool type = named(h, "content-type"), language = named(h, "accept-language") || named(h, "content-language");
+    if ((!type && !language && !named(h, "accept")) || h->nvalue > 128)
+        return false;
+    for (size_t i = 0; i < h->nvalue; i++) {
+        u8 c = (u8)h->value[i];
+        bool word = (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z');
+        if ((c < 0x20 && c != '\t') || c == 0x7f || strchr("\"():<>?@[\\]{}", c) || (language && !word && !strchr(" *,-.;=", c)))
+            return false;
+    }
+    size_t n = 0;
+    while (n < h->nvalue && !strchr("; \t", h->value[n]))
+        n++;
+    return !type || listed(types, h->value, n);
+}
+
+/* The names of the others, in small letters and in order: "content-type,x-mine".  false: out of memory. */
+static bool special_headers(const char *headers, bool no_auth, text_t *out)
+{
+    header_t h;
+    const char *last = "";
+    size_t nlast = 0;
+    for (;;) {                           /* the next one after `last`; there are few */
+        header_t best = { 0 };
+        const char *p = headers;
+        while (next_header(&p, &h)) {
+            if (plain_header(&h) || (no_auth && named(&h, "authorization")))
+                continue;
+            int c = strncasecmp(h.name, last, CZ_MIN(h.n, nlast));
+            if (nlast && (c < 0 || (!c && h.n <= nlast)))
+                continue;
+            c = best.n ? strncasecmp(h.name, best.name, CZ_MIN(h.n, best.n)) : -1;
+            if (c < 0 || (!c && h.n < best.n))
+                best = h;
+        }
+        if (!best.n)
+            break;
+        add(out, "%s%.*s", out->n ? "," : "", (int)best.n, best.name);
+        last = best.name;
+        nlast = best.n;
+    }
+    for (size_t i = 0; i < out->n; i++)
+        out->p[i] |= out->p[i] >= 'A' && out->p[i] <= 'Z' ? 32 : 0;
+    return !out->bad;
+}
+
+static int no_data(void *arg, const void *data, size_t len)
+{
+    (void)data; (void)len;
+    return **(const volatile bool *const *)arg ? -CZ_ECANCELED : 0;
+}
+
+/* Asks the other site whether the request may come (OPTIONS).  Without cookies, always. */
+static int preflight(const ask_t *a, const char *url, const char *method, const char *names, bool lost, char *err, size_t errn)
+{
+    int n;
+    const char *who = origin_text(a, lost, &n);
+    text_t t = { 0 };
+    char ref[WEB_URL_MAX];
+    web_referrer(a->from, url, a->policy, ref, sizeof ref);
+    add(&t, "Accept: */*\r\nOrigin: %.*s\r\nAccess-Control-Request-Method: %s\r\n", n, who, method);
+    if (*names)
+        add(&t, "Access-Control-Request-Headers: %s\r\n", names);
+    if (*ref)
+        add(&t, "Referer: %s\r\n", ref);
+    cz_http_req_t q = { .timeout_ms = 12000, .headers = t.p, .on_data = no_data, .arg = (void *)&a->cancel };
+    cz_http_opts_t o = { .opts = CZ_HTTP_HEADERS | CZ_HTTP_STEP | CZ_HTTP_ERROR_BODY, .method = "OPTIONS", .max_body = 64 << 10 };
+    i64 got = t.bad ? -CZ_ENOMEM : cz_http_request(url, &q, &o);
+    int rc = got < 0 ? (int)got : 0;
+    bool all = false, with = a->flags & WEB_DATA_INCLUDE;
+    const char *why = NULL;
+    if (rc) {
+        why = rc == -CZ_ECANCELED ? "Stopped." : cz_http_last_error();
+    } else if (q.status < 200 || q.status > 299 || !shared(a, o.resp_headers, lost)) {
+        why = "The other site does not let it ask (CORS).";
+    } else if (strcmp(method, "GET") && strcmp(method, "HEAD") && strcmp(method, "POST") &&
+               !has_word(o.resp_headers, "Access-Control-Allow-Methods", method, strlen(method), &all) && (!all || with)) {
+        why = "The other site does not allow this method (CORS).";
+    }
+    for (const char *p = names; !why && *p; p += p[strcspn(p, ",")] ? strcspn(p, ",") + 1 : strlen(p)) {
+        size_t w = strcspn(p, ",");
+        all = false;
+        if (!has_word(o.resp_headers, "Access-Control-Allow-Headers", p, w, &all) && (!all || with || (w == 13 && !strncmp(p, "authorization", 13))))
+            why = "The other site does not allow these headers (CORS).";
+    }
+    if (why) {
+        snprintf(err, errn, "%s", why);
+        rc = rc ? rc : -CZ_EPERM;
+    }
+    cz_free(o.resp_headers);
+    cz_free(t.p);
+    return rc;
+}
+
+/* Does a request to `url` have to do with cookies at all?  Of what a page loads, the site of the page shown decides: no
+ * other site gets or sets any, whatever SameSite says.  For pages, web_cookie_rights() does. */
+static bool with_cookies(const ask_t *a, const char *url, bool cors)
+{
+    return a->mode == ASK_PAGE ||
+           (a->from && !(a->flags & WEB_DATA_OMIT) && (!cors || (a->flags & WEB_DATA_INCLUDE)) && web_same_owner(a->from, url));
+}
+
+/* The header lines for one hop. */
+static char *lines_for(const ask_t *a, const char *url, const char *method, bool body, bool cors, bool lost, bool no_auth, bool cookies)
+{
+    static const char *const of_body[] = { "content-type", "content-encoding", "content-language", "content-location", NULL };
+    text_t t = { 0 };
+    header_t h;
+    for (const char *p = a->headers; next_header(&p, &h);)
+        if ((body || !a->body || !listed(of_body, h.name, h.n)) && !(no_auth && named(&h, "authorization")))
+            add(&t, "%.*s\r\n", (int)h.line, h.name);
+    if (cors || (strcmp(method, "GET") && strcmp(method, "HEAD"))) {
+        /* a site behind https is not told to one without */
+        bool down = a->mode != ASK_CORS && a->from && starts(a->from, "https:") && !starts(url, "https:");
+        int n;
+        const char *who = origin_text(a, lost || down || (a->mode != ASK_CORS && a->policy == 'n'), &n);
+        add(&t, "Origin: %.*s\r\n", n, who);
+    }
+    char ref[WEB_URL_MAX];
+    web_referrer(a->from, url, a->policy, ref, sizeof ref);
+    if (*ref)
+        add(&t, "Referer: %s\r\n", ref);
+    char *line = cookies ? web_cookies_for(url, a->from, method) : NULL;
+    if (line)
+        add(&t, "Cookie: %s\r\n", line);
+    cz_free(line);
+    if (t.bad)
+        cz_free(t.p);
+    return t.bad ? NULL : t.p ? t.p : cz_calloc(1, 1);
+}
+
+/* Fills r and the end of *a.  r->url: where it begins, and in the end where it came from.  Every hop gets the cookies, Referer and
+ * Origin of its own address, and is checked like the first one. */
+static int request(ask_t *a, web_res_t *r, char *err, size_t errn)
+{
+    char method[8], *next = cz_malloc(WEB_URL_MAX), *lines = NULL;
+    bool body = a->body != NULL, lost = false, no_auth = false;
+    sink_t s = { .r = r, .max = a->max, .cancel = a->cancel };
+    int rc = next ? 0 : -CZ_ENOMEM;
+    snprintf(method, sizeof method, "%s", a->method ? a->method : "GET");
+    err[0] = 0;
+    for (int hop = 0; !rc; hop++) {
+        if (a->mode != ASK_PAGE && a->from && starts(a->from, "https:") && !starts(r->url, "https:")) {
+            snprintf(err, errn, "This address cannot be opened here.");
+            rc = -CZ_EPERM;
+            break;
+        }
+        if (a->mode == ASK_CORS && !web_same_origin(a->from, r->url)) {
+            a->cors = true;
+            if (a->flags & WEB_DATA_SAME_ORIGIN) {
+                snprintf(err, errn, "It is of another site.");
+                rc = -CZ_EPERM;
+                break;
+            }
+        }
+        if (a->cors) {
+            text_t names = { 0 };
+            if (!special_headers(a->headers, no_auth, &names))
+                rc = -CZ_ENOMEM;
+            else if (names.n || (strcmp(method, "GET") && strcmp(method, "HEAD") && strcmp(method, "POST")))
+                rc = preflight(a, r->url, method, names.n ? names.p : "", lost, err, errn);
+            cz_free(names.p);
+            if (rc)
+                break;
+        }
+        bool cookies = with_cookies(a, r->url, a->cors);
+        cz_free(lines);
+        lines = lines_for(a, r->url, method, body, a->cors, lost, no_auth, cookies);
+        if (!lines) {
+            rc = -CZ_ENOMEM;
+            break;
+        }
+        cz_http_req_t q = { .timeout_ms = 12000, .on_data = on_data, .on_progress = on_progress, .arg = &s, .headers = lines };
+        cz_http_opts_t o = { .opts = a->opts | CZ_HTTP_COMPRESSED | CZ_HTTP_HEADERS | CZ_HTTP_STEP, .method = method, .max_body = a->max,
+                             .body = body ? a->body : NULL, .body_len = body ? a->len : 0, .body_type = "" };
+        i64 got = *a->cancel ? -CZ_ECANCELED : cz_http_request(r->url, &q, &o);
+        rc = got < 0 ? (int)got : 0;
+        if (rc && rc != -CZ_ECANCELED && rc != -CZ_ENOSPC)
+            snprintf(err, errn, "%s", cz_http_last_error());
+        r->status = q.status;
+        cz_free(a->head);
+        a->head = o.resp_headers;
+        if (cookies && a->head)
+            web_cookies_from(r->url, a->head, a->from, method);
+        if (rc)
+            break;
+        if (a->cors && !shared(a, a->head, lost)) {
+            snprintf(err, errn, "The other site does not share it (CORS).");
+            rc = -CZ_EPERM;
+            break;
+        }
+        header_t h, to = { 0 };
+        for (const char *p = a->head; next_header(&p, &h);)
+            if (named(&h, "Location"))
+                to = h;
+        int st = q.status;
+        if (!to.nvalue || !(st == 301 || st == 302 || st == 303 || st == 307 || st == 308)) {
+            snprintf(a->type, sizeof a->type, "%s", q.content_type);
+            break;
+        }
+        if (a->flags & WEB_DATA_MANUAL) {
+            a->stopped = true;
+            break;
+        }
+        if (a->flags & WEB_DATA_NO_REDIRECT) {
+            snprintf(err, errn, "It leads elsewhere.");
+            rc = -CZ_EPERM;
+            break;
+        }
+        char *where = strndup(to.value, to.nvalue);
+        if (hop == HOPS) {
+            snprintf(err, errn, "too many redirects");
+            rc = -CZ_EPROTO;
+        } else if (!where) {
+            rc = -CZ_ENOMEM;
+        } else if (*where == '?') {      /* cz_http_resolve would take the file's name away */
+            size_t l = strcspn(r->url, "?");
+            rc = l + to.nvalue < WEB_URL_MAX ? 0 : -CZ_EPROTO;
+            if (!rc)
+                snprintf(next, WEB_URL_MAX, "%.*s%s", (int)l, r->url, where);
+        } else {
+            rc = cz_http_resolve(r->url, where, next, WEB_URL_MAX);
+        }
+        cz_free(where);
+        if (rc) {
+            if (!err[0])
+                snprintf(err, errn, "bad redirect");
+            break;
+        }
+        web_url_tidy(next);
+        bool away = !web_same_origin(r->url, next);
+        lost |= away && a->from && !web_same_origin(a->from, r->url);
+        no_auth |= away;
+        if ((st == 303 && strcmp(method, "GET") && strcmp(method, "HEAD")) || (st <= 302 && !strcmp(method, "POST"))) {
+            snprintf(method, sizeof method, "GET");
+            body = false;
+            a->as_get = true;
+        }
+        snprintf(r->url, sizeof r->url, "%s", next);
+    }
+    if (!rc && *a->cancel)
+        rc = -CZ_ECANCELED;
+    if (rc && !err[0])
+        snprintf(err, errn, "%s", rc == -CZ_ECANCELED ? "Stopped." : rc == -CZ_ENOSPC ? "The answer is too large." : strerror(-rc));
+    cz_free(lines);
+    cz_free(next);
+    return rc;
+}
+
+web_nav_t web_nav;
 
 int web_fetch(const char *url, int kind, const char *from, const volatile bool *cancel, web_res_t *r,
               char *err, size_t errn)
@@ -241,46 +596,39 @@ int web_fetch(const char *url, int kind, const char *from, const volatile bool *
             snprintf(type, sizeof type, "%s", ext_type(path));
     } else {
         /* what a script can look into: the other site has to agree, and it has to be what it is taken for */
-        bool cors = from && (kind == WEB_LOAD_MODULE || kind == WEB_LOAD_JSON);
-        char ask[300];
-        snprintf(ask, sizeof ask, "Accept: */*\r\n");
-        if (cors && !same_origin(from, url))
-            snprintf(ask, sizeof ask, "Accept: */*\r\nOrigin: %.*s\r\n", starts(from, "http") ? (int)CZ_MIN(origin(from), 260) : 4,
-                     starts(from, "http") ? from : "null");
-        sink_t s = { .r = r, .max = max_of[kind], .cancel = cancel };
-        cz_http_req_t q = { .timeout_ms = 12000, .on_data = on_data, .on_progress = on_progress, .arg = &s,
-                            .headers = kind == WEB_LOAD_PAGE ? "Accept: text/html,application/xhtml+xml,text/plain;q=0.8,image/*;q=0.5\r\n"
-                                     : kind == WEB_LOAD_SHEET ? "Accept: text/css\r\n"
-                                     : kind >= WEB_LOAD_SCRIPT ? ask
-                                     : "Accept: image/png,image/jpeg,image/webp,image/gif\r\n" };
-        cz_http_opts_t o = { .opts = CZ_HTTP_COMPRESSED | (cors ? CZ_HTTP_HEADERS : 0) | (kind == WEB_LOAD_PAGE ? CZ_HTTP_ERROR_BODY : 0), .max_body = max_of[kind] };
-        i64 n = *cancel ? -CZ_ECANCELED : cz_http_request(r->url, &q, &o);
-        rc = n < 0 ? (int)n : 0;
-        r->status = q.status;
+        bool cors = from && (kind == WEB_LOAD_MODULE || kind == WEB_LOAD_JSON), page = kind == WEB_LOAD_PAGE;
+        char *asks = strdup(page ? web_nav.from ? web_nav.from : "" : from ? from : "");       /* the page's address may change meanwhile */
+        text_t t = { 0 };
+        add(&t, "%s", page ? "Accept: text/html,application/xhtml+xml,text/plain;q=0.8,image/*;q=0.5\r\n"
+                    : kind == WEB_LOAD_SHEET ? "Accept: text/css\r\n"
+                    : kind >= WEB_LOAD_SCRIPT ? "Accept: */*\r\n"
+                    : "Accept: image/png,image/jpeg,image/webp,image/gif\r\n");
+        ask_t a = { .mode = page ? ASK_PAGE : cors ? ASK_CORS : ASK_ANY, .from = asks && *asks ? asks : NULL,
+                    .opts = page ? CZ_HTTP_ERROR_BODY : 0, .max = max_of[kind], .cancel = cancel };
+        if (page && web_nav.method) {
+            a.method = web_nav.method;
+            a.body = web_nav.body;
+            a.len = web_nav.len;
+            if (web_nav.type)
+                add(&t, "Content-Type: %.*s\r\n", (int)strcspn(web_nav.type, "\r\n"), web_nav.type);
+        }
+        a.headers = t.p;
+        web_url_tidy(r->url);
+        rc = !asks || t.bad ? -CZ_ENOMEM : request(&a, r, err, errn);
+        r->posted = page && web_nav.method && !a.as_get;
         if (cors && !rc) {
             bool json = kind == WEB_LOAD_JSON;
-            if ((!same_origin(from, url) || !same_origin(from, q.final_url)) && !shared_with(from, o.resp_headers)) {
-                snprintf(err, errn, "The other site does not share it (CORS).");
-                rc = -CZ_EPERM;
-            } else if (!strcasestr(q.content_type, json ? "json" : "javascript") && (json || !strcasestr(q.content_type, "ecmascript"))) {
-                snprintf(err, errn, "It is sent as %.40s.", q.content_type[0] ? q.content_type : "nothing known");
+            if (!strcasestr(a.type, json ? "json" : "javascript") && (json || !strcasestr(a.type, "ecmascript"))) {
+                snprintf(err, errn, "It is sent as %.40s.", a.type[0] ? a.type : "nothing known");
                 rc = -CZ_EPROTO;
             }
         }
-        cz_free(o.resp_headers);
-        if (rc == -CZ_ECANCELED || *cancel)
-            snprintf(err, errn, "Stopped.");
-        else if (rc == -CZ_ENOSPC)
+        if (rc == -CZ_ENOSPC)
             snprintf(err, errn, "The page is too large.");
-        else if (rc < 0 && !err[0])
-            snprintf(err, errn, "%s", cz_http_last_error());
-        if (*cancel && !rc)
-            rc = -CZ_ECANCELED;
-        /* final_url is cut at 255 characters: then relative links go by what was asked for */
-        if (q.final_url[0] && strlen(q.final_url) < sizeof q.final_url - 1)
-            snprintf(r->url, sizeof r->url, "%s", q.final_url);
-        r->url[strcspn(r->url, "#")] = 0;
-        snprintf(type, sizeof type, "%s", q.content_type);
+        cz_free(a.head);
+        cz_free(asks);
+        cz_free(t.p);
+        snprintf(type, sizeof type, "%s", a.type);
         const char *cs = strcasestr(type, "charset=");
         if (cs) {
             cs += 8 + (cs[8] == '"');
@@ -304,18 +652,9 @@ int web_fetch(const char *url, int kind, const char *from, const volatile bool *
 }
 
 /* ---- fetch() ---- */
-static bool listed(const char *const *list, const char *name, size_t n)
+/* May a page send these?  *special: some that not every site gets from every page. */
+static bool may_send(const char *h, bool *special)
 {
-    for (; *list; list++)
-        if (strlen(*list) == n && !strncasecmp(*list, name, n))
-            return true;
-    return false;
-}
-
-/* May a page send these?  *own: some that only its own site gets (another one had to be asked first). */
-static bool may_send(const char *h, bool *own)
-{
-    static const char *const free_ones[] = { "accept", "accept-language", "content-language", NULL };
     static const char *const never[] = {
         "accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method", "connection",
         "content-length", "cookie", "cookie2", "date", "dnt", "expect", "host", "keep-alive", "origin", "referer", "set-cookie",
@@ -328,113 +667,80 @@ static bool may_send(const char *h, bool *own)
             if ((u8)h[i] < 0x20 || (u8)h[i] == 0x7f || (i < n && !strchr("!#$%&'*+-.^_`|~", h[i]) && !((h[i] | 32) >= 'a' && (h[i] | 32) <= 'z') &&
                                                         !(h[i] >= '0' && h[i] <= '9')))
                 return false;
-        *own |= !listed(free_ones, h, n) || l - n > 130;
+        header_t one;
+        const char *p = h;
+        *special |= !next_header(&p, &one) || !plain_header(&one);
         h += l + 2;
     }
     return true;
 }
 
-/* Is `name` one of the comma-separated names in a header line of the answer? */
-static bool exposed(const char *headers, const char *name, size_t n)
+int web_fetch_data(const web_ask_t *w, const char *from, const volatile bool *cancel, web_res_t *r, char **answer,
+                   char *err, size_t errn)
 {
-    static const char expose[] = "Access-Control-Expose-Headers:";
-    for (const char *l = headers; l && *l; l = strchr(l, '\n'), l += l != NULL) {
-        if (strncasecmp(l, expose, sizeof expose - 1))
-            continue;
-        for (l += sizeof expose - 1; *l && *l != '\r' && *l != '\n';) {
-            l += strspn(l, " \t,");
-            size_t w = strcspn(l, " \t,\r\n");
-            if ((w == n && !strncasecmp(l, name, n)) || (w == 1 && *l == '*'))
-                return true;
-            l += w;
-        }
-    }
-    return false;
-}
-
-int web_fetch_data(const char *url, const char *headers, int flags, const char *from, const volatile bool *cancel,
-                   web_res_t *r, char **answer, char *err, size_t errn)
-{
+    static const char *const methods[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", NULL };
     static const char *const shown[] = { "cache-control", "content-language", "content-length", "content-type", "expires",
                                          "last-modified", "pragma", NULL };
     static const char *const hidden[] = { "set-cookie", "set-cookie2", "content-encoding", "transfer-encoding", NULL };
-    enum { MAX = 4 << 20 };
     memset(r, 0, sizeof *r);
     *answer = NULL;
-    bool http = starts(url, "http://") || starts(url, "https://"), same = same_origin(from, url), own = false;
-    if (!http || (starts(from, "https:") && !starts(url, "https:"))) {
+    bool special = false, opaque = w->flags & WEB_DATA_OPAQUE, known = false;
+    for (int i = 0; methods[i]; i++)
+        known |= !strcmp(methods[i], w->method) && (!opaque || i < 3);
+    if (!starts(w->url, "http://") && !starts(w->url, "https://")) {
         snprintf(err, errn, "This address cannot be opened here.");
         return -CZ_EPERM;
     }
-    if (!may_send(headers, &own) || (own && !same)) {
+    if (!known || w->len > WEB_BODY_MAX || (w->body && (!strcmp(w->method, "GET") || !strcmp(w->method, "HEAD")))) {
+        snprintf(err, errn, "This method or body cannot be sent.");
+        return -CZ_EPERM;
+    }
+    if (!may_send(w->headers, &special) || (opaque && special)) {
         snprintf(err, errn, "These headers cannot be sent there.");
         return -CZ_EPERM;
     }
-    if (!same && (flags & WEB_DATA_SAME_ORIGIN)) {
-        snprintf(err, errn, "It is of another site.");
-        return -CZ_EPERM;
-    }
-    snprintf(r->url, sizeof r->url, "%s", url);
-    r->url[strcspn(r->url, "#")] = 0;
-    size_t n = strlen(headers) + 320;
-    char *ask = cz_malloc(n);
-    if (!ask)
-        return -CZ_ENOMEM;
-    bool site = starts(from, "http"), accept = !strncasecmp(headers, "accept:", 7) || strcasestr(headers, "\naccept:");
-    snprintf(ask, n, "%s%s", accept ? "" : "Accept: */*\r\n", headers);
-    if (!same)
-        snprintf(ask + strlen(ask), n - strlen(ask), "Origin: %.*s\r\n", site ? (int)CZ_MIN(origin(from), 260) : 4, site ? from : "null");
-    sink_t s = { .r = r, .max = MAX, .cancel = cancel };
-    cz_http_req_t q = { .timeout_ms = 12000, .on_data = on_data, .on_progress = on_progress, .arg = &s, .headers = ask };
-    /* headers of the page's own do not follow to wherever the site leads */
-    bool stay = own || (flags & WEB_DATA_NO_REDIRECT);
-    cz_http_opts_t o = { .opts = CZ_HTTP_COMPRESSED | CZ_HTTP_HEADERS | CZ_HTTP_ERROR_BODY | (stay ? CZ_HTTP_NO_REDIRECT : 0),
-                         .method = flags & WEB_DATA_HEAD ? "HEAD" : NULL, .max_body = MAX };
-    err[0] = 0;
-    i64 got = *cancel ? -CZ_ECANCELED : cz_http_request(r->url, &q, &o);
-    int rc = got < 0 ? (int)got : *cancel ? -CZ_ECANCELED : 0;
-    r->status = q.status;
-    bool there = same && (!q.final_url[0] || same_origin(from, q.final_url));
-    if (rc) {
-        snprintf(err, errn, "%s", rc == -CZ_ECANCELED ? "Stopped." : rc == -CZ_ENOSPC ? "The answer is too large." : cz_http_last_error());
-    } else if (stay && q.status >= 300 && q.status < 400 && q.status != 304) {
-        snprintf(err, errn, "It leads elsewhere.");
-        rc = -CZ_EPERM;
-    } else if (!there && ((flags & WEB_DATA_SAME_ORIGIN) || !shared_with(from, o.resp_headers))) {
-        snprintf(err, errn, "The other site does not share it (CORS).");
-        rc = -CZ_EPERM;
-    }
-    if (q.final_url[0] && strlen(q.final_url) < sizeof q.final_url - 1)
-        snprintf(r->url, sizeof r->url, "%s", q.final_url);
-    r->url[strcspn(r->url, "#")] = 0;
-    const char *h = o.resp_headers ? o.resp_headers : "";
-    size_t cap = strlen(h) + strlen(r->url) + 40;
+    snprintf(r->url, sizeof r->url, "%s", w->url);
+    web_url_tidy(r->url);
+    bool accept = !strncasecmp(w->headers, "accept:", 7) || strcasestr(w->headers, "\naccept:");
+    char *page = strdup(from);
+    text_t t = { 0 };
+    add(&t, "%s%s", accept ? "" : "Accept: */*\r\n", w->headers);
+    ask_t a = { .mode = opaque ? ASK_ANY : ASK_CORS, .flags = w->flags, .from = page, .method = w->method, .headers = t.p, .body = w->body, .len = w->len,
+                .policy = w->policy, .opts = CZ_HTTP_ERROR_BODY, .max = 4 << 20, .cancel = cancel };
+    int rc = !page || t.bad ? -CZ_ENOMEM : request(&a, r, err, errn);
+    const char *h = a.head ? a.head : "";
+    size_t cap = strlen(h) + strlen(r->url) + 40, at;
     char *out = rc ? NULL : cz_malloc(cap);
-    if (out) {
-        size_t at = (size_t)snprintf(out, cap, "%d\n%s\n%s\n", r->status, r->url, there ? "basic" : "cors");
-        for (size_t l; *h; h += l + (h[l] == '\n')) {
-            l = strcspn(h, "\n");
-            size_t name = strcspn(h, ":\n");
-            if (h[name] != ':' || listed(hidden, h, name) || (!there && !listed(shown, h, name) && !exposed(o.resp_headers, h, name)))
+    if (out && (opaque || a.stopped)) {          /* only that there was an answer */
+        snprintf(out, cap, "0\n\n%s\n", a.stopped ? "opaqueredirect" : "opaque");
+        cz_free(r->data);
+        r->data = NULL;
+        r->len = 0;
+    } else if (out) {
+        at = (size_t)snprintf(out, cap, "%d\n%s\n%s\n", r->status, r->url, a.cors ? "cors" : "basic");
+        for (header_t one; next_header(&h, &one);) {
+            bool all = false;
+            if (listed(hidden, one.name, one.n) ||
+                (a.cors && !listed(shown, one.name, one.n) && !has_word(a.head, "Access-Control-Expose-Headers", one.name, one.n, &all) &&
+                 (!all || (w->flags & WEB_DATA_INCLUDE))))
                 continue;
-            size_t w = l && h[l - 1] == '\r' ? l - 1 : l;
-            memcpy(out + at, h, w);
-            at += w;
+            memcpy(out + at, one.name, one.line);
+            at += one.line;
             out[at++] = '\n';
         }
         out[at] = 0;
     } else if (!rc) {
         rc = -CZ_ENOMEM;
+        snprintf(err, errn, "%s", strerror(CZ_ENOMEM));
     }
     *answer = out;
-    cz_free(o.resp_headers);
-    cz_free(ask);
+    cz_free(a.head);
+    cz_free(t.p);
+    cz_free(page);
     if (rc) {
         cz_free(r->data);
         r->data = NULL;
         r->len = 0;
-        if (!err[0])
-            snprintf(err, errn, "%s", strerror(-rc));
     }
     return rc;
 }

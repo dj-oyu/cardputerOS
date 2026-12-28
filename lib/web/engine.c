@@ -119,6 +119,7 @@ i32 czweb_next(u32 *arg, size_t n)
             snprintf(E.charset, sizeof E.charset, "%s", E.res.charset);
             E.v.status = E.res.status;
             E.v.picture = E.res.picture;
+            E.v.posted = E.res.posted;
             E.v.title[0] = 0;
             E.sub = 0;
             E.v.loaded = true;
@@ -203,7 +204,7 @@ static bool grow(void **p, size_t need, size_t *cap, size_t each)
     return true;
 }
 
-i32 czweb_link(u32 id, i32 x, i32 y, i32 w, i32 h, const u8 *url, size_t n)
+i32 czweb_link(u32 id, u32 info, i32 x, i32 y, i32 w, i32 h, const u8 *url, size_t n)
 {
     web_view_t *v = &E.v;
     size_t cap = (size_t)v->clinks;
@@ -221,7 +222,7 @@ i32 czweb_link(u32 id, i32 x, i32 y, i32 w, i32 h, const u8 *url, size_t n)
         v->strings[at + n] = 0;
         v->nstrings += n + 1;
     }
-    v->links[v->nlinks++] = (web_link_t){ id, at, x, y, w, h };
+    v->links[v->nlinks++] = (web_link_t){ id, at, x, y, w, h, info };
     return 0;
 }
 
@@ -300,14 +301,15 @@ u8 *web_engine_script(const char *url, int kind, const volatile bool *cancel, si
     return data;
 }
 
-int web_engine_data(const char *url, const char *headers, int flags, const volatile bool *cancel, web_res_t *r,
-                    char **answer, char *err, size_t errn)
+void web_engine_rename(const char *url) { snprintf(E.v.url, sizeof E.v.url, "%.*s", (int)strcspn(url, "#"), url); }
+
+int web_engine_data(const web_ask_t *q, const volatile bool *cancel, web_res_t *r, char **answer, char *err, size_t errn)
 {
     if (E.sub >= MAX_SUB) {
         snprintf(err, errn, "The page has loaded too much.");
         return -CZ_ENOSPC;
     }
-    int rc = web_fetch_data(url, headers, flags, E.v.url, cancel, r, answer, err, errn);
+    int rc = web_fetch_data(q, E.v.url, cancel, r, answer, err, errn);
     E.sub += r->len;
     return rc;
 }

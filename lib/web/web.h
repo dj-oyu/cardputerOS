@@ -19,17 +19,26 @@ typedef struct {
     char   charset[32];
     char   url[WEB_URL_MAX];     /* after redirects */
     bool   picture;              /* the page is only a frame around one */
+    bool   posted;               /* the answer to a form that was sent as POST, no redirect made it a GET */
 } web_res_t;
 /* What `url` holds, as `kind`.  `from`: the page that asks, NULL for the user.  `*cancel` stops
  * it.  0, or -CZ_E* with a text for people in err. */
 int  web_fetch(const char *url, int kind, const char *from, const volatile bool *cancel, web_res_t *r,
                char *err, size_t errn);
+/* Who opens the next page (WEB_LOAD_PAGE), set before WEB_OP_FETCH and empty again after it.  from: the page with
+ * the link, NULL for a person; it decides about SameSite cookies and Referer.  method NULL is GET; with one:
+ * type and body (not copied). */
+typedef struct { const char *from, *method, *type; const void *body; size_t len; } web_nav_t;
+extern web_nav_t web_nav;
 /* fetch() of a page at `from`: any answer (r->data, r->len), if the site lets the page read it.  headers: more of
- * them for the request, "Name: value\r\n" each.  *answer (cz_free it): status, address, "basic" or "cors" in
- * lines, then the headers that the page may see. */
-enum { WEB_DATA_HEAD = 1, WEB_DATA_SAME_ORIGIN = 2, WEB_DATA_NO_REDIRECT = 4 };
-int  web_fetch_data(const char *url, const char *headers, int flags, const char *from, const volatile bool *cancel,
-                    web_res_t *r, char **answer, char *err, size_t errn);
+ * them for the request, "Name: value\r\n" each.  *answer (cz_free it): status, address, "basic", "cors", "opaque" or
+ * "opaqueredirect" in lines, then the headers that the page may see. */
+enum { WEB_DATA_SAME_ORIGIN = 2, WEB_DATA_NO_REDIRECT = 4, WEB_DATA_MANUAL = 8 /* redirects are not followed */,
+       WEB_DATA_OMIT = 16, WEB_DATA_INCLUDE = 32 /* credentials; neither: same-origin */, WEB_DATA_OPAQUE = 64 /* mode no-cors */ };
+#define WEB_BODY_MAX (1u << 20)
+typedef struct { const char *url, *method, *headers; const void *body; size_t len; int flags; char policy; /* web_referrer() */ } web_ask_t;
+int  web_fetch_data(const web_ask_t *q, const char *from, const volatile bool *cancel, web_res_t *r, char **answer,
+                    char *err, size_t errn);
 /* What someone typed, as an address. */
 void web_url_of_text(const char *text, char *url, size_t n);
 /* May a page at `from` lead to or use `url`? */
@@ -45,12 +54,13 @@ u8 *web_font(int which, size_t *len);
 /* ---- engine.c ---- */
 enum { WEB_OP_QUIT = 0, WEB_OP_OPEN, WEB_OP_DRAW, WEB_OP_IMAGES, WEB_OP_FIND, WEB_OP_FRESH, WEB_OP_DOM,
        WEB_OP_FETCH /* gets the page for WEB_OP_OPEN; the old one stays */ };
-typedef struct { u32 id, url; i32 x, y, w, h; } web_link_t;   /* url: offset into .strings; "": only scripts know */
+typedef struct { u32 id, url; i32 x, y, w, h; u32 info; } web_link_t;   /* url: offset into .strings; "": only scripts know; info: WEB_FORM_INFO */
 typedef struct {
     int   rc;                    /* of the last command: 0, -CZ_E* (see err; the old page stays unless !loaded) */
     char  err[160];
     bool  loaded;                /* there is a page */
     bool  picture;
+    bool  posted;                /* as in web_res_t */
     int   status;
     char  url[WEB_URL_MAX];      /* of the page, without a fragment */
     char  title[96];
@@ -75,16 +85,27 @@ void web_engine_yield(void);              /* posix.c: let others run in a long c
 int  web_engine_dom(u32 op, u32 a, u32 b, u32 c, const char *s, size_t sn, const char *t, size_t tn,
                     const char **text, size_t *n);
 #define WEB_DOM_LOST (-100)
-enum { WEB_DOM_GET = 2, WEB_DOM_QUERY = 11, WEB_DOM_RESOLVE = 23, WEB_DOM_PAINT = 24, WEB_DOM_PUT = 28, WEB_DOM_PICTURE = 29, WEB_DOM_LAST = 31 };
-#define WEB_DOM_CHANGES ((1u << 3) | (1u << 4) | (1u << 7) | (1u << 9) | (1u << 10) | (1u << 20) | (1u << WEB_DOM_PICTURE))
+enum { WEB_DOM_GET = 2, WEB_DOM_QUERY = 11, WEB_DOM_AT = 21, WEB_DOM_RESOLVE = 23, WEB_DOM_PAINT = 24, WEB_DOM_PUT = 28, WEB_DOM_PICTURE = 29,
+       /* blood/forms.blood */
+       WEB_FORM_INFO = 32, WEB_FORM_VALUE, WEB_FORM_PUT, WEB_FORM_CHECK, WEB_FORM_PICK, WEB_FORM_OPTIONS, WEB_FORM_FOCUS, WEB_FORM_STATE,
+       WEB_FORM_SELECT, WEB_FORM_SELECTED, WEB_FORM_EDIT, WEB_FORM_POINT, WEB_FORM_RELATED, WEB_FORM_ELEMENTS, WEB_FORM_DATA, WEB_FORM_VALID,
+       WEB_DOM_LAST = WEB_FORM_VALID };
+#define WEB_DOM_CHANGES ((1u << 3) | (1u << 4) | (1u << 7) | (1u << 9) | (1u << 10) | (1u << 20) | (1u << WEB_DOM_PICTURE) | \
+                         (1ull << WEB_FORM_CHECK) | (1ull << WEB_FORM_PICK))
+/* The same elements in the same places (after WEB_FORM_FOCUS unless it says 2). */
+#define WEB_DOM_PAINTS  ((1ull << WEB_FORM_PUT) | (1ull << WEB_FORM_FOCUS) | (1ull << WEB_FORM_SELECT) | (1ull << WEB_FORM_EDIT) | (1ull << WEB_FORM_POINT))
 #define WEB_DOM_TEXTS   ((1u << 0) | (1u << 2) | (1u << 5) | (1u << 6) | (1u << 11) | (1u << 14) | (1u << 18) | (1u << 19) | (1u << 23) | \
-                         (1u << 25) | (1u << 27) | (1u << WEB_DOM_PICTURE) | (1u << 30) | (1u << 31))
+                         (1u << 25) | (1u << 27) | (1u << WEB_DOM_PICTURE) | (1u << 30) | (1u << 31) | \
+                         (1ull << WEB_FORM_VALUE) | (1ull << WEB_FORM_OPTIONS) | (1ull << WEB_FORM_SELECTED) | (1ull << WEB_FORM_ELEMENTS) | \
+                         (1ull << WEB_FORM_DATA) | (1ull << WEB_FORM_VALID))
+/* The same, for apis.js: blood/apis.blood; the last two are js.c's own. */
+enum { WEB_API_CSS = 160, WEB_API_MEDIA, WEB_API_TEXT_AT, WEB_API_DOCTYPE, WEB_API_PARSE, WEB_API_BOX, WEB_API_EDITS, WEB_API_WATCH };
 const char *web_engine_url(void);
 /* The text of a script; cz_free it.  NULL: none.  from (WEB_URL_MAX): its address after redirects. */
 u8  *web_engine_script(const char *url, int kind, const volatile bool *cancel, size_t *n, char *from);
 /* web_fetch_data for the page shown. */
-int  web_engine_data(const char *url, const char *headers, int flags, const volatile bool *cancel, web_res_t *r,
-                     char **answer, char *err, size_t errn);
+int  web_engine_data(const web_ask_t *q, const volatile bool *cancel, web_res_t *r, char **answer, char *err, size_t errn);
+void web_engine_rename(const char *url);  /* the page shown has another address now, of the same origin */
 /* posix.c */
 bool web_engine_reset(void);              /* the library as new, its memory freed; false: out of memory */
 size_t web_engine_mapped(void);           /* bytes the renderer holds */
@@ -93,14 +114,54 @@ u32  web_engine_longest_us(void);         /* the longest it kept the CPU since t
 void web_engine_ran(void);                /* the thread starts to compute */
 
 /* ---- gl.c: getContext("webgl") of the page's canvases, on the scripts' thread ---- */
-typedef struct { const char *text; size_t len; double number; i32 kind; } web_reply_t;    /* as in page.rs */
+typedef struct web_reply { const char *text; size_t len; double number; i32 kind; } web_reply_t;    /* as in page.rs */
 enum { WEB_NUMBER = 0, WEB_TEXT, WEB_NOTHING };
 enum { WEB_GL_NEW = 113, WEB_GL_RUN, WEB_GL_DATA, WEB_GL_ASK, WEB_GL_READ, WEB_GL_SHOW };     /* as in webgl.js and page.rs */
 void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
 void web_gl_shown(void);         /* the app takes the picture: the next frame starts empty */
 void web_gl_end(void);           /* the page goes: all contexts too */
 
+/* ---- state.c: cookies, the pages visited, what pages store ---- */
+struct web_reply;
+struct cz_tty;
+int  web_state_shell(struct cz_tty *tty, int argc, char **argv);      /* web cookies, web forget [SITE] */
+void web_state_open(void);       /* the app starts */
+void web_state_close(void);      /* it ends: to the card */
+void web_state_tick(void);       /* after an event: to the card, if the last time was a minute ago */
+/* The Cookie header's value for a request (cz_free it), NULL for none; and the Set-Cookie lines of an answer.
+ * from: the page that asks, for a form the one it is on; NULL: a person */
+char *web_cookies_for(const char *url, const char *from, const char *method);
+void web_cookies_from(const char *url, const char *headers, const char *from, const char *method);
+/* The pages visited.  Entries with the same `doc` are one loaded page (pushState, fragments). */
+#define WEB_VISITS 32
+typedef struct {
+    char *url, *state, *from;
+    int top;
+    u32 doc, id;
+    bool manual;
+    bool posted;                 /* the answer to a form */
+    char *request;               /* to send it again, as web_app_send() gets it; NULL: too large */
+    size_t n;
+} web_visit_t;
+enum { WEB_ADD = 0, WEB_REPLACE, WEB_RELOAD };
+web_visit_t *web_visit(int delta);           /* 0: the one shown; NULL: none there */
+/* After the one shown, or in its place; state is taken over (cz_malloc'd). */
+bool web_visit_add(const char *url, const char *from, char *state, bool same_doc, bool replace);
+bool web_visit_go(u32 id);                   /* false: it is gone */
+bool web_visit_move(const char *url);        /* the one shown has another address */
+void web_visit_posted(const char *request, size_t n);      /* the one shown answers this form (copied); NULL: none */
+/* What scripts want of it, once each: how the next address is opened, history.go(n), a fragment to scroll to. */
+int  web_want_how(void);
+int  web_want_travel(void);
+bool web_want_place(void);
+void web_travelled(const char *old);         /* the page shown went from there to web_visit(0) without loading */
+enum { WEB_STATE = 140, WEB_STATE_FETCH = 140, WEB_STATE_BODY, WEB_STATE_LAST = 159 };      /* as in state.js and page.rs */
+void web_state_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, struct web_reply *out);
+void *web_state_body(size_t *n);             /* that of the next request (cz_free it), NULL: none */
+
 /* ---- js.c: the scripts of the page shown ---- */
+void web_js_travelled(void);     /* popstate is due */
+void web_js_scrolled(int top);   /* by the app, for the page */
 /* What page.rs calls; gl.c puts its pictures on the page this way. */
 void web_js_host(i32 op, const i32 *a, const char *s, size_t sn, const char *t, size_t tn, web_reply_t *out);
 int  web_js_poll(void);          /* yields if it is time; 1: stop */
@@ -119,5 +180,38 @@ void web_js_start(void);         /* after WEB_OP_OPEN */
 void web_js_stop(void);          /* before the page goes; no command may be running */
 bool web_js_running(void);
 bool web_js_click(web_click_t e);
+/* Kinds 3 to 6 of what page.js is told (1: a click, 2: an error).  False: no script runs, or it is too busy. */
+enum { WEB_JS_KEY = 3 /* code, CZ_MOD_* | action << 8, character */, WEB_JS_CHANGED /* a control: by a window of the app */,
+       WEB_JS_TEXT /* from the input method */, WEB_JS_LEAVE /* nothing has the focus any more */ };
+bool web_js_event(int kind, i32 a, i32 b, i32 c);
+bool web_js_text(const char *text);
+int  web_js_wants(void);         /* 1: keys, 2: also when they are released */
+/* What forms.js asks of the app since the last time: a key that the page has no use for; a control that needs a
+ * window (-1: none); a request to send (cz_free it), as WEB_FORM_DATA makes it. */
+bool web_js_key(cz_key_event_t *k);
+int  web_js_asked(void);
+char *web_js_request(size_t *n, bool *secret);
 void web_js_look(web_js_news_t *n, int top);       /* after every event: what they want since the last look */
+void web_js_view(int top, bool loaded);            /* after drawing: scrolled there; or with other pictures */
 bool web_js_rest(void);          /* in a long drawing, on the renderer's thread: yields; true: give up */
+
+/* ---- forms.c: forms and the keyboard; all on the app's thread ---- */
+bool web_form_key(const cz_key_event_t *k);        /* any key; true: the page or its form had a use for it, or will say so */
+void web_form_press(int id, int x, int y);         /* a control, when no script runs; x, y on the page; y -1: by a key */
+void web_form_press_at(int x, int y);              /* where no control is */
+void web_form_look(void);                          /* who has the focus now? */
+void web_form_news(void);                          /* what the scripts want done */
+void web_form_open(void);                          /* a page has come */
+void web_form_leave(void);                         /* takes the focus away */
+void web_form_end(void);
+void web_form_place_ime(void);
+int  web_form_focus(void);                         /* a node, or -1 */
+bool web_form_typing(void);
+bool web_form_is_control(u32 info);
+const char *web_form_hint(u32 info, bool chosen);  /* for the key line; chosen: among the links, without the focus */
+/* web.c, for forms.c */
+void web_app_draw(bool fresh);                     /* fresh: what is where may be different */
+int  web_app_top(void);
+int  web_app_chosen(void);                         /* the node of the link or control chosen, or -1 */
+void web_app_focus(int id, int y, int h, bool other);     /* the focus or its caret has moved */
+void web_app_send(const char *request, size_t n, bool secret);

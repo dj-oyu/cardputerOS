@@ -1,0 +1,82 @@
+<!doctype html><meta charset=utf-8><title>Walkers and nodes</title>
+<div id=r><p id=a>one<i id=b>two</i></p><!--note--><ul id=c><li id=d>three<li id=e><b id=f>four</b></ul></div>
+<svg id=s viewBox="0 0 4 5"></svg>
+<script src="../kit.js"></script>
+<script>
+const $ = s => document.querySelector(s), root = $("#r");
+const names = (w, step) => { const out = []; for (let n; (n = w[step]());) out.push(n.id || n.data); return out.join(" "); };
+kit.run(function tree() {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    kit.is("elements", names(w, "nextNode"), "a b c d e f");
+    kit.is("back", names(w, "previousNode"), "e d c b a r");
+    kit.is("texts", names(document.createTreeWalker(root, NodeFilter.SHOW_TEXT), "nextNode"), "one two three four");
+    kit.is("all", names(document.createTreeWalker(root), "nextNode"), "a one b two note c d three e f four");
+    const skip = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, n => n.id === "c" ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT);
+    kit.is("skip", names(skip, "nextNode"), "a b d e f");
+    const reject = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {acceptNode: n => n.id === "c" ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT});
+    kit.is("reject", names(reject, "nextNode"), "a b");
+    skip.currentNode = $("#a");
+    kit.is("siblings", [skip.nextSibling().id, skip.nextSibling().id, skip.nextSibling(), skip.previousSibling().id, skip.previousSibling().id], ["d", "e", null, "d", "a"]);
+    w.currentNode = root;
+    kit.is("children", [w.firstChild().id, w.firstChild().id, w.firstChild(), w.parentNode().id, w.parentNode()?.id, w.lastChild().id, w.lastChild().id], ["a", "b", null, "a", "r", "c", "e"]);
+    kit.is("properties", [w.root === root, w.whatToShow, w.filter, document.createTreeWalker(root).whatToShow], [true, 1, null, 4294967295]);
+    kit.throws("no root", () => document.createTreeWalker(null), "TypeError");
+    kit.throws("constructor", () => new TreeWalker(), "TypeError");
+    const again = document.createTreeWalker(root, 1, () => { again.nextNode(); return 1; });
+    kit.throws("filter in a filter", () => again.nextNode(), "InvalidStateError");
+    kit.throws("error in a filter", () => document.createTreeWalker(root, 1, () => { throw new RangeError("x"); }).nextNode(), "RangeError");
+}, function iterator() {
+    const i = document.createNodeIterator(root, NodeFilter.SHOW_ELEMENT);
+    kit.is("elements", names(i, "nextNode"), "r a b c d e f");
+    kit.is("back", names(i, "previousNode"), "f e d c b a r");
+    const box = document.createElement("div"); box.innerHTML = "<p id=1></p><p id=2></p><p id=3></p>";
+    const j = document.createNodeIterator(box, NodeFilter.SHOW_ELEMENT);
+    j.nextNode(); j.nextNode(); const two = j.nextNode();
+    two.remove();
+    kit.is("its node goes", [j.referenceNode.id, j.pointerBeforeReferenceNode, j.nextNode().id], ["1", false, "3"]);
+}, function relations() {
+    const p = (a, b) => $(a).compareDocumentPosition($(b));
+    kit.is("compareDocumentPosition", [p("#a", "#a"), p("#a", "#b"), p("#b", "#a"), p("#a", "#f"), p("#f", "#a"), p("#d", "#e")], [0, 20, 10, 4, 2, 4]);
+    kit.is("another tree", $("#a").compareDocumentPosition(document.createElement("p")) & 33, 33);
+    const one = document.createElement("p"), two = document.createElement("p");
+    one.innerHTML = '<b title=x lang=en>a<i></i></b>'; two.innerHTML = '<b lang=en title=x>a<i></i></b>';
+    kit.is("isEqualNode", [one.isEqualNode(two), one.isEqualNode(one.cloneNode(false)), one.isEqualNode(null)], [true, false, false]);
+    two.querySelector("i").append("z"); kit.is("not equal", one.isEqualNode(two), false);
+    kit.is("root", [$("#f").getRootNode() === document, one.firstChild.getRootNode() === one], [true, true]);
+    const h = document.createElement("div"), s = h.attachShadow({mode: "open"}); s.innerHTML = "<p></p>";
+    kit.is("shadow root", [s.firstChild.getRootNode() === s, s.firstChild.getRootNode({composed: true}) === h], [true, true]);
+    kit.is("constants", [Node.TEXT_NODE, root.ELEMENT_NODE, Node.DOCUMENT_POSITION_CONTAINED_BY, document.doctype.nodeType, document.doctype.name], [3, 1, 16, 10, "html"]);
+    kit.is("ownerDocument", [root.ownerDocument === document, document.ownerDocument], [true, null]);
+}, function texts() {
+    const e = document.createElement("p"); e.append("a", "", "b", document.createElement("i"), "", "c", "d");
+    e.normalize();
+    kit.is("normalize", [...e.childNodes].map(n => n.data ?? "-"), ["ab", "-", "cd"]);
+    const t = new Text("hello");
+    t.replaceData(1, 3, "EY"); kit.is("replaceData", [t.data, t.substringData(1, 2), t.length], ["hEYo", "EY", 4]);
+    t.insertData(4, "!"); t.appendData("?"); t.deleteData(0, 1); kit.is("insert, append, delete", t.data, "EYo!?");
+    kit.throws("too far", () => t.insertData(9, "x"), "IndexSizeError");
+    e.firstChild.splitText(1); kit.is("wholeText", [e.childNodes.length, e.firstChild.wholeText], [4, "ab"]);
+}, function places() {
+    const box = document.createElement("div"), e = document.createElement("p"); box.append(e);
+    e.insertAdjacentHTML("beforebegin", "<i>1</i>"); e.insertAdjacentHTML("afterbegin", "<i>2</i>");
+    e.insertAdjacentHTML("beforeend", "<i>3</i>"); e.insertAdjacentText("AfterEnd", "4");
+    kit.is("adjacent", box.innerHTML, "<i>1</i><p><i>2</i><i>3</i></p>4");
+    kit.is("without a parent", document.createElement("p").insertAdjacentElement("afterend", document.createElement("b")), null);
+    kit.throws("html without a parent", () => box.insertAdjacentHTML("afterend", "x"), "NoModificationAllowedError");
+    kit.throws("no place", () => e.insertAdjacentText("inside", "x"), "SyntaxError");
+    kit.throws("no element", () => e.insertAdjacentElement("afterend", "x"), "TypeError");
+    e.replaceWith("x", document.createElement("hr")); kit.is("replaceWith", box.innerHTML, "<i>1</i>x<hr>4");
+    box.querySelector("hr").after("y"); box.querySelector("hr").before("w"); kit.is("before, after", box.textContent, "1xwy4");
+    kit.is("closest", [$("#f").closest("ul").id, $("#f").closest("table"), $("#f").matches("li > b")], ["c", null, true]);
+    kit.throws("bad selector", () => $("#f").closest("(("), "SyntaxError");
+    kit.is("toggleAttribute", [e.toggleAttribute("x"), e.toggleAttribute("x"), e.toggleAttribute("y", true), e.toggleAttribute("y", true), e.hasAttribute("y")], [true, false, true, true, true]);
+}, function attributes() {
+    const s = $("#s"), u = document.createElementNS("http://www.w3.org/2000/svg", "use");
+    kit.is("svg names", [s.getAttribute("viewBox"), s.getAttribute("viewbox"), s.tagName, s.namespaceURI], ["0 0 4 5", null, "svg", "http://www.w3.org/2000/svg"]);
+    u.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", "#x");
+    kit.is("xlink", [u.getAttributeNS("http://www.w3.org/1999/xlink", "href"), u.getAttribute("xlink:href"), u.hasAttributes()], ["#x", "#x", true]);
+    u.removeAttributeNS("http://www.w3.org/1999/xlink", "href"); kit.is("gone", u.hasAttributes(), false);
+    root.setAttribute("DATA-x", "1");
+    kit.is("nodes", [root.attributes.length, root.attributes.getNamedItem("data-x").value, root.getAttributeNode("Data-X").name, root.getAttributeNode("no")], [2, "1", "data-x", null]);
+});
+</script>

@@ -92,6 +92,19 @@ class _Site(http.server.SimpleHTTPRequestHandler):
         elif p == "/echo":
             h = {k: self.headers.get(n) for k, n in (("mine", "X-Mine"), ("cookie", "Cookie"), ("origin", "Origin"), ("referer", "Referer"))}
             self.reply(json.dumps(h).encode(), ctype="application/json")
+        elif p.startswith("/keep"):                 # web.state: sets cookies and storage with ?set, and says what is there
+            sent = sorted(c.split("=")[0] for c in (self.headers.get("Cookie") or "").split("; ") if c)
+            lines = {"Set_Cookie": "k_long=SECRET1; Max-Age=86400; HttpOnly", "set_cookie": "k_short=SECRET2"} if "?set" in p else {}
+            script = """const names = document.cookie.split("; ").filter(c => c).map(c => c.split("=")[0]).sort();
+                console.log("KEEP", JSON.stringify([SENT, names, localStorage.kept ?? null, sessionStorage.kept ?? null, navigator.cookieEnabled]));
+                onpopstate = e => console.log("POP", JSON.stringify([e.state, location.search]));
+                if (location.search === "?set") {
+                    document.cookie = "k_mine=SECRET3; max-age=86400";
+                    localStorage.kept = sessionStorage.kept = "yes";
+                    onload = () => { history.replaceState("a", "", "?a"); history.pushState("b", "", "?b"); console.log("SET"); };
+                }""".replace("SENT", json.dumps(sent))
+            body = f"<!doctype html><title>Keep</title><p>Kept</p><script>{script}</script>".encode()
+            self.reply(body, **lines)
         elif p == "/cookie":
             self.reply(b"x", ctype="text/plain", Set_Cookie="id=1", X_Other="seen")
         elif p == "/exposed":
@@ -212,8 +225,7 @@ def web_browse(ctx):
         b.key("RIGHT"), b.key("RIGHT")
         m = b.key("ENTER", PAGE)
         check(len(b.srv.seen) == n and int(m.group(3)) > 300, f"a fragment of the same page asks the server: {b.srv.seen[n:]}")
-        b.key("ESC", PAGE)
-        m = b.key("ESC", PAGE)
+        m = b.key("ESC", PAGE)             # the link led to where the page already was: no entry of its own
         check(int(m.group(2)) == 7, f"back: {m.group(0)}")
         tall = b.key("i", PAGE)
         check(int(tall.group(1)) > int(m.group(1)) and "/square.png" in b.srv.seen, f"pictures: {tall.group(0)}")
@@ -385,7 +397,7 @@ def web_scripts(ctx):
 
 @test("fetch", "web")
 def web_fetch(ctx):
-    """fetch() and XMLHttpRequest (tests/host/web/site/js/fetch.js checks itself): answers, refusals, the rules of CORS, no cookies."""
+    """fetch() and XMLHttpRequest (tests/host/web/site/js/fetch.js checks itself): answers, refusals, the rules of CORS, a cookie."""
     _scripts(ctx)
     other, base = _serve()
     try:
@@ -401,6 +413,53 @@ def web_fetch(ctx):
             return f"{m.group(1)} checks inside the page"
     finally:
         other.shutdown()
+
+
+@test("state", "web")
+def web_state(ctx):
+    """Cookies and localStorage outlive the app, session cookies and sessionStorage do not; web.cookies = 1 and 0; the
+    shell's `web cookies` and `web forget`; Esc goes through the entries of pushState()."""
+    _scripts(ctx)
+    with _Browser(ctx, "web-state") as b:
+        g = b.g
+
+        def keep(url, *want):
+            m = b.open(url, r"KEEP (\[[^\r\n]*\])", 30)
+            time.sleep(0.5)
+            check(json.loads(m.group(1)) == list(want), f"{url}: {m.group(1)}, not {json.dumps(want)}")
+
+        keep("/keep?set", [], ["k_short"], None, None, True)
+        n = len(b.srv.seen)
+        m = b.do(lambda: g.key("ESC"), r"POP (\[[^\r\n]*\])")
+        check(m.group(1) == '["a","?a"]' and len(b.srv.seen) == n, f"Esc after pushState: {m.group(1)} {b.srv.seen[n:]}")
+        b.shot("page")
+        b.key("ESC", PAGE)
+        b.key("ESC", r"web: closed")
+        out = g.cmd("web cookies")
+        check("10.0.2.2" in out and re.search(r"1 sites with cookies, 1 with storage", out) and "k_" not in out, f"web cookies: {out!r}")
+        out = g.cmd("ls /sd/system/web")
+        check("cookies" in out and ".new" not in out, f"files: {out!r}")
+        b.do(lambda: g.serial("web /sd/system/web/cookies\n"), r"web: not loaded: ")
+        keep("/keep", ["k_long", "k_mine"], ["k_mine"], "yes", None, True)
+
+        g.cmd("cfg set web.cookies 1")
+        keep("/keep", [], [], None, None, True)
+        keep("/keep?set", [], ["k_short"], None, None, True)
+        keep("/keep", [], [], None, None, True)
+        g.cmd("cfg set web.cookies 0")
+        keep("/keep?set", [], [], None, None, False)
+        check("k_" not in g.cmd("web cookies"), "web.cookies=0")
+        g.cmd("cfg set web.cookies 2")
+        keep("/keep", ["k_long", "k_mine"], ["k_mine"], "yes", None, True)      # the card still has them
+
+        out = g.cmd("web forget example.com")
+        check("0 cookies and the storage of 0 sites" in out, f"web forget of another site: {out!r}")
+        out = g.cmd("web forget 10.0.2.2")
+        check("2 cookies and the storage of 1 sites" in out, f"web forget: {out!r}")
+        keep("/keep", [], [], None, None, True)
+        check("SECRET" not in g.since(0), "a cookie's value is in the log")
+        check(not g.faulted(), f"fault: {g.faulted()}")
+    return "kept over a restart, forgotten on demand"
 
 
 @test("canvas", "web")

@@ -1,0 +1,13 @@
+<!doctype html><title>Form</title><meta charset=utf-8>
+<style>body { margin: 4px; font: 11px sans-serif } input:focus { background: #ffc }</style>
+<form id=f action="find?old=1#part"><input id=q name=q value="ab" maxlength=6><input id=p name=p type=password value=pw>
+<input type=checkbox name=c id=c checked><label id=l for=c>Box</label>
+<input type=radio name=r value=1 id=r1><input type=radio name=r value=2 id=r2 checked>
+<select id=s name=s><option value=x>Ex<option disabled>No<option selected>  Two
+ words </select><input type=hidden name=h value="&amp;=+ é">
+<textarea id=t name=t rows=3 cols=12>
+one
+two</textarea><input disabled name=d value=d><input name=n id=n type=number min=1 max=9 step=2 value=3>
+<button id=b name=go value=yes>Send</button><button id=x type=reset>Clear</button></form>
+<input id=o form=f name=outside required><form id=g method=post enctype=multipart/form-data action=/to><input id=m name='m"x' type=email></form>
+<form id=k method=post enctype=text/plain><input name=a value=b></form><datalist><input required></datalist>

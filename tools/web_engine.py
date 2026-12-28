@@ -121,6 +121,12 @@ def main():
         print(f"OK {lib} ({os.path.getsize(lib) >> 20} MiB); link it with tools/build.py --web {os.path.relpath(lib)}")
         return
     d = os.path.join(out, "host")
+    os.makedirs(d, exist_ok=True)
+    clang = next((c for c in ("clang-18", "clang-19", "clang-20", "clang") if shutil.which(c)), "clang")
+    exe = os.path.join(d, "cookies_test")           # needs nothing of Blood, so it goes first
+    run([clang, "-std=gnu11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-DCZ_WEB", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+         "-I", os.path.join(ROOT, "include"), os.path.join(ROOT, "tests", "host", "web", "cookies_test.c"), os.path.join(ROOT, "lib", "web", "cookies.c"), "-o", exe])
+    run([exe])
     lib = os.path.join(d, "czweb.a")
     clang = build(cache, "x86_64-unknown-linux-gnu", lib)
     here = os.path.join(ROOT, "tests", "host", "web")

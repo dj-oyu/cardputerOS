@@ -10,18 +10,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include "appkit.h"
+#include "cookies.h"
 #include "web.h"
 
-#define HISTORY 32
 #define STEP    40
 
 static char pending[WEB_URL_MAX];        /* from the shell command */
 
-typedef struct { char *url; int top; } visit_t;
 static struct {
     web_view_t *v;
-    visit_t past[HISTORY];               /* past[n - 1] is the page shown */
-    int n;
     int top, sel;                        /* sel: index into v->links, -1 */
     bool quit;
     bool plain;                          /* open without scripts */
@@ -31,7 +28,7 @@ static const char *link_url(int i) { return A.v->strings + A.v->links[i].url; }
 static int max_top(void) { return CZ_MAX(0, A.v->height - WEB_H); }
 
 /* ---- drawing ---- */
-static void outline_selection(void)
+static void outline_selection(bool filled)
 {
     const cz_theme_t *t = cz_theme();
     u32 id = A.v->links[A.sel].id;
@@ -45,7 +42,8 @@ static void outline_selection(void)
             continue;
         y0 = CZ_MAX(0, y0) + CZ_UI_APP_Y;
         y1 = CZ_MIN(WEB_H, y1) + CZ_UI_APP_Y;
-        cz_gfx_fill_rect_alpha(x0, y0, x1 - x0, y1 - y0, t->accent, 50);
+        if (filled)
+            cz_gfx_fill_rect_alpha(x0, y0, x1 - x0, y1 - y0, t->accent, 50);
         cz_gfx_rect(x0, y0, x1 - x0, y1 - y0, t->accent);
     }
 }
@@ -54,14 +52,16 @@ static void outline_selection(void)
 static void show(void)
 {
     cz_gfx_blit(0, CZ_UI_APP_Y, WEB_W, WEB_H, A.v->frame);
+    bool focus = A.sel >= 0 && web_form_focus() == (int)A.v->links[A.sel].id;
     if (A.sel >= 0)
-        outline_selection();
+        outline_selection(!(focus && web_form_typing()));
     if (A.v->height > WEB_H) {
         int h = CZ_MAX(8, (int)((i64)WEB_H * WEB_H / A.v->height));
         int y = (int)((i64)(WEB_H - h) * A.top / CZ_MAX(1, max_top()));
         cz_gfx_fill_rect_alpha(WEB_W - 3, CZ_UI_APP_Y + y, 2, h, cz_theme()->accent, 160);
     }
-    ak_draw_footer(A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : "G address  <> links  Enter open  I images  Esc back");
+    u32 info = A.sel >= 0 ? A.v->links[A.sel].info : 0;
+    ak_draw_footer(web_form_is_control(info) ? web_form_hint(info, !focus) : A.sel >= 0 ? (*link_url(A.sel) ? link_url(A.sel) : "Enter press") : "G address  <> links  Enter open  I images  Esc back");
     cz_gfx_present();
 }
 
@@ -113,20 +113,47 @@ static bool wait_for(const char *what)
 
 static void scroll_to(int top) { A.top = CZ_MAX(0, CZ_MIN(top, max_top())); }
 
-/* Opens url; top < 0: where its fragment leads. */
-static bool open_url(const char *url, int top)
+/* A form on its way: what web_app_send() got, and its parts. */
+typedef struct { const char *request; size_t n; char *copy; const char *url, *type, *body; bool post; } form_t;
+
+/* Scrolls to the place that the fragment of url names, if there is one. */
+static void go_to_place(const char *url)
 {
-    const char *hash = strchr(url, '#');
-    size_t l = strcspn(url, "#");
-    bool here = hash && A.v->loaded && strlen(A.v->url) == l && !strncmp(A.v->url, url, l);
-    web_engine_run(here ? WEB_OP_FIND : WEB_OP_FETCH, 0, url);
+    web_engine_run(WEB_OP_FIND, 0, url);
+    web_engine_wait(-1);
+    const char *place = strchr(url, '#');
+    A.sel = -1;
+    if (A.v->at >= 0 || !place || !place[1] || !strcasecmp(place, "#top"))
+        scroll_to(A.v->at);
+    web_js_scrolled(A.top);
+}
+
+/* Opens url for the page `from` (NULL: a person); top < 0: where its fragment leads.  Then it is a new entry of the pages
+ * visited (WEB_ADD), one instead of that shown (WEB_REPLACE), or entry `id` again (WEB_RELOAD).  f: a POST, or NULL. */
+static bool open_url(const char *url, const char *from, int top, int how, u32 id, const form_t *f)
+{
+    web_nav.from = from;
+    if (f) {
+        web_nav.method = "POST";
+        web_nav.type = f->type;
+        web_nav.body = f->body;
+        web_nav.len = f->n - (size_t)(f->body - f->copy);
+    }
+    web_engine_run(WEB_OP_FETCH, 0, url);
     bool ok = wait_for("Loading");
-    if (ok && !here) {
+    memset(&web_nav, 0, sizeof web_nav);
+    if (ok) {
         web_js_stop();                              /* the old page is left now */
         web_engine_run(WEB_OP_OPEN, 0, NULL);
         ok = wait_for("Loading");
     }
     if (ok) {
+        static char full[WEB_URL_MAX + 256];
+        const char *place = strchr(url, '#');
+        snprintf(full, sizeof full, "%s%s", A.v->url, place ? place : "");
+        if (how != WEB_RELOAD || !web_visit_go(id) || !web_visit_move(full))
+            web_visit_add(full, from, NULL, false, how == WEB_REPLACE);
+        web_visit_posted(f && A.v->posted ? f->request : NULL, f ? f->n : 0);
         A.sel = -1;
         scroll_to(top >= 0 ? top : A.v->at);
         if (A.v->picture) {                         /* the page is this picture */
@@ -138,47 +165,164 @@ static bool open_url(const char *url, int top)
             snprintf(msg, sizeof msg, "HTTP %d", A.v->status);
             cz_ui_toast(msg, 1500);
         }
-        if (!here) {
-            draw();                                 /* the page as it came */
-            if (!A.plain)
-                web_js_start();
-        }
+        draw();                                     /* the page as it came */
+        if (!A.plain)
+            web_js_start();
+        web_form_open();
     }
     return ok;
 }
 
-/* typed: by a person, who may go anywhere; a page may not */
-static void visit(const char *url, bool typed)
+/* A request is "GET" or "POST", the address and the type of the body in lines, then the body.  free(f->copy) after it. */
+static bool take_request(form_t *f, const char *request, size_t n)
 {
+    *f = (form_t){ .request = request, .n = n, .copy = malloc(n + 1) };
+    if (!f->copy)
+        return false;
+    memcpy(f->copy, request, n);
+    f->copy[n] = 0;
+    char *u = memchr(f->copy, '\n', n), *type = u ? strchr(u + 1, '\n') : NULL, *body = type ? strchr(type + 1, '\n') : NULL;
+    if (!body)
+        return false;
+    *u = *type = *body = 0;
+    f->url = u + 1;
+    f->type = type + 1;
+    f->body = body + 1;
+    f->post = !strcmp(f->copy, "POST");
+    return true;
+}
+
+/* Nothing is sent twice without asking. */
+static bool may_reopen(const web_visit_t *v)
+{
+    if (!v->posted)
+        return true;
+    if (!v->request) {
+        ak_message("Web", "That page was the answer to a large form, which is not kept.");
+        return false;
+    }
+    return cz_ui_confirm_no("Web", "That page was the answer to a form. Send the form again?");
+}
+
+/* Loads an entry of the pages visited (again); after may_reopen(). */
+static bool reopen(const web_visit_t *v, int top)
+{
+    u32 id = v->id;
+    char *u = strdup(v->url), *from = v->from ? strdup(v->from) : NULL, *again = v->request ? malloc(v->n) : NULL;      /* scripts may change the list meanwhile */
+    form_t f = { 0 };
+    bool ok = u && (!v->posted || (again && v->n));
+    if (ok && again) {
+        memcpy(again, v->request, v->n);
+        ok = take_request(&f, again, v->n);
+    }
+    ok = ok && open_url(f.copy ? f.url : u, from, top, WEB_RELOAD, id, f.copy ? &f : NULL);
+    free(f.copy);
+    free(again);
+    free(u);
+    free(from);
+    return ok;
+}
+
+static bool reload(void)
+{
+    u32 id = web_visit(0)->id;
+    return may_reopen(web_visit(0)) && web_visit(0)->id == id && reopen(web_visit(0), A.top);
+}
+
+static void visit_with(const char *url, bool typed, const form_t *f);
+/* typed: by a person, who may go anywhere; a page may not */
+static void visit(const char *url, bool typed) { visit_with(url, typed, NULL); }
+
+static void visit_with(const char *url, bool typed, const form_t *f)
+{
+    int how = web_want_how();                       /* also forgotten, if nobody asked for this */
+    how = typed ? WEB_ADD : how;
     if (!typed && A.v->loaded && !web_allowed(A.v->url, url)) {
         ak_message("Web", "This page cannot open that address.");
         return;
     }
-    char *u = strdup(url);
-    if (!u)
-        return;
-    if (A.n)
-        A.past[A.n - 1].top = A.top;
-    if (!open_url(u, -1)) {
-        free(u);
+    web_visit_t *now = web_visit(0);
+    if (now && how == WEB_RELOAD) {
+        reload();
         return;
     }
-    if (A.n == HISTORY) {
-        free(A.past[0].url);
-        memmove(A.past, A.past + 1, sizeof A.past[0] * (HISTORY - 1));
-        A.n--;
+    size_t room = strlen(url) + 8, l = strcspn(url, "#");
+    char *u = malloc(room), *from = typed || !A.v->loaded ? NULL : strdup(A.v->url), *old = now ? strdup(now->url) : NULL;
+    if (u) {
+        snprintf(u, room, "%.*s", (int)l, url);
+        web_url_tidy(u);
+        bool here = !f && url[l] && now && A.v->loaded && !strcmp(A.v->url, u);
+        snprintf(u + strlen(u), room - strlen(u), "%s", url + l);
+        if (now)
+            now->top = A.top;
+        if (now && !f && !strcmp(now->url, u))
+            how = WEB_REPLACE;
+        if (!here) {
+            open_url(u, from, -1, how, 0, f);
+        } else if (web_visit_add(u, now->from, NULL, true, how == WEB_REPLACE)) {
+            go_to_place(u);
+            if (old)
+                web_travelled(old);
+        }
     }
-    A.past[A.n++] = (visit_t){ u, A.top };
+    free(u);
+    free(from);
+    free(old);
 }
 
-static bool back(void)
+void web_app_send(const char *request, size_t n, bool secret)
 {
-    if (A.n < 2)
-        return false;
-    if (open_url(A.past[A.n - 2].url, A.past[A.n - 2].top))
-        free(A.past[--A.n].url);
+    form_t f;
+    if (take_request(&f, request, n)) {
+        bool open = !strncmp(f.url, "http:", 5);
+        if (strlen(f.url) >= WEB_URL_MAX)
+            ak_message("Web", "The form makes an address that is too long.");
+        else if (!(open && (secret || !strncmp(A.v->url, "https:", 6))) ||
+                 cz_ui_confirm_no("Not encrypted", secret ? "Others on the way can read the password. Send it?" : "Others on the way can read this form. Send it?"))
+            visit_with(f.url, false, f.post ? &f : NULL);
+    }
+    free(f.copy);
+    draw();
+}
+
+/* history.go(): only an entry of another page is loaded. */
+static bool travel(int by)
+{
+    web_visit_t *now, *to;
+    for (bool asked = false;; asked = true, by += by < 0 ? -1 : 1) {
+        now = web_visit(0);
+        to = by ? web_visit(by) : NULL;
+        if (!to)
+            return asked;
+        u32 id = to->id;
+        if ((to->doc == now->doc && A.v->loaded) || may_reopen(to)) {
+            if (web_visit(by) == to && to->id == id)
+                break;
+            return true;                             /* scripts changed the list during the question */
+        }                                            /* no: then the page behind that one */
+    }
+    now->top = A.top;
+    if (to->doc != now->doc || !A.v->loaded) {
+        reopen(to, to->manual ? -1 : to->top);
+        return true;
+    }
+    char *u = strdup(to->url), *old = strdup(now->url);  /* scripts may change the list meanwhile */
+    int top = to->manual ? now->top : to->top;
+    if (u && old) {
+        web_visit_go(to->id);
+        web_engine_rename(u);
+        if (strchr(u, '#'))
+            go_to_place(u);
+        scroll_to(top);
+        web_js_scrolled(A.top);
+        web_travelled(old);
+    }
+    free(u);
+    free(old);
     return true;
 }
+
+static bool back(void) { return travel(-1); }
 
 static void ask_address(void)
 {
@@ -189,6 +333,20 @@ static void ask_address(void)
         return;
     web_url_of_text(text, url, sizeof url);
     visit(url, true);
+}
+
+/* After a change of the page: where its links are now. */
+static void renew(void)
+{
+    int id = A.sel >= 0 ? (int)A.v->links[A.sel].id : -1;
+    if (!A.v->loaded)
+        return;
+    web_engine_run(WEB_OP_FRESH, 0, NULL);
+    web_engine_wait(-1);
+    A.sel = -1;
+    for (int i = 0; i < A.v->nlinks && id >= 0 && A.sel < 0; i++)
+        if ((int)A.v->links[i].id == id)
+            A.sel = i;
 }
 
 /* ---- links ---- */
@@ -242,6 +400,10 @@ static int link_at(int x, int y)
 
 static void follow(int i)
 {
+    if (web_form_is_control(A.v->links[i].info) && !web_js_running()) {
+        web_form_press((int)A.v->links[i].id, 0, -1);
+        return;
+    }
     if (web_js_click((web_click_t){ (int)A.v->links[i].id, 0, 0 }) || !*link_url(i))
         return;                                      /* its scripts first; they ask for the link then */
     char *u = strdup(link_url(i));                   /* the engine reuses the strings */
@@ -250,42 +412,83 @@ static void follow(int i)
     free(u);
 }
 
-/* What the scripts did since the last look. */
-static void look(void)
+void web_app_draw(bool fresh)
+{
+    if (fresh)
+        renew();
+    draw();
+}
+
+int  web_app_top(void) { return A.top; }
+int  web_app_chosen(void) { return A.sel >= 0 ? (int)A.v->links[A.sel].id : -1; }
+
+void web_app_focus(int id, int y, int h, bool other)
+{
+    int old = A.top;
+    if (id >= 0 && other)
+        A.sel = -1;
+    for (int i = 0; i < A.v->nlinks && id >= 0 && other && A.sel < 0; i++)
+        if ((int)A.v->links[i].id == id)
+            A.sel = i;
+    if (id >= 0 && y - 3 < A.top)
+        scroll_to(y - 12);
+    else if (id >= 0 && y + h + 3 > A.top + WEB_H)
+        scroll_to(CZ_MIN(y - 12, y + h + 12 - WEB_H));
+    if (A.top != old)
+        draw();
+    else if (other)
+        show();
+    web_form_place_ime();
+}
+
+static bool key(const cz_key_event_t *k);
+
+/* What the scripts did since the last look.  False: leave. */
+static bool look(void)
 {
     static web_js_news_t n;
     web_js_look(&n, A.top);
-    if (n.why == WEB_JS_BLANK && A.n) {
+    if (n.why == WEB_JS_BLANK && web_visit(0)) {
         CZ_LOGI("web", "the scripts failed and left an empty page: shown without them");
         A.plain = true;
-        if (open_url(A.past[A.n - 1].url, A.top))
+        if (reload())
             cz_ui_toast("Its scripts failed: shown without them", 2500);
         A.plain = false;
         draw();
-        return;
+        return true;
     }
-    if ((n.changed & WEB_NEWS_PAGE) && A.v->loaded) {
-        int id = A.sel >= 0 ? (int)A.v->links[A.sel].id : -1;
-        web_engine_run(WEB_OP_FRESH, 0, NULL);
-        web_engine_wait(-1);
-        A.sel = -1;
-        for (int i = 0; i < A.v->nlinks && id >= 0 && A.sel < 0; i++)
-            if ((int)A.v->links[i].id == id)
-                A.sel = i;
-    }
+    if (n.changed & WEB_NEWS_PAGE)
+        renew();
     scroll_to(n.top >= 0 ? n.top : A.top);
     if (n.changed || n.top >= 0 || !A.v->loaded)
         draw();
+    web_js_view(A.top, false);
     if (n.why == WEB_JS_PAGE)
         ak_message("Web", A.v->err);
     else if (n.why)
         cz_ui_toast(n.why == WEB_JS_SLOW ? "A script took too long and was stopped" : "The page's scripts do not run", 2500);
     if (n.say[0])
         cz_ui_toast(n.say, 3000);
+    int by = web_want_travel();
+    bool place = web_want_place();
     if (n.go[0]) {
         visit(n.go, false);
         draw();
+    } else if (by) {
+        travel(by);
+        draw();
+    } else if (place && A.v->loaded && web_visit(0)) {
+        go_to_place(web_visit(0)->url);
+        draw();
     }
+    web_state_tick();
+    web_form_news();
+    web_form_look();
+    cz_key_event_t k;
+    while (web_js_key(&k))                           /* the page had no use for these */
+        if (!key(&k))
+            return false;
+    return true;
 }
 
 /* ---- the app ---- */
@@ -304,8 +507,11 @@ static bool key(const cz_key_event_t *k)
     else if (k->code == CZ_KEY_END)
         scroll_to(max_top());
     else if (k->code == CZ_KEY_LEFT || k->code == CZ_KEY_RIGHT) {
-        if (choose(k->code == CZ_KEY_RIGHT ? 1 : -1) && A.top == old)
-            show();
+        if (choose(k->code == CZ_KEY_RIGHT ? 1 : -1)) {
+            web_form_leave();
+            if (A.top == old)
+                show();
+        }
     } else if (k->action == CZ_KEY_REPEAT) {
         return true;
     } else if (k->code == CZ_KEY_ENTER || k->code == CZ_KEY_KPENTER) {
@@ -323,14 +529,15 @@ static bool key(const cz_key_event_t *k)
         ask_address();
         draw();
         return true;
-    } else if (k->code == CZ_KEY_R && A.n) {
-        open_url(A.past[A.n - 1].url, A.top);
+    } else if (k->code == CZ_KEY_R && web_visit(0)) {
+        reload();
         draw();
         return true;
     } else if (k->code == CZ_KEY_I && A.v->loaded) {
         A.sel = -1;
         web_engine_run(WEB_OP_IMAGES, 0, NULL);
         wait_for("Loading pictures");
+        web_js_view(A.top, true);
         scroll_to(A.top);
         draw();
         return true;
@@ -350,12 +557,21 @@ static void pointer(const cz_ui_pointer_t *p)
     } else if (p->pressed == CZ_PTR_BACK) {
         if (back())
             draw();
+    } else if (p->pressed == CZ_PTR_FORWARD) {
+        if (travel(1))
+            draw();
     } else if (p->pressed == CZ_PTR_LEFT && p->y >= CZ_UI_APP_Y && p->y < CZ_UI_APP_Y + WEB_H) {
         int i = link_at(p->x, p->y - CZ_UI_APP_Y + A.top);
         if (web_js_running()) {
             web_js_click((web_click_t){ -1, p->x, p->y - CZ_UI_APP_Y });
-        } else if (i >= 0) {
-            follow(i);
+        } else {
+            int y = p->y - CZ_UI_APP_Y + A.top;
+            if (i >= 0 && web_form_is_control(A.v->links[i].info))
+                web_form_press((int)A.v->links[i].id, p->x, y);
+            else if (i >= 0)
+                follow(i);
+            else
+                web_form_press_at(p->x, y);
             draw();
         }
     }
@@ -372,6 +588,7 @@ static void run(void *arg)
         return;
     }
     cz_ui_set_pointer(true);
+    web_state_open();
     visit("web:start", true);
     draw();
     if (arg) {
@@ -387,14 +604,15 @@ static void run(void *arg)
             show();
         else if (type == CZ_UI_EV_POINTER)
             pointer(&ev.ptr);
-        else if (ak_key_down(&ev) && !key(&ev.key))
+        else if (type == CZ_UI_EV_KEY && !web_form_key(&ev.key) && !key(&ev.key))
             break;
-        look();
+        if (!look())
+            break;
     }
+    web_form_end();
     web_js_stop();
     web_engine_stop();
-    while (A.n)
-        free(A.past[--A.n].url);
+    web_state_close();
 }
 
 /* A server that says nothing can hold an app that was told to quit longer than gui/ui waits before it starts
@@ -412,20 +630,21 @@ static void web_main(void *arg)
     cz_mutex_unlock(&alone);
 }
 
-CZ_APP(web, .title = "Web", .glyph = 'W', .color = CZ_RGB(60, 110, 220), .main = web_main);
+CZ_APP(web, .title = "Web", .glyph = 'W', .color = CZ_RGB(60, 110, 220), .main = web_main, .flags = CZ_APP_F_RAW_HOME);
 
 static int cmd_web(cz_tty_t *tty, int argc, char **argv)
 {
-    if (argc != 2) {
-        cz_tty_printf(tty, "usage: web ADDRESS\n");
-        return 2;
-    }
+    int rc = argc > 1 && (!strcmp(argv[1], "cookies") || !strcmp(argv[1], "forget")) ? web_state_shell(tty, argc, argv) : argc == 2 ? -1 : 2;
+    if (rc == 2)
+        cz_tty_printf(tty, "usage: web ADDRESS | web cookies | web forget [SITE]\n");
+    if (rc >= 0)
+        return rc;
     cz_app_quit("web");                              /* an open one starts again */
     web_url_of_text(argv[1], pending, sizeof pending);
-    int rc = cz_app_launch("web", pending);
+    rc = cz_app_launch("web", pending);
     if (rc < 0)
         cz_tty_printf(tty, "web: %s\n", strerror(-rc));
     return rc < 0;
 }
-CZ_SHELL_CMD(web, "web ADDRESS - open a page in the Web app", cmd_web);
+CZ_SHELL_CMD(web, "web ADDRESS - open a page in the Web app; web cookies: sites that have some; web forget [SITE]", cmd_web);
 #endif

@@ -1,0 +1,16 @@
+<!doctype html><meta charset=utf-8><title>Search</title><script src=../kit.js></script>
+<body style="margin:4px"><form action="echo/_search.js?old=1#top"><label for=q>Find</label> <input id=q name=q size=12 maxlength=9 placeholder=words>
+<input type=hidden name=hl value="a b&amp;c"><input type=submit name=go value=Go><input type=submit name=lucky value=Lucky></form>
+<script>
+const q = document.getElementById("q");
+kit.run(async () => {
+    kit.is("nobody", document.activeElement, document.body);
+    await kit.click(q, () => document.activeElement === q);
+    await kit.act("type cardputes", () => q.value === "cardputes");
+    await kit.act("key Backspace", () => q.value === "cardpute");
+    await kit.act("type r!", () => q.value === "cardputer");
+    kit.is("the attribute stays", q.getAttribute("value"), null);
+    kit.page();
+    await kit.act("key Enter", () => false);
+});
+</script>

@@ -1,0 +1,95 @@
+<!doctype html><meta charset=utf-8><title>Cookies</title>
+<p>Cookies of this page and of its neighbours</p>
+<script src="../kit.js"></script>
+<script type=module>
+const json = async (url, init) => (await fetch(url, init)).json();
+const q = (...lines) => lines.map(l => "line=" + encodeURIComponent(l)).join("&");
+const {other, cross} = await json("where");
+const mine = (text = document.cookie) => (text ?? "").split("; ").filter(c => /^c_/.test(c)).sort().join("; ");
+const sent = async (url = "echo", init) => mine((await json(url, init)).cookie);
+const clean = async () => {
+    const names = ["a", "b", "http", "deep", "gone", "hop", "lax", "strict", "none", "dom", "evil", "sp", "o", "x", "max", "date", "big", "ok"];
+    await json("set?" + q(...names.map(n => `c_${n}=; Max-Age=0; Path=/`), "c_deep=; Max-Age=0; Path=/state/deeper", "c_here=; Max-Age=0"));
+};
+await kit.run(async function script() {
+    await clean();
+    kit.is("enabled", navigator.cookieEnabled, true);
+    kit.is("none", [mine(), await sent()], ["", ""]);
+    document.cookie = "c_a=1";
+    document.cookie = "c_b=x y=z; path=/";
+    kit.is("two", mine(), "c_a=1; c_b=x y=z");
+    kit.is("sent", await sent(), "c_a=1; c_b=x y=z");
+    document.cookie = "c_a=2";
+    kit.is("replaced", mine(), "c_a=2; c_b=x y=z");
+    document.cookie = "c_a=; max-age=0";
+    document.cookie = "c_b=; path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    kit.is("deleted", mine(), "");
+}, async function httpOnly() {
+    await json("set?" + q("c_http=1; HttpOnly; Path=/", "c_ok=1; Path=/"));
+    kit.is("hidden", mine(), "c_ok=1");
+    kit.is("but sent", await sent(), "c_http=1; c_ok=1");
+    document.cookie = "c_http=2; path=/";
+    kit.is("not written over", await sent(), "c_http=1; c_ok=1");
+    document.cookie = "c_evil=1; path=/; HttpOnly";
+    kit.is("not made by scripts", await sent(), "c_http=1; c_ok=1");
+    const r = await fetch("set?" + q("c_ok=2; Path=/"));
+    kit.is("no script sees the line", [r.headers.get("set-cookie"), [...r.headers.keys()].includes("set-cookie")], [null, false]);
+    await clean();
+}, async function paths() {
+    document.cookie = "c_deep=1; path=/state/deeper";
+    document.cookie = "c_here=1";
+    kit.is("of this directory", [mine(), await sent(), await sent("/basics/../state/echo")], ["c_here=1", "c_here=1", "c_here=1"]);
+    await clean();
+}, async function domains() {
+    // an address has no domains, and nobody sets a cookie for another host
+    for (const d of ["example.com", "0.0.1", "1", "10.0.2.2.evil.com", "localhost", "com"]) document.cookie = `c_evil=1; path=/; domain=${d}`;
+    await json("set?" + q("c_evil=1; Path=/; Domain=example.com", "c_evil=1; Path=/; Domain=0.2.2"));
+    document.cookie = `c_dom=1; path=/; domain=${location.hostname}`;
+    kit.is("only its own", mine(), "c_dom=1");
+    await clean();
+}, async function prefixes() {
+    document.cookie = "__Host-x=1; path=/";
+    document.cookie = "__Secure-x=1; path=/";
+    document.cookie = "__host-x=1; path=/";
+    kit.ok("need Secure", !/__/.test(document.cookie));
+}, async function hostile() {
+    document.cookie = "c_evil=1\r\nX-Mine: injected; path=/";
+    document.cookie = "c_evil=1\0; path=/";
+    const r = await json("echo");
+    kit.is("no line of its own", [r.mine, /injected/.test(r.cookie ?? "")], [null, false]);
+    await clean();
+    document.cookie = "c_big=" + "x".repeat(4096) + "; path=/";
+    kit.is("too large", mine(), "");
+    document.cookie = "c_big=" + "x".repeat(4000) + "; path=/";
+    kit.is("large", mine().length, 4006);
+    await clean();
+}, async function redirects() {
+    const to = "echo?after";
+    const r = await fetch("go?" + q("c_hop=1; Path=/") + "&to=" + encodeURIComponent(to));
+    kit.is("set on the way", [r.redirected, mine((await r.json()).cookie)], [true, "c_hop=1"]);
+    await clean();
+}, async function anotherPort() {
+    document.cookie = "c_o=1; path=/";
+    const url = `${other}/state/cors?allow=${location.origin}&cred=true`;
+    kit.is("same-origin: none", await sent(url), "");
+    kit.is("include: the site's", await sent(url, {credentials: "include"}), "c_o=1");
+    await fetch(url + "&" + q("c_x=1; Path=/"));
+    kit.is("nor taken", mine(), "c_o=1");
+    await fetch(url + "&" + q("c_x=1; Path=/"), {credentials: "include"});
+    kit.is("taken", mine(), "c_o=1; c_x=1");
+    kit.is("omit", await sent("echo", {credentials: "omit"}), "");
+    await fetch("set?" + q("c_x=2; Path=/"), {credentials: "omit"});
+    kit.is("omit takes none", mine(), "c_o=1; c_x=1");
+    await clean();
+}, async function anotherSite() {
+    document.cookie = "c_o=1; path=/";
+    const url = `${cross}/state/cors?allow=${location.origin}&cred=true`;
+    kit.is("knows nothing of ours", await sent(url, {credentials: "include"}), "");
+    await fetch(url + "&" + q("c_none=1; Path=/", "c_lax=1; Path=/; SameSite=Lax"), {credentials: "include"});
+    kit.is("cannot leave any", await sent(url, {credentials: "include"}), "");
+    kit.is("nor here", mine(), "c_o=1");
+    const r = await fetch("go?to=" + encodeURIComponent(url), {credentials: "include"}).catch(() => null);
+    kit.ok("led there without them", !r || !mine((await r.json()).cookie));
+    await clean();
+});
+</script>

@@ -18,7 +18,7 @@ is("404", [none.ok, none.status], [false, 404]);
 const head = await fetch("js/mod/info.json", {method: "HEAD"});
 is("HEAD", [head.status, await head.text()], [200, ""]);
 await fails("the card", "TypeError", "file:///sd/web/note.txt");
-await fails("POST", "TypeError", "js/mod/info.json", {method: "POST", body: "x"});
+is("POST", (await fetch("js/mod/info.json", {method: "POST", body: "x"})).ok, false);          // the server has none
 await fails("a header no page may set", "TypeError", "js/mod/info.json", {headers: {Cookie: "a=b"}});
 await fails("stopped before", "AbortError", "js/mod/info.json", {signal: AbortSignal.abort()});
 const stop = new AbortController();
@@ -26,9 +26,9 @@ const stopping = fails("stopped", "AbortError", "js/mod/info.json", {signal: sto
 stop.abort();
 await stopping;
 if (elsewhere) {
-    is("own header", await (await fetch("/echo", {headers: {"X-Mine": "1"}})).json(), {mine: "1", cookie: null, origin: null, referer: null});
+    is("own header", await (await fetch("/echo", {headers: {"X-Mine": "1"}})).json(), {mine: "1", cookie: null, origin: null, referer: document.URL});
     const cookie = await fetch("/cookie");
-    is("cookies", [cookie.headers.get("set-cookie"), cookie.headers.get("x-other"), document.cookie, (await (await fetch("/echo")).json()).cookie], [null, "seen", "", null]);
+    is("cookies", [cookie.headers.get("set-cookie"), cookie.headers.get("x-other"), document.cookie, (await (await fetch("/echo")).json()).cookie], [null, "seen", "id=1", "id=1"]);
     const all = await fetch(elsewhere + "/for-all.json");
     is("shared", [all.type, await all.json(), all.headers.get("server"), /json/.test(all.headers.get("content-type"))], ["cors", {open: true}, null, true]);
     is("exposed", [...(await fetch(elsewhere + "/exposed")).headers.keys()].sort(), ["content-length", "content-type", "x-shown"]);
@@ -37,7 +37,7 @@ if (elsewhere) {
     await fails("led to another site", "TypeError", "/away.js");
     await fails("same-origin", "TypeError", elsewhere + "/for-all.json", {mode: "same-origin"});
     await fails("own header to another site", "TypeError", elsewhere + "/for-all.json", {headers: {"X-Mine": "1"}});
-    await fails("own header, led on", "TypeError", "/moved.js", {headers: {"X-Mine": "1"}});
+    is("own header, led on", (await fetch("/moved.js", {headers: {"X-Mine": "1"}})).redirected, true);
     const moved = await fetch("/moved.js");
     is("moved", [moved.redirected, new URL(moved.url).pathname], [true, "/js/mod/moved/x.js"]);
 }

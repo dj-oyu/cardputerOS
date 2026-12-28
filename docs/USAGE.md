@@ -195,24 +195,32 @@ Files `*.app` in `/sd/apps` belong to an older app format that is gone; delete t
 
 ### Web
 
-In kernels built with `--web` ([how](modules/web.md)). Shows web pages and pages on the card (`/sd/...`), without forms or cookies.
+In kernels built with `--web` ([how](modules/web.md)). Shows web pages and pages on the card (`/sd/...`).
 Scripts and modules run if the kernel also has the JavaScript engine (`--oxide`). They can draw on a canvas, in 2D and with WebGL 1 (at most 320x170 pixels, scaled to the canvas; some functions are missing).
 Many large sites use more of a browser than there is: they are shown, but their buttons may do nothing.
 
 | Key | Does |
 |---|---|
 | **G** | type an address (`example.com` is taken as https, an address by number as http) |
-| **Left / Right** | choose the previous / next link (its address is on the bottom line) or button |
-| **Enter** | open the chosen link, press the chosen button |
+| **Left / Right** | choose the previous / next link (its address is on the bottom line), field or button |
+| **Enter** | open the link, press the button, type in the field; in a one-line field: send the form |
+| **Tab / Shift + Tab** | next / previous field |
 | **Up / Down**, **Space**, PgUp / PgDn, Home / End | scroll |
 | **I** | load the pictures of the page |
 | **R** | load the page again |
-| **Esc** | stop loading; else the page before, and from the first page out of the app |
+| **Esc** | in a field: leave it; stop loading; else the page before, and from the first page out of the app |
+
+While you type, all letters go to the field. Ctrl+J turns the Japanese input method on, if the kernel has it. A list opens with Enter; Up/Down change it directly.
+Before a password goes out unencrypted, and before a form is sent a second time (R, Esc), the app asks. Files cannot be sent.
+
+Cookies and what pages store are kept in `/sd/system/web`, as plain text. `web cookies` lists the sites, `web forget [SITE]` deletes the cookies and storage of a site, or of all.
+Setting `web.cookies`: 0 none, 1 until the app is closed, 2 (default) also on the card. It counts from the next start of the app.
+Dates and numbers on pages follow the time zone of Settings and are written in English or Japanese. Pages cannot use the clipboard, notifications or the camera.
 
 A script that computes for 10 s without a pause is stopped; the page stays. If its scripts fail and leave an empty page, it is shown without them. Settings: `web.scripts=0` (none), `web.script_seconds` (1-60),
 `web.script_mb` (their memory, default 64).
 
-With a mouse: click a link or button, turn the wheel, back button. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font;
+With a mouse: click a link or button, turn the wheel, back and forward buttons. `web ADDRESS` in the shell opens a page. Pages are shown in the built-in bitmap font;
 for Japanese, a font on the card (`/sd/system/fonts/`, setting `font.cjk`) is used if there is one.
 
 ### Shader Lab
@@ -1882,6 +1890,7 @@ in the Settings app or with `set KEY VALUE` / `get KEY` in the shell.
 | `web.scripts` | 1 | 0: the [Web](#web) app runs no scripts of pages |
 | `web.script_seconds` | 10 | how long such a script may compute without a pause, 1-60 |
 | `web.script_mb` | 64 | memory for them, 4-128 MB |
+| `web.cookies` | 2 | cookies of the [Web](#web) app: 0 none, 1 until it closes, 2 also on the card |
 | `yomi.model` | (empty) | path of the reading model for `yomi` and the kernel's users; empty: `/sd/system/models/chibi-yomi-int4.gguf`, then `/sd/apps/data/chimera/chibi-yomi-int4.gguf` |
 | `tts.model` | (empty) | path of the voice model for `say`; empty: `/sd/system/models/chibi-tts-int4.gguf` |
 | `tts.voice` | (empty) | the voice of `say`: `yamato` or `mio`; empty: the model's first |

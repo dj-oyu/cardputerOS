@@ -1,0 +1,39 @@
+<!doctype html><meta charset=utf-8><meta name=kit content="only-app: 256 KB an origin; browsers have 5 MB">
+<title>Quota</title><p>The limits of the Web app</p>
+<script src="../kit.js"></script>
+<script type=module>
+await kit.run(function storage() {
+    const s = localStorage;
+    s.clear();
+    let n = 0;
+    kit.throws("256 KB", () => { for (; n < 100; n++) s.setItem("k" + n, "x".repeat(10000)); }, "QuotaExceededError");
+    kit.near("so many", n, 26, 1);
+    kit.throws("larger instead", () => s.setItem("k0", "x".repeat(20000)), "QuotaExceededError");
+    kit.is("the old one stays", s.k0.length, 10000);
+    s.removeItem("k1");
+    s.setItem("k0", "y".repeat(12000));
+    kit.is("room again", s.k0.length, 12000);
+    s.clear();
+    kit.throws("small ones count too", () => { for (n = 0; n < 40000; n++) s.setItem("k" + n, ""); }, "QuotaExceededError");
+    kit.ok("so many small ones", n > 10000 && n < 16000);
+    s.clear();
+}, async function bodies() {
+    await kit.rejects("more than 1 MB", fetch("echo", {method: "POST", body: new Uint8Array((1 << 20) + 1)}), "TypeError");
+    const r = await (await fetch("echo", {method: "POST", body: new Uint8Array(1 << 20)})).json();
+    kit.is("1 MB", r.body, "1048576 bytes");
+    // the Fetch standard; Chromium still lets it through with a warning
+    const {other} = await (await fetch("where")).json(), url = `${other}/state/cors?allow=*&headers=*&key=quota`;
+    await kit.rejects("* is not Authorization", fetch(url, {headers: {Authorization: "Basic eDp5"}}), "TypeError");
+    kit.is("not sent", (await (await fetch(`${other}/state/log?key=quota`)).json()).filter(r => r.method !== "OPTIONS"), []);
+    await kit.rejects("Cookie as a header", fetch("echo", {headers: {Cookie: "a=b"}}), "TypeError");
+}, function entries() {
+    for (let i = 0; i < 40; i++) history.pushState(i, "", "?" + i);
+    kit.is("32 entries", [history.length, history.state], [32, 39]);
+    kit.throws("64 KB of state", () => history.pushState("x".repeat(65536), ""), "DataCloneError");
+}, async function many() {
+    for (let i = 0; i < 80; i++) document.cookie = `q_${i}=1; path=/`;
+    const all = document.cookie.split("; ").filter(c => c.startsWith("q_"));
+    kit.ok("50 cookies a site", all.length <= 50 && all.length > 30 && all.includes("q_79=1"));
+    for (let i = 0; i < 80; i++) document.cookie = `q_${i}=1; path=/; max-age=0`;
+});
+</script>

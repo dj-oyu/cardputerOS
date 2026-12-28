@@ -1,0 +1,80 @@
+<!doctype html><meta charset=utf-8><title>Controls</title><script src=../kit.js></script>
+<style>body { margin: 4px; font: 11px sans-serif } input, textarea, select, button { font-size: 11px }</style>
+<form name=login id=f><label id=lab>User <input id=user name=user value=def></label><label for=box id=lab2>Box</label><input type=checkbox id=box name=box>
+<textarea id=t name=t>one
+two</textarea><select id=s name=s><optgroup label=G><option value=a>A<option id=o2 selected>  B  b </optgroup><option value=c disabled>C</select>
+<select id=m multiple><option>1<option>2<option>3</select><input type=radio name=r value=1 checked><input type=radio name=r value=2>
+<input id=num type=number value=5 min=0 step=5><input id=rng type=range><input id=odd type=nonsense><input id=color type=color><input id=day type=date value=2024-02-30>
+<button id=b value=v>B</button><button id=res type=reset>R</button><input id=off disabled></form><input id=other form=f>
+<script>
+for (const e of document.querySelectorAll("[id]")) globalThis["$" + e.id] = e;
+const got = [], on = (e, ...types) => { for (const t of types) e.addEventListener(t, x => got.push(`${t}:${x.target.id}`)); };
+const log = () => got.splice(0).join(" ");
+kit.run(function values() {
+    kit.is("types", [$user, $t, $s, $m, $b, $res, $odd].map(e => e.type), ["text", "textarea", "select-one", "select-multiple", "submit", "reset", "text"]);
+    kit.is("values", [$user, $t, $s, $box, $num, $rng, $color, $day, $b].map(e => e.value), ["def", "one\ntwo", "B  b".replace("  ", " "), "on", "5", "50", "#000000", "", "v"]);
+    $user.value = "a\nb";
+    $user.setAttribute("value", "new");
+    kit.is("the value is not the attribute", [$user.value, $user.defaultValue], ["ab", "new"]);
+    $num.value = "x"; kit.is("no number", $num.value, "");
+    $num.value = "7"; $num.stepUp(); kit.is("stepUp", [$num.value, $num.valueAsNumber], ["10", 10]);
+    $rng.value = 1000; kit.is("range", $rng.value, "100");
+    $color.value = "nonsense"; kit.is("color", $color.value, "#000000");
+    $color.value = "#AbCdEf"; kit.is("color", $color.value, "#abcdef");
+    $t.value = "a\r\nb"; kit.is("textarea", [$t.value, $t.textLength, $t.defaultValue], ["a\nb", 3, "one\ntwo"]);
+    const c = $user.cloneNode(); kit.is("a copy", c.value, "ab");
+    $box.checked = true; kit.is("checked", [$box.checked, $box.hasAttribute("checked"), $box.matches("[checked]")], [true, false, false]);
+    kit.throws("a file", () => { const i = document.createElement("input"); i.type = "file"; i.value = "x"; }, "InvalidStateError");
+}, function choices() {
+    kit.is("options", [$s.length, $s.selectedIndex, $s.options[1].text, $s.options[1].index, $s.selectedOptions.length], [3, 1, "B b", 1, 1]);
+    $s.value = "a"; kit.is("value", [$s.selectedIndex, $o2.selected], [0, false]);
+    $s.value = "none"; kit.is("none", [$s.selectedIndex, $s.value], [-1, ""]);
+    $s.options[1].selected = true; kit.is("selected", $s.selectedIndex, 1);
+    $s.add(new Option("New", "n", false, true)); kit.is("a new option", [$s.length, $s.value, $s.options[3].text], [4, "n", "New"]);
+    $s.remove(3); kit.is("removed", [$s.length, $s.selectedIndex], [3, 0]);
+    $m.options[0].selected = $m.options[2].selected = true;
+    kit.is("multiple", [...$m.selectedOptions].map(o => o.text), ["1", "3"]);
+    $m.selectedIndex = 1; kit.is("only one", [...$m.selectedOptions].map(o => o.text), ["2"]);
+    kit.ok("instanceof", $s instanceof HTMLSelectElement && $s.options[0] instanceof HTMLOptionElement && new Option() instanceof HTMLOptionElement);
+}, function forms() {
+    kit.is("form", [$user.form === $f, $other.form === $f, $o2.form === $f, $f.length, $f.elements.length], [true, true, true, 16, 16]);
+    kit.ok("by name", document.forms.login === $f && $f.elements.user === $user && $f.elements.namedItem("t") === $t && $f.user === $user);
+    kit.is("radio group", [$f.elements.r.value, $f.elements.r.length], ["1", 2]);
+    $f.elements.r.value = "2"; kit.is("radio group", [$f.elements.r[0].checked, $f.elements.r[1].checked], [false, true]);
+    kit.ok("labels", $lab.control === $user && $lab2.control === $box && $box.labels[0] === $lab2 && $lab2.htmlFor === "box");
+    on($f, "reset", "input", "change", "click");
+    $res.click();
+    kit.is("reset", [log(), $user.value, $t.value, $box.checked, $s.value, $num.value, $f.elements.r.value], ["click:res reset:f", "new", "one\ntwo", false, "B b", "5", "1"]);
+    $f.addEventListener("reset", e => e.preventDefault(), {once: true});
+    $user.value = "x"; $f.reset(); kit.is("held back", $user.value, "x");
+    log();
+}, function clicks() {
+    $lab2.click(); kit.is("a label", [$box.checked, log()], [true, "click:lab2 click:box input:box change:box"]);
+    let during;
+    $box.addEventListener("click", e => { during = $box.checked; e.preventDefault(); }, {once: true});
+    $box.click(); kit.is("the tick comes back", [during, $box.checked, log()], [false, true, "click:box"]);
+    $off.click(); kit.is("disabled", log(), "");
+}, function selection() {
+    $user.value = "a\u{1F600}bc"; $user.setSelectionRange(1, 3);
+    kit.is("UTF-16", [$user.selectionStart, $user.selectionEnd], [1, 3]);
+    $user.setRangeText("-"); kit.is("setRangeText", $user.value, "a-bc");
+    $user.select(); kit.is("select()", [$user.selectionStart, $user.selectionEnd], [0, 4]);
+    kit.is("a number has none", $num.selectionStart, null);
+    kit.throws("a number has none", () => $num.setSelectionRange(0, 1), "InvalidStateError");
+}, async function user() {
+    on($f, "focus");
+    log();
+    await kit.click($lab2, () => !$box.checked);
+    kit.is("a press on a label", log(), "click:lab2 click:box input:box change:box");
+    await kit.click($user, () => document.activeElement === $user);
+    $user.value = "";
+    await kit.act("type z", () => $user.value === "z");
+    let submits = 0;
+    $f.addEventListener("submit", e => { submits++; got.push("by " + e.submitter?.id); e.preventDefault(); });
+    log();
+    await kit.act("key Enter", () => submits === 1);
+    kit.is("Enter presses the button", log(), "change:user click:b by b");
+    await kit.click($b, () => submits === 2);
+    kit.is("a press", log(), "click:b by b");
+});
+</script>

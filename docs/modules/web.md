@@ -30,6 +30,11 @@ adds about 7 MB to the kernel image, 4 MB of it dictionaries and tables.
 | `blood/surface.blood` | what a canvas is drawn on, and the only code that puts its pixels there |
 | `font.c` | the kernel's bitmap fonts as TrueType files for the renderer |
 | `page.js` | `window`, `document`, events and timers, in JavaScript |
+| `forms.js`, `forms.c`, `blood/forms.blood` | form controls: interfaces and events for scripts; keys, lists and the input method of the app; their state and the encodings |
+| `cookies.c` | cookie jar, sites and referrers; portable |
+| `state.c`, `state.js` | cookies and storage on the card, pages visited; requests, `history`, `location`, `Storage` for scripts |
+| `apis.js`, `blood/apis.blood` | document methods, `matchMedia`, `CSS`, observers, and the parts below when they are first used |
+| `ranges.js`, `window.js`, `intl.js` | ranges, walkers, `DOMParser`; rarer window APIs; `Intl` in English and Japanese |
 | `canvas.js` | `CanvasRenderingContext2D`, `Path2D`, `ImageData`, and the pictures scripts load |
 | `webgl.js` | `WebGLRenderingContext`: names, objects and arguments of WebGL 1; collects commands for `gl.c` |
 | `gl.c` | runs those commands on the kernel's WebGL C API (`gui/webgl`) and puts the picture on the canvas |
@@ -61,6 +66,13 @@ message: about 12-15 us an operation in QEMU. The app's commands and the scripts
 (`bytes`: text, random bytes, SHA-2, the last answer), not node's, which also has files and sockets. `page.js` puts its own `fetch.c` under
 `fetch.js` (`__webTransport`), builds `XMLHttpRequest` on top, and deletes the internal names. A change to one of these files needs node's tests too
 (`tests/oxide/compat.py`).
+
+**Forms.** The state of controls belongs to the renderer (`blood/forms.blood`, operations 32-47), so forms work without scripts. While scripts run, keys and
+presses go to `forms.js` as events 3-6; keys the page has no use for come back to the app (host operation 121). Esc is never the page's. Lists, dates and the input
+method are the app's (`forms.c`). A form goes out through `web_app_send()`, as a visit with `web_nav` filled in.
+
+**Rarely used APIs.** `intl.js`, `ranges.js`, `window.js` and node's streams are in the kernel as source and compiled when a page first uses one of their names, not when it only
+asks for `typeof`.
 
 **Canvas 2D.** `canvas.js` keeps the state that scripts can ask for and turns drawing into a list of numbers (`Float32Array`) and texts for each canvas.
 The list goes to the renderer in one operation (`DOM_PAINT`): at the end of a turn, when it has 16384 numbers, or before a script reads something back.
@@ -126,12 +138,17 @@ longest stretch without a yield.
 
 * Pages of a site cannot open or load `file:` addresses, and pages over https load nothing over http. Certificates are checked as by `wget`.
 * `/sd/system` (settings with passwords) is closed to `file:` addresses.
-* No cookies: none is kept or sent, `document.cookie` is empty. So no request of a page carries anyone's login. No Referer, no forms.
+* Cookies follow RFC 6265bis. The site of the page shown decides: other sites neither get nor set any, whatever `SameSite` says. `HttpOnly` ones are not shown to
+  scripts, and values are never logged. There is no public suffix list; a rule of our own refuses `Domain` when in doubt. A form from another site carries only `SameSite=None` ones.
+* `/sd/system/web` holds cookies and storage as plain text; neither pages nor ELF apps can open it. `file:` pages have storage in memory only.
+* `Referer` is the full address within an origin, the origin elsewhere, and nothing from https to http.
+* Forms: a POST has the `Origin` of the page with the form, also when it is sent again. Targets obey `web_allowed()`. A password, or a form of an https page, goes to
+  http:// only after a question (a redirect there is not asked about). Nothing is sent a second time without one. To make that possible a form of up to 64 KB stays in memory with its history entry.
 * CORS: modules and JSON of another site need its `Access-Control-Allow-Origin` (the request has an `Origin`), and must be sent as JavaScript or JSON.
   `fetch()` and `XMLHttpRequest` follow the same rule, in `web_fetch_data()`, out of the scripts' reach. Of another site's headers they see the usual few
-  and those in `Access-Control-Expose-Headers`, never `Set-Cookie`. Headers of the page's own go to its own site only and not along a redirect; there are
-  no preflight requests. `Cookie`, `Host`, `Origin`, `Referer`, `Sec-*` and the like are refused, and so is `file:`, also for a page of the card.
-  A redirect is judged by its last answer only. Classic scripts, style sheets and pictures load from anywhere, as in every browser, also from
+  and those in `Access-Control-Expose-Headers`, never `Set-Cookie`. Each hop of a redirect is judged like the first and gets the cookies, `Origin` and `Referer` of its
+  own address. Other methods and headers are asked for first (preflight, not cached). `Authorization` does not follow to another origin.
+  `Cookie`, `Host`, `Origin`, `Referer`, `Sec-*` and the like are refused, and so is `file:`, also for a page of the card. Classic scripts, style sheets and pictures load from anywhere, as in every browser, also from
   devices in the home network. `Content-Security-Policy`, `integrity`, `X-Frame-Options` and the like are not looked at.
 * The log has no addresses of its own; it does have the first 60 lines a page writes to `console`.
 * Scripts share the engine with nothing: no node modules, files or sockets. Their one way out is `web_js_host()`; it and `dom.blood` check every
@@ -147,7 +164,7 @@ longest stretch without a yield.
 
 Page 2 MB, style sheet 1 MB (24 per page), picture 4 MB (40 per page), script 2 MB, 16 MB of them together, 100000 nodes, 30000 boxes, 4000 pieces of links, 32
 pages of history. The renderer's memory: setting `web.memory_mb` (default 128, 8-320); that of scripts: `web.script_mb` (default 64, 4-128). Not there: web fonts (`@font-face`; the width of
-text can be off, as in the logo of blood-lang.org), `@import`, SVG files as pictures, CSS background pictures, video, forms, a cache
+text can be off, as in the logo of blood-lang.org), `@import`, SVG files as pictures, CSS background pictures, video, a cache
 (going back loads again). Text is in the kernel's own
 bitmap fonts, see "Fonts".
 
@@ -156,17 +173,25 @@ leaving the page wait for its end. A server that does not answer also holds up E
 comes. The time to compile grows with the square of the exports of one module (1700: 0.3 s, 17000: 40 s).
 
 The scripts of a page start about 0.5 s after it is shown (device and QEMU). `page.js`, `canvas.js`, `webgl.js` and the files of node are compiled when the kernel is built.
-Scripts wait while `fetch()` or a module loads: one request at a time, GET and HEAD only, 4 MB an answer, at most 12 s for a silent server.
-`Response.body` is null and `Blob.stream()` fails, because there are no streams. A signal stops a request only before it starts.
+Scripts wait while `fetch()` or a module loads: one request at a time, 4 MB an answer, bodies up to 1 MB (`sendBeacon` 64 KB), 10 redirects, at most 12 s for a silent server.
+The streams of `Response.body` and `Blob.stream()` are node's; an answer still comes as a whole. A signal stops a request only before it starts.
 
-Shadow roots can be filled but are not drawn: the page shows the element's own content. `ResizeObserver` and `IntersectionObserver` report each
-element once, as in view.
+Cookies: 4096 bytes each, 50 a site, 500 in all. `localStorage`: 256 KB an origin, 4 MB and 200 origins on the card (the oldest goes); 2 MB together for all
+that is only in memory. `history.state` 64 KB. Changes are written when the app closes, or with an event at least a minute after the last time; a crash loses the rest.
+Forms: 1 MB; files cannot be sent, there is no `contenteditable`, `pattern` is only checked with scripts, `:valid` and its like look at attributes only, and values of
+`ElementInternals.setFormValue()` are not sent.
+
+Shadow roots can be filled but are not drawn: the page shows the element's own content. `ResizeObserver` and `IntersectionObserver` look at the
+end of a turn, at most every 16 ms, and only if js.c has counted a change, a loaded picture or scrolling. Ancestors that clip are not looked at.
 Canvases: 6 million pixels a page together, 16384 a side; a larger one stays empty. They are given back with the page or with `width = 0`, not by the
-garbage collector. Not there: `filter`, WebGL 2, `OffscreenCanvas`, `createImageBitmap`, `DOMMatrix`, video as a source, colour emoji, JPEG from `toBlob`. A
-pattern shows its canvas as it is when it is used, not as it was. `document.fonts` is always ready and empty. What scripts do not find: `WebAssembly`, `ReadableStream`, `WebSocket`, `Worker`,
-`indexedDB`, `Intl`, `DOMParser`, `Range`, `TreeWalker`, `import.meta.resolve`, CSS modules, `modulepreload`, POST, keyboard events,
-`document.write`, `history`, cookies. `localStorage` lasts as long as the page, `children` and `childNodes` are copies, `matchMedia` never matches,
+garbage collector. Not there: `filter`, WebGL 2, `DOMMatrix`, video as a source, colour emoji, JPEG from `toBlob`. A
+pattern shows its canvas as it is when it is used, not as it was. `document.fonts` is always ready and empty. What scripts do not find: `WebAssembly`, `WebSocket`, `Worker`,
+`indexedDB`, `URLPattern`, CSS modules, `modulepreload`, XML documents (`DOMParser` reads HTML only). `children` and `childNodes` are copies,
 `alert` is a toast, and an inline script that is added later runs a moment later instead of at once.
+
+`document.write` puts its text behind the script; an element left open does not take in what follows. `Intl` knows the device's time zone, UTC, offsets and Asia/Tokyo; `Segmenter`
+graphemes only. `animate` ends at once. Notifications, permissions and the clipboard are denied. Media queries with more than 40 open brackets or 10000 bytes count as unreadable: the
+style engine calls itself for each bracket, and 2000 of them were a kernel panic. A page that adds a history entry on every `popstate` holds Esc; Fn + Esc still leaves.
 
 Tried 2026-12-28 on the device: vite.dev runs up to its animation (`WebAssembly`). The scripts of blood-lang.org and of a repository on github.com get far, but reach
 the time limit; the pages stay. With `web.script_seconds=60` those of blood-lang.org keep running.
@@ -178,6 +203,23 @@ look exactly like the same page parsed anew. `run_all.py -k web` with a `--web` 
 `browse`, `answers` (redirects, 404, gzip, Shift_JIS, refusals, Esc), `heavy`, `limit` (traps), `card`; with `--oxide` too: `scripts` (a button that changes text, timers, and
 `site/js/api.js`, which checks the document from inside), `modules` and `fetch` (`site/modules.html`, `site/fetch.html`, with a second
 server as the other site), `canvas` (`site/canvas.html` reads back what it draws, then a page that asks for minutes of drawing), `webgl` (`site/webgl.html`: 46 checks of its own pixels and answers, then 40 frames of a cube), `modlimits` and `runaway` (endless loops, memory, recursion and nodes, broken scripts, a page that its scripts empty). They use a server of their own, not the internet.
+
+### Specs
+
+New behaviour is described by pages that check themselves, `tests/host/web/specs/<area>/*.html` with `kit.js`. The same page runs in two places:
+
+```sh
+python3 tests/host/web/spec.py [AREA[/PAGE]]                                  # Edge or Chrome on the PC, headless: are the expectations right?
+python3 tests/integration/run_all.py -B build/<task> -k web.spec_<area>       # the Web app in QEMU
+```
+
+`kit.is/near/ok/throws/rejects/until` count checks, `kit.act("type abc")`, `kit.act("key Tab")` and `kit.click(element)` ask the driver for what only a user can do:
+DevTools events on the PC, emulated keys and mouse in QEMU. `<area>/server.py` answers what no file gives. Fonts differ between the two, so specs measure
+boxes with sizes of their own, not text. `<meta name=kit content="known: why">` marks a page whose feature is missing: it must hold in the desktop browser, and
+the QEMU test says so when it starts to work. Every area is found by itself; the QEMU test leaves a screenshot of each page.
+
+Areas: `basics`, `forms`, `state` (cookies, history, requests, storage; a second site `cross.test`), `apis`. `web.forms`, `web.forms_more` and `web.state` check what a page cannot see:
+questions, keys without scripts, files on the card. `tests/host/web/cookies_test.c` runs with `web_engine.py test`. None of this ran on the device yet.
 
 Seen in QEMU on a PC, 2026-12-28; the time is from the fetched page to its boxes, with its style sheets fetched:
 

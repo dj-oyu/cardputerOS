@@ -1,0 +1,89 @@
+<!doctype html><meta charset=utf-8><title>Keys</title><script src=../kit.js></script>
+<style>body { margin: 4px; font: 12px sans-serif } input, textarea, select { font-size: 12px }</style>
+<form id=f><input id=a value=abc size=8><input id=b size=6 readonly value=fix><input id=off disabled><textarea id=t rows=2 cols=10>x</textarea>
+<input type=checkbox id=c><input type=radio name=r id=r1 value=1><input type=radio name=r id=r2 value=2 checked>
+<select id=s><option>one<option disabled>two<option>three</select><input id=n type=number min=0 max=4 size=4 value=3 step=2><button type=button id=x>Do</button></form>
+<script>
+for (const e of document.querySelectorAll("[id]")) globalThis["$" + e.id] = e;
+const seen = [], types = ["focus", "blur", "focusin", "focusout", "beforeinput", "input", "change", "keydown", "click"];
+for (const type of types) $f.addEventListener(type, e => seen.push(`${type}:${e.target.id}${e.key ? ":" + e.key : ""}${e.inputType ? ":" + e.inputType + ":" + e.data : ""}${e.isTrusted ? "" : " untrusted"}`), true);
+const log = () => seen.splice(0).join(" "), at = e => () => document.activeElement === e;
+kit.run(async function typing() {
+    await kit.act("key Tab", at($a));
+    kit.is("Tab focuses and selects", [log(), $a.selectionStart, $a.selectionEnd], ["focus:a focusin:a", 0, 3]);
+    await kit.act("type z", () => $a.value === "z");
+    kit.is("a letter", log(), "keydown:a:z beforeinput:a:insertText:z input:a:insertText:z");
+    await kit.act("type yx", () => $a.value === "zyx");
+    log();
+    await kit.act("key ArrowLeft", () => $a.selectionStart === 2);
+    await kit.act("key Backspace", () => $a.value === "zx");
+    kit.is("Backspace", log(), "keydown:a:ArrowLeft keydown:a:Backspace beforeinput:a:deleteContentBackward:null input:a:deleteContentBackward:null");
+    await kit.act("key Home", () => $a.selectionStart === 0);
+    await kit.act("key Delete", () => $a.value === "x");
+    await kit.act("key End", () => $a.selectionStart === 1);
+    await kit.act("key Shift+ArrowLeft", () => $a.selectionStart === 0 && $a.selectionEnd === 1);
+    log();
+    await kit.act("key Tab", at($b));
+    kit.is("change before blur", log(), "keydown:a:Tab change:a blur:a focusout:a focus:b focusin:b");
+    await kit.act("type q", () => seen.length);
+    kit.is("read only", [$b.value, log()], ["fix", "keydown:b:q beforeinput:b:insertText:q"]);
+}, async function area() {
+    await kit.act("key Tab", at($t));
+    await kit.act("key End", () => true);
+    await kit.act("key Enter", () => $t.value.length === 2);
+    await kit.act("type y", () => $t.value.length === 3);
+    kit.is("a new line", [$t.value, $t.selectionStart], ["x\ny", 3]);
+    await kit.act("key ArrowUp", () => $t.selectionStart === 1);
+    kit.is("the text stays", $t.textContent, "x");
+}, async function choices() {
+    await kit.act("key Tab", at($c));
+    log();
+    await kit.act("key Space", () => $c.checked);
+    kit.is("Space ticks", log(), "keydown:c:  click:c input:c change:c");
+    await kit.act("key Tab", at($r2));
+    log();
+    await kit.act("key ArrowUp", () => $r1.checked);
+    kit.is("an arrow moves in the group", [$r2.checked, document.activeElement.id, log()], [false, "r1", "keydown:r2:ArrowUp blur:r2 focusout:r2 focus:r1 focusin:r1 click:r1 input:r1 change:r1"]);
+    await kit.act("key Tab", at($s));
+    log();
+    await kit.act("key ArrowDown", () => $s.selectedIndex === 2);
+    kit.is("skips a disabled option", [$s.value, log()], ["three", "keydown:s:ArrowDown input:s change:s"]);
+    await kit.act("key Tab", at($n));
+    log();
+    await kit.act("key ArrowUp", () => $n.value === "4");
+    kit.is("to the next step", $n.value, "4");
+    await kit.act("key ArrowUp", () => true);
+    kit.is("not above max", $n.value, "4");
+    await kit.act("key ArrowDown", () => $n.value === "2");
+    await kit.act("key Tab", at($x));
+    log();
+    await kit.act("key Space", () => seen.some(x => x.startsWith("click")));
+    await kit.act("key Shift+Tab", at($n));
+}, async function prevented() {
+    $a.focus();
+    $a.value = "";
+    const no = e => { if (e.key === "a" || e.data === "b") e.preventDefault(); };
+    $a.addEventListener("keydown", no);
+    $a.addEventListener("beforeinput", no);
+    await kit.act("type abc", () => $a.value !== "");
+    kit.is("held back", $a.value, "c");
+    $a.value = "";
+    $a.maxLength = 3;
+    log();
+    await kit.act("type cdefg", () => seen.filter(x => x.startsWith("keydown")).length === 5);
+    kit.is("maxlength", $a.value, "cde");
+    $a.removeEventListener("keydown", no);
+    $a.oninput = () => { $a.value = $a.value.toUpperCase(); };
+    $a.select();
+    await kit.act("type hi", () => $a.value.length === 2);
+    kit.is("a script changes it meanwhile", [$a.value, $a.selectionStart], ["HI", 2]);
+}, async function document_() {
+    $a.blur();
+    kit.is("blur()", document.activeElement, document.body);
+    const keys = [];
+    const on = e => { keys.push([e.type, e.key, e.code, e.keyCode, e.target === document.body, e.shiftKey]); if (e.key === "j") document.removeEventListener("keydown", on); e.preventDefault(); };
+    document.addEventListener("keydown", on);
+    await kit.act("key j", () => keys.length);
+    kit.is("the document hears it", keys, [["keydown", "j", "KeyJ", 74, true, false]]);
+});
+</script>

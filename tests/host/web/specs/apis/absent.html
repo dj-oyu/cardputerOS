@@ -1,0 +1,32 @@
+<!doctype html><meta charset=utf-8><meta name=kit content="only-app: a desktop browser has some of these; the Web app must not pretend"><title>What must not be there</title>
+<script src="../kit.js"></script><p id=p>x</p>
+<script>
+// Scripts that ask for these have to find nothing and go another way.
+const ABSENT = `URLPattern CompressionStream DecompressionStream TaskController TaskSignal TaskPriorityChangeEvent XPathEvaluator XSLTProcessor Highlight CSS.highlights CSS.registerProperty CSS.px
+    CookieStore cookieStore caches CacheStorage RTCPeerConnection AudioContext webkitAudioContext MediaRecorder MediaSource SpeechSynthesis speechSynthesis PaymentRequest PublicKeyCredential
+    navigator.serviceWorker navigator.geolocation navigator.mediaDevices navigator.gpu navigator.bluetooth navigator.usb navigator.share navigator.vibrate navigator.wakeLock navigator.locks navigator.getBattery
+    showOpenFilePicker EyeDropper IdleDetector ViewTransition document.startViewTransition document.open document.close document.evaluate document.timeline
+    Intl.DisplayNames Intl.DurationFormat AnimationTimeline ScrollTimeline Accelerometer Gyroscope ReportingObserver trustedTypes launchQueue documentPictureInPicture`;
+const find = path => path.split(".").reduce((o, k) => o?.[k], globalThis);
+for (const name of ABSENT.split(/\s+/)) kit.is(name, typeof find(name), "undefined");
+kit.run(async function honest() {
+    kit.is("no performance entries", [PerformanceObserver.supportedEntryTypes, performance.getEntriesByType("navigation")], [[], []]);
+    kit.throws("no words", () => new Intl.Segmenter("ja", {granularity: "word"}), "RangeError");
+    kit.throws("no other zones", () => new Intl.DateTimeFormat("en", {timeZone: "Europe/Paris"}), "RangeError");
+    kit.is("other languages", [new Intl.NumberFormat("de").resolvedOptions().locale, Intl.NumberFormat.supportedLocalesOf(["de", "ja"])], ["en", ["ja"]]);
+    kit.is("denied", [Notification.permission, await Notification.requestPermission(), (await navigator.permissions.query({name: "camera"})).state], ["denied", "denied", "denied"]);
+    await kit.rejects("clipboard", navigator.clipboard.writeText("x"), "NotAllowedError");
+    await kit.rejects("clipboard, reading", navigator.clipboard.readText(), "NotAllowedError");
+    await kit.rejects("not a permission", navigator.permissions.query({name: "x"}), "TypeError");
+    await kit.rejects("turning", screen.orientation.lock("portrait"), "NotSupportedError");
+    kit.throws("no XML documents", () => document.implementation.createDocument(null, "x"), "NotSupportedError");
+    await kit.until("read", () => document.readyState === "complete");
+    const before = document.body.innerHTML;
+    document.write("<p>late</p>");
+    kit.is("document.write after the end is ignored", document.body.innerHTML === before, true);
+    kit.is("size", [innerWidth, matchMedia("(orientation: landscape)").matches, screen.orientation.type], [320, true, "landscape-primary"]);
+    const a = document.getElementById("p").animate([{opacity: 0}, {opacity: 1}], {duration: 1e6, fill: "forwards"}), t = performance.now();
+    await a.finished;
+    kit.ok("an animation ends at once", performance.now() - t < 1000);
+});
+</script>

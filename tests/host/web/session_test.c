@@ -20,6 +20,7 @@ typedef struct { int op; unsigned arg; const char *file, *fragment; const char *
 typedef struct { unsigned n[4]; const char *s, *t; int rc; const char *text; int to; } dom_t;
 #define R(i) (0xfffff000u + (i))
 #define ANY  (-1000)
+#define ANYTEXT NULL
 
 static const char *g_dir, *g_out;
 static const step_t *g_steps;
@@ -118,10 +119,10 @@ int32_t czweb_page(int32_t height, int32_t at, const uint8_t *title, size_t n)
     return 0;
 }
 
-int32_t czweb_link(uint32_t id, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *url, size_t n)
+int32_t czweb_link(uint32_t id, uint32_t info, int32_t x, int32_t y, int32_t w, int32_t h, const uint8_t *url, size_t n)
 {
     size_t l = strlen(g_urls);
-    printf("     link %u at %d,%d %dx%d %.*s\n", id, x, y, w, h, (int)n, (const char *)url);
+    printf("     link %u (%x) at %d,%d %dx%d %.*s\n", id, info, x, y, w, h, (int)n, (const char *)url);
     snprintf(g_urls + l, sizeof g_urls - l, "%.*s ", (int)n, (const char *)url);
     g_links++;
     return 0;
@@ -264,6 +265,66 @@ int main(int argc, char **argv)
     check(memcmp(g_px[0], g_px[1], sizeof g_px[0]) != 0, "they change the picture");
     check(memcmp(g_px[1], g_px[2], sizeof g_px[0]) == 0, "the changed page looks like the same page parsed anew");
     g_live = 0;
+
+    /* forms, on a page without scripts */
+#define FIND(id, reg) { { 11, 0, 1, 0 }, id, 0, 0, NULL, reg }
+#define INS(r, text, rc) { { 42, R(r), 0 }, text, 0, rc, NULL, -1 }
+#define EDIT(r, how, rc) { { 42, R(r), how }, 0, 0, rc, NULL, -1 }
+#define VALUE(r, text) { { 33, R(r) }, 0, 0, ANY, text, -1 }
+#define DATA(r, by, how, rc, text) { { 46, R(r), by, how }, 0, 0, rc, text, -1 }
+    static const dom_t forms[] = {
+        FIND("#f", 0), FIND("#q", 1), FIND("#t", 2), FIND("#s", 3), FIND("#r1", 4), FIND("#b", 5),
+        { { 32, R(1) }, 0, 0, 0x1001, "text", -1 }, { { 32, R(2) }, 0, 0, 0x1002, "textarea", -1 },
+        { { 32, R(3) }, 0, 0, 0x1005, "select-one", -1 }, { { 32, R(0) }, 0, 0, 13, "", -1 },
+        DATA(0, NO, 0, 1, "q=ab&p=pw&c=on&r=2&s=Two+words&h=%26%3D%2B+%C3%A9&t=one%0Atwo&n=3&outside="),
+        DATA(0, NO, 5, -5, ANYTEXT), { { 43, 999999 }, 0, 0, -1, NULL, -1 }, { { 38, 999999 }, 0, 0, 0, "-1", -1 },
+        /* typing: 6 characters at most, one line; UTF-16 counts */
+        { { 38, R(1) }, 0, 0, 2, "-1", -1 }, INS(1, "c\nd", 1), VALUE(1, "abcd"), INS(1, "\xf0\x9f\x98\x80zz", 1), VALUE(1, "abcd\xf0\x9f\x98\x80"),
+        { { 41, R(1) }, 0, 0, 0, "6 6", -1 }, EDIT(1, 1, 1), VALUE(1, "abcd"), EDIT(1, 3, 2), EDIT(1, 3 + 256, 2), { { 41, R(1) }, 0, 0, 0, "2 3", -1 },
+        EDIT(1, 2, 1), VALUE(1, "abd"), EDIT(1, 5, 2), EDIT(1, 5, 0), EDIT(1, 1, 0), INS(1, "", 0), EDIT(1, 9, 2), INS(1, "&\xe3\x81\x82", 1), EDIT(1, 77, -1),
+        { { 40, R(1), 1, 9 }, 0, 0, 0, NULL, -1 }, { { 41, R(1) }, 0, 0, 0, "1 2", -1 },
+        /* 34: the caret goes up and down in a text */
+        { { 38, R(2) }, 0, 0, 3, NULL, -1 }, VALUE(2, "one\ntwo"), EDIT(2, 7, 2), { { 41, R(2) }, 0, 0, 0, "3 3", -1 }, EDIT(2, 8, 2), EDIT(2, 5, 2),
+        INS(2, "\r\n", 1), VALUE(2, "one\n\ntwo"), { { 34, R(2), 0 }, "a\r\nb", 0, 1, NULL, -1 },
+        /* choices */
+        { { 42, R(4), 11 }, 0, 0, 1, NULL, -1 }, { { 42, R(3), 10 }, 0, 0, 1, NULL, -1 }, VALUE(3, "x"), { { 42, R(3), 10 }, 0, 0, 0, NULL, -1 },
+        { { 36, R(3), 1, 0 }, 0, 0, 1, NULL, -1 }, VALUE(3, "No"),
+        DATA(0, R(5), 1, 2, "GET\nhttp://site.test/find?q=%26%E3%81%82&p=pw&c=on&r=2&h=%26%3D%2B+%C3%A9&t=a%0D%0Ab&n=3&go=yes&outside=#part\n\n"),
+        { { 36, R(3), NO, 0 }, 0, 0, 1, NULL, -1 }, VALUE(3, ""),
+        { { 34, R(0), 2 }, 0, 0, 0, NULL, -1 }, VALUE(1, "ab"), VALUE(3, "Two words"),
+        DATA(0, NO, 0, 1, "q=ab&p=pw&c=on&r=2&s=Two+words&h=%26%3D%2B+%C3%A9&t=one%0Atwo&n=3&outside="),
+        /* a label, Tab, numbers */
+        FIND("#l", 6), FIND("#c", 7), { { 44, R(6), 1 }, 0, 0, ANY, NULL, 6 }, { { 35, R(6), 0 }, 0, 0, 0, NULL, -1 }, { { 32, R(7) }, 0, 0, 0x1003, "checkbox", -1 },
+        FIND("#p", 6), { { 44, R(1), 3 }, 0, 0, ANY, NULL, 7 }, { { 32, R(7) }, 0, 0, 0x3001, "password", -1 }, { { 44, R(7), 4 }, 0, 0, ANY, NULL, 7 },
+        { { 33, R(7) }, 0, 0, 0, "ab", -1 }, { { 44, R(1), 4 }, 0, 0, -1, NULL, -1 }, { { 44, NO, 3 }, 0, 0, ANY, NULL, 7 }, { { 33, R(7) }, 0, 0, 0, "ab", -1 },
+        FIND("#n", 6), { { 42, R(6), 10 }, 0, 0, 1, NULL, -1 }, VALUE(6, "5"), { { 34, R(6), 0 }, "8", 0, 1, NULL, -1 }, { { 47, R(6) }, 0, 0, 128, "It must go in steps of 2.", -1 },
+        { { 34, R(6), 0 }, "11", 0, 1, NULL, -1 }, { { 47, R(6) }, 0, 0, 64, "It must be at most 9.", -1 }, { { 34, R(6), 0 }, "1e", 0, 1, "", -1 }, VALUE(6, ""),
+        { { 34, R(6), 0 }, "3", 0, 1, NULL, -1 }, { { 47, R(6), 1 }, "Mine", 0, 0, NULL, -1 }, { { 47, R(6) }, 0, 0, 512, "Mine", -1 }, { { 47, R(6), 1 }, "", 0, 0, NULL, -1 },
+        /* another form: POST */
+        FIND("#g", 0), FIND("#m", 1), { { 34, R(1), 1 }, "x\"y", 0, 1, NULL, -1 }, { { 47, R(1) }, 0, 0, 2, NULL, -1 }, { { 44, R(1), 0 }, 0, 0, ANY, NULL, 7 }, { { 32, R(7) }, 0, 0, 13, "", -1 },
+        { { 44, R(0), 2 }, 0, 0, -1, NULL, -1 },
+        DATA(0, NO, 1, 1, "POST\nhttp://site.test/to\nmultipart/form-data; boundary=----CardputerWebForm0\n------CardputerWebForm0\r\nContent-Disposition: form-data; "
+             "name=\"m%22x\"\r\n\r\nx\"y\r\n------CardputerWebForm0--\r\n"),
+        { { 46, R(0), NO, 3 }, "a=1&b+c=%C3%A9", 0, 1, "POST\nhttp://site.test/to\nmultipart/form-data; boundary=----CardputerWebForm0\n------CardputerWebForm0\r\n"
+             "Content-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n------CardputerWebForm0\r\nContent-Disposition: form-data; name=\"b c\"\r\n\r\n\xc3\xa9\r\n------CardputerWebForm0--\r\n", -1 },
+        FIND("#k", 0), DATA(0, NO, 5, 1, "POST\nhttp://site.test/form.html\ntext/plain\na=b\r\n"),
+        FIND("datalist input", 1), { { 47, R(1) }, 0, 0, 1024, "", -1 }, { { 42, R(0), 0 }, "x", 0, -1, NULL, -1 }, { { 46, R(1), NO, 1 }, 0, 0, -1, NULL, -1 },
+        FIND("#q", 1), { { 38, R(1) }, 0, 0, ANY, NULL, -1 }, { { 42, R(1), 9 }, 0, 0, ANY, NULL, -1 }, INS(1, "abcdef", 1), { { 42, R(1), 3 + 256 }, 0, 0, 2, NULL, -1 },
+    };
+    enum { NFORMS = sizeof forms / sizeof *forms };
+    static step_t steps[NFORMS + 8];
+    k = 0;
+    g_dom = forms;
+    steps[k++] = (step_t){ 1, 0, "form.html", NULL, NULL };
+    steps[k++] = (step_t){ 2, 0, NULL, NULL, "form" };
+    for (int i = 0; i < NFORMS; i++) steps[k++] = (step_t){ 6, (unsigned)i, NULL, NULL, NULL };
+    steps[k++] = (step_t){ 5, 0, NULL, NULL, NULL };
+    steps[k++] = (step_t){ 2, 0, NULL, NULL, "typed" };
+    steps[k++] = (step_t){ 0 };
+    fails = g_fail;
+    check(run(steps) == 1 && g_draws == 2 && g_fail == fails, "forms: typing, choices, what is sent");
+    check(memcmp(g_px[0], g_px[1], sizeof g_px[0]) != 0, "the caret and the text show");
+    check(g_links == 13, "every control can be reached");
 
     static const step_t trap[] = { { 1, 0, "index.html", NULL, NULL }, { 99, 0, NULL, NULL, NULL }, { 0 } };
     int r = run(trap);

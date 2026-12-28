@@ -1,0 +1,19 @@
+<!doctype html><meta charset=utf-8><title>Kit</title>
+<style>body { margin: 0 } button { position: absolute; left: 20px; top: 10px; width: 100px; height: 30px; }</style>
+<button id=b>press</button>
+<script src="../kit.js"></script>
+<script>
+let pressed = 0, more = new URLSearchParams(location.search).get("more");
+document.getElementById("b").onclick = () => pressed++;
+kit.group(function checks() {
+    kit.is("numbers", [1 + 1, [NaN], undefined], [2, [NaN], undefined]);
+    kit.near("near", 9.5, 10);
+    kit.throws("throws", () => null.x, "TypeError");
+}, async function click() {
+    if (more) return;
+    await kit.rejects("rejects", Promise.reject(new RangeError("x")), "RangeError");
+    await kit.click(document.getElementById("b"), () => pressed === 1);
+}, async function server() {
+    kit.is("server.py", await (await fetch("answer?x=1")).json(), {method: "GET", query: "x=1"});
+}).then(() => { if (more) kit.done(); else { kit.page(); location.href = "kit.html?more=1"; } });
+</script>

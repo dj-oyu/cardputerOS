@@ -1,0 +1,103 @@
+<!doctype html><meta charset=utf-8><title>History</title>
+<style>#far { margin-top: 900px }</style>
+<p id=top>Back and forth</p><p id=far>far</p><p style="height: 600px">end</p>
+<script src="../kit.js"></script>
+<script type=module>
+const query = new URLSearchParams(location.search), step = query.get("step"), base = location.href.split(/[?#]/)[0];
+const events = [];
+for (const type of ["popstate", "hashchange"])
+    addEventListener(type, e => events.push(type === "popstate" ? ["pop", e.state, location.href.slice(base.length)] : ["hash", e.oldURL.slice(base.length), e.newURL.slice(base.length)]));
+const next = async (fn, n = 1) => { events.length = 0; fn(); await kit.until("event", () => events.length >= n); await kit.sleep(60); return events.slice(); };
+if (!sessionStorage.h) {
+    sessionStorage.h = "1";
+    const before = history.length;
+    await kit.group(async function push() {
+        if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r));
+        await kit.sleep(50);
+        kit.is("at first", [history.state, history.scrollRestoration], [null, "auto"]);
+        const state = {n: 1, list: [undefined, -0, NaN], when: new Date(5), map: new Map([["k", new Set([1n])]]), bytes: new Uint8Array([1, 2, 3]).subarray(1)};
+        state.self = state;
+        history.replaceState(state, "", "?one");
+        const s = history.state;
+        kit.is("replaced", [history.length, location.search, document.URL === base + "?one", s !== state, s.self === s, s.when.getTime()], [before, "?one", true, true, true, 5]);
+        state.n = 2;
+        kit.is("a copy", history.state.n, 1);
+        history.pushState("two", "", "?two#x");
+        kit.is("pushed", [history.length, history.state, location.search, location.hash], [before + 1, "two", "?two", "#x"]);
+        history.pushState(3, "", "/state/else/where?q");
+        kit.is("another path", [location.pathname, new Request("f").url, events.length], ["/state/else/where", new URL("/state/else/f", location.origin).href, 0]);
+        history.pushState(4, "", base + "?four");
+        kit.is("fetch goes on", (await (await fetch("echo")).json()).referer, base + "?four");
+    }, async function refusals() {
+        const n = history.length;
+        for (const url of ["http://example.com/", `http://${location.hostname}:1/`, "https://" + location.host + "/", "file:///sd/x", "javascript:1", "data:,x", `//${location.host}.evil.com/`])
+            kit.throws(url, () => history.pushState(null, "", url), "SecurityError");
+        kit.throws("function", () => history.pushState(() => 1, ""), "DataCloneError");
+        kit.throws("no title", () => history.pushState(1), "TypeError");
+        kit.is("nothing changed", [history.length, history.state, location.search], [n, 4, "?four"]);
+    }, async function travel() {
+        kit.is("back", await next(() => history.back()), [["pop", 3, location.href.slice(base.length)]]);
+        kit.is("there", [history.state, location.pathname], [3, "/state/else/where"]);
+        await next(() => history.go(-2), 1);
+        const s = history.state;
+        kit.is("two back, whole again", [location.search, s.n, s.self === s, s.when.getTime(), s.map.get("k").has(1n), [...s.bytes], s.bytes.byteOffset, "0" in s.list, Object.is(s.list[1], -0), Number.isNaN(s.list[2])],
+            ["?one", 1, true, 5, true, [2, 3], 1, true, true, true]);
+        kit.is("forward", [(await next(() => history.go(3)))[0].slice(0, 2), location.search], [["pop", 4], "?four"]);
+        events.length = 0;
+        history.go(5);
+        await kit.sleep(150);
+        kit.is("not beyond the end", [events, history.state], [[], 4]);
+    }, async function fragments() {
+        const n = history.length;
+        kit.is("location.hash", await next(() => location.hash = "far", 2), [["pop", null, "?four#far"], ["hash", "?four", "?four#far"]]);
+        kit.is("an entry", [history.length, history.state], [n + 1, null]);
+        await kit.until("scrolled", () => scrollY > 400);
+        await kit.sleep(100);
+        location.hash = "#far";
+        kit.is("the same again", history.length, n + 1);
+        kit.is("back", await next(() => history.back(), 2), [["pop", 4, "?four"], ["hash", "?four#far", "?four"]]);
+        await kit.until("scrolled back", () => scrollY < 100);
+        await next(() => location.replace("#top"), 2);
+        kit.is("replace", [history.length, location.hash], [n + 1, "#top"]);
+        history.pushState("cut", "", "?four");
+        kit.is("the rest is gone", history.length, n + 1);
+    }, async function reloading() {
+        history.replaceState({kept: [1, new Date(7)]}, "", "?step=2");
+        sessionStorage.n = history.length;
+    });
+    kit.page();
+    location.reload();
+} else if (step === "2" && !sessionStorage.two) {
+    sessionStorage.two = "1";
+    await kit.group(async function reloaded() {
+        kit.is("state after loading", [history.state?.kept[0], history.state?.kept[1].getTime(), String(history.length)], [1, 7, sessionStorage.n]);
+        if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r));
+        await kit.sleep(50);
+    });
+    // a desktop browser may show the old page again as it was: it is to load it
+    addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+    kit.page();
+    location.href = "?step=3";
+} else if (step === "3") {
+    if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r));
+    await kit.sleep(50);
+    await kit.group(function another() {
+        kit.is("a new page", [history.state, String(history.length - 1), document.referrer], [null, sessionStorage.n, base + "?step=2"]);
+    });
+    kit.page();
+    location.replace("?step=4");
+} else if (step === "4") {
+    if (document.readyState !== "complete") await new Promise(r => addEventListener("load", r));
+    await kit.sleep(50);
+    await kit.group(function replaced() { kit.is("no entry more", String(history.length - 1), sessionStorage.n); });
+    sessionStorage.three = "1";
+    kit.page();
+    history.back();
+} else if (sessionStorage.three) {
+    await kit.group(function loadedAgain() {
+        kit.is("back to another page", [step, history.state?.kept[1].getTime(), String(history.length - 1)], ["2", 7, sessionStorage.n]);
+    });
+    sessionStorage.clear();
+    kit.done();
+}
+</script>

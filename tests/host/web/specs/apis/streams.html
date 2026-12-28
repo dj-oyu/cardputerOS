@@ -1,0 +1,54 @@
+<!doctype html><meta charset=utf-8><title>Streams</title><script src="../kit.js"></script>
+<script>
+const of = (...v) => new ReadableStream({start(c) { v.forEach(x => c.enqueue(x)); c.close(); }});
+const all = async s => { const out = []; for await (const v of s) out.push(v); return out; };
+kit.run(async function readable() {
+    const r = of(1, 2).getReader();
+    const step = async () => { const {value, done} = await r.read(); return [value, done]; };
+    kit.is("read", [await step(), await step(), await step()], [[1, false], [2, false], [undefined, true]]);
+    await r.closed;
+    const s = of("a", "b"); s.getReader();
+    kit.is("locked", s.locked, true);
+    kit.throws("a second reader", () => s.getReader(), "TypeError");
+    kit.is("for await", await all(of(3, 4, 5)), [3, 4, 5]);
+    const [x, y] = of(6, 7).tee(); kit.is("tee", [await all(x), await all(y)], [[6, 7], [6, 7]]);
+    let pulls = 0;
+    const lazy = new ReadableStream({pull(c) { if (++pulls === 3) c.close(); else c.enqueue(pulls); }}, {highWaterMark: 0});
+    await kit.sleep(20); kit.is("pulled when read", [pulls, await all(lazy), pulls], [0, [1, 2], 3]);
+    let why; const cancelled = new ReadableStream({cancel(r) { why = r; }}); await cancelled.cancel("enough"); kit.is("cancel", why, "enough");
+    const bad = new ReadableStream({start(c) { c.error(new RangeError("x")); }});
+    await kit.rejects("error", bad.getReader().read(), "RangeError");
+}, async function writable() {
+    const got = [], w = new WritableStream({write(v) { got.push(v); }, close() { got.push("end"); }}), writer = w.getWriter();
+    writer.write(1); writer.write(2); await writer.close();
+    kit.is("write", got, [1, 2, "end"]);
+    await kit.rejects("write after the end", writer.write(3), "TypeError");
+    kit.is("ready, desiredSize", new WritableStream({}, new CountQueuingStrategy({highWaterMark: 4})).getWriter().desiredSize, 4);
+    kit.is("ByteLength", new ByteLengthQueuingStrategy({highWaterMark: 1}).size(new Uint8Array(7)), 7);
+}, async function pipes() {
+    const up = new TransformStream({transform(v, c) { c.enqueue(v.toUpperCase()); }, flush(c) { c.enqueue("!"); }});
+    kit.is("pipeThrough", await all(of("a", "b").pipeThrough(up)), ["A", "B", "!"]);
+    const got = []; await of(1, 2, 3).pipeTo(new WritableStream({write(v) { got.push(v); }})); kit.is("pipeTo", got, [1, 2, 3]);
+    const stop = new AbortController(), pipe = new ReadableStream({}).pipeTo(new WritableStream(), {signal: stop.signal});
+    stop.abort(); await kit.rejects("aborted", pipe, "AbortError");
+}, async function texts() {
+    const bytes = await all(of("日本", "x").pipeThrough(new TextEncoderStream()));
+    kit.is("encoder", bytes.map(b => [...b]), [[230, 151, 165, 230, 156, 172], [120]]);
+    const b = new TextEncoder().encode("日本");
+    kit.is("decoder joins", (await all(of(b.slice(0, 2), b.slice(2)).pipeThrough(new TextDecoderStream()))).join(""), "日本");
+}, async function bodies() {
+    const r = await fetch("bytes");
+    kit.is("body", [r.body instanceof ReadableStream, r.bodyUsed], [true, false]);
+    let n = 0, sum = 0; const reader = r.body.getReader();
+    for (;;) { const {done, value} = await reader.read(); if (done) break; n += value.length; sum += value[0]; }
+    kit.is("bytes", [n, r.bodyUsed], [20480, true]);
+    await kit.rejects("used", r.text(), "TypeError");
+    const t = await fetch("text"), c = t.clone();
+    kit.is("through a decoder", (await all(t.body.pipeThrough(new TextDecoderStream()))).join(""), "こんにちは, streams");
+    kit.is("the copy", await c.text(), "こんにちは, streams");
+    kit.is("no body", new Response(null).body, null);
+    const l = await fetch("text"); l.body.getReader(); kit.throws("copy of a locked one", () => l.clone(), "TypeError");
+    kit.is("new Response(stream)", await new Response(of(new Uint8Array([104, 105]))).text(), "hi");
+    kit.is("Blob.stream", (await all(new Blob(["ab", "cd"]).stream())).reduce((s, v) => s + new TextDecoder().decode(v), ""), "abcd");
+});
+</script>

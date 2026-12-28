@@ -106,12 +106,14 @@ priv fn element_at(p: Page, x: f32, y: f32) -> base.NodeId {
 
 priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec<u32>, scr: Screen) needs { Host } {
     if arg[1].to_u64() < p.doc.nodes.len() { if canvas_call(mut p, mut db, mut have_cjk, arg, scr) { return } }
+    if form_call(mut p, mut db, mut have_cjk, arg, scr) { return }
     let s = word(0, arg[4])
     let t = word(1, arg[5])
     let op = arg[0]
     let made = p.doc.nodes.len()
     let a = base.NodeId { ix: arg[1] }
     if a.ix.to_u64() >= made { answer(REFUSED, ""); return }
+    if op >= API_CSS { api_call(mut p, mut db, mut have_cjk, arg, s, t, scr); return }
     let element = p.doc.at(a).kind is .Element
     let b = base.NodeId { ix: arg[2] }
     let c = base.NodeId { ix: arg[3] }
@@ -184,7 +186,7 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
     } else if op == DOM_INSERT {
         if b.ix.to_u64() >= made || (c.is_some() && c.ix.to_u64() >= made) { answer(REFUSED, ""); return }
         if !may_insert(p.doc, a, b, c) { answer(REFUSED, ""); return }
-        if b != c { p.doc.insert(a, b, c) }
+        if b != c { p.doc.insert(a, b, c); settle_options(mut p, a) }
         answer(0, "")
     } else if op == DOM_REMOVE {
         p.doc.remove(a)
@@ -212,6 +214,7 @@ priv fn dom_call(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, arg: Vec
         answer(id_of(n), "")
     } else if op == DOM_CLONE {
         let n = if arg[2] == 1 { p.doc.clone_tree(a, p.doc.root) } else { p.doc.clone_one(a, p.doc.root) }
+        copy_values(mut p, a, n)
         answer(id_of(n), "")
     } else if op == DOM_BY_ID {
         let n = if p.doc.atoms.find(s) is .Some(id) { p.doc.by_id(a, id) } else { base.NO_NODE }
@@ -258,6 +261,7 @@ priv fn freshen(mut p: Page, mut db: fonts.FontDb, mut have_cjk: bool, s: Screen
     }
     let first = p.engine.is_empty()
     let sheets_changed = p.new_sheets || p.doc.style_edits != p.style_edits
+    if sheets_changed { p.fields.looks = 0 }
     if !first && (sheets_changed || p.doc.elements != p.elements) {
         let is = sheet_elements(p.doc)
         if is != p.sheet_elements { sheets_changed = true; p.sheet_elements = move is }

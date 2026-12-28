@@ -15,8 +15,8 @@ extern service Host {
     fn about(what: u32, mut out: [u8]) -> i32 = "czweb_about";
     /// Size in device pixels, and the place a fragment asks for (-1: none).
     fn page(height: i32, at: i32, title: [u8]) -> i32 = "czweb_page";
-    /// One rectangle of link `id`, in device pixels of the page.
-    fn link(id: u32, x: i32, y: i32, w: i32, h: i32, url: [u8]) -> i32 = "czweb_link";
+    /// One rectangle of link or control `id`, in device pixels of the page; `info` as FORM_INFO answers it.
+    fn link(id: u32, info: u32, x: i32, y: i32, w: i32, h: i32, url: [u8]) -> i32 = "czweb_link";
     fn pixels(px: [u8]) -> i32 = "czweb_pixels";
     /// A string of the operation a script asks for (OP_DOM), and what comes of it.
     fn word(which: u32, mut out: [u8]) -> i32 = "czweb_word";
@@ -79,6 +79,8 @@ priv struct Page {
     foreign: Set<u32> = Set.new()
     /// A picture has come since the last layout.
     new_sizes: bool = false
+    /// What is in the form controls (forms.blood).
+    fields: Fields = Fields {}
 }
 
 priv struct Screen { w: f32, h: f32, scale: f32 }
@@ -235,7 +237,9 @@ priv fn is_link(d: dom.Document, n: base.NodeId) -> bool { d.is_element(n, base.
 
 /// Something other than a link that a click does something to, as far as one can tell.
 priv fn takes_clicks(p: Page, n: base.NodeId) -> bool {
-    if !p.live || !(p.doc.at(n).kind is .Element) || is_link(p.doc, n) { return false }
+    if !(p.doc.at(n).kind is .Element) || is_link(p.doc, n) { return false }
+    if is_control(p.doc, n) { return p.live || kind_of(p.doc, n) != K_BUTTON }
+    if !p.live { return false }
     if p.doc.is_element(n, base.atom.HTML) || p.doc.is_element(n, base.atom.BODY) { return false }
     if p.doc.has_attr(n, base.atom.DISABLED) { return false }
     p.doc.is_element(n, base.atom.BUTTON) || p.doc.is_element(n, base.atom.SUMMARY) ||
@@ -280,7 +284,7 @@ priv fn note(mut found: Map<u32, Vec<base.Rect>>, n: base.NodeId, r: base.Rect) 
 priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
     for b in 0..p.tree.boxes.len() {
         let bx = p.tree.boxes[b]
-        if p.live && bx.node != base.NO_NODE && !(bx.kind is .Inline | .Text) && takes_clicks(p, bx.node) &&
+        if bx.node != base.NO_NODE && !(bx.kind is .Inline | .Text) && takes_clicks(p, bx.node) &&
             p.tree.of_node[bx.node.ix] == b.to_u32() { note(mut found, bx.node, p.tree.page_rect(b.to_u32())) }
         if bx.lines_to <= bx.lines_from { continue }
         let at = p.tree.page_rect(b.to_u32())
@@ -309,10 +313,11 @@ priv fn collect(p: Page, mut found: Map<u32, Vec<base.Rect>>) {
 }
 
 priv fn tell_link(p: Page, n: base.NodeId, r: base.Rect, s: Screen) needs { Host } {
+    let info = info_of(p, n)
     if !is_link(p.doc, n) {
-        let _ = Host.link(n.ix, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), [])
+        let _ = Host.link(n.ix, info, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), [])
     } else if resolve(p.doc, attr(p.doc, n, base.atom.HREF)) is .Some(url) {
-        let _ = Host.link(n.ix, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(url))
+        let _ = Host.link(n.ix, info, px(r.x, s), px(r.y, s), px(r.w, s), px(r.h, s), std.bytes.of_str(url))
     }
 }
 
@@ -376,12 +381,15 @@ pub fn czweb_session(w: u32, h: u32, scale: f32) -> i32 needs { Host } {
         for p in mut pages {
             if op == OP_IMAGES { if !add_images(mut p, mut db, s) { continue } }
             if op == OP_DOM { dom_call(mut p, mut db, mut have_cjk, arg, s) }
+            if op == OP_FRESH || op == OP_FIND || op == OP_IMAGES { p.doc.url = about(ABOUT_URL) }       // pushState
             if op == OP_FRESH || op == OP_FIND || op == OP_DRAW { let _ = freshen(mut p, mut db, mut have_cjk, s) }
             if op == OP_OPEN || op == OP_IMAGES || op == OP_FIND || op == OP_FRESH { report(p, s) }
             if op == OP_DRAW {
                 show_boards(mut p)
+                show_field(mut p, mut db)
                 let clip = base.Rect { x: 0.0, y: arg[0].to_f32() / s.scale, w: s.w / s.scale, h: s.h / s.scale }
                 let bm = paint.render(p.tree, p.doc, p.styles, mut db, p.images, paint.Options { clip, scale: s.scale })
+                draw_caret(p, mut bm, arg[0].to_f32() / s.scale)
                 let _ = Host.pixels(bm.px)
             }
         }

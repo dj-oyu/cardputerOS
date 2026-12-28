@@ -20,6 +20,7 @@ unsafe extern "C" {
     fn cz_time_us() -> u64;
     fn cz_wallclock() -> i64;
     fn cz_random_bytes(p: *mut u8, n: usize);
+    fn cz_setting_get_int(key: *const core::ffi::c_char, default: i32) -> i32;
     fn oxide_hash_new(bits: i32, key: *const u8, n: usize) -> *mut u8;
     fn oxide_hash_run(d: *mut u8, p: *const u8, n: usize, out: *mut u8) -> i32;
     fn oxide_hash_drop(d: *mut u8);
@@ -37,6 +38,11 @@ struct Page;
 impl Host for Page {
     fn now_ms(&mut self) -> f64 {
         unsafe { cz_wallclock() as f64 * 1000.0 }
+    }
+    // UTC minus local time, as in shell.rs
+    fn local_tz_offset_minutes(&mut self, _utc_ms: f64) -> i32 {
+        let east = unsafe { cz_setting_get_int(c"time.tz_offset_min".as_ptr(), 0) };
+        if (-1440..=1440).contains(&east) { -east } else { 0 }
     }
     fn random_seed(&mut self) -> u64 {
         let mut b = [0u8; 8];
@@ -61,6 +67,7 @@ const CANVAS: i32 = 24; // from here to PICTURE: what may come with bytes, blood
 const PICTURE: i32 = 29;
 const WEBGL: i32 = 113; // from here to WEBGL_LAST: lib/web/gl.c, the same
 const WEBGL_LAST: i32 = 118;
+const BODY: i32 = 141; // lib/web/state.c: the body of the next request, bytes too
 const LOAD: i32 = 102;
 const FROM: i32 = 109;
 const NAME: i32 = 200; // s: the address that the next classic script sees imports from
@@ -135,11 +142,14 @@ fn refused(text: String) -> CompileError {
 
 /// "Resolve a module specifier" of the HTML standard, with the page's import maps.
 fn normalize(_: &mut Compiler<'_>, referrer: &str, specifier: &str, with: &[(String, String)]) -> Result<String, CompileError> {
+    resolve(referrer, specifier, with).map_err(refused)
+}
+fn resolve(referrer: &str, specifier: &str, with: &[(String, String)]) -> Result<String, String> {
     let m = modules();
     let tail = match with {
         [] => "",
         [(k, v)] if k == "type" && v == "json" => JSON,
-        _ => return Err(refused("Import attributes other than type: \"json\" are not supported".into())),
+        _ => return Err("Import attributes other than type: \"json\" are not supported".into()),
     };
     let referrer = referrer.strip_suffix(JSON).unwrap_or(referrer);
     let base = match m.from.get(referrer) {
@@ -162,19 +172,19 @@ fn normalize(_: &mut Compiler<'_>, referrer: &str, specifier: &str, with: &[(Str
             _ => continue,
         };
         if to.is_empty() {
-            return Err(refused(format!("The import map leaves out {specifier}")));
+            return Err(format!("The import map leaves out {specifier}"));
         }
         if rest.is_empty() {
             return Ok(format!("{to}{tail}"));
         }
         return match ask(RESOLVE, rest, to) {
             Some(url) if url.starts_with(to.as_str()) => Ok(url + tail),
-            _ => Err(refused(format!("The import map leads {specifier} out of its place"))),
+            _ => Err(format!("The import map leads {specifier} out of its place")),
         };
     }
     match url {
         Some(url) => Ok(url + tail),
-        None => Err(refused(format!("Cannot find the module {specifier}"))),
+        None => Err(format!("Cannot find the module {specifier}")),
     }
 }
 
@@ -219,9 +229,27 @@ fn load_module(compiler: &mut Compiler<'_>, name: &str, _: &[(String, String)]) 
         let text = compiler.heap_mut().alloc_string(&at).map_err(|_| refused("Out of memory".into()))?;
         compiler.hold(Value::string(text));
         import_meta.push(("url".into(), Value::string(text)));
+        // import.meta.resolve(specifier), by the same rules as `import`
+        let name = name.to_owned();
+        let f = compiler.new_host_function("resolve", 1, false, &[], Rc::new(move |cx, call| {
+            let v = call.arg(cx, 0);
+            let specifier = cx.string_lossy(v).unwrap_or_default();
+            match resolve(&name, &specifier, &[]) {
+                Ok(url) => cx.new_string(&url).map_err(|_| Throw(Value::UNDEFINED)),
+                Err(why) => Err(Throw(cx.new_error(ErrorKind::Type, &why).unwrap_or(Value::UNDEFINED))),
+            }
+        }));
+        let f = f.map_err(|_| refused("Out of memory".into()))?;
+        compiler.hold(Value::object(f));
+        import_meta.push(("resolve".into(), Value::object(f)));
     }
     Ok(module)
 }
+
+/// Parts of the built-in scripts that apis.js compiles when a page first asks for them.
+const SOURCE: i32 = 168;
+static SOURCES: [&str; 4] = [include_str!("../web/intl.js"), include_str!(concat!(env!("OUT_DIR"), "/web-streams.js")),
+                             include_str!("../web/ranges.js"), include_str!("../web/window.js")];
 
 /// What page.js asks of this file instead of the host. None: not one of these.
 fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> Option<Result<Value, Throw>> {
@@ -239,6 +267,10 @@ fn own(cx: &mut oxide_core::NativeCx<'_>, n: &[i32; 4], s: &mut [String; 2]) -> 
             }
         }
         LOST => return Some(Ok(Value::int32(m.lost as i32))),
+        SOURCE => {
+            let text = SOURCES.get(n[1] as usize).copied().unwrap_or("");
+            return Some(cx.new_string(text).map_err(|_| Throw(Value::UNDEFINED)));
+        }
         RUN => {
             m.lost = false;
             if n[1] == 1 {
@@ -340,7 +372,7 @@ fn bytes_function(rt: &mut Runtime) -> Option<Value> {
                     for (i, slot) in a.iter_mut().enumerate() {
                         *slot = call.arg(cx, i + 2).as_f64().unwrap_or(0.0) as i32;
                     }
-                    if !(CANVAS..=PICTURE).contains(&a[0]) && !(WEBGL..=WEBGL_LAST).contains(&a[0]) {
+                    if !(CANVAS..=PICTURE).contains(&a[0]) && !(WEBGL..=WEBGL_LAST).contains(&a[0]) && a[0] != BODY {
                         return Err(fail(cx));
                     }
                     let text = call.arg(cx, 6);
