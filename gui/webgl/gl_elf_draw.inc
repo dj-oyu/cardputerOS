@@ -5,6 +5,7 @@
 extern int cz__gl_elf_submit(u32 *, const char *, const cz_v3d_linked_draw_t *, bool);
 #else
 #include "gl_project.inc"
+#include "gl_project_guard.inc"
 /* CPU-readable and GPU-readable indices, charged to the owning context.
  * Cache entries are hints. Never assume a client kept memory unchanged
  * between calls, even when both pointer and index are identical. */
@@ -97,6 +98,25 @@ static bool elf_flush_gather(cz_gl_ctx_t *c, unsigned count)
 {
     unsigned stride = c->batch_stride;
     c->batch_stride = 0;
+#ifndef CZ_USER_LIB
+    if (c->batch_projected) {
+        c->batch_projected = false;
+        if (c->lost || c->failure) return false;
+        /* Same private program as layer_submit, retaining the index list.
+         * Never feed these XY records to the client's XYZ replay path. */
+        sg_binary *layer = c->layer_private;
+        float scale[] = { 2.f/(16*c->w), 2.f/(16*c->h) };
+        memcpy(layer->values[0], scale, sizeof scale);
+        if (submitting || (frame_owner && frame_owner != c) ||
+            !elf_submit_stream(c, layer, c->layer_stream, LAYER_WORDS*sizeof(float), count)) {
+            c->failure = -CZ_EIO;
+            gl_error(GL_INVALID_OPERATION);
+            return false;
+        }
+        if (!c->failure) c->native.projected_triangles += count / 3;
+        return !c->failure;
+    }
+#endif
     sg_binary *b = sg_current();
     if (c->lost || c->failure || !b) return false;
     if (!c->nverts && !submitting && (!frame_owner || frame_owner == c) &&
@@ -211,7 +231,7 @@ static bool xyz_client(const cz_gl_ctx_t *c)
 /* Keep the element count for uniform boundaries, statistics and replay.
  * Each run gets a disjoint interval of vertex IDs, including when a
  * shader uses identical positions with a different transform. */
-static inline layer_point projected_at(struct layer_compact *p, const u8 *src, const u8 *at)
+static inline layer_point projected_at(struct layer_compact *p, const u8 *src, const u8 *at, bool exact)
 {
     u16 index;
     u32 xy;
@@ -223,15 +243,15 @@ static inline layer_point projected_at(struct layer_compact *p, const u8 *src, c
     u64 key = ((u64)(u16)z << 48) | ((u64)xy << 16) | p->epoch;
     if (slot->key != key) {
         slot->key = key;
-        slot->xy = layer_project(&p->projection, (i16)xy, (i16)(xy >> 16), z);
+        slot->xy = exact ? layer_project_exact(&p->projection, (i16)xy, (i16)(xy >> 16), z)
+                         : layer_project(&p->projection, (i16)xy, (i16)(xy >> 16), z);
     }
     return slot->xy;
 }
 
-/* Only reject a triangle before its first packed vertex is allocated.
- * Keep the initial draw of a batch to establish the stream and its state. */
-static inline bool projected_reject(cz_gl_ctx_t *c, struct layer_compact *p,
-                                    const u8 *src, const u8 *indices)
+static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
+                                    const u8 *src, const u8 *indices, bool exact,
+                                    layer_point v[3])
 {
     if (c->projection_dirty) {
         c->projection_dirty = false;
@@ -244,12 +264,56 @@ static inline bool projected_reject(cz_gl_ctx_t *c, struct layer_compact *p,
         p->projection.cy = c->h / 2;
     }
     if (!p->valid) return false;
-    layer_point a = projected_at(p, src, indices);
-    layer_point b = projected_at(p, src, indices + 2);
-    layer_point d = projected_at(p, src, indices + 4);
+    v[0] = projected_at(p, src, indices, exact);
+    v[1] = projected_at(p, src, indices + 2, exact);
+    v[2] = projected_at(p, src, indices + 4, exact);
     const int uncertain = -2147483647 - 1;
-    if (a.x == uncertain || b.x == uncertain || d.x == uncertain) return false;
-    return pixel_triangle_reject(c, 0, a, b, d);
+    return v[0].x != uncertain && v[1].x != uncertain && v[2].x != uncertain;
+}
+
+/* Once projected, vertex identity depends only on screen XY and RGB.
+ * Use centred integer pixels as keys and apply the same quarter-subpixel
+ * bias as layer_pack for the private (non-grid) shader. */
+static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
+{
+    struct layer_compact *p = c->compact;
+    if (c->batch_count + 3 > CZ_ARRAY_SIZE(p->indices) ||
+        p->vertices + 3 > c->layer_capacity) return false;
+    const u8 *src = (const u8 *)c->arrays.attrib[0].pointer;
+    layer_point v[3];
+    if (!project_triangle(c, p, src, indices, true, v)) return false;
+    if (c->batch_count && pixel_triangle_reject(c, 0, v[0], v[1], v[2])) {
+        ++c->submitted;
+        ++c->native.rejected_triangles;
+        return true;
+    }
+    u64 rg;
+    u32 blue;
+    __builtin_memcpy(&rg, c->arrays.current[1], 8);
+    __builtin_memcpy(&blue, c->arrays.current[1]+2, 4);
+    unsigned n = p->vertices;
+    for (unsigned i = 0; i < 3; ++i) {
+        int x = v[i].x - p->projection.cx, y = v[i].y - p->projection.cy;
+        u64 key = ((u64)(u16)x << 16) | ((u64)(u16)y << 32);
+        struct layer_hit *hit = &p->hit[indices[2*i] % CZ_ARRAY_SIZE(p->hit)];
+        unsigned id = (u16)hit->xyz_id;
+        if (!id || (hit->xyz_id >> 16) != (key >> 16) || hit->rg != rg || hit->blue != blue) {
+            float *dst = c->layer_stream + n*LAYER_WORDS;
+            dst[0] = x*16.f + (x < 0 ? -.25f : .25f);
+            dst[1] = y*16.f + (y < 0 ? -.25f : .25f);
+            __builtin_memcpy(dst+2, &rg, 8);
+            __builtin_memcpy(dst+4, &blue, 4);
+            id = ++n;
+            hit->xyz_id = key | id;
+            hit->rg = rg;
+            hit->blue = blue;
+        }
+        p->indices[c->batch_count + i] = id - 1;
+    }
+    p->vertices = n;
+    c->batch_count += 3;
+    ++c->batch_calls;
+    return true;
 }
 
 static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
@@ -263,7 +327,10 @@ static bool compact_append(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         p->run = run;
     }
     const u8 *src = (const u8 *)c->arrays.attrib[0].pointer;
-    if (p->matched && count == 3 && c->batch_count && projected_reject(c, p, src, indices)) {
+    layer_point v[3];
+    if (p->matched && count == 3 && c->batch_count &&
+        project_triangle(c, p, src, indices, false, v) &&
+        pixel_triangle_reject(c, 0, v[0], v[1], v[2])) {
         ++c->submitted;
         ++c->native.rejected_triangles;
         return true;
@@ -323,7 +390,15 @@ static bool compact_begin(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
     }
     memset(c->compact->hit, 0, sizeof(c->compact->hit));
     c->compact->vertices = c->compact->run = c->compact->base = c->batch_calls = 0;
-    if (!compact_append(c, indices, count)) return false;
+    c->batch_projected = count == 3 && c->compact->matched &&
+        layer_project_direct_ok(c, sg_current()) && append_projected(c, indices);
+    if (!c->batch_projected) {
+        /* Do not reuse exact samples in the conservative culling path. */
+        c->projection_dirty = true;
+        if (!compact_append(c, indices, count)) return false;
+    }
+    /* Logical input stride selects the XYZ append path. The submitted
+     * stride is five words for a projected batch. */
     c->batch_stride = 6 * sizeof(float);
     c->batch_first = 1;
     c->batch_pixels = false;
@@ -337,6 +412,7 @@ static bool elf_append_xyz(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
     if (!c->batch_first || !xyz_client(c)) return false;
 #ifndef CZ_USER_LIB
+    if (c->batch_projected) return count == 3 && append_projected(c, indices);
     if (c->compact && c->compact->vertices)
         return compact_append(c, indices, count);
 #endif

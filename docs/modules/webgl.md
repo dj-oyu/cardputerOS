@@ -833,3 +833,27 @@ uniforms retain the original geometry. The QPU still shades surviving
 vertices. Rejected triangles count toward the logical triangle total.
 The projection case in `webgltest matrix` checks an invisible uniform
 range, changes to client memory and a triangle collapsing after truncation.
+
+### Passing projected positions to the layer shader
+
+For the orthographic transform above, the kernel can reuse the CPU's
+projected pixels as input to the private layer program. The additional
+guard follows the three colour components through the vertex outputs,
+linker slots and fragment instructions. It requires opaque unmodified
+RGB and excludes culling, scissor, feedback and sample coverage. The
+application still provides the original short XYZ data and shader.
+
+The projection rounds the two products separately in binary32 before
+adding or subtracting, then truncates and scales in the original order.
+Position cache entries include the current uniform generation. Packed
+vertices can span uniform changes because their keys use the final
+screen XY and exact RGB. The private shader consumes five words per
+vertex and shares the index list. Its only uniform is viewport scale.
+Coordinates outside the checked range or unsupported uniforms end the
+projected batch before the original program processes the next draw.
+The opening triangle is retained to establish the batch.
+
+The projection test in `webgltest matrix` checks the submitted count,
+rejections, direct projections and a fractional translation between two
+eligible draws. Projected and indexed counts can overlap: one describes
+the position calculation and the other the hardware primitive format.

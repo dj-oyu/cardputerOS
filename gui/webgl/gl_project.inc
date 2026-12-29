@@ -1,7 +1,7 @@
-/* Conservative coverage test for quantised orthographic layers. This does
- * not replace vertex shading. Recognise the actual scalar IR, not a source
- * string, shader name, hash or attribute count alone. In particular, moving
- * a truncation across an addition can change which triangles collapse. */
+/* Position transform for quantised orthographic layers. Check the actual
+ * scalar IR: moving a truncation across an addition can change which
+ * triangles collapse. Callers replacing vertex shading must separately
+ * verify the varying outputs and the rasterisation convention. */
 typedef struct {
     i32 co, sn, ox, oy, sx, sy, zoom;
     i32 cx, cy;
@@ -72,6 +72,29 @@ static bool layer_projection_set(layer_projection *p, const sg_binary *b)
     return true;
 }
 
+static inline layer_point layer_project_pixel(const layer_projection *p, i32 rx, i32 ry, i16 z)
+{
+    i32 dx = rx + z / 6 - p->sx, dy = ry + z / 2 - p->sy;
+    /* Truncate toward zero, including for negative offsets. */
+    dx = (dx + ((dx >> 31) & ((1 << p->zoom) - 1))) >> p->zoom;
+    dy = (dy + ((dy >> 31) & ((1 << p->zoom) - 1))) >> p->zoom;
+    if ((u32)(dx + 2047) > 4094 || (u32)(dy + 2047) > 4094)
+        return (layer_point){-2147483647-1, -2147483647-1};
+    return (layer_point){p->cx + dx, p->cy - dy};
+}
+
+/* Reproduce the two FMUL results and then the FADD/FSUB in binary32.
+ * Q14 products fit in i32. Converting each product separately gives
+ * the shader's rounding without allowing fused multiply-add. Moving
+ * the power-of-two scale past the sum is exact for this input range. */
+static inline layer_point layer_project_exact(const layer_projection *p, i16 x, i16 y, i16 z)
+{
+    i32 a = x + p->ox, b = y + p->oy;
+    float rx = (float)(a * p->co) - (float)(b * p->sn);
+    float ry = (float)(a * p->sn) + (float)(b * p->co);
+    return layer_project_pixel(p, (i32)(rx / 16384.f), (i32)(ry / 16384.f), z);
+}
+
 static inline layer_point layer_project(const layer_projection *p, i16 x, i16 y, i16 z)
 {
     const layer_point unknown = { -2147483647-1, -2147483647-1 };
@@ -87,10 +110,5 @@ static inline layer_point layer_project(const layer_projection *p, i16 x, i16 y,
         i32 ac = p->co < 0 ? -p->co : p->co, as = p->sn < 0 ? -p->sn : p->sn;
         if (aa*ac + ab*as > 16777216 || aa*as + ab*ac > 16777216) return unknown;
     }
-    i32 dx = rx / 16384 + z / 6 - p->sx, dy = ry / 16384 + z / 2 - p->sy;
-    /* Truncate toward zero, including for negative offsets. */
-    dx = (dx + ((dx >> 31) & ((1 << p->zoom) - 1))) >> p->zoom;
-    dy = (dy + ((dy >> 31) & ((1 << p->zoom) - 1))) >> p->zoom;
-    if ((u32)(dx + 2047) > 4094 || (u32)(dy + 2047) > 4094) return unknown;
-    return (layer_point){p->cx + dx, p->cy - dy};
+    return layer_project_pixel(p, rx / 16384, ry / 16384, z);
 }

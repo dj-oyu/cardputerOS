@@ -322,10 +322,27 @@ static int matrix_projection_case(cz_tty_t *tty, cz_gl_ctx_t *ctx)
                    (out[53*320+160] != 0);
     gl_native_stats end = cz_webgl_probe_native(ctx, false);
     unsigned rejected = end.rejected_triangles - start.rejected_triangles;
-    cz_tty_printf(tty, "matrix projection rejected=%u bad=%u\n", rejected, bad);
-    if (!cz_is_emulated() && (rejected != 2 || n != 5 || end.scalar_draws != start.scalar_draws))
+    unsigned projected = end.projected_triangles - start.projected_triangles;
+    cz_tty_printf(tty, "matrix projection rejected=%u bad=%u projected=%u\n",
+                  rejected, bad, projected);
+    if (!cz_is_emulated() && (rejected != 2 || projected != 3 || n != 5 ||
+                              end.scalar_draws != start.scalar_draws))
         return 6;
-    return bad ? 7 : 0;
+    if (bad) return 7;
+    /* A fractional translation in the middle must drain the projected
+     * vertices before the original shader consumes its own attributes. */
+    cz_gl_begin_frame(ctx);
+    glClear(GL_COLOR_BUFFER_BIT);
+    for (int i = 0; i < 3; ++i) {
+        glUniform4f(offset, i == 0 ? -320 : i == 1 ? .5f : 320, 0,0,0);
+        glVertexAttrib4Nub(1, i == 0 ? 255 : 0, i == 1 ? 255 : 0, i == 2 ? 255 : 0, 255);
+        glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, idx);
+    }
+    if (cz_gl_end_frame(ctx, NULL) < 0 || glGetError()) return 8;
+    out = cz_gl_output(ctx);
+    if (!out || out[53*320+120] != 0xf800 || out[53*320+160] != 0x07e0 ||
+        out[53*320+200] != 0x001f) return 9;
+    return 0;
 }
 
 static int probe_matrix(cz_tty_t *tty)

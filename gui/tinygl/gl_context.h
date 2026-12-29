@@ -140,7 +140,7 @@ struct cz_gl_ctx {
     const void *layer_client;
 #ifndef CZ_USER_LIB
     struct layer_compact *compact;
-    bool projection_dirty;
+    bool projection_dirty, batch_projected;
 #endif
 #endif
 };
