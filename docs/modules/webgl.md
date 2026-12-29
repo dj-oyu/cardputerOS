@@ -266,7 +266,7 @@ The hardware probe checks two sizes and eight independent texture bindings.
   no culling, depth, discard, textures or blending and a full viewport.
 * Adjacent direct 32-byte VBO triangle ranges on the default RGB565
   surface can share a submission. The queue holds a range, never client
-  pointers. It excludes depth and textures. State changes, buffer edits,
+  pointers. Compatible depth and texture state can also be batched. Buffer edits,
   readback and frame submission drain it. Logical draw counts are distinct
   from physical submissions.
 * Small level-zero RGBA8 edits retain a bounding box and the previous
@@ -760,8 +760,19 @@ that also compute world position and normals.
 On the kernel default surface, consecutive triangle draws with stable
 state and buffer-backed attributes can share a submission. Contiguous
 ranges remain direct. Small indexed and split ranges retain indices
-until the batch drains. State changes including new uniform values,
-buffer mutations, glGetError and readback can end a batch.
+until the batch drains. Updating numeric uniforms on a compatible
+program snapshots the old vertex and fragment words only when new
+vertices have been queued. Repeated setters between draws share that
+snapshot. A single tile list references successive shader records with
+their own uniform FIFOs. The optional per-context scratch space holds
+32,768 words and up to 512 descriptors. The program's FIFO requirements
+can lower this limit. Allocation failure or reaching capacity drains the
+previous work before the setter takes effect. Raster state changes,
+sampler updates, buffer mutations, glGetError and readback can still end
+a batch. Programs with uniform blocks, dynamic LOD or layer selectors,
+and draws using stencil or multisampling retain the old barriers.
 Run `webgltest matrix` to compare two and three mat4 transforms and 430
 small draws per case. It checks pixels and prints route and submission
-counts. `webgltest fast` also tests index lifetime and range errors.
+counts. The small-both case moves the same triangle 430 times while
+alternating its colour. It also checks the trailing setter, readback
+and the next frame. `webgltest fast` also tests index lifetime and range errors.

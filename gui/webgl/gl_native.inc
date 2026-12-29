@@ -456,7 +456,8 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
                  !c->draining && c->mode == GL_TRIANGLES && !c->arrays.instance;
     if (small && !stream && append_indices(c, first, count, indices, width)) return true;
     if (!im && stream && !c->draining &&
-        ((small && (textures || c->rgba_default)) ||
+        /* A later draw can reuse the final VBO range with a new transform. */
+        (small ||
          (!textures && !c->rgba_default &&
           (c->depth_test || (count + 3 <= c->vert_max && native_stream(c, b, first, count + 3, NULL)))))) {
         c->batch_first = first;
@@ -511,7 +512,9 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
         if (points) count *= 6;
         stream = packed;
     }
-    if (!msaa && st < 0 && !expand && !over && !im && !partial && !c->force_qpu && !c->scissor && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
+    struct uniform_runs *runs = c->draining ? c->runs : NULL;
+    bool ranged = runs && runs->n;
+    if (!ranged && !msaa && st < 0 && !expand && !over && !im && !partial && !c->force_qpu && !c->scissor && vertex_stride == 32 && !points && count == 6 && !textures && !c->depth_test &&
         !c->rgba_default && !c->cull_back && !spill && native_solid_rect(c, b, stream)) {
         c->submitted += 2;
         damage_stream(c, b, stream, count, vertex_stride);
@@ -522,6 +525,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     if (st >= 0 && !c->st[st] && !storage(c, -1, st, w*h)) return true;
     if (keep_depth && !c->z[slot] && !storage(c, slot, -1, w*h)) return true;
     cz_v3d_linked_draw_t d = {
+        .ranges=ranged ? runs->range : NULL, .range_count=ranged ? runs->n : 0,
         .line_width=lines ? c->width : 0, .instance=spill ? instance : NULL,
         .program=program, .source_over=over, .vertex_uniform_count=b->vs.stage->program->uniforms,
         .vertex_uniforms=b->values[0], .fragment_uniforms=b->values[1],
@@ -625,7 +629,7 @@ static bool native_draw(unsigned first, unsigned count, const u8 *indices, size_
     }
     if (keep_depth) c->packed_z[slot] = true;
     if (!im) {
-        if (points || lines || partial || spill) damage_full(c);
+        if (points || lines || partial || spill || ranged) damage_full(c);
         else damage_stream(c, b, stream, count, vertex_stride);
         c->pending_clear = false;
         c->solid = false;

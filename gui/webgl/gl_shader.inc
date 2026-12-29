@@ -1084,6 +1084,9 @@ static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
 
 /* Update both stages at the uniform change, not for every vertex. Keep
  * integers in their original representation, including values beyond 2^24. */
+#ifndef CZ_USER_LIB
+#include "gl_uniform_runs.inc"
+#endif
 static void sg_set(int loc, int type, int count, const void *value)
 {
     if (!sg_ready() || loc == -1) return;
@@ -1111,7 +1114,11 @@ static void sg_set(int loc, int type, int count, const void *value)
             b->units[u->offset[1] + element + i] = (unsigned)units[i];
         return;
     }
+#ifndef CZ_USER_LIB
+    if (!save_uniform_run(g_ctx, b) && !gl_sync()) return;
+#else
     if (!gl_sync()) return;
+#endif
     int width = sg_width(type);
     for (int k = 0; k < 2; ++k) {
         if (u->offset[k] < 0) continue;

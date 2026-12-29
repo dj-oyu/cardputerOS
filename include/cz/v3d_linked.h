@@ -70,6 +70,32 @@ typedef struct {
     u32 lod_bits[SL_NATIVE_TEXTURES];
     u32 instance_mask; /* attribute scalar slots supplied once per instance */
 } sl_native_t;
+
+/* Each range is a run of consecutive vertices with a private set of
+ * uniforms. Images, program, vertex format and pipeline state stay fixed. */
+typedef struct {
+    const u32 *vertex_uniforms, *fragment_uniforms;
+    unsigned count;
+} cz_v3d_linked_range_t;
+
+enum { CZ_V3D_LINKED_MAX_RANGES = 512 };
+
+static inline unsigned cz_v3d_linked_stage_stride(const sl_native_code_t *s)
+{
+    /* Leave an addressable block even for stages without uniforms. */
+    return s->count ? (s->count + 3u) & ~3u : 4u;
+}
+
+static inline unsigned cz_v3d_linked_range_limit(const sl_native_t *p)
+{
+    if (p->cs.count > SL_NATIVE_INPUTS || p->vs.count > SL_NATIVE_INPUTS ||
+        p->fs.count > SL_NATIVE_INPUTS) return 0;
+    unsigned words = cz_v3d_linked_stage_stride(&p->cs) + cz_v3d_linked_stage_stride(&p->vs)
+                   + cz_v3d_linked_stage_stride(&p->fs);
+    unsigned capacity = CZ_V3D_GL_MAX_DRAWS * (CZ_V3D_GL_UNIF_BYTES / 4u) / words;
+    return capacity < CZ_V3D_LINKED_MAX_RANGES ? capacity : CZ_V3D_LINKED_MAX_RANGES;
+}
+
 typedef struct {
     const sl_native_t *program;
     const u32 *vertex_uniforms, *fragment_uniforms; /* 64 fragment slots, vertex extent below */
@@ -101,6 +127,8 @@ typedef struct {
     u32 stencil_setup[3]; /* trusted front, back, write mask setup */
     u8 sample_index; /* 1..4 select a retained sample, 0 is pixel centre */
     const float *instance; /* 32 scalar slots, read during submission */
+    const cz_v3d_linked_range_t *ranges;
+    unsigned range_count; /* zero uses the single pair of uniform pointers above */
 } cz_v3d_linked_draw_t;
 
 /* GL scissor is measured from the lower left. Clip before narrowing, even

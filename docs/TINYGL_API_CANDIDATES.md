@@ -250,10 +250,11 @@ each GLSL function and format once, so they are what the next program will miss.
 - [x] C41. Many small draws in a frame. cubictime.ru (three.js r72) makes about 430 draws of one or two triangles a frame and takes 3 s for it, 7 ms a draw, whatever path they take.
   Intent: pages that do not merge their objects. Say which of the conditions they miss, or let consecutive draws with the same program and target share one submission.
 
-C40/C41 driver verification: see `webgltest matrix`. Stable-state indexed
-triangles can share a submission. Per-object uniform changes still force
-a flush (430 submissions for 430 alternating colours). The page itself
-has not been timed on this build.
+C40/C41 driver verification: see `webgltest matrix`. Both alternating
+colours and per-object transforms plus colour now take one submission
+for 430 compatible draws. On cubictime.ru the average GL time fell from
+211.1 to 50.8 ms per frame. Canvas updates still averaged 2.34 fps.
+See HW_BRINGUP for measurement boundaries and remaining costs.
 
 ### Original requests and acceptance checks
 

@@ -1215,6 +1215,51 @@ static const u8 *test_cube_face(void *object, unsigned face, unsigned level, u64
     return pixels;
 }
 
+static void test_linked_ranges(cz_v3d_linked_draw_t d)
+{
+    static float verts[CZ_V3D_LINKED_MAX_RANGES * 3 * 8];
+    static cz_v3d_linked_range_t ranges[CZ_V3D_LINKED_MAX_RANGES];
+    u32 words[2][2] = {{25, 72}, {37, 81}};
+    d.vertices = verts;
+    d.ranges = ranges;
+    d.range_count = 2;
+    d.count = 9;
+    for (unsigned i = 0; i < CZ_V3D_LINKED_MAX_RANGES; ++i)
+        ranges[i] = (cz_v3d_linked_range_t){words[i & 1], words[i & 1], 3};
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject incomplete partition");
+    ranges[1].count = 9;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject excess vertices");
+    ranges[1].count = 6;
+    CHECK(!cz_v3d_submit_linked(&d), "linked multi-draw");
+    u32 n;
+    const u8 *cl = cz_v3d_bcl_bytes(&n);
+    pkt_t pk[MAX_PKT];
+    int count = parse_cl(cl, n, pk);
+    int at = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        const u8 *rec = cz_v3d_gl_record(i, NULL);
+        const u32 *fifo = cz_v3d_gl_draw_uniforms(i, NULL);
+        CHECK(rec && fifo && fifo[0] == words[i][1] && fifo[4] == words[i][0] &&
+              fifo[8] == words[i][0] && rd_u32(rec, 20) == CZ_DMA_BUS(fifo) &&
+              rd_u32(rec, 32) == CZ_DMA_BUS(fifo + 4) && rd_u32(rec, 8) == CZ_DMA_BUS(fifo + 8),
+              "independent packed VS, CS and FS uniforms");
+        at = find_pkt(pk, count, 64, at);
+        CHECK(at >= 0 && at+1 < count && rd_u32(cl, pk[at].off+1) == (CZ_DMA_BUS(rec) | 1u) &&
+              pk[at+1].code == 33 && rd_u32(cl, pk[at+1].off+2) == ranges[i].count &&
+              rd_u32(cl, pk[at+1].off+6) == i*3, "ordered subranges");
+        at += 2;
+    }
+    CHECK(find_pkt(pk, count, 64, at) < 0 && find_pkt(pk, count, 5, at) == at,
+          "flush only at the end");
+    ranges[1].count = 3;
+    d.range_count = CZ_V3D_LINKED_MAX_RANGES;
+    d.count = d.range_count * 3;
+    CHECK(!cz_v3d_submit_linked(&d) && cz_v3d_gl_record(d.range_count - 1, NULL),
+          "full linked batch including BCL beyond 4 KiB");
+    ++d.range_count;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject excess ranges before array access");
+}
+
 static void test_linked_draw(void)
 {
     extern int shim_mock_hw;
@@ -1272,6 +1317,7 @@ static void test_linked_draw(void)
     CHECK(at >= 0 && at + 2 < count && rd_u32(cl, pk[at].off + 3) == CZ_DMA_BUS(z) &&
           pk[at + 1].code == 115 && pk[at + 2].code == 25,
           "Z/S store followed by colour store with its own coordinates and EOF");
+    test_linked_ranges(d);
     d.line_width = 4.f;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject incomplete line pair");
     d.count = 2;

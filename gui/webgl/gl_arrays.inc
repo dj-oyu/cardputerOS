@@ -39,6 +39,7 @@ static void arrays_release(gl_buffer_t *b)
 static void arrays_destroy(cz_gl_ctx_t *c)
 {
 #ifndef CZ_USER_LIB
+    cz_free(c->runs);
     cz_free(c->batch_indices);
 #endif
     for (unsigned i = 0; i < ARR_BUFFERS; ++i)

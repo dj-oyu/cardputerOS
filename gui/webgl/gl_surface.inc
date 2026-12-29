@@ -157,6 +157,7 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
         c->batch_count = c->batch_stride = 0;
 #ifndef CZ_USER_LIB
         c->batch_indexed = false;
+        discard_uniform_runs(c);
 #endif
     } else if (depth && c->batch_count && c->depth_test) {
         c->discard_depth = true;
