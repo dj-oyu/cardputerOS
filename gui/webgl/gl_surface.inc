@@ -153,6 +153,7 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
     if (color && c->batch_count && (!c->depth_test || depth)) {
         /* Only side-effect-free linked RGB565 triangles enter this queue.
          * Every attachment they write is dead, so skip the entire pass. */
+        c->batch_int_xy = NULL;
         c->batch_count = c->batch_stride = 0;
     } else if (depth && c->batch_count && c->depth_test) {
         c->discard_depth = true;

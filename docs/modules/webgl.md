@@ -680,7 +680,11 @@ draw. Reusing the client memory or changing a constant attribute cannot
 change an earlier draw. Compatible small unsigned-short draws with XY and
 constant RGB can append to the packed stream. glVertexAttrib4Nub supplies
 a normalized byte colour using the same conversion as glColor3ub. Other layouts use general
-attribute conversion. On a late link refusal the CPU replays the packed
+attribute conversion. Consecutive GL_INT draws can reuse the checked
+client layout within a batch. Pointer changes, clearing the batch,
+switching to buffers-only mode or flushing discard this validation.
+Indices and client positions are read anew on every draw.
+On a late link refusal the CPU replays the packed
 values. Stream splitting respects triangle boundaries.
 
 Layer shaders round screen coordinates to the nearest sixteenth of a pixel.

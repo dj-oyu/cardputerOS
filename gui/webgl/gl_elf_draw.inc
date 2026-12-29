@@ -150,14 +150,22 @@ static inline void pixel_snap(float *xy, const cz_gl_ctx_t *c)
 static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
     const gl_array_source_t *s = &c->arrays.attrib[0];
-    if (!c->batch_first ||
-        !s->enabled || s->buffer || !s->pointer || s->divisor || s->components != 2 ||
-        s->stride != 8 || (s->type != GL_FLOAT && (s->type != GL_INT || s->normalized)) ||
-        c->arrays.attrib[1].enabled || s->pointer > (uintptr_t)-1 - 65536u * 8u) return false;
+    /* A gathered batch holds the program, VAO, element binding and
+     * enable/divisor state until flush. Pointer setters can run without
+     * flushing, so both setters revoke the proof, as do clear and the
+     * buffers-only transition. Never reuse client data across calls. */
+    const u8 *src = c->batch_int_xy;
     if (c->batch_count + count > c->layer_capacity) return false;
     float *dst = c->layer_stream + c->batch_count * 5;
-    const u8 *src = (const u8 *)s->pointer;
-    const bool integral = s->type == GL_INT;
+    const bool integral = src || s->type == GL_INT;
+    if (!src) {
+        if (!c->batch_first || !s->enabled || s->buffer || !s->pointer || s->divisor ||
+            s->components != 2 || s->stride != 8 || c->arrays.attrib[1].enabled ||
+            (s->type != GL_FLOAT && (!integral || s->normalized)) ||
+            s->pointer > (uintptr_t)-1 - 65536u * 8u) return false;
+        src = (const u8 *)s->pointer;
+        if (integral) c->batch_int_xy = src;
+    }
     const float r = c->arrays.current[1][0], g = c->arrays.current[1][1], b = c->arrays.current[1][2];
     if (integral && count == 3) {
         layer_point p = layer_load(src, indices), q = layer_load(src, indices+2);
@@ -168,8 +176,11 @@ static bool elf_append_xy(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
         }
         if (c->batch_pixels) {
 #if defined(__aarch64__) && defined(__ARM_NEON)
-            int32x4_t a = {p.x,p.y,q.x,q.y};
-            int32x2_t z = {t.x,t.y};
+            int32x2_t x, y, z;
+            __builtin_memcpy(&x, &p, sizeof x);
+            __builtin_memcpy(&y, &q, sizeof y);
+            __builtin_memcpy(&z, &t, sizeof z);
+            int32x4_t a = vcombine_s32(x, y);
             const float *color = c->arrays.current[1];
             layer_pack(dst, vmulq_n_f32(vcvtq_f32_s32(a),16), vmul_n_f32(vcvt_f32_s32(z),16),
                        vld1_f32(c->layer_center),color,color,color);

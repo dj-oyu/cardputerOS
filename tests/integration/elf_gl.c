@@ -348,6 +348,15 @@ static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
     glVertexAttrib4Nub(1, 0,255,0,255);
     glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, face+1);
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(xy); ++i) xy[i] = 0;
+    /* A validated GL_INT layout may be reused, but client bytes may
+     * change between calls. The first draw below must now collapse.
+     * The replacement pointer has identical type and stride. */
+    face[1] = 0; face[3] = 1; face[5] = 2;
+    glVertexAttrib4Nub(1, 255,255,0,255);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, face+1);
+    const i32 middle[] = {-6,-28, 6,-28, 0,-4};
+    glVertexAttribPointer(0, 2, GL_INT, false, 8, middle);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, face+1);
     face[1] = face[3] = face[5] = 0;
     float quad[] = {-24,8, 24,8, 24,24, -24,24};
     const u16 indices[] = {0,1,2,0,2,3};
@@ -357,13 +366,13 @@ static int check_indexed_shader(cz_gl_ctx_t *ctx, bool refuse)
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(quad); ++i) quad[i] = 0;
     glVertexAttrib3f(1, 1,1,1);
     glFlush();
-    if (cz_gl_end_frame(ctx,NULL) != 4 || glGetError()) return 106;
+    if (cz_gl_end_frame(ctx,NULL) != 6 || glGetError()) return 106;
     const u16 *out = cz_gl_output(ctx);
     if (!out || out[52*64+16] != 0xf800 || out[52*64+48] != 0x07e0 ||
-        out[16*64+32] != 0x001f || out[32*64+32]) return 107;
+        out[52*64+32] != 0xffe0 || out[16*64+32] != 0x001f || out[32*64+32]) return 107;
     if (!cz_is_emulated() && !refuse) {
         cz_v3d_stats_t st;
-        if (!cz_v3d_last_stats(&st) || st.vertex_count != 12) return 108;
+        if (!cz_v3d_last_stats(&st) || st.vertex_count != 18) return 108;
         /* One call larger than both stream capacities. Only the last
          * triangle covers the right-hand sample. */
         static u16 many[4097*3];

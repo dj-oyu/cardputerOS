@@ -520,6 +520,7 @@ static void arrays_pointer(int slot, int size, int type, bool normalized,
     gl_array_source_t *s = slot < ARR_FIXED_COUNT ?
         &a->fixed[slot] : &a->attrib[slot - ARR_FIXED_COUNT];
     if (slot >= ARR_FIXED_COUNT) a->stream.buffer = NULL;
+    c->batch_int_xy = NULL;
     arrays_capture(&s->buffer, a->vertex);
     s->requested_stride = stride;
     s->pointer = (uintptr_t)pointer;
@@ -576,6 +577,7 @@ void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
         !c->arrays.vertex && !c->arrays.attrib[index].buffer) {
         gl_array_source_t *s = &c->arrays.attrib[index];
         c->arrays.stream.buffer = NULL;
+        c->batch_int_xy = NULL;
         s->pointer = (uintptr_t)pointer;
         s->components = 2;
         s->type = type;
@@ -656,7 +658,7 @@ static __attribute__((noinline)) void attrib_general(unsigned index, float x, fl
 static inline void attrib_set(unsigned index, float x, float y, float z, float w)
 {
     cz_gl_ctx_t *c = gl_hot_context();
-    if (index < ARR_ATTRIBUTES && attrib_snapshot(c)) {
+    if (index < ARR_ATTRIBUTES && c && !c->lost && !c->failure && (c->batch_int_xy || attrib_snapshot(c))) {
         float *v = c->arrays.current[index];
         v[0] = x;
         v[1] = y;
@@ -869,8 +871,10 @@ void glDrawElements(int mode, int count, int type, const void *indices)
     if (mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && (count == 3 || count == 6) &&
         indices && (uintptr_t)indices <= (uintptr_t)-1 - (unsigned)count * sizeof(u16)) {
         cz_gl_ctx_t *c = gl_hot_context();
-        if (attrib_snapshot(c) && c->batch_stride == 20 && c->mode == GL_TRIANGLES && !c->buffers_only &&
-            !c->arrays.vao->element && elf_append_xy(c, indices, count)) return;
+        if (c && !c->lost && !c->failure &&
+            (c->batch_int_xy || (attrib_snapshot(c) && c->batch_stride == 20 &&
+             c->mode == GL_TRIANGLES && !c->buffers_only && !c->arrays.vao->element)) &&
+            elf_append_xy(c, indices, count)) return;
     }
     if (layer_triangle(mode, count, type, indices)) {
         cz_gl_ctx_t *c = gl_hot_context();
