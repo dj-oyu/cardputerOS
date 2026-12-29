@@ -141,7 +141,7 @@ a script asks for an answer. The finished picture goes onto the canvas like `put
 * The width: the V3D stores rows of whole 16 bytes, so the C API draws targets of other widths on the CPU. That is right but slow, for textures and renderbuffers too.
 * Colour: RGBA8 with `alpha` (the default; `premultipliedAlpha: false` is multiplied as it is copied, and colours above alpha are cut to it), RGB565 with `alpha: false`. `antialias` is reported false.
 * Fast (V3D from the vertex to the pixel): triangles, points and lines, also several draws with a depth test in a frame, part viewports, usual blending, mipmaps, cube maps and texture framebuffers;
-  [webgl.md](webgl.md) lists the conditions, and what does not meet them is drawn on the CPU, about 100 times as slow: today also a vertex shader with three `mat4` uniforms (run 107, order C40). `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
+  [webgl.md](webgl.md) lists the conditions, and what does not meet them is drawn on the CPU, about 100 times as slow. `gl.c` cuts triangles into draws of 3072 vertices, so that scripts can be stopped, unless there is a depth test and all
   attributes come from one buffer in one step: then up to 65535 go in one draw.
 * All of WebGL 1 but this: compressed textures, `antialias`, and `dither`, which changes nothing. Extensions: `ANGLE_instanced_arrays`, `EXT_blend_minmax`, `OES_element_index_uint`, `OES_vertex_array_object`, `OES_standard_derivatives`, `OES_texture_float`, `OES_texture_half_float`, both with `_linear`, `WEBGL_debug_renderer_info`. Drawing into float textures is not possible.
 * `copyTexImage2D` and `readPixels` of a canvas that is drawn smaller go through a picture of the size the script asked for.
@@ -149,8 +149,12 @@ a script asks for an answer. The finished picture goes onto the canvas like `put
 
 **WebGL 2.** `getContext("webgl2")` gives a part of it. There are GLSL ES 3.00, vertex array objects, instancing, uniform blocks, unsigned uniforms, `texStorage2D/3D`, 3D and array textures, samplers,
 `drawBuffers` with up to four outputs, transform feedback, `getBufferSubData`, `blitFramebuffer` (colour only) with separate framebuffers to read and to draw, `UNPACK_ROW_LENGTH` and its skips, and sync objects,
-which are always signalled. Not there, because the C API lacks them (ordered in `docs/TINYGL_API_CANDIDATES.md`): `clearBuffer*`, integer attributes (`vertexAttribI*`), matrices that are not square, sRGB textures,
-integer textures, depth textures and shadow samplers, renderbuffers with samples (`MAX_SAMPLES` is 0), `framebufferTextureLayer`, `copyBufferSubData`, queries, and several GLSL functions (`lessThanEqual` and its relatives first: the current three.js needs them). A script that calls a missing function gets a TypeError.
+which are always signalled. Not there, because the C API lacks them (ordered in `docs/TINYGL_API_CANDIDATES.md`): `clearBuffer*`, integer attributes (`vertexAttribI*`), matrices that are not square,
+integer textures, depth textures and shadow samplers, renderbuffers with samples (`MAX_SAMPLES` is 0), `framebufferTextureLayer`, `copyBufferSubData`, queries, `gl_FrontFacing`, and a fragment varying that is declared but neither read nor written by the vertex shader (the current three.js stops at these two). `SRGB8` and `SRGB8_ALPHA8` pictures are decoded when they are sampled. A script that calls a missing function gets a TypeError.
+
+What a script calls goes into a list of numbers (`webgl.js`), whose writers are one function for each length, written out: a page such as cubictime.ru (three.js r72) makes about 5000 calls a frame,
+3800 of them for uniforms. A call takes 7 to 14 us in QEMU, a matrix 26 (before: 16 to 34). The `length` of a typed array is a double in the engine, and what is added to it stays one, so `uniform()` makes it an integer first.
+With `web.profile=1` the log also counts the commands by their number in `gl.c`.
 
 The log says once for each page what it asked `getContext` for (`canvas: webgl`, `canvas: bitmaprenderer is not there`). The log says for each context at its end what a frame took (`webgl: 152x110 for 150x110, ...`). `requestAnimationFrame` comes 16 ms after the last frame began, and at least 4 ms after it is asked for; on the device an empty frame takes 16.8 ms, one with 8 ms of work 19.0 ms (run 91). The turning cube of
 the test page (12 triangles, texture, light, depth, 150x110) takes 16.6 ms a frame on the device, 60 a second: 0.7 ms of script, 3.4 ms of GL, 1.3 ms onto the canvas,

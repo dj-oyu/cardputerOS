@@ -546,6 +546,20 @@ static void one(context_t *c, int op, const value_t *v)
     }
 }
 
+/* With web.profile=1: how many of each command came. */
+static u32 commands[C_COUNT];
+static void say_commands(void)
+{
+    char line[320];
+    int at = 0;
+    for (int i = 0; i < C_COUNT && at < (int)sizeof line - 20; i++)
+        if (commands[i])
+            at += snprintf(line + at, sizeof line - (size_t)at, " %d:%u", i, (unsigned)commands[i]);
+    if (at)
+        CZ_LOGI("web", "webgl: commands%s", line);
+    memset(commands, 0, sizeof commands);
+}
+
 /* 1: the canvas looks different now. */
 static int run(context_t *c, const char *s, size_t n)
 {
@@ -557,6 +571,7 @@ static int run(context_t *c, const char *s, size_t n)
         if (op >= C_COUNT || values[op] > n - i)
             break;
         size_t k = values[op];
+        commands[op]++;
         memcpy(v, s + 4 * i, 4 * k);
         i += k;
         if (op == C_UNIFORM) {   /* where, what, how many; the numbers */
@@ -642,7 +657,7 @@ static void to_rgba(u8 *d, const u8 *s, int w, int format, int type, bool premul
 
 static void upload(context_t *c, bool part, const i32 *v, const u8 *s, size_t n, bool given)
 {
-    int target = v[0], level = v[1], x = v[2], y = v[3], w = v[4], h = v[5], format = v[6], type = v[7];
+    int target = v[0], level = v[1], x = v[2], y = v[3], w = v[4], h = v[5], format = v[6], type = v[7], srgb = part ? 0 : v[8];
     if (w < 0 || h < 0 || w > SIDE || h > SIDE)
         return fail(c, GL_INVALID_VALUE);
     if (!c->es && (format == GL_RED || format == GL_RG || type == GL_HALF_FLOAT))
@@ -679,7 +694,7 @@ static void upload(context_t *c, bool part, const i32 *v, const u8 *s, size_t n,
     if (part)
         glTexSubImage2D(target, level, x, y, w, h, as, as_type, from);
     else
-        glTexImage2D(target, level, as, w, h, 0, as, as_type, from);
+        glTexImage2D(target, level, srgb ? srgb : as, w, h, 0, as, as_type, from);
     cz_free(own);
 }
 
@@ -818,7 +833,7 @@ static void value(u32 program, int at, web_reply_t *out)
             return say(out);
         }
         glGetUniformiv(program, at, v);
-        n = type == GL_INT_VEC2 ? 2 : type == GL_INT_VEC3 ? 3 : type == GL_INT_VEC4 ? 4 : 1;
+        n = type == GL_INT_VEC2 || type == GL_BOOL_VEC2 ? 2 : type == GL_INT_VEC3 || type == GL_BOOL_VEC3 ? 3 : type == GL_INT_VEC4 || type == GL_BOOL_VEC4 ? 4 : 1;
         for (int i = 0; i < n; i++)
             l += snprintf(G.text + l, 320 - (size_t)l, " %d", v[i]);
     }
@@ -1262,7 +1277,7 @@ void web_gl_call(i32 op, const i32 *a, const char *s, size_t sn, const char *t, 
         out->number = run(c, s, sn);
         break;
     case WEB_GL_DATA: {
-        const int counts[] = {3,2,8,8,11,11};
+        const int counts[] = {3,2,9,8,11,11};
         if ((unsigned)a[1] >= CZ_ARRAY_SIZE(counts) || tn >= 160 ||
             numbers(t,tn,v,12) != counts[a[1]] || (sn && !s) || sn > PAYLOAD)
             return fail(c, GL_INVALID_VALUE);
@@ -1318,6 +1333,7 @@ void web_gl_shown(void)
 
 void web_gl_end(void)
 {
+    if (web_prof_begin()) say_commands();
     for (int i = 0; i < CONTEXTS; i++) {
         context_t *c = &G.c[i];
         if (!c->gl)

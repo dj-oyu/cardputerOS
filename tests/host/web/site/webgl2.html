@@ -105,6 +105,34 @@ try {
     const done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);
     check(gl.isSync(done) && gl.clientWaitSync(done,0,0)===gl.ALREADY_SIGNALED && gl.getSyncParameter(done,gl.SYNC_STATUS)===gl.SIGNALED,"sync");
     check(gl.getSupportedExtensions().includes("OES_texture_float_linear") && !gl.getExtension("OES_vertex_array_object"),"extensions");
+    // what the materials of three.js are made of: comparisons, lights in structures, sRGB pictures
+    const lit = gl.createProgram();
+    for (const [type,code] of [[gl.VERTEX_SHADER,"layout(location=0) in vec2 p;void main(){gl_Position=vec4(p,0.,1.);}"],
+        [gl.FRAGMENT_SHADER,"precision highp float;struct Light{vec3 color;float power;};uniform Light lights[2];uniform sampler2D map;uniform bvec2 on;out vec4 o;"+
+         "void main(){vec3 c=texture(map,vec2(.5)).rgb;c=mix(c,vec3(0.),vec3(lessThanEqual(c,vec3(.1))));o=vec4(on.y&&!on.x?c+lights[1].color*lights[1].power:vec3(1.),1.);}"]]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s,"#version 300 es\n"+code); gl.compileShader(s);
+        check(gl.getShaderParameter(s,gl.COMPILE_STATUS),"material " + gl.getShaderInfoLog(s));
+        gl.attachShader(lit,s);
+    }
+    gl.linkProgram(lit);
+    check(gl.getProgramParameter(lit,gl.LINK_STATUS),"material link " + gl.getProgramInfoLog(lit));
+    gl.useProgram(lit);
+    const at = name => gl.getUniformLocation(lit,name);
+    gl.uniform3f(at("lights[1].color"),0,0,1); gl.uniform1f(at("lights[1].power"),0.5); gl.uniform2i(at("on"),0,1);
+    check(String(gl.getUniform(lit,at("on")))==="false,true","bvec2 " + gl.getUniform(lit,at("on")));
+    const texel = new Uint8Array([188,60,0,255]);
+    for (const how of ["bytes","storage","canvas"]) {
+        gl.bindTexture(gl.TEXTURE_2D,gl.createTexture()); gl.bindSampler(0,null);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+        if (how==="bytes") gl.texImage2D(gl.TEXTURE_2D,0,gl.SRGB8_ALPHA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,texel);
+        else if (how==="storage") { gl.texStorage2D(gl.TEXTURE_2D,1,gl.SRGB8_ALPHA8,1,1); gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,texel); }
+        else { flat.width=flat.height=1; pen.fillStyle="rgb(188,60,0)"; pen.fillRect(0,0,1,1); gl.texImage2D(gl.TEXTURE_2D,0,gl.SRGB8_ALPHA8,gl.RGBA,gl.UNSIGNED_BYTE,flat); }
+        check(true,"sRGB " + how);
+        gl.viewport(0,0,32,32); gl.drawArrays(gl.TRIANGLES,0,3);
+        const p = dot(4,4).split(",").map(Number);           // 188 is half of the light, 60 less than the tenth that is dropped
+        check(Math.abs(p[0]-128)<4 && p[1]===0 && Math.abs(p[2]-128)<4,"sRGB " + how + " gives " + p);
+    }
     // more than the 8 MiB that a context has at first
     for (let i=0;i<4;i++) {
         gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
