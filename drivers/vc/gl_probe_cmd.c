@@ -1,6 +1,6 @@
 /* Keep the programmable GL profile separate from the sketch recorder ABI. */
 #include <cz/v3d.h>
-#include <cz/webgl.h>
+#include <cz/gl.h>
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <cz/mem.h>

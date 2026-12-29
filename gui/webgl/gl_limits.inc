@@ -8,11 +8,12 @@ void cz_gl_set_limits(cz_gl_ctx_t *c, size_t bytes, u32 objects)
     c->max_objects = objects;
 }
 
-static bool gl_objects_available(unsigned n)
+static bool gl_objects_available_for(cz_gl_ctx_t *c, unsigned n)
 {
-    cz_gl_ctx_t *c = g_ctx;
     if (c->max_objects == ~0u) return true;
     unsigned live = 0;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(c->markers); ++i) live += !!c->markers[i].name;
+    for (int i = 1; i <= ARR_VAOS; i++) live += !!c->arrays.vaos[i];
     for (int i = 0; i < ARR_BUFFERS; i++) live += !!c->arrays.pool[i].name;
     for (int i = 0; i < SG_SHADERS; i++) live += !!c->shader.objects[i];
     for (int i = 0; i < SG_PROGRAMS; i++) live += !!c->shader.programs[i];
@@ -22,10 +23,15 @@ static bool gl_objects_available(unsigned n)
     return !n || (live <= c->max_objects && n <= c->max_objects - live);
 }
 
+static bool gl_objects_available(unsigned n) { return gl_objects_available_for(g_ctx, n); }
+
 typedef struct { cz_gl_ctx_t *owner; size_t bytes; } gl_charge;
 static void *gl_payload(size_t n, size_t width, bool zero, bool dma)
 {
     cz_gl_ctx_t *c = g_ctx;
+#ifdef CZ_USER_LIB
+    dma = false; /* private texture and coverage storage never goes to DMA */
+#endif
     size_t prefix = dma ? 64 : sizeof(gl_charge);
     if (!width || n > ((size_t)-1 - prefix) / width) return NULL;
     size_t bytes = n * width;
@@ -59,6 +65,9 @@ static void gl_depth_release(float *depth)
 static void gl_release(void *p, bool dma)
 {
     if (!p) return;
+#ifdef CZ_USER_LIB
+    dma = false;
+#endif
     gl_charge *meta = (gl_charge *)((u8 *)p - (dma ? 64 : sizeof(gl_charge)));
     meta->owner->used_bytes -= meta->bytes;
     if (dma) cz_dma_free(meta);

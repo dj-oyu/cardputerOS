@@ -116,7 +116,7 @@ console.log("unit-ok");
                             r"serial node --prepare /sd/zclaw/agent.mjs\n; wait prepared /sd/zclaw/agent.mjs; sleep 0.3",
                             r"serial node /sd/server.mjs &\n; sleep 1.5; key TAB; wait UI mounted; sleep 1",
                             r"key w+ctrl; sleep 0.4; type radio\n; sleep 0.4; key TAB+shift; sleep 0.3; key TAB+shift; sleep 0.4",
-                            r"type red triangle\n; sleep 4.5; shot @live.png; sleep 2.6; shot @live2.png; key ESC; sleep 1.5; shot @home.png; key TAB",
+                            r"type red triangle\n; sleep 4.5; shot @live.png; sleep 2.6; shot @live2.png; key TAB; sleep 1.5; shot @home.png; key TAB",
                             r"wait zclaw agent DONE; sleep 1; shot @reply.png; key F5; wait running /wt/radio/ring.c; sleep 1; shot @play.png; key ESC; sleep 1; shot @played.png; key ENTER; waitnew running /wt/radio/ring.c; sleep 0.5; key ESC; sleep 1; serial cat /tmp/loop\n; sleep 0.5",
                             "key o+ctrl; sleep 1.5; shot @editor.png; key F5; sleep 1.5; shot @preview.png",
                             r"key ESC; sleep 0.5; key ESC; sleep 1; key ESC; sleep 1.2; shot @top.png; serial lcd\n; sleep 3; shot @scroll.png; serial lcd\n; sleep 0.3",

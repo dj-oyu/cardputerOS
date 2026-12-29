@@ -80,11 +80,15 @@ typedef struct {
 enum { ELF_X = 1, ELF_W = 2, ELF_R = 4 };          /* p_flags */
 
 typedef struct {
-    u8       *mem;              /* the allocation (4 KiB aligned) */
-    size_t    size;             /* bytes of it in use */
-    uintptr_t base;             /* load bias: vaddr v is at base + v */
-    uintptr_t run;              /* the address mem has when the image runs */
-    struct { u32 off, size, prot; } seg[ELF_MAX_SEG];   /* whole pages of mem, ELF_R | W | X */
+    u8       *mem;              /* owned allocation (4 KiB aligned), excludes shared segments */
+    size_t    size;             /* virtual image span, including gaps */
+    uintptr_t base;             /* contiguous metadata at base + vaddr, borrowed for a clone */
+    uintptr_t run;              /* address of the first page at runtime */
+    struct {
+        u32 off, size, prot;
+        u8 *data;               /* backing pages, ELF_R | W | X */
+        bool relocated, shared;
+    } seg[ELF_MAX_SEG];
     int       nseg;
     u64       lo, hi;           /* vaddr span of the PT_LOAD segments */
     const elf64_sym_t *syms;    /* dynamic symbols (in the image) */
@@ -95,12 +99,17 @@ typedef struct {
     u64       init, fini, init_array, init_arraysz, fini_array, fini_arraysz;
     /* statistics for `elf info` */
     u32       nrela, nimports, nmissing;
+    size_t    shared_bytes, private_bytes;
+    struct { u64 va, size; } rela[2]; /* RELA and PLT records for the embedded library */
 } elf_image_t;
 
 /* Load file[0..len) into a new image.  On failure returns -CZ_E* with a
  * message in err (the first missing symbols are named) and frees what it
  * allocated.  The file buffer is not needed afterwards. */
 int  elf_load(elf_image_t *im, const u8 *file, size_t len, const elf_env_t *env, char *err, size_t errlen);
+/* Instantiate the trusted embedded library at a new address. The original
+ * elf_load image must remain immutable and alive until all clones unload. */
+int  elf_clone_library(elf_image_t *im, const elf_image_t *src, const elf_env_t *env, char *err, size_t errlen);
 void elf_unload(elf_image_t *im, const elf_env_t *env);
 /* A defined dynamic symbol of a loaded image (NULL if absent). */
 void *elf_sym(const elf_image_t *im, const char *name);

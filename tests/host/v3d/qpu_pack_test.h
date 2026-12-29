@@ -7,6 +7,7 @@
  * against the reference guide's instruction restrictions.
  * Included by test_v3d.c (uses its CHECK). */
 #include "v3d_vs_shader.h"
+#include "v3d_fx_shader.h"
 
 static u32 qpt_seed = 1u;
 static u32 qpt_rnd(void)
@@ -42,6 +43,89 @@ static const char *qpt_compare(const u64 *raw, u32 nraw, const u64 *packed, u32 
 
 static void test_pack_shaders(void)
 {
+    {
+        u64 pair[16];
+        qpu_asm_t emit = {pair, 0, 16, -1, -1, 0};
+        qpu_asm_t *a = &emit;
+        /* The first copy reserves ADD. The only possible pair needs it
+         * to change to V8MIN while keeping its original destination. */
+        QX_MOV(QR_R0, QR_R1);
+        QX_A(FADD, QR_R2, QR_R3, QR_R3);
+        u32 packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed == 1 && ((pair[0] >> 29) & 7u) == QPU_OP_MUL_V8MIN &&
+              ((pair[0] >> 24) & 31u) == QPU_OP_ADD_FADD, "reconsider copy on first pipe");
+
+        /* Scheduling the port-free MUL first would strand the last
+         * ADD and MUL on different A ports. Reserve it for ra2. */
+        a->n = 0;
+        for (int i = 0; i < 3; i++)
+            QX_A(FADD, QRA(10+i), QRA(i), QR_R3);
+        QX_MUL(QRB(10), QR_R0, QR_R3);
+        QX_MUL(QRB(11), QRA(1), QR_R3);
+        QX_MUL(QRB(12), QRA(0), QR_R3);
+        packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed == 3, "pair all independent ALUs across A-port conflicts");
+
+        /* Raise the flag setter ahead of an independent three-add chain.
+         * One add settles the flags, two execute in delay slots. */
+        a->n = 0;
+        for (int i = 0; i < 3; i++) QX_A(FADD, QR_R0, QR_R0, QR_R1);
+        QX_FLAGS(SUB, QR_R2, QR_R3);
+        qx_branch_fwd(a, QPU_BR_ALL_ZS);
+        packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed == 6 && pair[2] >> 60 == 15u && !qs_is_nop(pair[3]) &&
+              !qs_is_nop(pair[4]), "use independent work to fill conditional delay slots");
+
+        /* Even though delay slots run unconditionally, the driver
+         * requires the FIFO prefix to end before the branch itself. */
+        a->n = 0;
+        QX_FLAGS(SUB, QR_R2, QR_R3);
+        QX_MOV(QR_R0, QX_USRC);
+        QX_MOV(QR_R1, QX_USRC);
+        qx_branch_fwd(a, QPU_BR_ALL_ZS);
+        packed = v3d_qpu_schedule(pair, a->n);
+        unsigned reads = 0;
+        for (u32 i = 0; i + 4 < packed; i++)
+            reads += ((pair[i] >> 18) & 63u) == QPU_R_UNIF ||
+                     ((pair[i] >> 12) & 63u) == QPU_R_UNIF;
+        CHECK(reads == 2 && packed >= 6 && pair[packed-4] >> 60 == 15u &&
+              qs_is_nop(pair[packed-3]) && qs_is_nop(pair[packed-2]) &&
+              qs_is_nop(pair[packed-1]), "finish uniform reads before branch");
+
+        /* The T and S writes consume two implicit uniforms. Both must
+         * follow the explicit uniform and precede the independent adds. */
+        a->n = 0;
+        QX_MOV(QR_R3, QX_USRC);
+        for (int i = 0; i < 4; i++) QX_A(FADD, QR_R0, QR_R0, QR_R1);
+        v3d_fx_out(a, QPU_W_TMU0_T, QR_R2, QPU_COND_ALWAYS);
+        v3d_fx_out(a, QPU_W_TMU0_S, QR_R3, QPU_COND_ALWAYS);
+        qa_nop(a, QPU_SIG_LOAD_TMU0);
+        packed = v3d_qpu_schedule(pair, a->n);
+        CHECK(packed >= 7 && ((pair[1] >> 38) & 63u) == QPU_W_TMU0_T &&
+              ((pair[2] >> 38) & 63u) == QPU_W_TMU0_S &&
+              pair[packed-1] >> 60 == QPU_SIG_LOAD_TMU0, "prefetch TMU in FIFO order");
+
+        /* A second lookup may pass the first result, never the
+         * operation that computes one of its coordinates. */
+        for (int dependent = 0; dependent < 2; dependent++) {
+            a->n = 0;
+            v3d_fx_out(a, QPU_W_TMU0_T, QR_R0, QPU_COND_ALWAYS);
+            v3d_fx_out(a, QPU_W_TMU0_S, QR_R1, QPU_COND_ALWAYS);
+            qa_nop(a, QPU_SIG_LOAD_TMU0);
+            QX_MOV(QR_R2, QR_R4);
+            v3d_fx_out(a, QPU_W_TMU0_T, QR_R0, QPU_COND_ALWAYS);
+            v3d_fx_out(a, QPU_W_TMU0_S, dependent ? QR_R2 : QR_R1, QPU_COND_ALWAYS);
+            qa_nop(a, QPU_SIG_LOAD_TMU0);
+            packed = v3d_qpu_schedule(pair, a->n);
+            int due = 0, peak = 0;
+            for (u32 i = 0; i < packed; i++) {
+                if (((pair[i] >> 38) & 63u) == QPU_W_TMU0_S) due++;
+                if (pair[i] >> 60 == QPU_SIG_LOAD_TMU0) due--;
+                if (due > peak) peak = due;
+            }
+            CHECK(!due && peak == 2 - dependent, "bounded independent TMU prefetch");
+        }
+    }
     static u64 raw[V3D_QS_MAX_WORDS], code[V3D_QS_MAX_WORDS];
     static const char *const name[6] = { "gouraud", "panel", "coordinate", "vertex lit", "vertex", "raytracer" };
     static const u32 limit[6] = { 12u, 30u, 38u, 68u, 42u, 341u };   /* not to get worse */

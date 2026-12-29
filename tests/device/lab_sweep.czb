@@ -1,0 +1,63 @@
+version
+v3dlab sweep tiles
+@expect vsweep cases=4
+v3dlab sweep depth
+@expect vsweep cases=4
+v3dlab sweep overdraw
+@expect vsweep cases=4
+v3dlab sweep terrain
+@expect vsweep cases=4
+v3dlab sweep tunnel
+@expect vsweep cases=4
+v3dlab sweep ribbon
+@expect vsweep cases=4
+v3dlab sweep particles
+@expect vsweep cases=4
+v3dlab sweep cloth
+@expect vsweep cases=4
+v3dlab sweep city
+@expect vsweep cases=4
+v3dlab sweep torus
+@expect vsweep cases=4
+v3dlab sweep eclipse
+@expect vsweep cases=4
+v3dlab sweep subpixel
+@expect vsweep cases=4
+v3dlab sweep zfight
+@expect vsweep cases=4
+v3dlab sweep seams
+@expect vsweep cases=4
+v3dlab sweep perspective
+@expect vsweep cases=4
+v3dlab sweep clip
+@expect vsweep cases=4
+v3dlab sweep listquad
+@expect vsweep cases=4
+v3dlab sweep strip
+@expect vsweep cases=4
+v3dlab sweep fan
+@expect vsweep cases=4
+v3dlab sweep winding
+@expect vsweep cases=4
+v3dlab sweep reject
+@expect vsweep cases=4
+v3dlab sweep rings
+@expect vsweep cases=4
+v3dlab sweep plasma
+@expect vsweep cases=4
+v3dlab sweep checker
+@expect vsweep cases=4
+v3dlab sweep julia
+@expect vsweep cases=4
+v3dlab sweep lens
+@expect vsweep cases=4
+qreplay start
+@expect qreplay started
+qtrain
+@expect qtrain done=120 rc=0
+qreplay dump
+@expect qreplay dump passes=120
+fxsweep 0 8
+@expect fxsweep start=0 count=8 rc=0
+qpulab sweep
+@expect qsweep done=120

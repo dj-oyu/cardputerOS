@@ -1,6 +1,6 @@
 /* Offscreen glyph workload. Compare every pixel, without an LCD transfer. */
 #pragma once
-#include <cz/webgl.h>
+#include <cz/gl.h>
 #include <cz/kernel.h>
 #include <cz/board.h>
 #include <cz/mem.h>

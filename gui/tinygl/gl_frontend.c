@@ -27,55 +27,16 @@
 #define IDX_PROJECTION  1
 #define GL_MAX_TRIS   256     /* 768 vertices per frame from v3d.c's buffer  */
 
-struct cz_gl_ctx {
-    int   w, h;
-    u16  *out;                 /* DMA RGB565 target for the tile stores     */
-    cz_v3d_nv_vertex_t *verts;
-    u32   vert_max;
-    u32   nverts;
-    u32   tris_last;
-    bool  in_begin;
-    int   mode;
-    /* state */
-    float clear[4];
-    float viewport[4];         /* x, y, w, h in pixels                       */
-    bool  depth_test;
-    bool  cull_back;
-    bool  lighting;
-    bool  light0;
-    bool  less;                /* the depth test is LESS, not LEQUAL        */
-    float light_amb[3];
-    float light_diff[3];
-    float light_dir[3];        /* eye-space direction (w == 0 convention)   */
-    float cur_normal[3];       /* these two: a vertex from nx on, cz_gl_current() */
-    float cur_color[3];
-    int   matrix;              /* GL_MODELVIEW | GL_PROJECTION              */
-    float stack[3][GL_STACK][16];   /* the third: textures, for the caller   */
-    int   sp[3];
-    /* scratch for one vertex */
-    float clip[4];
-    /* The GL path (hw_vs): object-space vertices, cut into draws of one
-     * state each; the QPUs transform and light them. */
-    bool  hw_vs;
-    cz_v3d_gl_vertex_t *gverts;
-    cz_v3d_gl_draw_t   *draws;     /* CZ_V3D_GL_MAX_DRAWS               */
-    u32   ndraws;                  /* draws[ndraws - 1] is the open one */
-    u32   joints;                  /* triangles without area between strips */
-    bool  dirty;                   /* state changed since it opened     */
-    bool  new_prim;                /* a strip or fan starts a draw      */
-    u32   hw_mode;                 /* CZ_V3D_PRIM_* of glBegin's mode   */
-    u32   prim_n;                  /* vertices since glBegin            */
-    cz_v3d_gl_draw_t *open;        /* the draw that takes the next vertex as it is, or NULL: ask */
-    u32   quad;                    /* 3: quads, whose 4th vertex is special; else 0 */
-    bool  recorder;                /* draws nothing                     */
-    cz_v3d_gl_vertex_t *heap_verts;/* gverts of a recorder              */
-    u32   dropped, last_verts, last_draws, last_dropped;
-};
+#include "gl_context.h"
 
 static void stale(struct cz_gl_ctx *c) { c->dirty = true; c->open = NULL; }
 #define DIRTY() do { if (g_ctx) stale(g_ctx); } while (0)
 
+#ifdef CZ_GL_KERNEL
+#define g_ctx cz__gl_bound()
+#else
 static cz_gl_ctx_t *g_ctx;
+#endif
 
 /* ---- 4x4 maths (column-major like GL) ----------------------------------- */
 static void m_ident(float *m)
@@ -157,7 +118,10 @@ static cz_gl_ctx_t *gl_create(int w, int h, bool recorder)
     c->h = h;
     c->draws = cz_calloc(CZ_V3D_GL_MAX_DRAWS, sizeof(cz_v3d_gl_draw_t));
     if (!c->draws || (recorder ? !c->gverts : !c->out)) {
-        cz_gl_destroy(c);
+        cz_dma_free(c->out);
+        cz_free(c->heap_verts);
+        cz_free(c->draws);
+        cz_free(c);
         return NULL;
     }
     c->hw_vs = true;
@@ -165,8 +129,8 @@ static cz_gl_ctx_t *gl_create(int w, int h, bool recorder)
     for (int m = 0; m < 3; m++)
         for (int i = 0; i < GL_STACK; i++)
             m_ident(c->stack[m][i]);
-    c->viewport[2] = (float)w;
-    c->viewport[3] = (float)h;
+    c->viewport[2] = w;
+    c->viewport[3] = h;
     c->clear[0] = c->clear[1] = c->clear[2] = 0.12f;
     c->clear[3] = 1.0f;
     c->light_amb[0] = c->light_amb[1] = c->light_amb[2] = 0.25f;
@@ -175,11 +139,19 @@ static cz_gl_ctx_t *gl_create(int w, int h, bool recorder)
     c->cur_color[0] = c->cur_color[1] = c->cur_color[2] = 1.0f;
     c->depth_test = true;
     c->cull_back = true;
+#ifdef CZ_GL_KERNEL
+    c->classic = true;
+    cz__gl_register(c);
+#endif
     cz_gl_bind(c);
     return c;
 }
 
+#ifdef CZ_GL_KERNEL
+cz_gl_ctx_t *cz__gl_create_sketch(int w, int h) { return gl_create(w, h, false); }
+#else
 cz_gl_ctx_t *cz_gl_create(int w, int h) { return gl_create(w, h, false); }
+#endif
 cz_gl_ctx_t *cz_gl_create_recorder(int w, int h) { return gl_create(w, h, true); }
 
 void cz_gl_frame_info(cz_gl_ctx_t *c, cz_gl_frame_info_t *out)
@@ -187,8 +159,51 @@ void cz_gl_frame_info(cz_gl_ctx_t *c, cz_gl_frame_info_t *out)
     *out = (cz_gl_frame_info_t){ c->gverts, c->draws, c->last_verts, c->last_draws, c->last_dropped };
 }
 
+#ifdef CZ_GL_KERNEL
+/* Allocate the classic draw list only when a normal context first requests
+ * recording or raw object-space draws. Never expand its vertex limit past
+ * the capacity of the original programmable queue. */
+static int classic_storage(cz_gl_ctx_t *c, bool recording)
+{
+    if (c && c->rgba_default) return -CZ_EINVAL;
+    if (!c || c->in_begin || c->worker || c->nverts || c->lost ||
+        (c->binding && c->binding != cz_thread_self())) return -CZ_EBUSY;
+    if (!c->draws) {
+        c->draws = cz_calloc(CZ_V3D_GL_MAX_DRAWS, sizeof(*c->draws));
+        if (!c->draws) return -CZ_ENOMEM;
+    }
+    if (recording) {
+        if (!c->heap_verts)
+            c->heap_verts = cz_malloc(c->vert_max * sizeof(*c->heap_verts));
+        if (!c->heap_verts) return -CZ_ENOMEM;
+        c->gverts = c->heap_verts;
+    } else {
+        if (cz_is_emulated()) return -CZ_ENODEV;
+        c->gverts = cz_v3d_gl_vertex_buffer(NULL);
+        if (!c->gverts) return -CZ_ENOMEM;
+    }
+    c->hw_vs = c->classic = true;
+    c->recorder = recording;
+    c->ndraws = c->joints = 0;
+    stale(c);
+    return 0;
+}
+#endif
+
 int cz_gl_set_recording(cz_gl_ctx_t *c, bool on)
 {
+#ifdef CZ_GL_KERNEL
+    if (c && c->queue) {
+        if (on) return classic_storage(c, true);
+        if (!c->recorder) return 0;
+        if (c->in_begin || c->nverts || c->worker ||
+            (c->binding && c->binding != cz_thread_self())) return -CZ_EBUSY;
+        c->recorder = c->classic = false;
+        c->hw_vs = false;
+        c->open = NULL;
+        return 0;
+    }
+#endif
     if (!c || !c->out || !c->hw_vs)
         return -CZ_EINVAL;              /* a recorder stays one */
     if (on && !c->heap_verts && !(c->heap_verts = cz_malloc(c->vert_max * sizeof(cz_v3d_gl_vertex_t))))
@@ -199,6 +214,7 @@ int cz_gl_set_recording(cz_gl_ctx_t *c, bool on)
     return 0;
 }
 
+#ifndef CZ_GL_KERNEL
 void cz_gl_destroy(cz_gl_ctx_t *ctx)
 {
     if (!ctx)
@@ -228,10 +244,22 @@ void cz_gl_begin_frame(cz_gl_ctx_t *ctx)
     stale(c);
 }
 
+#endif
+
 void cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on)
 {
 #ifdef CZ_USER_LIB
-    on = true;                  /* an app has no vertices of the other kind: the V3D would not clip them */
+    if (ctx && !ctx->queue) on = true; /* classic ELF contexts only own object-space vertices */
+#endif
+#ifdef CZ_GL_KERNEL
+    if (ctx && ctx->queue && !ctx->recorder) {
+        if (on) {
+            if (classic_storage(ctx, false)) ctx->error = GL_INVALID_OPERATION;
+        } else if (!ctx->in_begin && !ctx->worker && !ctx->nverts) {
+            ctx->classic = ctx->hw_vs = false;
+        }
+        return;
+    }
 #endif
     if (ctx && !ctx->recorder) {
         ctx->hw_vs = on;
@@ -243,25 +271,33 @@ void cz_gl_set_hw_transform(cz_gl_ctx_t *ctx, bool on)
 
 bool cz_gl_hw_transform(cz_gl_ctx_t *ctx) { return ctx && ctx->hw_vs; }
 
+#ifndef CZ_GL_KERNEL
 const u16 *cz_gl_output(cz_gl_ctx_t *ctx) { return ctx ? ctx->out : NULL; }
+#endif
 u16 *cz_gl_swap_output(cz_gl_ctx_t *ctx, u16 *px)
 {
+#ifdef CZ_GL_KERNEL
+    if (ctx->rgba_default || ctx->cached_output) return NULL;
+    ctx->external_output = true;
+#endif
     u16 *old = ctx->out;
     ctx->out = px;
     return old;
 }
+#ifndef CZ_GL_KERNEL
 int cz_gl_width(cz_gl_ctx_t *ctx)  { return ctx ? ctx->w : 0; }
 int cz_gl_height(cz_gl_ctx_t *ctx) { return ctx ? ctx->h : 0; }
 u32 cz_gl_triangles_last(cz_gl_ctx_t *ctx) { return ctx ? ctx->tris_last : 0; }
+#endif
 
 /* ---- state --------------------------------------------------------------- */
-void glMatrixMode(int mode)
+void CLASSIC(glMatrixMode)(int mode)
 {
     if (!g_ctx) return;
     g_ctx->matrix = mode == GL_PROJECTION ? 1 : mode == GL_TEXTURE ? 2 : 0;
 }
-void glLoadIdentity(void) { if (g_ctx) { m_ident(cur()); DIRTY(); } }
-void glPushMatrix(void)
+void CLASSIC(glLoadIdentity)(void) { if (g_ctx) { m_ident(cur()); DIRTY(); } }
+void CLASSIC(glPushMatrix)(void)
 {
     if (!g_ctx) return;
     const int m = g_ctx->matrix;
@@ -273,7 +309,7 @@ void glPushMatrix(void)
            16 * sizeof(float));
     g_ctx->sp[m]++;
 }
-void glPopMatrix(void)
+void CLASSIC(glPopMatrix)(void)
 {
     if (!g_ctx) return;
     const int m = g_ctx->matrix;
@@ -281,7 +317,7 @@ void glPopMatrix(void)
         g_ctx->sp[m]--;
     DIRTY();
 }
-void glTranslatef(float x, float y, float z)
+void CLASSIC(glTranslatef)(float x, float y, float z)
 {
     if (!g_ctx) return;
     float t[16];
@@ -290,7 +326,7 @@ void glTranslatef(float x, float y, float z)
     m_mul(cur(), cur(), t);
     DIRTY();
 }
-void glScalef(float x, float y, float z)
+void CLASSIC(glScalef)(float x, float y, float z)
 {
     if (!g_ctx) return;
     float t[16];
@@ -299,7 +335,7 @@ void glScalef(float x, float y, float z)
     m_mul(cur(), cur(), t);
     DIRTY();
 }
-void glRotatef(float deg, float x, float y, float z)
+void CLASSIC(glRotatef)(float deg, float x, float y, float z)
 {
     if (g_ctx) {
         m_axis_angle(cur(), deg, x, y, z);
@@ -307,20 +343,20 @@ void glRotatef(float deg, float x, float y, float z)
     }
 }
 
-void glMultMatrixf(const float *m)
+void CLASSIC(glMultMatrixf)(const float *m)
 {
     if (!g_ctx || !m) return;
     m_mul(cur(), cur(), m);
     DIRTY();
 }
-void glLoadMatrixf(const float *m)
+void CLASSIC(glLoadMatrixf)(const float *m)
 {
     if (!g_ctx || !m) return;
     memcpy(cur(), m, 16 * sizeof(float));
     DIRTY();
 }
 
-void glFrustum(float l, float r, float b, float t, float znear, float zfar)
+void CLASSIC(glFrustum)(float l, float r, float b, float t, float znear, float zfar)
 {
     if (!g_ctx) return;
     /* The classic GLU frustum in column-major order. */
@@ -334,7 +370,7 @@ void glFrustum(float l, float r, float b, float t, float znear, float zfar)
     DIRTY();
 }
 
-void glOrtho(float l, float r, float b, float t, float znear, float zfar)
+void CLASSIC(glOrtho)(float l, float r, float b, float t, float znear, float zfar)
 {
     if (!g_ctx) return;
     /* The classic GLU ortho in column-major order. */
@@ -348,17 +384,17 @@ void glOrtho(float l, float r, float b, float t, float znear, float zfar)
     DIRTY();
 }
 
-void glViewport(int x, int y, int w, int h)
+void CLASSIC(glViewport)(int x, int y, int w, int h)
 {
     if (!g_ctx) return;
-    g_ctx->viewport[0] = (float)x;
-    g_ctx->viewport[1] = (float)y;
-    g_ctx->viewport[2] = (float)w;
-    g_ctx->viewport[3] = (float)h;
+    g_ctx->viewport[0] = x;
+    g_ctx->viewport[1] = y;
+    g_ctx->viewport[2] = w;
+    g_ctx->viewport[3] = h;
     DIRTY();
 }
 
-void glClearColor(float r, float g, float b, float a)
+void CLASSIC(glClearColor)(float r, float g, float b, float a)
 {
     if (!g_ctx) return;
     g_ctx->clear[0] = r; g_ctx->clear[1] = g; g_ctx->clear[2] = b;
@@ -367,7 +403,7 @@ void glClearColor(float r, float g, float b, float a)
 
 static u16 pack565(const float *rgb) { return cz_v3d_565(rgb[0], rgb[1], rgb[2]); }
 
-void glClear(u32 mask)
+void CLASSIC(glClear)(u32 mask)
 {
     if (!g_ctx) return;
     /* The hardware clears the tiles: the colour/Z clear values travel in the
@@ -375,7 +411,7 @@ void glClear(u32 mask)
     (void)mask;
 }
 
-void glEnable(int cap)
+void CLASSIC(glEnable)(int cap)
 {
     if (!g_ctx) return;
     switch (cap) {
@@ -388,7 +424,7 @@ void glEnable(int cap)
     DIRTY();
 }
 
-void glDisable(int cap)
+void CLASSIC(glDisable)(int cap)
 {
     if (!g_ctx) return;
     switch (cap) {
@@ -401,7 +437,7 @@ void glDisable(int cap)
     DIRTY();
 }
 
-void glLightfv(int light, int pname, const float *params)
+void CLASSIC(glLightfv)(int light, int pname, const float *params)
 {
     if (!g_ctx || light != GL_LIGHT0 || !params)
         return;
@@ -424,7 +460,7 @@ void glLightfv(int light, int pname, const float *params)
     DIRTY();
 }
 
-void glColor3f(float r, float g, float b)
+void CLASSIC(glColor3f)(float r, float g, float b)
 {
     if (!g_ctx) return;
     g_ctx->cur_color[0] = r;
@@ -432,17 +468,17 @@ void glColor3f(float r, float g, float b)
     g_ctx->cur_color[2] = b;
 }
 
-void glColor3ub(u8 r, u8 g, u8 b)
+void CLASSIC(glColor3ub)(u8 r, u8 g, u8 b)
 {
-    glColor3f(r / 255.0f, g / 255.0f, b / 255.0f);
+    CLASSIC(glColor3f)(r / 255.0f, g / 255.0f, b / 255.0f);
 }
 
-void glVertex2f(float x, float y)
+void CLASSIC(glVertex2f)(float x, float y)
 {
-    glVertex3f(x, y, 0.0f);
+    CLASSIC(glVertex3f)(x, y, 0.0f);
 }
 
-void glNormal3f(float nx, float ny, float nz)
+void CLASSIC(glNormal3f)(float nx, float ny, float nz)
 {
     if (!g_ctx) return;
     const float ll = nx * nx + ny * ny + nz * nz;
@@ -460,7 +496,7 @@ void glNormal3f(float nx, float ny, float nz)
     g_ctx->cur_normal[2] = nz / l;
 }
 
-void glBegin(int mode)
+void CLASSIC(glBegin)(int mode)
 {
     if (!g_ctx) return;
     g_ctx->in_begin = true;
@@ -570,7 +606,7 @@ static bool gl_open_draw(cz_gl_ctx_t *c)
     memcpy(d->light, c->light_dir, sizeof(d->light));
     memcpy(d->amb, c->light_amb, sizeof(d->amb));
     memcpy(d->diff, c->light_diff, sizeof(d->diff));
-    memcpy(d->vp, c->viewport, sizeof(d->vp));
+    for (int i = 0; i < 4; ++i) d->vp[i] = (float)c->viewport[i];
     c->dirty = false;
     c->new_prim = false;
     return true;
@@ -639,6 +675,12 @@ static __attribute__((noinline)) void gl_vertex_ask(cz_gl_ctx_t *c, float x, flo
 
 void cz_gl_vertex(cz_gl_ctx_t *c, float x, float y, float z)
 {
+#ifdef CZ_GL_KERNEL
+    if (!c->classic) {
+        if (c == g_ctx) glVertex3f(x, y, z);
+        return;
+    }
+#endif
     cz_v3d_gl_draw_t *d = c->open;
     const u32 n = c->nverts;
     if (!d || n >= c->vert_max || (c->prim_n & c->quad) == 3u) {
@@ -655,7 +697,10 @@ float *cz_gl_current(cz_gl_ctx_t *c) { return c->cur_normal; }
 
 bool cz_gl_add(cz_gl_ctx_t *c, const cz_v3d_gl_draw_t *s, const cz_v3d_gl_vertex_t *v, u32 n, bool join)
 {
-    if (c->nverts + n > c->vert_max) {
+#ifdef CZ_GL_KERNEL
+    if (!c->classic && classic_storage(c, false)) return false;
+#endif
+    if (n > c->vert_max - c->nverts) {
         c->dropped += n;
         return false;
     }
@@ -732,7 +777,7 @@ static void shade_vertex(cz_gl_ctx_t *c, float *rgb)
     }
 }
 
-void glVertex3f(float x, float y, float z)
+void CLASSIC(glVertex3f)(float x, float y, float z)
 {
     cz_gl_ctx_t *c = g_ctx;
     if (!c || !c->in_begin)
@@ -789,7 +834,7 @@ void glVertex3f(float x, float y, float z)
     v->b = rgb[2];
 }
 
-void glEnd(void)
+void CLASSIC(glEnd)(void)
 {
     if (!g_ctx)
         return;
@@ -852,12 +897,17 @@ static bool emit_triangles(cz_gl_ctx_t *c, cz_v3d_frame_t *f)
     return true;
 }
 
+#ifdef CZ_GL_KERNEL
+int cz__gl_classic_end(cz_gl_ctx_t *ctx, u16 *dst_rgb565)
+#else
 int cz_gl_end_frame(cz_gl_ctx_t *ctx, u16 *dst_rgb565)
+#endif
 {
     cz_gl_ctx_t *c = ctx ? ctx : g_ctx;
     if (!c)
         return -CZ_EINVAL;
 
+    if (!c->recorder && (c->w & 7)) return -CZ_EINVAL;
     cz_v3d_frame_t f;
     memset(&f, 0, sizeof(f));
     f.w = c->w;

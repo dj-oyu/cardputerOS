@@ -3,6 +3,8 @@ static bool *cap_ptr(int cap)
 {
     cz_gl_ctx_t *c = g_ctx;
     switch (cap) {
+    case GL_SAMPLE_COVERAGE: return &c->sample_coverage;
+    case GL_SAMPLE_ALPHA_TO_COVERAGE: return &c->alpha_coverage;
     case GL_MULTISAMPLE: return &c->msaa4;
     case GL_DEPTH_TEST:
         return &c->depth_test;
@@ -36,14 +38,21 @@ static void set_cap(int cap, bool b)
 {
     if (!outside())
         return;
+    if (b && cap == GL_MULTISAMPLE && g_ctx->rgba_default) return gl_error(GL_INVALID_OPERATION);
     bool *p = cap_ptr(cap);
     if (!p)
         return gl_error(GL_INVALID_ENUM);
-    if (*p != b && gl_sync())
+    if (*p != b && gl_sync()) {
+        if (cap == GL_MULTISAMPLE && !b) sample_release(g_ctx);
         *p = b;
+    }
 }
-void glEnable(int cap) { set_cap(cap, true); }
-void glDisable(int cap) { set_cap(cap, false); }
+void glEnable(int cap) {
+    if (classic_bound()) return CLASSIC(glEnable)(cap);
+    set_cap(cap, true); }
+void glDisable(int cap) {
+    if (classic_bound()) return CLASSIC(glDisable)(cap);
+    set_cap(cap, false); }
 bool glIsEnabled(int cap)
 {
     if (!outside())
@@ -90,20 +99,23 @@ static int query(int p, int *out)
         return 1;
     }
     switch (p) {
+    case GL_NUM_COMPRESSED_TEXTURE_FORMATS: *out = 0; return 1;
+    case GL_GENERATE_MIPMAP_HINT: *out = c->mipmap_hint ? c->mipmap_hint : GL_DONT_CARE; return 1;
+    case GL_SAMPLE_COVERAGE_INVERT: *out = c->sample_invert; return 1;
     case GL_SAMPLES:
-        *out = c->msaa4 && !c->emulated && !c->texture.framebuffer ? 4 : 0;
+        *out = sample_active(c) || (c->msaa4 && !c->emulated && !c->texture.framebuffer) ? 4 : 0;
         return 1;
     case GL_SAMPLE_BUFFERS:
-        *out = c->msaa4 && !c->emulated && !c->texture.framebuffer ? 1 : 0;
+        *out = sample_active(c) || (c->msaa4 && !c->emulated && !c->texture.framebuffer) ? 1 : 0;
         return 1;
     case GL_DEPTH_BITS:
-        *out = texture_depth_slot(c) < 0 ? 0 : c->texture.framebuffer ? 16 : 24;
+        *out = texture_depth_bits(c);
         return 1;
     case GL_STENCIL_BITS:
         *out = texture_stencil_slot(c) < 0 ? 0 : 8;
         return 1;
     case GL_MATRIX_MODE:
-        *out = c->matrix ? GL_PROJECTION : GL_MODELVIEW;
+        *out = c->matrix == 2 ? GL_TEXTURE : c->matrix ? GL_PROJECTION : GL_MODELVIEW;
         return 1;
     case GL_MODELVIEW_STACK_DEPTH:
         *out = 1 + c->sp[0];
@@ -190,6 +202,7 @@ static int query_float(int p, float *out)
 {
     cz_gl_ctx_t *c = g_ctx;
     switch (p) {
+    case GL_SAMPLE_COVERAGE_VALUE: *out = c->sample_value; return 1;
     case GL_BLEND_COLOR:
         memcpy(out, c->blend_color, 4 * sizeof(float));
         return 4;
@@ -214,6 +227,10 @@ static int query_float(int p, float *out)
     case GL_PROJECTION_MATRIX:
         memcpy(out, c->stack[1][c->sp[1]], 16 * sizeof(float));
         return 16;
+    case GL_ALIASED_POINT_SIZE_RANGE:
+        out[0] = 1;
+        out[1] = 64;
+        return 2;
     case GL_POINT_SIZE:
         *out = c->size;
         return 1;
@@ -248,6 +265,7 @@ void glGetIntegerv(int p, int *out)
         return;
     if (!out)
         return gl_error(GL_INVALID_VALUE);
+    if (p == GL_COMPRESSED_TEXTURE_FORMATS) return;
     if (query(p, out))
         return;
     float f[16];
@@ -268,6 +286,7 @@ void glGetFloatv(int p, float *out)
         return;
     if (!out)
         return gl_error(GL_INVALID_VALUE);
+    if (p == GL_COMPRESSED_TEXTURE_FORMATS) return;
     if (query_float(p, out))
         return;
     int v[16];
@@ -474,6 +493,7 @@ void glPolygonOffset(float f, float u)
 }
 void glClearColor(float r, float g, float b, float a)
 {
+    if (classic_bound()) return CLASSIC(glClearColor)(r, g, b, a);
     if (outside()) {
         float v[4] = {sat(r), sat(g), sat(b), sat(a)};
         memcpy(g_ctx->clear, v, sizeof v);
@@ -481,6 +501,7 @@ void glClearColor(float r, float g, float b, float a)
 }
 void glLightfv(int light, int p, const float *v)
 {
+    if (classic_bound()) return CLASSIC(glLightfv)(light, p, v);
     if (!outside())
         return;
     if (!v)

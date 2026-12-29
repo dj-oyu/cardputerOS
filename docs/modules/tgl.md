@@ -197,6 +197,38 @@ suffice. Three balls that bounce by `iTime` became 1.7 times as fast. `shader_qp
 It runs on a thread of its own with a 192 KiB stack.
 A loop is compiled once on trial, to see which variables it changes, and then either written out or built as a real loop; an array
 element counts as changed whenever the array is written with an index that is not a literal.
+Long programs check the actual expansion against the estimated budget. Two-trip inner loops
+with an induction variable get 25% extra budget to allow constant folding. Texture loops
+still require a static trip count and full expansion.
+
+After hoisting, the compiler shares single-definition expressions within straight-line blocks.
+Repeated sampler and coordinate pairs reuse previously extracted channels when available.
+This never extends the lifetime of the packed TMU result in r4. Register pressure can cause
+a retry without sharing. The scheduler prioritizes the TMU0 S address chain and preserves
+uniform order and the result-load boundary. Branchless linked fragment shaders with a matching
+unconditional tail signal the scoreboard wait on depth and thread end on colour. Both end
+delay slots remain intact. See the [device comparison](../BENCHMARK.md).
+
+For fullscreen shaders the compiler can guard a long arithmetic tail after a conditional
+return. It skips the tail only when no lane is active and keeps texture operations outside
+this transformation. This can increase static code size while reducing instruction fetches.
+For programs with at least 512 IR operations the emitter also looks back up to 16 words
+within the current block for a literal still live in r3 and uses small immediate moves.
+On blocks of 6 to 160 operations the scheduler tries a third placement that favors
+multiplication, retaining it only when shorter. Input FIFO reads stay before the first
+branch even when its delay slots would otherwise be available.
+
+On a straight-line TMU0 stream the scheduler may issue one independent
+successor before the current result load. It scans up to 32 words, checks both
+write ports and r4 dependencies, and stops at control flow or FIFO boundaries.
+The simulator checks the two-result FIFO and rejects incomplete lookups.
+For fullscreen programs the emitter also folds thread end into the standalone
+colour write if all branch targets and delay slots remain valid. The scoreboard
+is acquired on depth and released in the second delay slot.
+
+The fragment simulator in `tests/host/tgl/test_shader.c` checks the path length and pixel
+results with all, half and none of the lanes returning early. The V3D packer tests cover
+read-port conflicts and FIFO ordering at branches.
 
 *Safety*: the V3D has no memory protection, and a program can hang it. No operation of the list writes memory or reads any
 but the uniforms, and every loop's rounds are known and counted in the limit above. `cz_v3d_user_shader()` checks the finished
@@ -402,3 +434,58 @@ with `"images":true` in `/sd/zclaw/inference.json`, as a PNG. The rules and the 
   15 of them are pixel for pixel what `softgpu.c` draws, the others differ from it in up to 61 pixels of 54,400.
 * `tests/device/tinygl.czb`: the three examples and `v3dbench.c` on the V3D of the real device (runs 56 and 58).
   The V3D and QPU percentages have not been checked against another measurement.
+
+## Reproducible shader generation
+
+Nested arithmetic and select emitters build their rightmost operand first.
+This fixes instruction numbering and constant order without reassociating
+the shader's arithmetic. The pack writer zeros the IR alignment byte.
+Run `sh tests/host/shcache/compilers.sh` with GCC and Clang installed to
+compare the entire ZClaw table and compressed payload. The generated
+assembly records the payload digest so incremental builds reassemble it
+when the bytes referenced by .incbin change.
+
+After selecting the usual per-frame expressions, a single add, subtract or
+multiply can replace a single-use uniform when there is space in the
+preparation and input tables. These extra entries use the closed flag in
+the pre array to request VC4-style truncation on hardware. The software
+renderer keeps its ordinary arithmetic. The shader host suite checks
+both modes and the resulting uniform count.
+
+## Compiled shader cache
+
+The kernel keeps an in-memory LRU of up to 32 successful compilations and
+4 MiB of entry payload, excluding allocator overhead. The key compares
+all source bytes, length and program kind (vertex stage, fragment stage,
+or complete screen-space QPU program). The background flag changes only
+where packing runs. The VM, native filters and fullscreen GL share that
+last kind. GL still links programs and charges the context for its own
+copy. Each caller owns independent arrays and state. Eviction leaves
+live programs intact. Allocation failure on lookup falls back to compilation.
+The RAM entries are lost on reboot. With `-D CZ_SHADER_PACK` the kernel
+also carries compressed, precompiled entries for the ZClaw assets. A RAM
+miss looks up the exact source and program kind in this read-only table.
+A match is inflated on demand and promoted into the ordinary LRU. A
+source edit, absent entry or failed allocation falls back to compilation.
+Executable data is never imported from diagnostic files. See
+[shader cache inspection](shcache.md) for the build and hardware checks.
+
+With CZ_FOX_BENCH, run `foxbench clear` once, then run the regular and
+reverse foxbench batches with separate log directories. Counters are
+cumulative across both paths until cleared. Keep priming logs separate
+when summarizing reuse with tools/foxbench.py. Its CSV phase `cold` means
+frame zero in a fresh VM even when compilation hits the cache.
+
+### Fullscreen uniform branches
+
+The QPU compiler records up to two distinct sign tests in if statements
+on a user uniform or its difference from a literal. For programs with at
+least two texture lookups and at most 512 raw instructions, it recompiles
+up to four constant masks at compile time. Only variants with fewer
+lookups and at least one surviving lookup are retained, to preserve
+target rounding. Each carries its own input stream and lookup order.
+Selection precedes input preparation in sketch passes, GPU filters and
+the private fullscreen GL path. Ordinary linked stages and CPU previews
+are unchanged. Missing variants, nonfinite inputs, subnormals, negative
+zero and potentially tiny differences use the generic program.
+No draw-time compilation or per-value cache entries are needed.

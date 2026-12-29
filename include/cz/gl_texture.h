@@ -1,6 +1,15 @@
 /* TinyGL 2D textures, pixel transfer and offscreen targets. Included by cz/gl.h. */
 #pragma once
 #define GL_TEXTURE_2D                            0x0DE1
+#define GL_TEXTURE_CUBE_MAP                      0x8513
+#define GL_TEXTURE_BINDING_CUBE_MAP              0x8514
+#define GL_TEXTURE_CUBE_MAP_POSITIVE_X           0x8515
+#define GL_TEXTURE_CUBE_MAP_NEGATIVE_X           0x8516
+#define GL_TEXTURE_CUBE_MAP_POSITIVE_Y           0x8517
+#define GL_TEXTURE_CUBE_MAP_NEGATIVE_Y           0x8518
+#define GL_TEXTURE_CUBE_MAP_POSITIVE_Z           0x8519
+#define GL_TEXTURE_CUBE_MAP_NEGATIVE_Z           0x851A
+#define GL_MAX_CUBE_MAP_TEXTURE_SIZE             0x851C
 #define GL_TEXTURE_BINDING_2D                    0x8069
 #define GL_TEXTURE_ENV                           0x2300
 #define GL_TEXTURE_ENV_MODE                      0x2200
@@ -35,6 +44,11 @@
 #define GL_TEXTURE1                              0x84C1
 #define GL_TEXTURE2                              0x84C2
 #define GL_TEXTURE3                              0x84C3
+#define GL_TEXTURE4                              0x84C4
+#define GL_TEXTURE5                              0x84C5
+#define GL_TEXTURE6                              0x84C6
+#define GL_TEXTURE7                              0x84C7
+#define GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS      0x8B4D
 #define GL_MAX_TEXTURE_UNITS                     0x84E2
 #define GL_MAX_TEXTURE_IMAGE_UNITS               0x8872
 #define GL_MAX_TEXTURE_SIZE                      0x0D33
@@ -43,6 +57,9 @@
 #define GL_FRAMEBUFFER_BINDING                   0x8CA6
 #define GL_RENDERBUFFER_BINDING                  0x8CA7
 #define GL_COLOR_ATTACHMENT0                     0x8CE0
+#define GL_DEPTH_STENCIL                         0x84F9
+#define GL_DEPTH24_STENCIL8                      0x88F0
+#define GL_DEPTH_STENCIL_ATTACHMENT              0x821A
 #define GL_DEPTH_ATTACHMENT                      0x8D00
 #define GL_STENCIL_INDEX8                        0x8D48
 #define GL_STENCIL_ATTACHMENT                    0x8D20
@@ -74,6 +91,11 @@ void glTexImage2D(int target, int level, int internalformat, int w, int h,
                   int border, int format, int type, const void *pixels);
 void glTexSubImage2D(int target, int level, int x, int y, int w, int h,
                      int format, int type, const void *pixels);
+/* Copy directly from the current color buffer, ignoring pixel-store state. */
+void glCopyTexImage2D(int target, int level, int internalformat, int x, int y,
+                      int w, int h, int border);
+void glCopyTexSubImage2D(int target, int level, int xoffset, int yoffset,
+                         int x, int y, int w, int h);
 void glGenerateMipmap(int target);
 
 /* Offscreen RGBA targets preserve all eight bits per channel using

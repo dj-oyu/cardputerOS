@@ -1,13 +1,31 @@
-/* Buffer objects are CPU staging storage. Each draw expands to the same
- * immediate-mode stream as glVertex*, so the backend borrows no client data. */
+/* Direct streams stay in their VBO until the synchronous submit completes. */
+static void arrays_select(gl_arrays_t *a, u32 name)
+{
+    a->stream.buffer = NULL;
+    a->vao_name = name;
+    a->vao = a->vaos[name];
+    a->vao->bound = true;
+    a->fixed = a->vao->fixed;
+    a->attrib = a->vao->attrib;
+}
+
 static void arrays_init(cz_gl_ctx_t *c)
 {
     memset(&c->arrays, 0, sizeof(c->arrays));
+    c->arrays.vaos[0] = &c->arrays.default_vao;
+    arrays_select(&c->arrays, 0);
     for (int i = 0; i < ARR_ATTRIBUTES; i++) c->arrays.current[i][3] = 1;
 }
 
 static void arrays_release(gl_buffer_t *b)
 {
+#ifdef CZ_USER_LIB
+    if (b->shared) {
+        if (!b->quarantined) (cz_dma_free)(b->bytes);
+        b->owner->used_bytes -= b->length;
+        b->shared = false;
+    } else
+#endif
     if (b->guarded_base && !b->quarantined) {
         (cz_free)(b->guarded_base);
         b->owner->used_bytes -= b->length;
@@ -15,13 +33,92 @@ static void arrays_release(gl_buffer_t *b)
         cz_free(b->bytes);
     }
     b->guarded_base = b->bytes = NULL;
-    b->quarantined = false;
+    b->mapped = b->quarantined = false;
 }
 
 static void arrays_destroy(cz_gl_ctx_t *c)
 {
     for (unsigned i = 0; i < ARR_BUFFERS; ++i)
         arrays_release(&c->arrays.pool[i]);
+    for (unsigned i = 1; i <= ARR_VAOS; ++i) cz_free(c->arrays.vaos[i]);
+}
+
+/* Deleting a name detaches it from the current VAO. Inactive VAOs keep
+ * ownership of the old storage even when a new buffer reuses its name. */
+static void arrays_drop(gl_buffer_t *b)
+{
+    if (!b) return;
+    if (!--b->vao_refs && b->deleted) {
+        arrays_release(b);
+        *b = (gl_buffer_t){0};
+    }
+}
+
+static void arrays_capture(gl_buffer_t **slot, gl_buffer_t *b)
+{
+    if (*slot == b) return;
+    arrays_drop(*slot);
+    *slot = b;
+    if (b) ++b->vao_refs;
+}
+
+void glGenVertexArrays(int n, u32 *arrays)
+{
+    if (!outside()) return;
+    if (n < 0 || (n && !arrays)) return gl_error(GL_INVALID_VALUE);
+    gl_arrays_t *a = &g_ctx->arrays;
+    int available = 0;
+    for (unsigned i = 1; i <= ARR_VAOS; ++i) available += !a->vaos[i];
+    if (n > available || !gl_objects_available(n)) return gl_error(GL_OUT_OF_MEMORY);
+    u32 names[ARR_VAOS];
+    int made = 0;
+    for (unsigned i = 1; made < n && i <= ARR_VAOS; ++i) {
+        if (a->vaos[i]) continue;
+        a->vaos[i] = cz_calloc(1, sizeof(gl_vao_t));
+        if (!a->vaos[i]) {
+            while (made) {
+                u32 name = names[--made];
+                cz_free(a->vaos[name]);
+                a->vaos[name] = NULL;
+            }
+            return gl_error(GL_OUT_OF_MEMORY);
+        }
+        names[made++] = i;
+    }
+    if (n) memcpy(arrays, names, (size_t)n * sizeof(*arrays));
+}
+
+void glBindVertexArray(u32 name)
+{
+    if (!outside()) return;
+    gl_arrays_t *a = &g_ctx->arrays;
+    if (name > ARR_VAOS || !a->vaos[name]) return gl_error(GL_INVALID_OPERATION);
+    arrays_select(a, name);
+}
+
+bool glIsVertexArray(u32 name)
+{
+    if (!outside() || !name || name > ARR_VAOS) return false;
+    gl_vao_t *v = g_ctx->arrays.vaos[name];
+    return v && v->bound;
+}
+
+void glDeleteVertexArrays(int n, const u32 *arrays)
+{
+    if (!outside()) return;
+    if (n < 0 || (n && !arrays)) return gl_error(GL_INVALID_VALUE);
+    gl_arrays_t *a = &g_ctx->arrays;
+    for (int i = 0; i < n; ++i) {
+        u32 name = arrays[i];
+        if (!name || name > ARR_VAOS || !a->vaos[name]) continue;
+        gl_vao_t *v = a->vaos[name];
+        if (v == a->vao) arrays_select(a, 0);
+        arrays_drop(v->element);
+        for (unsigned j = 0; j < ARR_FIXED_COUNT; ++j) arrays_drop(v->fixed[j].buffer);
+        for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) arrays_drop(v->attrib[j].buffer);
+        cz_free(v);
+        a->vaos[name] = NULL;
+    }
 }
 
 static gl_array_source_t *arrays_fixed(int cap)
@@ -40,8 +137,9 @@ static bool arrays_get(int pname, int *out)
     gl_arrays_t *a = &g_ctx->arrays;
     gl_buffer_t *b;
     switch (pname) {
+    case GL_VERTEX_ARRAY_BINDING: *out = (int)a->vao_name; return true;
     case GL_ARRAY_BUFFER_BINDING: b = a->vertex; break;
-    case GL_ELEMENT_ARRAY_BUFFER_BINDING: b = a->element; break;
+    case GL_ELEMENT_ARRAY_BUFFER_BINDING: b = a->vao->element; break;
     case GL_SHADER_STORAGE_BUFFER_BINDING: b = a->storage; break;
     case GL_MAX_VERTEX_ATTRIBS: *out = ARR_ATTRIBUTES; return true;
     case GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS: *out = ARR_SSBO; return true;
@@ -56,21 +154,23 @@ static bool arrays_get(int pname, int *out)
     return true;
 }
 
-static gl_buffer_t **arrays_binding(int target)
+static gl_buffer_t **arrays_slot(gl_arrays_t *a, int target)
 {
     switch (target) {
-    case GL_ARRAY_BUFFER: return &g_ctx->arrays.vertex;
-    case GL_ELEMENT_ARRAY_BUFFER: return &g_ctx->arrays.element;
-    case GL_SHADER_STORAGE_BUFFER: return &g_ctx->arrays.storage;
+    case GL_ARRAY_BUFFER: return &a->vertex;
+    case GL_ELEMENT_ARRAY_BUFFER: return &a->vao->element;
+    case GL_SHADER_STORAGE_BUFFER: return &a->storage;
     default: gl_error(GL_INVALID_ENUM); return NULL;
     }
 }
+
+static gl_buffer_t **arrays_binding(int target) { return arrays_slot(&g_ctx->arrays, target); }
 
 static gl_buffer_t *arrays_find(u32 name)
 {
     for (unsigned i = 0; i < ARR_BUFFERS; ++i) {
         gl_buffer_t *b = &g_ctx->arrays.pool[i];
-        if (b->name == name) return b;
+        if (!b->deleted && b->name == name) return b;
     }
     return NULL;
 }
@@ -102,7 +202,12 @@ void glBindBuffer(int target, u32 name)
         if (!b || !gl_objects_available(1)) { gl_error(GL_OUT_OF_MEMORY); return; }
         b->name = name;
     }
-    *binding = b;
+    if (b && !b->bound) {
+        b->bound = true;
+        b->usage = GL_STATIC_DRAW;
+    }
+    if (target == GL_ELEMENT_ARRAY_BUFFER) arrays_capture(binding, b);
+    else *binding = b;
 }
 
 void glBindBufferBase(int target, u32 index, u32 name)
@@ -112,6 +217,10 @@ void glBindBufferBase(int target, u32 index, u32 name)
     if (index >= ARR_SSBO) { gl_error(GL_INVALID_VALUE); return; }
     gl_buffer_t *b = name ? arrays_find(name) : NULL;
     if (name && !b) { gl_error(GL_INVALID_OPERATION); return; }
+    if (b && !b->bound) {
+        b->bound = true;
+        b->usage = GL_STATIC_DRAW;
+    }
     g_ctx->arrays.base[index] = g_ctx->arrays.storage = b;
 }
 
@@ -119,7 +228,7 @@ static bool arrays_ssbo(unsigned index, void **data, size_t *size)
 {
     if (index >= ARR_SSBO) return false;
     gl_buffer_t *b = g_ctx->arrays.base[index];
-    if (!b || !b->bytes || b->quarantined) return false;
+    if (!b || !b->bytes || b->quarantined || b->mapped) return false;
     *data = b->bytes;
     *size = b->length;
     return true;
@@ -138,17 +247,59 @@ void glBufferData(int target, ptrdiff_t size, const void *data, int usage)
     case GL_STREAM_DRAW: case GL_STREAM_READ: case GL_STREAM_COPY: break;
     default: gl_error(GL_INVALID_ENUM); return;
     }
+    gl_buffer_t *b = *binding;
+    cz_gl_ctx_t *c = g_ctx;
+    /* Re-specifying an idle streaming store need not temporarily double
+     * the memory charge. Keep the same zero-fill policy even on reuse. */
+    if (target == GL_ARRAY_BUFFER && usage == GL_STREAM_DRAW && b->usage == usage &&
+        size > 0 && b->length == (size_t)size && b->bytes && !b->mapped &&
+        !b->quarantined && c->used_bytes <= c->max_bytes && (b->guarded_base || b->shared)) {
+        if (data) memmove(b->bytes, data, b->length);
+        else memset(b->bytes, 0, b->length);
+        return;
+    }
     /* Replace storage only after a successful allocation. Zero uninitialised
      * data so a subsequent readback cannot expose old kernel heap contents. */
-    u8 *bytes = size ? cz_malloc((size_t)size) : NULL;
+    u8 *bytes = NULL;
+    bool shared = false;
+    u8 *aligned = NULL;
+#ifdef CZ_USER_LIB
+    /* The kernel cleans the submitted span of a cached ELF stream before
+     * V3D reads it. Older kernels or allocation pressure may still allow
+     * a non-cacheable shared VBO. Charge either to the same GL budget. */
+    extern void *cz__gl_elf_stream(size_t);
+    if (target == GL_ARRAY_BUFFER && size > 0 && g_ctx->used_bytes <= g_ctx->max_bytes &&
+        (size_t)size <= g_ctx->max_bytes - g_ctx->used_bytes && !cz_is_emulated()) {
+        bytes = cz__gl_elf_stream((size_t)size);
+        if (!bytes) bytes = (cz_dma_alloc)((size_t)size, 64);
+        if (bytes) {
+            g_ctx->used_bytes += (size_t)size;
+            shared = true;
+        }
+    }
+#else
+    /* Own the first and last cache lines when the linked V3D path
+     * cleans this range. The driver consumes the mapped bytes in situ. */
+    if (target == GL_ARRAY_BUFFER && usage == GL_STREAM_DRAW && size > 0 &&
+        c->used_bytes <= c->max_bytes && (size_t)size <= c->max_bytes - c->used_bytes) {
+        aligned = cz_memalign(64, CZ_ALIGN_UP((size_t)size, 64));
+        if (aligned) {
+            bytes = aligned;
+            c->used_bytes += (size_t)size;
+        }
+    }
+#endif
+    if (!bytes && size) bytes = cz_malloc((size_t)size);
     if (size && !bytes) { gl_error(GL_OUT_OF_MEMORY); return; }
     if (bytes && data) memcpy(bytes, data, (size_t)size);
     else if (bytes) memset(bytes, 0, (size_t)size);
-    gl_buffer_t *b = *binding;
     arrays_release(b);
-    b->owner = g_ctx;
+    b->owner = c;
+    b->guarded_base = aligned;
+    b->shared = shared;
     b->bytes = bytes;
     b->length = (size_t)size;
+    b->usage = usage;
 }
 
 static u8 *arrays_range(int target, ptrdiff_t offset, ptrdiff_t size, const void *data)
@@ -157,13 +308,85 @@ static u8 *arrays_range(int target, ptrdiff_t offset, ptrdiff_t size, const void
     gl_buffer_t **binding = arrays_binding(target);
     if (!binding) return NULL;
     gl_buffer_t *b = *binding;
-    if (!b || b->quarantined) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    if (!b || b->quarantined || b->mapped) { gl_error(GL_INVALID_OPERATION); return NULL; }
     if (offset < 0 || size < 0 || (size && !data) || (size_t)offset > b->length ||
         (size_t)size > b->length - (size_t)offset) {
         gl_error(GL_INVALID_VALUE);
         return NULL;
     }
     return size ? b->bytes + offset : NULL;
+}
+
+/* A single context lookup also joins the asynchronous context worker.
+ * Only a queued stream referencing this store needs draining here.
+ * Even an UNSYNCHRONIZED request cannot bypass the lifetime barrier. */
+static gl_buffer_t *arrays_map_binding(int target)
+{
+    cz_gl_ctx_t *c = g_ctx;
+    if (!c || c->lost) return NULL;
+    if (c->in_begin) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    gl_buffer_t **slot = arrays_slot(&c->arrays, target);
+    if (!slot) return NULL;
+    gl_buffer_t *b = *slot;
+    if (!b || b->quarantined) { gl_error(GL_INVALID_OPERATION); return NULL; }
+    if (c->batch_count && c->arrays.stream.buffer == b) {
+        flush_stream(c);
+        if (c->lost || c->failure) return NULL;
+    }
+    return b;
+}
+
+void *glMapBufferRange(int target, ptrdiff_t offset, ptrdiff_t length, unsigned access)
+{
+    gl_buffer_t *b = arrays_map_binding(target);
+    if (!b) return NULL;
+    const unsigned rw = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT;
+    const unsigned hints = GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT |
+                           GL_MAP_UNSYNCHRONIZED_BIT;
+    if (offset < 0 || length < 0 || (size_t)offset > b->length ||
+        (size_t)length > b->length - (size_t)offset ||
+        (access & ~(rw | hints | GL_MAP_FLUSH_EXPLICIT_BIT))) {
+        gl_error(GL_INVALID_VALUE);
+        return NULL;
+    }
+    if (!length || b->mapped || !(access & rw) ||
+        ((access & GL_MAP_READ_BIT) && (access & hints)) ||
+        ((access & GL_MAP_FLUSH_EXPLICIT_BIT) && !(access & GL_MAP_WRITE_BIT))) {
+        gl_error(GL_INVALID_OPERATION);
+        return NULL;
+    }
+    /* Direct store: invalidation never needs a readback or a staging
+     * allocation. Bytes outside the mapped subrange stay untouched. */
+    b->mapped = true;
+    b->map_offset = (u32)offset;
+    b->map_length = (u32)length;
+    b->map_access = (u8)access;
+    return b->bytes + offset;
+}
+
+void glFlushMappedBufferRange(int target, ptrdiff_t offset, ptrdiff_t length)
+{
+    gl_buffer_t *b = arrays_map_binding(target);
+    if (!b) return;
+    if (!b->mapped || !(b->map_access & GL_MAP_FLUSH_EXPLICIT_BIT))
+        return gl_error(GL_INVALID_OPERATION);
+    if (offset < 0 || length < 0 || (size_t)offset > b->map_length ||
+        (size_t)length > b->map_length - (size_t)offset)
+        return gl_error(GL_INVALID_VALUE);
+    /* Direct writes are already in the store. Clean once at GPU submission
+     * using the actual fetched span, including any later flushed bytes. */
+}
+
+bool glUnmapBuffer(int target)
+{
+    gl_buffer_t *b = arrays_map_binding(target);
+    if (!b) return false;
+    if (!b->mapped) {
+        gl_error(GL_INVALID_OPERATION);
+        return false;
+    }
+    b->mapped = false;
+    return true;
 }
 
 void glBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, const void *data)
@@ -181,7 +404,7 @@ void glGetBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, void *data
 static void arrays_detach(gl_array_source_t *s, gl_buffer_t *b)
 {
     if (s->buffer == b) {
-        s->buffer = NULL;
+        arrays_capture(&s->buffer, NULL);
         s->pointer = 0; /* A stale VBO offset must never become a CPU address. */
     }
 }
@@ -194,21 +417,25 @@ void glDeleteBuffers(int n, const u32 *buffers)
     for (int i = 0; i < n; ++i) {
         gl_buffer_t *b = buffers[i] ? arrays_find(buffers[i]) : NULL;
         if (!b) continue;
+        if (a->stream.buffer == b) a->stream.buffer = NULL;
         if (a->vertex == b) a->vertex = NULL;
-        if (a->element == b) a->element = NULL;
+        if (a->vao->element == b) arrays_capture(&a->vao->element, NULL);
         if (a->storage == b) a->storage = NULL;
         for (unsigned j = 0; j < ARR_SSBO; ++j)
             if (a->base[j] == b) a->base[j] = NULL;
         for (unsigned j = 0; j < ARR_FIXED_COUNT; ++j) arrays_detach(&a->fixed[j], b);
         for (unsigned j = 0; j < ARR_ATTRIBUTES; ++j) arrays_detach(&a->attrib[j], b);
-        arrays_release(b);
-        *b = (gl_buffer_t){0};
+        if (b->vao_refs) b->deleted = true;
+        else {
+            arrays_release(b);
+            *b = (gl_buffer_t){0};
+        }
     }
 }
 
 static void arrays_client(int array, bool enabled)
 {
-    if (!outside()) return;
+    if (!outside_arrays()) return;
     gl_array_source_t *s = arrays_fixed(array);
     if (!s) { gl_error(GL_INVALID_ENUM); return; }
     s->enabled = enabled;
@@ -221,11 +448,22 @@ static void arrays_enable_attrib(u32 index, bool enabled)
 {
     if (!outside()) return;
     if (index >= ARR_ATTRIBUTES) { gl_error(GL_INVALID_VALUE); return; }
-    g_ctx->arrays.attrib[index].enabled = enabled;
+    gl_arrays_t *a = &g_ctx->arrays;
+    a->stream.buffer = NULL;
+    a->attrib[index].enabled = enabled;
 }
 
 void glEnableVertexAttribArray(u32 index)  { arrays_enable_attrib(index, true); }
 void glDisableVertexAttribArray(u32 index) { arrays_enable_attrib(index, false); }
+
+void glVertexAttribDivisor(u32 index, u32 divisor)
+{
+    if (!outside()) return;
+    if (index >= ARR_ATTRIBUTES) return gl_error(GL_INVALID_VALUE);
+    gl_arrays_t *a = &g_ctx->arrays;
+    a->stream.buffer = NULL;
+    a->attrib[index].divisor = divisor;
+}
 
 static size_t arrays_width(int type)
 {
@@ -240,8 +478,9 @@ static size_t arrays_width(int type)
 static void arrays_pointer(int slot, int size, int type, bool normalized,
                            int stride, const void *pointer)
 {
-    if (!outside()) return;
-    if (g_ctx->buffers_only && !g_ctx->arrays.vertex) return gl_error(GL_INVALID_OPERATION);
+    if (!outside_arrays()) return;
+    cz_gl_ctx_t *c = g_ctx;
+    if (c->buffers_only && !c->arrays.vertex) return gl_error(GL_INVALID_OPERATION);
     int min_size = slot == ARR_POSITION ? 2 : slot == ARR_COLOR ? 3 : 1;
     if (stride < 0 || size < min_size || size > 4) { gl_error(GL_INVALID_VALUE); return; }
     size_t width = arrays_width(type);
@@ -251,10 +490,12 @@ static void arrays_pointer(int slot, int size, int type, bool normalized,
         gl_error(GL_INVALID_ENUM);
         return;
     }
-    gl_arrays_t *a = &g_ctx->arrays;
+    gl_arrays_t *a = &c->arrays;
     gl_array_source_t *s = slot < ARR_FIXED_COUNT ?
         &a->fixed[slot] : &a->attrib[slot - ARR_FIXED_COUNT];
-    s->buffer = a->vertex;
+    if (slot >= ARR_FIXED_COUNT) a->stream.buffer = NULL;
+    arrays_capture(&s->buffer, a->vertex);
+    s->requested_stride = stride;
     s->pointer = (uintptr_t)pointer;
     s->components = size;
     s->type = type;
@@ -297,7 +538,7 @@ void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
 static const u8 *arrays_address(const gl_buffer_t *b, uintptr_t start, size_t stride,
                                 unsigned element, size_t width)
 {
-    if (!stride || (!b && (!start || g_ctx->buffers_only)) || (b && b->quarantined)) return NULL;
+    if (!stride || (!b && (!start || g_ctx->buffers_only)) || (b && (b->quarantined || b->mapped))) return NULL;
     size_t limit = b ? b->length : (size_t)-1;
     if (start > limit || width > limit - start ||
         element > (limit - start - width) / stride) return NULL;
@@ -344,8 +585,9 @@ static bool arrays_read(const gl_array_source_t *s, unsigned element, float out[
 static bool arrays_attrib(unsigned index, unsigned element, float out[4])
 {
     if (index >= ARR_ATTRIBUTES) return false;
-    if (g_ctx->arrays.attrib[index].enabled)
-        return arrays_read(&g_ctx->arrays.attrib[index], element, out);
+    gl_array_source_t *s = &g_ctx->arrays.attrib[index];
+    if (s->enabled)
+        return arrays_read(s, s->divisor ? g_ctx->arrays.instance / s->divisor : element, out);
     memcpy(out, g_ctx->arrays.current[index], 4 * sizeof(float));
     return true;
 }
@@ -378,10 +620,11 @@ static unsigned arrays_index(const u8 *indices, size_t width, unsigned i)
 }
 
 static void arrays_draw(int mode, unsigned first, unsigned count,
-                        const u8 *indices, size_t width)
+                        const u8 *indices, size_t width, unsigned instances)
 {
-    if (!count) return;
-    gl_arrays_t *a = &g_ctx->arrays;
+    if (!count || !instances) return;
+    cz_gl_ctx_t *c = g_ctx;
+    gl_arrays_t *a = &c->arrays;
     bool shader = shader_active();
     if (!shader && !a->fixed[ARR_POSITION].enabled) return;
     /* Preflight all sources before glBegin, including a bad final index. */
@@ -394,40 +637,72 @@ static void arrays_draw(int mode, unsigned first, unsigned count,
         }
     }
     const gl_array_source_t *src = shader ? a->attrib : a->fixed;
-    unsigned n = shader ? ARR_ATTRIBUTES : ARR_FIXED_COUNT;
-    for (unsigned i = 0; i < n; ++i) {
-        if (shader && !shader_uses_attrib(i)) continue;
-        if (src[i].enabled && !arrays_element(&src[i], last)) {
-            gl_error(GL_INVALID_OPERATION);
-            return;
+    /* A direct record covers every enabled shader input with divisor
+     * zero. Always validate the current store and the new last element. */
+    const gl_stream_layout_t *layout = &a->stream;
+    if (!shader || !layout->buffer || layout->program != c->shader.current ||
+        !arrays_address(layout->buffer, layout->start, layout->stride, last, layout->bytes)) {
+        unsigned n = shader ? ARR_ATTRIBUTES : ARR_FIXED_COUNT;
+        unsigned active = shader ? shader_attrib_mask() : ~0u;
+        for (unsigned i = 0; i < n; ++i) {
+            if (!(active & (1u << i))) continue;
+            unsigned end = src[i].divisor ? (instances - 1) / src[i].divisor : last;
+            if (src[i].enabled && !arrays_element(&src[i], end)) {
+                gl_error(GL_INVALID_OPERATION);
+                return;
+            }
         }
     }
-    glBegin(mode);
-    if (!gl_inside()) return;
-    if (shader && mode == GL_TRIANGLES && native_draw(first, count, indices, width)) {
+    /* Each instance starts a fresh strip, fan or loop. No expanded vertex
+     * buffer is allocated, and preflight covers the whole draw. */
+    u64 next_yield = instances >= 32 ? cz_time_us() + 5000 : 0;
+    for (a->instance = 0; a->instance < instances; ++a->instance) {
+        glBegin(mode);
+        if (!gl_inside()) break;
+        bool ok = true;
+        if (!(shader && (mode == GL_TRIANGLES || mode == GL_POINTS) &&
+              native_draw(first, count, indices, width))) {
+            for (unsigned i = 0; i < count; ++i) {
+                unsigned element = indices ? arrays_index(indices, width, i) : first + i;
+                if (shader) {
+                    if (!shader_array_vertex(element)) {
+                        gl_error(GL_INVALID_OPERATION);
+                        ok = false;
+                        break;
+                    }
+                } else arrays_vertex(element);
+            }
+        }
         glEnd();
-        return;
-    }
-    for (unsigned i = 0; i < count; ++i) {
-        unsigned element = indices ? arrays_index(indices, width, i) : first + i;
-        if (shader) {
-            if (!shader_array_vertex(element)) { gl_error(GL_INVALID_OPERATION); break; }
-        } else {
-            arrays_vertex(element);
+        if (!ok || g_ctx->failure) break;
+        if ((a->instance & 31) == 31 && cz_time_us() >= next_yield) {
+            cz_yield();
+            next_yield = cz_time_us() + 5000;
         }
     }
-    glEnd();
+    a->instance = 0;
+}
+
+void glDrawArraysInstanced(int mode, int first, int count, int instances)
+{
+#ifndef CZ_USER_LIB
+    cz_gl_ctx_t *c = g_ctx;
+    if (c && c->batch_count && mode == GL_TRIANGLES && instances == 1 &&
+        first >= 0 && count > 0 && count % 3 == 0 && extend_stream(c, first, count))
+        return;
+#endif
+    if (!outside()) return;
+    if (!gl_valid_mode(mode)) { gl_error(GL_INVALID_ENUM); return; }
+    if (first < 0 || count < 0 || instances < 0) return gl_error(GL_INVALID_VALUE);
+    arrays_draw(mode, (unsigned)first, (unsigned)count, NULL, 0, (unsigned)instances);
 }
 
 void glDrawArrays(int mode, int first, int count)
 {
-    if (!outside()) return;
-    if (!gl_valid_mode(mode)) { gl_error(GL_INVALID_ENUM); return; }
-    if (first < 0 || count < 0) { gl_error(GL_INVALID_VALUE); return; }
-    arrays_draw(mode, (unsigned)first, (unsigned)count, NULL, 0);
+    glDrawArraysInstanced(mode, first, count, 1);
 }
 
-void glDrawElements(int mode, int count, int type, const void *indices)
+void glDrawElementsInstanced(int mode, int count, int type, const void *indices, int instances)
 {
     if (!outside()) return;
     if (!gl_valid_mode(mode) ||
@@ -435,13 +710,59 @@ void glDrawElements(int mode, int count, int type, const void *indices)
         gl_error(GL_INVALID_ENUM);
         return;
     }
-    if (count < 0) { gl_error(GL_INVALID_VALUE); return; }
-    if (!count) return;
+    if (count < 0 || instances < 0) return gl_error(GL_INVALID_VALUE);
+    if (!count || !instances) return;
     size_t width = arrays_width(type);
-    gl_buffer_t *b = g_ctx->arrays.element;
+    gl_buffer_t *b = g_ctx->arrays.vao->element;
     if (!arrays_address(b, (uintptr_t)indices, width, (unsigned)count - 1, width)) {
         gl_error(GL_INVALID_OPERATION);
         return;
     }
-    arrays_draw(mode, 0, (unsigned)count, arrays_address(b, (uintptr_t)indices, width, 0, width), width);
+    arrays_draw(mode, 0, (unsigned)count, arrays_address(b, (uintptr_t)indices, width, 0, width),
+                width, (unsigned)instances);
+}
+
+static inline bool layer_triangle(int mode, int count, int type, const void *indices)
+{
+    return mode == GL_TRIANGLES && count == 3 && type == GL_UNSIGNED_SHORT &&
+        indices && (uintptr_t)indices <= (uintptr_t)-1 - 3 * sizeof(u16);
+}
+
+static __attribute__((noinline)) void elements_general(int mode, int count, int type, const void *indices)
+{
+    /* Consecutive flat-colour client triangles can share a layer submission.
+     * Prove pointer arithmetic for every possible u16 index without reading
+     * the indices twice. Buffer-backed sources use normal range checks. */
+    if (layer_triangle(mode, count, type, indices)) {
+        cz_gl_ctx_t *c = cz__gl_bound();
+        if (c && !c->classic && c->layer && !c->in_begin && !c->lost && !c->buffers_only &&
+            !c->batch_count && !c->nverts) {
+            /* Reuse layout validation only. The caller can change both
+             * positions and indices between draws, so read them every time. */
+            const gl_array_source_t *s = c->arrays.fixed, *p = &s[ARR_POSITION];
+            if (!c->arrays.vao->element && p->enabled && !p->buffer && p->type == GL_INT && p->components == 2 &&
+                p->stride == 8 && p->pointer && p->pointer <= (uintptr_t)-1 - 65536u * 8 &&
+                !s[ARR_COLOR].enabled && !s[ARR_NORMAL].enabled && !s[ARR_TEX].enabled &&
+                layer_ortho(c)) {
+                if (c->layer_count == c->layer_capacity) layer_make_room(c);
+                c->layer_client = (const void *)p->pointer;
+                layer_indexed(c, c->layer_client, indices);
+                return;
+            }
+        }
+    }
+    glDrawElementsInstanced(mode, count, type, indices, 1);
+}
+
+void glDrawElements(int mode, int count, int type, const void *indices)
+{
+    if (layer_triangle(mode, count, type, indices)) {
+        cz_gl_ctx_t *c = gl_hot_context();
+        /* glBegin, client-state changes and buffers-only transitions
+         * all revoke layer_client before accepting more commands. */
+        if (c && c->layer_client && c->layer_ready && !c->lost &&
+            c->layer_count < c->layer_capacity)
+            return layer_indexed(c, c->layer_client, indices);
+    }
+    elements_general(mode, count, type, indices);
 }

@@ -8,6 +8,9 @@
  * runs in the "pm" thread, woken through pm_post().  No polling: one-shot
  * cz_timers are armed for the next timeout / governor sample only. */
 #include "pm_priv.h"
+#ifdef CZ_CLOCK_BENCH
+#include <cz/pm.h>
+#endif
 #include <cz/hal.h>
 #include <cz/keys.h>
 #include <cz/ui.h>
@@ -263,8 +266,78 @@ static void check_core_clock(void)
         CZ_LOGE(TAG, "VPU core clock still %u MHz", (unsigned)(core / 1000000u));
 }
 
+#ifdef CZ_CLOCK_BENCH
+/* A one-shot expiry also works under a fixed user policy with no governor
+ * samples. Only the PM thread performs mailbox writes. The governor keeps
+ * tracking demand so release follows the current policy and load. */
+#define PM_EV_BENCH (1u << 8)
+static struct {
+    cz_mutex_t request;
+    cz_sem_t done;
+    cz_timer_t expiry;
+    unsigned seconds;
+    bool low, pending;
+    u32 saved_v3d;
+    int result;
+} bench;
+
+static void bench_expire(cz_timer_t *timer, void *arg)
+{
+    pm_post(PM_EV_BENCH);
+}
+
+static int bench_request(unsigned seconds, bool low)
+{
+    if (seconds > 600) return -CZ_EINVAL;
+    if (!pm.ready || pm.clock_sim || cz_platform() != CZ_PLATFORM_HW || !pm.core_hz ||
+        !PM_HAVE(cz_mbox_set_clock_rate) || !PM_HAVE(cz_mbox_get_clock_rate))
+        return -CZ_ENODEV;
+    cz_mutex_lock(&bench.request);
+    bench.seconds = seconds;
+    bench.low = low;
+    bench.pending = true;
+    pm_post(PM_EV_BENCH);
+    int rc = cz_sem_wait(&bench.done, -1);
+    if (!rc) rc = bench.result;
+    cz_mutex_unlock(&bench.request);
+    return rc;
+}
+
+int cz_pm_bench_clock(unsigned seconds) { return bench_request(seconds, false); }
+int cz_pm_bench_low(unsigned seconds) { return bench_request(seconds, true); }
+
+static int bench_change(unsigned seconds, bool low)
+{
+    cz_timer_stop(&bench.expiry);
+    int rc = 0;
+    if (bench.saved_v3d) {
+        rc = cz_mbox_set_clock_rate(CZ_CLK_V3D, bench.saved_v3d, true);
+        bench.saved_v3d = 0;
+        check_core_clock();
+    }
+    if (pm.clock_locked) return -CZ_EIO;
+    if (!seconds || rc < 0) return rc;
+    u32 mhz = low ? pm.gov.min_mhz : pm.gov.max_mhz;
+    rc = cz_mbox_set_clock_rate(CZ_CLK_ARM, mhz * 1000000u, false);
+    if (rc < 0) return rc;
+    check_core_clock();
+    if (pm.clock_locked) return -CZ_EIO;
+    if (mhz != pm.applied_mhz) pm.freq_changes++;
+    pm.applied_mhz = mhz;
+    u32 hz = 0;
+    rc = cz_mbox_get_clock_rate(CZ_CLK_V3D, &hz);
+    if (rc < 0 || !hz) return rc < 0 ? rc : -CZ_EIO;
+    bench.saved_v3d = hz;
+    cz_timer_start(&bench.expiry, seconds * 1000u, 0, bench_expire, NULL);
+    return 0;
+}
+#endif
+
 static void apply_clock(void)
 {
+#ifdef CZ_CLOCK_BENCH
+    if (bench.saved_v3d) return;
+#endif
     u32 want = pm.gov.cur_mhz;
     if (!want || want == pm.applied_mhz)
         return;
@@ -562,6 +635,20 @@ static void pm_thread(void *arg)
             pm_powerfail_check();
         if (ev & PM_EV_APPLY)
             apply_state();
+#ifdef CZ_CLOCK_BENCH
+        if ((ev & PM_EV_BENCH) && (bench.pending || !bench.expiry.active)) {
+            bool pending = bench.pending;
+            int rc = bench_change(pending ? bench.seconds : 0, bench.low);
+            apply_clock();
+            if (pending) {
+                bench.pending = false;
+                bench.result = rc;
+                cz_sem_post(&bench.done);
+            } else if (rc < 0) {
+                CZ_LOGW(TAG, "benchmark clock release failed: %d", rc);
+            }
+        }
+#endif
         if (ev & PM_EV_CLOCK)
             apply_clock();
         if (ev & PM_EV_CONFIRM) {
@@ -740,6 +827,10 @@ static int power_pm_init(void)
     pm.win_idle_us = cz_idle_time_us();
 
     cz_waitq_init(&pm.wq);
+#ifdef CZ_CLOCK_BENCH
+    cz_mutex_init(&bench.request);
+    cz_sem_init(&bench.done, 0);
+#endif
     if (!cz_thread_create("pm", pm_thread, NULL, CZ_STACK_DEFAULT, CZ_PRIO_HIGH)) {
         CZ_LOGE(TAG, "cannot create pm thread");
         return -CZ_ENOMEM;

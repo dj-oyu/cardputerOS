@@ -1,15 +1,32 @@
 /* libcz: the V3D (permission CZ_PERM_GPU; services/elf/gpu.c does the work).
- * cz/gl.h is gui/tinygl, compiled into libcz: it writes vertices into memory
- * that the V3D reads, and a frame is one system call.  Without the permission
- * or the chip cz_v3d_init() says so, and cz_gl_create() returns NULL. */
+ * Classic hardware frames share vertices with V3D. Programmable GL also
+ * checks the app permission on QEMU. Compute requests carry a fixed operation
+ * and process-local addresses that the kernel validates before dispatch. */
 #include <cz/gfx.h>
 #include <cz/kernel.h>
 #include <cz/mem.h>
 #include <cz/v3d.h>
+#include <cz/v3d_linked.h>
 #include <cz/v3d_tex.h>
+#include <cz/vc_vadd.h>
 #include <string.h>
 #include "ucz.h"
 #include "usys.h"
+
+/* This probe works even when a software context has no V3D to open. */
+int cz__gl_profile(void) { return (int)US(gpu_allowed); }
+
+/* SSBO addresses stay in this process. A successful call has already
+ * published the result to dst, even if the kernel used a QPU. */
+int cz_vc_dispatch_ssbo(u8 **base, float *dst, const float *a, const float *b,
+                        unsigned count, vc_vec_op op, float scale)
+{
+    if (!base) return -CZ_EINVAL;
+    *base = NULL;
+    u32 bits;
+    memcpy(&bits, &scale, sizeof bits);
+    return (int)US(gpu_ssbo, dst, a, b, count, op, bits);
+}
 
 static cz_v3d_info_t info;
 static cz_v3d_stats_t last;
@@ -30,6 +47,29 @@ static int done(i64 r, const cz_v3d_stats_t *st, cz_v3d_stats_t *out)
     return 0;
 }
 
+/* No user shader instructions or physical addresses cross this boundary. */
+int cz__gl_elf_submit(u32 *handle, const char *sources, const cz_v3d_linked_draw_t *d)
+{
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (!*handle) {
+            i64 id = US(gpu_link, sources, sources + strlen(sources) + 1);
+            if (id <= 0) return id ? (int)id : -CZ_ENOSYS;
+            *handle = (u32)id;
+        }
+        us_gpu_linked_t u = {
+            .handle = *handle, .vertices = (u64)d->vertices, .out = (u64)d->out,
+            .vu = (u64)d->vertex_uniforms, .fu = (u64)d->fragment_uniforms,
+            .stride = d->vertex_stride, .count = d->count, .w = d->width, .h = d->height,
+            .clip_x = d->clip_x, .clip_y = d->clip_y, .clip_w = d->clip_w, .clip_h = d->clip_h,
+            .clear = d->clear, .faces = d->faces, .retain = d->retain
+        };
+        i64 rc = US(gpu_linked, &u);
+        if (rc != -CZ_ENOENT) return done(rc, &u.stats, NULL);
+        *handle = 0; /* another context replaced the per-process link */
+    }
+    return -CZ_EBUSY;
+}
+
 bool cz_v3d_last_stats(cz_v3d_stats_t *out)
 {
     if (have_last)
@@ -40,33 +80,53 @@ bool cz_v3d_last_stats(cz_v3d_stats_t *out)
 /* ------------------------------------------------------------------ memory -- */
 /* Memory that the V3D sees stays the app's until it ends, so what is freed is
  * kept here for the next one of its size. */
-typedef struct { void *p; size_t size; bool used; } block_t;
+typedef struct { void *p; size_t size; unsigned kind; bool used; } block_t;
 static block_t blocks[32];
 
-void *cz_dma_alloc(size_t size, size_t align)
+/* Kind determines cache policy and which direction the kernel accepts
+ * for linked draws. Never recycle across input, output and NC pools. */
+static void *gpu_block(unsigned kind, size_t size)
 {
-    if (!size || align > 4096 || size > (1u << 30))
+    if (!size || size > (1u << 30))
         return NULL;
-    size = CZ_ALIGN_UP(size + 3 * CZ_LCD_WIDTH * 2, (size_t)4096);     /* a picture ends with 4 rows */
+    if (kind == GPU_MEM_PICTURE)
+        size += 3 * CZ_LCD_WIDTH * 2; /* a picture ends with 4 rows */
+    size = CZ_ALIGN_UP(size, (size_t)4096);
     block_t *e = NULL, *fit = NULL;
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(blocks); i++) {
         block_t *b = &blocks[i];
         if (!b->p)
             e = e ? e : b;
-        else if (!b->used && b->size >= size && (!fit || b->size < fit->size))
+        else if (!b->used && b->kind == kind && b->size >= size && (!fit || b->size < fit->size))
             fit = b;
     }
     if (!fit && e) {
-        i64 r = US(gpu_mem, GPU_MEM_PICTURE, size);
+        i64 r = US(gpu_mem, kind, size);
         if (r <= 0)
             return NULL;
-        *e = (block_t){ .p = (void *)r, .size = size };
+        *e = (block_t){ .p = (void *)r, .size = size, .kind = kind };
         fit = e;
     }
     if (!fit)
         return NULL;
     fit->used = true;
     return fit->p;
+}
+
+void *cz_dma_alloc(size_t size, size_t align)
+{
+    return align <= 4096 ? gpu_block(GPU_MEM_PICTURE, size) : NULL;
+}
+
+void *cz__gl_elf_stream(size_t size)
+{
+    return gpu_block(GPU_MEM_STREAM, size);
+}
+
+void *cz__gl_elf_surface(size_t size)
+{
+    /* alloc_output includes the complete final 16x4 store block. */
+    return gpu_block(GPU_MEM_SURFACE, size);
 }
 
 void cz_dma_free(void *p)

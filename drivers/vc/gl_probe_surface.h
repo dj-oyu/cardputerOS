@@ -1,7 +1,7 @@
 /* Shared hardware and host probe. The caller supplies a fresh 64x64
  * context and releases it on all exits, including a failed stage. */
 #pragma once
-#include <cz/webgl.h>
+#include <cz/gl.h>
 
 static void probe_surface_triangle(float z)
 {

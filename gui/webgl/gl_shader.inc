@@ -3,24 +3,39 @@
 #include <stdlib.h>
 #include <cz/vc_vadd.h>
 
-enum { SG_NAME = 64, SG_SYMBOLS = 56, SG_SOURCE = 4096, SG_ATTRS = 8 };
+enum { SG_NAME = 64, SG_SYMBOLS = 56, SG_SOURCE = 64 * 1024, SG_PARTS = 4096, SG_ATTRS = 8 };
 enum { SG_ATTR = 1, SG_VARY, SG_UNIFORM, SG_LOCAL };
-enum { SG_INT = 5, SG_SAMPLER = 6, SG_MAT3 = 9, SG_MATRIX = 16 };
+enum { SG_INT = 5, SG_IVEC2, SG_IVEC3, SG_IVEC4, SG_MAT3, SG_SAMPLER, SG_CUBE, SG_MAT2, SG_BOOL, SG_MATRIX = 16 };
+enum { SG_LOCATIONS = 2 * (SL_MAX_UNIFORMS + SL_STAGE_UNITS) };
+
+static bool sg_sampler(int type) { return type == SG_SAMPLER || type == SG_CUBE; }
+static bool sg_integer(int type) { return type >= SG_INT && type <= SG_IVEC4; }
+
+static int sg_width(int type)
+{
+    if (sg_integer(type)) return type - SG_INT + 1;
+    if (sg_sampler(type) || type == SG_BOOL) return 1;
+    return type == SG_MAT2 ? 4 : type;
+}
 typedef struct {
     unsigned refs;
     sl_stage_t layout;
     sl_prog_t *program;
+#if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
+    sl_prog_t *screen;
+#endif
     size_t charge;
     cz_gl_ctx_t *owner;
 } sg_stage;
 typedef struct {
     char name[SG_NAME];
     int kind, type, location, result;
-    bool used;
+    bool used, is_array;
+    int count;
 } sg_symbol;
 typedef struct {
     sg_symbol symbols[SG_SYMBOLS];
-    int symbols_n, sampler, second_sampler;
+    int symbols_n;
     sg_stage *stage;
     unsigned group, bindings[3];
     vc_vec_op compute_op;
@@ -28,7 +43,7 @@ typedef struct {
 } sg_ir;
 typedef struct sg_shader {
     int stage, refs;
-    bool deleted, compiled, pending;
+    bool deleted, compiled, pending, source_current;
     struct sg_shader *next_job;
     const char *log;
     char *source;
@@ -36,19 +51,26 @@ typedef struct sg_shader {
     sg_ir ir;
 } sg_shader;
 typedef struct {
-    char name[SG_NAME];
-    int type;
-    float data[16];
+    const sg_symbol *decl;      /* belongs to the linked copy of this stage */
+    char active[SG_NAME + 3];   /* array reflection includes the [0] suffix */
+    int first, offset[2];       /* locations are per element, offsets per word */
 } sg_uniform;
 typedef struct {
     sg_ir vs, fs;
     sg_uniform uniforms[2 * SG_SYMBOLS];
-    int base, count, attrs;
+    int base, count, locations, attrs;
     u32 *scratch;
     u32 values[2][SL_MAX_UNIFORMS];
-    unsigned units[SL_UNITS];
+    int integers[2][SL_MAX_UNIFORMS]; /* exact glGetUniformiv, including values beyond FP32 */
+    unsigned units[SL_STAGE_UNITS];
     u8 from[32];
-    sl_native_t *native;
+    sl_native_t *native, *sprite;
+    bool sprite_tried;
+#ifdef CZ_USER_LIB
+    char *linked_sources; /* immutable until relink, even after shader detach */
+    u32 handle;
+    bool unsupported;
+#endif
 } sg_binary;
 typedef struct sg_program {
     sg_shader *attached[3];
@@ -284,6 +306,9 @@ static void sg_release(sg_stage *stage)
     if (!stage || --stage->refs) return;
     stage->owner->used_bytes -= stage->charge;
     sl_free(stage->program);
+#if (defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)) && !defined(CZ_USER_LIB)
+    sl_free(stage->screen);
+#endif
     cz_free(stage);
 }
 
@@ -292,7 +317,11 @@ static void sg_free_binary(sg_binary *b)
     if (!b) return;
     sg_release(b->vs.stage);
     sg_release(b->fs.stage);
+#ifdef CZ_USER_LIB
+    cz_free(b->linked_sources);
+#endif
     cz_free(b->native);
+    cz_free(b->sprite);
     cz_free(b->scratch);
     cz_free(b);
 }
@@ -335,29 +364,43 @@ unsigned glCreateShader(int type)
     return 0;
 }
 
+/* Only charge the actual source length. Validate before replacing the
+ * old string, which may still be in use by the compiler worker. */
+static bool sg_source_parts(int count, const char *const *src, const int *length,
+                            char *dst, size_t limit, size_t *size)
+{
+    size_t used = 0;
+    for (int i = 0; i < count; ++i) {
+        if (!src[i]) return false;
+        bool sized = length && length[i] >= 0;
+        size_t n = sized ? (size_t)length[i] : strnlen(src[i], limit - used + 1);
+        if (n > limit - used || (sized && memchr(src[i], 0, n))) return false;
+        if (dst) memcpy(dst + used, src[i], n);
+        used += n;
+    }
+    *size = used;
+    return true;
+}
+
 void glShaderSource(unsigned id, int count, const char *const *src, const int *length)
 {
     sg_shader *s = sg_object(id);
     if (!s) return;
-    if (count < 0 || count > SG_SOURCE || (count && !src)) { gl_error(GL_INVALID_VALUE); return; }
-    char *copy = cz_malloc(SG_SOURCE + 1);
-    if (!copy) { gl_error(GL_OUT_OF_MEMORY); return; }
-    size_t used = 0;
-    for (int i = 0; i < count; ++i) {
-        if (!src[i]) { cz_free(copy); gl_error(GL_INVALID_VALUE); return; }
-        size_t n = length && length[i] >= 0 ? (size_t)length[i] : strnlen(src[i], SG_SOURCE - used + 1);
-        if (n > SG_SOURCE - used || memchr(src[i], 0, n)) {
-            cz_free(copy);
-            gl_error(GL_INVALID_VALUE);
-            return;
-        }
-        memcpy(copy + used, src[i], n);
-        used += n;
+    size_t size, used;
+    if (count < 0 || count > SG_PARTS || (count && !src) ||
+        !sg_source_parts(count, src, length, NULL, SG_SOURCE, &size))
+        return gl_error(GL_INVALID_VALUE);
+    char *copy = cz_malloc(size + 1);
+    if (!copy) return gl_error(GL_OUT_OF_MEMORY);
+    if (!sg_source_parts(count, src, length, copy, size, &used)) {
+        cz_free(copy);
+        return gl_error(GL_INVALID_VALUE);
     }
     copy[used] = 0;
     sg_wait(s);
     cz_free(s->source);
     s->source = copy;
+    s->source_current = false;
 }
 
 #include "gl_stage.inc"
@@ -366,6 +409,7 @@ static void sg_compile(sg_shader *s)
 {
     if (s->stage != GL_COMPUTE_SHADER) {
         s->log = stage_compile(s);
+        s->source_current = !s->log;
         s->compiled = !s->log;
         return;
     }
@@ -423,6 +467,23 @@ void glCompileShader(unsigned id)
     if (!s->ir.stage) { s->log = "stage allocation failed"; return; }
     s->ir.stage->refs = 1;
     s->ir.stage->owner = g_ctx;
+    s->ir.stage->layout.vertex = s->stage == GL_VERTEX_SHADER;
+#ifndef CZ_USER_LIB
+    /* A warm stage needs no compiler thread, stack allocation or wait.
+     * Never run the optional fullscreen compiler on the caller's stack. */
+    bool probe = s->source != NULL;
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+    if (s->ir.stage->owner->shader.fullscreen && !s->ir.stage->layout.vertex) probe = false;
+#endif
+    if (probe) {
+        sl_prog_t *p = sl_cached_stage(s->source, strlen(s->source), &s->ir.stage->layout);
+        if (p) {
+            s->log = stage_finish(s, p);
+            s->compiled = s->source_current = !s->log;
+            return;
+        }
+    }
+#endif
     if (!sg_head && !cz_thread_create("gl.compile", sg_compile_queue, NULL, SL_STACK, CZ_PRIO_NORMAL)) {
         s->log = "compiler stack allocation failed";
         return;
@@ -492,14 +553,24 @@ void glDetachShader(unsigned id, unsigned shader)
     gl_error(GL_INVALID_OPERATION);
 }
 
-/* Only sampler2D is supported. Samplers cannot conflict by type and
- * sg_set rejects out-of-range units before changing a uniform. */
+static bool sg_samplers_valid(const sg_binary *b)
+{
+    if (!b->fs.stage) return true;
+    const sl_stage_t *s = &b->fs.stage->layout;
+    unsigned flat = 0, cube = 0;
+    for (unsigned i = 0; i < s->nsampler; ++i) {
+        if (s->cube_mask & (1u << i)) cube |= 1u << b->units[i];
+        else flat |= 1u << b->units[i];
+    }
+    return !(flat & cube);
+}
+
 void glValidateProgram(unsigned id)
 {
     sg_program *p = sg_prog(id);
     if (!p) return;
-    p->validated = p->linked && p->exe;
-    p->log = p->validated ? NULL : "no linked executable";
+    p->validated = p->linked && p->exe && sg_samplers_valid(p->exe);
+    p->log = p->validated ? NULL : p->linked ? "conflicting sampler types" : "no linked executable";
 }
 
 void glBindAttribLocation(unsigned id, unsigned index, const char *name)
@@ -544,10 +615,12 @@ static const char *sg_link(sg_program *p, sg_binary *b)
                 int j = sg_find(b->vs.symbols, b->vs.symbols_n, s->name);
                 sg_symbol *v = j >= 0 ? &b->vs.symbols[j] : NULL;
                 if (v && v->kind == SG_LOCAL) v = NULL;
-                if (v && (s->kind != v->kind || s->type != v->type)) return "stage declaration mismatch";
+                if (v && (s->kind != v->kind || s->type != v->type ||
+                          s->count != v->count || s->is_array != v->is_array))
+                    return "stage declaration mismatch";
                 if (s->kind == SG_VARY && s->used) {
                     if (!v || !v->result) return "fragment varying has no vertex output";
-                    for (int q = 0; q < s->type; q++)
+                    for (int q = 0; q < s->type * s->count; q++)
                         b->from[s->result - 1 + q] = v->result - 1 + q;
                 }
             }
@@ -562,13 +635,19 @@ static const char *sg_link(sg_program *p, sg_binary *b)
                 ++b->attrs;
             } else if (s->kind == SG_UNIFORM) {
                 int j = 0;
-                while (j < b->count && strcmp(s->name, b->uniforms[j].name)) ++j;
+                while (j < b->count && strcmp(s->name, b->uniforms[j].decl->name)) ++j;
+                sg_uniform *u = &b->uniforms[j];
                 if (j == b->count) {
+                    if (s->count > SG_LOCATIONS - b->locations) return "too many uniform locations";
                     ++b->count;
-                    strcpy(b->uniforms[j].name, s->name);
-                    b->uniforms[j].type = s->type;
+                    u->decl = s;
+                    strcpy(u->active, s->name);
+                    if (s->is_array) strcat(u->active, "[0]");
+                    u->offset[0] = u->offset[1] = -1;
+                    u->first = b->locations;
+                    b->locations += s->count;
                 }
-                s->location = j;
+                u->offset[k] = s->result - 1;
             }
         }
     }
@@ -584,6 +663,10 @@ static const char *sg_link(sg_program *p, sg_binary *b)
     return NULL;
 }
 
+#ifndef CZ_USER_LIB
+#include "gl_link_cache.inc"
+#endif
+
 void glLinkProgram(unsigned id)
 {
     sg_program *p = sg_prog(id);
@@ -596,17 +679,30 @@ void glLinkProgram(unsigned id)
     p->log = sg_link(p, b);
     p->linked = !p->log;
     if (!p->linked) { sg_free_binary(b); return; }
+#ifndef CZ_USER_LIB
     /* A missed optimization must leave a valid CPU executable. */
-    if (b->fs.stage && !g_ctx->emulated && b->vs.stage->layout.attr_slots <= 8 &&
-        b->vs.stage->layout.vary_slots <= 8 && b->fs.stage->layout.nsampler <= 1) {
+    if (b->fs.stage && !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
+        b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.point_coord) {
         sl_native_t *n = cz_calloc(1, sizeof(*n));
-        if (n && sl_native_vertex(b->vs.stage->program, &b->vs.stage->layout, n) &&
-            sl_native_fragment(b->fs.stage->program, &b->fs.stage->layout, b->from, n))
-            b->native = n;
-        else
-            cz_free(n);
+        if (n && sg_build_native(p, b, n)) b->native = n;
+        else cz_free(n);
     }
-    b->base = (++g_ctx->shader.serial & 0xffffffu) * (2 * SG_SYMBOLS);
+#else
+    if (b->fs.stage && !cz_is_emulated() && b->vs.stage->layout.attr_slots <= 8 &&
+        b->vs.stage->layout.vary_slots <= 8 && !b->fs.stage->layout.nsampler &&
+        !b->fs.stage->layout.point_coord) {
+        sg_shader *vs = p->attached[0], *fs = p->attached[1];
+        if (vs->source_current && fs->source_current && vs->source && fs->source) {
+            size_t v = strlen(vs->source)+1, f = strlen(fs->source)+1;
+            if (v <= 4096 && f <= 4096 && (b->linked_sources = cz_malloc(v + f))) {
+                memcpy(b->linked_sources, vs->source, v);
+                memcpy(b->linked_sources + v, fs->source, f);
+            }
+        }
+    }
+#endif
+    g_ctx->arrays.stream.buffer = NULL;
+    b->base = (++g_ctx->shader.serial & 0x7fffffu) * SG_LOCATIONS;
     sg_free_binary(p->exe);
     p->exe = b;
 }
@@ -659,8 +755,8 @@ static const char *sg_active(sg_binary *b, bool uniform, unsigned index, int *ty
 {
     if (uniform) {
         if (index >= (unsigned)b->count) return NULL;
-        *type = b->uniforms[index].type;
-        return b->uniforms[index].name;
+        *type = b->uniforms[index].decl->type;
+        return b->uniforms[index].active;
     }
     for (int i = 0; i < b->vs.symbols_n; ++i) {
         sg_symbol *s = &b->vs.symbols[i];
@@ -739,8 +835,10 @@ static void sg_get_active(unsigned id, bool uniform, unsigned index, int size, i
 {
     static const unsigned types[] = {
         [1] = GL_FLOAT, [2] = GL_FLOAT_VEC2, [3] = GL_FLOAT_VEC3, [4] = GL_FLOAT_VEC4,
-        [SG_INT] = GL_INT, [SG_SAMPLER] = GL_SAMPLER_2D, [SG_MAT3] = GL_FLOAT_MAT3,
-        [SG_MATRIX] = GL_FLOAT_MAT4
+        [SG_INT] = GL_INT, [SG_IVEC2] = GL_INT_VEC2, [SG_IVEC3] = GL_INT_VEC3,
+        [SG_IVEC4] = GL_INT_VEC4, [SG_MAT2] = GL_FLOAT_MAT2,
+        [SG_SAMPLER] = GL_SAMPLER_2D, [SG_CUBE] = GL_SAMPLER_CUBE, [SG_MAT3] = GL_FLOAT_MAT3,
+        [SG_BOOL] = GL_BOOL, [SG_MATRIX] = GL_FLOAT_MAT4
     };
     sg_program *p = sg_prog(id);
     if (!p) return;
@@ -750,7 +848,7 @@ static void sg_get_active(unsigned id, bool uniform, unsigned index, int size, i
         gl_error(GL_INVALID_VALUE);
         return;
     }
-    *count = 1;
+    *count = uniform ? p->exe->uniforms[index].decl->count : 1;
     *type = types[kind];
     sg_log(symbol, size, length, name);
 }
@@ -804,8 +902,23 @@ int glGetAttribLocation(unsigned id, const char *name)
 int glGetUniformLocation(unsigned id, const char *name)
 {
     sg_binary *b = sg_query(id, name);
-    if (b) for (int i = 0; i < b->count; ++i)
-        if (!strcmp(name, b->uniforms[i].name)) return b->base + i;
+    if (!b) return -1;
+    for (int i = 0; i < b->count; ++i) {
+        const sg_uniform *u = &b->uniforms[i];
+        const sg_symbol *s = u->decl;
+        size_t n = strlen(s->name);
+        if (strncmp(name, s->name, n)) continue;
+        const char *at = name + n;
+        if (!*at) return b->base + u->first;
+        if (!s->is_array || *at++ != '[' || !sg_digit(*at)) continue;
+        if (*at == '0' && at[1] != ']') return -1;
+        int element = 0;
+        while (sg_digit(*at)) {
+            element = 10 * element + (*at++ - '0');
+            if (element >= s->count) return -1;
+        }
+        if (*at == ']' && !at[1]) return b->base + u->first + element;
+    }
     return -1;
 }
 
@@ -827,36 +940,125 @@ static bool shader_get(int pname, int *out)
     return true;
 }
 
-static void sg_set(int loc, int type, int count, const float *value)
+static sg_uniform *sg_location(sg_binary *b, int loc, int *element)
+{
+    if (b && loc >= b->base && loc - b->base < b->locations) {
+        for (int i = b->count - 1; i >= 0; --i) {
+            sg_uniform *u = &b->uniforms[i];
+            if (loc - b->base < u->first) continue;
+            *element = loc - b->base - u->first;
+            return u;
+        }
+    }
+    gl_error(GL_INVALID_OPERATION);
+    return NULL;
+}
+
+/* Update both stages at the uniform change, not for every vertex. Keep
+ * integers in their original representation, including values beyond 2^24. */
+static void sg_set(int loc, int type, int count, const void *value)
 {
     if (!sg_ready() || loc == -1) return;
     if (count < 0 || (count && !value)) { gl_error(GL_INVALID_VALUE); return; }
     sg_binary *b = sg_current();
-    if (!b || loc < b->base || loc >= b->base + b->count || count > 1) {
-        gl_error(GL_INVALID_OPERATION);
-        return;
-    }
-    sg_uniform *u = &b->uniforms[loc - b->base];
-    if (u->type != type && !(type == SG_INT && u->type == SG_SAMPLER)) {
+    int element;
+    sg_uniform *u = sg_location(b, loc, &element);
+    if (!u) return;
+    const sg_symbol *s = u->decl;
+    bool sampler = sg_sampler(s->type);
+    bool boolean = s->type == SG_BOOL && (type == SG_INT || type == 1);
+    if ((!s->is_array && count > 1) || (s->type != type && !boolean && !(type == SG_INT && sampler))) {
         gl_error(GL_INVALID_OPERATION);
         return;
     }
     if (!count) return;
-    if (u->type == SG_SAMPLER && (*value < 0 || *value >= 4)) { gl_error(GL_INVALID_VALUE); return; }
+    if (sampler && (unsigned)*(const int *)value >= TEX_UNITS) { gl_error(GL_INVALID_VALUE); return; }
     if (!gl_sync()) return;
-    memcpy(u->data, value, sizeof(float) * (type == SG_INT ? 1 : type));
+    if (sampler) {
+        b->units[u->offset[1]] = *(const int *)value;
+        return;
+    }
+    count = CZ_MIN(count, s->count - element);
+    int width = sg_width(type);
+    for (int k = 0; k < 2; ++k) {
+        if (u->offset[k] < 0) continue;
+        int start = u->offset[k] + width * element;
+        u32 *dst = b->values[k] + start;
+        if (boolean) {
+            /* Shared stage IR represents boolean true as a full bit mask. */
+            for (int i = 0; i < count; ++i) {
+                bool on = type == SG_INT ? ((const int *)value)[i] != 0 :
+                                           ((const float *)value)[i] != 0.0f;
+                dst[i] = on ? ~0u : 0;
+            }
+            continue;
+        }
+        if (!sg_integer(type)) {
+            memcpy(dst, value, sizeof(u32) * width * count);
+            continue;
+        }
+        /* The shared IR represents int expressions numerically as floats.
+         * Convert once on upload for both the CPU and the QPU evaluators. */
+        int *raw = b->integers[k] + start;
+        memcpy(raw, value, sizeof(int) * width * count);
+        for (int i = 0; i < width * count; ++i) {
+            float x = (float)raw[i];
+            memcpy(dst + i, &x, sizeof x);
+        }
+    }
 }
 
+static void sg_read(unsigned id, int loc, float *fv, int *iv)
+{
+    sg_program *p = sg_prog(id);
+    if (!p) return;
+    if (!fv && !iv) { gl_error(GL_INVALID_VALUE); return; }
+    sg_binary *b = p->linked ? p->exe : NULL;
+    int element;
+    sg_uniform *u = sg_location(b, loc, &element);
+    if (!u) return;
+    int type = u->decl->type;
+    int width = sg_width(type);
+    int k = u->offset[0] < 0;
+    const u32 *src = sg_sampler(type) ? &b->units[u->offset[1]]
+                                       : b->values[k] + u->offset[k] + width * element;
+    for (int i = 0; i < width; ++i) {
+        if (type == SG_BOOL) {
+            if (iv) iv[i] = src[i] != 0;
+            else fv[i] = src[i] != 0;
+        } else if (sg_integer(type) || sg_sampler(type)) {
+            int x = sg_sampler(type) ? (int)*src : b->integers[k][u->offset[k] + width * element + i];
+            if (iv) iv[i] = x;
+            else fv[i] = (float)x;
+        } else {
+            float x;
+            memcpy(&x, src + i, sizeof x);
+            if (fv) fv[i] = x;
+            else iv[i] = isnan(x) ? 0 : x >= 2147483648.0f ? 2147483647 :
+                         x <= -2147483648.0f ? (-2147483647 - 1) : (int)roundf(x);
+        }
+    }
+}
+
+void glGetUniformfv(unsigned id, int loc, float *value) { sg_read(id, loc, value, NULL); }
+void glGetUniformiv(unsigned id, int loc, int *value) { sg_read(id, loc, NULL, value); }
 void glUniform1f(int loc, float x) { sg_set(loc, 1, 1, &x); }
-void glUniform1i(int loc, int x) { float f = (float)x; sg_set(loc, SG_INT, 1, &f); }
+void glUniform1i(int loc, int x) { sg_set(loc, SG_INT, 1, &x); }
 void glUniform2f(int loc, float x, float y) { sg_set(loc, 2, 1, (float[]){x,y}); }
 void glUniform1fv(int loc, int count, const float *value) { sg_set(loc, 1, count, value); }
 void glUniform2fv(int loc, int count, const float *value) { sg_set(loc, 2, count, value); }
 void glUniform3fv(int loc, int count, const float *value) { sg_set(loc, 3, count, value); }
-void glUniform1iv(int loc, int count, const int *value)
+void glUniform2i(int loc, int x, int y) { sg_set(loc, SG_IVEC2, 1, (int[]){x,y}); }
+void glUniform3i(int loc, int x, int y, int z) { sg_set(loc, SG_IVEC3, 1, (int[]){x,y,z}); }
+void glUniform4i(int loc, int x, int y, int z, int w) { sg_set(loc, SG_IVEC4, 1, (int[]){x,y,z,w}); }
+void glUniform1iv(int loc, int count, const int *value) { sg_set(loc, SG_INT, count, value); }
+void glUniform2iv(int loc, int count, const int *value) { sg_set(loc, SG_IVEC2, count, value); }
+void glUniform3iv(int loc, int count, const int *value) { sg_set(loc, SG_IVEC3, count, value); }
+void glUniform4iv(int loc, int count, const int *value) { sg_set(loc, SG_IVEC4, count, value); }
+void glUniformMatrix2fv(int loc, int count, int transpose, const float *value)
 {
-    float x = count == 1 && value && loc != -1 ? (float)*value : 0;
-    sg_set(loc, SG_INT, count, value ? &x : NULL);
+    if (transpose) { gl_error(GL_INVALID_VALUE); return; }
+    sg_set(loc, SG_MAT2, count, value);
 }
 void glUniform3f(int loc, float x, float y, float z) { sg_set(loc, 3, 1, (float[]){x,y,z}); }
 void glUniform4f(int loc, float x, float y, float z, float w)
@@ -878,31 +1080,32 @@ void glUniformMatrix4fv(int loc, int count, int transpose, const float *value)
 static bool shader_graphics(void)
 {
     sg_binary *b = sg_current();
-    return b && b->vs.stage && b->fs.stage;
+    return b && b->vs.stage && b->fs.stage && sg_samplers_valid(b);
 }
 
-static int shader_sampler(void)
+static bool shader_cube(unsigned index)
 {
     sg_binary *b = sg_current();
-    if (!b || !b->fs.sampler) return -1;
-    return (int)b->uniforms[b->fs.symbols[b->fs.sampler - 1].location].data[0];
+    return b && b->fs.stage && (b->fs.stage->layout.cube_mask & (1u << index));
 }
 
-static int shader_second_sampler(void)
+static int shader_sampler(unsigned index)
 {
     sg_binary *b = sg_current();
-    if (!b || !b->fs.second_sampler) return -1;
-    return (int)b->uniforms[b->fs.symbols[b->fs.second_sampler - 1].location].data[0];
+    if (!b || !b->fs.stage || index >= b->fs.stage->layout.nsampler) return -1;
+    return (int)b->units[index];
 }
 
-static bool shader_uses_attrib(unsigned index)
+static unsigned shader_attrib_mask(void)
 {
+    unsigned mask = 0;
     sg_binary *b = sg_current();
     if (b) for (int i = 0; i < b->vs.symbols_n; ++i) {
         sg_symbol *s = &b->vs.symbols[i];
-        if (s->kind == SG_ATTR && s->used && s->location == (int)index) return true;
+        if (s->kind == SG_ATTR && s->used && (unsigned)s->location < ARR_ATTRIBUTES)
+            mask |= 1u << s->location;
     }
-    return false;
+    return mask;
 }
 
 #include "gl_eval.inc"
@@ -925,13 +1128,17 @@ void glDispatchCompute(unsigned x, unsigned y, unsigned z)
     }
     gl_buffer_t **base = g_ctx->arrays.base;
     gl_buffer_t *dst = base[b->vs.bindings[0]];
+#ifndef CZ_USER_LIB
     gl_buffer_t *a = base[b->vs.bindings[1]], *rhs = base[b->vs.bindings[2]];
+#endif
     u8 *allocation = NULL;
     int rc = cz_vc_dispatch_ssbo(&allocation, buf[0], buf[1], buf[2], x * b->vs.group,
                                 b->vs.compute_op, b->vs.scale);
     if (rc) {
         if (rc == -CZ_EIO) {
+#ifndef CZ_USER_LIB
             a->quarantined = rhs->quarantined = true;
+#endif
             g_ctx->lost = true;
         }
         gl_error(GL_INVALID_OPERATION);

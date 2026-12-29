@@ -38,6 +38,11 @@ fi
 export ASAN_OPTIONS=${ASAN_OPTIONS:-detect_leaks=0}
 $OUT/test_v3d "$@"
 
+$CC $FLAGS $SANITIZE tests/host/v3d/test_qperf.c -lm -o $OUT/test_qperf
+$OUT/test_qperf
+$CC $FLAGS $SANITIZE tests/host/v3d/test_jit_cycles.c -lm -o $OUT/test_jit_cycles
+$OUT/test_jit_cycles
+
 $CC $FLAGS $SANITIZE tests/host/v3d/test_pingpong.c -lm -o $OUT/test_pingpong
 $OUT/test_pingpong
 

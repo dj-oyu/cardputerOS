@@ -279,9 +279,77 @@ branch, tag and replay actions. In a worktree, 追加 stages the file and
 and rebase plans appear first. See [czgit](modules/apps.md#czgit).
 
 The CardputerOS shell registers `git` as an alias for `czgit`. Both use the
-same local database and staging area. Use `git help` to list supported forms
+same repositories and staging area. Use `git help` to list supported forms
 or `git help diff` for a single command. Unsupported commands return a
-nonzero exit status with a hint. There is no remote transport.
+nonzero exit status with a hint.
+
+#### GitHub and other Git servers
+
+~~~sh
+git clone OWNER/REPO                 # GitHub; or https://HOST/OWNER/REPO, git@HOST:OWNER/REPO  [NAME]
+cd /sd/wt/repo                       # /wt/repo in a czgitfs build
+git pull                             # fetch, then fast-forward or merge
+git config user.name "NAME"          # once, before the first push; both become public
+git config user.email MAIL
+git add FILE
+git commit -m message
+git push
+~~~
+
+In the app, open a branch and choose リモートから取り込む or リモートへ送る. The list of repositories has
+リポジトリをクローン and リポジトリを新規作成. With a single repository the app opens it at once; Esc on its
+branches shows the list. Esc stops a transfer.
+
+**Repositories.** Each one is a file of its own, `/sd/git/NAME.db`, with its own branches and remotes. Its files are in the
+worktree `NAME`, further worktrees are `NAME@TREE`.
+
+~~~sh
+git repo                             # the list
+git init NAME                        # a new, empty one
+git worktree add fix topic           # inside of /wt/NAME: /wt/NAME@fix on the branch topic
+git --repo NAME log                  # from another directory
+git repo remove NAME                 # deletes it with its worktrees
+~~~
+
+* `git repo remove` (リポジトリを削除 in the app) refuses while something would be lost: changes that are not committed, stashes,
+  and commits that are on no server. `--force` deletes it anyway. The repository on the server stays.
+* Commands work on the repository of the current directory. Elsewhere they take the only one there is.
+* Don't rename or delete the files in `/sd/git` yourself. There can be 32 repositories.
+* `git init` without a name makes the *local* store of earlier versions (`/sd/czgit.db`, or `/sd/czvfs.db` with czgitfs), whose
+  worktrees have names without a repository. An existing one works as before, and `git repo` calls it `local`.
+
+* **SSH key.** Public repositories need no login for reading. For a push or a private repository, the easiest way
+  is the key of this device: `git auth --ssh` makes it if there is none and shows the public part, which is also
+  in `/sd/system/ssh/id_ed25519.pub` (copy it over USB, SFTP or from the card). Add it on GitHub under Settings >
+  SSH and GPG keys, which opens all your repositories, or as a deploy key of one repository (Settings > Deploy
+  keys, with write access for a push). `git clone OWNER/REPO` still reads over HTTPS and changes to the key by
+  itself when GitHub asks for a login. In the app, answer Yes when it offers the key, add it, press Enter.
+  It is the key that `ssh` uses too. It has no passphrase: whoever has the card can use it, so delete it on
+  GitHub if you lose the card.
+* **Other SSH servers.** `ssh://USER@HOST:PORT/PATH` and `USER@HOST:PATH` work with OpenSSH if its
+  `sshd_config` has `AcceptEnv GIT_PROTOCOL`. The first connection shows the server's key and asks, in the
+  Terminal only; GitHub's key is built in. Where port 22 is blocked, use
+  `ssh://git@ssh.github.com:443/OWNER/REPO`.
+* **Token.** Instead of the key, make a personal
+  access token on GitHub (a fine-grained one for the single repository, with Contents: Read and write) and
+  enter it with `git auth github.com`, or in the app when it asks. It is kept as plain text in
+  `/sd/system/git-credentials`: whoever has the card can read it, so give it few rights and an expiry
+  date. `git auth help` shows both ways, `git auth` lists the hosts and the key, `git auth --remove HOST` deletes one.
+  A saved token goes before the key for https addresses.
+* **History.** A clone takes the default branch and its last 50 commits. `-b BRANCH`, `--depth N` and `--full`
+  change that. One transfer holds up to 64 MiB.
+* **Branches.** The clone says how many more the server has. `git ls-remote` lists them; `git fetch origin TOPIC` and
+  `git branch TOPIC origin/TOPIC` get one. A repository holds up to 64 local branches; those of the server do not count.
+* **The same repository twice** needs another name: `git clone URL NAME`.
+* **An existing local history** goes to an empty repository with `git remote add origin URL` and `git push`. In the local store,
+  which may hold branches of several servers, `git push origin` is refused for a branch of another one.
+* **Files that are not shown.** Files over 256 KiB, submodules, and names that the card cannot hold are listed
+  when you fetch, are not in the worktree, and stay as they are when you push. Symbolic links appear as text files.
+* **Rejected.** `git pull` first when the server has newer commits. `git push --force` replaces only what you
+  have fetched. `filter-repo` refuses commits that are on a server.
+* Also: `git fetch [REMOTE [BRANCH]]`, `git branch -r`, `git push REMOTE NAME[:NAME]` (branch or tag),
+  `git push --delete REMOTE BRANCH`, `git push -u` (remember the branch for `git pull`; the first push does so by itself),
+  `git remote`, `git ls-remote`.
 
 For virtual worktrees, build with `-D CZ_CZGITFS`. Run `czgit init`, then `czgit checkout main perf` and edit files
 under `/wt/perf`. The experimental [czgitfs backend](modules/czgitfs.md)
@@ -2293,13 +2361,61 @@ kill %1                  # ends the service; the watcher ends too
 
 ## Hardware 3D (V3D)
 
+ELF apps requesting the `gpu` permission can use the [GL API](modules/webgl.md)
+through `<cz/gl.h>`. Grant access to a trusted app with `elf allow ID gpu`.
+Classic apps keep hardware drawing. Extended apps run graphics shaders in
+process and can submit supported compute operations to the QPUs.
+
 The VideoCore IV's V3D engine renders triangles directly (12 QPUs, tile binning, a hardware
 24-bit Z-buffer).  Commands:
 
 ```sh
+v3d waits                # last bin/render completion checks, sleeps and elapsed microseconds
 v3d info                 # chip identification: version, slices, QPUs, TMUs, VPM size
 v3d tri                  # one Gouraud triangle rendered by the GPU; prints pixel count and time
+glcompat                # switch between recording and VBO draws and check pixel output
 webgltest               # offscreen shader, texture, depth and link checks
+webgltest arrays        # linked uniform and varying arrays, reflection and readback
+webgltest materials     # distance-scaled point sprites and eight texture units
+webgltest attachments   # combined depth/stencil and framebuffer copies
+webgltest cube_map      # six cube faces, mip completeness and feedback
+webgltest instances     # instanced arrays and elements, VAO state
+webgltest coverage      # complementary masks, alpha and depth
+webgltest queries       # object lifetime, state, shader source and bool uniforms
+webgltest stride        # compare 150x110 and 152x110 cube lifetimes and heap integrity
+webgltest resize        # 150x110 and 512x512, keeping GL objects and viewport
+webgltest rgba          # transparent canvas, face culling and two draws
+shcache stats           # CZ_FOX_BENCH, shader and native link cache usage
+shcache clear           # clear both RAM tiers
+shcache dump            # export /tmp/shcache.bin for tools/shcache.py
+qpulab sweep            # CZ_LAB_SWEEP, 30 compute jobs with varying input and code size
+v3dlab sweep            # also CZ_V3D_STALL_BENCH, 26 scenes at two phases and sizes
+fxsweep 0 6000 > /tmp/fxlab.txt  # same flags, deterministic FX counters
+statesweep > /tmp/state.txt      # five binary FX states in both orders
+qalign 0                # CZ_LAB_SWEEP + CZ_QPU_REPLAY, set 0..7 leading NOPs for branching shaders
+qfetch > /tmp/fetch.txt          # texture-free instruction footprint and branching paths
+qoverlap > /tmp/overlap.txt      # instruction footprint, texture stride and TMU result spacing
+qissue > /tmp/issue.txt          # SFU spacing, paths, branch targets and register mix
+qfactor > /tmp/factor.txt        # texture stride, conditional branches and code placement
+benchclock 250          # CZ_CLOCK_BENCH, temporary V3D hold, also accepts 300
+benchclock status       # measured V3D, ARM, core, throttle flags and temperature
+benchclock dynamic      # release the hold and resume CPU power policy
+qclocklog start         # also CZ_V3D_STALL_BENCH, bracket captured CT1 draws
+qclocklog dump > /tmp/clock.txt  # stop, print rows and free the log
+qtrain                  # same flags, long fullscreen programs for QPU replay
+qreplay start           # CZ_QPU_REPLAY only, record fullscreen code and uniforms in RAM
+qreplay textures        # QRP2 adds texture dimensions, aliases and filter settings
+qreplay dump            # stop and save /tmp/qreplay.bin for local performance analysis
+shcache pack-on         # CZ_SHADER_PACK, enable built-in entries and clear RAM
+shcache pack-off        # CZ_SHADER_PACK, disable built-in entries and clear RAM
+foxbench clear           # CZ_FOX_BENCH only, clear the shared RAM shader cache and counters
+foxbench [all|second] [reverse] # CZ_FOX_BENCH only, compare Spring River passes on hardware
+catbench [scene|reverse] # CZ_AVATAR_CAT_BENCH only, compare ZClaw cat renderers on hardware
+# Add CZ_V3D_STALL_BENCH to the corresponding diagnostic build for pass counters
+catbench scene stalls    # use reverse instead of scene to run GL first
+foxbench all reverse stalls  # omit reverse for direct first, or replace all with a start second
+webgltest fast          # check automatic rectangle routing, texture edits and VBO ordering
+webgltest sweep         # 36 offscreen rendering cases, timings in microseconds (see modules/webgl.md)
 webgltest native        # compare linked shaders with the CPU reference, including depth
 webgltest cube          # 50 rotating frames with context teardown and memory checks
 v3d gltest pipeline     # graphics and compute smoke test

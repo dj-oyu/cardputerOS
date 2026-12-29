@@ -164,6 +164,20 @@ static void sk_err_cb(void *arg, err_t err)
     sk_wake(s);
 }
 
+/* Many IPv4 lines carry less than 1500 bytes (PPPoE 1492 or 1454, IPv4 over IPv6 1460), and lwIP
+ * neither discovers the path MTU nor hears that a full-size segment was dropped: anything longer
+ * than one segment would be sent again forever.  Beyond the local network, packets stay at 1400. */
+#define SK_WAN_MSS (1400 - 40)
+static void sk_limit_mss(struct tcp_pcb *pcb)
+{
+    if (!IP_IS_V4_VAL(pcb->remote_ip) || pcb->mss <= SK_WAN_MSS)
+        return;
+    const ip4_addr_t *to = ip_2_ip4(&pcb->remote_ip);
+    struct netif *nif = ip4_route(to);
+    if (nif && !ip4_addr_isloopback(to) && !ip4_addr_net_eq(to, netif_ip4_addr(nif), netif_ip4_netmask(nif)))
+        pcb->mss = SK_WAN_MSS;
+}
+
 static err_t sk_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err)
 {
     cz_sock_t *s = arg;
@@ -171,6 +185,7 @@ static err_t sk_connected_cb(void *arg, struct tcp_pcb *pcb, err_t err)
         s->connected = true;
         s->lip = net_from_ip(&pcb->local_ip);
         s->lport = pcb->local_port;
+        sk_limit_mss(pcb);
         sk_wake(s);
     }
     return ERR_OK;
@@ -197,6 +212,7 @@ static err_t sk_accept_cb(void *arg, struct tcp_pcb *newpcb, err_t err)
     if (!s)
         return ERR_MEM;
     sk_setup(s, newpcb);
+    sk_limit_mss(newpcb);
     s->connected = true;
     s->rip = net_from_ip(&newpcb->remote_ip);
     s->rport = newpcb->remote_port;

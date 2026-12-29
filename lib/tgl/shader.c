@@ -27,14 +27,14 @@ enum { MAX_TOK = 24000, MAX_INS = 12000, MAX_SLOT = 2048, MAX_VAR = 256, MAX_LEV
        MAX_PARAM = 12, MAX_MACRO = 96, MAX_TRIPS = 1024, SAVE_WORDS = 40000, UNROLL = 160, SKIP_FROM = 30, FLAT_MOST = 4000,
        MAX_STRUCT = 24, MAX_FIELD = 16, MAX_COMPS = 32, MAX_ELEMS = 64, FREE_TRIPS = 128 };
 enum { T_END, T_ID, T_NUM, T_INT, T_OP };
-enum { B_VOID, B_FLOAT, B_INT, B_BOOL, B_STRUCT, B_SAMPLER };       /* a sampler: a constant, its texture's number */
+enum { B_VOID, B_FLOAT, B_INT, B_BOOL, B_STRUCT, B_SAMPLER, B_CUBE };       /* a sampler: a constant, its texture's number */
 
 #ifdef CZ_SELFTEST_TGL
 int sl_unroll = UNROLL;                         /* the tests want both ways   */
 #else
 enum { sl_unroll = UNROLL };
 #endif
-typedef struct { u8 kind; u16 line, len; const char *s; float f; } tok_t;
+typedef struct { u8 kind; u16 len; int line; const char *s; float f; } tok_t;
 typedef struct { u8 base, cols, rows; } type_t;             /* vecN: 1 x N, matN: N x N; a struct: its number, its size */
 typedef struct {
     type_t t;
@@ -55,6 +55,9 @@ typedef struct { const tok_t *name; const tok_t *body; int n, np; bool func, bus
 typedef struct {
     tgl_error_t *err;
     sl_stage_t *stage;
+    sl_guard_t *guards;
+    u32 *nguards;
+    int forced;
     i32 varying_var[16];                       /* output variables of the vertex stage */
     const char *src;
     jmp_buf jump;
@@ -72,12 +75,12 @@ typedef struct {
     level_t lev[MAX_LEVEL]; i32 level;
     func_t f[MAX_FUNC]; i32 nf;
     struct_t st[MAX_STRUCT]; i32 nst;
-    i32 calls, flevel, fret, loop;              /* loop: its level, or -1     */
+    i32 calls, flevel, fret, fbody, loop;       /* loop: its level, or -1     */
     type_t rtype;
     i32 *save, nsave;
     u32 user;                                   /* floats of uniforms         */
     u32 texcalls;                               /* texture() so far, also those taken back */
-    i32 texsize[SL_UNITS][2];                   /* the inputs with it         */
+    i32 texsize[SL_STAGE_UNITS][2];                   /* the inputs with it         */
     i32 out, dead;                              /* the variables of the colour, of discard */
     val_t args[192]; i32 nargs;                 /* of the calls being read    */
 } sl_t;
@@ -148,7 +151,7 @@ static void push_tok(sl_t *c, tok_t **list, i32 *n, tok_t t)
 static const char *scan(sl_t *c, const char *p, const char *end, int line, tok_t *t)
 {
     static const char *const multi[] = { "<<=", ">>=", "++", "--", "<=", ">=", "==", "!=", "&&", "||", "^^", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>" };
-    *t = (tok_t){ .kind = T_OP, .line = (u16)line, .len = 1, .s = p };
+    *t = (tok_t){ .kind = T_OP, .line = line, .len = 1, .s = p };
     const char *s = p;
     if (letter(*p)) {
         while (p < end && (letter(*p) || dig(*p))) p++;
@@ -197,7 +200,7 @@ static void expand(sl_t *c, const tok_t *t, const tok_t *end, int line, u32 dept
         macro_t *m = t->kind == T_ID ? macro(c, t) : NULL;
         if (!m || m->busy || (m->func && (t + 1 >= end || !eq(t + 1, "(")))) {
             tok_t k = *t;
-            if (line) k.line = (u16)line;
+            if (line) k.line = line;
             push_tok(c, &c->tok, &c->ntok, k);
             continue;
         }
@@ -298,7 +301,7 @@ static void tokenize(sl_t *c, const char *p, const char *end)
 #define FLUSH do { expand(c, c->raw + from, c->raw + c->nraw, 0, 0); from = c->nraw; } while (0)
     while (p < end) {
         if (*p == '\n') { line++; p++; fresh = true; continue; }
-        if (line > 60000) fail_at(c, line, "the shader is too long");
+        if (!c->stage && line > 60000) fail_at(c, line, "the shader is too long");
         if (*p == ' ' || *p == '\t' || *p == '\r') { p++; continue; }
         if (*p == '\\' && p + 1 < end && (p[1] == '\n' || p[1] == '\r')) { p += p[1] == '\r' && p + 2 < end ? 3 : 2; line++; continue; }
         if (*p == '/' && p + 1 < end && p[1] == '/') { while (p < end && *p != '\n') p++; continue; }
@@ -379,7 +382,7 @@ static void tokenize(sl_t *c, const char *p, const char *end)
     if (depth) fail_at(c, line, "#endif is missing");
     FLUSH;
 #undef FLUSH
-    c->tok[c->ntok] = (tok_t){ .kind = T_END, .line = (u16)line, .s = "end" };
+    c->tok[c->ntok] = (tok_t){ .kind = T_END, .line = line, .s = "end" };
 }
 
 /* ---- values --------------------------------------------------------------------------- */
@@ -410,7 +413,7 @@ static i32 value(sl_t *c, u32 op, u32 cc, i32 x, i32 y, i32 z)
     return add(c, op, cc, c->nv++, x, y, z)->d;
 }
 
-static i32 op2(sl_t *c, u32 op, i32 x, i32 y)
+static i32 emit_binary(sl_t *c, u32 op, i32 x, i32 y)
 {
     if (x < 0 && y < 0) return kbits(c, sl_alu(op, bits(c, x), bits(c, y)));
     const bool swaps = op != SL_FSUB && op != SL_IADD;
@@ -427,21 +430,38 @@ static i32 op2(sl_t *c, u32 op, i32 x, i32 y)
     return value(c, op, 0, x, y, 0);
 }
 static i32 op1(sl_t *c, u32 op, i32 x) { return x < 0 ? kbits(c, sl_alu(op, bits(c, x), 0)) : value(c, op, 0, x, 0, 0); }
+/* Nested operands can both append instructions and intern constants. C call
+ * arguments have no fixed evaluation order. Sequence the right subtree
+ * first (the order used by the original x86 GCC pack builder), without
+ * changing operand positions or reassociating floating-point operations. */
+#define op2(ctx, op, lhs, rhs) __extension__ ({ \
+    const i32 ir_rhs = (rhs); \
+    const i32 ir_lhs = (lhs); \
+    emit_binary((ctx), (op), ir_lhs, ir_rhs); \
+})
 #define ADD(x, y) op2(c, SL_FADD, x, y)
 #define SUB(x, y) op2(c, SL_FSUB, x, y)
 #define MUL(x, y) op2(c, SL_FMUL, x, y)
 #define FMIN(x, y) op2(c, SL_FMIN, x, y)
 #define FMAX(x, y) op2(c, SL_FMAX, x, y)
-#define ABS(x) op2(c, SL_MAXABS, x, x)
+static i32 abs1(sl_t *c, i32 x) { return emit_binary(c, SL_MAXABS, x, x); }
+#define ABS(x) abs1(c, (x))
 #define KF(f) K(c, (float)(f))
 #define NEG(x) SUB(KF(0), x)
 
-static i32 sel(sl_t *c, u32 cc, i32 x, i32 y, i32 z)
+static i32 emit_select(sl_t *c, u32 cc, i32 x, i32 y, i32 z)
 {
     if (y == z) return y;
     if (x < 0) return sl_cond(cc, bits(c, x)) ? y : z;
     return value(c, SL_SEL, cc, x, y, z);
 }
+
+#define sel(ctx, cc, condition, yes, no) __extension__ ({ \
+    const i32 ir_no = (no); \
+    const i32 ir_yes = (yes); \
+    const i32 ir_test = (condition); \
+    emit_select((ctx), (cc), ir_test, ir_yes, ir_no); \
+})
 
 /* Masks: cc(x), or a value that is -1 or 0 (cc = ZC). */
 typedef struct { i32 x; u8 cc; } mask_t;
@@ -537,7 +557,7 @@ static const char *tname(type_t t)
 {
     static const char *const v[3][5] = { { "", "float", "vec2", "vec3", "vec4" }, { "", "int", "ivec2", "ivec3", "ivec4" }, { "", "bool", "bvec2", "bvec3", "bvec4" } };
     static const char *const m[5] = { "", "", "mat2", "mat3", "mat4" };
-    return t.base == B_VOID ? "void" : t.base == B_SAMPLER ? "sampler2D" : t.base == B_STRUCT ? "a struct" : t.cols > 1 ? m[t.cols] : v[t.base - B_FLOAT][t.rows];
+    return t.base == B_VOID ? "void" : t.base == B_CUBE ? "samplerCube" : t.base == B_SAMPLER ? "sampler2D" : t.base == B_STRUCT ? "a struct" : t.cols > 1 ? m[t.cols] : v[t.base - B_FLOAT][t.rows];
 }
 static bool type_of(const sl_t *c, const tok_t *t, type_t *out)
 {
@@ -549,6 +569,7 @@ static bool type_of(const sl_t *c, const tok_t *t, type_t *out)
         { "sampler2D", { B_SAMPLER, 1, 1 } },
     };
     if (t->kind != T_ID) return false;
+    if (c->stage && eq(t, "samplerCube")) { *out = (type_t){B_CUBE,1,1}; return true; }
     for (u32 i = 0; i < CZ_ARRAY_SIZE(names); i++) if (eq(t, names[i].n)) { *out = names[i].t; return true; }
     for (i32 i = 0; i < c->nst; i++) if (c->st[i].len == t->len && !memcmp(c->st[i].s, t->s, t->len)) {
         *out = (type_t){ B_STRUCT, (u8)i, c->st[i].n ? (u8)(c->st[i].f[c->st[i].n - 1].at + comps(c->st[i].f[c->st[i].n - 1].t)) : 0 };
@@ -743,7 +764,7 @@ static bool settle(sl_t *c, i32 start, i32 phi, i32 x, i32 before)
 static void skippable(sl_t *c, const mark_t *m, mask_t k)
 {
     if (k.x < 0 || sl_cost(c->ins + m->n, c->n - m->n) < SKIP_FROM) return;
-    for (i32 i = m->n; i < c->n; i++) if (c->ins[i].op == SL_TEX) return;       /* always read: the driver must know how often */
+    for (i32 i = m->n; i < c->n; i++) if (c->ins[i].op == SL_TEX || c->ins[i].op == SL_CUBE) return;       /* always read: the driver must know how often */
     enum { MOST = 96 };
     struct { i32 phi, old, *at; level_t *l; level_t was; } ch[MOST];
     int n = 0;
@@ -890,7 +911,10 @@ static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
     switch (f) {
     case F_SIN: return sin1(c, x, 0);
     case F_COS: return sin1(c, x, .25f);
-    case F_TAN: return div1(c, sin1(c, x, 0), sin1(c, x, .25f));
+    case F_TAN: {
+        const i32 cosine = sin1(c, x, .25f);
+        return div1(c, sin1(c, x, 0), cosine);
+    }
     case F_ASIN: return SUB(KF(1.57079633f), acos1(c, x));
     case F_ACOS: return acos1(c, x);
     case F_ATAN: return atan2_1(c, x, y);
@@ -914,7 +938,12 @@ static i32 each(sl_t *c, u32 f, i32 x, i32 y, i32 z)
     case F_CLAMP: return FMIN(FMAX(x, y), z);
     case F_MIX: return ADD(x, MUL(SUB(y, x), z));
     case F_STEP: return sel(c, SL_NS, SUB(y, x), KF(0), KF(1));
-    case F_SMOOTH: { const i32 t = FMIN(FMAX(div1(c, SUB(z, x), SUB(y, x)), KF(0)), KF(1)); return MUL(MUL(t, t), SUB(KF(3), MUL(t, KF(2)))); }
+    case F_SMOOTH: {
+        const i32 one = KF(1), zero = KF(0);
+        const i32 width = SUB(y, x);
+        const i32 t = FMIN(FMAX(div1(c, SUB(z, x), width), zero), one);
+        return MUL(MUL(t, t), SUB(KF(3), MUL(t, KF(2))));
+    }
     case F_RADIANS: return MUL(x, KF(0.01745329252f));
     case F_DEGREES: return MUL(x, KF(57.295779513f));
     case F_TANH: {              /* 1 - 2 / (e^2x + 1), no further than +-12    */
@@ -988,8 +1017,8 @@ static val_t construct(sl_t *c, type_t t, val_t *a, int n)
 {
     val_t r = val(t);
     if (t.base == B_VOID) fail(c, "void is not a value");
-    if (t.base == B_SAMPLER) no_sampler(c);
-    for (int j = 0; j < n; j++) if (a[j].t.base == B_SAMPLER) no_sampler(c);
+    if (t.base >= B_SAMPLER) no_sampler(c);
+    for (int j = 0; j < n; j++) if (a[j].t.base >= B_SAMPLER) no_sampler(c);
     if (t.base == B_STRUCT) {
         const struct_t *q = &c->st[t.cols];
         if (n != q->n) fail(c, "%.*s() takes %d values", q->len, q->s, q->n);
@@ -1086,21 +1115,25 @@ static val_t element(sl_t *c, i32 var, const tok_t *name)       /* after the nam
 static val_t of_texture(sl_t *c, const tok_t *t, val_t *a, int n)
 {
     const bool fetch = eq(t, "texelFetch"), size = eq(t, "textureSize"), read = eq(t, "texture") || eq(t, "texture2D");
-    if (!fetch && !size && !read) fail_on(c, t, "there is no %.*s(): use texture(), texelFetch() or textureSize()", t->len, t->s);
-    if (!n || a[0].t.base != B_SAMPLER) fail_on(c, t, "%.*s() takes a sampler2D first", t->len, t->s);
+    bool cube = eq(t, "textureCube") || (n && a[0].t.base == B_CUBE && eq(t, "texture"));
+    if (!cube && !fetch && !size && !read) fail_on(c, t, "there is no %.*s(): use texture(), texelFetch() or textureSize()", t->len, t->s);
+    if (!n || a[0].t.base != (cube ? B_CUBE : B_SAMPLER)) fail_on(c, t, "%.*s() takes a sampler2D first", t->len, t->s);
     if (a[0].c[0] >= 0) fail_on(c, t, "which texture must not depend on the pixel: read both and choose");
     const u32 unit = (u32)num(c, a[0].c[0]);
     const type_t vec4 = { B_FLOAT, 1, 4 }, vec2 = { B_FLOAT, 1, 2 }, ivec2 = { B_INT, 1, 2 };
     if ((fetch || size) && n == 2 + fetch && !(type_eq(a[1 + fetch].t, t_int) && isf(c, a[1 + fetch].c[0], 0))) fail_on(c, t, "%.*s(): only level 0", t->len, t->s);
     if (size && n == 2) { val_t r = val(ivec2); r.c[0] = c->texsize[unit][0]; r.c[1] = c->texsize[unit][1]; return r; }
     if (read && n == 3) fail_on(c, t, "%.*s(): there are no other levels, so no bias", t->len, t->s);
-    if (n != 2 + fetch || !type_eq(a[1].t, fetch ? ivec2 : vec2)) fail_on(c, t, "%.*s", 60, fetch ? "texelFetch(sampler2D, ivec2, 0)" : size ? "textureSize(sampler2D, 0)" : "texture(sampler2D, vec2)");
+    if (cube) {
+        if (n != 2 || !type_eq(a[1].t, (type_t){B_FLOAT,1,3}))
+            fail_on(c, t, "textureCube(samplerCube, vec3)");
+    } else if (n != 2 + fetch || !type_eq(a[1].t, fetch ? ivec2 : vec2)) fail_on(c, t, "%.*s", 60, fetch ? "texelFetch(sampler2D, ivec2, 0)" : size ? "textureSize(sampler2D, 0)" : "texture(sampler2D, vec2)");
     i32 at[2] = { a[1].c[0], a[1].c[1] };
     if (fetch) for (int i = 0; i < 2; i++) at[i] = MUL(ADD(at[i], KF(.5f)), op1(c, SL_RCP, c->texsize[unit][i]));
     c->texcalls++;
-    const i32 raw = value(c, SL_TEX, unit, at[0], at[1], 0);
+    const i32 raw = value(c, cube ? SL_CUBE : SL_TEX, unit, at[0], at[1], cube ? a[1].c[2] : 0);
     int many = 0;
-    for (i32 i = 0; i < c->n; i++) many += c->ins[i].op == SL_TEX;
+    for (i32 i = 0; i < c->n; i++) many += c->ins[i].op == SL_TEX || c->ins[i].op == SL_CUBE;
     if (many > SL_MAX_LOOKUPS) fail_on(c, t, "more than %d texture lookups for a pixel (all rounds of loops count)", SL_MAX_LOOKUPS);
     val_t r = val(vec4);
     for (u32 i = 0; i < 4; i++) r.c[i] = value(c, SL_BYTE, i, raw, 0, 0);
@@ -1386,8 +1419,10 @@ static val_t call(sl_t *c, i32 at, val_t *a)
     c->fret = ret;
     c->rtype = f->ret;
     c->loop = -1;
-    c->pos = f->body;
+    const i32 fbody = c->fbody;
+    c->pos = c->fbody = f->body;
     statement(c);
+    c->fbody = fbody;
     c->pos = pos;
     val_t *outs = &c->args[c->nargs];           /* nothing is read between     */
     for (int i = 0; i < f->np; i++) outs[i] = read_var(c, first + i);
@@ -1405,12 +1440,34 @@ static val_t call(sl_t *c, i32 at, val_t *a)
 static void block(sl_t *c)                      /* after its {                 */
 {
     const i32 nvar = c->nvar, nslot = c->nslot;
+    /* After a conditional return, the remaining lanes still execute every
+     * statement under a mask. Guard a large arithmetic tail once, at the
+     * function's own level, so an entirely inactive quad group can jump
+     * over it. skippable preserves live outputs and rejects texture reads. */
+    const bool body = !c->stage && c->level == c->flevel &&
+                      c->calls && c->pos == c->fbody + 1;
+    mark_t tail = { .at = -1 };
+    mask_t active = {0};
     while (!take(c, "}")) {
         if (PEEK->kind == T_END) fail(c, "'}' is missing");
+        const level_t before = *CUR;
         statement(c);
+        if (body && tail.at < 0 && !CUR->all && CUR->x >= 0 && !is(c, "}") &&
+            (before.all || before.x != CUR->x || before.cc != CUR->cc) &&
+            c->nsave + nslot + (c->level + 1) * 3 <= SAVE_WORDS / 2) {
+            active = (mask_t){ CUR->x, CUR->cc };
+            const i32 slots = c->nslot;
+            c->nslot = nslot;       /* block locals die at the closing brace */
+            tail = mark(c);
+            c->nslot = slots;
+        }
     }
     c->nvar = nvar;
     c->nslot = nslot;
+    if (tail.at >= 0) {
+        if (c->n - tail.n >= 96) skippable(c, &tail, active);
+        c->nsave = tail.at;
+    }
 }
 
 static void past(sl_t *c, const char *open, const char *shut)        /* to the bracket that closes, and over it */
@@ -1490,7 +1547,7 @@ static void array(sl_t *c, const tok_t *name, type_t t, i32 elems, bool ro, bool
 static void declaration(sl_t *c, type_t t, bool ro)
 {
     if (!t.base) fail(c, "a variable cannot be void");
-    if (t.base == B_SAMPLER) no_sampler(c);
+    if (t.base >= B_SAMPLER) no_sampler(c);
     const i32 of = is(c, "[") ? array_size(c) : 0;          /* float[3] a     */
     do {
         const tok_t *name = PEEK;
@@ -1523,7 +1580,7 @@ static void structure(sl_t *c)                  /* after struct                *
         bool ro = false;
         qualifiers(c, &ro);
         if (!type_of(c, PEEK, &t) || !t.base) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
-        if (t.base == B_SAMPLER) no_sampler(c);
+        if (t.base >= B_SAMPLER) no_sampler(c);
         next(c);
         do {
             if (PEEK->kind != T_ID) fail(c, "a name expected before '%.*s'", PEEK->len, PEEK->s);
@@ -1676,6 +1733,7 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
     u8 cuts[MAX_LEVEL];
     memcpy(cuts, c->cut, sizeof(cuts));
     i32 after, size;
+    bool simple;
     const u32 texcalls = c->texcalls;
     for (;;) {
         memset(c->touched, 0, (size_t)m.nslot);
@@ -1684,6 +1742,11 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
         round_of(c, &h);
         after = c->pos;
         size = c->n - m.n;
+        simple = known && h.iv >= 0 && outer < 0 && rounds <= 16 &&
+                 m.n < 64 && c->ntok <= 192 && size <= 20 && (i64)size * rounds > UNROLL;
+        if (simple) for (i32 i = m.n; i < c->n; i++) {
+            if (c->ins[i].op > SL_FMUL && c->ins[i].op != SL_SEL) simple = false;
+        }
         rewind_to(c, &m);
         if (h.free || h.iv < 0 || !c->touched[h.iv]) break;
         h.free = true;                          /* the body moves the variable too */
@@ -1695,9 +1758,29 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
     if (reads && !known) fail_on(c, word, "a loop that reads a texture needs a number of rounds known here: for (int i = 0; i < 4; i++)");
     const i32 iv_at = h.free ? -1 : h.iv;
 
-    /* one round after the other while it is short: the first values may be
-     * constants that make `size` too small, so stop when it was not */
-    bool flat = rounds == 1 || reads || (i64)size * rounds <= sl_unroll;
+    /* A two-round inner loop pays for its back edge every outer trip.
+     * Allow a little more IR for constant indices to fold, but check the
+     * actual expansion below. In a long program a small first iteration
+     * must not give later iterations twice the normal code budget. Keep
+     * the self-test's forced rolled and flat modes independent of policy. */
+    const bool pair = outer >= 0 && rounds == 2 && iv_at >= 0;
+    i32 unroll = sl_unroll;
+    /* A short arithmetic recurrence can spend more on its back edge
+     * than on the next update. Give the first small loop room to
+     * flatten, while keeping the usual limit for substantial shaders. */
+    if (simple && unroll == UNROLL) unroll = 2 * UNROLL;
+#ifdef CZ_JIT_SEARCH
+    /* Only vary the initial IR allowance. Mandatory texture expansion,
+     * the hard expansion cap and the constant budget remain unchanged. */
+    extern unsigned jit_unroll;
+    if (jit_unroll == 1) unroll = 0;
+    if (jit_unroll == 2) unroll = UNROLL / 2;
+    if (jit_unroll == 3) unroll = 2 * UNROLL;
+#endif
+    const i32 budget = pair ? unroll + unroll / 4 : unroll;
+    const i32 limit = budget < 2 * UNROLL && (pair || m.n >= 2 * UNROLL)
+                      ? budget : 2 * UNROLL;
+    bool flat = rounds == 1 || reads || (i64)size * rounds <= budget;
     if (flat && rounds > 0) {
         u8 *mine = was + room * 4, own[MAX_LEVEL];
         memcpy(mine, c->touched, (size_t)m.nslot);
@@ -1711,7 +1794,7 @@ static void loop(sl_t *c, u32 kind)             /* 'f'or, 'w'hile, 'd'o; after t
             at += by;
             if (reads) {
                 if (c->n - m.n > FLAT_MOST) fail_on(c, word, "a loop that reads a texture is written out round by round, and this one gets too long");
-            } else if (rounds > 1 && (c->n - m.n > 2 * UNROLL || c->nk - m.nk > UNROLL)) {
+            } else if (rounds > 1 && (c->n - m.n > limit || c->nk - m.nk > UNROLL)) {
                 rewind_to(c, &m);
                 memcpy(c->touched, mine, (size_t)m.nslot);
                 memcpy(c->cut, own, sizeof(own));
@@ -1805,6 +1888,48 @@ static void branch(sl_t *c, mask_t m)           /* one side of an if           *
     c->nsave = k.at;
 }
 
+/* A draw-wide sign test on a user uniform or on its difference from a
+ * literal. Keep the actual operand order: 0 - x and the folded x - 0
+ * need different handling at signed zero. Only replace the branch mask,
+ * never any use of the underlying uniform in the chosen arm. */
+static mask_t uniform_guard(sl_t *c, mask_t m)
+{
+    if (!c->guards || !c->nguards || c->stage || m.x < 0 ||
+        (m.cc != SL_NS && m.cc != SL_NC)) return m;
+    sl_guard_t key = { .raw = 1 };
+    i32 input_id = m.x;
+    /* The uniform inputs form a prefix. A subtraction may be reused
+     * from the parser's expression window, but never from a closed
+     * control-flow region (where a phi can have multiple definitions). */
+    for (i32 i = c->n - 1, stop = CZ_MAX(0, c->n - 300); i >= stop; i--) {
+        const sl_ins_t *s = &c->ins[i];
+        if (s->d != m.x) continue;
+        if (s->op == SL_FSUB && !s->closed && (s->a < 0) != (s->b < 0)) {
+            key.raw = 0;
+            key.reverse = s->a < 0;
+            key.literal = bits(c, key.reverse ? s->a : s->b);
+            input_id = key.reverse ? s->b : s->a;
+        }
+        break;
+    }
+    for (i32 i = 0; i < c->n; i++) {
+        const sl_ins_t *s = &c->ins[i];
+        if (s->op != SL_UNIF && s->op != SL_VARY) break;
+        if (s->d != input_id || s->op != SL_UNIF || (u32)s->a >= c->user) continue;
+        key.slot = (u32)s->a;
+        for (u32 j = 0; j < *c->nguards; j++) {
+            const sl_guard_t *g = c->guards + j;
+            if (g->slot != key.slot || g->literal != key.literal ||
+                g->reverse != key.reverse || g->raw != key.raw) continue;
+            if (c->forced >= 0) m.x = kbits(c, (c->forced & (1u << j)) ? ~0u : 0u);
+            return m;
+        }
+        if (c->forced < 0 && *c->nguards < SL_GUARDS) c->guards[(*c->nguards)++] = key;
+        break;
+    }
+    return m;
+}
+
 static void statement(sl_t *c)
 {
     deeper(c);
@@ -1816,7 +1941,7 @@ static void statement(sl_t *c)
     else if (take(c, "if")) {
         want(c, "(");
         const val_t v = expr(c);
-        const mask_t m = mask_of(c, &v);
+        const mask_t m = uniform_guard(c, mask_of(c, &v));
         want(c, ")");
         branch(c, m);
         if (take(c, "else")) branch(c, mnot(m));
@@ -1864,7 +1989,7 @@ static void function(sl_t *c, type_t ret, const tok_t *name)         /* after it
         else (void)take(c, "in");
         qualifiers(c, &ro);
         if (!type_of(c, PEEK, &f.p[f.np].t) || !f.p[f.np].t.base) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
-        if (f.p[f.np].t.base == B_SAMPLER && f.p[f.np].io) no_sampler(c);
+        if (f.p[f.np].t.base >= B_SAMPLER && f.p[f.np].io) no_sampler(c);
         next(c);
         static const tok_t nameless = { .kind = T_ID, .s = "", .len = 0 };
         f.p[f.np].name = PEEK->kind == T_ID ? *PEEK : nameless;
@@ -1903,15 +2028,17 @@ static void builtin_var(sl_t *c, const char *name, val_t v)
 }
 
 /* Keep the public type codes independent of the GL frontend's state. */
-static void stage_field(sl_t *c, sl_field_t *f, const tok_t *name, type_t t, u32 offset, u32 count)
+static void stage_field(sl_t *c, sl_field_t *f, const tok_t *name, type_t t, u32 offset, i32 elems)
 {
     if (name->len >= sizeof(f->name)) fail_on(c, name, "shader interface name too long");
     if (name->len >= 3 && !memcmp(name->s, "gl_", 3)) fail_on(c, name, "reserved name");
     memcpy(f->name, name->s, name->len);
     f->name[name->len] = 0;
     f->offset = offset;
-    f->count = count;
-    if (t.base == B_SAMPLER) f->type = 0x8b5e;
+    f->count = (u32)CZ_MAX(elems, 1);
+    f->is_array = elems != 0;
+    if (t.base >= B_SAMPLER) f->type = t.base == B_CUBE ? 0x8b60 : 0x8b5e;
+    else if (t.base == B_BOOL) f->type = 0x8b56;
     else if (t.base == B_INT) f->type = t.rows == 1 ? 0x1404 : 0x8b53 + t.rows - 2;
     else if (t.base != B_FLOAT) fail_on(c, name, "unsupported shader interface type");
     else if (t.cols > 1) f->type = 0x8b5a + t.cols - 2;
@@ -1935,16 +2062,22 @@ static void stage_io(sl_t *c)
         if (name->kind != T_ID) fail(c, "an attribute or varying needs a name");
         if (find_var(c, name) >= 0) fail_on(c, name, "%.*s is declared twice", name->len, name->s);
         next(c);
+        if (attr && is(c, "[")) fail_on(c, name, "an attribute cannot be an array");
+        const i32 elems = is(c, "[") ? array_size(c) : 0;
+        if (elems < 0) fail_on(c, name, "a varying array needs a size");
+        const u32 width = t.rows * (u32)CZ_MAX(elems, 1);
         u32 *slots = attr ? &s->attr_slots : &s->vary_slots;
-        if (*slots + t.rows > 32 || (attr ? s->nattr == CZ_ARRAY_SIZE(s->attr) : s->nvary == CZ_ARRAY_SIZE(s->vary)))
+        if (*slots + width > CZ_ARRAY_SIZE(s->outputs) ||
+            (attr ? s->nattr == CZ_ARRAY_SIZE(s->attr) : s->nvary == CZ_ARRAY_SIZE(s->vary)))
             fail_on(c, name, "too many attributes or varyings");
         bool output = s->vertex && !attr;
-        i32 var = declare(c, name, t, 0, !output);
+        i32 var = declare_array(c, name, t, elems, 0, !output);
         if (output) c->varying_var[s->nvary] = var;
-        else set_var(c, var, input(c, SL_VARY, 4 + *slots, t));
+        else for (u32 j = 0; j < width; ++j)
+            c->slot[c->v[var].slot + j] = add(c, SL_VARY, 0, c->nv++, 4 + *slots + j, 0, 0)->d;
         sl_field_t *f = attr ? &s->attr[s->nattr++] : &s->vary[s->nvary++];
-        stage_field(c, f, name, t, *slots, 1);
-        *slots += t.rows;
+        stage_field(c, f, name, t, *slots, elems);
+        *slots += width;
     } while (take(c, ","));
     want(c, ";");
     c->nglobal = c->nvar;
@@ -1995,8 +2128,9 @@ static void program(sl_t *c)
         bool ro = true;
         type_t t;
         qualifiers(c, &ro);
-        if (!type_of(c, PEEK, &t) || !t.base || t.base == B_BOOL) {
+        if (!type_of(c, PEEK, &t) || !t.base || (!stage && t.base == B_BOOL)) {
             if (PEEK->len >= 7 && !memcmp(PEEK->s, "sampler", 7)) fail(c, "only sampler2D");
+            if (stage) fail(c, "unsupported GLSL uniform type");
             fail(c, "a uniform is float, int, vec2..4, mat2..4 or sampler2D");
         }
         do {
@@ -2008,19 +2142,21 @@ static void program(sl_t *c)
             if (elems < 0) fail(c, "the size of the array is missing");
             if (find_var(c, name) >= 0) {       /* a built-in one, as on Shadertoy */
                 if (find_var(c, name) >= builtin_vars) fail(c, "%.*s is declared twice", name->len, name->s);
-                if (!type_eq(t, c->v[find_var(c, name)].t) && (t.base == B_SAMPLER || c->v[find_var(c, name)].t.base == B_SAMPLER)) fail(c, "%.*s is another type", name->len, name->s);
+                if (!type_eq(t, c->v[find_var(c, name)].t) && (t.base >= B_SAMPLER || c->v[find_var(c, name)].t.base >= B_SAMPLER)) fail(c, "%.*s is another type", name->len, name->s);
                 continue;
             }
             if (stage) {
                 if (stage->nuniform == CZ_ARRAY_SIZE(stage->uniform)) fail_on(c, name, "too many uniforms");
                 stage_field(c, &stage->uniform[stage->nuniform++], name, t,
-                            t.base == B_SAMPLER ? (u32)samplers : c->user, (u32)CZ_MAX(elems, 1));
-                if (t.base == B_SAMPLER) stage->nsampler++;
+                            t.base >= B_SAMPLER ? (u32)samplers : c->user, elems);
+                if (t.base == B_CUBE) stage->cube_mask |= 1u << samplers;
+                if (t.base >= B_SAMPLER) stage->nsampler++;
             }
-            if (t.base == B_SAMPLER) {
+            if (t.base >= B_SAMPLER) {
                 if (elems) fail(c, "no arrays of samplers");
                 if (toys) fail(c, "either iChannel0 to iChannel3 or names of your own");
-                if (samplers == SL_UNITS) fail(c, "at most %d textures", SL_UNITS);
+                const int limit = stage ? SL_STAGE_UNITS : SL_UNITS;
+                if (samplers == limit) fail(c, "at most %d textures", limit);
                 val_t s = val(t);
                 s.c[0] = KF(samplers);
                 set_var(c, declare(c, name, t, 0, true), s);
@@ -2045,6 +2181,18 @@ static void program(sl_t *c)
     static const tok_t frag = { .kind = T_ID, .s = "gl_FragColor", .len = 12 };
     static const tok_t pos = { .kind = T_ID, .s = "gl_Position", .len = 11 };
     c->out = declare(c, vertex ? &pos : &frag, vec4, 0, false);
+    i32 point = -1;
+    if (vertex) {
+        static const tok_t size = { .kind = T_ID, .s = "gl_PointSize", .len = 12 };
+        point = declare(c, &size, t_float, 0, false);
+        c->slot[c->v[point].slot] = KF(1);
+    } else if (stage) {
+        for (i32 i = 0; i < c->ntok; ++i) if (eq(&c->tok[i], "gl_PointCoord")) {
+            stage->point_coord = true;
+            builtin_var(c, "gl_PointCoord", input(c, SL_VARY, SL_POINT_COORD, (type_t){ B_FLOAT, 1, 2 }));
+            break;
+        }
+    }
     c->dead = declare(c, NULL, t_float, 0, false);
     c->nglobal = c->nvar;
     c->pos = 0;
@@ -2064,7 +2212,7 @@ static void program(sl_t *c)
         const bool out = take(c, "out");
         qualifiers(c, &ro);
         if (!type_of(c, PEEK, &t)) fail(c, "a type expected before '%.*s'", PEEK->len, PEEK->s);
-        if (t.base == B_SAMPLER) no_sampler(c);
+        if (t.base >= B_SAMPLER) no_sampler(c);
         next(c);
         const tok_t *name = PEEK;
         if (name->kind == T_ID && eq(name + 1, "(")) { next(c); next(c); function(c, t, name); continue; }
@@ -2103,11 +2251,14 @@ static void program(sl_t *c)
         for (int j = 0; j < r.t.rows; j++) written |= c->touched[c->v[c->out].slot + j];
         if (!written && (vertex || isf(c, dead, 0)))
             fail(c, "no assignment to %s", vertex ? "gl_Position" : "fragment colour");
+        if (vertex) stage->point_size = c->slot[c->v[point].slot];
         stage->discard = dead;
         for (int j = 0; j < 4; j++) stage->position[j] = j < r.t.rows ? r.c[j] : KF(1);
         if (vertex) for (u32 i = 0; i < stage->nvary; i++) {
-            val_t v = read_var(c, c->varying_var[i]);
-            for (int j = 0; j < v.t.rows; j++) stage->outputs[stage->vary[i].offset + j] = v.c[j];
+            const var_t *v = &c->v[c->varying_var[i]];
+            const sl_field_t *f = &stage->vary[i];
+            memcpy(stage->outputs + f->offset, c->slot + v->slot,
+                   f->count * v->t.rows * sizeof(stage->outputs[0]));
         }
         add(c, SL_ALPHA, 0, -1, stage->position[3], 0, 0);
         add(c, SL_COLOR, 0, -1, r.c[0], r.c[1], r.c[2]);
@@ -2130,6 +2281,10 @@ static void finish(sl_t *c, sl_prog_t *p)
         roots = 1 + (c->stage->vertex ? (i32)c->stage->vary_slots : 0);
         add(c, SL_ALPHA, 0, -1, c->stage->discard, 0, 0);
         for (i32 i = 1; i < roots; i++) add(c, SL_ALPHA, 0, -1, c->stage->outputs[i-1], 0, 0);
+        if (c->stage->vertex) {
+            add(c, SL_ALPHA, 0, -1, c->stage->point_size, 0, 0);
+            ++roots;
+        }
     }
     if (!sl_sweep(c->ins, &c->n, c->nv)) fail_at(c, 0, "out of memory");
     c->n -= roots;
@@ -2137,7 +2292,10 @@ static void finish(sl_t *c, sl_prog_t *p)
     if (c->stage && p->cost > SL_MAX_COST) fail_at(c, 0, "shader exceeds the per-invocation budget");
     p->n = p->nraw = (u32)c->n;
     p->nv = (u32)c->nv;
+#ifndef CZ_USER_LIB
+    /* Only the QPU backend needs extra constants to round texture lookups. */
     for (i32 i = 0; i < c->n; i++) if (c->ins[i].op == SL_TEX) { for (u32 j = 0; j < SL_ROUND_K; j++) (void)KF(sl_round_k[j]); break; }
+#endif
     p->nk = (u32)c->nk;
     p->uniforms = c->user;
     p->ins = cz_malloc((size_t)c->n * sizeof(*p->ins));
@@ -2150,15 +2308,129 @@ static void finish(sl_t *c, sl_prog_t *p)
     sl_lists(p);
 }
 
+#if (!__STDC_HOSTED__ && !defined(CZ_USER_LIB)) || defined(SL_CACHE_TEST)
+#define SL_CACHE
+#include "shader_cache.inc"
+#ifdef CZ_SHADER_PACK
+#include "shader_pack.inc"
+#endif
+
+static sl_prog_t *lookup_shader(const char *src, size_t len, sl_stage_t *stage)
+{
+#ifdef CZ_SHADER_PACK
+    sl_prog_t *p = reuse_shader(src, len, stage);
+    if (!p) p = unpack_shader(src, len, stage);
+    return p;
+#else
+    return reuse_shader(src, len, stage);
+#endif
+}
+#endif
+
+static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
+                             sl_stage_t *stage, sl_prog_t *root, int forced, bool use_cache);
+
+/* Only normal finite values and +0 use the fast path. Flush-to-zero,
+ * signed zero and non-finite comparisons stay on the original shader. */
+const sl_prog_t *sl_specialize(const sl_prog_t *p, const u32 *u)
+{
+    if (!p || !u || !p->nguards || p->nguards > SL_GUARDS) return p;
+    unsigned mask = 0;
+    for (u32 i = 0; i < p->nguards; i++) {
+        const sl_guard_t *g = p->guards + i;
+        if (g->slot >= p->uniforms) return p;
+        tgl_cell_t a = { .u = u[g->slot] }, b = { .u = g->literal };
+        const u32 ax = a.u & 0x7f800000u, bx = b.u & 0x7f800000u;
+        if ((!ax && a.u) || (!bx && b.u) || ax == 0x7f800000u || bx == 0x7f800000u) return p;
+        if (!g->raw && ax <= 0x0c000000u && bx <= 0x0c000000u && a.u != b.u) return p;
+        bool negative = g->raw ? (bool)(a.u >> 31) : g->reverse ? b.f < a.f : a.f < b.f;
+        mask |= (u32)negative << i;
+    }
+    return p->variant[mask] ? p->variant[mask] : p;
+}
+
+#ifndef CZ_USER_LIB
+/* Compile only bounded texture-heavy programs. Each candidate has its
+ * own validated uniform/texture layout. Never compile during a draw. */
+static void specialize_textures(sl_prog_t *p, const char *src, size_t len, bool background)
+{
+    if (!p->nguards || p->lookups < 2 || p->nraw > 512) { p->nguards = 0; return; }
+    bool any = false;
+    for (u32 mask = 0; mask < (1u << p->nguards); mask++) {
+        tgl_error_t ignored;
+        sl_prog_t *q = compile_ir(src, len, &ignored, NULL, p, (int)mask, false);
+        /* Keep target byte rounding unchanged. It is conditional on at
+         * least one live texture in this emitter. */
+        if (!q || q->uniforms != p->uniforms || q->nraw > p->nraw ||
+            !q->lookups || q->lookups >= p->lookups ||
+            !sl_qpu_build(q, &ignored, background) || !q->lookups ||
+            q->lookups >= p->lookups || (p->plain && !q->plain)) {
+            sl_free(q);
+            continue;
+        }
+        p->variant[mask] = q;
+        any = true;
+    }
+    if (!any) p->nguards = 0;
+}
+
+sl_prog_t *sl_compile_qpu(const char *src, size_t len, tgl_error_t *err, bool background)
+{
+#ifdef SL_CACHE
+    sl_prog_t *cached = lookup_shader(src, len, NULL);
+    if (cached) { memset(err, 0, sizeof(*err)); return cached; }
+#endif
+    sl_prog_t *p = compile_ir(src, len, err, NULL, NULL, -1, false);
+    if (p && !sl_qpu_build(p, err, background)) { sl_free(p); return NULL; }
+    if (p) specialize_textures(p, src, len, background);
+#ifdef SL_CACHE
+    save_shader(src, len, NULL, p);
+#endif
+    return p;
+}
+#endif
+
 sl_prog_t *sl_compile(const char *src, size_t len, tgl_error_t *err)
 {
     return sl_compile_stage(src, len, err, NULL);
 }
 
+sl_prog_t *sl_cached_stage(const char *src, size_t len, sl_stage_t *stage)
+{
+#ifdef SL_CACHE
+    /* Probe only the in-memory IR. A miss is counted once by the worker,
+     * which can also access the optional shader pack on its larger stack. */
+    if (stage && find_shader(src, len, stage)) return reuse_shader(src, len, stage);
+#endif
+    return NULL;
+}
+
 sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage)
 {
+    return compile_ir(src, len, err, stage, NULL, -2, true);
+}
+
+#ifndef CZ_USER_LIB
+sl_prog_t *sl_compile_private_stage(const char *src, size_t len, tgl_error_t *err, sl_stage_t *stage)
+{
+    return compile_ir(src, len, err, stage, NULL, -2, false);
+}
+#endif
+
+static sl_prog_t *compile_ir(const char *src, size_t len, tgl_error_t *err,
+                             sl_stage_t *stage, sl_prog_t *root, int forced, bool use_cache)
+{
+#ifndef SL_CACHE
+    (void)use_cache;
+#endif
     memset(err, 0, sizeof(*err));
     if (stage) {
+#ifdef SL_CACHE
+        if (use_cache) {
+            sl_prog_t *cached = lookup_shader(src, len, stage);
+            if (cached) return cached;
+        }
+#endif
         const bool vertex = stage->vertex;
         memset(stage, 0, sizeof(*stage));
         stage->vertex = vertex;
@@ -2176,6 +2448,11 @@ sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_st
     else {
         c->err = err;
         c->stage = stage;
+        if (forced >= -1) {
+            c->guards = root ? root->guards : p->guards;
+            c->nguards = root ? &root->nguards : &p->nguards;
+            c->forced = forced;
+        }
         c->src = src;
         c->loop = -1;
         c->stack = (uintptr_t)__builtin_frame_address(0);
@@ -2188,6 +2465,9 @@ sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_st
         }
     }
     if (c) { cz_free(c->raw); cz_free(c->tok); cz_free(c->ins); cz_free(c->save); cz_free(c); }
+#ifdef SL_CACHE
+    if (ok && stage && use_cache) save_shader(src, len, stage, p);
+#endif
     if (ok) return p;
     sl_free(p);
     return NULL;
@@ -2196,6 +2476,7 @@ sl_prog_t *sl_compile_stage(const char *src, size_t len, tgl_error_t *err, sl_st
 void sl_free(sl_prog_t *p)
 {
     if (!p) return;
+    for (u32 i = 0; i < SL_VARIANTS; i++) sl_free(p->variant[i]);
     cz_free(p->ins);
     cz_free(p->raw);
     cz_free(p->pre);

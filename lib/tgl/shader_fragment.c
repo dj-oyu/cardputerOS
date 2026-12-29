@@ -17,7 +17,10 @@ static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
         sl_ins_t op = p->raw[i];
         if (op.op == SL_VARY) {
             if ((u32)op.a < 4) coord[op.a] = op.d;
-            else {
+            else if (op.a == SL_POINT_COORD || op.a == SL_POINT_COORD + 1) {
+                if (!out->sprites || vary < 2) return false;
+                ins[vary - 2 + op.a - SL_POINT_COORD].d = op.d;
+            } else {
                 u32 id = (u32)op.a - 4;
                 if (id >= s->vary_slots || !from || from[id] >= vary) return false;
                 sl_ins_t *v = &ins[from[id]];
@@ -29,9 +32,9 @@ static bool fs_inputs(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
             if ((u32)op.a >= SL_MAX_UNIFORMS || fs->count >= SL_NATIVE_INPUTS) return false;
             fs->input[fs->count++] = (u16)op.a;
         } else if (op.op == SL_TEX) {
-            if (op.cc || !s->nsampler || fs->count + 2 > SL_NATIVE_INPUTS) return false;
-            fs->input[fs->count++] = SL_NATIVE_TEX0;
-            fs->input[fs->count++] = SL_NATIVE_TEX1;
+            if (op.cc >= s->nsampler || fs->count + 2 > SL_NATIVE_INPUTS) return false;
+            fs->input[fs->count++] = SL_NATIVE_TEX0 + 2 * op.cc;
+            fs->input[fs->count++] = SL_NATIVE_TEX1 + 2 * op.cc;
         } else if (op.op >= SL_LOOP && op.op <= SL_ENDSKIP) {
             op.b += (i32)vary;
         }
@@ -52,7 +55,7 @@ bool sl_native_fragment(const sl_prog_t *p, const sl_stage_t *s, const u8 *from,
 {
     sl_native_code_t *fs = &out->fs;
     fs->words = fs->count = 0;
-    if (s->vertex || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > 1 ||
+    if (s->vertex || s->cube_mask || out->vary > 8 || s->vary_slots > out->vary || s->nsampler > SL_NATIVE_TEXTURES ||
         p->nraw < 2 || p->nraw > SL_NATIVE_WORDS + 16 ||
         p->raw[p->nraw - 2].op != SL_ALPHA || p->raw[p->nraw - 1].op != SL_COLOR) return false;
 

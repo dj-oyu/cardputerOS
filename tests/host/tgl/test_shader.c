@@ -7,6 +7,7 @@
 #define QSIM_FN(f, of) (sl_like_v3d ? sl_rough(f, of) : (f))
 #include "../v3d/qpu_sim.h"
 #include <cz/v3d.h>
+#include <cz/mem.h>
 #include "v3d_shaders.h"
 #include "v3d_user_shader.h"
 #include "v3d_qpu_sched.h"
@@ -431,6 +432,49 @@ static void raw_text(const char *file, int which, char *to)     /* the which-th 
     if (e) { memcpy(to, p + 3, (size_t)(e - p - 3)); to[e - p - 3] = 0; }
 }
 
+static void uniform_variants(const sl_bind_t *bind, int a, int b)
+{
+    static const char src[] =
+        "uniform sampler2D paper, brush; uniform vec4 control;"
+        "void main(){ vec2 p=gl_FragCoord.xy/iResolution.xy;"
+        "if(control.z < -1.5){ vec4 c=texture(paper,p);"
+        "if(control.x > 0.) c=mix(c,texture(brush,1.-p),control.x);"
+        "gl_FragColor=c*control.y; return; }"
+        "gl_FragColor=(texture(paper,p.yx)+texture(brush,1.-p.yx)"
+        "+texture(paper,vec2(.25,.75)))*(control.y*.25); }";
+    static const float values[][4] = {
+        { 0, 1, -2, 0 }, { .25f, 1, -2, 0 }, { .75f, .5f, -3, 1 },
+        { .5f, 1, -1.5f, 0 }, { -1, .5f, 0, 0 }, { -1, .5f, -2, 0 }
+    };
+    tgl_error_t err;
+    sl_prog_t *p = sl_compile_qpu(src, sizeof(src) - 1, &err, false);
+    CHECK(p, "uniform branches: %s", err.msg);
+    if (!p) return;
+    CHECK(p->nguards == 2 && p->uniforms == 4, "two guards on a vec4");
+    CHECK(sl_specialize(p, NULL) == p, "missing uniforms use generic code");
+    static const u32 exceptional[] = {0x80000000u, 1u, 0x7f800000u, 0xff800000u, 0x7fc00000u};
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(exceptional); ++i) {
+        const u32 u[] = { exceptional[i], 0, 0xc0000000u, 0 };
+        CHECK(sl_specialize(p, u) == p, "exceptional input %u keeps generic code", i);
+    }
+    const sl_prog_t *mixed = NULL;
+    for (u32 i = 0; i < CZ_ARRAY_SIZE(values); i++) {
+        u32 u[4], many;
+        memcpy(u, values[i], sizeof(u));
+        const sl_prog_t *q = sl_specialize(p, u);
+        const u32 reads = values[i][2] < -1.5f ? (values[i][0] > 0 ? 2 : 1) : 3;
+        CHECK(q && q->lookups == reads && reads < p->lookups, "case %u expects %u reads", i, reads);
+        if (!q) continue;
+        if (i == 1) mixed = q;
+        if (i == 2) CHECK(q == mixed, "varying values reuse the same branch");
+        CHECK(sl_draw_target(p, u, 1, 7, bind, a) && qpu_target("uniform variant", q, u, bind, b),
+              "uniform case %u drawn", i);
+        const int d = apart(a, b, &many);
+        CHECK(d <= 1, "uniform case %u: %u pixels differ, by %d", i, many, d);
+    }
+    sl_free(p);
+}
+
 static void textures(void)
 {
     tgl_error_t err;
@@ -460,6 +504,14 @@ static void textures(void)
         "uniform sampler2D a, b, corners; void main() { gl_FragColor = texture(corners, gl_FragCoord.xy * 10. - 200.); }",       /* clamped */
         "uniform sampler2D a, b, c; vec4 get(in sampler2D s, vec2 p) { return texture(s, p).wzyx; }"
         "void main() { vec4 sum = vec4(0.); for (int i = 0; i < 9; i++) sum += get(c, vec2(float(i) * .1, gl_FragCoord.y / 32.)); gl_FragColor = sum / 9.; }",
+        /* Independent lookups must return in request order, including
+         * the third one after reusing the first result slot. */
+        "void main(){vec2 p=gl_FragCoord.xy/iResolution.xy;"
+        "gl_FragColor=vec4(texture(iChannel2,p).r,texture(iChannel2,1.-p).g,"
+        "texture(iChannel2,p.yx).b,1.);}",
+        /* A coordinate computed from the first result cannot be prefetched. */
+        "void main(){vec2 p=gl_FragCoord.xy/iResolution.xy;"
+        "gl_FragColor=texture(iChannel2,texture(iChannel2,p).rg);}",
         /* behind a loop and a branch that stay in the program, and inside of an if */
         "uniform sampler2D a, b, c; void main() { float s = 0.; for (int i = 0; i < 90; i++) { s += sin(s + float(i) + gl_FragCoord.x); if (s > 4.) break; }"
         "if (s < 0.) { s = sin(s) * cos(s) + sin(s * 3.) + tan(s) + sin(s * 7.) + cos(s * 3.); s = sin(s) * .5; }"
@@ -468,6 +520,7 @@ static void textures(void)
         "uniform sampler2D a, b, c; void main() { float r = 1. / gl_FragCoord.x; vec4 k = texture(c, vec2(r * 9., inversesqrt(gl_FragCoord.y))); gl_FragColor = k * exp2(-r) + r * .1; }",
     };
     const sl_bind_t bind = { .tex = { 0, 0, corners } }, bound = { .tex = { corners, corners, corners } };
+    uniform_variants(&bound, a, b);
     for (u32 i = 0; i < CZ_ARRAY_SIZE(at_most_1); i++) {
         sl_prog_t *p = build(at_most_1[i], &err);
         CHECK(p, "%s: %s", at_most_1[i], err.msg);
@@ -496,6 +549,14 @@ static void textures(void)
             u32 words;
             const u64 *code = sl_code(p, false, &words);
             CHECK(!v3d_user_check(code, words, p->inputs, p->lookups), "avatar_cat LCD program rejected");
+            for (int target = 0; target < 2; target++) {
+                u32 count;
+                const u64 *tail = sl_code(p, target, &count);
+                CHECK(count >= 8 && tail[count-4] == v3d_qpu_write_tlb_z(QPU_SIG_SB_WAIT) &&
+                      tail[count-3] == v3d_qpu_write_tlb_color(QPU_SIG_PROG_END) &&
+                      tail[count-2] == v3d_qpu_nop(QPU_SIG_NONE) &&
+                      tail[count-1] == v3d_qpu_sb_unlock(), "compact fullscreen scoreboard tail");
+            }
             float values[41] = {
                 -30,-12,5, -15,4,-2, 30,-12,5, 15,4,-2,
                 -27,30,0, -4,-7,1, 27,30,0, 4,-7,1,
@@ -710,6 +771,34 @@ static void act(int deep, int loops)
     }
 }
 extern int sl_unroll;
+
+static void test_small_unroll(void)
+{
+    static const int trips[] = { 12, 16, 17 };
+    const int keep = sl_unroll;
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(trips); i++) {
+        char src[256];
+        snprintf(src, sizeof(src), "void main(){vec2 p=gl_FragCoord.xy*.003;"
+                 "for(int i=0;i<%d;i++)p=fract(p.yx*.319+p*p+.33);"
+                 "gl_FragColor=vec4(p,0.,1.);}", trips[i]);
+        u16 pic[2][32 * 12];
+        bool ok = true;
+        for (int mode = 0; mode < 2; mode++) {
+            sl_unroll = mode ? 0 : keep;
+            tgl_error_t err;
+            sl_prog_t *p = build(src, &err);
+            CHECK(p, "simple loop %d: %s", trips[i], err.msg);
+            if (!p) { ok = false; break; }
+            bool rolled = false;
+            for (u32 k = 0; k < p->nraw; k++) rolled |= p->raw[k].op == SL_LOOP;
+            CHECK(rolled == (mode || trips[i] > 16), "simple loop %d, mode %d", trips[i], mode);
+            ok &= on_qpu("simple loop", p, NULL, 1.f, pic[mode], 32, 12, 1);
+            sl_free(p);
+        }
+        sl_unroll = keep;
+        CHECK(ok && !memcmp(pic[0], pic[1], sizeof(pic[0])), "simple loop %d pixels", trips[i]);
+    }
+}
 static int compared;
 static bool sl_draw_all(sl_prog_t *p, const u32 *u, u16 *px);
 static u32 tidied;
@@ -763,9 +852,60 @@ static void randoms(int from, int count)
     if (!dump) printf("  %d random shaders the same on the QPU model and the CPU, %d with loops written out, %u values once a frame\n", ran, compared, tidied);
 }
 
+/* All, half and none of the lanes return early. Only the first group
+ * may bypass the tail. The other two must still agree lane for lane. */
+static void early_return(void)
+{
+    char src[2048] = "float f(float x){if(x<24.)return 0.;";
+    for (int i = 0; i < 56; i++) strcat(src, "x=x*.5+.25;");
+    strcat(src, "return x*2.;}void main(){gl_FragColor=vec4(f(gl_FragCoord.x));}");
+    tgl_error_t err;
+    sl_prog_t *p = build(src, &err);
+    CHECK(p, "early return: %s", err.msg);
+    if (!p) return;
+    u32 u[SL_MAX_INPUTS];
+    sl_inputs(p, NULL, 0, 7, NULL, W, H, u);
+    u64 steps[3] = {0};
+    for (int group = 0; group < 3; group++) {
+        static qsim_t q;
+        memset(&q, 0, sizeof(q));
+        q.code = p->code; q.words = p->words; q.unif = u; q.unif_words = p->inputs;
+        for (int l = 0; l < 16; l++) q.vary[0][l] = group * 16 + l + .5f;
+        CHECK(!qsim_run(&q, 4000000), "early return: %s", q.err);
+        steps[group] = q.instructions;
+        CHECK(q.color_mask == 0xffff, "early return: missing lanes");
+        for (int l = 0; l < 16; l++)
+            CHECK((q.color[l] & 255u) == (group * 16 + l < 24 ? 0u : 255u),
+                  "early return: group %d lane %d", group, l);
+    }
+    CHECK(steps[0] < steps[1] && steps[1] == steps[2], "skip only a fully inactive tail");
+    sl_free(p);
+}
+
 /* What shader_tidy.c must find. */
 static void tidy(void)
 {
+    /* Model expressions further apart than the parser's reuse window.
+     * The intervening sampler overwrites r4. Only extracted bytes survive. */
+    sl_ins_t raw[] = {
+        { .op=SL_VARY, .d=0 }, { .op=SL_VARY, .d=1, .a=1 },
+        { .op=SL_FMUL, .d=2, .a=0, .b=1 },
+        { .op=SL_TEX, .d=3, .a=2, .b=1 }, { .op=SL_BYTE, .d=4, .a=3 },
+        { .op=SL_TEX, .d=5, .a=2, .b=1, .cc=1 }, { .op=SL_BYTE, .d=6, .a=5 },
+        { .op=SL_FMUL, .d=7, .a=0, .b=1 },
+        { .op=SL_TEX, .d=8, .a=7, .b=1 }, { .op=SL_BYTE, .d=9, .a=8 },
+        { .op=SL_COLOR, .d=-1, .a=4, .b=6, .c=9 },
+    };
+    for (int variant = 0; variant < 3; variant++) {
+        raw[9].cc = variant == 1;
+        raw[8].b = variant == 2 ? 0 : 1;
+        sl_prog_t prog = { .nv=10, .raw=raw, .nraw=CZ_ARRAY_SIZE(raw) };
+        CHECK(sl_tidy(&prog,48,true) && prog.n == (variant ? 10u : 8u) &&
+              prog.lookups == (variant ? 3u : 2u) && prog.lookup[0] == 0 && prog.lookup[1] == 1 &&
+              prog.ins[prog.n-1].c == (variant ? 9 : 4), "TMU reuse variant %d", variant);
+        cz_free(prog.ins);
+        cz_free(prog.pre);
+    }
     static const struct { const char *src; u32 own, inputs, most; } t[] = {
         /* a circle's place, in a loop: nothing of it is left for a pixel */
         { "void main() { float d = 9.; for (int i = 0; i < 40; i++) d = min(d, length(gl_FragCoord.xy + d - vec2(sin(iTime), cos(iTime)) * 80.)); gl_FragColor = vec4(d); }", 2, 2, 900 },
@@ -774,6 +914,28 @@ static void tidy(void)
         /* the same in both branches, and in every round */
         { "void main() { float x = gl_FragCoord.x, s = 0.; for (int i = 0; i < 100; i++) { s += sqrt(x) * exp(x * .01) * sin(float(i) + s); if (s > 9.) s = exp(x * .01); } gl_FragColor = vec4(s); }", 0, 0, 3200 },
     };
+    /* Moving one subtraction consumes a single-use uniform without
+     * adding FIFO traffic. The other operand is also used per pixel. */
+    {
+        tgl_error_t err;
+        sl_prog_t *p = build("uniform vec2 u; void main(){gl_FragColor="
+                             "vec4((u.x-u.y)*gl_FragCoord.x+u.y);}", &err);
+        CHECK(p && p->nown == 1 && p->inputs == 2 && p->npre == 1,
+              "single-use uniform: %s", err.msg);
+        if (p && p->inputs == 2 && p->nown == 1 && p->npre == 1) {
+            const tgl_cell_t a = {.f = 1.f}, b = {.f = .2f};
+            const u32 u[] = {a.u, b.u};
+            u32 in[2];
+            for (sl_like_v3d = 0; sl_like_v3d <= 1; ++sl_like_v3d) {
+                sl_inputs(p, u, 0, 0, NULL, 1, 1, in);
+                const tgl_cell_t expected = {.f = sl_like_v3d ?
+                    sl_chop((double)a.f - b.f) : a.f - b.f};
+                CHECK(in[0] == b.u && in[1] == expected.u, "uniform rounding %d", sl_like_v3d);
+            }
+            sl_like_v3d = 0;
+        }
+        sl_free(p);
+    }
     for (u32 i = 0; i < CZ_ARRAY_SIZE(t); i++) {
         tgl_error_t err;
         sl_prog_t *p = build(t[i].src, &err);
@@ -830,17 +992,33 @@ int main(int argc, char **argv)
     const case_t cases[] = { CASES(X) };
     dump = argc > 3 && !strcmp(argv[1], "--dump");
     if (dump) { randoms(atoi(argv[2]) * 1000000, atoi(argv[3])); return 0; }
-    if (argc > 2 && !strcmp(argv[1], "--random")) randoms(atoi(argv[2]) * 1000000, argc > 3 ? atoi(argv[3]) : 300);
+    if (argc == 2 && !strcmp(argv[1], "--landscape")) {
+        /* Large enough to exercise register-bank balancing near 16 KiB.
+         * Vary cue.x so that several paths feed the same colour output. */
+        static char src[65536];
+        static u16 pixels[96 * 64];
+        src[fread(src, 1, sizeof(src) - 1, stdin)] = 0;
+        if (!feof(stdin) || ferror(stdin)) return 1;
+        u32 uniforms[SL_MAX_UNIFORMS];
+        for (int j = 0; j < SL_MAX_UNIFORMS; j++)
+            uniforms[j] = (tgl_cell_t){.f = .25f + .125f * (j % 7)}.u;
+        for (int scene = 0; scene <= 6; scene += 3) {
+            uniforms[0] = (tgl_cell_t){.f = (float)scene}.u;
+            both("landscape", src, uniforms, 2, pixels, 96, 64, 4);
+        }
+        printf("  landscape: %u words, %u max steps\n", most_words, most_steps);
+    } else if (argc > 2 && !strcmp(argv[1], "--random")) randoms(atoi(argv[2]) * 1000000, argc > 3 ? atoi(argv[3]) : 300);
     else if (argc == 1) {
         for (u32 i = 0; i < CZ_ARRAY_SIZE(cases); i++) for (sl_like_v3d = 0; sl_like_v3d < 3; sl_like_v3d++) value(cases[i].body, cases[i].f, cases[i].tol);
         sl_like_v3d = 0;
         errors();
+        early_return();
         tidy();
         wholes();
+        test_small_unroll();
         refuse();
         textures();
-    }
-    for (int i = 1; i < argc; i++) {                /* files: .glsl, whole pictures */
+    } else for (int i = 1; i < argc; i++) {         /* files: .glsl, whole pictures */
         FILE *f = fopen(argv[i], "rb");
         if (!f) continue;
         static char src[65536];

@@ -14,6 +14,12 @@
 #define GL_SHADER_STORAGE_BUFFER_BINDING        0x90D3
 #define GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS   0x90DD
 #define GL_MAX_VERTEX_ATTRIBS                   0x8869
+#define GL_MAP_READ_BIT                         0x0001
+#define GL_MAP_WRITE_BIT                        0x0002
+#define GL_MAP_INVALIDATE_RANGE_BIT             0x0004
+#define GL_MAP_INVALIDATE_BUFFER_BIT            0x0008
+#define GL_MAP_FLUSH_EXPLICIT_BIT               0x0010
+#define GL_MAP_UNSYNCHRONIZED_BIT               0x0020
 #define GL_STREAM_DRAW                          0x88E0
 #define GL_STREAM_READ                          0x88E1
 #define GL_STREAM_COPY                          0x88E2
@@ -39,6 +45,11 @@ void glDrawElements(int mode, int count, int type, const void *indices);
 void glGenBuffers(int n, u32 *buffers);
 void glBindBuffer(int target, u32 buffer);
 void glBufferData(int target, ptrdiff_t size, const void *data, int usage);
+/* Direct maps. Write hints allow discarding old bytes. The driver may
+ * still wait for an earlier reader. Flush offsets are map-relative. */
+void *glMapBufferRange(int target, ptrdiff_t offset, ptrdiff_t length, unsigned access);
+void glFlushMappedBufferRange(int target, ptrdiff_t offset, ptrdiff_t length);
+bool glUnmapBuffer(int target);
 void glBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, const void *data);
 void glDeleteBuffers(int n, const u32 *buffers);
 void glVertexAttrib4f(u32 index, float x, float y, float z, float w);
@@ -48,3 +59,23 @@ void glEnableVertexAttribArray(u32 index);
 void glDisableVertexAttribArray(u32 index);
 void glBindBufferBase(int target, u32 index, u32 buffer);
 void glGetBufferSubData(int target, ptrdiff_t offset, ptrdiff_t size, void *data);
+
+#define GL_VERTEX_ARRAY_BINDING                 0x85B5
+#define GL_VERTEX_ATTRIB_ARRAY_DIVISOR          0x88FE
+void glGenVertexArrays(int n, u32 *arrays);
+void glBindVertexArray(u32 array);
+void glDeleteVertexArrays(int n, const u32 *arrays);
+bool glIsVertexArray(u32 array);
+void glVertexAttribDivisor(u32 index, u32 divisor);
+void glDrawArraysInstanced(int mode, int first, int count, int instances);
+void glDrawElementsInstanced(int mode, int count, int type, const void *indices, int instances);
+
+#define GL_VERTEX_ARRAY_BINDING_OES GL_VERTEX_ARRAY_BINDING
+#define GL_VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE GL_VERTEX_ATTRIB_ARRAY_DIVISOR
+#define glGenVertexArraysOES glGenVertexArrays
+#define glBindVertexArrayOES glBindVertexArray
+#define glDeleteVertexArraysOES glDeleteVertexArrays
+#define glIsVertexArrayOES glIsVertexArray
+#define glVertexAttribDivisorANGLE glVertexAttribDivisor
+#define glDrawArraysInstancedANGLE glDrawArraysInstanced
+#define glDrawElementsInstancedANGLE glDrawElementsInstanced

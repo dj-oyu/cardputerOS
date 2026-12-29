@@ -1,0 +1,9 @@
+version
+shcache pack-on
+@expect shcache pack-on cleared
+catbench scene stalls
+@expect catbench scene stage=0
+shcache pack-on
+@expect shcache pack-on cleared
+foxbench all stalls
+@expect foxbench failed=0

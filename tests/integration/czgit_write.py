@@ -54,8 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "--extra", f"{root / 'notes'}=notes",
                     "--extra", f"{source}=src/sub/sample.c",
                     "--extra", f"{source}=radio.c"], check=True)
-    boot([r"serial app czgit\n", "sleep 1.5", "key ENTER", "sleep 0.3", "key ENTER",
-          "sleep 0.6", "key RIGHT", "key DOWN", "key DOWN", "sleep 0.3",
+    boot([r"serial czgit init\n", "sleep 1", r"serial app czgit\n", "sleep 1.5", "key RIGHT", "key DOWN", "key DOWN", "sleep 0.3",
           f"shot {shots}/actions.png", "key ENTER", "sleep 0.3", "type radio.c", "key ENTER",
           "sleep 0.3", "type initial", "key ENTER", "sleep 0.3", "key ENTER", "sleep 0.7",
           f"shot {shots}/initial.png", "key RIGHT", "key DOWN", "key DOWN", "key DOWN",
@@ -98,7 +97,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert db.execute("SELECT count(*) FROM files WHERE rev=(SELECT rev FROM tips WHERE name='rx')").fetchone() == (3,)
     db.close()
     assert subprocess.check_output(["mtype", "-i", f"{card}@@1048576", "::radio.c"]) == source.read_bytes()
-    print("czgit: GUI init/commit/branch, CLI rollback, reverse and removal passed")
+    print("czgit: GUI commit/branch, CLI rollback, reverse and removal passed")
 
     def commands(*lines):
         return [step for i, line in enumerate(lines)

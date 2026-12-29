@@ -1,0 +1,5 @@
+# Run once per output directory. Each case excludes the first round.
+version
+webgltest sweep
+@expect sweep hardware cases=36 failed=0
+v3d waits

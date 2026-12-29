@@ -30,6 +30,7 @@ It runs in two places, and `cz_platform()` tells them apart:
   * CHIMERA speaking Japanese sentences prepared on a PC (understood by the user, run 79);
   * ELF apps at EL0: isolation, refused calls, crashes and hangs that end only the app (run 44), the permission question and Settings > App permissions (tried by the user);
   * resizing windows and full screen on the HDMI desktop, and pulling the SD card and putting it back (tried by the user, run 51);
+  * czgit with GitHub: clone, pull and push over HTTPS (with a token) and over SSH (run 86);
   * infrared: the receiver decodes what the LED sends, in every protocol, a light with its remote (run 45), and learning and
     sending in the Remote app (tried by the user, run 51);
   * the wired LAN (USB host mode: the GL852G hub and the SR9900A, USB switch on Host);

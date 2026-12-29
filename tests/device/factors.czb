@@ -1,0 +1,9 @@
+version
+v3d clock
+statesweep > /tmp/state.txt
+qreplay start
+@expect qreplay started
+qfactor > /tmp/factor.txt
+qreplay dump
+@expect qreplay dump passes=160
+v3d clock

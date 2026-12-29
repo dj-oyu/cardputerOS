@@ -2,6 +2,15 @@
 #include <cz/czgit.h>
 #include <sqlite3.h>
 
+/* repo.c */
+#define CZGIT_REPO_FILE (CZGIT_REPO+16)
+size_t czgit_repo_prefix(const char *tree,char repo[CZGIT_REPO]);
+int czgit_repo_vacant(const char *repo,czgit_reply_t *);
+int czgit_repo_destroy(const czgit_request_t *,czgit_reply_t *);
+/* worktree.c */
+bool czgit_tree_name(const char *);
+bool czgit_trees_changed(sqlite3 *);
+
 int czgit_index_token(sqlite3 *db,const char *branch,char token[65]);
 
 #ifdef CZ_CZGITFS
@@ -47,10 +56,12 @@ sqlite3_int64 czgit_overwrite(sqlite3 *,sqlite3_int64,int,const czgit_edits_t *,
                               char hash[65],unsigned *scanned);
 int czgit_range(sqlite3 *,sqlite3_int64,int,int,int,u8 *);
 int czgit_snapshot_tree(sqlite3 *,const char *,bool,const char *,const char *);
+int czgit_import_tree(sqlite3 *,int parent,int rev);
 int czgit_storage_check(sqlite3 *);
 int czgit_check_payloads(sqlite3 *);
 int czgit_collect_candidates(sqlite3 *,const char *);
-int czgitfs_version(void);
+int czgitfs_version(sqlite3 *);
+int czgitfs_forget(const char *repo,bool force);
 bool czgitfs_object(sqlite3 *,const char *,char hash[65]);
 int czgitfs_mount(void);
 void czgitfs_enter(void);
@@ -105,4 +116,10 @@ int czgit_publish_delta(sqlite3 *,const char *,const char *,czgit_reply_t *);
 int czgit_line(czgit_reply_t *,const char *,...);
 int czgit_matching_lines(const char *left,int n,const char *right,int m);
 int czgit_blame(sqlite3 *,const char *,const char *,czgit_reply_t *);
+int czgit_merge_base(sqlite3 *, const czgit_request_t *, int *base, int *tip);
+int czgit_run_pending(sqlite3 *, czgit_reply_t *);
+int czgit_remotes(sqlite3 *, const czgit_request_t *, int, char **, czgit_reply_t *);
+int czgit_remote_ref(sqlite3 *, const char *name, char oid[65]);
+int czgit_remote_branch(sqlite3 *, const char *from, const char *to);
+int czgit_remote_gc(sqlite3 *);
 int czgit_export(sqlite3 *,const char *,const char *,bool,czgit_reply_t *);

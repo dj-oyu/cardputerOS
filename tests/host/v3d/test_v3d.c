@@ -59,7 +59,7 @@ static u32 pkt_size(u8 code)
     case 0:  case 1:  case 5:  case 6:  case 7:  case 8:
     case 24: case 25: return 1;
     case 17: return 5;
-    case 28: return 7;
+    case 28: case 29: return 7;
     case 33: return 10;
     case 64: case 65: return 5;
     case 96: return 4;
@@ -77,6 +77,7 @@ static u32 pkt_size(u8 code)
 
 #include "gl_vs_test.h"
 #include "qpu_pack_test.h"
+#include "test_jit_sched.h"
 #include "fx_test.h"
 
 typedef struct { u8 code; u32 off; } pkt_t;
@@ -393,6 +394,10 @@ static void test_timeout(void)
     f.w = 128; f.h = 96; f.out_rgb565 = g_out; f.depth_test = true; f.cull_back = true;
     const int rc = cz_v3d_submit_frame(&f, NULL);
     CHECK(rc == -CZ_ETIMEDOUT, "wedged binning returns timeout (%d)", rc);
+    cz_v3d_wait_stats_t waits = {0};
+    CHECK(cz_v3d_last_waits(&waits) && waits.bin.attempted && !waits.render.attempted &&
+          waits.bin.result == -CZ_ETIMEDOUT && waits.bin.sleeps && waits.bin.requested_us &&
+          !waits.bin.irq_wait, "bin timeout replaces earlier render diagnostics");
     cz_v3d_mock_reset(0, 0);
 }
 
@@ -416,6 +421,15 @@ static void test_pass_overhead(void)
         f.w = size[i][0]; f.h = size[i][1]; f.count = 3; f.no_prims = i == 3;
         fill_triangle(vb, f.w, f.h);
         CHECK(cz_v3d_submit_frame(&f, NULL) == 0, "frame %u", i);
+        cz_v3d_wait_stats_t waits = {0};
+        u32 reads = cz_v3d_mock_reads();
+        CHECK(cz_v3d_last_waits(&waits) && cz_v3d_mock_reads() == reads, "read-only wait stats");
+        CHECK(waits.bin.checks == 1 && waits.render.checks == 1 &&
+              waits.bin.requested_us == waits.bin.predicted_sleep_us &&
+              waits.render.requested_us == waits.render.predicted_sleep_us &&
+              waits.bin.first_check_us <= waits.bin.elapsed_us &&
+              waits.render.first_check_us <= waits.render.elapsed_us &&
+              !waits.bin.result && !waits.render.result, "immediate bin/render completion");
         const u8 *rcl = cz_v3d_rcl_bytes(&len);
         rcl_len[i] = len;
         u32 nonzero = 0;
@@ -435,7 +449,8 @@ static void test_pass_overhead(void)
     shim_cache_bytes = 0;
     CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 0, "the DMA pool is not: %zu bytes", shim_cache_bytes);
     shim_cached = g_out;                /* a picture in cached memory must be read from memory again */
-    CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 64u * 64u * 2u, "a cached picture is dropped from the cache: %zu bytes", shim_cache_bytes);
+    CHECK(cz_v3d_submit_frame(&f, NULL) == 0 && shim_cache_bytes == 2u * 64u * 64u * 2u,
+          "cached picture: prepare for DMA and invalidate on return: %zu bytes", shim_cache_bytes);
     shim_cached = NULL;
     shim_dma_uncached = 0;
 }
@@ -1134,6 +1149,42 @@ static void test_shared_driver(void)
 
 /* The host models packet delivery only. Prime the Z/S plane with two
  * expected device values so the post-pass conversion is also exercised. */
+/* Compare a patch crossing four microtiles with a forced full repack.
+ * Exercise both the LT single-image and T multi-image cache slots. */
+static void test_atlas_patch(cz_v3d_linked_draw_t d, unsigned count)
+{
+    extern void *shim_atlas;
+    u32 pixels[64*64] = {0}, other[64*64] = {0}, saved[2*64*64];
+    unsigned w = count == 1 ? 16 : 64, edge = w/2;
+    size_t bytes = w*w*4, total = count*bytes;
+    cz_v3d_batch_t maps[] = {
+        {.width=w, .height=w, .pixels=(const u8 *)other, .bytes=4, .serial=101},
+        {.width=w, .height=w, .pixels=(const u8 *)pixels, .bytes=4, .serial=102}
+    };
+    d.texture = maps + 2-count;
+    d.texture_count = count;
+    d.depth = false;
+    d.depth_out = NULL;
+    CHECK(!cz_v3d_submit_linked(&d) && shim_atlas, "populate texture cache");
+    if (!shim_atlas) return;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d), "clean texture cache");
+    size_t baseline = shim_cache_bytes;
+    for (unsigned y = edge-1; y <= edge; ++y)
+        for (unsigned x = edge-1; x <= edge; ++x) pixels[y*w+x] = y*w+x;
+    maps[1].dirty = (cz_v3d_dirty_t){102,edge-1,edge-1,edge+1,edge+1};
+    maps[1].serial = 103;
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d) && shim_cache_bytes == baseline + 4*64,
+          "clean only four modified microtiles");
+    memcpy(saved, shim_atlas, total);
+    maps[1].serial = 104; /* dirty.base is now stale */
+    shim_cache_bytes = 0;
+    CHECK(!cz_v3d_submit_linked(&d) && shim_cache_bytes == baseline + bytes,
+          "stale base forces full upload");
+    CHECK(!memcmp(saved, shim_atlas, total), "patched atlas matches fresh repack");
+}
+
 static void test_linked_draw(void)
 {
     extern int shim_mock_hw;
@@ -1158,6 +1209,9 @@ static void test_linked_draw(void)
         .out=out, .depth=true, .depth_out=z, .texture=&t,
         .vertex_uniforms=vu, .fragment_uniforms=fu
     };
+    d.width = 62;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject a short RGB565 stride");
+    d.width = 64;
     CHECK(!cz_v3d_submit_linked(&d), "submit linked draw");
     CHECK(z[0] == 1.0f && fabsf(z[1] - 0.5f) < 1e-6f, "normalize Z24");
     const u8 *rec = cz_v3d_gl_record(0, NULL);
@@ -1188,21 +1242,181 @@ static void test_linked_draw(void)
     CHECK(at >= 0 && at + 2 < count && rd_u32(cl, pk[at].off + 3) == CZ_DMA_BUS(z) &&
           pk[at + 1].code == 115 && pk[at + 2].code == 25,
           "Z/S store followed by colour store with its own coordinates and EOF");
-    p.fs.count--;
+    /* The cat's compact position + RGB layout. Discard depth only after
+     * testing fragments, with a regular final RGB565 tile store. */
+    p.attribute_words = 6;
+    d.vertex_stride = 24;
+    d.depth_out = NULL;
+    CHECK(!cz_v3d_submit_linked(&d), "compact VBO, transient depth");
+    rec = cz_v3d_gl_record(0, NULL);
+    CHECK(rec && rec[15] == 24 && rec[27] == 24 && rec[40] == 23 && rec[41] == 24,
+          "CS/VS and attribute record all consume six scalars");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 96, 0);
+    CHECK(at >= 0 && cl[pk[at].off + 2] == 0x90, "depth testing stays enabled");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 28, 0);
+    CHECK(at >= 0 && find_pkt(pk, count, 28, at + 1) < 0 && find_pkt(pk, count, 25, 0) >= 0,
+          "tile initialization and EOF without Z/S spill");
+    d.vertex_stride = 32;
+    CHECK(!cz_v3d_submit_linked(&d), "padded VBO");
+    rec = cz_v3d_gl_record(0, NULL);
+    CHECK(rec && rec[40] == 23 && rec[41] == 32, "fetch size independent of stride");
+    d.vertex_stride = 20;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject short VBO stride");
+    d.vertex_stride = 25;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject unaligned VBO stride");
+    d.vertex_stride = 256;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject overflowing VBO stride");
+    d.vertex_stride = 0;
+    p.attribute_words = 9;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "reject excess attributes");
+    p.attribute_words = 0;
+    d.depth_out = z;
+    cz_v3d_batch_t maps[8];
+    u8 images[8][4] = {{0}};
+    for (unsigned i = 0; i < 8; ++i) {
+        maps[i] = t;
+        maps[i].pixels = images[i];
+        p.fs.input[2*i+1] = SL_NATIVE_TEX0 + 2*i;
+        p.fs.input[2*i+2] = SL_NATIVE_TEX1 + 2*i;
+    }
+    p.fs.count = 17;
+    d.texture = maps;
+    d.texture_count = 8;
+    CHECK(!cz_v3d_submit_linked(&d), "eight linked textures");
+    fifo = cz_v3d_gl_draw_uniforms(0, &n) + 2 * SL_NATIVE_INPUTS;
+    for (unsigned i = 0; i < 8; ++i)
+        CHECK(fifo[2*i+1] == fifo[1]+4096*i && fifo[2*i+2] == 0x200290,
+              "independent page-aligned TMU descriptors");
+    maps[7] = maps[0];
+    CHECK(!cz_v3d_submit_linked(&d) && fifo[15] == fifo[1], "duplicate image shares atlas page");
+    d.texture_count = 7;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "missing last texture");
+    maps[0].width = maps[0].height = 512;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_ENOSYS, "oversize atlas falls back before tiling");
+    d.texture = &t;
+    d.texture_count = 0;
+    p.fs.count = 2;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "truncated texture pair");
     p.fs.count++;
+    test_atlas_patch(d, 1);
+    test_atlas_patch(d, 2);
     d.texture = NULL;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "missing texture");
     p.fs.count = 1;
     d.depth = false;
     d.depth_out = NULL;
     CHECK(!cz_v3d_submit_linked(&d), "no depth or texture");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    CHECK(find_pkt(pk, count, 29, 0) < 0, "first draw clears instead of loading");
+    d.retain = true;
+    for (unsigned faces = 1; faces <= 3; ++faces) {
+        d.faces = faces;
+        CHECK(!cz_v3d_submit_linked(&d), "retained colour draw");
+        cl = cz_v3d_bcl_bytes(&n);
+        count = parse_cl(cl, n, pk);
+        at = find_pkt(pk, count, 96, 0);
+        CHECK(at >= 0 && cl[pk[at].off + 1] == (4u | faces), "FX face mask %u", faces);
+        cl = cz_v3d_rcl_bytes(&n);
+        count = parse_cl(cl, n, pk);
+        at = find_pkt(pk, count, 29, 0);
+        CHECK(at >= 0 && at + 3 < count && cl[pk[at].off + 1] == 1 &&
+              cl[pk[at].off + 2] == 2 && rd_u32(cl, pk[at].off + 3) == CZ_DMA_BUS(out) &&
+              pk[at + 1].code == 115 && pk[at + 2].code == 17 && pk[at + 3].code == 25,
+              "reload RGB565 before coordinates, branch and EOF");
+    }
+    /* A scissor on tile (1,1) must not renumber the branch or change
+     * the viewport. The last rendered tile, not the grid corner, ends it. */
+    static _Alignas(64) u16 clipped[192*128];
+    cz_v3d_linked_draw_t sub = d;
+    sub.out = clipped;
+    sub.width = 192;
+    sub.height = 128;
+    CHECK(!cz_v3d_linked_scissor(&sub, (int[]){2, 4, 0, 80}), "empty clip");
+    CHECK(!cz_v3d_linked_scissor(&sub, (int[]){192, 4, 0x7fffffff, 8}), "outside clip");
+    CHECK(cz_v3d_linked_scissor(&sub, (int[]){-5, 8, 0x7fffffff, 0x7fffffff}) &&
+          !sub.clip_x && !sub.clip_y && sub.clip_w == 192 && sub.clip_h == 120,
+          "large GL box clipped before narrowing");
+    CHECK(cz_v3d_linked_scissor(&sub, (int[]){68, 5, 60, 53}) &&
+          !cz_v3d_submit_linked(&sub), "submit retained clip");
+    cl = cz_v3d_bcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 112, 0);
+    u32 base = at >= 0 ? rd_u32(cl, pk[at].off + 1) : 0;
+    at = find_pkt(pk, count, 102, find_pkt(pk, count, 102, 0) + 1);
+    CHECK(at >= 0 && rd_u16(cl, pk[at].off + 1) == 68 && rd_u16(cl, pk[at].off + 3) == 70 &&
+          rd_u16(cl, pk[at].off + 5) == 60 && rd_u16(cl, pk[at].off + 7) == 53,
+          "GL bottom-left to VC4 top-left clip");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 29, 0);
+    CHECK(at >= 0 && at + 3 < count && pk[at+1].code == 115 && pk[at+2].code == 17 &&
+          pk[at+3].code == 25 && cl[pk[at+1].off+1] == 1 && cl[pk[at+1].off+2] == 1 &&
+          rd_u32(cl, pk[at+2].off+1) == base + 4*32 && find_pkt(pk, count, 29, at+1) < 0,
+          "load only one retained tile, full grid pitch and EOF");
+    cz_v3d_stats_t stats;
+    CHECK(cz_v3d_last_stats(&stats) && stats.tiles_x == 3 && stats.tiles_y == 2 &&
+          stats.tile_count == 1, "count rendered tiles separately");
+    sub.clip_w++;
+    CHECK(!cz_v3d_submit_linked(&sub) && cz_v3d_last_stats(&stats) && stats.tile_count == 2,
+          "one pixel into next tile");
+    sub.retain = false;
+    CHECK(!cz_v3d_submit_linked(&sub) && cz_v3d_last_stats(&stats) && stats.tile_count == 6,
+          "full clear still issued for scissored draw");
+    sub.clip_w = 0;
+    CHECK(cz_v3d_submit_linked(&sub) == -CZ_EINVAL, "reject empty hardware clip");
+    sub.clip_w = 0xffff;
+    CHECK(cz_v3d_submit_linked(&sub) == -CZ_EINVAL, "reject clip exceeding image");
+    _Alignas(64) u16 rgba[64*32*2];
+    d.out = rgba;
+    d.rgba = true;
+    d.clear_rgba = 0x80604020u;
+    CHECK(!cz_v3d_submit_linked(&d), "linear RGBA draw");
+    cl = cz_v3d_rcl_bytes(&n);
+    count = parse_cl(cl, n, pk);
+    at = find_pkt(pk, count, 114, 0);
+    CHECK(at >= 0 && rd_u32(cl, pk[at].off + 1) == d.clear_rgba, "RGBA clear with alpha");
+    at = find_pkt(pk, count, 113, 0);
+    CHECK(at >= 0 && (cl[pk[at].off + 9] & 0xcc) == 4, "linear RGBA store");
+    at = find_pkt(pk, count, 29, 0);
+    CHECK(at >= 0 && cl[pk[at].off + 2] == 0, "RGBA reload");
+    d.out = out;
+    d.rgba = false;
+    d.faces = 4;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "invalid face mask");
+    d.faces = 0;
+    d.depth = true;
+    d.depth_out = z;
+    CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "cannot reload depth");
+    d.depth = d.retain = false;
+    d.depth_out = NULL;
     p.cs.words = SL_NATIVE_WORDS + 1;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "oversized CS");
     p.cs.words = 8;
     p.vs.input[0] = 64;
     CHECK(cz_v3d_submit_linked(&d) == -CZ_EINVAL, "uniform slot out of range");
     shim_mock_hw = 0;
+}
+
+#include "../../../apps/v3d_lab/texfactor.h"
+
+static void test_signal_cache(void)
+{
+    static u64 code[CZ_V3D_USER_MAX_WORDS];
+    u8 units[8] = {0};
+    u32 loads = cz_v3d_user_loads();
+    for (unsigned i = 0; i < 3; i++) {
+        u32 n = overlap_program(code, i == 1 ? 2 : 0);
+        CHECK(n == 480 && !cz_v3d_user_shader_tex(code, n, 1, units, 8), "load signal variant %u", i);
+        u32 words = 0;
+        const u64 *cached = cz_v3d_fs_code_for(CZ_V3D_FS_USER, &words);
+        CHECK(cached && words == n && !memcmp(cached, code, n*sizeof(*code)), "signal variant %u", i);
+    }
+    CHECK(cz_v3d_user_loads() == loads+2, "reuse only the matching signal schedule");
 }
 
 int main(int argc, char **argv)
@@ -1218,6 +1432,7 @@ int main(int argc, char **argv)
     test_shader();
     test_pack_switch();
     test_pack_shaders();
+    test_jit_sched();
     test_pack_random();
     test_shader_panel_order();
     test_semaphore_opt_in();
@@ -1231,6 +1446,7 @@ int main(int argc, char **argv)
     fx_texture_tests();
     test_shared_driver();
     test_linked_draw();
+    test_signal_cache();
 
     printf("checks=%d failures=%d\n", g_checks, g_fail);
     if (g_fail)

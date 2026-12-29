@@ -19,6 +19,29 @@ termination. launch_us includes the mailbox round trip, cache flush request,
 DMA and kernel execution. It excludes program generation and verification.
 The fixed small batch measures bring-up latency, not sustained throughput.
 
+## Parameter sweep
+
+With `-D CZ_LAB_SWEEP`, run `qpulab sweep` on idle hardware. Each of the
+30 jobs runs four times. Pattern 0 uses the original deterministic
+pseudorandom input and pattern 2 repeats −1, 0, 1. Each input runs with
+the original code and with a 32-word prefix. The prefix loads 0.5 into
+r1 and alternates 16 additions and 15 multiplications reading r1 and
+writing temporary accumulators. It adds no memory requests. The original
+program still produces the result and the usual lane and DMA guard checks
+run on every submission.
+
+The sweep uses the direct scheduler queue (SRQ) with two uniform words
+and enables the core counter group. The normal command retains its
+firmware mailbox path. Each verified job prints
+one `qsweep` line. The key `rows` counts 64-byte input vectors, including
+one vector for the direct TMU copy. The key `words` includes the prefix
+length `pad`. The counters `valid`, `tmu`, `ic`, `vdw` and `vcd` are valid
+instruction cycles, TMU wait cycles, instruction cache misses, VDW wait
+cycles and VCD wait cycles (events 16, 17, 21, 26 and 27). Compare
+padded and unpadded cases within a job and pattern. Keep standalone
+SRQ timing separate from fragment rendering. Only a complete run
+prints `qsweep done=120`.
+
 ## Job layout
 
 The internal registry in apps/qpu_lab/program.c supplies emitters and

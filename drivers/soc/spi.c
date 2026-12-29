@@ -130,6 +130,13 @@ static void bus_release(void)    /* [IRQ-safe] */
 }
 
 bool cz_spi_busy(void) { return s.busy; }
+#ifdef CZ_MAP_DMA_PROBE
+/* Sample the actual TX channel, excluding setup and completion waits. */
+bool map_spi_dma_active(void)
+{
+    return s.tx_ch >= 0 && cz_dma_active(s.tx_ch);
+}
+#endif
 
 int cz_spi_wait_idle(int timeout_ms)
 {

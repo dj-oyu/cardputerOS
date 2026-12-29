@@ -14,7 +14,7 @@ Owner: `net/tls` (BearSSL in `third_party/bearssl`, vendored by `tools/bearssl.p
 | `ca.c` | trust anchors from `/sd/system/certs` |
 | `tls_util.c` | the accept-anything X.509 engine (`CZ_TLS_INSECURE`), the IP address check, cipher suite names, the elliptic curve implementation |
 | `http.c` | HTTP/1.1 client over TCP or TLS: methods, request bodies, redirects, kept connections |
-| `inflate.c` | streaming gzip / zlib / raw deflate decoder |
+| `inflate.c` | streaming gzip / zlib / raw deflate decoder; `inflate_zlib_prefix` for zlib data inside a Git pack (czgit) |
 | `cmds.c` | `tls`, `wget`, `curl` |
 
 ## TLS 1.3

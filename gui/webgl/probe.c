@@ -1,5 +1,5 @@
 /* End-to-end programmable profile probe. No direct access to the shader IR. */
-#include <cz/webgl.h>
+#include <cz/gl.h>
 #include <cz/kernel.h>
 #include <cz/tty.h>
 #include <string.h>
@@ -116,19 +116,45 @@ static int check_program(cz_tty_t *tty, cz_gl_ctx_t *ctx)
 
 #include "cube.inc"
 #include "native_bench.inc"
+#include "array_probe.inc"
+#include "material_probe.inc"
+#include "attachment_probe.inc"
+#include "cube_map_probe.inc"
+#include "instances_probe.inc"
+#include "coverage_probe.inc"
+#include "queries_probe.inc"
+#include "resize_probe.inc"
+#include "rgba_probe.inc"
+#include "sweep.inc"
 
 static int webgl_test(cz_tty_t *tty, int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1],"sweep")) return sweep_test(tty,false);
+    if (argc == 2 && !strcmp(argv[1],"fast")) return sweep_test(tty,true);
     if (argc == 2 && !strcmp(argv[1],"native")) return native_bench(tty);
+    if (argc == 2 && !strcmp(argv[1],"stride")) return cube_stride(tty);
     if (argc == 2 && !strcmp(argv[1],"cube")) return cube_test(tty);
-    if (argc != 1) return 2;
+    if (argc == 2 && !strcmp(argv[1],"resize")) return resize_test(tty);
+    if (argc == 2 && !strcmp(argv[1],"rgba")) return rgba_test(tty);
+    bool materials = argc == 2 && !strcmp(argv[1], "materials");
+    int (*probe)(cz_tty_t *) = NULL;
+    if (argc == 2 && !materials) {
+        if (!strcmp(argv[1], "arrays")) probe = check_arrays;
+        else if (!strcmp(argv[1], "attachments")) probe = check_attachments;
+        else if (!strcmp(argv[1], "cube_map")) probe = check_cube_map;
+        else if (!strcmp(argv[1], "instances")) probe = check_instances;
+        else if (!strcmp(argv[1], "coverage")) probe = check_coverage;
+        else if (!strcmp(argv[1], "queries")) probe = check_queries;
+        else return 2;
+    } else if (argc != 1 && !materials) return 2;
     cz_gl_ctx_t *c = cz_gl_create(64,64);
     if (!c) return 1;
     cz_gl_begin_frame(c);
-    int stage = check_program(tty,c);
+    int stage = materials ? check_materials(tty, c) : probe ? probe(tty) : check_program(tty,c);
     int error = glGetError();
     cz_gl_destroy(c);
-    cz_tty_printf(tty,"webgltest %s stage=%d error=%d\n", stage || error ? "FAIL" : "PASS",stage,error);
+    cz_tty_printf(tty,"webgltest%s%s %s stage=%d error=%d\n", argc == 2 ? " " : "", argc == 2 ? argv[1] : "",
+                  stage || error ? "FAIL" : "PASS",stage,error);
     return !!(stage || error);
 }
-CZ_SHELL_CMD(webgltest, "webgltest [cube|native] - linked GLSL stages, texture, interpolation and discard", webgl_test);
+CZ_SHELL_CMD(webgltest, "webgltest [arrays|materials|attachments|cube_map|instances|coverage|queries|resize|rgba|stride|cube|native|sweep|fast] - linked GLSL stages, texture, interpolation and discard", webgl_test);

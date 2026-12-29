@@ -96,7 +96,10 @@ its left, the opposite of the usual rule. Clear colours are rounded by `cz_v3d_5
 
 ## 3. TinyGL Option A Frontend (`gui/tinygl/`, `include/cz/gl.h`)
 
-TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL rasterization to `drivers/vc/v3d.c`:
+The shared `<cz/gl.h>` also declares the [programmable API](webgl.md).
+Existing TinyGL sketches and classic ELF binaries keep the V3D draw list.
+ELF apps can also import the programmable API from libcz. The classic hardware path implements the following
+**OpenGL 1.x API** with rasterization in `drivers/vc/v3d.c`.
 - **Implemented OpenGL 1.x subset**:
   - Context lifecycle: `cz_gl_create(w, h)`, `cz_gl_destroy(ctx)`, `cz_gl_begin_frame(ctx)`, `cz_gl_end_frame(ctx, dst_rgb565)`
   - Matrix stack: `glMatrixMode(GL_MODELVIEW | GL_PROJECTION)`, `glLoadIdentity`, `glPushMatrix`, `glPopMatrix`, `glTranslatef`, `glRotatef`, `glScalef`, `glFrustum`, `glOrtho`, `glViewport`
@@ -172,8 +175,8 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   32 up to 320 x 192, cleared to 0). `cz_v3d_user_pass()` runs the loaded program over it, or over an RGB565 buffer, and returns when the V3D has
   finished. Programs with lookups are loaded with `cz_v3d_user_shader_tex()`, which names the texture of each lookup; the driver appends the TMU's
   parameter words to the uniforms, so a program never holds an address, and refuses a pass that reads its own target. Such a program
-  cannot be used with `cz_v3d_submit_frame()`. The last 4 programs stay loaded: one that comes again (same words, uniforms and lookups, by a
-  64-bit hash) is neither checked nor copied again. Sketches use this as [targets](tgl.md#targets-a-shader-reads-what-another-one-drew).
+  cannot be used with `cz_v3d_submit_frame()`. The last four programs stay loaded. A 64-bit hash filters candidates.
+  The driver compares the counts, texture unit list and every instruction word before skipping validation and upload. Sketches use this as [targets](tgl.md#targets-a-shader-reads-what-another-one-drew).
 - **What the driver derives** (`v3d_rth_derive`, before every frame), so any scene written against the
   uniforms gets it without help: the stream's own bus address (word 0); the sun's frame and a
   per-sphere shadow table in it (a sphere blocks the sun from a point when it lies ahead along L and
@@ -196,6 +199,11 @@ TinyGL Option A provides the familiar **OpenGL 1.x API** while delegating ALL ra
   constants become small immediates, and what came before a branch goes into its empty delay slots. The
   rules are the reference guide's "Summary of Instruction Restrictions"; TLB accesses stay at the end,
   so the scoreboard is held briefly, and depth stays two instructions before the program end.
+  When the second operation cannot fit, the scheduler can also reconsider
+  the first operation's copy pipe or uniform/varying read port. It does not
+  reverse dependencies. Before a conditional branch the priority of a flag
+  write includes the settling cycle, branch and three delay slots. Independent
+  instructions may then fill the tail under the same hazard checks.
   | shader | before | now |
   |---|---|---|
   | triangle (Gouraud) | 17 | 12 |
@@ -365,7 +373,9 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   1 ms sleeps, so every frame took at least 4.0 ms whatever the GPU did. It now sleeps through 7/8
   of what the last pass of the same kind took, then looks again after 1/32 of the time spent so far
   (10..500 us); a pass found already done at the first look drops the guess, so the next one is
-  measured from the start. A few wakeups per pass, no busy spin.
+  measured from the start. The eight-entry FIFO matches the shader hash, dimensions and
+  tiling before reusing a prediction. A miss starts without a prediction so a heavy landscape
+  cannot impose its wait on the next presentation pass merely by sharing a table index.
 * **The V3D interrupt is off by default.** It does reach the ARM (GPU IRQ 10, `CZ_IRQ_V3D`;
   `INTENA` FLDONE ends the binning list, FRDONE the render list, as in Linux `vc4_irq.c`), and it
   was 2% faster on the raytrace (506 vs 497 fps). But the same line reaches the VideoCore: with
@@ -373,6 +383,12 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   out (`-110`) until the next reboot, so `update status` lost tryboot. With polling, three runs in a
   row leave it answering. `v3d irq on|off` switches at run time for experiments; `v3d info`
   prints `completion: polling|interrupt (N interrupts)`.
+  A diagnostic kernel built with `-D CZ_V3D_IRQ_PROBE` additionally supports
+  `v3d irqprobe bin` or `v3d irqprobe render` once per boot. Each test takes
+  three reference frames, arms just one source, masks it in the ISR and
+  checks every pixel and the firmware revision after each draw. On hardware
+  even the first isolated IRQ of either kind left mailbox calls timing out.
+  Reboot before using tryboot. Keep both sources disabled in normal operation.
 * **Without a depth test the compare function must be ALWAYS.** The configuration bits had 0
   (NEVER) when `depth_test` was false; the fragment shader's TLB Z write then threw every colour
   away, so the raytrace scene stored only the clear colour (after the first frame of a boot,
@@ -381,3 +397,111 @@ The Cardputer Zero reports V3D **version 2** (`IDENT0=0x02443356`, `IDENT1=0xc11
   is how the stall offsets above were measured.
 
 See the [V3D hardware profiler](v3d-profiler.md) for counter groups and measurement boundaries.
+
+### Fullscreen target geometry
+
+For texture-free user programs of at least 1024 QPU words rendered into a
+tiled target, the driver draws one triangle at (0,0), (2w,0), (0,2h).
+The original clip window bounds the draw. The two coordinate varyings
+scale with the vertices, so pixel centres retain their target coordinates.
+This avoids duplicate shading groups along the diagonal. The 1024-word
+threshold limits the change to expensive programs and is not a measured
+break-even point. Short shaders, texture reads, LCD output and built-in
+raytracers keep their existing geometry. The host GPU test checks the
+clip window and primitive count at 1023 and 1024 words. Hardware replay
+covers Spring River at 320 × 128. Other target sizes have not been
+compared pixel by pixel on hardware.
+
+### Keeping large fragment programs near 16 KiB
+
+One VC4 instruction word is eight bytes. The 2048-word target comes from
+the instruction-only sweep in v3d-profiler.md. It is a heuristic, not a
+shader size limit. The compiler uses two cheap proxies before final length
+is known.
+
+* On equal partner counts in fullscreen IR, prefer banks in groups of
+  four (BBBB AAAA) at 256–2048 operations and pairs (AA BB) at 2049–3072. This reduces moves needed to read
+  two values through the same port. Retry ordinary allocation only if
+  emitted code exceeds capacity. Both orders try all bank registers.
+  Skip decoding unrelated operand lists during the partner scan.
+* Above 2048 unpacked words the scheduler can try another ordering for
+  blocks of 5–192 operations. Favor long-latency writes and constrained
+  reads. Include conditional branch delay slots in the block cost.
+  Small programs keep their previous schedule.
+
+The same code runs during pack construction and on-device compilation.
+Use shcache pack-off before each benchmark to isolate the on-device path.
+The TinyGL host suite compares three landscape shaders against the CPU
+for three cue values. The VC4 suite also compares 512 pairs of padded
+programs at 2048 and 2049 words against simulated execution.
+
+### Bounded scheduling and register allocation work
+
+The QPU scheduler reuses its output storage during block scheduling to
+record successors and their latencies. Dense blocks fall back to scanning
+any prefix that did not fit. Blocks with 6–384 operations can try a reversed
+tie order when the earlier candidates miss the dual-issue lower bound.
+The scheduler selects that order only for a lower estimated local cost.
+
+The register allocator indexes the later-defined operand's partner uses
+and records the next branch and SFU/texture boundary in a backward pass.
+Each input IR instruction needs two extra bytes of transient link storage.
+This index is rebuilt on each allocation attempt. When fewer constants
+are available than requested, skip retries that would hoist exactly the
+same values. For up to 192 IR operations a non-immediate constant becomes
+eligible at two weighted uses, otherwise at three.
+
+Small top-level arithmetic loops can expand up to 320 trial operations
+when their trip count is known and at most 16, the body has up to 20
+operations, fewer than 64 precede it and the shader fits 192 tokens.
+The host suite compares the resulting pixels with forced rolling.
+See v3d-profiler.md for the host-only search over alternative policies.
+
+### Cycle-guided JIT choices
+
+For equal schedule costs the scheduler favors earlier first and last TMU0 S
+writes (2:1, capped at 21 words each). This reuses existing trials. For
+textured programs the register bank tie masks are 0x07 for 128–511 IR ops,
+0xe9 for 512–2048 and 0xa9 for 2049–3072. The offline selection minimized
+summed predicted cycles per class subject to no increase in words, peak lines
+or predicted cycles on any calibration case (steam/sheet, room/wake, mirror).
+These are empirical preferences. They do not guarantee lower waits on every
+pass. See BENCHMARK.md for the wake regression and v3d-profiler.md for replay.
+
+### Programmable RGB565 clears and array validation
+
+For a full unmasked default-target color clear with a bound shader on
+hardware, the frontend can keep the RGB565 clear value in the context
+until submission. A successful linked tile pass consumes it as its
+background. Readback, software fallback, empty submission, direct output
+access and partial CPU draws materialize pending color first. Resize drops
+the old target's pending state. Scissor, MSAA, RGBA, FBOs, reference and
+emulated paths still clear eagerly. No public API or shader change is
+required. The arrays probe checks a clear followed by a clear-color change
+and readback without a draw.
+
+Array preflight walks linked symbols once per draw to find used attribute
+locations. Enabled sources still undergo bounds and mapping checks before
+the first vertex, including instanced divisors.
+
+### Direct triangle replay
+
+When a state barrier drains a validated triangle stream, try the linked
+draw directly. The current VBO mapping, byte range and layout are still
+checked. A gather or software fallback must enter the ordinary array
+path, including preflight and primitive assembly. Contiguous extensions
+still validate each new range. No client pointer is cached across calls.
+
+## CPU-readable targets and repeated GL draws
+
+Kernel clients that composite in software can use `cz_gl_create_cached`.
+The RGB565 surface owns complete cache lines, with space for the last
+four-row tile group. The driver maintains cache visibility around GPU writes.
+Wait for completion before reading the output. Do not swap this target or
+pass it to `cz_display_show`. Ordinary DMA targets remain available.
+
+Linked draws cache the last validated vertex layout per context. Layout,
+object and link changes invalidate the entry. Each use still checks buffer
+state and the requested range. Shader compilation checks the in-memory stage
+cache before allocating a compiler thread. Misses retain the worker path.
+Neither cache requires application-specific shader or geometry identifiers.

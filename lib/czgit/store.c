@@ -236,7 +236,8 @@ static int edit_branch(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out
         if ((*tree && czgit_exec(db,"UPDATE worktrees SET branch=? WHERE branch=?",q->path,name)) ||
             czgit_exec(db,"UPDATE staged SET branch=? WHERE branch=?",q->path,name)) return -1;
         if (czgit_exec(db,"UPDATE moves SET branch=? WHERE branch=?",q->path,name) ||
-            czgit_exec(db,"UPDATE initial SET name=? WHERE name=?",q->path,name)) return -1;
+            czgit_exec(db,"UPDATE initial SET name=? WHERE name=?",q->path,name) ||
+            czgit_remote_branch(db,name,q->path)) return -1;
         snprintf(out->text,sizeof out->text,"renamed %s to %s",name,q->path);
         return 0;
     }
@@ -250,7 +251,8 @@ static int edit_branch(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out
                           "AND (SELECT count(*) FROM tips)>1 AND NOT EXISTS(SELECT 1 FROM staged WHERE branch=?1)",
                        name,q->oid)) return -1;
     if (!sqlite3_changes(db)) return fail(out,"Not merged, last branch, staged or moved");
-    if (q->op==CZGIT_FORCE_DELETE && czgit_retire(db,q->oid)) return -1;
+    if (czgit_remote_branch(db,name,NULL) ||
+        (q->op==CZGIT_FORCE_DELETE && czgit_retire(db,q->oid))) return -1;
     snprintf(out->text,sizeof out->text,"deleted %s",name);
     return 0;
 }
@@ -325,8 +327,7 @@ int czgit_record(sqlite3 *db, const czgit_request_t *q, czgit_reply_t *out)
         size_t n=strlen(root);
         if (cz_path_join(normalized,sizeof normalized,root,q->path) ||
             strncmp(normalized,root,n) || normalized[n]!='/' ||
-            (!*tree && (!strncasecmp(normalized,CZGIT_DB,strlen(CZGIT_DB)) ||
-                        !strncasecmp(normalized,CZGIT_ROOT,strlen(CZGIT_ROOT)))))
+            (!*tree && czgit_repo_owns(normalized)))
             return fail(out,"File outside branch worktree");
         path=normalized+n+1;
         if (q->op==CZGIT_COMMIT &&

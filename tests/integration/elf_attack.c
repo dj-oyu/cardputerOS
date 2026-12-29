@@ -55,6 +55,42 @@ static void gpu(bool full)
     long r = US(gpu_open, &gi);
     if (full && r < 0 && r != -CZ_ENODEV) { bad++; P("attack: REFUSED gpu (%ld)\n", r); }
     if (!full && r != -CZ_EPERM) { bad++; P("attack: ALLOWED gpu (%ld)\n", r); }
+    /* Permissions must be checked before touching either argument. */
+    long link = US(gpu_link, 0, 0), draw = US(gpu_linked, 0);
+    if (!full && (link != -CZ_EPERM || draw != -CZ_EPERM)) {
+        bad++;
+        P("attack: linked GPU permission (%ld, %ld)\n", link, draw);
+    }
+    NO("empty link", link);
+    NO("empty linked draw", draw);
+    us_gpu_linked_t request = { .handle = 1, .stride = 20, .count = 3, .w = 64, .h = 64 };
+    NO("unowned program", US(gpu_linked, &request));
+    /* Exercise the kernel's real source compiler even on QEMU, where
+     * ordinary ELF GL deliberately renders from the private CPU store. */
+    if (full) {
+        const char *vs = "attribute vec2 pos; attribute vec3 color; varying vec3 rgb;"
+                         "uniform vec2 scale;"
+                         "void main(){gl_Position=vec4(pos.x*scale.x,-pos.y*scale.y,0.,1.);rgb=color;}";
+        const char *fs = "precision mediump float; varying vec3 rgb;"
+                         "void main(){gl_FragColor=vec4(rgb,1.);}";
+        const char *sample = "precision mediump float; uniform sampler2D tex;"
+                             "void main(){gl_FragColor=texture2D(tex,vec2(0.5,0.5));}";
+        long id = US(gpu_link, vs, fs);
+        if (id <= 0) { bad++; P("attack: REFUSED linked GPU program (%ld)\n", id); }
+        NO("linked sampler", US(gpu_link, vs, sample));
+        request.handle = (u32)id;
+        /* Failed link preserves the last good handle. The null vertex
+         * and image ranges must still fail before reaching the driver. */
+        if (US(gpu_linked, &request) != -CZ_EINVAL) {
+            bad++;
+            P("attack: linked GPU range validation failed\n");
+        }
+        long replacement = US(gpu_link, vs, fs);
+        if (replacement <= 0 || replacement == id || US(gpu_linked, &request) != -CZ_ENOENT) {
+            bad++;
+            P("attack: linked GPU stale handle\n");
+        }
+    }
     bool chip = full && r == 0;
     for (int i = 0; i < CZ_V3D_RTH_UNIF_COUNT; i++) uni[i] = 0x3f800000;         /* 1.0 */
     u64 pic = chip ? (u64)cz_dma_alloc(320 * 170 * 2, 64) : (u64)uni, vb = chip ? (u64)cz_v3d_gl_vertex_buffer(0) : (u64)uni;
@@ -72,7 +108,7 @@ static void gpu(bool full)
         NO("draw struct", US(gpu_draw, to[i] | 4)); NO("rt struct", US(gpu_rt, to[i] | 4)); NO("pass struct", US(gpu_pass, to[i] | 4));
         NO("tex struct", US(gpu_tex_write, to[i] | 4)); NO("program", US(gpu_shader, to[i], 8, 0, 0, 0)); }
     const cz_v3d_gl_draw_t wrong[] = { { .count = 0, .mode = CZ_V3D_PRIM_TRIANGLES }, { .count = 4, .mode = CZ_V3D_PRIM_TRIANGLES }, { .first = 65535, .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES }, { .first = ~0u - 2, .count = 6, .mode = CZ_V3D_PRIM_TRIANGLES },
-        { .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .how = CZ_V3D_HOW_FX, .fx = { .shader = CZ_V3D_FX_TEX, .tex = 5 } }, { .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .how = ~0u } };
+        { .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .how = CZ_V3D_HOW_FX, .fx = { .shader = CZ_V3D_FX_TEX, .tex = 5 } }, { .count = 3, .mode = CZ_V3D_PRIM_TRIANGLES, .how = 0xff } };
     for (unsigned i = 0; i < CZ_ARRAY_SIZE(wrong); i++) {
         d[0] = wrong[i];
         us_gpu_draw_t u = { .draws = (u64)d, .out = pic, .num_draws = 1, .w = 320, .h = 170 };

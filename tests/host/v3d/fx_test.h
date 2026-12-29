@@ -6,9 +6,7 @@
 #include "v3d_fx_shader.h"
 #include <cz/v3d_tex.h>
 
-static u32 fx_seed = 88172645u;
-static u32 fx_rnd(u32 n) { fx_seed ^= fx_seed << 13; fx_seed ^= fx_seed >> 17; fx_seed ^= fx_seed << 5; return fx_seed % n; }
-static float fx_unit(void) { return (float)fx_rnd(1001) / 1000.0f; }
+#include "v3d_fx_random.h"
 static float fx_sat(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 
 typedef struct { uint32_t texel[16], p[2]; float s[16], t[16]; int calls; } fx_tex_t;
@@ -87,33 +85,17 @@ static bool fx_model(const cz_v3d_gl_fx_t *x, float c[4], const float t[4], cons
     return pass;
 }
 
-static u32 fx_random_key(void)
-{
-    u32 key = 0;
-    if (fx_rnd(2)) key |= CZ_V3D_FX_TEX | (fx_rnd(3) + 1) << 1 | fx_rnd(5) << 3;
-    if ((key & CZ_V3D_FX_TEX) && CZ_V3D_FX_ENV(key) == CZ_V3D_FX_ENV_DECAL) key |= CZ_V3D_FX_TEX_RGB | CZ_V3D_FX_TEX_A;
-    if (fx_rnd(2)) key |= fx_rnd(4) << 6;
-    if (fx_rnd(2)) key |= fx_rnd(7) << 8;
-    if (fx_rnd(3)) key |= CZ_V3D_FX_BLEND | fx_rnd(11) << 12 | fx_rnd(10) << 16 | (fx_rnd(3) ? 0 : fx_rnd(5)) << 20;
-    if (!fx_rnd(3)) key |= fx_rnd(16) << 23;
-    return key;
-}
-
 static void fx_shader_tests(void)
 {
     static u64 code[V3D_FX_MAX_WORDS * 2];
     static qsim_t q;
     static fx_tex_t tex;
-    u32 longest = 0, bad = 0;
-    for (int n = 0; n < 6000 && bad < 5; n++) {
+    u32 longest = 0, bad = 0, seed = FX_RANDOM_SEED;
+    for (u32 n = 0; n < FX_RANDOM_COUNT && bad < 5; n++) {
         cz_v3d_gl_fx_t x;
-        memset(&x, 0, sizeof(x));
-        x.shader = n ? fx_random_key() : 0;
-        const u32 key = x.shader, fog = CZ_V3D_FX_FOG(key);
-        x.fog[0] = fog == CZ_V3D_FX_FOG_LINEAR ? 0.2f : fog == CZ_V3D_FX_FOG_EXP ? -0.4f : 0.3f;
-        x.fog[1] = 1.3f;
-        x.alpha_ref = (float)fx_rnd(5) / 4.0f;
-        for (int k = 0; k < 3; k++) { x.fog_rgb[k] = fx_unit(); x.env[k] = fx_unit(); }
+        fx_random_pixels_t pixels;
+        fx_random_case(&seed, n, &x, &pixels);
+        const u32 key = x.shader;
         const u32 words = v3d_fx_build(code, key);
         longest = CZ_MAX(longest, words);
         u32 unif[V3D_FX_MAX_UNIF];
@@ -124,18 +106,13 @@ static void fx_shader_tests(void)
         q.unif = unif; q.unif_words = nu;
         q.tmu = fx_tmu; q.tmu_ctx = &tex;
         q.payload = 1;
-        float want[6][16];
-        for (int l = 0; l < 16; l++) {
-            q.w[l] = 0.5f + fx_unit() * 6.0f;
-            q.z[l] = fx_unit();
-            q.dst[l] = fx_rnd(~0u) ^ fx_rnd(65536) << 16;
-            tex.texel[l] = fx_rnd(~0u) ^ fx_rnd(65536) << 16;
-            for (int k = 0; k < 6; k++) {           /* value = vary * W + C */
-                want[k][l] = k == 3 && fx_rnd(2) ? (float)fx_rnd(5) / 4.0f : fx_unit();
-                q.vary_c[k][l] = 0;
-                q.vary[k][l] = want[k][l] / q.w[l];
-            }
-        }
+        memcpy(q.w, pixels.w, sizeof(pixels.w));
+        memcpy(q.z, pixels.z, sizeof(pixels.z));
+        memcpy(q.dst, pixels.dst, sizeof(pixels.dst));
+        memcpy(tex.texel, pixels.texel, sizeof(pixels.texel));
+        for (int l = 0; l < 16; l++)
+            for (int k = 0; k < 6; k++)
+                q.vary[k][l] = pixels.vary[k][l] / q.w[l];
         const int rc = qsim_run(&q, 2000);
         CHECK(rc == 0 && words <= V3D_FX_MAX_WORDS && nu <= V3D_FX_MAX_UNIF, "fx %08x: %s (%u words, %u uniforms)", key, q.err, words, nu);
         if (rc) { bad++; continue; }
@@ -156,7 +133,7 @@ static void fx_shader_tests(void)
                 same = off > -0.6f && off < 0.8f;   /* the pack rounds up from .25 .. .5 on */
             }
             if (same && (key & CZ_V3D_FX_TEX))
-                same = tex.calls == 1 && tex.p[0] == p[0] && tex.p[1] == p[1] && fabsf(tex.s[l] - want[4][l]) < 1e-4f && fabsf(tex.t[l] - want[5][l]) < 1e-4f;
+                same = tex.calls == 1 && tex.p[0] == p[0] && tex.p[1] == p[1] && fabsf(tex.s[l] - pixels.vary[4][l]) < 1e-4f && fabsf(tex.t[l] - pixels.vary[5][l]) < 1e-4f;
             if (!same) {
                 bad++;
                 CHECK(0, "fx %08x lane %d: colour %08x, wanted %.1f %.1f %.1f %.1f, pass %d drawn %d", key, l, q.color[l],

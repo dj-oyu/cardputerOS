@@ -21,6 +21,31 @@ physical panel refresh rate. Vertex count, frame counters and error bits
 describe the last frame. The original device reported ERRSTAT 0x1000 even
 on completed renders.
 
+## Offscreen sweep
+
+Build with both `CZ_LAB_SWEEP` and `CZ_V3D_STALL_BENCH`. On hardware,
+`v3dlab sweep` runs every registered scene at frames 0 and 288, each
+at 320×170 and 160×85. It submits 104 frames without presenting them.
+Each size uses a fresh scene build. The smaller size halves both the
+clip rectangle and screen coordinates in 12.4 fixed point, leaving
+depth, varyings and topology unchanged. Very small triangles or
+subpixel details can disappear at the smaller size.
+
+Use `v3dlab sweep [NAME|all [frame [percent]]]` to select a subset.
+The frame is 0 through 359. The size is 50 or 100 percent. Omitting
+either parameter runs both defaults for that dimension. For example,
+`v3dlab sweep julia 137` renders two sizes at frame 137.
+
+One `vsweep` row describes each successful render. The fields include
+the submitted vertex count, shader ID, static fragment program length
+in 64-bit words, CT1 time in microseconds and the 16 CT1 event counts
+in order from 14 through 29. See [counter definitions](v3d-profiler.md).
+The 21 geometry scenes share a Gouraud shader. Their covered area is
+scene-dependent, so width × height does not give the number of shaded
+pixels. Only the five effects use a full-screen quad as their sole draw.
+Require the final `vsweep cases=N` line before using a dataset. A dropped
+sample, driver failure or Ctrl+C aborts the run.
+
 ## Checks
 
 * Compare listquad, strip and fan at identical indices. Expect the same
@@ -35,6 +60,6 @@ on completed renders.
   submitted control-list state and simulates all five effect programs on a
   33×17 grid at three phases. The integration test shell.v3dlab checks
   discovery, input errors and the unavailable path. QEMU has no V3D.
-  Hardware image checks and all hardware performance measurements are pending.
+  See [hardware records](../HW_BRINGUP.md) for device measurements.
 
 See the [V3D hardware profiler](v3d-profiler.md) for counter groups and measurement boundaries.

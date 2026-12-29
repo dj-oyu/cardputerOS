@@ -47,16 +47,25 @@ static void sl_job(void *arg)
     while (!c->closing && c->next < c->count) {
         const u32 n = c->next;
         sl_job_t *j = &c->jobs[n];
-        sl_prog_t *p = sl_compile(j->src, j->len, &j->err);
-        if (p && !sl_qpu_build(p, &j->err, j->background)) { sl_free(p); p = NULL; }
+        sl_prog_t *p = sl_compile_qpu(j->src, j->len, &j->err, j->background);
         if (p) { p->hash = j->hash; p->len = j->len; }
+#if !defined(CZ_FOX_BENCH) && !defined(CZ_FOX_GL)
         cz_free(j->src);
         j->src = NULL;
+#endif
         r->shaders[n] = p;
         c->next++;
     }
     c->thread = NULL;
 }
+
+#if defined(CZ_FOX_BENCH) || defined(CZ_FOX_GL)
+/* Retain exact sources, including shaders built in setup before tracing. */
+const char *tgl_fox_source(tgl_run_t *r, unsigned n)
+{
+    return r->compiler && n < r->compiler->next ? r->compiler->jobs[n].src : NULL;
+}
+#endif
 
 void tgl_compiler_close(tgl_run_t *r)
 {
@@ -64,7 +73,7 @@ void tgl_compiler_close(tgl_run_t *r)
     if (!c) return;
     c->closing = true;
     if (c->thread) cz_thread_join(c->thread);
-    for (u32 n = c->next; n < c->count; n++) cz_free(c->jobs[n].src);
+    for (u32 n = 0; n < c->count; n++) cz_free(c->jobs[n].src);
     cz_free(c);
 }
 

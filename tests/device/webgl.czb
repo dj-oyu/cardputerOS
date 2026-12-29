@@ -2,6 +2,26 @@
 # Each transition matters. A standalone glyph test misses VPM partition faults.
 webgltest
 @expect webgltest PASS stage=0 error=0
+webgltest arrays
+@expect webgltest arrays PASS stage=0 error=0
+webgltest stride
+@expect stride 152x110 frames=10 native=10 .*changed=1 heap=0
+webgltest materials
+@expect webgltest materials PASS stage=0 error=0
+webgltest attachments
+@expect webgltest attachments PASS stage=0 error=0
+webgltest cube_map
+@expect webgltest cube_map PASS stage=0 error=0
+webgltest instances
+@expect webgltest instances PASS stage=0 error=0
+webgltest coverage
+@expect webgltest coverage PASS stage=0 error=0
+webgltest queries
+@expect webgltest queries PASS stage=0 error=0
+webgltest resize
+@expect webgltest resize PASS stage=0
+webgltest rgba
+@expect webgltest rgba PASS stage=0
 webgltest native
 @expect native hardware failed=0
 v3d gltest pipeline

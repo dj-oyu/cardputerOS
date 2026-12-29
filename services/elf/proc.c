@@ -243,8 +243,13 @@ static void proc_free(uproc_t *p)
             h_free(&p->h[i]);
     sys_close_devices(p);
     cz_uspace_destroy(p->us);
-    for (int i = p->nimg; i < p->nr; i++)
+    /* After an ambiguous linked draw timeout the GPU could still access
+     * these two allocations. The process mappings have already gone. */
+    for (int i = p->nimg; i < p->nr; i++) {
+        if (p->gpu.link_fault && (&p->r[i] == p->gpu.link_input || &p->r[i] == p->gpu.link_output))
+            continue;
         cz_free(p->r[i].mem);
+    }
     for (int i = 0; i < PROC_IMAGES; i++)
         cz_free(p->imgmem[i]);
     cz_free(p);
@@ -412,9 +417,33 @@ int proc_check(const u8 *file, size_t len, elf_image_t *im, char *err, size_t er
 
 typedef struct { uproc_t *p; const elf_image_t *lib; } load_ctx_t;
 
+/* Old binaries expect cz_gl_create to allocate the full V3D object-space
+ * stream, including the hardware transform and timing counters. Keep this
+ * historical list fixed. New GL entry points opt into the shared frontend.
+ * This is a routing hint only. Permission checks still apply on every syscall. */
+static bool extended_gl_import(const char *name)
+{
+    if (!strncmp(name, "cz_gl_", 6))
+        return !strcmp(name, "cz_gl_create_layer") || !strcmp(name, "cz_gl_present_layer") ||
+               !strcmp(name, "cz_gl_create_cached") || !strcmp(name, "cz_gl_submit") || !strcmp(name, "cz_gl_fence_wait") ||
+               !strcmp(name, "cz_gl_begin_frame_wait") || !strcmp(name, "cz_gl_context_lost") ||
+               !strcmp(name, "cz_gl_buffers_only") || !strcmp(name, "cz_gl_set_limits");
+    if (strncmp(name, "gl", 2) || name[2] < 'A' || name[2] > 'Z') return false;
+    static const char *const legacy[] = {
+        "glBegin", "glClear", "glClearColor", "glColor3f", "glColor3ub", "glDisable",
+        "glEnable", "glEnd", "glFrustum", "glLightfv", "glLoadIdentity", "glLoadMatrixf",
+        "glMatrixMode", "glMultMatrixf", "glNormal3f", "glOrtho", "glPopMatrix", "glPushMatrix",
+        "glRotatef", "glScalef", "glTranslatef", "glVertex2f", "glVertex3f", "glViewport"
+    };
+    for (unsigned i = 0; i < CZ_ARRAY_SIZE(legacy); ++i)
+        if (!strcmp(name, legacy[i])) return false;
+    return true;
+}
+
 static const void *bind(const char *name, void *ctx)
 {
     const load_ctx_t *c = ctx;
+    if (c->lib && !c->p->extended_gl && extended_gl_import(name)) c->p->extended_gl = true;
     return c->lib ? (const void *)elf_sym_run(c->lib, name) : NULL;
 }
 
@@ -428,13 +457,24 @@ static uintptr_t place(void *ctx, size_t size)
     return va;
 }
 
-/* Load an image and map its segments.  im->mem belongs to p's regions then. */
+/* The library template lives for the kernel's lifetime. Only the app's own
+ * image and the private part of libcz are freed when its last thread exits. */
 static int load(uproc_t *p, int idx, const char *name, const u8 *file, size_t len, const elf_image_t *lib,
                 elf_image_t *im, char *err, size_t errlen)
 {
     load_ctx_t ctx = { p, lib };
     elf_env_t env = { bind, &ctx, k_alloc, k_free, place };
-    int r = elf_load(im, file, len, &env, err, errlen);
+    int r;
+    if (lib) {
+        r = elf_load(im, file, len, &env, err, errlen);
+    } else {
+        const elf_image_t *src = libcz_image();
+        if (!src) {
+            snprintf(err, errlen, "cannot load libcz");
+            return -CZ_ENOMEM;
+        }
+        r = elf_clone_library(im, src, &env, err, errlen);
+    }
     if (r < 0)
         return r;
     for (int i = 0; i < im->nseg && r == 0; i++) {
@@ -442,11 +482,11 @@ static int load(uproc_t *p, int idx, const char *name, const u8 *file, size_t le
         if (p->nr == PROC_REGIONS || p->mem + im->size > PROC_MEM_MAX)
             r = -CZ_ENOMEM;
         else
-            r = cz_uspace_map(p->us, im->run + im->seg[i].off, im->mem + im->seg[i].off, im->seg[i].size, prot);
+            r = cz_uspace_map(p->us, im->run + im->seg[i].off, im->seg[i].data, im->seg[i].size, prot);
         if (r == 0)
-            p->r[p->nr++] = (region_t){ im->run + im->seg[i].off, im->seg[i].size, im->mem + im->seg[i].off, prot };
+            p->r[p->nr++] = (region_t){ im->run + im->seg[i].off, im->seg[i].size, im->seg[i].data, prot };
         if (prot & CZ_PROT_X)
-            cz_uspace_code_sync(im->mem + im->seg[i].off, im->seg[i].size);
+            cz_uspace_code_sync(im->seg[i].data, im->seg[i].size);
     }
     p->mem += im->size;
     if (r < 0)
@@ -485,12 +525,12 @@ int proc_run(const cz_elf_app_info_t *info, const char *path, const u8 *file, si
     p->refs = 1;
 
     elf_image_t lib = { 0 }, app = { 0 };
-    int r = load(p, 1, "libcz.so", cz_libcz_start, libcz_size(), NULL, &lib, err, errlen);
+    int r = load(p, 1, "libcz.so", NULL, 0, NULL, &lib, err, errlen);
     if (r == 0) {
         cz_yield();
         r = load(p, 0, f ? f + 1 : path, file, len, &lib, &app, err, errlen);
     }
-    /* an image is one block of memory but several regions */
+    /* Each image owns at most one block. Shared regions are borrowed. */
     p->imgmem[0] = lib.mem;
     p->imgmem[1] = app.mem;
     p->nimg = p->nr;
@@ -526,6 +566,8 @@ int proc_run(const cz_elf_app_info_t *info, const char *path, const u8 *file, si
         *slot = p;
         CZ_LOGI(TAG, "%s loaded at 0x%lx (%u bytes, %u relocations, %u symbols of libcz)", p->id,
                 (unsigned long)app.run, (unsigned)app.size, (unsigned)app.nrela, (unsigned)app.nimports);
+        CZ_LOGI(TAG, "%s libcz at 0x%lx shared=%u private=%u bytes", p->id,
+                (unsigned long)lib.run, (unsigned)lib.shared_bytes, (unsigned)lib.private_bytes);
         run_loop(t);
         *slot = NULL;
         proc_kill(p, 0, "%s", "");
