@@ -272,8 +272,8 @@ static inline bool project_triangle(cz_gl_ctx_t *c, struct layer_compact *p,
 }
 
 /* Once projected, vertex identity depends only on screen XY and RGB.
- * Use centred integer pixels as keys and apply the same quarter-subpixel
- * bias as layer_pack for the private (non-grid) shader. */
+ * Keep the viewport centre out of the lookup. On a miss, apply the same
+ * quarter-subpixel bias as layer_pack before conversion to float. */
 static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
 {
     struct layer_compact *p = c->compact;
@@ -292,23 +292,40 @@ static bool append_projected(cz_gl_ctx_t *c, const u8 *indices)
     __builtin_memcpy(&rg, c->arrays.current[1], 8);
     __builtin_memcpy(&blue, c->arrays.current[1]+2, 4);
     unsigned n = p->vertices;
+    u16 *out = p->indices + c->batch_count;
+    float *stream = c->layer_stream;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    int32x2_t centre = { p->projection.cx, p->projection.cy };
+#endif
     for (unsigned i = 0; i < 3; ++i) {
-        int x = v[i].x - p->projection.cx, y = v[i].y - p->projection.cy;
-        u64 key = ((u64)(u16)x << 16) | ((u64)(u16)y << 32);
+        /* Both axes fit in signed 16 bits (centre +/- 2047). Keep 48
+         * position bits and reserve the low 16 for the one-based ID. */
+        u64 xy;
+        __builtin_memcpy(&xy, &v[i], sizeof xy);
         struct layer_hit *hit = &p->hit[indices[2*i] % CZ_ARRAY_SIZE(p->hit)];
-        unsigned id = (u16)hit->xyz_id;
-        if (!id || (hit->xyz_id >> 16) != (key >> 16) || hit->rg != rg || hit->blue != blue) {
-            float *dst = c->layer_stream + n*LAYER_WORDS;
-            dst[0] = x*16.f + (x < 0 ? -.25f : .25f);
-            dst[1] = y*16.f + (y < 0 ? -.25f : .25f);
-            __builtin_memcpy(dst+2, &rg, 8);
-            __builtin_memcpy(dst+4, &blue, 4);
-            id = ++n;
-            hit->xyz_id = key | id;
-            hit->rg = rg;
-            hit->blue = blue;
+        u64 key = xy << 16;
+        u64 old = hit->xyz_id;
+        u64 diff = ((old ^ key) >> 16) | (hit->rg ^ rg) | (hit->blue ^ blue);
+        if ((u16)old && !diff) {
+            out[i] = (u16)old - 1;
+            continue;
         }
-        p->indices[c->batch_count + i] = id - 1;
+        float *dst = stream + n*LAYER_WORDS;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        int32x2_t delta = vsub_s32(vreinterpret_s32_u64(vcreate_u64(xy)), centre);
+        int32x2_t bias = vorr_s32(vshr_n_s32(delta, 31), vdup_n_s32(1));
+        vst1_f32(dst, vcvt_n_f32_s32(vadd_s32(vshl_n_s32(delta, 6), bias), 2));
+#else
+        int x = v[i].x - p->projection.cx, y = v[i].y - p->projection.cy;
+        dst[0] = x*16.f + (x < 0 ? -.25f : .25f);
+        dst[1] = y*16.f + (y < 0 ? -.25f : .25f);
+#endif
+        __builtin_memcpy(dst+2, &rg, 8);
+        __builtin_memcpy(dst+4, &blue, 4);
+        out[i] = n++;
+        hit->xyz_id = key | n;
+        hit->rg = rg;
+        hit->blue = blue;
     }
     p->vertices = n;
     c->batch_count += 3;
@@ -412,7 +429,11 @@ static bool elf_append_xyz(cz_gl_ctx_t *c, const u8 *indices, unsigned count)
 {
     if (!c->batch_first || !xyz_client(c)) return false;
 #ifndef CZ_USER_LIB
-    if (c->batch_projected) return count == 3 && append_projected(c, indices);
+    if (c->batch_projected) {
+        if (count != 3 || !append_projected(c, indices)) return false;
+        c->batch_xyz = true;
+        return true;
+    }
     if (c->compact && c->compact->vertices)
         return compact_append(c, indices, count);
 #endif

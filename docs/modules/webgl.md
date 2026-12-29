@@ -857,3 +857,19 @@ The projection test in `webgltest matrix` checks the submitted count,
 rejections, direct projections and a fractional translation between two
 eligible draws. Projected and indexed counts can overlap: one describes
 the position calculation and the other the hardware primitive format.
+
+### Repeated projected client draws
+
+After a checked append, consecutive three-index unsigned-short draws can
+reuse the validated XYZ attribute layout. The draw still checks context
+ownership, index pointer arithmetic and error state, and rereads the
+client's indices and coordinates. Pointer changes, switching to
+buffers-only mode, invalidation and stream drains revoke the shortcut.
+No client memory becomes immutable as a result.
+
+The projected stream handles opaque byte colour writes at location 1
+using the same UNORM table as the general setter. Packed vertex lookups
+compare pixel coordinates and all three colour bit patterns before
+subtracting the viewport centre. On AArch64 a miss converts both centred
+coordinates with the quarter-subpixel bias using NEON. The scalar path
+uses the same rounding rule.

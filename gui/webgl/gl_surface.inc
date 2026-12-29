@@ -154,6 +154,7 @@ void glInvalidateFramebuffer(GLenum target, GLsizei count, const GLenum *attachm
         /* Only side-effect-free linked triangles enter this queue.
          * Every attachment they write is dead, so skip the entire pass. */
         c->batch_int_xy = NULL;
+        c->batch_xyz = false;
         c->batch_count = c->batch_stride = 0;
 #ifndef CZ_USER_LIB
         c->batch_indexed = false;

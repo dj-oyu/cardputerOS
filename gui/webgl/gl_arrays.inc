@@ -530,6 +530,7 @@ static void arrays_pointer(int slot, int size, int type, bool normalized,
         &a->fixed[slot] : &a->attrib[slot - ARR_FIXED_COUNT];
     if (slot >= ARR_FIXED_COUNT) a->stream.buffer = NULL;
     c->batch_int_xy = NULL;
+    c->batch_xyz = false;
     arrays_capture(&s->buffer, a->vertex);
     s->requested_stride = stride;
     s->pointer = (uintptr_t)pointer;
@@ -589,6 +590,7 @@ void glVertexAttribPointer(u32 index, int size, int type, bool normalized,
         gl_array_source_t *s = &c->arrays.attrib[index];
         c->arrays.stream.buffer = NULL;
         c->batch_int_xy = NULL;
+        c->batch_xyz = false;
         s->pointer = (uintptr_t)pointer;
         s->components = size;
         s->type = type;
@@ -928,11 +930,24 @@ static __attribute__((noinline)) void elements_general(int mode, int count, int 
     glDrawElementsInstanced(mode, count, type, indices, 1);
 }
 
+#ifndef CZ_USER_LIB
+static bool append_projected(cz_gl_ctx_t *c, const u8 *indices);
+#endif
+
 void glDrawElements(int mode, int count, int type, const void *indices)
 {
     if (mode == GL_TRIANGLES && type == GL_UNSIGNED_SHORT && (count == 3 || count == 6) &&
         indices && (uintptr_t)indices <= (uintptr_t)-1 - (unsigned)count * sizeof(u16)) {
         cz_gl_ctx_t *c = gl_hot_context();
+#ifndef CZ_USER_LIB
+        /* A checked XYZ draw proved the client layout and absence of an
+         * element buffer. Pointer writes and drains revoke that proof.
+         * The owner and client values still have to be read every time. */
+        if (c && c->batch_xyz && count == 3 && !c->lost && !c->failure && !c->in_begin) {
+            if (!append_projected(c, indices)) elements_general(mode, count, type, indices);
+            return;
+        }
+#endif
         /* Both small-draw paths use the same checked binding. A failed
          * append does not block or change context ownership. */
         if (c && !c->lost) {

@@ -256,11 +256,16 @@ void glGetShaderSource(unsigned shader, int size, int *length, char *source)
 void glVertexAttrib4Nub(unsigned i, u8 x, u8 y, u8 z, u8 w)
 {
     cz_gl_ctx_t *c = gl_hot_context();
-    /* The checked XY stream uses a constant RGB at location 1. Keep
-     * the opaque write at a fixed offset and preserve the exact UNORM
-     * rounding of color_byte, including for a later attribute query. */
+    /* Both packed paths snapshot the colour at draw time. A projected
+     * batch is live only after the opening triangle and is revoked
+     * before submission or invalidation. Keep UNORM rounding exact for
+     * later queries and for intervening floating-point setters. */
     if (c && !c->lost && !c->failure) {
-        if (c->batch_int_xy && i == 1 && w == 255) {
+        bool packed = c->batch_int_xy != NULL;
+#ifndef CZ_USER_LIB
+        packed = c->batch_projected || packed;
+#endif
+        if (packed && i == 1 && w == 255) {
             float *v = c->arrays.current[1];
             v[0] = color_byte[x];
             v[1] = color_byte[y];

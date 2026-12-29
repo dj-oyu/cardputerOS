@@ -450,6 +450,7 @@ static void flush_stream(cz_gl_ctx_t *c)
     if (!c->batch_count) return;
     unsigned count = c->batch_count;
     c->batch_int_xy = NULL;
+    c->batch_xyz = false;
     c->batch_count = 0;
     c->draining = true;
 #ifndef CZ_USER_LIB
